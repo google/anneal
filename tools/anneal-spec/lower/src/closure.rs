@@ -62,6 +62,14 @@ pub struct ClosureDecl {
     pub kind: &'static str,
 }
 
+/// One top-level `MirEnvelopeSpec.laws` entry recorded in
+/// `envelope_summary.law_heads`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ClosureLawHead {
+    pub head: &'static str,
+    pub target_const: String,
+}
+
 /// Summary of one `MirVerifiedEntry` for `envelope_summary` and
 /// `non_normative_context.expanded_contracts`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -153,6 +161,7 @@ pub fn sha256_hex(data: &[u8]) -> String {
 
 /// Renders pretty-printed `spec-surface.golden.json` JSON matching
 /// `cargo-anneal`'s `SpecClosureGolden` schema.
+#[allow(clippy::too_many_arguments)]
 pub fn render_spec_closure_golden(
     lean_module: &str,
     spec_lean: &str,
@@ -160,6 +169,7 @@ pub fn render_spec_closure_golden(
     entries: &[ClosureEntry],
     claim_shapes: &[&str],
     gaps: &[String],
+    law_heads: &[ClosureLawHead],
     has_step_bounds: bool,
 ) -> String {
     let trailing_newline = spec_lean.ends_with('\n');
@@ -199,6 +209,16 @@ pub fn render_spec_closure_golden(
         })
         .collect();
 
+    let laws_json: Vec<Value> = law_heads
+        .iter()
+        .map(|lh| {
+            json!({
+                "head": lh.head,
+                "target_const": lh.target_const,
+            })
+        })
+        .collect();
+
     let expanded_contracts: Vec<Value> = entries
         .iter()
         .map(|e| {
@@ -234,7 +254,7 @@ pub fn render_spec_closure_golden(
             "refutations": Vec::<String>::new(),
             "claim_shapes": claim_shapes,
             "gaps": gaps,
-            "law_heads": Vec::<Value>::new(),
+            "law_heads": laws_json,
             "has_step_bounds": has_step_bounds,
         },
         "non_normative_context": {
@@ -866,6 +886,10 @@ fn capture_ty_to_lean(v: &Value) -> Result<String, String> {
                 .and_then(Value::as_u64)
                 .ok_or_else(|| "rec_self type missing `id`".to_string())?;
             Ok(format!(".recSelf {id}"))
+        }
+        "box_ptr" => {
+            let inner = v.get("pointee").ok_or_else(|| "box_ptr missing `pointee`".to_string())?;
+            Ok(format!(".boxPtr ({})", capture_ty_to_lean(inner)?))
         }
         other => Err(format!("unsupported captured MIR type kind `{other}`")),
     }

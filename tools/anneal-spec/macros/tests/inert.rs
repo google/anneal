@@ -72,6 +72,21 @@ fn panic_sink() -> ! {
     panic!("sink")
 }
 
+#[anneal::model]
+#[anneal::invariant(self.len <= self.cap)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct BoundedCounter {
+    pub len: usize,
+    pub cap: usize,
+}
+
+#[anneal::trait_spec]
+#[anneal::law(idempotent, forall(|x: usize| x == x))]
+pub trait SampleTrait {
+    #[anneal::lender_footprint(|self| self)]
+    fn borrow_len(&self) -> usize;
+}
+
 anneal::external_spec! {
     mod util::macros {
         #[anneal::spec(total, ensures(|ret| ret == ()))]
@@ -90,5 +105,6 @@ fn annotated_items_keep_their_behavior() {
     assert!(is_ascii_digit(b'5'));
     assert!(!is_ascii_digit(b'a'));
     assert_eq!(widen_u8(42), 42);
+    assert_eq!(BoundedCounter { len: 2, cap: 4 }.len, 2);
     never_called();
 }

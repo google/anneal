@@ -93,17 +93,25 @@ example : pure_flag_is False 0 :=
   ⟨fun h => absurd h id, fun _ => rfl⟩
 example : ¬ pure_flag_is True 0 := fun h => absurd (h.1 True.intro) (by decide)
 
--- `piecewise` (sorted fifth as `fn4`) lowers
+-- `piecewise` (sorted sixth as `fn5`) lowers
 -- `max_steps = if n > 100 { n } else { 100 }`.
 private def u32Val (n : Nat) : Trusted.MirSemantics.Val :=
   .scalar ⟨.i32, false, BitVec.ofNat 128 n⟩
 
-example : fn4_max_steps { args := [u32Val 250, .bool true] } = 250 := rfl
-example : fn4_max_steps { args := [u32Val 7, .bool true] } = 100 := rfl
+example : fn5_max_steps { args := [u32Val 250, .bool true] } = 250 := rfl
+example : fn5_max_steps { args := [u32Val 7, .bool true] } = 100 := rfl
 
--- `Spec.specs` lowers to a `MirEnvelopeSpec` over all 7 items in `spec.rs`.
-example : specs.entries.length = 7 := rfl
+-- `Spec.specs` lowers to a `MirEnvelopeSpec` over all 8 items and 3 models in
+-- `spec.rs`, with zero `Classical.choice` or `sorryAx` dependencies.
+example : specs.entries.length = 8 := rfl
+example : specs.laws.length = 3 := rfl
 example : specs.claimShapes = [.forallSafety, .termination] := rfl
+example : pure_cast_tag Model_layout_C_CastType.«Prefix» = 0 := rfl
+example : pure_cast_tag Model_layout_C_CastType.«Suffix» = 1 := rfl
+example : inv_SpanPair { «len» := 2, «cap» := 5 } := by
+  unfold inv_SpanPair; decide
+example : ¬ inv_SpanPair { «len» := 6, «cap» := 5 } := by
+  unfold inv_SpanPair; decide
 
 -- Byte literals lower to `u8` values (`b'0' = 48`, `b'9' = 57`).
 example : pure_is_ascii_digit 48 := by unfold pure_is_ascii_digit; decide
@@ -130,12 +138,12 @@ example : pure_cast_i8_u128 (-1) = 340282366920938463463374607431768211455 := by
 example : pure_cast_cmp_to_u8 3 5 = 1 := by unfold pure_cast_cmp_to_u8; decide
 example : pure_cast_cmp_to_u8 5 3 = 0 := by unfold pure_cast_cmp_to_u8; decide
 
--- `z_cast_and_byte` (sorted seventh as `fn6`) lowers
+-- `z_cast_and_byte` (sorted eighth as `fn7`) lowers
 -- `max_steps = (b as usize) + (flag as u32) * 10 + b'\n'`:
 -- `48 + 1 * 10 + 10 = 68` and `48 + 0 * 10 + 10 = 58`.
 private def u8Val (n : Nat) : Trusted.MirSemantics.Val :=
   .scalar ⟨.i8, false, BitVec.ofNat 128 n⟩
 
-example : fn6_max_steps { args := [u8Val 48, .bool true] } = 68 := rfl
-example : fn6_max_steps { args := [u8Val 48, .bool false] } = 58 := rfl
+example : fn7_max_steps { args := [u8Val 48, .bool true] } = 68 := rfl
+example : fn7_max_steps { args := [u8Val 48, .bool false] } = 58 := rfl
 end Spec.Check

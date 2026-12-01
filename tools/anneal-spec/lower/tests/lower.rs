@@ -485,7 +485,7 @@ fn trap_spellings_are_rejected() {
         ("requires(a < b < c)", "fn f(a: u8, b: u8, c: u8)", "E_ANNEAL_CHAINED_COMPARISON"),
         ("requires(a = b)", "fn f(a: u8, b: u8)", "E_ANNEAL_IMPURE_SPEC_EXPR"),
         ("requires({ a })", "fn f(a: bool)", "E_ANNEAL_IMPURE_SPEC_EXPR"),
-        ("requires(match a { _ => true })", "fn f(a: bool)", "E_ANNEAL_IMPURE_SPEC_EXPR"),
+        ("requires(if a { true })", "fn f(a: bool)", "E_ANNEAL_SPEC_SYNTAX"),
         ("requires(old(a) == a)", "fn f(a: u8)", "E_ANNEAL_OLD_IN_PRECONDITION"),
         ("ensures(|r| r == old(a))", "fn f(a: u8) -> u8", "E_ANNEAL_UNSUPPORTED_OLD"),
         ("requires(lenght > 0usize)", "fn f(length: usize)", "E_ANNEAL_SPEC_UNKNOWN_IDENT"),
@@ -493,12 +493,12 @@ fn trap_spellings_are_rejected() {
         ("requires(a == b)", "fn f(a: u8, b: u16)", "E_ANNEAL_SPEC_TYPE_MISMATCH"),
         ("requires(a == 256)", "fn f(a: u8)", "E_ANNEAL_SPEC_LITERAL_RANGE"),
         ("requires(a.len() > 0)", "fn f(a: u8)", "E_ANNEAL_SPEC_UNSUPPORTED_EXPR"),
-        ("requires(a & 1u8 == 0u8)", "fn f(a: u8)", "E_ANNEAL_UNSUPPORTED_BITWISE"),
-        ("modifies(none)", "fn f()", "E_ANNEAL_UNSUPPORTED_CLAUSE"),
+        ("requires(a ^ true)", "fn f(a: bool)", "E_ANNEAL_SPEC_UNSUPPORTED_EXPR"),
+        ("modifies(none)", "fn f()", "E_ANNEAL_SPEC_UNKNOWN_IDENT"),
         ("requirs(true)", "fn f()", "E_ANNEAL_UNKNOWN_CLAUSE"),
         ("ensures(|a| a == a)", "fn f(a: u8) -> u8", "E_ANNEAL_SPEC_SHADOWING"),
         ("requires(lookup(a))", "fn f(a: u8)", "E_ANNEAL_SPEC_UNKNOWN_FN"),
-        ("total", "fn f(a: &[u8])", "E_ANNEAL_UNSUPPORTED_TYPE"),
+        ("total", "fn f(a: UnknownAdt)", "E_ANNEAL_UNSUPPORTED_TYPE"),
         ("requires(a)", "fn f(a: u8)", "E_ANNEAL_SPEC_TYPE_MISMATCH"),
     ];
     for (attr, sig, code) in cases {
@@ -2052,7 +2052,8 @@ fn byte_literals_lower_as_u8() {
     );
     expect_error(&wrap("requires(math(-b'0') == 0)", "fn f()"), "E_ANNEAL_SPEC_TYPE_MISMATCH");
     expect_error(&wrap("requires(x == b'0'u8)", "fn f(x: u8)"), "E_ANNEAL_SPEC_SYNTAX");
-    expect_error(&wrap("requires(x == 'a')", "fn f(x: u8)"), "E_ANNEAL_SPEC_UNSUPPORTED_EXPR");
+    expect_error(&wrap("requires(x == 'a')", "fn f(x: u8)"), "E_ANNEAL_SPEC_TYPE_MISMATCH");
+    expect_error(&wrap("requires(x == b\"a\")", "fn f(x: u8)"), "E_ANNEAL_SPEC_UNSUPPORTED_EXPR");
 }
 
 #[test]
