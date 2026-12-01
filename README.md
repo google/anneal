@@ -228,96 +228,11 @@ skills.
 
 ## Acknowledgments
 
-Anneal builds on decades of work and research in formal verification and the
-study of programming languages, among other fields. It is only possible thanks
-to the work of countless researchers and software engineers. Some of the most
-significant influences are listed here, but this list is far from exhaustive.
-
-- Son Ho and Jonathan Protzenko's [Aeneas] inspired PureLift's translation of
-  Rust borrows and updates into pure computations. Early Anneal used Aeneas
-  to translate Rust into Lean and [Charon] to extract Rust programs for
-  analysis. Charon is by Son Ho, Guillaume Boisseau, Lucas Franceschino, Yoann
-  Prak, Aymeric Fromherz, and Jonathan Protzenko. Son Ho, Aymeric Fromherz, and
-  Jonathan Protzenko's [work on symbolic borrow checking][symbolic-borrows]
-  informed Anneal's study of the semantics behind this translation. Johannes
-  Hostert's [Aeneas layout model][aeneas-layouts] informed `SpatialMem`'s
-  byte-level aggregate codecs.
-- PureLift uses lawful bidirectional lenses. J. Nathan Foster, Michael B.
-  Greenwald, Jonathan T. Moore, Benjamin C. Pierce, and Alan Schmitt developed
-  these foundations in [Combinators for Bidirectional Tree
-  Transformations][tree-lenses].
-- Anneal's tristate-number (`tnum`) bitwise and carry-propagation transfer
-  functions adapt the `tnum` abstract domain formalized by Harishankar
-  Vishwanathan, Matan Shachnai, Srinivas Narayana, and Santosh Nagarakatte in
-  [Sound, Precise, and Fast Abstract Interpretation with Tristate
-  Numbers][tnum-paper] and used in the Linux kernel's eBPF verifier. Anneal's
-  reduced-product MIR abstract-interpretation checker (`Anneal.AiPcc`) combines
-  `tnum` with [wrapped intervals][wrapped-intervals] by Jorge A. Navas, Peter
-  Schachte, Harald Søndergaard, and Peter J. Stuckey, [arithmetical
-  congruences][congruences] by Philippe Granger, and single-pass cutpoint
-  post-fixpoint checking following François Bourdoncle's [weak topological
-  orderings][bourdoncle-wto].
-- Anneal's $\mathbb{F}_2$-linear and $\mathbb{F}_2$-bilinear SIMD and
-  carryless-multiply certificate evaluators draw on Shay Gueron and Michael E.
-  Kounavis's [carryless polynomial multiplication and reduction][clmul-gcm] and
-  Wojciech Muła, Nathan Kurz, and Daniel Lemire's [split-nibble SIMD table
-  lookups][mula-simd].
-- Anneal's proof-lifting experiments drew on Magnus O. Myreen, Michael J. C.
-  Gordon, and Konrad Slind's [decompilation into logic][decompilation] to
-  reason about one basic block at a time. [Tree Borrows][tree-borrows] by
-  Neven Villani, Johannes Hostert, Derek Dreyer, and Ralf Jung guided
-  experiments on how to account for mutable borrow permissions. [Gillian-Rust]
-  by Sacha-Élie Ayoun, Xavier Denis, Petar Maksimović, and Philippa Gardner,
-  [CN] by Christopher Pulte, Dhruv C. Makwana, Thomas Sewell, Kayvan Memarian,
-  Peter Sewell, and Neel Krishnaswami, and [Fulminate] by Rini Banerjee, Kayvan
-  Memarian, Dhruv Makwana, Christopher Pulte, Neel Krishnaswami, and Peter
-  Sewell informed `SpatialMem`'s hybrid pure-and-byte pinning and padding
-  representation.
-- Anneal's MIR correspondence proofs use a pinned, patched copy of
-  [lean-miri]. Yuichi Nishiwaki's port builds on the Rust compiler's MIR
-  interpreter and the work of the [Miri developers and contributors][Miri].
-  Ralf Jung's [MiniRust] and the Rust Unsafe Code
-  Guidelines contributors' [discussion of moved values][ucg-moves] helped
-  inform Anneal's treatment of moves, and a pinned snapshot of the [MiniRust]
-  specification (`vendor/minirust/`) anchors Anneal's secondary operational
-  correspondence proofs (`Anneal.MiniRustProof`). Xavier Leroy and
-  the [CompCert] contributors' work on simulation proofs provided a comparison
-  for how Anneal relates its model to its reference semantics.
-- [Lean 4], by Leonardo de Moura, Sebastian Ullrich, and the Lean
-  contributors, checks Anneal's proofs. Lean's
-  [declaration replay][lean-replay], [environment importer][lean-env],
-  compiler-attribute handling, and kernel reduction behavior guided Anneal's
-  auditor and PureLift's combinators.
-- Anneal's elaborator sandbox builds on [Bubblewrap], by Alexander Larsson,
-  Colin Walters, and the Bubblewrap contributors, on Linux's [Landlock]
-  security module, by Mickaël Salaün and the Linux kernel contributors, and on
-  Linux's [seccomp-BPF] syscall filter, by Will Drewry and the Linux kernel
-  contributors.
-- The Rust contributors' [compiler source][rustc] (including
-  [`rustc_const_eval`][rustc-const-eval] and [a padding-clearing
-  issue][rust-148470]) and [Rust Reference] guided Anneal's MIR capture and
-  model of Rust behavior. The earlier memory model also drew on the
-  [standard library documentation][rust-std]. The LLVM contributors'
-  [language reference][llvm-linkage] guided Anneal's treatment of Rust's
-  linkage attributes.
-- Early design work drew on
-  [research into security risks in Rust][rust-security] by Xiaoye Zheng,
-  Zhiyuan Wan, Yun Zhang, Rui Chang, and David Lo. Lars Bergstrom's
-  [Rust Nation UK talk][rust-nation], Jeff Vander Stoep's
-  [Android delivery data][android-rust], and Hongliang Tian's
-  [account of the Asterinas kernel][asterinas] gave the early design concrete
-  examples of Rust development and the work involved in writing unsafe code.
-- The [Fuchsia] and [Starnix eBPF][starnix-ebpf] contributors' production Rust
-  crates and build integration shaped Anneal's out-of-tree verification
-  interface and end-to-end verification tests.
-- Google DeepMind's [`code-verification`][code-verification] (`ProofLib`,
-  Apache-2.0) inspired Anneal's balanced Braun-tree separation-logic AC
-  reflection (`Anneal.Core.SepPCM`) and sparse linear bitvector offset
-  normalizer (`Anneal.PureLift.BvLin`).
-- Michael Sammler, Rodolphe Lepigre, Robbert Krebbers, Kayvan Memarian, Derek
-  Dreyer, and Deepak Garg's [RefinedC][refinedc] and its Lithium
-  separation-logic engine inspired `Anneal.SepAC.RangeSpan`'s deterministic
-  non-backtracking `PTree.diffWith` framing rules.
+Anneal builds on decades of research and engineering in formal verification,
+programming languages, proof checking, and systems isolation, and is only
+possible thanks to the work of countless researchers and software engineers.
+For the full list of external papers, tools, and libraries that have shaped
+Anneal, see [`ACKNOWLEDGMENTS.md`](ACKNOWLEDGMENTS.md).
 
 ## Security
 
@@ -339,48 +254,11 @@ MIT`).
 All contributions to Anneal are governed by Google's Contributor License
 Agreement; see [`CONTRIBUTING.md`](CONTRIBUTING.md).
 
-Third-party files under [`vendor/lean-miri/`](vendor/lean-miri/) retain their
-upstream `Apache-2.0 OR MIT` licenses; see
+Committed third-party components and static assets (including
+[`vendor/lean-miri/`](vendor/lean-miri/),
+[`vendor/minirust/`](vendor/minirust/), and
+[`site/static/fonts/baskervville/`](site/static/fonts/baskervville/)) retain
+their upstream open source licenses; see
 [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
 
-[Aeneas]: https://arxiv.org/abs/2206.07185
-[Charon]: https://link.springer.com/chapter/10.1007/978-3-031-98685-7_18
-[symbolic-borrows]: https://arxiv.org/abs/2404.02680
-[aeneas-layouts]: https://github.com/AeneasVerif/aeneas/pull/1447
-[tree-lenses]: https://doi.org/10.1145/1232420.1232424
-[tnum-paper]: https://arxiv.org/abs/2105.05398
-[wrapped-intervals]: https://doi.org/10.1007/978-3-642-35182-2_9
-[congruences]: https://doi.org/10.1080/00207168908803778
-[bourdoncle-wto]: https://doi.org/10.1007/BFb0039704
-[clmul-gcm]: https://doi.org/10.1016/j.ipl.2010.04.011
-[mula-simd]: https://doi.org/10.1093/comjnl/bxx046
-[decompilation]: https://www.cl.cam.ac.uk/~mom22/decompilation/fmcad12.pdf
-[tree-borrows]: https://iris-project.org/pdfs/2025-pldi-treeborrows.pdf
-[Gillian-Rust]: https://doi.org/10.1145/3729289
-[CN]: https://doi.org/10.1145/3571194
-[Fulminate]: https://doi.org/10.1145/3704879
-[lean-miri]: https://github.com/proofs-rs/lean-miri
-[Miri]: https://github.com/rust-lang/miri
-[MiniRust]: https://github.com/minirust/minirust
-[ucg-moves]: https://github.com/rust-lang/unsafe-code-guidelines/issues/188
-[CompCert]: https://compcert.org/
 [Lean 4]: https://lean-lang.org/papers/lean4.pdf
-[lean-replay]: https://github.com/leanprover/lean4/blob/5045d0056413266e57c625dcd7c365b10e377c52/src/Lean/Replay.lean
-[lean-env]: https://github.com/leanprover/lean4/blob/5045d0056413266e57c625dcd7c365b10e377c52/src/Lean/Environment.lean
-[Bubblewrap]: https://github.com/containers/bubblewrap
-[Landlock]: https://docs.kernel.org/userspace-api/landlock.html
-[seccomp-BPF]: https://docs.kernel.org/userspace-api/seccomp_filter.html
-[rustc]: https://github.com/rust-lang/rust/tree/main/compiler
-[rustc-const-eval]: https://github.com/rust-lang/rust/tree/main/compiler/rustc_const_eval/src/interpret
-[rust-148470]: https://github.com/rust-lang/rust/issues/148470
-[Rust Reference]: https://doc.rust-lang.org/reference/
-[rust-std]: https://doc.rust-lang.org/std/
-[llvm-linkage]: https://llvm.org/docs/LangRef.html#linkage-types
-[rust-security]: https://arxiv.org/abs/2308.15046
-[rust-nation]: https://www.youtube.com/watch?v=QrrH2lcl9ew
-[android-rust]: https://blog.google/security/rust-in-android-move-fast-fix-things/
-[asterinas]: https://asterinas.github.io/2025/06/04/kernel-memory-safety-mission-accomplished.html
-[Fuchsia]: https://fuchsia.dev/
-[starnix-ebpf]: https://fuchsia.googlesource.com/fuchsia/+/823a15538f191b9dbd9ebafaa6ba23220b87d2e1/src/starnix/lib/ebpf/core/src
-[code-verification]: https://github.com/google-deepmind/code-verification
-[refinedc]: https://doi.org/10.1145/3453483.3454036
