@@ -3494,11 +3494,12 @@ private theorem operandDisjoint_span {bodyLocals : List MirTy} {args : List Val}
     (hConc : concretizeLocalsV2 args slots = some ls)
     (hDisj : symOperandDisjointFrom bodyLocals slots dstLid op = true) :
     operandDerefBaseSpanV2 bodyLocals ls m op = none ∧
+    (∀ ws, operandIndexClobberedByV2 bodyLocals ls m ws op = false) ∧
     ((∃ c, op = .constant c ∧ operandCopySpanV2 bodyLocals ls m op = none) ∨
      (∃ src steps, Nat.beq dstLid src = false ∧
        operandCopySpanV2 bodyLocals ls m op = some (.immPath src steps))) := by
   cases op with
-  | constant c => exact ⟨rfl, .inl ⟨c, rfl, rfl⟩⟩
+  | constant c => exact ⟨rfl, fun _ => rfl, .inl ⟨c, rfl, rfl⟩⟩
   | copy p | move p =>
     cases p with
     | mk src proj =>
@@ -3524,7 +3525,7 @@ private theorem operandDisjoint_span {bodyLocals : List MirTy} {args : List Val}
           rw [symGetElem?_eq] at hTy
           cases proj with
           | nil =>
-            refine ⟨rfl, .inr ⟨src, [], hNe, ?_⟩⟩
+            refine ⟨rfl, fun _ => rfl, .inr ⟨src, [], hNe, ?_⟩⟩
             dsimp only [operandCopySpanV2, srcPlaceCopySpanV2]
             rw [hTy, hLsGet]
             cases hKind with
@@ -3536,7 +3537,7 @@ private theorem operandDisjoint_span {bodyLocals : List MirTy} {args : List Val}
             cases hNorm : normalizeImmProjPathV2 baseTy (pr :: rest) with
             | none => rw [hNorm] at hNormSome; cases hNormSome
             | some steps =>
-              refine ⟨?_, .inr ⟨src, steps, hNe, ?_⟩⟩
+              refine ⟨?_, fun _ => ?_, .inr ⟨src, steps, hNe, ?_⟩⟩
               · dsimp only [operandDerefBaseSpanV2]
                 rw [list_any_eq_false_of_all isStaticFieldOrIndexProj _
                   (fun x hx => by
@@ -3545,27 +3546,36 @@ private theorem operandDisjoint_span {bodyLocals : List MirTy} {args : List Val}
                     | deref | downcast _ | index _ | unsupported => cases hx)
                   hStatic]
                 rfl
-              · cases pr with
+              · dsimp only [operandIndexClobberedByV2]
+                exact list_any_eq_false_of_all isStaticFieldOrIndexProj _
+                  (fun x hx => by
+                    cases x with
+                    | field _ _ | constantIndex _ _ _ => rfl
+                    | deref | downcast _ | index _ | unsupported => cases hx)
+                  hStatic
+              · have hRes : resolveIndexProjsV2 bodyLocals ls m (pr :: rest) =
+                    .ok (pr :: rest) := resolveIndexProjsV2_static hStatic
+                cases pr with
                 | field idx fTy =>
                   dsimp only [operandCopySpanV2, srcPlaceCopySpanV2]
                   rw [hTy, hLsGet]
                   cases hKind with
                   | inl hI =>
                     let ⟨_, hEq⟩ := hI; subst hEq
-                    dsimp only; rw [hNorm]; rfl
+                    dsimp only; rw [hRes]; dsimp only; rw [hNorm]; rfl
                   | inr hP =>
                     let ⟨_, hEq⟩ := hP; subst hEq
-                    dsimp only; rw [hNorm]; rfl
+                    dsimp only; rw [hRes]; dsimp only; rw [hNorm]; rfl
                 | constantIndex off minLen fromEnd =>
                   dsimp only [operandCopySpanV2, srcPlaceCopySpanV2]
                   rw [hTy, hLsGet]
                   cases hKind with
                   | inl hI =>
                     let ⟨_, hEq⟩ := hI; subst hEq
-                    dsimp only; rw [hNorm]; rfl
+                    dsimp only; rw [hRes]; dsimp only; rw [hNorm]; rfl
                   | inr hP =>
                     let ⟨_, hEq⟩ := hP; subst hEq
-                    dsimp only; rw [hNorm]; rfl
+                    dsimp only; rw [hRes]; dsimp only; rw [hNorm]; rfl
                 | deref | downcast _ | index _ | unsupported =>
                   cases (bool_and_eq_true_left hStatic)
 
@@ -3588,7 +3598,7 @@ private theorem checkAggregateCopyHazardLoopV2_disjoint {bodyLocals : List MirTy
       bool_and_eq_true_left hAll
     have hTail : restOps.all (symOperandDisjointFrom bodyLocals slots dstLid) = true :=
       bool_and_eq_true_right hAll
-    let ⟨hNoDeref, hSpan⟩ := operandDisjoint_span (m := m) hConc hHead
+    let ⟨hNoDeref, hNoIdx, hSpan⟩ := operandDisjoint_span (m := m) hConc hHead
     have hLen' : restTys.length = restOps.length := Nat.succ.inj hLen
     have hWsNext : ∀ (s : List ImmProjStepV2) (w : CopyPlaceSpanV2),
         w ∈ CopyPlaceSpanV2.immPath dstLid s :: ws →
@@ -3613,10 +3623,13 @@ private theorem checkAggregateCopyHazardLoopV2_disjoint {bodyLocals : List MirTy
           | some none => !ws.isEmpty
           | some (some ptrSpan) =>
             ws.any (fun w => copySpansOverlapV2 w ptrSpan)
+        let indexClobberedByEarlier :=
+          operandIndexClobberedByV2 bodyLocals ls m ws (.constant c)
         if clobberedByEarlier then Except.error FaultKind.unsupported
         else if false && (!ws.isEmpty || isMemoryCopyReprTyV2 fty) then
           Except.error FaultKind.unsupported
         else if ptrClobberedByEarlier then Except.error FaultKind.unsupported
+        else if indexClobberedByEarlier then Except.error FaultKind.unsupported
         else
           match destAggregateSubSpanV2 (.immPath dstLid []) aggTy fty
               isArray idx with
@@ -3662,14 +3675,14 @@ private theorem checkAggregateCopyHazardLoopV2_disjoint {bodyLocals : List MirTy
         dsimp only [operandCopySpanV2] at hSpanEq; cases hSpanEq
       | copy p =>
         dsimp only [checkAggregateCopyHazardLoopV2]
-        rw [hNoDeref, hSpanEq]
+        rw [hNoDeref, hSpanEq, hNoIdx ws]
         dsimp only [destAggregateSubSpanV2]
         rw [ite_bool_false hClob, ite_bool_false rfl, ite_bool_false hSelf]
         exact checkAggregateCopyHazardLoopV2_disjoint hConc (idx + 1) _ restTys
           restOps hLen' (hWsNext _) hTail
       | move p =>
         dsimp only [checkAggregateCopyHazardLoopV2]
-        rw [hNoDeref, hSpanEq]
+        rw [hNoDeref, hSpanEq, hNoIdx ws]
         dsimp only [destAggregateSubSpanV2]
         rw [ite_bool_false hClob, ite_bool_false rfl, ite_bool_false hSelf]
         exact checkAggregateCopyHazardLoopV2_disjoint hConc (idx + 1) _ restTys
@@ -3737,7 +3750,7 @@ private theorem checkAssignCopyHazardV2_of_safe {bodyLocals : List MirTy}
         rw [Bool.not_true]
         dsimp only [symAssignHazardSafe] at hSafe
         rw [hMemCopy, Bool.not_true, Bool.false_or] at hSafe
-        let ⟨_, hSpan⟩ := operandDisjoint_span (m := m) hConc hSafe
+        let ⟨_, _, hSpan⟩ := operandDisjoint_span (m := m) hConc hSafe
         cases hSpan with
         | inl hC => let ⟨_, hEq, _⟩ := hC; cases hEq
         | inr hL =>

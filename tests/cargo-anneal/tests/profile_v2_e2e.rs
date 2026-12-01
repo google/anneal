@@ -5066,3 +5066,68 @@ end Spec
         );
     }
 }
+
+/// Verifies Profile v2 copying a `BackendRepr::Memory` struct
+/// (`isMemoryCopyReprTyV2 = true`) out of a slice reference at a runtime index
+/// (`_7 = copy (*_1)[_8]`): `srcPlaceCopySpanV2` must resolve runtime `.index`
+/// projections and compute the `.slicePtr` byte span so
+/// `checkAssignCopyHazardV2` admits the copy instead of faulting
+/// `.unsupported`. The negative case rejects a spec claiming `load_imm` returns
+/// `1` on out-of-bounds indices.
+#[test]
+fn verifies_profile_v2_slice_struct_copy_and_rejects_wrong_oob() {
+    const SLICE_COPY_LIB: &str = include_str!("fixtures/profile_v2_slice_struct_copy/lib.rs");
+    const SLICE_COPY_SPEC: &str = include_str!("fixtures/profile_v2_slice_struct_copy/Spec.lean");
+    const SLICE_COPY_PROOF: &str = include_str!("fixtures/profile_v2_slice_struct_copy/Proof.lean");
+
+    let dir = TempDir::new().unwrap();
+    let rust_dir = dir.path().join("rust");
+    let lean_dir = dir.path().join("lean");
+    fs::create_dir_all(&rust_dir).unwrap();
+    fs::create_dir_all(&lean_dir).unwrap();
+
+    fs::write(rust_dir.join("lib.rs"), SLICE_COPY_LIB).unwrap();
+    fs::write(lean_dir.join("Spec.lean"), SLICE_COPY_SPEC).unwrap();
+    fs::write(lean_dir.join("Proof.lean"), SLICE_COPY_PROOF).unwrap();
+    let mut request =
+        structs_request(&rust_dir, &lean_dir, "slice_struct_copy_demo", json!({"kind": "crate"}));
+    request["compilation"]["panic"] = json!("abort");
+
+    let ok = run_request(dir.path(), "slice-struct-copy-ok", &request);
+    ok.expect_ok("crate_verified");
+    ok.expect_profile_v2_assumptions();
+    let capture_json: Value = serde_json::from_slice(
+        &fs::read(dir.path().join("artifacts-slice-struct-copy-ok/capture/capture.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(capture_json["program"]["mir_profile_version"], 2, "{capture_json}");
+    let identities: Vec<&str> = capture_json["program"]["bodies"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|b| b["identity"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        identities,
+        vec!["rust-path-v1::load_imm", "rust-path-v1::<Insn as core::clone::Clone>::clone"],
+        "{capture_json}"
+    );
+    let captured_lean =
+        fs::read_to_string(dir.path().join("artifacts-slice-struct-copy-ok/capture/Captured.lean"))
+            .unwrap();
+    for needle in [
+        "Trusted.MirAst.ProjectionElem.deref",
+        "Trusted.MirAst.ProjectionElem.index",
+        "Trusted.MirAst.MirTy.slice",
+        "Trusted.MirAst.MirTy.struct_",
+        "Trusted.MirAst.Operand.copy",
+    ] {
+        assert!(captured_lean.contains(needle), "missing {needle} in:\n{captured_lean}");
+    }
+
+    // Negative: claim `load_imm` returns `1` when `idx >= code.len()`.
+    let bad_spec = SLICE_COPY_SPEC.replacen("BitVec.ofNat 128 0", "BitVec.ofNat 128 1", 1);
+    assert_ne!(bad_spec, SLICE_COPY_SPEC);
+    fs::write(lean_dir.join("Spec.lean"), bad_spec).unwrap();
+    run_request(dir.path(), "slice-struct-copy-wrong-oob", &request).expect_proof_failed();
+}

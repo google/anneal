@@ -3735,7 +3735,9 @@ noncomputable def destOptionSomeSpanV2 (base : CopyPlaceSpanV2)
     | _, _ => none
 
 /-- Compute the `CopyPlaceSpanV2` of a source `Place` against pre-rvalue
-`locals` and `mem`. -/
+`locals` and `mem`, matching `readPlaceV2` and `placeAddrV2` on `.index`,
+`.slicePtr` (`sliceElemAddrV2`), and downcast projections
+(`projectMemoryPlaceV2`). -/
 noncomputable def srcPlaceCopySpanV2 (bodyLocals : List MirTy)
     (locals : List LocalSlot) (mem : MemoryState) (place : Place) :
     Option CopyPlaceSpanV2 :=
@@ -3769,24 +3771,54 @@ noncomputable def srcPlaceCopySpanV2 (bodyLocals : List MirTy)
               (layoutOfTyV2 pt).map (fun lay =>
                 .memRange aid pv.offsetBytes.toNat lay.size)
             else
-              match projectMemoryLayoutV2 pt rest with
-              | .ok (leafTy, subOff) =>
-                (layoutOfTyV2 leafTy).map (fun lay =>
-                  .memRange aid (pv.offsetBytes.toNat + subOff) lay.size)
+              match resolveIndexProjsV2 bodyLocals locals mem rest with
               | .error _ => none
+              | .ok rest' =>
+                match projectMemoryLayoutV2 pt rest' with
+                | .ok (leafTy, subOff) =>
+                  (layoutOfTyV2 leafTy).map (fun lay =>
+                    .memRange aid (pv.offsetBytes.toNat + subOff) lay.size)
+                | .error _ =>
+                  match projectMemoryPlaceV2 mem aid pv.offsetBytes.toNat pt
+                      [] rest' with
+                  | .ok (leafTy, off) =>
+                    (layoutOfTyV2 leafTy).map (fun lay =>
+                      .memRange aid off lay.size)
+                  | .error _ => none
+        | some (.slicePtr p len) =>
+          match pt with
+          | .slice elem =>
+            match resolveIndexProjsV2 bodyLocals locals mem rest with
+            | .error _ => none
+            | .ok rest' =>
+              match sliceElemAddrV2 mem elem p len.toNat rest' with
+              | .ok (leafTy, aid, off) =>
+                (layoutOfTyV2 leafTy).map (fun lay =>
+                  .memRange aid off lay.size)
+              | .error _ => none
+          | _ => none
         | _ => none
       | _ => none
     | projs =>
-      match slot with
-      | .indirect mplace =>
-        match projectMemoryLayoutV2 baseTy projs with
-        | .ok (leafTy, subOff) =>
-          (layoutOfTyV2 leafTy).map (fun lay =>
-            .memRange mplace.allocId (mplace.offset + subOff) lay.size)
-        | .error _ => none
-      | .immediate _ | .partialTuple _ =>
-        (normalizeImmProjPathV2 baseTy projs).map (.immPath place.localId ·)
-      | .dead => none
+      match resolveIndexProjsV2 bodyLocals locals mem projs with
+      | .error _ => none
+      | .ok projs' =>
+        match slot with
+        | .indirect mplace =>
+          match projectMemoryLayoutV2 baseTy projs' with
+          | .ok (leafTy, subOff) =>
+            (layoutOfTyV2 leafTy).map (fun lay =>
+              .memRange mplace.allocId (mplace.offset + subOff) lay.size)
+          | .error _ =>
+            match projectMemoryPlaceV2 mem mplace.allocId mplace.offset baseTy
+                [] projs' with
+            | .ok (leafTy, off) =>
+              (layoutOfTyV2 leafTy).map (fun lay =>
+                .memRange mplace.allocId off lay.size)
+            | .error _ => none
+        | .immediate _ | .partialTuple _ =>
+          (normalizeImmProjPathV2 baseTy projs').map (.immPath place.localId ·)
+        | .dead => none
   | _, _ => none
 
 /-- Compute the `CopyPlaceSpanV2` of an `Operand` (`none` for `.constant`). -/
@@ -3813,6 +3845,25 @@ noncomputable def operandDerefBaseSpanV2 (bodyLocals : List MirTy)
       none
   | .constant _ => none
 
+/-- Check whether any runtime `.index idxLocal` local read while evaluating
+`op` is overwritten by an earlier field write in `writtenSpans`. Fails closed
+(`true`) whenever `writtenSpans` is non-empty and an index local has an
+unresolved storage span (`none`). -/
+noncomputable def operandIndexClobberedByV2 (bodyLocals : List MirTy)
+    (locals : List LocalSlot) (mem : MemoryState)
+    (writtenSpans : List CopyPlaceSpanV2) : Operand → Bool
+  | .copy p | .move p =>
+    p.projection.any fun elem =>
+      match elem with
+      | .index idxLid =>
+        match srcPlaceCopySpanV2 bodyLocals locals mem
+            { localId := idxLid, projection := [] } with
+        | none => !writtenSpans.isEmpty
+        | some idxSpan =>
+          writtenSpans.any (fun w => copySpansOverlapV2 w idxSpan)
+      | _ => false
+  | .constant _ => false
+
 /-- Walk aggregate operands left-to-right matching `rustc`'s `write_aggregate`
 (`compiler/rustc_const_eval/src/interpret/step.rs:334-340`, `rust-lang/rust`
 `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`):
@@ -3827,14 +3878,14 @@ and vendored `lean-miri`'s `Miri.Interpreter.writeAggregate`
 (`anneal/vendor/lean-miri/Miri/Interpreter/Aggregate.lean:42-74`, commit
 `c92d1d9754c9dd585b6b9d6949ae67e5e4665d6a`), which loops over
 `[:operands.size]` and executes `h.copyOpNoValidate choice operand field false`.
-If an earlier field write `writtenSpans` overlaps either a later operand's
-source span or the pointer local read by a later `.deref` operand, fail closed
-with `.error .unsupported`; if operand `idx` overlaps its own destination field
-span and `isMemoryCopyReprTyV2 fieldTy`, fault `.error .undefined`
-(`copy_nonoverlapping` UB). A non-constant operand whose source span cannot be
-resolved also fails closed with `.error .unsupported` whenever either check
-could apply (an earlier field was written, or `fieldTy` copies through
-memory). -/
+If an earlier field write `writtenSpans` overlaps a later operand's source
+span, the pointer local read by a later `.deref` operand, or any runtime
+`.index` local read by a later operand, fail closed with `.error .unsupported`;
+if operand `idx` overlaps its own destination field span and
+`isMemoryCopyReprTyV2 fieldTy`, fault `.error .undefined` (`copy_nonoverlapping`
+UB). A non-constant operand whose source span cannot be resolved also fails
+closed with `.error .unsupported` whenever either check could apply (an earlier
+field was written, or `fieldTy` copies through memory). -/
 noncomputable def checkAggregateCopyHazardLoopV2 (bodyLocals : List MirTy)
     (locals : List LocalSlot) (mem : MemoryState) (baseSpan : CopyPlaceSpanV2)
     (aggTy : MirTy) (isArray : Bool) (idx : Nat)
@@ -3858,12 +3909,16 @@ noncomputable def checkAggregateCopyHazardLoopV2 (bodyLocals : List MirTy)
       | some none => !writtenSpans.isEmpty
       | some (some ptrSpan) =>
         writtenSpans.any (fun w => copySpansOverlapV2 w ptrSpan)
+    let indexClobberedByEarlier :=
+      operandIndexClobberedByV2 bodyLocals locals mem writtenSpans op
     if clobberedByEarlier then
       .error .unsupported
     else if unresolved &&
         (!writtenSpans.isEmpty || isMemoryCopyReprTyV2 fieldTy) then
       .error .unsupported
     else if ptrClobberedByEarlier then
+      .error .unsupported
+    else if indexClobberedByEarlier then
       .error .unsupported
     else
       match destAggregateSubSpanV2 baseSpan aggTy fieldTy isArray idx with

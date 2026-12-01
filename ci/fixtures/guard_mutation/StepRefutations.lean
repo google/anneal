@@ -5412,4 +5412,158 @@ theorem positive_step_v2_write_deref_projected_and_slice_readonly_zst :
       .ok (slice1Locs, shared1Mem) :=
   ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
+/-! ## `srcPlaceCopySpanV2` parity with `readPlaceV2` / `placeAddrV2` -/
+
+private def scsPairTy : MirTy :=
+  .struct_ ⟨941, 8, 2, [0, 4]⟩ [.int .i32 false, .int .i32 false]
+
+private def scsPairMem : MemoryState :=
+  { allocations :=
+      [{ allocId := 1, bytes := List.replicate 16 (.init 0 none),
+         alignLog2 := 2, live := true, mutability := .mut }],
+    nextAllocId := 2 }
+
+private def scsIdxVal (n : Nat) : Val :=
+  .scalar ⟨.isize, false, BitVec.ofNat 128 n⟩
+
+private def scsVecTy : MirTy := .vec (.int .i8 false)
+
+private def scsOptVecTy : MirTy := .option scsVecTy
+
+private def scsOptVecMem : MemoryState :=
+  { allocations :=
+      [{ allocId := 1, bytes := List.replicate 48 (.init 0 none),
+         alignLog2 := 3, live := true, mutability := .mut }],
+    nextAllocId := 2 }
+
+/-- Guard `step_v2_src_span_slice_ptr`: `srcPlaceCopySpanV2` resolves a
+runtime-indexed `.slicePtr` element (`(*_1)[_2]`) via `resolveIndexProjsV2`
+and `sliceElemAddrV2`, permitting disjoint copies of a `MemoryCopy` struct
+while rejecting self-overlapping copies as `.undefined`. -/
+theorem refute_step_v2_src_span_slice_ptr :
+    let bodyLocs : List MirTy :=
+      [scsPairTy, .ref .mut (.slice scsPairTy), .int .isize false]
+    let locs : List LocalSlot :=
+      [ .immediate none,
+        .immediate (some (.slicePtr ⟨some 1, 0, .isize⟩ 2)),
+        .immediate (some (scsIdxVal 1)) ]
+    let src : Place := ⟨1, [.deref, .index 2]⟩
+    srcPlaceCopySpanV2 bodyLocs locs scsPairMem src =
+      some (.memRange 1 8 8) ∧
+    checkAssignCopyHazardV2 bodyLocs locs scsPairMem (.local 0) scsPairTy
+        (.use (.copy src)) = .ok () ∧
+    checkAssignCopyHazardV2 bodyLocs locs scsPairMem
+        (.derefSlice scsPairTy 1 0) scsPairTy (.use (.copy src)) = .ok () ∧
+    checkAssignCopyHazardV2 bodyLocs locs scsPairMem
+        (.derefSlice scsPairTy 1 8) scsPairTy (.use (.copy src)) =
+      .error .undefined ∧
+    -- OOB and dead index fail closed to `none` / `.error .unsupported`.
+    srcPlaceCopySpanV2 bodyLocs
+        [.immediate none, .immediate (some (.slicePtr ⟨some 1, 0, .isize⟩ 2)),
+         .immediate (some (scsIdxVal 2))] scsPairMem src = none ∧
+    srcPlaceCopySpanV2 bodyLocs
+        [.immediate none, .immediate (some (.slicePtr ⟨some 1, 0, .isize⟩ 2)),
+         .dead] scsPairMem src = none :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+/-- Guard `step_v2_agg_index_clobber`: `checkAggregateCopyHazardLoopV2` fails
+closed with `.unsupported` when an earlier Aggregate field write overwrites an
+indirect `.index` local read by a later operand (whereas disjoint writes
+succeed). -/
+theorem refute_step_v2_agg_index_clobber :
+    let arrTy : MirTy := .array scsPairTy 2
+    let pairStructTy : MirTy :=
+      .struct_ ⟨942, 16, 3, [0, 8]⟩ [.int .isize false, scsPairTy]
+    let bodyLocs : List MirTy := [pairStructTy, arrTy, .int .isize false]
+    let mem : MemoryState := {
+      allocations := [
+        { allocId := 1, bytes := List.replicate 16 (.init 0 none),
+          alignLog2 := 2, live := true, mutability := .mut },
+        { allocId := 2, bytes := List.replicate 16 (.init 0 none),
+          alignLog2 := 3, live := true, mutability := .mut },
+        { allocId := 3, bytes := List.replicate 16 (.init 0 none),
+          alignLog2 := 3, live := true, mutability := .mut }
+      ],
+      nextAllocId := 4
+    }
+    let locs : List LocalSlot :=
+      [.immediate none, .indirect ⟨1, 0⟩, .indirect ⟨3, 0⟩]
+    let rv : Rvalue := .aggregateStruct pairStructTy [
+      .constant ⟨.int .isize false, .scalar 5⟩,
+      .copy ⟨1, [.index 2]⟩
+    ]
+    -- Writing field 0 into alloc 3 overwrites local 2 (`_i`) before operand 1.
+    checkAssignCopyHazardV2 bodyLocs locs mem
+        (.deref pairStructTy ⟨16, 3⟩ ⟨some 3, 0, .isize⟩) pairStructTy rv =
+      .error .unsupported ∧
+    -- Dead index local also fails closed once earlier fields are written.
+    checkAssignCopyHazardV2 bodyLocs
+        [.immediate none, .indirect ⟨1, 0⟩, .dead] mem
+        (.deref pairStructTy ⟨16, 3⟩ ⟨some 2, 0, .isize⟩) pairStructTy rv =
+      .error .unsupported ∧
+    -- Disjoint aggregate destination succeeds.
+    checkAssignCopyHazardV2 bodyLocs locs mem
+        (.deref pairStructTy ⟨16, 3⟩ ⟨some 2, 0, .isize⟩) pairStructTy rv =
+      .ok () :=
+  ⟨rfl, rfl, rfl⟩
+
+/-- Guard `step_v2_src_span_deref_index`: `srcPlaceCopySpanV2` resolves a
+runtime `.index` projection below a sized `.deref` (`(*_1)[_2]`). -/
+theorem refute_step_v2_src_span_deref_index :
+    let arrTy : MirTy := .array scsPairTy 2
+    let bodyLocs : List MirTy := [scsPairTy, .ref .mut arrTy, .int .isize false]
+    let locs : List LocalSlot :=
+      [ .immediate none,
+        .immediate (some (.ptr ⟨some 1, 0, .isize⟩)),
+        .immediate (some (scsIdxVal 1)) ]
+    let src : Place := ⟨1, [.deref, .index 2]⟩
+    srcPlaceCopySpanV2 bodyLocs locs scsPairMem src =
+      some (.memRange 1 8 8) ∧
+    checkAssignCopyHazardV2 bodyLocs locs scsPairMem (.local 0) scsPairTy
+        (.use (.copy src)) = .ok () ∧
+    checkAssignCopyHazardV2 bodyLocs locs scsPairMem
+        (.derefProjected arrTy ⟨16, 2⟩ scsPairTy 8 ⟨some 1, 0, .isize⟩)
+        scsPairTy (.use (.copy src)) = .error .undefined :=
+  ⟨rfl, rfl, rfl⟩
+
+/-- Guard `step_v2_src_span_deref_downcast`: `srcPlaceCopySpanV2` resolves a
+`.downcast` projection below a sized `.deref` via `projectMemoryPlaceV2`. -/
+theorem refute_step_v2_src_span_deref_downcast :
+    let bodyLocs : List MirTy := [scsVecTy, .ref .mut scsOptVecTy]
+    let locs : List LocalSlot :=
+      [.immediate none, .immediate (some (.ptr ⟨some 1, 0, .isize⟩))]
+    let src : Place := ⟨1, [.deref, .downcast 1, .field 0 scsVecTy]⟩
+    srcPlaceCopySpanV2 bodyLocs locs scsOptVecMem src =
+      some (.memRange 1 0 24) ∧
+    checkAssignCopyHazardV2 bodyLocs locs scsOptVecMem (.local 0) scsVecTy
+        (.use (.copy src)) = .ok () ∧
+    checkAssignCopyHazardV2 bodyLocs locs scsOptVecMem
+        (.derefProjected scsOptVecTy ⟨24, 3⟩ scsVecTy 0 ⟨some 1, 0, .isize⟩)
+        scsVecTy (.use (.copy src)) = .error .undefined :=
+  ⟨rfl, rfl, rfl⟩
+
+/-- Guard `step_v2_src_span_local_index`: `srcPlaceCopySpanV2` resolves a
+runtime `.index` projection on both immediate and indirect local arrays. -/
+theorem refute_step_v2_src_span_local_index :
+    let arrTy : MirTy := .array scsPairTy 2
+    let bodyLocs : List MirTy := [scsPairTy, arrTy, .int .isize false]
+    let immLocs : List LocalSlot :=
+      [.immediate none, .immediate none, .immediate (some (scsIdxVal 1))]
+    let indLocs : List LocalSlot :=
+      [.immediate none, .indirect ⟨1, 0⟩, .immediate (some (scsIdxVal 1))]
+    let src : Place := ⟨1, [.index 2]⟩
+    srcPlaceCopySpanV2 bodyLocs immLocs emptyMemory src =
+      some (.immPath 1 [.index 1]) ∧
+    checkAssignCopyHazardV2 bodyLocs immLocs emptyMemory (.local 0) scsPairTy
+        (.use (.copy src)) = .ok () ∧
+    checkAssignCopyHazardV2 bodyLocs immLocs emptyMemory
+        (.localProj 1 arrTy [.constantIndex 1 2 false]) scsPairTy
+        (.use (.copy src)) = .error .undefined ∧
+    srcPlaceCopySpanV2 bodyLocs indLocs scsPairMem src =
+      some (.memRange 1 8 8) ∧
+    checkAssignCopyHazardV2 bodyLocs indLocs scsPairMem
+        (.indirectProj scsPairTy ⟨1, 0⟩ 8) scsPairTy (.use (.copy src)) =
+      .error .undefined :=
+  ⟨rfl, rfl, rfl, rfl, rfl⟩
+
 end GuardMutation

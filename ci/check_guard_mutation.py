@@ -9863,6 +9863,124 @@ MIR_SEMANTICS_GUARDS: tuple[MirSemanticsGuard, ...] = (
         theorem_name="refute_step_v2_assign_hazard_option_some",
         needs_wf_helper=False,
     ),
+    MirSemanticsGuard(
+        guard_id="step_v2_src_span_slice_ptr",
+        target_file="trusted/lean/Trusted/MirSemantics/Step.lean",
+        target_module="Trusted/MirSemantics/Step",
+        description=(
+            "srcPlaceCopySpanV2 resolves runtime-indexed .slicePtr elements"
+        ),
+        anchor=(
+            "        | some (.slicePtr p len) =>\n"
+            "          match pt with\n"
+            "          | .slice elem =>\n"
+            "            match resolveIndexProjsV2 bodyLocals locals mem rest with\n"
+            "            | .error _ => none\n"
+            "            | .ok rest' =>\n"
+            "              match sliceElemAddrV2 mem elem p len.toNat rest' with\n"
+            "              | .ok (leafTy, aid, off) =>\n"
+            "                (layoutOfTyV2 leafTy).map (fun lay =>\n"
+            "                  .memRange aid off lay.size)\n"
+            "              | .error _ => none\n"
+            "          | _ => none"
+        ),
+        replacement="        | some (.slicePtr _ _) => none",
+        fixture_module="StepRefutations",
+        theorem_name="refute_step_v2_src_span_slice_ptr",
+        needs_wf_helper=False,
+    ),
+    MirSemanticsGuard(
+        guard_id="step_v2_agg_index_clobber",
+        target_file="trusted/lean/Trusted/MirSemantics/Step.lean",
+        target_module="Trusted/MirSemantics/Step",
+        description=(
+            "checkAggregateCopyHazardLoopV2 fails closed with .unsupported when "
+            "an earlier Aggregate field write overlaps a runtime .index local "
+            "read by a later operand"
+        ),
+        anchor=(
+            "    else if indexClobberedByEarlier then\n"
+            "      .error .unsupported"
+        ),
+        replacement=(
+            "    else if false then\n"
+            "      .error .unsupported"
+        ),
+        fixture_module="StepRefutations",
+        theorem_name="refute_step_v2_agg_index_clobber",
+        needs_wf_helper=False,
+    ),
+    MirSemanticsGuard(
+        guard_id="step_v2_src_span_deref_index",
+        target_file="trusted/lean/Trusted/MirSemantics/Step.lean",
+        target_module="Trusted/MirSemantics/Step",
+        description=(
+            "srcPlaceCopySpanV2 resolves runtime .index projections below sized .deref"
+        ),
+        anchor=(
+            "            else\n"
+            "              match resolveIndexProjsV2 bodyLocals locals mem rest with\n"
+            "              | .error _ => none\n"
+            "              | .ok rest' =>\n"
+            "                match projectMemoryLayoutV2 pt rest' with"
+        ),
+        replacement=(
+            "            else\n"
+            "              match (Except.ok rest : Except FaultKind (List ProjectionElem)) with\n"
+            "              | .error _ => none\n"
+            "              | .ok rest' =>\n"
+            "                match projectMemoryLayoutV2 pt rest' with"
+        ),
+        fixture_module="StepRefutations",
+        theorem_name="refute_step_v2_src_span_deref_index",
+        needs_wf_helper=False,
+    ),
+    MirSemanticsGuard(
+        guard_id="step_v2_src_span_deref_downcast",
+        target_file="trusted/lean/Trusted/MirSemantics/Step.lean",
+        target_module="Trusted/MirSemantics/Step",
+        description=(
+            "srcPlaceCopySpanV2 resolves downcast projections below sized .deref"
+        ),
+        anchor=(
+            "                | .error _ =>\n"
+            "                  match projectMemoryPlaceV2 mem aid pv.offsetBytes.toNat pt\n"
+            "                      [] rest' with\n"
+            "                  | .ok (leafTy, off) =>\n"
+            "                    (layoutOfTyV2 leafTy).map (fun lay =>\n"
+            "                      .memRange aid off lay.size)\n"
+            "                  | .error _ => none"
+        ),
+        replacement="                | .error _ => none",
+        fixture_module="StepRefutations",
+        theorem_name="refute_step_v2_src_span_deref_downcast",
+        needs_wf_helper=False,
+    ),
+    MirSemanticsGuard(
+        guard_id="step_v2_src_span_local_index",
+        target_file="trusted/lean/Trusted/MirSemantics/Step.lean",
+        target_module="Trusted/MirSemantics/Step",
+        description=(
+            "srcPlaceCopySpanV2 resolves runtime .index projections on non-deref locals"
+        ),
+        anchor=(
+            "    | projs =>\n"
+            "      match resolveIndexProjsV2 bodyLocals locals mem projs with\n"
+            "      | .error _ => none\n"
+            "      | .ok projs' =>\n"
+            "        match slot with"
+        ),
+        replacement=(
+            "    | projs =>\n"
+            "      match (Except.ok projs : Except FaultKind (List ProjectionElem)) with\n"
+            "      | .error _ => none\n"
+            "      | .ok projs' =>\n"
+            "        match slot with"
+        ),
+        fixture_module="StepRefutations",
+        theorem_name="refute_step_v2_src_span_local_index",
+        needs_wf_helper=False,
+    ),
 )
 
 

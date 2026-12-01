@@ -1498,7 +1498,8 @@ private theorem evalStepV2_assign_copy_deref_proj {p : Program}
       unfold destCopySpanV2 srcPlaceCopySpanV2; dsimp only
       rw [hDstSlot, hPtrTy, hSlot]; dsimp only
       rw [hAid]; dsimp only
-      rw [ib_false projs.isEmpty hNe, hProj]; dsimp only
+      rw [ib_false projs.isEmpty hNe, hRes]; dsimp only
+      rw [hProj]; dsimp only
       rw [hLeafLay]; rfl
   rw [writePlaceV2_local] at hWp
   rw [evalStepV2_stmt rfl hB hBB hSt]
