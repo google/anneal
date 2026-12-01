@@ -1,0 +1,26 @@
+# Copyright 2026 The Fuchsia Authors
+#
+# Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+# <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+# license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+# This file may not be copied, modified, or distributed except according to
+# those terms.
+
+[package]
+name = "anneal-ffi-check"
+version = "0.0.0"
+edition = "2021"
+publish = false
+description = "Checks C/C++ to Rust FFI layout, ABI passing, and unwind safety"
+license = "BSD-2-Clause OR Apache-2.0 OR MIT"
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "anneal-ffi-check"
+path = "src/main.rs"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

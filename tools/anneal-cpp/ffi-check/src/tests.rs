@@ -1,0 +1,1315 @@
+// Copyright 2026 The Fuchsia Authors
+//
+// Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+// <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+// license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+// This file may not be copied, modified, or distributed except according to
+// those terms.
+
+//! Comprehensive positive and negative unit tests for `anneal-ffi-check`.
+
+use std::collections::BTreeMap;
+
+use crate::{
+    check_ffi, emit_lean_parity, parse_cpp_bundle, parse_print_type_sizes,
+    parse_rust_descriptor_json, print_type_sizes::TypeSizeKind, verify_ffi_inputs, DiagnosticCode,
+    PaddingKind, PaddingResolution,
+};
+
+// Real `anneal-clang-dump` schema v1 JSON bundle modeled on `pos_struct_ptr`.
+const C11_PAIR_BUNDLE: &str = r#"{
+  "schema_version": 1,
+  "tu_main_file": "pos_struct_ptr.c",
+  "target_triple": "x86_64-unknown-linux-gnu",
+  "lang_policy": {
+    "char_is_signed": true,
+    "exceptions_enabled": false,
+    "fast_math": false,
+    "is_cplusplus": false,
+    "lang_standard": "c11",
+    "pointer_width_bits": 64,
+    "signed_overflow": "iso_ub",
+    "strict_aliasing": true
+  },
+  "records": [
+    {
+      "align_bytes": 4,
+      "fields": [
+        {
+          "bit_width": null,
+          "name": "lo",
+          "offset_bits": 0,
+          "ty": {
+            "bits": 32,
+            "is_char_like": false,
+            "kind": "int",
+            "signed": false
+          }
+        },
+        {
+          "bit_width": null,
+          "name": "hi",
+          "offset_bits": 32,
+          "ty": {
+            "bits": 16,
+            "is_char_like": false,
+            "kind": "int",
+            "signed": false
+          }
+        }
+      ],
+      "id": "struct.pair",
+      "is_union": false,
+      "name": "pair",
+      "size_bytes": 8
+    }
+  ],
+  "functions": [
+    {
+      "abi_witness": {
+        "cc": "c",
+        "param_passing": [
+          { "kind": "direct_ptr" },
+          { "kind": "direct_ptr" }
+        ],
+        "return_passing": { "bits": 32, "kind": "direct_int" }
+      },
+      "is_definition": true,
+      "is_extern_c": true,
+      "is_variadic": false,
+      "params": [
+        {
+          "name": "dst",
+          "ty": {
+            "is_const": false,
+            "is_restrict": false,
+            "kind": "ptr",
+            "may_alias": false,
+            "pointee": { "id": "struct.pair", "kind": "record" }
+          }
+        },
+        {
+          "name": "src",
+          "ty": {
+            "is_const": true,
+            "is_restrict": false,
+            "kind": "ptr",
+            "may_alias": false,
+            "pointee": { "id": "struct.pair", "kind": "record" }
+          }
+        }
+      ],
+      "return_ty": {
+        "bits": 32,
+        "is_char_like": false,
+        "kind": "int",
+        "signed": false
+      },
+      "symbol": "mix",
+      "unmangled_name": "mix"
+    }
+  ]
+}"#;
+
+// Verbatim `rustc -Z print-type-sizes` output captured from nightly rustc.
+const REAL_PRINT_TYPE_SIZES: &str = "\
+print-type-size type: `Padded`: 12 bytes, alignment: 4 bytes
+print-type-size     field `.tag`: 1 bytes
+print-type-size     padding: 3 bytes
+print-type-size     field `.val`: 4 bytes, alignment: 4 bytes
+print-type-size     field `.tail`: 1 bytes
+print-type-size     end padding: 3 bytes
+print-type-size type: `Packed`: 9 bytes, alignment: 1 bytes
+print-type-size     field `.tag`: 1 bytes
+print-type-size     field `.val`: 8 bytes
+print-type-size type: `ExplicitPad`: 8 bytes, alignment: 4 bytes
+print-type-size     field `.tag`: 1 bytes
+print-type-size     field `._pad0`: 3 bytes
+print-type-size     field `.val`: 4 bytes
+print-type-size type: `U`: 8 bytes, alignment: 8 bytes
+print-type-size     variant `U`: 8 bytes
+print-type-size         field `.a`: 4 bytes
+print-type-size         field `.b`: 8 bytes, offset: 0 bytes, alignment: 8 bytes
+print-type-size type: `SmallEnum`: 2 bytes, alignment: 2 bytes
+print-type-size     discriminant: 2 bytes
+print-type-size     variant `A`: 0 bytes
+print-type-size     variant `B`: 0 bytes
+";
+
+fn has_code(diags: &[crate::Diagnostic], code: DiagnosticCode) -> bool {
+    diags.iter().any(|d| d.code == code)
+}
+
+#[test]
+fn positive_c11_pair_with_maybe_uninit_tail_padding_and_lean_export() {
+    let rust_json = r#"{
+      "schema_version": 1,
+      "target_triple": "x86_64-unknown-linux-gnu",
+      "pointer_width_bits": 64,
+      "c_char_is_signed": true,
+      "c_long_bits": 64,
+      "records": [
+        {
+          "rust_name": "Pair",
+          "cpp_record": "struct.pair",
+          "repr": "C",
+          "is_packed": false,
+          "is_union": false,
+          "size_bytes": 8,
+          "align_bytes": 4,
+          "fields": [
+            {
+              "name": "lo",
+              "offset_bytes": 0,
+              "size_bytes": 4,
+              "ty": { "kind": "int", "bits": 32, "signed": false }
+            },
+            {
+              "name": "hi",
+              "offset_bytes": 4,
+              "size_bytes": 2,
+              "ty": { "kind": "int", "bits": 16, "signed": false }
+            },
+            {
+              "name": "_pad",
+              "offset_bytes": 6,
+              "size_bytes": 2,
+              "ty": { "kind": "maybe_uninit_bytes", "len": 2 }
+            }
+          ]
+        }
+      ],
+      "functions": [
+        {
+          "rust_name": "mix",
+          "cpp_symbol": "mix",
+          "abi": "C",
+          "is_variadic": false,
+          "return_ty": { "kind": "int", "bits": 32, "signed": false },
+          "params": [
+            {
+              "name": "dst",
+              "ty": {
+                "kind": "ptr",
+                "is_const": false,
+                "pointee": { "kind": "record", "name": "Pair" }
+              }
+            },
+            {
+              "name": "src",
+              "ty": {
+                "kind": "ptr",
+                "is_const": true,
+                "pointee": { "kind": "record", "name": "Pair" }
+              }
+            }
+          ],
+          "abi_witness": {
+            "return_passing": { "kind": "direct_int", "bits": 32 },
+            "param_passing": [
+              { "kind": "direct_ptr" },
+              { "kind": "direct_ptr" }
+            ]
+          }
+        }
+      ]
+    }"#;
+
+    let outcome = verify_ffi_inputs(C11_PAIR_BUNDLE, Some(rust_json), None, &BTreeMap::new())
+        .expect("valid inputs");
+    assert!(outcome.report.ok, "unexpected diagnostics: {:?}", outcome.report);
+    assert_eq!(outcome.report.records_checked, 1);
+    assert_eq!(outcome.report.functions_checked, 1);
+    assert_eq!(outcome.report.padding_regions.len(), 1);
+    assert_eq!(outcome.report.padding_regions[0].kind, PaddingKind::Tail);
+    assert_eq!(outcome.report.padding_regions[0].start_byte, 6);
+    assert_eq!(outcome.report.padding_regions[0].end_byte, 8);
+    assert_eq!(
+        outcome.report.padding_regions[0].resolution,
+        PaddingResolution::CoveredByMaybeUninit
+    );
+
+    let json_out = outcome.report.to_json_pretty().expect("json");
+    assert!(json_out.contains("\"ok\": true"));
+    let human_out = outcome.report.format_human();
+    assert!(human_out.contains("anneal-ffi-check: PASS"));
+
+    let lean = emit_lean_parity(
+        "Anneal.FfiParity",
+        &outcome.report.target_triple,
+        &outcome.matched_records,
+    )
+    .expect("lean emit");
+    assert!(lean.contains("public import Trusted.CppAst"));
+    assert!(lean.contains("public import Anneal.RepAlgebra"));
+    assert!(lean.contains("def cppRecord_Pair : CppRecordDef"));
+    assert!(lean.contains("isConst := false"));
+    assert!(lean.contains("def rustGeom_Pair : Geometry Nat"));
+    assert!(lean.contains("alignLog2 := 2"));
+    assert!(lean.contains("theorem Pair_layout_parity :"));
+    assert!(lean.contains("exact ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩"));
+}
+
+#[test]
+fn detects_exposed_interior_and_tail_padding_and_accepts_unread_ranges() {
+    let cpp = r#"{
+      "schema_version": 1,
+      "tu_main_file": "padded.c",
+      "target_triple": "x86_64-unknown-linux-gnu",
+      "lang_policy": {
+        "char_is_signed": true,
+        "exceptions_enabled": false,
+        "fast_math": false,
+        "is_cplusplus": false,
+        "lang_standard": "c11",
+        "pointer_width_bits": 64,
+        "signed_overflow": "iso_ub",
+        "strict_aliasing": true
+      },
+      "records": [
+        {
+          "id": "struct.Padded",
+          "name": "Padded",
+          "is_union": false,
+          "size_bytes": 12,
+          "align_bytes": 4,
+          "fields": [
+            {
+              "name": "tag",
+              "offset_bits": 0,
+              "bit_width": null,
+              "ty": { "kind": "int", "bits": 8, "signed": false, "is_char_like": true }
+            },
+            {
+              "name": "val",
+              "offset_bits": 32,
+              "bit_width": null,
+              "ty": { "kind": "int", "bits": 32, "signed": false, "is_char_like": false }
+            },
+            {
+              "name": "tail",
+              "offset_bits": 64,
+              "bit_width": null,
+              "ty": { "kind": "int", "bits": 8, "signed": false, "is_char_like": true }
+            }
+          ]
+        }
+      ],
+      "functions": []
+    }"#;
+
+    // Missing padding coverage -> flags BOTH interior [1..4) and tail [9..12).
+    let rust_exposed = r#"{
+      "schema_version": 1,
+      "target_triple": "x86_64-unknown-linux-gnu",
+      "pointer_width_bits": 64,
+      "c_char_is_signed": true,
+      "records": [
+        {
+          "rust_name": "Padded",
+          "cpp_record": "struct.Padded",
+          "repr": "C",
+          "size_bytes": 12,
+          "align_bytes": 4,
+          "fields": [
+            { "name": "tag", "offset_bytes": 0, "size_bytes": 1, "ty": { "kind": "int", "bits": 8, "signed": false } },
+            { "name": "val", "offset_bytes": 4, "size_bytes": 4, "ty": { "kind": "int", "bits": 32, "signed": false } },
+            { "name": "tail", "offset_bytes": 8, "size_bytes": 1, "ty": { "kind": "int", "bits": 8, "signed": false } }
+          ]
+        }
+      ]
+    }"#;
+
+    let bundle = parse_cpp_bundle(cpp).unwrap();
+    let desc = parse_rust_descriptor_json(rust_exposed).unwrap();
+    let res = check_ffi(&bundle, &desc);
+    assert!(!res.report.ok);
+    assert!(has_code(&res.report.diagnostics, DiagnosticCode::InteriorPaddingExposed));
+    assert!(has_code(&res.report.diagnostics, DiagnosticCode::TailPaddingExposed));
+
+    // Declaring both padding ranges unread passes cleanly.
+    let rust_unread = r#"{
+      "schema_version": 1,
+      "target_triple": "x86_64-unknown-linux-gnu",
+      "pointer_width_bits": 64,
+      "c_char_is_signed": true,
+      "records": [
+        {
+          "rust_name": "Padded",
+          "cpp_record": "struct.Padded",
+          "repr": "C",
+          "size_bytes": 12,
+          "align_bytes": 4,
+          "fields": [
+            { "name": "tag", "offset_bytes": 0, "size_bytes": 1, "ty": { "kind": "int", "bits": 8, "signed": false } },
+            { "name": "val", "offset_bytes": 4, "size_bytes": 4, "ty": { "kind": "int", "bits": 32, "signed": false } },
+            { "name": "tail", "offset_bytes": 8, "size_bytes": 1, "ty": { "kind": "int", "bits": 8, "signed": false } }
+          ],
+          "unread_padding_ranges": [
+            { "start_byte": 1, "end_byte": 4 },
+            { "start_byte": 9, "end_byte": 12 }
+          ]
+        }
+      ]
+    }"#;
+    let desc_unread = parse_rust_descriptor_json(rust_unread).unwrap();
+    let res_ok = check_ffi(&bundle, &desc_unread);
+    assert!(res_ok.report.ok, "diagnostics: {:?}", res_ok.report.diagnostics);
+    assert_eq!(res_ok.report.padding_regions.len(), 2);
+    assert_eq!(res_ok.report.padding_regions[0].resolution, PaddingResolution::DeclaredUnread);
+
+    // Overlapping a MaybeUninit padding field with a live C value byte fails.
+    let rust_overlap = r#"{
+      "schema_version": 1,
+      "target_triple": "x86_64-unknown-linux-gnu",
+      "pointer_width_bits": 64,
+      "c_char_is_signed": true,
+      "records": [
+        {
+          "rust_name": "Padded",
+          "cpp_record": "struct.Padded",
+          "repr": "C",
+          "size_bytes": 12,
+          "align_bytes": 4,
+          "fields": [
+            { "name": "tag", "offset_bytes": 0, "size_bytes": 1, "ty": { "kind": "int", "bits": 8, "signed": false } },
+            { "name": "_bad_pad", "offset_bytes": 1, "size_bytes": 4, "ty": { "kind": "maybe_uninit_bytes", "len": 4 } },
+            { "name": "val", "offset_bytes": 4, "size_bytes": 4, "ty": { "kind": "int", "bits": 32, "signed": false } },
+            { "name": "tail", "offset_bytes": 8, "size_bytes": 1, "ty": { "kind": "int", "bits": 8, "signed": false } }
+          ],
+          "unread_padding_ranges": [
+            { "start_byte": 9, "end_byte": 12 }
+          ]
+        }
+      ]
+    }"#;
+    let desc_ov = parse_rust_descriptor_json(rust_overlap).unwrap();
+    let res_ov = check_ffi(&bundle, &desc_ov);
+    assert!(has_code(&res_ov.report.diagnostics, DiagnosticCode::PaddingOverlapsValue));
+}
+
+#[test]
+fn detects_geometry_packed_union_repr_offset_and_bitfield_mismatches() {
+    let cpp = r#"{
+      "schema_version": 1,
+      "tu_main_file": "geom.c",
+      "target_triple": "x86_64-unknown-linux-gnu",
+      "lang_policy": {
+        "char_is_signed": true,
+        "exceptions_enabled": false,
+        "fast_math": false,
+        "is_cplusplus": false,
+        "lang_standard": "c11",
+        "pointer_width_bits": 64,
+        "signed_overflow": "iso_ub",
+        "strict_aliasing": true
+      },
+      "records": [
+        {
+          "id": "struct.Packed",
+          "name": "Packed",
+          "is_union": false,
+          "is_packed": true,
+          "size_bytes": 9,
+          "align_bytes": 1,
+          "fields": [
+            { "name": "tag", "offset_bits": 0, "bit_width": null, "ty": { "kind": "int", "bits": 8, "signed": false, "is_char_like": true } },
+            { "name": "val", "offset_bits": 8, "bit_width": null, "ty": { "kind": "int", "bits": 64, "signed": false, "is_char_like": false } }
+          ]
+        },
+        {
+          "id": "union.U",
+          "name": "U",
+          "is_union": true,
+          "size_bytes": 8,
+          "align_bytes": 8,
+          "fields": [
+            { "name": "a", "offset_bits": 0, "bit_width": null, "ty": { "kind": "int", "bits": 32, "signed": false, "is_char_like": false } },
+            { "name": "b", "offset_bits": 0, "bit_width": null, "ty": { "kind": "int", "bits": 64, "signed": false, "is_char_like": false } }
+          ]
+        },
+        {
+          "id": "struct.Bits",
+          "name": "Bits",
+          "is_union": false,
+          "size_bytes": 4,
+          "align_bytes": 4,
+          "fields": [
+            { "name": "flags", "offset_bits": 0, "bit_width": 3, "ty": { "kind": "int", "bits": 32, "signed": false, "is_char_like": false } }
+          ]
+        }
+      ],
+      "functions": []
+    }"#;
+
+    // Positive: exact packed struct and union both pass.
+    let rust_ok = r#"{
+      "schema_version": 1,
+      "target_triple": "x86_64-unknown-linux-gnu",
+      "pointer_width_bits": 64,
+      "c_char_is_signed": true,
+      "records": [
+        {
+          "rust_name": "Packed",
+          "cpp_record": "struct.Packed",
+          "repr": "C",
+          "is_packed": true,
+          "is_union": false,
+          "size_bytes": 9,
+          "align_bytes": 1,
+          "fields": [
+            { "name": "tag", "offset_bytes": 0, "size_bytes": 1, "ty": { "kind": "int", "bits": 8, "signed": false } },
+            { "name": "val", "offset_bytes": 1, "size_bytes": 8, "ty": { "kind": "int", "bits": 64, "signed": false } }
+          ]
+        },
+        {
+          "rust_name": "U",
+          "cpp_record": "union.U",
+          "repr": "C",
+          "is_packed": false,
+          "is_union": true,
+          "size_bytes": 8,
+          "align_bytes": 8,
+          "fields": [
+            { "name": "a", "offset_bytes": 0, "size_bytes": 4, "ty": { "kind": "int", "bits": 32, "signed": false } },
+            { "name": "b", "offset_bytes": 0, "size_bytes": 8, "ty": { "kind": "int", "bits": 64, "signed": false } }
+          ]
+        }
+      ]
+    }"#;
+    let bundle = parse_cpp_bundle(cpp).unwrap();
+    let ok_res = check_ffi(&bundle, &parse_rust_descriptor_json(rust_ok).unwrap());
+    assert!(ok_res.report.ok, "unexpected: {:?}", ok_res.report.diagnostics);
+
+    // Negative: wrong repr, unpacked, wrong size/align/offset, union mismatch,
+    // and C bitfield.
+    let rust_bad = r#"{
+      "schema_version": 1,
+      "target_triple": "x86_64-unknown-linux-gnu",
+      "pointer_width_bits": 64,
+      "c_char_is_signed": true,
+      "records": [
+        {
+          "rust_name": "PackedWrong",
+          "cpp_record": "struct.Packed",
+          "repr": "Rust",
+          "is_packed": false,
+          "is_union": true,
+          "size_bytes": 16,
+          "align_bytes": 8,
+          "fields": [
+            { "name": "tag", "offset_bytes": 0, "size_bytes": 1, "ty": { "kind": "int", "bits": 8, "signed": false } },
+            { "name": "val", "offset_bytes": 8, "size_bytes": 8, "ty": { "kind": "int", "bits": 64, "signed": false } }
+          ]
+        },
+        {
+          "rust_name": "Bits",
+          "cpp_record": "struct.Bits",
+          "repr": "C",
+          "size_bytes": 4,
+          "align_bytes": 4,
+          "fields": [
+            { "name": "flags", "offset_bytes": 0, "size_bytes": 4, "ty": { "kind": "int", "bits": 32, "signed": false } }
+          ]
+        }
+      ]
+    }"#;
+    let bad_res = check_ffi(&bundle, &parse_rust_descriptor_json(rust_bad).unwrap());
+    assert!(!bad_res.report.ok);
+    for code in [
+        DiagnosticCode::ReprNotC,
+        DiagnosticCode::UnionMismatch,
+        DiagnosticCode::PackedMismatch,
+        DiagnosticCode::SizeMismatch,
+        DiagnosticCode::AlignMismatch,
+        DiagnosticCode::FieldOffsetMismatch,
+        DiagnosticCode::BitfieldUnsupported,
+    ] {
+        assert!(
+            has_code(&bad_res.report.diagnostics, code),
+            "missing expected {code:?} in {:?}",
+            bad_res.report.diagnostics
+        );
+    }
+}
+
+#[test]
+fn detects_scalar_c_char_bool_u8_c_long_and_enum_mismatches() {
+    let cpp = r#"{
+      "schema_version": 1,
+      "tu_main_file": "scalars.c",
+      "target_triple": "aarch64-unknown-linux-gnu",
+      "lang_policy": {
+        "char_is_signed": false,
+        "exceptions_enabled": false,
+        "fast_math": false,
+        "is_cplusplus": false,
+        "lang_standard": "c11",
+        "pointer_width_bits": 64,
+        "signed_overflow": "iso_ub",
+        "strict_aliasing": true
+      },
+      "records": [],
+      "functions": [
+        {
+          "symbol": "check_scalars",
+          "unmangled_name": "check_scalars",
+          "is_extern_c": true,
+          "is_definition": true,
+          "is_variadic": false,
+          "return_ty": { "kind": "bool" },
+          "params": [
+            { "name": "ch", "ty": { "kind": "int", "bits": 8, "signed": false, "is_char_like": true } },
+            { "name": "n", "ty": { "kind": "int", "bits": 64, "signed": true, "is_char_like": false } },
+            { "name": "st", "ty": { "kind": "int", "bits": 32, "signed": false, "is_char_like": false } }
+          ],
+          "abi_witness": {
+            "cc": "c",
+            "return_passing": { "kind": "extend_int", "bits": 1, "sign_ext": false },
+            "param_passing": [
+              { "kind": "extend_int", "bits": 8, "sign_ext": false },
+              { "kind": "direct_int", "bits": 64 },
+              { "kind": "direct_int", "bits": 32 }
+            ]
+          }
+        }
+      ]
+    }"#;
+
+    // Positive: matching unsigned c_char (aarch64), LP64 64-bit c_long,
+    // 32-bit unsigned enum, and bool (`extend_int`, 1-bit zero-extended).
+    let rust_ok = r#"{
+      "schema_version": 1,
+      "target_triple": "aarch64-unknown-linux-gnu",
+      "pointer_width_bits": 64,
+      "c_char_is_signed": false,
+      "c_long_bits": 64,
+      "enums": [
+        {
+          "rust_name": "Status",
+          "cpp_name": "enum Status",
+          "repr_bits": 32,
+          "repr_signed": false,
+          "cpp_bits": 32,
+          "cpp_signed": false
+        }
+      ],
+      "functions": [
+        {
+          "rust_name": "check_scalars",
+          "cpp_symbol": "check_scalars",
+          "abi": "C",
+          "return_ty": { "kind": "bool" },
+          "params": [
+            { "name": "ch", "ty": { "kind": "c_char" } },
+            { "name": "n", "ty": { "kind": "c_long" } },
+            { "name": "st", "ty": { "kind": "enum", "name": "Status", "bits": 32, "signed": false } }
+          ]
+        }
+      ]
+    }"#;
+    let bundle = parse_cpp_bundle(cpp).unwrap();
+    let ok = check_ffi(&bundle, &parse_rust_descriptor_json(rust_ok).unwrap());
+    assert!(ok.report.ok, "unexpected: {:?}", ok.report.diagnostics);
+
+    // Negative: signed c_char mismatch, u8 bound to C bool, LLP64 32-bit
+    // c_long on LP64 target, and 8-bit signed Rust enum vs 32-bit unsigned C.
+    let rust_bad = r#"{
+      "schema_version": 1,
+      "target_triple": "aarch64-unknown-linux-gnu",
+      "pointer_width_bits": 64,
+      "c_char_is_signed": true,
+      "c_long_bits": 32,
+      "enums": [
+        {
+          "rust_name": "Status",
+          "cpp_name": "enum Status",
+          "repr_bits": 8,
+          "repr_signed": true,
+          "cpp_bits": 32,
+          "cpp_signed": false
+        }
+      ],
+      "functions": [
+        {
+          "rust_name": "check_scalars",
+          "cpp_symbol": "check_scalars",
+          "abi": "C",
+          "return_ty": { "kind": "int", "bits": 8, "signed": false },
+          "params": [
+            { "name": "ch", "ty": { "kind": "c_char" } },
+            { "name": "n", "ty": { "kind": "c_long" } },
+            { "name": "st", "ty": { "kind": "enum", "name": "Status", "bits": 8, "signed": true } }
+          ]
+        }
+      ]
+    }"#;
+    let bad = check_ffi(&bundle, &parse_rust_descriptor_json(rust_bad).unwrap());
+    assert!(!bad.report.ok);
+    for code in [
+        DiagnosticCode::CCharSignednessMismatch,
+        DiagnosticCode::CLongWidthMismatch,
+        DiagnosticCode::BoolU8Conflation,
+        DiagnosticCode::EnumWidthMismatch,
+        DiagnosticCode::EnumSignednessMismatch,
+    ] {
+        assert!(
+            has_code(&bad.report.diagnostics, code),
+            "missing expected {code:?} in {:?}",
+            bad.report.diagnostics
+        );
+    }
+}
+
+#[test]
+fn detects_calling_convention_abi_sret_byval_and_extend_sign_mismatches() {
+    let cpp = r#"{
+      "schema_version": 1,
+      "tu_main_file": "abi.cc",
+      "target_triple": "x86_64-unknown-linux-gnu",
+      "lang_policy": {
+        "char_is_signed": true,
+        "exceptions_enabled": false,
+        "fast_math": false,
+        "is_cplusplus": true,
+        "lang_standard": "c++20",
+        "pointer_width_bits": 64,
+        "signed_overflow": "iso_ub",
+        "strict_aliasing": true
+      },
+      "records": [
+        {
+          "id": "struct.Big",
+          "name": "Big",
+          "is_union": false,
+          "size_bytes": 24,
+          "align_bytes": 8,
+          "is_cxx_record": true,
+          "is_polymorphic": false,
+          "is_trivially_copyable": true,
+          "has_non_trivial_dtor": false,
+          "dtor_symbol": null,
+          "bases": [],
+          "fields": [
+            { "name": "a", "offset_bits": 0, "bit_width": null, "ty": { "kind": "int", "bits": 64, "signed": false, "is_char_like": false } },
+            { "name": "b", "offset_bits": 64, "bit_width": null, "ty": { "kind": "int", "bits": 64, "signed": false, "is_char_like": false } },
+            { "name": "c", "offset_bits": 128, "bit_width": null, "ty": { "kind": "int", "bits": 64, "signed": false, "is_char_like": false } }
+          ]
+        }
+      ],
+      "functions": [
+        {
+          "symbol": "big_fn",
+          "unmangled_name": "big_fn",
+          "is_extern_c": true,
+          "is_definition": true,
+          "is_variadic": false,
+          "return_ty": { "kind": "record", "id": "struct.Big" },
+          "params": [
+            { "name": "x", "ty": { "kind": "record", "id": "struct.Big" } },
+            { "name": "s", "ty": { "kind": "int", "bits": 8, "signed": true, "is_char_like": false } }
+          ],
+          "abi_witness": {
+            "cc": "c",
+            "return_passing": { "kind": "indirect", "byval": false },
+            "param_passing": [
+              { "kind": "indirect", "byval": true },
+              { "kind": "extend_int", "bits": 8, "sign_ext": true }
+            ]
+          }
+        },
+        {
+          "symbol": "_Z10mangled_fni",
+          "unmangled_name": "mangled_fn",
+          "is_extern_c": false,
+          "is_definition": true,
+          "is_variadic": true,
+          "return_ty": { "kind": "int", "bits": 32, "signed": true, "is_char_like": false },
+          "params": [
+            { "name": "x", "ty": { "kind": "int", "bits": 32, "signed": true, "is_char_like": false } }
+          ],
+          "abi_witness": {
+            "cc": "c",
+            "return_passing": { "kind": "direct_int", "bits": 32 },
+            "param_passing": [
+              { "kind": "direct_int", "bits": 32 }
+            ]
+          }
+        }
+      ]
+    }"#;
+
+    // Positive for `big_fn`: >16 B struct uses sret (`indirect`, `byval`
+    // false) for return and `indirect` (`byval` true) for param.
+    let rust_ok = r#"{
+      "schema_version": 1,
+      "target_triple": "x86_64-unknown-linux-gnu",
+      "pointer_width_bits": 64,
+      "c_char_is_signed": true,
+      "records": [
+        {
+          "rust_name": "Big",
+          "cpp_record": "struct.Big",
+          "repr": "C",
+          "size_bytes": 24,
+          "align_bytes": 8,
+          "fields": [
+            { "name": "a", "offset_bytes": 0, "size_bytes": 8, "ty": { "kind": "int", "bits": 64, "signed": false } },
+            { "name": "b", "offset_bytes": 8, "size_bytes": 8, "ty": { "kind": "int", "bits": 64, "signed": false } },
+            { "name": "c", "offset_bytes": 16, "size_bytes": 8, "ty": { "kind": "int", "bits": 64, "signed": false } }
+          ]
+        }
+      ],
+      "functions": [
+        {
+          "rust_name": "big_fn",
+          "cpp_symbol": "big_fn",
+          "abi": "C",
+          "is_variadic": false,
+          "return_ty": { "kind": "record", "name": "Big" },
+          "params": [
+            { "name": "x", "ty": { "kind": "record", "name": "Big" } },
+            { "name": "s", "ty": { "kind": "int", "bits": 8, "signed": true } }
+          ]
+        }
+      ]
+    }"#;
+    let bundle = parse_cpp_bundle(cpp).unwrap();
+    let ok = check_ffi(&bundle, &parse_rust_descriptor_json(rust_ok).unwrap());
+    assert!(ok.report.ok, "unexpected: {:?}", ok.report.diagnostics);
+
+    // Negative: sret vs direct_int mismatch, extend_int sign_ext mismatch,
+    // non-extern-"C" mangled callee, and variadic mismatch.
+    let rust_bad = r#"{
+      "schema_version": 1,
+      "target_triple": "x86_64-unknown-linux-gnu",
+      "pointer_width_bits": 64,
+      "c_char_is_signed": true,
+      "functions": [
+        {
+          "rust_name": "big_fn",
+          "cpp_symbol": "big_fn",
+          "abi": "C",
+          "is_variadic": false,
+          "return_ty": { "kind": "record", "name": "struct.Big" },
+          "params": [
+            { "name": "x", "ty": { "kind": "record", "name": "struct.Big" } },
+            { "name": "s", "ty": { "kind": "int", "bits": 8, "signed": true } }
+          ],
+          "abi_witness": {
+            "return_passing": { "kind": "direct_int", "bits": 64 },
+            "param_passing": [
+              { "kind": "direct_int", "bits": 64 },
+              { "kind": "extend_int", "bits": 8, "sign_ext": false }
+            ]
+          }
+        },
+        {
+          "rust_name": "mangled_fn",
+          "cpp_symbol": "mangled_fn",
+          "abi": "C",
+          "is_variadic": false,
+          "return_ty": { "kind": "int", "bits": 32, "signed": true },
+          "params": [
+            { "name": "x", "ty": { "kind": "int", "bits": 32, "signed": true } }
+          ]
+        }
+      ]
+    }"#;
+    let bad = check_ffi(&bundle, &parse_rust_descriptor_json(rust_bad).unwrap());
+    assert!(!bad.report.ok);
+    for code in [
+        DiagnosticCode::AbiPassingMismatch,
+        DiagnosticCode::ExtendSignMismatch,
+        DiagnosticCode::NotExternC,
+        DiagnosticCode::VariadicMismatch,
+    ] {
+        assert!(
+            has_code(&bad.report.diagnostics, code),
+            "missing expected {code:?} in {:?}",
+            bad.report.diagnostics
+        );
+    }
+}
+
+#[test]
+fn enforces_unwind_abi_and_cpp_object_model_boundary() {
+    // Modeled on real `cxx_neg_exceptions`, `cxx_neg_virtual`, and `cxx_guard`.
+    let cpp = r#"{
+      "schema_version": 1,
+      "tu_main_file": "cxx_boundary.cc",
+      "target_triple": "x86_64-unknown-linux-gnu",
+      "lang_policy": {
+        "char_is_signed": true,
+        "exceptions_enabled": true,
+        "fast_math": false,
+        "is_cplusplus": true,
+        "lang_standard": "c++20",
+        "pointer_width_bits": 64,
+        "signed_overflow": "iso_ub",
+        "strict_aliasing": true
+      },
+      "records": [
+        {
+          "id": "struct.Poly",
+          "name": "Poly",
+          "is_union": false,
+          "size_bytes": 8,
+          "align_bytes": 8,
+          "is_cxx_record": true,
+          "is_polymorphic": true,
+          "is_trivially_copyable": false,
+          "has_non_trivial_dtor": false,
+          "dtor_symbol": null,
+          "bases": [],
+          "fields": []
+        },
+        {
+          "id": "struct.Guard",
+          "name": "Guard",
+          "is_union": false,
+          "size_bytes": 8,
+          "align_bytes": 8,
+          "is_cxx_record": true,
+          "is_polymorphic": false,
+          "is_trivially_copyable": false,
+          "has_non_trivial_dtor": true,
+          "dtor_symbol": "_ZN5GuardD1Ev",
+          "bases": [],
+          "fields": [
+            {
+              "name": "p",
+              "offset_bits": 0,
+              "bit_width": null,
+              "ty": {
+                "kind": "ptr",
+                "is_const": false,
+                "is_restrict": false,
+                "may_alias": false,
+                "pointee": { "kind": "int", "bits": 32, "signed": true, "is_char_like": false }
+              }
+            }
+          ]
+        }
+      ],
+      "functions": [
+        {
+          "symbol": "may_throw",
+          "unmangled_name": "may_throw",
+          "is_extern_c": true,
+          "is_definition": true,
+          "is_variadic": false,
+          "return_ty": { "kind": "int", "bits": 32, "signed": true, "is_char_like": false },
+          "params": [
+            {
+              "name": "g",
+              "ty": {
+                "kind": "ptr",
+                "is_const": false,
+                "is_restrict": false,
+                "may_alias": false,
+                "pointee": { "kind": "record", "id": "struct.Guard" }
+              }
+            }
+          ],
+          "abi_witness": {
+            "cc": "c",
+            "return_passing": { "kind": "direct_int", "bits": 32 },
+            "param_passing": [ { "kind": "direct_ptr" } ]
+          }
+        },
+        {
+          "symbol": "take_guard_by_val",
+          "unmangled_name": "take_guard_by_val",
+          "is_extern_c": true,
+          "is_definition": true,
+          "is_variadic": false,
+          "return_ty": { "kind": "void" },
+          "params": [
+            {
+              "name": "g",
+              "dtor_symbol": "_ZN5GuardD1Ev",
+              "ty": { "kind": "record", "id": "struct.Guard" }
+            }
+          ],
+          "abi_witness": {
+            "cc": "c",
+            "return_passing": { "kind": "ignore" },
+            "param_passing": [ { "kind": "indirect", "byval": false } ]
+          }
+        }
+      ]
+    }"#;
+
+    let bundle = parse_cpp_bundle(cpp).unwrap();
+
+    // Positive: `extern "C-unwind"` with opaque pointer handle to `Guard`.
+    let rust_safe = r#"{
+      "schema_version": 1,
+      "target_triple": "x86_64-unknown-linux-gnu",
+      "pointer_width_bits": 64,
+      "c_char_is_signed": true,
+      "functions": [
+        {
+          "rust_name": "may_throw",
+          "cpp_symbol": "may_throw",
+          "abi": "C-unwind",
+          "return_ty": { "kind": "int", "bits": 32, "signed": true },
+          "params": [
+            {
+              "name": "g",
+              "ty": {
+                "kind": "ptr",
+                "is_const": false,
+                "pointee": { "kind": "opaque", "name": "Guard" }
+              }
+            }
+          ]
+        }
+      ]
+    }"#;
+    let safe_res = check_ffi(&bundle, &parse_rust_descriptor_json(rust_safe).unwrap());
+    assert!(safe_res.report.ok, "unexpected: {:?}", safe_res.report.diagnostics);
+
+    // Negative: `extern "C"` under `exceptions_enabled == true`, plus binding
+    // polymorphic `Poly` and RAII `Guard` by value across `#[repr(C)]`.
+    let rust_unsafe = r#"{
+      "schema_version": 1,
+      "target_triple": "x86_64-unknown-linux-gnu",
+      "pointer_width_bits": 64,
+      "c_char_is_signed": true,
+      "records": [
+        {
+          "rust_name": "Poly",
+          "cpp_record": "struct.Poly",
+          "repr": "C",
+          "size_bytes": 8,
+          "align_bytes": 8,
+          "fields": []
+        }
+      ],
+      "functions": [
+        {
+          "rust_name": "may_throw",
+          "cpp_symbol": "may_throw",
+          "abi": "C",
+          "return_ty": { "kind": "int", "bits": 32, "signed": true },
+          "params": [
+            {
+              "name": "g",
+              "ty": {
+                "kind": "ptr",
+                "is_const": false,
+                "pointee": { "kind": "opaque", "name": "Guard" }
+              }
+            }
+          ]
+        },
+        {
+          "rust_name": "take_guard_by_val",
+          "cpp_symbol": "take_guard_by_val",
+          "abi": "C-unwind",
+          "return_ty": { "kind": "void" },
+          "params": [
+            { "name": "g", "ty": { "kind": "record", "name": "struct.Guard" } }
+          ]
+        }
+      ]
+    }"#;
+    let bad_res = check_ffi(&bundle, &parse_rust_descriptor_json(rust_unsafe).unwrap());
+    assert!(!bad_res.report.ok);
+    for code in [
+        DiagnosticCode::UnwindAbiMismatch,
+        DiagnosticCode::PolymorphicRecordByValue,
+        DiagnosticCode::NonTrivialDtorByValue,
+        DiagnosticCode::NonTriviallyCopyableByValue,
+    ] {
+        assert!(
+            has_code(&bad_res.report.diagnostics, code),
+            "missing expected {code:?} in {:?}",
+            bad_res.report.diagnostics
+        );
+    }
+}
+
+#[test]
+fn parses_real_print_type_sizes_and_cross_checks_descriptors() {
+    let parsed = parse_print_type_sizes(REAL_PRINT_TYPE_SIZES)
+        .expect("real rustc -Z print-type-sizes output parses cleanly");
+    assert_eq!(parsed.len(), 5);
+
+    assert_eq!(parsed[0].name, "Padded");
+    assert_eq!(parsed[0].kind, TypeSizeKind::Struct);
+    assert_eq!(parsed[0].size_bytes, 12);
+    assert_eq!(parsed[0].align_bytes, 4);
+    assert_eq!(parsed[0].fields.len(), 3);
+    assert_eq!(parsed[0].fields[1].offset_bytes, 4);
+    assert_eq!(parsed[0].fields[2].offset_bytes, 8);
+    assert_eq!(parsed[0].padding.len(), 2);
+    assert_eq!(parsed[0].padding[0].kind, PaddingKind::Interior);
+    assert_eq!(parsed[0].padding[0].start_byte, 1);
+    assert_eq!(parsed[0].padding[0].end_byte, 4);
+    assert_eq!(parsed[0].padding[1].kind, PaddingKind::Tail);
+    assert_eq!(parsed[0].padding[1].start_byte, 9);
+    assert_eq!(parsed[0].padding[1].end_byte, 12);
+
+    assert_eq!(parsed[1].name, "Packed");
+    assert_eq!(parsed[1].size_bytes, 9);
+    assert_eq!(parsed[1].align_bytes, 1);
+
+    assert_eq!(parsed[3].name, "U");
+    assert_eq!(parsed[3].kind, TypeSizeKind::Union);
+    assert_eq!(parsed[3].fields[1].offset_bytes, 0);
+
+    assert_eq!(parsed[4].name, "SmallEnum");
+    assert_eq!(parsed[4].kind, TypeSizeKind::Enum);
+    assert_eq!(parsed[4].discriminant_bytes, Some(2));
+
+    // Standalone check via `print-type-sizes` against a C bundle with `Packed`
+    // and `U` passes, while `Padded` flags exposed padding.
+    let cpp = r#"{
+      "schema_version": 1,
+      "tu_main_file": "pts.c",
+      "target_triple": "x86_64-unknown-linux-gnu",
+      "lang_policy": {
+        "char_is_signed": true,
+        "exceptions_enabled": false,
+        "fast_math": false,
+        "is_cplusplus": false,
+        "lang_standard": "c11",
+        "pointer_width_bits": 64,
+        "signed_overflow": "iso_ub",
+        "strict_aliasing": true
+      },
+      "records": [
+        {
+          "id": "struct.Packed",
+          "name": "Packed",
+          "is_union": false,
+          "is_packed": true,
+          "size_bytes": 9,
+          "align_bytes": 1,
+          "fields": [
+            { "name": "tag", "offset_bits": 0, "bit_width": null, "ty": { "kind": "int", "bits": 8, "signed": false, "is_char_like": true } },
+            { "name": "val", "offset_bits": 8, "bit_width": null, "ty": { "kind": "int", "bits": 64, "signed": false, "is_char_like": false } }
+          ]
+        },
+        {
+          "id": "union.U",
+          "name": "U",
+          "is_union": true,
+          "size_bytes": 8,
+          "align_bytes": 8,
+          "fields": [
+            { "name": "a", "offset_bits": 0, "bit_width": null, "ty": { "kind": "int", "bits": 32, "signed": false, "is_char_like": false } },
+            { "name": "b", "offset_bits": 0, "bit_width": null, "ty": { "kind": "int", "bits": 64, "signed": false, "is_char_like": false } }
+          ]
+        }
+      ],
+      "functions": []
+    }"#;
+    let standalone = verify_ffi_inputs(cpp, None, Some(REAL_PRINT_TYPE_SIZES), &BTreeMap::new())
+        .expect("standalone print-type-sizes check");
+    assert!(
+        standalone.report.ok,
+        "unexpected standalone diagnostics: {:?}",
+        standalone.report.diagnostics
+    );
+    assert_eq!(standalone.report.records_checked, 2);
+
+    // Cross-checking a tampered descriptor against `print-type-sizes` fails.
+    let tampered = r#"{
+      "schema_version": 1,
+      "target_triple": "x86_64-unknown-linux-gnu",
+      "pointer_width_bits": 64,
+      "c_char_is_signed": true,
+      "records": [
+        {
+          "rust_name": "Packed",
+          "cpp_record": "struct.Packed",
+          "repr": "C",
+          "is_packed": true,
+          "size_bytes": 16,
+          "align_bytes": 1,
+          "fields": [
+            { "name": "tag", "offset_bytes": 0, "size_bytes": 1 },
+            { "name": "val", "offset_bytes": 1, "size_bytes": 8 }
+          ]
+        }
+      ]
+    }"#;
+    let cross =
+        verify_ffi_inputs(cpp, Some(tampered), Some(REAL_PRINT_TYPE_SIZES), &BTreeMap::new())
+            .expect("cross-check runs");
+    assert!(!cross.report.ok);
+    assert!(has_code(&cross.report.diagnostics, DiagnosticCode::PrintTypeSizesMismatch));
+}
+
+#[test]
+fn fails_closed_on_missing_or_malformed_schema_fields() {
+    // Missing `sign_ext` on `extend_int`.
+    let bad_abi = C11_PAIR_BUNDLE.replace(
+        r#""return_passing": { "bits": 32, "kind": "direct_int" }"#,
+        r#""return_passing": { "bits": 8, "kind": "extend_int" }"#,
+    );
+    assert!(parse_cpp_bundle(&bad_abi).is_err());
+
+    // Wrong schema version.
+    let bad_ver = C11_PAIR_BUNDLE.replace(r#""schema_version": 1"#, r#""schema_version": 99"#);
+    assert!(parse_cpp_bundle(&bad_ver).is_err());
+
+    // Malformed `print-type-sizes` whose fields do not sum to total size.
+    let bad_pts = "\
+print-type-size type: `Broken`: 16 bytes, alignment: 4 bytes
+print-type-size     field `.a`: 4 bytes
+";
+    assert!(parse_print_type_sizes(bad_pts).is_err());
+
+    // Invalid Lean namespace fails closed.
+    assert!(emit_lean_parity("123Bad", "x86_64-unknown-linux-gnu", &[]).is_err());
+}
+
+#[test]
+fn detects_target_pointer_bases_method_unknown_cc_and_llp64_long() {
+    let cpp = r#"{
+      "schema_version": 1,
+      "tu_main_file": "edge.cc",
+      "target_triple": "x86_64-pc-windows-msvc",
+      "lang_policy": {
+        "char_is_signed": true,
+        "exceptions_enabled": false,
+        "fast_math": false,
+        "is_cplusplus": true,
+        "lang_standard": "c++20",
+        "pointer_width_bits": 64,
+        "signed_overflow": "iso_ub",
+        "strict_aliasing": true
+      },
+      "records": [
+        {
+          "id": "struct.Base",
+          "name": "Base",
+          "is_union": false,
+          "size_bytes": 4,
+          "align_bytes": 4,
+          "is_cxx_record": true,
+          "is_polymorphic": false,
+          "is_trivially_copyable": true,
+          "has_non_trivial_dtor": false,
+          "dtor_symbol": null,
+          "bases": [],
+          "fields": [
+            { "name": "x", "offset_bits": 0, "bit_width": null, "ty": { "kind": "int", "bits": 32, "signed": true, "is_char_like": false } }
+          ]
+        },
+        {
+          "id": "struct.Derived",
+          "name": "Derived",
+          "is_union": false,
+          "size_bytes": 8,
+          "align_bytes": 4,
+          "is_cxx_record": true,
+          "is_polymorphic": false,
+          "is_trivially_copyable": true,
+          "has_non_trivial_dtor": false,
+          "dtor_symbol": null,
+          "bases": [
+            { "record_id": "struct.Base", "is_virtual": false, "offset_bytes": 0 }
+          ],
+          "fields": [
+            { "name": "y", "offset_bits": 32, "bit_width": null, "ty": { "kind": "int", "bits": 32, "signed": true, "is_char_like": false } }
+          ]
+        }
+      ],
+      "functions": [
+        {
+          "symbol": "method_like",
+          "unmangled_name": "method_like",
+          "is_extern_c": true,
+          "is_definition": true,
+          "is_variadic": false,
+          "method_kind": "method",
+          "is_virtual": false,
+          "return_ty": { "kind": "int", "bits": 8, "signed": false, "is_char_like": false },
+          "params": [
+            {
+              "name": "this",
+              "is_this": true,
+              "ty": {
+                "kind": "ptr",
+                "is_const": false,
+                "is_restrict": false,
+                "may_alias": false,
+                "pointee": { "kind": "record", "id": "struct.Base" }
+              }
+            }
+          ],
+          "abi_witness": {
+            "cc": "unknown"
+          }
+        }
+      ]
+    }"#;
+
+    let rust = r#"{
+      "schema_version": 1,
+      "target_triple": "x86_64-unknown-linux-gnu",
+      "pointer_width_bits": 32,
+      "c_char_is_signed": true,
+      "c_long_bits": 64,
+      "records": [
+        {
+          "rust_name": "Derived",
+          "cpp_record": "struct.Derived",
+          "repr": "C",
+          "size_bytes": 8,
+          "align_bytes": 4,
+          "fields": [
+            { "name": "y", "offset_bytes": 4, "size_bytes": 4, "ty": { "kind": "int", "bits": 32, "signed": true } }
+          ],
+          "unread_padding_ranges": [
+            { "start_byte": 0, "end_byte": 4 }
+          ]
+        }
+      ],
+      "functions": [
+        {
+          "rust_name": "method_like",
+          "cpp_symbol": "method_like",
+          "abi": "C",
+          "return_ty": { "kind": "bool" },
+          "params": [
+            {
+              "name": "this",
+              "ty": {
+                "kind": "ptr",
+                "is_const": false,
+                "pointee": { "kind": "opaque", "name": "Base" }
+              }
+            }
+          ]
+        }
+      ]
+    }"#;
+
+    let bundle = parse_cpp_bundle(cpp).unwrap();
+    let desc = parse_rust_descriptor_json(rust).unwrap();
+    let res = check_ffi(&bundle, &desc);
+    assert!(!res.report.ok);
+    for code in [
+        DiagnosticCode::TargetTripleMismatch,
+        DiagnosticCode::PointerWidthMismatch,
+        DiagnosticCode::CLongWidthMismatch,
+        DiagnosticCode::CxxBasesUnsupported,
+        DiagnosticCode::CxxMethodAsExternC,
+        DiagnosticCode::CallingConvMismatch,
+        DiagnosticCode::MissingAbiField,
+        DiagnosticCode::BoolU8Conflation,
+    ] {
+        assert!(
+            has_code(&res.report.diagnostics, code),
+            "missing expected {code:?} in {:?}",
+            res.report.diagnostics
+        );
+    }
+}
