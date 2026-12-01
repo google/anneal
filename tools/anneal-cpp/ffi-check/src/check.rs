@@ -50,11 +50,29 @@ pub fn check_ffi(bundle: &CppBundle, rust: &RustFfiDescriptor) -> CheckOutcome {
     ctx.finish()
 }
 
+/// Fixed integer bit widths supported uniformly across C/C++, Rust, System V
+/// ABI classification, and Lean parity emission.
+pub(crate) fn is_supported_int_bits(bits: u64) -> bool {
+    matches!(bits, 8 | 16 | 32 | 64 | 128)
+}
+
+fn is_lossy_or_empty_passing(p: &AbiPassing) -> bool {
+    match p {
+        AbiPassing::Other { .. } => true,
+        AbiPassing::DirectOther { desc } => desc.trim().is_empty(),
+        _ => false,
+    }
+}
+
 struct Checker<'a> {
     bundle: &'a CppBundle,
     rust: &'a RustFfiDescriptor,
-    cpp_records_by_id: BTreeMap<&'a str, &'a CppRecord>,
-    cpp_fns_by_sym: BTreeMap<&'a str, &'a CppFunction>,
+    /// `Some(r)` when the record `id` is unique in `bundle.records`, or `None`
+    /// when multiple colliding records share that `id` (fail closed).
+    cpp_records_by_id: BTreeMap<&'a str, Option<&'a CppRecord>>,
+    /// `Some(f)` when the linker `symbol` is unique in `bundle.functions`, or
+    /// `None` when multiple colliding entries share that `symbol`.
+    cpp_fns_by_sym: BTreeMap<&'a str, Option<&'a CppFunction>>,
     enums_checked: usize,
     matched_records: Vec<MatchedRecord>,
     padding_regions: Vec<PaddingRegionReport>,
@@ -63,8 +81,20 @@ struct Checker<'a> {
 
 impl<'a> Checker<'a> {
     fn new(bundle: &'a CppBundle, rust: &'a RustFfiDescriptor) -> Self {
-        let cpp_records_by_id = bundle.records.iter().map(|r| (r.id.as_str(), r)).collect();
-        let cpp_fns_by_sym = bundle.functions.iter().map(|f| (f.symbol.as_str(), f)).collect();
+        let mut cpp_records_by_id: BTreeMap<&'a str, Option<&'a CppRecord>> = BTreeMap::new();
+        for r in &bundle.records {
+            cpp_records_by_id
+                .entry(r.id.as_str())
+                .and_modify(|slot| *slot = None)
+                .or_insert(Some(r));
+        }
+        let mut cpp_fns_by_sym: BTreeMap<&'a str, Option<&'a CppFunction>> = BTreeMap::new();
+        for f in &bundle.functions {
+            cpp_fns_by_sym
+                .entry(f.symbol.as_str())
+                .and_modify(|slot| *slot = None)
+                .or_insert(Some(f));
+        }
         Self {
             bundle,
             rust,
@@ -75,6 +105,10 @@ impl<'a> Checker<'a> {
             padding_regions: Vec::new(),
             diagnostics: Vec::new(),
         }
+    }
+
+    fn unique_cpp_record_by_id(&self, id: &str) -> Option<&'a CppRecord> {
+        self.cpp_records_by_id.get(id).copied().flatten()
     }
 
     fn finish(self) -> CheckOutcome {
@@ -233,8 +267,23 @@ impl<'a> Checker<'a> {
     }
 
     fn resolve_cpp_record(&mut self, key: &str, subject: &str) -> Option<&'a CppRecord> {
-        if let Some(r) = self.cpp_records_by_id.get(key) {
-            return Some(*r);
+        match self.cpp_records_by_id.get(key) {
+            Some(Some(r)) => return Some(*r),
+            Some(None) => {
+                self.push(
+                    DiagnosticCode::AmbiguousCppRecord,
+                    DiagnosticCategory::AggregateGeometry,
+                    subject,
+                    format!(
+                        "C/C++ record id `{key}` appears multiple times in \
+                         RawCppBundle (conflicting definitions)"
+                    ),
+                    "deduplicate or disambiguate conflicting record ids in \
+                     `RawCppBundle`",
+                );
+                return None;
+            }
+            None => {}
         }
         let matches: Vec<&CppRecord> = self
             .bundle
@@ -302,8 +351,10 @@ impl<'a> Checker<'a> {
     }
 
     fn find_cpp_record(&self, key: &str) -> Option<&'a CppRecord> {
-        if let Some(r) = self.cpp_records_by_id.get(key) {
-            return Some(*r);
+        match self.cpp_records_by_id.get(key) {
+            Some(Some(r)) => return Some(*r),
+            Some(None) => return None,
+            None => {}
         }
         let matches: Vec<&CppRecord> = self
             .bundle
@@ -562,31 +613,44 @@ impl<'a> Checker<'a> {
                 ),
                 "avoid unsupported types across the checked FFI boundary",
             ),
-            CppType::Int { bits, .. } if !bits.is_multiple_of(8) => self.push(
+            CppType::Int { bits, .. } if !is_supported_int_bits(*bits) => self.push(
                 DiagnosticCode::UnsupportedType,
                 DiagnosticCategory::ScalarAndEnum,
                 subject,
-                format!("C/C++ integer width {bits} is not a multiple of 8"),
-                "use byte-sized integer types across FFI",
+                format!(
+                    "C/C++ integer width {bits} is unsupported (expected 8, \
+                     16, 32, 64, or 128)"
+                ),
+                "use standard fixed-width integer types across FFI",
             ),
             CppType::Array { elem, .. } => {
                 self.check_cpp_field_type_supported_rec(elem, subject, visited);
             }
-            CppType::Record { id } => {
-                if !self.cpp_records_by_id.contains_key(id.as_str()) {
-                    self.push(
-                        DiagnosticCode::MissingCppRecord,
-                        DiagnosticCategory::AggregateGeometry,
-                        subject,
-                        format!(
-                            "nested C/C++ record `{id}` is missing from \
-                             RawCppBundle"
-                        ),
-                        "ensure all nested record definitions are present in \
-                         the bundle",
-                    );
-                } else if visited.insert(id.clone()) {
-                    if let Some(sub) = self.cpp_records_by_id.get(id.as_str()).copied() {
+            CppType::Record { id } => match self.cpp_records_by_id.get(id.as_str()) {
+                None => self.push(
+                    DiagnosticCode::MissingCppRecord,
+                    DiagnosticCategory::AggregateGeometry,
+                    subject,
+                    format!(
+                        "nested C/C++ record `{id}` is missing from \
+                         RawCppBundle"
+                    ),
+                    "ensure all nested record definitions are present in the \
+                     bundle",
+                ),
+                Some(None) => self.push(
+                    DiagnosticCode::AmbiguousCppRecord,
+                    DiagnosticCategory::AggregateGeometry,
+                    subject,
+                    format!(
+                        "nested C/C++ record `{id}` appears multiple times in \
+                         RawCppBundle"
+                    ),
+                    "deduplicate conflicting record ids in `RawCppBundle`",
+                ),
+                Some(Some(sub)) => {
+                    let sub = *sub;
+                    if visited.insert(id.clone()) {
                         for f in &sub.fields {
                             self.check_cpp_field_type_supported_rec(
                                 &f.ty,
@@ -596,7 +660,7 @@ impl<'a> Checker<'a> {
                         }
                     }
                 }
-            }
+            },
             _ => {}
         }
     }
@@ -1047,13 +1111,15 @@ impl<'a> Checker<'a> {
         match ty {
             CppType::Void => Some(0),
             CppType::Bool => Some(1),
-            CppType::Int { bits, .. } if bits.is_multiple_of(8) => Some(bits / 8),
+            CppType::Int { bits, .. } if is_supported_int_bits(*bits) => Some(bits / 8),
             CppType::Int { .. } => None,
             CppType::Ptr { .. } | CppType::Ref { .. } | CppType::NullPtrT => {
                 Some(self.bundle.lang_policy.pointer_width_bits / 8)
             }
             CppType::Array { elem, len } => self.cpp_type_size_bytes(elem)?.checked_mul(*len),
-            CppType::Record { id } => self.cpp_records_by_id.get(id.as_str()).map(|r| r.size_bytes),
+            CppType::Record { id } => {
+                self.unique_cpp_record_by_id(id.as_str()).map(|r| r.size_bytes)
+            }
             CppType::Unsupported { .. } => None,
         }
     }
@@ -1070,17 +1136,18 @@ impl<'a> Checker<'a> {
 
     fn check_single_enum(&mut self, en: &RustEnum) {
         let subject = format!("enum:{}<->{}", en.rust_name, en.cpp_name);
-        if en.repr_bits == 0 || !en.repr_bits.is_multiple_of(8) {
+        if !is_supported_int_bits(en.repr_bits) {
             self.push(
                 DiagnosticCode::EnumWidthMismatch,
                 DiagnosticCategory::ScalarAndEnum,
                 &subject,
                 format!(
-                    "Rust enum `{}` repr_bits ({}) is not a positive multiple \
-                     of 8",
+                    "Rust enum `{}` repr_bits ({}) is unsupported (expected \
+                     8, 16, 32, 64, or 128)",
                     en.rust_name, en.repr_bits
                 ),
-                "specify a byte-aligned `#[repr(uN/iN)]` width",
+                "specify a standard `#[repr(uN/iN)]` width (8, 16, 32, 64, \
+                 or 128)",
             );
         }
         let matches: Vec<_> = self
@@ -1123,6 +1190,20 @@ impl<'a> Checker<'a> {
             }
         };
         self.enums_checked += 1;
+        if !is_supported_int_bits(cpp_enum.bits) {
+            self.push(
+                DiagnosticCode::UnsupportedType,
+                DiagnosticCategory::ScalarAndEnum,
+                &subject,
+                format!(
+                    "C/C++ enum `{}` underlying width ({}) is unsupported \
+                     (expected 8, 16, 32, 64, or 128)",
+                    cpp_enum.name, cpp_enum.bits
+                ),
+                "use a standard fixed-width underlying integer type for FFI \
+                 enums",
+            );
+        }
         if en.repr_bits != cpp_enum.bits {
             self.push(
                 DiagnosticCode::EnumWidthMismatch,
@@ -1282,6 +1363,31 @@ impl<'a> Checker<'a> {
                 }
             }
             (RustType::Int { bits: rb, signed: rs }, CppType::Int { bits: cb, signed: cs, .. }) => {
+                if !is_supported_int_bits(*rb) {
+                    self.push(
+                        DiagnosticCode::UnsupportedType,
+                        DiagnosticCategory::ScalarAndEnum,
+                        subject,
+                        format!(
+                            "Rust integer width {rb} is unsupported (expected \
+                             8, 16, 32, 64, or 128)"
+                        ),
+                        "use standard fixed-width Rust integer types across FFI",
+                    );
+                }
+                if !is_supported_int_bits(*cb) {
+                    self.push(
+                        DiagnosticCode::UnsupportedType,
+                        DiagnosticCategory::ScalarAndEnum,
+                        subject,
+                        format!(
+                            "C/C++ integer width {cb} is unsupported (expected \
+                             8, 16, 32, 64, or 128)"
+                        ),
+                        "use standard fixed-width C/C++ integer types across \
+                         FFI",
+                    );
+                }
                 if rb != cb {
                     self.push(
                         DiagnosticCode::IntWidthMismatch,
@@ -1312,6 +1418,30 @@ impl<'a> Checker<'a> {
                 RustType::Enum { name, bits: rb, signed: rs },
                 CppType::Int { bits: cb, signed: cs, .. },
             ) => {
+                if !is_supported_int_bits(*rb) {
+                    self.push(
+                        DiagnosticCode::UnsupportedType,
+                        DiagnosticCategory::ScalarAndEnum,
+                        subject,
+                        format!(
+                            "Rust enum `{name}` width {rb} is unsupported \
+                             (expected 8, 16, 32, 64, or 128)"
+                        ),
+                        "use a standard fixed-width `#[repr(uN/iN)]` width",
+                    );
+                }
+                if !is_supported_int_bits(*cb) {
+                    self.push(
+                        DiagnosticCode::UnsupportedType,
+                        DiagnosticCategory::ScalarAndEnum,
+                        subject,
+                        format!(
+                            "C/C++ integer width {cb} is unsupported (expected \
+                             8, 16, 32, 64, or 128)"
+                        ),
+                        "use a standard fixed-width C/C++ integer type",
+                    );
+                }
                 if rb != cb {
                     self.push(
                         DiagnosticCode::EnumWidthMismatch,
@@ -1396,9 +1526,14 @@ impl<'a> Checker<'a> {
                     );
                 }
                 // Allow opaque handle pointers `*const Opaque` / `*mut Opaque`
-                // to point to any C++ record without requiring `#[repr(C)]`.
-                if !matches!(rp.as_ref(), RustType::Opaque { .. }) {
-                    self.check_type_parity(rp, cp, &format!("{subject}.*pointee"));
+                // strictly to point to `void` or a C/C++ record (never `T**`,
+                // scalars, arrays, or `volatile`/unsupported pointees).
+                let psub = format!("{subject}.*pointee");
+                match rp.as_ref() {
+                    RustType::Opaque { name } => {
+                        self.check_opaque_pointee_parity(name, cp, true, &psub);
+                    }
+                    _ => self.check_type_parity(rp, cp, &psub),
                 }
             }
             (
@@ -1436,8 +1571,12 @@ impl<'a> Checker<'a> {
                          `NonNull<T>`), or declare the C++ parameter `const T&`",
                     );
                 }
-                if !matches!(rp.as_ref(), RustType::Opaque { .. }) {
-                    self.check_type_parity(rp, cp, &format!("{subject}.&pointee"));
+                let psub = format!("{subject}.&pointee");
+                match rp.as_ref() {
+                    RustType::Opaque { name } => {
+                        self.check_opaque_pointee_parity(name, cp, false, &psub);
+                    }
+                    _ => self.check_type_parity(rp, cp, &psub),
                 }
             }
             (RustType::Array { elem: re, len: rl }, CppType::Array { elem: ce, len: cl }) => {
@@ -1526,6 +1665,43 @@ impl<'a> Checker<'a> {
         }
     }
 
+    fn check_opaque_pointee_parity(
+        &mut self,
+        opaque_name: &str,
+        cp: &CppType,
+        allow_void: bool,
+        subject: &str,
+    ) {
+        match cp {
+            CppType::Record { .. } => {}
+            CppType::Void if allow_void => {}
+            CppType::Unsupported { desc } => self.push(
+                DiagnosticCode::UnsupportedType,
+                DiagnosticCategory::ScalarAndEnum,
+                subject,
+                format!(
+                    "opaque Rust handle `{opaque_name}` cannot bind \
+                     unsupported C/C++ pointee `{desc}` (e.g. volatile or \
+                     unmodeled type)"
+                ),
+                "avoid unsupported/volatile pointees across the checked FFI \
+                 boundary",
+            ),
+            other => self.push(
+                DiagnosticCode::FieldTypeMismatch,
+                DiagnosticCategory::ScalarAndEnum,
+                subject,
+                format!(
+                    "opaque Rust handle `{opaque_name}` cannot bind C/C++ \
+                     pointee `{other:?}` (expected a C/C++ record{})",
+                    if allow_void { " or `void`" } else { "" }
+                ),
+                "match pointer indirection (`*mut *mut Opaque` for `T**`) and \
+                 bind scalar/array pointees to their explicit Rust types",
+            ),
+        }
+    }
+
     // ---------------------------------------------------------------------
     // 4. Calling convention, ABI passing, unwind-ABI, and by-value C++ checks
     // ---------------------------------------------------------------------
@@ -1541,8 +1717,23 @@ impl<'a> Checker<'a> {
     }
 
     fn resolve_cpp_function(&mut self, symbol: &str, subject: &str) -> Option<&'a CppFunction> {
-        if let Some(f) = self.cpp_fns_by_sym.get(symbol) {
-            return Some(*f);
+        match self.cpp_fns_by_sym.get(symbol) {
+            Some(Some(f)) => return Some(*f),
+            Some(None) => {
+                self.push(
+                    DiagnosticCode::MissingCppFunction,
+                    DiagnosticCategory::CallingConvention,
+                    subject,
+                    format!(
+                        "C/C++ symbol `{symbol}` appears multiple times in \
+                         RawCppBundle (ambiguous definitions)"
+                    ),
+                    "deduplicate conflicting function symbols in \
+                     `RawCppBundle`",
+                );
+                return None;
+            }
+            None => {}
         }
         let by_unmangled: Vec<&CppFunction> =
             self.bundle.functions.iter().filter(|f| f.unmangled_name == symbol).collect();
@@ -1742,19 +1933,36 @@ impl<'a> Checker<'a> {
                 self.check_by_value_cpp_type_rec(elem, subject, visited);
             }
             CppType::Record { id } => {
-                let Some(crec) = self.cpp_records_by_id.get(id.as_str()).copied() else {
-                    self.push(
-                        DiagnosticCode::MissingCppRecord,
-                        DiagnosticCategory::AggregateGeometry,
-                        subject,
-                        format!(
-                            "by-value C/C++ record `{id}` is missing from \
-                             RawCppBundle.records"
-                        ),
-                        "ensure all by-value record definitions are extracted \
-                         into `RawCppBundle.records`",
-                    );
-                    return;
+                let crec = match self.cpp_records_by_id.get(id.as_str()) {
+                    Some(Some(crec)) => *crec,
+                    Some(None) => {
+                        self.push(
+                            DiagnosticCode::AmbiguousCppRecord,
+                            DiagnosticCategory::AggregateGeometry,
+                            subject,
+                            format!(
+                                "by-value C/C++ record `{id}` appears multiple \
+                                 times in RawCppBundle.records"
+                            ),
+                            "deduplicate conflicting record ids in \
+                             `RawCppBundle.records`",
+                        );
+                        return;
+                    }
+                    None => {
+                        self.push(
+                            DiagnosticCode::MissingCppRecord,
+                            DiagnosticCategory::AggregateGeometry,
+                            subject,
+                            format!(
+                                "by-value C/C++ record `{id}` is missing from \
+                                 RawCppBundle.records"
+                            ),
+                            "ensure all by-value record definitions are \
+                             extracted into `RawCppBundle.records`",
+                        );
+                        return;
+                    }
                 };
                 if !visited.insert(id.clone()) {
                     return;
@@ -1852,6 +2060,24 @@ impl<'a> Checker<'a> {
         subject: &str,
         is_return: bool,
     ) {
+        if is_lossy_or_empty_passing(rust_pass) || is_lossy_or_empty_passing(cpp_pass) {
+            let role = if is_return { "return" } else { "param" };
+            self.push(
+                DiagnosticCode::AbiPassingMismatch,
+                DiagnosticCategory::CallingConvention,
+                subject,
+                format!(
+                    "{role} ABI passing uses an unmodeled or lossy class \
+                     (Rust `{rust_pass:?}` vs C/C++ `{cpp_pass:?}`): \
+                     catch-all `other` buckets and empty `direct_other` \
+                     descriptors erase coerced LLVM types and cannot verify \
+                     parity"
+                ),
+                "pass aggregates with unmodeled ABI passing classes behind \
+                 pointers",
+            );
+            return;
+        }
         if rust_pass == cpp_pass {
             return;
         }
@@ -2046,8 +2272,10 @@ impl<'a> Checker<'a> {
 
         // System V AMD64 ABI §3.2.3p2 classifies aggregates > 16 B OR
         // aggregates transitively containing unaligned scalar subobjects as
-        // MEMORY (`indirect` with `byval: true` for params and `byval: false`
-        // sret for returns).
+        // MEMORY (`indirect` with `byval: true` for params; for `sret` returns
+        // Clang's `getNaturalAlignIndirect` sets `byval: true` on trivially
+        // copyable records while `byval` is meaningless on `sret`, so any
+        // `AbiPassing::Indirect` matches a return).
         let Some(unaligned) = self.record_has_unaligned_field(rrec) else {
             self.push(
                 DiagnosticCode::MissingAbiField,
@@ -2064,8 +2292,14 @@ impl<'a> Checker<'a> {
             return;
         };
         if rrec.size_bytes > 16 || unaligned {
-            let expected = AbiPassing::Indirect { byval: !is_return };
-            if *cpp_pass != expected {
+            let passes = if is_return {
+                matches!(cpp_pass, AbiPassing::Indirect { .. })
+            } else {
+                *cpp_pass == AbiPassing::Indirect { byval: true }
+            };
+            if !passes {
+                let expected =
+                    if is_return { "Indirect (sret)" } else { "Indirect { byval: true }" };
                 let reason = if rrec.size_bytes > 16 {
                     format!("{} B (> 16 B)", rrec.size_bytes)
                 } else {
@@ -2077,7 +2311,7 @@ impl<'a> Checker<'a> {
                     subject,
                     format!(
                         "SysV x86-64 classifies `#[repr(C)]` struct `{name}` \
-                         ({reason}) as `{expected:?}`, but C/C++ uses \
+                         ({reason}) as `{expected}`, but C/C++ uses \
                          `{cpp_pass:?}`"
                     ),
                     "align struct size/packing or pass by pointer",
@@ -2182,10 +2416,10 @@ impl<'a> Checker<'a> {
         match ty {
             CppType::Void | CppType::Bool => Some(false),
             CppType::Int { bits, .. } => {
-                if *bits == 0 || !bits.is_multiple_of(8) {
+                if !is_supported_int_bits(*bits) {
                     return None;
                 }
-                let nat_align = (bits / 8).clamp(1, 16);
+                let nat_align = bits / 8;
                 Some(!base_offset_bytes.is_multiple_of(nat_align))
             }
             CppType::Ptr { .. } | CppType::Ref { .. } | CppType::NullPtrT => {
@@ -2210,7 +2444,7 @@ impl<'a> Checker<'a> {
                 Some(false)
             }
             CppType::Record { id } => {
-                let sub = self.cpp_records_by_id.get(id.as_str()).copied()?;
+                let sub = self.unique_cpp_record_by_id(id.as_str())?;
                 self.cpp_record_has_unaligned_subobject(base_offset_bytes, sub, visited)
             }
             CppType::Unsupported { .. } => None,

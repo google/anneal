@@ -21,7 +21,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::{
-    check::inferred_target_c_long_bits,
+    check::{inferred_target_c_long_bits, is_supported_int_bits},
     cpp_bundle::CppBundle,
     report::{Diagnostic, DiagnosticCategory, DiagnosticCode, PaddingKind, ParseError},
     rust_desc::{RustFfiDescriptor, RustField, RustRecord, RustType},
@@ -131,13 +131,17 @@ pub fn parse_print_type_sizes(text: &str) -> Result<Vec<TypeSizeRecord>, ParseEr
                     b.has_overlapping_zero_field = true;
                 }
             }
+            let field_end = f.offset_bytes.checked_add(f.size_bytes).ok_or_else(|| {
+                ParseError::TypeSizes(format!(
+                    "line {line_no}: byte offset overflow in `{}`",
+                    b.name
+                ))
+            })?;
+            if field_end > b.max_field_end {
+                b.max_field_end = field_end;
+            }
             if !b.has_overlapping_zero_field && b.discriminant_bytes.is_none() {
-                b.cursor = f.offset_bytes.checked_add(f.size_bytes).ok_or_else(|| {
-                    ParseError::TypeSizes(format!(
-                        "line {line_no}: byte offset overflow in `{}`",
-                        b.name
-                    ))
-                })?;
+                b.cursor = field_end;
             }
             b.fields.push(f);
         } else if let Some(after_pad) = body.strip_prefix("padding:") {
@@ -152,9 +156,12 @@ pub fn parse_print_type_sizes(text: &str) -> Result<Vec<TypeSizeRecord>, ParseEr
                 end_byte: end,
             });
             b.cursor = end;
+            if end > b.max_field_end {
+                b.max_field_end = end;
+            }
         } else if let Some(after_end) = body.strip_prefix("end padding:") {
             let n = parse_bytes_token(after_end.trim(), line_no)?;
-            let start = b.cursor;
+            let start = if b.has_overlapping_zero_field { b.max_field_end } else { b.cursor };
             let end = start.checked_add(n).ok_or_else(|| {
                 ParseError::TypeSizes(format!(
                     "line {line_no}: end padding overflow in `{}`",
@@ -167,6 +174,9 @@ pub fn parse_print_type_sizes(text: &str) -> Result<Vec<TypeSizeRecord>, ParseEr
                 end_byte: end,
             });
             b.cursor = end;
+            if end > b.max_field_end {
+                b.max_field_end = end;
+            }
         } else if let Some(after_disc) = body.strip_prefix("discriminant:") {
             let n = parse_bytes_token(after_disc.trim(), line_no)?;
             b.discriminant_bytes = Some(n);
@@ -179,6 +189,7 @@ pub fn parse_print_type_sizes(text: &str) -> Result<Vec<TypeSizeRecord>, ParseEr
                 b.first_variant_name = Some(vname);
             }
             b.cursor = 0;
+            b.max_field_end = 0;
         } else if body.starts_with("local ") || body.starts_with("upvar ") {
             continue;
         } else {
@@ -209,6 +220,7 @@ struct Builder {
     variant_field_count: usize,
     has_overlapping_zero_field: bool,
     cursor: u64,
+    max_field_end: u64,
     fields: Vec<TypeSizeField>,
     padding: Vec<TypeSizePadding>,
 }
@@ -220,18 +232,21 @@ impl Builder {
         } else if self.variant_count == 1 {
             let base = base_short_name(&self.name);
             let name_matches = self.first_variant_name.as_deref() == Some(base);
+            let has_sequential_layout = self.fields.iter().any(|f| f.offset_bytes > 0)
+                || self.padding.iter().any(|p| p.kind == PaddingKind::Interior);
             if !name_matches {
                 TypeSizeKind::Enum
             } else if self.fields.len() >= 2 && self.has_overlapping_zero_field {
                 TypeSizeKind::Union
-            } else if self.fields.len() >= 2 {
-                // Sequential fields inside a single variant belong to a
-                // single-variant enum rather than a union.
+            } else if self.fields.len() >= 2 && has_sequential_layout {
+                // Sequential non-overlapping fields inside a single variant
+                // belong to a single-variant enum rather than a union.
                 TypeSizeKind::Enum
             } else {
-                // `<= 1` field: `rustc -Z print-type-sizes` uses identical
-                // syntax for a 1-field union and a 1-variant enum sharing its
-                // type name.
+                // `<= 1` field, or multiple fields all at offset 0 (e.g. a
+                // union starting with a zero-sized field):
+                // `rustc -Z print-type-sizes` uses identical syntax for a
+                // union and a single-variant enum sharing its type name.
                 TypeSizeKind::SingleVariantOrUnion
             }
         } else {
@@ -286,6 +301,7 @@ fn parse_type_header(s: &str, line_no: usize) -> Result<Builder, ParseError> {
         variant_field_count: 0,
         has_overlapping_zero_field: false,
         cursor: 0,
+        max_field_end: 0,
         fields: Vec::new(),
         padding: Vec::new(),
     })
@@ -732,17 +748,17 @@ pub fn cross_check_print_type_sizes_with_bundle(
                 remediation: "verify the Rust type is an enum".to_owned(),
             });
         }
-        if en.repr_bits == 0 || !en.repr_bits.is_multiple_of(8) {
+        if !is_supported_int_bits(en.repr_bits) {
             diags.push(Diagnostic {
                 code: DiagnosticCode::PrintTypeSizesMismatch,
                 category: DiagnosticCategory::CrossCheck,
                 subject,
                 message: format!(
-                    "descriptor enum `{}` repr_bits ({}) is not a positive \
-                     multiple of 8",
+                    "descriptor enum `{}` repr_bits ({}) is unsupported \
+                     (expected 8, 16, 32, 64, or 128)",
                     en.rust_name, en.repr_bits
                 ),
-                remediation: "set `repr_bits` to a byte-aligned integer width \
+                remediation: "set `repr_bits` to a supported integer width \
                               (8, 16, 32, 64, or 128)"
                     .to_owned(),
             });
@@ -780,7 +796,7 @@ fn rust_type_size_bytes<'a>(
         RustType::Void => Some(0),
         RustType::Bool | RustType::CChar => Some(1),
         RustType::Int { bits, .. } | RustType::Enum { bits, .. } => {
-            (*bits > 0 && bits.is_multiple_of(8)).then_some(bits / 8)
+            is_supported_int_bits(*bits).then_some(bits / 8)
         }
         RustType::CLong | RustType::CULong => {
             let bits = desc

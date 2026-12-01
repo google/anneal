@@ -237,10 +237,17 @@ pub fn emit_lean_parity(
     let _ = writeln!(out);
     let _ =
         writeln!(out, "/-- Returns the bit offset of field `idx` in `fields`, if in bounds. -/");
-    let _ = writeln!(out, "def fieldOffsetBits? : List CppFieldDecl → Nat → Option Nat");
-    let _ = writeln!(out, "  | [], _ => none");
-    let _ = writeln!(out, "  | f :: _, 0 => some f.offsetBits");
-    let _ = writeln!(out, "  | _ :: fs, n + 1 => fieldOffsetBits? fs n");
+    let _ = writeln!(
+        out,
+        "def fieldOffsetBits? (fields : List CppFieldDecl) (idx : Nat) : Option Nat :="
+    );
+    let _ = writeln!(out, "  List.foldr");
+    let _ = writeln!(out, "    (fun f rest i =>");
+    let _ = writeln!(out, "      match i with");
+    let _ = writeln!(out, "      | 0 => some f.offsetBits");
+    let _ = writeln!(out, "      | n + 1 => rest n)");
+    let _ = writeln!(out, "    (fun _ => none)");
+    let _ = writeln!(out, "    fields idx");
     let _ = writeln!(out);
 
     let mut used_idents = BTreeSet::new();
