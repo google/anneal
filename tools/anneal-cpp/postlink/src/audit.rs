@@ -7,8 +7,8 @@
 // those terms.
 
 //! Post-link mixed-ELF64 audit engine: byte-fidelity, allowlisted relocations,
-//! `.rodata` hash verification, `--icf` aliasing detection, image hardening,
-//! and forbidden syscall-instruction scanning.
+//! `.rodata` hash verification, `--icf` aliasing detection, dynamic-relocation
+//! protection, image hardening, and forbidden syscall-instruction scanning.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -18,16 +18,22 @@ use std::{
 use anneal_lower_common::digest::sha256_hex;
 use serde::{Deserialize, Serialize};
 
-use crate::elf::{
-    Arch, Elf64, ElfType, GnuProperties, Rela, SectionHeader, StackSizeEntry, Symbol, PF_R, PF_W,
-    PF_X, PT_GNU_RELRO, PT_GNU_STACK, PT_LOAD, R_AARCH64_ADD_ABS_LO12_NC,
-    R_AARCH64_ADR_PREL_PG_HI21, R_AARCH64_CALL26, R_AARCH64_JUMP26, R_X86_64_GOTPCREL,
-    R_X86_64_GOTPCRELX, R_X86_64_GOTTPOFF, R_X86_64_PC32, R_X86_64_PLT32, R_X86_64_REX_GOTPCRELX,
-    SHF_ALLOC, SHF_COMPRESSED, SHF_EXECINSTR, SHF_MERGE, SHF_STRINGS, SHF_WRITE, SHT_PROGBITS,
-    SHT_REL, SHT_RELR, STB_LOCAL, STT_FUNC, STT_GNU_IFUNC, STT_SECTION,
+use crate::{
+    elf::{
+        Arch, DynReloc, DynamicInfo, Elf64, ElfType, GnuProperties, Rela, SectionHeader,
+        StackSizeEntry, Symbol, PF_R, PF_W, PF_X, PT_GNU_RELRO, PT_GNU_STACK, PT_LOAD,
+        R_AARCH64_ADD_ABS_LO12_NC, R_AARCH64_ADR_PREL_PG_HI21, R_AARCH64_CALL26, R_AARCH64_JUMP26,
+        R_X86_64_GLOB_DAT, R_X86_64_GOTPCREL, R_X86_64_GOTPCRELX, R_X86_64_GOTTPOFF,
+        R_X86_64_JUMP_SLOT, R_X86_64_PC32, R_X86_64_PLT32, R_X86_64_RELATIVE,
+        R_X86_64_REX_GOTPCRELX, SHF_ALLOC, SHF_COMPRESSED, SHF_EXECINSTR, SHF_MERGE, SHF_STRINGS,
+        SHF_WRITE, SHT_LLVM_LTO, SHT_PROGBITS, SHT_REL, SHT_RELR, STB_LOCAL, STT_FUNC,
+        STT_GNU_IFUNC, STT_SECTION,
+    },
+    x86_len::rip_rel_pc_bias,
 };
 
 pub const SCHEMA_VERSION: u32 = 1;
+const PAGE_SIZE_4K: u64 = 0x1000;
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -68,6 +74,7 @@ pub struct RelroReport {
     pub present: bool,
     pub vaddr: Option<u64>,
     pub memsz: Option<u64>,
+    pub effective_end: Option<u64>,
     pub covers_got: Option<bool>,
     pub covers_got_plt: Option<bool>,
     pub covers_dynamic: Option<bool>,
@@ -130,6 +137,30 @@ pub struct ObjectInput<'a> {
     pub bytes: &'a [u8],
 }
 
+fn push_finding(
+    findings: &mut Vec<Finding>,
+    code: &str,
+    sym: Option<&str>,
+    msg: impl Into<String>,
+) {
+    findings.push(Finding {
+        code: code.to_owned(),
+        symbol: sym.map(str::to_owned),
+        message: msg.into(),
+    });
+}
+
+fn sym_fail(name: &str, object: &str, linked_va: Option<u64>, size: u64) -> SymbolAudit {
+    SymbolAudit {
+        name: name.to_owned(),
+        object: object.to_owned(),
+        linked_va,
+        size,
+        relocations_checked: 0,
+        ok: false,
+    }
+}
+
 /// Run the full post-link audit over a linked ELF64 image, pre-link `.o`
 /// objects, and verified symbol manifest.
 pub fn audit_elf(
@@ -145,21 +176,23 @@ pub fn audit_elf(
 
     let mut findings = Vec::new();
     if manifest.schema_version != SCHEMA_VERSION {
-        findings.push(Finding {
-            code: "MANIFEST_INVALID".to_owned(),
-            symbol: None,
-            message: format!(
+        push_finding(
+            &mut findings,
+            "MANIFEST_INVALID",
+            None,
+            format!(
                 "unsupported manifest schema_version {} (expected {SCHEMA_VERSION})",
                 manifest.schema_version
             ),
-        });
+        );
     }
     if manifest.symbols.is_empty() {
-        findings.push(Finding {
-            code: "MANIFEST_INVALID".to_owned(),
-            symbol: None,
-            message: "manifest contains zero verified symbols".to_owned(),
-        });
+        push_finding(
+            &mut findings,
+            "MANIFEST_INVALID",
+            None,
+            "manifest contains zero verified symbols",
+        );
     }
 
     // Parse and validate pre-link objects.
@@ -174,35 +207,52 @@ pub fn audit_elf(
             ));
         }
         if obj.header.arch != linked.header.arch {
-            findings.push(Finding {
-                code: "OBJECT_ARCH_MISMATCH".to_owned(),
-                symbol: None,
-                message: format!(
+            push_finding(
+                &mut findings,
+                "OBJECT_ARCH_MISMATCH",
+                None,
+                format!(
                     "object `{}` arch {} does not match linked ELF arch {}",
                     input.label, obj.header.arch, linked.header.arch
                 ),
-            });
+            );
         }
         for sh in &obj.shdrs {
-            if is_fat_lto_section(&sh.name) {
-                findings.push(Finding {
-                    code: "FAT_LTO_OBJECT".to_owned(),
-                    symbol: None,
-                    message: format!(
+            if is_fat_lto_section(sh) {
+                push_finding(
+                    &mut findings,
+                    "FAT_LTO_OBJECT",
+                    None,
+                    format!(
                         "object `{}` contains FatLTO/bitcode section `{}`; \
                          post-link audit rejects LTO re-compilation inputs",
                         input.label, sh.name
                     ),
-                });
+                );
             }
         }
         objects.push((input.label.as_str(), obj));
     }
 
-    // 1. Image & ABI hardening checks.
+    // 1. Image, dynamic relocation, and ABI hardening checks.
     let wx_ok = audit_wx(&linked, &mut findings);
+    let dyn_info = match linked.parse_dynamic_info() {
+        Ok(info) => info,
+        Err(e) => {
+            push_finding(&mut findings, "DYNAMIC_TABLE_INVALID", None, e);
+            DynamicInfo::default()
+        }
+    };
+    if dyn_info.has_textrel {
+        push_finding(
+            &mut findings,
+            "DYNAMIC_TEXTREL_FORBIDDEN",
+            None,
+            "linked ELF declares DT_TEXTREL/DF_TEXTREL (load-time .text mutation)",
+        );
+    }
     let gnu_stack_ok = audit_gnu_stack(&linked, config, &mut findings);
-    let relro = audit_relro(&linked, config, &mut findings);
+    let relro = audit_relro(&linked, &dyn_info, config, &mut findings);
     let gnu_properties = audit_gnu_properties(&linked, config, &mut findings);
 
     // 2. Per-symbol byte fidelity, relocations, `.rodata`, ICF, and syscalls.
@@ -214,6 +264,7 @@ pub fn audit_elf(
     for entry in &manifest.symbols {
         let audit = audit_one_symbol(
             &linked,
+            &dyn_info,
             &objects,
             entry,
             &mut verified_ranges,
@@ -226,7 +277,10 @@ pub fn audit_elf(
         symbol_audits.push(audit);
     }
 
-    // 3. `.stack_sizes` worst-case frame summary and optional bound gate.
+    // 3. Reject any dynamic relocation targeting verified `.text` or `.rodata`.
+    audit_dynamic_relocs_vs_verified(&dyn_info, &verified_ranges, &rodata_checks, &mut findings);
+
+    // 4. `.stack_sizes` worst-case frame summary and optional bound gate.
     let stack_sizes = audit_stack_sizes(&linked, &verified_vas, config, &mut findings);
 
     let verdict = if findings.is_empty() { "PASS".to_owned() } else { "FAIL".to_owned() };
@@ -247,14 +301,31 @@ pub fn audit_elf(
     })
 }
 
-fn is_fat_lto_section(name: &str) -> bool {
-    name.starts_with(".gnu.lto_") || name == ".llvmbc" || name == ".llvmcmd"
+fn is_fat_lto_section(sh: &SectionHeader) -> bool {
+    sh.sh_type == SHT_LLVM_LTO
+        || sh.name == ".llvm.lto"
+        || sh.name.starts_with(".llvm.lto.")
+        || sh.name.starts_with(".gnu.lto_")
+        || sh.name.starts_with(".gnu.debuglto_")
+        || sh.name == ".llvmbc"
+        || sh.name == ".llvmcmd"
+}
+
+fn align_up_4k(v: u64) -> Option<u64> {
+    let rem = v & (PAGE_SIZE_4K - 1);
+    if rem == 0 {
+        Some(v)
+    } else {
+        v.checked_add(PAGE_SIZE_4K - rem)
+    }
 }
 
 fn audit_wx(linked: &Elf64<'_>, findings: &mut Vec<Finding>) -> bool {
     let mut ok = true;
     let file_len = linked.raw_bytes().len() as u64;
     let mut load_count = 0usize;
+    let mut page_ranges: Vec<(u64, u64, usize)> = Vec::new();
+
     for ph in &linked.phdrs {
         if ph.p_type != PT_LOAD {
             continue;
@@ -262,35 +333,109 @@ fn audit_wx(linked: &Elf64<'_>, findings: &mut Vec<Finding>) -> bool {
         load_count += 1;
         if (ph.p_flags & PF_W) != 0 && (ph.p_flags & PF_X) != 0 {
             ok = false;
-            findings.push(Finding {
-                code: "WX_VIOLATION".to_owned(),
-                symbol: None,
-                message: format!(
-                    "PT_LOAD[{}] at vaddr 0x{:x} has both PF_W and PF_X",
-                    ph.index, ph.p_vaddr
-                ),
-            });
+            push_finding(
+                findings,
+                "WX_VIOLATION",
+                None,
+                format!("PT_LOAD[{}] at vaddr 0x{:x} has both PF_W and PF_X", ph.index, ph.p_vaddr),
+            );
         }
         let file_end_bad = ph.p_offset.checked_add(ph.p_filesz).is_none_or(|end| end > file_len);
-        let mem_bad = ph.p_filesz > ph.p_memsz || ph.p_vaddr.checked_add(ph.p_memsz).is_none();
-        if file_end_bad || mem_bad {
+        let mem_end = ph.p_vaddr.checked_add(ph.p_memsz);
+        if file_end_bad || ph.p_filesz > ph.p_memsz || mem_end.is_none() {
             ok = false;
-            findings.push(Finding {
-                code: "LOAD_SEGMENT_INVALID".to_owned(),
-                symbol: None,
-                message: format!("PT_LOAD[{}] has invalid file or memory bounds", ph.index),
-            });
+            push_finding(
+                findings,
+                "LOAD_SEGMENT_INVALID",
+                None,
+                format!("PT_LOAD[{}] has invalid file or memory bounds", ph.index),
+            );
+            continue;
         }
+        if ph.p_memsz == 0 {
+            continue;
+        }
+        let page_lo = ph.p_vaddr & !(PAGE_SIZE_4K - 1);
+        let Some(page_hi) = align_up_4k(mem_end.unwrap()) else {
+            ok = false;
+            push_finding(
+                findings,
+                "LOAD_SEGMENT_INVALID",
+                None,
+                format!("PT_LOAD[{}] page-aligned end overflows u64", ph.index),
+            );
+            continue;
+        };
+        for &(other_lo, other_hi, other_idx) in &page_ranges {
+            if page_lo < other_hi && other_lo < page_hi {
+                ok = false;
+                push_finding(
+                    findings,
+                    "LOAD_SEGMENT_OVERLAP",
+                    None,
+                    format!(
+                        "PT_LOAD[{}] pages [0x{page_lo:x}..0x{page_hi:x}) overlap \
+                         PT_LOAD[{other_idx}] pages [0x{other_lo:x}..0x{other_hi:x})",
+                        ph.index
+                    ),
+                );
+            }
+        }
+        page_ranges.push((page_lo, page_hi, ph.index));
     }
+
     if load_count == 0 {
         ok = false;
-        findings.push(Finding {
-            code: "LOAD_SEGMENT_INVALID".to_owned(),
-            symbol: None,
-            message: "linked ELF contains no PT_LOAD segments".to_owned(),
-        });
+        push_finding(
+            findings,
+            "LOAD_SEGMENT_INVALID",
+            None,
+            "linked ELF contains no PT_LOAD segments",
+        );
     }
     ok
+}
+
+fn audit_dynamic_relocs_vs_verified(
+    dyn_info: &DynamicInfo,
+    verified_ranges: &[(u64, u64, String)],
+    rodata_checks: &[RodataCheck],
+    findings: &mut Vec<Finding>,
+) {
+    for dr in &dyn_info.relocs {
+        let dr_lo = dr.r_offset;
+        let dr_hi = dr_lo.saturating_add(dr.width);
+        for (va_lo, va_hi, sym_name) in verified_ranges {
+            if dr_lo < *va_hi && *va_lo < dr_hi {
+                push_finding(
+                    findings,
+                    "DYNAMIC_RELOC_MUTATES_VERIFIED",
+                    Some(sym_name),
+                    format!(
+                        "dynamic relocation (type {} from `{}`) at 0x{dr_lo:x} overlaps \
+                         verified .text [0x{va_lo:x}..0x{va_hi:x})",
+                        dr.r_type, dr.source
+                    ),
+                );
+            }
+        }
+        for ro in rodata_checks {
+            let ro_lo = ro.linked_va;
+            let ro_hi = ro_lo.saturating_add(ro.len as u64);
+            if dr_lo < ro_hi && ro_lo < dr_hi {
+                push_finding(
+                    findings,
+                    "DYNAMIC_RELOC_MUTATES_VERIFIED",
+                    Some(&ro.symbol),
+                    format!(
+                        "dynamic relocation (type {} from `{}`) at 0x{dr_lo:x} overlaps \
+                         verified .rodata `{}` [0x{ro_lo:x}..0x{ro_hi:x})",
+                        dr.r_type, dr.source, ro.target
+                    ),
+                );
+            }
+        }
+    }
 }
 
 fn audit_gnu_stack(linked: &Elf64<'_>, config: &AuditConfig, findings: &mut Vec<Finding>) -> bool {
@@ -299,29 +444,31 @@ fn audit_gnu_stack(linked: &Elf64<'_>, config: &AuditConfig, findings: &mut Vec<
         if config.allow_missing_gnu_stack {
             return true;
         }
-        findings.push(Finding {
-            code: "GNU_STACK_MISSING".to_owned(),
-            symbol: None,
-            message: "PT_GNU_STACK program header is missing \
-                      (pass --allow-missing-gnu-stack to opt out)"
-                .to_owned(),
-        });
+        push_finding(
+            findings,
+            "GNU_STACK_MISSING",
+            None,
+            "PT_GNU_STACK program header is missing \
+             (pass --allow-missing-gnu-stack to opt out)",
+        );
         return false;
     }
     if stacks.len() > 1 {
-        findings.push(Finding {
-            code: "GNU_STACK_DUPLICATE".to_owned(),
-            symbol: None,
-            message: format!("found {} PT_GNU_STACK program headers", stacks.len()),
-        });
+        push_finding(
+            findings,
+            "GNU_STACK_DUPLICATE",
+            None,
+            format!("found {} PT_GNU_STACK program headers", stacks.len()),
+        );
         return false;
     }
     if (stacks[0].p_flags & PF_X) != 0 {
-        findings.push(Finding {
-            code: "GNU_STACK_EXECUTABLE".to_owned(),
-            symbol: None,
-            message: format!("PT_GNU_STACK has PF_X set (p_flags=0x{:x})", stacks[0].p_flags),
-        });
+        push_finding(
+            findings,
+            "GNU_STACK_EXECUTABLE",
+            None,
+            format!("PT_GNU_STACK has PF_X set (p_flags=0x{:x})", stacks[0].p_flags),
+        );
         return false;
     }
     true
@@ -333,63 +480,88 @@ fn section_covered_by(sh: &SectionHeader, start: u64, end: u64) -> bool {
 
 fn audit_relro(
     linked: &Elf64<'_>,
+    dyn_info: &DynamicInfo,
     config: &AuditConfig,
     findings: &mut Vec<Finding>,
 ) -> RelroReport {
     let relros: Vec<_> = linked.phdrs.iter().filter(|p| p.p_type == PT_GNU_RELRO).collect();
-    let Some(relro) = relros.first() else {
+    if relros.is_empty() {
         if config.require_relro {
-            findings.push(Finding {
-                code: "RELRO_MISSING".to_owned(),
-                symbol: None,
-                message: "PT_GNU_RELRO program header is missing (--require-relro)".to_owned(),
-            });
+            push_finding(
+                findings,
+                "RELRO_MISSING",
+                None,
+                "PT_GNU_RELRO program header is missing (--require-relro)",
+            );
         }
         return RelroReport::default();
-    };
-    let Some(end) = relro.p_vaddr.checked_add(relro.p_memsz) else {
-        findings.push(Finding {
-            code: "RELRO_INVALID".to_owned(),
-            symbol: None,
-            message: "PT_GNU_RELRO range overflows u64".to_owned(),
-        });
+    }
+    if relros.len() > 1 {
+        push_finding(
+            findings,
+            "RELRO_DUPLICATE",
+            None,
+            format!("found {} PT_GNU_RELRO program headers", relros.len()),
+        );
+        return RelroReport::default();
+    }
+    let relro = relros[0];
+    let Some(raw_end) = relro.p_vaddr.checked_add(relro.p_memsz) else {
+        push_finding(findings, "RELRO_INVALID", None, "PT_GNU_RELRO range overflows u64");
         return RelroReport::default();
     };
+    // Both glibc and musl round `p_vaddr + p_memsz` DOWN to a page boundary
+    // before `mprotect(..., PROT_READ)`, so trailing partial pages stay RW.
+    let effective_end = raw_end & !(PAGE_SIZE_4K - 1);
     let in_load = linked.phdrs.iter().any(|p| {
         p.p_type == PT_LOAD
             && relro.p_vaddr >= p.p_vaddr
-            && p.p_vaddr.checked_add(p.p_memsz).is_some_and(|seg_end| end <= seg_end)
+            && p.p_vaddr.checked_add(p.p_memsz).is_some_and(|seg_end| raw_end <= seg_end)
     });
-    if relro.p_memsz == 0 || !in_load {
-        findings.push(Finding {
-            code: "RELRO_INVALID".to_owned(),
-            symbol: None,
-            message: format!(
-                "PT_GNU_RELRO [0x{:x}..0x{:x}) is empty or outside PT_LOAD",
-                relro.p_vaddr, end
+    if relro.p_memsz == 0 || effective_end <= relro.p_vaddr || !in_load {
+        push_finding(
+            findings,
+            "RELRO_INVALID",
+            None,
+            format!(
+                "PT_GNU_RELRO [0x{:x}..0x{raw_end:x}) (page-rounded end 0x{effective_end:x}) \
+                 protects 0 bytes or lies outside PT_LOAD",
+                relro.p_vaddr
             ),
-        });
+        );
     }
     let covers = |sec_name: &str| {
         linked
             .section_by_name(sec_name)
             .filter(|s| s.sh_size > 0)
-            .map(|s| section_covered_by(s, relro.p_vaddr, end))
+            .map(|s| section_covered_by(s, relro.p_vaddr, effective_end))
     };
     let covers_got = covers(".got");
     let covers_got_plt = covers(".got.plt");
     let covers_dynamic = covers(".dynamic");
-    if config.require_relro && covers_got == Some(false) {
-        findings.push(Finding {
-            code: "RELRO_GOT_UNCOVERED".to_owned(),
-            symbol: None,
-            message: ".got section is not covered by PT_GNU_RELRO".to_owned(),
-        });
+    if config.require_relro {
+        if covers_got == Some(false) || (dyn_info.has_pt_dynamic && covers_got.is_none()) {
+            push_finding(
+                findings,
+                "RELRO_GOT_UNCOVERED",
+                None,
+                ".got section is missing or not covered by page-rounded PT_GNU_RELRO",
+            );
+        }
+        if covers_dynamic == Some(false) {
+            push_finding(
+                findings,
+                "RELRO_DYNAMIC_UNCOVERED",
+                None,
+                ".dynamic section is not covered by page-rounded PT_GNU_RELRO",
+            );
+        }
     }
     RelroReport {
         present: true,
         vaddr: Some(relro.p_vaddr),
         memsz: Some(relro.p_memsz),
+        effective_end: Some(effective_end),
         covers_got,
         covers_got_plt,
         covers_dynamic,
@@ -404,34 +576,43 @@ fn audit_gnu_properties(
     let props = match linked.parse_gnu_properties() {
         Ok(p) => p,
         Err(e) => {
-            findings.push(Finding {
-                code: "GNU_PROPERTY_PARSE_ERROR".to_owned(),
-                symbol: None,
-                message: e,
-            });
+            push_finding(findings, "GNU_PROPERTY_PARSE_ERROR", None, e);
             return GnuProperties::default();
         }
     };
-    if config.require_cet_ibt && (linked.header.arch != Arch::X86_64 || !props.x86_ibt) {
-        findings.push(Finding {
-            code: "CET_IBT_MISSING".to_owned(),
-            symbol: None,
-            message: "required GNU_PROPERTY_X86_FEATURE_1_IBT flag is absent".to_owned(),
-        });
+    if config.require_cet_ibt
+        && (linked.header.arch != Arch::X86_64 || !props.pt_gnu_property_present || !props.x86_ibt)
+    {
+        push_finding(
+            findings,
+            "CET_IBT_MISSING",
+            None,
+            "required PT_GNU_PROPERTY GNU_PROPERTY_X86_FEATURE_1_IBT flag is absent",
+        );
     }
-    if config.require_bti && (linked.header.arch != Arch::AArch64 || !props.aarch64_bti) {
-        findings.push(Finding {
-            code: "AARCH64_BTI_MISSING".to_owned(),
-            symbol: None,
-            message: "required GNU_PROPERTY_AARCH64_FEATURE_1_BTI flag is absent".to_owned(),
-        });
+    if config.require_bti
+        && (linked.header.arch != Arch::AArch64
+            || !props.pt_gnu_property_present
+            || !props.aarch64_bti)
+    {
+        push_finding(
+            findings,
+            "AARCH64_BTI_MISSING",
+            None,
+            "required PT_GNU_PROPERTY GNU_PROPERTY_AARCH64_FEATURE_1_BTI flag is absent",
+        );
     }
-    if config.require_pac && (linked.header.arch != Arch::AArch64 || !props.aarch64_pac) {
-        findings.push(Finding {
-            code: "AARCH64_PAC_MISSING".to_owned(),
-            symbol: None,
-            message: "required GNU_PROPERTY_AARCH64_FEATURE_1_PAC flag is absent".to_owned(),
-        });
+    if config.require_pac
+        && (linked.header.arch != Arch::AArch64
+            || !props.pt_gnu_property_present
+            || !props.aarch64_pac)
+    {
+        push_finding(
+            findings,
+            "AARCH64_PAC_MISSING",
+            None,
+            "required PT_GNU_PROPERTY GNU_PROPERTY_AARCH64_FEATURE_1_PAC flag is absent",
+        );
     }
     props
 }
@@ -445,23 +626,18 @@ fn audit_stack_sizes(
     let parsed = match linked.parse_stack_sizes() {
         Ok(v) => v,
         Err(e) => {
-            findings.push(Finding {
-                code: "STACK_SIZES_PARSE_ERROR".to_owned(),
-                symbol: None,
-                message: e,
-            });
+            push_finding(findings, "STACK_SIZES_PARSE_ERROR", None, e);
             return StackSizesReport::default();
         }
     };
     let Some(entries) = parsed else {
         if let Some(limit) = config.max_stack_bytes {
-            findings.push(Finding {
-                code: "STACK_SIZES_MISSING".to_owned(),
-                symbol: None,
-                message: format!(
-                    "--max-stack-bytes {limit} requested, but .stack_sizes section is absent"
-                ),
-            });
+            push_finding(
+                findings,
+                "STACK_SIZES_MISSING",
+                None,
+                format!("--max-stack-bytes {limit} requested, but .stack_sizes section is absent"),
+            );
         }
         return StackSizesReport::default();
     };
@@ -475,26 +651,28 @@ fn audit_stack_sizes(
         for entry in &verified_entries {
             covered.insert(entry.func_addr);
             if entry.stack_bytes > limit {
-                findings.push(Finding {
-                    code: "STACK_SIZE_EXCEEDED".to_owned(),
-                    symbol: entry.symbol.clone(),
-                    message: format!(
+                push_finding(
+                    findings,
+                    "STACK_SIZE_EXCEEDED",
+                    entry.symbol.as_deref(),
+                    format!(
                         "stack frame {} B at 0x{:x} exceeds --max-stack-bytes {limit}",
                         entry.stack_bytes, entry.func_addr
                     ),
-                });
+                );
             }
         }
         for &va in verified_vas {
             if !covered.contains(&va) {
-                findings.push(Finding {
-                    code: "STACK_SIZES_MISSING".to_owned(),
-                    symbol: None,
-                    message: format!(
+                push_finding(
+                    findings,
+                    "STACK_SIZES_MISSING",
+                    None,
+                    format!(
                         "verified symbol at 0x{va:x} has no .stack_sizes entry \
                          under --max-stack-bytes {limit}"
                     ),
-                });
+                );
             }
         }
     }
@@ -515,8 +693,10 @@ fn object_label_matches(label: &str, filter: &str) -> bool {
     Path::new(label).file_name().and_then(|n| n.to_str()).is_some_and(|base| base == filter)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn audit_one_symbol(
     linked: &Elf64<'_>,
+    dyn_info: &DynamicInfo,
     objects: &[(&str, Elf64<'_>)],
     entry: &ManifestSymbol,
     verified_ranges: &mut Vec<(u64, u64, String)>,
@@ -540,59 +720,38 @@ fn audit_one_symbol(
         }
     }
     if matches.is_empty() {
-        findings.push(Finding {
-            code: "SYMBOL_MISSING_IN_OBJECT".to_owned(),
-            symbol: Some(entry.name.clone()),
-            message: format!("verified symbol `{}` not defined in pre-link objects", entry.name),
-        });
-        return SymbolAudit {
-            name: entry.name.clone(),
-            object: entry.object.clone().unwrap_or_default(),
-            linked_va: None,
-            size: 0,
-            relocations_checked: 0,
-            ok: false,
-        };
+        push_finding(
+            findings,
+            "SYMBOL_MISSING_IN_OBJECT",
+            Some(&entry.name),
+            format!("verified symbol `{}` not defined in pre-link objects", entry.name),
+        );
+        return sym_fail(&entry.name, entry.object.as_deref().unwrap_or(""), None, 0);
     }
     if matches.len() > 1 {
-        findings.push(Finding {
-            code: "SYMBOL_AMBIGUOUS_IN_OBJECT".to_owned(),
-            symbol: Some(entry.name.clone()),
-            message: format!(
+        push_finding(
+            findings,
+            "SYMBOL_AMBIGUOUS_IN_OBJECT",
+            Some(&entry.name),
+            format!(
                 "verified symbol `{}` matched {} pre-link definitions; specify `object`",
                 entry.name,
                 matches.len()
             ),
-        });
-        return SymbolAudit {
-            name: entry.name.clone(),
-            object: entry.object.clone().unwrap_or_default(),
-            linked_va: None,
-            size: 0,
-            relocations_checked: 0,
-            ok: false,
-        };
+        );
+        return sym_fail(&entry.name, entry.object.as_deref().unwrap_or(""), None, 0);
     }
 
     let (obj_label, obj, obj_sym) = matches[0];
     let obj_sec_idx = obj_sym.st_shndx as usize;
     let Some(obj_sec) = obj.shdrs.get(obj_sec_idx) else {
-        findings.push(Finding {
-            code: "SYMBOL_INVALID_IN_OBJECT".to_owned(),
-            symbol: Some(entry.name.clone()),
-            message: format!(
-                "symbol `{}` references out-of-bounds section {obj_sec_idx}",
-                entry.name
-            ),
-        });
-        return SymbolAudit {
-            name: entry.name.clone(),
-            object: obj_label.to_owned(),
-            linked_va: None,
-            size: obj_sym.st_size,
-            relocations_checked: 0,
-            ok: false,
-        };
+        push_finding(
+            findings,
+            "SYMBOL_INVALID_IN_OBJECT",
+            Some(&entry.name),
+            format!("symbol `{}` references out-of-bounds section {obj_sec_idx}", entry.name),
+        );
+        return sym_fail(&entry.name, obj_label, None, obj_sym.st_size);
     };
 
     if obj_sym.st_size == 0
@@ -601,152 +760,123 @@ fn audit_one_symbol(
         || (obj_sec.sh_flags & (SHF_ALLOC | SHF_EXECINSTR)) != (SHF_ALLOC | SHF_EXECINSTR)
         || (obj_sec.sh_flags & (SHF_WRITE | SHF_COMPRESSED)) != 0
     {
-        findings.push(Finding {
-            code: "SYMBOL_INVALID_IN_OBJECT".to_owned(),
-            symbol: Some(entry.name.clone()),
-            message: format!(
+        push_finding(
+            findings,
+            "SYMBOL_INVALID_IN_OBJECT",
+            Some(&entry.name),
+            format!(
                 "symbol `{}` in `{obj_label}` must be non-empty non-IFUNC code in \
                  an uncompressed RX SHT_PROGBITS section",
                 entry.name
             ),
-        });
-        return SymbolAudit {
-            name: entry.name.clone(),
-            object: obj_label.to_owned(),
-            linked_va: None,
-            size: obj_sym.st_size,
-            relocations_checked: 0,
-            ok: false,
-        };
+        );
+        return sym_fail(&entry.name, obj_label, None, obj_sym.st_size);
     }
 
     // Reject SHT_REL / SHT_RELR targeting this object code section.
     for sh in &obj.shdrs {
         if (sh.sh_type == SHT_REL || sh.sh_type == SHT_RELR) && sh.sh_info as usize == obj_sec_idx {
-            findings.push(Finding {
-                code: "UNSUPPORTED_RELOC_SECTION".to_owned(),
-                symbol: Some(entry.name.clone()),
-                message: format!(
+            push_finding(
+                findings,
+                "UNSUPPORTED_RELOC_SECTION",
+                Some(&entry.name),
+                format!(
                     "object `{obj_label}` uses unsupported relocation section `{}` \
                      (only SHT_RELA is allowed)",
                     sh.name
                 ),
-            });
+            );
         }
     }
 
     let obj_sec_bytes = match obj.section_bytes(obj_sec) {
         Ok(b) => b,
         Err(e) => {
-            findings.push(Finding {
-                code: "SYMBOL_INVALID_IN_OBJECT".to_owned(),
-                symbol: Some(entry.name.clone()),
-                message: e,
-            });
-            return SymbolAudit {
-                name: entry.name.clone(),
-                object: obj_label.to_owned(),
-                linked_va: None,
-                size: obj_sym.st_size,
-                relocations_checked: 0,
-                ok: false,
-            };
+            push_finding(findings, "SYMBOL_INVALID_IN_OBJECT", Some(&entry.name), e);
+            return sym_fail(&entry.name, obj_label, None, obj_sym.st_size);
         }
     };
-    let obj_start = usize::try_from(obj_sym.st_value).ok();
-    let obj_len = usize::try_from(obj_sym.st_size).ok();
-    let obj_bytes = match (obj_start, obj_len).and_then_range(obj_sec_bytes) {
-        Some(b) => b,
-        None => {
-            findings.push(Finding {
-                code: "SYMBOL_INVALID_IN_OBJECT".to_owned(),
-                symbol: Some(entry.name.clone()),
-                message: format!(
-                    "symbol `{}` range [0x{:x}..+0x{:x}) exceeds `{}`",
-                    entry.name, obj_sym.st_value, obj_sym.st_size, obj_sec.name
-                ),
-            });
-            return SymbolAudit {
-                name: entry.name.clone(),
-                object: obj_label.to_owned(),
-                linked_va: None,
-                size: obj_sym.st_size,
-                relocations_checked: 0,
-                ok: false,
-            };
-        }
-    };
+    let obj_bytes =
+        match (usize::try_from(obj_sym.st_value).ok(), usize::try_from(obj_sym.st_size).ok())
+            .and_then_range(obj_sec_bytes)
+        {
+            Some(b) => b,
+            None => {
+                push_finding(
+                    findings,
+                    "SYMBOL_INVALID_IN_OBJECT",
+                    Some(&entry.name),
+                    format!(
+                        "symbol `{}` range [0x{:x}..+0x{:x}) exceeds `{}`",
+                        entry.name, obj_sym.st_value, obj_sym.st_size, obj_sec.name
+                    ),
+                );
+                return sym_fail(&entry.name, obj_label, None, obj_sym.st_size);
+            }
+        };
 
     // Locate symbol in linked ELF.
     let linked_matches: Vec<&Symbol> =
         linked.symbols.iter().filter(|s| s.name == entry.name && s.is_defined()).collect();
     if linked_matches.len() != 1 {
-        findings.push(Finding {
-            code: "SYMBOL_MISSING_IN_LINKED".to_owned(),
-            symbol: Some(entry.name.clone()),
-            message: format!(
+        push_finding(
+            findings,
+            "SYMBOL_MISSING_IN_LINKED",
+            Some(&entry.name),
+            format!(
                 "expected 1 defined linked symbol `{}`, found {}",
                 entry.name,
                 linked_matches.len()
             ),
-        });
-        return SymbolAudit {
-            name: entry.name.clone(),
-            object: obj_label.to_owned(),
-            linked_va: None,
-            size: obj_sym.st_size,
-            relocations_checked: 0,
-            ok: false,
-        };
+        );
+        return sym_fail(&entry.name, obj_label, None, obj_sym.st_size);
     }
     let linked_sym = linked_matches[0];
     let linked_va = linked_sym.st_value;
+    if linked_sym.sym_type() == STT_GNU_IFUNC {
+        push_finding(
+            findings,
+            "SYMBOL_IFUNC_FORBIDDEN",
+            Some(&entry.name),
+            format!("linked symbol `{}` is STT_GNU_IFUNC (forbidden)", entry.name),
+        );
+        return sym_fail(&entry.name, obj_label, Some(linked_va), obj_sym.st_size);
+    }
     if linked_sym.st_size != obj_sym.st_size {
-        findings.push(Finding {
-            code: "SYMBOL_SIZE_MISMATCH".to_owned(),
-            symbol: Some(entry.name.clone()),
-            message: format!(
+        push_finding(
+            findings,
+            "SYMBOL_SIZE_MISMATCH",
+            Some(&entry.name),
+            format!(
                 "linked size {} != pre-link size {} (possible LTO/linker rewrite)",
                 linked_sym.st_size, obj_sym.st_size
             ),
-        });
-        return SymbolAudit {
-            name: entry.name.clone(),
-            object: obj_label.to_owned(),
-            linked_va: Some(linked_va),
-            size: obj_sym.st_size,
-            relocations_checked: 0,
-            ok: false,
-        };
+        );
+        return sym_fail(&entry.name, obj_label, Some(linked_va), obj_sym.st_size);
     }
 
-    // Check `--icf` aliasing against other verified symbols and linked funcs.
+    // Check `--icf` / tail-merge overlap against verified and linked funcs.
     let Some(linked_end) = linked_va.checked_add(linked_sym.st_size) else {
-        findings.push(Finding {
-            code: "SYMBOL_NOT_RX".to_owned(),
-            symbol: Some(entry.name.clone()),
-            message: "linked symbol VA range overflows u64".to_owned(),
-        });
-        return SymbolAudit {
-            name: entry.name.clone(),
-            object: obj_label.to_owned(),
-            linked_va: Some(linked_va),
-            size: obj_sym.st_size,
-            relocations_checked: 0,
-            ok: false,
-        };
+        push_finding(
+            findings,
+            "SYMBOL_NOT_RX",
+            Some(&entry.name),
+            "linked symbol VA range overflows u64",
+        );
+        return sym_fail(&entry.name, obj_label, Some(linked_va), obj_sym.st_size);
     };
     for (other_start, other_end, other_name) in verified_ranges.iter() {
         if linked_va < *other_end && *other_start < linked_end {
-            findings.push(Finding {
-                code: "ICF_ALIASING".to_owned(),
-                symbol: Some(entry.name.clone()),
-                message: format!(
+            push_finding(
+                findings,
+                "ICF_ALIASING",
+                Some(&entry.name),
+                format!(
                     "verified symbol `{}` [0x{linked_va:x}..0x{linked_end:x}) aliases \
                      verified symbol `{other_name}` [0x{other_start:x}..0x{other_end:x})",
                     entry.name
                 ),
-            });
+            );
         }
     }
     verified_ranges.push((linked_va, linked_end, entry.name.clone()));
@@ -755,18 +885,22 @@ fn audit_one_symbol(
         if other.is_defined()
             && other.sym_type() == STT_FUNC
             && other.st_size > 0
-            && other.st_value == linked_va
             && other.name != entry.name
         {
-            findings.push(Finding {
-                code: "ICF_ALIASING".to_owned(),
-                symbol: Some(entry.name.clone()),
-                message: format!(
-                    "verified symbol `{}` shares VA 0x{linked_va:x} with linked function `{}` \
-                     (unintended --icf folding)",
-                    entry.name, other.name
-                ),
-            });
+            let other_end = other.st_value.saturating_add(other.st_size);
+            if other.st_value < linked_end && linked_va < other_end {
+                push_finding(
+                    findings,
+                    "ICF_ALIASING",
+                    Some(&entry.name),
+                    format!(
+                        "verified symbol `{}` [0x{linked_va:x}..0x{linked_end:x}) overlaps \
+                         linked function `{}` [0x{:x}..0x{other_end:x}) \
+                         (unintended --icf/tail-merge)",
+                        entry.name, other.name, other.st_value
+                    ),
+                );
+            }
         }
     }
 
@@ -774,30 +908,20 @@ fn audit_one_symbol(
     let (linked_bytes, seg) = match linked.va_to_segment_slice(linked_va, obj_sym.st_size) {
         Ok(pair) => pair,
         Err(e) => {
-            findings.push(Finding {
-                code: "SYMBOL_NOT_RX".to_owned(),
-                symbol: Some(entry.name.clone()),
-                message: e,
-            });
-            return SymbolAudit {
-                name: entry.name.clone(),
-                object: obj_label.to_owned(),
-                linked_va: Some(linked_va),
-                size: obj_sym.st_size,
-                relocations_checked: 0,
-                ok: false,
-            };
+            push_finding(findings, "SYMBOL_NOT_RX", Some(&entry.name), e);
+            return sym_fail(&entry.name, obj_label, Some(linked_va), obj_sym.st_size);
         }
     };
     if (seg.p_flags & PF_X) == 0 || (seg.p_flags & PF_W) != 0 {
-        findings.push(Finding {
-            code: "SYMBOL_NOT_RX".to_owned(),
-            symbol: Some(entry.name.clone()),
-            message: format!(
+        push_finding(
+            findings,
+            "SYMBOL_NOT_RX",
+            Some(&entry.name),
+            format!(
                 "symbol `{}` mapped in PT_LOAD[{}] with non-RX flags 0x{:x}",
                 entry.name, seg.index, seg.p_flags
             ),
-        });
+        );
     }
 
     // Collect relocations touching this symbol's slice in `obj_sec`.
@@ -809,14 +933,15 @@ fn audit_one_symbol(
             let patch_end = r.r_offset.saturating_add(4);
             if patch_end > sym_lo && r.r_offset < sym_hi {
                 if r.r_offset < sym_lo || patch_end > sym_hi {
-                    findings.push(Finding {
-                        code: "RELOC_OUT_OF_BOUNDS".to_owned(),
-                        symbol: Some(entry.name.clone()),
-                        message: format!(
+                    push_finding(
+                        findings,
+                        "RELOC_OUT_OF_BOUNDS",
+                        Some(&entry.name),
+                        format!(
                             "relocation at section offset 0x{:x} straddles symbol boundary",
                             r.r_offset
                         ),
-                    });
+                    );
                 } else {
                     sym_relas.push(r);
                 }
@@ -830,11 +955,12 @@ fn audit_one_symbol(
     for r in &sym_relas {
         let rel_off = (r.r_offset - sym_lo) as usize;
         if patch_mask[rel_off..rel_off + 4].iter().any(|&b| b) {
-            findings.push(Finding {
-                code: "RELOC_OVERLAP".to_owned(),
-                symbol: Some(entry.name.clone()),
-                message: format!("overlapping relocations at symbol offset 0x{rel_off:x}"),
-            });
+            push_finding(
+                findings,
+                "RELOC_OVERLAP",
+                Some(&entry.name),
+                format!("overlapping relocations at symbol offset 0x{rel_off:x}"),
+            );
             continue;
         }
         patch_mask[rel_off..rel_off + 4].fill(true);
@@ -843,6 +969,7 @@ fn audit_one_symbol(
     match linked.header.arch {
         Arch::X86_64 => audit_x86_64_relocs(
             linked,
+            dyn_info,
             obj,
             obj_sym,
             &entry.name,
@@ -870,15 +997,16 @@ fn audit_one_symbol(
     // Exact byte-fidelity check for every byte outside allowlisted patches.
     for (idx, (&ob, &lb)) in obj_bytes.iter().zip(linked_bytes.iter()).enumerate() {
         if !patch_mask[idx] && ob != lb {
-            findings.push(Finding {
-                code: "TEXT_BYTE_MISMATCH".to_owned(),
-                symbol: Some(entry.name.clone()),
-                message: format!(
+            push_finding(
+                findings,
+                "TEXT_BYTE_MISMATCH",
+                Some(&entry.name),
+                format!(
                     "unallowlisted .text modification at +0x{idx:x} \
                      (va 0x{:x}): pre-link 0x{ob:02x} != linked 0x{lb:02x}",
                     linked_va + idx as u64
                 ),
-            });
+            );
             break;
         }
     }
@@ -908,11 +1036,12 @@ fn audit_one_symbol(
 #[allow(clippy::too_many_arguments)]
 fn audit_x86_64_relocs(
     linked: &Elf64<'_>,
+    dyn_info: &DynamicInfo,
     obj: &Elf64<'_>,
     obj_sym: &Symbol,
     sym_name: &str,
     linked_va: u64,
-    _obj_bytes: &[u8],
+    obj_bytes: &[u8],
     linked_bytes: &[u8],
     sym_relas: &[Rela],
     rodata_checks: &mut Vec<RodataCheck>,
@@ -929,42 +1058,44 @@ fn audit_x86_64_relocs(
             linked_bytes[rel_off + 3],
         ]);
         let Some(target_sym) = obj.symbols.get(r.r_sym as usize) else {
-            findings.push(Finding {
-                code: "RELOC_OUT_OF_BOUNDS".to_owned(),
-                symbol: Some(sym_name.to_owned()),
-                message: format!("relocation symbol index {} out of bounds", r.r_sym),
-            });
+            push_finding(
+                findings,
+                "RELOC_OUT_OF_BOUNDS",
+                Some(sym_name),
+                format!("relocation symbol index {} out of bounds", r.r_sym),
+            );
             continue;
         };
 
         match r.r_type {
             R_X86_64_GOTTPOFF => {
-                findings.push(Finding {
-                    code: "GOTTPOFF_FORBIDDEN".to_owned(),
-                    symbol: Some(sym_name.to_owned()),
-                    message: format!(
+                push_finding(
+                    findings,
+                    "GOTTPOFF_FORBIDDEN",
+                    Some(sym_name),
+                    format!(
                         "R_X86_64_GOTTPOFF at +0x{rel_off:x} is forbidden \
                          (IE->LE linker relaxation rewrites movq to addq)"
                     ),
-                });
+                );
             }
             R_X86_64_PC32 | R_X86_64_PLT32 => {
-                let target_base = match checked_add_disp_minus_addend(patch_va, disp32, r.r_addend)
-                {
-                    Some(v) => v,
-                    None => {
-                        findings.push(Finding {
-                            code: "X86_DISP32_MISMATCH".to_owned(),
-                            symbol: Some(sym_name.to_owned()),
-                            message: format!("PC32/PLT32 target VA underflow at +0x{rel_off:x}"),
-                        });
-                        continue;
-                    }
+                let Some(target_base) = checked_add_disp_minus_addend(patch_va, disp32, r.r_addend)
+                else {
+                    push_finding(
+                        findings,
+                        "X86_DISP32_MISMATCH",
+                        Some(sym_name),
+                        format!("PC32/PLT32 target VA underflow at +0x{rel_off:x}"),
+                    );
+                    continue;
                 };
                 if is_rodata_target(obj, target_sym) {
                     verify_x86_rodata_target(
                         linked,
                         obj,
+                        obj_bytes,
+                        rel_off,
                         target_sym,
                         r,
                         sym_name,
@@ -977,6 +1108,7 @@ fn audit_x86_64_relocs(
                 } else {
                     verify_x86_code_or_data_target(
                         linked,
+                        dyn_info,
                         obj,
                         obj_sym,
                         target_sym,
@@ -991,40 +1123,136 @@ fn audit_x86_64_relocs(
                 }
             }
             R_X86_64_GOTPCREL | R_X86_64_GOTPCRELX | R_X86_64_REX_GOTPCRELX => {
-                let Some(got_va) = checked_add_disp_minus_addend(patch_va, disp32, r.r_addend)
-                else {
-                    findings.push(Finding {
-                        code: "X86_GOT_SLOT_INVALID".to_owned(),
-                        symbol: Some(sym_name.to_owned()),
-                        message: format!("GOT slot VA underflow at +0x{rel_off:x}"),
-                    });
-                    continue;
-                };
-                let valid_slot = got_va.is_multiple_of(8)
-                    && linked.va_to_segment_slice(got_va, 8).is_ok_and(|(_, seg)| {
-                        (seg.p_flags & PF_R) != 0 && (seg.p_flags & PF_X) == 0
-                    });
-                if !valid_slot {
-                    findings.push(Finding {
-                        code: "X86_GOT_SLOT_INVALID".to_owned(),
-                        symbol: Some(sym_name.to_owned()),
-                        message: format!(
-                            "GOT relocation at +0x{rel_off:x} resolves to invalid GOT slot \
-                             0x{got_va:x}"
-                        ),
-                    });
-                }
+                verify_x86_got_slot(
+                    linked, dyn_info, obj, obj_sym, target_sym, r, sym_name, linked_va, rel_off,
+                    patch_va, disp32, findings,
+                );
             }
             other => {
-                findings.push(Finding {
-                    code: "RELOC_UNALLOWLISTED".to_owned(),
-                    symbol: Some(sym_name.to_owned()),
-                    message: format!(
-                        "unallowlisted x86-64 relocation type {other} at +0x{rel_off:x}"
-                    ),
-                });
+                push_finding(
+                    findings,
+                    "RELOC_UNALLOWLISTED",
+                    Some(sym_name),
+                    format!("unallowlisted x86-64 relocation type {other} at +0x{rel_off:x}"),
+                );
             }
         }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn verify_x86_got_slot(
+    linked: &Elf64<'_>,
+    dyn_info: &DynamicInfo,
+    obj: &Elf64<'_>,
+    obj_sym: &Symbol,
+    target_sym: &Symbol,
+    r: &Rela,
+    sym_name: &str,
+    linked_va: u64,
+    rel_off: usize,
+    patch_va: u64,
+    disp32: i32,
+    findings: &mut Vec<Finding>,
+) {
+    let Some(got_va) = checked_add_disp_minus_addend(patch_va, disp32, r.r_addend) else {
+        push_finding(
+            findings,
+            "X86_GOT_SLOT_INVALID",
+            Some(sym_name),
+            format!("GOT slot VA underflow at +0x{rel_off:x}"),
+        );
+        return;
+    };
+    let in_got_sec = linked.section_by_name(".got").is_some_and(|sh| {
+        got_va >= sh.sh_addr
+            && got_va
+                .checked_add(8)
+                .is_some_and(|end| sh.sh_addr.checked_add(sh.sh_size).is_some_and(|s| end <= s))
+    });
+    let slot_slice = if got_va.is_multiple_of(8) && in_got_sec {
+        linked
+            .va_to_segment_slice(got_va, 8)
+            .ok()
+            .filter(|(_, seg)| (seg.p_flags & PF_R) != 0 && (seg.p_flags & PF_X) == 0)
+            .map(|(slice, _)| slice)
+    } else {
+        None
+    };
+    let Some(slot_bytes) = slot_slice else {
+        push_finding(
+            findings,
+            "X86_GOT_SLOT_INVALID",
+            Some(sym_name),
+            format!(
+                "GOT relocation at +0x{rel_off:x} resolves to 0x{got_va:x} outside an \
+                 8-byte-aligned readable .got slot"
+            ),
+        );
+        return;
+    };
+
+    // Tie the GOT slot strictly to `target_sym` via dynamic relocation or
+    // static slot value.
+    let overlapping: Vec<&DynReloc> = dyn_info
+        .relocs
+        .iter()
+        .filter(|dr| dr.r_offset < got_va + 8 && got_va < dr.r_offset.saturating_add(dr.width))
+        .collect();
+
+    if !overlapping.is_empty() {
+        let expected_direct =
+            resolve_direct_symbol_va(linked, obj, obj_sym, target_sym, 0, linked_va);
+        let bound_ok = overlapping.len() == 1 && {
+            let dr = overlapping[0];
+            dr.r_offset == got_va
+                && ((dr.r_type == R_X86_64_GLOB_DAT
+                    && dr.r_addend == 0
+                    && dr.sym_name.as_deref() == Some(target_sym.name.as_str())
+                    && !target_sym.name.is_empty())
+                    || (dr.r_type == R_X86_64_RELATIVE
+                        && expected_direct
+                            .is_some_and(|va| u64::try_from(dr.r_addend).ok() == Some(va))))
+        };
+        if !bound_ok {
+            push_finding(
+                findings,
+                "X86_GOT_SLOT_INVALID",
+                Some(sym_name),
+                format!(
+                    "GOT slot 0x{got_va:x} at +0x{rel_off:x} is not uniquely bound to \
+                     `{}` by a matching GLOB_DAT/RELATIVE relocation",
+                    target_sym.name
+                ),
+            );
+        }
+        return;
+    }
+
+    // Static link (no dynamic relocation on this slot): require exact static
+    // 64-bit address match against the resolved linked target symbol.
+    let slot_val = u64::from_le_bytes([
+        slot_bytes[0],
+        slot_bytes[1],
+        slot_bytes[2],
+        slot_bytes[3],
+        slot_bytes[4],
+        slot_bytes[5],
+        slot_bytes[6],
+        slot_bytes[7],
+    ]);
+    let expected = resolve_direct_symbol_va(linked, obj, obj_sym, target_sym, 0, linked_va);
+    if expected != Some(slot_val) {
+        push_finding(
+            findings,
+            "X86_GOT_SLOT_INVALID",
+            Some(sym_name),
+            format!(
+                "static GOT slot 0x{got_va:x} for `{}` holds 0x{slot_val:x}, \
+                 expected {expected:#x?}",
+                target_sym.name
+            ),
+        );
     }
 }
 
@@ -1042,11 +1270,12 @@ fn audit_aarch64_relocs(
     findings: &mut Vec<Finding>,
 ) {
     if !obj_sym.st_size.is_multiple_of(4) || !linked_va.is_multiple_of(4) {
-        findings.push(Finding {
-            code: "SYMBOL_INVALID_IN_OBJECT".to_owned(),
-            symbol: Some(sym_name.to_owned()),
-            message: "AArch64 symbol VA and size must be 4-byte aligned".to_owned(),
-        });
+        push_finding(
+            findings,
+            "SYMBOL_INVALID_IN_OBJECT",
+            Some(sym_name),
+            "AArch64 symbol VA and size must be 4-byte aligned",
+        );
         return;
     }
 
@@ -1058,11 +1287,12 @@ fn audit_aarch64_relocs(
     for r in sym_relas {
         let rel_off = (r.r_offset - sym_lo) as usize;
         if !rel_off.is_multiple_of(4) {
-            findings.push(Finding {
-                code: "RELOC_OUT_OF_BOUNDS".to_owned(),
-                symbol: Some(sym_name.to_owned()),
-                message: format!("AArch64 relocation at unaligned offset +0x{rel_off:x}"),
-            });
+            push_finding(
+                findings,
+                "RELOC_OUT_OF_BOUNDS",
+                Some(sym_name),
+                format!("AArch64 relocation at unaligned offset +0x{rel_off:x}"),
+            );
             continue;
         }
         let patch_va = linked_va + rel_off as u64;
@@ -1079,11 +1309,12 @@ fn audit_aarch64_relocs(
             linked_bytes[rel_off + 3],
         ]);
         let Some(target_sym) = obj.symbols.get(r.r_sym as usize) else {
-            findings.push(Finding {
-                code: "RELOC_OUT_OF_BOUNDS".to_owned(),
-                symbol: Some(sym_name.to_owned()),
-                message: format!("relocation symbol index {} out of bounds", r.r_sym),
-            });
+            push_finding(
+                findings,
+                "RELOC_OUT_OF_BOUNDS",
+                Some(sym_name),
+                format!("relocation symbol index {} out of bounds", r.r_sym),
+            );
             continue;
         };
 
@@ -1094,14 +1325,15 @@ fn audit_aarch64_relocs(
                 if (obj_insn & 0xfc00_0000) != expected_op
                     || (linked_insn & 0xfc00_0000) != expected_op
                 {
-                    findings.push(Finding {
-                        code: "AARCH64_OPCODE_MODIFIED".to_owned(),
-                        symbol: Some(sym_name.to_owned()),
-                        message: format!(
+                    push_finding(
+                        findings,
+                        "AARCH64_OPCODE_MODIFIED",
+                        Some(sym_name),
+                        format!(
                             "CALL26/JUMP26 opcode mismatch at +0x{rel_off:x}: \
                              obj=0x{obj_insn:08x} linked=0x{linked_insn:08x}"
                         ),
-                    });
+                    );
                     continue;
                 }
                 let imm26 = sext(linked_insn & 0x03ff_ffff, 26);
@@ -1118,62 +1350,89 @@ fn audit_aarch64_relocs(
                 if (obj_insn & 0x9f00_0000) != ADRP_OP
                     || (linked_insn & ADRP_MASK) != (obj_insn & ADRP_MASK)
                 {
-                    findings.push(Finding {
-                        code: "AARCH64_OPCODE_MODIFIED".to_owned(),
-                        symbol: Some(sym_name.to_owned()),
-                        message: format!(
+                    push_finding(
+                        findings,
+                        "AARCH64_OPCODE_MODIFIED",
+                        Some(sym_name),
+                        format!(
                             "ADRP opcode/register modified at +0x{rel_off:x}: \
                              obj=0x{obj_insn:08x} linked=0x{linked_insn:08x}"
                         ),
-                    });
+                    );
                     continue;
                 }
                 let immlo = (linked_insn >> 29) & 0x3;
                 let immhi = (linked_insn >> 5) & 0x7ffff;
                 let imm21 = sext((immhi << 2) | immlo, 21);
                 let target_page = (patch_va & !0xfffu64).wrapping_add((imm21 << 12) as u64);
-                if let Some(expected_va) = resolve_direct_symbol_va(
+                let resolved = resolve_direct_symbol_va(
                     linked, obj, obj_sym, target_sym, r.r_addend, linked_va,
-                ) {
+                );
+                if let Some(expected_va) = resolved {
                     if target_page != (expected_va & !0xfffu64) {
-                        findings.push(Finding {
-                            code: "AARCH64_RELOC_TARGET_MISMATCH".to_owned(),
-                            symbol: Some(sym_name.to_owned()),
-                            message: format!(
+                        push_finding(
+                            findings,
+                            "AARCH64_RELOC_TARGET_MISMATCH",
+                            Some(sym_name),
+                            format!(
                                 "ADRP at +0x{rel_off:x} targets page 0x{target_page:x}, \
                                  expected 0x{:x}",
                                 expected_va & !0xfffu64
                             ),
-                        });
+                        );
                     }
+                } else if !is_rodata_target(obj, target_sym) {
+                    push_finding(
+                        findings,
+                        "AARCH64_RELOC_TARGET_MISMATCH",
+                        Some(sym_name),
+                        format!(
+                            "cannot resolve non-rodata ADRP target `{}` at +0x{rel_off:x}",
+                            target_sym.name
+                        ),
+                    );
                 }
-                adrp_pages.insert((r.r_sym, r.r_addend), target_page);
+                if let Some(&prev_page) = adrp_pages.get(&(r.r_sym, r.r_addend)) {
+                    if prev_page != target_page {
+                        push_finding(
+                            findings,
+                            "AARCH64_RELOC_TARGET_MISMATCH",
+                            Some(sym_name),
+                            format!(
+                                "conflicting ADRP target pages 0x{prev_page:x} vs \
+                                 0x{target_page:x} for same target at +0x{rel_off:x}"
+                            ),
+                        );
+                    }
+                } else {
+                    adrp_pages.insert((r.r_sym, r.r_addend), target_page);
+                }
             }
             R_AARCH64_ADD_ABS_LO12_NC => {
                 // `ADD (immediate)` fixed bits + shift + Rn + Rd mask;
                 // imm12 is bits 21..10.
                 const ADD_LO12_MASK: u32 = 0xffc0_03ff;
                 if (linked_insn & ADD_LO12_MASK) != (obj_insn & ADD_LO12_MASK) {
-                    findings.push(Finding {
-                        code: "AARCH64_OPCODE_MODIFIED".to_owned(),
-                        symbol: Some(sym_name.to_owned()),
-                        message: format!(
+                    push_finding(
+                        findings,
+                        "AARCH64_OPCODE_MODIFIED",
+                        Some(sym_name),
+                        format!(
                             "ADD_ABS_LO12_NC opcode/register modified at +0x{rel_off:x}: \
                              obj=0x{obj_insn:08x} linked=0x{linked_insn:08x}"
                         ),
-                    });
+                    );
                     continue;
                 }
                 lo12_seen.insert((r.r_sym, r.r_addend));
             }
             other => {
-                findings.push(Finding {
-                    code: "RELOC_UNALLOWLISTED".to_owned(),
-                    symbol: Some(sym_name.to_owned()),
-                    message: format!(
-                        "unallowlisted AArch64 relocation type {other} at +0x{rel_off:x}"
-                    ),
-                });
+                push_finding(
+                    findings,
+                    "RELOC_UNALLOWLISTED",
+                    Some(sym_name),
+                    format!("unallowlisted AArch64 relocation type {other} at +0x{rel_off:x}"),
+                );
             }
         }
     }
@@ -1197,34 +1456,44 @@ fn audit_aarch64_relocs(
         let Some(target_sym) = obj.symbols.get(r.r_sym as usize) else {
             continue;
         };
-        if let Some(expected_va) =
-            resolve_direct_symbol_va(linked, obj, obj_sym, target_sym, r.r_addend, linked_va)
-        {
+        let resolved =
+            resolve_direct_symbol_va(linked, obj, obj_sym, target_sym, r.r_addend, linked_va);
+        if let Some(expected_va) = resolved {
             if imm12 != (expected_va & 0xfff) {
-                findings.push(Finding {
-                    code: "AARCH64_RELOC_TARGET_MISMATCH".to_owned(),
-                    symbol: Some(sym_name.to_owned()),
-                    message: format!(
+                push_finding(
+                    findings,
+                    "AARCH64_RELOC_TARGET_MISMATCH",
+                    Some(sym_name),
+                    format!(
                         "ADD_ABS_LO12_NC at +0x{rel_off:x} has imm12 0x{imm12:x}, \
                          expected 0x{:x}",
                         expected_va & 0xfff
                     ),
-                });
+                );
             }
+        } else if !is_rodata_target(obj, target_sym) {
+            push_finding(
+                findings,
+                "AARCH64_RELOC_TARGET_MISMATCH",
+                Some(sym_name),
+                format!(
+                    "cannot resolve non-rodata ADD_ABS_LO12_NC target `{}` at +0x{rel_off:x}",
+                    target_sym.name
+                ),
+            );
         }
         if is_rodata_target(obj, target_sym) {
-            let page = adrp_pages.get(&(r.r_sym, r.r_addend)).copied().or_else(|| {
-                resolve_direct_symbol_va(linked, obj, obj_sym, target_sym, r.r_addend, linked_va)
-                    .map(|va| va & !0xfff)
-            });
+            let page = adrp_pages
+                .get(&(r.r_sym, r.r_addend))
+                .copied()
+                .or_else(|| resolved.map(|va| va & !0xfff));
             let Some(page) = page else {
-                findings.push(Finding {
-                    code: "RODATA_UNRESOLVABLE".to_owned(),
-                    symbol: Some(sym_name.to_owned()),
-                    message: format!(
-                        "AArch64 ADD_ABS_LO12_NC at +0x{rel_off:x} lacks paired ADRP page"
-                    ),
-                });
+                push_finding(
+                    findings,
+                    "RODATA_UNRESOLVABLE",
+                    Some(sym_name),
+                    format!("AArch64 ADD_ABS_LO12_NC at +0x{rel_off:x} lacks paired ADRP page"),
+                );
                 continue;
             };
             let full_va = page | imm12;
@@ -1246,15 +1515,16 @@ fn audit_aarch64_relocs(
         if !lo12_seen.contains(&(r_sym, addend)) {
             if let Some(target_sym) = obj.symbols.get(r_sym as usize) {
                 if is_rodata_target(obj, target_sym) {
-                    findings.push(Finding {
-                        code: "RODATA_UNRESOLVABLE".to_owned(),
-                        symbol: Some(sym_name.to_owned()),
-                        message: format!(
+                    push_finding(
+                        findings,
+                        "RODATA_UNRESOLVABLE",
+                        Some(sym_name),
+                        format!(
                             "AArch64 ADRP targeting .rodata symbol `{}` has no paired \
                              ADD_ABS_LO12_NC",
                             target_sym.name
                         ),
-                    });
+                    );
                 }
             }
         }
@@ -1264,6 +1534,7 @@ fn audit_aarch64_relocs(
 #[allow(clippy::too_many_arguments)]
 fn verify_x86_code_or_data_target(
     linked: &Elf64<'_>,
+    dyn_info: &DynamicInfo,
     obj: &Elf64<'_>,
     obj_sym: &Symbol,
     target_sym: &Symbol,
@@ -1280,44 +1551,102 @@ fn verify_x86_code_or_data_target(
     {
         let expected_disp = (expected_va as i128) - (patch_va as i128);
         if i32::try_from(expected_disp).ok() != Some(disp32) {
-            findings.push(Finding {
-                code: "X86_DISP32_MISMATCH".to_owned(),
-                symbol: Some(sym_name.to_owned()),
-                message: format!(
+            push_finding(
+                findings,
+                "X86_DISP32_MISMATCH",
+                Some(sym_name),
+                format!(
                     "relocation to `{}` patched disp32=0x{disp32:x}, expected 0x{expected_disp:x}",
                     target_sym.name
                 ),
-            });
+            );
         }
         return;
     }
 
-    // Allow external dynamic PLT call strictly for undefined external symbols.
-    if r.r_type == R_X86_64_PLT32 && !target_sym.is_defined() {
-        let in_rx = linked
-            .va_to_segment_slice(target_base, 1)
-            .is_ok_and(|(_, seg)| (seg.p_flags & PF_X) != 0 && (seg.p_flags & PF_W) == 0);
-        if !in_rx {
-            findings.push(Finding {
-                code: "X86_DISP32_MISMATCH".to_owned(),
-                symbol: Some(sym_name.to_owned()),
-                message: format!(
-                    "external PLT32 call to `{}` targets non-RX VA 0x{target_base:x}",
-                    target_sym.name
-                ),
-            });
+    // Allow external dynamic PLT call strictly for undefined external symbols,
+    // checking that the stub dispatches to JUMP_SLOT/GLOB_DAT for `target_sym`.
+    if r.r_type == R_X86_64_PLT32 && !target_sym.is_defined() && !target_sym.name.is_empty() {
+        if verify_x86_plt_stub(linked, dyn_info, target_base, &target_sym.name) {
+            return;
         }
+        push_finding(
+            findings,
+            "X86_DISP32_MISMATCH",
+            Some(sym_name),
+            format!(
+                "external PLT32 call to `{}` at 0x{target_base:x} is not a valid PLT \
+                 stub bound to a matching JUMP_SLOT/GLOB_DAT relocation",
+                target_sym.name
+            ),
+        );
         return;
     }
 
-    findings.push(Finding {
-        code: "X86_DISP32_MISMATCH".to_owned(),
-        symbol: Some(sym_name.to_owned()),
-        message: format!(
+    push_finding(
+        findings,
+        "X86_DISP32_MISMATCH",
+        Some(sym_name),
+        format!(
             "cannot resolve target `{}` for x86-64 relocation at VA 0x{patch_va:x}",
             target_sym.name
         ),
+    );
+}
+
+fn verify_x86_plt_stub(
+    linked: &Elf64<'_>,
+    dyn_info: &DynamicInfo,
+    stub_va: u64,
+    target_name: &str,
+) -> bool {
+    let in_plt = linked.shdrs.iter().any(|s| {
+        matches!(s.name.as_str(), ".plt" | ".plt.sec" | ".plt.got")
+            && stub_va >= s.sh_addr
+            && s.sh_addr.checked_add(s.sh_size).is_some_and(|end| stub_va < end)
     });
+    if !in_plt {
+        return false;
+    }
+    // Stub prefix is `[f3 0f 1e fa]? [f2]? ff 25 <disp32>` (up to 11 bytes).
+    let Ok((stub_bytes, seg)) =
+        linked.va_to_segment_slice(stub_va, 11).or_else(|_| linked.va_to_segment_slice(stub_va, 6))
+    else {
+        return false;
+    };
+    if (seg.p_flags & PF_X) == 0 || (seg.p_flags & PF_W) != 0 {
+        return false;
+    }
+    let mut off = 0usize;
+    if stub_bytes.starts_with(&[0xf3, 0x0f, 0x1e, 0xfa]) {
+        off += 4;
+    }
+    if stub_bytes.get(off) == Some(&0xf2) {
+        off += 1;
+    }
+    let Some(jmp_tail) = stub_bytes.get(off..off + 6) else {
+        return false;
+    };
+    if jmp_tail[0] != 0xff || jmp_tail[1] != 0x25 {
+        return false;
+    }
+    let disp32 = i32::from_le_bytes([jmp_tail[2], jmp_tail[3], jmp_tail[4], jmp_tail[5]]);
+    let next_rip = stub_va + (off as u64) + 6;
+    let Some(slot_va) = u64::try_from((next_rip as i128) + (disp32 as i128)).ok() else {
+        return false;
+    };
+
+    let matching: Vec<&DynReloc> = dyn_info
+        .relocs
+        .iter()
+        .filter(|dr| dr.r_offset < slot_va + 8 && slot_va < dr.r_offset.saturating_add(dr.width))
+        .collect();
+    matching.len() == 1 && {
+        let dr = matching[0];
+        dr.r_offset == slot_va
+            && matches!(dr.r_type, R_X86_64_JUMP_SLOT | R_X86_64_GLOB_DAT)
+            && dr.sym_name.as_deref() == Some(target_name)
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1341,33 +1670,34 @@ fn verify_aarch64_direct_branch(
     let Some(expected_va) =
         resolve_direct_symbol_va(linked, obj, obj_sym, target_sym, r.r_addend, linked_va)
     else {
-        findings.push(Finding {
-            code: if looks_like_thunk {
+        push_finding(
+            findings,
+            if looks_like_thunk {
                 "AARCH64_THUNK_INDIRECTION"
             } else {
                 "AARCH64_RELOC_TARGET_MISMATCH"
-            }
-            .to_owned(),
-            symbol: Some(sym_name.to_owned()),
-            message: format!(
+            },
+            Some(sym_name),
+            format!(
                 "AArch64 branch to `{}` lands at 0x{branch_target:x} without direct symbol match",
                 target_sym.name
             ),
-        });
+        );
         return;
     };
 
     if branch_target != expected_va || looks_like_thunk {
         let landing_desc = landing_sym.map_or("unnamed".to_owned(), |s| s.name.clone());
-        findings.push(Finding {
-            code: "AARCH64_THUNK_INDIRECTION".to_owned(),
-            symbol: Some(sym_name.to_owned()),
-            message: format!(
+        push_finding(
+            findings,
+            "AARCH64_THUNK_INDIRECTION",
+            Some(sym_name),
+            format!(
                 "AArch64 branch to `{}` targets 0x{branch_target:x} (`{landing_desc}`) \
                  instead of direct VA 0x{expected_va:x} (veneer/thunk indirection forbidden)",
                 target_sym.name
             ),
-        });
+        );
     }
 }
 
@@ -1387,7 +1717,7 @@ fn resolve_direct_symbol_va(
     addend: i64,
     linked_va: u64,
 ) -> Option<u64> {
-    // Same-section local symbol in `.o` has fixed offset from `obj_sym`.
+    // Same-section symbol in `.o` has fixed offset from `obj_sym`.
     if target_sym.is_defined() && target_sym.st_shndx == obj_sym.st_shndx {
         let delta = (target_sym.st_value as i128) - (obj_sym.st_value as i128) + (addend as i128);
         let va = (linked_va as i128) + delta;
@@ -1396,16 +1726,19 @@ fn resolve_direct_symbol_va(
     if target_sym.name.is_empty() || target_sym.sym_type() == STT_SECTION {
         return None;
     }
-    let defined: Vec<&Symbol> =
-        linked.symbols.iter().filter(|s| s.is_defined() && s.name == target_sym.name).collect();
-    if defined.len() == 1 {
-        let va = (defined[0].st_value as i128) + (addend as i128);
-        return u64::try_from(va).ok();
-    }
-    // If multiple locals share the name, prefer a unique non-local match.
-    let globals: Vec<&Symbol> = defined.into_iter().filter(|s| s.bind() != STB_LOCAL).collect();
-    if globals.len() == 1 {
-        let va = (globals[0].st_value as i128) + (addend as i128);
+    // Preserve symbol binding: never cross STB_LOCAL and non-local bindings.
+    let target_is_local = target_sym.bind() == STB_LOCAL;
+    let matched: Vec<&Symbol> = linked
+        .symbols
+        .iter()
+        .filter(|s| {
+            s.is_defined()
+                && s.name == target_sym.name
+                && (s.bind() == STB_LOCAL) == target_is_local
+        })
+        .collect();
+    if matched.len() == 1 {
+        let va = (matched[0].st_value as i128) + (addend as i128);
         return u64::try_from(va).ok();
     }
     None
@@ -1427,6 +1760,8 @@ fn is_rodata_target(obj: &Elf64<'_>, target_sym: &Symbol) -> bool {
 fn verify_x86_rodata_target(
     linked: &Elf64<'_>,
     obj: &Elf64<'_>,
+    obj_bytes: &[u8],
+    rel_off: usize,
     target_sym: &Symbol,
     r: &Rela,
     sym_name: &str,
@@ -1438,11 +1773,12 @@ fn verify_x86_rodata_target(
 ) {
     let sh = &obj.shdrs[target_sym.st_shndx as usize];
     let Ok(obj_sec_bytes) = obj.section_bytes(sh) else {
-        findings.push(Finding {
-            code: "RODATA_UNRESOLVABLE".to_owned(),
-            symbol: Some(sym_name.to_owned()),
-            message: format!("cannot read object .rodata section `{}`", sh.name),
-        });
+        push_finding(
+            findings,
+            "RODATA_UNRESOLVABLE",
+            Some(sym_name),
+            format!("cannot read object .rodata section `{}`", sh.name),
+        );
         return;
     };
 
@@ -1459,33 +1795,50 @@ fn verify_x86_rodata_target(
             );
             return;
         }
-        // Merged `.rodata` (e.g. `.rodata.str1.1` or `.rodata.cst16`):
-        // RIP-relative `pc_bias = -4` puts item offset at `addend + 4`.
-        let Some(item_off) = usize::try_from(r.r_addend.saturating_add(4)).ok() else {
-            findings.push(Finding {
-                code: "RODATA_UNRESOLVABLE".to_owned(),
-                symbol: Some(sym_name.to_owned()),
-                message: format!("merged .rodata `{}` addend {} unsupported", sh.name, r.r_addend),
-            });
+        // Merged `.rodata` (e.g. `.rodata.str1.1` / `.rodata.cst16`): derive
+        // exact RIP-relative `pc_bias` by decoding `obj_bytes` fail-closed.
+        let Some(pc_bias) = rip_rel_pc_bias(obj_bytes, rel_off) else {
+            push_finding(
+                findings,
+                "RODATA_UNRESOLVABLE",
+                Some(sym_name),
+                format!(
+                    "cannot decode RIP-relative instruction at +0x{rel_off:x} to resolve \
+                     merged .rodata `{}` pc_bias",
+                    sh.name
+                ),
+            );
             return;
         };
-        let Some(item_va) = checked_add_disp_minus_addend(patch_va, disp32, -4) else {
-            findings.push(Finding {
-                code: "RODATA_UNRESOLVABLE".to_owned(),
-                symbol: Some(sym_name.to_owned()),
-                message: format!("merged .rodata `{}` VA underflow", sh.name),
-            });
+        let Some(item_off) = r.r_addend.checked_sub(pc_bias).and_then(|v| usize::try_from(v).ok())
+        else {
+            push_finding(
+                findings,
+                "RODATA_UNRESOLVABLE",
+                Some(sym_name),
+                format!(
+                    "merged .rodata `{}` addend {} with pc_bias {pc_bias} is invalid",
+                    sh.name, r.r_addend
+                ),
+            );
+            return;
+        };
+        let Some(item_va) = checked_add_disp_minus_addend(patch_va, disp32, pc_bias) else {
+            push_finding(
+                findings,
+                "RODATA_UNRESOLVABLE",
+                Some(sym_name),
+                format!("merged .rodata `{}` VA underflow", sh.name),
+            );
             return;
         };
         let Some(expected) = extract_merged_rodata_item(sh, obj_sec_bytes, item_off) else {
-            findings.push(Finding {
-                code: "RODATA_UNRESOLVABLE".to_owned(),
-                symbol: Some(sym_name.to_owned()),
-                message: format!(
-                    "cannot slice merged .rodata `{}` at offset 0x{item_off:x}",
-                    sh.name
-                ),
-            });
+            push_finding(
+                findings,
+                "RODATA_UNRESOLVABLE",
+                Some(sym_name),
+                format!("cannot slice merged .rodata `{}` at offset 0x{item_off:x}", sh.name),
+            );
             return;
         };
         check_rodata_slice(
@@ -1512,11 +1865,12 @@ fn verify_x86_rodata_target(
         None
     };
     let Some(expected) = expected else {
-        findings.push(Finding {
-            code: "RODATA_UNRESOLVABLE".to_owned(),
-            symbol: Some(sym_name.to_owned()),
-            message: format!("cannot slice .rodata symbol `{}` in `{}`", target_sym.name, sh.name),
-        });
+        push_finding(
+            findings,
+            "RODATA_UNRESOLVABLE",
+            Some(sym_name),
+            format!("cannot slice .rodata symbol `{}` in `{}`", target_sym.name, sh.name),
+        );
         return;
     };
     check_rodata_slice(
@@ -1543,11 +1897,12 @@ fn verify_aarch64_rodata_target(
 ) {
     let sh = &obj.shdrs[target_sym.st_shndx as usize];
     let Ok(obj_sec_bytes) = obj.section_bytes(sh) else {
-        findings.push(Finding {
-            code: "RODATA_UNRESOLVABLE".to_owned(),
-            symbol: Some(sym_name.to_owned()),
-            message: format!("cannot read object .rodata section `{}`", sh.name),
-        });
+        push_finding(
+            findings,
+            "RODATA_UNRESOLVABLE",
+            Some(sym_name),
+            format!("cannot read object .rodata section `{}`", sh.name),
+        );
         return;
     };
 
@@ -1555,11 +1910,12 @@ fn verify_aarch64_rodata_target(
         if (sh.sh_flags & SHF_MERGE) == 0 {
             let Some(sec_base) = u64::try_from((full_va as i128) - (r.r_addend as i128)).ok()
             else {
-                findings.push(Finding {
-                    code: "RODATA_UNRESOLVABLE".to_owned(),
-                    symbol: Some(sym_name.to_owned()),
-                    message: format!("AArch64 .rodata `{}` base VA underflow", sh.name),
-                });
+                push_finding(
+                    findings,
+                    "RODATA_UNRESOLVABLE",
+                    Some(sym_name),
+                    format!("AArch64 .rodata `{}` base VA underflow", sh.name),
+                );
                 return;
             };
             check_rodata_slice(
@@ -1574,22 +1930,21 @@ fn verify_aarch64_rodata_target(
             return;
         }
         let Some(item_off) = usize::try_from(r.r_addend).ok() else {
-            findings.push(Finding {
-                code: "RODATA_UNRESOLVABLE".to_owned(),
-                symbol: Some(sym_name.to_owned()),
-                message: format!("negative addend {} on merged .rodata", r.r_addend),
-            });
+            push_finding(
+                findings,
+                "RODATA_UNRESOLVABLE",
+                Some(sym_name),
+                format!("negative addend {} on merged .rodata", r.r_addend),
+            );
             return;
         };
         let Some(expected) = extract_merged_rodata_item(sh, obj_sec_bytes, item_off) else {
-            findings.push(Finding {
-                code: "RODATA_UNRESOLVABLE".to_owned(),
-                symbol: Some(sym_name.to_owned()),
-                message: format!(
-                    "cannot slice merged .rodata `{}` at offset 0x{item_off:x}",
-                    sh.name
-                ),
-            });
+            push_finding(
+                findings,
+                "RODATA_UNRESOLVABLE",
+                Some(sym_name),
+                format!("cannot slice merged .rodata `{}` at offset 0x{item_off:x}", sh.name),
+            );
             return;
         };
         check_rodata_slice(
@@ -1605,22 +1960,31 @@ fn verify_aarch64_rodata_target(
     }
 
     let Some(sym_va) = u64::try_from((full_va as i128) - (r.r_addend as i128)).ok() else {
-        findings.push(Finding {
-            code: "RODATA_UNRESOLVABLE".to_owned(),
-            symbol: Some(sym_name.to_owned()),
-            message: format!("AArch64 .rodata symbol `{}` VA underflow", target_sym.name),
-        });
+        push_finding(
+            findings,
+            "RODATA_UNRESOLVABLE",
+            Some(sym_name),
+            format!("AArch64 .rodata symbol `{}` VA underflow", target_sym.name),
+        );
         return;
     };
-    let Some(expected) =
+    let expected = if target_sym.st_size > 0 {
         (usize::try_from(target_sym.st_value).ok(), usize::try_from(target_sym.st_size).ok())
             .and_then_range(obj_sec_bytes)
-    else {
-        findings.push(Finding {
-            code: "RODATA_UNRESOLVABLE".to_owned(),
-            symbol: Some(sym_name.to_owned()),
-            message: format!("cannot slice .rodata symbol `{}`", target_sym.name),
-        });
+    } else if (sh.sh_flags & SHF_MERGE) != 0 {
+        usize::try_from(target_sym.st_value)
+            .ok()
+            .and_then(|off| extract_merged_rodata_item(sh, obj_sec_bytes, off))
+    } else {
+        None
+    };
+    let Some(expected) = expected else {
+        push_finding(
+            findings,
+            "RODATA_UNRESOLVABLE",
+            Some(sym_name),
+            format!("cannot slice .rodata symbol `{}`", target_sym.name),
+        );
         return;
     };
     check_rodata_slice(
@@ -1639,10 +2003,15 @@ fn extract_merged_rodata_item<'a>(
     sec_bytes: &'a [u8],
     item_off: usize,
 ) -> Option<&'a [u8]> {
-    if (sh.sh_flags & SHF_STRINGS) != 0 && sh.sh_entsize <= 1 {
+    if (sh.sh_flags & SHF_STRINGS) != 0 {
+        let char_size = if sh.sh_entsize == 0 { 1 } else { usize::try_from(sh.sh_entsize).ok()? };
+        if char_size == 0 || !item_off.is_multiple_of(char_size) {
+            return None;
+        }
         let tail = sec_bytes.get(item_off..)?;
-        let nul = tail.iter().position(|&b| b == 0)?;
-        return Some(&tail[..=nul]);
+        let nul_idx = tail.chunks_exact(char_size).position(|unit| unit.iter().all(|&b| b == 0))?;
+        let byte_len = (nul_idx + 1).checked_mul(char_size)?;
+        return tail.get(..byte_len);
     }
     let entsize = usize::try_from(sh.sh_entsize).ok()?;
     if entsize > 0 {
@@ -1660,15 +2029,25 @@ fn check_rodata_slice(
     rodata_checks: &mut Vec<RodataCheck>,
     findings: &mut Vec<Finding>,
 ) {
+    if expected.is_empty() {
+        push_finding(
+            findings,
+            "RODATA_UNRESOLVABLE",
+            Some(sym_name),
+            format!(".rodata target `{target_label}` resolved to 0 bytes"),
+        );
+        return;
+    }
     let expected_hash = sha256_hex(expected);
     let (actual, seg) = match linked.va_to_segment_slice(linked_va, expected.len() as u64) {
         Ok(pair) => pair,
         Err(e) => {
-            findings.push(Finding {
-                code: "RODATA_MISMATCH".to_owned(),
-                symbol: Some(sym_name.to_owned()),
-                message: format!(".rodata target `{target_label}` unmapped: {e}"),
-            });
+            push_finding(
+                findings,
+                "RODATA_MISMATCH",
+                Some(sym_name),
+                format!(".rodata target `{target_label}` unmapped: {e}"),
+            );
             rodata_checks.push(RodataCheck {
                 symbol: sym_name.to_owned(),
                 target: target_label.to_owned(),
@@ -1682,27 +2061,29 @@ fn check_rodata_slice(
     };
     let ro_ok = (seg.p_flags & PF_R) != 0 && (seg.p_flags & (PF_W | PF_X)) == 0;
     if !ro_ok {
-        findings.push(Finding {
-            code: "RODATA_NOT_READONLY".to_owned(),
-            symbol: Some(sym_name.to_owned()),
-            message: format!(
+        push_finding(
+            findings,
+            "RODATA_NOT_READONLY",
+            Some(sym_name),
+            format!(
                 ".rodata target `{target_label}` at 0x{linked_va:x} is mapped in \
                  non-RO PT_LOAD[{}] (p_flags=0x{:x})",
                 seg.index, seg.p_flags
             ),
-        });
+        );
     }
     let actual_hash = sha256_hex(actual);
     let bytes_ok = actual_hash == expected_hash;
     if !bytes_ok {
-        findings.push(Finding {
-            code: "RODATA_MISMATCH".to_owned(),
-            symbol: Some(sym_name.to_owned()),
-            message: format!(
+        push_finding(
+            findings,
+            "RODATA_MISMATCH",
+            Some(sym_name),
+            format!(
                 ".rodata target `{target_label}` at 0x{linked_va:x} SHA-256 mismatch: \
                  expected {expected_hash}, got {actual_hash}"
             ),
-        });
+        );
     }
     rodata_checks.push(RodataCheck {
         symbol: sym_name.to_owned(),
@@ -1735,14 +2116,15 @@ fn scan_forbidden_syscalls(
                     _ => None,
                 };
                 if let Some(insn) = name {
-                    findings.push(Finding {
-                        code: "FORBIDDEN_SYSCALL_INSN".to_owned(),
-                        symbol: Some(sym_name.to_owned()),
-                        message: format!(
+                    push_finding(
+                        findings,
+                        "FORBIDDEN_SYSCALL_INSN",
+                        Some(sym_name),
+                        format!(
                             "unallowlisted {insn} at +0x{i:x} (va 0x{:x})",
                             linked_va + i as u64
                         ),
-                    });
+                    );
                 }
             }
         }
@@ -1751,15 +2133,16 @@ fn scan_forbidden_syscalls(
                 let insn = u32::from_le_bytes(*chunk);
                 if (insn & 0xffe0_001f) == 0xd400_0001 {
                     let off = idx * 4;
-                    findings.push(Finding {
-                        code: "FORBIDDEN_SYSCALL_INSN".to_owned(),
-                        symbol: Some(sym_name.to_owned()),
-                        message: format!(
+                    push_finding(
+                        findings,
+                        "FORBIDDEN_SYSCALL_INSN",
+                        Some(sym_name),
+                        format!(
                             "unallowlisted AArch64 svc (0x{insn:08x}) at +0x{off:x} \
                              (va 0x{:x})",
                             linked_va + off as u64
                         ),
-                    });
+                    );
                 }
             }
         }

@@ -23,8 +23,10 @@ const ELF64_PHDR_SIZE: u16 = 56;
 const ELF64_SHDR_SIZE: u16 = 64;
 const ELF64_SYM_SIZE: usize = 24;
 const ELF64_RELA_SIZE: usize = 24;
+const ELF64_REL_SIZE: usize = 16;
+const ELF64_DYN_SIZE: usize = 16;
 const PN_XNUM: u16 = 0xffff;
-const SHN_XINDEX: u16 = 0xffff;
+pub const SHN_XINDEX: u16 = 0xffff;
 
 pub const ET_REL: u16 = 1;
 pub const ET_EXEC: u16 = 2;
@@ -35,6 +37,7 @@ pub const EM_AARCH64: u16 = 183;
 
 // Program header types and flags.
 pub const PT_LOAD: u32 = 1;
+pub const PT_DYNAMIC: u32 = 2;
 pub const PT_GNU_STACK: u32 = 0x6474_e551;
 pub const PT_GNU_RELRO: u32 = 0x6474_e552;
 pub const PT_GNU_PROPERTY: u32 = 0x6474_e553;
@@ -50,8 +53,10 @@ pub const SHT_STRTAB: u32 = 3;
 pub const SHT_RELA: u32 = 4;
 pub const SHT_NOTE: u32 = 7;
 pub const SHT_REL: u32 = 9;
+pub const SHT_DYNSYM: u32 = 11;
 pub const SHT_SYMTAB_SHNDX: u32 = 18;
 pub const SHT_RELR: u32 = 19;
+pub const SHT_LLVM_LTO: u32 = 0x6fff_4c0c;
 
 pub const SHF_WRITE: u64 = 0x1;
 pub const SHF_ALLOC: u64 = 0x2;
@@ -64,17 +69,43 @@ pub const SHF_COMPRESSED: u64 = 0x800;
 pub const SHN_UNDEF: u32 = 0;
 pub const SHN_LORESERVE: u32 = 0xff00;
 
-pub const STT_SECTION: u8 = 3;
 pub const STT_FUNC: u8 = 2;
+pub const STT_SECTION: u8 = 3;
 pub const STT_GNU_IFUNC: u8 = 10;
 
 pub const STB_LOCAL: u8 = 0;
 
+// Dynamic table tags (`Elf64_Dyn.d_tag`).
+const DT_NULL: i64 = 0;
+const DT_PLTRELSZ: i64 = 2;
+const DT_STRTAB: i64 = 5;
+const DT_SYMTAB: i64 = 6;
+const DT_RELA: i64 = 7;
+const DT_RELASZ: i64 = 8;
+const DT_RELAENT: i64 = 9;
+const DT_STRSZ: i64 = 10;
+const DT_SYMENT: i64 = 11;
+const DT_REL: i64 = 17;
+const DT_RELSZ: i64 = 18;
+const DT_RELENT: i64 = 19;
+const DT_PLTREL: i64 = 20;
+const DT_TEXTREL: i64 = 22;
+const DT_JMPREL: i64 = 23;
+const DT_FLAGS: i64 = 30;
+const DT_RELRSZ: i64 = 35;
+const DT_RELR: i64 = 36;
+const DT_RELRENT: i64 = 37;
+const DF_TEXTREL: u64 = 0x4;
+
 // x86-64 relocation types.
 pub const R_X86_64_PC32: u32 = 2;
 pub const R_X86_64_PLT32: u32 = 4;
+pub const R_X86_64_GLOB_DAT: u32 = 6;
+pub const R_X86_64_JUMP_SLOT: u32 = 7;
+pub const R_X86_64_RELATIVE: u32 = 8;
 pub const R_X86_64_GOTPCREL: u32 = 9;
 pub const R_X86_64_GOTTPOFF: u32 = 22;
+pub const R_X86_64_IRELATIVE: u32 = 37;
 pub const R_X86_64_GOTPCRELX: u32 = 41;
 pub const R_X86_64_REX_GOTPCRELX: u32 = 42;
 
@@ -83,6 +114,8 @@ pub const R_AARCH64_ADR_PREL_PG_HI21: u32 = 275;
 pub const R_AARCH64_ADD_ABS_LO12_NC: u32 = 277;
 pub const R_AARCH64_JUMP26: u32 = 282;
 pub const R_AARCH64_CALL26: u32 = 283;
+pub const R_AARCH64_RELATIVE: u32 = 1027;
+pub const R_AARCH64_IRELATIVE: u32 = 1032;
 
 // GNU property note constants (`NT_GNU_PROPERTY_TYPE_0`).
 pub const NT_GNU_PROPERTY_TYPE_0: u32 = 5;
@@ -160,6 +193,7 @@ pub struct Symbol {
     pub index: usize,
     pub name: String,
     pub st_info: u8,
+    pub raw_shndx: u16,
     pub st_shndx: u32,
     pub st_value: u64,
     pub st_size: u64,
@@ -174,8 +208,14 @@ impl Symbol {
         self.st_info & 0x0f
     }
 
+    /// True if the symbol is defined in a concrete section (including
+    /// `SHN_XINDEX`-resolved section indices `>= SHN_LORESERVE`).
     pub fn is_defined(&self) -> bool {
-        self.st_shndx != SHN_UNDEF && self.st_shndx < SHN_LORESERVE
+        if self.raw_shndx == SHN_XINDEX {
+            self.st_shndx != SHN_UNDEF
+        } else {
+            self.st_shndx != SHN_UNDEF && self.st_shndx < SHN_LORESERVE
+        }
     }
 }
 
@@ -187,9 +227,38 @@ pub struct Rela {
     pub r_addend: i64,
 }
 
+#[derive(Debug, Clone)]
+pub struct RelaSection {
+    pub sh_name: String,
+    pub sh_link: u32,
+    pub target_sec: usize,
+    pub entries: Vec<Rela>,
+}
+
+/// Parsed dynamic relocation entry from `PT_DYNAMIC` or allocatable linked
+/// relocation sections (`.rela.dyn`, `.rela.plt`, `.rela.iplt`, `.relr.dyn`).
+#[derive(Debug, Clone)]
+pub struct DynReloc {
+    pub r_offset: u64,
+    pub r_type: u32,
+    pub r_addend: i64,
+    pub width: u64,
+    pub sym_name: Option<String>,
+    pub source: String,
+}
+
+/// Parsed dynamic linking metadata and load-time relocations.
+#[derive(Debug, Clone, Default)]
+pub struct DynamicInfo {
+    pub has_pt_dynamic: bool,
+    pub has_textrel: bool,
+    pub relocs: Vec<DynReloc>,
+}
+
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct GnuProperties {
     pub present: bool,
+    pub pt_gnu_property_present: bool,
     pub x86_ibt: bool,
     pub x86_shstk: bool,
     pub aarch64_bti: bool,
@@ -210,7 +279,8 @@ pub struct Elf64<'a> {
     pub phdrs: Vec<ProgramHeader>,
     pub shdrs: Vec<SectionHeader>,
     pub symbols: Vec<Symbol>,
-    pub relas: Vec<(usize, Vec<Rela>)>,
+    pub dynsyms: Vec<Symbol>,
+    pub rela_sections: Vec<RelaSection>,
 }
 
 fn read_u16(bytes: &[u8], off: usize) -> Result<u16, String> {
@@ -340,8 +410,8 @@ impl<'a> Elf64<'a> {
             return Err("section headers required for non-zero e_shnum or PN_XNUM".to_owned());
         }
 
-        // Parse program headers.
-        let mut phdrs = Vec::with_capacity(usize::try_from(e_phnum).unwrap_or(0));
+        // Parse program headers; validate table bounds before allocating.
+        let mut phdrs = Vec::new();
         if e_phnum > 0 {
             if e_phentsize != ELF64_PHDR_SIZE {
                 return Err(format!("unexpected e_phentsize {e_phentsize}"));
@@ -350,29 +420,24 @@ impl<'a> Elf64<'a> {
                 .checked_mul(u64::from(ELF64_PHDR_SIZE))
                 .ok_or("program header table size overflow")?;
             let table = slice_u64(bytes, e_phoff, total)?;
-            for i in 0..usize::try_from(e_phnum).map_err(|_| "e_phnum exceeds usize")? {
+            let count = usize::try_from(e_phnum).map_err(|_| "e_phnum exceeds usize")?;
+            phdrs.reserve(count);
+            for i in 0..count {
                 let off = i * usize::from(ELF64_PHDR_SIZE);
-                let p_type = read_u32(table, off)?;
-                let p_flags = read_u32(table, off + 4)?;
-                let p_offset = read_u64(table, off + 8)?;
-                let p_vaddr = read_u64(table, off + 16)?;
-                let p_filesz = read_u64(table, off + 32)?;
-                let p_memsz = read_u64(table, off + 40)?;
-                let p_align = read_u64(table, off + 48)?;
                 phdrs.push(ProgramHeader {
                     index: i,
-                    p_type,
-                    p_flags,
-                    p_offset,
-                    p_vaddr,
-                    p_filesz,
-                    p_memsz,
-                    p_align,
+                    p_type: read_u32(table, off)?,
+                    p_flags: read_u32(table, off + 4)?,
+                    p_offset: read_u64(table, off + 8)?,
+                    p_vaddr: read_u64(table, off + 16)?,
+                    p_filesz: read_u64(table, off + 32)?,
+                    p_memsz: read_u64(table, off + 40)?,
+                    p_align: read_u64(table, off + 48)?,
                 });
             }
         }
 
-        // Parse section headers.
+        // Parse section headers; validate table bounds before allocating.
         let mut raw_shdrs = Vec::new();
         if e_shnum > 0 {
             let total = u64::from(e_shnum)
@@ -433,10 +498,11 @@ impl<'a> Elf64<'a> {
         let header =
             Elf64Header { e_type, arch, e_entry, e_phoff, e_shoff, e_phnum, e_shnum, e_shstrndx };
 
-        let symbols = parse_symtab(bytes, &shdrs)?;
-        let relas = parse_relas(bytes, &shdrs)?;
+        let symbols = parse_symtab_kind(bytes, &shdrs, SHT_SYMTAB)?;
+        let dynsyms = parse_symtab_kind(bytes, &shdrs, SHT_DYNSYM)?;
+        let rela_sections = parse_relas(bytes, &shdrs, e_type)?;
 
-        Ok(Self { bytes, header, phdrs, shdrs, symbols, relas })
+        Ok(Self { bytes, header, phdrs, shdrs, symbols, dynsyms, rela_sections })
     }
 
     pub fn raw_bytes(&self) -> &'a [u8] {
@@ -455,20 +521,18 @@ impl<'a> Elf64<'a> {
     }
 
     pub fn relas_for_section(&self, sec_idx: usize) -> Option<&[Rela]> {
-        self.relas
-            .iter()
-            .find(|(target, _)| *target == sec_idx)
-            .map(|(_, entries)| entries.as_slice())
+        self.rela_sections.iter().find(|s| s.target_sec == sec_idx).map(|s| s.entries.as_slice())
     }
 
-    /// Resolve `[va, va + len)` inside a `PT_LOAD` file-backed range, returning
-    /// the slice and the owning `PT_LOAD` program header.
+    /// Resolve `[va, va + len)` inside a unique `PT_LOAD` file-backed range,
+    /// failing closed if zero or multiple `PT_LOAD` segments cover it.
     pub fn va_to_segment_slice(
         &self,
         va: u64,
         len: u64,
     ) -> Result<(&'a [u8], ProgramHeader), String> {
         let va_end = va.checked_add(len).ok_or("VA range overflow")?;
+        let mut found: Option<(&'a [u8], ProgramHeader)> = None;
         for ph in &self.phdrs {
             if ph.p_type != PT_LOAD {
                 continue;
@@ -480,123 +544,497 @@ impl<'a> Elf64<'a> {
                 let file_off =
                     ph.p_offset.checked_add(delta).ok_or("PT_LOAD file offset overflow")?;
                 let slice = slice_u64(self.bytes, file_off, len)?;
-                return Ok((slice, *ph));
+                if found.is_some() {
+                    return Err(format!(
+                        "VA range [0x{va:x}..0x{va_end:x}) mapped by multiple PT_LOAD segments"
+                    ));
+                }
+                found = Some((slice, *ph));
             }
         }
-        Err(format!("VA range [0x{va:x}..0x{va_end:x}) not mapped by any file-backed PT_LOAD"))
+        found.ok_or_else(|| {
+            format!("VA range [0x{va:x}..0x{va_end:x}) not mapped by any file-backed PT_LOAD")
+        })
     }
 
-    /// Parse `.note.gnu.property` (falling back to `PT_GNU_PROPERTY` phdr).
+    /// Parse runtime-enforced `PT_GNU_PROPERTY` program header, checking
+    /// consistency against `.note.gnu.property` when both exist.
     pub fn parse_gnu_properties(&self) -> Result<GnuProperties, String> {
-        let data = if let Some(sh) =
-            self.shdrs.iter().find(|s| s.name == ".note.gnu.property" && s.sh_type == SHT_NOTE)
+        let prop_phdrs: Vec<&ProgramHeader> =
+            self.phdrs.iter().filter(|p| p.p_type == PT_GNU_PROPERTY).collect();
+        if prop_phdrs.len() > 1 {
+            return Err(format!(
+                "found {} PT_GNU_PROPERTY program headers (expected at most 1)",
+                prop_phdrs.len()
+            ));
+        }
+
+        let sec_data = match self
+            .shdrs
+            .iter()
+            .find(|s| s.name == ".note.gnu.property" && s.sh_type == SHT_NOTE)
         {
-            self.section_bytes(sh)?
-        } else if let Some(ph) = self.phdrs.iter().find(|p| p.p_type == PT_GNU_PROPERTY) {
-            slice_u64(self.bytes, ph.p_offset, ph.p_filesz)?
-        } else {
-            return Ok(GnuProperties::default());
+            Some(sh) => Some(self.section_bytes(sh)?),
+            None => None,
         };
 
-        let mut props = GnuProperties { present: true, ..GnuProperties::default() };
-        let mut off = 0usize;
-        while off < data.len() {
-            if off + 12 > data.len() {
-                return Err("truncated .note.gnu.property note header".to_owned());
+        let Some(ph) = prop_phdrs.first() else {
+            // Without PT_GNU_PROPERTY the kernel/ld.so ignores section notes;
+            // still report presence of section metadata without setting flags.
+            return Ok(GnuProperties {
+                present: sec_data.is_some(),
+                pt_gnu_property_present: false,
+                ..GnuProperties::default()
+            });
+        };
+
+        let phdr_data = slice_u64(self.bytes, ph.p_offset, ph.p_filesz)?;
+        if let Some(sec_bytes) = sec_data {
+            if sec_bytes != phdr_data {
+                return Err(
+                    "PT_GNU_PROPERTY payload conflicts with .note.gnu.property section".to_owned()
+                );
             }
-            let namesz = usize::try_from(read_u32(data, off)?).map_err(|_| "namesz overflow")?;
-            let descsz =
-                usize::try_from(read_u32(data, off + 4)?).map_err(|_| "descsz overflow")?;
-            let ntype = read_u32(data, off + 8)?;
-            let name_start = off + 12;
-            let name_end = name_start.checked_add(namesz).ok_or("note name overflow")?;
-            let name = data
-                .get(name_start..name_end)
-                .ok_or("truncated note name in .note.gnu.property")?;
-            let desc_start = align_up(name_end, 8)?;
-            let desc_end = desc_start.checked_add(descsz).ok_or("note desc overflow")?;
-            let desc = data
-                .get(desc_start..desc_end)
-                .ok_or("truncated note desc in .note.gnu.property")?;
-            if ntype == NT_GNU_PROPERTY_TYPE_0 && name == b"GNU\0" {
-                let mut poff = 0usize;
-                while poff < desc.len() {
-                    if poff + 8 > desc.len() {
-                        return Err("truncated GNU property entry header".to_owned());
-                    }
-                    let pr_type = read_u32(desc, poff)?;
-                    let pr_datasz = usize::try_from(read_u32(desc, poff + 4)?)
-                        .map_err(|_| "pr_datasz overflow")?;
-                    let pdata_start = poff + 8;
-                    let pdata_end =
-                        pdata_start.checked_add(pr_datasz).ok_or("property data overflow")?;
-                    let pdata =
-                        desc.get(pdata_start..pdata_end).ok_or("truncated GNU property data")?;
-                    if pr_type == GNU_PROPERTY_X86_FEATURE_1_AND && pr_datasz == 4 {
-                        let bits = read_u32(pdata, 0)?;
-                        props.x86_ibt |= (bits & GNU_PROPERTY_X86_FEATURE_1_IBT) != 0;
-                        props.x86_shstk |= (bits & GNU_PROPERTY_X86_FEATURE_1_SHSTK) != 0;
-                    } else if pr_type == GNU_PROPERTY_AARCH64_FEATURE_1_AND && pr_datasz == 4 {
-                        let bits = read_u32(pdata, 0)?;
-                        props.aarch64_bti |= (bits & GNU_PROPERTY_AARCH64_FEATURE_1_BTI) != 0;
-                        props.aarch64_pac |= (bits & GNU_PROPERTY_AARCH64_FEATURE_1_PAC) != 0;
-                    }
-                    poff = align_up(pdata_end, 8)?;
-                }
-            }
-            off = align_up(desc_end, 8)?;
         }
+
+        let mut props = GnuProperties {
+            present: true,
+            pt_gnu_property_present: true,
+            ..GnuProperties::default()
+        };
+        parse_gnu_property_notes(phdr_data, &mut props)?;
         Ok(props)
     }
 
-    /// Parse `.stack_sizes` entries `(u64 LE addr, ULEB128 frame_bytes)` if
-    /// present.
+    /// Parse all `.stack_sizes` sections `(u64 LE addr, ULEB128 frame_bytes)`.
     pub fn parse_stack_sizes(&self) -> Result<Option<Vec<StackSizeEntry>>, String> {
-        let Some(sh) = self.section_by_name(".stack_sizes") else {
+        let sections: Vec<&SectionHeader> =
+            self.shdrs.iter().filter(|s| s.name == ".stack_sizes").collect();
+        if sections.is_empty() {
             return Ok(None);
-        };
-        let data = self.section_bytes(sh)?;
+        }
         let mut entries = Vec::new();
-        let mut off = 0usize;
-        while off < data.len() {
-            if off + 8 > data.len() {
-                return Err("truncated function address in .stack_sizes".to_owned());
+        for sh in sections {
+            let data = self.section_bytes(sh)?;
+            let mut off = 0usize;
+            while off < data.len() {
+                if off + 8 > data.len() {
+                    return Err("truncated function address in .stack_sizes".to_owned());
+                }
+                let func_addr = read_u64(data, off)?;
+                off += 8;
+                let (stack_bytes, consumed) = decode_uleb128(&data[off..])?;
+                off += consumed;
+                let symbol = self
+                    .symbols
+                    .iter()
+                    .find(|s| s.is_defined() && s.sym_type() == STT_FUNC && s.st_value == func_addr)
+                    .map(|s| s.name.clone());
+                entries.push(StackSizeEntry { func_addr, stack_bytes, symbol });
             }
-            let func_addr = read_u64(data, off)?;
-            off += 8;
-            let (stack_bytes, consumed) = decode_uleb128(&data[off..])?;
-            off += consumed;
-            let symbol = self
-                .symbols
-                .iter()
-                .find(|s| s.is_defined() && s.sym_type() == STT_FUNC && s.st_value == func_addr)
-                .map(|s| s.name.clone());
-            entries.push(StackSizeEntry { func_addr, stack_bytes, symbol });
         }
         Ok(Some(entries))
     }
+
+    /// Parse `PT_DYNAMIC` and allocatable dynamic relocation sections
+    /// (`.rela.dyn`, `.rela.plt`, `.rela.iplt`, `.rel.dyn`, `.relr.dyn`).
+    pub fn parse_dynamic_info(&self) -> Result<DynamicInfo, String> {
+        let mut info = DynamicInfo::default();
+        let dyn_phdrs: Vec<&ProgramHeader> =
+            self.phdrs.iter().filter(|p| p.p_type == PT_DYNAMIC).collect();
+        if dyn_phdrs.len() > 1 {
+            return Err(format!(
+                "found {} PT_DYNAMIC program headers (expected at most 1)",
+                dyn_phdrs.len()
+            ));
+        }
+
+        if let Some(dyn_ph) = dyn_phdrs.first() {
+            info.has_pt_dynamic = true;
+            let dyn_bytes = slice_u64(self.bytes, dyn_ph.p_offset, dyn_ph.p_filesz)?;
+            if !dyn_bytes.len().is_multiple_of(ELF64_DYN_SIZE) {
+                return Err("PT_DYNAMIC size is not a multiple of 16".to_owned());
+            }
+            let mut dt_rela = None;
+            let mut dt_relasz = None;
+            let mut dt_relaent = None;
+            let mut dt_jmprel = None;
+            let mut dt_pltrelsz = None;
+            let mut dt_pltrel = None;
+            let mut dt_rel = None;
+            let mut dt_relsz = None;
+            let mut dt_relent = None;
+            let mut dt_relr = None;
+            let mut dt_relrsz = None;
+            let mut dt_relrent = None;
+            let mut dt_symtab = None;
+            let mut dt_strtab = None;
+            let mut dt_strsz = None;
+            let mut dt_syment = None;
+
+            for chunk in dyn_bytes.as_chunks::<16>().0 {
+                let d_tag = i64::from_le_bytes([
+                    chunk[0], chunk[1], chunk[2], chunk[3], chunk[4], chunk[5], chunk[6], chunk[7],
+                ]);
+                let d_val = u64::from_le_bytes([
+                    chunk[8], chunk[9], chunk[10], chunk[11], chunk[12], chunk[13], chunk[14],
+                    chunk[15],
+                ]);
+                match d_tag {
+                    DT_NULL => break,
+                    DT_TEXTREL => info.has_textrel = true,
+                    DT_FLAGS => {
+                        if (d_val & DF_TEXTREL) != 0 {
+                            info.has_textrel = true;
+                        }
+                    }
+                    DT_RELA => dt_rela = Some(d_val),
+                    DT_RELASZ => dt_relasz = Some(d_val),
+                    DT_RELAENT => dt_relaent = Some(d_val),
+                    DT_JMPREL => dt_jmprel = Some(d_val),
+                    DT_PLTRELSZ => dt_pltrelsz = Some(d_val),
+                    DT_PLTREL => dt_pltrel = Some(d_val),
+                    DT_REL => dt_rel = Some(d_val),
+                    DT_RELSZ => dt_relsz = Some(d_val),
+                    DT_RELENT => dt_relent = Some(d_val),
+                    DT_RELR => dt_relr = Some(d_val),
+                    DT_RELRSZ => dt_relrsz = Some(d_val),
+                    DT_RELRENT => dt_relrent = Some(d_val),
+                    DT_SYMTAB => dt_symtab = Some(d_val),
+                    DT_STRTAB => dt_strtab = Some(d_val),
+                    DT_STRSZ => dt_strsz = Some(d_val),
+                    DT_SYMENT => dt_syment = Some(d_val),
+                    _ => {}
+                }
+            }
+
+            let resolve_dynsym = |r_sym: u32| -> Option<String> {
+                if r_sym == 0 {
+                    return None;
+                }
+                if let Some(sym) = self.dynsyms.get(r_sym as usize) {
+                    return (!sym.name.is_empty()).then(|| sym.name.clone());
+                }
+                let (symtab_va, strtab_va, strsz) = (dt_symtab?, dt_strtab?, dt_strsz?);
+                let syment = dt_syment.unwrap_or(ELF64_SYM_SIZE as u64);
+                if syment != ELF64_SYM_SIZE as u64 {
+                    return None;
+                }
+                let sym_va = symtab_va.checked_add(u64::from(r_sym).checked_mul(syment)?)?;
+                let (sym_slice, _) = self.va_to_segment_slice(sym_va, syment).ok()?;
+                let st_name = read_u32(sym_slice, 0).ok()?;
+                let (str_slice, _) = self.va_to_segment_slice(strtab_va, strsz).ok()?;
+                let name = read_cstr(str_slice, st_name).ok()?;
+                (!name.is_empty()).then_some(name)
+            };
+
+            if let Some(rela_va) = dt_rela {
+                let sz = dt_relasz.ok_or("PT_DYNAMIC has DT_RELA without DT_RELASZ")?;
+                let ent = dt_relaent.unwrap_or(ELF64_RELA_SIZE as u64);
+                if ent != ELF64_RELA_SIZE as u64 || !sz.is_multiple_of(ent) {
+                    return Err("invalid DT_RELAENT or DT_RELASZ in PT_DYNAMIC".to_owned());
+                }
+                let (data, _) = self.va_to_segment_slice(rela_va, sz)?;
+                parse_dyn_rela_slice(data, "DT_RELA", &resolve_dynsym, &mut info.relocs)?;
+            }
+            if let Some(jmp_va) = dt_jmprel {
+                let sz = dt_pltrelsz.ok_or("PT_DYNAMIC has DT_JMPREL without DT_PLTRELSZ")?;
+                let kind = dt_pltrel.unwrap_or(DT_RELA as u64);
+                let (data, _) = self.va_to_segment_slice(jmp_va, sz)?;
+                if kind == DT_RELA as u64 {
+                    if !sz.is_multiple_of(ELF64_RELA_SIZE as u64) {
+                        return Err("invalid DT_PLTRELSZ for DT_RELA".to_owned());
+                    }
+                    parse_dyn_rela_slice(data, "DT_JMPREL", &resolve_dynsym, &mut info.relocs)?;
+                } else if kind == DT_REL as u64 {
+                    if !sz.is_multiple_of(ELF64_REL_SIZE as u64) {
+                        return Err("invalid DT_PLTRELSZ for DT_REL".to_owned());
+                    }
+                    parse_dyn_rel_slice(data, "DT_JMPREL", &resolve_dynsym, &mut info.relocs)?;
+                } else {
+                    return Err(format!("unsupported DT_PLTREL kind {kind}"));
+                }
+            }
+            if let Some(rel_va) = dt_rel {
+                let sz = dt_relsz.ok_or("PT_DYNAMIC has DT_REL without DT_RELSZ")?;
+                let ent = dt_relent.unwrap_or(ELF64_REL_SIZE as u64);
+                if ent != ELF64_REL_SIZE as u64 || !sz.is_multiple_of(ent) {
+                    return Err("invalid DT_RELENT or DT_RELSZ in PT_DYNAMIC".to_owned());
+                }
+                let (data, _) = self.va_to_segment_slice(rel_va, sz)?;
+                parse_dyn_rel_slice(data, "DT_REL", &resolve_dynsym, &mut info.relocs)?;
+            }
+            if let Some(relr_va) = dt_relr {
+                let sz = dt_relrsz.ok_or("PT_DYNAMIC has DT_RELR without DT_RELRSZ")?;
+                let ent = dt_relrent.unwrap_or(8);
+                if ent != 8 || !sz.is_multiple_of(8) {
+                    return Err("invalid DT_RELRENT or DT_RELRSZ in PT_DYNAMIC".to_owned());
+                }
+                let (data, _) = self.va_to_segment_slice(relr_va, sz)?;
+                parse_dyn_relr_slice(data, "DT_RELR", self.header.arch, &mut info.relocs)?;
+            }
+        }
+
+        // Also scan allocatable relocation sections (covers static-PIE
+        // `.rela.iplt` or sections omitted from PT_DYNAMIC).
+        for sh in &self.shdrs {
+            if (sh.sh_flags & SHF_ALLOC) == 0 {
+                continue;
+            }
+            match sh.sh_type {
+                SHT_RELA => {
+                    let data = self.section_bytes(sh)?;
+                    if !data.len().is_multiple_of(ELF64_RELA_SIZE) {
+                        return Err(format!("section `{}` size not a multiple of 24", sh.name));
+                    }
+                    let linked_syms = self.symbols_for_link(sh.sh_link);
+                    let resolve = |r_sym: u32| -> Option<String> {
+                        if r_sym == 0 {
+                            return None;
+                        }
+                        linked_syms
+                            .get(r_sym as usize)
+                            .filter(|s| !s.name.is_empty())
+                            .map(|s| s.name.clone())
+                    };
+                    parse_dyn_rela_slice(data, &sh.name, &resolve, &mut info.relocs)?;
+                }
+                SHT_REL => {
+                    let data = self.section_bytes(sh)?;
+                    if !data.len().is_multiple_of(ELF64_REL_SIZE) {
+                        return Err(format!("section `{}` size not a multiple of 16", sh.name));
+                    }
+                    let linked_syms = self.symbols_for_link(sh.sh_link);
+                    let resolve = |r_sym: u32| -> Option<String> {
+                        if r_sym == 0 {
+                            return None;
+                        }
+                        linked_syms
+                            .get(r_sym as usize)
+                            .filter(|s| !s.name.is_empty())
+                            .map(|s| s.name.clone())
+                    };
+                    parse_dyn_rel_slice(data, &sh.name, &resolve, &mut info.relocs)?;
+                }
+                SHT_RELR => {
+                    let data = self.section_bytes(sh)?;
+                    if !data.len().is_multiple_of(8) {
+                        return Err(format!("section `{}` size not a multiple of 8", sh.name));
+                    }
+                    parse_dyn_relr_slice(data, &sh.name, self.header.arch, &mut info.relocs)?;
+                }
+                _ => {}
+            }
+        }
+
+        // Deduplicate exact identical entries reported by both PT_DYNAMIC and
+        // section headers (preserving any conflicting entries at the same VA).
+        let mut deduped: Vec<DynReloc> = Vec::with_capacity(info.relocs.len());
+        for dr in info.relocs {
+            let duplicate = deduped.iter().any(|e| {
+                e.r_offset == dr.r_offset
+                    && e.r_type == dr.r_type
+                    && e.r_addend == dr.r_addend
+                    && e.width == dr.width
+                    && e.sym_name == dr.sym_name
+            });
+            if !duplicate {
+                deduped.push(dr);
+            }
+        }
+        info.relocs = deduped;
+
+        Ok(info)
+    }
+
+    fn symbols_for_link(&self, sh_link: u32) -> &[Symbol] {
+        match self.shdrs.get(sh_link as usize).map(|s| s.sh_type) {
+            Some(SHT_DYNSYM) => &self.dynsyms,
+            Some(SHT_SYMTAB) => &self.symbols,
+            _ => &[],
+        }
+    }
 }
 
-fn parse_symtab(bytes: &[u8], shdrs: &[SectionHeader]) -> Result<Vec<Symbol>, String> {
-    let symtabs: Vec<&SectionHeader> = shdrs.iter().filter(|s| s.sh_type == SHT_SYMTAB).collect();
+fn parse_gnu_property_notes(data: &[u8], props: &mut GnuProperties) -> Result<(), String> {
+    let mut off = 0usize;
+    while off < data.len() {
+        if off + 12 > data.len() {
+            return Err("truncated .note.gnu.property note header".to_owned());
+        }
+        let namesz = usize::try_from(read_u32(data, off)?).map_err(|_| "namesz overflow")?;
+        let descsz = usize::try_from(read_u32(data, off + 4)?).map_err(|_| "descsz overflow")?;
+        let ntype = read_u32(data, off + 8)?;
+        let name_start = off + 12;
+        let name_end = name_start.checked_add(namesz).ok_or("note name overflow")?;
+        let name =
+            data.get(name_start..name_end).ok_or("truncated note name in .note.gnu.property")?;
+        let desc_start = align_up(name_end, 8)?;
+        let desc_end = desc_start.checked_add(descsz).ok_or("note desc overflow")?;
+        let desc =
+            data.get(desc_start..desc_end).ok_or("truncated note desc in .note.gnu.property")?;
+        if ntype == NT_GNU_PROPERTY_TYPE_0 && name == b"GNU\0" {
+            let mut poff = 0usize;
+            while poff < desc.len() {
+                if poff + 8 > desc.len() {
+                    return Err("truncated GNU property entry header".to_owned());
+                }
+                let pr_type = read_u32(desc, poff)?;
+                let pr_datasz =
+                    usize::try_from(read_u32(desc, poff + 4)?).map_err(|_| "pr_datasz overflow")?;
+                let pdata_start = poff + 8;
+                let pdata_end =
+                    pdata_start.checked_add(pr_datasz).ok_or("property data overflow")?;
+                let pdata =
+                    desc.get(pdata_start..pdata_end).ok_or("truncated GNU property data")?;
+                if pr_type == GNU_PROPERTY_X86_FEATURE_1_AND && pr_datasz == 4 {
+                    let bits = read_u32(pdata, 0)?;
+                    props.x86_ibt |= (bits & GNU_PROPERTY_X86_FEATURE_1_IBT) != 0;
+                    props.x86_shstk |= (bits & GNU_PROPERTY_X86_FEATURE_1_SHSTK) != 0;
+                } else if pr_type == GNU_PROPERTY_AARCH64_FEATURE_1_AND && pr_datasz == 4 {
+                    let bits = read_u32(pdata, 0)?;
+                    props.aarch64_bti |= (bits & GNU_PROPERTY_AARCH64_FEATURE_1_BTI) != 0;
+                    props.aarch64_pac |= (bits & GNU_PROPERTY_AARCH64_FEATURE_1_PAC) != 0;
+                }
+                poff = align_up(pdata_end, 8)?;
+            }
+        }
+        off = align_up(desc_end, 8)?;
+    }
+    Ok(())
+}
+
+fn parse_dyn_rela_slice(
+    data: &[u8],
+    source: &str,
+    resolve: &dyn Fn(u32) -> Option<String>,
+    out: &mut Vec<DynReloc>,
+) -> Result<(), String> {
+    let count = data.len() / ELF64_RELA_SIZE;
+    for i in 0..count {
+        let off = i * ELF64_RELA_SIZE;
+        let r_offset = read_u64(data, off)?;
+        let r_info = read_u64(data, off + 8)?;
+        let r_addend = read_i64(data, off + 16)?;
+        let r_sym = (r_info >> 32) as u32;
+        let r_type = (r_info & 0xffff_ffff) as u32;
+        if r_type == 0 {
+            continue;
+        }
+        out.push(DynReloc {
+            r_offset,
+            r_type,
+            r_addend,
+            width: 8,
+            sym_name: resolve(r_sym),
+            source: source.to_owned(),
+        });
+    }
+    Ok(())
+}
+
+fn parse_dyn_rel_slice(
+    data: &[u8],
+    source: &str,
+    resolve: &dyn Fn(u32) -> Option<String>,
+    out: &mut Vec<DynReloc>,
+) -> Result<(), String> {
+    let count = data.len() / ELF64_REL_SIZE;
+    for i in 0..count {
+        let off = i * ELF64_REL_SIZE;
+        let r_offset = read_u64(data, off)?;
+        let r_info = read_u64(data, off + 8)?;
+        let r_sym = (r_info >> 32) as u32;
+        let r_type = (r_info & 0xffff_ffff) as u32;
+        if r_type == 0 {
+            continue;
+        }
+        out.push(DynReloc {
+            r_offset,
+            r_type,
+            r_addend: 0,
+            width: 8,
+            sym_name: resolve(r_sym),
+            source: source.to_owned(),
+        });
+    }
+    Ok(())
+}
+
+fn parse_dyn_relr_slice(
+    data: &[u8],
+    source: &str,
+    arch: Arch,
+    out: &mut Vec<DynReloc>,
+) -> Result<(), String> {
+    let rel_type = match arch {
+        Arch::X86_64 => R_X86_64_RELATIVE,
+        Arch::AArch64 => R_AARCH64_RELATIVE,
+    };
+    let mut where_va: Option<u64> = None;
+    for chunk in data.as_chunks::<8>().0 {
+        let entry = u64::from_le_bytes(*chunk);
+        if (entry & 1) == 0 {
+            out.push(DynReloc {
+                r_offset: entry,
+                r_type: rel_type,
+                r_addend: 0,
+                width: 8,
+                sym_name: None,
+                source: source.to_owned(),
+            });
+            where_va = Some(entry.checked_add(8).ok_or("DT_RELR base address overflow")?);
+        } else {
+            let base = where_va.ok_or("DT_RELR bitmap appeared before any base address")?;
+            let mut bitmap = entry >> 1;
+            for bit in 0u64..63 {
+                if (bitmap & 1) != 0 {
+                    let slot = base.checked_add(bit * 8).ok_or("DT_RELR bitmap slot overflow")?;
+                    out.push(DynReloc {
+                        r_offset: slot,
+                        r_type: rel_type,
+                        r_addend: 0,
+                        width: 8,
+                        sym_name: None,
+                        source: source.to_owned(),
+                    });
+                }
+                bitmap >>= 1;
+            }
+            where_va = Some(base.checked_add(63 * 8).ok_or("DT_RELR cursor advance overflow")?);
+        }
+    }
+    Ok(())
+}
+
+fn parse_symtab_kind(
+    bytes: &[u8],
+    shdrs: &[SectionHeader],
+    kind: u32,
+) -> Result<Vec<Symbol>, String> {
+    let symtabs: Vec<&SectionHeader> = shdrs.iter().filter(|s| s.sh_type == kind).collect();
     if symtabs.is_empty() {
         return Ok(Vec::new());
     }
     if symtabs.len() > 1 {
-        return Err("multiple SHT_SYMTAB sections".to_owned());
+        return Err(format!("multiple symbol tables of type {kind}"));
     }
     let sym_sh = symtabs[0];
     if usize::try_from(sym_sh.sh_entsize).unwrap_or(0) != ELF64_SYM_SIZE {
-        return Err(format!("unexpected SHT_SYMTAB sh_entsize {}", sym_sh.sh_entsize));
+        return Err(format!(
+            "unexpected symtab `{}` sh_entsize {}",
+            sym_sh.name, sym_sh.sh_entsize
+        ));
     }
     if !sym_sh.sh_size.is_multiple_of(ELF64_SYM_SIZE as u64) {
-        return Err("SHT_SYMTAB size not a multiple of 24".to_owned());
+        return Err(format!("symtab `{}` size not a multiple of 24", sym_sh.name));
     }
     let str_idx = usize::try_from(sym_sh.sh_link).map_err(|_| "sh_link exceeds usize")?;
-    let str_sh =
-        shdrs.get(str_idx).ok_or_else(|| format!("SHT_SYMTAB sh_link {str_idx} out of bounds"))?;
+    let str_sh = shdrs
+        .get(str_idx)
+        .ok_or_else(|| format!("symtab `{}` sh_link {str_idx} out of bounds", sym_sh.name))?;
     if str_sh.sh_type != SHT_STRTAB {
-        return Err("SHT_SYMTAB sh_link is not SHT_STRTAB".to_owned());
+        return Err(format!("symtab `{}` sh_link is not SHT_STRTAB", sym_sh.name));
     }
     let sym_bytes = slice_u64(bytes, sym_sh.sh_offset, sym_sh.sh_size)?;
     let str_bytes = slice_u64(bytes, str_sh.sh_offset, str_sh.sh_size)?;
@@ -627,13 +1065,17 @@ fn parse_symtab(bytes: &[u8], shdrs: &[SectionHeader]) -> Result<Vec<Symbol>, St
         let st_value = read_u64(sym_bytes, off + 8)?;
         let st_size = read_u64(sym_bytes, off + 16)?;
         let name = read_cstr(str_bytes, st_name)?;
-        out.push(Symbol { index: i, name, st_info, st_shndx, st_value, st_size });
+        out.push(Symbol { index: i, name, st_info, raw_shndx, st_shndx, st_value, st_size });
     }
     Ok(out)
 }
 
-fn parse_relas(bytes: &[u8], shdrs: &[SectionHeader]) -> Result<Vec<(usize, Vec<Rela>)>, String> {
-    let mut out = Vec::new();
+fn parse_relas(
+    bytes: &[u8],
+    shdrs: &[SectionHeader],
+    e_type: ElfType,
+) -> Result<Vec<RelaSection>, String> {
+    let mut out: Vec<RelaSection> = Vec::new();
     for sh in shdrs {
         if sh.sh_type != SHT_RELA {
             continue;
@@ -651,7 +1093,10 @@ fn parse_relas(bytes: &[u8], shdrs: &[SectionHeader]) -> Result<Vec<(usize, Vec<
         if target >= shdrs.len() {
             return Err(format!("SHT_RELA `{}` targets out-of-bounds section {target}", sh.name));
         }
-        if out.iter().any(|(t, _)| *t == target) {
+        // In ET_REL objects, at most one SHT_RELA may target a given section;
+        // linked images legitimately have multiple dynamic SHT_RELA sections
+        // with sh_info == 0 (e.g. `.rela.dyn` and `.rela.iplt`).
+        if e_type == ElfType::Rel && out.iter().any(|s| s.target_sec == target) {
             return Err(format!("duplicate SHT_RELA targeting section {target}"));
         }
         let data = slice_u64(bytes, sh.sh_offset, sh.sh_size)?;
@@ -669,7 +1114,12 @@ fn parse_relas(bytes: &[u8], shdrs: &[SectionHeader]) -> Result<Vec<(usize, Vec<
                 r_addend,
             });
         }
-        out.push((target, entries));
+        out.push(RelaSection {
+            sh_name: sh.name.clone(),
+            sh_link: sh.sh_link,
+            target_sec: target,
+            entries,
+        });
     }
     Ok(out)
 }
