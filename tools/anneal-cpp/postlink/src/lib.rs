@@ -136,18 +136,17 @@ fn yes_no(b: bool) -> &'static str {
 mod tests {
     use super::*;
     use crate::elf::{
-        elf_gnu_hash, elf_sysv_hash, Elf64, EM_AARCH64, EM_X86_64, ET_DYN, ET_EXEC, ET_REL,
-        GNU_PROPERTY_AARCH64_FEATURE_1_AND, GNU_PROPERTY_AARCH64_FEATURE_1_BTI,
-        GNU_PROPERTY_AARCH64_FEATURE_1_PAC, GNU_PROPERTY_X86_FEATURE_1_AND,
-        GNU_PROPERTY_X86_FEATURE_1_IBT, NT_GNU_PROPERTY_TYPE_0, PF_R, PF_W, PF_X, PT_DYNAMIC,
-        PT_GNU_PROPERTY, PT_GNU_RELRO, PT_GNU_STACK, PT_LOAD, R_AARCH64_ADD_ABS_LO12_NC,
-        R_AARCH64_ADR_PREL_PG_HI21, R_AARCH64_CALL26, R_AARCH64_JUMP26, R_X86_64_COPY,
-        R_X86_64_GLOB_DAT, R_X86_64_GOTTPOFF, R_X86_64_JUMP_SLOT, R_X86_64_PC32, R_X86_64_PLT32,
-        R_X86_64_RELATIVE, R_X86_64_REX_GOTPCRELX, R_X86_64_TLSDESC, SHF_ALLOC, SHF_COMPRESSED,
-        SHF_EXECINSTR, SHF_MERGE, SHF_STRINGS, SHF_WRITE, SHN_XINDEX, SHT_CREL, SHT_DYNSYM,
-        SHT_LLVM_LTO, SHT_NOTE, SHT_PROGBITS, SHT_REL, SHT_RELA, SHT_RELR, SHT_STRTAB, SHT_SYMTAB,
-        SHT_SYMTAB_SHNDX, STB_LOCAL, STT_FUNC, STT_GNU_IFUNC, STT_NOTYPE, STT_SECTION, STV_HIDDEN,
-        STV_INTERNAL,
+        Elf64, EM_AARCH64, EM_X86_64, ET_DYN, ET_EXEC, ET_REL, GNU_PROPERTY_AARCH64_FEATURE_1_AND,
+        GNU_PROPERTY_AARCH64_FEATURE_1_BTI, GNU_PROPERTY_AARCH64_FEATURE_1_PAC,
+        GNU_PROPERTY_X86_FEATURE_1_AND, GNU_PROPERTY_X86_FEATURE_1_IBT, NT_GNU_PROPERTY_TYPE_0,
+        PF_R, PF_W, PF_X, PT_DYNAMIC, PT_GNU_PROPERTY, PT_GNU_RELRO, PT_GNU_STACK, PT_LOAD,
+        R_AARCH64_ADD_ABS_LO12_NC, R_AARCH64_ADR_PREL_PG_HI21, R_AARCH64_CALL26, R_AARCH64_JUMP26,
+        R_X86_64_COPY, R_X86_64_GLOB_DAT, R_X86_64_GOTTPOFF, R_X86_64_JUMP_SLOT, R_X86_64_PC32,
+        R_X86_64_PLT32, R_X86_64_RELATIVE, R_X86_64_REX_GOTPCRELX, R_X86_64_TLSDESC, SHF_ALLOC,
+        SHF_COMPRESSED, SHF_EXECINSTR, SHF_MERGE, SHF_STRINGS, SHF_WRITE, SHN_XINDEX, SHT_CREL,
+        SHT_DYNSYM, SHT_LLVM_LTO, SHT_NOTE, SHT_PROGBITS, SHT_REL, SHT_RELA, SHT_RELR, SHT_STRTAB,
+        SHT_SYMTAB, SHT_SYMTAB_SHNDX, STB_LOCAL, STT_FUNC, STT_GNU_IFUNC, STT_NOTYPE, STT_SECTION,
+        STV_HIDDEN, STV_INTERNAL,
     };
 
     const STB_GLOBAL: u8 = 1;
@@ -4907,6 +4906,7 @@ mod tests {
         ]);
 
         let run_case = |mark_pie: bool,
+                        use_relative: bool,
                         f_dyn_va: u64,
                         f_dyn_ifunc: bool,
                         truncate_dynsym: bool,
@@ -4937,7 +4937,11 @@ mod tests {
             for w in [1u32, 3, 1, 0, 2, 0] {
                 hash_bytes.extend_from_slice(&w.to_le_bytes());
             }
-            let rela_dyn = encode_rela(&[(0x3000, 2, R_X86_64_GLOB_DAT, 0)]);
+            let rela_dyn = if use_relative {
+                encode_rela(&[(0x3000, 0, R_X86_64_RELATIVE, 0x1020)])
+            } else {
+                encode_rela(&[(0x3000, 2, R_X86_64_GLOB_DAT, 0)])
+            };
             let mut dyn_tags = vec![
                 (5, 0x2180),
                 (6, 0x2100),
@@ -5134,33 +5138,38 @@ mod tests {
             run_single(&linked, "d.o", &obj, &manifest, &AuditConfig::default())
         };
 
-        // 1. PIE (DF_1_PIE) with matching .dynsym and DT_HASH passes.
-        assert!(run_case(true, 0x1000, false, false, true).passed());
+        // 1. PIE with local R_X86_64_RELATIVE binding, matching .dynsym, and
+        // DT_HASH passes.
+        assert!(run_case(true, true, 0x1000, false, false, true).passed());
 
-        // 2. Shared ET_DYN (not PIE/SYMBOLIC/PROTECTED) rejects GLOB_DAT on
-        // defined in-image `callee`.
-        assert!(run_case(false, 0x1000, false, false, true)
+        // 2. Defined in-image R_X86_64_GLOB_DAT is rejected fail-closed in
+        // both PIE (DF_1_PIE) and shared ET_DYN images.
+        assert!(run_case(true, false, 0x1000, false, false, true)
+            .findings
+            .iter()
+            .any(|f| f.code == "X86_GOT_SLOT_INVALID"));
+        assert!(run_case(false, false, 0x1000, false, false, true)
             .findings
             .iter()
             .any(|f| f.code == "X86_GOT_SLOT_INVALID"));
 
         // 3. Verified symbol `.dynsym` VA drift and STT_GNU_IFUNC fail closed.
-        assert!(run_case(true, 0x1020, false, false, true)
+        assert!(run_case(true, true, 0x1020, false, false, true)
             .findings
             .iter()
             .any(|f| f.code == "DYNSYM_MISMATCH"));
-        assert!(run_case(true, 0x1000, true, false, true)
+        assert!(run_case(true, true, 0x1000, true, false, true)
             .findings
             .iter()
             .any(|f| f.code == "SYMBOL_IFUNC_FORBIDDEN"));
 
         // 4. Truncated SHT_DYNSYM caught both by DT_HASH nchain and r_sym OOB.
-        assert!(run_case(true, 0x1000, false, true, true)
+        assert!(run_case(true, false, 0x1000, false, true, true)
             .findings
             .iter()
             .any(|f| f.code == "DYNAMIC_TABLE_INVALID" && f.message.contains("DT_HASH")));
         assert!(
-            run_case(true, 0x1000, false, true, false)
+            run_case(true, false, 0x1000, false, true, false)
                 .findings
                 .iter()
                 .any(|f| f.code == "DYNAMIC_TABLE_INVALID"
@@ -9977,11 +9986,12 @@ mod tests {
             run_single(&linked, "gd.o", &obj, &mf, &AuditConfig::default())
         };
 
-        // STB_GLOBAL + STV_PROTECTED (3) passes.
-        assert!(run_case(STB_GLOBAL, 3).passed());
-        // STB_WEAK + STV_PROTECTED, STB_GLOBAL + STV_HIDDEN (2), and
-        // STB_GLOBAL + STV_INTERNAL (1) all fail closed.
-        for (bind, vis) in [(STB_WEAK, 3), (STB_GLOBAL, 2), (STB_GLOBAL, 1)] {
+        // All defined in-image R_X86_64_GLOB_DAT bindings fail closed,
+        // including STB_GLOBAL + STV_PROTECTED (3), STB_GLOBAL + STV_DEFAULT
+        // (0), STB_WEAK + STV_PROTECTED, STV_HIDDEN (2), and STV_INTERNAL (1).
+        for (bind, vis) in
+            [(STB_GLOBAL, 3), (STB_GLOBAL, 0), (STB_WEAK, 3), (STB_GLOBAL, 2), (STB_GLOBAL, 1)]
+        {
             let r = run_case(bind, vis);
             assert!(
                 r.findings.iter().any(|f| f.code == "X86_GOT_SLOT_INVALID"),
@@ -13966,16 +13976,16 @@ mod tests {
     }
 
     #[test]
-    fn rejects_unhashed_or_duplicate_dynsym_glob_dat_bindings() {
+    fn rejects_in_image_glob_dat_across_pie_symbolic_protected_and_versioned() {
         #[derive(Clone, Copy)]
-        enum HashMode {
-            GnuHashOk,
-            SysvHashOk,
-            NoHashTable,
-            GnuHashSymoffsetSkips,
-            GnuHashZeroBloom,
-            SysvHashMiss,
-            DuplicateDynsymRogueFirst,
+        enum Case {
+            RelativeWithVersionTagsOk,
+            ExternalUndefGlobDatOk,
+            InImageGlobDatExec,
+            InImageGlobDatPie,
+            InImageGlobDatSymbolic,
+            InImageGlobDatProtected,
+            InImageGlobDatVersioned,
         }
 
         let obj_text = vec![0x48, 0x8b, 0x05, 0, 0, 0, 0, 0xc3];
@@ -14046,13 +14056,34 @@ mod tests {
             &[],
         );
 
-        let run_case = |mode: HashMode| -> AuditReport {
+        let run_case = |case: Case| -> AuditReport {
             let mut l_text = obj_text.clone();
             let disp = (0x3000i64 - 4 - 0x1003) as i32;
             l_text[3..7].copy_from_slice(&disp.to_le_bytes());
             l_text.resize(0x40, 0xc3);
 
-            let (l_sym, l_str) = encode_symtab(&[
+            let external_undef = matches!(case, Case::ExternalUndefGlobDatOk);
+            let mut lsyms = vec![SymSpec {
+                name: "f".to_owned(),
+                bind: STB_GLOBAL,
+                sym_type: STT_FUNC,
+                shndx: 1,
+                value: 0x1000,
+                size: 8,
+            }];
+            if !external_undef {
+                lsyms.push(SymSpec {
+                    name: "target_fn".to_owned(),
+                    bind: STB_GLOBAL,
+                    sym_type: STT_FUNC,
+                    shndx: 1,
+                    value: 0x1020,
+                    size: 1,
+                });
+            }
+            let (l_sym, l_str) = encode_symtab(&lsyms);
+
+            let (mut d_sym, d_str) = encode_symtab(&[
                 SymSpec {
                     name: "f".to_owned(),
                     bind: STB_GLOBAL,
@@ -14065,83 +14096,18 @@ mod tests {
                     name: "target_fn".to_owned(),
                     bind: STB_GLOBAL,
                     sym_type: STT_FUNC,
-                    shndx: 1,
-                    value: 0x1020,
-                    size: 1,
+                    shndx: if external_undef { 0 } else { 1 },
+                    value: if external_undef { 0 } else { 0x1020 },
+                    size: if external_undef { 0 } else { 1 },
                 },
             ]);
-            let (d_sym, d_str, r_sym_idx) = match mode {
-                HashMode::DuplicateDynsymRogueFirst => {
-                    // Entry 1 is a rogue hashed target_fn at 0x1030; entry 2
-                    // matches exp_va 0x1020 and is referenced by GLOB_DAT.
-                    let (ds, dstr) = encode_symtab(&[
-                        SymSpec {
-                            name: "target_fn".to_owned(),
-                            bind: STB_GLOBAL,
-                            sym_type: STT_FUNC,
-                            shndx: 1,
-                            value: 0x1030,
-                            size: 1,
-                        },
-                        SymSpec {
-                            name: "target_fn".to_owned(),
-                            bind: STB_GLOBAL,
-                            sym_type: STT_FUNC,
-                            shndx: 1,
-                            value: 0x1020,
-                            size: 1,
-                        },
-                    ]);
-                    (ds, dstr, 2u32)
-                }
-                _ => {
-                    let (ds, dstr) = encode_symtab(&[
-                        SymSpec {
-                            name: "f".to_owned(),
-                            bind: STB_GLOBAL,
-                            sym_type: STT_FUNC,
-                            shndx: 1,
-                            value: 0x1000,
-                            size: 8,
-                        },
-                        SymSpec {
-                            name: "target_fn".to_owned(),
-                            bind: STB_GLOBAL,
-                            sym_type: STT_FUNC,
-                            shndx: 1,
-                            value: 0x1020,
-                            size: 1,
-                        },
-                    ]);
-                    (ds, dstr, 2u32)
-                }
-            };
-            let rela_dyn = encode_rela(&[(0x3000, r_sym_idx, R_X86_64_GLOB_DAT, 0)]);
-
-            let h_gnu = elf_gnu_hash(b"target_fn");
-            let bloom_shift = 6u32;
-            let bloom_word = (1u64 << (h_gnu % 64)) | (1u64 << ((h_gnu >> bloom_shift) % 64));
-            let build_gnu_hash = |symoffset: u32, bloom: u64, chain_hash: u32| -> Vec<u8> {
-                let mut buf = Vec::new();
-                buf.extend_from_slice(&1u32.to_le_bytes()); // nbuckets
-                buf.extend_from_slice(&symoffset.to_le_bytes());
-                buf.extend_from_slice(&1u32.to_le_bytes()); // bloom_size
-                buf.extend_from_slice(&bloom_shift.to_le_bytes());
-                buf.extend_from_slice(&bloom.to_le_bytes());
-                buf.extend_from_slice(&symoffset.to_le_bytes()); // bucket[0]
-                buf.extend_from_slice(&(chain_hash | 1).to_le_bytes()); // chain[0]
-                buf
-            };
-            let build_sysv_hash = |include_target: bool| -> Vec<u8> {
-                let mut buf = Vec::new();
-                // nbuckets = 1, nchain = 3 (0, 1, 2).
-                let _ = elf_sysv_hash(b"target_fn");
-                let words: [u32; 6] =
-                    if include_target { [1, 3, 1, 0, 2, 0] } else { [1, 3, 1, 0, 0, 0] };
-                for w in words {
-                    buf.extend_from_slice(&w.to_le_bytes());
-                }
-                buf
+            if matches!(case, Case::InImageGlobDatProtected) {
+                d_sym[2 * 24 + 5] = 3; // STV_PROTECTED
+            }
+            let rela_dyn = if matches!(case, Case::RelativeWithVersionTagsOk) {
+                encode_rela(&[(0x3000, 0, R_X86_64_RELATIVE, 0x1020)])
+            } else {
+                encode_rela(&[(0x3000, 2, R_X86_64_GLOB_DAT, 0)])
             };
 
             let mut dyn_tags = vec![
@@ -14152,146 +14118,31 @@ mod tests {
                 (7, 0x2200),
                 (8, rela_dyn.len() as u64),
                 (9, 24),
-                (0x6fff_fffb, 0x0800_0000), // DT_FLAGS_1 = DF_1_PIE
             ];
-            let hash_bytes = match mode {
-                HashMode::GnuHashOk => {
-                    dyn_tags.push((0x6fff_fef5, 0x2280)); // DT_GNU_HASH
-                    Some(build_gnu_hash(2, bloom_word, h_gnu))
+            match case {
+                Case::RelativeWithVersionTagsOk | Case::InImageGlobDatVersioned => {
+                    dyn_tags.push((0x6fff_fffb, 0x0800_0000)); // DF_1_PIE
+                    dyn_tags.push((0x6fff_fff0, 0x2280)); // DT_VERSYM
+                    dyn_tags.push((0x6fff_fffc, 0x2290)); // DT_VERDEF
+                    dyn_tags.push((0x6fff_fffe, 0x22a0)); // DT_VERNEED
                 }
-                HashMode::GnuHashSymoffsetSkips => {
-                    dyn_tags.push((0x6fff_fef5, 0x2280));
-                    // symoffset=3 omits r_sym=2 (empty bucket).
-                    let mut buf = Vec::new();
-                    buf.extend_from_slice(&1u32.to_le_bytes());
-                    buf.extend_from_slice(&3u32.to_le_bytes());
-                    buf.extend_from_slice(&1u32.to_le_bytes());
-                    buf.extend_from_slice(&bloom_shift.to_le_bytes());
-                    buf.extend_from_slice(&bloom_word.to_le_bytes());
-                    buf.extend_from_slice(&0u32.to_le_bytes());
-                    Some(buf)
+                Case::InImageGlobDatPie => {
+                    dyn_tags.push((0x6fff_fffb, 0x0800_0000)); // DF_1_PIE
                 }
-                HashMode::GnuHashZeroBloom => {
-                    dyn_tags.push((0x6fff_fef5, 0x2280));
-                    Some(build_gnu_hash(2, 0, h_gnu))
+                Case::InImageGlobDatSymbolic => {
+                    dyn_tags.push((16, 0)); // DT_SYMBOLIC
+                    dyn_tags.push((30, 0x2)); // DT_FLAGS = DF_SYMBOLIC
                 }
-                HashMode::SysvHashOk => {
-                    dyn_tags.push((4, 0x2280)); // DT_HASH
-                    Some(build_sysv_hash(true))
-                }
-                HashMode::SysvHashMiss => {
-                    dyn_tags.push((4, 0x2280));
-                    Some(build_sysv_hash(false))
-                }
-                HashMode::DuplicateDynsymRogueFirst => {
-                    dyn_tags.push((4, 0x2280));
-                    Some(build_sysv_hash(true))
-                }
-                HashMode::NoHashTable => None,
-            };
+                Case::ExternalUndefGlobDatOk
+                | Case::InImageGlobDatExec
+                | Case::InImageGlobDatProtected => {}
+            }
             let dyn_bytes = encode_dyn(&dyn_tags);
             let dyn_len = dyn_bytes.len() as u64;
+            let e_type = if matches!(case, Case::InImageGlobDatExec) { ET_EXEC } else { ET_DYN };
 
-            let mut secs = vec![
-                SecSpec {
-                    name: ".text".to_owned(),
-                    sh_type: SHT_PROGBITS,
-                    sh_flags: SHF_ALLOC | SHF_EXECINSTR,
-                    sh_addr: 0x1000,
-                    sh_link: 0,
-                    sh_info: 0,
-                    sh_entsize: 0,
-                    data: l_text,
-                },
-                SecSpec {
-                    name: ".dynsym".to_owned(),
-                    sh_type: SHT_DYNSYM,
-                    sh_flags: SHF_ALLOC,
-                    sh_addr: 0x2100,
-                    sh_link: 3,
-                    sh_info: 1,
-                    sh_entsize: 24,
-                    data: d_sym,
-                },
-                SecSpec {
-                    name: ".dynstr".to_owned(),
-                    sh_type: SHT_STRTAB,
-                    sh_flags: SHF_ALLOC,
-                    sh_addr: 0x2180,
-                    sh_link: 0,
-                    sh_info: 0,
-                    sh_entsize: 0,
-                    data: d_str,
-                },
-                SecSpec {
-                    name: ".rela.dyn".to_owned(),
-                    sh_type: SHT_RELA,
-                    sh_flags: SHF_ALLOC,
-                    sh_addr: 0x2200,
-                    sh_link: 2,
-                    sh_info: 0,
-                    sh_entsize: 24,
-                    data: rela_dyn,
-                },
-                SecSpec {
-                    name: ".got".to_owned(),
-                    sh_type: SHT_PROGBITS,
-                    sh_flags: SHF_ALLOC | SHF_WRITE,
-                    sh_addr: 0x3000,
-                    sh_link: 0,
-                    sh_info: 0,
-                    sh_entsize: 8,
-                    data: vec![0u8; 16],
-                },
-                SecSpec {
-                    name: ".dynamic".to_owned(),
-                    sh_type: 6, // SHT_DYNAMIC
-                    sh_flags: SHF_ALLOC | SHF_WRITE,
-                    sh_addr: 0x3100,
-                    sh_link: 3,
-                    sh_info: 0,
-                    sh_entsize: 16,
-                    data: dyn_bytes,
-                },
-                SecSpec {
-                    name: ".symtab".to_owned(),
-                    sh_type: SHT_SYMTAB,
-                    sh_flags: 0,
-                    sh_addr: 0,
-                    sh_link: 8,
-                    sh_info: 1,
-                    sh_entsize: 24,
-                    data: l_sym,
-                },
-                SecSpec {
-                    name: ".strtab".to_owned(),
-                    sh_type: SHT_STRTAB,
-                    sh_flags: 0,
-                    sh_addr: 0,
-                    sh_link: 0,
-                    sh_info: 0,
-                    sh_entsize: 0,
-                    data: l_str,
-                },
-            ];
-            let mut fixed =
-                vec![(1, 0x1000), (2, 0x2100), (3, 0x2180), (4, 0x2200), (5, 0x3000), (6, 0x3100)];
-            if let Some(hb) = hash_bytes {
-                let idx = secs.len() + 1;
-                secs.push(SecSpec {
-                    name: ".hash".to_owned(),
-                    sh_type: SHT_PROGBITS,
-                    sh_flags: SHF_ALLOC,
-                    sh_addr: 0x2280,
-                    sh_link: 0,
-                    sh_info: 0,
-                    sh_entsize: 0,
-                    data: hb,
-                });
-                fixed.push((idx, 0x2280));
-            }
             let linked = build_elf(
-                ET_DYN,
+                e_type,
                 EM_X86_64,
                 &[
                     PhdrSpec {
@@ -14340,8 +14191,89 @@ mod tests {
                         p_align: 16,
                     },
                 ],
-                secs,
-                &fixed,
+                vec![
+                    SecSpec {
+                        name: ".text".to_owned(),
+                        sh_type: SHT_PROGBITS,
+                        sh_flags: SHF_ALLOC | SHF_EXECINSTR,
+                        sh_addr: 0x1000,
+                        sh_link: 0,
+                        sh_info: 0,
+                        sh_entsize: 0,
+                        data: l_text,
+                    },
+                    SecSpec {
+                        name: ".dynsym".to_owned(),
+                        sh_type: SHT_DYNSYM,
+                        sh_flags: SHF_ALLOC,
+                        sh_addr: 0x2100,
+                        sh_link: 3,
+                        sh_info: 1,
+                        sh_entsize: 24,
+                        data: d_sym,
+                    },
+                    SecSpec {
+                        name: ".dynstr".to_owned(),
+                        sh_type: SHT_STRTAB,
+                        sh_flags: SHF_ALLOC,
+                        sh_addr: 0x2180,
+                        sh_link: 0,
+                        sh_info: 0,
+                        sh_entsize: 0,
+                        data: d_str,
+                    },
+                    SecSpec {
+                        name: ".rela.dyn".to_owned(),
+                        sh_type: SHT_RELA,
+                        sh_flags: SHF_ALLOC,
+                        sh_addr: 0x2200,
+                        sh_link: 2,
+                        sh_info: 0,
+                        sh_entsize: 24,
+                        data: rela_dyn,
+                    },
+                    SecSpec {
+                        name: ".got".to_owned(),
+                        sh_type: SHT_PROGBITS,
+                        sh_flags: SHF_ALLOC | SHF_WRITE,
+                        sh_addr: 0x3000,
+                        sh_link: 0,
+                        sh_info: 0,
+                        sh_entsize: 8,
+                        data: vec![0u8; 16],
+                    },
+                    SecSpec {
+                        name: ".dynamic".to_owned(),
+                        sh_type: 6, // SHT_DYNAMIC
+                        sh_flags: SHF_ALLOC | SHF_WRITE,
+                        sh_addr: 0x3100,
+                        sh_link: 3,
+                        sh_info: 0,
+                        sh_entsize: 16,
+                        data: dyn_bytes,
+                    },
+                    SecSpec {
+                        name: ".symtab".to_owned(),
+                        sh_type: SHT_SYMTAB,
+                        sh_flags: 0,
+                        sh_addr: 0,
+                        sh_link: 8,
+                        sh_info: 1,
+                        sh_entsize: 24,
+                        data: l_sym,
+                    },
+                    SecSpec {
+                        name: ".strtab".to_owned(),
+                        sh_type: SHT_STRTAB,
+                        sh_flags: 0,
+                        sh_addr: 0,
+                        sh_link: 0,
+                        sh_info: 0,
+                        sh_entsize: 0,
+                        data: l_str,
+                    },
+                ],
+                &[(1, 0x1000), (2, 0x2100), (3, 0x2180), (4, 0x2200), (5, 0x3000), (6, 0x3100)],
             );
             let mf = Manifest {
                 schema_version: 1,
@@ -14360,17 +14292,17 @@ mod tests {
             .expect("audit_elf should parse")
         };
 
-        let ok_gnu = run_case(HashMode::GnuHashOk);
-        assert!(ok_gnu.passed(), "GnuHashOk findings: {:?}", ok_gnu.findings);
-        let ok_sysv = run_case(HashMode::SysvHashOk);
-        assert!(ok_sysv.passed(), "SysvHashOk findings: {:?}", ok_sysv.findings);
+        let ok_rel = run_case(Case::RelativeWithVersionTagsOk);
+        assert!(ok_rel.passed(), "RelativeWithVersionTagsOk findings: {:?}", ok_rel.findings);
+        let ok_ext = run_case(Case::ExternalUndefGlobDatOk);
+        assert!(ok_ext.passed(), "ExternalUndefGlobDatOk findings: {:?}", ok_ext.findings);
 
         for bad in [
-            HashMode::NoHashTable,
-            HashMode::GnuHashSymoffsetSkips,
-            HashMode::GnuHashZeroBloom,
-            HashMode::SysvHashMiss,
-            HashMode::DuplicateDynsymRogueFirst,
+            Case::InImageGlobDatExec,
+            Case::InImageGlobDatPie,
+            Case::InImageGlobDatSymbolic,
+            Case::InImageGlobDatProtected,
+            Case::InImageGlobDatVersioned,
         ] {
             let rep = run_case(bad);
             assert!(

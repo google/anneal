@@ -26,9 +26,8 @@ use crate::{
         R_X86_64_GLOB_DAT, R_X86_64_GOTPCREL, R_X86_64_GOTPCRELX, R_X86_64_GOTTPOFF,
         R_X86_64_JUMP_SLOT, R_X86_64_PC32, R_X86_64_PLT32, R_X86_64_RELATIVE,
         R_X86_64_REX_GOTPCRELX, SHF_ALLOC, SHF_COMPRESSED, SHF_EXECINSTR, SHF_MERGE, SHF_STRINGS,
-        SHF_WRITE, SHN_UNDEF, SHT_CREL, SHT_LLVM_LTO, SHT_PROGBITS, SHT_REL, SHT_RELR, STB_GLOBAL,
-        STB_LOCAL, STT_FILE, STT_FUNC, STT_GNU_IFUNC, STT_NOTYPE, STT_SECTION, STT_TLS,
-        STV_DEFAULT, STV_HIDDEN, STV_INTERNAL, STV_PROTECTED,
+        SHF_WRITE, SHN_UNDEF, SHT_CREL, SHT_LLVM_LTO, SHT_PROGBITS, SHT_REL, SHT_RELR, STB_LOCAL,
+        STT_FILE, STT_FUNC, STT_GNU_IFUNC, STT_NOTYPE, STT_SECTION, STV_HIDDEN, STV_INTERNAL,
     },
     x86_len::{pc_rel_disp32_bias, rip_rel_pc_bias},
 };
@@ -1655,66 +1654,28 @@ fn verify_x86_got_slot(
         let mut bound_va = None;
         let bound_ok = runtime_overlapping.len() == 1 && {
             let dr = runtime_overlapping[0];
+            // Accept `R_X86_64_GLOB_DAT` strictly for truly undefined external
+            // (`SHN_UNDEF`) non-`.rodata` symbols. Defined in-image symbols
+            // must bind locally via `R_X86_64_RELATIVE`/`DT_RELR` (or static
+            // `ET_EXEC` GOT) so dynamic loader hash, symbol-versioning
+            // (`DT_VERSYM`/`DT_VERDEF`/`DT_VERNEED`), `DT_SYMBOLIC`, and
+            // `STV_PROTECTED` interposition rules cannot redirect verified
+            // slots.
             let glob_dat_ok = !is_rodata_target
+                && expected_direct.is_none()
+                && !linked_defines_sym
                 && dr.r_offset == got_va
                 && dr.r_type == R_X86_64_GLOB_DAT
                 && dr.r_addend == 0
                 && target_sym.bind() != STB_LOCAL
                 && !target_sym.name.is_empty()
+                && target_sym.st_shndx == SHN_UNDEF
+                && target_sym.raw_shndx == 0
                 && dr.sym_info.as_ref().is_some_and(|dsym| {
-                    let dsym_vis = dsym.st_other & 0x3;
-                    let non_interposable = linked.header.e_type == ElfType::Exec
-                        || dyn_info.is_pie
-                        || dyn_info.has_symbolic
-                        || dsym_vis == STV_PROTECTED;
                     dsym.name.as_deref() == Some(target_sym.name.as_str())
                         && dsym.bind() != STB_LOCAL
-                        && !matches!(
-                            dsym.sym_type(),
-                            STT_GNU_IFUNC | STT_SECTION | STT_FILE | STT_TLS
-                        )
-                        && match expected_direct {
-                            Some(exp_va) => {
-                                // Require a unique `.dynsym` entry for
-                                // `target_sym.name` and, for non-
-                                // `STV_PROTECTED` bindings, verify exact
-                                // `DT_GNU_HASH`/`DT_HASH` name resolution to
-                                // `dr.r_sym` so `ld.so` cannot miss or resolve
-                                // a rogue entry.
-                                let unique_in_dynsym = linked
-                                    .dynsyms
-                                    .iter()
-                                    .filter(|s| s.name == target_sym.name)
-                                    .count()
-                                    == 1;
-                                let hash_resolves = if dsym_vis == STV_PROTECTED {
-                                    true
-                                } else {
-                                    (dyn_info.dt_gnu_hash.is_some() || dyn_info.dt_hash.is_some())
-                                        && dyn_info.dt_gnu_hash.is_none_or(|va| {
-                                            linked.gnu_hash_lookup(va, &target_sym.name)
-                                                == Some(dr.r_sym)
-                                        })
-                                        && dyn_info.dt_hash.is_none_or(|va| {
-                                            linked.sysv_hash_lookup(va, &target_sym.name)
-                                                == Some(dr.r_sym)
-                                        })
-                                };
-                                dsym.is_defined()
-                                    && dsym.bind() == STB_GLOBAL
-                                    && matches!(dsym_vis, STV_DEFAULT | STV_PROTECTED)
-                                    && dsym.st_value == exp_va
-                                    && non_interposable
-                                    && unique_in_dynsym
-                                    && hash_resolves
-                            }
-                            None => {
-                                target_sym.st_shndx == SHN_UNDEF
-                                    && target_sym.raw_shndx == 0
-                                    && !linked_defines_sym
-                                    && u32::from(dsym.st_shndx) == SHN_UNDEF
-                            }
-                        }
+                        && dsym.sym_type() != STT_GNU_IFUNC
+                        && u32::from(dsym.st_shndx) == SHN_UNDEF
                 });
             let relative_ok = dr.r_offset == got_va && dr.r_type == R_X86_64_RELATIVE && {
                 let rel_va =
@@ -1726,20 +1687,17 @@ fn verify_x86_got_slot(
                     false
                 }
             };
-            if glob_dat_ok {
-                bound_va = expected_direct;
-            }
             glob_dat_ok || relative_ok
         };
         if !bound_ok {
-            let reason = if is_rodata_target
-                && runtime_overlapping.len() == 1
+            let reason = if runtime_overlapping.len() == 1
                 && runtime_overlapping[0].r_type == R_X86_64_GLOB_DAT
+                && (is_rodata_target || expected_direct.is_some() || linked_defines_sym)
             {
                 format!(
-                    "GOT slot 0x{got_va:x} at +0x{rel_off:x} for .rodata symbol `{}` uses \
-                     interposable R_X86_64_GLOB_DAT (bind locally via R_X86_64_RELATIVE/DT_RELR \
-                     or static ET_EXEC GOT)",
+                    "GOT slot 0x{got_va:x} at +0x{rel_off:x} for defined in-image symbol `{}` \
+                     uses R_X86_64_GLOB_DAT (bind locally via R_X86_64_RELATIVE/DT_RELR or \
+                     static ET_EXEC GOT; dynamic symbol lookup is rejected fail-closed)",
                     target_sym.name
                 )
             } else {

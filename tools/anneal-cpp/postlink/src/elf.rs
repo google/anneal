@@ -74,16 +74,12 @@ pub const STT_NOTYPE: u8 = 0;
 pub const STT_FUNC: u8 = 2;
 pub const STT_SECTION: u8 = 3;
 pub const STT_FILE: u8 = 4;
-pub const STT_TLS: u8 = 6;
 pub const STT_GNU_IFUNC: u8 = 10;
 
 pub const STB_LOCAL: u8 = 0;
-pub const STB_GLOBAL: u8 = 1;
 
-pub const STV_DEFAULT: u8 = 0;
 pub const STV_INTERNAL: u8 = 1;
 pub const STV_HIDDEN: u8 = 2;
-pub const STV_PROTECTED: u8 = 3;
 
 // Dynamic table tags (`Elf64_Dyn.d_tag`) and flags.
 const DT_NULL: i64 = 0;
@@ -97,7 +93,6 @@ const DT_RELASZ: i64 = 8;
 const DT_RELAENT: i64 = 9;
 const DT_STRSZ: i64 = 10;
 const DT_SYMENT: i64 = 11;
-const DT_SYMBOLIC: i64 = 16;
 const DT_REL: i64 = 17;
 const DT_RELSZ: i64 = 18;
 const DT_RELENT: i64 = 19;
@@ -120,11 +115,9 @@ const DT_ANDROID_RELRCOUNT: i64 = 0x6fff_e005;
 const DT_GNU_HASH: i64 = 0x6fff_fef5;
 const DT_TLSDESC_GOT: i64 = 0x6fff_fef7;
 const DT_FLAGS_1: i64 = 0x6fff_fffb;
-const DF_SYMBOLIC: u64 = 0x2;
 const DF_TEXTREL: u64 = 0x4;
 const DF_BIND_NOW: u64 = 0x8;
 const DF_1_NOW: u64 = 0x1;
-const DF_1_PIE: u64 = 0x0800_0000;
 
 // x86-64 relocation types.
 pub const R_X86_64_PC32: u32 = 2;
@@ -302,7 +295,6 @@ impl DynSymInfo {
 #[derive(Debug, Clone)]
 pub struct DynReloc {
     pub r_offset: u64,
-    pub r_sym: u32,
     pub r_type: u32,
     pub r_addend: i64,
     pub width: u64,
@@ -323,10 +315,6 @@ pub struct DynamicInfo {
     pub pt_dynamic_phdr: Option<ProgramHeader>,
     pub has_textrel: bool,
     pub has_bind_now: bool,
-    pub has_symbolic: bool,
-    pub is_pie: bool,
-    pub dt_hash: Option<u64>,
-    pub dt_gnu_hash: Option<u64>,
     pub dt_pltgot: Option<u64>,
     pub dt_tlsdesc_got: Option<u64>,
     pub runtime_relocs: Vec<DynReloc>,
@@ -866,7 +854,6 @@ impl<'a> Elf64<'a> {
 
             let mut dt_textrel = None;
             let mut dt_bind_now = None;
-            let mut dt_symbolic = None;
             let mut dt_flags = None;
             let mut dt_flags_1 = None;
             let mut dt_pltgot = None;
@@ -905,7 +892,6 @@ impl<'a> Elf64<'a> {
                     }
                     DT_TEXTREL => set_singleton(&mut dt_textrel, d_val, "DT_TEXTREL")?,
                     DT_BIND_NOW => set_singleton(&mut dt_bind_now, d_val, "DT_BIND_NOW")?,
-                    DT_SYMBOLIC => set_singleton(&mut dt_symbolic, d_val, "DT_SYMBOLIC")?,
                     DT_FLAGS => set_singleton(&mut dt_flags, d_val, "DT_FLAGS")?,
                     DT_FLAGS_1 => set_singleton(&mut dt_flags_1, d_val, "DT_FLAGS_1")?,
                     DT_PLTGOT => set_singleton(&mut dt_pltgot, d_val, "DT_PLTGOT")?,
@@ -956,9 +942,6 @@ impl<'a> Elf64<'a> {
             info.has_bind_now = dt_bind_now.is_some()
                 || dt_flags.is_some_and(|v| (v & DF_BIND_NOW) != 0)
                 || dt_flags_1.is_some_and(|v| (v & DF_1_NOW) != 0);
-            info.has_symbolic =
-                dt_symbolic.is_some() || dt_flags.is_some_and(|v| (v & DF_SYMBOLIC) != 0);
-            info.is_pie = dt_flags_1.is_some_and(|v| (v & DF_1_PIE) != 0);
             if let Some(pltgot) = dt_pltgot {
                 if pltgot.checked_add(24).is_none() {
                     return Err("DT_PLTGOT address overflow".to_owned());
@@ -1012,7 +995,6 @@ impl<'a> Elf64<'a> {
                 // `bucket[]`, and `chain[]`) and `DT_GNU_HASH`.
                 if let Some(hash_va) = dt_hash {
                     self.validate_sysv_hash(hash_va, dynsym_count)?;
-                    info.dt_hash = Some(hash_va);
                 }
                 if let Some(ghash_va) = dt_gnu_hash {
                     let min_syms = self.gnu_hash_min_dynsym_count(ghash_va)?;
@@ -1021,7 +1003,6 @@ impl<'a> Elf64<'a> {
                             "SHT_DYNSYM count {dynsym_count} is truncated below DT_GNU_HASH minimum {min_syms}"
                         ));
                     }
-                    info.dt_gnu_hash = Some(ghash_va);
                 }
 
                 let strtab_va =
@@ -1333,108 +1314,6 @@ impl<'a> Elf64<'a> {
             idx = idx.checked_add(1).ok_or("DT_GNU_HASH chain index overflow")?;
         }
     }
-
-    /// Resolve `name` through the runtime `PT_LOAD`-mapped SysV `DT_HASH`
-    /// table, returning the matched `DT_SYMTAB` index (or `None` on miss,
-    /// cycle, or malformed header).
-    pub fn sysv_hash_lookup(&self, hash_va: u64, name: &str) -> Option<u32> {
-        let (hdr, _) = self.va_to_ro_segment_slice(hash_va, 8, "DT_HASH").ok()?;
-        let nbuckets = u64::from(read_u32(hdr, 0).ok()?);
-        let nchain = u64::from(read_u32(hdr, 4).ok()?);
-        if nbuckets == 0 || nchain == 0 {
-            return None;
-        }
-        let table_bytes = nbuckets.checked_add(nchain)?.checked_mul(4)?.checked_add(8)?;
-        let (table, _) = self.va_to_ro_segment_slice(hash_va, table_bytes, "DT_HASH").ok()?;
-        let h = elf_sysv_hash(name.as_bytes());
-        let bucket_idx = usize::try_from(u64::from(h) % nbuckets).ok()?;
-        let chains_off = 8usize.checked_add(usize::try_from(nbuckets.checked_mul(4)?).ok()?)?;
-        let mut idx = read_u32(table, 8usize.checked_add(bucket_idx.checked_mul(4)?)?).ok()?;
-        let mut steps = 0u64;
-        while idx != 0 && steps < nchain {
-            if u64::from(idx) >= nchain {
-                return None;
-            }
-            let sym = self.dynsyms.get(idx as usize)?;
-            if sym.name == name {
-                return Some(idx);
-            }
-            idx = read_u32(table, chains_off.checked_add((idx as usize).checked_mul(4)?)?).ok()?;
-            steps += 1;
-        }
-        None
-    }
-
-    /// Resolve `name` through the runtime `PT_LOAD`-mapped `DT_GNU_HASH` table
-    /// (including the ELF64 64-bit bloom filter, bucket probe, and hash chain
-    /// matching glibc and musl `ld.so`).
-    pub fn gnu_hash_lookup(&self, gnu_hash_va: u64, name: &str) -> Option<u32> {
-        let (tail, _, _) = self.va_to_ro_segment_tail(gnu_hash_va, "DT_GNU_HASH").ok()?;
-        if tail.len() < 16 {
-            return None;
-        }
-        let nbuckets = usize::try_from(read_u32(tail, 0).ok()?).ok()?;
-        let symoffset = read_u32(tail, 4).ok()?;
-        let bloom_size = usize::try_from(read_u32(tail, 8).ok()?).ok()?;
-        let bloom_shift = read_u32(tail, 12).ok()?;
-        if nbuckets == 0 || bloom_size == 0 || !bloom_size.is_power_of_two() || bloom_shift >= 32 {
-            return None;
-        }
-        let bloom_bytes = bloom_size.checked_mul(8)?;
-        let buckets_off = 16usize.checked_add(bloom_bytes)?;
-        let buckets_bytes = nbuckets.checked_mul(4)?;
-        let chains_off = buckets_off.checked_add(buckets_bytes)?;
-        let h1 = elf_gnu_hash(name.as_bytes());
-        let word_idx = ((h1 / 64) as usize) & (bloom_size - 1);
-        let bloom_word = read_u64(tail, 16usize.checked_add(word_idx.checked_mul(8)?)?).ok()?;
-        let mask = (1u64 << (h1 % 64)) | (1u64 << ((h1 >> bloom_shift) % 64));
-        if (bloom_word & mask) != mask {
-            return None;
-        }
-        let bucket_idx = (h1 as usize) % nbuckets;
-        let bucket_start =
-            read_u32(tail, buckets_off.checked_add(bucket_idx.checked_mul(4)?)?).ok()?;
-        if bucket_start < symoffset {
-            return None;
-        }
-        let chains = tail.get(chains_off..)?;
-        let mut cur_sym = bucket_start;
-        loop {
-            let chain_idx = usize::try_from(cur_sym.checked_sub(symoffset)?).ok()?;
-            let sym = self.dynsyms.get(cur_sym as usize)?;
-            let chain_val = read_u32(chains, chain_idx.checked_mul(4)?).ok()?;
-            if ((chain_val ^ h1) & !1) == 0 && sym.name == name {
-                return Some(cur_sym);
-            }
-            if (chain_val & 1) != 0 {
-                return None;
-            }
-            cur_sym = cur_sym.checked_add(1)?;
-        }
-    }
-}
-
-/// Standard SysV ELF `DT_HASH` function.
-pub fn elf_sysv_hash(name: &[u8]) -> u32 {
-    let mut h = 0u32;
-    for &b in name {
-        h = (h << 4).wrapping_add(u32::from(b));
-        let g = h & 0xf000_0000;
-        if g != 0 {
-            h ^= g >> 24;
-        }
-        h &= !g;
-    }
-    h
-}
-
-/// Standard GNU `DT_GNU_HASH` (`djb2`) function.
-pub fn elf_gnu_hash(name: &[u8]) -> u32 {
-    let mut h = 5381u32;
-    for &b in name {
-        h = h.wrapping_mul(33).wrapping_add(u32::from(b));
-    }
-    h
 }
 
 fn dyn_reloc_width(arch: Arch, r_type: u32, sym: Option<&DynSymInfo>) -> Result<u64, String> {
@@ -1553,7 +1432,6 @@ fn parse_dyn_rela_slice(
         let width = dyn_reloc_width(arch, r_type, sym.as_ref())?;
         out.push(DynReloc {
             r_offset,
-            r_sym,
             r_type,
             r_addend,
             width,
@@ -1586,7 +1464,6 @@ fn parse_dyn_rel_slice(
         let width = dyn_reloc_width(arch, r_type, sym.as_ref())?;
         out.push(DynReloc {
             r_offset,
-            r_sym,
             r_type,
             r_addend: 0,
             width,
@@ -1614,7 +1491,6 @@ fn parse_dyn_relr_slice(
         if (entry & 1) == 0 {
             out.push(DynReloc {
                 r_offset: entry,
-                r_sym: 0,
                 r_type: rel_type,
                 r_addend: 0,
                 width: 8,
@@ -1631,7 +1507,6 @@ fn parse_dyn_relr_slice(
                     let slot = base.checked_add(bit * 8).ok_or("DT_RELR bitmap slot overflow")?;
                     out.push(DynReloc {
                         r_offset: slot,
-                        r_sym: 0,
                         r_type: rel_type,
                         r_addend: 0,
                         width: 8,
