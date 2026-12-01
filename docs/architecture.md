@@ -592,7 +592,7 @@ anneal/
     │   ├── F2Simd.lean             # F2-linear/bilinear & SIMD certificate evaluators (+ F2Simd/)
     │   ├── Firewall.lean           # WHNF, rewrite & goal-directed ite firewall combinators
     │   ├── Framework.lean          # Envelope laws & legacy bridges (+ Framework/)
-    │   ├── Framework/Link.lean     # Cross-language linking & refutations (+ LinkCanaries)
+    │   ├── Framework/Link.lean     # Cross-language linking & refutations (+ LinkCanaries, MixedBinaryCanary)
     │   ├── Framework/StepWp.lean   # Generic step/checkpoint WP, cuts & loop rules
     │   ├── GaloisCodec.lean        # Galois byte-layout, zerocopy & transmute laws (+ GaloisCodec/)
     │   ├── Generic.lean            # Unbundled open-generic MIR, traits & erasure (+ Generic/)
@@ -668,7 +668,9 @@ MIR-specific semantics:
   combinators; **`theory/Anneal/Framework/Link.lean`** proves gap erasure,
   convention gap disclosure, safety/postcondition transfer, stub realizability,
   and negative refutations for `Trusted/Framework/Link.lean` (with decoupled
-  instantiation canaries in **`theory/Anneal/Framework/LinkCanaries.lean`**);
+  instantiation canaries in **`theory/Anneal/Framework/LinkCanaries.lean`** and
+  a three-language Rust/C11/x86-64 contract-refinement canary in
+  **`theory/Anneal/Framework/MixedBinaryCanary.lean`**);
   and **`theory/Anneal/CppEquiv.lean`** (with decoupled execution canaries in
   **`theory/Anneal/CppEquivCanaries.lean`**) and
   **`theory/Anneal/PureLift/CppBridge.lean`** prove C11 determinism and
