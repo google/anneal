@@ -234,6 +234,12 @@ fn rejects_cfg_miri_malformed_cfg_bad_env_and_invalid_source_declarations() {
         );
         let st = if code == 2 { "compiler_failed" } else { "unsupported" };
         expect_failed(&res, code, st, Some(ph), sub);
+        if code == 2 {
+            let stderr = String::from_utf8_lossy(&res.process.stderr);
+            assert!(stderr.contains("invalid `--cfg` argument"), "{tag} missing stderr: {stderr}");
+            let diag = fs::read_to_string(art.join("capture.stderr")).unwrap();
+            assert!(diag.contains("invalid `--cfg` argument"), "{tag} missing diag: {diag}");
+        }
         assert!(!art.join("capture/capture.json").exists(), "{tag} wrote capture.json");
     };
     let bad_s =
