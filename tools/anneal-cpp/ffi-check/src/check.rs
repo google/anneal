@@ -280,6 +280,7 @@ impl<'a> Checker<'a> {
         if exact_name.len() > 1 {
             return None;
         }
+        let target_cpp_id = self.find_cpp_record(name).map(|c| c.id.as_str());
         let by_cpp: Vec<&RustRecord> = self
             .rust
             .records
@@ -288,6 +289,9 @@ impl<'a> Checker<'a> {
                 r.cpp_record == name
                     || format!("struct.{}", r.cpp_record) == name
                     || format!("union.{}", r.cpp_record) == name
+                    || target_cpp_id.is_some_and(|tid| {
+                        self.find_cpp_record(&r.cpp_record).is_some_and(|c| c.id == tid)
+                    })
             })
             .collect();
         if by_cpp.len() == 1 {
@@ -407,8 +411,9 @@ impl<'a> Checker<'a> {
             );
         }
 
-        // Reject C/C++ bitfields and unsupported C field types unconditionally,
-        // even when Rust field types are absent.
+        // Reject C/C++ bitfields, non-byte-aligned field offsets, and
+        // unsupported C field types unconditionally, even when Rust field types
+        // are absent.
         let mut has_bitfield = false;
         for cf in &crec.fields {
             let fsub = format!("{subject}.{}", cf.name);
@@ -425,6 +430,18 @@ impl<'a> Checker<'a> {
                     ),
                     "replace bitfields across FFI with explicit integer masks",
                 );
+            } else if !cf.offset_bits.is_multiple_of(8) {
+                self.push(
+                    DiagnosticCode::FieldOffsetMismatch,
+                    DiagnosticCategory::AggregateGeometry,
+                    &fsub,
+                    format!(
+                        "non-byte-aligned C/C++ field `{}` offset_bits ({}) \
+                         has no guaranteed Rust `#[repr(C)]` parity",
+                        cf.name, cf.offset_bits
+                    ),
+                    "replace sub-byte/bitfield layouts across FFI",
+                );
             }
             self.check_cpp_field_type_supported(&cf.ty, &fsub);
         }
@@ -434,6 +451,22 @@ impl<'a> Checker<'a> {
             rrec.fields.iter().filter(|f| !f.is_padding).collect();
         let rust_pad_fields: Vec<&RustField> =
             rrec.fields.iter().filter(|f| f.is_padding).collect();
+
+        for rf in &rust_value_fields {
+            if !rf.offset_bits.is_multiple_of(8) {
+                self.push(
+                    DiagnosticCode::FieldOffsetMismatch,
+                    DiagnosticCategory::AggregateGeometry,
+                    format!("{subject}.{}", rf.name),
+                    format!(
+                        "non-byte-aligned Rust field `{}` offset_bits ({}) is \
+                         unsupported across FFI",
+                        rf.name, rf.offset_bits
+                    ),
+                    "align every FFI value field to a byte boundary",
+                );
+            }
+        }
 
         if rust_value_fields.len() != crec.fields.len() {
             self.push(
@@ -496,9 +529,14 @@ impl<'a> Checker<'a> {
             }
         }
 
-        // Compute and audit interior & tail padding for non-union records.
-        if !crec.is_union && !has_bitfield {
-            self.check_record_padding(rrec, crec, &rust_pad_fields, subject);
+        // Audit interior/tail padding and validate `is_padding` fields plus
+        // `unread_padding_ranges` for both structs and unions.
+        if !has_bitfield {
+            if crec.is_union {
+                self.check_union_padding(rrec, crec, &rust_pad_fields, subject);
+            } else {
+                self.check_record_padding(rrec, crec, &rust_pad_fields, subject);
+            }
         }
     }
 
@@ -635,17 +673,6 @@ impl<'a> Checker<'a> {
         let mut layout_incomplete = false;
         for cf in &crec.fields {
             if !cf.offset_bits.is_multiple_of(8) {
-                self.push(
-                    DiagnosticCode::FieldOffsetMismatch,
-                    DiagnosticCategory::Padding,
-                    format!("{subject}.{}", cf.name),
-                    format!(
-                        "non-byte-aligned field offset_bits ({}) prevents \
-                         padding verification",
-                        cf.offset_bits
-                    ),
-                    "replace sub-byte/bitfield layouts across FFI",
-                );
                 layout_incomplete = true;
                 continue;
             }
@@ -871,6 +898,146 @@ impl<'a> Checker<'a> {
                          `unread_padding_ranges`",
                         end - start
                     ),
+                );
+            }
+        }
+    }
+
+    fn check_union_padding(
+        &mut self,
+        rrec: &RustRecord,
+        crec: &CppRecord,
+        rust_pad_fields: &[&RustField],
+        subject: &str,
+    ) {
+        // Rust `#[repr(C)]` union variants overlay at offset 0 rather than
+        // filling disjoint struct padding gaps, so `is_padding: true` fields
+        // are invalid on unions.
+        for pf in rust_pad_fields {
+            self.push(
+                DiagnosticCode::PaddingOverlapsValue,
+                DiagnosticCategory::Padding,
+                format!("{subject}.{}", pf.name),
+                format!(
+                    "union `{}` cannot declare `is_padding: true` field `{}` \
+                     (union variants overlay at offset 0 rather than filling \
+                     disjoint struct padding gaps)",
+                    rrec.rust_name, pf.name
+                ),
+                "remove `is_padding` fields from unions and declare any \
+                 union-wide tail padding via `unread_padding_ranges`",
+            );
+        }
+
+        // Compute merged byte intervals covered by any C/C++ union variant.
+        let mut raw_value_spans = Vec::new();
+        let mut layout_incomplete = false;
+        for cf in &crec.fields {
+            if !cf.offset_bits.is_multiple_of(8) {
+                layout_incomplete = true;
+                continue;
+            }
+            let start = cf.offset_bits / 8;
+            let Some(sz) = self.cpp_type_size_bytes(&cf.ty) else {
+                self.push(
+                    DiagnosticCode::UnsupportedType,
+                    DiagnosticCategory::Padding,
+                    format!("{subject}.{}", cf.name),
+                    format!(
+                        "cannot determine byte size of C/C++ union field `{}` \
+                         for padding verification",
+                        cf.name
+                    ),
+                    "ensure every union field type has a known FFI size",
+                );
+                layout_incomplete = true;
+                continue;
+            };
+            let Some(end) = start.checked_add(sz) else {
+                self.push(
+                    DiagnosticCode::FieldSizeMismatch,
+                    DiagnosticCategory::Padding,
+                    format!("{subject}.{}", cf.name),
+                    "C/C++ union field end offset overflows u64",
+                    "check array length and field offsets",
+                );
+                layout_incomplete = true;
+                continue;
+            };
+            if sz > 0 {
+                raw_value_spans.push((start, end));
+            }
+        }
+        if layout_incomplete {
+            return;
+        }
+        let value_spans = merge_intervals(raw_value_spans);
+
+        // Validate `unread_padding_ranges` bounds and non-overlap with union
+        // value bytes.
+        let mut raw_unread_spans = Vec::new();
+        for r in &rrec.unread_padding_ranges {
+            if r.start_byte >= r.end_byte || r.end_byte > crec.size_bytes {
+                self.push(
+                    DiagnosticCode::PaddingOverlapsValue,
+                    DiagnosticCategory::Padding,
+                    subject,
+                    format!(
+                        "unread_padding_ranges [{}..{}) is out of bounds for \
+                         union size {}",
+                        r.start_byte, r.end_byte, crec.size_bytes
+                    ),
+                    "bound every `unread_padding_ranges` span to \
+                     `0..size_bytes`",
+                );
+                continue;
+            }
+            if let Some(overlap_byte) = first_overlap((r.start_byte, r.end_byte), &value_spans) {
+                self.push(
+                    DiagnosticCode::PaddingOverlapsValue,
+                    DiagnosticCategory::Padding,
+                    subject,
+                    format!(
+                        "unread_padding_ranges [{}..{}) overlaps C/C++ union \
+                         value byte {overlap_byte}",
+                        r.start_byte, r.end_byte
+                    ),
+                    "restrict `unread_padding_ranges` strictly to union-wide \
+                     tail padding bytes outside all variants",
+                );
+                continue;
+            }
+            raw_unread_spans.push((r.start_byte, r.end_byte));
+        }
+        let unread_spans = merge_intervals(raw_unread_spans);
+
+        // Audit union-wide tail padding outside every variant.
+        let padding_gaps = complement_intervals(crec.size_bytes, &value_spans);
+        for (start, end) in padding_gaps {
+            let resolution = if interval_covered((start, end), &unread_spans) {
+                PaddingResolution::DeclaredUnread
+            } else {
+                PaddingResolution::Exposed
+            };
+            self.padding_regions.push(PaddingRegionReport {
+                record: subject.to_owned(),
+                kind: PaddingKind::Tail,
+                start_byte: start,
+                end_byte: end,
+                resolution,
+            });
+            if resolution == PaddingResolution::Exposed {
+                self.push(
+                    DiagnosticCode::TailPaddingExposed,
+                    DiagnosticCategory::Padding,
+                    subject,
+                    format!(
+                        "uninitialized C/C++ union tail padding bytes \
+                         [{start}..{end}) ({} bytes) are not declared unread \
+                         across FFI",
+                        end - start
+                    ),
+                    format!("declare [{start}..{end}) in `unread_padding_ranges`"),
                 );
             }
         }
@@ -1215,6 +1382,18 @@ impl<'a> Checker<'a> {
                         "Rust `*mut` pointer bound to C/C++ `const` pointer",
                         "change the Rust pointer to `*const T`",
                     );
+                } else if !*cc && *rc {
+                    self.push(
+                        DiagnosticCode::PointerMutOrNullMismatch,
+                        DiagnosticCategory::ScalarAndEnum,
+                        subject,
+                        "Rust `*const` pointer bound to mutable C/C++ `T*` \
+                         pointer (C/C++ may mutate through a non-`const` \
+                         pointer, violating immutability or nested pointer \
+                         invariance)",
+                        "change the Rust pointer to `*mut T` or declare the \
+                         C/C++ pointer `const T*`",
+                    );
                 }
                 // Allow opaque handle pointers `*const Opaque` / `*mut Opaque`
                 // to point to any C++ record without requiring `#[repr(C)]`.
@@ -1244,6 +1423,17 @@ impl<'a> Checker<'a> {
                         subject,
                         "mutable Rust reference/pointer bound to C++ `const&`",
                         "bind C++ `const T&` as `is_const: true`",
+                    );
+                } else if !*cc && *rc {
+                    self.push(
+                        DiagnosticCode::PointerMutOrNullMismatch,
+                        DiagnosticCategory::ScalarAndEnum,
+                        subject,
+                        "immutable Rust reference/pointer (`&T`) bound to \
+                         mutable C++ `T&` reference (mutating through `&T` is \
+                         immediate Rust UB)",
+                        "bind C++ `T&` as `is_const: false` (`&mut T` or \
+                         `NonNull<T>`), or declare the C++ parameter `const T&`",
                     );
                 }
                 if !matches!(rp.as_ref(), RustType::Opaque { .. }) {
@@ -1280,9 +1470,8 @@ impl<'a> Checker<'a> {
                     );
                     return;
                 };
-                let maps_to_id = rrec.cpp_record == *id
-                    || format!("struct.{}", rrec.cpp_record) == *id
-                    || format!("union.{}", rrec.cpp_record) == *id;
+                let maps_to_id =
+                    self.find_cpp_record(&rrec.cpp_record).is_some_and(|c| c.id == *id);
                 if !maps_to_id {
                     self.push(
                         DiagnosticCode::FieldTypeMismatch,
@@ -1371,7 +1560,8 @@ impl<'a> Checker<'a> {
     }
 
     fn check_single_function(&mut self, rfn: &RustFunction, cfn: &CppFunction, subject: &str) {
-        // 4a. `is_extern_c == true` and free-function requirement.
+        // 4a. `is_extern_c == true`, exact linker symbol parity, and
+        // free-function requirement.
         if !cfn.is_extern_c {
             self.push(
                 DiagnosticCode::NotExternC,
@@ -1383,6 +1573,23 @@ impl<'a> Checker<'a> {
                 ),
                 "declare the C++ function with `extern \"C\"` so its symbol \
                  and ABI are unmangled",
+            );
+        } else if cfn.symbol != rfn.cpp_symbol {
+            self.push(
+                DiagnosticCode::MissingCppFunction,
+                DiagnosticCategory::CallingConvention,
+                subject,
+                format!(
+                    "linker symbol mismatch: Rust binds `{}` but C/C++ \
+                     `extern \"C\"` declaration `{}` exports linker symbol \
+                     `{}` (e.g. via `__asm__` redirect)",
+                    rfn.cpp_symbol, cfn.unmangled_name, cfn.symbol
+                ),
+                format!(
+                    "bind the actual C/C++ linker symbol `{}` (e.g. via \
+                     `#[link_name = \"{}\"]`)",
+                    cfn.symbol, cfn.symbol
+                ),
             );
         }
         if cfn.method_kind != CppMethodKind::Free
@@ -1403,7 +1610,8 @@ impl<'a> Checker<'a> {
             );
         }
 
-        // 4b. Unwind-ABI boundary (`exceptions_enabled` vs `extern "C"`).
+        // 4b. Unwind-ABI boundary (`exceptions_enabled` and defining-TU
+        // attestation vs `extern "C"`).
         match &rfn.abi {
             RustAbi::C => {
                 if self.bundle.lang_policy.exceptions_enabled {
@@ -1416,6 +1624,22 @@ impl<'a> Checker<'a> {
                          `extern \"C\"` is UB)",
                         "compile C++ with `-fno-exceptions` or bind the \
                          function as `extern \"C-unwind\"` in Rust",
+                    );
+                } else if !cfn.is_definition {
+                    self.push(
+                        DiagnosticCode::UnwindAbiMismatch,
+                        DiagnosticCategory::UnwindAndObjectModel,
+                        subject,
+                        format!(
+                            "C/C++ function `{}` is only a declaration \
+                             (`is_definition == false`); the defining TU may \
+                             be compiled with exceptions enabled and unwind \
+                             across Rust `extern \"C\"` (UB)",
+                            cfn.symbol
+                        ),
+                        "dump the defining C/C++ translation unit compiled \
+                         with `-fno-exceptions`, or bind the function as \
+                         `extern \"C-unwind\"` in Rust",
                     );
                 }
             }

@@ -310,6 +310,15 @@ fn emit_record_parity(
 
     // 2. Anneal.RepAlgebra.Geometry Nat term for the Rust `#[repr(C)]` layout.
     let rust_value_fields: Vec<_> = pair.rust.fields.iter().filter(|f| !f.is_padding).collect();
+    for rf in &rust_value_fields {
+        if !rf.offset_bits.is_multiple_of(8) {
+            return Err(ParseError::Schema(format!(
+                "cannot emit Lean geometry for `{}.{}`: offset_bits ({}) is \
+                 not a multiple of 8",
+                pair.rust.rust_name, rf.name, rf.offset_bits
+            )));
+        }
+    }
     let _ = writeln!(
         out,
         "/-- Rust `#[repr(C)]` geometry for `{safe_rust_name}` (indexed by \

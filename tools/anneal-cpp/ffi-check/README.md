@@ -48,14 +48,17 @@ Exit codes: `0` when all checks pass, `1` on usage/IO/parse/schema errors, and
   conflation, LP64/LLP64/ILP32 `c_long` widths, pointer `const`/nullability
   symmetry, bundle-attested `enums[]` width/signedness parity, and fail-closed
   rejection of bare Rust `enum` bindings over unrestricted C integers.
-- **Calling convention, ABI passing & unwind safety:** `is_extern_c`, free C
-  functions, `is_variadic`, checked layout presence for by-value records,
-  System V AMD64 `indirect`/`byval`/`sret` classification (including
-  transitively unaligned packed subobjects), `extend_int` sign/zero-extension
-  parity, `exceptions_enabled` vs `extern "C"` / `extern "C-unwind"`, and
-  rejection of polymorphic, non-trivially-destructible, non-trivially-copyable,
-  or inherited C++ records passed by value.
+- **Calling convention, ABI passing & unwind safety:** `is_extern_c`, exact
+  linker-symbol parity (catching `__asm__` redirects), free C functions,
+  `is_variadic`, checked layout presence for by-value records, System V AMD64
+  `indirect`/`byval`/`sret` classification (including transitively unaligned
+  packed subobjects), `extend_int` sign/zero-extension parity, defining-TU
+  `is_definition` and `exceptions_enabled` attestation for `extern "C"` (or
+  `extern "C-unwind"`), and rejection of polymorphic,
+  non-trivially-destructible, non-trivially-copyable, or inherited C++ records
+  passed by value.
 - **Lean parity export (`--emit-lean`):** emits a Pass-1 Lean 4 module pairing
   `Trusted.CppAst.CppRecordDef` (failing closed unless `fields[].is_const` is
   present) with `Anneal.RepAlgebra.Geometry` and `rfl`-discharged layout parity
-  theorems.
+  theorems. When `--emit-lean -` writes the Lean module to stdout, the check
+  report is written to stderr so stdout remains valid Lean 4.

@@ -38,8 +38,8 @@ pub use check::{check_ffi, CheckOutcome, MatchedRecord};
 pub use cpp_bundle::{parse_cpp_bundle, CppBundle};
 pub use lean_emit::emit_lean_parity;
 pub use print_type_sizes::{
-    cross_check_print_type_sizes, descriptor_from_print_type_sizes, parse_print_type_sizes,
-    TypeSizeRecord,
+    cross_check_print_type_sizes, cross_check_print_type_sizes_with_bundle,
+    descriptor_from_print_type_sizes, parse_print_type_sizes, TypeSizeRecord,
 };
 pub use report::{
     CheckReport, Diagnostic, DiagnosticCategory, DiagnosticCode, PaddingKind, PaddingRegionReport,
@@ -75,7 +75,7 @@ pub fn verify_ffi_inputs(
     let (desc, cross_diags) = match (rust_ffi_json, &ts_records) {
         (Some(json), Some(ts)) => {
             let desc = parse_rust_descriptor_json(json)?;
-            let diags = cross_check_print_type_sizes(&desc, ts);
+            let diags = cross_check_print_type_sizes_with_bundle(&desc, ts, Some(&bundle));
             (desc, diags)
         }
         (Some(json), None) => {

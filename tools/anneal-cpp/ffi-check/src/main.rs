@@ -141,10 +141,23 @@ where
         }
     };
 
+    let lean_to_stdout = emit_lean_path.as_deref() == Some("-");
     match format {
-        OutputFormat::Human => print!("{}", outcome.report.format_human()),
+        OutputFormat::Human => {
+            if lean_to_stdout {
+                eprint!("{}", outcome.report.format_human());
+            } else {
+                print!("{}", outcome.report.format_human());
+            }
+        }
         OutputFormat::Json => match outcome.report.to_json_pretty() {
-            Ok(json) => println!("{json}"),
+            Ok(json) => {
+                if lean_to_stdout {
+                    eprintln!("{json}");
+                } else {
+                    println!("{json}");
+                }
+            }
             Err(e) => {
                 eprintln!("anneal-ffi-check: JSON serialization failed: {e}");
                 return ExitCode::from(1);

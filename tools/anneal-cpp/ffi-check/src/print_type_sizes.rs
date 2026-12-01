@@ -383,6 +383,17 @@ pub fn cross_check_print_type_sizes(
     desc: &RustFfiDescriptor,
     ts_records: &[TypeSizeRecord],
 ) -> Vec<Diagnostic> {
+    cross_check_print_type_sizes_with_bundle(desc, ts_records, None)
+}
+
+/// Cross-verifies every record and enum in a `RustFfiDescriptor` against real
+/// `rustc -Z print-type-sizes` output, using `bundle` (when supplied) to
+/// resolve short `cpp_record` names against templated or namespaced C++ IDs.
+pub fn cross_check_print_type_sizes_with_bundle(
+    desc: &RustFfiDescriptor,
+    ts_records: &[TypeSizeRecord],
+    bundle: Option<&CppBundle>,
+) -> Vec<Diagnostic> {
     let mut diags = Vec::new();
     for rec in &desc.records {
         let subject = format!("record:{} (print-type-sizes)", rec.rust_name);
@@ -494,23 +505,66 @@ pub fn cross_check_print_type_sizes(
             });
         }
 
+        let mut seen_desc_names: BTreeSet<&str> = BTreeSet::new();
+        let mut matched_ts = vec![false; ts.fields.len()];
         for rf in &rec.fields {
             let fsub = format!("{subject}.{}", rf.name);
-            let Some(tf) = ts.fields.iter().find(|f| f.name == rf.name) else {
+            if !seen_desc_names.insert(rf.name.as_str()) {
                 diags.push(Diagnostic {
                     code: DiagnosticCode::PrintTypeSizesMismatch,
                     category: DiagnosticCategory::CrossCheck,
                     subject: fsub,
                     message: format!(
-                        "descriptor field `{}` is absent from rustc \
-                         print-type-sizes output",
-                        rf.name
+                        "duplicate descriptor field `{}` in record `{}`",
+                        rf.name, rec.rust_name
                     ),
-                    remediation: "synchronize field names with the Rust type \
-                                  definition"
-                        .to_owned(),
+                    remediation: "list each Rust struct/union field exactly once".to_owned(),
                 });
                 continue;
+            }
+            let matching_indices: Vec<usize> = ts
+                .fields
+                .iter()
+                .enumerate()
+                .filter_map(|(i, f)| (f.name == rf.name).then_some(i))
+                .collect();
+            let tf = match matching_indices.as_slice() {
+                [idx] => {
+                    matched_ts[*idx] = true;
+                    &ts.fields[*idx]
+                }
+                [] => {
+                    diags.push(Diagnostic {
+                        code: DiagnosticCode::PrintTypeSizesMismatch,
+                        category: DiagnosticCategory::CrossCheck,
+                        subject: fsub,
+                        message: format!(
+                            "descriptor field `{}` is absent from rustc \
+                             print-type-sizes output",
+                            rf.name
+                        ),
+                        remediation: "synchronize field names with the Rust \
+                                      type definition"
+                            .to_owned(),
+                    });
+                    continue;
+                }
+                _ => {
+                    diags.push(Diagnostic {
+                        code: DiagnosticCode::PrintTypeSizesMismatch,
+                        category: DiagnosticCategory::CrossCheck,
+                        subject: fsub,
+                        message: format!(
+                            "rustc print-type-sizes lists multiple fields \
+                             named `{}`",
+                            rf.name
+                        ),
+                        remediation: "ensure each field name is unique within \
+                                      the record"
+                            .to_owned(),
+                    });
+                    continue;
+                }
             };
             let ts_off_bits = tf.offset_bytes.saturating_mul(8);
             if ts_off_bits != rf.offset_bits {
@@ -528,8 +582,10 @@ pub fn cross_check_print_type_sizes(
                         .to_owned(),
                 });
             }
-            let derived_size =
-                rf.ty.as_ref().and_then(|t| rust_type_size_bytes(t, desc, &mut BTreeSet::new()));
+            let derived_size = rf
+                .ty
+                .as_ref()
+                .and_then(|t| rust_type_size_bytes(t, desc, bundle, &mut BTreeSet::new()));
             if let (Some(explicit_sz), Some(ty_sz)) = (rf.size_bytes, derived_size) {
                 if explicit_sz != ty_sz {
                     diags.push(Diagnostic {
@@ -577,6 +633,23 @@ pub fn cross_check_print_type_sizes(
                     });
                 }
                 Some(_) => {}
+            }
+        }
+        for (idx, tf) in ts.fields.iter().enumerate() {
+            if !matched_ts[idx] {
+                diags.push(Diagnostic {
+                    code: DiagnosticCode::PrintTypeSizesMismatch,
+                    category: DiagnosticCategory::CrossCheck,
+                    subject: format!("{subject}.{}", tf.name),
+                    message: format!(
+                        "rustc print-type-sizes field `{}` is missing from \
+                         the Rust FFI descriptor",
+                        tf.name
+                    ),
+                    remediation: "include every field reported by rustc in \
+                                  the Rust FFI descriptor"
+                        .to_owned(),
+                });
             }
         }
 
@@ -700,6 +773,7 @@ pub fn cross_check_print_type_sizes(
 fn rust_type_size_bytes<'a>(
     ty: &'a RustType,
     desc: &'a RustFfiDescriptor,
+    bundle: Option<&'a CppBundle>,
     visited: &mut BTreeSet<&'a str>,
 ) -> Option<u64> {
     match ty {
@@ -719,7 +793,7 @@ fn rust_type_size_bytes<'a>(
             (bits > 0 && bits.is_multiple_of(8)).then_some(bits / 8)
         }
         RustType::Array { elem, len } => {
-            rust_type_size_bytes(elem, desc, visited)?.checked_mul(*len)
+            rust_type_size_bytes(elem, desc, bundle, visited)?.checked_mul(*len)
         }
         RustType::Record { name } => {
             if !visited.insert(name.as_str()) {
@@ -730,6 +804,7 @@ fn rust_type_size_bytes<'a>(
             let rec = if exact.len() == 1 {
                 Some(exact[0])
             } else if exact.is_empty() {
+                let target_cpp_id = bundle.and_then(|b| b.find_record(name)).map(|c| c.id.as_str());
                 let by_cpp: Vec<&RustRecord> = desc
                     .records
                     .iter()
@@ -737,6 +812,11 @@ fn rust_type_size_bytes<'a>(
                         r.cpp_record == *name
                             || format!("struct.{}", r.cpp_record) == *name
                             || format!("union.{}", r.cpp_record) == *name
+                            || target_cpp_id.is_some_and(|tid| {
+                                bundle
+                                    .and_then(|b| b.find_record(&r.cpp_record))
+                                    .is_some_and(|c| c.id == tid)
+                            })
                     })
                     .collect();
                 if by_cpp.len() == 1 {

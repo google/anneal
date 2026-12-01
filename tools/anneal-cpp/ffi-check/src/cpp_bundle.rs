@@ -157,6 +157,31 @@ pub struct CppBundle {
     pub functions: Vec<CppFunction>,
 }
 
+impl CppBundle {
+    /// Unambiguously resolves a C/C++ record by exact `id`, short `name`, or
+    /// `struct.<key>` / `union.<key>` prefix.
+    pub(crate) fn find_record(&self, key: &str) -> Option<&CppRecord> {
+        let exact: Vec<&CppRecord> = self.records.iter().filter(|r| r.id == key).collect();
+        if let [only] = exact.as_slice() {
+            return Some(*only);
+        }
+        if !exact.is_empty() {
+            return None;
+        }
+        let matches: Vec<&CppRecord> = self
+            .records
+            .iter()
+            .filter(|r| {
+                r.name == key || r.id == format!("struct.{key}") || r.id == format!("union.{key}")
+            })
+            .collect();
+        match matches.as_slice() {
+            [only] => Some(*only),
+            _ => None,
+        }
+    }
+}
+
 /// Parses a `RawCppBundle` schema v1 JSON string, failing closed on missing
 /// required ABI or layout fields.
 pub fn parse_cpp_bundle(text: &str) -> Result<CppBundle, ParseError> {
