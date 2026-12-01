@@ -8,9 +8,9 @@ those terms. -->
 
 # Third-Party Notices
 
-This repository contains third-party software components under their original
-open source licenses, as well as lockfiles referencing unvendored build and
-toolchain dependencies fetched at build time.
+This repository contains third-party software components and static assets
+under their original open source licenses, as well as lockfiles referencing
+unvendored build and toolchain dependencies fetched at build time.
 
 ## Vendored In-Tree Components
 
@@ -33,8 +33,8 @@ toolchain dependencies fetched at build time.
 - **Provenance lock:**
   [`vendor/lean-miri/upstream/source-lock.json`](vendor/lean-miri/upstream/source-lock.json)
   (documented in
-  [`docs/trust/lean-miri-provenance.md`](docs/trust/lean-miri-provenance.md)) records
-  metadata and hashes for upstream reference revisions of
+  [`docs/trust/lean-miri-provenance.md`](docs/trust/lean-miri-provenance.md))
+  records metadata and hashes for upstream reference revisions of
   `https://github.com/rust-lang/miri`
   (`7fa591d7d4dd9af8154becbc8332f8096f8323b1`),
   `https://github.com/rust-lang/rust`
@@ -46,9 +46,43 @@ toolchain dependencies fetched at build time.
   source trees are **not** vendored into this repository; only the provenance
   lockfiles and Lean 4 formalization under `vendor/lean-miri/` are included.
 
+### `vendor/minirust/` (`minirust`)
+
+- **Upstream repository:** `https://github.com/minirust/minirust`
+- **Pinned upstream commit:** `d821c6e3a3d358fa8a556774dc12b4aa5d0d65ed`
+  (`2026-07-27`)
+- **Original author / contributors:** Ralf Jung and the MiniRust contributors
+- **License:** Dual-licensed under Apache License, Version 2.0
+  ([`vendor/minirust/LICENSE-APACHE`](vendor/minirust/LICENSE-APACHE)) or MIT
+  License ([`vendor/minirust/LICENSE-MIT`](vendor/minirust/LICENSE-MIT)), at
+  your option
+- **Integrity verification:** Exact file manifest and SHA-256 digests are
+  recorded in
+  [`vendor/minirust/UPSTREAM_PIN.json`](vendor/minirust/UPSTREAM_PIN.json)
+  and enforced in CI by [`ci/check_minirust_pin.py`](ci/check_minirust_pin.py).
+
+## Bundled Third-Party Static Assets
+
+### `site/static/fonts/baskervville/` (`Baskervville`)
+
+- **Upstream repository:** `https://github.com/anrt-type/ANRT-Baskervville`
+- **Copyright / authors:** Copyright 2018 The Baskervville Project Authors
+  (ANRT)
+- **License:** SIL Open Font License, Version 1.1
+  ([`site/static/fonts/baskervville/OFL.txt`](site/static/fonts/baskervville/OFL.txt))
+- **Bundled files:** `Baskervville.ttf`, `Baskervville-Italic.ttf`, and
+  verbatim `OFL.txt` distributed alongside the font binaries per OFL 1.1
+  condition 2.
+
 ## Unvendored Package & Toolchain Dependencies
 
-Build, verification, and toolchain dependencies declared in `Cargo.toml` /
-`Cargo.lock` (Rust crates) and `flake.nix` / `flake.lock` (Nixpkgs, Rust
-nightly `2026-05-31`, Lean 4 `v4.34.1`, `bubblewrap`) are resolved and fetched by
-Cargo or Nix when building and are not committed to this repository.
+Build, verification, and toolchain dependencies are resolved and fetched when
+building and are not committed to this repository. Authoritative pins live in:
+
+- `Cargo.toml` and `Cargo.lock` (Rust crate dependencies)
+- `flake.nix` and `flake.lock` (Nixpkgs and sandbox tooling)
+- `ci/pins/rust-toolchains.toml` (Rust stable and nightly toolchain pins)
+- `trusted/lean/lean-toolchain` and `trusted/lean/foundation-lock.json`
+  (Lean 4 host distributions and `Init.*` foundation)
+- `.github/actions/install-zola/action.yml` (pinned Zola static site
+  generator)

@@ -254,7 +254,6 @@ jobs:
         uses: ./.github/actions/install-zola
 
       - name: Build Anneal landing page
-        working-directory: site
         env:
           # Zola templates can read environment variables, so strip GitHub
           # Actions cache and artifact service credentials.
@@ -264,7 +263,7 @@ jobs:
           PAGES_BASE_URL: ${{ steps.pages.outputs.base_url }}
         run: |
           set -euo pipefail
-          zola build \
+          python3 -I -B ci/build_site.py build \
             --base-url "${PAGES_BASE_URL%/}" \
             --output-dir "${GITHUB_WORKSPACE}/target/pages"
 

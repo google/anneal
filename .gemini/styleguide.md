@@ -254,9 +254,11 @@ never proves defect absence or substitutes for CI or merge gates.
   contracts, test adequacy, maintainability, and unmechanized conventions
   (Fuchsia headers `Copyright <year> The Fuchsia Authors` matching
   `PRINCIPLES.md` on new code and non-`SKILL.md` Markdown, 80-col prose
-  wrapping, relative links and anchors, and `RUSTC-WORKAROUND(#NNNN)` anchors on
-  upstream toolchain workarounds). For policy edits, check for contradictory
-  duties, missing routing, and authority creep.
+  wrapping, relative links and anchors, `RUSTC-WORKAROUND(#NNNN)` anchors on
+  upstream toolchain workarounds, acknowledgments in `ACKNOWLEDGMENTS.md` when
+  introducing substantial external influences, and `THIRD_PARTY_NOTICES.md`
+  entries for committed third-party trees or static assets). For policy edits,
+  check for contradictory duties, missing routing, and authority creep.
 - **Documentation review:**
   <!-- docs-reviewer -->
   Check affected docs, examples, and links against each PR's diff. Flag stale

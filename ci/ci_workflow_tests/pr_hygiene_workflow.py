@@ -146,6 +146,7 @@ class PrHygieneWorkflowCases:
             )
             fx.write_file("repo/AGENTS.md", rules)
             fx.write_file("repo/.gemini/styleguide.md", rules)
+            fx.write_file("repo/THIRD_PARTY_NOTICES.md", "# Notices\n")
             base = fx.commit_all(root, "init")
             fx.write_file("repo/ci/new.py", "X = 1\n")
             head = fx.commit_all(root, "[ci] Add a file without a header")

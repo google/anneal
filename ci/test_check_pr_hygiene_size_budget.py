@@ -213,6 +213,8 @@ class RepoTests(unittest.TestCase):
         self.write("AGENTS.md", "Root agent instructions.\n")
         self.write("AGENTS.md", HEADER_MD + "\n# Rules\n\n" + CRR)
         self.write(".gemini/styleguide.md", "# Style\n\n" + CRR)
+        self.write("THIRD_PARTY_NOTICES.md",
+                   HEADER_MD + "\n# Third-Party Notices\n")
         self.write("data/old.txt", lines(40, "old"))
         self.commit("Initial commit")
         git(self.repo, "branch", "base")

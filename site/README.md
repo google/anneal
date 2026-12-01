@@ -9,24 +9,26 @@ those terms. -->
 # Anneal landing page
 
 This directory holds the [Zola](https://www.getzola.org/) source for Anneal's
-landing page, published at <https://google.github.io/anneal/>.
+landing page, published at <https://anneal.rs/>.
 
 ## Preview locally
 
 Install the Zola version pinned in
-[`install-zola/action.yml`](../.github/actions/install-zola/action.yml),
-then run the following from this directory:
+[`install-zola/action.yml`](../.github/actions/install-zola/action.yml), then
+run the site staging wrapper from the repository root so root
+[`ACKNOWLEDGMENTS.md`](../ACKNOWLEDGMENTS.md) is staged into
+`/acknowledgments/`:
 
 ```sh
-zola serve
+python3 -I -B ci/build_site.py serve
 ```
 
 ## Deployment
 
 GitHub Pages serves one site per repository, and each deployment replaces the
-whole site. The landing page shares `google.github.io/anneal` with the
-benchmark dashboards (at `/bench/`).
-[`docs.yml`](../.github/workflows/docs.yml) builds this site into the root of
-that combined site, copies the benchmark dashboards into `bench/`, and deploys
-everything together. Do not deploy this site on its own; doing so would remove
-the benchmark dashboards.
+whole site. The landing page shares `anneal.rs` with the benchmark dashboards
+(at `/bench/`). [`docs.yml`](../.github/workflows/docs.yml) invokes
+[`ci/build_site.py`](../ci/build_site.py) from the repository root to build
+this site and `/acknowledgments/` into the root of that combined site, copies
+the benchmark dashboards into `bench/`, and deploys everything together. Do not
+deploy this site on its own; doing so would remove the benchmark dashboards.

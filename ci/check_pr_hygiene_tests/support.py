@@ -106,6 +106,12 @@ class RepoTestCase(unittest.TestCase):
         self.write("ci/existing.py", HEADER_PY + "\nVALUE = 1\n")
         self.write("ci/legacy.sh", "echo 1\necho 2\necho 3\necho 4\n")
         self.write("README.md", "Short readme.\n")
+        self.write(
+            "THIRD_PARTY_NOTICES.md",
+            HEADER_MD + "\n# Third-Party Notices\n\n"
+            "### `vendor/lean-miri/` (`lean-miri`)\n\n"
+            "### `vendor/minirust/` (`minirust`)\n",
+        )
         self.commit("Initial commit")
         git(self.repo, "branch", "base")
 

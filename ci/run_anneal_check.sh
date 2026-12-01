@@ -354,13 +354,9 @@ case "$MODE" in
     "$PY_BIN" -I -B -m unittest discover -s ci -p 'test_*.py' -v
     site_out="$(mktemp -d "${TMPDIR:-/tmp}/anneal-site.XXXXXX")"
     trap 'rm -rf -- "$site_out"' EXIT
-    (
-      cd site
-      zola check --skip-external-links
-      zola build \
-        --base-url https://google.github.io/anneal \
-        --output-dir "$site_out/site"
-    )
+    "$PY_BIN" -I -B ./ci/build_site.py build --check \
+      --base-url https://google.github.io/anneal \
+      --output-dir "$site_out/site"
     ;;
 
   clippy)

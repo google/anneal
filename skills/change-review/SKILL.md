@@ -86,7 +86,11 @@ integration, publication, and stack locking or rebasing.
   handling, cross-file contracts, test adequacy, maintainability, and manual
   conventions CI does not enforce (Fuchsia copyright headers on all new code and
   non-`SKILL.md` Markdown files, 80-column wrapping, relative links, heading
-  anchors, and `RUSTC-WORKAROUND` anchors on toolchain workarounds). Check the
+  anchors, `RUSTC-WORKAROUND` anchors on toolchain workarounds,
+  [`ACKNOWLEDGMENTS.md`](../../ACKNOWLEDGMENTS.md) entries for substantial
+  external influences, and
+  [`THIRD_PARTY_NOTICES.md`](../../THIRD_PARTY_NOTICES.md) entries for committed
+  third-party trees or static assets). Check the
   **Human review surface** in [`AGENTS.md`](../../AGENTS.md#code-review-rules):
   verify that the Review Receipt comment's `Human review surface` block (or
   branch-only task handoff) accurately lists every changed surface (including

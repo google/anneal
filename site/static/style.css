@@ -415,6 +415,121 @@ a.toc-entry:focus-visible .toc-title {
   font-size: inherit;
 }
 
+.colophon {
+  box-sizing: border-box;
+  max-width: 46rem;
+  width: calc(100% - 2 * clamp(12px, 4vw, 24px));
+  margin: auto auto 0;
+  padding: 1.5rem 0 clamp(2.5rem, 5vw, 4rem);
+  border-top: 1px solid rgba(17, 17, 17, 0.25);
+  text-align: center;
+  font-size: clamp(0.95rem, 1.25vw, 1.05rem);
+  line-height: 1.6;
+}
+
+.colophon-note {
+  margin: 0 0 0.65rem;
+  font-style: italic;
+}
+
+.colophon-links {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 0.45rem 0.7rem;
+}
+
+.colophon a {
+  color: inherit;
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 0.18em;
+}
+
+.colophon a:hover,
+.colophon a:focus-visible {
+  text-decoration-thickness: 2px;
+}
+
+.subpage-header {
+  box-sizing: border-box;
+  height: auto;
+  background: none;
+  max-width: 46rem;
+  width: calc(100% - 2 * clamp(16px, 4vw, 24px));
+  margin: clamp(2rem, 5vw, 4rem) auto clamp(1.5rem, 3vw, 2.5rem);
+  padding-bottom: 1rem;
+  border-bottom: 1px solid rgba(17, 17, 17, 0.25);
+}
+
+.subpage-header .back-link {
+  display: inline-block;
+  margin-bottom: 0.9rem;
+  color: inherit;
+  font-style: italic;
+  text-decoration: none;
+}
+
+.subpage-header .back-link:hover,
+.subpage-header .back-link:focus-visible {
+  text-decoration: underline;
+  text-underline-offset: 0.18em;
+}
+
+.subpage-header h1 {
+  margin: 0;
+  font-weight: 400;
+  font-size: clamp(1.85rem, 3.6vw, 2.6rem);
+  letter-spacing: 0.06em;
+}
+
+.prose-page {
+  box-sizing: border-box;
+  max-width: 46rem;
+  width: 100%;
+  margin: 0 auto clamp(3rem, 6vw, 5rem);
+  padding: 0 clamp(16px, 4vw, 24px);
+  font-size: clamp(1.05rem, 1.35vw, 1.2rem);
+  line-height: 1.75;
+}
+
+.prose-page h2 {
+  margin: 2rem 0 0.75rem;
+  font-weight: 400;
+  font-size: clamp(1.25rem, 2vw, 1.55rem);
+  letter-spacing: 0.04em;
+}
+
+.prose-page p {
+  margin: 0 0 1em;
+}
+
+.prose-page ul {
+  margin: 0 0 1.25em;
+  padding-left: 1.35rem;
+}
+
+.prose-page li + li {
+  margin-top: 0.65em;
+}
+
+.prose-page a {
+  color: inherit;
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 0.18em;
+}
+
+.prose-page a:hover,
+.prose-page a:focus-visible {
+  text-decoration-thickness: 2px;
+}
+
+.prose-page code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.84em;
+}
+
 @media (max-width: 60rem) {
   .chapter {
     grid-template-columns: minmax(0, 38rem);

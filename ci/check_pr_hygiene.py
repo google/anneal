@@ -37,6 +37,10 @@ tree at `--head`:
   workaround anchors in Anneal source files at `--head` (see
   `docs/rustc-workarounds.md`; `ci/audit_rustc_workarounds.py` prints the
   anchor inventory).
+- `third-party-notices`: every committed third-party root (`vendor/<name>/`,
+  `site/static/fonts/<name>/`, and non-root third-party license/notice files
+  outside `docs/` and `site/templates/`) has a dedicated `### `<root>/``
+  heading in `THIRD_PARTY_NOTICES.md`. Non-waivable.
 - `pr-body`, `pr-title` (`--pr-body-file`, `--pr-title`): a single-commit PR's
   description and title match its commit message.
 - `receipt` (`--receipt-file`): a Review Receipt has a `Human review surface`
@@ -47,6 +51,9 @@ tree at `--head`:
   the squash commit subject of a multi-commit PR, does not match a regex
   that the merge queue would reject anyway.
 - `skip-pr-hygiene`: waiver trailers are well formed and used.
+- `acknowledgments` (advisory): a soft warning, never a finding, when a PR
+  introduces new modules, crates, tools, assets, pins, or net-new external
+  paper/GitHub URLs without updating `ACKNOWLEDGMENTS.md`.
 - `review-size` (advisory): a warning, never a finding, when more than
   `REVIEW_SIZE_BUDGET` changed lines remain after excluding generated, lock,
   vendored, binary, and machine-checked fixture proof files; such changes
@@ -83,7 +90,7 @@ import html
 import io
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import re
 import subprocess
 import sys
@@ -249,6 +256,66 @@ FIXTURE_CORPORA_RE = re.compile(
     r"^tests/corpora/scalar_specs/[^/]+/Proof\.lean$")
 FIXTURE_ZEROCOPY_RE = re.compile(r"^zerocopy/proofs/[^/]+/[^/]+\.lean$")
 SIZE_CATEGORIES = ("generated", "lock", "vendor", "fixture", "binary")
+
+THIRD_PARTY_NOTICES_PATH = "THIRD_PARTY_NOTICES.md"
+# Fuchsia-copyrighted root licenses whose blob SHAs identify first-party copies;
+# `LICENSE-APACHE` is generic ASF text and is only exempt when paired with one
+# of these in the same directory or inside an explicit first-party crate dir.
+FIRST_PARTY_COPYRIGHTED_LICENSE_PATHS = (
+    "LICENSE-BSD",
+    "LICENSE-MIT",
+)
+GENERIC_FIRST_PARTY_LICENSE_PATHS = ("LICENSE-APACHE",)
+FIRST_PARTY_LICENSE_DIRS = frozenset({"trusted/cargo-anneal"})
+THIRD_PARTY_LICENSE_NAME_RE = re.compile(
+    r"^(?:OFL(?:[._-][A-Za-z0-9._-]+)?"
+    r"|(?:LICEN[CS]E|COPYING|COPYRIGHT|NOTICE|UNLICENSE)"
+    r"(?:[._-][A-Za-z0-9._-]+)?)$",
+    re.IGNORECASE,
+)
+# Exclude code, config, template, and binary extensions instead of allowlisting
+# suffixes so dotted versioned license files (`LICENSE-2.0`,
+# `LICENSE-APACHE-2.0`, `LICENSE.BSD-3-Clause`, `OFL-1.1.txt`) are not silently
+# skipped.
+THIRD_PARTY_NON_LICENSE_SUFFIXES = frozenset({
+    ".rs", ".lean", ".py", ".sh", ".bash", ".zsh",
+    ".c", ".cc", ".cpp", ".cxx", ".h", ".hh", ".hpp", ".go",
+    ".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx",
+    ".css", ".scss", ".html", ".htm", ".xml", ".svg",
+    ".json", ".jsonl", ".toml", ".yaml", ".yml", ".nix", ".lock",
+    ".cmake", ".mk", ".in", ".am", ".ac",
+    ".o", ".a", ".so", ".dylib", ".dll", ".exe", ".wasm",
+    ".png", ".jpg", ".jpeg", ".gif", ".ico", ".pdf",
+    ".ttf", ".otf", ".woff", ".woff2", ".zip", ".tar", ".gz", ".zst",
+})
+THIRD_PARTY_FALLBACK_EXCLUDED_PREFIXES = ("docs/", "site/templates/")
+
+ACK_PATH = "ACKNOWLEDGMENTS.md"
+ACK_ACADEMIC_URL_RE = re.compile(
+    r"https?://(?:arxiv\.org|doi\.org|dl\.acm\.org|link\.springer\.com|"
+    r"eprint\.iacr\.org)/[^\s)>\]`'\"]+"
+)
+ACK_GITHUB_URL_RE = re.compile(
+    r"https://github\.com/([A-Za-z0-9][A-Za-z0-9_.-]*)/"
+    r"([A-Za-z0-9][A-Za-z0-9_.-]*)"
+)
+ACK_GITHUB_ALLOWLIST = frozenset({
+    "rust-lang/rust",
+    "rust-lang/reference",
+    "rust-lang/miri",
+    "rust-lang/unsafe-code-guidelines",
+    "leanprover/lean4",
+})
+ACK_URL_EXTS = frozenset({".rs", ".lean", ".py", ".md", ".css"})
+ACK_URL_EXCLUDED_PREFIXES = (
+    "vendor/",
+    "tests/cargo-anneal/tests/fixtures/",
+    "tests/corpora/",
+)
+ACK_URL_EXCLUDED_PATHS = frozenset({
+    "ACKNOWLEDGMENTS.md",
+    "THIRD_PARTY_NOTICES.md",
+})
 
 
 class GitError(Exception):
@@ -1325,6 +1392,7 @@ class ChangedFile:
     old_path: str | None = None
     added: set[int] = field(default_factory=set)
     added_text: dict[int, str] = field(default_factory=dict)
+    removed_text: list[str] = field(default_factory=list)
     # Whether an added or removed line holds an `-- anneal-trust-tier:`.
     trust_tier_changed: bool = False
 
@@ -1396,9 +1464,10 @@ def changed_files(git: Git, base: str, head: str) -> dict[str, ChangedFile]:
                 new_line += 1
                 new_left -= 1
             elif tag == "-":
-                if (removed_owner is not None
-                        and TRUST_TIER_RE.search(line[1:])):
-                    removed_owner.trust_tier_changed = True
+                if removed_owner is not None:
+                    removed_owner.removed_text.append(line[1:])
+                    if TRUST_TIER_RE.search(line[1:]):
+                        removed_owner.trust_tier_changed = True
                 old_left -= 1
             elif tag == " ":
                 new_line += 1
@@ -1988,6 +2057,215 @@ def tree_workarounds(
 
 
 # ---------------------------------------------------------------------------
+# Third-party notices (blocking) and advisory acknowledgments check.
+
+
+def third_party_notices_findings(git: Git, head: str) -> list[Finding]:
+    """Require dedicated `### `<root>/`` headings in `THIRD_PARTY_NOTICES.md`.
+
+    Scans the full Git tree at `head` so vendored trees (`vendor/<name>/`),
+    bundled font families (`site/static/fonts/<name>/`), and non-root
+    third-party license/notice files outside `docs/` and `site/templates/`
+    cannot silently bypass OSPO notices. First-party root license copies are
+    excluded by Git blob SHA.
+    """
+    raw = git.run("ls-tree", "-r", "-z", "--full-tree", head)
+    blobs: dict[str, str] = {}
+    for entry in raw.decode("utf-8", "surrogateescape").split("\0"):
+        if not entry:
+            continue
+        meta, path = entry.split("\t", 1)
+        _, kind, sha = meta.split()
+        if kind == "blob":
+            blobs[path] = sha
+
+    fuchsia_shas = {
+        blobs[p] for p in FIRST_PARTY_COPYRIGHTED_LICENSE_PATHS if p in blobs
+    }
+    generic_apache_shas = {
+        blobs[p] for p in GENERIC_FIRST_PARTY_LICENSE_PATHS if p in blobs
+    }
+    dir_has_fuchsia_license: set[str] = set()
+    for path, sha in blobs.items():
+        if "/" in path and sha in fuchsia_shas:
+            dir_has_fuchsia_license.add(path.rsplit("/", 1)[0])
+
+    roots: set[str] = set()
+    for path in blobs:
+        parts = path.split("/")
+        if parts[0] == "vendor" and len(parts) >= 3:
+            roots.add(f"vendor/{parts[1]}/")
+        elif parts[:3] == ["site", "static", "fonts"] and len(parts) >= 5:
+            roots.add(f"site/static/fonts/{parts[3]}/")
+
+    fixed_roots = tuple(sorted(roots))
+    for path, sha in blobs.items():
+        parts = path.split("/")
+        if len(parts) < 2:
+            continue
+        if path.startswith(fixed_roots):
+            continue
+        if path.startswith(THIRD_PARTY_FALLBACK_EXCLUDED_PREFIXES):
+            continue
+        parent_dir = "/".join(parts[:-1])
+        if parent_dir in FIRST_PARTY_LICENSE_DIRS:
+            continue
+        name = parts[-1]
+        if not THIRD_PARTY_LICENSE_NAME_RE.match(name):
+            continue
+        if PurePosixPath(name).suffix.lower() in THIRD_PARTY_NON_LICENSE_SUFFIXES:
+            continue
+        if sha in fuchsia_shas:
+            continue
+        if (sha in generic_apache_shas
+                and parent_dir in dir_has_fuchsia_license):
+            continue
+        roots.add(parent_dir + "/")
+
+    notices = git.blob_text(head, THIRD_PARTY_NOTICES_PATH)
+    if notices is None:
+        return [Finding(
+            "third-party-notices",
+            f"missing `{THIRD_PARTY_NOTICES_PATH}`",
+            THIRD_PARTY_NOTICES_PATH,
+        )]
+
+    findings: list[Finding] = []
+    for root in sorted(roots):
+        heading_re = re.compile(
+            r"^###\s+`" + re.escape(root) + r"`", re.MULTILINE
+        )
+        if heading_re.search(notices) is None:
+            findings.append(Finding(
+                "third-party-notices",
+                f"committed third-party root `{root}` lacks a dedicated "
+                f"`### `{root}`` heading in `{THIRD_PARTY_NOTICES_PATH}`",
+                THIRD_PARTY_NOTICES_PATH,
+            ))
+    return findings
+
+
+def _ack_structural_hit(path: str) -> bool:
+    """Return whether newly added `path` is a structural introduction signal."""
+    parts = path.split("/")
+    if parts[0] == "vendor" and len(parts) >= 3:
+        return True
+    if path.startswith(("site/static/fonts/", "site/static/images/")):
+        return True
+    if (len(parts) == 3 and parts[:2] == ["site", "static"]
+            and path.endswith(".svg")):
+        return True
+    if (len(parts) == 3 and parts[:2] == ["theory", "Anneal"]
+            and path.endswith(".lean") and not path.endswith("Canaries.lean")):
+        return True
+    if parts[-1] == "Cargo.toml":
+        return True
+    if (len(parts) == 3 and parts[0] == "tools"
+            and parts[2] in ("README.md", "main.cc", "main.c", "main.rs")):
+        return True
+    if (len(parts) == 4 and parts[:2] == [".github", "actions"]
+            and parts[3] == "action.yml"):
+        return True
+    if len(parts) == 3 and parts[:2] == ["ci", "pins"]:
+        return True
+    return False
+
+
+def _ack_url_in_scope(path: str) -> bool:
+    if Path(path).suffix not in ACK_URL_EXTS:
+        return False
+    if path.startswith(ACK_URL_EXCLUDED_PREFIXES):
+        return False
+    if path in ACK_URL_EXCLUDED_PATHS:
+        return False
+    return not path.split("/")[-1].startswith("CHANGELOG")
+
+
+def _extract_ack_urls(text: str) -> dict[str, str]:
+    """Return `{normalized_key: display_url}` for external paper/GitHub URLs."""
+    found: dict[str, str] = {}
+    for m in ACK_ACADEMIC_URL_RE.finditer(text):
+        url = m.group(0).rstrip(".,;:")
+        found.setdefault(url.lower(), url)
+    for m in ACK_GITHUB_URL_RE.finditer(text):
+        owner = m.group(1)
+        repo = re.sub(r"\.git$", "", m.group(2).rstrip(".,;:"))
+        if not repo or owner in (".", "..") or repo in (".", ".."):
+            continue
+        if owner.lower() == "google":
+            continue
+        slug_low = f"{owner.lower()}/{repo.lower()}"
+        if slug_low in ACK_GITHUB_ALLOWLIST:
+            continue
+        found.setdefault(
+            f"github.com/{slug_low}", f"github.com/{owner}/{repo}"
+        )
+    return found
+
+
+def acknowledgments_warning(
+    git: Git, merge_base: str, files: dict[str, ChangedFile],
+) -> Finding | None:
+    """Return a soft advisory warning when new modules/URLs skip acks.
+
+    Never returns a blocking finding. Suppressed immediately when
+    `ACKNOWLEDGMENTS.md` is modified in the PR.
+    """
+    if ACK_PATH in files or any(
+        f.old_path == ACK_PATH for f in files.values()
+    ):
+        return None
+
+    structural = sorted(
+        f.path for f in files.values()
+        if f.status == "A" and _ack_structural_hit(f.path)
+    )
+    added_urls: dict[str, str] = {}
+    removed_keys: set[str] = set()
+    for f in files.values():
+        if f.status != "D" and _ack_url_in_scope(f.path):
+            for line in f.added_text.values():
+                for key, disp in _extract_ack_urls(line).items():
+                    added_urls.setdefault(key, disp)
+        rem_path = f.old_path or f.path
+        if f.removed_text and _ack_url_in_scope(rem_path):
+            for line in f.removed_text:
+                removed_keys.update(_extract_ack_urls(line))
+
+    base_credited: set[str] = set()
+    for ref_path in (ACK_PATH, "README.md"):
+        blob = git.blob_text(merge_base, ref_path)
+        if blob is not None:
+            base_credited.update(_extract_ack_urls(blob))
+
+    net_urls = sorted(
+        disp for key, disp in added_urls.items()
+        if key not in removed_keys and key not in base_credited
+    )
+    if not structural and not net_urls:
+        return None
+
+    details: list[str] = []
+    if structural:
+        shown = ", ".join(f"`{p}`" for p in structural[:4])
+        extra = (f" (+{len(structural) - 4} more)"
+                 if len(structural) > 4 else "")
+        details.append(f"new module/asset path(s): {shown}{extra}")
+    if net_urls:
+        shown = ", ".join(f"`{u}`" for u in net_urls[:4])
+        extra = f" (+{len(net_urls) - 4} more)" if len(net_urls) > 4 else ""
+        details.append(f"net-new external URL(s): {shown}{extra}")
+
+    return Finding(
+        "acknowledgments",
+        f"PR adds {'; '.join(details)} without updating `{ACK_PATH}`; if an "
+        "external paper, tool, library, or asset offered substantial, "
+        f"distinctive help, consider adding an entry to `{ACK_PATH}` "
+        "(this check is advisory and does not fail the job)",
+    )
+
+
+# ---------------------------------------------------------------------------
 # Driver.
 
 
@@ -2031,6 +2309,7 @@ def check(
     report.findings += agents_budget_findings(git, head)
     report.findings += crr_parity_findings(git, head)
     report.findings += tree_workarounds(git, head)[1]
+    report.findings += third_party_notices_findings(git, head)
     if forbid_pr_title is not None:
         report.findings += pr_title_policy_findings(*forbid_pr_title)
     if base is None:
@@ -2166,6 +2445,9 @@ def check(
     size_warning = review_size_warning(size)
     if size_warning is not None:
         report.warnings.append(size_warning)
+    ack_warning = acknowledgments_warning(git, merge_base, files)
+    if ack_warning is not None:
+        report.warnings.append(ack_warning)
     if receipt is not None:
         report.findings += receipt_findings(
             receipt, target_base, merge_base, head, tree, hrs, changed)
@@ -2324,11 +2606,16 @@ def main(argv: list[str]) -> int:
     annotations = sys.stderr if args.json else sys.stdout
     for w in report.waived:
         print(waiver_annotation(w), file=annotations)
-    # Surface the advisory size budget on the PR without failing the job.
+    # Surface advisory checks on the PR without failing the job.
     if os.environ.get("GITHUB_ACTIONS") == "true":
+        advisory_titles = {
+            "review-size": "PR review-size budget",
+            "acknowledgments": "Acknowledgments check",
+        }
         for w in report.warnings:
-            if w.check == "review-size":
-                title = _escape_command_property("PR review-size budget")
+            raw_title = advisory_titles.get(w.check)
+            if raw_title is not None:
+                title = _escape_command_property(raw_title)
                 print(f"::warning title={title}::"
                       f"{_escape_command_data(w.message)}", file=annotations)
     summary_path = os.environ.get("GITHUB_STEP_SUMMARY")

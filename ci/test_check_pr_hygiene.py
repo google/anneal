@@ -39,6 +39,10 @@ from check_pr_hygiene_tests.hardening import (
     HardeningCases,
     ReviewSurfaceCases,
 )
+from check_pr_hygiene_tests.notices_and_acks import (
+    AcknowledgmentsAdvisoryCases,
+    ThirdPartyNoticesCases,
+)
 from check_pr_hygiene_tests.pr_text import (
     PrBodyCases,
     ReceiptCases,
@@ -104,6 +108,14 @@ class WaiverTests(WaiverCases, RepoTestCase):
 
 
 class PrTitlePolicyTests(PrTitlePolicyCases, RepoTestCase):
+    pass
+
+
+class ThirdPartyNoticesTests(ThirdPartyNoticesCases, RepoTestCase):
+    pass
+
+
+class AcknowledgmentsAdvisoryTests(AcknowledgmentsAdvisoryCases, RepoTestCase):
     pass
 
 

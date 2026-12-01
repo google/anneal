@@ -22,6 +22,7 @@ _CI_DIR = str(Path(__file__).resolve().parent)
 if _CI_DIR not in sys.path:
     sys.path.insert(0, _CI_DIR)
 
+from perf_workflow_tests.docs_workflow import DocsBuildStepExecutionCases
 from perf_workflow_tests.docs_workflow import DocsWorkflowExecutionCases
 from perf_workflow_tests.docs_workflow import DocsWorkflowStaticCases
 from perf_workflow_tests.perf_workflow import PerfWorkflowPublishExecutionCases
@@ -44,6 +45,13 @@ class PerfWorkflowPublishExecutionTests(
 
 class DocsWorkflowStaticTests(
     DocsWorkflowStaticCases,
+    unittest.TestCase,
+):
+    pass
+
+
+class DocsBuildStepExecutionTests(
+    DocsBuildStepExecutionCases,
     unittest.TestCase,
 ):
     pass

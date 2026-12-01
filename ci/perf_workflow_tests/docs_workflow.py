@@ -115,7 +115,7 @@ class DocsWorkflowStaticCases:
         self.assertLess(site_idx, upload_idx)
 
         site_step = build_steps[site_idx]
-        self.assertEqual(site_step["working-directory"], "site")
+        self.assertIsNone(site_step.get("working-directory"))
         for key in (
             "ACTIONS_CACHE_URL",
             "ACTIONS_RESULTS_URL",
@@ -126,6 +126,7 @@ class DocsWorkflowStaticCases:
             site_step["env"]["PAGES_BASE_URL"],
             "${{ steps.pages.outputs.base_url }}",
         )
+        self.assertIn("python3 -I -B ci/build_site.py build", site_step["run"])
         self.assertIn('--base-url "${PAGES_BASE_URL%/}"', site_step["run"])
         self.assertIn(
             '--output-dir "${GITHUB_WORKSPACE}/target/pages"',
@@ -138,9 +139,62 @@ class DocsWorkflowStaticCases:
         )
 
         runner = RUN_ANNEAL_CHECK_PATH.read_text(encoding="utf-8")
-        self.assertIn("zola check --skip-external-links", runner)
+        self.assertIn("./ci/build_site.py build --check", runner)
         self.assertIn("--base-url https://google.github.io/anneal", runner)
         self.assertIn('--output-dir "$site_out/site"', runner)
+
+
+class DocsBuildStepExecutionCases:
+    """Execute the `docs.yml` landing-page step body from the repo root."""
+
+    def test_build_step_executes_from_repo_root(self):
+        from pathlib import Path
+        import subprocess
+        import tempfile
+
+        if shutil.which("zola") is None:
+            if os.environ.get("ANNEAL_CI_STRICT") == "1":
+                self.fail("zola is required when ANNEAL_CI_STRICT=1")
+            self.skipTest("zola is required to execute the site build step")
+
+        wf = load_workflow(DOCS_WORKFLOW_PATH)
+        step = next(
+            s
+            for s in wf["jobs"]["build"]["steps"]
+            if s.get("name") == "Build Anneal landing page"
+        )
+        repo = DOCS_WORKFLOW_PATH.parents[2]
+        with tempfile.TemporaryDirectory(prefix="anneal-docs-step-") as ws:
+            env = dict(
+                os.environ,
+                GITHUB_WORKSPACE=ws,
+                PAGES_BASE_URL="https://google.github.io/anneal/",
+                ACTIONS_CACHE_URL="",
+                ACTIONS_RESULTS_URL="",
+                ACTIONS_RUNTIME_TOKEN="",
+            )
+            cwd = repo / step.get("working-directory", ".")
+            res = subprocess.run(
+                ["bash", "-c", step["run"]],
+                cwd=cwd,
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+            out_dir = Path(ws) / "target" / "pages"
+            index_html = (out_dir / "index.html").read_text(encoding="utf-8")
+            ack_html = (
+                out_dir / "acknowledgments" / "index.html"
+            ).read_text(encoding="utf-8")
+            self.assertIn("https://google.github.io/anneal/acknowledgments/",
+                          index_html)
+            self.assertIn("https://google.github.io/anneal/", ack_html)
+            self.assertEqual(ack_html.count("<h1>"), 1)
+            self.assertIn("𝔽₂", ack_html)
+            self.assertNotIn("{% raw %}", ack_html)
+            self.assertNotIn("{% endraw %}", ack_html)
 
 
 class DocsWorkflowExecutionCases:

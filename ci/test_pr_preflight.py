@@ -94,6 +94,9 @@ class TestPrPreflight(unittest.TestCase):
         (repo / ".gemini" / "styleguide.md").write_text(
             "# Style\n\n" + crr, encoding="utf-8"
         )
+        (repo / "THIRD_PARTY_NOTICES.md").write_text(
+            header + "# Third-Party Notices\n", encoding="utf-8"
+        )
         (repo / "docs" / "note.md").write_text(
             header + "# Note\n\nInitial clean paragraph.\n",
             encoding="utf-8",

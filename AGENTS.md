@@ -31,9 +31,10 @@ preserve [`META_PRINCIPLES.md`](META_PRINCIPLES.md),
   Check docs in every PR. Add or update affected docs, examples, and links in
   that PR. Follow project instructions for generated docs.
   <!-- /docs-author -->
-- [Credit external work](README.md#acknowledgments) in the same PR if it
-  offered substantial, distinctive help. Name the creators, link the
-  work, and say what it contributed.
+- [Credit external work](ACKNOWLEDGMENTS.md) in the same PR if it offered
+  substantial, distinctive help. Name the creators, link the work, and say what
+  it contributed. Record newly committed third-party trees or static assets in
+  [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
 - **File headers:** Add the Fuchsia copyright and license header to new
   source, script, workflow, and documentation files. Manually check it
   against [`PRINCIPLES.md`](PRINCIPLES.md) or
@@ -65,8 +66,9 @@ preserve [`META_PRINCIPLES.md`](META_PRINCIPLES.md),
 - **Deterministic preflight checklist:**
   - *Before committing (staged tree):* verify scope, modes, static Pass 1
     Unicode/config hygiene, Fuchsia headers on new code and non-`SKILL.md`
-    Markdown, 80-col wrapping, valid relative links/anchors, and zero private
-    leaks or forbidden task markers.
+    Markdown, 80-col prose wrapping, valid relative links/anchors, updates to
+    `ACKNOWLEDGMENTS.md` and `THIRD_PARTY_NOTICES.md` when adding external
+    works or assets, and zero private leaks or forbidden task markers.
   - *On the frozen commit (before delegating review or pushing):* verify a
     clean tree, commit-message rules and `Agent-authored-by:` trailer per
     [`authorship-disclosure`](https://github.com/google/zerocopy/blob/main/skills/authorship-disclosure/SKILL.md),
@@ -336,9 +338,11 @@ never proves defect absence or substitutes for CI or merge gates.
   contracts, test adequacy, maintainability, and unmechanized conventions
   (Fuchsia headers `Copyright <year> The Fuchsia Authors` matching
   `PRINCIPLES.md` on new code and non-`SKILL.md` Markdown, 80-col prose
-  wrapping, relative links and anchors, and `RUSTC-WORKAROUND(#NNNN)` anchors on
-  upstream toolchain workarounds). For policy edits, check for contradictory
-  duties, missing routing, and authority creep.
+  wrapping, relative links and anchors, `RUSTC-WORKAROUND(#NNNN)` anchors on
+  upstream toolchain workarounds, acknowledgments in `ACKNOWLEDGMENTS.md` when
+  introducing substantial external influences, and `THIRD_PARTY_NOTICES.md`
+  entries for committed third-party trees or static assets). For policy edits,
+  check for contradictory duties, missing routing, and authority creep.
 - **Documentation review:**
   <!-- docs-reviewer -->
   Check affected docs, examples, and links against each PR's diff. Flag stale
