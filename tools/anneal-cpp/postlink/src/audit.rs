@@ -26,7 +26,7 @@ use crate::{
         R_X86_64_GLOB_DAT, R_X86_64_GOTPCREL, R_X86_64_GOTPCRELX, R_X86_64_GOTTPOFF,
         R_X86_64_JUMP_SLOT, R_X86_64_PC32, R_X86_64_PLT32, R_X86_64_RELATIVE,
         R_X86_64_REX_GOTPCRELX, SHF_ALLOC, SHF_COMPRESSED, SHF_EXECINSTR, SHF_MERGE, SHF_STRINGS,
-        SHF_WRITE, SHT_LLVM_LTO, SHT_PROGBITS, SHT_REL, SHT_RELR, STB_LOCAL, STT_FILE,
+        SHF_WRITE, SHT_LLVM_LTO, SHT_PROGBITS, SHT_REL, SHT_RELR, STB_LOCAL, STT_FILE, STT_FUNC,
         STT_GNU_IFUNC, STT_SECTION,
     },
     x86_len::rip_rel_pc_bias,
@@ -318,18 +318,27 @@ fn is_fat_lto_section(sh: &SectionHeader) -> bool {
         || sh.name == ".llvmcmd"
 }
 
-fn align_up_4k(v: u64) -> Option<u64> {
-    let rem = v & (PAGE_SIZE_4K - 1);
+fn arch_max_page_size(arch: Arch) -> u64 {
+    match arch {
+        Arch::X86_64 => PAGE_SIZE_4K,
+        Arch::AArch64 => PAGE_SIZE_64K,
+    }
+}
+
+fn align_up_page(v: u64, page: u64) -> Option<u64> {
+    debug_assert!(page.is_power_of_two());
+    let rem = v & (page - 1);
     if rem == 0 {
         Some(v)
     } else {
-        v.checked_add(PAGE_SIZE_4K - rem)
+        v.checked_add(page - rem)
     }
 }
 
 fn audit_wx(linked: &Elf64<'_>, findings: &mut Vec<Finding>) -> bool {
     let mut ok = true;
     let file_len = linked.raw_bytes().len() as u64;
+    let arch_page = arch_max_page_size(linked.header.arch);
     let mut load_count = 0usize;
     let mut page_ranges: Vec<(u64, u64, usize)> = Vec::new();
 
@@ -359,11 +368,34 @@ fn audit_wx(linked: &Elf64<'_>, findings: &mut Vec<Finding>) -> bool {
             );
             continue;
         }
+        if ph.p_align > 1 && !ph.p_align.is_power_of_two() {
+            ok = false;
+            push_finding(
+                findings,
+                "LOAD_SEGMENT_INVALID",
+                None,
+                format!("PT_LOAD[{}] p_align 0x{:x} is not a power of two", ph.index, ph.p_align),
+            );
+            continue;
+        }
+        let seg_page = arch_page.max(if ph.p_align >= PAGE_SIZE_4K { ph.p_align } else { 1 });
+        if (ph.p_vaddr % seg_page) != (ph.p_offset % seg_page) {
+            ok = false;
+            push_finding(
+                findings,
+                "LOAD_SEGMENT_INVALID",
+                None,
+                format!(
+                    "PT_LOAD[{}] p_vaddr 0x{:x} and p_offset 0x{:x} are not congruent mod 0x{seg_page:x}",
+                    ph.index, ph.p_vaddr, ph.p_offset
+                ),
+            );
+        }
         if ph.p_memsz == 0 {
             continue;
         }
-        let page_lo = ph.p_vaddr & !(PAGE_SIZE_4K - 1);
-        let Some(page_hi) = align_up_4k(mem_end.unwrap()) else {
+        let page_lo = ph.p_vaddr & !(seg_page - 1);
+        let Some(page_hi) = align_up_page(mem_end.unwrap(), seg_page) else {
             ok = false;
             push_finding(
                 findings,
@@ -381,8 +413,8 @@ fn audit_wx(linked: &Elf64<'_>, findings: &mut Vec<Finding>) -> bool {
                     "LOAD_SEGMENT_OVERLAP",
                     None,
                     format!(
-                        "PT_LOAD[{}] pages [0x{page_lo:x}..0x{page_hi:x}) overlap \
-                         PT_LOAD[{other_idx}] pages [0x{other_lo:x}..0x{other_hi:x})",
+                        "PT_LOAD[{}] pages [0x{page_lo:x}..0x{page_hi:x}) (granularity 0x{seg_page:x}) \
+                         overlap PT_LOAD[{other_idx}] pages [0x{other_lo:x}..0x{other_hi:x})",
                         ph.index
                     ),
                 );
@@ -527,10 +559,7 @@ fn audit_relro(
     // musl round `p_vaddr + p_memsz` down to the runtime page size (4 KiB on
     // x86-64, up to 64 KiB on AArch64, and up to the containing PT_LOAD's
     // `p_align`).
-    let arch_max_page = match linked.header.arch {
-        Arch::X86_64 => PAGE_SIZE_4K,
-        Arch::AArch64 => PAGE_SIZE_64K,
-    };
+    let arch_max_page = arch_max_page_size(linked.header.arch);
     let load_align = containing_load
         .map(|p| p.p_align)
         .filter(|&a| a >= PAGE_SIZE_4K && a.is_power_of_two())
@@ -1183,6 +1212,8 @@ fn audit_x86_64_relocs(
                             dyn_info,
                             obj,
                             obj_sym,
+                            obj_bytes,
+                            rel_off,
                             target_sym,
                             r,
                             sym_name,
@@ -1322,18 +1353,30 @@ fn verify_x86_got_slot(
         return;
     }
 
-    let expected_direct = resolve_direct_symbol_va(linked, obj, obj_sym, target_sym, 0, linked_va);
+    let expected_direct =
+        resolve_direct_symbol_va(linked, obj, obj_sym, target_sym, 0, 0, linked_va);
+    let rodata_origin = resolve_rodata_origin(obj, objects, target_sym);
+    let is_rodata_target = matches!(rodata_origin, RodataOrigin::Found { .. });
 
     let resolved_target_va: Option<u64> = if !runtime_overlapping.is_empty() {
         let mut bound_va = None;
         let bound_ok = runtime_overlapping.len() == 1 && {
             let dr = runtime_overlapping[0];
-            let glob_dat_ok = dr.r_offset == got_va
+            let glob_dat_ok = !is_rodata_target
+                && dr.r_offset == got_va
                 && dr.r_type == R_X86_64_GLOB_DAT
                 && dr.r_addend == 0
                 && target_sym.bind() != STB_LOCAL
                 && !target_sym.name.is_empty()
-                && dr.sym_name.as_deref() == Some(target_sym.name.as_str());
+                && dr.sym_info.as_ref().is_some_and(|dsym| {
+                    dsym.name.as_deref() == Some(target_sym.name.as_str())
+                        && dsym.bind() != STB_LOCAL
+                        && dsym.sym_type() != STT_GNU_IFUNC
+                        && match expected_direct {
+                            Some(exp_va) => dsym.is_defined() && dsym.st_value == exp_va,
+                            None => !dsym.is_defined(),
+                        }
+                });
             let relative_ok = dr.r_offset == got_va && dr.r_type == R_X86_64_RELATIVE && {
                 let rel_va =
                     if dr.from_relr { Some(slot_val) } else { u64::try_from(dr.r_addend).ok() };
@@ -1350,20 +1393,41 @@ fn verify_x86_got_slot(
             glob_dat_ok || relative_ok
         };
         if !bound_ok {
+            let reason = if is_rodata_target
+                && runtime_overlapping.len() == 1
+                && runtime_overlapping[0].r_type == R_X86_64_GLOB_DAT
+            {
+                format!(
+                    "GOT slot 0x{got_va:x} at +0x{rel_off:x} for .rodata symbol `{}` uses \
+                     interposable R_X86_64_GLOB_DAT (bind locally via R_X86_64_RELATIVE/DT_RELR \
+                     or static ET_EXEC GOT)",
+                    target_sym.name
+                )
+            } else {
+                format!(
+                    "GOT slot 0x{got_va:x} at +0x{rel_off:x} is not uniquely bound to \
+                     `{}` by a matching PT_DYNAMIC GLOB_DAT/RELATIVE relocation",
+                    target_sym.name
+                )
+            };
+            push_finding(findings, "X86_GOT_SLOT_INVALID", Some(sym_name), reason);
+            return;
+        }
+        bound_va
+    } else {
+        if linked.header.e_type != ElfType::Exec {
             push_finding(
                 findings,
                 "X86_GOT_SLOT_INVALID",
                 Some(sym_name),
                 format!(
-                    "GOT slot 0x{got_va:x} at +0x{rel_off:x} is not uniquely bound to \
-                     `{}` by a matching PT_DYNAMIC GLOB_DAT/RELATIVE relocation",
+                    "GOT slot 0x{got_va:x} for `{}` in ET_DYN image lacks required \
+                     PT_DYNAMIC RELATIVE/RELR/GLOB_DAT relocation",
                     target_sym.name
                 ),
             );
             return;
         }
-        bound_va
-    } else {
         if expected_direct != Some(slot_val) {
             push_finding(
                 findings,
@@ -1382,7 +1446,7 @@ fn verify_x86_got_slot(
 
     // If the GOT target is a `.rodata` symbol (same-object or cross-object),
     // verify its read-only segment mapping and SHA-256 digest too.
-    match resolve_rodata_origin(obj, objects, target_sym) {
+    match rodata_origin {
         RodataOrigin::Found { obj: ro_obj, sym: ro_sym } => {
             let Some(ro_va) = resolved_target_va else {
                 push_finding(
@@ -1524,7 +1588,7 @@ fn audit_aarch64_relocs(
                 let imm21 = sext((immhi << 2) | immlo, 21);
                 let target_page = (patch_va & !0xfffu64).wrapping_add((imm21 << 12) as u64);
                 let resolved = resolve_direct_symbol_va(
-                    linked, obj, obj_sym, target_sym, r.r_addend, linked_va,
+                    linked, obj, obj_sym, target_sym, r.r_addend, 0, linked_va,
                 );
                 let is_ro = matches!(
                     resolve_rodata_origin(obj, objects, target_sym),
@@ -1619,7 +1683,7 @@ fn audit_aarch64_relocs(
             continue;
         };
         let resolved =
-            resolve_direct_symbol_va(linked, obj, obj_sym, target_sym, r.r_addend, linked_va);
+            resolve_direct_symbol_va(linked, obj, obj_sym, target_sym, r.r_addend, 0, linked_va);
         let ro_origin = resolve_rodata_origin(obj, objects, target_sym);
         let is_ro = matches!(ro_origin, RodataOrigin::Found { .. });
 
@@ -1712,6 +1776,8 @@ fn verify_x86_code_or_data_target(
     dyn_info: &DynamicInfo,
     obj: &Elf64<'_>,
     obj_sym: &Symbol,
+    obj_bytes: &[u8],
+    rel_off: usize,
     target_sym: &Symbol,
     r: &Rela,
     sym_name: &str,
@@ -1721,8 +1787,9 @@ fn verify_x86_code_or_data_target(
     target_base: u64,
     findings: &mut Vec<Finding>,
 ) {
+    let pc_bias = rip_rel_pc_bias(obj_bytes, rel_off).unwrap_or(-4);
     if let Some(expected_va) =
-        resolve_direct_symbol_va(linked, obj, obj_sym, target_sym, r.r_addend, linked_va)
+        resolve_direct_symbol_va(linked, obj, obj_sym, target_sym, r.r_addend, pc_bias, linked_va)
     {
         let expected_disp = (expected_va as i128) - (patch_va as i128);
         if i32::try_from(expected_disp).ok() != Some(disp32) {
@@ -1836,8 +1903,14 @@ fn verify_x86_plt_stub(
         return false;
     }
     let dr = runtime_matching[0];
+    let Some(dsym) = dr.sym_info.as_ref() else {
+        return false;
+    };
     dr.r_offset == slot_va
-        && dr.sym_name.as_deref() == Some(target_name)
+        && dr.r_addend == 0
+        && dsym.name.as_deref() == Some(target_name)
+        && dsym.bind() != STB_LOCAL
+        && dsym.sym_type() != STT_GNU_IFUNC
         && match dr.r_type {
             R_X86_64_GLOB_DAT => true,
             R_X86_64_JUMP_SLOT => dyn_info.has_bind_now,
@@ -1864,7 +1937,7 @@ fn verify_aarch64_direct_branch(
     let looks_like_thunk = landing_sym.is_some_and(|s| is_thunk_name(&s.name));
 
     let Some(expected_va) =
-        resolve_direct_symbol_va(linked, obj, obj_sym, target_sym, r.r_addend, linked_va)
+        resolve_direct_symbol_va(linked, obj, obj_sym, target_sym, r.r_addend, 0, linked_va)
     else {
         push_finding(
             findings,
@@ -1911,26 +1984,33 @@ fn resolve_direct_symbol_va(
     obj_sym: &Symbol,
     target_sym: &Symbol,
     addend: i64,
+    pc_bias: i64,
     linked_va: u64,
 ) -> Option<u64> {
-    if target_sym.sym_type() == STT_GNU_IFUNC {
+    if target_sym.sym_type() == STT_GNU_IFUNC || target_sym.sym_type() == STT_SECTION {
         return None;
     }
+    let semantic_addend = addend.checked_sub(pc_bias)?;
     // Only offsets strictly inside the verified symbol's own byte range are
     // guaranteed rigid with `linked_va`; sibling symbols in the same section
-    // must be resolved through `linked.symbols`.
+    // must be resolved through `linked.symbols`, and out-of-range addends
+    // escaping `obj_sym` fail closed.
     if target_sym.is_defined() && target_sym.st_shndx == obj_sym.st_shndx {
         let sym_lo = obj_sym.st_value;
         let sym_hi = sym_lo.checked_add(obj_sym.st_size)?;
-        let inside_self = target_sym.st_value >= sym_lo && target_sym.st_value < sym_hi;
-        if inside_self {
+        let starts_inside_self = target_sym.st_value >= sym_lo && target_sym.st_value < sym_hi;
+        if starts_inside_self {
+            let target_off = (target_sym.st_value as i128) + (semantic_addend as i128);
+            if target_off < (sym_lo as i128) || target_off >= (sym_hi as i128) {
+                return None;
+            }
             let delta =
                 (target_sym.st_value as i128) - (obj_sym.st_value as i128) + (addend as i128);
             let va = (linked_va as i128) + delta;
             return u64::try_from(va).ok();
         }
     }
-    if target_sym.name.is_empty() || target_sym.sym_type() == STT_SECTION {
+    if target_sym.name.is_empty() {
         return None;
     }
     let target_is_local = target_sym.bind() == STB_LOCAL;
@@ -1944,10 +2024,17 @@ fn resolve_direct_symbol_va(
         })
         .collect();
     if matched.len() == 1 {
-        if matched[0].sym_type() == STT_GNU_IFUNC {
+        let sym = matched[0];
+        if sym.sym_type() == STT_GNU_IFUNC {
             return None;
         }
-        let va = (matched[0].st_value as i128) + (addend as i128);
+        if sym.sym_type() == STT_FUNC
+            && sym.st_size > 0
+            && (semantic_addend < 0 || (semantic_addend as u64) >= sym.st_size)
+        {
+            return None;
+        }
+        let va = (sym.st_value as i128) + (addend as i128);
         return u64::try_from(va).ok();
     }
     None

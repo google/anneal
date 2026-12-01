@@ -203,6 +203,7 @@ pub struct Symbol {
     pub index: usize,
     pub name: String,
     pub st_info: u8,
+    pub st_other: u8,
     pub raw_shndx: u16,
     pub st_shndx: u32,
     pub st_value: u64,
@@ -245,11 +246,32 @@ pub struct RelaSection {
     pub entries: Vec<Rela>,
 }
 
-/// Resolved dynamic symbol metadata (name + byte size).
-#[derive(Debug, Clone)]
-struct ResolvedDynSym {
-    name: Option<String>,
-    st_size: u64,
+/// Full symbol metadata resolved from `DT_SYMTAB`/`DT_STRTAB` (or linked
+/// relocation section symbol tables).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DynSymInfo {
+    pub name: Option<String>,
+    pub st_info: u8,
+    pub st_other: u8,
+    pub st_shndx: u16,
+    pub st_value: u64,
+    pub st_size: u64,
+}
+
+impl DynSymInfo {
+    pub fn bind(&self) -> u8 {
+        self.st_info >> 4
+    }
+
+    pub fn sym_type(&self) -> u8 {
+        self.st_info & 0x0f
+    }
+
+    /// True if the dynamic symbol is defined in a concrete section (not
+    /// `SHN_UNDEF` and not a reserved/special section index).
+    pub fn is_defined(&self) -> bool {
+        self.st_shndx != 0 && u32::from(self.st_shndx) < SHN_LORESERVE
+    }
 }
 
 /// Parsed dynamic relocation entry from `PT_DYNAMIC` or allocatable linked
@@ -261,7 +283,7 @@ pub struct DynReloc {
     pub r_addend: i64,
     pub width: u64,
     pub from_relr: bool,
-    pub sym_name: Option<String>,
+    pub sym_info: Option<DynSymInfo>,
     pub source: String,
 }
 
@@ -736,6 +758,19 @@ impl<'a> Elf64<'a> {
                 return Err("PT_DYNAMIC p_filesz/p_memsz invalid".to_owned());
             }
 
+            let set_singleton =
+                |slot: &mut Option<u64>, val: u64, tag_name: &str| -> Result<(), String> {
+                    if slot.is_some() {
+                        return Err(format!("duplicate singleton {tag_name} entry in PT_DYNAMIC"));
+                    }
+                    *slot = Some(val);
+                    Ok(())
+                };
+
+            let mut dt_textrel = None;
+            let mut dt_bind_now = None;
+            let mut dt_flags = None;
+            let mut dt_flags_1 = None;
             let mut dt_rela = None;
             let mut dt_relasz = None;
             let mut dt_relaent = None;
@@ -769,37 +804,26 @@ impl<'a> Elf64<'a> {
                         saw_null = true;
                         break;
                     }
-                    DT_TEXTREL => info.has_textrel = true,
-                    DT_BIND_NOW => info.has_bind_now = true,
-                    DT_FLAGS => {
-                        if (d_val & DF_TEXTREL) != 0 {
-                            info.has_textrel = true;
-                        }
-                        if (d_val & DF_BIND_NOW) != 0 {
-                            info.has_bind_now = true;
-                        }
-                    }
-                    DT_FLAGS_1 => {
-                        if (d_val & DF_1_NOW) != 0 {
-                            info.has_bind_now = true;
-                        }
-                    }
-                    DT_RELA => dt_rela = Some(d_val),
-                    DT_RELASZ => dt_relasz = Some(d_val),
-                    DT_RELAENT => dt_relaent = Some(d_val),
-                    DT_JMPREL => dt_jmprel = Some(d_val),
-                    DT_PLTRELSZ => dt_pltrelsz = Some(d_val),
-                    DT_PLTREL => dt_pltrel = Some(d_val),
-                    DT_REL => dt_rel = Some(d_val),
-                    DT_RELSZ => dt_relsz = Some(d_val),
-                    DT_RELENT => dt_relent = Some(d_val),
-                    DT_RELR => dt_relr = Some(d_val),
-                    DT_RELRSZ => dt_relrsz = Some(d_val),
-                    DT_RELRENT => dt_relrent = Some(d_val),
-                    DT_SYMTAB => dt_symtab = Some(d_val),
-                    DT_STRTAB => dt_strtab = Some(d_val),
-                    DT_STRSZ => dt_strsz = Some(d_val),
-                    DT_SYMENT => dt_syment = Some(d_val),
+                    DT_TEXTREL => set_singleton(&mut dt_textrel, d_val, "DT_TEXTREL")?,
+                    DT_BIND_NOW => set_singleton(&mut dt_bind_now, d_val, "DT_BIND_NOW")?,
+                    DT_FLAGS => set_singleton(&mut dt_flags, d_val, "DT_FLAGS")?,
+                    DT_FLAGS_1 => set_singleton(&mut dt_flags_1, d_val, "DT_FLAGS_1")?,
+                    DT_RELA => set_singleton(&mut dt_rela, d_val, "DT_RELA")?,
+                    DT_RELASZ => set_singleton(&mut dt_relasz, d_val, "DT_RELASZ")?,
+                    DT_RELAENT => set_singleton(&mut dt_relaent, d_val, "DT_RELAENT")?,
+                    DT_JMPREL => set_singleton(&mut dt_jmprel, d_val, "DT_JMPREL")?,
+                    DT_PLTRELSZ => set_singleton(&mut dt_pltrelsz, d_val, "DT_PLTRELSZ")?,
+                    DT_PLTREL => set_singleton(&mut dt_pltrel, d_val, "DT_PLTREL")?,
+                    DT_REL => set_singleton(&mut dt_rel, d_val, "DT_REL")?,
+                    DT_RELSZ => set_singleton(&mut dt_relsz, d_val, "DT_RELSZ")?,
+                    DT_RELENT => set_singleton(&mut dt_relent, d_val, "DT_RELENT")?,
+                    DT_RELR => set_singleton(&mut dt_relr, d_val, "DT_RELR")?,
+                    DT_RELRSZ => set_singleton(&mut dt_relrsz, d_val, "DT_RELRSZ")?,
+                    DT_RELRENT => set_singleton(&mut dt_relrent, d_val, "DT_RELRENT")?,
+                    DT_SYMTAB => set_singleton(&mut dt_symtab, d_val, "DT_SYMTAB")?,
+                    DT_STRTAB => set_singleton(&mut dt_strtab, d_val, "DT_STRTAB")?,
+                    DT_STRSZ => set_singleton(&mut dt_strsz, d_val, "DT_STRSZ")?,
+                    DT_SYMENT => set_singleton(&mut dt_syment, d_val, "DT_SYMENT")?,
                     _ => {}
                 }
             }
@@ -813,32 +837,82 @@ impl<'a> Elf64<'a> {
                 ));
             }
 
-            // If SHT_DYNSYM is present, ensure it (and its linked .dynstr)
-            // match runtime DT_SYMTAB / DT_STRTAB.
-            if let Some(dynsym_sh) = self.shdrs.iter().find(|s| s.sh_type == SHT_DYNSYM) {
-                if let Some(symtab_va) = dt_symtab {
-                    if dynsym_sh.sh_addr != symtab_va {
-                        return Err(format!(
-                            "SHT_DYNSYM sh_addr 0x{:x} disagrees with DT_SYMTAB 0x{symtab_va:x}",
-                            dynsym_sh.sh_addr
-                        ));
-                    }
+            info.has_textrel =
+                dt_textrel.is_some() || dt_flags.is_some_and(|v| (v & DF_TEXTREL) != 0);
+            info.has_bind_now = dt_bind_now.is_some()
+                || dt_flags.is_some_and(|v| (v & DF_BIND_NOW) != 0)
+                || dt_flags_1.is_some_and(|v| (v & DF_1_NOW) != 0);
+
+            // When `DT_SYMTAB` is present, verify `SHT_DYNSYM` and its linked
+            // `.dynstr` match runtime `PT_LOAD`-mapped `DT_SYMTAB`/`DT_STRTAB`
+            // in address, file offset, size, and raw bytes so spoofed section
+            // headers cannot hide dynamic symbol aliases from `ICF_ALIASING`.
+            let dynsym_sh = self.shdrs.iter().find(|s| s.sh_type == SHT_DYNSYM);
+            if let Some(symtab_va) = dt_symtab {
+                let Some(dynsym_sh) = dynsym_sh else {
+                    return Err(
+                        "PT_DYNAMIC specifies DT_SYMTAB without a matching SHT_DYNSYM section"
+                            .to_owned(),
+                    );
+                };
+                if dynsym_sh.sh_addr != symtab_va {
+                    return Err(format!(
+                        "SHT_DYNSYM sh_addr 0x{:x} disagrees with DT_SYMTAB 0x{symtab_va:x}",
+                        dynsym_sh.sh_addr
+                    ));
                 }
-                if let (Some(strtab_va), Some(str_sh)) =
-                    (dt_strtab, self.shdrs.get(dynsym_sh.sh_link as usize))
-                {
+                let (_, mapped_sym_off, _) = self.va_to_segment_tail(symtab_va)?;
+                if dynsym_sh.sh_offset != mapped_sym_off {
+                    return Err(format!(
+                        "SHT_DYNSYM sh_offset 0x{:x} disagrees with PT_LOAD mapping 0x{mapped_sym_off:x}",
+                        dynsym_sh.sh_offset
+                    ));
+                }
+                let (mapped_sym_bytes, _) =
+                    self.va_to_segment_slice(symtab_va, dynsym_sh.sh_size)?;
+                if mapped_sym_bytes != self.section_bytes(dynsym_sh)? {
+                    return Err(
+                        "SHT_DYNSYM bytes disagree with PT_LOAD-mapped DT_SYMTAB".to_owned()
+                    );
+                }
+                if let Some(strtab_va) = dt_strtab {
+                    let Some(str_sh) = self.shdrs.get(dynsym_sh.sh_link as usize) else {
+                        return Err("SHT_DYNSYM sh_link out of bounds".to_owned());
+                    };
                     if str_sh.sh_addr != strtab_va {
                         return Err(format!(
                             "SHT_DYNSYM strtab sh_addr 0x{:x} disagrees with DT_STRTAB 0x{strtab_va:x}",
                             str_sh.sh_addr
                         ));
                     }
+                    let (_, mapped_str_off, _) = self.va_to_segment_tail(strtab_va)?;
+                    if str_sh.sh_offset != mapped_str_off {
+                        return Err(format!(
+                            "SHT_DYNSYM strtab sh_offset 0x{:x} disagrees with PT_LOAD mapping 0x{mapped_str_off:x}",
+                            str_sh.sh_offset
+                        ));
+                    }
+                    if let Some(strsz) = dt_strsz {
+                        if str_sh.sh_size != strsz {
+                            return Err(format!(
+                                "SHT_DYNSYM strtab sh_size {} disagrees with DT_STRSZ {strsz}",
+                                str_sh.sh_size
+                            ));
+                        }
+                        let (mapped_str_bytes, _) = self.va_to_segment_slice(strtab_va, strsz)?;
+                        if mapped_str_bytes != self.section_bytes(str_sh)? {
+                            return Err(
+                                "SHT_DYNSYM strtab bytes disagree with PT_LOAD-mapped DT_STRTAB"
+                                    .to_owned(),
+                            );
+                        }
+                    }
                 }
             }
 
             // Resolve dynamic symbols strictly from PT_LOAD-mapped DT_SYMTAB /
-            // DT_STRTAB (matching ld.so; never trusting spoofed SHT_DYNSYM).
-            let resolve_runtime_sym = |r_sym: u32| -> Result<Option<ResolvedDynSym>, String> {
+            // DT_STRTAB (matching ld.so, with full sym metadata).
+            let resolve_runtime_sym = |r_sym: u32| -> Result<Option<DynSymInfo>, String> {
                 if r_sym == 0 {
                     return Ok(None);
                 }
@@ -857,10 +931,21 @@ impl<'a> Elf64<'a> {
                 let sym_va = symtab_va.checked_add(sym_off).ok_or("DT_SYMTAB VA overflow")?;
                 let (sym_slice, _) = self.va_to_segment_slice(sym_va, syment)?;
                 let st_name = read_u32(sym_slice, 0)?;
+                let st_info = sym_slice[4];
+                let st_other = sym_slice[5];
+                let st_shndx = read_u16(sym_slice, 6)?;
+                let st_value = read_u64(sym_slice, 8)?;
                 let st_size = read_u64(sym_slice, 16)?;
                 let (str_slice, _) = self.va_to_segment_slice(strtab_va, strsz)?;
                 let name = read_cstr(str_slice, st_name)?;
-                Ok(Some(ResolvedDynSym { name: (!name.is_empty()).then_some(name), st_size }))
+                Ok(Some(DynSymInfo {
+                    name: (!name.is_empty()).then_some(name),
+                    st_info,
+                    st_other,
+                    st_shndx,
+                    st_value,
+                    st_size,
+                }))
             };
 
             if let Some(rela_va) = dt_rela {
@@ -947,12 +1032,16 @@ impl<'a> Elf64<'a> {
                         return Err(format!("section `{}` size not a multiple of 24", sh.name));
                     }
                     let linked_syms = self.symbols_for_link(sh.sh_link);
-                    let resolve = |r_sym: u32| -> Result<Option<ResolvedDynSym>, String> {
+                    let resolve = |r_sym: u32| -> Result<Option<DynSymInfo>, String> {
                         if r_sym == 0 {
                             return Ok(None);
                         }
-                        Ok(linked_syms.get(r_sym as usize).map(|s| ResolvedDynSym {
+                        Ok(linked_syms.get(r_sym as usize).map(|s| DynSymInfo {
                             name: (!s.name.is_empty()).then(|| s.name.clone()),
+                            st_info: s.st_info,
+                            st_other: s.st_other,
+                            st_shndx: s.raw_shndx,
+                            st_value: s.st_value,
                             st_size: s.st_size,
                         }))
                     };
@@ -970,12 +1059,16 @@ impl<'a> Elf64<'a> {
                         return Err(format!("section `{}` size not a multiple of 16", sh.name));
                     }
                     let linked_syms = self.symbols_for_link(sh.sh_link);
-                    let resolve = |r_sym: u32| -> Result<Option<ResolvedDynSym>, String> {
+                    let resolve = |r_sym: u32| -> Result<Option<DynSymInfo>, String> {
                         if r_sym == 0 {
                             return Ok(None);
                         }
-                        Ok(linked_syms.get(r_sym as usize).map(|s| ResolvedDynSym {
+                        Ok(linked_syms.get(r_sym as usize).map(|s| DynSymInfo {
                             name: (!s.name.is_empty()).then(|| s.name.clone()),
+                            st_info: s.st_info,
+                            st_other: s.st_other,
+                            st_shndx: s.raw_shndx,
+                            st_value: s.st_value,
                             st_size: s.st_size,
                         }))
                     };
@@ -1012,7 +1105,7 @@ impl<'a> Elf64<'a> {
                     && rr.r_addend == sr.r_addend
                     && rr.width == sr.width
                     && rr.from_relr == sr.from_relr
-                    && rr.sym_name == sr.sym_name
+                    && rr.sym_info == sr.sym_info
             })
         });
 
@@ -1028,7 +1121,7 @@ impl<'a> Elf64<'a> {
     }
 }
 
-fn dyn_reloc_width(arch: Arch, r_type: u32, sym: Option<&ResolvedDynSym>) -> Result<u64, String> {
+fn dyn_reloc_width(arch: Arch, r_type: u32, sym: Option<&DynSymInfo>) -> Result<u64, String> {
     match (arch, r_type) {
         (Arch::X86_64, R_X86_64_TLSDESC) | (Arch::AArch64, R_AARCH64_TLSDESC) => Ok(16),
         (Arch::X86_64, R_X86_64_COPY) | (Arch::AArch64, R_AARCH64_COPY) => {
@@ -1044,6 +1137,7 @@ fn dyn_reloc_width(arch: Arch, r_type: u32, sym: Option<&ResolvedDynSym>) -> Res
 
 fn parse_gnu_property_notes(data: &[u8], props: &mut GnuProperties) -> Result<(), String> {
     let mut off = 0usize;
+    let mut saw_gnu_prop_note = false;
     while off < data.len() {
         if off + 12 > data.len() {
             return Err("truncated .note.gnu.property note header".to_owned());
@@ -1060,7 +1154,12 @@ fn parse_gnu_property_notes(data: &[u8], props: &mut GnuProperties) -> Result<()
         let desc =
             data.get(desc_start..desc_end).ok_or("truncated note desc in .note.gnu.property")?;
         if ntype == NT_GNU_PROPERTY_TYPE_0 && name == b"GNU\0" {
+            if saw_gnu_prop_note {
+                return Err("duplicate NT_GNU_PROPERTY_TYPE_0 note in PT_GNU_PROPERTY".to_owned());
+            }
+            saw_gnu_prop_note = true;
             let mut poff = 0usize;
+            let mut prev_pr_type: Option<u32> = None;
             while poff < desc.len() {
                 if poff + 8 > desc.len() {
                     return Err("truncated GNU property entry header".to_owned());
@@ -1068,24 +1167,50 @@ fn parse_gnu_property_notes(data: &[u8], props: &mut GnuProperties) -> Result<()
                 let pr_type = read_u32(desc, poff)?;
                 let pr_datasz =
                     usize::try_from(read_u32(desc, poff + 4)?).map_err(|_| "pr_datasz overflow")?;
+                if let Some(prev) = prev_pr_type {
+                    if pr_type <= prev {
+                        return Err(format!(
+                            "unsorted or duplicate GNU property pr_type 0x{pr_type:x} after 0x{prev:x}"
+                        ));
+                    }
+                }
+                prev_pr_type = Some(pr_type);
                 let pdata_start = poff + 8;
                 let pdata_end =
                     pdata_start.checked_add(pr_datasz).ok_or("property data overflow")?;
                 let pdata =
                     desc.get(pdata_start..pdata_end).ok_or("truncated GNU property data")?;
-                if pr_type == GNU_PROPERTY_X86_FEATURE_1_AND && pr_datasz == 4 {
-                    let bits = read_u32(pdata, 0)?;
-                    props.x86_ibt |= (bits & GNU_PROPERTY_X86_FEATURE_1_IBT) != 0;
-                    props.x86_shstk |= (bits & GNU_PROPERTY_X86_FEATURE_1_SHSTK) != 0;
-                } else if pr_type == GNU_PROPERTY_AARCH64_FEATURE_1_AND && pr_datasz == 4 {
-                    let bits = read_u32(pdata, 0)?;
-                    props.aarch64_bti |= (bits & GNU_PROPERTY_AARCH64_FEATURE_1_BTI) != 0;
-                    props.aarch64_pac |= (bits & GNU_PROPERTY_AARCH64_FEATURE_1_PAC) != 0;
+                let next_poff = align_up(pdata_end, 8)?;
+                if next_poff > desc.len() {
+                    return Err("truncated padding in GNU property entry".to_owned());
                 }
-                poff = align_up(pdata_end, 8)?;
+                if pr_type == GNU_PROPERTY_X86_FEATURE_1_AND {
+                    if pr_datasz != 4 {
+                        return Err(format!(
+                            "invalid GNU_PROPERTY_X86_FEATURE_1_AND pr_datasz {pr_datasz} (expected 4)"
+                        ));
+                    }
+                    let bits = read_u32(pdata, 0)?;
+                    props.x86_ibt = (bits & GNU_PROPERTY_X86_FEATURE_1_IBT) != 0;
+                    props.x86_shstk = (bits & GNU_PROPERTY_X86_FEATURE_1_SHSTK) != 0;
+                } else if pr_type == GNU_PROPERTY_AARCH64_FEATURE_1_AND {
+                    if pr_datasz != 4 {
+                        return Err(format!(
+                            "invalid GNU_PROPERTY_AARCH64_FEATURE_1_AND pr_datasz {pr_datasz} (expected 4)"
+                        ));
+                    }
+                    let bits = read_u32(pdata, 0)?;
+                    props.aarch64_bti = (bits & GNU_PROPERTY_AARCH64_FEATURE_1_BTI) != 0;
+                    props.aarch64_pac = (bits & GNU_PROPERTY_AARCH64_FEATURE_1_PAC) != 0;
+                }
+                poff = next_poff;
             }
         }
-        off = align_up(desc_end, 8)?;
+        let next_off = align_up(desc_end, 8)?;
+        if next_off > data.len() {
+            return Err("truncated padding after note in PT_GNU_PROPERTY".to_owned());
+        }
+        off = next_off;
     }
     Ok(())
 }
@@ -1094,7 +1219,7 @@ fn parse_dyn_rela_slice(
     data: &[u8],
     source: &str,
     arch: Arch,
-    resolve: &dyn Fn(u32) -> Result<Option<ResolvedDynSym>, String>,
+    resolve: &dyn Fn(u32) -> Result<Option<DynSymInfo>, String>,
     out: &mut Vec<DynReloc>,
 ) -> Result<(), String> {
     let count = data.len() / ELF64_RELA_SIZE;
@@ -1116,7 +1241,7 @@ fn parse_dyn_rela_slice(
             r_addend,
             width,
             from_relr: false,
-            sym_name: sym.and_then(|s| s.name),
+            sym_info: sym,
             source: source.to_owned(),
         });
     }
@@ -1127,7 +1252,7 @@ fn parse_dyn_rel_slice(
     data: &[u8],
     source: &str,
     arch: Arch,
-    resolve: &dyn Fn(u32) -> Result<Option<ResolvedDynSym>, String>,
+    resolve: &dyn Fn(u32) -> Result<Option<DynSymInfo>, String>,
     out: &mut Vec<DynReloc>,
 ) -> Result<(), String> {
     let count = data.len() / ELF64_REL_SIZE;
@@ -1148,7 +1273,7 @@ fn parse_dyn_rel_slice(
             r_addend: 0,
             width,
             from_relr: false,
-            sym_name: sym.and_then(|s| s.name),
+            sym_info: sym,
             source: source.to_owned(),
         });
     }
@@ -1175,7 +1300,7 @@ fn parse_dyn_relr_slice(
                 r_addend: 0,
                 width: 8,
                 from_relr: true,
-                sym_name: None,
+                sym_info: None,
                 source: source.to_owned(),
             });
             where_va = Some(entry.checked_add(8).ok_or("DT_RELR base address overflow")?);
@@ -1191,7 +1316,7 @@ fn parse_dyn_relr_slice(
                         r_addend: 0,
                         width: 8,
                         from_relr: true,
-                        sym_name: None,
+                        sym_info: None,
                         source: source.to_owned(),
                     });
                 }
@@ -1249,6 +1374,7 @@ fn parse_symtab_kind(
         let off = i * ELF64_SYM_SIZE;
         let st_name = read_u32(sym_bytes, off)?;
         let st_info = sym_bytes[off + 4];
+        let st_other = sym_bytes[off + 5];
         let raw_shndx = read_u16(sym_bytes, off + 6)?;
         let st_shndx = if raw_shndx == SHN_XINDEX {
             let table =
@@ -1260,7 +1386,16 @@ fn parse_symtab_kind(
         let st_value = read_u64(sym_bytes, off + 8)?;
         let st_size = read_u64(sym_bytes, off + 16)?;
         let name = read_cstr(str_bytes, st_name)?;
-        out.push(Symbol { index: i, name, st_info, raw_shndx, st_shndx, st_value, st_size });
+        out.push(Symbol {
+            index: i,
+            name,
+            st_info,
+            st_other,
+            raw_shndx,
+            st_shndx,
+            st_value,
+            st_size,
+        });
     }
     Ok(out)
 }
