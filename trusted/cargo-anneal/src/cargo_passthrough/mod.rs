@@ -6,11 +6,13 @@
 // This file may not be copied, modified, or distributed except according to
 // those terms.
 
-//! Cargo invocation recording, configuration, caching, and verification.
+//! Cargo invocation recording, configuration, caching, and passthrough.
 
 pub mod cache;
 pub mod config;
+pub mod flags;
 pub mod joiner;
+pub mod json_diag;
 pub mod recorder;
 pub mod runner;
 

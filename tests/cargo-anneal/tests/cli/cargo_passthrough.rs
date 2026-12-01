@@ -354,3 +354,86 @@ fn verify_cargo_claim_cache_hits_and_invalidates_across_edits() {
     assert_eq!(r3.cache_misses, 1);
     assert_eq!(calls.load(Ordering::SeqCst), 2);
 }
+
+#[test]
+fn passthrough_curated_verbs_json_stream_keep_going_and_clippy() {
+    let ws = tempfile::tempdir().unwrap();
+    let target_dir = ws.path().join("target");
+    fs::write(
+        ws.path().join("Cargo.toml"),
+        "[package]\nname = \"pt-demo\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    )
+    .unwrap();
+    fs::create_dir_all(ws.path().join("src")).unwrap();
+    fs::write(
+        ws.path().join("src/lib.rs"),
+        "pub fn ok(x: u32) -> u32 { x }\n#[test]\nfn emits_marker() { println!(\"RAN_TEST_MARKER\"); }\n",
+    )
+    .unwrap();
+
+    // Non-allowlisted Cargo verbs fail closed cleanly with exit 2.
+    let bad = Command::new(test_bin()).args(["doc"]).output().unwrap();
+    assert_eq!(bad.status.code(), Some(2));
+    assert!(
+        String::from_utf8_lossy(&bad.stderr).contains("curated passthrough allowlist"),
+        "stderr: {}",
+        String::from_utf8_lossy(&bad.stderr)
+    );
+
+    // `check --message-format=json` with `--anneal-keep-going` keeps stdout
+    // as clean Cargo NDJSON lines and exits 3 when verification fails/missing.
+    let out_json = Command::new(test_bin())
+        .args(["check", "--manifest-path"])
+        .arg(ws.path().join("Cargo.toml"))
+        .args(["--message-format=json", "--anneal-keep-going", "--target-dir"])
+        .arg(&target_dir)
+        .output()
+        .unwrap();
+    assert_eq!(out_json.status.code(), Some(3));
+    let stdout_str = String::from_utf8(out_json.stdout).unwrap();
+    assert!(!stdout_str.trim().is_empty());
+    for line in stdout_str.lines() {
+        let obj: serde_json::Value = serde_json::from_str(line).unwrap();
+        assert!(obj.get("reason").is_some(), "expected Cargo JSON line: {line}");
+    }
+
+    // `test` stops fail-closed before executing tests when Anneal is
+    // unconfigured; `--anneal-keep-going` runs tests and still exits 3.
+    let test_blocked = Command::new(test_bin())
+        .args(["test", "--manifest-path"])
+        .arg(ws.path().join("Cargo.toml"))
+        .args(["--target-dir"])
+        .arg(&target_dir)
+        .args(["--", "--nocapture"])
+        .output()
+        .unwrap();
+    assert_eq!(test_blocked.status.code(), Some(2));
+    assert!(!String::from_utf8_lossy(&test_blocked.stderr).contains("RAN_TEST_MARKER"));
+
+    let test_kg = Command::new(test_bin())
+        .args(["test", "--anneal-keep-going", "--manifest-path"])
+        .arg(ws.path().join("Cargo.toml"))
+        .args(["--target-dir"])
+        .arg(&target_dir)
+        .args(["--", "--nocapture"])
+        .output()
+        .unwrap();
+    assert_eq!(test_kg.status.code(), Some(3));
+    assert!(
+        String::from_utf8_lossy(&test_kg.stderr).contains("RAN_TEST_MARKER"),
+        "stderr: {}",
+        String::from_utf8_lossy(&test_kg.stderr)
+    );
+
+    // Sequential `clippy` propagates clippy-driver failure before Anneal.
+    fs::write(ws.path().join("src/lib.rs"), "pub fn bad(x: u32) -> bool { x == x }\n").unwrap();
+    let clippy_err = Command::new(test_bin())
+        .args(["clippy", "--manifest-path"])
+        .arg(ws.path().join("Cargo.toml"))
+        .args(["--target-dir"])
+        .arg(&target_dir)
+        .args(["--", "-D", "clippy::eq_op"])
+        .output()
+        .unwrap();
+    assert_eq!(clippy_err.status.code(), Some(101));
+}

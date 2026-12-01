@@ -156,6 +156,7 @@ fn skill_summary(contents: &str) -> &str {
 enum Action {
     Print { output: String, color: ColorChoice, quiet: bool, verbose: bool },
     Verify { args: Box<verify::VerifyArgs>, color: ColorChoice, quiet: bool, verbose: bool },
+    CargoPassthrough(Box<crate::cargo_passthrough::flags::PassthroughCommand>),
     Inspect { args: Box<inspect::InspectArgs>, color: ColorChoice, quiet: bool, verbose: bool },
     ShardPlan(Box<verify::ShardPlanArgs>),
 }
@@ -256,6 +257,11 @@ fn dispatch(cli: Cli) -> Result<Action, Failure> {
 }
 
 fn parse_action(args: Vec<OsString>) -> Result<Result<Cli, Action>, Failure> {
+    if let Some(cmd) = crate::cargo_passthrough::flags::parse_passthrough_argv(&args).map_err(|e| {
+        Failure::Arguments(Cli::command().error(clap::error::ErrorKind::InvalidValue, e.message))
+    })? {
+        return Ok(Err(Action::CargoPassthrough(Box::new(cmd))));
+    }
     match parse(args) {
         Ok(cli) => Ok(Ok(cli)),
         Err(error)
@@ -308,6 +314,7 @@ pub fn main() -> ExitCode {
         Ok(Action::Verify { args, color, quiet, verbose }) => {
             verify::main(*args, color, quiet, verbose)
         }
+        Ok(Action::CargoPassthrough(cmd)) => verify::main_passthrough(*cmd),
         Ok(Action::Inspect { args, color, quiet, verbose }) => {
             inspect::main(*args, color, quiet, verbose)
         }
@@ -355,7 +362,10 @@ mod tests {
     fn output(action: Action) -> String {
         match action {
             Action::Print { output, .. } => output,
-            Action::Verify { .. } | Action::Inspect { .. } | Action::ShardPlan(_) => {
+            Action::Verify { .. }
+            | Action::CargoPassthrough(_)
+            | Action::Inspect { .. }
+            | Action::ShardPlan(_) => {
                 panic!("expected printable output")
             }
         }

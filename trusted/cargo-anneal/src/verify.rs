@@ -6760,7 +6760,7 @@ fn run_cargo_subcommand<Out: std::io::Write + Send, ErrOut: std::io::Write + Sen
 ) -> ExitCode {
     use crate::cargo_passthrough::{
         cache::ToolFingerprint,
-        runner::{CargoVerifyOptions, UnitRunResult, run_cargo_verify},
+        runner::{CargoVerifyOptions, run_cargo_verify},
     };
 
     if let Some(ro) = receipt_out {
@@ -6807,46 +6807,7 @@ fn run_cargo_subcommand<Out: std::io::Write + Send, ErrOut: std::io::Write + Sen
     });
 
     let outcome = run_cargo_verify(&opts, tools_fp.as_ref(), |unit| {
-        let req: Request = serde_json::from_value(unit.request_json.clone()).map_err(|e| {
-            crate::core::Failure::operational("request", format!("malformed unit request: {e}"))
-        })?;
-        let mut merged_unstable = args.allow_unstable_feature.clone();
-        for f in &unit.allow_unstable_features {
-            if !merged_unstable.contains(f) {
-                merged_unstable.push(f.clone());
-            }
-        }
-        if !unit.allow_unstable_features.is_empty() && args.allow_unstable_feature.is_empty() {
-            session.write_taint_banner(
-                "TAINTED: unit enables --allow-unstable-feature from anneal.toml",
-            );
-        }
-        let unit_args = unit_verify_args(args, merged_unstable);
-        let stage = verification_stage()
-            .map_err(|e| crate::core::Failure::operational("staging", e.to_string()))?;
-        let mut overwrite_inputs = Vec::new();
-        match run_with_request(
-            &unit_args,
-            stage.path(),
-            None,
-            session,
-            &mut overwrite_inputs,
-            Some((req, unit.base_dir.clone())),
-        ) {
-            Ok(VerifyOutcome::Receipt(receipt)) => Ok(UnitRunResult::Verified(receipt)),
-            Ok(VerifyOutcome::FastCheckDevOnly(summary)) => Ok(UnitRunResult::FastCheckDevOnly {
-                crate_name: summary.crate_name,
-                sandbox: summary.elaboration_sandbox.to_owned(),
-            }),
-            Err(failure) => {
-                let err = if failure_exit_code(failure.status) == 1 {
-                    crate::core::Failure::policy(failure.phase, failure.detail)
-                } else {
-                    crate::core::Failure::operational(failure.phase, failure.detail)
-                };
-                Err(err)
-            }
-        }
+        verify_passthrough_unit(args, session, unit, true)
     });
 
     let report = match outcome {
@@ -6928,6 +6889,155 @@ fn run_cargo_subcommand<Out: std::io::Write + Send, ErrOut: std::io::Write + Sen
         }
     };
     finish_with_writers(session, primary.as_bytes(), exit_code)
+}
+
+pub(crate) fn main_passthrough(
+    cmd: crate::cargo_passthrough::flags::PassthroughCommand,
+) -> ExitCode {
+    use crate::cargo_passthrough::{
+        cache::ToolFingerprint,
+        runner::run_cargo_passthrough,
+    };
+    use std::io::Write as _;
+
+    let unit_base_args = VerifyArgs {
+        request: None,
+        manifest_path: None,
+        proof_dir: None,
+        panic: None,
+        overflow_checks: false,
+        select: Vec::new(),
+        instantiate: Vec::new(),
+        exclude_trait: Vec::new(),
+        features: Vec::new(),
+        all_features: false,
+        no_default_features: false,
+        capture: cmd.anneal.capture.clone(),
+        lean: cmd.anneal.lean.clone(),
+        sysroot: cmd.anneal.sysroot.clone(),
+        artifacts: None,
+        format: cmd.anneal.format.unwrap_or(VerifyFormat::Human),
+        receipt_out: None,
+        export_lean_lib: false,
+        overwrite_artifacts: false,
+        allow_unpinned_lean: false,
+        allow_unsandboxed_elaboration: false,
+        allow_sorry_in_proof: false,
+        paranoid_quorum: false,
+        allow_unstable_feature: cmd.anneal.allow_unstable_features.clone(),
+        lean_memory_mb: None,
+        max_inspector_output_bytes: crate::sandbox::DEFAULT_MAX_INSPECTOR_RESULT_BYTES,
+        child_timeout_secs: crate::sandbox::DEFAULT_CHILD_TIMEOUT.as_secs(),
+        no_cache: cmd.anneal.no_cache,
+        no_rebuild_bundled: false,
+        olean_cache_dir: cmd.anneal.olean_cache_dir.clone(),
+        prebuilt_dir: cmd.anneal.prebuilt_dir.clone(),
+        shard: ShardArgs {
+            shard_min_bodies: crate::shard::DEFAULT_SHARD_MIN_BODIES,
+            shard_max_bodies: crate::shard::DEFAULT_SHARD_MAX_BODIES,
+            shard_max_ast_nodes: crate::shard::DEFAULT_SHARD_MAX_AST_NODES,
+        },
+        verify_shard_plan: None,
+        fast_check: cmd.anneal.fast_check,
+        command: None,
+    };
+
+    let (mut session, _) = OutputSession::live(
+        ColorChoice::Auto,
+        false,
+        false,
+        cmd.anneal.format.unwrap_or(VerifyFormat::Human),
+    );
+    let tools_fp = select_tools(&unit_base_args).ok().and_then(|tools| {
+        let cap_sha = crate::sys_util::SafeFs::sha256_file_deref(&tools.capture, "cache").ok()?;
+        let lean_id = tools
+            .lean
+            .as_deref()
+            .and_then(|p| crate::sys_util::SafeFs::sha256_file_deref(p, "cache").ok())
+            .unwrap_or_else(|| "default".to_owned());
+        Some(ToolFingerprint {
+            capture_sha256: cap_sha,
+            lean_id,
+            sysroot_id: tools.sysroot.as_deref().map(|p| p.to_string_lossy().into_owned()),
+            prebuilt_id: tools.prebuilt_dir.as_deref().and_then(|dir| {
+                crate::sys_util::SafeFs::sha256_file_deref(&dir.join("manifest.json"), "cache")
+                    .ok()
+            }),
+        })
+    });
+
+    let mut out = std::io::stdout();
+    let mut err = std::io::stderr();
+    match run_cargo_passthrough(&cmd, tools_fp.as_ref(), &mut out, &mut err, |unit| {
+        verify_passthrough_unit(&unit_base_args, &mut session, unit, false)
+    }) {
+        Ok(outcome) => {
+            if !cmd.caller_requests_json
+                && cmd.anneal.format == Some(VerifyFormat::Json)
+                && let Some(report) = &outcome.report
+            {
+                let _ = writeln!(out, "{}", serde_json::to_string_pretty(report).unwrap());
+            }
+            ExitCode::from(outcome.exit_code)
+        }
+        Err(failure) => {
+            let _ = writeln!(err, "error: {}", failure.message);
+            ExitCode::from(u8::try_from(failure.code).unwrap_or(2))
+        }
+    }
+}
+
+fn verify_passthrough_unit<Out: std::io::Write + Send, ErrOut: std::io::Write + Send>(
+    base_args: &VerifyArgs,
+    session: &mut OutputSession<Out, ErrOut>,
+    unit: &crate::cargo_passthrough::config::ResolvedUnit,
+    emit_taint_banner: bool,
+) -> std::result::Result<crate::cargo_passthrough::runner::UnitRunResult, crate::core::Failure> {
+    use crate::cargo_passthrough::runner::UnitRunResult;
+
+    let req: Request = serde_json::from_value(unit.request_json.clone()).map_err(|e| {
+        crate::core::Failure::operational("request", format!("malformed unit request: {e}"))
+    })?;
+    let mut merged_unstable = base_args.allow_unstable_feature.clone();
+    for f in &unit.allow_unstable_features {
+        if !merged_unstable.contains(f) {
+            merged_unstable.push(f.clone());
+        }
+    }
+    if emit_taint_banner
+        && !unit.allow_unstable_features.is_empty()
+        && base_args.allow_unstable_feature.is_empty()
+    {
+        session.write_taint_banner(
+            "TAINTED: unit enables --allow-unstable-feature from anneal.toml",
+        );
+    }
+    let unit_args = unit_verify_args(base_args, merged_unstable);
+    let stage = verification_stage()
+        .map_err(|e| crate::core::Failure::operational("staging", e.to_string()))?;
+    let mut overwrite_inputs = Vec::new();
+    match run_with_request(
+        &unit_args,
+        stage.path(),
+        None,
+        session,
+        &mut overwrite_inputs,
+        Some((req, unit.base_dir.clone())),
+    ) {
+        Ok(VerifyOutcome::Receipt(receipt)) => Ok(UnitRunResult::Verified(receipt)),
+        Ok(VerifyOutcome::FastCheckDevOnly(summary)) => Ok(UnitRunResult::FastCheckDevOnly {
+            crate_name: summary.crate_name,
+            sandbox: summary.elaboration_sandbox.to_owned(),
+        }),
+        Err(failure) => {
+            let err = if failure_exit_code(failure.status) == 1 {
+                crate::core::Failure::policy(failure.phase, failure.detail)
+            } else {
+                crate::core::Failure::operational(failure.phase, failure.detail)
+            };
+            Err(err)
+        }
+    }
 }
 
 fn unit_verify_args(parent: &VerifyArgs, allow_unstable_feature: Vec<String>) -> VerifyArgs {
