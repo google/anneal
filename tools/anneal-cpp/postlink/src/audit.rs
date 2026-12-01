@@ -1007,16 +1007,22 @@ fn audit_one_symbol(
             }
         };
 
-    // Locate symbol in linked ELF.
-    let linked_matches: Vec<&Symbol> =
-        linked.symbols.iter().filter(|s| s.name == entry.name && s.is_defined()).collect();
+    // Locate symbol in linked ELF with matching local/global binding parity.
+    let obj_is_local = obj_sym.bind() == STB_LOCAL;
+    let linked_matches: Vec<&Symbol> = linked
+        .symbols
+        .iter()
+        .filter(|s| {
+            s.name == entry.name && s.is_defined() && (s.bind() == STB_LOCAL) == obj_is_local
+        })
+        .collect();
     if linked_matches.len() != 1 {
         push_finding(
             findings,
             "SYMBOL_MISSING_IN_LINKED",
             Some(&entry.name),
             format!(
-                "expected 1 defined linked symbol `{}`, found {}",
+                "expected 1 defined linked symbol `{}` with matching binding, found {}",
                 entry.name,
                 linked_matches.len()
             ),
@@ -1047,55 +1053,65 @@ fn audit_one_symbol(
         return sym_fail(&entry.name, obj_label, Some(linked_va), obj_sym.st_size);
     }
 
-    // If `.dynsym` (verified byte-identical to `DT_SYMTAB`) exports
-    // `entry.name`, require a single defined non-IFUNC entry matching the
-    // audited `.symtab` VA and size so dynamic callers cannot be redirected.
-    let dyn_matches: Vec<&Symbol> =
-        linked.dynsyms.iter().filter(|s| s.name == entry.name).collect();
-    if dyn_matches.len() > 1 {
-        push_finding(
-            findings,
-            "DYNSYM_MISMATCH",
-            Some(&entry.name),
-            format!(
-                "dynamic symbol table contains {} duplicate entries for `{}`",
-                dyn_matches.len(),
-                entry.name
-            ),
-        );
-        return sym_fail(&entry.name, obj_label, Some(linked_va), obj_sym.st_size);
-    }
-    if let Some(dsym) = dyn_matches.first() {
-        if dsym.sym_type() == STT_GNU_IFUNC {
-            push_finding(
-                findings,
-                "SYMBOL_IFUNC_FORBIDDEN",
-                Some(&entry.name),
-                format!("dynamic symbol `{}` is STT_GNU_IFUNC (forbidden)", entry.name),
-            );
-            return sym_fail(&entry.name, obj_label, Some(linked_va), obj_sym.st_size);
-        }
-        if !dsym.is_defined() || dsym.st_value != linked_va || dsym.st_size != obj_sym.st_size {
+    // For non-local symbols, if `.dynsym` (verified byte-identical to
+    // `DT_SYMTAB`) exports `entry.name`, require a single defined non-local
+    // non-IFUNC entry matching the audited `.symtab` VA and size so dynamic
+    // callers cannot be redirected. (`STB_LOCAL` symbols are never exported
+    // in `.dynsym`; any overlapping `.dynsym` entry is caught by ICF below.)
+    if !obj_is_local {
+        let dyn_matches: Vec<&Symbol> =
+            linked.dynsyms.iter().filter(|s| s.name == entry.name).collect();
+        if dyn_matches.len() > 1 {
             push_finding(
                 findings,
                 "DYNSYM_MISMATCH",
                 Some(&entry.name),
                 format!(
-                    "dynamic symbol `{}` (defined={}, va=0x{:x}, size={}) disagrees with \
-                     audited .symtab symbol (va=0x{linked_va:x}, size={})",
-                    entry.name,
-                    dsym.is_defined(),
-                    dsym.st_value,
-                    dsym.st_size,
-                    obj_sym.st_size
+                    "dynamic symbol table contains {} duplicate entries for `{}`",
+                    dyn_matches.len(),
+                    entry.name
                 ),
             );
             return sym_fail(&entry.name, obj_label, Some(linked_va), obj_sym.st_size);
         }
+        if let Some(dsym) = dyn_matches.first() {
+            if dsym.sym_type() == STT_GNU_IFUNC {
+                push_finding(
+                    findings,
+                    "SYMBOL_IFUNC_FORBIDDEN",
+                    Some(&entry.name),
+                    format!("dynamic symbol `{}` is STT_GNU_IFUNC (forbidden)", entry.name),
+                );
+                return sym_fail(&entry.name, obj_label, Some(linked_va), obj_sym.st_size);
+            }
+            if !dsym.is_defined()
+                || dsym.bind() == STB_LOCAL
+                || dsym.st_value != linked_va
+                || dsym.st_size != obj_sym.st_size
+            {
+                push_finding(
+                    findings,
+                    "DYNSYM_MISMATCH",
+                    Some(&entry.name),
+                    format!(
+                        "dynamic symbol `{}` (defined={}, bind={}, va=0x{:x}, size={}) \
+                         disagrees with audited .symtab symbol (va=0x{linked_va:x}, size={})",
+                        entry.name,
+                        dsym.is_defined(),
+                        dsym.bind(),
+                        dsym.st_value,
+                        dsym.st_size,
+                        obj_sym.st_size
+                    ),
+                );
+                return sym_fail(&entry.name, obj_label, Some(linked_va), obj_sym.st_size);
+            }
+        }
     }
 
     // Check `--icf` / tail-merge overlap against verified symbols, `.symtab`,
-    // and `.dynsym` (including `STT_NOTYPE`, zero-size, and `STT_GNU_IFUNC`).
+    // and `.dynsym` (including `STT_NOTYPE`, zero-size, `STT_GNU_IFUNC`, and
+    // same-named symbols with mismatched local/global binding).
     let Some(linked_end) = linked_va.checked_add(linked_sym.st_size) else {
         push_finding(
             findings,
@@ -1121,17 +1137,30 @@ fn audit_one_symbol(
     }
     verified_ranges.push((linked_va, linked_end, entry.name.clone()));
 
+    let mut saw_self_symtab = false;
+    let mut saw_self_dynsym = false;
     let mut reported_aliases = BTreeSet::new();
     for (other, from_dynsym) in
         linked.symbols.iter().map(|s| (s, false)).chain(linked.dynsyms.iter().map(|s| (s, true)))
     {
         if !other.is_defined()
             || other.name.is_empty()
-            || other.name == entry.name
             || matches!(other.sym_type(), STT_SECTION | STT_FILE)
             || is_aarch64_mapping_symbol(linked.header.arch, other, from_dynsym)
         {
             continue;
+        }
+        let is_exact_self = other.name == entry.name
+            && (other.bind() == STB_LOCAL) == obj_is_local
+            && !(from_dynsym && obj_is_local)
+            && other.st_value == linked_va
+            && other.st_size == linked_sym.st_size;
+        if is_exact_self {
+            let slot = if from_dynsym { &mut saw_self_dynsym } else { &mut saw_self_symtab };
+            if !*slot {
+                *slot = true;
+                continue;
+            }
         }
         let overlaps = if other.st_size == 0 {
             other.st_value >= linked_va && other.st_value < linked_end
@@ -1139,7 +1168,7 @@ fn audit_one_symbol(
             let other_end = other.st_value.saturating_add(other.st_size);
             other.st_value < linked_end && linked_va < other_end
         };
-        if overlaps && reported_aliases.insert((other.name.clone(), other.st_value)) {
+        if overlaps && reported_aliases.insert((other.name.clone(), other.st_value, from_dynsym)) {
             push_finding(
                 findings,
                 "ICF_ALIASING",
@@ -1580,7 +1609,7 @@ fn verify_x86_got_slot(
     let expected_direct =
         resolve_direct_symbol_va(linked, obj, obj_sym, target_sym, 0, 0, linked_va);
     let rodata_origin = resolve_rodata_origin(obj_idx, obj, objects, target_sym);
-    let is_rodata_target = matches!(rodata_origin, RodataOrigin::Found { .. });
+    let is_rodata_target = !matches!(rodata_origin, RodataOrigin::None);
     let linked_defines_sym = linked
         .symbols
         .iter()
@@ -1840,10 +1869,8 @@ fn audit_aarch64_relocs(
                 let resolved = resolve_direct_symbol_va(
                     linked, obj, obj_sym, target_sym, r.r_addend, 0, linked_va,
                 );
-                let is_ro = matches!(
-                    resolve_rodata_origin(obj_idx, obj, objects, target_sym),
-                    RodataOrigin::Found { .. }
-                );
+                let ro_origin = resolve_rodata_origin(obj_idx, obj, objects, target_sym);
+                let is_ro = !matches!(ro_origin, RodataOrigin::None);
                 if let Some(expected_va) = resolved {
                     if target_page != (expected_va & !0xfffu64) {
                         push_finding(
@@ -1940,7 +1967,7 @@ fn audit_aarch64_relocs(
         let resolved =
             resolve_direct_symbol_va(linked, obj, obj_sym, target_sym, r.r_addend, 0, linked_va);
         let ro_origin = resolve_rodata_origin(obj_idx, obj, objects, target_sym);
-        let is_ro = matches!(ro_origin, RodataOrigin::Found { .. });
+        let is_ro = !matches!(ro_origin, RodataOrigin::None);
 
         if let Some(expected_va) = resolved {
             if imm12 != (expected_va & 0xfff) {
@@ -2003,24 +2030,28 @@ fn audit_aarch64_relocs(
         }
     }
 
-    // Fail closed if an ADRP targeted `.rodata` without a checked LO12 pair.
+    // Fail closed if an ADRP targeted `.rodata` (including ambiguous
+    // cross-object `.rodata`) without a checked LO12 pair.
     for &(r_sym, addend) in adrp_pages.keys() {
         if !lo12_seen.contains(&(r_sym, addend)) {
             if let Some(target_sym) = obj.symbols.get(r_sym as usize) {
-                if matches!(
-                    resolve_rodata_origin(obj_idx, obj, objects, target_sym),
-                    RodataOrigin::Found { .. }
-                ) {
-                    push_finding(
-                        findings,
-                        "RODATA_UNRESOLVABLE",
-                        Some(sym_name),
-                        format!(
-                            "AArch64 ADRP targeting .rodata symbol `{}` has no paired \
-                             ADD_ABS_LO12_NC",
-                            target_sym.name
-                        ),
-                    );
+                match resolve_rodata_origin(obj_idx, obj, objects, target_sym) {
+                    RodataOrigin::Found { .. } => {
+                        push_finding(
+                            findings,
+                            "RODATA_UNRESOLVABLE",
+                            Some(sym_name),
+                            format!(
+                                "AArch64 ADRP targeting .rodata symbol `{}` has no paired \
+                                 ADD_ABS_LO12_NC",
+                                target_sym.name
+                            ),
+                        );
+                    }
+                    RodataOrigin::Ambiguous(msg) => {
+                        push_finding(findings, "RODATA_UNRESOLVABLE", Some(sym_name), msg);
+                    }
+                    RodataOrigin::None => {}
                 }
             }
         }
@@ -2440,8 +2471,11 @@ fn record_and_check_rodata_origin_overlap(
     for prev in verified_rodata_ranges.iter() {
         if linked_va < prev.linked_end && prev.linked_va < ro_end {
             let same_sec = prev.obj_idx == obj_idx && prev.shndx == shndx;
-            let rigid_same_base =
-                prev.linked_va.checked_sub(prev.obj_off) == linked_va.checked_sub(obj_off);
+            let rigid_same_base = prev
+                .linked_va
+                .checked_sub(prev.obj_off)
+                .zip(linked_va.checked_sub(obj_off))
+                .is_some_and(|(a, b)| a == b);
             let prelink_overlap = obj_off < prev.obj_off.saturating_add(prev.len)
                 && prev.obj_off < obj_off.saturating_add(len);
             if !(same_sec && rigid_same_base && prelink_overlap) {
