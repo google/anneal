@@ -109,44 +109,91 @@ fn unstable_feature_name_boundaries_and_flag_conflicts_reject_exit_2() {
     let dir = tempfile::tempdir().unwrap();
     let d = dir.path();
     std::fs::write(d.join("lib.rs"), b"pub fn id() {}\n").unwrap();
-    let chk = |args: &[&str]| {
-        let out = command(Route::Direct, d).args(args).output().unwrap();
-        assert_result(&out, 2, "", "error:");
+    let chk_with = |args: &[&str], with_lean: bool, want: &str| {
+        assert_eq!(args.first(), Some(&"verify"), "{args:?}");
+        let mut cmd = command(Route::Direct, d);
+        cmd.arg("verify");
+        #[cfg(not(feature = "setup"))]
+        {
+            cmd.args(["--capture", "cap", "--sysroot", "sys"]);
+            if with_lean {
+                cmd.args(["--lean", "lean"]);
+            }
+        }
+        #[cfg(feature = "setup")]
+        let _ = with_lean;
+        let out = cmd.args(&args[1..]).output().unwrap();
+        assert_result(&out, 2, "", want);
         assert!(out.stdout.is_empty(), "{args:?}");
     };
-    for args in [
-        &["verify", "--crate-name", "", "--request", "r"][..],
-        &["verify", "--format", "xml", "--request", "r"],
+    let chk = |args: &[&str], want: &str| chk_with(args, true, want);
+    chk_with(
         &["verify", "--allow-unpinned-lean", "--request", "r"],
-        &["verify", "--fast-check", "--format", "json", "--request", "r"],
-        &["verify", "--fast-check", "--receipt-out", "o", "--request", "r"],
-        &["verify", "--fast-check", "--artifacts", "a", "--request", "r"],
-        &["verify", "--fast-check", "--paranoid-quorum", "--request", "r"],
+        false,
+        "`--allow-unpinned-lean` requires an explicit `--lean <BIN>` path",
+    );
+    for (args, want) in [
+        (&["verify", "--format", "xml", "--request", "r"][..], "invalid value 'xml'"),
+        (
+            &["verify", "--fast-check", "--format", "json", "--request", "r"],
+            "`--fast-check` is unverified dev-only mode and cannot be used with `--format json`",
+        ),
+        (
+            &["verify", "--fast-check", "--receipt-out", "o", "--request", "r"],
+            "the argument '--fast-check' cannot be used with '--receipt-out <PATH>'",
+        ),
+        (
+            &["verify", "--fast-check", "--artifacts", "a", "--request", "r"],
+            "the argument '--fast-check' cannot be used with '--artifacts <ARTIFACTS>'",
+        ),
+        (
+            &["verify", "--fast-check", "--paranoid-quorum", "--request", "r"],
+            "the argument '--fast-check' cannot be used with '--paranoid-quorum'",
+        ),
     ] {
-        chk(args);
+        chk(args, want);
     }
     let tail = ["--spec-file", "S=S.lean", "--proof-file", "P=P.lean"];
-    chk(&[&["verify", "rustc", "lib.rs", "--crate-name", ""][..], &tail].concat());
-    for (pre, mid) in [
-        (&["verify", "--request", "r"][..], &[][..]),
-        (&["verify"][..], &["--stdlib-crate", "alloc"][..]),
-        (&["verify"][..], &["--edition", "2012"][..]),
-        (&["verify"][..], &["--crate-type", "dylib"][..]),
-        (&["verify"][..], &["--panic", "weird"][..]),
-        (&["verify"][..], &["--spec-file", "S=S.lean"][..]),
-        (&["verify"][..], &["--env", "K=1", "--env", "K=2"][..]),
-        (&["verify", "--no-cache"][..], &["--no-rebuild-bundled"][..]),
-        (&["verify", "--no-cache"][..], &["--olean-cache-dir", "c"][..]),
-        (&["verify", "--no-cache"][..], &["--prebuilt-dir", "p"][..]),
+    chk(
+        &[&["verify", "rustc", "lib.rs", "--crate-name", ""][..], &tail].concat(),
+        "--crate-name must not be empty",
+    );
+    for (pre, mid, want) in [
+        (&["verify", "--request", "r"][..], &[][..], "cannot be used with the `rustc` subcommand"),
+        (&["verify"][..], &["--stdlib-crate", "alloc"][..], "invalid value 'alloc'"),
+        (&["verify"][..], &["--edition", "2012"][..], "invalid value '2012'"),
+        (&["verify"][..], &["--crate-type", "dylib"][..], "invalid value 'dylib'"),
+        (&["verify"][..], &["--panic", "weird"][..], "invalid value 'weird'"),
+        (
+            &["verify"][..],
+            &["--spec-file", "S=S.lean"][..],
+            "duplicate Lean module `S` across --spec-file/--proof-file",
+        ),
+        (&["verify"][..], &["--env", "K=1", "--env", "K=2"][..], "duplicate --env binding for `K`"),
+        (
+            &["verify", "--no-cache"][..],
+            &["--no-rebuild-bundled"][..],
+            "`--no-cache` and `--no-rebuild-bundled` cannot be used together",
+        ),
+        (
+            &["verify", "--no-cache"][..],
+            &["--olean-cache-dir", "c"][..],
+            "`--no-cache` and `--olean-cache-dir` cannot be used together",
+        ),
+        (
+            &["verify", "--no-cache"][..],
+            &["--prebuilt-dir", "p"][..],
+            "`--no-cache` and `--prebuilt-dir` cannot be used together",
+        ),
     ] {
         let mut v = Vec::from(pre);
         v.extend_from_slice(&["rustc", "lib.rs", "--crate-name", "d"]);
         v.extend_from_slice(mid);
         v.extend_from_slice(&tail);
-        chk(&v);
+        chk(&v, want);
     }
     for f in ["", "1feat", "_feat", " doc_cfg", "doc_cfg ", "öc", "doc_Cfg", "a,1b"] {
-        chk(&["verify", "--request", "r", "--allow-unstable-feature", f]);
+        chk(&["verify", "--request", "r", "--allow-unstable-feature", f], "invalid feature name");
     }
 }
 
