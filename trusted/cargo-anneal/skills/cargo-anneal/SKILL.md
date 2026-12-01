@@ -30,6 +30,9 @@ list every bundled topic.
 - Scaling proofs past bounded `execProg`, reducing Lean RSS/timeouts, or
   escaping verification cliffs: use **`proof-scaling`**
   (`cargo anneal skill proof-scaling`).
+- Live machine-readable capabilities, CLI schema, comparisons, FAQ, and recent
+  changes: see `https://anneal.rs/llms.txt` and
+  `https://anneal.rs/capabilities.json`.
 
 ## Run the project's verification
 
@@ -154,8 +157,9 @@ and a zero return for a safe no-argument function in the captured MIR model.
    shipped with `cargo anneal` (`Anneal.MirWp`, `Anneal.LoopInv`,
    `Anneal.BitVec`, `Anneal.LinearArith`, `Anneal.BitTrieLrat`; category guide
    in `cargo anneal skill proof-scaling`, authoritative list in
-   `bundle-manifest.json` under the installed `share/anneal/theory/` dir or
-   `anneal/theory/` checkout), compiled and audited on demand when imported.
+   `share/anneal/theory/bundle-manifest.json` or
+   `https://anneal.rs/capabilities.json`), compiled and audited on demand when
+   imported.
 4. Keep Lean imports tight: import `prelude` plus only targeted `Init.*`
    modules (`~4` imports, `~152 MiB` peak RSS). Monolithic `import Init`
    (`~473 MiB`) fails closed in pinned `verify` unless `--allow-unpinned-lean`

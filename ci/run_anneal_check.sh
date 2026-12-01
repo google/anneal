@@ -351,6 +351,11 @@ case "$MODE" in
     "$PY_BIN" -I -B ./ci/check_minirust_pin.py \
       --repo-root . --check-lean --check-anchors
     "$PY_BIN" -I -B ./ci/check_phase0_tripwires.py --mode tree
+    "$PY_BIN" -I -B ./ci/sync_public_docs.py --check
+    "$PY_BIN" -I -B ./ci/check_skills.py
+    "$PY_BIN" -I -B ./ci/check_docs_hygiene.py
+    "$PY_BIN" -I -B ./ci/build_site_agent_bundle.py \
+      --static-only --check-budget
     "$PY_BIN" -I -B -m unittest discover -s ci -p 'test_*.py' -v
     site_out="$(mktemp -d "${TMPDIR:-/tmp}/anneal-site.XXXXXX")"
     trap 'rm -rf -- "$site_out"' EXIT
@@ -489,6 +494,9 @@ case "$MODE" in
     cargo test --locked --offline -p cargo-anneal --no-default-features \
       "${FULL_OPT_ARGS[@]}" \
       --lib --bin cargo-anneal
+    cargo test --locked --offline -p cargo-anneal \
+      "${FULL_OPT_ARGS[@]}" \
+      --lib cli::tests::cli_schema_matches_checked_in
     cargo nextest run --locked --offline -p cargo-anneal-tests --no-default-features \
       "${FULL_OPT_ARGS[@]}" \
       --no-fail-fast --failure-output immediate \

@@ -23,29 +23,29 @@ Before decomposing a proof, verify the toolchain actually captures the target:
    If `unsupported` or `compiler_failed` appears, stop and report the exact
    unsupported Rust construct rather than refactoring blindly.
 2. Respect host memory budgets: prefer interactive Lean 4 LSP queries (your
-   editor, host `lake serve`, or, in a `google/zerocopy` checkout,
-   `anneal/ci/anneal-lsp` described in `anneal/docs/contributing/anneal-lsp.md`
+   editor, host `lake serve`, or, in a `google/anneal` checkout,
+   `ci/anneal-lsp` described in `docs/contributing/anneal-lsp.md`
    for zero-`lakefile` `request.json` units and in-memory `try` tactic checks
    with no `.lean` edits; once clean, verify the final receipt with
    `cargo anneal verify`) over repeated cold `lake env lean` runs, and do not
-   launch parallel unbounded `lean` builds. In a `google/zerocopy` checkout,
-   wrap CLI `lean` / `lake` / `cargo` invocations in
-   `anneal/ci/anneal-lean-run`; outside a `google/zerocopy` checkout, pass
-   `--lean-memory-mb <MB>` to `cargo anneal` or wrap CLI `lake` / `lean` builds
-   in an OS cgroup memory cap. On delegated
-   `systemd --user` Linux hosts, `ci/anneal-lean-run` reconciles
-   `anneal-workloads.slice` in the user manager's `UnitPath` (`MemoryMax`,
-   `MemoryHigh` at 94%, `MemorySwapMax=0`, `ManagedOOMMemoryPressure=kill` at
-   40% PSI, reloading `systemd --user` on change) and enforces a scope
-   `MemoryMax` / `MemorySwapMax=0` cap (`--memory-max-mb <MB>` overrides that
-   `MemoryMax` and derived `lean -M`, clamped to the slice ceiling on
-   cgroup-capped hosts unless `--unsafe-ignore-cgroup` is passed). Without an
-   active Linux user `systemd` scope (including non-systemd Linux and macOS),
-   `ci/anneal-lean-run` enforces **no** OS memory cap (`--memory-max-mb <MB>`
-   only sets Lean's `-M` allocator flag for direct `lean` and `lake env lean`,
-   not `lake build` or `cargo`). Separately,
-   `cargo anneal verify --lean-memory-mb <MB>` sets `-M` on `cargo-anneal`'s
-   internal Lean runs (subject to its mode floors) regardless of `systemd`.
+   launch parallel unbounded `lean` builds. In a `google/anneal` checkout,
+   wrap CLI `lean` / `lake` / `cargo` invocations in `ci/anneal-lean-run`;
+   outside a `google/anneal` checkout, pass `--lean-memory-mb <MB>` to
+   `cargo anneal` or wrap CLI `lake` / `lean` builds in an OS cgroup memory
+   cap. On delegated `systemd --user` Linux hosts, `ci/anneal-lean-run`
+   reconciles `anneal-workloads.slice` in the user manager's `UnitPath`
+   (`MemoryMax`, `MemoryHigh` at 94%, `MemorySwapMax=0`,
+   `ManagedOOMMemoryPressure=kill` at 40% PSI, reloading `systemd --user` on
+   change) and enforces a scope `MemoryMax` / `MemorySwapMax=0` cap
+   (`--memory-max-mb <MB>` overrides that `MemoryMax` and derived `lean -M`,
+   clamped to the slice ceiling on cgroup-capped hosts unless
+   `--unsafe-ignore-cgroup` is passed). Without an active Linux user `systemd`
+   scope (including non-systemd Linux and macOS), `ci/anneal-lean-run` enforces
+   **no** OS memory cap (`--memory-max-mb <MB>` only sets Lean's `-M` allocator
+   flag for direct `lean` and `lake env lean`, not `lake build` or `cargo`).
+   Separately, `cargo anneal verify --lean-memory-mb <MB>` sets `-M` on
+   `cargo-anneal`'s internal Lean runs (subject to its mode floors) regardless
+   of `systemd`.
 3. Diagnose **Day-2 Rust bugs** first (`cargo-anneal` Step 0): if
    `Expected.lean` reveals a missing guard or bad branch in Rust, fix Rust or
    escalate the spec mismatch before tuning tactics.
@@ -69,58 +69,42 @@ Pick the smallest decomposition matching the code pattern:
 
 Reach first for the bundled `Anneal.*` certificate and lemma libraries shipped
 with `cargo anneal` (`share/anneal/theory/bundle-manifest.json` in an installed
-bundle, or `anneal/theory/bundle-manifest.json` in a `google/zerocopy` source
-checkout), then apply structural representation shifts:
+bundle, or `https://anneal.rs/capabilities.json` under
+`bundled_theory.bundled_modules` for the complete up-to-date list), then apply
+structural representation shifts:
 
-**Bundled cert & lemma modules (shipped with `cargo anneal`):**
-<!-- pass1-bundled-modules:begin -->
-- Zero-manual-WP MIR abstract-interpretation PCC (`AutoProve`, unsigned &
-  signed `i8`..`i128`/`isize`, `bool`, `unit`, Bourdoncle cutpoints):
-  `Anneal.AiPcc`, `Anneal.AiPcc.MirPcc`, `Anneal.AiPcc.MirBridge`,
-  `Anneal.AiPcc.MirTransfer`, `Anneal.AiPcc.ReducedProduct`,
-  `Anneal.AiPcc.Tnum`, `Anneal.AiPcc.WrappedInterval`, `Anneal.AiPcc.BitArith`
+**Core bundled Pass-1 library families (shipped with `cargo anneal`):**
 - Linear arithmetic Farkas certificates (replaces `omega` in Pass 1):
   `Anneal.LinearArith`
-- Bitvector/SAT LRAT certificates and linear `BitVec` offset normalization
-  (replaces `bv_decide` in Pass 1): `Anneal.BitTrieLrat`, `Anneal.BitVec`,
-  `Anneal.BitVecArith`, `Anneal.PureLift.BvLin`
-- Classical law-of-excluded-middle & core `Init` helpers (replaces `by_cases`
-  in Pass 1): `Anneal.ClassicalEm`, `Anneal.InitLemmas`, `Anneal.NatBitwise`
-- MIR WP, step cores, symbolic execution, and envelope soundness:
-  `Anneal.MirWp`, `Anneal.MirWp.Core`, `Anneal.MirWp.Execution`,
-  `Anneal.MirWp.Reflection`, `Anneal.MirWp.Scalars`, `Anneal.MirWp.V2Memory`,
-  `Anneal.MirWp.V2StepShield`, `Anneal.Wp`, `Anneal.Scalar`,
-  `Anneal.MirTotal.Ops`, `Anneal.MirTotal.StepCore`, `Anneal.MirSymExec`,
-  `Anneal.MirSymExec.Bits`, `Anneal.MirSymExecCall`, `Anneal.Framework`,
-  `Anneal.Framework.Link`, `Anneal.Framework.StepWp`, `Anneal.CppEquiv`,
-  `Anneal.PureLift.CppBridge`
-- Loop invariants, byte/chunk layouts, forcing, `whnf`/rewrite firewalls, path
-  trees, and SCC sharding: `Anneal.LoopInv`, `Anneal.LeBytes`,
-  `Anneal.ListChunks`, `Anneal.SpineForce`, `Anneal.Firewall`, `Anneal.PTree`,
-  `Anneal.SccSharding`, `Anneal.SccSharding.BinChunkTree`,
-  `Anneal.SccSharding.InterprocCallModel`
-<!-- pass1-bundled-modules:end -->
+- Bitvector/SAT LRAT certificates and bitvector lemmas (replaces `bv_decide` in
+  Pass 1): `Anneal.BitTrieLrat`, `Anneal.BitVec`, `Anneal.BitVecArith`
+- Classical excluded middle, bitwise arithmetic, and core `Init` helpers
+  (replaces `by_cases` in Pass 1): `Anneal.ClassicalEm`, `Anneal.NatBitwise`,
+  `Anneal.InitLemmas`
+- Reduction firewalls, logarithmic path trees, and eager spine forcing:
+  `Anneal.Firewall`, `Anneal.PTree`, `Anneal.SpineForce`
+- Zero-manual-WP abstract-interpretation PCC, MIR WP/symbolic execution, loop
+  invariants, byte/chunk layouts, and SCC sharding: `Anneal.AiPcc`,
+  `Anneal.AiPcc.MirPcc`, `Anneal.MirWp`, `Anneal.MirWp.Scalars`,
+  `Anneal.LoopInv`, `Anneal.ListChunks`, `Anneal.SccSharding`
 
-Note: `Anneal.MirTotal.Ops`, `Anneal.MirTotal.StepCore`,
-`Anneal.PureLift.BvLin`, and `Anneal.PureLift.CppBridge` are bundled with
-`cargo anneal` above, while unbundled modules in a `google/zerocopy` source
-checkout (such as `anneal/theory/Anneal/PureLift.lean`, `Simd.lean`,
-`Core.lean`, and the rest of `MirTotal` and `PureLift`) are available only
-inside the repository tree (`bundle-manifest.json` lists the bundled subset).
+Inspect `share/anneal/theory/bundle-manifest.json` or
+`https://anneal.rs/capabilities.json` for every bundled module name and
+submodule (unbundled repository-only modules in `google/anneal` are excluded
+from the installed bundle).
 
 **When and how to use `Anneal.LinearArith` (and `ci/farkas_cert_gen.py`):**
-Reach for `Anneal.LinearArith` (bundled in both `cargo-anneal` and
-`google/zerocopy`) when proving multi-variable linear `Nat`/`Int` inequalities
-or parity/alignment floor cuts inside Pass-1 (`prelude` + `Init.*`-only)
-proofs where `omega` is unavailable or kernel reduction stalls (use
-`Anneal.BitVec`/`Anneal.BitTrieLrat` for bitwise/SAT problems, or `rfl` for
-closed constants). Directly write a `NatCutGoal`/`IntCutGoal` + `List CutStep`
-proof checked by `checkNatCutGoal_sound`/`checkIntCutGoal_sound` with `rfl`.
-In a `google/zerocopy` checkout (not installed with standalone `cargo-anneal`),
-run `python3 anneal/ci/farkas_cert_gen.py` with `--domain <nat|int>`,
-`--hyp "..."`, and `--goal "..."` (see
-`anneal/docs/contributing/farkas-cert-gen.md`, or fetch the script from
-`https://github.com/google/zerocopy`) to emit a balanced certificate bounded
+Reach for `Anneal.LinearArith` (bundled with `cargo-anneal`) when proving
+multi-variable linear `Nat`/`Int` inequalities or parity/alignment floor cuts
+inside Pass-1 (`prelude` + `Init.*`-only) proofs where `omega` is unavailable
+or kernel reduction stalls (use `Anneal.BitVec`/`Anneal.BitTrieLrat` for
+bitwise/SAT problems, or `rfl` for closed constants). Directly write a
+`NatCutGoal`/`IntCutGoal` + `List CutStep` proof checked by
+`checkNatCutGoal_sound`/`checkIntCutGoal_sound` with `rfl`. In a
+`google/anneal` checkout (not installed with standalone `cargo-anneal`), run
+`python3 ci/farkas_cert_gen.py` with `--domain <nat|int>`, `--hyp "..."`, and
+`--goal "..."` (see `docs/contributing/farkas-cert-gen.md` in
+`https://github.com/google/anneal`) to emit a balanced certificate bounded
 within Lean's default `maxRecDepth=512` and `--max-nodes` search budget.
 
 **Kernel-recursion & `whnf` guardrails (avoid `#4292` / `#4295` traps):**
@@ -194,13 +178,13 @@ within Lean's default `maxRecDepth=512` and `--max-nodes` search budget.
 
 **6 algebraic representation shifts (when elaboration or `whnf` explodes):**
 1. **Import `prelude` + targeted `Init.*` (`~152 MiB` vs `~473 MiB`):** Both
-   pinned `cargo anneal verify` and repository `anneal/theory/` checks reject
+   pinned `cargo anneal verify` and repository `theory/` checks reject
    monolithic `import Init` fail-closed; import `prelude` plus only targeted
-   `Init.*` modules (`anneal/theory/` admits only the `51` modules in
-   `anneal/trusted/lean/foundation-lock.json`, whereas pinned
-   `cargo anneal verify` on target crates also admits sysroot modules covered
-   by its embedded `anneal/trusted/audit/library-lock.json`, such as
-   `Init.Data.BitVec.Basic`).
+   `Init.*` modules (repository `theory/` admits only the foundation modules in
+   `trusted/lean/foundation-lock.json`, whereas pinned `cargo anneal verify` on
+   target crates also admits sysroot modules covered by its embedded
+   `trusted/audit/library-lock.json`, such as `Init.Data.BitVec.Basic`; see
+   `https://anneal.rs/capabilities.json`).
 2. **Defunctionalize closures and higher-order combinators:** Replace captured
    `fun` closures inside proof-carrying states with small inductive tags + an
    explicit `eval` function so kernel unification never reduces huge lambda
@@ -222,13 +206,12 @@ within Lean's default `maxRecDepth=512` and `--max-nodes` search budget.
 
 Target `proof` modules (`TargetRole::Proof`) in standalone crates import bundled
 `Anneal.*` modules to prove `Expected.claim` and skip this step. Inside a
-`google/zerocopy` source checkout, when authoring Pass-1 libraries under
-`anneal/theory/` or `anneal/correspondence/` (`SourceRole.theory`),
-`TrustedBoundary.lean` enforces:
+`google/anneal` source checkout, when authoring Pass-1 libraries under `theory/`
+or `correspondence/` (`SourceRole.theory`), `TrustedBoundary.lean` enforces:
 - Imports: `prelude` + foundation-pinned `Init.*`
-  (`anneal/trusted/lean/foundation-lock.json`) + `Trusted.*` + `theory/`
-  modules in `anneal/theory/` (`anneal/correspondence/` also admits sysroot
-  foundation `Init.*`/`Std.*`/`Lean.*`, vendored `lean-miri`, and sibling
+  (`trusted/lean/foundation-lock.json`) + `Trusted.*` + `theory/` modules in
+  `theory/` (`correspondence/` also admits sysroot foundation
+  `Init.*`/`Std.*`/`Lean.*`, vendored `lean-miri`, and sibling
   `correspondence/` modules); axioms strictly in
   `[propext, Quot.sound, Classical.choice]`; zero `._unsafe_rec`.
 - Forbidden tactics/items: `omega`, `bv_decide`, `by_cases`, `native_decide`,

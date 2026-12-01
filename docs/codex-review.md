@@ -460,9 +460,9 @@ gate whenever the identity changes:
    posts `/ci-core approve`, never dismisses a `CHANGES_REQUESTED` review
    (including through the administrator review-dismissal API), and never
    enqueues a PR that the account it acts as did not author (for example, any
-   non-`joshlf` PR when acting as `joshlf`) unless a human maintainer has
-   approved that PR's exact head SHA on GitHub. GitHub enforces none of these
-   for an administrator's credentials; see
+   third-party PR when acting under a maintainer's account) unless a human
+   maintainer has approved that PR's exact head SHA on GitHub. GitHub enforces
+   none of these for an administrator's credentials; see
    [`docs/trust-model.md`](trust-model.md#merge-governance).
 
 ## Automated Gate 2 reviewers and skill boundaries

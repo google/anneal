@@ -17,6 +17,7 @@ those terms.
   <link rel="stylesheet" href="{{ get_url(path='meander-border.css') }}">
   <link rel="stylesheet" href="{{ get_url(path='library-frame.css') }}">
   <link rel="stylesheet" href="{{ get_url(path='style.css') }}">
+  <link rel="alternate" type="text/plain" title="LLM Documentation Index" href="{{ get_url(path='llms.txt') }}">
 </head>
 <body>
   <svg class="svg-defs" aria-hidden="true">
@@ -58,7 +59,7 @@ those terms.
         </span>
         <span class="set-items">
           <span class="set-line">fast, correct,</span>
-          <span class="set-line">compile error</span>
+          <span class="set-line">verification error</span>
         </span>
         <span class="brace brace-close" aria-hidden="true">
           <svg class="brace-cap" viewBox="0 0 24 18"><use href="#brace-top"/></svg>
@@ -128,7 +129,10 @@ those terms.
   <section id="field-reports" class="field-reports meander"
     aria-labelledby="field-reports-heading">
     <h2 id="field-reports-heading">Field Reports</h2>
-    <p>Coming Soon</p>
+    <p>
+      Continuous dogfood proofs exercise selected unsafe functions in
+      <code>zerocopy</code> alongside tracked verification benchmarks.
+    </p>
   </section>
   <section id="promise" class="chapter chapter-art-right"
     aria-labelledby="promise-heading">
@@ -174,9 +178,9 @@ those terms.
 cargo anneal setup</code></pre>
     <p>
       Alternatively, build from
-      <a href="https://github.com/google/zerocopy/tree/main/anneal">source</a>
+      <a href="https://github.com/google/anneal">source</a>
       with Nix (see the
-      <a href="https://github.com/google/zerocopy/blob/main/anneal/docs/alpha.md">alpha guide</a>).
+      <a href="https://github.com/google/anneal/blob/main/docs/alpha.md">alpha guide</a>).
     </p>
   </section>
 </body>

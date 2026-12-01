@@ -959,4 +959,240 @@ mod tests {
             .is_err()
         );
     }
+
+    fn help_without_setup_override(cmd_name: &str, arg_id: &str) -> Option<&'static str> {
+        match (cmd_name, arg_id) {
+            ("verify", "capture") => Some(
+                "Capture driver; required when built without the `setup` \
+                 feature. The receipt records its SHA-256, which no lock pins.",
+            ),
+            ("verify", "lean") => Some(
+                "Lean executable; required when built without the `setup` \
+                 feature. Its SHA-256 must match the foundation lock, which \
+                 does not cover the shared libraries it loads.",
+            ),
+            ("verify", "sysroot") => Some(
+                "Compiler sysroot; required when built without the `setup` \
+                 feature. Capture checks its reported rustc commit but does \
+                 not hash it.",
+            ),
+            ("shard-plan", "capture") => {
+                Some("Capture driver; required when built without the `setup` feature.")
+            }
+            ("shard-plan", "sysroot") => {
+                Some("Compiler sysroot; required when built without the `setup` feature.")
+            }
+            _ => None,
+        }
+    }
+
+    fn cli_arg_schema(cmd_name: &str, arg: &clap::Arg) -> serde_json::Value {
+        let mut obj = serde_json::Map::new();
+        let arg_id = arg.get_id().as_str();
+        obj.insert("id".into(), serde_json::Value::String(arg_id.to_owned()));
+        if let Some(long) = arg.get_long() {
+            obj.insert("long".into(), serde_json::Value::String(long.to_owned()));
+        }
+        if let Some(short) = arg.get_short() {
+            obj.insert("short".into(), serde_json::Value::String(short.to_string()));
+        }
+        if arg.is_positional() {
+            obj.insert("positional".into(), serde_json::Value::Bool(true));
+        }
+        if arg.is_global_set() {
+            obj.insert("global".into(), serde_json::Value::Bool(true));
+        }
+        if arg.is_required_set() {
+            obj.insert("required".into(), serde_json::Value::Bool(true));
+        }
+        if let Some(names) = arg.get_value_names() {
+            let values: Vec<serde_json::Value> =
+                names.iter().map(|n| serde_json::Value::String(n.as_str().to_owned())).collect();
+            if !values.is_empty() {
+                obj.insert("value_names".into(), serde_json::Value::Array(values));
+            }
+        }
+        let defaults: Vec<serde_json::Value> = arg
+            .get_default_values()
+            .iter()
+            .map(|v| serde_json::Value::String(v.to_string_lossy().into_owned()))
+            .collect();
+        if !defaults.is_empty() {
+            obj.insert("default_values".into(), serde_json::Value::Array(defaults));
+        }
+        let possible: Vec<serde_json::Value> = arg
+            .get_possible_values()
+            .into_iter()
+            .filter(|v| !v.is_hide_set())
+            .map(|v| serde_json::Value::String(v.get_name().to_owned()))
+            .collect();
+        if !possible.is_empty() {
+            obj.insert("possible_values".into(), serde_json::Value::Array(possible));
+        }
+        if let Some(help) = arg.get_help() {
+            obj.insert("help".into(), serde_json::Value::String(help.to_string()));
+        }
+        if cfg!(feature = "setup") {
+            if let Some(alt_help) = help_without_setup_override(cmd_name, arg_id) {
+                obj.insert(
+                    "help_without_setup".into(),
+                    serde_json::Value::String(alt_help.to_owned()),
+                );
+            }
+        }
+        serde_json::Value::Object(obj)
+    }
+
+    fn cli_command_schema(cmd: &clap::Command, is_root: bool) -> serde_json::Value {
+        let mut obj = serde_json::Map::new();
+        let name = cmd.get_name().to_owned();
+        obj.insert("name".into(), serde_json::Value::String(name.clone()));
+        if is_root {
+            if let Some(bin_name) = cmd.get_bin_name() {
+                obj.insert("bin_name".into(), serde_json::Value::String(bin_name.to_owned()));
+            }
+        }
+        if !is_root && name == "setup" {
+            obj.insert("feature".into(), serde_json::Value::String("setup".into()));
+        }
+        if let Some(about) = cmd.get_about() {
+            obj.insert("about".into(), serde_json::Value::String(about.to_string()));
+        }
+        let mut args_list: Vec<(String, serde_json::Value)> = cmd
+            .get_arguments()
+            .filter(|a| {
+                let id = a.get_id().as_str();
+                id != "help" && id != "version" && !a.is_hide_set()
+            })
+            .map(|a| (a.get_id().as_str().to_owned(), cli_arg_schema(&name, a)))
+            .collect();
+        args_list.sort_by(|a, b| a.0.cmp(&b.0));
+        obj.insert(
+            "arguments".into(),
+            serde_json::Value::Array(args_list.into_iter().map(|(_, v)| v).collect()),
+        );
+        let mut subs: Vec<(String, serde_json::Value)> = cmd
+            .get_subcommands()
+            .filter(|s| s.get_name() != "help" && !s.is_hide_set())
+            .map(|s| (s.get_name().to_owned(), cli_command_schema(s, false)))
+            .collect();
+        subs.sort_by(|a, b| a.0.cmp(&b.0));
+        if !subs.is_empty() {
+            obj.insert(
+                "subcommands".into(),
+                serde_json::Value::Array(subs.into_iter().map(|(_, v)| v).collect()),
+            );
+        }
+        serde_json::Value::Object(obj)
+    }
+
+    fn build_cli_schema() -> serde_json::Value {
+        let mut root = match cli_command_schema(&Cli::command(), true) {
+            serde_json::Value::Object(map) => map,
+            _ => unreachable!("command schema is an object"),
+        };
+        root.insert("schema_version".into(), serde_json::Value::from(1));
+        root.insert(
+            "exit_codes".into(),
+            serde_json::json!([
+                {
+                    "code": 0,
+                    "meaning": "Verified (or command succeeded)."
+                },
+                {
+                    "code": 1,
+                    "meaning": "Verification failure (proof failed, unsupported construct, or audit rejection)."
+                },
+                {
+                    "code": 2,
+                    "meaning": "Operational, argument, or tool error."
+                },
+                {
+                    "code": 3,
+                    "meaning": "--fast-check elaboration passed without kernel replay (not kernel-verified)."
+                }
+            ]),
+        );
+        serde_json::Value::Object(root)
+    }
+
+    fn filter_schema_for_active_features(
+        value: &serde_json::Value,
+        active: &[&str],
+    ) -> serde_json::Value {
+        let has_setup = active.contains(&"setup");
+        match value {
+            serde_json::Value::Object(map) => {
+                let mut out = serde_json::Map::new();
+                for (k, v) in map {
+                    if k == "help_without_setup" {
+                        if has_setup {
+                            out.insert(k.clone(), v.clone());
+                        }
+                        continue;
+                    }
+                    if k == "help" && !has_setup {
+                        if let Some(alt) = map.get("help_without_setup") {
+                            out.insert(k.clone(), alt.clone());
+                            continue;
+                        }
+                    }
+                    if k == "subcommands" {
+                        if let serde_json::Value::Array(items) = v {
+                            let filtered: Vec<serde_json::Value> = items
+                                .iter()
+                                .filter(|item| match item.get("feature").and_then(|f| f.as_str()) {
+                                    None => true,
+                                    Some(feat) => active.contains(&feat),
+                                })
+                                .map(|item| filter_schema_for_active_features(item, active))
+                                .collect();
+                            out.insert(k.clone(), serde_json::Value::Array(filtered));
+                            continue;
+                        }
+                    }
+                    out.insert(k.clone(), filter_schema_for_active_features(v, active));
+                }
+                serde_json::Value::Object(out)
+            }
+            serde_json::Value::Array(items) => serde_json::Value::Array(
+                items.iter().map(|i| filter_schema_for_active_features(i, active)).collect(),
+            ),
+            other => other.clone(),
+        }
+    }
+
+    #[test]
+    fn cli_schema_matches_checked_in() {
+        let schema_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/cli-schema.json");
+        let actual = build_cli_schema();
+        if env::var_os("ANNEAL_BLESS_CLI_SCHEMA").is_some() {
+            assert!(
+                cfg!(feature = "setup"),
+                "re-run ANNEAL_BLESS_CLI_SCHEMA=1 with default features (including `setup`)"
+            );
+            let rendered = format!("{}\n", serde_json::to_string_pretty(&actual).unwrap());
+            std::fs::write(&schema_path, rendered).unwrap();
+            return;
+        }
+        let raw = std::fs::read_to_string(&schema_path).unwrap_or_else(|e| {
+            panic!(
+                "missing {}: {e}; run `ANNEAL_BLESS_CLI_SCHEMA=1 cargo test -p cargo-anneal \
+                 --lib cli::tests::cli_schema_matches_checked_in`",
+                schema_path.display()
+            )
+        });
+        let checked_in: serde_json::Value = serde_json::from_str(&raw).unwrap_or_else(|e| {
+            panic!("invalid JSON in {}: {e}", schema_path.display())
+        });
+        let active: &[&str] = if cfg!(feature = "setup") { &["setup"] } else { &[] };
+        let expected = filter_schema_for_active_features(&checked_in, active);
+        assert_eq!(
+            actual,
+            expected,
+            "trusted/cargo-anneal/assets/cli-schema.json is out of date; regenerate with \
+             `ANNEAL_BLESS_CLI_SCHEMA=1 cargo test -p cargo-anneal --lib \
+             cli::tests::cli_schema_matches_checked_in`"
+        );
+    }
 }

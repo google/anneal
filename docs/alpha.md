@@ -12,22 +12,24 @@ those terms. -->
 > **This is alpha software!** Anneal (`0.2.0-alpha`, Stage 0) is an
 > experimental verifier under active development and has **not** yet completed
 > an independent audit of its Trusted Computing Base (TCB). Today it verifies
-> only a small, pointer-free scalar subset of Rust without returning calls
-> (`x86_64-unknown-linux-gnu` Profile v1) across selected functions or
-> monomorphizations (`UnitTheorem`) or single library or binary crates with no
-> required normal or build dependencies (`CrateTheorem`). Passing results depend
-> on an intact build host (`rustc`—and any `build.rs` or proc-macro run to
-> produce inputs—executes outside the Lean sandbox) as well as human review of
-> stated specifications (the declared primary specification module, every
-> `specification`-role module, and their transitive meaning dependencies),
-> compilation and scope configuration (`request.json` or `verify rustc`
-> flags), and TCB audit logs (complete review-surface reporting remains under
-> active development). Do not rely on alpha runs as a production security or
-> soundness guarantee, and expect frequent breaking changes. Track maturity
-> across
+> a small, pointer-free scalar subset of Rust (including returning direct calls
+> to non-generic intra-crate functions; see
+> [supported vs. refused](#stage-0--mir-profile-v1-supported-vs-refused)) across
+> selected functions or monomorphizations (`UnitTheorem`) or single library or
+> binary crates with no required normal or build dependencies (`CrateTheorem`).
+> Passing results depend on an intact build host (`rustc`—and any `build.rs` or
+> proc-macro run to produce inputs—executes outside the Lean sandbox) as well as
+> human review of stated specifications (the declared primary specification
+> module, every `specification`-role module, and their transitive meaning
+> dependencies), compilation and scope configuration (`request.json` or
+> `verify rustc` flags), and TCB audit logs (complete review-surface reporting
+> remains under active development). Do not rely on alpha runs as a production
+> security or soundness guarantee, and expect frequent breaking changes. Track
+> maturity across
 > [Stage 0 (`#4095`)](https://github.com/google/zerocopy/issues/4095) ->
 > [Stage 1 (`#4012`)](https://github.com/google/zerocopy/issues/4012) ->
-> [Stage 2 (`#4096`)](https://github.com/google/zerocopy/issues/4096).
+> [Stage 2 (`#4096`)](https://github.com/google/zerocopy/issues/4096) (see also
+> the [public roadmap](roadmap.md)).
 
 The developer alpha checks selected Rust functions or scalar crates on x86-64
 Linux with glibc, such as Ubuntu 24.04. It compiles a library or single binary
@@ -49,11 +51,10 @@ non-Linux hosts, or with `--allow-unsandboxed-elaboration`.
 
 ## Try a proof
 
-From the Zerocopy checkout, build and install the pinned tools with Nix.
-Keep the same installation cache for setup and verification.
+From the `google/anneal` repository root, build and install the pinned tools
+with Nix. Keep the same installation cache for setup and verification.
 
 ```sh
-cd anneal
 mkdir -p target
 nix build .#omnibus-archive --max-jobs 1 --cores 2 --out-link target/omnibus-link
 export XDG_CACHE_HOME="$(mktemp -d)"
@@ -192,6 +193,45 @@ its expansion must be well-formed and must normalize, including any lifetime
 and higher-ranked obligations that normalizing incurs. A lazy type alias
 (`#![feature(lazy_type_alias)]`) must also satisfy its own bounds; as in Rust,
 the bounds of an ordinary type alias are not enforced.
+
+## Pinned toolchains, platforms, and receipt invariants
+
+<!-- anneal-facts: toolchains_and_platforms:begin -->
+| Surface | Pinned Value |
+| :--- | :--- |
+| **Rust stable / nightly** | `1.100.0` / `nightly-2026-09-30` |
+| **Lean 4 toolchain** | `leanprover/lean4:v4.35.0` |
+| **Published omnibus archive (`cargo anneal setup`)** | `x86_64-unknown-linux-gnu` |
+| **CI sandbox-tested hosts** | `aarch64-unknown-linux-gnu`, `x86_64-unknown-linux-gnu` |
+| **Lean foundation-locked hosts** | `aarch64-unknown-linux-gnu`, `arm64-apple-darwin24.6.0`, `x86_64-apple-darwin24.6.0`, `x86_64-unknown-linux-gnu` |
+
+For the complete machine-readable capability catalog (including every
+modeled `CoreCallOp`, `SysrootNumKind`, pinned `Init.*` foundation
+module, and bundled `Anneal.*` theory module), see
+[`docs/generated/capabilities.json`](generated/capabilities.json).
+<!-- anneal-facts: toolchains_and_platforms:end -->
+
+<!-- anneal-facts: receipt_and_exit_codes:begin -->
+- **Receipt schema version:** `3`
+- **Assurance stages:** `stage0_alpha`, `stage1_audited`, `stage2_hardened`
+  (current default: `stage0_alpha`)
+- **`experimental` boolean rule:** `!candidate_features.is_empty()`
+  (derived from active candidate features, not hardcoded to Stage 0)
+- **Allowed foundation axioms:** `Classical.choice`, `Quot.sound`, `propext`
+- **Allowed taint atoms:**
+  `sorry_in_proof`, `unmodeled_unstable_features`,
+  `unpinned_lean`, `unsandboxed_elaboration`
+- **Allowed sandboxes:** `linux_bwrap`, `linux_landlock_seccomp`, `none`
+- **Allowed failure reasons:**
+  `heartbeat_limit_exceeded`, `recursion_depth_exceeded`
+
+| Exit Code | Meaning |
+| :---: | :--- |
+| `0` | Verified (or command succeeded). |
+| `1` | Verification failure (proof failed, unsupported construct, or audit rejection). |
+| `2` | Operational, argument, or tool error. |
+| `3` | --fast-check elaboration passed without kernel replay (not kernel-verified). |
+<!-- anneal-facts: receipt_and_exit_codes:end -->
 
 ## Stage 0 / MIR Profile v1: supported vs. refused
 
@@ -578,62 +618,6 @@ To install the alpha alongside an earlier version of `cargo-anneal`, use
 
 ## Cut the release
 
-Before the first publication, create the GitHub environment `anneal-release`
-with required reviewers and a deployment branch rule allowing only `main`.
-In the crates.io settings for `cargo-anneal`, add a
-trusted publisher for `google/zerocopy`, workflow `release.yml`, and
-environment `anneal-release`.
-Verify that the `zerocopy` and `zerocopy-derive` registrations for
-`release.yml` explicitly require their `release` environment. These
-environment bindings keep credentials scoped to each publication job.
-See [crates.io Trusted Publishing](https://crates.io/docs/trusted-publishing).
-
-1. Run **Release** (`workflow_dispatch`) on `main`. Select `anneal`, enter the
-   desired `0.2.0-alpha.<N>` version (such as `0.2.0-alpha.13`), keep `branch`
-   set to `main`, and optionally pass a 40-character first-parent `main`
-   `commit` SHA (leave blank to release current `main` `HEAD`). On `main`,
-   `trusted/cargo-anneal/Cargo.toml` and `Cargo.lock` remain at `0.0.0-dev`
-   with an all-zero archive digest; cutting a release opens no pull request and
-   pushes no commits to `main`.
-2. Wait for `anneal-build-archive`, `anneal-host-archive`, and
-   `anneal-qualify-package` to finish on Ubuntu 24.04. Running release
-   scripts and composite actions from the dispatched `main` workflow revision,
-   the workflow resolves and pins the target commit SHA, builds the
-   `x86_64-unknown-linux-gnu` omnibus archive from an isolated detached
-   checkout of that commit, publishes it to a commit-and-digest-addressed
-   GitHub prerelease (`anneal-toolchain-<commit12>-<sha256_16>`) after
-   verifying GitHub's asset SHA-256, checks `anneal-release` environment
-   protections, stamps the isolated target checkout in place, installs the
-   packaged `.crate`, runs remote `cargo anneal setup` twice, and runs
-   `ci/probe_alpha.py`.
-3. Verify the resolved commit SHA, hosted toolchain digest, and qualification
-   log, then approve the `anneal-release` deployment. Because `main` remains
-   unpinned (`anneal-v<version>` tags commit `C`), `anneal-release` approvers
-   act as the human review gate for the stamped release metadata before
-   crates.io upload. `anneal-publish-crate` re-verifies SemVer ordering, live
-   hosted archive integrity, and exact packaged source parity, publishes
-   `cargo-anneal` from a freshly stamped clean checkout via OIDC, and verifies
-   the uploaded `.crate` and crates.io checksum; `anneal-publish-github` tags
-   `C` as `anneal-v<version>` and publishes path-scoped GitHub Release notes.
-
-Concurrent merges to `main` do not disturb an in-flight release, and failed
-qualification or rejected deployment approvals leave the SemVer version
-reusable on a subsequent commit. `resolve-and-validate` checks `anneal-v*` Git
-tags on `origin/main` first-parent history against un-yanked `crates.io`
-versions: it fails closed if the target `anneal-v<version>` tag already exists
-without a matching `crates.io` release or if any un-yanked `crates.io` release
-strictly above the highest existing `anneal-v*` tag (`0.2.0-alpha.11` and
-subsequent tagged releases) lacks a first-parent `anneal-v*` tag on `main`,
-while tolerating four older untagged historical releases below that
-high-water mark (`0.1.0-alpha.10`, `0.1.0-alpha.11`, `0.1.0-alpha.24`, and
-`0.2.0-alpha.1`).
-Post-crate recovery re-dispatch applies to commit-bound releases
-(`anneal-toolchain-<C12>-<D16>`): if a transient failure occurs during archive
-hosting, qualification, or GitHub Release creation, rerun the failed jobs within
-the 24-hour (`retention-days: 1`) `upload-file-artifact` window; once that
-artifact expires (or after `cargo publish` succeeds), dispatch **Release** again
-for the same commit and version to rebuild or complete `anneal-v<version>`
-against the published crate's commit and toolchain digest. If any un-yanked
-`crates.io` release strictly above the highest `anneal-v*` tag lacked its
-`anneal-v<version>` tag, push that tag onto its first-parent release commit
-manually before dispatching a newer version.
+Maintainer release procedures (crates.io Trusted Publishing setup,
+`workflow_dispatch` qualification, and tag recovery) live in
+[`docs/contributing/release.md`](contributing/release.md).

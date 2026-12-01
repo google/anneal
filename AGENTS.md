@@ -31,6 +31,9 @@ preserve [`META_PRINCIPLES.md`](META_PRINCIPLES.md),
   Check docs in every PR. Add or update affected docs, examples, and links in
   that PR. Follow project instructions for generated docs.
   <!-- /docs-author -->
+  Public machine-readable manifests live at `docs/generated/capabilities.json`,
+  `trusted/cargo-anneal/assets/cli-schema.json`, and `site/static/llms.txt`;
+  sync via `python3 -I -B ci/sync_public_docs.py --write`.
 - [Credit external work](README.md#acknowledgments) in the same PR if it
   offered substantial, distinctive help. Name the creators, link the
   work, and say what it contributed.

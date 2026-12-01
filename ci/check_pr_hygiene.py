@@ -230,7 +230,32 @@ REVIEW_SIZE_BUDGET = 800
 SIZE_GENERATED_PATHS = frozenset({
     "trusted/cargo-anneal/src/bundled_resources.rs",
     "trusted/root-manifest.sha256",
+    "docs/generated/capabilities.json",
+    "trusted/cargo-anneal/assets/cli-schema.json",
+    "site/static/llms.txt",
 })
+
+# Public-contract doc-impact tripwire: fires only on content-aware contract
+# changes when no documentation or skill path is updated and the tip commit
+# lacks `Doc-impact: none -- <reason>`.
+DOC_IMPACT_DOC_PREFIXES = (
+    "docs/",
+    "skills/",
+    "site/",
+    "trusted/cargo-anneal/skills/",
+    "trusted/cargo-anneal/assets/skills/",
+)
+DOC_IMPACT_DOC_FILES = frozenset({"README.md"})
+DOC_IMPACT_KEY_RE = re.compile(r"^\s*doc-impact\s*:", re.IGNORECASE)
+DOC_IMPACT_NONE_RE = re.compile(r"^Doc-impact:\s*none\s+--\s+(\S.*)$")
+DOC_IMPACT_MIN_REASON = 5
+DOC_IMPACT_TERMINATOR_CTOR_RE = re.compile(r"^\s+\|\s*[a-z_][A-Za-z0-9_']*")
+DOC_IMPACT_SCHEMA_CONST_RE = re.compile(
+    r"\b(?:ALLOWED_[A-Z0-9_]+|EXPECTED_[A-Z0-9_]*SCHEMA_VERSION)\b"
+)
+DOC_IMPACT_SHA_ONLY_RE = re.compile(
+    r'^\s*"(?:[a-z_]*sha256|sha256)"\s*:'
+)
 SIZE_GENERATED_NAMES = frozenset({"bundled_theory.json"})
 SIZE_LOCK_NAMES = frozenset({
     "Cargo.lock", "flake.lock", "lake-manifest.json", "foundation-lock.json",
@@ -2016,6 +2041,152 @@ def load_commits(git: Git, merge_base: str, head: str) -> list[Commit]:
     return commits
 
 
+def _changed_diff_lines(
+    git: Git, merge_base: str, head: str, path: str
+) -> list[str]:
+    """Return added or deleted content lines (without leading +/-) for `path`."""
+    raw = git.run(
+        "diff", "--no-ext-diff", "--no-textconv", "-U0", merge_base, head,
+        "--", path,
+    ).decode("utf-8", "replace")
+    lines: list[str] = []
+    for line in raw.splitlines():
+        if line.startswith(("+++", "---", "@@")):
+            continue
+        if line.startswith(("+", "-")):
+            lines.append(line[1:])
+    return lines
+
+
+def _doc_impact_signals(
+    git: Git, merge_base: str, head: str, changed: set[str]
+) -> list[str]:
+    """Return public-contract signals altered between `merge_base` and `head`."""
+    signals: list[str] = []
+    if "trusted/cargo-anneal/assets/cli-schema.json" in changed:
+        signals.append("CLI schema (`trusted/cargo-anneal/assets/cli-schema.json`)")
+    if "trusted/cargo-anneal/src/cli.rs" in changed:
+        if any(
+            "ExitCode" in ln
+            for ln in _changed_diff_lines(
+                git, merge_base, head, "trusted/cargo-anneal/src/cli.rs"
+            )
+        ):
+            signals.append("CLI exit codes (`trusted/cargo-anneal/src/cli.rs`)")
+    if "trusted/lean/Trusted/MirAst/Terminators.lean" in changed:
+        if any(
+            DOC_IMPACT_TERMINATOR_CTOR_RE.match(ln)
+            for ln in _changed_diff_lines(
+                git, merge_base, head,
+                "trusted/lean/Trusted/MirAst/Terminators.lean",
+            )
+        ):
+            signals.append(
+                "MIR terminator constructors "
+                "(`trusted/lean/Trusted/MirAst/Terminators.lean`)"
+            )
+    if "theory/bundle-manifest.json" in changed:
+        base_txt = git.blob_text(merge_base, "theory/bundle-manifest.json")
+        head_txt = git.blob_text(head, "theory/bundle-manifest.json")
+        membership_changed = False
+        try:
+            base_paths = {
+                m["path"]
+                for m in json.loads(base_txt or "{}").get("modules", [])
+            }
+            head_paths = {
+                m["path"]
+                for m in json.loads(head_txt or "{}").get("modules", [])
+            }
+            membership_changed = base_paths != head_paths
+        except (ValueError, KeyError, TypeError):
+            membership_changed = any(
+                '"path"' in ln
+                for ln in _changed_diff_lines(
+                    git, merge_base, head, "theory/bundle-manifest.json"
+                )
+            )
+        if membership_changed:
+            signals.append(
+                "bundled theory membership (`theory/bundle-manifest.json`)"
+            )
+    if "trusted/cargo-anneal/src/core/inspect/schema.rs" in changed:
+        if any(
+            DOC_IMPACT_SCHEMA_CONST_RE.search(ln)
+            for ln in _changed_diff_lines(
+                git, merge_base, head,
+                "trusted/cargo-anneal/src/core/inspect/schema.rs",
+            )
+        ):
+            signals.append(
+                "Receipt v3 schema constants "
+                "(`trusted/cargo-anneal/src/core/inspect/schema.rs`)"
+            )
+    pin_paths = sorted(
+        p for p in changed
+        if p.startswith("ci/pins/") or p == "trusted/lean/foundation-lock.json"
+    )
+    for pin_path in pin_paths:
+        diff_lines = _changed_diff_lines(git, merge_base, head, pin_path)
+        for ln in diff_lines:
+            stripped = ln.strip()
+            if (
+                not stripped
+                or stripped.startswith("#")
+                or DOC_IMPACT_SHA_ONLY_RE.match(ln)
+            ):
+                continue
+            signals.append(f"pinned toolchain/lock (`{pin_path}`)")
+            break
+    return signals
+
+
+def doc_impact_findings(
+    git: Git,
+    merge_base: str,
+    head: str,
+    commits: list[Commit],
+    changed: set[str],
+) -> list[Finding]:
+    """Require a doc update or `Doc-impact: none -- <reason>` on contract PRs."""
+    signals = _doc_impact_signals(git, merge_base, head, changed)
+    if not signals:
+        return []
+    if any(
+        p in DOC_IMPACT_DOC_FILES or p.startswith(DOC_IMPACT_DOC_PREFIXES)
+        for p in changed
+    ):
+        return []
+    tip = next((c for c in commits if c.sha == head), None)
+    if tip is not None:
+        lines = tip.message.rstrip("\n").splitlines()
+        layout = message_layout(lines)
+        if layout.final_is_trailers:
+            for idx in range(layout.trailer_start, len(lines)):
+                ln = lines[idx]
+                if not DOC_IMPACT_KEY_RE.match(ln):
+                    continue
+                m = DOC_IMPACT_NONE_RE.match(ln)
+                if m and len("".join(m.group(1).split())) >= DOC_IMPACT_MIN_REASON:
+                    return []
+                return [Finding(
+                    "doc-impact",
+                    "malformed `Doc-impact:` trailer; use "
+                    "`Doc-impact: none -- <reason>` (at least 5 non-space "
+                    "characters)",
+                    f"commit {tip.sha[:12]}",
+                    idx + 1,
+                )]
+    joined = "; ".join(signals)
+    return [Finding(
+        "doc-impact",
+        f"PR alters public contract ({joined}) without updating docs/skills; "
+        "update affected docs (or run `python3 -I -B ci/sync_public_docs.py "
+        "--write`) or add `Doc-impact: none -- <reason>` to the tip commit",
+        f"commit {head[:12]}",
+    )]
+
+
 def check(
     git: Git, base: str | None, head_ref: str, *,
     pr_body: str | None = None, pr_title: str | None = None,
@@ -2153,6 +2324,9 @@ def check(
     # surface changes that surface.
     changed = ({p.path for p in files.values()}
                | {p.old_path for p in files.values() if p.old_path})
+    report.findings += doc_impact_findings(
+        git, merge_base, head, commits, changed
+    )
     hrs = sorted(
         {p.path for p in files.values()
          if is_hrs_path(p.path, p.trust_tier_changed)}

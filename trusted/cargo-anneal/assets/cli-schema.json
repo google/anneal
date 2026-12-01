@@ -1,0 +1,1208 @@
+{
+  "about": "Formally verify Rust programs in Lean 4",
+  "arguments": [
+    {
+      "default_values": [
+        "auto"
+      ],
+      "global": true,
+      "help": "Control ANSI color output on human-formatted streams",
+      "id": "color",
+      "long": "color",
+      "possible_values": [
+        "auto",
+        "always",
+        "never"
+      ],
+      "value_names": [
+        "WHEN"
+      ]
+    },
+    {
+      "global": true,
+      "help": "Reduce human output to verdicts and mandatory security caveats",
+      "id": "quiet",
+      "long": "quiet",
+      "possible_values": [
+        "true",
+        "false"
+      ],
+      "short": "q",
+      "value_names": [
+        "QUIET"
+      ]
+    },
+    {
+      "global": true,
+      "help": "Show expanded details (untruncated lists, timing, and phase progress; `inspect` keeps 12-char digests unless `--full-digests` is passed)",
+      "id": "verbose",
+      "long": "verbose",
+      "possible_values": [
+        "true",
+        "false"
+      ],
+      "short": "v",
+      "value_names": [
+        "VERBOSE"
+      ]
+    }
+  ],
+  "bin_name": "cargo anneal",
+  "exit_codes": [
+    {
+      "code": 0,
+      "meaning": "Verified (or command succeeded)."
+    },
+    {
+      "code": 1,
+      "meaning": "Verification failure (proof failed, unsupported construct, or audit rejection)."
+    },
+    {
+      "code": 2,
+      "meaning": "Operational, argument, or tool error."
+    },
+    {
+      "code": 3,
+      "meaning": "--fast-check elaboration passed without kernel replay (not kernel-verified)."
+    }
+  ],
+  "name": "cargo-anneal",
+  "schema_version": 1,
+  "subcommands": [
+    {
+      "about": "Scaffold starter Spec.lean and Proof.lean proof files",
+      "arguments": [
+        {
+          "help": "Package Cargo.toml to attach starter proof files to (defaults to ./Cargo.toml)",
+          "id": "manifest_path",
+          "long": "manifest-path",
+          "value_names": [
+            "MANIFEST_PATH"
+          ]
+        },
+        {
+          "default_values": [
+            "v1"
+          ],
+          "help": "Starter Spec.lean MIR profile (v2: references, raw pointers, slices)",
+          "id": "profile",
+          "long": "profile",
+          "possible_values": [
+            "v1",
+            "v2"
+          ],
+          "value_names": [
+            "PROFILE"
+          ]
+        },
+        {
+          "help": "Output directory for Spec.lean and Proof.lean (defaults to <crate>/proof, or . with --standalone)",
+          "id": "proof_dir",
+          "long": "proof-dir",
+          "value_names": [
+            "PROOF_DIR"
+          ]
+        },
+        {
+          "help": "Optional function path to note in the generated --select command",
+          "id": "select",
+          "long": "select",
+          "value_names": [
+            "SELECT"
+          ]
+        },
+        {
+          "help": "Create a self-contained runnable example (lib.rs, request.json, Spec.lean, Proof.lean)",
+          "id": "standalone",
+          "long": "standalone",
+          "possible_values": [
+            "true",
+            "false"
+          ],
+          "value_names": [
+            "STANDALONE"
+          ]
+        }
+      ],
+      "name": "init"
+    },
+    {
+      "about": "Offline inspection and comparison of Receipt Schema v3 JSON envelopes",
+      "arguments": [
+        {
+          "help": "Comma-separated axiom names permitted in `audit.axioms`",
+          "id": "allowed_axioms",
+          "long": "allowed-axioms",
+          "value_names": [
+            "AXIOM"
+          ]
+        },
+        {
+          "help": "Comma-separated unstable features a tainted receipt may allow and observe. Admits the `unmodeled_unstable_features` taint and no other",
+          "id": "allowed_unstable_features",
+          "long": "allowed-unstable-features",
+          "value_names": [
+            "FEATURE"
+          ]
+        },
+        {
+          "help": "Enforce passing, untainted, recognized verification checks (enabled by default; retained for compatibility; pass `--passive` to opt out)",
+          "id": "check",
+          "long": "check",
+          "possible_values": [
+            "true",
+            "false"
+          ],
+          "value_names": [
+            "CHECK"
+          ]
+        },
+        {
+          "help": "Fail (`exit 1`) if rendered deterministic ledger differs from `FILE`",
+          "id": "compare_ledger",
+          "long": "compare-ledger",
+          "value_names": [
+            "FILE"
+          ]
+        },
+        {
+          "help": "Compare two Receipt Schema v3 JSON files (`<BASE> <HEAD>`)",
+          "id": "diff",
+          "long": "diff",
+          "value_names": [
+            "BASE",
+            "HEAD"
+          ]
+        },
+        {
+          "help": "Exit `1` if the receipt enables any unstable feature that `rustc` marks incomplete",
+          "id": "forbid_incomplete_unstable_features",
+          "long": "forbid-incomplete-unstable-features",
+          "possible_values": [
+            "true",
+            "false"
+          ],
+          "value_names": [
+            "FORBID_INCOMPLETE_UNSTABLE_FEATURES"
+          ]
+        },
+        {
+          "default_values": [
+            "human"
+          ],
+          "help": "Output format (`human`, `ledger`, `markdown`, or `json`)",
+          "id": "format",
+          "long": "format",
+          "possible_values": [
+            "human",
+            "ledger",
+            "markdown",
+            "json"
+          ],
+          "value_names": [
+            "FORMAT"
+          ]
+        },
+        {
+          "help": "Print full 64-character SHA-256 digests instead of 12-char prefixes",
+          "id": "full_digests",
+          "long": "full-digests",
+          "possible_values": [
+            "true",
+            "false"
+          ],
+          "value_names": [
+            "FULL_DIGESTS"
+          ]
+        },
+        {
+          "default_values": [
+            "67108864"
+          ],
+          "help": "Maximum receipt JSON size in bytes (`64 MiB` by default, up to `1 GiB`)",
+          "id": "max_receipt_bytes",
+          "long": "max-receipt-bytes",
+          "value_names": [
+            "BYTES"
+          ]
+        },
+        {
+          "help": "Exit `1` on any Tier A assurance regression between `--diff` receipts",
+          "id": "no_regressions",
+          "long": "no-regressions",
+          "possible_values": [
+            "true",
+            "false"
+          ],
+          "value_names": [
+            "NO_REGRESSIONS"
+          ]
+        },
+        {
+          "help": "Atomically write output to `FILE` instead of stdout",
+          "id": "output",
+          "long": "output",
+          "value_names": [
+            "FILE"
+          ]
+        },
+        {
+          "help": "Passive viewer mode: disable terminal probes and ignore single-receipt status/taint gates as well as warn-mode unrecognized-field policy gates in both single-receipt and `--diff` modes (structural invariant violations, artifact mismatches, and `--compare-ledger` diffs still exit `1`)",
+          "id": "passive",
+          "long": "passive",
+          "possible_values": [
+            "true",
+            "false"
+          ],
+          "value_names": [
+            "PASSIVE"
+          ]
+        },
+        {
+          "help": "Path to Receipt Schema v3 JSON file, or `-` to read stdin",
+          "id": "receipt",
+          "positional": true,
+          "value_names": [
+            "RECEIPT"
+          ]
+        },
+        {
+          "help": "Exit `1` unless elaboration ran under OS sandbox containment",
+          "id": "require_containment",
+          "long": "require-containment",
+          "possible_values": [
+            "true",
+            "false"
+          ],
+          "value_names": [
+            "REQUIRE_CONTAINMENT"
+          ]
+        },
+        {
+          "help": "Exit `1` unless whole-crate verification scope was used",
+          "id": "require_crate_scope",
+          "long": "require-crate-scope",
+          "possible_values": [
+            "true",
+            "false"
+          ],
+          "value_names": [
+            "REQUIRE_CRATE_SCOPE"
+          ]
+        },
+        {
+          "help": "Require retained evidence files to be complete with zero missing paths",
+          "id": "require_exact_artifacts",
+          "long": "require-exact-artifacts",
+          "possible_values": [
+            "true",
+            "false"
+          ],
+          "value_names": [
+            "REQUIRE_EXACT_ARTIFACTS"
+          ]
+        },
+        {
+          "help": "Exit `1` unless at least `N` replay kernels passed",
+          "id": "require_kernel_replay",
+          "long": "require-kernel-replay",
+          "value_names": [
+            "N"
+          ]
+        },
+        {
+          "help": "Treat specification changes in `--diff` as Tier A regressions and exit `1` when any Tier A regression is detected",
+          "id": "require_unchanged_specs",
+          "long": "require-unchanged-specs",
+          "possible_values": [
+            "true",
+            "false"
+          ],
+          "value_names": [
+            "REQUIRE_UNCHANGED_SPECS"
+          ]
+        },
+        {
+          "help": "Exit `1` unless `taint_reasons` is empty",
+          "id": "require_untainted",
+          "long": "require-untainted",
+          "possible_values": [
+            "true",
+            "false"
+          ],
+          "value_names": [
+            "REQUIRE_UNTAINTED"
+          ]
+        },
+        {
+          "help": "Restrict human output to specific sections",
+          "id": "section",
+          "long": "section",
+          "possible_values": [
+            "summary",
+            "assurance",
+            "digests",
+            "closures",
+            "census",
+            "warnings",
+            "assumptions",
+            "timing",
+            "unknown-fields"
+          ],
+          "value_names": [
+            "SECTION"
+          ]
+        },
+        {
+          "default_values": [
+            "warn"
+          ],
+          "help": "Policy for unrecognized JSON fields (`warn` fails default validation with `exit 1` unless `--passive` is set; `deny` fails with `exit 2`)",
+          "id": "unknown_fields",
+          "long": "unknown-fields",
+          "possible_values": [
+            "warn",
+            "deny"
+          ],
+          "value_names": [
+            "UNKNOWN_FIELDS"
+          ]
+        },
+        {
+          "help": "Verify retained artifacts directory against recorded receipt digests",
+          "id": "verify_artifacts",
+          "long": "verify-artifacts",
+          "value_names": [
+            "DIR"
+          ]
+        }
+      ],
+      "name": "inspect"
+    },
+    {
+      "about": "Install or reuse the versioned Anneal toolchain archive",
+      "arguments": [
+        {
+          "help": "Remove older cached toolchain directories without prompting",
+          "id": "clear_old",
+          "long": "clear-old",
+          "possible_values": [
+            "true",
+            "false"
+          ],
+          "value_names": [
+            "CLEAR_OLD"
+          ]
+        },
+        {
+          "help": "Install a local archive, replacing any existing cached version",
+          "id": "local_archive",
+          "long": "local-archive",
+          "value_names": [
+            "path"
+          ]
+        }
+      ],
+      "feature": "setup",
+      "name": "setup"
+    },
+    {
+      "about": "Compute, write, or check a static-DAG `anneal-shards.json` plan",
+      "arguments": [
+        {
+          "help": "Activate all available Cargo features of the selected package",
+          "id": "all_features",
+          "long": "all-features",
+          "possible_values": [
+            "true",
+            "false"
+          ],
+          "value_names": [
+            "ALL_FEATURES"
+          ]
+        },
+        {
+          "help": "Capture driver; defaults to the installed bundle, then a sibling",
+          "help_without_setup": "Capture driver; required when built without the `setup` feature.",
+          "id": "capture",
+          "long": "capture",
+          "value_names": [
+            "CAPTURE"
+          ]
+        },
+        {
+          "help": "Verify that the computed shard plan matches `PATH`",
+          "id": "check",
+          "long": "check",
+          "value_names": [
+            "PATH"
+          ]
+        },
+        {
+          "help": "Space or comma separated list of Cargo features to activate",
+          "id": "features",
+          "long": "features",
+          "short": "F",
+          "value_names": [
+            "FEATURES"
+          ]
+        },
+        {
+          "help": "Instantiate a generic item with concrete arguments as JSON (`{\"path\":\"...\",\"args\":[...]}`)",
+          "id": "instantiate",
+          "long": "instantiate",
+          "value_names": [
+            "JSON"
+          ]
+        },
+        {
+          "help": "Package manifest for Cargo discovery (without needing proof modules)",
+          "id": "manifest_path",
+          "long": "manifest-path",
+          "value_names": [
+            "MANIFEST_PATH"
+          ]
+        },
+        {
+          "help": "Do not activate the `default` Cargo feature",
+          "id": "no_default_features",
+          "long": "no-default-features",
+          "possible_values": [
+            "true",
+            "false"
+          ],
+          "value_names": [
+            "NO_DEFAULT_FEATURES"
+          ]
+        },
+        {
+          "help": "Enable runtime integer overflow checks (`-Coverflow-checks=yes`) for Cargo discovery",
+          "id": "overflow_checks",
+          "long": "overflow-checks",
+          "possible_values": [
+            "true",
+            "false"
+          ],
+          "value_names": [
+            "OVERFLOW_CHECKS"
+          ]
+        },
+        {
+          "help": "Panic strategy for Cargo discovery (`unwind` or `abort`)",
+          "id": "panic",
+          "long": "panic",
+          "possible_values": [
+            "unwind",
+            "abort"
+          ],
+          "value_names": [
+            "PANIC"
+          ]
+        },
+        {
+          "help": "Explicit configured verification request JSON",
+          "id": "request",
+          "long": "request",
+          "value_names": [
+            "REQUEST"
+          ]
+        },
+        {
+          "help": "Select a function path; omit to plan the whole crate",
+          "id": "select",
+          "long": "select",
+          "value_names": [
+            "SELECT"
+          ]
+        },
+        {
+          "default_values": [
+            "2500"
+          ],
+          "global": true,
+          "help": "Maximum AST nodes packed into a single coarsened shard (`>= 1`)",
+          "id": "shard_max_ast_nodes",
+          "long": "shard-max-ast-nodes",
+          "value_names": [
+            "NODES"
+          ]
+        },
+        {
+          "default_values": [
+            "20"
+          ],
+          "global": true,
+          "help": "Maximum bodies packed into a single coarsened shard (`>= 1`)",
+          "id": "shard_max_bodies",
+          "long": "shard-max-bodies",
+          "value_names": [
+            "N"
+          ]
+        },
+        {
+          "default_values": [
+            "20"
+          ],
+          "global": true,
+          "help": "Minimum body count above which `.olean` sharding activates (`N > min`)",
+          "id": "shard_min_bodies",
+          "long": "shard-min-bodies",
+          "value_names": [
+            "N"
+          ]
+        },
+        {
+          "help": "Compiler sysroot; defaults to the installed bundle when present",
+          "help_without_setup": "Compiler sysroot; required when built without the `setup` feature.",
+          "id": "sysroot",
+          "long": "sysroot",
+          "value_names": [
+            "SYSROOT"
+          ]
+        },
+        {
+          "help": "Write the deterministic `anneal-shards.json` plan to `PATH`",
+          "id": "write",
+          "long": "write",
+          "value_names": [
+            "PATH"
+          ]
+        }
+      ],
+      "name": "shard-plan"
+    },
+    {
+      "about": "Print the bundled agent skill or a named companion skill",
+      "arguments": [
+        {
+          "help": "Print a complete Rust, request, and Lean example",
+          "id": "example",
+          "long": "example",
+          "possible_values": [
+            "true",
+            "false"
+          ],
+          "value_names": [
+            "EXAMPLE"
+          ]
+        },
+        {
+          "help": "Skill to print, or `list` to list the bundled skills",
+          "id": "topic",
+          "positional": true,
+          "possible_values": [
+            "list",
+            "cargo-anneal",
+            "spec-authoring",
+            "proof-scaling"
+          ],
+          "value_names": [
+            "TOPIC"
+          ]
+        }
+      ],
+      "name": "skill"
+    },
+    {
+      "about": "Capture a configured compilation and check its authored source proof",
+      "arguments": [
+        {
+          "help": "Activate all available Cargo features of the selected package",
+          "id": "all_features",
+          "long": "all-features",
+          "possible_values": [
+            "true",
+            "false"
+          ],
+          "value_names": [
+            "ALL_FEATURES"
+          ]
+        },
+        {
+          "global": true,
+          "help": "Allow `sorry` in proof modules only, recording `sorry_declarations` (never specifications, model, capture, or expected; taints receipt)",
+          "id": "allow_sorry_in_proof",
+          "long": "allow-sorry-in-proof",
+          "possible_values": [
+            "true",
+            "false"
+          ],
+          "value_names": [
+            "ALLOW_SORRY_IN_PROOF"
+          ]
+        },
+        {
+          "global": true,
+          "help": "Allow unpinned Lean with explicit `--lean` (taints receipt)",
+          "id": "allow_unpinned_lean",
+          "long": "allow-unpinned-lean",
+          "possible_values": [
+            "true",
+            "false"
+          ],
+          "value_names": [
+            "ALLOW_UNPINNED_LEAN"
+          ]
+        },
+        {
+          "global": true,
+          "help": "Disable OS-level elaborator containment (`ExecSeal`) and run Lean unsandboxed (taints receipt)",
+          "id": "allow_unsandboxed_elaboration",
+          "long": "allow-unsandboxed-elaboration",
+          "possible_values": [
+            "true",
+            "false"
+          ],
+          "value_names": [
+            "ALLOW_UNSANDBOXED_ELABORATION"
+          ]
+        },
+        {
+          "global": true,
+          "help": "Admit an unstable `#![feature(...)]` gate on the target crate; repeat or comma-separate for several (never wildcards). Taints the receipt even when the crate enables none of them. Compiler-internal features, `ergonomic_clones`, and `rustc_private` stay refused",
+          "id": "allow_unstable_feature",
+          "long": "allow-unstable-feature",
+          "value_names": [
+            "FEATURE"
+          ]
+        },
+        {
+          "global": true,
+          "help": "New UTF-8 directory path for retained capture, sources and audit evidence",
+          "id": "artifacts",
+          "long": "artifacts",
+          "value_names": [
+            "ARTIFACTS"
+          ]
+        },
+        {
+          "global": true,
+          "help": "Capture driver; defaults to the installed bundle, then a sibling. The receipt records its SHA-256, which no lock pins",
+          "help_without_setup": "Capture driver; required when built without the `setup` feature. The receipt records its SHA-256, which no lock pins.",
+          "id": "capture",
+          "long": "capture",
+          "value_names": [
+            "CAPTURE"
+          ]
+        },
+        {
+          "default_values": [
+            "600"
+          ],
+          "global": true,
+          "help": "Wall-clock limit in seconds for each Lean child process (`600` by default, up to `86400`). It only bounds run time and is not recorded in the receipt",
+          "id": "child_timeout_secs",
+          "long": "child-timeout-secs",
+          "value_names": [
+            "SECS"
+          ]
+        },
+        {
+          "help": "Exclude local impls of an allowlisted diagnostic trait (`core::error::Error`, `core::fmt::Debug`, `core::fmt::Display`) from whole-crate capture once proven unreachable from verified bodies",
+          "id": "exclude_trait",
+          "long": "exclude-trait",
+          "value_names": [
+            "TRAIT"
+          ]
+        },
+        {
+          "global": true,
+          "help": "Export compiled `.olean*` files to `<artifacts>/lean-lib/`",
+          "id": "export_lean_lib",
+          "long": "export-lean-lib",
+          "possible_values": [
+            "true",
+            "false"
+          ],
+          "value_names": [
+            "EXPORT_LEAN_LIB"
+          ]
+        },
+        {
+          "global": true,
+          "help": "Unverified dev-only inner-loop check: run capture, toolchain admission, specification preflight, and Lean elaboration while skipping `[6/6]` kernel replay and target audit. Always refuses `--receipt-out`, `--artifacts`, `--overwrite-artifacts`, `--export-lean-lib`, `--paranoid-quorum`, and `--format json`, exits `3` (never `0`) on pass, and prints `UNVERIFIED_DEV_ONLY` + `TAINTED`",
+          "id": "fast_check",
+          "long": "fast-check",
+          "possible_values": [
+            "true",
+            "false"
+          ],
+          "value_names": [
+            "FAST_CHECK"
+          ]
+        },
+        {
+          "help": "Space or comma separated list of Cargo features to activate",
+          "id": "features",
+          "long": "features",
+          "short": "F",
+          "value_names": [
+            "FEATURES"
+          ]
+        },
+        {
+          "default_values": [
+            "human"
+          ],
+          "global": true,
+          "help": "Primary stdout output format (`human`, `json`, or `auto`)",
+          "id": "format",
+          "long": "format",
+          "possible_values": [
+            "human",
+            "json",
+            "auto"
+          ],
+          "value_names": [
+            "FORMAT"
+          ]
+        },
+        {
+          "help": "Instantiate a generic item with concrete arguments as JSON (`{\"path\":\"...\",\"args\":[...]}`)",
+          "id": "instantiate",
+          "long": "instantiate",
+          "value_names": [
+            "JSON"
+          ]
+        },
+        {
+          "global": true,
+          "help": "Lean executable; defaults to the installed bundle, cached toolchain, or pinned elan installation. Its SHA-256 must match the foundation lock, which does not cover the shared libraries it loads",
+          "help_without_setup": "Lean executable; required when built without the `setup` feature. Its SHA-256 must match the foundation lock, which does not cover the shared libraries it loads.",
+          "id": "lean",
+          "long": "lean",
+          "value_names": [
+            "LEAN"
+          ]
+        },
+        {
+          "global": true,
+          "help": "Explicit Lean memory limit in MiB (`-M<MB>`; `resolve-imports` enforces a 4096 MiB floor)",
+          "id": "lean_memory_mb",
+          "long": "lean-memory-mb",
+          "value_names": [
+            "MB"
+          ]
+        },
+        {
+          "help": "A library or binary crate with no required normal or build dependencies (dev-dependencies and inactive optional dependencies are ignored) for the `x86_64-unknown-linux-gnu` scalar profile",
+          "id": "manifest_path",
+          "long": "manifest-path",
+          "value_names": [
+            "MANIFEST_PATH"
+          ]
+        },
+        {
+          "default_values": [
+            "67108864"
+          ],
+          "global": true,
+          "help": "Maximum Lean inspector `result.json` output size in bytes (`64 MiB` by default, up to `1 GiB`; also raises child `RLIMIT_FSIZE` when above `256 MiB`)",
+          "id": "max_inspector_output_bytes",
+          "long": "max-inspector-output-bytes",
+          "value_names": [
+            "BYTES"
+          ]
+        },
+        {
+          "global": true,
+          "help": "Disable prebuilt and local disk `.olean` caching for bundled modules and `TrustedBoundary`",
+          "id": "no_cache",
+          "long": "no-cache",
+          "possible_values": [
+            "true",
+            "false"
+          ],
+          "value_names": [
+            "NO_CACHE"
+          ]
+        },
+        {
+          "help": "Do not activate the `default` Cargo feature",
+          "id": "no_default_features",
+          "long": "no-default-features",
+          "possible_values": [
+            "true",
+            "false"
+          ],
+          "value_names": [
+            "NO_DEFAULT_FEATURES"
+          ]
+        },
+        {
+          "global": true,
+          "help": "Fail closed rather than compiling `Trusted.*`, `Anneal.*`, or `TrustedBoundary` when absent from prebuilt or local `.olean` caches",
+          "id": "no_rebuild_bundled",
+          "long": "no-rebuild-bundled",
+          "possible_values": [
+            "true",
+            "false"
+          ],
+          "value_names": [
+            "NO_REBUILD_BUNDLED"
+          ]
+        },
+        {
+          "global": true,
+          "help": "Shared content-addressed `.olean` disk cache directory (`v2/<merkle_key>/`); overrides `ANNEAL_OLEAN_CACHE_DIR` and the per-user `XDG_CACHE_HOME`/`HOME` default",
+          "id": "olean_cache_dir",
+          "long": "olean-cache-dir",
+          "value_names": [
+            "DIR"
+          ]
+        },
+        {
+          "help": "Enable runtime integer overflow checks (`-Coverflow-checks=yes`) during capture",
+          "id": "overflow_checks",
+          "long": "overflow-checks",
+          "possible_values": [
+            "true",
+            "false"
+          ],
+          "value_names": [
+            "OVERFLOW_CHECKS"
+          ]
+        },
+        {
+          "global": true,
+          "help": "Replace an existing `--artifacts` directory that holds only earlier `cargo-anneal` artifacts, after the new artifacts are fully copied",
+          "id": "overwrite_artifacts",
+          "long": "overwrite-artifacts",
+          "possible_values": [
+            "true",
+            "false"
+          ],
+          "value_names": [
+            "OVERWRITE_ARTIFACTS"
+          ]
+        },
+        {
+          "help": "Panic strategy (`unwind` or `abort`) for the Cargo shortcut",
+          "id": "panic",
+          "long": "panic",
+          "possible_values": [
+            "unwind",
+            "abort"
+          ],
+          "value_names": [
+            "PANIC"
+          ]
+        },
+        {
+          "global": true,
+          "help": "Cross-check the NDJSON proof export across a four-independent-kernel quorum (`nanoda_bin`, `con-ron`, `con-leche`, and `lean4lean --import`) directly inside `ExecSeal` on Lean `v4.35.0+`",
+          "id": "paranoid_quorum",
+          "long": "paranoid-quorum",
+          "possible_values": [
+            "true",
+            "false"
+          ],
+          "value_names": [
+            "PARANOID_QUORUM"
+          ]
+        },
+        {
+          "global": true,
+          "help": "Read-only prebuilt `.olean` bundle directory (`manifest.json` and the artifacts it lists), used instead of the installed bundle's or the Lean prefix's `share/anneal/prebuilt`. It must exist and hold a manifest for this cache format, and a module it lists must match this run's inputs; otherwise verification fails rather than compiling",
+          "id": "prebuilt_dir",
+          "long": "prebuilt-dir",
+          "value_names": [
+            "DIR"
+          ]
+        },
+        {
+          "help": "Directory containing Spec.lean and Proof.lean, for the Cargo shortcut",
+          "id": "proof_dir",
+          "long": "proof-dir",
+          "value_names": [
+            "PROOF_DIR"
+          ]
+        },
+        {
+          "global": true,
+          "help": "Atomically write the canonical Receipt Schema v3 JSON to PATH",
+          "id": "receipt_out",
+          "long": "receipt-out",
+          "value_names": [
+            "PATH"
+          ]
+        },
+        {
+          "help": "JSON compilation/proof request, with paths relative to its directory",
+          "id": "request",
+          "long": "request",
+          "value_names": [
+            "REQUEST"
+          ]
+        },
+        {
+          "help": "Select a function by its compiler path; omit to require the whole crate",
+          "id": "select",
+          "long": "select",
+          "value_names": [
+            "SELECT"
+          ]
+        },
+        {
+          "default_values": [
+            "2500"
+          ],
+          "global": true,
+          "help": "Maximum AST nodes packed into a single coarsened shard (`>= 1`)",
+          "id": "shard_max_ast_nodes",
+          "long": "shard-max-ast-nodes",
+          "value_names": [
+            "NODES"
+          ]
+        },
+        {
+          "default_values": [
+            "20"
+          ],
+          "global": true,
+          "help": "Maximum bodies packed into a single coarsened shard (`>= 1`)",
+          "id": "shard_max_bodies",
+          "long": "shard-max-bodies",
+          "value_names": [
+            "N"
+          ]
+        },
+        {
+          "default_values": [
+            "20"
+          ],
+          "global": true,
+          "help": "Minimum body count above which `.olean` sharding activates (`N > min`)",
+          "id": "shard_min_bodies",
+          "long": "shard-min-bodies",
+          "value_names": [
+            "N"
+          ]
+        },
+        {
+          "global": true,
+          "help": "Compiler sysroot; defaults to the installed bundle when present. Capture checks its reported rustc commit but does not hash it",
+          "help_without_setup": "Compiler sysroot; required when built without the `setup` feature. Capture checks its reported rustc commit but does not hash it.",
+          "id": "sysroot",
+          "long": "sysroot",
+          "value_names": [
+            "SYSROOT"
+          ]
+        },
+        {
+          "global": true,
+          "help": "Verify that the captured shard topology matches a checked-in `anneal-shards.json` plan before Lean verification",
+          "id": "verify_shard_plan",
+          "long": "verify-shard-plan",
+          "value_names": [
+            "PATH"
+          ]
+        }
+      ],
+      "name": "verify",
+      "subcommands": [
+        {
+          "about": "Verify a crate from explicit rustc inputs and Lean module mappings",
+          "arguments": [
+            {
+              "help": "Conditional compilation `cfg` flag passed to capture",
+              "id": "cfg",
+              "long": "cfg",
+              "value_names": [
+                "CFG"
+              ]
+            },
+            {
+              "help": "Crate name passed to rustc capture",
+              "id": "crate_name",
+              "long": "crate-name",
+              "required": true,
+              "value_names": [
+                "CRATE_NAME"
+              ]
+            },
+            {
+              "help": "Crate root Rust source file",
+              "id": "crate_root",
+              "positional": true,
+              "required": true,
+              "value_names": [
+                "CRATE_ROOT"
+              ]
+            },
+            {
+              "default_values": [
+                "lib"
+              ],
+              "help": "Crate type (`lib` or `bin`) passed to rustc capture",
+              "id": "crate_type",
+              "long": "crate-type",
+              "possible_values": [
+                "lib",
+                "bin"
+              ],
+              "value_names": [
+                "CRATE_TYPE"
+              ]
+            },
+            {
+              "default_values": [
+                "2024"
+              ],
+              "help": "Rust edition (`2015`, `2018`, `2021`, or `2024`)",
+              "id": "edition",
+              "long": "edition",
+              "possible_values": [
+                "2015",
+                "2018",
+                "2021",
+                "2024"
+              ],
+              "value_names": [
+                "EDITION"
+              ]
+            },
+            {
+              "help": "Compile-time environment variable (`KEY=VALUE`) for `env!` and `option_env!`",
+              "id": "env",
+              "long": "env",
+              "value_names": [
+                "KEY=VALUE"
+              ]
+            },
+            {
+              "help": "Exclude local impls of an allowlisted diagnostic trait (`core::error::Error`, `core::fmt::Debug`, `core::fmt::Display`) from whole-crate capture once proven unreachable from verified bodies",
+              "id": "exclude_trait",
+              "long": "exclude-trait",
+              "value_names": [
+                "TRAIT"
+              ]
+            },
+            {
+              "help": "Instantiate a generic item with concrete arguments as JSON (`{\"path\":\"...\",\"args\":[...]}`)",
+              "id": "instantiate",
+              "long": "instantiate",
+              "value_names": [
+                "JSON"
+              ]
+            },
+            {
+              "help": "Enable runtime integer overflow checks (`-Coverflow-checks=yes`) during capture",
+              "id": "overflow_checks",
+              "long": "overflow-checks",
+              "possible_values": [
+                "true",
+                "false"
+              ],
+              "value_names": [
+                "OVERFLOW_CHECKS"
+              ]
+            },
+            {
+              "default_values": [
+                "unwind"
+              ],
+              "help": "Panic strategy (`unwind` or `abort`) passed to rustc capture",
+              "id": "panic",
+              "long": "panic",
+              "possible_values": [
+                "unwind",
+                "abort"
+              ],
+              "value_names": [
+                "PANIC"
+              ]
+            },
+            {
+              "help": "Authored proof module mapping (`<MOD>=<PATH>`)",
+              "id": "proof_file",
+              "long": "proof-file",
+              "required": true,
+              "value_names": [
+                "MOD=PATH"
+              ]
+            },
+            {
+              "help": "Select a function by its compiler path; omit to require the whole crate",
+              "id": "select",
+              "long": "select",
+              "value_names": [
+                "SELECT"
+              ]
+            },
+            {
+              "help": "Additional Rust source file in the crate",
+              "id": "source_file",
+              "long": "source-file",
+              "value_names": [
+                "SOURCE_FILE"
+              ]
+            },
+            {
+              "help": "Canonical structured specification-closure golden JSON (`spec-surface.golden.json`)",
+              "id": "spec_closure",
+              "long": "spec-closure",
+              "value_names": [
+                "PATH"
+              ]
+            },
+            {
+              "default_values": [
+                "Spec:Spec.specs"
+              ],
+              "help": "Specification declaration (`[MODULE:]DECL`)",
+              "id": "spec_decl",
+              "long": "spec-decl",
+              "value_names": [
+                "[MODULE:]DECL"
+              ]
+            },
+            {
+              "help": "Reviewed specification module mapping (`<MOD>=<PATH>`)",
+              "id": "spec_file",
+              "long": "spec-file",
+              "required": true,
+              "value_names": [
+                "MOD=PATH"
+              ]
+            },
+            {
+              "help": "Capture this standard-library crate (`core`) from its own sources, admitting its language items; recorded in the receipt configuration",
+              "id": "stdlib_crate",
+              "long": "stdlib-crate",
+              "possible_values": [
+                "core"
+              ],
+              "value_names": [
+                "STDLIB_CRATE"
+              ]
+            },
+            {
+              "default_values": [
+                "x86_64-unknown-linux-gnu"
+              ],
+              "help": "Target triple for the verification profile",
+              "id": "target",
+              "long": "target",
+              "value_names": [
+                "TARGET"
+              ]
+            },
+            {
+              "default_values": [
+                "Proof:Proof.verify"
+              ],
+              "help": "Proof theorem declaration (`[MODULE:]DECL`)",
+              "id": "theorem",
+              "long": "theorem",
+              "value_names": [
+                "[MODULE:]DECL"
+              ]
+            }
+          ],
+          "name": "rustc"
+        }
+      ]
+    }
+  ]
+}

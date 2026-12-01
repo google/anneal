@@ -23,11 +23,10 @@ structure.
 ## Build and test the current toolchain
 
 On Linux with Cargo and Nix flakes enabled, run these commands from the
-Zerocopy checkout. The archive bundles the pinned Rust and Lean toolchains,
-the compiler driver, and Anneal's Lean sources.
+`google/anneal` repository root. The archive bundles the pinned Rust and Lean
+toolchains, the compiler driver, and Anneal's Lean sources.
 
 ```sh
-cd anneal
 mkdir -p target
 nix build .#omnibus-archive --out-link target/omnibus-link
 XDG_CACHE_HOME="$(mktemp -d)" \
@@ -54,9 +53,9 @@ cargo run --locked -p anneal-audit -- \
 
 ## CI, releases, and review
 
-- Zerocopy's [`CI (PR)`](https://github.com/google/zerocopy/blob/main/.github/workflows/ci-core-pr.yml) and
-  [`CI (Trusted)`](https://github.com/google/zerocopy/blob/main/.github/workflows/ci-core-trusted.yml) workflows call
-  the [current verifier checks](https://github.com/google/zerocopy/blob/main/ci/checks.toml).
+- Anneal's [`CI (PR)`](../.github/workflows/ci-core-pr.yml) and
+  [`CI (Trusted)`](../.github/workflows/ci-core-trusted.yml) workflows call
+  the [current verifier checks](../ci/checks.toml).
   The current checks build and install the archive, audit the trust boundary,
   test the Rust workspace, verify the `zerocopy` proof units, and check that
   the units whose specifications are written inline have fresh generated

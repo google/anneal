@@ -57,7 +57,7 @@ First-party verifier code on which those assertions rely without checked
 evidence belongs in `trusted/`. The build manifests and external toolchain
 inputs are pinned. The repository audit also relies on reviewed enforcement
 code in `ci/` and the
-[`ci-core` check graph](https://github.com/google/zerocopy/blob/main/ci/checks.toml).
+[`ci-core` check graph](../ci/checks.toml).
 The vendored reference model and its replay support the correspondence audit.
 
 The current workspace divides verification, test, tool, and audit code into

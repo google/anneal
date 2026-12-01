@@ -26,7 +26,7 @@ import anneal_ci_lib
 import perf_tracking
 
 DASHBOARD_SCHEMA = "anneal-perf-dashboard/v1"
-DEFAULT_REPO_URL = "https://github.com/google/zerocopy"
+DEFAULT_REPO_URL = "https://github.com/google/anneal"
 REPO_URL_RE = re.compile(
     r"^https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"
 )

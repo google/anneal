@@ -312,7 +312,7 @@ Placing `Trusted.Correspondence*`, `Anneal.MirCorrespondence.*`, and
      `prepare_nosymlink_cache_path` / `write_cache_file`), and rejects any
      cache directory located inside (or resolving via symlinks inside) the
      repository checkout. In CI, the cache is the `miri-v1` slot in
-     repository-root [`ci/checks.toml`](https://github.com/google/zerocopy/blob/main/ci/checks.toml), keyed on the
+     repository-root [`ci/checks.toml`](../../ci/checks.toml), keyed on the
      `anneal-tc` image manifest digest, `flake.nix`, `flake.lock`,
      `trusted/lean/lean-toolchain`, `trusted/lean/foundation-lock.json`, and
      `vendor/lean-miri/UPSTREAM_PIN.json`

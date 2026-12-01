@@ -35,7 +35,7 @@ enforcement, and interactive static dashboard pipeline.
 
 1. **Fork-Safe Privilege Separation:** Pull-request checks execute strictly
    with read-only repository permissions (`contents: read`) and zero secret or
-   deployment tokens. Only trusted runs on `google/zerocopy` (`push` to `main`,
+   deployment tokens. Only trusted runs on `google/anneal` (`push` to `main`,
    scheduled cron runs, and authorized `workflow_dispatch` runs) hold
    job-scoped `contents: write` permission to append telemetry to the orphan
    `benchmark-data` branch.
@@ -222,7 +222,7 @@ compiles `anneal/records.jsonl` into a dense columnar structure:
 ```json
 {
   "schema": "anneal-perf-dashboard/v1",
-  "repo_url": "https://github.com/google/zerocopy",
+  "repo_url": "https://github.com/google/anneal",
   "generated_at": "2026-11-23T07:00:00Z",
   "profile": "github-ubuntu-24.04-x86_64",
   "commits": [
@@ -403,7 +403,8 @@ zero npm build steps and zero external runtime URLs:
      `Median ± 2σ_MAD` band, horizontal `budget_max` threshold line, automatic
      **Group Sibling Overlay** toggle, vertical markers for
      `confirmed_regression` and `hw_changed` transitions, hover crosshair
-     tooltip, and click-through to `https://github.com/google/zerocopy/commit/<sha>`.
+     tooltip, and click-through to
+     `https://github.com/google/anneal/commit/<sha>`.
 
 ### 6.2 Fork-Safe GitHub Actions Workflow (`.github/workflows/anneal-perf.yml`)
 
@@ -414,7 +415,7 @@ zero npm build steps and zero external runtime URLs:
   `on: { push: { branches: [main] }, schedule: [{ cron: '17 04 * * *' }],`
   `workflow_dispatch: {} }` — never `pull_request` or `pull_request_target`.
 - **Permissions:** Workflow-level `permissions: {}`; single job
-  `collect-and-publish` gated by `if: github.repository == 'google/zerocopy'`
+  `collect-and-publish` gated by `if: github.repository == 'google/anneal'`
   with documented `permissions: { contents: write }` scoped to appending
   telemetry to the orphan `benchmark-data` branch.
 - **Concurrency:**
@@ -438,7 +439,7 @@ zero npm build steps and zero external runtime URLs:
   listens on `workflow_run` (`completed`, `branches: [main]`) for
   `Anneal Performance Tracking` in addition to `CI (Trusted)`. When triggered
   by `anneal-perf.yml`, `coordinate` verifies by workflow path/filename that
-  the run belongs to `google/zerocopy` (`main`,
+  the run belongs to `google/anneal` (`main`,
   `push`/`schedule`/`workflow_dispatch`) and that its
   `Publish telemetry and dashboard` step concluded `success` (even if the final
   `Check performance budgets` step failed), confirms `ci-core-trusted.yml`

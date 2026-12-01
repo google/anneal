@@ -228,12 +228,15 @@ jobs:
     if: needs.coordinate.outputs.deploy == 'true'
     permissions:
       contents: read # Check out verified main SHA and benchmark-data branch.
+      issues: read # Query open public milestones for recent-changes feed.
+      pull-requests: read # Read-only PR metadata access for recent-changes feed.
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # `workflow_run` otherwise checks out the latest default branch,
           # which may not be the commit whose tests caused this deployment.
           ref: ${{ needs.coordinate.outputs.sha }}
+          fetch-depth: 100
           persist-credentials: false
 
       - name: Configure GitHub pages
@@ -267,6 +270,42 @@ jobs:
           zola build \
             --base-url "${PAGES_BASE_URL%/}" \
             --output-dir "${GITHUB_WORKSPACE}/target/pages"
+
+      - name: Assemble agent documentation endpoints
+        env:
+          ACTIONS_CACHE_URL: ''
+          ACTIONS_RESULTS_URL: ''
+          ACTIONS_RUNTIME_TOKEN: ''
+          GH_TOKEN: ${{ github.token }}
+          PAGES_BASE_URL: ${{ steps.pages.outputs.base_url }}
+          REPOSITORY: ${{ github.repository }}
+          SOURCE_SHA: ${{ needs.coordinate.outputs.sha }}
+        run: |
+          set -euo pipefail
+          tmp_meta="$(mktemp -d "${RUNNER_TEMP:-/tmp}/anneal-docs-meta.XXXXXX")"
+          trap 'rm -rf -- "$tmp_meta"' EXIT
+          latest_release="$(
+            gh api --method GET \
+              -H 'X-GitHub-Api-Version: 2022-11-28' \
+              "repos/$REPOSITORY/releases?per_page=20" \
+              --jq '[.[] | select(.tag_name | startswith("anneal-v")) | .tag_name] | first // ""' \
+              2>/dev/null || true
+          )"
+          gh api --method GET \
+            -H 'X-GitHub-Api-Version: 2022-11-28' \
+            "repos/$REPOSITORY/milestones?state=open&per_page=20" \
+            > "$tmp_meta/milestones.json" 2>/dev/null || printf '[]\n' > "$tmp_meta/milestones.json"
+          release_args=()
+          if [ -n "$latest_release" ]; then
+            release_args=(--latest-release "$latest_release")
+          fi
+          python3 -I -B ci/build_site_agent_bundle.py \
+            --base-url "${PAGES_BASE_URL%/}" \
+            --out-dir "${GITHUB_WORKSPACE}/target/pages" \
+            --commit-sha "$SOURCE_SHA" \
+            --milestones-json "$tmp_meta/milestones.json" \
+            --generate-recent-changes \
+            "${release_args[@]}"
 
       - name: Assemble GitHub Pages output
         run: |
