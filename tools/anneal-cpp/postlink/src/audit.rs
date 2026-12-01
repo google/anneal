@@ -30,7 +30,7 @@ use crate::{
         STT_FILE, STT_FUNC, STT_GNU_IFUNC, STT_NOTYPE, STT_SECTION, STV_HIDDEN, STV_INTERNAL,
         STV_PROTECTED,
     },
-    x86_len::rip_rel_pc_bias,
+    x86_len::{pc_rel_disp32_bias, rip_rel_pc_bias},
 };
 
 pub const SCHEMA_VERSION: u32 = 1;
@@ -1947,7 +1947,19 @@ fn verify_x86_code_or_data_target(
     target_base: u64,
     findings: &mut Vec<Finding>,
 ) {
-    let pc_bias = rip_rel_pc_bias(obj_bytes, rel_off).unwrap_or(-4);
+    let Some(pc_bias) = pc_rel_disp32_bias(obj_bytes, rel_off) else {
+        push_finding(
+            findings,
+            "X86_DISP32_MISMATCH",
+            Some(sym_name),
+            format!(
+                "cannot decode PC-relative instruction at +0x{rel_off:x} for `{}` \
+                 (exact pc_bias unavailable)",
+                target_sym.name
+            ),
+        );
+        return;
+    };
     if let Some(expected_va) =
         resolve_direct_symbol_va(linked, obj, obj_sym, target_sym, r.r_addend, pc_bias, linked_va)
     {
@@ -2331,6 +2343,58 @@ fn verify_named_rodata_symbol(
         );
         return;
     };
+    // Reject `--icf=all` folding of distinct non-`SHF_MERGE` named `.rodata`
+    // symbols onto another defined linked symbol's address range.
+    if (sh.sh_flags & SHF_MERGE) == 0 && !expected.is_empty() {
+        let Some(ro_end) = linked_va.checked_add(expected.len() as u64) else {
+            push_finding(
+                findings,
+                "RODATA_UNRESOLVABLE",
+                Some(sym_name),
+                format!(".rodata symbol `{}` VA range overflow", ro_sym.name),
+            );
+            return;
+        };
+        let mut reported_aliases = BTreeSet::new();
+        for (other, from_dynsym) in linked
+            .symbols
+            .iter()
+            .map(|s| (s, false))
+            .chain(linked.dynsyms.iter().map(|s| (s, true)))
+        {
+            if !other.is_defined()
+                || other.name.is_empty()
+                || other.name == ro_sym.name
+                || matches!(other.sym_type(), STT_SECTION | STT_FILE)
+                || is_aarch64_mapping_symbol(linked.header.arch, other, from_dynsym)
+            {
+                continue;
+            }
+            let overlaps = if other.st_size == 0 {
+                other.st_value >= linked_va && other.st_value < ro_end
+            } else {
+                let other_end = other.st_value.saturating_add(other.st_size);
+                other.st_value < ro_end && linked_va < other_end
+            };
+            if overlaps && reported_aliases.insert((other.name.clone(), other.st_value)) {
+                push_finding(
+                    findings,
+                    "ICF_ALIASING",
+                    Some(sym_name),
+                    format!(
+                        "verified .rodata symbol `{}` [0x{linked_va:x}..0x{ro_end:x}) \
+                         overlaps linked symbol `{}` (va=0x{:x}, size={}, type={}) \
+                         (unintended --icf/alias)",
+                        ro_sym.name,
+                        other.name,
+                        other.st_value,
+                        other.st_size,
+                        other.sym_type()
+                    ),
+                );
+            }
+        }
+    }
     check_rodata_slice(
         linked,
         sym_name,
