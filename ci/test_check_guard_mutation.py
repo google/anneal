@@ -4899,5 +4899,58 @@ class GuardMutationUnitTests(unittest.TestCase):
                 os.chdir(old_cwd)
 
 
+class GuardMutationShardTests(unittest.TestCase):
+    """Verify deterministic round-robin sharding preserves exact guard parity."""
+
+    def test_parse_shard_spec_accepts_valid_and_rejects_invalid(self) -> None:
+        self.assertEqual(check_guard_mutation._parse_shard_spec("1/6"), (1, 6))
+        self.assertEqual(check_guard_mutation._parse_shard_spec("6/6"), (6, 6))
+        for bad in ("0/6", "7/6", "1/0", "-1/4", "1", "1/2/3", "a/b", ""):
+            with self.subTest(bad=bad):
+                with self.assertRaises(ValueError):
+                    check_guard_mutation._parse_shard_spec(bad)
+
+    def test_sharded_selection_is_disjoint_and_exhaustive_per_suite(self) -> None:
+        full_mir, full_hdr, full_bnd, full_ext = (
+            check_guard_mutation._select_guards("all", None)
+        )
+        for total in (4, 6):
+            with self.subTest(total=total):
+                seen_mir: list[str] = []
+                seen_hdr: list[str] = []
+                seen_bnd: list[str] = []
+                seen_ext: list[str] = []
+                shard_sizes: list[int] = []
+                for idx in range(1, total + 1):
+                    mir, hdr, bnd, ext = check_guard_mutation._select_guards(
+                        "all", None, shard=(idx, total)
+                    )
+                    seen_mir.extend(g.guard_id for g in mir)
+                    seen_hdr.extend(g.guard_id for g in hdr)
+                    seen_bnd.extend(g.guard_id for g in bnd)
+                    seen_ext.extend(g.guard_id for g in ext)
+                    shard_sizes.append(len(mir) + len(hdr) + len(bnd))
+                self.assertEqual(len(seen_mir), len(set(seen_mir)))
+                self.assertEqual(set(seen_mir), {g.guard_id for g in full_mir})
+                self.assertEqual(len(seen_hdr), len(set(seen_hdr)))
+                self.assertEqual(set(seen_hdr), {g.guard_id for g in full_hdr})
+                self.assertEqual(len(seen_bnd), len(set(seen_bnd)))
+                self.assertEqual(set(seen_bnd), {g.guard_id for g in full_bnd})
+                self.assertEqual(len(seen_ext), len(set(seen_ext)))
+                self.assertEqual(set(seen_ext), {g.guard_id for g in full_ext})
+                self.assertLessEqual(max(shard_sizes) - min(shard_sizes), 3)
+
+    def test_cli_rejects_invalid_shard_with_exit_2(self) -> None:
+        rc = check_guard_mutation.main([
+            "--anneal-root",
+            str(ANNEAL_ROOT),
+            "--lean-only",
+            "--list",
+            "--shard",
+            "0/6",
+        ])
+        self.assertEqual(rc, 2)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -11,7 +11,7 @@
 set -euo pipefail
 
 if [[ $# -lt 1 ]]; then
-  echo "usage: $0 <flake-eval|ci-tests|clippy|sandbox|audit|guard-mutation|ws-meta|ws-test|installed-smoke>" >&2
+  echo "usage: $0 <flake-eval|ci-tests|clippy|sandbox|audit|guard-mutation|ws-meta|ws-test|installed-smoke|dogfood-full>" >&2
   exit 2
 fi
 
@@ -21,7 +21,7 @@ fi
 # and visibly, prompting an explicit entry, rather than running unbounded.
 check_timeout_secs() {
   case "$1" in
-    ws-test|audit|installed-smoke|guard-mutation) echo 5400 ;;
+    ws-test|audit|installed-smoke|dogfood-full|guard-mutation) echo 5400 ;;
     clippy|flake-eval|ci-tests|sandbox|ws-meta) echo 1800 ;;
     *) echo 1800 ;;
   esac
@@ -445,10 +445,15 @@ case "$MODE" in
     GUARD_DIAG="${SCRATCH_ROOT}/guard-mutation"
     rm -rf "$GUARD_DIAG"
     mkdir -p "$GUARD_DIAG"
+    GUARD_SHARD_ARGS=()
+    if [[ -n "${GUARD_SHARD_SPEC:-}" ]]; then
+      GUARD_SHARD_ARGS=(--shard "$GUARD_SHARD_SPEC")
+    fi
     /usr/bin/python3 -I -B ci/check_guard_mutation.py \
       --lean-only \
       --lean /opt/anneal-nix/lean-toolchain/bin/lean \
       --jobs 4 \
+      "${GUARD_SHARD_ARGS[@]}" \
       --json-out "$GUARD_DIAG/guard-mutation.json"
     ;;
 
@@ -459,8 +464,8 @@ case "$MODE" in
     # (for `default_lean_path()` / `ANNEAL_LEAN` unit tests) and point Cargo /
     # rustdoc at `/opt/anneal-nix/rust-toolchain` directly rather than building
     # `anneal-rustc-capture` and `prebuild_bundled_oleans.py` an extra time;
-    # all six `ws-test` shards and `installed-smoke` exercise the trimmed
-    # omnibus layout.
+    # all `ws-test` shards and `installed-smoke` exercise the trimmed omnibus
+    # layout.
     verify_bwrap_sandbox
     INSTALL_CACHE="${SCRATCH_ROOT}/anneal-ws-meta-toolchain"
     INSTALL_ROOT="$INSTALL_CACHE/anneal/toolchain/extracted"
@@ -484,8 +489,9 @@ case "$MODE" in
     cargo test --locked --offline -p cargo-anneal --no-default-features \
       "${FULL_OPT_ARGS[@]}" \
       --lib --bin cargo-anneal
-    cargo test --locked --offline -p cargo-anneal-tests --no-default-features \
+    cargo nextest run --locked --offline -p cargo-anneal-tests --no-default-features \
       "${FULL_OPT_ARGS[@]}" \
+      --no-fail-fast --failure-output immediate \
       --test cli --test inspect
     cargo test --workspace --locked --offline \
       "${FULL_OPT_ARGS[@]}" \
@@ -496,13 +502,13 @@ case "$MODE" in
     : "${SHARD_SPEC:?}"
     verify_bwrap_sandbox
     RUST_TC="$(readlink -f /opt/anneal-nix/rust-toolchain)"
-    MIRI_OVERLAY_PATH="${SCRATCH_ROOT}/anneal-miri-overlay.tar.gz"
+    MIRI_OVERLAY_PATH="${SCRATCH_ROOT}/anneal-miri-overlay.tar"
     rm -f "$MIRI_OVERLAY_PATH"
     tar --mode='u+w' --hard-dereference --sort=name --mtime=@0 \
       --owner=0 --group=0 --numeric-owner \
       --transform='flags=r;s|^|rust/|' \
       -C "$RUST_TC" \
-      -czf "$MIRI_OVERLAY_PATH" \
+      -cf "$MIRI_OVERLAY_PATH" \
       bin/miri bin/cargo-miri lib/rustlib/src
     INSTALL_CACHE="${SCRATCH_ROOT}/anneal-ws-toolchain"
     INSTALL_ROOT="$INSTALL_CACHE/anneal/toolchain/extracted"
@@ -517,9 +523,9 @@ case "$MODE" in
       --ro-bind-try /lib /lib \
       --ro-bind-try /lib64 /lib64 \
       --ro-bind-try /etc/ld.so.cache /etc/ld.so.cache \
-      --ro-bind "$MIRI_OVERLAY_PATH" /miri-overlay.tar.gz \
+      --ro-bind "$MIRI_OVERLAY_PATH" /miri-overlay.tar \
       --bind "$INSTALL_ROOT" /out \
-      -- tar --no-same-owner -xzf /miri-overlay.tar.gz -C /out
+      -- tar --no-same-owner -xf /miri-overlay.tar -C /out
     rm -f "$MIRI_OVERLAY_PATH"
     apply_bundle_env \
       --cache-root "$INSTALL_CACHE" \
@@ -543,7 +549,7 @@ case "$MODE" in
     cargo nextest run --workspace --locked --offline \
       "${FULL_OPT_ARGS[@]}" \
       --no-fail-fast --failure-output immediate \
-      --partition "hash:${SHARD_SPEC}"
+      --partition "count:${SHARD_SPEC}"
     ;;
 
   installed-smoke)
@@ -641,42 +647,11 @@ case "$MODE" in
         /anneal/trusted/cargo-anneal/assets/scalar \
       -- /usr/bin/python3 -I -B /anneal/ci/probe_alpha.py --cli /cargo-anneal
 
-    STARNIX_SRC="${ANNEAL_STARNIX_SOURCE_DIR:-/opt/starnix-ebpf-src}"
-    if [[ ! -d "$STARNIX_SRC" ]]; then
-      echo "error: missing Starnix pinned source directory: $STARNIX_SRC" >&2
-      exit 1
-    fi
-    STARNIX_OUT="${SCRATCH_ROOT}/starnix-run"
-    rm -rf "$STARNIX_OUT"
-    mkdir -p "$STARNIX_OUT"
     REPO_ROOT="$PWD"
     ZEROCOPY_ROOT="${ANNEAL_ZEROCOPY_ROOT:-/opt/zerocopy-dogfood/zerocopy}"
-    bwrap --unshare-all --die-with-parent --new-session \
-      --clearenv --cap-drop ALL --tmpfs / --dev /dev --proc /proc \
-      --tmpfs /tmp --dir /tmp/home --chdir "$PWD" \
-      --setenv HOME /tmp/home --setenv TMPDIR /tmp \
-      --setenv PATH /usr/bin:/bin \
-      --setenv LD_LIBRARY_PATH "$ANNEAL_SYSROOT/lib" \
-      --ro-bind /usr /usr \
-      --ro-bind-try /bin /bin --ro-bind-try /lib /lib \
-      --ro-bind-try /lib64 /lib64 --ro-bind-try /etc /etc \
-      --ro-bind-try /nix/store /nix/store \
-      --ro-bind "$REPO_ROOT" "$REPO_ROOT" \
-      --ro-bind "$ANNEAL_TEST_INSTALL_ROOT" "$ANNEAL_TEST_INSTALL_ROOT" \
-      --ro-bind "$ANNEAL_TEST_TOOLS_ROOT" "$ANNEAL_TEST_TOOLS_ROOT" \
-      --ro-bind "$STARNIX_SRC" "$STARNIX_SRC" \
-      --bind "$STARNIX_OUT" "$STARNIX_OUT" \
-      -- /usr/bin/python3 -I -B ci/verify_starnix_e2e.py \
-      --source-dir "$STARNIX_SRC" \
-      --cli "$ANNEAL_TEST_CARGO_ANNEAL" \
-      --capture "$ANNEAL_CAPTURE" \
-      --sysroot "$ANNEAL_SYSROOT" \
-      --lean "$ANNEAL_LEAN" \
-      --artifacts-dir "$STARNIX_OUT/starnix-evidence"
-
-    ZC_OUT="${SCRATCH_ROOT}/zerocopy-run"
-    rm -rf "$ZC_OUT"
-    mkdir -p "$ZC_OUT"
+    ZC_CANARY_OUT="${SCRATCH_ROOT}/zerocopy-canary-run"
+    rm -rf "$ZC_CANARY_OUT"
+    mkdir -p "$ZC_CANARY_OUT"
     bwrap --unshare-all --die-with-parent --new-session \
       --clearenv --cap-drop ALL --tmpfs / --dev /dev --proc /proc \
       --tmpfs /tmp --dir /tmp/home --chdir "$PWD" \
@@ -693,88 +668,18 @@ case "$MODE" in
       --ro-bind-try /opt/zerocopy-dogfood /opt/zerocopy-dogfood \
       --ro-bind "$ZEROCOPY_ROOT" "$ZEROCOPY_ROOT" \
       --setenv ANNEAL_ZEROCOPY_ROOT "$ZEROCOPY_ROOT" \
-      --bind "$ZC_OUT" "$ZC_OUT" \
+      --bind "$ZC_CANARY_OUT" "$ZC_CANARY_OUT" \
       -- /usr/bin/python3 -I -B ci/verify_zerocopy.py \
       --proofs-dir "$ZEROCOPY_ROOT/proofs" \
       --src-dir "$ZEROCOPY_ROOT/src" \
+      --unit 01_usize_pointer_metadata \
+      --unit 08_byte_slice_split_at_unchecked \
       --cli "$ANNEAL_TEST_CARGO_ANNEAL" \
       --capture "$ANNEAL_CAPTURE" \
       --sysroot "$ANNEAL_SYSROOT" \
       --lean "$ANNEAL_LEAN" \
-      --artifacts-dir "$ZC_OUT/zerocopy-evidence" \
+      --artifacts-dir "$ZC_CANARY_OUT/zerocopy-evidence" \
       --jobs "$ANNEAL_TEST_JOBS"
-
-    # Untrusted `tools/anneal-spec`: build `anneal-spec-lower` from its own
-    # locked workspace, then verify its `zerocopy` units and the mutated-spec
-    # and mismatched-signature negative controls against the installed
-    # toolchain. `tools/` may contain proc-macro crates, so the build runs in
-    # a fresh sandbox that sees only the read-only checkout, the toolchain,
-    # the vendored sources, and its own Cargo home and target directory. Its
-    # lockfile pins a subset of `Cargo.lock`, so the vendored sources cover
-    # it offline. `apply_bundle_env` has pointed `RUSTC` into the installed
-    # bundle, which this sandbox does not mount, so the build names the
-    # image's build toolchain explicitly.
-    SPEC_TARGET="${SCRATCH_ROOT}/anneal-spec-target"
-    SPEC_CARGO_HOME="${SCRATCH_ROOT}/anneal-spec-cargo-home"
-    SPEC_OUT="${SCRATCH_ROOT}/anneal-spec-run"
-    rm -rf "$SPEC_TARGET" "$SPEC_CARGO_HOME" "$SPEC_OUT"
-    mkdir -p "$SPEC_TARGET" "$SPEC_CARGO_HOME" "$SPEC_OUT"
-    SPEC_RUSTC=/opt/anneal-nix/build-rustc
-    SPEC_CARGO=/opt/anneal-nix/rust-toolchain/bin/cargo
-    if [[ ! -d /opt/anneal-cargo-vendor || ! -x "$SPEC_RUSTC" \
-        || ! -x "$SPEC_CARGO" ]]; then
-      echo "error: building tools/anneal-spec requires /opt/anneal-cargo-vendor," \
-        "$SPEC_RUSTC, and $SPEC_CARGO" >&2
-      exit 1
-    fi
-    cp "$ANNEAL_CARGO_HOME/config.toml" "$SPEC_CARGO_HOME/config.toml"
-    bwrap --unshare-all --die-with-parent --new-session \
-      --clearenv --cap-drop ALL --tmpfs / --dev /dev --proc /proc \
-      --tmpfs /tmp --dir /tmp/home --chdir "$PWD/tools/anneal-spec" \
-      --setenv HOME /tmp/home --setenv TMPDIR /tmp \
-      --setenv PATH /usr/bin:/bin \
-      --setenv CARGO_HOME /cargo-home --setenv CARGO_TARGET_DIR /target \
-      --setenv CARGO_NET_OFFLINE true \
-      --setenv RUSTC "$SPEC_RUSTC" \
-      --ro-bind /usr /usr \
-      --ro-bind-try /bin /bin --ro-bind-try /lib /lib \
-      --ro-bind-try /lib64 /lib64 --ro-bind-try /etc /etc \
-      --ro-bind-try /nix /nix \
-      --ro-bind /opt/anneal-nix /opt/anneal-nix \
-      --ro-bind /opt/anneal-cargo-vendor /opt/anneal-cargo-vendor \
-      --ro-bind "$REPO_ROOT" "$REPO_ROOT" \
-      --bind "$SPEC_CARGO_HOME" /cargo-home \
-      --bind "$SPEC_TARGET" /target \
-      -- "$SPEC_CARGO" build --locked --offline -p anneal-spec-lower
-    bwrap --unshare-all --die-with-parent --new-session \
-      --clearenv --cap-drop ALL --tmpfs / --dev /dev --proc /proc \
-      --tmpfs /tmp --dir /tmp/home --chdir "$PWD" \
-      --setenv HOME /tmp/home --setenv TMPDIR /tmp \
-      --setenv PATH /usr/bin:/bin \
-      --setenv LD_LIBRARY_PATH "$ANNEAL_SYSROOT/lib" \
-      --ro-bind /usr /usr \
-      --ro-bind-try /bin /bin --ro-bind-try /lib /lib \
-      --ro-bind-try /lib64 /lib64 --ro-bind-try /etc /etc \
-      --ro-bind-try /nix/store /nix/store \
-      --ro-bind "$REPO_ROOT" "$REPO_ROOT" \
-      --ro-bind "$ANNEAL_TEST_INSTALL_ROOT" "$ANNEAL_TEST_INSTALL_ROOT" \
-      --ro-bind "$ANNEAL_TEST_TOOLS_ROOT" "$ANNEAL_TEST_TOOLS_ROOT" \
-      --ro-bind "$SPEC_TARGET" "$SPEC_TARGET" \
-      --ro-bind-try /opt/zerocopy-dogfood /opt/zerocopy-dogfood \
-      --ro-bind "$ZEROCOPY_ROOT" "$ZEROCOPY_ROOT" \
-      --setenv ANNEAL_ZEROCOPY_ROOT "$ZEROCOPY_ROOT" \
-      --bind "$SPEC_OUT" "$SPEC_OUT" \
-      -- /usr/bin/python3 -I -B ci/verify_anneal_spec_zerocopy.py \
-      --zerocopy-proofs-dir "$ZEROCOPY_ROOT/proofs" \
-      --src-dir "$ZEROCOPY_ROOT/src" \
-      --cli "$ANNEAL_TEST_CARGO_ANNEAL" \
-      --capture "$ANNEAL_CAPTURE" \
-      --sysroot "$ANNEAL_SYSROOT" \
-      --lean "$ANNEAL_LEAN" \
-      --lower "$SPEC_TARGET/debug/anneal-spec-lower" \
-      --artifacts-dir "$SPEC_OUT/evidence" \
-      --jobs "$ANNEAL_TEST_JOBS"
-    rm -rf "$SPEC_TARGET" "$SPEC_CARGO_HOME"
 
     # `cargo package` archives only the crate directory, so the packaged build
     # script needs staged `packaged/{bundled_resources.rs,bundled_theory.json}`
@@ -848,6 +753,169 @@ PY
     cargo test --locked --offline -p cargo-anneal-tests --test installed_smoke \
       "${FULL_OPT_ARGS[@]}" \
       -- --ignored --exact installed_smoke --nocapture
+    ;;
+
+  dogfood-full)
+    export ANNEAL_TEST_JOBS="4"
+    export ANNEAL_TEST_TIMEOUT_SECS="120"
+    verify_bwrap_sandbox
+    DIAG="${SCRATCH_ROOT}/dogfood-full-diag"
+    TOOLS_ROOT="${SCRATCH_ROOT}/anneal-tools"
+    BOOT_TARGET="${SCRATCH_ROOT}/anneal-bootstrap-target"
+    INSTALL_CACHE="${SCRATCH_ROOT}/anneal-dogfood-toolchain"
+    INSTALL_ROOT="$INSTALL_CACHE/anneal/toolchain/extracted"
+    rm -rf "$DIAG" "$TOOLS_ROOT" "$BOOT_TARGET" "$INSTALL_CACHE"
+    mkdir -p "$DIAG" "$TOOLS_ROOT" "$BOOT_TARGET" "$INSTALL_ROOT"
+    export ANNEAL_TEST_DIAGNOSTICS="$DIAG"
+
+    stage_ws_toolchain_root "$INSTALL_ROOT"
+
+    cargo install --locked --offline --debug --path trusted/cargo-anneal \
+      "${FULL_OPT_ARGS[@]}" \
+      --target-dir "$BOOT_TARGET" --root "$TOOLS_ROOT"
+    rm -rf "$BOOT_TARGET"
+    export ANNEAL_TEST_CARGO_ANNEAL="$TOOLS_ROOT/bin/cargo-anneal"
+    export ANNEAL_TEST_TOOLS_ROOT="$TOOLS_ROOT"
+
+    apply_bundle_env \
+      --cache-root "$INSTALL_CACHE" \
+      --root "$INSTALL_ROOT"
+
+    STARNIX_SRC="${ANNEAL_STARNIX_SOURCE_DIR:-/opt/starnix-ebpf-src}"
+    if [[ ! -d "$STARNIX_SRC" ]]; then
+      echo "error: missing Starnix pinned source directory: $STARNIX_SRC" >&2
+      exit 1
+    fi
+    STARNIX_OUT="${SCRATCH_ROOT}/starnix-run"
+    rm -rf "$STARNIX_OUT"
+    mkdir -p "$STARNIX_OUT"
+    REPO_ROOT="$PWD"
+    ZEROCOPY_ROOT="${ANNEAL_ZEROCOPY_ROOT:-/opt/zerocopy-dogfood/zerocopy}"
+    bwrap --unshare-all --die-with-parent --new-session \
+      --clearenv --cap-drop ALL --tmpfs / --dev /dev --proc /proc \
+      --tmpfs /tmp --dir /tmp/home --chdir "$PWD" \
+      --setenv HOME /tmp/home --setenv TMPDIR /tmp \
+      --setenv PATH /usr/bin:/bin \
+      --setenv LD_LIBRARY_PATH "$ANNEAL_SYSROOT/lib" \
+      --ro-bind /usr /usr \
+      --ro-bind-try /bin /bin --ro-bind-try /lib /lib \
+      --ro-bind-try /lib64 /lib64 --ro-bind-try /etc /etc \
+      --ro-bind-try /nix/store /nix/store \
+      --ro-bind "$REPO_ROOT" "$REPO_ROOT" \
+      --ro-bind "$ANNEAL_TEST_INSTALL_ROOT" "$ANNEAL_TEST_INSTALL_ROOT" \
+      --ro-bind "$ANNEAL_TEST_TOOLS_ROOT" "$ANNEAL_TEST_TOOLS_ROOT" \
+      --ro-bind "$STARNIX_SRC" "$STARNIX_SRC" \
+      --bind "$STARNIX_OUT" "$STARNIX_OUT" \
+      -- /usr/bin/python3 -I -B ci/verify_starnix_e2e.py \
+      --source-dir "$STARNIX_SRC" \
+      --cli "$ANNEAL_TEST_CARGO_ANNEAL" \
+      --capture "$ANNEAL_CAPTURE" \
+      --sysroot "$ANNEAL_SYSROOT" \
+      --lean "$ANNEAL_LEAN" \
+      --artifacts-dir "$STARNIX_OUT/starnix-evidence"
+
+    ZC_OUT="${SCRATCH_ROOT}/zerocopy-run"
+    rm -rf "$ZC_OUT"
+    mkdir -p "$ZC_OUT"
+    bwrap --unshare-all --die-with-parent --new-session \
+      --clearenv --cap-drop ALL --tmpfs / --dev /dev --proc /proc \
+      --tmpfs /tmp --dir /tmp/home --chdir "$PWD" \
+      --setenv HOME /tmp/home --setenv TMPDIR /tmp \
+      --setenv PATH /usr/bin:/bin \
+      --setenv LD_LIBRARY_PATH "$ANNEAL_SYSROOT/lib" \
+      --ro-bind /usr /usr \
+      --ro-bind-try /bin /bin --ro-bind-try /lib /lib \
+      --ro-bind-try /lib64 /lib64 --ro-bind-try /etc /etc \
+      --ro-bind-try /nix/store /nix/store \
+      --ro-bind "$REPO_ROOT" "$REPO_ROOT" \
+      --ro-bind "$ANNEAL_TEST_INSTALL_ROOT" "$ANNEAL_TEST_INSTALL_ROOT" \
+      --ro-bind "$ANNEAL_TEST_TOOLS_ROOT" "$ANNEAL_TEST_TOOLS_ROOT" \
+      --ro-bind-try /opt/zerocopy-dogfood /opt/zerocopy-dogfood \
+      --ro-bind "$ZEROCOPY_ROOT" "$ZEROCOPY_ROOT" \
+      --setenv ANNEAL_ZEROCOPY_ROOT "$ZEROCOPY_ROOT" \
+      --bind "$ZC_OUT" "$ZC_OUT" \
+      -- /usr/bin/python3 -I -B ci/verify_zerocopy.py \
+      --proofs-dir "$ZEROCOPY_ROOT/proofs" \
+      --src-dir "$ZEROCOPY_ROOT/src" \
+      --cli "$ANNEAL_TEST_CARGO_ANNEAL" \
+      --capture "$ANNEAL_CAPTURE" \
+      --sysroot "$ANNEAL_SYSROOT" \
+      --lean "$ANNEAL_LEAN" \
+      --artifacts-dir "$ZC_OUT/zerocopy-evidence" \
+      --jobs "$ANNEAL_TEST_JOBS"
+
+    # Untrusted `tools/anneal-spec`: build `anneal-spec-lower` from its own
+    # locked workspace, then verify its `zerocopy` units and the mutated-spec
+    # and mismatched-signature negative controls against the workspace-staged
+    # toolchain (`stage_ws_toolchain_root`). `tools/` may contain proc-macro
+    # crates, so the build runs in a fresh sandbox that sees only the
+    # read-only checkout, the toolchain, the vendored sources, and its own
+    # Cargo home and target directory. Its lockfile pins a subset of
+    # `Cargo.lock`, so the vendored sources cover it offline.
+    # `apply_bundle_env` has pointed `RUSTC` into the workspace-staged
+    # bundle, which this sandbox does not mount, so the build names the
+    # image's build toolchain explicitly.
+    SPEC_TARGET="${SCRATCH_ROOT}/anneal-spec-target"
+    SPEC_CARGO_HOME="${SCRATCH_ROOT}/anneal-spec-cargo-home"
+    SPEC_OUT="${SCRATCH_ROOT}/anneal-spec-run"
+    rm -rf "$SPEC_TARGET" "$SPEC_CARGO_HOME" "$SPEC_OUT"
+    mkdir -p "$SPEC_TARGET" "$SPEC_CARGO_HOME" "$SPEC_OUT"
+    SPEC_RUSTC=/opt/anneal-nix/build-rustc
+    SPEC_CARGO=/opt/anneal-nix/rust-toolchain/bin/cargo
+    if [[ ! -d /opt/anneal-cargo-vendor || ! -x "$SPEC_RUSTC" \
+        || ! -x "$SPEC_CARGO" ]]; then
+      echo "error: building tools/anneal-spec requires /opt/anneal-cargo-vendor," \
+        "$SPEC_RUSTC, and $SPEC_CARGO" >&2
+      exit 1
+    fi
+    cp "$ANNEAL_CARGO_HOME/config.toml" "$SPEC_CARGO_HOME/config.toml"
+    bwrap --unshare-all --die-with-parent --new-session \
+      --clearenv --cap-drop ALL --tmpfs / --dev /dev --proc /proc \
+      --tmpfs /tmp --dir /tmp/home --chdir "$PWD/tools/anneal-spec" \
+      --setenv HOME /tmp/home --setenv TMPDIR /tmp \
+      --setenv PATH /usr/bin:/bin \
+      --setenv CARGO_HOME /cargo-home --setenv CARGO_TARGET_DIR /target \
+      --setenv CARGO_NET_OFFLINE true \
+      --setenv RUSTC "$SPEC_RUSTC" \
+      --ro-bind /usr /usr \
+      --ro-bind-try /bin /bin --ro-bind-try /lib /lib \
+      --ro-bind-try /lib64 /lib64 --ro-bind-try /etc /etc \
+      --ro-bind-try /nix /nix \
+      --ro-bind /opt/anneal-nix /opt/anneal-nix \
+      --ro-bind /opt/anneal-cargo-vendor /opt/anneal-cargo-vendor \
+      --ro-bind "$REPO_ROOT" "$REPO_ROOT" \
+      --bind "$SPEC_CARGO_HOME" /cargo-home \
+      --bind "$SPEC_TARGET" /target \
+      -- "$SPEC_CARGO" build --locked --offline -p anneal-spec-lower
+    bwrap --unshare-all --die-with-parent --new-session \
+      --clearenv --cap-drop ALL --tmpfs / --dev /dev --proc /proc \
+      --tmpfs /tmp --dir /tmp/home --chdir "$PWD" \
+      --setenv HOME /tmp/home --setenv TMPDIR /tmp \
+      --setenv PATH /usr/bin:/bin \
+      --setenv LD_LIBRARY_PATH "$ANNEAL_SYSROOT/lib" \
+      --ro-bind /usr /usr \
+      --ro-bind-try /bin /bin --ro-bind-try /lib /lib \
+      --ro-bind-try /lib64 /lib64 --ro-bind-try /etc /etc \
+      --ro-bind-try /nix/store /nix/store \
+      --ro-bind "$REPO_ROOT" "$REPO_ROOT" \
+      --ro-bind "$ANNEAL_TEST_INSTALL_ROOT" "$ANNEAL_TEST_INSTALL_ROOT" \
+      --ro-bind "$ANNEAL_TEST_TOOLS_ROOT" "$ANNEAL_TEST_TOOLS_ROOT" \
+      --ro-bind "$SPEC_TARGET" "$SPEC_TARGET" \
+      --ro-bind-try /opt/zerocopy-dogfood /opt/zerocopy-dogfood \
+      --ro-bind "$ZEROCOPY_ROOT" "$ZEROCOPY_ROOT" \
+      --setenv ANNEAL_ZEROCOPY_ROOT "$ZEROCOPY_ROOT" \
+      --bind "$SPEC_OUT" "$SPEC_OUT" \
+      -- /usr/bin/python3 -I -B ci/verify_anneal_spec_zerocopy.py \
+      --zerocopy-proofs-dir "$ZEROCOPY_ROOT/proofs" \
+      --src-dir "$ZEROCOPY_ROOT/src" \
+      --cli "$ANNEAL_TEST_CARGO_ANNEAL" \
+      --capture "$ANNEAL_CAPTURE" \
+      --sysroot "$ANNEAL_SYSROOT" \
+      --lean "$ANNEAL_LEAN" \
+      --lower "$SPEC_TARGET/debug/anneal-spec-lower" \
+      --artifacts-dir "$SPEC_OUT/evidence" \
+      --jobs "$ANNEAL_TEST_JOBS"
+    rm -rf "$SPEC_TARGET" "$SPEC_CARGO_HOME"
     ;;
 
   *)

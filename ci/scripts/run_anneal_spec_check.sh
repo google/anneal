@@ -90,7 +90,7 @@ cargo "+${STABLE}" test --locked --offline --workspace
 # generates from the unit's companion `spec.rs`. A unit with a
 # `spec_sources.json` instead lowers inline specifications from
 # `zerocopy/src`; the golden tests above and
-# `ci/verify_anneal_spec_zerocopy.py` (in installed-smoke) check those,
+# `ci/verify_anneal_spec_zerocopy.py` (in dogfood-full) check those,
 # so this loop skips them rather than parse that file list here. The
 # `zerocopy` specifications now live inline and are verified through
 # `zerocopy/proofs`, so `tests/zerocopy` may not exist.

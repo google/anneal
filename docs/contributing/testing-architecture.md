@@ -1031,8 +1031,9 @@ but from the `anneal-tc` image rather than through `nix build`.
 in `anneal-perf.yml`, and during release in `release.yml`. Cold `main`-branch
 `lean-miri` builds are no longer exercised. `run_anneal_check.sh` restores the
 legacy job deadlines with `timeout`: 90 minutes for `ws-test`, `audit`,
-`installed-smoke`, and `guard-mutation`, and 30 minutes for `clippy`,
-`flake-eval`, `ci-tests`, and `sandbox`; the `ci/scripts/run_*.sh` entrypoints
+`installed-smoke`, `dogfood-full`, and `guard-mutation`, and 30 minutes for
+`clippy`, `flake-eval`, `ci-tests`, `sandbox`, and `ws-meta`; the
+`ci/scripts/run_*.sh` entrypoints
 are capped the same way. `ci-core` checks cannot read Git history, so
 `check_pr_hygiene.py` runs in `.github/workflows/anneal-pr-hygiene.yml` as the
 `PR hygiene` check, which the `main` ruleset requires alongside
@@ -1227,9 +1228,10 @@ blast radii remain documented below for durable architectural rationale.
 - **Context:** `ci-core`'s `zc-nightly` and `zc-stable-msrv` images already
   bundle `cargo-nextest` (`0.9.152`), as does `anneal-tc`, whose
   `anneal-ws-test` check (`anneal/ci/run_anneal_check.sh`) runs
-  `cargo nextest run --workspace --locked --offline` without `--profile ci`
-  and keeps `cargo test` only for doctests and the `cargo-anneal` lib/CLI
-  suites (`anneal/.config/nextest.toml` landed in `#4159`).
+  `cargo nextest run --workspace --locked --offline` without `--profile ci`,
+  `anneal-ws-meta` runs `nextest` for the `cargo-anneal-tests` CLI/inspect
+  suites, and `cargo test` is kept for doctests and `--lib --bin` suites
+  (`anneal/.config/nextest.toml` landed in `#4159`).
 - **Options Considered:**
   - **Option D3-A (Confirmed):** Pre-install pinned `cargo-nextest` inside
     `anneal-tc` (and `anneal/flake.nix` devShell) and run `cargo nextest run

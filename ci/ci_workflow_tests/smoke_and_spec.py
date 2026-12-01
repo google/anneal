@@ -83,12 +83,19 @@ class SmokeAndSpecCases:
     def test_installed_smoke_verifies_anneal_spec_units_in_bwrap(self):
         # The untrusted `tools/anneal-spec` lowering is built from its own
         # locked workspace and run against the installed toolchain inside a
-        # fresh sandbox that sees the checkout read-only.
+        # fresh sandbox that sees the checkout read-only, gated on
+        # `merge_group`/`push` in `dogfood-full`, while `installed-smoke` runs
+        # a fast 2-unit `zerocopy` canary on every pull request.
         smoke = self._runner_mode("installed-smoke")
-        start = smoke.index('SPEC_TARGET="${SCRATCH_ROOT}/anneal-spec-target"')
-        end = smoke.index('rm -rf "$SPEC_TARGET" "$SPEC_CARGO_HOME"\n', start)
-        window = smoke[start:end]
-        self.assertLess(smoke.index("ci/verify_zerocopy.py"), start)
+        self.assertIn("ci/verify_zerocopy.py", smoke)
+        self.assertIn("--unit 01_usize_pointer_metadata", smoke)
+        self.assertIn("--unit 08_byte_slice_split_at_unchecked", smoke)
+
+        dogfood = self._runner_mode("dogfood-full")
+        start = dogfood.index('SPEC_TARGET="${SCRATCH_ROOT}/anneal-spec-target"')
+        end = dogfood.rindex('rm -rf "$SPEC_TARGET" "$SPEC_CARGO_HOME"')
+        window = dogfood[start:end]
+        self.assertLess(dogfood.index("ci/verify_zerocopy.py"), start)
         # The build itself runs in its own sandbox, before the verifier's,
         # with no access to the installed tools or the rest of the scratch
         # root.
@@ -157,7 +164,11 @@ class SmokeAndSpecCases:
             self.assertIn(needle, script)
         # Inline specifications live in the pinned zerocopy dogfood checkout
         # baked into the image, so both checks must rerun when its pin changes.
-        for check_id in ("anneal-installed-smoke", "tools-anneal-spec"):
+        for check_id in (
+            "anneal-installed-smoke",
+            "anneal-dogfood-full",
+            "tools-anneal-spec",
+        ):
             globs = [
                 glob
                 for entry in checks[check_id]["inputs"]

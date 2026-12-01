@@ -145,10 +145,33 @@ class CiCoreWorkflowCases:
             "anneal-ws-meta",
             "anneal-ws-test",
             "anneal-installed-smoke",
+            "anneal-dogfood-full",
         ):
             chk = checks_by_id[bwrap_cid]
             self.assertEqual(chk.get("sandbox"), "nested_bwrap", bwrap_cid)
             self.assertEqual(chk.get("image"), "anneal-tc", bwrap_cid)
+
+        dogfood_chk = checks_by_id["anneal-dogfood-full"]
+        self.assertEqual(
+            dogfood_chk.get("events"),
+            ["merge_group", "push"],
+            "anneal-dogfood-full must gate merge_group and push",
+        )
+        self.assertEqual(
+            checks_by_id["anneal-guard-mutation"]["matrix"]["shard"],
+            ["1/6", "2/6", "3/6", "4/6", "5/6", "6/6"],
+        )
+        self.assertEqual(
+            checks_by_id["anneal-ws-test"]["matrix"]["shard"],
+            ["1/8", "2/8", "3/8", "4/8", "5/8", "6/8", "7/8", "8/8"],
+        )
+        for cid, chk in checks_by_id.items():
+            for inp in chk.get("inputs", []):
+                self.assertNotIn(
+                    "**",
+                    inp.get("include", []),
+                    f"{cid} must use explicit scoped inputs instead of wildcard **",
+                )
 
         arm_chk = checks_by_id["anneal-sandbox-aarch64"]
         self.assertEqual(arm_chk.get("sandbox"), "nested_bwrap")
@@ -270,7 +293,14 @@ class CiCoreWorkflowCases:
                 self.runner_script,
             )
 
-        for mode_header in ("sandbox)", "audit)", "ws-meta)", "ws-test)", "installed-smoke)"):
+        for mode_header in (
+            "sandbox)",
+            "audit)",
+            "ws-meta)",
+            "ws-test)",
+            "installed-smoke)",
+            "dogfood-full)",
+        ):
             idx = self.runner_script.index(f"  {mode_header}\n")
             end = self.runner_script.index("\n    ;;", idx)
             window = self.runner_script[idx:end]
@@ -305,3 +335,118 @@ class CiCoreWorkflowCases:
         self.assertGreaterEqual(len(heredocs), 1)
         for match in heredocs:
             self.assertIn("python3 -I -B -", match.group(0))
+
+    def test_scoped_check_ci_python_import_closure(self):
+        """Every explicitly-listed ci/*.py input must include its transitive ci/*.py imports."""
+        import ast
+
+        ci_dir = REPO_ROOT / "ci"
+        ci_mods = {p.stem: f"ci/{p.name}" for p in ci_dir.glob("*.py")}
+
+        def direct_ci_imports(rel_path: str) -> set[str]:
+            tree = ast.parse((REPO_ROOT / rel_path).read_text(encoding="utf-8"))
+            found: set[str] = set()
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Import):
+                    for alias in node.names:
+                        mod = alias.name.split(".")[0]
+                        if mod in ci_mods:
+                            found.add(ci_mods[mod])
+                elif isinstance(node, ast.ImportFrom) and node.module:
+                    mod = node.module.split(".")[0]
+                    if mod in ci_mods:
+                        found.add(ci_mods[mod])
+            return found
+
+        for check in self.checks_cfg["checks"]:
+            includes = [
+                pat
+                for entry in check.get("inputs", [])
+                if entry.get("kind") == "glob"
+                for pat in entry.get("include", [])
+            ]
+            if any(pat in ("**", "ci/**", "ci/*.py") for pat in includes):
+                continue
+            explicit_py = {
+                pat for pat in includes if pat.startswith("ci/") and pat.endswith(".py")
+            }
+            if not explicit_py:
+                continue
+            missing: set[str] = set()
+            seen: set[str] = set()
+            stack = list(explicit_py)
+            while stack:
+                cur = stack.pop()
+                if cur in seen:
+                    continue
+                seen.add(cur)
+                if cur not in explicit_py:
+                    missing.add(cur)
+                for dep in direct_ci_imports(cur):
+                    if dep not in seen:
+                        stack.append(dep)
+            self.assertEqual(
+                missing,
+                set(),
+                f"{check['id']} is missing transitive ci/*.py imports: {sorted(missing)}",
+            )
+
+    def test_anneal_audit_inputs_cover_cargo_boundary_scan_trees(self):
+        """`anneal-audit` must see full `crates/**` and `tools/**` trees plus root override paths."""
+        checks_by_id = {c["id"]: c for c in self.checks_cfg["checks"]}
+        audit = checks_by_id["anneal-audit"]
+        includes = {
+            pat
+            for entry in audit.get("inputs", [])
+            if entry.get("kind") == "glob"
+            for pat in entry.get("include", [])
+        }
+        for required in (
+            "Cargo.toml",
+            "Cargo.lock",
+            "flake.nix",
+            "flake.lock",
+            "trusted/**",
+            "theory/**",
+            "correspondence/**",
+            "vendor/lean-miri/**",
+            "vendor/minirust/**",
+            "crates/**",
+            "tools/**",
+            ".cargo",
+            ".cargo/**",
+            ".gitmodules",
+            "rust-toolchain",
+            "rust-toolchain.toml",
+            "rust-toolchain.*",
+            ".[cC][aA][rR][gG][oO]",
+            ".[cC][aA][rR][gG][oO]/**",
+            ".[gG][iI][tT][mM][oO][dD][uU][lL][eE][sS]",
+            "[rR][uU][sS][tT]-[tT][oO][oO][lL][cC][hH][aA][iI][nN]",
+            "[rR][uU][sS][tT]-[tT][oO][oO][lL][cC][hH][aA][iI][nN].*",
+        ):
+            self.assertIn(
+                required,
+                includes,
+                f"anneal-audit must include {required!r} so cargo_boundary scans cannot miss overrides or symlinks",
+            )
+        # Verify case-variant root overrides match via fnmatch-equivalent
+        # globbing.
+        import fnmatch
+
+        for variant in (
+            ".CARGO/config.toml",
+            ".Cargo/config",
+            "Rust-Toolchain.toml",
+            "RUST-TOOLCHAIN",
+            ".GITMODULES",
+        ):
+            matched = any(
+                fnmatch.fnmatchcase(variant, pat.replace("/**", "/*"))
+                or fnmatch.fnmatchcase(variant, pat)
+                for pat in includes
+            )
+            self.assertTrue(
+                matched,
+                f"anneal-audit inputs must match case-variant root override {variant!r}",
+            )

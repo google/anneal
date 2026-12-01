@@ -1412,6 +1412,7 @@ class ModeTimeoutTests(unittest.TestCase):
         "ws-test": 5400,
         "audit": 5400,
         "installed-smoke": 5400,
+        "dogfood-full": 5400,
         "guard-mutation": 5400,
         "clippy": 1800,
         "flake-eval": 1800,
@@ -1546,7 +1547,7 @@ class DifferentialAdapterParityTests(unittest.TestCase):
         assert ws_match is not None
         ws_body = ws_match.group(1)
         self.assertIn("bin/miri bin/cargo-miri lib/rustlib/src", ws_body)
-        self.assertIn("tar --no-same-owner -xzf /miri-overlay.tar.gz -C /out", ws_body)
+        self.assertIn("tar --no-same-owner -xf /miri-overlay.tar -C /out", ws_body)
         self.assertIn("--require-miri", ws_body)
         self.assertIn(
             "cargo build --locked --offline -p anneal-differential-tests",

@@ -17098,9 +17098,36 @@ def validate_catalog_invariants(
     return errors
 
 
+def _parse_shard_spec(spec: str) -> tuple[int, int]:
+    """Parse a 1-based `<index>/<total>` shard specification."""
+    parts = spec.strip().split("/")
+    if (
+        len(parts) != 2
+        or not (parts[0].isascii() and parts[0].isdigit())
+        or not (parts[1].isascii() and parts[1].isdigit())
+    ):
+        raise ValueError(
+            f"invalid --shard specification {spec!r}: expected <index>/<total>"
+        )
+    index, total = int(parts[0]), int(parts[1])
+    if total < 1 or index < 1 or index > total:
+        raise ValueError(
+            f"invalid --shard specification {spec!r}: require 1 <= index <= total"
+        )
+    return index, total
+
+
+def _shard_slice(items: list, shard: tuple[int, int] | None) -> list:
+    if shard is None:
+        return items
+    index, total = shard
+    return [item for pos, item in enumerate(items) if pos % total == index - 1]
+
+
 def _select_guards(
     suite: str,
     name_filter: str | None,
+    shard: tuple[int, int] | None = None,
 ) -> tuple[
     list[MirSemanticsGuard],
     list[AuditHeaderGuard],
@@ -17136,6 +17163,11 @@ def _select_guards(
         extract_guards = [
             g for g in extract_guards if name_filter in g.guard_id
         ]
+    if shard is not None:
+        mir_guards = _shard_slice(mir_guards, shard)
+        audit_guards = _shard_slice(audit_guards, shard)
+        boundary_guards = _shard_slice(boundary_guards, shard)
+        extract_guards = _shard_slice(extract_guards, shard)
     return mir_guards, audit_guards, boundary_guards, extract_guards
 
 
@@ -17147,6 +17179,7 @@ def run_guard_mutation_suite(
     suite: str = "all",
     lean_only: bool = False,
     name_filter: str | None = None,
+    shard: tuple[int, int] | None = None,
     jobs: int = 4,
     timeout_sec: int = 60,
 ) -> dict[str, object]:
@@ -17169,7 +17202,7 @@ def run_guard_mutation_suite(
         )
 
     mir_guards, audit_guards, boundary_guards, extract_guards = _select_guards(
-        suite, name_filter
+        suite, name_filter, shard=shard
     )
     need_lean = bool(mir_guards or audit_guards or boundary_guards)
     if lean_only and not need_lean:
@@ -17699,7 +17732,7 @@ def run_guard_mutation_suite(
     killed = sum(1 for r in results if r.status == "KILLED")
     survived = sum(1 for r in results if r.status == "SURVIVED")
     errors = sum(1 for r in results if r.status == "ERROR")
-    return {
+    report: dict[str, object] = {
         "total": total,
         "killed": killed,
         "survived": survived,
@@ -17715,6 +17748,9 @@ def run_guard_mutation_suite(
         ),
         "results": [asdict(r) for r in results],
     }
+    if shard is not None:
+        report["shard"] = f"{shard[0]}/{shard[1]}"
+    return report
 
 
 def _default_anneal_root() -> Path:
@@ -17835,11 +17871,27 @@ def main(argv: list[str] | None = None) -> int:
         ),
     )
     parser.add_argument(
+        "--shard",
+        type=str,
+        default=None,
+        help=(
+            "Optional 1-based `<index>/<total>` deterministic round-robin shard "
+            "partition applied independently within each selected suite."
+        ),
+    )
+    parser.add_argument(
         "--list",
         action="store_true",
         help="Validate static catalog invariants, list all guards, and exit.",
     )
     args = parser.parse_args(argv)
+    shard: tuple[int, int] | None = None
+    if args.shard is not None:
+        try:
+            shard = _parse_shard_spec(args.shard)
+        except ValueError as exc:
+            print(f"ERROR: {exc}", file=sys.stderr)
+            return 2
     anneal_root = Path(os.path.abspath(args.anneal_root))
     json_out = (
         Path(os.path.abspath(args.json_out))
@@ -17863,7 +17915,7 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"ERROR: {err}", file=sys.stderr)
             return 1
         mir_guards, audit_guards, boundary_guards, extract_guards = (
-            _select_guards(args.suite, args.name_filter)
+            _select_guards(args.suite, args.name_filter, shard=shard)
         )
         if args.lean_only:
             extract_guards = []
@@ -17876,7 +17928,7 @@ def main(argv: list[str] | None = None) -> int:
         if total == 0:
             print(
                 f"ERROR: no guards matched suite={args.suite!r} "
-                f"filter={args.name_filter!r}",
+                f"filter={args.name_filter!r} shard={args.shard!r}",
                 file=sys.stderr,
             )
             return 1
@@ -17891,7 +17943,9 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Total cataloged guards: {total}")
         return 0
 
-    mir_g, audit_g, boundary_g, _ = _select_guards(args.suite, args.name_filter)
+    mir_g, audit_g, boundary_g, _ = _select_guards(
+        args.suite, args.name_filter, shard=shard
+    )
     need_lean = bool(mir_g or audit_g or boundary_g)
     lean_bin = _resolve_lean_binary(args.lean) if need_lean else None
     try:
@@ -17902,6 +17956,7 @@ def main(argv: list[str] | None = None) -> int:
             suite=args.suite,
             lean_only=args.lean_only,
             name_filter=args.name_filter,
+            shard=shard,
             jobs=args.jobs,
             timeout_sec=args.timeout_sec,
         )

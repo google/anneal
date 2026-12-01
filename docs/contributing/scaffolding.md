@@ -253,8 +253,10 @@ an outer deadline: `ci/run_anneal_check.sh` re-runs itself under `timeout`
 (90 minutes for `ws-test`, the mode that runs these tests). The
 `anneal-installed-smoke` check in
 [the current checks](https://github.com/google/zerocopy/blob/main/ci/checks.toml) also checks `ci/probe_alpha.py`
-and `ci/verify_starnix_e2e.py` inside
-bubblewrap, and [the release workflow](https://github.com/google/zerocopy/blob/main/.github/workflows/release.yml)
+and a 2-unit `zerocopy` canary inside bubblewrap on every pull request, while
+`anneal-dogfood-full` runs `ci/verify_starnix_e2e.py`, full
+`ci/verify_zerocopy.py`, and `ci/verify_anneal_spec_zerocopy.py` on
+`merge_group` and `push`, and [the release workflow](https://github.com/google/zerocopy/blob/main/.github/workflows/release.yml)
 runs `ci/probe_alpha.py` during release qualification.
 
 ## Inspect and replay a failure
