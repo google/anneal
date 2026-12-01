@@ -844,13 +844,25 @@ fn let_bindings_are_typed_like_their_values() {
         ("max_steps = { let x = n; -x }", "E_ANNEAL_SPEC_TYPE_MISMATCH"),
         ("max_steps = { let big = n > 3; big }", "E_ANNEAL_SPEC_TYPE_MISMATCH"),
         ("max_steps = { let k: u8 = n; k }", "E_ANNEAL_SPEC_TYPE_MISMATCH"),
+        // An unsigned annotation in `max_steps` is enforced against the
+        // initializer: mathematical step arithmetic and out-of-range literals
+        // are rejected rather than silently binding an unbounded `Nat`.
+        ("max_steps = { let k: u8 = 200 + 100; k }", "E_ANNEAL_SPEC_TYPE_MISMATCH"),
+        ("max_steps = { let k: u8 = n * 2; k }", "E_ANNEAL_SPEC_TYPE_MISMATCH"),
+        ("max_steps = { let k: u64 = n * 2; k }", "E_ANNEAL_SPEC_TYPE_MISMATCH"),
+        ("max_steps = { let k: u8 = math(n * 2); k }", "E_ANNEAL_SPEC_TYPE_MISMATCH"),
+        (
+            "max_steps = { let k: u8 = if n > 0u32 { 300 } else { 1 }; k }",
+            "E_ANNEAL_SPEC_LITERAL_RANGE",
+        ),
     ] {
         expect_error(&wrap(clause, "fn f(n: u32)"), code);
     }
     for clause in [
         "max_steps = { let big = n > 3; if big { n } else { 3 } }",
         "max_steps = { let k: u32 = n; k }",
-        "max_steps = { let k: u64 = n * 2; k }",
+        "max_steps = { let k = n * 2; k }",
+        "max_steps = { let k: u8 = if n > 0u32 { 200 } else { 1 }; k }",
     ] {
         lower_one(&wrap(clause, "fn f(n: u32)")).unwrap_or_else(|e| panic!("{clause}: {e:?}"));
     }
@@ -1131,8 +1143,11 @@ fn match_patterns_are_checked_strictly() {
         ("ensures(|r| match a { 0u16 => true, _ => false })", "E_ANNEAL_SPEC_TYPE_MISMATCH"),
         ("ensures(|r| match a { 256 => true, _ => false })", "E_ANNEAL_SPEC_LITERAL_RANGE"),
         ("ensures(|r| match a { -1 => true, _ => false })", "E_ANNEAL_SPEC_LITERAL_RANGE"),
+        ("ensures(|r| match a { -0u8 => true, _ => false })", "E_ANNEAL_SPEC_LITERAL_RANGE"),
+        ("ensures(|r| match a { -0 => true, _ => false })", "E_ANNEAL_SPEC_LITERAL_RANGE"),
         ("ensures(|r| match () { _ => true })", "E_ANNEAL_SPEC_TYPE_MISMATCH"),
         ("ensures(|r| match a { 0 => 1u8, _ => true } == r)", "E_ANNEAL_SPEC_SYNTAX"),
+        ("ensures(|r| r == (!if b { 1u8 } else { 2u8 } as u8))", "E_ANNEAL_SPEC_SYNTAX"),
         ("ensures(|r| match a { 0 true, _ => false })", "E_ANNEAL_SPEC_SYNTAX"),
         ("ensures(|r| match { _ => true })", "E_ANNEAL_SPEC_SYNTAX"),
         ("ensures(|r| r == match a { 0 => 1u8, _ => true })", "E_ANNEAL_SPEC_TYPE_MISMATCH"),
@@ -1173,6 +1188,7 @@ fn match_patterns_are_checked_strictly() {
     for clause in [
         "max_steps = match n { 0 => 1, _ => 2 }",
         "max_steps = match m { -1 => 1, _ => 2 }",
+        "max_steps = match m { -0 => 1, _ => 2 }",
         "max_steps = match m { 0i32 => 1, _ => 2 }",
     ] {
         expect_error(&wrap(clause, "fn f(n: i32, m: u32)"), "E_ANNEAL_SPEC_TYPE_MISMATCH");

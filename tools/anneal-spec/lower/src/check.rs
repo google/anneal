@@ -1133,11 +1133,13 @@ impl<'a> Env<'a> {
                         not_taken_here.extend(no.iter().cloned());
                     }
                     PatKind::Int { .. } | PatKind::IntConst(..) => {
-                        let (v, pty) = match p.kind {
-                            PatKind::Int { neg, mag, suffix } => (IntLit::new(neg, mag), suffix),
+                        let (neg, v, pty) = match p.kind {
+                            PatKind::Int { neg, mag, suffix } => {
+                                (neg, IntLit::new(neg, mag), suffix)
+                            }
                             PatKind::IntConst(t, c) => {
                                 let (v, ty) = int_const(t, c);
-                                (v, Some(ty))
+                                (v.neg, v, Some(ty))
                             }
                             _ => unreachable!(),
                         };
@@ -1152,7 +1154,7 @@ impl<'a> Env<'a> {
                                     }),
                                 ))
                             }
-                            ScrutKind::Nat if v.neg || pty.is_some_and(|t| t.signed) => {
+                            ScrutKind::Nat if neg || pty.is_some_and(|t| t.signed) => {
                                 return Err(type_error(
                                     p.span,
                                     "`max_steps` patterns must be non-negative and unsigned",
@@ -1170,6 +1172,17 @@ impl<'a> Env<'a> {
                                 // suffixed pattern is in range for its suffix
                                 // even where the scrutinee has no machine type.
                                 if let Some(t) = machine.or(pty) {
+                                    if neg && !t.signed {
+                                        return Err(Diagnostic::new(
+                                            "E_ANNEAL_SPEC_LITERAL_RANGE",
+                                            p.span,
+                                            format!(
+                                                "literal `-{}` is out of range for `{}`",
+                                                v.mag,
+                                                t.rust_name()
+                                            ),
+                                        ));
+                                    }
                                     check_range(v, t, p.span)?;
                                 }
                             }
@@ -1353,21 +1366,39 @@ impl<'a> Env<'a> {
                 Low::Unit(u) => (u, LocalKind::Unit, VAL.to_string()),
                 other => return Err(mismatch(&other, Ty::Unit)),
             },
+            // An annotated unsigned binding in `max_steps` requires a
+            // machine-typed initializer of that type (or integer literals in
+            // its range), just as inside `math(..)`. Omit the annotation to
+            // bind mathematical step arithmetic such as `n * 2`.
             Some(Ty::Int(t)) if nat => {
-                let value = self.const_value(init);
-                if let Some(v) = value {
-                    check_range(v, t, init.span)?;
-                }
-                // Step arithmetic is mathematical, but a machine-typed value
-                // must have the declared type.
                 let scratch = Uses::default();
-                if let Ok(found @ Low::Int(_, Ty::Int(found_t))) =
-                    self.probe(&scratch).lower(init, false, &mut facts.clone())
-                {
-                    if found_t != t {
-                        return Err(mismatch(&found, Ty::Int(t)));
-                    }
+                let low =
+                    self.probe(&scratch).lower(init, false, &mut facts.clone()).map_err(|d| {
+                        let is_step_arith = d.code == "E_ANNEAL_AMBIGUOUS_SPEC_ARITH"
+                            || (d.code == "E_ANNEAL_SPEC_TYPE_ANNOTATION_NEEDED"
+                                && self
+                                    .probe(&Uses::default())
+                                    .lower_nat(init, &mut facts.clone())
+                                    .is_ok());
+                        if is_step_arith {
+                            type_error(
+                                init.span,
+                                format!(
+                                    "`{name}` is declared `{}`, but its initializer is \
+                                     mathematical step arithmetic",
+                                    t.rust_name()
+                                ),
+                            )
+                            .help("omit the type annotation for mathematical step arithmetic")
+                        } else {
+                            d
+                        }
+                    })?;
+                match settle(low, Ty::Int(t))? {
+                    Low::Int(_, ty) if ty == Ty::Int(t) => {}
+                    other => return Err(mismatch(&other, Ty::Int(t))),
                 }
+                let value = self.const_value(init);
                 (self.lower_nat(init, facts)?, LocalKind::Nat { value }, "Nat".to_string())
             }
             None if nat => {

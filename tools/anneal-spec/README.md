@@ -206,10 +206,13 @@ integer needs an annotation, as in `let k: u64 = 4;`, except inside `math`,
 where `let k = 4;` is mathematical. An annotation gives the binding that
 machine type even inside `math`, so its initializer is then a machine-typed
 expression. In `max_steps`, an integer binding is a `Nat` step count; a signed
-annotation is rejected, and an unsigned one must match a machine-typed value.
-A binding lowers to `(let «x» : T := e; body)`, where `T` is `Prop`, `Int`,
-`Nat`, or `Trusted.MirSemantics.Val`. A `bool` binding is decidable in the
-condition of an `if` that chooses a value exactly when its initializer is.
+annotation is rejected, and an unsigned annotation requires a machine-typed
+initializer of that type (or integer literals in its range), just as inside
+`math` — omit the annotation for mathematical step arithmetic such as
+`let k = n * 2;`. A binding lowers to `(let «x» : T := e; body)`, where `T` is
+`Prop`, `Int`, `Nat`, or `Trusted.MirSemantics.Val`. A `bool` binding is
+decidable in the condition of an `if` that chooses a value exactly when its
+initializer is.
 
 Divisor guards pass through bindings. A name bound to a nonzero constant, or
 to a value already known to be nonzero, guards a divisor in the rest of its

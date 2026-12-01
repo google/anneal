@@ -164,7 +164,11 @@ const PREFIX_BP: u8 = 25;
 /// Rejects operator `op` (at `op_span`) directly after `lhs` if `lhs` ends
 /// with a block, which must be parenthesized first.
 fn reject_unparenthesized(lhs: &Expr, op: &str, op_span: Span) -> Result<(), Diagnostic> {
-    let Some(what) = (match lhs.kind {
+    let mut cur = lhs;
+    while let ExprKind::Unary(_, inner) = &cur.kind {
+        cur = inner;
+    }
+    let Some(what) = (match cur.kind {
         ExprKind::If(..) => Some("an `if` expression"),
         ExprKind::Let(..) => Some("a block"),
         ExprKind::Match(..) => Some("a `match` expression"),
