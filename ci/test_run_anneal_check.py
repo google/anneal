@@ -1586,7 +1586,7 @@ class DifferentialAdapterParityTests(unittest.TestCase):
             encoding="utf-8"
         )
         self.assertIn(
-            "/tests/differential/Cargo.toml @joshlf @jswrenn",
+            "/tests/differential/Cargo.toml @joshlf @jswrenn @mdittmer",
             codeowners,
         )
 

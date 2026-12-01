@@ -10,32 +10,32 @@
 # branch rulesets. Keep all rules free of backslashes, negations, and character
 # classes so static last-match-wins verification remains exact.
 
-/.github/** @joshlf @jswrenn
-/ci/** @joshlf @jswrenn
-/flake.nix @joshlf @jswrenn
-/flake.lock @joshlf @jswrenn
-/Cargo.toml @joshlf @jswrenn
-/Cargo.lock @joshlf @jswrenn
-/trusted/** @joshlf @jswrenn
-/tests/testkit/Cargo.toml @joshlf @jswrenn
-/tests/audit/Cargo.toml @joshlf @jswrenn
-/tests/cargo-anneal/Cargo.toml @joshlf @jswrenn
-/tests/differential/Cargo.toml @joshlf @jswrenn
-/tests/rustc-capture/Cargo.toml @joshlf @jswrenn
-/tests/itree_diff/Cargo.toml @joshlf @jswrenn
-/tests/cargo-anneal/tests/fixtures/starnix/source.json @joshlf @jswrenn
-/correspondence/Anneal/MiniRust/ @joshlf @jswrenn
-/correspondence/Anneal/MiniRustProof.lean @joshlf @jswrenn
-/correspondence/Anneal/MirCorrespondence/ProfileV2*.lean @joshlf @jswrenn
-/correspondence/Anneal/MirCorrespondenceProof.lean @joshlf @jswrenn
-/vendor/lean-miri/UPSTREAM_PIN.json @joshlf @jswrenn
-/vendor/minirust/UPSTREAM_PIN.json @joshlf @jswrenn
-/tools/** @joshlf @jswrenn
-/crates/** @joshlf @jswrenn
-**/*.spec-kernel.golden @joshlf @jswrenn
-**/*.spec-surface.golden.json @joshlf @jswrenn
-**/spec-surface.golden.json @joshlf @jswrenn
-.cargo @joshlf @jswrenn
-.cargo/ @joshlf @jswrenn
-rust-toolchain @joshlf @jswrenn
-rust-toolchain.toml @joshlf @jswrenn
+/.github/** @joshlf @jswrenn @mdittmer
+/ci/** @joshlf @jswrenn @mdittmer
+/flake.nix @joshlf @jswrenn @mdittmer
+/flake.lock @joshlf @jswrenn @mdittmer
+/Cargo.toml @joshlf @jswrenn @mdittmer
+/Cargo.lock @joshlf @jswrenn @mdittmer
+/trusted/** @joshlf @jswrenn @mdittmer
+/tests/testkit/Cargo.toml @joshlf @jswrenn @mdittmer
+/tests/audit/Cargo.toml @joshlf @jswrenn @mdittmer
+/tests/cargo-anneal/Cargo.toml @joshlf @jswrenn @mdittmer
+/tests/differential/Cargo.toml @joshlf @jswrenn @mdittmer
+/tests/rustc-capture/Cargo.toml @joshlf @jswrenn @mdittmer
+/tests/itree_diff/Cargo.toml @joshlf @jswrenn @mdittmer
+/tests/cargo-anneal/tests/fixtures/starnix/source.json @joshlf @jswrenn @mdittmer
+/correspondence/Anneal/MiniRust/ @joshlf @jswrenn @mdittmer
+/correspondence/Anneal/MiniRustProof.lean @joshlf @jswrenn @mdittmer
+/correspondence/Anneal/MirCorrespondence/ProfileV2*.lean @joshlf @jswrenn @mdittmer
+/correspondence/Anneal/MirCorrespondenceProof.lean @joshlf @jswrenn @mdittmer
+/vendor/lean-miri/UPSTREAM_PIN.json @joshlf @jswrenn @mdittmer
+/vendor/minirust/UPSTREAM_PIN.json @joshlf @jswrenn @mdittmer
+/tools/** @joshlf @jswrenn @mdittmer
+/crates/** @joshlf @jswrenn @mdittmer
+**/*.spec-kernel.golden @joshlf @jswrenn @mdittmer
+**/*.spec-surface.golden.json @joshlf @jswrenn @mdittmer
+**/spec-surface.golden.json @joshlf @jswrenn @mdittmer
+.cargo @joshlf @jswrenn @mdittmer
+.cargo/ @joshlf @jswrenn @mdittmer
+rust-toolchain @joshlf @jswrenn @mdittmer
+rust-toolchain.toml @joshlf @jswrenn @mdittmer

@@ -306,9 +306,9 @@ print(f"'{p}.minirust_bi_fault_equiv_holds' does not depend on any axioms")
             if ln.strip() and not ln.lstrip().startswith("#")
         ]
         for expected_rule in (
-            "/correspondence/Anneal/MiniRust/ @joshlf @jswrenn",
-            "/correspondence/Anneal/MiniRustProof.lean @joshlf @jswrenn",
-            "/vendor/minirust/UPSTREAM_PIN.json @joshlf @jswrenn",
+            "/correspondence/Anneal/MiniRust/ @joshlf @jswrenn @mdittmer",
+            "/correspondence/Anneal/MiniRustProof.lean @joshlf @jswrenn @mdittmer",
+            "/vendor/minirust/UPSTREAM_PIN.json @joshlf @jswrenn @mdittmer",
         ):
             self.assertIn(expected_rule, codeowners_lines)
 
