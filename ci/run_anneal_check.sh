@@ -351,6 +351,8 @@ case "$MODE" in
     "$PY_BIN" -I -B ./ci/check_minirust_pin.py \
       --repo-root . --check-lean --check-anchors
     "$PY_BIN" -I -B ./ci/check_phase0_tripwires.py --mode tree
+    "$PY_BIN" -I -B ./ci/check_unstable_registry.py
+    "$PY_BIN" -I -B ./ci/check_cartridges_lock.py
     "$PY_BIN" -I -B -m unittest discover -s ci -p 'test_*.py' -v
     site_out="$(mktemp -d "${TMPDIR:-/tmp}/anneal-site.XXXXXX")"
     trap 'rm -rf -- "$site_out"' EXIT

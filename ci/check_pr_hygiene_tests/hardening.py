@@ -213,8 +213,115 @@ class ReviewSurfaceCases:
             self.assertFalse(cph.is_hrs_path(path), path)
         self.assertTrue(cph.is_hrs_path("zerocopy/proofs/01_x/Proof.lean",
                                         trust_tier_changed=True))
+        self.assertFalse(cph.is_hrs_path("locks/cartridges.lock.json",
+                                         trust_tier_changed=False))
+        self.assertTrue(cph.is_hrs_path("locks/cartridges.lock.json",
+                                        trust_tier_changed=True))
         for path in (".claude", ".gemini", ".vscode"):
             self.assertTrue(cph.is_hrs_path(path), path)
+
+    def test_cartridges_lock_stability_edit_surfaces_hrs(self):
+        lock_path = "locks/cartridges.lock.json"
+        self.write(
+            lock_path,
+            '{\n  "reference_lean_id": "v4.34.1",\n'
+            '  "stability": "candidate:foo"\n}\n',
+        )
+        self.commit()
+        git(self.repo, "branch", "-f", "lock_base", "HEAD")
+
+        # Non-stability edit outside `trusted/` does not enter HRS.
+        self.write(
+            lock_path,
+            '{\n  "reference_lean_id": "v4.35.0",\n'
+            '  "stability": "candidate:foo"\n}\n',
+        )
+        self.commit()
+        _, meta_meta = cph.check(cph.Git(self.repo), "lock_base", "HEAD")
+        self.assertEqual(meta_meta["human_review_surface"], [])
+
+        # Editing `"stability"` surfaces the lock on HRS outside `trusted/`.
+        self.write(
+            lock_path,
+            '{\n  "reference_lean_id": "v4.35.0",\n'
+            '  "stability": "vetted"\n}\n',
+        )
+        self.commit()
+        _, meta_stab = cph.check(cph.Git(self.repo), "lock_base", "HEAD")
+        self.assertEqual(meta_stab["human_review_surface"], [lock_path])
+
+        # Multiline JSON stability value edit (`-U0` has no `"stability"` line).
+        self.write(
+            lock_path,
+            '{\n  "reference_lean_id": "v4.35.0",\n'
+            '  "stability":\n    "candidate:foo"\n}\n',
+        )
+        self.commit()
+        git(self.repo, "branch", "-f", "lock_ml_base", "HEAD")
+        self.write(
+            lock_path,
+            '{\n  "reference_lean_id": "v4.35.0",\n'
+            '  "stability":\n    "vetted"\n}\n',
+        )
+        self.commit()
+        _, meta_ml = cph.check(cph.Git(self.repo), "lock_ml_base", "HEAD")
+        self.assertEqual(meta_ml["human_review_surface"], [lock_path])
+
+        # New file using Unicode-escaped `"stabilit\u0079"` enters HRS.
+        git(self.repo, "branch", "-f", "lock_esc_base", "HEAD")
+        esc_lock = "other/cartridges.lock.json"
+        self.write(esc_lock, '{\n  "stabilit\\u0079": "vetted"\n}\n')
+        self.commit()
+        _, meta_esc = cph.check(cph.Git(self.repo), "lock_esc_base", "HEAD")
+        self.assertEqual(meta_esc["human_review_surface"], [esc_lock])
+
+        # Pure R100 rename into `cartridges.lock.json` enters HRS.
+        self.write("staging/draft_lock.json", '{\n  "stability": "vetted"\n}\n')
+        self.commit()
+        git(self.repo, "branch", "-f", "lock_ren_base", "HEAD")
+        git(self.repo, "mv", "staging/draft_lock.json", "staging/cartridges.lock.json")
+        self.commit()
+        _, meta_ren = cph.check(cph.Git(self.repo), "lock_ren_base", "HEAD")
+        self.assertEqual(meta_ren["human_review_surface"], ["staging/cartridges.lock.json"])
+
+        # Corrupt JSON in `cartridges.lock.json` fails closed onto HRS.
+        git(self.repo, "branch", "-f", "lock_bad_base", "HEAD")
+        self.write(lock_path, "{not valid json\n")
+        self.commit()
+        _, meta_bad = cph.check(cph.Git(self.repo), "lock_bad_base", "HEAD")
+        self.assertEqual(meta_bad["human_review_surface"], [lock_path])
+
+    def test_unstable_graduation_move_checks_full_file_and_citations(self):
+        long_comment = "-- " + "word " * 18 + "end\n"
+        self.write(
+            "theory/Anneal/Unstable/mir_alloc/Grad.lean",
+            "-- See https://github.com/rust-lang/rust/blob/main/foo.rs\n"
+            + long_comment
+            + "def g := 1\n",
+        )
+        self.commit()
+        git(self.repo, "branch", "-f", "grad_base", "HEAD")
+
+        (self.repo / "trusted/lean").mkdir(parents=True, exist_ok=True)
+        git(
+            self.repo,
+            "mv",
+            "theory/Anneal/Unstable/mir_alloc/Grad.lean",
+            "trusted/lean/Grad.lean",
+        )
+        self.commit()
+        report, meta = cph.check(cph.Git(self.repo), "grad_base", "HEAD")
+        checks = {f.check for f in report.findings}
+        self.assertTrue({"header", "wrap", "trusted-citation"} <= checks, checks)
+        self.assertTrue(
+            any(
+                w.check == "trusted-citation"
+                and "no pinned upstream SHA" in w.message
+                for w in report.warnings
+            ),
+            report.warnings,
+        )
+        self.assertGreaterEqual(meta["review_size"]["reviewable_lines"], 3)
 
     def test_single_hyphen_lines_are_not_trust_tier_directives(self):
         self.write("theory/V.lean", HEADER_LEAN
@@ -224,3 +331,370 @@ class ReviewSurfaceCases:
         self.write("theory/V.lean", HEADER_LEAN + "/-\n-/\n")
         self.commit()
         self.assertEqual(self.surface(), [])
+
+    def test_unstable_review_by_bounds_and_scoped_expiry(self):
+        import datetime
+        today = datetime.datetime.now(datetime.timezone.utc).date()
+        ok_rev = (today + datetime.timedelta(days=60)).isoformat()
+        far_rev = (today + datetime.timedelta(days=120)).isoformat()
+        past_rev = (today - datetime.timedelta(days=5)).isoformat()
+        hdr = (
+            "# Copyright 2026 The Fuchsia Authors\n"
+            "# Licensed under a BSD-style license <LICENSE-BSD>, Apache "
+            "License, Version 2.0 <LICENSE-APACHE or "
+            "https://www.apache.org/licenses/LICENSE-2.0>, or the MIT "
+            "license <LICENSE-MIT or https://opensource.org/licenses/MIT>, "
+            "at your option. This file may not be copied, modified, or "
+            "distributed except according to those terms.\n\n"
+        )
+        toml_body = (
+            hdr
+            + 'owners = ["@joshlf"]\n'
+            + 'tracking_issue = "https://github.com/google/anneal/issues/9"\n'
+            + 'gate_test = "tests/gate.rs"\n'
+        )
+        self.write(
+            "docs/unstable/mir_alloc.toml",
+            toml_body + f'review_by = "{ok_rev}"\n',
+        )
+        self.commit()
+        report, _ = cph.check(cph.Git(self.repo), "base", "HEAD")
+        self.assertEqual(report.findings, [])
+
+        self.write(
+            "docs/unstable/mir_alloc.toml",
+            toml_body + f'review_by = "{far_rev}"\n',
+        )
+        self.commit()
+        report, _ = cph.check(cph.Git(self.repo), "base", "HEAD")
+        self.assertTrue(
+            any(f.check == "unstable-review-date" for f in report.findings),
+            report.findings,
+        )
+
+        self.write(
+            "docs/unstable/mir_alloc.toml",
+            toml_body + f'review_by = "{past_rev}"\n',
+        )
+        self.commit()
+        git(self.repo, "branch", "-f", "exp_base", "HEAD")
+        self.write("theory/Other.lean", HEADER_LEAN + "def x := 1\n")
+        self.commit()
+        report_unrel, _ = cph.check(cph.Git(self.repo), "exp_base", "HEAD")
+        self.assertEqual(report_unrel.findings, [])
+
+        self.write(
+            "theory/Anneal/Unstable/mir_alloc/M.lean",
+            HEADER_LEAN + "def y := 2\n",
+        )
+        self.commit()
+        report_rel, _ = cph.check(cph.Git(self.repo), "exp_base", "HEAD")
+        self.assertTrue(
+            any(f.check == "unstable-review-date" for f in report_rel.findings),
+            report_rel.findings,
+        )
+
+    def test_unstable_review_by_bypasses_and_structured_expiry_scoping(self):
+        import datetime
+        today = datetime.datetime.now(datetime.timezone.utc).date()
+        ok_rev = (today + datetime.timedelta(days=30)).isoformat()
+        far_rev = (today + datetime.timedelta(days=120)).isoformat()
+        past_rev = (today - datetime.timedelta(days=5)).isoformat()
+        hdr = (
+            "# Copyright 2026 The Fuchsia Authors\n"
+            "# Licensed under a BSD-style license <LICENSE-BSD>, Apache "
+            "License, Version 2.0 <LICENSE-APACHE or "
+            "https://www.apache.org/licenses/LICENSE-2.0>, or the MIT "
+            "license <LICENSE-MIT or https://opensource.org/licenses/MIT>, "
+            "at your option. This file may not be copied, modified, or "
+            "distributed except according to those terms.\n\n"
+        )
+        base_toml = (
+            hdr
+            + 'owners = ["@joshlf"]\n'
+            + 'tracking_issue = "https://github.com/google/anneal/issues/9"\n'
+            + 'gate_test = "tests/gate.rs"\n'
+        )
+        # Seed baseline with an active feature, an expired common-word feature,
+        # an Unstable/<id> file to test rename-out, and a draft TOML to rename.
+        self.write(
+            "docs/unstable/mir_alloc.toml",
+            base_toml + f'review_by = "{ok_rev}"\n',
+        )
+        self.write(
+            "docs/unstable/cpp.toml",
+            base_toml + f'review_by = "{past_rev}"\n',
+        )
+        self.write("theory/Anneal/Unstable/cpp/Mod.lean", HEADER_LEAN + "def c := 1\n")
+        self.write("docs/draft_far.toml", base_toml + f'review_by = "{far_rev}"\n')
+        self.commit()
+        git(self.repo, "branch", "-f", "bypass_base", "HEAD")
+
+        # 1. Renaming a TOML into `docs/unstable/` with >90d review_by fails.
+        git(self.repo, "mv", "docs/draft_far.toml", "docs/unstable/renamed.toml")
+        self.commit()
+        r_ren, _ = cph.check(cph.Git(self.repo), "bypass_base", "HEAD")
+        self.assertTrue(
+            any(f.check == "unstable-review-date" and "exceeds" in f.message
+                for f in r_ren.findings),
+            r_ren.findings,
+        )
+        git(self.repo, "reset", "--hard", "bypass_base")
+
+        # 2. TOML quoted-key unicode escape `"review\u005fby"` cannot bypass.
+        self.write(
+            "docs/unstable/mir_alloc.toml",
+            base_toml + f'"review\\u005fby" = "{far_rev}"\n',
+        )
+        self.commit()
+        r_esc, _ = cph.check(cph.Git(self.repo), "bypass_base", "HEAD")
+        self.assertTrue(
+            any(f.check == "unstable-review-date" and "exceeds" in f.message
+                for f in r_esc.findings),
+            r_esc.findings,
+        )
+        git(self.repo, "reset", "--hard", "bypass_base")
+
+        # 3. Multiline TOML string value edit cannot bypass.
+        self.write(
+            "docs/unstable/mir_alloc.toml",
+            base_toml + f'review_by = """\n{ok_rev}"""\n',
+        )
+        self.commit()
+        git(self.repo, "branch", "-f", "ml_base", "HEAD")
+        self.write(
+            "docs/unstable/mir_alloc.toml",
+            base_toml + f'review_by = """\n{far_rev}"""\n',
+        )
+        self.commit()
+        r_ml, _ = cph.check(cph.Git(self.repo), "ml_base", "HEAD")
+        self.assertTrue(
+            any(f.check == "unstable-review-date" and "exceeds" in f.message
+                for f in r_ml.findings),
+            r_ml.findings,
+        )
+        git(self.repo, "reset", "--hard", "bypass_base")
+
+        # 4. Deleting `review_by` from an expired modified TOML fails.
+        self.write("docs/unstable/cpp.toml", base_toml)
+        self.commit()
+        r_del, _ = cph.check(cph.Git(self.repo), "bypass_base", "HEAD")
+        self.assertTrue(
+            any(f.check == "unstable-review-date" and "valid ISO date" in f.message
+                for f in r_del.findings),
+            r_del.findings,
+        )
+        git(self.repo, "reset", "--hard", "bypass_base")
+
+        # 5. Unrelated prose mentioning common word `cpp` is NOT blocked.
+        self.write(
+            "docs/unrelated.md",
+            HEADER_MD + "\nThis unrelated note mentions cpp interoperability.\n",
+        )
+        self.commit()
+        r_unrel, _ = cph.check(cph.Git(self.repo), "bypass_base", "HEAD")
+        self.assertEqual(r_unrel.findings, [])
+        git(self.repo, "reset", "--hard", "bypass_base")
+
+        # 6. Structured reference (`-Z cpp`) IS blocked.
+        self.write(
+            "docs/uses_flag.md",
+            HEADER_MD + "\nRun `cargo anneal -Z cpp` for preview.\n",
+        )
+        self.commit()
+        r_flag, _ = cph.check(cph.Git(self.repo), "bypass_base", "HEAD")
+        self.assertTrue(
+            any(f.check == "unstable-review-date" and "`cpp`" in f.message
+                for f in r_flag.findings),
+            r_flag.findings,
+        )
+        git(self.repo, "reset", "--hard", "bypass_base")
+
+        # 7. Renaming out of `theory/Anneal/Unstable/cpp/` blocks (`old_path`).
+        git(self.repo, "mv", "theory/Anneal/Unstable/cpp/Mod.lean", "theory/Mod.lean")
+        self.commit()
+        r_mv, _ = cph.check(cph.Git(self.repo), "bypass_base", "HEAD")
+        self.assertTrue(
+            any(f.check == "unstable-review-date" and "`cpp`" in f.message
+                for f in r_mv.findings),
+            r_mv.findings,
+        )
+        git(self.repo, "reset", "--hard", "bypass_base")
+
+        # 8. Editing the expired feature's declared `gate_test` path blocks.
+        self.write("tests/gate.rs", HEADER_RS + "\nfn gate() {}\n")
+        self.commit()
+        r_gt, _ = cph.check(cph.Git(self.repo), "bypass_base", "HEAD")
+        self.assertTrue(
+            any(f.check == "unstable-review-date" and "`cpp`" in f.message
+                for f in r_gt.findings),
+            r_gt.findings,
+        )
+        git(self.repo, "reset", "--hard", "bypass_base")
+
+        # 9. Non-`stability` edit on an expired `candidate:<id>` cartridge entry
+        #    in `trusted/locks/cartridges.lock.json` still blocks.
+        self.write(
+            "trusted/locks/cartridges.lock.json",
+            '{\n  "schema_version": 1,\n  "cartridges": [\n'
+            '    {\n      "id": "C-Cpp",\n      "stability": "candidate:cpp",\n'
+            '      "parents": ["Trusted.Core"],\n      "required_semantic_epoch": 1\n'
+            '    }\n  ]\n}\n',
+        )
+        self.commit()
+        git(self.repo, "branch", "-f", "lock_exp_base", "HEAD")
+        self.write(
+            "trusted/locks/cartridges.lock.json",
+            '{\n  "schema_version": 1,\n  "cartridges": [\n'
+            '    {\n      "id": "C-Cpp",\n      "stability": "candidate:cpp",\n'
+            '      "parents": ["Trusted.Core"],\n      "required_semantic_epoch": 2\n'
+            '    }\n  ]\n}\n',
+        )
+        self.commit()
+        r_lock_exp, _ = cph.check(cph.Git(self.repo), "lock_exp_base", "HEAD")
+        self.assertTrue(
+            any(f.check == "unstable-review-date" and "`cpp`" in f.message
+                for f in r_lock_exp.findings),
+            r_lock_exp.findings,
+        )
+        git(self.repo, "reset", "--hard", "bypass_base")
+
+        # 10. Compact `-Zcpp` and quoted `anneal::feature("cpp")` block.
+        self.write(
+            "docs/compact_flag.md",
+            HEADER_MD + "\nRun `cargo anneal -Zcpp` for preview.\n",
+        )
+        self.commit()
+        r_cmp, _ = cph.check(cph.Git(self.repo), "bypass_base", "HEAD")
+        self.assertTrue(
+            any(f.check == "unstable-review-date" and "`cpp`" in f.message
+                for f in r_cmp.findings),
+            r_cmp.findings,
+        )
+        git(self.repo, "reset", "--hard", "bypass_base")
+
+        # 11a. Expired candidate Lean module detected via trust-tier header
+        #      alone (no `cartridges.lock.json`).
+        self.write(
+            "trusted/lean/Trusted/CppSemantics/Eval.lean",
+            HEADER_LEAN
+            + "-- anneal-trust-tier: candidate:cpp\n"
+            + "def evalCpp := 1\n",
+        )
+        self.commit()
+        git(self.repo, "branch", "-f", "lean_hdr_base", "HEAD")
+        self.write(
+            "trusted/lean/Trusted/CppSemantics/Eval.lean",
+            HEADER_LEAN
+            + "-- anneal-trust-tier: candidate:cpp\n"
+            + "def evalCpp := 2\n",
+        )
+        self.commit()
+        r_lean_hdr, _ = cph.check(cph.Git(self.repo), "lean_hdr_base", "HEAD")
+        self.assertTrue(
+            any(f.check == "unstable-review-date" and "`cpp`" in f.message
+                for f in r_lean_hdr.findings),
+            r_lean_hdr.findings,
+        )
+        git(self.repo, "reset", "--hard", "bypass_base")
+
+        # 11b. Expired candidate Lean module detected via `cartridges.lock.json`
+        #      `namespace_prefix` alone (no `-- anneal-trust-tier` header).
+        self.write(
+            "trusted/lean/Trusted/CppSemantics/Eval.lean",
+            HEADER_LEAN + "def evalCpp := 1\n",
+        )
+        self.write(
+            "trusted/locks/cartridges.lock.json",
+            '{\n  "schema_version": 1,\n  "cartridges": [\n'
+            '    {\n      "id": "C-Cpp",\n'
+            '      "namespace_prefix": "Trusted.CppSemantics",\n'
+            '      "stability": "candidate:cpp",\n'
+            '      "parents": ["Trusted.Core"]\n    }\n  ]\n}\n',
+        )
+        self.commit()
+        git(self.repo, "branch", "-f", "lean_ns_base", "HEAD")
+        self.write(
+            "trusted/lean/Trusted/CppSemantics/Eval.lean",
+            HEADER_LEAN + "def evalCpp := 2\n",
+        )
+        self.commit()
+        r_lean_ns, _ = cph.check(cph.Git(self.repo), "lean_ns_base", "HEAD")
+        self.assertTrue(
+            any(f.check == "unstable-review-date" and "`cpp`" in f.message
+                for f in r_lean_ns.findings),
+            r_lean_ns.findings,
+        )
+        git(self.repo, "reset", "--hard", "bypass_base")
+
+        # 11c. Expired candidate module under `trusted/correspondence/` blocks
+        #      even when only body lines change.
+        self.write(
+            "trusted/correspondence/Trusted/Correspondence/CppBridge.lean",
+            HEADER_LEAN
+            + "-- anneal-trust-tier: candidate:cpp\n"
+            + "def bridge := 1\n",
+        )
+        self.commit()
+        git(self.repo, "branch", "-f", "corr_exp_base", "HEAD")
+        self.write(
+            "trusted/correspondence/Trusted/Correspondence/CppBridge.lean",
+            HEADER_LEAN
+            + "-- anneal-trust-tier: candidate:cpp\n"
+            + "def bridge := 2\n",
+        )
+        self.commit()
+        r_corr_exp, _ = cph.check(cph.Git(self.repo), "corr_exp_base", "HEAD")
+        self.assertTrue(
+            any(f.check == "unstable-review-date" and "`cpp`" in f.message
+                for f in r_corr_exp.findings),
+            r_corr_exp.findings,
+        )
+        git(self.repo, "reset", "--hard", "bypass_base")
+
+        # 12. Editing a non-`id` field of a multiline Rust struct entry (even
+        #     with escaped string ID `"c\x70p"`) blocks when expired.
+        self.write(
+            "trusted/cargo-anneal/src/unstable.rs",
+            HEADER_RS
+            + "\npub const UNSTABLE_FEATURES: &[Feat] = &[\n"
+            + "    Feat {\n"
+            + '        id: "c\\x70p",\n'
+            + '        desc: "old description",\n'
+            + "    },\n"
+            + "];\n",
+        )
+        self.commit()
+        git(self.repo, "branch", "-f", "rs_exp_base", "HEAD")
+        self.write(
+            "trusted/cargo-anneal/src/unstable.rs",
+            HEADER_RS
+            + "\npub const UNSTABLE_FEATURES: &[Feat] = &[\n"
+            + "    Feat {\n"
+            + '        id: "c\\x70p",\n'
+            + '        desc: "new description",\n'
+            + "    },\n"
+            + "];\n",
+        )
+        self.commit()
+        r_rs_exp, _ = cph.check(cph.Git(self.repo), "rs_exp_base", "HEAD")
+        self.assertTrue(
+            any(f.check == "unstable-review-date" and "`cpp`" in f.message
+                for f in r_rs_exp.findings),
+            r_rs_exp.findings,
+        )
+        git(self.repo, "reset", "--hard", "bypass_base")
+
+        # 12b. Adding escaped `"c\u{70}p"` in a plain slice blocks.
+        self.write(
+            "trusted/cargo-anneal/src/unstable.rs",
+            HEADER_RS
+            + '\npub const UNSTABLE_FEATURES: &[&str] = &["c\\u{70}p"];\n',
+        )
+        self.commit()
+        r_rs_esc, _ = cph.check(cph.Git(self.repo), "bypass_base", "HEAD")
+        self.assertTrue(
+            any(f.check == "unstable-review-date" and "`cpp`" in f.message
+                for f in r_rs_esc.findings),
+            r_rs_esc.findings,
+        )

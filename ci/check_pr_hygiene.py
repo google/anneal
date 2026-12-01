@@ -41,6 +41,9 @@ tree at `--head`:
   `site/static/fonts/<name>/`, and non-root third-party license/notice files
   outside `docs/` and `site/templates/`) has a dedicated `### `<root>/``
   heading in `THIRD_PARTY_NOTICES.md`. Non-waivable.
+- `unstable-review-date`: 90-day `review_by` horizon on newly set or updated
+  `docs/unstable/<id>.toml` entries and diff-scoped blocking of expired
+  unstable features.
 - `pr-body`, `pr-title` (`--pr-body-file`, `--pr-title`): a single-commit PR's
   description and title match its commit message.
 - `receipt` (`--receipt-file`): a Review Receipt has a `Human review surface`
@@ -95,6 +98,7 @@ import re
 import subprocess
 import sys
 import tokenize
+import tomllib
 from typing import Callable
 
 SCHEMA = "anneal-pr-hygiene/v1"
@@ -256,6 +260,543 @@ FIXTURE_CORPORA_RE = re.compile(
     r"^tests/corpora/scalar_specs/[^/]+/Proof\.lean$")
 FIXTURE_ZEROCOPY_RE = re.compile(r"^zerocopy/proofs/[^/]+/[^/]+\.lean$")
 SIZE_CATEGORIES = ("generated", "lock", "vendor", "fixture", "binary")
+UNSTABLE_MAX_REVIEW_DAYS = 90
+_UNSTABLE_TOML_RE = re.compile(r"^docs/unstable/([a-z][a-z0-9_]*)\.toml$")
+_ISO_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+_UNSTABLE_DIR_PREFIXES = (
+    "theory/Anneal/Unstable/",
+    "Specs/Unstable/",
+    "specs/Specs/Unstable/",
+)
+_UNSTABLE_RUST_CODE_SITES: dict[str, str] = {
+    "trusted/cargo-anneal/src/unstable.rs": "UNSTABLE_FEATURES",
+    "tools/cargo-anneal/cargo-anneal/src/unstable.rs": "UNSTABLE_FEATURES",
+    "tools/cargo-anneal/src/unstable.rs": "UNSTABLE_FEATURES",
+    "trusted/rustc-capture/src/lib.rs": "CAPTURE_UNSTABLE_FEATURES",
+    "trusted/mir-dump/src/lib.rs": "CAPTURE_UNSTABLE_FEATURES",
+    "trusted/anneal-lower/src/lib.rs": "CAPTURE_UNSTABLE_FEATURES",
+    "tools/anneal-spec/lower/src/parse.rs": "PREVIEW_UNSTABLE_FEATURES",
+    "tools/anneal-spec/lower/src/lib.rs": "PREVIEW_UNSTABLE_FEATURES",
+}
+_UNSTABLE_CODE_SITE_FILES = frozenset(
+    {"trusted/locks/cartridges.lock.json", *_UNSTABLE_RUST_CODE_SITES}
+)
+_TRUST_TIER_CANDIDATE_RE = re.compile(
+    r"--\s*anneal-trust-tier:\s*candidate:([a-z][a-z0-9_]*)\b"
+)
+
+
+def _cartridge_stability_snapshot(
+    content: str | None,
+) -> tuple[bool, list[tuple[str, object]] | None]:
+    """Extract sorted `(path, stability_value)` pairs structurally from JSON.
+
+    Returns `(True, None)` when absent, `(False, None)` on malformed JSON or
+    duplicate keys (fail closed), and `(True, bindings)` otherwise.
+    """
+    if content is None:
+        return True, None
+
+    def _reject_dupes(pairs: list[tuple[str, object]]) -> dict[str, object]:
+        out: dict[str, object] = {}
+        for k, v in pairs:
+            if k in out:
+                raise ValueError(f"duplicate JSON key `{k}`")
+            out[k] = v
+        return out
+
+    try:
+        data = json.loads(content, object_pairs_hook=_reject_dupes)
+    except (json.JSONDecodeError, ValueError, TypeError):
+        return False, None
+    if not isinstance(data, dict):
+        return False, None
+
+    bindings: list[tuple[str, object]] = []
+
+    def _walk(obj: object, prefix: str) -> None:
+        if isinstance(obj, dict):
+            for k, v in obj.items():
+                if k == "stability":
+                    bindings.append(
+                        (f"{prefix}/stability", json.dumps(v, sort_keys=True))
+                    )
+                elif isinstance(v, (dict, list)):
+                    _walk(v, f"{prefix}/{k}")
+        elif isinstance(obj, list):
+            for idx, item in enumerate(obj):
+                if (
+                    prefix.endswith("/cartridges")
+                    and isinstance(item, dict)
+                    and isinstance(item.get("id"), str)
+                ):
+                    _walk(item, f"{prefix}[id={item['id']}]")
+                elif isinstance(item, (dict, list)):
+                    _walk(item, f"{prefix}[{idx}]")
+
+    _walk(data, "")
+    bindings.sort()
+    return True, bindings
+
+
+def _cartridges_lock_changed_candidates(
+    git: Git,
+    merge_base: str,
+    head: str,
+    files: dict[str, ChangedFile],
+) -> tuple[bool, set[str], dict[str, tuple[str, ...]]]:
+    """Inspect `trusted/locks/cartridges.lock.json` structurally.
+
+    Returns `(fail_closed_all, changed_candidate_fids, candidate_lean_prefixes)`:
+    - `changed_candidate_fids` contains every `candidate:<id>` whose lock entry
+      was added, removed, or modified in any field (regardless of `-U0` diff
+      context) when the lock file itself was touched by the PR.
+    - `candidate_lean_prefixes` maps every `candidate:<id>` declared in either
+      `merge_base` or `head` to its `trusted/lean/<Namespace>/` path prefixes
+      so edits to candidate Lean cartridges under `trusted/lean/` are detected
+      even when `cartridges.lock.json` is untouched.
+    """
+    target = "trusted/locks/cartridges.lock.json"
+    lock_touched = any(
+        f.path == target or f.old_path == target for f in files.values()
+    )
+
+    def _parse_lock(
+        content: str | None,
+    ) -> tuple[bool, dict[str, str], dict[str, set[str]]]:
+        if content is None:
+            return True, {}, {}
+
+        def _reject_dupes(pairs: list[tuple[str, object]]) -> dict[str, object]:
+            seen: dict[str, object] = {}
+            for k, v in pairs:
+                if k in seen:
+                    raise ValueError(f"duplicate JSON key `{k}`")
+                seen[k] = v
+            return seen
+
+        try:
+            data = json.loads(content, object_pairs_hook=_reject_dupes)
+        except (json.JSONDecodeError, ValueError, TypeError):
+            return False, {}, {}
+        if not isinstance(data, dict):
+            return False, {}, {}
+        carts = data.get("cartridges")
+        if not isinstance(carts, list):
+            return False, {}, {}
+        out: dict[str, str] = {}
+        prefixes: dict[str, set[str]] = {}
+        for idx, entry in enumerate(carts):
+            if not isinstance(entry, dict):
+                return False, {}, {}
+            key = entry.get("id")
+            ekey = f"id:{key}" if isinstance(key, str) else f"idx:{idx}"
+            if ekey in out:
+                return False, {}, {}
+            out[ekey] = json.dumps(entry, sort_keys=True)
+            stab = entry.get("stability")
+            ns = entry.get("namespace_prefix")
+            if (
+                isinstance(stab, str)
+                and stab.startswith("candidate:")
+                and isinstance(ns, str)
+                and ns
+            ):
+                fid = stab[len("candidate:"):]
+                rel_ns = ns.replace(".", "/")
+                prefixes.setdefault(fid, set()).update((
+                    f"trusted/lean/{rel_ns}/",
+                    f"trusted/lean/{rel_ns}.lean",
+                    f"trusted/correspondence/{rel_ns}/",
+                    f"trusted/correspondence/{rel_ns}.lean",
+                ))
+        return True, out, prefixes
+
+    def _cand_fid(serialized: str) -> str | None:
+        entry = json.loads(serialized)
+        stab = entry.get("stability")
+        if isinstance(stab, str) and stab.startswith("candidate:"):
+            return stab[len("candidate:"):]
+        return None
+
+    base_ok, base_map, base_prefixes = _parse_lock(
+        git.blob_text(merge_base, target)
+    )
+    head_ok, head_map, head_prefixes = _parse_lock(git.blob_text(head, target))
+    merged_prefixes: dict[str, tuple[str, ...]] = {}
+    for fid in set(base_prefixes) | set(head_prefixes):
+        merged_prefixes[fid] = tuple(
+            sorted(base_prefixes.get(fid, set()) | head_prefixes.get(fid, set()))
+        )
+    if not lock_touched:
+        return False, set(), merged_prefixes
+    if not base_ok or not head_ok:
+        return True, set(), merged_prefixes
+
+    changed_fids: set[str] = set()
+    for ekey in set(base_map) | set(head_map):
+        b_val = base_map.get(ekey)
+        h_val = head_map.get(ekey)
+        if b_val != h_val:
+            for raw in (b_val, h_val):
+                if raw is not None:
+                    fid = _cand_fid(raw)
+                    if fid:
+                        changed_fids.add(fid)
+    return False, changed_fids, merged_prefixes
+
+
+def _trusted_lean_touched_candidates(
+    git: Git,
+    merge_base: str,
+    head: str,
+    files: dict[str, ChangedFile],
+) -> set[str]:
+    """Find `candidate:<id>` trust-tier headers in modified `.lean` files."""
+    touched_fids: set[str] = set()
+    for f in files.values():
+        candidates_to_read: list[tuple[str, str]] = []
+        if f.path.endswith(".lean"):
+            if f.status != "D":
+                candidates_to_read.append((head, f.path))
+            if f.status in ("M", "D"):
+                candidates_to_read.append((merge_base, f.path))
+        if f.old_path is not None and f.old_path.endswith(".lean"):
+            candidates_to_read.append((merge_base, f.old_path))
+        for rev, rel in candidates_to_read:
+            blob = git.blob_text(rev, rel)
+            if blob is None:
+                continue
+            for m in _TRUST_TIER_CANDIDATE_RE.finditer(blob):
+                touched_fids.add(m.group(1))
+    return touched_fids
+
+
+def _decode_rust_string_body(raw_inner: str) -> str:
+    """Decode Rust string escape sequences identically to registry checks."""
+    out: list[str] = []
+    i = 0
+    n = len(raw_inner)
+    while i < n:
+        if raw_inner[i] == "\\" and i + 1 < n:
+            esc = raw_inner[i + 1]
+            if esc == "\n":
+                i += 2
+                while i < n and raw_inner[i] in " \t\r":
+                    i += 1
+                continue
+            if esc == "x" and i + 3 < n:
+                try:
+                    out.append(chr(int(raw_inner[i + 2 : i + 4], 16)))
+                    i += 4
+                    continue
+                except ValueError:
+                    pass
+            if esc == "u" and i + 2 < n and raw_inner[i + 2] == "{":
+                close = raw_inner.find("}", i + 3)
+                if close > i + 3:
+                    hex_str = raw_inner[i + 3 : close].replace("_", "")
+                    try:
+                        out.append(chr(int(hex_str, 16)))
+                        i = close + 1
+                        continue
+                    except ValueError:
+                        pass
+            out.append(
+                {
+                    "n": "\n",
+                    "r": "\r",
+                    "t": "\t",
+                    "0": "\0",
+                    "\\": "\\",
+                    '"': '"',
+                    "'": "'",
+                }.get(esc, esc)
+            )
+            i += 2
+            continue
+        out.append(raw_inner[i])
+        i += 1
+    return "".join(out)
+
+
+def _lex_rust_table_tokens(text: str) -> list[tuple[str, str]]:
+    """Lightweight Rust tokenizer stripping comments and keeping strings/chars."""
+    tokens: list[tuple[str, str]] = []
+    i = 0
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if ch.isspace():
+            i += 1
+            continue
+        if ch == "/" and i + 1 < n and text[i + 1] == "/":
+            i += 2
+            while i < n and text[i] != "\n":
+                i += 1
+            continue
+        if ch == "/" and i + 1 < n and text[i + 1] == "*":
+            depth = 1
+            i += 2
+            while i < n and depth > 0:
+                if text[i] == "/" and i + 1 < n and text[i + 1] == "*":
+                    depth += 1
+                    i += 2
+                elif text[i] == "*" and i + 1 < n and text[i + 1] == "/":
+                    depth -= 1
+                    i += 2
+                else:
+                    i += 1
+            continue
+        # Raw string literal `r#*"..."#*` / `br#*"..."#*` / `cr#*"..."#*`.
+        rpos = i + 1 if ch in ("b", "c") and i + 1 < n and text[i + 1] == "r" else i
+        if rpos < n and text[rpos] == "r":
+            p = rpos + 1
+            hashes = 0
+            while p < n and text[p] == "#":
+                hashes += 1
+                p += 1
+            if p < n and text[p] == '"':
+                closing = '"' + "#" * hashes
+                end = text.find(closing, p + 1)
+                if end < 0:
+                    tokens.append(("STR", text[p + 1 :]))
+                    break
+                tokens.append(("STR", text[p + 1 : end]))
+                i = end + len(closing)
+                continue
+        if ch in ("b", "c") and i + 1 < n and text[i + 1] == '"':
+            j = i + 2
+            while j < n:
+                if text[j] == "\\":
+                    j += 2
+                    continue
+                if text[j] == '"':
+                    tokens.append(
+                        ("STR", _decode_rust_string_body(text[i + 2 : j]))
+                    )
+                    j += 1
+                    break
+                j += 1
+            i = j
+            continue
+        if ch == '"':
+            j = i + 1
+            while j < n:
+                if text[j] == "\\":
+                    j += 2
+                    continue
+                if text[j] == '"':
+                    tokens.append(
+                        ("STR", _decode_rust_string_body(text[i + 1 : j]))
+                    )
+                    j += 1
+                    break
+                j += 1
+            i = j
+            continue
+        if ch == "b" and i + 1 < n and text[i + 1] == "'":
+            j = i + 2
+            if j < n and text[j] == "\\":
+                j += 2
+                while j < n and text[j] != "'" and text[j] != "\n":
+                    j += 1
+                if j < n and text[j] == "'":
+                    tokens.append(("CHAR", text[i : j + 1]))
+                    i = j + 1
+                    continue
+            elif j + 1 < n and text[j + 1] == "'" and text[j] != "\n":
+                tokens.append(("CHAR", text[i : j + 2]))
+                i = j + 2
+                continue
+        if ch == "'" and i + 1 < n:
+            if text[i + 1] == "\\":
+                j = i + 3
+                while j < n and text[j] != "'" and text[j] != "\n":
+                    j += 1
+                if j < n and text[j] == "'":
+                    tokens.append(("CHAR", text[i : j + 1]))
+                    i = j + 1
+                    continue
+            elif i + 2 < n and text[i + 2] == "'" and text[i + 1] != "\n":
+                tokens.append(("CHAR", text[i : i + 3]))
+                i += 3
+                continue
+            j = i + 1
+            while j < n and (text[j].isalnum() or text[j] == "_"):
+                j += 1
+            tokens.append(("OTHER", text[i:j]))
+            i = j
+            continue
+        if ch == "r" and i + 1 < n and text[i + 1] == "#":
+            j = i + 2
+            while j < n and (text[j].isalnum() or text[j] == "_"):
+                j += 1
+            if j > i + 2:
+                tokens.append(("RAW_IDENT", text[i + 2 : j]))
+                i = j
+                continue
+        if ch.isalpha() or ch == "_":
+            j = i + 1
+            while j < n and (text[j].isalnum() or text[j] == "_"):
+                j += 1
+            tokens.append(("IDENT", text[i:j]))
+            i = j
+            continue
+        if ch == ":" and i + 1 < n and text[i + 1] == ":":
+            tokens.append(("PUNCT", "::"))
+            i += 2
+            continue
+        tokens.append(("PUNCT", ch))
+        i += 1
+    return tokens
+
+
+def _parse_rust_feature_entries(
+    content: str | None, const_name: str
+) -> tuple[bool, dict[str, tuple[tuple[str, str], ...]]]:
+    """Map feature ID -> normalized element tokens for a Rust feature table."""
+    if content is None:
+        return True, {}
+    tokens = _lex_rust_table_tokens(content)
+    n = len(tokens)
+    entries: dict[str, tuple[tuple[str, str], ...]] = {}
+    i = 0
+    while i < n:
+        name_idx: int | None = None
+        if tokens[i] == ("IDENT", "const") and i + 1 < n:
+            name_idx = i + 1
+        elif tokens[i] == ("IDENT", "static") and i + 1 < n:
+            name_idx = (
+                i + 2
+                if tokens[i + 1] == ("IDENT", "mut") and i + 2 < n
+                else i + 1
+            )
+        if (
+            name_idx is not None
+            and tokens[name_idx][0] in ("IDENT", "RAW_IDENT")
+            and tokens[name_idx][1] == const_name
+        ):
+            j = name_idx + 1
+            depth = 0
+            eq_idx: int | None = None
+            while j < n:
+                tok = tokens[j]
+                if tok[0] == "PUNCT" and tok[1] in "([{<":
+                    depth += 1
+                elif tok[0] == "PUNCT" and tok[1] in ")]}>":
+                    depth = max(0, depth - 1)
+                elif depth == 0 and tok == ("PUNCT", "="):
+                    eq_idx = j
+                    break
+                elif depth == 0 and tok == ("PUNCT", ";"):
+                    break
+                j += 1
+            if eq_idx is None:
+                return False, {}
+            pos = eq_idx + 1
+            if pos < n and tokens[pos] == ("PUNCT", "&"):
+                pos += 1
+            if pos >= n or tokens[pos] != ("PUNCT", "["):
+                return False, {}
+            bdepth = 1
+            k = pos + 1
+            while k < n and bdepth > 0:
+                if tokens[k] == ("PUNCT", "["):
+                    bdepth += 1
+                elif tokens[k] == ("PUNCT", "]"):
+                    bdepth -= 1
+                k += 1
+            if bdepth != 0:
+                return False, {}
+            body = tokens[pos + 1 : k - 1]
+            # Split top-level comma-separated elements.
+            elems: list[list[tuple[str, str]]] = []
+            cur: list[tuple[str, str]] = []
+            edepth = 0
+            for tok in body:
+                if tok[0] == "PUNCT" and tok[1] in "([{":
+                    edepth += 1
+                    cur.append(tok)
+                elif tok[0] == "PUNCT" and tok[1] in ")]}":
+                    edepth = max(0, edepth - 1)
+                    cur.append(tok)
+                elif edepth == 0 and tok == ("PUNCT", ","):
+                    if cur:
+                        elems.append(cur)
+                        cur = []
+                else:
+                    cur.append(tok)
+            if cur:
+                elems.append(cur)
+            for elem in elems:
+                fid: str | None = None
+                if len(elem) == 1 and elem[0][0] == "STR":
+                    fid = elem[0][1]
+                elif elem[-1] == ("PUNCT", "}"):
+                    fdepth = 0
+                    open_b: int | None = None
+                    for idx in range(len(elem) - 1, -1, -1):
+                        if elem[idx] == ("PUNCT", "}"):
+                            fdepth += 1
+                        elif elem[idx] == ("PUNCT", "{"):
+                            fdepth -= 1
+                            if fdepth == 0:
+                                open_b = idx
+                                break
+                    if open_b is not None:
+                        inner = elem[open_b + 1 : -1]
+                        sdepth = 0
+                        fstart = 0
+                        for idx, tok in enumerate(inner + [("PUNCT", ",")]):
+                            if tok[0] == "PUNCT" and tok[1] in "([{":
+                                sdepth += 1
+                            elif tok[0] == "PUNCT" and tok[1] in ")]}":
+                                sdepth = max(0, sdepth - 1)
+                            elif sdepth == 0 and tok == ("PUNCT", ","):
+                                fld = inner[fstart:idx]
+                                if (
+                                    len(fld) == 3
+                                    and fld[0][0] in ("IDENT", "RAW_IDENT")
+                                    and fld[0][1] == "id"
+                                    and fld[1] == ("PUNCT", ":")
+                                    and fld[2][0] == "STR"
+                                ):
+                                    fid = fld[2][1]
+                                    break
+                                fstart = idx + 1
+                if fid is None or fid in entries:
+                    return False, {}
+                entries[fid] = tuple(elem)
+            i = k
+            continue
+        i += 1
+    return True, entries
+
+
+def _rust_code_site_changed_candidates(
+    git: Git,
+    merge_base: str,
+    head: str,
+    files: dict[str, ChangedFile],
+) -> tuple[bool, set[str]]:
+    """Detect added, removed, or modified entries in monitored Rust tables."""
+    changed_fids: set[str] = set()
+    for rel, const_name in _UNSTABLE_RUST_CODE_SITES.items():
+        if not any(f.path == rel or f.old_path == rel for f in files.values()):
+            continue
+        base_ok, base_map = _parse_rust_feature_entries(
+            git.blob_text(merge_base, rel), const_name
+        )
+        head_ok, head_map = _parse_rust_feature_entries(
+            git.blob_text(head, rel), const_name
+        )
+        if not base_ok or not head_ok:
+            return True, set()
+        for fid in set(base_map) | set(head_map):
+            if base_map.get(fid) != head_map.get(fid):
+                changed_fids.add(fid)
+    return False, changed_fids
 
 THIRD_PARTY_NOTICES_PATH = "THIRD_PARTY_NOTICES.md"
 # Fuchsia-copyrighted root licenses whose blob SHAs identify first-party copies;
@@ -1496,6 +2037,50 @@ def changed_files(git: Git, base: str, head: str) -> dict[str, ChangedFile]:
             old_left = int(m.group(1) or "1")
             new_line = int(m.group(2))
             new_left = int(m.group(3) or "1")
+    # Structurally inspect `cartridges.lock.json` blobs so multiline JSON,
+    # unicode-escaped keys, renames, and corrupt JSON cannot evade HRS.
+    for cf in files.values():
+        path_is_lock = Path(cf.path).name == "cartridges.lock.json"
+        old_is_lock = (
+            cf.old_path is not None
+            and Path(cf.old_path).name == "cartridges.lock.json"
+        )
+        if not (path_is_lock or old_is_lock):
+            continue
+        base_path = cf.old_path if cf.old_path is not None else cf.path
+        if cf.status == "D":
+            base_ok, base_snap = _cartridge_stability_snapshot(
+                git.blob_text(base, cf.path)
+            )
+            if not base_ok or bool(base_snap):
+                cf.trust_tier_changed = True
+        elif cf.status == "A":
+            head_ok, head_snap = _cartridge_stability_snapshot(
+                git.blob_text(head, cf.path)
+            )
+            if not head_ok or bool(head_snap):
+                cf.trust_tier_changed = True
+        elif cf.status == "R" and not path_is_lock:
+            base_ok, base_snap = _cartridge_stability_snapshot(
+                git.blob_text(base, base_path)
+            )
+            if not base_ok or bool(base_snap):
+                cf.trust_tier_changed = True
+        elif cf.status == "R" and not old_is_lock:
+            head_ok, head_snap = _cartridge_stability_snapshot(
+                git.blob_text(head, cf.path)
+            )
+            if not head_ok or bool(head_snap):
+                cf.trust_tier_changed = True
+        else:
+            base_ok, base_snap = _cartridge_stability_snapshot(
+                git.blob_text(base, base_path)
+            )
+            head_ok, head_snap = _cartridge_stability_snapshot(
+                git.blob_text(head, cf.path)
+            )
+            if not base_ok or not head_ok or base_snap != head_snap:
+                cf.trust_tier_changed = True
     return files
 
 
@@ -1739,14 +2324,16 @@ def is_hrs_path(path: str, trust_tier_changed: bool = False) -> bool:
     """Whether `path` is on the Human review surface.
 
     `trust_tier_changed` says the diff adds or removes an
-    `-- anneal-trust-tier:` directive in the file.
+    `-- anneal-trust-tier:` directive in a `.lean` file or changes a
+    `"stability"` field in a `cartridges.lock.json` file.
     """
     parts = path.split("/")
     name = parts[-1]
     if (any(p in HRS_CONFIG_DIRS for p in parts)
             or name in HRS_CONFIG_NAMES or name.startswith("lakefile")
             or name.startswith("rust-toolchain")
-            or (name.endswith(".lean") and trust_tier_changed)):
+            or ((name.endswith(".lean") or name == "cartridges.lock.json")
+                and trust_tier_changed)):
         return True
     # Proof-unit specifications and requests, which choose the roots,
     # sources, and specification (including the inline specifications a
@@ -2294,6 +2881,177 @@ def load_commits(git: Git, merge_base: str, head: str) -> list[Commit]:
     return commits
 
 
+def _is_unstable_graduation_move(f: ChangedFile) -> bool:
+    """True when `f` moves a file out of an `Unstable/` directory."""
+    if f.status != "R" or f.old_path is None:
+        return False
+    for prefix in _UNSTABLE_DIR_PREFIXES:
+        if f.old_path.startswith(prefix) and not f.path.startswith(prefix):
+            return True
+    return False
+
+
+def _parse_unstable_toml(
+    content: str,
+) -> tuple[str | None, datetime.date | None, str | None]:
+    """Parse `review_by` and `gate_test` from a `docs/unstable/<id>.toml`."""
+    try:
+        data = tomllib.loads(content)
+    except tomllib.TOMLDecodeError as exc:
+        return str(exc), None, None
+    rev_date: datetime.date | None = None
+    raw = data.get("review_by")
+    if isinstance(raw, datetime.date) and not isinstance(raw, datetime.datetime):
+        rev_date = raw
+    elif isinstance(raw, str) and _ISO_DATE_RE.fullmatch(raw):
+        try:
+            rev_date = datetime.date.fromisoformat(raw)
+        except ValueError:
+            rev_date = None
+    gate_test: str | None = None
+    raw_gt = data.get("gate_test")
+    if isinstance(raw_gt, str) and raw_gt.strip():
+        gt_path = Path(raw_gt.strip())
+        if not gt_path.is_absolute() and ".." not in gt_path.parts:
+            gate_test = gt_path.as_posix()
+    return None, rev_date, gate_test
+
+
+def unstable_review_date_findings(
+    git: Git,
+    merge_base: str,
+    head: str,
+    files: dict[str, ChangedFile],
+    today: datetime.date,
+) -> list[Finding]:
+    """Enforce 90-day `review_by` bounds and diff-scoped expiry blocking."""
+    out: list[Finding] = []
+    max_review = today + datetime.timedelta(days=UNSTABLE_MAX_REVIEW_DAYS)
+
+    lock_fail_closed, lock_changed_fids, candidate_lean_prefixes = (
+        _cartridges_lock_changed_candidates(git, merge_base, head, files)
+    )
+    rust_fail_closed, rust_changed_fids = _rust_code_site_changed_candidates(
+        git, merge_base, head, files
+    )
+    lean_tier_fids = _trusted_lean_touched_candidates(
+        git, merge_base, head, files
+    )
+    listing = git.run("ls-tree", "-r", "--name-only", "-z", head, "--",
+                      "docs/unstable")
+    toml_paths = [
+        p for p in listing.decode("utf-8", "surrogateescape").split("\0")
+        if p and _UNSTABLE_TOML_RE.fullmatch(p)
+    ]
+    for path in sorted(toml_paths):
+        m = _UNSTABLE_TOML_RE.fullmatch(path)
+        if m is None:
+            continue
+        fid = m.group(1)
+        content = git.blob_text(head, path)
+        if content is None:
+            continue
+        toml_err, rev_date, gate_test = _parse_unstable_toml(content)
+        if toml_err is not None:
+            if path in files:
+                out.append(Finding("unstable-review-date",
+                                   f"invalid TOML: {toml_err}", path))
+            continue
+
+        cf = files.get(path)
+        if cf is not None:
+            if rev_date is None:
+                out.append(Finding(
+                    "unstable-review-date",
+                    "`review_by` must be a valid ISO date (YYYY-MM-DD)",
+                    path,
+                ))
+                continue
+            if cf.status == "M":
+                base_content = git.blob_text(merge_base, path)
+                if base_content is None:
+                    review_changed = True
+                else:
+                    base_err, base_date, _ = _parse_unstable_toml(base_content)
+                    review_changed = base_err is not None or base_date != rev_date
+            else:
+                review_changed = True
+            if review_changed and rev_date > max_review:
+                out.append(Finding(
+                    "unstable-review-date",
+                    f"`review_by` ({rev_date.isoformat()}) exceeds the "
+                    f"{UNSTABLE_MAX_REVIEW_DAYS}-day maximum "
+                    f"({max_review.isoformat()})",
+                    path,
+                ))
+                continue
+
+        if rev_date is not None and rev_date < today:
+            efid = re.escape(fid)
+            structured_pat = re.compile(
+                rf"(?:candidate:{efid}\b"
+                rf"|(?:Anneal|Specs)\.Unstable\.{efid}\b"
+                rf"|anneal::feature\(\s*\"?{efid}\"?\s*\)"
+                rf"|(?:^|[\s`'\"(=])(?:-Z(?:=|\s*)?"
+                rf"|(?:--anneal-unstable|--allow-anneal-unstable)(?:=|\s+))"
+                rf"{efid}\b"
+                rf"|docs/unstable/{efid}\.(?:toml|md)\b)"
+            )
+            code_site_pat = re.compile(rf'"(?:candidate:)?{efid}"')
+            feature_prefixes = (
+                f"docs/unstable/{fid}.",
+                f"theory/Anneal/Unstable/{fid}/",
+                f"theory/Anneal/Unstable/{fid}.lean",
+                f"Specs/Unstable/{fid}/",
+                f"Specs/Unstable/{fid}.lean",
+                f"specs/Specs/Unstable/{fid}/",
+                f"specs/Specs/Unstable/{fid}.lean",
+                *candidate_lean_prefixes.get(fid, ()),
+            )
+            touches_feature = (
+                lock_fail_closed
+                or rust_fail_closed
+                or fid in lock_changed_fids
+                or fid in rust_changed_fids
+                or fid in lean_tier_fids
+            )
+            for f in files.values():
+                if touches_feature:
+                    break
+                if f.path.startswith(feature_prefixes) or (
+                    f.old_path is not None
+                    and f.old_path.startswith(feature_prefixes)
+                ):
+                    touches_feature = True
+                    break
+                if gate_test is not None and (
+                    f.path == gate_test or f.old_path == gate_test
+                ):
+                    touches_feature = True
+                    break
+                if any(
+                    structured_pat.search(ln) for ln in f.added_text.values()
+                ):
+                    touches_feature = True
+                    break
+                if (
+                    f.path in _UNSTABLE_CODE_SITE_FILES
+                    or f.old_path in _UNSTABLE_CODE_SITE_FILES
+                ) and any(
+                    code_site_pat.search(ln) for ln in f.added_text.values()
+                ):
+                    touches_feature = True
+                    break
+            if touches_feature:
+                out.append(Finding(
+                    "unstable-review-date",
+                    f"unstable feature `{fid}` passed `review_by` "
+                    f"({rev_date.isoformat()}); renew, graduate, or delete it",
+                    path,
+                ))
+    return out
+
+
 def check(
     git: Git, base: str | None, head_ref: str, *,
     pr_body: str | None = None, pr_title: str | None = None,
@@ -2324,9 +3082,10 @@ def check(
     if not merge_base:
         raise GitError("--base and --head share no merge base")
     meta.update(target_base=target_base, merge_base=merge_base)
-    # Commit dates are author-controlled, so bound header years by the
-    # checker's own clock.
-    max_year = datetime.datetime.now(datetime.timezone.utc).year
+    # Commit dates are author-controlled, so bound header years and review
+    # windows by the checker's own UTC clock.
+    today = datetime.datetime.now(datetime.timezone.utc).date()
+    max_year = today.year
 
     commits = load_commits(git, merge_base, head)
     meta["commits"] = [c.sha for c in commits]
@@ -2376,24 +3135,41 @@ def check(
     for f in scoped:
         if f.status == "D":
             continue
+        graduated_move = _is_unstable_graduation_move(f)
         needs_content = (
             Path(f.path).suffix in HEADER_EXTS
             or f.path.startswith(TRUSTED_CITATION_PREFIXES)
         )
-        if not needs_content or not (f.added or f.status == "A"):
+        if not needs_content or not (
+            f.added or f.status == "A" or graduated_move
+        ):
             continue
         content = git.blob_text(head, f.path)
         if content is None:
             raise GitError(f"cannot read {head[:12]}:{f.path}")
-        if f.status == "A" and needs_header(f.path):
+        if (f.status == "A" or graduated_move) and needs_header(f.path):
             report.findings += header_findings(f.path, content, max_year)
-        wrap_errs, wrap_warns = wrap_findings(f.path, content, f.added)
+        raw_lines = content.split("\n")
+        if raw_lines and raw_lines[-1] == "":
+            raw_lines = raw_lines[:-1]
+        check_lines = (
+            set(range(1, len(raw_lines) + 1))
+            if graduated_move
+            else f.added
+        )
+        wrap_errs, wrap_warns = wrap_findings(f.path, content, check_lines)
         report.findings += wrap_errs
         report.warnings += wrap_warns
         if f.path.startswith(TRUSTED_CITATION_PREFIXES):
+            citation_lines = (
+                {i: ln for i, ln in enumerate(raw_lines, 1)}
+                if graduated_move
+                else f.added_text
+            )
             report.findings += trusted_citation_findings(
-                f.path, content, f.added_text)
-            if (f.status == "A" and Path(f.path).suffix in (".lean", ".rs")
+                f.path, content, citation_lines)
+            if ((f.status == "A" or graduated_move)
+                    and Path(f.path).suffix in (".lean", ".rs")
                     and not SHA40_RE.search(content)):
                 report.warnings.append(Finding(
                     "trusted-citation",
@@ -2440,7 +3216,25 @@ def check(
            and is_hrs_path(p.old_path, p.trust_tier_changed)}
     )
     meta["human_review_surface"] = hrs
-    size = review_size(diff_numstat(git, merge_base, head))
+    raw_numstat = diff_numstat(git, merge_base, head)
+    adjusted_numstat: list[tuple[str, int | None]] = []
+    for path, changed_lines in raw_numstat:
+        cf = files.get(path)
+        if (
+            cf is not None
+            and _is_unstable_graduation_move(cf)
+            and changed_lines is not None
+        ):
+            blob = git.blob_text(head, path)
+            if blob is not None:
+                blob_lines = blob.split("\n")
+                if blob_lines and blob_lines[-1] == "":
+                    blob_lines = blob_lines[:-1]
+                changed_lines = max(changed_lines, len(blob_lines))
+        adjusted_numstat.append((path, changed_lines))
+    report.findings += unstable_review_date_findings(
+        git, merge_base, head, files, today)
+    size = review_size(adjusted_numstat)
     meta["review_size"] = size.to_json()
     size_warning = review_size_warning(size)
     if size_warning is not None:
