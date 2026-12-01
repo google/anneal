@@ -6,10 +6,13 @@
 // This file may not be copied, modified, or distributed except according to
 // those terms.
 
-//! Cargo invocation recording and artifact joining for `cargo anneal`.
+//! Cargo invocation recording, configuration, caching, and verification.
 
+pub mod cache;
+pub mod config;
 pub mod joiner;
 pub mod recorder;
+pub mod runner;
 
 /// Normalize a Cargo package or target name to Rust's `--crate-name` spelling.
 pub(crate) fn normalize_crate_name(name: &str) -> String {

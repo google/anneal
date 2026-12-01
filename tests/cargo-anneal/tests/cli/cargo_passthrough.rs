@@ -181,3 +181,176 @@ fn recorder_preserves_outer_rustc_wrapper_and_separates_test_harness() {
     assert!(joined.iter().any(|j| j.invocation.is_test && j.artifact.target.kind == ["lib"]));
     assert!(joined.iter().any(|j| j.invocation.is_test && j.artifact.target.kind == ["test"]));
 }
+
+#[test]
+fn verify_cargo_cli_enforces_build_script_and_profile_policies() {
+    let ws = tempfile::tempdir().unwrap();
+    let target_dir = ws.path().join("target");
+    let bogus_capture = ws.path().join("missing-capture");
+    let bogus_sysroot = ws.path().join("missing-sysroot");
+    let bogus_lean = ws.path().join("missing-lean");
+    fs::write(
+        ws.path().join("Cargo.toml"),
+        "[package]\nname = \"cli-v\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    )
+    .unwrap();
+    fs::write(ws.path().join("build.rs"), "fn main() {}\n").unwrap();
+    fs::create_dir_all(ws.path().join("src")).unwrap();
+    fs::write(ws.path().join("src/lib.rs"), "pub fn id(x: u8) -> u8 { x }\n").unwrap();
+    fs::create_dir_all(ws.path().join("proof")).unwrap();
+    fs::write(ws.path().join("proof/Spec.lean"), "-- spec\n").unwrap();
+    fs::write(ws.path().join("proof/Proof.lean"), "-- proof\n").unwrap();
+
+    // Missing build-script opt-in fails closed with JSON receipt.
+    let out1 = Command::new(test_bin())
+        .args(["verify", "--manifest-path"])
+        .arg(ws.path().join("Cargo.toml"))
+        .args(["--proof-dir"])
+        .arg(ws.path().join("proof"))
+        .args(["--format", "json", "cargo", "--", "--target-dir"])
+        .arg(&target_dir)
+        .output()
+        .unwrap();
+    assert_eq!(out1.status.code(), Some(2));
+    let v1: serde_json::Value = serde_json::from_slice(&out1.stdout).unwrap();
+    assert_eq!(v1["status"], "tool_failed");
+    assert!(
+        v1["detail"].as_str().unwrap_or("").contains("build script blocked"),
+        "unexpected detail: {v1}"
+    );
+
+    // Mismatched [capture_profile] in anneal.toml fails closed before capture.
+    fs::write(
+        ws.path().join("anneal.toml"),
+        "schema_version = 1\n[capture_profile]\npanic = \"abort\"\n[build_scripts]\n\
+         policy = \"allow\"\n[[unit]]\nname = \"u\"\ncrate_name = \"cli_v\"\n\
+         spec_files = [\"Spec=proof/Spec.lean\"]\nproof_files = [\"Proof=proof/Proof.lean\"]\n",
+    )
+    .unwrap();
+    let out2 = Command::new(test_bin())
+        .args(["verify", "--manifest-path"])
+        .arg(ws.path().join("Cargo.toml"))
+        .args(["--format", "json", "cargo", "--refresh-cargo", "--", "--target-dir"])
+        .arg(&target_dir)
+        .output()
+        .unwrap();
+    assert_eq!(out2.status.code(), Some(2));
+    let v2: serde_json::Value = serde_json::from_slice(&out2.stdout).unwrap();
+    assert!(
+        v2["detail"].as_str().unwrap_or("").contains("panic = \"abort\""),
+        "unexpected detail: {v2}"
+    );
+
+    // Matching anneal.toml reaches verifier stage after full Cargo join.
+    fs::write(
+        ws.path().join("anneal.toml"),
+        "schema_version = 1\n[capture_profile]\noverflow_checks = true\npanic = \"unwind\"\n\
+         [build_scripts]\npolicy = \"allow\"\n[[unit]]\nname = \"u\"\ncrate_name = \"cli_v\"\n\
+         spec_files = [\"Spec=proof/Spec.lean\"]\nproof_files = [\"Proof=proof/Proof.lean\"]\n",
+    )
+    .unwrap();
+    let out3 = Command::new(test_bin())
+        .args(["verify", "--manifest-path"])
+        .arg(ws.path().join("Cargo.toml"))
+        .args(["--capture"])
+        .arg(&bogus_capture)
+        .args(["--sysroot"])
+        .arg(&bogus_sysroot)
+        .args(["--lean"])
+        .arg(&bogus_lean)
+        .args(["--format", "json", "cargo", "--refresh-cargo", "--", "--target-dir"])
+        .arg(&target_dir)
+        .output()
+        .unwrap();
+    assert_eq!(out3.status.code(), Some(2));
+    let v3: serde_json::Value = serde_json::from_slice(&out3.stdout).unwrap_or_else(|e| {
+        panic!(
+            "invalid stdout JSON ({e}); stdout={:?} stderr={:?}",
+            String::from_utf8_lossy(&out3.stdout),
+            String::from_utf8_lossy(&out3.stderr)
+        )
+    });
+    assert_eq!(v3["units"][0]["name"], "u");
+    assert_eq!(v3["units"][0]["disposition"], "tool_failed");
+}
+
+#[test]
+fn verify_cargo_claim_cache_hits_and_invalidates_across_edits() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use cargo_anneal::cargo_passthrough::{
+        cache::ToolFingerprint,
+        runner::{CargoVerifyOptions, UnitDisposition, UnitRunResult, run_cargo_verify},
+    };
+
+    let ws = tempfile::tempdir().unwrap();
+    let target_dir = ws.path().join("target");
+    fs::write(
+        ws.path().join("Cargo.toml"),
+        "[package]\nname = \"cache-v\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    )
+    .unwrap();
+    fs::create_dir_all(ws.path().join("src")).unwrap();
+    fs::write(ws.path().join("src/lib.rs"), "pub fn f() -> u8 { 1 }\n").unwrap();
+    fs::create_dir_all(ws.path().join("proof")).unwrap();
+    fs::write(ws.path().join("proof/Spec.lean"), "-- s1\n").unwrap();
+    fs::write(ws.path().join("proof/Proof.lean"), "-- p1\n").unwrap();
+    fs::write(
+        ws.path().join("anneal.toml"),
+        "schema_version = 1\n[[unit]]\nname = \"main\"\ncrate_name = \"cache_v\"\n\
+         spec_files = [\"Spec=proof/Spec.lean\"]\nproof_files = [\"Proof=proof/Proof.lean\"]\n",
+    )
+    .unwrap();
+
+    let cache_dir = ws.path().join("claim-cache");
+    let fp = ToolFingerprint {
+        capture_sha256: "cap1".to_owned(),
+        lean_id: "lean1".to_owned(),
+        sysroot_id: None,
+        prebuilt_id: None,
+    };
+    let opts = CargoVerifyOptions {
+        manifest_path: ws.path().join("Cargo.toml"),
+        anneal_config: None,
+        explicit_request: None,
+        explicit_proof_dir: None,
+        refresh_cargo: true,
+        allow_build_script: false,
+        no_cache: false,
+        fast_check: false,
+        cargo_bin: None,
+        recorder_exe: Some(test_bin().to_path_buf()),
+        claim_cache_dir: Some(cache_dir),
+        extra_cargo_args: vec![
+            "--target-dir".to_owned(),
+            target_dir.to_string_lossy().into_owned(),
+        ],
+        extra_unstable_features: Vec::new(),
+    };
+    let calls = AtomicUsize::new(0);
+    let run_once = |o: &CargoVerifyOptions| {
+        run_cargo_verify(o, Some(&fp), |_u| {
+            calls.fetch_add(1, Ordering::SeqCst);
+            Ok(UnitRunResult::Verified(serde_json::json!({ "status": "verified" })))
+        })
+        .unwrap()
+    };
+
+    let r1 = run_once(&opts);
+    assert_eq!(r1.cache_misses, 1);
+    assert_eq!(r1.cache_hits, 0);
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+    // Second run with `--refresh-cargo` hits ClaimCache cleanly without
+    // re-running the verifier.
+    let r2 = run_once(&opts);
+    assert_eq!(r2.cache_hits, 1);
+    assert_eq!(r2.units[0].disposition, UnitDisposition::Cached);
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+    // Editing `.lean` invalidates cache.
+    fs::write(ws.path().join("proof/Spec.lean"), "-- s2\n").unwrap();
+    let r3 = run_once(&opts);
+    assert_eq!(r3.cache_misses, 1);
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+}

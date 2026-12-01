@@ -491,10 +491,43 @@ pub struct VerifyArgs {
     command: Option<VerifySubcommand>,
 }
 
+#[allow(clippy::large_enum_variant)]
 #[derive(Subcommand)]
 enum VerifySubcommand {
     /// Verify a crate from explicit rustc inputs and Lean module mappings.
     Rustc(RustcArgs),
+    /// Verify workspace crates via Cargo invocation capture and ClaimCache.
+    Cargo(CargoVerifyArgs),
+}
+
+#[derive(Args)]
+struct CargoVerifyArgs {
+    /// Explicit path to `anneal.toml` manifest (defaults to `anneal.toml` next
+    /// to `Cargo.toml` when present).
+    #[arg(long, value_name = "PATH")]
+    anneal_config: Option<PathBuf>,
+    /// Optional fallback `request.json` providing proof and scope when
+    /// `anneal.toml` is absent.
+    #[arg(long, value_name = "PATH", conflicts_with = "proof_dir_arg")]
+    request: Option<PathBuf>,
+    /// Optional fallback proof directory (`Spec.lean`, `Proof.lean`) when
+    /// `anneal.toml` is absent.
+    #[arg(long = "proof-dir", value_name = "DIR")]
+    proof_dir_arg: Option<PathBuf>,
+    /// Run `cargo clean` for workspace packages before invoking Cargo so
+    /// cached artifacts produce fresh `rustc` invocation records.
+    #[arg(long)]
+    refresh_cargo: bool,
+    /// Permit safe build scripts that emit no native link directives while
+    /// still corroborating `--cfg` and env bindings.
+    #[arg(long)]
+    allow_build_script: bool,
+    /// Explicit `cargo` executable to invoke (defaults to `cargo` on `PATH`).
+    #[arg(long, value_name = "PATH")]
+    cargo_bin: Option<PathBuf>,
+    /// Additional flags passed to `cargo check` after `--`.
+    #[arg(last = true, value_name = "CARGO_ARGS")]
+    cargo_args: Vec<String>,
 }
 
 #[derive(Args)]
@@ -932,6 +965,37 @@ impl VerifyArgs {
                         format!("duplicate --env binding for `{key}`"),
                     ));
                 }
+            }
+        } else if let Some(VerifySubcommand::Cargo(cargo)) = &self.command {
+            if self.artifacts.is_some()
+                || self.overwrite_artifacts
+                || self.export_lean_lib
+                || self.panic.is_some()
+                || self.overflow_checks
+                || !self.select.is_empty()
+                || !self.instantiate.is_empty()
+                || !self.exclude_trait.is_empty()
+                || !self.features.is_empty()
+                || self.all_features
+                || self.no_default_features
+            {
+                return Err(cmd.error(
+                    ErrorKind::ArgumentConflict,
+                    "--artifacts, --overwrite-artifacts, --export-lean-lib, parent --panic, \
+                     parent --overflow-checks, parent --select, parent --instantiate, parent \
+                     --exclude-trait, --features, --all-features, and --no-default-features \
+                     cannot be used with the `cargo` subcommand",
+                ));
+            }
+            if (self.request.is_some() && cargo.request.is_some())
+                || (self.proof_dir.is_some() && cargo.proof_dir_arg.is_some())
+                || (self.request.is_some() && cargo.proof_dir_arg.is_some())
+                || (self.proof_dir.is_some() && cargo.request.is_some())
+            {
+                return Err(cmd.error(
+                    ErrorKind::ArgumentConflict,
+                    "pass `--request` or `--proof-dir` once on either `verify` or `verify cargo`",
+                ));
             }
         } else {
             if self.request.is_none() && self.manifest_path.is_none() {
@@ -4521,6 +4585,17 @@ fn run<Out: std::io::Write + Send, ErrOut: std::io::Write + Send>(
     session: &mut OutputSession<Out, ErrOut>,
     overwrite_inputs: &mut Vec<PathBuf>,
 ) -> Result<VerifyOutcome> {
+    run_with_request(args, work, receipt_out, session, overwrite_inputs, None)
+}
+
+fn run_with_request<Out: std::io::Write + Send, ErrOut: std::io::Write + Send>(
+    args: &VerifyArgs,
+    work: &Path,
+    receipt_out: Option<&ValidatedReceiptOut>,
+    session: &mut OutputSession<Out, ErrOut>,
+    overwrite_inputs: &mut Vec<PathBuf>,
+    explicit_request: Option<(Request, PathBuf)>,
+) -> Result<VerifyOutcome> {
     let start = Instant::now();
     session.report_phase(VerifyPhase::Stage);
     let mut originals = Vec::new();
@@ -4550,7 +4625,10 @@ fn run<Out: std::io::Write + Send, ErrOut: std::io::Write + Send>(
             prepared.loaded_spec_closure,
         )
     } else {
-        let (request, base) = load_request(args)?;
+        let (request, base) = match explicit_request {
+            Some(pair) => pair,
+            None => load_request(args)?,
+        };
         check_request_inputs_receipt_out_aliasing(receipt_out, &base, &request)?;
         reject_overwrite_input_aliasing(
             args,
@@ -6233,6 +6311,16 @@ pub fn main(args: VerifyArgs, color: ColorChoice, quiet: bool, verbose: bool) ->
             2,
         );
     }
+    if let Some(VerifySubcommand::Cargo(cargo_args)) = &args.command {
+        return run_cargo_subcommand(
+            &args,
+            cargo_args,
+            &mut session,
+            resolved_format,
+            receipt_out.as_ref(),
+            taint_reasons,
+        );
+    }
     let mut overwrite_inputs =
         if args.overwrite_artifacts { overwrite_protected_inputs(&args) } else { Vec::new() };
     // In Cargo mode, any target root (not only the selected one) could sit
@@ -6659,6 +6747,230 @@ pub fn main(args: VerifyArgs, color: ColorChoice, quiet: bool, verbose: bool) ->
             };
             finish_with_writers(&mut session, primary.as_bytes(), code)
         }
+    }
+}
+
+fn run_cargo_subcommand<Out: std::io::Write + Send, ErrOut: std::io::Write + Send>(
+    args: &VerifyArgs,
+    cargo: &CargoVerifyArgs,
+    session: &mut OutputSession<Out, ErrOut>,
+    resolved_format: ResolvedVerifyFormat,
+    receipt_out: Option<&ValidatedReceiptOut>,
+    taint_reasons: &[&str],
+) -> ExitCode {
+    use crate::cargo_passthrough::{
+        cache::ToolFingerprint,
+        runner::{CargoVerifyOptions, UnitRunResult, run_cargo_verify},
+    };
+
+    if let Some(ro) = receipt_out {
+        let _ = invalidate_stale_receipt_out(ro);
+    }
+
+    let manifest_path = args
+        .manifest_path
+        .clone()
+        .unwrap_or_else(|| PathBuf::from("Cargo.toml"));
+    let opts = CargoVerifyOptions {
+        manifest_path,
+        anneal_config: cargo.anneal_config.clone(),
+        explicit_request: cargo.request.clone().or_else(|| args.request.clone()),
+        explicit_proof_dir: cargo.proof_dir_arg.clone().or_else(|| args.proof_dir.clone()),
+        refresh_cargo: cargo.refresh_cargo,
+        allow_build_script: cargo.allow_build_script,
+        no_cache: args.no_cache,
+        fast_check: args.fast_check,
+        cargo_bin: cargo.cargo_bin.clone(),
+        recorder_exe: None,
+        claim_cache_dir: None,
+        extra_cargo_args: cargo.cargo_args.clone(),
+        extra_unstable_features: args.allow_unstable_feature.clone(),
+    };
+
+    let tools_fp = select_tools(args).ok().and_then(|tools| {
+        let cap_sha = crate::sys_util::SafeFs::sha256_file_deref(&tools.capture, "cache").ok()?;
+        let lean_id = tools
+            .lean
+            .as_deref()
+            .and_then(|p| crate::sys_util::SafeFs::sha256_file_deref(p, "cache").ok())
+            .unwrap_or_else(|| "default".to_owned());
+        let sysroot_id = tools.sysroot.as_deref().map(|p| p.to_string_lossy().into_owned());
+        let prebuilt_id = tools.prebuilt_dir.as_deref().and_then(|dir| {
+            crate::sys_util::SafeFs::sha256_file_deref(&dir.join("manifest.json"), "cache").ok()
+        });
+        Some(ToolFingerprint {
+            capture_sha256: cap_sha,
+            lean_id,
+            sysroot_id,
+            prebuilt_id,
+        })
+    });
+
+    let outcome = run_cargo_verify(&opts, tools_fp.as_ref(), |unit| {
+        let req: Request = serde_json::from_value(unit.request_json.clone()).map_err(|e| {
+            crate::core::Failure::operational("request", format!("malformed unit request: {e}"))
+        })?;
+        let mut merged_unstable = args.allow_unstable_feature.clone();
+        for f in &unit.allow_unstable_features {
+            if !merged_unstable.contains(f) {
+                merged_unstable.push(f.clone());
+            }
+        }
+        if !unit.allow_unstable_features.is_empty() && args.allow_unstable_feature.is_empty() {
+            session.write_taint_banner(
+                "TAINTED: unit enables --allow-unstable-feature from anneal.toml",
+            );
+        }
+        let unit_args = unit_verify_args(args, merged_unstable);
+        let stage = verification_stage()
+            .map_err(|e| crate::core::Failure::operational("staging", e.to_string()))?;
+        let mut overwrite_inputs = Vec::new();
+        match run_with_request(
+            &unit_args,
+            stage.path(),
+            None,
+            session,
+            &mut overwrite_inputs,
+            Some((req, unit.base_dir.clone())),
+        ) {
+            Ok(VerifyOutcome::Receipt(receipt)) => Ok(UnitRunResult::Verified(receipt)),
+            Ok(VerifyOutcome::FastCheckDevOnly(summary)) => Ok(UnitRunResult::FastCheckDevOnly {
+                crate_name: summary.crate_name,
+                sandbox: summary.elaboration_sandbox.to_owned(),
+            }),
+            Err(failure) => {
+                let err = if failure_exit_code(failure.status) == 1 {
+                    crate::core::Failure::policy(failure.phase, failure.detail)
+                } else {
+                    crate::core::Failure::operational(failure.phase, failure.detail)
+                };
+                Err(err)
+            }
+        }
+    });
+
+    let report = match outcome {
+        Ok(report) => report,
+        Err(failure) => {
+            return emit_failure(
+                session,
+                resolved_format,
+                None,
+                taint_reasons,
+                None,
+                if failure.code == 1 { "proof_failed" } else { "tool_failed" },
+                &failure.phase,
+                failure.reason.as_deref(),
+                &failure.message,
+                Some(None),
+                u8::try_from(failure.code).unwrap_or(2),
+            );
+        }
+    };
+
+    let exit_code = report.exit_code(args.fast_check);
+    let json_val = serde_json::json!({
+        "schema_version": report.schema_version,
+        "status": report.status,
+        "taint_reasons": taint_reasons,
+        "cache_hits": report.cache_hits,
+        "cache_misses": report.cache_misses,
+        "units": report.units,
+    });
+    let pretty = serde_json::to_string_pretty(&json_val).expect("serializable report");
+    if exit_code == 0
+        && let Some(ro) = receipt_out
+    {
+        match stage_receipt_out_temp(ro, &pretty).and_then(|tmp| commit_receipt_out_temp(tmp, ro)) {
+            Ok(()) => {}
+            Err(err) => {
+                let _ = invalidate_stale_receipt_out(ro);
+                return emit_failure(
+                    session,
+                    resolved_format,
+                    None,
+                    taint_reasons,
+                    None,
+                    "tool_failed",
+                    "receipt-out",
+                    None,
+                    &err,
+                    Some(None),
+                    2,
+                );
+            }
+        }
+    }
+
+    let primary = match resolved_format {
+        ResolvedVerifyFormat::Json => format!("{pretty}\n"),
+        ResolvedVerifyFormat::Human => {
+            let mut out = String::new();
+            for u in &report.units {
+                let detail = u.error.as_deref().unwrap_or("");
+                if detail.is_empty() {
+                    out.push_str(&format!(
+                        "{}: {:?} ({})\n",
+                        u.name, u.disposition, u.crate_name
+                    ));
+                } else {
+                    out.push_str(&format!(
+                        "{}: {:?} ({}) - {detail}\n",
+                        u.name, u.disposition, u.crate_name
+                    ));
+                }
+            }
+            out.push_str(&format!(
+                "verify cargo: {} ({} cached, {} run)\n",
+                report.status, report.cache_hits, report.cache_misses
+            ));
+            out
+        }
+    };
+    finish_with_writers(session, primary.as_bytes(), exit_code)
+}
+
+fn unit_verify_args(parent: &VerifyArgs, allow_unstable_feature: Vec<String>) -> VerifyArgs {
+    VerifyArgs {
+        request: None,
+        manifest_path: None,
+        proof_dir: None,
+        panic: None,
+        overflow_checks: false,
+        select: Vec::new(),
+        instantiate: Vec::new(),
+        exclude_trait: Vec::new(),
+        features: Vec::new(),
+        all_features: false,
+        no_default_features: false,
+        capture: parent.capture.clone(),
+        lean: parent.lean.clone(),
+        sysroot: parent.sysroot.clone(),
+        artifacts: None,
+        format: VerifyFormat::Json,
+        receipt_out: None,
+        export_lean_lib: false,
+        overwrite_artifacts: false,
+        allow_unpinned_lean: parent.allow_unpinned_lean,
+        allow_unsandboxed_elaboration: parent.allow_unsandboxed_elaboration,
+        allow_sorry_in_proof: parent.allow_sorry_in_proof,
+        paranoid_quorum: parent.paranoid_quorum,
+        allow_unstable_feature,
+        lean_memory_mb: parent.lean_memory_mb,
+        max_inspector_output_bytes: parent.max_inspector_output_bytes,
+        child_timeout_secs: parent.child_timeout_secs,
+        no_cache: parent.no_cache,
+        no_rebuild_bundled: parent.no_rebuild_bundled,
+        olean_cache_dir: parent.olean_cache_dir.clone(),
+        prebuilt_dir: parent.prebuilt_dir.clone(),
+        shard: ShardArgs {
+            shard_min_bodies: parent.shard.shard_min_bodies,
+            shard_max_bodies: parent.shard.shard_max_bodies,
+            shard_max_ast_nodes: parent.shard.shard_max_ast_nodes,
+        },
+        verify_shard_plan: parent.verify_shard_plan.clone(),
+        fast_check: parent.fast_check,
+        command: None,
     }
 }
 
