@@ -23,7 +23,81 @@ use std::{collections::BTreeSet, fmt::Write as _};
 
 use crate::{check::MatchedRecord, cpp_bundle::CppType, report::ParseError};
 
-const FORBIDDEN_ROOT_NAMESPACES: &[&str] = &["Trusted", "Init", "Std", "Lean"];
+// Mirrors `TrustedBoundary.lean` (`reservedKernelRoots` and
+// `reservedRepoTargetDeclRoots`) plus `Trusted`.
+const FORBIDDEN_ROOT_NAMESPACES: &[&str] = &[
+    "Trusted",
+    "Init",
+    "Std",
+    "Lean",
+    "Lake",
+    "Nat",
+    "String",
+    "Char",
+    "Bool",
+    "Int",
+    "Int8",
+    "Int16",
+    "Int32",
+    "Int64",
+    "ISize",
+    "UInt8",
+    "UInt16",
+    "UInt32",
+    "UInt64",
+    "USize",
+    "BitVec",
+    "Float",
+    "Float32",
+    "ByteArray",
+    "Subarray",
+    "Array",
+    "List",
+    "Option",
+    "Sum",
+    "Prod",
+    "Fin",
+    "Subtype",
+    "Eq",
+    "HEq",
+    "Quot",
+    "Classical",
+    "LeanExport",
+    "LeanIR",
+    "System",
+    "IO",
+    "Task",
+    "Thunk",
+    "Unit",
+    "PUnit",
+    "Empty",
+    "PEmpty",
+    "True",
+    "False",
+    "And",
+    "Or",
+    "Not",
+    "Iff",
+    "Exists",
+    "Sigma",
+    "PSigma",
+    "Decidable",
+    "Nonempty",
+    "Ordering",
+    "Rat",
+    "Except",
+    "EStateM",
+    "StateM",
+    "Expected",
+    "Captured",
+    "Proof",
+    "IncorrectnessCheck",
+    "IncorrectnessExpected",
+    "Spec",
+    "Specs",
+    "SpecPreflight",
+    "TrustedBoundary",
+];
 
 const LEAN_KEYWORDS: &[&str] = &[
     "abbrev",
@@ -86,8 +160,9 @@ fn is_lean_keyword(seg: &str) -> bool {
 
 /// Validates a dotted Pass-1 Lean namespace identifier.
 ///
-/// Rejects empty strings, reserved root namespaces (`Trusted`, `Init`, `Std`,
-/// `Lean`), Lean keywords, and non-ASCII-identifier segments.
+/// Rejects empty strings, segments starting with `_` (blocking `_root_`,
+/// `_private`, and bare `_`), reserved kernel/boundary root namespaces, Lean
+/// keywords, and non-ASCII-identifier segments.
 pub fn is_valid_lean_namespace(ns: &str) -> bool {
     if ns.is_empty() {
         return false;
@@ -98,7 +173,7 @@ pub fn is_valid_lean_namespace(ns: &str) -> bool {
     }
     parts.into_iter().all(|part| {
         let mut cs = part.chars();
-        matches!(cs.next(), Some(c) if c.is_ascii_alphabetic() || c == '_')
+        matches!(cs.next(), Some(c) if c.is_ascii_alphabetic())
             && cs.all(|c| c.is_ascii_alphanumeric() || c == '_')
             && !is_lean_keyword(part)
     })

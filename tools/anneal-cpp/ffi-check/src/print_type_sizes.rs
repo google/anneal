@@ -18,9 +18,10 @@
 //! standalone mode never fabricates those facts and fails closed unless paired
 //! with a `--rust-ffi` descriptor.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::{
+    check::inferred_target_c_long_bits,
     cpp_bundle::CppBundle,
     report::{Diagnostic, DiagnosticCategory, DiagnosticCode, PaddingKind, ParseError},
     rust_desc::{RustFfiDescriptor, RustField, RustRecord, RustType},
@@ -527,28 +528,55 @@ pub fn cross_check_print_type_sizes(
                         .to_owned(),
                 });
             }
-            let expected_size = rf.size_bytes.or_else(|| {
-                rf.ty.as_ref().and_then(|t| match t {
-                    RustType::MaybeUninitBytes { len } => Some(*len),
-                    _ => None,
-                })
-            });
-            if let Some(rsz) = expected_size {
-                if rsz != tf.size_bytes {
+            let derived_size =
+                rf.ty.as_ref().and_then(|t| rust_type_size_bytes(t, desc, &mut BTreeSet::new()));
+            if let (Some(explicit_sz), Some(ty_sz)) = (rf.size_bytes, derived_size) {
+                if explicit_sz != ty_sz {
+                    diags.push(Diagnostic {
+                        code: DiagnosticCode::PrintTypeSizesMismatch,
+                        category: DiagnosticCategory::CrossCheck,
+                        subject: fsub.clone(),
+                        message: format!(
+                            "descriptor size_bytes ({explicit_sz}) disagrees \
+                             with declared field type size ({ty_sz})"
+                        ),
+                        remediation: "align `size_bytes` and `ty` in the \
+                                      descriptor"
+                            .to_owned(),
+                    });
+                }
+            }
+            match rf.size_bytes.or(derived_size) {
+                Some(rsz) if rsz != tf.size_bytes => {
                     diags.push(Diagnostic {
                         code: DiagnosticCode::PrintTypeSizesMismatch,
                         category: DiagnosticCategory::CrossCheck,
                         subject: fsub,
                         message: format!(
-                            "descriptor size_bytes ({rsz}) disagrees with \
+                            "descriptor field size ({rsz}) disagrees with \
                              rustc print-type-sizes ({})",
                             tf.size_bytes
                         ),
-                        remediation: "regenerate field sizes from the target \
-                                      compiler"
+                        remediation: "regenerate field sizes and types from \
+                                      the target compiler"
                             .to_owned(),
                     });
                 }
+                None => {
+                    diags.push(Diagnostic {
+                        code: DiagnosticCode::PrintTypeSizesMismatch,
+                        category: DiagnosticCategory::CrossCheck,
+                        subject: fsub,
+                        message: "cannot cross-check field size against rustc \
+                                  print-type-sizes without `size_bytes` or a \
+                                  sized `ty`"
+                            .to_owned(),
+                        remediation: "specify `size_bytes` and/or a sized `ty` \
+                                      on every descriptor field"
+                            .to_owned(),
+                    });
+                }
+                Some(_) => {}
             }
         }
 
@@ -631,6 +659,22 @@ pub fn cross_check_print_type_sizes(
                 remediation: "verify the Rust type is an enum".to_owned(),
             });
         }
+        if en.repr_bits == 0 || !en.repr_bits.is_multiple_of(8) {
+            diags.push(Diagnostic {
+                code: DiagnosticCode::PrintTypeSizesMismatch,
+                category: DiagnosticCategory::CrossCheck,
+                subject,
+                message: format!(
+                    "descriptor enum `{}` repr_bits ({}) is not a positive \
+                     multiple of 8",
+                    en.rust_name, en.repr_bits
+                ),
+                remediation: "set `repr_bits` to a byte-aligned integer width \
+                              (8, 16, 32, 64, or 128)"
+                    .to_owned(),
+            });
+            continue;
+        }
         let expected_bytes = en.repr_bits / 8;
         if ts.size_bytes != expected_bytes
             || ts.discriminant_bytes.is_some_and(|d| d != expected_bytes)
@@ -651,6 +695,64 @@ pub fn cross_check_print_type_sizes(
         }
     }
     diags
+}
+
+fn rust_type_size_bytes<'a>(
+    ty: &'a RustType,
+    desc: &'a RustFfiDescriptor,
+    visited: &mut BTreeSet<&'a str>,
+) -> Option<u64> {
+    match ty {
+        RustType::Void => Some(0),
+        RustType::Bool | RustType::CChar => Some(1),
+        RustType::Int { bits, .. } | RustType::Enum { bits, .. } => {
+            (*bits > 0 && bits.is_multiple_of(8)).then_some(bits / 8)
+        }
+        RustType::CLong | RustType::CULong => {
+            let bits = desc
+                .c_long_bits
+                .or_else(|| desc.target_triple.as_deref().and_then(inferred_target_c_long_bits))?;
+            (bits > 0 && bits.is_multiple_of(8)).then_some(bits / 8)
+        }
+        RustType::Ptr { .. } => {
+            let bits = desc.pointer_width_bits?;
+            (bits > 0 && bits.is_multiple_of(8)).then_some(bits / 8)
+        }
+        RustType::Array { elem, len } => {
+            rust_type_size_bytes(elem, desc, visited)?.checked_mul(*len)
+        }
+        RustType::Record { name } => {
+            if !visited.insert(name.as_str()) {
+                return None;
+            }
+            let exact: Vec<&RustRecord> =
+                desc.records.iter().filter(|r| r.rust_name == *name).collect();
+            let rec = if exact.len() == 1 {
+                Some(exact[0])
+            } else if exact.is_empty() {
+                let by_cpp: Vec<&RustRecord> = desc
+                    .records
+                    .iter()
+                    .filter(|r| {
+                        r.cpp_record == *name
+                            || format!("struct.{}", r.cpp_record) == *name
+                            || format!("union.{}", r.cpp_record) == *name
+                    })
+                    .collect();
+                if by_cpp.len() == 1 {
+                    Some(by_cpp[0])
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+            visited.remove(name.as_str());
+            rec.map(|r| r.size_bytes)
+        }
+        RustType::MaybeUninitBytes { len } => Some(*len),
+        RustType::Opaque { .. } => None,
+    }
 }
 
 fn is_range_covered_by_unread(

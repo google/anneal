@@ -78,6 +78,7 @@ pub enum DiagnosticCode {
     IntSignednessMismatch,
     EnumWidthMismatch,
     EnumSignednessMismatch,
+    EnumValidityUnverified,
     PointerMutOrNullMismatch,
     ArrayLenMismatch,
     UnsupportedType,

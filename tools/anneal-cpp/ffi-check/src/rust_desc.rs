@@ -114,16 +114,17 @@ pub struct RustRecord {
     pub unread_padding_ranges: Vec<ByteRange>,
 }
 
-/// Standalone Rust `#[repr(int)]` enum parity check against a C/C++ enum's
-/// underlying integer width and signedness.
+/// Standalone Rust `#[repr(int)]` enum parity check resolved against an
+/// attested `RawCppBundle.enums` entry (fails closed if absent from the C/C++
+/// bundle).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RustEnum {
     pub rust_name: String,
     pub cpp_name: String,
     pub repr_bits: u64,
     pub repr_signed: bool,
-    pub cpp_bits: u64,
-    pub cpp_signed: bool,
+    pub cpp_bits: Option<u64>,
+    pub cpp_signed: Option<bool>,
 }
 
 /// Optional explicit Rust-side ABI passing witness (for cross-checking against
@@ -342,8 +343,8 @@ fn parse_rust_enum(v: &Value) -> Result<RustEnum, ParseError> {
         cpp_name: req_str(o, "cpp_name", &ctx)?,
         repr_bits: req_u64(o, "repr_bits", &ctx)?,
         repr_signed: req_bool(o, "repr_signed", &ctx)?,
-        cpp_bits: req_u64(o, "cpp_bits", &ctx)?,
-        cpp_signed: req_bool(o, "cpp_signed", &ctx)?,
+        cpp_bits: opt_u64(o, "cpp_bits", &ctx)?,
+        cpp_signed: opt_bool(o, "cpp_signed", &ctx)?,
     })
 }
 

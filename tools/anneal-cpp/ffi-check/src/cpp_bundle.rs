@@ -138,6 +138,14 @@ pub struct CppFunction {
     pub is_virtual: bool,
 }
 
+/// Optional C/C++ enum underlying-type descriptor in `RawCppBundle.enums`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CppEnum {
+    pub name: String,
+    pub bits: u64,
+    pub signed: bool,
+}
+
 /// Top-level `RawCppBundle` v1 view for FFI verification.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CppBundle {
@@ -145,6 +153,7 @@ pub struct CppBundle {
     pub target_triple: String,
     pub lang_policy: CppLangPolicy,
     pub records: Vec<CppRecord>,
+    pub enums: Vec<CppEnum>,
     pub functions: Vec<CppFunction>,
 }
 
@@ -178,12 +187,28 @@ pub fn parse_cpp_bundle(text: &str) -> Result<CppBundle, ParseError> {
     for r in req_arr(root, "records", "bundle")? {
         records.push(parse_record(r)?);
     }
+    let mut enums = Vec::new();
+    if let Some(ev) = opt_field(root, "enums") {
+        let arr = ev.as_array().ok_or_else(|| {
+            ParseError::Schema("bundle: field `enums` must be an array".to_owned())
+        })?;
+        for e in arr {
+            let eo = as_obj(e, "cpp enum")?;
+            let name = req_str(eo, "name", "cpp enum")?;
+            let ctx = format!("cpp enum `{name}`");
+            enums.push(CppEnum {
+                name,
+                bits: req_u64(eo, "bits", &ctx)?,
+                signed: req_bool(eo, "signed", &ctx)?,
+            });
+        }
+    }
     let mut functions = Vec::new();
     for f in req_arr(root, "functions", "bundle")? {
         functions.push(parse_function(f)?);
     }
 
-    Ok(CppBundle { tu_main_file, target_triple, lang_policy, records, functions })
+    Ok(CppBundle { tu_main_file, target_triple, lang_policy, records, enums, functions })
 }
 
 fn parse_record(v: &Value) -> Result<CppRecord, ParseError> {

@@ -55,6 +55,7 @@ struct Checker<'a> {
     rust: &'a RustFfiDescriptor,
     cpp_records_by_id: BTreeMap<&'a str, &'a CppRecord>,
     cpp_fns_by_sym: BTreeMap<&'a str, &'a CppFunction>,
+    enums_checked: usize,
     matched_records: Vec<MatchedRecord>,
     padding_regions: Vec<PaddingRegionReport>,
     diagnostics: Vec<Diagnostic>,
@@ -69,6 +70,7 @@ impl<'a> Checker<'a> {
             rust,
             cpp_records_by_id,
             cpp_fns_by_sym,
+            enums_checked: 0,
             matched_records: Vec::new(),
             padding_regions: Vec::new(),
             diagnostics: Vec::new(),
@@ -83,7 +85,7 @@ impl<'a> Checker<'a> {
             ok,
             target_triple: self.bundle.target_triple.clone(),
             records_checked: self.rust.records.len(),
-            enums_checked: self.rust.enums.len(),
+            enums_checked: self.enums_checked,
             functions_checked: self.rust.functions.len(),
             padding_regions: self.padding_regions,
             diagnostics: self.diagnostics,
@@ -295,20 +297,39 @@ impl<'a> Checker<'a> {
         }
     }
 
+    fn find_cpp_record(&self, key: &str) -> Option<&'a CppRecord> {
+        if let Some(r) = self.cpp_records_by_id.get(key) {
+            return Some(*r);
+        }
+        let matches: Vec<&CppRecord> = self
+            .bundle
+            .records
+            .iter()
+            .filter(|r| {
+                r.name == key || r.id == format!("struct.{key}") || r.id == format!("union.{key}")
+            })
+            .collect();
+        match matches.as_slice() {
+            [only] => Some(*only),
+            _ => None,
+        }
+    }
+
     fn check_single_record(&mut self, rrec: &RustRecord, crec: &CppRecord, subject: &str) {
-        let repr_ok = matches!(rrec.repr.as_str(), "C" | "c" | "transparent");
+        let repr_ok = matches!(rrec.repr.as_str(), "C" | "c");
         if !repr_ok {
             self.push(
                 DiagnosticCode::ReprNotC,
                 DiagnosticCategory::AggregateGeometry,
                 subject,
                 format!(
-                    "Rust record `{}` has repr `{}`; FFI requires `#[repr(C)]` \
-                     or `#[repr(transparent)]`",
+                    "Rust record `{}` has repr `{}`; C/C++ aggregate FFI \
+                     requires `#[repr(C)]` (`#[repr(transparent)]` uses its \
+                     inner field's scalar ABI rather than C struct ABI)",
                     rrec.rust_name, rrec.repr
                 ),
                 "annotate the Rust struct/union with `#[repr(C)]` and attest \
-                 it via `--rust-ffi`",
+                 it via `--rust-ffi` (or bind the scalar type directly)",
             );
         }
 
@@ -870,23 +891,6 @@ impl<'a> Checker<'a> {
         }
     }
 
-    fn cpp_type_align_bytes(&self, ty: &CppType) -> Option<u64> {
-        match ty {
-            CppType::Void => Some(1),
-            CppType::Bool => Some(1),
-            CppType::Int { bits, .. } if bits.is_multiple_of(8) => Some((bits / 8).clamp(1, 16)),
-            CppType::Int { .. } => None,
-            CppType::Ptr { .. } | CppType::Ref { .. } | CppType::NullPtrT => {
-                Some(self.bundle.lang_policy.pointer_width_bits / 8)
-            }
-            CppType::Array { elem, .. } => self.cpp_type_align_bytes(elem),
-            CppType::Record { id } => {
-                self.cpp_records_by_id.get(id.as_str()).map(|r| r.align_bytes)
-            }
-            CppType::Unsupported { .. } => None,
-        }
-    }
-
     // ---------------------------------------------------------------------
     // 3. Scalar, enum, and recursive type parity
     // ---------------------------------------------------------------------
@@ -899,36 +903,121 @@ impl<'a> Checker<'a> {
 
     fn check_single_enum(&mut self, en: &RustEnum) {
         let subject = format!("enum:{}<->{}", en.rust_name, en.cpp_name);
-        if en.repr_bits != en.cpp_bits {
+        if en.repr_bits == 0 || !en.repr_bits.is_multiple_of(8) {
+            self.push(
+                DiagnosticCode::EnumWidthMismatch,
+                DiagnosticCategory::ScalarAndEnum,
+                &subject,
+                format!(
+                    "Rust enum `{}` repr_bits ({}) is not a positive multiple \
+                     of 8",
+                    en.rust_name, en.repr_bits
+                ),
+                "specify a byte-aligned `#[repr(uN/iN)]` width",
+            );
+        }
+        let matches: Vec<_> = self
+            .bundle
+            .enums
+            .iter()
+            .filter(|ce| ce.name == en.cpp_name || format!("enum {}", ce.name) == en.cpp_name)
+            .collect();
+        let cpp_enum = match matches.as_slice() {
+            [only] => *only,
+            [] => {
+                self.push(
+                    DiagnosticCode::MissingAbiField,
+                    DiagnosticCategory::ScalarAndEnum,
+                    &subject,
+                    format!(
+                        "C/C++ enum `{}` is not attested in \
+                         `RawCppBundle.enums` (self-attested `cpp_bits`/ \
+                         `cpp_signed` in the Rust descriptor is not trusted)",
+                        en.cpp_name
+                    ),
+                    "include an attested entry for this enum in \
+                     `RawCppBundle.enums`",
+                );
+                return;
+            }
+            _ => {
+                self.push(
+                    DiagnosticCode::AmbiguousCppRecord,
+                    DiagnosticCategory::ScalarAndEnum,
+                    &subject,
+                    format!(
+                        "C/C++ enum name `{}` matches multiple entries in \
+                         `RawCppBundle.enums`",
+                        en.cpp_name
+                    ),
+                    "disambiguate `cpp_name` in the descriptor",
+                );
+                return;
+            }
+        };
+        self.enums_checked += 1;
+        if en.repr_bits != cpp_enum.bits {
             self.push(
                 DiagnosticCode::EnumWidthMismatch,
                 DiagnosticCategory::ScalarAndEnum,
                 &subject,
                 format!(
                     "enum width mismatch: Rust #[repr] is {}-bit vs C/C++ \
-                     underlying {}-bit",
-                    en.repr_bits, en.cpp_bits
+                     bundle underlying {}-bit",
+                    en.repr_bits, cpp_enum.bits
                 ),
                 format!(
                     "change Rust `#[repr(...)]` to a {}-bit integer type \
                      matching C/C++",
-                    en.cpp_bits
+                    cpp_enum.bits
                 ),
             );
         }
-        if en.repr_signed != en.cpp_signed {
+        if en.repr_signed != cpp_enum.signed {
             self.push(
                 DiagnosticCode::EnumSignednessMismatch,
                 DiagnosticCategory::ScalarAndEnum,
                 &subject,
                 format!(
                     "enum signedness mismatch: Rust signed={} vs C/C++ \
-                     signed={}",
-                    en.repr_signed, en.cpp_signed
+                     bundle signed={}",
+                    en.repr_signed, cpp_enum.signed
                 ),
                 "match Rust `#[repr(iN/uN)]` signedness to the C/C++ enum's \
                  underlying integer type",
             );
+        }
+        if let Some(claimed_bits) = en.cpp_bits {
+            if claimed_bits != cpp_enum.bits {
+                self.push(
+                    DiagnosticCode::EnumWidthMismatch,
+                    DiagnosticCategory::ScalarAndEnum,
+                    &subject,
+                    format!(
+                        "descriptor claimed cpp_bits ({claimed_bits}) != \
+                         RawCppBundle enum width ({})",
+                        cpp_enum.bits
+                    ),
+                    "update `cpp_bits` or omit it so the C/C++ bundle is \
+                     authoritative",
+                );
+            }
+        }
+        if let Some(claimed_signed) = en.cpp_signed {
+            if claimed_signed != cpp_enum.signed {
+                self.push(
+                    DiagnosticCode::EnumSignednessMismatch,
+                    DiagnosticCategory::ScalarAndEnum,
+                    &subject,
+                    format!(
+                        "descriptor claimed cpp_signed ({claimed_signed}) != \
+                         RawCppBundle enum signedness ({})",
+                        cpp_enum.signed
+                    ),
+                    "update `cpp_signed` or omit it so the C/C++ bundle is \
+                     authoritative",
+                );
+            }
         }
     }
 
@@ -1083,11 +1172,41 @@ impl<'a> Checker<'a> {
                         format!("match signedness of `#[repr]` on `{name}` to C/C++"),
                     );
                 }
+                // `RawCppBundle` lowers C/C++ enums to plain integers without
+                // enumerator sets, so binding a Rust `enum` with restricted
+                // discriminants directly to a C/C++ integer risks immediate UB
+                // on any out-of-range value from C/C++.
+                self.push(
+                    DiagnosticCode::EnumValidityUnverified,
+                    DiagnosticCategory::ScalarAndEnum,
+                    subject,
+                    format!(
+                        "Rust enum `{name}` bound directly to unrestricted \
+                         C/C++ integer (`RawCppBundle` omits C/C++ enumerator \
+                         sets; unlisted values cause immediate Rust UB)"
+                    ),
+                    format!(
+                        "pass the underlying {cb}-bit integer across FFI and \
+                         convert into `{name}` via `TryFrom` in Rust"
+                    ),
+                );
             }
             (
-                RustType::Ptr { pointee: rp, is_const: rc, .. },
+                RustType::Ptr { pointee: rp, is_const: rc, non_null },
                 CppType::Ptr { pointee: cp, is_const: cc, .. },
             ) => {
+                if *non_null {
+                    self.push(
+                        DiagnosticCode::PointerMutOrNullMismatch,
+                        DiagnosticCategory::ScalarAndEnum,
+                        subject,
+                        "Rust non-null pointer (`&T`/`NonNull<T>`, \
+                         `non_null: true`) bound to nullable C/C++ pointer \
+                         (a C `NULL` pointer causes immediate Rust UB)",
+                        "use raw `*const T`/`*mut T` (`non_null: false`) or \
+                         `Option<NonNull<T>>`, or bind a C++ `T&` reference",
+                    );
+                }
                 if *cc && !*rc {
                     self.push(
                         DiagnosticCode::PointerMutOrNullMismatch,
@@ -1702,18 +1821,31 @@ impl<'a> Checker<'a> {
         }
 
         // System V AMD64 ABI §3.2.3p2 classifies aggregates > 16 B OR
-        // aggregates with unaligned fields (e.g. packed structs whose field
-        // offset is not a multiple of natural field alignment) as MEMORY
-        // (`indirect` with `byval: true` for params and `byval: false` sret
-        // for returns).
-        let unaligned = self.record_has_unaligned_field(rrec);
+        // aggregates transitively containing unaligned scalar subobjects as
+        // MEMORY (`indirect` with `byval: true` for params and `byval: false`
+        // sret for returns).
+        let Some(unaligned) = self.record_has_unaligned_field(rrec) else {
+            self.push(
+                DiagnosticCode::MissingAbiField,
+                DiagnosticCategory::CallingConvention,
+                subject,
+                format!(
+                    "cannot determine natural subobject alignment for record \
+                     `{name}` (`{}`); explicit Rust `abi_witness` is required",
+                    rrec.cpp_record
+                ),
+                "ensure all nested C/C++ records exist in `RawCppBundle` or \
+                 provide an explicit `abi_witness`",
+            );
+            return;
+        };
         if rrec.size_bytes > 16 || unaligned {
             let expected = AbiPassing::Indirect { byval: !is_return };
             if *cpp_pass != expected {
                 let reason = if rrec.size_bytes > 16 {
                     format!("{} B (> 16 B)", rrec.size_bytes)
                 } else {
-                    format!("{} B with unaligned packed field", rrec.size_bytes)
+                    format!("{} B with unaligned subobject", rrec.size_bytes)
                 };
                 self.push(
                     DiagnosticCode::AbiPassingMismatch,
@@ -1734,18 +1866,19 @@ impl<'a> Checker<'a> {
         let ptr_bytes = self.bundle.lang_policy.pointer_width_bits / 8;
         match cpp_pass {
             AbiPassing::DirectInt { bits } => {
-                if *bits < rrec.size_bytes.saturating_mul(8) && *bits != 64 {
+                let expected_bits = rrec.size_bytes.saturating_mul(8);
+                if *bits != expected_bits {
                     self.push(
                         DiagnosticCode::AbiPassingMismatch,
                         DiagnosticCategory::CallingConvention,
                         subject,
                         format!(
-                            "direct_int({bits}) is narrower than {}-byte \
-                             record `{name}`",
+                            "direct_int({bits}) does not match {}-byte \
+                             ({expected_bits}-bit) record `{name}`",
                             rrec.size_bytes
                         ),
-                        "verify aggregate coercion width or supply an explicit \
-                         `abi_witness`",
+                        "match coerced aggregate integer width exactly or \
+                         supply an explicit `abi_witness`",
                     );
                 }
             }
@@ -1782,23 +1915,82 @@ impl<'a> Checker<'a> {
         }
     }
 
-    fn record_has_unaligned_field(&self, rrec: &RustRecord) -> bool {
-        let crec = self.cpp_records_by_id.get(rrec.cpp_record.as_str()).copied();
-        if let Some(c) = crec {
-            for cf in &c.fields {
-                if !cf.offset_bits.is_multiple_of(8) {
-                    return true;
-                }
-                let off_bytes = cf.offset_bits / 8;
-                if let Some(nat_align) = self.cpp_type_align_bytes(&cf.ty) {
-                    if nat_align > 1 && !off_bytes.is_multiple_of(nat_align) {
-                        return true;
-                    }
-                }
-            }
-            return false;
+    /// Recursively checks whether `rrec`'s matched C/C++ record transitively
+    /// contains any scalar subobject whose byte offset is not a multiple of
+    /// its natural alignment (System V AMD64 ABI §3.2.3p2).
+    fn record_has_unaligned_field(&self, rrec: &RustRecord) -> Option<bool> {
+        let crec = self.find_cpp_record(&rrec.cpp_record)?;
+        let mut visited = BTreeSet::new();
+        self.cpp_record_has_unaligned_subobject(0, crec, &mut visited)
+    }
+
+    fn cpp_record_has_unaligned_subobject(
+        &self,
+        base_offset_bytes: u64,
+        crec: &'a CppRecord,
+        visited: &mut BTreeSet<&'a str>,
+    ) -> Option<bool> {
+        if !visited.insert(crec.id.as_str()) {
+            return None;
         }
-        rrec.is_packed == Some(true)
+        let mut unaligned = false;
+        for cf in &crec.fields {
+            if !cf.offset_bits.is_multiple_of(8) {
+                visited.remove(crec.id.as_str());
+                return Some(true);
+            }
+            let off = base_offset_bytes.checked_add(cf.offset_bits / 8)?;
+            if self.cpp_type_has_unaligned_subobject(off, &cf.ty, visited)? {
+                unaligned = true;
+                break;
+            }
+        }
+        visited.remove(crec.id.as_str());
+        Some(unaligned)
+    }
+
+    fn cpp_type_has_unaligned_subobject(
+        &self,
+        base_offset_bytes: u64,
+        ty: &'a CppType,
+        visited: &mut BTreeSet<&'a str>,
+    ) -> Option<bool> {
+        match ty {
+            CppType::Void | CppType::Bool => Some(false),
+            CppType::Int { bits, .. } => {
+                if *bits == 0 || !bits.is_multiple_of(8) {
+                    return None;
+                }
+                let nat_align = (bits / 8).clamp(1, 16);
+                Some(!base_offset_bytes.is_multiple_of(nat_align))
+            }
+            CppType::Ptr { .. } | CppType::Ref { .. } | CppType::NullPtrT => {
+                let ptr_align = self.bundle.lang_policy.pointer_width_bits / 8;
+                if ptr_align == 0 {
+                    return None;
+                }
+                Some(!base_offset_bytes.is_multiple_of(ptr_align))
+            }
+            CppType::Array { elem, len } => {
+                if *len == 0 {
+                    return Some(false);
+                }
+                if self.cpp_type_has_unaligned_subobject(base_offset_bytes, elem, visited)? {
+                    return Some(true);
+                }
+                if *len > 1 {
+                    let elem_sz = self.cpp_type_size_bytes(elem)?;
+                    let next_off = base_offset_bytes.checked_add(elem_sz)?;
+                    return self.cpp_type_has_unaligned_subobject(next_off, elem, visited);
+                }
+                Some(false)
+            }
+            CppType::Record { id } => {
+                let sub = self.cpp_records_by_id.get(id.as_str()).copied()?;
+                self.cpp_record_has_unaligned_subobject(base_offset_bytes, sub, visited)
+            }
+            CppType::Unsupported { .. } => None,
+        }
     }
 
     fn check_int_passing(&mut self, bits: u64, signed: bool, cpp_pass: &AbiPassing, subject: &str) {
@@ -1935,32 +2127,82 @@ fn interval_covered(span: (u64, u64), cov: &[(u64, u64)]) -> bool {
     cur >= span.1
 }
 
-/// Infers C `long` bit-width for standard LP64 / LLP64 / ILP32 target triples.
+/// Infers C `long` bit-width for known LP64 / LLP64 / ILP32 target triples,
+/// returning `None` (fail closed) for ambiguous or non-standard ABIs.
 pub fn inferred_target_c_long_bits(triple: &str) -> Option<u64> {
     let lower = triple.to_ascii_lowercase();
-    if lower.contains("windows") || lower.contains("mingw") {
+    if lower.contains("cygwin") {
+        return None;
+    }
+    if lower.contains("windows")
+        || lower.contains("mingw")
+        || lower.contains("uefi")
+        || lower.contains("gnux32")
+        || lower.contains("ilp32")
+        || lower.ends_with("-x32")
+    {
         return Some(32);
     }
-    if lower.starts_with("x86_64-")
-        || lower.starts_with("aarch64-")
-        || lower.starts_with("riscv64")
-        || lower.starts_with("powerpc64")
-        || lower.starts_with("s390x-")
-    {
-        return Some(64);
-    }
     if lower.starts_with("i686-")
+        || lower.starts_with("i586-")
         || lower.starts_with("i386-")
         || lower.starts_with("arm-")
         || lower.starts_with("armv7")
         || lower.starts_with("wasm32-")
+        || lower.starts_with("riscv32")
     {
         return Some(32);
+    }
+    let is_64_arch = lower.starts_with("x86_64-")
+        || lower.starts_with("aarch64-")
+        || lower.starts_with("riscv64")
+        || lower.starts_with("powerpc64")
+        || lower.starts_with("s390x-");
+    let is_known_lp64_os = lower.contains("-linux-")
+        || lower.contains("-darwin")
+        || lower.contains("-macos")
+        || lower.contains("-freebsd")
+        || lower.contains("-netbsd")
+        || lower.contains("-openbsd")
+        || lower.contains("-dragonfly")
+        || lower.contains("-fuchsia")
+        || lower.contains("-android")
+        || lower.contains("-solaris")
+        || lower.contains("-illumos")
+        || lower.contains("-none")
+        || lower.ends_with("-elf");
+    if is_64_arch && is_known_lp64_os {
+        return Some(64);
     }
     None
 }
 
 fn is_sysv_x86_64(triple: &str) -> bool {
     let lower = triple.to_ascii_lowercase();
-    lower.starts_with("x86_64-") && !lower.contains("windows") && !lower.contains("mingw")
+    if !lower.starts_with("x86_64-") {
+        return false;
+    }
+    if lower.contains("windows")
+        || lower.contains("mingw")
+        || lower.contains("uefi")
+        || lower.contains("cygwin")
+        || lower.contains("gnux32")
+        || lower.contains("ilp32")
+        || lower.ends_with("-x32")
+    {
+        return false;
+    }
+    lower.contains("-linux-")
+        || lower.contains("-darwin")
+        || lower.contains("-macos")
+        || lower.contains("-freebsd")
+        || lower.contains("-netbsd")
+        || lower.contains("-openbsd")
+        || lower.contains("-dragonfly")
+        || lower.contains("-fuchsia")
+        || lower.contains("-android")
+        || lower.contains("-solaris")
+        || lower.contains("-illumos")
+        || lower.contains("-none")
+        || lower.ends_with("-elf")
 }
