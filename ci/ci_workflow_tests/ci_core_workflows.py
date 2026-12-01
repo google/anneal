@@ -15,6 +15,7 @@ from .support import (
     REPO_ROOT,
     subprocess,
     tempfile,
+    tomllib,
 )
 
 
@@ -124,6 +125,7 @@ class CiCoreWorkflowCases:
             "anneal-ci-tests",
             "anneal-clippy",
             "anneal-sandbox-aarch64",
+            "anneal-cargo-boundary",
             "anneal-audit",
             "anneal-guard-mutation",
             "anneal-ws-meta",
@@ -138,20 +140,20 @@ class CiCoreWorkflowCases:
                 f"{cid} must run across PR, merge_group, and push",
             )
 
-        expected_images = {
+        expected_bwrap_images = {
             "anneal-flake-eval": "anneal-tc",
             "anneal-ci-tests": "anneal-lean-lite",
-            "anneal-audit": "anneal-tc",
+            "anneal-audit": "anneal-audit-lite",
             "anneal-guard-mutation": "anneal-lean-lite",
             "anneal-ws-meta": "anneal-tc",
             "anneal-ws-test": "anneal-tc",
             "anneal-installed-smoke": "anneal-tc",
             "anneal-dogfood-full": "anneal-tc",
         }
-        for bwrap_cid, expected_img in expected_images.items():
+        for bwrap_cid, expected_image in expected_bwrap_images.items():
             chk = checks_by_id[bwrap_cid]
             self.assertEqual(chk.get("sandbox"), "nested_bwrap", bwrap_cid)
-            self.assertEqual(chk.get("image"), expected_img, bwrap_cid)
+            self.assertEqual(chk.get("image"), expected_image, bwrap_cid)
 
         lite_img = self.checks_cfg["images"]["anneal-lean-lite"]
         self.assertEqual(
@@ -199,6 +201,109 @@ class CiCoreWorkflowCases:
             self.assertIsNotNone(tc_pin, tool_target)
             self.assertIsNotNone(lite_pin, tool_target)
             self.assertEqual(lite_pin.group(1), tc_pin.group(1), tool_target)
+
+        audit_lite_img = self.checks_cfg["images"]["anneal-audit-lite"]
+        self.assertEqual(
+            audit_lite_img["dockerfile"],
+            "ci/docker/anneal-audit-lite.Dockerfile",
+        )
+        self.assertEqual(audit_lite_img.get("pins"), ["rust-toolchains"])
+        self.assertEqual(audit_lite_img.get("runner"), "ubuntu-24.04")
+        root_cargo = tomllib.loads(
+            (REPO_ROOT / "Cargo.toml").read_text(encoding="utf-8")
+        )
+        workspace_member_manifests = {
+            f"{member}/Cargo.toml" for member in root_cargo["workspace"]["members"]
+        }
+        audit_lite_ctx = {
+            pat
+            for entry in audit_lite_img.get("context", [])
+            if entry.get("kind") == "glob"
+            for pat in entry.get("include", [])
+        }
+        self.assertEqual(
+            audit_lite_ctx,
+            {
+                "flake.nix",
+                "flake.lock",
+                "Cargo.toml",
+                "Cargo.lock",
+                *workspace_member_manifests,
+                "trusted/lean/lean-toolchain",
+                "trusted/lean/foundation-lock.json",
+            },
+        )
+        audit_lite_dockerfile = REPO_ROOT / audit_lite_img["dockerfile"]
+        self.assertTrue(
+            audit_lite_dockerfile.is_file(),
+            "anneal-audit-lite Dockerfile must exist",
+        )
+        audit_lite_text = audit_lite_dockerfile.read_text(encoding="utf-8")
+        for manifest in sorted({"Cargo.toml", "Cargo.lock", *workspace_member_manifests}):
+            self.assertIn(
+                f"COPY {manifest} /tmp/anneal-cargo-seed/{manifest}",
+                audit_lite_text,
+            )
+        self.assertIn(
+            "cargo vendor --locked --versioned-dirs",
+            audit_lite_text,
+        )
+        self.assertIn("/opt/anneal-cargo-vendor", audit_lite_text)
+        self.assertIn(
+            "rm -rf /tmp/anneal-cargo-seed /tmp/vendor-cargo-home /root/.cargo",
+            audit_lite_text,
+        )
+        audit_chk = checks_by_id["anneal-audit"]
+        self.assertEqual(
+            audit_chk.get("caches"),
+            ["miri-v1"],
+            "anneal-audit must not mount a writable Cargo cache alongside "
+            "unsandboxed Pass 1 elaboration",
+        )
+        self.assertNotIn("CARGO_HOME", audit_chk.get("env", {}))
+        self.assertEqual(
+            audit_chk.get("env", {}).get("ANNEAL_CI_MIRI_CACHE_DIR"),
+            "/ci-cache/miri",
+        )
+        audit_lite_consumers = [
+            c["id"]
+            for c in self.checks_cfg["checks"]
+            if c.get("image") == "anneal-audit-lite"
+        ]
+        self.assertEqual(
+            audit_lite_consumers,
+            ["anneal-audit"],
+            "anneal-audit must remain the sole check on anneal-audit-lite so "
+            "PerImage cache miri-v1 stays isolated",
+        )
+        cargo_cache = self.checks_cfg["caches"]["anneal-cargo-v1"]
+        self.assertEqual(cargo_cache.get("mount"), "/cargo-home")
+        self.assertEqual(
+            cargo_cache.get("cargo_locked"),
+            {"workspace": "Cargo.toml"},
+        )
+        self.assertNotIn("scope", cargo_cache)
+
+        cb_chk = checks_by_id["anneal-cargo-boundary"]
+        self.assertEqual(cb_chk.get("image"), "anneal-rust")
+        self.assertEqual(cb_chk.get("runner"), "ubuntu-24.04")
+        self.assertEqual(cb_chk.get("caches"), ["anneal-cargo-v1"])
+        self.assertEqual(
+            cb_chk.get("command"),
+            ["./ci/run_anneal_check.sh", "cargo-boundary"],
+        )
+        self.assertEqual(cb_chk.get("env"), {"CARGO_HOME": "/cargo-home"})
+
+        cb_match = re.search(
+            r"(?ms)^\s*cargo-boundary\)\n(.*?)\n\s*;;$", self.runner_script
+        )
+        self.assertIsNotNone(cb_match)
+        cb_body = cb_match.group(1)
+        self.assertIn(
+            'cargo "${HASH_OPT_ARGS[@]}" run --locked --offline -p anneal-audit --',
+            cb_body,
+        )
+        self.assertIn("--cargo-boundary-only", cb_body)
 
         dogfood_chk = checks_by_id["anneal-dogfood-full"]
         self.assertEqual(
@@ -361,8 +466,15 @@ class CiCoreWorkflowCases:
                 self.assertEqual(seen_env.read_text(), "UNSET")
                 return recorded.read_text().splitlines()
 
-            # 1. Absent cache -> cold build without --miri-cache-dir.
+            # 1. Absent cache -> cold build without --miri-cache-dir, while
+            # passing the locked offline auditor flags and correspondence gate.
             cold_args = run_audit_probe(tmp_path / "missing-cache")
+            self.assertIn("--locked", cold_args)
+            self.assertIn("--offline", cold_args)
+            self.assertIn("anneal-audit", cold_args)
+            self.assertIn("--lean", cold_args)
+            self.assertIn("/fake/install/lean/bin/lean", cold_args)
+            self.assertIn("--require-correspondence", cold_args)
             self.assertNotIn("--miri-cache-dir", cold_args)
 
             # 2. Writable cache -> passes --miri-cache-dir directly.
@@ -598,8 +710,57 @@ class CiCoreWorkflowCases:
             )
 
     def test_anneal_audit_inputs_cover_cargo_boundary_scan_trees(self):
-        """`anneal-audit` must see full `crates/**` and `tools/**` trees plus root override paths."""
+        """`anneal-cargo-boundary` covers full `crates/**` and `tools/**`, while
+        `anneal-audit` retains workspace manifests, test sources, and root
+        overrides."""
         checks_by_id = {c["id"]: c for c in self.checks_cfg["checks"]}
+        cargo_boundary = checks_by_id["anneal-cargo-boundary"]
+        cb_includes = {
+            pat
+            for entry in cargo_boundary.get("inputs", [])
+            if entry.get("kind") == "glob"
+            for pat in entry.get("include", [])
+        }
+        self.assertTrue(
+            any(
+                entry.get("kind") == "cargo_workspace"
+                and entry.get("manifest_path") == "Cargo.toml"
+                for entry in cargo_boundary.get("inputs", [])
+            ),
+            "anneal-cargo-boundary must include root cargo_workspace inputs",
+        )
+        root_override_globs = (
+            ".cargo",
+            ".cargo/**",
+            ".gitmodules",
+            "rust-toolchain",
+            "rust-toolchain.toml",
+            "rust-toolchain.*",
+            ".[cC][aA][rR][gG][oO]",
+            ".[cC][aA][rR][gG][oO]/**",
+            ".[gG][iI][tT][mM][oO][dD][uU][lL][eE][sS]",
+            "[rR][uU][sS][tT]-[tT][oO][oO][lL][cC][hH][aA][iI][nN]",
+            "[rR][uU][sS][tT]-[tT][oO][oO][lL][cC][hH][aA][iI][nN].*",
+        )
+        for required in (
+            "flake.nix",
+            "flake.lock",
+            "trusted/root-manifest.sha256",
+            "trusted/**",
+            "theory/bundle-manifest.json",
+            "theory/Anneal/**",
+            "tests/**/Cargo.toml",
+            "tests/**/build.rs",
+            "crates/**",
+            "tools/**",
+            *root_override_globs,
+        ):
+            self.assertIn(
+                required,
+                cb_includes,
+                f"anneal-cargo-boundary must include {required!r} so cargo_boundary scans cannot miss overrides or symlinks",
+            )
+
         audit = checks_by_id["anneal-audit"]
         includes = {
             pat
@@ -617,45 +778,68 @@ class CiCoreWorkflowCases:
             "correspondence/**",
             "vendor/lean-miri/**",
             "vendor/minirust/**",
-            "crates/**",
-            "tools/**",
-            ".cargo",
-            ".cargo/**",
-            ".gitmodules",
-            "rust-toolchain",
-            "rust-toolchain.toml",
-            "rust-toolchain.*",
-            ".[cC][aA][rR][gG][oO]",
-            ".[cC][aA][rR][gG][oO]/**",
-            ".[gG][iI][tT][mM][oO][dD][uU][lL][eE][sS]",
-            "[rR][uU][sS][tT]-[tT][oO][oO][lL][cC][hH][aA][iI][nN]",
-            "[rR][uU][sS][tT]-[tT][oO][oO][lL][cC][hH][aA][iI][nN].*",
+            "tests/**/Cargo.toml",
+            "tests/**/build.rs",
+            "tests/**/src/**",
+            "crates/**/Cargo.toml",
+            "crates/**/Cargo.lock",
+            "crates/**/build.rs",
+            "tools/**/Cargo.toml",
+            "tools/**/Cargo.lock",
+            "tools/**/build.rs",
+            *root_override_globs,
         ):
             self.assertIn(
                 required,
                 includes,
-                f"anneal-audit must include {required!r} so cargo_boundary scans cannot miss overrides or symlinks",
+                f"anneal-audit must include {required!r}",
+            )
+        self.assertNotIn("crates/**", includes)
+        self.assertNotIn("tools/**", includes)
+        expected_excludes = {
+            "target/**",
+            "tools/*/target/**",
+            "crates/*/target/**",
+        }
+        for check_name, chk in (
+            ("anneal-cargo-boundary", cargo_boundary),
+            ("anneal-audit", audit),
+        ):
+            excludes = {
+                pat
+                for entry in chk.get("inputs", [])
+                if entry.get("kind") == "glob"
+                for pat in entry.get("exclude", [])
+            }
+            self.assertEqual(
+                excludes,
+                expected_excludes,
+                f"{check_name} must not broaden target excludes past base depth",
             )
         # Verify case-variant root overrides match via fnmatch-equivalent
-        # globbing.
+        # globbing on both checks.
         import fnmatch
 
-        for variant in (
-            ".CARGO/config.toml",
-            ".Cargo/config",
-            "Rust-Toolchain.toml",
-            "RUST-TOOLCHAIN",
-            ".GITMODULES",
+        for check_name, pats in (
+            ("anneal-cargo-boundary", cb_includes),
+            ("anneal-audit", includes),
         ):
-            matched = any(
-                fnmatch.fnmatchcase(variant, pat.replace("/**", "/*"))
-                or fnmatch.fnmatchcase(variant, pat)
-                for pat in includes
-            )
-            self.assertTrue(
-                matched,
-                f"anneal-audit inputs must match case-variant root override {variant!r}",
-            )
+            for variant in (
+                ".CARGO/config.toml",
+                ".Cargo/config",
+                "Rust-Toolchain.toml",
+                "RUST-TOOLCHAIN",
+                ".GITMODULES",
+            ):
+                matched = any(
+                    fnmatch.fnmatchcase(variant, pat.replace("/**", "/*"))
+                    or fnmatch.fnmatchcase(variant, pat)
+                    for pat in pats
+                )
+                self.assertTrue(
+                    matched,
+                    f"{check_name} inputs must match case-variant root override {variant!r}",
+                )
 
     def test_pr_workflow_cancels_superseded_runs_while_trusted_does_not(self):
         self.assertEqual(

@@ -115,29 +115,46 @@ scopes to its single job:
 ## Sandboxing and environment
 
 - Anneal checks in `ci/checks.toml` run under `sandbox = "nested_bwrap"`
-  (`NestedBwrap`), except `anneal-clippy`, which uses the default `Container`
-  sandbox. Reject any change that downgrades them.
+  (`NestedBwrap`), except `anneal-clippy` and `anneal-cargo-boundary`, which
+  run on `anneal-rust` under the default `Container` sandbox. `anneal-clippy`
+  lints `cargo-anneal` and `cargo-anneal-tests` with locked dependencies
+  (`tests/` crates may not declare build scripts or proc-macros, so no non-TCB
+  repository code executes); `anneal-cargo-boundary` compiles `anneal-audit`
+  with locked dependencies and inspects only Cargo manifests, metadata, and
+  tree hygiene without invoking Lean or target code. Reject any other downgrade
+  from `nested_bwrap`.
 - `ci-core` starts every check from a cleared environment and drops all
   `GITHUB_*`, `ACTIONS_*`, and `RUNNER_*` keys from image and check `env`, so
   check commands never receive `ACTIONS_CACHE_URL`, `ACTIONS_RESULTS_URL`,
   `ACTIONS_RUNTIME_TOKEN`, or `GITHUB_TOKEN`. Keep that guarantee.
 
-## Attested `miri-v1` cache
+## Attested `miri-v1` cache and `anneal-audit-lite` provenance
 
 - `[caches.miri-v1]` is a `public_cas` slot mounted at `/ci-cache/miri`,
-  outside the checkout. Its key binds the `anneal-tc` image manifest digest
-  and `flake.nix`, `flake.lock`, `trusted/lean/lean-toolchain`,
+  outside the checkout. Its key binds the `anneal-audit-lite` image manifest
+  digest and `flake.nix`, `flake.lock`, `trusted/lean/lean-toolchain`,
   `trusted/lean/foundation-lock.json`, and
   `vendor/lean-miri/UPSTREAM_PIN.json`.
+- `anneal-audit` builds on `anneal-audit-lite` using the version-pinned minimal
+  stable Rust toolchain (`ci/pins/rust-toolchains.toml`, installed by
+  SHA-256-pinned `rustup-init` with toolchain integrity resting on TLS to
+  `static.rust-lang.org`, matching `anneal-rust`/`anneal-arm64`) and read-only
+  image-baked crates vendored at `/opt/anneal-cargo-vendor` via
+  `cargo vendor --locked --versioned-dirs` during the trusted image build (the
+  same vendoring model as `anneal-tc`). Because `anneal-audit` runs unsandboxed
+  Pass 1 `theory/` elaboration in the same check, it must never mount a
+  writable, publishable Cargo cache slot such as `anneal-cargo-v1`. Reject
+  mounting any Cargo cache on `anneal-audit` or adding other checks to
+  `anneal-audit-lite`.
 - Only the checkout-free `publish` job of `ci-core-trusted.yml` (on
-  `merge_group` and `main` `push`) can push and keyless-sign cache entries.
-  Pull-request runs hold no `packages: write`.
-- `anneal-audit` still verifies every restored file against
+  `merge_group` and `main` `push`) can push and keyless-sign `miri-v1` cache
+  entries. Pull-request runs hold no `packages: write`.
+- `anneal-audit` still verifies every restored `miri-v1` file against
   `UPSTREAM_PIN.json` and replays the vendored closure in the standalone
   kernel on every run, as described in
-  [`docs/trust-model.md`](../../../docs/trust-model.md). Reject removing key
-  inputs, switching the slot to cross-image scope, or granting cache writes to
-  PR-triggered runs.
+  [`docs/trust-model.md`](../../../docs/trust-model.md). Reject removing
+  `miri-v1` key inputs, switching `miri-v1` to cross-image scope, or granting
+  cache writes to PR-triggered runs.
 
 ## Attested `anneal-bundled-oleans-v1` cache
 

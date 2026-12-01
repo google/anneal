@@ -315,7 +315,7 @@ Placing `Trusted.Correspondence*`, `Anneal.MirCorrespondence.*`, and
      repository-root
      [`ci/checks.toml`](https://github.com/google/anneal/blob/main/ci/checks.toml),
      keyed on the
-     `anneal-tc` image manifest digest, `flake.nix`, `flake.lock`,
+     `anneal-audit-lite` image manifest digest, `flake.nix`, `flake.lock`,
      `trusted/lean/lean-toolchain`, `trusted/lean/foundation-lock.json`, and
      `vendor/lean-miri/UPSTREAM_PIN.json`
      (so any pin or toolchain change misses and compiles cold); only

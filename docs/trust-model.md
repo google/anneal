@@ -888,7 +888,7 @@ or `vendor/lean-miri/` are present), `anneal-audit` executes Pass 2
    full standalone kernel replay over all 160 vendored closure modules on every
    run (cold build and warm cache hit alike). In CI, `ci-core` runs
    `anneal-audit` with a `miri-v1` cache slot outside the checkout, keyed
-   on the `anneal-tc` image manifest digest, `flake.nix`, `flake.lock`,
+   on the `anneal-audit-lite` image manifest digest, `flake.nix`, `flake.lock`,
    `trusted/lean/lean-toolchain`, `trusted/lean/foundation-lock.json`, and
    `UPSTREAM_PIN.json` (so pin or toolchain updates automatically miss and
    compile cold inside `bwrap`). Only the checkout-free `publish` job of

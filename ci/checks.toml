@@ -115,6 +115,30 @@ context = []
 pins = ["rust-toolchains"]
 runner = "ubuntu-24.04-arm"
 
+[images.anneal-audit-lite]
+dockerfile = "ci/docker/anneal-audit-lite.Dockerfile"
+context = [
+  { kind = "glob", include = [
+    "flake.nix",
+    "flake.lock",
+    "Cargo.toml",
+    "Cargo.lock",
+    "trusted/audit/Cargo.toml",
+    "trusted/cargo-anneal/Cargo.toml",
+    "trusted/rustc-capture/Cargo.toml",
+    "tests/testkit/Cargo.toml",
+    "tests/audit/Cargo.toml",
+    "tests/cargo-anneal/Cargo.toml",
+    "tests/differential/Cargo.toml",
+    "tests/rustc-capture/Cargo.toml",
+    "tests/itree_diff/Cargo.toml",
+    "trusted/lean/lean-toolchain",
+    "trusted/lean/foundation-lock.json",
+  ] },
+]
+pins = ["rust-toolchains"]
+runner = "ubuntu-24.04"
+
 # ---------------------------------------------------------------------------
 # Content-Addressed Cache Slots
 # ---------------------------------------------------------------------------
@@ -460,8 +484,49 @@ command = ["./ci/run_anneal_check.sh", "sandbox"]
 env = { CARGO_HOME = "/cargo-home" }
 
 [[checks]]
+id = "anneal-cargo-boundary"
+image = "anneal-rust"
+runner = "ubuntu-24.04"
+caches = ["anneal-cargo-v1"]
+inputs = [
+  { kind = "cargo_workspace", manifest_path = "Cargo.toml" },
+  { kind = "glob", include = [
+    "flake.nix",
+    "flake.lock",
+    "trusted/root-manifest.sha256",
+    "trusted/**",
+    "theory/bundle-manifest.json",
+    "theory/Anneal/**",
+    "tests/**/Cargo.toml",
+    "tests/**/build.rs",
+    "crates/**",
+    "tools/**",
+    "ci/run_anneal_check.sh",
+  ], exclude = [
+    "target/**",
+    "tools/*/target/**",
+    "crates/*/target/**",
+  ] },
+  { kind = "glob", include = [
+    ".cargo",
+    ".cargo/**",
+    ".gitmodules",
+    "rust-toolchain",
+    "rust-toolchain.toml",
+    "rust-toolchain.*",
+    ".[cC][aA][rR][gG][oO]",
+    ".[cC][aA][rR][gG][oO]/**",
+    ".[gG][iI][tT][mM][oO][dD][uU][lL][eE][sS]",
+    "[rR][uU][sS][tT]-[tT][oO][oO][lL][cC][hH][aA][iI][nN]",
+    "[rR][uU][sS][tT]-[tT][oO][oO][lL][cC][hH][aA][iI][nN].*",
+  ] },
+]
+command = ["./ci/run_anneal_check.sh", "cargo-boundary"]
+env = { CARGO_HOME = "/cargo-home" }
+
+[[checks]]
 id = "anneal-audit"
-image = "anneal-tc"
+image = "anneal-audit-lite"
 sandbox = "nested_bwrap"
 runner = "ubuntu-24.04"
 caches = ["miri-v1"]
@@ -479,8 +544,12 @@ inputs = [
     "tests/**/Cargo.toml",
     "tests/**/build.rs",
     "tests/**/src/**",
-    "crates/**",
-    "tools/**",
+    "crates/**/Cargo.toml",
+    "crates/**/Cargo.lock",
+    "crates/**/build.rs",
+    "tools/**/Cargo.toml",
+    "tools/**/Cargo.lock",
+    "tools/**/build.rs",
     "ci/run_anneal_check.sh",
     "ci/check_bundle_tree.py",
   ], exclude = [

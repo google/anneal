@@ -18,6 +18,7 @@ use std::process::ExitCode;
 use clap::Parser;
 use clap::error::ErrorKind;
 
+use crate::cargo_boundary::check_cargo_boundary_only;
 use crate::{Checker, Failure, Json};
 
 #[derive(Parser)]
@@ -44,6 +45,15 @@ struct Cli {
     /// `correspondence/`) correspondence verification to be present and pass.
     #[arg(long)]
     require_correspondence: bool,
+
+    /// Check only Cargo workspace boundary, `Cargo.lock` provenance,
+    /// `trusted/root-manifest.sha256`, and Cargo/toolchain overrides without
+    /// invoking Lean.
+    #[arg(
+        long,
+        conflicts_with_all = ["lean", "require_correspondence", "miri_cache_dir"]
+    )]
+    cargo_boundary_only: bool,
 
     /// Optional directory outside `--anneal-root` for caching verified
     /// `Miri.*` `.olean` artifacts across runs (overrides
@@ -90,6 +100,28 @@ fn run(raw_args: Vec<OsString>) -> Result<u8, (u8, String)> {
     let checkout = cli
         .anneal_root
         .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."));
+    if cli.cargo_boundary_only {
+        return match check_cargo_boundary_only(&checkout) {
+            Ok(()) => {
+                let guarantee = "Cargo workspace DAG boundary, lockfile provenance, and root-manifest integrity";
+                if cli.json {
+                    let report = serde_json::json!({
+                        "mode": "cargo-boundary-only",
+                        "guarantee": guarantee,
+                    });
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&report)
+                            .expect("serialize cargo-boundary audit report")
+                    );
+                } else {
+                    println!("PASS: {guarantee}");
+                }
+                Ok(0)
+            }
+            Err(err) => Err(failure_message(&err, None)),
+        };
+    }
     let mut checker = Checker::new(&checkout, cli.lean.as_deref()).map_err(|e| {
         (
             2,

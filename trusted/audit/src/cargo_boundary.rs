@@ -1281,6 +1281,21 @@ pub(crate) fn check_checkout_cargo_hygiene(
     Ok(())
 }
 
+/// Unconditionally verify Cargo workspace boundary, `Cargo.lock` provenance,
+/// `trusted/root-manifest.sha256`, and Cargo/toolchain override hygiene for
+/// standalone `--cargo-boundary-only` runs. Unlike
+/// [`check_checkout_cargo_hygiene`], this fails closed if `Cargo.toml` or
+/// `trusted/root-manifest.sha256` is absent so an empty or mispointed checkout
+/// can never pass vacuously, while leaving Lean bundle parity and
+/// `vendor/lean-miri/` pin verification to full `anneal-audit` runs.
+pub(crate) fn check_cargo_boundary_only(checkout: &Path) -> Result<(), Failure> {
+    reject_cargo_toolchain_overrides(checkout)?;
+    if !check_cargo_boundary_with_manifest_presence(checkout)? {
+        return Err(missing_root_manifest_failure());
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

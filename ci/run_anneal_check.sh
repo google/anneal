@@ -11,7 +11,7 @@
 set -euo pipefail
 
 if [[ $# -lt 1 ]]; then
-  echo "usage: $0 <flake-eval|ci-tests|clippy|sandbox|audit|guard-mutation|ws-meta|ws-test|installed-smoke|dogfood-full>" >&2
+  echo "usage: $0 <flake-eval|ci-tests|clippy|sandbox|cargo-boundary|audit|guard-mutation|ws-meta|ws-test|installed-smoke|dogfood-full>" >&2
   exit 2
 fi
 
@@ -22,7 +22,7 @@ fi
 check_timeout_secs() {
   case "$1" in
     ws-test|audit|installed-smoke|dogfood-full|guard-mutation) echo 5400 ;;
-    clippy|flake-eval|ci-tests|sandbox|ws-meta) echo 1800 ;;
+    clippy|flake-eval|ci-tests|sandbox|cargo-boundary|ws-meta) echo 1800 ;;
     *) echo 1800 ;;
   esac
 }
@@ -542,6 +542,11 @@ case "$MODE" in
       sandbox_escape_vectors_blocked_in_tier1_and_tier2 \
       wall_clock_timeout_kills_process_group_in_tier1_and_tier2 \
       tier1_as_pid1_prevents_post_exit_out_writes
+    ;;
+
+  cargo-boundary)
+    cargo "${HASH_OPT_ARGS[@]}" run --locked --offline -p anneal-audit -- \
+      --cargo-boundary-only
     ;;
 
   audit)

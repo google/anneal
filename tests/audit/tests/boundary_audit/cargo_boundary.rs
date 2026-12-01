@@ -1365,3 +1365,155 @@ fn copies_excluded_tool_workspace_members_dynamically() {
     });
     assert!(result.is_err(), "expected panic when listed sub-workspace member manifest is missing");
 }
+
+/// Verifies that `anneal-audit --cargo-boundary-only` passes on the real
+/// checkout without requiring Lean, fails closed on empty/missing-manifest
+/// directories, rejects unregistered manifests, symlinks, and root overrides
+/// with exit code `1`, and rejects conflicting Lean/correspondence flags with
+/// exit code `2`.
+#[test]
+fn cli_cargo_boundary_only_enforces_boundary_and_fails_closed() {
+    let checkout = repo_root();
+    let bin = env!("CARGO_BIN_EXE_anneal-audit-test-bin");
+    let run_cli =
+        |args: &[&str]| std::process::Command::new(bin).env_clear().args(args).output().unwrap();
+
+    // 1. Clean repository checkout passes in both text and `--json` modes
+    // without `--lean`.
+    let checkout_str = checkout.to_str().unwrap();
+    let pass_text = run_cli(&["--anneal-root", checkout_str, "--cargo-boundary-only"]);
+    assert_eq!(
+        pass_text.status.code(),
+        Some(0),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&pass_text.stdout),
+        String::from_utf8_lossy(&pass_text.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&pass_text.stdout).contains("PASS: Cargo workspace DAG boundary"),
+        "unexpected stdout: {}",
+        String::from_utf8_lossy(&pass_text.stdout)
+    );
+
+    let pass_json = run_cli(&["--anneal-root", checkout_str, "--cargo-boundary-only", "--json"]);
+    assert_eq!(pass_json.status.code(), Some(0));
+    let parsed: serde_json::Value = serde_json::from_slice(&pass_json.stdout).unwrap();
+    assert_eq!(parsed.get("mode").and_then(serde_json::Value::as_str), Some("cargo-boundary-only"));
+
+    // 2. Empty directory must fail closed (never pass vacuously; missing
+    // `Cargo.toml` is reported as an operational `cargo-boundary` failure,
+    // exit code 2).
+    let empty = tempfile::tempdir().unwrap();
+    let empty_out =
+        run_cli(&["--anneal-root", empty.path().to_str().unwrap(), "--cargo-boundary-only"]);
+    assert_eq!(empty_out.status.code(), Some(2), "empty checkout must fail with exit 2");
+    assert!(
+        String::from_utf8_lossy(&empty_out.stderr)
+            .contains("Trusted check failed (cargo-boundary)"),
+        "unexpected stderr: {}",
+        String::from_utf8_lossy(&empty_out.stderr)
+    );
+
+    // Build a valid Cargo-hygiene fixture (root manifests +
+    // `trusted/root-manifest.sha256`, without needing `vendor/lean-miri/`).
+    let make_valid_fixture = || {
+        let dir = tempfile::tempdir().unwrap();
+        common::copy_cargo_workspace_manifests(&checkout, dir.path());
+        for rel in ["Cargo.lock", "flake.nix", "flake.lock", "trusted/root-manifest.sha256"] {
+            let dst = dir.path().join(rel);
+            if let Some(parent) = dst.parent() {
+                fs::create_dir_all(parent).unwrap();
+            }
+            fs::copy(checkout.join(rel), dst).unwrap();
+        }
+        dir
+    };
+
+    let valid = make_valid_fixture();
+    let valid_out =
+        run_cli(&["--anneal-root", valid.path().to_str().unwrap(), "--cargo-boundary-only"]);
+    assert_eq!(
+        valid_out.status.code(),
+        Some(0),
+        "valid fixture must pass: {}",
+        String::from_utf8_lossy(&valid_out.stderr)
+    );
+
+    // 3. Missing `trusted/root-manifest.sha256` fails closed (exit 1).
+    let no_manifest = make_valid_fixture();
+    fs::remove_file(no_manifest.path().join("trusted/root-manifest.sha256")).unwrap();
+    let no_manifest_out =
+        run_cli(&["--anneal-root", no_manifest.path().to_str().unwrap(), "--cargo-boundary-only"]);
+    assert_eq!(no_manifest_out.status.code(), Some(1));
+    assert!(
+        String::from_utf8_lossy(&no_manifest_out.stderr)
+            .contains("requires trusted/root-manifest.sha256"),
+        "unexpected stderr: {}",
+        String::from_utf8_lossy(&no_manifest_out.stderr)
+    );
+
+    // 4. Unregistered manifest under `tools/` fails closed (exit 1).
+    let bad_tool = make_valid_fixture();
+    fs::create_dir_all(bad_tool.path().join("tools/evil")).unwrap();
+    fs::write(
+        bad_tool.path().join("tools/evil/Cargo.toml"),
+        b"[package]\nname = \"evil\"\nversion = \"0.1.0\"\nedition = \"2024\"\npublish = false\n",
+    )
+    .unwrap();
+    let bad_tool_out =
+        run_cli(&["--anneal-root", bad_tool.path().to_str().unwrap(), "--cargo-boundary-only"]);
+    assert_eq!(bad_tool_out.status.code(), Some(1));
+    assert!(
+        String::from_utf8_lossy(&bad_tool_out.stderr)
+            .contains("unregistered Cargo manifest under tools/: tools/evil/Cargo.toml"),
+        "unexpected stderr: {}",
+        String::from_utf8_lossy(&bad_tool_out.stderr)
+    );
+
+    // 5. Symlink under `tools/` fails closed (exit 1).
+    #[cfg(unix)]
+    {
+        let sym_tool = make_valid_fixture();
+        std::os::unix::fs::symlink(
+            sym_tool.path().join("Cargo.toml"),
+            sym_tool.path().join("tools/evil_link"),
+        )
+        .unwrap();
+        let sym_out =
+            run_cli(&["--anneal-root", sym_tool.path().to_str().unwrap(), "--cargo-boundary-only"]);
+        assert_eq!(sym_out.status.code(), Some(1));
+        assert!(
+            String::from_utf8_lossy(&sym_out.stderr).contains("disallowed symlink under tools/"),
+            "unexpected stderr: {}",
+            String::from_utf8_lossy(&sym_out.stderr)
+        );
+    }
+
+    // 6. Root `.cargo` override fails closed (exit 1).
+    let bad_override = make_valid_fixture();
+    fs::create_dir_all(bad_override.path().join(".cargo")).unwrap();
+    let bad_override_out =
+        run_cli(&["--anneal-root", bad_override.path().to_str().unwrap(), "--cargo-boundary-only"]);
+    assert_eq!(bad_override_out.status.code(), Some(1));
+    assert!(
+        String::from_utf8_lossy(&bad_override_out.stderr)
+            .contains("forbidden Cargo/toolchain override at repository root: .cargo"),
+        "unexpected stderr: {}",
+        String::from_utf8_lossy(&bad_override_out.stderr)
+    );
+
+    // 7. Conflicting Lean/correspondence flags fail closed (exit 2).
+    for conflict_args in [
+        &["--cargo-boundary-only", "--require-correspondence"][..],
+        &["--cargo-boundary-only", "--lean", "/nonexistent/lean"][..],
+        &["--cargo-boundary-only", "--miri-cache-dir", "/tmp/miri"][..],
+    ] {
+        let out = run_cli(conflict_args);
+        assert_eq!(
+            out.status.code(),
+            Some(2),
+            "expected clap conflict exit 2 for {conflict_args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+}
