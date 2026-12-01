@@ -88,7 +88,37 @@ preserve [`META_PRINCIPLES.md`](META_PRINCIPLES.md),
 - Publish with [`source-control`](skills/source-control/SKILL.md) and follow
   the [merge gates](docs/codex-review.md#merge-gates).
 - Follow the [policy design](docs/review-policy-design.md) and keep
-  [vendored skills](https://github.com/google/zerocopy/blob/main/skills/README.md) unmodified.
+  [vendored skills](skills/README.md) unmodified.
+
+## Required skills
+
+Single-turn automated reviewers use the [Code Review Rules](#code-review-rules).
+For other activities in the
+[task routing table](skills/README.md#task-routing), first read each
+applicable `SKILL.md` in full and its referenced `references/` files.
+Delegated read-only reviewers use only Part I of `change-review`.
+The [skills index](skills/README.md) describes how repository-owned and
+vendored skills compose.
+
+**Trivial-edit fast path:** For verified trivial non-policy edits outside
+Pass 2 triggers, the Human review surface, directives, and Rust doctests,
+load only
+[`source-control`](skills/source-control/SKILL.md#format-commit-messages-to-repository-conventions)
+(commit-message section), [`commit-message`](skills/commit-message/SKILL.md),
+[`authorship-disclosure`](skills/authorship-disclosure/SKILL.md), and
+applicable writing skills
+([`reader-oriented-explanation`](skills/reader-oriented-explanation/SKILL.md),
+[`clear-writing`](skills/clear-writing/SKILL.md)). Run deterministic
+preflight and scoped Pass 1 hygiene and diff checks. Skip refinement and the
+skill table. Record a 3–5 bullet PR-comment or branch-handoff
+[receipt](skills/change-review/SKILL.md#record-the-receipt-and-converge).
+
+## Architecture and conventions
+
+Before changing `trusted/`, `theory/`, `correspondence/`, `vendor/`, or
+dependencies, or before broad research, read the architecture, `trusted/`
+commenting and dependency, and reference-corpus sections of
+[`skills/README.md`](skills/README.md#architecture-and-trust-boundary).
 
 ## Code Review Rules
 
@@ -385,33 +415,3 @@ never proves defect absence or substitutes for CI or merge gates.
   `head_sha`, `tree_sha`, `reviewer_family`, `author_family`, `verdict`, and
   `findings[]`.
 <!-- code-review-rules:end -->
-
-## Required skills
-
-Single-turn automated reviewers use the [Code Review Rules](#code-review-rules).
-For other activities in the
-[task routing table](skills/README.md#task-routing), first read each
-applicable `SKILL.md` in full and its referenced `references/` files.
-Delegated read-only reviewers use only Part I of `change-review`.
-The [Anneal](skills/README.md) and [shared](https://github.com/google/zerocopy/blob/main/skills/README.md) indexes
-describe how the skills compose.
-
-**Trivial-edit fast path:** For verified trivial non-policy edits outside
-Pass 2 triggers, the Human review surface, directives, and Rust doctests,
-load only
-[`source-control`](skills/source-control/SKILL.md#format-commit-messages-to-repository-conventions)
-(commit-message section), [`commit-message`](https://github.com/google/zerocopy/blob/main/skills/commit-message/SKILL.md),
-[`authorship-disclosure`](https://github.com/google/zerocopy/blob/main/skills/authorship-disclosure/SKILL.md), and
-applicable writing skills
-([`reader-oriented-explanation`](https://github.com/google/zerocopy/blob/main/skills/reader-oriented-explanation/SKILL.md),
-[`clear-writing`](https://github.com/google/zerocopy/blob/main/skills/clear-writing/SKILL.md)). Run deterministic
-preflight and scoped Pass 1 hygiene and diff checks. Skip refinement and the
-skill table. Record a 3–5 bullet PR-comment or branch-handoff
-[receipt](skills/change-review/SKILL.md#record-the-receipt-and-converge).
-
-## Architecture and conventions
-
-Before changing `trusted/`, `theory/`, `correspondence/`, `vendor/`, or
-dependencies, or before broad research, read the architecture, `trusted/`
-commenting and dependency, and reference-corpus sections of
-[`skills/README.md`](skills/README.md#architecture-and-trust-boundary).

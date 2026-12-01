@@ -157,7 +157,7 @@ integration, publication, and stack locking or rebasing.
   temporary directories before exiting (keep blind holdout vaults outside swept
   `/tmp` dirs in a dedicated `Steward`/`Holdout Evaluator` vault or private
   sub-agent per
-  [`swarm-model-refinement`](https://github.com/google/zerocopy/blob/main/skills/swarm-model-refinement/SKILL.md),
+  [`swarm-model-refinement`](../swarm-model-refinement/SKILL.md),
   removing any temporary holdout vault once the task completes).
 
 ### Report within the host's constraints
@@ -283,8 +283,8 @@ trivial edits incur zero needless ceremony:
      table above when amending a verified commit, and write a compact 3–5
      bullet receipt).
 2. **Change structure and conceptual refinement:** Weigh four questions before
-   running [`model-refinement`](https://github.com/google/zerocopy/blob/main/skills/model-refinement/SKILL.md) or
-   [`swarm-model-refinement`](https://github.com/google/zerocopy/blob/main/skills/swarm-model-refinement/SKILL.md):
+   running [`model-refinement`](../model-refinement/SKILL.md) or
+   [`swarm-model-refinement`](../swarm-model-refinement/SKILL.md):
    - Does complexity or security criticality justify conceptual refinement?
    - Refine across the whole stack or within conceptual buckets?
    - Which individual PRs warrant dedicated refinement?
@@ -335,7 +335,7 @@ trivial edits incur zero needless ceremony:
 - **Holdout probes and permanent exposure isolation:** When holdouts apply
   (semantic, compiler, or auditor logic), use the role separation and `Holdout
   Vault` rules in
-  [`swarm-model-refinement`](https://github.com/google/zerocopy/blob/main/skills/swarm-model-refinement/SKILL.md):
+  [`swarm-model-refinement`](../swarm-model-refinement/SKILL.md):
   keep the `Holdout Evaluator` prompt distinct from `Audit Critic`, seal
   holdouts via host `holdout-seal.py` (`sealed-file`, cooperative same-UID
   envelope outside swept `/tmp` dirs) or keep them in a private

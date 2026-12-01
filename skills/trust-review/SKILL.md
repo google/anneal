@@ -4,9 +4,9 @@ description: >-
   Audit Anneal changes adversarially against the repository trust boundary
   (Pass 1 untrusted containment and specification/seam integrity; Pass 2 TCB,
   CI, and pinned-manifest checks). Not permission to edit, publish, or merge.
-  Use alongside `change-review` on every review, PR, or delegated worker
-  integration. Do not use for general style, commit formatting, or PR stack
-  mechanics (`change-review` and `source-control`).
+  Use when auditing diffs, PRs, or delegated worker integrations alongside
+  `change-review`. Do not use for general style, commit formatting, or PR
+  stack mechanics (`change-review` and `source-control`).
 ---
 
 # Trust-boundary review

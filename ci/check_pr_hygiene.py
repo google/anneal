@@ -95,7 +95,13 @@ SUBJECT_LIMIT = 72
 BODY_LIMIT = 72
 PROSE_LIMIT = 80
 AGENTS_BUDGET = 32768
+MAX_AGENTS_FILE_BYTES = 24000
+GRANDFATHERED_AGENTS_BYTE_CAPS = {"AGENTS.md": 27417}
 DEFAULT_GLOBAL_AGENTS_BYTES = "1024"
+H2_HEADING_RE = re.compile(r"^ {0,3}##[ \t]+(.+?)(?:[ \t]+#+[ \t]*)?$")
+SKILL_AUDIT_TRAILER_RE = re.compile(
+    r"^Skill-audit:[ \t]+(phase0-passed,[ \t]*paired-probe|vendor-sync)$"
+)
 
 ANNEAL = ""
 # Pinned upstream content keeps its own conventions.
@@ -125,7 +131,7 @@ WAIVER_KEY_RE = re.compile(r"^\s*skip-pr-hygiene\s*:", re.IGNORECASE)
 # receipts, and the waiver check itself are never waivable.
 WAIVABLE_CHECKS = (
     "commit-message", "diff-check", "wrap", "header", "review-round-id",
-    "trusted-citation",
+    "trusted-citation", "skill-addition-audit",
 )
 WAIVER_MIN_REASON = 5
 FENCE_RE = re.compile(r"^([ \t]*)(`{3,}|~{3,})(.*)$")
@@ -1821,6 +1827,143 @@ def agents_budget_findings(git: Git, head: str) -> list[Finding]:
     return []
 
 
+def agents_file_budget_findings(git: Git, head: str) -> list[Finding]:
+    """Enforce 24,000 B per-file cap and CRR-last structural rule."""
+    listing = git.run("ls-tree", "-r", "-l", "-z", head)
+    out: list[Finding] = []
+    for entry in listing.decode("utf-8", "surrogateescape").split("\0"):
+        if not entry:
+            continue
+        _meta, path = entry.split("\t", 1)
+        if Path(path).name != "AGENTS.md":
+            continue
+        if path.startswith(EXCLUDED_PREFIXES):
+            continue
+        content = git.blob_text(head, path)
+        if content is None:
+            continue
+        byte_len = len(content.encode("utf-8"))
+        if path not in GRANDFATHERED_AGENTS_BYTE_CAPS:
+            if byte_len > MAX_AGENTS_FILE_BYTES:
+                out.append(Finding(
+                    "agents-file-budget",
+                    f"file is {byte_len} B, exceeding the "
+                    f"{MAX_AGENTS_FILE_BYTES} B per-file truncation limit",
+                    path,
+                ))
+            continue
+        cap = GRANDFATHERED_AGENTS_BYTE_CAPS[path]
+        if byte_len > cap:
+            out.append(Finding(
+                "agents-file-budget",
+                f"grandfathered file is {byte_len} B, exceeding monotonic "
+                f"cap of {cap} B",
+                path,
+            ))
+        end_idx = content.find(CRR_END)
+        if end_idx == -1:
+            out.append(Finding(
+                "agents-file-budget",
+                f"grandfathered AGENTS.md missing `{CRR_END}` marker",
+                path,
+            ))
+            continue
+        if content[end_idx + len(CRR_END):].strip():
+            out.append(Finding(
+                "agents-file-budget",
+                f"CRR-last invariant violated: content appears after "
+                f"`{CRR_END}` where hosts may truncate it",
+                path,
+            ))
+        in_fence: tuple[str, int] | None = None
+        offset = 0
+        for lineno, line in enumerate(content.split("\n"), start=1):
+            fm = _fence(line)
+            if fm:
+                marker = fm.group(2)
+                if in_fence is None:
+                    in_fence = (marker[0], len(marker))
+                elif (marker[0] == in_fence[0]
+                        and len(marker) >= in_fence[1]
+                        and fm.group(3).strip() == ""):
+                    in_fence = None
+            elif in_fence is None:
+                hm = H2_HEADING_RE.match(line)
+                if hm and hm.group(1).strip() != "Code Review Rules":
+                    if offset >= MAX_AGENTS_FILE_BYTES:
+                        out.append(Finding(
+                            "agents-file-budget",
+                            f"non-CRR section `{hm.group(1).strip()}` starts "
+                            f"at byte {offset} (>= {MAX_AGENTS_FILE_BYTES} B "
+                            "per-file limit)",
+                            path, lineno,
+                        ))
+            offset += len(line.encode("utf-8")) + 1
+    return out
+
+
+def _vendored_skill_paths(git: Git, head: str) -> set[str]:
+    """Return paths locked in `skills/vendor-lock.json` at `head`."""
+    raw = git.blob_text(head, "skills/vendor-lock.json")
+    if raw is None:
+        return set()
+    try:
+        data = json.loads(raw)
+    except json.JSONDecodeError:
+        return set()
+    packages = data.get("packages")
+    if not isinstance(packages, dict):
+        return set()
+    locked: set[str] = set()
+    for pkg_name, meta in packages.items():
+        if not isinstance(pkg_name, str) or not isinstance(meta, dict):
+            continue
+        files_list = meta.get("files")
+        if not isinstance(files_list, list):
+            continue
+        for item in files_list:
+            if isinstance(item, dict) and isinstance(item.get("path"), str):
+                locked.add(f"skills/{pkg_name}/{item['path']}")
+    return locked
+
+
+def _has_skill_audit_trailer(commits: list[Commit]) -> bool:
+    """True when any commit trailer block carries a valid `Skill-audit:`."""
+    for c in commits:
+        paragraphs = [
+            p for p in re.split(r"\n[ \t]*\n", c.message.strip()) if p.strip()
+        ]
+        if len(paragraphs) < 2:
+            continue
+        for line in paragraphs[-1].splitlines():
+            if SKILL_AUDIT_TRAILER_RE.match(line.strip()):
+                return True
+    return False
+
+
+def skill_addition_audit_findings(
+    files: dict[str, ChangedFile], commits: list[Commit]
+) -> list[Finding]:
+    """Require `Skill-audit:` trailer when adding a net-new `SKILL.md`."""
+    added_skills = sorted(
+        f.path for f in files.values()
+        if f.status == "A" and Path(f.path).name == "SKILL.md"
+    )
+    if not added_skills or _has_skill_audit_trailer(commits):
+        return []
+    return [
+        Finding(
+            "skill-addition-audit",
+            "adding a new SKILL.md requires a "
+            "`Skill-audit: phase0-passed, paired-probe` or "
+            "`Skill-audit: vendor-sync` commit trailer (or a "
+            "`Skip-pr-hygiene: skill-addition-audit -- <reason>` waiver)",
+            path,
+        )
+        for path in added_skills
+    ]
+
+
 def _crr_block(text: str) -> tuple[str | None, str | None]:
     lines = text.split("\n")
     begins = [i for i, ln in enumerate(lines) if CRR_BEGIN in ln]
@@ -2029,6 +2172,7 @@ def check(
     tree = git.tree(head)
     meta: dict[str, object] = {"head": head, "tree": tree}
     report.findings += agents_budget_findings(git, head)
+    report.findings += agents_file_budget_findings(git, head)
     report.findings += crr_parity_findings(git, head)
     report.findings += tree_workarounds(git, head)[1]
     if forbid_pr_title is not None:
@@ -2094,8 +2238,13 @@ def check(
         if res.strip() and not parsed:
             raise GitError(f"unparsed `git diff --check` output: {res[:200]}")
 
+    vendored_skills = _vendored_skill_paths(git, head)
+    report.findings += skill_addition_audit_findings(files, commits)
+
     for f in scoped:
         if f.status == "D":
+            continue
+        if f.path in vendored_skills:
             continue
         needs_content = (
             Path(f.path).suffix in HEADER_EXTS

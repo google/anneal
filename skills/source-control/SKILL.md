@@ -12,10 +12,10 @@ description: >-
 # Source control
 
 Compose this skill with
-[`commit-message`](https://github.com/google/zerocopy/blob/main/skills/commit-message/SKILL.md),
-[`authorship-disclosure`](https://github.com/google/zerocopy/blob/main/skills/authorship-disclosure/SKILL.md),
-[`reader-oriented-explanation`](https://github.com/google/zerocopy/blob/main/skills/reader-oriented-explanation/SKILL.md),
-and [`clear-writing`](https://github.com/google/zerocopy/blob/main/skills/clear-writing/SKILL.md). This skill
+[`commit-message`](../commit-message/SKILL.md),
+[`authorship-disclosure`](../authorship-disclosure/SKILL.md),
+[`reader-oriented-explanation`](../reader-oriented-explanation/SKILL.md),
+and [`clear-writing`](../clear-writing/SKILL.md). This skill
 grants no authority to rewrite published history, push branches, open, update,
 merge, or close pull requests, or waive merge gates; act only when authorized.
 
@@ -43,7 +43,7 @@ reviewable:
 
 ## Format commit messages to repository conventions
 
-Follow [`commit-message`](https://github.com/google/zerocopy/blob/main/skills/commit-message/SKILL.md) and these
+Follow [`commit-message`](../commit-message/SKILL.md) and these
 Anneal rules. Commit messages must be concise and self-contained: explain
 rationale and necessary context in the commit message itself rather than relying
 on an issue link (Git history is more durable than issue-tracker history), and
@@ -82,7 +82,7 @@ avoid superfluous details or session narrative.
   <!-- TODO-check-enable -->
 - **Authorship disclosure and privacy:** Include the `Agent-authored-by:`
   trailer per
-  [`authorship-disclosure`](https://github.com/google/zerocopy/blob/main/skills/authorship-disclosure/SKILL.md)
+  [`authorship-disclosure`](../authorship-disclosure/SKILL.md)
   whenever an agent contributed (literal `AI agent acting on <user>'s behalf`,
   never a vendor or model name), and follow the privacy rule in
   [`AGENTS.md`](../../AGENTS.md#standing-rules).
@@ -355,7 +355,7 @@ authorized**.
     blank lines, code blocks, lists, blockquotes, tables, explicit hard breaks,
     and issue-reference lines) and converting the trailing `Agent-authored-by:`
     trailer into the prose notice per
-    [`authorship-disclosure`](https://github.com/google/zerocopy/blob/main/skills/authorship-disclosure/SKILL.md).
+    [`authorship-disclosure`](../authorship-disclosure/SKILL.md).
   - *Multi-commit PRs:* Draft a squash-style commit message describing the net
     change against the target base under
     [Format commit messages to repository conventions](#format-commit-messages-to-repository-conventions)
@@ -371,7 +371,7 @@ authorized**.
   `gh stack submit` (prompts interactively and can hang under a PTY) or
   `gh stack submit --auto` (publishes PRs with auto-generated titles before
   prepared commit-derived PR descriptions with
-  [`authorship-disclosure`](https://github.com/google/zerocopy/blob/main/skills/authorship-disclosure/SKILL.md) are
+  [`authorship-disclosure`](../authorship-disclosure/SKILL.md) are
   attached). Instead, push only branches whose
   cumulative `main..<head>` diff satisfies the pre-push CI-executed-surface
   gate in

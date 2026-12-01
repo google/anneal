@@ -14,6 +14,7 @@ from .support import (
     cph,
     CRR,
     git,
+    GOOD_MESSAGE,
     HEADER_LEAN,
     HEADER_MD,
     HEADER_PY,
@@ -63,7 +64,7 @@ class DiffCases:
         )
         self.write("skills/x/SKILL.md", "---\nname: x\n---\n")
         self.write("data.json", "{}\n")
-        self.commit()
+        self.commit(GOOD_MESSAGE + "Skill-audit: vendor-sync\n")
         self.assert_clean()
 
     def test_header_must_be_the_leading_comment(self):
@@ -150,7 +151,7 @@ class WrapCases:
     def test_front_matter_is_exempt(self):
         self.write("skills/s/SKILL.md",
                    "---\ndescription: " + "d " * 60 + "e\n---\n\nShort.\n")
-        self.commit()
+        self.commit(GOOD_MESSAGE + "Skill-audit: vendor-sync\n")
         self.assert_clean()
 
     def test_unchanged_long_line_is_not_flagged(self):
@@ -307,7 +308,8 @@ class TreeCheckCases:
                             base=None)
 
     def test_agents_budget_reserve_env(self):
-        self.write("sub/AGENTS.md", "x" * 31000)
+        self.write("sub1/AGENTS.md", "x" * 15500)
+        self.write("sub2/AGENTS.md", "x" * 15500)
         self.commit()
         self.assert_clean(base=None, env={"GLOBAL_AGENTS_BYTES": "0"})
         self.assert_finding("agents-budget", "budget", base=None,
