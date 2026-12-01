@@ -467,7 +467,7 @@ jobs:
       - name: Check Anneal publishing environment protections
         run: |
           set -euo pipefail
-          environment_api="$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/environments/anneal-release"
+          environment_api="$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/environments/release"
           # GitHub can create a missing job environment without protections;
           # verify required reviewers and the `main`-only branch policy first.
           curl -fsS --retry 3 "$environment_api" | jq -e '
@@ -604,7 +604,7 @@ jobs:
     name: Publish cargo-anneal on crates.io
     needs: anneal-qualify-package
     runs-on: ubuntu-24.04
-    environment: anneal-release
+    environment: release
     concurrency:
       group: anneal-publish
       cancel-in-progress: false

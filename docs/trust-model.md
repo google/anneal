@@ -1138,7 +1138,7 @@ an agent from using these surfaces:
 | 3 | Enqueuing another author's PR | Satisfies the review ruleset without any human `APPROVE`, including on non-TCB PRs |
 | 4 | Dismissing a `CHANGES_REQUESTED` review | Clears a co-owner's veto, which otherwise blocks `/ci-core approve` |
 | 5 | `Skip-pr-hygiene:` trailers | Waives `PR hygiene` findings (loudly, in the commit and step summary) |
-| 6 | `release` and `anneal-release` deployments | Approves a crates.io publication that the same account dispatched |
+| 6 | `release` deployments | Approves a crates.io publication that the same account dispatched |
 | 7 | Rulesets, settings, environments, and Actions secrets | Changes any of the controls above |
 
 ## 3. External dependencies and commenting in `trusted/`

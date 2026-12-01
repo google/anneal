@@ -85,7 +85,7 @@ PINNED_DOWNLOAD_STEPS = {
         "root.jobs.anneal-qualify-package.steps",
         "name:Check Anneal publishing environment protections",
     ): (
-        "d25c93beecbe469c99c0fff9b5b234cb3a23501525226a0d78de5c782900307a",
+        "79b160378ec7e22c1a41a677215ed0eeea2ee8bb4336b0e1910641f60fd4f133",
         "GitHub Environments API metadata query: pipes JSON solely to jq -e.",
     ),
 }

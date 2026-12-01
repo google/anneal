@@ -578,20 +578,17 @@ To install the alpha alongside an earlier version of `cargo-anneal`, use
 
 ## Cut the release
 
-Before the first publication, create the GitHub environment `anneal-release`
-with required reviewers and a deployment branch rule allowing only `main`.
-In the crates.io settings for `cargo-anneal`, add a
-trusted publisher for `google/zerocopy`, workflow `release.yml`, and
-environment `anneal-release`.
-Verify that the `zerocopy` and `zerocopy-derive` registrations for
-`release.yml` explicitly require their `release` environment. These
-environment bindings keep credentials scoped to each publication job.
-See [crates.io Trusted Publishing](https://crates.io/docs/trusted-publishing).
+Before the first publication, create the GitHub environment `release` with
+required reviewers and a deployment branch rule allowing only `main`. In the
+crates.io settings for `cargo-anneal`, add a trusted publisher for
+`google/anneal`, workflow `release.yml`, and environment `release`. These
+environment bindings keep credentials scoped to the publication job. See
+[crates.io Trusted Publishing](https://crates.io/docs/trusted-publishing).
 
-1. Run **Release** (`workflow_dispatch`) on `main`. Select `anneal`, enter the
-   desired `0.2.0-alpha.<N>` version (such as `0.2.0-alpha.13`), keep `branch`
-   set to `main`, and optionally pass a 40-character first-parent `main`
-   `commit` SHA (leave blank to release current `main` `HEAD`). On `main`,
+1. Run **Release** (`workflow_dispatch`) on `main`. Enter the desired
+   `0.2.0-alpha.<N>` version (such as `0.2.0-alpha.15`), keep `branch` set to
+   `main`, and optionally pass a 40-character first-parent `main` `commit` SHA
+   (leave blank to release current `main` `HEAD`). On `main`,
    `trusted/cargo-anneal/Cargo.toml` and `Cargo.lock` remain at `0.0.0-dev`
    with an all-zero archive digest; cutting a release opens no pull request and
    pushes no commits to `main`.
@@ -602,13 +599,13 @@ See [crates.io Trusted Publishing](https://crates.io/docs/trusted-publishing).
    `x86_64-unknown-linux-gnu` omnibus archive from an isolated detached
    checkout of that commit, publishes it to a commit-and-digest-addressed
    GitHub prerelease (`anneal-toolchain-<commit12>-<sha256_16>`) after
-   verifying GitHub's asset SHA-256, checks `anneal-release` environment
+   verifying GitHub's asset SHA-256, checks `release` environment
    protections, stamps the isolated target checkout in place, installs the
    packaged `.crate`, runs remote `cargo anneal setup` twice, and runs
    `ci/probe_alpha.py`.
 3. Verify the resolved commit SHA, hosted toolchain digest, and qualification
-   log, then approve the `anneal-release` deployment. Because `main` remains
-   unpinned (`anneal-v<version>` tags commit `C`), `anneal-release` approvers
+   log, then approve the `release` deployment. Because `main` remains
+   unpinned (`anneal-v<version>` tags commit `C`), `release` approvers
    act as the human review gate for the stamped release metadata before
    crates.io upload. `anneal-publish-crate` re-verifies SemVer ordering, live
    hosted archive integrity, and exact packaged source parity, publishes
@@ -622,11 +619,14 @@ reusable on a subsequent commit. `resolve-and-validate` checks `anneal-v*` Git
 tags on `origin/main` first-parent history against un-yanked `crates.io`
 versions: it fails closed if the target `anneal-v<version>` tag already exists
 without a matching `crates.io` release or if any un-yanked `crates.io` release
-strictly above the highest existing `anneal-v*` tag (`0.2.0-alpha.11` and
-subsequent tagged releases) lacks a first-parent `anneal-v*` tag on `main`,
-while tolerating four older untagged historical releases below that
-high-water mark (`0.1.0-alpha.10`, `0.1.0-alpha.11`, `0.1.0-alpha.24`, and
-`0.2.0-alpha.1`).
+strictly above both the pre-standalone cutover high-water mark
+(`0.2.0-alpha.14`, published from `google/zerocopy`) and the highest existing
+`anneal-v*` tag lacks a first-parent `anneal-v*` tag on `main`. It also pins
+the standalone cutover floor commit (`PRE_STANDALONE_FLOOR_COMMIT` in
+`ci/alpha_release.py`, `c62e87e388ed278c355cb933b9ed95cefb696e50`) so every
+standalone release commit must strictly descend from the cutover commit on
+`origin/main` first-parent history even before the first `anneal-v*` tag exists
+in `google/anneal`.
 Post-crate recovery re-dispatch applies to commit-bound releases
 (`anneal-toolchain-<C12>-<D16>`): if a transient failure occurs during archive
 hosting, qualification, or GitHub Release creation, rerun the failed jobs within
@@ -634,6 +634,7 @@ the 24-hour (`retention-days: 1`) `upload-file-artifact` window; once that
 artifact expires (or after `cargo publish` succeeds), dispatch **Release** again
 for the same commit and version to rebuild or complete `anneal-v<version>`
 against the published crate's commit and toolchain digest. If any un-yanked
-`crates.io` release strictly above the highest `anneal-v*` tag lacked its
+`crates.io` release strictly above both the pre-standalone cutover high-water
+mark (`0.2.0-alpha.14`) and the highest `anneal-v*` tag lacked its
 `anneal-v<version>` tag, push that tag onto its first-parent release commit
 manually before dispatching a newer version.

@@ -38,7 +38,7 @@ class ReleaseContractCases:
         self.assertNotIn("GH_TOKEN", env_step.get("env", {}))
         self.assertNotIn("GH_TOKEN", env_step["run"])
         self.assertIn("curl -fsS --retry 3", env_step["run"])
-        self.assertIn("/environments/anneal-release", env_step["run"])
+        self.assertIn("/environments/release", env_step["run"])
         self.assertIn("required_reviewers", env_step["run"])
         self.assertIn("deployment-branch-policies", env_step["run"])
 

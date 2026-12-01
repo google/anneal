@@ -79,7 +79,7 @@ class WorkflowStructureCases:
                     self.assertNotIn("if", job)
                     self.assertEqual(job["needs"], expected_needs[name])
                 if name == "anneal-publish-crate":
-                    self.assertEqual(job["environment"], "anneal-release")
+                    self.assertEqual(job["environment"], "release")
                     self.assertEqual(
                         job["concurrency"],
                         {

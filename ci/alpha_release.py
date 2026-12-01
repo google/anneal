@@ -48,6 +48,19 @@ LOCK_ENTRY_PREFIX = '[[package]]\nname = "cargo-anneal"\nversion = '
 CRATES_API_URL = "https://crates.io/api/v1/crates/cargo-anneal"
 STATIC_CRATES_PREFIX = "https://static.crates.io/crates/cargo-anneal"
 DEFAULT_REPO_SLUG = "google/anneal"
+# Last `cargo-anneal` version published from `google/zerocopy` before the
+# standalone `google/anneal` cutover. Releases at or below this high-water mark
+# are tagged on `google/zerocopy` rather than `google/anneal`, so they do not
+# require `anneal-v*` tags in this repository. Strict SemVer monotonicity
+# against all published crates.io versions still applies, and any newer
+# un-yanked crates.io release requires a matching first-parent tag here.
+PRE_STANDALONE_MAX_VERSION = "0.2.0-alpha.14"
+# Standalone `google/anneal` cutover commit on `origin/main` first-parent
+# history (after `0.2.0-alpha.14` was published from `google/zerocopy`).
+# Every standalone release must strictly descend from this commit so that
+# `_verify_target_ancestry` remains anchored even before the first standalone
+# `anneal-v*` tag exists in this repository.
+PRE_STANDALONE_FLOOR_COMMIT = "c62e87e388ed278c355cb933b9ed95cefb696e50"
 REPO_SLUG_RE = re.compile(r"\A[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\Z")
 USER_AGENT = (
     f"zerocopy-anneal-release/1.0 (+https://github.com/{DEFAULT_REPO_SLUG})"
@@ -843,6 +856,7 @@ def resolve_and_validate(
     expected_source_sha256: str | None = None,
     wait_for_prior_tags_seconds: int = 0,
     repo_slug: str = DEFAULT_REPO_SLUG,
+    pre_standalone_floor_commit: str | None = PRE_STANDALONE_FLOOR_COMMIT,
     http_get: Callable[[str], tuple[int, bytes]] | None = None,
     fetch_refs: Callable[[Path], None] = _fetch_origin_refs,
     clock: Callable[[], float] = time.monotonic,
@@ -856,6 +870,13 @@ def resolve_and_validate(
     validate_commit_sha(default_sha, label="default_sha")
     explicit_commit = (
         validate_commit_sha(commit, label="commit") if commit else None
+    )
+    floor_commit = (
+        validate_commit_sha(
+            pre_standalone_floor_commit, label="pre_standalone_floor_commit"
+        )
+        if pre_standalone_floor_commit is not None
+        else None
     )
     exp_sha256 = (
         validate_nonzero_sha256(expected_sha256, label="expected_sha256")
@@ -987,15 +1008,21 @@ def resolve_and_validate(
                     f"Git tag {release_tag} already exists while {version} "
                     "is absent from crates.io"
                 )
+            _, cutover_semver = release_notes.parse_tag(
+                f"anneal-v{PRE_STANDALONE_MAX_VERSION}"
+            )
+            tag_floor = (
+                cutover_semver
+                if max_git_tag_semver is None
+                or max_git_tag_semver.precedence_lt(cutover_semver)
+                else max_git_tag_semver
+            )
             untagged_active_priors = [
                 entry["num"]
                 for entry, c_semver in other_entries
                 if not entry["yanked"]
                 and f"anneal-v{entry['num']}" not in git_tags
-                and (
-                    max_git_tag_semver is None
-                    or max_git_tag_semver.precedence_lt(c_semver)
-                )
+                and tag_floor.precedence_lt(c_semver)
             ]
             if untagged_active_priors:
                 now = clock()
@@ -1019,6 +1046,7 @@ def resolve_and_validate(
                 release_tag=release_tag,
                 first_parent_commits=first_parent_commits,
                 git_tags=git_tags,
+                pre_standalone_floor_commit=floor_commit,
             )
             _verify_commit_sentinel(repo, target_commit)
             return ResolvedRelease(
@@ -1089,6 +1117,7 @@ def resolve_and_validate(
             release_tag=release_tag,
             first_parent_commits=first_parent_commits,
             git_tags=git_tags,
+            pre_standalone_floor_commit=floor_commit,
         )
         _verify_commit_sentinel(repo, inspected.commit)
         return ResolvedRelease(
@@ -1107,6 +1136,7 @@ def _verify_target_ancestry(
     release_tag: str,
     first_parent_commits: set[str],
     git_tags: dict[str, tuple[object, str]],
+    pre_standalone_floor_commit: str | None = None,
 ) -> None:
     validate_commit_sha(target_commit, label="target_commit")
     try:
@@ -1119,6 +1149,30 @@ def _verify_target_ancestry(
         raise ValueError(
             f"commit {target_commit} is not on origin/main first-parent history"
         )
+    if pre_standalone_floor_commit is not None:
+        validate_commit_sha(
+            pre_standalone_floor_commit, label="pre_standalone_floor_commit"
+        )
+        if pre_standalone_floor_commit not in first_parent_commits:
+            raise ValueError(
+                "pre-standalone cutover floor commit "
+                f"{pre_standalone_floor_commit} is not on origin/main "
+                "first-parent history"
+            )
+        if target_commit == pre_standalone_floor_commit:
+            raise ValueError(
+                f"target commit {target_commit} must strictly descend from "
+                "pre-standalone cutover floor commit "
+                f"{pre_standalone_floor_commit}"
+            )
+        if not _git_is_ancestor(
+            repo, pre_standalone_floor_commit, target_commit
+        ):
+            raise ValueError(
+                "pre-standalone cutover floor commit "
+                f"{pre_standalone_floor_commit} is not an ancestor of "
+                f"target commit {target_commit}"
+            )
     for tag_name, (_, existing_sha) in git_tags.items():
         if tag_name == release_tag:
             continue

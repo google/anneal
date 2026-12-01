@@ -11,6 +11,8 @@ coordination, and post-crate recovery."""
 
 from __future__ import annotations
 
+import inspect
+
 from .support import (
     CRATES_API_URL,
     DEV_VERSION,
@@ -21,6 +23,8 @@ from .support import (
     _make_crate_bytes,
     MANIFEST_REL,
     Path,
+    PRE_STANDALONE_FLOOR_COMMIT,
+    PRE_STANDALONE_MAX_VERSION,
     RepoFixture,
     resolve_and_validate,
     STATIC_CRATES_PREFIX,
@@ -70,6 +74,7 @@ class ResolveAndRecoveryCases:
                 fx.repo,
                 version="0.2.0-alpha.7",
                 default_sha=c3,
+                pre_standalone_floor_commit=None,
                 http_get=lambda url: http_map[url],
             )
             self.assertFalse(res.already_published)
@@ -81,6 +86,7 @@ class ResolveAndRecoveryCases:
                 version="0.2.0-alpha.7",
                 commit=c2,
                 default_sha=c3,
+                pre_standalone_floor_commit=None,
                 http_get=lambda url: http_map[url],
             )
             self.assertEqual(res_c2.commit, c2)
@@ -92,6 +98,7 @@ class ResolveAndRecoveryCases:
                     version="0.2.0-alpha.7",
                     commit=side_sha,
                     default_sha=c3,
+                    pre_standalone_floor_commit=None,
                     http_get=lambda url: http_map[url],
                 )
 
@@ -102,6 +109,7 @@ class ResolveAndRecoveryCases:
                     version="0.2.0-alpha.7",
                     commit=c1,
                     default_sha=c3,
+                    pre_standalone_floor_commit=None,
                     http_get=lambda url: http_map[url],
                 )
 
@@ -113,6 +121,7 @@ class ResolveAndRecoveryCases:
                     fx.repo,
                     version="0.2.0-alpha.4",
                     default_sha=c3,
+                    pre_standalone_floor_commit=None,
                     http_get=lambda url: http_map[url],
                 )
             for bad_ver in ("0.2.0-alpha.5+b1", "1.0.0-rc.1"):
@@ -123,6 +132,7 @@ class ResolveAndRecoveryCases:
                         fx.repo,
                         version=bad_ver,
                         default_sha=c3,
+                        pre_standalone_floor_commit=None,
                         http_get=lambda url: http_map[url],
                     )
             for empty_kw in (
@@ -136,6 +146,7 @@ class ResolveAndRecoveryCases:
                         fx.repo,
                         version="0.2.0-alpha.7",
                         default_sha=c3,
+                        pre_standalone_floor_commit=None,
                         http_get=lambda url: http_map[url],
                         **empty_kw,
                     )
@@ -148,6 +159,7 @@ class ResolveAndRecoveryCases:
                     fx.repo,
                     version="0.2.0-alpha.6",
                     default_sha=c3,
+                    pre_standalone_floor_commit=None,
                     http_get=lambda url: http_map[url],
                 )
 
@@ -169,59 +181,169 @@ class ResolveAndRecoveryCases:
                     shallow_dir,
                     version="0.2.0-alpha.7",
                     default_sha=c3,
+                    pre_standalone_floor_commit=None,
                     http_get=lambda url: http_map[url],
                 )
 
     def test_untagged_prior_release_coordination_polling_and_yanked_exemption(self) -> None:
         with tempfile.TemporaryDirectory(prefix="anneal-poll-") as tmp:
             fx = RepoFixture(Path(tmp))
-            c1 = fx.initial_commit
+            c_pre = fx.initial_commit
+            c_floor = fx.commit_all("standalone cutover", touch_file="anneal/cutover.txt")
             c2 = fx.commit_all("second commit", touch_file="anneal/b.txt")
+            c3 = fx.commit_all("third commit", touch_file="anneal/c.txt")
             fx.push_main()
 
-            # Initial repository (`max_git_tag_semver is None`): un-yanked
-            # `0.2.0-alpha.1` on crates.io without its Git tag blocks
-            # immediately when `wait_for_prior_tags_seconds=0`.
-            untagged_v1 = {
+            # Production default pins `PRE_STANDALONE_FLOOR_COMMIT` and fails
+            # closed if that floor commit is absent from `origin/main`.
+            sig = inspect.signature(resolve_and_validate)
+            self.assertEqual(
+                sig.parameters["pre_standalone_floor_commit"].default,
+                PRE_STANDALONE_FLOOR_COMMIT,
+            )
+            self.assertEqual(PRE_STANDALONE_MAX_VERSION, "0.2.0-alpha.14")
+
+            # Initial standalone repository (`max_git_tag_semver is None`):
+            # pre-cutover releases published from `google/zerocopy` at or below
+            # `0.2.0-alpha.14` do not require `anneal-v*` Git tags in
+            # `google/anneal`, while still enforcing strict SemVer monotonicity
+            # AND anchoring commit ancestry to `pre_standalone_floor_commit`.
+            pre_cutover_only = {
                 CRATES_API_URL: (
                     200,
                     json.dumps(
-                        {"versions": [{"num": "0.2.0-alpha.1", "yanked": False}]}
+                        {
+                            "versions": [
+                                {"num": "0.2.0-alpha.14", "yanked": False},
+                                {"num": "0.1.0-alpha.24", "yanked": False},
+                            ]
+                        }
+                    ).encode("utf-8"),
+                )
+            }
+            with self.assertRaisesRegex(
+                ValueError, "pre-standalone cutover floor commit.*first-parent"
+            ):
+                resolve_and_validate(
+                    fx.repo,
+                    version="0.2.0-alpha.15",
+                    commit=c2,
+                    default_sha=c3,
+                    wait_for_prior_tags_seconds=0,
+                    http_get=lambda url: pre_cutover_only[url],
+                )
+            with self.assertRaisesRegex(
+                ValueError, "pre-standalone cutover floor commit.*not an ancestor"
+            ):
+                resolve_and_validate(
+                    fx.repo,
+                    version="0.2.0-alpha.15",
+                    commit=c_pre,
+                    default_sha=c3,
+                    wait_for_prior_tags_seconds=0,
+                    pre_standalone_floor_commit=c_floor,
+                    http_get=lambda url: pre_cutover_only[url],
+                )
+            with self.assertRaisesRegex(
+                ValueError, "must strictly descend from pre-standalone cutover floor commit"
+            ):
+                resolve_and_validate(
+                    fx.repo,
+                    version="0.2.0-alpha.15",
+                    commit=c_floor,
+                    default_sha=c3,
+                    wait_for_prior_tags_seconds=0,
+                    pre_standalone_floor_commit=c_floor,
+                    http_get=lambda url: pre_cutover_only[url],
+                )
+            with self.assertRaisesRegex(
+                ValueError, "invalid 40-hex pre_standalone_floor_commit"
+            ):
+                resolve_and_validate(
+                    fx.repo,
+                    version="0.2.0-alpha.15",
+                    commit=c2,
+                    default_sha=c3,
+                    wait_for_prior_tags_seconds=0,
+                    pre_standalone_floor_commit="",
+                    http_get=lambda url: pre_cutover_only[url],
+                )
+            res_first_standalone = resolve_and_validate(
+                fx.repo,
+                version="0.2.0-alpha.15",
+                commit=c2,
+                default_sha=c3,
+                wait_for_prior_tags_seconds=0,
+                pre_standalone_floor_commit=c_floor,
+                http_get=lambda url: pre_cutover_only[url],
+            )
+            self.assertEqual(res_first_standalone.commit, c2)
+            with self.assertRaisesRegex(ValueError, "strictly exceed"):
+                resolve_and_validate(
+                    fx.repo,
+                    version="0.2.0-alpha.13",
+                    commit=c2,
+                    default_sha=c3,
+                    wait_for_prior_tags_seconds=0,
+                    pre_standalone_floor_commit=c_floor,
+                    http_get=lambda url: pre_cutover_only[url],
+                )
+
+            # Post-cutover un-yanked `0.2.0-alpha.15` on crates.io without its
+            # Git tag blocks `0.2.0-alpha.16` immediately when
+            # `wait_for_prior_tags_seconds=0`.
+            untagged_v15 = {
+                CRATES_API_URL: (
+                    200,
+                    json.dumps(
+                        {
+                            "versions": [
+                                {"num": "0.2.0-alpha.15", "yanked": False},
+                                {"num": "0.2.0-alpha.14", "yanked": False},
+                            ]
+                        }
                     ).encode("utf-8"),
                 )
             }
             with self.assertRaisesRegex(ValueError, "lack corresponding anneal-v"):
                 resolve_and_validate(
                     fx.repo,
-                    version="0.2.0-alpha.2",
-                    commit=c2,
-                    default_sha=c2,
+                    version="0.2.0-alpha.16",
+                    commit=c3,
+                    default_sha=c3,
                     wait_for_prior_tags_seconds=0,
-                    http_get=lambda url: untagged_v1[url],
+                    pre_standalone_floor_commit=c_floor,
+                    http_get=lambda url: untagged_v15[url],
                 )
 
-            # Yanked `0.2.0-alpha.1` does NOT block `0.2.0-alpha.2`.
-            yanked_v1 = {
+            # Yanked `0.2.0-alpha.15` does NOT block `0.2.0-alpha.16`.
+            yanked_v15 = {
                 CRATES_API_URL: (
                     200,
                     json.dumps(
-                        {"versions": [{"num": "0.2.0-alpha.1", "yanked": True}]}
+                        {
+                            "versions": [
+                                {"num": "0.2.0-alpha.15", "yanked": True},
+                                {"num": "0.2.0-alpha.14", "yanked": False},
+                            ]
+                        }
                     ).encode("utf-8"),
                 )
             }
             res_yanked = resolve_and_validate(
                 fx.repo,
-                version="0.2.0-alpha.2",
-                commit=c2,
-                default_sha=c2,
-                http_get=lambda url: yanked_v1[url],
+                version="0.2.0-alpha.16",
+                commit=c3,
+                default_sha=c3,
+                pre_standalone_floor_commit=c_floor,
+                http_get=lambda url: yanked_v15[url],
             )
-            self.assertEqual(res_yanked.commit, c2)
+            self.assertEqual(res_yanked.commit, c3)
 
-            # Back-to-back sequential approval simulation: `0.2.0-alpha.1`'s
-            # Job 5 pushes `anneal-v0.2.0-alpha.1` at `c1` on `origin` before
+            # Back-to-back sequential approval simulation: `0.2.0-alpha.15`'s
+            # Job 5 pushes `anneal-v0.2.0-alpha.15` at `c2` on `origin` before
             # the poll deadline expires; `resolve_and_validate` fetches it,
-            # verifies `c1 < c2`, and resolves `c2`.
+            # verifies `c_floor < c2 < c3`, and resolves `c3`.
             now = [0.0]
             sleeps: list[float] = []
 
@@ -232,19 +354,80 @@ class ResolveAndRecoveryCases:
                 sleeps.append(dt)
                 now[0] += dt
 
-            fx.tag_annotated("anneal-v0.2.0-alpha.1", c1, local=False)
+            fx.tag_annotated("anneal-v0.2.0-alpha.15", c2, local=False)
             polled = resolve_and_validate(
                 fx.repo,
-                version="0.2.0-alpha.2",
-                commit=c2,
-                default_sha=c2,
+                version="0.2.0-alpha.16",
+                commit=c3,
+                default_sha=c3,
                 wait_for_prior_tags_seconds=15,
-                http_get=lambda url: untagged_v1[url],
+                pre_standalone_floor_commit=c_floor,
+                http_get=lambda url: untagged_v15[url],
                 clock=fake_clock,
                 sleep_fn=fake_sleep,
             )
-            self.assertEqual(polled.commit, c2)
+            self.assertEqual(polled.commit, c3)
             self.assertEqual(sleeps, [5.0])
+
+            # Once `max_git_tag_semver` exceeds `PRE_STANDALONE_MAX_VERSION`
+            # (here `anneal-v0.2.0-alpha.17` at `c3`), `tag_floor` advances to
+            # `max_git_tag_semver`: an untagged older release below `alpha.17`
+            # (`alpha.16`, strictly above `alpha.14`) does not block `alpha.18`,
+            # while an untagged release strictly above `alpha.17` (`alpha.18`)
+            # fails closed for `alpha.19`.
+            c4 = fx.commit_all("fourth commit", touch_file="anneal/d.txt")
+            fx.push_main()
+            fx.tag_annotated("anneal-v0.2.0-alpha.17", c3)
+            below_max_tag_untagged = {
+                CRATES_API_URL: (
+                    200,
+                    json.dumps(
+                        {
+                            "versions": [
+                                {"num": "0.2.0-alpha.17", "yanked": False},
+                                {"num": "0.2.0-alpha.16", "yanked": False},
+                                {"num": "0.2.0-alpha.15", "yanked": False},
+                                {"num": "0.2.0-alpha.14", "yanked": False},
+                            ]
+                        }
+                    ).encode("utf-8"),
+                )
+            }
+            res_post_tag_floor = resolve_and_validate(
+                fx.repo,
+                version="0.2.0-alpha.18",
+                commit=c4,
+                default_sha=c4,
+                wait_for_prior_tags_seconds=0,
+                pre_standalone_floor_commit=c_floor,
+                http_get=lambda url: below_max_tag_untagged[url],
+            )
+            self.assertEqual(res_post_tag_floor.commit, c4)
+            above_max_tag_untagged = {
+                CRATES_API_URL: (
+                    200,
+                    json.dumps(
+                        {
+                            "versions": [
+                                {"num": "0.2.0-alpha.18", "yanked": False},
+                                {"num": "0.2.0-alpha.17", "yanked": False},
+                                {"num": "0.2.0-alpha.15", "yanked": False},
+                                {"num": "0.2.0-alpha.14", "yanked": False},
+                            ]
+                        }
+                    ).encode("utf-8"),
+                )
+            }
+            with self.assertRaisesRegex(ValueError, "lack corresponding anneal-v"):
+                resolve_and_validate(
+                    fx.repo,
+                    version="0.2.0-alpha.19",
+                    commit=c4,
+                    default_sha=c4,
+                    wait_for_prior_tags_seconds=0,
+                    pre_standalone_floor_commit=c_floor,
+                    http_get=lambda url: above_max_tag_untagged[url],
+                )
 
     def test_post_crate_recovery_cross_authenticates_tag_and_rejects_mismatches(self) -> None:
         with tempfile.TemporaryDirectory(prefix="anneal-recover-") as tmp:
@@ -296,17 +479,31 @@ class ResolveAndRecoveryCases:
                     version=version,
                     commit="",
                     default_sha=c_head,
+                    pre_standalone_floor_commit=c1,
                     http_get=lambda url: http_map[url],
                 )
 
             # Once the toolchain tag points to `c_pub`, blank-`commit` recovery
-            # resolves `c_pub` even though `origin/main` advanced to `c_head`.
+            # resolves `c_pub` even though `origin/main` advanced to `c_head`,
+            # while still enforcing the cutover floor commit guard.
             fx.tag_annotated(expected_info.toolchain_tag, c_pub)
+            with self.assertRaisesRegex(
+                ValueError, "must strictly descend from pre-standalone cutover floor commit"
+            ):
+                resolve_and_validate(
+                    fx.repo,
+                    version=version,
+                    commit="",
+                    default_sha=c_head,
+                    pre_standalone_floor_commit=c_pub,
+                    http_get=lambda url: http_map[url],
+                )
             recovered = resolve_and_validate(
                 fx.repo,
                 version=version,
                 commit="",
                 default_sha=c_head,
+                pre_standalone_floor_commit=c1,
                 http_get=lambda url: http_map[url],
             )
             self.assertTrue(recovered.already_published)
@@ -329,6 +526,7 @@ class ResolveAndRecoveryCases:
                     version=version,
                     commit=c_head,
                     default_sha=c_head,
+                    pre_standalone_floor_commit=c1,
                     http_get=lambda url: http_map[url],
                 )
             with self.assertRaisesRegex(ValueError, "sha256"):
@@ -338,6 +536,7 @@ class ResolveAndRecoveryCases:
                     commit=c_pub,
                     default_sha=c_head,
                     expected_sha256="5" * 64,
+                    pre_standalone_floor_commit=c1,
                     http_get=lambda url: http_map[url],
                 )
             with self.assertRaisesRegex(ValueError, "crate_source_sha256"):
@@ -348,6 +547,7 @@ class ResolveAndRecoveryCases:
                     default_sha=c_head,
                     expected_sha256=digest,
                     expected_source_sha256="6" * 64,
+                    pre_standalone_floor_commit=c1,
                     http_get=lambda url: http_map[url],
                 )
 
@@ -415,6 +615,7 @@ class ResolveAndRecoveryCases:
                 version="0.2.0-alpha.7",
                 commit=c_dev,
                 default_sha=c_clean_head,
+                pre_standalone_floor_commit=None,
                 http_get=lambda url: http_map[url],
             )
             self.assertEqual(res_ok.commit, c_dev)
@@ -432,5 +633,6 @@ class ResolveAndRecoveryCases:
                             version="0.2.0-alpha.7",
                             commit=bad_commit,
                             default_sha=c_clean_head,
+                            pre_standalone_floor_commit=None,
                             http_get=lambda url: http_map[url],
                         )
