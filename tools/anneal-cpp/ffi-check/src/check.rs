@@ -56,6 +56,18 @@ pub(crate) fn is_supported_int_bits(bits: u64) -> bool {
     matches!(bits, 8 | 16 | 32 | 64 | 128)
 }
 
+/// Valid C/Rust `c_long` / `c_ulong` bit widths (32-bit ILP32/LLP64 or 64-bit
+/// LP64).
+pub(crate) fn is_supported_c_long_bits(bits: u64) -> bool {
+    matches!(bits, 32 | 64)
+}
+
+enum MutableStatus {
+    Clean,
+    HasMutable(String),
+    Unattested(String),
+}
+
 fn is_lossy_or_empty_passing(p: &AbiPassing) -> bool {
     match p {
         AbiPassing::Other { .. } => true,
@@ -221,8 +233,21 @@ impl<'a> Checker<'a> {
             Some(_) => {}
         }
 
-        if let Some(expected_long) = inferred_target_c_long_bits(&self.bundle.target_triple) {
-            if let Some(rust_long) = self.rust.c_long_bits {
+        if let Some(rust_long) = self.rust.c_long_bits {
+            if !is_supported_c_long_bits(rust_long) {
+                self.push(
+                    DiagnosticCode::CLongWidthMismatch,
+                    DiagnosticCategory::ScalarAndEnum,
+                    "target.c_long",
+                    format!(
+                        "Rust c_long_bits ({rust_long}) is unsupported \
+                         (expected 32 or 64)"
+                    ),
+                    "set `c_long_bits` to 32 (ILP32/LLP64) or 64 (LP64)",
+                );
+            } else if let Some(expected_long) =
+                inferred_target_c_long_bits(&self.bundle.target_triple)
+            {
                 if rust_long != expected_long {
                     self.push(
                         DiagnosticCode::CLongWidthMismatch,
@@ -1324,6 +1349,19 @@ impl<'a> Checker<'a> {
             }
             (RustType::CLong | RustType::CULong, CppType::Int { bits, signed, .. }) => {
                 let rust_signed = matches!(rty, RustType::CLong);
+                if !is_supported_int_bits(*bits) {
+                    self.push(
+                        DiagnosticCode::UnsupportedType,
+                        DiagnosticCategory::ScalarAndEnum,
+                        subject,
+                        format!(
+                            "C/C++ integer width {bits} is unsupported (expected \
+                             8, 16, 32, 64, or 128)"
+                        ),
+                        "use standard fixed-width C/C++ integer types across \
+                         FFI",
+                    );
+                }
                 let Some(rust_bits) = self.effective_c_long_bits() else {
                     self.push(
                         DiagnosticCode::MissingAbiField,
@@ -1335,7 +1373,18 @@ impl<'a> Checker<'a> {
                     );
                     return;
                 };
-                if rust_bits != *bits {
+                if !is_supported_c_long_bits(rust_bits) {
+                    self.push(
+                        DiagnosticCode::CLongWidthMismatch,
+                        DiagnosticCategory::ScalarAndEnum,
+                        subject,
+                        format!(
+                            "Rust `c_long`/`c_ulong` width ({rust_bits} bits) \
+                             is unsupported (expected 32 or 64)"
+                        ),
+                        "set `c_long_bits` to 32 (ILP32/LLP64) or 64 (LP64)",
+                    );
+                } else if rust_bits != *bits {
                     self.push(
                         DiagnosticCode::CLongWidthMismatch,
                         DiagnosticCategory::ScalarAndEnum,
@@ -1570,6 +1619,11 @@ impl<'a> Checker<'a> {
                         "bind C++ `T&` as `is_const: false` (`&mut T` or \
                          `NonNull<T>`), or declare the C++ parameter `const T&`",
                     );
+                } else if *cc && *rc && *non_null {
+                    // C++ `const T&` still permits mutating `mutable`
+                    // subobjects, which violates Rust `&T` shared immutability
+                    // outside `UnsafeCell`.
+                    self.check_const_ref_mutable_safety(cp, subject);
                 }
                 let psub = format!("{subject}.&pointee");
                 match rp.as_ref() {
@@ -1662,6 +1716,80 @@ impl<'a> Checker<'a> {
                     "use ABI-compatible Rust and C/C++ types",
                 );
             }
+        }
+    }
+
+    fn check_const_ref_mutable_safety(&mut self, cp: &CppType, subject: &str) {
+        let mut visited = BTreeSet::new();
+        match self.cpp_type_mutable_status(cp, &mut visited) {
+            MutableStatus::Clean => {}
+            MutableStatus::HasMutable(rec_id) => self.push(
+                DiagnosticCode::PointerMutOrNullMismatch,
+                DiagnosticCategory::ScalarAndEnum,
+                subject,
+                format!(
+                    "C++ `const` reference to record `{rec_id}` with \
+                     `mutable` subobject(s) cannot bind to immutable Rust \
+                     `&T` (interior mutation behind `&T` outside `UnsafeCell` \
+                     is immediate Rust UB)"
+                ),
+                "pass via raw pointer (`*const T`/`*mut T`), remove `mutable` \
+                 members, or model interior mutability explicitly",
+            ),
+            MutableStatus::Unattested(rec_id) => self.push(
+                DiagnosticCode::MissingAbiField,
+                DiagnosticCategory::ScalarAndEnum,
+                subject,
+                format!(
+                    "C++ `const` reference to record `{rec_id}` lacks \
+                     `has_mutable` attestation in RawCppBundle; cannot verify \
+                     Rust `&T` shared immutability"
+                ),
+                "ensure `anneal-clang-dump` emits `has_mutable` for the \
+                 pointee record or bind as a raw pointer",
+            ),
+        }
+    }
+
+    fn cpp_type_mutable_status(
+        &self,
+        ty: &CppType,
+        visited: &mut BTreeSet<String>,
+    ) -> MutableStatus {
+        match ty {
+            CppType::Array { elem, .. } => self.cpp_type_mutable_status(elem, visited),
+            CppType::Record { id } => {
+                let Some(crec) = self.unique_cpp_record_by_id(id.as_str()) else {
+                    return if self.bundle.lang_policy.is_cplusplus {
+                        MutableStatus::Unattested(id.clone())
+                    } else {
+                        MutableStatus::Clean
+                    };
+                };
+                match crec.has_mutable {
+                    Some(true) => return MutableStatus::HasMutable(crec.id.clone()),
+                    None if crec.is_cxx_record || self.bundle.lang_policy.is_cplusplus => {
+                        return MutableStatus::Unattested(crec.id.clone());
+                    }
+                    _ => {}
+                }
+                if !visited.insert(crec.id.clone()) {
+                    return MutableStatus::Clean;
+                }
+                let mut status = MutableStatus::Clean;
+                for f in &crec.fields {
+                    match self.cpp_type_mutable_status(&f.ty, visited) {
+                        MutableStatus::Clean => {}
+                        other => {
+                            status = other;
+                            break;
+                        }
+                    }
+                }
+                visited.remove(crec.id.as_str());
+                status
+            }
+            _ => MutableStatus::Clean,
         }
     }
 

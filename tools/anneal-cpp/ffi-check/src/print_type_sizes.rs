@@ -21,7 +21,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::{
-    check::{inferred_target_c_long_bits, is_supported_int_bits},
+    check::{inferred_target_c_long_bits, is_supported_c_long_bits, is_supported_int_bits},
     cpp_bundle::CppBundle,
     report::{Diagnostic, DiagnosticCategory, DiagnosticCode, PaddingKind, ParseError},
     rust_desc::{RustFfiDescriptor, RustField, RustRecord, RustType},
@@ -802,11 +802,11 @@ fn rust_type_size_bytes<'a>(
             let bits = desc
                 .c_long_bits
                 .or_else(|| desc.target_triple.as_deref().and_then(inferred_target_c_long_bits))?;
-            (bits > 0 && bits.is_multiple_of(8)).then_some(bits / 8)
+            is_supported_c_long_bits(bits).then_some(bits / 8)
         }
         RustType::Ptr { .. } => {
             let bits = desc.pointer_width_bits?;
-            (bits > 0 && bits.is_multiple_of(8)).then_some(bits / 8)
+            is_supported_int_bits(bits).then_some(bits / 8)
         }
         RustType::Array { elem, len } => {
             rust_type_size_bytes(elem, desc, bundle, visited)?.checked_mul(*len)

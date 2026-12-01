@@ -60,7 +60,9 @@ where
                 if k.is_empty() || val.is_empty() {
                     return Err(format!("invalid --map `{v}` (empty name in mapping)"));
                 }
-                explicit_maps.insert(k.to_owned(), val.to_owned());
+                if explicit_maps.insert(k.to_owned(), val.to_owned()).is_some() {
+                    return Err(format!("duplicate --map entry for `{k}`"));
+                }
                 Ok(())
             }),
             "--format" => next_val("--format").and_then(|v| match v.as_str() {

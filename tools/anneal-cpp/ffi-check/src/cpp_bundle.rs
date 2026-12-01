@@ -82,6 +82,11 @@ pub struct CppRecord {
     pub is_trivially_copyable: bool,
     pub has_non_trivial_dtor: bool,
     pub dtor_symbol: Option<String>,
+    /// Transitive `mutable` subobject flag (`has_mutable`) emitted by
+    /// `anneal-clang-dump` for `CXXRecordDecl`s. `None` when omitted on a
+    /// C++ record; `const T&` -> Rust `&T` binding fails closed unless
+    /// explicitly `Some(false)`.
+    pub has_mutable: Option<bool>,
     pub bases: Vec<CppBase>,
 }
 
@@ -287,6 +292,7 @@ fn parse_record(v: &Value) -> Result<CppRecord, ParseError> {
         opt_bool(o, "has_non_trivial_dtor", &ctx)?.unwrap_or(false)
     };
     let dtor_symbol = opt_str(o, "dtor_symbol", &ctx)?;
+    let has_mutable = opt_bool(o, "has_mutable", &ctx)?;
 
     let mut bases = Vec::new();
     if let Some(bases_val) = opt_field(o, "bases") {
@@ -329,6 +335,7 @@ fn parse_record(v: &Value) -> Result<CppRecord, ParseError> {
         is_trivially_copyable,
         has_non_trivial_dtor,
         dtor_symbol,
+        has_mutable,
         bases,
     })
 }
