@@ -143,9 +143,9 @@ mod tests {
         R_AARCH64_ADD_ABS_LO12_NC, R_AARCH64_ADR_PREL_PG_HI21, R_AARCH64_CALL26, R_AARCH64_JUMP26,
         R_X86_64_COPY, R_X86_64_GLOB_DAT, R_X86_64_GOTTPOFF, R_X86_64_JUMP_SLOT, R_X86_64_PC32,
         R_X86_64_PLT32, R_X86_64_RELATIVE, R_X86_64_REX_GOTPCRELX, R_X86_64_TLSDESC, SHF_ALLOC,
-        SHF_EXECINSTR, SHF_MERGE, SHF_STRINGS, SHF_WRITE, SHN_XINDEX, SHT_DYNSYM, SHT_LLVM_LTO,
-        SHT_NOTE, SHT_PROGBITS, SHT_RELA, SHT_RELR, SHT_STRTAB, SHT_SYMTAB, SHT_SYMTAB_SHNDX,
-        STB_LOCAL, STT_FUNC, STT_GNU_IFUNC, STT_NOTYPE, STT_SECTION,
+        SHF_EXECINSTR, SHF_MERGE, SHF_STRINGS, SHF_WRITE, SHN_XINDEX, SHT_CREL, SHT_DYNSYM,
+        SHT_LLVM_LTO, SHT_NOTE, SHT_PROGBITS, SHT_REL, SHT_RELA, SHT_RELR, SHT_STRTAB, SHT_SYMTAB,
+        SHT_SYMTAB_SHNDX, STB_LOCAL, STT_FUNC, STT_GNU_IFUNC, STT_NOTYPE, STT_SECTION,
     };
 
     const STB_GLOBAL: u8 = 1;
@@ -5164,5 +5164,1047 @@ mod tests {
                 .any(|f| f.code == "DYNAMIC_TABLE_INVALID"
                     && f.message.contains("exceeds SHT_DYNSYM"))
         );
+    }
+
+    #[test]
+    fn rejects_plt_defined_dynsym_ifunc_fallthrough_nonzero_addend_and_dt_hash_oob() {
+        // 1. PLT32 guard checks: defined/ABS dynsym, .symtab IFUNC fallthrough,
+        // and non-zero semantic addend (r_addend != pc_bias) all fail closed.
+        let run_plt_guard =
+            |dynsym_shndx: u16, add_symtab_ifunc: bool, rela_addend: i64| -> AuditReport {
+                let obj_text = vec![0xe8, 0, 0, 0, 0, 0xc3];
+                let (o_sym, o_str) = encode_symtab(&[
+                    SymSpec {
+                        name: "caller".to_owned(),
+                        bind: STB_GLOBAL,
+                        sym_type: STT_FUNC,
+                        shndx: 1,
+                        value: 0,
+                        size: 6,
+                    },
+                    SymSpec {
+                        name: "ext_fn".to_owned(),
+                        bind: STB_GLOBAL,
+                        sym_type: STT_FUNC,
+                        shndx: 0,
+                        value: 0,
+                        size: 0,
+                    },
+                ]);
+                let obj = build_elf(
+                    ET_REL,
+                    EM_X86_64,
+                    &[],
+                    vec![
+                        SecSpec {
+                            name: ".text".to_owned(),
+                            sh_type: SHT_PROGBITS,
+                            sh_flags: SHF_ALLOC | SHF_EXECINSTR,
+                            sh_addr: 0,
+                            sh_link: 0,
+                            sh_info: 0,
+                            sh_entsize: 0,
+                            data: obj_text.clone(),
+                        },
+                        SecSpec {
+                            name: ".symtab".to_owned(),
+                            sh_type: SHT_SYMTAB,
+                            sh_flags: 0,
+                            sh_addr: 0,
+                            sh_link: 3,
+                            sh_info: 1,
+                            sh_entsize: 24,
+                            data: o_sym,
+                        },
+                        SecSpec {
+                            name: ".strtab".to_owned(),
+                            sh_type: SHT_STRTAB,
+                            sh_flags: 0,
+                            sh_addr: 0,
+                            sh_link: 0,
+                            sh_info: 0,
+                            sh_entsize: 0,
+                            data: o_str,
+                        },
+                        SecSpec {
+                            name: ".rela.text".to_owned(),
+                            sh_type: SHT_RELA,
+                            sh_flags: 0,
+                            sh_addr: 0,
+                            sh_link: 2,
+                            sh_info: 1,
+                            sh_entsize: 24,
+                            data: encode_rela(&[(1, 2, R_X86_64_PLT32, rela_addend)]),
+                        },
+                    ],
+                    &[],
+                );
+                let mut l_text = obj_text;
+                let call_disp = (0x1020i64 + rela_addend - 0x1001) as i32;
+                l_text[1..5].copy_from_slice(&call_disp.to_le_bytes());
+                let mut plt = vec![0xff, 0x25, 0, 0, 0, 0];
+                let plt_disp = (0x3000i64 - (0x1020 + 6)) as i32;
+                plt[2..6].copy_from_slice(&plt_disp.to_le_bytes());
+                let mut l_syms = vec![SymSpec {
+                    name: "caller".to_owned(),
+                    bind: STB_GLOBAL,
+                    sym_type: STT_FUNC,
+                    shndx: 1,
+                    value: 0x1000,
+                    size: 6,
+                }];
+                if add_symtab_ifunc {
+                    l_syms.push(SymSpec {
+                        name: "ext_fn".to_owned(),
+                        bind: STB_GLOBAL,
+                        sym_type: STT_GNU_IFUNC,
+                        shndx: 1,
+                        value: 0x1010,
+                        size: 4,
+                    });
+                }
+                let (l_sym, l_str) = encode_symtab(&l_syms);
+                let (d_sym, d_str) = encode_symtab(&[SymSpec {
+                    name: "ext_fn".to_owned(),
+                    bind: STB_GLOBAL,
+                    sym_type: STT_FUNC,
+                    shndx: dynsym_shndx,
+                    value: if dynsym_shndx == 0 { 0 } else { 0x1010 },
+                    size: 0,
+                }]);
+                let rela_plt = encode_rela(&[(0x3000, 1, R_X86_64_JUMP_SLOT, 0)]);
+                let dyn_bytes = encode_dyn(&[
+                    (5, 0x2160),
+                    (6, 0x2100),
+                    (10, d_str.len() as u64),
+                    (11, 24),
+                    (23, 0x2200),
+                    (2, rela_plt.len() as u64),
+                    (20, 7),
+                    (30, 8),
+                ]);
+                let linked = build_elf(
+                    ET_DYN,
+                    EM_X86_64,
+                    &[
+                        PhdrSpec {
+                            p_type: PT_LOAD,
+                            p_flags: PF_R | PF_X,
+                            p_offset: 0x1000,
+                            p_vaddr: 0x1000,
+                            p_filesz: 0x40,
+                            p_memsz: 0x40,
+                            p_align: 0x1000,
+                        },
+                        PhdrSpec {
+                            p_type: PT_LOAD,
+                            p_flags: PF_R,
+                            p_offset: 0x2000,
+                            p_vaddr: 0x2000,
+                            p_filesz: 0x300,
+                            p_memsz: 0x300,
+                            p_align: 0x1000,
+                        },
+                        PhdrSpec {
+                            p_type: PT_LOAD,
+                            p_flags: PF_R | PF_W,
+                            p_offset: 0x3000,
+                            p_vaddr: 0x3000,
+                            p_filesz: 0x200,
+                            p_memsz: 0x1000,
+                            p_align: 0x1000,
+                        },
+                        PhdrSpec {
+                            p_type: PT_DYNAMIC,
+                            p_flags: PF_R | PF_W,
+                            p_offset: 0x3100,
+                            p_vaddr: 0x3100,
+                            p_filesz: dyn_bytes.len() as u64,
+                            p_memsz: dyn_bytes.len() as u64,
+                            p_align: 8,
+                        },
+                        PhdrSpec {
+                            p_type: PT_GNU_STACK,
+                            p_flags: PF_R | PF_W,
+                            p_offset: 0,
+                            p_vaddr: 0,
+                            p_filesz: 0,
+                            p_memsz: 0,
+                            p_align: 16,
+                        },
+                    ],
+                    vec![
+                        SecSpec {
+                            name: ".text".to_owned(),
+                            sh_type: SHT_PROGBITS,
+                            sh_flags: SHF_ALLOC | SHF_EXECINSTR,
+                            sh_addr: 0x1000,
+                            sh_link: 0,
+                            sh_info: 0,
+                            sh_entsize: 0,
+                            data: l_text,
+                        },
+                        SecSpec {
+                            name: ".plt".to_owned(),
+                            sh_type: SHT_PROGBITS,
+                            sh_flags: SHF_ALLOC | SHF_EXECINSTR,
+                            sh_addr: 0x1020,
+                            sh_link: 0,
+                            sh_info: 0,
+                            sh_entsize: 0,
+                            data: plt,
+                        },
+                        SecSpec {
+                            name: ".got.plt".to_owned(),
+                            sh_type: SHT_PROGBITS,
+                            sh_flags: SHF_ALLOC | SHF_WRITE,
+                            sh_addr: 0x3000,
+                            sh_link: 0,
+                            sh_info: 0,
+                            sh_entsize: 0,
+                            data: vec![0u8; 16],
+                        },
+                        SecSpec {
+                            name: ".dynamic".to_owned(),
+                            sh_type: SHT_PROGBITS,
+                            sh_flags: SHF_ALLOC | SHF_WRITE,
+                            sh_addr: 0x3100,
+                            sh_link: 6,
+                            sh_info: 0,
+                            sh_entsize: 16,
+                            data: dyn_bytes,
+                        },
+                        SecSpec {
+                            name: ".dynsym".to_owned(),
+                            sh_type: SHT_DYNSYM,
+                            sh_flags: SHF_ALLOC,
+                            sh_addr: 0x2100,
+                            sh_link: 6,
+                            sh_info: 1,
+                            sh_entsize: 24,
+                            data: d_sym,
+                        },
+                        SecSpec {
+                            name: ".dynstr".to_owned(),
+                            sh_type: SHT_STRTAB,
+                            sh_flags: SHF_ALLOC,
+                            sh_addr: 0x2160,
+                            sh_link: 0,
+                            sh_info: 0,
+                            sh_entsize: 0,
+                            data: d_str,
+                        },
+                        SecSpec {
+                            name: ".rela.plt".to_owned(),
+                            sh_type: SHT_RELA,
+                            sh_flags: SHF_ALLOC,
+                            sh_addr: 0x2200,
+                            sh_link: 5,
+                            sh_info: 0,
+                            sh_entsize: 24,
+                            data: rela_plt,
+                        },
+                        SecSpec {
+                            name: ".symtab".to_owned(),
+                            sh_type: SHT_SYMTAB,
+                            sh_flags: 0,
+                            sh_addr: 0,
+                            sh_link: 9,
+                            sh_info: 1,
+                            sh_entsize: 24,
+                            data: l_sym,
+                        },
+                        SecSpec {
+                            name: ".strtab".to_owned(),
+                            sh_type: SHT_STRTAB,
+                            sh_flags: 0,
+                            sh_addr: 0,
+                            sh_link: 0,
+                            sh_info: 0,
+                            sh_entsize: 0,
+                            data: l_str,
+                        },
+                    ],
+                    &[
+                        (1, 0x1000),
+                        (2, 0x1020),
+                        (3, 0x3000),
+                        (4, 0x3100),
+                        (5, 0x2100),
+                        (6, 0x2160),
+                        (7, 0x2200),
+                    ],
+                );
+                let manifest = Manifest {
+                    schema_version: 1,
+                    symbols: vec![ManifestSymbol {
+                        name: "caller".to_owned(),
+                        object: Some("p.o".to_owned()),
+                        allow_syscalls: false,
+                    }],
+                };
+                run_single(&linked, "p.o", &obj, &manifest, &AuditConfig::default())
+            };
+
+        assert!(run_plt_guard(0, false, -4).passed());
+        // Defined section shndx (1) and SHN_ABS (0xfff1) fail closed.
+        assert!(run_plt_guard(1, false, -4)
+            .findings
+            .iter()
+            .any(|f| f.code == "X86_DISP32_MISMATCH"));
+        assert!(run_plt_guard(0xfff1, false, -4)
+            .findings
+            .iter()
+            .any(|f| f.code == "X86_DISP32_MISMATCH"));
+        // .symtab STT_GNU_IFUNC cannot fall through to external PLT.
+        assert!(run_plt_guard(0, true, -4)
+            .findings
+            .iter()
+            .any(|f| f.code == "X86_DISP32_MISMATCH"));
+        // Non-zero semantic addend (r_addend = 4 != -4) fails closed.
+        assert!(run_plt_guard(0, false, 4)
+            .findings
+            .iter()
+            .any(|f| f.code == "X86_DISP32_MISMATCH"));
+
+        // 2. DT_HASH with nchain=1, dynsym_count=1, bucket[0]=1 fails closed.
+        let obj_text = vec![0xc3];
+        let (o_sym, o_str) = encode_symtab(&[SymSpec {
+            name: "h".to_owned(),
+            bind: STB_GLOBAL,
+            sym_type: STT_FUNC,
+            shndx: 1,
+            value: 0,
+            size: 1,
+        }]);
+        let obj = build_elf(
+            ET_REL,
+            EM_X86_64,
+            &[],
+            vec![
+                SecSpec {
+                    name: ".text".to_owned(),
+                    sh_type: SHT_PROGBITS,
+                    sh_flags: SHF_ALLOC | SHF_EXECINSTR,
+                    sh_addr: 0,
+                    sh_link: 0,
+                    sh_info: 0,
+                    sh_entsize: 0,
+                    data: obj_text.clone(),
+                },
+                SecSpec {
+                    name: ".symtab".to_owned(),
+                    sh_type: SHT_SYMTAB,
+                    sh_flags: 0,
+                    sh_addr: 0,
+                    sh_link: 3,
+                    sh_info: 1,
+                    sh_entsize: 24,
+                    data: o_sym,
+                },
+                SecSpec {
+                    name: ".strtab".to_owned(),
+                    sh_type: SHT_STRTAB,
+                    sh_flags: 0,
+                    sh_addr: 0,
+                    sh_link: 0,
+                    sh_info: 0,
+                    sh_entsize: 0,
+                    data: o_str,
+                },
+            ],
+            &[],
+        );
+        let (l_sym, l_str) = encode_symtab(&[SymSpec {
+            name: "h".to_owned(),
+            bind: STB_GLOBAL,
+            sym_type: STT_FUNC,
+            shndx: 1,
+            value: 0x1000,
+            size: 1,
+        }]);
+        let (d_sym_full, d_str) = encode_symtab(&[SymSpec {
+            name: "hidden_alias".to_owned(),
+            bind: STB_GLOBAL,
+            sym_type: STT_FUNC,
+            shndx: 1,
+            value: 0x1000,
+            size: 1,
+        }]);
+        // Truncate SHT_DYNSYM to 1 entry, set DT_HASH bucket[0] = 1 (OOB!).
+        let mut bad_hash = Vec::new();
+        for w in [1u32, 1, 1, 0] {
+            bad_hash.extend_from_slice(&w.to_le_bytes());
+        }
+        let dyn_bytes = encode_dyn(&[
+            (4, 0x2200),
+            (5, 0x2160),
+            (6, 0x2100),
+            (10, d_str.len() as u64),
+            (11, 24),
+        ]);
+        let linked = build_elf(
+            ET_DYN,
+            EM_X86_64,
+            &[
+                PhdrSpec {
+                    p_type: PT_LOAD,
+                    p_flags: PF_R | PF_X,
+                    p_offset: 0x1000,
+                    p_vaddr: 0x1000,
+                    p_filesz: 1,
+                    p_memsz: 1,
+                    p_align: 0x1000,
+                },
+                PhdrSpec {
+                    p_type: PT_LOAD,
+                    p_flags: PF_R,
+                    p_offset: 0x2000,
+                    p_vaddr: 0x2000,
+                    p_filesz: 0x300,
+                    p_memsz: 0x300,
+                    p_align: 0x1000,
+                },
+                PhdrSpec {
+                    p_type: PT_LOAD,
+                    p_flags: PF_R | PF_W,
+                    p_offset: 0x3000,
+                    p_vaddr: 0x3000,
+                    p_filesz: 0x100,
+                    p_memsz: 0x100,
+                    p_align: 0x1000,
+                },
+                PhdrSpec {
+                    p_type: PT_DYNAMIC,
+                    p_flags: PF_R | PF_W,
+                    p_offset: 0x3000,
+                    p_vaddr: 0x3000,
+                    p_filesz: dyn_bytes.len() as u64,
+                    p_memsz: dyn_bytes.len() as u64,
+                    p_align: 8,
+                },
+                PhdrSpec {
+                    p_type: PT_GNU_STACK,
+                    p_flags: PF_R | PF_W,
+                    p_offset: 0,
+                    p_vaddr: 0,
+                    p_filesz: 0,
+                    p_memsz: 0,
+                    p_align: 16,
+                },
+            ],
+            vec![
+                SecSpec {
+                    name: ".text".to_owned(),
+                    sh_type: SHT_PROGBITS,
+                    sh_flags: SHF_ALLOC | SHF_EXECINSTR,
+                    sh_addr: 0x1000,
+                    sh_link: 0,
+                    sh_info: 0,
+                    sh_entsize: 0,
+                    data: obj_text,
+                },
+                SecSpec {
+                    name: ".dynsym".to_owned(),
+                    sh_type: SHT_DYNSYM,
+                    sh_flags: SHF_ALLOC,
+                    sh_addr: 0x2100,
+                    sh_link: 4,
+                    sh_info: 1,
+                    sh_entsize: 24,
+                    data: d_sym_full[..24].to_vec(),
+                },
+                SecSpec {
+                    name: ".hidden_tail".to_owned(),
+                    sh_type: SHT_PROGBITS,
+                    sh_flags: SHF_ALLOC,
+                    sh_addr: 0x2118,
+                    sh_link: 0,
+                    sh_info: 0,
+                    sh_entsize: 0,
+                    data: d_sym_full[24..].to_vec(),
+                },
+                SecSpec {
+                    name: ".dynstr".to_owned(),
+                    sh_type: SHT_STRTAB,
+                    sh_flags: SHF_ALLOC,
+                    sh_addr: 0x2160,
+                    sh_link: 0,
+                    sh_info: 0,
+                    sh_entsize: 0,
+                    data: d_str,
+                },
+                SecSpec {
+                    name: ".hash".to_owned(),
+                    sh_type: SHT_PROGBITS,
+                    sh_flags: SHF_ALLOC,
+                    sh_addr: 0x2200,
+                    sh_link: 2,
+                    sh_info: 0,
+                    sh_entsize: 4,
+                    data: bad_hash,
+                },
+                SecSpec {
+                    name: ".dynamic".to_owned(),
+                    sh_type: SHT_PROGBITS,
+                    sh_flags: SHF_ALLOC | SHF_WRITE,
+                    sh_addr: 0x3000,
+                    sh_link: 4,
+                    sh_info: 0,
+                    sh_entsize: 16,
+                    data: dyn_bytes,
+                },
+                SecSpec {
+                    name: ".symtab".to_owned(),
+                    sh_type: SHT_SYMTAB,
+                    sh_flags: 0,
+                    sh_addr: 0,
+                    sh_link: 8,
+                    sh_info: 1,
+                    sh_entsize: 24,
+                    data: l_sym,
+                },
+                SecSpec {
+                    name: ".strtab".to_owned(),
+                    sh_type: SHT_STRTAB,
+                    sh_flags: 0,
+                    sh_addr: 0,
+                    sh_link: 0,
+                    sh_info: 0,
+                    sh_entsize: 0,
+                    data: l_str,
+                },
+            ],
+            &[(1, 0x1000), (2, 0x2100), (3, 0x2118), (4, 0x2160), (5, 0x2200), (6, 0x3000)],
+        );
+        let manifest = Manifest {
+            schema_version: 1,
+            symbols: vec![ManifestSymbol {
+                name: "h".to_owned(),
+                object: Some("h.o".to_owned()),
+                allow_syscalls: false,
+            }],
+        };
+        let r = run_single(&linked, "h.o", &obj, &manifest, &AuditConfig::default());
+        assert!(r
+            .findings
+            .iter()
+            .any(|f| f.code == "DYNAMIC_TABLE_INVALID" && f.message.contains("DT_HASH entry 1")));
+    }
+
+    #[test]
+    fn negative_controls_cover_remaining_finding_codes_and_x86_mapping_alias() {
+        let (clean_x86, obj_x86, manifest_x86) = build_x86_fixture(&X86FixtureOpts::default());
+        let (_clean_a64, obj_a64, _manifest_a64) =
+            build_aarch64_fixture(&AArch64FixtureOpts::default());
+
+        // 1. MANIFEST_INVALID (bad schema_version and empty symbols).
+        let bad_ver = Manifest { schema_version: 99, symbols: manifest_x86.symbols.clone() };
+        assert!(run_single(&clean_x86, "unit.o", &obj_x86, &bad_ver, &AuditConfig::default())
+            .findings
+            .iter()
+            .any(|f| f.code == "MANIFEST_INVALID"));
+        let empty_m = Manifest { schema_version: 1, symbols: vec![] };
+        assert!(run_single(&clean_x86, "unit.o", &obj_x86, &empty_m, &AuditConfig::default())
+            .findings
+            .iter()
+            .any(|f| f.code == "MANIFEST_INVALID"));
+
+        // 2. OBJECT_ARCH_MISMATCH (AArch64 .o against x86-64 linked binary).
+        assert!(run_single(&clean_x86, "a64.o", &obj_a64, &manifest_x86, &AuditConfig::default())
+            .findings
+            .iter()
+            .any(|f| f.code == "OBJECT_ARCH_MISMATCH"));
+
+        // 3. SYMBOL_MISSING_IN_OBJECT and SYMBOL_AMBIGUOUS_IN_OBJECT.
+        let missing_m = Manifest {
+            schema_version: 1,
+            symbols: vec![ManifestSymbol {
+                name: "no_such_fn".to_owned(),
+                object: Some("unit.o".to_owned()),
+                allow_syscalls: false,
+            }],
+        };
+        assert!(run_single(&clean_x86, "unit.o", &obj_x86, &missing_m, &AuditConfig::default())
+            .findings
+            .iter()
+            .any(|f| f.code == "SYMBOL_MISSING_IN_OBJECT"));
+        let ambig_m = Manifest {
+            schema_version: 1,
+            symbols: vec![ManifestSymbol {
+                name: "foo".to_owned(),
+                object: None,
+                allow_syscalls: false,
+            }],
+        };
+        let r_ambig = audit_elf(
+            &clean_x86,
+            &[
+                ObjectInput { label: "a.o".to_owned(), bytes: &obj_x86 },
+                ObjectInput { label: "b.o".to_owned(), bytes: &obj_x86 },
+            ],
+            &ambig_m,
+            &AuditConfig::default(),
+        )
+        .expect("parses ambiguous inputs");
+        assert!(r_ambig.findings.iter().any(|f| f.code == "SYMBOL_AMBIGUOUS_IN_OBJECT"));
+
+        // 4. Minimal x86-64 negative scenarios for remaining finding codes.
+        let make_min_obj = |obj_sym_size: u64,
+                            relas: &[(u64, u32, u32, i64)],
+                            extra_rel_sec: Option<u32>|
+         -> Vec<u8> {
+            let text = vec![0x48, 0x8d, 0x05, 0, 0, 0, 0, 0xc3];
+            let ro = b"RO_CHECK".to_vec();
+            let (os, ostr) = encode_symtab(&[
+                SymSpec {
+                    name: "f".to_owned(),
+                    bind: STB_GLOBAL,
+                    sym_type: STT_FUNC,
+                    shndx: 1,
+                    value: 0,
+                    size: obj_sym_size,
+                },
+                SymSpec {
+                    name: "k".to_owned(),
+                    bind: STB_GLOBAL,
+                    sym_type: STT_OBJECT,
+                    shndx: 2,
+                    value: 0,
+                    size: ro.len() as u64,
+                },
+            ]);
+            let mut secs = vec![
+                SecSpec {
+                    name: ".text".to_owned(),
+                    sh_type: SHT_PROGBITS,
+                    sh_flags: SHF_ALLOC | SHF_EXECINSTR,
+                    sh_addr: 0,
+                    sh_link: 0,
+                    sh_info: 0,
+                    sh_entsize: 0,
+                    data: text,
+                },
+                SecSpec {
+                    name: ".rodata".to_owned(),
+                    sh_type: SHT_PROGBITS,
+                    sh_flags: SHF_ALLOC,
+                    sh_addr: 0,
+                    sh_link: 0,
+                    sh_info: 0,
+                    sh_entsize: 0,
+                    data: ro,
+                },
+                SecSpec {
+                    name: ".symtab".to_owned(),
+                    sh_type: SHT_SYMTAB,
+                    sh_flags: 0,
+                    sh_addr: 0,
+                    sh_link: 4,
+                    sh_info: 1,
+                    sh_entsize: 24,
+                    data: os,
+                },
+                SecSpec {
+                    name: ".strtab".to_owned(),
+                    sh_type: SHT_STRTAB,
+                    sh_flags: 0,
+                    sh_addr: 0,
+                    sh_link: 0,
+                    sh_info: 0,
+                    sh_entsize: 0,
+                    data: ostr,
+                },
+                SecSpec {
+                    name: ".rela.text".to_owned(),
+                    sh_type: SHT_RELA,
+                    sh_flags: 0,
+                    sh_addr: 0,
+                    sh_link: 3,
+                    sh_info: 1,
+                    sh_entsize: 24,
+                    data: encode_rela(relas),
+                },
+            ];
+            if let Some(sh_type) = extra_rel_sec {
+                secs.push(SecSpec {
+                    name: ".rel.text".to_owned(),
+                    sh_type,
+                    sh_flags: 0,
+                    sh_addr: 0,
+                    sh_link: 3,
+                    sh_info: 1,
+                    sh_entsize: if sh_type == SHT_REL { 16 } else { 0 },
+                    data: vec![0u8; 16],
+                });
+            }
+            build_elf(ET_REL, EM_X86_64, &[], secs, &[])
+        };
+
+        let make_min_linked = |text_flags: u32,
+                               ro_flags: u32,
+                               linked_sym_size: Option<u64>,
+                               dup_gnu_stack: bool,
+                               bad_stack_sizes: bool,
+                               add_x86_dollar_x: bool|
+         -> Vec<u8> {
+            let mut text = vec![0x48, 0x8d, 0x05, 0, 0, 0, 0, 0xc3];
+            let disp = (0x2000i64 - 4 - 0x1003) as i32;
+            text[3..7].copy_from_slice(&disp.to_le_bytes());
+            let ro = b"RO_CHECK".to_vec();
+            let mut lsyms = vec![SymSpec {
+                name: "k".to_owned(),
+                bind: STB_GLOBAL,
+                sym_type: STT_OBJECT,
+                shndx: 2,
+                value: 0x2000,
+                size: ro.len() as u64,
+            }];
+            if let Some(sz) = linked_sym_size {
+                lsyms.push(SymSpec {
+                    name: "f".to_owned(),
+                    bind: STB_GLOBAL,
+                    sym_type: STT_FUNC,
+                    shndx: 1,
+                    value: 0x1000,
+                    size: sz,
+                });
+            }
+            if add_x86_dollar_x {
+                lsyms.push(SymSpec {
+                    name: "$x".to_owned(),
+                    bind: STB_GLOBAL,
+                    sym_type: STT_NOTYPE,
+                    shndx: 1,
+                    value: 0x1000,
+                    size: 0,
+                });
+            }
+            let (ls, lstr) = encode_symtab(&lsyms);
+            let mut phdrs = vec![
+                PhdrSpec {
+                    p_type: PT_LOAD,
+                    p_flags: text_flags,
+                    p_offset: 0x1000,
+                    p_vaddr: 0x1000,
+                    p_filesz: 8,
+                    p_memsz: 8,
+                    p_align: 0x1000,
+                },
+                PhdrSpec {
+                    p_type: PT_LOAD,
+                    p_flags: ro_flags,
+                    p_offset: 0x2000,
+                    p_vaddr: 0x2000,
+                    p_filesz: 8,
+                    p_memsz: 8,
+                    p_align: 0x1000,
+                },
+                PhdrSpec {
+                    p_type: PT_GNU_STACK,
+                    p_flags: PF_R | PF_W,
+                    p_offset: 0,
+                    p_vaddr: 0,
+                    p_filesz: 0,
+                    p_memsz: 0,
+                    p_align: 16,
+                },
+            ];
+            if dup_gnu_stack {
+                phdrs.push(PhdrSpec {
+                    p_type: PT_GNU_STACK,
+                    p_flags: PF_R | PF_W,
+                    p_offset: 0,
+                    p_vaddr: 0,
+                    p_filesz: 0,
+                    p_memsz: 0,
+                    p_align: 16,
+                });
+            }
+            let mut secs = vec![
+                SecSpec {
+                    name: ".text".to_owned(),
+                    sh_type: SHT_PROGBITS,
+                    sh_flags: SHF_ALLOC | SHF_EXECINSTR,
+                    sh_addr: 0x1000,
+                    sh_link: 0,
+                    sh_info: 0,
+                    sh_entsize: 0,
+                    data: text,
+                },
+                SecSpec {
+                    name: ".rodata".to_owned(),
+                    sh_type: SHT_PROGBITS,
+                    sh_flags: SHF_ALLOC,
+                    sh_addr: 0x2000,
+                    sh_link: 0,
+                    sh_info: 0,
+                    sh_entsize: 0,
+                    data: ro,
+                },
+                SecSpec {
+                    name: ".symtab".to_owned(),
+                    sh_type: SHT_SYMTAB,
+                    sh_flags: 0,
+                    sh_addr: 0,
+                    sh_link: 4,
+                    sh_info: 1,
+                    sh_entsize: 24,
+                    data: ls,
+                },
+                SecSpec {
+                    name: ".strtab".to_owned(),
+                    sh_type: SHT_STRTAB,
+                    sh_flags: 0,
+                    sh_addr: 0,
+                    sh_link: 0,
+                    sh_info: 0,
+                    sh_entsize: 0,
+                    data: lstr,
+                },
+            ];
+            if bad_stack_sizes {
+                secs.push(SecSpec {
+                    name: ".stack_sizes".to_owned(),
+                    sh_type: SHT_PROGBITS,
+                    sh_flags: 0,
+                    sh_addr: 0,
+                    sh_link: 0,
+                    sh_info: 0,
+                    sh_entsize: 0,
+                    data: vec![0x01, 0x02, 0x03],
+                });
+            }
+            build_elf(ET_DYN, EM_X86_64, &phdrs, secs, &[(1, 0x1000), (2, 0x2000)])
+        };
+
+        let mf = Manifest {
+            schema_version: 1,
+            symbols: vec![ManifestSymbol {
+                name: "f".to_owned(),
+                object: Some("m.o".to_owned()),
+                allow_syscalls: false,
+            }],
+        };
+        let ok_obj = make_min_obj(8, &[(3, 2, R_X86_64_PC32, -4)], None);
+        let ok_linked = make_min_linked(PF_R | PF_X, PF_R, Some(8), false, false, false);
+        assert!(run_single(&ok_linked, "m.o", &ok_obj, &mf, &AuditConfig::default()).passed());
+
+        // RELOC_UNALLOWLISTED (x86-64 R_X86_64_32S = 11).
+        let unallow_obj = make_min_obj(8, &[(3, 2, 11, -4)], None);
+        assert!(run_single(&ok_linked, "m.o", &unallow_obj, &mf, &AuditConfig::default())
+            .findings
+            .iter()
+            .any(|f| f.code == "RELOC_UNALLOWLISTED"));
+
+        // RELOC_OUT_OF_BOUNDS (patch window crosses 8-byte end).
+        let oob_obj = make_min_obj(8, &[(6, 2, R_X86_64_PC32, -4)], None);
+        assert!(run_single(&ok_linked, "m.o", &oob_obj, &mf, &AuditConfig::default())
+            .findings
+            .iter()
+            .any(|f| f.code == "RELOC_OUT_OF_BOUNDS"));
+
+        // RELOC_OVERLAP (two overlapping 4B patch windows).
+        let ov_obj = make_min_obj(8, &[(2, 2, R_X86_64_PC32, -4), (3, 2, R_X86_64_PC32, -4)], None);
+        assert!(run_single(&ok_linked, "m.o", &ov_obj, &mf, &AuditConfig::default())
+            .findings
+            .iter()
+            .any(|f| f.code == "RELOC_OVERLAP"));
+
+        // UNSUPPORTED_RELOC_SECTION (both SHT_REL and SHT_CREL).
+        let rel_obj = make_min_obj(8, &[(3, 2, R_X86_64_PC32, -4)], Some(SHT_REL));
+        assert!(run_single(&ok_linked, "m.o", &rel_obj, &mf, &AuditConfig::default())
+            .findings
+            .iter()
+            .any(|f| f.code == "UNSUPPORTED_RELOC_SECTION"));
+        let crel_obj = make_min_obj(8, &[(3, 2, R_X86_64_PC32, -4)], Some(SHT_CREL));
+        assert!(run_single(&ok_linked, "m.o", &crel_obj, &mf, &AuditConfig::default())
+            .findings
+            .iter()
+            .any(|f| f.code == "UNSUPPORTED_RELOC_SECTION"));
+
+        // SYMBOL_INVALID_IN_OBJECT (zero-size symbol in .o).
+        let zero_obj = make_min_obj(0, &[], None);
+        assert!(run_single(&ok_linked, "m.o", &zero_obj, &mf, &AuditConfig::default())
+            .findings
+            .iter()
+            .any(|f| f.code == "SYMBOL_INVALID_IN_OBJECT"));
+
+        // SYMBOL_MISSING_IN_LINKED & SYMBOL_SIZE_MISMATCH.
+        let no_sym_linked = make_min_linked(PF_R | PF_X, PF_R, None, false, false, false);
+        assert!(run_single(&no_sym_linked, "m.o", &ok_obj, &mf, &AuditConfig::default())
+            .findings
+            .iter()
+            .any(|f| f.code == "SYMBOL_MISSING_IN_LINKED"));
+        let bad_sz_linked = make_min_linked(PF_R | PF_X, PF_R, Some(16), false, false, false);
+        assert!(run_single(&bad_sz_linked, "m.o", &ok_obj, &mf, &AuditConfig::default())
+            .findings
+            .iter()
+            .any(|f| f.code == "SYMBOL_SIZE_MISMATCH"));
+
+        // SYMBOL_NOT_RX (non-exec text segment) and RODATA_NOT_READONLY.
+        let non_rx = make_min_linked(PF_R, PF_R, Some(8), false, false, false);
+        assert!(run_single(&non_rx, "m.o", &ok_obj, &mf, &AuditConfig::default())
+            .findings
+            .iter()
+            .any(|f| f.code == "SYMBOL_NOT_RX"));
+        let rw_ro = make_min_linked(PF_R | PF_X, PF_R | PF_W, Some(8), false, false, false);
+        assert!(run_single(&rw_ro, "m.o", &ok_obj, &mf, &AuditConfig::default())
+            .findings
+            .iter()
+            .any(|f| f.code == "RODATA_NOT_READONLY"));
+
+        // RELRO_MISSING, STACK_SIZES_MISSING, STACK_SIZES_PARSE_ERROR,
+        // GNU_STACK_DUPLICATE, and x86 `$x` ICF_ALIASING.
+        let req_cfg = AuditConfig {
+            require_relro: true,
+            max_stack_bytes: Some(64),
+            ..AuditConfig::default()
+        };
+        let r_req = run_single(&ok_linked, "m.o", &ok_obj, &mf, &req_cfg);
+        assert!(r_req.findings.iter().any(|f| f.code == "RELRO_MISSING"));
+        assert!(r_req.findings.iter().any(|f| f.code == "STACK_SIZES_MISSING"));
+
+        let bad_ss_linked = make_min_linked(PF_R | PF_X, PF_R, Some(8), true, true, true);
+        let r_ss = run_single(&bad_ss_linked, "m.o", &ok_obj, &mf, &AuditConfig::default());
+        assert!(r_ss.findings.iter().any(|f| f.code == "GNU_STACK_DUPLICATE"));
+        assert!(r_ss.findings.iter().any(|f| f.code == "STACK_SIZES_PARSE_ERROR"));
+        assert!(r_ss.findings.iter().any(|f| f.code == "ICF_ALIASING"));
+
+        // 5. AArch64 RELOC_UNALLOWLISTED (R_AARCH64_ABS64 = 257).
+        let a64_code = 0xd65f_03c0u32.to_le_bytes().to_vec();
+        let (a_os, a_ostr) = encode_symtab(&[SymSpec {
+            name: "f64".to_owned(),
+            bind: STB_GLOBAL,
+            sym_type: STT_FUNC,
+            shndx: 1,
+            value: 0,
+            size: 4,
+        }]);
+        let a64_obj = build_elf(
+            ET_REL,
+            EM_AARCH64,
+            &[],
+            vec![
+                SecSpec {
+                    name: ".text".to_owned(),
+                    sh_type: SHT_PROGBITS,
+                    sh_flags: SHF_ALLOC | SHF_EXECINSTR,
+                    sh_addr: 0,
+                    sh_link: 0,
+                    sh_info: 0,
+                    sh_entsize: 0,
+                    data: a64_code.clone(),
+                },
+                SecSpec {
+                    name: ".symtab".to_owned(),
+                    sh_type: SHT_SYMTAB,
+                    sh_flags: 0,
+                    sh_addr: 0,
+                    sh_link: 3,
+                    sh_info: 1,
+                    sh_entsize: 24,
+                    data: a_os,
+                },
+                SecSpec {
+                    name: ".strtab".to_owned(),
+                    sh_type: SHT_STRTAB,
+                    sh_flags: 0,
+                    sh_addr: 0,
+                    sh_link: 0,
+                    sh_info: 0,
+                    sh_entsize: 0,
+                    data: a_ostr,
+                },
+                SecSpec {
+                    name: ".rela.text".to_owned(),
+                    sh_type: SHT_RELA,
+                    sh_flags: 0,
+                    sh_addr: 0,
+                    sh_link: 2,
+                    sh_info: 1,
+                    sh_entsize: 24,
+                    data: encode_rela(&[(0, 1, 257, 0)]),
+                },
+            ],
+            &[],
+        );
+        let (a_ls, a_lstr) = encode_symtab(&[SymSpec {
+            name: "f64".to_owned(),
+            bind: STB_GLOBAL,
+            sym_type: STT_FUNC,
+            shndx: 1,
+            value: 0x1_0000,
+            size: 4,
+        }]);
+        let a64_linked = build_elf(
+            ET_DYN,
+            EM_AARCH64,
+            &[
+                PhdrSpec {
+                    p_type: PT_LOAD,
+                    p_flags: PF_R | PF_X,
+                    p_offset: 0x1_0000,
+                    p_vaddr: 0x1_0000,
+                    p_filesz: 4,
+                    p_memsz: 4,
+                    p_align: 0x1_0000,
+                },
+                PhdrSpec {
+                    p_type: PT_GNU_STACK,
+                    p_flags: PF_R | PF_W,
+                    p_offset: 0,
+                    p_vaddr: 0,
+                    p_filesz: 0,
+                    p_memsz: 0,
+                    p_align: 16,
+                },
+            ],
+            vec![
+                SecSpec {
+                    name: ".text".to_owned(),
+                    sh_type: SHT_PROGBITS,
+                    sh_flags: SHF_ALLOC | SHF_EXECINSTR,
+                    sh_addr: 0x1_0000,
+                    sh_link: 0,
+                    sh_info: 0,
+                    sh_entsize: 0,
+                    data: a64_code,
+                },
+                SecSpec {
+                    name: ".symtab".to_owned(),
+                    sh_type: SHT_SYMTAB,
+                    sh_flags: 0,
+                    sh_addr: 0,
+                    sh_link: 3,
+                    sh_info: 1,
+                    sh_entsize: 24,
+                    data: a_ls,
+                },
+                SecSpec {
+                    name: ".strtab".to_owned(),
+                    sh_type: SHT_STRTAB,
+                    sh_flags: 0,
+                    sh_addr: 0,
+                    sh_link: 0,
+                    sh_info: 0,
+                    sh_entsize: 0,
+                    data: a_lstr,
+                },
+            ],
+            &[(1, 0x1_0000)],
+        );
+        let a64_mf = Manifest {
+            schema_version: 1,
+            symbols: vec![ManifestSymbol {
+                name: "f64".to_owned(),
+                object: Some("a.o".to_owned()),
+                allow_syscalls: false,
+            }],
+        };
+        assert!(run_single(&a64_linked, "a.o", &a64_obj, &a64_mf, &AuditConfig::default())
+            .findings
+            .iter()
+            .any(|f| f.code == "RELOC_UNALLOWLISTED"));
     }
 }

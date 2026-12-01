@@ -56,10 +56,12 @@ Short aliases: `-o` (`--object`), `-m` (`--manifest`), `-s` (`--symbol`).
 ## Exit Codes
 
 - `0`: Audit passed (`verdict == "PASS"`, zero findings).
-- `1`: CLI usage, I/O, manifest, or top-level ELF header/section parse error.
+- `1`: CLI usage, I/O, manifest JSON syntax error, or top-level ELF
+  header/section parse error.
 - `2`: Audit completed with one or more findings (`verdict == "FAIL"`),
-  including malformed `PT_DYNAMIC`, `PT_GNU_PROPERTY`, or `.stack_sizes`
-  tables.
+  including `MANIFEST_INVALID` (unsupported `schema_version`, empty or
+  duplicate `symbols`) and malformed `PT_DYNAMIC`, `PT_GNU_PROPERTY`, or
+  `.stack_sizes` tables.
 
 ## Checks & Threat-Model Limits
 
@@ -88,5 +90,8 @@ Short aliases: `-o` (`--object`), `-m` (`--manifest`), `-s` (`--symbol`).
   and covering `PT_DYNAMIC` and `.got`), strict `PT_GNU_PROPERTY` CET/BTI/PAC
   notes, and optional `.stack_sizes` bounds.
 - **Limits:** `anneal-postlink` validates linked ELF64 artifacts statically; it
-  does not prove semantic equivalence of unverified external DSO callees or
-  prevent host-level runtime memory tampering outside ELF loader semantics.
+  does not prove semantic equivalence of unverified external DSO callees, does
+  not separately validate relocation-free intra-section references between
+  symbols in the same input section (relying on linker section rigidity), and
+  does not prevent host-level runtime memory tampering outside ELF loader
+  semantics.

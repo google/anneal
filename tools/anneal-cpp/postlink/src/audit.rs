@@ -26,8 +26,8 @@ use crate::{
         R_X86_64_GLOB_DAT, R_X86_64_GOTPCREL, R_X86_64_GOTPCRELX, R_X86_64_GOTTPOFF,
         R_X86_64_JUMP_SLOT, R_X86_64_PC32, R_X86_64_PLT32, R_X86_64_RELATIVE,
         R_X86_64_REX_GOTPCRELX, SHF_ALLOC, SHF_COMPRESSED, SHF_EXECINSTR, SHF_MERGE, SHF_STRINGS,
-        SHF_WRITE, SHT_LLVM_LTO, SHT_PROGBITS, SHT_REL, SHT_RELR, STB_LOCAL, STT_FILE, STT_FUNC,
-        STT_GNU_IFUNC, STT_SECTION, STV_HIDDEN, STV_INTERNAL, STV_PROTECTED,
+        SHF_WRITE, SHN_UNDEF, SHT_CREL, SHT_LLVM_LTO, SHT_PROGBITS, SHT_REL, SHT_RELR, STB_LOCAL,
+        STT_FILE, STT_FUNC, STT_GNU_IFUNC, STT_SECTION, STV_HIDDEN, STV_INTERNAL, STV_PROTECTED,
     },
     x86_len::rip_rel_pc_bias,
 };
@@ -853,9 +853,10 @@ fn audit_one_symbol(
         return sym_fail(&entry.name, obj_label, None, obj_sym.st_size);
     }
 
-    // Reject SHT_REL / SHT_RELR targeting this object code section.
+    // Reject SHT_REL / SHT_RELR / SHT_CREL targeting this object code section.
     for sh in &obj.shdrs {
-        if (sh.sh_type == SHT_REL || sh.sh_type == SHT_RELR) && sh.sh_info as usize == obj_sec_idx {
+        if matches!(sh.sh_type, SHT_REL | SHT_RELR | SHT_CREL) && sh.sh_info as usize == obj_sec_idx
+        {
             push_finding(
                 findings,
                 "UNSUPPORTED_RELOC_SECTION",
@@ -1015,7 +1016,7 @@ fn audit_one_symbol(
             || other.name.is_empty()
             || other.name == entry.name
             || matches!(other.sym_type(), STT_SECTION | STT_FILE)
-            || is_mapping_symbol(&other.name)
+            || (linked.header.arch == Arch::AArch64 && is_mapping_symbol(&other.name))
         {
             continue;
         }
@@ -1860,9 +1861,21 @@ fn verify_x86_code_or_data_target(
         return;
     }
 
-    // Allow external dynamic PLT call strictly for undefined external symbols,
-    // verifying eager runtime binding via PT_DYNAMIC JUMP_SLOT/GLOB_DAT.
-    if r.r_type == R_X86_64_PLT32 && !target_sym.is_defined() && !target_sym.name.is_empty() {
+    // Allow external dynamic PLT call strictly for truly undefined external
+    // symbols (not defined in `.symtab`/`.dynsym` as IFUNC/duplicate/ABS) at
+    // zero semantic offset (`r.r_addend == pc_bias`), verifying eager runtime
+    // binding via PT_DYNAMIC JUMP_SLOT/GLOB_DAT.
+    let linked_defines_sym = linked
+        .symbols
+        .iter()
+        .chain(linked.dynsyms.iter())
+        .any(|s| s.st_shndx != SHN_UNDEF && s.name == target_sym.name);
+    if r.r_type == R_X86_64_PLT32
+        && !target_sym.is_defined()
+        && !target_sym.name.is_empty()
+        && !linked_defines_sym
+        && r.r_addend == pc_bias
+    {
         if verify_x86_plt_stub(linked, dyn_info, target_base, &target_sym.name) {
             return;
         }
@@ -1962,6 +1975,7 @@ fn verify_x86_plt_stub(
     };
     dr.r_offset == slot_va
         && dr.r_addend == 0
+        && u32::from(dsym.st_shndx) == SHN_UNDEF
         && dsym.name.as_deref() == Some(target_name)
         && dsym.bind() != STB_LOCAL
         && dsym.sym_type() != STT_GNU_IFUNC

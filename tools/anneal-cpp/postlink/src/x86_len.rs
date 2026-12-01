@@ -299,3 +299,26 @@ fn add_imm(
     let end = pos.checked_add(imm_len)?;
     (end <= code.len()).then_some((end, rip_off))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::rip_rel_pc_bias;
+
+    #[test]
+    fn decodes_rip_rel_pc_bias_and_fails_closed() {
+        // `lea rax, [rip+disp32]; ret` -> disp32 at +3, bias -4.
+        let lea = [0x48, 0x8d, 0x05, 0, 0, 0, 0, 0xc3];
+        assert_eq!(rip_rel_pc_bias(&lea, 3), Some(-4));
+        // `cmpb $1, [rip+disp32]; ret` -> disp32 at +2, trailing imm8 -> -5.
+        let cmpb = [0x80, 0x3d, 0, 0, 0, 0, 0x01, 0xc3];
+        assert_eq!(rip_rel_pc_bias(&cmpb, 2), Some(-5));
+        // `cmpl $0x12345678, [rip+disp32]; ret` -> trailing imm32 -> -8.
+        let cmpl = [0x81, 0x3d, 0, 0, 0, 0, 0x78, 0x56, 0x34, 0x12, 0xc3];
+        assert_eq!(rip_rel_pc_bias(&cmpl, 2), Some(-8));
+        // Misaligned offset inside instruction fails closed.
+        assert_eq!(rip_rel_pc_bias(&lea, 2), None);
+        // 0x67 address-size override fails closed.
+        let addr_override = [0x67, 0x48, 0x8d, 0x05, 0, 0, 0, 0, 0xc3];
+        assert_eq!(rip_rel_pc_bias(&addr_override, 4), None);
+    }
+}

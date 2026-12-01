@@ -56,6 +56,7 @@ pub const SHT_REL: u32 = 9;
 pub const SHT_DYNSYM: u32 = 11;
 pub const SHT_SYMTAB_SHNDX: u32 = 18;
 pub const SHT_RELR: u32 = 19;
+pub const SHT_CREL: u32 = 0x4000_0014;
 pub const SHT_LLVM_LTO: u32 = 0x6fff_4c0c;
 
 pub const SHF_WRITE: u64 = 0x1;
@@ -925,16 +926,10 @@ impl<'a> Elf64<'a> {
                 let dynsym_count = dynsym_sh.sh_size / (ELF64_SYM_SIZE as u64);
                 dynsym_sec_size = Some(dynsym_sh.sh_size);
 
-                // Bound `SHT_DYNSYM` entry count against `DT_HASH` (`nchain`)
-                // and `DT_GNU_HASH` so truncated section headers fail closed.
+                // Bound `SHT_DYNSYM` entry count against `DT_HASH` (`nchain`,
+                // `bucket[]`, and `chain[]`) and `DT_GNU_HASH`.
                 if let Some(hash_va) = dt_hash {
-                    let (hdr, _) = self.va_to_segment_slice(hash_va, 8)?;
-                    let nchain = u64::from(read_u32(hdr, 4)?);
-                    if dynsym_count < nchain {
-                        return Err(format!(
-                            "SHT_DYNSYM count {dynsym_count} is truncated below DT_HASH nchain {nchain}"
-                        ));
-                    }
+                    self.validate_sysv_hash(hash_va, dynsym_count)?;
                 }
                 if let Some(ghash_va) = dt_gnu_hash {
                     let min_syms = self.gnu_hash_min_dynsym_count(ghash_va)?;
@@ -1169,6 +1164,35 @@ impl<'a> Elf64<'a> {
             Some(SHT_SYMTAB) => &self.symbols,
             _ => &[],
         }
+    }
+
+    /// Validate a SysV `DT_HASH` table (`nbuckets`, `nchain`, `bucket[]`,
+    /// `chain[]`) against `SHT_DYNSYM` count so truncated section headers
+    /// cannot hide symbols reachable by `ld.so`.
+    fn validate_sysv_hash(&self, hash_va: u64, dynsym_count: u64) -> Result<(), String> {
+        let (hdr, _) = self.va_to_segment_slice(hash_va, 8)?;
+        let nbuckets = u64::from(read_u32(hdr, 0)?);
+        let nchain = u64::from(read_u32(hdr, 4)?);
+        if dynsym_count < nchain {
+            return Err(format!(
+                "SHT_DYNSYM count {dynsym_count} is truncated below DT_HASH nchain {nchain}"
+            ));
+        }
+        let total_words = nbuckets.checked_add(nchain).ok_or("DT_HASH word count overflow")?;
+        let table_bytes = total_words
+            .checked_mul(4)
+            .and_then(|b| b.checked_add(8))
+            .ok_or("DT_HASH byte size overflow")?;
+        let (table, _) = self.va_to_segment_slice(hash_va, table_bytes)?;
+        for chunk in table[8..].as_chunks::<4>().0 {
+            let idx = u64::from(u32::from_le_bytes(*chunk));
+            if idx != 0 && (idx >= dynsym_count || idx >= nchain) {
+                return Err(format!(
+                    "DT_HASH entry {idx} exceeds SHT_DYNSYM count {dynsym_count} / nchain {nchain}"
+                ));
+            }
+        }
+        Ok(())
     }
 
     /// Compute the minimum `DT_SYMTAB` entry count implied by `DT_GNU_HASH`.
