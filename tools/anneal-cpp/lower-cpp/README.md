@@ -138,11 +138,16 @@ validation, rather than trusting excluded-tool output directly.
 - Blocks unreachable from the entry are pruned. Falling off the end of a
   non-`void` function becomes `unreachable`. A discarded `void()` (what a
   disabled assertion macro can expand to) emits nothing.
-- A record whose definition cannot be lowered (for example, one with a
-  function-pointer field) is left out of `records` when the program only
-  names it as a pointee, as in the signature of an externalized callee. Any
-  by-value use, field access, or pointer arithmetic on it is still rejected,
-  and a polymorphic record is always rejected.
+- A non-polymorphic record whose definition cannot be lowered (for example,
+  one with a function-pointer field), a `union`, or a record transitively
+  containing an inline by-value union or unlowerable field/base subobject is
+  left out of `records` as opaque when the program only names it behind
+  nullable pointers, as in the signature of an externalized callee. Any
+  by-value use, field access, reference binding, `addrOf`/`ptrCast` target
+  dependency, or pointer arithmetic on such a record fails closed with
+  `UnsupportedConstruct`, and a polymorphic record is always rejected.
+- `restrict`-qualified pointer types fail closed in `lower_ty` with
+  `UnsupportedConstruct` (matching `CppTy.noRestrict`).
 
 ## Output
 
@@ -172,8 +177,20 @@ as ordinary monomorphic functions and records named by their mangled symbols.
   nothing (or zero-fill under value-initialization), and trivial copy and move
   constructors and assignment operators copy the object representation.
 - **References** are pointers with `CppSignature.paramNonNull` set for
-  reference parameters and `this`. Every use of a reference dereferences it,
-  and binding one takes the address of the referent.
+  reference parameters and `this`. Every use of a reference (including C++
+  reference data members) dereferences it, and binding one (in declarations,
+  constructor member initializers, or aggregate initializer lists) takes the
+  address of the referent and treats aliased referents as memory in SSENF.
+- **C++ lvalue expressions & library builtins.** Prefix `++`/`--`, compound
+  assignment, assignment, comma, conditional (`?:`), user-defined reference
+  conversions, and pointer-qualification-only no-op casts are lowered as
+  lvalues (with pointer chains pinned before mutating stores so re-reads and
+  reference bindings designate the original object). Standard-library
+  reference-cast builtins (`std::move`, `std::forward`,
+  `std::move_if_noexcept`, `std::as_const`) and `std::addressof` /
+  `std::__addressof` lower directly (preserving `addrOf` dereference checks
+  even when discarded); unrecognized compiler builtins fail closed with
+  `UnsupportedConstruct`.
 - **Lifetimes.** As in C, every block scope ends the lifetimes of its locals;
   an object with a non-trivial destructor first gets a destructor call. A
   `goto` while an object with a non-trivial destructor is live is rejected.

@@ -18,6 +18,24 @@ pub use self::writes::{collect_written_vars_expr, collect_written_vars_stmt};
 /// that decay to pointers, and glvalues bound to C++ references or implicit
 /// object parameters.
 pub fn collect_escaped(e: &RawExpr, out: &mut HashSet<u32>) {
+    collect_escaped_inner(e, None, out);
+}
+
+/// Like [`collect_escaped`], also marking local variables bound to C++
+/// reference fields in aggregate initializer lists.
+pub fn collect_escaped_with_ref_fields(
+    e: &RawExpr,
+    record_named_ref_fields: &HashMap<String, Vec<bool>>,
+    out: &mut HashSet<u32>,
+) {
+    collect_escaped_inner(e, Some(record_named_ref_fields), out);
+}
+
+fn collect_escaped_inner(
+    e: &RawExpr,
+    record_named_ref_fields: Option<&HashMap<String, Vec<bool>>>,
+    out: &mut HashSet<u32>,
+) {
     match &e.kind {
         // `local_array[i]` decays the array only to index it; that is not an
         // escape of its address.
@@ -27,14 +45,32 @@ pub fn collect_escaped(e: &RawExpr, out: &mut HashSet<u32>) {
             {
                 // Skip only the decay itself: `sub` may still escape locals
                 // (a reference-returning call, a nested subscript, ...).
-                collect_escaped(sub, out);
-                collect_escaped(idx, out);
+                collect_escaped_inner(sub, record_named_ref_fields, out);
+                collect_escaped_inner(idx, record_named_ref_fields, out);
                 return;
             }
         }
         RawExprKind::Unary { op: UnaryOp::AddrOf, sub }
         | RawExprKind::Cast { kind: CastKind::ArrayToPointerDecay, sub } => {
             collect_glvalue_root_vars(sub, out);
+        }
+        // Lowering a C++ lvalue conditional selects the active arm by address.
+        RawExprKind::Conditional { then_expr, else_expr, .. } if e.is_lvalue => {
+            collect_glvalue_root_vars(then_expr, out);
+            collect_glvalue_root_vars(else_expr, out);
+        }
+        // C++: aggregate initialization of a reference data member binds its
+        // initializer by address.
+        RawExprKind::InitList { inits, is_transparent: false, .. } => {
+            if let (Some(map), RawType::Record { id }) = (record_named_ref_fields, &e.ty) {
+                if let Some(flags) = map.get(id) {
+                    for (init, &is_ref) in inits.iter().zip(flags) {
+                        if is_ref {
+                            collect_glvalue_root_vars(init, out);
+                        }
+                    }
+                }
+            }
         }
         // C++: binding a reference or the implicit object parameter passes
         // the object's address.
@@ -60,7 +96,7 @@ pub fn collect_escaped(e: &RawExpr, out: &mut HashSet<u32>) {
         _ => {}
     }
     for child in children(e) {
-        collect_escaped(child, out);
+        collect_escaped_inner(child, record_named_ref_fields, out);
     }
 }
 
@@ -77,11 +113,10 @@ pub fn collect_glvalue_root_vars(e: &RawExpr, out: &mut HashSet<u32>) {
         | RawExprKind::ExprWithCleanups { sub }
         | RawExprKind::MaterializeTemporary { sub, .. }
         | RawExprKind::BindTemporary { sub, .. } => collect_glvalue_root_vars(sub, out),
-        RawExprKind::Cast { kind: CastKind::Noop | CastKind::DerivedToBase { .. }, sub }
-            if e.is_lvalue =>
-        {
-            collect_glvalue_root_vars(sub, out)
-        }
+        RawExprKind::Cast {
+            kind: CastKind::Noop | CastKind::DerivedToBase { .. } | CastKind::UserDefinedConversion,
+            sub,
+        } if e.is_lvalue => collect_glvalue_root_vars(sub, out),
         RawExprKind::Member { base, is_arrow: false, .. } => collect_glvalue_root_vars(base, out),
         RawExprKind::ArraySubscript { base, .. } => {
             if let RawExprKind::Cast { kind: CastKind::ArrayToPointerDecay, sub } =

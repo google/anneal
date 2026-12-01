@@ -14,7 +14,16 @@ mod value;
 
 impl<'a> Ssenf<'a> {
     pub fn new(escaped: &'a HashSet<u32>) -> Self {
-        Ssenf { escaped }
+        Ssenf { escaped, ref_fields: None }
+    }
+
+    pub fn with_ref_fields(mut self, ref_fields: &'a HashMap<String, HashSet<u32>>) -> Self {
+        self.ref_fields = Some(ref_fields);
+        self
+    }
+
+    fn is_ref_field(&self, record_id: &str, field_idx: u32) -> bool {
+        self.ref_fields.and_then(|m| m.get(record_id)).is_some_and(|fs| fs.contains(&field_idx))
     }
 
     /// Checks one full-expression, returning its footprint.
@@ -94,11 +103,11 @@ impl<'a> Ssenf<'a> {
                 Ok((Footprint::default(), Loc::Mem))
             }
             RawExprKind::VarRef { var_id, .. } => Ok((Footprint::default(), Loc::Var(*var_id))),
-            RawExprKind::Cast { kind: CastKind::Noop | CastKind::DerivedToBase { .. }, sub }
-                if e.is_lvalue =>
-            {
-                self.lvalue(sub)
-            }
+            RawExprKind::Cast {
+                kind:
+                    CastKind::Noop | CastKind::DerivedToBase { .. } | CastKind::UserDefinedConversion,
+                sub,
+            } if e.is_lvalue => self.lvalue(sub),
             RawExprKind::MaterializeTemporary { sub, .. } => Ok((self.value(sub)?, Loc::Mem)),
             // A fresh unnamed object, conservatively treated as memory.
             RawExprKind::CompoundLiteral { init, .. } => Ok((self.value(init)?, Loc::Mem)),
@@ -124,20 +133,40 @@ impl<'a> Ssenf<'a> {
                 check_siblings("array subscript", &[b.clone(), i.clone()])?;
                 Ok((b.union(i), loc))
             }
-            RawExprKind::Member { base, is_arrow, .. } => {
-                if *is_arrow {
+            RawExprKind::Member { base, is_arrow, record_id, field_idx, .. } => {
+                if self.is_ref_field(record_id, *field_idx) {
+                    if *is_arrow {
+                        let mut fp = self.value(base)?;
+                        fp.mem_reads = true;
+                        Ok((fp, Loc::Mem))
+                    } else {
+                        let (mut fp, loc) = self.lvalue(base)?;
+                        self.read(&mut fp, loc);
+                        Ok((fp, Loc::Mem))
+                    }
+                } else if *is_arrow {
                     Ok((self.value(base)?, Loc::Mem))
                 } else {
                     self.lvalue(base)
                 }
             }
-            // C++: an assignment is an lvalue designating its left operand,
-            // after the store.
+            // C++: comma lvalue evaluates `lhs` and designates `rhs`.
+            RawExprKind::Binary { op: BinaryOp::Comma, lhs, rhs, .. } if e.is_lvalue => {
+                let l = self.value(lhs)?;
+                let (r, loc) = self.lvalue(rhs)?;
+                Ok((l.union(r), loc))
+            }
+            // C++: assignment and prefix `++`/`--` are lvalues designating
+            // their target object after the store.
             RawExprKind::Binary {
                 op: BinaryOp::Assign | BinaryOp::CompoundAssign(_), lhs, ..
             } if e.is_lvalue => {
                 let fp = self.value(e)?;
                 Ok((fp, self.lvalue(lhs)?.1))
+            }
+            RawExprKind::Unary { op: UnaryOp::PreInc | UnaryOp::PreDec, sub } if e.is_lvalue => {
+                let fp = self.value(e)?;
+                Ok((fp, self.lvalue(sub)?.1))
             }
             // Any other lvalue form is rejected later by lowering; treat it as
             // an opaque memory location here.

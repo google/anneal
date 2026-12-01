@@ -31,19 +31,19 @@
 //! `f() + g()`, whose behavior is merely unspecified, and `x = f(x++)`), so
 //! acceptance implies every permitted order agrees on every state.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use crate::{
     error::{LowerError, Result},
-    raw::{BinaryOp, CastKind, RawExpr, RawExprKind, RawStmt, UnaryOp},
+    raw::{BinaryOp, CastKind, RawExpr, RawExprKind, RawStmt, RawType, UnaryOp},
 };
 
 mod escape_and_writes;
 mod eval;
 
 pub use self::escape_and_writes::{
-    children, collect_escaped, collect_glvalue_root_vars, collect_written_vars_expr,
-    collect_written_vars_stmt,
+    children, collect_escaped, collect_escaped_with_ref_fields, collect_glvalue_root_vars,
+    collect_written_vars_expr, collect_written_vars_stmt,
 };
 
 /// Effects of evaluating one subexpression.
@@ -83,6 +83,8 @@ enum Loc {
 pub struct Ssenf<'a> {
     /// Locals whose address is taken somewhere in the function.
     escaped: &'a HashSet<u32>,
+    /// Record fields of C++ reference type, keyed by `record_id -> field_idx`.
+    ref_fields: Option<&'a HashMap<String, HashSet<u32>>>,
 }
 
 fn conflict(a: &Footprint, b: &Footprint) -> Option<String> {

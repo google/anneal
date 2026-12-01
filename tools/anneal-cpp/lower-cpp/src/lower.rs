@@ -36,8 +36,8 @@ use crate::{
         RawFunction, RawLangPolicy, RawPassing, RawStmt, RawType, UnaryOp,
     },
     ssenf::{
-        children, collect_escaped, collect_glvalue_root_vars, collect_written_vars_expr,
-        collect_written_vars_stmt, Ssenf,
+        children, collect_escaped_with_ref_fields, collect_glvalue_root_vars,
+        collect_written_vars_expr, collect_written_vars_stmt, Ssenf,
     },
 };
 
@@ -109,7 +109,10 @@ pub fn lower_ty(t: &RawType, used: &mut BTreeSet<String>) -> Result<Ty> {
             None => return unsupported(format!("{bits}-bit integer type")),
         },
         RawType::Ptr { pointee, is_const, is_restrict, may_alias } => {
-            Ty::Ptr(Box::new(lower_ty(pointee, used)?), *is_const, *is_restrict, *may_alias)
+            if *is_restrict {
+                return unsupported("`restrict`-qualified pointer");
+            }
+            Ty::Ptr(Box::new(lower_ty(pointee, used)?), *is_const, false, *may_alias)
         }
         RawType::Array { elem, len } => Ty::Array(Box::new(lower_ty(elem, used)?), *len),
         RawType::Record { id } => {
@@ -285,6 +288,67 @@ fn expect_same(what: &str, got: &Ty, want: &Ty) -> Result<()> {
     } else {
         malformed(format!("{what}: operand type {got:?} differs from expected {want:?}"))
     }
+}
+
+/// True iff `a` and `b` represent the same type modulo pointer qualification
+/// flags (`is_const`, `is_restrict`, `may_alias`) at any nesting depth.
+fn same_type_modulo_ptr_quals(a: &Ty, b: &Ty) -> bool {
+    match (a, b) {
+        (Ty::Ptr(pa, ..), Ty::Ptr(pb, ..)) => same_type_modulo_ptr_quals(pa, pb),
+        (Ty::Array(ea, na), Ty::Array(eb, nb)) => na == nb && same_type_modulo_ptr_quals(ea, eb),
+        _ => a == b,
+    }
+}
+
+/// True if `sym` is an Itanium-mangled `std::<name><...>` (or
+/// `std::__1::<name><...>` / `std::__u::<name><...>`) template function,
+/// allowing optional libc++ ABI tags (`B<len><tag>`) before `I`.
+fn matches_std_template_builtin(sym: &str, names: &[&str]) -> bool {
+    let Some(rest) = sym
+        .strip_prefix("_ZSt")
+        .or_else(|| sym.strip_prefix("_ZNSt3__1"))
+        .or_else(|| sym.strip_prefix("_ZNSt3__u"))
+    else {
+        return false;
+    };
+    names.iter().any(|name| {
+        let Some(mut after) = rest.strip_prefix(name) else {
+            return false;
+        };
+        while let Some(tag) = after.strip_prefix('B') {
+            let digits = tag.bytes().take_while(u8::is_ascii_digit).count();
+            let Ok(len) = tag[..digits].parse::<usize>() else {
+                return false;
+            };
+            if digits == 0 || len == 0 {
+                return false;
+            }
+            let Some(end) = digits.checked_add(len) else {
+                return false;
+            };
+            let Some(tag_body) = tag.get(digits..end) else {
+                return false;
+            };
+            if !tag_body.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
+                return false;
+            }
+            after = &tag[end..];
+        }
+        after.starts_with('I')
+    })
+}
+
+/// True for C++ standard-library reference-cast builtins that Clang classifies
+/// as compiler builtins (`std::move`, `std::forward`, `std::move_if_noexcept`,
+/// `std::as_const`) under libstdc++ and libc++ Itanium mangling.
+fn is_cxx_ref_cast_builtin(sym: &str) -> bool {
+    matches_std_template_builtin(sym, &["4move", "7forward", "15move_if_noexcept", "8as_const"])
+}
+
+/// True for C++ `std::addressof` / `std::__addressof` builtins under libstdc++
+/// and libc++ Itanium mangling.
+fn is_cxx_addressof_builtin(sym: &str) -> bool {
+    matches_std_template_builtin(sym, &["9addressof", "11__addressof"])
 }
 
 fn arith_binop(a: ArithOp) -> BinOp {
@@ -468,7 +532,7 @@ fn contains_cxx_this(e: &RawExpr) -> bool {
 
 /// Whether `e` inside a constructor may observe `this` as an address (rather
 /// than reading or writing direct `this->field` subobjects by value).
-fn expr_observes_this(e: &RawExpr) -> bool {
+fn expr_observes_this(e: &RawExpr, named_ref_fields: &HashMap<String, Vec<bool>>) -> bool {
     match &e.kind {
         RawExprKind::CxxThis => true,
         RawExprKind::Member { base, is_arrow: true, .. }
@@ -480,13 +544,40 @@ fn expr_observes_this(e: &RawExpr) -> bool {
             if let RawExprKind::Cast { kind: CastKind::ArrayToPointerDecay, sub } =
                 &strip_parens(base).kind
             {
-                return expr_observes_this(sub) || expr_observes_this(idx);
+                return expr_observes_this(sub, named_ref_fields)
+                    || expr_observes_this(idx, named_ref_fields);
             }
-            expr_observes_this(base) || expr_observes_this(idx)
+            expr_observes_this(base, named_ref_fields) || expr_observes_this(idx, named_ref_fields)
         }
         RawExprKind::Unary { op: UnaryOp::AddrOf, sub }
         | RawExprKind::Cast { kind: CastKind::ArrayToPointerDecay, sub } => {
-            contains_cxx_this(sub) || expr_observes_this(sub)
+            contains_cxx_this(sub) || expr_observes_this(sub, named_ref_fields)
+        }
+        RawExprKind::Cast { kind: CastKind::DerivedToBase { .. }, sub } if e.is_lvalue => {
+            contains_cxx_this(sub) || expr_observes_this(sub, named_ref_fields)
+        }
+        RawExprKind::Conditional { cond, then_expr, else_expr } if e.is_lvalue => {
+            // C++ lvalue conditionals lower both arms through `Expr::AddrOf`.
+            expr_observes_this(cond, named_ref_fields)
+                || contains_cxx_this(then_expr)
+                || contains_cxx_this(else_expr)
+        }
+        RawExprKind::InitList { inits, array_filler, .. } => {
+            let ref_flags = match &e.ty {
+                RawType::Record { id } => named_ref_fields.get(id).map(Vec::as_slice),
+                _ => None,
+            };
+            for (i, el) in inits.iter().enumerate() {
+                if ref_flags.and_then(|f| f.get(i)).copied().unwrap_or(false)
+                    && contains_cxx_this(el)
+                {
+                    return true;
+                }
+                if expr_observes_this(el, named_ref_fields) {
+                    return true;
+                }
+            }
+            array_filler.as_deref().is_some_and(|f| expr_observes_this(f, named_ref_fields))
         }
         RawExprKind::Call {
             is_indirect,
@@ -503,7 +594,7 @@ fn expr_observes_this(e: &RawExpr) -> bool {
                 if !*implicit_object_is_ptr && contains_cxx_this(o) {
                     return true;
                 }
-                if *implicit_object_is_ptr && expr_observes_this(o) {
+                if *implicit_object_is_ptr && expr_observes_this(o, named_ref_fields) {
                     return true;
                 }
             }
@@ -511,7 +602,7 @@ fn expr_observes_this(e: &RawExpr) -> bool {
                 if param_is_ref.get(i).copied().unwrap_or(false) && contains_cxx_this(a) {
                     return true;
                 }
-                if expr_observes_this(a) {
+                if expr_observes_this(a, named_ref_fields) {
                     return true;
                 }
             }
@@ -522,40 +613,44 @@ fn expr_observes_this(e: &RawExpr) -> bool {
                 if param_is_ref.get(i).copied().unwrap_or(false) && contains_cxx_this(a) {
                     return true;
                 }
-                if expr_observes_this(a) {
+                if expr_observes_this(a, named_ref_fields) {
                     return true;
                 }
             }
             false
         }
-        _ => children(e).into_iter().any(expr_observes_this),
+        _ => children(e).into_iter().any(|c| expr_observes_this(c, named_ref_fields)),
     }
 }
 
-fn stmt_observes_this(s: &RawStmt) -> bool {
+fn stmt_observes_this(s: &RawStmt, named_ref_fields: &HashMap<String, Vec<bool>>) -> bool {
     match s {
-        RawStmt::Compound(v) | RawStmt::DeclGroup(v) => v.iter().any(stmt_observes_this),
-        RawStmt::Decl { init: Some(i), is_ref, .. } => {
-            (*is_ref && contains_cxx_this(i)) || expr_observes_this(i)
+        RawStmt::Compound(v) | RawStmt::DeclGroup(v) => {
+            v.iter().any(|st| stmt_observes_this(st, named_ref_fields))
         }
-        RawStmt::Expr(x) | RawStmt::Return(Some(x)) => expr_observes_this(x),
+        RawStmt::Decl { init: Some(i), is_ref, .. } => {
+            (*is_ref && contains_cxx_this(i)) || expr_observes_this(i, named_ref_fields)
+        }
+        RawStmt::Expr(x) | RawStmt::Return(Some(x)) => expr_observes_this(x, named_ref_fields),
         RawStmt::If { cond, then_branch, else_branch } => {
-            expr_observes_this(cond)
-                || stmt_observes_this(then_branch)
-                || else_branch.as_deref().is_some_and(stmt_observes_this)
+            expr_observes_this(cond, named_ref_fields)
+                || stmt_observes_this(then_branch, named_ref_fields)
+                || else_branch.as_deref().is_some_and(|e| stmt_observes_this(e, named_ref_fields))
         }
         RawStmt::While { cond, body } | RawStmt::DoWhile { body, cond } => {
-            expr_observes_this(cond) || stmt_observes_this(body)
+            expr_observes_this(cond, named_ref_fields) || stmt_observes_this(body, named_ref_fields)
         }
         RawStmt::For { init, cond, inc, body } => {
-            init.as_deref().is_some_and(stmt_observes_this)
-                || cond.as_ref().is_some_and(expr_observes_this)
-                || inc.as_ref().is_some_and(expr_observes_this)
-                || stmt_observes_this(body)
+            init.as_deref().is_some_and(|s| stmt_observes_this(s, named_ref_fields))
+                || cond.as_ref().is_some_and(|e| expr_observes_this(e, named_ref_fields))
+                || inc.as_ref().is_some_and(|e| expr_observes_this(e, named_ref_fields))
+                || stmt_observes_this(body, named_ref_fields)
         }
-        RawStmt::Switch { cond, body } => expr_observes_this(cond) || stmt_observes_this(body),
+        RawStmt::Switch { cond, body } => {
+            expr_observes_this(cond, named_ref_fields) || stmt_observes_this(body, named_ref_fields)
+        }
         RawStmt::Case { sub, .. } | RawStmt::Default { sub } | RawStmt::Label { sub, .. } => {
-            stmt_observes_this(sub)
+            stmt_observes_this(sub, named_ref_fields)
         }
         RawStmt::Decl { init: None, .. }
         | RawStmt::Return(None)
@@ -570,7 +665,12 @@ fn stmt_observes_this(s: &RawStmt) -> bool {
 /// Whether a constructor in `bundle.functions` may observe `this` (or has no
 /// body to inspect), making by-value copies unfaithful to C++17/C++20
 /// guaranteed copy elision.
-fn ctor_observes_this(f: &RawFunction) -> bool {
+fn ctor_observes_this(
+    f: &RawFunction,
+    rec_id: Option<&str>,
+    ref_fields: &HashMap<String, HashSet<u32>>,
+    named_ref_fields: &HashMap<String, Vec<bool>>,
+) -> bool {
     if f.method_kind != MethodKind::Ctor || f.is_trivial {
         return false;
     }
@@ -579,20 +679,24 @@ fn ctor_observes_this(f: &RawFunction) -> bool {
     };
     for ci in &f.ctor_inits {
         match ci {
-            RawCtorInit::Field { init, .. } => {
-                if expr_observes_this(init) {
+            RawCtorInit::Field { field_idx, init, .. } => {
+                let is_ref_field =
+                    rec_id.and_then(|id| ref_fields.get(id)).is_some_and(|s| s.contains(field_idx));
+                if (is_ref_field && contains_cxx_this(init))
+                    || expr_observes_this(init, named_ref_fields)
+                {
                     return true;
                 }
             }
             RawCtorInit::Base { offset_bytes: 0, init, .. } => {
-                if expr_observes_this(init) {
+                if expr_observes_this(init, named_ref_fields) {
                     return true;
                 }
             }
             _ => return true,
         }
     }
-    stmt_observes_this(body)
+    stmt_observes_this(body, named_ref_fields)
 }
 
 // -------------------------------------------------------------------------
@@ -618,6 +722,11 @@ struct Shared<'a> {
     /// Records that cannot be copied bitwise (non-trivially copyable,
     /// non-trivial destructor, or address-dependent constructor).
     not_copyable: &'a HashSet<String>,
+    /// Record fields of C++ reference type, keyed by `record_id -> field_idx`.
+    ref_fields: &'a HashMap<String, HashSet<u32>>,
+    /// Per record id, whether each named field (excluding unnamed bit-fields)
+    /// is a C++ reference member, matching `InitList` order.
+    record_named_ref_fields: &'a HashMap<String, Vec<bool>>,
     records: &'a HashMap<String, Result<(RecordDef, BTreeSet<String>)>>,
     sigs: &'a HashMap<String, FnSig>,
     /// Why a function's signature could not be lowered; reported only if
@@ -635,6 +744,10 @@ impl Shared<'_> {
             (None, Some(e)) => Err(e.clone()),
             (None, None) => malformed(format!("callee `{sym}` is not declared in the bundle")),
         }
+    }
+
+    fn is_ref_field(&self, record_id: &str, field_idx: u32) -> bool {
+        self.ref_fields.get(record_id).is_some_and(|fs| fs.contains(&field_idx))
     }
 }
 
@@ -744,12 +857,17 @@ fn init_constructs_in_place(e: &RawExpr) -> bool {
     }
 }
 
-fn collect_escaped_stmt(s: &RawStmt, ret_is_ref: bool, out: &mut HashSet<u32>) {
-    let mut e = |x: &RawExpr| collect_escaped(x, out);
+fn collect_escaped_stmt(
+    s: &RawStmt,
+    ret_is_ref: bool,
+    record_named_ref_fields: &HashMap<String, Vec<bool>>,
+    out: &mut HashSet<u32>,
+) {
+    let mut e = |x: &RawExpr| collect_escaped_with_ref_fields(x, record_named_ref_fields, out);
     match s {
         RawStmt::Compound(v) | RawStmt::DeclGroup(v) => {
             for s in v {
-                collect_escaped_stmt(s, ret_is_ref, out);
+                collect_escaped_stmt(s, ret_is_ref, record_named_ref_fields, out);
             }
         }
         RawStmt::Decl { var_id, init, is_ref, dtor_symbol, .. } => {
@@ -771,14 +889,14 @@ fn collect_escaped_stmt(s: &RawStmt, ret_is_ref: bool, out: &mut HashSet<u32>) {
         RawStmt::Expr(x) => e(x),
         RawStmt::If { cond, then_branch, else_branch } => {
             e(cond);
-            collect_escaped_stmt(then_branch, ret_is_ref, out);
+            collect_escaped_stmt(then_branch, ret_is_ref, record_named_ref_fields, out);
             if let Some(b) = else_branch {
-                collect_escaped_stmt(b, ret_is_ref, out);
+                collect_escaped_stmt(b, ret_is_ref, record_named_ref_fields, out);
             }
         }
         RawStmt::While { cond, body } | RawStmt::DoWhile { body, cond } => {
             e(cond);
-            collect_escaped_stmt(body, ret_is_ref, out);
+            collect_escaped_stmt(body, ret_is_ref, record_named_ref_fields, out);
         }
         RawStmt::For { init, cond, inc, body } => {
             if let Some(c) = cond {
@@ -788,16 +906,16 @@ fn collect_escaped_stmt(s: &RawStmt, ret_is_ref: bool, out: &mut HashSet<u32>) {
                 e(i);
             }
             if let Some(i) = init {
-                collect_escaped_stmt(i, ret_is_ref, out);
+                collect_escaped_stmt(i, ret_is_ref, record_named_ref_fields, out);
             }
-            collect_escaped_stmt(body, ret_is_ref, out);
+            collect_escaped_stmt(body, ret_is_ref, record_named_ref_fields, out);
         }
         RawStmt::Switch { cond, body } => {
             e(cond);
-            collect_escaped_stmt(body, ret_is_ref, out);
+            collect_escaped_stmt(body, ret_is_ref, record_named_ref_fields, out);
         }
         RawStmt::Case { sub, .. } | RawStmt::Default { sub } | RawStmt::Label { sub, .. } => {
-            collect_escaped_stmt(sub, ret_is_ref, out)
+            collect_escaped_stmt(sub, ret_is_ref, record_named_ref_fields, out)
         }
         RawStmt::Return(Some(x)) => {
             e(x);
@@ -926,7 +1044,10 @@ impl<'s, 'a> FnLower<'s, 'a> {
     }
 
     fn ssenf(&self, e: &RawExpr) -> Result<()> {
-        Ssenf::new(&self.escaped).check_full_expr(e).map(|_| ())
+        Ssenf::new(&self.escaped)
+            .with_ref_fields(self.shared.ref_fields)
+            .check_full_expr(e)
+            .map(|_| ())
     }
 
     // --------------------- C++ objects and lifetimes ---------------------
@@ -1336,6 +1457,7 @@ impl<'s, 'a> FnLower<'s, 'a> {
         if !place.projs.is_empty() || self.is_escaped_local(place.base) {
             return inits.iter().any(|i| {
                 Ssenf::new(&self.escaped)
+                    .with_ref_fields(self.shared.ref_fields)
                     .check_full_expr(i)
                     .map_or(true, |fp| fp.mem_reads || fp.calls > 0)
             });
@@ -1396,11 +1518,19 @@ impl<'s, 'a> FnLower<'s, 'a> {
             self.emit(Stmt::ZeroInit(place.clone(), ty.clone()));
         }
         for (idx, init) in named.into_iter().zip(inits) {
-            if dense && matches!(init.kind, RawExprKind::ImplicitValueInit) {
+            let is_ref = self.shared.is_ref_field(&rid, idx);
+            if dense && !is_ref && matches!(init.kind, RawExprKind::ImplicitValueInit) {
                 continue;
             }
             let (fp, fty) = self.field_place(place.clone(), &rid, idx)?;
-            if matches!(fp.projs.last(), Some(Proj::Bitfield(..))) {
+            if is_ref {
+                let addr = self.bind_ref_expr(
+                    &fty,
+                    init,
+                    &format!("reference member `{rid}` field #{idx}"),
+                )?;
+                self.emit(Stmt::Assign(fp, fty, addr));
+            } else if matches!(fp.projs.last(), Some(Proj::Bitfield(..))) {
                 let v = self.rvalue(init)?;
                 expect_same("bit-field initializer", &self.ty(&init.ty)?, &fty)?;
                 self.emit(Stmt::Assign(fp, fty, v));
@@ -1523,6 +1653,19 @@ impl<'s, 'a> FnLower<'s, 'a> {
         self.end_full_expr()
     }
 
+    /// Binds a C++ reference slot of lowered pointer type `ref_ty` to the
+    /// glvalue `e`, verifying pointee type parity and rejecting bit-fields.
+    fn bind_ref_expr(&mut self, ref_ty: &Ty, e: &RawExpr, what: &str) -> Result<Expr> {
+        let (p, pty) = self.place(e)?;
+        if matches!(p.projs.last(), Some(Proj::Bitfield(..))) {
+            return malformed(format!("{what} bound directly to a bit-field"));
+        }
+        if ref_ty.pointee() != Some(&pty) {
+            return malformed(format!("{what} bound to {pty:?} (expected {ref_ty:?})"));
+        }
+        Ok(Expr::AddrOf(p, ref_ty.clone()))
+    }
+
     /// Lowers call arguments for parameters `offset..` of `sym`, binding
     /// reference parameters to the addresses of their glvalue arguments.
     fn call_args(
@@ -1549,13 +1692,7 @@ impl<'s, 'a> FnLower<'s, 'a> {
         let mut vals = Vec::with_capacity(args.len());
         for (i, (a, pt)) in args.iter().zip(&params[offset..]).enumerate() {
             if param_is_ref.get(i).copied().unwrap_or(false) {
-                let (p, aty) = self.place(a)?;
-                if pt.pointee() != Some(&aty) {
-                    return malformed(format!(
-                        "reference argument of type {aty:?} bound to parameter {pt:?}"
-                    ));
-                }
-                vals.push(Expr::AddrOf(p, pt.clone()));
+                vals.push(self.bind_ref_expr(pt, a, "reference argument")?);
             } else {
                 let v = self.rvalue(a)?;
                 expect_same("call argument", &self.ty(&a.ty)?, pt)?;
@@ -1573,7 +1710,14 @@ impl<'s, 'a> FnLower<'s, 'a> {
                     self.begin_full_expr(init)?;
                     let base = Place::local(1).with(Proj::Deref);
                     let (fp, fty) = self.field_place(base, record_id, *field_idx)?;
-                    if matches!(fp.projs.last(), Some(Proj::Bitfield(..))) {
+                    if self.shared.is_ref_field(record_id, *field_idx) {
+                        let addr = self.bind_ref_expr(
+                            &fty,
+                            init,
+                            &format!("reference member `{record_id}` field #{field_idx}"),
+                        )?;
+                        self.emit(Stmt::Assign(fp, fty, addr));
+                    } else if matches!(fp.projs.last(), Some(Proj::Bitfield(..))) {
                         let v = self.rvalue(init)?;
                         expect_same("bit-field initializer", &self.ty(&init.ty)?, &fty)?;
                         self.emit(Stmt::Assign(fp, fty, v));
@@ -1604,6 +1748,42 @@ impl<'s, 'a> FnLower<'s, 'a> {
         Ok(())
     }
 
+    /// Materialize the final dereferenced pointer and any trailing array index
+    /// locals of `p` into fresh unaliased temporaries so mutating `p` cannot
+    /// change which object `p` designates on a subsequent read or `&p`.
+    fn pin_place(&mut self, p: Place) -> Result<Place> {
+        let last_deref = p.projs.iter().rposition(|pr| matches!(pr, Proj::Deref));
+        let (base, mut tail) = match last_deref {
+            Some(k) => {
+                let mut cur_ty = self.locals[p.base].ty.clone();
+                for pr in &p.projs[..k] {
+                    cur_ty = match pr {
+                        Proj::Deref => match cur_ty.pointee() {
+                            Some(ptee) => ptee.clone(),
+                            None => return malformed(format!("deref of non-pointer {cur_ty:?}")),
+                        },
+                        Proj::Field(_, _, fty) => fty.clone(),
+                        Proj::Index(elem_ty, _) => elem_ty.clone(),
+                        Proj::Bitfield(..) => return malformed("projection past bit-field"),
+                    };
+                }
+                let ptr_place = Place { base: p.base, projs: p.projs[..k].to_vec() };
+                let tmp = self.materialize(cur_ty.clone(), Expr::ReadPlace(ptr_place, cur_ty));
+                (tmp, p.projs[k..].to_vec())
+            }
+            None => (p.base, p.projs),
+        };
+        for pr in &mut tail {
+            if let Proj::Index(_, idx_local) = pr {
+                let ity = self.locals[*idx_local].ty.clone();
+                let tmp =
+                    self.materialize(ity.clone(), Expr::ReadPlace(Place::local(*idx_local), ity));
+                *idx_local = tmp;
+            }
+        }
+        Ok(Place { base, projs: tail })
+    }
+
     /// Assignment used as an lvalue (C++): performs the store and designates
     /// the assigned object.
     fn assign_place(&mut self, lhs: &RawExpr, rhs: &RawExpr) -> Result<(Place, Ty)> {
@@ -1611,6 +1791,8 @@ impl<'s, 'a> FnLower<'s, 'a> {
         if matches!(pty, Ty::Array(..) | Ty::Void) {
             return unsupported(format!("assignment to {pty:?}"));
         }
+        self.require_copyable_value(&pty)?;
+        let p = self.pin_place(p)?;
         let v = self.rvalue(rhs)?;
         expect_same("assignment", &self.ty(&rhs.ty)?, &pty)?;
         self.emit(Stmt::Assign(p.clone(), pty.clone(), v));
@@ -1663,6 +1845,26 @@ impl<'s, 'a> FnLower<'s, 'a> {
         }
     }
 
+    /// Re-types an lvalue place `(p, pty)` to `ety` for a no-op or reference
+    /// qualification conversion when `pty` and `ety` differ only in pointer
+    /// qualifiers (`is_const`, `is_restrict`, `may_alias`).
+    fn retype_lvalue_place(
+        &mut self,
+        p: Place,
+        pty: Ty,
+        ety: Ty,
+        what: &str,
+    ) -> Result<(Place, Ty)> {
+        if pty == ety {
+            Ok((p, pty))
+        } else if same_type_modulo_ptr_quals(&pty, &ety) {
+            let addr = Expr::PtrCast(ptr_to(&ety), Box::new(Expr::AddrOf(p, ptr_to(&pty))));
+            self.place_of_ptr(addr, &ptr_to(&ety))
+        } else {
+            malformed(format!("{what} from {pty:?} to {ety:?}"))
+        }
+    }
+
     fn place(&mut self, e: &RawExpr) -> Result<(Place, Ty)> {
         match &e.kind {
             RawExprKind::VarRef { var_id, is_param, param_idx, is_ref_binding: false } => {
@@ -1678,7 +1880,18 @@ impl<'s, 'a> FnLower<'s, 'a> {
                 }
             }
             RawExprKind::Paren { sub } => self.place(sub),
-            RawExprKind::Cast { kind: CastKind::Noop, sub } if e.is_lvalue => self.place(sub),
+            RawExprKind::Cast { kind: CastKind::Noop, sub } if e.is_lvalue => {
+                let (p, pty) = self.place(sub)?;
+                let ety = self.ty(&e.ty)?;
+                self.retype_lvalue_place(p, pty, ety, "no-op lvalue cast")
+            }
+            RawExprKind::Cast { kind: CastKind::UserDefinedConversion, sub }
+                if self.shared.cxx && e.is_lvalue =>
+            {
+                let (p, pty) = self.place(sub)?;
+                let ety = self.ty(&e.ty)?;
+                self.retype_lvalue_place(p, pty, ety, "user-defined reference conversion")
+            }
             RawExprKind::Cast { kind: CastKind::DerivedToBase { offset_bytes }, sub }
                 if e.is_lvalue =>
             {
@@ -1695,11 +1908,43 @@ impl<'s, 'a> FnLower<'s, 'a> {
                 self.materialize_temp(sub, e.is_const, *lifetime_extended, dtor_symbol.as_deref())
             }
             RawExprKind::Call {
-                callee_symbol: Some(sym),
+                callee_symbol,
+                args,
+                is_indirect,
+                is_builtin,
+                implicit_object,
+                param_is_ref,
                 returns_ref: true,
                 trivial_assign,
                 ..
             } => {
+                let sym = match (callee_symbol, *is_indirect) {
+                    (Some(s), false) => s,
+                    _ => return unsupported("indirect call through a function pointer"),
+                };
+                if *is_builtin {
+                    if self.shared.cxx
+                        && implicit_object.is_none()
+                        && is_cxx_ref_cast_builtin(sym)
+                        && args.len() == 1
+                        && param_is_ref.as_slice() == [true]
+                    {
+                        let (p, pty) = self.place(&args[0])?;
+                        if matches!(p.projs.last(), Some(Proj::Bitfield(..))) {
+                            return malformed(format!(
+                                "reference cast builtin `{sym}` bound directly to a bit-field"
+                            ));
+                        }
+                        let ety = self.ty(&e.ty)?;
+                        return self.retype_lvalue_place(
+                            p,
+                            pty,
+                            ety,
+                            &format!("reference cast builtin `{sym}`"),
+                        );
+                    }
+                    return unsupported(format!("compiler builtin `{sym}`"));
+                }
                 let rty = if *trivial_assign {
                     ptr_to(&self.ty(&e.ty)?)
                 } else {
@@ -1712,6 +1957,52 @@ impl<'s, 'a> FnLower<'s, 'a> {
             }
             RawExprKind::Binary { op: BinaryOp::Assign, lhs, rhs, .. } if self.shared.cxx => {
                 self.assign_place(lhs, rhs)
+            }
+            RawExprKind::Binary { op: BinaryOp::CompoundAssign(a), lhs, rhs, compute_tys }
+                if self.shared.cxx && e.is_lvalue =>
+            {
+                self.compound_assign_place(*a, lhs, rhs, compute_tys.as_ref())
+            }
+            RawExprKind::Binary { op: BinaryOp::Comma, lhs, rhs, .. }
+                if self.shared.cxx && e.is_lvalue =>
+            {
+                self.discard(lhs)?;
+                self.place(rhs)
+            }
+            RawExprKind::Unary { op: op @ (UnaryOp::PreInc | UnaryOp::PreDec), sub }
+                if self.shared.cxx && e.is_lvalue =>
+            {
+                self.incdec_place(*op, sub)
+            }
+            RawExprKind::Conditional { cond, then_expr, else_expr }
+                if self.shared.cxx && e.is_lvalue =>
+            {
+                let ty = self.ty(&e.ty)?;
+                if ty == Ty::Void {
+                    return malformed("void conditional lvalue");
+                }
+                let pty = ptr_to(&ty);
+                let t = self.new_temp(pty.clone());
+                let (tb, fb, join) = (self.new_block(), self.new_block(), self.new_block());
+                self.lower_branch(cond, tb, fb)?;
+                for (bb, arm) in [(tb, then_expr), (fb, else_expr)] {
+                    self.cur = bb;
+                    self.cond_depth += 1;
+                    let (ap, aty) = self.place(arm)?;
+                    self.cond_depth -= 1;
+                    if matches!(ap.projs.last(), Some(Proj::Bitfield(..))) {
+                        return unsupported("conditional lvalue selecting a bit-field");
+                    }
+                    expect_same("conditional lvalue arm", &aty, &ty)?;
+                    self.emit(Stmt::Assign(
+                        Place::local(t),
+                        pty.clone(),
+                        Expr::AddrOf(ap, pty.clone()),
+                    ));
+                    self.terminate(Terminator::Goto(join))?;
+                }
+                self.cur = join;
+                Ok((Place::local(t).with(Proj::Deref), ty))
             }
             RawExprKind::Unary { op: UnaryOp::Deref, sub } => {
                 let pty = self.ty(&sub.ty)?;
@@ -1756,6 +2047,12 @@ impl<'s, 'a> FnLower<'s, 'a> {
                 field_idx,
                 is_bitfield,
             } => {
+                let is_ref_field = self.shared.is_ref_field(record_id, *field_idx);
+                if *is_bitfield && is_ref_field {
+                    return malformed(format!(
+                        "reference member `{record_id}.{field_name}` marked as bit-field"
+                    ));
+                }
                 let fty = if *is_bitfield {
                     match self.record_def(record_id)?.fields.get(*field_idx as usize) {
                         Some(f) if &f.name == field_name => f.ty.clone(),
@@ -1786,7 +2083,17 @@ impl<'s, 'a> FnLower<'s, 'a> {
                 if *is_bitfield {
                     return self.field_place(bp, record_id, *field_idx);
                 }
-                Ok((bp.with(Proj::Field(record_id.clone(), *field_idx, fty.clone())), fty))
+                let fp = bp.with(Proj::Field(record_id.clone(), *field_idx, fty.clone()));
+                if is_ref_field {
+                    match fty.pointee() {
+                        Some(pointee) => Ok((fp.with(Proj::Deref), pointee.clone())),
+                        None => malformed(format!(
+                            "reference member `{record_id}.{field_name}` of type {fty:?}"
+                        )),
+                    }
+                } else {
+                    Ok((fp, fty))
+                }
             }
             RawExprKind::GlobalRef { symbol } => {
                 unsupported(format!("address of, or store to, global `{symbol}`"))
@@ -1844,7 +2151,7 @@ impl<'s, 'a> FnLower<'s, 'a> {
                 _ => malformed("sizeof/alignof of non-integer type"),
             },
             RawExprKind::Paren { sub } => self.rvalue(sub),
-            RawExprKind::Cast { kind, sub } => self.cast(e.is_const, *kind, sub, &ty),
+            RawExprKind::Cast { kind, sub } => self.cast(e.is_const, &e.ty, *kind, sub, &ty),
             RawExprKind::Unary { op, sub } => match op {
                 UnaryOp::Plus => {
                     let v = self.rvalue(sub)?;
@@ -2058,35 +2365,69 @@ impl<'s, 'a> FnLower<'s, 'a> {
     fn cast(
         &mut self,
         outer_is_const: bool,
+        outer_raw_ty: &RawType,
         kind: CastKind,
         sub: &RawExpr,
         ty: &Ty,
     ) -> Result<Expr> {
         match kind {
             CastKind::LvalueToRvalue => {
-                if let RawExprKind::GlobalRef { symbol } = &strip_parens(sub).kind {
-                    let gty = self.ty(&strip_parens(sub).ty)?;
+                // Unwrap any qualification-only no-op lvalue casts so reading
+                // a pointer value does not need to take the place's address
+                // (preserving reads of members inside padded structs), while
+                // validating every intermediate type against unsupported
+                // qualifiers (such as `volatile`/`restrict`) and mismatches.
+                let mut inner = strip_parens(sub);
+                let mut unwrapped_noop = false;
+                let mut prev_ty = ty.clone();
+                let mut all_nullptr_t = *outer_raw_ty == RawType::NullPtrT;
+                while let RawExprKind::Cast { kind: CastKind::Noop, sub: s } = &inner.kind {
+                    if !inner.is_lvalue {
+                        break;
+                    }
+                    let mid_ty = self.ty(&inner.ty)?;
+                    if mid_ty != prev_ty && !same_type_modulo_ptr_quals(&mid_ty, &prev_ty) {
+                        return malformed(format!(
+                            "no-op lvalue cast from {mid_ty:?} to {prev_ty:?}"
+                        ));
+                    }
+                    all_nullptr_t &= inner.ty == RawType::NullPtrT;
+                    prev_ty = mid_ty;
+                    inner = strip_parens(s);
+                    unwrapped_noop = true;
+                }
+                if let RawExprKind::GlobalRef { symbol } = &inner.kind {
+                    let gty = self.ty(&inner.ty)?;
+                    if unwrapped_noop && gty != *ty && same_type_modulo_ptr_quals(&gty, ty) {
+                        let v = self.global_load(symbol, &gty)?;
+                        return Ok(Expr::PtrCast(ty.clone(), Box::new(v)));
+                    }
                     expect_same("global load", &gty, ty)?;
                     return self.global_load(symbol, ty);
                 }
-                if sub.ty == RawType::NullPtrT {
+                if inner.ty == RawType::NullPtrT {
                     // C++ [conv.lval]p3.1: converting a `std::nullptr_t`
                     // glvalue yields a null pointer constant without
                     // accessing the object.
-                    if !matches!(
-                        strip_parens(sub).kind,
-                        RawExprKind::VarRef { is_ref_binding: false, .. }
-                    ) {
+                    if !all_nullptr_t {
+                        return malformed(format!(
+                            "lvalue-to-rvalue of `std::nullptr_t` at incompatible type {ty:?}"
+                        ));
+                    }
+                    if !matches!(inner.kind, RawExprKind::VarRef { is_ref_binding: false, .. }) {
                         return unsupported("read of a `std::nullptr_t` that is not a variable");
                     }
-                    self.place(sub)?;
+                    self.place(inner)?;
                     return Ok(Expr::NullPtr(ty.clone()));
                 }
-                let (p, pty) = self.place(sub)?;
+                let (p, pty) = self.place(inner)?;
                 if matches!(pty, Ty::Array(..) | Ty::Void) {
                     return malformed(format!("lvalue-to-rvalue of {pty:?}"));
                 }
                 self.require_copyable_value(&pty)?;
+                if unwrapped_noop && pty != *ty && same_type_modulo_ptr_quals(&pty, ty) {
+                    return Ok(Expr::PtrCast(ty.clone(), Box::new(Expr::ReadPlace(p, pty))));
+                }
                 expect_same("lvalue-to-rvalue", &pty, ty)?;
                 Ok(Expr::ReadPlace(p, pty))
             }
@@ -2255,20 +2596,25 @@ impl<'s, 'a> FnLower<'s, 'a> {
             return unsupported(format!("assignment to {pty:?}"));
         }
         self.require_copyable_value(&pty)?;
+        let p = if want_value && matches!(p.projs.last(), Some(Proj::Bitfield(..))) {
+            self.pin_place(p)?
+        } else {
+            p
+        };
         let v = self.rvalue(rhs)?;
         expect_same("assignment", &self.ty(&rhs.ty)?, &pty)?;
         Ok(self.store(p, pty, v, want_value))
     }
 
-    fn compound_assign(
+    fn compound_assign_step(
         &mut self,
         a: ArithOp,
         lhs: &RawExpr,
         rhs: &RawExpr,
         compute: Option<&(RawType, RawType)>,
-        want_value: bool,
-    ) -> Result<Option<Expr>> {
+    ) -> Result<(Place, Ty, Expr)> {
         let (p, pty) = self.place(lhs)?;
+        let p = self.pin_place(p)?;
         let rty = self.ty(&rhs.ty)?;
         let r = self.rvalue(rhs)?;
         let old = Expr::ReadPlace(p.clone(), pty.clone());
@@ -2309,7 +2655,91 @@ impl<'s, 'a> FnLower<'s, 'a> {
             }
             other => return unsupported(format!("compound assignment to {other:?}")),
         };
+        Ok((p, pty, new))
+    }
+
+    fn compound_assign(
+        &mut self,
+        a: ArithOp,
+        lhs: &RawExpr,
+        rhs: &RawExpr,
+        compute: Option<&(RawType, RawType)>,
+        want_value: bool,
+    ) -> Result<Option<Expr>> {
+        let (p, pty, new) = self.compound_assign_step(a, lhs, rhs, compute)?;
         Ok(self.store(p, pty, new, want_value))
+    }
+
+    /// Compound assignment used as a C++ lvalue: performs the store and
+    /// designates the assigned object.
+    fn compound_assign_place(
+        &mut self,
+        a: ArithOp,
+        lhs: &RawExpr,
+        rhs: &RawExpr,
+        compute: Option<&(RawType, RawType)>,
+    ) -> Result<(Place, Ty)> {
+        let (p, pty, new) = self.compound_assign_step(a, lhs, rhs, compute)?;
+        self.emit(Stmt::Assign(p.clone(), pty.clone(), new));
+        Ok((p, pty))
+    }
+
+    fn incdec_step(
+        is_inc: bool,
+        pty: &Ty,
+        bf_proj: Option<(u64, bool)>,
+        old: Expr,
+    ) -> Result<Expr> {
+        match pty {
+            Ty::Int(w, s, c) => {
+                let bop = if is_inc { BinOp::Add } else { BinOp::Sub };
+                let prom_ty = match bf_proj {
+                    Some((bf_w, bf_signed)) => {
+                        if bf_w < 32 || (bf_w == 32 && bf_signed) {
+                            Some(Ty::I32)
+                        } else if bf_w == 32 && !bf_signed {
+                            Some(Ty::U32)
+                        } else {
+                            None
+                        }
+                    }
+                    None if w.bits() < 32 => Some(Ty::I32),
+                    None => None,
+                };
+                if let Some(prom) = prom_ty {
+                    // C11 6.3.1.1p2, 6.5.2.4p2 / 6.5.3.1p2: `E++` is
+                    // `E += 1`, computed after integer promotion (using
+                    // the bit-field width when `E` is a bit-field).
+                    let (pw, ps, pc) = prom.int_parts().expect("integer promotion type");
+                    let sum = Expr::Binary(
+                        bop,
+                        prom.clone(),
+                        Box::new(convert(old, pty, &prom)?),
+                        Box::new(Expr::ConstInt(pw, ps, pc, 1)),
+                    );
+                    convert(sum, &prom, pty)
+                } else {
+                    Ok(Expr::Binary(
+                        bop,
+                        pty.clone(),
+                        Box::new(old),
+                        Box::new(Expr::ConstInt(*w, *s, *c, 1)),
+                    ))
+                }
+            }
+            Ty::Ptr(elem, ..) if !matches!(**elem, Ty::Void) => Ok(Expr::PtrAdd(
+                (**elem).clone(),
+                pty.clone(),
+                Box::new(old),
+                Box::new(Expr::ConstInt(
+                    Width::W64,
+                    Sign::Signed,
+                    false,
+                    if is_inc { 1 } else { -1 },
+                )),
+            )),
+            other => unsupported(format!("increment/decrement of {other:?}")),
+        }
     }
 
     fn incdec(&mut self, op: UnaryOp, sub: &RawExpr, want_value: bool) -> Result<Option<Expr>> {
@@ -2320,72 +2750,45 @@ impl<'s, 'a> FnLower<'s, 'a> {
             Some(&Proj::Bitfield(_, _, _, bf_w, bf_signed)) => Some((bf_w, bf_signed)),
             _ => None,
         };
-        let step = |old: Expr| -> Result<Expr> {
-            match &pty {
-                Ty::Int(w, s, c) => {
-                    let bop = if is_inc { BinOp::Add } else { BinOp::Sub };
-                    let prom_ty = match bf_proj {
-                        Some((bf_w, bf_signed)) => {
-                            if bf_w < 32 || (bf_w == 32 && bf_signed) {
-                                Some(Ty::I32)
-                            } else if bf_w == 32 && !bf_signed {
-                                Some(Ty::U32)
-                            } else {
-                                None
-                            }
-                        }
-                        None if w.bits() < 32 => Some(Ty::I32),
-                        None => None,
-                    };
-                    if let Some(prom) = prom_ty {
-                        // C11 6.3.1.1p2, 6.5.2.4p2 / 6.5.3.1p2: `E++` is
-                        // `E += 1`, computed after integer promotion (using
-                        // the bit-field width when `E` is a bit-field).
-                        let (pw, ps, pc) = prom.int_parts().expect("integer promotion type");
-                        let sum = Expr::Binary(
-                            bop,
-                            prom.clone(),
-                            Box::new(convert(old, &pty, &prom)?),
-                            Box::new(Expr::ConstInt(pw, ps, pc, 1)),
-                        );
-                        convert(sum, &prom, &pty)
-                    } else {
-                        Ok(Expr::Binary(
-                            bop,
-                            pty.clone(),
-                            Box::new(old),
-                            Box::new(Expr::ConstInt(*w, *s, *c, 1)),
-                        ))
-                    }
-                }
-                Ty::Ptr(elem, ..) if !matches!(**elem, Ty::Void) => Ok(Expr::PtrAdd(
-                    (**elem).clone(),
-                    pty.clone(),
-                    Box::new(old),
-                    Box::new(Expr::ConstInt(
-                        Width::W64,
-                        Sign::Signed,
-                        false,
-                        if is_inc { 1 } else { -1 },
-                    )),
-                )),
-                other => unsupported(format!("increment/decrement of {other:?}")),
-            }
-        };
         if !want_value {
-            let new = step(Expr::ReadPlace(p.clone(), pty.clone()))?;
+            let new =
+                Self::incdec_step(is_inc, &pty, bf_proj, Expr::ReadPlace(p.clone(), pty.clone()))?;
             self.emit(Stmt::Assign(p, pty, new));
             return Ok(None);
         }
         if is_post {
+            let p = self.pin_place(p)?;
             let t = self.materialize(pty.clone(), Expr::ReadPlace(p.clone(), pty.clone()));
-            let new = step(Expr::ReadPlace(Place::local(t), pty.clone()))?;
+            let new = Self::incdec_step(
+                is_inc,
+                &pty,
+                bf_proj,
+                Expr::ReadPlace(Place::local(t), pty.clone()),
+            )?;
             self.emit(Stmt::Assign(p, pty.clone(), new));
             Ok(Some(Expr::ReadPlace(Place::local(t), pty)))
         } else {
-            let new = step(Expr::ReadPlace(p.clone(), pty.clone()))?;
+            let p = if bf_proj.is_some() { self.pin_place(p)? } else { p };
+            let new =
+                Self::incdec_step(is_inc, &pty, bf_proj, Expr::ReadPlace(p.clone(), pty.clone()))?;
             Ok(self.store(p, pty, new, true))
         }
+    }
+
+    /// Prefix `++`/`--` used as a C++ lvalue: performs the update and
+    /// designates the updated object.
+    fn incdec_place(&mut self, op: UnaryOp, sub: &RawExpr) -> Result<(Place, Ty)> {
+        let (p, pty) = self.place(sub)?;
+        let p = self.pin_place(p)?;
+        let is_inc = matches!(op, UnaryOp::PreInc);
+        let bf_proj = match p.projs.last() {
+            Some(&Proj::Bitfield(_, _, _, bf_w, bf_signed)) => Some((bf_w, bf_signed)),
+            _ => None,
+        };
+        let new =
+            Self::incdec_step(is_inc, &pty, bf_proj, Expr::ReadPlace(p.clone(), pty.clone()))?;
+        self.emit(Stmt::Assign(p.clone(), pty.clone(), new));
+        Ok((p, pty))
     }
 
     /// `Trusted.CppAst` has no global objects, so a read of a scalar global
@@ -2459,6 +2862,42 @@ impl<'s, 'a> FnLower<'s, 'a> {
                 // hint.
                 return Ok(Some(self.rvalue(&args[0])?));
             }
+            if self.shared.cxx
+                && implicit_object.is_none()
+                && args.len() == 1
+                && param_is_ref.as_slice() == [true]
+            {
+                if is_cxx_addressof_builtin(&sym) && !*returns_ref {
+                    let rty = self.ty(&e.ty)?;
+                    let addr = self.bind_ref_expr(&rty, &args[0], &format!("`{sym}`"))?;
+                    if want_value {
+                        return Ok(Some(addr));
+                    }
+                    // Keep the `AddrOf` evaluation so null, misaligned, or
+                    // out-of-bounds reference-binding checks still run when
+                    // the result is discarded.
+                    self.materialize(rty, addr);
+                    return Ok(None);
+                }
+                if is_cxx_ref_cast_builtin(&sym) && *returns_ref && !want_value {
+                    let (p, pty) = self.place(&args[0])?;
+                    if matches!(p.projs.last(), Some(Proj::Bitfield(..))) {
+                        return malformed(format!(
+                            "reference cast builtin `{sym}` bound directly to a bit-field"
+                        ));
+                    }
+                    let ety = self.ty(&e.ty)?;
+                    let (p, ety) = self.retype_lvalue_place(
+                        p,
+                        pty,
+                        ety,
+                        &format!("reference cast builtin `{sym}`"),
+                    )?;
+                    let rty = ptr_to(&ety);
+                    self.materialize(rty.clone(), Expr::AddrOf(p, rty));
+                    return Ok(None);
+                }
+            }
             return unsupported(format!("compiler builtin `{sym}`"));
         }
         let (this_ty, ret) = {
@@ -2474,8 +2913,7 @@ impl<'s, 'a> FnLower<'s, 'a> {
             vals.push(if *implicit_object_is_ptr {
                 self.rvalue(obj)?
             } else {
-                let (p, _) = self.place(obj)?;
-                Expr::AddrOf(p, this_ty)
+                self.bind_ref_expr(&this_ty, obj, &format!("member call `{sym}` receiver"))?
             });
         }
         let offset = usize::from(implicit_object.is_some());
@@ -2690,15 +3128,9 @@ impl<'s, 'a> FnLower<'s, 'a> {
                     Some(init) => {
                         self.begin_full_expr(init)?;
                         if *is_ref {
-                            let (p, pty) = self.place(init)?;
-                            if lt.pointee() != Some(&pty) {
-                                return malformed(format!("reference `{name}` bound to {pty:?}"));
-                            }
-                            self.emit(Stmt::Assign(
-                                Place::local(l),
-                                lt.clone(),
-                                Expr::AddrOf(p, lt),
-                            ));
+                            let addr =
+                                self.bind_ref_expr(&lt, init, &format!("reference `{name}`"))?;
+                            self.emit(Stmt::Assign(Place::local(l), lt, addr));
                         } else {
                             self.init_into(Place::local(l), &lt, init)?;
                         }
@@ -2940,11 +3372,8 @@ impl<'s, 'a> FnLower<'s, 'a> {
                     if rt == Ty::Void {
                         self.discard(e)?;
                     } else if self.ret_is_ref {
-                        let (p, pty) = self.place(e)?;
-                        if rt.pointee() != Some(&pty) {
-                            return malformed(format!("returned reference to {pty:?}"));
-                        }
-                        self.emit(Stmt::Assign(Place::local(0), rt.clone(), Expr::AddrOf(p, rt)));
+                        let addr = self.bind_ref_expr(&rt, e, "returned reference")?;
+                        self.emit(Stmt::Assign(Place::local(0), rt, addr));
                     } else if matches!(rt, Ty::Record(_)) {
                         self.init_into(Place::local(0), &rt, e)?;
                     } else {
@@ -3135,13 +3564,23 @@ fn lower_function(shared: &mut Shared<'_>, f: &RawFunction) -> Result<Body> {
     }
     let ret_is_ref = matches!(f.return_ty, RawType::Ref { .. });
     let mut escaped = HashSet::new();
-    collect_escaped_stmt(body, ret_is_ref, &mut escaped);
+    collect_escaped_stmt(body, ret_is_ref, shared.record_named_ref_fields, &mut escaped);
     let mut written_vars = HashSet::new();
     collect_written_vars_stmt(body, &mut written_vars);
     for ci in &f.ctor_inits {
-        if let RawCtorInit::Field { init, .. } | RawCtorInit::Base { init, .. } = ci {
-            collect_escaped(init, &mut escaped);
-            collect_written_vars_expr(init, &mut written_vars);
+        match ci {
+            RawCtorInit::Field { record_id, field_idx, init } => {
+                collect_escaped_with_ref_fields(init, shared.record_named_ref_fields, &mut escaped);
+                if shared.is_ref_field(record_id, *field_idx) {
+                    collect_glvalue_root_vars(init, &mut escaped);
+                }
+                collect_written_vars_expr(init, &mut written_vars);
+            }
+            RawCtorInit::Base { init, .. } => {
+                collect_escaped_with_ref_fields(init, shared.record_named_ref_fields, &mut escaped);
+                collect_written_vars_expr(init, &mut written_vars);
+            }
+            RawCtorInit::Unsupported { .. } => {}
         }
     }
     let mut top_level_vars = HashSet::new();
@@ -3265,11 +3704,12 @@ fn lower_function(shared: &mut Shared<'_>, f: &RawFunction) -> Result<Body> {
 }
 
 /// Records whose layout the program depends on: every record type that
-/// appears in a lowered body other than as the pointee of a pointer type,
-/// closed under by-value fields.
+/// appears in a lowered body other than as the pointee of a nullable pointer
+/// type, closed under by-value fields and base subobjects.
 fn records_used_by_value(
     bodies: &[Body],
     records: &HashMap<String, Result<(RecordDef, BTreeSet<String>)>>,
+    record_bases: &HashMap<&str, &[String]>,
 ) -> BTreeSet<String> {
     fn ty(t: &Ty, out: &mut BTreeSet<String>) {
         match t {
@@ -3299,12 +3739,31 @@ fn records_used_by_value(
         match e {
             Expr::ConstInt(..) | Expr::ConstBool(_) => {}
             Expr::NullPtr(t) => ty(t, out),
-            Expr::ReadPlace(p, t) | Expr::AddrOf(p, t) => {
+            Expr::ReadPlace(p, t) => {
                 place(p, out);
                 ty(t, out);
             }
-            Expr::Unary(_, t, a) | Expr::PtrCast(t, a) => {
+            Expr::AddrOf(p, t) => {
+                place(p, out);
                 ty(t, out);
+                // `Trusted.CppSemantics` checks `cppTyAlign?` on the pointee of
+                // `AddrOf`.
+                if let Some(ptee) = t.pointee() {
+                    ty(ptee, out);
+                }
+            }
+            Expr::Unary(_, t, a) => {
+                ty(t, out);
+                expr(a, out);
+            }
+            Expr::PtrCast(t, a) => {
+                ty(t, out);
+                // `Trusted.CppSemantics` checks `ptrCastTargetInfo?`
+                // (`cppTySize?` / `cppTyAlign?`) on every non-void, non-char
+                // `PtrCast` target pointee.
+                if let Some(ptee) = t.pointee() {
+                    ty(ptee, out);
+                }
                 expr(a, out);
             }
             Expr::Binary(_, t, a, b) => {
@@ -3328,7 +3787,17 @@ fn records_used_by_value(
     }
     let mut out = BTreeSet::new();
     for b in bodies {
-        for t in b.sig.params.iter().chain([&b.sig.ret]).chain(b.locals.iter().map(|l| &l.ty)) {
+        for (i, t) in b.sig.params.iter().enumerate() {
+            ty(t, &mut out);
+            // `Trusted.CppSemantics` validates reference and `this` parameter
+            // pointee size and alignment on entry (`refArgsOk`).
+            if b.sig.param_non_null.get(i).copied().unwrap_or(false) {
+                if let Some(ptee) = t.pointee() {
+                    ty(ptee, &mut out);
+                }
+            }
+        }
+        for t in [&b.sig.ret].into_iter().chain(b.locals.iter().map(|l| &l.ty)) {
             ty(t, &mut out);
         }
         for blk in &b.blocks {
@@ -3363,15 +3832,20 @@ fn records_used_by_value(
     }
     let mut work: Vec<String> = out.iter().cloned().collect();
     while let Some(id) = work.pop() {
+        let mut subs = BTreeSet::new();
         if let Some(Ok((def, _))) = records.get(&id) {
-            let mut fields = BTreeSet::new();
             for f in &def.fields {
-                ty(&f.ty, &mut fields);
+                ty(&f.ty, &mut subs);
             }
-            for r in fields {
-                if out.insert(r.clone()) {
-                    work.push(r);
-                }
+        }
+        if let Some(bases) = record_bases.get(id.as_str()) {
+            for base in *bases {
+                subs.insert(base.clone());
+            }
+        }
+        for r in subs {
+            if out.insert(r.clone()) {
+                work.push(r);
             }
         }
     }
@@ -3456,6 +3930,23 @@ pub fn lower_bundle(b: &RawBundle, opts: &Options) -> Result<Program> {
     };
     let mutable_records =
         close_records(b.records.iter().filter(|r| r.has_mutable).map(|r| r.id.clone()).collect());
+    let mut ref_fields: HashMap<String, HashSet<u32>> = HashMap::new();
+    let mut record_named_ref_fields: HashMap<String, Vec<bool>> = HashMap::new();
+    for r in &b.records {
+        let mut named_flags = Vec::new();
+        for (idx, f) in r.fields.iter().enumerate() {
+            let is_ref = matches!(f.ty, RawType::Ref { .. });
+            if is_ref {
+                ref_fields.entry(r.id.clone()).or_default().insert(idx as u32);
+            }
+            if !(f.name.is_empty() && f.bit_width.is_some()) {
+                named_flags.push(is_ref);
+            }
+        }
+        if named_flags.iter().any(|&f| f) {
+            record_named_ref_fields.insert(r.id.clone(), named_flags);
+        }
+    }
     let mut not_copyable_seed: HashSet<String> = b
         .records
         .iter()
@@ -3466,13 +3957,16 @@ pub fn lower_bundle(b: &RawBundle, opts: &Options) -> Result<Program> {
         .collect();
     if cxx {
         for f in &b.functions {
-            if ctor_observes_this(f) {
-                if let Some(p0) = f.params.first() {
-                    if let RawType::Ptr { pointee, .. } = &p0.ty {
-                        if let RawType::Record { id } = &**pointee {
-                            not_copyable_seed.insert(id.clone());
-                        }
-                    }
+            let rec_id = f.params.first().and_then(|p0| match &p0.ty {
+                RawType::Ptr { pointee, .. } => match &**pointee {
+                    RawType::Record { id } => Some(id.as_str()),
+                    _ => None,
+                },
+                _ => None,
+            });
+            if ctor_observes_this(f, rec_id, &ref_fields, &record_named_ref_fields) {
+                if let Some(id) = rec_id {
+                    not_copyable_seed.insert(id.to_owned());
                 }
             }
         }
@@ -3529,6 +4023,8 @@ pub fn lower_bundle(b: &RawBundle, opts: &Options) -> Result<Program> {
         record_dtors: &record_dtors,
         mutable_records: &mutable_records,
         not_copyable: &not_copyable,
+        ref_fields: &ref_fields,
+        record_named_ref_fields: &record_named_ref_fields,
         records: &records,
         sigs: &sigs,
         sig_errors: &sig_errors,
@@ -3616,12 +4112,87 @@ pub fn lower_bundle(b: &RawBundle, opts: &Options) -> Result<Program> {
 
     // Transitive closure of referenced records, emitted in bundle order. A
     // non-polymorphic record that cannot be lowered (for example, one with a
-    // function-pointer field) is left out when the program only ever names
-    // it as a pointee: no lowered operation needs its layout, and the
-    // semantics fails closed on an unknown record if one ever does.
-    let by_value = records_used_by_value(&bodies, &records);
-    let polymorphic: BTreeSet<&str> =
-        b.records.iter().filter(|r| r.is_polymorphic).map(|r| r.id.as_str()).collect();
+    // function-pointer field), a `union`, or a record containing an inline
+    // by-value union or unlowerable field/base subobject is left out as opaque
+    // when the program only ever names it behind a pointer: no lowered
+    // operation needs its layout, and `Trusted.CppSemantics` rejects
+    // `isUnion = true` and unknown by-value fields (`cppRecordsValid`).
+    let record_bases: HashMap<&str, &[String]> =
+        b.records.iter().map(|r| (r.id.as_str(), r.base_ids.as_slice())).collect();
+    let by_value = records_used_by_value(&bodies, &records, &record_bases);
+    let polymorphic = close_records(
+        b.records.iter().filter(|r| r.is_polymorphic).map(|r| r.id.clone()).collect(),
+    );
+    let union_records: HashSet<&str> =
+        b.records.iter().filter(|r| r.is_union).map(|r| r.id.as_str()).collect();
+    // Map each non-union record to the first `(origin_desc, union_id)` reached
+    // through its by-value fields (including arrays of records) or direct base
+    // subobjects, transitively.
+    let mut inline_union_origin: HashMap<&str, (String, String)> = HashMap::new();
+    let mut unlowerable_by_value: HashSet<&str> = b
+        .records
+        .iter()
+        .filter(|r| matches!(records.get(&r.id), Some(Err(_))))
+        .map(|r| r.id.as_str())
+        .collect();
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for r in &b.records {
+            if r.is_union {
+                continue;
+            }
+            for base_id in &r.base_ids {
+                if !inline_union_origin.contains_key(r.id.as_str()) {
+                    if union_records.contains(base_id.as_str()) {
+                        inline_union_origin
+                            .insert(r.id.as_str(), (format!("base `{base_id}`"), base_id.clone()));
+                        changed = true;
+                    } else if let Some((_, uid)) =
+                        inline_union_origin.get(base_id.as_str()).cloned()
+                    {
+                        inline_union_origin
+                            .insert(r.id.as_str(), (format!("base `{base_id}`"), uid));
+                        changed = true;
+                    }
+                }
+                if !unlowerable_by_value.contains(r.id.as_str())
+                    && unlowerable_by_value.contains(base_id.as_str())
+                {
+                    unlowerable_by_value.insert(r.id.as_str());
+                    changed = true;
+                }
+            }
+            for f in &r.fields {
+                let mut subs = Vec::new();
+                raw_type_record_ids(&f.ty, &mut subs);
+                for sub in subs {
+                    if !inline_union_origin.contains_key(r.id.as_str()) {
+                        if union_records.contains(sub.as_str()) {
+                            inline_union_origin.insert(
+                                r.id.as_str(),
+                                (format!("field `{}`", f.name), sub.clone()),
+                            );
+                            changed = true;
+                        } else if let Some((_, uid)) =
+                            inline_union_origin.get(sub.as_str()).cloned()
+                        {
+                            inline_union_origin
+                                .insert(r.id.as_str(), (format!("field `{}`", f.name), uid));
+                            changed = true;
+                        }
+                    }
+                    if !unlowerable_by_value.contains(r.id.as_str())
+                        && unlowerable_by_value.contains(sub.as_str())
+                    {
+                        unlowerable_by_value.insert(r.id.as_str());
+                        changed = true;
+                    }
+                }
+            }
+        }
+    }
+
     let mut needed = BTreeSet::new();
     let mut opaque = BTreeSet::new();
     let mut work: Vec<String> = used_records.into_iter().collect();
@@ -3631,13 +4202,58 @@ pub fn lower_bundle(b: &RawBundle, opts: &Options) -> Result<Program> {
         }
         match records.get(&id) {
             None => return malformed(format!("reference to unknown record `{id}`")),
-            Some(Err(e)) if by_value.contains(&id) || polymorphic.contains(id.as_str()) => {
+            Some(Err(e)) if by_value.contains(&id) || polymorphic.contains(&id) => {
                 return Err(e.clone())
             }
             Some(Err(_)) => {
                 opaque.insert(id);
             }
-            Some(Ok((_, deps))) => work.extend(deps.iter().cloned()),
+            Some(Ok((def, deps))) => {
+                let is_by_val = by_value.contains(&id);
+                let has_poly = polymorphic.contains(&id);
+                if def.is_union {
+                    if !is_by_val && !has_poly {
+                        opaque.insert(id);
+                    } else if has_poly {
+                        work.extend(deps.iter().cloned());
+                    }
+                } else if (inline_union_origin.contains_key(id.as_str())
+                    || unlowerable_by_value.contains(id.as_str()))
+                    && !is_by_val
+                    && !has_poly
+                {
+                    opaque.insert(id);
+                } else {
+                    work.extend(deps.iter().cloned());
+                    if let Some(bases) = record_bases.get(id.as_str()) {
+                        work.extend(bases.iter().cloned());
+                    }
+                }
+            }
+        }
+    }
+    // Fail closed deterministically on any by-value inline-union field/base or
+    // directly used union before emitting `records_out`.
+    for r in &b.records {
+        if !needed.contains(&r.id) || opaque.contains(&r.id) {
+            continue;
+        }
+        if let Some((origin, union_id)) = inline_union_origin.get(r.id.as_str()) {
+            return unsupported(format!(
+                "record `{}` {origin} contains inline by-value union `{union_id}` (Rungs 0 and 1 admit unions only behind opaque pointers)",
+                r.id
+            ));
+        }
+    }
+    for r in &b.records {
+        if !needed.contains(&r.id) || opaque.contains(&r.id) {
+            continue;
+        }
+        if r.is_union {
+            return unsupported(format!(
+                "union `{}` is used by value or reference (Rungs 0 and 1 admit unions only behind opaque pointers)",
+                r.id
+            ));
         }
     }
     let records_out = b
