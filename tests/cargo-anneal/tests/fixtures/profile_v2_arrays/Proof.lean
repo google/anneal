@@ -98,7 +98,7 @@ private theorem checkValV2_scalar_inv {v : Val} {w : IntWidth} {s : Bool}
     | scalar sv => unfold checkValV2 at h; exact h
     | bool _ | unit | char _ | ordering _ | tuple _ | enumVal _ _
     | ptr _ | slicePtr _ _ | array _ | rangeTo _ | rangeFrom _ | range _ _
-    | bytes _ | vec _ _ _ => cases h
+    | bytes _ | adtVal _ _ | vec _ _ _ => cases h
     | optionVal o => cases o <;> cases h
     | boxPtr _ o => cases o <;> cases h
   exact let ⟨bits, hv, hTrunc⟩ := checkVal_int_iff.mp h1; ⟨bits, hv, beq_iff_eq.mpr hTrunc⟩
@@ -143,7 +143,7 @@ private theorem checkValV2_ref_ptr_inv {reqMut : Mutability} {pt : MirTy}
           exact ⟨⟨aid, off, pw⟩, rfl, hEqW⟩
     | bool _ | scalar _ | unit | char _ | ordering _ | tuple _ | enumVal _ _
     | slicePtr _ _ | array _ | rangeTo _ | rangeFrom _ | range _ _
-    | bytes _ | vec _ _ _ => cases h
+    | bytes _ | adtVal _ _ | vec _ _ _ => cases h
     | optionVal o => cases o <;> cases h
     | boxPtr _ o => cases o <;> cases h
 

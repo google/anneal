@@ -474,10 +474,10 @@ theorem isOverflowPairTyComp_eq (ty : MirTy) :
         | cons f2 r2 => cases f2 <;> cases r2 <;> rfl
       | bool | unit | never | char | ordering | enum _ | tuple _ | ref _ _ | rawPtr _ _
       | slice _ | str | array _ _ | vec _ | box _ | rangeTo _ | rangeFrom _ | range _
-      | option _ | unsupported | struct_ _ _ | recAdt _ _ | recSelf _ => rfl
+      | option _ | unsupported | struct_ _ _ | recAdt _ _ | recSelf _ | adtEnum _ _ => rfl
   | bool | int _ _ | unit | never | char | ordering | enum _ | ref _ _ | rawPtr _ _
   | slice _ | str | array _ _ | vec _ | box _ | rangeTo _ | rangeFrom _ | range _
-  | option _ | unsupported | struct_ _ _ | recAdt _ _ | recSelf _ => rfl
+  | option _ | unsupported | struct_ _ _ | recAdt _ _ | recSelf _ | adtEnum _ _ => rfl
 
 /-- Computable mirror of `BinOp.isShift`. -/
 @[expose] def binOpIsShiftComp (op : BinOp) : Bool :=
@@ -1020,12 +1020,12 @@ theorem evalBinOpComp_eq (op : BinOp) (lhs rhs : Val) :
           | rw [truncateBitsComp_eq l.width l.bits, truncateBitsComp_eq r.width r.bits,
               truncateBitsComp_eq l.width _]
     | ptr _ | slicePtr _ _ | vec _ _ _ | boxPtr _ _ | rangeTo _ | rangeFrom _ | range _ _ | optionVal _
-    | bool _ | char _ | ordering _ | unit | enumVal _ _ | tuple _ | array _ | bytes _ => rfl
+    | bool _ | char _ | ordering _ | unit | enumVal _ _ | tuple _ | array _ | bytes _ | adtVal _ _ => rfl
   | bool l =>
     cases rhs with
     | bool r => cases l <;> cases r <;> cases op <;> rfl
     | scalar _ | ptr _ | slicePtr _ _ | vec _ _ _ | boxPtr _ _ | rangeTo _ | rangeFrom _ | range _ _ | optionVal _
-    | char _ | ordering _ | unit | enumVal _ _ | tuple _ | array _ | bytes _ => rfl
+    | char _ | ordering _ | unit | enumVal _ _ | tuple _ | array _ | bytes _ | adtVal _ _ => rfl
   | char l =>
     cases rhs with
     | char r =>
@@ -1040,9 +1040,9 @@ theorem evalBinOpComp_eq (op : BinOp) (lhs rhs : Val) :
           | rw [intBgeComp_eq_dec]
           | rw [cmpOrderingOfIntComp_eq]
     | scalar _ | ptr _ | slicePtr _ _ | vec _ _ _ | boxPtr _ _ | rangeTo _ | rangeFrom _ | range _ _ | optionVal _
-    | bool _ | ordering _ | unit | enumVal _ _ | tuple _ | array _ | bytes _ => rfl
+    | bool _ | ordering _ | unit | enumVal _ _ | tuple _ | array _ | bytes _ | adtVal _ _ => rfl
   | ptr _ | slicePtr _ _ | vec _ _ _ | boxPtr _ _ | rangeTo _ | rangeFrom _ | range _ _ | optionVal _
-  | ordering _ | unit | enumVal _ _ | tuple _ | array _ | bytes _ => rfl
+  | ordering _ | unit | enumVal _ _ | tuple _ | array _ | bytes _ | adtVal _ _ => rfl
 
 /-- Computable mirror of `Trusted.MirSemantics.intLikeBits`. -/
 @[expose] def intLikeBitsComp (v : Val) : Option Nat :=
@@ -1064,7 +1064,7 @@ theorem intLikeBitsComp_eq (v : Val) : intLikeBitsComp v = intLikeBits v := by
     dsimp only
     rw [decodeScalarComp_eq, bvOfIntComp_eq, truncateBitsComp_eq]
   | ptr _ | slicePtr _ _ | vec _ _ _ | boxPtr _ _ | rangeTo _ | rangeFrom _ | range _ _ | optionVal _
-  | bool _ | char _ | ordering _ | unit | enumVal _ _ | tuple _ | array _ | bytes _ => rfl
+  | bool _ | char _ | ordering _ | unit | enumVal _ _ | tuple _ | array _ | bytes _ | adtVal _ _ => rfl
 
 /-- Computable mirror of `Trusted.MirSemantics.evalIntToIntCast`. -/
 @[expose] def evalIntToIntCastComp (v : Val) (castTy : MirTy) : Except FaultKind Val :=
@@ -1091,7 +1091,7 @@ theorem evalIntToIntCastComp_eq (v : Val) (castTy : MirTy) :
       rw [truncateBitsComp_eq]
     | bool | unit | never | char | ordering | enum _ | tuple _ | ref _ _ | rawPtr _ _
     | slice _ | str | array _ _ | vec _ | box _ | rangeTo _ | rangeFrom _ | range _
-    | option _ | unsupported | struct_ _ _ | recAdt _ _ | recSelf _ => rfl
+    | option _ | unsupported | struct_ _ _ | recAdt _ _ | recSelf _ | adtEnum _ _ => rfl
 
 /-- Computable mirror of `Trusted.MirSemantics.evalUnOp`. -/
 @[expose] def evalUnOpComp (op : UnOp) (v : Val) : Except FaultKind Val :=
@@ -1122,7 +1122,7 @@ theorem evalUnOpComp_eq (op : UnOp) (v : Val) : evalUnOpComp op v = evalUnOp op 
       | error _ => rfl
       | ok p => cases p; rfl
     | ptr _ | slicePtr _ _ | vec _ _ _ | boxPtr _ _ | rangeTo _ | rangeFrom _ | range _ _ | optionVal _
-    | bool _ | char _ | ordering _ | unit | enumVal _ _ | tuple _ | array _ | bytes _ => rfl
+    | bool _ | char _ | ordering _ | unit | enumVal _ _ | tuple _ | array _ | bytes _ | adtVal _ _ => rfl
   | neg =>
     cases v with
     | scalar sv =>
@@ -1135,7 +1135,7 @@ theorem evalUnOpComp_eq (op : UnOp) (v : Val) : evalUnOpComp op v = evalUnOp op 
         | error _ => rfl
         | ok p => cases p; rfl
     | ptr _ | slicePtr _ _ | vec _ _ _ | boxPtr _ _ | rangeTo _ | rangeFrom _ | range _ _ | optionVal _
-    | bool _ | char _ | ordering _ | unit | enumVal _ _ | tuple _ | array _ | bytes _ => rfl
+    | bool _ | char _ | ordering _ | unit | enumVal _ _ | tuple _ | array _ | bytes _ | adtVal _ _ => rfl
   | ptrMetadata => rfl
 
 /-- Computable mirror of `Trusted.MirSemantics.natNotElem`. -/
@@ -1364,11 +1364,11 @@ theorem valTy?Comp_eq (v : Val) : valTy?Comp v = v.ty? := by
             | nil => dsimp only [valTy?Comp, Val.ty?]; rw [scalarWfComp_eq]
             | cons _ _ => rfl
           | scalar _ | ptr _ | slicePtr _ _ | vec _ _ _ | boxPtr _ _ | rangeTo _ | rangeFrom _ | range _ _
-          | optionVal _ | char _ | ordering _ | unit | enumVal _ _ | tuple _ | array _ | bytes _ => rfl
+          | optionVal _ | char _ | ordering _ | unit | enumVal _ _ | tuple _ | array _ | bytes _ | adtVal _ _ => rfl
       | ptr _ | slicePtr _ _ | vec _ _ _ | boxPtr _ _ | rangeTo _ | rangeFrom _ | range _ _ | optionVal _
-      | bool _ | char _ | ordering _ | unit | enumVal _ _ | tuple _ | array _ | bytes _ => rfl
+      | bool _ | char _ | ordering _ | unit | enumVal _ _ | tuple _ | array _ | bytes _ | adtVal _ _ => rfl
   | ptr _ | slicePtr _ _ | vec _ _ _ | boxPtr _ _ | rangeTo _ | rangeFrom _ | range _ _ | optionVal _
-  | bool _ | char _ | ordering _ | unit | array _ | bytes _ => rfl
+  | bool _ | char _ | ordering _ | unit | array _ | bytes _ | adtVal _ _ => rfl
 
 /-- Computable mirror of `Trusted.MirSemantics.isSupportedScalarOrUnitTy`. -/
 @[expose] def isSupportedScalarOrUnitTyComp (ty : MirTy) : Bool :=
@@ -1387,7 +1387,7 @@ theorem isSupportedScalarOrUnitTyComp_eq (ty : MirTy) :
   | tuple fs => exact isOverflowPairTyComp_eq (.tuple fs)
   | bool | int _ _ | char | ordering | unit | never | ref _ _ | rawPtr _ _
   | slice _ | str | array _ _ | vec _ | box _ | rangeTo _ | rangeFrom _ | range _
-  | option _ | unsupported | struct_ _ _ | recAdt _ _ | recSelf _ => rfl
+  | option _ | unsupported | struct_ _ _ | recAdt _ _ | recSelf _ | adtEnum _ _ => rfl
 
 /-- Computable mirror of `Trusted.MirSemantics.liveUninitSlot`. -/
 @[expose] def liveUninitSlotComp (ty : MirTy) : LocalSlot :=
@@ -1405,7 +1405,7 @@ theorem liveUninitSlotComp_eq (ty : MirTy) : liveUninitSlotComp ty = liveUninitS
     rw [isZstEnumTyComp_eq]
   | bool | int _ _ | char | ordering | unit | never | tuple _ | ref _ _ | rawPtr _ _
   | slice _ | str | array _ _ | vec _ | box _ | rangeTo _ | rangeFrom _ | range _
-  | option _ | unsupported | struct_ _ _ | recAdt _ _ | recSelf _ => rfl
+  | option _ | unsupported | struct_ _ _ | recAdt _ _ | recSelf _ | adtEnum _ _ => rfl
 
 /-- Computable mirror of `Trusted.MirSemantics.isPrimitiveReadableTy`. -/
 @[expose] def isPrimitiveReadableTyComp (ty : MirTy) : Bool :=
@@ -1422,7 +1422,7 @@ theorem isPrimitiveReadableTyComp_eq (ty : MirTy) :
   | tuple fs => exact isOverflowPairTyComp_eq (.tuple fs)
   | bool | int _ _ | char | ordering | unit | never | enum _ | ref _ _ | rawPtr _ _
   | slice _ | str | array _ _ | vec _ | box _ | rangeTo _ | rangeFrom _ | range _
-  | option _ | unsupported | struct_ _ _ | recAdt _ _ | recSelf _ => rfl
+  | option _ | unsupported | struct_ _ _ | recAdt _ _ | recSelf _ | adtEnum _ _ => rfl
 
 /-- Computable mirror of `Trusted.MirSemantics.isIntLikeTy`. -/
 @[expose] def isIntLikeTyComp (ty : MirTy) : Bool :=
@@ -1502,14 +1502,14 @@ theorem layoutOfTyComp_eq (ty : MirTy) : layoutOfTyComp ty = layoutOfTy ty := by
           | int _ _ | char | ordering | unit | never | enum _ | tuple _ | ref _ _ | rawPtr _ _
           | slice _ | str | array _ _ | vec _ | box _ | rangeTo _ | rangeFrom _
           | range _ | option _ | unsupported | struct_ _ _
-          | recAdt _ _ | recSelf _ => rfl
+          | recAdt _ _ | recSelf _ | adtEnum _ _ => rfl
       | bool | char | ordering | unit | never | enum _ | tuple _ | ref _ _ | rawPtr _ _
       | slice _ | str | array _ _ | vec _ | box _ | rangeTo _ | rangeFrom _ | range _ | option _ | unsupported | struct_ _ _
-      | recAdt _ _ | recSelf _ => rfl
+      | recAdt _ _ | recSelf _ | adtEnum _ _ => rfl
   | bool | char | ordering | unit | never | ref _ _ | rawPtr _ _
   | slice _ | vec _ | box _ | str | array _ _ | rangeTo _
   | rangeFrom _ | range _ | option _ | unsupported | struct_ _ _
-  | recAdt _ _ | recSelf _ => rfl
+  | recAdt _ _ | recSelf _ | adtEnum _ _ => rfl
 
 /-- Computable mirror of `Trusted.MirSemantics.entryMemory`. -/
 @[expose] def entryMemoryComp : MemoryState := { nextAllocId := 2, allocations := [] }
@@ -1754,7 +1754,7 @@ theorem evalConstLitComp_eq (ty : MirTy) (lit : ConstLit) :
           (tagBitsToDiscrBits tagW tagS ety.discrWidth bits) ety.discriminants <;> rfl
   | unit | never | tuple _ | ref _ _ | rawPtr _ _ | slice _ | str | array _ _
   | vec _ | box _ | rangeTo _ | rangeFrom _ | range _ | option _ | unsupported
-  | struct_ _ _ | recAdt _ _ | recSelf _ =>
+  | struct_ _ _ | recAdt _ _ | recSelf _ | adtEnum _ _ =>
     cases lit <;> rfl
 
 /-- Computable mirror of `Trusted.MirSemantics.leBytesOfNat`. -/
@@ -2009,13 +2009,13 @@ theorem decodeValComp_eq (endian : TargetEndian) (ty : MirTy) (bytes : List Allo
           | int _ _ | char | ordering | unit | never | enum _ | tuple _ | ref _ _ | rawPtr _ _
           | slice _ | str | array _ _ | vec _ | box _ | rangeTo _ | rangeFrom _
           | range _ | option _ | unsupported | struct_ _ _
-          | recAdt _ _ | recSelf _ => rfl
+          | recAdt _ _ | recSelf _ | adtEnum _ _ => rfl
       | bool | char | ordering | unit | never | enum _ | tuple _ | ref _ _ | rawPtr _ _
       | slice _ | str | array _ _ | vec _ | box _ | rangeTo _ | rangeFrom _ | range _
-      | option _ | unsupported | struct_ _ _ | recAdt _ _ | recSelf _ => rfl
+      | option _ | unsupported | struct_ _ _ | recAdt _ _ | recSelf _ | adtEnum _ _ => rfl
   | bool | int _ _ | char | ordering | unit | enum _ | ref _ _ | rawPtr _ _
   | slice _ | str | array _ _ | vec _ | box _ | rangeTo _ | rangeFrom _ | range _
-  | option _ | unsupported | struct_ _ _ | recAdt _ _ | recSelf _ =>
+  | option _ | unsupported | struct_ _ _ | recAdt _ _ | recSelf _ | adtEnum _ _ =>
     exact decodeValComp_generic_eq endian _ bytes rfl rfl
 
 /-- Computable mirror of `Trusted.MirSemantics.loadIndirect`. -/

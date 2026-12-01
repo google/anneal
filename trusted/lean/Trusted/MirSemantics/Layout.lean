@@ -215,6 +215,75 @@ noncomputable def natSpansPairwiseDisjoint : List (Nat × Nat) → Bool
   | [] => true
   | a :: rest => natSpanDisjointWith a rest && natSpansPairwiseDisjoint rest
 
+/-! ### Payload enums (`MirTy.adtEnum`) -/
+
+/-- The byte span `(offset, size)` of a payload enum's tag; empty for
+`.single`, which stores no tag. -/
+noncomputable def adtTagSpanV2 (l : AdtEnumLayout) : Nat × Nat :=
+  match l.encoding with
+  | .single => (l.tagOffset, 0)
+  | _ => (l.tagOffset, l.tagWidth.byteSize)
+
+/-- Whether variant `i` of a payload enum stores a tag: every variant of a
+`.direct` enum, every variant but the untagged one of a `.niche` enum, and
+no variant of a `.single` enum. -/
+noncomputable def adtVariantTaggedV2 (l : AdtEnumLayout) (i : Nat) : Bool :=
+  match l.encoding with
+  | .single => false
+  | .direct => true
+  | .niche u _ _ _ => !Nat.beq i u
+
+/-- The list `[0, 1, ..., n - 1]`, offset by `start`. -/
+noncomputable def natRangeFrom (start : Nat) : Nat → List Nat
+  | 0 => []
+  | n + 1 => start :: natRangeFrom (start + 1) n
+
+/-- Whether `n` lies in the wrapping range `start..=finish` of `w`-bit
+values (`rustc_abi::WrappingRange::contains`): `start <= n <= finish`, or,
+when `finish < start`, `n >= start` or `n <= finish`. -/
+noncomputable def inWrappingRangeV2 (start finish n : Nat) : Bool :=
+  if Nat.ble start finish then Nat.ble start n && Nat.ble n finish
+  else Nat.ble start n || Nat.ble n finish
+
+/-- Well-formedness of a payload enum's layout with `n` variants, apart
+from its variant payloads (`adtVariantsWfV2`):
+- at least one variant, one discriminant per variant, each below
+  `2^discrWidth`, and pairwise distinct;
+- a size below `structSizeBound` that is a multiple of the alignment;
+- for a tag, a span inside the enum, a valid range of `tagWidth`-bit
+  values, and an encoding the variants agree with:
+  - `.single`: exactly one variant;
+  - `.direct`: each discriminant survives truncation to the tag and the
+    cast back (`tagBitsToDiscrBits`), so the tag determines the variant;
+  - `.niche u first last start`: `u` and `first <= last` are variant
+    indices, `start` and the `last - first + 1` niche values are
+    `tagWidth`-bit values, and the discriminants are the variant indices
+    ("the discriminant and variant index of each variant coincide",
+    `compiler/rustc_abi/src/lib.rs:1970`, `rust-lang/rust`
+    `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`). -/
+noncomputable def adtEnumHeadWfV2 (l : AdtEnumLayout) (n : Nat) : Bool :=
+  let ds := l.discriminants
+  let tagMod := Nat.pow 2 l.tagWidth.bitWidth
+  let tagFits :=
+    Nat.ble (l.tagOffset + l.tagWidth.byteSize) l.size &&
+      Nat.blt l.tagValidStart tagMod && Nat.blt l.tagValidEnd tagMod
+  Nat.blt 0 n && Nat.beq ds.length n &&
+    ds.all (fun d => Nat.blt d (Nat.pow 2 l.discrWidth.bitWidth)) &&
+    natListPairwiseNe ds &&
+    Nat.blt l.size structSizeBound &&
+    Nat.beq (Nat.mod l.size (Nat.pow 2 l.alignLog2)) 0 &&
+    match l.encoding with
+    | .single => Nat.beq n 1
+    | .direct =>
+      tagFits && ds.all (fun d =>
+        let dBits := BitVec.ofNat 128 d
+        tagBitsToDiscrBits l.tagWidth l.tagSigned l.discrWidth
+          (truncateBits l.tagWidth dBits) == dBits)
+    | .niche u first last start =>
+      tagFits && Nat.blt u n && Nat.ble first last && Nat.blt last n &&
+        Nat.blt start tagMod && Nat.blt (last - first) tagMod &&
+        natListBeq ds (natRangeFrom 0 n)
+
 mutual
   /-- Recursive helper for `layoutOfTyV2` on array element types `[T; N]` and
   struct types. A struct `.struct_ l fields` has layout `⟨l.size, l.alignLog2⟩`
@@ -243,12 +312,50 @@ mutual
     | .box pt | .option (.box pt) =>
       if isUnsizedTy pt then some ⟨16, 3⟩ else some ⟨8, 3⟩
     | .vec _ | .option (.vec _) => some ⟨24, 3⟩
+    -- `Option` of plain sized data (owned data by `isOwnedDataTyV2`) has its
+    -- `layoutOfTyV2` layout here too, so a struct or payload enum field may
+    -- hold one.
+    | .option .bool | .option .unit => some ⟨1, 0⟩
+    | .option (.int w s) =>
+      match layoutOfTy (.int w s) with
+      | none => none
+      | some lay => some ⟨Nat.pow 2 lay.alignLog2 + lay.size, lay.alignLog2⟩
     | .recAdt _ defn => layoutOfArrayV2 defn
     | .recSelf _ => none
+    | .adtEnum l vs =>
+      if adtEnumHeadWfV2 l vs.length && adtVariantsWfV2 l 0 vs then
+        some ⟨l.size, l.alignLog2⟩
+      else
+        none
     | ty =>
       match layoutOfTy ty with
       | some l => some l
       | none => layoutOfPtrOrRangeV2 ty
+
+  /-- Well-formedness of the variant payloads `vs` of a payload enum with
+  layout `l`, the first being variant `i` (`adtVariantWfV2`). -/
+  noncomputable def adtVariantsWfV2 (l : AdtEnumLayout) :
+      Nat → List MirTy → Bool
+    | _, [] => true
+    | i, v :: vs => adtVariantWfV2 l i v && adtVariantsWfV2 l (i + 1) vs
+
+  /-- Variant `i` of a payload enum with layout `l` is a `.struct_` with the
+  enum's size and alignment whose fields have layouts, are aligned, lie
+  inside the enum, and do not overlap (`structFieldSpansV2`). The fields of
+  a tagged variant (`adtVariantTaggedV2`) also do not overlap the tag
+  (zero-sized fields may sit at its offset): the tag is written over the
+  variant's bytes, as in `rustc`'s `write_discriminant`. -/
+  noncomputable def adtVariantWfV2 (l : AdtEnumLayout) (i : Nat) :
+      MirTy → Bool
+    | .struct_ sl fs =>
+      Nat.beq sl.size l.size && Nat.beq sl.alignLog2 l.alignLog2 &&
+        match structFieldSpansV2 sl.size sl.alignLog2 sl.fieldOffsets fs with
+        | none => false
+        | some spans =>
+          natSpansPairwiseDisjoint spans &&
+            (!adtVariantTaggedV2 l i ||
+              natSpanDisjointWith (adtTagSpanV2 l) spans)
+    | _ => false
 
   /-- Byte spans `(offset, size)` of struct fields with types `fields` at
   `offsets` inside a struct of `size` bytes and alignment `2^alignLog2`, or
@@ -386,6 +493,7 @@ noncomputable def layoutOfTyV2 (ty : MirTy) : Option LayoutData :=
             some ⟨tagBytes + lay.size, lay.alignLog2⟩
     | .struct_ _ _ => layoutOfArrayV2 ty
     | .recAdt _ defn => layoutOfArrayV2 defn
+    | .adtEnum _ _ => layoutOfArrayV2 ty
     -- An inline `.recSelf` (rejected by `recTyWfV2`) would have infinite
     -- layout; it has none.
     | .recSelf _ => none

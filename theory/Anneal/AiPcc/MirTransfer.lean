@@ -195,7 +195,7 @@ private theorem mirTy_beq_refl_supported {t : MirTy}
   | char | rawPtr _ _ | ref _ _ | tuple _ | enum _ | ordering
   | slice _ | str | rangeTo _ | rangeFrom _ | array _ _ | range _ | option _ | vec _
   | box _ | struct_ _ _
-  | recAdt _ _ | recSelf _
+  | recAdt _ _ | recSelf _ | adtEnum _ _
   | never | unsupported => nomatch h
 
 /-- Abstract constant literal evaluator matching `MirSemantics.evalConstLit`
@@ -314,7 +314,7 @@ theorem evalConstLitAbs_sound {locals : List LocalSlot} {c : ConstOperand}
     | char | rawPtr _ _ | ref _ _ | tuple _ | enum _ | ordering
     | slice _ | str | rangeTo _ | rangeFrom _ | array _ _ | range _ | option _ | vec _
     | box _ | struct_ _ _
-    | recAdt _ _ | recSelf _
+    | recAdt _ _ | recSelf _ | adtEnum _ _
     | never | unsupported => cases lit <;> nomatch h
 
 /-- Abstract operand evaluation for `.copy`, `.move`, and `.constant` operands
@@ -498,7 +498,7 @@ theorem evalOperandAbs_sound {bodyLocals : List MirTy} {env env' : MirAbsEnv}
                       | ptr _ | bool _ | char _ | ordering _ | unit
                       | slicePtr _ _ | rangeTo _ | rangeFrom _ | array _
                       | enumVal _ _ | tuple _ | bytes _ | optionVal _
-                      | range _ _ | boxPtr _ _ | vec _ _ _ =>
+                      | range _ _ | boxPtr _ _ | vec _ _ _ | adtVal _ _ =>
                         exact False.elim hDen.2
             | false =>
               cases s with
@@ -547,7 +547,7 @@ theorem evalOperandAbs_sound {bodyLocals : List MirTy} {env env' : MirAbsEnv}
                       | ptr _ | bool _ | char _ | ordering _ | unit
                       | slicePtr _ _ | rangeTo _ | rangeFrom _ | array _ | range _ _ | optionVal _
                       | vec _ _ _ | boxPtr _ _
-                      | enumVal _ _ | tuple _ | bytes _ =>
+                      | enumVal _ _ | tuple _ | bytes _ | adtVal _ _ =>
                         exact False.elim hDen.2
           | bool =>
             cases s with
@@ -580,7 +580,7 @@ theorem evalOperandAbs_sound {bodyLocals : List MirTy} {env env' : MirAbsEnv}
                     | scalar _ | ptr _ | char _ | ordering _ | unit
                     | slicePtr _ _ | rangeTo _ | rangeFrom _ | array _ | range _ _ | optionVal _
                     | vec _ _ _ | boxPtr _ _
-                    | enumVal _ _ | tuple _ | bytes _ =>
+                    | enumVal _ _ | tuple _ | bytes _ | adtVal _ _ =>
                       exact False.elim hDen.2
           | unit =>
             cases s with
@@ -601,7 +601,7 @@ theorem evalOperandAbs_sound {bodyLocals : List MirTy} {env env' : MirAbsEnv}
           | char | rawPtr _ _ | ref _ _ | tuple _ | enum _ | ordering
           | slice _ | str | rangeTo _ | rangeFrom _ | array _ _ | range _ | option _
           | vec _ | box _ | struct_ _ _
-          | recAdt _ _ | recSelf _
+          | recAdt _ _ | recSelf _ | adtEnum _ _
           | never | unsupported => nomatch hAbs
   | move place =>
     dsimp only [evalOperandAbs] at hAbs
@@ -679,7 +679,7 @@ theorem evalOperandAbs_sound {bodyLocals : List MirTy} {env env' : MirAbsEnv}
                         | ptr _ | bool _ | char _ | ordering _ | unit
                         | slicePtr _ _ | rangeTo _ | rangeFrom _ | array _
                         | enumVal _ _ | tuple _ | bytes _ | optionVal _
-                        | range _ _ | boxPtr _ _ | vec _ _ _ =>
+                        | range _ _ | boxPtr _ _ | vec _ _ _ | adtVal _ _ =>
                           exact False.elim hDen.2
             | false =>
               cases s with
@@ -731,7 +731,7 @@ theorem evalOperandAbs_sound {bodyLocals : List MirTy} {env env' : MirAbsEnv}
                         | ptr _ | bool _ | char _ | ordering _ | unit
                         | slicePtr _ _ | rangeTo _ | rangeFrom _ | array _ | range _ _ | optionVal _
                         | vec _ _ _ | boxPtr _ _
-                        | enumVal _ _ | tuple _ | bytes _ =>
+                        | enumVal _ _ | tuple _ | bytes _ | adtVal _ _ =>
                           exact False.elim hDen.2
           | bool =>
             cases s with
@@ -779,7 +779,7 @@ theorem evalOperandAbs_sound {bodyLocals : List MirTy} {env env' : MirAbsEnv}
                       | scalar _ | ptr _ | char _ | ordering _ | unit
                       | slicePtr _ _ | rangeTo _ | rangeFrom _ | array _ | range _ _ | optionVal _
                       | vec _ _ _ | boxPtr _ _
-                      | enumVal _ _ | tuple _ | bytes _ =>
+                      | enumVal _ _ | tuple _ | bytes _ | adtVal _ _ =>
                         exact False.elim hDen.2
           | unit =>
             cases s with
@@ -810,7 +810,7 @@ theorem evalOperandAbs_sound {bodyLocals : List MirTy} {env env' : MirAbsEnv}
           | char | rawPtr _ _ | ref _ _ | tuple _ | enum _ | ordering
           | slice _ | str | rangeTo _ | rangeFrom _ | array _ _ | range _ | option _
           | vec _ | box _ | struct_ _ _
-          | recAdt _ _ | recSelf _
+          | recAdt _ _ | recSelf _ | adtEnum _ _
           | never | unsupported => nomatch hAbs
 
 /-- Soundness of `evalOperandAbs` against `evalPrimitiveOperand` for unsigned
@@ -2019,12 +2019,12 @@ private theorem evalRvalueAbs_binaryOp_sint_sound {bodyLocals : List MirTy}
             | ptr _ | bool _ | char _ | ordering _ | unit
             | slicePtr _ _ | rangeTo _ | rangeFrom _ | array _
             | enumVal _ _ | tuple _ | bytes _ | optionVal _ | range _ _
-            | boxPtr _ _ | vec _ _ _ =>
+            | boxPtr _ _ | vec _ _ _ | adtVal _ _ =>
               exact False.elim hR2.2.1.2.2
           | ptr _ | bool _ | char _ | ordering _ | unit
           | slicePtr _ _ | rangeTo _ | rangeFrom _ | array _
           | enumVal _ _ | tuple _ | bytes _ | optionVal _ | range _ _
-          | boxPtr _ _ | vec _ _ _ =>
+          | boxPtr _ _ | vec _ _ _ | adtVal _ _ =>
             exact False.elim hR1.2.1.2.2
     | sint w2 a2 srcR? =>
       cases evalOperandAbs_primitive_sound (mem := mem) hEnv hOp1 rfl with
@@ -2409,12 +2409,12 @@ private theorem evalRvalueAbs_binaryOp_sint_sound {bodyLocals : List MirTy}
             | ptr _ | bool _ | char _ | ordering _ | unit
             | slicePtr _ _ | rangeTo _ | rangeFrom _ | array _
             | enumVal _ _ | tuple _ | bytes _ | optionVal _ | range _ _
-            | boxPtr _ _ | vec _ _ _ =>
+            | boxPtr _ _ | vec _ _ _ | adtVal _ _ =>
               exact False.elim hR2.2.1.2.2
           | ptr _ | bool _ | char _ | ordering _ | unit
           | slicePtr _ _ | rangeTo _ | rangeFrom _ | array _
           | enumVal _ _ | tuple _ | bytes _ | optionVal _ | range _ _
-          | boxPtr _ _ | vec _ _ _ =>
+          | boxPtr _ _ | vec _ _ _ | adtVal _ _ =>
             exact False.elim hR1.2.1.2.2
 
 /-- Soundness of `evalRvalueAbs` against `Trusted.MirSemantics.evalRvalue`. -/
@@ -2598,7 +2598,7 @@ theorem evalRvalueAbs_sound {bodyLocals : List MirTy} {env env' : MirAbsEnv}
               | ptr _ | bool _ | char _ | ordering _ | unit
               | slicePtr _ _ | rangeTo _ | rangeFrom _ | array _
               | enumVal _ _ | tuple _ | bytes _ | optionVal _ | range _ _
-              | boxPtr _ _ | vec _ _ _ =>
+              | boxPtr _ _ | vec _ _ _ | adtVal _ _ =>
                 exact False.elim hR.2.1.2.2
     | not =>
       dsimp only [evalRvalueAbs] at hAbs
@@ -2662,7 +2662,7 @@ theorem evalRvalueAbs_sound {bodyLocals : List MirTy} {env env' : MirAbsEnv}
               | ptr _ | bool _ | char _ | ordering _ | unit
               | slicePtr _ _ | rangeTo _ | rangeFrom _ | array _
               | enumVal _ _ | tuple _ | bytes _ | optionVal _ | range _ _
-              | boxPtr _ _ | vec _ _ _ =>
+              | boxPtr _ _ | vec _ _ _ | adtVal _ _ =>
                 exact False.elim hR.2.1.2.2
         | sint w a _ =>
           dsimp only at hAbs
@@ -2717,7 +2717,7 @@ theorem evalRvalueAbs_sound {bodyLocals : List MirTy} {env env' : MirAbsEnv}
               | ptr _ | bool _ | char _ | ordering _ | unit
               | slicePtr _ _ | rangeTo _ | rangeFrom _ | array _
               | enumVal _ _ | tuple _ | bytes _ | optionVal _ | range _ _
-              | boxPtr _ _ | vec _ _ _ =>
+              | boxPtr _ _ | vec _ _ _ | adtVal _ _ =>
                 exact False.elim hR.2.1.2.2
         | bool ba =>
           dsimp only at hAbs
@@ -2751,7 +2751,7 @@ theorem evalRvalueAbs_sound {bodyLocals : List MirTy} {env env' : MirAbsEnv}
               | scalar _ | ptr _ | char _ | ordering _ | unit
               | slicePtr _ _ | rangeTo _ | rangeFrom _ | array _ | range _ _ | optionVal _
               | vec _ _ _ | boxPtr _ _
-              | enumVal _ _ | tuple _ | bytes _ =>
+              | enumVal _ _ | tuple _ | bytes _ | adtVal _ _ =>
                 exact False.elim hR.2.1.2
   | cast ck opnd castTy =>
     cases ck with
@@ -2824,7 +2824,7 @@ theorem evalRvalueAbs_sound {bodyLocals : List MirTy} {env env' : MirAbsEnv}
                 | ptr _ | bool _ | char _ | ordering _ | unit
                 | slicePtr _ _ | rangeTo _ | rangeFrom _ | array _
                 | enumVal _ _ | tuple _ | bytes _ | optionVal _ | range _ _
-                | boxPtr _ _ | vec _ _ _ =>
+                | boxPtr _ _ | vec _ _ _ | adtVal _ _ =>
                   exact False.elim hR.2.1.2.2
             | sint wSrc a srcR? =>
               injection hAbs with hPair
@@ -2898,7 +2898,7 @@ theorem evalRvalueAbs_sound {bodyLocals : List MirTy} {env env' : MirAbsEnv}
                 | ptr _ | bool _ | char _ | ordering _ | unit
                 | slicePtr _ _ | rangeTo _ | rangeFrom _ | array _
                 | range _ _ | optionVal _ | vec _ _ _ | boxPtr _ _
-                | enumVal _ _ | tuple _ | bytes _ =>
+                | enumVal _ _ | tuple _ | bytes _ | adtVal _ _ =>
                   exact False.elim hR.2.1.2.2
             | bool ba =>
               injection hAbs with hPair
@@ -2956,12 +2956,12 @@ theorem evalRvalueAbs_sound {bodyLocals : List MirTy} {env env' : MirAbsEnv}
                 | scalar _ | ptr _ | char _ | ordering _ | unit
                 | slicePtr _ _ | rangeTo _ | rangeFrom _ | array _
                 | range _ _ | optionVal _ | vec _ _ _ | boxPtr _ _
-                | enumVal _ _ | tuple _ | bytes _ =>
+                | enumVal _ _ | tuple _ | bytes _ | adtVal _ _ =>
                   exact False.elim hR.2.1.2
       | unit | bool | char | rawPtr _ _ | ref _ _ | tuple _ | enum _
       | slice _ | str | rangeTo _ | rangeFrom _ | array _ _ | range _ | option _
       | vec _ | box _ | struct_ _ _
-      | recAdt _ _ | recSelf _
+      | recAdt _ _ | recSelf _ | adtEnum _ _
       | ordering | never | unsupported => nomatch hAbs
   | binaryOp op lhs rhs =>
     dsimp only [evalRvalueAbs] at hAbs
@@ -3445,12 +3445,12 @@ theorem evalRvalueAbs_sound {bodyLocals : List MirTy} {env env' : MirAbsEnv}
                   | ptr _ | bool _ | char _ | ordering _ | unit
                   | slicePtr _ _ | rangeTo _ | rangeFrom _ | array _ | range _ _ | optionVal _
                   | vec _ _ _ | boxPtr _ _
-                  | enumVal _ _ | tuple _ | bytes _ =>
+                  | enumVal _ _ | tuple _ | bytes _ | adtVal _ _ =>
                     exact False.elim hR2.2.1.2.2
                 | ptr _ | bool _ | char _ | ordering _ | unit
                 | slicePtr _ _ | rangeTo _ | rangeFrom _ | array _ | range _ _ | optionVal _
                 | vec _ _ _ | boxPtr _ _
-                | enumVal _ _ | tuple _ | bytes _ =>
+                | enumVal _ _ | tuple _ | bytes _ | adtVal _ _ =>
                   exact False.elim hR1.2.1.2.2
           | sint w2 a2 _ =>
             cases evalOperandAbs_primitive_sound (mem := mem) hEnv hOp1 rfl with
@@ -3544,12 +3544,12 @@ theorem evalRvalueAbs_sound {bodyLocals : List MirTy} {env env' : MirAbsEnv}
                   | ptr _ | bool _ | char _ | ordering _ | unit
                   | slicePtr _ _ | rangeTo _ | rangeFrom _ | array _
                   | enumVal _ _ | tuple _ | bytes _ | optionVal _ | range _ _
-                  | boxPtr _ _ | vec _ _ _ =>
+                  | boxPtr _ _ | vec _ _ _ | adtVal _ _ =>
                     exact False.elim hR2.2.1.2.2
                 | ptr _ | bool _ | char _ | ordering _ | unit
                 | slicePtr _ _ | rangeTo _ | rangeFrom _ | array _
                 | enumVal _ _ | tuple _ | bytes _ | optionVal _ | range _ _
-                | boxPtr _ _ | vec _ _ _ =>
+                | boxPtr _ _ | vec _ _ _ | adtVal _ _ =>
                   exact False.elim hR1.2.1.2.2
       | sint w1 a1 srcL? =>
         exact evalRvalueAbs_binaryOp_sint_sound hEnv hOp1
@@ -3559,7 +3559,7 @@ theorem evalRvalueAbs_sound {bodyLocals : List MirTy} {env env' : MirAbsEnv}
   | useRetag _ | aggregateRangeTo _ _ | aggregateRangeFrom _ _
   | aggregateArray _ _ | repeat_ _ _ _ | aggregateRange _ _ _
   | aggregateOrdering _
-  | aggregateOption _ _ _ | aggregateStruct _ _
+  | aggregateOption _ _ _ | aggregateStruct _ _ | aggregateAdtEnum _ _ _
   | unsupported => nomatch hAbs
 
 /-! ## 3. Single-Step Statement & Terminator Abstract Transfer -/
@@ -3595,7 +3595,7 @@ theorem evalRvalueAbs_sound {bodyLocals : List MirTy} {env env' : MirAbsEnv}
             if dstSlot.isLive then setMirAbsSlot dst.localId newSlot envAfterRval
             else none
           | none => none
-  | .unsupported => none
+  | .placeMention _ | .unsupported => none
 
 private theorem deallocateLocal_nonIndirect (mem : MemoryState)
     {ty : MirTy} {locals : List LocalSlot} {s : MirAbsSlot} {cs : LocalSlot}
@@ -3626,7 +3626,7 @@ theorem stepStmtAbs_sound {body : Body} {frame : FrameState}
         } ∧
       mirAbsEnvDenote body.locals env' locals' := by
   cases stmt with
-  | unsupported => nomatch hStep
+  | placeMention _ | unsupported => nomatch hStep
   | nop =>
     injection hStep with hEq; subst hEq
     exact ⟨frame.locals, rfl, hEnv⟩
@@ -3671,7 +3671,7 @@ theorem stepStmtAbs_sound {body : Body} {frame : FrameState}
               | char | rawPtr _ _ | ref _ _ | tuple _ | enum _
               | slice _ | str | rangeTo _ | rangeFrom _ | array _ _ | range _
               | option _ | vec _ | box _ | struct_ _ _
-              | recAdt _ _ | recSelf _
+              | recAdt _ _ | recSelf _ | adtEnum _ _
               | ordering | never | unsupported => nomatch hU
             have hEnv' := setMirAbsSlot_sound hEnv hTy hStep hSetConc hNewDen
             refine ⟨locals', ?_, hEnv'⟩
@@ -3803,7 +3803,7 @@ theorem stepStmtAbs_sound {body : Body} {frame : FrameState}
                               | ptr _ | bool _ | char _ | ordering _ | unit
                               | slicePtr _ _ | rangeTo _ | rangeFrom _ | array _
                               | enumVal _ _ | tuple _ | bytes _ | range _ _
-                              | boxPtr _ _ | vec _ _ _ =>
+                              | boxPtr _ _ | vec _ _ _ | adtVal _ _ =>
                                 rfl
                               | optionVal optV => cases optV <;> (rfl)
                         have hLocalSintSame :
@@ -3835,7 +3835,7 @@ theorem stepStmtAbs_sound {body : Body} {frame : FrameState}
                               | ptr _ | bool _ | char _ | ordering _ | unit
                               | slicePtr _ _ | rangeTo _ | rangeFrom _ | array _ | range _ _ | optionVal _
                               | vec _ _ _ | boxPtr _ _
-                              | enumVal _ _ | tuple _ | bytes _ => rfl
+                              | enumVal _ _ | tuple _ | bytes _ | adtVal _ _ => rfl
                         have hGuardPres :
                             ∀ (g : RelGuard), g.denote localsAfterRval bv →
                               g.denote localsAfterWrite bv := by
@@ -3866,7 +3866,7 @@ theorem stepStmtAbs_sound {body : Body} {frame : FrameState}
                       | scalar _ | ptr _ | char _ | ordering _ | unit
                       | slicePtr _ _ | rangeTo _ | rangeFrom _ | array _ | range _ _ | optionVal _
                       | vec _ _ _ | boxPtr _ _
-                      | enumVal _ _ | tuple _ | bytes _ =>
+                      | enumVal _ _ | tuple _ | bytes _ | adtVal _ _ =>
                         exact False.elim hR.2.2.1.2
                   have hEnv' := setMirAbsSlot_sound hR.2.2.2 hTy hStep hSetConc
                     hWriteDen
@@ -4357,7 +4357,7 @@ theorem stepTermAbs_sound {body : Body} {bb : BasicBlock} {frame : FrameState}
           | scalar _ | ptr _ | char _ | ordering _ | unit
           | slicePtr _ _ | rangeTo _ | rangeFrom _ | array _ | range _ _ | optionVal _
           | vec _ _ _ | boxPtr _ _
-          | enumVal _ _ | tuple _ | bytes _ =>
+          | enumVal _ _ | tuple _ | bytes _ | adtVal _ _ =>
             exact False.elim hR.2.1.2
       | uint w a srcReg? =>
         dsimp only at hTerm
@@ -4389,7 +4389,7 @@ theorem stepTermAbs_sound {body : Body} {bb : BasicBlock} {frame : FrameState}
             | ptr _ | bool _ | char _ | ordering _ | unit
             | slicePtr _ _ | rangeTo _ | rangeFrom _ | array _
             | enumVal _ _ | tuple _ | bytes _ | optionVal _ | range _ _
-            | boxPtr _ _ | vec _ _ _ =>
+            | boxPtr _ _ | vec _ _ _ | adtVal _ _ =>
               exact False.elim hR.2.1.2.2
       | sint w a srcReg? =>
         dsimp only at hTerm
@@ -4421,7 +4421,7 @@ theorem stepTermAbs_sound {body : Body} {bb : BasicBlock} {frame : FrameState}
             | ptr _ | bool _ | char _ | ordering _ | unit
             | slicePtr _ _ | rangeTo _ | rangeFrom _ | array _ | range _ _ | optionVal _
             | vec _ _ _ | boxPtr _ _
-            | enumVal _ _ | tuple _ | bytes _ =>
+            | enumVal _ _ | tuple _ | bytes _ | adtVal _ _ =>
               exact False.elim hR.2.1.2.2
   | unreachable | unwindResume | assert _ _ _ _ _ | call _ _ _ _ _
   | coreCall _ _ _ _ _ | sysrootCall _ _ _ _ _ | callNe _ _ _ _ _ | drop _ _ _

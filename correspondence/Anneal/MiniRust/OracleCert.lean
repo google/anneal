@@ -1397,7 +1397,7 @@ private theorem evalRvalue_mrWF (bodyLocals : List MirTy) (dstTy : MirTy)
   | aggregateTuple _ | aggregateArray _ _ | repeat_ _ _ _
   | aggregateRange _ _ _ | aggregateRangeTo _ _ | aggregateRangeFrom _ _
   | aggregateOption _ _ _ | unsupported | aggregateStruct _ _
-  | aggregateOrdering _ => cases hadm
+  | aggregateOrdering _ | aggregateAdtEnum _ _ _ => cases hadm
 
 private theorem storageDeadFrame_mrWF (frame : StackFrame) (mem : MrMemory)
     (id : LocalName) (hid : id < frame.func.locals.length)
@@ -1730,7 +1730,7 @@ private theorem mrMachineWF_step (body : Body) (retMirTy : MirTy) (m : Machine)
                       have hsAdm := listGet?_all _ bb.statements calleeFrame.nextStmt
                         mirStmt hstmtsAdm hmirStmt
                       cases mirStmt with
-                      | unsupported => cases hsAdm
+                      | placeMention _ | unsupported => cases hsAdm
                       | nop =>
                         dsimp only [translateStmt, stepStatement, evalPlace]
                         cases listGet?_some_of_lt calleeFrame.func.locals 0

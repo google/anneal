@@ -371,6 +371,27 @@ theorem refute_mem_v2_entry_option_raw_ptr_val :
     maxValPtrAllocId (.optionVal none) = 0 :=
   ⟨rfl, rfl, rfl⟩
 
+/-- Guard `mem_v2_adt_raw_ptr_ty`: `tyHasRawPtrV2` looks inside the variants
+of a payload enum, so one whose variant holds a `*const u8` counts as holding
+a raw pointer, and one whose variant holds only a `u8` does not. -/
+theorem refute_mem_v2_adt_raw_ptr_ty :
+    tyHasRawPtrV2 (.adtEnum ⟨8, 8, 3, .isize, true, [0], 0, .i8, false, 0, 0,
+      .single⟩ [.struct_ ⟨81, 8, 3, [0]⟩ [.rawPtr .shared (.int .i8 false)]]) =
+      true ∧
+    tyHasRawPtrV2 (.adtEnum ⟨9, 1, 0, .isize, true, [0], 0, .i8, false, 0, 0,
+      .single⟩ [.struct_ ⟨91, 1, 0, [0]⟩ [.int .i8 false]]) = false :=
+  ⟨rfl, rfl⟩
+
+/-- Guard `mem_v2_entry_adt_raw_ptr_val`: `maxValPtrAllocId` looks inside the
+payload of a payload enum value, so a dangling `some 7` pointer held by a
+variant is counted. -/
+theorem refute_mem_v2_entry_adt_raw_ptr_val :
+    maxValPtrAllocId (.adtVal 0 (.tuple [.ptr ⟨some 7, 0, .isize⟩])) = 7 ∧
+    maxValPtrAllocId (.tuple [.scalar ⟨.i8, false, 0⟩,
+      .adtVal 1 (.tuple [.ptr ⟨some 7, 0, .isize⟩])]) = 7 ∧
+    maxValPtrAllocId (.adtVal 1 (.tuple [])) = 0 :=
+  ⟨rfl, rfl, rfl⟩
+
 /-- Guard `mem_v2_slice_get_unchecked_elem_size`: `sliceGetUncheckedCheck`
 scales `startOff` by `elemSize` in `ptrAddInMem` (`2 * 4 = 8 > 4` on a 4-byte
 allocation faults `.error .undefined`, whereas `elemSize = 4` with

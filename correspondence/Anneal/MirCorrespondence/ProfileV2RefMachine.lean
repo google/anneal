@@ -547,6 +547,7 @@ mutual
     | .bytes bs => refMaxByteProvAllocIdV2 bs
     | .optionVal none => 0
     | .optionVal (some v') => refMaxValAllocIdV2 v'
+    | .adtVal _ p => refMaxValAllocIdV2 p
     | .scalar _ | .range _ _ | .rangeTo _ | .rangeFrom _ | .bool _ | .char _
     | .ordering _ | .unit | .enumVal _ _ => 0
 
@@ -583,6 +584,7 @@ mutual
     | .bytes bs => refByteProvHasIdV2 id bs
     | .optionVal none => false
     | .optionVal (some v') => refValHasAllocIdV2 id v'
+    | .adtVal _ p => refValHasAllocIdV2 id p
     | .scalar _ | .range _ _ | .rangeTo _ | .rangeFrom _ | .bool _ | .char _
     | .ordering _ | .unit | .enumVal _ _ => false
 
@@ -3180,6 +3182,7 @@ mutual
     | .bytes bs, h_lt => refByteProvHasIdV2_false_of_gt id bs h_lt
     | .optionVal none, _ => rfl
     | .optionVal (some v'), h_lt => refValHasAllocIdV2_false_of_gt id v' h_lt
+    | .adtVal _ p, h_lt => refValHasAllocIdV2_false_of_gt id p h_lt
     | .scalar _, _ | .range _ _, _ | .rangeTo _, _ | .rangeFrom _, _
     | .bool _, _ | .char _, _ | .ordering _, _ | .unit, _
     | .enumVal _ _, _ => rfl
@@ -3341,7 +3344,7 @@ private theorem refValidateRefInMiriV2_push_spec (mBefore mAfter : RefMiriMem)
                 rw [h_live_mono mid h_f]; exact h_ok
   | scalar _ | bool _ | char _ | ordering _ | unit | enumVal _ _ | tuple _
   | array _ | range _ _ | rangeTo _ | rangeFrom _ | optionVal _
-  | vec _ _ _ | boxPtr _ _ | bytes _ =>
+  | vec _ _ _ | boxPtr _ _ | bytes _ | adtVal _ _ =>
     cases pointee with
     | slice elem => cases elem <;> exact ⟨fun _ => rfl, id⟩
     | _ => exact ⟨fun _ => rfl, id⟩
@@ -3395,7 +3398,7 @@ mutual
     | .array _ _, .rangeTo _ | .array _ _, .rangeFrom _
     | .array _ _, .optionVal _ | .array _ _, .tuple _
     | .array _ _, .vec _ _ _ | .array _ _, .boxPtr _ _
-    | .array _ _, .bytes _ =>
+    | .array _ _, .bytes _ | .array _ _, .adtVal _ _ =>
       ⟨fun _ => rfl, id⟩
     | .bool, v => by cases v <;> exact ⟨fun _ => rfl, id⟩
     | .int _ _, v => by cases v <;> exact ⟨fun _ => rfl, id⟩
@@ -3422,7 +3425,7 @@ mutual
          exact h⟩
     | .never, v | .slice _, v | .str, v | .range _, v | .option _, v
     | .vec _, v | .box _, v | .unsupported, v | .struct_ _ _, v
-    | .recAdt _ _, v | .recSelf _, v => by
+    | .recAdt _ _, v | .recSelf _, v | .adtEnum _ _, v => by
       cases v <;> exact ⟨fun _ => rfl, id⟩
 
   /-- Fresh-allocation push framing and monotonicity for

@@ -319,7 +319,7 @@ slice, returning `none` if any byte is `.uninit` or length ≠ 4. -/
       | .rangeTo _ | .rangeFrom _ | .range _ _
       | .optionVal _
       | .bool _ | .char _ | .ordering _ | .unit
-      | .enumVal _ _ | .tuple _ | .array _ | .bytes _ => none
+      | .enumVal _ _ | .tuple _ | .array _ | .bytes _ | .adtVal _ _ => none
 
 private theorem extractSingleU32Arg_inv (args : List Val) (dBits : BitVec 128)
     (h : extractSingleU32Arg args = some dBits) :
@@ -335,7 +335,7 @@ private theorem extractSingleU32Arg_inv (args : List Val) (dBits : BitVec 128)
       | rangeTo _ | rangeFrom _ | range _ _
       | optionVal _
       | bool _ | char _ | ordering _ | unit | enumVal _ _
-      | tuple _ | array _ | bytes _ => nomatch h
+      | tuple _ | array _ | bytes _ | adtVal _ _ => nomatch h
       | scalar sv =>
         cases sv with
         | mk w s b =>

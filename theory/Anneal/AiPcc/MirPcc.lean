@@ -711,7 +711,7 @@ private theorem argTopAbsSlot?_noRelGuard {ty : MirTy} {slot : MirAbsSlot}
   | unit => injection h with hEq; subst hEq; rfl
   | char | rawPtr _ _ | ref _ _ | tuple _ | enum _ | ordering
   | slice _ | str | rangeTo _ | rangeFrom _ | array _ _ | never | unsupported
-  | option _ | range _ | vec _ | box _ | struct_ _ _ | recAdt _ _ | recSelf _ =>
+  | option _ | range _ | vec _ | box _ | struct_ _ _ | recAdt _ _ | recSelf _ | adtEnum _ _ =>
     nomatch h
 
 private theorem intWidth_eq_of_beq {w1 w2 : IntWidth}
@@ -772,14 +772,14 @@ private theorem argTopAbsSlot?_sound {ty : MirTy} {slot : MirAbsSlot}
                 cases hW : sv.wf <;> rw [hW] at hChk <;> nomatch hChk
             | scalar _ | ptr _ | slicePtr _ _ | rangeTo _ | rangeFrom _
             | char _ | ordering _ | unit | enumVal _ _ | tuple _ | array _
-            | bytes _ | optionVal _ | range _ _ | vec _ _ _ | boxPtr _ _ =>
+            | bytes _ | optionVal _ | range _ _ | vec _ _ _ | boxPtr _ _ | adtVal _ _ =>
               nomatch hChk
         | ptr _ | slicePtr _ _ | rangeTo _ | rangeFrom _ | bool _
         | char _ | ordering _ | unit | enumVal _ _ | tuple _ | array _
-        | bytes _ | optionVal _ | range _ _ | vec _ _ _ | boxPtr _ _ =>
+        | bytes _ | optionVal _ | range _ _ | vec _ _ _ | boxPtr _ _ | adtVal _ _ =>
           nomatch hChk
     | ptr _ | slicePtr _ _ | rangeTo _ | rangeFrom _ | array _ | bytes _
-    | optionVal _ | range _ _ | vec _ _ _ | boxPtr _ _ =>
+    | optionVal _ | range _ _ | vec _ _ _ | boxPtr _ _ | adtVal _ _ =>
       nomatch hChk
   | bool =>
     injection hSlot with hEq; subst hEq
@@ -811,14 +811,14 @@ private theorem argTopAbsSlot?_sound {ty : MirTy} {slot : MirAbsSlot}
                 cases hW : sv.wf <;> rw [hW] at hChk <;> nomatch hChk
             | scalar _ | ptr _ | slicePtr _ _ | rangeTo _ | rangeFrom _
             | char _ | ordering _ | unit | enumVal _ _ | tuple _ | array _
-            | bytes _ | optionVal _ | range _ _ | vec _ _ _ | boxPtr _ _ =>
+            | bytes _ | optionVal _ | range _ _ | vec _ _ _ | boxPtr _ _ | adtVal _ _ =>
               nomatch hChk
         | ptr _ | slicePtr _ _ | rangeTo _ | rangeFrom _ | bool _
         | char _ | ordering _ | unit | enumVal _ _ | tuple _ | array _
-        | bytes _ | optionVal _ | range _ _ | vec _ _ _ | boxPtr _ _ =>
+        | bytes _ | optionVal _ | range _ _ | vec _ _ _ | boxPtr _ _ | adtVal _ _ =>
           nomatch hChk
     | ptr _ | slicePtr _ _ | rangeTo _ | rangeFrom _ | array _ | bytes _
-    | optionVal _ | range _ _ | vec _ _ _ | boxPtr _ _ =>
+    | optionVal _ | range _ _ | vec _ _ _ | boxPtr _ _ | adtVal _ _ =>
       nomatch hChk
   | unit =>
     injection hSlot with hEq; subst hEq
@@ -850,18 +850,18 @@ private theorem argTopAbsSlot?_sound {ty : MirTy} {slot : MirAbsSlot}
                 cases hW : sv.wf <;> rw [hW] at hChk <;> nomatch hChk
             | scalar _ | ptr _ | slicePtr _ _ | rangeTo _ | rangeFrom _
             | char _ | ordering _ | unit | enumVal _ _ | tuple _ | array _
-            | bytes _ | optionVal _ | range _ _ | vec _ _ _ | boxPtr _ _ =>
+            | bytes _ | optionVal _ | range _ _ | vec _ _ _ | boxPtr _ _ | adtVal _ _ =>
               nomatch hChk
         | ptr _ | slicePtr _ _ | rangeTo _ | rangeFrom _ | bool _
         | char _ | ordering _ | unit | enumVal _ _ | tuple _ | array _
-        | bytes _ | optionVal _ | range _ _ | vec _ _ _ | boxPtr _ _ =>
+        | bytes _ | optionVal _ | range _ _ | vec _ _ _ | boxPtr _ _ | adtVal _ _ =>
           nomatch hChk
     | ptr _ | slicePtr _ _ | rangeTo _ | rangeFrom _ | array _ | bytes _
-    | optionVal _ | range _ _ | vec _ _ _ | boxPtr _ _ =>
+    | optionVal _ | range _ _ | vec _ _ _ | boxPtr _ _ | adtVal _ _ =>
       nomatch hChk
   | char | rawPtr _ _ | ref _ _ | tuple _ | enum _ | ordering
   | slice _ | str | rangeTo _ | rangeFrom _ | array _ _ | never | unsupported
-  | option _ | range _ | vec _ | box _ | struct_ _ _ | recAdt _ _ | recSelf _ =>
+  | option _ | range _ | vec _ | box _ | struct_ _ _ | recAdt _ _ | recSelf _ | adtEnum _ _ =>
     nomatch hSlot
 
 /-- Builds the abstract entry environment matching `initLocalsLoop` from index
@@ -913,7 +913,7 @@ private theorem liveUninitAbsSlot?_sound {ty : MirTy} {slot : MirAbsSlot}
     exact ⟨rfl, rfl⟩
   | char | rawPtr _ _ | ref _ _ | tuple _ | enum _ | ordering
   | slice _ | str | rangeTo _ | rangeFrom _ | array _ _ | never | unsupported
-  | option _ | range _ | vec _ | box _ | struct_ _ _ | recAdt _ _ | recSelf _ =>
+  | option _ | range _ | vec _ | box _ | struct_ _ _ | recAdt _ _ | recSelf _ | adtEnum _ _ =>
     nomatch h
 
 private theorem checkArgsMatch_get {args : List Val} {paramTys : List MirTy} :

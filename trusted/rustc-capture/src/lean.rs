@@ -206,6 +206,45 @@ fn ty_at(t: &Ty, indent: usize) -> String {
             format!("(Trusted.MirAst.MirTy.recAdt {id} {})", ty_at(defn, indent))
         }
         Ty::RecSelf { id } => format!("(Trusted.MirAst.MirTy.recSelf {id})"),
+        Ty::AdtEnum(aty) => {
+            let l = aty.layout();
+            let encoding = match l.encoding() {
+                ir::AdtTagEncoding::Single => "Trusted.MirAst.AdtTagEncoding.single".into(),
+                ir::AdtTagEncoding::Direct => "Trusted.MirAst.AdtTagEncoding.direct".into(),
+                ir::AdtTagEncoding::Niche { untagged, first, last, start } => format!(
+                    "(Trusted.MirAst.AdtTagEncoding.niche {untagged} {first} {last} {start})"
+                ),
+            };
+            let (valid_start, valid_end) = l.tag_valid_range();
+            let field_pad = " ".repeat(indent + 2);
+            let close_pad = " ".repeat(indent);
+            let discriminants = list_chunk_lines(l.discriminants(), indent + 2, u128::to_string);
+            format!(
+                "(Trusted.MirAst.MirTy.adtEnum {{\n\
+                 {field_pad}id := {},\n\
+                 {field_pad}size := {},\n\
+                 {field_pad}alignLog2 := {},\n\
+                 {field_pad}discrWidth := Trusted.MirAst.IntWidth.{},\n\
+                 {field_pad}discrSigned := {},\n\
+                 {field_pad}discriminants := {discriminants},\n\
+                 {field_pad}tagOffset := {},\n\
+                 {field_pad}tagWidth := Trusted.MirAst.IntWidth.{},\n\
+                 {field_pad}tagSigned := {},\n\
+                 {field_pad}tagValidStart := {valid_start},\n\
+                 {field_pad}tagValidEnd := {valid_end},\n\
+                 {field_pad}encoding := {encoding}\n\
+                 {close_pad}}} {})",
+                l.id(),
+                l.size(),
+                l.align_log2(),
+                l.discr().width.lean_name(),
+                l.discr().signed,
+                l.tag_offset(),
+                l.tag().width.lean_name(),
+                l.tag().signed,
+                list_pretty(aty.variants(), indent, ty_at),
+            )
+        }
         Ty::Enum(ety) => {
             let tag_repr = match ety.tag_repr() {
                 ir::EnumTagRepr::ZeroSized => "Trusted.MirAst.EnumTagRepr.zeroSized".into(),
@@ -432,6 +471,11 @@ fn rvalue_at(value: &Rvalue, indent: usize) -> String {
             ty_at(ty, indent),
             list_pretty(fields, indent, operand_at)
         ),
+        Rvalue::AggregateAdtEnum { ty, variant_idx, fields } => format!(
+            "(Trusted.MirAst.Rvalue.aggregateAdtEnum {} {variant_idx} {})",
+            ty_at(ty, indent),
+            list_pretty(fields, indent, operand_at)
+        ),
         Rvalue::Repeat {
             operand,
             elem_ty,
@@ -498,12 +542,16 @@ fn statement_at(stmt: &Statement, indent: usize) -> String {
         Statement::StorageDead { local } => {
             format!("(Trusted.MirAst.StatementKind.storageDead {local})")
         }
-        // `extract::statement` rejects any `PlaceMention` with projections, and
+        // `extract::statement` records a `PlaceMention` with projections as
+        // `Statement::PlaceMentionPlace`, and
         // `ir::Body::try_new` admits `Statement::PlaceMention` only for an
         // in-bounds `Sized` local, where `rustc`'s `eval_place`
         // (`local_to_place`) and `lean-miri`'s `Step.evalStatement` perform no
         // memory load and no liveness check.
         Statement::PlaceMention { .. } | Statement::Nop => "Trusted.MirAst.StatementKind.nop".into(),
+        Statement::PlaceMentionPlace { place } => {
+            format!("(Trusted.MirAst.StatementKind.placeMention {})", place_at(place, indent))
+        }
     }
 }
 
@@ -1173,8 +1221,8 @@ mod tests {
         MAX_LIST_CHUNK_LEN, block_at, identity, list, list_pretty, render, render_shard_module,
     };
     use crate::ir::{
-        Block, Body, ConstLit, EnumTagRepr, EnumTy, IntTy, IntWidth, Operand, Program, Rvalue,
-        Scope, Statement, Terminator, Ty,
+        Block, Body, ConstLit, EnumTagRepr, EnumTy, IntTy, IntWidth, Mutability, Operand, Place,
+        PlaceElem, Program, Rvalue, Scope, Statement, Terminator, Ty,
     };
 
     fn max_paren_depth(text: &str) -> usize {
@@ -1708,5 +1756,38 @@ mod tests {
         assert_eq!(rendered.matches("isExternal := false").count(), 1, "{rendered}");
         assert_eq!(rendered.matches("isExternal := true").count(), 1, "{rendered}");
         assert!(rendered.contains("basicBlocks := [],"), "{rendered}");
+    }
+
+    #[test]
+    fn render_lowers_projected_place_mention_to_statement_kind_place_mention() {
+        let u64_ty = Ty::Int(IntTy { width: IntWidth::I64, signed: false });
+        let body = Body::try_new(
+            1,
+            false,
+            vec![
+                Ty::Unit,
+                Ty::Ref { mutability: Mutability::Shared, pointee: Box::new(u64_ty) },
+            ],
+            vec![Block {
+                statements: vec![Statement::PlaceMentionPlace {
+                    place: Place { local: 1, projection: vec![PlaceElem::Deref] },
+                }],
+                terminator: Terminator::Ret,
+            }],
+            "rust-path-v1::place_mention_place".into(),
+        )
+        .unwrap();
+        let program =
+            Program::try_new(Scope::Crate { excluded_traits: BTreeSet::new() }, vec![body])
+                .unwrap();
+        let rendered = render(&program);
+        assert!(
+            rendered.contains(
+                "(Trusted.MirAst.StatementKind.placeMention \
+                 (Trusted.MirAst.Place.mk 1 [Trusted.MirAst.ProjectionElem.deref]))"
+            ),
+            "{rendered}"
+        );
+        assert!(!rendered.contains("Trusted.MirAst.StatementKind.nop"), "{rendered}");
     }
 }

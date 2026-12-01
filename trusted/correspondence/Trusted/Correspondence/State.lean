@@ -837,13 +837,18 @@ noncomputable def toMiriRvalue (types : List MirTy) :
   | .aggregateArray _ _ | .repeat_ _ _ _
   | .aggregateRangeTo _ _ | .aggregateRangeFrom _ _
   | .aggregateRange _ _ _ | .aggregateOption _ _ _ | .aggregateStruct _ _ | .aggregateOrdering _
+  -- Payload enums are Profile v2 only: no `lean-miri` correspondence.
+  | .aggregateAdtEnum _ _ _
   | .unsupported =>
     .CopyForDeref ⟨0, Array.empty⟩
 
 /-- Map `RefStatementKind` to `Miri.MIR.Statement`. `.unsupported` lowers to
 `.Assign ⟨0, #[]⟩ (.CopyForDeref ⟨0, #[]⟩)`, which `evalRvalueIntoPlace`
 rejects fail-closed with `.invalidProgram` (or `.invalidLocal 0` on an empty
-locals array), never triggering UB or mutating state. -/
+locals array), never triggering UB or mutating state. A projected
+`.placeMention` is Profile v2 only (Profile v1 `evalStatement` faults with
+`.unsupported`), so it lowers to the same sentinel: no `lean-miri`
+correspondence covers it. -/
 noncomputable def toMiriStatement (types : List MirTy) :
     RefStatementKind → Miri.MIR.Statement
   | .nop => { sourceInfo := ⟨⟨0⟩, 0⟩, kind := .Nop }
@@ -854,7 +859,7 @@ noncomputable def toMiriStatement (types : List MirTy) :
   | .assign dst rvalue =>
     { sourceInfo := ⟨⟨0⟩, 0⟩
       kind := .Assign (toMiriPlace dst) (toMiriRvalue types rvalue) }
-  | .unsupported =>
+  | .placeMention _ | .unsupported =>
     { sourceInfo := ⟨⟨0⟩, 0⟩
       kind := .Assign ⟨0, Array.empty⟩ (.CopyForDeref ⟨0, Array.empty⟩) }
 

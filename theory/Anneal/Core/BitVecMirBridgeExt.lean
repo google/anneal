@@ -4523,7 +4523,7 @@ theorem evalIntToIntCast_unsupported_target (v : Val) {castTy : MirTy}
     | bool | unit | never | str | ordering | enum _ | ref _ _ | rawPtr _ _
     | slice _ | array _ _ | rangeTo _ | rangeFrom _ | range _ | option _
     | tuple _ | unsupported | box _ | vec _ | struct_ _ _ | recAdt _ _
-    | recSelf _ => rfl
+    | recSelf _ | adtEnum _ _ => rfl
 
 end Anneal.Core
 

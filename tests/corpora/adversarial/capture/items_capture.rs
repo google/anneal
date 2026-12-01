@@ -9,15 +9,15 @@
 // === case: empty_crate_no_pub_fns ===
 //@ fail(capture): "captured program contains no executable bodies"
 
-// === case: enum_payload_rejected ===
-//@ fail(capture): "enum payloads are unsupported"
+// === case: generic_enum_payload_rejected ===
+//@ fail(capture): "unsupported type: E<usize>"
 
-pub enum E {
-    A(usize),
+pub enum E<T> {
+    A(T),
     B,
 }
 
-pub fn f(_e: E) {}
+pub fn f(_e: E<usize>) {}
 
 // === case: unsafe_trait_rejected ===
 //@ fail(capture): "whole-crate obligation is unsupported: Trait"

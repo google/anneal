@@ -102,7 +102,10 @@ calling `.access()` or checking allocation/liveness for `Sized` locals; although
 `compiler/rustc_middle/src/mir/syntax.rs` states for `StorageLive` /
 `StorageDead` that "Using a local in any way (not only reading/writing from it)
 while it is unallocated is UB.", both Miri engines treat bare `PlaceMention` of
-a `Sized` local as a no-op (see `Trusted/MirAst/Statements.lean`).
+a `Sized` local as a no-op (see `Trusted/MirAst/Statements.lean`). A
+projected mention is `StatementKind.placeMention`: Profile v2 evaluates the
+place as a non-moving read and discards it (`evalStatementV2`), which faults
+wherever Miri's `eval_place` does; Profile v1 faults with `.unsupported`.
 
 Key semantic correspondence points:
 

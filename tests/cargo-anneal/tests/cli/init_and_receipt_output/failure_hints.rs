@@ -264,7 +264,7 @@ fn hints_capture_variants_and_unsupported_rules() {
         ("in drop glue: X", "ManuallyDrop"),
         ("terminator: Drop of X", "ManuallyDrop"),
         ("place projections are unsupported", "unprojected local"),
-        ("enum payloads are unsupported", "fieldless local enums"),
+        ("recursive payload enums are unsupported", "`Box<Self>`"),
         ("novel unsupported item", "Narrow verification scope"),
     ] {
         u("unsupported", format!(r#"{{"reason":"{msg}"}}"#));

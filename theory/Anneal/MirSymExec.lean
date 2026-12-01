@@ -142,6 +142,7 @@ private theorem mirTyListEqExact_eq
       | .box _, .box _ => none
       | .struct_ _ _, .struct_ _ _ => none
       | .recAdt _ _, .recAdt _ _ => none
+      | .adtEnum _ _, .adtEnum _ _ => none
       | .recSelf i1, .recSelf i2 => some (Nat.beq i1 i2)
       | _, _ => some false)
     (fun _ ih x y =>
@@ -173,6 +174,7 @@ private theorem mirTyListEqExact_eq
         else some false
       | .recAdt i1 d1, .recAdt i2 d2 =>
         if Nat.beq i1 i2 then ih d1 d2 else some false
+      | .adtEnum _ _, .adtEnum _ _ => none
       | .recSelf i1, .recSelf i2 => some (Nat.beq i1 i2)
       | .unsupported, .unsupported => some true
       | _, _ => some false)
@@ -337,6 +339,8 @@ theorem mirTyEqExact_eq :
         | false => rw [hi] at h; cases h; rfl
         | true => rw [hi] at h; exact mirTyEqExact_eq fuel d1 d2 r h
       | _ => cases h; rfl
+    | adtEnum _ _ =>
+      cases b <;> first | (cases h; rfl) | (change none = some r at h; cases h)
     | recSelf i1 =>
       cases b <;> (cases h; rfl)
     | unsupported =>
@@ -627,7 +631,7 @@ theorem symScalar_eval_meta (env : SymEnv) :
     | scalar sv => exact ⟨rfl, rfl, scalarWf_of_truncateBitsComp w sg sv.bits⟩
     | ptr _ | slicePtr _ _ | bool _ | char _ | ordering _ | unit | enumVal _ _
     | tuple _ | array _ | bytes _ | rangeTo _ | rangeFrom _ | optionVal _
-    | range _ _ | boxPtr _ _ | vec _ _ _ =>
+    | range _ _ | boxPtr _ _ | vec _ _ _ | adtVal _ _ =>
       exact ⟨rfl, rfl, by cases w <;> rfl⟩
   | .unOp op arg, hWf => by
     cases op with
@@ -1250,7 +1254,7 @@ theorem symScalar_toBvLin?_sound (w : IntWidth) (env : SymEnv) :
           bv_ofNat_mod]
       | ptr _ | slicePtr _ _ | bool _ | char _ | ordering _ | unit | enumVal _ _
       | tuple _ | array _ | bytes _ | rangeTo _ | rangeFrom _ | optionVal _
-      | range _ _ | boxPtr _ _ | vec _ _ _ =>
+      | range _ _ | boxPtr _ _ | vec _ _ _ | adtVal _ _ =>
         cases w <;> rfl
   | .unOp .neg a, e, hWf, h => by
     have h1 := (Bool.and_eq_true _ _).mp hWf
@@ -1988,7 +1992,7 @@ private theorem symBoolOfBinOpResult_eval (env : SymEnv) (op : BinOp)
       rfl
     | ptr _ | slicePtr _ _ | scalar _ | char _ | ordering _ | unit | enumVal _ _
     | tuple _ | array _ | bytes _ | rangeTo _ | rangeFrom _ | optionVal _
-    | range _ _ | boxPtr _ _ | vec _ _ _ =>
+    | range _ _ | boxPtr _ _ | vec _ _ _ | adtVal _ _ =>
       rfl
 
 private theorem symBool_simplify_bin_eval (env : SymEnv) (op : BinOp)
@@ -2350,7 +2354,7 @@ theorem symVal_asScalar?_sound {v : SymVal} {s : SymScalar}
     cases c with
     | ptr _ | slicePtr _ _ | bool _ | char _ | ordering _ | unit | enumVal _ _
     | tuple _ | array _ | bytes _ | rangeTo _ | rangeFrom _ | optionVal _
-    | range _ _ | boxPtr _ _ | vec _ _ _ =>
+    | range _ _ | boxPtr _ _ | vec _ _ _ | adtVal _ _ =>
       cases h
     | scalar sv =>
       dsimp only [SymVal.asScalar?] at h
@@ -2383,7 +2387,7 @@ theorem symVal_asBool?_sound {v : SymVal} {b : SymBool}
     cases c with
     | ptr _ | slicePtr _ _ | scalar _ | char _ | ordering _ | unit | enumVal _ _
     | tuple _ | array _ | bytes _ | rangeTo _ | rangeFrom _ | optionVal _
-    | range _ _ | boxPtr _ _ | vec _ _ _ =>
+    | range _ _ | boxPtr _ _ | vec _ _ _ | adtVal _ _ =>
       cases h
     | bool b0 =>
       dsimp only [SymVal.asBool?] at h
@@ -2868,7 +2872,7 @@ theorem symCastIntToInt_sound {v res : SymVal} {castTy : MirTy}
       | bool | unit | never | char | ordering | enum _ | tuple _
       | ref _ _ | rawPtr _ _ | slice _ | str | array _ _ | rangeTo _ | rangeFrom _
       | unsupported | option _ | range _ | box _ | vec _ | struct_ _ _
-      | recAdt _ _ | recSelf _ =>
+      | recAdt _ _ | recSelf _ | adtEnum _ _ =>
         cases h
 
 /-- Symbolic local slot (uninitialized/initialized immediate or dead; indirect
@@ -2901,7 +2905,7 @@ theorem liveSymUninitSlot_eval (env : SymEnv) (ty : MirTy) :
   | bool | int _ _ | char | ordering | unit | never | tuple _ | ref _ _
   | rawPtr _ _ | slice _ | str | array _ _ | rangeTo _ | rangeFrom _
   | unsupported | option _ | range _ | box _ | vec _ | struct_ _ _
-  | recAdt _ _ | recSelf _ => rfl
+  | recAdt _ _ | recSelf _ | adtEnum _ _ => rfl
 
 /-- Symbolic single-frame MIR execution state (always at `defId = 0`, `mem =
 entryMemory`, `callerMem = ⟨[]⟩`). -/
@@ -3125,7 +3129,7 @@ theorem symRvalue_sound {tys : List MirTy} {ls ls' : List SymSlot}
   | aggregateArray _ _
   | repeat_ _ _ _ | useRetag _ | aggregateRangeTo _ _ | aggregateRangeFrom _ _
   | unsupported | aggregateOption _ _ _ | aggregateRange _ _ _
-  | aggregateStruct _ _ | aggregateOrdering _ => cases h
+  | aggregateStruct _ _ | aggregateOrdering _ | aggregateAdtEnum _ _ _ => cases h
   | cast ck a castTy =>
     cases ck with
     | ptrToPtr | intToPtr | unsize | unsupported | boxAsRef => cases h
@@ -3302,7 +3306,7 @@ theorem symRvalue_sound {tys : List MirTy} {ls ls' : List SymSlot}
                               | ptr _ | slicePtr _ _ | scalar _ | bool _ | char _ | ordering _
                               | unit | tuple _ | array _ | bytes _
                               | rangeTo _ | rangeFrom _ | optionVal _
-                              | range _ _ | boxPtr _ _ | vec _ _ _ =>
+                              | range _ _ | boxPtr _ _ | vec _ _ _ | adtVal _ _ =>
                                 intro hE; dsimp only at hE; cases hE
                             | scalar _ _ =>
                               cases v0 with
@@ -3321,7 +3325,7 @@ theorem symRvalue_sound {tys : List MirTy} {ls ls' : List SymSlot}
                               | ptr _ | slicePtr _ _ | scalar _ | bool _ | char _ | ordering _
                               | unit | tuple _ | array _ | bytes _
                               | rangeTo _ | rangeFrom _ | optionVal _
-                              | range _ _ | boxPtr _ _ | vec _ _ _ =>
+                              | range _ _ | boxPtr _ _ | vec _ _ _ | adtVal _ _ =>
                                 intro hE; dsimp only at hE; cases hE
                 | ordering =>
                   rw [ht, hs] at h
@@ -3344,13 +3348,13 @@ theorem symRvalue_sound {tys : List MirTy} {ls ls' : List SymSlot}
                         | ordering ord => cases hEv; rfl
                         | ptr _ | slicePtr _ _ | scalar _ | bool _ | char _ | unit | enumVal _ _
                         | tuple _ | array _ | bytes _ | rangeTo _
-                        | rangeFrom _ | range _ _ | boxPtr _ _ | vec _ _ _ =>
+                        | rangeFrom _ | range _ _ | boxPtr _ _ | vec _ _ _ | adtVal _ _ =>
                           cases hEv
                         | optionVal optV => cases optV <;> (cases hEv)
                 | bool | int _ _ | char | unit | never | tuple _ | ref _ _
                 | rawPtr _ _ | slice _ | str | array _ _ | rangeTo _ | rangeFrom _
                 | unsupported | option _ | range _ | box _ | vec _
-                | struct_ _ _ | recAdt _ _ | recSelf _ =>
+                | struct_ _ _ | recAdt _ _ | recSelf _ | adtEnum _ _ =>
                   rw [ht, hs] at h; cases h
 
 /-- Symbolic `evalStatement`. -/
@@ -3387,7 +3391,7 @@ theorem symRvalue_sound {tys : List MirTy} {ls ls' : List SymSlot}
                 fun ls2 => { s with stmt := s.stmt + 1, slots := ls2 }
             | _ => none
           else none
-  | .unsupported => none
+  | .placeMention _ | .unsupported => none
 
 private theorem deallocateLocal_symSlot (slot : SymSlot) (env : SymEnv) :
     deallocateLocal entryMemory (slot.eval env) = .ok entryMemory := by
@@ -3399,7 +3403,7 @@ theorem symStatement_sound {body : Body} {s s' : SymState}
     evalStatement body (s.toFrame env) entryMemory ⟨[]⟩ stmt =
       .step (s'.toState env) := by
   cases stmt with
-  | unsupported => cases h
+  | placeMention _ | unsupported => cases h
   | nop =>
     cases h
     rfl
@@ -3646,7 +3650,7 @@ theorem symTerminator_step {body : Body} {bb : BasicBlock}
               rfl
           | ptr _ | slicePtr _ _ | ordering _ | unit | enumVal _ _ | tuple _
           | array _ | bytes _ | rangeTo _ | rangeFrom _ | optionVal _
-          | range _ _ | vec _ _ _ | boxPtr _ _ =>
+          | range _ _ | vec _ _ _ | boxPtr _ _ | adtVal _ _ =>
             dsimp only at h
             cases hB : targets.branches.isEmpty with
             | false => rw [hB] at h; cases h
@@ -3724,7 +3728,7 @@ theorem symTerminator_ret {body : Body} {bb : BasicBlock} {s : SymState}
                 targets.branches <;> (rw [hSw] at h; cases h)
           | ptr _ | slicePtr _ _ | ordering _ | unit | enumVal _ _ | tuple _
           | array _ | bytes _ | rangeTo _ | rangeFrom _ | optionVal _
-          | range _ _ | vec _ _ _ | boxPtr _ _ =>
+          | range _ _ | vec _ _ _ | boxPtr _ _ | adtVal _ _ =>
             dsimp only at h
             cases hbE : targets.branches.isEmpty with
             | true => rw [hbE, ite_prop_true (rfl : true = true)] at h; cases h
@@ -4462,7 +4466,7 @@ private theorem symBoolBranches_wf {b : SymBool} (hb : b.wf = true)
       cases v with
       | ptr _ | slicePtr _ _ | scalar _ | char _ | ordering _ | unit
       | enumVal _ _ | tuple _ | array _ | bytes _ | rangeTo _ | rangeFrom _
-      | optionVal _ | range _ _ | boxPtr _ _ | vec _ _ _ =>
+      | optionVal _ | range _ _ | boxPtr _ _ | vec _ _ _ | adtVal _ _ =>
         rw [hLit] at h; cases h
       | bool caseBool =>
         rw [hLit] at h
@@ -4520,7 +4524,7 @@ private theorem symBoolBranches_sound {b : SymBool} (hb : b.wf = true)
       cases v with
       | ptr _ | slicePtr _ _ | scalar _ | char _ | ordering _ | unit
       | enumVal _ _ | tuple _ | array _ | bytes _ | rangeTo _ | rangeFrom _
-      | optionVal _ | range _ _ | boxPtr _ _ | vec _ _ _ =>
+      | optionVal _ | range _ _ | boxPtr _ _ | vec _ _ _ | adtVal _ _ =>
         rw [hLit] at h; cases h
       | bool caseBool =>
         rw [hLit] at h

@@ -31,7 +31,7 @@ private theorem checkValV2_scalar_inv {v : Val} {w : IntWidth} {s : Bool}
     cases v with
     | scalar sv => unfold checkValV2 at h; exact h
     | bool _ | unit | char _ | ordering _ | tuple _ | enumVal _ _
-    | ptr _ | vec _ _ _ | range _ _ | slicePtr _ _ | array _ | rangeTo _ | rangeFrom _ | bytes _ => cases h
+    | ptr _ | vec _ _ _ | range _ _ | slicePtr _ _ | array _ | rangeTo _ | rangeFrom _ | bytes _ | adtVal _ _ => cases h
     | optionVal o => cases o <;> cases h
     | boxPtr _ o => cases o <;> cases h
   exact let ⟨bits, hv, hTrunc⟩ := checkVal_int_iff.mp h1; ⟨bits, hv, beq_iff_eq.mpr hTrunc⟩

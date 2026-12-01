@@ -1136,7 +1136,7 @@ checked on normal-return paths (`canNormal = true`); unwind-only calls
                 | .unit => False
                 | .enumVal _ _ => False
                 | .tuple _ => False
-                | .bytes _ => False
+                | .bytes _ | .adtVal _ _ => False
                 | .slicePtr _ _ => False
                 | .rangeTo _ => False
                 | .rangeFrom _ => False
@@ -1463,7 +1463,8 @@ private theorem evalStep_single_done_cases (p : Program) (c : Choice)
             dsimp only at hUnw
             cases stmt with
             | nop => unfold evalStatement at hUnw; cases hUnw
-            | unsupported => unfold evalStatement at hUnw; cases hUnw
+            | placeMention _ | unsupported =>
+              unfold evalStatement at hUnw; cases hUnw
             | storageLive id =>
               unfold evalStatement at hUnw
               dsimp only at hUnw
@@ -1594,7 +1595,7 @@ private theorem evalStep_single_done_cases (p : Program) (c : Choice)
                   | unit => intro hUnw; cases hUnw
                   | enumVal _ _ => intro hUnw; cases hUnw
                   | tuple _ => intro hUnw; cases hUnw
-                  | bytes _ => intro hUnw; cases hUnw
+                  | bytes _ | adtVal _ _ => intro hUnw; cases hUnw
                   | array _ => intro hUnw; cases hUnw
                   | slicePtr _ _ => intro hUnw; cases hUnw
                   | rangeTo _ => intro hUnw; cases hUnw
@@ -1744,7 +1745,7 @@ private theorem evalStep_single_done_cases (p : Program) (c : Choice)
                     | cons _ _ => intro hUnw; cases hUnw
                     | nil =>
                       intro hUnw; unfold jumpToBlock at hUnw; cases hUnw
-                  | bytes _ =>
+                  | bytes _ | adtVal _ _ =>
                     intro hUnw; dsimp only at hUnw
                     revert hUnw
                     cases hBr : tgts.branches with
@@ -1947,7 +1948,8 @@ private theorem evalStatement_single_frame {body : Body} {fr : FrameState}
   cases stmt with
   | nop =>
     unfold evalStatement at hStmt; injection hStmt with hEq; rw [← hEq]; rfl
-  | unsupported => unfold evalStatement at hStmt; cases hStmt
+  | placeMention _ | unsupported =>
+    unfold evalStatement at hStmt; cases hStmt
   | storageLive id =>
     unfold evalStatement at hStmt; dsimp only at hStmt
     revert hStmt
@@ -2043,7 +2045,7 @@ private theorem evalTerminator_single_frame {body : Body} {bb : BasicBlock}
           cases hTerm
       | scalar _ | ptr _ | char _ | ordering _ | unit | enumVal _ _ | tuple _
       | bytes _ | array _ | slicePtr _ _ | rangeTo _ | rangeFrom _
-      | optionVal _ | range _ _ | boxPtr _ _ | vec _ _ _ =>
+      | optionVal _ | range _ _ | boxPtr _ _ | vec _ _ _ | adtVal _ _ =>
         intro hTerm; cases hTerm
   | unreachable | unwindResume | call _ _ _ _ _
   | sysrootCall _ _ _ _ _ | coreCall _ _ _ _ _ | unsupported
@@ -2113,7 +2115,8 @@ private theorem evalTerminator_single_frame {body : Body} {bb : BasicBlock}
           intro hTerm; unfold jumpToBlock at hTerm; cases hTerm; rfl
       | ptr _ | ordering _ | unit | enumVal _ _ | tuple _ | bytes _
       | slicePtr _ _ | rangeTo _ | rangeFrom _ | array _
-      | range _ _ | optionVal _ | boxPtr _ _ | vec _ _ _ =>
+      | range _ _ | optionVal _ | boxPtr _ _ | vec _ _ _
+      | adtVal _ _ =>
         intro hTerm; dsimp only at hTerm
         revert hTerm
         cases hBr : tgts.branches with
@@ -2391,7 +2394,7 @@ theorem wpFrameOutcome_of_mirWpState (callerLens : ByteSubLens)
                     | unit => intro hEval; exact False.elim hEval
                     | enumVal _ _ => intro hEval; exact False.elim hEval
                     | tuple _ => intro hEval; exact False.elim hEval
-                    | bytes _ => intro hEval; exact False.elim hEval
+                    | bytes _ | adtVal _ _ => intro hEval; exact False.elim hEval
                     | array _ => intro hEval; exact False.elim hEval
                     | slicePtr _ _ => intro hEval; exact False.elim hEval
                     | rangeTo _ => intro hEval; exact False.elim hEval
@@ -2847,7 +2850,8 @@ private theorem evalStep_step_preserves_callerMem (b : Body) (fr : FrameState)
         dsimp only at hStep
         cases stmt with
         | nop => unfold evalStatement at hStep; cases hStep; rfl
-        | unsupported => unfold evalStatement at hStep; cases hStep
+        | placeMention _ | unsupported =>
+          unfold evalStatement at hStep; cases hStep
         | storageLive id =>
           unfold evalStatement at hStep
           dsimp only at hStep
@@ -2983,7 +2987,7 @@ private theorem evalStep_step_preserves_callerMem (b : Body) (fr : FrameState)
               | unit => intro hStep; cases hStep
               | enumVal _ _ => intro hStep; cases hStep
               | tuple _ => intro hStep; cases hStep
-              | bytes _ => intro hStep; cases hStep
+              | bytes _ | adtVal _ _ => intro hStep; cases hStep
               | array _ => intro hStep; cases hStep
               | slicePtr _ _ => intro hStep; cases hStep
               | rangeTo _ => intro hStep; cases hStep
@@ -3139,7 +3143,7 @@ private theorem evalStep_step_preserves_callerMem (b : Body) (fr : FrameState)
                 | nil =>
                   intro hStep; unfold jumpToBlock at hStep
                   cases hStep; rfl
-              | bytes _ =>
+              | bytes _ | adtVal _ _ =>
                 intro hStep; dsimp only at hStep
                 revert hStep
                 cases hBr : tgts.branches with
@@ -3493,7 +3497,7 @@ private theorem wpAssert_implies_stackExecutes
         | .unit => False
         | .enumVal _ _ => False
         | .tuple _ => False
-        | .bytes _ => False
+        | .bytes _ | .adtVal _ _ => False
         | .slicePtr _ _ => False
         | .rangeTo _ => False
         | .rangeFrom _ => False
@@ -3521,7 +3525,7 @@ private theorem wpAssert_implies_stackExecutes
     | unit => intro hWp; exact False.elim hWp
     | enumVal _ _ => intro hWp; exact False.elim hWp
     | tuple _ => intro hWp; exact False.elim hWp
-    | bytes _ => intro hWp; exact False.elim hWp
+    | bytes _ | adtVal _ _ => intro hWp; exact False.elim hWp
     | slicePtr _ _ => intro hWp; exact False.elim hWp
     | rangeTo _ => intro hWp; exact False.elim hWp
     | rangeFrom _ => intro hWp; exact False.elim hWp

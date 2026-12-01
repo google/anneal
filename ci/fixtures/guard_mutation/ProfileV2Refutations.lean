@@ -282,18 +282,28 @@ theorem refute_step_v2_write_no_prov_non_zst :
   trivial
 
 /-- Guard `bytes_v2_array_elem_layout`: `encodeValV2` refuses an array whose
-element type has no `layoutOfTyV2` (`[[Option<bool>; 2]; 1]`, whose inner
-`[Option<bool>; 2]` `layoutOfArrayV2` does not lay out), matching
-`decodeValV2`, which needs that layout to split the bytes. A one-level
-`[Option<bool>; 2]` still encodes to its niche tags `2` (`None`) and `1`
-(`Some(true)`). -/
+element type has no `layoutOfTyV2`, matching `decodeValV2`, which needs that
+layout to split the bytes. Every element type `encodeValV2` accepts now has a
+layout (`layoutOfArrayV2` lays out `Option` of plain data, so
+`[[Option<bool>; 2]; 1]` encodes to the niche tags `2` (`None`) and `1`
+(`Some(true)`)), so the guard is refuted by proving the refusal for every
+layout-free element type directly from the check. -/
 theorem refute_bytes_v2_array_elem_layout :
+    (∀ (endian : TargetEndian) (elem : MirTy) (len : Nat) (vs : List Val),
+      layoutOfTyV2 elem = none →
+      encodeValV2 endian (.array elem len) (.array vs) = .error .unsupported) ∧
     encodeValV2 profileV2TargetEndian (.array (.array (.option .bool) 2) 1)
         (.array [.array [.optionVal none, .optionVal (some (.bool true))]]) =
-      .error .unsupported ∧
-    encodeValV2 profileV2TargetEndian (.array (.option .bool) 2)
-        (.array [.optionVal none, .optionVal (some (.bool true))]) =
       .ok [AllocByte.init 2 none, AllocByte.init 1 none] :=
-  ⟨rfl, rfl⟩
+  ⟨fun endian elem len vs h => (by
+    rw [encodeValV2]
+    cases checkValV2 (.array vs) (.array elem len) with
+    | false => rfl
+    | true =>
+      revert h
+      cases layoutOfTyV2 elem with
+      | none => intro _; rfl
+      | some _ => intro h; nomatch h),
+   rfl⟩
 
 end GuardMutation

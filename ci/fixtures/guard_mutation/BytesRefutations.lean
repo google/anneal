@@ -824,4 +824,322 @@ theorem refute_bytes_v2_owned_zst_vec_cap_high_bit :
       .ok () :=
   ⟨rfl, rfl, rfl, rfl⟩
 
+/-! ### `Option` of plain data as a field -/
+
+/-! ### Payload enums (`MirTy.adtEnum`) -/
+
+/-- A `u16` value. -/
+noncomputable def aU16 (n : Nat) : Val := .scalar ⟨.i16, false, BitVec.ofNat 128 n⟩
+
+/-- A `u32` value. -/
+noncomputable def aU32 (n : Nat) : Val := .scalar ⟨.i32, false, BitVec.ofNat 128 n⟩
+
+/-- `enum E { A(u32), B(u16), C(u32) }` with `rustc`'s layout: a direct `u16`
+tag at offset 0 holding the discriminant. -/
+noncomputable def aETy : MirTy :=
+  .adtEnum ⟨1, 8, 2, .isize, true, [0, 1, 2], 0, .i16, false, 0, 2, .direct⟩
+    [.struct_ ⟨11, 8, 2, [4]⟩ [.int .i32 false],
+     .struct_ ⟨12, 8, 2, [2]⟩ [.int .i16 false],
+     .struct_ ⟨13, 8, 2, [4]⟩ [.int .i32 false]]
+
+/-- `Result<u32, E>` with `rustc`'s layout: `Err` is untagged, and `Ok` is the
+niche value `0xffff` of `E`'s tag, whose valid range becomes `0xffff..=2`. -/
+noncomputable def aRTy : MirTy :=
+  .adtEnum ⟨2, 8, 2, .isize, true, [0, 1], 0, .i16, false, 65535, 2,
+    .niche 1 0 0 65535⟩
+    [.struct_ ⟨21, 8, 2, [4]⟩ [.int .i32 false],
+     .struct_ ⟨22, 8, 2, [0]⟩ [aETy]]
+
+/-- A niche enum whose untagged variant holds a plain `u16` at the tag, with
+niche `{5}` and valid range `0..=5`. No `rustc` layout puts a niche in a
+plain integer; it tests the encoder's own check. -/
+noncomputable def aNTy : MirTy :=
+  .adtEnum ⟨3, 2, 1, .isize, true, [0, 1], 0, .i16, false, 0, 5,
+    .niche 1 0 0 5⟩
+    [.struct_ ⟨31, 2, 1, []⟩ [], .struct_ ⟨32, 2, 1, [0]⟩ [.int .i16 false]]
+
+/-- Guard `bytes_adt_untagged_check`: the untagged variant writes no tag, so
+its payload bytes at the tag must decode to it: a payload in the niche
+(`5`) or outside the valid range (`9`) is refused, and `3` is accepted. -/
+theorem refute_bytes_adt_untagged_check :
+    encodeValV2 profileV2TargetEndian aNTy (.adtVal 1 (.tuple [aU16 5])) =
+      .error .unsupported ∧
+    encodeValV2 profileV2TargetEndian aNTy (.adtVal 1 (.tuple [aU16 9])) =
+      .error .unsupported ∧
+    encodeValV2 profileV2TargetEndian aNTy (.adtVal 1 (.tuple [aU16 3])) =
+      .ok [.init 3 none, .init 0 none] :=
+  ⟨rfl, rfl, rfl⟩
+
+/-- `Ok(7)` and `Err(E::A(5))` of `Result<u32, E>`, as `rustc` lays them out. -/
+theorem bytes_adt_result_encodings :
+    encodeValV2 profileV2TargetEndian aRTy (.adtVal 0 (.tuple [aU32 7])) =
+      .ok [.init 255 none, .init 255 none, .uninit, .uninit,
+        .init 7 none, .init 0 none, .init 0 none, .init 0 none] ∧
+    encodeValV2 profileV2TargetEndian aRTy
+        (.adtVal 1 (.tuple [.adtVal 0 (.tuple [aU32 5])])) =
+      .ok [.init 0 none, .init 0 none, .uninit, .uninit,
+        .init 5 none, .init 0 none, .init 0 none, .init 0 none] :=
+  ⟨rfl, rfl⟩
+
+/-- A direct-tag enum `enum { A = 0, B = 2 }` with a `u8` tag whose valid
+range `0..=2` contains the value `1` of no variant. -/
+noncomputable def aE2Ty : MirTy :=
+  .adtEnum ⟨9, 1, 0, .isize, true, [0, 2], 0, .i8, false, 0, 2, .direct⟩
+    [.struct_ ⟨91, 1, 0, []⟩ [], .struct_ ⟨92, 1, 0, []⟩ []]
+
+/-- Guard `bytes_adt_direct_unknown_tag`: a direct tag that is no variant's
+discriminant is invalid, both outside the valid range (`3`) and inside it
+(`1`). -/
+theorem refute_bytes_adt_direct_unknown_tag :
+    decodeValV2 profileV2TargetEndian aETy
+        [.init 3 none, .init 0 none, .uninit, .uninit,
+         .init 5 none, .init 0 none, .init 0 none, .init 0 none] =
+      .ok none ∧
+    decodeValV2 profileV2TargetEndian aE2Ty [.init 1 none] = .ok none ∧
+    decodeValV2 profileV2TargetEndian aE2Ty [.init 2 none] =
+      .ok (some (.adtVal 1 (.tuple []))) ∧
+    decodeValV2 profileV2TargetEndian aETy
+        [.init 2 none, .init 0 none, .uninit, .uninit,
+         .init 5 none, .init 0 none, .init 0 none, .init 0 none] =
+      .ok (some (.adtVal 2 (.tuple [aU32 5]))) :=
+  ⟨rfl, rfl, rfl, rfl⟩
+
+/-- Guard `bytes_adt_niche_valid_range`: a niche-enum tag outside the niche
+and outside the tag's valid range (`3`) is invalid, while `0xffff` (the
+niche) is `Ok` and `0` (in range) is the untagged `Err`. -/
+theorem refute_bytes_adt_niche_valid_range :
+    decodeValV2 profileV2TargetEndian aRTy
+        [.init 3 none, .init 0 none, .uninit, .uninit,
+         .init 5 none, .init 0 none, .init 0 none, .init 0 none] =
+      .ok none ∧
+    decodeValV2 profileV2TargetEndian aNTy [.init 9 none, .init 0 none] =
+      .ok none ∧
+    decodeValV2 profileV2TargetEndian aRTy
+        [.init 255 none, .init 255 none, .uninit, .uninit,
+         .init 7 none, .init 0 none, .init 0 none, .init 0 none] =
+      .ok (some (.adtVal 0 (.tuple [aU32 7]))) ∧
+    decodeValV2 profileV2TargetEndian aRTy
+        [.init 0 none, .init 0 none, .uninit, .uninit,
+         .init 5 none, .init 0 none, .init 0 none, .init 0 none] =
+      .ok (some (.adtVal 1 (.tuple [.adtVal 0 (.tuple [aU32 5])]))) :=
+  ⟨rfl, rfl, rfl, rfl⟩
+
+/-- A three-variant niche enum whose niche range `0..=2` contains its untagged
+variant `1`, with a `u8` tag at offset 0, niche start `10`, and valid range
+`10..=12`. -/
+noncomputable def aN3Ty : MirTy :=
+  .adtEnum ⟨4, 1, 0, .isize, true, [0, 1, 2], 0, .i8, false, 10, 12,
+    .niche 1 0 2 10⟩
+    [.struct_ ⟨41, 1, 0, []⟩ [], .struct_ ⟨42, 1, 0, []⟩ [],
+     .struct_ ⟨43, 1, 0, []⟩ []]
+
+/-- Guard `bytes_adt_niche_untagged_index`: the niche value of the untagged
+variant (`11`) is not a valid encoding, while `12` is variant 2. -/
+theorem refute_bytes_adt_niche_untagged_index :
+    decodeValV2 profileV2TargetEndian aN3Ty [.init 11 none] = .ok none ∧
+    decodeValV2 profileV2TargetEndian aN3Ty [.init 12 none] =
+      .ok (some (.adtVal 2 (.tuple []))) :=
+  ⟨rfl, rfl⟩
+
+/-- A niche enum whose niche values wrap: untagged variant 0 holds a `u16` at
+the tag (valid range `0..=0xfffe` plus the niche), niche variants `1..=2`,
+niche start `0xffff`, so variant 2's tag is `0`. Again no `rustc` layout
+puts a niche in a plain integer. -/
+noncomputable def aWTy : MirTy :=
+  .adtEnum ⟨5, 2, 1, .isize, true, [0, 1, 2], 0, .i16, false, 65535, 1,
+    .niche 0 1 2 65535⟩
+    [.struct_ ⟨51, 2, 1, [0]⟩ [.int .i16 false], .struct_ ⟨52, 2, 1, []⟩ [],
+     .struct_ ⟨53, 2, 1, []⟩ []]
+
+/-- Guard `bytes_adt_niche_rel_wrap`: the niche-relative index wraps at
+`2^16`, so tag `0` decodes as variant 2 and variant 2 encodes to tag `0`. -/
+theorem refute_bytes_adt_niche_rel_wrap :
+    decodeValV2 profileV2TargetEndian aWTy [.init 0 none, .init 0 none] =
+      .ok (some (.adtVal 2 (.tuple []))) ∧
+    encodeValV2 profileV2TargetEndian aWTy (.adtVal 2 (.tuple [])) =
+      .ok [.init 0 none, .init 0 none] ∧
+    encodeValV2 profileV2TargetEndian aWTy (.adtVal 1 (.tuple [])) =
+      .ok [.init 255 none, .init 255 none] :=
+  ⟨rfl, rfl, rfl⟩
+
+/-- `Result<Box<u8>, ()>`-shaped: `Ok` is untagged with a `Box` at offset 0,
+and `Err` is the null niche of the pointer (a pointer niche `{0}`). -/
+noncomputable def aPTy : MirTy :=
+  .adtEnum ⟨6, 8, 3, .isize, true, [0, 1], 0, .isize, false, 0,
+    18446744073709551615, .niche 0 1 1 0⟩
+    [.struct_ ⟨61, 8, 3, [0]⟩ [.box (.int .i8 false)],
+     .struct_ ⟨62, 8, 3, []⟩ []]
+
+/-- Eight bytes of a pointer with provenance `aid` at offset 0. -/
+noncomputable def aPtrBytes (aid : AllocId) : List AllocByte :=
+  List.replicate 8 (.init 0 (some aid))
+
+/-- Guard `bytes_adt_tag_provenance`: a tag with provenance is the untagged
+variant only for a pointer niche `{0}` (a `Box` at offset 0 is not null);
+for any other niche, or with provenance on only some bytes, it is
+`.unsupported`. -/
+theorem refute_bytes_adt_tag_provenance :
+    adtDecodeVariantV2 profileV2TargetEndian
+        ⟨6, 8, 3, .isize, true, [0, 1], 0, .isize, false, 0,
+          18446744073709551615, .niche 0 1 1 0⟩ (aPtrBytes 7) = .ok (some 0) ∧
+    adtDecodeVariantV2 profileV2TargetEndian
+        ⟨6, 8, 3, .isize, true, [0, 1], 0, .isize, false, 0,
+          18446744073709551615, .niche 0 1 1 5⟩ (aPtrBytes 7) =
+      .error .unsupported ∧
+    adtDecodeVariantV2 profileV2TargetEndian
+        ⟨6, 8, 3, .isize, true, [0, 1], 0, .isize, false, 0,
+          18446744073709551615, .niche 0 1 1 0⟩
+        (.init 0 none :: List.replicate 7 (.init 0 (some 7))) =
+      .error .unsupported :=
+  ⟨rfl, rfl, rfl⟩
+
+/-- Guard `enum_adt_check_val`: an `.adtVal` checks against its variant's
+payload struct, and an out-of-range variant does not check. -/
+theorem refute_enum_adt_check_val :
+    checkValV2 (.adtVal 3 (.tuple [aU32 1])) aETy = false ∧
+    checkValV2 (.adtVal 1 (.tuple [aU32 1])) aETy = false ∧
+    checkValV2 (.adtVal 1 (.tuple [aU16 1])) aETy = true :=
+  ⟨rfl, rfl, rfl⟩
+
+/-- A one-variant payload enum holding a `Vec<u8>`. -/
+noncomputable def aVTy : MirTy :=
+  .adtEnum ⟨7, 24, 3, .isize, true, [0], 0, .i8, false, 0, 0, .single⟩
+    [.struct_ ⟨71, 24, 3, [0]⟩ [.vec (.int .i8 false)]]
+
+/-- Guards `state_adt_has_ref` and `alloc_adt_needs_drop`: a payload enum
+holding a `Vec` counts as holding a reference (no raw pointers may share its
+body) and has drop glue, and one holding a raw pointer counts as holding one
+(guard `mem_v2_adt_raw_ptr_ty`, refuted in `MemoryRefutations`). -/
+theorem refute_state_adt_ref_and_drop :
+    tyHasRefV2 aVTy = true ∧
+    tyHasRawPtrV2 (.adtEnum ⟨8, 8, 3, .isize, true, [0], 0, .i8, false, 0, 0,
+      .single⟩ [.struct_ ⟨81, 8, 3, [0]⟩ [.rawPtr .shared (.int .i8 false)]]) =
+      true ∧
+    tyNeedsDropV2 aVTy = true :=
+  ⟨rfl, rfl, rfl⟩
+
+/-- Guard `enum_adt_owned_data`: a payload enum is owned data only when every
+variant is, so one holding a reference is not. -/
+theorem refute_enum_adt_owned_data :
+    isOwnedDataTyV2 (.adtEnum ⟨8, 8, 3, .isize, true, [0], 0, .i8, false, 0, 0,
+      .single⟩ [.struct_ ⟨81, 8, 3, [0]⟩ [.ref .shared (.int .i8 false)]]) =
+      false ∧
+    isOwnedDataTyV2 aVTy = true :=
+  ⟨rfl, rfl⟩
+
+/-- Guard `enum_adt_inhabited`: a payload enum is inhabited only when some
+variant is, so one whose only variant holds a `!` is not. -/
+theorem refute_enum_adt_inhabited :
+    isInhabitedV2Ty (.adtEnum ⟨8, 8, 3, .isize, true, [0], 0, .i8, false, 0, 0,
+      .single⟩ [.struct_ ⟨81, 8, 3, [0]⟩ [.never]]) = false ∧
+    isInhabitedV2Ty aVTy = true :=
+  ⟨rfl, rfl⟩
+
+/-- Guards `bytes_adt_owned_valid` and `bytes_adt_refs_valid`: a payload enum
+is valid only if its active variant is, so one holding a `Vec` whose buffer
+does not exist is not. -/
+theorem refute_bytes_adt_owned_valid :
+    ownedValidInMem MemoryState.empty true aVTy
+        (.adtVal 0 (.tuple [.vec ⟨some 9, 0, .isize⟩ 1 1])) = .error .undefined ∧
+    refsValidInMem MemoryState.empty aVTy
+        (.adtVal 0 (.tuple [.vec ⟨some 9, 0, .isize⟩ 1 1])) = false ∧
+    ownedValidInMem bDupInnerVecMem true (.tuple [aVTy, aVTy])
+        (.tuple [.adtVal 0 (.tuple [.vec ⟨some 2, 0, .isize⟩ 1 1]),
+          .adtVal 0 (.tuple [.vec ⟨some 2, 0, .isize⟩ 1 1])]) =
+      .error .undefined :=
+  ⟨rfl, rfl, rfl⟩
+
+/-- Guard `bytes_adt_handle_spans`: `ownedHandleAccessSpans` walks a payload
+enum's active variant so its top-level owned buffers conflict with aliasing
+sibling handles. -/
+theorem refute_bytes_adt_handle_spans :
+    spansPairwiseDisjoint
+      (refAccessSpans (.tuple [aVTy, .box (.int .i8 false)])
+        (.tuple [.adtVal 0 (.tuple [.vec ⟨some 2, 0, .isize⟩ 1 1]),
+          .boxPtr ⟨some 2, 0, .isize⟩ none])) = false :=
+  rfl
+
+/-- A one-variant payload enum holding a nested `Vec<Vec<u8>>`. -/
+noncomputable def aNestedVecTy : MirTy :=
+  .adtEnum ⟨9, 24, 3, .isize, true, [0], 0, .i8, false, 0, 0, .single⟩
+    [.struct_ ⟨91, 24, 3, [0]⟩ [.vec (.vec (.int .i8 false))]]
+
+/-- Allocation 1 holds one `Vec<u8>` handle pointing to allocation 2. -/
+noncomputable def aNestedVecMem : MemoryState := {
+  allocations := [
+    { allocId := 1
+      alignLog2 := 3
+      mutability := .mut
+      bytes :=
+        encodeVecHandleV2 profileV2TargetEndian ⟨some 2, 0, .isize⟩ 1 1
+      live := true },
+    { allocId := 2
+      alignLog2 := 0
+      mutability := .mut
+      bytes := [.init 9 none]
+      live := true }
+  ]
+  nextAllocId := 3
+}
+
+/-- Value of `aNestedVecTy` owning outer allocation 1 and inner allocation 2. -/
+noncomputable def aNestedVecVal : Val :=
+  .adtVal 0 (.tuple [.vec ⟨some 1, 0, .isize⟩ 1 1])
+
+/-- Guard `bytes_adt_nested_owned_spans`: `nestedOwnedWalkSpansV2` walks a
+payload enum's active variant so depth-2 heap buffers conflict with aliasing
+sibling handles without duplicating outer depth-1 handles. -/
+theorem refute_bytes_adt_nested_owned_spans :
+    spansPairwiseDisjoint
+      (valueAccessSpans aNestedVecMem
+        (.tuple [aNestedVecTy, .box (.int .i8 false)])
+        (.tuple [aNestedVecVal, .boxPtr ⟨some 2, 0, .isize⟩ none])) = false ∧
+    spansPairwiseDisjoint
+      (valueAccessSpans aNestedVecMem aNestedVecTy aNestedVecVal) = true :=
+  ⟨rfl, rfl⟩
+
+/-- Recursive payload enum `enum R { Leaf(u8), Node(Box<Self>) }` (id `14`). -/
+noncomputable def aRecEnumDefn : MirTy :=
+  .adtEnum ⟨14, 16, 3, .isize, true, [0, 1], 0, .i8, false, 0, 1, .direct⟩
+    [.struct_ ⟨141, 16, 3, [8]⟩ [.int .i8 false],
+     .struct_ ⟨142, 16, 3, [8]⟩ [.box (.recSelf 14)]]
+
+/-- Closed recursive type of `aRecEnumDefn`. -/
+noncomputable def aRecEnumTy : MirTy := .recAdt 14 aRecEnumDefn
+
+/-- Value of `aRecEnumTy` holding `Node(Box(aid))` or `Leaf(n)`. -/
+noncomputable def aRecEnumNode (next : Option AllocId) : Val :=
+  match next with
+  | none => .adtVal 0 (.tuple [.scalar ⟨.i8, false, 5⟩])
+  | some aid => .adtVal 1 (.tuple [.boxPtr ⟨some aid, 0, .isize⟩ none])
+
+/-- Two-node recursive payload enum chain: alloc 2 holds `Node(Box(1))` and
+alloc 1 holds `Leaf(5)`. -/
+noncomputable def aRecEnumChainMem : MemoryState := {
+  allocations := [
+    bTyAlloc 1 aRecEnumDefn (aRecEnumNode none),
+    bTyAlloc 2 aRecEnumDefn (aRecEnumNode (some 1))
+  ]
+  nextAllocId := 3
+}
+
+/-- Guard `bytes_adt_rec_handle_spans`: `ownedHandleWalkAccessSpans` and
+`nestedOwnedWalkSpansV2` walk `.recAdt _ (.adtEnum _ _)` so both top-level
+`Box<Self>` buffers and depth-2 nested buffers conflict with aliasing sibling
+handles without duplicating depth-1 spans. -/
+theorem refute_bytes_adt_rec_handle_spans :
+    spansPairwiseDisjoint
+      (refAccessSpans (.tuple [aRecEnumTy, .box (.int .i8 false)])
+        (.tuple [aRecEnumNode (some 2),
+          .boxPtr ⟨some 2, 0, .isize⟩ none])) = false ∧
+    spansPairwiseDisjoint
+      (valueAccessSpans aRecEnumChainMem
+        (.tuple [aRecEnumTy, .box (.int .i8 false)])
+        (.tuple [aRecEnumNode (some 2),
+          .boxPtr ⟨some 1, 0, .isize⟩ none])) = false ∧
+    spansPairwiseDisjoint
+      (valueAccessSpans aRecEnumChainMem aRecEnumTy
+        (aRecEnumNode (some 2))) = true :=
+  ⟨rfl, rfl, rfl⟩
+
 end GuardMutation

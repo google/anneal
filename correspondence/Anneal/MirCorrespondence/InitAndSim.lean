@@ -42,6 +42,11 @@ theorem refStmtHasStorageMarker_eq {ts : List MirTy} {localId : LocalId}
     injection h with h_eq; subst h_eq; rfl
   | nop =>
     injection h with h_eq; subst h_eq; rfl
+  | placeMention rp =>
+    dsimp only [decodeStmt] at h
+    cases h₁ : decodePlace ts rp with
+    | none => rw [h₁] at h; cases h
+    | some _ => rw [h₁] at h; injection h with h_eq; subst h_eq; rfl
   | unsupported =>
     injection h with h_eq; subst h_eq; rfl
   | assign rdst rrv =>
@@ -86,6 +91,11 @@ theorem refStmtInBounds_eq {ts : List MirTy} {n : Nat}
   | storageLive id => injection h with h_eq; subst h_eq; rfl
   | storageDead id => injection h with h_eq; subst h_eq; rfl
   | nop => injection h with h_eq; subst h_eq; rfl
+  | placeMention rp =>
+    dsimp only [decodeStmt] at h
+    cases h₁ : decodePlace ts rp with
+    | none => rw [h₁] at h; cases h
+    | some _ => rw [h₁] at h; injection h with h_eq; subst h_eq; rfl
   | unsupported => injection h with h_eq; subst h_eq; rfl
   | assign rdst rrv =>
     dsimp only [decodeStmt, optMap2] at h
@@ -1091,7 +1101,7 @@ private theorem evalStatement_preserves_meta {body : Body} {f f' : FrameState}
             injection h with hs; injection hs with hfs
             have h_f := (List.cons.inj hfs).1
             rw [← h_f]; exact ⟨rfl, rfl, rfl⟩
-  | unsupported => cases h
+  | placeMention _ | unsupported => cases h
 
 private theorem evalTerminator_preserves_meta {body : Body} {bb : BasicBlock}
     {f f' : FrameState} {amem mem' : MemoryState} {cm cm' : CallerMemory}
@@ -1161,7 +1171,8 @@ private theorem evalTerminator_preserves_meta {body : Body} {bb : BasicBlock}
                 | cases h)
       | scalar _ | char _ | unit | enumVal _ _ | tuple _ | ptr _ | slicePtr _ _
       | rangeTo _ | rangeFrom _ | bytes _ | array _ | ordering _ | optionVal _ | range _ _
-      | boxPtr _ _ | vec _ _ _ =>
+      | boxPtr _ _ | vec _ _ _
+      | adtVal _ _ =>
         cases h
   | switchInt discr targets =>
     dsimp only [evalTerminator] at h
@@ -1200,6 +1211,7 @@ private theorem evalTerminator_preserves_meta {body : Body} {bb : BasicBlock}
           rw [h_sw] at h
         · cases h
         · exact h_jump _ h
+      | adtVal _ _
       | unit | enumVal _ _ | tuple _ | array _ | ptr _ | bytes _ | ordering _
       | slicePtr _ _ | rangeTo _ | rangeFrom _ | range _ _ | optionVal _
       | boxPtr _ _ | vec _ _ _ =>

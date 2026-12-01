@@ -48,6 +48,13 @@ private theorem ib_false {α : Type} (c : Bool) {a b : α} (h : c = false) :
     (if c = true then a else b) = b := by
   rw [h]; rfl
 
+/-- A shared borrow passes `evalRefRvalueV2`'s refusal of `&mut` through a
+payload enum downcast. -/
+private theorem ite_mut_guard_shared {α : Type} (t : MirTy)
+    (ps : List ProjectionElem) {a b : α} :
+    (if (Mutability.beq .shared .mut && projsDowncastNonOptionV2 t ps) = true
+      then a else b) = b := rfl
+
 private theorem ib_true {α : Type} (c : Bool) {a b : α} (h : c = true) :
     (if c = true then a else b) = a := by
   rw [h]; rfl
@@ -709,7 +716,7 @@ private theorem checkValV2_ref_ptr_inv {pt : MirTy}
           exact ⟨⟨aid, off, pw⟩, rfl, hEqW⟩
     | bool _ | scalar _ | unit | char _ | ordering _ | tuple _ | enumVal _ _
     | vec _ _ _ | range _ _ | slicePtr _ _ | array _ | rangeTo _ | rangeFrom _
-    | bytes _ => cases h
+    | bytes _ | adtVal _ _ => cases h
     | optionVal o => cases o <;> cases h
     | boxPtr _ o => cases o <;> cases h
 
@@ -1683,6 +1690,7 @@ private theorem evalStepV2_assign_ref_box_field {p : Program}
   unfold resolvePlaceDestV2; dsimp only [resolveIndexProjsV2, consResolvedProjV2]
   unfold evalRvalueV2 evalRefRvalueV2; dsimp only
   dsimp only [resolveIndexProjsV2, consResolvedProjV2]
+  rw [ite_mut_guard_shared]
   unfold placeAddrV2; dsimp only
   rw [hSrcTy, hSlot]; dsimp only
   rw [ib_false (isUnsizedTy verT) rfl, layoutOfTyV2_ver]

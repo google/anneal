@@ -165,6 +165,80 @@ pub(super) fn lean_ty(ty: &Value) -> Result<String, String> {
             let id = ty.get("id").and_then(Value::as_u64).ok_or("rec_self has no id")?;
             format!("(MirTy.recSelf {id})")
         }
+        "adt_enum" => {
+            let l = ty.get("layout").ok_or("adt_enum has no layout")?;
+            let nat = |key: &str| {
+                l.get(key)
+                    .and_then(Value::as_u64)
+                    .ok_or_else(|| format!("adt_enum layout has no {key}"))
+            };
+            let dec = |obj: &Value, key: &str| {
+                obj.get(key)
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
+                    .map(str::to_owned)
+                    .ok_or_else(|| format!("adt_enum {key} is not a decimal string"))
+            };
+            let discr = l.get("discr").ok_or("adt_enum layout has no discr")?;
+            let tag = l.get("tag").ok_or("adt_enum layout has no tag")?;
+            let discriminants = l
+                .get("discriminants")
+                .and_then(Value::as_array)
+                .ok_or("adt_enum discriminants")?
+                .iter()
+                .map(|d| {
+                    d.as_str()
+                        .filter(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
+                        .map(str::to_owned)
+                        .ok_or_else(|| "adt_enum discriminant is not a decimal string".to_owned())
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            let enc = l.get("encoding").ok_or("adt_enum layout has no encoding")?;
+            let encoding = match enc.get("kind").and_then(Value::as_str) {
+                Some("single") => "AdtTagEncoding.single".to_owned(),
+                Some("direct") => "AdtTagEncoding.direct".to_owned(),
+                Some("niche") => {
+                    let enat = |key: &str| {
+                        enc.get(key)
+                            .and_then(Value::as_u64)
+                            .ok_or_else(|| format!("adt_enum niche has no {key}"))
+                    };
+                    format!(
+                        "(AdtTagEncoding.niche {} {} {} {})",
+                        enat("untagged")?,
+                        enat("first")?,
+                        enat("last")?,
+                        dec(enc, "start")?,
+                    )
+                }
+                other => return Err(format!("unknown adt_enum encoding {other:?}")),
+            };
+            let variants = ty
+                .get("variants")
+                .and_then(Value::as_array)
+                .ok_or("adt_enum has no variants")?
+                .iter()
+                .map(lean_ty)
+                .collect::<Result<Vec<_>, _>>()?;
+            format!(
+                "(MirTy.adtEnum {{ id := {}, size := {}, alignLog2 := {}, \
+                 discrWidth := IntWidth.{}, discrSigned := {}, discriminants := {}, \
+                 tagOffset := {}, tagWidth := IntWidth.{}, tagSigned := {}, \
+                 tagValidStart := {}, tagValidEnd := {}, encoding := {encoding} }} {})",
+                nat("id")?,
+                nat("size")?,
+                nat("align_log2")?,
+                int_width(discr, "width")?,
+                json_bool(discr, "signed")?,
+                lean_list(&discriminants),
+                nat("tag_offset")?,
+                int_width(tag, "width")?,
+                json_bool(tag, "signed")?,
+                dec(l, "tag_valid_start")?,
+                dec(l, "tag_valid_end")?,
+                lean_list(&variants),
+            )
+        }
         other => return Err(format!("unknown type kind `{other}`")),
     })
 }

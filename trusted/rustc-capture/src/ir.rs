@@ -345,6 +345,238 @@ impl StructTy {
     }
 }
 
+/// Tag encoding of a payload enum, matching `Trusted.MirAst.AdtTagEncoding`
+/// and `rustc_abi::TagEncoding` (plus `Variants::Single` as `Single`).
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_abi/src/lib.rs#L1964-L2000
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum AdtTagEncoding {
+    Single,
+    Direct,
+    Niche {
+        untagged: u32,
+        first: u32,
+        last: u32,
+        #[serde(serialize_with = "serialize_u128_decimal")]
+        start: u128,
+    },
+}
+
+/// Validated layout of a payload enum, matching `Trusted.MirAst.AdtEnumLayout`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct AdtEnumLayout {
+    id: u32,
+    size: usize,
+    align_log2: u32,
+    discr: IntTy,
+    #[serde(serialize_with = "serialize_u128_slice_decimal")]
+    discriminants: Vec<u128>,
+    tag_offset: usize,
+    tag: IntTy,
+    #[serde(serialize_with = "serialize_u128_decimal")]
+    tag_valid_start: u128,
+    #[serde(serialize_with = "serialize_u128_decimal")]
+    tag_valid_end: u128,
+    encoding: AdtTagEncoding,
+}
+
+impl AdtEnumLayout {
+    pub fn id(&self) -> u32 {
+        self.id
+    }
+    pub fn size(&self) -> usize {
+        self.size
+    }
+    pub fn align_log2(&self) -> u32 {
+        self.align_log2
+    }
+    pub fn discr(&self) -> IntTy {
+        self.discr
+    }
+    pub fn discriminants(&self) -> &[u128] {
+        &self.discriminants
+    }
+    pub fn tag_offset(&self) -> usize {
+        self.tag_offset
+    }
+    pub fn tag(&self) -> IntTy {
+        self.tag
+    }
+    pub fn tag_valid_range(&self) -> (u128, u128) {
+        (self.tag_valid_start, self.tag_valid_end)
+    }
+    pub fn encoding(&self) -> AdtTagEncoding {
+        self.encoding
+    }
+
+    /// The tag's byte span `(offset, size)`, empty for `Single`
+    /// (`Trusted.MirSemantics.adtTagSpanV2`).
+    fn tag_span(&self) -> (usize, usize) {
+        match self.encoding {
+            AdtTagEncoding::Single => (self.tag_offset, 0),
+            _ => (self.tag_offset, self.tag.width.bits() as usize / 8),
+        }
+    }
+
+    /// Whether variant `i` writes a tag
+    /// (`Trusted.MirSemantics.adtVariantTaggedV2`).
+    fn variant_tagged(&self, i: usize) -> bool {
+        match self.encoding {
+            AdtTagEncoding::Single => false,
+            AdtTagEncoding::Direct => true,
+            AdtTagEncoding::Niche { untagged, .. } => i != untagged as usize,
+        }
+    }
+}
+
+/// Validated payload enum matching `Trusted.MirAst.MirTy.adtEnum`.
+///
+/// Private fields guarantee that every `AdtEnumTy` passes
+/// [`AdtEnumTy::try_new`], which mirrors `Trusted.MirSemantics.adtEnumHeadWfV2`
+/// and `adtVariantsWfV2`: one discriminant per variant; for `Direct`, every
+/// discriminant round-trips through the tag; for `Niche`, the discriminants
+/// are the variant indices and the niche parameters fit the tag; each variant
+/// is a [`Ty::Struct`] with the enum's size and alignment whose fields (already
+/// checked by [`StructTy::try_new`]) do not overlap the tag when the variant is
+/// tagged.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct AdtEnumTy {
+    layout: AdtEnumLayout,
+    /// Whether this is a crate-local enum, whose `id` is a nominal key checked
+    /// for collisions ([`Ty::collect_enum_ids`]); `false` for a sysroot
+    /// `Result`/`Option` instantiation.
+    local: bool,
+    #[serde(serialize_with = "serialize_ty_slice")]
+    variants: Vec<Ty>,
+}
+
+impl AdtEnumTy {
+    #[allow(clippy::too_many_arguments)]
+    pub fn try_new(
+        id: u32,
+        local: bool,
+        size: usize,
+        align_log2: u32,
+        discr: IntTy,
+        discriminants: Vec<u128>,
+        tag_offset: usize,
+        tag: IntTy,
+        tag_valid_range: (u128, u128),
+        encoding: AdtTagEncoding,
+        variants: Vec<Ty>,
+    ) -> Result<Self, String> {
+        let n = variants.len();
+        if n == 0 || discriminants.len() != n {
+            return Err(format!("payload enum has {n} variants and {} discriminants",
+                discriminants.len()));
+        }
+        if discriminants.iter().any(|&d| d > discr.width.mask()) {
+            return Err("payload enum discriminant exceeds its discriminant width".into());
+        }
+        let unique: BTreeSet<u128> = discriminants.iter().copied().collect();
+        if unique.len() != n {
+            return Err("duplicate payload enum discriminants are unsupported".into());
+        }
+        let size_u64 = u64::try_from(size).map_err(|_| "payload enum size overflows u64")?;
+        if size_u64 >= (1u64 << 61) {
+            return Err(format!("payload enum size {size} is not below 2^61"));
+        }
+        let Some(align) = 1u64.checked_shl(align_log2).filter(|a| *a < (1u64 << 61)) else {
+            return Err(format!("payload enum alignment 2^{align_log2} is unsupported"));
+        };
+        if !size_u64.is_multiple_of(align) {
+            return Err(format!("payload enum size {size} is not a multiple of {align}"));
+        }
+        let tag_mask = tag.width.mask();
+        let tag_bytes = tag.width.bits() as usize / 8;
+        let tag_fits = tag_offset.checked_add(tag_bytes).is_some_and(|end| end <= size)
+            && tag_valid_range.0 <= tag_mask
+            && tag_valid_range.1 <= tag_mask;
+        match encoding {
+            AdtTagEncoding::Single => {
+                if n != 1 {
+                    return Err("an untagged payload enum must have one variant".into());
+                }
+            }
+            AdtTagEncoding::Direct => {
+                if !tag_fits {
+                    return Err("payload enum tag does not fit the enum".into());
+                }
+                for &d in &discriminants {
+                    if tag_bits_to_discr_bits(tag, discr.width, d & tag_mask) != d {
+                        return Err("payload enum discriminant does not round-trip through \
+                                    its tag"
+                            .into());
+                    }
+                }
+            }
+            AdtTagEncoding::Niche { untagged, first, last, start } => {
+                let (u, f, l) = (untagged as usize, first as usize, last as usize);
+                if !tag_fits
+                    || u >= n
+                    || f > l
+                    || l >= n
+                    || start > tag_mask
+                    || u128::from(last - first) > tag_mask
+                {
+                    return Err("payload enum niche does not fit its tag or variants".into());
+                }
+                if discriminants.iter().enumerate().any(|(i, &d)| d != i as u128) {
+                    return Err("niche-encoded enum discriminants must be variant indices".into());
+                }
+            }
+        }
+        let layout = AdtEnumLayout {
+            id,
+            size,
+            align_log2,
+            discr,
+            discriminants,
+            tag_offset,
+            tag,
+            tag_valid_start: tag_valid_range.0,
+            tag_valid_end: tag_valid_range.1,
+            encoding,
+        };
+        let (tag_off, tag_len) = layout.tag_span();
+        for (i, variant) in variants.iter().enumerate() {
+            let Ty::Struct(sty) = variant else {
+                return Err(format!("payload enum variant {i} is not a struct payload"));
+            };
+            if sty.layout().size() != size || sty.layout().align_log2() != align_log2 {
+                return Err(format!("payload enum variant {i} payload layout differs from the enum"));
+            }
+            if layout.variant_tagged(i) && tag_len != 0 {
+                for (field, &off) in sty.fields().iter().zip(sty.layout().field_offsets()) {
+                    let Some((fsize, _)) = field.v2_layout() else {
+                        return Err(format!("payload enum variant {i} field lacks layout"));
+                    };
+                    if fsize != 0 && off < tag_off + tag_len && tag_off < off + fsize {
+                        return Err(format!("payload enum variant {i} field overlaps the tag"));
+                    }
+                }
+            }
+        }
+        Ok(Self { layout, local, variants })
+    }
+
+    pub fn layout(&self) -> &AdtEnumLayout {
+        &self.layout
+    }
+
+    pub fn variants(&self) -> &[Ty] {
+        &self.variants
+    }
+
+    /// The payload struct of variant `i`.
+    pub fn variant(&self, i: usize) -> Option<&StructTy> {
+        match self.variants.get(i)? {
+            Ty::Struct(sty) => Some(sty),
+            _ => None,
+        }
+    }
+}
+
 /// Whether `bits` is a Unicode scalar value (`0x0000..=0xD7FF` or
 /// `0xE000..=0x10FFFF`), matching the Rust Reference ("A value of type `char`
 /// is represented as a 32-bit unsigned word in the 0x0000 to 0xD7FF or 0xE000
@@ -567,6 +799,10 @@ pub enum Ty {
     /// The recursive occurrence of the enclosing [`Self::RecAdt`] with the
     /// same `id` (`Trusted.MirAst.MirTy.recSelf`).
     RecSelf { id: u32 },
+    /// A payload enum (`Trusted.MirAst.MirTy.adtEnum`): a crate-local
+    /// non-generic enum with a variant that has fields, `Result<T, E>`, or an
+    /// `Option<T>` whose payload has no [`Self::Option`] layout.
+    AdtEnum(Box<AdtEnumTy>),
 }
 
 impl Ty {
@@ -609,6 +845,7 @@ impl Ty {
             Self::Array { elem, .. } => elem.is_retag_noop(),
             Self::Tuple { fields } => fields.iter().all(Self::is_retag_noop),
             Self::Struct(sty) => sty.fields().iter().all(Self::is_retag_noop),
+            Self::AdtEnum(aty) => aty.variants().iter().all(Self::is_retag_noop),
         }
     }
 
@@ -638,7 +875,7 @@ impl Ty {
             Self::Array { elem, .. } => elem.is_sized(),
             Self::Tuple { fields } => fields.iter().all(Self::is_sized),
             Self::Struct(sty) => sty.fields().iter().all(Self::is_sized),
-            Self::RecAdt { .. } | Self::RecSelf { .. } => true,
+            Self::RecAdt { .. } | Self::RecSelf { .. } | Self::AdtEnum(_) => true,
             Self::Bool
             | Self::Char
             | Self::Ordering
@@ -711,7 +948,8 @@ impl Ty {
             | Self::Vec { .. }
             | Self::Box { .. }
             | Self::RecAdt { .. }
-            | Self::RecSelf { .. } => false,
+            | Self::RecSelf { .. }
+            | Self::AdtEnum(_) => false,
         }
     }
 
@@ -743,6 +981,9 @@ impl Ty {
                 Some((size, align_log2))
             }
             Self::Struct(sty) => Some((sty.layout().size(), sty.layout().align_log2())),
+            // `AdtEnumTy::try_new` checked `adtEnumHeadWfV2` and
+            // `adtVariantsWfV2`.
+            Self::AdtEnum(aty) => Some((aty.layout().size(), aty.layout().align_log2())),
             Self::RecAdt { defn, .. } => defn.v2_layout(),
             // An inline recursive occurrence would have infinite layout.
             Self::RecSelf { .. } => None,
@@ -839,7 +1080,8 @@ impl Ty {
             | Self::Str
             | Self::Struct(_)
             | Self::RecAdt { .. }
-            | Self::RecSelf { .. } => false,
+            | Self::RecSelf { .. }
+            | Self::AdtEnum(_) => false,
         }
     }
 
@@ -893,10 +1135,15 @@ impl Ty {
             },
             Self::RecAdt { defn, .. } => defn.is_owned_data(),
             Self::Struct(sty) => sty.fields().iter().all(Self::is_owned_data),
+            // A payload enum is owned data when every variant's payload is.
+            Self::AdtEnum(aty) => aty.variants().iter().all(Self::is_owned_data),
             // `Option<Box<T>>` and `Option<Vec<T>>` use the handle's niche
             // (`Trusted.MirSemantics.encodeValV2`).
+            // `Option` of plain sized data has its `rustc` layout, which
+            // `struct_ty` and `adt_enum_ty` check field by field.
             Self::Option { elem } => {
                 matches!(&**elem, Self::Vec { .. } | Self::Box { .. }) && elem.is_owned_data()
+                    || self.is_sized_no_ref()
             }
             _ => self.is_supported_v2_data(),
         }
@@ -992,7 +1239,7 @@ impl Ty {
             // A recursive struct is owned data
             // (`Trusted.MirSemantics.isOwnedDataTyV2`); an inline back edge
             // never is.
-            Self::RecAdt { .. } => self.is_owned_data(),
+            Self::RecAdt { .. } | Self::AdtEnum(_) => self.is_owned_data(),
             Self::Slice { .. } | Self::RecSelf { .. } | Self::Str => false,
         }
     }
@@ -1011,6 +1258,7 @@ impl Ty {
             Self::RecAdt { .. } | Self::RecSelf { .. } => true,
             Self::Tuple { fields } => fields.iter().any(Self::needs_drop_v2),
             Self::Struct(sty) => sty.fields().iter().any(Self::needs_drop_v2),
+            Self::AdtEnum(aty) => aty.variants().iter().any(Self::needs_drop_v2),
             Self::Array { elem, len } => *len != 0 && elem.needs_drop_v2(),
             Self::Slice { elem }
             | Self::Option { elem }
@@ -1048,6 +1296,7 @@ impl Ty {
             | Self::Range { elem } => elem.has_ref_v2(),
             Self::Tuple { fields } => fields.iter().any(Self::has_ref_v2),
             Self::Struct(sty) => sty.fields().iter().any(Self::has_ref_v2),
+            Self::AdtEnum(aty) => aty.variants().iter().any(Self::has_ref_v2),
             Self::RecAdt { defn, .. } => defn.has_ref_v2(),
             // A back edge is under a `Box` or `Vec` of its binder, already
             // counted.
@@ -1081,6 +1330,7 @@ impl Ty {
             Self::Vec { elem } => elem.has_raw_ptr_v2(),
             Self::Box { pointee } => pointee.has_raw_ptr_v2(),
             Self::Struct(sty) => sty.fields().iter().any(Self::has_raw_ptr_v2),
+            Self::AdtEnum(aty) => aty.variants().iter().any(Self::has_raw_ptr_v2),
             Self::RecAdt { defn, .. } => defn.has_raw_ptr_v2(),
             // A back edge stands for its enclosing binder, whose `defn` is
             // scanned by the `RecAdt` arm.
@@ -1119,6 +1369,37 @@ impl Ty {
         }
     }
 
+    /// For a payload enum with the shape of `Option<T>` (variant 0 without
+    /// fields, variant 1 with one field), `T`
+    /// (`Trusted.MirSemantics.adtOptionShapeV2`).
+    pub fn adt_option_payload(&self) -> Option<&Ty> {
+        let Self::AdtEnum(aty) = self else {
+            return None;
+        };
+        match aty.variants() {
+            [Self::Struct(none), Self::Struct(some)]
+                if none.fields().is_empty() && some.fields().len() == 1 =>
+            {
+                some.fields().first()
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether this type is or contains an owned `Vec` or `Box` handle,
+    /// mirroring `Trusted.MirSemantics.tyHasHeapHandleV2`.
+    pub fn has_heap_handle_v2(&self) -> bool {
+        match self {
+            Self::Vec { .. } | Self::Box { .. } => true,
+            Self::Array { elem, .. } | Self::Option { elem } => elem.has_heap_handle_v2(),
+            Self::Tuple { fields } => fields.iter().any(Self::has_heap_handle_v2),
+            Self::Struct(sty) => sty.fields().iter().any(Self::has_heap_handle_v2),
+            Self::AdtEnum(aty) => aty.variants().iter().any(Self::has_heap_handle_v2),
+            Self::RecAdt { defn, .. } => defn.has_heap_handle_v2(),
+            _ => false,
+        }
+    }
+
     /// Whether this type uses Profile v2 extensions.
     pub fn is_profile_v2(&self) -> bool {
         match self {
@@ -1136,7 +1417,8 @@ impl Ty {
             | Self::Range { .. }
             | Self::Option { .. }
             | Self::RecAdt { .. }
-            | Self::RecSelf { .. } => true,
+            | Self::RecSelf { .. }
+            | Self::AdtEnum(_) => true,
             Self::Bool
             | Self::Char
             | Self::Ordering
@@ -1154,10 +1436,14 @@ impl Ty {
     /// recurse into its constituent types rather than hiding an enum key from
     /// collision checks.
     pub fn collect_enum_ids(&self, out: &mut BTreeSet<u32>) {
-        self.for_each_nested(&mut |ty| {
-            if let Self::Enum(ety) = ty {
+        self.for_each_nested(&mut |ty| match ty {
+            Self::Enum(ety) => {
                 out.insert(ety.id());
             }
+            Self::AdtEnum(aty) if aty.local => {
+                out.insert(aty.layout().id());
+            }
+            _ => {}
         });
     }
 
@@ -1167,7 +1453,8 @@ impl Ty {
     /// pointee of a `Box` or `Vec` (possibly inside `Option`) and name the
     /// innermost binder, so each type is closed and a binder's definition
     /// mentions no outer binder; a binder must not rebind an enclosing id, and
-    /// its definition must be the struct with layout id equal to its id.
+    /// its definition must be the struct or payload enum with layout id equal
+    /// to its id.
     pub fn rec_ty_wf(&self, scope: Option<u32>) -> bool {
         match self {
             Self::RecSelf { .. } => false,
@@ -1177,11 +1464,16 @@ impl Ty {
             },
             Self::RecAdt { id, defn } => {
                 scope != Some(*id)
-                    && matches!(&**defn, Self::Struct(sty) if sty.layout().id() == *id)
+                    && match &**defn {
+                        Self::Struct(sty) => sty.layout().id() == *id,
+                        Self::AdtEnum(aty) => aty.layout().id() == *id,
+                        _ => false,
+                    }
                     && defn.rec_ty_wf(Some(*id))
             }
             Self::Tuple { fields } => fields.iter().all(|t| t.rec_ty_wf(scope)),
             Self::Struct(sty) => sty.fields().iter().all(|t| t.rec_ty_wf(scope)),
+            Self::AdtEnum(aty) => aty.variants().iter().all(|t| t.rec_ty_wf(scope)),
             Self::Ref { pointee, .. } | Self::RawPtr { pointee, .. } => pointee.rec_ty_wf(scope),
             Self::Slice { elem }
             | Self::Array { elem, .. }
@@ -1233,6 +1525,11 @@ impl Ty {
                 layout: sty.layout.clone(),
                 fields: sty.fields.iter().map(|t| t.subst_rec_self(id, r)).collect(),
             }),
+            Self::AdtEnum(aty) => Self::AdtEnum(Box::new(AdtEnumTy {
+                layout: aty.layout.clone(),
+                local: aty.local,
+                variants: aty.variants.iter().map(|t| t.subst_rec_self(id, r)).collect(),
+            })),
             other => other.clone(),
         }
     }
@@ -1243,6 +1540,20 @@ impl Ty {
     pub fn unfold_rec(&self) -> Option<Ty> {
         match self {
             Self::RecAdt { id, defn } => Some(defn.subst_rec_self(*id, self)),
+            _ => None,
+        }
+    }
+
+    /// The payload enum this type is, unfolding a recursive one so that its
+    /// variants' back edges are the closed binder
+    /// (`Trusted.MirSemantics.adtVariantsV2`).
+    pub fn as_adt_enum(&self) -> Option<AdtEnumTy> {
+        match self {
+            Self::AdtEnum(aty) => Some((**aty).clone()),
+            Self::RecAdt { .. } => match self.unfold_rec() {
+                Some(Self::AdtEnum(aty)) => Some(*aty),
+                _ => None,
+            },
             _ => None,
         }
     }
@@ -1260,6 +1571,11 @@ impl Ty {
                             field.collect_rec_keys(binders, plain);
                         }
                     }
+                    Self::AdtEnum(aty) => {
+                        for variant in aty.variants() {
+                            variant.collect_rec_keys(binders, plain);
+                        }
+                    }
                     other => other.collect_rec_keys(binders, plain),
                 }
             }
@@ -1272,6 +1588,12 @@ impl Ty {
             Self::Tuple { fields } => {
                 for field in fields {
                     field.collect_rec_keys(binders, plain);
+                }
+            }
+            Self::AdtEnum(aty) => {
+                plain.push(aty.layout().id());
+                for variant in aty.variants() {
+                    variant.collect_rec_keys(binders, plain);
                 }
             }
             Self::Ref { pointee, .. } | Self::RawPtr { pointee, .. } | Self::Box { pointee } => {
@@ -1318,6 +1640,17 @@ impl Ty {
             Self::Struct(sty) => {
                 for field in sty.fields() {
                     field.for_each_nested(f);
+                }
+            }
+            // A variant's payload struct is not a nominal struct, so only its
+            // fields are visited.
+            Self::AdtEnum(aty) => {
+                for variant in aty.variants() {
+                    if let Self::Struct(sty) = variant {
+                        for field in sty.fields() {
+                            field.for_each_nested(f);
+                        }
+                    }
                 }
             }
             Self::Ref { pointee, .. }
@@ -1377,6 +1710,10 @@ impl Ty {
             }
             Self::RecAdt { defn, .. } => 2 + defn.ast_nodes(),
             Self::RecSelf { .. } => 2,
+            Self::AdtEnum(aty) => {
+                1 + aty.layout().discriminants().len()
+                    + aty.variants().iter().map(Self::ast_nodes).sum::<usize>()
+            }
         }
     }
 }
@@ -1447,25 +1784,28 @@ fn admit_place_mention(is_sized: bool) -> Result<(), String> {
     Ok(())
 }
 
-/// Check the self-recursive struct types in `tys`, mirroring
+/// Check the self-recursive struct and payload enum types in `tys`, mirroring
 /// `Trusted.MirSemantics.programRecTysAdmittedV2`: every type is well-formed
 /// ([`Ty::rec_ty_wf`]), all binders with the same id have the same
-/// definition, and no plain struct reuses a binder's layout id.
+/// definition, and no plain struct or payload enum reuses a binder's layout
+/// id.
 pub fn check_rec_tys<'a>(tys: impl IntoIterator<Item = &'a Ty>) -> Result<(), String> {
     let mut binders = Vec::new();
     let mut plain = Vec::new();
     for ty in tys {
         if !ty.rec_ty_wf(None) {
-            return Err(format!("ill-formed recursive struct type {ty:?}"));
+            return Err(format!("ill-formed recursive type {ty:?}"));
         }
         ty.collect_rec_keys(&mut binders, &mut plain);
     }
     for (id, defn) in &binders {
         if binders.iter().any(|(other, d)| other == id && d != defn) {
-            return Err(format!("recursive struct {id} has two different definitions"));
+            return Err(format!("recursive type {id} has two different definitions"));
         }
         if plain.contains(id) {
-            return Err(format!("recursive struct id {id} is reused by a plain struct"));
+            return Err(format!(
+                "recursive type id {id} is reused by a plain struct or payload enum"
+            ));
         }
     }
     Ok(())
@@ -1559,6 +1899,41 @@ pub fn validate_constant(ty: &Ty, lit: &ConstLit) -> Result<(), String> {
         }
         (Ty::Struct(_), _) => {
             Err("struct constant must use ZeroSized or RodataBytes literal".into())
+        }
+        // A zero-sized payload enum constant uses `ZeroSized`; every other
+        // payload enum constant is its provenance-free byte image, decoded at
+        // its type (`Trusted.MirSemantics.evalOperandToSlotV2`). As for
+        // structs, one owning a heap buffer is refused.
+        (Ty::AdtEnum(aty), ConstLit::ZeroSized) => {
+            if ty.has_heap_handle_v2() {
+                return Err("constant of a payload enum owning a heap buffer is unsupported".into());
+            }
+            if aty.layout().size() == 0 {
+                Ok(())
+            } else {
+                Err("ZeroSized constant requires a zero-sized payload enum type".into())
+            }
+        }
+        (Ty::AdtEnum(aty), ConstLit::RodataBytes { bytes }) => {
+            if ty.has_heap_handle_v2() {
+                return Err("constant of a payload enum owning a heap buffer is unsupported".into());
+            }
+            let size = aty.layout().size();
+            if size == 0 {
+                return Err(
+                    "zero-sized payload enum constant must use ZeroSized literal".into(),
+                );
+            }
+            if bytes.len() != size {
+                return Err(format!(
+                    "payload enum constant byte length {} disagrees with layout size {size}",
+                    bytes.len()
+                ));
+            }
+            Ok(())
+        }
+        (Ty::AdtEnum(_), _) => {
+            Err("payload enum constant must use ZeroSized or RodataBytes literal".into())
         }
         (Ty::RecAdt { .. } | Ty::RecSelf { .. }, _) => {
             Err("recursive struct constants are unsupported".into())
@@ -1951,6 +2326,15 @@ pub enum Rvalue {
     AggregateOrdering {
         tag_bits: u8,
     },
+    /// Variant `variant_idx` of the payload enum `ty`
+    /// (`Trusted.MirAst.Rvalue.aggregateAdtEnum`), with its fields in
+    /// `FieldIdx` order, or of the fieldless enum `ty` (`Ty::Enum`), with no
+    /// fields.
+    AggregateAdtEnum {
+        ty: Ty,
+        variant_idx: usize,
+        fields: Vec<Operand>,
+    },
 }
 
 impl Rvalue {
@@ -1986,6 +2370,9 @@ impl Rvalue {
             Self::AggregateOption { inner_ty, payload, .. } => {
                 1 + inner_ty.ast_nodes() + payload.as_ref().map_or(0, |op| op.ast_nodes())
             }
+            Self::AggregateAdtEnum { ty, fields, .. } => {
+                1 + ty.ast_nodes() + fields.iter().map(Operand::ast_nodes).sum::<usize>()
+            }
         }
     }
 }
@@ -1998,6 +2385,15 @@ pub enum Statement {
     StorageLive { local: u32 },
     StorageDead { local: u32 },
     PlaceMention { local: u32 },
+    /// A `PlaceMention` of a place with at least one projection
+    /// (`Trusted.MirAst.StatementKind.placeMention`), such as the
+    /// `PlaceMention((*_2).3)` that `let _ = (*p).f;` or `match (*p).f { .. }`
+    /// emits. Computing the place reads every dereferenced pointer and
+    /// index local and must stay in bounds, so it is not a no-op;
+    /// `Trusted.MirSemantics.evalStatementV2` evaluates it as a non-moving
+    /// read and discards the value. [`Body::try_new`] checks the place as a
+    /// read operand.
+    PlaceMentionPlace { place: Place },
     Nop,
 }
 
@@ -2006,6 +2402,7 @@ impl Statement {
         match self {
             Self::Assign { value, .. } => 1 + value.ast_nodes(),
             Self::AssignPlace { place, value } => 1 + place.ast_nodes() + value.ast_nodes(),
+            Self::PlaceMentionPlace { place } => 1 + place.ast_nodes(),
             Self::StorageLive { .. }
             | Self::StorageDead { .. }
             | Self::PlaceMention { .. }
@@ -2738,7 +3135,8 @@ fn check_switch_targets(discr_ty: &Ty, targets: &[(u128, u32)]) -> Result<(), St
         | Ty::Range { .. }
         | Ty::Option { .. }
         | Ty::RecAdt { .. }
-        | Ty::RecSelf { .. } => Err(format!(
+        | Ty::RecSelf { .. }
+        | Ty::AdtEnum(_) => Err(format!(
             "SwitchInt operand type {discr_ty:?} is not primitive-switchable"
         )),
     }
@@ -2790,7 +3188,8 @@ fn rvalue_mentions_local_v2(rv: &Rvalue, lid: u32) -> bool {
         | Rvalue::FakeAddressOf { place } => place_mentions_local_v2(place, lid),
         Rvalue::AggregateTuple { fields: ops }
         | Rvalue::AggregateArray { elems: ops, .. }
-        | Rvalue::AggregateStruct { fields: ops, .. } => {
+        | Rvalue::AggregateStruct { fields: ops, .. }
+        | Rvalue::AggregateAdtEnum { fields: ops, .. } => {
             ops.iter().any(|op| operand_mentions_local_v2(op, lid))
         }
     }
@@ -2930,6 +3329,13 @@ fn is_fake_ptr_metadata_local_v2(
                 // emit `PlaceMention` on synthetic `FakeForPtrMetadata` temps.
                 Statement::PlaceMention { local } => {
                     if *local == lid_u32 {
+                        return false;
+                    }
+                }
+                // A projected `PlaceMention` evaluates its place, as in Lean's
+                // `stmtRespectsFakePtrMetadataLocalV2`.
+                Statement::PlaceMentionPlace { place } => {
+                    if place_mentions_local_v2(place, lid_u32) {
                         return false;
                     }
                 }
@@ -3126,9 +3532,9 @@ impl Body {
         // Locals whose address may be taken (`promoteLocalToMemory` in
         // `Step.lean`, invoked exclusively by `Rvalue::Ref` and
         // `Rvalue::AddressOf` when `place.projection` does not begin with
-        // `PlaceElem::Deref`). Moving out of `(x as Some).0` is modeled only
-        // for immediate `Option` locals (`allowDowncastMove`), so any
-        // `Option` local whose address is taken anywhere in the body stays
+        // `PlaceElem::Deref`). Moving out of `(x as V).i` is modeled only for
+        // immediate `Option` and payload-enum locals (`allowDowncastMove`), so
+        // any such local whose address is taken anywhere in the body stays
         // refused for downcast moves.
         let mut promoted_locals = BTreeSet::new();
         for block in &blocks {
@@ -3203,14 +3609,46 @@ impl Body {
                         }
                     }
                     PlaceElem::Downcast { variant_idx } => {
-                        // A downcast through a pointer reads the `Option` in
-                        // memory (`Trusted.MirSemantics.projectMemoryPlaceV2`),
-                        // which Profile v2 models for reads and borrows but
-                        // not for writes.
-                        if (saw_deref && require_mut_deref) || downcast_variant.is_some() {
+                        // A downcast reads an `Option` or payload enum variant
+                        // (`Trusted.MirSemantics.projectValFieldV2` /
+                        // `projectMemoryPlaceV2`), which Profile v2 models for
+                        // reads and supported borrows but never for writes
+                        // (`resolvePlaceDestV2` has no `.downcast` arm).
+                        if role == "assignment"
+                            || (saw_deref && require_mut_deref)
+                            || downcast_variant.is_some()
+                        {
                             return Err("nested downcast projections, or a write through a \
-                                        post-deref downcast, are unsupported"
+                                        downcast, are unsupported"
                                 .into());
+                        }
+                        // A payload enum variant's fields are read through
+                        // `Trusted.MirSemantics.projectValFieldV2` or
+                        // `projectMemoryPlaceV2`. Writing one, or borrowing it
+                        // mutably, could store bytes at the tag of a niche
+                        // enum without `adtFinishEncodeV2`'s check, so both
+                        // are refused.
+                        // A recursive payload enum's variants are those of
+                        // its one-step unfolding
+                        // (`Trusted.MirSemantics.adtVariantsV2`).
+                        if let Some(aty) = cur.as_adt_enum() {
+                            if require_mut_deref || role == "ref_mut" || role == "assignment" {
+                                return Err(format!(
+                                    "a write or mutable borrow through a downcast of {cur:?} is \
+                                     unsupported"
+                                ));
+                            }
+                            if aty.variant(*variant_idx).is_none() {
+                                return Err(format!(
+                                    "downcast variant {variant_idx} out of range on {cur:?}"
+                                ));
+                            }
+                            if saw_slice_deref {
+                                return Err(format!("in-memory downcast of {cur:?} is unsupported"));
+                            }
+                            cur = Ty::AdtEnum(Box::new(aty));
+                            downcast_variant = Some(*variant_idx);
+                            continue;
                         }
                         if !matches!(cur, Ty::Option { .. }) || *variant_idx != 1 {
                             return Err(format!("unsupported downcast variant {variant_idx} on {cur:?}"));
@@ -3220,7 +3658,7 @@ impl Body {
                         // offset (`Trusted.MirSemantics.optionSomeOffsetV2`),
                         // and a slice element place is resolved without
                         // downcasts (`Trusted.MirSemantics.sliceElemAddrV2`).
-                        let in_memory = saw_deref || role == "ref";
+                        let in_memory = saw_deref || role == "ref" || role == "ref_mut";
                         let unmodeled_payload = matches!(&cur, Ty::Option { elem } if match &**elem {
                             Ty::Bool | Ty::Unit => true,
                             Ty::Vec { elem } => elem.v2_layout().is_none_or(|(size, _)| size == 0),
@@ -3237,6 +3675,23 @@ impl Body {
                             signed: false,
                         });
                         if let Some(variant) = downcast_variant.take() {
+                            if let Ty::AdtEnum(aty) = &cur {
+                                let expected = aty
+                                    .variant(variant)
+                                    .and_then(|sty| sty.fields().get(*index).cloned());
+                                let Some(expected) = expected else {
+                                    return Err(format!(
+                                        "unsupported downcast field {index} for variant {variant}"
+                                    ));
+                                };
+                                if expected != *ty {
+                                    return Err(format!(
+                                        "variant field type {ty:?} disagrees with {expected:?}"
+                                    ));
+                                }
+                                cur = expected;
+                                continue;
+                            }
                             if variant != 1 || *index != 0 {
                                 return Err(format!("unsupported downcast field {index} for variant {variant}"));
                             }
@@ -3369,24 +3824,44 @@ impl Body {
                 {
                     check_place(local_tys, place, "operand", false, false)
                 }
+                // A move out of `(x as Some).0` on an immediate `Option` local
+                // or `(x as V).0` on a single-field variant of a
+                // non-heap-owning immediate payload-enum local is modeled by
+                // deinitializing the whole local (`allowDowncastMove`), while
+                // multi-field variants, heap-owning enums, and address-taken
+                // locals stay refused here.
                 Operand::MovePlace { place }
-                    if matches!(
-                        place.projection.as_slice(),
-                        [
-                            PlaceElem::Downcast { variant_idx: 1 },
-                            PlaceElem::Field { index: 0, .. },
-                        ]
-                    ) && matches!(
-                        local_tys.get(place.local as usize),
-                        Some(Ty::Option { .. })
-                    ) && !promoted_locals.contains(&place.local) =>
+                    if local_tys.get(place.local as usize).is_some_and(|t| {
+                        match (t, place.projection.as_slice()) {
+                            (
+                                Ty::Option { .. },
+                                [
+                                    PlaceElem::Downcast { variant_idx: 1 },
+                                    PlaceElem::Field { index: 0, .. },
+                                ],
+                            ) => true,
+                            (
+                                Ty::AdtEnum(aty),
+                                [
+                                    PlaceElem::Downcast { variant_idx },
+                                    PlaceElem::Field { index: 0, .. },
+                                ],
+                            ) => {
+                                !t.has_heap_handle_v2()
+                                    && aty
+                                        .variant(*variant_idx)
+                                        .is_some_and(|v| v.fields().len() == 1)
+                            }
+                            _ => false,
+                        }
+                    }) && !promoted_locals.contains(&place.local) =>
                 {
                     check_place(local_tys, place, "operand", false, false)
                 }
                 Operand::MovePlace { .. } => Err(
                     "projected move operands other than a field of a tuple local \
-                     or an immediate Option downcast (`move (*p)`, nested fields, \
-                     in-memory Option downcast) are unsupported"
+                     or an immediate Option/enum downcast (`move (*p)`, nested \
+                     fields, in-memory downcast) are unsupported"
                         .into(),
                 ),
                 Operand::Constant { ty, lit } => {
@@ -3453,9 +3928,16 @@ impl Body {
                             width: IntWidth::Isize,
                             signed: true,
                         },
+                        // `Trusted.MirSemantics.evalAdtDiscriminantOfVal`, on a
+                        // payload enum or a recursive one.
+                        Ty::AdtEnum(aty) => aty.layout().discr(),
+                        Ty::RecAdt { defn, .. } if matches!(&**defn, Ty::AdtEnum(_)) => {
+                            let Ty::AdtEnum(aty) = &**defn else { unreachable!() };
+                            aty.layout().discr()
+                        }
                         _ => {
                             return Err(
-                                "discriminant rvalue requires a fieldless enum, Ordering, or Option place"
+                                "discriminant rvalue requires an enum, Ordering, or Option place"
                                     .into(),
                             );
                         }
@@ -3499,7 +3981,8 @@ impl Body {
                             return Err("cannot reborrow &mut from shared & reference".into());
                         }
                     }
-                    let pointee = check_place(local_tys, place, "ref", true, false)?;
+                    let role = if *mutability == Mutability::Mut { "ref_mut" } else { "ref" };
+                    let pointee = check_place(local_tys, place, role, true, false)?;
                     refuse_overflow_pair_pointee(&pointee, "Rvalue::Ref")?;
                     let expected = Ty::Ref {
                         mutability: *mutability,
@@ -3755,6 +4238,50 @@ impl Body {
                         _ => return Err("invalid AggregateOption variant/payload".into()),
                     }
                 }
+                Rvalue::AggregateAdtEnum { ty, variant_idx, fields } => {
+                    // A fieldless enum's variant is payload-free
+                    // (`Trusted.MirSemantics.evalFieldlessEnumAggregateV2`).
+                    if let Ty::Enum(ety) = ty {
+                        if ty != dst_ty {
+                            return Err(format!(
+                                "AggregateAdtEnum type {ty:?} disagrees with destination {dst_ty:?}"
+                            ));
+                        }
+                        if *variant_idx >= ety.discriminants().len() {
+                            return Err(format!(
+                                "AggregateAdtEnum variant {variant_idx} is out of range"
+                            ));
+                        }
+                        if !fields.is_empty() {
+                            return Err("AggregateAdtEnum of a fieldless enum has fields".into());
+                        }
+                        return Ok(());
+                    }
+                    // A recursive payload enum's variants are those of its
+                    // unfolding (`Trusted.MirSemantics.adtVariantsV2`).
+                    let Some(aty) = ty.as_adt_enum() else {
+                        return Err(format!("AggregateAdtEnum requires an enum, got {ty:?}"));
+                    };
+                    if ty != dst_ty {
+                        return Err(format!(
+                            "AggregateAdtEnum type {ty:?} disagrees with destination {dst_ty:?}"
+                        ));
+                    }
+                    let Some(sty) = aty.variant(*variant_idx) else {
+                        return Err(format!("AggregateAdtEnum variant {variant_idx} is out of range"));
+                    };
+                    if fields.len() != sty.fields().len() {
+                        return Err("AggregateAdtEnum arity disagrees with the variant".into());
+                    }
+                    for (field_op, expected_ty) in fields.iter().zip(sty.fields()) {
+                        let got = check_operand(local_tys, field_op)?;
+                        if &got != expected_ty {
+                            return Err(format!(
+                                "AggregateAdtEnum field type {got:?} disagrees with {expected_ty:?}"
+                            ));
+                        }
+                    }
+                }
                 Rvalue::AggregateOrdering { tag_bits } => {
                     if *dst_ty != Ty::Ordering {
                         return Err(format!(
@@ -3830,6 +4357,16 @@ impl Body {
                     Statement::PlaceMention { local } => {
                         let local_ty = check_local(&local_tys, *local, "place mention")?;
                         check_place_mention(local_ty)?;
+                    }
+                    // `Trusted.MirSemantics.evalStatementV2` reads the place
+                    // without moving, so admit exactly the places a copy
+                    // operand may read. An unprojected mention is
+                    // `Statement::PlaceMention` instead.
+                    Statement::PlaceMentionPlace { place } => {
+                        if place.projection.is_empty() {
+                            return Err("PlaceMentionPlace requires a projected place".into());
+                        }
+                        check_place(&local_tys, place, "operand", false, false)?;
                     }
                     Statement::Nop => {}
                 }
@@ -4186,6 +4723,13 @@ impl Body {
                         ) if inner.is_sized_no_ref()
                             && inner.is_option_payload_supported_v2()
                             && matches!(&**pointee, Ty::Option { elem } if **elem == *inner)
+                            && dst_ty == Ty::Bool => {}
+                        // An `Option<inner>` that is a payload enum
+                        // (`Trusted.MirSemantics.adtOptionShapeV2`).
+                        (
+                            CoreCallOp::OptionIsSome { inner } | CoreCallOp::OptionIsNone { inner },
+                            [Ty::Ref { pointee, .. }],
+                        ) if pointee.adt_option_payload() == Some(inner)
                             && dst_ty == Ty::Bool => {}
                         (
                             CoreCallOp::OptionTake { inner },
@@ -4582,6 +5126,10 @@ impl Body {
                     Statement::AssignPlace { .. } => {
                         return Some(format!("bb{bb}[{idx}]: assignment to a projected place"));
                     }
+                    // Profile v1 faults on a projected `PlaceMention`.
+                    Statement::PlaceMentionPlace { .. } => {
+                        return Some(format!("bb{bb}[{idx}]: projected `PlaceMention`"));
+                    }
                     Statement::Assign { value, .. } => match value {
                         Rvalue::Use { operand, .. } => {
                             if operand.is_profile_v2() {
@@ -4636,6 +5184,7 @@ impl Body {
                         | Rvalue::AggregateRangeFrom { .. }
                         | Rvalue::AggregateRange { .. }
                         | Rvalue::AggregateOption { .. }
+                        | Rvalue::AggregateAdtEnum { .. }
                         | Rvalue::AggregateOrdering { .. } => {
                             return Some(format!("bb{bb}[{idx}]: rvalue {value:?}"));
                         }
@@ -4748,6 +5297,7 @@ impl Body {
                 let (place_opt, value_opt) = match stmt {
                     Statement::Assign { value, .. } => (None, Some(value)),
                     Statement::AssignPlace { place, value } => (Some(place), Some(value)),
+                    Statement::PlaceMentionPlace { place } => (Some(place), None),
                     Statement::StorageLive { .. }
                     | Statement::StorageDead { .. }
                     | Statement::PlaceMention { .. }
@@ -4779,7 +5329,8 @@ impl Body {
                             }
                         }
                         Rvalue::AggregateArray { elem_ty: ty, elems: ops }
-                        | Rvalue::AggregateStruct { ty, fields: ops } => {
+                        | Rvalue::AggregateStruct { ty, fields: ops }
+                        | Rvalue::AggregateAdtEnum { ty, fields: ops, .. } => {
                             f(ty);
                             for op in ops {
                                 op.for_each_ty(f);
@@ -5340,6 +5891,72 @@ impl Manifest {
 mod tests {
     use super::*;
 
+    /// `AdtEnumTy::try_new` mirrors `Trusted.MirSemantics.adtEnumHeadWfV2`
+    /// and `adtVariantsWfV2`.
+    #[test]
+    fn adt_enum_try_new_mirrors_lean_well_formedness() {
+        let u16_ty = IntTy { width: IntWidth::I16, signed: false };
+        let isize_ty = IntTy { width: IntWidth::Isize, signed: true };
+        let u32_field = |off: usize| {
+            Ty::Struct(
+                StructTy::try_new(9, 8, 2, vec![off], vec![Ty::Int(IntTy {
+                    width: IntWidth::I32,
+                    signed: false,
+                })])
+                .unwrap(),
+            )
+        };
+        let unit_variant = || Ty::Struct(StructTy::try_new(8, 8, 2, vec![], vec![]).unwrap());
+        // `enum { A(u32), B }` with a direct `u16` tag at 0.
+        let direct = |variants: Vec<Ty>, discrs: Vec<u128>, tag_offset: usize| {
+            AdtEnumTy::try_new(
+                1,
+                true,
+                8,
+                2,
+                isize_ty,
+                discrs,
+                tag_offset,
+                u16_ty,
+                (0, 1),
+                AdtTagEncoding::Direct,
+                variants,
+            )
+        };
+        assert!(direct(vec![u32_field(4), unit_variant()], vec![0, 1], 0).is_ok());
+        // A tagged variant's field may not overlap the tag.
+        assert!(direct(vec![u32_field(0), unit_variant()], vec![0, 1], 0).is_err());
+        // The tag must lie inside the enum.
+        assert!(direct(vec![u32_field(0), unit_variant()], vec![0, 1], 7).is_err());
+        // One discriminant per variant, pairwise distinct.
+        assert!(direct(vec![u32_field(4), unit_variant()], vec![0], 0).is_err());
+        assert!(direct(vec![u32_field(4), unit_variant()], vec![1, 1], 0).is_err());
+        // A direct discriminant must survive truncation to the tag.
+        assert!(direct(vec![u32_field(4), unit_variant()], vec![0, 1 << 16], 0).is_err());
+        // Variants must be struct payloads with the enum's layout.
+        assert!(direct(vec![Ty::Bool, unit_variant()], vec![0, 1], 0).is_err());
+        let niche = |discrs: Vec<u128>, untagged: u32| {
+            AdtEnumTy::try_new(
+                2,
+                false,
+                8,
+                2,
+                isize_ty,
+                discrs,
+                0,
+                u16_ty,
+                (65535, 2),
+                AdtTagEncoding::Niche { untagged, first: 0, last: 0, start: 65535 },
+                vec![unit_variant(), u32_field(4)],
+            )
+        };
+        assert!(niche(vec![0, 1], 1).is_ok());
+        // Niche discriminants are the variant indices.
+        assert!(niche(vec![0, 7], 1).is_err());
+        // The untagged variant must exist.
+        assert!(niche(vec![0, 1], 2).is_err());
+    }
+
     #[test]
     fn vec_layout_check_accepts_only_the_model_word_order() {
         assert!(check_vec_layout(24, 3, 0, 8, 16, [8; 3]).is_ok());
@@ -5349,6 +5966,61 @@ mod tests {
         assert!(check_vec_layout(24, 3, 0, 16, 8, [8; 3]).is_err());
         assert!(check_vec_layout(32, 3, 0, 8, 16, [8; 3]).is_err());
         assert!(check_vec_layout(24, 2, 0, 8, 16, [8; 3]).is_err());
+    }
+
+    /// Mirrors of `recAdtHeadOkV2`, `adtVariantsV2`, and `recAdtKeysV2` on
+    /// `enum T { Leaf(u8), Node(Box<T>) }`.
+    #[test]
+    fn recursive_payload_enum_mirrors_lean() {
+        let u8_ty = Ty::Int(IntTy { width: IntWidth::I8, signed: false });
+        let defn = |layout_id: u32, back: u32| {
+            Ty::AdtEnum(Box::new(
+                AdtEnumTy::try_new(
+                    layout_id,
+                    true,
+                    16,
+                    3,
+                    IntTy { width: IntWidth::Isize, signed: true },
+                    vec![0, 1],
+                    0,
+                    IntTy { width: IntWidth::I8, signed: false },
+                    (0, 1),
+                    AdtTagEncoding::Direct,
+                    vec![
+                        Ty::Struct(StructTy::try_new(51, 16, 3, vec![1], vec![u8_ty.clone()]).unwrap()),
+                        Ty::Struct(
+                            StructTy::try_new(
+                                52,
+                                16,
+                                3,
+                                vec![8],
+                                vec![Ty::Box { pointee: Box::new(Ty::RecSelf { id: back }) }],
+                            )
+                            .unwrap(),
+                        ),
+                    ],
+                )
+                .unwrap(),
+            ))
+        };
+        let t = Ty::RecAdt { id: 5, defn: Box::new(defn(5, 5)) };
+        assert!(t.rec_ty_wf(None));
+        // The binder id must be the enum's layout id.
+        assert!(!Ty::RecAdt { id: 6, defn: Box::new(defn(5, 6)) }.rec_ty_wf(None));
+        // The variants are those of the unfolding: the back edge is closed.
+        let aty = t.as_adt_enum().unwrap();
+        let node = aty.variant(1).unwrap();
+        assert_eq!(node.fields()[0], Ty::Box { pointee: Box::new(t.clone()) });
+        assert!(defn(5, 5).as_adt_enum().is_some());
+        assert!(u8_ty.as_adt_enum().is_none());
+        assert!(check_rec_tys([&t]).is_ok());
+        // A plain payload enum reusing the binder's id is incoherent.
+        let plain = Ty::AdtEnum(Box::new(AdtEnumTy {
+            layout: aty.layout().clone(),
+            local: true,
+            variants: vec![aty.variants()[0].clone(), aty.variants()[0].clone()],
+        }));
+        assert!(check_rec_tys([&t, &plain]).is_err());
     }
 
     #[test]
@@ -5775,6 +6447,60 @@ mod tests {
         );
     }
 
+    /// A fieldless enum variant aggregate mirrors
+    /// `Trusted.MirSemantics.evalFieldlessEnumAggregateV2`: no operands, the
+    /// enum as destination, and an in-range variant.
+    #[test]
+    fn body_try_new_checks_fieldless_enum_aggregates() {
+        let u8_ty = Ty::Int(IntTy {
+            width: IntWidth::I8,
+            signed: false,
+        });
+        let ety = EnumTy::try_new(
+            1,
+            IntTy {
+                width: IntWidth::I8,
+                signed: false,
+            },
+            EnumTagRepr::Scalar(IntTy {
+                width: IntWidth::I8,
+                signed: false,
+            }),
+            vec![3, 7],
+        )
+        .unwrap();
+        let body = |dst: Ty, variant_idx: usize, fields: Vec<Operand>| {
+            Body::try_new(
+                0,
+                false,
+                vec![dst],
+                vec![Block {
+                    statements: vec![Statement::Assign {
+                        local: 0,
+                        value: Rvalue::AggregateAdtEnum {
+                            ty: Ty::Enum(ety.clone()),
+                            variant_idx,
+                            fields,
+                        },
+                    }],
+                    terminator: Terminator::Ret,
+                }],
+                "rust-path-v1::make".into(),
+            )
+        };
+        assert!(body(Ty::Enum(ety.clone()), 1, vec![]).is_ok());
+        let dst = body(u8_ty.clone(), 1, vec![]).unwrap_err();
+        assert!(dst.contains("disagrees with destination"), "{dst}");
+        let range = body(Ty::Enum(ety.clone()), 2, vec![]).unwrap_err();
+        assert!(range.contains("out of range"), "{range}");
+        let field = Operand::Constant {
+            ty: u8_ty,
+            lit: ConstLit::Scalar { bits: 0 },
+        };
+        let fields = body(Ty::Enum(ety.clone()), 1, vec![field]).unwrap_err();
+        assert!(fields.contains("has fields"), "{fields}");
+    }
+
     #[test]
     fn body_try_new_refuses_raw_borrow_mut_through_const_pointer() {
         let u8_ty = Ty::Int(IntTy {
@@ -6064,6 +6790,148 @@ mod tests {
         assert!(validate_constant(&scalar_enum, &ConstLit::Scalar { bits: 0xff }).is_ok());
         assert!(validate_constant(&scalar_enum, &ConstLit::Scalar { bits: 1 }).is_ok());
         assert!(validate_constant(&scalar_enum, &ConstLit::Scalar { bits: 2 }).is_err());
+
+        // `Ty::AdtEnum`: non-ZST accepts `RodataBytes` of exact size, ZST
+        // accepts `ZeroSized`, and heap-owning payload enums stay refused.
+        let isize_ty = IntTy { width: IntWidth::Isize, signed: true };
+        let u16_ty = IntTy { width: IntWidth::I16, signed: false };
+        let u32_ty = Ty::Int(IntTy { width: IntWidth::I32, signed: false });
+        let plain_adt = Ty::AdtEnum(Box::new(
+            AdtEnumTy::try_new(
+                10,
+                true,
+                8,
+                2,
+                isize_ty,
+                vec![0, 1],
+                0,
+                u16_ty,
+                (0, 1),
+                AdtTagEncoding::Direct,
+                vec![
+                    Ty::Struct(StructTy::try_new(11, 8, 2, vec![4], vec![u32_ty.clone()]).unwrap()),
+                    Ty::Struct(StructTy::try_new(12, 8, 2, vec![], vec![]).unwrap()),
+                ],
+            )
+            .unwrap(),
+        ));
+        let zst_adt = Ty::AdtEnum(Box::new(
+            AdtEnumTy::try_new(
+                13,
+                true,
+                0,
+                0,
+                isize_ty,
+                vec![0],
+                0,
+                IntTy { width: IntWidth::I8, signed: false },
+                (0, 0),
+                AdtTagEncoding::Single,
+                vec![Ty::Struct(StructTy::try_new(14, 0, 0, vec![0], vec![Ty::Unit]).unwrap())],
+            )
+            .unwrap(),
+        ));
+        let heap_adt = Ty::AdtEnum(Box::new(
+            AdtEnumTy::try_new(
+                15,
+                true,
+                16,
+                3,
+                isize_ty,
+                vec![0, 1],
+                0,
+                u16_ty,
+                (0, 1),
+                AdtTagEncoding::Direct,
+                vec![
+                    Ty::Struct(
+                        StructTy::try_new(
+                            16,
+                            16,
+                            3,
+                            vec![8],
+                            vec![Ty::Box { pointee: Box::new(u32_ty.clone()) }],
+                        )
+                        .unwrap(),
+                    ),
+                    Ty::Struct(StructTy::try_new(17, 16, 3, vec![], vec![]).unwrap()),
+                ],
+            )
+            .unwrap(),
+        ));
+        assert!(
+            validate_constant(
+                &plain_adt,
+                &ConstLit::RodataBytes {
+                    bytes: vec![RodataByte::Init { byte: 0 }; 8],
+                },
+            )
+            .is_ok()
+        );
+        assert!(
+            validate_constant(
+                &plain_adt,
+                &ConstLit::RodataBytes {
+                    bytes: vec![RodataByte::Init { byte: 0 }; 4],
+                },
+            )
+            .is_err()
+        );
+        assert!(validate_constant(&plain_adt, &ConstLit::ZeroSized).is_err());
+        assert!(validate_constant(&plain_adt, &ConstLit::Scalar { bits: 0 }).is_err());
+        assert!(validate_constant(&zst_adt, &ConstLit::ZeroSized).is_ok());
+        assert!(validate_constant(&zst_adt, &ConstLit::RodataBytes { bytes: vec![] }).is_err());
+        assert!(
+            validate_constant(
+                &heap_adt,
+                &ConstLit::RodataBytes {
+                    bytes: vec![RodataByte::Init { byte: 0 }; 16],
+                },
+            )
+            .is_err()
+        );
+
+        // `Body::try_new` refuses direct-local `AssignPlace` through a downcast
+        // on `Ty::AdtEnum` and `Ty::Option` (matching `resolvePlaceDestV2`).
+        for (label, local_ty, variant_idx) in [
+            ("adt_enum_direct_downcast_assign", plain_adt, 0usize),
+            (
+                "option_direct_downcast_assign",
+                Ty::Option { elem: Box::new(u32_ty.clone()) },
+                1usize,
+            ),
+        ] {
+            let err = Body::try_new(
+                1,
+                false,
+                vec![Ty::Unit, local_ty],
+                vec![Block {
+                    statements: vec![Statement::AssignPlace {
+                        place: Place {
+                            local: 1,
+                            projection: vec![
+                                PlaceElem::Downcast { variant_idx },
+                                PlaceElem::Field {
+                                    index: 0,
+                                    ty: u32_ty.clone(),
+                                },
+                            ],
+                        },
+                        value: Rvalue::Use {
+                            operand: Operand::Constant {
+                                ty: u32_ty.clone(),
+                                lit: ConstLit::Scalar { bits: 1 },
+                            },
+                            with_retag: false,
+                        },
+                    }],
+                    terminator: Terminator::Ret,
+                }],
+                "rust-path-v1::direct_downcast_assign".into(),
+            )
+            .unwrap_err();
+            assert!(err.contains("write through a downcast"), "{label}: {err}");
+        }
     }
 
     #[test]
@@ -6429,6 +7297,50 @@ mod tests {
         )
         .unwrap_err();
         assert!(oob.contains("place mention local 9 out of bounds"), "{oob}");
+    }
+
+    #[test]
+    fn projected_place_mention_is_checked_as_a_read() {
+        let u64_ty = Ty::Int(IntTy {
+            width: IntWidth::I64,
+            signed: false,
+        });
+        let mention = |local_ty: Ty, projection: Vec<PlaceElem>| {
+            Body::try_new(
+                1,
+                false,
+                vec![Ty::Unit, local_ty],
+                vec![Block {
+                    statements: vec![Statement::PlaceMentionPlace {
+                        place: Place { local: 1, projection },
+                    }],
+                    terminator: Terminator::Ret,
+                }],
+                "rust-path-v1::place_mention_place".into(),
+            )
+        };
+        let shared_ref = |pointee: Ty| Ty::Ref {
+            mutability: Mutability::Shared,
+            pointee: Box::new(pointee),
+        };
+
+        let valid = mention(shared_ref(u64_ty.clone()), vec![PlaceElem::Deref]).unwrap();
+        assert!(valid.uses_profile_v2());
+        let json = serde_json::to_value(&valid).unwrap();
+        assert_eq!(json["blocks"][0]["statements"][0]["kind"], "place_mention_place");
+
+        let unprojected = mention(u64_ty.clone(), vec![]).unwrap_err();
+        assert!(unprojected.contains("requires a projected place"), "{unprojected}");
+
+        let unsized_deref = mention(
+            shared_ref(Ty::Slice { elem: Box::new(u64_ty.clone()) }),
+            vec![PlaceElem::Deref],
+        )
+        .unwrap_err();
+        assert!(unsized_deref.contains("unsized deref"), "{unsized_deref}");
+
+        let non_pointer = mention(u64_ty, vec![PlaceElem::Deref]).unwrap_err();
+        assert!(non_pointer.contains("cannot deref non-pointer"), "{non_pointer}");
     }
 
     #[test]
@@ -7796,6 +8708,11 @@ mod tests {
                 elem_ty: const_u8_ptr.clone(),
                 elems: vec![c0.clone(), Operand::Copy { local: 2 }],
             },
+            Rvalue::AggregateAdtEnum {
+                ty: Ty::Unit,
+                variant_idx: 0,
+                fields: vec![c0.clone(), Operand::Copy { local: 2 }],
+            },
         ];
         for rv in &rv_true {
             assert!(rvalue_mentions_local_v2(rv, 2), "expected mention: {rv:?}");
@@ -8060,7 +8977,7 @@ mod tests {
                 statements: vec![
                     fake_assign.clone(),
                     Statement::AssignPlace {
-                        place: p2_deref,
+                        place: p2_deref.clone(),
                         value: Rvalue::Use {
                             operand: c0.clone(),
                             with_retag: false,
@@ -8102,6 +9019,20 @@ mod tests {
                             elem_ty: const_u8_ptr,
                             elems: vec![c0.clone(), Operand::Copy { local: 2 }],
                         },
+                    },
+                ],
+                terminator: Terminator::Ret,
+            }],
+            2,
+        ));
+        assert!(!is_fake_ptr_metadata_local_v2(
+            1,
+            &base_locals,
+            &[Block {
+                statements: vec![
+                    fake_assign.clone(),
+                    Statement::PlaceMentionPlace {
+                        place: p2_deref,
                     },
                 ],
                 terminator: Terminator::Ret,
@@ -8346,7 +9277,7 @@ mod tests {
             "rust-path-v1::option_downcast_write_through_ref".into(),
         )
         .unwrap_err();
-        assert!(write.contains("post-deref downcast"), "{write}");
+        assert!(write.contains("write through a downcast"), "{write}");
 
         // A downcast within a slice element is refused: `sliceElemAddrV2`
         // resolves element places without downcasts.
@@ -10449,6 +11380,8 @@ mod tests {
             Ty::Option {
                 elem: Box::new(Ty::Box { pointee: boxed() }),
             },
+            // `Option` of plain sized data has its `rustc` layout.
+            Ty::Option { elem: boxed() },
         ] {
             assert!(ty.is_owned_data(), "{ty:?}");
         }
@@ -10469,7 +11402,12 @@ mod tests {
                 pointee: boxed(),
             },
             Ty::Slice { elem: boxed() },
-            Ty::Option { elem: boxed() },
+            Ty::Option {
+                elem: Box::new(Ty::Ref {
+                    mutability: Mutability::Shared,
+                    pointee: boxed(),
+                }),
+            },
             Ty::Vec {
                 elem: Box::new(Ty::RawPtr {
                     mutability: Mutability::Shared,

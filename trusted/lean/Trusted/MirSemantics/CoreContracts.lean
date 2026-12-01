@@ -455,6 +455,30 @@ noncomputable def loadOptionRefV2 (m : MemoryState) (reqMut : Mutability)
         | .ok (some (.optionVal v)) => .ok v
         | .ok _ => .error .undefined
 
+/-- Whether the variants `vs` of a payload enum have the shape of
+`Option<inner>` (`library/core/src/option.rs:597-606`, `rust-lang/rust`
+`f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`): variant 0 (`None`) without
+fields and variant 1 (`Some`) with one field of type `inner`. Capture
+represents an `Option<inner>` without a `MirTy.option` layout this way. -/
+noncomputable def adtOptionShapeV2 (inner : MirTy) : List MirTy → Bool
+  | [.struct_ _ [], .struct_ _ [t]] => MirTy.beq t inner
+  | _ => false
+
+/-- Validate `&ty` for a payload enum `ty` via pointer `p` and read the
+variant it holds. -/
+noncomputable def loadAdtRefVariantV2 (m : MemoryState) (reqMut : Mutability)
+    (ty : MirTy) (p : PtrVal) : Except FaultKind Nat :=
+  match refValidInMem m reqMut ty (.ptr p) with
+  | .error k => .error k
+  | .ok () =>
+    match p.allocId with
+    | none => .error .undefined
+    | some aid =>
+      match loadIndirectV2 m ty ⟨aid, p.offsetBytes.toNat⟩ with
+      | .error k => .error k
+      | .ok (some (.adtVal i _)) => .ok i
+      | .ok _ => .error .undefined
+
 /-- Validate a `&&int(w, s)` reference `p` (both outer and inner indirections
 via `refValidInMem`) and load the pointed-to integer scalar from `m`, matching
 `core`'s forwarding `impl<A, B> PartialEq<&B> for &A`
@@ -738,6 +762,21 @@ noncomputable def execCoreContractOpInfallible (m : MemoryState)
       match loadOptionRefV2 m reqMut inner p with
       | .error k => .error k
       | .ok optV => .ok (.bool optV.isNone, m)
+  -- An `Option<inner>` that is a payload enum holds `Some` in variant 1.
+  | .optionIsSome inner, [(.ref reqMut (.adtEnum l vs), .ptr p)] =>
+    if !adtOptionShapeV2 inner vs || !MirTy.beq dstTy .bool then
+      .error .unsupported
+    else
+      match loadAdtRefVariantV2 m reqMut (.adtEnum l vs) p with
+      | .error k => .error k
+      | .ok i => .ok (.bool (Nat.beq i 1), m)
+  | .optionIsNone inner, [(.ref reqMut (.adtEnum l vs), .ptr p)] =>
+    if !adtOptionShapeV2 inner vs || !MirTy.beq dstTy .bool then
+      .error .unsupported
+    else
+      match loadAdtRefVariantV2 m reqMut (.adtEnum l vs) p with
+      | .error k => .error k
+      | .ok i => .ok (.bool (Nat.beq i 0), m)
   | .optionTake inner, [(.ref .mut (.option inInner), .ptr p)] =>
     if !MirTy.beq inner inInner || !MirTy.beq dstTy (.option inner) then
       .error .unsupported

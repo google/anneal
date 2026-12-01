@@ -201,7 +201,7 @@ private theorem borFalseElimC {a b : Bool} (h : (a || b) = false) :
   | .unit => false
   | .enumVal _ _ => false
   | .tuple _ => false
-  | .bytes _ => false
+  | .bytes _ | .adtVal _ _ => false
   | .slicePtr _ _ => false
   | .rangeTo _ => false
   | .rangeFrom _ => false
@@ -331,7 +331,7 @@ private theorem eq_of_valIsU32_true (expected : Nat) (v : Val)
   | unit => cases h
   | enumVal _ _ => cases h
   | tuple _ => cases h
-  | bytes _ => cases h
+  | bytes _ | adtVal _ _ => cases h
   | slicePtr _ _ => cases h
   | rangeTo _ => cases h
   | rangeFrom _ => cases h

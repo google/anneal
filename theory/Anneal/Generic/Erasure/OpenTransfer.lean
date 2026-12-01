@@ -1549,7 +1549,7 @@ theorem evalStep_single_preserves_defId (p : Program) (df : FrameState)
                               r2.1 with
                           | error _ => intro h; cases h
                           | ok r3 => intro h; cases h; exact ⟨_, rfl, rfl, rfl⟩
-              | unsupported => cases h
+              | placeMention _ | unsupported => cases h
           | none =>
               intro h
               dsimp only at h
@@ -1607,7 +1607,7 @@ theorem evalStep_single_preserves_defId (p : Program) (df : FrameState)
                       | unit | enumVal _ _ | ordering _ | tuple _
                       | bytes _ | ptr _ | slicePtr _ _ | rangeTo _
                       | rangeFrom _ | array _ | optionVal _ | range _ _
-                      | vec _ _ _ | boxPtr _ _ =>
+                      | vec _ _ _ | boxPtr _ _ | adtVal _ _ =>
                           intro h; dsimp only at h
                           revert h
                           cases hBr : tgts.branches with
@@ -1695,7 +1695,7 @@ theorem evalStep_single_preserves_defId (p : Program) (df : FrameState)
                               | scalar _ | char _ | unit | enumVal _ _ | tuple _ | ptr _
                               | slicePtr _ _ | rangeTo _ | rangeFrom _ | bytes _
                               | array _ | ordering _ | range _ _ | boxPtr _ _
-                              | vec _ _ _ => cases h
+                              | vec _ _ _ | adtVal _ _ => cases h
                               | optionVal optV => cases optV <;> (cases h)
               | unreachable | unwindResume
               | coreCall _ _ _ _ _ | unsupported | callNe _ _ _ _ _
@@ -2418,7 +2418,8 @@ theorem openEvalDetStep_preserves_framesNoParam (prog : OpenProgram)
                                   | unit | enumVal _ _ | ordering _ | tuple _
                                   | bytes _ | ptr _ | slicePtr _ _ | rangeTo _
                                   | rangeFrom _ | array _ | optionVal _
-                                  | range _ _ | vec _ _ _ | boxPtr _ _ =>
+                                  | range _ _ | vec _ _ _ | boxPtr _ _
+                                  | adtVal _ _ =>
                                       intro hStep; dsimp only at hStep
                                       revert hStep
                                       cases hBr : tgts.branches with

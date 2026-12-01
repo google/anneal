@@ -1173,22 +1173,22 @@ fn whole_crate_admits_pure_anon_consts_and_refuses_unsafe_or_call_anon_consts() 
         fixture.assert_no_capture_artifacts();
     }
 
-    // A payload enum with explicit discriminants must stay refused.
+    // A payload enum with explicit discriminants is a payload enum whose
+    // direct tag holds those discriminants.
     let payload_enum = b"\
         #[repr(u8)]\n\
         pub enum WithPayload { A = 1, B(u8) = 2 }\n\
-        pub fn ok() -> u8 { 0 }\n";
+        pub fn get(w: &WithPayload) -> u8 { match w { WithPayload::A => 0, WithPayload::B(x) => *x } }\n";
     let fixture = Capture::new(payload_enum);
     let output = fixture.command().arg("--scope=crate").output().unwrap();
-    assert_eq!(output.status.code(), Some(1), "{output:?}");
-    let failure = status(&output);
-    assert_eq!(failure["status"], "unsupported", "{failure}");
-    assert!(failure.to_string().contains("enum payloads are unsupported"), "{failure}");
-    fixture.assert_no_capture_artifacts();
+    assert!(output.status.success(), "{output:?}");
+    let lean = std::fs::read_to_string(fixture.output.join("Captured.lean")).unwrap();
+    assert!(lean.contains("AdtTagEncoding.direct"), "{lean}");
+    assert!(lean.contains("[1, 2]"), "{lean}");
 }
 
 #[test]
-fn selected_unit_captures_explicit_fieldless_enum_discriminants_and_refuses_adt_aggregates() {
+fn selected_unit_captures_explicit_fieldless_enum_discriminants_and_variant_aggregates() {
     // Default-repr narrow signed enum (`discr = isize`, `tag = i8`): in
     // `selected_unit` scope, `rustc`'s evaluated discriminants record the
     // 64-bit two's-complement discriminant alongside the signed 8-bit tag.
@@ -1236,33 +1236,54 @@ fn selected_unit_captures_explicit_fieldless_enum_discriminants_and_refuses_adt_
     assert!(lean.contains("EnumTagRepr.zeroSized"), "{lean}");
     assert!(lean.contains("[42]"), "{lean}");
 
-    // Aggregates other than `()`, `core::cmp::Ordering`, and admitted structs
-    // (`AggregateKind::Adt`), including direct local fieldless enum
-    // construction, payload-enum unit variants, and non-local enums, must all
-    // fail closed.
-    let refused_cases: &[(&str, &[u8], &[&str], &str)] = &[
+    // Constructing a local fieldless enum's variant is
+    // `Rvalue.aggregateAdtEnum` at the `.enum` type with the variant index
+    // (not the discriminant) and no operands, for a direct tag and for a
+    // 1-variant ZST alike.
+    let variant_cases: &[(&str, &[u8], &[&str], &str)] = &[
         (
             "direct_narrow_signed_aggregate",
             b"#[repr(i8)]\n\
               pub enum NarrowSigned { Neg = -1, Pos = 1 }\n\
               pub fn make() -> NarrowSigned { NarrowSigned::Neg }\n",
             &["--select=make"],
-            "unsupported rvalue",
+            " 0 [])",
+        ),
+        (
+            "direct_shifted_discr_aggregate",
+            b"#[repr(u8)]\n\
+              pub enum Shifted { A = 10, B = 20 }\n\
+              pub fn make() -> Shifted { Shifted::B }\n",
+            &["--select=make"],
+            " 1 [])",
         ),
         (
             "direct_single_zst_aggregate",
             b"pub enum Single { Only }\n\
               pub fn make() -> Single { Single::Only }\n",
             &["--scope=crate"],
-            "unsupported rvalue",
+            " 0 [])",
         ),
-        (
-            "payload_unit_variant",
-            b"pub enum Payload { None, Some(u8) }\n\
-              pub fn f() -> Payload { Payload::None }\n",
-            &["--select=f"],
-            "enum payloads are unsupported",
-        ),
+    ];
+    for (name, source, scope_args, variant) in variant_cases {
+        let fixture = Capture::new(source);
+        let output = fixture.command().args(*scope_args).output().unwrap();
+        assert!(output.status.success(), "{name}: {output:?}");
+        let lean = std::fs::read_to_string(fixture.output.join("Captured.lean")).unwrap();
+        let (_, aggregate) = lean
+            .split_once("Rvalue.aggregateAdtEnum")
+            .unwrap_or_else(|| panic!("{name}: missing aggregate: {lean}"));
+        let aggregate = &aggregate[..aggregate.find(variant).unwrap_or_else(|| {
+            panic!("{name}: expected variant {variant:?}: {lean}")
+        })];
+        assert!(aggregate.contains("MirTy.enum"), "{name}: {lean}");
+        assert!(!aggregate.contains("MirTy.adtEnum"), "{name}: {lean}");
+    }
+
+    // Aggregates other than `()`, `core::cmp::Ordering`, admitted structs,
+    // payload enums, and local fieldless enums (`AggregateKind::Adt`),
+    // including non-local enums, must all fail closed.
+    let refused_cases: &[(&str, &[u8], &[&str], &str)] = &[
         (
             "non_local_enum",
             b"pub fn f(x: core::sync::atomic::Ordering) -> core::sync::atomic::Ordering { x }\n",
@@ -3027,7 +3048,7 @@ fn thousand_one_hundred_function_crate_compiles_in_lean_under_default_max_rec_de
 }
 
 #[test]
-fn mir_preserve_ub_retains_bare_place_mention_and_rejects_projected_place_mention() {
+fn mir_preserve_ub_retains_bare_and_projected_place_mentions() {
     // `-Zmir-preserve-ub` disables `RemovePlaceMention` before
     // `Runtime(PostCleanup)`. A bare unprojected `Sized` local mention survives
     // into `capture.json` as `place_mention` and renders cleanly to Lean.
@@ -3064,26 +3085,78 @@ fn mir_preserve_ub_retains_bare_place_mention_and_rejects_projected_place_mentio
     );
     compile_captured_lean_if_trusted_sources_present(&captured_lean);
 
-    // All locals here have admitted types (`u64` and `(u64, bool)`), and the
-    // body contains no `Call` terminators; only `let _ = p.0;` emits a
-    // projected `PlaceMention((_1.0: u64))`. Without `-Zmir-preserve-ub`,
-    // `RemovePlaceMention` would erase this statement and capture would succeed
-    // silently; with `-Zmir-preserve-ub`, capture must fail closed explicitly.
+    // `let _ = p.0;` emits a projected `PlaceMention((_1.0: u64))`. Without
+    // `-Zmir-preserve-ub`, `RemovePlaceMention` would erase it; with it,
+    // capture records it as `place_mention_place`, which renders as
+    // `StatementKind.placeMention` (a non-moving read in Profile v2).
     let projected = Capture::new(
         b"pub fn selected(p: (u64, bool)) -> u64 {\n\
               let _ = p.0;\n\
               p.0\n\
           }\n",
     );
-    let output = projected.selected_command().output().unwrap();
+    assert_projected_place_mention_captured(&projected);
+
+    // `match (*p).f { .. }` mentions the scrutinee through the reference
+    // (`PlaceMention((*_1).1)`) before reading its discriminant.
+    let deref = Capture::new(
+        b"pub struct S {\n\
+              pub a: u32,\n\
+              pub f: Option<u64>,\n\
+          }\n\
+          pub fn selected(p: &S) -> u64 {\n\
+              match p.f {\n\
+                  Some(x) => x,\n\
+                  None => 0,\n\
+              }\n\
+          }\n",
+    );
+    assert_projected_place_mention_captured(&deref);
+
+    // A mention is checked as a read of its place: `let _ = *s;` with an
+    // unsized pointee is refused as any unsized deref read is.
+    let unsized_deref = Capture::new(
+        b"pub fn selected(s: &[u8]) -> usize {\n\
+              let _ = *s;\n\
+              0\n\
+          }\n",
+    );
+    let output = unsized_deref.selected_command().output().unwrap();
     assert_eq!(output.status.code(), Some(1), "{output:?}");
     let failure = status(&output);
     assert_eq!(failure["status"], "unsupported", "{failure}");
     assert!(
-        failure.to_string().contains("PlaceMention with projections is unsupported"),
-        "expected explicit projected PlaceMention refusal, got {failure}"
+        failure.to_string().contains("unsized deref of"),
+        "expected the mentioned place to be checked as a read, got {failure}"
     );
-    projected.assert_no_capture_artifacts();
+    unsized_deref.assert_no_capture_artifacts();
+}
+
+/// Assert that `capture` succeeds, records a `place_mention_place`
+/// statement, and renders it as `StatementKind.placeMention`.
+fn assert_projected_place_mention_captured(capture: &Capture) {
+    let output = capture.selected_command().output().unwrap();
+    assert!(
+        output.status.success(),
+        "projected PlaceMention capture failed:\n{}\n{}",
+        stdout(&output),
+        stderr(&output)
+    );
+    let manifest = capture.manifest();
+    let has_projected = manifest["program"]["bodies"][0]["blocks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|bb| bb["statements"].as_array().unwrap())
+        .any(|stmt| stmt["kind"] == "place_mention_place");
+    assert!(has_projected, "expected a place_mention_place statement: {manifest}");
+    let captured_lean = capture.output.join("Captured.lean");
+    let lean_text = std::fs::read_to_string(&captured_lean).unwrap();
+    assert!(
+        lean_text.contains("Trusted.MirAst.StatementKind.placeMention"),
+        "expected StatementKind.placeMention in Captured.lean:\n{lean_text}"
+    );
+    compile_captured_lean_if_trusted_sources_present(&captured_lean);
 }
 
 #[test]
@@ -5140,12 +5213,6 @@ fn profile_v2_refuses_unsupported_pointer_casts_and_unsized_types() {
                  unsafe { *p = x; }\n\
              }\n",
         ),
-        (
-            "nested-option",
-            "pub fn selected(x: Option<Option<u64>>) -> bool {\n\
-                 match x { Some(_) => true, None => false }\n\
-             }\n",
-        ),
     ] {
         let fixture = Capture::new(source.as_bytes());
         let output = fixture.selected_command().output().unwrap();
@@ -6139,7 +6206,9 @@ fn profile_v2_refuses_unsupported_array_and_rodata_shapes() {
                      [] => 0,\n\
                  }\n\
              }\n",
-            "PlaceMention with projections is unsupported",
+            // `match *s` mentions the unsized place `*s`, which capture checks
+            // as a read like any other deref of a slice.
+            "unsized deref of",
         ),
         (
             "array-of-refs-partial-eq",
@@ -7153,10 +7222,10 @@ fn profile_v2_admits_owned_heap_field_structs_and_struct_elements() {
     }
 }
 
-/// Owned data that contains a handle stays out of raw-pointer pointees,
-/// array elements, and `Option` payloads other than a bare handle. A `Vec`
-/// counts as a reference, so it may not share a body with raw pointers, and
-/// a constant of a struct owning a heap buffer is refused.
+/// Owned data that contains a handle stays out of raw-pointer pointees and
+/// array elements. A `Vec` counts as a reference, so it may not share a body
+/// with raw pointers, and a constant of a struct owning a heap buffer is
+/// refused. (An `Option` of such a struct is a payload enum.)
 #[test]
 fn profile_v2_refuses_owned_heap_data_outside_its_fragment() {
     let prelude = "pub struct Verifier { hashes: Box<[u8]> }\n\
@@ -7170,11 +7239,6 @@ fn profile_v2_refuses_owned_heap_data_outside_its_fragment() {
         (
             "array-of-boxes",
             "pub fn selected(a: &[Box<u8>; 2]) -> &[Box<u8>; 2] { a }\n",
-            "outside the Profile v2 type fragment",
-        ),
-        (
-            "option-of-heap-struct",
-            "pub fn selected(o: &Option<Verifier>) -> &Option<Verifier> { o }\n",
             "outside the Profile v2 type fragment",
         ),
         (
@@ -7957,6 +8021,160 @@ fn profile_v2_captures_option_payload_borrows_through_references() {
         assert_eq!(out.status.code(), Some(1), "{name}: {out:?}");
         let failure = status(&out);
         assert!(failure.to_string().contains("in-memory downcast"), "{name}: {failure}");
+    }
+}
+
+/// Payload enums (`Trusted.MirAst.MirTy.adtEnum`): a crate-local enum with
+/// fields, `Result<T, E>`, and an `Option<T>` without a `MirTy.option` layout
+/// capture with `rustc`'s layout. Construction, `match`, field reads through a
+/// reference, and the discriminant all capture; the `Result<u32, E>` niche is
+/// `E`'s tag. `Option<T>` stays `MirTy.option` when the model gives
+/// that a layout.
+#[test]
+fn profile_v2_captures_payload_enums() {
+    let fixture = Capture::new(
+        b"pub enum E { A(u32), B(u16), C(u32) }\n\
+          pub struct S { pub a: u8, pub b: u32 }\n\
+          pub fn make(x: u32) -> Result<u32, E> { if x > 5 { Err(E::A(x)) } else { Ok(x + 1) } }\n\
+          pub fn get(r: Result<u32, E>) -> u32 {\n\
+              match r { Ok(v) => v, Err(E::A(a)) => a, Err(_) => 0 }\n\
+          }\n\
+          pub fn get_ref(r: &Result<u32, E>) -> u32 { match r { Ok(v) => *v, Err(_) => 0 } }\n\
+          pub fn opt_struct(o: Option<S>) -> u32 { match o { Some(s) => s.b, None => 0 } }\n\
+          pub fn opt_enum(o: &Option<E>) -> bool { o.is_none() }\n\
+          pub fn opt_box(o: &Option<Box<u32>>) -> u8 { match o { Some(_) => 1, None => 0 } }\n\
+          pub fn opt_vec(o: &Option<Vec<u8>>) -> u8 { match o { Some(_) => 1, None => 0 } }\n\
+          pub fn opt_u64(o: Option<u64>) -> u64 { match o { Some(x) => x, None => 0 } }\n",
+    );
+    let out = fixture.command().arg("--scope=crate").output().unwrap();
+    assert!(out.status.success(), "{}\n{}", stdout(&out), stderr(&out));
+    let manifest = fixture.manifest();
+    let bodies = manifest["program"]["bodies"].as_array().unwrap();
+    let local_tys = |name: &str| -> Vec<serde_json::Value> {
+        let body = bodies
+            .iter()
+            .find(|b| b["identity"].as_str().unwrap().ends_with(name))
+            .unwrap_or_else(|| panic!("missing {name}: {manifest}"));
+        body["local_tys"].as_array().unwrap().clone()
+    };
+    // `Result<u32, E>`: `Err` is untagged and `Ok` is the niche 0xffff of
+    // `E`'s `u16` tag.
+    let ret = &local_tys("make")[0];
+    assert_eq!(ret["kind"], "adt_enum", "{ret}");
+    assert_eq!(ret["layout"]["encoding"]["kind"], "niche", "{ret}");
+    assert_eq!(ret["layout"]["encoding"]["untagged"], 1, "{ret}");
+    assert_eq!(ret["layout"]["encoding"]["start"], "65535", "{ret}");
+    assert_eq!(ret["variants"][1]["fields"][0]["kind"], "adt_enum", "{ret}");
+    assert_eq!(ret["variants"][1]["fields"][0]["layout"]["encoding"]["kind"], "direct");
+    // `Option<S>` and `Option<E>` are payload enums; `Option<Box<u32>>`,
+    // `Option<Vec<u8>>`, and `Option<u64>` keep the `MirTy.option` layout.
+    assert_eq!(local_tys("opt_struct")[1]["kind"], "adt_enum");
+    assert_eq!(local_tys("opt_enum")[1]["pointee"]["kind"], "adt_enum");
+    assert_eq!(local_tys("opt_box")[1]["pointee"]["kind"], "option");
+    assert_eq!(local_tys("opt_vec")[1]["pointee"]["kind"], "option");
+    assert_eq!(local_tys("opt_u64")[1]["kind"], "option");
+    let lean = std::fs::read_to_string(fixture.output.join("Captured.lean")).unwrap();
+    assert!(lean.contains("Rvalue.aggregateAdtEnum"), "{lean}");
+    assert!(lean.contains("AdtTagEncoding.niche 1 0 0 65535"), "{lean}");
+}
+
+/// A payload enum that reaches itself through a direct `Box<Self>` field
+/// (the shape of a verifier's `enum Type { .., NullOr { inner: Box<Type> } }`)
+/// is the closed `MirTy.recAdt` binder over its `adtEnum` definition, with
+/// the back edge `recSelf` under the `Box`. Matching on it, constructing it,
+/// and dropping it capture. A non-recursive payload enum that owns a heap
+/// buffer drops the fields of its active variant, and a self-recursive
+/// struct or payload enum runs the fuelled drop glue.
+#[test]
+fn profile_v2_captures_recursive_payload_enums_and_enum_drop() {
+    let fixture = Capture::new(
+        b"pub enum T { Leaf(u8), Node { tag: u8, inner: Box<T> } }\n\
+          pub fn rec(t: &T) -> u8 { match t { T::Leaf(x) => *x, T::Node { tag, .. } => *tag } }\n\
+          pub fn wrap(b: Box<T>) -> T { T::Node { tag: 3, inner: b } }\n\
+          pub fn drop_res(r: Result<Vec<u8>, u16>) -> u8 { match r { Ok(_) => 1, Err(_) => 0 } }\n\
+          pub fn drop_t(t: T) -> u8 { match t { T::Leaf(x) => x, T::Node { tag, .. } => tag } }\n\
+          pub struct Tree { pub v: u8, pub kids: Vec<Tree> }\n\
+          pub fn drop_tree(t: Tree) -> u8 { t.v }\n",
+    );
+    let out = fixture.command().arg("--scope=crate").arg("--panic=abort").output().unwrap();
+    assert!(out.status.success(), "{}\n{}", stdout(&out), stderr(&out));
+    let manifest = fixture.manifest();
+    let bodies = manifest["program"]["bodies"].as_array().unwrap();
+    let body = |name: &str| -> &serde_json::Value {
+        bodies
+            .iter()
+            .find(|b| b["identity"].as_str().unwrap().ends_with(name))
+            .unwrap_or_else(|| panic!("missing {name}: {manifest}"))
+    };
+    let t = &body("rec")["local_tys"][1]["pointee"];
+    assert_eq!(t["kind"], "rec_adt", "{t}");
+    assert_eq!(t["defn"]["kind"], "adt_enum", "{t}");
+    assert_eq!(t["defn"]["layout"]["id"], t["id"], "{t}");
+    let inner = &t["defn"]["variants"][1]["fields"][1];
+    assert_eq!(inner["kind"], "box", "{inner}");
+    assert_eq!(inner["pointee"]["kind"], "rec_self", "{inner}");
+    assert_eq!(inner["pointee"]["id"], t["id"], "{inner}");
+    assert_eq!(body("wrap")["local_tys"][0]["kind"], "rec_adt");
+    // A non-recursive payload enum drops its active variant, and a recursive
+    // payload enum or struct runs the fuelled glue.
+    for name in ["drop_res", "drop_t", "drop_tree"] {
+        let b = body(name).to_string();
+        assert!(b.contains("\"drop\""), "{name}: {b}");
+    }
+}
+
+/// What payload-enum capture refuses: a mutable borrow or a write through a
+/// variant downcast, recursion other than through a direct `Box<Self>` or
+/// `Vec<Self>` field, mutual recursion with a struct, and a reference in a
+/// variant.
+#[test]
+fn profile_v2_refuses_unmodeled_payload_enums() {
+    for (name, source, needle) in [
+        (
+            "mut-borrow",
+            &b"pub fn bump(r: &mut Result<u32, u16>) { if let Ok(x) = r { *x = 1; } }\n"[..],
+            "mutable borrow through a downcast",
+        ),
+        (
+            "recursive-boxed-slice",
+            &b"pub enum T { Leaf(u8), Node(Box<[T]>) }\n\
+               pub fn f(t: &T) -> u8 { match t { T::Leaf(x) => *x, T::Node(_) => 0 } }\n"[..],
+            "recursive payload enums are unsupported except through a direct",
+        ),
+        (
+            "mutual",
+            &b"pub enum A { X(Box<B>), N }\n\
+               pub struct B { pub a: A, pub v: u8 }\n\
+               pub fn f(b: &B) -> u8 { b.v }\n"[..],
+            "mutually recursive struct types are unsupported",
+        ),
+        (
+            "ref-field",
+            &b"pub enum R<'a> { A(&'a u8), B }\n\
+               pub fn f(r: R<'_>) -> u8 { match r { R::A(x) => *x, R::B => 0 } }\n"[..],
+            "unsupported",
+        ),
+        (
+            "multi-field-downcast-move",
+            &b"pub struct NoCopy(pub u32);\n\
+               pub enum Pair { P(NoCopy, u32), Empty }\n\
+               pub fn f(p: Pair) -> u32 { match p { Pair::P(a, b) => a.0 + b, Pair::Empty => 0 } }\n"[..],
+            "projected move operands",
+        ),
+        (
+            "heap-enum-downcast-move",
+            &b"pub fn f(r: Result<Box<u32>, u32>) -> u32 {\n\
+                   match r { Ok(b) => *b, Err(e) => e }\n\
+               }\n"[..],
+            "projected move operands",
+        ),
+    ] {
+        let fixture = Capture::new(source);
+        let out =
+            fixture.command().arg("--scope=crate").arg("--panic=abort").output().unwrap();
+        assert_eq!(out.status.code(), Some(1), "{name}: {out:?}");
+        let failure = status(&out);
+        assert!(failure.to_string().contains(needle), "{name}: {failure}");
     }
 }
 
@@ -9256,7 +9474,11 @@ fn profile_v2_captures_default_ref_int_unit_partial_eq_and_ordering_aggregates()
 
 #[test]
 fn profile_v2_refuses_unmodeled_default_partial_eq_nested_refs_and_local_ordering() {
-    let refused_cases: &[(&str, &[u8], &str)] = &[
+    // A user `Default` impl is an ordinary crate-local call, and a local enum
+    // named `Ordering` is a fieldless enum, not `core::cmp::Ordering`: both
+    // capture, the latter as `Rvalue.aggregateAdtEnum` at its own `.enum`
+    // type rather than as `Rvalue.aggregateOrdering`.
+    let captured_cases: &[(&str, &[u8])] = &[
         (
             "user_impl_default",
             b"#[repr(u8)]\n\
@@ -9264,8 +9486,23 @@ fn profile_v2_refuses_unmodeled_default_partial_eq_nested_refs_and_local_orderin
               pub enum Mode { Zero = 0, One = 1 }\n\
               impl Default for Mode { fn default() -> Self { Mode::Zero } }\n\
               pub fn selected() -> Mode { Mode::default() }\n",
-            "unsupported",
         ),
+        (
+            "local_ordering_lookalike_aggregate",
+            b"#[repr(i8)]\n\
+              pub enum Ordering { Less = -1, Equal = 0, Greater = 1 }\n\
+              pub fn selected() -> Ordering { Ordering::Less }\n",
+        ),
+    ];
+    for (name, source) in captured_cases {
+        let fixture = Capture::new(source);
+        let output = fixture.selected_command().output().unwrap();
+        assert!(output.status.success(), "{name}: {output:?}");
+        let lean = std::fs::read_to_string(fixture.output.join("Captured.lean")).unwrap();
+        assert!(lean.contains("Rvalue.aggregateAdtEnum"), "{name}: {lean}");
+        assert!(!lean.contains("Rvalue.aggregateOrdering"), "{name}: {lean}");
+    }
+    let refused_cases: &[(&str, &[u8], &str)] = &[
         (
             "char_default",
             b"pub fn selected() -> char { char::default() }\n",
@@ -9319,13 +9556,6 @@ fn profile_v2_refuses_unmodeled_default_partial_eq_nested_refs_and_local_orderin
             "outside the Profile v2 type fragment",
         ),
         (
-            "local_ordering_lookalike_aggregate",
-            b"#[repr(i8)]\n\
-              pub enum Ordering { Less = -1, Equal = 0, Greater = 1 }\n\
-              pub fn selected() -> Ordering { Ordering::Less }\n",
-            "unsupported rvalue",
-        ),
-        (
             "local_enum_partial_eq",
             b"#[repr(u8)]\n\
               #[derive(Copy, Clone, PartialEq)]\n\
@@ -9349,10 +9579,11 @@ fn profile_v2_refuses_unmodeled_default_partial_eq_nested_refs_and_local_orderin
 }
 
 #[test]
-fn whole_crate_admits_struct_typed_consts_and_refuses_interior_mutable_ref_and_payload_consts() {
+fn whole_crate_admits_struct_and_enum_consts_and_refuses_invalid_consts() {
     // Struct-typed `AssocConst` / `Const` items, shaped like ebpf_core's
     // `#[repr(transparent)] MapFlags(u32)` bitflags, a struct-of-struct
-    // const, and an array-of-struct const are all admitted in crate scope.
+    // const, an array-of-struct const, and non-heap payload-enum consts
+    // (both byte-imaged and zero-sized) are all admitted in crate scope.
     let fixture = Capture::new(
         b"#[repr(transparent)]\n\
           pub struct Flags(u32);\n\
@@ -9366,7 +9597,21 @@ fn whole_crate_admits_struct_typed_consts_and_refuses_interior_mutable_ref_and_p
           pub struct Pair { pub lo: Flags, pub hi: Flags }\n\
           pub const PAIR: Pair = Pair { lo: Flags::A, hi: Flags::B };\n\
           pub const TABLE: [Flags; 2] = [Flags::A, Flags::B];\n\
-          pub fn table_bits(i: usize) -> u32 { if i < 2 { TABLE[i].0 } else { 0 } }\n",
+          pub fn table_bits(i: usize) -> u32 { if i < 2 { TABLE[i].0 } else { 0 } }\n\
+          #[repr(u8)]\n\
+          pub enum Kind { Unknown = 10, Known(u32) = 20 }\n\
+          pub const KIND_NONE: Kind = Kind::Unknown;\n\
+          pub const KIND_FIVE: Kind = Kind::Known(5);\n\
+          pub const RES_OK: Result<u32, u8> = Ok(7);\n\
+          pub enum ZstPayload { Only(()) }\n\
+          pub const ZST_PAYLOAD: ZstPayload = ZstPayload::Only(());\n\
+          pub fn use_consts() -> u32 {\n\
+              let _ = ZST_PAYLOAD;\n\
+              let a = match KIND_NONE { Kind::Unknown => 1, Kind::Known(x) => x };\n\
+              let b = match KIND_FIVE { Kind::Unknown => 0, Kind::Known(x) => x };\n\
+              let c = match RES_OK { Ok(x) => x, Err(_) => 0 };\n\
+              a + b + c\n\
+          }\n",
     );
     let output = fixture.command().arg("--scope=crate").output().unwrap();
     assert!(output.status.success(), "{}\n{}", stdout(&output), stderr(&output));
@@ -9378,6 +9623,10 @@ fn whole_crate_admits_struct_typed_consts_and_refuses_interior_mutable_ref_and_p
         ("Flags::ALL", "AssocConst"),
         ("PAIR", "Const"),
         ("TABLE", "Const"),
+        ("KIND_NONE", "Const"),
+        ("KIND_FIVE", "Const"),
+        ("RES_OK", "Const"),
+        ("ZST_PAYLOAD", "Const"),
     ] {
         let item = census
             .iter()
@@ -9390,8 +9639,8 @@ fn whole_crate_admits_struct_typed_consts_and_refuses_interior_mutable_ref_and_p
     assert!(manifest["unsupported"].as_array().unwrap().is_empty(), "{manifest}");
 
     // Negatives stay fail-closed: an interior-mutable (`Cell`) struct const,
-    // a `&'static` const whose value carries provenance, and an enum-payload
-    // const (refused until enum payloads are modeled).
+    // a `&'static` const whose value carries provenance, and a heap-owning
+    // payload-enum const.
     for (name, source, expected) in [
         (
             "interior_mutable_const",
@@ -9409,11 +9658,19 @@ fn whole_crate_admits_struct_typed_consts_and_refuses_interior_mutable_ref_and_p
             "unsupported constant type &'{erased} Wrap",
         ),
         (
-            "enum_payload_const",
-            b"pub enum Kind { Unknown, Known(u64) }\n\
-              pub const UNKNOWN: Kind = Kind::Unknown;\n"
+            "heap_enum_const",
+            b"pub enum HeapEnum { Empty, Owned(Vec<u8>) }\n\
+              pub const HEAP_ENUM: HeapEnum = HeapEnum::Empty;\n\
+              pub fn read_heap_const() -> HeapEnum { HEAP_ENUM }\n"
                 .as_slice(),
-            "enum payloads are unsupported: Kind",
+            "owning a heap buffer is unsupported",
+        ),
+        (
+            "unused_heap_enum_const",
+            b"pub enum HeapEnum { Empty, Owned(Vec<u8>) }\n\
+              pub const HEAP_ENUM_UNUSED: HeapEnum = HeapEnum::Empty;\n"
+                .as_slice(),
+            "unsupported constant type",
         ),
     ] {
         let fixture = Capture::new(source);
@@ -9421,18 +9678,21 @@ fn whole_crate_admits_struct_typed_consts_and_refuses_interior_mutable_ref_and_p
         assert_eq!(output.status.code(), Some(1), "{name}: {output:?}");
         let failure = status(&output);
         assert_eq!(failure["status"], "unsupported", "{name}: {failure}");
-        let const_path = match name {
-            "interior_mutable_const" => "COUNTER",
-            "static_ref_const" => "REF",
-            _ => "UNKNOWN",
-        };
-        let entry = failure["unsupported"]
+        let matched = failure["unsupported"]
             .as_array()
             .unwrap()
             .iter()
-            .find(|entry| entry["path"] == const_path)
-            .unwrap_or_else(|| panic!("{name}: {const_path} not refused: {failure}"));
-        assert!(entry["reason"].as_str().unwrap().contains(expected), "{name}: {entry}");
+            .any(|entry| {
+                let path = entry["path"].as_str().unwrap_or("");
+                let path_ok = match name {
+                    "interior_mutable_const" => path == "COUNTER",
+                    "static_ref_const" => path == "REF",
+                    "unused_heap_enum_const" => path == "HEAP_ENUM_UNUSED",
+                    _ => path == "HEAP_ENUM" || path == "read_heap_const",
+                };
+                path_ok && entry["reason"].as_str().unwrap_or("").contains(expected)
+            });
+        assert!(matched, "{name}: expected refusal containing {expected:?}: {failure}");
         fixture.assert_no_capture_artifacts();
     }
 }

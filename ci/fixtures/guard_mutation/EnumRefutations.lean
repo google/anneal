@@ -307,12 +307,15 @@ theorem refute_enum_v2_owned_struct_fields :
       false :=
   rfl
 
-/-- Guard `enum_v2_owned_option_handle_only`: only an `Option` of a `Vec` or
-`Box` handle is owned data; an `Option` of plain data has no niche-checked
-layout inside a struct. -/
+/-- Guard `enum_v2_owned_option_handle_only`: an `Option` is owned data only
+of a `Vec` or `Box` handle or of plain sized data (`Option<u8>`, whose
+direct-tag layout is `rustc`'s); an `Option` of a struct has no `.option`
+layout (capture gives it a payload enum instead). -/
 theorem refute_enum_v2_owned_option_handle_only :
-    isOwnedDataTyV2 (.option (.int .i8 false)) = false :=
-  rfl
+    isOwnedDataTyV2 (.option (.struct_ ⟨7, 1, 0, [0]⟩ [.int .i8 false])) =
+      false ∧
+    isOwnedDataTyV2 (.option (.int .i8 false)) = true :=
+  ⟨rfl, rfl⟩
 
 /-- Guard `enum_v2_raw_ptr_owned_pointee_refused`: a raw pointer may not point
 to owned data that contains a handle, so the handle encoding stays
@@ -426,5 +429,23 @@ theorem positive_enum_v2_rec_unfold :
     unfoldRecV2 7 recTreeDefn =
       .struct_ recTreeLayout [.int .i64 false, .vec (.recAdt 7 recTreeDefn)] :=
   rfl
+
+/-- One-variant payload enum holding `Vec<Vec<u8>>` (depth-2 nested buffer). -/
+noncomputable def eNestedVecAdtTy : MirTy :=
+  .adtEnum ⟨9, 24, 3, .isize, true, [0], 0, .i8, false, 0, 0, .single⟩
+    [.struct_ ⟨91, 24, 3, [0]⟩ [.vec (.vec (.int .i8 false))]]
+
+/-- One-variant payload enum holding `Vec<u8>` (depth-1 buffer only). -/
+noncomputable def eFlatVecAdtTy : MirTy :=
+  .adtEnum ⟨10, 24, 3, .isize, true, [0], 0, .i8, false, 0, 0, .single⟩
+    [.struct_ ⟨101, 24, 3, [0]⟩ [.vec (.int .i8 false)]]
+
+/-- Guard `enum_adt_nested_heap_handle`: `tyHasNestedHeapHandleV2` recurses
+into `.adtEnum` variants so `valueAccessSpans` does not short-circuit nested
+heap handles inside payload enums. -/
+theorem refute_enum_adt_nested_heap_handle :
+    tyHasNestedHeapHandleV2 eNestedVecAdtTy = true ∧
+    tyHasNestedHeapHandleV2 eFlatVecAdtTy = false :=
+  ⟨rfl, rfl⟩
 
 end GuardMutation

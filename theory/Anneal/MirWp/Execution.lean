@@ -524,7 +524,7 @@ theorem evalStatement_frame_retag (body : Body) (defId : DefId)
                   intro s' hStep
                   injection hStep with hEq; subst hEq
                   exact ⟨_, rfl, h_id⟩
-  | unsupported => exact ⟨(fun _ h => by cases h), rfl⟩
+  | placeMention _ | unsupported => exact ⟨(fun _ h => by cases h), rfl⟩
 
 private theorem evalAssertFailure_ne_step (msg : AssertKind)
     (ps : PanicStrategy) (unwind : UnwindAction) (cm : CallerMemory)
@@ -615,7 +615,7 @@ private theorem evalTerminator_any_ps (body : Body) (bb : BasicBlock)
             | false => exact Or.inr ⟨msg, unwind, rfl, rfl⟩
           | scalar _ | char _ | ptr _ | slicePtr _ _ | rangeTo _
           | rangeFrom _ | ordering _ | unit | enumVal _ _ | tuple _
-          | array _ | bytes _ | range _ _ | boxPtr _ _ | vec _ _ _ =>
+          | array _ | bytes _ | range _ _ | boxPtr _ _ | vec _ _ _ | adtVal _ _ =>
             exact Or.inl rfl
           | optionVal optV => cases optV <;> (exact Or.inl rfl)
   | goto _ | return_ | unreachable | switchInt _ _ | unwindResume
@@ -709,7 +709,7 @@ theorem evalTerminator_frame_retag (body : Body) (bb : BasicBlock)
           | ptr _ | slicePtr _ _ | vec _ _ _ | boxPtr _ _ | rangeTo _
           | rangeFrom _ | range _ _ | optionVal _
           | ordering _ | unit | tuple _ | array _ | bytes _
-          | enumVal _ _ =>
+          | enumVal _ _ | adtVal _ _ =>
             dsimp only
             cases targets.branches with
             | nil =>
@@ -748,7 +748,8 @@ theorem evalTerminator_frame_retag (body : Body) (bb : BasicBlock)
           | scalar _ | char _ | ptr _ | slicePtr _ _ | rangeTo _
           | rangeFrom _ | ordering _ | unit | enumVal _ _ | tuple _
           | array _ | bytes _ | optionVal _ | range _ _
-          | boxPtr _ _ | vec _ _ _ =>
+          | boxPtr _ _ | vec _ _ _
+          | adtVal _ _ =>
             exact ⟨(fun _ h => by cases h), rfl⟩
   | unwindResume | call _ _ _ _ _ | coreCall _ _ _ _ _
   | sysrootCall _ _ _ _ _ | callNe _ _ _ _ _ | drop _ _ _ | unsupported =>
@@ -1913,7 +1914,8 @@ private theorem step_eq_evalAssignWith_of_truncate {body : Body}
               rw [h_st] at h_val h_next
               dsimp only
               cases stmt with
-              | nop | storageLive _ | storageDead _ | unsupported =>
+              | nop | storageLive _ | storageDead _ | placeMention _
+              | unsupported =>
                 cases h_next
               | assign dst rvalue =>
                 dsimp only at h_val h_next

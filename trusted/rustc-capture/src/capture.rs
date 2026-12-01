@@ -637,9 +637,9 @@ fn admit_safe_impl(tcx: TyCtxt<'_>, def: LocalDefId, of_trait: bool) -> extract:
 }
 
 /// Check that a non-generic `Const`/`AssocConst` type contains only pure
-/// immutable value data (scalars, fieldless enums, `Ordering`, tuples, arrays,
-/// or local plain structs without `Drop`, `UnsafeCell`, unsafe fields, or
-/// unmodeled representations/attributes).
+/// immutable value data (scalars, `Ordering`, tuples, arrays, local plain
+/// structs, or local/`core::result::Result` enums without `Drop`, `UnsafeCell`,
+/// unsafe fields, heap handles, or unmodeled representations/attributes).
 fn const_ty_is_pure_value<'tcx>(
     tcx: TyCtxt<'tcx>,
     ty: ty::Ty<'tcx>,
@@ -659,9 +659,43 @@ fn const_ty_is_pure_value<'tcx>(
         {
             Ok(())
         }
-        ty::Adt(adt, args) if adt.did().is_local() && adt.is_enum() && args.is_empty() => {
+        ty::Adt(adt, args)
+            if adt.is_enum()
+                && ((adt.did().is_local() && args.is_empty())
+                    || (args.len() == 2
+                        && extract::core_def_path(tcx, adt.did()).as_deref()
+                            == Some("core::result::Result"))) =>
+        {
             if adt.has_dtor(tcx) {
                 return Err(format!("{context}: Drop enum constant type {ty:?} is unsupported"));
+            }
+            let typing_env = TypingEnv::fully_monomorphized();
+            if ty.has_unsafe_fields() || !ty.is_freeze(tcx, typing_env) {
+                return Err(format!(
+                    "{context}: interior-mutable or unsafe-field constant type {ty:?} is unsupported"
+                ));
+            }
+            if let Some(local_def) = adt.did().as_local() {
+                check_non_callable_attrs(tcx, local_def, ExtraAttr::Repr, context)?;
+            }
+            for variant in adt.variants() {
+                for field in &variant.fields {
+                    let field_ty = field.ty(tcx, args);
+                    let normalized = tcx
+                        .try_normalize_erasing_regions(typing_env, field_ty)
+                        .map_err(|_| {
+                            format!("{context}: unnormalizable field type {field_ty:?}")
+                        })?;
+                    if normalized.has_non_region_param()
+                        || normalized.has_non_region_infer()
+                        || normalized.references_error()
+                    {
+                        return Err(format!(
+                            "{context}: generic or erroneous field type {normalized:?}"
+                        ));
+                    }
+                    const_ty_is_pure_value(tcx, normalized, context)?;
+                }
             }
             extract::ty(tcx, ty).map(|_| ())
         }

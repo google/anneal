@@ -205,6 +205,10 @@ mutual
       rw [Nat.beq_refl, MirTy.beq_refl d]
       rfl
     | recSelf i => exact Nat.beq_refl i
+    | adtEnum l vs =>
+      change (AdtEnumLayout.beq l l && MirTy.beqList vs vs) = true
+      rw [Anneal.MirWp.AdtEnumLayout.beq_iff.mpr rfl, MirTy.beqList_refl vs]
+      rfl
     | unsupported => rfl
 
   theorem MirTy.beqList_refl
@@ -334,6 +338,14 @@ mutual
       | recSelf i₂ =>
         change Nat.beq i₁ i₂ = true at h
         rw [Nat.eq_of_beq_eq_true h]
+      | _ => cases h
+    | adtEnum l₁ vs₁ =>
+      cases b with
+      | adtEnum l₂ vs₂ =>
+        change (AdtEnumLayout.beq l₁ l₂ && MirTy.beqList vs₁ vs₂) = true at h
+        cases h_l : AdtEnumLayout.beq l₁ l₂ <;> rw [h_l] at h
+        · cases h
+        · rw [Anneal.MirWp.AdtEnumLayout.beq_iff.mp h_l, MirTy.eq_of_beqList h]
       | _ => cases h
     | unsupported => cases b <;> first | rfl | cases h
 
@@ -471,6 +483,7 @@ theorem encodeRvalue_binaryOp_iff_base : EncodeRvalueBinaryOpIffClaim := by
   | aggregateTuple _ | aggregateArray _ _
   | repeat_ _ _ _ | aggregateRangeTo _ _
   | aggregateRangeFrom _ _ | aggregateRange _ _ _ | aggregateOption _ _ _
+  | aggregateAdtEnum _ _ _
   | unsupported | aggregateStruct _ _ | aggregateOrdering _ =>
     constructor
     · intro h; cases h
@@ -500,6 +513,7 @@ theorem encodeRvalue_unaryOp_iff_base : EncodeRvalueUnaryOpIffClaim := by
   | aggregateTuple _ | aggregateArray _ _
   | repeat_ _ _ _ | aggregateRangeTo _ _
   | aggregateRangeFrom _ _ | aggregateRange _ _ _ | aggregateOption _ _ _
+  | aggregateAdtEnum _ _ _
   | unsupported | aggregateStruct _ _ | aggregateOrdering _ =>
     constructor
     · intro h; cases h
@@ -523,7 +537,7 @@ theorem encodeStmt_assign_iff_base : EncodeStmtAssignIffClaim := by
       subst h_dst₁; subst h_rv₁
       dsimp only [encodeStmt]
       rw [h_dst, h_rv]
-  | storageLive _ | storageDead _ | nop | unsupported =>
+  | storageLive _ | storageDead _ | nop | placeMention _ | unsupported =>
     constructor
     · intro h; cases h
     · intro h
@@ -784,6 +798,10 @@ mutual
     | recSelf i =>
       dsimp only [collectTy]
       exact ⟨subTable_insertTy (.recSelf i) acc,
+        fun _ h_sub => getElem?_lookupTyId_of_subTable h_sub⟩
+    | adtEnum l vs =>
+      dsimp only [collectTy]
+      exact ⟨subTable_insertTy (.adtEnum l vs) acc,
         fun _ h_sub => getElem?_lookupTyId_of_subTable h_sub⟩
 
   theorem collectTyList_spec (acc : List MirTy) (tys : List MirTy) :
@@ -1130,6 +1148,15 @@ theorem collectRvalue_spec (acc : List MirTy) (rv : Rvalue) :
     dsimp only [encodeRvalue, decodeRvalue]
     rw [h_dec₂ ts h_s, h_dec₁ ts (SubTable.trans h_sub₂ h_s)]
     rfl
+  | aggregateAdtEnum enumTy vi ops =>
+    let ⟨h_sub₁, h_dec₁⟩ := foldl_collect_mapOption_spec collectOperand
+      encodeOperand decodeOperand collectOperand_spec acc ops
+    let ⟨h_sub₂, h_dec₂⟩ :=
+      collectTy_spec (ops.foldl collectOperand acc) enumTy
+    refine ⟨SubTable.trans h_sub₁ h_sub₂, fun ts h_s => ?_⟩
+    dsimp only [encodeRvalue, decodeRvalue]
+    rw [h_dec₂ ts h_s, h_dec₁ ts (SubTable.trans h_sub₂ h_s)]
+    rfl
   | aggregateOrdering _ => exact ⟨SubTable.refl acc, fun _ _ => rfl⟩
   | unsupported => exact ⟨SubTable.refl acc, fun _ _ => rfl⟩
 
@@ -1144,6 +1171,12 @@ theorem collectStmt_spec (acc : List MirTy) (s : StatementKind) :
     refine ⟨SubTable.trans h_sub₁ h_sub₂, fun ts h_s => ?_⟩
     dsimp only [encodeStmt, decodeStmt]
     rw [h_dec₁ ts (SubTable.trans h_sub₂ h_s), h_dec₂ ts h_s]
+    rfl
+  | placeMention p =>
+    let ⟨h_sub, h_dec⟩ := collectPlace_spec acc p
+    refine ⟨h_sub, fun ts h_s => ?_⟩
+    dsimp only [encodeStmt, decodeStmt]
+    rw [h_dec ts h_s]
     rfl
   | storageLive _ | storageDead _ | nop | unsupported =>
     exact ⟨SubTable.refl acc, fun _ _ => rfl⟩
@@ -1346,6 +1379,9 @@ mutual
     | recSelf i =>
       dsimp only [collectTy]
       exact typesAreCanonical_insertTy (.recSelf i) acc h
+    | adtEnum l vs =>
+      dsimp only [collectTy]
+      exact typesAreCanonical_insertTy (.adtEnum l vs) acc h
 
   theorem collectTyList_canonical (acc : List MirTy) (tys : List MirTy)
       (h : typesAreCanonical acc = true) :
@@ -1418,7 +1454,7 @@ theorem collectRvalue_canonical (acc : List MirTy) (rv : Rvalue)
     | some pOp =>
       exact collectTy_canonical (collectOperand acc pOp) ty
         (collectOperand_canonical acc pOp h)
-  | aggregateStruct ty ops =>
+  | aggregateStruct ty ops | aggregateAdtEnum ty _ ops =>
     exact collectTy_canonical (ops.foldl collectOperand acc) ty
       (foldl_preserve (fun ts => typesAreCanonical ts = true) collectOperand
         collectOperand_canonical ops h)
@@ -1432,6 +1468,7 @@ theorem collectStmt_canonical (acc : List MirTy) (s : StatementKind)
   | assign dst rv =>
     exact collectRvalue_canonical (collectPlace acc dst) rv
       (collectPlace_canonical acc dst h)
+  | placeMention p => exact collectPlace_canonical acc p h
   | storageLive _ | storageDead _ | nop | unsupported => exact h
 
 theorem collectTerminator_canonical (acc : List MirTy) (term : TerminatorKind)

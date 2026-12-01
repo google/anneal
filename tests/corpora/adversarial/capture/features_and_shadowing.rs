@@ -74,11 +74,11 @@ pub fn id(x: u8) -> u16 {
 }
 
 // === case: primitive_shadowing_enum_usize_with_payload ===
-//@ fail(capture): "enum payloads are unsupported"
+//@ fail(capture): "recursive payload enums are unsupported"
 
 #[allow(non_camel_case_types)]
 pub enum usize {
-    A(u16),
+    A(Box<Option<usize>>),
     B,
 }
 

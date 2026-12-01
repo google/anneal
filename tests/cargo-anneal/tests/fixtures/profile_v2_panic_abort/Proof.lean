@@ -840,7 +840,7 @@ private theorem checkValV2_isize_scalar {v : Val}
   | slicePtr _ _ => cases h
   | rangeTo _ => cases h
   | rangeFrom _ => cases h
-  | bytes _ => cases h
+  | bytes _ | adtVal _ _ => cases h
   | array _ => cases h
   | tuple _ => cases h
   | range _ _ => cases h
@@ -1673,7 +1673,7 @@ private theorem checkValV2_ptr_mut_isize {v : Val}
   | optionVal o => cases o <;> cases h
   | scalar _ | slicePtr _ _ | rangeTo _ | rangeFrom _ | range _ _
   | bool _ | char _ | ordering _ | unit | enumVal _ _ | tuple _ | bytes _
-  | array _ | vec _ _ _ => cases h
+  | array _ | vec _ _ _ | adtVal _ _ => cases h
   | boxPtr _ o => cases o <;> cases h
 
 private theorem checkArgsMatchV2_body1 {args : List Val}

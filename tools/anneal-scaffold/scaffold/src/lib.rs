@@ -798,6 +798,26 @@ mod tests {
                 serde_json::json!({ "kind": "vec", "elem": { "kind": "bool" } }),
                 "(MirTy.vec MirTy.bool)",
             ),
+            (
+                serde_json::json!({
+                    "kind": "adt_enum",
+                    "layout": {
+                        "id": 7, "size": 8, "align_log2": 2,
+                        "discr": { "width": "isize", "signed": true },
+                        "discriminants": ["0", "1"],
+                        "tag_offset": 0,
+                        "tag": { "width": "i32", "signed": false },
+                        "tag_valid_start": "1", "tag_valid_end": "255",
+                        "encoding": { "kind": "niche", "untagged": 0, "first": 1, "last": 1, "start": "0" },
+                    },
+                    "variants": [{ "kind": "unit" }, { "kind": "bool" }],
+                }),
+                "(MirTy.adtEnum { id := 7, size := 8, alignLog2 := 2, \
+                 discrWidth := IntWidth.isize, discrSigned := true, discriminants := [0, 1], \
+                 tagOffset := 0, tagWidth := IntWidth.i32, tagSigned := false, \
+                 tagValidStart := 1, tagValidEnd := 255, \
+                 encoding := (AdtTagEncoding.niche 0 1 1 0) } [MirTy.unit, MirTy.bool])",
+            ),
         ];
         for (ty, expected) in cases.into_iter().chain(more) {
             assert_eq!(lean_ty(&ty).unwrap(), expected);
@@ -854,9 +874,18 @@ mod tests {
             let ty = serde_json::json!({
                 "kind": kind, "width": "i8", "signed": true, "mutability": "shared",
                 "pointee": unit, "elem": unit, "defn": unit, "len": 1, "fields": [unit], "id": 0,
+                "variants": [unit],
                 "discr_width": "i8", "discr_signed": true,
                 "tag_repr": { "kind": "zero_sized" }, "discriminants": ["0"],
-                "layout": { "id": 0, "size": 0, "align_log2": 0, "field_offsets": [0] },
+                "layout": {
+                    "id": 0, "size": 0, "align_log2": 0, "field_offsets": [0],
+                    "discr": { "width": "isize", "signed": true },
+                    "discriminants": ["0"],
+                    "tag_offset": 0,
+                    "tag": { "width": "i8", "signed": false },
+                    "tag_valid_start": "0", "tag_valid_end": "0",
+                    "encoding": { "kind": "single" },
+                },
             });
             let rendered = lean_ty(&ty).unwrap_or_else(|e| panic!("{variant}: {e}"));
             let arm = emitter

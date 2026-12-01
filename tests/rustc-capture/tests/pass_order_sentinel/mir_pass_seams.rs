@@ -13,9 +13,11 @@ use super::*;
 
 /// Seam 1 (`#4042`): `-Zmir-preserve-ub` keeps `StatementKind::PlaceMention`
 /// alive through `Runtime(PostCleanup)` where bare `rustc` strips it via
-/// `RemovePlaceMention`, while projected `PlaceMention` fails closed.
+/// `RemovePlaceMention`; supported projected `PlaceMention`s lower to
+/// `StatementKind.placeMention` (rather than collapsing to `nop`), while
+/// unsupported projected `PlaceMention`s fail closed.
 #[test]
-fn seam_1_place_mention_preserved_by_mir_preserve_ub_and_projected_refused() {
+fn seam_1_place_mention_preserved_by_mir_preserve_ub_and_projected_checked() {
     let bare_src = b"pub fn selected(x: u8) -> u8 { let _ = x; x }\n";
     let fixture = Capture::new(bare_src);
     let output = fixture.selected_command().output().expect("capture bare PlaceMention");
@@ -60,11 +62,14 @@ fn seam_1_place_mention_preserved_by_mir_preserve_ub_and_projected_refused() {
         "bare rustc without -Zmir-preserve-ub unexpectedly retained PlaceMention:\n{raw_mir}"
     );
 
-    // Projected `PlaceMention` must fail closed rather than collapsing to
-    // `nop`. Note: `unsafe { let _ = *p; }` puts the place expression `*p`
-    // directly on the RHS of `let _ =` (emitting `PlaceMention((*_1))`),
-    // whereas `let _ = unsafe { *p };` wraps `*p` in a block value expression
-    // that loads into a temporary first.
+    // Projected `PlaceMention` must not collapse to `nop`. Note:
+    // `unsafe { let _ = *p; }` puts the place expression `*p` directly on the
+    // RHS of `let _ =` (emitting `PlaceMention((*_1))`), whereas
+    // `let _ = unsafe { *p };` wraps `*p` in a block value expression that
+    // loads into a temporary first. Supported projected mentions lower to
+    // `StatementKind.placeMention` (evaluated as a non-moving read in Profile
+    // v2); unsupported projected mentions (such as an unsized deref) fail
+    // closed.
     let projected_cases: &[(&str, &[u8])] = &[
         ("raw ptr deref", b"pub unsafe fn selected(p: *const u8) { unsafe { let _ = *p; } }\n"),
         ("shared ref deref", b"pub fn selected(r: &u8) { let _ = *r; }\n"),
@@ -73,14 +78,29 @@ fn seam_1_place_mention_preserved_by_mir_preserve_ub_and_projected_refused() {
     for (label, src) in projected_cases {
         let proj = Capture::new(src);
         let out = proj.selected_command().output().expect("capture projected PlaceMention");
-        assert_refused(
-            label,
-            &proj,
-            &out,
-            "unsupported",
-            "PlaceMention with projections is unsupported",
+        assert!(out.status.success(), "{label}: expected capture success, got {out:?}");
+        let proj_manifest = proj.manifest();
+        assert!(
+            proj_manifest.to_string().contains("\"place_mention_place\""),
+            "{label}: expected projected PlaceMention in capture.json: {proj_manifest}"
+        );
+        let proj_lean = proj.lean_source();
+        assert!(
+            proj_lean.contains("Trusted.MirAst.StatementKind.placeMention"),
+            "{label}: expected projected PlaceMention to lower to StatementKind.placeMention:\n{proj_lean}"
         );
     }
+
+    let unsized_deref = Capture::new(b"pub fn selected(s: &[u8]) { let _ = *s; }\n");
+    let unsized_out =
+        unsized_deref.selected_command().output().expect("capture unsized projected PlaceMention");
+    assert_refused(
+        "unsized ref deref",
+        &unsized_deref,
+        &unsized_out,
+        "unsupported",
+        "unsized deref of",
+    );
 }
 
 /// Seam 2: `SwitchInt` / trivial-discriminant reads survive

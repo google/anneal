@@ -77,8 +77,26 @@ Constructor correspondence:
   Because `layout_of_local` checks only local bounds and type layout without
   checking liveness or reading memory, an unprojected `PlaceMention` of an
   in-bounds `Sized` local is an exact operational no-op.
-- `.unsupported` represents `StatementKind::PlaceMention` on any projected
-  place or unsized local, and all other `StatementKind` variants (`FakeRead`,
+- `.placeMention place` corresponds to `StatementKind::PlaceMention(place)`
+  when `place` has at least one projection (capture renders an unprojected
+  mention as `.nop`). MIR emits one for `let _ = (*p).f;` and for the
+  scrutinee of `match (*p).f { .. }`. Its doc
+  (`compiler/rustc_middle/src/mir/syntax.rs#L387-L393`, `rust-lang/rust`
+  `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`):
+
+  > "When executed at runtime, this computes the given place, but then
+  > discards it without doing a load."
+
+  Computing a projected place is not a no-op: it reads every dereferenced
+  pointer and index local, and a field or index projection must satisfy
+  in-bounds pointer arithmetic
+  (`src/behavior-considered-undefined.md:31-34`, `rust-lang/reference`
+  `ad35aca481751a06afeb23820a672b0f3b11a476`:
+  "Performing a place projection that violates the requirements of
+  [in-bounds pointer arithmetic]"). `Trusted.MirSemantics.evalStatementV2`
+  gives its semantics; Profile v1 faults with `.unsupported`.
+- `.unsupported` represents `StatementKind::PlaceMention` on an unsized
+  local, and all other `StatementKind` variants (`FakeRead`,
   `SetDiscriminant`, `AscribeUserType`, `Coverage`, `Intrinsic`,
   `ConstEvalCounter`, and `BackwardIncompatibleDropHint`). -/
 inductive StatementKind where
@@ -86,6 +104,7 @@ inductive StatementKind where
   | storageLive (localId : LocalId)
   | storageDead (localId : LocalId)
   | nop
+  | placeMention (place : Place)
   | unsupported
 
 end Trusted.MirAst

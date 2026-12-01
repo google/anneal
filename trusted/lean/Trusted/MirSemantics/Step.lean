@@ -255,6 +255,30 @@ noncomputable def evalDiscriminantOfVal (ety : EnumTy) (optVal : Option Val)
         .error .unsupported
     | .scalar _ _, some _ => .error .unsupported
 
+/-- Result of `Rvalue.discriminant` at destination type `dstTy` on a payload
+enum with layout `l` whose value is `optVal`: the held variant's declared
+discriminant as a scalar of the enum's discriminant type
+(`discriminant_for_variant`,
+`compiler/rustc_const_eval/src/interpret/discriminant.rs:221-240`,
+`rust-lang/rust` `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`), with `locals`
+and `mem` unchanged. An uninitialized value, including one whose tag did
+not decode (`adtDecodeVariantV2`), is `.undefined`. -/
+noncomputable def evalAdtDiscriminantOfVal (l : AdtEnumLayout) (dstTy : MirTy)
+    (optVal : Option Val) (locals : List LocalSlot) (mem : MemoryState) :
+    Except FaultKind (Val × List LocalSlot × MemoryState) :=
+  if !MirTy.beq dstTy (.int l.discrWidth l.discrSigned) then
+    .error .unsupported
+  else
+    match optVal with
+    | none => .error .undefined
+    | some (.adtVal i _) =>
+      match getElem? l.discriminants i with
+      | some d =>
+        .ok (.scalar ⟨l.discrWidth, l.discrSigned,
+          truncateBits l.discrWidth (BitVec.ofNat 128 d)⟩, locals, mem)
+      | none => .error .unsupported
+    | some _ => .error .unsupported
+
 /-- Result of `Rvalue.discriminant` on a local of type `core::cmp::Ordering`
 whose value is `optVal`: the `i8` discriminant (`orderingTagBits`: `-1_i8`,
 `0_i8`, or `1_i8`) as a scalar of `(.i8, true)`, with `locals` and `mem`
@@ -486,7 +510,9 @@ noncomputable def deallocateLocal (mem : MemoryState) :
   check liveness and `DeadLocal` fires at write time; an unmodeled RHS can
   fault `.unsupported` before write-time `DeadLocal`, and `.use` checks
   uninitialized input before writing while `rustc`'s `copy_op` validates after
-  writing, both producing `.undefined`). -/
+  writing, both producing `.undefined`).
+- `.placeMention _` faults with `.unsupported`: Profile v1 does not model
+  projected places. -/
 noncomputable def evalStatement (body : Body) (frame : FrameState)
     (mem : MemoryState) (callerMem : CallerMemory) (stmt : StatementKind) :
     StepResult State TerminalOut :=
@@ -564,7 +590,7 @@ noncomputable def evalStatement (body : Body) (frame : FrameState)
               callerMem
               mem := memAfterWrite
             }
-  | .unsupported => .fault .unsupported
+  | .placeMention _ | .unsupported => .fault .unsupported
 
 /-- Evaluate a `SwitchTargets` branch list against discriminant bits `discrBits`
 at width `w`, matching `SwitchInt` in
@@ -1246,20 +1272,37 @@ noncomputable def projectOneElemV2 (ty : MirTy) (v : Val)
   | .index _ => .error .unsupported
   | .unsupported => .error .unsupported
 
-/-- Project tuple, range, `Option` payload (`.downcast 1` then `.field 0`), or
-fixed-size array elements through an immediate `Val` in Profile v2. -/
+/-- Project tuple, range, `Option` payload (`.downcast 1` then `.field 0`),
+payload enum variant field (`.downcast v` then `.field i`), or fixed-size
+array elements through an immediate `Val` in Profile v2. The field of a
+variant other than the one the value holds is `.undefined`, as for `None`:
+`rustc`'s `project_downcast` does not read the discriminant, but the MIR it
+builds for a `match` downcasts only after testing it. -/
 noncomputable def projectValFieldV2 (ty : MirTy) (v : Val) :
     List ProjectionElem → Except FaultKind (MirTy × Val)
   | [] => .ok (ty, v)
-  | .downcast 1 :: .field 0 fTy :: rest =>
+  | .downcast vi :: .field fi fTy :: rest =>
     match ty, v with
     | .option inner, .optionVal optV =>
-      if !MirTy.beq inner fTy then
+      if !Nat.beq vi 1 || !Nat.beq fi 0 || !MirTy.beq inner fTy then
         .error .unsupported
       else
         match optV with
         | some innerVal => projectValFieldV2 inner innerVal rest
         | none => .error .undefined
+    | _, .adtVal w p =>
+      match adtVariantsV2 ty with
+      | none => .error .unsupported
+      | some vs =>
+        match getElem? vs vi with
+        | none => .error .unsupported
+        | some pTy =>
+          if !Nat.beq vi w then
+            .error .undefined
+          else
+            match projectOneElemV2 pTy p (.field fi fTy) with
+            | .error k => .error k
+            | .ok (eTy, eV) => projectValFieldV2 eTy eV rest
     | _, _ => .error .unsupported
   | proj :: rest =>
     match projectOneElemV2 ty v proj with
@@ -1353,8 +1396,9 @@ noncomputable def optionSomeOffsetV2 (inner : MirTy) : Option Nat :=
       | some lay => some (Nat.pow 2 lay.alignLog2)
 
 /-- Resolve a projected place in allocation `aid` whose projections may
-include `Option` payload downcasts (`.downcast 1` then `.field 0`), returning
-the leaf type and its byte offset in `aid`. The place `ty` starts at byte
+include `Option` payload downcasts (`.downcast 1` then `.field 0`) or payload
+enum variant downcasts (`.downcast v` then `.field i`), returning the leaf
+type and its byte offset in `aid`. The place `ty` starts at byte
 `base`, and `pre` holds the projections since `ty` not yet applied, which
 `projectMemoryLayoutV2` resolves statically.
 
@@ -1363,8 +1407,11 @@ the `Option` holds `Some`. So the whole `Option` is read first
 (`loadIndirectV2`), which faults on uninitialized or out-of-bounds memory, and
 a `None` (or uninitialized) discriminant is `.undefined`. This is stricter
 than Rust, where projecting a place does not read the discriminant, but the
-MIR that `rustc` builds for a `match` downcasts only after testing it. Any
-other downcast is unsupported. -/
+MIR that `rustc` builds for a `match` downcasts only after testing it. A
+payload enum likewise is read whole, and a variant other than `v` is
+`.undefined`; variant `v`'s payload struct starts at the enum's first byte,
+with its fields at their offsets in the enum. Any other downcast is
+unsupported. -/
 noncomputable def projectMemoryPlaceV2 (mem : MemoryState) (aid : AllocId) :
     Nat → MirTy → List ProjectionElem → List ProjectionElem →
       Except FaultKind (MirTy × Nat)
@@ -1372,10 +1419,11 @@ noncomputable def projectMemoryPlaceV2 (mem : MemoryState) (aid : AllocId) :
     match projectMemoryLayoutV2 ty pre with
     | .error k => .error k
     | .ok (leafTy, off) => .ok (leafTy, base + off)
-  | base, ty, pre, .downcast 1 :: .field 0 fTy :: rest =>
+  | base, ty, pre, .downcast vi :: .field fi fTy :: rest =>
     match projectMemoryLayoutV2 ty pre with
     | .error k => .error k
     | .ok (.option inner, off) =>
+      if !Nat.beq vi 1 || !Nat.beq fi 0 then .error .unsupported else
       match optionSomeOffsetV2 inner with
       | none => .error .unsupported
       | some someOff =>
@@ -1388,7 +1436,19 @@ noncomputable def projectMemoryPlaceV2 (mem : MemoryState) (aid : AllocId) :
             projectMemoryPlaceV2 mem aid (base + off + someOff) inner [] rest
           | .ok (some (.optionVal none)) | .ok none => .error .undefined
           | .ok (some _) => .error .unsupported
-    | .ok _ => .error .unsupported
+    | .ok (eTy, off) =>
+      match adtVariantPayloadV2 eTy vi with
+      | none => .error .unsupported
+      | some pTy =>
+        match loadIndirectV2 mem eTy ⟨aid, base + off⟩ with
+        | .error k => .error k
+        | .ok (some (.adtVal w _)) =>
+          if !Nat.beq w vi then
+            .error .undefined
+          else
+            projectMemoryPlaceV2 mem aid (base + off) pTy [.field fi fTy] rest
+        | .ok none => .error .undefined
+        | .ok (some _) => .error .unsupported
   | base, ty, pre, p :: rest =>
     projectMemoryPlaceV2 mem aid base ty (pre ++ [p]) rest
 
@@ -1919,12 +1979,21 @@ noncomputable def readPlaceV2 (bodyLocals : List MirTy) (locals : List LocalSlot
                 | _, _ => .error .unsupported
               | _ => .error .unsupported
     | .constantIndex _ _ _ :: _ | .downcast _ :: _ | .index _ :: _ =>
-      -- Only an immediate `Option` local may be moved out of through
-      -- `(x as Some).0`: the move deinitializes the whole local below, and an
-      -- in-memory local is refused rather than left holding a copy.
+      -- Only an immediate `Option` local (`(x as Some).0`) or a single-field
+      -- variant of a non-heap-owning immediate payload enum (`(x as V).0`)
+      -- may be moved out of through a downcast: the move deinitializes the
+      -- whole local below, so multi-field variants (whose sibling fields could
+      -- still be read), heap-owning enums (whose drop-elaborated `discriminant`
+      -- check would fault `.undefined`), and in-memory locals stay refused.
       let allowDowncastMove :=
         match baseTy, place.projection, slot with
         | .option _, [.downcast 1, .field 0 _], .immediate _ => true
+        | .adtEnum _ vs, [.downcast vidx, .field 0 _], .immediate _ =>
+          if tyHasHeapHandleV2 baseTy then false
+          else
+            match getElem? vs vidx with
+            | some (.struct_ _ [_]) => true
+            | _ => false
         | _, _, _ => false
       if isMove && !allowDowncastMove then
         .error .unsupported
@@ -2053,12 +2122,26 @@ noncomputable def evalOperandToSlotV2 (bodyLocals : List MirTy)
         | .ok (some v) => .ok (c.ty, some v, locals, mem)
         | .ok none => .error .undefined
         | .error k => .error k
+      | .adtEnum l vs =>
+        -- A zero-sized payload enum constant (`ConstValue::ZeroSized`) has no
+        -- bytes; `decodeValV2` checks `layoutOfTyV2` (rejecting any non-ZST
+        -- field) and decodes its single variant from the empty byte list.
+        match decodeValV2 profileV2TargetEndian (.adtEnum l vs) [] with
+        | .ok (some v) => .ok (c.ty, some v, locals, mem)
+        | .ok none => .error .undefined
+        | .error k => .error k
       | _ =>
         match evalConstLit c.ty c.lit with
         | .ok v => .ok (c.ty, some v, locals, mem)
         | .error k => .error k
     | .rodataBytes bytes =>
-      if !isSupportedV2DataTy c.ty then
+      let allowRodataBytes :=
+        isSupportedV2DataTy c.ty ||
+          match c.ty with
+          | .adtEnum _ _ =>
+            isOwnedDataTyV2 c.ty && !tyHasHeapHandleV2 c.ty
+          | _ => false
+      if !allowRodataBytes then
         .error .unsupported
       else
         let allocBytes := bytes.map rodataByteToAllocByte
@@ -2168,6 +2251,42 @@ noncomputable def evalPtrToPtrCastV2 (srcTy : MirTy) (srcVal : Val)
         | _ => .error .unsupported
       | _, _ => .error .unsupported
   | _ => .error .unsupported
+
+/-- Return `true` when `projs` contains a `.downcast`. -/
+noncomputable def projsHaveDowncastV2 : List ProjectionElem → Bool
+  | [] => false
+  | .downcast _ :: _ => true
+  | _ :: rest => projsHaveDowncastV2 rest
+
+/-- Return `true` when the projections `projs` of a place of type `ty`
+downcast anything other than an `Option`: a payload enum (`.adtEnum`), or a
+type that the static walk below loses track of (conservatively). The walk
+follows each `.field`'s recorded type, the pointee of a `.deref`, and the
+element of an array or slice index.
+
+A pointer that permits writes to a payload enum variant's field could store
+bytes at the tag of a niche enum, whose untagged variant's fields overlap the
+niche, without the check `adtFinishEncodeV2` makes when a whole enum value is
+written. So `Rvalue.ref` and `Rvalue.addressOf` refuse a mutable borrow or
+raw-mut address-of through such a downcast (`.unsupported`); `rustc-capture`
+(`ir.rs` `check_place`) also refuses mutable borrows (`ref_mut`) and writes
+(`assignment`), while `resolvePlaceDestV2` has no downcast. -/
+noncomputable def projsDowncastNonOptionV2 : MirTy → List ProjectionElem → Bool
+  | _, [] => false
+  | ty, .downcast _ :: rest =>
+    match ty with
+    | .option _ => projsDowncastNonOptionV2 ty rest
+    | _ => true
+  | _, .field _ fTy :: rest => projsDowncastNonOptionV2 fTy rest
+  | ty, .deref :: rest =>
+    match ty with
+    | .ref _ pt | .rawPtr _ pt | .box pt => projsDowncastNonOptionV2 pt rest
+    | _ => projsHaveDowncastV2 rest
+  | ty, .index _ :: rest | ty, .constantIndex _ _ _ :: rest =>
+    match ty with
+    | .array elem _ | .slice elem => projsDowncastNonOptionV2 elem rest
+    | _ => projsHaveDowncastV2 rest
+  | _, .unsupported :: rest => projsHaveDowncastV2 rest
 
 /-- Resolve a projected place (after `resolveIndexProjsV2`) of local
 `localId` to the memory address of its leaf for `Rvalue.ref` and
@@ -2340,6 +2459,11 @@ noncomputable def evalRefRvalueV2 (bodyLocals : List MirTy)
     match resolveIndexProjsV2 bodyLocals locals mem projs with
     | .error k => .error k
     | .ok projs' =>
+      let baseTy := (getElem? bodyLocals place.localId).getD .unsupported
+      if Mutability.beq reqMut .mut &&
+          projsDowncastNonOptionV2 baseTy projs' then
+        .error .unsupported
+      else
       match placeAddrV2 bodyLocals locals mem true place.localId projs' with
       | .error k => .error k
       | .ok (leafTy, srcMut, ptr, locals1, mem1) =>
@@ -2414,6 +2538,11 @@ noncomputable def evalAddressOfRvalueV2 (bodyLocals : List MirTy)
     match resolveIndexProjsV2 bodyLocals locals mem projs with
     | .error k => .error k
     | .ok projs' =>
+      let baseTy := (getElem? bodyLocals place.localId).getD .unsupported
+      if Mutability.beq reqMut .mut &&
+          projsDowncastNonOptionV2 baseTy projs' then
+        .error .unsupported
+      else
       match placeAddrV2 bodyLocals locals mem false place.localId projs' with
       | .error k => .error k
       | .ok (leafTy, srcMut, ptr, locals1, mem1) =>
@@ -2517,6 +2646,25 @@ noncomputable def evalCastKindV2 (mem : MemoryState) (dstTy srcTy : MirTy)
           | .ok () => .ok ptrVal
     | _, _, _ => .error .unsupported
 
+/-- Evaluate `.aggregateAdtEnum enumTy vi fields` on a fieldless enum
+`enumTy = .enum ety`: the payload-free variant `vi` is the tag-only value
+`Val.enumVal ety vi`, whose discriminant `ety.discriminants[vi]` is the
+in-memory tag. It takes no operands, needs `enumTy` as its destination type
+and an admitted `ety`, and `vi` must name a variant. Every other type is
+unsupported. -/
+noncomputable def evalFieldlessEnumAggregateV2 (locals : List LocalSlot)
+    (mem : MemoryState) (dstTy enumTy : MirTy) (vi : Nat)
+    (fields : List Operand) :
+    Except FaultKind (Val × List LocalSlot × MemoryState) :=
+  match enumTy with
+  | .enum ety =>
+    if !fields.isEmpty || !MirTy.beq dstTy enumTy || !enumAdmitted ety ||
+        !Nat.blt vi ety.discriminants.length then
+      .error .unsupported
+    else
+      .ok (.enumVal ety vi, locals, mem)
+  | _ => .error .unsupported
+
 /-- Evaluate an `Rvalue` in Profile v2.
 
 The Profile v2 arms correspond to rustc as follows (`rust-lang/rust`
@@ -2584,6 +2732,8 @@ The Profile v2 arms correspond to rustc as follows (`rust-lang/rust`
 - `.aggregateRangeTo` and `.aggregateRangeFrom` construct the one-field
   `core::ops::RangeTo { end }` and `RangeFrom { start }` with `Idx = usize`
   (field layout quoted at `MirTy.rangeTo`).
+- `.aggregateAdtEnum (.enum ety) vi []` constructs variant `vi` of a
+  fieldless enum (see `evalFieldlessEnumAggregateV2`).
 - `.aggregateOrdering tagBits` constructs `core::cmp::Ordering` from its
   `#[repr(i8)]` discriminant bit pattern (`255` = `Less`, `0` = `Equal`,
   `1` = `Greater`, matching `library/core/src/cmp.rs:400-415`, `rust-lang/rust`
@@ -2804,6 +2954,8 @@ noncomputable def evalRvalueV2 (bodyLocals : List MirTy) (locals : List LocalSlo
             .error .unsupported
           else
             evalOptionDiscriminantOfVal optVal locals1 mem1
+        | .adtEnum l _ | .recAdt _ (.adtEnum l _) =>
+          evalAdtDiscriminantOfVal l dstTy optVal locals1 mem1
         | _ => .error .unsupported
     else
       match getElem? bodyLocals place.localId, getElem? locals place.localId with
@@ -2825,6 +2977,8 @@ noncomputable def evalRvalueV2 (bodyLocals : List MirTy) (locals : List LocalSlo
             .error .unsupported
           else
             evalOptionDiscriminantOfVal optVal locals mem
+        | .adtEnum l _ | .recAdt _ (.adtEnum l _) =>
+          evalAdtDiscriminantOfVal l dstTy optVal locals mem
         | _ => .error .unsupported
       | some srcTy, some (.indirect mplace) =>
         match srcTy with
@@ -2849,6 +3003,10 @@ noncomputable def evalRvalueV2 (bodyLocals : List MirTy) (locals : List LocalSlo
             match loadIndirectV2 mem srcTy mplace with
             | .error k => .error k
             | .ok optVal => evalOptionDiscriminantOfVal optVal locals mem
+        | .adtEnum l _ | .recAdt _ (.adtEnum l _) =>
+          match loadIndirectV2 mem srcTy mplace with
+          | .error k => .error k
+          | .ok optVal => evalAdtDiscriminantOfVal l dstTy optVal locals mem
         | _ => .error .unsupported
       | _, _ => .error .unsupported
   | .ref reqMut place => evalRefRvalueV2 bodyLocals locals mem dstTy reqMut place
@@ -3003,6 +3161,27 @@ noncomputable def evalRvalueV2 (bodyLocals : List MirTy) (locals : List LocalSlo
               .ok (.tuple vs, locals1, mem1)
       | _ => .error .unsupported
     | _ => .error .unsupported
+  -- Variant `vi` of a payload enum holds its fields' values as the `.tuple`
+  -- of its payload struct.
+  | .aggregateAdtEnum enumTy vi fields =>
+    match adtVariantsV2 enumTy, layoutOfTyV2 enumTy with
+    | some vs, some _ =>
+      match getElem? vs vi with
+      | some (.struct_ _ fieldTys) =>
+        if !MirTy.beq dstTy enumTy then
+          .error .unsupported
+        else
+          match evalArgOperandsV2 bodyLocals locals mem fields with
+          | .error k => .error k
+          | .ok (typedVals, locals1, mem1) =>
+            let vals := argValues typedVals
+            if !typedArgsMatchV2 typedVals fieldTys ||
+                !checkValV2List vals fieldTys then
+              .error .unsupported
+            else
+              .ok (.adtVal vi (.tuple vals), locals1, mem1)
+      | _ => .error .unsupported
+    | _, _ => evalFieldlessEnumAggregateV2 locals mem dstTy enumTy vi fields
   | .aggregateOrdering tagBits =>
     if !MirTy.beq dstTy .ordering then
       .error .unsupported
@@ -3558,10 +3737,11 @@ mutual
     -- picks `Scalar`/`ScalarPair`: a `None` payload is uninit, so we do not
     -- claim the immediate-copy path. A `Vec` handle (pointer, capacity,
     -- length) has three scalars and is therefore `BackendRepr::Memory`.
-    -- Structs (recursive or not), whose field order and padding come from
-    -- `rustc`'s layout, are classified the same conservative way. An inline
-    -- back edge has no layout.
-    | .option _ | .vec _ | .struct_ _ _ | .recAdt _ _ | .recSelf _ | .slice _
+    -- Structs (recursive or not) and payload enums, whose field order, tag,
+    -- and padding come from `rustc`'s layout, are classified the same
+    -- conservative way. An inline back edge has no layout.
+    | .option _ | .vec _ | .struct_ _ _ | .recAdt _ _ | .recSelf _
+    | .adtEnum _ _ | .slice _
     | .str | .rangeTo _ | .rangeFrom _ | .range _ | .unsupported => .memoryCopy
 
   noncomputable def copyReprOfTupleFieldsV2 :
@@ -3657,6 +3837,18 @@ noncomputable def normalizeImmProjPathV2 :
   | .option inner, .downcast 1 :: .field 0 fTy :: rest =>
     if !MirTy.beq inner fTy then none
     else (normalizeImmProjPathV2 inner rest).map (.field 0 :: ·)
+  -- Payload enum downcasts (`MirTy.adtEnum` and recursive payload enums
+  -- `MirTy.recAdt _ (.adtEnum _)`): variants share the enum's storage at
+  -- variant-dependent offsets, so a validated downcast path normalizes to `[]`
+  -- (whole-enum span), preserving disjointness for distinct locals and outer
+  -- struct/tuple sibling fields while detecting any same-enum overlap.
+  | ty, .downcast vi :: rest =>
+    let isField := match rest with | .field _ _ :: _ => true | _ => false
+    if !isField then none
+    else
+      match adtVariantPayloadV2 ty vi with
+      | some pTy => (normalizeImmProjPathV2 pTy rest).map (fun _ => [])
+      | none => none
   | .array elem len, .constantIndex off minLen fromEnd :: rest =>
     match constantIndexOffset len off minLen fromEnd with
     | .ok idx => (normalizeImmProjPathV2 elem rest).map (.index idx :: ·)
@@ -4018,6 +4210,28 @@ noncomputable def checkAssignCopyHazardV2 (bodyLocals : List MirTy)
             false 0 [] fieldTys fields
         | _ => .error .unsupported
       | _, _ => .error .unsupported
+  | .aggregateAdtEnum _ variantIdx fields =>
+    -- A variant without fields copies no operand.
+    if fields.isEmpty then
+      .ok ()
+    else
+      match copyReprOfTyV2 dstTy with
+      | .zst _ => .ok ()
+      | _ =>
+        match adtVariantsV2 dstTy, destCopySpanV2 locals dest dstTy with
+        | some vs, some baseSpan =>
+          match getElem? vs variantIdx with
+          | some (.struct_ _ fieldTys) =>
+            if fields.any (fun op =>
+                match operandCopySpanV2 bodyLocals locals mem op with
+                | some opSpan => copySpansOverlapV2 baseSpan opSpan
+                | none => false) then
+              .error .unsupported
+            else
+              checkAggregateCopyHazardLoopV2 bodyLocals locals mem baseSpan
+                dstTy false 0 [] fieldTys fields
+          | _ => .error .unsupported
+        | _, _ => .error .unsupported
   | .aggregateArray elemTy elems =>
     match copyReprOfTyV2 dstTy with
     | .zst _ => .ok ()
@@ -4088,13 +4302,61 @@ noncomputable def checkAssignCopyHazardV2 (bodyLocals : List MirTy)
             .ok ()
       | _, _ => .error .unsupported
 
+/-- Whether a `PlaceMention` of `place`, whose leaf type `readPlaceV2` found
+to be `ty`, is refused because the leaf is zero-sized (or has no layout) and
+`place` goes through a deref. A zero-sized read checks no bounds
+(`readBytes`), and a raw-pointer one checks no liveness
+(`readDerefProjectedV2`), so the read alone could accept a place whose
+field offset is out of bounds, which `eval_place` rejects (see
+`evalStatementV2`). -/
+noncomputable def placeMentionZstDerefV2 (place : Place) (ty : MirTy) :
+    Bool :=
+  match place.projection with
+  | .deref :: _ =>
+    match layoutOfTyV2 ty with
+    | some lay => Nat.beq lay.size 0
+    | none => true
+  | _ => false
+
 /-- Evaluate one `StatementKind` in Profile v2.
 
 `.assign dst rvalue` resolves `dst` against the state before the rvalue runs
 (`resolvePlaceDestV2`, following `eval_rvalue_into_place`), then evaluates
 `rvalue`, then stores into the resolved destination against the state the
 rvalue left (`writePlaceDestV2`). So `*_1 = PtrMetadata(move _1)` reads the
-pointer in `_1` before the rvalue moves out of `_1`. -/
+pointer in `_1` before the rvalue moves out of `_1`.
+
+`.placeMention place` computes `place` and discards it. In
+`rustc_const_eval`
+(`compiler/rustc_const_eval/src/interpret/step.rs#L116-L119`,
+`rust-lang/rust` `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`):
+
+> "// Evaluate the place expression, without reading from it.
+> PlaceMention(place) => {
+>     let _ = self.eval_place(**place)?;
+> }"
+
+`eval_place` reads each dereferenced pointer (`deref_pointer` calls
+`read_immediate`, `compiler/rustc_const_eval/src/interpret/place.rs#L466-L482`)
+and each index local, offsets fields with `OffsetMode::Inbounds`
+(`project_field`), and bounds-checks indices (`project_index`)
+(`compiler/rustc_const_eval/src/interpret/projection.rs#L150-L200`,
+`#L248-L260`, and `#L405-L429`; same `rust-lang/rust` pin). This model
+evaluates the place as a non-moving read (`readPlaceV2 .. false place`),
+keeps the locals and memory unchanged, and discards the value. That read
+does everything `eval_place` does and more: it also requires the base
+local to be live, checks the active variant of a downcast, and loads and
+validates the value. So every fault of `eval_place` (a dead or
+uninitialized pointer local, a dangling or misaligned deref, an
+out-of-bounds index) is also a fault here, and the model may fault where
+Miri does not. That is conservative for proving the absence of undefined
+behavior.
+
+The one exception is a zero-sized leaf behind a deref: `readPlaceV2`
+checks neither bounds nor, for a raw pointer, liveness for a zero-sized
+access, but `project_field` still requires the field offset to be in
+bounds. Such a mention faults with `.unsupported`
+(`placeMentionZstDerefV2`). -/
 noncomputable def evalStatementV2 (body : Body) (frame : FrameState)
     (mem : MemoryState) (callerMem : CallerMemory) (stmt : StatementKind) :
     StepResult State TerminalOut :=
@@ -4172,6 +4434,18 @@ noncomputable def evalStatementV2 (body : Body) (frame : FrameState)
                 callerMem
                 mem := mem2
               }
+  | .placeMention place =>
+    match readPlaceV2 body.locals frame.locals mem false place with
+    | .error k => .fault k
+    | .ok (ty, _, _, _) =>
+      if placeMentionZstDerefV2 place ty then
+        .fault .unsupported
+      else
+        .step {
+          frames := [{ frame with stmtIdx := frame.stmtIdx + 1 }]
+          callerMem
+          mem
+        }
   | .unsupported => .fault .unsupported
 
 /-- Element-wise equality helper over two value lists using a fixed element

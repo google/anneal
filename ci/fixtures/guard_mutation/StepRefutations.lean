@@ -3875,15 +3875,74 @@ noncomputable def dropNestedMem : MemoryState :=
   | .ok m1 => m1
   | .error _ => m
 
-/-- Guard `alloc_v2_rec_needs_drop`: a self-recursive struct
-(`struct Tree { v: u8, kids: Vec<Tree> }`) has drop glue, which `dropGlueV2`
-does not run: dropping one faults with `.unsupported` instead of leaving its
-buffers live as though it owned nothing. -/
+/-- `struct Node { v: u8, next: Option<Box<Node>> }`: 16 bytes, `next` at 0
+and `v` at 8. -/
+noncomputable def drNodeTy : MirTy :=
+  .recAdt 71 (.struct_ ⟨71, 16, 3, [8, 0]⟩ [dropU8, .option (.box (.recSelf 71))])
+
+/-- The `Node` with `v` and a `next` box to allocation `next`. -/
+noncomputable def drNode (v : Nat) (next : Option AllocId) : Val :=
+  .tuple [.scalar ⟨.i8, false, BitVec.ofNat 128 v⟩,
+    .optionVal (next.map fun a => .boxPtr ⟨some a, 0, .isize⟩ none)]
+
+/-- A heap allocation `aid` holding `drNode v next`. -/
+noncomputable def drNodeAlloc (aid : AllocId) (v : Nat) (next : Option AllocId) :
+    Allocation :=
+  { allocId := aid, alignLog2 := 3, mutability := .mut,
+    bytes :=
+      match encodeValV2 profileV2TargetEndian drNodeTy (drNode v next) with
+      | .ok bs => bs
+      | .error _ => [] }
+
+/-- Allocation 6 is a `Node` whose `next` owns allocation 5, the last
+`Node`. -/
+noncomputable def drChainMem : MemoryState :=
+  { nextAllocId := 7, allocations := [drNodeAlloc 5 2 none, drNodeAlloc 6 1 (some 5)] }
+
+/-- Guards `alloc_v2_rec_needs_drop`, `alloc_rec_drop_arm`,
+`alloc_rec_drop_self`, and `alloc_rec_drop_box_pointee`: a self-recursive
+struct has drop glue, and dropping a `Node` that owns a two-node chain frees
+both nodes' buffers, inner first, instead of leaving one live. -/
 theorem refute_alloc_v2_rec_needs_drop :
-    dropLive (dropGlueV2 dropMem
-      (.recAdt 7 (.struct_ ⟨7, 32, 3, [24, 0]⟩ [dropU8, .vec (.recSelf 7)]))
-      (.tuple [.scalar ⟨.i8, false, 0⟩, dropVec1])) 1 2 =
-      .error .unsupported := rfl
+    dropLive (dropGlueV2 drChainMem drNodeTy (drNode 0 (some 6))) 6 5 =
+      .ok (some false, some false) := rfl
+
+/-- Guard `alloc_rec_drop_fuel`: the fuel bounds the depth of nested buffers,
+and running out faults with `.unsupported` rather than skipping the glue of
+the innermost buffer; enough fuel drops the whole chain. -/
+theorem refute_alloc_rec_drop_fuel :
+    dropLive (dropGlueFuelV2 2 drChainMem drNodeTy (drNode 0 (some 6))) 6 5 =
+      .error .unsupported ∧
+    dropLive (dropGlueFuelV2 3 drChainMem drNodeTy (drNode 0 (some 6))) 6 5 =
+      .ok (some false, some false) :=
+  ⟨rfl, rfl⟩
+
+/-- `struct Tree { v: u8, kids: Vec<Tree> }`: 32 bytes, `kids` at 0 and `v`
+at 24. -/
+noncomputable def drTreeTy : MirTy :=
+  .recAdt 81 (.struct_ ⟨81, 32, 3, [24, 0]⟩ [dropU8, .vec (.recSelf 81)])
+
+/-- Allocation 8 holds one `Tree` whose empty `kids` owns allocation 9 (a
+one-element buffer); the root's `kids` owns allocation 8. -/
+noncomputable def drTreeMem : MemoryState :=
+  { nextAllocId := 10,
+    allocations := [
+      { allocId := 8, alignLog2 := 3, mutability := .mut,
+        bytes :=
+          match encodeValV2 profileV2TargetEndian drTreeTy
+              (.tuple [.scalar ⟨.i8, false, BitVec.ofNat 128 1⟩,
+                .vec ⟨some 9, 0, .isize⟩ 1 0]) with
+          | .ok bs => bs
+          | .error _ => [] },
+      { allocId := 9, alignLog2 := 3, mutability := .mut,
+        bytes := List.replicate 32 .uninit }] }
+
+/-- Guard `alloc_rec_drop_vec_elems`: dropping a `Tree` drops each element of
+its `kids` buffer, so the child's own `kids` buffer is freed too. -/
+theorem refute_alloc_rec_drop_vec_elems :
+    dropLive (dropGlueV2 drTreeMem drTreeTy
+      (.tuple [.scalar ⟨.i8, false, 0⟩, .vec ⟨some 8, 0, .isize⟩ 1 1])) 8 9 =
+      .ok (some false, some false) := rfl
 
 /-- Anti-overreach canaries: a double free through a tuple faults, an empty
 `Vec` and a `Box<[u8]>` drop without fault, a type without drop glue and a
@@ -5565,5 +5624,503 @@ theorem refute_step_v2_src_span_local_index :
         (.indirectProj scsPairTy ⟨1, 0⟩ 8) scsPairTy (.use (.copy src)) =
       .error .undefined :=
   ⟨rfl, rfl, rfl, rfl, rfl⟩
+
+
+/-! ### Payload enum downcasts, discriminants, and aggregates -/
+
+/-- A `u16` value. -/
+noncomputable def seU16 (n : Nat) : Val := .scalar ⟨.i16, false, BitVec.ofNat 128 n⟩
+
+/-- A `u32` value. -/
+noncomputable def seU32 (n : Nat) : Val := .scalar ⟨.i32, false, BitVec.ofNat 128 n⟩
+
+/-- `enum E { A(u32), B(u16), C(u32) }` with a direct `u16` tag at 0. -/
+noncomputable def seETy : MirTy :=
+  .adtEnum ⟨1, 8, 2, .isize, true, [0, 1, 2], 0, .i16, false, 0, 2, .direct⟩
+    [.struct_ ⟨11, 8, 2, [4]⟩ [.int .i32 false],
+     .struct_ ⟨12, 8, 2, [2]⟩ [.int .i16 false],
+     .struct_ ⟨13, 8, 2, [4]⟩ [.int .i32 false]]
+
+/-- Guard `step_v2_adt_downcast_variant`: the field of a variant other than
+the one an immediate value holds is `.undefined`. -/
+theorem refute_step_v2_adt_downcast_variant :
+    projectValFieldV2 seETy (.adtVal 1 (.tuple [seU16 4]))
+        [.downcast 0, .field 0 (.int .i32 false)] = .error .undefined ∧
+    projectValFieldV2 seETy (.adtVal 1 (.tuple [seU16 4]))
+        [.downcast 1, .field 0 (.int .i16 false)] =
+      .ok (.int .i16 false, seU16 4) :=
+  ⟨rfl, rfl⟩
+
+/-- Allocation 1 holds `E::B(4)`, aligned to 4. -/
+noncomputable def seMem : MemoryState := {
+  allocations := [dcAlloc 1 2 seETy (.adtVal 1 (.tuple [seU16 4]))]
+  nextAllocId := 2
+}
+
+/-- Guard `step_v2_adt_mem_downcast_variant`: in memory too, the field of a
+variant the enum does not hold is `.undefined`; the field of the variant it
+holds is at its offset in the enum. -/
+theorem refute_step_v2_adt_mem_downcast_variant :
+    projectMemoryPlaceV2 seMem 1 0 seETy []
+        [.downcast 0, .field 0 (.int .i32 false)] = .error .undefined ∧
+    projectMemoryPlaceV2 seMem 1 0 seETy []
+        [.downcast 1, .field 0 (.int .i16 false)] = .ok (.int .i16 false, 2) :=
+  ⟨rfl, rfl⟩
+
+/-- The local types `[isize, E, &E]`. -/
+noncomputable def seTys : List MirTy :=
+  [.int .isize true, seETy, .ref .shared seETy]
+
+/-- Locals whose `_1 : E` holds `v` and whose `_2 : &E` points at
+allocation 1. -/
+noncomputable def seLocals (v : Option Val) : List LocalSlot :=
+  [.immediate none, .immediate v, .immediate (some (.ptr ⟨some 1, 0, .isize⟩))]
+
+/-- Guards `step_v2_adt_discriminant_uninit` and
+`step_v2_adt_discriminant_ty`: `discriminant(x)` of a payload enum is the
+held variant's discriminant at its discriminant type, an uninitialized
+value is `.undefined`, and any other destination type is unsupported. -/
+theorem refute_step_v2_adt_discriminant :
+    evalRvalueV2 seTys (seLocals (some (.adtVal 2 (.tuple [seU32 9])))) seMem
+        (.int .isize true) (.discriminant ⟨1, []⟩) =
+      .ok (.scalar ⟨.isize, true, BitVec.ofNat 128 2⟩,
+        seLocals (some (.adtVal 2 (.tuple [seU32 9]))), seMem) ∧
+    evalRvalueV2 seTys (seLocals none) seMem (.int .isize true)
+        (.discriminant ⟨1, []⟩) = .error .undefined ∧
+    evalRvalueV2 seTys (seLocals (some (.adtVal 2 (.tuple [seU32 9])))) seMem
+        (.int .i16 false) (.discriminant ⟨1, []⟩) = .error .unsupported :=
+  ⟨rfl, rfl, rfl⟩
+
+/-- Guard `step_v2_adt_discriminant_deref`: `discriminant(*r)` reads the
+enum `r` points at. -/
+theorem refute_step_v2_adt_discriminant_deref :
+    evalRvalueV2 seTys (seLocals none) seMem (.int .isize true)
+        (.discriminant ⟨2, [.deref]⟩) =
+      .ok (.scalar ⟨.isize, true, BitVec.ofNat 128 1⟩, seLocals none, seMem) :=
+  rfl
+
+/-- A `u16` constant operand. -/
+noncomputable def seU16Op (n : Nat) : Operand :=
+  .constant ⟨.int .i16 false, .scalar (BitVec.ofNat 128 n)⟩
+
+/-- Guards `step_v2_adt_aggregate_fields` and `step_v2_adt_aggregate_dst`:
+`E::B(x)` needs a `u16` field and an `E` destination. -/
+theorem refute_step_v2_adt_aggregate :
+    evalRvalueV2 seTys (seLocals none) seMem seETy
+        (.aggregateAdtEnum seETy 1 [seU16Op 4]) =
+      .ok (.adtVal 1 (.tuple [seU16 4]), seLocals none, seMem) ∧
+    evalRvalueV2 seTys (seLocals none) seMem seETy
+        (.aggregateAdtEnum seETy 0 [seU16Op 4]) = .error .unsupported ∧
+    evalRvalueV2 seTys (seLocals none) seMem (.int .i16 false)
+        (.aggregateAdtEnum seETy 1 [seU16Op 4]) = .error .unsupported :=
+  ⟨rfl, rfl, rfl⟩
+
+/-- The local types `[isize, E, &mut E]` and `[isize, E, *mut E]`. -/
+noncomputable def seMutTys (raw : Bool) : List MirTy :=
+  [.int .isize true, seETy, if raw then .rawPtr .mut seETy else .ref .mut seETy]
+
+/-- Locals whose `_1 : E` holds `E::B(4)` and whose `_2` points at
+allocation 1. -/
+noncomputable def seMutLocals : List LocalSlot :=
+  [.immediate none, .immediate (some (.adtVal 1 (.tuple [seU16 4]))),
+   .immediate (some (.ptr ⟨some 1, 0, .isize⟩))]
+
+/-- The place `(*_2 as B).0`. -/
+noncomputable def seMutPlace : Place :=
+  ⟨2, [.deref, .downcast 1, .field 0 (.int .i16 false)]⟩
+
+/-- Guards `step_v2_adt_mut_downcast_ref`, `step_v2_adt_mut_downcast_raw`, and
+`step_v2_adt_mut_downcast_kind`: `&mut` and `&raw mut` of a payload enum
+variant's field are refused, through a pointer and on a local, while `&` of
+the same field is the address of the field. -/
+theorem refute_step_v2_adt_mut_downcast :
+    evalRefRvalueV2 (seMutTys false) seMutLocals seMem
+        (.ref .mut (.int .i16 false)) .mut seMutPlace = .error .unsupported ∧
+    evalRefRvalueV2 (seMutTys false) seMutLocals seMem
+        (.ref .mut (.int .i16 false)) .mut
+        ⟨1, [.downcast 1, .field 0 (.int .i16 false)]⟩ = .error .unsupported ∧
+    evalAddressOfRvalueV2 (seMutTys true) seMutLocals seMem
+        (.rawPtr .mut (.int .i16 false)) .mut seMutPlace = .error .unsupported ∧
+    evalRefRvalueV2 (seMutTys false) seMutLocals seMem
+        (.ref .shared (.int .i16 false)) .shared seMutPlace =
+      .ok (.ptr ⟨some 1, 2, .isize⟩, seMutLocals, seMem) :=
+  ⟨rfl, rfl, rfl, rfl⟩
+
+/-- `Option<E>` as a payload enum: `None` is the niche `3` of `E`'s tag. -/
+noncomputable def seOptTy : MirTy :=
+  .adtEnum ⟨2, 8, 2, .isize, true, [0, 1], 0, .i16, false, 0, 3,
+    .niche 1 0 0 3⟩
+    [.struct_ ⟨21, 8, 2, []⟩ [], .struct_ ⟨22, 8, 2, [0]⟩ [seETy]]
+
+/-- Allocation 1 holds `Some(E::B(4))` and allocation 2 holds `None`. -/
+noncomputable def seOptMem : MemoryState := {
+  allocations := [
+    dcAlloc 1 2 seOptTy (.adtVal 1 (.tuple [.adtVal 1 (.tuple [seU16 4])])),
+    dcAlloc 2 2 seOptTy (.adtVal 0 (.tuple []))]
+  nextAllocId := 3
+}
+
+/-- Guard `core_adt_option_shape`: `Option::is_none` on an `Option` that is a
+payload enum reads its variant, and the payload enum must have the shape of
+`Option<inner>`. -/
+theorem refute_core_adt_option_shape :
+    execCoreContractOp seOptMem (.optionIsNone seETy)
+        [(.ref .shared seOptTy, .ptr ⟨some 1, 0, .isize⟩)] .bool =
+      .ok (.bool false, seOptMem) ∧
+    execCoreContractOp seOptMem (.optionIsNone seETy)
+        [(.ref .shared seOptTy, .ptr ⟨some 2, 0, .isize⟩)] .bool =
+      .ok (.bool true, seOptMem) ∧
+    execCoreContractOp seOptMem (.optionIsSome seETy)
+        [(.ref .shared seOptTy, .ptr ⟨some 2, 0, .isize⟩)] .bool =
+      .ok (.bool false, seOptMem) ∧
+    execCoreContractOp seOptMem (.optionIsNone (.int .i32 false))
+        [(.ref .shared seOptTy, .ptr ⟨some 1, 0, .isize⟩)] .bool =
+      .error .unsupported :=
+  ⟨rfl, rfl, rfl, rfl⟩
+
+/-- `Result<Vec<u8>, u8>` with `rustc`'s layout: `Ok` is untagged, and `Err`
+is the niche value `2^63` of the `Vec` capacity at offset 0. -/
+noncomputable def drResVecTy : MirTy :=
+  .adtEnum ⟨31, 24, 3, .isize, true, [0, 1], 0, .i64, false, 0,
+    9223372036854775808, .niche 0 1 1 9223372036854775808⟩
+    [.struct_ ⟨32, 24, 3, [0]⟩ [.vec dropU8],
+     .struct_ ⟨33, 24, 3, [8]⟩ [dropU8]]
+
+/-- `Result<u8, Vec<u8>>`: `Err` is untagged and `Ok` is the niche. -/
+noncomputable def drResU8Ty : MirTy :=
+  .adtEnum ⟨34, 24, 3, .isize, true, [0, 1], 0, .i64, false, 0,
+    9223372036854775808, .niche 1 0 0 9223372036854775808⟩
+    [.struct_ ⟨35, 24, 3, [8]⟩ [dropU8],
+     .struct_ ⟨36, 24, 3, [0]⟩ [.vec dropU8]]
+
+/-- Guard `alloc_adt_drop_active_variant`: dropping `Ok(v)` of a
+`Result<Vec<u8>, u8>` drops `v` and frees its buffer. -/
+theorem refute_alloc_adt_drop_active_variant :
+    dropLive (dropGlueV2 dropMem drResVecTy (.adtVal 0 (.tuple [dropVec1])))
+      1 2 = .ok (some false, some true) := rfl
+
+/-- Guard `alloc_adt_drop_nth_variant`: the glue of variant 1 is the glue of
+variant 1's payload, so dropping `Err(v)` of a `Result<u8, Vec<u8>>` frees
+`v`'s buffer rather than running the (empty) glue of `Ok`'s `u8`. -/
+theorem refute_alloc_adt_drop_nth_variant :
+    dropLive (dropGlueV2 dropMem drResU8Ty (.adtVal 1 (.tuple [dropVec1])))
+      1 2 = .ok (some false, some true) := rfl
+
+/-- Anti-overreach canaries: dropping `Err(u8)` of a `Result<Vec<u8>, u8>`
+touches no buffer, a variant index past the variants faults, and a payload
+enum under a recursive binder drops its active variant through the fuelled
+glue. -/
+theorem canary_alloc_adt_drop_glue :
+    dropLive (dropGlueV2 dropMem drResVecTy
+      (.adtVal 1 (.tuple [.scalar ⟨.i8, false, 0⟩]))) 1 2 =
+      .ok (some true, some true) ∧
+    dropLive (dropGlueV2 dropMem drResVecTy (.adtVal 2 (.tuple [dropVec1])))
+      1 2 = .error .unsupported ∧
+    dropLive (dropGlueV2 dropMem (.recAdt 31 drResVecTy)
+      (.adtVal 0 (.tuple [dropVec1]))) 1 2 = .ok (some false, some true) :=
+  ⟨rfl, rfl, rfl⟩
+
+/-! ### Recursive payload enums -/
+
+/-- A `u8` value. -/
+noncomputable def srU8 (n : Nat) : Val := .scalar ⟨.i8, false, BitVec.ofNat 128 n⟩
+
+/-- The definition of `enum T { Leaf(u8), Node(Box<T>) }` with layout id 5, a
+direct `u8` tag at 0, and back edge `.recSelf i`. -/
+noncomputable def srDefn (i : Nat) : MirTy :=
+  .adtEnum ⟨5, 16, 3, .isize, true, [0, 1], 0, .i8, false, 0, 1, .direct⟩
+    [.struct_ ⟨51, 16, 3, [1]⟩ [.int .i8 false],
+     .struct_ ⟨52, 16, 3, [8]⟩ [.box (.recSelf i)]]
+
+/-- The closed recursive payload enum `T`. -/
+noncomputable def srTy : MirTy := .recAdt 5 (srDefn 5)
+
+/-- Guard `enum_rec_adt_head_enum_id`: a recursive payload enum binder must
+carry its enum's layout id, so `T` is well formed and a binder `6` over the
+enum with layout id `5` is not. -/
+theorem refute_enum_rec_adt_head_enum_id :
+    recTyWfV2 none srTy = true ∧
+    recTyWfV2 none (.recAdt 6 (srDefn 6)) = false :=
+  ⟨rfl, rfl⟩
+
+/-- Guard `enum_adt_variants_rec_unfold`: the payload of `T::Node` is a `Box`
+of the closed `T`, not of the open back edge. -/
+theorem refute_enum_adt_variants_rec_unfold :
+    adtVariantPayloadV2 srTy 1 = some (.struct_ ⟨52, 16, 3, [8]⟩ [.box srTy]) :=
+  rfl
+
+/-- Allocation 1 holds `T::Leaf(7)`, aligned to 8. -/
+noncomputable def srMem : MemoryState := {
+  allocations := [dcAlloc 1 3 srTy (.adtVal 0 (.tuple [srU8 7]))]
+  nextAllocId := 2
+}
+
+/-- Guards `step_v2_adt_rec_downcast` and `step_v2_adt_rec_mem_downcast`: the
+field of the variant a recursive payload enum holds is readable, immediately
+and in memory (at offset 1). -/
+theorem refute_step_v2_adt_rec_downcast :
+    projectValFieldV2 srTy (.adtVal 0 (.tuple [srU8 7]))
+        [.downcast 0, .field 0 (.int .i8 false)] = .ok (.int .i8 false, srU8 7) ∧
+    projectMemoryPlaceV2 srMem 1 0 srTy []
+        [.downcast 0, .field 0 (.int .i8 false)] = .ok (.int .i8 false, 1) :=
+  ⟨rfl, rfl⟩
+
+/-- The local types `[isize, T, &T]`. -/
+noncomputable def srTys : List MirTy := [.int .isize true, srTy, .ref .shared srTy]
+
+/-- Locals whose `_1 : T` holds `v` and whose `_2 : &T` points at
+allocation 1. -/
+noncomputable def srLocals (v : Option Val) : List LocalSlot :=
+  [.immediate none, .immediate v, .immediate (some (.ptr ⟨some 1, 0, .isize⟩))]
+
+/-- Locals whose `_1 : T` lives in allocation 1. -/
+noncomputable def srIndLocals : List LocalSlot :=
+  [.immediate none, .indirect ⟨1, 0⟩, .immediate (some (.ptr ⟨some 1, 0, .isize⟩))]
+
+/-- Guards `step_v2_adt_rec_discriminant`,
+`step_v2_adt_rec_discriminant_deref`, and
+`step_v2_adt_rec_discriminant_indirect`: `discriminant(x)` of an immediate
+or in-memory local and `discriminant(*r)` of a recursive payload enum are
+the held variant's discriminant. -/
+theorem refute_step_v2_adt_rec_discriminant :
+    evalRvalueV2 srTys (srLocals (some (.adtVal 0 (.tuple [srU8 7])))) srMem
+        (.int .isize true) (.discriminant ⟨1, []⟩) =
+      .ok (.scalar ⟨.isize, true, BitVec.ofNat 128 0⟩,
+        srLocals (some (.adtVal 0 (.tuple [srU8 7]))), srMem) ∧
+    evalRvalueV2 srTys (srLocals none) srMem (.int .isize true)
+        (.discriminant ⟨2, [.deref]⟩) =
+      .ok (.scalar ⟨.isize, true, BitVec.ofNat 128 0⟩, srLocals none, srMem) ∧
+    evalRvalueV2 srTys srIndLocals srMem (.int .isize true)
+        (.discriminant ⟨1, []⟩) =
+      .ok (.scalar ⟨.isize, true, BitVec.ofNat 128 0⟩, srIndLocals, srMem) :=
+  ⟨rfl, rfl, rfl⟩
+
+/-- A `u8` constant operand. -/
+noncomputable def srU8Op (n : Nat) : Operand :=
+  .constant ⟨.int .i8 false, .scalar (BitVec.ofNat 128 n)⟩
+
+/-- Guard `step_v2_adt_rec_aggregate`: `T::Leaf(7)` builds variant 0 of the
+recursive payload enum. -/
+theorem refute_step_v2_adt_rec_aggregate :
+    evalRvalueV2 srTys (srLocals none) srMem srTy
+        (.aggregateAdtEnum srTy 0 [srU8Op 7]) =
+      .ok (.adtVal 0 (.tuple [srU8 7]), srLocals none, srMem) :=
+  rfl
+
+/-- Non-heap single-field vs two-field payload enum for downcast-move guards:
+variant 0 has one `u8` field; variant 1 has two `u8` fields. -/
+noncomputable def dmPlainEnumTy : MirTy :=
+  .adtEnum ⟨91, 4, 0, .isize, true, [0, 1], 0, .i8, false, 0, 1, .direct⟩
+    [.struct_ ⟨92, 4, 0, [1]⟩ [.int .i8 false],
+     .struct_ ⟨93, 4, 0, [1, 2]⟩ [.int .i8 false, .int .i8 false]]
+
+/-- Heap-owning single-field payload enum for downcast-move and rodata-const
+guards. -/
+noncomputable def dmHeapEnumTy : MirTy :=
+  .adtEnum ⟨94, 16, 3, .isize, true, [0, 1], 0, .i8, false, 0, 1, .direct⟩
+    [.struct_ ⟨95, 16, 3, [1]⟩ [.int .i8 false],
+     .struct_ ⟨96, 16, 3, [8]⟩ [.box (.int .i8 false)]]
+
+/-- Zero-sized single-variant payload enum `enum Zst { A(()) }` for
+`ConstLit.zeroSized` guards. -/
+noncomputable def zstAdtEnumTy : MirTy :=
+  .adtEnum ⟨97, 0, 0, .isize, true, [0], 0, .i8, false, 0, 0, .single⟩
+    [.struct_ ⟨98, 0, 0, [0]⟩ [.unit]]
+
+/-- Guards `step_v2_adt_move_downcast_no_heap` and
+`step_v2_adt_move_downcast_single_field_only`: moving out of an immediate
+payload enum local succeeds for a single-field variant of a non-heap enum, but
+fails closed with `.unsupported` when the enum owns a heap handle or the
+variant has more than one field. -/
+theorem refute_step_v2_adt_move_downcast_guards :
+    (readPlaceV2 [.unit, dmPlainEnumTy]
+        [.immediate none, .immediate (some (.adtVal 0 (.tuple [srU8 7])))]
+        MemoryState.empty true
+        ⟨1, [.downcast 0, .field 0 (.int .i8 false)]⟩).map (·.2.1) =
+      .ok (some (srU8 7)) ∧
+    readPlaceV2 [.unit, dmHeapEnumTy]
+        [.immediate none, .immediate (some (.adtVal 0 (.tuple [srU8 7])))]
+        MemoryState.empty true
+        ⟨1, [.downcast 0, .field 0 (.int .i8 false)]⟩ =
+      .error .unsupported ∧
+    readPlaceV2 [.unit, dmPlainEnumTy]
+        [.immediate none,
+         .immediate (some (.adtVal 1 (.tuple [srU8 7, srU8 9])))]
+        MemoryState.empty true
+        ⟨1, [.downcast 1, .field 0 (.int .i8 false)]⟩ =
+      .error .unsupported :=
+  ⟨rfl, rfl, rfl⟩
+
+/-- Guards `step_v2_rodata_bytes_adt_enum_no_heap` and
+`step_v2_zero_sized_adt_enum`: `evalOperandToSlotV2` decodes non-heap
+`.adtEnum` `.rodataBytes` and `.zeroSized` constants, while rejecting a
+heap-owning `.adtEnum` `.rodataBytes` constant as `.unsupported`. -/
+theorem refute_step_v2_adt_enum_consts :
+    (evalOperandToSlotV2 [.unit] [.immediate none] MemoryState.empty
+        (.constant ⟨dmPlainEnumTy,
+          .rodataBytes [.init 0, .init 7, .uninit, .uninit]⟩)).map (·.2.1) =
+      .ok (some (.adtVal 0 (.tuple [srU8 7]))) ∧
+    evalOperandToSlotV2 [.unit] [.immediate none] MemoryState.empty
+        (.constant ⟨dmHeapEnumTy,
+          .rodataBytes (List.replicate 16 (.init 0))⟩) =
+      .error .unsupported ∧
+    (evalOperandToSlotV2 [.unit] [.immediate none] MemoryState.empty
+        (.constant ⟨zstAdtEnumTy, .zeroSized⟩)).map (·.2.1) =
+      .ok (some (.adtVal 0 (.tuple [.unit]))) :=
+  ⟨rfl, rfl, rfl⟩
+
+/-- Guard `enum_rec_keys_plain_adt_enum`: a plain payload enum reusing the
+layout id of a recursive binder makes the binders incoherent. -/
+theorem refute_enum_rec_keys_plain_adt_enum :
+    recTysCoherentV2 [srTy] = true ∧
+    recTysCoherentV2 [srTy,
+      .adtEnum ⟨5, 16, 3, .isize, true, [0, 1], 0, .i8, false, 0, 1, .direct⟩
+        [.struct_ ⟨51, 16, 3, [1]⟩ [.int .i8 false],
+         .struct_ ⟨52, 16, 3, [8]⟩ [.box (.int .i8 false)]]] = false :=
+  ⟨rfl, rfl⟩
+
+/-- `reprU8EnumTy` with both variants at discriminant `10`, which
+`enumAdmitted` rejects. -/
+noncomputable def dupDiscrEnumTy : EnumTy :=
+  { reprU8EnumTy with discriminants := [10, 10] }
+
+/-- Guards `step_v2_fieldless_enum_aggregate_{fields,dst,admitted,variant}`:
+variant `1` of a fieldless enum is `Val.enumVal ety 1`, while an operand,
+another destination type, an unadmitted enum, or an out-of-range variant is
+unsupported. -/
+theorem refute_step_v2_fieldless_enum_aggregate :
+    evalRvalueV2 [] [] MemoryState.empty (.enum reprU8EnumTy)
+        (.aggregateAdtEnum (.enum reprU8EnumTy) 1 []) =
+      .ok (.enumVal reprU8EnumTy 1, [], MemoryState.empty) ∧
+    evalRvalueV2 [] [] MemoryState.empty (.enum reprU8EnumTy)
+        (.aggregateAdtEnum (.enum reprU8EnumTy) 1 [seU16Op 4]) =
+      .error .unsupported ∧
+    evalRvalueV2 [] [] MemoryState.empty (.int .i8 false)
+        (.aggregateAdtEnum (.enum reprU8EnumTy) 1 []) = .error .unsupported ∧
+    evalRvalueV2 [] [] MemoryState.empty (.enum dupDiscrEnumTy)
+        (.aggregateAdtEnum (.enum dupDiscrEnumTy) 1 []) = .error .unsupported ∧
+    evalRvalueV2 [] [] MemoryState.empty (.enum reprU8EnumTy)
+        (.aggregateAdtEnum (.enum reprU8EnumTy) 2 []) = .error .unsupported :=
+  ⟨rfl, rfl, rfl, rfl, rfl⟩
+
+/-- `struct { a: u8, b: u8 }`. -/
+noncomputable def pmPairTy : MirTy :=
+  .struct_ ⟨60, 2, 0, [0, 1]⟩ [.int .i8 false, .int .i8 false]
+
+/-- `struct { a: u8, b: () }`, with `b` at offset 1. -/
+noncomputable def pmZstTy : MirTy :=
+  .struct_ ⟨61, 1, 0, [0, 1]⟩ [.int .i8 false, .unit]
+
+/-- A body with `_0 : ()` and `_1 : *const pt`. -/
+noncomputable def pmBody (pt : MirTy) : Body := {
+  argumentCount := 1
+  locals := [.unit, .rawPtr .shared pt]
+  basicBlocks := [{ statements := [], terminator := .return_ }]
+}
+
+/-- A frame whose `_1` is `slot`. -/
+noncomputable def pmFrame (slot : LocalSlot) : FrameState :=
+  { defId := 0, blockIdx := 0, stmtIdx := 0,
+    locals := [.immediate (some .unit), slot] }
+
+/-- Allocation 1 holds two initialized bytes and is live iff `live`. -/
+noncomputable def pmMem (live : Bool) : MemoryState := {
+  allocations := [{
+    allocId := 1
+    alignLog2 := 0
+    mutability := .mut
+    bytes := [.init 1 none, .init 2 none]
+    live := live
+  }]
+  nextAllocId := 2
+}
+
+/-- `_1` points at allocation 1. -/
+noncomputable def pmPtr : LocalSlot :=
+  .immediate (some (.ptr ⟨some 1, 0, .isize⟩))
+
+/-- Guard `step_v2_place_mention_reads_place`: `PlaceMention((*_1).1)` faults
+with `.undefined` when `_1` points into a dead allocation or is itself dead,
+instead of being skipped. -/
+theorem refute_step_v2_place_mention_dangling :
+    evalStatementV2 (pmBody pmPairTy) (pmFrame pmPtr) (pmMem false) {}
+        (.placeMention ⟨1, [.deref, .field 1 (.int .i8 false)]⟩) =
+      .fault .undefined ∧
+    evalStatementV2 (pmBody pmPairTy) (pmFrame .dead) (pmMem true) {}
+        (.placeMention ⟨1, [.deref, .field 1 (.int .i8 false)]⟩) =
+      .fault .undefined :=
+  ⟨rfl, rfl⟩
+
+/-- Guard `step_v2_place_mention_zst_deref`: `PlaceMention((*_1).1)` of the
+zero-sized field at offset 1 of a dead allocation is refused, though the
+zero-sized read itself checks neither bounds nor liveness. -/
+theorem refute_step_v2_place_mention_zst :
+    evalStatementV2 (pmBody pmZstTy) (pmFrame pmPtr) (pmMem false) {}
+        (.placeMention ⟨1, [.deref, .field 1 .unit]⟩) = .fault .unsupported :=
+  rfl
+
+/-- Guard `step_v2_place_mention_zst_only`: `PlaceMention((*_1).1)` of a
+`u8` field of a live allocation steps past the statement and leaves the
+locals and memory unchanged. -/
+theorem refute_step_v2_place_mention_valid :
+    evalStatementV2 (pmBody pmPairTy) (pmFrame pmPtr) (pmMem true) {}
+        (.placeMention ⟨1, [.deref, .field 1 (.int .i8 false)]⟩) =
+      .step {
+        frames := [{ pmFrame pmPtr with stmtIdx := 1 }]
+        callerMem := {}
+        mem := pmMem true
+      } :=
+  rfl
+
+/-- `[u32; 2]` (8 bytes, `isMemoryCopyReprTyV2 = true`). -/
+noncomputable def seArr2Ty : MirTy := .array (.int .i32 false) 2
+
+/-- `enum EA { Pair([u32; 2]) }` with a single variant holding `[u32; 2]`. -/
+noncomputable def seArrEnumTy : MirTy :=
+  .adtEnum ⟨98, 8, 2, .isize, true, [0], 0, .i8, false, 0, 0, .single⟩
+    [.struct_ ⟨99, 8, 2, [0]⟩ [seArr2Ty]]
+
+/-- Guard `step_v2_assign_adt_enum_payload_span`: `normalizeImmProjPathV2`
+resolves validated `.adtEnum` and recursive `.recAdt` payload-enum downcasts to
+the whole-enum span so disjoint `MemoryCopy` field copies succeed while
+same-field overlaps fault `.undefined` and bare downcasts stay `.unsupported`.
+-/
+theorem refute_step_v2_assign_adt_enum_payload_span :
+    let boxSr : MirTy := .box srTy
+    let pairTy : MirTy := .tuple [seArrEnumTy, seArr2Ty]
+    checkAssignCopyHazardV2 [seArr2Ty, seArrEnumTy]
+        [.immediate none, .immediate none] emptyMemory
+        (.local 0) seArr2Ty
+        (.use (.copy ⟨1, [.downcast 0, .field 0 seArr2Ty]⟩)) = .ok () ∧
+    normalizeImmProjPathV2 srTy [.downcast 1, .field 0 boxSr] = some [] ∧
+    checkAssignCopyHazardV2 [pairTy, seArr2Ty]
+        [.immediate none, .immediate none] emptyMemory
+        (.local 0) pairTy
+        (.aggregateTuple [
+          .copy ⟨0, [.field 0 seArrEnumTy, .downcast 0, .field 0 seArr2Ty]⟩,
+          .copy ⟨1, []⟩]) = .error .undefined ∧
+    checkAssignCopyHazardV2 [seArr2Ty, seArrEnumTy]
+        [.immediate none, .immediate none] emptyMemory
+        (.local 0) seArr2Ty
+        (.use (.copy ⟨1, [.downcast 0]⟩)) = .error .unsupported :=
+  ⟨rfl, rfl, rfl, rfl⟩
+
+/-- Guard `step_v2_assign_adt_enum_self_overlap_unsupported`: an
+`.aggregateAdtEnum` assignment whose operand overlaps the destination enum fails
+closed as `.unsupported` (avoiding false `.undefined` across variants or
+fields), while a disjoint source succeeds. -/
+theorem refute_step_v2_assign_adt_enum_self_overlap_unsupported :
+    checkAssignCopyHazardV2 [seArrEnumTy]
+        [.immediate none] emptyMemory
+        (.local 0) seArrEnumTy
+        (.aggregateAdtEnum seArrEnumTy 0
+          [.copy ⟨0, [.downcast 0, .field 0 seArr2Ty]⟩]) =
+      .error .unsupported ∧
+    checkAssignCopyHazardV2 [seArrEnumTy, seArrEnumTy]
+        [.immediate none, .immediate none] emptyMemory
+        (.local 0) seArrEnumTy
+        (.aggregateAdtEnum seArrEnumTy 0
+          [.copy ⟨1, [.downcast 0, .field 0 seArr2Ty]⟩]) = .ok () :=
+  ⟨rfl, rfl⟩
 
 end GuardMutation

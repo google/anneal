@@ -25,10 +25,10 @@ struct DetailRule {
 /// The hint for every `Drop` refusal: an unsupported type in drop glue, or a
 /// `Drop` terminator whose glue the model does not run.
 const DROP_GLUE_HINT: &str = "Profile v2 runs the drop glue of `Vec` and `Box` and walks tuples, arrays, \
-                              and crate-local structs field by field; it refuses other `Drop` \
-                              impls, `ManuallyDrop`, generic types, and the other cases listed in \
-                              `docs/alpha.md`. Keep such values out of verified functions or \
-                              narrow scope with `--select <fn>`.";
+                              crate-local structs, payload enums, and self-recursive ADTs field by \
+                              field; it refuses other `Drop` impls, `ManuallyDrop`, generic types, \
+                              and the other cases listed in `docs/alpha.md`. Keep such values out \
+                              of verified functions or narrow scope with `--select <fn>`.";
 
 const CARGO_RULES: &[DetailRule] = &[
     DetailRule {
@@ -149,9 +149,10 @@ const UNSUPPORTED_CAPTURE_RULES: &[DetailRule] = &[
                scope with `--select <fn>`.",
     },
     DetailRule {
-        needle: "enum payloads are unsupported",
-        hint: "MIR Profiles v1 and v2 support only non-generic fieldless local enums; avoid \
-               payloads or narrow scope with `--select <fn>`.",
+        needle: "recursive payload enums are unsupported",
+        hint: "Profile v2 admits a self-recursive payload enum only through a direct `Box<Self>` \
+               or `Vec<Self>` field, not mutually recursive or inline cycles; narrow scope with \
+               `--select <fn>`.",
     },
 ];
 
@@ -754,7 +755,7 @@ mod tests {
             ),
             ("bb0 terminator: unsupported type in drop glue: f32", "of `Vec` and `Box`"),
             ("place projections are unsupported: (*_1)", "temporary local"),
-            ("enum payloads are unsupported: E", "Profiles v1 and v2"),
+            ("recursive payload enums are unsupported: E", "`Box<Self>`"),
             ("CallSource::Use call terminators are unsupported: x", "every MIR profile"),
         ] {
             let detail = serde_json::json!({

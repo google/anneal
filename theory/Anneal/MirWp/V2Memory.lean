@@ -1021,7 +1021,7 @@ theorem boxPointeeValidInMem_shared_of_mut {m : MemoryState} {pt : MirTy}
   | int _ _ | bool | char | ordering | unit | tuple _ | enum _
   | unsupported | ref _ _ | rawPtr _ _ | rangeTo _ | rangeFrom _
   | array _ _ | never | option _ | range _ | vec _ | box _
-  | struct_ _ _ | str | recAdt _ _ | recSelf _ =>
+  | struct_ _ _ | str | recAdt _ _ | recSelf _ | adtEnum _ _ =>
     cases optLen with
     | none =>
       dsimp only at h
@@ -1195,6 +1195,7 @@ mutual
     | _, _, .box (.struct_ _ _), .boxPtr _ (some _), _, h
     | _, _, .box (.recAdt _ _), .boxPtr _ (some _), _, h
     | _, _, .box (.recSelf _), .boxPtr _ (some _), _, h
+    | _, _, .box (.adtEnum _ _), .boxPtr _ (some _), _, h
     | _, _, .box .unsupported, .boxPtr _ (some _), _, h => by
       cases h
     | self, vis, .box pt, .boxPtr p none, r, h => by
@@ -1225,7 +1226,8 @@ mutual
     | _, _, .box pt, .array _, _, h
     | _, _, .box pt, .bytes _, _, h
     | _, _, .box pt, .optionVal _, _, h
-    | _, _, .box pt, .vec _ _ _, _, h => by
+    | _, _, .box pt, .vec _ _ _, _, h
+    | _, _, .box pt, .adtVal _ _, _, h => by
       cases pt <;> cases h
     | self, vis, .struct_ _ fs, v, r, h => by
       cases v with
@@ -1268,6 +1270,11 @@ mutual
                 recOwnedWalkV2_shared_of_mut hRec self vis' elem v r hv)
               vis vs r h
       | _ => cases h
+    | self, vis, .adtEnum _ ts, v, r, h => by
+      cases v with
+      | adtVal i p =>
+        exact recOwnedWalkNthV2_shared_of_mut hRec self vis p i ts r h
+      | _ => cases h
     | _, _, .recSelf _, _, _, h => by cases h
     | _, _, .int _ _, v, _, h | _, _, .bool, v, _, h | _, _, .char, v, _, h
     | _, _, .ordering, v, _, h | _, _, .unit, v, _, h
@@ -1299,6 +1306,20 @@ mutual
         rw [hW] at h
         rw [recOwnedWalkV2_shared_of_mut hRec self vis t v vis' hW]
         exact recOwnedWalkListV2_shared_of_mut hRec self vis' ts vs r h
+
+  /-- Variant form of `recOwnedWalkV2_shared_of_mut`. -/
+  theorem recOwnedWalkNthV2_shared_of_mut {m : MemoryState}
+      {hT hF : List AllocId → MirTy → Val → Except FaultKind (List AllocId)}
+      (hRec : ∀ vis t v r, hT vis t v = .ok r → hF vis t v = .ok r) :
+      ∀ (self : Option (Nat × MirTy)) (vis : List AllocId) (p : Val)
+        (i : Nat) (ts : List MirTy) (r : List AllocId),
+        recOwnedWalkNthV2 m true hT self vis p i ts = .ok r →
+        recOwnedWalkNthV2 m false hF self vis p i ts = .ok r
+    | _, _, _, _, [], _, h => by cases h
+    | self, vis, p, 0, t :: _, r, h =>
+      recOwnedWalkV2_shared_of_mut hRec self vis t p r h
+    | self, vis, p, i + 1, _ :: ts, r, h =>
+      recOwnedWalkNthV2_shared_of_mut hRec self vis p i ts r h
 end
 
 /-- Weaken a mutable fuelled `recOwnedValidAtV2` to shared mode. -/
@@ -1363,7 +1384,7 @@ private theorem refValid_shared_of_mut_slice {m : MemoryState} {elem : MirTy}
       | bool | unit | never | char | ordering | enum _ | tuple _ | ref _ _
       | rawPtr _ _ | slice _ | array _ _ | rangeTo _ | rangeFrom _
       | option _ | range _ | unsupported | box _ | vec _ | struct_ _ _
-      | recAdt _ _ | recSelf _ | str =>
+      | recAdt _ _ | recSelf _ | str | adtEnum _ _ =>
         dsimp only at h1
         dsimp only
         let ⟨hInh, h2⟩ := ite_err_eq_ok h1
@@ -1424,7 +1445,7 @@ private theorem refValid_shared_of_mut_slice {m : MemoryState} {elem : MirTy}
     cases hSup
   | scalar _ | bool _ | char _ | ordering _ | unit | enumVal _ _
   | rangeTo _ | rangeFrom _ | bytes _ | tuple _
-  | array _ | optionVal _ | range _ _ | vec _ _ _ | boxPtr _ _ => cases h
+  | array _ | optionVal _ | range _ _ | vec _ _ _ | boxPtr _ _ | adtVal _ _ => cases h
 
 /-- `refValid_shared_of_mut` for reference pointees. -/
 private theorem refValid_shared_of_mut_ref {m : MemoryState}
@@ -1489,7 +1510,7 @@ private theorem refValid_shared_of_mut_ref {m : MemoryState}
                 | some decVal => exact ownedValidInMem_shared_of_mut _ _ h4
       | scalar _ | bool _ | char _ | ordering _ | unit | enumVal _ _
       | slicePtr _ _ | rangeTo _ | rangeFrom _ | bytes _ | tuple _
-      | array _ | optionVal _ | range _ _ | vec _ _ _ | boxPtr _ _ =>
+      | array _ | optionVal _ | range _ _ | vec _ _ _ | boxPtr _ _ | adtVal _ _ =>
         cases h)
   | shared =>
     cases rpt with
@@ -1553,7 +1574,7 @@ private theorem refValid_shared_of_mut_ref {m : MemoryState}
                 | some decVal => exact ownedValidInMem_shared_of_mut _ _ h4
       | scalar _ | bool _ | char _ | ordering _ | unit | enumVal _ _
       | slicePtr _ _ | rangeTo _ | rangeFrom _ | bytes _ | tuple _
-      | array _ | optionVal _ | range _ _ | vec _ _ _ | boxPtr _ _ =>
+      | array _ | optionVal _ | range _ _ | vec _ _ _ | boxPtr _ _ | adtVal _ _ =>
         cases h
 /-- Weaken `&mut T` / `&mut [T]` `refValidInMem` to shared `&T` / `&[T]`. -/
 theorem refValid_shared_of_mut {m : MemoryState} {pointee : MirTy} {v : Val}
@@ -1589,7 +1610,7 @@ theorem refValid_shared_of_mut {m : MemoryState} {pointee : MirTy} {v : Val}
         | bool | unit | never | char | ordering | str | enum _ | tuple _ | ref _ _
         | rawPtr _ _ | slice _ | array _ _ | rangeTo _ | rangeFrom _
         | option _ | range _ | unsupported | box _ | vec _ | struct_ _ _
-        | recAdt _ _ | recSelf _ =>
+        | recAdt _ _ | recSelf _ | adtEnum _ _ =>
           dsimp only at h1
           dsimp only
           let ⟨hInh, h2⟩ := ite_err_eq_ok h1
@@ -1651,7 +1672,7 @@ theorem refValid_shared_of_mut {m : MemoryState} {pointee : MirTy} {v : Val}
       cases hSup
     | scalar _ | bool _ | char _ | ordering _ | unit | enumVal _ _
     | rangeTo _ | rangeFrom _ | bytes _ | tuple _
-    | array _ | optionVal _ | range _ _ | vec _ _ _ | boxPtr _ _ => cases h
+    | array _ | optionVal _ | range _ _ | vec _ _ _ | boxPtr _ _ | adtVal _ _ => cases h
   | str =>
     cases v <;> cases h
   | ref rm rpt =>
@@ -1711,7 +1732,7 @@ theorem refValid_shared_of_mut {m : MemoryState} {pointee : MirTy} {v : Val}
                   | some decVal => exact ownedValidInMem_shared_of_mut _ _ h4
         | scalar _ | bool _ | char _ | ordering _ | unit | enumVal _ _
         | slicePtr _ _ | rangeTo _ | rangeFrom _ | bytes _ | tuple _
-        | array _ | optionVal _ | range _ _ | vec _ _ _ | boxPtr _ _ =>
+        | array _ | optionVal _ | range _ _ | vec _ _ _ | boxPtr _ _ | adtVal _ _ =>
           cases h)
     | shared =>
       cases rpt with
@@ -1775,12 +1796,12 @@ theorem refValid_shared_of_mut {m : MemoryState} {pointee : MirTy} {v : Val}
                   | some decVal => exact ownedValidInMem_shared_of_mut _ _ h4
         | scalar _ | bool _ | char _ | ordering _ | unit | enumVal _ _
         | slicePtr _ _ | rangeTo _ | rangeFrom _ | bytes _ | tuple _
-        | array _ | optionVal _ | range _ _ | vec _ _ _ | boxPtr _ _ =>
+        | array _ | optionVal _ | range _ _ | vec _ _ _ | boxPtr _ _ | adtVal _ _ =>
           cases h
   | int _ _ | bool | char | ordering | unit | tuple _ | enum _ | unsupported
   | rawPtr _ _ | rangeTo _ | rangeFrom _ | array _ _ | never
   | option _ | range _ | struct_ _ _ | vec _ | box _ | recAdt _ _
-  | recSelf _ =>
+  | recSelf _ | adtEnum _ _ =>
     cases v with
     | ptr p =>
       dsimp only at h
@@ -1833,7 +1854,7 @@ theorem refValid_shared_of_mut {m : MemoryState} {pointee : MirTy} {v : Val}
               | some decVal => exact ownedValidInMem_shared_of_mut _ _ h4
     | scalar _ | bool _ | char _ | ordering _ | unit | enumVal _ _
     | slicePtr _ _ | rangeTo _ | rangeFrom _ | bytes _ | tuple _
-    | array _ | optionVal _ | range _ _ | vec _ _ _ | boxPtr _ _ =>
+    | array _ | optionVal _ | range _ _ | vec _ _ _ | boxPtr _ _ | adtVal _ _ =>
       cases h
 
 /-- Lift `refValidInMem` into boolean `refsValidInMem`. -/
@@ -1894,7 +1915,7 @@ theorem refsStayInCallerMem_of_refValid {cm : CallerMemory}
               | bool | unit | never | char | ordering | enum _ | tuple _
               | ref _ _ | rawPtr _ _ | slice _ | str | array _ _ | rangeTo _
               | rangeFrom _ | option _ | range _ | unsupported | box _
-              | vec _ | struct_ _ _ | recAdt _ _ | recSelf _ =>
+              | vec _ | struct_ _ _ | recAdt _ _ | recSelf _ | adtEnum _ _ =>
                 dsimp only at h1
                 let ⟨_, h1b⟩ := ite_err_eq_ok h1
                 cases hRes : sliceRefRawCheck (entryMemoryWithCaller cm)
@@ -1916,7 +1937,7 @@ theorem refsStayInCallerMem_of_refValid {cm : CallerMemory}
             rfl
     | scalar _ | bool _ | char _ | ordering _ | unit | enumVal _ _
     | ptr _ | rangeTo _ | rangeFrom _ | bytes _ | tuple _ | array _
-    | optionVal _ | range _ _ | vec _ _ _ | boxPtr _ _ =>
+    | optionVal _ | range _ _ | vec _ _ _ | boxPtr _ _ | adtVal _ _ =>
       unfold refValidInMem at h; cases h
   | str =>
     cases v with
@@ -1954,7 +1975,7 @@ theorem refsStayInCallerMem_of_refValid {cm : CallerMemory}
                   rfl
     | scalar _ | bool _ | char _ | ordering _ | unit | enumVal _ _
     | ptr _ | rangeTo _ | rangeFrom _ | bytes _ | tuple _ | array _
-    | optionVal _ | range _ _ | boxPtr _ _ | vec _ _ _ =>
+    | optionVal _ | range _ _ | boxPtr _ _ | vec _ _ _ | adtVal _ _ =>
       unfold refValidInMem at h; cases h
   | ref rm rpt =>
     -- `&&int` pointees have their own (shared-only) `refValidInMem` arm.
@@ -1986,7 +2007,7 @@ theorem refsStayInCallerMem_of_refValid {cm : CallerMemory}
                   rfl
         | scalar _ | bool _ | char _ | ordering _ | unit | enumVal _ _
         | slicePtr _ _ | rangeTo _ | rangeFrom _ | bytes _ | tuple _ | array _
-        | optionVal _ | range _ _ | vec _ _ _ | boxPtr _ _ =>
+        | optionVal _ | range _ _ | vec _ _ _ | boxPtr _ _ | adtVal _ _ =>
           unfold refValidInMem at h; cases h)
     | shared =>
       cases rpt with
@@ -2036,12 +2057,12 @@ theorem refsStayInCallerMem_of_refValid {cm : CallerMemory}
                   rfl
         | scalar _ | bool _ | char _ | ordering _ | unit | enumVal _ _
         | slicePtr _ _ | rangeTo _ | rangeFrom _ | bytes _ | tuple _ | array _
-        | optionVal _ | range _ _ | vec _ _ _ | boxPtr _ _ =>
+        | optionVal _ | range _ _ | vec _ _ _ | boxPtr _ _ | adtVal _ _ =>
           unfold refValidInMem at h; cases h
   | int _ _ | bool | char | ordering | unit | tuple _ | enum _ | unsupported
   | rawPtr _ _ | rangeTo _ | rangeFrom _ | array _ _ | never
   | option _ | range _ | vec _ | box _ | struct_ _ _ | recAdt _ _
-  | recSelf _ =>
+  | recSelf _ | adtEnum _ _ =>
     cases v with
     | ptr p =>
       cases p with
@@ -2067,7 +2088,7 @@ theorem refsStayInCallerMem_of_refValid {cm : CallerMemory}
               rfl
     | scalar _ | bool _ | char _ | ordering _ | unit | enumVal _ _
     | slicePtr _ _ | rangeTo _ | rangeFrom _ | bytes _ | tuple _ | array _
-    | optionVal _ | range _ _ | vec _ _ _ | boxPtr _ _ =>
+    | optionVal _ | range _ _ | vec _ _ _ | boxPtr _ _ | adtVal _ _ =>
       unfold refValidInMem at h; cases h
 
 /-- A single reference's access spans are trivially pairwise disjoint. -/
@@ -2101,7 +2122,7 @@ theorem spansDisjoint_single {reqMut : Mutability} {pt : MirTy} {v : Val} :
           | some _ => exact Nat.le_refl 1
     | scalar _ | bool _ | char _ | ordering _ | unit | enumVal _ _
     | ptr _ | rangeTo _ | rangeFrom _ | bytes _ | tuple _ | array _
-    | optionVal _ | range _ _ | vec _ _ _ | boxPtr _ _ =>
+    | optionVal _ | range _ _ | vec _ _ _ | boxPtr _ _ | adtVal _ _ =>
       exact Nat.zero_le 1
   | str =>
     cases v with
@@ -2113,12 +2134,12 @@ theorem spansDisjoint_single {reqMut : Mutability} {pt : MirTy} {v : Val} :
         | some _ => exact Nat.le_refl 1
     | scalar _ | bool _ | char _ | ordering _ | unit | enumVal _ _
     | ptr _ | rangeTo _ | rangeFrom _ | bytes _ | tuple _ | array _
-    | optionVal _ | range _ _ | boxPtr _ _ | vec _ _ _ =>
+    | optionVal _ | range _ _ | boxPtr _ _ | vec _ _ _ | adtVal _ _ =>
       exact Nat.zero_le 1
   | int _ _ | bool | char | ordering | unit | tuple _ | enum _ | unsupported
   | ref _ _ | rawPtr _ _ | rangeTo _ | rangeFrom _ | array _ _ | never
   | option _ | range _ | vec _ | box _ | struct_ _ _ | recAdt _ _
-  | recSelf _ =>
+  | recSelf _ | adtEnum _ _ =>
     cases v with
     | ptr p =>
       dsimp only
@@ -2132,7 +2153,7 @@ theorem spansDisjoint_single {reqMut : Mutability} {pt : MirTy} {v : Val} :
           | some _ => exact Nat.le_refl 1
     | scalar _ | bool _ | char _ | ordering _ | unit | enumVal _ _
     | slicePtr _ _ | rangeTo _ | rangeFrom _ | bytes _ | tuple _ | array _
-    | optionVal _ | range _ _ | vec _ _ _ | boxPtr _ _ =>
+    | optionVal _ | range _ _ | vec _ _ _ | boxPtr _ _ | adtVal _ _ =>
       exact Nat.zero_le 1
 
 /-- Pairwise disjointness for two `&[u8]`/`&mut [u8]` subslice pointers from
@@ -2275,7 +2296,7 @@ theorem checkValV2_slice_u8_inv {reqMut : Mutability} {v : Val}
     | isize => exact ⟨ptr, len, rfl, hW⟩
   | scalar _ | bool _ | char _ | ordering _ | unit | enumVal _ _ | ptr _
   | rangeTo _ | rangeFrom _ | tuple _ | array _ | bytes _ | range _ _
-  | vec _ _ _ =>
+  | vec _ _ _ | adtVal _ _ =>
     cases h
   | boxPtr _ o => cases o <;> cases h
   | optionVal o => cases o <;> cases h
@@ -2307,7 +2328,7 @@ theorem checkValV2_isize_scalar {v : Val}
   | scalar s => exact ⟨s, rfl, checkValV2_isize_fields h⟩
   | bool _ | char _ | ordering _ | unit | enumVal _ _ | ptr _
   | slicePtr _ _ | rangeTo _ | rangeFrom _ | bytes _ | tuple _
-  | array _ | range _ _ | vec _ _ _ => cases h
+  | array _ | range _ _ | vec _ _ _ | adtVal _ _ => cases h
   | boxPtr _ o => cases o <;> cases h
   | optionVal optV => cases optV <;> cases h
 
@@ -2611,6 +2632,12 @@ mutual
                 recOwnedWalkV2_allocations_eq hEq isMut hr self vis' elem x)
               vis vs
       | _ => rfl
+    | self, vis, .adtEnum _ ts, v => by
+      cases v with
+      | adtVal i p =>
+        unfold recOwnedWalkV2
+        exact recOwnedWalkNthV2_allocations_eq hEq isMut hr self vis p i ts
+      | _ => rfl
     | _, _, .bool, _ | _, _, .int _ _, _ | _, _, .unit, _ | _, _, .never, _
     | _, _, .char, _ | _, _, .ordering, _ | _, _, .enum _, _
     | _, _, .rawPtr _ _, _ | _, _, .slice _, _ | _, _, .rangeTo _, _
@@ -2635,6 +2662,22 @@ mutual
       | error k => rfl
       | ok vis' =>
         exact recOwnedWalkListV2_allocations_eq hEq isMut hr self vis' ts vs
+
+  private theorem recOwnedWalkNthV2_allocations_eq {m1 m2 : MemoryState}
+      (hEq : m1.allocations = m2.allocations) (isMut : Bool)
+      {r1 r2 : List AllocId → MirTy → Val → Except FaultKind (List AllocId)}
+      (hr : ∀ vis t v, r1 vis t v = r2 vis t v) :
+      ∀ (self : Option (Nat × MirTy)) (vis : List AllocId) (p : Val) (i : Nat)
+        (ts : List MirTy),
+        recOwnedWalkNthV2 m1 isMut r1 self vis p i ts =
+          recOwnedWalkNthV2 m2 isMut r2 self vis p i ts
+    | _, _, _, _, [] => rfl
+    | self, vis, p, 0, t :: _ => by
+      unfold recOwnedWalkNthV2
+      exact recOwnedWalkV2_allocations_eq hEq isMut hr self vis t p
+    | self, vis, p, i + 1, _ :: ts => by
+      unfold recOwnedWalkNthV2
+      exact recOwnedWalkNthV2_allocations_eq hEq isMut hr self vis p i ts
 end
 
 private theorem recOwnedValidAtV2_allocations_eq {m1 m2 : MemoryState}
@@ -2843,7 +2886,7 @@ mutual
     | .tuple _, .ptr _ | .tuple _, .slicePtr _ _ | .tuple _, .rangeTo _
     | .tuple _, .rangeFrom _ | .tuple _, .range _ _ | .tuple _, .optionVal _
     | .tuple _, .array _ | .tuple _, .vec _ _ _ | .tuple _, .boxPtr _ _
-    | .tuple _, .bytes _ => rfl
+    | .tuple _, .bytes _ | .tuple _, .adtVal _ _ => rfl
     | .array elem _, .array vs => by
       unfold refsValidInMem
       exact refsValidInMemArray_allocations_eq hEq elem vs
@@ -2853,7 +2896,7 @@ mutual
     | .array _ _, .rangeFrom _ | .array _ _, .range _ _
     | .array _ _, .optionVal _ | .array _ _, .tuple _
     | .array _ _, .vec _ _ _ | .array _ _, .boxPtr _ _
-    | .array _ _, .bytes _ => rfl
+    | .array _ _, .bytes _ | .array _ _, .adtVal _ _ => rfl
     | .option inner, .optionVal (some innerV) => by
       unfold refsValidInMem
       exact refsValidInMem_allocations_eq hEq inner innerV
@@ -2863,7 +2906,7 @@ mutual
     | .option _, .ptr _ | .option _, .slicePtr _ _ | .option _, .rangeTo _
     | .option _, .rangeFrom _ | .option _, .range _ _ | .option _, .tuple _
     | .option _, .array _ | .option _, .vec _ _ _ | .option _, .boxPtr _ _
-    | .option _, .bytes _ => rfl
+    | .option _, .bytes _ | .option _, .adtVal _ _ => rfl
     | .struct_ _ fs, .tuple vs => by
       unfold refsValidInMem
       exact refsValidInMemList_allocations_eq hEq fs vs
@@ -2874,7 +2917,8 @@ mutual
     | .struct_ _ _, .optionVal _ | .struct_ _ _, .bool _
     | .struct_ _ _, .char _ | .struct_ _ _, .ordering _
     | .struct_ _ _, .unit | .struct_ _ _, .enumVal _ _
-    | .struct_ _ _, .array _ | .struct_ _ _, .bytes _ => rfl
+    | .struct_ _ _, .array _ | .struct_ _ _, .bytes _
+    | .struct_ _ _, .adtVal _ _ => rfl
     | .vec _, v => by
       unfold refsValidInMem
       cases v <;> first
@@ -2894,6 +2938,9 @@ mutual
     | .unsupported, v => by
       unfold refsValidInMem
       cases v <;> rfl
+    | .adtEnum _ _, v => by
+      unfold refsValidInMem
+      rw [ownedValidInMem_allocations_eq hEq]
 
   /-- `refsValidInMemList` depends only on `m.allocations`. -/
   theorem refsValidInMemList_allocations_eq {m1 m2 : MemoryState}
@@ -3029,6 +3076,12 @@ mutual
               dsimp only
               rw [nestedOwnedEnterBufSpansV2_allocations_eq hEq hr])
       | _ => cases pt <;> rfl
+    | inHeap, self, .adtEnum _ ts, v => by
+      cases v with
+      | adtVal i p =>
+        unfold nestedOwnedWalkSpansV2
+        exact nestedOwnedWalkSpansNthV2_allocations_eq hEq hr inHeap self p i ts
+      | _ => rfl
     | _, _, .bool, _ | _, _, .int _ _, _ | _, _, .unit, _ | _, _, .never, _
     | _, _, .char, _ | _, _, .ordering, _ | _, _, .enum _, _
     | _, _, .rawPtr _ _, _ | _, _, .slice _, _ | _, _, .rangeTo _, _
@@ -3049,6 +3102,22 @@ mutual
       unfold nestedOwnedWalkSpansListV2
       rw [nestedOwnedWalkSpansV2_allocations_eq hEq hr inHeap self t v,
         nestedOwnedWalkSpansListV2_allocations_eq hEq hr inHeap self ts vs]
+
+  private theorem nestedOwnedWalkSpansNthV2_allocations_eq
+      {m1 m2 : MemoryState} (hEq : m1.allocations = m2.allocations)
+      {r1 r2 : MirTy → Val → List (Bool × AllocId × Nat × Nat)}
+      (hr : ∀ t v, r1 t v = r2 t v) :
+      ∀ (inHeap : Bool) (self : Option (Nat × MirTy)) (p : Val) (i : Nat)
+        (ts : List MirTy),
+        nestedOwnedWalkSpansNthV2 m1 r1 inHeap self p i ts =
+          nestedOwnedWalkSpansNthV2 m2 r2 inHeap self p i ts
+    | _, _, _, _, [] => rfl
+    | inHeap, self, p, 0, t :: _ => by
+      unfold nestedOwnedWalkSpansNthV2
+      exact nestedOwnedWalkSpansV2_allocations_eq hEq hr inHeap self t p
+    | inHeap, self, p, i + 1, _ :: ts => by
+      unfold nestedOwnedWalkSpansNthV2
+      exact nestedOwnedWalkSpansNthV2_allocations_eq hEq hr inHeap self p i ts
 end
 
 private theorem nestedOwnedSpansAtV2_allocations_eq {m1 m2 : MemoryState}
@@ -3491,7 +3560,7 @@ mutual
       | tuple vs => exact ptrOrRefAllocIdsList_eq_refAllocIdsList ts vs hNoRaw
       | scalar _ | bool _ | char _ | ordering _ | unit | enumVal _ _ | ptr _
       | slicePtr _ _ | rangeTo _ | rangeFrom _ | array _ | bytes _
-      | range _ _ | vec _ _ _ | boxPtr _ _ => rfl
+      | range _ _ | vec _ _ _ | boxPtr _ _ | adtVal _ _ => rfl
       | optionVal optV => cases optV <;> rfl
     | .array elem _, v, hNoRaw => by
       cases v with
@@ -3499,7 +3568,7 @@ mutual
         exact ptrOrRefAllocIdsArray_eq_refAllocIdsArray elem vs hNoRaw
       | scalar _ | bool _ | char _ | ordering _ | unit | enumVal _ _ | ptr _
       | slicePtr _ _ | rangeTo _ | rangeFrom _ | tuple _ | bytes _
-      | range _ _ | vec _ _ _ | boxPtr _ _ => rfl
+      | range _ _ | vec _ _ _ | boxPtr _ _ | adtVal _ _ => rfl
       | optionVal optV => cases optV <;> rfl
     | .option inner, v, hNoRaw => by
       cases v with
@@ -3510,20 +3579,20 @@ mutual
           exact ptrOrRefAllocIds_eq_refAllocIds_of_noRawPtr inner iv hNoRaw
       | scalar _ | bool _ | char _ | ordering _ | unit | enumVal _ _ | ptr _
       | slicePtr _ _ | rangeTo _ | rangeFrom _ | tuple _ | array _ | bytes _
-      | range _ _ | vec _ _ _ | boxPtr _ _ => rfl
+      | range _ _ | vec _ _ _ | boxPtr _ _ | adtVal _ _ => rfl
     | .struct_ _ ts, v, hNoRaw => by
       cases v with
       | tuple vs => exact ptrOrRefAllocIdsList_eq_refAllocIdsList ts vs hNoRaw
       | scalar _ | bool _ | char _ | ordering _ | unit | enumVal _ _ | ptr _
       | slicePtr _ _ | rangeTo _ | rangeFrom _ | array _ | bytes _
-      | range _ _ | vec _ _ _ | boxPtr _ _ => rfl
+      | range _ _ | vec _ _ _ | boxPtr _ _ | adtVal _ _ => rfl
       | optionVal optV => cases optV <;> rfl
     | .ref _ pt, v, _ => by cases pt <;> cases v <;> rfl
     | .int _ _, v, _ | .bool, v, _ | .char, v, _ | .ordering, v, _
     | .unit, v, _ | .slice _, v, _ | .str, v, _ | .enum _, v, _ | .rangeTo _, v, _
     | .rangeFrom _, v, _ | .unsupported, v, _ | .never, v, _
     | .range _, v, _ | .vec _, v, _ | .box _, v, _ | .recAdt _ _, v, _
-    | .recSelf _, v, _ => by
+    | .recSelf _, v, _ | .adtEnum _ _, v, _ => by
       cases v <;> rfl
 
   theorem ptrOrRefAllocIdsList_eq_refAllocIdsList :

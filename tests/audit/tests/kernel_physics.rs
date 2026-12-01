@@ -88,7 +88,11 @@ const ALLOWED_QUOT_SOUND_ENTRIES: &[(&str, &str)] = &[
 ///   `theory/bundle-manifest.json` (`+199` match splitters across the 18 newly
 ///   bundled modules, exact bundled count verified by
 ///   `kernel_physics_census.lean`).
-const MAX_SPARSE_CASES_ON: usize = 500;
+/// - `500 -> 503`: the diagonal `MirTy.adtEnum` arm of `mirTyEqExact` (+1),
+///   and the `.adtEnum` arms of `recOwnedWalkV2` and
+///   `nestedOwnedWalkSpansV2`, which enlarge the splitters `V2Memory`
+///   generates for them (+2).
+const MAX_SPARSE_CASES_ON: usize = 503;
 
 fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().parent().unwrap().to_path_buf()

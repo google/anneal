@@ -385,6 +385,27 @@ theorem structLayout_beq_self (l : StructLayout) :
     natListBeq_self l.fieldOffsets]
   rfl
 
+/-- `AdtTagEncoding.beq` is reflexive. -/
+theorem adtTagEncoding_beq_self : ∀ e : AdtTagEncoding,
+    AdtTagEncoding.beq e e = true
+  | .single | .direct => rfl
+  | .niche u f l st => by
+      dsimp only [AdtTagEncoding.beq]
+      rw [Nat.beq_refl u, Nat.beq_refl f, Nat.beq_refl l, Nat.beq_refl st]
+      rfl
+
+/-- `AdtEnumLayout.beq` is reflexive. -/
+theorem adtEnumLayout_beq_self (l : AdtEnumLayout) :
+    AdtEnumLayout.beq l l = true := by
+  unfold AdtEnumLayout.beq
+  rw [Nat.beq_refl l.id, Nat.beq_refl l.size, Nat.beq_refl l.alignLog2,
+    intWidth_beq_self l.discrWidth, beq_self_eq_true l.discrSigned,
+    natListBeq_self l.discriminants, Nat.beq_refl l.tagOffset,
+    intWidth_beq_self l.tagWidth, beq_self_eq_true l.tagSigned,
+    Nat.beq_refl l.tagValidStart, Nat.beq_refl l.tagValidEnd,
+    adtTagEncoding_beq_self l.encoding]
+  rfl
+
 /-- `EnumTy.beq` implies equality. -/
 theorem enumTy_beq_eq : ∀ {a b : EnumTy}, EnumTy.beq a b = true → a = b
   | ⟨id₁, w₁, s₁, t₁, d₁⟩, ⟨id₂, w₂, s₂, t₂, d₂⟩, h => by

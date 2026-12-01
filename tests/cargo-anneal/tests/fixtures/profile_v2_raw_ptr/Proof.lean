@@ -162,7 +162,7 @@ private theorem loadU32_correct (q : Query)
         | scalar _ | slicePtr _ _ | vec _ _ _ | boxPtr _ _ | rangeTo _
         | rangeFrom _ | range _ _
         | optionVal _ | bool _ | char _ | ordering _ | unit | enumVal _ _
-        | tuple _ | array _ | bytes _ => exact False.elim hSafe
+        | tuple _ | array _ | bytes _ | adtVal _ _ => exact False.elim hSafe
         | ptr pv =>
           dsimp only at hSafe
           cases hAid : pv.allocId with
@@ -286,13 +286,13 @@ private theorem storeU8_correct (q : Query)
           | scalar _ | slicePtr _ _ | vec _ _ _ | boxPtr _ _ | rangeTo _
           | rangeFrom _ | range _ _
           | optionVal _ | bool _ | char _ | ordering _ | unit | enumVal _ _
-          | tuple _ | array _ | bytes _ => exact False.elim hSafe
+          | tuple _ | array _ | bytes _ | adtVal _ _ => exact False.elim hSafe
           | ptr pv =>
             cases a1 with
             | ptr _ | slicePtr _ _ | vec _ _ _ | boxPtr _ _ | rangeTo _
             | rangeFrom _ | range _ _
             | optionVal _ | bool _ | char _ | ordering _ | unit | enumVal _ _
-            | tuple _ | array _ | bytes _ => exact False.elim hSafe
+            | tuple _ | array _ | bytes _ | adtVal _ _ => exact False.elim hSafe
             | scalar sv =>
               dsimp only at hSafe
               cases hAid : pv.allocId with

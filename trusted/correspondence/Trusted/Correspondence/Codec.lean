@@ -75,6 +75,8 @@ inductive RefRvalue where
   | aggregateOption (variantIdx : Nat) (innerTy : TyId)
       (payload : Option RefOperand)
   | aggregateStruct (structTy : TyId) (fields : List RefOperand)
+  | aggregateAdtEnum (enumTy : TyId) (variantIdx : Nat)
+      (fields : List RefOperand)
   | aggregateOrdering (tagBits : Nat)
   | unsupported
 
@@ -84,6 +86,7 @@ inductive RefStatementKind where
   | storageLive (localId : LocalId)
   | storageDead (localId : LocalId)
   | nop
+  | placeMention (place : RefPlace)
   | unsupported
 
 /-- Reference MIR terminator (`Miri.MIR.TerminatorKind`). -/
@@ -218,6 +221,8 @@ mutual
     -- encoding; interning them alone keeps encoding fail-closed.
     | .recAdt i d => insertTy (.recAdt i d) acc
     | .recSelf i => insertTy (.recSelf i) acc
+    -- Payload enums are Profile v2 only, likewise interned alone.
+    | .adtEnum l vs => insertTy (.adtEnum l vs) acc
 
   /-- Intern a list of `MirTy` descriptors left-to-right. -/
   noncomputable def collectTyList (acc : List MirTy) : List MirTy → List MirTy
@@ -285,12 +290,15 @@ noncomputable def collectRvalue (acc : List MirTy) : Rvalue → List MirTy
     collectTy acc1 innerTy
   | .aggregateStruct structTy ops =>
     collectTy (ops.foldl collectOperand acc) structTy
+  | .aggregateAdtEnum enumTy _ ops =>
+    collectTy (ops.foldl collectOperand acc) enumTy
   | .aggregateOrdering _ => acc
   | .unsupported => acc
 
 /-- Intern all `MirTy` descriptors carried in a `StatementKind`. -/
 noncomputable def collectStmt (acc : List MirTy) : StatementKind → List MirTy
   | .assign dst rv => collectRvalue (collectPlace acc dst) rv
+  | .placeMention p => collectPlace acc p
   | .storageLive _ | .storageDead _ | .nop | .unsupported => acc
 
 /-- Intern all `MirTy` descriptors carried in a `TerminatorKind`. -/
@@ -369,6 +377,8 @@ noncomputable def encodeRvalue (ts : List MirTy) : Rvalue → RefRvalue
       (optMap (encodeOperand ts) payload)
   | .aggregateStruct structTy ops =>
     .aggregateStruct (lookupTyId ts structTy) (ops.map (encodeOperand ts))
+  | .aggregateAdtEnum enumTy vi ops =>
+    .aggregateAdtEnum (lookupTyId ts enumTy) vi (ops.map (encodeOperand ts))
   | .aggregateOrdering tagBits => .aggregateOrdering tagBits
   | .unsupported => .unsupported
 
@@ -379,6 +389,7 @@ noncomputable def encodeStmt (ts : List MirTy) :
   | .storageLive id => .storageLive id
   | .storageDead id => .storageDead id
   | .nop => .nop
+  | .placeMention p => .placeMention (encodePlace ts p)
   | .unsupported => .unsupported
 
 /-- Encode a `TerminatorKind` against type table `ts`. -/
@@ -490,6 +501,9 @@ noncomputable def decodeRvalue (ts : List MirTy) : RefRvalue → Option Rvalue
   | .aggregateStruct tyId ops =>
     optMap2 Rvalue.aggregateStruct
       (MirSemantics.getElem? ts tyId) (mapOption (decodeOperand ts) ops)
+  | .aggregateAdtEnum tyId vi ops =>
+    optMap2 (fun ty fs => Rvalue.aggregateAdtEnum ty vi fs)
+      (MirSemantics.getElem? ts tyId) (mapOption (decodeOperand ts) ops)
   | .aggregateOrdering tagBits => some (.aggregateOrdering tagBits)
   | .unsupported => some .unsupported
 
@@ -501,6 +515,7 @@ noncomputable def decodeStmt (ts : List MirTy) :
   | .storageLive id => some (.storageLive id)
   | .storageDead id => some (.storageDead id)
   | .nop => some .nop
+  | .placeMention p => optMap StatementKind.placeMention (decodePlace ts p)
   | .unsupported => some .unsupported
 
 /-- Decode a `RefTerminatorKind` against type table `ts`. -/

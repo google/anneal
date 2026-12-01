@@ -613,7 +613,7 @@ noncomputable def isSizedNoRefV2Ty : MirTy → Bool
   | .option inner => isSizedNoRefV2Ty inner && isOptionPayloadSupportedV2 inner
   | .tuple _ | .array _ _ | .vec _ | .box _ | .ref _ _ | .rawPtr _ _ | .slice _
   | .unsupported | .str | .rangeTo _ | .rangeFrom _ | .range _ | .struct_ _ _
-  | .recAdt _ _ | .recSelf _ => false
+  | .recAdt _ _ | .recSelf _ | .adtEnum _ _ => false
 
 mutual
   /-- Return `true` when `ty` is structurally inhabited in Rust (has at least
@@ -628,6 +628,8 @@ mutual
   - `.tuple fs` and `.struct_ _ fs`: inhabited iff every field type is
     inhabited, and `.recAdt _ defn` iff `defn` is (its back edges `.recSelf`
     count as inhabited);
+  - `.adtEnum _ vs`: inhabited iff some variant's payload struct is, as
+    `rustc` treats an enum;
   - `.option _`: always inhabited by `None` (`Val.optionVal none`);
   - `.ref _ (.slice _)` and `.ref _ .str`: always inhabited by `&[]` and `""`
     (`len = 0`), whereas a thin reference `.ref _ pt` requires
@@ -643,6 +645,7 @@ mutual
     | .array elem n => Nat.beq n 0 || isInhabitedV2Ty elem
     | .tuple fs => isInhabitedV2TyList fs
     | .struct_ _ fs => isInhabitedV2TyList fs
+    | .adtEnum _ vs => isInhabitedV2TyAny vs
     | .recAdt _ defn => isInhabitedV2Ty defn
     -- A back edge is the pointee of a `Box` or `Vec` (`recTyWfV2`), which
     -- `rustc` treats as inhabited whatever the pointee.
@@ -661,6 +664,10 @@ mutual
   noncomputable def isInhabitedV2TyList : List MirTy → Bool
     | [] => true
     | t :: ts => isInhabitedV2Ty t && isInhabitedV2TyList ts
+
+  noncomputable def isInhabitedV2TyAny : List MirTy → Bool
+    | [] => false
+    | t :: ts => isInhabitedV2Ty t || isInhabitedV2TyAny ts
 end
 
 /-- Profile v2 sized pointee admission for thin references and raw pointers:
@@ -681,9 +688,11 @@ mutual
   /-- Return `true` when `ty` is owned Profile v2 data: a data type
   (`isSupportedV2DataTy`), a `Vec<T>`, `Box<T>`, or `Box<[T]>` handle whose
   element `T` is owned data, an `Option` of such a handle (encoded through
-  the handle's niche, `encodeValV2`), or a struct whose fields are all owned
-  data, or a self-recursive struct (`.recAdt`) whose definition is owned
-  data, where the struct's back edges `Box<Self>`/`Vec<Self>` count as owned.
+  the handle's niche, `encodeValV2`) or of plain sized data
+  (`isSizedNoRefV2Ty`), a struct or payload enum (`.adtEnum`) whose fields
+  are all owned data, or a self-recursive struct (`.recAdt`) whose
+  definition is owned data, where the struct's back edges
+  `Box<Self>`/`Vec<Self>` count as owned.
   Owned data has no references or raw pointers, so its only indirections are
   the heap buffers its handles own. Validating it (`ownedValidInMem`) recurses
   on the type, except that a self-recursive struct's unbounded chain of
@@ -702,8 +711,14 @@ mutual
     | .box (.slice e) => isOwnedDataTyV2 e
     | .box p => isOwnedDataTyV2 p
     | .struct_ _ fs => isOwnedDataTyListV2 fs
-    | .option inner => isHeapHandleTyV2 inner && isOwnedDataTyV2 inner
+    -- `Option` of a handle uses the handle's niche; `Option` of plain sized
+    -- data has its `rustc` layout (`isSizedNoRefV2Ty`, `layoutOfTyV2`).
+    | .option inner =>
+      isHeapHandleTyV2 inner && isOwnedDataTyV2 inner ||
+        isSizedNoRefV2Ty (.option inner)
     | .recAdt _ defn => isOwnedDataTyV2 defn
+    -- A payload enum is owned data when every variant's payload struct is.
+    | .adtEnum _ vs => isOwnedDataTyListV2 vs
     | ty => isSupportedV2DataTy ty
 
   noncomputable def isOwnedDataTyListV2 : List MirTy → Bool
@@ -717,7 +732,7 @@ mutual
   noncomputable def tyHasHeapHandleV2 : MirTy → Bool
     | .vec _ | .box _ => true
     | .array elem _ | .option elem => tyHasHeapHandleV2 elem
-    | .tuple fs | .struct_ _ fs => tyListHasHeapHandleV2 fs
+    | .tuple fs | .struct_ _ fs | .adtEnum _ fs => tyListHasHeapHandleV2 fs
     | .recAdt _ defn => tyHasHeapHandleV2 defn
     | _ => false
 
@@ -735,7 +750,8 @@ mutual
     | .box (.slice elem) => tyHasHeapHandleV2 elem
     | .box pt => tyHasHeapHandleV2 pt
     | .array elem _ | .option elem => tyHasNestedHeapHandleV2 elem
-    | .tuple fs | .struct_ _ fs => tyListHasNestedHeapHandleV2 fs
+    | .tuple fs | .struct_ _ fs | .adtEnum _ fs =>
+      tyListHasNestedHeapHandleV2 fs
     | .recAdt _ defn => tyHasHeapHandleV2 defn
     | _ => false
 
@@ -801,6 +817,7 @@ mutual
         isOwnedDataTyV2 (.option inner)
     | .struct_ l fs => isOwnedDataTyV2 (.struct_ l fs)
     | .recAdt id defn => isOwnedDataTyV2 (.recAdt id defn)
+    | .adtEnum l vs => isOwnedDataTyV2 (.adtEnum l vs)
     | _ => false
 
   noncomputable def isSupportedV2LocalTyList : List MirTy → Bool
@@ -828,6 +845,7 @@ mutual
     | .range e => .range (substRecSelfV2 id r e)
     | .option e => .option (substRecSelfV2 id r e)
     | .struct_ l fs => .struct_ l (substRecSelfListV2 id r fs)
+    | .adtEnum l vs => .adtEnum l (substRecSelfListV2 id r vs)
     | t => t
 
   /-- Elementwise `substRecSelfV2`. -/
@@ -843,12 +861,31 @@ are closed and equal (`MirTy.beq`) to the types `rustc` gives the fields. -/
 noncomputable def unfoldRecV2 (id : Nat) (defn : MirTy) : MirTy :=
   substRecSelfV2 id (.recAdt id defn) defn
 
-/-- Return `true` when the self-recursive struct binder `.recAdt id defn` has
-`defn = .struct_ l _` with `l.id = id`, so the binder's nominal key is the
-layout identity that capture took from `rustc`. -/
+/-- Return `true` when the self-recursive binder `.recAdt id defn` has
+`defn = .struct_ l _` or `defn = .adtEnum l _` (a recursive payload enum such
+as `enum Type { .., NullOr { inner: Box<Type>, .. } }`) with `l.id = id`, so
+the binder's nominal key is the layout identity that capture took from
+`rustc`. -/
 noncomputable def recAdtHeadOkV2 (id : Nat) : MirTy → Bool
   | .struct_ l _ => Nat.beq l.id id
+  | .adtEnum l _ => Nat.beq l.id id
   | _ => false
+
+/-- The variant payloads of a payload enum, unfolding a recursive one
+(`unfoldRecV2`) so that its back edges are the closed binder. -/
+noncomputable def adtVariantsV2 : MirTy → Option (List MirTy)
+  | .adtEnum _ vs => some vs
+  | .recAdt id defn =>
+    match unfoldRecV2 id defn with
+    | .adtEnum _ vs => some vs
+    | _ => none
+  | _ => none
+
+/-- The payload struct of variant `vi` of a payload enum, recursive or not. -/
+noncomputable def adtVariantPayloadV2 (ty : MirTy) (vi : Nat) : Option MirTy :=
+  match adtVariantsV2 ty with
+  | some vs => getElem? vs vi
+  | none => none
 
 /-- Return `true` when `scope` is `some id`. -/
 noncomputable def recScopeIs (scope : Option Nat) (id : Nat) : Bool :=
@@ -865,7 +902,7 @@ mutual
     definition mentions no outer binder (no mutual recursion), and no
     `.recSelf` sits inline, where its layout would be infinite (`E0072`);
   - a `.recAdt j defn` does not rebind the enclosing id, and its `defn` is
-    the struct with layout id `j` (`recAdtHeadOkV2`).
+    the struct or payload enum with layout id `j` (`recAdtHeadOkV2`).
   A nested binder with a different id, such as a recursive struct used as a
   field of another recursive struct, is checked in its own scope. -/
   noncomputable def recTyWfV2 (scope : Option Nat) : MirTy → Bool
@@ -875,6 +912,7 @@ mutual
       !recScopeIs scope j && recAdtHeadOkV2 j defn && recTyWfV2 (some j) defn
     | .tuple fs => recTyWfListV2 scope fs
     | .struct_ _ fs => recTyWfListV2 scope fs
+    | .adtEnum _ vs => recTyWfListV2 scope vs
     | .ref _ p | .rawPtr _ p | .slice p | .array p _ | .vec p | .box p
     | .rangeTo p | .rangeFrom p | .range p | .option p => recTyWfV2 scope p
     | .bool | .int _ _ | .unit | .never | .char | .str | .ordering | .enum _
@@ -887,12 +925,12 @@ end
 
 mutual
   /-- The `(id, defn)` pairs of every `.recAdt` binder occurring in a type,
-  together with the layout ids of the `.struct_` types that do not head a
-  binder's definition. -/
+  together with the layout ids of the `.struct_` and `.adtEnum` types that do
+  not head a binder's definition. -/
   noncomputable def recAdtKeysV2 : MirTy → List (Nat × MirTy) × List Nat
     | .recAdt j defn =>
       match defn with
-      | .struct_ _ fs =>
+      | .struct_ _ fs | .adtEnum _ fs =>
         let r := recAdtKeysListV2 fs
         ((j, defn) :: r.1, r.2)
       | d =>
@@ -900,6 +938,9 @@ mutual
         ((j, defn) :: r.1, r.2)
     | .struct_ l fs =>
       let r := recAdtKeysListV2 fs
+      (r.1, l.id :: r.2)
+    | .adtEnum l vs =>
+      let r := recAdtKeysListV2 vs
       (r.1, l.id :: r.2)
     | .tuple fs => recAdtKeysListV2 fs
     | .ref _ p | .rawPtr _ p | .slice p | .array p _ | .vec p | .box p
@@ -917,9 +958,9 @@ end
 
 /-- Return `true` when the recursive binders in `tys` are coherent: all
 binders with the same id have syntactically equal definitions (`MirTy.beq`),
-and no plain `.struct_` reuses a binder's layout id. Then a binder's id
-determines its type, so syntactic type equality never disagrees with the
-nominal identity that `rustc` gave the struct. -/
+and no plain `.struct_` or `.adtEnum` reuses a binder's layout id. Then a
+binder's id determines its type, so syntactic type equality never disagrees
+with the nominal identity that `rustc` gave the struct or enum. -/
 noncomputable def recTysCoherentV2 (tys : List MirTy) : Bool :=
   let keys := recAdtKeysListV2 tys
   keys.1.all (fun a =>
@@ -975,12 +1016,20 @@ mutual
     | .tuple vs, .tuple ts => checkValV2List vs ts
     | .tuple vs, .struct_ _ fs => checkValV2List vs fs
     | v, .recAdt _ defn => checkValV2 v defn
+    | .adtVal i p, .adtEnum _ vs => checkValV2Nth p i vs
     | _, _ => false
 
   noncomputable def checkValV2List : List Val → List MirTy → Bool
     | [], [] => true
     | v :: vs, t :: ts => checkValV2 v t && checkValV2List vs ts
     | _, _ => false
+
+  /-- `checkValV2 p` against element `i` of `ts`; `false` when `i` is out of
+  range. -/
+  noncomputable def checkValV2Nth (p : Val) : Nat → List MirTy → Bool
+    | _, [] => false
+    | 0, t :: _ => checkValV2 p t
+    | i + 1, _ :: ts => checkValV2Nth p i ts
 end
 
 /-- Check that Profile v2 argument list `vs` matches parameter type list `tys`

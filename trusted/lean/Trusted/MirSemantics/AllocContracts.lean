@@ -883,12 +883,14 @@ mutual
 
   (Dedented by eight spaces; the first line is wrapped here.) Scalars, `char`,
   `!`, `str`, references, and raw pointers have none. `Vec` and `Box` have
-  `Drop` impls and always have drop glue. Structs and `Option` have it exactly
-  when a field or the payload does, because capture refuses ADTs with any other
-  `Drop` impl. Fieldless enums have none for the same reason. A recursive
-  struct (`.recAdt`) and its `.recSelf` occurrences conservatively have drop
-  glue, which `dropGlueV2` does not run (it faults with `.unsupported`), so a
-  recursive value is never dropped as though it owned nothing. `rustc-capture`
+  `Drop` impls and always have drop glue. Structs, `Option`, and payload enums
+  (`.adtEnum`) have it exactly when a field, the payload, or a field of some
+  variant does, because capture refuses ADTs with any other `Drop` impl.
+  Fieldless enums have none for the same reason. A recursive
+  struct or payload enum (`.recAdt`) and its `.recSelf` occurrences
+  conservatively have drop glue (`dropGlueV2` runs it through the fuelled
+  `dropGlueFuelV2`), so a recursive value is never dropped as though it owned
+  nothing. `rustc-capture`
   checks this predicate against `rustc`'s `Ty::needs_drop` for every admitted
   `Drop` terminator and refuses on disagreement. `.unsupported` conservatively
   has drop glue. -/
@@ -897,6 +899,8 @@ mutual
     | .recAdt _ _ | .recSelf _ => true
     | .tuple fs => tyNeedsDropV2List fs
     | .struct_ _ fs => tyNeedsDropV2List fs
+    -- A payload enum has drop glue when some variant's payload does.
+    | .adtEnum _ vs => tyNeedsDropV2List vs
     | .array elem n => !Nat.beq n 0 && tyNeedsDropV2 elem
     | .slice elem | .option elem | .rangeTo elem | .rangeFrom elem
     | .range elem => tyNeedsDropV2 elem
@@ -1049,6 +1053,86 @@ noncomputable def dropBoxV2
         | some _ => retireHeapBuffer m1 ptr
 
 mutual
+  /-- One heap buffer's worth of the drop glue of a value of a type that may
+  contain a self-recursive binder (`.recAdt`), mirroring the validity walk
+  `recOwnedWalkV2`. It runs the same glue as `dropGlueV2` (fields in order,
+  the payload of a `Some`, the active variant of a payload enum, array
+  elements, then a `Vec`'s or `Box`'s elements or pointee before its buffer
+  is freed), recursing on the type within one buffer and switching `self` to
+  the innermost binder at a `.recAdt`. The element or pointee type of every
+  handle is closed with `recResolveV2` (a back edge becomes the closed
+  binder), and its glue is `heapRec`, the walk at one less fuel
+  (`dropGlueFuelV2`). An inline `.recSelf` or an unbound back edge faults
+  with `.unsupported`. -/
+  noncomputable def dropGlueRecV2
+      (heapRec : MemoryState → MirTy → Val → Except FaultKind MemoryState)
+      (self : Option (Nat × MirTy)) (m : MemoryState) :
+      MirTy → Val → Except FaultKind MemoryState
+    | .recAdt j defn, v => dropGlueRecV2 heapRec (some (j, defn)) m defn v
+    | .vec elem, .vec ptr cap len =>
+      match recResolveV2 self elem with
+      | none => .error .unsupported
+      | some e => dropVecV2 (fun m' v' => heapRec m' e v') m e ptr cap len
+    | .box (.slice elem), .boxPtr ptr optLen =>
+      match recResolveV2 self elem with
+      | none => .error .unsupported
+      | some e =>
+        dropBoxV2 (fun m' v' => heapRec m' e v') m (.slice e) ptr optLen
+    | .box pointee, .boxPtr ptr optLen =>
+      match recResolveV2 self pointee with
+      | none => .error .unsupported
+      | some pt => dropBoxV2 (fun m' v' => heapRec m' pt v') m pt ptr optLen
+    | .tuple ts, .tuple vs => dropGlueRecFieldsV2 heapRec self m ts vs
+    | .struct_ _ ts, .tuple vs => dropGlueRecFieldsV2 heapRec self m ts vs
+    | .option _, .optionVal none => .ok m
+    | .option inner, .optionVal (some v) => dropGlueRecV2 heapRec self m inner v
+    | .adtEnum _ vs, .adtVal i p => dropGlueRecNthV2 heapRec self m vs i p
+    | .array elem n, .array vs =>
+      if !tyNeedsDropV2 (.array elem n) then
+        .ok m
+      else if !Nat.beq vs.length n then
+        .error .unsupported
+      else
+        dropValsV2 (fun m' v' => dropGlueRecV2 heapRec self m' elem v') m vs
+    | .recSelf _, _ => .error .unsupported
+    | ty, _ => if !tyNeedsDropV2 ty then .ok m else .error .unsupported
+
+  /-- Drop the fields `vs : ts` in order (`dropGlueRecV2`). A length mismatch
+  faults with `.unsupported`. -/
+  noncomputable def dropGlueRecFieldsV2
+      (heapRec : MemoryState → MirTy → Val → Except FaultKind MemoryState)
+      (self : Option (Nat × MirTy)) (m : MemoryState) :
+      List MirTy → List Val → Except FaultKind MemoryState
+    | [], [] => .ok m
+    | t :: ts, v :: vs =>
+      match dropGlueRecV2 heapRec self m t v with
+      | .error k => .error k
+      | .ok m1 => dropGlueRecFieldsV2 heapRec self m1 ts vs
+    | _, _ => .error .unsupported
+
+  /-- Drop `v` as the payload of variant `i` among `vs` (`dropGlueRecV2`). -/
+  noncomputable def dropGlueRecNthV2
+      (heapRec : MemoryState → MirTy → Val → Except FaultKind MemoryState)
+      (self : Option (Nat × MirTy)) (m : MemoryState) :
+      List MirTy → Nat → Val → Except FaultKind MemoryState
+    | [], _, _ => .error .unsupported
+    | t :: _, 0, v => dropGlueRecV2 heapRec self m t v
+    | _ :: ts, i + 1, v => dropGlueRecNthV2 heapRec self m ts i v
+end
+
+/-- The drop glue of a value of a self-recursive type, which owns a chain of
+heap buffers whose length no type bounds: `dropGlueRecV2` with `fuel` bounding
+the depth of nested buffers. When the buffers form an ownership tree, as safe
+Rust guarantees, each buffer on the current path is a distinct allocation that
+stays live until its glue has run, so `m.allocations.length + 2` fuel
+suffices. Running out of fuel (as on a cycle) faults with `.unsupported`; it
+never skips the glue of a buffer. -/
+noncomputable def dropGlueFuelV2 :
+    Nat → MemoryState → MirTy → Val → Except FaultKind MemoryState
+  | 0, _, _, _ => .error .unsupported
+  | fuel + 1, m, ty, v => dropGlueRecV2 (dropGlueFuelV2 fuel) none m ty v
+
+mutual
   /-- Run the drop glue of value `v : ty` against `m`:
   - `Vec` and `Box` handles drop their elements or pointee and then free their
     heap allocation (`dropVecV2`, `dropBoxV2`);
@@ -1058,6 +1142,18 @@ mutual
     is `None`, as the compiler-generated glue of an enum without a `Drop`
     impl drops the fields of the active variant (`Option` values carry their
     variant, so no discriminant needs to be read);
+  - a payload enum (`.adtEnum`) likewise drops the fields of its active
+    variant `i`, the payload struct of `.adtVal i _` (`dropGlueNthV2`). The
+    Reference (`src/destructors.md:13`, `rust-lang/reference`
+    `ad35aca481751a06afeb23820a672b0f3b11a476`):
+
+    > "The fields of the active [enum variant] are dropped in declaration
+    > order."
+
+    A value read from memory carries the variant its tag decodes to
+    (`decodeValV2`), so no other variant's fields are touched;
+  - a value of a self-recursive type (`.recAdt`) runs the same glue through
+    the fuelled walk `dropGlueFuelV2`;
   - a type without drop glue is a no-op.
 
   A value whose shape does not match a type with drop glue, and
@@ -1079,6 +1175,7 @@ mutual
     | .struct_ _ ts, .tuple vs => dropGlueFieldsV2 m ts vs
     | .option _, .optionVal none => .ok m
     | .option inner, .optionVal (some v) => dropGlueV2 m inner v
+    | .adtEnum _ vs, .adtVal i p => dropGlueNthV2 m vs i p
     | .array elem n, .array vs =>
       if !tyNeedsDropV2 (.array elem n) then
         .ok m
@@ -1086,6 +1183,8 @@ mutual
         .error .unsupported
       else
         dropValsV2 (fun m' v' => dropGlueV2 m' elem v') m vs
+    | .recAdt j defn, v =>
+      dropGlueFuelV2 (m.allocations.length + 2) m (.recAdt j defn) v
     | ty, _ => if tyNeedsDropV2 ty then .error .unsupported else .ok m
 
   /-- Drop the fields `vs : ts` in order (`dropGlueV2`). A length mismatch
@@ -1098,6 +1197,14 @@ mutual
       | .error k => .error k
       | .ok m1 => dropGlueFieldsV2 m1 ts vs
     | _, _ => .error .unsupported
+
+  /-- Drop `v` as the payload of variant `i` among `vs` (`dropGlueV2`). A
+  variant index outside `vs` faults with `.unsupported`. -/
+  noncomputable def dropGlueNthV2 (m : MemoryState) :
+      List MirTy → Nat → Val → Except FaultKind MemoryState
+    | [], _, _ => .error .unsupported
+    | t :: _, 0, v => dropGlueV2 m t v
+    | _ :: ts, i + 1, v => dropGlueNthV2 m ts i v
 end
 
 /-! ## `CoreCallOp` Dispatch Entrypoint -/

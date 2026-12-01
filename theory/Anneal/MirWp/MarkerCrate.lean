@@ -203,7 +203,8 @@ theorem allAt_getElem {α : Type} {P : Nat → α → Prop} :
     (fun _ => false) (fun _ => false) (fun _ _ => false) (fun _ _ => false)
     (fun _ => false) false (fun _ _ => false) (fun _ => false) (fun _ => false)
     (fun _ => false) (fun _ => false) (fun _ => false) (fun _ => false)
-    (fun _ _ => false) (fun _ _ => false) (fun _ => false) false
+    (fun _ _ => false) (fun _ _ => false) (fun _ => false) (fun _ _ => false)
+    false
 
 @[expose] def isZeroSizedLit (lit : ConstLit) : Bool :=
   ConstLit.casesOn lit (fun _ => false) true (fun _ => false)
@@ -219,7 +220,7 @@ theorem allAt_getElem {α : Type} {P : Nat → α → Prop} :
     (fun _ => false) (fun _ _ => false) (fun _ _ => false) (fun _ => false)
     (fun _ => false) (fun _ _ => false) (fun _ _ _ => false) (fun _ _ => false)
     (fun _ _ => false) (fun _ _ _ => false) (fun _ _ _ => false)
-    (fun _ _ => false) (fun _ => false) false
+    (fun _ _ => false) (fun _ _ _ => false) (fun _ => false) false
 
 @[expose] def isReturnTerminator (t : TerminatorKind) : Bool :=
   TerminatorKind.casesOn t (fun _ => false) (fun _ _ => false) true false false
@@ -231,7 +232,7 @@ theorem allAt_getElem {α : Type} {P : Nat → α → Prop} :
     (fun dst rv => Nat.beq dst.localId 0 &&
       (match dst.projection with | [] => true | _ :: _ => false) &&
       isZeroSizedUnitRval rv)
-    (fun _ => false) (fun _ => false) false false
+    (fun _ => false) (fun _ => false) false (fun _ => false) false
 
 @[expose] def isCanonicalUnitMarkerBlock (bb : BasicBlock) : Bool :=
   isSingleton isCanonicalUnitMarkerStmt bb.statements &&
@@ -299,6 +300,7 @@ private theorem eq_canonicalUnitMarkerStmt {st : StatementKind}
   | storageLive _ => nomatch h
   | storageDead _ => nomatch h
   | nop => nomatch h
+  | placeMention _ => nomatch h
   | unsupported => nomatch h
 
 private theorem eq_canonicalUnitMarkerBlock {bb : BasicBlock}

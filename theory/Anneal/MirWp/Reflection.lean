@@ -174,6 +174,81 @@ theorem StructLayout.beq_iff {l₁ l₂ : StructLayout} :
       rw [Nat.beq_refl, Nat.beq_refl, Nat.beq_refl, natListBeq_iff.mpr rfl]
       rfl
 
+/-- Split a true conjunction. -/
+private theorem band_split {a b : Bool} (h : (a && b) = true) :
+    a = true ∧ b = true := by
+  cases a <;> cases b <;> first | exact ⟨rfl, rfl⟩ | cases h
+
+/-- Exact boolean-to-propositional equality law for `AdtTagEncoding.beq`. -/
+theorem AdtTagEncoding.beq_iff {a b : AdtTagEncoding} :
+    AdtTagEncoding.beq a b = true ↔ a = b := by
+  constructor
+  · intro h
+    cases a with
+    | single => cases b <;> first | rfl | cases h
+    | direct => cases b <;> first | rfl | cases h
+    | niche u₁ f₁ l₁ s₁ =>
+      cases b with
+      | niche u₂ f₂ l₂ s₂ =>
+        change (Nat.beq u₁ u₂ && Nat.beq f₁ f₂ && Nat.beq l₁ l₂ &&
+          Nat.beq s₁ s₂) = true at h
+        have k3 := band_split h
+        have k2 := band_split k3.1
+        have k1 := band_split k2.1
+        rw [Nat.eq_of_beq_eq_true k1.1, Nat.eq_of_beq_eq_true k1.2,
+          Nat.eq_of_beq_eq_true k2.2, Nat.eq_of_beq_eq_true k3.2]
+      | single | direct => cases h
+  · intro h
+    subst h
+    cases a with
+    | single => rfl
+    | direct => rfl
+    | niche u f l s =>
+      change (Nat.beq u u && Nat.beq f f && Nat.beq l l &&
+        Nat.beq s s) = true
+      rw [Nat.beq_refl, Nat.beq_refl, Nat.beq_refl, Nat.beq_refl]
+      rfl
+
+/-- Exact boolean-to-propositional equality law for `AdtEnumLayout.beq`. -/
+theorem AdtEnumLayout.beq_iff {a b : AdtEnumLayout} :
+    AdtEnumLayout.beq a b = true ↔ a = b := by
+  constructor
+  · intro h
+    cases a with
+    | mk id₁ sz₁ al₁ dw₁ ds₁ discs₁ to₁ tw₁ ts₁ vs₁ ve₁ enc₁ =>
+      cases b with
+      | mk id₂ sz₂ al₂ dw₂ ds₂ discs₂ to₂ tw₂ ts₂ vs₂ ve₂ enc₂ =>
+        unfold AdtEnumLayout.beq at h
+        dsimp only at h
+        have k11 := band_split h
+        have k10 := band_split k11.1
+        have k9 := band_split k10.1
+        have k8 := band_split k9.1
+        have k7 := band_split k8.1
+        have k6 := band_split k7.1
+        have k5 := band_split k6.1
+        have k4 := band_split k5.1
+        have k3 := band_split k4.1
+        have k2 := band_split k3.1
+        have k1 := band_split k2.1
+        rw [Nat.eq_of_beq_eq_true k1.1, Nat.eq_of_beq_eq_true k1.2,
+          Nat.eq_of_beq_eq_true k2.2, IntWidth.beq_iff.mp k3.2,
+          eq_of_beq k4.2, natListBeq_iff.mp k5.2, Nat.eq_of_beq_eq_true k6.2,
+          IntWidth.beq_iff.mp k7.2, eq_of_beq k8.2,
+          Nat.eq_of_beq_eq_true k9.2, Nat.eq_of_beq_eq_true k10.2,
+          AdtTagEncoding.beq_iff.mp k11.2]
+  · intro h
+    subst h
+    cases a with
+    | mk id sz al dw ds discs to tw ts vs ve enc =>
+      unfold AdtEnumLayout.beq
+      dsimp only
+      rw [Nat.beq_refl, Nat.beq_refl, Nat.beq_refl, IntWidth.beq_iff.mpr rfl,
+        beq_self_eq_true, natListBeq_iff.mpr rfl, Nat.beq_refl,
+        IntWidth.beq_iff.mpr rfl, beq_self_eq_true, Nat.beq_refl,
+        Nat.beq_refl, AdtTagEncoding.beq_iff.mpr rfl]
+      rfl
+
 mutual
   /-- Soundness direction of `MirTy.beq`. -/
   theorem mirTy_beq_sound :
@@ -192,7 +267,7 @@ mutual
       | bool | unit | never | char | ordering | enum _ | tuple _ | ref _ _
       | rawPtr _ _ | slice _ | str | array _ _ | vec _ | box _ | rangeTo _
       | rangeFrom _ | range _ | option _ | unsupported | struct_ _ _
-      | recAdt _ _ | recSelf _ => cases h
+      | recAdt _ _ | recSelf _ | adtEnum _ _ => cases h
     | .unit => fun t₂ h => by
       cases t₂ <;> first | rfl | cases h
     | .never => fun t₂ h => by
@@ -209,7 +284,7 @@ mutual
       | bool | int _ _ | unit | never | char | ordering | tuple _ | ref _ _
       | rawPtr _ _ | slice _ | str | array _ _ | vec _ | box _ | rangeTo _
       | rangeFrom _ | range _ | option _ | unsupported | struct_ _ _
-      | recAdt _ _ | recSelf _ => cases h
+      | recAdt _ _ | recSelf _ | adtEnum _ _ => cases h
     | .tuple fs₁ => fun t₂ h => by
       cases t₂ with
       | tuple fs₂ =>
@@ -218,7 +293,7 @@ mutual
       | bool | int _ _ | unit | never | char | ordering | enum _ | ref _ _
       | rawPtr _ _ | slice _ | str | array _ _ | vec _ | box _ | rangeTo _
       | rangeFrom _ | range _ | option _ | unsupported | struct_ _ _
-      | recAdt _ _ | recSelf _ => cases h
+      | recAdt _ _ | recSelf _ | adtEnum _ _ => cases h
     | .ref m₁ p₁ => fun t₂ h => by
       cases t₂ with
       | ref m₂ p₂ =>
@@ -231,7 +306,7 @@ mutual
       | bool | int _ _ | unit | never | char | ordering | enum _ | tuple _
       | rawPtr _ _ | slice _ | str | vec _ | box _ | array _ _ | rangeTo _
       | rangeFrom _ | range _ | option _ | unsupported | struct_ _ _
-      | recAdt _ _ | recSelf _ => cases h
+      | recAdt _ _ | recSelf _ | adtEnum _ _ => cases h
     | .rawPtr m₁ p₁ => fun t₂ h => by
       cases t₂ with
       | rawPtr m₂ p₂ =>
@@ -244,7 +319,7 @@ mutual
       | bool | int _ _ | unit | never | char | ordering | enum _ | tuple _
       | ref _ _ | slice _ | str | vec _ | box _ | array _ _ | rangeTo _ | rangeFrom _
       | range _ | option _ | unsupported | struct_ _ _
-      | recAdt _ _ | recSelf _ => cases h
+      | recAdt _ _ | recSelf _ | adtEnum _ _ => cases h
     | .slice e₁ => fun t₂ h => by
       cases t₂ with
       | slice e₂ =>
@@ -253,7 +328,7 @@ mutual
       | bool | int _ _ | unit | never | char | ordering | enum _ | tuple _
       | ref _ _ | rawPtr _ _ | str | vec _ | box _ | rangeTo _ | rangeFrom _
       | unsupported | array _ _ | option _ | range _ | struct_ _ _
-      | recAdt _ _ | recSelf _ => cases h
+      | recAdt _ _ | recSelf _ | adtEnum _ _ => cases h
     | .vec e₁ => fun t₂ h => by
       cases t₂ with
       | vec e₂ =>
@@ -264,7 +339,7 @@ mutual
       | rangeTo _ | rangeFrom _ | unsupported | array _ _ | option _
       | range _ | str
       | struct_ _ _
-      | recAdt _ _ | recSelf _ => cases h
+      | recAdt _ _ | recSelf _ | adtEnum _ _ => cases h
     | .box p₁ => fun t₂ h => by
       cases t₂ with
       | box p₂ =>
@@ -274,7 +349,7 @@ mutual
       | ref _ _ | rawPtr _ _ | slice _ | vec _
       | array _ _ | rangeTo _ | rangeFrom _ | range _ | option _
       | unsupported | str | struct_ _ _
-      | recAdt _ _ | recSelf _ => cases h
+      | recAdt _ _ | recSelf _ | adtEnum _ _ => cases h
     | .str => fun t₂ h => by
       cases t₂ <;> first | rfl | cases h
     | .array e₁ n₁ => fun t₂ h => by
@@ -289,7 +364,7 @@ mutual
       | bool | int _ _ | unit | never | char | ordering | enum _ | tuple _
       | ref _ _ | rawPtr _ _ | slice _ | str | rangeTo _ | rangeFrom _ | unsupported
       | option _ | range _ | box _ | vec _ | struct_ _ _
-      | recAdt _ _ | recSelf _ => cases h
+      | recAdt _ _ | recSelf _ | adtEnum _ _ => cases h
     | .rangeTo e₁ => fun t₂ h => by
       cases t₂ with
       | rangeTo e₂ =>
@@ -298,7 +373,7 @@ mutual
       | bool | int _ _ | unit | never | char | ordering | enum _ | tuple _
       | ref _ _ | rawPtr _ _ | slice _ | str | array _ _ | vec _ | box _ | rangeFrom _
       | range _ | option _ | unsupported | struct_ _ _
-      | recAdt _ _ | recSelf _ => cases h
+      | recAdt _ _ | recSelf _ | adtEnum _ _ => cases h
     | .rangeFrom e₁ => fun t₂ h => by
       cases t₂ with
       | rangeFrom e₂ =>
@@ -307,7 +382,7 @@ mutual
       | bool | int _ _ | unit | never | char | ordering | enum _ | tuple _
       | ref _ _ | rawPtr _ _ | slice _ | str | array _ _ | rangeTo _ | range _ | option _
       | unsupported | box _ | vec _ | struct_ _ _
-      | recAdt _ _ | recSelf _ => cases h
+      | recAdt _ _ | recSelf _ | adtEnum _ _ => cases h
     | .range e₁ => fun t₂ h => by
       cases t₂ with
       | range e₂ =>
@@ -317,7 +392,7 @@ mutual
       | ref _ _ | rawPtr _ _ | slice _ | vec _ | box _
       | rangeTo _ | rangeFrom _ | option _
       | str | unsupported | array _ _ | struct_ _ _
-      | recAdt _ _ | recSelf _ => cases h
+      | recAdt _ _ | recSelf _ | adtEnum _ _ => cases h
     | .option e₁ => fun t₂ h => by
       cases t₂ with
       | option e₂ =>
@@ -326,7 +401,7 @@ mutual
       | bool | int _ _ | unit | never | char | ordering | enum _ | tuple _
       | ref _ _ | rawPtr _ _ | slice _ | rangeTo _ | rangeFrom _ | range _
       | str | unsupported | array _ _ | box _ | vec _ | struct_ _ _
-      | recAdt _ _ | recSelf _ => cases h
+      | recAdt _ _ | recSelf _ | adtEnum _ _ => cases h
     | .struct_ l₁ fs₁ => fun t₂ h => by
       cases t₂ with
       | struct_ l₂ fs₂ =>
@@ -339,7 +414,7 @@ mutual
       | bool | int _ _ | unit | never | char | ordering | enum _ | tuple _
       | ref _ _ | rawPtr _ _ | slice _ | array _ _ | rangeTo _ | rangeFrom _
       | range _ | option _ | box _ | vec _ | unsupported
-      | recAdt _ _ | recSelf _ | str => cases h
+      | recAdt _ _ | recSelf _ | adtEnum _ _ | str => cases h
     | .recAdt i₁ d₁ => fun t₂ h => by
       cases t₂ with
       | recAdt i₂ d₂ =>
@@ -352,7 +427,7 @@ mutual
       | bool | int _ _ | unit | never | char | ordering | enum _ | tuple _
       | ref _ _ | rawPtr _ _ | slice _ | array _ _ | rangeTo _ | rangeFrom _
       | range _ | option _ | box _ | vec _ | unsupported | struct_ _ _
-      | recSelf _ | str => cases h
+      | recSelf _ | adtEnum _ _ | str => cases h
     | .recSelf i₁ => fun t₂ h => by
       cases t₂ with
       | recSelf i₂ =>
@@ -361,7 +436,20 @@ mutual
       | bool | int _ _ | unit | never | char | ordering | enum _ | tuple _
       | ref _ _ | rawPtr _ _ | slice _ | array _ _ | rangeTo _ | rangeFrom _
       | range _ | option _ | box _ | vec _ | unsupported | struct_ _ _
-      | recAdt _ _ | str => cases h
+      | recAdt _ _ | adtEnum _ _ | str => cases h
+    | .adtEnum l₁ vs₁ => fun t₂ h => by
+      cases t₂ with
+      | adtEnum l₂ vs₂ =>
+        change (AdtEnumLayout.beq l₁ l₂ && MirTy.beqList vs₁ vs₂) = true at h
+        cases hl : AdtEnumLayout.beq l₁ l₂ with
+        | false => rw [hl] at h; cases h
+        | true =>
+          rw [hl] at h
+          rw [AdtEnumLayout.beq_iff.mp hl, mirTy_beqList_sound vs₁ vs₂ h]
+      | bool | int _ _ | unit | never | char | ordering | enum _ | tuple _
+      | ref _ _ | rawPtr _ _ | slice _ | array _ _ | rangeTo _ | rangeFrom _
+      | range _ | option _ | box _ | vec _ | unsupported | struct_ _ _
+      | recAdt _ _ | recSelf _ | str => cases h
     | .unsupported => fun t₂ h => by
       cases t₂ <;> first | rfl | cases h
 
@@ -428,6 +516,10 @@ mutual
       rw [Nat.beq_refl, mirTy_beq_refl d]
       rfl
     | .recSelf i => Nat.beq_refl i
+    | .adtEnum l vs => by
+      change (AdtEnumLayout.beq l l && MirTy.beqList vs vs) = true
+      rw [AdtEnumLayout.beq_iff.mpr rfl, mirTy_beqList_refl vs]
+      rfl
     | .unsupported => rfl
 
   /-- Reflexivity of `MirTy.beqList`. -/
@@ -538,7 +630,7 @@ theorem checkVal_int_iff {v : Val} {w : IntWidth} {s : Bool} :
         <;> rw [hAdm] at h <;> cases h
     | ptr _ | slicePtr _ _ | vec _ _ _ | boxPtr _ _
     | rangeTo _ | rangeFrom _ | range _ _ | optionVal _
-    | bool _ | char _ | ordering _ | unit | array _ | bytes _ => cases h
+    | bool _ | char _ | ordering _ | unit | array _ | bytes _ | adtVal _ _ => cases h
     | tuple _ =>
       let ⟨_, hTs⟩ := Val.ty?_tuple_some h
       cases hTs
@@ -570,7 +662,7 @@ theorem checkVal_bool_iff {v : Val} :
         <;> rw [hAdm] at h <;> cases h
     | ptr _ | slicePtr _ _ | vec _ _ _ | boxPtr _ _
     | rangeTo _ | rangeFrom _ | range _ _ | optionVal _
-    | char _ | ordering _ | unit | array _ | bytes _ => cases h
+    | char _ | ordering _ | unit | array _ | bytes _ | adtVal _ _ => cases h
     | tuple _ =>
       let ⟨_, hTs⟩ := Val.ty?_tuple_some h
       cases hTs
@@ -596,7 +688,7 @@ theorem checkVal_unit_iff {v : Val} :
         <;> rw [hAdm] at h <;> cases h
     | ptr _ | slicePtr _ _ | vec _ _ _ | boxPtr _ _
     | rangeTo _ | rangeFrom _ | range _ _ | optionVal _
-    | bool _ | char _ | ordering _ | array _ | bytes _ => cases h
+    | bool _ | char _ | ordering _ | array _ | bytes _ | adtVal _ _ => cases h
     | tuple _ =>
       let ⟨_, hTs⟩ := Val.ty?_tuple_some h
       cases hTs
@@ -620,7 +712,7 @@ theorem checkVal_never_false (v : Val) : checkVal v .never = false := by
         <;> rw [hAdm] at hTy <;> cases hTy
     | ptr _ | slicePtr _ _ | vec _ _ _ | boxPtr _ _
     | rangeTo _ | rangeFrom _ | range _ _ | optionVal _
-    | bool _ | char _ | ordering _ | unit | array _ | bytes _ => cases hTy
+    | bool _ | char _ | ordering _ | unit | array _ | bytes _ | adtVal _ _ => cases hTy
     | tuple _ =>
       let ⟨_, hTs⟩ := Val.ty?_tuple_some hTy
       cases hTs
@@ -656,7 +748,7 @@ theorem checkVal_enum_iff {v : Val} {ety : EnumTy} :
       cases hWf : sv.wf <;> rw [hWf] at h <;> cases h
     | ptr _ | slicePtr _ _ | vec _ _ _ | boxPtr _ _
     | rangeTo _ | rangeFrom _ | range _ _ | optionVal _
-    | bool _ | char _ | ordering _ | unit | array _ | bytes _ => cases h
+    | bool _ | char _ | ordering _ | unit | array _ | bytes _ | adtVal _ _ => cases h
     | tuple _ =>
       let ⟨_, hTs⟩ := Val.ty?_tuple_some h
       cases hTs

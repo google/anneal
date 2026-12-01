@@ -50,7 +50,7 @@ class TaxonomyLockstepTests(unittest.TestCase):
     def test_live_and_cli_json_exit_codes(self) -> None:
         report = ctl.check_lockstep(REPO_ROOT, TAXONOMY)
         self.assertTrue(report["ok"], report)
-        self.assertEqual((report["enums_found"], report["total_constructs"]), (18, 99))
+        self.assertEqual((report["enums_found"], report["total_constructs"]), (18, 100))
         self.assertEqual((report["unmapped"], report["stale"]), ([], []))
         with tempfile.TemporaryDirectory(prefix="anneal-tax-cli-") as td, \
                 contextlib.redirect_stdout(io.StringIO()), \

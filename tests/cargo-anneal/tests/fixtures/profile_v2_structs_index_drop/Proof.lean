@@ -22,6 +22,12 @@ namespace Proof
 
 open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp
 
+/-- `Rvalue.ref` of a shared borrow passes the `&mut`-through-downcast
+refusal of `evalRefRvalueV2`. -/
+private theorem ite_shared_mut_guard {α : Sort _} (P : Bool) (a b : α) :
+    (if (Mutability.beq .shared .mut && P) = true then a else b) = b :=
+  rfl
+
 /-! ## Profile v2 Decoder Unfolding -/
 
 private theorem dv2_int (e : TargetEndian) (w : IntWidth) (s : Bool)
@@ -160,7 +166,7 @@ private theorem checkValV2_scalar_inv {v : Val} {w : IntWidth} {s : Bool}
     cases v with
     | scalar sv => unfold checkValV2 at h; exact h
     | bool _ | unit | char _ | ordering _ | tuple _ | enumVal _ _
-    | ptr _ | vec _ _ _ | range _ _ | slicePtr _ _ | array _ | rangeTo _ | rangeFrom _ | bytes _ => cases h
+    | ptr _ | vec _ _ _ | range _ _ | slicePtr _ _ | array _ | rangeTo _ | rangeFrom _ | bytes _ | adtVal _ _ => cases h
     | optionVal o => cases o <;> cases h
     | boxPtr _ o => cases o <;> cases h
   exact let ⟨bits, hv, hTrunc⟩ := checkVal_int_iff.mp h1; ⟨bits, hv, beq_iff_eq.mpr hTrunc⟩
@@ -192,7 +198,7 @@ private theorem checkValV2_ref_ptr_inv {reqMut : Mutability} {pt : MirTy}
           have hEqW : pw = .isize := by cases pw <;> first | rfl | cases hW
           exact ⟨⟨aid, off, pw⟩, rfl, hEqW⟩
     | bool _ | scalar _ | unit | char _ | ordering _ | tuple _ | enumVal _ _
-    | vec _ _ _ | range _ _ | slicePtr _ _ | array _ | rangeTo _ | rangeFrom _ | bytes _ => cases h
+    | vec _ _ _ | range _ _ | slicePtr _ _ | array _ | rangeTo _ | rangeFrom _ | bytes _ | adtVal _ _ => cases h
     | optionVal o => cases o <;> cases h
     | boxPtr _ o => cases o <;> cases h
 
@@ -1157,7 +1163,7 @@ private theorem pb_checkValV2_ref_ptr_inv {reqMut : Mutability} {pt : MirTy}
           have hEqW : pw = .isize := by cases pw <;> first | rfl | cases hW
           exact ⟨⟨aid, off, pw⟩, rfl, hEqW⟩
     | bool _ | scalar _ | unit | char _ | ordering _ | tuple _ | enumVal _ _
-    | vec _ _ _ | range _ _ | slicePtr _ _ | array _ | rangeTo _ | rangeFrom _ | bytes _ => cases h
+    | vec _ _ _ | range _ _ | slicePtr _ _ | array _ | rangeTo _ | rangeFrom _ | bytes _ | adtVal _ _ => cases h
     | optionVal o => cases o <;> cases h
     | boxPtr _ o => cases o <;> cases h
 
@@ -1798,11 +1804,16 @@ private theorem digest_eq_correct (q : Query) (hValid : ValidEntryArgsV2 Capture
     apply execOutcomeStateV2_step (by rfl)
     -- bb0 stmt 1
     apply execOutcomeStateV2_step (by
-      dsimp only [evalStepV2, activeFrameBody, attachCallers, List.cons_append,
-          List.nil_append, entryProgForBody, Captured.program, Captured.body_4,
-        List.append, Trusted.MirSemantics.getElem?, evalStatementV2, resolvePlaceDestV2,
-        resolveIndexProjsV2, consResolvedProjV2, placeStaticTyV2, evalRvalueV2, evalRefRvalueV2,
-        placeAddrV2]
+      -- Visit instance arguments too, so that the `Decidable` instance of the
+      -- `&mut`-through-downcast refusal stays in step with its condition.
+      dsimp (config := { instances := true }) only [evalStepV2, activeFrameBody,
+          attachCallers, List.cons_append, List.nil_append, entryProgForBody,
+          Captured.program, Captured.body_4, List.append,
+          Trusted.MirSemantics.getElem?, evalStatementV2, resolvePlaceDestV2,
+          resolveIndexProjsV2, consResolvedProjV2, placeStaticTyV2, evalRvalueV2,
+          evalRefRvalueV2, placeAddrV2]
+      -- A shared borrow passes the `&mut`-through-downcast refusal.
+      rw [ite_shared_mut_guard]
       rw [ite_bool_false]; rotate_left; rfl
       rw [pb_layoutOfTyV2_digest]
       rw [show projectMemoryLayoutV2 pb_digestTy [.field 0 (.array (.int .i8 false) 4)] =
@@ -1823,11 +1834,16 @@ private theorem digest_eq_correct (q : Query) (hValid : ValidEntryArgsV2 Capture
     apply execOutcomeStateV2_step (by rfl)
     -- bb0 stmt 3
     apply execOutcomeStateV2_step (by
-      dsimp only [evalStepV2, activeFrameBody, attachCallers, List.cons_append,
-          List.nil_append, entryProgForBody, Captured.program, Captured.body_4,
-        List.append, Trusted.MirSemantics.getElem?, evalStatementV2, resolvePlaceDestV2,
-        resolveIndexProjsV2, consResolvedProjV2, placeStaticTyV2, evalRvalueV2, evalRefRvalueV2,
-        placeAddrV2]
+      -- Visit instance arguments too, so that the `Decidable` instance of the
+      -- `&mut`-through-downcast refusal stays in step with its condition.
+      dsimp (config := { instances := true }) only [evalStepV2, activeFrameBody,
+          attachCallers, List.cons_append, List.nil_append, entryProgForBody,
+          Captured.program, Captured.body_4, List.append,
+          Trusted.MirSemantics.getElem?, evalStatementV2, resolvePlaceDestV2,
+          resolveIndexProjsV2, consResolvedProjV2, placeStaticTyV2, evalRvalueV2,
+          evalRefRvalueV2, placeAddrV2]
+      -- A shared borrow passes the `&mut`-through-downcast refusal.
+      rw [ite_shared_mut_guard]
       rw [ite_bool_false]; rotate_left; rfl
       rw [pb_layoutOfTyV2_digest]
       rw [show projectMemoryLayoutV2 pb_digestTy [.field 0 (.array (.int .i8 false) 4)] =
@@ -2012,11 +2028,16 @@ private theorem digests_differ_correct (q : Query) (hValid : ValidEntryArgsV2 Ca
     apply execOutcomeStateV2_step (by rfl)
     -- callee bb0 stmt 1
     apply execOutcomeStateV2_step (by
-      dsimp only [evalStepV2, activeFrameBody, attachCallers, List.cons_append,
-          List.nil_append, entryProgForBody, Captured.program, Captured.body_4,
-        List.append, Trusted.MirSemantics.getElem?, evalStatementV2, resolvePlaceDestV2,
-        resolveIndexProjsV2, consResolvedProjV2, placeStaticTyV2, evalRvalueV2, evalRefRvalueV2,
-        placeAddrV2]
+      -- Visit instance arguments too, so that the `Decidable` instance of the
+      -- `&mut`-through-downcast refusal stays in step with its condition.
+      dsimp (config := { instances := true }) only [evalStepV2, activeFrameBody,
+          attachCallers, List.cons_append, List.nil_append, entryProgForBody,
+          Captured.program, Captured.body_4, List.append,
+          Trusted.MirSemantics.getElem?, evalStatementV2, resolvePlaceDestV2,
+          resolveIndexProjsV2, consResolvedProjV2, placeStaticTyV2, evalRvalueV2,
+          evalRefRvalueV2, placeAddrV2]
+      -- A shared borrow passes the `&mut`-through-downcast refusal.
+      rw [ite_shared_mut_guard]
       rw [ite_bool_false]; rotate_left; rfl
       rw [pb_layoutOfTyV2_digest]
       rw [show projectMemoryLayoutV2 pb_digestTy [.field 0 (.array (.int .i8 false) 4)] =
@@ -2037,11 +2058,16 @@ private theorem digests_differ_correct (q : Query) (hValid : ValidEntryArgsV2 Ca
     apply execOutcomeStateV2_step (by rfl)
     -- callee bb0 stmt 3
     apply execOutcomeStateV2_step (by
-      dsimp only [evalStepV2, activeFrameBody, attachCallers, List.cons_append,
-          List.nil_append, entryProgForBody, Captured.program, Captured.body_4,
-        List.append, Trusted.MirSemantics.getElem?, evalStatementV2, resolvePlaceDestV2,
-        resolveIndexProjsV2, consResolvedProjV2, placeStaticTyV2, evalRvalueV2, evalRefRvalueV2,
-        placeAddrV2]
+      -- Visit instance arguments too, so that the `Decidable` instance of the
+      -- `&mut`-through-downcast refusal stays in step with its condition.
+      dsimp (config := { instances := true }) only [evalStepV2, activeFrameBody,
+          attachCallers, List.cons_append, List.nil_append, entryProgForBody,
+          Captured.program, Captured.body_4, List.append,
+          Trusted.MirSemantics.getElem?, evalStatementV2, resolvePlaceDestV2,
+          resolveIndexProjsV2, consResolvedProjV2, placeStaticTyV2, evalRvalueV2,
+          evalRefRvalueV2, placeAddrV2]
+      -- A shared borrow passes the `&mut`-through-downcast refusal.
+      rw [ite_shared_mut_guard]
       rw [ite_bool_false]; rotate_left; rfl
       rw [pb_layoutOfTyV2_digest]
       rw [show projectMemoryLayoutV2 pb_digestTy [.field 0 (.array (.int .i8 false) 4)] =

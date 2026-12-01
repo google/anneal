@@ -741,7 +741,7 @@ mutual
     | .option e | .rangeTo e | .rangeFrom e | .range e => tyHasRefV2 e
     | .box _ => true
     | .tuple fs => tyListHasRefV2 fs
-    | .struct_ _ fs => tyListHasRefV2 fs
+    | .struct_ _ fs | .adtEnum _ fs => tyListHasRefV2 fs
     | .recAdt _ defn => tyHasRefV2 defn
     | .vec _ => true
     -- A back edge is under a `Box` or `Vec` of its binder, already counted.
@@ -791,7 +791,8 @@ noncomputable def rvalueMentionsLocalV2 (lid : LocalId) : Rvalue → Bool
     operandMentionsLocalV2 lid startOp || operandMentionsLocalV2 lid endOp
   | .aggregateOption _ _ (some op) => operandMentionsLocalV2 lid op
   | .aggregateOption _ _ none | .aggregateOrdering _ => false
-  | .aggregateTuple ops | .aggregateArray _ ops | .aggregateStruct _ ops =>
+  | .aggregateTuple ops | .aggregateArray _ ops | .aggregateStruct _ ops
+  | .aggregateAdtEnum _ _ ops =>
     operandListMentionsLocalV2 lid ops
   | .unsupported => false
 
@@ -836,7 +837,8 @@ noncomputable def stmtAssignsFakeAddressOfToV2 (lid : LocalId) :
 /-- Check that `stmt` uses candidate fake-metadata local `lid` exclusively as
 a well-typed unprojected `.fakeAddressOf (*base)` destination (`base != lid`)
 or as an unprojected `.unaryOp .ptrMetadata` operand (into a destination other
-than `lid`), plus `StorageLive`/`StorageDead` markers. -/
+than `lid`), plus `StorageLive`/`StorageDead` markers and `PlaceMention`s of
+places that do not mention `lid`. -/
 noncomputable def stmtRespectsFakePtrMetadataLocalV2 (locals : List MirTy)
     (lid : LocalId) : StatementKind → Bool
   | .assign dst rv =>
@@ -854,6 +856,8 @@ noncomputable def stmtRespectsFakePtrMetadataLocalV2 (locals : List MirTy)
       | _ => false
     else
       true
+  -- A `PlaceMention` evaluates its place, so it may not read the local.
+  | .placeMention p => !placeMentionsLocalV2 lid p
   | .storageLive _ | .storageDead _ | .nop | .unsupported => true
 
 /-- Return `true` when local `lid` of `body` is a compiler-synthesized

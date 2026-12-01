@@ -125,7 +125,10 @@ Profile v2 adds three constructors:
 - `.rangeTo endOffset` and `.rangeFrom startOffset` are values of
   `core::ops::RangeTo<usize>` and `core::ops::RangeFrom<usize>` (the
   single-field structs `RangeTo { end }` and `RangeFrom { start }`). Profile v2
-  uses them only as `<[T]>::get_unchecked` indices. -/
+  uses them only as `<[T]>::get_unchecked` indices.
+- `.adtVal variant payload` is a value of a payload enum (`MirTy.adtEnum`):
+  the declaration index of its variant and the `.tuple` of the variant's
+  field values. -/
 inductive Val where
   | scalar (v : ScalarVal)
   | ptr (p : PtrVal)
@@ -141,6 +144,7 @@ inductive Val where
   | ordering (ord : OrderingVal)
   | unit
   | enumVal (ty : EnumTy) (variant : Nat)
+  | adtVal (variant : Nat) (payload : Val)
   | tuple (fields : List Val)
   | array (elems : List Val)
   | bytes (data : List AllocByte)

@@ -5131,3 +5131,174 @@ fn verifies_profile_v2_slice_struct_copy_and_rejects_wrong_oob() {
     fs::write(lean_dir.join("Spec.lean"), bad_spec).unwrap();
     run_request(dir.path(), "slice-struct-copy-wrong-oob", &request).expect_proof_failed();
 }
+
+/// Verifies Profile v2 payload enums (`MirTy.adtEnum`) under `CrateTheoremV2`
+/// (`["propext"]`, zero taint): `checked` builds `Result<u32, E>` values with
+/// `Rvalue::Aggregate` (`Err(E::Zero)`, `Err(E::TooBig(x))`, and `Ok(x + 1)`),
+/// and `payload` reads them back through `Rvalue::Discriminant` and
+/// `.downcast`/`.field` projections, where `Result<u32, E>` takes `rustc`'s
+/// niche layout in `E`'s tag. The negative case rejects a spec that claims
+/// `checked(0)` returns `Ok(1)`.
+#[test]
+fn verifies_profile_v2_payload_enum_and_rejects_wrong_variant() {
+    const PAYLOAD_ENUM_LIB: &str = include_str!("fixtures/profile_v2_payload_enum/lib.rs");
+    const PAYLOAD_ENUM_SPEC: &str = include_str!("fixtures/profile_v2_payload_enum/Spec.lean");
+    const PAYLOAD_ENUM_PROOF: &str = include_str!("fixtures/profile_v2_payload_enum/Proof.lean");
+
+    let dir = TempDir::new().unwrap();
+    let rust_dir = dir.path().join("rust");
+    let lean_dir = dir.path().join("lean");
+    fs::create_dir_all(&rust_dir).unwrap();
+    fs::create_dir_all(&lean_dir).unwrap();
+
+    fs::write(rust_dir.join("lib.rs"), PAYLOAD_ENUM_LIB).unwrap();
+    fs::write(lean_dir.join("Spec.lean"), PAYLOAD_ENUM_SPEC).unwrap();
+    fs::write(lean_dir.join("Proof.lean"), PAYLOAD_ENUM_PROOF).unwrap();
+    let mut request =
+        structs_request(&rust_dir, &lean_dir, "payload_enum_demo", json!({"kind": "crate"}));
+    request["compilation"]["panic"] = json!("abort");
+
+    let ok = run_request(dir.path(), "payload-enum-ok", &request);
+    ok.expect_ok("crate_verified");
+    ok.expect_profile_v2_assumptions();
+    let capture_json: Value = serde_json::from_slice(
+        &fs::read(dir.path().join("artifacts-payload-enum-ok/capture/capture.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(capture_json["program"]["mir_profile_version"], 2, "{capture_json}");
+    let identities: Vec<&str> = capture_json["program"]["bodies"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|b| b["identity"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        identities,
+        vec!["rust-path-v1::checked", "rust-path-v1::payload"],
+        "{capture_json}"
+    );
+    let captured_lean =
+        fs::read_to_string(dir.path().join("artifacts-payload-enum-ok/capture/Captured.lean"))
+            .unwrap();
+    for needle in [
+        "Trusted.MirAst.MirTy.adtEnum",
+        "Trusted.MirAst.AdtTagEncoding.direct",
+        "Trusted.MirAst.AdtTagEncoding.niche",
+        "Trusted.MirAst.Rvalue.aggregateAdtEnum",
+        "Trusted.MirAst.Rvalue.discriminant",
+        "Trusted.MirAst.ProjectionElem.downcast",
+    ] {
+        assert!(captured_lean.contains(needle), "missing {needle} in:\n{captured_lean}");
+    }
+
+    // Negative: claim `checked(0)` returns `Ok(1)` instead of `Err(E::Zero)`.
+    let bad_spec = PAYLOAD_ENUM_SPEC.replacen(
+        "-- `Err(E::Zero)`\n    .adtVal 1 (.tuple [.adtVal 0 (.tuple [])])",
+        "-- `Err(E::Zero)`\n    .adtVal 0 (.tuple [u32Val (n + 1)])",
+        1,
+    );
+    assert_ne!(bad_spec, PAYLOAD_ENUM_SPEC);
+    fs::write(lean_dir.join("Spec.lean"), bad_spec).unwrap();
+    run_request(dir.path(), "payload-enum-zero-ok", &request).expect_proof_failed();
+}
+
+/// Verifies Profile v2 construction of crate-local fieldless enum variants
+/// (`Rvalue.aggregateAdtEnum` at a `.enum` type): `make_bad` returns variant
+/// `1` of a `#[repr(u8)]` enum with discriminants `[3, 7]`, and `make_only`
+/// returns the only variant of a zero-sized enum. The negative case rejects a
+/// spec that claims `make_bad` returns variant `0`.
+#[test]
+fn verifies_profile_v2_fieldless_enum_and_rejects_wrong_variant() {
+    const FIELDLESS_ENUM_LIB: &str = include_str!("fixtures/profile_v2_fieldless_enum/lib.rs");
+    const FIELDLESS_ENUM_SPEC: &str =
+        include_str!("fixtures/profile_v2_fieldless_enum/Spec.lean");
+    const FIELDLESS_ENUM_PROOF: &str =
+        include_str!("fixtures/profile_v2_fieldless_enum/Proof.lean");
+
+    let dir = TempDir::new().unwrap();
+    let rust_dir = dir.path().join("rust");
+    let lean_dir = dir.path().join("lean");
+    fs::create_dir_all(&rust_dir).unwrap();
+    fs::create_dir_all(&lean_dir).unwrap();
+
+    fs::write(rust_dir.join("lib.rs"), FIELDLESS_ENUM_LIB).unwrap();
+    fs::write(lean_dir.join("Spec.lean"), FIELDLESS_ENUM_SPEC).unwrap();
+    fs::write(lean_dir.join("Proof.lean"), FIELDLESS_ENUM_PROOF).unwrap();
+    let mut request =
+        structs_request(&rust_dir, &lean_dir, "fieldless_enum_demo", json!({"kind": "crate"}));
+    request["compilation"]["panic"] = json!("abort");
+
+    let ok = run_request(dir.path(), "fieldless-enum-ok", &request);
+    ok.expect_ok("crate_verified");
+    ok.expect_profile_v2_assumptions();
+    let capture_json: Value = serde_json::from_slice(
+        &fs::read(dir.path().join("artifacts-fieldless-enum-ok/capture/capture.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(capture_json["program"]["mir_profile_version"], 2, "{capture_json}");
+    let captured_lean =
+        fs::read_to_string(dir.path().join("artifacts-fieldless-enum-ok/capture/Captured.lean"))
+            .unwrap();
+    for needle in [
+        "Trusted.MirAst.Rvalue.aggregateAdtEnum (Trusted.MirAst.MirTy.enum",
+        "Trusted.MirAst.EnumTagRepr.zeroSized",
+        "discriminants := [3, 7]",
+    ] {
+        assert!(captured_lean.contains(needle), "missing {needle} in:\n{captured_lean}");
+    }
+
+    // Negative: claim `make_bad` returns `Status::Good` (variant `0`).
+    let bad_spec = FIELDLESS_ENUM_SPEC.replacen(
+        "(TerminalOut.returned ⟨.enumVal ety 1, q.callerMem⟩)",
+        "(TerminalOut.returned ⟨.enumVal ety 0, q.callerMem⟩)",
+        1,
+    );
+    assert_ne!(bad_spec, FIELDLESS_ENUM_SPEC);
+    fs::write(lean_dir.join("Spec.lean"), bad_spec).unwrap();
+    run_request(dir.path(), "fieldless-enum-variant-0", &request).expect_proof_failed();
+}
+
+/// Verifies Profile v2 construction of a self-recursive struct (an
+/// `Rvalue.aggregateStruct` at its `MirTy.recAdt` type): `root` returns
+/// `Node { id: 7, parent: None }`, whose `parent: Option<Box<Node>>` is the
+/// closed back edge. The negative case rejects a spec that claims `id` is 8.
+#[test]
+fn verifies_profile_v2_recursive_struct_aggregate_and_rejects_wrong_field() {
+    const REC_STRUCT_LIB: &str = include_str!("fixtures/profile_v2_rec_struct_aggregate/lib.rs");
+    const REC_STRUCT_SPEC: &str =
+        include_str!("fixtures/profile_v2_rec_struct_aggregate/Spec.lean");
+    const REC_STRUCT_PROOF: &str =
+        include_str!("fixtures/profile_v2_rec_struct_aggregate/Proof.lean");
+
+    let dir = TempDir::new().unwrap();
+    let rust_dir = dir.path().join("rust");
+    let lean_dir = dir.path().join("lean");
+    fs::create_dir_all(&rust_dir).unwrap();
+    fs::create_dir_all(&lean_dir).unwrap();
+
+    fs::write(rust_dir.join("lib.rs"), REC_STRUCT_LIB).unwrap();
+    fs::write(lean_dir.join("Spec.lean"), REC_STRUCT_SPEC).unwrap();
+    fs::write(lean_dir.join("Proof.lean"), REC_STRUCT_PROOF).unwrap();
+    let mut request =
+        structs_request(&rust_dir, &lean_dir, "rec_struct_demo", json!({"kind": "crate"}));
+    request["compilation"]["panic"] = json!("abort");
+
+    let ok = run_request(dir.path(), "rec-struct-ok", &request);
+    ok.expect_ok("crate_verified");
+    ok.expect_profile_v2_assumptions();
+    let captured_lean =
+        fs::read_to_string(dir.path().join("artifacts-rec-struct-ok/capture/Captured.lean"))
+            .unwrap();
+    for needle in [
+        "Trusted.MirAst.Rvalue.aggregateStruct (Trusted.MirAst.MirTy.recAdt",
+        "Trusted.MirAst.MirTy.recSelf",
+    ] {
+        assert!(captured_lean.contains(needle), "missing {needle} in:\n{captured_lean}");
+    }
+
+    // Negative: claim `root` returns `id: 8`.
+    let bad_spec = REC_STRUCT_SPEC.replacen("BitVec.ofNat 128 7", "BitVec.ofNat 128 8", 1);
+    assert_ne!(bad_spec, REC_STRUCT_SPEC);
+    fs::write(lean_dir.join("Spec.lean"), bad_spec).unwrap();
+    run_request(dir.path(), "rec-struct-id-8", &request).expect_proof_failed();
+}

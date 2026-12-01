@@ -267,6 +267,13 @@ Constructor correspondence:
 
   > "/// The second field is the variant index. It's equal to 0 for struct
   > /// and union expressions."
+- `.aggregateAdtEnum enumTy variantIdx fields` corresponds to
+  `Rvalue::Aggregate(kind, fields)` with
+  `kind = AggregateKind::Adt(def, variantIdx, args, None, None)`,
+  constructing variant `variantIdx` of a payload enum of type
+  `enumTy = .adtEnum ..`, with `fields` in source definition order
+  (Profile v2). On a fieldless enum `enumTy = .enum ..` it constructs the
+  payload-free variant `variantIdx` with `fields = []` (Profile v2).
 - `.aggregateOrdering tagBits` corresponds to
   `Rvalue::Aggregate(AggregateKind::Adt, [])` constructing
   `core::cmp::Ordering::{Less, Equal, Greater}` (`library/core/src/cmp.rs`,
@@ -287,11 +294,8 @@ Constructor correspondence:
 - `.useRetag op` corresponds to a retagging `Use(op, WithRetag::Yes)` of a
   type that is not retag-free.
 - `.unsupported` represents all other `Rvalue` variants (`ThreadLocalRef`,
-  other `Aggregate`s (including non-`Ordering` direct fieldless
-  enum construction `Rvalue::Aggregate(AggregateKind::Adt, [])`, which is
-  intentionally out of scope and lowers fail-closed to `.unsupported` in favor
-  of constant and discriminant operations), `CopyForDeref`,
-  `WrapUnsafeBinder`, and `Reborrow`).
+  other `Aggregate`s not listed above, `CopyForDeref`, `WrapUnsafeBinder`, and
+  `Reborrow`).
 -/
 inductive Rvalue where
   | use (op : Operand)
@@ -312,6 +316,8 @@ inductive Rvalue where
   | aggregateOption (variantIdx : Nat) (innerTy : MirTy)
       (payload : Option Operand)
   | aggregateStruct (structTy : MirTy) (fields : List Operand)
+  | aggregateAdtEnum (enumTy : MirTy) (variantIdx : Nat)
+      (fields : List Operand)
   | aggregateOrdering (tagBits : Nat)
   | unsupported
 

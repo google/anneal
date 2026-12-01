@@ -102,7 +102,7 @@ private theorem checkArgsMatchV2_unit_ref_inv {args : List Val}
         | isize => exact ⟨ptr, rfl, hW⟩
       | scalar _ | bool _ | char _ | ordering _ | unit | enumVal _ _
       | slicePtr _ _ | rangeTo _ | rangeFrom _ | tuple _ | array _ | bytes _
-      | range _ _ | vec _ _ _ => cases h
+      | range _ _ | vec _ _ _ | adtVal _ _ => cases h
       | boxPtr _ o => cases o <;> cases h
       | optionVal o => cases o <;> cases h
 

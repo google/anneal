@@ -583,6 +583,7 @@ private theorem readBoxFromRef_pointee {m : MemoryState} {reqMut : Bool}
               rfl
           | scalar _ | ptr _ | slicePtr _ _ | vec _ _ _ | rangeTo _
           | rangeFrom _ | bool _ | char _ | ordering _ | unit
+          | adtVal _ _
           | enumVal _ _ | tuple _ | bytes _ | array _ | optionVal _ | range _ _ => cases hRead
 
 theorem evalBoxDeref_slice_equiv {m : MemoryState} {reqMut : Mutability}
@@ -830,7 +831,7 @@ theorem evalBoxClone_disjoint_and_frame {m m' : MemoryState} {pt : MirTy}
         | bool | int _ _ | unit | never | char | ordering | enum _ | tuple _
         | ref _ _ | rawPtr _ _ | vec _ | box _ | rangeTo _ | rangeFrom _
         | unsupported | array _ _ | option _ | range _ | str | struct_ _ _
-        | recAdt _ _ | recSelf _ =>
+        | recAdt _ _ | recSelf _ | adtEnum _ _ =>
           cases hCall
       | none =>
         rw [hPt, hLen] at hCall
@@ -839,7 +840,7 @@ theorem evalBoxClone_disjoint_and_frame {m m' : MemoryState} {pt : MirTy}
         | bool | int _ _ | unit | never | char | ordering | enum _ | tuple _
         | ref _ _ | rawPtr _ _ | vec _ | box _ | rangeTo _ | rangeFrom _
         | array _ _ | option _ | range _ | str | struct_ _ _
-        | recAdt _ _ | recSelf _ | unsupported =>
+        | recAdt _ _ | recSelf _ | adtEnum _ _ | unsupported =>
           dsimp only at hCall
           cases hUn : isUnsizedTy _ with
           | true => rw [hUn] at hCall; cases hCall
@@ -887,6 +888,8 @@ theorem evalBoxClone_disjoint_and_frame {m m' : MemoryState} {pt : MirTy}
         exact .inr ⟨.unsupported, (fun _ h => by cases h), rfl⟩
       | struct_ l fs =>
         exact .inr ⟨.struct_ l fs, (fun _ h => by cases h), rfl⟩
+      | adtEnum l vs =>
+        exact .inr ⟨.adtEnum l vs, (fun _ h => by cases h), rfl⟩
     cases hPtCases with
     | inl hS =>
       cases hS with

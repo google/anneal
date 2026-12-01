@@ -416,6 +416,8 @@ inductive ValAlphaRel (m₁ m₂ : CallerMemory) (bij : AllocAlpha) :
       ValAlphaRel m₁ m₂ bij (.array es₁) (.array es₂)
   | bytes {bs₁ bs₂} : ListRel (AllocByteAlphaRel m₁ m₂ bij) bs₁ bs₂ →
       ValAlphaRel m₁ m₂ bij (.bytes bs₁) (.bytes bs₂)
+  | adtVal {variant p₁ p₂} : ValAlphaRel m₁ m₂ bij p₁ p₂ →
+      ValAlphaRel m₁ m₂ bij (.adtVal variant p₁) (.adtVal variant p₂)
 
 inductive ValListAlphaRel (m₁ m₂ : CallerMemory) (bij : AllocAlpha) :
     List Val → List Val → Prop where
@@ -446,6 +448,7 @@ theorem valAlphaRel_refl (m : CallerMemory) :
   | .tuple fs => .tuple (valListAlphaRel_refl m fs)
   | .array es => .array (valListAlphaRel_refl m es)
   | .bytes bs => .bytes (listRel_refl (allocByteAlphaRel_refl m) bs)
+  | .adtVal _ p => .adtVal (valAlphaRel_refl m p)
 
 theorem valListAlphaRel_refl (m : CallerMemory) :
     ∀ vs : List Val, ValListAlphaRel m m AllocAlpha.refl vs vs
@@ -478,6 +481,7 @@ theorem valAlphaRel_symm {m₁ m₂ : CallerMemory} {bij : AllocAlpha}
       .bytes (listRel_symm (R := AllocByteAlphaRel m₁ m₂ bij)
         (S := AllocByteAlphaRel m₂ m₁ bij.symm)
         (fun _ _ hb => allocByteAlphaRel_symm hb) hbs)
+  | .adtVal hp => .adtVal (valAlphaRel_symm hp)
 
 theorem valListAlphaRel_symm {m₁ m₂ : CallerMemory} {bij : AllocAlpha}
     {vs₁ vs₂ : List Val} : ValListAlphaRel m₁ m₂ bij vs₁ vs₂ →
@@ -513,6 +517,7 @@ theorem valAlphaRel_trans {m₁ m₂ m₃ : CallerMemory} {b₁ b₂ : AllocAlph
         (S := AllocByteAlphaRel m₂ m₃ b₂)
         (T := AllocByteAlphaRel m₁ m₃ (b₁.trans b₂))
         (fun _ _ _ x y => allocByteAlphaRel_trans x y) hbs₁ hbs₂)
+  | .adtVal hp₁, .adtVal hp₂ => .adtVal (valAlphaRel_trans hp₁ hp₂)
 
 theorem valListAlphaRel_trans {m₁ m₂ m₃ : CallerMemory} {b₁ b₂ : AllocAlpha}
     {vs₁ vs₂ vs₃ : List Val} :

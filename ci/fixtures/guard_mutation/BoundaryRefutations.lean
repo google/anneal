@@ -1033,4 +1033,22 @@ theorem positive_valid_ext_stub_v2_boundary :
       .error .unsupported :=
   ⟨rfl, rfl, rfl, rfl⟩
 
+/-- Guard `boundary_v2_fake_ptr_metadata_adt_enum_operand`: a payload enum
+aggregate that copies local `_2` mentions `_2`, so a fake metadata local
+read as a variant field is not mistaken for an unused one. -/
+theorem refute_boundary_v2_fake_ptr_metadata_adt_enum_operand :
+    rvalueMentionsLocalV2 2
+        (.aggregateAdtEnum .unit 0 [.copy { localId := 2, projection := [] }]) =
+      true :=
+  rfl
+
+/-- Guard `boundary_v2_fake_ptr_metadata_forbids_place_mention`: a
+`PlaceMention` of `*_2` evaluates the place, so it does not respect the fake
+metadata discipline for `_2`. -/
+theorem refute_boundary_v2_fake_ptr_metadata_forbids_place_mention :
+    stmtRespectsFakePtrMetadataLocalV2 [] 2
+        (.placeMention { localId := 2, projection := [.deref] }) =
+      false :=
+  rfl
+
 end GuardMutation

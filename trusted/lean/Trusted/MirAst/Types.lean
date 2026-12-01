@@ -241,6 +241,79 @@ structure StructLayout where
   alignLog2 : Nat
   fieldOffsets : List Nat
 
+/-- How a payload enum (`MirTy.adtEnum`) stores its variant, following
+`rustc_abi::Variants` and `TagEncoding`
+(`compiler/rustc_abi/src/lib.rs:1964-2000`, `rust-lang/rust`
+`f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`):
+
+> "pub enum TagEncoding<VariantIdx: Idx> {
+>     /// The tag directly stores the discriminant, but possibly with a
+>     /// smaller layout
+>     /// (so converting the tag to the discriminant can require sign
+>     /// extension).
+>     Direct,
+>     ...
+>     /// For a variant with variant index `i`, such that
+>     /// `i != untagged_variant`,
+>     /// the tag is set to
+>     /// `(i - niche_variants.start).wrapping_add(niche_start)`
+>     /// (this is wrapping arithmetic using the type of the niche field,
+>     ...
+>     Niche {
+>         untagged_variant: VariantIdx,
+>         ...
+>         niche_variants: RangeInclusive<VariantIdx>,
+>         ...
+>         niche_start: u128,
+>     },
+> }"
+
+- `.single` is `Variants::Single { index: 0 }` of a one-variant enum: no
+  tag is stored.
+- `.direct` is `Variants::Multiple` with `TagEncoding::Direct`.
+- `.niche untagged first last start` is `TagEncoding::Niche` with
+  `untagged_variant = untagged`, `niche_variants = first..=last`, and
+  `niche_start = start`. For it, "the discriminant and variant index of
+  each variant coincide". -/
+inductive AdtTagEncoding where
+  | single
+  | direct
+  | niche (untagged first last start : Nat)
+
+/-- Layout of a payload enum (`MirTy.adtEnum`), as `rustc`'s `layout_of`
+computes it for the enum (`LayoutData` with `Variants::Single` or
+`Variants::Multiple`), plus its discriminants:
+- `id` is the enum's nominal type-identity key (like `EnumTy.id`), and
+  `size` and `alignLog2` are `LayoutData::size` and the base-2 logarithm of
+  `LayoutData::align`;
+- `discrWidth`, `discrSigned`, and `discriminants` are as for `EnumTy`: the
+  `Ty::discriminant_ty` and each variant's `Discr.val` bit pattern
+  truncated to `discrWidth`, in declaration order;
+- `tagOffset` is the byte offset of `Variants::Multiple::tag_field`,
+  `tagWidth` and `tagSigned` the integer `tag.primitive().to_int_ty()`, and
+  `tagValidStart`/`tagValidEnd` the tag scalar's `WrappingRange`
+  (`start..=end`, wrapping when `end < start`);
+- `encoding` is the tag encoding.
+
+Each variant's fields are packed into one `.struct_` payload whose size and
+alignment are the enum's and whose field offsets are `rustc`'s offsets of
+the variant's fields within the enum; the tag sits in a gap of every tagged
+variant (`Trusted.MirSemantics.adtEnumHeadWfV2` and `adtVariantsWfV2`
+check this). -/
+structure AdtEnumLayout where
+  id : Nat
+  size : Nat
+  alignLog2 : Nat
+  discrWidth : IntWidth
+  discrSigned : Bool
+  discriminants : List Nat
+  tagOffset : Nat
+  tagWidth : IntWidth
+  tagSigned : Bool
+  tagValidStart : Nat
+  tagValidEnd : Nat
+  encoding : AdtTagEncoding
+
 /-- Structural MIR type descriptors carried directly by value in
 `Trusted.MirAst`.
 
@@ -370,6 +443,12 @@ Constructor correspondence:
   conditions at body admission; mutually recursive types are refused.
 - `.recSelf id` is the recursive occurrence of the enclosing `.recAdt id _`;
   `Trusted.MirSemantics.unfoldRecV2` replaces it by that closed term.
+- `.adtEnum layout variants` corresponds to an enum `TyKind::Adt(def, args)`
+  with `def.is_enum()` that has a variant with fields (Profile v2): a
+  crate-local non-generic enum, or `core::result::Result<T, E>` or
+  `core::option::Option<T>` (when `T` has no `.option` layout). `variants`
+  holds one `.struct_` per variant in declaration order, carrying the
+  variant's fields (none for a fieldless variant); see `AdtEnumLayout`.
 - `.unsupported` represents all other `TyKind` variants (`Float`,
   other `Adt`, `Foreign`, `Pat`, `FnDef`,
   `FnPtr`, `Dynamic`, `Closure`, `CoroutineClosure`, `Coroutine`, etc.), causing
@@ -397,6 +476,7 @@ inductive MirTy where
   | struct_ (layout : StructLayout) (fields : List MirTy)
   | recAdt (id : Nat) (defn : MirTy)
   | recSelf (id : Nat)
+  | adtEnum (layout : AdtEnumLayout) (variants : List MirTy)
   | unsupported
 
 /-- Return `true` when `ty` is an unsized dynamically-sized MIR type
@@ -441,6 +521,27 @@ noncomputable def StructLayout.beq (a b : StructLayout) : Bool :=
     Nat.beq a.alignLog2 b.alignLog2 &&
     natListBeq a.fieldOffsets b.fieldOffsets
 
+/-- Explicit structural equality on `AdtTagEncoding`. -/
+noncomputable def AdtTagEncoding.beq : AdtTagEncoding → AdtTagEncoding → Bool
+  | .single, .single => true
+  | .direct, .direct => true
+  | .niche u₁ f₁ l₁ s₁, .niche u₂ f₂ l₂ s₂ =>
+    Nat.beq u₁ u₂ && Nat.beq f₁ f₂ && Nat.beq l₁ l₂ && Nat.beq s₁ s₂
+  | _, _ => false
+
+/-- Explicit structural equality on `AdtEnumLayout`. -/
+noncomputable def AdtEnumLayout.beq (a b : AdtEnumLayout) : Bool :=
+  Nat.beq a.id b.id && Nat.beq a.size b.size &&
+    Nat.beq a.alignLog2 b.alignLog2 &&
+    IntWidth.beq a.discrWidth b.discrWidth &&
+    (a.discrSigned == b.discrSigned) &&
+    natListBeq a.discriminants b.discriminants &&
+    Nat.beq a.tagOffset b.tagOffset && IntWidth.beq a.tagWidth b.tagWidth &&
+    (a.tagSigned == b.tagSigned) &&
+    Nat.beq a.tagValidStart b.tagValidStart &&
+    Nat.beq a.tagValidEnd b.tagValidEnd &&
+    AdtTagEncoding.beq a.encoding b.encoding
+
 /-- Explicit structural equality on `EnumTy`. -/
 noncomputable def EnumTy.beq (a b : EnumTy) : Bool :=
   Nat.beq a.id b.id &&
@@ -475,6 +576,8 @@ mutual
       StructLayout.beq l₁ l₂ && MirTy.beqList fs₁ fs₂
     | .recAdt i₁ d₁, .recAdt i₂ d₂ => Nat.beq i₁ i₂ && MirTy.beq d₁ d₂
     | .recSelf i₁, .recSelf i₂ => Nat.beq i₁ i₂
+    | .adtEnum l₁ vs₁, .adtEnum l₂ vs₂ =>
+      AdtEnumLayout.beq l₁ l₂ && MirTy.beqList vs₁ vs₂
     | .unsupported, .unsupported => true
     | _, _ => false
 

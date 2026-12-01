@@ -137,8 +137,8 @@ theorem symVal_norm_ty? (v : SymVal) : (SymVal.norm v).ty? = v.ty? := by
         rw [symTree_ite_true hWf]
         rfl
     | ptr _ | slicePtr _ _ | char _ | ordering _ | unit | enumVal _ _
-    | tuple _ | array _ | bytes _ | rangeTo _ | rangeFrom _ | optionVal _
-    | range _ _ | boxPtr _ _ | vec _ _ _ => rfl
+    | adtVal _ _ | tuple _ | array _ | bytes _ | rangeTo _ | rangeFrom _
+    | optionVal _ | range _ _ | boxPtr _ _ | vec _ _ _ => rfl
 
 theorem symVal_norm_checkTy {v : SymVal} {ty : MirTy}
     (h : symValCheckTy v ty = true) :
@@ -263,7 +263,7 @@ private theorem liveUninitSlot_not_indirect (ty : MirTy) (mp : MemPlace) :
   | bool | int _ _ | char | ordering | unit | never | tuple _ | ref _ _
   | rawPtr _ _ | slice _ | str | array _ _ | rangeTo _ | rangeFrom _
   | option _ | range _ | box _ | vec _ | struct_ _ _ | recAdt _ _
-  | recSelf _ | unsupported =>
+  | recSelf _ | adtEnum _ _ | unsupported =>
     intro h; cases h
 
 private theorem localsHaveIndirect_initLocalsLoop (body : Body)
@@ -454,7 +454,7 @@ private theorem evalRvalue_preserves_noIndirect {tys : List MirTy}
   | aggregateArray _ _ | repeat_ _ _ _ | useRetag _ | aggregateRangeTo _ _
   | aggregateRangeFrom _ _ | unsupported | aggregateOption _ _ _
   | aggregateRange _ _ _ | aggregateStruct _ _
-  | aggregateOrdering _ => intro h; cases h
+  | aggregateOrdering _ | aggregateAdtEnum _ _ _ => intro h; cases h
   | use opnd =>
     dsimp only [evalRvalue]
     cases hOp : evalOperandToSlot tys ls entryMemory
@@ -590,9 +590,9 @@ private theorem evalRvalue_preserves_noIndirect {tys : List MirTy}
                         | none => intro h; cases h
                         | some _ => intro h; cases h; exact ⟨hNoInd, rfl⟩
                     | ptr _ | slicePtr _ _ | scalar _ | bool _ | char _
-                    | ordering _ | unit | tuple _ | array _ | bytes _
-                    | rangeTo _ | rangeFrom _ | optionVal _ | range _ _
-                    | boxPtr _ _ | vec _ _ _ => intro h; cases h
+                    | ordering _ | unit | adtVal _ _ | tuple _ | array _
+                    | bytes _ | rangeTo _ | rangeFrom _ | optionVal _
+                    | range _ _ | boxPtr _ _ | vec _ _ _ => intro h; cases h
                 | scalar _ _ =>
                   cases optV with
                   | none => intro h; cases h
@@ -610,9 +610,9 @@ private theorem evalRvalue_preserves_noIndirect {tys : List MirTy}
                         | none => intro h; cases h
                         | some _ => intro h; cases h; exact ⟨hNoInd, rfl⟩
                     | ptr _ | slicePtr _ _ | scalar _ | bool _ | char _
-                    | ordering _ | unit | tuple _ | array _ | bytes _
-                    | rangeTo _ | rangeFrom _ | optionVal _ | range _ _
-                    | boxPtr _ _ | vec _ _ _ => intro h; cases h
+                    | ordering _ | unit | adtVal _ _ | tuple _ | array _
+                    | bytes _ | rangeTo _ | rangeFrom _ | optionVal _
+                    | range _ _ | boxPtr _ _ | vec _ _ _ => intro h; cases h
             | ordering =>
               unfold evalOrderingDiscriminantOfVal
               cases optV with
@@ -621,13 +621,13 @@ private theorem evalRvalue_preserves_noIndirect {tys : List MirTy}
                 cases v0 with
                 | ordering _ => intro h; cases h; exact ⟨hNoInd, rfl⟩
                 | ptr _ | slicePtr _ _ | scalar _ | bool _ | char _ | unit
-                | enumVal _ _ | tuple _ | array _ | bytes _ | rangeTo _
-                | rangeFrom _ | optionVal _ | range _ _ | boxPtr _ _
-                | vec _ _ _ => intro h; cases h
+                | enumVal _ _ | adtVal _ _ | tuple _ | array _ | bytes _
+                | rangeTo _ | rangeFrom _ | optionVal _ | range _ _
+                | boxPtr _ _ | vec _ _ _ => intro h; cases h
             | bool | int _ _ | char | unit | never | tuple _ | ref _ _
             | rawPtr _ _ | slice _ | str | array _ _ | rangeTo _ | rangeFrom _
             | option _ | range _ | box _ | vec _ | struct_ _ _ | recAdt _ _
-            | recSelf _ | unsupported =>
+            | recSelf _ | adtEnum _ _ | unsupported =>
               intro h; cases h
 
 private theorem evalStatement_step_shape {body : Body} {f : FrameState}
@@ -638,7 +638,7 @@ private theorem evalStatement_step_shape {body : Body} {f : FrameState}
       f'.defId = f.defId ∧ f'.sysrootOp? = f.sysrootOp? ∧
       localsHaveIndirect f'.locals = false := by
   cases stmt with
-  | unsupported => intro h; cases h
+  | placeMention _ | unsupported => intro h; cases h
   | nop => intro h; cases h; exact ⟨_, rfl, rfl, rfl, hNoInd⟩
   | storageLive l =>
     dsimp only [evalStatement]
@@ -860,7 +860,7 @@ private theorem evalTerminator_meta_same (m : FrameMeta) (body : Body)
               | overflow op =>
                 cases op <;> cases hl <;> cases ps <;> cases unwind <;> rfl
           | ptr _ | slicePtr _ _ | scalar _ | char _ | ordering _ | unit
-          | enumVal _ _ | tuple _ | array _ | bytes _ | rangeTo _
+          | enumVal _ _ | adtVal _ _ | tuple _ | array _ | bytes _ | rangeTo _
           | rangeFrom _ | optionVal _ | range _ _ | boxPtr _ _ | vec _ _ _ =>
             rfl
   | goto _ | switchInt _ _ | unreachable | unwindResume | call _ _ _ _ _
@@ -918,9 +918,9 @@ private theorem evalTerminator_step_shape {body : Body} {bb : BasicBlock}
             | error _ => intro hTerm; cases hTerm
             | ok _ =>
               intro hTerm; cases hTerm; exact ⟨_, rfl, rfl, rfl, hNo1⟩
-          | ptr _ | slicePtr _ _ | ordering _ | unit | enumVal _ _ | tuple _
-          | array _ | bytes _ | rangeTo _ | rangeFrom _ | optionVal _
-          | range _ _ | boxPtr _ _ | vec _ _ _ =>
+          | ptr _ | slicePtr _ _ | ordering _ | unit | enumVal _ _
+          | adtVal _ _ | tuple _ | array _ | bytes _ | rangeTo _ | rangeFrom _
+          | optionVal _ | range _ _ | boxPtr _ _ | vec _ _ _ =>
             dsimp only
             cases targets.branches with
             | nil => intro hTerm; cases hTerm; exact ⟨_, rfl, rfl, rfl, hNo1⟩
@@ -959,7 +959,7 @@ private theorem evalTerminator_step_shape {body : Body} {bb : BasicBlock}
                 cases op <;> cases hl <;> cases ps <;> cases unwind <;>
                   (intro hTerm; cases hTerm)
           | ptr _ | slicePtr _ _ | scalar _ | char _ | ordering _ | unit
-          | enumVal _ _ | tuple _ | array _ | bytes _ | rangeTo _
+          | enumVal _ _ | adtVal _ _ | tuple _ | array _ | bytes _ | rangeTo _
           | rangeFrom _ | optionVal _ | range _ _ | boxPtr _ _ | vec _ _ _ =>
             intro hTerm; cases hTerm
   | unreachable | unwindResume | call _ _ _ _ _ | coreCall _ _ _ _ _
@@ -1487,7 +1487,7 @@ private theorem evalStatement_ne_done (body : Body) (f : FrameState)
     (stmt : StatementKind) (o : TerminalOut) :
     evalStatement body f entryMemory ⟨[]⟩ stmt ≠ .done o := by
   cases stmt with
-  | nop | unsupported => intro h; cases h
+  | nop | placeMention _ | unsupported => intro h; cases h
   | storageLive l =>
     dsimp only [evalStatement]
     cases Trusted.MirSemantics.getElem? body.locals l with
@@ -1576,7 +1576,7 @@ private theorem evalTerminator_ne_returned {body : Body} {bb : BasicBlock}
             cases evalCharSwitchBranches c targets.otherwise
                 targets.branches <;> (intro hC; cases hC)
           | ptr _ | slicePtr _ _ | ordering _ | unit | enumVal _ _
-          | tuple _ | array _ | bytes _ | rangeTo _ | rangeFrom _
+          | adtVal _ _ | tuple _ | array _ | bytes _ | rangeTo _ | rangeFrom _
           | optionVal _ | range _ _ | boxPtr _ _ | vec _ _ _ =>
             dsimp only
             cases targets.branches <;> (intro hC; cases hC)
@@ -1608,7 +1608,7 @@ private theorem evalTerminator_ne_returned {body : Body} {bb : BasicBlock}
                 cases op <;> cases hl <;> cases ps <;> cases unwind <;>
                   (intro hC; cases hC)
           | ptr _ | slicePtr _ _ | scalar _ | char _ | ordering _
-          | unit | enumVal _ _ | tuple _ | array _ | bytes _
+          | unit | enumVal _ _ | adtVal _ _ | tuple _ | array _ | bytes _
           | rangeTo _ | rangeFrom _ | optionVal _ | range _ _
           | boxPtr _ _ | vec _ _ _ => intro hC; cases hC
   | unreachable | unwindResume | call _ _ _ _ _ | coreCall _ _ _ _ _

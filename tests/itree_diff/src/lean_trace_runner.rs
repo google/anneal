@@ -1748,6 +1748,10 @@ partial def encodeBoundaryValBytes : Val → List (Option Nat)
   -- does not pin, and `[]` never matches a real (non-zero-sized) `Vec`/`Box`
   -- boundary slot.
   | .vec _ _ _ | .boxPtr _ _ => []
+  -- Fail closed: a payload enum's boundary bytes depend on its niche or tag
+  -- layout, which this encoder does not model, and `[]` never matches a real
+  -- (non-zero-sized) payload-enum boundary slot.
+  | .adtVal _ _ => []
   | .bytes bs =>
     bs.map (fun ab => match ab with | .init b _ => some b.toNat | .uninit => none)
 
@@ -1797,6 +1801,7 @@ partial def valRepr : Val → String
   | .optionVal none => "None"
   | .optionVal (some inner) => "Some(" ++ valRepr inner ++ ")"
   | .vec _ _ _ | .boxPtr _ _ => "<other>"
+  | .adtVal v p => "variant#" ++ toString v ++ "(" ++ valRepr p ++ ")"
   | _ => "<other>"
 
 partial def valToJson : Val → String
@@ -1822,7 +1827,8 @@ partial def valToJson : Val → String
       ++ ",\"tag_bytes\":" ++ toString tb ++ "}"
   | .tuple fs =>
     "{\"kind\":\"tuple\",\"fields\":[" ++ String.intercalate "," (fs.map valToJson) ++ "]}"
-  | .array _ | .range _ _ | .optionVal _ | .vec _ _ _ | .boxPtr _ _ => "{\"kind\":\"other\"}"
+  | .array _ | .range _ _ | .optionVal _ | .vec _ _ _ | .boxPtr _ _
+  | .adtVal _ _ => "{\"kind\":\"other\"}"
   | _ => "{\"kind\":\"other\"}"
 
 def resolveTuplePath : MirTy → List Nat → Option MirTy
@@ -1914,6 +1920,7 @@ partial def valEq : Val → Val → Bool
   | .boxPtr a la, .boxPtr b lb =>
     optNatEq a.allocId b.allocId && (a.offsetBytes == b.offsetBytes)
       && intWidthEq a.width b.width && (la == lb)
+  | .adtVal v1 p1, .adtVal v2 p2 => Nat.beq v1 v2 && valEq p1 p2
   | .bool a, .bool b => a == b
   | .char a, .char b => Nat.beq a.toNat b.toNat
   | .ordering a, .ordering b => ordEq a b
@@ -2171,7 +2178,7 @@ def rvalueHasDeref : Rvalue → Bool
   | .binaryOp _ l r => operandHasDeref l || operandHasDeref r
   | .discriminant p | .ref _ p | .addressOf _ p | .fakeAddressOf p => placeHasDeref p
   | .aggregateTuple ops | .aggregateArray _ ops => ops.any operandHasDeref
-  | .aggregateStruct _ ops => ops.any operandHasDeref
+  | .aggregateStruct _ ops | .aggregateAdtEnum _ _ ops => ops.any operandHasDeref
   | .aggregateOrdering _ => false
   | .unsupported => false
 

@@ -7271,12 +7271,12 @@ private theorem checkArgsMatchV2_slice_boxSlice_inv {args : List Val}
                           sLen, rfl, rfl, rfl⟩
               | scalar _ | bool _ | char _ | ordering _ | enumVal _ _ | unit
               | slicePtr _ _ | rangeTo _ | rangeFrom _ | vec _ _ _ | tuple _
-              | bytes _ | range _ _ | array _ => cases h1
+              | bytes _ | adtVal _ _ | range _ _ | array _ => cases h1
               | optionVal o => cases o <;> cases h1
               | boxPtr _ optL => cases optL <;> cases h1
             | scalar _ | bool _ | char _ | ordering _ | enumVal _ _ | unit
             | ptr _ | rangeTo _ | rangeFrom _ | vec _ _ _ | tuple _
-            | bytes _ | range _ _ | array _ => cases h0
+            | bytes _ | adtVal _ _ | range _ _ | array _ => cases h0
             | optionVal o => cases o <;> cases h0
             | boxPtr _ optL => cases optL <;> cases h0
 
@@ -7997,6 +7997,7 @@ private theorem readVec_inv {m : MemoryState} {p : PtrVal} {v : VecModel}
                       hO⟩
               | scalar _ | bool _ | char _ | ordering _ | enumVal _ _
               | unit | ptr _ | slicePtr _ _ | rangeTo _ | rangeFrom _
+              | adtVal _ _
               | boxPtr _ _ | tuple _ | bytes _ | range _ _ | optionVal _ | array _ => cases hR
 
 private theorem owned_u8_inv {m : MemoryState} {isMut : Bool} {bp : PtrVal}
@@ -9226,7 +9227,7 @@ private theorem checkArgsMatchV2_refMutVec_inv {args : List Val}
             | isize => exact ⟨⟨pAid, pOff, .isize⟩, rfl, rfl⟩
         | scalar _ | bool _ | char _ | ordering _ | enumVal _ _ | unit
         | slicePtr _ _ | rangeTo _ | rangeFrom _ | vec _ _ _ | tuple _
-        | bytes _ | range _ _ | array _ => cases h0
+        | bytes _ | adtVal _ _ | range _ _ | array _ => cases h0
         | optionVal o => cases o <;> cases h0
         | boxPtr _ optL => cases optL <;> cases h0
 

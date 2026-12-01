@@ -365,7 +365,7 @@ theorem evalStatement_step_inv {body : Body} {bb : BasicBlock}
             refine ⟨{ f with
                 stmtIdx := f.stmtIdx + 1, locals := localsAfterWrite },
               h_eq.symm, rfl, h_inv₂, h_pc' localsAfterWrite⟩
-  | unsupported => cases h_step
+  | placeMention _ | unsupported => cases h_step
 
 theorem evalTerminator_step_inv {body : Body} {bb : BasicBlock}
     {f : FrameState} {amem : MemoryState} {callerMem : CallerMemory}
@@ -441,7 +441,8 @@ theorem evalTerminator_step_inv {body : Body} {bb : BasicBlock}
                 | cases h_step)
       | scalar _ | char _ | unit | enumVal _ _ | tuple _ | ptr _ | slicePtr _ _
       | rangeTo _ | rangeFrom _ | bytes _ | array _ | ordering _ | optionVal _ | range _ _
-      | boxPtr _ _ | vec _ _ _ =>
+      | boxPtr _ _ | vec _ _ _
+      | adtVal _ _ =>
         cases h_step
   | switchInt discr targets =>
     dsimp only [evalTerminator] at h_step
@@ -480,6 +481,7 @@ theorem evalTerminator_step_inv {body : Body} {bb : BasicBlock}
         · injection h_step with h_eq
           refine ⟨_, h_eq.symm, rfl, h_inv₁, h_pc0 _ localsAfterDiscr⟩
       | unit | enumVal _ _ | tuple _ | array _ | ptr _ | slicePtr _ _ | vec _ _ _ | boxPtr _ _ | rangeTo _
+      | adtVal _ _
       | rangeFrom _ | range _ _ | optionVal _ | bytes _ | ordering _ =>
         dsimp only at h_step
         cases h_br : targets.branches with
@@ -784,6 +786,7 @@ theorem updateCacheLoop_rvalueCacheTouch (dstId : LocalId) (rv : Rvalue)
   | aggregateTuple _ | useRetag _ | aggregateRangeTo _ _
   | aggregateRangeFrom _ _ | aggregateArray _ _ | repeat_ _ _ _
   | aggregateOrdering _
+  | aggregateAdtEnum _ _ _
   | aggregateRange _ _ _ | aggregateOption _ _ _ | aggregateStruct _ _ =>
     change updateCacheLoop (fun _ => false) 0 (cacheTouch cache dstId) =
       cacheTouch cache dstId
@@ -1225,6 +1228,37 @@ private theorem step_evalStatement_ref_eq (rp : RefProg) (c : Choice)
                   let ⟨_, h_m₂⟩ := writePlace_slotsMatchTys h_inv₁ h_dty h_wp
                   refine ⟨slots', ?_, rfl⟩
                   rw [h_m₂, h_m₁]
+  | placeMention rp' =>
+    -- Profile v1 faults with `.unsupported`, and `toMiriStatement` lowers a
+    -- mention to the same sentinel as `.unsupported`.
+    dsimp only [decodeStmt] at h_st_dec
+    cases h_p : decodePlace rp.types rp' with
+    | none => rw [h_p] at h_st_dec; cases h_st_dec
+    | some _ =>
+      rw [h_p] at h_st_dec
+      injection h_st_dec with h_eq; subst h_eq
+      have h_ev := evalRvalueIntoPlace_ref_eq rp c ctx rbody body f.blockIdx
+        f.stmtIdx f.locals cache amem mem ctrl cm ⟨0, []⟩ ⟨0, []⟩ .unsupported
+        .unsupported h_bdec h_c_len
+        (Or.inr (by dsimp only [mirAssignStmtOk]; cases MirSemantics.getElem? body.locals 0 <;> rfl))
+        h_supp h_inv rfl rfl
+        (fun _ _ _ _ h => by cases h)
+        (fun _ _ _ h => by cases h)
+      have h_res :
+          res = Miri.Interpreter.MachineHooks.run
+            (Miri.Interpreter.evalRvalueIntoPlace
+              (Miri.Interpreter.ExecutionMachine.rvalueHooks (refExecCfg rp) refLimits)
+              c (toMiriRvalue rp.types .unsupported) (toMiriPlace ⟨0, []⟩)) st := rfl
+      rw [h_res]
+      dsimp only [evalStatement, Miri.Interpreter.MachineHooks.run, Miri.Interpreter.Call.run]
+      have h_pos : 0 < body.locals.length :=
+        Nat.lt_of_le_of_lt (Nat.zero_le _) (Nat.blt_eq.mp h_arg)
+      let ⟨ty₀, h_ty₀⟩ := mirGetElem?_some_of_lt h_pos
+      rw [h_ty₀] at h_ev
+      dsimp only [evalRvalue] at h_ev
+      let ⟨err, st', h_err, h_fk⟩ := h_ev
+      rw [h_err]
+      exact ⟨err, st', rfl, h_fk⟩
   | unsupported =>
     injection h_st_dec with h_eq; subst h_eq
     have h_ev := evalRvalueIntoPlace_ref_eq rp c ctx rbody body f.blockIdx
@@ -2848,7 +2882,7 @@ private theorem switchInt_forIn_char (rp : RefProg) (c : Choice)
           · rfl
         | scalar _ | ptr _ | slicePtr _ _ | vec _ _ _ | boxPtr _ _ | rangeTo _ | rangeFrom _ | range _ _
         | optionVal _ | bool _
-        | ordering _ | unit | enumVal _ _ | tuple _ | array _ | bytes _ =>
+        | ordering _ | unit | enumVal _ _ | tuple _ | array _ | bytes _ | adtVal _ _ =>
           exact False.elim h_cmp
 
 private theorem switchInt_forIn_pair (rp : RefProg) (c : Choice)
@@ -5008,6 +5042,11 @@ private theorem stmtHasStorageMarker_toMiriStatement (types : List MirTy)
   | storageLive id => cases h_dec; rfl
   | storageDead id => cases h_dec; rfl
   | nop => cases h_dec; rfl
+  | placeMention rp' =>
+    dsimp only [decodeStmt] at h_dec
+    cases h_p : decodePlace types rp' with
+    | none => rw [h_p] at h_dec; cases h_dec
+    | some _ => rw [h_p] at h_dec; cases h_dec; rfl
   | unsupported => cases h_dec; rfl
 
 private theorem alwaysLive_stmts_loop (types : List MirTy) (n : Nat) :
@@ -5078,7 +5117,7 @@ private theorem alwaysLive_stmts_loop (types : List MirTy) (n : Nat) :
             cases s with
             | storageLive id => cases h_m; exact Nat.blt_eq.mp h_all.1
             | storageDead id => cases h_m; exact Nat.blt_eq.mp h_all.1
-            | assign _ _ | nop | unsupported => cases h_m
+            | assign _ _ | nop | placeMention _ | unsupported => cases h_m
           have h_nge : ¬ (mkId ≥ n) := Nat.not_le_of_lt h_lt
           let ⟨acc', h_loop, h_cont⟩ :=
             alwaysLive_stmts_loop types n rrest srest (acc.push mkId) h_r h_all.2
@@ -5100,7 +5139,7 @@ private theorem alwaysLive_stmts_loop (types : List MirTy) (n : Nat) :
                 dsimp only [astStmtStorageMarker?] at h_m; injection h_m with h_id; subst h_id
                 dsimp only [MirSemantics.stmtHasStorageMarker]
                 exact Bool.eq_iff_iff.mpr (by simp [Nat.beq_eq, beq_iff_eq])
-              | assign _ _ | nop | unsupported => cases h_m
+              | assign _ _ | nop | placeMention _ | unsupported => cases h_m
             have h_push_c : (acc.push mkId).contains id = (acc.contains id || (mkId == id)) := by
               have h_iff : ((acc.push mkId).contains id = true) ↔
                   ((acc.contains id || (mkId == id)) = true) := by
@@ -10037,7 +10076,8 @@ private theorem updateCacheLoop_stepTouchesLocal_stmt (body : Body) (f : FrameSt
     (cache : List Bool) :
     updateCacheLoop (stepTouchesLocal body f) 0 cache = stmtCacheTouch stmt cache := by
   cases stmt with
-  | nop | storageLive _ | storageDead _ | unsupported =>
+  | nop | storageLive _ | storageDead _ | placeMention _
+  | unsupported =>
     have h_fn : stepTouchesLocal body f = fun _ => false := by
       funext idx; dsimp only [stepTouchesLocal]; rw [h_bb]; dsimp only; rw [h_st]
     rw [h_fn]; exact updateCacheLoop_false _ 0 cache (fun _ _ => rfl)
@@ -10352,7 +10392,8 @@ private theorem evalTerminator_done_aborted_of_ne_return {body : Body}
           exact evalAssertFailure_done_aborted h_ev
       | scalar _ | char _ | unit | enumVal _ _ | tuple _ | ptr _ | slicePtr _ _
       | rangeTo _ | rangeFrom _ | bytes _ | array _ | ordering _ | optionVal _ | range _ _
-      | boxPtr _ _ | vec _ _ _ =>
+      | boxPtr _ _ | vec _ _ _
+      | adtVal _ _ =>
         rw [h_v] at h_ev; dsimp only at h_ev; cases h_ev
   | switchInt discr targets =>
     dsimp only [evalTerminator] at h_ev
@@ -10376,9 +10417,10 @@ private theorem evalTerminator_done_aborted_of_ne_return {body : Body}
       | ptr _ | optionVal _ | range _ _ | boxPtr _ _ | vec _ _ _ => rw [h_v] at h_ev; dsimp only at h_ev; cases h_brs : targets.branches <;> rw [h_brs] at h_ev <;> dsimp only at h_ev <;> cases h_ev
       | ordering _ => rw [h_v] at h_ev; dsimp only at h_ev; cases h_brs : targets.branches <;> rw [h_brs] at h_ev <;> dsimp only at h_ev <;> cases h_ev
       | unit => rw [h_v] at h_ev; dsimp only at h_ev; cases h_brs : targets.branches <;> rw [h_brs] at h_ev <;> dsimp only at h_ev <;> cases h_ev
-      | enumVal _ _ => rw [h_v] at h_ev; dsimp only at h_ev; cases h_brs : targets.branches <;> rw [h_brs] at h_ev <;> dsimp only at h_ev <;> cases h_ev
+      | enumVal _ _ | adtVal _ _ => rw [h_v] at h_ev; dsimp only at h_ev; cases h_brs : targets.branches <;> rw [h_brs] at h_ev <;> dsimp only at h_ev <;> cases h_ev
       | tuple _ => rw [h_v] at h_ev; dsimp only at h_ev; cases h_brs : targets.branches <;> rw [h_brs] at h_ev <;> dsimp only at h_ev <;> cases h_ev
-      | bytes _ => rw [h_v] at h_ev; dsimp only at h_ev; cases h_brs : targets.branches <;> rw [h_brs] at h_ev <;> dsimp only at h_ev <;> cases h_ev
+      | bytes _
+       => rw [h_v] at h_ev; dsimp only at h_ev; cases h_brs : targets.branches <;> rw [h_brs] at h_ev <;> dsimp only at h_ev <;> cases h_ev
       | slicePtr _ _ => rw [h_v] at h_ev; dsimp only at h_ev; cases h_brs : targets.branches <;> rw [h_brs] at h_ev <;> dsimp only at h_ev <;> cases h_ev
       | rangeTo _ => rw [h_v] at h_ev; dsimp only at h_ev; cases h_brs : targets.branches <;> rw [h_brs] at h_ev <;> dsimp only at h_ev <;> cases h_ev
       | rangeFrom _ => rw [h_v] at h_ev; dsimp only at h_ev; cases h_brs : targets.branches <;> rw [h_brs] at h_ev <;> dsimp only at h_ev <;> cases h_ev

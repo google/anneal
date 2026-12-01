@@ -1213,7 +1213,7 @@ private theorem validEntryBool_eq_singleton {isU : Bool} {args : List Val}
         | bool b => exact ⟨b, rfl⟩
         | char _ | ordering _ | unit | ptr _ | bytes _ | slicePtr _ _
           | rangeTo _ | rangeFrom _ | array _ | range _ _ | optionVal _
-          | boxPtr _ _ | vec _ _ _ =>
+          | boxPtr _ _ | vec _ _ _ | adtVal _ _ =>
           cases hChk
         | scalar sv =>
           dsimp [checkVal, Val.ty?] at hChk

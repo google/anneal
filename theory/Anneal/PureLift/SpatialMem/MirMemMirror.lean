@@ -497,17 +497,17 @@ abbrev execIsAligned (a : Allocation) (offset alignLog2 : Nat) : Bool :=
         | .ref _ _ | .rawPtr _ _ | .slice _ | .str | .vec _ | .box _ | .array _ _
         | .rangeTo _ | .rangeFrom _ | .range _ | .option _ | .unsupported
         | .struct_ _ _
-        | .recAdt _ _ | .recSelf _ => none
+        | .recAdt _ _ | .recSelf _ | .adtEnum _ _ => none
       | .bool | .unit | .never | .char | .ordering | .enum _ | .tuple _
       | .ref _ _ | .rawPtr _ _ | .slice _ | .str | .vec _ | .box _ | .array _ _
       | .rangeTo _ | .rangeFrom _ | .range _ | .option _ | .unsupported
       | .struct_ _ _
-      | .recAdt _ _ | .recSelf _ => none
+      | .recAdt _ _ | .recSelf _ | .adtEnum _ _ => none
     | [] | [_] | _ :: _ :: _ :: _ => none
   | .ref _ _ | .rawPtr _ _ | .slice _ | .str | .array _ _ | .vec _ | .box _
   | .rangeTo _ | .rangeFrom _ | .range _ | .option _ | .unsupported
   | .struct_ _ _
-  | .recAdt _ _ | .recSelf _ => none
+  | .recAdt _ _ | .recSelf _ | .adtEnum _ _ => none
 
 /-- Computable mirror of `Trusted.MirSemantics.leBytesOfNat`. -/
 @[expose] def execLeBytesOfNat (n value : Nat) : List UInt8 :=
@@ -561,21 +561,21 @@ abbrev execIsAligned (a : Allocation) (offset alignLog2 : Nat) : Bool :=
           (fun b => AllocByte.init b none))
       | .ptr _ | .bool _ | .char _ | .ordering _ | .unit | .enumVal _ _ | .tuple _
       | .array _ | .slicePtr _ _ | .vec _ _ _ | .boxPtr _ _ | .rangeTo _ | .rangeFrom _ | .range _ _ | .optionVal _
-      | .bytes _ =>
+      | .bytes _ | .adtVal _ _ =>
         .error .unsupported
     | .bool =>
       match v with
       | .bool b => .ok [AllocByte.init (if b then 1 else 0) none]
       | .scalar _ | .ptr _ | .char _ | .ordering _ | .unit | .enumVal _ _ | .tuple _
       | .array _ | .slicePtr _ _ | .vec _ _ _ | .boxPtr _ _ | .rangeTo _ | .rangeFrom _ | .range _ _ | .optionVal _
-      | .bytes _ =>
+      | .bytes _ | .adtVal _ _ =>
         .error .unsupported
     | .char =>
       match v with
       | .char c => .ok ((execEncodeUInt endian 4 c.toNat).map (fun b => AllocByte.init b none))
       | .scalar _ | .ptr _ | .bool _ | .ordering _ | .unit | .enumVal _ _ | .tuple _
       | .array _ | .slicePtr _ _ | .vec _ _ _ | .boxPtr _ _ | .rangeTo _ | .rangeFrom _ | .range _ _ | .optionVal _
-      | .bytes _ =>
+      | .bytes _ | .adtVal _ _ =>
         .error .unsupported
     | .ordering =>
       match v with
@@ -584,14 +584,14 @@ abbrev execIsAligned (a : Allocation) (offset alignLog2 : Nat) : Bool :=
           (fun b => AllocByte.init b none))
       | .scalar _ | .ptr _ | .bool _ | .char _ | .unit | .enumVal _ _ | .tuple _
       | .array _ | .slicePtr _ _ | .vec _ _ _ | .boxPtr _ _ | .rangeTo _ | .rangeFrom _ | .range _ _ | .optionVal _
-      | .bytes _ =>
+      | .bytes _ | .adtVal _ _ =>
         .error .unsupported
     | .unit =>
       match v with
       | .unit => .ok []
       | .scalar _ | .ptr _ | .bool _ | .char _ | .ordering _ | .enumVal _ _ | .tuple _
       | .array _ | .slicePtr _ _ | .vec _ _ _ | .boxPtr _ _ | .rangeTo _ | .rangeFrom _ | .range _ _ | .optionVal _
-      | .bytes _ =>
+      | .bytes _ | .adtVal _ _ =>
         .error .unsupported
     | .enum ety =>
       match v with
@@ -606,7 +606,7 @@ abbrev execIsAligned (a : Allocation) (offset alignLog2 : Nat) : Bool :=
           | none => .error .unsupported
       | .scalar _ | .ptr _ | .bool _ | .char _ | .ordering _ | .unit | .tuple _
       | .array _ | .slicePtr _ _ | .vec _ _ _ | .boxPtr _ _ | .rangeTo _ | .rangeFrom _ | .range _ _ | .optionVal _
-      | .bytes _ =>
+      | .bytes _ | .adtVal _ _ =>
         .error .unsupported
     | .tuple fs =>
       match fs with
@@ -630,32 +630,32 @@ abbrev execIsAligned (a : Allocation) (offset alignLog2 : Nat) : Bool :=
                   | .scalar _ | .ptr _ | .char _ | .ordering _ | .unit | .enumVal _ _
                   | .tuple _ | .array _ | .slicePtr _ _ | .vec _ _ _ | .boxPtr _ _ | .rangeTo _ | .rangeFrom _
                   | .range _ _ | .optionVal _
-                  | .bytes _ =>
+                  | .bytes _ | .adtVal _ _ =>
                     .error .unsupported
                 | .ptr _ | .bool _ | .char _ | .ordering _ | .unit | .enumVal _ _ | .tuple _
                 | .array _ | .slicePtr _ _ | .vec _ _ _ | .boxPtr _ _ | .rangeTo _ | .rangeFrom _ | .range _ _
-                | .optionVal _ | .bytes _ =>
+                | .optionVal _ | .bytes _ | .adtVal _ _ =>
                   .error .unsupported
               | [] | [_] | _ :: _ :: _ :: _ => .error .unsupported
             | .scalar _ | .ptr _ | .bool _ | .char _ | .ordering _ | .unit | .enumVal _ _
             | .array _ | .slicePtr _ _ | .vec _ _ _ | .boxPtr _ _ | .rangeTo _ | .rangeFrom _ | .range _ _
-            | .optionVal _ | .bytes _ =>
+            | .optionVal _ | .bytes _ | .adtVal _ _ =>
               .error .unsupported
           | .int _ _ | .unit | .never | .char | .ordering | .enum _ | .tuple _
           | .ref _ _ | .rawPtr _ _ | .slice _ | .str | .vec _ | .box _ | .array _ _
           | .rangeTo _ | .rangeFrom _ | .range _ | .option _ | .unsupported
           | .struct_ _ _
-          | .recAdt _ _ | .recSelf _ => .error .unsupported
+          | .recAdt _ _ | .recSelf _ | .adtEnum _ _ => .error .unsupported
         | .bool | .unit | .never | .char | .ordering | .enum _ | .tuple _
         | .ref _ _ | .rawPtr _ _ | .slice _ | .str | .vec _ | .box _ | .array _ _
         | .rangeTo _ | .rangeFrom _ | .range _ | .option _ | .unsupported
         | .struct_ _ _
-        | .recAdt _ _ | .recSelf _ => .error .unsupported
+        | .recAdt _ _ | .recSelf _ | .adtEnum _ _ => .error .unsupported
       | [] | [_] | _ :: _ :: _ :: _ => .error .unsupported
     | .never | .ref _ _ | .rawPtr _ _ | .slice _ | .str | .vec _ | .box _ | .array _ _
     | .rangeTo _ | .rangeFrom _ | .range _ | .option _ | .unsupported
     | .struct_ _ _
-    | .recAdt _ _ | .recSelf _ => .error .unsupported
+    | .recAdt _ _ | .recSelf _ | .adtEnum _ _ => .error .unsupported
 
 /-- Non-overflow-pair layout arm of `execDecodeVal`. -/
 @[expose] def execDecodeValFallback (endian : TargetEndian) (ty : MirTy)
@@ -711,20 +711,20 @@ abbrev execIsAligned (a : Allocation) (offset alignLog2 : Nat) : Bool :=
         | .ref _ _ | .rawPtr _ _ | .slice _ | .str | .vec _ | .box _ | .array _ _
         | .rangeTo _ | .rangeFrom _ | .range _ | .option _ | .unsupported
         | .struct_ _ _
-        | .recAdt _ _ | .recSelf _ =>
+        | .recAdt _ _ | .recSelf _ | .adtEnum _ _ =>
           execDecodeValFallback endian ty bytes
       | .bool | .unit | .never | .char | .ordering | .enum _ | .tuple _
       | .ref _ _ | .rawPtr _ _ | .slice _ | .str | .vec _ | .box _ | .array _ _
       | .rangeTo _ | .rangeFrom _ | .range _ | .option _ | .unsupported
       | .struct_ _ _
-      | .recAdt _ _ | .recSelf _ =>
+      | .recAdt _ _ | .recSelf _ | .adtEnum _ _ =>
         execDecodeValFallback endian ty bytes
     | [] | [_] | _ :: _ :: _ :: _ => execDecodeValFallback endian ty bytes
   | .bool | .int _ _ | .unit | .char | .ordering | .enum _
   | .ref _ _ | .rawPtr _ _ | .slice _ | .str | .vec _ | .box _ | .array _ _
   | .rangeTo _ | .rangeFrom _ | .range _ | .option _ | .unsupported
   | .struct_ _ _
-  | .recAdt _ _ | .recSelf _ =>
+  | .recAdt _ _ | .recSelf _ | .adtEnum _ _ =>
     execDecodeValFallback endian ty bytes
 
 /-- Computable mirror of `Trusted.MirSemantics.loadIndirect`. -/
@@ -960,7 +960,7 @@ theorem execLayoutOfTy_eq (ty : MirTy) : execLayoutOfTy ty = layoutOfTy ty := by
   cases ty with
   | bool | unit | never | char | ordering | ref _ _ | rawPtr _ _ | slice _
   | str | array _ _ | vec _ | box _ | rangeTo _ | rangeFrom _ | range _ | option _
-  | unsupported | struct_ _ _ | recAdt _ _ | recSelf _ => rfl
+  | unsupported | struct_ _ _ | recAdt _ _ | recSelf _ | adtEnum _ _ => rfl
   | int w _ =>
     dsimp only [execLayoutOfTy, layoutOfTy]
     rw [execIntLayout_eq w]
@@ -992,11 +992,11 @@ theorem execLayoutOfTy_eq (ty : MirTy) : execLayoutOfTy ty = layoutOfTy ty := by
           | int _ _ | unit | never | char | ordering | enum _ | tuple _
           | ref _ _ | rawPtr _ _ | slice _ | str | vec _ | box _ | array _ _
           | rangeTo _ | rangeFrom _ | range _ | option _ | unsupported
-          | struct_ _ _ | recAdt _ _ | recSelf _ => cases r' <;> rfl
+          | struct_ _ _ | recAdt _ _ | recSelf _ | adtEnum _ _ => cases r' <;> rfl
       | bool | unit | never | char | ordering | enum _ | tuple _
       | ref _ _ | rawPtr _ _ | slice _ | str | array _ _ | vec _ | box _ | rangeTo _
       | rangeFrom _ | range _ | option _ | struct_ _ _
-      | recAdt _ _ | recSelf _
+      | recAdt _ _ | recSelf _ | adtEnum _ _
       | unsupported =>
         cases r with
         | nil => rfl
@@ -1068,7 +1068,7 @@ theorem execEncodeVal_eq (endian : TargetEndian) (ty : MirTy) (v : Val) :
         rw [execByteSize_eq w, execEncodeUInt_eq endian w.byteSize sv.bits.toNat]
       | ptr _ | bool _ | char _ | ordering _ | unit | enumVal _ _ | tuple _
       | array _ | slicePtr _ _ | rangeTo _ | rangeFrom _ | range _ _ | optionVal _ | vec _ _ _
-      | boxPtr _ _ | bytes _ => rfl
+      | boxPtr _ _ | bytes _ | adtVal _ _ => rfl
     | bool =>
       dsimp only
       cases v <;> rfl
@@ -1080,7 +1080,7 @@ theorem execEncodeVal_eq (endian : TargetEndian) (ty : MirTy) (v : Val) :
         rw [execEncodeUInt_eq endian 4 c.toNat]
       | scalar _ | ptr _ | bool _ | ordering _ | unit | enumVal _ _ | tuple _
       | array _ | slicePtr _ _ | rangeTo _ | rangeFrom _ | range _ _ | optionVal _ | vec _ _ _
-      | boxPtr _ _ | bytes _ => rfl
+      | boxPtr _ _ | bytes _ | adtVal _ _ => rfl
     | ordering =>
       dsimp only
       cases v with
@@ -1090,7 +1090,7 @@ theorem execEncodeVal_eq (endian : TargetEndian) (ty : MirTy) (v : Val) :
           execEncodeUInt_eq endian 1 (orderingTagBits ord)]
       | scalar _ | ptr _ | bool _ | char _ | unit | enumVal _ _ | tuple _
       | array _ | slicePtr _ _ | rangeTo _ | rangeFrom _ | range _ _ | optionVal _ | vec _ _ _
-      | boxPtr _ _ | bytes _ => rfl
+      | boxPtr _ _ | bytes _ | adtVal _ _ => rfl
     | unit =>
       dsimp only
       cases v <;> rfl
@@ -1114,7 +1114,7 @@ theorem execEncodeVal_eq (endian : TargetEndian) (ty : MirTy) (v : Val) :
             rw [execByteSize_eq tagW, execEncodeUInt_eq endian tagW.byteSize disc]
       | scalar _ | ptr _ | bool _ | char _ | ordering _ | unit | tuple _
       | array _ | slicePtr _ _ | rangeTo _ | rangeFrom _ | range _ _ | optionVal _ | vec _ _ _
-      | boxPtr _ _ | bytes _ => rfl
+      | boxPtr _ _ | bytes _ | adtVal _ _ => rfl
     | tuple fs =>
       dsimp only
       cases fs with
@@ -1151,29 +1151,29 @@ theorem execEncodeVal_eq (endian : TargetEndian) (ty : MirTy) (v : Val) :
                         | scalar _ | ptr _ | char _ | ordering _ | unit | enumVal _ _
                         | tuple _ | array _ | slicePtr _ _ | vec _ _ _ | boxPtr _ _ | rangeTo _
                         | rangeFrom _ | range _ _
-                        | optionVal _ | bytes _ =>
+                        | optionVal _ | bytes _ | adtVal _ _ =>
                           dsimp only
                           cases vr' <;> rfl
                     | ptr _ | bool _ | char _ | ordering _ | unit | enumVal _ _ | tuple _
                     | array _ | slicePtr _ _ | vec _ _ _ | boxPtr _ _ | rangeTo _ | rangeFrom _ | range _ _ | optionVal _
-                    | bytes _ =>
+                    | bytes _ | adtVal _ _ =>
                       dsimp only
                       cases vr with
                       | nil => rfl
                       | cons _ vr' => cases vr' <;> rfl
                 | scalar _ | ptr _ | bool _ | char _ | ordering _ | unit | enumVal _ _
                 | array _ | slicePtr _ _ | vec _ _ _ | boxPtr _ _ | rangeTo _ | rangeFrom _ | range _ _ | optionVal _
-                | bytes _ => rfl
+                | bytes _ | adtVal _ _ => rfl
               | cons _ _ => dsimp only
             | int _ _ | unit | never | char | ordering | enum _ | tuple _
             | ref _ _ | rawPtr _ _ | slice _ | str | vec _ | box _ | array _ _
             | rangeTo _ | rangeFrom _ | range _ | option _ | unsupported
-            | struct_ _ _ | recAdt _ _ | recSelf _ =>
+            | struct_ _ _ | recAdt _ _ | recSelf _ | adtEnum _ _ =>
               dsimp only; cases r' <;> cases v <;> rfl
         | bool | unit | never | char | ordering | enum _ | tuple _
         | ref _ _ | rawPtr _ _ | slice _ | str | array _ _ | vec _ | box _ | rangeTo _
         | rangeFrom _ | range _ | option _ | struct_ _ _
-        | recAdt _ _ | recSelf _
+        | recAdt _ _ | recSelf _ | adtEnum _ _
         | unsupported =>
           dsimp only
           cases r with
@@ -1181,7 +1181,7 @@ theorem execEncodeVal_eq (endian : TargetEndian) (ty : MirTy) (v : Val) :
           | cons _ r' => cases r' <;> cases v <;> rfl
     | never | ref _ _ | rawPtr _ _ | slice _ | str | array _ _ | vec _ | box _
     | rangeTo _ | rangeFrom _ | range _ | option _ | struct_ _ _
-    | recAdt _ _ | recSelf _
+    | recAdt _ _ | recSelf _ | adtEnum _ _
     | unsupported =>
       dsimp only
 
@@ -1232,7 +1232,7 @@ theorem execDecodeVal_eq (endian : TargetEndian) (ty : MirTy) (bytes : List Allo
   | never => rfl
   | bool | int _ _ | unit | char | ordering | enum _ | ref _ _ | rawPtr _ _
   | slice _ | vec _ | box _ | str | array _ _ | rangeTo _ | rangeFrom _ | range _
-  | option _ | unsupported | struct_ _ _ | recAdt _ _ | recSelf _ =>
+  | option _ | unsupported | struct_ _ _ | recAdt _ _ | recSelf _ | adtEnum _ _ =>
     dsimp only [execDecodeVal, decodeVal]
     apply execDecodeVal_layout_arm_eq
   | tuple fs =>
@@ -1283,7 +1283,7 @@ theorem execDecodeVal_eq (endian : TargetEndian) (ty : MirTy) (bytes : List Allo
           | int _ _ | unit | never | char | ordering | enum _ | tuple _
           | ref _ _ | rawPtr _ _ | slice _ | str | array _ _ | vec _ | box _
           | rangeTo _ | rangeFrom _ | range _ | option _ | struct_ _ _
-          | recAdt _ _ | recSelf _
+          | recAdt _ _ | recSelf _ | adtEnum _ _
           | unsupported =>
             cases r' with
             | nil =>
@@ -1295,7 +1295,7 @@ theorem execDecodeVal_eq (endian : TargetEndian) (ty : MirTy) (bytes : List Allo
       | bool | unit | never | char | ordering | enum _ | tuple _
       | ref _ _ | rawPtr _ _ | slice _ | str | array _ _ | vec _ | box _ | rangeTo _
       | rangeFrom _ | range _ | option _ | struct_ _ _
-      | recAdt _ _ | recSelf _
+      | recAdt _ _ | recSelf _ | adtEnum _ _
       | unsupported =>
         cases r with
         | nil =>

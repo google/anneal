@@ -330,7 +330,7 @@ noncomputable def translateStmt (bodyLocals : List MirTy) :
   | .storageLive id => .storageLive id
   | .storageDead id => .storageDead id
   | .nop => .placeMention (.local 0)
-  | .unsupported => .placeMention (.local 0)
+  | .placeMention _ | .unsupported => .placeMention (.local 0)
 
 /-- Translate `SwitchTargets` branch entries for integer discriminant `(w, s)`,
 shifting target basic-block indices by `+ 1` past the `initBlock`. -/
@@ -642,7 +642,7 @@ noncomputable def stmtAdmitted (exact : Bool) (argCount : Nat)
       match Trusted.MirSemantics.getElem? bodyLocals dst.localId with
       | none => false
       | some dstTy => rvalueAdmitted exact bodyLocals dstTy rv
-  | .unsupported => false
+  | .placeMention _ | .unsupported => false
 
 /-- Check that all branch targets in `branches` are in-bounds basic blocks and
 all case keys are well-formed for `discrTy`. -/
@@ -776,7 +776,7 @@ theorem constAdmitted_of_exact (c : ConstOperand)
     | bool | int _ _ | unit | never | ordering | enum _ | ref _ _
     | rawPtr _ _ | slice _ | str | array _ _ | range _ | rangeTo _ | rangeFrom _
     | option _ | tuple _ | vec _ | box _ | unsupported | struct_ _ _
-    | recAdt _ _ | recSelf _ =>
+    | recAdt _ _ | recSelf _ | adtEnum _ _ =>
       cases lit <;> exact h
 
 /-- Every exact-admitted operand is forward-admitted. -/
@@ -857,7 +857,7 @@ theorem rvalueAdmitted_of_exact (bodyLocals : List MirTy) (dstTy : MirTy)
   | aggregateTuple _ | aggregateArray _ _ | repeat_ _ _ _
   | aggregateRange _ _ _ | aggregateRangeTo _ _ | aggregateRangeFrom _ _
   | aggregateOption _ _ _ | unsupported | aggregateStruct _ _
-  | aggregateOrdering _ =>
+  | aggregateOrdering _ | aggregateAdtEnum _ _ _ =>
     cases h
 
 /-- Every exact-admitted statement is forward-admitted. -/
@@ -869,7 +869,7 @@ theorem stmtAdmitted_of_exact (argCount : Nat) (bodyLocals : List MirTy)
   | nop => exact h
   | storageLive _ => exact h
   | storageDead _ => exact h
-  | unsupported => cases h
+  | placeMention _ | unsupported => cases h
   | assign dst rv =>
     dsimp only [stmtAdmitted] at h; dsimp only [stmtAdmitted]
     cases hp : dst.projection.isEmpty with
@@ -1476,7 +1476,7 @@ theorem translateConst_variantWF (c : ConstOperand)
                   exact mrType_beq_emptySizedTy_self tagW.byteSize tagW.byteSize
     | never | ref _ _ | rawPtr _ _ | slice _ | str | array _ _ | range _ | rangeTo _
     | rangeFrom _ | option _ | tuple _ | vec _ | box _ | unsupported
-    | struct_ _ _ | recAdt _ _ | recSelf _ =>
+    | struct_ _ _ | recAdt _ _ | recSelf _ | adtEnum _ _ =>
       cases lit <;> cases hadm
 
 theorem translateOperand_variantWF (bodyLocals : List MirTy) (opnd : Operand)
@@ -1517,7 +1517,7 @@ theorem translateRvalue_variantWF (bodyLocals : List MirTy) (dstTy : MirTy)
           | int _ _ | unit | never | char | ordering | enum _ | ref _ _
           | rawPtr _ _ | slice _ | str | array _ _ | range _ | rangeTo _ | rangeFrom _
           | option _ | tuple _ | vec _ | box _ | unsupported
-          | struct_ _ _ | recAdt _ _ | recSelf _ => exact hw
+          | struct_ _ _ | recAdt _ _ | recSelf _ | adtEnum _ _ => exact hw
       | neg =>
         cases operandTy? bodyLocals opnd with
         | none => exact hw
@@ -1527,7 +1527,7 @@ theorem translateRvalue_variantWF (bodyLocals : List MirTy) (dstTy : MirTy)
           | bool | unit | never | char | ordering | enum _ | ref _ _
           | rawPtr _ _ | slice _ | str | array _ _ | range _ | rangeTo _ | rangeFrom _
           | option _ | tuple _ | vec _ | box _ | unsupported
-          | struct_ _ _ | recAdt _ _ | recSelf _ => exact hw
+          | struct_ _ _ | recAdt _ _ | recSelf _ | adtEnum _ _ => exact hw
   | binaryOp op lhs rhs =>
     dsimp only [rvalueAdmitted] at hadm
     cases hl : operandAdmitted false bodyLocals lhs with
@@ -1552,7 +1552,7 @@ theorem translateRvalue_variantWF (bodyLocals : List MirTy) (dstTy : MirTy)
           | unit | never | ordering | enum _ | ref _ _ | rawPtr _ _
           | slice _ | str | array _ _ | range _ | rangeTo _ | rangeFrom _ | option _
           | tuple _ | vec _ | box _ | unsupported | struct_ _ _ | recAdt _ _
-          | recSelf _ =>
+          | recSelf _ | adtEnum _ _ =>
             exact hlw
   | cast kind opnd castTy =>
     cases kind with
@@ -1578,7 +1578,7 @@ theorem translateRvalue_variantWF (bodyLocals : List MirTy) (dstTy : MirTy)
   | useRetag _ | ref _ _ | addressOf _ _ | fakeAddressOf _
   | aggregateTuple _ | aggregateArray _ _ | repeat_ _ _ _
   | aggregateRange _ _ _ | aggregateRangeTo _ _ | aggregateRangeFrom _ _
-  | aggregateOption _ _ _ | unsupported =>
+  | aggregateOption _ _ _ | aggregateAdtEnum _ _ _ | unsupported =>
     cases hadm
 
 theorem translateStmt_wf (body : Body) (stmt : StatementKind)
@@ -1594,7 +1594,7 @@ theorem translateStmt_wf (body : Body) (stmt : StatementKind)
     dsimp only [translateStmt, mrStmtWellFormed, mrPlaceWellFormed]
     rw [hlen]
     exact nat_blt_of_lt_tr h0
-  | unsupported => cases hadm
+  | placeMention _ | unsupported => cases hadm
   | storageLive id =>
     dsimp only [stmtAdmitted] at hadm
     dsimp only [translateStmt, mrStmtWellFormed]
@@ -1930,7 +1930,7 @@ theorem minirust_admitted_prog_wellFormed {p : Program} {q : Query}
                                     | range _ | rangeTo _ | rangeFrom _
                                     | option _ | tuple _ | vec _ | box _
                                     | unsupported | struct_ _ _ | recAdt _ _
-                                    | recSelf _ =>
+                                    | recSelf _ | adtEnum _ _ =>
                                       cases hbb
                             | unwindResume => rw [htm] at hbb; cases hbb
                             | assert _ _ _ _ _ => rw [htm] at hbb; cases hbb

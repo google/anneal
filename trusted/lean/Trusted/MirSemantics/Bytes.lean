@@ -538,6 +538,133 @@ noncomputable def decodeVecHandleV2 (endian : TargetEndian)
         (UInt64.ofNat (decodeUInt endian lRaw)))
   | _, _, _, _ => none
 
+/-! ### Payload enum tags (`MirTy.adtEnum`) -/
+
+/-- `(tag - start) mod tagMod` for `tag, start < tagMod`, the niche-relative
+variant index of `read_discriminant`
+("`variant_index_relative = tag_val - niche_start_val`" in the tag's machine
+arithmetic). It avoids `Nat.mod` so that it reduces by `rfl` on concrete
+tags. -/
+noncomputable def adtNicheRelV2 (tagMod start tag : Nat) : Nat :=
+  if Nat.ble start tag then tag - start else tag + tagMod - start
+
+/-- Whether any byte of `bytes` carries provenance. -/
+noncomputable def anyByteHasProv : List AllocByte → Bool
+  | [] => false
+  | .init _ (some _) :: _ => true
+  | _ :: rest => anyByteHasProv rest
+
+/-- The variant that the bytes of a payload enum with layout `l` hold, read
+from its tag as `read_discriminant` does
+(`compiler/rustc_const_eval/src/interpret/discriminant.rs:105-207`,
+`rust-lang/rust` `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`), or `.ok none`
+for an invalid tag, which the caller faults on with `.undefined`
+(`throw_ub!(InvalidTag(..))`):
+- `.single` holds variant 0 and reads no tag.
+- An uninitialized tag is invalid.
+- A tag with provenance on every byte is a pointer: for the niche `{0}` of
+  a single niche variant it holds the untagged variant (a pointer with
+  provenance is not null; rustc: "The niche must be just 0, and the ptr not
+  null, then we know this is okay. Everything else, we conservatively
+  reject."), and otherwise it is `.unsupported`, as is a tag with
+  provenance on only some bytes.
+- `.direct`: the tag must be in its valid range ("Ensure the tag is in its
+  layout range") and, cast to the discriminant type, equal a variant's
+  discriminant.
+- `.niche u first last start`: `rel = (tag - start) mod 2^tagWidth`. If
+  `rel <= last - first`, the variant is `first + rel`, unless that is `u`
+  ("The untagged variant can be in the niche range, but even then it is not
+  a valid encoding"). Otherwise the tag must be in its valid range, and the
+  variant is `u`. -/
+noncomputable def adtDecodeVariantV2 (endian : TargetEndian)
+    (l : AdtEnumLayout) (bytes : List AllocByte) :
+    Except FaultKind (Option Nat) :=
+  match l.encoding with
+  | .single => .ok (some 0)
+  | enc =>
+    let tagBytes := (bytes.drop l.tagOffset).take l.tagWidth.byteSize
+    let tagMod := Nat.pow 2 l.tagWidth.bitWidth
+    match initBytes? tagBytes with
+    | none => .ok none
+    | some raw =>
+      if anyByteHasProv tagBytes then
+        match readPtrProv? tagBytes, enc with
+        | some (some _), .niche u first last start =>
+          if IntWidth.beq l.tagWidth .isize && Nat.beq start 0 &&
+              Nat.beq first last then
+            .ok (some u)
+          else .error .unsupported
+        | _, _ => .error .unsupported
+      else
+        let tag := decodeUInt endian raw
+        let inRange := inWrappingRangeV2 l.tagValidStart l.tagValidEnd tag
+        match enc with
+        | .niche u first last start =>
+          if Nat.ble (adtNicheRelV2 tagMod start tag) (last - first) then
+            if Nat.beq (first + adtNicheRelV2 tagMod start tag) u then .ok none
+            else .ok (some (first + adtNicheRelV2 tagMod start tag))
+          else if inRange then .ok (some u)
+          else .ok none
+        | _ =>
+          if !inRange then
+            .ok none
+          else
+            .ok (findDiscrVariant?
+              (tagBitsToDiscrBits l.tagWidth l.tagSigned l.discrWidth
+                (BitVec.ofNat 128 tag))
+              l.discriminants)
+
+/-- The tag value that variant `v` of a payload enum with layout `l` writes
+(`write_discriminant`): the discriminant truncated to the tag for
+`.direct`, and `(v - first + start) mod 2^tagWidth` for a niche variant
+`first <= v <= last` of `.niche u first last start` (`v - first` and
+`start` are each below `2^tagWidth`, `adtEnumHeadWfV2`, so one subtraction
+reduces the sum). Untagged variants (`adtVariantTaggedV2`) and niche
+variants outside `first..=last`, which `rustc` cannot represent, have
+none. -/
+noncomputable def adtTagValueV2 (l : AdtEnumLayout) (v : Nat) : Option Nat :=
+  match l.encoding with
+  | .single => none
+  | .direct =>
+    match getElem? l.discriminants v with
+    | some d =>
+      some (truncateBits l.tagWidth (BitVec.ofNat 128 d)).toNat
+    | none => none
+  | .niche u first last start =>
+    if Nat.beq v u || Nat.blt v first || Nat.blt last v then none
+    else if Nat.blt (v - first + start) (Nat.pow 2 l.tagWidth.bitWidth) then
+      some (v - first + start)
+    else
+      some (v - first + start - Nat.pow 2 l.tagWidth.bitWidth)
+
+/-- Finish encoding variant `v` of a payload enum with layout `l` from the
+encoding `buf` of its payload struct: write the tag of a tagged variant
+(`adtTagValueV2`) at `l.tagOffset`, then require that the bytes read back
+as variant `v` (`adtDecodeVariantV2`), else `.unsupported`. For the
+untagged variant of a niche enum, which writes no tag, the check is what
+keeps its payload's bytes at the tag out of the niche and inside the tag's
+valid range, initialized, and free of provenance unless the niche is a
+pointer's `{0}`. -/
+noncomputable def adtFinishEncodeV2 (endian : TargetEndian)
+    (l : AdtEnumLayout) (v : Nat) (buf : List AllocByte) :
+    Except FaultKind (List AllocByte) :=
+  let tagged : Option (List AllocByte) :=
+    if adtVariantTaggedV2 l v then
+      match adtTagValueV2 l v with
+      | none => none
+      | some t =>
+        overwriteBytesAt buf l.tagOffset
+          ((encodeUInt endian l.tagWidth.byteSize t).map
+            (fun b => AllocByte.init b none))
+    else
+      some buf
+  match tagged with
+  | none => .error .unsupported
+  | some bytes =>
+    match adtDecodeVariantV2 endian l bytes with
+    | .ok (some w) => if Nat.beq w v then .ok bytes else .error .unsupported
+    | _ => .error .unsupported
+
 mutual
   /-- Profile v2 byte encoder: encodes fixed-size arrays `[T; N]`, thin/wide
   pointers (preserving `allocId` provenance on the pointer bytes),
@@ -706,6 +833,15 @@ mutual
           encodeStructFieldsV2 endian (List.replicate l.size .uninit)
             l.fieldOffsets fs vs
       | .recAdt _ defn, v => encodeValV2 endian defn v
+      -- A payload enum encodes its variant's payload struct, then its tag
+      -- (`adtFinishEncodeV2`).
+      | .adtEnum l vs, .adtVal i p =>
+        match layoutOfTyV2 (.adtEnum l vs) with
+        | none => .error .unsupported
+        | some _ =>
+          match encodeValNthV2 endian p i vs with
+          | .error k => .error k
+          | .ok buf => adtFinishEncodeV2 endian l i buf
       | _, _ => encodeVal endian ty v
 
   /-- Write the encodings of struct field values `vs` of types `tys` into
@@ -722,6 +858,13 @@ mutual
         | none => .error .unsupported
         | some buf' => encodeStructFieldsV2 endian buf' offs tys vs
     | _, _, _ => .error .unsupported
+
+  /-- `encodeValV2` of `p` at element `i` of `tys`. -/
+  noncomputable def encodeValNthV2 (endian : TargetEndian) (p : Val) :
+      Nat → List MirTy → Except FaultKind (List AllocByte)
+    | _, [] => .error .unsupported
+    | 0, t :: _ => encodeValV2 endian t p
+    | i + 1, _ :: ts => encodeValNthV2 endian p i ts
 end
 
 /-- Helper for `decodeValV2` on `.rawPtr` and `.ref` types (thin/wide pointers
@@ -948,6 +1091,23 @@ mutual
           | .ok (some vs) => .ok (some (.tuple vs))
     | .recAdt _ defn, bytes => decodeValV2 endian defn bytes
     | .recSelf _, _ => .error .unsupported
+    -- A payload enum reads its variant from its tag (`adtDecodeVariantV2`),
+    -- then that variant's payload struct from the same bytes.
+    | .adtEnum l vs, bytes =>
+      match layoutOfTyV2 (.adtEnum l vs) with
+      | none => .error .unsupported
+      | some lay =>
+        if !Nat.beq bytes.length lay.size then
+          .error .unsupported
+        else
+          match adtDecodeVariantV2 endian l bytes with
+          | .error k => .error k
+          | .ok none => .ok none
+          | .ok (some i) =>
+            match decodeValNthV2 endian bytes i vs with
+            | .error k => .error k
+            | .ok none => .ok none
+            | .ok (some p) => .ok (some (.adtVal i p))
     | ty, bytes => decodeVal endian ty bytes
 
   /-- Decode struct fields of types `tys` at offsets `offs` from the struct
@@ -968,6 +1128,14 @@ mutual
         | _, .ok none => .ok none
         | .ok (some v), .ok (some vs) => .ok (some (v :: vs))
     | _, _ => .error .unsupported
+
+  /-- `decodeValV2` of `bytes` at element `i` of `tys`. -/
+  noncomputable def decodeValNthV2 (endian : TargetEndian)
+      (bytes : List AllocByte) :
+      Nat → List MirTy → Except FaultKind (Option Val)
+    | _, [] => .error .unsupported
+    | 0, t :: _ => decodeValV2 endian t bytes
+    | i + 1, _ :: ts => decodeValNthV2 endian bytes i ts
 end
 
 /-- Profile v2 typed load from `place` in `mem`. -/
@@ -1349,9 +1517,12 @@ mutual
           recAllValsV2
             (fun vis' v => recOwnedWalkV2 m isMut heapRec self vis' elem v)
             vis vs
+    | vis, .adtEnum _ vs, .adtVal i p =>
+      recOwnedWalkNthV2 m isMut heapRec self vis p i vs
     | _, .recSelf _, _ => .error .unsupported
     | _, .vec _, _ | _, .box _, _ | _, .struct_ _ _, _ | _, .tuple _, _
-    | _, .option _, _ | _, .array _ _, _ => .error .undefined
+    | _, .option _, _ | _, .array _ _, _ | _, .adtEnum _ _, _ =>
+      .error .undefined
     | vis, _, _ => .ok vis
 
   noncomputable def recOwnedWalkListV2 (m : MemoryState) (isMut : Bool)
@@ -1364,6 +1535,15 @@ mutual
       | .error k => .error k
       | .ok vis' => recOwnedWalkListV2 m isMut heapRec self vis' ts vs
     | _, _, _ => .error .undefined
+
+  /-- `recOwnedWalkV2` of the payload `p` at variant `i` of `vs`. -/
+  noncomputable def recOwnedWalkNthV2 (m : MemoryState) (isMut : Bool)
+      (heapRec : List AllocId → MirTy → Val → Except FaultKind (List AllocId))
+      (self : Option (Nat × MirTy)) (vis : List AllocId) (p : Val) :
+      Nat → List MirTy → Except FaultKind (List AllocId)
+    | _, [] => .error .undefined
+    | 0, t :: _ => recOwnedWalkV2 m isMut heapRec self vis t p
+    | i + 1, _ :: ts => recOwnedWalkNthV2 m isMut heapRec self vis p i ts
 end
 
 /-- The recursive validity walk with heap fuel `fuel` (structural on `fuel`;
@@ -1483,46 +1663,71 @@ noncomputable def collectValSpansV2
   | [] => []
   | v :: vs => f v ++ collectValSpansV2 f vs
 
+/-- Close a handle element type against an optional enclosing `.recAdt`
+binder for top-level owned-buffer span collection. -/
+noncomputable def ownedHandleCloseTyV2 (self : Option (Nat × MirTy))
+    (t : MirTy) : MirTy :=
+  match self with
+  | some (j, defn) => substRecSelfV2 j (.recAdt j defn) t
+  | none => t
+
 mutual
-  /-- Top-level owned-buffer access spans inside the body `t` of an enclosing
-  self-recursive binder `.recAdt j defn`, resolving back edges `.recSelf j` to
-  `.recAdt j defn`. -/
-  noncomputable def ownedHandleRecAccessSpans (j : Nat) (defn : MirTy) :
+  /-- Top-level owned-buffer access spans inside `t`, resolving back edges
+  `.recSelf j` to `.recAdt j defn` when inside `self = some (j, defn)`. -/
+  noncomputable def ownedHandleWalkAccessSpans (self : Option (Nat × MirTy)) :
       MirTy → Val → List (Bool × AllocId × Nat × Nat)
     | .vec elem, .vec p cap _ =>
-      ownedBufAccessSpans (substRecSelfV2 j (.recAdt j defn) elem) p cap
+      ownedBufAccessSpans (ownedHandleCloseTyV2 self elem) p cap
     | .box (.slice elem), .boxPtr p (some len) =>
-      ownedBufAccessSpans (substRecSelfV2 j (.recAdt j defn) elem) p len
+      ownedBufAccessSpans (ownedHandleCloseTyV2 self elem) p len
     | .box pt, .boxPtr p none =>
-      ownedBufAccessSpans (substRecSelfV2 j (.recAdt j defn) pt) p 1
+      ownedBufAccessSpans (ownedHandleCloseTyV2 self pt) p 1
     | .option inner, .optionVal (some innerV) =>
-      ownedHandleRecAccessSpans j defn inner innerV
+      ownedHandleWalkAccessSpans self inner innerV
     | .tuple ts, .tuple vs | .struct_ _ ts, .tuple vs =>
-      ownedHandleRecAccessSpansList j defn ts vs
+      ownedHandleWalkAccessSpansList self ts vs
     | .array elem _, .array vs =>
-      collectValSpansV2 (fun v => ownedHandleRecAccessSpans j defn elem v) vs
+      collectValSpansV2 (fun v => ownedHandleWalkAccessSpans self elem v) vs
+    | .adtEnum _ vs, .adtVal i p =>
+      ownedHandleWalkAccessSpansNth self p i vs
     | .recAdt k defn2, v =>
-      ownedHandleRecAccessSpans k defn2 defn2 v
+      ownedHandleWalkAccessSpans (some (k, defn2)) defn2 v
     | _, _ => []
 
-  noncomputable def ownedHandleRecAccessSpansList (j : Nat) (defn : MirTy) :
+  noncomputable def ownedHandleWalkAccessSpansList
+      (self : Option (Nat × MirTy)) :
       List MirTy → List Val → List (Bool × AllocId × Nat × Nat)
     | [], [] => []
     | t :: ts, v :: vs =>
-      ownedHandleRecAccessSpans j defn t v ++
-        ownedHandleRecAccessSpansList j defn ts vs
+      ownedHandleWalkAccessSpans self t v ++
+        ownedHandleWalkAccessSpansList self ts vs
     | _, _ => []
+
+  /-- `ownedHandleWalkAccessSpans` of payload `p` at variant `i` of `vs`. -/
+  noncomputable def ownedHandleWalkAccessSpansNth
+      (self : Option (Nat × MirTy)) (p : Val) :
+      Nat → List MirTy → List (Bool × AllocId × Nat × Nat)
+    | _, [] => []
+    | 0, t :: _ => ownedHandleWalkAccessSpans self t p
+    | i + 1, _ :: ts => ownedHandleWalkAccessSpansNth self p i ts
 end
 
+/-- Top-level owned-buffer access spans inside the body `t` of an enclosing
+self-recursive binder `.recAdt j defn`. -/
+noncomputable def ownedHandleRecAccessSpans (j : Nat) (defn : MirTy)
+    (t : MirTy) (v : Val) : List (Bool × AllocId × Nat × Nat) :=
+  ownedHandleWalkAccessSpans (some (j, defn)) t v
+
 /-- The access spans of the top-level heap buffers that an owned `Vec`, `Box`,
-or self-recursive `.recAdt` value `(ty, v)` owns (`ownedBufAccessSpans`), or
-`[]` for any other value. -/
+self-recursive `.recAdt`, or payload `.adtEnum` value `(ty, v)` owns
+(`ownedBufAccessSpans`), or `[]` for any other value. -/
 noncomputable def ownedHandleAccessSpans :
     MirTy → Val → List (Bool × AllocId × Nat × Nat)
   | .vec elem, .vec p cap _ => ownedBufAccessSpans elem p cap
   | .box (.slice elem), .boxPtr p (some len) => ownedBufAccessSpans elem p len
   | .box pt, .boxPtr p none => ownedBufAccessSpans pt p 1
   | .recAdt j defn, v => ownedHandleRecAccessSpans j defn defn v
+  | .adtEnum _ vs, .adtVal i p => ownedHandleWalkAccessSpansNth none p i vs
   | _, _ => []
 
 /-- Validate Rust language validity invariants for a `&T`, `&mut T`, `&[T]`,
@@ -1737,6 +1942,11 @@ mutual
       match ownedValidInMem m true (.recAdt id defn) v with
       | .ok () => true
       | .error _ => false
+    -- A payload enum is owned data (`isOwnedDataTyV2`), checked whole.
+    | .adtEnum l vs, v =>
+      match ownedValidInMem m true (.adtEnum l vs) v with
+      | .ok () => true
+      | .error _ => false
     | _, _ => true
 
   noncomputable def refsValidInMemList (m : MemoryState) :
@@ -1842,6 +2052,8 @@ mutual
     | .array elem _, .array vs =>
       collectValSpansV2
         (fun v => nestedOwnedWalkSpansV2 m heapRec inHeap self elem v) vs
+    | .adtEnum _ vs, .adtVal i p =>
+      nestedOwnedWalkSpansNthV2 m heapRec inHeap self p i vs
     | _, _ => []
 
   noncomputable def nestedOwnedWalkSpansListV2 (m : MemoryState)
@@ -1853,6 +2065,15 @@ mutual
       nestedOwnedWalkSpansV2 m heapRec inHeap self t v ++
         nestedOwnedWalkSpansListV2 m heapRec inHeap self ts vs
     | _, _ => []
+
+  /-- `nestedOwnedWalkSpansV2` of payload `p` at variant `i` of `vs`. -/
+  noncomputable def nestedOwnedWalkSpansNthV2 (m : MemoryState)
+      (heapRec : MirTy → Val → List (Bool × AllocId × Nat × Nat))
+      (inHeap : Bool) (self : Option (Nat × MirTy)) (p : Val) :
+      Nat → List MirTy → List (Bool × AllocId × Nat × Nat)
+    | _, [] => []
+    | 0, t :: _ => nestedOwnedWalkSpansV2 m heapRec inHeap self t p
+    | i + 1, _ :: ts => nestedOwnedWalkSpansNthV2 m heapRec inHeap self p i ts
 end
 
 /-- Fuelled nested owned-buffer span walk (`inHeap = false` at top level,

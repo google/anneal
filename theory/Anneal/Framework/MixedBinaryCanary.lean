@@ -498,7 +498,7 @@ private theorem valid_rust_u32_query_inv {q : Query}
       | optionVal optV => cases optV <;> cases hV
       | bool _ | char _ | ordering _ | unit | enumVal _ _ | tuple _
       | ptr _ | slicePtr _ _ | array _ | vec _ _ _
-      | rangeTo _ | rangeFrom _ | range _ _ | bytes _ =>
+      | rangeTo _ | rangeFrom _ | range _ _ | adtVal _ _ | bytes _ =>
         cases hV
 
 /-- Constructive Profile v2 execution theorem for `mixed_canary::rust_wrapper`:

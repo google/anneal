@@ -136,4 +136,79 @@ theorem refute_layout_v2_rec_self_field_none :
           [.recSelf 7]) = none :=
   rfl
 
+
+/-! ## Profile v2 `Option` struct fields and payload enum layouts -/
+
+/-- `struct S { x: Option<u64> }`: 16 bytes, align 8. -/
+noncomputable def layOptIntS : MirTy :=
+  .struct_ ⟨61, 16, 3, [0]⟩ [.option (.int .i64 false)]
+
+/-- `struct T { a: Option<bool>, b: Option<()> }`: 2 bytes, align 1. -/
+noncomputable def layOptBoolS : MirTy :=
+  .struct_ ⟨62, 2, 0, [0, 1]⟩ [.option .bool, .option .unit]
+
+/-- `enum E { A(u32), B(u16), C(u32) }` with a direct `u16` tag at offset 0. -/
+noncomputable def layETy : MirTy :=
+  .adtEnum ⟨1, 8, 2, .isize, true, [0, 1, 2], 0, .i16, false, 0, 2, .direct⟩
+    [.struct_ ⟨11, 8, 2, [4]⟩ [.int .i32 false],
+     .struct_ ⟨12, 8, 2, [2]⟩ [.int .i16 false],
+     .struct_ ⟨13, 8, 2, [4]⟩ [.int .i32 false]]
+
+/-- `Result<u32, E>` with `rustc`'s layout: `Err` is untagged, and `Ok` is the
+niche value `0xffff` of `E`'s tag, whose valid range becomes `0xffff..=2`. -/
+noncomputable def layRTy : MirTy :=
+  .adtEnum ⟨2, 8, 2, .isize, true, [0, 1], 0, .i16, false, 65535, 2,
+    .niche 1 0 0 65535⟩
+    [.struct_ ⟨21, 8, 2, [4]⟩ [.int .i32 false],
+     .struct_ ⟨22, 8, 2, [0]⟩ [layETy]]
+
+/-- Guards `layout_v2_option_int_field` and `layout_v2_option_bool_field`: a
+struct field of type `Option<u64>`, `Option<bool>`, or `Option<()>` has the
+`Option`'s own layout, so the struct has a layout and its values round-trip
+through memory. -/
+theorem refute_layout_v2_option_plain_field :
+    layoutOfTyV2 layOptIntS = some ⟨16, 3⟩ ∧
+    layoutOfTyV2 layOptBoolS = some ⟨2, 0⟩ ∧
+    ((encodeValV2 profileV2TargetEndian layOptIntS
+        (.tuple [.optionVal (some (.scalar ⟨.i64, false, BitVec.ofNat 128 7⟩))])).bind
+      (decodeValV2 profileV2TargetEndian layOptIntS)) =
+      .ok (some (.tuple [.optionVal (some (.scalar ⟨.i64, false, BitVec.ofNat 128 7⟩))])) :=
+  ⟨rfl, rfl, rfl⟩
+
+/-- Guard `layout_adt_tag_overlap`: a tagged variant's field may not overlap
+the tag (variant `B`'s `u16` moved onto the tag), while the untagged
+variant's field holds the niche. -/
+theorem refute_layout_adt_tag_overlap :
+    layoutOfTyV2 (.adtEnum ⟨1, 8, 2, .isize, true, [0, 1, 2], 0, .i16, false,
+        0, 2, .direct⟩
+      [.struct_ ⟨11, 8, 2, [4]⟩ [.int .i32 false],
+       .struct_ ⟨12, 8, 2, [0]⟩ [.int .i16 false],
+       .struct_ ⟨13, 8, 2, [4]⟩ [.int .i32 false]]) = none ∧
+    layoutOfTyV2 layRTy = some ⟨8, 2⟩ :=
+  ⟨rfl, rfl⟩
+
+/-- Guard `layout_adt_direct_roundtrip`: a discriminant that does not survive
+truncation to the tag (`256` in a `u8` tag) is refused. -/
+theorem refute_layout_adt_direct_roundtrip :
+    layoutOfTyV2 (.adtEnum ⟨1, 2, 1, .i16, false, [0, 256], 0, .i8, false,
+        0, 255, .direct⟩
+      [.struct_ ⟨11, 2, 1, []⟩ [], .struct_ ⟨12, 2, 1, []⟩ []]) = none :=
+  rfl
+
+/-- Guard `layout_adt_niche_discriminants`: a niche enum's discriminants must
+be its variant indices. -/
+theorem refute_layout_adt_niche_discriminants :
+    layoutOfTyV2 (.adtEnum ⟨3, 2, 1, .isize, true, [0, 7], 0, .i16, false, 0,
+        5, .niche 1 0 0 5⟩
+      [.struct_ ⟨31, 2, 1, []⟩ [], .struct_ ⟨32, 2, 1, [0]⟩ [.int .i16 false]]) =
+      none :=
+  rfl
+
+/-- Guard `layout_adt_tag_in_bounds`: the tag must lie inside the enum. -/
+theorem refute_layout_adt_tag_in_bounds :
+    layoutOfTyV2 (.adtEnum ⟨1, 8, 2, .isize, true, [0, 1], 8, .i8, false,
+        0, 1, .direct⟩
+      [.struct_ ⟨11, 8, 2, []⟩ [], .struct_ ⟨12, 8, 2, []⟩ []]) = none :=
+  rfl
+
 end GuardMutation

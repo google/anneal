@@ -74,7 +74,7 @@ theorem slotToMiriLocalValue_liveUninit (ty : MirTy) :
   | unit => rfl
   | bool | int _ _ | never | char | ordering | tuple _ | ref _ _ | rawPtr _ _
   | slice _ | str | array _ _ | vec _ | box _ | rangeTo _ | rangeFrom _ | range _
-  | option _ | unsupported | struct_ _ _ | recAdt _ _ | recSelf _ => rfl
+  | option _ | unsupported | struct_ _ _ | recAdt _ _ | recSelf _ | adtEnum _ _ => rfl
   | enum ety =>
     dsimp only [liveUninitSlot]
     cases h_zst : isZstEnumTy ety with
@@ -102,7 +102,7 @@ theorem refLayoutDataForTy_isUnsized (ty : MirTy) :
   | int w s => cases w <;> cases s <;> rfl
   | bool | unit | never | char | ordering | ref _ _ | rawPtr _ _
   | slice _ | str | array _ _ | vec _ | box _ | rangeTo _ | rangeFrom _ | range _
-  | option _ | unsupported | struct_ _ _ | recAdt _ _ | recSelf _ => rfl
+  | option _ | unsupported | struct_ _ _ | recAdt _ _ | recSelf _ | adtEnum _ _ => rfl
   | enum ety =>
     dsimp only [refLayoutDataForTy, refAsEnumTy?, refEnumLayoutData]
     cases ety.tagRepr <;> rfl
@@ -410,7 +410,7 @@ theorem rvalueCacheTouch_length (dstId : LocalId) (rv : Rvalue)
   | useRetag _
   | aggregateRangeTo _ _ | aggregateRangeFrom _ _ | aggregateArray _ _
   | repeat_ _ _ _ | aggregateRange _ _ _ | aggregateOption _ _ _
-  | aggregateStruct _ _ | aggregateOrdering _ =>
+  | aggregateStruct _ _ | aggregateAdtEnum _ _ _ | aggregateOrdering _ =>
     exact cacheTouch_length _ _
 
 theorem getElem?_cacheTouch_self {cache : List Bool} {id : Nat} {b : Bool}
@@ -1942,7 +1942,7 @@ theorem isPrimitiveReadableTy_cases {ty : MirTy}
   | char => exact Or.inr (Or.inr (Or.inl rfl))
   | unit | never | ordering | enum _ | ref _ _ | rawPtr _ _
   | slice _ | str | array _ _ | vec _ | box _ | rangeTo _ | rangeFrom _ | range _
-  | option _ | unsupported | struct_ _ _ | recAdt _ _ | recSelf _ =>
+  | option _ | unsupported | struct_ _ _ | recAdt _ _ | recSelf _ | adtEnum _ _ =>
     cases h
   | tuple fs =>
     cases fs with
@@ -1975,7 +1975,7 @@ private theorem readImmediate_imm_nonprim_err (ty : MirTy)
   | bool | int _ _ | char => cases h_np
   | unit | never | ordering | ref _ _ | rawPtr _ _
   | slice _ | str | array _ _ | vec _ | box _ | rangeTo _ | rangeFrom _ | range _
-  | option _ | unsupported | struct_ _ _ | recAdt _ _ | recSelf _ =>
+  | option _ | unsupported | struct_ _ _ | recAdt _ _ | recSelf _ | adtEnum _ _ =>
     exact ⟨_, _, rfl, rfl⟩
   | tuple fs =>
     cases fs with
@@ -6141,7 +6141,7 @@ theorem evalRvalueIntoPlace_ref_eq (rp : RefProg) (c : Choice)
             | some _ =>
               rw [h_op] at h_rv; injection h_rv with h_eq; subst h_eq
               exact ⟨_, _, h_copy_for_deref_err, rfl⟩
-      | aggregateStruct tyId rops =>
+      | aggregateStruct tyId rops | aggregateAdtEnum tyId _ rops =>
         dsimp only [decodeRvalue, optMap2] at h_rv
         cases h_ty : MirSemantics.getElem? rp.types tyId with
         | none => rw [h_ty] at h_rv; cases h_rv
@@ -6826,7 +6826,7 @@ theorem evalRvalueIntoPlace_ref_eq (rp : RefProg) (c : Choice)
                   | bool | int _ _ | unit | never | char | tuple _ | ref _ _
                   | rawPtr _ _ | slice _ | vec _ | box _ | str | array _ _ | rangeTo _
                   | rangeFrom _ | range _ | option _ | unsupported
-                  | struct_ _ _ | recAdt _ _ | recSelf _ =>
+                  | struct_ _ _ | recAdt _ _ | recSelf _ | adtEnum _ _ =>
                     rw [eStateM_bind_err (h_dl_non_enum _ rfl h_src_res)]
                     exact ⟨_, _, rfl, rfl⟩
                   | ordering =>

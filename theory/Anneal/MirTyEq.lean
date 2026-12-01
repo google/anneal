@@ -129,6 +129,44 @@ theorem structLayoutBeq_eq (a b : StructLayout) :
   unfold structLayoutBeq StructLayout.beq
   rw [natListBeqComp_eq]
 
+/-- Computable structural equality on `AdtTagEncoding`, matching
+`AdtTagEncoding.beq`. -/
+def adtTagEncodingBeq : AdtTagEncoding → AdtTagEncoding → Bool
+  | .single, .single => true
+  | .direct, .direct => true
+  | .niche u₁ f₁ l₁ s₁, .niche u₂ f₂ l₂ s₂ =>
+    Nat.beq u₁ u₂ && Nat.beq f₁ f₂ && Nat.beq l₁ l₂ && Nat.beq s₁ s₂
+  | _, _ => false
+
+theorem adtTagEncodingBeq_eq (a b : AdtTagEncoding) :
+    adtTagEncodingBeq a b = AdtTagEncoding.beq a b := by
+  cases a <;> cases b <;> rfl
+
+/-- Computable structural equality on `AdtEnumLayout`, matching
+`AdtEnumLayout.beq`. -/
+def adtEnumLayoutBeq (a b : AdtEnumLayout) : Bool :=
+  Nat.beq a.id b.id && Nat.beq a.size b.size &&
+    Nat.beq a.alignLog2 b.alignLog2 &&
+    intWidthBeq a.discrWidth b.discrWidth &&
+    boolBeq a.discrSigned b.discrSigned &&
+    natListBeqComp a.discriminants b.discriminants &&
+    Nat.beq a.tagOffset b.tagOffset &&
+    intWidthBeq a.tagWidth b.tagWidth &&
+    boolBeq a.tagSigned b.tagSigned &&
+    Nat.beq a.tagValidStart b.tagValidStart &&
+    Nat.beq a.tagValidEnd b.tagValidEnd &&
+    adtTagEncodingBeq a.encoding b.encoding
+
+theorem adtEnumLayoutBeq_eq (a b : AdtEnumLayout) :
+    adtEnumLayoutBeq a b = AdtEnumLayout.beq a b := by
+  unfold adtEnumLayoutBeq AdtEnumLayout.beq
+  rw [intWidthBeq_eq a.discrWidth b.discrWidth,
+    boolBeq_eq a.discrSigned b.discrSigned,
+    natListBeqComp_eq a.discriminants b.discriminants,
+    intWidthBeq_eq a.tagWidth b.tagWidth,
+    boolBeq_eq a.tagSigned b.tagSigned,
+    adtTagEncodingBeq_eq a.encoding b.encoding]
+
 /-- Computable structural equality on `EnumTy`, matching `EnumTy.beq`. -/
 def enumTyBeq (a b : EnumTy) : Bool :=
   Nat.beq a.id b.id &&
@@ -183,6 +221,7 @@ mutual
     | .rangeTo p | .rangeFrom p | .range p | .option p
     | .recAdt _ p => mirTyDepth p + 1
     | .struct_ _ fs => mirTyListDepth fs + 1
+    | .adtEnum _ vs => mirTyListDepth vs + 1
 
   /-- Maximum logical nesting depth across a list of `MirTy` values (`0` for
   `[]`). -/
@@ -311,6 +350,8 @@ def mirTyBeqStep (ih : MirTy → MirTy → Bool) (a b : MirTy) : Bool :=
     structLayoutBeq l₁ l₂ && mirTyListBeqWith ih fs₁ fs₂
   | .recAdt i₁ d₁, .recAdt i₂ d₂ => Nat.beq i₁ i₂ && ih d₁ d₂
   | .recSelf i₁, .recSelf i₂ => Nat.beq i₁ i₂
+  | .adtEnum l₁ vs₁, .adtEnum l₂ vs₂ =>
+    adtEnumLayoutBeq l₁ l₂ && mirTyListBeqWith ih vs₁ vs₂
   | .unsupported, .unsupported => true
   | _, _ => false
 
@@ -356,7 +397,8 @@ def mirTyEqExactZero (a b : MirTy) : Option Bool :=
   | .range _, .range _
   | .option _, .option _
   | .struct_ _ _, .struct_ _ _
-  | .recAdt _ _, .recAdt _ _ => none
+  | .recAdt _ _, .recAdt _ _
+  | .adtEnum _ _, .adtEnum _ _ => none
   | _, _ => some false
 
 /-- Single recursive step for `mirTyEqExact`. -/
@@ -391,6 +433,9 @@ def mirTyEqExactStep (ih : MirTy → MirTy → Option Bool) (a b : MirTy) :
   | .recAdt i₁ d₁, .recAdt i₂ d₂ =>
     if Nat.beq i₁ i₂ then ih d₁ d₂ else some false
   | .recSelf i₁, .recSelf i₂ => some (Nat.beq i₁ i₂)
+  | .adtEnum l₁ vs₁, .adtEnum l₂ vs₂ =>
+    if adtEnumLayoutBeq l₁ l₂ then mirTyListEqExactWith ih vs₁ vs₂
+    else some false
   | .unsupported, .unsupported => some true
   | _, _ => some false
 
@@ -463,6 +508,12 @@ theorem mirTyBeqAt_true_sound :
          | true =>
            rw [hL] at h
            exact mirTyListBeqWith_true_sound (mirTyBeqAt fuel) ih _ _ h)
+      | (rw [adtEnumLayoutBeq_eq] at h
+         cases hL : AdtEnumLayout.beq _ _ with
+         | false => rw [hL] at h; nomatch h
+         | true =>
+           rw [hL] at h
+           exact mirTyListBeqWith_true_sound (mirTyBeqAt fuel) ih _ _ h)
 
 /-- `mirTyBeqAt fuel a b` equals `MirTy.beq a b` whenever
 `mirTyDepth a ≤ fuel`. -/
@@ -485,6 +536,8 @@ theorem mirTyBeqAt_eq_of_depth :
       | (rw [mutabilityBeq_eq, ih _ _ (Nat.le_of_succ_le_succ hDepth)])
       | (rw [ih _ _ (Nat.le_of_succ_le_succ hDepth)])
       | (rw [structLayoutBeq_eq,
+           mirTyListBeqWith_eq (mirTyBeqAt fuel) ih _ _ (Nat.le_of_succ_le_succ hDepth)])
+      | (rw [adtEnumLayoutBeq_eq,
            mirTyListBeqWith_eq (mirTyBeqAt fuel) ih _ _ (Nat.le_of_succ_le_succ hDepth)])
 
 /-- Unconditional soundness of `mirTyEqExact`: whenever it returns `some r`,
@@ -526,6 +579,12 @@ theorem mirTyEqExact_sound :
          | true =>
            rw [hL] at h
            exact mirTyListEqExactWith_sound (mirTyEqExact fuel) ih _ _ r h)
+      | (rw [adtEnumLayoutBeq_eq] at h
+         cases hL : AdtEnumLayout.beq _ _ with
+         | false => rw [hL] at h; cases h; rfl
+         | true =>
+           rw [hL] at h
+           exact mirTyListEqExactWith_sound (mirTyEqExact fuel) ih _ _ r h)
 
 /-- Completeness of `mirTyEqExact`: whenever `mirTyDepth a ≤ fuel`,
 `mirTyEqExact fuel a b` succeeds with `some (MirTy.beq a b)`. -/
@@ -561,6 +620,12 @@ theorem mirTyEqExact_complete :
          | true =>
            exact mirTyListEqExactWith_complete (mirTyEqExact fuel) ih _ _
              (Nat.le_of_succ_le_succ hDepth))
+      | (rw [adtEnumLayoutBeq_eq]
+         cases hL : AdtEnumLayout.beq _ _ with
+         | false => rfl
+         | true =>
+           exact mirTyListEqExactWith_complete (mirTyEqExact fuel) ih _ _
+             (Nat.le_of_succ_le_succ hDepth))
 
 /-! ## 5. Reflection Canaries Covering Every `MirTy` Constructor -/
 
@@ -572,6 +637,13 @@ def sampleEnum : EnumTy :=
 /-- Sample `StructLayout` used by `sampleTys`. -/
 def sampleLayout : StructLayout :=
   { id := 11, size := 8, alignLog2 := 2, fieldOffsets := [0, 4] }
+
+/-- Sample `AdtEnumLayout` used by `sampleTys`. -/
+def sampleAdtEnumLayout : AdtEnumLayout :=
+  { id := 17, size := 8, alignLog2 := 2, discrWidth := .i8,
+    discrSigned := false, discriminants := [0, 1], tagOffset := 0,
+    tagWidth := .i8, tagSigned := false, tagValidStart := 0,
+    tagValidEnd := 1, encoding := .direct }
 
 /-- Sample list containing one representative of every `MirTy` constructor so
 computable reflection checks cover the full AST surface. -/
@@ -598,6 +670,8 @@ def sampleTys : List MirTy :=
     .struct_ sampleLayout [.int .i32 false, .int .i32 false],
     .recAdt 13 (.struct_ sampleLayout [.box (.recSelf 13)]),
     .recSelf 13,
+    .adtEnum sampleAdtEnumLayout
+      [.struct_ sampleLayout [.int .i32 false, .int .i32 false]],
     .unsupported ]
 
 /-- Check pairwise diagonal equality across `tys` under both `mirTyBeqAt` and
@@ -613,7 +687,7 @@ def checkPairwiseMatrix (fuel : Nat) (tys : List MirTy) : Bool :=
         | none => false
       b1 && b2))
 
-/-- All `23 × 23` constructor pairs in `sampleTys` agree under both
+/-- All `24 × 24` constructor pairs in `sampleTys` agree under both
 `mirTyBeqAt 4` and `mirTyEqExact 4` by kernel reduction (`rfl`). -/
 theorem canary_sampleTys_pairwise_parity :
     checkPairwiseMatrix 4 sampleTys = true := rfl
