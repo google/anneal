@@ -28,11 +28,12 @@
 //! improves one also records it and the improvement cannot silently regress.
 
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    cmp::Reverse,
+    collections::{BTreeMap, BTreeSet, BinaryHeap, VecDeque},
     env, fs,
     path::{Path, PathBuf},
     process::Command,
-    sync::{Arc, Mutex},
+    sync::{Condvar, Mutex},
     thread,
 };
 
@@ -105,7 +106,10 @@ const ALLOWED_QUOT_SOUND_ENTRIES: &[(&str, &str)] = &[
 ///   `GpShiftOp`/`GpRotateOp` removes 57 `_sparseCasesOn` splitters net
 ///   across `Anneal.ElfX86` even while adding `shiftRmCl`, `negRm`,
 ///   `imulRegRmImm`, and `leave` (verified by `kernel_physics_census.lean`).
-const MAX_SPARSE_CASES_ON: usize = 457;
+/// - `457 -> 509`: the four Profile v2 proof-automation modules
+///   `Anneal.{WlpInvV2,PureExecV2,SetterExecV2,EffectGenV2}` (+52, verified by
+///   `kernel_physics_census.lean`).
+const MAX_SPARSE_CASES_ON: usize = 509;
 
 fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().parent().unwrap().to_path_buf()
@@ -204,54 +208,143 @@ fn bundled_modules(root: &Path) -> BTreeMap<String, Module> {
 }
 
 /// Compiles `modules` into `out` in dependency order with up to four `lean`
-/// processes at a time.
+/// processes at a time, prioritizing modules on the longest source-size
+/// critical path so long import chains start as soon as their imports build.
 fn compile_all(lean: &Path, lean_path: &str, modules: &BTreeMap<String, Module>, out: &Path) {
-    let done = Arc::new(Mutex::new(BTreeSet::<String>::new()));
-    let mut pending: BTreeSet<String> = modules.keys().cloned().collect();
-    let workers = thread::available_parallelism().map_or(1, |n| n.get().clamp(1, 4));
-    while !pending.is_empty() {
-        let ready: Vec<String> = {
-            let done = done.lock().unwrap();
-            pending
-                .iter()
-                .filter(|m| modules[*m].deps.iter().all(|d| done.contains(d)))
-                .cloned()
-                .collect()
-        };
-        assert!(!ready.is_empty(), "import cycle among {pending:?}");
-        for chunk in ready.chunks(workers) {
-            thread::scope(|s| {
-                for name in chunk {
-                    let module = &modules[name];
-                    let done = Arc::clone(&done);
-                    s.spawn(move || {
-                        let olean = out.join(name.replace('.', "/")).with_extension("olean");
-                        fs::create_dir_all(olean.parent().unwrap()).unwrap();
-                        let output = Command::new(lean)
-                            .env("LEAN_PATH", lean_path)
-                            .arg("-j1")
-                            .arg("-R")
-                            .arg(&module.root)
-                            .arg("-o")
-                            .arg(&olean)
-                            .arg(&module.source)
-                            .output()
-                            .unwrap();
-                        assert!(
-                            output.status.success(),
-                            "compiling {name} failed:\n{}{}",
-                            String::from_utf8_lossy(&output.stdout),
-                            String::from_utf8_lossy(&output.stderr)
-                        );
-                        done.lock().unwrap().insert(name.clone());
-                    });
+    if modules.is_empty() {
+        return;
+    }
+
+    let mut dependents: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    let mut unmet: BTreeMap<&str, usize> = BTreeMap::new();
+    let mut sizes: BTreeMap<&str, u64> = BTreeMap::new();
+    for (name, module) in modules {
+        unmet.insert(name.as_str(), module.deps.len());
+        sizes.insert(name.as_str(), fs::metadata(&module.source).map_or(0, |m| m.len()));
+        for dep in &module.deps {
+            assert!(modules.contains_key(dep), "unknown dependency {dep} of {name}");
+            dependents.entry(dep.as_str()).or_default().push(name.as_str());
+        }
+    }
+
+    // Verify acyclicity upfront and compute bottom-up critical-path weights
+    // (`size(m) + max_{d in dependents(m)} weight(d)`).
+    let mut topo_unmet = unmet.clone();
+    let mut topo_order: Vec<&str> = Vec::with_capacity(modules.len());
+    let mut queue: VecDeque<&str> =
+        topo_unmet.iter().filter(|&(_, &deg)| deg == 0).map(|(&n, _)| n).collect();
+    while let Some(name) = queue.pop_front() {
+        topo_order.push(name);
+        if let Some(deps) = dependents.get(name) {
+            for &dep in deps {
+                let deg = topo_unmet.get_mut(dep).unwrap();
+                *deg -= 1;
+                if *deg == 0 {
+                    queue.push_back(dep);
                 }
-            });
-            for name in chunk {
-                pending.remove(name);
             }
         }
     }
+    if topo_order.len() != modules.len() {
+        let cycle: Vec<&str> =
+            topo_unmet.into_iter().filter(|(_, deg)| *deg > 0).map(|(n, _)| n).collect();
+        panic!("import cycle among {cycle:?}");
+    }
+
+    let mut cp_weight: BTreeMap<&str, u64> = BTreeMap::new();
+    for &name in topo_order.iter().rev() {
+        let child_max =
+            dependents.get(name).into_iter().flatten().map(|&d| cp_weight[d]).max().unwrap_or(0);
+        cp_weight.insert(name, sizes[name].saturating_add(child_max));
+    }
+
+    struct State<'a> {
+        ready: BinaryHeap<(u64, Reverse<&'a str>)>,
+        unmet: BTreeMap<&'a str, usize>,
+        remaining: usize,
+        aborted: bool,
+    }
+
+    let mut initial_ready = BinaryHeap::new();
+    for (&name, &deg) in &unmet {
+        if deg == 0 {
+            initial_ready.push((cp_weight[name], Reverse(name)));
+        }
+    }
+    let state =
+        Mutex::new(State { ready: initial_ready, unmet, remaining: modules.len(), aborted: false });
+    let cv = Condvar::new();
+
+    struct AbortOnDrop<'a, 'b> {
+        state: &'b Mutex<State<'a>>,
+        cv: &'b Condvar,
+        armed: bool,
+    }
+    impl Drop for AbortOnDrop<'_, '_> {
+        fn drop(&mut self) {
+            if self.armed {
+                let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                guard.aborted = true;
+                self.cv.notify_all();
+            }
+        }
+    }
+
+    let workers =
+        thread::available_parallelism().map_or(1, |n| n.get().clamp(1, 4)).min(modules.len());
+    thread::scope(|s| {
+        for _ in 0..workers {
+            s.spawn(|| {
+                let mut abort_guard = AbortOnDrop { state: &state, cv: &cv, armed: true };
+                loop {
+                    let name = {
+                        let mut guard = state.lock().unwrap_or_else(|e| e.into_inner());
+                        loop {
+                            if guard.aborted || guard.remaining == 0 {
+                                abort_guard.armed = false;
+                                return;
+                            }
+                            if let Some((_, Reverse(name))) = guard.ready.pop() {
+                                break name;
+                            }
+                            guard = cv.wait(guard).unwrap_or_else(|e| e.into_inner());
+                        }
+                    };
+                    let module = &modules[name];
+                    let olean = out.join(name.replace('.', "/")).with_extension("olean");
+                    fs::create_dir_all(olean.parent().unwrap()).unwrap();
+                    let output = Command::new(lean)
+                        .env("LEAN_PATH", lean_path)
+                        .arg("-j1")
+                        .arg("-R")
+                        .arg(&module.root)
+                        .arg("-o")
+                        .arg(&olean)
+                        .arg(&module.source)
+                        .output()
+                        .unwrap();
+                    assert!(
+                        output.status.success(),
+                        "compiling {name} failed:\n{}{}",
+                        String::from_utf8_lossy(&output.stdout),
+                        String::from_utf8_lossy(&output.stderr)
+                    );
+                    let mut guard = state.lock().unwrap_or_else(|e| e.into_inner());
+                    guard.remaining -= 1;
+                    if let Some(deps) = dependents.get(name) {
+                        for &dep in deps {
+                            let deg = guard.unmet.get_mut(dep).unwrap();
+                            *deg -= 1;
+                            if *deg == 0 {
+                                guard.ready.push((cp_weight[dep], Reverse(dep)));
+                            }
+                        }
+                    }
+                    cv.notify_all();
+                }
+            });
+        }
+    });
 }
 
 #[test]

@@ -94,6 +94,10 @@
       "sha256": "12e84a6dfa0aa34c72d1130f2091a128941b4c1a407e00a4f098115a2e212b5b"
     },
     {
+      "path": "theory/Anneal/EffectGenV2.lean",
+      "sha256": "5180153d9b5e80b7ce4fd37d3babbb89f5036a7fb430ad16845aea347602df65"
+    },
+    {
       "path": "theory/Anneal/ElfAArch64.lean",
       "sha256": "431636949e501a0a5580560bdb0cca5122b64ae960c1229ff39fa7554e217bcf"
     },
@@ -258,6 +262,10 @@
       "sha256": "7b0704a918fe1ab8d4ead1af3b008a61eb94f5ca763fd5a38e54b4fec069fd40"
     },
     {
+      "path": "theory/Anneal/PureExecV2.lean",
+      "sha256": "259f059970fc4d8aa3ad96bb0e998027020231ca03ec4849769dbfd905fca002"
+    },
+    {
       "path": "theory/Anneal/PureLift/BvLin.lean",
       "sha256": "9fa01666dcb728c92f4c89ffaac7f723c9b24ab7129508c88682d90346461da7"
     },
@@ -302,6 +310,10 @@
       "sha256": "c0a8435cb006063f2022b36f36297ec428678e956581766ba7b64620d0790ee0"
     },
     {
+      "path": "theory/Anneal/SetterExecV2.lean",
+      "sha256": "891bb4adc330e84c78594ae2e1867a822e268d249c34b4513df2b30bb70a28c3"
+    },
+    {
       "path": "theory/Anneal/SpineForce.lean",
       "sha256": "77bb30c2c8873ac358c1751c721380d340114ad67c8d7fd5f76478192d54c535"
     },
@@ -312,6 +324,10 @@
     {
       "path": "theory/Anneal/VecFrameV2.lean",
       "sha256": "1244bf6b735cec641533102f7471b34b4bb6de3f3d05dfa2eee6536390a308a3"
+    },
+    {
+      "path": "theory/Anneal/WlpInvV2.lean",
+      "sha256": "3a1fe1ee857e7e5e088da0ea0b71f2cf7723adf041d586e472f806c540d35686"
     },
     {
       "path": "theory/Anneal/WlpStepV2.lean",
