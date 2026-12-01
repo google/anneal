@@ -69,6 +69,18 @@ context = [
 pins = ["rust-toolchains"]
 runner = "ubuntu-24.04"
 
+[images.anneal-lean-lite]
+dockerfile = "ci/docker/anneal-lean-lite.Dockerfile"
+context = [
+  { kind = "glob", include = [
+    "flake.nix",
+    "flake.lock",
+    "trusted/lean/lean-toolchain",
+    "trusted/lean/foundation-lock.json",
+  ] },
+]
+runner = "ubuntu-24.04"
+
 [images.anneal-tc]
 dockerfile = "ci/docker/anneal-tc.Dockerfile"
 context = [
@@ -333,10 +345,9 @@ command = ["./ci/run_anneal_check.sh", "flake-eval"]
 
 [[checks]]
 id = "anneal-ci-tests"
-image = "anneal-tc"
+image = "anneal-lean-lite"
 sandbox = "nested_bwrap"
 runner = "ubuntu-24.04"
-shard_group = "anneal-fast"
 inputs = [
   { kind = "glob", include = [
     ".github/**",
@@ -466,7 +477,7 @@ env = { ANNEAL_CI_MIRI_CACHE_DIR = "/ci-cache/miri" }
 
 [[checks]]
 id = "anneal-guard-mutation"
-image = "anneal-tc"
+image = "anneal-lean-lite"
 sandbox = "nested_bwrap"
 runner = "ubuntu-24.04"
 inputs = [

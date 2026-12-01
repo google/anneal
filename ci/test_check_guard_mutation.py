@@ -778,7 +778,7 @@ class GuardMutationUnitTests(unittest.TestCase):
         checks_by_id = {c["id"]: c for c in checks_cfg["checks"]}
         self.assertIn("anneal-guard-mutation", checks_by_id)
         gm_chk = checks_by_id["anneal-guard-mutation"]
-        self.assertEqual(gm_chk.get("image"), "anneal-tc")
+        self.assertEqual(gm_chk.get("image"), "anneal-lean-lite")
         self.assertEqual(gm_chk.get("sandbox"), "nested_bwrap")
         self.assertNotIn("workdir", gm_chk)
         self.assertNotIn("events", gm_chk)

@@ -137,19 +137,67 @@ class CiCoreWorkflowCases:
                 f"{cid} must run across PR, merge_group, and push",
             )
 
-        for bwrap_cid in (
-            "anneal-flake-eval",
-            "anneal-ci-tests",
-            "anneal-audit",
-            "anneal-guard-mutation",
-            "anneal-ws-meta",
-            "anneal-ws-test",
-            "anneal-installed-smoke",
-            "anneal-dogfood-full",
-        ):
+        expected_images = {
+            "anneal-flake-eval": "anneal-tc",
+            "anneal-ci-tests": "anneal-lean-lite",
+            "anneal-audit": "anneal-tc",
+            "anneal-guard-mutation": "anneal-lean-lite",
+            "anneal-ws-meta": "anneal-tc",
+            "anneal-ws-test": "anneal-tc",
+            "anneal-installed-smoke": "anneal-tc",
+            "anneal-dogfood-full": "anneal-tc",
+        }
+        for bwrap_cid, expected_img in expected_images.items():
             chk = checks_by_id[bwrap_cid]
             self.assertEqual(chk.get("sandbox"), "nested_bwrap", bwrap_cid)
-            self.assertEqual(chk.get("image"), "anneal-tc", bwrap_cid)
+            self.assertEqual(chk.get("image"), expected_img, bwrap_cid)
+
+        lite_img = self.checks_cfg["images"]["anneal-lean-lite"]
+        self.assertEqual(
+            lite_img["dockerfile"], "ci/docker/anneal-lean-lite.Dockerfile"
+        )
+        self.assertEqual(lite_img["runner"], "ubuntu-24.04")
+        lite_ctx = [
+            pat
+            for entry in lite_img.get("context", [])
+            for pat in entry.get("include", [])
+        ]
+        self.assertEqual(
+            lite_ctx,
+            [
+                "flake.nix",
+                "flake.lock",
+                "trusted/lean/lean-toolchain",
+                "trusted/lean/foundation-lock.json",
+            ],
+        )
+        tc_df = (REPO_ROOT / "ci/docker/anneal-tc.Dockerfile").read_text(
+            encoding="utf-8"
+        )
+        lite_df = (
+            REPO_ROOT / "ci/docker/anneal-lean-lite.Dockerfile"
+        ).read_text(encoding="utf-8")
+        tc_from = re.search(r"(?m)^FROM\s+(\S+)$", tc_df)
+        lite_from = re.search(r"(?m)^FROM\s+(\S+)$", lite_df)
+        self.assertIsNotNone(tc_from)
+        self.assertIsNotNone(lite_from)
+        self.assertEqual(lite_from.group(1), tc_from.group(1))
+        self.assertNotIn("sha256sum -c -", lite_df)
+        for tool_target in (
+            "/tmp/dl/nix.tar.xz",
+            "/usr/local/bin/action-validator",
+            "/usr/local/bin/yq",
+            "/tmp/dl/zola.tar.gz",
+        ):
+            tc_pin = re.search(
+                rf'([0-9a-f]{{64}})\s+{re.escape(tool_target)}', tc_df
+            )
+            lite_pin = re.search(
+                rf'([0-9a-f]{{64}})\s+{re.escape(tool_target)}', lite_df
+            )
+            self.assertIsNotNone(tc_pin, tool_target)
+            self.assertIsNotNone(lite_pin, tool_target)
+            self.assertEqual(lite_pin.group(1), tc_pin.group(1), tool_target)
 
         dogfood_chk = checks_by_id["anneal-dogfood-full"]
         self.assertEqual(

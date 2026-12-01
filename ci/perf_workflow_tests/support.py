@@ -25,6 +25,9 @@ ANNEAL_DIR = CI_DIR.parent
 WORKFLOW_PATH = ANNEAL_DIR / ".github/workflows/anneal-perf.yml"
 DOCS_WORKFLOW_PATH = ANNEAL_DIR / ".github/workflows/docs.yml"
 INSTALL_ZOLA_ACTION_PATH = ANNEAL_DIR / ".github/actions/install-zola/action.yml"
+ANNEAL_LEAN_LITE_DOCKERFILE_PATH = (
+    ANNEAL_DIR / "ci/docker/anneal-lean-lite.Dockerfile"
+)
 ANNEAL_TC_DOCKERFILE_PATH = ANNEAL_DIR / "ci/docker/anneal-tc.Dockerfile"
 RUN_ANNEAL_CHECK_PATH = CI_DIR / "run_anneal_check.sh"
 BUDGETS_PATH = CI_DIR / "perf_budgets.json"

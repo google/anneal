@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from .support import (
     ANNEAL_DIR,
+    ANNEAL_LEAN_LITE_DOCKERFILE_PATH,
     ANNEAL_TC_DOCKERFILE_PATH,
     DOCS_WORKFLOW_PATH,
     INSTALL_ZOLA_ACTION_PATH,
@@ -89,11 +90,17 @@ class DocsWorkflowStaticCases:
         self.assertRegex(zola_sha, r"^[0-9a-f]{64}$")
         self.assertIn("sha256sum --check --strict", install_step["run"])
 
-        dockerfile = ANNEAL_TC_DOCKERFILE_PATH.read_text(encoding="utf-8")
-        self.assertIn(
-            f"zola-{zola_version}-x86_64-unknown-linux-gnu.tar.gz", dockerfile
-        )
-        self.assertIn(zola_sha, dockerfile)
+        for df_path in (
+            ANNEAL_TC_DOCKERFILE_PATH,
+            ANNEAL_LEAN_LITE_DOCKERFILE_PATH,
+        ):
+            dockerfile = df_path.read_text(encoding="utf-8")
+            self.assertIn(
+                f"zola-{zola_version}-x86_64-unknown-linux-gnu.tar.gz",
+                dockerfile,
+                str(df_path),
+            )
+            self.assertIn(zola_sha, dockerfile, str(df_path))
 
         build_steps = self.workflow["jobs"]["build"]["steps"]
         install_idx = next(
