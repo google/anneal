@@ -34,8 +34,8 @@ use crate::{
 /// Multi-character operators, longest first so matching is maximal munch.
 const OPERATORS: &[&str] = &[
     "<==>", "==>", "<<=", ">>=", "==", "!=", "<=", ">=", "&&", "||", "<<", ">>", "+=", "-=", "*=",
-    "/=", "%=", "^=", "&=", "|=", "::", "->", "=>", "..", "<", ">", "=", "!", "&", "|", "^", "+",
-    "-", "*", "/", "%", ".", ",", ";", ":", "?", "#", "@", "$", "~",
+    "/=", "%=", "^=", "&=", "|=", "::", "->", "=>", "..=", "..", "<", ">", "=", "!", "&", "|", "^",
+    "+", "-", "*", "/", "%", ".", ",", ";", ":", "?", "#", "@", "$", "~",
 ];
 
 #[derive(Clone, Debug)]
@@ -363,6 +363,11 @@ impl ExprParser {
             }
             _ => {}
         }
+        if self.peek().is_some_and(|t| t.is_op("!"))
+            && matches!(self.toks.get(self.pos + 1), Some(Tok::Group(..)))
+        {
+            return self.parse_macro(name, span);
+        }
         if self.peek().is_some_and(|t| t.is_op("::")) {
             if let Some(t) = int_ty(&name) {
                 return self.parse_int_const(t, span);
@@ -412,6 +417,77 @@ impl ExprParser {
             }
             _ => Ok(Expr { kind: ExprKind::Ident(name), span }),
         }
+    }
+
+    /// Parses the rest of a macro invocation `name!(..)` after `name`. Only
+    /// `matches!(scrutinee, pat [if guard])`, with an optional trailing comma,
+    /// is supported; it becomes the arms `pat [if guard] => true` and
+    /// `_ => false` over `scrutinee`.
+    fn parse_macro(&mut self, name: String, span: Span) -> Result<Expr, Diagnostic> {
+        self.pos += 1;
+        let Some(Tok::Group(delim, inner, gspan)) = self.next() else {
+            unreachable!("the caller saw a group after the `!`");
+        };
+        let full = join(span, gspan);
+        if name != "matches" || delim != Delimiter::Parenthesis {
+            return Err(Diagnostic::new(
+                "E_ANNEAL_SPEC_UNSUPPORTED_EXPR",
+                full,
+                format!("the macro `{name}!` is not supported in profile v1 specifications"),
+            )
+            .help("the only supported macro is `matches!(e, pattern)`"));
+        }
+        let toks = tokenize(inner);
+        let mut parts: Vec<&[Tok]> = toks.split(|t| t.is_op(",")).collect();
+        if parts.len() == 3 && parts[2].is_empty() {
+            parts.pop();
+        }
+        let arity = || {
+            Diagnostic::new(
+                "E_ANNEAL_SPEC_SYNTAX",
+                full,
+                "`matches!` takes an expression and a pattern, as in `matches!(e, 0..=9)`",
+            )
+        };
+        let [scrutinee, pattern] = parts[..] else {
+            return Err(arity());
+        };
+        if scrutinee.is_empty() || pattern.is_empty() {
+            return Err(arity());
+        }
+        let scrutinee =
+            ExprParser { toks: scrutinee.to_vec(), pos: 0, end_span: gspan, in_cond: false }
+                .parse_all()?;
+        let (pat_toks, guard) = split_guard(pattern, gspan)?;
+        let (at, pats) = parse_arm_pattern(pat_toks, gspan)?;
+        let catch_all = pats.iter().any(|p| matches!(p.kind, PatKind::Wild | PatKind::Bind(_)));
+        if catch_all && guard.is_none() {
+            return Err(Diagnostic::new(
+                "E_ANNEAL_SPEC_UNSUPPORTED_EXPR",
+                full,
+                "this `matches!` pattern matches every value",
+            )
+            .help("write `true`, or add a guard"));
+        }
+        let pat_span =
+            join(at.as_ref().map_or(pats[0].span, |(_, s)| *s), pats[pats.len() - 1].span);
+        let arms = vec![
+            Arm {
+                at,
+                pats,
+                guard,
+                body: Expr { kind: ExprKind::Bool(true), span: full },
+                span: full,
+            },
+            Arm {
+                at: None,
+                pats: vec![Pat { kind: PatKind::Wild, span: pat_span }],
+                guard: None,
+                body: Expr { kind: ExprKind::Bool(false), span: full },
+                span: full,
+            },
+        ];
+        Ok(Expr { kind: ExprKind::Matches(Box::new(scrutinee), arms), span: full })
     }
 
     /// Parses the rest of `if cond { a } else { b }` after the `if` keyword,
@@ -688,7 +764,8 @@ fn parse_arms(stream: TokenStream, span: Span) -> Result<Vec<Arm>, Diagnostic> {
                 });
             }
         };
-        let pats = parse_pats(&toks[i..arrow], toks[arrow].span())?;
+        let (pat_toks, guard) = split_guard(&toks[i..arrow], span)?;
+        let (at, pats) = parse_arm_pattern(pat_toks, toks[arrow].span())?;
         i = arrow + 1;
         let block_body = match toks.get(i) {
             Some(Tok::Group(Delimiter::Brace, inner, g)) => Some((inner.clone(), *g)),
@@ -713,8 +790,8 @@ fn parse_arms(stream: TokenStream, span: Span) -> Result<Vec<Arm>, Diagnostic> {
             i += 1;
             after_block = false;
         }
-        let arm_span = join(pats[0].span, body.span);
-        arms.push(Arm { pats, body, span: arm_span });
+        let arm_span = join(at.as_ref().map_or(pats[0].span, |(_, s)| *s), body.span);
+        arms.push(Arm { at, pats, guard, body, span: arm_span });
     }
     if arms.is_empty() {
         return Err(Diagnostic::new(
@@ -726,16 +803,105 @@ fn parse_arms(stream: TokenStream, span: Span) -> Result<Vec<Arm>, Diagnostic> {
     Ok(arms)
 }
 
+/// Splits an arm's tokens `pat [if guard]` into the pattern's tokens and the
+/// parsed guard, if any: the guard runs from the first top-level `if` to the
+/// end of `toks`.
+fn split_guard(toks: &[Tok], span: Span) -> Result<(&[Tok], Option<Expr>), Diagnostic> {
+    let Some(at) = toks.iter().position(|t| matches!(t, Tok::Ident(k, _) if k == "if")) else {
+        return Ok((toks, None));
+    };
+    if at + 1 == toks.len() {
+        return Err(Diagnostic::new(
+            "E_ANNEAL_SPEC_SYNTAX",
+            toks[at].span(),
+            "expected a guard after `if`",
+        ));
+    }
+    let guard =
+        ExprParser { toks: toks[at + 1..].to_vec(), pos: 0, end_span: span, in_cond: false }
+            .parse_all()?;
+    Ok((&toks[..at], Some(guard)))
+}
+
+/// The diagnostic for an unsupported pattern.
+fn unsupported_pat(span: Span, msg: &str) -> Diagnostic {
+    Diagnostic::new("E_ANNEAL_SPEC_UNSUPPORTED_EXPR", span, msg).help(
+        "a pattern may be `_`, a name, `true`, `false`, an integer or byte literal, an integer \
+         constant such as `u8::MAX`, an inclusive range of them such as `0..=9`, or several of \
+         the literals and ranges joined with `|`, and a name may bind any but `_` or a name, as \
+         in `n @ 1..=9` or `n @ (2 | 4)`",
+    )
+}
+
+/// An arm's `name @` binding, if it has one, and its alternatives.
+type ArmPattern = (Option<(String, Span)>, Vec<Pat>);
+
+/// Parses an arm's whole pattern: a pattern, or `name @ pattern`, where an
+/// or-pattern after `@` must be parenthesized, as Rust would otherwise
+/// read `n @ 1 | 2` as `(n @ 1) | 2`.
+fn parse_arm_pattern(toks: &[Tok], arrow: Span) -> Result<ArmPattern, Diagnostic> {
+    let [Tok::Ident(name, span), at, rest @ ..] = toks else {
+        return Ok((None, parse_pats(toks, arrow)?));
+    };
+    if !at.is_op("@") {
+        return Ok((None, parse_pats(toks, arrow)?));
+    }
+    if name == "_" || matches!(name.as_str(), "mut" | "ref" | "box") || name.starts_with("r#") {
+        return Err(unsupported_pat(*span, "unsupported pattern"));
+    }
+    let inner;
+    let sub = match rest {
+        [] => {
+            return Err(Diagnostic::new(
+                "E_ANNEAL_SPEC_SYNTAX",
+                at.span(),
+                "expected a pattern after `@`",
+            ));
+        }
+        [Tok::Group(Delimiter::Parenthesis, stream, _)] => {
+            inner = tokenize(stream.clone());
+            &inner[..]
+        }
+        _ => {
+            if let Some(bar) = rest.iter().find(|t| t.is_op("|")) {
+                return Err(unsupported_pat(
+                    bar.span(),
+                    &format!("parenthesize the alternatives that `{name} @` binds"),
+                )
+                .help(format!(
+                    "write `{name} @ (a | b)`, which binds `{name}` in every alternative"
+                )));
+            }
+            rest
+        }
+    };
+    if let Some(t) = sub.iter().find(|t| t.is_op("@")) {
+        return Err(unsupported_pat(t.span(), "nested `@` bindings are not supported"));
+    }
+    let pats = parse_pats(sub, arrow)?;
+    if let Some(p) = pats.iter().find(|p| matches!(p.kind, PatKind::Wild | PatKind::Bind(_))) {
+        return Err(unsupported_pat(
+            p.span,
+            &format!("`{name} @` must bind a pattern other than `_` or a name; write `{name}`"),
+        ));
+    }
+    Ok((Some((name.clone(), *span)), pats))
+}
+
 /// Parses an arm's pattern: one or more alternatives separated by `|`.
 fn parse_pats(toks: &[Tok], arrow: Span) -> Result<Vec<Pat>, Diagnostic> {
-    let unsupported = |span: Span, msg: &str| {
-        Diagnostic::new("E_ANNEAL_SPEC_UNSUPPORTED_EXPR", span, msg).help(
-            "a pattern may be `_`, a name, `true`, `false`, an integer literal, or an integer \
-             constant such as `u8::MAX`, or several of the literals joined with `|`",
-        )
-    };
+    let unsupported = unsupported_pat;
+    if let Some(t) = toks.iter().find(|t| t.is_op("@")) {
+        return Err(unsupported(
+            t.span(),
+            "a binding `name @ ..` must cover the whole pattern, as in `n @ (1 | 2)`",
+        ));
+    }
     if let Some(t) = toks.iter().find(|t| matches!(t, Tok::Ident(k, _) if k == "if")) {
-        return Err(unsupported(t.span(), "`match` guards are not supported"));
+        return Err(unsupported(
+            t.span(),
+            "a guard must follow the whole pattern of its arm, as in `p if c => ..`",
+        ));
     }
     if toks.is_empty() {
         return Err(Diagnostic::new(
@@ -751,6 +917,32 @@ fn parse_pats(toks: &[Tok], arrow: Span) -> Result<Vec<Pat>, Diagnostic> {
             (Some(a), Some(b)) => join(a.span(), b.span()),
             _ => return Err(Diagnostic::new("E_ANNEAL_SPEC_SYNTAX", arrow, "empty pattern")),
         };
+        if let Some(at) = alt.iter().position(|t| t.is_op("..=") || t.is_op("..")) {
+            let (lo, hi) = (&alt[..at], &alt[at + 1..]);
+            if !alt[at].is_op("..=") || lo.is_empty() || hi.is_empty() {
+                return Err(unsupported(
+                    span,
+                    "only inclusive range patterns `lo..=hi`, with both bounds, are supported",
+                ));
+            }
+            let bound = |toks: &[Tok]| -> Result<Pat, Diagnostic> {
+                let span = join(toks[0].span(), toks[toks.len() - 1].span());
+                match int_pat_toks(toks, &unsupported)? {
+                    Some(kind) => Ok(Pat { kind, span }),
+                    None => Err(unsupported(
+                        span,
+                        "a range bound must be an integer literal or an integer constant",
+                    )),
+                }
+            };
+            let kind = PatKind::Range(Box::new(bound(lo)?), Box::new(bound(hi)?));
+            pats.push(Pat { kind, span });
+            continue;
+        }
+        if let Some(kind) = int_pat_toks(alt, &unsupported)? {
+            pats.push(Pat { kind, span });
+            continue;
+        }
         let kind = match *alt {
             [Tok::Ident(n, _)] if n == "_" => PatKind::Wild,
             [Tok::Ident(n, _)] if n == "true" || n == "false" => PatKind::Bool(n == "true"),
@@ -760,14 +952,6 @@ fn parse_pats(toks: &[Tok], arrow: Span) -> Result<Vec<Pat>, Diagnostic> {
                 return Err(unsupported(*s, "unsupported pattern"));
             }
             [Tok::Ident(n, _)] => PatKind::Bind(n.clone()),
-            [Tok::Lit(l, s)] => int_pat(l, *s, false, &unsupported)?,
-            [minus, Tok::Lit(l, s)] if minus.is_op("-") => int_pat(l, *s, true, &unsupported)?,
-            [Tok::Ident(t, _), colons, Tok::Ident(c, _)] if colons.is_op("::") => {
-                match (int_ty(t), IntConst::from_rust_name(c)) {
-                    (Some(t), Some(c)) => PatKind::IntConst(t, c),
-                    _ => return Err(unsupported(span, "unsupported pattern")),
-                }
-            }
             _ => return Err(unsupported(span, "unsupported pattern")),
         };
         pats.push(Pat { kind, span });
@@ -781,6 +965,28 @@ fn parse_pats(toks: &[Tok], arrow: Span) -> Result<Vec<Pat>, Diagnostic> {
         }
     }
     Ok(pats)
+}
+
+/// The integer pattern that `toks` spell, if they spell one: an integer
+/// literal, possibly negated, or an integer constant such as `u8::MAX`.
+fn int_pat_toks(
+    toks: &[Tok],
+    unsupported: &dyn Fn(Span, &str) -> Diagnostic,
+) -> Result<Option<PatKind>, Diagnostic> {
+    Ok(Some(match toks {
+        [Tok::Lit(l, s)] => int_pat(l, *s, false, unsupported)?,
+        [minus, Tok::Lit(l, s)] if minus.is_op("-") => int_pat(l, *s, true, unsupported)?,
+        [Tok::Ident(t, _), colons, Tok::Ident(c, _)] if colons.is_op("::") => {
+            match (int_ty(t), IntConst::from_rust_name(c)) {
+                (Some(t), Some(c)) => PatKind::IntConst(t, c),
+                _ => {
+                    let span = join(toks[0].span(), toks[2].span());
+                    return Err(unsupported(span, "unsupported pattern"));
+                }
+            }
+        }
+        _ => return Ok(None),
+    }))
 }
 
 fn int_pat(

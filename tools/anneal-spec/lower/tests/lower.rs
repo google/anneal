@@ -1110,11 +1110,11 @@ fn match_patterns_are_checked_strictly() {
     let sig = "fn f(a: u8, b: bool) -> u8";
     for (clause, code) in [
         (
-            "ensures(|r| match a { x if x > 1u8 => true, _ => false })",
+            "ensures(|r| match a { x @ (1 if b) => true, _ => false })",
             "E_ANNEAL_SPEC_UNSUPPORTED_EXPR",
         ),
         ("ensures(|r| match a { (x, y) => true, _ => false })", "E_ANNEAL_SPEC_UNSUPPORTED_EXPR"),
-        ("ensures(|r| match a { 0..=5 => true, _ => false })", "E_ANNEAL_SPEC_UNSUPPORTED_EXPR"),
+        ("ensures(|r| match a { 0..5 => true, _ => false })", "E_ANNEAL_SPEC_UNSUPPORTED_EXPR"),
         ("ensures(|r| match a { ref x => r == x })", "E_ANNEAL_SPEC_UNSUPPORTED_EXPR"),
         ("ensures(|r| match a { mut x => r == x })", "E_ANNEAL_SPEC_UNSUPPORTED_EXPR"),
         ("ensures(|r| match a { Some(x) => true, _ => false })", "E_ANNEAL_SPEC_UNSUPPORTED_EXPR"),
@@ -1163,22 +1163,29 @@ fn match_patterns_are_checked_strictly() {
             "E_ANNEAL_UNUSED_LET",
         ),
         ("ensures(|r| match a { k => match k { _ => r == 0u8 } })", "E_ANNEAL_UNUSED_LET"),
+        (
+            "ensures(|r| { let k: u8 = a; r == match k { _ if b => 1u8, _ => 2u8 } })",
+            "E_ANNEAL_UNUSED_LET",
+        ),
     ] {
         expect_error(&wrap(clause, sig), code);
     }
-    // Single-arm matches with a pattern binding and multi-arm matches do emit
-    // their scrutinee, so outer bindings used there are genuinely used.
+    // Single-arm matches with a pattern binding and multi-arm matches that test
+    // the scrutinee emit it; wildcard-only guarded matches drop `«match»`.
+    let l = lower_one(&wrap("ensures(|r| r == match a { _ if b => 1u8, _ => 2u8 })", sig)).unwrap();
+    assert!(!l.spec_lean.contains("«match»"), "{}", l.spec_lean);
     for clause in [
         "ensures(|r| { let k: u8 = a; r == match k { x => x } })",
+        "ensures(|r| { let ok = a > 0u8; r == match ok { x @ (true | false) => if x { 1u8 } else { 0u8 } } })",
         "ensures(|r| { let k: u8 = a; r == match k { 0 => 1u8, _ => 0u8 } })",
     ] {
         lower_one(&wrap(clause, sig)).unwrap_or_else(|e| panic!("{clause}: {e:?}"));
     }
     let r = expect_error(
-        &wrap("ensures(|r| match a { x if x > 1u8 => true, _ => false })", sig),
+        &wrap("ensures(|r| match a { x @ (1 if b) => true, _ => false })", sig),
         "E_ANNEAL_SPEC_UNSUPPORTED_EXPR",
     );
-    assert!(r.contains("`match` guards are not supported"), "{r}");
+    assert!(r.contains("a guard must follow the whole pattern of its arm"), "{r}");
     let r = expect_error(
         &wrap("ensures(|r| match a { 0 => r == 0u8, _ => true } && b)", sig),
         "E_ANNEAL_SPEC_SYNTAX",
@@ -2693,7 +2700,7 @@ fn leading_and_trailing_counts_are_checked_strictly() {
         ("requires(i.trailing_ones(1) == 0u32)", "E_ANNEAL_SPEC_ARITY"),
         ("requires(5.leading_ones() == 0u32)", "E_ANNEAL_SPEC_TYPE_ANNOTATION_NEEDED"),
         ("requires(c.trailing_zeros() == 0u32)", "E_ANNEAL_SPEC_TYPE_MISMATCH"),
-        ("requires(u.ilog2() == 0u32)", "E_ANNEAL_SPEC_UNSUPPORTED_EXPR"),
+        ("requires(u.ilog10() == 0u32)", "E_ANNEAL_SPEC_UNSUPPORTED_EXPR"),
     ] {
         expect_error(&wrap(clause, sig), code);
     }
@@ -2703,6 +2710,1145 @@ fn leading_and_trailing_counts_are_checked_strictly() {
         sig,
     ))
     .unwrap();
+}
+
+#[test]
+fn ilog2_lowers_exactly() {
+    let x = "(specInt (specArg _q__anneal 0))";
+    let emod = "Trusted.MirSemantics.intEmod";
+    let lean = |clause: &str, sig: &str| {
+        lower_one(&wrap(clause, sig)).unwrap_or_else(|e| panic!("{clause}: {e:?}")).spec_lean
+    };
+    let has = |text: &str, want: &str| assert!(text.contains(want), "missing {want} in\n{text}");
+    let stage = |body: &str, arg: &str| format!("((fun («x» : Nat) => {body}) {arg})");
+    let ones = |arg: &str| {
+        stage(
+            "(«x» + («x» >>> 4)) &&& 15",
+            &stage(
+                "(«x» &&& 51) + ((«x» >>> 2) &&& 51)",
+                &stage("«x» - ((«x» >>> 1) &&& 85)", arg),
+            ),
+        )
+    };
+    // The span below the highest set bit, less one, on either signedness.
+    let down = stage(
+        "«x» ||| («x» >>> 4)",
+        &stage(
+            "«x» ||| («x» >>> 2)",
+            &stage("«x» ||| («x» >>> 1)", &format!("(Int.toNat ({emod} {x} 256))")),
+        ),
+    );
+    let want =
+        format!("((specInt _ret__anneal) = ((Int.ofNat ({} % 256)) - (1 : Int)))", ones(&down));
+    has(&lean("requires(a != 0u8), ensures(|r| r == a.ilog2())", "fn f(a: u8) -> u32"), &want);
+    has(&lean("requires(a > 0i8), ensures(|r| r == a.ilog2())", "fn f(a: i8) -> u32"), &want);
+    let wide = lean("requires(a != 0u128), ensures(|r| r == a.ilog2())", "fn f(a: u128) -> u32");
+    has(&wide, "«x» ||| («x» >>> 64)");
+    has(&wide, "% 256)) - (1 : Int))");
+    // The result is a `u32`, and positive constants need no guard.
+    for clause in [
+        "ensures(|r| math(r) == math(a.ilog2()) + 1)",
+        "ensures(|r| r == 5u8.ilog2())",
+        "ensures(|r| r == i8::MAX.ilog2())",
+        "ensures(|r| r == u128::MAX.ilog2())",
+    ] {
+        lower_one(&wrap(&format!("requires(a > 0u16), {clause}"), "fn f(a: u16) -> u32"))
+            .unwrap_or_else(|e| panic!("{clause}: {e:?}"));
+    }
+}
+
+#[test]
+fn ilog2_needs_a_positive_receiver() {
+    let sig = "fn f(u: u8, i: i8, w: u64, c: bool) -> u32";
+    let ok = |clause: &str| {
+        lower_one(&wrap(clause, sig)).unwrap_or_else(|e| panic!("{clause}: {e:?}"));
+    };
+    // An unsigned receiver is positive wherever it is nonzero.
+    for guard in ["u != 0u8", "u > 0u8", "0u8 < u", "u >= 1u8", "1u8 <= u", "!(u == 0u8)"] {
+        ok(&format!("requires({guard}), ensures(|r| r == u.ilog2())"));
+    }
+    // A signed receiver needs a positive fact: a comparison that puts it above
+    // a non-negative constant or at least a positive one, either way round
+    // and possibly negated, or `is_positive`.
+    for guard in [
+        "i > 0i8",
+        "0i8 < i",
+        "i >= 1i8",
+        "1i8 <= i",
+        "i > 7i8",
+        "i >= 3i8",
+        "i == 5i8",
+        "5i8 == i",
+        "!(i <= 0i8)",
+        "!(0i8 >= i)",
+        "!(i < 1i8)",
+        "!(1i8 > i)",
+        "!(i != 2i8)",
+        "i.is_positive()",
+        "c && i > 0i8",
+        "{ let ok = i > 0i8; ok }",
+    ] {
+        ok(&format!("requires({guard}), ensures(|r| r == i.ilog2())"));
+    }
+    // The fact flows like a nonzero fact: through implications, `if`
+    // branches, bindings, and `match` arms.
+    for clause in [
+        "ensures(|r| i > 0i8 ==> r == i.ilog2())",
+        "ensures(|r| r == if i > 0i8 { i.ilog2() } else { 0u32 })",
+        "ensures(|r| r == if i <= 0i8 { 0u32 } else { i.ilog2() })",
+        "requires(i > 0i8), ensures(|r| { let j = i; r == j.ilog2() })",
+        "ensures(|r| { let k: i8 = 4; r == k.ilog2() })",
+        "ensures(|r| r == match i { 1..=i8::MAX => i.ilog2(), _ => 0u32 })",
+        "ensures(|r| r == match i { 1 | 4..=9 => i.ilog2(), _ => 0u32 })",
+        "ensures(|r| r == match i { i8::MIN..=0 => 0u32, _ => i.ilog2() })",
+        "ensures(|r| r == match i { i8::MIN..=-1 => 0u32, 0 => 1u32, n => n.ilog2() })",
+        "ensures(|r| r == match u { 0 => 0u32, n => n.ilog2() })",
+        "ensures(|r| r == match w { 0 => 0u32, _ => w.ilog2() })",
+    ] {
+        ok(clause);
+    }
+    // A positive fact also guards a divisor.
+    ok("requires(u >= 1u8), ensures(|r| math(r) == math(w / u))");
+    for clause in [
+        "ensures(|r| r == u.ilog2())",
+        "requires(i != 0i8), ensures(|r| r == i.ilog2())",
+        "requires(i >= 0i8), ensures(|r| r == i.ilog2())",
+        "requires(u >= 0u8), ensures(|r| r == u.ilog2())",
+        "requires(i > -1i8), ensures(|r| r == i.ilog2())",
+        "requires(i >= -5i8), ensures(|r| r == i.ilog2())",
+        "requires(i < 1i8), ensures(|r| r == i.ilog2())",
+        "requires(i == 0i8), ensures(|r| r == i.ilog2())",
+        "requires(!(i < 0i8)), ensures(|r| r == i.ilog2())",
+        "requires(!(i == 1i8)), ensures(|r| r == i.ilog2())",
+        "requires(!i.is_negative()), ensures(|r| r == i.ilog2())",
+        "requires(i > 0i8 || c), ensures(|r| r == i.ilog2())",
+        "requires(u > 0u8), ensures(|r| r == w.ilog2())",
+        "ensures(|r| i > 0i8 || r == i.ilog2())",
+        "ensures(|r| r == if i > 0i8 { 0u32 } else { i.ilog2() })",
+        "ensures(|r| r == match i { 0..=i8::MAX => i.ilog2(), _ => 0u32 })",
+        "ensures(|r| r == match i { 0 => 0u32, _ => i.ilog2() })",
+        "ensures(|r| r == match i { i8::MIN..=-1 => 0u32, _ => i.ilog2() })",
+        "ensures(|r| r == match i { -5..=0 => 0u32, n => n.ilog2() })",
+        "ensures(|r| r == 0u8.ilog2())",
+        "ensures(|r| r == i8::MIN.ilog2())",
+        "requires({ let j = i; j > 0i8 }), ensures(|r| r == i.ilog2())",
+        "ensures(|r| { let k: i8 = -4; r == k.ilog2() })",
+    ] {
+        expect_error(&wrap(clause, sig), "E_ANNEAL_UNGUARDED_SPEC_LOG");
+    }
+    let r = expect_error(
+        &wrap("requires(i != 0i8), ensures(|r| r == i.ilog2())", sig),
+        "E_ANNEAL_UNGUARDED_SPEC_LOG",
+    );
+    assert!(r.contains("the receiver of `ilog2` may not be positive"), "{r}");
+    assert!(r.contains("`x > 0 ==> x.ilog2() == ...`"), "{r}");
+    for (clause, code) in [
+        ("requires(c.ilog2() == 0u32)", "E_ANNEAL_SPEC_TYPE_MISMATCH"),
+        ("requires(5.ilog2() == 0u32)", "E_ANNEAL_SPEC_TYPE_ANNOTATION_NEEDED"),
+        ("requires(u > 0u8 && u.ilog2(2) == 0u32)", "E_ANNEAL_SPEC_ARITY"),
+        ("requires(u > 0u8 && u.ilog2() == u)", "E_ANNEAL_SPEC_TYPE_MISMATCH"),
+    ] {
+        expect_error(&wrap(clause, sig), code);
+    }
+}
+
+#[test]
+fn next_power_of_two_lowers_exactly() {
+    let x = "(specInt (specArg _q__anneal 0))";
+    let lean = |clause: &str, sig: &str| {
+        lower_one(&wrap(clause, sig)).unwrap_or_else(|e| panic!("{clause}: {e:?}")).spec_lean
+    };
+    let has = |text: &str, want: &str| assert!(text.contains(want), "missing {want} in\n{text}");
+    let stage = |body: &str, arg: &str| format!("((fun («x» : Nat) => {body}) {arg})");
+    let ones = |arg: &str| {
+        stage(
+            "(«x» + («x» >>> 4)) &&& 15",
+            &stage(
+                "(«x» &&& 51) + ((«x» >>> 2) &&& 51)",
+                &stage("«x» - ((«x» >>> 1) &&& 85)", arg),
+            ),
+        )
+    };
+    // Two to the span of `a - 1` copied down, in `Nat`, where `0 - 1` is `0`.
+    let down = stage(
+        "«x» ||| («x» >>> 4)",
+        &stage(
+            "«x» ||| («x» >>> 2)",
+            &stage("«x» ||| («x» >>> 1)", &format!("(Int.toNat {x} - 1)")),
+        ),
+    );
+    has(
+        &lean("requires(a <= 128u8), ensures(|r| r == a.next_power_of_two())", "fn f(a: u8) -> u8"),
+        &format!("((specInt _ret__anneal) = (Int.ofNat (1 <<< ({} % 256))))", ones(&down)),
+    );
+    let wide = lean(
+        "requires(a <= 170141183460469231731687303715884105728u128), \
+         ensures(|r| r == a.next_power_of_two())",
+        "fn f(a: u128) -> u128",
+    );
+    has(&wide, "«x» ||| («x» >>> 64)");
+    has(&wide, "(Int.ofNat (1 <<< (");
+    // The result has the receiver's type, and constants in range need no
+    // guard.
+    for clause in [
+        "requires(a <= 1u16), ensures(|r| math(r) == math(a.next_power_of_two()) + 1)",
+        "ensures(|r| r == 32768u16.next_power_of_two())",
+        "ensures(|r| r == 0u16.next_power_of_two())",
+        "ensures(|r| r == u16::MIN.next_power_of_two())",
+    ] {
+        lower_one(&wrap(clause, "fn f(a: u16) -> u16"))
+            .unwrap_or_else(|e| panic!("{clause}: {e:?}"));
+    }
+}
+
+#[test]
+fn next_power_of_two_needs_room() {
+    let sig = "fn f(u: u8, w: u64, c: bool) -> u8";
+    let ok = |clause: &str| {
+        lower_one(&wrap(clause, sig)).unwrap_or_else(|e| panic!("{clause}: {e:?}"));
+    };
+    // A comparison bounds the receiver by `2^(bits - 1)` where it proves it at
+    // most, or below, a constant, either way round and possibly negated.
+    for guard in [
+        "u <= 128u8",
+        "128u8 >= u",
+        "u < 129u8",
+        "129u8 > u",
+        "u == 128u8",
+        "128u8 == u",
+        "u <= 5u8",
+        "!(u > 128u8)",
+        "!(128u8 < u)",
+        "!(u >= 129u8)",
+        "!(129u8 <= u)",
+        "!(u != 7u8)",
+        "u <= 200u8 && u <= 100u8",
+        "c && u <= 128u8",
+        "{ let ok = u <= 100u8; ok }",
+        "w <= 9223372036854775808u64 && u < 3u8",
+    ] {
+        ok(&format!("requires({guard}), ensures(|r| r == u.next_power_of_two())"));
+    }
+    ok("requires(w <= 9223372036854775808u64), ensures(|r| math(w.next_power_of_two()) >= 1)");
+    // The bound flows like a divisor guard: through implications, `if`
+    // branches, bindings, and `match` arms.
+    for clause in [
+        "ensures(|r| u <= 128u8 ==> r == u.next_power_of_two())",
+        "ensures(|r| r == if u > 128u8 { 0u8 } else { u.next_power_of_two() })",
+        "requires(u < 100u8), ensures(|r| { let j = u; r == j.next_power_of_two() })",
+        "ensures(|r| { let k: u8 = 100; r == k.next_power_of_two() })",
+        "ensures(|r| r == match u { 0..=128 => u.next_power_of_two(), _ => 0u8 })",
+        "ensures(|r| r == match u { 1 | 5..=64 => u.next_power_of_two(), _ => 0u8 })",
+        "ensures(|r| r == match u { 129..=u8::MAX => 0u8, _ => u.next_power_of_two() })",
+        "ensures(|r| r == match u { 200..=u8::MAX => 0u8, 129..=199 => 1u8, n => n.next_power_of_two() })",
+        "ensures(|r| r == match u { 129..=150 | 151..=u8::MAX => 0u8, _ => u.next_power_of_two() })",
+    ] {
+        ok(clause);
+    }
+    for clause in [
+        "ensures(|r| r == u.next_power_of_two())",
+        "requires(u <= 129u8), ensures(|r| r == u.next_power_of_two())",
+        "requires(u < 130u8), ensures(|r| r == u.next_power_of_two())",
+        "requires(u == 129u8), ensures(|r| r == u.next_power_of_two())",
+        "requires(u >= 128u8), ensures(|r| r == u.next_power_of_two())",
+        "requires(u > 128u8), ensures(|r| r == u.next_power_of_two())",
+        "requires(!(u > 129u8)), ensures(|r| r == u.next_power_of_two())",
+        "requires(!(u >= 130u8)), ensures(|r| r == u.next_power_of_two())",
+        "requires(!(u == 1u8)), ensures(|r| r == u.next_power_of_two())",
+        "requires(u <= 128u8 || c), ensures(|r| r == u.next_power_of_two())",
+        "requires(w <= 1u64), ensures(|r| r == u.next_power_of_two())",
+        "requires(w <= 9223372036854775809u64), ensures(|r| math(w.next_power_of_two()) >= 1)",
+        "ensures(|r| u <= 128u8 || r == u.next_power_of_two())",
+        "ensures(|r| r == if u > 128u8 { u.next_power_of_two() } else { 0u8 })",
+        "ensures(|r| r == match u { 0..=129 => u.next_power_of_two(), _ => 0u8 })",
+        "ensures(|r| r == match u { 130..=u8::MAX => 0u8, _ => u.next_power_of_two() })",
+        "ensures(|r| r == match u { 129..=254 => 0u8, n => n.next_power_of_two() })",
+        "ensures(|r| r == 129u8.next_power_of_two())",
+        "ensures(|r| r == u8::MAX.next_power_of_two())",
+        "ensures(|r| { let k: u8 = 200; r == k.next_power_of_two() })",
+        "requires({ let j = u; j <= 128u8 }), ensures(|r| r == u.next_power_of_two())",
+    ] {
+        expect_error(&wrap(clause, sig), "E_ANNEAL_UNGUARDED_SPEC_OVERFLOW");
+    }
+    let r = expect_error(
+        &wrap("requires(u < 130u8), ensures(|r| r == u.next_power_of_two())", sig),
+        "E_ANNEAL_UNGUARDED_SPEC_OVERFLOW",
+    );
+    assert!(r.contains("the result of `next_power_of_two` may overflow `u8`"), "{r}");
+    assert!(r.contains("`x <= 128 ==> x.next_power_of_two() == ...`"), "{r}");
+    for (clause, code) in [
+        ("requires(i <= 64i8 && i.next_power_of_two() == 64i8)", "E_ANNEAL_SPEC_TYPE_MISMATCH"),
+        ("requires(c.next_power_of_two() == 0u8)", "E_ANNEAL_SPEC_TYPE_MISMATCH"),
+        ("requires(5.next_power_of_two() == 8u8)", "E_ANNEAL_SPEC_TYPE_ANNOTATION_NEEDED"),
+        ("requires(u <= 1u8 && u.next_power_of_two(2) == 1u8)", "E_ANNEAL_SPEC_ARITY"),
+        ("requires(u <= 1u8 && u.next_power_of_two() == 1u32)", "E_ANNEAL_SPEC_TYPE_MISMATCH"),
+    ] {
+        expect_error(&wrap(clause, "fn f(u: u8, i: i8, c: bool)"), code);
+    }
+}
+
+#[test]
+fn match_at_bindings_lower_exactly() {
+    let lean = |clause: &str, sig: &str| {
+        lower_one(&wrap(clause, sig)).unwrap_or_else(|e| panic!("{clause}: {e:?}")).spec_lean
+    };
+    let has = |text: &str, want: &str| assert!(text.contains(want), "missing {want} in\n{text}");
+    // `n @ pat` tests the pattern, then binds the scrutinee as a name arm
+    // does.
+    has(
+        &lean("ensures(|r| r == match a { n @ 1..=9 => n, _ => 0u8 })", "fn f(a: u8) -> u8"),
+        "(let «match» : Int := (specInt (specArg _q__anneal 0)); (if ((1 : Int) ≤ «match» ∧ «match» ≤ \
+         (9 : Int)) then (let «n» : Int := «match»; «n») else (0 : Int)))",
+    );
+    has(
+        &lean("ensures(|r| r == match a { n @ (2 | 4) => n, _ => 0u8 })", "fn f(a: u8) -> u8"),
+        "(if ((«match» = (2 : Int)) ∨ («match» = (4 : Int))) then (let «n» : Int := «match»; «n»)",
+    );
+    has(
+        &lean("ensures(|r| match c { t @ true => t, false => r == 0u8 })", "fn f(c: bool) -> u8"),
+        "((«match» → (let «t» : Prop := «match»; «t»)) ∧ (¬ «match» → ",
+    );
+    has(
+        &lean("max_steps = match n { k @ 1..=9 => k * 2, _ => 1 }", "fn f(n: u32)"),
+        "(if ((1 : Nat) ≤ «match» ∧ «match» ≤ (9 : Nat)) then (let «k» : Nat := «match»; («k» * \
+         (2 : Nat))) else (1 : Nat))",
+    );
+}
+
+#[test]
+fn match_at_bindings_carry_the_arm_facts() {
+    let sig = "fn f(a: u8, i: i8, c: bool) -> u32";
+    let ok = |clause: &str| {
+        lower_one(&wrap(clause, sig)).unwrap_or_else(|e| panic!("{clause}: {e:?}"));
+    };
+    // The name has the facts that the pattern and the earlier arms prove of
+    // the scrutinee: nonzero, positive, and bounded above.
+    for clause in [
+        "ensures(|r| r == match a { n @ 1..=u8::MAX => n.ilog2(), _ => 0u32 })",
+        "ensures(|r| r == match i { n @ 1..=i8::MAX => n.ilog2(), _ => 0u32 })",
+        "ensures(|r| r == match i { n @ (1 | 5..=9) => n.ilog2(), _ => 0u32 })",
+        "ensures(|r| r == match i { i8::MIN..=0 => 0u32, n @ 1..=100 => n.ilog2(), _ => 1u32 })",
+        "ensures(|r| r == match a { 0 => 0u32, n @ 1..=100 => n.ilog2(), _ => 1u32 })",
+        "ensures(|r| math(r) == match a { n @ 0..=128 => math(n.next_power_of_two()), _ => 0 })",
+        "ensures(|r| math(r) == match a { 129..=u8::MAX => 0, n @ 3..=9 => math(n.next_power_of_two()), _ => 1 })",
+        "ensures(|r| match a { n @ 1..=10 => math(r) == math(a / n), _ => r == 0u32 })",
+        "ensures(|r| match a { n @ (3 | 7) => math(r) == math(a % n), _ => r == 0u32 })",
+    ] {
+        ok(clause);
+    }
+    for (clause, code) in [
+        ("ensures(|r| r == match a { n @ 0..=5 => n.ilog2(), _ => 0u32 })", "E_ANNEAL_UNGUARDED_SPEC_LOG"),
+        ("ensures(|r| r == match i { n @ -1..=5 => n.ilog2(), _ => 0u32 })", "E_ANNEAL_UNGUARDED_SPEC_LOG"),
+        ("ensures(|r| r == match i { n @ (0 | 5) => n.ilog2(), _ => 0u32 })", "E_ANNEAL_UNGUARDED_SPEC_LOG"),
+        (
+            "ensures(|r| math(r) == match a { n @ 0..=129 => math(n.next_power_of_two()), _ => 0 })",
+            "E_ANNEAL_UNGUARDED_SPEC_OVERFLOW",
+        ),
+        (
+            "ensures(|r| match a { n @ 0..=10 => math(r) == math(a / n), _ => r == 0u32 })",
+            "E_ANNEAL_UNGUARDED_SPEC_DIV",
+        ),
+    ] {
+        expect_error(&wrap(clause, sig), code);
+    }
+}
+
+#[test]
+fn match_at_bindings_are_checked_strictly() {
+    let sig = "fn f(a: u8, i: i8, c: bool) -> u8";
+    for (clause, code) in [
+        (
+            "ensures(|r| r == match a { n @ 1 | 2 => n, _ => 0u8 })",
+            "E_ANNEAL_SPEC_UNSUPPORTED_EXPR",
+        ),
+        (
+            "ensures(|r| r == match a { 1 | n @ 2 => n, _ => 0u8 })",
+            "E_ANNEAL_SPEC_UNSUPPORTED_EXPR",
+        ),
+        (
+            "ensures(|r| r == match a { n @ m @ 1 => n, _ => 0u8 })",
+            "E_ANNEAL_SPEC_UNSUPPORTED_EXPR",
+        ),
+        (
+            "ensures(|r| r == match a { n @ (m @ 1) => n, _ => 0u8 })",
+            "E_ANNEAL_SPEC_UNSUPPORTED_EXPR",
+        ),
+        ("ensures(|r| r == match a { n @ _ => n })", "E_ANNEAL_SPEC_UNSUPPORTED_EXPR"),
+        ("ensures(|r| r == match a { n @ m => n })", "E_ANNEAL_SPEC_UNSUPPORTED_EXPR"),
+        (
+            "ensures(|r| r == match a { n @ (1 | _) => n, _ => 0u8 })",
+            "E_ANNEAL_SPEC_UNSUPPORTED_EXPR",
+        ),
+        ("ensures(|r| r == match a { _ @ 1 => 1u8, _ => 0u8 })", "E_ANNEAL_SPEC_UNSUPPORTED_EXPR"),
+        (
+            "ensures(|r| r == match a { ref n @ 1 => n, _ => 0u8 })",
+            "E_ANNEAL_SPEC_UNSUPPORTED_EXPR",
+        ),
+        ("ensures(|r| r == match a { n @ 1..5 => n, _ => 0u8 })", "E_ANNEAL_SPEC_UNSUPPORTED_EXPR"),
+        (
+            "ensures(|r| r == match a { n @ (1 if c) => n, _ => 0u8 })",
+            "E_ANNEAL_SPEC_UNSUPPORTED_EXPR",
+        ),
+        ("ensures(|r| r == match a { n @ => n, _ => 0u8 })", "E_ANNEAL_SPEC_SYNTAX"),
+        ("ensures(|r| r == match a { n @ 1..=9 => 0u8, _ => 1u8 })", "E_ANNEAL_UNUSED_LET"),
+        ("ensures(|r| r == match a { i @ 1..=9 => r, _ => 0u8 })", "E_ANNEAL_SPEC_SHADOWING"),
+        (
+            "ensures(|r| r == match a { n @ 1u16..=9 => 1u8, _ => 0u8 })",
+            "E_ANNEAL_SPEC_TYPE_MISMATCH",
+        ),
+        (
+            "ensures(|r| r == match a { n @ 1..=9 => n, m @ 2..=3 => m, _ => 0u8 })",
+            "E_ANNEAL_UNREACHABLE_MATCH_ARM",
+        ),
+        ("ensures(|r| r == match a { n @ 0..=u8::MAX => n })", "E_ANNEAL_NON_EXHAUSTIVE_MATCH"),
+    ] {
+        expect_error(&wrap(clause, sig), code);
+    }
+    let r = expect_error(
+        &wrap("ensures(|r| r == match a { n @ 1 | 2 => n, _ => 0u8 })", sig),
+        "E_ANNEAL_SPEC_UNSUPPORTED_EXPR",
+    );
+    assert!(r.contains("write `n @ (a | b)`"), "{r}");
+    let r = expect_error(
+        &wrap("ensures(|r| r == match a { n @ _ => n })", sig),
+        "E_ANNEAL_SPEC_UNSUPPORTED_EXPR",
+    );
+    assert!(r.contains("write `n`"), "{r}");
+    for (clause, msg) in [
+        ("n @ m @ 1 => n,", "nested `@` bindings are not supported"),
+        ("1 | n @ 2 => n,", "must cover the whole pattern"),
+        ("n @ => n,", "expected a pattern after `@`"),
+        ("_ @ 1 => 1u8,", "unsupported pattern"),
+    ] {
+        let text = format!("ensures(|r| r == match a {{ {clause} _ => 0u8 }})");
+        let Err(r) = lower_one(&wrap(&text, sig)) else { panic!("{clause} lowered") };
+        assert!(r.iter().any(|(_, text)| text.contains(msg)), "{clause}: {r:?}");
+    }
+}
+
+/// The bytes that the ASCII class test in `lean` accepts, read back from the
+/// `(lo : Int) ≤ «ascii» ∧ «ascii» ≤ (hi : Int)` and `«ascii» = (v : Int)`
+/// disjuncts of its `let «ascii» : Int := ..; ..`.
+fn ascii_ranges(lean: &str) -> Vec<(u8, u8)> {
+    let head = "(let «ascii» : Int := (specInt (specArg _q__anneal 0)); ";
+    let start = lean.find(head).unwrap_or_else(|| panic!("no ASCII test in\n{lean}"));
+    let mut depth = 0;
+    let len = lean[start..]
+        .char_indices()
+        .find(|&(_, c)| {
+            depth += match c {
+                '(' => 1,
+                ')' => -1,
+                _ => 0,
+            };
+            depth == 0
+        })
+        .unwrap()
+        .0;
+    let body = &lean[start + head.len()..start + len];
+    body.split(" ∨ ")
+        .map(|test| {
+            let nums: Vec<u8> =
+                test.split('(').filter_map(|s| s.split_once(" : Int)")?.0.parse().ok()).collect();
+            match nums[..] {
+                [v] => (v, v),
+                [lo, hi] => (lo, hi),
+                _ => panic!("unexpected ASCII test {test}"),
+            }
+        })
+        .collect()
+}
+
+#[test]
+fn ascii_classes_match_core_on_every_byte() {
+    type ByteTest = fn(&u8) -> bool;
+    let core: [(&str, ByteTest); 11] = [
+        ("is_ascii", u8::is_ascii),
+        ("is_ascii_alphabetic", u8::is_ascii_alphabetic),
+        ("is_ascii_uppercase", u8::is_ascii_uppercase),
+        ("is_ascii_lowercase", u8::is_ascii_lowercase),
+        ("is_ascii_alphanumeric", u8::is_ascii_alphanumeric),
+        ("is_ascii_digit", u8::is_ascii_digit),
+        ("is_ascii_hexdigit", u8::is_ascii_hexdigit),
+        ("is_ascii_punctuation", u8::is_ascii_punctuation),
+        ("is_ascii_graphic", u8::is_ascii_graphic),
+        ("is_ascii_whitespace", u8::is_ascii_whitespace),
+        ("is_ascii_control", u8::is_ascii_control),
+    ];
+    for (name, matches) in core {
+        let clause = format!("requires(a.{name}())");
+        let lean = lower_one(&wrap(&clause, "fn f(a: u8)"))
+            .unwrap_or_else(|e| panic!("{clause}: {e:?}"))
+            .spec_lean;
+        let ranges = ascii_ranges(&lean);
+        for b in 0..=255u8 {
+            let lowered = ranges.iter().any(|&(lo, hi)| lo <= b && b <= hi);
+            assert_eq!(lowered, matches(&b), "{name}({b}) with {ranges:?}");
+        }
+    }
+}
+
+#[test]
+fn ascii_methods_lower_exactly() {
+    let lean = |clause: &str, sig: &str| {
+        lower_one(&wrap(clause, sig)).unwrap_or_else(|e| panic!("{clause}: {e:?}")).spec_lean
+    };
+    let has = |text: &str, want: &str| assert!(text.contains(want), "missing {want} in\n{text}");
+    // A class binds the byte once and tests it against each range.
+    has(
+        &lean("requires(a.is_ascii_hexdigit())", "fn f(a: u8)"),
+        "(let «ascii» : Int := (specInt (specArg _q__anneal 0)); ((48 : Int) ≤ «ascii» ∧ «ascii» ≤ \
+         (57 : Int)) ∨ ((65 : Int) ≤ «ascii» ∧ «ascii» ≤ (70 : Int)) ∨ ((97 : Int) ≤ «ascii» ∧ \
+         «ascii» ≤ (102 : Int)))",
+    );
+    has(
+        &lean("requires(a.is_ascii())", "fn f(a: u8)"),
+        "(let «ascii» : Int := (specInt (specArg _q__anneal 0)); (0 : Int) ≤ «ascii» ∧ «ascii» ≤ \
+         (127 : Int))",
+    );
+    has(
+        &lean("requires(a.is_ascii_whitespace())", "fn f(a: u8)"),
+        "(let «ascii» : Int := (specInt (specArg _q__anneal 0)); («ascii» = (9 : Int)) ∨ («ascii» = \
+         (10 : Int)) ∨ («ascii» = (12 : Int)) ∨ («ascii» = (13 : Int)) ∨ («ascii» = (32 : Int)))",
+    );
+    // A case conversion moves a letter of the other case by 32.
+    has(
+        &lean("ensures(|r| r == a.to_ascii_uppercase())", "fn f(a: u8) -> u8"),
+        "((fun («ascii» : Int) => if (97 : Int) ≤ «ascii» ∧ «ascii» ≤ (122 : Int) then «ascii» - \
+         (32 : Int) else «ascii») (specInt (specArg _q__anneal 0)))",
+    );
+    has(
+        &lean("ensures(|r| r == a.to_ascii_lowercase())", "fn f(a: u8) -> u8"),
+        "((fun («ascii» : Int) => if (65 : Int) ≤ «ascii» ∧ «ascii» ≤ (90 : Int) then «ascii» + \
+         (32 : Int) else «ascii») (specInt (specArg _q__anneal 0)))",
+    );
+    // The receiver is evaluated once, whatever it is.
+    for clause in [
+        "requires(wrapping_add(a, 1u8).is_ascii_whitespace())",
+        "ensures(|r| r == wrapping_add(a, 1u8).to_ascii_lowercase())",
+    ] {
+        let text = lean(clause, "fn f(a: u8) -> u8");
+        assert_eq!(text.matches("specArg _q__anneal 0").count(), 1, "{clause}:\n{text}");
+    }
+    // A class is a decidable `bool`, and a conversion is a `u8`.
+    for clause in [
+        "ensures(|r| r == if a.is_ascii_digit() { 1u8 } else { 0u8 })",
+        "ensures(|r| r.is_ascii_uppercase() == a.is_ascii_lowercase())",
+        "ensures(|r| r == a.to_ascii_uppercase().to_ascii_lowercase())",
+        "ensures(|r| math(r) == math(a.to_ascii_uppercase()) + 1)",
+        "ensures(|r| r == match a.to_ascii_lowercase() { 97..=122 => 1u8, _ => 0u8 })",
+        "ensures(|r| r == 65u8.to_ascii_lowercase())",
+    ] {
+        lean(clause, "fn f(a: u8) -> u8");
+    }
+}
+
+#[test]
+fn ascii_methods_are_checked_strictly() {
+    let sig = "fn f(a: u8, i: i8, w: u16, c: bool)";
+    for (clause, code) in [
+        ("requires(i.is_ascii())", "E_ANNEAL_SPEC_TYPE_MISMATCH"),
+        ("requires(w.is_ascii_digit())", "E_ANNEAL_SPEC_TYPE_MISMATCH"),
+        ("requires(w.to_ascii_uppercase() == w)", "E_ANNEAL_SPEC_TYPE_MISMATCH"),
+        ("requires(c.is_ascii_graphic())", "E_ANNEAL_SPEC_TYPE_MISMATCH"),
+        ("requires(math(a).is_ascii())", "E_ANNEAL_SPEC_TYPE_MISMATCH"),
+        ("requires(65.is_ascii_uppercase())", "E_ANNEAL_SPEC_TYPE_ANNOTATION_NEEDED"),
+        ("requires(a.is_ascii_control(1u8))", "E_ANNEAL_SPEC_ARITY"),
+        ("requires(a.to_ascii_lowercase(a) == a)", "E_ANNEAL_SPEC_ARITY"),
+        ("requires(a.to_ascii_lowercase() == 1u16)", "E_ANNEAL_SPEC_TYPE_MISMATCH"),
+        ("requires(a.is_ascii_octdigit())", "E_ANNEAL_SPEC_UNSUPPORTED_EXPR"),
+        ("requires(a.eq_ignore_ascii_case(a))", "E_ANNEAL_SPEC_UNSUPPORTED_EXPR"),
+        ("requires(a.is_ascii() == 1u8)", "E_ANNEAL_SPEC_TYPE_MISMATCH"),
+    ] {
+        expect_error(&wrap(clause, sig), code);
+    }
+    let r = expect_error(&wrap("requires(w.is_ascii_digit())", sig), "E_ANNEAL_SPEC_TYPE_MISMATCH");
+    assert!(r.contains("`is_ascii_digit` needs a `u8`, found `u16`"), "{r}");
+}
+
+#[test]
+fn byte_literals_are_u8_literals() {
+    let lean = |clause: &str, sig: &str| {
+        lower_one(&wrap(clause, sig)).unwrap_or_else(|e| panic!("{clause}: {e:?}")).spec_lean
+    };
+    let has = |text: &str, want: &str| assert!(text.contains(want), "missing {want} in\n{text}");
+    // A byte literal is the `u8` of its byte, escapes included.
+    for (lit, value) in [
+        ("b'a'", 97),
+        ("b'0'", 48),
+        (r"b'\n'", 10),
+        (r"b'\t'", 9),
+        (r"b'\0'", 0),
+        (r"b'\x7F'", 127),
+        (r"b'\xff'", 255),
+        (r"b'\\'", 92),
+        (r"b'\''", 39),
+        ("b' '", 32),
+    ] {
+        has(
+            &lean(&format!("requires(a == {lit})"), "fn f(a: u8)"),
+            &format!("((specInt (specArg _q__anneal 0)) = ({value} : Int))"),
+        );
+    }
+    // Byte literals are patterns and range bounds, alone or joined with `|`.
+    let text = lean(
+        "ensures(|r| r == match a { b'0'..=b'9' => 1u8, b'a'..=b'f' | b'A'..=b'F' => 2u8, \
+         b'_' => 3u8, _ => 0u8 })",
+        "fn f(a: u8) -> u8",
+    );
+    has(&text, "((48 : Int) ≤ «match» ∧ «match» ≤ (57 : Int))");
+    has(
+        &text,
+        "(((97 : Int) ≤ «match» ∧ «match» ≤ (102 : Int)) ∨ ((65 : Int) ≤ «match» ∧ «match» ≤ \
+         (70 : Int)))",
+    );
+    has(&text, "(«match» = (95 : Int))");
+    // As `u8`s, they type untyped operands and scrutinees, take methods, and
+    // may be lifted into `math`.
+    for clause in [
+        "requires(match 5 { b'a' => true, _ => false })",
+        "requires(math(b'z') - math(b'a') == 25)",
+        "requires(b'a'.to_ascii_uppercase() == b'A')",
+        "requires(wrapping_sub(a, b'0') < 10)",
+        "requires(b'a' as u32 == 97u32)",
+        "requires(match a { n @ b'1'..=b'9' => math(100) / math(n) >= 1, _ => true })",
+    ] {
+        lean(clause, "fn f(a: u8) -> bool");
+    }
+    let sig = "fn f(a: u8, w: u16)";
+    for (clause, code) in [
+        ("requires(w == b'a')", "E_ANNEAL_SPEC_TYPE_MISMATCH"),
+        ("requires(match w { b'a' => true, _ => false })", "E_ANNEAL_SPEC_TYPE_MISMATCH"),
+        ("requires(match a { -b'a' => true, _ => false })", "E_ANNEAL_SPEC_LITERAL_RANGE"),
+        ("requires(a == 'a')", "E_ANNEAL_SPEC_UNSUPPORTED_EXPR"),
+        ("requires(a == b'a'u8)", "E_ANNEAL_SPEC_SYNTAX"),
+        ("requires(a == b\"a\")", "E_ANNEAL_SPEC_UNSUPPORTED_EXPR"),
+        ("requires(match a { 'a' => true, _ => false })", "E_ANNEAL_SPEC_UNSUPPORTED_EXPR"),
+    ] {
+        expect_error(&wrap(clause, sig), code);
+    }
+    let r = expect_error(&wrap("requires(a == 'a')", sig), "E_ANNEAL_SPEC_UNSUPPORTED_EXPR");
+    assert!(r.contains("only integer, byte, and boolean literals"), "{r}");
+}
+
+#[test]
+fn match_guards_lower_exactly() {
+    let lean = |clause: &str, sig: &str| {
+        lower_one(&wrap(clause, sig)).unwrap_or_else(|e| panic!("{clause}: {e:?}")).spec_lean
+    };
+    let has = |text: &str, want: &str| assert!(text.contains(want), "missing {want} in\n{text}");
+    // An arm is taken when its pattern matches and then its guard holds, with
+    // the arm's binding in scope for both.
+    has(
+        &lean(
+            "ensures(|r| r == match a { n @ 1..=9 if n != 5u8 => n, _ => 0u8 })",
+            "fn f(a: u8) -> u8",
+        ),
+        "(if (((1 : Int) ≤ «match» ∧ «match» ≤ (9 : Int)) ∧ (let «n» : Int := «match»; («n» ≠ \
+         (5 : Int)))) then (let «n» : Int := «match»; «n») else (0 : Int))",
+    );
+    // The guard and the body each bind the name only if they use it.
+    has(
+        &lean("ensures(|r| r == match a { m if m > 3u8 => 1u8, _ => 0u8 })", "fn f(a: u8) -> u8"),
+        "(if (let «m» : Int := «match»; («m» > (3 : Int))) then (1 : Int) else (0 : Int))",
+    );
+    has(
+        &lean(
+            "ensures(|r| r == match a { m if b > 3u8 => m, _ => 0u8 })",
+            "fn f(a: u8, b: u8) -> u8",
+        ),
+        "(if ((specInt (specArg _q__anneal 1)) > (3 : Int)) then (let «m» : Int := «match»; «m») else",
+    );
+    // A guarded catch-all tests only its guard.
+    has(
+        &lean(
+            "ensures(|r| r == match a { _ if b > 3u8 => 1u8, _ => 0u8 })",
+            "fn f(a: u8, b: u8) -> u8",
+        ),
+        "(if ((specInt (specArg _q__anneal 1)) > (3 : Int)) then (1 : Int) else (0 : Int))",
+    );
+    // `bool` arms join as implications over the guarded condition.
+    has(
+        &lean(
+            "ensures(|r| match a { 0 if b => r == 0u8, _ => true })",
+            "fn f(a: u8, b: bool) -> u8",
+        ),
+        "((((«match» = (0 : Int)) ∧ (specBool (specArg _q__anneal 1) = true)) → ((specInt _ret__anneal) = \
+         (0 : Int))) ∧ (¬ ((«match» = (0 : Int)) ∧ (specBool (specArg _q__anneal 1) = true)) → True))",
+    );
+    // In `max_steps`, a guard may test the arm's step-count binding.
+    has(
+        &lean("max_steps = match n { k if k > 10 => k, _ => 1 }", "fn f(n: u32)"),
+        "(if (let «k» : Nat := «match»; ",
+    );
+}
+
+#[test]
+fn match_guards_carry_facts_soundly() {
+    let sig = "fn f(n: u8, d: u8, i: i8, c: bool) -> u8";
+    let ok = |clause: &str| {
+        lower_one(&wrap(clause, sig)).unwrap_or_else(|e| panic!("{clause}: {e:?}"));
+    };
+    for clause in [
+        // The body sees what the guard proves.
+        "ensures(|r| match d { x if x != 0u8 => math(r) == math(n / x), _ => r == 0u8 })",
+        "ensures(|r| math(r) == match i { m if m > 0i8 => math(m.ilog2()), _ => 0 })",
+        // The guard sees what the pattern proves.
+        "ensures(|r| match d { x @ 1..=255 if math(n) / math(x) > 2 => r == 1u8, _ => r == 0u8 })",
+        // The later arms see what a guarded catch-all's failure proves.
+        "ensures(|r| match d { _ if d == 0u8 => r == 0u8, _ => math(r) == math(n / d) })",
+        // A guarded pattern still counts as unmatched for the later arms, so
+        // they may repeat it.
+        "ensures(|r| r == match n { 0 if c => 1u8, 0 => 2u8, _ => 3u8 })",
+        // The binding, or an enclosing one, may appear in the guard alone.
+        "ensures(|r| r == match n { m if m > 3u8 => 1u8, _ => 0u8 })",
+        "ensures(|r| { let k: u8 = 3; r == match n { m if m > k => 1u8, _ => 0u8 } })",
+    ] {
+        ok(clause);
+    }
+    for (clause, code) in [
+        // A failed guard does not rule out its pattern.
+        (
+            "ensures(|r| match d { 0 if c => r == 0u8, _ => math(r) == math(n / d) })",
+            "E_ANNEAL_UNGUARDED_SPEC_DIV",
+        ),
+        (
+            "ensures(|r| math(r) == match i { i8::MIN..=0 if c => 0, _ => math(i.ilog2()) })",
+            "E_ANNEAL_UNGUARDED_SPEC_LOG",
+        ),
+        (
+            "ensures(|r| r == match n { 129..=u8::MAX if c => 0u8, _ => n.next_power_of_two() })",
+            "E_ANNEAL_UNGUARDED_SPEC_OVERFLOW",
+        ),
+        // A failed guard's facts about the arm's binding do not leave the arm.
+        (
+            "ensures(|r| match d { x if x == 0u8 => r == 0u8, _ => math(r) == math(n / d) })",
+            "E_ANNEAL_UNGUARDED_SPEC_DIV",
+        ),
+        // The guard does not see the body's facts, nor a pattern that does not
+        // prove them.
+        (
+            "ensures(|r| match d { x @ 0..=255 if math(n) / math(x) > 2 => r == 1u8, _ => r == 0u8 })",
+            "E_ANNEAL_UNGUARDED_SPEC_DIV",
+        ),
+        // A guard that fails on a pattern that does not match every value
+        // proves nothing.
+        (
+            "ensures(|r| match n { 1 if d == 0u8 => r == 0u8, _ => math(r) == math(n / d) })",
+            "E_ANNEAL_UNGUARDED_SPEC_DIV",
+        ),
+        // Nor do they reach a later arm's own binding of the same name.
+        (
+            "ensures(|r| match d { x if x == 0u8 => r == 0u8, _ => { let x: u8 = 0; \
+             math(r) == math(n / x) } })",
+            "E_ANNEAL_UNGUARDED_SPEC_DIV",
+        ),
+        // The binding is scoped to its arm.
+        ("ensures(|r| r == match n { m if m > 3u8 => m, _ => m })", "E_ANNEAL_SPEC_UNKNOWN_IDENT"),
+    ] {
+        expect_error(&wrap(clause, sig), code);
+    }
+}
+
+#[test]
+fn match_guards_are_checked_strictly() {
+    let sig = "fn f(a: u8, b: u8, c: bool) -> u8";
+    for (clause, code) in [
+        // A match is exhaustive without its guarded arms.
+        (
+            "ensures(|r| r == match c { true if b > 1u8 => 1u8, false => 0u8 })",
+            "E_ANNEAL_NON_EXHAUSTIVE_MATCH",
+        ),
+        ("ensures(|r| r == match a { _ if c => 1u8 })", "E_ANNEAL_NON_EXHAUSTIVE_MATCH"),
+        ("ensures(|r| r == match a { n if n > 3u8 => n })", "E_ANNEAL_NON_EXHAUSTIVE_MATCH"),
+        // Guarded arms are still checked for reachability.
+        ("ensures(|r| r == match a { _ => 0u8, 0 if c => 1u8 })", "E_ANNEAL_UNREACHABLE_MATCH_ARM"),
+        (
+            "ensures(|r| r == match a { 0 => 1u8, 0 if c => 2u8, _ => 0u8 })",
+            "E_ANNEAL_UNREACHABLE_MATCH_ARM",
+        ),
+        // A guard is a `bool`, and one that chooses a value must be decidable.
+        ("ensures(|r| r == match a { 0 if b => 1u8, _ => 0u8 })", "E_ANNEAL_SPEC_TYPE_MISMATCH"),
+        ("ensures(|r| r == match a { 0 if => 1u8, _ => 0u8 })", "E_ANNEAL_SPEC_SYNTAX"),
+        ("ensures(|r| r == match a { if c => 1u8, _ => 0u8 })", "E_ANNEAL_SPEC_SYNTAX"),
+        (
+            "ensures(|r| r == match a { n @ (1 if c) => n, _ => 0u8 })",
+            "E_ANNEAL_SPEC_UNSUPPORTED_EXPR",
+        ),
+        ("ensures(|r| r == match a { n if c => 1u8, _ => 0u8 })", "E_ANNEAL_UNUSED_LET"),
+    ] {
+        expect_error(&wrap(clause, sig), code);
+    }
+    let r = expect_error(
+        &wrap("ensures(|r| r == match a { 0 if => 1u8, _ => 0u8 })", sig),
+        "E_ANNEAL_SPEC_SYNTAX",
+    );
+    assert!(r.contains("expected a guard after `if`"), "{r}");
+    let small = "#[anneal::pure] fn small(x: u8) -> bool { x < 10u8 }";
+    let spec = |ensures: &str| {
+        format!(
+            "anneal::external_spec! {{ {small}
+                #[anneal::spec(ensures(|r| {ensures}))]
+                fn f(a: u8) -> u8;
+            }}"
+        )
+    };
+    expect_error(
+        &spec("r == match a { n if small(n) => 1u8, _ => 0u8 }"),
+        "E_ANNEAL_UNDECIDABLE_SPEC_IF",
+    );
+    lower_one(&spec("match a { n if small(n) => r == 1u8, _ => r == 0u8 }")).unwrap();
+    // A helper called only from a guard is still a callee: it is emitted
+    // before its caller, and a call back to the caller is recursion.
+    let lean = lower_one(
+        "anneal::external_spec! {
+            #[anneal::pure] fn pick(x: u8) -> bool { match x { n if small(n) => true, _ => false } }
+            #[anneal::pure] fn small(x: u8) -> bool { x < 10u8 }
+            #[anneal::spec(requires(pick(a)))]
+            fn f(a: u8);
+        }",
+    )
+    .unwrap()
+    .spec_lean;
+    let at = |name: &str| lean.find(name).unwrap_or_else(|| panic!("no {name} in\n{lean}"));
+    assert!(at("pure_small") < at("pure_pick"), "{lean}");
+    expect_error(
+        "anneal::external_spec! {
+            #[anneal::pure] fn loops(x: u8) -> bool { match x { n if loops(n) => true, _ => false } }
+            #[anneal::spec(requires(loops(a)))]
+            fn f(a: u8);
+        }",
+        "E_ANNEAL_PURE_RECURSION",
+    );
+}
+
+#[test]
+fn matches_macro_lowers_exactly() {
+    let lean = |clause: &str, sig: &str| {
+        lower_one(&wrap(clause, sig)).unwrap_or_else(|e| panic!("{clause}: {e:?}")).spec_lean
+    };
+    let has = |text: &str, want: &str| assert!(text.contains(want), "missing {want} in\n{text}");
+    let sig = "fn f(a: u8, c: bool) -> u8";
+    // `matches!` is the condition of its pattern, over the scrutinee bound
+    // once.
+    has(
+        &lean("requires(matches!(a, b'0'..=b'9' | b'a'..=b'f'))", sig),
+        "(let «match» : Int := (specInt (specArg _q__anneal 0)); (((48 : Int) ≤ «match» ∧ «match» ≤ \
+         (57 : Int)) ∨ ((97 : Int) ≤ «match» ∧ «match» ≤ (102 : Int))))",
+    );
+    // A guard sees the `@` binding, which binds nowhere else.
+    has(
+        &lean("requires(matches!(a, x @ 1..=10 if x != 5u8))", sig),
+        "(let «match» : Int := (specInt (specArg _q__anneal 0)); (((1 : Int) ≤ «match» ∧ «match» ≤ \
+         (10 : Int)) ∧ (let «x» : Int := «match»; («x» ≠ (5 : Int)))))",
+    );
+    has(
+        &lean("requires(!matches!(a, 0,))", sig),
+        "(¬ (let «match» : Int := (specInt (specArg _q__anneal 0)); («match» = (0 : Int))))",
+    );
+    has(&lean("requires(matches!(c, true))", sig), "(let «match» : Prop := ");
+    // It is a decidable `bool` wherever a `bool` may appear.
+    for clause in [
+        "ensures(|r| r == if matches!(a, 0..=9) { 1u8 } else { 0u8 })",
+        "requires({ let ok = matches!(a, 1 | 2); ok })",
+        "requires(matches!(a, 1) || matches!(math(a) + 1, 3..=4))",
+        "requires(matches!(a, x if x > 3u8 && x < 9u8))",
+    ] {
+        lean(clause, sig);
+    }
+    has(
+        &lean("max_steps = if matches!(n, 0..=9) { 1 } else { 2 }", "fn f(n: u32)"),
+        "(if (let «match» : Int := (specInt (specArg _q__anneal 0)); ((0 : Int) ≤ «match» ∧ «match» ≤ \
+         (9 : Int))) then (1 : Nat) else (2 : Nat))",
+    );
+}
+
+#[test]
+fn matches_macro_carries_facts_soundly() {
+    let sig = "fn f(n: u8, d: u8, i: i8, c: bool) -> u32";
+    for clause in [
+        "ensures(|r| matches!(d, 1..=255) ==> math(r) == math(n / d))",
+        "ensures(|r| !matches!(d, 0) ==> math(r) == math(n / d))",
+        "ensures(|r| matches!(d, _ if d != 0u8) ==> math(r) == math(n / d))",
+        "ensures(|r| matches!(i, 1..=i8::MAX) ==> r == i.ilog2())",
+        "ensures(|r| matches!(n, 0..=128) ==> math(r) == math(n.next_power_of_two()))",
+        "ensures(|r| if matches!(d, 0) { r == 0u32 } else { math(r) == math(n / d) })",
+    ] {
+        lower_one(&wrap(clause, sig)).unwrap_or_else(|e| panic!("{clause}: {e:?}"));
+    }
+    for (clause, code) in [
+        (
+            "ensures(|r| matches!(d, 0..=255) ==> math(r) == math(n / d))",
+            "E_ANNEAL_UNGUARDED_SPEC_DIV",
+        ),
+        (
+            "ensures(|r| !matches!(d, 0 if c) ==> math(r) == math(n / d))",
+            "E_ANNEAL_UNGUARDED_SPEC_DIV",
+        ),
+        (
+            "ensures(|r| matches!(d, x if x != 0u8) ==> math(r) == math(n / d))",
+            "E_ANNEAL_UNGUARDED_SPEC_DIV",
+        ),
+        ("ensures(|r| matches!(i, 0..=i8::MAX) ==> r == i.ilog2())", "E_ANNEAL_UNGUARDED_SPEC_LOG"),
+        ("requires(matches!(n, x @ 1..=9 if x > 2u8) && x > 3u8)", "E_ANNEAL_SPEC_UNKNOWN_IDENT"),
+        (
+            "ensures(|r| matches!(d, x if x != 0u8) ==> { let x: u8 = 0; math(r) == math(n / x) })",
+            "E_ANNEAL_UNGUARDED_SPEC_DIV",
+        ),
+    ] {
+        expect_error(&wrap(clause, sig), code);
+    }
+}
+
+#[test]
+fn matches_macro_is_checked_strictly() {
+    let sig = "fn f(a: u8, b: u8)";
+    for (clause, code) in [
+        ("requires(matches!(a))", "E_ANNEAL_SPEC_SYNTAX"),
+        ("requires(matches!(a, 1, 2))", "E_ANNEAL_SPEC_SYNTAX"),
+        ("requires(matches!(, 1))", "E_ANNEAL_SPEC_SYNTAX"),
+        ("requires(matches!(a, ))", "E_ANNEAL_SPEC_SYNTAX"),
+        ("requires(matches!(a, 1 if))", "E_ANNEAL_SPEC_SYNTAX"),
+        ("requires(matches!(a, _))", "E_ANNEAL_SPEC_UNSUPPORTED_EXPR"),
+        ("requires(matches!(a, x))", "E_ANNEAL_SPEC_UNSUPPORTED_EXPR"),
+        ("requires(matches![a, 1])", "E_ANNEAL_SPEC_UNSUPPORTED_EXPR"),
+        ("requires(assert!(a == 1u8))", "E_ANNEAL_SPEC_UNSUPPORTED_EXPR"),
+        ("requires(matches!(a, 1..5))", "E_ANNEAL_SPEC_UNSUPPORTED_EXPR"),
+        ("requires(matches!(a, x @ 1..=9))", "E_ANNEAL_UNUSED_LET"),
+        ("requires(matches!(a, 1 if b))", "E_ANNEAL_SPEC_TYPE_MISMATCH"),
+        ("requires(matches!(a, 1u16))", "E_ANNEAL_SPEC_TYPE_MISMATCH"),
+        ("requires(matches!(a, 1) == 1u8)", "E_ANNEAL_SPEC_TYPE_MISMATCH"),
+        ("max_steps = matches!(a, 1)", "E_ANNEAL_SPEC_TYPE_MISMATCH"),
+    ] {
+        expect_error(&wrap(clause, sig), code);
+    }
+    for (clause, msg) in [
+        ("requires(matches!(a))", "`matches!` takes an expression and a pattern"),
+        ("requires(matches!(, 1))", "`matches!` takes an expression and a pattern"),
+        ("requires(matches!(a, ))", "`matches!` takes an expression and a pattern"),
+        ("requires(matches!(a, _))", "this `matches!` pattern matches every value"),
+        ("requires(assert!(a == 1u8))", "the macro `assert!` is not supported"),
+    ] {
+        let r = expect_error(
+            &wrap(clause, sig),
+            if msg.starts_with('`') {
+                "E_ANNEAL_SPEC_SYNTAX"
+            } else {
+                "E_ANNEAL_SPEC_UNSUPPORTED_EXPR"
+            },
+        );
+        assert!(r.contains(msg), "{clause}: {r}");
+    }
+    let small = "#[anneal::pure] fn small(x: u8) -> bool { x < 10u8 }";
+    let spec = |ensures: &str| {
+        format!(
+            "anneal::external_spec! {{ {small}
+                #[anneal::spec(ensures(|r| {ensures}))]
+                fn f(a: u8) -> u8;
+            }}"
+        )
+    };
+    expect_error(
+        &spec("r == if matches!(a, n if small(n)) { 1u8 } else { 0u8 }"),
+        "E_ANNEAL_UNDECIDABLE_SPEC_IF",
+    );
+    lower_one(&spec("matches!(a, n if small(n)) ==> r == 1u8")).unwrap();
+}
+
+#[test]
+fn next_multiple_of_lowers_exactly() {
+    let lean = |clause: &str, sig: &str| {
+        lower_one(&wrap(clause, sig)).unwrap_or_else(|e| panic!("{clause}: {e:?}")).spec_lean
+    };
+    let has = |text: &str, want: &str| assert!(text.contains(want), "missing {want} in\n{text}");
+    // `n` when `d` divides it, and otherwise `n + (d - n % d)`, each operand
+    // evaluated once.
+    has(
+        &lean(
+            "requires(d != 0u8 && a <= 200u8 && d <= 56u8), ensures(|r| r == a.next_multiple_of(d))",
+            "fn f(a: u8, d: u8) -> u8",
+        ),
+        "((specInt _ret__anneal) = ((fun («n» «d» : Int) => if Trusted.MirSemantics.intTmod «n» «d» = \
+         (0 : Int) then «n» else «n» + («d» - Trusted.MirSemantics.intTmod «n» «d»)) \
+         (specInt (specArg _q__anneal 0)) (specInt (specArg _q__anneal 1))))",
+    );
+    for clause in [
+        // A constant divisor allows the receiver up to the last multiple
+        // that fits.
+        "requires(a <= 250u8), ensures(|r| r == a.next_multiple_of(10))",
+        "requires(a <= 248u8), ensures(|r| r == a.next_multiple_of(8))",
+        "ensures(|r| r == 7u8.next_multiple_of(4))",
+        "ensures(|r| r == 255u8.next_multiple_of(5))",
+        "ensures(|r| r == 0u8.next_multiple_of(255))",
+        // A bounded divisor allows the receiver up to `MAX + 1` less it.
+        "requires(d != 0u8 && a <= 200u8 && d <= 56u8), ensures(|r| r == a.next_multiple_of(d))",
+        "requires(d > 0u8 && d < 11u8), ensures(|r| r == 7u8.next_multiple_of(d))",
+        "requires(a <= 100u8), ensures(|r| r == match d { k @ 1..=16 => a.next_multiple_of(k), _ => 0u8 })",
+        "requires(a <= 100u8 && d != 0u8 && d <= 8u8), ensures(|r| math(r) == math(a.next_multiple_of(d)) + 1)",
+    ] {
+        lean(clause, "fn f(a: u8, d: u8) -> u8");
+    }
+    let wide = "fn f(v: u128, w: u128) -> u128";
+    lean(
+        "requires(w <= 340282366920938463463374607431768211400u128), \
+         ensures(|r| r == w.next_multiple_of(50))",
+        wide,
+    );
+    // The largest result may be `u128::MAX` itself, even when the bounds
+    // sum past it.
+    lean("requires(v <= 1u128 && w != 0u128 && w <= u128::MAX), ensures(|r| r == v.next_multiple_of(w))", wide);
+    // Near `u128::MAX`, the bound arithmetic must not wrap.
+    for clause in [
+        "requires(v <= 340282366920938463463374607431768211449u128), \
+         ensures(|r| r == v.next_multiple_of(8))",
+        "requires(w != 0u128 && w <= 2u128), ensures(|r| r == u128::MAX.next_multiple_of(w))",
+    ] {
+        expect_error(&wrap(clause, wide), "E_ANNEAL_UNGUARDED_SPEC_OVERFLOW");
+    }
+}
+
+#[test]
+fn next_multiple_of_is_checked_strictly() {
+    let sig = "fn f(a: u8, d: u8, i: i8, w: u16) -> u8";
+    for (clause, code) in [
+        // The divisor must be nonzero.
+        ("requires(a <= 10u8 && d <= 4u8), ensures(|r| r == a.next_multiple_of(d))", "E_ANNEAL_UNGUARDED_SPEC_DIV"),
+        ("ensures(|r| r == a.next_multiple_of(0))", "E_ANNEAL_UNGUARDED_SPEC_DIV"),
+        // The result must fit.
+        ("requires(a <= 251u8), ensures(|r| r == a.next_multiple_of(10))", "E_ANNEAL_UNGUARDED_SPEC_OVERFLOW"),
+        ("requires(a <= 249u8), ensures(|r| r == a.next_multiple_of(8))", "E_ANNEAL_UNGUARDED_SPEC_OVERFLOW"),
+        ("ensures(|r| r == 255u8.next_multiple_of(2))", "E_ANNEAL_UNGUARDED_SPEC_OVERFLOW"),
+        ("ensures(|r| r == a.next_multiple_of(1))", "E_ANNEAL_UNGUARDED_SPEC_OVERFLOW"),
+        (
+            "requires(d != 0u8 && a <= 200u8 && d <= 57u8), ensures(|r| r == a.next_multiple_of(d))",
+            "E_ANNEAL_UNGUARDED_SPEC_OVERFLOW",
+        ),
+        ("requires(d != 0u8 && d <= 4u8), ensures(|r| r == a.next_multiple_of(d))", "E_ANNEAL_UNGUARDED_SPEC_OVERFLOW"),
+        ("requires(d != 0u8 && a <= 10u8), ensures(|r| r == a.next_multiple_of(d))", "E_ANNEAL_UNGUARDED_SPEC_OVERFLOW"),
+        // Rust defines it on unsigned types, with one operand type.
+        ("requires(i <= 10i8), ensures(|r| r == 0u8 && i.next_multiple_of(2) == 2i8)", "E_ANNEAL_SPEC_TYPE_MISMATCH"),
+        ("ensures(|r| r == a.next_multiple_of(w))", "E_ANNEAL_SPEC_TYPE_MISMATCH"),
+        ("ensures(|r| r == a.next_multiple_of(300))", "E_ANNEAL_SPEC_LITERAL_RANGE"),
+        ("ensures(|r| r == a.next_multiple_of())", "E_ANNEAL_SPEC_ARITY"),
+        ("ensures(|r| r == a.next_multiple_of(2, 3))", "E_ANNEAL_SPEC_ARITY"),
+    ] {
+        expect_error(&wrap(clause, sig), code);
+    }
+    let r = expect_error(
+        &wrap("requires(a <= 251u8), ensures(|r| r == a.next_multiple_of(10))", sig),
+        "E_ANNEAL_UNGUARDED_SPEC_OVERFLOW",
+    );
+    assert!(r.contains("the result of `next_multiple_of` may overflow `u8`"), "{r}");
+}
+
+#[test]
+fn match_range_patterns_lower_exactly() {
+    let lean = |clause: &str, sig: &str| {
+        lower_one(&wrap(clause, sig)).unwrap_or_else(|e| panic!("{clause}: {e:?}")).spec_lean
+    };
+    let has = |text: &str, want: &str| assert!(text.contains(want), "missing {want} in\n{text}");
+    let m = "«match»";
+    let range = |lo: &str, hi: &str| format!("({lo} ≤ {m} ∧ {m} ≤ {hi})");
+    // A range matches its bounds and everything between them, alone or in
+    // an or-pattern.
+    let text = lean(
+        "ensures(|r| match a { 0..=9 => r == 1u8, 10..=19 | 30..=39 => r == 2u8, _ => r == 3u8 })",
+        "fn f(a: u8) -> u8",
+    );
+    has(&text, &range("(0 : Int)", "(9 : Int)"));
+    has(
+        &text,
+        &format!("({} ∨ {})", range("(10 : Int)", "(19 : Int)"), range("(30 : Int)", "(39 : Int)")),
+    );
+    // Bounds may be negative or integer constants, and a one-value range is
+    // an equality.
+    let text = lean(
+        "ensures(|r| match a { i8::MIN..=-10 => r == 0u8, -9..=-1 => r == 1u8, i8::MAX..=127 => r == 2u8, _ => r == 3u8 })",
+        "fn f(a: i8) -> u8",
+    );
+    has(&text, &range("(Int.neg 128)", "(Int.neg 10)"));
+    has(&text, &range("(Int.neg 9)", "(Int.neg 1)"));
+    has(&text, &format!("({m} = (127 : Int))"));
+    // Ranges may overlap earlier patterns in part.
+    lower_one(&wrap(
+        "ensures(|r| match a { 0..=5 => r == 1u8, 3..=7 | 9 => r == 2u8, _ => r == 3u8 })",
+        "fn f(a: u8) -> u8",
+    ))
+    .unwrap();
+    // A suffixed bound types an untyped scrutinee, and a 128-bit range keeps
+    // its exact bounds.
+    lower_one(&wrap("ensures(|r| r == match 5 { 0u16..=9 => 1u8, _ => 2u8 })", "fn f() -> u8"))
+        .unwrap();
+    has(
+        &lean("requires(match a { 0..=u128::MAX => true, _ => false })", "fn f(a: u128)"),
+        &range("(0 : Int)", "(340282366920938463463374607431768211455 : Int)"),
+    );
+    // A range that excludes zero proves the scrutinee nonzero in its arm, and
+    // one that includes zero proves it nonzero in the later arms.
+    lower_one(&wrap(
+        "ensures(|r| match d { 1..=255 => math(r) == math(n / d), _ => r == 0u8 })",
+        "fn f(n: u8, d: u8) -> u8",
+    ))
+    .unwrap();
+    lower_one(&wrap(
+        "ensures(|r| match d { 0..=0 => r == 0u8, _ => math(r) == math(n / d) })",
+        "fn f(n: u8, d: u8) -> u8",
+    ))
+    .unwrap();
+    lower_one(&wrap(
+        "ensures(|r| match d { -5..=-1 => math(r) == math(n / d), -4..=5 => r == 0i8, _ => math(r) == math(n / d) })",
+        "fn f(n: i8, d: i8) -> i8",
+    ))
+    .unwrap();
+    expect_error(
+        &wrap(
+            "ensures(|r| match d { -5..=5 => math(r) == math(n / d), _ => r == 0i8 })",
+            "fn f(n: i8, d: i8) -> i8",
+        ),
+        "E_ANNEAL_UNGUARDED_SPEC_DIV",
+    );
+}
+
+#[test]
+fn match_range_patterns_are_checked_strictly() {
+    let sig = "fn f(a: u8, b: bool, i: i8, w: u128, n: u32) -> u8";
+    for (clause, code) in [
+        ("ensures(|r| match b { 0..=1 => true, _ => false })", "E_ANNEAL_SPEC_TYPE_MISMATCH"),
+        ("ensures(|r| match a { 0u16..=5 => true, _ => false })", "E_ANNEAL_SPEC_TYPE_MISMATCH"),
+        ("ensures(|r| match math(a) { 0u8..=5u16 => true, _ => false })", "E_ANNEAL_SPEC_TYPE_MISMATCH"),
+        ("ensures(|r| match a { 0..=256 => true, _ => false })", "E_ANNEAL_SPEC_LITERAL_RANGE"),
+        ("ensures(|r| match i { -129..=0 => true, _ => false })", "E_ANNEAL_SPEC_LITERAL_RANGE"),
+        ("ensures(|r| match a { 5..=3 => true, _ => false })", "E_ANNEAL_UNREACHABLE_MATCH_ARM"),
+        ("ensures(|r| match a { 0..=5 => true, 2..=4 => false, _ => true })", "E_ANNEAL_UNREACHABLE_MATCH_ARM"),
+        ("ensures(|r| match a { 0..=3 | 4..=7 => true, 5 => false, _ => true })", "E_ANNEAL_UNREACHABLE_MATCH_ARM"),
+        ("ensures(|r| match a { 0..=3 => true, 4..=7 => false, 2..=6 => true, _ => true })", "E_ANNEAL_UNREACHABLE_MATCH_ARM"),
+        ("ensures(|r| match i { -10..=-1 => true, -5 => false, _ => true })", "E_ANNEAL_UNREACHABLE_MATCH_ARM"),
+        ("ensures(|r| match i { i8::MIN..=-1 => true, 0..=i8::MAX => false, 5 => true, _ => true })", "E_ANNEAL_UNREACHABLE_MATCH_ARM"),
+        ("ensures(|r| match w { 0..=5 => true, 6..=u128::MAX => false, u128::MAX => true, _ => true })", "E_ANNEAL_UNREACHABLE_MATCH_ARM"),
+        ("ensures(|r| match a { 0..=255 => true })", "E_ANNEAL_NON_EXHAUSTIVE_MATCH"),
+        ("ensures(|r| match a { 0..5 => true, _ => false })", "E_ANNEAL_SPEC_UNSUPPORTED_EXPR"),
+        ("ensures(|r| match a { 0.. => true, _ => false })", "E_ANNEAL_SPEC_UNSUPPORTED_EXPR"),
+        ("ensures(|r| match a { ..=5 => true, _ => false })", "E_ANNEAL_SPEC_UNSUPPORTED_EXPR"),
+        ("ensures(|r| match a { 0..=n => true, _ => false })", "E_ANNEAL_SPEC_UNSUPPORTED_EXPR"),
+        ("max_steps = match i { -1..=3 => 1, _ => 2 }", "E_ANNEAL_SPEC_TYPE_MISMATCH"),
+    ] {
+        expect_error(&wrap(clause, sig), code);
+    }
+    let r = expect_error(
+        &wrap("ensures(|r| match a { 0..=5 => true, 2..=4 => false, _ => true })", sig),
+        "E_ANNEAL_UNREACHABLE_MATCH_ARM",
+    );
+    assert!(r.contains("`2..=4` is already matched"), "{r}");
+    let r = expect_error(
+        &wrap("ensures(|r| match a { 5..=3 => true, _ => false })", sig),
+        "E_ANNEAL_UNREACHABLE_MATCH_ARM",
+    );
+    assert!(r.contains("`5..=3` is empty"), "{r}");
+    let r = expect_error(
+        &wrap("ensures(|r| match a { 0..5 => true, _ => false })", sig),
+        "E_ANNEAL_SPEC_UNSUPPORTED_EXPR",
+    );
+    assert!(r.contains("only inclusive range patterns `lo..=hi`"), "{r}");
 }
 
 #[test]

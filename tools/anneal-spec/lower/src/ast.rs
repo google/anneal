@@ -211,13 +211,19 @@ pub enum ExprKind {
     Let(Box<LetBinding>, Box<Expr>),
     /// `match scrutinee { arms }`.
     Match(Box<Expr>, Vec<Arm>),
+    /// `matches!(scrutinee, pat)` or `matches!(scrutinee, pat if guard)`,
+    /// with the arms `pat [if guard] => true` and `_ => false`.
+    Matches(Box<Expr>, Vec<Arm>),
 }
 
 /// One `match` arm: `pats => body`, where `pats` are the alternatives of an
-/// or-pattern.
+/// or-pattern, or `name @ pats => body`, where `at` holds `name` and its span,
+/// either optionally followed by a guard, `if guard`.
 #[derive(Clone, Debug)]
 pub struct Arm {
+    pub at: Option<(String, Span)>,
     pub pats: Vec<Pat>,
+    pub guard: Option<Expr>,
     pub body: Expr,
     pub span: Span,
 }
@@ -243,6 +249,8 @@ pub enum PatKind {
     },
     /// `T::MIN`, `T::MAX`, or `T::BITS`.
     IntConst(IntTy, IntConst),
+    /// `lo..=hi`, whose bounds are `Int` or `IntConst` patterns.
+    Range(Box<Pat>, Box<Pat>),
 }
 
 /// The binding of one `let` statement.

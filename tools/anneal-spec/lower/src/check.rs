@@ -21,8 +21,8 @@ use proc_macro2::Span;
 
 use crate::{
     ast::{
-        Arm, BinOp, Clause, Effect, Expr, ExprKind, IntConst, IntTy, LetBinding, Param, PatKind,
-        PureFn, SpecFn, Ty, UnOp,
+        Arm, BinOp, Clause, Effect, Expr, ExprKind, IntConst, IntTy, LetBinding, Param, Pat,
+        PatKind, PureFn, SpecFn, Ty, UnOp,
     },
     diag::Diagnostic,
 };
@@ -71,8 +71,8 @@ impl std::fmt::Display for IntLit {
 }
 
 /// A lowered `bool` expression (which lowers to a Lean `Prop`), paired with
-/// its decidability status for value-choosing `if` and the nonzero facts it
-/// establishes in true/false branches.
+/// its decidability status for value-choosing `if` and the nonzero and
+/// positive facts it establishes in true/false branches.
 #[derive(Clone, Debug)]
 struct Prop {
     term: String,
@@ -84,6 +84,34 @@ struct Prop {
 impl Prop {
     fn pure(term: impl Into<String>) -> Self {
         Self { term: term.into(), undecidable: None, on_true: Vec::new(), on_false: Vec::new() }
+    }
+}
+
+/// The fact that `term` is positive. A list of facts holds lowered integer
+/// terms, each known to be nonzero, and the strings of this function and
+/// [`bound_fact`], which no lowered integer term spells, so no kind is
+/// mistaken for another.
+fn positive_fact(term: &str) -> String {
+    format!("0 < {term}")
+}
+
+/// The fact that `term` is at most `bound`.
+fn bound_fact(term: &str, bound: u128) -> String {
+    format!("{term} ≤ {bound}")
+}
+
+/// The least upper bound that `facts` give `term`, if they give any.
+fn known_bound(facts: &[String], term: &str) -> Option<u128> {
+    let prefix = format!("{term} ≤ ");
+    facts.iter().filter_map(|f| f.strip_prefix(&prefix)?.parse().ok()).min()
+}
+
+/// Adds to `facts` that `term` is positive, and so nonzero.
+fn push_positive(facts: &mut Vec<String>, term: &str) {
+    for fact in [term.to_string(), positive_fact(term)] {
+        if !facts.contains(&fact) {
+            facts.push(fact);
+        }
     }
 }
 
@@ -220,9 +248,11 @@ enum ScrutKind {
 /// One checked `match` arm.
 struct ArmPlan<'e, 'a> {
     arm: &'e Arm,
-    /// The condition under which the arm is taken, if earlier arms are not;
-    /// `None` for a catch-all.
+    /// The condition under which the arm is taken, if earlier arms are not:
+    /// its pattern and its guard. `None` for a catch-all.
     cond: Option<String>,
+    /// Why the arm's guard is undecidable, if it is.
+    undecidable: Option<(Span, String)>,
     /// The environment and facts of the arm's body.
     env: Env<'a>,
     facts: Vec<String>,
@@ -391,6 +421,54 @@ const SATURATE_BINDER: &str = "«saturating»";
 /// literals.
 const POWER_OF_TWO_BINDER: &str = "«power_of_two»";
 
+/// The Lean binder of the byte that a `u8` ASCII method tests or converts.
+/// As with [`SATURATE_BINDER`], the body that binds it mentions only it and
+/// literals.
+const ASCII_BINDER: &str = "«ascii»";
+
+/// `u8`, the receiver type of the ASCII methods.
+const U8: IntTy = IntTy { bits: 8, signed: false, pointer_sized: false };
+
+/// The bytes that `u8` ASCII class method `name` accepts, as inclusive
+/// ranges, exactly as Rust's `core` defines the method, or `None` if `name`
+/// is not such a method.
+fn ascii_class(name: &str) -> Option<&'static [(u8, u8)]> {
+    Some(match name {
+        "is_ascii" => &[(0, 127)],
+        "is_ascii_alphabetic" => &[(b'A', b'Z'), (b'a', b'z')],
+        "is_ascii_uppercase" => &[(b'A', b'Z')],
+        "is_ascii_lowercase" => &[(b'a', b'z')],
+        "is_ascii_alphanumeric" => &[(b'0', b'9'), (b'A', b'Z'), (b'a', b'z')],
+        "is_ascii_digit" => &[(b'0', b'9')],
+        "is_ascii_hexdigit" => &[(b'0', b'9'), (b'A', b'F'), (b'a', b'f')],
+        "is_ascii_punctuation" => &[(b'!', b'/'), (b':', b'@'), (b'[', b'`'), (b'{', b'~')],
+        "is_ascii_graphic" => &[(b'!', b'~')],
+        "is_ascii_whitespace" => {
+            &[(b'\t', b'\t'), (b'\n', b'\n'), (b'\x0C', b'\x0C'), (b'\r', b'\r'), (b' ', b' ')]
+        }
+        "is_ascii_control" => &[(b'\0', b'\x1F'), (b'\x7F', b'\x7F')],
+        _ => return None,
+    })
+}
+
+/// The proposition that [`ASCII_BINDER`] lies in one of `ranges`.
+fn ascii_test(ranges: &[(u8, u8)]) -> String {
+    let c = ASCII_BINDER;
+    let lit = |b: u8| int_lit(IntLit::new(false, u128::from(b)));
+    let tests: Vec<String> = ranges
+        .iter()
+        .map(|&(lo, hi)| {
+            if lo == hi {
+                format!("{c} = {}", lit(lo))
+            } else {
+                format!("{} ≤ {c} ∧ {c} ≤ {}", lit(lo), lit(hi))
+            }
+        })
+        .map(|t| if ranges.len() == 1 { t } else { format!("({t})") })
+        .collect();
+    tests.join(" ∨ ")
+}
+
 /// `exact`, the mathematical result of an operation on `t`, clamped to `t`'s
 /// range, as Rust's `saturating_*` methods compute it. `exact` is bound once
 /// so that nested saturating intrinsics do not duplicate their operands.
@@ -443,11 +521,140 @@ fn popcount_stages(bits: u32) -> Vec<String> {
     stages
 }
 
+/// The SWAR stages that copy the highest set bit of a `bits`-bit `Nat` into
+/// every lower bit, so that the ones of the result span from that bit down.
+fn copy_down_stages(bits: u32) -> Vec<String> {
+    [1, 2, 4, 8, 16, 32, 64]
+        .into_iter()
+        .filter(|g| *g < bits)
+        .map(|g| format!("«x» ||| («x» >>> {g})"))
+        .collect()
+}
+
 /// `x`, a Lean `Nat` term, passed through `stages`, each a function of
 /// `«x»` applied to the previous value, so that each stage evaluates its
 /// input once.
 fn nat_stages(x: String, stages: &[String]) -> String {
     stages.iter().fold(x, |acc, stage| apply_fun(&["«x»"], NAT, stage, &[acc]))
+}
+
+/// The value of `p`, an integer pattern or range bound against a scrutinee
+/// of kind `kind` and machine type `machine` (described as `describe_kind`),
+/// and the type of `p` itself, if it has one. A pattern must be of the
+/// scrutinee's type and in its range.
+fn int_pat_value(
+    p: &Pat,
+    kind: ScrutKind,
+    machine: Option<IntTy>,
+    describe_kind: &str,
+) -> Result<(IntLit, Option<IntTy>), Diagnostic> {
+    let (neg, v, pty) = match p.kind {
+        PatKind::Int { neg, mag, suffix } => (neg, IntLit::new(neg, mag), suffix),
+        PatKind::IntConst(t, c) => {
+            let (v, ty) = int_const(t, c);
+            (v.neg, v, Some(ty))
+        }
+        _ => unreachable!("only integer patterns are range bounds"),
+    };
+    let mismatch =
+        |found: &str| type_error(p.span, format!("{found} cannot match `{describe_kind}`"));
+    match kind {
+        ScrutKind::Prop => {
+            return Err(mismatch(&pty.map_or("an integer pattern".into(), |t| {
+                format!("a `{}` pattern", t.rust_name())
+            })));
+        }
+        ScrutKind::Nat if neg || pty.is_some_and(|t| t.signed) => {
+            return Err(type_error(
+                p.span,
+                "`max_steps` patterns must be non-negative and unsigned",
+            ));
+        }
+        ScrutKind::Int(_) | ScrutKind::Nat => {
+            if let Some(pt) = pty.filter(|pt| machine.is_some_and(|t| t != *pt)) {
+                return Err(mismatch(&format!("a `{}` pattern", pt.rust_name())));
+            }
+            // As with a suffixed literal in `math(..)`, a suffixed pattern is
+            // in range for its suffix even where the scrutinee has no machine
+            // type.
+            if let Some(t) = machine.or(pty) {
+                if neg && !t.signed {
+                    return Err(Diagnostic::new(
+                        "E_ANNEAL_SPEC_LITERAL_RANGE",
+                        p.span,
+                        format!("literal `-{}` is out of range for `{}`", v.mag, t.rust_name()),
+                    ));
+                }
+                check_range(v, t, p.span)?;
+            }
+        }
+    }
+    Ok((v, pty))
+}
+
+/// The position of `v` in the order of the integers, as a pair ordered
+/// lexicographically: negative values first, by decreasing magnitude, then
+/// the others by magnitude. Unlike `i128` or `u128`, it holds every value of
+/// every fixed-width type.
+fn int_order(v: IntLit) -> (bool, u128) {
+    if v.neg && v.mag != 0 {
+        (false, u128::MAX - (v.mag - 1))
+    } else {
+        (true, v.mag)
+    }
+}
+
+/// The integer after the one at `order`, if any has an order position.
+fn next_order(order: (bool, u128)) -> Option<(bool, u128)> {
+    match order {
+        (false, u128::MAX) => Some((true, 0)),
+        (sign, m) => m.checked_add(1).map(|m| (sign, m)),
+    }
+}
+
+/// Whether the inclusive intervals `seen` together contain every integer
+/// from `lo` to `hi`.
+fn covers(seen: &[(IntLit, IntLit)], lo: IntLit, hi: IntLit) -> bool {
+    let (mut at, hi) = (int_order(lo), int_order(hi));
+    loop {
+        let Some(end) = seen
+            .iter()
+            .map(|&(a, b)| (int_order(a), int_order(b)))
+            .filter(|&(a, b)| a <= at && at <= b)
+            .map(|(_, b)| b)
+            .max()
+        else {
+            return false;
+        };
+        if end >= hi {
+            return true;
+        }
+        match next_order(end) {
+            Some(next) => at = next,
+            None => return true,
+        }
+    }
+}
+
+/// The integer before `v`, if it has an `IntLit`.
+fn lit_pred(v: IntLit) -> Option<IntLit> {
+    if v.neg && v.mag != 0 {
+        v.mag.checked_add(1).map(|m| IntLit::new(true, m))
+    } else if v.mag == 0 {
+        Some(IntLit::new(true, 1))
+    } else {
+        Some(IntLit::new(false, v.mag - 1))
+    }
+}
+
+/// The greatest integer from `lo` to `hi` that no interval in `seen`
+/// contains, if any. It is `hi` or one less than the start of an interval.
+fn max_uncovered(seen: &[(IntLit, IntLit)], lo: IntLit, hi: IntLit) -> Option<IntLit> {
+    std::iter::once(hi)
+        .chain(seen.iter().filter_map(|&(a, _)| lit_pred(a)))
+        .filter(|&c| lit_le(lo, c) && lit_le(c, hi))
+        .filter(|&c| !seen.iter().any(|&(a, b)| lit_le(a, c) && lit_le(c, b)))
+        .max_by_key(|&c| int_order(c))
 }
 
 /// Whether `a <= b`.
@@ -749,6 +956,9 @@ impl<'a> Env<'a> {
                 if terms.len() > 1 {
                     plan.require_decidable()?;
                 }
+                for arm in &plan.arms {
+                    require_decidable_reason(arm.undecidable.as_ref())?;
+                }
                 let mut acc = terms.pop().expect("a `match` has at least one arm");
                 for (i, t) in terms.into_iter().enumerate().rev() {
                     let cond =
@@ -777,7 +987,7 @@ impl<'a> Env<'a> {
                 "`old(...)` is meaningless in `max_steps`, which is already evaluated in the \
                  entry state",
             )),
-            ExprKind::Bool(_) => Err(type_error(
+            ExprKind::Bool(_) | ExprKind::Matches(..) => Err(type_error(
                 e.span,
                 "expected a non-negative integer for `max_steps`, found `bool`",
             )),
@@ -1024,7 +1234,7 @@ impl<'a> Env<'a> {
                         plan.arms[i].cond.as_deref().expect("only the last arm is a catch-all");
                     acc = self.combine_branches(
                         cond,
-                        plan.undecidable.as_ref(),
+                        plan.arms[i].undecidable.as_ref().or(plan.undecidable.as_ref()),
                         low,
                         acc,
                         plan.arms[i + 1].arm.body.span,
@@ -1036,6 +1246,35 @@ impl<'a> Env<'a> {
                     Some(prefix) => wrap_low(&prefix, MATCH_BINDER, acc),
                     None => acc,
                 })
+            }
+            // `matches!` is the condition under which its first arm is taken.
+            // When it holds, that arm's facts hold, and when it fails, the
+            // catch-all's do, apart from facts about the arm's binding.
+            ExprKind::Matches(s, arms) => {
+                let plan = self.plan_match(s, arms, e.span, math, false, facts)?;
+                let (arm, rest) = (&plan.arms[0], &plan.arms[1]);
+                let cond = arm.cond.clone().expect("the parser rejects a catch-all `matches!`");
+                // The arm's binding, from `name @ pat` or a name pattern.
+                let name = arms[0].at.as_ref().map(|(name, _)| name).or_else(|| {
+                    arms[0].pats.iter().find_map(|p| match &p.kind {
+                        PatKind::Bind(name) => Some(name),
+                        _ => None,
+                    })
+                });
+                let binder = name.map(|name| lean_ident(name));
+                let new = |fs: &[String]| -> Vec<String> {
+                    let local = |f: &String| binder.as_ref().is_some_and(|b| f.contains(b));
+                    fs.iter().filter(|f| !facts.contains(f) && !local(f)).cloned().collect()
+                };
+                Ok(Low::Prop(Prop {
+                    term: match plan.binder_prefix() {
+                        Some(prefix) => format!("({prefix}{cond})"),
+                        None => cond,
+                    },
+                    undecidable: arm.undecidable.clone().or(plan.undecidable.clone()),
+                    on_true: new(&arm.facts),
+                    on_false: new(&rest.facts),
+                }))
             }
         }
     }
@@ -1095,11 +1334,18 @@ impl<'a> Env<'a> {
                 Low::Unit(_) => return Err(no_unit()),
                 untyped => {
                     // An untyped scrutinee takes its type from a typed pattern.
-                    let typed = arms.iter().flat_map(|a| &a.pats).find_map(|p| match p.kind {
-                        PatKind::Int { suffix: Some(t), .. } => Some(Ty::Int(t)),
-                        PatKind::IntConst(t, c) => Some(Ty::Int(int_const(t, c).1)),
-                        _ => None,
-                    });
+                    let typed = arms
+                        .iter()
+                        .flat_map(|a| &a.pats)
+                        .flat_map(|p| match &p.kind {
+                            PatKind::Range(lo, hi) => vec![&lo.kind, &hi.kind],
+                            kind => vec![kind],
+                        })
+                        .find_map(|kind| match *kind {
+                            PatKind::Int { suffix: Some(t), .. } => Some(Ty::Int(t)),
+                            PatKind::IntConst(t, c) => Some(Ty::Int(int_const(t, c).1)),
+                            _ => None,
+                        });
                     let Some(ty) = typed.or(math.then_some(Ty::Math)) else {
                         return Err(Diagnostic::new(
                             "E_ANNEAL_SPEC_TYPE_ANNOTATION_NEEDED",
@@ -1144,7 +1390,9 @@ impl<'a> Env<'a> {
             Diagnostic::new("E_ANNEAL_UNREACHABLE_MATCH_ARM", span, msg)
                 .help("remove the pattern or arm that can never be reached")
         };
-        let mut seen: Vec<IntLit> = Vec::new();
+        // The integer values that earlier patterns match, as inclusive
+        // intervals.
+        let mut seen: Vec<(IntLit, IntLit)> = Vec::new();
         let mut seen_bools = [false; 2];
         let mut catch_all = false;
         let mut not_taken: Vec<String> = Vec::new();
@@ -1154,20 +1402,30 @@ impl<'a> Env<'a> {
             if catch_all || seen_bools == [true, true] {
                 return Err(unreachable_arm(arm.span, "earlier arms already match every value"));
             }
+            // A guarded arm falls through when its guard fails, so its
+            // patterns do not count as matched for the later arms.
+            let guarded = arm.guard.is_some();
+            let before = (seen.len(), seen_bools, catch_all);
             let mut conds = Vec::new();
             let mut taken: Option<Vec<String>> = None;
             let mut not_taken_here = Vec::new();
-            let (mut has_zero, mut all_nonzero) = (false, true);
-            let mut binding = None;
+            let (mut has_zero, mut all_nonzero, mut all_positive) = (false, true, true);
+            // An upper bound of every value that the arm's patterns match.
+            let mut arm_bound = Some(0u128);
+            let mut binding = arm.at.as_ref().map(|(name, span)| (name.as_str(), *span));
             for p in &arm.pats {
                 match &p.kind {
                     PatKind::Wild => {
                         catch_all = true;
                         all_nonzero = false;
+                        all_positive = false;
+                        arm_bound = None;
                     }
                     PatKind::Bind(name) => {
                         catch_all = true;
                         all_nonzero = false;
+                        all_positive = false;
+                        arm_bound = None;
                         binding = Some((name.as_str(), p.span));
                     }
                     PatKind::Bool(b) => {
@@ -1201,76 +1459,73 @@ impl<'a> Env<'a> {
                         }
                         not_taken_here.extend(no.iter().cloned());
                     }
-                    PatKind::Int { .. } | PatKind::IntConst(..) => {
-                        let (neg, v, pty) = match p.kind {
-                            PatKind::Int { neg, mag, suffix } => {
-                                (neg, IntLit::new(neg, mag), suffix)
-                            }
-                            PatKind::IntConst(t, c) => {
-                                let (v, ty) = int_const(t, c);
-                                (v.neg, v, Some(ty))
-                            }
-                            _ => unreachable!(),
+                    PatKind::Int { .. } | PatKind::IntConst(..) | PatKind::Range(..) => {
+                        let (lo, hi) = match &p.kind {
+                            PatKind::Range(lo, hi) => (lo.as_ref(), hi.as_ref()),
+                            _ => (p, p),
                         };
-                        let mismatch = |found: &str| {
-                            type_error(p.span, format!("{found} cannot match `{describe_kind}`"))
-                        };
-                        match kind {
-                            ScrutKind::Prop => {
-                                return Err(mismatch(
-                                    &pty.map_or("an integer pattern".into(), |t| {
-                                        format!("a `{}` pattern", t.rust_name())
-                                    }),
-                                ))
-                            }
-                            ScrutKind::Nat if neg || pty.is_some_and(|t| t.signed) => {
+                        let (lo_v, lo_ty) = int_pat_value(lo, kind, machine, &describe_kind)?;
+                        let (hi_v, hi_ty) = int_pat_value(hi, kind, machine, &describe_kind)?;
+                        if let (None, Some(a), Some(b)) = (machine, lo_ty, hi_ty) {
+                            if a != b {
                                 return Err(type_error(
                                     p.span,
-                                    "`max_steps` patterns must be non-negative and unsigned",
+                                    format!(
+                                        "the bounds of this range have different types `{}` and \
+                                         `{}`",
+                                        a.rust_name(),
+                                        b.rust_name()
+                                    ),
                                 ));
                             }
-                            ScrutKind::Int(_) | ScrutKind::Nat => {
-                                if let Some(pt) = pty.filter(|pt| machine.is_some_and(|t| t != *pt))
-                                {
-                                    return Err(mismatch(&format!(
-                                        "a `{}` pattern",
-                                        pt.rust_name()
-                                    )));
-                                }
-                                // As with a suffixed literal in `math(..)`, a
-                                // suffixed pattern is in range for its suffix
-                                // even where the scrutinee has no machine type.
-                                if let Some(t) = machine.or(pty) {
-                                    if neg && !t.signed {
-                                        return Err(Diagnostic::new(
-                                            "E_ANNEAL_SPEC_LITERAL_RANGE",
-                                            p.span,
-                                            format!(
-                                                "literal `-{}` is out of range for `{}`",
-                                                v.mag,
-                                                t.rust_name()
-                                            ),
-                                        ));
-                                    }
-                                    check_range(v, t, p.span)?;
-                                }
-                            }
                         }
-                        if seen.iter().any(|w| w.neg == v.neg && w.mag == v.mag) {
+                        let shown = if std::ptr::eq(lo, hi) {
+                            lo_v.to_string()
+                        } else {
+                            format!("{lo_v}..={hi_v}")
+                        };
+                        if !lit_le(lo_v, hi_v) {
                             return Err(unreachable_arm(
                                 p.span,
-                                &format!("`{v}` is already matched"),
+                                &format!(
+                                    "`{shown}` is empty: its lower bound exceeds its upper bound"
+                                ),
                             ));
                         }
-                        seen.push(v);
-                        conds.push(match kind {
-                            ScrutKind::Nat => format!("({MATCH_BINDER} = ({} : Nat))", v.mag),
-                            _ => format!("({MATCH_BINDER} = {})", int_lit(v)),
+                        if covers(&seen, lo_v, hi_v) {
+                            return Err(unreachable_arm(
+                                p.span,
+                                &format!("`{shown}` is already matched"),
+                            ));
+                        }
+                        seen.push((lo_v, hi_v));
+                        let lit = |v: IntLit| match kind {
+                            ScrutKind::Nat => format!("({} : Nat)", v.mag),
+                            _ => int_lit(v),
+                        };
+                        conds.push(if lit_le(hi_v, lo_v) {
+                            format!("({MATCH_BINDER} = {})", lit(lo_v))
+                        } else {
+                            format!(
+                                "({} ≤ {MATCH_BINDER} ∧ {MATCH_BINDER} ≤ {})",
+                                lit(lo_v),
+                                lit(hi_v)
+                            )
                         });
-                        has_zero |= v.mag == 0;
-                        all_nonzero &= v.mag != 0;
+                        let zero = IntLit::new(false, 0);
+                        let matches_zero = lit_le(lo_v, zero) && lit_le(zero, hi_v);
+                        has_zero |= matches_zero;
+                        all_nonzero &= !matches_zero;
+                        all_positive &= lit_le(IntLit::new(false, 1), lo_v);
+                        let hi_bound = if hi_v.neg { 0 } else { hi_v.mag };
+                        arm_bound = arm_bound.map(|b| b.max(hi_bound));
                     }
                 }
+            }
+            let catches_all = catch_all && !before.2;
+            if guarded {
+                seen.truncate(before.0);
+                (seen_bools, catch_all) = (before.1, before.2);
             }
             // The arm is taken when the earlier arms are not and its pattern
             // matches.
@@ -1282,21 +1537,49 @@ impl<'a> Env<'a> {
             if all_nonzero && !conds.is_empty() {
                 arm_facts.extend(nonzero_fact.clone());
             }
-            not_taken.extend(not_taken_here);
-            if has_zero {
-                not_taken.extend(nonzero_fact.clone());
+            if let Some(t) = nonzero_fact.as_ref().filter(|_| all_positive && !conds.is_empty()) {
+                push_positive(&mut arm_facts, t);
+            }
+            if let (Some(t), Some(b)) = (&nonzero_fact, arm_bound.filter(|_| !conds.is_empty())) {
+                arm_facts.push(bound_fact(t, b));
+            }
+            if !guarded {
+                not_taken.extend(not_taken_here);
+                if has_zero {
+                    not_taken.extend(nonzero_fact.clone());
+                }
+                // Once the patterns so far match every value of the
+                // scrutinee's machine type up to `0`, the later arms see a
+                // positive one. Likewise, they bound the later arms'
+                // scrutinee by the greatest value of that type that they leave
+                // unmatched.
+                if let (Some(t), Some(m)) = (&nonzero_fact, machine) {
+                    let (min, max) = m.range();
+                    let (min, max) =
+                        (IntLit::new(min < 0, min.unsigned_abs()), IntLit::new(false, max));
+                    if covers(&seen, min, IntLit::new(false, 0)) {
+                        push_positive(&mut not_taken, t);
+                    }
+                    if let Some(v) = max_uncovered(&seen, min, max).filter(|&v| !lit_le(max, v)) {
+                        let fact = bound_fact(t, if v.neg { 0 } else { v.mag });
+                        if !not_taken.contains(&fact) {
+                            not_taken.push(fact);
+                        }
+                    }
+                }
             }
             let cond = match conds.len() {
                 0 => None,
                 1 => conds.pop(),
                 _ => Some(format!("({})", conds.join(" ∨ "))),
             };
-            binder_used |= cond.is_some() && i + 1 < arms.len();
+            let has_pat_cond = cond.is_some();
             let (env, prefix, binder) = match binding {
                 None => (self.scope(), String::new(), None),
                 Some((name, span)) => {
                     self.check_binder(name, span, "pattern binding")?;
-                    if !mentions(&arm.body, name) {
+                    let in_guard = arm.guard.as_ref().is_some_and(|g| mentions(g, name));
+                    if !in_guard && !mentions(&arm.body, name) {
                         return Err(Diagnostic::new(
                             "E_ANNEAL_UNUSED_LET",
                             span,
@@ -1305,11 +1588,19 @@ impl<'a> Env<'a> {
                         .help("write `_` instead"));
                     }
                     let lean = lean_ident(name);
-                    if nonzero_fact.as_ref().is_some_and(|t| arm_facts.contains(t)) {
-                        arm_facts.push(match kind {
-                            ScrutKind::Nat => format!("({INT}.ofNat {lean})"),
-                            _ => lean.clone(),
-                        });
+                    let as_int = match kind {
+                        ScrutKind::Nat => format!("({INT}.ofNat {lean})"),
+                        _ => lean.clone(),
+                    };
+                    if let Some(b) = nonzero_fact.as_ref().and_then(|t| known_bound(&arm_facts, t))
+                    {
+                        arm_facts.push(bound_fact(&as_int, b));
+                    }
+                    if nonzero_fact.as_ref().is_some_and(|t| arm_facts.contains(&positive_fact(t)))
+                    {
+                        push_positive(&mut arm_facts, &as_int);
+                    } else if nonzero_fact.as_ref().is_some_and(|t| arm_facts.contains(t)) {
+                        arm_facts.push(as_int);
                     }
                     let (local, ty) = match kind {
                         ScrutKind::Prop => {
@@ -1325,7 +1616,34 @@ impl<'a> Env<'a> {
                     (self.with(name, Binding::Local(lean.clone(), local)), prefix, Some(lean))
                 }
             };
-            plans.push(ArmPlan { arm, cond, env, facts: arm_facts, prefix, binder });
+            // The guard sees the arm's binding and facts, and the body also
+            // sees what the guard proves. When the pattern matches every value,
+            // the later arms see what the guard's failure proves, except about
+            // the arm's own binding.
+            // Each of the guard and the body binds the name only if it uses
+            // it, since Lean warns about an unused binder.
+            let uses = |e: &Expr| binding.is_some_and(|(name, _)| mentions(e, name));
+            let (cond, undecidable) = match &arm.guard {
+                None => (cond, None),
+                Some(g) => {
+                    let p = env.lower_prop_in(g, false, &mut arm_facts.clone())?;
+                    arm_facts.extend(p.on_true.iter().cloned());
+                    if catches_all {
+                        let local = |f: &String| binder.as_ref().is_some_and(|b| f.contains(b));
+                        not_taken.extend(p.on_false.iter().filter(|f| !local(f)).cloned());
+                    }
+                    let term = if uses(g) { format!("({prefix}{})", p.term) } else { p.term };
+                    let cond = match cond {
+                        Some(c) => format!("({c} ∧ {term})"),
+                        None => term,
+                    };
+                    (Some(cond), p.undecidable)
+                }
+            };
+            binder_used |= has_pat_cond && i + 1 < arms.len();
+            let (prefix, binder) =
+                if uses(&arm.body) { (prefix, binder) } else { (String::new(), None) };
+            plans.push(ArmPlan { arm, cond, undecidable, env, facts: arm_facts, prefix, binder });
         }
         if !catch_all && seen_bools != [true, true] {
             let msg = match kind {
@@ -1508,20 +1826,30 @@ impl<'a> Env<'a> {
             },
             Some(Ty::Math | Ty::Never) => unreachable!("not a `let` annotation"),
         };
-        // A name bound to a nonzero value may divide the rest of its block.
+        // A name bound to a nonzero value may divide the rest of its block,
+        // and one bound to a positive value may also take its logarithm.
         let mut extra = Vec::new();
         if let LocalKind::Int { value, .. } | LocalKind::Nat { value } = &kind {
             let scratch = Uses::default();
+            let init_term = match self.probe(&scratch).lower(init, true, &mut facts.clone()) {
+                Ok(Low::Int(t, _)) => Some(t),
+                _ => None,
+            };
             let nonzero = value.is_some_and(|v| v.mag != 0)
-                || matches!(
-                    self.probe(&scratch).lower(init, true, &mut facts.clone()),
-                    Ok(Low::Int(t, _)) if facts.contains(&t)
-                );
-            if nonzero {
-                extra.push(match kind {
-                    LocalKind::Nat { .. } => format!("({INT}.ofNat {lean})"),
-                    _ => lean.clone(),
-                });
+                || init_term.as_ref().is_some_and(|t| facts.contains(t));
+            let positive = value.is_some_and(|v| !v.neg && v.mag != 0)
+                || init_term.as_ref().is_some_and(|t| facts.contains(&positive_fact(t)));
+            let name = match kind {
+                LocalKind::Nat { .. } => format!("({INT}.ofNat {lean})"),
+                _ => lean.clone(),
+            };
+            if let Some(bound) = init_term.as_ref().and_then(|t| known_bound(facts, t)) {
+                extra.push(bound_fact(&name, bound));
+            }
+            if positive {
+                push_positive(&mut extra, &name);
+            } else if nonzero {
+                extra.push(name);
             }
         }
         // Lean warns about an unused binder, and an unused binding is likely
@@ -1953,6 +2281,91 @@ impl<'a> Env<'a> {
         .help(format!("guard it, e.g. `d != 0 ==> a.{name}(d) == ...`")))
     }
 
+    /// Rejects `recv` (lowered to `term`, of type `t`) as the receiver of
+    /// method `name`, which panics unless it is positive, unless it is a
+    /// positive constant or `facts` says it is positive. An unsigned receiver
+    /// is positive exactly when it is nonzero.
+    fn require_positive_receiver(
+        &self,
+        name: &str,
+        recv: &Expr,
+        term: &str,
+        t: IntTy,
+        facts: &[String],
+    ) -> Result<(), Diagnostic> {
+        let positive_lit = self.const_value(recv).is_some_and(|v| !v.neg && v.mag != 0);
+        let fact = positive_fact(term);
+        if positive_lit || facts.iter().any(|f| *f == fact || (!t.signed && f == term)) {
+            return Ok(());
+        }
+        let guard = if t.signed { "x > 0" } else { "x != 0" };
+        Err(Diagnostic::new(
+            "E_ANNEAL_UNGUARDED_SPEC_LOG",
+            recv.span,
+            format!("the receiver of `{name}` may not be positive"),
+        )
+        .help(format!("guard it, e.g. `{guard} ==> x.{name}() == ...`")))
+    }
+
+    /// Rejects `recv` (lowered to `term`, of unsigned type `t`) as the
+    /// receiver of method `name`, whose result overflows above
+    /// `2^(bits - 1)`, unless it is a constant no greater or `facts` bound it
+    /// by one.
+    fn require_power_of_two_room(
+        &self,
+        name: &str,
+        recv: &Expr,
+        term: &str,
+        t: IntTy,
+        facts: &[String],
+    ) -> Result<(), Diagnostic> {
+        let limit = 1u128 << (t.bits - 1);
+        let bound = self.const_value(recv).map(|v| v.mag).or_else(|| known_bound(facts, term));
+        if bound.is_some_and(|b| b <= limit) {
+            return Ok(());
+        }
+        Err(Diagnostic::new(
+            "E_ANNEAL_UNGUARDED_SPEC_OVERFLOW",
+            recv.span,
+            format!("the result of `{name}` may overflow `{}`", t.rust_name()),
+        )
+        .help(format!("guard it, e.g. `x <= {limit} ==> x.{name}() == ...`")))
+    }
+
+    /// Rejects `n.name(d)` (`n` and `d` lowered to `terms`, of unsigned type
+    /// `t`), the least multiple of nonzero `d` at or above `n`, unless it
+    /// fits in `t` for every `n` and `d` that constants or `facts` allow: `n`
+    /// must be bounded, and the largest result is `ceil(n / d) * d` for a
+    /// constant `d` and at most `n + d - 1` for a bounded one.
+    fn require_multiple_room(
+        &self,
+        name: &str,
+        recv: &Expr,
+        arg: &Expr,
+        terms: (&str, &str),
+        t: IntTy,
+        facts: &[String],
+    ) -> Result<(), Diagnostic> {
+        let bound = |e: &Expr, term: &str| {
+            self.const_value(e).map(|v| v.mag).or_else(|| known_bound(facts, term))
+        };
+        let largest = bound(recv, terms.0).and_then(|n| match self.const_value(arg) {
+            Some(d) if d.mag != 0 => n.div_ceil(d.mag).checked_mul(d.mag),
+            _ => n.checked_add(bound(arg, terms.1)?.checked_sub(1)?),
+        });
+        if largest.is_some_and(|m| m <= t.range().1) {
+            return Ok(());
+        }
+        Err(Diagnostic::new(
+            "E_ANNEAL_UNGUARDED_SPEC_OVERFLOW",
+            recv.span,
+            format!("the result of `{name}` may overflow `{}`", t.rust_name()),
+        )
+        .help(format!(
+            "bound the operands so that the result fits, e.g. `x <= 100 ==> x.{name}(8) == ...`"
+        )))
+    }
+
     /// Lowers `arg`, the `u32` amount of method `name`, which as in Rust may
     /// be an untyped literal or untyped conditional of literals.
     fn u32_amount(
@@ -2099,6 +2512,37 @@ impl<'a> Env<'a> {
                     "(let {p} := {INT}.toNat {a}; 0 < {p} ∧ {p} &&& ({p} - 1) = 0)"
                 ))))
             }
+            // An ASCII class tests the byte, bound once, against the ranges
+            // that Rust's `core` matches; a case conversion moves a letter
+            // of the other case by `32`, the bit that Rust flips.
+            name if ascii_class(name).is_some()
+                || matches!(name, "to_ascii_uppercase" | "to_ascii_lowercase") =>
+            {
+                arity(0)?;
+                let (a, t) = self.int_operand(name, recv, facts)?;
+                if t != U8 {
+                    return Err(type_error(
+                        recv.span,
+                        format!("`{name}` needs a `u8`, found `{}`", t.rust_name()),
+                    )
+                    .help(format!("Rust defines `{name}` on `u8` but not on other integer types")));
+                }
+                let c = ASCII_BINDER;
+                let Some(ranges) = ascii_class(name) else {
+                    let (from, sign) = if name == "to_ascii_uppercase" {
+                        (ascii_class("is_ascii_lowercase"), "-")
+                    } else {
+                        (ascii_class("is_ascii_uppercase"), "+")
+                    };
+                    let shift = int_lit(IntLit::new(false, 32));
+                    let body = format!(
+                        "if {} then {c} {sign} {shift} else {c}",
+                        ascii_test(from.unwrap_or_default())
+                    );
+                    return Ok(Low::Int(apply_fun(&[c], INT, &body, &[a]), ty(U8)));
+                };
+                Ok(Low::Prop(Prop::pure(format!("(let {c} : {INT} := {a}; {})", ascii_test(ranges)))))
+            }
             // As in Rust, `a.is_multiple_of(0)` holds exactly when `a` is
             // `0`, which is `intTmod a 0 = 0`, since `intTmod a 0` is `a`.
             "is_multiple_of" => {
@@ -2120,6 +2564,29 @@ impl<'a> Env<'a> {
                     &["«n»", "«d»"],
                     INT,
                     &format!("{INT_TDIV} («n» + «d» - 1) «d»"),
+                    &[a, b],
+                );
+                Ok(Low::Int(term, ty(t)))
+            }
+            // As in Rust's `core`, the least multiple of positive `d` at or
+            // above `n` is `n` when `d` divides it and otherwise
+            // `n + (d - n % d)`. Rust panics, or wraps in release builds, when
+            // that overflows, so both operands must be bounded.
+            "next_multiple_of" => {
+                arity(1)?;
+                let (a, b, t) =
+                    self.int_pair(name, &[recv.clone(), args[0].clone()], span, facts)?;
+                unsigned(t)?;
+                self.require_nonzero_divisor(name, &args[0], &b, facts)?;
+                self.require_multiple_room(name, recv, &args[0], (&a, &b), t, facts)?;
+                let zero = int_lit(IntLit::new(false, 0));
+                let term = apply_fun(
+                    &["«n»", "«d»"],
+                    INT,
+                    &format!(
+                        "if {INT_TMOD} «n» «d» = {zero} then «n» else \
+                         «n» + («d» - {INT_TMOD} «n» «d»)"
+                    ),
                     &[a, b],
                 );
                 Ok(Low::Int(term, ty(t)))
@@ -2151,11 +2618,13 @@ impl<'a> Env<'a> {
                 let (a, t) = self.int_operand(name, recv, facts)?;
                 signed(t)?;
                 let zero = int_lit(IntLit::new(false, 0));
-                Ok(Low::Prop(Prop::pure(if name == "is_positive" {
-                    format!("({zero} < {a})")
+                Ok(Low::Prop(if name == "is_positive" {
+                    let mut p = Prop::pure(format!("({zero} < {a})"));
+                    push_positive(&mut p.on_true, &a);
+                    p
                 } else {
-                    format!("({a} < {zero})")
-                })))
+                    Prop::pure(format!("({a} < {zero})"))
+                }))
             }
             "signum" => {
                 arity(0)?;
@@ -2289,10 +2758,15 @@ impl<'a> Env<'a> {
             // span from its highest, or lowest, set bit, so they are the width
             // minus the ones of `a` with that bit copied all the way down, or
             // up. The leading or trailing ones of `a` are the leading or
-            // trailing zeros of its complement.
-            "leading_zeros" | "trailing_zeros" | "leading_ones" | "trailing_ones" => {
+            // trailing zeros of its complement. The base-2 logarithm of
+            // positive `a`, rounded down, is the position of its highest set
+            // bit: one less than the span below that bit.
+            "leading_zeros" | "trailing_zeros" | "leading_ones" | "trailing_ones" | "ilog2" => {
                 arity(0)?;
                 let (a, t) = self.int_operand(name, recv, facts)?;
+                if name == "ilog2" {
+                    self.require_positive_receiver(name, recv, &a, t, facts)?;
+                }
                 let (bits, m) = (t.bits, modulus(t));
                 let x = format!("({INT}.toNat ({INT_EMOD} {a} {m}))");
                 let mut stages = Vec::new();
@@ -2300,18 +2774,38 @@ impl<'a> Env<'a> {
                     let max = IntTy { signed: false, ..t }.range().1;
                     stages.push(format!("{max} - «x»"));
                 }
-                let leading = name.starts_with("leading_");
-                stages.extend([1, 2, 4, 8, 16, 32, 64].into_iter().filter(|g| *g < bits).map(|g| {
-                    if leading {
-                        format!("«x» ||| («x» >>> {g})")
-                    } else {
-                        format!("(«x» ||| («x» <<< {g})) % {m}")
-                    }
-                }));
+                if name.starts_with("trailing_") {
+                    stages.extend(
+                        [1, 2, 4, 8, 16, 32, 64]
+                            .into_iter()
+                            .filter(|g| *g < bits)
+                            .map(|g| format!("(«x» ||| («x» <<< {g})) % {m}")),
+                    );
+                } else {
+                    stages.extend(copy_down_stages(bits));
+                }
                 stages.extend(popcount_stages(bits));
                 let span = format!("({INT}.ofNat ({} % 256))", nat_stages(x, &stages));
+                if name == "ilog2" {
+                    return Ok(Low::Int(format!("({span} - {})", int_lit(IntLit::new(false, 1))), ty(U32)));
+                }
                 let width = int_lit(IntLit::new(false, u128::from(bits)));
                 Ok(Low::Int(format!("({width} - {span})"), ty(U32)))
+            }
+            // The least power of two at or above `a` is `2^k`, for `k` the
+            // span of the ones of `a - 1` copied down, with `0 - 1` taken as
+            // `0` in `Nat` so that `0` and `1` both give `1`. Rust panics, or
+            // wraps to `0` in release builds, when that power overflows, so
+            // `a` must be known to be at most `2^(bits - 1)`.
+            "next_power_of_two" => {
+                arity(0)?;
+                let (a, t) = self.int_operand(name, recv, facts)?;
+                unsigned(t)?;
+                self.require_power_of_two_room(name, recv, &a, t, facts)?;
+                let mut stages = copy_down_stages(t.bits);
+                stages.extend(popcount_stages(t.bits));
+                let span = nat_stages(format!("({INT}.toNat {a} - 1)"), &stages);
+                Ok(Low::Int(format!("({INT}.ofNat (1 <<< ({span} % 256)))"), ty(t)))
             }
             // Unlike `<<` and `>>`, these shift by any `u32` amount: one
             // that is not below the width shifts every bit out, leaving `0`,
@@ -2399,7 +2893,10 @@ impl<'a> Env<'a> {
                  `is_negative`, `signum`, `unsigned_abs`, `saturating_abs`, `wrapping_abs`, \
                  `cast_signed`, `cast_unsigned`, `unbounded_shl`, `unbounded_shr`, \
                  `midpoint`, `swap_bytes`, `reverse_bits`, `count_ones`, `count_zeros`, \
-                 `leading_zeros`, `trailing_zeros`, `leading_ones`, `trailing_ones`, \
+                 `leading_zeros`, `trailing_zeros`, `leading_ones`, `trailing_ones`, `ilog2`, \
+                 `next_power_of_two`, `next_multiple_of`, the `u8` methods `is_ascii`, \
+                 `is_ascii_alphabetic` and the \
+                 other ASCII classes, `to_ascii_uppercase`, and `to_ascii_lowercase`, \
                  `wrapping_div`, `wrapping_rem`, `wrapping_div_euclid`, \
                  `wrapping_rem_euclid`, `div_euclid`, `rem_euclid`, `abs_diff`, the mixed-signedness \
                  `wrapping_add_signed` and its kin, and the `wrapping_*`, `saturating_*`, and \
@@ -2598,6 +3095,57 @@ impl<'a> Env<'a> {
                     BinOp::Le if zero(r) => on_false.push(x.clone()),
                     BinOp::Ge if zero(l) => on_false.push(y.clone()),
                     _ => {}
+                }
+                // A comparison with a constant `c` proves its other side
+                // positive where it proves that side above `c`, for `c >= 0`,
+                // or at least `c`, for `c >= 1`. The constant may be on the
+                // left, where the comparison reads the other way round.
+                let above = |c: IntLit| !c.neg || c.mag == 0;
+                let at_least = |c: IntLit| !c.neg && c.mag != 0;
+                let positive = match (self.const_value(l), self.const_value(r)) {
+                    (_, Some(c)) => match op {
+                        BinOp::Gt if above(c) => Some((true, &x)),
+                        BinOp::Ge | BinOp::Eq if at_least(c) => Some((true, &x)),
+                        BinOp::Le if above(c) => Some((false, &x)),
+                        BinOp::Lt | BinOp::Ne if at_least(c) => Some((false, &x)),
+                        _ => None,
+                    },
+                    (Some(c), None) => match op {
+                        BinOp::Lt if above(c) => Some((true, &y)),
+                        BinOp::Le | BinOp::Eq if at_least(c) => Some((true, &y)),
+                        BinOp::Ge if above(c) => Some((false, &y)),
+                        BinOp::Gt | BinOp::Ne if at_least(c) => Some((false, &y)),
+                        _ => None,
+                    },
+                    (None, None) => None,
+                };
+                if let Some((when, t)) = positive {
+                    push_positive(if when { &mut on_true } else { &mut on_false }, t);
+                }
+                // It also bounds its other side above where it proves that
+                // side at most `c`, or below `c`, for a non-negative bound.
+                let bounded = match (self.const_value(l), self.const_value(r)) {
+                    (_, Some(c)) => match op {
+                        BinOp::Le | BinOp::Eq => Some((true, &x, c, 0)),
+                        BinOp::Lt => Some((true, &x, c, 1)),
+                        BinOp::Gt | BinOp::Ne => Some((false, &x, c, 0)),
+                        BinOp::Ge => Some((false, &x, c, 1)),
+                        _ => None,
+                    },
+                    (Some(c), None) => match op {
+                        BinOp::Ge | BinOp::Eq => Some((true, &y, c, 0)),
+                        BinOp::Gt => Some((true, &y, c, 1)),
+                        BinOp::Lt | BinOp::Ne => Some((false, &y, c, 0)),
+                        BinOp::Le => Some((false, &y, c, 1)),
+                        _ => None,
+                    },
+                    (None, None) => None,
+                };
+                if let Some((when, t, c, less)) = bounded {
+                    if let Some(bound) = c.mag.checked_sub(less).filter(|_| !c.neg) {
+                        let facts = if when { &mut on_true } else { &mut on_false };
+                        facts.push(bound_fact(t, bound));
+                    }
                 }
                 Ok(Low::Prop(Prop {
                     term: format!("({x} {sym} {y})"),
@@ -3380,13 +3928,25 @@ fn mentions(e: &Expr, name: &str) -> bool {
         ExprKind::Binary(_, a, b) => mentions(a, name) || mentions(b, name),
         ExprKind::If(c, t, f) => mentions(c, name) || mentions(t, name) || mentions(f, name),
         ExprKind::Let(b, body) => mentions(&b.init, name) || mentions(body, name),
-        ExprKind::Match(s, arms) => {
-            // A single-arm `match` without a pattern binding (`_` or
-            // `true | false`) omits its scrutinee from the generated Lean, so
-            // references inside `s` do not count as uses of an outer binding.
-            let scrutinee_emitted = arms.len() > 1
-                || arms.iter().any(|a| a.pats.iter().any(|p| matches!(p.kind, PatKind::Bind(_))));
-            (scrutinee_emitted && mentions(s, name)) || arms.iter().any(|a| mentions(&a.body, name))
+        ExprKind::Match(s, arms) | ExprKind::Matches(s, arms) => {
+            // Mirror `plan_match.binder_used`: a `match`/`matches!` emits its
+            // scrutinee only when a non-final arm tests a pattern condition or
+            // an arm binds the scrutinee (`@` or name pattern).
+            let scrutinee_emitted = arms.iter().enumerate().any(|(i, a)| {
+                a.at.is_some()
+                    || a.pats.iter().any(|p| match p.kind {
+                        PatKind::Bind(_) => true,
+                        PatKind::Wild => false,
+                        PatKind::Bool(_)
+                        | PatKind::Int { .. }
+                        | PatKind::IntConst(..)
+                        | PatKind::Range(..) => i + 1 < arms.len(),
+                    })
+            });
+            (scrutinee_emitted && mentions(s, name))
+                || arms.iter().any(|a| {
+                    a.guard.as_ref().is_some_and(|g| mentions(g, name)) || mentions(&a.body, name)
+                })
         }
         ExprKind::Bool(_) | ExprKind::Int(..) | ExprKind::IntConst(..) | ExprKind::Unit => false,
     }
@@ -3421,9 +3981,14 @@ pub fn calls_in(e: &Expr, out: &mut Vec<String>) {
             calls_in(&b.init, out);
             calls_in(body, out);
         }
-        ExprKind::Match(s, arms) => {
+        ExprKind::Match(s, arms) | ExprKind::Matches(s, arms) => {
             calls_in(s, out);
-            arms.iter().for_each(|a| calls_in(&a.body, out));
+            for a in arms {
+                if let Some(g) = &a.guard {
+                    calls_in(g, out);
+                }
+                calls_in(&a.body, out);
+            }
         }
         _ => {}
     }

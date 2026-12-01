@@ -406,6 +406,21 @@ fn max_steps_counts_leading_and_trailing_zeros() {
 }
 
 #[test]
+fn max_steps_matches_step_counts_against_ranges() {
+    let l = lower_one(&wrap(
+        "max_steps = match n { 0..=9 => 1, 10..=99 => n, _ => 100 }",
+        "fn f(n: usize)",
+    ))
+    .unwrap();
+    for want in [
+        "((0 : Nat) ≤ «match» ∧ «match» ≤ (9 : Nat))",
+        "((10 : Nat) ≤ «match» ∧ «match» ≤ (99 : Nat))",
+    ] {
+        assert!(l.spec_lean.contains(want), "missing {want} in\n{}", l.spec_lean);
+    }
+}
+
+#[test]
 fn max_steps_span_map_records_exact_clause_span() {
     let text = "anneal::external_spec! { #[anneal::spec(total, max_steps = 34 * n + 540)] fn f(n: usize); }";
     let l = lower_one(text).unwrap();
@@ -561,4 +576,90 @@ fn profile_v2_capture_emits_entry_satisfies_step_bound_v2() {
         panic!("scope mismatch must fail");
     };
     assert_eq!(conflict[0].diag.code, "E_ANNEAL_INVALID_OPTIONS");
+}
+
+#[test]
+fn max_steps_counts_a_guarded_ilog2() {
+    let sig = "fn f(n: u64, i: i32)";
+    for clause in [
+        "max_steps = if n > 0 { n.ilog2() } else { 0 }",
+        "max_steps = match n { 0 => 0, _ => n.ilog2() }",
+        "max_steps = if i > 0 { i.ilog2() } else { 0 }",
+    ] {
+        lower_one(&wrap(clause, sig)).unwrap_or_else(|e| panic!("{clause}: {e:?}"));
+    }
+    for clause in ["max_steps = n.ilog2()", "max_steps = if i != 0 { i.ilog2() } else { 0 }"] {
+        expect_error(&wrap(clause, sig), "E_ANNEAL_UNGUARDED_SPEC_LOG");
+    }
+}
+
+#[test]
+fn max_steps_counts_a_bounded_next_power_of_two() {
+    let sig = "fn f(n: u64)";
+    for clause in [
+        "max_steps = if n <= 1024 { n.next_power_of_two() } else { 0 }",
+        "max_steps = match n { 0..=64 => n.next_power_of_two(), _ => 1 }",
+    ] {
+        lower_one(&wrap(clause, sig)).unwrap_or_else(|e| panic!("{clause}: {e:?}"));
+    }
+    expect_error(
+        &wrap("max_steps = n.next_power_of_two()", sig),
+        "E_ANNEAL_UNGUARDED_SPEC_OVERFLOW",
+    );
+}
+
+#[test]
+fn max_steps_at_bindings_carry_the_arm_facts() {
+    // A binding is a step count, which may divide where the arm proves it
+    // nonzero.
+    let sig = "fn f(n: u64)";
+    lower_one(&wrap("max_steps = match n { k @ 1..=64 => n / k, _ => 1 }", sig)).unwrap();
+    expect_error(
+        &wrap("max_steps = match n { k @ 0..=64 => n / k, _ => 1 }", sig),
+        "E_ANNEAL_UNGUARDED_SPEC_DIV",
+    );
+}
+
+#[test]
+fn max_steps_counts_ascii_conversions_and_tests() {
+    let l = lower_one(&wrap(
+        "max_steps = if c.is_ascii_digit() { c.to_ascii_uppercase() } else { 1 }",
+        "fn f(c: u8)",
+    ))
+    .unwrap();
+    assert!(l.spec_lean.contains("«ascii» - (32 : Int)"), "{}", l.spec_lean);
+}
+
+#[test]
+fn max_steps_matches_byte_literal_patterns() {
+    let l = lower_one(&wrap("max_steps = match c { b'a'..=b'z' => 2, _ => 1 }", "fn f(c: u8)"))
+        .unwrap();
+    let want = "((97 : Nat) ≤ «match» ∧ «match» ≤ (122 : Nat))";
+    assert!(l.spec_lean.contains(want), "missing {want} in\n{}", l.spec_lean);
+}
+
+#[test]
+fn max_steps_match_guards_must_be_decidable() {
+    let small = "#[anneal::pure] fn small(x: u32) -> bool { x < 10u32 }";
+    let spec = |steps: &str| {
+        format!(
+            "anneal::external_spec! {{ {small}
+                #[anneal::spec(max_steps = {steps})]
+                fn f(n: u32);
+            }}"
+        )
+    };
+    lower_one(&spec("match n { k if k > 10 => k, _ => 1 }")).unwrap();
+    expect_error(&spec("match n { _ if small(n) => 2, _ => 1 }"), "E_ANNEAL_UNDECIDABLE_SPEC_IF");
+}
+
+#[test]
+fn max_steps_counts_a_bounded_next_multiple_of() {
+    let sig = "fn f(n: u64)";
+    lower_one(&wrap("max_steps = if n <= 1000 { n.next_multiple_of(64) } else { 1 }", sig))
+        .unwrap();
+    expect_error(
+        &wrap("max_steps = n.next_multiple_of(64)", sig),
+        "E_ANNEAL_UNGUARDED_SPEC_OVERFLOW",
+    );
 }

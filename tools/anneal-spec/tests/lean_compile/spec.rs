@@ -711,6 +711,167 @@ anneal::external_spec! {
         a.trailing_ones()
     }
 
+    // Inclusive range patterns, alone and in or-patterns.
+    #[anneal::pure]
+    fn classify(a: i8) -> u8 {
+        match a {
+            i8::MIN..=-1 => 0,
+            0 => 1,
+            1..=9 | 20..=29 => 2,
+            _ => 3,
+        }
+    }
+
+    #[anneal::pure]
+    fn clamp_byte(a: u16) -> u16 {
+        match a {
+            0..=255 => a,
+            _ => 255,
+        }
+    }
+
+    // `ilog2` on receivers that a condition, an earlier `match` arm, or a
+    // range proves positive.
+    #[anneal::pure]
+    fn log2_or_zero(a: i16) -> u32 {
+        if a > 0 { a.ilog2() } else { 0 }
+    }
+
+    #[anneal::pure]
+    fn log2_u64(a: u64) -> u32 {
+        match a {
+            0 => 0,
+            n => n.ilog2(),
+        }
+    }
+
+    #[anneal::pure]
+    fn log2_i8(a: i8) -> u32 {
+        match a {
+            1..=i8::MAX => a.ilog2(),
+            _ => 0,
+        }
+    }
+
+    // `next_power_of_two` on receivers that a condition or the earlier arms
+    // bound by `2^(bits - 1)`.
+    #[anneal::pure]
+    fn npot_u8(a: u8) -> u8 {
+        if a <= 128 { a.next_power_of_two() } else { 0 }
+    }
+
+    // `name @ pattern` bindings, which carry the arm's facts.
+    #[anneal::pure]
+    fn at_bind(a: u8) -> u32 {
+        match a {
+            0 => 0,
+            n @ (1 | 2) => n as u32,
+            n @ 3..=200 => n.ilog2(),
+            _ => 100,
+        }
+    }
+
+    #[anneal::pure]
+    fn at_npot(a: u16) -> u16 {
+        match a {
+            n @ 0..=32768 => n.next_power_of_two(),
+            _ => 0,
+        }
+    }
+
+    // The `u8` ASCII classes, one bit each in `core`'s order, and the case
+    // conversions.
+    #[anneal::pure]
+    fn ascii_bits(a: u8) -> u16 {
+        (if a.is_ascii() { 1u16 } else { 0u16 })
+            | (if a.is_ascii_alphabetic() { 2u16 } else { 0u16 })
+            | (if a.is_ascii_uppercase() { 4u16 } else { 0u16 })
+            | (if a.is_ascii_lowercase() { 8u16 } else { 0u16 })
+            | (if a.is_ascii_alphanumeric() { 16u16 } else { 0u16 })
+            | (if a.is_ascii_digit() { 32u16 } else { 0u16 })
+            | (if a.is_ascii_hexdigit() { 64u16 } else { 0u16 })
+            | (if a.is_ascii_punctuation() { 128u16 } else { 0u16 })
+            | (if a.is_ascii_graphic() { 256u16 } else { 0u16 })
+            | (if a.is_ascii_whitespace() { 512u16 } else { 0u16 })
+            | (if a.is_ascii_control() { 1024u16 } else { 0u16 })
+    }
+
+    #[anneal::pure]
+    fn ascii_upper(a: u8) -> u8 {
+        a.to_ascii_uppercase()
+    }
+
+    #[anneal::pure]
+    fn ascii_lower(a: u8) -> u8 {
+        a.to_ascii_lowercase()
+    }
+
+    // Byte literals, as values and as patterns.
+    #[anneal::pure]
+    fn hex_val(c: u8) -> u8 {
+        match c {
+            b'0'..=b'9' => wrapping_sub(c, b'0'),
+            b'a'..=b'f' => wrapping_add(wrapping_sub(c, b'a'), 10),
+            b'A'..=b'F' => wrapping_add(wrapping_sub(c, b'A'), 10),
+            _ => 255,
+        }
+    }
+
+    #[anneal::pure]
+    fn is_sep(c: u8) -> bool {
+        c == b'\n' || c == b',' || c == b'\\'
+    }
+
+    // Guarded `match` arms, which fall through when the guard fails.
+    #[anneal::pure]
+    fn guarded(a: u8, b: u8) -> u8 {
+        match a {
+            0 if b > 0 => 1,
+            0 => 2,
+            n @ 1..=9 if (n & 1) == 0 => 3,
+            n if n > 200 => 4,
+            _ => 5,
+        }
+    }
+
+    #[anneal::pure]
+    fn below(a: u8, b: u8) -> bool {
+        match a {
+            n if n < b => true,
+            _ => false,
+        }
+    }
+
+    // `matches!`, with or-patterns, and with a guard on an `@` binding.
+    #[anneal::pure]
+    fn is_hex(c: u8) -> bool {
+        matches!(c, b'0'..=b'9' | b'a'..=b'f' | b'A'..=b'F')
+    }
+
+    #[anneal::pure]
+    fn odd_small(a: u8) -> u8 {
+        if matches!(a, x @ 1..=9 if (x & 1) == 1) { 1 } else { 0 }
+    }
+
+    // `next_multiple_of`, with a constant and with a bounded divisor.
+    #[anneal::pure]
+    fn round8(a: u8) -> u8 {
+        if a <= 248 { a.next_multiple_of(8) } else { 0 }
+    }
+
+    #[anneal::pure]
+    fn round_to(a: u16, d: u16) -> u16 {
+        if d != 0 && a <= 1000 && d <= 1000 { a.next_multiple_of(d) } else { 0 }
+    }
+
+    #[anneal::pure]
+    fn npot_u64(a: u64) -> u64 {
+        match a {
+            9223372036854775809..=u64::MAX => 0,
+            n => n.next_power_of_two(),
+        }
+    }
+
     #[anneal::pure]
     fn wshl_is(a: u16, n: u32, r: u16) -> bool {
         wrapping_shl(a, n) == r
@@ -737,6 +898,14 @@ anneal::external_spec! {
                 + n.swap_bytes()
                 + n.count_ones()
                 + n.leading_zeros()
+                + b.to_ascii_lowercase() as u32
+                + (if n > 0 { n.ilog2() } else { 0 })
+                + (if n <= 1000 { n.next_power_of_two() } else { 0 })
+                + (match n { j @ 1..=9 => j, _ => 0 })
+                + (match n { g if g > 4 => 1, _ => 0 })
+                + (if matches!(n, 1..=9) { 1 } else { 0 })
+                + (if n <= 100 { n.next_multiple_of(8) } else { 0 })
+                + match n { 0..=9 => 1, _ => 2 }
         },
         ensures(|r| r == saturating_sub(n, 1u32)),
     )]

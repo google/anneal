@@ -471,6 +471,166 @@ example : pure_to_u8 0 = 0 := by unfold pure_to_u8; decide
 example : pure_to_i8 127 = 7 := by unfold pure_to_i8; decide
 example : pure_to_usize 65535 = 16 := by unfold pure_to_usize; decide
 
+-- Inclusive range patterns.
+example : pure_classify (-128) = 0 := by unfold pure_classify; decide
+example : pure_classify (-1) = 0 := by unfold pure_classify; decide
+example : pure_classify 0 = 1 := by unfold pure_classify; decide
+example : pure_classify 5 = 2 := by unfold pure_classify; decide
+example : pure_classify 25 = 2 := by unfold pure_classify; decide
+example : pure_classify 15 = 3 := by unfold pure_classify; decide
+example : pure_classify 127 = 3 := by unfold pure_classify; decide
+example : pure_clamp_byte 7 = 7 := by unfold pure_clamp_byte; decide
+example : pure_clamp_byte 255 = 255 := by unfold pure_clamp_byte; decide
+example : pure_clamp_byte 300 = 255 := by unfold pure_clamp_byte; decide
+
+-- `ilog2` is the position of the highest set bit of a positive receiver.
+example : pure_log2_or_zero 1 = 0 := by unfold pure_log2_or_zero; decide
+example : pure_log2_or_zero 2 = 1 := by unfold pure_log2_or_zero; decide
+example : pure_log2_or_zero 3 = 1 := by unfold pure_log2_or_zero; decide
+example : pure_log2_or_zero 255 = 7 := by unfold pure_log2_or_zero; decide
+example : pure_log2_or_zero 256 = 8 := by unfold pure_log2_or_zero; decide
+example : pure_log2_or_zero 32767 = 14 := by unfold pure_log2_or_zero; decide
+example : pure_log2_or_zero 0 = 0 := by unfold pure_log2_or_zero; decide
+example : pure_log2_or_zero (-5) = 0 := by unfold pure_log2_or_zero; decide
+example : pure_log2_u64 1 = 0 := by unfold pure_log2_u64; decide
+example : pure_log2_u64 1099511627775 = 39 := by unfold pure_log2_u64; decide
+example : pure_log2_u64 1099511627776 = 40 := by unfold pure_log2_u64; decide
+example : pure_log2_u64 18446744073709551615 = 63 := by unfold pure_log2_u64; decide
+example : pure_log2_u64 0 = 0 := by unfold pure_log2_u64; decide
+example : pure_log2_i8 127 = 6 := by unfold pure_log2_i8; decide
+example : pure_log2_i8 64 = 6 := by unfold pure_log2_i8; decide
+example : pure_log2_i8 63 = 5 := by unfold pure_log2_i8; decide
+example : pure_log2_i8 (-128) = 0 := by unfold pure_log2_i8; decide
+
+-- `next_power_of_two` is the least power of two at or above its receiver.
+example : pure_npot_u8 0 = 1 := by unfold pure_npot_u8; decide
+example : pure_npot_u8 1 = 1 := by unfold pure_npot_u8; decide
+example : pure_npot_u8 2 = 2 := by unfold pure_npot_u8; decide
+example : pure_npot_u8 3 = 4 := by unfold pure_npot_u8; decide
+example : pure_npot_u8 5 = 8 := by unfold pure_npot_u8; decide
+example : pure_npot_u8 127 = 128 := by unfold pure_npot_u8; decide
+example : pure_npot_u8 128 = 128 := by unfold pure_npot_u8; decide
+example : pure_npot_u8 129 = 0 := by unfold pure_npot_u8; decide
+example : pure_npot_u64 1000 = 1024 := by unfold pure_npot_u64; decide
+example : pure_npot_u64 1099511627776 = 1099511627776 := by unfold pure_npot_u64; decide
+example : pure_npot_u64 1099511627777 = 2199023255552 := by unfold pure_npot_u64; decide
+example : pure_npot_u64 9223372036854775808 = 9223372036854775808 := by
+  unfold pure_npot_u64; decide
+example : pure_npot_u64 9223372036854775809 = 0 := by unfold pure_npot_u64; decide
+
+-- `name @ pattern` binds the scrutinee in arms that test it.
+example : pure_at_bind 0 = 0 := by unfold pure_at_bind; decide
+example : pure_at_bind 1 = 1 := by unfold pure_at_bind; decide
+example : pure_at_bind 2 = 2 := by unfold pure_at_bind; decide
+example : pure_at_bind 3 = 1 := by unfold pure_at_bind; decide
+example : pure_at_bind 200 = 7 := by unfold pure_at_bind; decide
+example : pure_at_bind 201 = 100 := by unfold pure_at_bind; decide
+example : pure_at_npot 1000 = 1024 := by unfold pure_at_npot; decide
+example : pure_at_npot 32768 = 32768 := by unfold pure_at_npot; decide
+example : pure_at_npot 32769 = 0 := by unfold pure_at_npot; decide
+
+-- A guarded arm is taken when its pattern matches and its guard holds.
+example : pure_guarded 0 1 = 1 := by unfold pure_guarded; decide
+example : pure_guarded 0 0 = 2 := by unfold pure_guarded; decide
+example : pure_guarded 4 0 = 3 := by unfold pure_guarded; decide
+example : pure_guarded 8 7 = 3 := by unfold pure_guarded; decide
+example : pure_guarded 5 0 = 5 := by unfold pure_guarded; decide
+example : pure_guarded 9 0 = 5 := by unfold pure_guarded; decide
+example : pure_guarded 201 0 = 4 := by unfold pure_guarded; decide
+example : pure_guarded 200 0 = 5 := by unfold pure_guarded; decide
+example : pure_guarded 255 3 = 4 := by unfold pure_guarded; decide
+example : pure_below 1 2 := by unfold pure_below; decide
+example : ¬ pure_below 2 2 := by unfold pure_below; decide
+
+-- `matches!` holds exactly when its pattern matches and its guard holds.
+example : pure_is_hex 48 := by unfold pure_is_hex; decide
+example : pure_is_hex 57 := by unfold pure_is_hex; decide
+example : pure_is_hex 97 := by unfold pure_is_hex; decide
+example : pure_is_hex 102 := by unfold pure_is_hex; decide
+example : pure_is_hex 65 := by unfold pure_is_hex; decide
+example : pure_is_hex 70 := by unfold pure_is_hex; decide
+example : ¬ pure_is_hex 47 := by unfold pure_is_hex; decide
+example : ¬ pure_is_hex 58 := by unfold pure_is_hex; decide
+example : ¬ pure_is_hex 103 := by unfold pure_is_hex; decide
+example : ¬ pure_is_hex 71 := by unfold pure_is_hex; decide
+example : pure_odd_small 1 = 1 := by unfold pure_odd_small; decide
+example : pure_odd_small 9 = 1 := by unfold pure_odd_small; decide
+example : pure_odd_small 2 = 0 := by unfold pure_odd_small; decide
+example : pure_odd_small 0 = 0 := by unfold pure_odd_small; decide
+example : pure_odd_small 11 = 0 := by unfold pure_odd_small; decide
+
+-- `next_multiple_of` is the least multiple of its divisor at or above `self`.
+example : pure_round8 0 = 0 := by unfold pure_round8; decide
+example : pure_round8 1 = 8 := by unfold pure_round8; decide
+example : pure_round8 8 = 8 := by unfold pure_round8; decide
+example : pure_round8 9 = 16 := by unfold pure_round8; decide
+example : pure_round8 247 = 248 := by unfold pure_round8; decide
+example : pure_round8 248 = 248 := by unfold pure_round8; decide
+example : pure_round8 249 = 0 := by unfold pure_round8; decide
+example : pure_round_to 16 8 = 16 := by unfold pure_round_to; decide
+example : pure_round_to 23 8 = 24 := by unfold pure_round_to; decide
+example : pure_round_to 0 7 = 0 := by unfold pure_round_to; decide
+example : pure_round_to 999 1000 = 1000 := by unfold pure_round_to; decide
+example : pure_round_to 1000 1000 = 1000 := by unfold pure_round_to; decide
+example : pure_round_to 1001 1 = 0 := by unfold pure_round_to; decide
+example : pure_round_to 5 0 = 0 := by unfold pure_round_to; decide
+
+-- Byte literals are the `u8`s of their bytes.
+example : pure_hex_val 48 = 0 := by unfold pure_hex_val; decide
+example : pure_hex_val 57 = 9 := by unfold pure_hex_val; decide
+example : pure_hex_val 97 = 10 := by unfold pure_hex_val; decide
+example : pure_hex_val 102 = 15 := by unfold pure_hex_val; decide
+example : pure_hex_val 65 = 10 := by unfold pure_hex_val; decide
+example : pure_hex_val 70 = 15 := by unfold pure_hex_val; decide
+example : pure_hex_val 103 = 255 := by unfold pure_hex_val; decide
+example : pure_hex_val 47 = 255 := by unfold pure_hex_val; decide
+example : pure_is_sep 10 := by unfold pure_is_sep; decide
+example : pure_is_sep 44 := by unfold pure_is_sep; decide
+example : pure_is_sep 92 := by unfold pure_is_sep; decide
+example : ¬ pure_is_sep 11 := by unfold pure_is_sep; decide
+
+-- The `u8` ASCII classes at the boundaries of every class (bit `i` is the
+-- `i`-th class in `ascii_bits`), and the case conversions around the letters.
+example : pure_ascii_bits 0 = 1025 := by unfold pure_ascii_bits; decide
+example : pure_ascii_bits 9 = 1537 := by unfold pure_ascii_bits; decide
+example : pure_ascii_bits 10 = 1537 := by unfold pure_ascii_bits; decide
+example : pure_ascii_bits 11 = 1025 := by unfold pure_ascii_bits; decide
+example : pure_ascii_bits 12 = 1537 := by unfold pure_ascii_bits; decide
+example : pure_ascii_bits 13 = 1537 := by unfold pure_ascii_bits; decide
+example : pure_ascii_bits 31 = 1025 := by unfold pure_ascii_bits; decide
+example : pure_ascii_bits 32 = 513 := by unfold pure_ascii_bits; decide
+example : pure_ascii_bits 33 = 385 := by unfold pure_ascii_bits; decide
+example : pure_ascii_bits 47 = 385 := by unfold pure_ascii_bits; decide
+example : pure_ascii_bits 48 = 369 := by unfold pure_ascii_bits; decide
+example : pure_ascii_bits 57 = 369 := by unfold pure_ascii_bits; decide
+example : pure_ascii_bits 58 = 385 := by unfold pure_ascii_bits; decide
+example : pure_ascii_bits 64 = 385 := by unfold pure_ascii_bits; decide
+example : pure_ascii_bits 65 = 343 := by unfold pure_ascii_bits; decide
+example : pure_ascii_bits 70 = 343 := by unfold pure_ascii_bits; decide
+example : pure_ascii_bits 71 = 279 := by unfold pure_ascii_bits; decide
+example : pure_ascii_bits 90 = 279 := by unfold pure_ascii_bits; decide
+example : pure_ascii_bits 91 = 385 := by unfold pure_ascii_bits; decide
+example : pure_ascii_bits 96 = 385 := by unfold pure_ascii_bits; decide
+example : pure_ascii_bits 97 = 347 := by unfold pure_ascii_bits; decide
+example : pure_ascii_bits 102 = 347 := by unfold pure_ascii_bits; decide
+example : pure_ascii_bits 103 = 283 := by unfold pure_ascii_bits; decide
+example : pure_ascii_bits 122 = 283 := by unfold pure_ascii_bits; decide
+example : pure_ascii_bits 123 = 385 := by unfold pure_ascii_bits; decide
+example : pure_ascii_bits 126 = 385 := by unfold pure_ascii_bits; decide
+example : pure_ascii_bits 127 = 1025 := by unfold pure_ascii_bits; decide
+example : pure_ascii_bits 128 = 0 := by unfold pure_ascii_bits; decide
+example : pure_ascii_bits 255 = 0 := by unfold pure_ascii_bits; decide
+example : pure_ascii_upper 65 = 65 := by unfold pure_ascii_upper; decide
+example : pure_ascii_upper 96 = 96 := by unfold pure_ascii_upper; decide
+example : pure_ascii_upper 97 = 65 := by unfold pure_ascii_upper; decide
+example : pure_ascii_upper 122 = 90 := by unfold pure_ascii_upper; decide
+example : pure_ascii_upper 123 = 123 := by unfold pure_ascii_upper; decide
+example : pure_ascii_lower 64 = 64 := by unfold pure_ascii_lower; decide
+example : pure_ascii_lower 65 = 97 := by unfold pure_ascii_lower; decide
+example : pure_ascii_lower 90 = 122 := by unfold pure_ascii_lower; decide
+example : pure_ascii_lower 91 = 91 := by unfold pure_ascii_lower; decide
+example : pure_ascii_lower 97 = 97 := by unfold pure_ascii_lower; decide
+
 -- The masked shifts take the amount modulo the width.
 example : pure_wshl_is 1 17 2 := by unfold pure_wshl_is; decide
 example : pure_wshl_is 0x8001 1 2 := by unfold pure_wshl_is; decide
@@ -482,8 +642,17 @@ example : ¬ pure_wshr_is (-32768) 31 1 := by unfold pure_wshr_is; decide
 -- `+ n as u8 as u32 + a.max(b) as u32 + n.div_ceil(8)`
 -- `+ a.cast_signed().unsigned_abs() as u32 + b.saturating_add_signed(-1) as u32`
 -- `+ n.unbounded_shr(31) + n.div_euclid(16) + n.saturating_div(1024)`
--- `+ n.swap_bytes() + n.count_ones() + n.leading_zeros()`.
-example : fn7_max_steps { args := [u8Val 9, u8Val 2, u32Val 5] } = 83886154 := rfl
+-- `+ n.swap_bytes() + n.count_ones() + n.leading_zeros()`
+-- `+ b.to_ascii_lowercase() as u32`
+-- `+ (if n > 0 { n.ilog2() } else { 0 })`
+-- `+ (if n <= 1000 { n.next_power_of_two() } else { 0 })`
+-- `+ (match n { j @ 1..=9 => j, _ => 0 })`
+-- `+ (match n { g if g > 4 => 1, _ => 0 })`
+-- `+ (if matches!(n, 1..=9) { 1 } else { 0 })`
+-- `+ (if n <= 100 { n.next_multiple_of(8) } else { 0 })`
+-- `+ match n { 0..=9 => 1, _ => 2 }`.
+example : fn7_max_steps { args := [u8Val 9, u8Val 2, u32Val 5] } = 83886182 := rfl
 example : fn7_max_steps { args := [u8Val 3, u8Val 250, u32Val 4294967295] } =
-    9399436316 := rfl
+    9399436600 := rfl
+example : fn7_max_steps { args := [u8Val 9, u8Val 2, u32Val 0] } = 63 := rfl
 end Spec.Check

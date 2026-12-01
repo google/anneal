@@ -110,14 +110,15 @@ writes `Spec.lean` (namespace `Spec`) and `spec_span_map.json`.
 | `#[anneal::vacuous_ok(reason = "...")]` | Waives the check that the precondition admits some input. |
 
 Expressions: `true`/`false`, integer literals (with optional suffix), byte
-literals (`b'0'`, typed as `u8`), the integer constants `T::MIN`, `T::MAX`, and
-`T::BITS` for a fixed-width integer type `T`, parameters, the `ensures` binder,
-`!`, unary `-`, `&&`, `||`, `==>` (right-associative), `<==>`, comparisons,
-`+ - * / %`, `& | ^ << >>` and `!` on integers, `e as T` casts to fixed-width
-integer types, the integer methods below, helper calls, `math(e)`/`math { e }`,
+literals such as `b'a'`, which are `u8`s as in Rust, the integer constants
+`T::MIN`, `T::MAX`, and `T::BITS` for a fixed-width integer type `T`,
+parameters, the `ensures` binder, `!`, unary `-`, `&&`, `||`, `==>`
+(right-associative), `<==>`, comparisons, `+ - * / %`, `& | ^ << >>` and `!`
+on integers, `e as T` casts to fixed-width integer types, the integer methods
+below, helper calls, `math(e)`/`math { e }`,
 `wrapping_{add,sub,mul,neg,shl,shr}`, `no_overflow_{add,sub,mul,neg,div}`,
 `saturating_{add,sub,mul,neg,div}`, `abs_diff`, `if c { a } else { b }` (with
-`else if` chains), `match s { pat => e, .. }`, and blocks
+`else if` chains), `match s { pat => e, .. }`, `matches!(e, pat)`, and blocks
 `{ let x = e; .. value }`. Types: `bool`, `()`, and fixed-width integers.
 
 Every integer lowers to its mathematical `Int` value via `scalarAsInt`.
@@ -260,6 +261,50 @@ lowest, set bit, so further SWAR stages copy that bit all the way down with
 the width minus the ones of the copy. The ones counts first complement the
 bits, as `(2^bits - 1) - x`.
 
+`a.ilog2()` is the base-2 logarithm of `a`, rounded down, as a `u32`: the
+position of its highest set bit, which is the span below that bit, as the
+leading zeros compute it, less one. Rust panics unless the receiver is
+positive, so it must be a positive constant or be guarded, as a divisor is,
+by a fact that proves it positive. An unsigned receiver is positive wherever
+it is nonzero, so `x != 0` suffices. A signed one needs a comparison that puts
+it above a non-negative constant or at least a positive one, such as `x > 0`
+or `x >= 1`, either way round and possibly negated, or `x.is_positive()`.
+There `x != 0` is not enough, since `(-1i8).ilog2()` panics. A positive fact
+also guards a divisor.
+
+`a.next_power_of_two()`, on an unsigned `a`, is the least power of two at or
+above `a`, in `a`'s type. It lowers to `1 <<< k` in `Nat`, where `k` is the
+span of the ones of `a - 1` copied down, as for the leading zeros; `Nat`
+subtraction takes `0 - 1` to `0`, so `0` and `1` both give `1`. The result
+overflows when `a` exceeds `2^(bits - 1)`, where Rust panics in debug builds
+and wraps to `0` in release builds, so `a` must be a constant no greater or be
+guarded, as a divisor is, by a fact that bounds it: a comparison that puts it
+at most, or below, a constant, such as `x <= 128` or `x < 129` for `u8`,
+either way round and possibly negated.
+
+`a.next_multiple_of(d)`, on unsigned `a` and `d` of one type, is the least
+multiple of `d` at or above `a`, as in Rust's `core`: `a` when `d` divides it,
+and otherwise `a + (d - a % d)`, through `intTmod`, with each operand
+evaluated once. As for `/`, `d` must be a nonzero constant or guarded nonzero.
+The result overflows when it exceeds `T::MAX`, where Rust panics in debug
+builds and wraps in release builds, so it must also be known to fit: `a` must
+be a constant or bounded, as for `next_power_of_two`, and the largest result
+is then `ceil(a / d) * d` for a constant `d`, or at most `a + d - 1` for a `d`
+that is bounded too. For example, `a <= 250 ==> a.next_multiple_of(10) == ..`
+passes for a `u8`, but `a <= 251` does not.
+
+On `u8`, the ASCII classes `is_ascii`, `is_ascii_alphabetic`,
+`is_ascii_uppercase`, `is_ascii_lowercase`, `is_ascii_alphanumeric`,
+`is_ascii_digit`, `is_ascii_hexdigit`, `is_ascii_punctuation`,
+`is_ascii_graphic`, `is_ascii_whitespace`, and `is_ascii_control` are
+decidable `bool`s, and `to_ascii_uppercase` and `to_ascii_lowercase` are
+`u8`s. A class binds the byte once, as `(let «ascii» : Int := a; ..)`, and
+tests it against the byte ranges that Rust's `core` matches, such as
+`48 ≤ «ascii» ∧ «ascii» ≤ 57` for a digit. A conversion moves a letter of the
+other case by 32, which is the bit that `core` flips. Other integer types are
+rejected, as are the unstable `is_ascii_octdigit` and two-operand methods such
+as `eq_ignore_ascii_case`.
+
 Division and remainder lower to
 `Trusted.MirSemantics.intTdiv`/`intTmod` (Rust's truncating semantics, as in
 `Int.tdiv`/`Int.tmod`) and require the divisor to be a nonzero literal or
@@ -310,27 +355,46 @@ initializer is.
 
 Divisor guards pass through bindings. A name bound to a nonzero constant, or
 to a value already known to be nonzero, guards a divisor in the rest of its
-block, and a name bound to `0` counts as zero in a guard such as `d != z`. A
-`bool` binding guards what its initializer guards, so
+block, and a name bound to a positive constant or value may take `ilog2`
+there. An upper bound on a name's value carries over too. A name bound to `0`
+counts as zero in a guard such as `d != z`. A `bool` binding guards what its
+initializer guards, so
 `let ok = d != 0; ok ==> math(n / d) == ..` passes. A guard that names a
 block's own binding, such as `{ let e = d; e != 0 }`, does not leave the
 block.
 
 A `match` examines a `bool` or integer scrutinee and takes the first arm whose
 pattern matches. A pattern is `_`, a name, `true` or `false`, an integer
-literal (optionally negative or suffixed), or an integer constant such as
-`u8::MAX`, and literals may be joined with `|`. A name binds the scrutinee and
-follows the `let` rules. Guards, ranges, and tuple, struct, enum, slice,
-`ref`, and `mut` patterns are rejected. A `match` must be exhaustive: a `bool`
-match covers `true` and `false`, and an integer match ends with a `_` or name
-arm. An arm whose patterns earlier arms already cover is rejected, as is an
-empty `match`. As with an `if`, the scrutinee ends at the first `{`, the arms
+literal (optionally negative or suffixed) or byte literal, an integer constant
+such as `u8::MAX`, or an inclusive range `lo..=hi` whose bounds are literals or
+constants, and literals and ranges may be joined with `|`. A name binds the
+scrutinee and follows the `let` rules. So does `name` in `name @ pattern`,
+which binds the scrutinee in an arm that tests any other pattern, as in
+`n @ 1..=9`. An or-pattern after `@` must be parenthesized, as in
+`n @ (2 | 4)`, since Rust reads `n @ 2 | 4` as `(n @ 2) | 4`; `name @ _`,
+`name @ m`, nested `@`, and `@` inside an or-pattern are rejected. An arm's
+pattern may be followed by a guard, as in `n if n > 3 => ..`: a `bool` that
+sees the arm's binding, so that the arm is taken when its pattern matches and
+its guard holds, and otherwise the later arms are tried. In a `match` that
+chooses a value, a guard must be decidable, as an `if` condition must be.
+Exclusive and half-open ranges, and tuple, struct, enum, slice, `ref`, and
+`mut` patterns are rejected.
+A `match` must be exhaustive: a `bool` match covers `true` and `false`, and an
+integer match ends with a `_` or name arm, even when its ranges cover every
+value of the scrutinee's type. Since a guard may fail, a guarded arm does not
+count toward exhaustiveness, and its patterns do not count as matched for the
+later arms, which may repeat them. A pattern that earlier patterns already
+cover, whether one value or the union of earlier ranges, is rejected, as are an
+empty range such as `5..=3` and an empty `match`; a range may overlap earlier
+patterns in part. As with an `if`, the scrutinee ends at the first `{`, the arms
 must have one type, and no binary operator may follow a `match` directly. As
 in Rust, an arm body in braces ends at its `}` and needs no comma after it;
 other arm bodies, including `if` and `match` expressions, need one.
 
-An integer pattern must be in range for the scrutinee's machine type, and a
-suffixed pattern must have that type and be in range for its suffix. A
+An integer pattern, or each bound of a range, must be in range for the
+scrutinee's machine type, and a suffixed pattern must have that type and be in
+range for its suffix; a suffixed bound also types an untyped scrutinee, and
+the bounds of one range must have one type. A
 `math` scrutinee has no machine type, so its suffixed patterns need only be in
 range. In `max_steps`, patterns are non-negative and unsigned, and a scrutinee
 has the machine type it has in a `max_steps` `if` condition: `match n` on a
@@ -339,11 +403,39 @@ has the machine type it has in a `max_steps` `if` condition: `match n` on a
 
 The lowering binds the scrutinee once, as `«match»` (a Rust keyword, so no
 specification name can capture it), and treats the arms as nested `if`s over
-`«match» = v`: arms between `bool`s join as implications, and arms that choose
+`«match» = v`, or `lo ≤ «match» ∧ «match» ≤ hi` for a range with distinct
+bounds: arms between `bool`s join as implications, and arms that choose
 a value use Lean's `if`, which needs a decidable scrutinee when it is a
 `bool`. Each arm may divide by what its pattern and the earlier arms prove
 nonzero, so `match d { 0 => r == 0, _ => math(r) == math(n / d) }` passes, as
-does a name arm after a `0` arm.
+does a name arm after a `0` arm; a range proves the scrutinee nonzero in its arm
+when it excludes zero, and in the later arms when it includes zero. Likewise,
+an arm whose patterns are all positive proves the scrutinee positive in that
+arm, and arms that together match every value of its machine type up to `0`
+prove it positive in the later arms, so
+`match i { i8::MIN..=0 => 0, _ => i.ilog2() }` passes. An arm bounds the
+scrutinee by the greatest upper bound of its patterns, and the later arms by
+the greatest value of the machine type that the earlier arms leave unmatched,
+as `next_power_of_two` needs. The name of a name arm or of a `name @` binding
+has the facts that its arm proves of the scrutinee, so
+`n @ 1..=10 => math(a / n)` and `n @ 1..=u8::MAX => n.ilog2()` pass. A guard
+has the facts of its pattern, and the arm's body also has the facts that the
+guard proves. A guarded arm's pattern proves nothing for the later arms, but a
+guarded `_` or name arm gives them the facts of its guard's failure, other than
+those about its own binding, so `match d { _ if d == 0 => .., _ => n / d }`
+passes.
+
+`matches!(e, pat)` and `matches!(e, pat if guard)`, with an optional trailing
+comma, take any pattern and guard that a `match` arm takes and mean
+`match e { pat if guard => true, _ => false }`. They lower to that arm's
+condition over the scrutinee bound once, as
+`(let «match» : Int := e; (0 ≤ «match» ∧ «match» ≤ 9))`, a decidable `bool`
+unless its scrutinee or guard is not. A `name @` binding is in scope only in
+the guard, where it must be used. When `matches!` holds, its arm's facts hold,
+and when it fails, those of the `_` arm do, other than facts about the binding,
+so `matches!(d, 1..=255) ==> n / d` and `!matches!(d, 0) ==> n / d` pass. A
+pattern that matches every value without a guard, such as `_`, is rejected, as
+are other macros and other delimiters.
 
 An integer constant lowers to its value on the profile v1 target, where
 `usize` and `isize` are 64 bits wide: `usize::MAX` lowers to
@@ -366,7 +458,9 @@ UTF-8 source and columns count Unicode scalar values.
 | Code | Rejects |
 | :--- | :--- |
 | `E_ANNEAL_AMBIGUOUS_SPEC_ARITH` | `+ - * / %` or unary `-` on a machine integer outside `math`, a shift by an amount that is not a constant, or `clamp` with bounds that are not constants |
-| `E_ANNEAL_UNGUARDED_SPEC_DIV` | `/`, `%`, division/remainder methods (`div_ceil`, `div_euclid`, `rem_euclid`, `wrapping_div`, `wrapping_rem`, `wrapping_div_euclid`, `wrapping_rem_euclid`, `saturating_div`), or `_div` intrinsics whose divisor may be zero |
+| `E_ANNEAL_UNGUARDED_SPEC_DIV` | `/`, `%`, division/remainder methods (`div_ceil`, `div_euclid`, `rem_euclid`, `wrapping_div`, `wrapping_rem`, `wrapping_div_euclid`, `wrapping_rem_euclid`, `saturating_div`, `next_multiple_of`), or `_div` intrinsics whose divisor may be zero |
+| `E_ANNEAL_UNGUARDED_SPEC_LOG` | `ilog2` whose receiver may not be positive |
+| `E_ANNEAL_UNGUARDED_SPEC_OVERFLOW` | `next_power_of_two` or `next_multiple_of` whose result may overflow |
 | `E_ANNEAL_EAGER_CLAUSE_JOIN` | `&` or `\|` between `bool`s |
 | `E_ANNEAL_AMBIGUOUS_NEGATION` | `!a == b` and `!a != b` |
 | `E_ANNEAL_CHAINED_COMPARISON` | `a < b < c` |
