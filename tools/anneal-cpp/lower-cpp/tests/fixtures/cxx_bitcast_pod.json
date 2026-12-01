@@ -23,6 +23,7 @@
                 {
                   "cast_kind": "noop",
                   "cast_syntax": "implicit",
+                  "is_const": true,
                   "is_implicit": true,
                   "kind": "cast",
                   "sub": {
@@ -75,6 +76,7 @@
       "params": [
         {
           "dtor_symbol": null,
+          "is_const": false,
           "name": "p",
           "ty": {
             "id": "struct.Pod",
@@ -118,6 +120,7 @@
               },
               "kind": "builtin_bit_cast",
               "sub": {
+                "is_const": true,
                 "is_param": true,
                 "is_ref_binding": true,
                 "kind": "var_ref",
@@ -152,6 +155,7 @@
       "params": [
         {
           "dtor_symbol": null,
+          "is_const": false,
           "name": "from",
           "ty": {
             "is_const": true,
@@ -184,6 +188,7 @@
     "fast_math": false,
     "is_cplusplus": true,
     "lang_standard": "c++20",
+    "little_endian": true,
     "pointer_width_bits": 64,
     "signed_overflow": "iso_ub",
     "strict_aliasing": true
@@ -196,6 +201,7 @@
       "fields": [
         {
           "bit_width": null,
+          "is_const": false,
           "name": "lo",
           "offset_bits": 0,
           "ty": {
@@ -207,6 +213,7 @@
         },
         {
           "bit_width": null,
+          "is_const": false,
           "name": "hi",
           "offset_bits": 32,
           "ty": {
@@ -217,6 +224,8 @@
           }
         }
       ],
+      "has_address_dependent_ctor": false,
+      "has_mutable": false,
       "has_non_trivial_dtor": false,
       "id": "struct.Pod",
       "is_cxx_record": true,

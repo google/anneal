@@ -31,9 +31,18 @@ pub fn parse_expr(v: &Value) -> Result<RawExpr> {
             return Ok(RawExpr {
                 ty,
                 is_lvalue: false,
+                is_const: false,
                 kind: RawExprKind::Unsupported { desc: format!("value category `{other}`") },
             })
         }
+    };
+    let is_const = if matches!(
+        ctx,
+        "compound_literal" | "materialize_temporary" | "bind_temporary" | "construct" | "init_list"
+    ) {
+        get_bool(o, "is_const", ctx)?
+    } else {
+        get_bool_or(o, "is_const", false, ctx)?
     };
     let kind = match ctx {
         "int_lit" => {
@@ -201,5 +210,5 @@ pub fn parse_expr(v: &Value) -> Result<RawExpr> {
         "unsupported_expr" => RawExprKind::Unsupported { desc: get_str(o, "desc", ctx)? },
         other => return schema(format!("unknown expr kind `{other}`")),
     };
-    Ok(RawExpr { ty, is_lvalue, kind })
+    Ok(RawExpr { ty, is_lvalue, is_const, kind })
 }

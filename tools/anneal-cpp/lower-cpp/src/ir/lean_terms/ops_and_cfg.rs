@@ -127,7 +127,12 @@ pub(in super::super) fn lean_ident_suffix(s: &str) -> String {
 
 impl LocalDecl {
     pub(in super::super) fn lean(&self) -> String {
-        format!("{{ ty := {}, isParam := {} }}", self.ty.lean(), lean_bool(self.is_param))
+        format!(
+            "{{ ty := {}, isParam := {}, isConst := {} }}",
+            self.ty.lean(),
+            lean_bool(self.is_param),
+            lean_bool(self.is_const)
+        )
     }
 }
 

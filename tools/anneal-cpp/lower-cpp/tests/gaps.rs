@@ -18,7 +18,7 @@ use std::path::PathBuf;
 
 use anneal_lower_cpp::{
     ir::{BinOp, Body, Expr, Program, Sign, Stmt, Terminator, Ty, Width},
-    lower_bundle_json, LowerError, Options,
+    lower_bundle_json, lower_bundle_json_to_lean, EmitOptions, LowerError, Options,
 };
 
 #[path = "gaps/c11_and_static_locals.rs"]
@@ -229,8 +229,77 @@ fn emitted_comments_and_strings_cannot_be_escaped() {
 
 // --------------------- Gate-2 Round 1 regressions --------------------------
 
+/// Fills `is_const` defaults on legacy synthetic test fixtures built by
+/// `c11_bundle` / `cxx20_bundle` when a test does not specify `is_const`
+/// explicitly. Real bundles and dedicated schema tests exercise strict
+/// `is_const` parsing directly.
+fn fill_synthetic_is_const(v: &mut serde_json::Value) {
+    fn visit_node(n: &mut serde_json::Value) {
+        match n {
+            serde_json::Value::Object(o) => {
+                let kind = o.get("kind").and_then(|k| k.as_str());
+                if kind == Some("decl_stmt") && !o.contains_key("is_const") {
+                    let is_static_const =
+                        o.get("is_static_const").and_then(|b| b.as_bool()).unwrap_or(false);
+                    o.insert("is_const".into(), is_static_const.into());
+                } else if matches!(
+                    kind,
+                    Some(
+                        "compound_literal"
+                            | "materialize_temporary"
+                            | "bind_temporary"
+                            | "construct"
+                            | "init_list"
+                    )
+                ) && !o.contains_key("is_const")
+                {
+                    o.insert("is_const".into(), false.into());
+                }
+                for val in o.values_mut() {
+                    visit_node(val);
+                }
+            }
+            serde_json::Value::Array(arr) => {
+                for item in arr {
+                    visit_node(item);
+                }
+            }
+            _ => {}
+        }
+    }
+    if let Some(records) = v.get_mut("records").and_then(|r| r.as_array_mut()) {
+        for r in records {
+            if let Some(fields) = r.get_mut("fields").and_then(|f| f.as_array_mut()) {
+                for f in fields {
+                    if let Some(fo) = f.as_object_mut() {
+                        fo.entry("is_const").or_insert_with(|| false.into());
+                    }
+                }
+            }
+        }
+    }
+    if let Some(functions) = v.get_mut("functions").and_then(|f| f.as_array_mut()) {
+        for func in functions {
+            if let Some(params) = func.get_mut("params").and_then(|p| p.as_array_mut()) {
+                for p in params {
+                    if let Some(po) = p.as_object_mut() {
+                        if !po.contains_key("is_const") {
+                            let is_this =
+                                po.get("is_this").and_then(|b| b.as_bool()).unwrap_or(false);
+                            po.insert("is_const".into(), is_this.into());
+                        }
+                    }
+                }
+            }
+            if let Some(body) = func.get_mut("body_stmt") {
+                visit_node(body);
+            }
+        }
+    }
+}
+
 fn c11_bundle(records: serde_json::Value, functions: serde_json::Value) -> String {
-    serde_json::json!({
+    let mut v = serde_json::json!({
         "schema_version": 1,
         "tu_main_file": "synthetic.c",
         "target_triple": "x86_64-unknown-linux-gnu",
@@ -242,16 +311,18 @@ fn c11_bundle(records: serde_json::Value, functions: serde_json::Value) -> Strin
             "strict_aliasing": false,
             "signed_overflow": "iso_ub",
             "exceptions_enabled": false,
-            "fast_math": false
+            "fast_math": false,
+            "little_endian": true
         },
         "records": records,
         "functions": functions
-    })
-    .to_string()
+    });
+    fill_synthetic_is_const(&mut v);
+    v.to_string()
 }
 
 fn cxx20_bundle(records: serde_json::Value, functions: serde_json::Value) -> String {
-    serde_json::json!({
+    let mut v = serde_json::json!({
         "schema_version": 1,
         "tu_main_file": "synthetic.cc",
         "target_triple": "x86_64-unknown-linux-gnu",
@@ -263,12 +334,14 @@ fn cxx20_bundle(records: serde_json::Value, functions: serde_json::Value) -> Str
             "strict_aliasing": false,
             "signed_overflow": "iso_ub",
             "exceptions_enabled": false,
-            "fast_math": false
+            "fast_math": false,
+            "little_endian": true
         },
         "records": records,
         "functions": functions
-    })
-    .to_string()
+    });
+    fill_synthetic_is_const(&mut v);
+    v.to_string()
 }
 
 fn i32_ty() -> serde_json::Value {
@@ -2244,4 +2317,1399 @@ fn returned_reference_to_static_const_fails_closed() {
             "expected returned reference to static const local to fail closed, got {err:?}"
         );
     }
+}
+
+#[test]
+fn emits_little_endian_and_const_fields_params_and_locals() {
+    let rec_ty = serde_json::json!({"kind": "record", "id": "struct.Mixed"});
+    let rec_ptr_ty = serde_json::json!({
+        "kind": "ptr",
+        "pointee": rec_ty,
+        "is_const": true,
+        "is_restrict": false,
+        "may_alias": false
+    });
+    let bundle = c11_bundle(
+        serde_json::json!([{
+            "id": "struct.Mixed",
+            "is_union": false,
+            "size_bytes": 8,
+            "align_bytes": 4,
+            "fields": [
+                {
+                    "name": "ro",
+                    "offset_bits": 0,
+                    "bit_width": null,
+                    "ty": i32_ty(),
+                    "is_const": true
+                },
+                {
+                    "name": "rw",
+                    "offset_bits": 32,
+                    "bit_width": null,
+                    "ty": i32_ty(),
+                    "is_const": false
+                }
+            ]
+        }]),
+        serde_json::json!([{
+            "symbol": "read_mixed",
+            "unmangled_name": "read_mixed",
+            "is_definition": true,
+            "return_ty": i32_ty(),
+            "params": [
+                {"name": "p", "ty": rec_ptr_ty, "is_const": false},
+                {"name": "c_arg", "ty": i32_ty(), "is_const": true}
+            ],
+            "abi_witness": {
+                "cc": "c",
+                "param_passing": [
+                    {"kind": "direct_ptr"},
+                    {"kind": "direct_int", "bits": 32}
+                ],
+                "return_passing": {"kind": "direct_int", "bits": 32}
+            },
+            "body_stmt": {
+                "kind": "compound",
+                "stmts": [
+                    {
+                        "kind": "decl_stmt",
+                        "var_id": 2,
+                        "name": "c_loc",
+                        "ty": i32_ty(),
+                        "is_const": true,
+                        "init": int_lit(7)
+                    },
+                    {
+                        "kind": "decl_stmt",
+                        "var_id": 3,
+                        "name": "m_loc",
+                        "ty": i32_ty(),
+                        "is_const": false,
+                        "init": int_lit(3)
+                    },
+                    {
+                        "kind": "return",
+                        "expr": {
+                            "kind": "cast",
+                            "cast_kind": "lvalue_to_rvalue",
+                            "ty": i32_ty(),
+                            "value_category": "prvalue",
+                            "sub": {
+                                "kind": "member",
+                                "record_id": "struct.Mixed",
+                                "field_idx": 0,
+                                "field_name": "ro",
+                                "is_arrow": true,
+                                "ty": i32_ty(),
+                                "value_category": "lvalue",
+                                "base": {
+                                    "kind": "cast",
+                                    "cast_kind": "lvalue_to_rvalue",
+                                    "ty": rec_ptr_ty,
+                                    "value_category": "prvalue",
+                                    "sub": {
+                                        "kind": "var_ref",
+                                        "var_id": 0,
+                                        "is_param": true,
+                                        "param_idx": 0,
+                                        "ty": rec_ptr_ty,
+                                        "value_category": "lvalue"
+                                    }
+                                }
+                            }
+                        }
+                    }
+                ]
+            }
+        }]),
+    );
+
+    let prog = lower_bundle_json(&bundle, &Options::default()).expect("bundle must lower");
+    assert!(prog.policy.little_endian);
+    assert_eq!(prog.records.len(), 1);
+    assert!(prog.records[0].fields[0].is_const, "ro field must be const");
+    assert!(!prog.records[0].fields[1].is_const, "rw field must be non-const");
+    let locals = &prog.bodies[0].locals;
+    assert!(!locals[0].is_const, "return slot must be non-const");
+    assert!(!locals[1].is_const, "param p must be non-const");
+    assert!(locals[2].is_const, "param c_arg must be const");
+    assert!(locals[3].is_const, "local c_loc must be const");
+    assert!(!locals[4].is_const, "local m_loc must be non-const");
+
+    let lean = lower_bundle_json_to_lean(&bundle, &EmitOptions::default())
+        .expect("Lean emission must succeed");
+    assert!(lean.contains("  littleEndian := true\n"), "missing littleEndian in:\n{lean}");
+    assert!(
+        lean.contains("name := \"ro\", offsetBits := 0, bitWidth := none, ty := (CppTy.int CppIntWidth.w32 Signedness.signed false), isConst := true"),
+        "missing const field isConst := true in:\n{lean}"
+    );
+    assert!(
+        lean.contains("name := \"rw\", offsetBits := 32, bitWidth := none, ty := (CppTy.int CppIntWidth.w32 Signedness.signed false), isConst := false"),
+        "missing non-const field isConst := false in:\n{lean}"
+    );
+    assert!(
+        lean.contains("-- _1: p\n    { ty := (CppTy.ptr (CppTy.record \"struct.Mixed\") true false false), isParam := true, isConst := false }"),
+        "missing non-const param in:\n{lean}"
+    );
+    assert!(
+        lean.contains("-- _2: c_arg\n    { ty := (CppTy.int CppIntWidth.w32 Signedness.signed false), isParam := true, isConst := true }"),
+        "missing const param in:\n{lean}"
+    );
+    assert!(
+        lean.contains("-- _3: c_loc\n    { ty := (CppTy.int CppIntWidth.w32 Signedness.signed false), isParam := false, isConst := true }"),
+        "missing const local in:\n{lean}"
+    );
+    assert!(
+        lean.contains("-- _4: m_loc\n    { ty := (CppTy.int CppIntWidth.w32 Signedness.signed false), isParam := false, isConst := false }"),
+        "missing non-const local in:\n{lean}"
+    );
+}
+
+#[test]
+fn rejects_missing_or_false_little_endian_and_missing_is_const() {
+    let base: serde_json::Value = serde_json::json!({
+        "schema_version": 1,
+        "tu_main_file": "synthetic.c",
+        "target_triple": "x86_64-unknown-linux-gnu",
+        "lang_policy": {
+            "is_cplusplus": false,
+            "lang_standard": "c11",
+            "pointer_width_bits": 64,
+            "char_is_signed": true,
+            "strict_aliasing": false,
+            "signed_overflow": "iso_ub",
+            "exceptions_enabled": false,
+            "fast_math": false,
+            "little_endian": true
+        },
+        "records": [{
+            "id": "struct.Box",
+            "is_union": false,
+            "size_bytes": 4,
+            "align_bytes": 4,
+            "fields": [{
+                "name": "v",
+                "offset_bits": 0,
+                "bit_width": null,
+                "ty": i32_ty(),
+                "is_const": false
+            }]
+        }],
+        "functions": [{
+            "symbol": "f",
+            "unmangled_name": "f",
+            "is_definition": true,
+            "return_ty": i32_ty(),
+            "params": [{"name": "x", "ty": i32_ty(), "is_const": false}],
+            "abi_witness": {
+                "cc": "c",
+                "param_passing": [{"kind": "direct_int", "bits": 32}],
+                "return_passing": {"kind": "direct_int", "bits": 32}
+            },
+            "body_stmt": {
+                "kind": "compound",
+                "stmts": [
+                    {
+                        "kind": "decl_stmt",
+                        "var_id": 1,
+                        "name": "y",
+                        "ty": i32_ty(),
+                        "is_const": false,
+                        "init": int_lit(1)
+                    },
+                    {
+                        "kind": "return",
+                        "expr": {
+                            "kind": "cast",
+                            "cast_kind": "lvalue_to_rvalue",
+                            "ty": i32_ty(),
+                            "value_category": "prvalue",
+                            "sub": {
+                                "kind": "var_ref",
+                                "var_id": 1,
+                                "is_param": false,
+                                "ty": i32_ty(),
+                                "value_category": "lvalue"
+                            }
+                        }
+                    }
+                ]
+            }
+        }]
+    });
+
+    // Baseline succeeds.
+    lower_bundle_json(&base.to_string(), &Options::default()).expect("baseline must lower");
+
+    // Big-endian (`little_endian: false`) fails closed as
+    // UnsupportedLangPolicy.
+    let mut big_endian = base.clone();
+    big_endian["lang_policy"]["little_endian"] = false.into();
+    assert!(
+        matches!(
+            lower_bundle_json(&big_endian.to_string(), &Options::default()),
+            Err(LowerError::UnsupportedLangPolicy { .. })
+        ),
+        "expected UnsupportedLangPolicy for little_endian=false"
+    );
+
+    // Missing `little_endian` fails closed as Schema.
+    let mut no_endian = base.clone();
+    no_endian["lang_policy"].as_object_mut().unwrap().remove("little_endian");
+    assert!(
+        matches!(
+            lower_bundle_json(&no_endian.to_string(), &Options::default()),
+            Err(LowerError::Schema { .. })
+        ),
+        "expected Schema error for missing little_endian"
+    );
+
+    // Missing `fields[].is_const` fails closed as Schema.
+    let mut no_field_const = base.clone();
+    no_field_const["records"][0]["fields"][0].as_object_mut().unwrap().remove("is_const");
+    assert!(
+        matches!(
+            lower_bundle_json(&no_field_const.to_string(), &Options::default()),
+            Err(LowerError::Schema { .. })
+        ),
+        "expected Schema error for missing field is_const"
+    );
+
+    // Missing `params[].is_const` fails closed as Schema.
+    let mut no_param_const = base.clone();
+    no_param_const["functions"][0]["params"][0].as_object_mut().unwrap().remove("is_const");
+    assert!(
+        matches!(
+            lower_bundle_json(&no_param_const.to_string(), &Options::default()),
+            Err(LowerError::Schema { .. })
+        ),
+        "expected Schema error for missing param is_const"
+    );
+
+    // Missing `decl_stmt.is_const` fails closed as Schema.
+    let mut no_decl_const = base.clone();
+    no_decl_const["functions"][0]["body_stmt"]["stmts"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("is_const");
+    assert!(
+        matches!(
+            lower_bundle_json(&no_decl_const.to_string(), &Options::default()),
+            Err(LowerError::Schema { .. })
+        ),
+        "expected Schema error for missing decl_stmt is_const"
+    );
+}
+
+#[test]
+fn const_compound_literal_and_materialized_temp_preserve_is_const() {
+    let arr_ty = serde_json::json!({"kind": "array", "elem": i32_ty(), "len": 1});
+    let const_i32_ptr = serde_json::json!({
+        "kind": "ptr",
+        "pointee": i32_ty(),
+        "is_const": true,
+        "is_restrict": false,
+        "may_alias": false
+    });
+    let mut_i32_ptr = serde_json::json!({
+        "kind": "ptr",
+        "pointee": i32_ty(),
+        "is_const": false,
+        "is_restrict": false,
+        "may_alias": false
+    });
+    let make_cl_bundle = |is_const: Option<bool>| {
+        let mut cl = serde_json::json!({
+            "kind": "compound_literal",
+            "is_file_scope": false,
+            "ty": arr_ty,
+            "value_category": "lvalue",
+            "init": {
+                "kind": "init_list",
+                "is_const": is_const.unwrap_or(false),
+                "ty": arr_ty,
+                "value_category": "prvalue",
+                "inits": [int_lit(1)]
+            }
+        });
+        if let Some(c) = is_const {
+            cl.as_object_mut().unwrap().insert("is_const".into(), c.into());
+        }
+        serde_json::json!({
+            "schema_version": 1,
+            "tu_main_file": "cl.c",
+            "target_triple": "x86_64-unknown-linux-gnu",
+            "lang_policy": {
+                "is_cplusplus": false,
+                "lang_standard": "c11",
+                "pointer_width_bits": 64,
+                "char_is_signed": true,
+                "strict_aliasing": false,
+                "signed_overflow": "iso_ub",
+                "exceptions_enabled": false,
+                "fast_math": false,
+                "little_endian": true
+            },
+            "records": [],
+            "functions": [{
+                "symbol": "f",
+                "unmangled_name": "f",
+                "is_definition": true,
+                "return_ty": i32_ty(),
+                "params": [],
+                "abi_witness": {
+                    "cc": "c",
+                    "param_passing": [],
+                    "return_passing": {"kind": "direct_int", "bits": 32}
+                },
+                "body_stmt": {
+                    "kind": "compound",
+                    "stmts": [
+                        {
+                            "kind": "decl_stmt",
+                            "var_id": 0,
+                            "name": "p",
+                            "ty": mut_i32_ptr,
+                            "is_const": false,
+                            "init": {
+                                "kind": "cast",
+                                "cast_kind": "pointer_cast",
+                                "ty": mut_i32_ptr,
+                                "value_category": "prvalue",
+                                "sub": {
+                                    "kind": "cast",
+                                    "cast_kind": "array_to_pointer_decay",
+                                    "ty": const_i32_ptr,
+                                    "value_category": "prvalue",
+                                    "sub": cl
+                                }
+                            }
+                        },
+                        {"kind": "return", "expr": int_lit(0)}
+                    ]
+                }
+            }]
+        })
+        .to_string()
+    };
+
+    // Positive: const compound literal temp carries `isConst := true`.
+    let const_cl_json = make_cl_bundle(Some(true));
+    let prog_c = lower_bundle_json(&const_cl_json, &Options::default()).unwrap();
+    let cl_temp_c = prog_c.bodies[0]
+        .locals
+        .iter()
+        .find(|l| matches!(l.ty, Ty::Array(_, 1)))
+        .expect("array compound literal temp");
+    assert!(cl_temp_c.is_const, "const compound literal temp must be is_const");
+    let lean_c = lower_bundle_json_to_lean(&const_cl_json, &EmitOptions::default()).unwrap();
+    assert!(
+        lean_c.contains(
+            "{ ty := (CppTy.array (CppTy.int CppIntWidth.w32 Signedness.signed false) 1), \
+             isParam := false, isConst := true }"
+        ),
+        "expected isConst := true on const compound literal temp:\n{lean_c}"
+    );
+
+    // Positive: non-const compound literal temp carries `isConst := false`.
+    let mut_cl_json = make_cl_bundle(Some(false));
+    let prog_m = lower_bundle_json(&mut_cl_json, &Options::default()).unwrap();
+    let cl_temp_m = prog_m.bodies[0]
+        .locals
+        .iter()
+        .find(|l| matches!(l.ty, Ty::Array(_, 1)))
+        .expect("array compound literal temp");
+    assert!(!cl_temp_m.is_const, "non-const compound literal temp must be non-const");
+
+    // Negative: missing `compound_literal.is_const` fails closed as Schema.
+    assert!(matches!(
+        lower_bundle_json(&make_cl_bundle(None), &Options::default()),
+        Err(LowerError::Schema { .. })
+    ));
+
+    // C++20 `materialize_temporary`: const vs non-const + missing schema error.
+    let const_ref_ty = serde_json::json!({
+        "kind": "ref",
+        "pointee": i32_ty(),
+        "is_const": true,
+        "is_rvalue": false,
+        "may_alias": false
+    });
+    let make_mt_bundle = |is_const: Option<bool>| {
+        let mut mt = serde_json::json!({
+            "kind": "materialize_temporary",
+            "lifetime_extended": true,
+            "dtor_symbol": null,
+            "ty": i32_ty(),
+            "value_category": "lvalue",
+            "sub": int_lit(5)
+        });
+        if let Some(c) = is_const {
+            mt.as_object_mut().unwrap().insert("is_const".into(), c.into());
+        }
+        serde_json::json!({
+            "schema_version": 1,
+            "tu_main_file": "mt.cc",
+            "target_triple": "x86_64-unknown-linux-gnu",
+            "lang_policy": {
+                "is_cplusplus": true,
+                "lang_standard": "c++20",
+                "pointer_width_bits": 64,
+                "char_is_signed": true,
+                "strict_aliasing": false,
+                "signed_overflow": "iso_ub",
+                "exceptions_enabled": false,
+                "fast_math": false,
+                "little_endian": true
+            },
+            "records": [],
+            "functions": [{
+                "symbol": "_Z1fv",
+                "unmangled_name": "f",
+                "is_definition": true,
+                "return_ty": i32_ty(),
+                "params": [],
+                "abi_witness": {
+                    "cc": "c",
+                    "param_passing": [],
+                    "return_passing": {"kind": "direct_int", "bits": 32}
+                },
+                "body_stmt": {
+                    "kind": "compound",
+                    "stmts": [
+                        {
+                            "kind": "decl_stmt",
+                            "var_id": 0,
+                            "name": "r",
+                            "ty": const_ref_ty,
+                            "is_const": false,
+                            "is_ref": true,
+                            "init": mt
+                        },
+                        {"kind": "return", "expr": int_lit(0)}
+                    ]
+                }
+            }]
+        })
+        .to_string()
+    };
+
+    let const_mt_json = make_mt_bundle(Some(true));
+    let prog_mt_c = lower_bundle_json(&const_mt_json, &Options::default()).unwrap();
+    let mt_temp_c = prog_mt_c.bodies[0]
+        .locals
+        .iter()
+        .find(|l| l.debug_name.starts_with("tmp"))
+        .expect("materialized temp local");
+    assert!(mt_temp_c.is_const, "const materialized temp must be is_const");
+    let lean_mt = lower_bundle_json_to_lean(&const_mt_json, &EmitOptions::default()).unwrap();
+    assert!(
+        lean_mt.contains(
+            "-- _2: tmp1\n    { ty := (CppTy.int CppIntWidth.w32 Signedness.signed false), \
+             isParam := false, isConst := true }"
+        ),
+        "expected isConst := true on const materialized temp:\n{lean_mt}"
+    );
+
+    let prog_mt_m = lower_bundle_json(&make_mt_bundle(Some(false)), &Options::default()).unwrap();
+    let mt_temp_m = prog_mt_m.bodies[0]
+        .locals
+        .iter()
+        .find(|l| l.debug_name.starts_with("tmp"))
+        .expect("materialized temp local");
+    assert!(!mt_temp_m.is_const, "non-const materialized temp must be non-const");
+
+    assert!(matches!(
+        lower_bundle_json(&make_mt_bundle(None), &Options::default()),
+        Err(LowerError::Schema { .. })
+    ));
+}
+
+#[test]
+fn clang_fixtures_preserve_const_fields_params_locals_and_temps() {
+    // C11 real Clang-generated fixture.
+    let c_prog = lower_ok("pos_const_objects");
+    assert!(c_prog.policy.little_endian);
+    assert_eq!(c_prog.records.len(), 1);
+    let rec = &c_prog.records[0];
+    assert_eq!(rec.record_id, "struct.ConstMixed");
+    assert!(rec.fields[0].is_const, "ro field must be const");
+    assert!(!rec.fields[1].is_const, "rw field must be non-const");
+    assert!(rec.fields[2].is_const, "ro_arr const-element array field must be const");
+    let c_body = body(&c_prog, "pos_const_objects");
+    assert!(!c_body.locals[local(c_body, "p")].is_const);
+    assert!(c_body.locals[local(c_body, "c_arg")].is_const);
+    assert!(!c_body.locals[local(c_body, "m_arg")].is_const);
+    assert!(c_body.locals[local(c_body, "c_loc")].is_const);
+    assert!(!c_body.locals[local(c_body, "m_loc")].is_const);
+    let cl_arr_temps: Vec<bool> = c_body
+        .locals
+        .iter()
+        .filter(|l| matches!(l.ty, Ty::Array(_, 1)))
+        .map(|l| l.is_const)
+        .collect();
+    assert_eq!(cl_arr_temps, vec![true, false], "expected const then non-const compound literals");
+
+    // C++20 real Clang-generated fixture.
+    let cxx_prog = lower_ok("cxx_const_temp");
+    assert!(cxx_prog.policy.little_endian);
+    let box_rec = cxx_prog.records.iter().find(|r| r.record_id == "struct.Box").unwrap();
+    assert!(box_rec.fields[0].is_const, "Box::tag must be const");
+    assert!(!box_rec.fields[1].is_const, "Box::val must be non-const");
+    let entry = body(&cxx_prog, "_Z14cxx_const_tempRK3Boxi");
+    assert!(!entry.locals[local(entry, "b")].is_const);
+    assert!(entry.locals[local(entry, "k")].is_const);
+    let method = body(&cxx_prog, "_ZNK3Box9read_withEii");
+    assert!(method.locals[local(method, "this")].is_const);
+    assert!(method.locals[local(method, "bias")].is_const);
+    assert!(!method.locals[local(method, "delta")].is_const);
+    assert!(method.locals[local(method, "base")].is_const);
+    assert!(!method.locals[local(method, "acc")].is_const);
+    let mt_temps: Vec<bool> = method
+        .locals
+        .iter()
+        .filter(|l| l.debug_name.starts_with("tmp"))
+        .map(|l| l.is_const)
+        .collect();
+    assert_eq!(mt_temps, vec![true, false], "expected const then non-const materialized temps");
+}
+
+#[test]
+fn rejects_const_objects_with_mutable_subobject_or_nontrivial_dtor() {
+    let s_ty = serde_json::json!({"kind": "record", "id": "struct.HasMut"});
+    let s_ref = serde_json::json!({
+        "kind": "ref",
+        "pointee": s_ty,
+        "is_const": true,
+        "is_rvalue": false,
+        "may_alias": false
+    });
+    let s_rec = serde_json::json!({
+        "id": "struct.HasMut",
+        "is_union": false,
+        "size_bytes": 4,
+        "align_bytes": 4,
+        "is_cxx_record": true,
+        "is_trivially_copyable": true,
+        "has_mutable": true,
+        "fields": [{
+            "name": "c",
+            "offset_bits": 0,
+            "bit_width": null,
+            "ty": i32_ty(),
+            "is_const": false
+        }]
+    });
+    let init_s = serde_json::json!({
+        "kind": "init_list",
+        "ty": s_ty,
+        "value_category": "prvalue",
+        "inits": [int_lit(0)]
+    });
+
+    // 1. Const local with `mutable` subobject fails closed; non-const passes.
+    let make_local_bundle = |is_const: bool| {
+        cxx20_bundle(
+            serde_json::json!([s_rec]),
+            serde_json::json!([{
+                "symbol": "_Z1fv",
+                "unmangled_name": "f",
+                "is_definition": true,
+                "return_ty": i32_ty(),
+                "params": [],
+                "abi_witness": {
+                    "cc": "c",
+                    "param_passing": [],
+                    "return_passing": {"kind": "direct_int", "bits": 32}
+                },
+                "body_stmt": {
+                    "kind": "compound",
+                    "stmts": [
+                        {
+                            "kind": "decl_stmt",
+                            "var_id": 0,
+                            "name": "s",
+                            "ty": s_ty,
+                            "is_const": is_const,
+                            "init": init_s
+                        },
+                        {"kind": "return", "expr": int_lit(0)}
+                    ]
+                }
+            }]),
+        )
+    };
+    lower_bundle_json(&make_local_bundle(false), &Options::default())
+        .expect("non-const local with mutable subobject must lower");
+    assert_unsupported(lower_bundle_json(&make_local_bundle(true), &Options::default()), "mutable");
+
+    // 2. Const parameter with `mutable` subobject fails closed.
+    let const_param_bundle = cxx20_bundle(
+        serde_json::json!([s_rec]),
+        serde_json::json!([{
+            "symbol": "_Z1g6HasMut",
+            "unmangled_name": "g",
+            "is_definition": true,
+            "return_ty": i32_ty(),
+            "params": [{"name": "s", "ty": s_ty, "is_const": true}],
+            "abi_witness": {
+                "cc": "c",
+                "param_passing": [{"kind": "direct_int", "bits": 32}],
+                "return_passing": {"kind": "direct_int", "bits": 32}
+            },
+            "body_stmt": {
+                "kind": "compound",
+                "stmts": [{"kind": "return", "expr": int_lit(0)}]
+            }
+        }]),
+    );
+    assert_unsupported(lower_bundle_json(&const_param_bundle, &Options::default()), "mutable");
+
+    // 3. Const materialized temporary with `mutable` subobject fails closed.
+    let const_mt_bundle = cxx20_bundle(
+        serde_json::json!([s_rec]),
+        serde_json::json!([{
+            "symbol": "_Z1hv",
+            "unmangled_name": "h",
+            "is_definition": true,
+            "return_ty": i32_ty(),
+            "params": [],
+            "abi_witness": {
+                "cc": "c",
+                "param_passing": [],
+                "return_passing": {"kind": "direct_int", "bits": 32}
+            },
+            "body_stmt": {
+                "kind": "compound",
+                "stmts": [
+                    {
+                        "kind": "decl_stmt",
+                        "var_id": 0,
+                        "name": "r",
+                        "ty": s_ref,
+                        "is_const": false,
+                        "is_ref": true,
+                        "init": {
+                            "kind": "materialize_temporary",
+                            "is_const": true,
+                            "lifetime_extended": true,
+                            "dtor_symbol": null,
+                            "ty": s_ty,
+                            "value_category": "lvalue",
+                            "sub": init_s
+                        }
+                    },
+                    {"kind": "return", "expr": int_lit(0)}
+                ]
+            }
+        }]),
+    );
+    assert_unsupported(lower_bundle_json(&const_mt_bundle, &Options::default()), "mutable");
+
+    // 4. Const local or temporary with a non-trivial destructor fails closed
+    // (C++20 [class.dtor] lifts const during destruction).
+    let d_ty = serde_json::json!({"kind": "record", "id": "struct.HasDtor"});
+    let d_ptr = serde_json::json!({
+        "kind": "ptr",
+        "pointee": d_ty,
+        "is_const": false,
+        "is_restrict": false,
+        "may_alias": false
+    });
+    let d_ref = serde_json::json!({
+        "kind": "ref",
+        "pointee": d_ty,
+        "is_const": true,
+        "is_rvalue": false,
+        "may_alias": false
+    });
+    let d_rec = serde_json::json!({
+        "id": "struct.HasDtor",
+        "is_union": false,
+        "size_bytes": 4,
+        "align_bytes": 4,
+        "is_cxx_record": true,
+        "is_trivially_copyable": false,
+        "dtor_symbol": "_ZN7HasDtorD1Ev",
+        "fields": [{
+            "name": "x",
+            "offset_bits": 0,
+            "bit_width": null,
+            "ty": i32_ty(),
+            "is_const": false
+        }]
+    });
+    let dtor_fn = serde_json::json!({
+        "symbol": "_ZN7HasDtorD1Ev",
+        "unmangled_name": "~HasDtor",
+        "is_definition": false,
+        "method_kind": "dtor",
+        "return_ty": {"kind": "void"},
+        "params": [{"name": "this", "ty": d_ptr, "is_this": true, "is_const": true}],
+        "abi_witness": {
+            "cc": "c",
+            "param_passing": [{"kind": "direct_ptr"}],
+            "return_passing": {"kind": "ignore"}
+        },
+        "body_stmt": null
+    });
+    let init_d = serde_json::json!({
+        "kind": "init_list",
+        "ty": d_ty,
+        "value_category": "prvalue",
+        "inits": [int_lit(1)]
+    });
+    let make_dtor_local_bundle = |is_const: bool| {
+        cxx20_bundle(
+            serde_json::json!([d_rec]),
+            serde_json::json!([
+                {
+                    "symbol": "_Z2dfv",
+                    "unmangled_name": "df",
+                    "is_definition": true,
+                    "return_ty": i32_ty(),
+                    "params": [],
+                    "abi_witness": {
+                        "cc": "c",
+                        "param_passing": [],
+                        "return_passing": {"kind": "direct_int", "bits": 32}
+                    },
+                    "body_stmt": {
+                        "kind": "compound",
+                        "stmts": [
+                            {
+                                "kind": "decl_stmt",
+                                "var_id": 0,
+                                "name": "d",
+                                "ty": d_ty,
+                                "is_const": is_const,
+                                "dtor_symbol": "_ZN7HasDtorD1Ev",
+                                "init": init_d
+                            },
+                            {"kind": "return", "expr": int_lit(0)}
+                        ]
+                    }
+                },
+                dtor_fn
+            ]),
+        )
+    };
+    lower_bundle_json(&make_dtor_local_bundle(false), &Options::default())
+        .expect("non-const local with dtor must lower");
+    assert_unsupported(
+        lower_bundle_json(&make_dtor_local_bundle(true), &Options::default()),
+        "destructor",
+    );
+
+    let const_dtor_mt_bundle = cxx20_bundle(
+        serde_json::json!([d_rec]),
+        serde_json::json!([
+            {
+                "symbol": "_Z2dgv",
+                "unmangled_name": "dg",
+                "is_definition": true,
+                "return_ty": i32_ty(),
+                "params": [],
+                "abi_witness": {
+                    "cc": "c",
+                    "param_passing": [],
+                    "return_passing": {"kind": "direct_int", "bits": 32}
+                },
+                "body_stmt": {
+                    "kind": "compound",
+                    "stmts": [
+                        {
+                            "kind": "decl_stmt",
+                            "var_id": 0,
+                            "name": "r",
+                            "ty": d_ref,
+                            "is_const": false,
+                            "is_ref": true,
+                            "init": {
+                                "kind": "materialize_temporary",
+                                "is_const": true,
+                                "lifetime_extended": true,
+                                "dtor_symbol": "_ZN7HasDtorD1Ev",
+                                "ty": d_ty,
+                                "value_category": "lvalue",
+                                "sub": init_d
+                            }
+                        },
+                        {"kind": "return", "expr": int_lit(0)}
+                    ]
+                }
+            },
+            dtor_fn
+        ]),
+    );
+    assert_unsupported(lower_bundle_json(&const_dtor_mt_bundle, &Options::default()), "destructor");
+
+    // 5. Hoisted `static const` local (scalar record or array of records)
+    // with a non-trivial destructor fails closed whether `dtor_symbol` is set
+    // on the declaration or only on the record definition.
+    let d_arr_ty = serde_json::json!({"kind": "array", "elem": d_ty, "len": 1});
+    let init_d_arr = serde_json::json!({
+        "kind": "init_list",
+        "ty": d_arr_ty,
+        "value_category": "prvalue",
+        "inits": [init_d]
+    });
+    for (decl_ty, decl_init, decl_dtor) in [
+        (d_ty.clone(), init_d.clone(), serde_json::json!("_ZN7HasDtorD1Ev")),
+        (d_ty.clone(), init_d.clone(), serde_json::Value::Null),
+        (d_arr_ty, init_d_arr, serde_json::json!("<array>")),
+    ] {
+        let static_dtor_bundle = cxx20_bundle(
+            serde_json::json!([d_rec]),
+            serde_json::json!([
+                {
+                    "symbol": "_Z3sdfv",
+                    "unmangled_name": "sdf",
+                    "is_definition": true,
+                    "return_ty": i32_ty(),
+                    "params": [],
+                    "abi_witness": {
+                        "cc": "c",
+                        "param_passing": [],
+                        "return_passing": {"kind": "direct_int", "bits": 32}
+                    },
+                    "body_stmt": {
+                        "kind": "compound",
+                        "stmts": [
+                            {
+                                "kind": "decl_stmt",
+                                "var_id": 0,
+                                "name": "sd",
+                                "ty": decl_ty,
+                                "is_const": true,
+                                "is_static_const": true,
+                                "dtor_symbol": decl_dtor,
+                                "init": decl_init
+                            },
+                            {"kind": "return", "expr": int_lit(0)}
+                        ]
+                    }
+                },
+                dtor_fn
+            ]),
+        );
+        assert_unsupported(
+            lower_bundle_json(&static_dtor_bundle, &Options::default()),
+            "destructor",
+        );
+    }
+
+    // 6. Discarded C++ prvalue `BindTemporary` wrapping a `const` compound
+    // literal with a non-trivial destructor (even when outer `bind_temporary`
+    // is non-const) fails closed; same for a `const` prvalue `InitList` of a
+    // `mutable`-subobject record; and a `const` prvalue `Construct` under
+    // `ConstructorConversion` preserves `isConst := true`.
+    for bt_const in [false, true] {
+        let bt_cl_dtor = cxx20_bundle(
+            serde_json::json!([d_rec]),
+            serde_json::json!([
+                {
+                    "symbol": "_Z3btfv",
+                    "unmangled_name": "btf",
+                    "is_definition": true,
+                    "return_ty": i32_ty(),
+                    "params": [],
+                    "abi_witness": {
+                        "cc": "c",
+                        "param_passing": [],
+                        "return_passing": {"kind": "direct_int", "bits": 32}
+                    },
+                    "body_stmt": {
+                        "kind": "compound",
+                        "stmts": [
+                            {
+                                "kind": "expr_stmt",
+                                "expr": {
+                                    "kind": "expr_with_cleanups",
+                                    "ty": {"kind": "void"},
+                                    "value_category": "prvalue",
+                                    "sub": {
+                                        "kind": "cast",
+                                        "cast_kind": "to_void",
+                                        "ty": {"kind": "void"},
+                                        "value_category": "prvalue",
+                                        "sub": {
+                                            "kind": "bind_temporary",
+                                            "is_const": bt_const,
+                                            "dtor_symbol": "_ZN7HasDtorD1Ev",
+                                            "ty": d_ty,
+                                            "value_category": "prvalue",
+                                            "sub": {
+                                                "kind": "compound_literal",
+                                                "is_file_scope": false,
+                                                "is_const": true,
+                                                "ty": d_ty,
+                                                "value_category": "prvalue",
+                                                "init": init_d
+                                            }
+                                        }
+                                    }
+                                }
+                            },
+                            {"kind": "return", "expr": int_lit(0)}
+                        ]
+                    }
+                },
+                dtor_fn
+            ]),
+        );
+        assert_unsupported(lower_bundle_json(&bt_cl_dtor, &Options::default()), "destructor");
+    }
+
+    let const_mut_init = cxx20_bundle(
+        serde_json::json!([s_rec]),
+        serde_json::json!([{
+            "symbol": "_Z3cmiv",
+            "unmangled_name": "cmi",
+            "is_definition": true,
+            "return_ty": i32_ty(),
+            "params": [],
+            "abi_witness": {
+                "cc": "c",
+                "param_passing": [],
+                "return_passing": {"kind": "direct_int", "bits": 32}
+            },
+            "body_stmt": {
+                "kind": "compound",
+                "stmts": [
+                    {
+                        "kind": "expr_stmt",
+                        "expr": {
+                            "kind": "init_list",
+                            "is_const": true,
+                            "ty": s_ty,
+                            "value_category": "prvalue",
+                            "inits": [int_lit(0)]
+                        }
+                    },
+                    {"kind": "return", "expr": int_lit(0)}
+                ]
+            }
+        }]),
+    );
+    assert_unsupported(lower_bundle_json(&const_mut_init, &Options::default()), "mutable");
+
+    let cs_ty = serde_json::json!({"kind": "record", "id": "struct.CS"});
+    let cs_ptr = serde_json::json!({
+        "kind": "ptr",
+        "pointee": cs_ty,
+        "is_const": false,
+        "is_restrict": false,
+        "may_alias": false
+    });
+    let cs_rec = serde_json::json!({
+        "id": "struct.CS",
+        "is_union": false,
+        "size_bytes": 4,
+        "align_bytes": 4,
+        "is_cxx_record": true,
+        "is_trivially_copyable": true,
+        "fields": [{
+            "name": "x",
+            "offset_bits": 0,
+            "bit_width": null,
+            "ty": i32_ty(),
+            "is_const": false
+        }]
+    });
+    let cs_ctor_fn = serde_json::json!({
+        "symbol": "_ZN2CSC1Ei",
+        "unmangled_name": "CS",
+        "is_definition": false,
+        "method_kind": "ctor",
+        "return_ty": {"kind": "void"},
+        "params": [
+            {"name": "this", "ty": cs_ptr, "is_this": true, "is_const": true},
+            {"name": "v", "ty": i32_ty(), "is_const": false}
+        ],
+        "abi_witness": {
+            "cc": "c",
+            "param_passing": [{"kind": "direct_ptr"}, {"kind": "direct_int", "bits": 32}],
+            "return_passing": {"kind": "ignore"}
+        },
+        "body_stmt": null
+    });
+    let const_ctor_prvalue = cxx20_bundle(
+        serde_json::json!([cs_rec]),
+        serde_json::json!([
+            {
+                "symbol": "_Z3cpvv",
+                "unmangled_name": "cpv",
+                "is_definition": true,
+                "return_ty": i32_ty(),
+                "params": [],
+                "abi_witness": {
+                    "cc": "c",
+                    "param_passing": [],
+                    "return_passing": {"kind": "direct_int", "bits": 32}
+                },
+                "body_stmt": {
+                    "kind": "compound",
+                    "stmts": [
+                        {
+                            "kind": "expr_stmt",
+                            "expr": {
+                                "kind": "cast",
+                                "cast_kind": "constructor_conversion",
+                                "is_const": true,
+                                "ty": cs_ty,
+                                "value_category": "prvalue",
+                                "sub": {
+                                    "kind": "construct",
+                                    "is_const": true,
+                                    "ctor_symbol": "_ZN2CSC1Ei",
+                                    "record_id": "struct.CS",
+                                    "args": [int_lit(1)],
+                                    "param_is_ref": [false],
+                                    "is_trivial": false,
+                                    "is_copy_or_move": false,
+                                    "is_default": false,
+                                    "zero_init": false,
+                                    "is_array_construct": false,
+                                    "construction_kind": "complete",
+                                    "ty": cs_ty,
+                                    "value_category": "prvalue"
+                                }
+                            }
+                        },
+                        {"kind": "return", "expr": int_lit(0)}
+                    ]
+                }
+            },
+            cs_ctor_fn
+        ]),
+    );
+    let cpv_prog = lower_bundle_json(&const_ctor_prvalue, &Options::default()).unwrap();
+    let cpv_temp = cpv_prog.bodies[0]
+        .locals
+        .iter()
+        .find(|l| matches!(&l.ty, Ty::Record(r) if r == "struct.CS"))
+        .expect("constructed CS temporary");
+    assert!(cpv_temp.is_const, "const prvalue construct temporary must be is_const");
+    let cpv_lean = lower_bundle_json_to_lean(&const_ctor_prvalue, &EmitOptions::default()).unwrap();
+    assert!(
+        cpv_lean
+            .contains("{ ty := (CppTy.record \"struct.CS\"), isParam := false, isConst := true }"),
+        "expected isConst := true on const prvalue construct temporary:\n{cpv_lean}"
+    );
+
+    // 7. Missing `is_const` on `bind_temporary`, `construct`, or `init_list`
+    // fails closed with `LowerError::Schema`.
+    for bad_expr in [
+        serde_json::json!({
+            "kind": "init_list",
+            "ty": cs_ty,
+            "value_category": "prvalue",
+            "inits": [int_lit(0)]
+        }),
+        serde_json::json!({
+            "kind": "construct",
+            "ctor_symbol": "_ZN2CSC1Ei",
+            "record_id": "struct.CS",
+            "args": [int_lit(1)],
+            "param_is_ref": [false],
+            "is_trivial": false,
+            "ty": cs_ty,
+            "value_category": "prvalue"
+        }),
+        serde_json::json!({
+            "kind": "bind_temporary",
+            "dtor_symbol": "_ZN7HasDtorD1Ev",
+            "ty": d_ty,
+            "value_category": "prvalue",
+            "sub": {
+                "kind": "init_list",
+                "is_const": false,
+                "ty": d_ty,
+                "value_category": "prvalue",
+                "inits": [int_lit(0)]
+            }
+        }),
+    ] {
+        let missing = serde_json::json!({
+            "schema_version": 1,
+            "tu_main_file": "missing.cc",
+            "target_triple": "x86_64-unknown-linux-gnu",
+            "lang_policy": {
+                "is_cplusplus": true,
+                "lang_standard": "c++20",
+                "pointer_width_bits": 64,
+                "char_is_signed": true,
+                "strict_aliasing": false,
+                "signed_overflow": "iso_ub",
+                "exceptions_enabled": false,
+                "fast_math": false,
+                "little_endian": true
+            },
+            "records": [],
+            "functions": [{
+                "symbol": "_Z1mv",
+                "unmangled_name": "m",
+                "is_definition": true,
+                "return_ty": i32_ty(),
+                "params": [],
+                "abi_witness": {
+                    "cc": "c",
+                    "param_passing": [],
+                    "return_passing": {"kind": "direct_int", "bits": 32}
+                },
+                "body_stmt": {
+                    "kind": "compound",
+                    "stmts": [{"kind": "expr_stmt", "expr": bad_expr}]
+                }
+            }]
+        })
+        .to_string();
+        assert!(
+            matches!(
+                lower_bundle_json(&missing, &Options::default()),
+                Err(LowerError::Schema { .. })
+            ),
+            "expected Schema error for missing is_const"
+        );
+    }
+}
+
+#[test]
+fn const_record_call_in_loop_uses_non_const_call_slot_and_scoped_const_object() {
+    // Re-executing `const P mk()` in a loop must not leave an `isConst`
+    // call-result temporary without `StorageLive`/`StorageDead` (which would
+    // trigger false UB on the second iteration), while any materialized `const`
+    // temporary or `const` local initialized from `mk()` still carries
+    // `isConst := true` with paired `StorageLive`/`StorageDead`.
+    let p_ty = serde_json::json!({"kind": "record", "id": "struct.P"});
+    let p_rec = serde_json::json!({
+        "id": "struct.P",
+        "is_union": false,
+        "size_bytes": 8,
+        "align_bytes": 4,
+        "is_cxx_record": true,
+        "is_trivially_copyable": true,
+        "fields": [
+            {"name": "a", "offset_bits": 0, "bit_width": null, "ty": i32_ty(), "is_const": false},
+            {"name": "b", "offset_bits": 32, "bit_width": null, "ty": i32_ty(), "is_const": false}
+        ]
+    });
+    let mk_decl = serde_json::json!({
+        "symbol": "_Z2mkv",
+        "unmangled_name": "mk",
+        "is_definition": false,
+        "return_ty": p_ty,
+        "params": [],
+        "abi_witness": {
+            "cc": "c",
+            "param_passing": [],
+            "return_passing": {"kind": "direct_int", "bits": 64}
+        },
+        "body_stmt": null
+    });
+    let mk_call = serde_json::json!({
+        "kind": "call",
+        "is_const": true,
+        "ty": p_ty,
+        "value_category": "prvalue",
+        "callee_symbol": "_Z2mkv",
+        "is_indirect": false,
+        "args": [],
+        "param_is_ref": [],
+        "returns_ref": false
+    });
+    let var_i = serde_json::json!({
+        "kind": "var_ref",
+        "ty": i32_ty(),
+        "value_category": "lvalue",
+        "var_id": 1,
+        "is_param": false,
+        "param_idx": null,
+        "is_ref_binding": false
+    });
+    let read_i = serde_json::json!({
+        "kind": "cast",
+        "cast_kind": "lvalue_to_rvalue",
+        "ty": i32_ty(),
+        "value_category": "prvalue",
+        "sub": var_i
+    });
+    let var_sum = serde_json::json!({
+        "kind": "var_ref",
+        "ty": i32_ty(),
+        "value_category": "lvalue",
+        "var_id": 2,
+        "is_param": false,
+        "param_idx": null,
+        "is_ref_binding": false
+    });
+    let read_sum = serde_json::json!({
+        "kind": "cast",
+        "cast_kind": "lvalue_to_rvalue",
+        "ty": i32_ty(),
+        "value_category": "prvalue",
+        "sub": var_sum
+    });
+    let for_loop = |body_stmts: serde_json::Value| {
+        serde_json::json!({
+            "kind": "compound",
+            "stmts": [
+                {"kind": "decl_stmt", "var_id": 2, "name": "sum", "ty": i32_ty(), "is_const": false, "init": int_lit(0)},
+                {
+                    "kind": "for",
+                    "init": {"kind": "decl_stmt", "var_id": 1, "name": "i", "ty": i32_ty(), "is_const": false, "init": int_lit(0)},
+                    "cond": {
+                        "kind": "binary_op",
+                        "op": "lt",
+                        "ty": {"kind": "bool"},
+                        "value_category": "prvalue",
+                        "lhs": read_i,
+                        "rhs": int_lit(2)
+                    },
+                    "inc": {
+                        "kind": "unary_op",
+                        "op": "pre_inc",
+                        "ty": i32_ty(),
+                        "value_category": "lvalue",
+                        "sub": var_i
+                    },
+                    "body": {"kind": "compound", "stmts": body_stmts}
+                },
+                {"kind": "return", "expr": read_sum}
+            ]
+        })
+    };
+    let add_to_sum = |rhs: serde_json::Value| {
+        serde_json::json!({
+            "kind": "expr_stmt",
+            "expr": {
+                "kind": "binary_op",
+                "op": "add_assign",
+                "ty": i32_ty(),
+                "value_category": "lvalue",
+                "compute_lhs_ty": i32_ty(),
+                "compute_result_ty": i32_ty(),
+                "lhs": var_sum,
+                "rhs": rhs
+            }
+        })
+    };
+    let read_member_a = |base: serde_json::Value| {
+        serde_json::json!({
+            "kind": "cast",
+            "cast_kind": "lvalue_to_rvalue",
+            "ty": i32_ty(),
+            "value_category": "prvalue",
+            "sub": {
+                "kind": "member",
+                "ty": i32_ty(),
+                "value_category": "lvalue",
+                "base": base,
+                "is_arrow": false,
+                "field_name": "a",
+                "record_id": "struct.P",
+                "field_idx": 0,
+                "is_bitfield": false
+            }
+        })
+    };
+
+    // Case 1: `for (...) { P p = mk(); sum += p.a; }`
+    let var_p = serde_json::json!({
+        "kind": "var_ref",
+        "ty": p_ty,
+        "value_category": "lvalue",
+        "var_id": 3,
+        "is_param": false,
+        "param_idx": null,
+        "is_ref_binding": false
+    });
+    let fn_local = serde_json::json!({
+        "symbol": "_Z9loop_copyv",
+        "unmangled_name": "loop_copy",
+        "is_definition": true,
+        "return_ty": i32_ty(),
+        "params": [],
+        "abi_witness": {
+            "cc": "c",
+            "param_passing": [],
+            "return_passing": {"kind": "direct_int", "bits": 32}
+        },
+        "body_stmt": for_loop(serde_json::json!([
+            {"kind": "decl_stmt", "var_id": 3, "name": "p", "ty": p_ty, "is_const": false, "init": mk_call},
+            add_to_sum(read_member_a(var_p))
+        ]))
+    });
+
+    // Case 2: `for (...) { sum += mk().a; }` (materialized `const` temporary)
+    let fn_temp = serde_json::json!({
+        "symbol": "_Z9loop_tempv",
+        "unmangled_name": "loop_temp",
+        "is_definition": true,
+        "return_ty": i32_ty(),
+        "params": [],
+        "abi_witness": {
+            "cc": "c",
+            "param_passing": [],
+            "return_passing": {"kind": "direct_int", "bits": 32}
+        },
+        "body_stmt": for_loop(serde_json::json!([
+            add_to_sum(read_member_a(serde_json::json!({
+                "kind": "materialize_temporary",
+                "is_const": true,
+                "lifetime_extended": false,
+                "ty": p_ty,
+                "value_category": "lvalue",
+                "sub": mk_call
+            })))
+        ]))
+    });
+
+    let bundle =
+        cxx20_bundle(serde_json::json!([p_rec]), serde_json::json!([fn_local, fn_temp, mk_decl]));
+    let prog = lower_bundle_json(&bundle, &Options::default()).unwrap();
+
+    // Every `Terminator::Call` destination local must be non-const, and every
+    // `is_const` non-param local must have paired `StorageLive`/`StorageDead`.
+    for sym in ["_Z9loop_copyv", "_Z9loop_tempv"] {
+        let b = body(&prog, sym);
+        let mut saw_call_dst = false;
+        for blk in &b.blocks {
+            if let anneal_lower_cpp::ir::Terminator::Call(callee, _, Some((dst, _)), _) = &blk.term
+            {
+                if callee == "_Z2mkv" {
+                    saw_call_dst = true;
+                    assert!(
+                        !b.locals[dst.base].is_const,
+                        "{sym}: call return-holder local {} must be non-const",
+                        dst.base
+                    );
+                }
+            }
+        }
+        assert!(saw_call_dst, "{sym}: expected call to _Z2mkv");
+        for (idx, decl) in b.locals.iter().enumerate() {
+            if idx == 0 || decl.is_param || !decl.is_const {
+                continue;
+            }
+            let has_live = stmts(b).any(|s| matches!(s, Stmt::StorageLive(l) if *l == idx));
+            let has_dead = stmts(b).any(|s| matches!(s, Stmt::StorageDead(l) if *l == idx));
+            assert!(
+                has_live && has_dead,
+                "{sym}: const local {idx} must have paired StorageLive and StorageDead"
+            );
+        }
+    }
+
+    // In `loop_temp`, the materialized `const` temporary itself must still be
+    // `is_const: true`.
+    let temp_body = body(&prog, "_Z9loop_tempv");
+    assert!(
+        temp_body.locals.iter().any(|l| !l.is_param
+            && l.is_const
+            && matches!(&l.ty, Ty::Record(r) if r == "struct.P")),
+        "expected materialized const temporary for mk().a in loop_temp"
+    );
 }

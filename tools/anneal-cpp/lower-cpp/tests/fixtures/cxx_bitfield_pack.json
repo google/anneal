@@ -93,6 +93,7 @@
                   "value_category": "prvalue"
                 }
               ],
+              "is_const": false,
               "kind": "init_list",
               "ty": {
                 "id": "struct.PacketDesc",
@@ -100,6 +101,7 @@
               },
               "value_category": "prvalue"
             },
+            "is_const": false,
             "is_nrvo": false,
             "is_ref": false,
             "kind": "decl_stmt",
@@ -365,6 +367,7 @@
       "params": [
         {
           "dtor_symbol": null,
+          "is_const": false,
           "name": "id",
           "ty": {
             "bits": 16,
@@ -375,6 +378,7 @@
         },
         {
           "dtor_symbol": null,
+          "is_const": false,
           "name": "len",
           "ty": {
             "bits": 16,
@@ -385,6 +389,7 @@
         },
         {
           "dtor_symbol": null,
+          "is_const": false,
           "name": "gen",
           "ty": {
             "bits": 16,
@@ -413,6 +418,7 @@
     "fast_math": false,
     "is_cplusplus": true,
     "lang_standard": "c++20",
+    "little_endian": true,
     "pointer_width_bits": 64,
     "signed_overflow": "iso_ub",
     "strict_aliasing": true
@@ -425,6 +431,7 @@
       "fields": [
         {
           "bit_width": 11,
+          "is_const": false,
           "name": "buf_id",
           "offset_bits": 0,
           "ty": {
@@ -436,6 +443,7 @@
         },
         {
           "bit_width": 5,
+          "is_const": false,
           "name": "rsvd",
           "offset_bits": 11,
           "ty": {
@@ -447,6 +455,7 @@
         },
         {
           "bit_width": 14,
+          "is_const": false,
           "name": "len",
           "offset_bits": 16,
           "ty": {
@@ -458,6 +467,7 @@
         },
         {
           "bit_width": 1,
+          "is_const": false,
           "name": "gen",
           "offset_bits": 30,
           "ty": {
@@ -469,6 +479,7 @@
         },
         {
           "bit_width": 1,
+          "is_const": false,
           "name": "eop",
           "offset_bits": 31,
           "ty": {
@@ -480,6 +491,7 @@
         },
         {
           "bit_width": null,
+          "is_const": false,
           "name": "hash",
           "offset_bits": 32,
           "ty": {
@@ -490,6 +502,8 @@
           }
         }
       ],
+      "has_address_dependent_ctor": false,
+      "has_mutable": false,
       "has_non_trivial_dtor": false,
       "id": "struct.PacketDesc",
       "is_cxx_record": true,

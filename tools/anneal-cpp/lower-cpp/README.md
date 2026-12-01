@@ -39,20 +39,20 @@ SSENF sequencing enforcement, return-slot normalization, read-only
 `static const` local hoisting, compile-time constant/integral-global folding
 in `anneal-clang-dump`, and scalar global-load stubbing.
 
-The emitted `CapturedCpp.lean` imports `Trusted.CppAst`, which belongs to the
-companion C/C++ semantics stack and does not yet exist on `main`, nor does
-`TrustedBoundary` yet define an admission rule for `CapturedCpp` modules on
-`main`. Admitting standalone C/C++ verification claims over
-`CapturedCpp.program` will require either Pass-2 TCB promotion of the
-capture/lowering pipeline or translation validation, rather than trusting
-excluded-tool output directly.
+The emitted `CapturedCpp.lean` imports `Trusted.CppAst`
+(`trusted/lean/Trusted/CppAst.lean`), though `TrustedBoundary` does not yet
+define an admission rule for `CapturedCpp` modules on `main`. Admitting
+standalone C/C++ verification claims over `CapturedCpp.program` will require
+either Pass-2 TCB promotion of the capture/lowering pipeline or translation
+validation, rather than trusting excluded-tool output directly.
 
 ## Gates
 
 1. **Language policy.** Rung 0 admits C11 (`c11` / `gnu11`) and Rung 1 admits
    C++17/C++20 (`c++17` / `gnu++17` / `c++20` / `gnu++20`), both with
-   exceptions and fast-math disabled, 64-bit pointers, and ISO (`isoUB`) or
-   `-fwrapv` (`wrapv`) signed overflow (`LowerError::UnsupportedLangPolicy`).
+   exceptions and fast-math disabled, 64-bit pointers, little-endian targets
+   (`little_endian: true`), and ISO (`isoUB`) or `-fwrapv` (`wrapv`) signed
+   overflow (`LowerError::UnsupportedLangPolicy`).
 2. **ABI cross-check.** Clang's `abi_witness` must classify every scalar
    parameter and return value as directly passed at the declared width
    (`LowerError::AbiMismatch`). C by-value aggregates are unsupported; C++
@@ -115,11 +115,11 @@ excluded-tool output directly.
   order without upfront zeroing so uninitialized-read UB is preserved (failing
   closed on padded or bit-field partial initializers).
 - A function-local `static` that is const-qualified, contains no `mutable`
-  subobjects, is constant-initialized, is never modified in the body, and
-  whose address never escapes is hoisted to a local initialized at the start
-  of the body. Since it can never change and no pointer to it exists, a
-  per-call copy is indistinguishable from the single static object. Other
-  static locals stay unsupported.
+  subobjects, has no non-trivial destructor, is constant-initialized, is never
+  modified in the body, and whose address never escapes is hoisted to a local
+  initialized at the start of the body. Since it can never change and no
+  pointer to it exists, a per-call copy is indistinguishable from the single
+  static object. Other static locals stay unsupported.
 - Implicit conversions from the Clang AST are kept as `intCast`, `intToBool`,
   `boolToInt`, and `ptrCast`. `E++` and `++E` promote narrower integer types
   and narrow bit-fields (using the bit-field width, C11 6.3.1.1p2) to `int` or
@@ -147,9 +147,8 @@ excluded-tool output directly.
 ## Output
 
 - The file starts with `module`, `prelude`, and explicit `public import`s of
-  `Init.NotationExtra` and `Trusted.CppAst` (defined by the companion C/C++
-  semantics stack rather than `main`; `TrustedBoundary` does not yet define a
-  `CapturedCpp` rule on `main`).
+  `Init.NotationExtra` and `Trusted.CppAst` (`trusted/lean/Trusted/CppAst.lean`;
+  `TrustedBoundary` does not yet define a `CapturedCpp` rule on `main`).
 - Body definitions appear callee-first by strongly connected component
   (`anneal-lower-common::scc`); `program.bodies` keeps capture order, which
   fixes every `defId`.
@@ -280,6 +279,7 @@ for spec in \
   cxx_neg_virtual:call_virtual:cxx_neg_virtual \
   cxx_neg_unseq_ctor:unseq_ctor:cxx_neg_unseq_ctor \
   cxx_nullptr:nullptr_use:cxx_nullptr \
+  cxx_const_temp:cxx_const_temp:cxx_const_temp \
   cxx_entry_reach:entry_reach:cxx_entry_reach; do
   IFS=: read -r src entry name <<<"$spec"
   "$ANNEAL_CLANG_DUMP" --entry="$entry" --output="$name.json" "src/$src.cc" -- \

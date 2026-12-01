@@ -1,0 +1,762 @@
+{
+  "functions": [
+    {
+      "abi_witness": {
+        "cc": "c",
+        "param_passing": [
+          {
+            "kind": "direct_ptr"
+          },
+          {
+            "bits": 32,
+            "kind": "direct_int"
+          }
+        ],
+        "return_passing": {
+          "bits": 32,
+          "kind": "direct_int"
+        }
+      },
+      "body_stmt": {
+        "kind": "compound",
+        "stmts": [
+          {
+            "expr": {
+              "args": [
+                {
+                  "cast_kind": "lvalue_to_rvalue",
+                  "cast_syntax": "implicit",
+                  "is_implicit": true,
+                  "kind": "cast",
+                  "sub": {
+                    "is_const": true,
+                    "is_param": true,
+                    "is_ref_binding": false,
+                    "kind": "var_ref",
+                    "param_idx": 1,
+                    "ty": {
+                      "bits": 32,
+                      "is_char_like": false,
+                      "kind": "int",
+                      "signed": true
+                    },
+                    "value_category": "lvalue",
+                    "var_id": 1
+                  },
+                  "ty": {
+                    "bits": 32,
+                    "is_char_like": false,
+                    "kind": "int",
+                    "signed": true
+                  },
+                  "value_category": "prvalue"
+                },
+                {
+                  "bits": 32,
+                  "kind": "int_lit",
+                  "signed": true,
+                  "ty": {
+                    "bits": 32,
+                    "is_char_like": false,
+                    "kind": "int",
+                    "signed": true
+                  },
+                  "value_category": "prvalue",
+                  "value_str": "2"
+                }
+              ],
+              "callee_symbol": "_ZNK3Box9read_withEii",
+              "implicit_object": {
+                "is_const": true,
+                "is_param": true,
+                "is_ref_binding": true,
+                "kind": "var_ref",
+                "param_idx": 0,
+                "ty": {
+                  "id": "struct.Box",
+                  "kind": "record"
+                },
+                "value_category": "lvalue",
+                "var_id": 0
+              },
+              "implicit_object_is_ptr": false,
+              "is_indirect": false,
+              "is_virtual": false,
+              "kind": "call",
+              "param_is_ref": [
+                false,
+                false
+              ],
+              "returns_ref": false,
+              "ty": {
+                "bits": 32,
+                "is_char_like": false,
+                "kind": "int",
+                "signed": true
+              },
+              "value_category": "prvalue"
+            },
+            "kind": "return"
+          }
+        ]
+      },
+      "is_const_method": false,
+      "is_definition": true,
+      "is_extern_c": false,
+      "is_static_method": false,
+      "is_trivial": false,
+      "is_variadic": false,
+      "is_virtual": false,
+      "method_kind": "free",
+      "params": [
+        {
+          "dtor_symbol": null,
+          "is_const": false,
+          "name": "b",
+          "ty": {
+            "is_const": true,
+            "is_rvalue": false,
+            "kind": "ref",
+            "may_alias": false,
+            "pointee": {
+              "id": "struct.Box",
+              "kind": "record"
+            }
+          }
+        },
+        {
+          "dtor_symbol": null,
+          "is_const": true,
+          "name": "k",
+          "ty": {
+            "bits": 32,
+            "is_char_like": false,
+            "kind": "int",
+            "signed": true
+          }
+        }
+      ],
+      "qualified_name": "cxx_const_temp",
+      "return_ty": {
+        "bits": 32,
+        "is_char_like": false,
+        "kind": "int",
+        "signed": true
+      },
+      "symbol": "_Z14cxx_const_tempRK3Boxi",
+      "template_args": null,
+      "this_record_id": null,
+      "unmangled_name": "cxx_const_temp"
+    },
+    {
+      "abi_witness": {
+        "cc": "c",
+        "param_passing": [
+          {
+            "kind": "direct_ptr"
+          },
+          {
+            "bits": 32,
+            "kind": "direct_int"
+          },
+          {
+            "bits": 32,
+            "kind": "direct_int"
+          }
+        ],
+        "return_passing": {
+          "bits": 32,
+          "kind": "direct_int"
+        }
+      },
+      "body_stmt": {
+        "kind": "compound",
+        "stmts": [
+          {
+            "dtor_symbol": null,
+            "init": {
+              "kind": "binary_op",
+              "lhs": {
+                "cast_kind": "lvalue_to_rvalue",
+                "cast_syntax": "implicit",
+                "is_implicit": true,
+                "kind": "cast",
+                "sub": {
+                  "base": {
+                    "is_implicit": true,
+                    "kind": "cxx_this",
+                    "ty": {
+                      "is_const": true,
+                      "is_restrict": false,
+                      "kind": "ptr",
+                      "may_alias": false,
+                      "pointee": {
+                        "id": "struct.Box",
+                        "kind": "record"
+                      }
+                    },
+                    "value_category": "prvalue"
+                  },
+                  "field_idx": 0,
+                  "field_name": "tag",
+                  "is_arrow": true,
+                  "is_const": true,
+                  "kind": "member",
+                  "record_id": "struct.Box",
+                  "ty": {
+                    "bits": 32,
+                    "is_char_like": false,
+                    "kind": "int",
+                    "signed": true
+                  },
+                  "value_category": "lvalue"
+                },
+                "ty": {
+                  "bits": 32,
+                  "is_char_like": false,
+                  "kind": "int",
+                  "signed": true
+                },
+                "value_category": "prvalue"
+              },
+              "op": "add",
+              "rhs": {
+                "cast_kind": "lvalue_to_rvalue",
+                "cast_syntax": "implicit",
+                "is_implicit": true,
+                "kind": "cast",
+                "sub": {
+                  "is_const": true,
+                  "is_param": true,
+                  "is_ref_binding": false,
+                  "kind": "var_ref",
+                  "param_idx": 1,
+                  "ty": {
+                    "bits": 32,
+                    "is_char_like": false,
+                    "kind": "int",
+                    "signed": true
+                  },
+                  "value_category": "lvalue",
+                  "var_id": 1
+                },
+                "ty": {
+                  "bits": 32,
+                  "is_char_like": false,
+                  "kind": "int",
+                  "signed": true
+                },
+                "value_category": "prvalue"
+              },
+              "ty": {
+                "bits": 32,
+                "is_char_like": false,
+                "kind": "int",
+                "signed": true
+              },
+              "value_category": "prvalue"
+            },
+            "is_const": true,
+            "is_nrvo": false,
+            "is_ref": false,
+            "kind": "decl_stmt",
+            "name": "base",
+            "ty": {
+              "bits": 32,
+              "is_char_like": false,
+              "kind": "int",
+              "signed": true
+            },
+            "var_id": 3
+          },
+          {
+            "dtor_symbol": null,
+            "init": {
+              "kind": "binary_op",
+              "lhs": {
+                "cast_kind": "lvalue_to_rvalue",
+                "cast_syntax": "implicit",
+                "is_implicit": true,
+                "kind": "cast",
+                "sub": {
+                  "base": {
+                    "is_implicit": true,
+                    "kind": "cxx_this",
+                    "ty": {
+                      "is_const": true,
+                      "is_restrict": false,
+                      "kind": "ptr",
+                      "may_alias": false,
+                      "pointee": {
+                        "id": "struct.Box",
+                        "kind": "record"
+                      }
+                    },
+                    "value_category": "prvalue"
+                  },
+                  "field_idx": 1,
+                  "field_name": "val",
+                  "is_arrow": true,
+                  "is_const": true,
+                  "kind": "member",
+                  "record_id": "struct.Box",
+                  "ty": {
+                    "bits": 32,
+                    "is_char_like": false,
+                    "kind": "int",
+                    "signed": true
+                  },
+                  "value_category": "lvalue"
+                },
+                "ty": {
+                  "bits": 32,
+                  "is_char_like": false,
+                  "kind": "int",
+                  "signed": true
+                },
+                "value_category": "prvalue"
+              },
+              "op": "add",
+              "rhs": {
+                "cast_kind": "lvalue_to_rvalue",
+                "cast_syntax": "implicit",
+                "is_implicit": true,
+                "kind": "cast",
+                "sub": {
+                  "is_param": true,
+                  "is_ref_binding": false,
+                  "kind": "var_ref",
+                  "param_idx": 2,
+                  "ty": {
+                    "bits": 32,
+                    "is_char_like": false,
+                    "kind": "int",
+                    "signed": true
+                  },
+                  "value_category": "lvalue",
+                  "var_id": 2
+                },
+                "ty": {
+                  "bits": 32,
+                  "is_char_like": false,
+                  "kind": "int",
+                  "signed": true
+                },
+                "value_category": "prvalue"
+              },
+              "ty": {
+                "bits": 32,
+                "is_char_like": false,
+                "kind": "int",
+                "signed": true
+              },
+              "value_category": "prvalue"
+            },
+            "is_const": false,
+            "is_nrvo": false,
+            "is_ref": false,
+            "kind": "decl_stmt",
+            "name": "acc",
+            "ty": {
+              "bits": 32,
+              "is_char_like": false,
+              "kind": "int",
+              "signed": true
+            },
+            "var_id": 4
+          },
+          {
+            "dtor_symbol": null,
+            "init": {
+              "is_const": true,
+              "kind": "expr_with_cleanups",
+              "sub": {
+                "dtor_symbol": null,
+                "is_const": true,
+                "kind": "materialize_temporary",
+                "lifetime_extended": true,
+                "sub": {
+                  "cast_kind": "noop",
+                  "cast_syntax": "implicit",
+                  "is_const": true,
+                  "is_implicit": true,
+                  "kind": "cast",
+                  "sub": {
+                    "bits": 32,
+                    "kind": "int_lit",
+                    "signed": true,
+                    "ty": {
+                      "bits": 32,
+                      "is_char_like": false,
+                      "kind": "int",
+                      "signed": true
+                    },
+                    "value_category": "prvalue",
+                    "value_str": "5"
+                  },
+                  "ty": {
+                    "bits": 32,
+                    "is_char_like": false,
+                    "kind": "int",
+                    "signed": true
+                  },
+                  "value_category": "prvalue"
+                },
+                "ty": {
+                  "bits": 32,
+                  "is_char_like": false,
+                  "kind": "int",
+                  "signed": true
+                },
+                "value_category": "lvalue"
+              },
+              "ty": {
+                "bits": 32,
+                "is_char_like": false,
+                "kind": "int",
+                "signed": true
+              },
+              "value_category": "lvalue"
+            },
+            "is_const": false,
+            "is_nrvo": false,
+            "is_ref": true,
+            "kind": "decl_stmt",
+            "name": "r_const",
+            "ty": {
+              "is_const": true,
+              "is_rvalue": false,
+              "kind": "ref",
+              "may_alias": false,
+              "pointee": {
+                "bits": 32,
+                "is_char_like": false,
+                "kind": "int",
+                "signed": true
+              }
+            },
+            "var_id": 5
+          },
+          {
+            "dtor_symbol": null,
+            "init": {
+              "kind": "expr_with_cleanups",
+              "sub": {
+                "dtor_symbol": null,
+                "is_const": false,
+                "kind": "materialize_temporary",
+                "lifetime_extended": true,
+                "sub": {
+                  "bits": 32,
+                  "kind": "int_lit",
+                  "signed": true,
+                  "ty": {
+                    "bits": 32,
+                    "is_char_like": false,
+                    "kind": "int",
+                    "signed": true
+                  },
+                  "value_category": "prvalue",
+                  "value_str": "6"
+                },
+                "ty": {
+                  "bits": 32,
+                  "is_char_like": false,
+                  "kind": "int",
+                  "signed": true
+                },
+                "value_category": "xvalue"
+              },
+              "ty": {
+                "bits": 32,
+                "is_char_like": false,
+                "kind": "int",
+                "signed": true
+              },
+              "value_category": "xvalue"
+            },
+            "is_const": false,
+            "is_nrvo": false,
+            "is_ref": true,
+            "kind": "decl_stmt",
+            "name": "r_mut",
+            "ty": {
+              "is_const": false,
+              "is_rvalue": true,
+              "kind": "ref",
+              "may_alias": false,
+              "pointee": {
+                "bits": 32,
+                "is_char_like": false,
+                "kind": "int",
+                "signed": true
+              }
+            },
+            "var_id": 6
+          },
+          {
+            "expr": {
+              "kind": "binary_op",
+              "lhs": {
+                "kind": "binary_op",
+                "lhs": {
+                  "kind": "binary_op",
+                  "lhs": {
+                    "cast_kind": "lvalue_to_rvalue",
+                    "cast_syntax": "implicit",
+                    "is_implicit": true,
+                    "kind": "cast",
+                    "sub": {
+                      "is_const": true,
+                      "is_param": false,
+                      "is_ref_binding": false,
+                      "kind": "var_ref",
+                      "param_idx": null,
+                      "ty": {
+                        "bits": 32,
+                        "is_char_like": false,
+                        "kind": "int",
+                        "signed": true
+                      },
+                      "value_category": "lvalue",
+                      "var_id": 3
+                    },
+                    "ty": {
+                      "bits": 32,
+                      "is_char_like": false,
+                      "kind": "int",
+                      "signed": true
+                    },
+                    "value_category": "prvalue"
+                  },
+                  "op": "add",
+                  "rhs": {
+                    "cast_kind": "lvalue_to_rvalue",
+                    "cast_syntax": "implicit",
+                    "is_implicit": true,
+                    "kind": "cast",
+                    "sub": {
+                      "is_param": false,
+                      "is_ref_binding": false,
+                      "kind": "var_ref",
+                      "param_idx": null,
+                      "ty": {
+                        "bits": 32,
+                        "is_char_like": false,
+                        "kind": "int",
+                        "signed": true
+                      },
+                      "value_category": "lvalue",
+                      "var_id": 4
+                    },
+                    "ty": {
+                      "bits": 32,
+                      "is_char_like": false,
+                      "kind": "int",
+                      "signed": true
+                    },
+                    "value_category": "prvalue"
+                  },
+                  "ty": {
+                    "bits": 32,
+                    "is_char_like": false,
+                    "kind": "int",
+                    "signed": true
+                  },
+                  "value_category": "prvalue"
+                },
+                "op": "add",
+                "rhs": {
+                  "cast_kind": "lvalue_to_rvalue",
+                  "cast_syntax": "implicit",
+                  "is_implicit": true,
+                  "kind": "cast",
+                  "sub": {
+                    "is_const": true,
+                    "is_param": false,
+                    "is_ref_binding": true,
+                    "kind": "var_ref",
+                    "param_idx": null,
+                    "ty": {
+                      "bits": 32,
+                      "is_char_like": false,
+                      "kind": "int",
+                      "signed": true
+                    },
+                    "value_category": "lvalue",
+                    "var_id": 5
+                  },
+                  "ty": {
+                    "bits": 32,
+                    "is_char_like": false,
+                    "kind": "int",
+                    "signed": true
+                  },
+                  "value_category": "prvalue"
+                },
+                "ty": {
+                  "bits": 32,
+                  "is_char_like": false,
+                  "kind": "int",
+                  "signed": true
+                },
+                "value_category": "prvalue"
+              },
+              "op": "add",
+              "rhs": {
+                "cast_kind": "lvalue_to_rvalue",
+                "cast_syntax": "implicit",
+                "is_implicit": true,
+                "kind": "cast",
+                "sub": {
+                  "is_param": false,
+                  "is_ref_binding": true,
+                  "kind": "var_ref",
+                  "param_idx": null,
+                  "ty": {
+                    "bits": 32,
+                    "is_char_like": false,
+                    "kind": "int",
+                    "signed": true
+                  },
+                  "value_category": "lvalue",
+                  "var_id": 6
+                },
+                "ty": {
+                  "bits": 32,
+                  "is_char_like": false,
+                  "kind": "int",
+                  "signed": true
+                },
+                "value_category": "prvalue"
+              },
+              "ty": {
+                "bits": 32,
+                "is_char_like": false,
+                "kind": "int",
+                "signed": true
+              },
+              "value_category": "prvalue"
+            },
+            "kind": "return"
+          }
+        ]
+      },
+      "is_const_method": true,
+      "is_definition": true,
+      "is_extern_c": false,
+      "is_static_method": false,
+      "is_trivial": false,
+      "is_variadic": false,
+      "is_virtual": false,
+      "method_kind": "method",
+      "params": [
+        {
+          "is_const": true,
+          "is_this": true,
+          "name": "this",
+          "ty": {
+            "is_const": true,
+            "is_restrict": false,
+            "kind": "ptr",
+            "may_alias": false,
+            "pointee": {
+              "id": "struct.Box",
+              "kind": "record"
+            }
+          }
+        },
+        {
+          "dtor_symbol": null,
+          "is_const": true,
+          "name": "bias",
+          "ty": {
+            "bits": 32,
+            "is_char_like": false,
+            "kind": "int",
+            "signed": true
+          }
+        },
+        {
+          "dtor_symbol": null,
+          "is_const": false,
+          "name": "delta",
+          "ty": {
+            "bits": 32,
+            "is_char_like": false,
+            "kind": "int",
+            "signed": true
+          }
+        }
+      ],
+      "qualified_name": "Box::read_with",
+      "return_ty": {
+        "bits": 32,
+        "is_char_like": false,
+        "kind": "int",
+        "signed": true
+      },
+      "symbol": "_ZNK3Box9read_withEii",
+      "template_args": null,
+      "this_record_id": "struct.Box",
+      "unmangled_name": "read_with"
+    }
+  ],
+  "lang_policy": {
+    "char_is_signed": true,
+    "exceptions_enabled": false,
+    "fast_math": false,
+    "is_cplusplus": true,
+    "lang_standard": "c++20",
+    "little_endian": true,
+    "pointer_width_bits": 64,
+    "signed_overflow": "iso_ub",
+    "strict_aliasing": true
+  },
+  "records": [
+    {
+      "align_bytes": 4,
+      "bases": [],
+      "dtor_symbol": null,
+      "fields": [
+        {
+          "bit_width": null,
+          "is_const": true,
+          "name": "tag",
+          "offset_bits": 0,
+          "ty": {
+            "bits": 32,
+            "is_char_like": false,
+            "kind": "int",
+            "signed": true
+          }
+        },
+        {
+          "bit_width": null,
+          "is_const": false,
+          "name": "val",
+          "offset_bits": 32,
+          "ty": {
+            "bits": 32,
+            "is_char_like": false,
+            "kind": "int",
+            "signed": true
+          }
+        }
+      ],
+      "has_address_dependent_ctor": false,
+      "has_mutable": false,
+      "has_non_trivial_dtor": false,
+      "id": "struct.Box",
+      "is_cxx_record": true,
+      "is_polymorphic": false,
+      "is_trivially_copyable": true,
+      "is_union": false,
+      "name": "Box",
+      "size_bytes": 8
+    }
+  ],
+  "schema_version": 1,
+  "target_triple": "x86_64-unknown-linux-gnu",
+  "tu_main_file": "cxx_const_temp.cc"
+}

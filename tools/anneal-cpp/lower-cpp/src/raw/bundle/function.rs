@@ -37,6 +37,7 @@ pub(super) fn parse_function(v: &Value) -> Result<RawFunction> {
         params.push(RawParam {
             name: get_str(po, "name", &ctx)?,
             ty: parse_type(field(po, "ty", &ctx)?)?,
+            is_const: get_bool(po, "is_const", &ctx)?,
             is_this: get_bool_or(po, "is_this", false, &ctx)?,
             dtor_symbol: get_opt_str(po, "dtor_symbol", &ctx)?,
         });

@@ -149,6 +149,7 @@
       "params": [
         {
           "dtor_symbol": null,
+          "is_const": false,
           "name": "x",
           "ty": {
             "bits": 64,
@@ -159,6 +160,7 @@
         },
         {
           "dtor_symbol": null,
+          "is_const": false,
           "name": "m",
           "ty": {
             "bits": 64,
@@ -367,6 +369,7 @@
       "params": [
         {
           "dtor_symbol": null,
+          "is_const": false,
           "name": "x",
           "ty": {
             "bits": 64,
@@ -377,6 +380,7 @@
         },
         {
           "dtor_symbol": null,
+          "is_const": false,
           "name": "m",
           "ty": {
             "bits": 64,
@@ -405,6 +409,7 @@
     "fast_math": false,
     "is_cplusplus": true,
     "lang_standard": "c++20",
+    "little_endian": true,
     "pointer_width_bits": 64,
     "signed_overflow": "iso_ub",
     "strict_aliasing": true

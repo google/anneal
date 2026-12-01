@@ -68,6 +68,7 @@
                         "value_category": "prvalue"
                       }
                     ],
+                    "is_const": false,
                     "kind": "init_list",
                     "ty": {
                       "id": "struct.Guard2",
@@ -75,6 +76,7 @@
                     },
                     "value_category": "prvalue"
                   },
+                  "is_const": false,
                   "is_nrvo": false,
                   "is_ref": false,
                   "kind": "decl_stmt",
@@ -243,6 +245,7 @@
                 "value_category": "prvalue",
                 "value_str": "0"
               },
+              "is_const": false,
               "is_nrvo": false,
               "is_ref": false,
               "kind": "decl_stmt",
@@ -336,6 +339,7 @@
       "params": [
         {
           "dtor_symbol": null,
+          "is_const": false,
           "name": "n",
           "ty": {
             "bits": 32,
@@ -346,6 +350,7 @@
         },
         {
           "dtor_symbol": null,
+          "is_const": false,
           "name": "c",
           "ty": {
             "is_const": false,
@@ -583,6 +588,7 @@
       "method_kind": "dtor",
       "params": [
         {
+          "is_const": true,
           "is_this": true,
           "name": "this",
           "ty": {
@@ -613,6 +619,7 @@
     "fast_math": false,
     "is_cplusplus": true,
     "lang_standard": "c++20",
+    "little_endian": true,
     "pointer_width_bits": 64,
     "signed_overflow": "iso_ub",
     "strict_aliasing": true
@@ -625,6 +632,7 @@
       "fields": [
         {
           "bit_width": null,
+          "is_const": false,
           "name": "c",
           "offset_bits": 0,
           "ty": {
@@ -641,6 +649,8 @@
           }
         }
       ],
+      "has_address_dependent_ctor": false,
+      "has_mutable": false,
       "has_non_trivial_dtor": true,
       "id": "struct.Guard2",
       "is_cxx_record": true,

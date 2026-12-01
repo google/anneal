@@ -80,6 +80,9 @@ pub fn check_policy(lp: &RawLangPolicy) -> Result<LangPolicy> {
     if lp.pointer_width_bits != 64 {
         return reject(format!("pointer width {} (Rung 0 requires 64)", lp.pointer_width_bits));
     }
+    if !lp.little_endian {
+        return reject("big-endian target (Rungs 0 and 1 require little-endian)".into());
+    }
     let signed_overflow = match lp.signed_overflow.as_str() {
         "iso_ub" => SignedOverflowMode::IsoUB,
         "wrapv" => SignedOverflowMode::Wrapv,
@@ -91,6 +94,7 @@ pub fn check_policy(lp: &RawLangPolicy) -> Result<LangPolicy> {
         strict_aliasing: lp.strict_aliasing,
         signed_overflow,
         exceptions_off: true,
+        little_endian: lp.little_endian,
     })
 }
 
@@ -146,6 +150,29 @@ fn bound_dtor(e: &RawExpr) -> Option<&str> {
         }
         RawExprKind::BindTemporary { dtor_symbol, .. } => Some(dtor_symbol),
         _ => None,
+    }
+}
+
+/// Returns `true` if `e` (or a wrapped expression peeled during temporary
+/// materialization) designates a `const`-qualified object or prvalue.
+fn expr_is_const(e: &RawExpr) -> bool {
+    if e.is_const {
+        return true;
+    }
+    match &e.kind {
+        RawExprKind::BindTemporary { sub, .. }
+        | RawExprKind::ExprWithCleanups { sub }
+        | RawExprKind::MaterializeTemporary { sub, .. }
+        | RawExprKind::Paren { sub } => expr_is_const(sub),
+        RawExprKind::Cast {
+            kind:
+                CastKind::Noop
+                | CastKind::ConstructorConversion
+                | CastKind::UserDefinedConversion
+                | CastKind::ToVoid,
+            sub,
+        } => expr_is_const(sub),
+        _ => false,
     }
 }
 
@@ -698,7 +725,7 @@ fn init_constructs_in_place(e: &RawExpr) -> bool {
         {
             init_constructs_in_place(sub)
         }
-        RawExprKind::CompoundLiteral { init, is_file_scope: false } if !e.is_lvalue => {
+        RawExprKind::CompoundLiteral { init, is_file_scope: false, .. } if !e.is_lvalue => {
             init_constructs_in_place(init)
         }
         RawExprKind::InitList { inits, array_filler, .. } => {
@@ -858,10 +885,15 @@ impl<'s, 'a> FnLower<'s, 'a> {
     }
 
     fn new_temp(&mut self, ty: Ty) -> usize {
+        self.new_temp_with_const(ty, false)
+    }
+
+    fn new_temp_with_const(&mut self, ty: Ty, is_const: bool) -> usize {
         self.temp_counter += 1;
         self.locals.push(LocalDecl {
             ty,
             is_param: false,
+            is_const,
             debug_name: format!("tmp{}", self.temp_counter),
         });
         self.locals.len() - 1
@@ -1103,15 +1135,23 @@ impl<'s, 'a> FnLower<'s, 'a> {
     fn materialize_temp(
         &mut self,
         sub: &RawExpr,
+        is_const: bool,
         lifetime_extended: bool,
         mt_dtor: Option<&str>,
     ) -> Result<(Place, Ty)> {
+        let is_const = is_const || expr_is_const(sub);
         let ty = self.ty(&sub.ty)?;
         let ty_dtor = self.ty_dtor(&ty)?;
         let dtor = match mt_dtor.or_else(|| bound_dtor(sub)) {
             Some(d) => Some(checked_dtor(d)?),
             None => ty_dtor,
         };
+        if is_const && raw_type_has_mutable(&sub.ty, self.shared.mutable_records) {
+            return unsupported("const temporary has a `mutable` subobject");
+        }
+        if is_const && dtor.is_some() {
+            return unsupported("const temporary has a non-trivial destructor");
+        }
         if self.cond_depth > 0 && (dtor.is_some() || lifetime_extended) {
             return unsupported(if lifetime_extended {
                 "conditionally evaluated lifetime-extended C++ temporary"
@@ -1119,7 +1159,7 @@ impl<'s, 'a> FnLower<'s, 'a> {
                 "conditionally evaluated C++ temporary with a destructor"
             });
         }
-        let t = self.new_temp(ty.clone());
+        let t = self.new_temp_with_const(ty.clone(), is_const);
         if self.cond_depth > 0 {
             let entry_bb = self.fe_entry_bb.ok_or_else(|| LowerError::Malformed {
                 detail: "internal: conditional temporary outside a full-expression".into(),
@@ -1140,8 +1180,18 @@ impl<'s, 'a> FnLower<'s, 'a> {
     /// A prvalue of class type used as a value: a temporary that dies at the
     /// end of the full-expression.
     fn temp_value(&mut self, e: &RawExpr, ty: &Ty) -> Result<Expr> {
+        self.temp_value_with_const(e, ty, false)
+    }
+
+    fn temp_value_with_const(
+        &mut self,
+        e: &RawExpr,
+        ty: &Ty,
+        outer_is_const: bool,
+    ) -> Result<Expr> {
         self.require_copyable_value(ty)?;
-        let (p, _) = self.materialize_temp(e, false, None)?;
+        let is_const = outer_is_const || expr_is_const(e);
+        let (p, _) = self.materialize_temp(e, is_const, false, None)?;
         Ok(Expr::ReadPlace(p, ty.clone()))
     }
 
@@ -1187,7 +1237,7 @@ impl<'s, 'a> FnLower<'s, 'a> {
             }
             RawExprKind::Construct { .. } => self.construct_into(place, ty, e),
             RawExprKind::InitList { .. } => self.init_list_into(place, ty, e),
-            RawExprKind::CompoundLiteral { init, is_file_scope: false } if !e.is_lvalue => {
+            RawExprKind::CompoundLiteral { init, is_file_scope: false, .. } if !e.is_lvalue => {
                 self.init_into(place, ty, init)
             }
             RawExprKind::ImplicitValueInit => {
@@ -1424,14 +1474,26 @@ impl<'s, 'a> FnLower<'s, 'a> {
     /// address never escapes), so a per-call copy initialized on entry is
     /// observationally equivalent to the single static object.
     fn hoist_static_const(&mut self, s: &RawStmt) -> Result<()> {
-        let RawStmt::Decl { var_id, name, ty, init, is_ref, .. } = s else {
+        let RawStmt::Decl { var_id, name, ty, init, is_const, is_ref, dtor_symbol, .. } = s else {
             return malformed("internal: hoist_static_const on a non-declaration");
         };
+        if !*is_const {
+            return malformed(format!(
+                "static local `{name}` marked is_static_const without is_const"
+            ));
+        }
         if *is_ref {
             return unsupported(format!("static local reference `{name}`"));
         }
         if raw_type_has_mutable(ty, self.shared.mutable_records) {
             return unsupported(format!("static local `{name}` has a `mutable` subobject"));
+        }
+        let lt = self.ty(ty)?;
+        if lt == Ty::Void {
+            return malformed(format!("local `{name}` of void type"));
+        }
+        if dtor_symbol.is_some() || self.ty_dtor(&lt)?.is_some() {
+            return unsupported(format!("static local `{name}` has a non-trivial destructor"));
         }
         if self.written_vars.contains(var_id) {
             return unsupported(format!("static local `{name}` is modified"));
@@ -1445,11 +1507,12 @@ impl<'s, 'a> FnLower<'s, 'a> {
                 return unsupported(format!("static local `{name}` without a constant initializer"))
             }
         };
-        let lt = self.ty(ty)?;
-        if lt == Ty::Void {
-            return malformed(format!("local `{name}` of void type"));
-        }
-        self.locals.push(LocalDecl { ty: lt.clone(), is_param: false, debug_name: name.clone() });
+        self.locals.push(LocalDecl {
+            ty: lt.clone(),
+            is_param: false,
+            is_const: true,
+            debug_name: name.clone(),
+        });
         let l = self.locals.len() - 1;
         if self.var_map.insert(*var_id, l).is_some() {
             return malformed(format!("local #{var_id} declared twice"));
@@ -1629,7 +1692,7 @@ impl<'s, 'a> FnLower<'s, 'a> {
             }
             RawExprKind::ExprWithCleanups { sub } => self.place(sub),
             RawExprKind::MaterializeTemporary { sub, lifetime_extended, dtor_symbol } => {
-                self.materialize_temp(sub, *lifetime_extended, dtor_symbol.as_deref())
+                self.materialize_temp(sub, e.is_const, *lifetime_extended, dtor_symbol.as_deref())
             }
             RawExprKind::Call {
                 callee_symbol: Some(sym),
@@ -1742,9 +1805,12 @@ impl<'s, 'a> FnLower<'s, 'a> {
                 if self.ty_dtor(&ty)?.is_some() {
                     return unsupported("compound literal with a non-trivial destructor");
                 }
+                if e.is_const && raw_type_has_mutable(&e.ty, self.shared.mutable_records) {
+                    return unsupported("const compound literal has a `mutable` subobject");
+                }
                 // C11 6.5.2.5p5: an unnamed object whose lifetime is the
                 // enclosing block.
-                let t = self.new_temp(ty.clone());
+                let t = self.new_temp_with_const(ty.clone(), e.is_const);
                 self.emit(Stmt::StorageLive(t));
                 self.init_into(Place::local(t), &ty, init)?;
                 self.register(t, None);
@@ -1778,7 +1844,7 @@ impl<'s, 'a> FnLower<'s, 'a> {
                 _ => malformed("sizeof/alignof of non-integer type"),
             },
             RawExprKind::Paren { sub } => self.rvalue(sub),
-            RawExprKind::Cast { kind, sub } => self.cast(*kind, sub, &ty),
+            RawExprKind::Cast { kind, sub } => self.cast(e.is_const, *kind, sub, &ty),
             RawExprKind::Unary { op, sub } => match op {
                 UnaryOp::Plus => {
                     let v = self.rvalue(sub)?;
@@ -1989,7 +2055,13 @@ impl<'s, 'a> FnLower<'s, 'a> {
         }
     }
 
-    fn cast(&mut self, kind: CastKind, sub: &RawExpr, ty: &Ty) -> Result<Expr> {
+    fn cast(
+        &mut self,
+        outer_is_const: bool,
+        kind: CastKind,
+        sub: &RawExpr,
+        ty: &Ty,
+    ) -> Result<Expr> {
         match kind {
             CastKind::LvalueToRvalue => {
                 if let RawExprKind::GlobalRef { symbol } = &strip_parens(sub).kind {
@@ -2028,6 +2100,14 @@ impl<'s, 'a> FnLower<'s, 'a> {
             }
             CastKind::PointerCast | CastKind::BitCast | CastKind::Noop => {
                 let st = self.ty(&sub.ty)?;
+                if kind == CastKind::Noop
+                    && outer_is_const
+                    && !sub.is_lvalue
+                    && matches!(ty, Ty::Record(_))
+                {
+                    expect_same("noop cast", &st, ty)?;
+                    return self.temp_value_with_const(sub, ty, true);
+                }
                 let v = self.rvalue(sub)?;
                 if &st == ty {
                     Ok(v)
@@ -2085,6 +2165,9 @@ impl<'s, 'a> FnLower<'s, 'a> {
             CastKind::ConstructorConversion | CastKind::UserDefinedConversion => {
                 let st = self.ty(&sub.ty)?;
                 expect_same("conversion", &st, ty)?;
+                if outer_is_const && !sub.is_lvalue && matches!(ty, Ty::Record(_)) {
+                    return self.temp_value_with_const(sub, ty, true);
+                }
                 self.rvalue(sub)
             }
         }
@@ -2398,6 +2481,12 @@ impl<'s, 'a> FnLower<'s, 'a> {
         let offset = usize::from(implicit_object.is_some());
         vals.extend(self.call_args(&sym, args, param_is_ref, offset)?);
         let next = self.new_block();
+        // `t` is a compiler-internal SSA return-value holder whose address is
+        // never taken; it has no `StorageLive`/`StorageDead`, so keeping it
+        // non-const avoids false UB if the call re-executes in a loop. Any C++
+        // `const` object initialized or materialized from the call result
+        // (`Decl`, `MaterializeTemporary`, `BindTemporary`) gets its own
+        // `is_const` local with paired `StorageLive`/`StorageDead`.
         let (dst, result) = if ret != Ty::Void && want_value {
             let t = self.new_temp(ret.clone());
             (Some((Place::local(t), ret.clone())), Some(Expr::ReadPlace(Place::local(t), ret)))
@@ -2457,7 +2546,13 @@ impl<'s, 'a> FnLower<'s, 'a> {
             | RawExprKind::CompoundLiteral { is_file_scope: false, .. }
                 if self.shared.cxx && !e.is_lvalue =>
             {
-                self.materialize_temp(e, false, None).map(|_| ())
+                self.materialize_temp(e, expr_is_const(e), false, None).map(|_| ())
+            }
+            RawExprKind::Cast { kind: CastKind::Noop | CastKind::ConstructorConversion, sub }
+                if self.shared.cxx && !e.is_lvalue && matches!(self.ty(&e.ty)?, Ty::Record(_)) =>
+            {
+                self.materialize_temp(sub, e.is_const || expr_is_const(sub), false, None)
+                    .map(|_| ())
             }
             RawExprKind::Conditional { cond, then_expr, else_expr } => {
                 let (tb, fb, join) = (self.new_block(), self.new_block(), self.new_block());
@@ -2547,9 +2642,17 @@ impl<'s, 'a> FnLower<'s, 'a> {
                     malformed(format!("static local #{var_id} was not hoisted"))
                 }
             }
-            RawStmt::Decl { var_id, name, ty, init, is_ref, dtor_symbol, is_nrvo, .. }
-                if self.shared.cxx =>
-            {
+            RawStmt::Decl {
+                var_id,
+                name,
+                ty,
+                init,
+                is_const,
+                is_ref,
+                dtor_symbol,
+                is_nrvo,
+                ..
+            } if self.shared.cxx => {
                 let lt = self.ty(ty)?;
                 if lt == Ty::Void {
                     return malformed(format!("local `{name}` of void type"));
@@ -2559,6 +2662,14 @@ impl<'s, 'a> FnLower<'s, 'a> {
                     Some(d) => Some(checked_dtor(d)?),
                     None => ty_dtor,
                 };
+                if *is_const && raw_type_has_mutable(ty, self.shared.mutable_records) {
+                    return unsupported(format!("const local `{name}` has a `mutable` subobject"));
+                }
+                if *is_const && dtor.is_some() {
+                    return unsupported(format!(
+                        "const local `{name}` has a non-trivial destructor"
+                    ));
+                }
                 if *is_nrvo && dtor.is_some() {
                     return unsupported(format!(
                         "named-return-value local `{name}` with a non-trivial destructor"
@@ -2567,6 +2678,7 @@ impl<'s, 'a> FnLower<'s, 'a> {
                 self.locals.push(LocalDecl {
                     ty: lt.clone(),
                     is_param: false,
+                    is_const: *is_const,
                     debug_name: name.clone(),
                 });
                 let l = self.locals.len() - 1;
@@ -2602,7 +2714,7 @@ impl<'s, 'a> FnLower<'s, 'a> {
                 self.register(l, dtor);
                 Ok(())
             }
-            RawStmt::Decl { var_id, name, ty, init, .. } => {
+            RawStmt::Decl { var_id, name, ty, init, is_const, .. } => {
                 let lt = self.ty(ty)?;
                 if lt == Ty::Void {
                     return malformed(format!("local `{name}` of void type"));
@@ -2615,6 +2727,7 @@ impl<'s, 'a> FnLower<'s, 'a> {
                 self.locals.push(LocalDecl {
                     ty: lt.clone(),
                     is_param: false,
+                    is_const: *is_const,
                     debug_name: name.clone(),
                 });
                 let l = self.locals.len() - 1;
@@ -3013,6 +3126,12 @@ fn lower_function(shared: &mut Shared<'_>, f: &RawFunction) -> Result<Body> {
                 f.symbol, p.name
             ));
         }
+        if p.is_const && raw_type_has_mutable(&p.ty, shared.mutable_records) {
+            return unsupported(format!(
+                "`{}`: const parameter `{}` has a `mutable` subobject",
+                f.symbol, p.name
+            ));
+        }
     }
     let ret_is_ref = matches!(f.return_ty, RawType::Ref { .. });
     let mut escaped = HashSet::new();
@@ -3045,10 +3164,19 @@ fn lower_function(shared: &mut Shared<'_>, f: &RawFunction) -> Result<Body> {
             collect_top_level_decls(s, &mut top_level_vars);
         }
     }
-    let mut locals =
-        vec![LocalDecl { ty: ret.clone(), is_param: false, debug_name: "return".into() }];
+    let mut locals = vec![LocalDecl {
+        ty: ret.clone(),
+        is_param: false,
+        is_const: false,
+        debug_name: "return".into(),
+    }];
     for (p, t) in f.params.iter().zip(&params) {
-        locals.push(LocalDecl { ty: t.clone(), is_param: true, debug_name: p.name.clone() });
+        locals.push(LocalDecl {
+            ty: t.clone(),
+            is_param: true,
+            is_const: p.is_const,
+            debug_name: p.name.clone(),
+        });
     }
     let mut fl = FnLower {
         shared,
@@ -3266,6 +3394,7 @@ fn lower_record(r: &crate::raw::RawRecord) -> Result<(RecordDef, BTreeSet<String
             offset_bits: f.offset_bits,
             bit_width: f.bit_width,
             ty,
+            is_const: f.is_const,
         });
     }
     Ok((

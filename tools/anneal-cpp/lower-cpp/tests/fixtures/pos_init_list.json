@@ -57,6 +57,7 @@
                   "value_str": "1"
                 }
               ],
+              "is_const": false,
               "kind": "init_list",
               "ty": {
                 "id": "struct.ratio",
@@ -64,6 +65,7 @@
               },
               "value_category": "prvalue"
             },
+            "is_const": false,
             "kind": "decl_stmt",
             "name": "a",
             "ty": {
@@ -102,6 +104,7 @@
                   "value_str": "0"
                 }
               ],
+              "is_const": false,
               "kind": "init_list",
               "ty": {
                 "id": "struct.ratio",
@@ -109,6 +112,7 @@
               },
               "value_category": "prvalue"
             },
+            "is_const": false,
             "kind": "decl_stmt",
             "name": "b",
             "ty": {
@@ -181,6 +185,7 @@
                   "value_category": "prvalue"
                 }
               ],
+              "is_const": false,
               "kind": "init_list",
               "ty": {
                 "elem": {
@@ -194,6 +199,7 @@
               },
               "value_category": "prvalue"
             },
+            "is_const": false,
             "kind": "decl_stmt",
             "name": "bytes",
             "ty": {
@@ -367,6 +373,7 @@
                             "value_category": "prvalue"
                           }
                         ],
+                        "is_const": false,
                         "kind": "init_list",
                         "ty": {
                           "id": "struct.ratio",
@@ -374,6 +381,7 @@
                         },
                         "value_category": "prvalue"
                       },
+                      "is_const": false,
                       "is_file_scope": false,
                       "kind": "compound_literal",
                       "ty": {
@@ -388,6 +396,7 @@
                     },
                     "value_category": "prvalue"
                   },
+                  "is_const": false,
                   "kind": "decl_stmt",
                   "name": "next",
                   "ty": {
@@ -573,6 +582,7 @@
                 "value_category": "prvalue",
                 "value_str": "0"
               },
+              "is_const": false,
               "kind": "decl_stmt",
               "name": "i",
               "ty": {
@@ -706,6 +716,7 @@
                         "value_category": "prvalue"
                       }
                     ],
+                    "is_const": false,
                     "kind": "init_list",
                     "ty": {
                       "id": "struct.ratio",
@@ -713,6 +724,7 @@
                     },
                     "value_category": "prvalue"
                   },
+                  "is_const": false,
                   "is_file_scope": false,
                   "kind": "compound_literal",
                   "ty": {
@@ -1200,6 +1212,7 @@
       "is_variadic": false,
       "params": [
         {
+          "is_const": false,
           "name": "n",
           "ty": {
             "bits": 32,
@@ -1209,6 +1222,7 @@
           }
         },
         {
+          "is_const": false,
           "name": "d",
           "ty": {
             "bits": 32,
@@ -1218,6 +1232,7 @@
           }
         },
         {
+          "is_const": false,
           "name": "out_num",
           "ty": {
             "is_const": false,
@@ -1233,6 +1248,7 @@
           }
         },
         {
+          "is_const": false,
           "name": "out_den",
           "ty": {
             "is_const": false,
@@ -1264,6 +1280,7 @@
     "fast_math": false,
     "is_cplusplus": false,
     "lang_standard": "c11",
+    "little_endian": true,
     "pointer_width_bits": 64,
     "signed_overflow": "iso_ub",
     "strict_aliasing": true
@@ -1274,6 +1291,7 @@
       "fields": [
         {
           "bit_width": null,
+          "is_const": false,
           "name": "num",
           "offset_bits": 0,
           "ty": {
@@ -1285,6 +1303,7 @@
         },
         {
           "bit_width": null,
+          "is_const": false,
           "name": "den",
           "offset_bits": 32,
           "ty": {

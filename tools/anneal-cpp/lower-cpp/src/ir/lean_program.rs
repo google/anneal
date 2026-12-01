@@ -164,6 +164,7 @@ impl Program {
             }
         );
         let _ = writeln!(out, "  exceptionsOff := {}", lean_bool(p.exceptions_off));
+        let _ = writeln!(out, "  littleEndian := {}", lean_bool(p.little_endian));
         out.push_str("}\n\n");
 
         out.push_str("def records : List CppRecordDef := [");
@@ -178,14 +179,15 @@ impl Program {
                 out.push_str(if j == 0 { "\n" } else { ",\n" });
                 let _ = write!(
                     out,
-                    "      {{ name := {}, offsetBits := {}, bitWidth := {}, ty := {} }}",
+                    "      {{ name := {}, offsetBits := {}, bitWidth := {}, ty := {}, isConst := {} }}",
                     lean_str(&f.name),
                     f.offset_bits,
                     match f.bit_width {
                         None => "none".to_owned(),
                         Some(w) => format!("(some {w})"),
                     },
-                    f.ty.lean()
+                    f.ty.lean(),
+                    lean_bool(f.is_const)
                 );
             }
             out.push_str("] }");

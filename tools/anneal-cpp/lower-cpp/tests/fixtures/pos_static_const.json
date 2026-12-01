@@ -31,6 +31,7 @@
               "value_category": "prvalue",
               "value_str": "3"
             },
+            "is_const": true,
             "is_static_const": true,
             "kind": "decl_stmt",
             "name": "kRounds",
@@ -45,6 +46,7 @@
           {
             "init": {
               "array_filler": {
+                "is_const": true,
                 "kind": "implicit_value_init",
                 "ty": {
                   "bits": 64,
@@ -119,6 +121,7 @@
                   "value_str": "9223372036854808714"
                 }
               ],
+              "is_const": true,
               "kind": "init_list",
               "ty": {
                 "elem": {
@@ -132,6 +135,7 @@
               },
               "value_category": "prvalue"
             },
+            "is_const": true,
             "is_static_const": true,
             "kind": "decl_stmt",
             "name": "kTable",
@@ -190,6 +194,7 @@
                           "is_implicit": true,
                           "kind": "cast",
                           "sub": {
+                            "is_const": true,
                             "is_param": false,
                             "kind": "var_ref",
                             "param_idx": null,
@@ -245,6 +250,7 @@
                           },
                           "value_category": "prvalue"
                         },
+                        "is_const": true,
                         "kind": "array_subscript",
                         "ty": {
                           "bits": 64,
@@ -307,6 +313,7 @@
                 "is_implicit": true,
                 "kind": "cast",
                 "sub": {
+                  "is_const": true,
                   "is_param": false,
                   "kind": "var_ref",
                   "param_idx": null,
@@ -373,6 +380,7 @@
                 "value_category": "prvalue",
                 "value_str": "0"
               },
+              "is_const": false,
               "kind": "decl_stmt",
               "name": "r",
               "ty": {
@@ -424,6 +432,7 @@
                     "is_implicit": true,
                     "kind": "cast",
                     "sub": {
+                      "is_const": true,
                       "is_param": false,
                       "kind": "var_ref",
                       "param_idx": null,
@@ -467,6 +476,7 @@
                     "value_category": "prvalue",
                     "value_str": "3"
                   },
+                  "is_const": true,
                   "kind": "array_subscript",
                   "ty": {
                     "bits": 64,
@@ -501,6 +511,7 @@
       "is_variadic": false,
       "params": [
         {
+          "is_const": false,
           "name": "x",
           "ty": {
             "bits": 64,
@@ -526,6 +537,7 @@
     "fast_math": false,
     "is_cplusplus": false,
     "lang_standard": "c11",
+    "little_endian": true,
     "pointer_width_bits": 64,
     "signed_overflow": "iso_ub",
     "strict_aliasing": true

@@ -313,6 +313,7 @@
       "params": [
         {
           "dtor_symbol": null,
+          "is_const": false,
           "name": "bits",
           "ty": {
             "bits": 32,
@@ -341,6 +342,7 @@
     "fast_math": false,
     "is_cplusplus": true,
     "lang_standard": "c++20",
+    "little_endian": true,
     "pointer_width_bits": 64,
     "signed_overflow": "iso_ub",
     "strict_aliasing": true

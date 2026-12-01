@@ -20,6 +20,7 @@ pub struct RawLangPolicy {
     pub signed_overflow: String,
     pub exceptions_enabled: bool,
     pub fast_math: bool,
+    pub little_endian: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -65,6 +66,7 @@ pub struct RawField {
     pub offset_bits: u64,
     pub bit_width: Option<u64>,
     pub ty: RawType,
+    pub is_const: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -109,6 +111,10 @@ pub struct RawAbiWitness {
 pub struct RawParam {
     pub name: String,
     pub ty: RawType,
+    /// `true` when the parameter's declared type is `const`-qualified
+    /// (including arrays of `const` elements) or it is the implicit `this`
+    /// pointer slot.
+    pub is_const: bool,
     /// The implicit object parameter of a C++ method.
     pub is_this: bool,
     /// Non-null iff a by-value parameter has a non-trivial destructor.

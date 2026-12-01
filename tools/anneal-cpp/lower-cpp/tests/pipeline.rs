@@ -125,6 +125,7 @@ fn clean_adler32_lowers_to_expected_shape() {
     assert!(derefs >= 1);
     assert_eq!(p.policy.signed_overflow, SignedOverflowMode::IsoUB);
     assert!(p.policy.exceptions_off);
+    assert!(p.policy.little_endian);
 }
 
 #[test]

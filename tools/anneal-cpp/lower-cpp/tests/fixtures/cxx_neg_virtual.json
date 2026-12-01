@@ -21,6 +21,7 @@
               "args": [],
               "callee_symbol": "_ZNK1B1fEv",
               "implicit_object": {
+                "is_const": true,
                 "is_param": true,
                 "is_ref_binding": true,
                 "kind": "var_ref",
@@ -61,6 +62,7 @@
       "params": [
         {
           "dtor_symbol": null,
+          "is_const": false,
           "name": "b",
           "ty": {
             "is_const": true,
@@ -130,6 +132,7 @@
       "method_kind": "method",
       "params": [
         {
+          "is_const": true,
           "is_this": true,
           "name": "this",
           "ty": {
@@ -163,6 +166,7 @@
     "fast_math": false,
     "is_cplusplus": true,
     "lang_standard": "c++20",
+    "little_endian": true,
     "pointer_width_bits": 64,
     "signed_overflow": "iso_ub",
     "strict_aliasing": true
@@ -173,6 +177,8 @@
       "bases": [],
       "dtor_symbol": null,
       "fields": [],
+      "has_address_dependent_ctor": false,
+      "has_mutable": false,
       "has_non_trivial_dtor": false,
       "id": "struct.B",
       "is_cxx_record": true,

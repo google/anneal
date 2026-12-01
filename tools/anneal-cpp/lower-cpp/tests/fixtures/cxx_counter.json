@@ -28,6 +28,7 @@
               "construction_kind": "complete",
               "ctor_symbol": "_ZN7CounterC1Ev",
               "is_array_construct": false,
+              "is_const": false,
               "is_copy_or_move": false,
               "is_default": true,
               "is_elidable": false,
@@ -42,6 +43,7 @@
               "value_category": "prvalue",
               "zero_init": false
             },
+            "is_const": false,
             "is_nrvo": false,
             "is_ref": false,
             "kind": "decl_stmt",
@@ -177,6 +179,7 @@
               "implicit_object": {
                 "cast_kind": "noop",
                 "cast_syntax": "implicit",
+                "is_const": true,
                 "is_implicit": true,
                 "kind": "cast",
                 "sub": {
@@ -226,6 +229,7 @@
       "params": [
         {
           "dtor_symbol": null,
+          "is_const": false,
           "name": "a",
           "ty": {
             "bits": 32,
@@ -236,6 +240,7 @@
         },
         {
           "dtor_symbol": null,
+          "is_const": false,
           "name": "b",
           "ty": {
             "bits": 32,
@@ -303,6 +308,7 @@
       "method_kind": "ctor",
       "params": [
         {
+          "is_const": true,
           "is_this": true,
           "name": "this",
           "ty": {
@@ -480,6 +486,7 @@
       "method_kind": "method",
       "params": [
         {
+          "is_const": true,
           "is_this": true,
           "name": "this",
           "ty": {
@@ -495,6 +502,7 @@
         },
         {
           "dtor_symbol": null,
+          "is_const": false,
           "name": "k",
           "ty": {
             "bits": 32,
@@ -554,6 +562,7 @@
                 "field_idx": 0,
                 "field_name": "n",
                 "is_arrow": true,
+                "is_const": true,
                 "kind": "member",
                 "record_id": "struct.Counter",
                 "ty": {
@@ -586,6 +595,7 @@
       "method_kind": "method",
       "params": [
         {
+          "is_const": true,
           "is_this": true,
           "name": "this",
           "ty": {
@@ -619,6 +629,7 @@
     "fast_math": false,
     "is_cplusplus": true,
     "lang_standard": "c++20",
+    "little_endian": true,
     "pointer_width_bits": 64,
     "signed_overflow": "iso_ub",
     "strict_aliasing": true
@@ -631,6 +642,7 @@
       "fields": [
         {
           "bit_width": null,
+          "is_const": false,
           "name": "n",
           "offset_bits": 0,
           "ty": {
@@ -641,6 +653,8 @@
           }
         }
       ],
+      "has_address_dependent_ctor": false,
+      "has_mutable": false,
       "has_non_trivial_dtor": false,
       "id": "struct.Counter",
       "is_cxx_record": true,

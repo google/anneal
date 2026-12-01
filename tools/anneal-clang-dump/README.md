@@ -35,7 +35,8 @@ anneal-clang-dump [--entry=<fn>]... [--externalize-callee=<fn>]... \
 - **Language-policy seal.** `lang_policy` records `LangOptions`,
   `CodeGenOptions`, and `TargetInfo` facts that change the meaning of C code:
   `char` signedness, strict aliasing (`-fno-strict-aliasing`), signed-overflow
-  behavior (`-fwrapv`/`-ftrapv`), exceptions, fast-math, and pointer width.
+  behavior (`-fwrapv`/`-ftrapv`), exceptions, fast-math, pointer width, and
+  target endianness (`little_endian`).
 - **Layouts and ABI.** Every transitively referenced record carries its
   `ASTRecordLayout` size, alignment, and field bit offsets (including packed
   and `may_alias` records). Every function carries Clang CodeGen's ABI
@@ -53,7 +54,7 @@ errors.
 
 `anneal-clang-dump` lives in untrusted `anneal/tools/` (excluded host tooling)
 alongside `anneal-lower-cpp`, targeting the companion `Trusted.CppAst`
-semantics stack (which does not yet exist on `main`). Because this pipeline
+semantics stack (`trusted/lean/Trusted/CppAst.lean`). Because this pipeline
 performs compile-time constant/integral-global folding and downstream SSENF
 gating and normalization outside `trusted/`, standalone C/C++ claim admission
 will require either Pass-2 TCB promotion or translation validation rather than
@@ -61,9 +62,11 @@ trusting excluded-tool output directly.
 
 ## Building
 
-The extractor is a single C++20 file that links against an installed Clang
-and LLVM development package. With a distribution that ships the shared
-`libclang-cpp` and `libLLVM`, for example:
+The extractor is a single C++20 file that links against Clang and LLVM `>= 22`
+development packages (for example, Nix `llvmPackages_22` or an upstream
+Clang/LLVM 22+ distribution, which provide the 3-argument `CreateLLVMCodeGen`
+and 0-argument `FieldDecl::getBitWidthValue` APIs). With a distribution that
+ships the shared `libclang-cpp` and `libLLVM`, for example:
 
 ```text
 clang++ -std=c++20 $(llvm-config --cxxflags) main.cc -o anneal-clang-dump \
@@ -88,15 +91,24 @@ The extractor emits these additive fields and node kinds, all consumed by
   variables is flattened into consecutive `decl_stmt` nodes inside a block, or
   wrapped in a scope-neutral `decl_group` outside a block (such as in a `for`
   init-statement or labeled declaration). A function-local `static` that is
-  const-qualified (without `mutable` members), not thread-local, and
-  constant-initialized is a `decl_stmt` with `is_static_const`, and references
-  to it are `var_ref`s; every other static local is unsupported.
+  const-qualified (without `mutable` members or a non-trivial destructor), not
+  thread-local, and constant-initialized is a `decl_stmt` with
+  `is_static_const`, and references to it are `var_ref`s; every other static
+  local is unsupported.
 - Initializers: `init_list` in its semantic form (one initializer per element
   or named member, omitted members as `implicit_value_init`) with
   `is_transparent`, `union_field_idx`, and `array_filler`; `compound_literal`
   (`init`, `is_file_scope`). In C, `ExprWithCleanups` (which Clang adds around
   some full-expressions with compound literals) has no run-time meaning and is
   dropped.
+- Language policy, records, parameters, declarations, and unnamed objects:
+  `lang_policy.little_endian`, `fields[].is_const`, `params[].is_const`,
+  `decl_stmt.is_const`, `compound_literal.is_const`,
+  `materialize_temporary.is_const`, `bind_temporary.is_const`,
+  `construct.is_const`, and `init_list.is_const` (plus `"is_const": true` on
+  other `const`-qualified expressions), reflecting `const`-qualified objects
+  and members, including arrays of `const` elements, plus `true` on the
+  implicit `this` parameter slot.
 - Records: `is_packed` and `may_alias`. Volatile-qualified types are emitted
   as `unsupported` so that every volatile access fails closed.
 - Functions: `is_variadic`. ABI passing kinds `extend_int` (`bits`,

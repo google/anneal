@@ -83,6 +83,7 @@ pub struct Block {
 pub struct LocalDecl {
     pub ty: Ty,
     pub is_param: bool,
+    pub is_const: bool,
     /// Source-level name, for comments only (not part of `Trusted.CppAst`).
     pub debug_name: String,
 }

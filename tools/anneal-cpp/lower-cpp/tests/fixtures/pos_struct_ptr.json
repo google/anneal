@@ -113,6 +113,7 @@
                       "field_idx": 0,
                       "field_name": "lo",
                       "is_arrow": true,
+                      "is_const": true,
                       "kind": "member",
                       "record_id": "struct.pair",
                       "ty": {
@@ -176,6 +177,7 @@
                         "field_idx": 1,
                         "field_name": "hi",
                         "is_arrow": true,
+                        "is_const": true,
                         "kind": "member",
                         "record_id": "struct.pair",
                         "ty": {
@@ -459,6 +461,7 @@
       "is_variadic": false,
       "params": [
         {
+          "is_const": false,
           "name": "p",
           "ty": {
             "is_const": false,
@@ -472,6 +475,7 @@
           }
         },
         {
+          "is_const": false,
           "name": "q",
           "ty": {
             "is_const": true,
@@ -620,6 +624,7 @@
       "is_variadic": false,
       "params": [
         {
+          "is_const": false,
           "name": "a",
           "ty": {
             "bits": 32,
@@ -629,6 +634,7 @@
           }
         },
         {
+          "is_const": false,
           "name": "b",
           "ty": {
             "bits": 32,
@@ -654,6 +660,7 @@
     "fast_math": false,
     "is_cplusplus": false,
     "lang_standard": "c11",
+    "little_endian": true,
     "pointer_width_bits": 64,
     "signed_overflow": "iso_ub",
     "strict_aliasing": true
@@ -664,6 +671,7 @@
       "fields": [
         {
           "bit_width": null,
+          "is_const": false,
           "name": "lo",
           "offset_bits": 0,
           "ty": {
@@ -675,6 +683,7 @@
         },
         {
           "bit_width": null,
+          "is_const": false,
           "name": "hi",
           "offset_bits": 32,
           "ty": {

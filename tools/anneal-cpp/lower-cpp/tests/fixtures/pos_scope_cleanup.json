@@ -46,6 +46,7 @@
               },
               "value_category": "prvalue"
             },
+            "is_const": false,
             "kind": "decl_stmt",
             "name": "acc",
             "ty": {
@@ -61,6 +62,7 @@
               "kind": "compound",
               "stmts": [
                 {
+                  "is_const": false,
                   "kind": "decl_stmt",
                   "name": "c",
                   "ty": {
@@ -222,6 +224,7 @@
                                   },
                                   "value_category": "prvalue"
                                 },
+                                "is_const": true,
                                 "kind": "array_subscript",
                                 "ty": {
                                   "bits": 64,
@@ -384,6 +387,7 @@
                       "value_category": "prvalue",
                       "value_str": "0"
                     },
+                    "is_const": false,
                     "kind": "decl_stmt",
                     "name": "x",
                     "ty": {
@@ -866,6 +870,7 @@
                 "value_category": "prvalue",
                 "value_str": "0"
               },
+              "is_const": false,
               "kind": "decl_stmt",
               "name": "round",
               "ty": {
@@ -913,6 +918,7 @@
       "is_variadic": false,
       "params": [
         {
+          "is_const": false,
           "name": "in",
           "ty": {
             "is_const": true,
@@ -928,6 +934,7 @@
           }
         },
         {
+          "is_const": false,
           "name": "n",
           "ty": {
             "bits": 32,
@@ -953,6 +960,7 @@
     "fast_math": false,
     "is_cplusplus": false,
     "lang_standard": "c11",
+    "little_endian": true,
     "pointer_width_bits": 64,
     "signed_overflow": "iso_ub",
     "strict_aliasing": true

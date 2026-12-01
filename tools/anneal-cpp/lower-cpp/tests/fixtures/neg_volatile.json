@@ -80,6 +80,7 @@
       "is_variadic": false,
       "params": [
         {
+          "is_const": false,
           "name": "p",
           "ty": {
             "is_const": false,
@@ -109,6 +110,7 @@
     "fast_math": false,
     "is_cplusplus": false,
     "lang_standard": "c11",
+    "little_endian": true,
     "pointer_width_bits": 64,
     "signed_overflow": "iso_ub",
     "strict_aliasing": true

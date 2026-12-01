@@ -22,6 +22,9 @@ pub enum RawStmt {
         name: String,
         ty: RawType,
         init: Option<RawExpr>,
+        /// Declared object type is `const`-qualified (including arrays of
+        /// `const` elements).
+        is_const: bool,
         /// C++: declared with reference type; `init` is the bound glvalue.
         is_ref: bool,
         /// C++: non-trivial destructor run at the end of the scope.
@@ -114,6 +117,7 @@ pub fn parse_stmt(v: &Value) -> Result<RawStmt> {
                 Some(e) => Some(parse_expr(e)?),
                 None => None,
             },
+            is_const: get_bool(o, "is_const", ctx)?,
             is_ref: get_bool_or(o, "is_ref", false, ctx)?,
             dtor_symbol: get_opt_str(o, "dtor_symbol", ctx)?,
             is_nrvo: get_bool_or(o, "is_nrvo", false, ctx)?,

@@ -46,6 +46,7 @@
               },
               "value_category": "prvalue"
             },
+            "is_const": false,
             "is_nrvo": false,
             "is_ref": false,
             "kind": "decl_stmt",
@@ -107,6 +108,7 @@
               "value_category": "lvalue",
               "var_id": 1
             },
+            "is_const": false,
             "is_nrvo": false,
             "is_ref": true,
             "kind": "decl_stmt",
@@ -247,6 +249,7 @@
       "params": [
         {
           "dtor_symbol": null,
+          "is_const": false,
           "name": "v",
           "ty": {
             "bits": 32,
@@ -375,6 +378,7 @@
       "params": [
         {
           "dtor_symbol": null,
+          "is_const": false,
           "name": "x",
           "ty": {
             "is_const": false,
@@ -406,6 +410,7 @@
     "fast_math": false,
     "is_cplusplus": true,
     "lang_standard": "c++20",
+    "little_endian": true,
     "pointer_width_bits": 64,
     "signed_overflow": "iso_ub",
     "strict_aliasing": true

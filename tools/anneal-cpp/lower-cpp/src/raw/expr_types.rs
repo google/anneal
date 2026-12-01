@@ -14,6 +14,8 @@ use super::types::RawType;
 pub struct RawExpr {
     pub ty: RawType,
     pub is_lvalue: bool,
+    /// `true` when the expression's base element type is `const`-qualified.
+    pub is_const: bool,
     pub kind: RawExprKind,
 }
 

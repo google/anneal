@@ -26,6 +26,7 @@
               "value_category": "prvalue",
               "value_str": "0"
             },
+            "is_const": false,
             "kind": "decl_stmt",
             "name": "x",
             "ty": {
@@ -67,6 +68,7 @@
               },
               "value_category": "prvalue"
             },
+            "is_const": false,
             "kind": "decl_stmt",
             "name": "q",
             "ty": {
@@ -226,6 +228,7 @@
     "fast_math": false,
     "is_cplusplus": false,
     "lang_standard": "c11",
+    "little_endian": true,
     "pointer_width_bits": 64,
     "signed_overflow": "iso_ub",
     "strict_aliasing": true

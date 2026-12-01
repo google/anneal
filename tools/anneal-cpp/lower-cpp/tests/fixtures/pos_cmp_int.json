@@ -157,6 +157,7 @@
               },
               "value_category": "prvalue"
             },
+            "is_const": false,
             "kind": "decl_stmt",
             "name": "sign",
             "ty": {
@@ -345,6 +346,7 @@
               },
               "value_category": "prvalue"
             },
+            "is_const": false,
             "kind": "decl_stmt",
             "name": "sum",
             "ty": {
@@ -624,6 +626,7 @@
       "is_variadic": false,
       "params": [
         {
+          "is_const": false,
           "name": "a",
           "ty": {
             "bits": 32,
@@ -633,6 +636,7 @@
           }
         },
         {
+          "is_const": false,
           "name": "b",
           "ty": {
             "bits": 32,
@@ -642,6 +646,7 @@
           }
         },
         {
+          "is_const": false,
           "name": "p",
           "ty": {
             "is_const": true,
@@ -657,6 +662,7 @@
           }
         },
         {
+          "is_const": false,
           "name": "q",
           "ty": {
             "is_const": true,
@@ -688,6 +694,7 @@
     "fast_math": false,
     "is_cplusplus": false,
     "lang_standard": "c11",
+    "little_endian": true,
     "pointer_width_bits": 64,
     "signed_overflow": "iso_ub",
     "strict_aliasing": true

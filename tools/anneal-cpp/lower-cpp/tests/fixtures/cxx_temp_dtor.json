@@ -25,9 +25,12 @@
                 "implicit_object": {
                   "cast_kind": "noop",
                   "cast_syntax": "implicit",
+                  "is_const": true,
                   "is_implicit": true,
                   "kind": "cast",
                   "sub": {
+                    "dtor_symbol": "_ZN6LoggerD1Ev",
+                    "is_const": false,
                     "kind": "materialize_temporary",
                     "lifetime_extended": false,
                     "sub": {
@@ -37,6 +40,7 @@
                       "kind": "cast",
                       "sub": {
                         "dtor_symbol": "_ZN6LoggerD1Ev",
+                        "is_const": false,
                         "kind": "bind_temporary",
                         "sub": {
                           "inits": [
@@ -80,6 +84,7 @@
                               "value_category": "prvalue"
                             }
                           ],
+                          "is_const": false,
                           "kind": "init_list",
                           "ty": {
                             "id": "struct.Logger",
@@ -148,6 +153,7 @@
       "params": [
         {
           "dtor_symbol": null,
+          "is_const": false,
           "name": "log",
           "ty": {
             "is_const": false,
@@ -219,6 +225,7 @@
       "method_kind": "method",
       "params": [
         {
+          "is_const": true,
           "is_this": true,
           "name": "this",
           "ty": {
@@ -455,6 +462,7 @@
       "method_kind": "dtor",
       "params": [
         {
+          "is_const": true,
           "is_this": true,
           "name": "this",
           "ty": {
@@ -485,6 +493,7 @@
     "fast_math": false,
     "is_cplusplus": true,
     "lang_standard": "c++20",
+    "little_endian": true,
     "pointer_width_bits": 64,
     "signed_overflow": "iso_ub",
     "strict_aliasing": true
@@ -497,6 +506,7 @@
       "fields": [
         {
           "bit_width": null,
+          "is_const": false,
           "name": "log",
           "offset_bits": 0,
           "ty": {
@@ -513,6 +523,8 @@
           }
         }
       ],
+      "has_address_dependent_ctor": false,
+      "has_mutable": false,
       "has_non_trivial_dtor": true,
       "id": "struct.Logger",
       "is_cxx_record": true,

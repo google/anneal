@@ -107,6 +107,7 @@
       "is_variadic": false,
       "params": [
         {
+          "is_const": false,
           "name": "v",
           "ty": {
             "bits": 32,
@@ -148,6 +149,7 @@
       "is_variadic": false,
       "params": [
         {
+          "is_const": false,
           "name": "c",
           "ty": {
             "is_const": false,
@@ -161,6 +163,7 @@
           }
         },
         {
+          "is_const": false,
           "name": "v",
           "ty": {
             "bits": 32,
@@ -345,6 +348,7 @@
     "fast_math": false,
     "is_cplusplus": false,
     "lang_standard": "c11",
+    "little_endian": true,
     "pointer_width_bits": 64,
     "signed_overflow": "iso_ub",
     "strict_aliasing": true
@@ -355,6 +359,7 @@
       "fields": [
         {
           "bit_width": null,
+          "is_const": false,
           "name": "log",
           "offset_bits": 0,
           "ty": {
@@ -364,6 +369,7 @@
         },
         {
           "bit_width": null,
+          "is_const": false,
           "name": "level",
           "offset_bits": 64,
           "ty": {

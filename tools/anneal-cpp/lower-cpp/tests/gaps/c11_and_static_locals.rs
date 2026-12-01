@@ -86,6 +86,7 @@ pub(super) fn c11_static_const_locals_are_initialized_on_entry() {
     let b = body(&p, "pos_static_const");
     let rounds = local(b, "kRounds");
     let table = local(b, "kTable");
+    assert!(b.locals[rounds].is_const && b.locals[table].is_const);
     let u64_table = Ty::Array(Box::new(Ty::Int(Width::W64, Sign::Unsigned, false)), 4);
     let entry = &b.blocks[0].stmts;
     assert!(matches!(entry[0], Stmt::StorageLive(l) if l == rounds), "{entry:?}");
@@ -108,7 +109,18 @@ pub(super) fn rejects_mutable_static_local() {
 }
 
 pub(super) fn rejects_static_local_without_constant_initializer() {
-    let j = edit_decl("pos_cmp_int", "sign", |d| d["is_static_const"] = true.into());
+    let malformed = edit_decl("pos_cmp_int", "sign", |d| d["is_static_const"] = true.into());
+    assert!(
+        matches!(
+            lower_bundle_json(&malformed, &Options::default()),
+            Err(LowerError::Malformed { .. })
+        ),
+        "expected Malformed for is_static_const without is_const"
+    );
+    let j = edit_decl("pos_cmp_int", "sign", |d| {
+        d["is_static_const"] = true.into();
+        d["is_const"] = true.into();
+    });
     assert_unsupported(lower_bundle_json(&j, &Options::default()), "constant initializer");
 }
 

@@ -1,0 +1,801 @@
+{
+  "functions": [
+    {
+      "abi_witness": {
+        "cc": "c",
+        "param_passing": [
+          {
+            "kind": "direct_ptr"
+          },
+          {
+            "bits": 32,
+            "kind": "direct_int"
+          },
+          {
+            "bits": 32,
+            "kind": "direct_int"
+          }
+        ],
+        "return_passing": {
+          "bits": 32,
+          "kind": "direct_int"
+        }
+      },
+      "body_stmt": {
+        "kind": "compound",
+        "stmts": [
+          {
+            "init": {
+              "kind": "binary_op",
+              "lhs": {
+                "cast_kind": "lvalue_to_rvalue",
+                "is_implicit": true,
+                "kind": "cast",
+                "sub": {
+                  "is_const": true,
+                  "is_param": true,
+                  "kind": "var_ref",
+                  "param_idx": 1,
+                  "ty": {
+                    "bits": 32,
+                    "is_char_like": false,
+                    "kind": "int",
+                    "signed": true
+                  },
+                  "value_category": "lvalue",
+                  "var_id": 1
+                },
+                "ty": {
+                  "bits": 32,
+                  "is_char_like": false,
+                  "kind": "int",
+                  "signed": true
+                },
+                "value_category": "prvalue"
+              },
+              "op": "add",
+              "rhs": {
+                "cast_kind": "lvalue_to_rvalue",
+                "is_implicit": true,
+                "kind": "cast",
+                "sub": {
+                  "base": {
+                    "cast_kind": "lvalue_to_rvalue",
+                    "is_implicit": true,
+                    "kind": "cast",
+                    "sub": {
+                      "is_param": true,
+                      "kind": "var_ref",
+                      "param_idx": 0,
+                      "ty": {
+                        "is_const": true,
+                        "is_restrict": false,
+                        "kind": "ptr",
+                        "may_alias": false,
+                        "pointee": {
+                          "id": "struct.ConstMixed",
+                          "kind": "record"
+                        }
+                      },
+                      "value_category": "lvalue",
+                      "var_id": 0
+                    },
+                    "ty": {
+                      "is_const": true,
+                      "is_restrict": false,
+                      "kind": "ptr",
+                      "may_alias": false,
+                      "pointee": {
+                        "id": "struct.ConstMixed",
+                        "kind": "record"
+                      }
+                    },
+                    "value_category": "prvalue"
+                  },
+                  "field_idx": 0,
+                  "field_name": "ro",
+                  "is_arrow": true,
+                  "is_const": true,
+                  "kind": "member",
+                  "record_id": "struct.ConstMixed",
+                  "ty": {
+                    "bits": 32,
+                    "is_char_like": false,
+                    "kind": "int",
+                    "signed": true
+                  },
+                  "value_category": "lvalue"
+                },
+                "ty": {
+                  "bits": 32,
+                  "is_char_like": false,
+                  "kind": "int",
+                  "signed": true
+                },
+                "value_category": "prvalue"
+              },
+              "ty": {
+                "bits": 32,
+                "is_char_like": false,
+                "kind": "int",
+                "signed": true
+              },
+              "value_category": "prvalue"
+            },
+            "is_const": true,
+            "kind": "decl_stmt",
+            "name": "c_loc",
+            "ty": {
+              "bits": 32,
+              "is_char_like": false,
+              "kind": "int",
+              "signed": true
+            },
+            "var_id": 3
+          },
+          {
+            "init": {
+              "kind": "binary_op",
+              "lhs": {
+                "kind": "binary_op",
+                "lhs": {
+                  "cast_kind": "lvalue_to_rvalue",
+                  "is_implicit": true,
+                  "kind": "cast",
+                  "sub": {
+                    "is_param": true,
+                    "kind": "var_ref",
+                    "param_idx": 2,
+                    "ty": {
+                      "bits": 32,
+                      "is_char_like": false,
+                      "kind": "int",
+                      "signed": true
+                    },
+                    "value_category": "lvalue",
+                    "var_id": 2
+                  },
+                  "ty": {
+                    "bits": 32,
+                    "is_char_like": false,
+                    "kind": "int",
+                    "signed": true
+                  },
+                  "value_category": "prvalue"
+                },
+                "op": "add",
+                "rhs": {
+                  "cast_kind": "lvalue_to_rvalue",
+                  "is_implicit": true,
+                  "kind": "cast",
+                  "sub": {
+                    "base": {
+                      "cast_kind": "lvalue_to_rvalue",
+                      "is_implicit": true,
+                      "kind": "cast",
+                      "sub": {
+                        "is_param": true,
+                        "kind": "var_ref",
+                        "param_idx": 0,
+                        "ty": {
+                          "is_const": true,
+                          "is_restrict": false,
+                          "kind": "ptr",
+                          "may_alias": false,
+                          "pointee": {
+                            "id": "struct.ConstMixed",
+                            "kind": "record"
+                          }
+                        },
+                        "value_category": "lvalue",
+                        "var_id": 0
+                      },
+                      "ty": {
+                        "is_const": true,
+                        "is_restrict": false,
+                        "kind": "ptr",
+                        "may_alias": false,
+                        "pointee": {
+                          "id": "struct.ConstMixed",
+                          "kind": "record"
+                        }
+                      },
+                      "value_category": "prvalue"
+                    },
+                    "field_idx": 1,
+                    "field_name": "rw",
+                    "is_arrow": true,
+                    "is_const": true,
+                    "kind": "member",
+                    "record_id": "struct.ConstMixed",
+                    "ty": {
+                      "bits": 32,
+                      "is_char_like": false,
+                      "kind": "int",
+                      "signed": true
+                    },
+                    "value_category": "lvalue"
+                  },
+                  "ty": {
+                    "bits": 32,
+                    "is_char_like": false,
+                    "kind": "int",
+                    "signed": true
+                  },
+                  "value_category": "prvalue"
+                },
+                "ty": {
+                  "bits": 32,
+                  "is_char_like": false,
+                  "kind": "int",
+                  "signed": true
+                },
+                "value_category": "prvalue"
+              },
+              "op": "add",
+              "rhs": {
+                "cast_kind": "lvalue_to_rvalue",
+                "is_implicit": true,
+                "kind": "cast",
+                "sub": {
+                  "base": {
+                    "cast_kind": "array_to_pointer_decay",
+                    "is_implicit": true,
+                    "kind": "cast",
+                    "sub": {
+                      "base": {
+                        "cast_kind": "lvalue_to_rvalue",
+                        "is_implicit": true,
+                        "kind": "cast",
+                        "sub": {
+                          "is_param": true,
+                          "kind": "var_ref",
+                          "param_idx": 0,
+                          "ty": {
+                            "is_const": true,
+                            "is_restrict": false,
+                            "kind": "ptr",
+                            "may_alias": false,
+                            "pointee": {
+                              "id": "struct.ConstMixed",
+                              "kind": "record"
+                            }
+                          },
+                          "value_category": "lvalue",
+                          "var_id": 0
+                        },
+                        "ty": {
+                          "is_const": true,
+                          "is_restrict": false,
+                          "kind": "ptr",
+                          "may_alias": false,
+                          "pointee": {
+                            "id": "struct.ConstMixed",
+                            "kind": "record"
+                          }
+                        },
+                        "value_category": "prvalue"
+                      },
+                      "field_idx": 2,
+                      "field_name": "ro_arr",
+                      "is_arrow": true,
+                      "is_const": true,
+                      "kind": "member",
+                      "record_id": "struct.ConstMixed",
+                      "ty": {
+                        "elem": {
+                          "bits": 32,
+                          "is_char_like": false,
+                          "kind": "int",
+                          "signed": true
+                        },
+                        "kind": "array",
+                        "len": 2
+                      },
+                      "value_category": "lvalue"
+                    },
+                    "ty": {
+                      "is_const": true,
+                      "is_restrict": false,
+                      "kind": "ptr",
+                      "may_alias": false,
+                      "pointee": {
+                        "bits": 32,
+                        "is_char_like": false,
+                        "kind": "int",
+                        "signed": true
+                      }
+                    },
+                    "value_category": "prvalue"
+                  },
+                  "idx": {
+                    "bits": 32,
+                    "kind": "int_lit",
+                    "signed": true,
+                    "ty": {
+                      "bits": 32,
+                      "is_char_like": false,
+                      "kind": "int",
+                      "signed": true
+                    },
+                    "value_category": "prvalue",
+                    "value_str": "0"
+                  },
+                  "is_const": true,
+                  "kind": "array_subscript",
+                  "ty": {
+                    "bits": 32,
+                    "is_char_like": false,
+                    "kind": "int",
+                    "signed": true
+                  },
+                  "value_category": "lvalue"
+                },
+                "ty": {
+                  "bits": 32,
+                  "is_char_like": false,
+                  "kind": "int",
+                  "signed": true
+                },
+                "value_category": "prvalue"
+              },
+              "ty": {
+                "bits": 32,
+                "is_char_like": false,
+                "kind": "int",
+                "signed": true
+              },
+              "value_category": "prvalue"
+            },
+            "is_const": false,
+            "kind": "decl_stmt",
+            "name": "m_loc",
+            "ty": {
+              "bits": 32,
+              "is_char_like": false,
+              "kind": "int",
+              "signed": true
+            },
+            "var_id": 4
+          },
+          {
+            "init": {
+              "cast_kind": "array_to_pointer_decay",
+              "is_implicit": true,
+              "kind": "cast",
+              "sub": {
+                "init": {
+                  "inits": [
+                    {
+                      "cast_kind": "lvalue_to_rvalue",
+                      "is_implicit": true,
+                      "kind": "cast",
+                      "sub": {
+                        "is_const": true,
+                        "is_param": false,
+                        "kind": "var_ref",
+                        "param_idx": null,
+                        "ty": {
+                          "bits": 32,
+                          "is_char_like": false,
+                          "kind": "int",
+                          "signed": true
+                        },
+                        "value_category": "lvalue",
+                        "var_id": 3
+                      },
+                      "ty": {
+                        "bits": 32,
+                        "is_char_like": false,
+                        "kind": "int",
+                        "signed": true
+                      },
+                      "value_category": "prvalue"
+                    }
+                  ],
+                  "is_const": true,
+                  "kind": "init_list",
+                  "ty": {
+                    "elem": {
+                      "bits": 32,
+                      "is_char_like": false,
+                      "kind": "int",
+                      "signed": true
+                    },
+                    "kind": "array",
+                    "len": 1
+                  },
+                  "value_category": "prvalue"
+                },
+                "is_const": true,
+                "is_file_scope": false,
+                "kind": "compound_literal",
+                "ty": {
+                  "elem": {
+                    "bits": 32,
+                    "is_char_like": false,
+                    "kind": "int",
+                    "signed": true
+                  },
+                  "kind": "array",
+                  "len": 1
+                },
+                "value_category": "lvalue"
+              },
+              "ty": {
+                "is_const": true,
+                "is_restrict": false,
+                "kind": "ptr",
+                "may_alias": false,
+                "pointee": {
+                  "bits": 32,
+                  "is_char_like": false,
+                  "kind": "int",
+                  "signed": true
+                }
+              },
+              "value_category": "prvalue"
+            },
+            "is_const": false,
+            "kind": "decl_stmt",
+            "name": "cl_ro",
+            "ty": {
+              "is_const": true,
+              "is_restrict": false,
+              "kind": "ptr",
+              "may_alias": false,
+              "pointee": {
+                "bits": 32,
+                "is_char_like": false,
+                "kind": "int",
+                "signed": true
+              }
+            },
+            "var_id": 5
+          },
+          {
+            "init": {
+              "cast_kind": "array_to_pointer_decay",
+              "is_implicit": true,
+              "kind": "cast",
+              "sub": {
+                "init": {
+                  "inits": [
+                    {
+                      "cast_kind": "lvalue_to_rvalue",
+                      "is_implicit": true,
+                      "kind": "cast",
+                      "sub": {
+                        "is_param": false,
+                        "kind": "var_ref",
+                        "param_idx": null,
+                        "ty": {
+                          "bits": 32,
+                          "is_char_like": false,
+                          "kind": "int",
+                          "signed": true
+                        },
+                        "value_category": "lvalue",
+                        "var_id": 4
+                      },
+                      "ty": {
+                        "bits": 32,
+                        "is_char_like": false,
+                        "kind": "int",
+                        "signed": true
+                      },
+                      "value_category": "prvalue"
+                    }
+                  ],
+                  "is_const": false,
+                  "kind": "init_list",
+                  "ty": {
+                    "elem": {
+                      "bits": 32,
+                      "is_char_like": false,
+                      "kind": "int",
+                      "signed": true
+                    },
+                    "kind": "array",
+                    "len": 1
+                  },
+                  "value_category": "prvalue"
+                },
+                "is_const": false,
+                "is_file_scope": false,
+                "kind": "compound_literal",
+                "ty": {
+                  "elem": {
+                    "bits": 32,
+                    "is_char_like": false,
+                    "kind": "int",
+                    "signed": true
+                  },
+                  "kind": "array",
+                  "len": 1
+                },
+                "value_category": "lvalue"
+              },
+              "ty": {
+                "is_const": false,
+                "is_restrict": false,
+                "kind": "ptr",
+                "may_alias": false,
+                "pointee": {
+                  "bits": 32,
+                  "is_char_like": false,
+                  "kind": "int",
+                  "signed": true
+                }
+              },
+              "value_category": "prvalue"
+            },
+            "is_const": false,
+            "kind": "decl_stmt",
+            "name": "cl_rw",
+            "ty": {
+              "is_const": false,
+              "is_restrict": false,
+              "kind": "ptr",
+              "may_alias": false,
+              "pointee": {
+                "bits": 32,
+                "is_char_like": false,
+                "kind": "int",
+                "signed": true
+              }
+            },
+            "var_id": 6
+          },
+          {
+            "expr": {
+              "kind": "binary_op",
+              "lhs": {
+                "cast_kind": "lvalue_to_rvalue",
+                "is_implicit": true,
+                "kind": "cast",
+                "sub": {
+                  "is_const": true,
+                  "kind": "unary_op",
+                  "op": "deref",
+                  "sub": {
+                    "cast_kind": "lvalue_to_rvalue",
+                    "is_implicit": true,
+                    "kind": "cast",
+                    "sub": {
+                      "is_param": false,
+                      "kind": "var_ref",
+                      "param_idx": null,
+                      "ty": {
+                        "is_const": true,
+                        "is_restrict": false,
+                        "kind": "ptr",
+                        "may_alias": false,
+                        "pointee": {
+                          "bits": 32,
+                          "is_char_like": false,
+                          "kind": "int",
+                          "signed": true
+                        }
+                      },
+                      "value_category": "lvalue",
+                      "var_id": 5
+                    },
+                    "ty": {
+                      "is_const": true,
+                      "is_restrict": false,
+                      "kind": "ptr",
+                      "may_alias": false,
+                      "pointee": {
+                        "bits": 32,
+                        "is_char_like": false,
+                        "kind": "int",
+                        "signed": true
+                      }
+                    },
+                    "value_category": "prvalue"
+                  },
+                  "ty": {
+                    "bits": 32,
+                    "is_char_like": false,
+                    "kind": "int",
+                    "signed": true
+                  },
+                  "value_category": "lvalue"
+                },
+                "ty": {
+                  "bits": 32,
+                  "is_char_like": false,
+                  "kind": "int",
+                  "signed": true
+                },
+                "value_category": "prvalue"
+              },
+              "op": "add",
+              "rhs": {
+                "cast_kind": "lvalue_to_rvalue",
+                "is_implicit": true,
+                "kind": "cast",
+                "sub": {
+                  "kind": "unary_op",
+                  "op": "deref",
+                  "sub": {
+                    "cast_kind": "lvalue_to_rvalue",
+                    "is_implicit": true,
+                    "kind": "cast",
+                    "sub": {
+                      "is_param": false,
+                      "kind": "var_ref",
+                      "param_idx": null,
+                      "ty": {
+                        "is_const": false,
+                        "is_restrict": false,
+                        "kind": "ptr",
+                        "may_alias": false,
+                        "pointee": {
+                          "bits": 32,
+                          "is_char_like": false,
+                          "kind": "int",
+                          "signed": true
+                        }
+                      },
+                      "value_category": "lvalue",
+                      "var_id": 6
+                    },
+                    "ty": {
+                      "is_const": false,
+                      "is_restrict": false,
+                      "kind": "ptr",
+                      "may_alias": false,
+                      "pointee": {
+                        "bits": 32,
+                        "is_char_like": false,
+                        "kind": "int",
+                        "signed": true
+                      }
+                    },
+                    "value_category": "prvalue"
+                  },
+                  "ty": {
+                    "bits": 32,
+                    "is_char_like": false,
+                    "kind": "int",
+                    "signed": true
+                  },
+                  "value_category": "lvalue"
+                },
+                "ty": {
+                  "bits": 32,
+                  "is_char_like": false,
+                  "kind": "int",
+                  "signed": true
+                },
+                "value_category": "prvalue"
+              },
+              "ty": {
+                "bits": 32,
+                "is_char_like": false,
+                "kind": "int",
+                "signed": true
+              },
+              "value_category": "prvalue"
+            },
+            "kind": "return"
+          }
+        ]
+      },
+      "is_definition": true,
+      "is_extern_c": true,
+      "is_variadic": false,
+      "params": [
+        {
+          "is_const": false,
+          "name": "p",
+          "ty": {
+            "is_const": true,
+            "is_restrict": false,
+            "kind": "ptr",
+            "may_alias": false,
+            "pointee": {
+              "id": "struct.ConstMixed",
+              "kind": "record"
+            }
+          }
+        },
+        {
+          "is_const": true,
+          "name": "c_arg",
+          "ty": {
+            "bits": 32,
+            "is_char_like": false,
+            "kind": "int",
+            "signed": true
+          }
+        },
+        {
+          "is_const": false,
+          "name": "m_arg",
+          "ty": {
+            "bits": 32,
+            "is_char_like": false,
+            "kind": "int",
+            "signed": true
+          }
+        }
+      ],
+      "return_ty": {
+        "bits": 32,
+        "is_char_like": false,
+        "kind": "int",
+        "signed": true
+      },
+      "symbol": "pos_const_objects",
+      "unmangled_name": "pos_const_objects"
+    }
+  ],
+  "lang_policy": {
+    "char_is_signed": true,
+    "exceptions_enabled": false,
+    "fast_math": false,
+    "is_cplusplus": false,
+    "lang_standard": "c11",
+    "little_endian": true,
+    "pointer_width_bits": 64,
+    "signed_overflow": "iso_ub",
+    "strict_aliasing": true
+  },
+  "records": [
+    {
+      "align_bytes": 4,
+      "fields": [
+        {
+          "bit_width": null,
+          "is_const": true,
+          "name": "ro",
+          "offset_bits": 0,
+          "ty": {
+            "bits": 32,
+            "is_char_like": false,
+            "kind": "int",
+            "signed": true
+          }
+        },
+        {
+          "bit_width": null,
+          "is_const": false,
+          "name": "rw",
+          "offset_bits": 32,
+          "ty": {
+            "bits": 32,
+            "is_char_like": false,
+            "kind": "int",
+            "signed": true
+          }
+        },
+        {
+          "bit_width": null,
+          "is_const": true,
+          "name": "ro_arr",
+          "offset_bits": 64,
+          "ty": {
+            "elem": {
+              "bits": 32,
+              "is_char_like": false,
+              "kind": "int",
+              "signed": true
+            },
+            "kind": "array",
+            "len": 2
+          }
+        }
+      ],
+      "id": "struct.ConstMixed",
+      "is_union": false,
+      "name": "ConstMixed",
+      "size_bytes": 16
+    }
+  ],
+  "schema_version": 1,
+  "target_triple": "x86_64-unknown-linux-gnu",
+  "tu_main_file": "pos_const_objects.c"
+}

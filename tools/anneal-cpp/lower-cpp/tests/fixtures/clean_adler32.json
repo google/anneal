@@ -74,6 +74,7 @@
               },
               "value_category": "prvalue"
             },
+            "is_const": false,
             "kind": "decl_stmt",
             "name": "s1",
             "ty": {
@@ -168,6 +169,7 @@
               },
               "value_category": "prvalue"
             },
+            "is_const": false,
             "kind": "decl_stmt",
             "name": "s2",
             "ty": {
@@ -304,6 +306,7 @@
                     },
                     "value_category": "prvalue"
                   },
+                  "is_const": false,
                   "kind": "decl_stmt",
                   "name": "chunk",
                   "ty": {
@@ -420,6 +423,7 @@
                               "is_implicit": true,
                               "kind": "cast",
                               "sub": {
+                                "is_const": true,
                                 "kind": "unary_op",
                                 "op": "deref",
                                 "sub": {
@@ -922,6 +926,7 @@
       "is_variadic": false,
       "params": [
         {
+          "is_const": false,
           "name": "adler",
           "ty": {
             "bits": 32,
@@ -931,6 +936,7 @@
           }
         },
         {
+          "is_const": false,
           "name": "buf",
           "ty": {
             "is_const": true,
@@ -946,6 +952,7 @@
           }
         },
         {
+          "is_const": false,
           "name": "len",
           "ty": {
             "bits": 64,
@@ -971,6 +978,7 @@
     "fast_math": false,
     "is_cplusplus": false,
     "lang_standard": "c11",
+    "little_endian": true,
     "pointer_width_bits": 64,
     "signed_overflow": "iso_ub",
     "strict_aliasing": true

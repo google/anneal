@@ -33,6 +33,7 @@ pub fn parse_bundle(text: &str) -> Result<RawBundle> {
         signed_overflow: get_str(lp, "signed_overflow", "lang_policy")?,
         exceptions_enabled: get_bool(lp, "exceptions_enabled", "lang_policy")?,
         fast_math: get_bool(lp, "fast_math", "lang_policy")?,
+        little_endian: get_bool(lp, "little_endian", "lang_policy")?,
     };
     let mut records = Vec::new();
     for r in get_arr(o, "records", "bundle")? {
@@ -70,6 +71,7 @@ fn parse_record(v: &Value) -> Result<RawRecord> {
             offset_bits: get_u64(fo, "offset_bits", &ctx)?,
             bit_width,
             ty: parse_type(field(fo, "ty", &ctx)?)?,
+            is_const: get_bool(fo, "is_const", &ctx)?,
         });
     }
     let mut base_ids = Vec::new();

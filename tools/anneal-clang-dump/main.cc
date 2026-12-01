@@ -349,6 +349,7 @@ class BundleBuilder {
     P["lang_standard"] = std::move(LangStd);
     P["pointer_width_bits"] = static_cast<int64_t>(
         Ctx.getTargetInfo().getPointerWidth(clang::LangAS::Default));
+    P["little_endian"] = Ctx.getTargetInfo().isLittleEndian();
     P["char_is_signed"] = static_cast<bool>(LO.CharIsSigned);
     P["strict_aliasing"] = !CGO.RelaxedAliasing;
     switch (LO.getSignedOverflowBehavior()) {
@@ -844,6 +845,7 @@ class BundleBuilder {
         F["bit_width"] = nullptr;
       }
       F["ty"] = typeJson(FD->getType());
+      F["is_const"] = Ctx.getBaseElementType(FD->getType()).isConstQualified();
       Fields.push_back(std::move(F));
       ++Idx;
     }
@@ -1014,12 +1016,15 @@ class BundleBuilder {
       PO["name"] = "this";
       PO["ty"] = typeJson(MD->getThisType());
       PO["is_this"] = true;
+      // The implicit `this` pointer slot cannot be reassigned.
+      PO["is_const"] = true;
       Params.push_back(std::move(PO));
     }
     for (const clang::ParmVarDecl *P : FD->parameters()) {
       json::Object PO;
       PO["name"] = P->getName().str();
       PO["ty"] = typeJson(P->getType());
+      PO["is_const"] = Ctx.getBaseElementType(P->getType()).isConstQualified();
       if (Cxx) PO["dtor_symbol"] = dtorSymbolForType(P->getType());
       Params.push_back(std::move(PO));
     }
@@ -1135,17 +1140,24 @@ class BundleBuilder {
     }
   }
 
+  bool hasNonTrivialDtor(clang::QualType QT) {
+    clang::QualType Base = Ctx.getBaseElementType(Ctx.getCanonicalType(QT));
+    const clang::CXXRecordDecl *RD = Base->getAsCXXRecordDecl();
+    return RD != nullptr && RD->hasDefinition() && RD->hasNonTrivialDestructor();
+  }
+
   // A function-local `static` object that can never change: const-qualified
-  // (no `mutable` members), not thread-local, and constant-initialized, so
-  // no initialization guard or dynamic initializer runs. Its value is the
-  // same on every call; the lowerer still requires that its address never
-  // escapes.
+  // (no `mutable` members or non-trivial destructor), not thread-local, and
+  // constant-initialized, so no initialization guard, dynamic initializer, or
+  // exit-time destructor runs. Its value is the same on every call; the
+  // lowerer still requires that its address never escapes.
   bool isReadOnlyStaticLocal(const clang::VarDecl *VD) {
     const clang::Expr *Init = VD->getInit();
     return VD->isStaticLocal() && VD->getTLSKind() == clang::VarDecl::TLS_None &&
            VD->getType().isConstant(Ctx) && !VD->getType().isVolatileQualified() &&
            !VD->getType()->isReferenceType() &&
-           !hasMutableSubobject(VD->getType()) && Init != nullptr &&
+           !hasMutableSubobject(VD->getType()) &&
+           !hasNonTrivialDtor(VD->getType()) && Init != nullptr &&
            Init->isConstantInitializer(Ctx, /*ForRef=*/false);
   }
 
@@ -1198,6 +1210,8 @@ class BundleBuilder {
         O["var_id"] = static_cast<int64_t>(varIdOf(VD));
         O["name"] = VD->getName().str();
         O["ty"] = typeJson(VD->getType());
+        O["is_const"] =
+            Ctx.getBaseElementType(VD->getType()).isConstQualified();
         if (StaticConst) O["is_static_const"] = true;
         if (Cxx) {
           O["is_ref"] = VD->getType()->isReferenceType();
@@ -1403,6 +1417,9 @@ class BundleBuilder {
     O["value_category"] = E->isLValue() ? "lvalue"
                           : E->isXValue() ? "xvalue"
                                           : "prvalue";
+    if (Ctx.getBaseElementType(E->getType()).isConstQualified()) {
+      O["is_const"] = true;
+    }
     return O;
   }
 
@@ -1605,6 +1622,7 @@ class BundleBuilder {
     if (const auto *MT = llvm::dyn_cast<clang::MaterializeTemporaryExpr>(E)) {
       json::Object O = exprBase(E, "materialize_temporary");
       O["sub"] = exprJson(MT->getSubExpr());
+      O["is_const"] = Ctx.getBaseElementType(MT->getType()).isConstQualified();
       O["lifetime_extended"] = MT->getExtendingDecl() != nullptr;
       O["dtor_symbol"] = dtorSymbolForType(MT->getType());
       return json::Value(std::move(O));
@@ -1612,6 +1630,7 @@ class BundleBuilder {
     if (const auto *BT = llvm::dyn_cast<clang::CXXBindTemporaryExpr>(E)) {
       json::Object O = exprBase(E, "bind_temporary");
       O["sub"] = exprJson(BT->getSubExpr());
+      O["is_const"] = Ctx.getBaseElementType(BT->getType()).isConstQualified();
       const clang::CXXDestructorDecl *DD = BT->getTemporary()->getDestructor();
       if (DD != nullptr) {
         PendingCallees.push_back(canonicalFn(DD));
@@ -1624,6 +1643,7 @@ class BundleBuilder {
     if (const auto *CE = llvm::dyn_cast<clang::CXXConstructExpr>(E)) {
       const clang::CXXConstructorDecl *CD = CE->getConstructor();
       json::Object O = exprBase(E, "construct");
+      O["is_const"] = Ctx.getBaseElementType(CE->getType()).isConstQualified();
       O["ctor_symbol"] = symbolOf(CD);
       O["record_id"] = recordIdOf(CD->getParent());
       O["is_trivial"] = CD->isTrivial();
@@ -1929,6 +1949,7 @@ class BundleBuilder {
       // omitted members as `implicit_value_init` and omitted trailing array
       // elements described by `array_filler`.
       json::Object O = exprBase(E, "init_list");
+      O["is_const"] = Ctx.getBaseElementType(ILE->getType()).isConstQualified();
       json::Array Inits;
       for (const clang::Expr *I : ILE->inits()) Inits.push_back(exprJson(I));
       O["inits"] = std::move(Inits);
@@ -1947,6 +1968,7 @@ class BundleBuilder {
       // in C, C11 6.5.2.5p4).
       json::Object O = exprBase(E, "compound_literal");
       O["is_file_scope"] = CLE->isFileScope();
+      O["is_const"] = Ctx.getBaseElementType(CLE->getType()).isConstQualified();
       O["init"] = exprJson(CLE->getInitializer());
       return json::Value(std::move(O));
     }

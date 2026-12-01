@@ -52,6 +52,7 @@
               "construction_kind": "complete",
               "ctor_symbol": "_ZN3BoxIiEC1Ei",
               "is_array_construct": false,
+              "is_const": false,
               "is_copy_or_move": false,
               "is_default": false,
               "is_elidable": false,
@@ -68,6 +69,7 @@
               "value_category": "prvalue",
               "zero_init": false
             },
+            "is_const": false,
             "is_nrvo": false,
             "is_ref": false,
             "kind": "decl_stmt",
@@ -216,6 +218,7 @@
       "params": [
         {
           "dtor_symbol": null,
+          "is_const": false,
           "name": "x",
           "ty": {
             "bits": 32,
@@ -301,6 +304,7 @@
       "method_kind": "ctor",
       "params": [
         {
+          "is_const": true,
           "is_this": true,
           "name": "this",
           "ty": {
@@ -316,6 +320,7 @@
         },
         {
           "dtor_symbol": null,
+          "is_const": false,
           "name": "x",
           "ty": {
             "bits": 32,
@@ -429,6 +434,7 @@
       "params": [
         {
           "dtor_symbol": null,
+          "is_const": false,
           "name": "x",
           "ty": {
             "bits": 32,
@@ -454,6 +460,7 @@
     "fast_math": false,
     "is_cplusplus": true,
     "lang_standard": "c++20",
+    "little_endian": true,
     "pointer_width_bits": 64,
     "signed_overflow": "iso_ub",
     "strict_aliasing": true
@@ -466,6 +473,7 @@
       "fields": [
         {
           "bit_width": null,
+          "is_const": false,
           "name": "v",
           "offset_bits": 0,
           "ty": {
@@ -476,6 +484,8 @@
           }
         }
       ],
+      "has_address_dependent_ctor": false,
+      "has_mutable": false,
       "has_non_trivial_dtor": false,
       "id": "struct.Box<int>",
       "is_cxx_record": true,

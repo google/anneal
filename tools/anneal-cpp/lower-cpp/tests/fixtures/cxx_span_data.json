@@ -93,6 +93,7 @@
               "construction_kind": "complete",
               "ctor_symbol": "_ZN4SpanIKhEC1EPS0_m",
               "is_array_construct": false,
+              "is_const": false,
               "is_copy_or_move": false,
               "is_default": false,
               "is_elidable": false,
@@ -110,6 +111,7 @@
               "value_category": "prvalue",
               "zero_init": false
             },
+            "is_const": false,
             "is_nrvo": false,
             "is_ref": false,
             "kind": "decl_stmt",
@@ -127,6 +129,7 @@
               "implicit_object": {
                 "cast_kind": "noop",
                 "cast_syntax": "implicit",
+                "is_const": true,
                 "is_implicit": true,
                 "kind": "cast",
                 "sub": {
@@ -182,6 +185,7 @@
       "params": [
         {
           "dtor_symbol": null,
+          "is_const": false,
           "name": "p",
           "ty": {
             "is_const": true,
@@ -198,6 +202,7 @@
         },
         {
           "dtor_symbol": null,
+          "is_const": false,
           "name": "n",
           "ty": {
             "bits": 64,
@@ -336,6 +341,7 @@
       "method_kind": "ctor",
       "params": [
         {
+          "is_const": true,
           "is_this": true,
           "name": "this",
           "ty": {
@@ -351,6 +357,7 @@
         },
         {
           "dtor_symbol": null,
+          "is_const": false,
           "name": "p",
           "ty": {
             "is_const": true,
@@ -367,6 +374,7 @@
         },
         {
           "dtor_symbol": null,
+          "is_const": false,
           "name": "n",
           "ty": {
             "bits": 64,
@@ -425,6 +433,7 @@
                 "field_idx": 0,
                 "field_name": "ptr_",
                 "is_arrow": true,
+                "is_const": true,
                 "kind": "member",
                 "record_id": "struct.Span<const unsigned char>",
                 "ty": {
@@ -469,6 +478,7 @@
       "method_kind": "method",
       "params": [
         {
+          "is_const": true,
           "is_this": true,
           "name": "this",
           "ty": {
@@ -508,6 +518,7 @@
     "fast_math": false,
     "is_cplusplus": true,
     "lang_standard": "c++20",
+    "little_endian": true,
     "pointer_width_bits": 64,
     "signed_overflow": "iso_ub",
     "strict_aliasing": true
@@ -520,6 +531,7 @@
       "fields": [
         {
           "bit_width": null,
+          "is_const": false,
           "name": "ptr_",
           "offset_bits": 0,
           "ty": {
@@ -537,6 +549,7 @@
         },
         {
           "bit_width": null,
+          "is_const": false,
           "name": "len_",
           "offset_bits": 64,
           "ty": {
@@ -547,6 +560,8 @@
           }
         }
       ],
+      "has_address_dependent_ctor": false,
+      "has_mutable": false,
       "has_non_trivial_dtor": false,
       "id": "struct.Span<const unsigned char>",
       "is_cxx_record": true,

@@ -72,6 +72,7 @@
       "params": [
         {
           "dtor_symbol": null,
+          "is_const": false,
           "name": "s",
           "ty": {
             "id": "struct.SliceRef<int>",
@@ -98,6 +99,7 @@
     "fast_math": false,
     "is_cplusplus": true,
     "lang_standard": "c++20",
+    "little_endian": true,
     "pointer_width_bits": 64,
     "signed_overflow": "iso_ub",
     "strict_aliasing": true
@@ -110,6 +112,7 @@
       "fields": [
         {
           "bit_width": null,
+          "is_const": false,
           "name": "ptr",
           "offset_bits": 0,
           "ty": {
@@ -127,6 +130,7 @@
         },
         {
           "bit_width": null,
+          "is_const": false,
           "name": "len",
           "offset_bits": 64,
           "ty": {
@@ -137,6 +141,8 @@
           }
         }
       ],
+      "has_address_dependent_ctor": false,
+      "has_mutable": false,
       "has_non_trivial_dtor": false,
       "id": "struct.SliceRef<int>",
       "is_cxx_record": true,

@@ -43,6 +43,22 @@ fn rejects_cplusplus_policy() {
 }
 
 #[test]
+fn rejects_big_endian_and_missing_little_endian() {
+    let big_endian = edit("clean_adler32", |v| v["lang_policy"]["little_endian"] = false.into());
+    assert!(matches!(
+        lower_bundle_json(&big_endian, &Options::default()),
+        Err(LowerError::UnsupportedLangPolicy { .. })
+    ));
+    let missing = edit("clean_adler32", |v| {
+        v["lang_policy"].as_object_mut().unwrap().remove("little_endian");
+    });
+    assert!(matches!(
+        lower_bundle_json(&missing, &Options::default()),
+        Err(LowerError::Schema { .. })
+    ));
+}
+
+#[test]
 fn rejects_wrong_schema_version() {
     let text = edit("clean_adler32", |v| v["schema_version"] = 2.into());
     assert!(matches!(

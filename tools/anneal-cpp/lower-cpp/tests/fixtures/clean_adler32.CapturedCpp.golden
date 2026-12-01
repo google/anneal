@@ -19,6 +19,7 @@ def policy : CppLangPolicy := {
   strictAliasing := true
   signedOverflow := SignedOverflowMode.isoUB
   exceptionsOff := true
+  littleEndian := true
 }
 
 def records : List CppRecordDef := []
@@ -30,23 +31,23 @@ def body_0_clean_adler32_update : CppBody := {
   sig := { abi := CppAbiKind.c, params := [(CppTy.int CppIntWidth.w32 Signedness.unsigned false), (CppTy.ptr (CppTy.int CppIntWidth.w8 Signedness.unsigned true) true false false), (CppTy.int CppIntWidth.w64 Signedness.unsigned false)], ret := (CppTy.int CppIntWidth.w32 Signedness.unsigned false) }
   locals := [
     -- _0: return
-    { ty := (CppTy.int CppIntWidth.w32 Signedness.unsigned false), isParam := false },
+    { ty := (CppTy.int CppIntWidth.w32 Signedness.unsigned false), isParam := false, isConst := false },
     -- _1: adler
-    { ty := (CppTy.int CppIntWidth.w32 Signedness.unsigned false), isParam := true },
+    { ty := (CppTy.int CppIntWidth.w32 Signedness.unsigned false), isParam := true, isConst := false },
     -- _2: buf
-    { ty := (CppTy.ptr (CppTy.int CppIntWidth.w8 Signedness.unsigned true) true false false), isParam := true },
+    { ty := (CppTy.ptr (CppTy.int CppIntWidth.w8 Signedness.unsigned true) true false false), isParam := true, isConst := false },
     -- _3: len
-    { ty := (CppTy.int CppIntWidth.w64 Signedness.unsigned false), isParam := true },
+    { ty := (CppTy.int CppIntWidth.w64 Signedness.unsigned false), isParam := true, isConst := false },
     -- _4: s1
-    { ty := (CppTy.int CppIntWidth.w32 Signedness.unsigned false), isParam := false },
+    { ty := (CppTy.int CppIntWidth.w32 Signedness.unsigned false), isParam := false, isConst := false },
     -- _5: s2
-    { ty := (CppTy.int CppIntWidth.w32 Signedness.unsigned false), isParam := false },
+    { ty := (CppTy.int CppIntWidth.w32 Signedness.unsigned false), isParam := false, isConst := false },
     -- _6: chunk
-    { ty := (CppTy.int CppIntWidth.w64 Signedness.unsigned false), isParam := false },
+    { ty := (CppTy.int CppIntWidth.w64 Signedness.unsigned false), isParam := false, isConst := false },
     -- _7: tmp1
-    { ty := (CppTy.int CppIntWidth.w64 Signedness.unsigned false), isParam := false },
+    { ty := (CppTy.int CppIntWidth.w64 Signedness.unsigned false), isParam := false, isConst := false },
     -- _8: tmp2
-    { ty := (CppTy.ptr (CppTy.int CppIntWidth.w8 Signedness.unsigned true) true false false), isParam := false }
+    { ty := (CppTy.ptr (CppTy.int CppIntWidth.w8 Signedness.unsigned true) true false false), isParam := false, isConst := false }
   ]
   blocks := [
     -- bb0

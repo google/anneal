@@ -89,6 +89,7 @@
       "is_variadic": false,
       "params": [
         {
+          "is_const": false,
           "name": "x",
           "ty": {
             "bits": 32,
@@ -131,6 +132,7 @@
       "is_variadic": false,
       "params": [
         {
+          "is_const": false,
           "name": "a",
           "ty": {
             "bits": 32,
@@ -140,6 +142,7 @@
           }
         },
         {
+          "is_const": false,
           "name": "b",
           "ty": {
             "bits": 32,
@@ -165,6 +168,7 @@
     "fast_math": false,
     "is_cplusplus": false,
     "lang_standard": "c11",
+    "little_endian": true,
     "pointer_width_bits": 64,
     "signed_overflow": "iso_ub",
     "strict_aliasing": true

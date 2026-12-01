@@ -77,6 +77,7 @@ pub struct LangPolicy {
     pub strict_aliasing: bool,
     pub signed_overflow: SignedOverflowMode,
     pub exceptions_off: bool,
+    pub little_endian: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -115,6 +116,7 @@ pub struct FieldDecl {
     pub offset_bits: u64,
     pub bit_width: Option<u64>,
     pub ty: Ty,
+    pub is_const: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
