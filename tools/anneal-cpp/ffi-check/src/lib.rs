@@ -10,11 +10,14 @@
 //! convention, ABI passing, and unwind-safety checker.
 //!
 //! Consumes a `RawCppBundle` (schema v1, emitted by `anneal-clang-dump`)
-//! paired with either:
+//! paired with:
 //! - a compact Rust FFI JSON descriptor (as emitted by a compile-time Rust
 //!   `const { size_of / align_of / offset_of! }` probe),
-//! - raw `rustc -Z print-type-sizes` output, or
-//! - both (cross-verifying the descriptor against compiler-emitted layouts).
+//! - both `--rust-ffi` and raw `rustc -Z print-type-sizes` output
+//!   (cross-verifying the descriptor against compiler-emitted layouts), or
+//! - standalone `rustc -Z print-type-sizes` output (diagnostic layout/padding
+//!   audit that fails closed on unattested `#[repr(C)]`, target policy,
+//!   packedness, and field types).
 //!
 //! Optionally exports a Pass-1 Lean 4 structural parity module pairing
 //! `Trusted.CppAst.CppRecordDef` with `Anneal.RepAlgebra.Geometry`.
@@ -49,12 +52,20 @@ pub use rust_desc::{parse_rust_descriptor_json, RustFfiDescriptor};
 /// `rustc -Z print-type-sizes` text.
 ///
 /// At least one of `rust_ffi_json` or `rust_type_sizes` must be provided.
+/// Passing non-empty `explicit_maps` alongside `rust_ffi_json` fails closed.
 pub fn verify_ffi_inputs(
     cpp_bundle_json: &str,
     rust_ffi_json: Option<&str>,
     rust_type_sizes: Option<&str>,
     explicit_maps: &BTreeMap<String, String>,
 ) -> Result<CheckOutcome, ParseError> {
+    if rust_ffi_json.is_some() && !explicit_maps.is_empty() {
+        return Err(ParseError::Schema(
+            "--map cannot be combined with --rust-ffi; set `cpp_record` \
+             directly in the Rust FFI JSON descriptor"
+                .to_owned(),
+        ));
+    }
     let bundle = parse_cpp_bundle(cpp_bundle_json)?;
     let ts_records = match rust_type_sizes {
         Some(text) => Some(parse_print_type_sizes(text)?),
@@ -72,7 +83,7 @@ pub fn verify_ffi_inputs(
             (desc, Vec::new())
         }
         (None, Some(ts)) => {
-            let desc = descriptor_from_print_type_sizes(&bundle, ts, explicit_maps);
+            let desc = descriptor_from_print_type_sizes(&bundle, ts, explicit_maps)?;
             (desc, Vec::new())
         }
         (None, None) => {
@@ -86,6 +97,7 @@ pub fn verify_ffi_inputs(
     if !cross_diags.is_empty() {
         outcome.report.diagnostics.extend(cross_diags);
         outcome.report.ok = false;
+        outcome.matched_records.clear();
     }
     Ok(outcome)
 }

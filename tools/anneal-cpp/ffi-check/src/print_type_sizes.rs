@@ -6,19 +6,24 @@
 // This file may not be copied, modified, or distributed except according to
 // those terms.
 
-//! Parser for `rustc -Z print-type-sizes` output.
+//! Parser and cross-checker for `rustc -Z print-type-sizes` output.
 //!
 //! Recognizes struct, union, and enum layout blocks emitted by nightly
 //! `rustc -Z print-type-sizes` (including `field`, `padding`, `end padding`,
 //! `discriminant`, and `variant` lines) and validates running field/padding
 //! byte accounting against each type's declared total size.
+//!
+//! Because `rustc -Z print-type-sizes` omits `#[repr(...)]`, target triples,
+//! pointer widths, `c_char` signedness, packed attributes, and field types,
+//! standalone mode never fabricates those facts and fails closed unless paired
+//! with a `--rust-ffi` descriptor.
 
 use std::collections::BTreeMap;
 
 use crate::{
     cpp_bundle::CppBundle,
     report::{Diagnostic, DiagnosticCategory, DiagnosticCode, PaddingKind, ParseError},
-    rust_desc::{RustFfiDescriptor, RustField, RustRecord},
+    rust_desc::{RustFfiDescriptor, RustField, RustRecord, RustType},
 };
 
 /// Kind of Rust type inferred from `rustc -Z print-type-sizes`.
@@ -26,6 +31,10 @@ use crate::{
 pub enum TypeSizeKind {
     Struct,
     Union,
+    /// Single-variant block matching the base type name with `<= 1` field,
+    /// where `rustc -Z print-type-sizes` cannot distinguish a 1-field union
+    /// from a 1-variant enum sharing its type name.
+    SingleVariantOrUnion,
     Enum,
 }
 
@@ -36,6 +45,7 @@ pub struct TypeSizeField {
     pub offset_bytes: u64,
     pub size_bytes: u64,
     pub align_bytes: Option<u64>,
+    pub explicit_offset: Option<u64>,
 }
 
 /// One explicit `padding:` or `end padding:` span emitted by `rustc`.
@@ -59,17 +69,38 @@ pub struct TypeSizeRecord {
 }
 
 impl TypeSizeRecord {
-    /// Returns the unqualified tail of a Rust type path (e.g. `foo::Bar` ->
-    /// `Bar`).
+    /// Returns the unqualified tail of a Rust type path (preserving generic
+    /// arguments, e.g. `foo::GenU<u32>` -> `GenU<u32>`).
     pub fn short_name(&self) -> &str {
-        self.name.rsplit("::").next().unwrap_or(self.name.as_str())
+        short_name_preserving_generics(&self.name)
+    }
+
+    /// Returns the unqualified base identifier without generic arguments
+    /// (e.g. `foo::GenU<bar::T>` -> `GenU`).
+    pub fn base_short_name(&self) -> &str {
+        base_short_name(&self.name)
+    }
+}
+
+fn base_short_name(full: &str) -> &str {
+    let without_generics = full.split('<').next().unwrap_or(full);
+    without_generics.rsplit("::").next().unwrap_or(without_generics)
+}
+
+fn short_name_preserving_generics(full: &str) -> &str {
+    let prefix_end = full.find('<').unwrap_or(full.len());
+    let prefix = &full[..prefix_end];
+    match prefix.rfind("::") {
+        Some(idx) => &full[idx + 2..],
+        None => full,
     }
 }
 
 /// Parses `rustc -Z print-type-sizes` stdout into structured layout records.
 ///
 /// Non-`print-type-size` lines (such as compiler warnings or blank lines) are
-/// ignored, while any malformed `print-type-size` line fails closed.
+/// ignored, while empty inputs or malformed `print-type-size` lines fail
+/// closed.
 pub fn parse_print_type_sizes(text: &str) -> Result<Vec<TypeSizeRecord>, ParseError> {
     let mut records = Vec::new();
     let mut cur: Option<Builder> = None;
@@ -93,7 +124,13 @@ pub fn parse_print_type_sizes(text: &str) -> Result<Vec<TypeSizeRecord>, ParseEr
         })?;
         if let Some(after_field) = body.strip_prefix("field") {
             let f = parse_field_line(after_field.trim(), b.cursor, line_no)?;
-            if !b.in_union && b.discriminant_bytes.is_none() {
+            if b.in_variant {
+                b.variant_field_count += 1;
+                if b.variant_field_count > 1 && f.explicit_offset == Some(0) {
+                    b.has_overlapping_zero_field = true;
+                }
+            }
+            if !b.has_overlapping_zero_field && b.discriminant_bytes.is_none() {
                 b.cursor = f.offset_bytes.checked_add(f.size_bytes).ok_or_else(|| {
                     ParseError::TypeSizes(format!(
                         "line {line_no}: byte offset overflow in `{}`",
@@ -132,15 +169,16 @@ pub fn parse_print_type_sizes(text: &str) -> Result<Vec<TypeSizeRecord>, ParseEr
         } else if let Some(after_disc) = body.strip_prefix("discriminant:") {
             let n = parse_bytes_token(after_disc.trim(), line_no)?;
             b.discriminant_bytes = Some(n);
-            b.in_union = false;
         } else if let Some(after_var) = body.strip_prefix("variant") {
             let vname = parse_backtick_name(after_var.trim(), line_no)?;
             b.variant_count += 1;
-            let short = b.name.rsplit("::").next().unwrap_or(b.name.as_str());
-            b.in_union = b.discriminant_bytes.is_none() && b.variant_count == 1 && vname == short;
+            b.in_variant = true;
+            b.variant_field_count = 0;
+            if b.variant_count == 1 {
+                b.first_variant_name = Some(vname);
+            }
             b.cursor = 0;
         } else if body.starts_with("local ") || body.starts_with("upvar ") {
-            // Closure / coroutine metadata lines are not FFI fields.
             continue;
         } else {
             return Err(ParseError::TypeSizes(format!(
@@ -151,6 +189,11 @@ pub fn parse_print_type_sizes(text: &str) -> Result<Vec<TypeSizeRecord>, ParseEr
     if let Some(last) = cur.take() {
         records.push(last.finish()?);
     }
+    if records.is_empty() {
+        return Err(ParseError::TypeSizes(
+            "no `print-type-size` records found in input".to_owned(),
+        ));
+    }
     Ok(records)
 }
 
@@ -160,7 +203,10 @@ struct Builder {
     align_bytes: u64,
     discriminant_bytes: Option<u64>,
     variant_count: usize,
-    in_union: bool,
+    first_variant_name: Option<String>,
+    in_variant: bool,
+    variant_field_count: usize,
+    has_overlapping_zero_field: bool,
     cursor: u64,
     fields: Vec<TypeSizeField>,
     padding: Vec<TypeSizePadding>,
@@ -170,8 +216,23 @@ impl Builder {
     fn finish(self) -> Result<TypeSizeRecord, ParseError> {
         let kind = if self.discriminant_bytes.is_some() || self.variant_count > 1 {
             TypeSizeKind::Enum
-        } else if self.in_union {
-            TypeSizeKind::Union
+        } else if self.variant_count == 1 {
+            let base = base_short_name(&self.name);
+            let name_matches = self.first_variant_name.as_deref() == Some(base);
+            if !name_matches {
+                TypeSizeKind::Enum
+            } else if self.fields.len() >= 2 && self.has_overlapping_zero_field {
+                TypeSizeKind::Union
+            } else if self.fields.len() >= 2 {
+                // Sequential fields inside a single variant belong to a
+                // single-variant enum rather than a union.
+                TypeSizeKind::Enum
+            } else {
+                // `<= 1` field: `rustc -Z print-type-sizes` uses identical
+                // syntax for a 1-field union and a 1-variant enum sharing its
+                // type name.
+                TypeSizeKind::SingleVariantOrUnion
+            }
         } else {
             TypeSizeKind::Struct
         };
@@ -219,7 +280,10 @@ fn parse_type_header(s: &str, line_no: usize) -> Result<Builder, ParseError> {
         align_bytes,
         discriminant_bytes: None,
         variant_count: 0,
-        in_union: false,
+        first_variant_name: None,
+        in_variant: false,
+        variant_field_count: 0,
+        has_overlapping_zero_field: false,
         cursor: 0,
         fields: Vec::new(),
         padding: Vec::new(),
@@ -258,10 +322,13 @@ fn parse_field_line(
         .ok_or_else(|| ParseError::TypeSizes(format!("line {line_no}: missing field size")))?;
     let size_bytes = parse_bytes_token(size_part, line_no)?;
     let mut offset_bytes = default_offset;
+    let mut explicit_offset = None;
     let mut align_bytes = None;
     for part in parts {
         if let Some(off) = part.strip_prefix("offset:") {
-            offset_bytes = parse_bytes_token(off.trim(), line_no)?;
+            let parsed = parse_bytes_token(off.trim(), line_no)?;
+            offset_bytes = parsed;
+            explicit_offset = Some(parsed);
         } else if let Some(al) = part.strip_prefix("alignment:") {
             align_bytes = Some(parse_bytes_token(al.trim(), line_no)?);
         } else if !part.is_empty() {
@@ -270,7 +337,7 @@ fn parse_field_line(
             )));
         }
     }
-    Ok(TypeSizeField { name, offset_bytes, size_bytes, align_bytes })
+    Ok(TypeSizeField { name, offset_bytes, size_bytes, align_bytes, explicit_offset })
 }
 
 fn parse_bytes_token(s: &str, line_no: usize) -> Result<u64, ParseError> {
@@ -282,18 +349,80 @@ fn parse_bytes_token(s: &str, line_no: usize) -> Result<u64, ParseError> {
         .map_err(|_| ParseError::TypeSizes(format!("line {line_no}: invalid byte count `{num}`")))
 }
 
-/// Cross-verifies every record in a `RustFfiDescriptor` against real
-/// `rustc -Z print-type-sizes` output when a matching type entry is present.
+enum LookupResult<'a> {
+    Found(&'a TypeSizeRecord),
+    Missing,
+    Ambiguous(Vec<&'a str>),
+}
+
+fn lookup_type_size_record<'a>(
+    ts_records: &'a [TypeSizeRecord],
+    rust_name: &str,
+) -> LookupResult<'a> {
+    let exact: Vec<&TypeSizeRecord> = ts_records.iter().filter(|r| r.name == rust_name).collect();
+    if exact.len() == 1 {
+        return LookupResult::Found(exact[0]);
+    }
+    if exact.len() > 1 {
+        return LookupResult::Ambiguous(exact.iter().map(|r| r.name.as_str()).collect());
+    }
+    let short: Vec<&TypeSizeRecord> =
+        ts_records.iter().filter(|r| r.short_name() == rust_name).collect();
+    match short.as_slice() {
+        [only] => LookupResult::Found(only),
+        [] => LookupResult::Missing,
+        many => LookupResult::Ambiguous(many.iter().map(|r| r.name.as_str()).collect()),
+    }
+}
+
+/// Cross-verifies every record and enum in a `RustFfiDescriptor` against real
+/// `rustc -Z print-type-sizes` output, failing closed on missing, ambiguous,
+/// or disagreeing entries.
 pub fn cross_check_print_type_sizes(
     desc: &RustFfiDescriptor,
     ts_records: &[TypeSizeRecord],
 ) -> Vec<Diagnostic> {
     let mut diags = Vec::new();
     for rec in &desc.records {
-        let Some(ts) = find_type_size_record(ts_records, &rec.rust_name) else {
-            continue;
-        };
         let subject = format!("record:{} (print-type-sizes)", rec.rust_name);
+        let ts = match lookup_type_size_record(ts_records, &rec.rust_name) {
+            LookupResult::Found(r) => r,
+            LookupResult::Missing => {
+                diags.push(Diagnostic {
+                    code: DiagnosticCode::PrintTypeSizesMismatch,
+                    category: DiagnosticCategory::CrossCheck,
+                    subject,
+                    message: format!(
+                        "descriptor record `{}` is missing from rustc \
+                         print-type-sizes output",
+                        rec.rust_name
+                    ),
+                    remediation: "ensure the type is monomorphized/used in \
+                                  the `rustc -Z print-type-sizes` run or use \
+                                  its full type path"
+                        .to_owned(),
+                });
+                continue;
+            }
+            LookupResult::Ambiguous(names) => {
+                diags.push(Diagnostic {
+                    code: DiagnosticCode::PrintTypeSizesMismatch,
+                    category: DiagnosticCategory::CrossCheck,
+                    subject,
+                    message: format!(
+                        "descriptor record `{}` ambiguously matches multiple \
+                         print-type-sizes entries: {}",
+                        rec.rust_name,
+                        names.join(", ")
+                    ),
+                    remediation: "use the fully qualified Rust type path in \
+                                  `rust_name`"
+                        .to_owned(),
+                });
+                continue;
+            }
+        };
+
         if ts.size_bytes != rec.size_bytes {
             diags.push(Diagnostic {
                 code: DiagnosticCode::PrintTypeSizesMismatch,
@@ -324,14 +453,20 @@ pub fn cross_check_print_type_sizes(
                     .to_owned(),
             });
         }
-        let ts_is_union = ts.kind == TypeSizeKind::Union;
-        if ts_is_union != rec.is_union {
+        let kind_ok = match rec.is_union {
+            Some(true) => {
+                matches!(ts.kind, TypeSizeKind::Union | TypeSizeKind::SingleVariantOrUnion)
+            }
+            Some(false) => ts.kind == TypeSizeKind::Struct,
+            None => false,
+        };
+        if !kind_ok {
             diags.push(Diagnostic {
                 code: DiagnosticCode::PrintTypeSizesMismatch,
                 category: DiagnosticCategory::CrossCheck,
                 subject: subject.clone(),
                 message: format!(
-                    "descriptor is_union ({}) disagrees with rustc \
+                    "descriptor is_union ({:?}) disagrees with rustc \
                      print-type-sizes ({:?})",
                     rec.is_union, ts.kind
                 ),
@@ -340,32 +475,91 @@ pub fn cross_check_print_type_sizes(
                     .to_owned(),
             });
         }
+
+        if ts.fields.len() != rec.fields.len() {
+            diags.push(Diagnostic {
+                code: DiagnosticCode::PrintTypeSizesMismatch,
+                category: DiagnosticCategory::CrossCheck,
+                subject: subject.clone(),
+                message: format!(
+                    "descriptor field count ({}) disagrees with rustc \
+                     print-type-sizes ({})",
+                    rec.fields.len(),
+                    ts.fields.len()
+                ),
+                remediation: "list every Rust struct/union field (including \
+                              explicit padding fields) in the descriptor"
+                    .to_owned(),
+            });
+        }
+
         for rf in &rec.fields {
-            if let Some(tf) = ts.fields.iter().find(|f| f.name == rf.name) {
-                let ts_off_bits = tf.offset_bytes.saturating_mul(8);
-                if ts_off_bits != rf.offset_bits {
+            let fsub = format!("{subject}.{}", rf.name);
+            let Some(tf) = ts.fields.iter().find(|f| f.name == rf.name) else {
+                diags.push(Diagnostic {
+                    code: DiagnosticCode::PrintTypeSizesMismatch,
+                    category: DiagnosticCategory::CrossCheck,
+                    subject: fsub,
+                    message: format!(
+                        "descriptor field `{}` is absent from rustc \
+                         print-type-sizes output",
+                        rf.name
+                    ),
+                    remediation: "synchronize field names with the Rust type \
+                                  definition"
+                        .to_owned(),
+                });
+                continue;
+            };
+            let ts_off_bits = tf.offset_bytes.saturating_mul(8);
+            if ts_off_bits != rf.offset_bits {
+                diags.push(Diagnostic {
+                    code: DiagnosticCode::PrintTypeSizesMismatch,
+                    category: DiagnosticCategory::CrossCheck,
+                    subject: fsub.clone(),
+                    message: format!(
+                        "descriptor offset_bits ({}) disagrees with rustc \
+                         print-type-sizes ({ts_off_bits})",
+                        rf.offset_bits
+                    ),
+                    remediation: "regenerate field offsets using \
+                                  `core::mem::offset_of!`"
+                        .to_owned(),
+                });
+            }
+            let expected_size = rf.size_bytes.or_else(|| {
+                rf.ty.as_ref().and_then(|t| match t {
+                    RustType::MaybeUninitBytes { len } => Some(*len),
+                    _ => None,
+                })
+            });
+            if let Some(rsz) = expected_size {
+                if rsz != tf.size_bytes {
                     diags.push(Diagnostic {
                         code: DiagnosticCode::PrintTypeSizesMismatch,
                         category: DiagnosticCategory::CrossCheck,
-                        subject: format!("{subject}.{}", rf.name),
+                        subject: fsub,
                         message: format!(
-                            "descriptor offset_bits ({}) disagrees with rustc \
-                             print-type-sizes ({ts_off_bits})",
-                            rf.offset_bits
+                            "descriptor size_bytes ({rsz}) disagrees with \
+                             rustc print-type-sizes ({})",
+                            tf.size_bytes
                         ),
-                        remediation: "regenerate field offsets using \
-                                      `core::mem::offset_of!`"
+                        remediation: "regenerate field sizes from the target \
+                                      compiler"
                             .to_owned(),
                     });
                 }
             }
         }
+
         // Any implicit `padding:` or `end padding:` emitted by rustc must be
         // explicitly accounted for in `unread_padding_ranges`.
         for pad in &ts.padding {
-            let covered = (pad.start_byte..pad.end_byte).all(|b| {
-                rec.unread_padding_ranges.iter().any(|r| b >= r.start_byte && b < r.end_byte)
-            });
+            let covered = is_range_covered_by_unread(
+                pad.start_byte,
+                pad.end_byte,
+                &rec.unread_padding_ranges,
+            );
             if !covered {
                 let code = match pad.kind {
                     PaddingKind::Interior => DiagnosticCode::InteriorPaddingExposed,
@@ -388,29 +582,130 @@ pub fn cross_check_print_type_sizes(
             }
         }
     }
+
+    for en in &desc.enums {
+        let subject = format!("enum:{} (print-type-sizes)", en.rust_name);
+        let ts = match lookup_type_size_record(ts_records, &en.rust_name) {
+            LookupResult::Found(r) => r,
+            LookupResult::Missing => {
+                diags.push(Diagnostic {
+                    code: DiagnosticCode::PrintTypeSizesMismatch,
+                    category: DiagnosticCategory::CrossCheck,
+                    subject,
+                    message: format!(
+                        "descriptor enum `{}` is missing from rustc \
+                         print-type-sizes output",
+                        en.rust_name
+                    ),
+                    remediation: "ensure the enum appears in the \
+                                  `rustc -Z print-type-sizes` output"
+                        .to_owned(),
+                });
+                continue;
+            }
+            LookupResult::Ambiguous(names) => {
+                diags.push(Diagnostic {
+                    code: DiagnosticCode::PrintTypeSizesMismatch,
+                    category: DiagnosticCategory::CrossCheck,
+                    subject,
+                    message: format!(
+                        "descriptor enum `{}` ambiguously matches: {}",
+                        en.rust_name,
+                        names.join(", ")
+                    ),
+                    remediation: "use the fully qualified Rust enum path".to_owned(),
+                });
+                continue;
+            }
+        };
+        if ts.kind != TypeSizeKind::Enum {
+            diags.push(Diagnostic {
+                code: DiagnosticCode::PrintTypeSizesMismatch,
+                category: DiagnosticCategory::CrossCheck,
+                subject: subject.clone(),
+                message: format!(
+                    "descriptor enum `{}` has rustc print-type-sizes kind \
+                     {:?} (expected Enum)",
+                    en.rust_name, ts.kind
+                ),
+                remediation: "verify the Rust type is an enum".to_owned(),
+            });
+        }
+        let expected_bytes = en.repr_bits / 8;
+        if ts.size_bytes != expected_bytes
+            || ts.discriminant_bytes.is_some_and(|d| d != expected_bytes)
+        {
+            diags.push(Diagnostic {
+                code: DiagnosticCode::PrintTypeSizesMismatch,
+                category: DiagnosticCategory::CrossCheck,
+                subject,
+                message: format!(
+                    "descriptor enum `{}` repr_bits ({}) disagrees with rustc \
+                     print-type-sizes (size={}, discriminant={:?})",
+                    en.rust_name, en.repr_bits, ts.size_bytes, ts.discriminant_bytes
+                ),
+                remediation: "match `repr_bits` to the Rust `#[repr(...)]` \
+                              discriminant width"
+                    .to_owned(),
+            });
+        }
+    }
     diags
 }
 
-fn find_type_size_record<'a>(
-    ts_records: &'a [TypeSizeRecord],
-    rust_name: &str,
-) -> Option<&'a TypeSizeRecord> {
-    ts_records
+fn is_range_covered_by_unread(
+    start: u64,
+    end: u64,
+    ranges: &[crate::rust_desc::ByteRange],
+) -> bool {
+    let mut intervals: Vec<(u64, u64)> = ranges
         .iter()
-        .find(|r| r.name == rust_name)
-        .or_else(|| ts_records.iter().find(|r| r.short_name() == rust_name))
+        .filter_map(|r| {
+            let s = r.start_byte.max(start);
+            let e = r.end_byte.min(end);
+            (s < e).then_some((s, e))
+        })
+        .collect();
+    intervals.sort_unstable();
+    let mut cur = start;
+    for (s, e) in intervals {
+        if s > cur {
+            return false;
+        }
+        cur = cur.max(e);
+        if cur >= end {
+            return true;
+        }
+    }
+    cur >= end
 }
 
-/// Builds a standalone `RustFfiDescriptor` from `rustc -Z print-type-sizes`
-/// records paired against a `CppBundle`.
+/// Builds a diagnostic-only `RustFfiDescriptor` from standalone
+/// `rustc -Z print-type-sizes` records paired against a `CppBundle`.
 ///
-/// `explicit_maps` maps `rust_name -> cpp_record_id_or_name`. Unmapped records
-/// match by exact C/C++ record `name` or `struct.<name>` / `union.<name>`.
+/// Fails closed if any `--map` entry is unmatched or if zero C/C++ records
+/// match. Target policy, `#[repr(C)]`, `is_packed`, and field types are left
+/// unattested (`None` / `"unattested(print-type-sizes)"`) so the checker
+/// surfaces every layout/padding mismatch without ever fabricating compliance.
 pub fn descriptor_from_print_type_sizes(
     bundle: &CppBundle,
     ts_records: &[TypeSizeRecord],
     explicit_maps: &BTreeMap<String, String>,
-) -> RustFfiDescriptor {
+) -> Result<RustFfiDescriptor, ParseError> {
+    for rust_key in explicit_maps.keys() {
+        let matched = ts_records.iter().any(|ts| {
+            ts.name == *rust_key
+                || ts.short_name() == rust_key.as_str()
+                || ts.base_short_name() == rust_key.as_str()
+        });
+        if !matched {
+            return Err(ParseError::TypeSizes(format!(
+                "--map entry `{rust_key}` did not match any record in \
+                 print-type-sizes input"
+            )));
+        }
+    }
+
     let mut records = Vec::new();
     for ts in ts_records {
         if ts.kind == TypeSizeKind::Enum {
@@ -419,26 +714,35 @@ pub fn descriptor_from_print_type_sizes(
         let cpp_match = explicit_maps
             .get(&ts.name)
             .or_else(|| explicit_maps.get(ts.short_name()))
+            .or_else(|| explicit_maps.get(ts.base_short_name()))
             .cloned()
             .or_else(|| {
-                let short = ts.short_name();
-                bundle
+                let short = ts.base_short_name();
+                let hits: Vec<&str> = bundle
                     .records
                     .iter()
-                    .find(|cr| {
+                    .filter(|cr| {
                         cr.name == short
                             || cr.id == short
                             || cr.id == format!("struct.{short}")
                             || cr.id == format!("union.{short}")
                     })
-                    .map(|cr| cr.id.clone())
+                    .map(|cr| cr.id.as_str())
+                    .collect();
+                if hits.len() == 1 {
+                    Some(hits[0].to_owned())
+                } else {
+                    None
+                }
             });
         let Some(cpp_record) = cpp_match else {
             continue;
         };
-        let is_packed = ts.kind == TypeSizeKind::Struct
-            && ts.align_bytes == 1
-            && ts.fields.iter().any(|f| f.size_bytes > 1);
+        let is_union = match ts.kind {
+            TypeSizeKind::Struct => Some(false),
+            TypeSizeKind::Union => Some(true),
+            TypeSizeKind::SingleVariantOrUnion | TypeSizeKind::Enum => None,
+        };
         let fields = ts
             .fields
             .iter()
@@ -453,22 +757,27 @@ pub fn descriptor_from_print_type_sizes(
         records.push(RustRecord {
             rust_name: ts.name.clone(),
             cpp_record,
-            repr: "C".to_owned(),
-            is_packed,
-            is_union: ts.kind == TypeSizeKind::Union,
+            repr: "unattested(print-type-sizes)".to_owned(),
+            is_packed: None,
+            is_union,
             size_bytes: ts.size_bytes,
             align_bytes: ts.align_bytes,
             fields,
             unread_padding_ranges: Vec::new(),
         });
     }
-    RustFfiDescriptor {
-        target_triple: bundle.target_triple.clone(),
-        pointer_width_bits: bundle.lang_policy.pointer_width_bits,
-        c_char_is_signed: bundle.lang_policy.char_is_signed,
+    if records.is_empty() {
+        return Err(ParseError::TypeSizes(
+            "standalone print-type-sizes matched zero records in RawCppBundle".to_owned(),
+        ));
+    }
+    Ok(RustFfiDescriptor {
+        target_triple: None,
+        pointer_width_bits: None,
+        c_char_is_signed: None,
         c_long_bits: None,
         records,
         enums: Vec::new(),
         functions: Vec::new(),
-    }
+    })
 }

@@ -53,6 +53,10 @@ pub struct CppField {
     pub offset_bits: u64,
     pub bit_width: Option<u64>,
     pub ty: CppType,
+    /// Optional member `const`-qualification (`fields[].is_const`). `None`
+    /// when omitted by older schema v1 bundles; `--emit-lean` fails closed
+    /// unless explicitly present.
+    pub is_const: Option<bool>,
 }
 
 /// Direct C++ base subobject (`recordJson`).
@@ -212,6 +216,7 @@ fn parse_record(v: &Value) -> Result<CppRecord, ParseError> {
             offset_bits: req_u64(fo, "offset_bits", &ctx)?,
             bit_width,
             ty: parse_cpp_type(req_field(fo, "ty", &ctx)?)?,
+            is_const: opt_bool(fo, "is_const", &ctx)?,
         });
     }
 

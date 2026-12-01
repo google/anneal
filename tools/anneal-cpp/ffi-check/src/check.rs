@@ -23,10 +23,12 @@ use crate::{
 };
 
 /// Result of verifying a `CppBundle` against a `RustFfiDescriptor`, together
-/// with matched record pairs for optional Lean parity emission.
+/// with clean verified record pairs for optional Lean parity emission.
 #[derive(Debug, Clone)]
 pub struct CheckOutcome {
     pub report: CheckReport,
+    /// Only records that passed every layout, type, and padding check with
+    /// zero diagnostics are included here.
     pub matched_records: Vec<MatchedRecord>,
 }
 
@@ -52,7 +54,6 @@ struct Checker<'a> {
     bundle: &'a CppBundle,
     rust: &'a RustFfiDescriptor,
     cpp_records_by_id: BTreeMap<&'a str, &'a CppRecord>,
-    rust_records_by_name: BTreeMap<&'a str, &'a RustRecord>,
     cpp_fns_by_sym: BTreeMap<&'a str, &'a CppFunction>,
     matched_records: Vec<MatchedRecord>,
     padding_regions: Vec<PaddingRegionReport>,
@@ -62,13 +63,11 @@ struct Checker<'a> {
 impl<'a> Checker<'a> {
     fn new(bundle: &'a CppBundle, rust: &'a RustFfiDescriptor) -> Self {
         let cpp_records_by_id = bundle.records.iter().map(|r| (r.id.as_str(), r)).collect();
-        let rust_records_by_name = rust.records.iter().map(|r| (r.rust_name.as_str(), r)).collect();
         let cpp_fns_by_sym = bundle.functions.iter().map(|f| (f.symbol.as_str(), f)).collect();
         Self {
             bundle,
             rust,
             cpp_records_by_id,
-            rust_records_by_name,
             cpp_fns_by_sym,
             matched_records: Vec::new(),
             padding_regions: Vec::new(),
@@ -78,6 +77,7 @@ impl<'a> Checker<'a> {
 
     fn finish(self) -> CheckOutcome {
         let ok = self.diagnostics.is_empty();
+        let matched_records = if ok { self.matched_records } else { Vec::new() };
         let report = CheckReport {
             schema_version: 1,
             ok,
@@ -88,7 +88,7 @@ impl<'a> Checker<'a> {
             padding_regions: self.padding_regions,
             diagnostics: self.diagnostics,
         };
-        CheckOutcome { report, matched_records: self.matched_records }
+        CheckOutcome { report, matched_records }
     }
 
     fn push(
@@ -113,44 +113,78 @@ impl<'a> Checker<'a> {
     // ---------------------------------------------------------------------
 
     fn check_target_policy(&mut self) {
-        if self.bundle.target_triple != self.rust.target_triple {
-            self.push(
+        match &self.rust.target_triple {
+            None => self.push(
+                DiagnosticCode::MissingAbiField,
+                DiagnosticCategory::TargetPolicy,
+                "target",
+                "Rust target_triple is unattested (rustc -Z print-type-sizes \
+                 does not emit target triples)",
+                "supply a `--rust-ffi` JSON descriptor with `target_triple`",
+            ),
+            Some(rt) if *rt != self.bundle.target_triple => self.push(
                 DiagnosticCode::TargetTripleMismatch,
                 DiagnosticCategory::TargetPolicy,
                 "target",
                 format!(
-                    "C/C++ target_triple `{}` != Rust target_triple `{}`",
-                    self.bundle.target_triple, self.rust.target_triple
+                    "C/C++ target_triple `{}` != Rust target_triple `{rt}`",
+                    self.bundle.target_triple
                 ),
                 "compile both C/C++ and Rust for the exact same target triple",
-            );
+            ),
+            Some(_) => {}
         }
-        if self.bundle.lang_policy.pointer_width_bits != self.rust.pointer_width_bits {
-            self.push(
-                DiagnosticCode::PointerWidthMismatch,
+
+        match self.rust.pointer_width_bits {
+            None => self.push(
+                DiagnosticCode::MissingAbiField,
                 DiagnosticCategory::TargetPolicy,
                 "target.pointer_width",
-                format!(
-                    "C/C++ pointer_width_bits ({}) != Rust pointer_width_bits \
-                     ({})",
-                    self.bundle.lang_policy.pointer_width_bits, self.rust.pointer_width_bits
-                ),
-                "match pointer widths across both toolchains",
-            );
+                "Rust pointer_width_bits is unattested",
+                "supply a `--rust-ffi` JSON descriptor with \
+                 `pointer_width_bits`",
+            ),
+            Some(rw) if rw != self.bundle.lang_policy.pointer_width_bits => {
+                self.push(
+                    DiagnosticCode::PointerWidthMismatch,
+                    DiagnosticCategory::TargetPolicy,
+                    "target.pointer_width",
+                    format!(
+                        "C/C++ pointer_width_bits ({}) != Rust \
+                         pointer_width_bits ({rw})",
+                        self.bundle.lang_policy.pointer_width_bits
+                    ),
+                    "match pointer widths across both toolchains",
+                );
+            }
+            Some(_) => {}
         }
-        if self.bundle.lang_policy.char_is_signed != self.rust.c_char_is_signed {
-            self.push(
-                DiagnosticCode::CCharSignednessMismatch,
+
+        match self.rust.c_char_is_signed {
+            None => self.push(
+                DiagnosticCode::MissingAbiField,
                 DiagnosticCategory::ScalarAndEnum,
                 "target.c_char",
-                format!(
-                    "C/C++ char_is_signed ({}) != Rust c_char_is_signed ({})",
-                    self.bundle.lang_policy.char_is_signed, self.rust.c_char_is_signed
-                ),
-                "use `core::ffi::c_char` compiled for the same target or \
-                 explicit `i8`/`u8` matching `signed char`/`unsigned char`",
-            );
+                "Rust c_char_is_signed is unattested",
+                "supply a `--rust-ffi` JSON descriptor with `c_char_is_signed`",
+            ),
+            Some(rs) if rs != self.bundle.lang_policy.char_is_signed => {
+                self.push(
+                    DiagnosticCode::CCharSignednessMismatch,
+                    DiagnosticCategory::ScalarAndEnum,
+                    "target.c_char",
+                    format!(
+                        "C/C++ char_is_signed ({}) != Rust c_char_is_signed \
+                         ({rs})",
+                        self.bundle.lang_policy.char_is_signed
+                    ),
+                    "use `core::ffi::c_char` compiled for the same target or \
+                     explicit `i8`/`u8` matching `signed char`/`unsigned char`",
+                );
+            }
+            Some(_) => {}
         }
+
         if let Some(expected_long) = inferred_target_c_long_bits(&self.bundle.target_triple) {
             if let Some(rust_long) = self.rust.c_long_bits {
                 if rust_long != expected_long {
@@ -160,7 +194,8 @@ impl<'a> Checker<'a> {
                         "target.c_long",
                         format!(
                             "Rust c_long_bits ({rust_long}) != C/C++ target \
-                             data-model c_long width ({expected_long}) for `{}`",
+                             data-model c_long width ({expected_long}) for \
+                             `{}`",
                             self.bundle.target_triple
                         ),
                         "use `core::ffi::c_long` for the exact target \
@@ -172,7 +207,9 @@ impl<'a> Checker<'a> {
     }
 
     fn effective_c_long_bits(&self) -> Option<u64> {
-        self.rust.c_long_bits.or_else(|| inferred_target_c_long_bits(&self.rust.target_triple))
+        self.rust
+            .c_long_bits
+            .or_else(|| self.rust.target_triple.as_deref().and_then(inferred_target_c_long_bits))
     }
 
     // ---------------------------------------------------------------------
@@ -182,11 +219,14 @@ impl<'a> Checker<'a> {
     fn check_records(&mut self) {
         for rrec in &self.rust.records {
             let subject = format!("record:{}<->{}", rrec.rust_name, rrec.cpp_record);
+            let diag_start = self.diagnostics.len();
             let Some(crec) = self.resolve_cpp_record(&rrec.cpp_record, &subject) else {
                 continue;
             };
             self.check_single_record(rrec, crec, &subject);
-            self.matched_records.push(MatchedRecord { rust: rrec.clone(), cpp: crec.clone() });
+            if self.diagnostics.len() == diag_start {
+                self.matched_records.push(MatchedRecord { rust: rrec.clone(), cpp: crec.clone() });
+            }
         }
     }
 
@@ -228,6 +268,33 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// Resolves a Rust record reference by `rust_name` or `cpp_record`.
+    fn resolve_rust_record(&self, name: &str) -> Option<&'a RustRecord> {
+        let exact_name: Vec<&RustRecord> =
+            self.rust.records.iter().filter(|r| r.rust_name == name).collect();
+        if exact_name.len() == 1 {
+            return Some(exact_name[0]);
+        }
+        if exact_name.len() > 1 {
+            return None;
+        }
+        let by_cpp: Vec<&RustRecord> = self
+            .rust
+            .records
+            .iter()
+            .filter(|r| {
+                r.cpp_record == name
+                    || format!("struct.{}", r.cpp_record) == name
+                    || format!("union.{}", r.cpp_record) == name
+            })
+            .collect();
+        if by_cpp.len() == 1 {
+            Some(by_cpp[0])
+        } else {
+            None
+        }
+    }
+
     fn check_single_record(&mut self, rrec: &RustRecord, crec: &CppRecord, subject: &str) {
         let repr_ok = matches!(rrec.repr.as_str(), "C" | "c" | "transparent");
         if !repr_ok {
@@ -240,39 +307,60 @@ impl<'a> Checker<'a> {
                      or `#[repr(transparent)]`",
                     rrec.rust_name, rrec.repr
                 ),
-                "annotate the Rust struct/union with `#[repr(C)]`",
+                "annotate the Rust struct/union with `#[repr(C)]` and attest \
+                 it via `--rust-ffi`",
             );
         }
 
         // C++ object-model boundary checks on `#[repr(C)]` layout bindings.
         self.check_cpp_record_by_value_safety(crec, subject);
 
-        if rrec.is_union != crec.is_union {
-            self.push(
+        match rrec.is_union {
+            None => self.push(
+                DiagnosticCode::MissingAbiField,
+                DiagnosticCategory::AggregateGeometry,
+                subject,
+                "Rust struct/union kind is unattested or ambiguous in \
+                 `print-type-sizes`",
+                "supply `--rust-ffi` with explicit `is_union`",
+            ),
+            Some(ru) if ru != crec.is_union => self.push(
                 DiagnosticCode::UnionMismatch,
                 DiagnosticCategory::AggregateGeometry,
                 subject,
                 format!(
-                    "union kind mismatch: Rust is_union={} vs C/C++ \
+                    "union kind mismatch: Rust is_union={ru} vs C/C++ \
                      is_union={}",
-                    rrec.is_union, crec.is_union
+                    crec.is_union
                 ),
                 "match `struct` with `struct` and `union` with `union`",
-            );
+            ),
+            Some(_) => {}
         }
-        if rrec.is_packed != crec.is_packed {
-            self.push(
+
+        match rrec.is_packed {
+            None => self.push(
+                DiagnosticCode::MissingAbiField,
+                DiagnosticCategory::AggregateGeometry,
+                subject,
+                "Rust `is_packed` attribute is unattested (`print-type-sizes` \
+                 does not report packedness)",
+                "supply `--rust-ffi` with explicit `is_packed`",
+            ),
+            Some(rp) if rp != crec.is_packed => self.push(
                 DiagnosticCode::PackedMismatch,
                 DiagnosticCategory::AggregateGeometry,
                 subject,
                 format!(
-                    "packed attribute mismatch: Rust is_packed={} vs C/C++ \
+                    "packed attribute mismatch: Rust is_packed={rp} vs C/C++ \
                      is_packed={}",
-                    rrec.is_packed, crec.is_packed
+                    crec.is_packed
                 ),
                 "match `#[repr(C, packed)]` with `__attribute__((packed))`",
-            );
+            ),
+            Some(_) => {}
         }
+
         if rrec.size_bytes != crec.size_bytes {
             self.push(
                 DiagnosticCode::SizeMismatch,
@@ -298,15 +386,17 @@ impl<'a> Checker<'a> {
             );
         }
 
-        // Reject C/C++ bitfields fail-closed.
+        // Reject C/C++ bitfields and unsupported C field types unconditionally,
+        // even when Rust field types are absent.
         let mut has_bitfield = false;
         for cf in &crec.fields {
+            let fsub = format!("{subject}.{}", cf.name);
             if let Some(bw) = cf.bit_width {
                 has_bitfield = true;
                 self.push(
                     DiagnosticCode::BitfieldUnsupported,
                     DiagnosticCategory::AggregateGeometry,
-                    format!("{subject}.{}", cf.name),
+                    &fsub,
                     format!(
                         "C/C++ bitfield `{}` ({bw} bits at bit offset {}) has \
                          no guaranteed Rust `#[repr(C)]` parity",
@@ -315,10 +405,10 @@ impl<'a> Checker<'a> {
                     "replace bitfields across FFI with explicit integer masks",
                 );
             }
+            self.check_cpp_field_type_supported(&cf.ty, &fsub);
         }
 
-        // Separate Rust value fields from explicit `MaybeUninit<u8>` padding
-        // fields.
+        // Separate Rust value fields from padding fields.
         let rust_value_fields: Vec<&RustField> =
             rrec.fields.iter().filter(|f| !f.is_padding).collect();
         let rust_pad_fields: Vec<&RustField> =
@@ -361,19 +451,94 @@ impl<'a> Checker<'a> {
                         DiagnosticCode::FieldSizeMismatch,
                         DiagnosticCategory::AggregateGeometry,
                         &fsub,
-                        format!("field size_bytes mismatch: Rust={rsz} vs C/C++={csz}"),
+                        format!(
+                            "field size_bytes mismatch: Rust={rsz} vs \
+                             C/C++={csz}"
+                        ),
                         "match field storage widths on both sides of FFI",
                     );
                 }
             }
-            if let Some(rty) = &rf.ty {
-                self.check_type_parity(rty, &cf.ty, &fsub);
+            match &rf.ty {
+                Some(rty) => self.check_type_parity(rty, &cf.ty, &fsub),
+                None => self.push(
+                    DiagnosticCode::MissingAbiField,
+                    DiagnosticCategory::ScalarAndEnum,
+                    &fsub,
+                    format!(
+                        "Rust field `{}` lacks `ty` metadata; scalar/type \
+                         parity cannot be verified",
+                        rf.name
+                    ),
+                    "provide field `ty` entries in `--rust-ffi`",
+                ),
             }
         }
 
         // Compute and audit interior & tail padding for non-union records.
         if !crec.is_union && !has_bitfield {
             self.check_record_padding(rrec, crec, &rust_pad_fields, subject);
+        }
+    }
+
+    fn check_cpp_field_type_supported(&mut self, ty: &CppType, subject: &str) {
+        let mut visited = BTreeSet::new();
+        self.check_cpp_field_type_supported_rec(ty, subject, &mut visited);
+    }
+
+    fn check_cpp_field_type_supported_rec(
+        &mut self,
+        ty: &CppType,
+        subject: &str,
+        visited: &mut BTreeSet<String>,
+    ) {
+        match ty {
+            CppType::Unsupported { desc } => self.push(
+                DiagnosticCode::UnsupportedType,
+                DiagnosticCategory::ScalarAndEnum,
+                subject,
+                format!(
+                    "C/C++ field type `{desc}` is unsupported (e.g. float, \
+                     double, volatile, or incomplete)"
+                ),
+                "avoid unsupported types across the checked FFI boundary",
+            ),
+            CppType::Int { bits, .. } if !bits.is_multiple_of(8) => self.push(
+                DiagnosticCode::UnsupportedType,
+                DiagnosticCategory::ScalarAndEnum,
+                subject,
+                format!("C/C++ integer width {bits} is not a multiple of 8"),
+                "use byte-sized integer types across FFI",
+            ),
+            CppType::Array { elem, .. } => {
+                self.check_cpp_field_type_supported_rec(elem, subject, visited);
+            }
+            CppType::Record { id } => {
+                if !self.cpp_records_by_id.contains_key(id.as_str()) {
+                    self.push(
+                        DiagnosticCode::MissingCppRecord,
+                        DiagnosticCategory::AggregateGeometry,
+                        subject,
+                        format!(
+                            "nested C/C++ record `{id}` is missing from \
+                             RawCppBundle"
+                        ),
+                        "ensure all nested record definitions are present in \
+                         the bundle",
+                    );
+                } else if visited.insert(id.clone()) {
+                    if let Some(sub) = self.cpp_records_by_id.get(id.as_str()).copied() {
+                        for f in &sub.fields {
+                            self.check_cpp_field_type_supported_rec(
+                                &f.ty,
+                                &format!("{subject}.{}", f.name),
+                                visited,
+                            );
+                        }
+                    }
+                }
+            }
+            _ => {}
         }
     }
 
@@ -442,95 +607,213 @@ impl<'a> Checker<'a> {
         rust_pad_fields: &[&RustField],
         subject: &str,
     ) {
-        // Build byte coverage map for C/C++ value fields.
-        let mut cpp_value_bytes = BTreeSet::new();
+        // Build merged byte intervals for C/C++ value fields; fail closed if
+        // any field has a non-byte offset or unknown/overflowing byte size.
+        let mut raw_value_spans = Vec::new();
         let mut last_value_end = 0u64;
+        let mut layout_incomplete = false;
         for cf in &crec.fields {
             if !cf.offset_bits.is_multiple_of(8) {
-                return;
+                self.push(
+                    DiagnosticCode::FieldOffsetMismatch,
+                    DiagnosticCategory::Padding,
+                    format!("{subject}.{}", cf.name),
+                    format!(
+                        "non-byte-aligned field offset_bits ({}) prevents \
+                         padding verification",
+                        cf.offset_bits
+                    ),
+                    "replace sub-byte/bitfield layouts across FFI",
+                );
+                layout_incomplete = true;
+                continue;
             }
             let start = cf.offset_bits / 8;
             let Some(sz) = self.cpp_type_size_bytes(&cf.ty) else {
-                return;
+                self.push(
+                    DiagnosticCode::UnsupportedType,
+                    DiagnosticCategory::Padding,
+                    format!("{subject}.{}", cf.name),
+                    format!(
+                        "cannot determine byte size of C/C++ field `{}` for \
+                         padding verification",
+                        cf.name
+                    ),
+                    "ensure every field type in the record has a known FFI \
+                     size",
+                );
+                layout_incomplete = true;
+                continue;
             };
-            let end = start.saturating_add(sz);
-            for b in start..end {
-                cpp_value_bytes.insert(b);
+            let Some(end) = start.checked_add(sz) else {
+                self.push(
+                    DiagnosticCode::FieldSizeMismatch,
+                    DiagnosticCategory::Padding,
+                    format!("{subject}.{}", cf.name),
+                    "C/C++ field end offset overflows u64",
+                    "check array length and field offsets",
+                );
+                layout_incomplete = true;
+                continue;
+            };
+            if sz > 0 {
+                raw_value_spans.push((start, end));
             }
             if end > last_value_end {
                 last_value_end = end;
             }
         }
+        if layout_incomplete {
+            return;
+        }
+        let value_spans = merge_intervals(raw_value_spans);
 
-        // Build byte coverage map for Rust explicit `MaybeUninit<u8>` padding
-        // fields, checking none overlap live C value bytes.
-        let mut rust_maybe_uninit_bytes = BTreeSet::new();
+        // Validate Rust explicit `MaybeUninit<u8>` padding fields (defense in
+        // depth: require `MaybeUninitBytes`, byte alignment, matching size,
+        // bounds <= `crec.size_bytes`, and zero overlap with C value fields).
+        let mut raw_maybe_uninit_spans = Vec::new();
         for pf in rust_pad_fields {
-            let start = pf.offset_bits / 8;
-            let sz = pf.size_bytes.or_else(|| {
-                pf.ty.as_ref().and_then(|t| match t {
-                    RustType::MaybeUninitBytes { len } => Some(*len),
-                    _ => None,
-                })
-            });
-            let Some(sz) = sz else {
+            let fsub = format!("{subject}.{}", pf.name);
+            if !pf.offset_bits.is_multiple_of(8) {
                 self.push(
-                    DiagnosticCode::MissingAbiField,
+                    DiagnosticCode::FieldOffsetMismatch,
                     DiagnosticCategory::Padding,
-                    format!("{subject}.{}", pf.name),
-                    "Rust padding field lacks byte size",
-                    "set `size_bytes` or `ty: { kind: \"maybe_uninit_bytes\", \
-                     len }`",
+                    &fsub,
+                    format!(
+                        "padding field `{}` offset_bits ({}) is not byte \
+                         aligned",
+                        pf.name, pf.offset_bits
+                    ),
+                    "align `MaybeUninit<u8>` padding fields to byte boundaries",
+                );
+                continue;
+            }
+            let Some(RustType::MaybeUninitBytes { len }) = &pf.ty else {
+                self.push(
+                    DiagnosticCode::FieldTypeMismatch,
+                    DiagnosticCategory::Padding,
+                    &fsub,
+                    format!(
+                        "padding field `{}` must have type \
+                         `maybe_uninit_bytes` (`MaybeUninit<u8>` / \
+                         `[MaybeUninit<u8>; N]`), not initialized bytes",
+                        pf.name
+                    ),
+                    "change the padding field type to `[MaybeUninit<u8>; N]`",
                 );
                 continue;
             };
-            for b in start..start.saturating_add(sz) {
-                if cpp_value_bytes.contains(&b) {
+            if let Some(sz) = pf.size_bytes {
+                if sz != *len {
                     self.push(
-                        DiagnosticCode::PaddingOverlapsValue,
+                        DiagnosticCode::FieldSizeMismatch,
                         DiagnosticCategory::Padding,
-                        format!("{subject}.{}", pf.name),
+                        &fsub,
                         format!(
-                            "Rust MaybeUninit padding field `{}` overlaps C/C++ \
-                             value byte {b}",
+                            "padding field `{}` size_bytes ({sz}) != \
+                             maybe_uninit_bytes len ({len})",
                             pf.name
                         ),
-                        "restrict padding fields strictly to C/C++ padding bytes",
+                        "match `size_bytes` to `maybe_uninit_bytes.len`",
                     );
+                    continue;
                 }
-                rust_maybe_uninit_bytes.insert(b);
             }
-        }
-
-        // Build set of explicitly declared unread padding bytes.
-        let mut unread_bytes = BTreeSet::new();
-        for r in &rrec.unread_padding_ranges {
-            for b in r.start_byte..r.end_byte {
-                unread_bytes.insert(b);
-            }
-        }
-
-        // Group uncovered C bytes into contiguous interior / tail spans.
-        let total = crec.size_bytes;
-        let mut idx = 0u64;
-        while idx < total {
-            if cpp_value_bytes.contains(&idx) {
-                idx += 1;
+            let start = pf.offset_bits / 8;
+            let Some(end) = start.checked_add(*len) else {
+                self.push(
+                    DiagnosticCode::FieldSizeMismatch,
+                    DiagnosticCategory::Padding,
+                    &fsub,
+                    "padding field end offset overflows u64",
+                    "check padding offset and length",
+                );
+                continue;
+            };
+            if end > crec.size_bytes {
+                self.push(
+                    DiagnosticCode::PaddingOverlapsValue,
+                    DiagnosticCategory::Padding,
+                    &fsub,
+                    format!(
+                        "padding field `{}` [{start}..{end}) exceeds C/C++ \
+                         record size ({})",
+                        pf.name, crec.size_bytes
+                    ),
+                    "keep padding fields strictly within the record's byte \
+                     extent",
+                );
                 continue;
             }
-            let start = idx;
-            while idx < total && !cpp_value_bytes.contains(&idx) {
-                idx += 1;
+            if let Some(overlap_byte) = first_overlap((start, end), &value_spans) {
+                self.push(
+                    DiagnosticCode::PaddingOverlapsValue,
+                    DiagnosticCategory::Padding,
+                    &fsub,
+                    format!(
+                        "Rust MaybeUninit padding field `{}` overlaps C/C++ \
+                         value byte {overlap_byte}",
+                        pf.name
+                    ),
+                    "restrict padding fields strictly to C/C++ padding bytes",
+                );
+                continue;
             }
-            let end = idx;
+            if *len > 0 {
+                raw_maybe_uninit_spans.push((start, end));
+            }
+        }
+        let maybe_uninit_spans = merge_intervals(raw_maybe_uninit_spans);
+
+        // Validate `unread_padding_ranges` bounds and non-overlap with C value
+        // bytes (interval-based, zero per-byte allocation).
+        let mut raw_unread_spans = Vec::new();
+        for r in &rrec.unread_padding_ranges {
+            if r.start_byte >= r.end_byte || r.end_byte > crec.size_bytes {
+                self.push(
+                    DiagnosticCode::PaddingOverlapsValue,
+                    DiagnosticCategory::Padding,
+                    subject,
+                    format!(
+                        "unread_padding_ranges [{}..{}) is out of bounds for \
+                         record size {}",
+                        r.start_byte, r.end_byte, crec.size_bytes
+                    ),
+                    "bound every `unread_padding_ranges` span to \
+                     `0..size_bytes`",
+                );
+                continue;
+            }
+            if let Some(overlap_byte) = first_overlap((r.start_byte, r.end_byte), &value_spans) {
+                self.push(
+                    DiagnosticCode::PaddingOverlapsValue,
+                    DiagnosticCategory::Padding,
+                    subject,
+                    format!(
+                        "unread_padding_ranges [{}..{}) overlaps C/C++ value \
+                         byte {overlap_byte}",
+                        r.start_byte, r.end_byte
+                    ),
+                    "restrict `unread_padding_ranges` strictly to C/C++ \
+                     padding bytes",
+                );
+                continue;
+            }
+            raw_unread_spans.push((r.start_byte, r.end_byte));
+        }
+        let mut combined_cov = maybe_uninit_spans.clone();
+        combined_cov.extend(raw_unread_spans);
+        let all_covered_spans = merge_intervals(combined_cov);
+
+        // Compute exact C/C++ padding gaps in `[0, crec.size_bytes)` as the
+        // complement of `value_spans`.
+        let padding_gaps = complement_intervals(crec.size_bytes, &value_spans);
+        for (start, end) in padding_gaps {
             let kind =
                 if start < last_value_end { PaddingKind::Interior } else { PaddingKind::Tail };
-            let all_maybe_uninit = (start..end).all(|b| rust_maybe_uninit_bytes.contains(&b));
-            let all_unread = (start..end)
-                .all(|b| rust_maybe_uninit_bytes.contains(&b) || unread_bytes.contains(&b));
-            let resolution = if all_maybe_uninit {
+            let resolution = if interval_covered((start, end), &maybe_uninit_spans) {
                 PaddingResolution::CoveredByMaybeUninit
-            } else if all_unread {
+            } else if interval_covered((start, end), &all_covered_spans) {
                 PaddingResolution::DeclaredUnread
             } else {
                 PaddingResolution::Exposed
@@ -583,6 +866,23 @@ impl<'a> Checker<'a> {
             }
             CppType::Array { elem, len } => self.cpp_type_size_bytes(elem)?.checked_mul(*len),
             CppType::Record { id } => self.cpp_records_by_id.get(id.as_str()).map(|r| r.size_bytes),
+            CppType::Unsupported { .. } => None,
+        }
+    }
+
+    fn cpp_type_align_bytes(&self, ty: &CppType) -> Option<u64> {
+        match ty {
+            CppType::Void => Some(1),
+            CppType::Bool => Some(1),
+            CppType::Int { bits, .. } if bits.is_multiple_of(8) => Some((bits / 8).clamp(1, 16)),
+            CppType::Int { .. } => None,
+            CppType::Ptr { .. } | CppType::Ref { .. } | CppType::NullPtrT => {
+                Some(self.bundle.lang_policy.pointer_width_bits / 8)
+            }
+            CppType::Array { elem, .. } => self.cpp_type_align_bytes(elem),
+            CppType::Record { id } => {
+                self.cpp_records_by_id.get(id.as_str()).map(|r| r.align_bytes)
+            }
             CppType::Unsupported { .. } => None,
         }
     }
@@ -669,19 +969,20 @@ impl<'a> Checker<'a> {
                         ),
                         "match `c_char` only to C/C++ `char`",
                     );
-                } else if *signed != self.rust.c_char_is_signed {
-                    self.push(
-                        DiagnosticCode::CCharSignednessMismatch,
-                        DiagnosticCategory::ScalarAndEnum,
-                        subject,
-                        format!(
-                            "Rust `c_char` signedness ({}) != C/C++ char \
-                             signedness ({signed})",
-                            self.rust.c_char_is_signed
-                        ),
-                        "use explicit `i8`/`u8` or align target `c_char` \
-                         signedness",
-                    );
+                } else if let Some(rust_signed) = self.rust.c_char_is_signed {
+                    if *signed != rust_signed {
+                        self.push(
+                            DiagnosticCode::CCharSignednessMismatch,
+                            DiagnosticCategory::ScalarAndEnum,
+                            subject,
+                            format!(
+                                "Rust `c_char` signedness ({rust_signed}) != \
+                                 C/C++ char signedness ({signed})"
+                            ),
+                            "use explicit `i8`/`u8` or align target `c_char` \
+                             signedness",
+                        );
+                    }
                 }
             }
             (RustType::CLong | RustType::CULong, CppType::Int { bits, signed, .. }) => {
@@ -843,26 +1144,35 @@ impl<'a> Checker<'a> {
                 self.check_type_parity(re, ce, &format!("{subject}[]"));
             }
             (RustType::Record { name }, CppType::Record { id }) => {
-                let matched = self
-                    .rust_records_by_name
-                    .get(name.as_str())
-                    .map(|r| {
-                        r.cpp_record == *id
-                            || format!("struct.{}", r.cpp_record) == *id
-                            || format!("union.{}", r.cpp_record) == *id
-                    })
-                    .unwrap_or(false)
-                    || name == id
-                    || format!("struct.{name}") == *id
-                    || format!("union.{name}") == *id;
-                if !matched {
+                // Every record referenced by type (by value or behind a
+                // non-opaque pointer) must have a checked layout entry in
+                // `rust_ffi.records` mapping to `id`.
+                let Some(rrec) = self.resolve_rust_record(name) else {
+                    self.push(
+                        DiagnosticCode::MissingAbiField,
+                        DiagnosticCategory::AggregateGeometry,
+                        subject,
+                        format!(
+                            "Rust record `{name}` referenced against C/C++ \
+                             `{id}` has no layout entry in `rust_ffi.records`"
+                        ),
+                        "add a layout entry for this record to \
+                         `rust_ffi.records`, or bind behind an opaque pointer",
+                    );
+                    return;
+                };
+                let maps_to_id = rrec.cpp_record == *id
+                    || format!("struct.{}", rrec.cpp_record) == *id
+                    || format!("union.{}", rrec.cpp_record) == *id;
+                if !maps_to_id {
                     self.push(
                         DiagnosticCode::FieldTypeMismatch,
                         DiagnosticCategory::AggregateGeometry,
                         subject,
                         format!(
-                            "Rust record `{name}` does not map to C/C++ record \
-                             `{id}`"
+                            "Rust record `{name}` maps to `{}` rather than \
+                             C/C++ `{id}`",
+                            rrec.cpp_record
                         ),
                         "align the record types in both signatures",
                     );
@@ -874,8 +1184,9 @@ impl<'a> Checker<'a> {
                     DiagnosticCategory::ScalarAndEnum,
                     subject,
                     format!(
-                        "C/C++ type `{desc}` is unsupported by `anneal-clang-dump` \
-                         (e.g. volatile, float, or incomplete)"
+                        "C/C++ type `{desc}` is unsupported by \
+                         `anneal-clang-dump` (e.g. volatile, float, or \
+                         incomplete)"
                     ),
                     "avoid unsupported types across the checked FFI boundary",
                 );
@@ -925,8 +1236,6 @@ impl<'a> Checker<'a> {
         if let Some(f) = self.cpp_fns_by_sym.get(symbol) {
             return Some(*f);
         }
-        // Fall back to unmangled name so we catch a Rust binding trying to
-        // call a mangled C++ function without `extern "C"`.
         let by_unmangled: Vec<&CppFunction> =
             self.bundle.functions.iter().filter(|f| f.unmangled_name == symbol).collect();
         if let [only] = by_unmangled.as_slice() {
@@ -1075,10 +1384,48 @@ impl<'a> Checker<'a> {
     }
 
     fn check_by_value_cpp_type(&mut self, cty: &CppType, subject: &str) {
-        if let CppType::Record { id } = cty {
-            if let Some(crec) = self.cpp_records_by_id.get(id.as_str()) {
-                self.check_cpp_record_by_value_safety(crec, subject);
+        let mut visited = BTreeSet::new();
+        self.check_by_value_cpp_type_rec(cty, subject, &mut visited);
+    }
+
+    fn check_by_value_cpp_type_rec(
+        &mut self,
+        cty: &CppType,
+        subject: &str,
+        visited: &mut BTreeSet<String>,
+    ) {
+        match cty {
+            CppType::Array { elem, .. } => {
+                self.check_by_value_cpp_type_rec(elem, subject, visited);
             }
+            CppType::Record { id } => {
+                let Some(crec) = self.cpp_records_by_id.get(id.as_str()).copied() else {
+                    self.push(
+                        DiagnosticCode::MissingCppRecord,
+                        DiagnosticCategory::AggregateGeometry,
+                        subject,
+                        format!(
+                            "by-value C/C++ record `{id}` is missing from \
+                             RawCppBundle.records"
+                        ),
+                        "ensure all by-value record definitions are extracted \
+                         into `RawCppBundle.records`",
+                    );
+                    return;
+                };
+                if !visited.insert(id.clone()) {
+                    return;
+                }
+                self.check_cpp_record_by_value_safety(crec, subject);
+                for f in &crec.fields {
+                    self.check_by_value_cpp_type_rec(
+                        &f.ty,
+                        &format!("{subject}.{}", f.name),
+                        visited,
+                    );
+                }
+            }
+            _ => {}
         }
     }
 
@@ -1109,8 +1456,6 @@ impl<'a> Checker<'a> {
             );
         }
 
-        // If the Rust descriptor provides an explicit ABI witness, require
-        // exact passing equality for return and every parameter.
         if let Some(rw) = &rfn.abi_witness {
             self.compare_passing(
                 &rw.return_passing,
@@ -1138,10 +1483,6 @@ impl<'a> Checker<'a> {
                 self.compare_passing(rp, cp, &format!("{subject}.param_passing[{i}]"), false);
             }
         } else {
-            // Even without an explicit Rust `abi_witness`, verify the C/C++
-            // `abi_witness` is consistent with the Rust signature types
-            // (catching bool/u8 `extend_int`, signedness `sign_ext`, pointer,
-            // and `>16 B` `indirect/byval`/`sret` mismatches).
             self.check_inferred_passing(
                 &rfn.return_ty,
                 cpp_ret_pass,
@@ -1233,8 +1574,6 @@ impl<'a> Checker<'a> {
                     AbiPassing::ExtendInt { bits: 1, sign_ext: false }
                         | AbiPassing::ExtendInt { bits: 8, sign_ext: false }
                 );
-                // Strictly require zero-extension (`sign_ext: false`); flag
-                // `bits: 8` when paired with non-bool or sign-extended passing.
                 if !ok {
                     let code = match cpp_pass {
                         AbiPassing::ExtendInt { sign_ext: true, .. } => {
@@ -1250,8 +1589,8 @@ impl<'a> Checker<'a> {
                             "Rust `bool` requires zero-extended `extend_int`, \
                              but C/C++ uses `{cpp_pass:?}`"
                         ),
-                        "ensure both sides use C/C++ `bool` (`extend_int \
-                         {{ bits: 1, sign_ext: false }}`)",
+                        "ensure both sides use C/C++ `bool` (`extend_int` \
+                         1-bit zero-extended)",
                     );
                 }
             }
@@ -1273,7 +1612,9 @@ impl<'a> Checker<'a> {
                 self.check_int_passing(*bits, *signed, cpp_pass, subject);
             }
             RustType::CChar => {
-                self.check_int_passing(8, self.rust.c_char_is_signed, cpp_pass, subject);
+                if let Some(signed) = self.rust.c_char_is_signed {
+                    self.check_int_passing(8, signed, cpp_pass, subject);
+                }
             }
             RustType::CLong => {
                 if let Some(bits) = self.effective_c_long_bits() {
@@ -1286,48 +1627,178 @@ impl<'a> Checker<'a> {
                 }
             }
             RustType::Record { name } => {
-                if let Some(rrec) = self.rust_records_by_name.get(name.as_str()) {
-                    if is_sysv_x86_64(&self.bundle.target_triple) && rrec.size_bytes > 16 {
-                        let expected = AbiPassing::Indirect { byval: !is_return };
-                        if *cpp_pass != expected {
-                            self.push(
-                                DiagnosticCode::AbiPassingMismatch,
-                                DiagnosticCategory::CallingConvention,
-                                subject,
-                                format!(
-                                    "Rust `#[repr(C)]` struct `{name}` is {} B \
-                                     (> 16 B) and passes as `{expected:?}`, \
-                                     but C/C++ uses `{cpp_pass:?}`",
-                                    rrec.size_bytes
-                                ),
-                                "align struct size (`<= 16 B` vs `> 16 B` \
-                                 byval/sret) or pass by pointer",
-                            );
-                        }
-                    } else if is_sysv_x86_64(&self.bundle.target_triple)
-                        && rrec.size_bytes <= 16
-                        && matches!(cpp_pass, AbiPassing::Indirect { .. })
-                    {
-                        self.push(
-                            DiagnosticCode::AbiPassingMismatch,
-                            DiagnosticCategory::CallingConvention,
-                            subject,
-                            format!(
-                                "Rust `#[repr(C)]` struct `{name}` is {} B \
-                                 (<= 16 B, register-passed), but C/C++ uses \
-                                 `{cpp_pass:?}`",
-                                rrec.size_bytes
-                            ),
-                            "check struct size or non-trivial C++ copy/dtor \
-                             causing hidden indirect/sret ABI",
-                        );
-                    }
-                }
+                self.check_inferred_record_passing(name, cpp_pass, subject, is_return);
             }
             RustType::Array { .. }
             | RustType::MaybeUninitBytes { .. }
-            | RustType::Opaque { .. } => {}
+            | RustType::Opaque { .. } => {
+                self.push(
+                    DiagnosticCode::MissingAbiField,
+                    DiagnosticCategory::CallingConvention,
+                    subject,
+                    format!(
+                        "cannot infer ABI passing for `{rty:?}` without an \
+                         explicit Rust `abi_witness`"
+                    ),
+                    "supply an explicit `abi_witness` or pass by pointer",
+                );
+            }
         }
+    }
+
+    fn check_inferred_record_passing(
+        &mut self,
+        name: &str,
+        cpp_pass: &AbiPassing,
+        subject: &str,
+        is_return: bool,
+    ) {
+        let Some(rrec) = self.resolve_rust_record(name) else {
+            self.push(
+                DiagnosticCode::MissingAbiField,
+                DiagnosticCategory::CallingConvention,
+                subject,
+                format!(
+                    "cannot verify ABI passing for by-value record `{name}`: \
+                     no layout entry in `rust_ffi.records`"
+                ),
+                "add `{name}` to `rust_ffi.records` or supply an explicit \
+                 `abi_witness`",
+            );
+            return;
+        };
+
+        if !is_sysv_x86_64(&self.bundle.target_triple) {
+            self.push(
+                DiagnosticCode::MissingAbiField,
+                DiagnosticCategory::CallingConvention,
+                subject,
+                format!(
+                    "inferred by-value record passing is only implemented for \
+                     System V x86-64; target `{}` requires an explicit Rust \
+                     `abi_witness`",
+                    self.bundle.target_triple
+                ),
+                "supply an explicit `abi_witness` on this function for \
+                 non-SysV-x86-64 targets",
+            );
+            return;
+        }
+
+        if rrec.size_bytes == 0 {
+            if *cpp_pass != AbiPassing::Ignore {
+                self.push(
+                    DiagnosticCode::AbiPassingMismatch,
+                    DiagnosticCategory::CallingConvention,
+                    subject,
+                    format!(
+                        "zero-sized record `{name}` expects `ignore`, but \
+                         C/C++ uses `{cpp_pass:?}`"
+                    ),
+                    "avoid passing zero-sized structs by value across FFI",
+                );
+            }
+            return;
+        }
+
+        // System V AMD64 ABI §3.2.3p2 classifies aggregates > 16 B OR
+        // aggregates with unaligned fields (e.g. packed structs whose field
+        // offset is not a multiple of natural field alignment) as MEMORY
+        // (`indirect` with `byval: true` for params and `byval: false` sret
+        // for returns).
+        let unaligned = self.record_has_unaligned_field(rrec);
+        if rrec.size_bytes > 16 || unaligned {
+            let expected = AbiPassing::Indirect { byval: !is_return };
+            if *cpp_pass != expected {
+                let reason = if rrec.size_bytes > 16 {
+                    format!("{} B (> 16 B)", rrec.size_bytes)
+                } else {
+                    format!("{} B with unaligned packed field", rrec.size_bytes)
+                };
+                self.push(
+                    DiagnosticCode::AbiPassingMismatch,
+                    DiagnosticCategory::CallingConvention,
+                    subject,
+                    format!(
+                        "SysV x86-64 classifies `#[repr(C)]` struct `{name}` \
+                         ({reason}) as `{expected:?}`, but C/C++ uses \
+                         `{cpp_pass:?}`"
+                    ),
+                    "align struct size/packing or pass by pointer",
+                );
+            }
+            return;
+        }
+
+        // Aligned `1..=16 B` struct on SysV x86-64: register-passed.
+        let ptr_bytes = self.bundle.lang_policy.pointer_width_bits / 8;
+        match cpp_pass {
+            AbiPassing::DirectInt { bits } => {
+                if *bits < rrec.size_bytes.saturating_mul(8) && *bits != 64 {
+                    self.push(
+                        DiagnosticCode::AbiPassingMismatch,
+                        DiagnosticCategory::CallingConvention,
+                        subject,
+                        format!(
+                            "direct_int({bits}) is narrower than {}-byte \
+                             record `{name}`",
+                            rrec.size_bytes
+                        ),
+                        "verify aggregate coercion width or supply an explicit \
+                         `abi_witness`",
+                    );
+                }
+            }
+            AbiPassing::DirectPtr if rrec.size_bytes == ptr_bytes => {}
+            AbiPassing::DirectOther { desc } => {
+                self.push(
+                    DiagnosticCode::MissingAbiField,
+                    DiagnosticCategory::CallingConvention,
+                    subject,
+                    format!(
+                        "C/C++ passes `<= 16 B` record `{name}` via \
+                         `direct_other({desc})`; explicit Rust `abi_witness` \
+                         is required to confirm multi-register coercion parity"
+                    ),
+                    "supply an explicit `abi_witness` matching `{desc}` or \
+                     pass the struct by pointer",
+                );
+            }
+            other => {
+                self.push(
+                    DiagnosticCode::AbiPassingMismatch,
+                    DiagnosticCategory::CallingConvention,
+                    subject,
+                    format!(
+                        "aligned `<= 16 B` record `{name}` ({} B) expects \
+                         register passing on SysV x86-64, but C/C++ uses \
+                         `{other:?}`",
+                        rrec.size_bytes
+                    ),
+                    "check struct layout, packing, or non-trivial C++ \
+                     copy/dtor causing hidden indirect/sret ABI",
+                );
+            }
+        }
+    }
+
+    fn record_has_unaligned_field(&self, rrec: &RustRecord) -> bool {
+        let crec = self.cpp_records_by_id.get(rrec.cpp_record.as_str()).copied();
+        if let Some(c) = crec {
+            for cf in &c.fields {
+                if !cf.offset_bits.is_multiple_of(8) {
+                    return true;
+                }
+                let off_bytes = cf.offset_bits / 8;
+                if let Some(nat_align) = self.cpp_type_align_bytes(&cf.ty) {
+                    if nat_align > 1 && !off_bytes.is_multiple_of(nat_align) {
+                        return true;
+                    }
+                }
+            }
+            return false;
+        }
+        rrec.is_packed == Some(true)
     }
 
     fn check_int_passing(&mut self, bits: u64, signed: bool, cpp_pass: &AbiPassing, subject: &str) {
@@ -1370,8 +1841,9 @@ impl<'a> Checker<'a> {
                         DiagnosticCategory::CallingConvention,
                         subject,
                         format!(
-                            "extend_int sign_ext mismatch: Rust signed={signed} \
-                             vs C/C++ sign_ext={sign_ext} ({bits}-bit)"
+                            "extend_int sign_ext mismatch: Rust \
+                             signed={signed} vs C/C++ sign_ext={sign_ext} \
+                             ({bits}-bit)"
                         ),
                         "match signedness on sub-word FFI integer types",
                     );
@@ -1393,11 +1865,80 @@ impl<'a> Checker<'a> {
     }
 }
 
+/// Merges overlapping or adjacent half-open intervals `[start, end)`.
+fn merge_intervals(mut spans: Vec<(u64, u64)>) -> Vec<(u64, u64)> {
+    spans.retain(|(s, e)| s < e);
+    spans.sort_unstable();
+    let mut out: Vec<(u64, u64)> = Vec::new();
+    for (s, e) in spans {
+        if let Some(last) = out.last_mut() {
+            if s <= last.1 {
+                last.1 = last.1.max(e);
+                continue;
+            }
+        }
+        out.push((s, e));
+    }
+    out
+}
+
+/// Returns the first byte offset where `span` overlaps any sorted interval in
+/// `merged`.
+fn first_overlap(span: (u64, u64), merged: &[(u64, u64)]) -> Option<u64> {
+    for &(s, e) in merged {
+        if e <= span.0 {
+            continue;
+        }
+        if s >= span.1 {
+            break;
+        }
+        return Some(span.0.max(s));
+    }
+    None
+}
+
+/// Returns the complement of sorted `merged` intervals within `[0, total)`.
+fn complement_intervals(total: u64, merged: &[(u64, u64)]) -> Vec<(u64, u64)> {
+    let mut gaps = Vec::new();
+    let mut cur = 0u64;
+    for &(s, e) in merged {
+        if s >= total {
+            break;
+        }
+        if s > cur {
+            gaps.push((cur, s));
+        }
+        cur = cur.max(e.min(total));
+    }
+    if cur < total {
+        gaps.push((cur, total));
+    }
+    gaps
+}
+
+/// Returns true iff every byte in `[span.0, span.1)` is covered by sorted
+/// merged intervals `cov`.
+fn interval_covered(span: (u64, u64), cov: &[(u64, u64)]) -> bool {
+    let mut cur = span.0;
+    for &(s, e) in cov {
+        if e <= cur {
+            continue;
+        }
+        if s > cur {
+            return false;
+        }
+        cur = cur.max(e);
+        if cur >= span.1 {
+            return true;
+        }
+    }
+    cur >= span.1
+}
+
 /// Infers C `long` bit-width for standard LP64 / LLP64 / ILP32 target triples.
 pub fn inferred_target_c_long_bits(triple: &str) -> Option<u64> {
     let lower = triple.to_ascii_lowercase();
     if lower.contains("windows") || lower.contains("mingw") {
-        // Windows x86_64/aarch64/i686 are LLP64 or ILP32: `long` is 32 bits.
         return Some(32);
     }
     if lower.starts_with("x86_64-")

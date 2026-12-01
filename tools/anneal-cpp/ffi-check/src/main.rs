@@ -232,8 +232,8 @@ mod cli_tests {
                   "size_bytes": 8,
                   "align_bytes": 4,
                   "fields": [
-                    { "name": "x", "offset_bits": 0, "bit_width": null, "ty": { "kind": "int", "bits": 32, "signed": true, "is_char_like": false } },
-                    { "name": "y", "offset_bits": 32, "bit_width": null, "ty": { "kind": "int", "bits": 32, "signed": true, "is_char_like": false } }
+                    { "name": "x", "offset_bits": 0, "bit_width": null, "is_const": false, "ty": { "kind": "int", "bits": 32, "signed": true, "is_char_like": false } },
+                    { "name": "y", "offset_bits": 32, "bit_width": null, "is_const": false, "ty": { "kind": "int", "bits": 32, "signed": true, "is_char_like": false } }
                   ]
                 }
               ],

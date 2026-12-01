@@ -10,9 +10,8 @@
 //! 1).
 //!
 //! Designed to be emitted directly by a compile-time Rust probe using
-//! `const { size_of::<T>(), align_of::<T>(), offset_of!(T, f) }`, or
-//! constructed from `rustc -Z print-type-sizes` output via
-//! [`crate::print_type_sizes`].
+//! `const { size_of::<T>(), align_of::<T>(), offset_of!(T, f) }`, or paired
+//! with `rustc -Z print-type-sizes` output via [`crate::print_type_sizes`].
 
 use serde_json::Value;
 
@@ -90,7 +89,7 @@ pub struct RustField {
     pub offset_bits: u64,
     pub size_bytes: Option<u64>,
     pub ty: Option<RustType>,
-    /// True if this field explicitly covers C/C++ padding bytes via
+    /// True only when this field explicitly covers C/C++ padding bytes via
     /// `MaybeUninit<u8>` or `[MaybeUninit<u8>; N]`.
     pub is_padding: bool,
 }
@@ -100,10 +99,14 @@ pub struct RustField {
 pub struct RustRecord {
     pub rust_name: String,
     pub cpp_record: String,
-    /// Representation attribute (e.g. `"C"`, `"transparent"`, `"Rust"`).
+    /// Representation attribute (`"C"`, `"transparent"`, `"Rust"`, or
+    /// `"unattested(print-type-sizes)"`).
     pub repr: String,
-    pub is_packed: bool,
-    pub is_union: bool,
+    /// `None` when unattested (e.g. standalone `print-type-sizes`).
+    pub is_packed: Option<bool>,
+    /// `None` when unattested (e.g. ambiguous 1-field `variant` in
+    /// `print-type-sizes`).
+    pub is_union: Option<bool>,
     pub size_bytes: u64,
     pub align_bytes: u64,
     pub fields: Vec<RustField>,
@@ -151,11 +154,14 @@ pub struct RustFunction {
 }
 
 /// Complete target-matched Rust FFI descriptor.
+///
+/// Target policy fields are `Option` so standalone `print-type-sizes` input
+/// never fabricates unattested target facts; JSON parsing requires all three.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RustFfiDescriptor {
-    pub target_triple: String,
-    pub pointer_width_bits: u64,
-    pub c_char_is_signed: bool,
+    pub target_triple: Option<String>,
+    pub pointer_width_bits: Option<u64>,
+    pub c_char_is_signed: Option<bool>,
     /// Bit width of `core::ffi::c_long` on the Rust target (`64` on LP64, `32`
     /// on LLP64/ILP32). If omitted, inferred from `target_triple` when known.
     pub c_long_bits: Option<u64>,
@@ -210,9 +216,9 @@ pub fn parse_rust_descriptor_json(text: &str) -> Result<RustFfiDescriptor, Parse
     }
 
     Ok(RustFfiDescriptor {
-        target_triple,
-        pointer_width_bits,
-        c_char_is_signed,
+        target_triple: Some(target_triple),
+        pointer_width_bits: Some(pointer_width_bits),
+        c_char_is_signed: Some(c_char_is_signed),
         c_long_bits,
         records,
         enums,
@@ -266,9 +272,31 @@ fn parse_rust_record(v: &Value) -> Result<RustRecord, ParseError> {
             Some(tv) => Some(parse_rust_type(tv, &fctx)?),
             None => None,
         };
-        let mut is_padding = opt_bool(fo, "is_padding", &fctx)?.unwrap_or(false);
-        if matches!(ty, Some(RustType::MaybeUninitBytes { .. })) {
-            is_padding = true;
+        let explicit_pad = opt_bool(fo, "is_padding", &fctx)?.unwrap_or(false);
+        let is_maybe_uninit = matches!(ty, Some(RustType::MaybeUninitBytes { .. }));
+        if explicit_pad && !is_maybe_uninit {
+            return Err(ParseError::Schema(format!(
+                "{fctx}: `is_padding: true` requires `ty` to be \
+                 `maybe_uninit_bytes` (initialized types like `[u8; N]` \
+                 cannot cover uninitialized C/C++ padding)"
+            )));
+        }
+        let is_padding = explicit_pad || is_maybe_uninit;
+        if let Some(RustType::MaybeUninitBytes { len }) = &ty {
+            if !offset_bits.is_multiple_of(8) {
+                return Err(ParseError::Schema(format!(
+                    "{fctx}: `maybe_uninit_bytes` padding field must be \
+                     byte-aligned (offset_bits={offset_bits})"
+                )));
+            }
+            if let Some(sz) = size_bytes {
+                if sz != *len {
+                    return Err(ParseError::Schema(format!(
+                        "{fctx}: `maybe_uninit_bytes` len ({len}) disagrees \
+                         with size_bytes ({sz})"
+                    )));
+                }
+            }
         }
         fields.push(RustField { name: fname, offset_bits, size_bytes, ty, is_padding });
     }
@@ -284,7 +312,8 @@ fn parse_rust_record(v: &Value) -> Result<RustRecord, ParseError> {
             let end_byte = req_u64(ro, "end_byte", &ctx)?;
             if end_byte <= start_byte {
                 return Err(ParseError::Schema(format!(
-                    "{ctx}: invalid unread_padding_ranges [{start_byte}..{end_byte})"
+                    "{ctx}: invalid unread_padding_ranges \
+                     [{start_byte}..{end_byte})"
                 )));
             }
             unread_padding_ranges.push(ByteRange { start_byte, end_byte });
@@ -295,8 +324,8 @@ fn parse_rust_record(v: &Value) -> Result<RustRecord, ParseError> {
         rust_name,
         cpp_record,
         repr,
-        is_packed,
-        is_union,
+        is_packed: Some(is_packed),
+        is_union: Some(is_union),
         size_bytes,
         align_bytes,
         fields,
