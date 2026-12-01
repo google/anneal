@@ -1005,7 +1005,7 @@ impl<'a> Env<'a> {
         // establishes when it holds and when it fails.
         let mut prop = None;
         let (term, kind) = if nat {
-            match probe.lower(s, true, &mut facts.to_vec()) {
+            match probe.lower(s, false, &mut facts.to_vec()) {
                 Ok(Low::Prop(_)) => {
                     let p = self.lower_prop_in(s, false, &mut facts.to_vec())?;
                     let term = p.term.clone();
@@ -1086,7 +1086,7 @@ impl<'a> Env<'a> {
                 return Err(unreachable_arm(arm.span, "earlier arms already match every value"));
             }
             let mut conds = Vec::new();
-            let mut taken = Vec::new();
+            let mut taken: Option<Vec<String>> = None;
             let mut not_taken_here = Vec::new();
             let (mut has_zero, mut all_nonzero) = (false, true);
             let mut binding = None;
@@ -1114,6 +1114,7 @@ impl<'a> Env<'a> {
                                 &format!("`{b}` is already matched"),
                             ));
                         }
+                        all_nonzero = false;
                         conds.push(if *b {
                             MATCH_BINDER.to_string()
                         } else {
@@ -1121,7 +1122,14 @@ impl<'a> Env<'a> {
                         });
                         let (yes, no) =
                             if *b { (&when_true, &when_false) } else { (&when_false, &when_true) };
-                        taken.extend(yes.iter().cloned());
+                        // An or-pattern arm runs when any alternative matches,
+                        // so only facts established by every alternative hold
+                        // in its body; failing the arm means every alternative
+                        // failed.
+                        match &mut taken {
+                            None => taken = Some(yes.clone()),
+                            Some(common) => common.retain(|f| yes.contains(f)),
+                        }
                         not_taken_here.extend(no.iter().cloned());
                     }
                     PatKind::Int { .. } | PatKind::IntConst(..) => {
@@ -1186,7 +1194,9 @@ impl<'a> Env<'a> {
             // matches.
             let mut arm_facts = facts.to_vec();
             arm_facts.extend(not_taken.iter().cloned());
-            arm_facts.extend(taken);
+            if let Some(taken) = taken {
+                arm_facts.extend(taken);
+            }
             if all_nonzero && !conds.is_empty() {
                 arm_facts.extend(nonzero_fact.clone());
             }
@@ -1312,7 +1322,7 @@ impl<'a> Env<'a> {
         // as anywhere else, and otherwise a step count.
         let nat_kind = |env: &Self| {
             let scratch = Uses::default();
-            match env.probe(&scratch).lower(init, true, &mut facts.clone()) {
+            match env.probe(&scratch).lower(init, math, &mut facts.clone()) {
                 Ok(Low::Prop(_)) => Some(Ty::Bool),
                 Ok(Low::Unit(_)) => Some(Ty::Unit),
                 _ => None,
@@ -2054,7 +2064,7 @@ impl<'a> Env<'a> {
             // As in Rust, the amount is a `u32`, taken modulo the bit width.
             let n = match self.lower(&args[1], false, facts)? {
                 Low::Int(n, Ty::Int(u)) if u == U32 => n,
-                low @ Low::Lit(..) => {
+                low @ (Low::Lit(..) | Low::UntypedIf(..)) => {
                     let Low::Int(n, _) = settle(low, Ty::Int(U32))? else { unreachable!() };
                     n
                 }
@@ -2780,7 +2790,12 @@ fn mentions(e: &Expr, name: &str) -> bool {
         ExprKind::If(c, t, f) => mentions(c, name) || mentions(t, name) || mentions(f, name),
         ExprKind::Let(b, body) => mentions(&b.init, name) || mentions(body, name),
         ExprKind::Match(s, arms) => {
-            mentions(s, name) || arms.iter().any(|a| mentions(&a.body, name))
+            // A single-arm `match` without a pattern binding (`_` or
+            // `true | false`) omits its scrutinee from the generated Lean, so
+            // references inside `s` do not count as uses of an outer binding.
+            let scrutinee_emitted = arms.len() > 1
+                || arms.iter().any(|a| a.pats.iter().any(|p| matches!(p.kind, PatKind::Bind(_))));
+            (scrutinee_emitted && mentions(s, name)) || arms.iter().any(|a| mentions(&a.body, name))
         }
         ExprKind::Bool(_) | ExprKind::Int(..) | ExprKind::IntConst(..) | ExprKind::Unit => false,
     }

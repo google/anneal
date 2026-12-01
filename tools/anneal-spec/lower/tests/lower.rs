@@ -1140,8 +1140,24 @@ fn match_patterns_are_checked_strictly() {
         ("ensures(|r| match a { b => r == a })", "E_ANNEAL_SPEC_SHADOWING"),
         ("ensures(|r| match a { q => r == q })", "E_ANNEAL_RESERVED_PARAM_NAME"),
         ("ensures(|r| match a { k => true })", "E_ANNEAL_UNUSED_LET"),
+        // Single-arm matches without a pattern binding drop their scrutinee in
+        // Lean, so outer bindings used only there must be rejected as unused.
+        ("ensures(|r| { let k: u8 = a; r == match k { _ => 0u8 } })", "E_ANNEAL_UNUSED_LET"),
+        (
+            "ensures(|r| { let ok = a > 0u8; r == match ok { true | false => 0u8 } })",
+            "E_ANNEAL_UNUSED_LET",
+        ),
+        ("ensures(|r| match a { k => match k { _ => r == 0u8 } })", "E_ANNEAL_UNUSED_LET"),
     ] {
         expect_error(&wrap(clause, sig), code);
+    }
+    // Single-arm matches with a pattern binding and multi-arm matches do emit
+    // their scrutinee, so outer bindings used there are genuinely used.
+    for clause in [
+        "ensures(|r| { let k: u8 = a; r == match k { x => x } })",
+        "ensures(|r| { let k: u8 = a; r == match k { 0 => 1u8, _ => 0u8 } })",
+    ] {
+        lower_one(&wrap(clause, sig)).unwrap_or_else(|e| panic!("{clause}: {e:?}"));
     }
     let r = expect_error(
         &wrap("ensures(|r| match a { x if x > 1u8 => true, _ => false })", sig),
@@ -1249,8 +1265,22 @@ fn match_arms_may_divide_by_what_their_patterns_prove_nonzero() {
         "match d { 1 => r == 0u32, k => math(r) == math(n / k) }",
         "match d { 0 | 1 => math(r) == math(n / d), _ => r == 0u32 }",
         "match d != 0u32 { true => r == 0u32, false => math(r) == math(n / d) }",
+        // `true | false` runs for both outcomes, so neither side's divisor
+        // guard holds in its arm body.
+        "match d != 0u32 { true | false => math(r) == math(n / d) }",
+        "match d == 0u32 { false | true => math(r) == math(n / d) }",
     ] {
         expect_error(&wrap(&format!("ensures(|r| {body})"), sig), "E_ANNEAL_UNGUARDED_SPEC_DIV");
+    }
+    // `max_steps` `match` scrutinees and unannotated `let` initializers
+    // classify `bool` expressions with `math = false`, accepting bitwise `!`
+    // just like `if` conditions and `let _: bool`.
+    for clause in [
+        "max_steps = match (!a) == 0u8 { true => 1, false => 2 }",
+        "max_steps = { let ok = (!a) == 0u8; if ok { 1 } else { 2 } }",
+        "max_steps = wrapping_shl(a, if a == 0u8 { 1 } else { 2 })",
+    ] {
+        lower_one(&wrap(clause, "fn f(a: u8)")).unwrap_or_else(|e| panic!("{clause}: {e:?}"));
     }
     lower_one(&wrap("max_steps = match d { 0 => 1, _ => n / d }", "fn f(n: u32, d: u32)")).unwrap();
     expect_error(

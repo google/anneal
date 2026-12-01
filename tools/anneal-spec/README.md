@@ -153,17 +153,18 @@ unsigned step counts.
 Rust's precedence: tighter than every binary operator, looser than prefix `!`
 and `-`, and left-associative, so `x as u16 as i8` casts twice. As in Rust,
 `<` or `<<` directly after the type is rejected, since Rust reads it as the
-start of generic arguments; parenthesize the cast instead. The result is the
-value of `e` when it fits in `T`, and otherwise that value reduced into `T`'s
-range modulo `2^bits`, through `Trusted.MirSemantics.intEmod`. Like the
-bitwise operators, `e` keeps its machine type inside `math`, where the result
-is mathematical; a mathematical `e`, as in `math(a + b) as u8`, is reduced
-like any other value. An unsuffixed literal has Rust's default type, `i32`, so
-`-1 as u8` is `255` and `3000000000 as u32` is rejected. A `bool` casts to
-`1` or `0` through Lean's `if`, so it must be decidable, as the condition of
-an `if` that chooses an integer must be. Any other target, including `bool`
-and `()`, is rejected. In `max_steps`, a cast to an unsigned type is a step
-count.
+start of generic arguments; parenthesize the cast instead, and parenthesize
+`if`, blocks, and `match` before `as`. The result is the value of `e` when it
+fits in `T`, and otherwise that value reduced into `T`'s range modulo `2^bits`,
+through `Trusted.MirSemantics.intEmod`. Like the bitwise operators, `e` keeps
+its machine type inside `math`, where the result is mathematical; a
+mathematical `e`, as in `math(a + b) as u8`, is reduced like any other value.
+In `anneal-spec`, an unsuffixed literal in a cast defaults to `i32` (unlike
+Rust, which infers it from `T`), so `-1 as u8` is `255` and
+`3000000000 as u32` is rejected. A `bool` casts to `1` or `0` through Lean's
+`if`, so it must be decidable, as the condition of an `if` that chooses an
+integer must be. Any other target, including `bool` and `()`, is rejected. In
+`max_steps`, a cast to an unsigned type is a step count.
 
 Division and remainder lower to
 `Trusted.MirSemantics.intTdiv`/`intTmod` (Rust's truncating semantics, as in
@@ -255,16 +256,6 @@ other machine integer, as in `math(a) + math(b) <= math(usize::MAX)`. A
 nonzero constant guards a divisor as a nonzero literal does. No other path is
 accepted: not other constants, not methods such as `usize::max_value()`, and
 not longer paths such as `core::usize::MAX`.
-
-An `as T` cast targets any fixed-width integer type `T` (`u8`..`u128`, `usize`,
-`i8`..`i128`, `isize`) and matches MIR `CastKind::IntToInt` semantics, with
-Rust's precedence (tighter than `* / %`, looser than unary `-` and `!`,
-left-associative). Value-preserving widening casts keep the mathematical `Int`
-value directly; narrowing, sign-changing, and `math(...) as T` casts reduce
-modulo `2^T::BITS` into `T`'s range using `Trusted.MirSemantics.intEmod`. A
-decidable `bool` casts to `1` (`true`) or `0` (`false`); casting to `bool` or
-`()` and casting `()` are rejected. An `if` expression must be parenthesized
-before `as`.
 
 The following parse but are rejected by the profile v1 lowering:
 `old`, `cases`, `modifies`, `ensures_err`, `ensures_unwind`, `after_expiry`,
