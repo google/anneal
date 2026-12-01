@@ -69,9 +69,12 @@ models:
      `equivPartitionContract_singleChange_of_symBridge` assemble full
      `EquivPartitionContract` proofs from `BodySatisfiesSafeContractV2`,
      `MirSymExec.V2`, and `CppEquiv` components.
-   - Three self-contained non-vacuous canaries with `NonVacuousEntry` witnesses:
-     (a) C11 `(ptr, len)` to Rust `&[u8]` first-byte read (defined + `NULL`
-     UB upgrade), (b) `symExecTreeV2` flag selector with an intentional
+   - Three self-contained non-vacuous canaries with `NonVacuousEntry`
+     witnesses over hand-constructed `Trusted.MirAst` and `Trusted.CppAst`
+     bodies: (a) C11 `(ptr, len)` to Rust `&[u8]` first-byte read
+     (`cPtrLenToSliceAdapter .shared` on non-null queries plus a separate
+     `ExecUbRefines` witness for `NULL`-deref UB upgrading to safe zero
+     return), (b) `symExecTreeV2` flag selector with an intentional
      `ChangeSlice` (`DeltaWitnessRealized` + `SourceNonUBWitness`), and
      (c) Rust-to-Rust `&[u8]` slice reborrow equivalence via `symExecTreeV2`.
 -/
@@ -405,14 +408,24 @@ theorem findCppAlloc_eq_findAlloc? (aid : Nat) :
       (if Nat.beq a.allocId aid then some a else findAlloc? aid rest)
     rw [findCppAlloc_eq_findAlloc? aid rest]
 
-/-- Computable alignment-to-`alignLog2` helper for standard power-of-two byte
-alignments (`1`, `2`, `4`, `8`, `16`; `0` otherwise). -/
+/-- Computable alignment-to-`alignLog2` helper for power-of-two byte alignments
+up to `4096` (`0` otherwise; `CppPtrLenSliceValid` enforces
+`a.alignBytes = Nat.pow 2 (cppAlignLog2 a.alignBytes)` so unsupported
+alignments fail closed). -/
 @[expose] def cppAlignLog2 : Nat → Nat
   | 1 => 0
   | 2 => 1
   | 4 => 2
   | 8 => 3
   | 16 => 4
+  | 32 => 5
+  | 64 => 6
+  | 128 => 7
+  | 256 => 8
+  | 512 => 9
+  | 1024 => 10
+  | 2048 => 11
+  | 4096 => 12
   | _ => 0
 
 /-- Computable translation of a C11 `CppAlloc` into a Rust Profile v2
@@ -471,11 +484,18 @@ theorem findAllocation_cppMemToCallerMem (aid : Nat) :
       rw [hEq] at h
       exact findAllocation_cppMemToCallerMem aid rest a h
 
-/-- Validity domain for a single C11 `(ptr, len)` byte buffer targeting a Rust
-slice (`&[u8]` when `reqMut = .shared`, `&mut [u8]` when `reqMut = .mut`). -/
+/-- Validity domain for a single C11 `(ptr, len)` byte buffer with optional
+subobject range `sr` targeting a Rust slice (`&[u8]` when `reqMut = .shared`,
+`&mut [u8]` when `reqMut = .mut`). Enforces C11 pointer entry well-formedness
+(`ptrInRangeOrEnd`), subobject containment over `[addr, addr + len)`
+(`subRangeContains`), exact power-of-two alignment preservation, and
+initialized provenance-free data bytes (`cppBytesAllData`). -/
 @[expose] def CppPtrLenSliceValid (mem : CppMemory)
-    (aid addr len : Nat) (reqMut : Mutability) : Prop :=
+    (aid addr len : Nat) (sr : Option (Nat × Nat))
+    (reqMut : Mutability) : Prop :=
   validCppMemory mem = true ∧
+  ptrInRangeOrEnd mem aid addr sr = true ∧
+  subRangeContains sr addr len = true ∧
   ∃ a : CppAlloc,
     findAlloc? aid mem.allocs = some a ∧
     a.live = true ∧
@@ -483,16 +503,18 @@ slice (`&[u8]` when `reqMut = .shared`, `&mut [u8]` when `reqMut = .mut`). -/
     (addr - a.baseAddr) + len ≤ a.sizeBytes ∧
     a.bytes.length = a.sizeBytes ∧
     len < maxObjSizeBytes ∧
+    a.alignBytes = Nat.pow 2 (cppAlignLog2 a.alignBytes) ∧
     (reqMut = .mut → a.isConst = false) ∧
     cppBytesAllData (cppListSlice a.bytes (addr - a.baseAddr) len) = true
 
 /-- Query-level validity domain for single-buffer `c_ptr_len_to_slice`: C args
-are `[ptr, len]` where `ptr` is non-null with provenance and `[addr, addr +
-len)` is live, in-bounds, mutability-compatible, and initialized data. -/
+are `[ptr, len]` where `ptr` is non-null with provenance, `sr` satisfies
+`ptrInRangeOrEnd` and `subRangeContains` over `[addr, addr + len)`, and the
+backing slice is live, in-bounds, mutability-compatible, and initialized. -/
 @[expose] def CPtrLenSliceDom (reqMut : Mutability) (q : CppQuery) : Prop :=
   ∃ (aid addr len : Nat) (sr : Option (Nat × Nat)),
     q.args = [.ptr (some aid) addr sr, .int .w64 .unsigned len] ∧
-    CppPtrLenSliceValid q.mem aid addr len reqMut
+    CppPtrLenSliceValid q.mem aid addr len sr reqMut
 
 /-- Computable partial translation from a C11 `(ptr, len)` `CppQuery` to a Rust
 Profile v2 `(&[u8])` / `(&mut [u8])` `Query`. -/
@@ -528,13 +550,69 @@ theorem cPtrLenToSliceAdapter_relIn_characterize {reqMut : Mutability}
       } := by
   let ⟨hDom, hEq⟩ := hRel
   let ⟨aid, addr, len, sr, hArgs, hValid⟩ := hDom
-  let ⟨_, a, hFind, _⟩ := hValid
+  let ⟨_, _, _, a, hFind, _⟩ := hValid
   refine ⟨aid, addr, len, sr, a, hArgs, hFind, ?_⟩
   rw [hEq]
   unfold cPtrLenToSliceQuery
   rw [hArgs]
   dsimp only
   rw [findCppAlloc_eq_findAlloc?, hFind]
+
+/-- `CPtrLenSliceDom` rejects any query whose C11 `subRange` fails
+`ptrInRangeOrEnd` (e.g., `sr = some (0, 0)` on an allocation at
+`baseAddr = 16`). -/
+theorem cPtrLenSliceDom_rejects_invalid_subRange
+    {reqMut : Mutability} {q : CppQuery} {aid addr len : Nat}
+    {sr : Option (Nat × Nat)}
+    (hArgs : q.args = [.ptr (some aid) addr sr, .int .w64 .unsigned len])
+    (hBad : ptrInRangeOrEnd q.mem aid addr sr = false) :
+    ¬ CPtrLenSliceDom reqMut q := by
+  intro hDom
+  cases hDom with
+  | intro aid' h1 =>
+    cases h1 with
+    | intro addr' h2 =>
+      cases h2 with
+      | intro len' h3 =>
+        cases h3 with
+        | intro sr' h4 =>
+          have hEq := h4.1
+          rw [hArgs] at hEq
+          injection hEq with hPtr hTail
+          injection hPtr with hOpt hAddr hSr
+          injection hOpt with hAid
+          subst hAid; subst hAddr; subst hSr
+          have hOk := h4.2.2.1
+          rw [hBad] at hOk
+          cases hOk
+
+/-- `CPtrLenSliceDom` rejects any query whose narrowed C11 `subRange` does not
+contain `[addr, addr + len)` (e.g., `sr = some (addr, 0)` when `len = 1`). -/
+theorem cPtrLenSliceDom_rejects_narrow_subRange
+    {reqMut : Mutability} {q : CppQuery} {aid addr len : Nat}
+    {sr : Option (Nat × Nat)}
+    (hArgs : q.args = [.ptr (some aid) addr sr, .int .w64 .unsigned len])
+    (hNarrow : subRangeContains sr addr len = false) :
+    ¬ CPtrLenSliceDom reqMut q := by
+  intro hDom
+  cases hDom with
+  | intro aid' h1 =>
+    cases h1 with
+    | intro addr' h2 =>
+      cases h2 with
+      | intro len' h3 =>
+        cases h3 with
+        | intro sr' h4 =>
+          have hEq := h4.1
+          rw [hArgs] at hEq
+          injection hEq with hPtr hTail
+          injection hPtr with hOpt hAddr hSr
+          injection hTail with hLen _
+          injection hLen with _ _ hLenEq
+          subst hAddr; subst hSr; subst hLenEq
+          have hOk := h4.2.2.2.1
+          rw [hNarrow] at hOk
+          cases hOk
 
 /-- Validity domain for two-buffer C11 `(in_ptr, in_len, out_ptr, out_len)`
 mapped to disjoint Rust `(&[u8], &mut [u8])` slices (`srcAid ≠ dstAid`). -/
@@ -546,8 +624,8 @@ mapped to disjoint Rust `(&[u8], &mut [u8])` slices (`srcAid ≠ dstAid`). -/
       .ptr (some dstAid) dstAddr dstSr, .int .w64 .unsigned dstLen
     ] ∧
     srcAid ≠ dstAid ∧
-    CppPtrLenSliceValid q.mem srcAid srcAddr srcLen .shared ∧
-    CppPtrLenSliceValid q.mem dstAid dstAddr dstLen .mut
+    CppPtrLenSliceValid q.mem srcAid srcAddr srcLen srcSr .shared ∧
+    CppPtrLenSliceValid q.mem dstAid dstAddr dstLen dstSr .mut
 
 /-- Computable translation from C11 `(in_ptr, in_len, out_ptr, out_len)` to
 Rust `(&[u8], &mut [u8])`. -/
@@ -1068,9 +1146,10 @@ returns `0` when `n == 0`, else `*p`. -/
   bodies := [canaryCppFirstByteUncheckedBody]
   entryDefId := 0
 
-/-- Real Rust Profile v2 MIR body:
+/-- Hand-constructed `Trusted.MirAst` Profile v2 body modeling
 `fn first_byte_or_zero(buf: &[u8]) -> u8 { if buf.len() == 0 { 0 } else {
-buf[0] } }`. -/
+buf[0] } }` (using direct `ConstantIndex` projection after the explicit length
+branch). -/
 @[expose] def canaryMirFirstByteBody : Body where
   identity := "symbridge_canary::first_byte_or_zero_rs"
   isUnsafe := false
@@ -1566,9 +1645,11 @@ private theorem canaryMirFirstByte_empty_exec :
   postAbort := fun _ _ => False
 
 /-- Canary 1 (`c_ptr_len_to_slice` + `BodySatisfiesSafeContractV2` +
-`ExecUbRefines` on defined & C11 `NULL`-deref UB + `EquivPartitionContract` +
-`NonVacuousEntry`): bridges C11 `(const uint8_t *ptr, uint64_t len)` to real
-Rust MIR `fn first_byte_or_zero(buf: &[u8]) -> u8`. -/
+`EquivPartitionContract` + `NonVacuousEntry` + separate `NULL`-deref UB
+upgrade): couples non-null C11 `(const uint8_t *ptr, uint64_t len)` queries to
+hand-constructed `Trusted.MirAst` `canaryMirFirstByteBody` through
+`cPtrLenToSliceAdapter .shared`, and separately establishes `ExecUbRefines`
+for a `NULL`-pointer UB query paired with `canaryMirEmptySliceQuery`. -/
 theorem canary_symBridge_cpp_to_mirV2_slice_first_byte :
     let dBase : CppQuery → Prop := fun q => ∃ b : UInt8, q = canaryCppByte1Query b
     let qNull : CppQuery := { args := [.ptr none 0 none, .int .w64 .unsigned 0] }
@@ -1613,12 +1694,12 @@ theorem canary_symBridge_cpp_to_mirV2_slice_first_byte :
     cases hD with
     | intro b hq =>
       subst hq
-      refine ⟨1, 16, 1, none, rfl, validCppMemory_canaryByte1 b,
+      refine ⟨1, 16, 1, none, rfl, validCppMemory_canaryByte1 b, rfl, rfl,
         { allocId := 1, sizeBytes := 1, alignBytes := 1, live := true,
           isConst := true, bytes := [.data b], baseAddr := 16 },
         rfl, rfl, Nat.le_refl _, Nat.le_refl _, rfl,
         Nat.lt_of_succ_le (Nat.le_of_ble_eq_true (rfl : Nat.ble 2 maxObjSizeBytes = true)),
-        (fun h => by cases h), rfl⟩
+        rfl, (fun h => by cases h), rfl⟩
   have hSrc :
       SourceNonUBWitness (CppProfileRung0 sbCppPolicy []) canaryCppFirstByteProg
         (fun q => dBase q ∧ ∀ d : DropSupportSlice CppQuery, d ∈ [] → ¬ d.when q)
@@ -1724,7 +1805,7 @@ theorem canary_symBridge_cpp_to_mirV2_slice_first_byte :
   bodies := [canaryCppFlagSecondBody]
   entryDefId := 0
 
-/-- Real Rust Profile v2 MIR body:
+/-- Hand-constructed `Trusted.MirAst` Profile v2 body modeling
 `fn flag_select(keep: bool, x: bool) -> bool { if keep { x } else { !x } }`. -/
 @[expose] def canaryMirFlagSelectBody : Body where
   identity := "symbridge_canary::flag_select_rs"
