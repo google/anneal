@@ -242,20 +242,48 @@ fn cli_rejects_cache_nesting_symlinks_skips_provenance_and_write_errors() {
                 .chain(ex.iter().copied()),
         )
     };
+    let kb = j("kb");
+    let kbs = kb.to_str().unwrap();
     let f = |a| assert_eq!(run_with_discover_cfg(a, |_| unreachable!(), false), ExitCode::from(2));
-    f(cli(&["--corpus-dir", es, "--cache-dir", ed.join("s").to_str().unwrap()], rs));
-    f(cli(&["--fuzz", "0"], rs));
-    f(cli(&["--corpus-dir", es, "--known-bugs-out", j("n").to_str().unwrap()], rs));
-    f(cli(&["--filter", "never_matches_curated_case"], rs));
-    f(cli(&["--fuzz", "1"], j("m").to_str().unwrap()));
+    f(cli(
+        &[
+            "--corpus-dir",
+            es,
+            "--cache-dir",
+            ed.join("s").to_str().unwrap(),
+            "--fuzz",
+            "1",
+            "--known-bugs-out",
+            kbs,
+        ],
+        rs,
+    ));
+    f(cli(&["--fuzz", "0", "--known-bugs-out", kbs], rs));
+    f(cli(&["--corpus-dir", es, "--known-bugs-out", kbs], rs));
+    f(cli(&["--filter", "never_matches_curated_case", "--known-bugs-out", kbs], rs));
+    f(cli(&["--fuzz", "1", "--known-bugs-out", kbs], j("m").to_str().unwrap()));
     #[cfg(unix)]
     {
         fs::create_dir_all(&cd).unwrap();
         let l = j("l");
         std::os::unix::fs::symlink(&cd, &l).unwrap();
         let w = l.to_str().unwrap();
-        f(cli(&["--fuzz", "1", "--shrink", "--witness-dir", w, "--cache-dir", cs], rs));
+        f(cli(
+            &[
+                "--fuzz",
+                "1",
+                "--shrink",
+                "--witness-dir",
+                w,
+                "--cache-dir",
+                cs,
+                "--known-bugs-out",
+                kbs,
+            ],
+            rs,
+        ));
     }
+    assert!(!kb.exists(), "preflight failures must not create telemetry outputs");
     let (rp, dp) = (j("r"), j("d"));
     let nc = cli(&["--fuzz", "1", "--mode", "strict", "--json-report", rp.to_str().unwrap()], rs);
     let mut det = cli(&["--fuzz", "1", "--repo", "a/b", "--branch", "d", "--env-profile", "p"], rs);
@@ -268,11 +296,17 @@ fn cli_rejects_cache_nesting_symlinks_skips_provenance_and_write_errors() {
     assert!(rep.counts.total == 1 && rep.lean_mode == LeanTraceMode::StrictVerbatim);
     assert!(d["repo"] == "a/b" && d["branch"] == "d" && d["environment_profile"] == "p");
     let (p, mut a) = (Some(tmp.path().to_path_buf()), cli(&[], rs));
-    for (jr, sd, kb) in [(p.clone(), None, None), (None, p.clone(), None), (None, None, p)] {
+    let (skip_sd, skip_kb1, skip_kb2) = (j("skip_sd"), j("skip_kb1"), j("skip_kb2"));
+    for (jr, sd, kb_out) in [
+        (p.clone(), Some(skip_sd.clone()), Some(skip_kb1.clone())),
+        (None, p.clone(), Some(skip_kb2.clone())),
+        (None, None, p),
+    ] {
         let c = Some(TelemetryContext::discover(&root));
-        (a.json_report, a.semantics_detail_out, a.known_bugs_out) = (jr, sd, kb);
+        (a.json_report, a.semantics_detail_out, a.known_bugs_out) = (jr, sd, kb_out);
         assert_eq!(write_outputs_and_exit_code(&a, &rep, c, None, None), ExitCode::from(2));
     }
+    assert!(!skip_sd.exists() && !skip_kb1.exists() && !skip_kb2.exists());
     rep.counts.total = 0;
     assert_eq!(write_outputs_and_exit_code(&a, &rep, None, None, None), ExitCode::from(2));
 }
