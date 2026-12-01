@@ -101,9 +101,9 @@ private def u32Val (n : Nat) : Trusted.MirSemantics.Val :=
 example : fn5_max_steps { args := [u32Val 250, .bool true] } = 250 := rfl
 example : fn5_max_steps { args := [u32Val 7, .bool true] } = 100 := rfl
 
--- `Spec.specs` lowers to a `MirEnvelopeSpec` over all 8 items and 3 models in
+-- `Spec.specs` lowers to a `MirEnvelopeSpec` over all 9 items and 3 models in
 -- `spec.rs`, with zero `Classical.choice` or `sorryAx` dependencies.
-example : specs.entries.length = 8 := rfl
+example : specs.entries.length = 9 := rfl
 example : specs.laws.length = 3 := rfl
 example : specs.claimShapes = [.forallSafety, .termination] := rfl
 example : pure_cast_tag Model_layout_C_CastType.«Prefix» = 0 := rfl
@@ -138,12 +138,34 @@ example : pure_cast_i8_u128 (-1) = 340282366920938463463374607431768211455 := by
 example : pure_cast_cmp_to_u8 3 5 = 1 := by unfold pure_cast_cmp_to_u8; decide
 example : pure_cast_cmp_to_u8 5 3 = 0 := by unfold pure_cast_cmp_to_u8; decide
 
--- `z_cast_and_byte` (sorted eighth as `fn7`) lowers
+-- `z_cast_and_byte` (sorted ninth as `fn8`) lowers
 -- `max_steps = (b as usize) + (flag as u32) * 10 + b'\n'`:
 -- `48 + 1 * 10 + 10 = 68` and `48 + 0 * 10 + 10 = 58`.
 private def u8Val (n : Nat) : Trusted.MirSemantics.Val :=
   .scalar ⟨.i8, false, BitVec.ofNat 128 n⟩
 
-example : fn7_max_steps { args := [u8Val 48, .bool true] } = 68 := rfl
-example : fn7_max_steps { args := [u8Val 48, .bool false] } = 58 := rfl
+example : fn8_max_steps { args := [u8Val 48, .bool true] } = 68 := rfl
+example : fn8_max_steps { args := [u8Val 48, .bool false] } = 58 := rfl
+
+-- Empty dangling slice (`NonNull::dangling()`, `allocId = none`, `len = 0`,
+-- aligned non-zero offset) decodes to `some []` rather than `none`, while a
+-- null dangling pointer (`offsetBytes = 0`) is rejected (`none`).
+example :
+    specDecodeSlice (.int .i8 false)
+      (Spec.specDecodeInt .i8 false)
+      (.slicePtr ⟨none, 1, .isize⟩ 0) ⟨[]⟩ = some [] := rfl
+example :
+    specDecodeSlice (.int .i8 false)
+      (Spec.specDecodeInt .i8 false)
+      (.slicePtr ⟨none, 0, .isize⟩ 0) ⟨[]⟩ = none := rfl
+
+-- Aligned non-null ZST dereference (`allocId = none`) decodes to `some .unit`.
+example :
+    specDerefV2 ⟨[]⟩ .unit (.ptr ⟨none, 1, .isize⟩) = some .unit := rfl
+example :
+    specDerefV2 ⟨[]⟩ .unit (.ptr ⟨none, 0, .isize⟩) = none := rfl
+
+-- Byte-exact `specSpansDiff` subtracts sub-slice reborrows cleanly.
+example :
+    specSpansDiff [(0, 10, 4)] [(0, 10, 2)] = [(0, 12, 1), (0, 13, 1)] := rfl
 end Spec.Check
