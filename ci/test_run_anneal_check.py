@@ -1707,5 +1707,168 @@ class DifferentialAdapterParityTests(unittest.TestCase):
                             self.assertIn("must both be non-empty", proc.stderr)
 
 
+class HostAwareWorkerScalingTests(unittest.TestCase):
+    """Pin host CPU/memory detection and formula-bounded Pass-2 scaling."""
+
+    def setUp(self) -> None:
+        self.script_text = SCRIPT.read_text(encoding="utf-8")
+
+    def _run_fn(self, fn_names: tuple[str, ...], body: str) -> str:
+        fns = "".join(shell_function(self.script_text, name) for name in fn_names)
+        proc = subprocess.run(
+            ["bash", "-euo", "pipefail", "-c", f"{fns}\n{body}"],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        return proc.stdout.strip()
+
+    def test_resolve_audit_compile_workers_respects_75pct_ram_ceiling(self) -> None:
+        cases = [
+            # 4-core runners leave ANNEAL_COMPILE_WORKERS unset -> default 3.
+            ("4", "15984", ""),
+            ("4", "65536", ""),
+            # 8-core runners compute min(6, floor(0.75 * EFF_MEM_MIB / 4096)).
+            ("8", "32090", "5"),
+            ("8", "32768", "6"),
+            ("8", "28672", "5"),
+            ("8", "21846", "4"),
+            ("8", "21845", ""),
+            ("8", "16384", ""),
+            # Higher core counts remain capped at 6 workers.
+            ("16", "64000", "6"),
+            # Missing or malformed inputs fail safe (unset).
+            ("8", "", ""),
+            ("", "32768", ""),
+            ("0", "32768", ""),
+            ("8", "abc", ""),
+        ]
+        for cpus, mem_mib, expected in cases:
+            with self.subTest(cpus=cpus, mem_mib=mem_mib):
+                actual = self._run_fn(
+                    ("resolve_audit_compile_workers",),
+                    f'resolve_audit_compile_workers "{cpus}" "{mem_mib}"',
+                )
+                self.assertEqual(actual, expected)
+
+    def test_detect_eff_mem_mib_takes_min_of_meminfo_and_cgroup_ancestors(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpd:
+            root = Path(tmpd)
+            meminfo = root / "meminfo"
+            meminfo.write_text("MemTotal:       32860160 kB\nMemFree: 1000 kB\n")
+            cg_root = root / "cgroup"
+            nested = cg_root / "slice.slice" / "job.scope"
+            nested.mkdir(parents=True)
+            proc_cg = root / "proc_cgroup"
+            proc_cg.write_text("0::/slice.slice/job.scope\n")
+
+            # Unbounded cgroup (`max`) -> falls back to MemTotal (32090 MiB).
+            (cg_root / "memory.max").write_text("max\n")
+            (cg_root / "slice.slice" / "memory.max").write_text("max\n")
+            (nested / "memory.max").write_text("max\n")
+            self.assertEqual(
+                self._run_fn(
+                    ("detect_eff_mem_mib",),
+                    f'detect_eff_mem_mib "{meminfo}" "{cg_root}" "{proc_cg}"',
+                ),
+                "32090",
+            )
+
+            # Ancestor cgroup tighter than MemTotal -> clamps to 16384 MiB.
+            (cg_root / "slice.slice" / "memory.max").write_text(
+                f"{16384 * 1048576}\n"
+            )
+            self.assertEqual(
+                self._run_fn(
+                    ("detect_eff_mem_mib",),
+                    f'detect_eff_mem_mib "{meminfo}" "{cg_root}" "{proc_cg}"',
+                ),
+                "16384",
+            )
+
+            # Leaf cgroup tighter still -> clamps to leaf (12288 MiB).
+            (nested / "memory.max").write_text(f"{12288 * 1048576}\n")
+            self.assertEqual(
+                self._run_fn(
+                    ("detect_eff_mem_mib",),
+                    f'detect_eff_mem_mib "{meminfo}" "{cg_root}" "{proc_cg}"',
+                ),
+                "12288",
+            )
+
+            # Path traversal in `/proc/self/cgroup` is ignored safely.
+            proc_cg.write_text("0::/../../etc\n")
+            self.assertEqual(
+                self._run_fn(
+                    ("detect_eff_mem_mib",),
+                    f'detect_eff_mem_mib "{meminfo}" "{cg_root}" "{proc_cg}"',
+                ),
+                "32090",
+            )
+
+    def test_audit_mode_exports_formula_workers_and_preserves_caller_override(
+        self,
+    ) -> None:
+        audit_body = case_branch(self.script_text, "audit")
+        adapted = audit_body.replace(
+            "cp -rL /opt/anneal-nix/lean-toolchain", "mkdir -p"
+        )
+        resolve_fn = shell_function(
+            self.script_text, "resolve_audit_compile_workers"
+        )
+        with tempfile.TemporaryDirectory() as tmpd:
+            tmp_path = Path(tmpd)
+            bin_dir = tmp_path / "bin"
+            bin_dir.mkdir()
+            seen = tmp_path / "seen_workers.txt"
+            stub_cargo = bin_dir / "cargo"
+            stub_cargo.write_text(
+                "#!/usr/bin/env bash\n"
+                f'printf "%s" "${{ANNEAL_COMPILE_WORKERS-UNSET}}" > "{seen}"\n',
+                encoding="utf-8",
+            )
+            stub_cargo.chmod(0o755)
+            scratch = tmp_path / "scratch"
+
+            def probe(
+                cpus: int, mem_mib: int, preset: str | None = None
+            ) -> str:
+                seen.unlink(missing_ok=True)
+                env = {
+                    k: v
+                    for k, v in os.environ.items()
+                    if k != "ANNEAL_COMPILE_WORKERS"
+                }
+                env["PATH"] = f"{bin_dir}:{env.get('PATH', '')}"
+                if preset is not None:
+                    env["ANNEAL_COMPILE_WORKERS"] = preset
+                harness = (
+                    "set -euo pipefail\n"
+                    f"HOST_CPUS={cpus}\n"
+                    f"detect_eff_mem_mib() {{ echo {mem_mib}; }}\n"
+                    f"{resolve_fn}\n"
+                    f'export SCRATCH_ROOT="{scratch}"\n'
+                    "HASH_OPT_ARGS=()\n"
+                    "verify_bwrap_sandbox() { :; }\n"
+                    "apply_bundle_env() { export ANNEAL_TEST_INSTALL_ROOT=/fake; }\n"
+                    f"{adapted}\n"
+                )
+                subprocess.run(
+                    ["bash", "--noprofile", "--norc", "-c", harness],
+                    cwd=tmp_path,
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    check=True,
+                )
+                return seen.read_text(encoding="utf-8")
+
+            self.assertEqual(probe(4, 15984), "UNSET")
+            self.assertEqual(probe(8, 32090), "5")
+            self.assertEqual(probe(8, 32768), "6")
+            self.assertEqual(probe(8, 16384), "UNSET")
+            self.assertEqual(probe(8, 32768, preset="2"), "2")
+
+
 if __name__ == "__main__":
     unittest.main()

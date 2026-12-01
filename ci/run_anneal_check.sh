@@ -275,11 +275,123 @@ stage_ws_toolchain_root() {
   prepare_omnibus_payload --stage-dir "$install_root"
 }
 
+# Detect available host CPUs (falling back to 4 if `nproc` is unavailable or
+# returns a non-positive value).
+detect_host_cpus() {
+  local cpus=""
+  if command -v nproc >/dev/null 2>&1; then
+    cpus="$(nproc 2>/dev/null || true)"
+  fi
+  if [[ "$cpus" =~ ^[1-9][0-9]*$ ]]; then
+    echo "$cpus"
+  else
+    echo 4
+  fi
+}
+
+# Resolve effective available memory in MiB as the minimum of host `MemTotal`
+# and every finite Linux cgroup v2 `memory.max` limit along the process's
+# cgroup ancestry. Emits empty when neither bound can be read.
+detect_eff_mem_mib() {
+  local meminfo_path="${1:-/proc/meminfo}"
+  local cgroup_root="${2:-/sys/fs/cgroup}"
+  local proc_cgroup_path="${3:-/proc/self/cgroup}"
+  local eff_mib="" mem_kib="" line cg_rel="" cur cg_raw cg_mib
+
+  if [[ -r "$meminfo_path" ]]; then
+    while IFS= read -r line; do
+      if [[ "$line" =~ ^MemTotal:[[:space:]]+([0-9]+)[[:space:]]+kB$ ]]; then
+        mem_kib="${BASH_REMATCH[1]}"
+        break
+      fi
+    done < "$meminfo_path"
+    if [[ "$mem_kib" =~ ^[1-9][0-9]*$ ]]; then
+      eff_mib=$(( mem_kib / 1024 ))
+    fi
+  fi
+
+  if [[ -r "$proc_cgroup_path" && -d "$cgroup_root" ]]; then
+    while IFS= read -r line; do
+      if [[ "$line" == 0::* ]]; then
+        cg_rel="${line#0::}"
+        break
+      fi
+    done < "$proc_cgroup_path"
+    if [[ -n "$cg_rel" && "$cg_rel" != *".."* ]]; then
+      cg_rel="${cg_rel#/}"
+      if [[ -n "$cg_rel" ]]; then
+        cur="${cgroup_root%/}/${cg_rel}"
+      else
+        cur="${cgroup_root%/}"
+      fi
+      while :; do
+        if [[ -r "$cur/memory.max" ]]; then
+          cg_raw=""
+          IFS= read -r cg_raw < "$cur/memory.max" || true
+          if [[ "$cg_raw" =~ ^[0-9]+$ ]]; then
+            cg_mib=$(( cg_raw / 1048576 ))
+            if (( cg_mib == 0 )); then
+              cg_mib=1
+            fi
+            if [[ -z "$eff_mib" ]] || (( cg_mib < eff_mib )); then
+              eff_mib="$cg_mib"
+            fi
+          fi
+        fi
+        if [[ "$cur" == "${cgroup_root%/}" || "$cur" == "/" ]]; then
+          break
+        fi
+        cur="${cur%/*}"
+        if [[ -z "$cur" ]]; then
+          cur="/"
+        fi
+        if [[ "$cur" != "${cgroup_root%/}" && "$cur" != "${cgroup_root%/}"/* ]]; then
+          break
+        fi
+      done
+    fi
+  fi
+
+  if [[ -n "$eff_mib" && "$eff_mib" =~ ^[1-9][0-9]*$ ]]; then
+    echo "$eff_mib"
+  fi
+}
+
+# Compute `ANNEAL_COMPILE_WORKERS` for `anneal-audit` Pass 2 (`-M4096` per
+# worker) bounded by `min(6, floor(0.75 * EFF_MEM_MIB / 4096))` on hosts with
+# `>= 8` CPUs. Leaves the variable unset on 4-core hosts or whenever the
+# formula yields `<= 3` so `anneal-audit` falls back to its built-in
+# `default_compile_workers(3)` ceiling.
+resolve_audit_compile_workers() {
+  local cpus="$1" eff_mem_mib="$2" workers
+  if [[ ! "$cpus" =~ ^[1-9][0-9]*$ || ! "$eff_mem_mib" =~ ^[1-9][0-9]*$ ]]; then
+    return 0
+  fi
+  if (( cpus < 8 )); then
+    return 0
+  fi
+  workers=$(( (eff_mem_mib * 3) / (4 * 4096) ))
+  if (( workers > 6 )); then
+    workers=6
+  fi
+  if (( workers > cpus )); then
+    workers="$cpus"
+  fi
+  if (( workers >= 4 )); then
+    echo "$workers"
+  fi
+}
+
 verify_root_tcb_manifest
 
 unset ANNEAL_MIRI_CACHE_DIR ANNEAL_TEST_ARCHIVE ANNEAL_TEST_CASE
-export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-4}"
-export RUST_TEST_THREADS="${RUST_TEST_THREADS:-4}"
+HOST_CPUS="$(detect_host_cpus)"
+DEFAULT_JOBS="$HOST_CPUS"
+if (( DEFAULT_JOBS > 8 )); then
+  DEFAULT_JOBS=8
+fi
+export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-$DEFAULT_JOBS}"
+export RUST_TEST_THREADS="${RUST_TEST_THREADS:-$DEFAULT_JOBS}"
 export SCRATCH_ROOT="${HOME:-/scratch}"
 export CARGO_NET_OFFLINE=true
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-${SCRATCH_ROOT}/anneal-target}"
@@ -414,6 +526,13 @@ case "$MODE" in
 
   audit)
     verify_bwrap_sandbox
+    if [[ -z "${ANNEAL_COMPILE_WORKERS:-}" ]]; then
+      EFF_MEM_MIB="$(detect_eff_mem_mib /proc/meminfo /sys/fs/cgroup /proc/self/cgroup)"
+      AUDIT_WORKERS="$(resolve_audit_compile_workers "$HOST_CPUS" "$EFF_MEM_MIB")"
+      if [[ -n "$AUDIT_WORKERS" ]]; then
+        export ANNEAL_COMPILE_WORKERS="$AUDIT_WORKERS"
+      fi
+    fi
     LEAN_STAGE="${SCRATCH_ROOT}/anneal-lean-root"
     rm -rf "$LEAN_STAGE"
     mkdir -p "$LEAN_STAGE"

@@ -163,7 +163,11 @@ class CiCoreWorkflowCases:
         )
         self.assertEqual(
             checks_by_id["anneal-ws-test"]["matrix"]["shard"],
-            ["1/8", "2/8", "3/8", "4/8", "5/8", "6/8", "7/8", "8/8"],
+            [f"{i}/20" for i in range(1, 21)],
+        )
+        self.assertEqual(
+            checks_by_id["anneal-ws-test"]["env"].get("ANNEAL_ZEROCOPY_ROOT"),
+            "/opt/zerocopy-dogfood/zerocopy",
         )
         for cid, chk in checks_by_id.items():
             for inp in chk.get("inputs", []):
@@ -231,6 +235,9 @@ class CiCoreWorkflowCases:
             harness = (
                 "set -euo pipefail\n"
                 "unset ANNEAL_MIRI_CACHE_DIR ANNEAL_TEST_ARCHIVE ANNEAL_TEST_CASE\n"
+                "HOST_CPUS=4\n"
+                "detect_eff_mem_mib() { echo 15984; }\n"
+                "resolve_audit_compile_workers() { :; }\n"
                 f"export SCRATCH_ROOT='{scratch_root}'\n"
                 "HASH_OPT_ARGS=(--config 'profile.dev.package.sha2.opt-level=3')\n"
                 "verify_bwrap_sandbox() { :; }\n"
@@ -282,8 +289,15 @@ class CiCoreWorkflowCases:
                 self.assertTrue((scratch_miri / "marker.olean").is_file())
 
     def test_runner_optimization_sandbox_and_python_isolation_invariants(self):
-        self.assertIn('CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-4}"', self.runner_script)
-        self.assertIn('RUST_TEST_THREADS="${RUST_TEST_THREADS:-4}"', self.runner_script)
+        self.assertIn('HOST_CPUS="$(detect_host_cpus)"', self.runner_script)
+        self.assertIn(
+            'CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-$DEFAULT_JOBS}"',
+            self.runner_script,
+        )
+        self.assertIn(
+            'RUST_TEST_THREADS="${RUST_TEST_THREADS:-$DEFAULT_JOBS}"',
+            self.runner_script,
+        )
         self.assertIn("CARGO_NET_OFFLINE=true", self.runner_script)
         self.assertIn('ANNEAL_TEST_JOBS="4"', self.runner_script)
 
