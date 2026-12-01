@@ -32,7 +32,7 @@
     "fail/intrinsics/unchecked_sub1.rs",
     "fail/intrinsics/unchecked_sub2.rs"
   ],
-  "tier_b_corpus_sha256": "85ce79fd380436cb276902f41c79a7296687f4dd3443757dca33fc7d657bad67",
+  "tier_b_corpus_sha256": "519845c277610b00374b70100959f93accd97419ced1e88031b88c710d42fcee",
   "tier_b_min_counts": {
     "mir_ub_caught": 13,
     "mir_valid_control": 1,

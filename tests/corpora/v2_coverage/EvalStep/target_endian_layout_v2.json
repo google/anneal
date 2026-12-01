@@ -1,0 +1,8 @@
+{
+  "schema_version": 1,
+  "cluster": "EvalStep",
+  "op": "target_endian_layout_v2",
+  "status": "UNBRIDGED_V2",
+  "issue": "https://github.com/google/anneal/issues/44",
+  "notes": "Target-configurable Program.targetEndian and TargetLayout parameterization."
+}

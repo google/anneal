@@ -1,0 +1,8 @@
+{
+  "schema_version": 1,
+  "id": "mir_ub_unreachable_terminator",
+  "path": "mir/ub_unreachable_terminator.json",
+  "kind": "mir_ub_caught",
+  "category": "unreachable",
+  "expected_fault_substring": "Unreachable"
+}

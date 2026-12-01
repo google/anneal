@@ -1,0 +1,7 @@
+{
+  "schema_version": 1,
+  "id": "rust_valid_unchecked_arith_safe",
+  "path": "valid_unchecked_arith_safe.rs",
+  "kind": "rust_valid_control",
+  "category": "valid_control"
+}

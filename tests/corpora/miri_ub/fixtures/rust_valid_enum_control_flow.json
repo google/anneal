@@ -1,0 +1,7 @@
+{
+  "schema_version": 1,
+  "id": "rust_valid_enum_control_flow",
+  "path": "valid_enum_control_flow.rs",
+  "kind": "rust_valid_control",
+  "category": "valid_control"
+}

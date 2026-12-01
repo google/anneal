@@ -1,0 +1,8 @@
+{
+  "schema_version": 1,
+  "id": "mir_ub_div_min_neg1_i8",
+  "path": "mir/ub_div_min_neg1_i8.json",
+  "kind": "mir_ub_caught",
+  "category": "arith_signed_overflow",
+  "expected_fault_substring": "MIN / -1"
+}

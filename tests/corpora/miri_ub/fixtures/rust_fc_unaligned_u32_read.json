@@ -1,0 +1,7 @@
+{
+  "schema_version": 1,
+  "id": "rust_fc_unaligned_u32_read",
+  "path": "ub_fc_unaligned_u32_read.rs",
+  "kind": "rust_ub_fail_closed",
+  "category": "alignment_nonzero"
+}

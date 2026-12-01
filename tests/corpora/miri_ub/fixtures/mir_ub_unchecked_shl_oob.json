@@ -1,0 +1,8 @@
+{
+  "schema_version": 1,
+  "id": "mir_ub_unchecked_shl_oob",
+  "path": "mir/ub_unchecked_shl_oob.json",
+  "kind": "mir_ub_caught",
+  "category": "shift_unchecked",
+  "expected_fault_substring": "unchecked shift amount out of range"
+}

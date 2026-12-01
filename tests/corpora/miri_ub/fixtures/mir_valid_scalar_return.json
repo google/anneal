@@ -1,0 +1,7 @@
+{
+  "schema_version": 1,
+  "id": "mir_valid_scalar_return",
+  "path": "mir/valid_scalar_return.json",
+  "kind": "mir_valid_control",
+  "category": "valid_control"
+}

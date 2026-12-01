@@ -1,0 +1,8 @@
+{
+  "schema_version": 1,
+  "id": "mir_ub_rem_zero_i64",
+  "path": "mir/ub_rem_zero_i64.json",
+  "kind": "mir_ub_caught",
+  "category": "arith_div_zero",
+  "expected_fault_substring": "division or remainder by zero"
+}

@@ -1,0 +1,7 @@
+{
+  "schema_version": 1,
+  "id": "rust_fc_zst_unaligned_ptr",
+  "path": "ub_fc_zst_unaligned_ptr.rs",
+  "kind": "rust_ub_fail_closed",
+  "category": "alignment_zst"
+}

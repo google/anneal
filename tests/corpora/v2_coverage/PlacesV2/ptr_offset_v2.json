@@ -1,0 +1,9 @@
+{
+  "schema_version": 1,
+  "cluster": "PlacesV2",
+  "op": "ptr_offset_v2",
+  "status": "CORRESPONDED_V2",
+  "correspondence_scope": "canary_witness",
+  "correspondence_theorem": "Anneal.MirCorrespondence.profileV2ExtendedDomain_safetyRefinement",
+  "notes": "Signed pointer offset and bounds checks in PlacesV2."
+}

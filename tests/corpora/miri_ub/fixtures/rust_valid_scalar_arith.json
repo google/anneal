@@ -1,0 +1,7 @@
+{
+  "schema_version": 1,
+  "id": "rust_valid_scalar_arith",
+  "path": "valid_scalar_arith.rs",
+  "kind": "rust_valid_control",
+  "category": "valid_control"
+}

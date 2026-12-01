@@ -1,0 +1,8 @@
+{
+  "schema_version": 1,
+  "cluster": "CallsTermV2",
+  "op": "drop_glue_and_unwind_v2",
+  "status": "UNBRIDGED_V2",
+  "issue": "https://github.com/google/anneal/issues/34",
+  "notes": "General Drop glue and unwinding terminators."
+}

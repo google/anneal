@@ -1,0 +1,8 @@
+{
+  "schema_version": 1,
+  "id": "mir_ub_unchecked_sub_unsigned_underflow",
+  "path": "mir/ub_unchecked_sub_unsigned_underflow.json",
+  "kind": "mir_ub_caught",
+  "category": "arith_unchecked",
+  "expected_fault_substring": "unchecked unsigned arithmetic overflow"
+}

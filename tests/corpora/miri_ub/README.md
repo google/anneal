@@ -12,8 +12,12 @@ This directory contains original, standalone, zero-dependency undefined-behavior
 (UB) regression fixtures and valid negative-control fixtures executed by
 `anneal/ci/run_miri_ub_oracle.py`.
 
-Every fixture is registered in `manifest.json`. Orphan `.rs` or `.json` files
-are rejected fail-closed so newly added regressions cannot be silently skipped.
+Every fixture is registered via a per-fixture sidecar under
+`fixtures/<id>.json` (with wave-end floors in `floor.json`), replacing the
+monolithic `manifest.json`. Orphan `.rs` or `.json` files are rejected
+fail-closed so newly added regressions cannot be silently skipped. Adding or
+modifying Tier B fixtures still requires refreshing `tier_b_corpus_sha256` in
+`ci/miri_oracle_pin.json` and regenerating `docs/semantics/PROFILE_CARD.md`.
 
 This corpus executes against `anneal-rustc-capture` and the zero-TCB Rust MIR
 evaluator (`anneal-mir-eval`), not Lean `Trusted.MirSemantics`; a green run

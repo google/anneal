@@ -1,0 +1,7 @@
+{
+  "schema_version": 1,
+  "id": "rust_fc_oob_ptr_read",
+  "path": "ub_fc_oob_ptr_read.rs",
+  "kind": "rust_ub_fail_closed",
+  "category": "pointer_oob"
+}

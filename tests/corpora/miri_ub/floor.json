@@ -1,0 +1,11 @@
+{
+  "schema_version": 1,
+  "min_total_fixtures": 47,
+  "min_kind_counts": {
+    "mir_ub_caught": 13,
+    "mir_valid_control": 1,
+    "rust_ub_caught": 17,
+    "rust_ub_fail_closed": 13,
+    "rust_valid_control": 3
+  }
+}

@@ -11,7 +11,7 @@ those terms. -->
        python3 -I -B ci/generate_semantics_profile_card.py --write
      Schema: anneal-semantics-profile-card/1
      Canonical-Content-SHA256:
-       95ed0e1080543c962ab2573f1e6f18da2473c1f49e8cfc63286ddde678ba01ec -->
+       b67600305a68c040cab9c347e3951cbea53c21edf2df8867117798744a5f6554 -->
 
 # Anneal Semantics Profile Card
 
@@ -40,7 +40,7 @@ specific verification run.
 | Field | Value |
 | :--- | :--- |
 | Schema | `anneal-semantics-profile-card/1` |
-| Canonical Content Hash (`SHA-256`) | `95ed0e1080543c962ab2573f1e6f18da2473c1f49e8cfc63286ddde678ba01ec` |
+| Canonical Content Hash (`SHA-256`) | `b67600305a68c040cab9c347e3951cbea53c21edf2df8867117798744a5f6554` |
 | Lean Toolchain (`trusted/lean/lean-toolchain`) | `leanprover/lean4:v4.35.0` |
 | Sysroot Foundation Manifest (`SHA-256`) | `8b5ba347abb4df0b4c0113ced81ba23099de6a420051b9aa2d8d693134fbceb9` |
 | Profile v1 Identifier | `mir-profile-v1` (`mirProfileVersion = 1`, locked Pass 2 correspondence) |
@@ -153,7 +153,7 @@ Anneal's byte-level memory model is defined in
 | :--- | :--- | :--- | :--- |
 | **`lean-miri`** (`https://github.com/proofs-rs/lean-miri.git`) | `c92d1d9754c9dd585b6b9d6949ae67e5e4665d6a` (upstream `leanprover/lean4:v4.35.0`, build `leanprover/lean4:v4.35.0`) | `25d3fc84545a82a2951919c2d555c88a106a8f007719285f29898209029d6922` | `160` closure modules, `13` audited local patches, `25` locked Pass 2 claims |
 | **MiniRust** (`https://github.com/minirust/minirust`) | `d821c6e3a3d358fa8a556774dc12b4aa5d0d65ed` (`2026-07-27T07:10:24Z`) | `80f29fd72245f630e54a4d8c467f80b6a1e90c968a1495c9dde386d9003a4fbf` | `30` pinned upstream files (manifest `1d32e2b77d4d`), `58` anchored spec laws, `39` theorems in `Anneal.MiniRustProof` |
-| **Miri UB Oracle** (`rust-lang/miri`) | `36d14d1151d146c267c50033a20bf75d0f85fa45` (`rustc nightly-2026-05-31` `f8a08b688cbe`, `x86_64-unknown-linux-gnu`) | `787e7d5ea39574648ecd07e7cd2307f4536ba458865b88a8dc606a9202ba913a` | `512` upstream fail files / `571` units, `max_unsound_accepts = 0`, `min_caught_ub = 6`, Tier-B mins: `mir_ub_caught=13`, `mir_valid_control=1`, `rust_ub_caught=17`, `rust_ub_fail_closed=13`, `rust_valid_control=3` |
+| **Miri UB Oracle** (`rust-lang/miri`) | `36d14d1151d146c267c50033a20bf75d0f85fa45` (`rustc nightly-2026-05-31` `f8a08b688cbe`, `x86_64-unknown-linux-gnu`) | `3f2ca194cc4b50612beedc9efe29021fdd2d2dcc27fcac69b811af2cb09c1ca2` | `512` upstream fail files / `571` units, `max_unsound_accepts = 0`, `min_caught_ub = 6`, Tier-B mins: `mir_ub_caught=13`, `mir_valid_control=1`, `rust_ub_caught=17`, `rust_ub_fail_closed=13`, `rust_valid_control=3` |
 
 ## 5. Known Divergences from Miri & MiniRust (with Evidence)
 

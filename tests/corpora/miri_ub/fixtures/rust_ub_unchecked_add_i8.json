@@ -1,0 +1,8 @@
+{
+  "schema_version": 1,
+  "id": "rust_ub_unchecked_add_i8",
+  "path": "ub_unchecked_add_i8.rs",
+  "kind": "rust_ub_caught",
+  "category": "arith_unchecked",
+  "expected_fault_substring": "unchecked signed arithmetic overflow"
+}

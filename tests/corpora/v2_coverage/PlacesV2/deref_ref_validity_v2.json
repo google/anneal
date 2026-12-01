@@ -1,0 +1,9 @@
+{
+  "schema_version": 1,
+  "cluster": "PlacesV2",
+  "op": "deref_ref_validity_v2",
+  "status": "CORRESPONDED_V2",
+  "correspondence_scope": "canary_witness",
+  "correspondence_theorem": "Anneal.MirCorrespondence.V2_C4a_entryMisalign_lockstep",
+  "notes": "Entry reference alignment, liveness, and provenance validation."
+}

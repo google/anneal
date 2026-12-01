@@ -1,0 +1,8 @@
+{
+  "schema_version": 1,
+  "cluster": "PlacesV2",
+  "op": "place_mention_projected_v2",
+  "status": "UNBRIDGED_V2",
+  "issue": "https://github.com/google/anneal/issues/89",
+  "notes": "Projected PlaceMention evaluation in PlacesV2."
+}

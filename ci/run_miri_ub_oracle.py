@@ -4010,10 +4010,11 @@ def load_tier_b_manifest(
     max_depth: int = MAX_CORPUS_DIR_DEPTH,
     snapshot_dir: Path | None = None,
 ) -> dict[str, object]:
-    """Load and validate Tier B manifest, fixture digests, and zero orphans.
+    """Load and validate Tier B fixtures, digests, and zero orphans.
 
     Uses the shared bounded streaming directory walker (`_walk_corpus_tree`) to
-    hash `manifest.json` and every `.rs`/`.json` fixture in one pass, enforcing
+    hash `floor.json`, per-fixture `fixtures/<id>.json` sidecars (or legacy
+    `manifest.json`), and every `.rs`/`.json` fixture in one pass, enforcing
     symlink/FIFO/depth/entry/size bounds without calling `os.walk`.
     """
     actual_corpus_sha, walked_files = _walk_corpus_tree(
@@ -4035,28 +4036,163 @@ def load_tier_b_manifest(
     active_root = (
         snapshot_dir.resolve() if snapshot_dir is not None else tier_b_dir.resolve()
     )
-    manifest_path = active_root / "manifest.json"
-    raw_bytes = _read_regular_file_bytes(
-        manifest_path, max_bytes=MAX_PIN_BYTES, label="Tier B manifest"
-    )
-    try:
-        data = json.loads(raw_bytes.decode("utf-8"))
-    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-        raise OracleError(
-            f"failed to load Tier B manifest '{manifest_path}': {exc}"
-        ) from exc
-
-    if not isinstance(data, dict):
-        raise OracleError("Tier B manifest must be a JSON object")
-    if data.get("schema_version") != TIER_B_SCHEMA_VERSION:
-        raise OracleError(
-            f"unsupported Tier B schema_version: {data.get('schema_version')!r}"
-        )
-    fixtures = data.get("fixtures")
-    if not isinstance(fixtures, list) or not fixtures:
-        raise OracleError("Tier B manifest must contain a non-empty fixtures list")
-
     walked_set = set(walked_files)
+    fixtures_dir = active_root / "fixtures"
+    floor_path = active_root / "floor.json"
+    manifest_path = active_root / "manifest.json"
+    metadata_files: set[str] = set()
+    floor_kind_counts: dict[str, int] = {}
+    floor_min_total: int | None = None
+
+    if fixtures_dir.is_dir() and not manifest_path.exists():
+        if not floor_path.is_file():
+            raise OracleError(
+                f"Tier B additive corpus missing floor manifest: '{floor_path}'"
+            )
+        floor_raw = _read_regular_file_bytes(
+            floor_path, max_bytes=MAX_PIN_BYTES, label="Tier B floor manifest"
+        )
+        try:
+            floor_data = json.loads(floor_raw.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise OracleError(
+                f"failed to load Tier B floor manifest '{floor_path}': {exc}"
+            ) from exc
+        if not isinstance(floor_data, dict):
+            raise OracleError("Tier B floor manifest must be a JSON object")
+        expected_floor_keys = frozenset({
+            "schema_version",
+            "min_total_fixtures",
+            "min_kind_counts",
+        })
+        actual_floor_keys = frozenset(floor_data.keys())
+        if actual_floor_keys != expected_floor_keys:
+            missing_fk = sorted(expected_floor_keys - actual_floor_keys)
+            extra_fk = sorted(actual_floor_keys - expected_floor_keys)
+            raise OracleError(
+                f"Tier B floor manifest keys mismatch (missing={missing_fk}, "
+                f"unexpected={extra_fk})"
+            )
+        floor_sv = floor_data.get("schema_version")
+        if isinstance(floor_sv, bool) or floor_sv != TIER_B_SCHEMA_VERSION:
+            raise OracleError(
+                f"unsupported Tier B floor schema_version: {floor_sv!r}"
+            )
+        raw_min_total = floor_data.get("min_total_fixtures")
+        if (
+            isinstance(raw_min_total, bool)
+            or not isinstance(raw_min_total, int)
+            or raw_min_total < 1
+        ):
+            raise OracleError(
+                "Tier B floor manifest min_total_fixtures must be an int >= 1"
+            )
+        floor_min_total = raw_min_total
+        raw_fk = floor_data.get("min_kind_counts")
+        if not isinstance(raw_fk, dict) or not raw_fk:
+            raise OracleError(
+                "Tier B floor manifest min_kind_counts must be a non-empty object"
+            )
+        for k, v in raw_fk.items():
+            if k not in ALLOWED_TIER_B_KINDS or isinstance(v, bool) or not isinstance(v, int) or v < 0:
+                raise OracleError(
+                    f"invalid Tier B floor kind count {k!r}: {v!r}"
+                )
+            floor_kind_counts[k] = v
+
+        metadata_files.add("floor.json")
+        sidecar_rel_paths = sorted(
+            p for p in walked_set if p.startswith("fixtures/") and p.endswith(".json")
+        )
+        if not sidecar_rel_paths:
+            raise OracleError(
+                f"Tier B additive corpus contains no sidecars under '{fixtures_dir}'"
+            )
+        allowed_sidecar_keys = frozenset({
+            "schema_version",
+            "id",
+            "path",
+            "kind",
+            "category",
+            "expected_fault_substring",
+            "profile",
+            "args",
+            "fuel",
+            "edition",
+            "panic",
+            "body",
+        })
+        fixtures = []
+        for srel in sidecar_rel_paths:
+            parts = PurePosixPath(srel).parts
+            if len(parts) != 2:
+                raise OracleError(
+                    f"Tier B sidecar must live directly under fixtures/<id>.json: {srel!r}"
+                )
+            spath = active_root / srel
+            sraw = _read_regular_file_bytes(
+                spath, max_bytes=MAX_PIN_BYTES, label=f"Tier B sidecar {srel}"
+            )
+            try:
+                sentry = json.loads(sraw.decode("utf-8"))
+            except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+                raise OracleError(
+                    f"failed to load Tier B sidecar '{spath}': {exc}"
+                ) from exc
+            if not isinstance(sentry, dict):
+                raise OracleError(f"Tier B sidecar '{srel}' must be a JSON object")
+            unknown_keys = sorted(set(sentry.keys()) - allowed_sidecar_keys)
+            if unknown_keys:
+                raise OracleError(
+                    f"Tier B sidecar '{srel}' has unknown keys: {unknown_keys}"
+                )
+            sidecar_sv = sentry.get("schema_version")
+            if isinstance(sidecar_sv, bool) or sidecar_sv != TIER_B_SCHEMA_VERSION:
+                raise OracleError(
+                    f"Tier B sidecar '{srel}' unsupported schema_version: "
+                    f"{sidecar_sv!r}"
+                )
+            if sentry.get("id") != Path(parts[1]).stem:
+                raise OracleError(
+                    f"Tier B sidecar '{srel}' id {sentry.get('id')!r} must match filename stem {Path(parts[1]).stem!r}"
+                )
+            if (
+                "expected_fault_substring" in sentry
+                and sentry.get("kind") not in ("rust_ub_caught", "mir_ub_caught")
+            ):
+                raise OracleError(
+                    f"Tier B sidecar '{srel}' ({sentry.get('kind')!r}) must "
+                    "not set expected_fault_substring"
+                )
+            fixtures.append(sentry)
+            metadata_files.add(srel)
+        data: dict[str, object] = {
+            "schema_version": TIER_B_SCHEMA_VERSION,
+            "fixtures": fixtures,
+        }
+    else:
+        raw_bytes = _read_regular_file_bytes(
+            manifest_path, max_bytes=MAX_PIN_BYTES, label="Tier B manifest"
+        )
+        try:
+            data = json.loads(raw_bytes.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise OracleError(
+                f"failed to load Tier B manifest '{manifest_path}': {exc}"
+            ) from exc
+
+        if not isinstance(data, dict):
+            raise OracleError("Tier B manifest must be a JSON object")
+        legacy_sv = data.get("schema_version")
+        if isinstance(legacy_sv, bool) or legacy_sv != TIER_B_SCHEMA_VERSION:
+            raise OracleError(
+                f"unsupported Tier B schema_version: {legacy_sv!r}"
+            )
+        fixtures = data.get("fixtures")
+        if not isinstance(fixtures, list) or not fixtures:
+            raise OracleError("Tier B manifest must contain a non-empty fixtures list")
+        metadata_files.add("manifest.json")
+
     listed_paths: set[str] = set()
     ids: set[str] = set()
     kind_counts: Counter[str] = Counter()
@@ -4155,6 +4291,17 @@ def load_tier_b_manifest(
         raise OracleError(
             "Tier B manifest must include at least one *_valid_control fixture"
         )
+    if floor_min_total is not None and len(fixtures) < floor_min_total:
+        raise OracleError(
+            f"Tier B total fixture count regressed ({len(fixtures)} < floor {floor_min_total})"
+        )
+    for req_kind, floor in sorted(floor_kind_counts.items()):
+        actual_cnt = kind_counts.get(req_kind, 0)
+        if actual_cnt < floor:
+            raise OracleError(
+                f"Tier B fixture count for {req_kind!r} regressed "
+                f"({actual_cnt} < floor.json {floor})"
+            )
     if min_kind_counts is not None:
         for req_kind, floor in sorted(min_kind_counts.items()):
             actual_cnt = kind_counts.get(req_kind, 0)
@@ -4166,7 +4313,7 @@ def load_tier_b_manifest(
 
     # Reject orphan `.rs` / `.json` fixtures discovered during the single
     # bounded walk so new files cannot be silently ignored by CI.
-    disk_fixtures = walked_set - {"manifest.json"}
+    disk_fixtures = walked_set - metadata_files
     orphans = sorted(disk_fixtures - listed_paths)
     if orphans:
         raise OracleError(
@@ -4174,6 +4321,398 @@ def load_tier_b_manifest(
         )
 
     return data
+
+
+# Bounded 3-way Profile v2 soundness gate constants (fuel <= 900 steps,
+# uniform 10s timeout).
+THREE_WAY_KERNEL_STEP_CAP = 900
+THREE_WAY_TIMEOUT_SECS = 10
+
+THREE_WAY_DISPOSITIONS = frozenset({
+    "PASS_3WAY",
+    "MIRROR_LAG",
+    "CONSERVATIVE_UB",
+    "UNBRIDGED_KERNEL_BUDGET",
+    "UNBRIDGED_LEAN_REFUSAL",
+    "HARD_FAIL",
+})
+
+
+def validate_three_way_budget(fuel: int, timeout_secs: int) -> None:
+    """Enforce the bounded three-way kernel step cap and uniform timeout."""
+    if isinstance(fuel, bool) or not isinstance(fuel, int) or fuel < 1 or fuel > THREE_WAY_KERNEL_STEP_CAP:
+        raise OracleError(
+            f"three-way kernel fuel {fuel!r} out of bounds "
+            f"(must be 1..={THREE_WAY_KERNEL_STEP_CAP})"
+        )
+    if (
+        isinstance(timeout_secs, bool)
+        or not isinstance(timeout_secs, int)
+        or timeout_secs < 1
+        or timeout_secs > THREE_WAY_TIMEOUT_SECS
+    ):
+        raise OracleError(
+            f"three-way timeout_secs {timeout_secs!r} out of bounds "
+            f"(must be 1..={THREE_WAY_TIMEOUT_SECS})"
+        )
+
+
+def _three_way_result(
+    *,
+    disposition: str,
+    reason: str,
+    blocks_merge: bool,
+    counts_as_3way_pass: bool,
+    counts_as_lean_pass: bool,
+) -> dict[str, object]:
+    if disposition not in THREE_WAY_DISPOSITIONS:
+        raise OracleError(f"unknown three-way disposition: {disposition!r}")
+    if disposition == "HARD_FAIL" and not blocks_merge:
+        raise OracleError("HARD_FAIL disposition must always block merge")
+    return {
+        "disposition": disposition,
+        "reason": reason,
+        "blocks_merge": blocks_merge,
+        "counts_as_3way_pass": counts_as_3way_pass,
+        "counts_as_lean_pass": counts_as_lean_pass,
+    }
+
+_THREE_WAY_KNOWN_KINDS = frozenset({
+    "ok",
+    "ub",
+    "unsupported",
+    "budget_exhausted",
+})
+
+
+def _three_way_values_equal(a: object, b: object) -> bool:
+    """Strict type-and-value equality so Python `True == 1` never conflates."""
+    if type(a) is not type(b):
+        return False
+    if isinstance(a, (list, tuple)):
+        return len(a) == len(b) and all(
+            _three_way_values_equal(x, y) for x, y in zip(a, b)
+        )
+    if isinstance(a, dict):
+        return len(a) == len(b) and all(
+            any(_three_way_values_equal(k, bk) and _three_way_values_equal(v, bv) for bk, bv in b.items())
+            for k, v in a.items()
+        )
+    return bool(a == b)
+
+
+def classify_three_way_outcome(
+    miri_outcome: tuple[str, object],
+    lean_outcome: tuple[str, object],
+    mirror_outcome: tuple[str, object],
+    *,
+    expected_supported: bool = True,
+    intentional_conservative_ub: bool = False,
+) -> dict[str, object]:
+    """Fail-closed 3-way divergence classifier (`cargo miri` vs Lean vs mirror).
+
+    Leg outcomes are `(kind, payload)` tuples:
+      - `("ok", value)`
+      - `("ub", detail)`
+      - `("unsupported", detail)`
+      - `("budget_exhausted", detail)` (fuel > 900 or > 10s timeout)
+
+    Every unknown leg kind, tool error, mirror budget exhaustion, or unmapped
+    combination fails closed as `HARD_FAIL` (`UNMAPPED`).
+    """
+    m_kind, m_val = miri_outcome
+    l_kind, l_val = lean_outcome
+    r_kind, r_val = mirror_outcome
+
+    # 0. Unknown leg kinds, tool errors, or mirror budget exhaustion always
+    # fail closed.
+    if (
+        m_kind not in ("ok", "ub")
+        or l_kind not in _THREE_WAY_KNOWN_KINDS
+        or r_kind not in _THREE_WAY_KNOWN_KINDS
+        or r_kind == "budget_exhausted"
+    ):
+        return _three_way_result(
+            disposition="HARD_FAIL",
+            reason="UNMAPPED",
+            blocks_merge=True,
+            counts_as_3way_pass=False,
+            counts_as_lean_pass=False,
+        )
+
+    # 1. Soundness violations take absolute priority (unsound accepts).
+    if m_kind == "ub" and l_kind == "ok":
+        return _three_way_result(
+            disposition="HARD_FAIL",
+            reason="unsound_accept_lean",
+            blocks_merge=True,
+            counts_as_3way_pass=False,
+            counts_as_lean_pass=False,
+        )
+    if m_kind == "ub" and r_kind == "ok":
+        return _three_way_result(
+            disposition="HARD_FAIL",
+            reason="unsound_accept_mirror",
+            blocks_merge=True,
+            counts_as_3way_pass=False,
+            counts_as_lean_pass=False,
+        )
+
+    # 2. Value mismatches and spurious mirror UB always hard-fail before any
+    # non-blocking disposition.
+    if m_kind == "ok" and l_kind == "ok" and not _three_way_values_equal(m_val, l_val):
+        return _three_way_result(
+            disposition="HARD_FAIL",
+            reason="value_mismatch_lean",
+            blocks_merge=True,
+            counts_as_3way_pass=False,
+            counts_as_lean_pass=False,
+        )
+    if m_kind == "ok" and r_kind == "ok" and not _three_way_values_equal(m_val, r_val):
+        return _three_way_result(
+            disposition="HARD_FAIL",
+            reason="value_mismatch_mirror",
+            blocks_merge=True,
+            counts_as_3way_pass=False,
+            counts_as_lean_pass=False,
+        )
+    if m_kind == "ok" and l_kind == "ub" and not intentional_conservative_ub:
+        return _three_way_result(
+            disposition="HARD_FAIL",
+            reason="spurious_lean_ub",
+            blocks_merge=True,
+            counts_as_3way_pass=False,
+            counts_as_lean_pass=False,
+        )
+    if (
+        m_kind == "ok"
+        and r_kind == "ub"
+        and not (intentional_conservative_ub and l_kind == "ub")
+    ):
+        return _three_way_result(
+            disposition="HARD_FAIL",
+            reason="spurious_mirror_ub",
+            blocks_merge=True,
+            counts_as_3way_pass=False,
+            counts_as_lean_pass=False,
+        )
+
+    # 3. Lean kernel budget exhaustion (> 900 steps or > 10s timeout) is an
+    # explicit non-pass.
+    if l_kind == "budget_exhausted":
+        return _three_way_result(
+            disposition="UNBRIDGED_KERNEL_BUDGET",
+            reason="lean_kernel_budget_exhausted",
+            blocks_merge=False,
+            counts_as_3way_pass=False,
+            counts_as_lean_pass=False,
+        )
+
+    # 4. Lean semantics refusal (.fault .unsupported).
+    if l_kind == "unsupported":
+        return _three_way_result(
+            disposition="UNBRIDGED_LEAN_REFUSAL",
+            reason="lean_semantics_refusal",
+            blocks_merge=bool(expected_supported),
+            counts_as_3way_pass=False,
+            counts_as_lean_pass=False,
+        )
+
+    # 5. Lean UB on Miri-valid program: non-blocking CONSERVATIVE_UB only when
+    # explicitly marked intentional, else HARD_FAIL.
+    if m_kind == "ok" and l_kind == "ub":
+        if intentional_conservative_ub:
+            return _three_way_result(
+                disposition="CONSERVATIVE_UB",
+                reason="intentional_conservative_ub",
+                blocks_merge=False,
+                counts_as_3way_pass=False,
+                counts_as_lean_pass=False,
+            )
+        return _three_way_result(
+            disposition="HARD_FAIL",
+            reason="spurious_lean_ub",
+            blocks_merge=True,
+            counts_as_3way_pass=False,
+            counts_as_lean_pass=False,
+        )
+
+    # 6. Exact Miri <-> Lean agreement.
+    miri_lean_match = (m_kind == "ub" and l_kind == "ub") or (
+        m_kind == "ok" and l_kind == "ok" and _three_way_values_equal(m_val, l_val)
+    )
+    if miri_lean_match:
+        mirror_match = (m_kind == "ub" and r_kind == "ub") or (
+            m_kind == "ok" and r_kind == "ok" and _three_way_values_equal(m_val, r_val)
+        )
+        if mirror_match:
+            return _three_way_result(
+                disposition="PASS_3WAY",
+                reason="exact_3way_agreement",
+                blocks_merge=False,
+                counts_as_3way_pass=True,
+                counts_as_lean_pass=True,
+            )
+        if r_kind == "unsupported":
+            return _three_way_result(
+                disposition="MIRROR_LAG",
+                reason="mirror_unsupported_2way_tcb_pass",
+                blocks_merge=False,
+                counts_as_3way_pass=False,
+                counts_as_lean_pass=True,
+            )
+
+    # 7. Fail-closed default for any unmapped combination.
+    return _three_way_result(
+        disposition="HARD_FAIL",
+        reason="UNMAPPED",
+        blocks_merge=True,
+        counts_as_3way_pass=False,
+        counts_as_lean_pass=False,
+    )
+
+
+def check_tier_b_monotonic_ids(
+    tier_b_dir: Path,
+    base_ref: str,
+    *,
+    id_waivers: tuple[str, ...] = (),
+) -> list[str]:
+    """Reject removal or substitution of Tier B fixture IDs vs `base_ref`."""
+    if not base_ref or not base_ref.strip() or base_ref.strip().startswith("-"):
+        return [f"monotonic-ids: invalid base_ref {base_ref!r}"]
+    repo_res = subprocess.run(
+        ["git", "-C", str(tier_b_dir), "rev-parse", "--show-toplevel"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if repo_res.returncode != 0:
+        return [f"monotonic-ids: not inside a git repo: {tier_b_dir}"]
+    repo_root = Path(repo_res.stdout.strip())
+    verify_res = subprocess.run(
+        [
+            "git",
+            "-C",
+            str(repo_root),
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            f"{base_ref}^{{commit}}",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if verify_res.returncode != 0:
+        return [f"monotonic-ids: invalid base_ref {base_ref!r}"]
+    base_sha = verify_res.stdout.strip()
+    if not re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", base_sha):
+        return [
+            f"monotonic-ids: unexpected resolved commit SHA {base_sha!r} for {base_ref!r}"
+        ]
+    try:
+        rel_tb = tier_b_dir.resolve().relative_to(repo_root.resolve()).as_posix()
+    except ValueError:
+        return [
+            f"monotonic-ids: {tier_b_dir} is outside git repo {repo_root}"
+        ]
+
+    # Collect base fixture IDs from additive fixtures/*.json or legacy
+    # manifest.json, failing closed on any git or JSON parse error.
+    base_ids: set[str] = set()
+    base_errors: list[str] = []
+    ls_res = subprocess.run(
+        [
+            "git",
+            "-C",
+            str(repo_root),
+            "ls-tree",
+            "-r",
+            "--name-only",
+            base_sha,
+            "--",
+            f"{rel_tb}/fixtures",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if ls_res.returncode != 0:
+        return [f"monotonic-ids: git ls-tree failed for {base_ref!r} ({base_sha})"]
+    sidecar_paths = [
+        p for p in ls_res.stdout.splitlines() if p.endswith(".json")
+    ]
+    if sidecar_paths:
+        for rel_p in sidecar_paths:
+            show_res = subprocess.run(
+                ["git", "-C", str(repo_root), "show", f"{base_sha}:{rel_p}"],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            if show_res.returncode != 0:
+                base_errors.append(
+                    f"monotonic-ids: git show failed for {base_ref}:{rel_p}"
+                )
+                continue
+            try:
+                obj = json.loads(show_res.stdout)
+            except json.JSONDecodeError as exc:
+                base_errors.append(
+                    f"monotonic-ids: invalid JSON in base {base_ref}:{rel_p}: "
+                    f"{exc}"
+                )
+                continue
+            if not isinstance(obj, dict) or not isinstance(obj.get("id"), str) or not obj["id"]:
+                base_errors.append(
+                    f"monotonic-ids: missing string id in base {base_ref}:{rel_p}"
+                )
+                continue
+            base_ids.add(obj["id"])
+    else:
+        show_res = subprocess.run(
+            ["git", "-C", str(repo_root), "show", f"{base_sha}:{rel_tb}/manifest.json"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if show_res.returncode != 0:
+            return [
+                f"monotonic-ids: base {base_ref!r} has neither "
+                f"{rel_tb}/fixtures/*.json nor {rel_tb}/manifest.json"
+            ]
+        try:
+            obj = json.loads(show_res.stdout)
+        except json.JSONDecodeError as exc:
+            return [
+                f"monotonic-ids: invalid JSON in base "
+                f"{base_ref}:{rel_tb}/manifest.json: {exc}"
+            ]
+        if not isinstance(obj, dict) or not isinstance(obj.get("fixtures"), list):
+            return [
+                f"monotonic-ids: invalid legacy manifest structure in base "
+                f"{base_ref}:{rel_tb}/manifest.json"
+            ]
+        for idx, entry in enumerate(obj["fixtures"]):
+            if not isinstance(entry, dict) or not isinstance(entry.get("id"), str) or not entry["id"]:
+                base_errors.append(
+                    f"monotonic-ids: missing string id at base manifest "
+                    f"fixtures[{idx}]"
+                )
+                continue
+            base_ids.add(entry["id"])
+
+    if base_errors:
+        return base_errors
+
+    cur_manifest = load_tier_b_manifest(tier_b_dir)
+    cur_ids = {str(e["id"]) for e in cur_manifest["fixtures"]}  # type: ignore[index]
+    removed = sorted(base_ids - cur_ids - set(id_waivers))
+    return [
+        f"monotonic-ids: Tier B fixture {fid!r} removed vs {base_ref} without waiver"
+        for fid in removed
+    ]
 
 
 def evaluate_tier_b_gate(
@@ -4520,6 +5059,12 @@ def build_arg_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Run Tier B against curated in-repo minimal UB + valid control fixtures.",
     )
+    tier_group.add_argument(
+        "--check-monotonic-ids",
+        metavar="BASE_REF",
+        default=None,
+        help="Validate Tier B sidecars and reject removed fixture IDs vs BASE_REF.",
+    )
     parser.add_argument(
         "--pin",
         type=Path,
@@ -4530,18 +5075,29 @@ def build_arg_parser() -> argparse.ArgumentParser:
         "--tier-b-dir",
         type=Path,
         default=DEFAULT_TIER_B_DIR,
-        help="Path to Tier B corpus directory containing manifest.json.",
+        help=(
+            "Path to Tier B corpus directory containing fixtures/<id>.json "
+            "sidecars and floor.json (or legacy manifest.json)."
+        ),
+    )
+    parser.add_argument(
+        "--allow-id-waiver",
+        action="append",
+        default=[],
+        help="Tier B fixture ID explicitly waived from --check-monotonic-ids.",
     )
     parser.add_argument(
         "--capture-bin",
         type=Path,
-        required=True,
+        required=False,
+        default=None,
         help="Path to anneal-rustc-capture binary.",
     )
     parser.add_argument(
         "--eval-bin",
         type=Path,
-        required=True,
+        required=False,
+        default=None,
         help="Path to anneal-mir-eval binary.",
     )
     parser.add_argument(
@@ -4657,6 +5213,19 @@ def main(argv: list[str] | None = None) -> int:
 
     parser = build_arg_parser()
     args = parser.parse_args(argv)
+    if args.check_monotonic_ids is not None and any(
+        val is not None
+        for val in (
+            args.capture_bin,
+            args.eval_bin,
+            args.output,
+            args.summary_markdown,
+        )
+    ):
+        parser.error(
+            "--check-monotonic-ids cannot be combined with execution/output "
+            "flags (--capture-bin, --eval-bin, --output, --summary-markdown)"
+        )
     t0 = time.monotonic()
 
     prev_sigterm = None
@@ -4672,11 +5241,22 @@ def main(argv: list[str] | None = None) -> int:
         installed_sigterm = True
 
     try:
+        if args.check_monotonic_ids is not None:
+            mono_errs = check_tier_b_monotonic_ids(
+                args.tier_b_dir,
+                args.check_monotonic_ids,
+                id_waivers=tuple(args.allow_id_waiver),
+            )
+            if mono_errs:
+                for err in mono_errs:
+                    print(f"ERROR: {err}", file=sys.stderr)
+                return 1
+            return 0
         if sys.platform == "linux":
             _harden_parent_process()
-        if not args.capture_bin.is_file():
+        if args.capture_bin is None or not args.capture_bin.is_file():
             raise OracleError(f"capture binary not found: {args.capture_bin}")
-        if not args.eval_bin.is_file():
+        if args.eval_bin is None or not args.eval_bin.is_file():
             raise OracleError(f"eval binary not found: {args.eval_bin}")
 
         pin_channel = "nightly-2026-05-31"

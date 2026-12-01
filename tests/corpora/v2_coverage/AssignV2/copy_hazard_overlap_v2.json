@@ -1,0 +1,8 @@
+{
+  "schema_version": 1,
+  "cluster": "AssignV2",
+  "op": "copy_hazard_overlap_v2",
+  "status": "UNBRIDGED_V2",
+  "issue": "https://github.com/google/anneal/issues/59",
+  "notes": "Profile v2 overlapping-copy UB correspondence pending (C5 in ProfileV2CanaryDomain covers readonly write refusal, not overlap)."
+}

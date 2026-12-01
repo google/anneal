@@ -1,0 +1,8 @@
+{
+  "schema_version": 1,
+  "id": "rust_ub_branch_enum_unchecked_add",
+  "path": "ub_branch_enum_unchecked_add.rs",
+  "kind": "rust_ub_caught",
+  "category": "control_flow_ub",
+  "expected_fault_substring": "unchecked signed arithmetic overflow"
+}

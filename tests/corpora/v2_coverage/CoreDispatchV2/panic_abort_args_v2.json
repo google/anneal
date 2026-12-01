@@ -1,0 +1,8 @@
+{
+  "schema_version": 1,
+  "cluster": "CoreDispatchV2",
+  "op": "panic_abort_args_v2",
+  "status": "UNBRIDGED_V2",
+  "issue": "https://github.com/google/anneal/issues/59",
+  "notes": "CoreCallOp.panicAbort preserves callerMem on abort in Anneal, while ProfileV2RefMachine (PurePanicHooks) blocks on unmodeled panic shims (witnessed divergence: profileV2_panic_abort_preserves_callerMem)."
+}

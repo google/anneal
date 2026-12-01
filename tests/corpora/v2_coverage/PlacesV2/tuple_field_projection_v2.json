@@ -1,0 +1,8 @@
+{
+  "schema_version": 1,
+  "cluster": "PlacesV2",
+  "op": "tuple_field_projection_v2",
+  "status": "UNBRIDGED_V2",
+  "issue": "https://github.com/google/anneal/issues/47",
+  "notes": "Tuple and field projection correspondence consolidated onto Profile v2."
+}

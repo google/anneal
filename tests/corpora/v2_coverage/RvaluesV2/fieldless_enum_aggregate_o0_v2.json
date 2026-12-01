@@ -1,0 +1,8 @@
+{
+  "schema_version": 1,
+  "cluster": "RvaluesV2",
+  "op": "fieldless_enum_aggregate_o0_v2",
+  "status": "UNBRIDGED_V2",
+  "issue": "https://github.com/google/anneal/issues/85",
+  "notes": "Fieldless enum AggregateKind::Adt under -Copt-level=0."
+}

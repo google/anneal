@@ -1,0 +1,8 @@
+{
+  "schema_version": 1,
+  "cluster": "AssignV2",
+  "op": "niche_enum_set_discriminant_v2",
+  "status": "UNBRIDGED_V2",
+  "issue": "https://github.com/google/anneal/issues/45",
+  "notes": "Niche and payload enum SetDiscriminant / AggregateKind::Adt writes."
+}

@@ -1,0 +1,8 @@
+{
+  "schema_version": 1,
+  "cluster": "CoreDispatchV2",
+  "op": "endian_byte_conversions_v2",
+  "status": "UNBRIDGED_V2",
+  "issue": "https://github.com/google/anneal/issues/90",
+  "notes": "Integer {from,to}_{be,ne}_bytes core-call dispatch."
+}

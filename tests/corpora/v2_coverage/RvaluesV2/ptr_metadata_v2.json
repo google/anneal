@@ -1,0 +1,9 @@
+{
+  "schema_version": 1,
+  "cluster": "RvaluesV2",
+  "op": "ptr_metadata_v2",
+  "status": "CORRESPONDED_V2",
+  "correspondence_scope": "canary_witness",
+  "correspondence_theorem": "Anneal.MirCorrespondence.V2_C3_selfPtrMetadata_lockstep",
+  "notes": "UnaryOp.ptrMetadata on references and slices."
+}

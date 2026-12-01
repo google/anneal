@@ -1,0 +1,9 @@
+{
+  "schema_version": 1,
+  "cluster": "CoreDispatchV2",
+  "op": "usize_unchecked_sub_v2",
+  "status": "UNBRIDGED_V2",
+  "issue": "https://github.com/google/anneal/issues/59",
+  "litmus_fixture_id": "rust_ub_unchecked_sub_usize",
+  "notes": "CoreCallOp.usizeUncheckedSub pending direct Program -> MiriProg lowering."
+}

@@ -37,6 +37,7 @@ pub mod corpus;
 pub mod fuzz;
 pub mod r#gen;
 pub mod lean_runner;
+pub mod lean_v2_kernel;
 pub mod mir_eval_runner;
 pub mod miri_runner;
 pub mod mutants;

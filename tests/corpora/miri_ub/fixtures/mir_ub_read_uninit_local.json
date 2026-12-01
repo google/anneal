@@ -1,0 +1,8 @@
+{
+  "schema_version": 1,
+  "id": "mir_ub_read_uninit_local",
+  "path": "mir/ub_read_uninit_local.json",
+  "kind": "mir_ub_caught",
+  "category": "uninit_memory",
+  "expected_fault_substring": "uninitialized"
+}
