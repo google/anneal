@@ -1084,13 +1084,46 @@ fn audit_one_symbol(
         return sym_fail(&entry.name, obj_label, Some(linked_va), obj_sym.st_size);
     }
 
-    // For exported-eligible symbols (non-local and not `STV_HIDDEN`/
-    // `STV_INTERNAL`), if `.dynsym` (verified byte-identical to `DT_SYMTAB`)
-    // exports `entry.name`, require a single defined non-local non-IFUNC entry
-    // matching the audited `.symtab` VA and size so dynamic callers cannot be
-    // redirected. (Non-exported symbols are never expected in `.dynsym`; any
-    // overlapping `.dynsym` entry is caught by ICF below.)
-    if !obj_non_exported {
+    // Enforce `.dynsym` (verified byte-identical to `DT_SYMTAB`) invariants:
+    // - Non-local `STV_HIDDEN`/`STV_INTERNAL` symbols have component-wide
+    //   linkage under ELF gABI and must never appear in `.dynsym` (even at a
+    //   non-overlapping VA or as `STT_GNU_IFUNC`).
+    // - Other non-local symbols, if present in `.dynsym`, require a single
+    //   defined non-local non-IFUNC entry matching the audited `.symtab` VA
+    //   and size so dynamic callers cannot be redirected.
+    // - `STB_LOCAL` symbols may share names with unrelated TUs; overlapping
+    //   `.dynsym` entries are still rejected by the ICF loop below.
+    if sym_is_hidden_or_internal(obj_sym) {
+        let dyn_matches: Vec<&Symbol> =
+            linked.dynsyms.iter().filter(|s| s.name == entry.name).collect();
+        if !dyn_matches.is_empty() {
+            if dyn_matches.iter().any(|s| s.sym_type() == STT_GNU_IFUNC) {
+                push_finding(
+                    findings,
+                    "SYMBOL_IFUNC_FORBIDDEN",
+                    Some(&entry.name),
+                    format!(
+                        "hidden/internal symbol `{}` has forbidden STT_GNU_IFUNC entry in .dynsym",
+                        entry.name
+                    ),
+                );
+            } else {
+                push_finding(
+                    findings,
+                    "DYNSYM_MISMATCH",
+                    Some(&entry.name),
+                    format!(
+                        "hidden/internal symbol `{}` must not appear in .dynsym \
+                         (found {} entr{})",
+                        entry.name,
+                        dyn_matches.len(),
+                        if dyn_matches.len() == 1 { "y" } else { "ies" }
+                    ),
+                );
+            }
+            return sym_fail(&entry.name, obj_label, Some(linked_va), obj_sym.st_size);
+        }
+    } else if !obj_non_exported {
         let dyn_matches: Vec<&Symbol> =
             linked.dynsyms.iter().filter(|s| s.name == entry.name).collect();
         if dyn_matches.len() > 1 {
@@ -2423,6 +2456,9 @@ fn resolve_direct_symbol_va(
     } else {
         false
     };
+    if target_is_hidden && linked.dynsyms.iter().any(|s| s.name == target_sym.name) {
+        return None;
+    }
     let matched: Vec<&Symbol> = linked
         .symbols
         .iter()
@@ -2621,17 +2657,34 @@ fn audit_section_rodata_icf(
         pre_hidden: bool,
     }
     let mut owned_budget: BTreeMap<(String, u64), Vec<OwnedRodataSym>> = BTreeMap::new();
+    let mut reported_hidden_dynsym = BTreeSet::new();
     for s in &ro_obj.symbols {
         if s.is_defined()
             && s.st_shndx == shndx
             && !s.name.is_empty()
             && !matches!(s.sym_type(), STT_SECTION | STT_FILE)
         {
+            let pre_hidden = sym_is_hidden_or_internal(s);
+            if pre_hidden
+                && linked.dynsyms.iter().any(|d| d.name == s.name)
+                && reported_hidden_dynsym.insert(s.name.clone())
+            {
+                push_finding(
+                    findings,
+                    "DYNSYM_MISMATCH",
+                    Some(sym_name),
+                    format!(
+                        "hidden/internal .rodata symbol `{}` in `{sec_name}` must not appear \
+                         in .dynsym",
+                        s.name
+                    ),
+                );
+            }
             if let Some(va) = sec_base.checked_add(s.st_value) {
                 owned_budget.entry((s.name.clone(), va)).or_default().push(OwnedRodataSym {
                     size: s.st_size,
                     pre_local: s.bind() == STB_LOCAL,
-                    pre_hidden: sym_is_hidden_or_internal(s),
+                    pre_hidden,
                 });
             }
         }
@@ -2700,6 +2753,53 @@ fn audit_section_rodata_icf(
     }
 }
 
+/// Reject any pre-link relocation targeting a verified `.rodata` section
+/// (`SHT_RELA` entries or `SHT_REL`/`SHT_RELR`/`SHT_CREL` sections), because
+/// `.rodata` verification compares SHA-256 digests against unrelocated `.o`
+/// bytes and does not allow relocated jump/pointer tables in `.rodata`.
+fn reject_rodata_prelink_relocs(
+    ro_obj: &Elf64<'_>,
+    ro_sec_idx: usize,
+    sec_name: &str,
+    sym_name: &str,
+    findings: &mut Vec<Finding>,
+) -> bool {
+    let mut rejected = false;
+    for rsh in &ro_obj.shdrs {
+        if matches!(rsh.sh_type, SHT_REL | SHT_RELR | SHT_CREL)
+            && rsh.sh_info as usize == ro_sec_idx
+        {
+            push_finding(
+                findings,
+                "UNSUPPORTED_RELOC_SECTION",
+                Some(sym_name),
+                format!(
+                    "object .rodata section `{sec_name}` has unsupported relocation \
+                     section `{}`",
+                    rsh.name
+                ),
+            );
+            rejected = true;
+        }
+    }
+    if let Some(relas) = ro_obj.relas_for_section(ro_sec_idx) {
+        if !relas.is_empty() {
+            push_finding(
+                findings,
+                "RODATA_RELOC_UNSUPPORTED",
+                Some(sym_name),
+                format!(
+                    "object .rodata section `{sec_name}` contains {} pre-link relocation(s) \
+                     (relocated .rodata is unsupported)",
+                    relas.len()
+                ),
+            );
+            rejected = true;
+        }
+    }
+    rejected
+}
+
 #[allow(clippy::too_many_arguments)]
 fn verify_named_rodata_symbol(
     linked: &Elf64<'_>,
@@ -2714,7 +2814,11 @@ fn verify_named_rodata_symbol(
     rodata_checks: &mut Vec<RodataCheck>,
     findings: &mut Vec<Finding>,
 ) {
-    let sh = &ro_obj.shdrs[ro_sym.st_shndx as usize];
+    let ro_sec_idx = ro_sym.st_shndx as usize;
+    let sh = &ro_obj.shdrs[ro_sec_idx];
+    if reject_rodata_prelink_relocs(ro_obj, ro_sec_idx, &sh.name, sym_name, findings) {
+        return;
+    }
     let Ok(obj_sec_bytes) = ro_obj.section_bytes(sh) else {
         push_finding(
             findings,
@@ -2798,6 +2902,18 @@ fn verify_named_rodata_symbol(
                 return;
             }
         } else if ro_is_hidden {
+            if linked.dynsyms.iter().any(|s| s.name == ro_sym.name) {
+                push_finding(
+                    findings,
+                    "DYNSYM_MISMATCH",
+                    Some(sym_name),
+                    format!(
+                        "hidden/internal .rodata symbol `{}` must not appear in .dynsym",
+                        ro_sym.name
+                    ),
+                );
+                return;
+            }
             let linked_matches: Vec<&Symbol> =
                 linked.symbols.iter().filter(|s| s.is_defined() && s.name == ro_sym.name).collect();
             if linked_matches.len() != 1 || linked_matches[0].st_value != linked_va {
@@ -2948,7 +3064,11 @@ fn verify_x86_rodata_target(
     rodata_checks: &mut Vec<RodataCheck>,
     findings: &mut Vec<Finding>,
 ) {
-    let sh = &ro_obj.shdrs[ro_sym.st_shndx as usize];
+    let ro_sec_idx = ro_sym.st_shndx as usize;
+    let sh = &ro_obj.shdrs[ro_sec_idx];
+    if reject_rodata_prelink_relocs(ro_obj, ro_sec_idx, &sh.name, sym_name, findings) {
+        return;
+    }
     let Ok(obj_sec_bytes) = ro_obj.section_bytes(sh) else {
         push_finding(
             findings,
@@ -3116,7 +3236,11 @@ fn verify_aarch64_rodata_target(
     rodata_checks: &mut Vec<RodataCheck>,
     findings: &mut Vec<Finding>,
 ) {
-    let sh = &ro_obj.shdrs[ro_sym.st_shndx as usize];
+    let ro_sec_idx = ro_sym.st_shndx as usize;
+    let sh = &ro_obj.shdrs[ro_sec_idx];
+    if reject_rodata_prelink_relocs(ro_obj, ro_sec_idx, &sh.name, sym_name, findings) {
+        return;
+    }
     let Ok(obj_sec_bytes) = ro_obj.section_bytes(sh) else {
         push_finding(
             findings,
