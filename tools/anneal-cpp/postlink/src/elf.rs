@@ -603,10 +603,7 @@ impl<'a> Elf64<'a> {
     }
 
     pub fn section_bytes(&self, sh: &SectionHeader) -> Result<&'a [u8], String> {
-        if (sh.sh_flags & SHF_COMPRESSED) != 0 {
-            return Err(format!("section `{}` is compressed", sh.name));
-        }
-        slice_u64(self.bytes, sh.sh_offset, sh.sh_size)
+        section_bytes_raw(self.bytes, sh)
     }
 
     pub fn section_by_name(&self, name: &str) -> Option<&SectionHeader> {
@@ -1536,6 +1533,13 @@ fn parse_dyn_relr_slice(
     Ok(())
 }
 
+fn section_bytes_raw<'a>(bytes: &'a [u8], sh: &SectionHeader) -> Result<&'a [u8], String> {
+    if (sh.sh_flags & SHF_COMPRESSED) != 0 {
+        return Err(format!("section `{}` is SHF_COMPRESSED (unsupported)", sh.name));
+    }
+    slice_u64(bytes, sh.sh_offset, sh.sh_size)
+}
+
 fn parse_symtab_kind(
     bytes: &[u8],
     shdrs: &[SectionHeader],
@@ -1565,14 +1569,14 @@ fn parse_symtab_kind(
     if str_sh.sh_type != SHT_STRTAB {
         return Err(format!("symtab `{}` sh_link is not SHT_STRTAB", sym_sh.name));
     }
-    let sym_bytes = slice_u64(bytes, sym_sh.sh_offset, sym_sh.sh_size)?;
-    let str_bytes = slice_u64(bytes, str_sh.sh_offset, str_sh.sh_size)?;
+    let sym_bytes = section_bytes_raw(bytes, sym_sh)?;
+    let str_bytes = section_bytes_raw(bytes, str_sh)?;
 
     let shndx_bytes: Option<&[u8]> = match shdrs
         .iter()
         .find(|s| s.sh_type == SHT_SYMTAB_SHNDX && s.sh_link as usize == sym_sh.index)
     {
-        Some(sh) => Some(slice_u64(bytes, sh.sh_offset, sh.sh_size)?),
+        Some(sh) => Some(section_bytes_raw(bytes, sh)?),
         None => None,
     };
 
@@ -1634,7 +1638,7 @@ fn parse_relas(
         if e_type == ElfType::Rel && out.iter().any(|s| s.target_sec == target) {
             return Err(format!("duplicate SHT_RELA targeting section {target}"));
         }
-        let data = slice_u64(bytes, sh.sh_offset, sh.sh_size)?;
+        let data = section_bytes_raw(bytes, sh)?;
         let count = data.len() / ELF64_RELA_SIZE;
         let mut entries = Vec::with_capacity(count);
         for i in 0..count {
