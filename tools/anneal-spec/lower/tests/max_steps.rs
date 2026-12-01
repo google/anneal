@@ -251,6 +251,161 @@ fn max_steps_counts_casts_to_unsigned_types() {
 }
 
 #[test]
+fn max_steps_counts_unsigned_integer_method_results() {
+    let l = lower_one(&wrap(
+        "max_steps = n.max(4u32) + n.clamp(1, 9) + k.abs_diff(0i8) as u32",
+        "fn f(n: u32, k: i8)",
+    ))
+    .unwrap();
+    for want in [
+        "(Int.toNat (Max.max (specInt (specArg _q__anneal 0)) (4 : Int)))",
+        "(Int.toNat (Min.min (Max.max (specInt (specArg _q__anneal 0)) (1 : Int)) (9 : Int)))",
+        "(Int.toNat (Int.ofNat (Int.natAbs ((specInt (specArg _q__anneal 1)) - (0 : Int)))))",
+    ] {
+        assert!(l.spec_lean.contains(want), "missing {want} in\n{}", l.spec_lean);
+    }
+    expect_error(&wrap("max_steps = k.min(0i8)", "fn f(k: i8)"), "E_ANNEAL_SPEC_TYPE_MISMATCH");
+}
+
+#[test]
+fn max_steps_counts_guarded_div_ceil_and_rotations() {
+    let l = lower_one(&wrap(
+        "requires(d > 0usize), max_steps = n.div_ceil(d) + n.rotate_right(1)",
+        "fn f(n: usize, d: usize)",
+    ))
+    .unwrap();
+    assert!(
+        l.spec_lean.contains(
+            "(Int.toNat ((fun («n» «d» : Int) => Trusted.MirSemantics.intTdiv («n» + «d» - 1) \
+             «d») (specInt (specArg _q__anneal 0)) (specInt (specArg _q__anneal 1))))"
+        ),
+        "{}",
+        l.spec_lean
+    );
+    assert!(l.spec_lean.contains("(Int.toNat (Int.ofNat ((fun («x» «k» : Nat)"), "{}", l.spec_lean);
+    expect_error(
+        &wrap("max_steps = n.div_ceil(d)", "fn f(n: usize, d: usize)"),
+        "E_ANNEAL_UNGUARDED_SPEC_DIV",
+    );
+}
+
+#[test]
+fn max_steps_counts_unsigned_abs_and_bit_casts() {
+    let l = lower_one(&wrap(
+        "max_steps = k.unsigned_abs() as usize + k.cast_unsigned() as usize",
+        "fn f(k: i64)",
+    ))
+    .unwrap();
+    for want in [
+        "(Int.toNat (Int.ofNat (Int.natAbs (specInt (specArg _q__anneal 0)))))",
+        "(Int.toNat (Trusted.MirSemantics.intEmod (specInt (specArg _q__anneal 0)) 18446744073709551616))",
+    ] {
+        assert!(l.spec_lean.contains(want), "missing {want} in\n{}", l.spec_lean);
+    }
+    expect_error(
+        &wrap("max_steps = k.wrapping_abs()", "fn f(k: i64)"),
+        "E_ANNEAL_SPEC_TYPE_MISMATCH",
+    );
+}
+
+#[test]
+fn max_steps_counts_mixed_signedness_sums_on_unsigned_receivers() {
+    let l =
+        lower_one(&wrap("max_steps = n.wrapping_add_signed(d)", "fn f(n: u64, d: i64)")).unwrap();
+    assert!(
+        l.spec_lean.contains(
+            "(Int.toNat (Trusted.MirSemantics.intEmod ((specInt (specArg _q__anneal 0)) + (specInt \
+             (specArg _q__anneal 1))) 18446744073709551616))"
+        ),
+        "{}",
+        l.spec_lean
+    );
+    expect_error(
+        &wrap("max_steps = d.saturating_sub_unsigned(n)", "fn f(n: u64, d: i64)"),
+        "E_ANNEAL_SPEC_TYPE_MISMATCH",
+    );
+}
+
+#[test]
+fn max_steps_counts_unbounded_shifts_and_midpoints_of_unsigned_values() {
+    let l =
+        lower_one(&wrap("max_steps = n.unbounded_shr(4) + n.midpoint(m)", "fn f(n: u32, m: u32)"))
+            .unwrap();
+    for want in [
+        "(Int.toNat ((fun («x» «n» : Int) => if «n» < (32 : Int) then",
+        "(Int.toNat (Trusted.MirSemantics.intTdiv ((specInt (specArg _q__anneal 0)) + (specInt (specArg _q__anneal \
+         1))) (2 : Int)))",
+    ] {
+        assert!(l.spec_lean.contains(want), "missing {want} in\n{}", l.spec_lean);
+    }
+    expect_error(
+        &wrap("max_steps = k.unbounded_shl(1)", "fn f(k: i32)"),
+        "E_ANNEAL_SPEC_TYPE_MISMATCH",
+    );
+}
+
+#[test]
+fn max_steps_counts_guarded_unsigned_divisions() {
+    let l = lower_one(&wrap(
+        "requires(d != 0u32), max_steps = n.div_euclid(d) + n.wrapping_rem_euclid(d)",
+        "fn f(n: u32, d: u32)",
+    ))
+    .unwrap();
+    for want in [
+        "(Int.toNat (Trusted.MirSemantics.intTdiv (specInt (specArg _q__anneal 0)) (specInt (specArg _q__anneal 1))))",
+        "(Int.toNat (Trusted.MirSemantics.intEmod (specInt (specArg _q__anneal 0)) (specInt (specArg _q__anneal 1))))",
+    ] {
+        assert!(l.spec_lean.contains(want), "missing {want} in\n{}", l.spec_lean);
+    }
+    expect_error(
+        &wrap("max_steps = n.div_euclid(d)", "fn f(n: u32, d: u32)"),
+        "E_ANNEAL_UNGUARDED_SPEC_DIV",
+    );
+}
+
+#[test]
+fn max_steps_counts_guarded_unsigned_saturating_division() {
+    let l = lower_one(&wrap(
+        "requires(d != 0u64), max_steps = n.saturating_div(d)",
+        "fn f(n: u64, d: u64)",
+    ))
+    .unwrap();
+    let want = "(Int.toNat (Trusted.MirSemantics.intTdiv (specInt (specArg _q__anneal 0)) (specInt (specArg _q__anneal 1))))";
+    assert!(l.spec_lean.contains(want), "missing {want} in\n{}", l.spec_lean);
+    expect_error(
+        &wrap("max_steps = saturating_div(n, d)", "fn f(n: u64, d: u64)"),
+        "E_ANNEAL_UNGUARDED_SPEC_DIV",
+    );
+}
+
+#[test]
+fn max_steps_counts_swapped_unsigned_bytes() {
+    let l = lower_one(&wrap("max_steps = n.swap_bytes()", "fn f(n: u16)")).unwrap();
+    let want = "(Int.toNat (Int.ofNat ((fun («x» : Nat) => (((«x» >>> 0) % 256) <<< 8) ||| (((«x» >>> 8) % \
+                256) <<< 0)) (Int.toNat (Trusted.MirSemantics.intEmod (specInt (specArg _q__anneal 0)) 65536)))))";
+    assert!(l.spec_lean.contains(want), "missing {want} in\n{}", l.spec_lean);
+}
+
+#[test]
+fn max_steps_counts_population_counts() {
+    let l = lower_one(&wrap("max_steps = k.count_ones()", "fn f(k: i32)")).unwrap();
+    let want = "(Int.toNat (Int.ofNat (((fun («x» : Nat) => «x» + («x» >>> 16))";
+    assert!(l.spec_lean.contains(want), "missing {want} in\n{}", l.spec_lean);
+}
+
+#[test]
+fn max_steps_counts_leading_and_trailing_zeros() {
+    let l = lower_one(&wrap("max_steps = k.leading_zeros() + k.trailing_zeros()", "fn f(k: u16)"))
+        .unwrap();
+    for want in [
+        "(Int.toNat ((16 : Int) - (Int.ofNat",
+        "(fun («x» : Nat) => («x» ||| («x» <<< 8)) % 65536)",
+    ] {
+        assert!(l.spec_lean.contains(want), "missing {want} in\n{}", l.spec_lean);
+    }
+}
+
+#[test]
 fn max_steps_span_map_records_exact_clause_span() {
     let text = "anneal::external_spec! { #[anneal::spec(total, max_steps = 34 * n + 540)] fn f(n: usize); }";
     let l = lower_one(text).unwrap();

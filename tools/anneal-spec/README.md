@@ -106,7 +106,7 @@ writes `Spec.lean` (namespace `Spec`) and `spec_span_map.json`.
 | `target = "path"` | Overrides the derived item path, in both attachment forms. Required on inherent `impl` methods. Only characters of a Rust item path are accepted. |
 | `claim = "C"` | Puts the item in verification claim `C`, which `--claim C` selects. `C` is 1 to 64 ASCII letters, digits, and `_`, starting with a letter, and not an Anneal module root, a reserved Lean name, or a name such as `panic` that specifications may not use. Without it, an item is alone in the claim derived from its path: `::` becomes `__`, `<T as Tr>` becomes `impl_Tr_for_T` (`impl_Tr_for_unit` for `()`), any other character becomes `_`, and a `c_` prefix is added if the result does not start with a letter. A derived claim may not coincide with another item's claim (`<usize as PointerMetadata>::from_elem_count` is in `impl_PointerMetadata_for_usize__from_elem_count`). |
 | `instantiate = [["u8"], ...]` | Generic instantiations to verify. Parsed and validated, but rejected by profile v1, which has no generics. |
-| `#[anneal::pure]` | A non-recursive, side-effect-free helper usable in clauses. Its name must be an ASCII identifier other than `math`, `old`, `abs_diff`, `wrapping_*`, `no_overflow_*`, or `saturating_*`, and its parameters may not be named `Int`, `True`, `False`, `Trusted`, `Spec`, `Specs`, or `_root_`. |
+| `#[anneal::pure]` | A non-recursive, side-effect-free helper usable in clauses. Its name must be an ASCII identifier other than `math`, `old`, `abs_diff`, `wrapping_*`, `no_overflow_*`, or `saturating_*`, and its parameters may not be named `Int`, `Nat`, `True`, `False`, `Trusted`, `Min`, `Max`, `Spec`, `Specs`, or `_root_`. |
 | `#[anneal::vacuous_ok(reason = "...")]` | Waives the check that the precondition admits some input. |
 
 Expressions: `true`/`false`, integer literals (with optional suffix), byte
@@ -114,9 +114,9 @@ literals (`b'0'`, typed as `u8`), the integer constants `T::MIN`, `T::MAX`, and
 `T::BITS` for a fixed-width integer type `T`, parameters, the `ensures` binder,
 `!`, unary `-`, `&&`, `||`, `==>` (right-associative), `<==>`, comparisons,
 `+ - * / %`, `& | ^ << >>` and `!` on integers, `e as T` casts to fixed-width
-integer types, helper calls, `math(e)`/`math { e }`,
-`wrapping_{add,sub,mul,neg,shl,shr}`, `no_overflow_{add,sub,mul,neg}`,
-`saturating_{add,sub,mul,neg}`, `abs_diff`, `if c { a } else { b }` (with
+integer types, the integer methods below, helper calls, `math(e)`/`math { e }`,
+`wrapping_{add,sub,mul,neg,shl,shr}`, `no_overflow_{add,sub,mul,neg,div}`,
+`saturating_{add,sub,mul,neg,div}`, `abs_diff`, `if c { a } else { b }` (with
 `else if` chains), `match s { pat => e, .. }`, and blocks
 `{ let x = e; .. value }`. Types: `bool`, `()`, and fixed-width integers.
 
@@ -125,7 +125,10 @@ Arithmetic on machine integers must say what it means: `math(a) + math(b)` is
 unbounded, `wrapping_add(a, b)` is modular, `saturating_add(a, b)` clamps the
 sum to the type's range, and `no_overflow_add(a, b)` states that the
 mathematical sum is in range. The `_neg` forms negate one operand, and
-`saturating_neg` takes only a signed operand, as in Rust. `abs_diff(a, b)` is
+`saturating_neg` takes only a signed operand, as in Rust. The `_div` forms
+take the truncated quotient `intTdiv a b` and need a divisor guarded as for
+`/`; only `MIN / -1` overflows, so `saturating_div` gives `MAX` there and is
+plain `intTdiv a b` on unsigned operands. `abs_diff(a, b)` is
 the distance between `a` and `b`, of the unsigned type of their width, as
 `i8::abs_diff` returns `u8`. These intrinsics take operands of one
 fixed-width integer type, even inside `math`, where their result is
@@ -166,6 +169,97 @@ Rust, which infers it from `T`), so `-1 as u8` is `255` and
 integer must be. Any other target, including `bool` and `()`, is rejected. In
 `max_steps`, a cast to an unsigned type is a step count.
 
+A fixed-width integer has these methods, which bind tighter than every operator,
+as in Rust, so `!a.min(b)` is `!(a.min(b))`. Each intrinsic above except `math`
+is also a method whose receiver is its first operand: `a.wrapping_add(b)` is
+`wrapping_add(a, b)`. `a.min(b)` and `a.max(b)` lower to Lean's `Min.min` and
+`Max.max`, which evaluate each operand once. `a.clamp(lo, hi)` lowers to
+`Min.min (Max.max a lo) hi`; Rust panics when `lo > hi`, so its bounds must be
+constants in order, and `a.max(lo).min(hi)` states the same value for other
+bounds when they are in order. `a.is_power_of_two()` takes an unsigned integer,
+as in Rust, and lowers to the decidable `0 < p ∧ p &&& (p - 1) = 0`, where `p`
+is `Int.toNat a`, bound once by `let «power_of_two»`. Like the intrinsics, these
+methods take operands of one fixed-width integer type, even inside `math`, where
+their integer results are mathematical, and in `max_steps` an unsigned result is
+a step count. Field accesses and other methods are rejected, as is a method call
+directly after a cast, which Rust also rejects.
+
+Four more methods follow Rust's definitions. `a.div_ceil(b)` takes unsigned
+operands, as in Rust, and a divisor guarded as for `/`, and lowers to
+`intTdiv (a + b - 1) b`. `a.is_multiple_of(b)` takes unsigned operands and
+lowers to the decidable `intTmod a b = 0`, which needs no guard: as in Rust,
+`a.is_multiple_of(0)` holds exactly when `a` is `0`, and `intTmod a 0` is `a`.
+`a.rotate_left(n)` and `a.rotate_right(n)` take a `u32` `n` modulo the bit
+width, rotate the `Nat` bits of `a` (its remainder modulo `2^bits`) with
+`<<<`, `>>>`, and `|||`, and sign-extend a signed result. An operation that
+needs an operand twice lowers to a Lean `fun` applied to the operands, as in
+`((fun («n» «d» : Int) => ..) a b)`, so each operand is evaluated once and no
+specification name is in the scope of the binders.
+
+Signed integers also have `a.is_positive()` and `a.is_negative()`, which
+lower to the decidable `0 < a` and `a < 0`, and `a.signum()`, which is `1`,
+`0`, or `-1` through a `fun` that evaluates `a` once. `a.unsigned_abs()` is
+the magnitude `Int.ofNat (Int.natAbs a)`, of the unsigned type of `a`'s width,
+which holds the magnitude of `MIN`. `a.saturating_abs()` clamps that
+magnitude to `MAX` with `Min.min`, and `a.wrapping_abs()` reduces it into
+`a`'s range, so that the magnitude of `MIN` wraps back to `MIN`.
+`a.cast_signed()` on an unsigned integer and `a.cast_unsigned()` on a signed
+one reinterpret its bits as the same-width type of the other signedness,
+exactly as `as` does. Each of these methods is rejected on an integer of the
+other signedness, as Rust defines it only on one.
+
+Rust's mixed-signedness methods take an operand of the receiver's width and the
+other signedness: on an unsigned receiver, `wrapping_add_signed`,
+`wrapping_sub_signed`, `saturating_add_signed`, and `saturating_sub_signed` take
+a signed operand; on a signed receiver, `wrapping_add_unsigned`,
+`wrapping_sub_unsigned`, `saturating_add_unsigned`, and
+`saturating_sub_unsigned` take an unsigned one. They lower like the wrapping and
+saturating intrinsics, reducing or clamping the exact sum or difference into the
+receiver's type, and an untyped literal operand takes the operand type, so
+`a.wrapping_add_signed(-1)` is accepted.
+
+`a.unbounded_shl(n)` and `a.unbounded_shr(n)` take a `u32` `n` of any size, as
+in Rust: below the bit width they shift as `<<` and `>>` do, and otherwise
+every bit is shifted out, leaving `0`, or `-1` for a negative `a` shifted
+right. They lower to a `fun` applied to `a` and `n` that chooses between the
+two cases with Lean's `if`. `a.midpoint(b)` takes operands of one type and
+lowers to `intTdiv (a + b) 2`: as in Rust, the average rounds toward zero, and
+it lies between the operands, so it is in their type.
+
+The division methods take operands of one type and a divisor guarded as for
+`/`, since Rust panics on a zero divisor. `a.wrapping_div(b)` and
+`a.wrapping_rem(b)` truncate as `/` and `%` do, and `a.wrapping_div_euclid(b)`
+and `a.wrapping_rem_euclid(b)` compute the Euclidean quotient and remainder,
+whose remainder `intEmod a b` is never negative; the Euclidean quotient lowers
+to `intTdiv (a - intEmod a b) b` through a `fun` that evaluates `a` and `b`
+once. The `wrapping_` quotients reduce into the operands' type, so `MIN / -1`
+wraps to `MIN`, the one quotient that overflows. `a.div_euclid(b)` and
+`a.rem_euclid(b)` take unsigned operands, since on signed ones Rust panics on
+`MIN / -1`; there they equal the truncating forms.
+
+`a.swap_bytes()` reverses the bytes of `a`. A one-byte integer is its own
+reversal. A wider one is taken as its `Nat` bits (its remainder modulo
+`2^bits`), each byte is moved to the mirrored position with `>>>`, `%`, `<<<`,
+and `|||` in a `fun` that evaluates `a` once, and a signed result is
+sign-extended, so `(-2i16).swap_bytes()` is `-257`.
+
+`a.reverse_bits()` reverses the bits of `a`, and `a.count_ones()` and
+`a.count_zeros()` count its one and zero bits, as a `u32`, on either
+signedness. Each takes the `Nat` bits of `a` through SWAR stages, Lean `fun`s
+each applied to the previous stage's value so that every stage evaluates its
+input once: reversal swaps adjacent groups of 1, 2, 4, ... bits with `>>>`,
+`<<<`, `&&&`, and `|||`, and counting sums the bits of 2-, 4-, and 8-bit groups
+and folds the byte counts into the low byte with `+`, so the count is that
+byte, `% 256`. A signed reversal is sign-extended.
+
+`a.leading_zeros()`, `a.trailing_zeros()`, `a.leading_ones()`, and
+`a.trailing_ones()` also count bits as a `u32` on either signedness. The
+leading or trailing zeros are the bits outside the span from the highest, or
+lowest, set bit, so further SWAR stages copy that bit all the way down with
+`|||` and `>>>`, or up with `|||`, `<<<`, and `% 2^bits`, and the result is
+the width minus the ones of the copy. The ones counts first complement the
+bits, as `(2^bits - 1) - x`.
+
 Division and remainder lower to
 `Trusted.MirSemantics.intTdiv`/`intTmod` (Rust's truncating semantics, as in
 `Int.tdiv`/`Int.tmod`) and require the divisor to be a nonzero literal or
@@ -197,8 +291,8 @@ bare expression. A `let` binds one identifier, optionally annotated as `bool`,
 which Lean would warn about. It also rejects a binding that shadows a
 parameter, the `ensures` binder, an enclosing binding, or a helper, and one
 named like an intrinsic or a name the generated Lean uses (the names reserved
-for helper parameters, plus `Nat`, `q`, `out`, and the `spec*` functions). As
-with an `if`, no binary operator may follow a block directly.
+for helper parameters, plus `q`, `out`, and the `spec*` functions). As with an
+`if`, no binary operator may follow a block directly.
 
 A binding has the type of its value: `let s = math(a) + math(b);` is a
 mathematical integer, and `let x = a;` keeps `a`'s machine type. An untyped
@@ -271,8 +365,8 @@ UTF-8 source and columns count Unicode scalar values.
 
 | Code | Rejects |
 | :--- | :--- |
-| `E_ANNEAL_AMBIGUOUS_SPEC_ARITH` | `+ - * / %` or unary `-` on a machine integer outside `math`, or a shift by an amount that is not a constant |
-| `E_ANNEAL_UNGUARDED_SPEC_DIV` | `/` or `%` whose divisor may be zero |
+| `E_ANNEAL_AMBIGUOUS_SPEC_ARITH` | `+ - * / %` or unary `-` on a machine integer outside `math`, a shift by an amount that is not a constant, or `clamp` with bounds that are not constants |
+| `E_ANNEAL_UNGUARDED_SPEC_DIV` | `/`, `%`, division/remainder methods (`div_ceil`, `div_euclid`, `rem_euclid`, `wrapping_div`, `wrapping_rem`, `wrapping_div_euclid`, `wrapping_rem_euclid`, `saturating_div`), or `_div` intrinsics whose divisor may be zero |
 | `E_ANNEAL_EAGER_CLAUSE_JOIN` | `&` or `\|` between `bool`s |
 | `E_ANNEAL_AMBIGUOUS_NEGATION` | `!a == b` and `!a != b` |
 | `E_ANNEAL_CHAINED_COMPARISON` | `a < b < c` |
@@ -304,8 +398,8 @@ UTF-8 source and columns count Unicode scalar values.
 contains no Rust line numbers, so reformatting the Rust source leaves it
 byte-identical. `cargo-anneal` compiles it with `autoImplicit` disabled.
 It imports only `Trusted.MirSemantics` on top of `prelude`, and every global
-name it references is qualified from `Int`, `True`, `False`, `Trusted`, or
-its own namespace (`Spec.pure_h` or `Specs.S.C.pure_h`,
+name it references is qualified from `Int`, `Nat`, `True`, `False`, `Trusted`,
+`Min`, `Max`, or its own namespace (`Spec.pure_h` or `Specs.S.C.pure_h`,
 `Trusted.MirSemantics.intTdiv`). Helper parameters become Lean binders, so
 those names (and `Specs`) are reserved for them.
 `spec_span_map.json` maps each generated declaration's Lean line range to the

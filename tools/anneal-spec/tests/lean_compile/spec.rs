@@ -295,6 +295,422 @@ anneal::external_spec! {
         math(a + b) as u8
     }
 
+    // Integer methods: intrinsics with the receiver first, Lean's `min` and
+    // `max`, `clamp` to constant bounds, and `is_power_of_two`.
+    #[anneal::pure]
+    fn wadd_method(a: i8, b: i8) -> i8 {
+        a.wrapping_add(b)
+    }
+
+    #[anneal::pure]
+    fn min_max(a: u8, b: u8) -> u8 {
+        a.min(b).max(3)
+    }
+
+    #[anneal::pure]
+    fn clamp_i(a: i8) -> i8 {
+        a.clamp(-5, 5)
+    }
+
+    #[anneal::pure]
+    fn pow2(a: u32) -> bool {
+        a.is_power_of_two()
+    }
+
+    // `div_ceil` rounds up, `is_multiple_of(0)` holds of `0`, and rotations
+    // wrap the bits around, sign-extending a signed result.
+    #[anneal::pure]
+    fn dceil(a: u8, b: u8) -> u8 {
+        if b == 0 { 0 } else { a.div_ceil(b) }
+    }
+
+    #[anneal::pure]
+    fn multiple(a: u16, b: u16) -> bool {
+        a.is_multiple_of(b)
+    }
+
+    #[anneal::pure]
+    fn rotl(a: u8, n: u32) -> u8 {
+        a.rotate_left(n)
+    }
+
+    #[anneal::pure]
+    fn rotr_i(a: i8, n: u32) -> i8 {
+        a.rotate_right(n)
+    }
+
+    #[anneal::pure]
+    fn rotl64(a: u64) -> u64 {
+        a.rotate_left(63)
+    }
+
+    // Sign tests, `signum`, magnitudes, and same-width bit casts.
+    #[anneal::pure]
+    fn sig(a: i8) -> i8 {
+        a.signum()
+    }
+
+    #[anneal::pure]
+    fn nonzero(a: i16) -> bool {
+        a.is_positive() || a.is_negative()
+    }
+
+    #[anneal::pure]
+    fn negative(a: i16) -> bool {
+        a.is_negative()
+    }
+
+    #[anneal::pure]
+    fn uabs(a: i8) -> u8 {
+        a.unsigned_abs()
+    }
+
+    #[anneal::pure]
+    fn sabs(a: i8) -> i8 {
+        a.saturating_abs()
+    }
+
+    #[anneal::pure]
+    fn wabs(a: i8) -> i8 {
+        a.wrapping_abs()
+    }
+
+    #[anneal::pure]
+    fn to_signed(a: u8) -> i8 {
+        a.cast_signed()
+    }
+
+    #[anneal::pure]
+    fn to_unsigned(a: i8) -> u8 {
+        a.cast_unsigned()
+    }
+
+    // Mixed-signedness arithmetic wraps or saturates into the receiver's
+    // type.
+    #[anneal::pure]
+    fn wadd_signed(a: u8, b: i8) -> u8 {
+        a.wrapping_add_signed(b)
+    }
+
+    #[anneal::pure]
+    fn sadd_signed(a: u8, b: i8) -> u8 {
+        a.saturating_add_signed(b)
+    }
+
+    #[anneal::pure]
+    fn wsub_signed(a: u8, b: i8) -> u8 {
+        a.wrapping_sub_signed(b)
+    }
+
+    #[anneal::pure]
+    fn ssub_signed(a: u8, b: i8) -> u8 {
+        a.saturating_sub_signed(b)
+    }
+
+    #[anneal::pure]
+    fn wadd_unsigned(a: i8, b: u8) -> i8 {
+        a.wrapping_add_unsigned(b)
+    }
+
+    #[anneal::pure]
+    fn wsub_unsigned(a: i8, b: u8) -> i8 {
+        a.wrapping_sub_unsigned(b)
+    }
+
+    #[anneal::pure]
+    fn sadd_unsigned(a: i8, b: u8) -> i8 {
+        a.saturating_add_unsigned(b)
+    }
+
+    #[anneal::pure]
+    fn ssub_unsigned(a: i8, b: u8) -> i8 {
+        a.saturating_sub_unsigned(b)
+    }
+
+    // Unbounded shifts shift every bit out by an amount not below the
+    // width, and `midpoint` rounds toward zero.
+    #[anneal::pure]
+    fn ushl(a: u8, n: u32) -> u8 {
+        a.unbounded_shl(n)
+    }
+
+    #[anneal::pure]
+    fn ishl(a: i8, n: u32) -> i8 {
+        a.unbounded_shl(n)
+    }
+
+    #[anneal::pure]
+    fn ushr(a: u32, n: u32) -> u32 {
+        a.unbounded_shr(n)
+    }
+
+    #[anneal::pure]
+    fn ishr(a: i8, n: u32) -> i8 {
+        a.unbounded_shr(n)
+    }
+
+    #[anneal::pure]
+    fn mid_u(a: u8, b: u8) -> u8 {
+        a.midpoint(b)
+    }
+
+    #[anneal::pure]
+    fn mid_i(a: i8, b: i8) -> i8 {
+        a.midpoint(b)
+    }
+
+    // Division methods, each guarded against a zero divisor.
+    #[anneal::pure]
+    fn wdiv(a: i8, b: i8) -> i8 {
+        if b == 0 { 0 } else { a.wrapping_div(b) }
+    }
+
+    #[anneal::pure]
+    fn wrem(a: i8, b: i8) -> i8 {
+        if b == 0 { 0 } else { a.wrapping_rem(b) }
+    }
+
+    #[anneal::pure]
+    fn wdive(a: i8, b: i8) -> i8 {
+        if b == 0 { 0 } else { a.wrapping_div_euclid(b) }
+    }
+
+    #[anneal::pure]
+    fn wreme(a: i8, b: i8) -> i8 {
+        if b == 0 { 0 } else { a.wrapping_rem_euclid(b) }
+    }
+
+    #[anneal::pure]
+    fn dive(a: u8, b: u8) -> u8 {
+        if b == 0 { 0 } else { a.div_euclid(b) }
+    }
+
+    #[anneal::pure]
+    fn reme(a: u8, b: u8) -> u8 {
+        if b == 0 { 0 } else { a.rem_euclid(b) }
+    }
+
+    // `saturating_div` saturates only `MIN / -1`, which is also the only
+    // quotient that `no_overflow_div` rules out.
+    #[anneal::pure]
+    fn sdiv(a: i8, b: i8) -> i8 {
+        if b == 0 { 0 } else { a.saturating_div(b) }
+    }
+
+    #[anneal::pure]
+    fn sdiv_u(a: u8, b: u8) -> u8 {
+        if b == 0 { 0 } else { saturating_div(a, b) }
+    }
+
+    #[anneal::pure]
+    fn nodiv(a: i8, b: i8) -> bool {
+        if b == 0 { true } else { no_overflow_div(a, b) }
+    }
+
+    // `swap_bytes` reverses the bytes of the two's-complement bits.
+    #[anneal::pure]
+    fn swap_i8(a: i8) -> i8 {
+        a.swap_bytes()
+    }
+
+    #[anneal::pure]
+    fn swap_u16(a: u16) -> u16 {
+        a.swap_bytes()
+    }
+
+    #[anneal::pure]
+    fn swap_i16(a: i16) -> i16 {
+        a.swap_bytes()
+    }
+
+    #[anneal::pure]
+    fn swap_i32(a: i32) -> i32 {
+        a.swap_bytes()
+    }
+
+    #[anneal::pure]
+    fn swap_u64(a: u64) -> u64 {
+        a.swap_bytes()
+    }
+
+    #[anneal::pure]
+    fn swap_i128(a: i128) -> i128 {
+        a.swap_bytes()
+    }
+
+    #[anneal::pure]
+    fn swap_u128(a: u128) -> u128 {
+        a.swap_bytes()
+    }
+
+    // `reverse_bits` reverses the two's-complement bits, and the counts
+    // count them, as a `u32`.
+    #[anneal::pure]
+    fn rev_u8(a: u8) -> u8 {
+        a.reverse_bits()
+    }
+
+    #[anneal::pure]
+    fn rev_i8(a: i8) -> i8 {
+        a.reverse_bits()
+    }
+
+    #[anneal::pure]
+    fn rev_u16(a: u16) -> u16 {
+        a.reverse_bits()
+    }
+
+    #[anneal::pure]
+    fn rev_i32(a: i32) -> i32 {
+        a.reverse_bits()
+    }
+
+    #[anneal::pure]
+    fn rev_u32(a: u32) -> u32 {
+        a.reverse_bits()
+    }
+
+    #[anneal::pure]
+    fn rev_u64(a: u64) -> u64 {
+        a.reverse_bits()
+    }
+
+    #[anneal::pure]
+    fn rev_i128(a: i128) -> i128 {
+        a.reverse_bits()
+    }
+
+    #[anneal::pure]
+    fn rev_u128(a: u128) -> u128 {
+        a.reverse_bits()
+    }
+
+    #[anneal::pure]
+    fn ones_i8(a: i8) -> u32 {
+        a.count_ones()
+    }
+
+    #[anneal::pure]
+    fn ones_u16(a: u16) -> u32 {
+        a.count_ones()
+    }
+
+    #[anneal::pure]
+    fn ones_i16(a: i16) -> u32 {
+        a.count_ones()
+    }
+
+    #[anneal::pure]
+    fn ones_u32(a: u32) -> u32 {
+        a.count_ones()
+    }
+
+    #[anneal::pure]
+    fn ones_i64(a: i64) -> u32 {
+        a.count_ones()
+    }
+
+    #[anneal::pure]
+    fn ones_i128(a: i128) -> u32 {
+        a.count_ones()
+    }
+
+    #[anneal::pure]
+    fn zeros_u8(a: u8) -> u32 {
+        a.count_zeros()
+    }
+
+    #[anneal::pure]
+    fn zeros_usize(a: usize) -> u32 {
+        a.count_zeros()
+    }
+
+    #[anneal::pure]
+    fn zeros_u128(a: u128) -> u32 {
+        a.count_zeros()
+    }
+
+    // Leading and trailing zeros and ones, as a `u32`.
+    #[anneal::pure]
+    fn lz_u8(a: u8) -> u32 {
+        a.leading_zeros()
+    }
+
+    #[anneal::pure]
+    fn lz_i8(a: i8) -> u32 {
+        a.leading_zeros()
+    }
+
+    #[anneal::pure]
+    fn lz_i32(a: i32) -> u32 {
+        a.leading_zeros()
+    }
+
+    #[anneal::pure]
+    fn lz_u128(a: u128) -> u32 {
+        a.leading_zeros()
+    }
+
+    #[anneal::pure]
+    fn tz_u16(a: u16) -> u32 {
+        a.trailing_zeros()
+    }
+
+    #[anneal::pure]
+    fn tz_u8(a: u8) -> u32 {
+        a.trailing_zeros()
+    }
+
+    #[anneal::pure]
+    fn tz_i64(a: i64) -> u32 {
+        a.trailing_zeros()
+    }
+
+    #[anneal::pure]
+    fn tz_u128(a: u128) -> u32 {
+        a.trailing_zeros()
+    }
+
+    #[anneal::pure]
+    fn lo_i8(a: i8) -> u32 {
+        a.leading_ones()
+    }
+
+    #[anneal::pure]
+    fn lo_u32(a: u32) -> u32 {
+        a.leading_ones()
+    }
+
+    #[anneal::pure]
+    fn lo_u8(a: u8) -> u32 {
+        a.leading_ones()
+    }
+
+    #[anneal::pure]
+    fn lo_i64(a: i64) -> u32 {
+        a.leading_ones()
+    }
+
+    #[anneal::pure]
+    fn to_i128(a: i128) -> u32 {
+        a.trailing_ones()
+    }
+
+    #[anneal::pure]
+    fn to_u8(a: u8) -> u32 {
+        a.trailing_ones()
+    }
+
+    #[anneal::pure]
+    fn to_i8(a: i8) -> u32 {
+        a.trailing_ones()
+    }
+
+    #[anneal::pure]
+    fn to_usize(a: usize) -> u32 {
+        a.trailing_ones()
+    }
+
     #[anneal::pure]
     fn wshl_is(a: u16, n: u32, r: u16) -> bool {
         wrapping_shl(a, n) == r
@@ -311,6 +727,16 @@ anneal::external_spec! {
             let k: u32 = 31;
             abs_diff(a, b) + saturating_add(n, 1u32) + (n & 15u32) + (n >> 30) + (n >> k)
                 + n as u8 as u32
+                + a.max(b) as u32
+                + n.div_ceil(8)
+                + a.cast_signed().unsigned_abs() as u32
+                + b.saturating_add_signed(-1) as u32
+                + n.unbounded_shr(31)
+                + n.div_euclid(16)
+                + n.saturating_div(1024)
+                + n.swap_bytes()
+                + n.count_ones()
+                + n.leading_zeros()
         },
         ensures(|r| r == saturating_sub(n, 1u32)),
     )]

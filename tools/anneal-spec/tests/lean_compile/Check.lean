@@ -263,6 +263,214 @@ example : pure_cast_lt 1 2 = 1 := by unfold pure_cast_lt; decide
 example : pure_cast_lt 2 1 = 0 := by unfold pure_cast_lt; decide
 example : pure_cast_math 200 100 = 44 := by unfold pure_cast_math; decide
 
+-- Integer methods.
+example : pure_wadd_method 127 1 = -128 := by unfold pure_wadd_method; decide
+example : pure_min_max 1 2 = 3 := by unfold pure_min_max; decide
+example : pure_min_max 5 2 = 3 := by unfold pure_min_max; decide
+example : pure_min_max 7 9 = 7 := by unfold pure_min_max; decide
+example : pure_clamp_i (-100) = -5 := by unfold pure_clamp_i; decide
+example : pure_clamp_i 100 = 5 := by unfold pure_clamp_i; decide
+example : pure_clamp_i 3 = 3 := by unfold pure_clamp_i; decide
+example : ¬ pure_pow2 0 := by unfold pure_pow2; decide
+example : pure_pow2 1 := by unfold pure_pow2; decide
+example : pure_pow2 64 := by unfold pure_pow2; decide
+example : ¬ pure_pow2 96 := by unfold pure_pow2; decide
+example : pure_pow2 2147483648 := by unfold pure_pow2; decide
+example : ¬ pure_pow2 4294967295 := by unfold pure_pow2; decide
+
+-- `div_ceil`, `is_multiple_of`, and rotations.
+example : pure_dceil 7 2 = 4 := by unfold pure_dceil; decide
+example : pure_dceil 8 2 = 4 := by unfold pure_dceil; decide
+example : pure_dceil 0 3 = 0 := by unfold pure_dceil; decide
+example : pure_dceil 255 1 = 255 := by unfold pure_dceil; decide
+example : pure_dceil 255 255 = 1 := by unfold pure_dceil; decide
+example : pure_dceil 1 0 = 0 := by unfold pure_dceil; decide
+example : pure_multiple 6 3 := by unfold pure_multiple; decide
+example : ¬ pure_multiple 7 3 := by unfold pure_multiple; decide
+example : pure_multiple 0 0 := by unfold pure_multiple; decide
+example : ¬ pure_multiple 5 0 := by unfold pure_multiple; decide
+example : pure_rotl 129 1 = 3 := by unfold pure_rotl; decide
+example : pure_rotl 129 9 = 3 := by unfold pure_rotl; decide
+example : pure_rotl 129 0 = 129 := by unfold pure_rotl; decide
+example : pure_rotl 1 7 = 128 := by unfold pure_rotl; decide
+example : pure_rotr_i 1 1 = -128 := by unfold pure_rotr_i; decide
+example : pure_rotr_i (-128) 7 = 1 := by unfold pure_rotr_i; decide
+example : pure_rotr_i (-1) 3 = -1 := by unfold pure_rotr_i; decide
+example : pure_rotr_i 2 1 = 1 := by unfold pure_rotr_i; decide
+example : pure_rotl64 1 = 9223372036854775808 := by unfold pure_rotl64; decide
+example : pure_rotl64 2 = 1 := by unfold pure_rotl64; decide
+
+-- Sign tests, `signum`, magnitudes, and same-width bit casts.
+example : pure_sig (-5) = -1 := by unfold pure_sig; decide
+example : pure_sig 0 = 0 := by unfold pure_sig; decide
+example : pure_sig 7 = 1 := by unfold pure_sig; decide
+example : ¬ pure_nonzero 0 := by unfold pure_nonzero; decide
+example : pure_nonzero (-1) := by unfold pure_nonzero; decide
+example : pure_nonzero 1 := by unfold pure_nonzero; decide
+example : pure_negative (-1) := by unfold pure_negative; decide
+example : ¬ pure_negative 0 := by unfold pure_negative; decide
+example : pure_uabs (-128) = 128 := by unfold pure_uabs; decide
+example : pure_uabs (-5) = 5 := by unfold pure_uabs; decide
+example : pure_uabs 7 = 7 := by unfold pure_uabs; decide
+example : pure_sabs (-128) = 127 := by unfold pure_sabs; decide
+example : pure_sabs (-5) = 5 := by unfold pure_sabs; decide
+example : pure_wabs (-128) = -128 := by unfold pure_wabs; decide
+example : pure_wabs (-5) = 5 := by unfold pure_wabs; decide
+example : pure_to_signed 255 = -1 := by unfold pure_to_signed; decide
+example : pure_to_signed 127 = 127 := by unfold pure_to_signed; decide
+example : pure_to_signed 128 = -128 := by unfold pure_to_signed; decide
+example : pure_to_unsigned (-1) = 255 := by unfold pure_to_unsigned; decide
+example : pure_to_unsigned (-128) = 128 := by unfold pure_to_unsigned; decide
+example : pure_to_unsigned 5 = 5 := by unfold pure_to_unsigned; decide
+
+-- Mixed-signedness arithmetic.
+example : pure_wadd_signed 250 10 = 4 := by unfold pure_wadd_signed; decide
+example : pure_wadd_signed 5 (-10) = 251 := by unfold pure_wadd_signed; decide
+example : pure_wadd_signed 5 (-3) = 2 := by unfold pure_wadd_signed; decide
+example : pure_sadd_signed 250 10 = 255 := by unfold pure_sadd_signed; decide
+example : pure_sadd_signed 5 (-10) = 0 := by unfold pure_sadd_signed; decide
+example : pure_sadd_signed 5 3 = 8 := by unfold pure_sadd_signed; decide
+example : pure_wsub_signed 5 10 = 251 := by unfold pure_wsub_signed; decide
+example : pure_wsub_signed 250 (-10) = 4 := by unfold pure_wsub_signed; decide
+example : pure_wsub_signed 5 3 = 2 := by unfold pure_wsub_signed; decide
+example : pure_ssub_signed 5 10 = 0 := by unfold pure_ssub_signed; decide
+example : pure_ssub_signed 250 (-10) = 255 := by unfold pure_ssub_signed; decide
+example : pure_ssub_signed 5 (-3) = 8 := by unfold pure_ssub_signed; decide
+example : pure_wadd_unsigned 100 200 = 44 := by unfold pure_wadd_unsigned; decide
+example : pure_wadd_unsigned (-128) 255 = 127 := by unfold pure_wadd_unsigned; decide
+example : pure_wadd_unsigned 127 1 = -128 := by unfold pure_wadd_unsigned; decide
+example : pure_wsub_unsigned (-100) 200 = -44 := by unfold pure_wsub_unsigned; decide
+example : pure_wsub_unsigned 0 255 = 1 := by unfold pure_wsub_unsigned; decide
+example : pure_wsub_unsigned (-128) 1 = 127 := by unfold pure_wsub_unsigned; decide
+example : pure_sadd_unsigned 100 200 = 127 := by unfold pure_sadd_unsigned; decide
+example : pure_sadd_unsigned (-128) 255 = 127 := by unfold pure_sadd_unsigned; decide
+example : pure_sadd_unsigned (-128) 100 = -28 := by unfold pure_sadd_unsigned; decide
+example : pure_ssub_unsigned (-100) 200 = -128 := by unfold pure_ssub_unsigned; decide
+example : pure_ssub_unsigned 127 255 = -128 := by unfold pure_ssub_unsigned; decide
+example : pure_ssub_unsigned 10 5 = 5 := by unfold pure_ssub_unsigned; decide
+
+-- Unbounded shifts and `midpoint`.
+example : pure_ushl 1 8 = 0 := by unfold pure_ushl; decide
+example : pure_ushl 1 7 = 128 := by unfold pure_ushl; decide
+example : pure_ushl 3 1 = 6 := by unfold pure_ushl; decide
+example : pure_ushl 1 4294967295 = 0 := by unfold pure_ushl; decide
+example : pure_ishl 64 1 = -128 := by unfold pure_ishl; decide
+example : pure_ishl (-1) 8 = 0 := by unfold pure_ishl; decide
+example : pure_ishl (-1) 7 = -128 := by unfold pure_ishl; decide
+example : pure_ushr 5 4294967295 = 0 := by unfold pure_ushr; decide
+example : pure_ushr 256 4 = 16 := by unfold pure_ushr; decide
+example : pure_ushr 4294967295 31 = 1 := by unfold pure_ushr; decide
+example : pure_ishr (-1) 9 = -1 := by unfold pure_ishr; decide
+example : pure_ishr (-128) 7 = -1 := by unfold pure_ishr; decide
+example : pure_ishr 100 200 = 0 := by unfold pure_ishr; decide
+example : pure_ishr (-128) 1 = -64 := by unfold pure_ishr; decide
+example : pure_mid_u 255 254 = 254 := by unfold pure_mid_u; decide
+example : pure_mid_u 0 255 = 127 := by unfold pure_mid_u; decide
+example : pure_mid_u 7 0 = 3 := by unfold pure_mid_u; decide
+example : pure_mid_i (-3) 0 = -1 := by unfold pure_mid_i; decide
+example : pure_mid_i (-3) (-4) = -3 := by unfold pure_mid_i; decide
+example : pure_mid_i 3 4 = 3 := by unfold pure_mid_i; decide
+example : pure_mid_i (-128) 127 = 0 := by unfold pure_mid_i; decide
+
+-- Division methods, checked against Rust.
+example : pure_wdiv (-128) (-1) = -128 := by unfold pure_wdiv; decide
+example : pure_wrem (-128) (-1) = 0 := by unfold pure_wrem; decide
+example : pure_wdive (-128) (-1) = -128 := by unfold pure_wdive; decide
+example : pure_wreme (-128) (-1) = 0 := by unfold pure_wreme; decide
+example : pure_wdiv (-7) 2 = -3 := by unfold pure_wdiv; decide
+example : pure_wrem (-7) 2 = -1 := by unfold pure_wrem; decide
+example : pure_wdive (-7) 2 = -4 := by unfold pure_wdive; decide
+example : pure_wreme (-7) 2 = 1 := by unfold pure_wreme; decide
+example : pure_wdiv 7 (-2) = -3 := by unfold pure_wdiv; decide
+example : pure_wrem 7 (-2) = 1 := by unfold pure_wrem; decide
+example : pure_wdive 7 (-2) = -3 := by unfold pure_wdive; decide
+example : pure_wreme 7 (-2) = 1 := by unfold pure_wreme; decide
+example : pure_wdiv (-7) (-2) = 3 := by unfold pure_wdiv; decide
+example : pure_wrem (-7) (-2) = -1 := by unfold pure_wrem; decide
+example : pure_wdive (-7) (-2) = 4 := by unfold pure_wdive; decide
+example : pure_wreme (-7) (-2) = 1 := by unfold pure_wreme; decide
+example : pure_wdiv (-4) 3 = -1 := by unfold pure_wdiv; decide
+example : pure_wrem (-4) 3 = -1 := by unfold pure_wrem; decide
+example : pure_wdive (-4) 3 = -2 := by unfold pure_wdive; decide
+example : pure_wreme (-4) 3 = 2 := by unfold pure_wreme; decide
+example : pure_wdiv 5 0 = 0 := by unfold pure_wdiv; decide
+example : pure_wrem 5 0 = 0 := by unfold pure_wrem; decide
+example : pure_wdive 5 0 = 0 := by unfold pure_wdive; decide
+example : pure_wreme 5 0 = 0 := by unfold pure_wreme; decide
+example : pure_dive 7 2 = 3 := by unfold pure_dive; decide
+example : pure_reme 7 2 = 1 := by unfold pure_reme; decide
+example : pure_dive 255 16 = 15 := by unfold pure_dive; decide
+example : pure_reme 255 16 = 15 := by unfold pure_reme; decide
+example : pure_dive 0 9 = 0 := by unfold pure_dive; decide
+example : pure_reme 0 9 = 0 := by unfold pure_reme; decide
+
+-- Saturating and overflow-checked division.
+example : pure_sdiv (-128) (-1) = 127 := by unfold pure_sdiv; decide
+example : pure_sdiv (-7) 2 = -3 := by unfold pure_sdiv; decide
+example : pure_sdiv 127 (-1) = -127 := by unfold pure_sdiv; decide
+example : pure_sdiv 5 0 = 0 := by unfold pure_sdiv; decide
+example : pure_sdiv_u 7 2 = 3 := by unfold pure_sdiv_u; decide
+example : pure_sdiv_u 255 1 = 255 := by unfold pure_sdiv_u; decide
+example : ¬ pure_nodiv (-128) (-1) := by unfold pure_nodiv; decide
+example : pure_nodiv (-128) 1 := by unfold pure_nodiv; decide
+example : pure_nodiv 127 (-1) := by unfold pure_nodiv; decide
+example : pure_nodiv 5 0 := by unfold pure_nodiv; decide
+
+-- `swap_bytes`, checked against Rust.
+example : pure_swap_i8 (-5) = -5 := by unfold pure_swap_i8; decide
+example : pure_swap_u16 4660 = 13330 := by unfold pure_swap_u16; decide
+example : pure_swap_u16 255 = 65280 := by unfold pure_swap_u16; decide
+example : pure_swap_i16 (-2) = -257 := by unfold pure_swap_i16; decide
+example : pure_swap_i32 305419896 = 2018915346 := by unfold pure_swap_i32; decide
+example : pure_swap_i32 (-1) = -1 := by unfold pure_swap_i32; decide
+example : pure_swap_i32 128 = -2147483648 := by unfold pure_swap_i32; decide
+example : pure_swap_u64 1 = 72057594037927936 := by unfold pure_swap_u64; decide
+example : pure_swap_u64 72623859790382856 = 578437695752307201 := by unfold pure_swap_u64; decide
+example : pure_swap_i128 1 = 1329227995784915872903807060280344576 := by unfold pure_swap_i128; decide
+example : pure_swap_u128 128 = 170141183460469231731687303715884105728 := by unfold pure_swap_u128; decide
+
+-- `reverse_bits`, `count_ones`, and `count_zeros`, checked against Rust.
+example : pure_rev_u8 1 = 128 := by unfold pure_rev_u8; decide
+example : pure_rev_i8 (-2) = 127 := by unfold pure_rev_i8; decide
+example : pure_rev_u16 1 = 32768 := by unfold pure_rev_u16; decide
+example : pure_rev_i32 1 = -2147483648 := by unfold pure_rev_i32; decide
+example : pure_rev_u32 305419896 = 510274632 := by unfold pure_rev_u32; decide
+example : pure_rev_u64 1 = 9223372036854775808 := by unfold pure_rev_u64; decide
+example : pure_rev_i128 1 = -170141183460469231731687303715884105728 := by unfold pure_rev_i128; decide
+example : pure_rev_u128 1 = 170141183460469231731687303715884105728 := by unfold pure_rev_u128; decide
+example : pure_ones_i8 (-1) = 8 := by unfold pure_ones_i8; decide
+example : pure_ones_u16 21845 = 8 := by unfold pure_ones_u16; decide
+example : pure_ones_i16 (-2) = 15 := by unfold pure_ones_i16; decide
+example : pure_ones_u32 305419896 = 13 := by unfold pure_ones_u32; decide
+example : pure_ones_i64 (-9223372036854775808) = 1 := by unfold pure_ones_i64; decide
+example : pure_ones_i128 (-1) = 128 := by unfold pure_ones_i128; decide
+example : pure_zeros_u8 240 = 4 := by unfold pure_zeros_u8; decide
+example : pure_zeros_usize 1 = 63 := by unfold pure_zeros_usize; decide
+example : pure_zeros_u128 0 = 128 := by unfold pure_zeros_u128; decide
+
+-- Leading and trailing counts, checked against Rust.
+example : pure_lz_u8 0 = 8 := by unfold pure_lz_u8; decide
+example : pure_lz_u8 1 = 7 := by unfold pure_lz_u8; decide
+example : pure_lz_u8 255 = 0 := by unfold pure_lz_u8; decide
+example : pure_lz_i8 (-128) = 0 := by unfold pure_lz_i8; decide
+example : pure_lz_i8 (-1) = 0 := by unfold pure_lz_i8; decide
+example : pure_lz_i32 1 = 31 := by unfold pure_lz_i32; decide
+example : pure_lz_u128 1 = 127 := by unfold pure_lz_u128; decide
+example : pure_tz_u16 0 = 16 := by unfold pure_tz_u16; decide
+example : pure_tz_u8 8 = 3 := by unfold pure_tz_u8; decide
+example : pure_tz_i64 (-9223372036854775808) = 63 := by unfold pure_tz_i64; decide
+example : pure_tz_u128 0 = 128 := by unfold pure_tz_u128; decide
+example : pure_lo_i8 (-1) = 8 := by unfold pure_lo_i8; decide
+example : pure_lo_i8 (-128) = 1 := by unfold pure_lo_i8; decide
+example : pure_lo_u32 0 = 0 := by unfold pure_lo_u32; decide
+example : pure_lo_u8 240 = 4 := by unfold pure_lo_u8; decide
+example : pure_lo_i64 (-2) = 63 := by unfold pure_lo_i64; decide
+example : pure_to_i128 (-1) = 128 := by unfold pure_to_i128; decide
+example : pure_to_u8 7 = 3 := by unfold pure_to_u8; decide
+example : pure_to_u8 0 = 0 := by unfold pure_to_u8; decide
+example : pure_to_i8 127 = 7 := by unfold pure_to_i8; decide
+example : pure_to_usize 65535 = 16 := by unfold pure_to_usize; decide
+
 -- The masked shifts take the amount modulo the width.
 example : pure_wshl_is 1 17 2 := by unfold pure_wshl_is; decide
 example : pure_wshl_is 0x8001 1 2 := by unfold pure_wshl_is; decide
@@ -271,8 +479,11 @@ example : ¬ pure_wshr_is (-32768) 31 1 := by unfold pure_wshr_is; decide
 
 -- `usat` (sorted eighth as `fn7`) binds `let k: u32 = 31;` in `max_steps =`
 -- `abs_diff(a, b) + saturating_add(n, 1u32) + (n & 15u32) + (n >> 30) + (n >> k)`
--- `+ n as u8 as u32`.
-example : fn7_max_steps { args := [u8Val 9, u8Val 2, u32Val 5] } = 23 := rfl
+-- `+ n as u8 as u32 + a.max(b) as u32 + n.div_ceil(8)`
+-- `+ a.cast_signed().unsigned_abs() as u32 + b.saturating_add_signed(-1) as u32`
+-- `+ n.unbounded_shr(31) + n.div_euclid(16) + n.saturating_div(1024)`
+-- `+ n.swap_bytes() + n.count_ones() + n.leading_zeros()`.
+example : fn7_max_steps { args := [u8Val 9, u8Val 2, u32Val 5] } = 83886154 := rfl
 example : fn7_max_steps { args := [u8Val 3, u8Val 250, u32Val 4294967295] } =
-    4294967816 := rfl
+    9399436316 := rfl
 end Spec.Check

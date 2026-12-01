@@ -263,11 +263,11 @@ impl MatchPlan<'_, '_> {
 
 /// Unqualified names that lowered clause text references besides
 /// [`GLOBALS`]. A `let` binder named after one would capture it.
-const CLAUSE_NAMES: &[&str] = &["Nat", "q", "out", "specArg", "specBool", "specInt", "specNat"];
+const CLAUSE_NAMES: &[&str] = &["q", "out", "specArg", "specBool", "specInt", "specNat"];
 
 // Every global the lowering references is qualified from one of a few root
-// names (`Int`, `True`, `False`, `Trusted`, and the output namespace's root,
-// `Spec` or `Specs`). Helper parameters become
+// names (`Int`, `Nat`, `True`, `False`, `Trusted`, `Min`, `Max`, and the
+// output namespace's root, `Spec` or `Specs`). Helper parameters become
 // Lean binders, and a binder captures any unqualified reference with the same
 // name (`pure_g`) and any qualified reference whose first component it names
 // (a binder `Trusted` turns `Trusted.MirSemantics.intTdiv` into a field
@@ -283,6 +283,8 @@ const CLAUSE_NAMES: &[&str] = &["Nat", "q", "out", "specArg", "specBool", "specI
 
 /// The Lean type of every lowered integer.
 pub const INT: &str = "Int";
+/// The Lean type of bit patterns and step counts.
+const NAT: &str = "Nat";
 const INT_NEG: &str = "Int.neg";
 const TRUE: &str = "True";
 const FALSE: &str = "False";
@@ -299,6 +301,10 @@ const INT_EMOD: &str = "Trusted.MirSemantics.intEmod";
 const INT_SHIFT_LEFT: &str = "Trusted.MirSemantics.intShiftLeft";
 /// Rust's arithmetic `>>` on a mathematical integer.
 const INT_SHIFT_RIGHT: &str = "Trusted.MirSemantics.intShiftRight";
+/// Lean's `min` and `max`, which on `Int` are `if a ≤ b then a else b` and
+/// `if a ≤ b then b else a`.
+const MIN: &str = "Min.min";
+const MAX: &str = "Max.max";
 /// The namespace `emit` defines everything in for `--format v1`.
 pub const SPEC_NAMESPACE: &str = "Spec";
 /// The root of the `Specs.<crate>.<claim>` namespaces of `--format v2-module`.
@@ -307,6 +313,7 @@ pub const SPECS_ROOT: &str = "Specs";
 /// Every global name that lowered helper text references.
 const GLOBALS: &[&str] = &[
     INT,
+    NAT,
     INT_NEG,
     TRUE,
     FALSE,
@@ -317,6 +324,8 @@ const GLOBALS: &[&str] = &[
     INT_EMOD,
     INT_SHIFT_LEFT,
     INT_SHIFT_RIGHT,
+    MIN,
+    MAX,
     SPEC_NAMESPACE,
     SPECS_ROOT,
 ];
@@ -348,10 +357,12 @@ const INTRINSICS: &[&str] = &[
     "no_overflow_sub",
     "no_overflow_mul",
     "no_overflow_neg",
+    "no_overflow_div",
     "saturating_add",
     "saturating_sub",
     "saturating_mul",
     "saturating_neg",
+    "saturating_div",
     "abs_diff",
 ];
 
@@ -375,6 +386,11 @@ fn half_modulus(t: IntTy) -> u128 {
 /// specification name; it need only not be a root of a name in [`GLOBALS`].
 const SATURATE_BINDER: &str = "«saturating»";
 
+/// The Lean binder of the `Nat` value that `is_power_of_two` tests. As with
+/// [`SATURATE_BINDER`], the body that binds it mentions only it and
+/// literals.
+const POWER_OF_TWO_BINDER: &str = "«power_of_two»";
+
 /// `exact`, the mathematical result of an operation on `t`, clamped to `t`'s
 /// range, as Rust's `saturating_*` methods compute it. `exact` is bound once
 /// so that nested saturating intrinsics do not duplicate their operands.
@@ -397,6 +413,51 @@ const U32: IntTy = IntTy { bits: 32, signed: false, pointer_sized: false };
 /// literal cast with `as` has.
 const I32: IntTy = IntTy { bits: 32, signed: true, pointer_sized: false };
 
+/// `body`, a function of `params` of Lean type `ty`, applied to `args`. The
+/// arguments lie outside the `fun`, so each is evaluated once and none is in
+/// the scope of a parameter, which `body` alone mentions.
+fn apply_fun(params: &[&str], ty: &str, body: &str, args: &[String]) -> String {
+    format!("((fun ({} : {ty}) => {body}) {})", params.join(" "), args.join(" "))
+}
+
+/// The mask of `bits` bits that sets the low `group` bits of every
+/// `2 * group`-bit chunk, as SWAR stages use: `0x55..` for `group` 1.
+fn swar_mask(bits: u32, group: u32) -> String {
+    let chunk = (1u128 << group) - 1;
+    (0..bits / (2 * group)).fold(0u128, |m, i| m | chunk << (2 * group * i)).to_string()
+}
+
+/// The SWAR stages that count the ones of a `bits`-bit `Nat`: they sum the
+/// bits of each 2-, 4-, and 8-bit group, then fold the byte counts into the
+/// low byte, which then holds the count, at most 128, as `% 256` extracts.
+fn popcount_stages(bits: u32) -> Vec<String> {
+    let (m1, m2, m4) = (swar_mask(bits, 1), swar_mask(bits, 2), swar_mask(bits, 4));
+    let mut stages = vec![
+        format!("«x» - ((«x» >>> 1) &&& {m1})"),
+        format!("(«x» &&& {m2}) + ((«x» >>> 2) &&& {m2})"),
+        format!("(«x» + («x» >>> 4)) &&& {m4}"),
+    ];
+    stages.extend(
+        [8, 16, 32, 64].into_iter().filter(|g| *g < bits).map(|g| format!("«x» + («x» >>> {g})")),
+    );
+    stages
+}
+
+/// `x`, a Lean `Nat` term, passed through `stages`, each a function of
+/// `«x»` applied to the previous value, so that each stage evaluates its
+/// input once.
+fn nat_stages(x: String, stages: &[String]) -> String {
+    stages.iter().fold(x, |acc, stage| apply_fun(&["«x»"], NAT, stage, &[acc]))
+}
+
+/// Whether `a <= b`.
+fn lit_le(a: IntLit, b: IntLit) -> bool {
+    match (a.neg && a.mag != 0, b.neg && b.mag != 0) {
+        (false, false) => a.mag <= b.mag,
+        (true, true) => b.mag <= a.mag,
+        (a_neg, _) => a_neg,
+    }
+}
 /// The integer `a` reduced into `t`'s range modulo `2^bits`, as Rust's
 /// `as` and wrapping arithmetic compute it.
 fn wrap_into(a: &str, t: IntTy) -> String {
@@ -737,6 +798,11 @@ impl<'a> Env<'a> {
                 let low = self.lower(e, false, facts)?;
                 self.machine_step_count(low, e.span, "`as`")
             }
+            // So is an unsigned result of an integer method.
+            ExprKind::Method(name, ..) => {
+                let low = self.lower(e, false, facts)?;
+                self.machine_step_count(low, e.span, &format!("`.{name}()`"))
+            }
             ExprKind::Binary(op, l, r) => match op {
                 BinOp::Add | BinOp::Mul | BinOp::Div | BinOp::Rem => {
                     let a = self.lower_nat(l, facts)?;
@@ -931,6 +997,9 @@ impl<'a> Env<'a> {
             ExprKind::Binary(op, l, r) => self.binary(*op, l, r, e.span, math, facts),
             ExprKind::Cast(inner, t) => self.cast(inner, *t, math, facts),
             ExprKind::Call(name, args) => self.call(name, args, e.span, math, facts),
+            ExprKind::Method(name, recv, args) => {
+                self.method(name, recv, args, e.span, math, facts)
+            }
             ExprKind::If(c, t, f) => self.lower_if(c, t, f, math, facts),
             ExprKind::Let(b, body) => {
                 let (env, prefix, extra) = self.bind(b, body, math, false, facts)?;
@@ -1862,6 +1931,483 @@ impl<'a> Env<'a> {
         Ok(Low::Int(term, if math { Ty::Math } else { Ty::Int(t) }))
     }
 
+    /// Rejects `arg` (lowered to `term`) as the divisor of method `name`
+    /// unless it is a nonzero constant or `facts` says it is nonzero, as for
+    /// `/`.
+    fn require_nonzero_divisor(
+        &self,
+        name: &str,
+        arg: &Expr,
+        term: &str,
+        facts: &[String],
+    ) -> Result<(), Diagnostic> {
+        let nonzero_lit = self.const_value(arg).is_some_and(|v| v.mag != 0);
+        if nonzero_lit || facts.iter().any(|f| f == term) {
+            return Ok(());
+        }
+        Err(Diagnostic::new(
+            "E_ANNEAL_UNGUARDED_SPEC_DIV",
+            arg.span,
+            format!("the divisor of `{name}` may be zero"),
+        )
+        .help(format!("guard it, e.g. `d != 0 ==> a.{name}(d) == ...`")))
+    }
+
+    /// Lowers `arg`, the `u32` amount of method `name`, which as in Rust may
+    /// be an untyped literal or untyped conditional of literals.
+    fn u32_amount(
+        &self,
+        name: &str,
+        arg: &Expr,
+        facts: &mut Vec<String>,
+    ) -> Result<String, Diagnostic> {
+        match self.lower(arg, false, facts)? {
+            Low::Int(n, Ty::Int(u)) if u == U32 => Ok(n),
+            low @ (Low::Lit(..) | Low::UntypedIf(..)) => {
+                let Low::Int(n, _) = settle(low, Ty::Int(U32))? else { unreachable!() };
+                Ok(n)
+            }
+            low => Err(type_error(
+                arg.span,
+                format!("`{name}` takes a `u32` amount, found {}", describe(&low)),
+            )),
+        }
+    }
+
+    /// Lowers the integer method call `recv.name(args)` at `span`. A method
+    /// named like an intrinsic is that intrinsic with `recv` as its first
+    /// operand. `min`, `max`, and `clamp` take operands of `recv`'s
+    /// fixed-width integer type, even inside `math`, where their result is
+    /// mathematical, and lower to Lean's `min` and `max`, which evaluate
+    /// each operand once. Rust panics when the bounds of `clamp` are out of
+    /// order, so they must be constants in order. `is_power_of_two` takes an
+    /// unsigned `recv`, as in Rust, and is a decidable `bool`, as is
+    /// `is_multiple_of`. `div_ceil` takes unsigned operands and a divisor
+    /// guarded as for `/`. `rotate_left` and `rotate_right` rotate the bits
+    /// of `recv` by a `u32` amount modulo the bit width. The sign tests,
+    /// `signum`, and the `_abs` methods take a signed `recv`, and
+    /// `cast_signed` and `cast_unsigned` reinterpret its bits as the
+    /// same-width type of the other signedness. The mixed-signedness
+    /// methods, such as `wrapping_add_signed`, take an operand of `recv`'s
+    /// width and the other signedness. `unbounded_shl` and `unbounded_shr`
+    /// shift by any `u32` amount, and `midpoint` averages toward zero. The
+    /// division methods take a divisor guarded as for `/`, `swap_bytes` and
+    /// `reverse_bits` reverse the bytes or bits of `recv`, and `count_ones`,
+    /// `count_zeros`, and the leading and trailing counts count its bits as
+    /// a `u32`. An operation that
+    /// needs an operand more than once applies a Lean `fun` to the operands,
+    /// which evaluates each once and keeps every specification name out of
+    /// the scope of its binders.
+    fn method(
+        &self,
+        name: &str,
+        recv: &Expr,
+        args: &[Expr],
+        span: Span,
+        math: bool,
+        facts: &mut Vec<String>,
+    ) -> Result<Low, Diagnostic> {
+        let arity = |n: usize| {
+            if args.len() == n {
+                Ok(())
+            } else {
+                Err(Diagnostic::new(
+                    "E_ANNEAL_SPEC_ARITY",
+                    span,
+                    format!("`.{name}()` takes {n} argument(s), but {} were given", args.len()),
+                ))
+            }
+        };
+        let ty = |t: IntTy| if math { Ty::Math } else { Ty::Int(t) };
+        // Rust defines some methods only on unsigned, or only on signed,
+        // integer types.
+        let signedness = |t: IntTy, signed: bool| {
+            if t.signed == signed {
+                return Ok(());
+            }
+            let kind = if signed { "signed" } else { "unsigned" };
+            Err(type_error(
+                span,
+                format!(
+                    "`{name}` needs {} {kind} integer, found `{}`",
+                    if signed { "a" } else { "an" },
+                    t.rust_name()
+                ),
+            )
+            .help(format!("Rust defines `{name}` only on {kind} integer types")))
+        };
+        let unsigned = |t: IntTy| signedness(t, false);
+        let signed = |t: IntTy| signedness(t, true);
+        if name != "math" && INTRINSICS.contains(&name) {
+            arity(if name.ends_with("_neg") { 0 } else { 1 })?;
+            let operands: Vec<Expr> = std::iter::once(recv).chain(args).cloned().collect();
+            return self.call(name, &operands, span, math, facts);
+        }
+        match name {
+            "min" | "max" => {
+                arity(1)?;
+                let operands = [recv.clone(), args[0].clone()];
+                let (a, b, t) = self.int_pair(name, &operands, span, facts)?;
+                let f = if name == "min" { MIN } else { MAX };
+                Ok(Low::Int(format!("({f} {a} {b})"), ty(t)))
+            }
+            "clamp" => {
+                arity(2)?;
+                let (a, lo, t) =
+                    self.int_pair(name, &[recv.clone(), args[0].clone()], span, facts)?;
+                let hi = match self.lower(&args[1], false, facts)? {
+                    Low::Int(hi, Ty::Int(u)) if u == t => hi,
+                    low @ (Low::Lit(..) | Low::UntypedIf(..)) => {
+                        let Low::Int(hi, _) = settle(low, Ty::Int(t))? else { unreachable!() };
+                        hi
+                    }
+                    low => {
+                        return Err(type_error(
+                            args[1].span,
+                            format!("expected `{}`, found {}", t.rust_name(), describe(&low)),
+                        ));
+                    }
+                };
+                let (Some(l), Some(h)) = (self.const_value(&args[0]), self.const_value(&args[1]))
+                else {
+                    return Err(Diagnostic::new(
+                        "E_ANNEAL_AMBIGUOUS_SPEC_ARITH",
+                        span,
+                        "`clamp` with bounds that are not constants is ambiguous: Rust panics when \
+                         `min > max`",
+                    )
+                    .help(
+                        "clamp to constant bounds, or write `x.max(lo).min(hi)`, which equals \
+                         `x.clamp(lo, hi)` whenever `lo <= hi`",
+                    ));
+                };
+                if !lit_le(l, h) {
+                    return Err(Diagnostic::new(
+                        "E_ANNEAL_SPEC_LITERAL_RANGE",
+                        span,
+                        format!("`clamp` bounds `{l}` and `{h}` are out of order, so Rust panics"),
+                    ));
+                }
+                Ok(Low::Int(format!("({MIN} ({MAX} {a} {lo}) {hi})"), ty(t)))
+            }
+            "is_power_of_two" => {
+                arity(0)?;
+                let (a, t) = self.int_operand(name, recv, facts)?;
+                unsigned(t)?;
+                let p = POWER_OF_TWO_BINDER;
+                Ok(Low::Prop(Prop::pure(format!(
+                    "(let {p} := {INT}.toNat {a}; 0 < {p} ∧ {p} &&& ({p} - 1) = 0)"
+                ))))
+            }
+            // As in Rust, `a.is_multiple_of(0)` holds exactly when `a` is
+            // `0`, which is `intTmod a 0 = 0`, since `intTmod a 0` is `a`.
+            "is_multiple_of" => {
+                arity(1)?;
+                let (a, b, t) =
+                    self.int_pair(name, &[recv.clone(), args[0].clone()], span, facts)?;
+                unsigned(t)?;
+                Ok(Low::Prop(Prop::pure(format!("({INT_TMOD} {a} {b} = 0)"))))
+            }
+            "div_ceil" => {
+                arity(1)?;
+                let (a, b, t) =
+                    self.int_pair(name, &[recv.clone(), args[0].clone()], span, facts)?;
+                unsigned(t)?;
+                self.require_nonzero_divisor(name, &args[0], &b, facts)?;
+                // The quotient of non-negative `n` by positive `d`, rounded
+                // up, which fits in `t`.
+                let term = apply_fun(
+                    &["«n»", "«d»"],
+                    INT,
+                    &format!("{INT_TDIV} («n» + «d» - 1) «d»"),
+                    &[a, b],
+                );
+                Ok(Low::Int(term, ty(t)))
+            }
+            "rotate_left" | "rotate_right" => {
+                arity(1)?;
+                let (a, t) = self.int_operand(name, recv, facts)?;
+                // As in Rust, the amount is taken modulo the width.
+                let n = self.u32_amount(name, &args[0], facts)?;
+                // Rotate the `Nat` value of `a`'s bits: the bits shifted out
+                // of one end come back in at the other.
+                let (m, bits) = (modulus(t), t.bits);
+                let (head, tail) =
+                    if name == "rotate_left" { ("<<<", ">>>") } else { (">>>", "<<<") };
+                let rotated = apply_fun(
+                    &["«x»", "«k»"],
+                    NAT,
+                    &format!("(«x» {head} «k» ||| «x» {tail} ({bits} - «k»)) % {m}"),
+                    &[
+                        format!("({INT}.toNat ({INT_EMOD} {a} {m}))"),
+                        format!("({INT}.toNat ({INT_EMOD} {n} {bits}))"),
+                    ],
+                );
+                let value = format!("({INT}.ofNat {rotated})");
+                Ok(Low::Int(if t.signed { wrap_into(&value, t) } else { value }, ty(t)))
+            }
+            "is_positive" | "is_negative" => {
+                arity(0)?;
+                let (a, t) = self.int_operand(name, recv, facts)?;
+                signed(t)?;
+                let zero = int_lit(IntLit::new(false, 0));
+                Ok(Low::Prop(Prop::pure(if name == "is_positive" {
+                    format!("({zero} < {a})")
+                } else {
+                    format!("({a} < {zero})")
+                })))
+            }
+            "signum" => {
+                arity(0)?;
+                let (a, t) = self.int_operand(name, recv, facts)?;
+                signed(t)?;
+                let [one, zero, minus_one] = [(false, 1), (false, 0), (true, 1)]
+                    .map(|(neg, mag)| int_lit(IntLit::new(neg, mag)));
+                let term = apply_fun(
+                    &["«x»"],
+                    INT,
+                    &format!(
+                        "if {zero} < «x» then {one} else if «x» < {zero} then {minus_one} else {zero}"
+                    ),
+                    &[a],
+                );
+                Ok(Low::Int(term, ty(t)))
+            }
+            // The magnitude of a signed `a` fits in the unsigned type of its
+            // width, and in `a`'s own type except at `MIN`.
+            "unsigned_abs" | "saturating_abs" | "wrapping_abs" => {
+                arity(0)?;
+                let (a, t) = self.int_operand(name, recv, facts)?;
+                signed(t)?;
+                let abs = format!("({INT}.ofNat ({INT}.natAbs {a}))");
+                let (term, result) = match name {
+                    "unsigned_abs" => (abs, IntTy { signed: false, ..t }),
+                    "saturating_abs" => {
+                        let max = int_lit(IntLit::new(false, t.range().1));
+                        (format!("({MIN} {abs} {max})"), t)
+                    }
+                    _ => (wrap_into(&abs, t), t),
+                };
+                Ok(Low::Int(term, ty(result)))
+            }
+            // A same-width bit cast, which is `a as T` for the type of the
+            // other signedness.
+            "cast_signed" | "cast_unsigned" => {
+                arity(0)?;
+                let (a, t) = self.int_operand(name, recv, facts)?;
+                let to_signed = name == "cast_signed";
+                signedness(t, !to_signed)?;
+                let target = IntTy { signed: to_signed, ..t };
+                Ok(Low::Int(wrap_into(&a, target), ty(target)))
+            }
+            // Division and remainder, truncating or Euclidean. Rust panics
+            // on a zero divisor, so the divisor must be guarded as for `/`.
+            // The `wrapping_` forms wrap the one quotient that overflows,
+            // `MIN / -1`, back to `MIN`; the others are accepted only on
+            // unsigned types, where no quotient overflows. No remainder
+            // overflows.
+            "wrapping_div" | "wrapping_rem" | "wrapping_div_euclid" | "wrapping_rem_euclid"
+            | "div_euclid" | "rem_euclid" => {
+                arity(1)?;
+                let (a, b, t) = self.int_pair(name, &[recv.clone(), args[0].clone()], span, facts)?;
+                if !name.starts_with("wrapping_") {
+                    unsigned(t)?;
+                }
+                self.require_nonzero_divisor(name, &args[0], &b, facts)?;
+                let euclid = name.ends_with("_euclid");
+                let term = if name.contains("rem") {
+                    format!("({} {a} {b})", if euclid { INT_EMOD } else { INT_TMOD })
+                } else {
+                    // A Euclidean quotient differs from the truncated one only
+                    // for a negative dividend, where the Euclidean remainder
+                    // `intEmod` makes `n - r` an exact multiple of `d`.
+                    let quotient = if euclid && t.signed {
+                        apply_fun(
+                            &["«n»", "«d»"],
+                            INT,
+                            &format!("{INT_TDIV} («n» - {INT_EMOD} «n» «d») «d»"),
+                            &[a, b],
+                        )
+                    } else {
+                        format!("({INT_TDIV} {a} {b})")
+                    };
+                    if t.signed { wrap_into(&quotient, t) } else { quotient }
+                };
+                Ok(Low::Int(term, ty(t)))
+            }
+            // The bytes of `a` in reverse order. A one-byte integer is its
+            // own reversal; a wider one is taken as its `Nat` bits, each byte
+            // is moved to the mirrored position, and a signed result is
+            // sign-extended.
+            "swap_bytes" => {
+                arity(0)?;
+                let (a, t) = self.int_operand(name, recv, facts)?;
+                if t.bits == 8 {
+                    return Ok(Low::Int(a, ty(t)));
+                }
+                let bytes = t.bits / 8;
+                let lanes: Vec<String> = (0..bytes)
+                    .map(|k| format!("(((«x» >>> {}) % 256) <<< {})", 8 * k, 8 * (bytes - 1 - k)))
+                    .collect();
+                let swapped = apply_fun(
+                    &["«x»"],
+                    NAT,
+                    &lanes.join(" ||| "),
+                    &[format!("({INT}.toNat ({INT_EMOD} {a} {}))", modulus(t))],
+                );
+                let value = format!("({INT}.ofNat {swapped})");
+                Ok(Low::Int(if t.signed { wrap_into(&value, t) } else { value }, ty(t)))
+            }
+            // Bit reversal and population counts act on the `Nat` bits of
+            // `a`, through SWAR stages that each evaluate their input once:
+            // a stage swaps, or sums, adjacent groups of 1, 2, 4, ... bits.
+            "reverse_bits" | "count_ones" | "count_zeros" => {
+                arity(0)?;
+                let (a, t) = self.int_operand(name, recv, facts)?;
+                let bits = t.bits;
+                let x = format!("({INT}.toNat ({INT_EMOD} {a} {}))", modulus(t));
+                let groups = [1, 2, 4, 8, 16, 32, 64].into_iter().filter(|g| *g < bits);
+                if name == "reverse_bits" {
+                    let stages: Vec<String> = groups
+                        .map(|g| {
+                            let m = swar_mask(bits, g);
+                            format!("((«x» >>> {g}) &&& {m}) ||| ((«x» &&& {m}) <<< {g})")
+                        })
+                        .collect();
+                    let value = format!("({INT}.ofNat {})", nat_stages(x, &stages));
+                    return Ok(Low::Int(if t.signed { wrap_into(&value, t) } else { value }, ty(t)));
+                }
+                let ones = format!("({INT}.ofNat ({} % 256))", nat_stages(x, &popcount_stages(bits)));
+                let term = if name == "count_ones" {
+                    ones
+                } else {
+                    format!("({} - {ones})", int_lit(IntLit::new(false, u128::from(bits))))
+                };
+                Ok(Low::Int(term, ty(U32)))
+            }
+            // The leading or trailing zeros of `a` are the bits outside the
+            // span from its highest, or lowest, set bit, so they are the width
+            // minus the ones of `a` with that bit copied all the way down, or
+            // up. The leading or trailing ones of `a` are the leading or
+            // trailing zeros of its complement.
+            "leading_zeros" | "trailing_zeros" | "leading_ones" | "trailing_ones" => {
+                arity(0)?;
+                let (a, t) = self.int_operand(name, recv, facts)?;
+                let (bits, m) = (t.bits, modulus(t));
+                let x = format!("({INT}.toNat ({INT_EMOD} {a} {m}))");
+                let mut stages = Vec::new();
+                if name.ends_with("_ones") {
+                    let max = IntTy { signed: false, ..t }.range().1;
+                    stages.push(format!("{max} - «x»"));
+                }
+                let leading = name.starts_with("leading_");
+                stages.extend([1, 2, 4, 8, 16, 32, 64].into_iter().filter(|g| *g < bits).map(|g| {
+                    if leading {
+                        format!("«x» ||| («x» >>> {g})")
+                    } else {
+                        format!("(«x» ||| («x» <<< {g})) % {m}")
+                    }
+                }));
+                stages.extend(popcount_stages(bits));
+                let span = format!("({INT}.ofNat ({} % 256))", nat_stages(x, &stages));
+                let width = int_lit(IntLit::new(false, u128::from(bits)));
+                Ok(Low::Int(format!("({width} - {span})"), ty(U32)))
+            }
+            // Unlike `<<` and `>>`, these shift by any `u32` amount: one
+            // that is not below the width shifts every bit out, leaving `0`,
+            // or `-1` for a negative operand of a signed right shift.
+            "unbounded_shl" | "unbounded_shr" => {
+                arity(1)?;
+                let (a, t) = self.int_operand(name, recv, facts)?;
+                let n = self.u32_amount(name, &args[0], facts)?;
+                let op = if name == "unbounded_shl" { BinOp::Shl } else { BinOp::Shr };
+                let zero = int_lit(IntLit::new(false, 0));
+                let shifted = shift_term(op, "«x»", &format!("({INT}.toNat «n»)"), t);
+                let out = if matches!(op, BinOp::Shr) && t.signed {
+                    format!("if «x» < {zero} then {} else {zero}", int_lit(IntLit::new(true, 1)))
+                } else {
+                    zero
+                };
+                let bits = int_lit(IntLit::new(false, u128::from(t.bits)));
+                let term = apply_fun(
+                    &["«x»", "«n»"],
+                    INT,
+                    &format!("if «n» < {bits} then {shifted} else {out}"),
+                    &[a, n],
+                );
+                Ok(Low::Int(term, ty(t)))
+            }
+            // As in Rust, the average rounds toward zero; it lies between the
+            // operands, so it is in their type.
+            "midpoint" => {
+                arity(1)?;
+                let (a, b, t) =
+                    self.int_pair(name, &[recv.clone(), args[0].clone()], span, facts)?;
+                let two = int_lit(IntLit::new(false, 2));
+                Ok(Low::Int(format!("({INT_TDIV} ({a} + {b}) {two})"), ty(t)))
+            }
+            // Rust's mixed-signedness arithmetic adds or subtracts an
+            // operand of the receiver's width and the other signedness, and
+            // wraps or saturates the exact result into the receiver's type.
+            "wrapping_add_signed"
+            | "wrapping_sub_signed"
+            | "saturating_add_signed"
+            | "saturating_sub_signed"
+            | "wrapping_add_unsigned"
+            | "wrapping_sub_unsigned"
+            | "saturating_add_unsigned"
+            | "saturating_sub_unsigned" => {
+                arity(1)?;
+                let (a, t) = self.int_operand(name, recv, facts)?;
+                let operand_signed = !name.ends_with("_unsigned");
+                signedness(t, !operand_signed)?;
+                let u = IntTy { signed: operand_signed, ..t };
+                let b = match self.lower(&args[0], false, facts)? {
+                    Low::Int(b, Ty::Int(v)) if v == u => b,
+                    low @ (Low::Lit(..) | Low::UntypedIf(..)) => {
+                        let Low::Int(b, _) = settle(low, Ty::Int(u))? else { unreachable!() };
+                        b
+                    }
+                    low => {
+                        return Err(type_error(
+                            args[0].span,
+                            format!(
+                                "`{name}` takes a `{}`, found {}",
+                                u.rust_name(),
+                                describe(&low)
+                            ),
+                        ));
+                    }
+                };
+                let sym = if name.contains("_sub_") { "-" } else { "+" };
+                let exact = format!("{a} {sym} {b}");
+                let term = if name.starts_with("wrapping_") {
+                    wrap_into(&format!("({exact})"), t)
+                } else {
+                    saturate(&exact, t)
+                };
+                Ok(Low::Int(term, ty(t)))
+            }
+            _ => Err(Diagnostic::new(
+                "E_ANNEAL_SPEC_UNSUPPORTED_EXPR",
+                span,
+                format!("`.{name}()` is not a supported integer method"),
+            )
+            .help(
+                "the integer methods are `min`, `max`, `clamp`, `is_power_of_two`, \
+                 `is_multiple_of`, `div_ceil`, `rotate_left`, `rotate_right`, `is_positive`, \
+                 `is_negative`, `signum`, `unsigned_abs`, `saturating_abs`, `wrapping_abs`, \
+                 `cast_signed`, `cast_unsigned`, `unbounded_shl`, `unbounded_shr`, \
+                 `midpoint`, `swap_bytes`, `reverse_bits`, `count_ones`, `count_zeros`, \
+                 `leading_zeros`, `trailing_zeros`, `leading_ones`, `trailing_ones`, \
+                 `wrapping_div`, `wrapping_rem`, `wrapping_div_euclid`, \
+                 `wrapping_rem_euclid`, `div_euclid`, `rem_euclid`, `abs_diff`, the mixed-signedness \
+                 `wrapping_add_signed` and its kin, and the `wrapping_*`, `saturating_*`, and \
+                 `no_overflow_*` intrinsics",
+            )),
+        }
+    }
+
     /// Lowers `e as t`. Rust's integer casts keep the value of `e` when it
     /// fits in `t` and otherwise reduce it into `t`'s range modulo `2^bits`,
     /// so the result depends only on that value; `e` may therefore also be
@@ -2127,6 +2673,15 @@ impl<'a> Env<'a> {
                     };
                     (t, format!("{a} {sym} {b}"))
                 }
+                // Rust panics on a zero divisor, so it must be guarded as
+                // for `/`. Only `MIN / -1` overflows. `wrapping_div` is a
+                // method only.
+                "div" if family != "wrapping_" => {
+                    arity(2)?;
+                    let (a, b, t) = self.int_pair(name, args, span, facts)?;
+                    self.require_nonzero_divisor(name, &args[1], &b, facts)?;
+                    (t, format!("{INT_TDIV} {a} {b}"))
+                }
                 "neg" => {
                     arity(1)?;
                     let (a, t) = self.int_operand(name, &args[0], facts)?;
@@ -2164,6 +2719,8 @@ impl<'a> Env<'a> {
                     };
                     Low::Prop(Prop::pure(format!("({lo} ≤ {exact} ∧ {exact} < {hi})")))
                 }
+                // An unsigned quotient never overflows.
+                _ if op == "div" && !t.signed => Low::Int(format!("({exact})"), ty),
                 _ => Low::Int(saturate(&exact, t), ty),
             });
         }
@@ -2812,6 +3369,9 @@ fn mentions(e: &Expr, name: &str) -> bool {
     match &e.kind {
         ExprKind::Ident(n) => n == name,
         ExprKind::Call(_, args) => args.iter().any(|a| mentions(a, name)),
+        ExprKind::Method(_, recv, args) => {
+            mentions(recv, name) || args.iter().any(|a| mentions(a, name))
+        }
         ExprKind::Unary(_, x)
         | ExprKind::Cast(x, _)
         | ExprKind::Math(x)
@@ -2837,6 +3397,10 @@ pub fn calls_in(e: &Expr, out: &mut Vec<String>) {
     match &e.kind {
         ExprKind::Call(n, args) => {
             out.push(n.clone());
+            args.iter().for_each(|a| calls_in(a, out));
+        }
+        ExprKind::Method(_, recv, args) => {
+            calls_in(recv, out);
             args.iter().for_each(|a| calls_in(a, out));
         }
         ExprKind::Unary(_, x)
