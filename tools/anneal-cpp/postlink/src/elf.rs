@@ -77,14 +77,14 @@ pub const STT_FILE: u8 = 4;
 pub const STT_GNU_IFUNC: u8 = 10;
 
 pub const STB_LOCAL: u8 = 0;
+pub const STB_GLOBAL: u8 = 1;
 
-pub const STV_INTERNAL: u8 = 1;
-pub const STV_HIDDEN: u8 = 2;
 pub const STV_PROTECTED: u8 = 3;
 
 // Dynamic table tags (`Elf64_Dyn.d_tag`) and flags.
 const DT_NULL: i64 = 0;
 const DT_PLTRELSZ: i64 = 2;
+const DT_PLTGOT: i64 = 3;
 const DT_HASH: i64 = 4;
 const DT_STRTAB: i64 = 5;
 const DT_SYMTAB: i64 = 6;
@@ -114,6 +114,7 @@ const DT_ANDROID_RELRSZ: i64 = 0x6fff_e001;
 const DT_ANDROID_RELRENT: i64 = 0x6fff_e003;
 const DT_ANDROID_RELRCOUNT: i64 = 0x6fff_e005;
 const DT_GNU_HASH: i64 = 0x6fff_fef5;
+const DT_TLSDESC_GOT: i64 = 0x6fff_fef7;
 const DT_FLAGS_1: i64 = 0x6fff_fffb;
 const DF_SYMBOLIC: u64 = 0x2;
 const DF_TEXTREL: u64 = 0x4;
@@ -319,6 +320,8 @@ pub struct DynamicInfo {
     pub has_bind_now: bool,
     pub has_symbolic: bool,
     pub is_pie: bool,
+    pub dt_pltgot: Option<u64>,
+    pub dt_tlsdesc_got: Option<u64>,
     pub runtime_relocs: Vec<DynReloc>,
     pub section_relocs: Vec<DynReloc>,
 }
@@ -328,6 +331,20 @@ impl DynamicInfo {
     /// negative overlap and conflict detection.
     pub fn all_relocs(&self) -> impl Iterator<Item = &DynReloc> {
         self.runtime_relocs.iter().chain(self.section_relocs.iter())
+    }
+
+    /// Virtual address ranges written directly by `ld.so` runtime setup
+    /// (`DT_PLTGOT[0..3]` reserved header words and `DT_TLSDESC_GOT` resolver
+    /// slot) outside explicit `DT_RELA`/`DT_JMPREL`/`DT_RELR` entries.
+    pub fn loader_write_ranges(&self) -> Vec<(u64, u64, &'static str)> {
+        let mut ranges = Vec::new();
+        if let Some(pltgot) = self.dt_pltgot {
+            ranges.push((pltgot, pltgot.saturating_add(24), "DT_PLTGOT[0..3]"));
+        }
+        if let Some(tlsdesc_got) = self.dt_tlsdesc_got {
+            ranges.push((tlsdesc_got, tlsdesc_got.saturating_add(8), "DT_TLSDESC_GOT"));
+        }
+        ranges
     }
 }
 
@@ -848,6 +865,8 @@ impl<'a> Elf64<'a> {
             let mut dt_symbolic = None;
             let mut dt_flags = None;
             let mut dt_flags_1 = None;
+            let mut dt_pltgot = None;
+            let mut dt_tlsdesc_got = None;
             let mut dt_hash = None;
             let mut dt_gnu_hash = None;
             let mut dt_rela = None;
@@ -885,6 +904,8 @@ impl<'a> Elf64<'a> {
                     DT_SYMBOLIC => set_singleton(&mut dt_symbolic, d_val, "DT_SYMBOLIC")?,
                     DT_FLAGS => set_singleton(&mut dt_flags, d_val, "DT_FLAGS")?,
                     DT_FLAGS_1 => set_singleton(&mut dt_flags_1, d_val, "DT_FLAGS_1")?,
+                    DT_PLTGOT => set_singleton(&mut dt_pltgot, d_val, "DT_PLTGOT")?,
+                    DT_TLSDESC_GOT => set_singleton(&mut dt_tlsdesc_got, d_val, "DT_TLSDESC_GOT")?,
                     DT_HASH => set_singleton(&mut dt_hash, d_val, "DT_HASH")?,
                     DT_GNU_HASH => set_singleton(&mut dt_gnu_hash, d_val, "DT_GNU_HASH")?,
                     DT_RELA => set_singleton(&mut dt_rela, d_val, "DT_RELA")?,
@@ -934,6 +955,18 @@ impl<'a> Elf64<'a> {
             info.has_symbolic =
                 dt_symbolic.is_some() || dt_flags.is_some_and(|v| (v & DF_SYMBOLIC) != 0);
             info.is_pie = dt_flags_1.is_some_and(|v| (v & DF_1_PIE) != 0);
+            if let Some(pltgot) = dt_pltgot {
+                if pltgot.checked_add(24).is_none() {
+                    return Err("DT_PLTGOT address overflow".to_owned());
+                }
+                info.dt_pltgot = Some(pltgot);
+            }
+            if let Some(tlsdesc_got) = dt_tlsdesc_got {
+                if tlsdesc_got.checked_add(8).is_none() {
+                    return Err("DT_TLSDESC_GOT address overflow".to_owned());
+                }
+                info.dt_tlsdesc_got = Some(tlsdesc_got);
+            }
 
             // When `DT_SYMTAB` is present, verify `SHT_DYNSYM` and its linked
             // `.dynstr` match runtime `PT_LOAD`-mapped `DT_SYMTAB`/`DT_STRTAB`

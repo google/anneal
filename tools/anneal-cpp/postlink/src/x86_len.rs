@@ -171,10 +171,11 @@ fn decode_one(code: &[u8], start: usize) -> Option<(usize, Option<PcRelField>)> 
             add_imm(code, pos, imm_z, None)
         }
 
-        // Direct `call rel32` / `jmp rel32`.
+        // Direct `call rel32` / `jmp rel32`: `0x66` prefix length is
+        // vendor-dependent (Intel64 rel16 vs AMD64 rel32), so fail closed.
         0xe8 | 0xe9 => {
-            if has_66 && !rex_w {
-                add_imm(code, pos, 2, None)
+            if has_66 {
+                None
             } else {
                 add_imm(code, pos, 4, Some((pos, PcRelKind::RelBranch)))
             }
@@ -256,10 +257,10 @@ fn decode_0f_opcode(
         0x05 | 0x0b | 0x31 | 0x34 | 0xa0 | 0xa1 | 0xa8 | 0xa9 | 0xc8..=0xcf if !is_vex => {
             Some((pos, None))
         }
-        // Conditional `jcc rel32`.
+        // Conditional `jcc rel32` (fail closed on vendor-dependent `0x66`).
         0x80..=0x8f if !is_vex => {
             if has_66 {
-                add_imm(code, pos, 2, None)
+                None
             } else {
                 add_imm(code, pos, 4, Some((pos, PcRelKind::RelBranch)))
             }
@@ -369,8 +370,14 @@ mod tests {
         assert_eq!(pc_rel_disp32_bias(&cpuid_cmpb, 4), None);
         // Misaligned offset inside instruction fails closed.
         assert_eq!(rip_rel_pc_bias(&lea, 2), None);
-        // 0x67 address-size override fails closed.
+        // 0x67 address-size override and 0x66-prefixed branches fail closed.
         let addr_override = [0x67, 0x48, 0x8d, 0x05, 0, 0, 0, 0, 0xc3];
         assert_eq!(rip_rel_pc_bias(&addr_override, 4), None);
+        assert_eq!(pc_rel_disp32_bias(&[0x66, 0xe8, 0, 0, 0, 0, 0xc3], 2), None);
+        assert_eq!(
+            pc_rel_disp32_bias(&[0x66, 0x48, 0xe8, 0, 0, 0, 0, 0x48, 0x8d, 0x05, 0, 0, 0, 0], 10),
+            None
+        );
+        assert_eq!(pc_rel_disp32_bias(&[0x66, 0x0f, 0x84, 0, 0, 0, 0, 0xc3], 3), None);
     }
 }

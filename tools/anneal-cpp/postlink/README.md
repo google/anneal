@@ -79,10 +79,10 @@ Short aliases: `-o` (`--object`), `-m` (`--manifest`), `-s` (`--symbol`).
   Android relocation tags fail closed). `R_X86_64_JUMP_SLOT` requires eager
   binding (`BIND_NOW`) and zero addend. `R_X86_64_GLOB_DAT` is rejected for
   `.rodata` targets (bind locally via `R_X86_64_RELATIVE`/`DT_RELR` or static
-  `ET_EXEC` GOT slots) and rejected for defined in-image code/data targets in
-  shared `ET_DYN` objects unless provably non-interposable (`ET_EXEC`,
-  `DF_1_PIE`, `DT_SYMBOLIC`/`DF_SYMBOLIC`, or `STV_PROTECTED`/`STV_HIDDEN`/
-  `STV_INTERNAL`).
+  `ET_EXEC` GOT slots), rejected for defined in-image code/data targets in
+  shared `ET_DYN` objects unless non-interposable (`ET_EXEC`, `DF_1_PIE`,
+  `DT_SYMBOLIC`/`DF_SYMBOLIC`, or `STV_PROTECTED`, with `STB_GLOBAL` binding),
+  and rejected when overlapping `DT_PLTGOT[0..3]` or `DT_TLSDESC_GOT`.
 - **Image hardening:** Enforces `W^X` and disjoint `PT_LOAD` mappings at
   worst-case architecture page granularity (`4 KiB` on `x86-64`, `64 KiB` on
   `AArch64`, and `p_align`) with `p_vaddr == p_offset (mod page)` congruence,
