@@ -56,8 +56,10 @@ Short aliases: `-o` (`--object`), `-m` (`--manifest`), `-s` (`--symbol`).
 ## Exit Codes
 
 - `0`: Audit passed (`verdict == "PASS"`, zero findings).
-- `1`: CLI usage, I/O, manifest, or ELF parse error.
-- `2`: Audit completed with one or more findings (`verdict == "FAIL"`).
+- `1`: CLI usage, I/O, manifest, or top-level ELF header/section parse error.
+- `2`: Audit completed with one or more findings (`verdict == "FAIL"`),
+  including malformed `PT_DYNAMIC`, `PT_GNU_PROPERTY`, or `.stack_sizes`
+  tables.
 
 ## Checks & Threat-Model Limits
 
@@ -66,15 +68,19 @@ Short aliases: `-o` (`--object`), `-m` (`--manifest`), `-s` (`--symbol`).
   fields (`R_X86_64_{PC32,PLT32,GOTPCREL,GOTPCRELX,REX_GOTPCRELX}`,
   `R_AARCH64_{ADR_PREL_PG_HI21,ADD_ABS_LO12_NC,CALL26,JUMP26}`). LTO bitcode
   sections (`SHT_LLVM_LTO`), `R_X86_64_GOTTPOFF` relaxation, `STT_GNU_IFUNC`,
-  AArch64 veneers/thunks, and `--icf`/tail-merge symbol aliasing fail closed.
+  AArch64 veneers/thunks, `.dynsym`/`DT_SYMTAB` address or size drift on
+  verified symbols, and `--icf`/tail-merge symbol aliasing fail closed.
 - **Read-only data & GOT/PLT binding:** `.rodata` references (same-object and
   cross-object) are checked for read-only `PT_LOAD` mapping and SHA-256 byte
   equality. Dynamic `PT_DYNAMIC` metadata is read from its `PT_LOAD`-mapped
-  virtual address. `R_X86_64_JUMP_SLOT` requires eager binding (`BIND_NOW`) and
-  zero addend; `R_X86_64_GLOB_DAT` is rejected for `.rodata` targets because
-  dynamic symbol interposition or copy relocations in `ET_DYN` can redirect
-  globally resolved `.rodata` slots at load time (bind internal `.rodata`
-  locally via `R_X86_64_RELATIVE`/`DT_RELR` or static `ET_EXEC` GOT slots).
+  virtual address (`Elf64_Rela` and `Elf64_Relr` only; `DT_REL` and packed
+  Android relocation tags fail closed). `R_X86_64_JUMP_SLOT` requires eager
+  binding (`BIND_NOW`) and zero addend. `R_X86_64_GLOB_DAT` is rejected for
+  `.rodata` targets (bind locally via `R_X86_64_RELATIVE`/`DT_RELR` or static
+  `ET_EXEC` GOT slots) and rejected for defined in-image code/data targets in
+  shared `ET_DYN` objects unless provably non-interposable (`ET_EXEC`,
+  `DF_1_PIE`, `DT_SYMBOLIC`/`DF_SYMBOLIC`, or `STV_PROTECTED`/`STV_HIDDEN`/
+  `STV_INTERNAL`).
 - **Image hardening:** Enforces `W^X` and disjoint `PT_LOAD` mappings at
   worst-case architecture page granularity (`4 KiB` on `x86-64`, `64 KiB` on
   `AArch64`, and `p_align`) with `p_vaddr == p_offset (mod page)` congruence,

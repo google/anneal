@@ -27,7 +27,7 @@ use crate::{
         R_X86_64_JUMP_SLOT, R_X86_64_PC32, R_X86_64_PLT32, R_X86_64_RELATIVE,
         R_X86_64_REX_GOTPCRELX, SHF_ALLOC, SHF_COMPRESSED, SHF_EXECINSTR, SHF_MERGE, SHF_STRINGS,
         SHF_WRITE, SHT_LLVM_LTO, SHT_PROGBITS, SHT_REL, SHT_RELR, STB_LOCAL, STT_FILE, STT_FUNC,
-        STT_GNU_IFUNC, STT_SECTION,
+        STT_GNU_IFUNC, STT_SECTION, STV_HIDDEN, STV_INTERNAL, STV_PROTECTED,
     },
     x86_len::rip_rel_pc_bias,
 };
@@ -935,6 +935,53 @@ fn audit_one_symbol(
         return sym_fail(&entry.name, obj_label, Some(linked_va), obj_sym.st_size);
     }
 
+    // If `.dynsym` (verified byte-identical to `DT_SYMTAB`) exports
+    // `entry.name`, require a single defined non-IFUNC entry matching the
+    // audited `.symtab` VA and size so dynamic callers cannot be redirected.
+    let dyn_matches: Vec<&Symbol> =
+        linked.dynsyms.iter().filter(|s| s.name == entry.name).collect();
+    if dyn_matches.len() > 1 {
+        push_finding(
+            findings,
+            "DYNSYM_MISMATCH",
+            Some(&entry.name),
+            format!(
+                "dynamic symbol table contains {} duplicate entries for `{}`",
+                dyn_matches.len(),
+                entry.name
+            ),
+        );
+        return sym_fail(&entry.name, obj_label, Some(linked_va), obj_sym.st_size);
+    }
+    if let Some(dsym) = dyn_matches.first() {
+        if dsym.sym_type() == STT_GNU_IFUNC {
+            push_finding(
+                findings,
+                "SYMBOL_IFUNC_FORBIDDEN",
+                Some(&entry.name),
+                format!("dynamic symbol `{}` is STT_GNU_IFUNC (forbidden)", entry.name),
+            );
+            return sym_fail(&entry.name, obj_label, Some(linked_va), obj_sym.st_size);
+        }
+        if !dsym.is_defined() || dsym.st_value != linked_va || dsym.st_size != obj_sym.st_size {
+            push_finding(
+                findings,
+                "DYNSYM_MISMATCH",
+                Some(&entry.name),
+                format!(
+                    "dynamic symbol `{}` (defined={}, va=0x{:x}, size={}) disagrees with \
+                     audited .symtab symbol (va=0x{linked_va:x}, size={})",
+                    entry.name,
+                    dsym.is_defined(),
+                    dsym.st_value,
+                    dsym.st_size,
+                    obj_sym.st_size
+                ),
+            );
+            return sym_fail(&entry.name, obj_label, Some(linked_va), obj_sym.st_size);
+        }
+    }
+
     // Check `--icf` / tail-merge overlap against verified symbols, `.symtab`,
     // and `.dynsym` (including `STT_NOTYPE`, zero-size, and `STT_GNU_IFUNC`).
     let Some(linked_end) = linked_va.checked_add(linked_sym.st_size) else {
@@ -1369,11 +1416,18 @@ fn verify_x86_got_slot(
                 && target_sym.bind() != STB_LOCAL
                 && !target_sym.name.is_empty()
                 && dr.sym_info.as_ref().is_some_and(|dsym| {
+                    let dsym_vis = dsym.st_other & 0x3;
+                    let non_interposable = linked.header.e_type == ElfType::Exec
+                        || dyn_info.is_pie
+                        || dyn_info.has_symbolic
+                        || matches!(dsym_vis, STV_INTERNAL | STV_HIDDEN | STV_PROTECTED);
                     dsym.name.as_deref() == Some(target_sym.name.as_str())
                         && dsym.bind() != STB_LOCAL
                         && dsym.sym_type() != STT_GNU_IFUNC
                         && match expected_direct {
-                            Some(exp_va) => dsym.is_defined() && dsym.st_value == exp_va,
+                            Some(exp_va) => {
+                                dsym.is_defined() && dsym.st_value == exp_va && non_interposable
+                            }
                             None => !dsym.is_defined(),
                         }
                 });

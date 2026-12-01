@@ -46,10 +46,20 @@ fn main() -> ExitCode {
             None => Err(format!("missing value for {flag}")),
         };
         let res = match arg.as_str() {
-            "--linked" => next_val("--linked").map(|v| linked = Some(PathBuf::from(v))),
+            "--linked" => {
+                if linked.is_some() {
+                    Err("duplicate `--linked` argument".to_owned())
+                } else {
+                    next_val("--linked").map(|v| linked = Some(PathBuf::from(v)))
+                }
+            }
             "--object" | "-o" => next_val("--object").map(|v| objects.push(PathBuf::from(v))),
             "--manifest" | "-m" => {
-                next_val("--manifest").map(|v| manifest_path = Some(PathBuf::from(v)))
+                if manifest_path.is_some() {
+                    Err("duplicate `--manifest` argument".to_owned())
+                } else {
+                    next_val("--manifest").map(|v| manifest_path = Some(PathBuf::from(v)))
+                }
             }
             "--symbol" | "-s" => next_val("--symbol").map(|v| cli_symbols.push(v)),
             "--allow-missing-gnu-stack" => {
@@ -72,11 +82,17 @@ fn main() -> ExitCode {
                 config.require_pac = true;
                 Ok(())
             }
-            "--max-stack-bytes" => next_val("--max-stack-bytes").and_then(|v| {
-                v.parse::<u64>()
-                    .map(|n| config.max_stack_bytes = Some(n))
-                    .map_err(|_| format!("invalid integer for --max-stack-bytes: `{v}`"))
-            }),
+            "--max-stack-bytes" => {
+                if config.max_stack_bytes.is_some() {
+                    Err("duplicate `--max-stack-bytes` argument".to_owned())
+                } else {
+                    next_val("--max-stack-bytes").and_then(|v| {
+                        v.parse::<u64>()
+                            .map(|n| config.max_stack_bytes = Some(n))
+                            .map_err(|_| format!("invalid integer for --max-stack-bytes: `{v}`"))
+                    })
+                }
+            }
             "--json" => {
                 emit_json = true;
                 Ok(())
