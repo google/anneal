@@ -8,5 +8,5 @@
 
 # The deployment in `.github/workflows/docs.yml` overrides this with
 # `--base-url` so that links always match where GitHub Pages mounts the site.
-base_url = "https://google.github.io/anneal"
+base_url = "https://anneal.rs"
 title = "Anneal"
