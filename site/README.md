@@ -9,12 +9,12 @@ those terms. -->
 # Anneal landing page
 
 This directory holds the [Zola](https://www.getzola.org/) source for Anneal's
-landing page, published at <https://google.github.io/zerocopy/anneal/>.
+landing page, published at <https://google.github.io/anneal/>.
 
 ## Preview locally
 
 Install the Zola version pinned in
-[`install-zola/action.yml`](../../.github/actions/install-zola/action.yml),
+[`install-zola/action.yml`](../.github/actions/install-zola/action.yml),
 then run the following from this directory:
 
 ```sh
@@ -24,8 +24,9 @@ zola serve
 ## Deployment
 
 GitHub Pages serves one site per repository, and each deployment replaces the
-whole site. The landing page therefore shares `google.github.io/zerocopy` with
-Zerocopy's Rustdoc (at `/`) and the benchmark dashboards (at `/bench/`).
-[`docs.yml`](../../.github/workflows/docs.yml) builds this site into the
-`anneal/` subdirectory of that combined site and deploys everything together.
-Do not deploy this site on its own; doing so would remove the rest.
+whole site. The landing page shares `google.github.io/anneal` with the
+benchmark dashboards (at `/bench/`).
+[`docs.yml`](../.github/workflows/docs.yml) builds this site into the root of
+that combined site, copies the benchmark dashboards into `bench/`, and deploys
+everything together. Do not deploy this site on its own; doing so would remove
+the benchmark dashboards.

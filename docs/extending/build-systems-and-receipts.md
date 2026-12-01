@@ -10,7 +10,8 @@ those terms. -->
 
 > **Status: Target Architecture / In-Progress.**
 >
-> **Shipped today (Stage 0 alpha, [`#4095`](https://github.com/google/zerocopy/issues/4095)):**
+> **Shipped today (Stage 0 alpha,
+> [`#32`](https://github.com/google/anneal/issues/32)):**
 > `cargo-anneal` supports `verify --request`, `verify --manifest-path`, and
 > `verify rustc` on x86-64 Linux with monolithic local `ExecSeal` containment
 > (`linux_bwrap` or `linux_landlock_seccomp`), Receipt Schema v3, and the
@@ -23,10 +24,10 @@ those terms. -->
 > `elaboration_containment` Receipt v3 split, two-tier cross-crate MIR handoff,
 > zero-axiom `nominal` and `fixed-buckets=K` sharding, Lean 4 `module`
 > isolation, and Lean `v4.35.0+` cutover are in-progress target designs tracked
-> across [`#4012`](https://github.com/google/zerocopy/issues/4012),
-> [`#4098`](https://github.com/google/zerocopy/issues/4098),
-> [`#4099`](https://github.com/google/zerocopy/issues/4099), and
-> [`#4103`](https://github.com/google/zerocopy/issues/4103).
+> across [`#27`](https://github.com/google/anneal/issues/27),
+> [`#35`](https://github.com/google/anneal/issues/35),
+> [`#36`](https://github.com/google/anneal/issues/36), and
+> [`#40`](https://github.com/google/anneal/issues/40).
 
 Rust systems crates live across heterogeneous build ecosystems: Cargo, Bazel,
 Soong, GN/Ninja, and Buck2 (as well as Nix, CMake, and Meson). Embedding

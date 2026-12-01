@@ -40,7 +40,7 @@ when both sit in the same directory):
 
 ## Relationship to Other Anneal Tools
 
-- **`anneal-lsp` (`anneal/ci/anneal-lsp`)**: Interactive authoring and proof
+- **`anneal-lsp` (`ci/anneal-lsp`)**: Interactive authoring and proof
   iteration (`diagnostics`, `goal` before/after, in-memory `multi-attempt`,
   `hover`, `definition`, `completions`, `outline`, `search`). It never edits
   `.lean` source files on disk or produces verification receipts (passing
@@ -56,10 +56,10 @@ when both sit in the same directory):
   Rust MIR, runs Lean under `TrustedBoundary`, audits axioms/vacuity, and
   emits Receipt v3 evidence. Once an interactive proof succeeds, always run
   `cargo anneal verify` to confirm the final untainted claim.
-- **`anneal/ci/anneal-lean-run`**: Resource/memory-capped CLI wrapper
+- **`ci/anneal-lean-run`**: Resource/memory-capped CLI wrapper
   (`systemd --user` cgroup slice / `-M` heap cap) for standalone `lean`,
   `lake`, and `cargo` builds outside interactive LSP sessions.
-- **`anneal/ci/` verification & hygiene scripts**: Repository-level CI gates
+- **`ci/` verification & hygiene scripts**: Repository-level CI gates
   (e.g., guard-mutation and PR hygiene checks) that run non-interactively in
   CI rather than inside the editor LSP loop.
 
@@ -69,17 +69,17 @@ Run CLI subcommands (automatically reusing a warm background Unix daemon on
 POSIX hosts, or pass `--direct` for single-shot in-process execution):
 
 ```sh
-./anneal/ci/anneal-lsp discover <unit>/Proof.lean
+./ci/anneal-lsp discover <unit>/Proof.lean
 
-./anneal/ci/anneal-lsp \
+./ci/anneal-lsp \
   --artifacts /path/to/unit-artifacts \
   diag <unit>/Proof.lean
 
-./anneal/ci/anneal-lsp \
+./ci/anneal-lsp \
   --artifacts /path/to/unit-artifacts \
   goal <unit>/Proof.lean 54
 
-./anneal/ci/anneal-lsp \
+./ci/anneal-lsp \
   --artifacts /path/to/unit-artifacts \
   try <unit>/Proof.lean 54 \
   "rfl" "simp" "refine checkVal_scalar_of_toNat_lt ?_"
@@ -89,7 +89,7 @@ Expose an in-process warm workspace pool over stdio MCP (`tools/list`,
 `tools/call`):
 
 ```sh
-./anneal/ci/anneal-lsp mcp
+./ci/anneal-lsp mcp
 ```
 
 ## Configuration and Sandboxing
@@ -128,7 +128,7 @@ Expose an in-process warm workspace pool over stdio MCP (`tools/list`,
   `.lake/` directories containing hardlinked regular files (`st_nlink > 1`) are
   rejected under sandboxing. Workspace discovery (`request.json`, `lakefile.*`,
   `lean-toolchain`) stops at sticky, world-writable, or non-caller-owned
-  directory boundaries. Invoking `./anneal/ci/anneal-lsp` assumes a trusted
+  directory boundaries. Invoking `./ci/anneal-lsp` assumes a trusted
   host caller environment with respect to OS dynamic-linker hooks
   (`LD_PRELOAD`/`LD_AUDIT`), while isolating Python startup (`-I -B` + fixed
   system interpreter paths + sanitized `/bin/sh`) and isolating untrusted

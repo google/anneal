@@ -14,7 +14,7 @@ either an independent cross-family `COMMENT` review carrying a structured
 `anneal-gate2-review:v1` footer or, for backwards compatibility when no
 authentic `anneal-gate2-review:v1` verdict covers the current identity, a
 healthy `chatgpt-codex-connector[bot]` review summary. Until
-[#4013](https://github.com/google/zerocopy/issues/4013) is resolved, Gate 2 is
+[#28](https://github.com/google/anneal/issues/28) is resolved, Gate 2 is
 enforced by the manual merge gates below rather than by a GitHub ruleset.
 
 ## Merge gates
@@ -493,7 +493,7 @@ permissions, runs default diagnostic mode, and neither publishes **Codex
 review** statuses nor records summary deletions. PRs, comments, merge groups,
 and pushes do not trigger it automatically.
 
-While [#4013](https://github.com/google/zerocopy/issues/4013) remains open:
+While [#28](https://github.com/google/anneal/issues/28) remains open:
 
 - Keep
   [`.github/codex-review-ruleset.json`](../.github/codex-review-ruleset.json)
@@ -598,7 +598,7 @@ inspect actual Gate 2 reviews before making a manual merge decision.
 ## Preserve the evaluator and re-enablement criteria
 
 The [adapter](../ci/codex_review.py) and its tests remain available for
-[#4013](https://github.com/google/zerocopy/issues/4013) as **supporting
+[#28](https://github.com/google/anneal/issues/28) as **supporting
 infrastructure for automated Gate 2 verification**. Run the simulated tests
 locally with:
 
@@ -614,7 +614,7 @@ identity.
 
 Before re-enabling ruleset `26810364` and automated status publication:
 
-1. Address [#4013](https://github.com/google/zerocopy/issues/4013) (including
+1. Address [#28](https://github.com/google/anneal/issues/28) (including
    authenticating a dedicated Gate 2 bot identity via `--reviewer-login` or
    bot-ID pinning if required) and exercise both **acceptance and refusal**
    against the live GitHub integration before enabling enforcement.

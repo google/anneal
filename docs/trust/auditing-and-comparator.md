@@ -42,9 +42,9 @@ those terms. -->
 > **Remaining design items:** Phase 3 closed-allowlist `SpecPreflight`
 > grammar tightening (`TrapFreeHumanSpecAST`) and offline Pass 2 splitting
 > remain tracked across
-> [`#4012`](https://github.com/google/zerocopy/issues/4012),
-> [`#4096`](https://github.com/google/zerocopy/issues/4096), and
-> [`#4099`](https://github.com/google/zerocopy/issues/4099).
+> [`#27`](https://github.com/google/anneal/issues/27),
+> [`#33`](https://github.com/google/anneal/issues/33), and
+> [`#36`](https://github.com/google/anneal/issues/36).
 
 Traditional formal verification assumes a good-faith proof author making honest
 mistakes against a trusted checker. Autonomous AI coding and proving agents

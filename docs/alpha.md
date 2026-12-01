@@ -25,9 +25,9 @@ those terms. -->
 > active development). Do not rely on alpha runs as a production security or
 > soundness guarantee, and expect frequent breaking changes. Track maturity
 > across
-> [Stage 0 (`#4095`)](https://github.com/google/zerocopy/issues/4095) ->
-> [Stage 1 (`#4012`)](https://github.com/google/zerocopy/issues/4012) ->
-> [Stage 2 (`#4096`)](https://github.com/google/zerocopy/issues/4096).
+> [Stage 0 (`#32`)](https://github.com/google/anneal/issues/32) ->
+> [Stage 1 (`#27`)](https://github.com/google/anneal/issues/27) ->
+> [Stage 2 (`#33`)](https://github.com/google/anneal/issues/33).
 
 The developer alpha checks selected Rust functions or scalar crates on x86-64
 Linux with glibc, such as Ubuntu 24.04. It compiles a library or single binary
@@ -49,11 +49,10 @@ non-Linux hosts, or with `--allow-unsandboxed-elaboration`.
 
 ## Try a proof
 
-From the Zerocopy checkout, build and install the pinned tools with Nix.
+From the repository root, build and install the pinned tools with Nix.
 Keep the same installation cache for setup and verification.
 
 ```sh
-cd anneal
 mkdir -p target
 nix build .#omnibus-archive --max-jobs 1 --cores 2 --out-link target/omnibus-link
 export XDG_CACHE_HOME="$(mktemp -d)"

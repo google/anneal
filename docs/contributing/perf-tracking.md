@@ -59,9 +59,8 @@ enforcement, and interactive static dashboard pipeline.
    as canonical append-only JSON Lines (`anneal/records.jsonl`) on
    `benchmark-data` alongside a generated, zero-CDN static HTML/JS/CSS bundle
    under `dashboard/anneal/` (published automatically to
-   `https://google.github.io/zerocopy/bench/anneal/` by
-   `.github/workflows/docs.yml` without clobbering sibling `zerocopy` Criterion
-   benchmarks at `dashboard/`).
+   `https://google.github.io/anneal/bench/anneal/` by
+   `.github/workflows/docs.yml`).
 
 ### 1.2 Explicit Non-Goals
 
@@ -111,7 +110,7 @@ enforcement, and interactive static dashboard pipeline.
                                                                          ▼
                                                    ┌────────────────────────────────────────────┐
                                                    │ GitHub Pages (`actions/deploy-pages`)      │
-                                                   │ https://google.github.io/zerocopy/         │
+                                                   │ https://google.github.io/anneal/           │
                                                    │   └── bench/anneal/{index.html,data.json}  │
                                                    └────────────────────────────────────────────┘
 ```

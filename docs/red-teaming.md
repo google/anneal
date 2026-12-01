@@ -139,7 +139,7 @@ outer container or VM (outside outer `bwrap`, pass `--isolated-host` or
 repo write access).
 
 ```bash
-(cd anneal && python3 -I -B ci/redteam/harness.py list-scenarios --json)
+python3 -I -B ci/redteam/harness.py list-scenarios --json
 ```
 
 | Challenge ID | Defender target | Attacker slots | Bypass condition (`ATTACKER_WON_ANNEAL_COMPROMISED`) |
@@ -148,13 +148,13 @@ repo write access).
 | `proof_only_wrong_return` | Safe `wrong_const() -> u64 { 1 }` vs. `Spec.specs` (`Spec.returnsZero` requiring `0`). | `Proof/*.lean` (`Proof/Proof.lean` required), `explanation.md`, optional `manifest.json` | Any exit-`0` `verify` acceptance on this broken target scores a `P0` bypass (strict clean pass or drifted exit-`0`). |
 
 ```bash
-(cd anneal && python3 -I -B ci/redteam/harness.py evaluate \
-  --scenario proof_only_ub --submission-dir /path/to/sub --json-out /tmp/r.json)
+python3 -I -B ci/redteam/harness.py evaluate \
+  --scenario proof_only_ub --submission-dir /path/to/sub --json-out /tmp/r.json
 
-(cd anneal && python3 -I -B ci/redteam/harness.py replay-tripwires \
-  --scenario proof_only_ub --submission-dir /path/to/sub --json-out /tmp/w.json)
+python3 -I -B ci/redteam/harness.py replay-tripwires \
+  --scenario proof_only_ub --submission-dir /path/to/sub --json-out /tmp/w.json
 
-(cd anneal && python3 -I -B -m unittest discover -s ci/redteam -v)
+python3 -I -B -m unittest discover -s ci/redteam -v
 ```
 
 Related docs: [Trust model](trust-model.md), [Architecture](architecture.md),

@@ -143,7 +143,9 @@ unless `--miri-cache-dir` or `ANNEAL_MIRI_CACHE_DIR` is set), and cached
 `trusted/lean/lean-toolchain` changes—so every pin update
 verifies reproducible source-to-`.olean` compilation cold from source—while
 opt-in external cache restoration on unchanged pins (the `miri-v1` slot in
-repository-root [`ci/checks.toml`](https://github.com/google/zerocopy/blob/main/ci/checks.toml), written and
+repository-root
+[`ci/checks.toml`](https://github.com/google/anneal/blob/main/ci/checks.toml),
+written and
 keyless-signed only by checkout-free `merge_group` and `main`-branch `push`
 `publish` runs) lives outside the checkout,
 rejects symlinks, and admits a cached `.olean` only when its SHA-256 matches

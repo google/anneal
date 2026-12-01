@@ -10,16 +10,17 @@ those terms. -->
 
 > **Status: Planned Interop Architecture.**
 >
-> **Shipped today (Stage 0 alpha, [`#4095`](https://github.com/google/zerocopy/issues/4095)):**
+> **Shipped today (Stage 0 alpha,
+> [`#32`](https://github.com/google/anneal/issues/32)):**
 > Core `anneal/` has zero dependency on Aeneas or Mathlib and verifies small
 > scalar Rust crates on Lean `v4.35.0` (see [alpha guide](../alpha.md)).
 >
 > **Planned architecture described here:** `anneal/interop/aeneas-bridge/` is
 > an opt-in, zero-TCB interoperability package sequenced after Lean toolchain
-> alignment ([`#4016`](https://github.com/google/zerocopy/issues/4016)) and
+> alignment ([`#30`](https://github.com/google/anneal/issues/30)) and
 > MIR Profile v2+ slice, borrow, endianness, and abort support
-> ([`#4097`](https://github.com/google/zerocopy/issues/4097),
-> [`#4102`](https://github.com/google/zerocopy/issues/4102)).
+> ([`#34`](https://github.com/google/anneal/issues/34),
+> [`#39`](https://github.com/google/anneal/issues/39)).
 
 ## 1. Motivation and zero-TCB architecture
 

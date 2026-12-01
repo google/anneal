@@ -15,9 +15,9 @@ reproducing retained failure evidence. See the [alpha guide](../alpha.md) for
 `cargo anneal verify` usage and proof development.
 
 The runtime workflow below runs in CI on `x86_64-linux` (`ubuntu-24.04` in
-[the current checks](https://github.com/google/zerocopy/blob/main/ci/checks.toml), and
-`ubuntu-24.04` in [the release
-workflow](https://github.com/google/zerocopy/blob/main/.github/workflows/release.yml)).
+[the current checks](https://github.com/google/anneal/blob/main/ci/checks.toml),
+and `ubuntu-24.04` in
+[the release workflow](https://github.com/google/anneal/blob/main/.github/workflows/release.yml)).
 [`flake.nix`](../../flake.nix) declares package outputs for `x86_64-linux`,
 `aarch64-linux`, `x86_64-darwin`, and `aarch64-darwin`, and
 `./ci/check_flake_eval.sh` instantiates all four. Flake evaluation and packaging
@@ -30,7 +30,7 @@ Use Bash on Linux with Nix flakes, Python 3, a host C linker, and an existing
 Rust toolchain (Cargo and `rustc`) that can compile Rust 2024 crates and
 `--locked` dependencies. The initial `cargo install` steps use that host
 toolchain before switching to the archive's pinned compiler. Run these commands
-from `anneal/` inside the Zerocopy checkout in one shell so later commands
+from the repository root in one shell so later commands
 reuse the shell variables (if you paste into an interactive shell, omit
 `set -e` so an expected test failure does not exit the shell before you
 inspect `$scaffold_root`; in scripts, enable `set -euo pipefail`); keep
@@ -252,11 +252,12 @@ does not terminate grandchildren or bound arbitrary Rust helper code, so CI uses
 an outer deadline: `ci/run_anneal_check.sh` re-runs itself under `timeout`
 (90 minutes for `ws-test`, the mode that runs these tests). The
 `anneal-installed-smoke` check in
-[the current checks](https://github.com/google/zerocopy/blob/main/ci/checks.toml) also checks `ci/probe_alpha.py`
-and a 2-unit `zerocopy` canary inside bubblewrap on every pull request, while
-`anneal-dogfood-full` runs `ci/verify_starnix_e2e.py`, full
-`ci/verify_zerocopy.py`, and `ci/verify_anneal_spec_zerocopy.py` on
-`merge_group` and `push`, and [the release workflow](https://github.com/google/zerocopy/blob/main/.github/workflows/release.yml)
+[the current checks](https://github.com/google/anneal/blob/main/ci/checks.toml)
+also checks `ci/probe_alpha.py` and a 2-unit `zerocopy` canary inside
+bubblewrap on every pull request, while `anneal-dogfood-full` runs
+`ci/verify_starnix_e2e.py`, full `ci/verify_zerocopy.py`, and
+`ci/verify_anneal_spec_zerocopy.py` on `merge_group` and `push`, and
+[the release workflow](https://github.com/google/anneal/blob/main/.github/workflows/release.yml)
 runs `ci/probe_alpha.py` during release qualification.
 
 ## Inspect and replay a failure

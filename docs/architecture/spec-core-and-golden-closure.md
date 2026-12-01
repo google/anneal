@@ -13,7 +13,7 @@ those terms. -->
 > **Shipped today:** out-of-line `Spec.lean` modules over the scalar and
 > Profile v2 MIR profiles (`UnitTheorem`, `CrateTheorem`, `UnitTheoremV2`, and
 > `CrateTheoremV2`; see [alpha guide](../alpha.md),
-> [`#4095`](https://github.com/google/zerocopy/issues/4095)); structured
+> [`#32`](https://github.com/google/anneal/issues/32)); structured
 > `Trusted.Framework.MirEnvelopeSpec` roots
 > (`Trusted.Framework.{Crate,Unit}MirEnvelopeTheorem`) gated by checked-in
 > strict-JSON `spec-surface.golden.json` and companion
@@ -35,9 +35,9 @@ those terms. -->
 > contract capture, and automatic CLI Golden Spec Closure rendering/regeneration
 > (`expected_cone_sha256`) with repository `CODEOWNERS`/`OWNERS` governance.
 > These are tracked under
-> [`#4102`](https://github.com/google/zerocopy/issues/4102) and sequenced
+> [`#39`](https://github.com/google/anneal/issues/39) and sequenced
 > after Stage 1 audited TCB accounting
-> ([`#4012`](https://github.com/google/zerocopy/issues/4012)).
+> ([`#27`](https://github.com/google/anneal/issues/27)).
 
 Anneal's design goal is to let Rust programmers write ergonomic inline
 specifications (`core::contracts`, `anodized`, or thin `anneal-spec`
@@ -128,7 +128,7 @@ Layer-2 defaults across `EffectMask` so both directions fail safe:
 - **Assumed external contracts remain partial by default
   (`EffectMask.partialAnyExit`: `terminates = false`, `noUnwind = false`,
   `noAbort = false`,
-  [`#3091`](https://github.com/google/zerocopy/issues/3091)):**
+  [`#7`](https://github.com/google/anneal/issues/7)):**
   Anneal never silently assumes progress or panic-freedom from unverified
   `#[anneal::trusted]` or `extern` callees. Leaving assumed contracts partial
   by default `(false, false, false)` (save `extern "C"` `noUnwind = true`
