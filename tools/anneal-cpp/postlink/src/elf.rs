@@ -109,9 +109,10 @@ const DT_ANDROID_REL: i64 = 0x6000_000f;
 const DT_ANDROID_RELSZ: i64 = 0x6000_0010;
 const DT_ANDROID_RELA: i64 = 0x6000_0011;
 const DT_ANDROID_RELASZ: i64 = 0x6000_0012;
-const DT_ANDROID_RELR: i64 = 0x6fff_f000;
-const DT_ANDROID_RELRSZ: i64 = 0x6fff_f001;
-const DT_ANDROID_RELRENT: i64 = 0x6fff_f003;
+const DT_ANDROID_RELR: i64 = 0x6fff_e000;
+const DT_ANDROID_RELRSZ: i64 = 0x6fff_e001;
+const DT_ANDROID_RELRENT: i64 = 0x6fff_e003;
+const DT_ANDROID_RELRCOUNT: i64 = 0x6fff_e005;
 const DT_GNU_HASH: i64 = 0x6fff_fef5;
 const DT_FLAGS_1: i64 = 0x6fff_fffb;
 const DF_SYMBOLIC: u64 = 0x2;
@@ -657,6 +658,42 @@ impl<'a> Elf64<'a> {
         found.ok_or_else(|| format!("VA 0x{va:x} not mapped by any file-backed PT_LOAD"))
     }
 
+    /// Resolve `[va, va + len)` from the unique file-backed read-only
+    /// (`PF_R && !PF_W`) `PT_LOAD` segment so dynamic loader metadata cannot
+    /// be mutated by earlier relocations before RELRO protection.
+    fn va_to_ro_segment_slice(
+        &self,
+        va: u64,
+        len: u64,
+        label: &str,
+    ) -> Result<(&'a [u8], ProgramHeader), String> {
+        let (slice, seg) = self.va_to_segment_slice(va, len)?;
+        if (seg.p_flags & PF_R) == 0 || (seg.p_flags & PF_W) != 0 {
+            return Err(format!(
+                "{label} at 0x{va:x} is mapped in non-RO PT_LOAD[{}] (p_flags=0x{:x})",
+                seg.index, seg.p_flags
+            ));
+        }
+        Ok((slice, seg))
+    }
+
+    /// Resolve the file-backed tail from the unique read-only (`PF_R && !PF_W`)
+    /// `PT_LOAD` segment containing `va`.
+    fn va_to_ro_segment_tail(
+        &self,
+        va: u64,
+        label: &str,
+    ) -> Result<(&'a [u8], u64, ProgramHeader), String> {
+        let (slice, file_off, seg) = self.va_to_segment_tail(va)?;
+        if (seg.p_flags & PF_R) == 0 || (seg.p_flags & PF_W) != 0 {
+            return Err(format!(
+                "{label} at 0x{va:x} is mapped in non-RO PT_LOAD[{}] (p_flags=0x{:x})",
+                seg.index, seg.p_flags
+            ));
+        }
+        Ok((slice, file_off, seg))
+    }
+
     /// Parse runtime-enforced `PT_GNU_PROPERTY` program header via its
     /// `PT_LOAD`-mapped `p_vaddr`, checking consistency against `p_offset` and
     /// `.note.gnu.property` when present.
@@ -777,7 +814,14 @@ impl<'a> Elf64<'a> {
 
             // Walk PT_DYNAMIC from PT_LOAD-mapped p_vaddr until DT_NULL (like
             // ld.so), and verify p_offset/p_filesz consistency.
-            let (dyn_tail, mapped_off, _) = self.va_to_segment_tail(dyn_ph.p_vaddr)?;
+            let (dyn_tail, mapped_off, dyn_seg) = self.va_to_segment_tail(dyn_ph.p_vaddr)?;
+            if (dyn_seg.p_flags & PF_R) == 0 {
+                return Err(format!(
+                    "PT_DYNAMIC at 0x{:x} is mapped in non-readable PT_LOAD[{}] \
+                     (p_flags=0x{:x})",
+                    dyn_ph.p_vaddr, dyn_seg.index, dyn_seg.p_flags
+                ));
+            }
             if dyn_ph.p_offset != mapped_off {
                 return Err(format!(
                     "PT_DYNAMIC p_offset 0x{:x} disagrees with PT_LOAD mapping 0x{mapped_off:x}",
@@ -856,7 +900,8 @@ impl<'a> Elf64<'a> {
                         ));
                     }
                     DT_ANDROID_REL | DT_ANDROID_RELSZ | DT_ANDROID_RELA | DT_ANDROID_RELASZ
-                    | DT_ANDROID_RELR | DT_ANDROID_RELRSZ | DT_ANDROID_RELRENT => {
+                    | DT_ANDROID_RELR | DT_ANDROID_RELRSZ | DT_ANDROID_RELRENT
+                    | DT_ANDROID_RELRCOUNT => {
                         return Err(format!(
                             "unsupported packed relocation tag 0x{d_tag:x} in PT_DYNAMIC"
                         ));
@@ -909,7 +954,7 @@ impl<'a> Elf64<'a> {
                         dynsym_sh.sh_addr
                     ));
                 }
-                let (_, mapped_sym_off, _) = self.va_to_segment_tail(symtab_va)?;
+                let (_, mapped_sym_off, _) = self.va_to_ro_segment_tail(symtab_va, "DT_SYMTAB")?;
                 if dynsym_sh.sh_offset != mapped_sym_off {
                     return Err(format!(
                         "SHT_DYNSYM sh_offset 0x{:x} disagrees with PT_LOAD mapping 0x{mapped_sym_off:x}",
@@ -917,7 +962,7 @@ impl<'a> Elf64<'a> {
                     ));
                 }
                 let (mapped_sym_bytes, _) =
-                    self.va_to_segment_slice(symtab_va, dynsym_sh.sh_size)?;
+                    self.va_to_ro_segment_slice(symtab_va, dynsym_sh.sh_size, "DT_SYMTAB")?;
                 if mapped_sym_bytes != self.section_bytes(dynsym_sh)? {
                     return Err(
                         "SHT_DYNSYM bytes disagree with PT_LOAD-mapped DT_SYMTAB".to_owned()
@@ -952,7 +997,7 @@ impl<'a> Elf64<'a> {
                         str_sh.sh_addr
                     ));
                 }
-                let (_, mapped_str_off, _) = self.va_to_segment_tail(strtab_va)?;
+                let (_, mapped_str_off, _) = self.va_to_ro_segment_tail(strtab_va, "DT_STRTAB")?;
                 if str_sh.sh_offset != mapped_str_off {
                     return Err(format!(
                         "SHT_DYNSYM strtab sh_offset 0x{:x} disagrees with PT_LOAD mapping 0x{mapped_str_off:x}",
@@ -965,7 +1010,8 @@ impl<'a> Elf64<'a> {
                         str_sh.sh_size
                     ));
                 }
-                let (mapped_str_bytes, _) = self.va_to_segment_slice(strtab_va, strsz)?;
+                let (mapped_str_bytes, _) =
+                    self.va_to_ro_segment_slice(strtab_va, strsz, "DT_STRTAB")?;
                 if mapped_str_bytes != self.section_bytes(str_sh)? {
                     return Err(
                         "SHT_DYNSYM strtab bytes disagree with PT_LOAD-mapped DT_STRTAB".to_owned()
@@ -1000,14 +1046,14 @@ impl<'a> Elf64<'a> {
                     }
                 }
                 let sym_va = symtab_va.checked_add(sym_off).ok_or("DT_SYMTAB VA overflow")?;
-                let (sym_slice, _) = self.va_to_segment_slice(sym_va, syment)?;
+                let (sym_slice, _) = self.va_to_ro_segment_slice(sym_va, syment, "DT_SYMTAB")?;
                 let st_name = read_u32(sym_slice, 0)?;
                 let st_info = sym_slice[4];
                 let st_other = sym_slice[5];
                 let st_shndx = read_u16(sym_slice, 6)?;
                 let st_value = read_u64(sym_slice, 8)?;
                 let st_size = read_u64(sym_slice, 16)?;
-                let (str_slice, _) = self.va_to_segment_slice(strtab_va, strsz)?;
+                let (str_slice, _) = self.va_to_ro_segment_slice(strtab_va, strsz, "DT_STRTAB")?;
                 let name = read_cstr(str_slice, st_name)?;
                 Ok(Some(DynSymInfo {
                     name: (!name.is_empty()).then_some(name),
@@ -1025,7 +1071,7 @@ impl<'a> Elf64<'a> {
                 if ent != ELF64_RELA_SIZE as u64 || !sz.is_multiple_of(ent) {
                     return Err("invalid DT_RELAENT or DT_RELASZ in PT_DYNAMIC".to_owned());
                 }
-                let (data, _) = self.va_to_segment_slice(rela_va, sz)?;
+                let (data, _) = self.va_to_ro_segment_slice(rela_va, sz, "DT_RELA")?;
                 parse_dyn_rela_slice(
                     data,
                     "DT_RELA",
@@ -1045,7 +1091,7 @@ impl<'a> Elf64<'a> {
                 if !sz.is_multiple_of(ELF64_RELA_SIZE as u64) {
                     return Err("invalid DT_PLTRELSZ for DT_RELA".to_owned());
                 }
-                let (data, _) = self.va_to_segment_slice(jmp_va, sz)?;
+                let (data, _) = self.va_to_ro_segment_slice(jmp_va, sz, "DT_JMPREL")?;
                 parse_dyn_rela_slice(
                     data,
                     "DT_JMPREL",
@@ -1060,7 +1106,7 @@ impl<'a> Elf64<'a> {
                 if ent != 8 || !sz.is_multiple_of(8) {
                     return Err("invalid DT_RELRENT or DT_RELRSZ in PT_DYNAMIC".to_owned());
                 }
-                let (data, _) = self.va_to_segment_slice(relr_va, sz)?;
+                let (data, _) = self.va_to_ro_segment_slice(relr_va, sz, "DT_RELR")?;
                 parse_dyn_relr_slice(data, "DT_RELR", self.header.arch, &mut info.runtime_relocs)?;
             }
         }
@@ -1170,7 +1216,7 @@ impl<'a> Elf64<'a> {
     /// `chain[]`) against `SHT_DYNSYM` count so truncated section headers
     /// cannot hide symbols reachable by `ld.so`.
     fn validate_sysv_hash(&self, hash_va: u64, dynsym_count: u64) -> Result<(), String> {
-        let (hdr, _) = self.va_to_segment_slice(hash_va, 8)?;
+        let (hdr, _) = self.va_to_ro_segment_slice(hash_va, 8, "DT_HASH")?;
         let nbuckets = u64::from(read_u32(hdr, 0)?);
         let nchain = u64::from(read_u32(hdr, 4)?);
         if dynsym_count < nchain {
@@ -1183,7 +1229,7 @@ impl<'a> Elf64<'a> {
             .checked_mul(4)
             .and_then(|b| b.checked_add(8))
             .ok_or("DT_HASH byte size overflow")?;
-        let (table, _) = self.va_to_segment_slice(hash_va, table_bytes)?;
+        let (table, _) = self.va_to_ro_segment_slice(hash_va, table_bytes, "DT_HASH")?;
         for chunk in table[8..].as_chunks::<4>().0 {
             let idx = u64::from(u32::from_le_bytes(*chunk));
             if idx != 0 && (idx >= dynsym_count || idx >= nchain) {
@@ -1197,7 +1243,7 @@ impl<'a> Elf64<'a> {
 
     /// Compute the minimum `DT_SYMTAB` entry count implied by `DT_GNU_HASH`.
     fn gnu_hash_min_dynsym_count(&self, gnu_hash_va: u64) -> Result<u64, String> {
-        let (tail, _, _) = self.va_to_segment_tail(gnu_hash_va)?;
+        let (tail, _, _) = self.va_to_ro_segment_tail(gnu_hash_va, "DT_GNU_HASH")?;
         if tail.len() < 16 {
             return Err("truncated DT_GNU_HASH header".to_owned());
         }

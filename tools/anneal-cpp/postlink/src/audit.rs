@@ -27,7 +27,8 @@ use crate::{
         R_X86_64_JUMP_SLOT, R_X86_64_PC32, R_X86_64_PLT32, R_X86_64_RELATIVE,
         R_X86_64_REX_GOTPCRELX, SHF_ALLOC, SHF_COMPRESSED, SHF_EXECINSTR, SHF_MERGE, SHF_STRINGS,
         SHF_WRITE, SHN_UNDEF, SHT_CREL, SHT_LLVM_LTO, SHT_PROGBITS, SHT_REL, SHT_RELR, STB_LOCAL,
-        STT_FILE, STT_FUNC, STT_GNU_IFUNC, STT_SECTION, STV_HIDDEN, STV_INTERNAL, STV_PROTECTED,
+        STT_FILE, STT_FUNC, STT_GNU_IFUNC, STT_NOTYPE, STT_SECTION, STV_HIDDEN, STV_INTERNAL,
+        STV_PROTECTED,
     },
     x86_len::rip_rel_pc_bias,
 };
@@ -200,6 +201,24 @@ pub fn audit_elf(
             None,
             "manifest contains zero verified symbols",
         );
+    }
+    let mut seen_manifest_symbols = BTreeSet::new();
+    for entry in &manifest.symbols {
+        if entry.name.is_empty() {
+            push_finding(
+                &mut findings,
+                "MANIFEST_INVALID",
+                None,
+                "manifest contains an empty symbol name",
+            );
+        } else if !seen_manifest_symbols.insert(entry.name.as_str()) {
+            push_finding(
+                &mut findings,
+                "MANIFEST_INVALID",
+                Some(&entry.name),
+                format!("manifest contains duplicate verified symbol `{}`", entry.name),
+            );
+        }
     }
 
     // Parse and validate pre-link objects.
@@ -470,6 +489,22 @@ fn audit_dynamic_relocs_vs_verified(
                         "dynamic relocation (type {}, width {} B from `{}`) at 0x{dr_lo:x} \
                          overlaps verified .rodata `{}` [0x{ro_lo:x}..0x{ro_hi:x})",
                         dr.r_type, dr.width, dr.source, ro.target
+                    ),
+                );
+            }
+        }
+        if let Some(dyn_ph) = dyn_info.pt_dynamic_phdr {
+            let dyn_lo = dyn_ph.p_vaddr;
+            let dyn_hi = dyn_lo.saturating_add(dyn_ph.p_memsz);
+            if dr_lo < dyn_hi && dyn_lo < dr_hi {
+                push_finding(
+                    findings,
+                    "DYNAMIC_RELOC_MUTATES_VERIFIED",
+                    None,
+                    format!(
+                        "dynamic relocation (type {}, width {} B from `{}`) at 0x{dr_lo:x} \
+                         overlaps PT_DYNAMIC [0x{dyn_lo:x}..0x{dyn_hi:x})",
+                        dr.r_type, dr.width, dr.source
                     ),
                 );
             }
@@ -765,12 +800,18 @@ fn object_label_matches(label: &str, filter: &str) -> bool {
     Path::new(label).file_name().and_then(|n| n.to_str()).is_some_and(|base| base == filter)
 }
 
-fn is_mapping_symbol(name: &str) -> bool {
-    matches!(name, "$x" | "$d" | "$a" | "$t")
-        || name.starts_with("$x.")
-        || name.starts_with("$d.")
-        || name.starts_with("$a.")
-        || name.starts_with("$t.")
+/// AAELF64 mapping symbols (`$x`, `$d`, `$x.*`, `$d.*`) are strictly local,
+/// zero-size `STT_NOTYPE` markers in `.symtab` (never `.dynsym` or ARM32
+/// `$a`/`$t`).
+fn is_aarch64_mapping_symbol(arch: Arch, sym: &Symbol, from_dynsym: bool) -> bool {
+    arch == Arch::AArch64
+        && !from_dynsym
+        && sym.bind() == STB_LOCAL
+        && sym.sym_type() == STT_NOTYPE
+        && sym.st_size == 0
+        && (matches!(sym.name.as_str(), "$x" | "$d")
+            || sym.name.starts_with("$x.")
+            || sym.name.starts_with("$d."))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1011,12 +1052,14 @@ fn audit_one_symbol(
     verified_ranges.push((linked_va, linked_end, entry.name.clone()));
 
     let mut reported_aliases = BTreeSet::new();
-    for other in linked.symbols.iter().chain(linked.dynsyms.iter()) {
+    for (other, from_dynsym) in
+        linked.symbols.iter().map(|s| (s, false)).chain(linked.dynsyms.iter().map(|s| (s, true)))
+    {
         if !other.is_defined()
             || other.name.is_empty()
             || other.name == entry.name
             || matches!(other.sym_type(), STT_SECTION | STT_FILE)
-            || (linked.header.arch == Arch::AArch64 && is_mapping_symbol(&other.name))
+            || is_aarch64_mapping_symbol(linked.header.arch, other, from_dynsym)
         {
             continue;
         }
@@ -1405,6 +1448,11 @@ fn verify_x86_got_slot(
         resolve_direct_symbol_va(linked, obj, obj_sym, target_sym, 0, 0, linked_va);
     let rodata_origin = resolve_rodata_origin(obj, objects, target_sym);
     let is_rodata_target = matches!(rodata_origin, RodataOrigin::Found { .. });
+    let linked_defines_sym = linked
+        .symbols
+        .iter()
+        .chain(linked.dynsyms.iter())
+        .any(|s| (s.st_shndx != SHN_UNDEF || s.raw_shndx != 0) && s.name == target_sym.name);
 
     let resolved_target_va: Option<u64> = if !runtime_overlapping.is_empty() {
         let mut bound_va = None;
@@ -1429,7 +1477,12 @@ fn verify_x86_got_slot(
                             Some(exp_va) => {
                                 dsym.is_defined() && dsym.st_value == exp_va && non_interposable
                             }
-                            None => !dsym.is_defined(),
+                            None => {
+                                target_sym.st_shndx == SHN_UNDEF
+                                    && target_sym.raw_shndx == 0
+                                    && !linked_defines_sym
+                                    && u32::from(dsym.st_shndx) == SHN_UNDEF
+                            }
                         }
                 });
             let relative_ok = dr.r_offset == got_va && dr.r_type == R_X86_64_RELATIVE && {
@@ -1869,9 +1922,10 @@ fn verify_x86_code_or_data_target(
         .symbols
         .iter()
         .chain(linked.dynsyms.iter())
-        .any(|s| s.st_shndx != SHN_UNDEF && s.name == target_sym.name);
+        .any(|s| (s.st_shndx != SHN_UNDEF || s.raw_shndx != 0) && s.name == target_sym.name);
     if r.r_type == R_X86_64_PLT32
-        && !target_sym.is_defined()
+        && target_sym.st_shndx == SHN_UNDEF
+        && target_sym.raw_shndx == 0
         && !target_sym.name.is_empty()
         && !linked_defines_sym
         && r.r_addend == pc_bias
