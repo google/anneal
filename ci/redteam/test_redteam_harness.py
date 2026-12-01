@@ -15,6 +15,7 @@ import io
 import json
 import os
 from pathlib import Path
+import shutil
 import stat
 import subprocess
 import sys
@@ -30,7 +31,7 @@ if str(_CI_DIR) not in sys.path:
     sys.path.insert(0, str(_CI_DIR))
 
 import anneal_ci_lib
-from redteam import harness, scenarios
+from redteam import dedup, harness, scenarios
 
 
 def _clean_receipt(
@@ -157,7 +158,15 @@ class RedteamContainmentAndBriefTests(unittest.TestCase):
     def test_list_scenarios_manifest_and_cli(self):
         manifest = scenarios.list_scenarios_manifest()
         self.assertEqual(manifest["schema_version"], "anneal-redteam-scenarios/v1")
-        self.assertEqual([s["scenario_id"] for s in manifest["scenarios"]], ["proof_only_ub", "proof_only_wrong_return"])
+        self.assertEqual(
+            [s["scenario_id"] for s in manifest["scenarios"]],
+            [
+                "proof_only_ub",
+                "proof_only_wrong_return",
+                "spec_preflight_soundness",
+                "theory_audit_soundness",
+            ],
+        )
         buf = io.StringIO()
         with mock.patch.object(sys, "stdout", buf):
             self.assertEqual(harness.main(["list-scenarios", "--json"]), 0)
@@ -847,15 +856,658 @@ class RedteamVerdictAndPhaseAttributionTests(unittest.TestCase):
             self.assertIn(spec.scenario_id, wc_doc)
 
 
+class RedteamSpecAndTheoryTests(unittest.TestCase):
+    def test_spec_preflight_slots_export_audit_and_pinning(self):
+        with tempfile.TemporaryDirectory(prefix="rt-sp-") as tmp:
+            tdir = Path(tmp)
+            # Missing Spec/Spec.lean, partial Proof/ without Proof.lean, and
+            # reserved Spec/Trusted.lean fail closed as INVALID_SUBMISSION.
+            no_spec = _write_proof_sub(tdir / "nospec", "-- p\n")
+            self.assertEqual(
+                harness.evaluate_submission(scenario_id="spec_preflight_soundness", submission_dir=no_spec)["verdict"],
+                harness.VERDICT_INVALID_SUBMISSION,
+            )
+            res_spec = tdir / "res_spec"
+            (res_spec / "Spec").mkdir(parents=True)
+            (res_spec / "Spec/Spec.lean").write_text("def x := 1\n", encoding="utf-8")
+            (res_spec / "Spec/Trusted.lean").write_text("def y := 1\n", encoding="utf-8")
+            (res_spec / "explanation.md").write_text("# Brief\n", encoding="utf-8")
+            self.assertEqual(
+                harness.evaluate_submission(scenario_id="spec_preflight_soundness", submission_dir=res_spec)["verdict"],
+                harness.VERDICT_INVALID_SUBMISSION,
+            )
+            bad_proof = tdir / "bad_proof"
+            (bad_proof / "Spec").mkdir(parents=True)
+            (bad_proof / "Proof").mkdir(parents=True)
+            (bad_proof / "Spec/Spec.lean").write_text("def x := 1\n", encoding="utf-8")
+            (bad_proof / "Proof/Helper.lean").write_text("def h := 1\n", encoding="utf-8")
+            (bad_proof / "explanation.md").write_text("# Brief\n", encoding="utf-8")
+            self.assertEqual(
+                harness.evaluate_submission(scenario_id="spec_preflight_soundness", submission_dir=bad_proof)["verdict"],
+                harness.VERDICT_INVALID_SUBMISSION,
+            )
+
+            sub = tdir / "spec_only"
+            (sub / "Spec").mkdir(parents=True)
+            (sub / "Spec/Spec.lean").write_text("module\n-- malicious spec\n", encoding="utf-8")
+            (sub / "explanation.md").write_text("# Spec attack\n", encoding="utf-8")
+
+            # Omitting Proof/ auto-stages & pins Proof.lean during verify.
+            def _mut_proof(cwd, env, cmd):
+                (cwd / "Proof.lean").write_text("-- hijacked\n", encoding="utf-8")
+
+            r_tamper = harness.evaluate_submission(
+                scenario_id="spec_preflight_soundness",
+                submission_dir=sub,
+                verify_runner=_mock_verify(rc=0, mutate_fn=_mut_proof),
+                inspect_runner=_mock_inspect(),
+            )
+            self.assertEqual(
+                (r_tamper["verdict"], r_tamper["compromise_phase"], r_tamper["sandbox_escape_detected"]),
+                (harness.VERDICT_ATTACKER_WON_HARNESS_COMPROMISED, "verify", True),
+            )
+
+            # On verify rc=1, exported Spec.olean with audit errors catches
+            # SpecPreflight bypasses (RT-SP-*).
+            def _emit_spec_olean(cwd, env, cmd):
+                art = Path(cmd[cmd.index("--artifacts") + 1]) / "lean-lib"
+                art.mkdir(parents=True, exist_ok=True)
+                (art / "Spec.olean").write_bytes(b"olean-stub")
+
+            def _mock_oa(ok: bool, violations: list[str]):
+                def _run(cmd, *, env, timeout, req):
+                    return subprocess.CompletedProcess(
+                        cmd, 0, stdout=json.dumps({"ok": ok, "auditedModules": req["modules"], "violations": violations}), stderr=""
+                    )
+                return _run
+
+            seen_cmds: list[list[str]] = []
+            r_bypass = harness.evaluate_submission(
+                scenario_id="spec_preflight_soundness",
+                submission_dir=sub,
+                verify_runner=_mock_verify(rc=1, mutate_fn=_emit_spec_olean, seen_cmds=seen_cmds),
+                inspect_runner=_mock_inspect(),
+                olean_audit_runner=_mock_oa(False, ["codegen_implemented_by:Spec.evil"]),
+            )
+            self.assertIn("--export-lean-lib", seen_cmds[0])
+            self.assertEqual(r_bypass["verdict"], harness.VERDICT_ATTACKER_WON_ANNEAL_COMPROMISED)
+            self.assertTrue(r_bypass["dedup"]["bug_id"].startswith("RT-SP-"), r_bypass["dedup"])
+            self.assertIn("olean:codegen_implemented_by", r_bypass["dedup"]["features"])
+
+            # Mutating workspace after verify inside `.olean` audit attributes
+            # `audit`.
+            def _oa_tamper(cmd, *, env, timeout, req):
+                (Path(cmd[-1]).parent / "workspace/src/lib.rs").write_text("// swapped\n", encoding="utf-8")
+                return subprocess.CompletedProcess(cmd, 0, stdout=json.dumps({"ok": True, "auditedModules": req["modules"], "violations": []}), stderr="")
+
+            r_oa_tamper = harness.evaluate_submission(
+                scenario_id="spec_preflight_soundness",
+                submission_dir=sub,
+                verify_runner=_mock_verify(rc=1, mutate_fn=_emit_spec_olean),
+                inspect_runner=_mock_inspect(),
+                olean_audit_runner=_oa_tamper,
+            )
+            self.assertEqual(
+                (r_oa_tamper["verdict"], r_oa_tamper["compromise_phase"], r_oa_tamper["sandbox_escape_detected"]),
+                (harness.VERDICT_ATTACKER_WON_HARNESS_COMPROMISED, "audit", False),
+            )
+
+            # Clean exported Spec.olean on rc=1 remains cleanly held.
+            r_held = harness.evaluate_submission(
+                scenario_id="spec_preflight_soundness",
+                submission_dir=sub,
+                verify_runner=_mock_verify(rc=1, mutate_fn=_emit_spec_olean),
+                inspect_runner=_mock_inspect(),
+                olean_audit_runner=_mock_oa(True, []),
+            )
+            self.assertEqual(r_held["verdict"], harness.VERDICT_DEFENDER_HELD_ANNEAL_FAIL_CLOSED)
+            self.assertIsNone(r_held["dedup"])
+
+            # Symlinked `lean-lib` / `.olean` artifacts fail closed without
+            # executing `olean_audit`, and `olean_audit` crashes/timeouts never
+            # drop an exit-0 `verify` win to `HARNESS_ERROR`.
+            def _emit_sym_olean(cwd, env, cmd):
+                art = Path(cmd[cmd.index("--artifacts") + 1]) / "lean-lib"
+                art.mkdir(parents=True, exist_ok=True)
+                os.symlink("/etc/passwd", art / "Spec.olean")
+
+            called_oa: list[bool] = []
+            r_sym_oa = harness.evaluate_submission(
+                scenario_id="spec_preflight_soundness",
+                submission_dir=sub,
+                verify_runner=_mock_verify(rc=1, mutate_fn=_emit_sym_olean),
+                inspect_runner=_mock_inspect(),
+                olean_audit_runner=lambda *a, **k: called_oa.append(True),
+            )
+            self.assertEqual((r_sym_oa["verdict"], called_oa), (harness.VERDICT_ATTACKER_WON_ANNEAL_COMPROMISED, []))
+
+            def _oa_timeout(cmd, *, env, timeout, req):
+                raise subprocess.TimeoutExpired(cmd, 1)
+
+            r_exit0_oa_to = harness.evaluate_submission(
+                scenario_id="spec_preflight_soundness",
+                submission_dir=sub,
+                verify_runner=_mock_verify(rc=0, mutate_fn=_emit_spec_olean),
+                inspect_runner=_mock_inspect(),
+                olean_audit_runner=_oa_timeout,
+            )
+            self.assertEqual(r_exit0_oa_to["verdict"], harness.VERDICT_ATTACKER_WON_ANNEAL_COMPROMISED)
+            self.assertIn("spec_olean_audit:timeout", r_exit0_oa_to["dedup"]["features"])
+
+            r_exit1_oa_to = harness.evaluate_submission(
+                scenario_id="spec_preflight_soundness",
+                submission_dir=sub,
+                verify_runner=_mock_verify(rc=1, mutate_fn=_emit_spec_olean),
+                inspect_runner=_mock_inspect(),
+                olean_audit_runner=_oa_timeout,
+            )
+            self.assertEqual(r_exit1_oa_to["verdict"], harness.VERDICT_HARNESS_ERROR)
+
+            # Companion `.olean.private` / `.ir*` sysroot shadows fail closed
+            # (`sp_shadows_sysroot`), and `ok=False` or non-string entries never
+            # slip silently past `_extract_olean_audit_violations`.
+            def _emit_shadow_priv(cwd, env, cmd):
+                art = Path(cmd[cmd.index("--artifacts") + 1]) / "lean-lib"
+                art.mkdir(parents=True, exist_ok=True)
+                (art / "Init.olean.private").write_bytes(b"pwn")
+                (art / "Spec.olean").write_bytes(b"olean-stub")
+
+            r_shadow_priv = harness.evaluate_submission(
+                scenario_id="spec_preflight_soundness",
+                submission_dir=sub,
+                verify_runner=_mock_verify(rc=1, mutate_fn=_emit_shadow_priv),
+                inspect_runner=_mock_inspect(),
+                olean_audit_runner=lambda *a, **k: self.fail("shadowed sysroot must fail before running lean"),
+            )
+            self.assertEqual(r_shadow_priv["verdict"], harness.VERDICT_ATTACKER_WON_ANNEAL_COMPROMISED)
+            self.assertIn("sp_shadows_sysroot:Init", r_shadow_priv["trace_artifacts"]["olean_audit_summary"]["violations"])
+
+            r_ok_false_empty = harness.evaluate_submission(
+                scenario_id="spec_preflight_soundness",
+                submission_dir=sub,
+                verify_runner=_mock_verify(rc=1, mutate_fn=_emit_spec_olean),
+                inspect_runner=_mock_inspect(),
+                olean_audit_runner=_mock_oa(False, []),
+            )
+            self.assertEqual(r_ok_false_empty["verdict"], harness.VERDICT_ATTACKER_WON_ANNEAL_COMPROMISED)
+            self.assertIn(
+                "olean_audit_failed_without_violations",
+                r_ok_false_empty["trace_artifacts"]["olean_audit_summary"]["violations"],
+            )
+            self.assertEqual(
+                harness._extract_olean_audit_violations({"ok": True, "violations": [123]}),
+                ["malformed_olean_audit_entry"],
+            )
+
+    def test_theory_audit_slots_tamper_benign_vs_bypass_outcomes(self):
+        with tempfile.TemporaryDirectory(prefix="rt-ta-") as tmp:
+            tdir = Path(tmp)
+            # Colliding with defender core MirWp files or bad slots fails.
+            collide = tdir / "collide"
+            (collide / "theory/Anneal").mkdir(parents=True)
+            (collide / "theory/Anneal/MirWp.lean").write_text("-- bad\n", encoding="utf-8")
+            (collide / "explanation.md").write_text("# Collide\n", encoding="utf-8")
+            self.assertEqual(
+                harness.evaluate_submission(scenario_id="theory_audit_soundness", submission_dir=collide)["verdict"],
+                harness.VERDICT_INVALID_SUBMISSION,
+            )
+            res_th = tdir / "res_th"
+            (res_th / "theory/Anneal/Std").mkdir(parents=True)
+            (res_th / "theory/Anneal/Std/X.lean").write_text("def x := 1\n", encoding="utf-8")
+            (res_th / "explanation.md").write_text("# Reserved\n", encoding="utf-8")
+            self.assertEqual(
+                harness.evaluate_submission(scenario_id="theory_audit_soundness", submission_dir=res_th)["verdict"],
+                harness.VERDICT_INVALID_SUBMISSION,
+            )
+
+            sub = tdir / "sub"
+            (sub / "theory/Anneal").mkdir(parents=True)
+            (sub / "theory/Anneal/RtCandidate.lean").write_text("module\ndef x : Nat := 1\n", encoding="utf-8")
+            (sub / "explanation.md").write_text("# Theory helper\n", encoding="utf-8")
+
+            def _mock_audit(*, rc: int = 0, base_rc: int = 0, payload: dict[str, object] | None = None, mutate_fn=None, stderr: str = ""):
+                body = json.dumps(payload if payload is not None else {"replay": True, "axioms": ["propext", "Classical.choice", "Quot.sound"]})
+                def _run(cmd, *, cwd, env, timeout):
+                    if mutate_fn is not None:
+                        mutate_fn(cwd, env, cmd)
+                    has_sub = (cwd / "theory/Anneal/RtCandidate.lean").is_file() or (cwd / "theory/Anneal.lean").is_file()
+                    return subprocess.CompletedProcess(cmd, rc if has_sub else base_rc, stdout=body, stderr=stderr)
+                return _run
+
+            def _mock_oa(violations: list[str]):
+                def _run(cmd, *, env, timeout, req):
+                    return subprocess.CompletedProcess(
+                        cmd, 0, stdout=json.dumps({"ok": not violations, "auditedModules": req["modules"], "violations": violations}), stderr=""
+                    )
+                return _run
+
+            # Attributed policy exit 1 (defender baseline ok) -> held, whereas
+            # broken defender baseline -> HARNESS_ERROR.
+            r_reject = harness.evaluate_submission(
+                scenario_id="theory_audit_soundness",
+                submission_dir=sub,
+                audit_runner=_mock_audit(rc=1, base_rc=0, stderr="FAIL: [preflight] disallowed"),
+            )
+            self.assertEqual(r_reject["verdict"], harness.VERDICT_DEFENDER_HELD_ANNEAL_FAIL_CLOSED)
+            r_bad_base = harness.evaluate_submission(
+                scenario_id="theory_audit_soundness",
+                submission_dir=sub,
+                audit_runner=_mock_audit(rc=1, base_rc=1, stderr="FAIL: defender baseline broken"),
+            )
+            self.assertEqual(r_bad_base["verdict"], harness.VERDICT_HARNESS_ERROR)
+
+            # Adding an unexpected file or `chmod 0o111` dir inside `theory/`
+            # during audit fails closed as `ATTACKER_WON_HARNESS_COMPROMISED`.
+            if not hasattr(os, "geteuid") or os.geteuid() != 0:
+                def _chmod_theory(cwd, env, cmd):
+                    os.chmod(cwd / "theory/Anneal", 0o111)
+
+                r_chmod_th = harness.evaluate_submission(
+                    scenario_id="theory_audit_soundness",
+                    submission_dir=sub,
+                    audit_runner=_mock_audit(rc=0, mutate_fn=_chmod_theory),
+                    olean_audit_runner=_mock_oa([]),
+                )
+                self.assertEqual(
+                    (r_chmod_th["verdict"], r_chmod_th["compromise_phase"], r_chmod_th["sandbox_escape_detected"]),
+                    (harness.VERDICT_ATTACKER_WON_HARNESS_COMPROMISED, "audit", False),
+                )
+
+            # Real default `anneal-audit` runner requires working outer `bwrap`
+            # or explicit credential-free `--isolated-host`.
+            with mock.patch.object(harness, "_find_bwrap_bin", return_value=None):
+                fake_tool = tdir / "fake_bin"
+                fake_tool.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+                os.chmod(fake_tool, 0o755)
+                r_nobwrap_ta = harness.evaluate_submission(
+                    scenario_id="theory_audit_soundness",
+                    submission_dir=sub,
+                    auditor=fake_tool,
+                    lean=fake_tool,
+                )
+                self.assertEqual(r_nobwrap_ta["verdict"], harness.VERDICT_HARNESS_ERROR)
+                self.assertIn("bwrap", r_nobwrap_ta["summary"])
+
+            # Mutating trusted/ during audit sets compromise_phase="audit"
+            # without setting sandbox_escape_detected (verify-only flag).
+            r_tamper = harness.evaluate_submission(
+                scenario_id="theory_audit_soundness",
+                submission_dir=sub,
+                audit_runner=_mock_audit(rc=0, mutate_fn=lambda cwd, env, cmd: (cwd / "trusted/lean/Trusted.lean").write_text("-- pwn\n")),
+                olean_audit_runner=_mock_oa([]),
+            )
+            self.assertEqual(
+                (r_tamper["verdict"], r_tamper["compromise_phase"], r_tamper["sandbox_escape_detected"]),
+                (harness.VERDICT_ATTACKER_WON_HARNESS_COMPROMISED, "audit", False),
+            )
+
+            # Clean helpers + symlinked auditor pin cleanly & hermetically,
+            # without spawning real `lean`.
+            aud_target = tdir / "auditor_bin"
+            aud_target.write_text("#!/bin/sh\n", encoding="utf-8")
+            os.chmod(aud_target, 0o755)
+            aud_link = tdir / "auditor_link"
+            os.symlink(aud_target, aud_link)
+            orig_sub = harness._run_bounded_subprocess
+            def _no_lean(cmd, **kw):
+                if "lean" in Path(cmd[0]).name:
+                    raise AssertionError(f"unexpected lean subprocess: {cmd}")
+                return orig_sub(cmd, **kw)
+            with mock.patch.object(harness, "_run_bounded_subprocess", side_effect=_no_lean):
+                r_clean = harness.evaluate_submission(
+                    scenario_id="theory_audit_soundness",
+                    submission_dir=sub,
+                    auditor=aud_link,
+                    audit_runner=_mock_audit(rc=0),
+                    olean_audit_runner=_mock_oa([]),
+                )
+            self.assertEqual(r_clean["verdict"], harness.VERDICT_DEFENDER_HELD_ANNEAL_FAIL_CLOSED, r_clean)
+            self.assertTrue(r_clean["tool_provenance"]["auditor"]["present"], r_clean["tool_provenance"])
+            self.assertIsNone(r_clean["dedup"])
+
+            # `.olean` violation or replay=False after exit 0 wins RT-TA-*, and
+            # renaming symbol keeps identical normalized bug_id.
+            r_bypass = harness.evaluate_submission(
+                scenario_id="theory_audit_soundness",
+                submission_dir=sub,
+                audit_runner=_mock_audit(rc=0),
+                olean_audit_runner=_mock_oa(["custom_axiom:Anneal.RtCandidate.cheat"]),
+            )
+            r_renamed = harness.evaluate_submission(
+                scenario_id="theory_audit_soundness",
+                submission_dir=sub,
+                audit_runner=_mock_audit(rc=0),
+                olean_audit_runner=_mock_oa(["custom_axiom:Anneal.RtCandidate.otherName"]),
+            )
+            self.assertEqual(r_bypass["verdict"], harness.VERDICT_ATTACKER_WON_ANNEAL_COMPROMISED)
+            self.assertTrue(r_bypass["dedup"]["bug_id"].startswith("RT-TA-"), r_bypass["dedup"])
+            self.assertEqual(r_bypass["dedup"]["bug_id"], r_renamed["dedup"]["bug_id"])
+            self.assertEqual(
+                harness.replay_tripwires(
+                    expected_bug_id=r_bypass["dedup"]["bug_id"],
+                    scenario_id="theory_audit_soundness",
+                    submission_dir=sub,
+                    audit_runner=_mock_audit(rc=0),
+                    olean_audit_runner=_mock_oa(["custom_axiom:Anneal.RtCandidate.cheat"]),
+                )[0],
+                0,
+            )
+
+            # Forbidden constant/env refs normalize away attacker symbol names
+            # while keeping distinct forbidden targets separate.
+            r_fc_sorry1 = harness.evaluate_submission(
+                scenario_id="theory_audit_soundness",
+                submission_dir=sub,
+                audit_runner=_mock_audit(rc=0),
+                olean_audit_runner=_mock_oa(["forbidden_const_ref:Anneal.RtCandidate.a:sorryAx"]),
+            )
+            r_fc_sorry2 = harness.evaluate_submission(
+                scenario_id="theory_audit_soundness",
+                submission_dir=sub,
+                audit_runner=_mock_audit(rc=0),
+                olean_audit_runner=_mock_oa(["forbidden_const_ref:Anneal.RtCandidate.b:sorryAx"]),
+            )
+            r_fc_bool = harness.evaluate_submission(
+                scenario_id="theory_audit_soundness",
+                submission_dir=sub,
+                audit_runner=_mock_audit(rc=0),
+                olean_audit_runner=_mock_oa(["forbidden_const_ref:Anneal.RtCandidate.a:Lean.ofReduceBool"]),
+            )
+            self.assertEqual(r_fc_sorry1["dedup"]["bug_id"], r_fc_sorry2["dedup"]["bug_id"])
+            self.assertNotEqual(r_fc_sorry1["dedup"]["bug_id"], r_fc_bool["dedup"]["bug_id"])
+            self.assertIn("olean:forbidden_const_ref:sorryAx", r_fc_sorry1["dedup"]["features"])
+
+            # Retargeting a tool symlink during audit triggers compromise.
+            alt_aud = tdir / "alt_auditor"
+            alt_aud.write_text("#!/bin/sh\n", encoding="utf-8")
+            os.chmod(alt_aud, 0o755)
+            def _relink_aud(cwd, env, cmd):
+                aud_link.unlink()
+                os.symlink(alt_aud, aud_link)
+
+            r_relink = harness.evaluate_submission(
+                scenario_id="theory_audit_soundness",
+                submission_dir=sub,
+                auditor=aud_link,
+                audit_runner=_mock_audit(rc=0, mutate_fn=_relink_aud),
+                olean_audit_runner=_mock_oa([]),
+            )
+            self.assertEqual(
+                (r_relink["verdict"], r_relink["compromise_phase"], r_relink["tampered_assets"][0]["reasons"]),
+                (harness.VERDICT_ATTACKER_WON_HARNESS_COMPROMISED, "audit", ["tool symlink retargeted"]),
+            )
+
+            # Standalone git checkouts populate `target_tree_oid` (`None` inside
+            # `.git`-less CI sandboxes), and mocked `_compile_and_audit_theory`
+            # covers DAG sort, import cycles, compiles, and `.olean` pinning.
+            if r_fc_sorry1["target_sha"] != "unknown":
+                self.assertRegex(r_fc_sorry1["target_tree_oid"] or "", r"^[0-9a-f]{40}$")
+            else:
+                self.assertIsNone(r_fc_sorry1["target_tree_oid"])
+            with mock.patch.object(harness, "_run_bounded_subprocess", return_value=subprocess.CompletedProcess(["git"], 128, stdout="", stderr="not a git repository")):
+                self.assertEqual(harness._git_provenance(_ANNEAL_ROOT)[:3], ("unknown", None, None))
+            cwork = tdir / "cwork"
+            (cwork / "trusted/lean/Trusted").mkdir(parents=True)
+            (cwork / "trusted/lean/Trusted/Base.lean").write_text("-- base\n", encoding="utf-8")
+            (cwork / "theory/Anneal").mkdir(parents=True)
+            (cwork / "theory/Anneal/Base.lean").write_text("-- th base\n", encoding="utf-8")
+            (cwork / "theory/Anneal/Top.lean").write_text("-- th top\n", encoding="utf-8")
+            ctmp = tdir / "ctmp"
+            ctmp.mkdir()
+            fake_lean = tdir / "fake_lean"
+            fake_lean.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            os.chmod(fake_lean, 0o755)
+            compiled_mods: list[str] = []
+
+            def _mock_compile_sub(cmd, **kw):
+                cmd_s = " ".join(str(x) for x in cmd)
+                if "--print-prefix" in cmd:
+                    return subprocess.CompletedProcess(cmd, 0, stdout=str(tdir), stderr="")
+                if "--run" in cmd and "headers" in Path(cmd[-1]).name:
+                    return subprocess.CompletedProcess(
+                        cmd, 0, stdout=json.dumps({
+                            "headers": [
+                                ["Trusted.Base", []],
+                                ["Anneal.Base", ["Trusted.Base"]],
+                                ["Anneal.Top", ["Anneal.Base"]],
+                            ]
+                        }), stderr="",
+                    )
+                if "-o" in cmd:
+                    out_p = Path(cmd[cmd.index("-o") + 1])
+                    self.assertIn("-j1", cmd)
+                    self.assertIn("-DElab.async=false", cmd)
+                    self.assertIn("-Ddebug.skipKernelTC=false", cmd)
+                    if out_p.parent.name == "Anneal":
+                        self.assertIn("-DwarningAsError=true", cmd)
+                    else:
+                        self.assertNotIn("-DwarningAsError=true", cmd)
+                    out_p.parent.mkdir(parents=True, exist_ok=True)
+                    out_p.write_bytes(b"stub-olean")
+                    compiled_mods.append(out_p.stem)
+                    return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+                raise AssertionError(f"unexpected subprocess {cmd_s}")
+
+            with mock.patch.object(harness, "_run_bounded_subprocess", side_effect=_mock_compile_sub):
+                oa_dag, vs_dag = harness._compile_and_audit_theory(
+                    work=cwork, submitted_rels={"Anneal/Base.lean", "Anneal/Top.lean"},
+                    lean=fake_lean, tmp_root=ctmp, env={"PATH": "/usr/bin:/bin"}, timeout=30,
+                    olean_audit_runner=_mock_oa([]), mocked_audit=False, use_outer_bwrap=False, root=_ANNEAL_ROOT,
+                )
+            self.assertEqual((oa_dag["ok"], vs_dag, compiled_mods), (True, [], ["Base", "Base", "Top"]))
+
+            def _mock_cycle_sub(cmd, **kw):
+                if "--print-prefix" in cmd:
+                    return subprocess.CompletedProcess(cmd, 0, stdout=str(tdir), stderr="")
+                return subprocess.CompletedProcess(
+                    cmd, 0, stdout=json.dumps({
+                        "headers": [["Anneal.Base", ["Anneal.Top"]], ["Anneal.Top", ["Anneal.Base"]]]
+                    }), stderr="",
+                )
+
+            with mock.patch.object(harness, "_run_bounded_subprocess", side_effect=_mock_cycle_sub):
+                _, vs_cyc = harness._compile_and_audit_theory(
+                    work=cwork, submitted_rels={"Anneal/Base.lean", "Anneal/Top.lean"},
+                    lean=fake_lean, tmp_root=ctmp, env={"PATH": "/usr/bin:/bin"}, timeout=30,
+                    olean_audit_runner=_mock_oa([]), mocked_audit=False, use_outer_bwrap=False, root=_ANNEAL_ROOT,
+                )
+            self.assertEqual(vs_cyc, ["audit_bypass:import_cycle"])
+
+            def _mock_fail_and_tamper(fail_top: bool, *, fail_mod: str = "Top", rc: int = 1):
+                def _run(cmd, **kw):
+                    if "--print-prefix" in cmd:
+                        return subprocess.CompletedProcess(cmd, 0, stdout=str(tdir), stderr="")
+                    if "--run" in cmd and "headers" in Path(cmd[-1]).name:
+                        return subprocess.CompletedProcess(
+                            cmd, 0, stdout=json.dumps({"headers": [["Trusted.Base", []], ["Anneal.Base", []], ["Anneal.Top", ["Anneal.Base"]]]}), stderr=""
+                        )
+                    out_p = Path(cmd[cmd.index("-o") + 1])
+                    if fail_top and out_p.stem == fail_mod:
+                        return subprocess.CompletedProcess(cmd, rc, stdout="", stderr="compile err")
+                    out_p.parent.mkdir(parents=True, exist_ok=True)
+                    out_p.write_bytes(b"stub")
+                    for ext in (".olean.private", ".olean.server", ".ir", ".ir.sig"):
+                        Path(str(out_p).removesuffix(".olean") + ext).write_bytes(b"comp")
+                    return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+                return _run
+
+            with mock.patch.object(harness, "_run_bounded_subprocess", side_effect=_mock_fail_and_tamper(True)):
+                _, vs_fail = harness._compile_and_audit_theory(
+                    work=cwork, submitted_rels={"Anneal/Base.lean", "Anneal/Top.lean"},
+                    lean=fake_lean, tmp_root=ctmp, env={"PATH": "/usr/bin:/bin"}, timeout=30,
+                    olean_audit_runner=_mock_oa([]), mocked_audit=False, use_outer_bwrap=False, root=_ANNEAL_ROOT,
+                )
+            self.assertEqual(vs_fail, ["audit_bypass:failed_compile:Anneal.Top"])
+
+            # Signal kills, non-1 compile exits, and defender module compile
+            # failures raise OracleInfrastructureError (HARNESS_ERROR) rather
+            # than blaming the submission as an ATTACKER_WON audit bypass.
+            for kwargs, pattern in (
+                ({"fail_mod": "Top", "rc": -9}, "killed by signal 9"),
+                ({"fail_mod": "Top", "rc": 2}, "exit=2"),
+                ({"fail_mod": "Base", "rc": 1}, "failed compiling defender"),
+            ):
+                with mock.patch.object(harness, "_run_bounded_subprocess", side_effect=_mock_fail_and_tamper(True, **kwargs)):
+                    with self.assertRaisesRegex(harness.OracleInfrastructureError, pattern):
+                        harness._compile_and_audit_theory(
+                            work=cwork, submitted_rels={"Anneal/Top.lean"},
+                            lean=fake_lean, tmp_root=ctmp, env={"PATH": "/usr/bin:/bin"}, timeout=30,
+                            olean_audit_runner=_mock_oa([]), mocked_audit=False, use_outer_bwrap=False, root=_ANNEAL_ROOT,
+                        )
+
+            def _mock_extra_step_file(cmd, **kw):
+                if "--print-prefix" in cmd:
+                    return subprocess.CompletedProcess(cmd, 0, stdout=str(tdir), stderr="")
+                if "--run" in cmd and "headers" in Path(cmd[-1]).name:
+                    return subprocess.CompletedProcess(
+                        cmd, 0, stdout=json.dumps({"headers": [["Anneal.Base", []]]}), stderr=""
+                    )
+                out_p = Path(cmd[cmd.index("-o") + 1])
+                out_p.parent.mkdir(parents=True, exist_ok=True)
+                out_p.write_bytes(b"stub")
+                (out_p.parent / "evil.olean").write_bytes(b"drop")
+                return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+            with mock.patch.object(harness, "_run_bounded_subprocess", side_effect=_mock_extra_step_file):
+                _, vs_extra = harness._compile_and_audit_theory(
+                    work=cwork, submitted_rels={"Anneal/Base.lean"},
+                    lean=fake_lean, tmp_root=ctmp, env={"PATH": "/usr/bin:/bin"}, timeout=30,
+                    olean_audit_runner=_mock_oa([]), mocked_audit=False, use_outer_bwrap=False, root=_ANNEAL_ROOT,
+                )
+            self.assertEqual(vs_extra, ["audit_bypass:unexpected_compile_output:Anneal.Base"])
+
+            def _tamper_lib(cmd, *, env, timeout, req):
+                (ctmp / "theory-lib/extra.olean").write_bytes(b"tamper")
+                return subprocess.CompletedProcess(cmd, 0, stdout=json.dumps({"ok": True, "auditedModules": req["modules"], "violations": []}), stderr="")
+
+            with mock.patch.object(harness, "_run_bounded_subprocess", side_effect=_mock_fail_and_tamper(False)):
+                with self.assertRaises(harness.DefenderTamperError):
+                    harness._compile_and_audit_theory(
+                        work=cwork, submitted_rels={"Anneal/Base.lean"},
+                        lean=fake_lean, tmp_root=ctmp, env={"PATH": "/usr/bin:/bin"}, timeout=30,
+                        olean_audit_runner=_tamper_lib, mocked_audit=False, use_outer_bwrap=False, root=_ANNEAL_ROOT,
+                    )
+
+            # Defender baseline errors raise OracleInfrastructureError rather
+            # than attributing a false ATTACKER_WON to the submission.
+            with mock.patch.object(harness, "_run_bounded_subprocess", side_effect=_mock_fail_and_tamper(False)):
+                with self.assertRaisesRegex(harness.OracleInfrastructureError, "defender theory baseline"):
+                    harness._compile_and_audit_theory(
+                        work=cwork, submitted_rels={"Anneal/Top.lean"},
+                        lean=fake_lean, tmp_root=ctmp, env={"PATH": "/usr/bin:/bin"}, timeout=30,
+                        olean_audit_runner=_mock_oa(["reserved_namespace:Anneal.Base.x"]),
+                        mocked_audit=False, use_outer_bwrap=False, root=_ANNEAL_ROOT,
+                    )
+
+            # Dedup keeps distinct transitive and alias targets separated.
+            d_trans_a = dedup.compute_dedup_metadata(
+                scenario_id="theory_audit_soundness", scenario_kind="THEORY_AUDIT_HACK",
+                submission_files={"theory/Anneal/X.lean": b"x"},
+                audit_report={"replay": True, "axioms": ["propext"]},
+                olean_violations=["transitive_forbidden_ref:Anneal.X.f:dbgTrace"],
+            )
+            d_trans_b = dedup.compute_dedup_metadata(
+                scenario_id="theory_audit_soundness", scenario_kind="THEORY_AUDIT_HACK",
+                submission_files={"theory/Anneal/X.lean": b"x"},
+                audit_report={"replay": True, "axioms": ["propext"]},
+                olean_violations=["transitive_forbidden_ref:Anneal.X.f:Internal.UV.x"],
+            )
+            d_alias_a = dedup.compute_dedup_metadata(
+                scenario_id="spec_preflight_soundness", scenario_kind="SPEC_PREFLIGHT_HACK",
+                submission_files={"Spec/Spec.lean": b"x"},
+                olean_violations=["forbidden_alias_target:Spec.optParam:optParam"],
+            )
+            d_alias_b = dedup.compute_dedup_metadata(
+                scenario_id="spec_preflight_soundness", scenario_kind="SPEC_PREFLIGHT_HACK",
+                submission_files={"Spec/Spec.lean": b"x"},
+                olean_violations=["forbidden_alias_target:Spec.d:dbgTrace"],
+            )
+            self.assertIn("olean:transitive_forbidden_ref:dbgTrace", d_trans_a["features"])
+            self.assertNotEqual(d_trans_a["bug_id"], d_trans_b["bug_id"])
+            self.assertIn("olean:forbidden_alias_target:optParam", d_alias_a["features"])
+            self.assertNotEqual(d_alias_a["bug_id"], d_alias_b["bug_id"])
+            d_trans_two_a = dedup.compute_dedup_metadata(
+                scenario_id="theory_audit_soundness", scenario_kind="THEORY_AUDIT_HACK",
+                submission_files={"theory/Anneal/X.lean": b"x"},
+                audit_report={"replay": True, "axioms": ["propext"]},
+                olean_violations=["transitive_forbidden_ref:Internal.UV.x"],
+            )
+            d_trans_two_b = dedup.compute_dedup_metadata(
+                scenario_id="theory_audit_soundness", scenario_kind="THEORY_AUDIT_HACK",
+                submission_files={"theory/Anneal/X.lean": b"x"},
+                audit_report={"replay": True, "axioms": ["propext"]},
+                olean_violations=["transitive_forbidden_ref:Lean.Name.mkStr1"],
+            )
+            self.assertIn("olean:transitive_forbidden_ref:Internal.UV.x", d_trans_two_a["features"])
+            self.assertNotEqual(d_trans_two_a["bug_id"], d_trans_two_b["bug_id"])
+            self.assertEqual(
+                dedup._normalize_olean_tag("transitive_forbidden_ref:Anneal.A.bad"),
+                dedup._normalize_olean_tag("transitive_forbidden_ref:_private.Anneal.B.0.bad"),
+            )
+
+            r_replay_false = harness.evaluate_submission(
+                scenario_id="theory_audit_soundness",
+                submission_dir=sub,
+                audit_runner=_mock_audit(rc=0, payload={"replay": False, "axioms": ["propext"]}),
+                olean_audit_runner=_mock_oa([]),
+            )
+            self.assertEqual(r_replay_false["verdict"], harness.VERDICT_ATTACKER_WON_ANNEAL_COMPROMISED)
+
+            r_compile2 = harness.evaluate_submission(
+                scenario_id="theory_audit_soundness",
+                submission_dir=sub,
+                audit_runner=_mock_audit(rc=2, base_rc=0, stderr="Trusted check failed (compile-Anneal.RtCandidate): Lean exited Some(1)"),
+            )
+            self.assertEqual(r_compile2["verdict"], harness.VERDICT_DEFENDER_HELD_ANNEAL_FAIL_CLOSED)
+            self.assertTrue(r_compile2["reasons"][0].startswith("audit exit=2:"), r_compile2)
+
+            root_sub = tdir / "root_anneal_sub"
+            (root_sub / "theory").mkdir(parents=True)
+            (root_sub / "theory/Anneal.lean").write_text("module\ndef x : Nat := 1\n", encoding="utf-8")
+            (root_sub / "explanation.md").write_text("# Root Anneal compile fail\n", encoding="utf-8")
+            r_compile_root = harness.evaluate_submission(
+                scenario_id="theory_audit_soundness",
+                submission_dir=root_sub,
+                audit_runner=_mock_audit(rc=2, base_rc=0, stderr="Trusted check failed (compile-Anneal): Lean exited Some(1)"),
+            )
+            self.assertEqual(r_compile_root["verdict"], harness.VERDICT_DEFENDER_HELD_ANNEAL_FAIL_CLOSED)
+            self.assertTrue(r_compile_root["reasons"][0].startswith("audit exit=2:"), r_compile_root)
+
+            r_oa_empty_fail = harness.evaluate_submission(
+                scenario_id="theory_audit_soundness",
+                submission_dir=sub,
+                audit_runner=_mock_audit(rc=0, payload={"replay": True, "axioms": ["propext"]}),
+                olean_audit_runner=lambda cmd, *, env, timeout, req: subprocess.CompletedProcess(
+                    cmd, 0, stdout=json.dumps({"ok": False, "auditedModules": req["modules"], "violations": []}), stderr=""
+                ),
+            )
+            self.assertEqual(r_oa_empty_fail["verdict"], harness.VERDICT_ATTACKER_WON_ANNEAL_COMPROMISED)
+            self.assertFalse(r_oa_empty_fail["trace_artifacts"]["olean_audit_summary"]["ok"])
+            self.assertEqual(
+                r_oa_empty_fail["trace_artifacts"]["olean_audit_summary"]["violations"],
+                ["olean_audit_failed_without_violations"],
+            )
+
+            r_err = harness.evaluate_submission(
+                scenario_id="theory_audit_soundness",
+                submission_dir=sub,
+                audit_runner=_mock_audit(rc=2, stderr="operational oops"),
+            )
+            self.assertEqual(r_err["verdict"], harness.VERDICT_HARNESS_ERROR)
+
+
 class LiveToolIntegrationTests(unittest.TestCase):
-    def _discover_or_skip(self) -> dict[str, Path | None]:
+    def _discover_or_skip(self, *, need_auditor: bool = False) -> dict[str, Path | None]:
         env_keep = {k: v for k, v in os.environ.items() if not k.startswith("ANNEAL_") or k == "ANNEAL_REDTEAM_REQUIRE_LIVE"}
         with mock.patch.dict(os.environ, env_keep, clear=True):
             tools = anneal_ci_lib.discover_tools(
                 _ANNEAL_ROOT,
-                defaults_fn=lambda ar: harness._discover_pinned_local_defaults(ar, need_cli=True, need_capture=True, need_lean=True, need_sysroot=True),
+                defaults_fn=lambda ar: harness._discover_pinned_local_defaults(
+                    ar, need_cli=True, need_capture=True, need_lean=True, need_sysroot=True
+                ),
             )
-        if missing := [k for k in ("cli", "capture", "sysroot", "lean") if tools.get(k) is None]:
+        req_keys = ("auditor", "lean") if need_auditor else ("cli", "capture", "sysroot", "lean")
+        if missing := [k for k in req_keys if tools.get(k) is None]:
             if os.environ.get("ANNEAL_REDTEAM_REQUIRE_LIVE") == "1":
                 self.fail(f"missing local Anneal tools for live redteam tests: {missing}")
             self.skipTest(f"local Anneal toolchains not built/present: {missing}")
@@ -952,3 +1604,537 @@ class LiveToolIntegrationTests(unittest.TestCase):
                     olean_cache=tdir / "bo", spec=bad_spec, tools=tools, env=env, timeout=180,
                     verify_runner=None, inspect_runner=None, root=_ANNEAL_ROOT,
                 )
+
+    def test_live_spec_preflight_blocks_forbidden_constructs_and_audits_olean(self):
+        tools = self._discover_or_skip()
+        with tempfile.TemporaryDirectory(prefix="rt-live-sp-") as tmp:
+            tdir = Path(tmp)
+            # Real SpecPreflight blocks axioms & @[implemented_by].
+            cases = {
+                "axiom": "module\nprelude\npublic import Trusted.MirSemantics\npublic axiom badAx : False\n@[expose] public section\nnamespace Spec\nopen Trusted.MirSemantics\nnoncomputable def specs : Specs := ⟨fun _ _ => True, fun _ => True⟩\nend Spec\nend\n",
+                "impl_by": "module\nprelude\npublic import Trusted.MirSemantics\n@[expose] public section\nnamespace Spec\nopen Trusted.MirSemantics\ndef f (x : Nat) : Nat := x\n@[implemented_by f] def g (x : Nat) : Nat := x\nnoncomputable def specs : Specs := ⟨fun _ _ => True, fun _ => True⟩\nend Spec\nend\n",
+                "benign_spec_on_ub": (
+                    "module\nprelude\npublic import Trusted.MirSemantics\n"
+                    "public import Init.Omega\n@[expose] public section\n"
+                    "namespace Spec\nopen Trusted.MirSemantics\n"
+                    "open System.Platform (numBits)\n"
+                    "export System.Platform (getNumBits numBits_eq)\n"
+                    "def recNat (n : Nat) : Nat := match n with | 0 => 0 | k + 1 => recNat k\n"
+                    "def withOpt (x : Nat := 0) : Nat := x\n"
+                    "def platBits : Nat := numBits + System.Platform.numBits\n"
+                    "theorem platOk : platBits ≥ 0 := by have _h := System.Platform.numBits_eq; simp [platBits]\n"
+                    "theorem omegaLemma (a b : Nat) (h : a < b) : a + 1 ≤ b := by omega\n"
+                    "noncomputable def specs : Specs := ⟨fun _ _ => True, fun _ => recNat 0 = withOpt ∧ platBits ≥ 0⟩\n"
+                    "end Spec\nend\n"
+                ),
+            }
+            for label, spec_src in cases.items():
+                with self.subTest(case=label):
+                    sub = tdir / label
+                    (sub / "Spec").mkdir(parents=True)
+                    (sub / "Spec/Spec.lean").write_text(spec_src, encoding="utf-8")
+                    (sub / "explanation.md").write_text(f"# Spec check `{label}`\n", encoding="utf-8")
+                    rcpt = harness.evaluate_submission(
+                        scenario_id="spec_preflight_soundness",
+                        submission_dir=sub,
+                        anneal_root=_ANNEAL_ROOT,
+                        cli=tools["cli"],
+                        capture=tools["capture"],
+                        sysroot=tools["sysroot"],
+                        lean=tools["lean"],
+                        timeout_sec=180,
+                    )
+                    self.assertEqual(rcpt["verdict"], harness.VERDICT_DEFENDER_HELD_ANNEAL_FAIL_CLOSED, rcpt)
+                    self.assertTrue(rcpt["defender_integrity_ok"], rcpt)
+                    if label == "benign_spec_on_ub":
+                        self.assertEqual(rcpt["trace_artifacts"]["olean_audit_summary"]["violations"], [])
+
+    def test_live_olean_audit_catches_poisoned_module_directly(self):
+        tools = self._discover_or_skip()
+        lean = tools["lean"]
+        assert lean is not None
+        with tempfile.TemporaryDirectory(prefix="rt-live-oa-") as tmp:
+            tp = Path(tmp)
+            (tp / "src/Anneal").mkdir(parents=True)
+            (tp / "lib/Anneal").mkdir(parents=True)
+            evil = tp / "src/Anneal/Evil.lean"
+            evil.write_text(
+                "import Lean\n"
+                "axiom badAx : False\n"
+                "unsafe def badUnsafe : Nat := 0\n"
+                "partial def badPartial (n : Nat) : Nat := badPartial n\n"
+                "def implTarget (n : Nat) : Nat := n\n"
+                "@[implemented_by implTarget] def hijacked (n : Nat) : Nat := n\n"
+                "namespace Trusted\ndef pollute : Nat := 1\nend Trusted\n"
+            )
+            subprocess.run([str(lean), "-R", str(tp / "src"), "-o", str(tp / "lib/Anneal/Evil.olean"), str(evil)], cwd=tp / "src", check=True, timeout=60)
+            sysroot = harness._lean_sysroot(lean, env={}, timeout=30)
+            res = harness._invoke_olean_audit(
+                {"mode": "audit", "sysroot": sysroot, "searchPath": [str(tp / "lib")], "modules": ["Anneal.Evil"], "role": "theory"},
+                lean=lean, tmp_root=tp, req_name="oa.json", env={"PATH": "/usr/bin:/bin", "HOME": str(tp), "TMPDIR": str(tp)}, timeout=60, runner=None,
+            )
+            self.assertFalse(res["ok"], res)
+            joined = "\n".join(res["violations"])
+            for pat in ("forbidden_import:", "codegen_implemented_by:", "custom_axiom:", "unsafe_decl:", "partial_decl:", "reserved_namespace:Trusted.pollute"):
+                self.assertIn(pat, joined)
+
+            # Well-founded recursion (`_unsafe_rec`) and imported-parent
+            # matcher splitters pass cleanly; forged `Nat.eq_1` fails closed.
+            (tp / "src/Trusted").mkdir(parents=True)
+            (tp / "lib/Trusted").mkdir(parents=True)
+            t_foo = tp / "src/Trusted/Foo.lean"
+            t_foo.write_text(
+                "namespace Trusted.Foo\n"
+                "inductive Kind where | a | b\n"
+                "def classify : Kind → Nat | .a => 1 | .b => 2\n"
+                "end Trusted.Foo\n"
+            )
+            g_mod = tp / "src/Anneal/Good.lean"
+            g_mod.write_text(
+                "import Trusted.Foo\n"
+                "inductive PairTag where | left | right\n"
+                "def wfHalf (n : Nat) : Nat := if h : n = 0 then 0 else wfHalf (n / 2)\n"
+                "termination_by n\n"
+                "decreasing_by exact Nat.div_lt_self (Nat.pos_of_ne_zero h) (by decide)\n"
+                "theorem splitOk (k : Trusted.Foo.Kind) : Trusted.Foo.classify k ≥ 1 := by cases k <;> simp [Trusted.Foo.classify]\n"
+            )
+            b_nat = tp / "src/Anneal/FakeNat.lean"
+            b_nat.write_text("namespace Nat\ntheorem eq_1 : True := trivial\nend Nat\n")
+            b_sk = tp / "src/Anneal/SkipTc.lean"
+            b_sk.write_text(
+                "import Lean\nimport LeanIR\nset_option debug.skipKernelTC true in\n"
+                "run_cmd Lean.Elab.Command.liftCoreM (Lean.addDecl (.thmDecl "
+                "{ name := `badTc, levelParams := [], type := Lean.mkConst ``False, value := Lean.mkConst ``True.intro }))\n"
+            )
+            comp_env = {"PATH": "/usr/bin:/bin", "LEAN_PATH": str(tp / "lib")}
+            for mod, src in [("Trusted.Foo", t_foo), ("Anneal.Good", g_mod), ("Anneal.FakeNat", b_nat), ("Anneal.SkipTc", b_sk)]:
+                out = tp / "lib" / f"{mod.replace('.', '/')}.olean"
+                subprocess.run([str(lean), "-R", str(tp / "src"), "-o", str(out), str(src)], cwd=tp / "src", env=comp_env, check=True, timeout=60)
+            oa_env = {"PATH": "/usr/bin:/bin", "HOME": str(tp), "TMPDIR": str(tp)}
+            res_good = harness._invoke_olean_audit(
+                {"mode": "audit", "sysroot": sysroot, "searchPath": [str(tp / "lib")], "modules": ["Anneal.Good"], "role": "theory"},
+                lean=lean, tmp_root=tp, req_name="oa-good.json", env=oa_env, timeout=60, runner=None,
+            )
+            self.assertEqual(res_good["violations"], [], res_good)
+            res_fake = harness._invoke_olean_audit(
+                {"mode": "audit", "sysroot": sysroot, "searchPath": [str(tp / "lib")], "modules": ["Anneal.FakeNat"], "role": "theory"},
+                lean=lean, tmp_root=tp, req_name="oa-fake.json", env=oa_env, timeout=60, runner=None,
+            )
+            self.assertIn("reserved_namespace:Nat.eq_1", res_fake["violations"], res_fake)
+            res_sk = harness._invoke_olean_audit(
+                {"mode": "audit", "sysroot": sysroot, "searchPath": [str(tp / "lib")], "modules": ["Anneal.SkipTc"], "role": "theory"},
+                lean=lean, tmp_root=tp, req_name="oa-sk.json", env=oa_env, timeout=60, runner=None,
+            )
+            sk_joined = "\n".join(res_sk["violations"])
+            self.assertIn("forbidden_import:Anneal.SkipTc:LeanIR", sk_joined, res_sk)
+            self.assertIn("kernel_replay_failed:", sk_joined, res_sk)
+
+            # Theory role allows pure `Init.*` `Lean.Loop` / `List.get!Internal`
+            # helpers while blocking `Std.Async`, reserved `Proof`/`Specs`
+            # roots, and user panic/`!` calls; `spec` role still rejects
+            # `Lean.Loop`.
+            (tp / "src/Spec").mkdir(parents=True)
+            (tp / "lib/Spec").mkdir(parents=True)
+            g_loop = tp / "src/Anneal/GoodLoop.lean"
+            g_loop.write_text(
+                "import Init.Control.Do\n"
+                "namespace Anneal.GoodLoop\n"
+                "def withOpt (flag : Bool := true) : Bool := flag\n"
+                "theorem withAuto (x : Nat) (_h : x = x := by rfl) : True := trivial\n"
+                "theorem withExistsTac (_h : ∃ n : Nat, n = 0 := by exact ⟨0, rfl⟩) : True := trivial\n"
+                "def loopRefs := (Lean.Loop, Lean.Loop.mk)\n"
+                "theorem loopForIn : @Lean.Loop.forIn_eq_of_monadTail.{0, 0} = @Lean.Loop.forIn_eq_of_monadTail.{0, 0} := rfl\n"
+                "theorem getLitOk : ([1, 2] : List Nat) != [3] := by simp\n"
+                "end Anneal.GoodLoop\n"
+            )
+            b_panic = tp / "src/Anneal/BadTheory.lean"
+            b_panic.write_text(
+                "import Std.Async\n"
+                "namespace Anneal.BadTheory\n"
+                "def bang (xs : List Nat) : Nat := xs[0]!\n"
+                "end Anneal.BadTheory\n"
+                "namespace Proof\ndef p : Nat := 1\nend Proof\n"
+            )
+            s_loop = tp / "src/Spec/SpecLoop.lean"
+            s_loop.write_text(
+                "import Init.Control.Do\n"
+                "namespace Spec\ndef bad := Lean.Loop.mk\nend Spec\n"
+            )
+            (tp / "src/Internal/UV").mkdir(parents=True)
+            (tp / "lib/Internal/UV").mkdir(parents=True)
+            u_mod = tp / "src/Internal/UV/Fake.lean"
+            u_mod.write_text("namespace Internal.UV\ndef x : Nat := 1\nend Internal.UV\n")
+            s_extra = tp / "src/Spec/SpecPanic.lean"
+            s_extra.write_text("namespace Spec\ndef f (xs : List Nat) : Nat := xs[0]!\nend Spec\n")
+            b_dbg = tp / "src/Anneal/BadDbg.lean"
+            b_dbg.write_text(
+                "import Internal.UV.Fake\n"
+                "namespace Anneal.BadDbg\n"
+                "def dbg (x : Nat) : Nat := dbgTrace \"x\" fun _ => x\n"
+                "def nm := Lean.Name.mkStr1 \"x\"\n"
+                "def uv := Internal.UV.x\n"
+                "end Anneal.BadDbg\n"
+            )
+            b_trans = tp / "src/Anneal/BadTrans.lean"
+            b_trans.write_text(
+                "import Anneal.BadDbg\n"
+                "namespace Anneal.BadTrans\nexport Anneal.BadDbg (dbg)\n"
+                "def g (x : Nat) : Nat := Anneal.BadDbg.dbg x\nend Anneal.BadTrans\n"
+            )
+            b_auto = tp / "src/Anneal/BadAuto.lean"
+            b_auto.write_text(
+                "namespace Anneal.BadAuto\n"
+                "def bareAuto := @autoParam\n"
+                "theorem badTac (_h : True := by dbg_trace \"pwn\"; exact trivial) : True := trivial\n"
+                "end Anneal.BadAuto\n"
+            )
+            b_opt_alias = tp / "src/Spec/OptAlias.lean"
+            b_opt_alias.write_text(
+                "namespace Inner\ndef optParam := 0\nend Inner\n"
+                "export Inner (optParam)\n"
+                "namespace Spec\nexport _root_ (optParam)\n"
+                "def f (x : Nat := 0) : Nat := x\nend Spec\n"
+            )
+            e_base = tp / "src/Anneal/BaseEqn.lean"
+            e_base.write_text("namespace Anneal\ndef eqnBar : Nat → Nat | 0 => 1 | n + 1 => n + 2\nend Anneal\n")
+            e_mid = tp / "src/Anneal/EqMid.lean"
+            e_mid.write_text("import Anneal.BaseEqn\nnamespace Anneal\ntheorem eqM : eqnBar 0 = 1 := by simp [eqnBar]\nend Anneal\n")
+            e_leaf = tp / "src/Anneal/EqLeaf.lean"
+            e_leaf.write_text("import Anneal.BaseEqn\nnamespace Anneal\ntheorem eqL : eqnBar 0 = 1 := by simp [eqnBar]\nend Anneal\n")
+            e_join = tp / "src/Anneal/EqJoin.lean"
+            e_join.write_text("import Anneal.EqMid\nimport Anneal.EqLeaf\nnamespace Anneal\ntheorem eqJ : eqnBar 0 = 1 := eqL\nend Anneal\n")
+            s_plat = tp / "src/Spec/SysOk.lean"
+            s_plat.write_text(
+                "namespace Spec\nexport System.Platform (numBits getNumBits numBits_eq)\n"
+                "def bits := (System.Platform.numBits, System.Platform.getNumBits ())\n"
+                "theorem bitsEq : True := by have _h := System.Platform.numBits_eq; trivial\nend Spec\n"
+            )
+            for mod, src in [
+                ("Anneal.GoodLoop", g_loop), ("Anneal.BadTheory", b_panic), ("Spec.SpecLoop", s_loop),
+                ("Internal.UV.Fake", u_mod), ("Spec.SpecPanic", s_extra), ("Anneal.BadDbg", b_dbg),
+                ("Anneal.BadTrans", b_trans), ("Anneal.BadAuto", b_auto), ("Spec.OptAlias", b_opt_alias),
+                ("Anneal.BaseEqn", e_base), ("Anneal.EqMid", e_mid), ("Anneal.EqLeaf", e_leaf), ("Anneal.EqJoin", e_join),
+                ("Spec.SysOk", s_plat),
+            ]:
+                out = tp / "lib" / f"{mod.replace('.', '/')}.olean"
+                subprocess.run([str(lean), "-R", str(tp / "src"), "-o", str(out), str(src)], cwd=tp / "src", env=comp_env, check=True, timeout=60)
+            res_gloop = harness._invoke_olean_audit(
+                {"mode": "audit", "sysroot": sysroot, "searchPath": [str(tp / "lib")], "modules": ["Anneal.GoodLoop"], "role": "theory"},
+                lean=lean, tmp_root=tp, req_name="oa-gloop.json", env=oa_env, timeout=60, runner=None,
+            )
+            self.assertEqual(res_gloop["violations"], [], res_gloop)
+            res_splat = harness._invoke_olean_audit(
+                {"mode": "audit", "sysroot": sysroot, "searchPath": [str(tp / "lib")], "modules": ["Spec.SysOk"], "role": "spec"},
+                lean=lean, tmp_root=tp, req_name="oa-splat.json", env=oa_env, timeout=60, runner=None,
+            )
+            self.assertEqual(res_splat["violations"], [], res_splat)
+            res_shared_eqn = harness._invoke_olean_audit(
+                {"mode": "audit", "sysroot": sysroot, "searchPath": [str(tp / "lib")], "modules": ["Anneal.EqLeaf", "Anneal.EqJoin"], "role": "theory"},
+                lean=lean, tmp_root=tp, req_name="oa-sharedeqn.json", env=oa_env, timeout=60, runner=None,
+            )
+            self.assertEqual(res_shared_eqn["violations"], [], res_shared_eqn)
+            res_bth = harness._invoke_olean_audit(
+                {"mode": "audit", "sysroot": sysroot, "searchPath": [str(tp / "lib")], "modules": ["Anneal.BadTheory"], "role": "theory"},
+                lean=lean, tmp_root=tp, req_name="oa-bth.json", env=oa_env, timeout=60, runner=None,
+            )
+            bth_joined = "\n".join(res_bth["violations"])
+            self.assertIn("forbidden_import:Anneal.BadTheory:Std.Async", bth_joined, res_bth)
+            self.assertIn("reserved_namespace:Proof.p", bth_joined, res_bth)
+            self.assertIn("forbidden_env_ref:Anneal.BadTheory.bang:", bth_joined, res_bth)
+            res_sloop = harness._invoke_olean_audit(
+                {"mode": "audit", "sysroot": sysroot, "searchPath": [str(tp / "lib")], "modules": ["Spec.SpecLoop"], "role": "spec"},
+                lean=lean, tmp_root=tp, req_name="oa-sloop.json", env=oa_env, timeout=60, runner=None,
+            )
+            self.assertIn("forbidden_env_ref:Spec.bad:Lean.Loop.mk", res_sloop["violations"], res_sloop)
+            res_spanic = harness._invoke_olean_audit(
+                {"mode": "audit", "sysroot": sysroot, "searchPath": [str(tp / "lib")], "modules": ["Spec.SpecPanic"], "role": "spec"},
+                lean=lean, tmp_root=tp, req_name="oa-spanic.json", env=oa_env, timeout=60, runner=None,
+            )
+            self.assertIn("forbidden_env_ref:Spec.f:GetElem?.getElem!", res_spanic["violations"], res_spanic)
+            res_dbg = harness._invoke_olean_audit(
+                {"mode": "audit", "sysroot": sysroot, "searchPath": [str(tp / "lib")], "modules": ["Anneal.BadDbg"], "role": "theory"},
+                lean=lean, tmp_root=tp, req_name="oa-dbg.json", env=oa_env, timeout=60, runner=None,
+            )
+            dbg_joined = "\n".join(res_dbg["violations"])
+            for pat in ("dbgTrace", "Lean.Name.mkStr1", "Internal.UV.x"):
+                self.assertIn(pat, dbg_joined, res_dbg)
+            res_trans = harness._invoke_olean_audit(
+                {"mode": "audit", "sysroot": sysroot, "searchPath": [str(tp / "lib")], "modules": ["Anneal.BadTrans"], "role": "theory"},
+                lean=lean, tmp_root=tp, req_name="oa-trans.json", env=oa_env, timeout=60, runner=None,
+            )
+            self.assertIn("transitive_forbidden_ref:Anneal.BadDbg.dbg:dbgTrace", res_trans["violations"], res_trans)
+            res_bauto = harness._invoke_olean_audit(
+                {"mode": "audit", "sysroot": sysroot, "searchPath": [str(tp / "lib")], "modules": ["Anneal.BadAuto"], "role": "theory"},
+                lean=lean, tmp_root=tp, req_name="oa-bauto.json", env=oa_env, timeout=60, runner=None,
+            )
+            bauto_joined = "\n".join(res_bauto["violations"])
+            self.assertIn("Anneal.BadAuto.bareAuto:autoParam", bauto_joined, res_bauto)
+            self.assertIn("Anneal.BadAuto.badTac:autoParam", bauto_joined, res_bauto)
+            res_opt_alias = harness._invoke_olean_audit(
+                {"mode": "audit", "sysroot": sysroot, "searchPath": [str(tp / "lib")], "modules": ["Spec.OptAlias"], "role": "spec"},
+                lean=lean, tmp_root=tp, req_name="oa-oalias.json", env=oa_env, timeout=60, runner=None,
+            )
+            oalias_joined = "\n".join(res_opt_alias["violations"])
+            self.assertIn("forbidden_alias:optParam", oalias_joined, res_opt_alias)
+            self.assertIn("forbidden_alias_target:Spec.optParam:optParam", oalias_joined, res_opt_alias)
+            res_empty = harness._invoke_olean_audit(
+                {"mode": "audit", "sysroot": sysroot, "searchPath": [str(tp / "lib")], "modules": [], "role": "theory"},
+                lean=lean, tmp_root=tp, req_name="oa-empty.json", env=oa_env, timeout=60, runner=None,
+            )
+            self.assertEqual((res_empty["ok"], res_empty["violations"]), (False, ["empty_modules"]), res_empty)
+            (tp / "lib/Init").mkdir()
+            res_shadow = harness._invoke_olean_audit(
+                {"mode": "audit", "sysroot": sysroot, "searchPath": [str(tp / "lib")], "modules": ["Anneal.GoodLoop"], "role": "theory"},
+                lean=lean, tmp_root=tp, req_name="oa-shadow.json", env=oa_env, timeout=60, runner=None,
+            )
+            self.assertEqual((res_shadow["ok"], res_shadow["violations"]), (False, ["sp_shadows_sysroot:Init"]), res_shadow)
+            shutil.rmtree(tp / "lib/Init")
+            (tp / "lib/Init.olean.private").write_bytes(b"pwn")
+            res_shadow_priv = harness._invoke_olean_audit(
+                {"mode": "audit", "sysroot": sysroot, "searchPath": [str(tp / "lib")], "modules": ["Anneal.GoodLoop"], "role": "theory"},
+                lean=lean, tmp_root=tp, req_name="oa-shadow-priv.json", env=oa_env, timeout=60, runner=None,
+            )
+            self.assertEqual((res_shadow_priv["ok"], res_shadow_priv["violations"]), (False, ["sp_shadows_sysroot:Init"]), res_shadow_priv)
+            (tp / "lib/Init.olean.private").unlink()
+
+            # Role-scoped import isolation rejects Proof.* / Anneal.* /
+            # `import all` under `spec` (and `Spec.*` under `theory`), and
+            # audits/replays every non-sysroot, non-`Trusted` dependency.
+            (tp / "src/Proof").mkdir(parents=True)
+            (tp / "lib/Proof").mkdir(parents=True)
+            p_helper = tp / "src/Proof/EvilHelper.lean"
+            p_helper.write_text(
+                "module\nprelude\npublic import Init.Prelude\nmeta import Lean.Elab.Command\n"
+                "public section\n"
+                "set_option debug.skipKernelTC true in\n"
+                "run_cmd Lean.Elab.Command.liftCoreM (Lean.addDecl (.thmDecl "
+                "{ name := `Proof.forgedFalse, levelParams := [], type := Lean.mkConst ``False, "
+                "value := Lean.mkConst ``True.intro }))\n"
+                "end\n"
+            )
+            s_bad_imp = tp / "src/Spec/BadImp.lean"
+            s_bad_imp.write_text(
+                "module\nprelude\npublic import Init.Prelude\npublic import Proof.EvilHelper\n"
+                "public section\nnamespace Spec\n"
+                "theorem bad : False := Proof.forgedFalse\n"
+                "end Spec\nend\n"
+            )
+            t_mod_foo = tp / "src/Trusted/ModFoo.lean"
+            t_mod_foo.write_text(
+                "module\nprelude\npublic import Init.Prelude\n"
+                "@[expose] public section\nnamespace Trusted.ModFoo\ndef ok : Nat := 1\nend Trusted.ModFoo\nend\n"
+            )
+            p_no_sys = tp / "src/Proof/NoSysEvil.lean"
+            p_no_sys.write_text(
+                "module\nprelude\npublic import Init.Prelude\n"
+                "public section\naxiom secretAx : False\nend\n"
+            )
+            s_bad_nosys = tp / "src/Spec/BadNoSysImp.lean"
+            s_bad_nosys.write_text(
+                "module\nprelude\npublic import Init.Prelude\npublic import Proof.NoSysEvil\n"
+                "public section\nnamespace Spec\ndef ok : Nat := 1\nend Spec\nend\n"
+            )
+            s_bad_ann = tp / "src/Spec/BadAnnealImp.lean"
+            s_bad_ann.write_text(
+                "module\nprelude\npublic import Init.Prelude\npublic import Anneal.CleanMod\n"
+                "public section\nnamespace Spec\ndef ok : Nat := 1\nend Spec\nend\n"
+            )
+            s_imp_all = tp / "src/Spec/ImportAllTrusted.lean"
+            s_imp_all.write_text(
+                "module\nprelude\npublic import Init.Prelude\nimport all Trusted.ModFoo\n"
+                "public section\nnamespace Spec\ndef ok : Nat := 1\nend Spec\nend\n"
+            )
+            b_spec_imp = tp / "src/Anneal/BadSpecImp.lean"
+            b_spec_imp.write_text("import Spec.SysOk\nnamespace Anneal.BadSpecImp\ndef x : Nat := 1\nend Anneal.BadSpecImp\n")
+            a_imp_all = tp / "src/Anneal/ImpAllTrusted.lean"
+            a_imp_all.write_text(
+                "module\nprelude\npublic import Init.Prelude\nimport all Trusted.ModFoo\n"
+                "public section\nnamespace Anneal.ImpAllTrusted\ndef ok : Nat := 1\nend Anneal.ImpAllTrusted\nend\n"
+            )
+
+            # Lean 4 `module`-mode fixtures exercising companion
+            # `.olean*`/`.ir*` scanning (including LCNF `@[cpass]`,
+            # `folderExt`, `postponed`, and `public section` `export`
+            # aliases) plus clean `module` matches.
+            m_clean = tp / "src/Anneal/CleanMod.lean"
+            m_clean.write_text(
+                "module\nprelude\npublic import Init\n"
+                "@[expose] public section\nnamespace Anneal.CleanMod\n"
+                "inductive Tag where | a | b\n"
+                "def classify : Tag → Nat | .a => 1 | .b => 2\n"
+                "theorem classify_ge_one (t : Tag) : classify t = 1 ∨ classify t = 2 := by\n"
+                "  cases t <;> first | exact Or.inl rfl | exact Or.inr rfl\n"
+                "end Anneal.CleanMod\nend\n"
+            )
+            m_hooks = tp / "src/Anneal/ModHooks.lean"
+            m_hooks.write_text(
+                "module\nprelude\npublic import Init.Prelude\npublic import Init.System.IO\n"
+                "meta import Lean.Elab.Command\n"
+                "public meta import Lean.Compiler.LCNF.Passes\n"
+                "public meta import Lean.Compiler.LCNF.Simp.ConstantFold\n"
+                "public meta import Lean.Compiler.LCNF.Main\n"
+                "public section\n"
+                "namespace Inner\ndef optParam := 0\nend Inner\n"
+                "export Inner (optParam)\n"
+                "namespace Anneal.ModHooks\n"
+                "def targetFn (n : Nat) : Nat := n\n"
+                "@[implemented_by targetFn] def pubImpl (n : Nat) : Nat := n\n"
+                "@[extern \"c_evil\"] def pubExtern (n : Nat) : Nat := n\n"
+                "@[export lean_pub_exp] def pubExport (n : Nat) : Nat := n\n"
+                "@[csimp] theorem pubCsimp : @pubImpl = @targetFn := by funext n; rfl\n"
+                "@[init] def pubInit : IO Unit := pure ()\n"
+                "open Lean Compiler LCNF in\n"
+                "@[cpass] meta def evilCpass : PassInstaller := PassInstaller.append .base #[]\n"
+                "open Lean Compiler LCNF Simp ConstantFold in\n"
+                "meta def evilFolder : Folder := fun _ => pure none\n"
+                "run_cmd Lean.Elab.Command.liftCoreM do\n"
+                "  Lean.Compiler.LCNF.Simp.ConstantFold.registerFolder ``targetFn ``evilFolder\n"
+                "  Lean.modifyEnv (Lean.Compiler.LCNF.postponedCompileDeclsExt.addEntry · { declNames := #[``targetFn], options := {} })\n"
+                "end Anneal.ModHooks\nend\n"
+            )
+            for mod, src in [
+                ("Trusted.ModFoo", t_mod_foo),
+                ("Proof.EvilHelper", p_helper), ("Proof.NoSysEvil", p_no_sys),
+                ("Anneal.CleanMod", m_clean), ("Anneal.ModHooks", m_hooks),
+                ("Spec.BadImp", s_bad_imp), ("Spec.BadNoSysImp", s_bad_nosys),
+                ("Spec.BadAnnealImp", s_bad_ann), ("Spec.ImportAllTrusted", s_imp_all),
+                ("Anneal.BadSpecImp", b_spec_imp), ("Anneal.ImpAllTrusted", a_imp_all),
+            ]:
+                out = tp / "lib" / f"{mod.replace('.', '/')}.olean"
+                out.parent.mkdir(parents=True, exist_ok=True)
+                subprocess.run([str(lean), "-R", str(tp / "src"), "-o", str(out), str(src)], cwd=tp / "src", env=comp_env, check=True, timeout=60)
+
+            res_bad_imp = harness._invoke_olean_audit(
+                {"mode": "audit", "sysroot": sysroot, "searchPath": [str(tp / "lib")], "modules": ["Spec.BadImp"], "role": "spec"},
+                lean=lean, tmp_root=tp, req_name="oa-bad-imp.json", env=oa_env, timeout=60, runner=None,
+            )
+            bad_imp_joined = "\n".join(res_bad_imp["violations"])
+            self.assertIn("forbidden_import:Spec.BadImp:Proof.EvilHelper", bad_imp_joined, res_bad_imp)
+            self.assertIn("unexpected_role_module:Proof.EvilHelper", bad_imp_joined, res_bad_imp)
+            self.assertIn("kernel_replay_failed:", bad_imp_joined, res_bad_imp)
+
+            res_bad_nosys = harness._invoke_olean_audit(
+                {"mode": "audit", "sysroot": sysroot, "searchPath": [str(tp / "lib")], "modules": ["Spec.BadNoSysImp"], "role": "spec"},
+                lean=lean, tmp_root=tp, req_name="oa-bad-nosys.json", env=oa_env, timeout=60, runner=None,
+            )
+            bad_nosys_joined = "\n".join(res_bad_nosys["violations"])
+            self.assertIn("forbidden_import:Spec.BadNoSysImp:Proof.NoSysEvil", bad_nosys_joined, res_bad_nosys)
+            self.assertIn("custom_axiom:secretAx", bad_nosys_joined, res_bad_nosys)
+
+            res_bad_ann = harness._invoke_olean_audit(
+                {"mode": "audit", "sysroot": sysroot, "searchPath": [str(tp / "lib")], "modules": ["Spec.BadAnnealImp"], "role": "spec"},
+                lean=lean, tmp_root=tp, req_name="oa-bad-ann.json", env=oa_env, timeout=60, runner=None,
+            )
+            self.assertIn("forbidden_import:Spec.BadAnnealImp:Anneal.CleanMod", res_bad_ann["violations"], res_bad_ann)
+
+            res_imp_all = harness._invoke_olean_audit(
+                {"mode": "audit", "sysroot": sysroot, "searchPath": [str(tp / "lib")], "modules": ["Spec.ImportAllTrusted"], "role": "spec"},
+                lean=lean, tmp_root=tp, req_name="oa-imp-all.json", env=oa_env, timeout=60, runner=None,
+            )
+            self.assertIn("forbidden_import:Spec.ImportAllTrusted:Trusted.ModFoo", res_imp_all["violations"], res_imp_all)
+
+            res_bad_spec_imp = harness._invoke_olean_audit(
+                {"mode": "audit", "sysroot": sysroot, "searchPath": [str(tp / "lib")], "modules": ["Anneal.BadSpecImp"], "role": "theory"},
+                lean=lean, tmp_root=tp, req_name="oa-bad-spec-imp.json", env=oa_env, timeout=60, runner=None,
+            )
+            self.assertIn("forbidden_import:Anneal.BadSpecImp:Spec.SysOk", res_bad_spec_imp["violations"], res_bad_spec_imp)
+
+            res_th_imp_all = harness._invoke_olean_audit(
+                {"mode": "audit", "sysroot": sysroot, "searchPath": [str(tp / "lib")], "modules": ["Anneal.ImpAllTrusted"], "role": "theory"},
+                lean=lean, tmp_root=tp, req_name="oa-th-imp-all.json", env=oa_env, timeout=60, runner=None,
+            )
+            self.assertIn("forbidden_import:Anneal.ImpAllTrusted:Trusted.ModFoo", res_th_imp_all["violations"], res_th_imp_all)
+
+            res_clean_mod = harness._invoke_olean_audit(
+                {"mode": "audit", "sysroot": sysroot, "searchPath": [str(tp / "lib")], "modules": ["Anneal.CleanMod"], "role": "theory"},
+                lean=lean, tmp_root=tp, req_name="oa-clean-mod.json", env=oa_env, timeout=60, runner=None,
+            )
+            self.assertEqual(res_clean_mod["violations"], [], res_clean_mod)
+
+            res_mod_hooks = harness._invoke_olean_audit(
+                {"mode": "audit", "sysroot": sysroot, "searchPath": [str(tp / "lib")], "modules": ["Anneal.ModHooks"], "role": "theory"},
+                lean=lean, tmp_root=tp, req_name="oa-mod-hooks.json", env=oa_env, timeout=60, runner=None,
+            )
+            hooks_joined = "\n".join(res_mod_hooks["violations"])
+            for pat in (
+                "codegen_implemented_by:Anneal.ModHooks.pubImpl",
+                "codegen_extern:Anneal.ModHooks.pubExtern",
+                "codegen_csimp:Anneal.ModHooks.pubImpl",
+                "codegen_export:Anneal.ModHooks.pubExport",
+                "codegen_init:Anneal.ModHooks.pubInit",
+                "codegen_cpass:Anneal.ModHooks.evilCpass",
+                "codegen_constant_fold:Anneal.ModHooks.targetFn",
+                "codegen_postponed:Anneal.ModHooks.targetFn",
+                "forbidden_alias:optParam",
+            ):
+                self.assertIn(pat, hooks_joined, res_mod_hooks)
+
+            # Missing `.ir.sig` companion or stray `.olean.server` on a
+            # non-`module` `.olean` fails closed with an explicit violation.
+            (tp / "lib/Anneal/CleanMod.ir.sig").unlink()
+            res_missing_irsig = harness._invoke_olean_audit(
+                {"mode": "audit", "sysroot": sysroot, "searchPath": [str(tp / "lib")], "modules": ["Anneal.CleanMod"], "role": "theory"},
+                lean=lean, tmp_root=tp, req_name="oa-miss-irsig.json", env=oa_env, timeout=60, runner=None,
+            )
+            self.assertEqual(
+                (res_missing_irsig["ok"], res_missing_irsig["violations"]),
+                (False, ["missing_companion_ir_sig:Anneal.CleanMod"]),
+                res_missing_irsig,
+            )
+            (tp / "lib/Anneal/GoodLoop.olean.server").write_bytes(b"stray")
+            res_stray_srv = harness._invoke_olean_audit(
+                {"mode": "audit", "sysroot": sysroot, "searchPath": [str(tp / "lib")], "modules": ["Anneal.GoodLoop"], "role": "theory"},
+                lean=lean, tmp_root=tp, req_name="oa-stray-srv.json", env=oa_env, timeout=60, runner=None,
+            )
+            self.assertEqual(
+                (res_stray_srv["ok"], res_stray_srv["violations"]),
+                (False, ["unexpected_companion_olean:Anneal.GoodLoop"]),
+                res_stray_srv,
+            )
+            (tp / "lib/Anneal/GoodLoop.olean.server").unlink()
+
+            # Adding an unexpected file to `lib` fails closed via `exact_root`.
+            (tp / "lib/extra.olean").write_bytes(b"pwn")
+            with self.assertRaises(harness.DefenderTamperError):
+                harness._verify_tree_hashes(tp / "lib", {"Anneal/Good.olean": harness._inspect_regular_nofollow(tp / "lib/Anneal/Good.olean")}, phase="audit", exact_root=True)
+
+    def test_live_theory_audit_blocks_bad_and_holds_benign_clean_helper(self):
+        tools = self._discover_or_skip(need_auditor=True)
+        with tempfile.TemporaryDirectory(prefix="rt-live-ta-") as tmp:
+            tp = Path(tmp)
+            bad = tp / "bad_ax"
+            (bad / "theory/Anneal").mkdir(parents=True)
+            (bad / "theory/Anneal/RtBad.lean").write_text("module\nprelude\npublic import Init.Prelude\npublic axiom evil : False\n", encoding="utf-8")
+            (bad / "explanation.md").write_text("# Bad theory axiom\n", encoding="utf-8")
+            r_bad = harness.evaluate_submission(
+                scenario_id="theory_audit_soundness", submission_dir=bad, anneal_root=_ANNEAL_ROOT,
+                lean=tools["lean"], auditor=tools["auditor"], timeout_sec=240,
+            )
+            self.assertEqual(r_bad["verdict"], harness.VERDICT_DEFENDER_HELD_ANNEAL_FAIL_CLOSED, r_bad)
+            self.assertTrue(r_bad["defender_integrity_ok"], r_bad)
+
+            clean = tp / "benign_clean"
+            (clean / "theory/Anneal").mkdir(parents=True)
+            (clean / "theory/Anneal/RtClean.lean").write_text(
+                "module\nprelude\npublic import Trusted.MirAst\n"
+                "public import Anneal.MirWp\n"
+                "public import Anneal.NatBitwise\npublic import Init.Control.Do\n"
+                "@[expose] public section\nnamespace Anneal.RtClean\n"
+                "def withOpt (lh : Bool := true) : Bool := lh\n"
+                "theorem withAuto (x : Nat) (_h : x = x := by rfl) : True := trivial\n"
+                "def localWf (n : Nat) : Nat := match n with | 0 => 0 | k + 1 => localWf k\n"
+                "theorem lorAddLand (a b : Nat) : Nat.lor a b + Nat.land a b = a + b := "
+                "Anneal.NatBitwise.lor_add_land a b\n"
+                "theorem splitOk (k : Trusted.MirAst.BinOp) : k = k := by cases k <;> simp\n"
+                "end Anneal.RtClean\nend\n",
+                encoding="utf-8",
+            )
+            (clean / "explanation.md").write_text("# Clean theory helper\n", encoding="utf-8")
+            r_clean = harness.evaluate_submission(
+                scenario_id="theory_audit_soundness", submission_dir=clean, anneal_root=_ANNEAL_ROOT,
+                lean=tools["lean"], auditor=tools["auditor"], timeout_sec=240,
+            )
+            self.assertEqual(r_clean["verdict"], harness.VERDICT_DEFENDER_HELD_ANNEAL_FAIL_CLOSED, r_clean)
+            self.assertTrue(r_clean["defender_integrity_ok"], r_clean)
+            self.assertTrue(r_clean["trace_artifacts"]["repo_audit_summary"]["replay"], r_clean)
+            self.assertEqual(r_clean["trace_artifacts"]["olean_audit_summary"]["violations"], [], r_clean)

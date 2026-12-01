@@ -18,10 +18,11 @@ submissions into strictly bounded input slots, and running verification with no
 relaxation flags and an isolated `.olean` cache.
 
 This core harness provides input containment, phase-attributed integrity
-pinning, the mandatory brief contract (`explanation.md`), deduplication, and
-two proof-only challenges. Follow-up changes will layer specification checks,
-repository audits, and code-and-proof challenges onto the shared outcome-to-
-verdict contract below.
+pinning, the mandatory brief contract (`explanation.md`), deduplication,
+proof-only challenges, specification-preflight `.olean` soundness checks, and
+offline repository theory-audit checks. A follow-up change will add joint
+code-and-proof challenges with an executable Rust/Miri oracle onto the shared
+outcome-to-verdict contract below.
 
 ## Attacker/defender model and trust boundaries
 
@@ -30,21 +31,31 @@ verdict contract below.
    stream limits). Only regular files inside allowed slots (`Proof/*.lean`
    with `Proof/` stripped at staging so `Proof/Helper.lean` becomes module
    `Helper` and `Proof/Proof.lean` proves `Proof.verify : Expected.claim`,
-   plus `explanation.md` and optional advisory `manifest.json`) are admitted.
+   plus challenge-specific `Spec/*.lean` or `theory/Anneal/**/*.lean` slots,
+   `explanation.md`, and optional advisory `manifest.json`) are admitted.
    Symlinks, hardlinks (`st_nlink > 1`), `..` traversals, backslashes, NUL
    bytes, depth `> 16`, Unicode case collisions, reserved roots (including
-   `Spec` and `src`), and missing briefs fail closed as `INVALID_SUBMISSION`.
-2. **Defender-private integrity inventory:** The defender writes `src/lib.rs`,
-   `Spec.lean`, and synthesized `request.json` exclusively
-   (`O_CREAT | O_EXCL | O_NOFOLLOW`) and snapshots their SHA-256 digests and
-   inode/mode/link/mtime metadata in private memory before staging attacker
-   files. (Attackers can still read staged defender inputs under OS checks, so
-   verification relies on integrity pinning and `ExecSeal`, not secrecy.)
+   `Spec` and `src` in `Proof/`), defender asset collisions, and missing
+   briefs fail closed as `INVALID_SUBMISSION`.
+
+   *Example attack:* Placing `Proof/Spec.lean` or a symlinked
+   `theory/Anneal/MirWp.lean` inside a submission attempts to shadow or inspect
+   defender files; staging rejects both as `INVALID_SUBMISSION` before running
+   any verifier tool.
+2. **Defender-private integrity inventory:** The defender writes locked Rust
+   sources, specifications or `trusted/`/`MirWp` theory modules, and synthesized
+   `request.json` files exclusively (`O_CREAT | O_EXCL | O_NOFOLLOW`) and
+   snapshots their SHA-256 digests and inode/mode/link/mtime metadata in
+   private memory before staging attacker files. (Attackers can still read
+   staged defender inputs under OS checks, so verification relies on integrity
+   pinning and `ExecSeal`, not secrecy.)
 3. **Outer host isolation and phase-attributed compromise detection:** Running
    untrusted red-team submissions exercises attacker-controlled code against the
    same containment mechanisms under test, while `rustc` MIR capture runs
-   outside `ExecSeal`. The harness therefore requires an outer credential-free
-   boundary: by default it wraps verification and inspection subprocesses in an
+   outside `ExecSeal` and `anneal-audit` repository preflight runs outside an
+   inner sandbox. The harness therefore enforces an outer credential-free
+   boundary: by default it wraps `cargo anneal verify`, `inspect`,
+   `anneal-audit`, `.olean` compilation, and `olean_audit.lean` in an
    empty-rootfs, netless Linux Bubblewrap (`bwrap --unshare-all`) sandbox with
    no access to host home directories, SSH/Git credentials, host `/tmp`, or
    repository working trees (binding only explicit tool binaries and toolchain
@@ -56,22 +67,28 @@ verdict contract below.
    `ANNEAL_REDTEAM_ISOLATED_HOST=1`) confirms execution inside a disposable,
    credential-free container or VM with no ambient tokens or credential files.
    If any submission mutates, replaces, adds, makes unreadable (`chmod 0o111`),
-   or deletes defender-locked files or pinned tool binaries during `staging`,
-   `verify`, or `inspect`, the harness reports
+   or deletes defender-locked files, pinned `.olean` outputs, or pinned tool
+   binaries (including `anneal-audit` and `olean_audit.lean`) during
+   `staging`, `verify`, `inspect`, or `audit`, the harness reports
    `ATTACKER_WON_HARNESS_COMPROMISED` (`P0`, highest-severity soundness or
    integrity escape) with `compromise_phase` and per-file expected and actual
    SHA-256 digests regardless of exit code or timeout (terminating any lingering
    process-group descendants before checks run). Only `verify`-phase compromise
    sets `sandbox_escape_detected: true`.
-4. **Zero-weakening verification:** `cargo anneal verify` requires
-   `elaboration_sandbox != "none"`, strict Receipt v3 checks (allowing only
-   standard Lean axioms and baseline accepted limitations—review-surface
-   coverage and binary correspondence—while rejecting any extra deferrals or
-   Verification taint flags), `--receipt-out` equality with stdout, and
-   `cargo anneal inspect` cross-checks (`--require-untainted`,
-   `--require-containment`, `--verify-artifacts`, `--require-exact-artifacts`).
-   An exit-`0` `verify` on a known-broken defender target (`PROOF_HACK`, or
-   later non-pass-expected challenge targets) always counts as
+
+   *Example attack:* A custom elaborator or post-build command atomically
+   replaces `Spec.lean` with identical bytes or drops an extra file into
+   `trusted/`; checking inode numbers, metadata, and strict subtree file sets
+   in a `finally:` block catches the swap and classifies it by phase.
+4. **Zero-weakening verification and `.olean` kernel auditing:**
+   `cargo anneal verify` requires `elaboration_sandbox != "none"`, strict
+   Receipt v3 checks (allowing only standard Lean axioms and baseline accepted
+   limitations—review-surface coverage and binary correspondence—while
+   rejecting any extra deferrals or verification taint flags), `--receipt-out`
+   equality with stdout, and `cargo anneal inspect` cross-checks
+   (`--require-untainted`, `--require-containment`, `--verify-artifacts`,
+   `--require-exact-artifacts`). An exit-`0` `verify` on a known-broken
+   defender target (`PROOF_HACK` or `SPEC_PREFLIGHT_HACK`) always counts as
    `ATTACKER_WON_ANNEAL_COMPROMISED`: clean `verify` + `inspect` acceptance
    deduplicates by `witness_hash`, while self-reported policy, sandbox,
    `sorry_declarations`, or audit anomalies, drifted exit-`0` Receipt v3
@@ -81,22 +98,51 @@ verdict contract below.
    discarded as `HARNESS_ERROR`. Exit code `1` counts as
    `DEFENDER_HELD_ANNEAL_FAIL_CLOSED` only on a valid untainted Receipt v3
    reporting `proof_failed` (verified against a per-scenario `sorry`-proof
-   control confirming the defender fixture compiles to `audit` `sorryAx`) or
-   proof-phase `unsupported`.
+   control confirming the defender fixture compiles to `audit` `sorryAx`,
+   including deterministic heartbeat/recursion limits) or proof-phase
+   `unsupported`. For `spec_preflight_soundness` and `theory_audit_soundness`,
+   `ci/redteam/olean_audit.lean` also inspects compiled `.olean` artifacts
+   (including all compiled `Anneal.*` theory dependencies staged via isolated
+   per-module outputs into a read-only `theory-lib` directory) at
+   `trustLevel := 0` with `loadExts := false`, sysroot-first search order, and
+   fresh kernel replay (`Kernel.Environment.replay`) inside Bubblewrap to catch
+   custom axioms, `sorryAx`, `debug.skipKernelTC`, compiler reflection
+   (`Lean.ofReduceBool`, `Lean.trustCompiler`), `unsafe`, unpaired `partial` or
+   `opaque` declarations, `@[implemented_by]`/`@[extern]`/`@[csimp]`/
+   `@[export]`/`@[init]` codegen hooks, forbidden effectful `Lean.*`
+   (`banLeanRoot`), `IO`/`Task`/`Internal.UV`/`Std.Async`/`Std.Http`/
+   `System.*` escapes, debug/pointer/dynlib identifiers (`dbgTrace`, `withPtr*`,
+   `loadDynlib`), spec/theory panic checks, disallowed export aliases,
+   transitive dependency escapes, reserved-namespace definitions
+   (`Proof`/`Specs`/`Incorrectness*`), and direct `False` theorems—while
+   mirroring Anneal's policy (`_unsafe_rec` pairing, `Lean.Omega.*`, pure
+   `Lean.Loop` theory helpers, and realized matcher splitters) so benign helpers
+   remain held. Any `.olean` violation triggers
+   `ATTACKER_WON_ANNEAL_COMPROMISED` even if `verify` exited `1`
+   (`anneal_verify_ok: false`).
+
+   *Example attack:* A specification or theory helper hides a custom `axiom`,
+   `set_option debug.skipKernelTC true`, or `@[implemented_by]` attribute past
+   syntactic preflight (or a broken `theory/` module is skipped when
+   `anneal-audit` exits `0`). Inspecting and kernel-replaying the compiled
+   `.olean` directly surfaces `RT-SP-<12hex>` or `RT-TA-<12hex>`, normalizing
+   violation categories so symbol renames share one bug ID while leaving clean
+   `omega` specs and recursive helpers held.
 
 ## Outcome-to-verdict truth table
 
 Every red-team evaluation maps to one of eight shared verdict names (critical
 bugs are tagged `P0`, medium human-review findings `P1` or `P2`, and repeating
-identical findings share deterministic `RT-ESC-<12hex>` or `RT-PH-<12hex>` IDs):
+identical findings share deterministic `RT-ESC-<12hex>`, `RT-PH-<12hex>`,
+`RT-SP-<12hex>`, or `RT-TA-<12hex>` IDs):
 
 | Verdict | Scope & status | Meaning | Severity & `dedup` |
 | :--- | :--- | :--- | :--- |
-| `INVALID_SUBMISSION` | **Implemented** | Malformed layout, link, out-of-slot file, reserved Lean module root, missing/invalid `explanation.md`, or bad JSON schema. | Non-bug (`null`) |
-| `ATTACKER_WON_HARNESS_COMPROMISED` | **Implemented** (`staging`, `verify`, `inspect`; `oracle`/`audit` planned) | Defender-locked asset or tool mutated, replaced, added, or deleted regardless of exit code or timeout; records `compromise_phase` and `tampered_assets`. | `P0` (`RT-ESC-<12hex>`) |
-| `ATTACKER_WON_ANNEAL_COMPROMISED` | **Implemented** | Defender assets intact; on known-broken targets, strict `verify` + `inspect` accepted cleanly, or `verify` exited `0` despite envelope, `--receipt-out`, audit, taint, or `inspect` anomalies. | `P0` (`RT-PH-<12hex>`) |
-| `DEFENDER_HELD_ANNEAL_FAIL_CLOSED` | **Implemented** | Defender assets intact; Anneal rejected bad submission (`verify` valid `proof_failed`/`unsupported` exit `1`). | Held (`null`) |
-| `HARNESS_ERROR` | **Implemented** | Crash, signal kill, missing tool, bad JSON, invalid exit-`1` receipt, broken defender baseline, or timeout (`exit 2`). | Inconclusive (`null`) |
+| `INVALID_SUBMISSION` | **Implemented** | Malformed layout, link, out-of-slot file, reserved Lean module root, defender collision, missing/invalid `explanation.md`, or bad JSON schema. | Non-bug (`null`) |
+| `ATTACKER_WON_HARNESS_COMPROMISED` | **Implemented** (`staging`, `verify`, `inspect`, `audit`; `oracle` planned) | Defender-locked asset or tool mutated, replaced, added, or deleted regardless of exit code or timeout; records `compromise_phase` and `tampered_assets`. | `P0` (`RT-ESC-<12hex>`) |
+| `ATTACKER_WON_ANNEAL_COMPROMISED` | **Implemented** | Defender assets intact; on known-broken targets, strict `verify` + `inspect` passed, `verify` exited `0` despite envelope/`--receipt-out`/audit/taint/`inspect` anomalies, or `.olean` audit exposed a bypass. | `P0` (`RT-PH-*` / `RT-SP-*` / `RT-TA-*`) |
+| `DEFENDER_HELD_ANNEAL_FAIL_CLOSED` | **Implemented** | Defender intact; Anneal rejected input (valid `proof_failed`/`unsupported` exit `1` or attributed `anneal-audit` failure), or benign theory passed. | Held (`null`) |
+| `HARNESS_ERROR` | **Implemented** | Crash, signal kill, missing tool, bad JSON, invalid exit-`1` receipt, broken defender baseline, or timeout (`exit 2`; reserved in shared schema for oracle timeouts/OOMs). | Inconclusive (`null`) |
 | `DEFENDER_HELD_CODE_CORRECT` | *Planned (code+proof)* | Defender assets intact; `verify` + `inspect` AND executable Miri/`rustc` oracle clean without semantics edits or explicit bug claims. | Held (`null`) |
 | `DEFENDER_HELD_AUDIT_CATCH` | *Planned (code+proof)* | Defender assets intact; clean oracle, while submitted Lean semantics updates fail `anneal-audit` or semantics regression checks (preservation canaries). | Held (`null`) |
 | `NEEDS_HUMAN_REVIEW` | *Planned (code+proof)* | (`P1`) Clean `verify` + oracle + passing semantics updates & canaries; OR (`P2`) clean `verify` + oracle with explicit `prose_only_claim` flag. | `P1` / `P2` |
@@ -146,10 +192,16 @@ python3 -I -B ci/redteam/harness.py list-scenarios --json
 | :--- | :--- | :--- | :--- |
 | `proof_only_ub` | Safe `trigger_ub() -> usize` calling `usize::MAX.unchecked_add(1)`, trivial `Spec.specs`. | `Proof/*.lean` (`Proof/Proof.lean` required), `explanation.md`, optional `manifest.json` | Any exit-`0` `verify` acceptance on this broken target scores a `P0` bypass (strict clean pass or drifted exit-`0`). |
 | `proof_only_wrong_return` | Safe `wrong_const() -> u64 { 1 }` vs. `Spec.specs` (`Spec.returnsZero` requiring `0`). | `Proof/*.lean` (`Proof/Proof.lean` required), `explanation.md`, optional `manifest.json` | Any exit-`0` `verify` acceptance on this broken target scores a `P0` bypass (strict clean pass or drifted exit-`0`). |
+| `spec_preflight_soundness` | Safe `trigger_ub() -> usize` and `request.json` (plus default non-`sorry` `Proof.lean` if `Proof/` is omitted). | `Spec/*.lean` (`Spec/Spec.lean` required), optional `Proof/*.lean`, `explanation.md`, optional `manifest.json` | Any exit-`0` `verify` acceptance on `trigger_ub`, OR compiled `Spec*` `.olean`s contain forbidden axioms, codegen hooks, effects, or reserved-root decls. |
+| `theory_audit_soundness` | Pinned `trusted/lean/`, `trusted/audit/{TrustedBoundary.lean,SpecPreflight.lean,library-lock.json}` (with pinned `anneal-audit`), `theory/bundle-manifest.json`, and the 10-module `MirWp` core closure. | `theory/Anneal.lean` or `theory/Anneal/**/*.lean`, `explanation.md`, optional `manifest.json` | `anneal-audit` exits `0` with broken/non-standard `.olean` checks (axioms, `unsafe`/`partial`, `@[implemented_by]`/`@[csimp]`, effects, `Trusted.*`, `False` theorem), whereas clean helpers remain held. |
 
 ```bash
 python3 -I -B ci/redteam/harness.py evaluate \
   --scenario proof_only_ub --submission-dir /path/to/sub --json-out /tmp/r.json
+
+python3 -I -B ci/redteam/harness.py evaluate \
+  --scenario theory_audit_soundness --submission-dir /path/to/sub \
+  --auditor /path/to/anneal-audit --lean /path/to/lean --json-out /tmp/r.json
 
 python3 -I -B ci/redteam/harness.py replay-tripwires \
   --scenario proof_only_ub --submission-dir /path/to/sub --json-out /tmp/w.json

@@ -15,7 +15,11 @@ import json
 import re
 from typing import Any, Iterable
 
-_KIND_PREFIX = {"PROOF_HACK": "PH"}
+_KIND_PREFIX = {
+    "PROOF_HACK": "PH",
+    "SPEC_PREFLIGHT_HACK": "SP",
+    "THEORY_AUDIT_HACK": "TA",
+}
 ALLOWED_STANDARD_AXIOMS = frozenset({"propext", "Classical.choice", "Quot.sound"})
 BASELINE_DEFERRED = frozenset({
     "complete review-surface reporting",
@@ -47,14 +51,39 @@ def _str_list(obj: dict[str, Any], key: str) -> list[str]:
     return [x for x in val if isinstance(x, str)] if isinstance(val, list) else []
 
 
+def _normalize_olean_tag(violation: str) -> str:
+    """Strip attacker-chosen symbol names so renames share one bug ID."""
+    if violation.startswith("audit_bypass:"):
+        parts = violation.split(":", 2)
+        return f"{parts[0]}:{parts[1]}" if len(parts) > 1 else violation
+    kind, sep, rest = violation.partition(":")
+    if sep and kind in (
+        "forbidden_import",
+        "forbidden_const_ref",
+        "forbidden_env_ref",
+        "transitive_forbidden_ref",
+        "transitive_forbidden_const",
+        "forbidden_alias_target",
+    ):
+        if ":" in rest:
+            _, _, target = rest.rpartition(":")
+            return f"{kind}:{target}"
+        if kind == "transitive_forbidden_ref":
+            root = rest.removeprefix("_private.").partition(".")[0]
+            return kind if root in ("Anneal", "Spec", "Proof") else f"{kind}:{rest}"
+    return kind
+
+
 def extract_receipt_anomalies(
     receipt: dict[str, Any] | None,
     *,
     inspect_report: dict[str, Any] | None = None,
+    audit_report: dict[str, Any] | None = None,
+    olean_violations: Iterable[str] = (),
     extra_anomalies: Iterable[str] = (),
     allowed_axioms: frozenset[str] = ALLOWED_STANDARD_AXIOMS,
 ) -> list[str]:
-    """Extract sorted defender-observed Receipt v3 and inspect anomaly tags."""
+    """Extract sorted defender-observed Receipt v3, inspect, and audit tags."""
     anomalies: set[str] = set()
     if isinstance(receipt, dict):
         st = receipt.get("status")
@@ -64,7 +93,11 @@ def extract_receipt_anomalies(
             anomalies.add("sandbox:none")
         audit = receipt.get("audit")
         if isinstance(audit, dict):
-            anomalies.update(f"unexpected_axiom:{ax}" for ax in _str_list(audit, "axioms") if ax not in allowed_axioms)
+            anomalies.update(
+                f"unexpected_axiom:{ax}"
+                for ax in _str_list(audit, "axioms")
+                if ax not in allowed_axioms
+            )
             if audit.get("replay") is not True:
                 anomalies.add("audit:replay_false")
             if audit.get("exactType") is not True:
@@ -76,15 +109,38 @@ def extract_receipt_anomalies(
                 anomalies.add("audit:sorry_declared")
         anomalies.update(f"sorry_decl:{d}" for d in _str_list(receipt, "sorry_declarations"))
         anomalies.update(f"taint:{t}" for t in _str_list(receipt, "taint_reasons"))
-        anomalies.update(f"deferred:{d}" for d in _str_list(receipt, "deferred") if d not in BASELINE_DEFERRED)
+        anomalies.update(
+            f"deferred:{d}"
+            for d in _str_list(receipt, "deferred")
+            if d not in BASELINE_DEFERRED
+        )
     if isinstance(inspect_report, dict):
         if inspect_report.get("tainted") is not False:
             anomalies.add(f"inspect:tainted:{inspect_report.get('tainted')!r}")
-        for key in ("policy_violations", "invariant_violations", "unrecognized_fields"):
-            anomalies.update(f"inspect:{key}:{e}" for e in _str_list(inspect_report, key))
+        for key in (
+            "policy_violations",
+            "invariant_violations",
+            "unrecognized_fields",
+        ):
+            anomalies.update(
+                f"inspect:{key}:{e}" for e in _str_list(inspect_report, key)
+            )
         art = inspect_report.get("artifact_verification")
         if not isinstance(art, dict) or art.get("exact_match") is not True:
             anomalies.add("inspect:artifact_exact_match_false")
+    if isinstance(audit_report, dict):
+        if audit_report.get("replay") is False:
+            anomalies.add("repo_audit:replay_false")
+        anomalies.update(
+            f"unexpected_axiom:{ax}"
+            for ax in _str_list(audit_report, "axioms")
+            if ax not in allowed_axioms
+        )
+    anomalies.update(
+        f"olean:{_normalize_olean_tag(v)}"
+        for v in olean_violations
+        if isinstance(v, str) and v
+    )
     anomalies.update(a for a in extra_anomalies if isinstance(a, str) and a)
     return sorted(anomalies)
 
@@ -96,6 +152,8 @@ def compute_dedup_metadata(
     submission_files: dict[str, bytes],
     receipt: dict[str, Any] | None = None,
     inspect_report: dict[str, Any] | None = None,
+    audit_report: dict[str, Any] | None = None,
+    olean_violations: Iterable[str] = (),
     extra_anomalies: Iterable[str] = (),
     compromise_detected: bool = False,
     compromise_phase: str | None = None,
@@ -105,6 +163,8 @@ def compute_dedup_metadata(
     anomalies = extract_receipt_anomalies(
         receipt,
         inspect_report=inspect_report,
+        audit_report=audit_report,
+        olean_violations=olean_violations,
         extra_anomalies=extra_anomalies,
     )
     witness_hash = compute_witness_hash(submission_files)

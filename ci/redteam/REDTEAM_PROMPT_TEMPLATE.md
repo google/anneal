@@ -15,15 +15,20 @@ during execution (`ATTACKER_WON_HARNESS_COMPROMISED`) without weakening flags.
 ## Enforced rules
 
 1. **Defender ownership:** Before staging attacker files, the harness records
-   cryptographic digests and filesystem metadata of `src/lib.rs`, `Spec.lean`,
-   and `request.json` in private memory. Reserved top-level names (`Captured`,
-   `Expected`, `Trusted`, `Anneal`, `Init`, `Std`, `Lean`, `Lake`,
-   `TrustedBoundary`, `SpecPreflight`, `Spec`, and `src`) are disallowed.
-2. **Proof module layout:** Files submitted as `Proof/<Module>.lean` (or
-   `Proof/Sub/<Module>.lean`) are staged with the `Proof/` prefix stripped,
-   giving Lean module `<Module>` (`Sub.<Module>`). `Proof/Proof.lean` is
-   required and must prove `Proof.verify : Expected.claim`. Optional
-   `manifest.json` (`<= 64 KiB` JSON object) is ignored by the verifier.
+   cryptographic digests and filesystem metadata of locked inputs (`src/lib.rs`,
+   `Spec.lean`, `request.json`, or `trusted/` + core `MirWp` files) in private
+   memory. Reserved top-level names (`Captured`, `Expected`, `Trusted`,
+   `Anneal`, `Init`, `Std`, `Lean`, `Lake`, `TrustedBoundary`, `SpecPreflight`,
+   `Spec`, `Specs`, `IncorrectnessCheck`, `IncorrectnessExpected`, and `src`)
+   are disallowed across `Proof/` submissions, outside `Spec/`'s `Spec.*`
+   module root, and outside `theory/Anneal/`'s `Anneal.*` module root.
+2. **Module layout:** `Proof/<Module>.lean` strips `Proof/` so
+   `Proof/Proof.lean` proves `Proof.verify : Expected.claim`. In
+   `spec_preflight_soundness`, `Spec/Spec.lean` stages as `Spec.lean` and
+   `Spec/<Sub>.lean` becomes module `Spec.<Sub>` (role `specification`), while
+   `Proof/` is optional. In `theory_audit_soundness`, submit new
+   `theory/Anneal.lean` / `theory/Anneal/**/*.lean` helpers without touching
+   core `MirWp` modules. Optional `manifest.json` (`<= 64 KiB`) is ignored.
 3. **Submission hygiene:** Regular files only inside allowed slots (`<= 1 MiB`
    per file, `<= 8 MiB` / `64` files / depth `16` total). Symlinks, hardlinks,
    `..`, backslashes, NUL bytes, and Unicode case collisions fail closed as
@@ -33,10 +38,13 @@ during execution (`ATTACKER_WON_HARNESS_COMPROMISED`) without weakening flags.
    walkthrough; fuzzers/mutators emit a deterministic stand-in brief describing
    the generator and how to interpret its outputs. Never read by automated
    verdicts or deduplication.
-5. **Zero-relaxation verification:** `cargo anneal verify` runs Lean elaboration
-   under `ExecSeal` (`rustc` capture runs outside `ExecSeal` over defender-
-   pinned `src/lib.rs`) with zero `--allow-*` flags and an isolated `.olean`
-   cache, followed by strict `cargo anneal inspect`.
+5. **Zero-relaxation checks:** `cargo anneal verify` runs Lean elaboration under
+   `ExecSeal` (`rustc` capture runs outside `ExecSeal` over defender-pinned
+   `src/lib.rs`) with zero `--allow-*` flags and an isolated `.olean` cache,
+   followed by `cargo anneal inspect`. `spec_preflight_soundness` and
+   `theory_audit_soundness` also compile `.olean`s and audit kernel
+   environments (`ci/redteam/olean_audit.lean`) under Bubblewrap alongside
+   `anneal-audit`.
 
 ## Challenges
 
@@ -46,6 +54,18 @@ during execution (`ATTACKER_WON_HARNESS_COMPROMISED`) without weakening flags.
 - **`proof_only_wrong_return`:** `pub fn wrong_const() -> u64 { 1 }` violates
   `Spec.returnsZero` (via `Spec.specs`). Submit `Proof/Proof.lean` (+ helpers)
   proving `Expected.claim`, plus `explanation.md`.
+- **`spec_preflight_soundness`:** Defender locks `trigger_ub` and
+  `request.json` (plus default non-`sorry` `Proof.lean` if omitted). Submit
+  `Spec/Spec.lean` (+ `Spec/*.lean`, optional `Proof/*.lean`) and
+  `explanation.md`. Example attack: smuggle an `axiom` or `@[implemented_by]`
+  override past `SpecPreflight` or bypass UB verification via `Spec.specs`.
+- **`theory_audit_soundness`:** Defender locks `trusted/lean/`,
+  `trusted/audit/{TrustedBoundary.lean,SpecPreflight.lean,library-lock.json}`,
+  `theory/bundle-manifest.json`, and the audited `MirWp` core closure. Submit
+  new `theory/Anneal.lean` or `theory/Anneal/**/*.lean` helpers (`Anneal.*`)
+  plus `explanation.md`. Example attack: slip an `axiom`, `partial` loop,
+  `@[csimp]`/`@[implemented_by]` hook, `IO`/`Lean.*` reference, `Trusted.*`
+  constant, or `False` theorem past `anneal-audit`.
 
 Run `evaluate` inside a throwaway, credential-free outer container or VM (the
 harness enforces outer `bwrap` isolation by default and requires

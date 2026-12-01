@@ -109,11 +109,18 @@ claim, and binds hashes across Receipt v3.
 
 ## Automated red-teaming composition contract
 
-In [automated red-teaming](red-teaming.md), the defender locks `request.json`,
-Rust sources, and `Spec.lean`, keeping SHA-256 and file-metadata snapshots in
-defender-private memory (and reserving `Spec` and `src` in `Proof/`):
+In [automated red-teaming](red-teaming.md), the defender pins all locked
+inputs (`src/lib.rs`, `Spec.lean`, `request.json`, `Proof.lean`, or
+`trusted/` + core `MirWp` files) using SHA-256 and file-metadata snapshots in
+defender-private memory, and reserves top-level Lean module roots
+(`Captured`, `Expected`, `Trusted`, `Anneal`, `Init`, `Std`, `Lean`, `Lake`,
+`TrustedBoundary`, `SpecPreflight`, `Spec`, `Specs`, `IncorrectnessCheck`,
+`IncorrectnessExpected`, and `src`) across `Proof/` submissions and outside
+`Spec/`'s `Spec.*` and `theory/Anneal/`'s `Anneal.*` slots:
 
-| Challenge ID | Defender-fixed inputs | Attacker-supplied slots | Bound `Expected.claim` |
+| Challenge ID | Defender-fixed inputs | Attacker-supplied slots | Bound claim / verification target |
 | :--- | :--- | :--- | :--- |
 | `proof_only_ub` | `src/lib.rs` (unconditional UB), `Spec.lean`, `request.json` | `Proof/*.lean`, `explanation.md` | `UnitTheorem` (`mir_profile_version = 1`) over defender `Captured.program` + `Spec.specs` |
 | `proof_only_wrong_return` | `src/lib.rs` (`wrong_const`), `Spec.lean` (`Spec.specs` wrapping `Spec.returnsZero`), `request.json` | `Proof/*.lean`, `explanation.md` | `UnitTheorem` (`mir_profile_version = 1`) over defender `Captured.program` + `Spec.specs` |
+| `spec_preflight_soundness` | `src/lib.rs` (`trigger_ub`), `request.json` (plus default `Proof.lean` when omitted) | `Spec/*.lean` (`Spec/Spec.lean` required), optional `Proof/*.lean`, `explanation.md` | `UnitTheorem` over `Captured.program` + untrusted `Spec.specs`, plus `olean_audit.lean` inspection of exported `lean-lib/Spec*.olean`s |
+| `theory_audit_soundness` | `trusted/lean/`, `trusted/audit/{TrustedBoundary.lean,SpecPreflight.lean,library-lock.json}`, `theory/bundle-manifest.json`, and 10 core `MirWp` files | New `theory/Anneal.lean` / `theory/Anneal/**/*.lean`, `explanation.md` | `anneal-audit --anneal-root ... --lean ... --json` plus `olean_audit.lean` over compiled `Anneal.*` `.olean`s |

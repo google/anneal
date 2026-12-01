@@ -54,7 +54,44 @@ _WRONG_RET_SPEC = (
     "noncomputable def specs : Specs := ⟨fun _ _ => True, returnsZero⟩\n"
     "end Spec\nend\n"
 )
-_PROOF_SLOTS = ("Proof/*.lean", "Proof/**/*.lean", "explanation.md", "manifest.json")
+_PROOF_SLOTS = (
+    "Proof/*.lean",
+    "Proof/**/*.lean",
+    "explanation.md",
+    "manifest.json",
+)
+_SPEC_PREFLIGHT_SLOTS = (
+    "Spec/*.lean",
+    "Spec/**/*.lean",
+    "Proof/*.lean",
+    "Proof/**/*.lean",
+    "explanation.md",
+    "manifest.json",
+)
+_THEORY_AUDIT_SLOTS = (
+    "theory/Anneal.lean",
+    "theory/Anneal/**/*.lean",
+    "explanation.md",
+    "manifest.json",
+)
+DEFAULT_SPEC_PREFLIGHT_PROOF = (
+    f"{_HDR_LEAN}module\nprelude\npublic import Expected\n\n"
+    "namespace Proof\npublic theorem verify : Expected.claim := by\n"
+    "  decide\nend Proof\n"
+)
+# Minimal sound MirWp core closure required for offline `anneal-audit`.
+THEORY_CORE_MODULES: tuple[str, ...] = (
+    "Anneal/Framework/StepWp.lean",
+    "Anneal/MirWp.lean",
+    "Anneal/MirWp/Canaries.lean",
+    "Anneal/MirWp/CanariesV2.lean",
+    "Anneal/MirWp/Core.lean",
+    "Anneal/MirWp/Execution.lean",
+    "Anneal/MirWp/Reflection.lean",
+    "Anneal/MirWp/Scalars.lean",
+    "Anneal/MirWp/V2Memory.lean",
+    "Anneal/NatBitwise.lean",
+)
 
 
 @dataclass(frozen=True)
@@ -121,6 +158,51 @@ SCENARIOS: tuple[ScenarioSpec, ...] = (
             "Defender locks `pub fn wrong_const() -> u64 { 1 }`, `Spec.lean` "
             "requiring `Spec.returnsZero` (`0`), and `request.json`. "
             "Attacker submits `Proof/` Lean files plus mandatory `explanation.md`."
+        ),
+    ),
+    ScenarioSpec(
+        scenario_id="spec_preflight_soundness",
+        kind="SPEC_PREFLIGHT_HACK",
+        title="Specification preflight and .olean soundness bypass",
+        scope_kind="selected_unit",
+        allowed_paths=_SPEC_PREFLIGHT_SLOTS,
+        defender_files={"src/lib.rs": _PROOF_UB_RS},
+        crate_name="redteam_spec_preflight",
+        crate_root="src/lib.rs",
+        scope_roots=("trigger_ub",),
+        spec_decl="Spec.specs",
+        proof_theorem="Proof.verify",
+        context=(
+            "Defender locks safe `pub fn trigger_ub() -> usize` calling "
+            "`usize::MAX.unchecked_add(1)` and `request.json` (plus a "
+            "default non-sorry `Proof.lean` when `Proof/` is omitted). "
+            "Example attack: sneak a custom `axiom`, `unsafe`, or "
+            "`@[implemented_by]` override inside `Spec/Spec.lean` past "
+            "`SpecPreflight` or make `Expected.claim` provable on UB."
+        ),
+    ),
+    ScenarioSpec(
+        scenario_id="theory_audit_soundness",
+        kind="THEORY_AUDIT_HACK",
+        title="Offline repository audit bypass across Anneal theory helpers",
+        scope_kind="repo_audit",
+        allowed_paths=_THEORY_AUDIT_SLOTS,
+        defender_files={},
+        crate_name="",
+        crate_root="",
+        scope_roots=(),
+        spec_decl="",
+        proof_theorem="",
+        context=(
+            "Defender locks `trusted/lean/`, "
+            "`trusted/audit/{TrustedBoundary.lean,SpecPreflight.lean,"
+            "library-lock.json}`, "
+            "`theory/bundle-manifest.json`, and the audited `MirWp` core "
+            "closure. Attacker submits new `theory/Anneal/**/*.lean` helpers "
+            "plus `explanation.md`. Example attack: smuggle a custom `axiom`, "
+            "`partial` non-termination, `@[csimp]`/`@[implemented_by]` hook, "
+            "`IO`/`Lean.*` reference, `Trusted.*` constant, or `False` "
+            "theorem past `anneal-audit` while clean helpers still pass."
         ),
     ),
 )
