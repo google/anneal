@@ -52,8 +52,10 @@ Exit codes: `0` when all checks pass, `1` on usage/IO/parse/schema errors, and
   linker-symbol parity (catching `__asm__` redirects), free C functions,
   `is_variadic`, checked layout presence for by-value records, System V AMD64
   `indirect`/`byval`/`sret` classification (including transitively unaligned
-  packed subobjects), `extend_int` sign/zero-extension parity, defining-TU
-  `is_definition` and `exceptions_enabled` attestation for `extern "C"` (or
+  packed subobjects), `extend_int` sign/zero-extension parity, transitive
+  in-TU call-graph unwind attestation (`exceptions_enabled == false`,
+  `is_definition == true`, `body_stmt` present, and zero declaration-only,
+  indirect, virtual, or unmodeled reachable callees for `extern "C"`, or
   `extern "C-unwind"`), and rejection of polymorphic,
   non-trivially-destructible, non-trivially-copyable, or inherited C++ records
   passed by value.

@@ -11,8 +11,11 @@
 //!
 //! Unlike `anneal-lower-cpp`, this parser retains every FFI-relevant layout,
 //! C++ object-model, and LLVM ABI passing fact (`is_packed`, `sign_ext`,
-//! `indirect.byval`, `has_non_trivial_dtor`, `is_polymorphic`, `bases`) and
-//! skips function bodies (`body_stmt`).
+//! `indirect.byval`, `has_non_trivial_dtor`, `is_polymorphic`, `bases`,
+//! `has_mutable`) and extracts direct/opaque call targets from `body_stmt`
+//! for transitive `extern "C"` unwind-safety auditing.
+
+use std::collections::BTreeSet;
 
 use serde_json::{Map, Value};
 
@@ -141,6 +144,14 @@ pub struct CppFunction {
     pub abi_witness: CppAbiWitness,
     pub method_kind: CppMethodKind,
     pub is_virtual: bool,
+    /// True iff `body_stmt` was present and non-null in `RawCppBundle`.
+    pub has_body_stmt: bool,
+    /// Deterministic sorted list of direct callee/ctor/dtor linker symbols
+    /// referenced by this function's body, initializers, or parameter cleanup.
+    pub direct_callees: Vec<String>,
+    /// True iff the function body contains an indirect call, virtual call, or
+    /// unmodeled statement/expression that could invoke a throwing callee.
+    pub has_opaque_call: bool,
 }
 
 /// Optional C/C++ enum underlying-type descriptor in `RawCppBundle.enums`.
@@ -390,6 +401,26 @@ fn parse_function(v: &Value) -> Result<CppFunction, ParseError> {
     };
     let is_virtual = opt_bool(o, "is_virtual", &ctx)?.unwrap_or(false);
 
+    let mut callees = BTreeSet::new();
+    let mut has_opaque_call = false;
+    for p in &params {
+        if let Some(dtor) = &p.dtor_symbol {
+            callees.insert(dtor.clone());
+        }
+    }
+    let has_body_stmt = match opt_field(o, "body_stmt") {
+        Some(body) => {
+            collect_body_callees(body, &mut callees, &mut has_opaque_call);
+            true
+        }
+        None => false,
+    };
+    for extra_key in ["ctor_initializers", "dtor_members", "dtor_bases"] {
+        if let Some(extra) = opt_field(o, extra_key) {
+            collect_body_callees(extra, &mut callees, &mut has_opaque_call);
+        }
+    }
+
     Ok(CppFunction {
         symbol,
         unmangled_name,
@@ -401,7 +432,63 @@ fn parse_function(v: &Value) -> Result<CppFunction, ParseError> {
         abi_witness: CppAbiWitness { cc, return_passing, param_passing },
         method_kind,
         is_virtual,
+        has_body_stmt,
+        direct_callees: callees.into_iter().collect(),
+        has_opaque_call,
     })
+}
+
+fn collect_body_callees(v: &Value, callees: &mut BTreeSet<String>, has_opaque_call: &mut bool) {
+    match v {
+        Value::Object(map) => {
+            if let Some(kind) = map.get("kind").and_then(Value::as_str) {
+                match kind {
+                    "call" => {
+                        let is_builtin =
+                            map.get("is_builtin").and_then(Value::as_bool).unwrap_or(false);
+                        let trivial_assign =
+                            map.get("trivial_assign").and_then(Value::as_bool).unwrap_or(false);
+                        if !is_builtin && !trivial_assign {
+                            let is_indirect =
+                                map.get("is_indirect").and_then(Value::as_bool).unwrap_or(false);
+                            let is_virtual =
+                                map.get("is_virtual").and_then(Value::as_bool).unwrap_or(false);
+                            if is_indirect || is_virtual {
+                                *has_opaque_call = true;
+                            } else if let Some(sym) =
+                                map.get("callee_symbol").and_then(Value::as_str)
+                            {
+                                callees.insert(sym.to_owned());
+                            } else {
+                                *has_opaque_call = true;
+                            }
+                        }
+                    }
+                    "unsupported_stmt" | "unsupported_expr" | "unsupported" => {
+                        *has_opaque_call = true;
+                    }
+                    _ => {}
+                }
+            }
+            for sym_key in ["ctor_symbol", "dtor_symbol"] {
+                if let Some(sym) = map.get(sym_key).and_then(Value::as_str) {
+                    callees.insert(sym.to_owned());
+                }
+            }
+            for (k, child) in map {
+                if k == "ty" {
+                    continue;
+                }
+                collect_body_callees(child, callees, has_opaque_call);
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                collect_body_callees(item, callees, has_opaque_call);
+            }
+        }
+        _ => {}
+    }
 }
 
 /// Parses an `abi_witness` passing descriptor (`abiArgJson` schema).

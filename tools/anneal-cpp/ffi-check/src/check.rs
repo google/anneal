@@ -62,6 +62,11 @@ pub(crate) fn is_supported_c_long_bits(bits: u64) -> bool {
     matches!(bits, 32 | 64)
 }
 
+/// Supported target pointer widths (16-, 32-, or 64-bit).
+pub(crate) fn is_supported_pointer_width_bits(bits: u64) -> bool {
+    matches!(bits, 16 | 32 | 64)
+}
+
 enum MutableStatus {
     Clean,
     HasMutable(String),
@@ -183,6 +188,36 @@ impl<'a> Checker<'a> {
             Some(_) => {}
         }
 
+        let cpp_pw = self.bundle.lang_policy.pointer_width_bits;
+        if !is_supported_pointer_width_bits(cpp_pw) {
+            self.push(
+                DiagnosticCode::PointerWidthMismatch,
+                DiagnosticCategory::TargetPolicy,
+                "target.pointer_width",
+                format!(
+                    "C/C++ pointer_width_bits ({cpp_pw}) is unsupported \
+                     (expected 16, 32, or 64)"
+                ),
+                "use a standard 16-, 32-, or 64-bit target pointer width",
+            );
+        } else if let Some(expected_pw) =
+            inferred_target_pointer_width_bits(&self.bundle.target_triple)
+        {
+            if cpp_pw != expected_pw {
+                self.push(
+                    DiagnosticCode::PointerWidthMismatch,
+                    DiagnosticCategory::TargetPolicy,
+                    "target.pointer_width",
+                    format!(
+                        "C/C++ pointer_width_bits ({cpp_pw}) disagrees with \
+                         target triple `{}` (expected {expected_pw})",
+                        self.bundle.target_triple
+                    ),
+                    "match `pointer_width_bits` to the target architecture ABI",
+                );
+            }
+        }
+
         match self.rust.pointer_width_bits {
             None => self.push(
                 DiagnosticCode::MissingAbiField,
@@ -192,20 +227,47 @@ impl<'a> Checker<'a> {
                 "supply a `--rust-ffi` JSON descriptor with \
                  `pointer_width_bits`",
             ),
-            Some(rw) if rw != self.bundle.lang_policy.pointer_width_bits => {
+            Some(rw) if !is_supported_pointer_width_bits(rw) => self.push(
+                DiagnosticCode::PointerWidthMismatch,
+                DiagnosticCategory::TargetPolicy,
+                "target.pointer_width",
+                format!(
+                    "Rust pointer_width_bits ({rw}) is unsupported (expected \
+                     16, 32, or 64)"
+                ),
+                "use a standard 16-, 32-, or 64-bit target pointer width",
+            ),
+            Some(rw) if rw != cpp_pw => {
                 self.push(
                     DiagnosticCode::PointerWidthMismatch,
                     DiagnosticCategory::TargetPolicy,
                     "target.pointer_width",
                     format!(
-                        "C/C++ pointer_width_bits ({}) != Rust \
-                         pointer_width_bits ({rw})",
-                        self.bundle.lang_policy.pointer_width_bits
+                        "C/C++ pointer_width_bits ({cpp_pw}) != Rust \
+                         pointer_width_bits ({rw})"
                     ),
                     "match pointer widths across both toolchains",
                 );
             }
-            Some(_) => {}
+            Some(rw) => {
+                if let Some(expected_pw) =
+                    self.rust.target_triple.as_deref().and_then(inferred_target_pointer_width_bits)
+                {
+                    if rw != expected_pw {
+                        self.push(
+                            DiagnosticCode::PointerWidthMismatch,
+                            DiagnosticCategory::TargetPolicy,
+                            "target.pointer_width",
+                            format!(
+                                "Rust pointer_width_bits ({rw}) disagrees with \
+                                 target triple (expected {expected_pw})"
+                            ),
+                            "match `pointer_width_bits` to the Rust target \
+                             architecture ABI",
+                        );
+                    }
+                }
+            }
         }
 
         match self.rust.c_char_is_signed {
@@ -486,6 +548,56 @@ impl<'a> Checker<'a> {
                 "match `#[repr(C, align(N))]` / field alignments to C/C++",
             );
         }
+        if !crec.align_bytes.is_power_of_two() {
+            self.push(
+                DiagnosticCode::AlignMismatch,
+                DiagnosticCategory::AggregateGeometry,
+                subject,
+                format!(
+                    "C/C++ record `{}` align_bytes ({}) must be a positive \
+                     power of two",
+                    crec.id, crec.align_bytes
+                ),
+                "verify the record alignment in `RawCppBundle`",
+            );
+        } else if !crec.size_bytes.is_multiple_of(crec.align_bytes) {
+            self.push(
+                DiagnosticCode::SizeMismatch,
+                DiagnosticCategory::AggregateGeometry,
+                subject,
+                format!(
+                    "C/C++ record `{}` size_bytes ({}) is not a multiple of \
+                     align_bytes ({})",
+                    crec.id, crec.size_bytes, crec.align_bytes
+                ),
+                "verify `size_bytes` and `align_bytes` in `RawCppBundle`",
+            );
+        }
+        if !rrec.align_bytes.is_power_of_two() {
+            self.push(
+                DiagnosticCode::AlignMismatch,
+                DiagnosticCategory::AggregateGeometry,
+                subject,
+                format!(
+                    "Rust record `{}` align_bytes ({}) must be a positive \
+                     power of two",
+                    rrec.rust_name, rrec.align_bytes
+                ),
+                "verify `align_of::<T>()` in `--rust-ffi`",
+            );
+        } else if !rrec.size_bytes.is_multiple_of(rrec.align_bytes) {
+            self.push(
+                DiagnosticCode::SizeMismatch,
+                DiagnosticCategory::AggregateGeometry,
+                subject,
+                format!(
+                    "Rust record `{}` size_bytes ({}) is not a multiple of \
+                     align_bytes ({})",
+                    rrec.rust_name, rrec.size_bytes, rrec.align_bytes
+                ),
+                "verify `size_of::<T>()` and `align_of::<T>()` in `--rust-ffi`",
+            );
+        }
 
         // Reject C/C++ bitfields, non-byte-aligned field offsets, and
         // unsupported C field types unconditionally, even when Rust field types
@@ -755,9 +867,10 @@ impl<'a> Checker<'a> {
         rust_pad_fields: &[&RustField],
         subject: &str,
     ) {
-        // Build merged byte intervals for C/C++ value fields; fail closed if
-        // any field has a non-byte offset or unknown/overflowing byte size.
-        let mut raw_value_spans = Vec::new();
+        // Build sorted disjoint byte intervals for C/C++ value fields; fail
+        // closed if any field has a non-byte offset, unknown/overflowing size,
+        // extends past `crec.size_bytes`, or overlaps another struct field.
+        let mut raw_value_spans: Vec<(u64, u64, &str)> = Vec::new();
         let mut last_value_end = 0u64;
         let mut layout_incomplete = false;
         for cf in &crec.fields {
@@ -793,17 +906,54 @@ impl<'a> Checker<'a> {
                 layout_incomplete = true;
                 continue;
             };
+            if end > crec.size_bytes {
+                self.push(
+                    DiagnosticCode::FieldSizeMismatch,
+                    DiagnosticCategory::AggregateGeometry,
+                    format!("{subject}.{}", cf.name),
+                    format!(
+                        "C/C++ field `{}` byte range [{start}..{end}) exceeds \
+                         record size_bytes ({})",
+                        cf.name, crec.size_bytes
+                    ),
+                    "verify field offsets, field widths, and record size_bytes",
+                );
+                layout_incomplete = true;
+                continue;
+            }
             if sz > 0 {
-                raw_value_spans.push((start, end));
+                raw_value_spans.push((start, end, cf.name.as_str()));
             }
             if end > last_value_end {
                 last_value_end = end;
             }
         }
+        raw_value_spans.sort_unstable_by_key(|&(s, e, _)| (s, e));
+        for pair in raw_value_spans.windows(2) {
+            let (s0, e0, n0) = pair[0];
+            let (s1, e1, n1) = pair[1];
+            if e0 > s1 {
+                self.push(
+                    DiagnosticCode::FieldOffsetMismatch,
+                    DiagnosticCategory::AggregateGeometry,
+                    format!("{subject}.{n0}<->{n1}"),
+                    format!(
+                        "non-union C/C++ fields `{n0}` [{s0}..{e0}) and \
+                         `{n1}` [{s1}..{e1}) overlap (e.g. \
+                         `[[no_unique_address]]` tail-padding reuse is \
+                         incompatible with Rust `#[repr(C)]`)"
+                    ),
+                    "avoid overlapping non-union subobjects across \
+                     `#[repr(C)]` FFI",
+                );
+                layout_incomplete = true;
+            }
+        }
         if layout_incomplete {
             return;
         }
-        let value_spans = merge_intervals(raw_value_spans);
+        let value_spans =
+            merge_intervals(raw_value_spans.into_iter().map(|(s, e, _)| (s, e)).collect());
 
         // Validate Rust explicit `MaybeUninit<u8>` padding fields (defense in
         // depth: require `MaybeUninitBytes`, byte alignment, matching size,
@@ -1053,6 +1203,21 @@ impl<'a> Checker<'a> {
                 layout_incomplete = true;
                 continue;
             };
+            if end > crec.size_bytes {
+                self.push(
+                    DiagnosticCode::FieldSizeMismatch,
+                    DiagnosticCategory::AggregateGeometry,
+                    format!("{subject}.{}", cf.name),
+                    format!(
+                        "C/C++ union field `{}` byte range [{start}..{end}) \
+                         exceeds union size_bytes ({})",
+                        cf.name, crec.size_bytes
+                    ),
+                    "verify union field widths and union size_bytes",
+                );
+                layout_incomplete = true;
+                continue;
+            }
             if sz > 0 {
                 raw_value_spans.push((start, end));
             }
@@ -1139,7 +1304,8 @@ impl<'a> Checker<'a> {
             CppType::Int { bits, .. } if is_supported_int_bits(*bits) => Some(bits / 8),
             CppType::Int { .. } => None,
             CppType::Ptr { .. } | CppType::Ref { .. } | CppType::NullPtrT => {
-                Some(self.bundle.lang_policy.pointer_width_bits / 8)
+                let pw = self.bundle.lang_policy.pointer_width_bits;
+                is_supported_pointer_width_bits(pw).then_some(pw / 8)
             }
             CppType::Array { elem, len } => self.cpp_type_size_bytes(elem)?.checked_mul(*len),
             CppType::Record { id } => {
@@ -1777,12 +1943,26 @@ impl<'a> Checker<'a> {
                     return MutableStatus::Clean;
                 }
                 let mut status = MutableStatus::Clean;
-                for f in &crec.fields {
-                    match self.cpp_type_mutable_status(&f.ty, visited) {
+                for b in &crec.bases {
+                    match self.cpp_type_mutable_status(
+                        &CppType::Record { id: b.record_id.clone() },
+                        visited,
+                    ) {
                         MutableStatus::Clean => {}
                         other => {
                             status = other;
                             break;
+                        }
+                    }
+                }
+                if matches!(status, MutableStatus::Clean) {
+                    for f in &crec.fields {
+                        match self.cpp_type_mutable_status(&f.ty, visited) {
+                            MutableStatus::Clean => {}
+                            other => {
+                                status = other;
+                                break;
+                            }
                         }
                     }
                 }
@@ -1878,7 +2058,7 @@ impl<'a> Checker<'a> {
         None
     }
 
-    fn check_single_function(&mut self, rfn: &RustFunction, cfn: &CppFunction, subject: &str) {
+    fn check_single_function(&mut self, rfn: &RustFunction, cfn: &'a CppFunction, subject: &str) {
         // 4a. `is_extern_c == true`, exact linker symbol parity, and
         // free-function requirement.
         if !cfn.is_extern_c {
@@ -1929,8 +2109,8 @@ impl<'a> Checker<'a> {
             );
         }
 
-        // 4b. Unwind-ABI boundary (`exceptions_enabled` and defining-TU
-        // attestation vs `extern "C"`).
+        // 4b. Unwind-ABI boundary (`exceptions_enabled` and transitive in-TU
+        // call-graph attestation vs `extern "C"`).
         match &rfn.abi {
             RustAbi::C => {
                 if self.bundle.lang_policy.exceptions_enabled {
@@ -1960,6 +2140,8 @@ impl<'a> Checker<'a> {
                          with `-fno-exceptions`, or bind the function as \
                          `extern \"C-unwind\"` in Rust",
                     );
+                } else {
+                    self.check_extern_c_unwind_closure(cfn, subject);
                 }
             }
             RustAbi::CUnwind => {}
@@ -2043,6 +2225,101 @@ impl<'a> Checker<'a> {
 
         // 4e. `abi_witness` return & parameter passing parity.
         self.check_abi_witness(rfn, cfn, subject);
+    }
+
+    /// Walks all reachable callees from `root` inside `RawCppBundle.functions`
+    /// and fails closed for `extern "C"` whenever any reachable function omits
+    /// `body_stmt`, executes an indirect/virtual/unmodeled call, or calls an
+    /// unresolved or declaration-only (`is_definition == false`) callee that
+    /// could throw from an exception-enabled external TU.
+    fn check_extern_c_unwind_closure(&mut self, root: &'a CppFunction, subject: &str) {
+        let mut visited: BTreeSet<&'a str> = BTreeSet::new();
+        let mut worklist: Vec<&'a CppFunction> = vec![root];
+        visited.insert(root.symbol.as_str());
+
+        while let Some(cur) = worklist.pop() {
+            if !cur.has_body_stmt {
+                self.push(
+                    DiagnosticCode::UnwindAbiMismatch,
+                    DiagnosticCategory::UnwindAndObjectModel,
+                    subject,
+                    format!(
+                        "C/C++ function `{}` omits `body_stmt` in \
+                         RawCppBundle; transitive callees cannot be audited \
+                         for foreign unwinding across Rust `extern \"C\"`",
+                        cur.symbol
+                    ),
+                    "supply a full `anneal-clang-dump` bundle with \
+                     `body_stmt`, or bind the function as `extern \"C-unwind\"`",
+                );
+                return;
+            }
+            if cur.has_opaque_call {
+                self.push(
+                    DiagnosticCode::UnwindAbiMismatch,
+                    DiagnosticCategory::UnwindAndObjectModel,
+                    subject,
+                    format!(
+                        "C/C++ function `{}` performs an indirect, virtual, \
+                         or unmodeled call/statement that may invoke a \
+                         throwing out-of-TU callee across Rust `extern \"C\"`",
+                        cur.symbol
+                    ),
+                    "bind the function as `extern \"C-unwind\"` in Rust or \
+                     restrict the call graph to direct in-TU `-fno-exceptions` \
+                     callees",
+                );
+                return;
+            }
+            for callee_sym in &cur.direct_callees {
+                match self.cpp_fns_by_sym.get(callee_sym.as_str()) {
+                    Some(Some(callee)) => {
+                        let callee = *callee;
+                        if !callee.is_definition {
+                            self.push(
+                                DiagnosticCode::UnwindAbiMismatch,
+                                DiagnosticCategory::UnwindAndObjectModel,
+                                subject,
+                                format!(
+                                    "C/C++ function `{}` transitively calls \
+                                     declaration-only callee `{callee_sym}` \
+                                     (`is_definition == false`); an out-of-TU \
+                                     definition built with exceptions can \
+                                     unwind through a `-fno-exceptions` frame \
+                                     into Rust `extern \"C\"` (UB)",
+                                    root.symbol
+                                ),
+                                "bind the function as `extern \"C-unwind\"` \
+                                 in Rust or include an attested \
+                                 `-fno-exceptions` definition for every \
+                                 reachable callee",
+                            );
+                            return;
+                        }
+                        if visited.insert(callee.symbol.as_str()) {
+                            worklist.push(callee);
+                        }
+                    }
+                    _ => {
+                        self.push(
+                            DiagnosticCode::UnwindAbiMismatch,
+                            DiagnosticCategory::UnwindAndObjectModel,
+                            subject,
+                            format!(
+                                "C/C++ function `{}` transitively calls \
+                                 unresolved or ambiguous callee `{callee_sym}` \
+                                 that may unwind across Rust `extern \"C\"`",
+                                root.symbol
+                            ),
+                            "bind the function as `extern \"C-unwind\"` in \
+                             Rust or include a unique in-TU `-fno-exceptions` \
+                             definition for `{callee_sym}`",
+                        );
+                        return;
+                    }
+                }
+            }
+        }
     }
 
     fn check_by_value_cpp_type(&mut self, cty: &CppType, subject: &str) {
@@ -2209,6 +2486,15 @@ impl<'a> Checker<'a> {
         if rust_pass == cpp_pass {
             return;
         }
+        // On `sret` returns, Clang's `getNaturalAlignIndirect` sets
+        // `byval: true` for trivially-copyable records while Rust/LLVM `sret`
+        // uses `byval: false`; `byval` is meaningless on indirect returns.
+        if is_return
+            && matches!(rust_pass, AbiPassing::Indirect { .. })
+            && matches!(cpp_pass, AbiPassing::Indirect { .. })
+        {
+            return;
+        }
         match (rust_pass, cpp_pass) {
             (
                 AbiPassing::ExtendInt { bits: rb, sign_ext: rs },
@@ -2365,16 +2651,18 @@ impl<'a> Checker<'a> {
             return;
         };
 
-        if !is_sysv_x86_64(&self.bundle.target_triple) {
+        if !is_sysv_x86_64(&self.bundle.target_triple)
+            || self.bundle.lang_policy.pointer_width_bits != 64
+        {
             self.push(
                 DiagnosticCode::MissingAbiField,
                 DiagnosticCategory::CallingConvention,
                 subject,
                 format!(
                     "inferred by-value record passing is only implemented for \
-                     System V x86-64; target `{}` requires an explicit Rust \
-                     `abi_witness`",
-                    self.bundle.target_triple
+                     64-bit System V x86-64; target `{}` ({}-bit pointers) \
+                     requires an explicit Rust `abi_witness`",
+                    self.bundle.target_triple, self.bundle.lang_policy.pointer_width_bits
                 ),
                 "supply an explicit `abi_witness` on this function for \
                  non-SysV-x86-64 targets",
@@ -2551,10 +2839,11 @@ impl<'a> Checker<'a> {
                 Some(!base_offset_bytes.is_multiple_of(nat_align))
             }
             CppType::Ptr { .. } | CppType::Ref { .. } | CppType::NullPtrT => {
-                let ptr_align = self.bundle.lang_policy.pointer_width_bits / 8;
-                if ptr_align == 0 {
+                let pw = self.bundle.lang_policy.pointer_width_bits;
+                if !is_supported_pointer_width_bits(pw) {
                     return None;
                 }
+                let ptr_align = pw / 8;
                 Some(!base_offset_bytes.is_multiple_of(ptr_align))
             }
             CppType::Array { elem, len } => {
@@ -2711,6 +3000,34 @@ fn interval_covered(span: (u64, u64), cov: &[(u64, u64)]) -> bool {
         }
     }
     cur >= span.1
+}
+
+/// Infers target pointer bit-width for known 32-bit and 64-bit target triples,
+/// returning `None` for unknown architectures.
+pub fn inferred_target_pointer_width_bits(triple: &str) -> Option<u64> {
+    let lower = triple.to_ascii_lowercase();
+    if lower.contains("gnux32") || lower.contains("ilp32") || lower.ends_with("-x32") {
+        return Some(32);
+    }
+    if lower.starts_with("i686-")
+        || lower.starts_with("i586-")
+        || lower.starts_with("i386-")
+        || lower.starts_with("arm-")
+        || lower.starts_with("armv7")
+        || lower.starts_with("wasm32-")
+        || lower.starts_with("riscv32")
+    {
+        return Some(32);
+    }
+    if lower.starts_with("x86_64-")
+        || lower.starts_with("aarch64-")
+        || lower.starts_with("riscv64")
+        || lower.starts_with("powerpc64")
+        || lower.starts_with("s390x-")
+    {
+        return Some(64);
+    }
+    None
 }
 
 /// Infers C `long` bit-width for known LP64 / LLP64 / ILP32 target triples,

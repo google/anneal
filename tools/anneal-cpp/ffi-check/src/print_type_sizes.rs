@@ -21,7 +21,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::{
-    check::{inferred_target_c_long_bits, is_supported_c_long_bits, is_supported_int_bits},
+    check::{
+        inferred_target_c_long_bits, is_supported_c_long_bits, is_supported_int_bits,
+        is_supported_pointer_width_bits,
+    },
     cpp_bundle::CppBundle,
     report::{Diagnostic, DiagnosticCategory, DiagnosticCode, PaddingKind, ParseError},
     rust_desc::{RustFfiDescriptor, RustField, RustRecord, RustType},
@@ -806,7 +809,7 @@ fn rust_type_size_bytes<'a>(
         }
         RustType::Ptr { .. } => {
             let bits = desc.pointer_width_bits?;
-            is_supported_int_bits(bits).then_some(bits / 8)
+            is_supported_pointer_width_bits(bits).then_some(bits / 8)
         }
         RustType::Array { elem, len } => {
             rust_type_size_bytes(elem, desc, bundle, visited)?.checked_mul(*len)
@@ -892,9 +895,10 @@ pub fn descriptor_from_print_type_sizes(
 ) -> Result<RustFfiDescriptor, ParseError> {
     for rust_key in explicit_maps.keys() {
         let matched = ts_records.iter().any(|ts| {
-            ts.name == *rust_key
-                || ts.short_name() == rust_key.as_str()
-                || ts.base_short_name() == rust_key.as_str()
+            ts.kind != TypeSizeKind::Enum
+                && (ts.name == *rust_key
+                    || ts.short_name() == rust_key.as_str()
+                    || ts.base_short_name() == rust_key.as_str())
         });
         if !matched {
             return Err(ParseError::TypeSizes(format!(
