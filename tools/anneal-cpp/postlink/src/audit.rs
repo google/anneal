@@ -291,6 +291,8 @@ pub fn audit_elf(
         let audit = audit_one_symbol(
             &linked,
             &dyn_info,
+            &relro,
+            config.require_relro,
             &objects,
             entry,
             &mut verified_ranges,
@@ -653,6 +655,14 @@ fn audit_relro(
                 ".got section is missing or not covered by page-rounded PT_GNU_RELRO",
             );
         }
+        if dyn_info.has_bind_now && covers_got_plt == Some(false) {
+            push_finding(
+                findings,
+                "RELRO_GOT_UNCOVERED",
+                None,
+                ".got.plt is not covered by page-rounded PT_GNU_RELRO under BIND_NOW",
+            );
+        }
         if covers_dynamic == Some(false)
             || (dyn_info.has_pt_dynamic && pt_dyn_covered != Some(true))
         {
@@ -818,6 +828,8 @@ fn is_aarch64_mapping_symbol(arch: Arch, sym: &Symbol, from_dynsym: bool) -> boo
 fn audit_one_symbol(
     linked: &Elf64<'_>,
     dyn_info: &DynamicInfo,
+    relro: &RelroReport,
+    require_relro: bool,
     objects: &[(&str, Elf64<'_>)],
     entry: &ManifestSymbol,
     verified_ranges: &mut Vec<(u64, u64, String)>,
@@ -1154,6 +1166,8 @@ fn audit_one_symbol(
         Arch::X86_64 => audit_x86_64_relocs(
             linked,
             dyn_info,
+            relro,
+            require_relro,
             obj,
             objects,
             obj_sym,
@@ -1223,6 +1237,8 @@ fn audit_one_symbol(
 fn audit_x86_64_relocs(
     linked: &Elf64<'_>,
     dyn_info: &DynamicInfo,
+    relro: &RelroReport,
+    require_relro: bool,
     obj: &Elf64<'_>,
     objects: &[(&str, Elf64<'_>)],
     obj_sym: &Symbol,
@@ -1301,6 +1317,8 @@ fn audit_x86_64_relocs(
                         verify_x86_code_or_data_target(
                             linked,
                             dyn_info,
+                            relro,
+                            require_relro,
                             obj,
                             obj_sym,
                             obj_bytes,
@@ -1324,6 +1342,7 @@ fn audit_x86_64_relocs(
                     obj,
                     objects,
                     obj_sym,
+                    obj_bytes,
                     target_sym,
                     r,
                     sym_name,
@@ -1354,6 +1373,7 @@ fn verify_x86_got_slot(
     obj: &Elf64<'_>,
     objects: &[(&str, Elf64<'_>)],
     obj_sym: &Symbol,
+    obj_bytes: &[u8],
     target_sym: &Symbol,
     r: &Rela,
     sym_name: &str,
@@ -1364,6 +1384,31 @@ fn verify_x86_got_slot(
     rodata_checks: &mut Vec<RodataCheck>,
     findings: &mut Vec<Finding>,
 ) {
+    let Some(pc_bias) = rip_rel_pc_bias(obj_bytes, rel_off) else {
+        push_finding(
+            findings,
+            "X86_GOT_SLOT_INVALID",
+            Some(sym_name),
+            format!(
+                "GOT relocation at +0x{rel_off:x} is not inside a decodable \
+                 RIP-relative instruction"
+            ),
+        );
+        return;
+    };
+    if r.r_addend != pc_bias {
+        push_finding(
+            findings,
+            "X86_GOT_SLOT_INVALID",
+            Some(sym_name),
+            format!(
+                "GOT relocation at +0x{rel_off:x} has r_addend={} != RIP-relative \
+                 pc_bias={pc_bias}",
+                r.r_addend
+            ),
+        );
+        return;
+    }
     let Some(got_va) = checked_add_disp_minus_addend(patch_va, disp32, r.r_addend) else {
         push_finding(
             findings,
@@ -1743,17 +1788,22 @@ fn audit_aarch64_relocs(
                 }
             }
             R_AARCH64_ADD_ABS_LO12_NC => {
-                // `ADD (immediate)` fixed bits + shift + Rn + Rd mask;
-                // imm12 is bits 21..10.
+                // Unshifted 64-bit `ADD Xd, Xn, #imm12` (top 10 bits
+                // `0x9100_0000`, mask `0xffc0_0000`) preserving opcode, shift,
+                // Rn, and Rd (`0xffc0_03ff`).
+                const ADD64_IMM_OP: u32 = 0x9100_0000;
+                const ADD64_IMM_OP_MASK: u32 = 0xffc0_0000;
                 const ADD_LO12_MASK: u32 = 0xffc0_03ff;
-                if (linked_insn & ADD_LO12_MASK) != (obj_insn & ADD_LO12_MASK) {
+                if (obj_insn & ADD64_IMM_OP_MASK) != ADD64_IMM_OP
+                    || (linked_insn & ADD_LO12_MASK) != (obj_insn & ADD_LO12_MASK)
+                {
                     push_finding(
                         findings,
                         "AARCH64_OPCODE_MODIFIED",
                         Some(sym_name),
                         format!(
-                            "ADD_ABS_LO12_NC opcode/register modified at +0x{rel_off:x}: \
-                             obj=0x{obj_insn:08x} linked=0x{linked_insn:08x}"
+                            "ADD_ABS_LO12_NC opcode/register invalid or modified at \
+                             +0x{rel_off:x}: obj=0x{obj_insn:08x} linked=0x{linked_insn:08x}"
                         ),
                     );
                     continue;
@@ -1882,6 +1932,8 @@ fn audit_aarch64_relocs(
 fn verify_x86_code_or_data_target(
     linked: &Elf64<'_>,
     dyn_info: &DynamicInfo,
+    relro: &RelroReport,
+    require_relro: bool,
     obj: &Elf64<'_>,
     obj_sym: &Symbol,
     obj_bytes: &[u8],
@@ -1930,7 +1982,14 @@ fn verify_x86_code_or_data_target(
         && !linked_defines_sym
         && r.r_addend == pc_bias
     {
-        if verify_x86_plt_stub(linked, dyn_info, target_base, &target_sym.name) {
+        if verify_x86_plt_stub(
+            linked,
+            dyn_info,
+            relro,
+            require_relro,
+            target_base,
+            &target_sym.name,
+        ) {
             return;
         }
         push_finding(
@@ -1939,7 +1998,8 @@ fn verify_x86_code_or_data_target(
             Some(sym_name),
             format!(
                 "external PLT32 call to `{}` at 0x{target_base:x} is not an eagerly-bound \
-                 PT_DYNAMIC PLT stub matching JUMP_SLOT (with BIND_NOW) or GLOB_DAT",
+                 PT_DYNAMIC PLT stub matching JUMP_SLOT (with BIND_NOW) or GLOB_DAT \
+                 (in a RELRO-protected .got/.got.plt slot when --require-relro is set)",
                 target_sym.name
             ),
         );
@@ -1960,40 +2020,41 @@ fn verify_x86_code_or_data_target(
 fn verify_x86_plt_stub(
     linked: &Elf64<'_>,
     dyn_info: &DynamicInfo,
+    relro: &RelroReport,
+    require_relro: bool,
     stub_va: u64,
     target_name: &str,
 ) -> bool {
-    let in_plt = linked.shdrs.iter().any(|s| {
-        matches!(s.name.as_str(), ".plt" | ".plt.sec" | ".plt.got")
-            && stub_va >= s.sh_addr
-            && s.sh_addr.checked_add(s.sh_size).is_some_and(|end| stub_va < end)
-    });
-    if !in_plt {
-        return false;
-    }
-    let Ok((stub_bytes, seg)) =
-        linked.va_to_segment_slice(stub_va, 11).or_else(|_| linked.va_to_segment_slice(stub_va, 6))
-    else {
+    let Ok((tail_bytes, _, seg)) = linked.va_to_segment_tail(stub_va) else {
         return false;
     };
     if (seg.p_flags & PF_X) == 0 || (seg.p_flags & PF_W) != 0 {
         return false;
     }
     let mut off = 0usize;
-    if stub_bytes.starts_with(&[0xf3, 0x0f, 0x1e, 0xfa]) {
+    if tail_bytes.starts_with(&[0xf3, 0x0f, 0x1e, 0xfa]) {
         off += 4;
     }
-    if stub_bytes.get(off) == Some(&0xf2) {
+    if tail_bytes.get(off) == Some(&0xf2) {
         off += 1;
     }
-    let Some(jmp_tail) = stub_bytes.get(off..off + 6) else {
+    let Some(jmp_tail) = tail_bytes.get(off..off + 6) else {
         return false;
     };
     if jmp_tail[0] != 0xff || jmp_tail[1] != 0x25 {
         return false;
     }
+    let stub_len = (off + 6) as u64;
+    let in_plt = linked.shdrs.iter().any(|s| {
+        matches!(s.name.as_str(), ".plt" | ".plt.sec" | ".plt.got")
+            && s.sh_size > 0
+            && range_covered_by(stub_va, stub_len, s.sh_addr, s.sh_addr.saturating_add(s.sh_size))
+    });
+    if !in_plt {
+        return false;
+    }
     let disp32 = i32::from_le_bytes([jmp_tail[2], jmp_tail[3], jmp_tail[4], jmp_tail[5]]);
-    let next_rip = stub_va.checked_add((off as u64) + 6);
+    let next_rip = stub_va.checked_add(stub_len);
     let Some(slot_va) =
         next_rip.and_then(|rip| u64::try_from((rip as i128) + (disp32 as i128)).ok())
     else {
@@ -2002,11 +2063,31 @@ fn verify_x86_plt_stub(
     let Some(slot_end) = slot_va.checked_add(8) else {
         return false;
     };
-    let slot_mapped = linked
-        .va_to_segment_slice(slot_va, 8)
-        .is_ok_and(|(_, s)| (s.p_flags & PF_R) != 0 && (s.p_flags & PF_X) == 0);
-    if !slot_mapped {
+    let in_plt_got_sec = linked.shdrs.iter().any(|sh| {
+        matches!(sh.name.as_str(), ".got" | ".got.plt")
+            && sh.sh_size > 0
+            && range_covered_by(slot_va, 8, sh.sh_addr, sh.sh_addr.saturating_add(sh.sh_size))
+    });
+    let slot_seg = if slot_va.is_multiple_of(8) && in_plt_got_sec {
+        linked
+            .va_to_segment_slice(slot_va, 8)
+            .ok()
+            .map(|(_, s)| s)
+            .filter(|s| (s.p_flags & PF_R) != 0 && (s.p_flags & PF_X) == 0)
+    } else {
+        None
+    };
+    let Some(slot_seg) = slot_seg else {
         return false;
+    };
+    if require_relro && (slot_seg.p_flags & PF_W) != 0 {
+        let covered_by_relro = relro
+            .vaddr
+            .zip(relro.effective_end)
+            .is_some_and(|(lo, hi)| hi > lo && range_covered_by(slot_va, 8, lo, hi));
+        if !covered_by_relro {
+            return false;
+        }
     }
 
     // Require unique runtime PT_DYNAMIC relocation at `slot_va` (no section

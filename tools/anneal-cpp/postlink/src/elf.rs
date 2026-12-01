@@ -635,7 +635,7 @@ impl<'a> Elf64<'a> {
 
     /// Resolve the file-backed tail of the unique `PT_LOAD` segment containing
     /// `va`, returning `(tail_slice, file_offset_of_va, segment)`.
-    fn va_to_segment_tail(&self, va: u64) -> Result<(&'a [u8], u64, ProgramHeader), String> {
+    pub fn va_to_segment_tail(&self, va: u64) -> Result<(&'a [u8], u64, ProgramHeader), String> {
         let mut found: Option<(&'a [u8], u64, ProgramHeader)> = None;
         for ph in &self.phdrs {
             if ph.p_type != PT_LOAD {
@@ -1218,6 +1218,9 @@ impl<'a> Elf64<'a> {
     fn validate_sysv_hash(&self, hash_va: u64, dynsym_count: u64) -> Result<(), String> {
         let (hdr, _) = self.va_to_ro_segment_slice(hash_va, 8, "DT_HASH")?;
         let nbuckets = u64::from(read_u32(hdr, 0)?);
+        if nbuckets == 0 {
+            return Err("DT_HASH nbuckets must be non-zero".to_owned());
+        }
         let nchain = u64::from(read_u32(hdr, 4)?);
         if dynsym_count < nchain {
             return Err(format!(
@@ -1248,6 +1251,9 @@ impl<'a> Elf64<'a> {
             return Err("truncated DT_GNU_HASH header".to_owned());
         }
         let nbuckets = usize::try_from(read_u32(tail, 0)?).map_err(|_| "nbuckets overflow")?;
+        if nbuckets == 0 {
+            return Err("DT_GNU_HASH nbuckets must be non-zero".to_owned());
+        }
         let symoffset = read_u32(tail, 4)?;
         let bloom_size = usize::try_from(read_u32(tail, 8)?).map_err(|_| "bloom_size overflow")?;
         if bloom_size == 0 {
@@ -1263,15 +1269,15 @@ impl<'a> Elf64<'a> {
         let mut max_sym = 0u32;
         for chunk in buckets_slice.as_chunks::<4>().0 {
             let b = u32::from_le_bytes(*chunk);
+            if b != 0 && b < symoffset {
+                return Err(format!("DT_GNU_HASH bucket symbol {b} < symoffset {symoffset}"));
+            }
             if b > max_sym {
                 max_sym = b;
             }
         }
         if max_sym == 0 {
             return Ok(u64::from(symoffset));
-        }
-        if max_sym < symoffset {
-            return Err(format!("DT_GNU_HASH bucket symbol {max_sym} < symoffset {symoffset}"));
         }
         let chains = tail.get(chains_off..).ok_or("truncated DT_GNU_HASH chains")?;
         let mut idx = usize::try_from(max_sym - symoffset).map_err(|_| "chain index overflow")?;
