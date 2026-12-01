@@ -30,17 +30,18 @@ threads-required = 2
 slow-timeout = { period = "90s", terminate-after = 4 }
 
 # Cold-compiling `Trusted.*` and the bundled `Anneal.MirWp` theory inside
-# an isolated `TempFixture` (without a shared `.olean` cache) spawns
-# parallel Lean workers and can exceed 240s on contended runners. Listed
-# ahead of `binary(boundary_audit)` below so first-match precedence
-# applies the 360s timeout and 4-slot throttle.
+# an isolated `TempFixture` (without a shared `.olean` cache) or exercising
+# the full cross-shard DAG + prebuilt-bundle sweep spawns parallel Lean
+# workers and can exceed 240s on contended 4-vCPU runners. Listed ahead of
+# `binary(boundary_audit)` below so first-match precedence applies the 360s
+# timeout and 4-slot throttle.
 [[profile.default.overrides]]
-filter = 'binary(boundary_audit) & test(/pass2_module_isolation::correspondence/)'
+filter = '(binary(boundary_audit) & test(/pass2_module_isolation::correspondence/)) | test(/sharded_cyclic_crate_verifies_cross_shard_dag_id_tree_and_incremental_cache/)'
 threads-required = 4
 slow-timeout = { period = "90s", terminate-after = 4 }
 
 [[profile.default.overrides]]
-filter = 'binary(boundary_audit) | binary(target_audit) | binary(profile_v2_e2e) | test(/verifies_scalar_spec_corpus|selected_unit_normalization_and_boundary_rejections|rustc_mode_symlinks_replay_export_lean_lib_and_unpinned_taint|spec_envelope|live_lean_compiles_and_blocks_hostile_eval_in_tier1_and_tier2|trusted_boundary_headers_rejects_forbidden_import_and_unmapped_source|sharded_cyclic_crate_verifies_cross_shard_dag_id_tree_and_incremental_cache|live_demand_driven_|unpinned_admission_tests/)'
+filter = 'binary(boundary_audit) | binary(target_audit) | binary(profile_v2_e2e) | test(/verifies_scalar_spec_corpus|selected_unit_normalization_and_boundary_rejections|rustc_mode_symlinks_replay_export_lean_lib_and_unpinned_taint|spec_envelope|live_lean_compiles_and_blocks_hostile_eval_in_tier1_and_tier2|trusted_boundary_headers_rejects_forbidden_import_and_unmapped_source|live_demand_driven_|unpinned_admission_tests/)'
 threads-required = 2
 slow-timeout = { period = "60s", terminate-after = 4 }
 

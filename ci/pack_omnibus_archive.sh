@@ -36,7 +36,8 @@ usage: pack_omnibus_archive.sh \
   [--platform <linux|darwin>] \
   [--rust-target <triple>] \
   [--libz <path>] [--libgcc-s <path>] \
-  [--python <path>] [--prebuild-jobs <n>] [--zstd-jobs <n>]
+  [--python <path>] [--prebuild-jobs <n>] [--zstd-jobs <n>] \
+  [--prebuilt-oleans-cache <dir>]
 EOF
   exit 2
 }
@@ -66,6 +67,7 @@ python_bin="python3"
 work_dir=""
 prebuild_jobs="4"
 zstd_jobs="4"
+prebuilt_oleans_cache=""
 out_archive=""
 stage_dir=""
 
@@ -164,6 +166,11 @@ while [[ $# -gt 0 ]]; do
     --prebuild-oleans-script)
       [[ $# -ge 2 ]] || usage
       prebuild_oleans_script="$2"
+      shift 2
+      ;;
+    --prebuilt-oleans-cache)
+      [[ $# -ge 2 ]] || usage
+      prebuilt_oleans_cache="$2"
       shift 2
       ;;
     --libz)
@@ -373,13 +380,30 @@ cp "$trusted_bundle_source" "$work_dir/prebuild_src/trusted/cargo-anneal/src/tru
 cp -r "$dist_staging/share/anneal/trusted/audit" "$work_dir/prebuild_src/trusted/audit"
 cp -r "$dist_staging/share/anneal/trusted/lean" "$work_dir/prebuild_src/trusted/lean"
 cp -r "$dist_staging/share/anneal/theory" "$work_dir/prebuild_src/theory"
+prebuild_cache_args=()
+if [[ -n "$prebuilt_oleans_cache" ]]; then
+  prebuild_cache_args=(--cache-dir "$prebuilt_oleans_cache")
+  if [[ -n "$anneal_root" ]]; then
+    prebuild_cache_args+=(--checkout-root "$anneal_root")
+  else
+    prebuild_cache_args+=(
+      --checkout-root "$lean_foundation"
+      --checkout-root "$lean_theory"
+      --checkout-root "$(dirname "$target_inspector")"
+      --checkout-root "$(dirname "$target_spec_preflight")"
+      --checkout-root "$(dirname "$target_library_lock")"
+      --checkout-root "$(dirname "$trusted_bundle_source")"
+    )
+  fi
+fi
 "$python_bin" -I -B "$prebuild_oleans_script" \
   --anneal-root "$work_dir/prebuild_src" \
   --lean-bin "$lean_tc/bin/lean" \
   --lean-exec "$lean_exec" \
   --lean-prefix "$lean_tc" \
   --output-dir "$dist_staging/share/anneal/prebuilt" \
-  --jobs "$prebuild_jobs"
+  --jobs "$prebuild_jobs" \
+  ${prebuild_cache_args[@]+"${prebuild_cache_args[@]}"}
 chmod -R u+w "$dist_staging/share/anneal/prebuilt"
 rm -rf "$work_dir/prebuild_src"
 

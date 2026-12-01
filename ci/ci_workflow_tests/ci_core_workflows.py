@@ -107,6 +107,7 @@ class CiCoreWorkflowCases:
             "/Cargo.toml",
             "/Cargo.lock",
             "/trusted/**",
+            "/theory/bundle-manifest.json",
             "/vendor/lean-miri/UPSTREAM_PIN.json",
         ):
             self.assertIn(owner_rule, self.codeowners)
@@ -251,6 +252,55 @@ class CiCoreWorkflowCases:
         ):
             self.assertIn(key_file, miri_inputs)
 
+        olean_cache = self.checks_cfg["caches"]["anneal-bundled-oleans-v1"]
+        self.assertEqual(olean_cache["tier"], "public_cas")
+        self.assertEqual(olean_cache["mount"], "/ci-cache/bundled-oleans")
+        self.assertFalse(olean_cache["mount"].startswith("/work"))
+        olean_inputs = set()
+        for entry in olean_cache["inputs"]:
+            olean_inputs.update(entry.get("include", ()))
+        for key_file in (
+            "flake.nix",
+            "flake.lock",
+            "trusted/lean/**",
+            "theory/bundle-manifest.json",
+            "trusted/audit/SpecPreflight.lean",
+            "trusted/audit/TrustedBoundary.lean",
+            "trusted/audit/library-lock.json",
+            "trusted/cargo-anneal/src/trusted_bundle.rs",
+            "ci/anneal_ci_lib.py",
+            "ci/pack_omnibus_archive.sh",
+            "ci/prebuild_bundled_oleans.py",
+            "ci/run_anneal_check.sh",
+            "ci/workflow_yaml.py",
+        ):
+            self.assertIn(key_file, olean_inputs)
+        self.assertNotIn("theory/**/*.lean", olean_inputs)
+        self.assertNotIn("theory/**", olean_inputs)
+        mounting_olean_cache = {
+            c["id"]
+            for c in self.checks_cfg["checks"]
+            if "anneal-bundled-oleans-v1" in c.get("caches", ())
+        }
+        self.assertEqual(
+            mounting_olean_cache,
+            {"anneal-ws-test", "anneal-installed-smoke", "anneal-dogfood-full"},
+        )
+
+        # Verify `codex_review.py` keeps unbundled/regular `theory/**/*.lean`
+        # files in `tier1_code` (not reclassified to `tier2` by cache inputs).
+        import codex_review
+
+        codex_review._load_ci_policy_rules_cached.cache_clear()
+        self.assertEqual(
+            codex_review._min_path_risk_tier("theory/Anneal/MirWp.lean"),
+            "tier1_code",
+        )
+        self.assertEqual(
+            codex_review._min_path_risk_tier("theory/Anneal/MirWp/Canaries.lean"),
+            "tier1_code",
+        )
+
         audit_match = re.search(
             r"(?ms)^\s*audit\)\n(.*?)\n\s*;;$", self.runner_script
         )
@@ -336,6 +386,93 @@ class CiCoreWorkflowCases:
                 self.assertIn(str(scratch_miri), ro_args)
                 self.assertTrue((scratch_miri / "marker.olean").is_file())
 
+        # Exercise `prepare_omnibus_payload`'s cache-directory handling
+        # (missing, regular dir, symlink) against stubbed `cargo` and
+        # `pack_omnibus_archive.sh`.
+        prep_match = re.search(
+            r"(?ms)^prepare_omnibus_payload\(\) \{\n.*?\n\}$", self.runner_script
+        )
+        self.assertIsNotNone(prep_match)
+        prep_fn = prep_match.group(0)
+        with tempfile.TemporaryDirectory(prefix="anneal-olean-cache-shell-") as tmp:
+            tmp_path = Path(tmp)
+            checkout_dir = tmp_path / "checkout"
+            checkout_dir.mkdir()
+            bin_dir = tmp_path / "bin"
+            bin_dir.mkdir()
+            (checkout_dir / "ci").mkdir()
+            pack_args_file = tmp_path / "pack_args.txt"
+            for tool_name in ("cargo", "readlink"):
+                stub = bin_dir / tool_name
+                if tool_name == "readlink":
+                    stub.write_text(
+                        "#!/usr/bin/env bash\n"
+                        'if [[ "${2:-}" == /opt/anneal-nix/* ]]; then\n'
+                        "  echo /fake/tc\n"
+                        "else\n"
+                        '  exec /usr/bin/readlink "$@"\n'
+                        "fi\n"
+                    )
+                else:
+                    stub.write_text("#!/usr/bin/env bash\nexit 0\n")
+                stub.chmod(0o755)
+            stub_pack = checkout_dir / "ci/pack_omnibus_archive.sh"
+            stub_pack.write_text(
+                "#!/usr/bin/env bash\n"
+                f"printf '%s\\n' \"$@\" > '{pack_args_file}'\n"
+            )
+            stub_pack.chmod(0o755)
+
+            def run_prep_probe(cache_path: Path | str) -> list[str]:
+                pack_args_file.unlink(missing_ok=True)
+                env = os.environ.copy()
+                env["PATH"] = f"{bin_dir}:{env.get('PATH', '')}"
+                env["SCRATCH_ROOT"] = str(tmp_path / "scratch")
+                env["ANNEAL_CI_PREBUILT_OLEANS_CACHE_DIR"] = str(cache_path)
+                res = subprocess.run(
+                    [
+                        "bash",
+                        "--noprofile",
+                        "--norc",
+                        "-c",
+                        f"set -euo pipefail\n{prep_fn}\nprepare_omnibus_payload --stage-dir /fake/out\n",
+                    ],
+                    cwd=checkout_dir,
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+                return pack_args_file.read_text().splitlines()
+
+            missing_args = run_prep_probe(tmp_path / "missing-olean-cache")
+            self.assertNotIn("--prebuilt-oleans-cache", missing_args)
+
+            real_dir = tmp_path / "real-olean-cache"
+            real_dir.mkdir()
+            present_args = run_prep_probe(real_dir)
+            self.assertIn("--prebuilt-oleans-cache", present_args)
+            self.assertIn(str(real_dir), present_args)
+
+            in_checkout_dir = checkout_dir / "in-checkout-cache"
+            in_checkout_dir.mkdir()
+            in_checkout_args = run_prep_probe(in_checkout_dir)
+            self.assertNotIn("--prebuilt-oleans-cache", in_checkout_args)
+
+            root_args = run_prep_probe("/")
+            self.assertNotIn("--prebuilt-oleans-cache", root_args)
+
+            link_dir = tmp_path / "link-olean-cache"
+            link_dir.symlink_to(real_dir, target_is_directory=True)
+            link_args = run_prep_probe(link_dir)
+            self.assertNotIn("--prebuilt-oleans-cache", link_args)
+            link_slash_args = run_prep_probe(f"{link_dir}/")
+            self.assertNotIn("--prebuilt-oleans-cache", link_slash_args)
+
+        pack_script = (REPO_ROOT / "ci/pack_omnibus_archive.sh").read_text(encoding="utf-8")
+        self.assertIn('--checkout-root "$anneal_root"', pack_script)
+        self.assertIn('--checkout-root "$lean_foundation"', pack_script)
+
     def test_runner_optimization_sandbox_and_python_isolation_invariants(self):
         self.assertIn('HOST_CPUS="$(detect_host_cpus)"', self.runner_script)
         self.assertIn(
@@ -399,7 +536,7 @@ class CiCoreWorkflowCases:
             self.assertIn("python3 -I -B -", match.group(0))
 
     def test_scoped_check_ci_python_import_closure(self):
-        """Every explicitly-listed ci/*.py input must include its transitive ci/*.py imports."""
+        """Every explicitly-listed ci/*.py input in checks/caches must include its transitive ci/*.py imports."""
         import ast
 
         ci_dir = REPO_ROOT / "ci"
@@ -420,10 +557,17 @@ class CiCoreWorkflowCases:
                         found.add(ci_mods[mod])
             return found
 
-        for check in self.checks_cfg["checks"]:
+        scoped_targets = [
+            (f"check:{check['id']}", check)
+            for check in self.checks_cfg["checks"]
+        ] + [
+            (f"cache:{cache_id}", cache_cfg)
+            for cache_id, cache_cfg in self.checks_cfg.get("caches", {}).items()
+        ]
+        for target_label, target_cfg in scoped_targets:
             includes = [
                 pat
-                for entry in check.get("inputs", [])
+                for entry in target_cfg.get("inputs", [])
                 if entry.get("kind") == "glob"
                 for pat in entry.get("include", [])
             ]
@@ -450,7 +594,7 @@ class CiCoreWorkflowCases:
             self.assertEqual(
                 missing,
                 set(),
-                f"{check['id']} is missing transitive ci/*.py imports: {sorted(missing)}",
+                f"{target_label} is missing transitive ci/*.py imports: {sorted(missing)}",
             )
 
     def test_anneal_audit_inputs_cover_cargo_boundary_scan_trees(self):

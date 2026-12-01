@@ -243,6 +243,23 @@ prepare_omnibus_payload() {
     > "$stage_root/build-lean"
   chmod 0755 "$stage_root/build-lean"
 
+  local prebuilt_cache_args=()
+  local prebuilt_cache_dir="${ANNEAL_CI_PREBUILT_OLEANS_CACHE_DIR:-/ci-cache/bundled-oleans}"
+  while [[ "$prebuilt_cache_dir" == */ && "$prebuilt_cache_dir" != "/" ]]; do
+    prebuilt_cache_dir="${prebuilt_cache_dir%/}"
+  done
+  if [[ -d "$prebuilt_cache_dir" && ! -L "$prebuilt_cache_dir" ]]; then
+    local resolved_cache resolved_pwd
+    resolved_cache="$(readlink -f "$prebuilt_cache_dir")"
+    resolved_pwd="$(readlink -f "$PWD")"
+    if [[ "$resolved_cache" != "/" \
+      && "$resolved_cache" != "$resolved_pwd" \
+      && "$resolved_cache" != "$resolved_pwd/"* \
+      && "$resolved_pwd" != "$resolved_cache/"* ]]; then
+      prebuilt_cache_args=(--prebuilt-oleans-cache "$prebuilt_cache_dir")
+    fi
+  fi
+
   ./ci/pack_omnibus_archive.sh \
     --platform linux \
     --anneal-root "$PWD" \
@@ -256,6 +273,7 @@ prepare_omnibus_payload() {
     --work-dir "$stage_root/work" \
     --prebuild-jobs "${CARGO_BUILD_JOBS:-4}" \
     --zstd-jobs "${CARGO_BUILD_JOBS:-4}" \
+    ${prebuilt_cache_args[@]+"${prebuilt_cache_args[@]}"} \
     "$mode_flag" "$target_path"
 
   rm -rf "$stage_root" "$capture_target"
@@ -632,6 +650,7 @@ case "$MODE" in
     rm -rf "$INSTALL_CACHE"
     mkdir -p "$INSTALL_ROOT"
     stage_ws_toolchain_root "$INSTALL_ROOT"
+    unset ANNEAL_CI_PREBUILT_OLEANS_CACHE_DIR
     bwrap --unshare-all --die-with-parent --new-session --clearenv \
       --cap-drop ALL --tmpfs / --dev /dev --proc /proc \
       --setenv PATH /usr/bin:/bin \
@@ -696,6 +715,7 @@ case "$MODE" in
     export ANNEAL_TEST_SOURCE_REVISION
 
     build_omnibus_archive "$ARCHIVE_PATH"
+    unset ANNEAL_CI_PREBUILT_OLEANS_CACHE_DIR
 
     cargo install --locked --offline --debug --path trusted/cargo-anneal \
       "${FULL_OPT_ARGS[@]}" \
@@ -886,6 +906,7 @@ PY
     export ANNEAL_TEST_DIAGNOSTICS="$DIAG"
 
     stage_ws_toolchain_root "$INSTALL_ROOT"
+    unset ANNEAL_CI_PREBUILT_OLEANS_CACHE_DIR
 
     cargo install --locked --offline --debug --path trusted/cargo-anneal \
       "${FULL_OPT_ARGS[@]}" \

@@ -11,6 +11,7 @@
 import json
 import os
 from pathlib import Path
+import shutil
 import stat
 import subprocess
 import sys
@@ -758,6 +759,529 @@ sys.exit(1)
             (lib_dir / "Init").symlink_to(outside, target_is_directory=True)
             with self.assertRaisesRegex(RuntimeError, "symlink forbidden in sysroot"):
                 prebuild_bundled_oleans.compute_sysroot_manifest(lib_dir, jobs=1)
+
+    def test_cache_dir_hit_skips_lean_and_rejects_one_byte_tamper_and_symlink(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "anneal"
+            lean_prefix = Path(tmp) / "sysroot"
+            cache_dir = Path(tmp) / "cache"
+            lean_calls = Path(tmp) / "lean_calls.log"
+            (lean_prefix / "lib/lean/Init").mkdir(parents=True)
+            (lean_prefix / "lib/lean/Std").mkdir(parents=True)
+            (lean_prefix / "src/lean/Init").mkdir(parents=True)
+            (lean_prefix / "src/lean/Std").mkdir(parents=True)
+            (lean_prefix / "bin").mkdir(parents=True)
+            (lean_prefix / "lib/lean/Init/Core.olean").write_bytes(b"olean\x02synthetic-core")
+            (lean_prefix / "lib/lean/Std/Basic.olean").write_bytes(b"olean\x02synthetic-std")
+            (lean_prefix / "src/lean/Init/Core.lean").write_text("-- core\n", encoding="utf-8")
+            (lean_prefix / "src/lean/Std/Basic.lean").write_text("-- std\n", encoding="utf-8")
+
+            (root / "trusted/audit").mkdir(parents=True)
+            (root / "trusted/lean/Trusted").mkdir(parents=True)
+            (root / "trusted/cargo-anneal/src").mkdir(parents=True)
+            (root / "theory/Anneal").mkdir(parents=True)
+            (root / "trusted/audit/TrustedBoundary.lean").write_text("-- inspector\n", encoding="utf-8")
+            (root / "trusted/audit/SpecPreflight.lean").write_text("-- spec preflight\n", encoding="utf-8")
+            (root / "trusted/lean/foundation-lock.json").write_text(
+                json.dumps({"modules": {"Init.Core": {}}, "graph": {"Init.Core": []}}),
+                encoding="utf-8",
+            )
+            (root / "trusted/audit/library-lock.json").write_text(
+                prebuild_bundled_oleans.render_library_lock_for_prefix(lean_prefix),
+                encoding="utf-8",
+            )
+            (root / "trusted/lean/Trusted/MirAst.lean").write_text(
+                "module\nprelude\npublic import Init.Core\n", encoding="utf-8"
+            )
+            (root / "trusted/cargo-anneal/src/trusted_bundle.rs").write_text(
+                'pub const TRUSTED_BUNDLE_SOURCES: &[&str] = &[\n'
+                '    "trusted/lean/Trusted/MirAst.lean",\n'
+                '];\n',
+                encoding="utf-8",
+            )
+            wp = root / "theory/Anneal/MirWp.lean"
+            wp.write_text("module\nprelude\npublic import Trusted.MirAst\n", encoding="utf-8")
+            (root / "theory/bundle-manifest.json").write_text(
+                json.dumps(
+                    {
+                        "schema_version": 1,
+                        "modules": [
+                            {
+                                "path": "theory/Anneal/MirWp.lean",
+                                "sha256": prebuild_bundled_oleans.sha256_file(wp),
+                            }
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            fake_lean = lean_prefix / "bin/lean"
+            fake_lean.write_text(
+                f"""#!/usr/bin/env python3
+import json, pathlib, sys
+with open({str(lean_calls)!r}, "a", encoding="utf-8") as fh:
+    fh.write(" ".join(sys.argv[1:]) + "\\n")
+args = sys.argv[1:]
+if "--run" in args:
+    req = json.loads(pathlib.Path(args[-2]).read_text())
+    if req.get("mode") == "resolve-imports":
+        res = {{"ok": True, "result": {{"graph": {{"Init.Core": [], "Std.Basic": []}}}}}}
+        pathlib.Path(args[-1]).write_text(json.dumps(res))
+        sys.exit(0)
+    res = {{
+        "ok": True,
+        "result": {{
+            "headers": [
+                {{"module": "Trusted.MirAst", "isModule": True, "imports": [{{"module": "Init.Core", "isExported": True, "importAll": False, "isMeta": False}}]}},
+                {{"module": "Anneal.MirWp", "isModule": True, "imports": [{{"module": "Trusted.MirAst", "isExported": True, "importAll": False, "isMeta": False}}]}},
+            ]
+        }},
+    }}
+    pathlib.Path(args[-1]).write_text(json.dumps(res))
+    sys.exit(0)
+if "-o" in args:
+    out = pathlib.Path(args[args.index("-o") + 1])
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_bytes(b"olean\\x024.35.0\\x00" + out.name.encode())
+    if "--setup" in args:
+        out.with_suffix(".olean.server").write_bytes(b"olean\\x024.35.0\\x00srv-" + out.name.encode())
+        out.with_suffix(".olean.private").write_bytes(b"olean\\x024.35.0\\x00prv-" + out.name.encode())
+    sys.exit(0)
+sys.exit(1)
+""",
+                encoding="utf-8",
+            )
+            fake_lean.chmod(stat.S_IRWXU)
+
+            # 1. Cold miss compiles and populates cache_dir.
+            out_cold = Path(tmp) / "out_cold"
+            m_cold = prebuild_bundled_oleans.prebuild(
+                anneal_root=root,
+                lean_bin=fake_lean,
+                lean_exec=fake_lean,
+                lean_prefix=lean_prefix,
+                output_dir=out_cold,
+                jobs=2,
+                cache_dir=cache_dir,
+            )
+            self.assertTrue((cache_dir / "manifest.json").is_file())
+            self.assertGreater(len(lean_calls.read_text(encoding="utf-8").splitlines()), 0)
+
+            # 2. Warm hit skips Lean (0 calls) with identical manifest.
+            lean_calls.unlink()
+            out_warm = Path(tmp) / "out_warm"
+            m_warm = prebuild_bundled_oleans.prebuild(
+                anneal_root=root,
+                lean_bin=fake_lean,
+                lean_exec=fake_lean,
+                lean_prefix=lean_prefix,
+                output_dir=out_warm,
+                jobs=2,
+                cache_dir=cache_dir,
+            )
+            self.assertFalse(lean_calls.exists(), "cache hit must not invoke lean")
+            self.assertEqual(m_warm, m_cold)
+
+            # 3. Negative control: 1-byte tamper in payload (past `olean\x02`
+            # header) and companion `.olean.server` fail closed on SHA-256.
+            tampered = cache_dir / "lib/Anneal/MirWp.olean"
+            orig_bytes = tampered.read_bytes()
+            flipped = orig_bytes[:-1] + bytes([orig_bytes[-1] ^ 0x01])
+            self.assertTrue(flipped.startswith(b"olean\x02"))
+            tampered.write_bytes(flipped)
+            out_tamper = Path(tmp) / "out_tamper"
+            m_tamper = prebuild_bundled_oleans.prebuild(
+                anneal_root=root,
+                lean_bin=fake_lean,
+                lean_exec=fake_lean,
+                lean_prefix=lean_prefix,
+                output_dir=out_tamper,
+                jobs=2,
+                cache_dir=cache_dir,
+            )
+            self.assertTrue(lean_calls.exists(), "1-byte tampered .olean payload must force rebuild")
+            self.assertEqual((out_tamper / "lib/Anneal/MirWp.olean").read_bytes(), orig_bytes)
+            self.assertEqual(m_tamper, m_cold)
+
+            # 3b. Companion `.olean.server` tamper (`require_olean_v2=False`)
+            # also fails closed on SHA-256.
+            lean_calls.unlink()
+            srv_tampered = cache_dir / "lib/Anneal/MirWp.olean.server"
+            orig_srv_bytes = srv_tampered.read_bytes()
+            srv_tampered.write_bytes(
+                orig_srv_bytes[:-1] + bytes([orig_srv_bytes[-1] ^ 0x01])
+            )
+            out_srv_tamper = Path(tmp) / "out_srv_tamper"
+            m_srv_tamper = prebuild_bundled_oleans.prebuild(
+                anneal_root=root,
+                lean_bin=fake_lean,
+                lean_exec=fake_lean,
+                lean_prefix=lean_prefix,
+                output_dir=out_srv_tamper,
+                jobs=2,
+                cache_dir=cache_dir,
+            )
+            self.assertTrue(
+                lean_calls.exists(),
+                "1-byte tampered .olean.server must force rebuild",
+            )
+            self.assertEqual(
+                (out_srv_tamper / "lib/Anneal/MirWp.olean.server").read_bytes(),
+                orig_srv_bytes,
+            )
+            self.assertEqual(m_srv_tamper, m_cold)
+
+            # 4. Negative control: symlinked part fails closed and rebuilds
+            # without crashing or overwriting the symlink target.
+            lean_calls.unlink()
+            outside_part = Path(tmp) / "outside.olean"
+            outside_part.write_bytes(b"outside-untouched-sentinel")
+            tampered.unlink()
+            tampered.symlink_to(outside_part)
+            out_symlink = Path(tmp) / "out_symlink"
+            prebuild_bundled_oleans.prebuild(
+                anneal_root=root,
+                lean_bin=fake_lean,
+                lean_exec=fake_lean,
+                lean_prefix=lean_prefix,
+                output_dir=out_symlink,
+                jobs=2,
+                cache_dir=cache_dir,
+            )
+            self.assertTrue(lean_calls.exists(), "symlinked cached .olean must force rebuild")
+            self.assertEqual(outside_part.read_bytes(), b"outside-untouched-sentinel")
+
+            # 5. Negative controls (closed schema, canonical `OLEAN_PARTS`
+            # order, `transitive_sha256`, and sysroot import-edge digests) all
+            # force rebuild.
+            clean_cache = Path(tmp) / "clean_cache"
+            prebuild_bundled_oleans.prebuild(
+                anneal_root=root,
+                lean_bin=fake_lean,
+                lean_exec=fake_lean,
+                lean_prefix=lean_prefix,
+                output_dir=Path(tmp) / "out_seed_clean",
+                jobs=2,
+                cache_dir=clean_cache,
+            )
+            base_manifest_text = (clean_cache / "manifest.json").read_text(encoding="utf-8")
+
+            def assert_manifest_mutation_forces_rebuild(label: str, mutator) -> None:
+                lean_calls.unlink(missing_ok=True)
+                mut_manifest = json.loads(base_manifest_text)
+                mutator(mut_manifest)
+                (clean_cache / "manifest.json").write_text(
+                    json.dumps(mut_manifest, indent=2) + "\n", encoding="utf-8"
+                )
+                out_mut = Path(tmp) / f"out_mut_{label}"
+                m_mut = prebuild_bundled_oleans.prebuild(
+                    anneal_root=root,
+                    lean_bin=fake_lean,
+                    lean_exec=fake_lean,
+                    lean_prefix=lean_prefix,
+                    output_dir=out_mut,
+                    jobs=2,
+                    cache_dir=clean_cache,
+                )
+                self.assertTrue(lean_calls.exists(), f"{label} must force rebuild")
+                self.assertEqual(m_mut, m_cold, f"{label} rebuild must restore clean manifest")
+
+            # 5a. Unknown top-level / entry / part / import-edge keys.
+            assert_manifest_mutation_forces_rebuild(
+                "unknown_top_key", lambda m: m.__setitem__("extra", 1)
+            )
+            assert_manifest_mutation_forces_rebuild(
+                "unknown_entry_key", lambda m: m["entries"][0].__setitem__("extra", 1)
+            )
+            assert_manifest_mutation_forces_rebuild(
+                "unknown_part_key", lambda m: m["entries"][0]["parts"][0].__setitem__("extra", 1)
+            )
+            assert_manifest_mutation_forces_rebuild(
+                "unknown_module_part_key",
+                lambda m: next(e for e in m["entries"] if e["kind"] == "module")["parts"][0].__setitem__("extra", 1),
+            )
+            assert_manifest_mutation_forces_rebuild(
+                "unknown_edge_key",
+                lambda m: next(e for e in m["entries"] if e["kind"] == "module")["imports"][0].__setitem__("extra", 1),
+            )
+            # 5b. Swapped OLEAN_PARTS order (olean.private before olean.server).
+            def swap_parts(m):
+                mod_entry = next(e for e in m["entries"] if e["module"] == "Anneal.MirWp")
+                mod_entry["parts"][1], mod_entry["parts"][2] = (
+                    mod_entry["parts"][2],
+                    mod_entry["parts"][1],
+                )
+            assert_manifest_mutation_forces_rebuild("swapped_parts_order", swap_parts)
+            # 5c. Stale/tampered transitive_sha256 on bundled import edge.
+            def tamper_bundled_transitive(m):
+                mod_entry = next(e for e in m["entries"] if e["module"] == "Anneal.MirWp")
+                mod_entry["imports"][0]["transitive_sha256"] = "0" * 64
+            assert_manifest_mutation_forces_rebuild(
+                "tampered_bundled_transitive", tamper_bundled_transitive
+            )
+            # 5d. Stale/tampered sysroot import edge `part_sha256s` and
+            # `transitive_sha256`.
+            def tamper_sysroot_part(m):
+                mod_entry = next(e for e in m["entries"] if e["module"] == "Trusted.MirAst")
+                mod_entry["imports"][0]["part_sha256s"] = ["f" * 64]
+            assert_manifest_mutation_forces_rebuild("tampered_sysroot_part", tamper_sysroot_part)
+            def tamper_sysroot_transitive(m):
+                mod_entry = next(e for e in m["entries"] if e["module"] == "Trusted.MirAst")
+                mod_entry["imports"][0]["transitive_sha256"] = "e" * 64
+            assert_manifest_mutation_forces_rebuild(
+                "tampered_sysroot_transitive", tamper_sysroot_transitive
+            )
+
+            # 6. Negative controls for _populate_cache_dir:
+            # 6a. Symlinked intermediate directory (`cache/lib -> outside`) must
+            # never receive writes and must not crash prebuild().
+            lean_calls.unlink(missing_ok=True)
+            sym_dir_cache = Path(tmp) / "sym_dir_cache"
+            sym_dir_cache.mkdir()
+            outside_dir = Path(tmp) / "outside_dir"
+            outside_dir.mkdir()
+            (sym_dir_cache / "lib").symlink_to(outside_dir, target_is_directory=True)
+            out_sym_dir = Path(tmp) / "out_sym_dir"
+            m_sym_dir = prebuild_bundled_oleans.prebuild(
+                anneal_root=root,
+                lean_bin=fake_lean,
+                lean_exec=fake_lean,
+                lean_prefix=lean_prefix,
+                output_dir=out_sym_dir,
+                jobs=2,
+                cache_dir=sym_dir_cache,
+            )
+            self.assertEqual(m_sym_dir, m_cold)
+            self.assertEqual(list(outside_dir.iterdir()), [], "must not write through symlinked cache/lib")
+
+            # 6b. Symlinked cache_dir/manifest.json must not raise ValueError or
+            # overwrite the symlink target after fallback rebuild.
+            lean_calls.unlink(missing_ok=True)
+            sym_manifest_cache = Path(tmp) / "sym_manifest_cache"
+            sym_manifest_cache.mkdir()
+            outside_manifest = Path(tmp) / "outside_manifest.json"
+            outside_manifest.write_text('{"sentinel": true}\n', encoding="utf-8")
+            (sym_manifest_cache / "manifest.json").symlink_to(outside_manifest)
+            out_sym_manifest = Path(tmp) / "out_sym_manifest"
+            m_sym_manifest = prebuild_bundled_oleans.prebuild(
+                anneal_root=root,
+                lean_bin=fake_lean,
+                lean_exec=fake_lean,
+                lean_prefix=lean_prefix,
+                output_dir=out_sym_manifest,
+                jobs=2,
+                cache_dir=sym_manifest_cache,
+            )
+            self.assertEqual(m_sym_manifest, m_cold)
+            self.assertEqual(
+                outside_manifest.read_text(encoding="utf-8"),
+                '{"sentinel": true}\n',
+            )
+
+            # 7. Negative control: FIFO in cache_dir must fail closed via
+            # O_NONBLOCK without blocking and trigger a rebuild.
+            if hasattr(os, "mkfifo"):
+                lean_calls.unlink(missing_ok=True)
+                fifo_cache = Path(tmp) / "fifo_cache"
+                shutil.copytree(clean_cache, fifo_cache)
+                tb_olean = fifo_cache / "TrustedBoundary.olean"
+                tb_olean.unlink()
+                os.mkfifo(tb_olean)
+                out_fifo = Path(tmp) / "out_fifo"
+                m_fifo = prebuild_bundled_oleans.prebuild(
+                    anneal_root=root,
+                    lean_bin=fake_lean,
+                    lean_exec=fake_lean,
+                    lean_prefix=lean_prefix,
+                    output_dir=out_fifo,
+                    jobs=2,
+                    cache_dir=fifo_cache,
+                )
+                self.assertTrue(lean_calls.exists(), "FIFO cache entry must force rebuild")
+                self.assertEqual(m_fifo, m_cold)
+                self.assertTrue(stat.S_ISFIFO(os.lstat(tb_olean).st_mode))
+
+            # 8. Negative control: --cache-dir overlapping anneal_root is
+            # rejected lexically and via symlinks.
+            in_checkout_cache = root / ".olean-cache"
+            in_checkout_cache.mkdir()
+            with self.assertRaisesRegex(ValueError, "must not overlap anneal root"):
+                prebuild_bundled_oleans.prebuild(
+                    anneal_root=root,
+                    lean_bin=fake_lean,
+                    lean_exec=fake_lean,
+                    lean_prefix=lean_prefix,
+                    output_dir=Path(tmp) / "out_overlap_direct",
+                    jobs=2,
+                    cache_dir=in_checkout_cache,
+                )
+            symlink_to_checkout = Path(tmp) / "link_into_checkout"
+            symlink_to_checkout.symlink_to(in_checkout_cache, target_is_directory=True)
+            with self.assertRaisesRegex(ValueError, "must not overlap anneal root"):
+                prebuild_bundled_oleans.prebuild(
+                    anneal_root=root,
+                    lean_bin=fake_lean,
+                    lean_exec=fake_lean,
+                    lean_prefix=lean_prefix,
+                    output_dir=Path(tmp) / "out_overlap_symlink",
+                    jobs=2,
+                    cache_dir=symlink_to_checkout,
+                )
+
+            # 8b. Even when --anneal-root is a disjoint staged copy (as in
+            # pack_omnibus_archive.sh), repeatable --checkout-root rejects
+            # overlap with any listed checkout/source root and CLI rejects "".
+            real_checkout = Path(tmp) / "real_checkout"
+            real_checkout_cache = real_checkout / ".olean-cache"
+            real_checkout_cache.mkdir(parents=True)
+            with self.assertRaisesRegex(ValueError, "must not overlap anneal root"):
+                prebuild_bundled_oleans.prebuild(
+                    anneal_root=root,
+                    checkout_roots=(Path(tmp) / "other_src", real_checkout),
+                    lean_bin=fake_lean,
+                    lean_exec=fake_lean,
+                    lean_prefix=lean_prefix,
+                    output_dir=Path(tmp) / "out_overlap_checkout_root",
+                    jobs=2,
+                    cache_dir=real_checkout_cache,
+                )
+            symlink_to_real_checkout = Path(tmp) / "link_to_real_checkout"
+            symlink_to_real_checkout.symlink_to(
+                real_checkout_cache, target_is_directory=True
+            )
+            with self.assertRaisesRegex(ValueError, "must not overlap anneal root"):
+                prebuild_bundled_oleans.prebuild(
+                    anneal_root=root,
+                    checkout_roots=(real_checkout,),
+                    lean_bin=fake_lean,
+                    lean_exec=fake_lean,
+                    lean_prefix=lean_prefix,
+                    output_dir=Path(tmp) / "out_overlap_checkout_symlink",
+                    jobs=2,
+                    cache_dir=symlink_to_real_checkout,
+                )
+            empty_arg_proc = subprocess.run(
+                [
+                    sys.executable,
+                    str(Path(prebuild_bundled_oleans.__file__)),
+                    "--anneal-root",
+                    str(root),
+                    "--lean-bin",
+                    str(fake_lean),
+                    "--output-dir",
+                    str(Path(tmp) / "out_empty_checkout"),
+                    "--cache-dir",
+                    str(clean_cache),
+                    "--checkout-root",
+                    "",
+                ],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(empty_arg_proc.returncode, 2)
+            self.assertIn("--checkout-root must be non-empty", empty_arg_proc.stderr)
+            empty_cache_proc = subprocess.run(
+                [
+                    sys.executable,
+                    str(Path(prebuild_bundled_oleans.__file__)),
+                    "--anneal-root",
+                    str(root),
+                    "--lean-bin",
+                    str(fake_lean),
+                    "--output-dir",
+                    str(Path(tmp) / "out_empty_cache"),
+                    "--cache-dir",
+                    "",
+                ],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(empty_cache_proc.returncode, 2)
+            self.assertIn("--cache-dir must be non-empty", empty_cache_proc.stderr)
+
+            # 9. Negative control: changing a bundled module's .lean source
+            # between cold and warm runs must invalidate cache restore via
+            # source_sha256 and force a rebuild.
+            lean_calls.unlink(missing_ok=True)
+            src_drift_cache = Path(tmp) / "src_drift_cache"
+            shutil.copytree(clean_cache, src_drift_cache)
+            mir_ast = root / "trusted/lean/Trusted/MirAst.lean"
+            mir_ast.write_text(
+                mir_ast.read_text(encoding="utf-8") + "-- source-drift\n",
+                encoding="utf-8",
+            )
+            out_src_drift = Path(tmp) / "out_src_drift"
+            m_src_drift = prebuild_bundled_oleans.prebuild(
+                anneal_root=root,
+                lean_bin=fake_lean,
+                lean_exec=fake_lean,
+                lean_prefix=lean_prefix,
+                output_dir=out_src_drift,
+                jobs=2,
+                cache_dir=src_drift_cache,
+            )
+            self.assertTrue(
+                lean_calls.exists(), "bundled module source edit must force rebuild"
+            )
+            self.assertNotEqual(m_src_drift, m_cold)
+
+            # 10. Negative control: editing the --lean-exec wrapper script while
+            # lean_bin and all sources stay identical must invalidate cache
+            # restore via lean-exec.sha256 and force a rebuild, and a symlinked
+            # lean-exec.sha256 must fail closed without overwriting its target.
+            mir_ast.write_text(
+                "module\nprelude\npublic import Init.Core\n", encoding="utf-8"
+            )
+            lean_calls.unlink(missing_ok=True)
+            wrapper_v2 = Path(tmp) / "fake_lean_wrapper_v2"
+            wrapper_v2.write_text(
+                fake_lean.read_text(encoding="utf-8") + "# wrapper-edit\n",
+                encoding="utf-8",
+            )
+            wrapper_v2.chmod(0o755)
+            exec_drift_cache = Path(tmp) / "exec_drift_cache"
+            shutil.copytree(clean_cache, exec_drift_cache)
+            out_exec_drift = Path(tmp) / "out_exec_drift"
+            m_exec_drift = prebuild_bundled_oleans.prebuild(
+                anneal_root=root,
+                lean_bin=fake_lean,
+                lean_exec=wrapper_v2,
+                lean_prefix=lean_prefix,
+                output_dir=out_exec_drift,
+                jobs=2,
+                cache_dir=exec_drift_cache,
+            )
+            self.assertTrue(
+                lean_calls.exists(), "--lean-exec wrapper edit must force rebuild"
+            )
+            self.assertEqual(m_exec_drift, m_cold)
+            self.assertFalse((out_exec_drift / "lean-exec.sha256").exists())
+
+            lean_calls.unlink(missing_ok=True)
+            sym_exec_cache = Path(tmp) / "sym_exec_cache"
+            shutil.copytree(clean_cache, sym_exec_cache)
+            outside_exec_sha = Path(tmp) / "outside_exec.sha256"
+            outside_exec_sha.write_text("sentinel\n", encoding="utf-8")
+            (sym_exec_cache / "lean-exec.sha256").unlink()
+            (sym_exec_cache / "lean-exec.sha256").symlink_to(outside_exec_sha)
+            out_sym_exec = Path(tmp) / "out_sym_exec"
+            m_sym_exec = prebuild_bundled_oleans.prebuild(
+                anneal_root=root,
+                lean_bin=fake_lean,
+                lean_exec=fake_lean,
+                lean_prefix=lean_prefix,
+                output_dir=out_sym_exec,
+                jobs=2,
+                cache_dir=sym_exec_cache,
+            )
+            self.assertTrue(
+                lean_calls.exists(), "symlinked lean-exec.sha256 must force rebuild"
+            )
+            self.assertEqual(m_sym_exec, m_cold)
+            self.assertEqual(
+                outside_exec_sha.read_text(encoding="utf-8"), "sentinel\n"
+            )
 
 
 if __name__ == "__main__":

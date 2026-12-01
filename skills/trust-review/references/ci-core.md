@@ -23,7 +23,10 @@ Apply the rules below in addition to the
 [Code Review Rules](../../../AGENTS.md#code-review-rules) and
 [Pass 2](../SKILL.md#pass-2-tcb-and-ci-surfaces). They relax no base rule
 except the per-workflow `permissions:` scopes listed under
-[Least privilege](#least-privilege), which apply only to these four callers.
+[Least privilege](#least-privilege) (which apply only to these four callers)
+and the non-audit write-boundary scope documented under the
+[`anneal-bundled-oleans-v1` cache](#attested-anneal-bundled-oleans-v1-cache)
+section.
 
 ## Keep `ci-core / gate` and `PR hygiene` required
 
@@ -135,3 +138,44 @@ scopes to its single job:
   [`docs/trust-model.md`](../../../docs/trust-model.md). Reject removing key
   inputs, switching the slot to cross-image scope, or granting cache writes to
   PR-triggered runs.
+
+## Attested `anneal-bundled-oleans-v1` cache
+
+- `[caches.anneal-bundled-oleans-v1]` is a `public_cas` slot mounted at
+  `/ci-cache/bundled-oleans`, outside the checkout, on `anneal-ws-test`,
+  `anneal-installed-smoke`, and `anneal-dogfood-full` only (`anneal-audit` and
+  release builds must never mount it). Its key binds the `anneal-tc` image
+  manifest digest and `flake.nix`, `flake.lock`, `trusted/lean/**`,
+  `theory/bundle-manifest.json`, `trusted/audit/SpecPreflight.lean`,
+  `trusted/audit/TrustedBoundary.lean`, `trusted/audit/library-lock.json`,
+  `trusted/cargo-anneal/src/trusted_bundle.rs`, `ci/anneal_ci_lib.py`,
+  `ci/pack_omnibus_archive.sh`, `ci/prebuild_bundled_oleans.py`,
+  `ci/run_anneal_check.sh`, and `ci/workflow_yaml.py`.
+- Unlike `miri-v1` (whose sole mounting check is `anneal-audit` and whose
+  restored `.olean` files are verified against `UPSTREAM_PIN.json` and
+  kernel-replayed on every run), compiled auditor (`TrustedBoundary`,
+  `SpecPreflight`), `Trusted.*`, and bundled `Anneal.*` `.olean` files have no
+  in-repo `.olean` digest pin and are not re-elaborated or kernel-replayed on
+  cache hit; `prebuild_bundled_oleans.py --cache-dir` re-derives source,
+  toolchain, `--lean-exec` wrapper (`lean-exec.sha256`), and sysroot digests
+  fail-closed but verifies `.olean` bytes against the cached `manifest.json`'s
+  own digests.
+- Only the checkout-free `publish` job of `ci-core-trusted.yml` (on
+  `merge_group` and `main` `push`) can push and keyless-sign cache entries
+  (PR runs hold no `packages: write`), but `publish` signs whatever the
+  mounting checks leave in `/ci-cache/bundled-oleans`. Because
+  `anneal-ws-test` executes the non-TCB workspace test suite in the same
+  container after populating the slot, all code running inside
+  `anneal-ws-test`, `anneal-installed-smoke`, or `anneal-dogfood-full` on
+  `merge_group`/`main` runs is within the slot's write boundary; because writer
+  code outside the slot key (`tests/**`, `crates/**`, etc.) is not hashed into
+  the key, a published entry persists across later runs with matching key inputs
+  even after the writing commit is reverted. Blast radius is confined to those
+  three checks and excludes `anneal-audit` and releases (this is the explicit
+  non-audit exception recorded in `AGENTS.md`).
+- Reject removing key inputs (including `theory/bundle-manifest.json` or any
+  `trusted/` input), mounting `anneal-bundled-oleans-v1` on `anneal-audit` or
+  release jobs, expanding the mounting check set beyond `anneal-ws-test`,
+  `anneal-installed-smoke`, and `anneal-dogfood-full`, removing `--cache-dir`
+  checkout-overlap refusal, switching the slot to cross-image scope, or
+  granting cache publication to PR-triggered runs.

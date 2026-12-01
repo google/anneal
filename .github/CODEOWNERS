@@ -17,6 +17,7 @@
 /Cargo.toml @joshlf @jswrenn
 /Cargo.lock @joshlf @jswrenn
 /trusted/** @joshlf @jswrenn
+/theory/bundle-manifest.json @joshlf @jswrenn
 /tests/testkit/Cargo.toml @joshlf @jswrenn
 /tests/audit/Cargo.toml @joshlf @jswrenn
 /tests/cargo-anneal/Cargo.toml @joshlf @jswrenn
