@@ -415,7 +415,7 @@ fn parse_function(v: &Value) -> Result<CppFunction, ParseError> {
         }
         None => false,
     };
-    for extra_key in ["ctor_initializers", "dtor_members", "dtor_bases"] {
+    for extra_key in ["ctor_inits", "member_dtors", "base_dtors"] {
         if let Some(extra) = opt_field(o, extra_key) {
             collect_body_callees(extra, &mut callees, &mut has_opaque_call);
         }
@@ -441,14 +441,28 @@ fn parse_function(v: &Value) -> Result<CppFunction, ParseError> {
 fn collect_body_callees(v: &Value, callees: &mut BTreeSet<String>, has_opaque_call: &mut bool) {
     match v {
         Value::Object(map) => {
-            if let Some(kind) = map.get("kind").and_then(Value::as_str) {
+            let kind_str = map.get("kind").and_then(Value::as_str);
+            if let Some(kind) = kind_str {
                 match kind {
                     "call" => {
                         let is_builtin =
                             map.get("is_builtin").and_then(Value::as_bool).unwrap_or(false);
                         let trivial_assign =
                             map.get("trivial_assign").and_then(Value::as_bool).unwrap_or(false);
-                        if !is_builtin && !trivial_assign {
+                        if trivial_assign {
+                            // Trivial copy/move assignment lowers inline and
+                            // cannot unwind.
+                        } else if is_builtin {
+                            // Clang sets `is_builtin: true` on `LIBBUILTIN`s
+                            // such as `longjmp` and global `operator new`
+                            // (`_Znwm`), which can non-locally jump or throw
+                            // across Rust `extern "C"` frames. Allowlist only
+                            // pure non-unwinding intrinsics.
+                            let sym = map.get("callee_symbol").and_then(Value::as_str);
+                            if sym != Some("__builtin_expect") {
+                                *has_opaque_call = true;
+                            }
+                        } else {
                             let is_indirect =
                                 map.get("is_indirect").and_then(Value::as_bool).unwrap_or(false);
                             let is_virtual =
@@ -470,10 +484,17 @@ fn collect_body_callees(v: &Value, callees: &mut BTreeSet<String>, has_opaque_ca
                     _ => {}
                 }
             }
-            for sym_key in ["ctor_symbol", "dtor_symbol"] {
-                if let Some(sym) = map.get(sym_key).and_then(Value::as_str) {
+            // Trivial `construct` expressions (`is_trivial: true`) are lowered
+            // inline without a `bundle.functions` entry and cannot throw.
+            let is_trivial_construct = kind_str == Some("construct")
+                && map.get("is_trivial").and_then(Value::as_bool).unwrap_or(false);
+            if !is_trivial_construct {
+                if let Some(sym) = map.get("ctor_symbol").and_then(Value::as_str) {
                     callees.insert(sym.to_owned());
                 }
+            }
+            if let Some(sym) = map.get("dtor_symbol").and_then(Value::as_str) {
+                callees.insert(sym.to_owned());
             }
             for (k, child) in map {
                 if k == "ty" {

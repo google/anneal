@@ -4237,3 +4237,352 @@ fn enforces_transitive_unwind_closure_and_explicit_sret_byval_parity() {
     let ok = check_ffi(&bundle, &parse_rust_descriptor_json(rust_ok).unwrap());
     assert!(ok.report.ok, "unexpected: {:?}", ok.report.diagnostics);
 }
+
+#[test]
+fn audits_ctor_inits_member_base_dtors_libbuiltins_and_trivial_constructs() {
+    let cpp = r#"{
+      "schema_version": 1,
+      "tu_main_file": "ctor_dtor_builtins.cc",
+      "target_triple": "x86_64-unknown-linux-gnu",
+      "lang_policy": {
+        "char_is_signed": true,
+        "exceptions_enabled": false,
+        "fast_math": false,
+        "is_cplusplus": true,
+        "lang_standard": "c++20",
+        "pointer_width_bits": 64,
+        "signed_overflow": "iso_ub",
+        "strict_aliasing": true
+      },
+      "records": [],
+      "functions": [
+        {
+          "symbol": "ext_g",
+          "unmangled_name": "ext_g",
+          "is_extern_c": false,
+          "is_definition": false,
+          "is_variadic": false,
+          "return_ty": { "kind": "int", "bits": 32, "signed": true, "is_char_like": false },
+          "params": [],
+          "abi_witness": {
+            "cc": "c",
+            "return_passing": { "kind": "direct_int", "bits": 32 },
+            "param_passing": []
+          }
+        },
+        {
+          "symbol": "_ZN6ExtMemD1Ev",
+          "unmangled_name": "~ExtMem",
+          "is_extern_c": false,
+          "is_definition": false,
+          "is_variadic": false,
+          "method_kind": "dtor",
+          "return_ty": { "kind": "void" },
+          "params": [],
+          "abi_witness": {
+            "cc": "c",
+            "return_passing": { "kind": "ignore" },
+            "param_passing": []
+          }
+        },
+        {
+          "symbol": "_ZN7ExtBaseD1Ev",
+          "unmangled_name": "~ExtBase",
+          "is_extern_c": false,
+          "is_definition": false,
+          "is_variadic": false,
+          "method_kind": "dtor",
+          "return_ty": { "kind": "void" },
+          "params": [],
+          "abi_witness": {
+            "cc": "c",
+            "return_passing": { "kind": "ignore" },
+            "param_passing": []
+          }
+        },
+        {
+          "symbol": "_ZN3FooC1Ev",
+          "unmangled_name": "Foo",
+          "is_extern_c": false,
+          "is_definition": true,
+          "is_variadic": false,
+          "method_kind": "ctor",
+          "ctor_inits": [
+            {
+              "kind": "field",
+              "record_id": "struct.Foo",
+              "field_idx": 0,
+              "init": {
+                "kind": "call",
+                "callee_symbol": "ext_g",
+                "is_indirect": false,
+                "is_virtual": false,
+                "args": []
+              }
+            }
+          ],
+          "body_stmt": { "kind": "compound", "stmts": [] },
+          "return_ty": { "kind": "void" },
+          "params": [],
+          "abi_witness": {
+            "cc": "c",
+            "return_passing": { "kind": "ignore" },
+            "param_passing": []
+          }
+        },
+        {
+          "symbol": "_ZN8DelegCtorC1Ev",
+          "unmangled_name": "DelegCtor",
+          "is_extern_c": false,
+          "is_definition": true,
+          "is_variadic": false,
+          "method_kind": "ctor",
+          "ctor_inits": [
+            { "kind": "unsupported", "desc": "delegating constructor" }
+          ],
+          "body_stmt": { "kind": "compound", "stmts": [] },
+          "return_ty": { "kind": "void" },
+          "params": [],
+          "abi_witness": {
+            "cc": "c",
+            "return_passing": { "kind": "ignore" },
+            "param_passing": []
+          }
+        },
+        {
+          "symbol": "_ZN7HasMemD1Ev",
+          "unmangled_name": "~HasMem",
+          "is_extern_c": false,
+          "is_definition": true,
+          "is_variadic": false,
+          "method_kind": "dtor",
+          "member_dtors": [
+            { "field_idx": 0, "record_id": "struct.HasMem", "dtor_symbol": "_ZN6ExtMemD1Ev" }
+          ],
+          "base_dtors": [],
+          "body_stmt": { "kind": "compound", "stmts": [] },
+          "return_ty": { "kind": "void" },
+          "params": [],
+          "abi_witness": {
+            "cc": "c",
+            "return_passing": { "kind": "ignore" },
+            "param_passing": []
+          }
+        },
+        {
+          "symbol": "_ZN7HasBaseD1Ev",
+          "unmangled_name": "~HasBase",
+          "is_extern_c": false,
+          "is_definition": true,
+          "is_variadic": false,
+          "method_kind": "dtor",
+          "member_dtors": [],
+          "base_dtors": [
+            { "record_id": "struct.ExtBase", "offset_bytes": 0, "dtor_symbol": "_ZN7ExtBaseD1Ev" }
+          ],
+          "body_stmt": { "kind": "compound", "stmts": [] },
+          "return_ty": { "kind": "void" },
+          "params": [],
+          "abi_witness": {
+            "cc": "c",
+            "return_passing": { "kind": "ignore" },
+            "param_passing": []
+          }
+        },
+        {
+          "symbol": "via_ctor_init",
+          "unmangled_name": "via_ctor_init",
+          "is_extern_c": true,
+          "is_definition": true,
+          "is_variadic": false,
+          "body_stmt": {
+            "kind": "compound",
+            "stmts": [
+              {
+                "kind": "expr",
+                "expr": { "kind": "construct", "ctor_symbol": "_ZN3FooC1Ev", "is_trivial": false, "args": [] }
+              }
+            ]
+          },
+          "return_ty": { "kind": "void" },
+          "params": [],
+          "abi_witness": { "cc": "c", "return_passing": { "kind": "ignore" }, "param_passing": [] }
+        },
+        {
+          "symbol": "via_deleg_ctor",
+          "unmangled_name": "via_deleg_ctor",
+          "is_extern_c": true,
+          "is_definition": true,
+          "is_variadic": false,
+          "body_stmt": {
+            "kind": "compound",
+            "stmts": [
+              {
+                "kind": "expr",
+                "expr": { "kind": "construct", "ctor_symbol": "_ZN8DelegCtorC1Ev", "is_trivial": false, "args": [] }
+              }
+            ]
+          },
+          "return_ty": { "kind": "void" },
+          "params": [],
+          "abi_witness": { "cc": "c", "return_passing": { "kind": "ignore" }, "param_passing": [] }
+        },
+        {
+          "symbol": "via_member_dtor",
+          "unmangled_name": "via_member_dtor",
+          "is_extern_c": true,
+          "is_definition": true,
+          "is_variadic": false,
+          "body_stmt": {
+            "kind": "compound",
+            "stmts": [
+              { "kind": "decl", "name": "x", "dtor_symbol": "_ZN7HasMemD1Ev" }
+            ]
+          },
+          "return_ty": { "kind": "void" },
+          "params": [],
+          "abi_witness": { "cc": "c", "return_passing": { "kind": "ignore" }, "param_passing": [] }
+        },
+        {
+          "symbol": "via_base_dtor",
+          "unmangled_name": "via_base_dtor",
+          "is_extern_c": true,
+          "is_definition": true,
+          "is_variadic": false,
+          "body_stmt": {
+            "kind": "compound",
+            "stmts": [
+              { "kind": "decl", "name": "x", "dtor_symbol": "_ZN7HasBaseD1Ev" }
+            ]
+          },
+          "return_ty": { "kind": "void" },
+          "params": [],
+          "abi_witness": { "cc": "c", "return_passing": { "kind": "ignore" }, "param_passing": [] }
+        },
+        {
+          "symbol": "via_libbuiltin_longjmp",
+          "unmangled_name": "via_libbuiltin_longjmp",
+          "is_extern_c": true,
+          "is_definition": true,
+          "is_variadic": false,
+          "body_stmt": {
+            "kind": "compound",
+            "stmts": [
+              {
+                "kind": "expr",
+                "expr": {
+                  "kind": "call",
+                  "callee_symbol": "longjmp",
+                  "is_builtin": true,
+                  "is_indirect": false,
+                  "args": []
+                }
+              }
+            ]
+          },
+          "return_ty": { "kind": "void" },
+          "params": [],
+          "abi_witness": { "cc": "c", "return_passing": { "kind": "ignore" }, "param_passing": [] }
+        },
+        {
+          "symbol": "via_libbuiltin_new",
+          "unmangled_name": "via_libbuiltin_new",
+          "is_extern_c": true,
+          "is_definition": true,
+          "is_variadic": false,
+          "body_stmt": {
+            "kind": "compound",
+            "stmts": [
+              {
+                "kind": "expr",
+                "expr": {
+                  "kind": "call",
+                  "callee_symbol": "_Znwm",
+                  "is_builtin": true,
+                  "is_indirect": false,
+                  "args": []
+                }
+              }
+            ]
+          },
+          "return_ty": { "kind": "void" },
+          "params": [],
+          "abi_witness": { "cc": "c", "return_passing": { "kind": "ignore" }, "param_passing": [] }
+        },
+        {
+          "symbol": "via_trivial_ctor_and_expect",
+          "unmangled_name": "via_trivial_ctor_and_expect",
+          "is_extern_c": true,
+          "is_definition": true,
+          "is_variadic": false,
+          "body_stmt": {
+            "kind": "compound",
+            "stmts": [
+              {
+                "kind": "expr",
+                "expr": {
+                  "kind": "construct",
+                  "ctor_symbol": "_ZN3PodC1ERKS_",
+                  "is_trivial": true,
+                  "args": []
+                }
+              },
+              {
+                "kind": "expr",
+                "expr": {
+                  "kind": "call",
+                  "callee_symbol": "__builtin_expect",
+                  "is_builtin": true,
+                  "is_indirect": false,
+                  "args": []
+                }
+              }
+            ]
+          },
+          "return_ty": { "kind": "void" },
+          "params": [],
+          "abi_witness": { "cc": "c", "return_passing": { "kind": "ignore" }, "param_passing": [] }
+        }
+      ]
+    }"#;
+    let bundle = parse_cpp_bundle(cpp).unwrap();
+
+    // Negative: all 6 bad paths fail with `UnwindAbiMismatch`.
+    let rust_bad = r#"{
+      "schema_version": 1,
+      "target_triple": "x86_64-unknown-linux-gnu",
+      "pointer_width_bits": 64,
+      "c_char_is_signed": true,
+      "functions": [
+        { "rust_name": "via_ctor_init", "cpp_symbol": "via_ctor_init", "abi": "C", "return_ty": { "kind": "void" }, "params": [] },
+        { "rust_name": "via_deleg_ctor", "cpp_symbol": "via_deleg_ctor", "abi": "C", "return_ty": { "kind": "void" }, "params": [] },
+        { "rust_name": "via_member_dtor", "cpp_symbol": "via_member_dtor", "abi": "C", "return_ty": { "kind": "void" }, "params": [] },
+        { "rust_name": "via_base_dtor", "cpp_symbol": "via_base_dtor", "abi": "C", "return_ty": { "kind": "void" }, "params": [] },
+        { "rust_name": "via_libbuiltin_longjmp", "cpp_symbol": "via_libbuiltin_longjmp", "abi": "C", "return_ty": { "kind": "void" }, "params": [] },
+        { "rust_name": "via_libbuiltin_new", "cpp_symbol": "via_libbuiltin_new", "abi": "C", "return_ty": { "kind": "void" }, "params": [] }
+      ]
+    }"#;
+    let bad = check_ffi(&bundle, &parse_rust_descriptor_json(rust_bad).unwrap());
+    assert!(!bad.report.ok);
+    let errs = bad
+        .report
+        .diagnostics
+        .iter()
+        .filter(|d| d.code == DiagnosticCode::UnwindAbiMismatch)
+        .count();
+    assert_eq!(errs, 6, "diagnostics: {:?}", bad.report.diagnostics);
+
+    // Positive: trivial `construct` (`is_trivial: true`) + `__builtin_expect`
+    // pass cleanly under `extern "C"`.
+    let rust_ok = r#"{
+      "schema_version": 1,
+      "target_triple": "x86_64-unknown-linux-gnu",
+      "pointer_width_bits": 64,
+      "c_char_is_signed": true,
+      "functions": [
+        { "rust_name": "via_trivial_ctor_and_expect", "cpp_symbol": "via_trivial_ctor_and_expect", "abi": "C", "return_ty": { "kind": "void" }, "params": [] }
+      ]
+    }"#;
+    let ok = check_ffi(&bundle, &parse_rust_descriptor_json(rust_ok).unwrap());
+    assert!(ok.report.ok, "unexpected: {:?}", ok.report.diagnostics);
+}

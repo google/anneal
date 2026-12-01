@@ -61,6 +61,8 @@ Exit codes: `0` when all checks pass, `1` on usage/IO/parse/schema errors, and
   passed by value.
 - **Lean parity export (`--emit-lean`):** emits a Pass-1 Lean 4 module pairing
   `Trusted.CppAst.CppRecordDef` (failing closed unless `fields[].is_const` is
-  present) with `Anneal.RepAlgebra.Geometry` and `rfl`-discharged layout parity
-  theorems. When `--emit-lean -` writes the Lean module to stdout, the check
-  report is written to stderr so stdout remains valid Lean 4.
+  present; note that current `anneal-clang-dump` omits `enums[]` and
+  `fields[].is_const`, so those checks stay fail-closed until populated) with
+  `Anneal.RepAlgebra.Geometry` and `rfl`-discharged layout parity theorems.
+  When `--emit-lean -` writes the Lean module to stdout, the check report is
+  written to stderr so stdout remains valid Lean 4.
