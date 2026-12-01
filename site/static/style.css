@@ -30,11 +30,16 @@
   --ink: #111;
 }
 
+html {
+  overflow-x: clip;
+}
+
 body {
   display: flex;
   flex-direction: column;
   min-height: 100vh;
   margin: 0;
+  overflow-x: clip;
   background: var(--background);
   color: var(--ink);
   font-family: "Baskervville", Georgia, "Times New Roman", serif;
@@ -57,20 +62,25 @@ body {
 }
 
 header {
-  position: relative;
+  display: flow-root;
   flex: none;
-  height: var(--header-height);
-  background: url("owl.svg") right center / contain no-repeat;
+  min-height: var(--header-height);
+}
+
+.owl {
+  float: right;
+  display: block;
+  width: min(100%, calc(var(--header-height) * 630 / 652));
+  height: auto;
+  shape-outside: url("owl.svg");
+  shape-image-threshold: 0.1;
+  shape-margin: clamp(0.6rem, 1.5vw, 1.25rem);
 }
 
 .masthead {
-  position: absolute;
-  top: 50%;
-  left: calc(100% / 3);
-  transform: translate(-50%, -50%);
-  display: flex;
-  flex-direction: column;
-  align-items: center;
+  padding:
+    clamp(5rem, min(18vw - 8rem, (var(--header-height) - 19rem) / 2), 8rem)
+    clamp(1rem, 2vw, 1.5rem) 1.5rem;
   text-align: center;
 }
 
@@ -83,25 +93,20 @@ header {
   line-height: 1;
   letter-spacing: -0.08em;
   text-transform: uppercase;
-  -webkit-text-stroke: 0.5rem white;
-  paint-order: stroke fill;
 }
 
 .subtitle {
   margin: 0.65em 0 0;
-  max-width: 34ch;
   font-size: clamp(0.95rem, 1.5vw, 1.25rem);
   font-style: italic;
   line-height: 1.55;
   text-wrap: balance;
-  -webkit-text-stroke: 0.3rem white;
-  paint-order: stroke fill;
 }
 
 .subtitle span {
   font-size: 1.5em;
   font-style: normal;
-  /* Keep italic overhangs (like `f` in `of`) clear of the upright halo. */
+  /* Keep italic overhangs (like `f` in `of`) clear of the upright text. */
   padding-inline: 0.08em;
 }
 
@@ -343,7 +348,13 @@ a.toc-entry:focus-visible .toc-title {
   --library-lettering-bottom: none;
   --library-padding: clamp(0.75rem, 2.2vw, 2rem);
   min-height: calc(520 * var(--library-unit));
-  margin: 0 clamp(12px, 4vw, 24px) clamp(4rem, 8vw, 7rem);
+  /*
+   * Bleed the outer cornice and column edges slightly off narrow viewports so
+   * the inner reading column stays comfortable instead of getting squeezed.
+   */
+  margin:
+    0 clamp(calc(-56 * var(--library-unit)), 20vw - 6.75rem, 24px)
+    clamp(4rem, 8vw, 7rem);
   font-size: clamp(1.05rem, 1.4vw, 1.25rem);
   line-height: 1.75;
 }
@@ -453,8 +464,7 @@ a.toc-entry:focus-visible .toc-title {
 
 .subpage-header {
   box-sizing: border-box;
-  height: auto;
-  background: none;
+  min-height: 0;
   max-width: 46rem;
   width: calc(100% - 2 * clamp(16px, 4vw, 24px));
   margin: clamp(2rem, 5vw, 4rem) auto clamp(1.5rem, 3vw, 2.5rem);
@@ -546,13 +556,19 @@ a.toc-entry:focus-visible .toc-title {
 }
 
 @media (max-width: 48rem) {
-  .masthead {
-    left: 50%;
-    width: calc(100% - 2rem);
-  }
-
   .intro {
     grid-template-columns: minmax(0, 1fr);
     align-content: center;
+  }
+}
+
+/*
+ * Drop the entire masthead cleanly beneath the owl before the narrowing gap
+ * beside the leftmost pine branch can split the subtitle below the wordmark.
+ */
+@media (max-width: 32rem), (max-aspect-ratio: 72/100) {
+  .masthead {
+    clear: right;
+    padding-top: 1.25rem;
   }
 }
