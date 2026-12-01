@@ -269,7 +269,8 @@ theorem execProgV2_mono {p : Program} {fuel : Nat} {q : Query}
     (hImp : ∀ o, post₁ o → post₂ o)
     (h : execProgV2 p fuel q post₁) :
     execProgV2 p fuel q post₂ := by
-  unfold execProgV2 at h ⊢
+  unfold execProgV2 at h
+  unfold execProgV2
   cases hInit : initStateV2 p q with
   | error _ => rw [hInit] at h; exact False.elim h
   | ok s₀ => rw [hInit] at h; exact execOutcomeStateV2_mono hImp h
@@ -577,14 +578,67 @@ buffers `(src, src_len, dst, dst_len)` to Rust `(&[u8], &mut [u8])`. -/
   InputAdapter.ofPartialFn CInOutBufsDom cInOutBufsToSlicesQuery
 
 /-- Post-call buffer-output correspondence between C11 `CppMemory` and Rust
-`CallerMemory` over slice `[off, off + len)` of allocation `aid`. -/
+`CallerMemory` over initialized slice `[off, off + len)` of allocation `aid`.
+Requires both allocations to be live with `off + len ≤ bytes.length` and every
+C11 byte in the slice to be initialized provenance-free data
+(`cppBytesAllData`), so `CppByte.ptrFrag` never matches `AllocByte.uninit` and
+out-of-bounds slices never agree vacuously. -/
 @[expose] def cppRustBufSliceAgree (mC : CppMemory) (mR : CallerMemory)
     (aid off len : Nat) : Prop :=
   ∃ (aC : CppAlloc) (aR : Allocation),
     findAlloc? aid mC.allocs = some aC ∧
     findAllocation aid mR.allocations = some aR ∧
+    aC.live = true ∧
+    aR.live = true ∧
+    off + len ≤ aC.bytes.length ∧
+    off + len ≤ aR.bytes.length ∧
+    cppBytesAllData (cppListSlice aC.bytes off len) = true ∧
     cppBytesToAllocBytes (cppListSlice aC.bytes off len) =
       (aR.bytes.drop off).take len
+
+/-- `cppRustBufSliceAgree` rejects any slice whose leading C11 byte is a
+`CppByte.ptrFrag`, even when the Rust buffer holds `.uninit`. -/
+theorem cppRustBufSliceAgree_rejects_ptrFrag
+    {mC : CppMemory} {mR : CallerMemory} {aid len : Nat}
+    {aC : CppAlloc} {ptee : CppTy} {pAid pAddr fragIdx : Nat}
+    {pSub : Option (Nat × Nat)} {rest : List CppByte}
+    (hFindC : findAlloc? aid mC.allocs = some aC)
+    (hBytes : aC.bytes = .ptrFrag ptee pAid pAddr pSub fragIdx :: rest)
+    (hLen : 0 < len) :
+    ¬ cppRustBufSliceAgree mC mR aid 0 len := by
+  intro h
+  cases h with
+  | intro aC' h1 =>
+    cases h1 with
+    | intro aR' h2 =>
+      have hFC' := h2.1
+      have hAll := h2.2.2.2.2.2.2.1
+      rw [hFindC] at hFC'
+      cases hFC'
+      cases len with
+      | zero => cases hLen
+      | succ n =>
+        rw [hBytes] at hAll
+        cases hAll
+
+/-- `cppRustBufSliceAgree` rejects any out-of-bounds slice where
+`aC.bytes.length < off + len`, preventing vacuous `[] = []` agreement. -/
+theorem cppRustBufSliceAgree_rejects_oob
+    {mC : CppMemory} {mR : CallerMemory} {aid off len : Nat}
+    {aC : CppAlloc}
+    (hFindC : findAlloc? aid mC.allocs = some aC)
+    (hOob : aC.bytes.length < off + len) :
+    ¬ cppRustBufSliceAgree mC mR aid off len := by
+  intro h
+  cases h with
+  | intro aC' h1 =>
+    cases h1 with
+    | intro aR' h2 =>
+      have hFC' := h2.1
+      have hBoundC := h2.2.2.2.2.1
+      rw [hFindC] at hFC'
+      cases hFC'
+      exact Nat.lt_irrefl _ (Nat.lt_of_lt_of_le hOob hBoundC)
 
 /-- Restrict any `InputAdapter`'s domain to a stronger predicate `extra` while
 preserving totality on the intersection. -/
@@ -1123,9 +1177,10 @@ private theorem decodeValBytes_u8_singleton (b : UInt8) :
     decodeValBytes sbCppPolicy [] [.data b] sbCppU8 =
       some (.int .w8 .unsigned b.toNat) := by
   have hLt : b.toNat < 256 := b.toBitVec.isLt
-  change some (CppVal.int .w8 .unsigned ((b.toNat + 256 * 0) % 256)) =
+  change some (CppVal.int .w8 .unsigned (Nat.mod (b.toNat + 256 * 0) 256)) =
     some (CppVal.int .w8 .unsigned b.toNat)
-  rw [Nat.mul_zero, Nat.add_zero, Nat.mod_eq_of_lt hLt]
+  rw [Nat.mul_zero, Nat.add_zero,
+    show Nat.mod b.toNat 256 = b.toNat from Nat.mod_eq_of_lt hLt]
 
 /-- Single-byte Profile v2 `decodeValV2` simplification for `u8`. -/
 private theorem decodeValV2_u8_singleton (b : UInt8) :
@@ -1402,7 +1457,8 @@ private theorem canaryMirFirstByte_exec (b : UInt8) :
     callerMem := cm
   }
   have hq : canaryMirByte1Query b = q := canaryMirByte1Query_eq b
-  rw [hq] at hInit ⊢
+  rw [hq] at hInit
+  rw [hq]
   have hStepLoad :
       evalStepV2 canaryMirFirstByteProg
         (stateV2
