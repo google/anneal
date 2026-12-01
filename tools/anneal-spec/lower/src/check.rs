@@ -21,7 +21,8 @@ use proc_macro2::Span;
 
 use crate::{
     ast::{
-        BinOp, Clause, Effect, Expr, ExprKind, IntConst, IntTy, Param, PureFn, SpecFn, Ty, UnOp,
+        Arm, BinOp, Clause, Effect, Expr, ExprKind, IntConst, IntTy, LetBinding, Param, PatKind,
+        PureFn, SpecFn, Ty, UnOp,
     },
     diag::Diagnostic,
 };
@@ -117,6 +118,7 @@ pub struct HelperSig {
     pub ret: Ty,
 }
 
+#[derive(Clone)]
 enum Binding {
     /// The `i`-th argument of the specified function.
     Arg(usize, Ty),
@@ -124,8 +126,29 @@ enum Binding {
     Ret(Ty),
     /// A `#[anneal::pure]` helper parameter.
     HelperParam(String, Ty),
+    /// A `let` binding: its Lean binder name and what it holds.
+    Local(String, LocalKind),
 }
 
+/// What a `let` binding holds, as its Lean binder sees it.
+#[derive(Clone)]
+enum LocalKind {
+    /// A `bool`, bound as a `Prop`. `decidable` is whether Lean can decide
+    /// it, which an `if` that chooses a value needs of its condition.
+    /// `when_true` and `when_false` are the nonzero facts that its
+    /// initializer establishes when it holds and when it fails.
+    Prop { decidable: bool, when_true: Vec<String>, when_false: Vec<String> },
+    /// An integer of type `ty` (a machine type or `Ty::Math`), bound as an
+    /// `Int`, with its value if its initializer is a constant.
+    Int { ty: Ty, value: Option<IntLit> },
+    /// A `()`, bound as a `Val`.
+    Unit,
+    /// A `max_steps` step count, bound as a `Nat`, with its value if its
+    /// initializer is a constant.
+    Nat { value: Option<IntLit> },
+}
+
+#[derive(Clone)]
 enum Scope {
     /// Preconditions (`requires`, `safety_requires`) and `max_steps`.
     Requires,
@@ -178,6 +201,70 @@ pub fn lean_ident(name: &str) -> String {
     format!("«{name}»")
 }
 
+/// The Lean binder of a `match` scrutinee. `match` is a Rust keyword, so no
+/// specification name can capture it or be captured by it.
+const MATCH_BINDER: &str = "«match»";
+
+/// What a `match` scrutinee is, as its Lean binder sees it.
+#[derive(Clone, Copy)]
+enum ScrutKind {
+    /// A `bool`, bound as a `Prop`.
+    Prop,
+    /// An integer of type `ty` (a machine type or `Ty::Math`), bound as an
+    /// `Int`.
+    Int(Ty),
+    /// A `max_steps` step count, bound as a `Nat`.
+    Nat,
+}
+
+/// One checked `match` arm.
+struct ArmPlan<'e, 'a> {
+    arm: &'e Arm,
+    /// The condition under which the arm is taken, if earlier arms are not;
+    /// `None` for a catch-all.
+    cond: Option<String>,
+    /// The environment and facts of the arm's body.
+    env: Env<'a>,
+    facts: Vec<String>,
+    /// The Lean `let` that binds the arm's pattern name, if any.
+    prefix: String,
+    /// The Lean name of the arm's pattern binding, if any.
+    binder: Option<String>,
+}
+
+/// A checked `match`.
+struct MatchPlan<'e, 'a> {
+    term: String,
+    kind: ScrutKind,
+    /// Why a `bool` scrutinee is undecidable, if it is.
+    undecidable: Option<(Span, String)>,
+    arms: Vec<ArmPlan<'e, 'a>>,
+    /// Whether any condition or pattern binding refers to the scrutinee.
+    binder_used: bool,
+}
+
+impl MatchPlan<'_, '_> {
+    /// The Lean `let` that binds the scrutinee, if anything uses it.
+    fn binder_prefix(&self) -> Option<String> {
+        let ty = match self.kind {
+            ScrutKind::Prop => "Prop",
+            ScrutKind::Int(_) => INT,
+            ScrutKind::Nat => "Nat",
+        };
+        self.binder_used.then(|| format!("let {MATCH_BINDER} : {ty} := {}; ", self.term))
+    }
+
+    /// Requires the scrutinee of a `match` whose arms choose a value to be
+    /// decidable, as an `if` condition must be.
+    fn require_decidable(&self) -> Result<(), Diagnostic> {
+        require_decidable_reason(self.undecidable.as_ref())
+    }
+}
+
+/// Unqualified names that lowered clause text references besides
+/// [`GLOBALS`]. A `let` binder named after one would capture it.
+const CLAUSE_NAMES: &[&str] = &["Nat", "q", "out", "specArg", "specBool", "specInt", "specNat"];
+
 // Every global the lowering references is qualified from one of a few root
 // names (`Int`, `True`, `False`, `Trusted`, and the output namespace's root,
 // `Spec` or `Specs`). Helper parameters become
@@ -208,6 +295,10 @@ const INT_TDIV: &str = "Trusted.MirSemantics.intTdiv";
 const INT_TMOD: &str = "Trusted.MirSemantics.intTmod";
 /// Euclidean remainder (`Int.emod`), for wrapping arithmetic.
 const INT_EMOD: &str = "Trusted.MirSemantics.intEmod";
+/// Rust's `<<` on a mathematical integer, before truncation to a width.
+const INT_SHIFT_LEFT: &str = "Trusted.MirSemantics.intShiftLeft";
+/// Rust's arithmetic `>>` on a mathematical integer.
+const INT_SHIFT_RIGHT: &str = "Trusted.MirSemantics.intShiftRight";
 /// The namespace `emit` defines everything in for `--format v1`.
 pub const SPEC_NAMESPACE: &str = "Spec";
 /// The root of the `Specs.<crate>.<claim>` namespaces of `--format v2-module`.
@@ -224,6 +315,8 @@ const GLOBALS: &[&str] = &[
     INT_TDIV,
     INT_TMOD,
     INT_EMOD,
+    INT_SHIFT_LEFT,
+    INT_SHIFT_RIGHT,
     SPEC_NAMESPACE,
     SPECS_ROOT,
 ];
@@ -248,9 +341,18 @@ const INTRINSICS: &[&str] = &[
     "wrapping_add",
     "wrapping_sub",
     "wrapping_mul",
+    "wrapping_neg",
+    "wrapping_shl",
+    "wrapping_shr",
     "no_overflow_add",
     "no_overflow_sub",
     "no_overflow_mul",
+    "no_overflow_neg",
+    "saturating_add",
+    "saturating_sub",
+    "saturating_mul",
+    "saturating_neg",
+    "abs_diff",
 ];
 
 /// `2^bits` in decimal. `u128` cannot hold `2^128`, so that case is spelled
@@ -268,15 +370,58 @@ fn half_modulus(t: IntTy) -> u128 {
     1u128 << (t.bits - 1)
 }
 
-/// Reduces mathematical integer `term` into `t`'s range with two's-complement
-/// wraparound, matching `Trusted.MirSemantics.evalIntToIntCast`.
-fn wrap_int(term: &str, t: IntTy) -> String {
+/// The Lean binder of a saturating intrinsic's exact result. The `let` body
+/// that binds it mentions only it and literals, so it captures no
+/// specification name; it need only not be a root of a name in [`GLOBALS`].
+const SATURATE_BINDER: &str = "«saturating»";
+
+/// `exact`, the mathematical result of an operation on `t`, clamped to `t`'s
+/// range, as Rust's `saturating_*` methods compute it. `exact` is bound once
+/// so that nested saturating intrinsics do not duplicate their operands.
+fn saturate(exact: &str, t: IntTy) -> String {
+    let (lo, hi) = t.range();
+    let lo = IntLit::new(lo < 0, lo.unsigned_abs()).to_lean();
+    let hi = IntLit::new(false, hi).to_lean();
+    let s = SATURATE_BINDER;
+    format!(
+        "(let {s} : {INT} := {exact}; \
+         if {s} < {lo} then {lo} else if {hi} < {s} then {hi} else {s})"
+    )
+}
+
+/// `u32`, the type of the amount of Rust's `wrapping_shl` and
+/// `wrapping_shr`.
+const U32: IntTy = IntTy { bits: 32, signed: false, pointer_sized: false };
+
+/// `i32`, Rust's default type for an integer literal, which an unsuffixed
+/// literal cast with `as` has.
+const I32: IntTy = IntTy { bits: 32, signed: true, pointer_sized: false };
+
+/// The integer `a` reduced into `t`'s range modulo `2^bits`, as Rust's
+/// `as` and wrapping arithmetic compute it.
+fn wrap_into(a: &str, t: IntTy) -> String {
     let m = modulus(t);
     if t.signed {
         let h = half_modulus(t);
-        format!("({INT_EMOD} ({term} + {h}) {m} - {h})")
+        format!("({INT_EMOD} ({a} + {h}) {m} - {h})")
     } else {
-        format!("({INT_EMOD} {term} {m})")
+        format!("({INT_EMOD} {a} {m})")
+    }
+}
+
+/// `a` shifted by `amount` (a Lean `Nat` term below the bit width of `t`)
+/// as Rust's `<<` or `>>` on `t` computes it. A left shift drops the bits
+/// shifted past the width, and a right shift is arithmetic on a signed `t`.
+fn shift_term(op: BinOp, a: &str, amount: &str, t: IntTy) -> String {
+    if matches!(op, BinOp::Shr) {
+        return format!("({INT_SHIFT_RIGHT} {a} {amount})");
+    }
+    let m = modulus(t);
+    if t.signed {
+        let h = half_modulus(t);
+        format!("({INT_EMOD} ({INT_SHIFT_LEFT} {a} {amount} + {h}) {m} - {h})")
+    } else {
+        format!("({INT_EMOD} ({INT_SHIFT_LEFT} {a} {amount}) {m})")
     }
 }
 
@@ -292,10 +437,7 @@ fn int_const(t: IntTy, c: IntConst) -> (IntLit, IntTy) {
     match c {
         IntConst::Min => (IntLit::new(lo < 0, lo.unsigned_abs()), t),
         IntConst::Max => (IntLit::new(false, hi), t),
-        IntConst::Bits => (
-            IntLit::new(false, u128::from(t.bits)),
-            IntTy { bits: 32, signed: false, pointer_sized: false },
-        ),
+        IntConst::Bits => (IntLit::new(false, u128::from(t.bits)), U32),
     }
 }
 
@@ -324,7 +466,7 @@ fn suggest<'b>(name: &str, candidates: impl Iterator<Item = &'b String>) -> Opti
         .map(|(_, c)| c.clone())
 }
 
-impl Env<'_> {
+impl<'a> Env<'a> {
     fn ident(&self, name: &str, span: Span, math: bool) -> Result<Low, Diagnostic> {
         let Some(b) = self.names.get(name) else {
             let mut d = Diagnostic::new(
@@ -386,6 +528,25 @@ impl Env<'_> {
                     }),
                     Ty::Unit => Low::Unit(lean.clone()),
                     t => Low::Int(lean.clone(), lift(*t)),
+                });
+            }
+            Binding::Local(lean, kind) => {
+                return Ok(match kind {
+                    // A `bool` binding carries what its initializer
+                    // establishes, and is as decidable as it.
+                    LocalKind::Prop { decidable, when_true, when_false } => Low::Prop(Prop {
+                        term: lean.clone(),
+                        undecidable: (!decidable).then(|| {
+                            (span, format!("`{name}` is bound to a `bool` that Lean cannot decide"))
+                        }),
+                        on_true: when_true.clone(),
+                        on_false: when_false.clone(),
+                    }),
+                    LocalKind::Int { ty, .. } => Low::Int(lean.clone(), lift(*ty)),
+                    LocalKind::Unit => Low::Unit(lean.clone()),
+                    // A step count compared in a `max_steps` condition is a
+                    // non-negative mathematical integer.
+                    LocalKind::Nat { .. } => Low::Int(format!("({INT}.ofNat {lean})"), Ty::Math),
                 });
             }
         };
@@ -491,9 +652,53 @@ impl Env<'_> {
                             ),
                         ))
                     }
+                    Binding::Local(lean, LocalKind::Nat { .. }) => Ok(lean.clone()),
+                    Binding::Local(_, kind) => Err(type_error(
+                        e.span,
+                        format!(
+                            "`max_steps` expects a non-negative integer, found `{}`",
+                            match kind {
+                                LocalKind::Prop { .. } => "bool".to_string(),
+                                LocalKind::Unit => "()".to_string(),
+                                LocalKind::Int { ty, .. } => ty.describe(),
+                                LocalKind::Nat { .. } => unreachable!("handled above"),
+                            }
+                        ),
+                    )),
                 }
             }
             ExprKind::Paren(inner) | ExprKind::Math(inner) => self.lower_nat(inner, facts),
+            ExprKind::Let(b, body) => {
+                let (env, prefix, extra) = self.bind(b, body, false, true, facts)?;
+                let mut body_facts = facts.clone();
+                body_facts.extend(extra);
+                Ok(format!("({prefix}{})", env.lower_nat(body, &mut body_facts)?))
+            }
+            ExprKind::Match(s, arms) => {
+                let plan = self.plan_match(s, arms, e.span, false, true, facts)?;
+                let mut terms = Vec::new();
+                for arm in &plan.arms {
+                    let t = arm.env.lower_nat(&arm.arm.body, &mut arm.facts.clone())?;
+                    terms.push(if arm.prefix.is_empty() {
+                        t
+                    } else {
+                        format!("({}{t})", arm.prefix)
+                    });
+                }
+                if terms.len() > 1 {
+                    plan.require_decidable()?;
+                }
+                let mut acc = terms.pop().expect("a `match` has at least one arm");
+                for (i, t) in terms.into_iter().enumerate().rev() {
+                    let cond =
+                        plan.arms[i].cond.as_deref().expect("only the last arm is a catch-all");
+                    acc = format!("(if {cond} then {t} else {acc})");
+                }
+                Ok(match plan.binder_prefix() {
+                    Some(prefix) => format!("({prefix}{acc})"),
+                    None => acc,
+                })
+            }
             ExprKind::If(c, t, f) => {
                 let cond = self.lower_prop_in(c, false, facts)?;
                 require_decidable(&cond)?;
@@ -524,24 +729,27 @@ impl Env<'_> {
                 "unary `-` is not allowed in `max_steps`: step bounds must be non-negative",
             )),
             ExprKind::Unary(UnOp::Not, _) => {
-                let _ = self.lower(e, false, facts)?;
-                Err(type_error(
-                    e.span,
-                    "expected a non-negative integer for `max_steps`, found `bool`",
-                ))
+                let low = self.lower(e, false, facts)?;
+                self.machine_step_count(low, e.span, "`!`")
+            }
+            // A cast to an unsigned type is a step count.
+            ExprKind::Cast(..) => {
+                let low = self.lower(e, false, facts)?;
+                self.machine_step_count(low, e.span, "`as`")
             }
             ExprKind::Binary(op, l, r) => match op {
                 BinOp::Add | BinOp::Mul | BinOp::Div | BinOp::Rem => {
                     let a = self.lower_nat(l, facts)?;
                     let b = self.lower_nat(r, facts)?;
                     if matches!(op, BinOp::Div | BinOp::Rem) {
-                        let guarded = is_nonzero_nat_lit(r) || {
-                            let mut scratch = Vec::new();
-                            matches!(
-                                self.lower(r, true, &mut scratch),
-                                Ok(Low::Int(t, _)) if facts.contains(&t)
-                            )
-                        };
+                        let guarded = self.const_value(r).is_some_and(|v| !v.neg && v.mag != 0)
+                            || {
+                                let mut scratch = Vec::new();
+                                matches!(
+                                    self.lower(r, true, &mut scratch),
+                                    Ok(Low::Int(t, _)) if facts.contains(&t)
+                                )
+                            };
                         if !guarded {
                             return Err(Diagnostic::new(
                                 "E_ANNEAL_UNGUARDED_SPEC_DIV",
@@ -568,9 +776,11 @@ impl Env<'_> {
                     )
                     .help("rewrite the bound using `+`, `*`, `/`, and `%` over non-negative terms"))
                 }
+                // Bitwise operators and shifts act on machine integers, so a
+                // step count may use their unsigned results.
                 BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor | BinOp::Shl | BinOp::Shr => {
-                    let _ = self.binary(*op, l, r, e.span, true, facts)?;
-                    unreachable!("bitwise operators are rejected above")
+                    let low = self.binary(*op, l, r, e.span, false, facts)?;
+                    self.machine_step_count(low, e.span, &format!("`{}`", op.rust()))
                 }
                 _ => {
                     let _ = self.binary(*op, l, r, e.span, false, facts)?;
@@ -598,23 +808,6 @@ impl Env<'_> {
                     ),
                 )),
             },
-            ExprKind::Cast(inner, dst) => {
-                if dst.signed {
-                    let _ = self.lower_cast(inner, *dst, e.span, false, facts)?;
-                    return Err(type_error(
-                        e.span,
-                        format!(
-                            "`max_steps` requires a non-negative integer, found signed `{}`",
-                            dst.rust_name()
-                        ),
-                    )
-                    .help("cast to an unsigned integer type such as `usize`"));
-                }
-                match self.lower_cast(inner, *dst, e.span, false, facts)? {
-                    Low::Int(term, _) => Ok(format!("(Int.toNat {term})")),
-                    other => unreachable!("`lower_cast` always returns `Low::Int`: {other:?}"),
-                }
-            }
         }
     }
 
@@ -668,11 +861,41 @@ impl Env<'_> {
                     on_true: p.on_false,
                     on_false: p.on_true,
                 })),
+                // `!x` on an integer flips its bits: `-x - 1` in two's
+                // complement, which for an unsigned `x` is `MAX - x`.
+                Low::Int(a, Ty::Int(t)) => {
+                    let term = if t.signed {
+                        format!("({INT_NEG} {a} - 1)")
+                    } else {
+                        format!("({} - {a})", IntLit::new(false, t.range().1).to_lean())
+                    };
+                    Ok(Low::Int(term, Ty::Int(t)))
+                }
+                Low::Int(_, _) => Err(type_error(
+                    inner.span,
+                    "`!` on an integer inside `math` is ambiguous: its result depends on the \
+                     operand's width",
+                )
+                .help(
+                    "give it a machine type first, as in `let n: u8 = !a;`, or apply `!` \
+                     outside `math`",
+                )),
+                other @ (Low::Lit(..) | Low::UntypedIf(..)) => Err(Diagnostic::new(
+                    "E_ANNEAL_SPEC_TYPE_ANNOTATION_NEEDED",
+                    inner.span,
+                    format!(
+                        "the type of the operand of `!` cannot be inferred from {}",
+                        describe(&other)
+                    ),
+                )
+                .help("add a suffix such as `5u8`")),
                 other => Err(type_error(
                     inner.span,
-                    format!("`!` expects `bool`, found {}", describe(&other)),
-                )
-                .help("bitwise negation of integers is not supported in profile v1")),
+                    format!(
+                        "`!` expects `bool` or a fixed-width integer, found {}",
+                        describe(&other)
+                    ),
+                )),
             },
             ExprKind::Unary(UnOp::Neg, inner) => {
                 if let ExprKind::Int(mag, Some(t)) = inner.kind {
@@ -706,86 +929,541 @@ impl Env<'_> {
                 }
             }
             ExprKind::Binary(op, l, r) => self.binary(*op, l, r, e.span, math, facts),
+            ExprKind::Cast(inner, t) => self.cast(inner, *t, math, facts),
             ExprKind::Call(name, args) => self.call(name, args, e.span, math, facts),
             ExprKind::If(c, t, f) => self.lower_if(c, t, f, math, facts),
-            ExprKind::Cast(inner, dst) => self.lower_cast(inner, *dst, e.span, math, facts),
+            ExprKind::Let(b, body) => {
+                let (env, prefix, extra) = self.bind(b, body, math, false, facts)?;
+                let mut body_facts = facts.clone();
+                body_facts.extend(extra);
+                let low = env.lower(body, math, &mut body_facts)?;
+                Ok(wrap_low(&prefix, &lean_ident(&b.name), low))
+            }
+            ExprKind::Match(s, arms) => {
+                let plan = self.plan_match(s, arms, e.span, math, false, facts)?;
+                let mut lows = Vec::new();
+                for arm in &plan.arms {
+                    let low = arm.env.lower(&arm.arm.body, math, &mut arm.facts.clone())?;
+                    lows.push(match &arm.binder {
+                        Some(lean) => wrap_low(&arm.prefix, lean, low),
+                        None => low,
+                    });
+                }
+                let mut acc = lows.pop().expect("a `match` has at least one arm");
+                for (i, low) in lows.into_iter().enumerate().rev() {
+                    let cond =
+                        plan.arms[i].cond.as_deref().expect("only the last arm is a catch-all");
+                    acc = self.combine_branches(
+                        cond,
+                        plan.undecidable.as_ref(),
+                        low,
+                        acc,
+                        plan.arms[i + 1].arm.body.span,
+                        math,
+                        "`match` arms",
+                    )?;
+                }
+                Ok(match plan.binder_prefix() {
+                    Some(prefix) => wrap_low(&prefix, MATCH_BINDER, acc),
+                    None => acc,
+                })
+            }
         }
     }
 
-    /// The fixed-width integer type of `e` when `e` is guaranteed to lie in
-    /// that type's range (used inside `math(...)` so a lossless widening cast
-    /// does not emit a redundant `intEmod`).
-    fn source_int_ty(&self, e: &Expr) -> Option<IntTy> {
-        match &e.kind {
-            ExprKind::Paren(inner) => self.source_int_ty(inner),
-            ExprKind::Int(_, Some(t)) => Some(*t),
-            ExprKind::IntConst(t, c) => Some(int_const(*t, *c).1),
-            ExprKind::Cast(_, t) => Some(*t),
-            ExprKind::Unary(UnOp::Neg, inner) => match inner.kind {
-                ExprKind::Int(_, Some(t)) if t.signed => Some(t),
-                _ => None,
-            },
-            ExprKind::Ident(name) => match self.names.get(name) {
-                Some(
-                    Binding::Arg(_, Ty::Int(t))
-                    | Binding::Ret(Ty::Int(t))
-                    | Binding::HelperParam(_, Ty::Int(t)),
-                ) => Some(*t),
-                _ => None,
-            },
-            ExprKind::Call(name, _) => match self.helpers.get(name).map(|s| s.ret) {
-                Some(Ty::Int(t)) => Some(t),
-                _ => None,
-            },
-            _ => None,
+    /// A copy of this environment.
+    fn scope(&self) -> Env<'a> {
+        Env {
+            helpers: self.helpers,
+            names: self.names.clone(),
+            uses: self.uses,
+            scope: self.scope.clone(),
         }
     }
 
-    /// Lowers `inner as dst`, matching `Trusted.MirSemantics.evalIntToIntCast`
-    /// (`CastKind::IntToInt`):
-    /// - Fixed-width integers whose range fits in `dst` preserve their exact
-    ///   mathematical value without redundant modular reduction.
-    /// - Narrowing, sign-changing, or unbounded `math` integers wrap modulo
-    ///   `2^dst.bits` into `dst`'s signed or unsigned range.
-    /// - Decidable `bool` expressions lower to `1` (`true`) or `0` (`false`).
-    fn lower_cast(
+    /// Checks `match s { arms }` (at `span`) and plans its lowering: the
+    /// scrutinee's Lean term and kind, and for each arm the condition under
+    /// which it is taken, the environment and facts of its body, and the
+    /// binding of its pattern name. Each arm's facts are those that hold when
+    /// the earlier arms are not taken and it is. In `max_steps` (`nat`), an
+    /// integer scrutinee is a step count. Integer patterns are checked
+    /// against the scrutinee's machine type, if it has one, and against
+    /// their own suffixes.
+    fn plan_match<'e>(
         &self,
-        inner: &Expr,
-        dst: IntTy,
+        s: &Expr,
+        arms: &'e [Arm],
         span: Span,
         math: bool,
+        nat: bool,
+        facts: &[String],
+    ) -> Result<MatchPlan<'e, 'a>, Diagnostic> {
+        let scratch = Uses::default();
+        let probe = self.probe(&scratch);
+        let no_unit = || type_error(s.span, "a `match` cannot examine a `()`");
+        // A `bool` scrutinee, which carries its decidability and the facts it
+        // establishes when it holds and when it fails.
+        let mut prop = None;
+        let (term, kind) = if nat {
+            match probe.lower(s, true, &mut facts.to_vec()) {
+                Ok(Low::Prop(_)) => {
+                    let p = self.lower_prop_in(s, false, &mut facts.to_vec())?;
+                    let term = p.term.clone();
+                    prop = Some(p);
+                    (term, ScrutKind::Prop)
+                }
+                Ok(Low::Unit(_)) => return Err(no_unit()),
+                _ => (self.lower_nat(s, &mut facts.to_vec())?, ScrutKind::Nat),
+            }
+        } else {
+            match self.lower(s, math, &mut facts.to_vec())? {
+                Low::Prop(p) => {
+                    let term = p.term.clone();
+                    prop = Some(p);
+                    (term, ScrutKind::Prop)
+                }
+                Low::Int(t, ty) => (t, ScrutKind::Int(ty)),
+                Low::Unit(_) => return Err(no_unit()),
+                untyped => {
+                    // An untyped scrutinee takes its type from a typed pattern.
+                    let typed = arms.iter().flat_map(|a| &a.pats).find_map(|p| match p.kind {
+                        PatKind::Int { suffix: Some(t), .. } => Some(Ty::Int(t)),
+                        PatKind::IntConst(t, c) => Some(Ty::Int(int_const(t, c).1)),
+                        _ => None,
+                    });
+                    let Some(ty) = typed.or(math.then_some(Ty::Math)) else {
+                        return Err(Diagnostic::new(
+                            "E_ANNEAL_SPEC_TYPE_ANNOTATION_NEEDED",
+                            s.span,
+                            "the type of this `match` scrutinee cannot be inferred",
+                        )
+                        .help("add a suffix such as `5usize`, or use `math(...)`"));
+                    };
+                    let Low::Int(t, ty) = settle(untyped, ty)? else { unreachable!() };
+                    (t, ScrutKind::Int(ty))
+                }
+            }
+        };
+        // The scrutinee's machine integer type, if it has one. A `max_steps`
+        // scrutinee is compared as in a `max_steps` `if` condition, where
+        // values keep their machine types, so it has the type it has there.
+        // A `math` scrutinee has none.
+        let machine = match kind {
+            ScrutKind::Int(Ty::Int(t)) => Some(t),
+            ScrutKind::Nat => match probe.lower(s, false, &mut facts.to_vec()) {
+                Ok(Low::Int(_, Ty::Int(t))) => Some(t),
+                _ => None,
+            },
+            ScrutKind::Prop | ScrutKind::Int(_) => None,
+        };
+        let describe_kind = match (kind, machine) {
+            (ScrutKind::Prop, _) => "bool".to_string(),
+            (ScrutKind::Int(ty), _) => ty.describe(),
+            (ScrutKind::Nat, Some(t)) => t.rust_name(),
+            (ScrutKind::Nat, None) => "step count".to_string(),
+        };
+        // The scrutinee's term in divisor facts, and its `bool` facts.
+        let nonzero_fact = match probe.lower(s, true, &mut facts.to_vec()) {
+            Ok(Low::Int(t, _)) => Some(t),
+            _ => None,
+        };
+        let (undecidable, when_true, when_false) = match prop {
+            Some(p) => (p.undecidable, p.on_true, p.on_false),
+            None => (None, Vec::new(), Vec::new()),
+        };
+        let unreachable_arm = |span: Span, msg: &str| {
+            Diagnostic::new("E_ANNEAL_UNREACHABLE_MATCH_ARM", span, msg)
+                .help("remove the pattern or arm that can never be reached")
+        };
+        let mut seen: Vec<IntLit> = Vec::new();
+        let mut seen_bools = [false; 2];
+        let mut catch_all = false;
+        let mut not_taken: Vec<String> = Vec::new();
+        let mut plans = Vec::new();
+        let mut binder_used = false;
+        for (i, arm) in arms.iter().enumerate() {
+            if catch_all || seen_bools == [true, true] {
+                return Err(unreachable_arm(arm.span, "earlier arms already match every value"));
+            }
+            let mut conds = Vec::new();
+            let mut taken = Vec::new();
+            let mut not_taken_here = Vec::new();
+            let (mut has_zero, mut all_nonzero) = (false, true);
+            let mut binding = None;
+            for p in &arm.pats {
+                match &p.kind {
+                    PatKind::Wild => {
+                        catch_all = true;
+                        all_nonzero = false;
+                    }
+                    PatKind::Bind(name) => {
+                        catch_all = true;
+                        all_nonzero = false;
+                        binding = Some((name.as_str(), p.span));
+                    }
+                    PatKind::Bool(b) => {
+                        if !matches!(kind, ScrutKind::Prop) {
+                            return Err(type_error(
+                                p.span,
+                                format!("a `bool` pattern cannot match `{describe_kind}`"),
+                            ));
+                        }
+                        if std::mem::replace(&mut seen_bools[usize::from(*b)], true) {
+                            return Err(unreachable_arm(
+                                p.span,
+                                &format!("`{b}` is already matched"),
+                            ));
+                        }
+                        conds.push(if *b {
+                            MATCH_BINDER.to_string()
+                        } else {
+                            format!("(¬ {MATCH_BINDER})")
+                        });
+                        let (yes, no) =
+                            if *b { (&when_true, &when_false) } else { (&when_false, &when_true) };
+                        taken.extend(yes.iter().cloned());
+                        not_taken_here.extend(no.iter().cloned());
+                    }
+                    PatKind::Int { .. } | PatKind::IntConst(..) => {
+                        let (v, pty) = match p.kind {
+                            PatKind::Int { neg, mag, suffix } => (IntLit::new(neg, mag), suffix),
+                            PatKind::IntConst(t, c) => {
+                                let (v, ty) = int_const(t, c);
+                                (v, Some(ty))
+                            }
+                            _ => unreachable!(),
+                        };
+                        let mismatch = |found: &str| {
+                            type_error(p.span, format!("{found} cannot match `{describe_kind}`"))
+                        };
+                        match kind {
+                            ScrutKind::Prop => {
+                                return Err(mismatch(
+                                    &pty.map_or("an integer pattern".into(), |t| {
+                                        format!("a `{}` pattern", t.rust_name())
+                                    }),
+                                ))
+                            }
+                            ScrutKind::Nat if v.neg || pty.is_some_and(|t| t.signed) => {
+                                return Err(type_error(
+                                    p.span,
+                                    "`max_steps` patterns must be non-negative and unsigned",
+                                ));
+                            }
+                            ScrutKind::Int(_) | ScrutKind::Nat => {
+                                if let Some(pt) = pty.filter(|pt| machine.is_some_and(|t| t != *pt))
+                                {
+                                    return Err(mismatch(&format!(
+                                        "a `{}` pattern",
+                                        pt.rust_name()
+                                    )));
+                                }
+                                // As with a suffixed literal in `math(..)`, a
+                                // suffixed pattern is in range for its suffix
+                                // even where the scrutinee has no machine type.
+                                if let Some(t) = machine.or(pty) {
+                                    check_range(v, t, p.span)?;
+                                }
+                            }
+                        }
+                        if seen.iter().any(|w| w.neg == v.neg && w.mag == v.mag) {
+                            return Err(unreachable_arm(
+                                p.span,
+                                &format!("`{v}` is already matched"),
+                            ));
+                        }
+                        seen.push(v);
+                        conds.push(match kind {
+                            ScrutKind::Nat => format!("({MATCH_BINDER} = ({} : Nat))", v.mag),
+                            _ => format!("({MATCH_BINDER} = {})", int_lit(v)),
+                        });
+                        has_zero |= v.mag == 0;
+                        all_nonzero &= v.mag != 0;
+                    }
+                }
+            }
+            // The arm is taken when the earlier arms are not and its pattern
+            // matches.
+            let mut arm_facts = facts.to_vec();
+            arm_facts.extend(not_taken.iter().cloned());
+            arm_facts.extend(taken);
+            if all_nonzero && !conds.is_empty() {
+                arm_facts.extend(nonzero_fact.clone());
+            }
+            not_taken.extend(not_taken_here);
+            if has_zero {
+                not_taken.extend(nonzero_fact.clone());
+            }
+            let cond = match conds.len() {
+                0 => None,
+                1 => conds.pop(),
+                _ => Some(format!("({})", conds.join(" ∨ "))),
+            };
+            binder_used |= cond.is_some() && i + 1 < arms.len();
+            let (env, prefix, binder) = match binding {
+                None => (self.scope(), String::new(), None),
+                Some((name, span)) => {
+                    self.check_binder(name, span, "pattern binding")?;
+                    if !mentions(&arm.body, name) {
+                        return Err(Diagnostic::new(
+                            "E_ANNEAL_UNUSED_LET",
+                            span,
+                            format!("the pattern binding `{name}` is never used"),
+                        )
+                        .help("write `_` instead"));
+                    }
+                    let lean = lean_ident(name);
+                    if nonzero_fact.as_ref().is_some_and(|t| arm_facts.contains(t)) {
+                        arm_facts.push(match kind {
+                            ScrutKind::Nat => format!("({INT}.ofNat {lean})"),
+                            _ => lean.clone(),
+                        });
+                    }
+                    let (local, ty) = match kind {
+                        ScrutKind::Prop => {
+                            let decidable = undecidable.is_none();
+                            let (when_true, when_false) = (when_true.clone(), when_false.clone());
+                            (LocalKind::Prop { decidable, when_true, when_false }, "Prop")
+                        }
+                        ScrutKind::Int(ty) => (LocalKind::Int { ty, value: None }, INT),
+                        ScrutKind::Nat => (LocalKind::Nat { value: None }, "Nat"),
+                    };
+                    binder_used = true;
+                    let prefix = format!("let {lean} : {ty} := {MATCH_BINDER}; ");
+                    (self.with(name, Binding::Local(lean.clone(), local)), prefix, Some(lean))
+                }
+            };
+            plans.push(ArmPlan { arm, cond, env, facts: arm_facts, prefix, binder });
+        }
+        if !catch_all && seen_bools != [true, true] {
+            let msg = match kind {
+                ScrutKind::Prop => {
+                    format!(
+                        "this `match` does not match `{}`",
+                        if seen_bools[1] { "false" } else { "true" }
+                    )
+                }
+                _ => "a `match` on an integer must end with a `_` or name arm".to_string(),
+            };
+            return Err(Diagnostic::new("E_ANNEAL_NON_EXHAUSTIVE_MATCH", span, msg)
+                .help("add a final `_ => ..` arm"));
+        }
+        Ok(MatchPlan { term, kind, undecidable, arms: plans, binder_used })
+    }
+
+    /// This environment with `name` bound to `binding`.
+    fn with(&self, name: &str, binding: Binding) -> Env<'a> {
+        let mut names = self.names.clone();
+        names.insert(name.to_string(), binding);
+        Env { helpers: self.helpers, names, uses: self.uses, scope: self.scope.clone() }
+    }
+
+    /// This environment recording uses in `uses`, for lowering an
+    /// expression only to learn its type without affecting what the
+    /// generated Lean declares.
+    fn probe<'b>(&'b self, uses: &'b Uses) -> Env<'b> {
+        Env { helpers: self.helpers, names: self.names.clone(), uses, scope: self.scope.clone() }
+    }
+
+    /// The value of `e` if it is an integer literal or constant, or a `let`
+    /// binding of one.
+    fn const_value(&self, e: &Expr) -> Option<IntLit> {
+        match &e.kind {
+            ExprKind::Ident(name) => match self.names.get(name) {
+                Some(Binding::Local(
+                    _,
+                    LocalKind::Int { value, .. } | LocalKind::Nat { value },
+                )) => *value,
+                _ => None,
+            },
+            ExprKind::Paren(inner) | ExprKind::Math(inner) => self.const_value(inner),
+            _ => const_int_lit(e),
+        }
+    }
+
+    /// Checks and lowers `let` binding `b`, whose block continues with
+    /// `body`. Returns the environment of the rest of the block, the Lean
+    /// `let .. := ..; ` prefix that binds `b`, and the nonzero facts that the
+    /// binding adds there. In `max_steps` (`nat`), an integer binding is a
+    /// `Nat` step count.
+    fn bind(
+        &self,
+        b: &LetBinding,
+        body: &Expr,
+        math: bool,
+        nat: bool,
         facts: &mut Vec<String>,
-    ) -> Result<Low, Diagnostic> {
-        let low = self.lower(inner, math, facts)?;
-        let out_ty = if math { Ty::Math } else { Ty::Int(dst) };
-        match low {
-            Low::Int(term, Ty::Int(src)) => {
-                let term = if src.fits_in(dst) { term } else { wrap_int(&term, dst) };
-                Ok(Low::Int(term, out_ty))
+    ) -> Result<(Env<'a>, String, Vec<String>), Diagnostic> {
+        let name = b.name.as_str();
+        self.check_binder(name, b.name_span, "`let` binding")?;
+        let init = &b.init;
+        let lean = lean_ident(name);
+        let mismatch = |found: &Low, want: Ty| {
+            type_error(
+                init.span,
+                format!(
+                    "`{name}` is declared `{}`, but its initializer has {}",
+                    want.describe(),
+                    describe(found)
+                ),
+            )
+        };
+        // The kind of an unannotated `max_steps` binding: a `bool` or `()`
+        // as anywhere else, and otherwise a step count.
+        let nat_kind = |env: &Self| {
+            let scratch = Uses::default();
+            match env.probe(&scratch).lower(init, true, &mut facts.clone()) {
+                Ok(Low::Prop(_)) => Some(Ty::Bool),
+                Ok(Low::Unit(_)) => Some(Ty::Unit),
+                _ => None,
             }
-            Low::Int(term, _) => {
-                let lossless = self.source_int_ty(inner).is_some_and(|src| src.fits_in(dst));
-                let term = if lossless { term } else { wrap_int(&term, dst) };
-                Ok(Low::Int(term, out_ty))
+        };
+        let ty = match b.ty {
+            Some(Ty::Int(t)) if nat && t.signed => {
+                return Err(type_error(
+                    b.name_span,
+                    format!(
+                        "`max_steps` requires non-negative integers, but `{name}` is declared \
+                         signed `{}`",
+                        t.rust_name()
+                    ),
+                ));
             }
-            Low::Lit(v, _) => {
-                let lit = int_lit(v);
-                let term = if v.in_range(dst) { lit } else { wrap_int(&lit, dst) };
-                Ok(Low::Int(term, out_ty))
+            Some(ty) => Some(ty),
+            None if nat => nat_kind(self),
+            None => None,
+        };
+        let (term, kind, lean_ty) = match ty {
+            Some(Ty::Bool) => {
+                let p = self.lower_prop_in(init, math, facts)?;
+                let kind = prop_local(&p);
+                (p.term, kind, "Prop".to_string())
             }
-            Low::UntypedIf(term, leaves) => {
-                let lossless = leaves.iter().all(|(v, _)| v.in_range(dst));
-                let term = if lossless { term } else { wrap_int(&term, dst) };
-                Ok(Low::Int(term, out_ty))
+            Some(Ty::Unit) => match self.lower(init, math, facts)? {
+                Low::Unit(u) => (u, LocalKind::Unit, VAL.to_string()),
+                other => return Err(mismatch(&other, Ty::Unit)),
+            },
+            Some(Ty::Int(t)) if nat => {
+                let value = self.const_value(init);
+                if let Some(v) = value {
+                    check_range(v, t, init.span)?;
+                }
+                // Step arithmetic is mathematical, but a machine-typed value
+                // must have the declared type.
+                let scratch = Uses::default();
+                if let Ok(found @ Low::Int(_, Ty::Int(found_t))) =
+                    self.probe(&scratch).lower(init, false, &mut facts.clone())
+                {
+                    if found_t != t {
+                        return Err(mismatch(&found, Ty::Int(t)));
+                    }
+                }
+                (self.lower_nat(init, facts)?, LocalKind::Nat { value }, "Nat".to_string())
             }
-            Low::Prop(p) => {
-                require_decidable_cast(&p)?;
-                Ok(Low::Int(format!("(if {} then (1 : {INT}) else (0 : {INT}))", p.term), out_ty))
+            None if nat => {
+                let value = self.const_value(init);
+                (self.lower_nat(init, facts)?, LocalKind::Nat { value }, "Nat".to_string())
             }
-            Low::Unit(_) => {
-                Err(type_error(span, format!("cannot cast `()` to `{}`", dst.rust_name())))
+            // An annotated integer binding has that machine type, so its
+            // initializer is a machine-typed expression even inside `math`.
+            Some(Ty::Int(t)) => match settle(self.lower(init, false, facts)?, Ty::Int(t))? {
+                Low::Int(term, ty) if ty == Ty::Int(t) => {
+                    (term, LocalKind::Int { ty, value: self.const_value(init) }, INT.to_string())
+                }
+                other => return Err(mismatch(&other, Ty::Int(t))),
+            },
+            None => match self.lower(init, math, facts)? {
+                Low::Prop(p) => {
+                    let kind = prop_local(&p);
+                    (p.term, kind, "Prop".to_string())
+                }
+                Low::Unit(u) => (u, LocalKind::Unit, VAL.to_string()),
+                Low::Int(term, ty) => {
+                    (term, LocalKind::Int { ty, value: self.const_value(init) }, INT.to_string())
+                }
+                untyped @ (Low::Lit(..) | Low::UntypedIf(..)) if math => {
+                    let Low::Int(term, ty) = settle(untyped, Ty::Math)? else { unreachable!() };
+                    (term, LocalKind::Int { ty, value: self.const_value(init) }, INT.to_string())
+                }
+                Low::Lit(..) | Low::UntypedIf(..) => {
+                    return Err(Diagnostic::new(
+                        "E_ANNEAL_SPEC_TYPE_ANNOTATION_NEEDED",
+                        init.span,
+                        format!("the type of `{name}` cannot be inferred from an untyped integer"),
+                    )
+                    .help(format!(
+                        "annotate it, as in `let {name}: u64 = ..;`, or bind a `math(..)` value"
+                    )));
+                }
+            },
+            Some(Ty::Math | Ty::Never) => unreachable!("not a `let` annotation"),
+        };
+        // A name bound to a nonzero value may divide the rest of its block.
+        let mut extra = Vec::new();
+        if let LocalKind::Int { value, .. } | LocalKind::Nat { value } = &kind {
+            let scratch = Uses::default();
+            let nonzero = value.is_some_and(|v| v.mag != 0)
+                || matches!(
+                    self.probe(&scratch).lower(init, true, &mut facts.clone()),
+                    Ok(Low::Int(t, _)) if facts.contains(&t)
+                );
+            if nonzero {
+                extra.push(match kind {
+                    LocalKind::Nat { .. } => format!("({INT}.ofNat {lean})"),
+                    _ => lean.clone(),
+                });
             }
         }
+        // Lean warns about an unused binder, and an unused binding is likely
+        // a mistake.
+        if !mentions(body, name) {
+            return Err(Diagnostic::new(
+                "E_ANNEAL_UNUSED_LET",
+                b.name_span,
+                format!("the `let` binding `{name}` is never used"),
+            )
+            .help("remove the binding, or use its value in the rest of the block"));
+        }
+        let prefix = format!("let {lean} : {lean_ty} := {term}; ");
+        Ok((self.with(name, Binding::Local(lean, kind)), prefix, extra))
+    }
+
+    /// Rejects a binder `name` (a `let` binding or a `match` pattern
+    /// binding, as `what` says) that is reserved or that shadows a name in
+    /// scope.
+    fn check_binder(&self, name: &str, span: Span, what: &str) -> Result<(), Diagnostic> {
+        let intrinsic = INTRINSICS.contains(&name)
+            || name == "old"
+            || name.starts_with("wrapping_")
+            || name.starts_with("no_overflow_")
+            || name.starts_with("saturating_");
+        if reserved_param_name(name) || CLAUSE_NAMES.contains(&name) || intrinsic {
+            return Err(Diagnostic::new(
+                "E_ANNEAL_RESERVED_PARAM_NAME",
+                span,
+                format!(
+                    "`{name}` cannot name a {what}: it is reserved by the generated Lean or \
+                     names an intrinsic"
+                ),
+            )
+            .help("rename the binding"));
+        }
+        let shadowed = match self.names.get(name) {
+            Some(Binding::Arg(..) | Binding::HelperParam(..)) => Some("a parameter"),
+            Some(Binding::Ret(_)) => Some("the `ensures` return binder"),
+            Some(Binding::Local(..)) => Some("an enclosing binding"),
+            None if self.helpers.contains_key(name) => Some("a `#[anneal::pure]` helper"),
+            None => None,
+        };
+        if let Some(shadowed) = shadowed {
+            return Err(Diagnostic::new(
+                "E_ANNEAL_SPEC_SHADOWING",
+                span,
+                format!("the {what} `{name}` shadows {shadowed}"),
+            )
+            .help("choose a name that is not already in scope"));
+        }
+        Ok(())
     }
 
     /// Lowers `if c { t } else { f }`. A `bool`-valued `if` lowers to
@@ -803,26 +1481,54 @@ impl Env<'_> {
         facts: &mut Vec<String>,
     ) -> Result<Low, Diagnostic> {
         let cond = self.lower_prop_in(c, math, facts)?;
-        let undecidable = cond.undecidable;
         let mut then_facts = facts.clone();
         then_facts.extend(cond.on_true);
         let mut else_facts = facts.clone();
         else_facts.extend(cond.on_false);
         let a = self.lower(t, math, &mut then_facts)?;
         let b = self.lower(f, math, &mut else_facts)?;
-        let cond_term = cond.term.as_str();
-        let ite = |x: &str, y: &str| format!("(if {cond_term} then {x} else {y})");
+        self.combine_branches(
+            &cond.term,
+            cond.undecidable.as_ref(),
+            a,
+            b,
+            f.span,
+            math,
+            "`if` and `else`",
+        )
+    }
+
+    /// Joins `a` and `b`, the values of the two sides of condition `cond`,
+    /// which is undecidable for the reason `undecidable`, if any. `bool`s
+    /// join as `((cond → a) ∧ (¬ cond → b))`, which needs no `Decidable`
+    /// instance but is decidable only if `cond`, `a`, and `b` are. Other
+    /// values must have one type, which an untyped integer takes from the
+    /// other side, and join as Lean's `if cond then a else b`, which needs
+    /// `cond` to be decidable. `b_span` and `what` (such as "`if` and
+    /// `else`") locate type errors.
+    #[allow(clippy::too_many_arguments)]
+    fn combine_branches(
+        &self,
+        cond: &str,
+        undecidable: Option<&(Span, String)>,
+        a: Low,
+        b: Low,
+        b_span: Span,
+        math: bool,
+        what: &str,
+    ) -> Result<Low, Diagnostic> {
+        let ite = |x: &str, y: &str| format!("(if {cond} then {x} else {y})");
         let (a, b) = match (a, b) {
             (Low::Prop(x), Low::Prop(y)) => {
                 return Ok(Low::Prop(Prop {
-                    term: format!("(({cond_term} → {}) ∧ (¬ {cond_term} → {}))", x.term, y.term),
-                    undecidable: undecidable.or(x.undecidable).or(y.undecidable),
+                    term: format!("(({cond} → {}) ∧ (¬ {cond} → {}))", x.term, y.term),
+                    undecidable: undecidable.cloned().or(x.undecidable).or(y.undecidable),
                     on_true: Vec::new(),
                     on_false: Vec::new(),
                 }));
             }
             (x, y) if is_untyped(&x) && is_untyped(&y) => {
-                require_decidable_reason(undecidable.as_ref())?;
+                require_decidable_reason(undecidable)?;
                 let (xt, mut leaves) = untyped_parts(x);
                 let (yt, more) = untyped_parts(y);
                 leaves.extend(more);
@@ -840,29 +1546,25 @@ impl Env<'_> {
             (Low::Int(x, tx), Low::Int(y, ty)) => {
                 if tx != ty {
                     return Err(type_error(
-                        f.span,
+                        b_span,
                         format!(
-                            "`if` and `else` have mismatched types `{}` and `{}`",
+                            "{what} have mismatched types `{}` and `{}`",
                             tx.describe(),
                             ty.describe()
                         ),
                     )
                     .help("give both branches one type, e.g. by wrapping both in `math(..)`"));
                 }
-                require_decidable_reason(undecidable.as_ref())?;
+                require_decidable_reason(undecidable)?;
                 Ok(Low::Int(ite(&x, &y), tx))
             }
             (Low::Unit(x), Low::Unit(y)) => {
-                require_decidable_reason(undecidable.as_ref())?;
+                require_decidable_reason(undecidable)?;
                 Ok(Low::Unit(ite(&x, &y)))
             }
             (a, b) => Err(type_error(
-                f.span,
-                format!(
-                    "`if` and `else` have incompatible types: {} and {}",
-                    describe(&a),
-                    describe(&b)
-                ),
+                b_span,
+                format!("{what} have incompatible types: {} and {}", describe(&a), describe(&b)),
             )),
         }
     }
@@ -919,7 +1621,10 @@ impl Env<'_> {
                 self.compare(op, l, r, a, b, span)
             }
             BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor => {
-                let a = self.lower(l, math, facts)?;
+                // Like the wrapping intrinsics, bitwise operators take
+                // machine-typed operands even inside `math`, since their
+                // meaning depends on the type's width.
+                let a = self.lower(l, false, facts)?;
                 if matches!(a, Low::Prop(_)) {
                     let d = match op {
                         BinOp::BitAnd => Diagnostic::new(
@@ -945,9 +1650,43 @@ impl Env<'_> {
                     };
                     return Err(d);
                 }
-                Err(unsupported_bitwise(op, span))
+                let b = self.lower(r, false, facts)?;
+                let (a, b, t) = match Self::unify_pair(a, b, l, r, false)? {
+                    (Low::Int(a, Ty::Int(t)), Low::Int(b, Ty::Int(_))) => (a, b, t),
+                    _ => {
+                        return Err(type_error(
+                            span,
+                            format!(
+                                "`{}` needs two operands of one fixed-width integer type",
+                                op.rust()
+                            ),
+                        ));
+                    }
+                };
+                let sym = match op {
+                    BinOp::BitAnd => "&&&",
+                    BinOp::BitOr => "|||",
+                    _ => "^^^",
+                };
+                let ty = if math { Ty::Math } else { Ty::Int(t) };
+                // The operation acts on the two's-complement bits, which are
+                // an unsigned value's own and a signed value's remainder
+                // modulo `2^bits`.
+                let term = if t.signed {
+                    let m = modulus(t);
+                    let h = half_modulus(t);
+                    let bits = |x: &str| format!("({INT}.toNat ({INT_EMOD} {x} {m}))");
+                    format!(
+                        "({INT_EMOD} ({INT}.ofNat ({} {sym} {}) + {h}) {m} - {h})",
+                        bits(&a),
+                        bits(&b)
+                    )
+                } else {
+                    format!("({INT}.ofNat (({INT}.toNat {a}) {sym} ({INT}.toNat {b})))")
+                };
+                Ok(Low::Int(term, ty))
             }
-            BinOp::Shl | BinOp::Shr => Err(unsupported_bitwise(op, span)),
+            BinOp::Shl | BinOp::Shr => self.shift(op, l, r, math, facts),
             _ => {
                 let (a, b) = self.lower_pair(l, r, math, facts)?;
                 // Arithmetic is unambiguous only when no operand is a machine
@@ -963,7 +1702,7 @@ impl Env<'_> {
                 let a = int_term(a, l.span, op)?;
                 let b = int_term(b, r.span, op)?;
                 if matches!(op, BinOp::Div | BinOp::Rem) {
-                    let nonzero_lit = const_int_lit(r).is_some_and(|v| v.mag != 0);
+                    let nonzero_lit = self.const_value(r).is_some_and(|v| v.mag != 0);
                     if !nonzero_lit && !facts.contains(&b) {
                         return Err(Diagnostic::new(
                             "E_ANNEAL_UNGUARDED_SPEC_DIV",
@@ -999,6 +1738,167 @@ impl Env<'_> {
         }
     }
 
+    /// Lowers `l << r` or `l >> r`. As with the other bitwise operators,
+    /// `l` is machine-typed even inside `math`. Rust panics on, or masks,
+    /// an amount that is not below the bit width of `l`, so `r` must be a
+    /// constant that is. Its type, as in Rust, may be any integer type.
+    fn shift(
+        &self,
+        op: BinOp,
+        l: &Expr,
+        r: &Expr,
+        math: bool,
+        facts: &mut Vec<String>,
+    ) -> Result<Low, Diagnostic> {
+        let sym = op.rust();
+        let (a, t) = match self.lower(l, false, facts)? {
+            Low::Int(a, Ty::Int(t)) => (a, t),
+            low @ (Low::Lit(..) | Low::UntypedIf(..)) => {
+                return Err(Diagnostic::new(
+                    "E_ANNEAL_SPEC_TYPE_ANNOTATION_NEEDED",
+                    l.span,
+                    format!(
+                        "the type of the left operand of `{sym}` cannot be inferred from {}",
+                        describe(&low)
+                    ),
+                )
+                .help("add a suffix such as `1u32`"));
+            }
+            low => {
+                return Err(type_error(
+                    l.span,
+                    format!(
+                        "`{sym}` needs a fixed-width integer to shift, found {}",
+                        describe(&low)
+                    ),
+                ));
+            }
+        };
+        let amount = match self.lower(r, false, facts)? {
+            Low::Int(term, _) => Some(term),
+            Low::Lit(..) | Low::UntypedIf(..) => None,
+            low => {
+                return Err(type_error(
+                    r.span,
+                    format!("a shift amount must be an integer, found {}", describe(&low)),
+                ));
+            }
+        };
+        let Some(k) = self.const_value(r) else {
+            return Err(Diagnostic::new(
+                "E_ANNEAL_AMBIGUOUS_SPEC_ARITH",
+                r.span,
+                format!(
+                    "`{sym}` by an amount that is not a constant is ambiguous: Rust panics on, or \
+                     masks, an amount that is not below the bit width"
+                ),
+            )
+            .help(format!(
+                "shift by a constant, or write `wrapping_{}(a, n)` for the masked shift",
+                if matches!(op, BinOp::Shl) { "shl" } else { "shr" }
+            )));
+        };
+        if k.neg || k.mag >= u128::from(t.bits) {
+            return Err(Diagnostic::new(
+                "E_ANNEAL_SPEC_LITERAL_RANGE",
+                r.span,
+                format!(
+                    "shift amount `{k}` is out of range for `{}`, which shifts by less than {}",
+                    t.rust_name(),
+                    t.bits
+                ),
+            ));
+        }
+        // A literal amount is written as the number. Any other constant
+        // amount, such as a `let`-bound one, is written as its lowered term,
+        // so the Lean term uses the binding the specification names; its
+        // value is `k`, which the check above keeps in range.
+        let amount = match (const_int_lit(r), amount) {
+            (None, Some(term)) => format!("({INT}.toNat {term})"),
+            _ => k.mag.to_string(),
+        };
+        let term = shift_term(op, &a, &amount, t);
+        Ok(Low::Int(term, if math { Ty::Math } else { Ty::Int(t) }))
+    }
+
+    /// Lowers `e as t`. Rust's integer casts keep the value of `e` when it
+    /// fits in `t` and otherwise reduce it into `t`'s range modulo `2^bits`,
+    /// so the result depends only on that value; `e` may therefore also be
+    /// mathematical, as in `math(a + b) as u8`. As with the bitwise
+    /// operators, `e` keeps its machine type even inside `math`, where the
+    /// result is mathematical. A `bool` casts to `1` or `0` through an `if`,
+    /// so it must be decidable, and an untyped integer has Rust's default
+    /// type, `i32`.
+    fn cast(
+        &self,
+        inner: &Expr,
+        t: IntTy,
+        math: bool,
+        facts: &mut Vec<String>,
+    ) -> Result<Low, Diagnostic> {
+        let term = match self.lower(inner, false, facts)? {
+            Low::Prop(p) => {
+                if let Some((span, why)) = p.undecidable {
+                    return Err(Diagnostic::new(
+                        "E_ANNEAL_UNDECIDABLE_SPEC_IF",
+                        span,
+                        format!(
+                            "casting a `bool` to an integer needs a decidable `bool`, but {why}"
+                        ),
+                    )
+                    .help(
+                        "cast a `bool` that tests integers or `bool` arguments and return values",
+                    ));
+                }
+                let (one, zero) = (IntLit::new(false, 1), IntLit::new(false, 0));
+                format!("(if {} then {} else {})", p.term, int_lit(one), int_lit(zero))
+            }
+            Low::Int(a, Ty::Int(s)) if s.fits_in(t) => a,
+            Low::Int(a, _) => wrap_into(&a, t),
+            Low::Lit(v, span) => {
+                check_range(v, I32, span)?;
+                if v.in_range(t) {
+                    int_lit(v)
+                } else {
+                    wrap_into(&int_lit(v), t)
+                }
+            }
+            untyped @ Low::UntypedIf(..) => match settle(untyped, Ty::Int(I32))? {
+                Low::Int(a, _) if I32.fits_in(t) => a,
+                Low::Int(a, _) => wrap_into(&a, t),
+                _ => unreachable!("`settle` gives an untyped `if` a type"),
+            },
+            Low::Unit(_) => {
+                return Err(type_error(inner.span, "cannot cast `()` to an integer"));
+            }
+        };
+        Ok(Low::Int(term, if math { Ty::Math } else { Ty::Int(t) }))
+    }
+
+    /// The `max_steps` step count of `low`, the value of `what` (an
+    /// operator or call) in a step count, which must be an unsigned machine
+    /// integer.
+    fn machine_step_count(&self, low: Low, span: Span, what: &str) -> Result<String, Diagnostic> {
+        match low {
+            Low::Int(term, Ty::Int(t)) if !t.signed => Ok(format!("({INT}.toNat {term})")),
+            Low::Int(_, Ty::Int(t)) => Err(type_error(
+                span,
+                format!(
+                    "`max_steps` requires a non-negative integer, but this {what} has signed \
+                     type `{}`",
+                    t.rust_name()
+                ),
+            )),
+            other => Err(type_error(
+                span,
+                format!(
+                    "expected a non-negative integer for `max_steps`, found {}",
+                    describe(&other)
+                ),
+            )),
+        }
+    }
+
     /// Lowers two operands whose types must agree, letting an untyped
     /// literal take its type from the other side.
     fn lower_pair(
@@ -1010,6 +1910,19 @@ impl Env<'_> {
     ) -> Result<(Low, Low), Diagnostic> {
         let a = self.lower(l, math, facts)?;
         let b = self.lower(r, math, facts)?;
+        Self::unify_pair(a, b, l, r, math)
+    }
+
+    /// Unifies `a` and `b`, the lowered operands `l` and `r` of an operator
+    /// whose operand types must agree, letting an untyped literal take its
+    /// type from the other side.
+    fn unify_pair(
+        a: Low,
+        b: Low,
+        l: &Expr,
+        r: &Expr,
+        math: bool,
+    ) -> Result<(Low, Low), Diagnostic> {
         let (a, b) = match (a, b) {
             (x, Low::Int(t, ty)) if is_untyped(&x) => (settle(x, ty)?, Low::Int(t, ty)),
             (Low::Int(t, ty), y) if is_untyped(&y) => (Low::Int(t, ty), settle(y, ty)?),
@@ -1062,7 +1975,7 @@ impl Env<'_> {
             BinOp::Gt => ">",
             _ => "≥",
         };
-        let zero = |x: &Expr| const_int_lit(x).is_some_and(|v| v.mag == 0);
+        let zero = |x: &Expr| self.const_value(x).is_some_and(|v| v.mag == 0);
         match (a, b) {
             (Low::Prop(x), Low::Prop(y)) => match op {
                 BinOp::Eq | BinOp::Ne => Ok(Low::Prop(Prop {
@@ -1132,46 +2045,95 @@ impl Env<'_> {
                 ))
             }
         };
-        if let Some(kind) =
-            name.strip_prefix("wrapping_").or_else(|| name.strip_prefix("no_overflow_"))
-        {
-            let sym = match kind {
-                "add" => "+",
-                "sub" => "-",
-                "mul" => "*",
-                _ => return Err(unknown_fn(name, span, self.helpers)),
-            };
+        let family = ["wrapping_", "no_overflow_", "saturating_"]
+            .into_iter()
+            .find_map(|f| name.strip_prefix(f).map(|op| (f, op)));
+        if let Some((family @ "wrapping_", op @ ("shl" | "shr"))) = family {
             arity(2)?;
-            // Wrapping and overflow intrinsics take machine-typed operands even
-            // inside `math`, since their meaning depends on the type's width.
-            let (a, b) = self.lower_pair(&args[0], &args[1], false, facts)?;
-            let t = match (&a, &b) {
-                (Low::Int(_, Ty::Int(t)), Low::Int(_, Ty::Int(_))) => *t,
-                _ => {
+            let (a, t) = self.int_operand(name, &args[0], facts)?;
+            // As in Rust, the amount is a `u32`, taken modulo the bit width.
+            let n = match self.lower(&args[1], false, facts)? {
+                Low::Int(n, Ty::Int(u)) if u == U32 => n,
+                low @ Low::Lit(..) => {
+                    let Low::Int(n, _) = settle(low, Ty::Int(U32))? else { unreachable!() };
+                    n
+                }
+                low => {
                     return Err(type_error(
-                        span,
-                        format!("`{name}` needs two operands of one fixed-width integer type"),
+                        args[1].span,
+                        format!("`{family}{op}` shifts by a `u32`, found {}", describe(&low)),
                     ));
                 }
             };
-            let (Low::Int(a, _), Low::Int(b, _)) = (a, b) else { unreachable!() };
-            let sum = format!("{a} {sym} {b}");
+            let amount = format!("({INT}.toNat ({INT_EMOD} {n} {}))", t.bits);
+            let bin = if op == "shl" { BinOp::Shl } else { BinOp::Shr };
+            let term = shift_term(bin, &a, &amount, t);
+            return Ok(Low::Int(term, if math { Ty::Math } else { Ty::Int(t) }));
+        }
+        if let Some((family, op)) = family {
+            // These intrinsics take machine-typed operands even inside
+            // `math`, since their meaning depends on the type's width. `t` is
+            // the operands' type, and `exact` is the mathematical result of
+            // the operation.
+            let (t, exact) = match op {
+                "add" | "sub" | "mul" => {
+                    arity(2)?;
+                    let (a, b, t) = self.int_pair(name, args, span, facts)?;
+                    let sym = match op {
+                        "add" => "+",
+                        "sub" => "-",
+                        _ => "*",
+                    };
+                    (t, format!("{a} {sym} {b}"))
+                }
+                "neg" => {
+                    arity(1)?;
+                    let (a, t) = self.int_operand(name, &args[0], facts)?;
+                    if family == "saturating_" && !t.signed {
+                        return Err(type_error(
+                            span,
+                            format!(
+                                "`saturating_neg` needs a signed integer, found `{}`",
+                                t.rust_name()
+                            ),
+                        )
+                        .help("Rust defines `saturating_neg` only on signed integer types"));
+                    }
+                    (t, format!("{INT_NEG} {a}"))
+                }
+                _ => return Err(unknown_fn(name, span, self.helpers)),
+            };
             let m = modulus(t);
             let h = half_modulus(t);
-            if name.starts_with("wrapping_") {
-                let term = if t.signed {
-                    format!("({INT_EMOD} ({sum} + {h}) {m} - {h})")
-                } else {
-                    format!("({INT_EMOD} ({sum}) {m})")
-                };
-                return Ok(Low::Int(term, if math { Ty::Math } else { Ty::Int(t) }));
-            }
-            let (lo, hi) = if t.signed {
-                (format!("({INT_NEG} {h})"), h.to_string())
-            } else {
-                (format!("(0 : {INT})"), m)
-            };
-            return Ok(Low::Prop(Prop::pure(format!("({lo} ≤ {sum} ∧ {sum} < {hi})"))));
+            let ty = if math { Ty::Math } else { Ty::Int(t) };
+            return Ok(match family {
+                "wrapping_" => Low::Int(
+                    if t.signed {
+                        format!("({INT_EMOD} ({exact} + {h}) {m} - {h})")
+                    } else {
+                        format!("({INT_EMOD} ({exact}) {m})")
+                    },
+                    ty,
+                ),
+                "no_overflow_" => {
+                    let (lo, hi) = if t.signed {
+                        (format!("({INT_NEG} {h})"), h.to_string())
+                    } else {
+                        (format!("(0 : {INT})"), m)
+                    };
+                    Low::Prop(Prop::pure(format!("({lo} ≤ {exact} ∧ {exact} < {hi})")))
+                }
+                _ => Low::Int(saturate(&exact, t), ty),
+            });
+        }
+        if name == "abs_diff" {
+            arity(2)?;
+            let (a, b, t) = self.int_pair(name, args, span, facts)?;
+            // `abs_diff` returns the unsigned type of the operands' width,
+            // whose range holds the distance between any two of their values.
+            let unsigned = IntTy { signed: false, ..t };
+            let term = format!("({INT}.ofNat ({INT}.natAbs ({a} - {b})))");
+            return Ok(Low::Int(term, if math { Ty::Math } else { Ty::Int(unsigned) }));
         }
         let Some(sig) = self.helpers.get(name) else {
             return Err(unknown_fn(name, span, self.helpers));
@@ -1218,6 +2180,59 @@ impl Env<'_> {
             t => Low::Int(app, if math { Ty::Math } else { t }),
         })
     }
+
+    /// Lowers the two operands of intrinsic `name`, which must have one
+    /// fixed-width integer type, returning their terms and that type.
+    fn int_pair(
+        &self,
+        name: &str,
+        args: &[Expr],
+        span: Span,
+        facts: &mut Vec<String>,
+    ) -> Result<(String, String, IntTy), Diagnostic> {
+        match self.lower_pair(&args[0], &args[1], false, facts)? {
+            (Low::Int(a, Ty::Int(t)), Low::Int(b, Ty::Int(_))) => Ok((a, b, t)),
+            _ => Err(type_error(
+                span,
+                format!("`{name}` needs two operands of one fixed-width integer type"),
+            )),
+        }
+    }
+
+    /// Lowers the operand of unary intrinsic `name`, which must have a
+    /// fixed-width integer type, returning its term and that type.
+    fn int_operand(
+        &self,
+        name: &str,
+        arg: &Expr,
+        facts: &mut Vec<String>,
+    ) -> Result<(String, IntTy), Diagnostic> {
+        match self.lower(arg, false, facts)? {
+            Low::Int(a, Ty::Int(t)) => Ok((a, t)),
+            low @ (Low::Lit(..) | Low::UntypedIf(..)) => Err(Diagnostic::new(
+                "E_ANNEAL_SPEC_TYPE_ANNOTATION_NEEDED",
+                arg.span,
+                format!(
+                    "the type of the operand of `{name}` cannot be inferred from {}",
+                    describe(&low)
+                ),
+            )
+            .help("add a suffix such as `5i8`")),
+            low => Err(type_error(
+                arg.span,
+                format!("`{name}` needs a fixed-width integer operand, found {}", describe(&low)),
+            )),
+        }
+    }
+}
+
+/// The `LocalKind` of a `bool` binding whose initializer lowered to `p`.
+fn prop_local(p: &Prop) -> LocalKind {
+    LocalKind::Prop {
+        decidable: p.undecidable.is_none(),
+        when_true: p.on_true.clone(),
+        when_false: p.on_false.clone(),
+    }
 }
 
 /// Rejects an `if` condition whose lowered proposition has no Lean
@@ -1238,21 +2253,6 @@ fn require_decidable_reason(undecidable: Option<&(Span, String)>) -> Result<(), 
         .help(
             "choose between `bool` facts instead, as in `if c { ret == a } else { ret == b }`, \
              or test integer values in the condition",
-        )),
-    }
-}
-
-fn require_decidable_cast(cond: &Prop) -> Result<(), Diagnostic> {
-    match cond.undecidable.as_ref() {
-        None => Ok(()),
-        Some((span, why)) => Err(Diagnostic::new(
-            "E_ANNEAL_UNDECIDABLE_SPEC_IF",
-            *span,
-            format!("casting a `bool` to an integer needs a decidable condition, but {why}"),
-        )
-        .help(
-            "choose between `bool` facts instead, as in `if c { ret == 1 } else { ret == 0 }`, \
-             or cast an integer comparison",
         )),
     }
 }
@@ -1287,14 +2287,6 @@ fn ambiguous_arith(span: Span, op: &str, ty: Ty) -> Diagnostic {
     )
 }
 
-fn unsupported_bitwise(op: BinOp, span: Span) -> Diagnostic {
-    Diagnostic::new(
-        "E_ANNEAL_UNSUPPORTED_BITWISE",
-        span,
-        format!("integer `{}` is not supported by the profile v1 lowering", op.rust()),
-    )
-}
-
 fn describe(l: &Low) -> String {
     match l {
         Low::Prop(_) => "`bool`".into(),
@@ -1302,6 +2294,34 @@ fn describe(l: &Low) -> String {
         Low::Unit(_) => "`()`".into(),
         Low::Lit(..) => "an integer literal".into(),
         Low::UntypedIf(..) => "an `if` of integer literals".into(),
+    }
+}
+
+/// `low` with the Lean `let` prefix `prefix`, which binds `binder`,
+/// around it. A fact that names `binder` does not leave the `let`, where
+/// `binder` is out of scope.
+fn wrap_low(prefix: &str, binder: &str, low: Low) -> Low {
+    if prefix.is_empty() {
+        return low;
+    }
+    match low {
+        Low::Prop(p) => {
+            let outside = |fs: Vec<String>| -> Vec<String> {
+                fs.into_iter().filter(|f| !f.contains(binder)).collect()
+            };
+            Low::Prop(Prop {
+                term: format!("({prefix}{})", p.term),
+                undecidable: p.undecidable,
+                on_true: outside(p.on_true),
+                on_false: outside(p.on_false),
+            })
+        }
+        Low::Int(t, ty) => Low::Int(format!("({prefix}{t})"), ty),
+        Low::Unit(u) => Low::Unit(format!("({prefix}{u})")),
+        untyped @ (Low::Lit(..) | Low::UntypedIf(..)) => {
+            let (t, leaves) = untyped_parts(untyped);
+            Low::UntypedIf(format!("({prefix}{t})"), leaves)
+        }
     }
 }
 
@@ -1366,19 +2386,17 @@ fn int_term(l: Low, span: Span, op: BinOp) -> Result<String, Diagnostic> {
 }
 
 /// Returns the constant integer value of `e` when `e` is a literal or
-/// associated integer constant (possibly parenthesized or wrapped in `math`).
+/// associated integer constant (possibly negated, parenthesized, or wrapped
+/// in `math`).
 fn const_int_lit(e: &Expr) -> Option<IntLit> {
     match &e.kind {
         ExprKind::Int(v, _) => Some(IntLit::new(false, *v)),
         ExprKind::IntConst(t, c) => Some(int_const(*t, *c).0),
         ExprKind::Paren(inner) | ExprKind::Math(inner) => const_int_lit(inner),
         ExprKind::Cast(inner, dst) => const_int_lit(inner).filter(|v| v.in_range(*dst)),
+        ExprKind::Unary(UnOp::Neg, inner) => const_int_lit(inner).map(IntLit::negate),
         _ => None,
     }
-}
-
-fn is_nonzero_nat_lit(e: &Expr) -> bool {
-    const_int_lit(e).is_some_and(|v| !v.neg && v.mag != 0)
 }
 
 /// The lowered pieces of one specified function.
@@ -1747,6 +2765,27 @@ pub fn lower_helper(
     }
 }
 
+/// Whether `e` refers to the variable `name`. Bindings may not shadow, so
+/// every `name` in `e` is that variable.
+fn mentions(e: &Expr, name: &str) -> bool {
+    match &e.kind {
+        ExprKind::Ident(n) => n == name,
+        ExprKind::Call(_, args) => args.iter().any(|a| mentions(a, name)),
+        ExprKind::Unary(_, x)
+        | ExprKind::Cast(x, _)
+        | ExprKind::Math(x)
+        | ExprKind::Old(x)
+        | ExprKind::Paren(x) => mentions(x, name),
+        ExprKind::Binary(_, a, b) => mentions(a, name) || mentions(b, name),
+        ExprKind::If(c, t, f) => mentions(c, name) || mentions(t, name) || mentions(f, name),
+        ExprKind::Let(b, body) => mentions(&b.init, name) || mentions(body, name),
+        ExprKind::Match(s, arms) => {
+            mentions(s, name) || arms.iter().any(|a| mentions(&a.body, name))
+        }
+        ExprKind::Bool(_) | ExprKind::Int(..) | ExprKind::IntConst(..) | ExprKind::Unit => false,
+    }
+}
+
 /// Helper names called (directly) by `e`.
 pub fn calls_in(e: &Expr, out: &mut Vec<String>) {
     match &e.kind {
@@ -1755,10 +2794,10 @@ pub fn calls_in(e: &Expr, out: &mut Vec<String>) {
             args.iter().for_each(|a| calls_in(a, out));
         }
         ExprKind::Unary(_, x)
+        | ExprKind::Cast(x, _)
         | ExprKind::Math(x)
         | ExprKind::Old(x)
-        | ExprKind::Paren(x)
-        | ExprKind::Cast(x, _) => calls_in(x, out),
+        | ExprKind::Paren(x) => calls_in(x, out),
         ExprKind::Binary(_, a, b) => {
             calls_in(a, out);
             calls_in(b, out);
@@ -1767,6 +2806,14 @@ pub fn calls_in(e: &Expr, out: &mut Vec<String>) {
             calls_in(c, out);
             calls_in(t, out);
             calls_in(f, out);
+        }
+        ExprKind::Let(b, body) => {
+            calls_in(&b.init, out);
+            calls_in(body, out);
+        }
+        ExprKind::Match(s, arms) => {
+            calls_in(s, out);
+            arms.iter().for_each(|a| calls_in(&a.body, out));
         }
         _ => {}
     }

@@ -190,6 +190,8 @@ pub enum ExprKind {
     Ident(String),
     Unary(UnOp, Box<Expr>),
     Binary(BinOp, Box<Expr>, Box<Expr>),
+    /// `e as T`, a cast to the fixed-width integer type `T`.
+    Cast(Box<Expr>, IntTy),
     /// `name(args)`: a `#[anneal::pure]` helper or a built-in intrinsic.
     Call(String, Vec<Expr>),
     /// `math(e)` or `math { e }`.
@@ -202,9 +204,54 @@ pub enum ExprKind {
     /// `if cond { then } else { otherwise }`, where an `else if` chain nests
     /// another `If` as `otherwise`. The `else` branch is required.
     If(Box<Expr>, Box<Expr>, Box<Expr>),
-    /// `expr as T`, lowering with MIR `CastKind::IntToInt` semantics for
-    /// fixed-width integer target `T`.
-    Cast(Box<Expr>, IntTy),
+    /// `let name [: ty] = init;` followed by `body`, the rest of its block.
+    /// A block `{ let a = x; let b = y; e }` nests as `Let(a, Let(b, e))`.
+    Let(Box<LetBinding>, Box<Expr>),
+    /// `match scrutinee { arms }`.
+    Match(Box<Expr>, Vec<Arm>),
+}
+
+/// One `match` arm: `pats => body`, where `pats` are the alternatives of an
+/// or-pattern.
+#[derive(Clone, Debug)]
+pub struct Arm {
+    pub pats: Vec<Pat>,
+    pub body: Expr,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug)]
+pub struct Pat {
+    pub kind: PatKind,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug)]
+pub enum PatKind {
+    /// `_`.
+    Wild,
+    /// A name that binds the scrutinee.
+    Bind(String),
+    Bool(bool),
+    /// An integer literal: its sign, magnitude, and optional suffix.
+    Int {
+        neg: bool,
+        mag: u128,
+        suffix: Option<IntTy>,
+    },
+    /// `T::MIN`, `T::MAX`, or `T::BITS`.
+    IntConst(IntTy, IntConst),
+}
+
+/// The binding of one `let` statement.
+#[derive(Clone, Debug)]
+pub struct LetBinding {
+    pub name: String,
+    /// The type annotation, if any.
+    pub ty: Option<Ty>,
+    pub init: Expr,
+    /// The span of the bound name.
+    pub name_span: Span,
 }
 
 #[derive(Clone, Debug)]

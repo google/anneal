@@ -234,6 +234,23 @@ fn max_steps_supports_guarded_div_mod_helpers_and_may_panic() {
 }
 
 #[test]
+fn max_steps_counts_casts_to_unsigned_types() {
+    let l = lower_one(&wrap(
+        "max_steps = n as u64 + (k as u8 as usize) + c as u32",
+        "fn f(n: u32, k: i16, c: bool)",
+    ))
+    .unwrap();
+    for want in [
+        "(Int.toNat (specInt (specArg _q__anneal 0)))",
+        "(Int.toNat (Trusted.MirSemantics.intEmod (specInt (specArg _q__anneal 1)) 256))",
+        "(Int.toNat (if (specBool (specArg _q__anneal 2) = true) then (1 : Int) else (0 : Int)))",
+    ] {
+        assert!(l.spec_lean.contains(want), "missing {want} in\n{}", l.spec_lean);
+    }
+    expect_error(&wrap("max_steps = k as i64", "fn f(k: u8)"), "E_ANNEAL_SPEC_TYPE_MISMATCH");
+}
+
+#[test]
 fn max_steps_span_map_records_exact_clause_span() {
     let text = "anneal::external_spec! { #[anneal::spec(total, max_steps = 34 * n + 540)] fn f(n: usize); }";
     let l = lower_one(text).unwrap();
@@ -317,7 +334,7 @@ fn max_steps_rejects_invalid_and_negative_forms_fail_closed() {
         &wrap("max_steps = a < b < c", "fn f(a: u8, b: u8, c: u8)"),
         "E_ANNEAL_CHAINED_COMPARISON",
     );
-    expect_error(&wrap("max_steps = a & 1u8", "fn f(a: u8)"), "E_ANNEAL_UNSUPPORTED_BITWISE");
+    expect_error(&wrap("max_steps = a & 1i8", "fn f(a: i8)"), "E_ANNEAL_SPEC_TYPE_MISMATCH");
 
     // Division guards, `safety_requires` non-leakage, `old(...)`,
     // unknown/return binders, and literal range.

@@ -100,6 +100,222 @@ anneal::external_spec! {
     )]
     fn piecewise(n: u32, flag: bool) -> u32;
 
+    // A `let` binding lowers to a Lean `let` with its value's type.
+    #[anneal::pure]
+    fn let_sum_is(a: i32, b: i32, r: i32) -> bool {
+        let s = math(a) + math(b);
+        let t: i32 = r;
+        math(t) == s
+    }
+
+    #[anneal::pure]
+    fn let_pick(x: u8) -> u8 {
+        let big = x > 9u8;
+        if big { let y: u8 = 9; y } else { x }
+    }
+
+    #[anneal::pure]
+    fn let_div_is(n: u32, d: u32, r: u32) -> bool {
+        let ok = d != 0u32;
+        if ok { math(r) == math(n / d) } else { r == 0u32 }
+    }
+
+    // Lean decides an `if` condition through a block's bindings.
+    #[anneal::pure]
+    fn let_guarded_pick(n: u8, d: u8) -> u8 {
+        if d != 0u8 { if ({ let p = n > 1u8 && math(n / d) > 0; p }) { 1u8 } else { 0u8 } } else { 2u8 }
+    }
+
+    #[anneal::pure]
+    fn let_math_cond_is(n: u8, r: u8) -> bool {
+        math(r) == math(if ({ let k = 1; n > 1u8 && k > 0 }) { 1 } else { 0 })
+    }
+
+    #[anneal::spec(
+        requires(let_sum_is(1i32, 2i32, 3i32) && let_div_is(n, 2u32, 1u32) && let_pick(b) == 9u8),
+        max_steps = { let base: u32 = 7; let twice = n * 2; if twice > base { twice } else { base } },
+        ensures(|r| { let m = math(n) + 1; math(r) == m }),
+    )]
+    fn stepped(n: u32, b: u8) -> u32;
+
+    // A `match` choosing a value lowers to Lean's `if` over equalities with
+    // the bound scrutinee, and one choosing a `bool` to implications.
+    #[anneal::pure]
+    fn match_bucket(x: u8) -> u8 {
+        match x { 0 => 0, 1 | 2 => 1, u8::MAX => 3, _ => 2 }
+    }
+
+    #[anneal::pure]
+    fn match_flag_is(b: bool, r: u8) -> bool {
+        match b { true => r == 1u8, false => r == 0u8 }
+    }
+
+    #[anneal::pure]
+    fn match_div_is(n: u32, d: u32, r: u32) -> bool {
+        match d { 0 => r == 0u32, k => { let s = math(n / k); math(r) == s } }
+    }
+
+    #[anneal::spec(
+        requires(match_bucket(n8) == 1u8 && match_flag_is(true, 1u8) && match_div_is(7u32, 2u32, 3u32)),
+        max_steps = match n { 0 => 1, m => m * 2 },
+        ensures(|r| match n { 0 => r == 0u32, _ => math(r) >= 0 }),
+    )]
+    fn tiered(n: u32, n8: u8) -> u32;
+
+    // Saturating arithmetic clamps the exact result to the type's range,
+    // negation wraps or overflows only at the type's edge, and `abs_diff` is
+    // the exact distance, in the unsigned type of the operands' width.
+    #[anneal::pure]
+    fn sadd_is(a: u8, b: u8, r: u8) -> bool {
+        saturating_add(a, b) == r
+    }
+
+    #[anneal::pure]
+    fn ssub_is(a: i8, b: i8, r: i8) -> bool {
+        saturating_sub(a, b) == r
+    }
+
+    #[anneal::pure]
+    fn smul_is(a: i16, b: i16, r: i16) -> bool {
+        saturating_mul(a, b) == r
+    }
+
+    #[anneal::pure]
+    fn sneg_is(a: i8, r: i8) -> bool {
+        saturating_neg(a) == r
+    }
+
+    #[anneal::pure]
+    fn wneg_u_is(a: u8, r: u8) -> bool {
+        wrapping_neg(a) == r
+    }
+
+    #[anneal::pure]
+    fn wneg_i_is(a: i8, r: i8) -> bool {
+        wrapping_neg(a) == r
+    }
+
+    #[anneal::pure]
+    fn neg_ok_u(a: u8) -> bool {
+        no_overflow_neg(a)
+    }
+
+    #[anneal::pure]
+    fn neg_ok_i(a: i8) -> bool {
+        no_overflow_neg(a)
+    }
+
+    #[anneal::pure]
+    fn diff_i_is(a: i8, b: i8, r: u8) -> bool {
+        abs_diff(a, b) == r
+    }
+
+    #[anneal::pure]
+    fn diff_u_is(a: u32, b: u32, r: u32) -> bool {
+        abs_diff(a, b) == r
+    }
+
+    // The parameter is named like the binder of a saturating result, which
+    // must not capture it.
+    #[anneal::pure]
+    fn sat_nested(saturating: u8) -> u8 {
+        saturating_add(saturating_add(saturating, 1u8), saturating)
+    }
+
+    // Bitwise operators act on the two's-complement bits of their machine
+    // operands, and shifts by a constant drop the bits shifted past the
+    // width (`<<`) or shift arithmetically (`>>` on a signed type).
+    #[anneal::pure]
+    fn bits_u_is(a: u8, b: u8, and: u8, or: u8, xor: u8, not: u8) -> bool {
+        a & b == and && a | b == or && a ^ b == xor && (!a) == not
+    }
+
+    #[anneal::pure]
+    fn bits_i_is(a: i8, b: i8, and: i8, or: i8, xor: i8, not: i8) -> bool {
+        a & b == and && a | b == or && a ^ b == xor && (!a) == not
+    }
+
+    #[anneal::pure]
+    fn shifts_u(a: u8) -> u8 {
+        (a << 3) | (a >> 5)
+    }
+
+    #[anneal::pure]
+    fn shifts_i(a: i8) -> i8 {
+        (a << 1) ^ (a >> 7)
+    }
+
+    #[anneal::pure]
+    fn shl_i(a: i8) -> i8 {
+        a << 1
+    }
+
+    // A `let`-bound amount is a constant too.
+    #[anneal::pure]
+    fn shifts_let(a: i16) -> i16 {
+        let k: u8 = 3;
+        let m: u32 = 4;
+        (a >> k) << m
+    }
+
+    // `as` keeps a value that fits in the target type and otherwise
+    // reduces it modulo `2^bits`; a decidable `bool` casts to `1` or `0`.
+    #[anneal::pure]
+    fn cast_u8(a: i32) -> u8 {
+        a as u8
+    }
+
+    #[anneal::pure]
+    fn cast_i8(a: u16) -> i8 {
+        a as i8
+    }
+
+    #[anneal::pure]
+    fn cast_u32(a: i8) -> u32 {
+        a as u32
+    }
+
+    #[anneal::pure]
+    fn cast_chain(a: i16) -> u32 {
+        a as u8 as u32
+    }
+
+    #[anneal::pure]
+    fn cast_widen(a: i8) -> i64 {
+        a as i64
+    }
+
+    #[anneal::pure]
+    fn cast_lt(a: u8, b: u8) -> u8 {
+        (a < b) as u8
+    }
+
+    #[anneal::pure]
+    fn cast_math(a: u8, b: u8) -> u8 {
+        math(a + b) as u8
+    }
+
+    #[anneal::pure]
+    fn wshl_is(a: u16, n: u32, r: u16) -> bool {
+        wrapping_shl(a, n) == r
+    }
+
+    #[anneal::pure]
+    fn wshr_is(a: i16, n: u32, r: i16) -> bool {
+        wrapping_shr(a, n) == r
+    }
+
+    #[anneal::spec(
+        requires(diff_u_is(n, n, 0u32) && sadd_is(a, 255u8, 255u8)),
+        max_steps = {
+            let k: u32 = 31;
+            abs_diff(a, b) + saturating_add(n, 1u32) + (n & 15u32) + (n >> 30) + (n >> k)
+                + n as u8 as u32
+        },
+        ensures(|r| r == saturating_sub(n, 1u32)),
+    )]
+    fn usat(a: u8, b: u8, n: u32) -> u32;
+
     #[anneal::spec(
         requires(math(n) + 1 <= math(usize::MAX)),
         max_steps = u8::MAX + u32::BITS * 2 + n / u16::MAX,

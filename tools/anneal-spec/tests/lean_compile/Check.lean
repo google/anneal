@@ -7,9 +7,9 @@
 -- those terms.
 
 -- Pins the meaning of the helpers that `spec.rs` lowers into `Spec.lean`:
--- Rust's truncating `/` and `%`, two's-complement wrapping, the values of
--- integer constants, and parameters that must not capture the generated names
--- they are named after.
+-- Rust's truncating `/` and `%`, two's-complement wrapping and saturation,
+-- negation, `abs_diff`, the values of integer constants, and parameters that
+-- must not capture the generated names they are named after.
 prelude
 import Spec
 
@@ -101,8 +101,8 @@ private def u32Val (n : Nat) : Trusted.MirSemantics.Val :=
 example : fn4_max_steps { args := [u32Val 250, .bool true] } = 250 := rfl
 example : fn4_max_steps { args := [u32Val 7, .bool true] } = 100 := rfl
 
--- `Spec.specs` lowers to a `MirEnvelopeSpec` over all 7 items in `spec.rs`.
-example : specs.entries.length = 7 := rfl
+-- `Spec.specs` lowers to a `MirEnvelopeSpec` over all 10 items in `spec.rs`.
+example : specs.entries.length = 10 := rfl
 example : specs.claimShapes = [.forallSafety, .termination] := rfl
 
 -- Byte literals lower to `u8` values (`b'0' = 48`, `b'9' = 57`).
@@ -130,12 +130,149 @@ example : pure_cast_i8_u128 (-1) = 340282366920938463463374607431768211455 := by
 example : pure_cast_cmp_to_u8 3 5 = 1 := by unfold pure_cast_cmp_to_u8; decide
 example : pure_cast_cmp_to_u8 5 3 = 0 := by unfold pure_cast_cmp_to_u8; decide
 
--- `z_cast_and_byte` (sorted seventh as `fn6`) lowers
+-- `z_cast_and_byte` (sorted tenth as `fn9`) lowers
 -- `max_steps = (b as usize) + (flag as u32) * 10 + b'\n'`:
 -- `48 + 1 * 10 + 10 = 68` and `48 + 0 * 10 + 10 = 58`.
 private def u8Val (n : Nat) : Trusted.MirSemantics.Val :=
   .scalar ⟨.i8, false, BitVec.ofNat 128 n⟩
 
-example : fn6_max_steps { args := [u8Val 48, .bool true] } = 68 := rfl
-example : fn6_max_steps { args := [u8Val 48, .bool false] } = 58 := rfl
+example : fn9_max_steps { args := [u8Val 48, .bool true] } = 68 := rfl
+example : fn9_max_steps { args := [u8Val 48, .bool false] } = 58 := rfl
+
+-- A `let` binding takes its initializer's value in the rest of its block,
+-- including in helper bodies and `if` branches.
+example : pure_let_sum_is 2 3 5 := by unfold pure_let_sum_is; decide
+example : ¬ pure_let_sum_is 2 3 6 := by unfold pure_let_sum_is; decide
+example : pure_let_pick 20 = 9 := by unfold pure_let_pick; decide
+example : pure_let_pick 4 = 4 := by unfold pure_let_pick; decide
+example : pure_let_div_is 7 2 3 := by unfold pure_let_div_is; decide
+example : ¬ pure_let_div_is 7 2 4 := by unfold pure_let_div_is; decide
+example : pure_let_div_is 7 0 0 := by unfold pure_let_div_is; decide
+example : ¬ pure_let_div_is 7 0 1 := by unfold pure_let_div_is; decide
+
+example : pure_let_guarded_pick 6 2 = 1 := by unfold pure_let_guarded_pick; decide
+example : pure_let_guarded_pick 1 2 = 0 := by unfold pure_let_guarded_pick; decide
+example : pure_let_guarded_pick 6 0 = 2 := by unfold pure_let_guarded_pick; decide
+example : pure_let_math_cond_is 5 1 := by unfold pure_let_math_cond_is; decide
+example : pure_let_math_cond_is 0 0 := by unfold pure_let_math_cond_is; decide
+example : ¬ pure_let_math_cond_is 5 0 := by unfold pure_let_math_cond_is; decide
+
+-- `stepped` (sorted sixth as `fn5`) lowers `max_steps` with two `let`s:
+-- `max(2 * n, 7)`.
+example : fn5_max_steps { args := [u32Val 10, u8Val 0] } = 20 := rfl
+example : fn5_max_steps { args := [u32Val 2, u8Val 0] } = 7 := rfl
+
+-- A `match` takes the first arm whose pattern matches, through
+-- or-patterns, constants, and name bindings.
+example : pure_match_bucket 0 = 0 := by unfold pure_match_bucket; decide
+example : pure_match_bucket 2 = 1 := by unfold pure_match_bucket; decide
+example : pure_match_bucket 255 = 3 := by unfold pure_match_bucket; decide
+example : pure_match_bucket 7 = 2 := by unfold pure_match_bucket; decide
+example : pure_match_div_is 7 2 3 := by unfold pure_match_div_is; decide
+example : ¬ pure_match_div_is 7 2 4 := by unfold pure_match_div_is; decide
+example : pure_match_div_is 7 0 0 := by unfold pure_match_div_is; decide
+example : ¬ pure_match_div_is 7 0 1 := by unfold pure_match_div_is; decide
+
+-- A `bool` helper parameter is a `Prop`, so these are proved directly.
+example : pure_match_flag_is True 1 :=
+  ⟨fun _ => rfl, fun h => absurd True.intro h⟩
+example : pure_match_flag_is False 0 :=
+  ⟨fun h => absurd h id, fun _ => rfl⟩
+
+-- `tiered` (sorted seventh as `fn6`) lowers
+-- `max_steps = match n { 0 => 1, m => m * 2 }`.
+example : fn6_max_steps { args := [u32Val 0, u8Val 0] } = 1 := rfl
+example : fn6_max_steps { args := [u32Val 5, u8Val 0] } = 10 := rfl
+
+-- Saturating arithmetic clamps the exact result to the type's range.
+example : pure_sadd_is 200 100 255 := by unfold pure_sadd_is; decide
+example : ¬ pure_sadd_is 200 100 44 := by unfold pure_sadd_is; decide
+example : pure_sadd_is 1 2 3 := by unfold pure_sadd_is; decide
+example : pure_ssub_is (-128) 1 (-128) := by unfold pure_ssub_is; decide
+example : pure_ssub_is 127 (-1) 127 := by unfold pure_ssub_is; decide
+example : pure_ssub_is 5 7 (-2) := by unfold pure_ssub_is; decide
+example : ¬ pure_ssub_is (-128) 1 127 := by unfold pure_ssub_is; decide
+example : pure_smul_is 300 300 32767 := by unfold pure_smul_is; decide
+example : pure_smul_is (-300) 300 (-32768) := by unfold pure_smul_is; decide
+example : pure_smul_is (-3) 4 (-12) := by unfold pure_smul_is; decide
+example : pure_sneg_is (-128) 127 := by unfold pure_sneg_is; decide
+example : pure_sneg_is 127 (-127) := by unfold pure_sneg_is; decide
+example : pure_sneg_is 0 0 := by unfold pure_sneg_is; decide
+example : ¬ pure_sneg_is (-128) (-128) := by unfold pure_sneg_is; decide
+
+-- Negation wraps, and overflows, only at the edge of the type's range: at
+-- every nonzero value of an unsigned type and at `MIN` of a signed one.
+example : pure_wneg_u_is 1 255 := by unfold pure_wneg_u_is; decide
+example : pure_wneg_u_is 0 0 := by unfold pure_wneg_u_is; decide
+example : pure_wneg_i_is (-128) (-128) := by unfold pure_wneg_i_is; decide
+example : pure_wneg_i_is 5 (-5) := by unfold pure_wneg_i_is; decide
+example : pure_neg_ok_u 0 := by unfold pure_neg_ok_u; decide
+example : ¬ pure_neg_ok_u 1 := by unfold pure_neg_ok_u; decide
+example : pure_neg_ok_i 127 := by unfold pure_neg_ok_i; decide
+example : pure_neg_ok_i (-127) := by unfold pure_neg_ok_i; decide
+example : ¬ pure_neg_ok_i (-128) := by unfold pure_neg_ok_i; decide
+
+-- `abs_diff` is exact even between the extremes of a signed type.
+example : pure_diff_i_is (-128) 127 255 := by unfold pure_diff_i_is; decide
+example : pure_diff_i_is 127 (-128) 255 := by unfold pure_diff_i_is; decide
+example : pure_diff_i_is 3 3 0 := by unfold pure_diff_i_is; decide
+example : ¬ pure_diff_i_is (-128) 127 1 := by unfold pure_diff_i_is; decide
+example : pure_diff_u_is 0 4294967295 4294967295 := by unfold pure_diff_u_is; decide
+example : pure_diff_u_is 9 2 7 := by unfold pure_diff_u_is; decide
+
+-- Had the binder of the inner saturating result captured the parameter
+-- `saturating`, these would differ.
+example : pure_sat_nested 3 = 7 := by unfold pure_sat_nested; decide
+example : pure_sat_nested 100 = 201 := by unfold pure_sat_nested; decide
+example : pure_sat_nested 200 = 255 := by unfold pure_sat_nested; decide
+
+-- Bitwise operators act on two's-complement bits.
+example : pure_bits_u_is 0xF0 0x3C 0x30 0xFC 0xCC 0x0F := by unfold pure_bits_u_is; decide
+example : ¬ pure_bits_u_is 0xF0 0x3C 0x30 0xFC 0xCC 0xF0 := by unfold pure_bits_u_is; decide
+example : pure_bits_i_is (-8) 3 0 (-5) (-5) 7 := by unfold pure_bits_i_is; decide
+example : pure_bits_i_is (-128) (-1) (-128) (-1) 127 127 := by unfold pure_bits_i_is; decide
+example : ¬ pure_bits_i_is (-8) 3 0 (-5) (-5) (-7) := by unfold pure_bits_i_is; decide
+
+-- `<<` drops the bits shifted past the width, and `>>` is logical on
+-- unsigned and arithmetic on signed types.
+example : pure_shifts_u 0b10110001 = 0b10001101 := by unfold pure_shifts_u; decide
+example : pure_shifts_i 64 = -128 := by unfold pure_shifts_i; decide
+example : pure_shifts_i (-128) = -1 := by unfold pure_shifts_i; decide
+example : pure_shifts_i (-3) = 5 := by unfold pure_shifts_i; decide
+example : pure_shl_i 64 = -128 := by unfold pure_shl_i; decide
+example : pure_shl_i (-128) = 0 := by unfold pure_shl_i; decide
+example : pure_shl_i (-3) = -6 := by unfold pure_shl_i; decide
+example : pure_shifts_let 1000 = 2000 := by unfold pure_shifts_let; decide
+example : pure_shifts_let (-1000) = -2000 := by unfold pure_shifts_let; decide
+example : pure_shifts_let 0x7FF8 = -16 := by unfold pure_shifts_let; decide
+
+-- `as` keeps a value that fits and otherwise reduces it modulo `2^bits`.
+example : pure_cast_u8 300 = 44 := by unfold pure_cast_u8; decide
+example : pure_cast_u8 (-1) = 255 := by unfold pure_cast_u8; decide
+example : pure_cast_u8 255 = 255 := by unfold pure_cast_u8; decide
+example : pure_cast_i8 200 = -56 := by unfold pure_cast_i8; decide
+example : pure_cast_i8 128 = -128 := by unfold pure_cast_i8; decide
+example : pure_cast_i8 127 = 127 := by unfold pure_cast_i8; decide
+example : pure_cast_i8 65535 = -1 := by unfold pure_cast_i8; decide
+example : pure_cast_u32 (-1) = 4294967295 := by unfold pure_cast_u32; decide
+example : pure_cast_u32 127 = 127 := by unfold pure_cast_u32; decide
+example : pure_cast_chain (-1) = 255 := by unfold pure_cast_chain; decide
+example : pure_cast_chain 256 = 0 := by unfold pure_cast_chain; decide
+example : pure_cast_widen (-128) = -128 := by unfold pure_cast_widen; decide
+example : pure_cast_lt 1 2 = 1 := by unfold pure_cast_lt; decide
+example : pure_cast_lt 2 1 = 0 := by unfold pure_cast_lt; decide
+example : pure_cast_math 200 100 = 44 := by unfold pure_cast_math; decide
+
+-- The masked shifts take the amount modulo the width.
+example : pure_wshl_is 1 17 2 := by unfold pure_wshl_is; decide
+example : pure_wshl_is 0x8001 1 2 := by unfold pure_wshl_is; decide
+example : pure_wshr_is (-32768) 31 (-1) := by unfold pure_wshr_is; decide
+example : ¬ pure_wshr_is (-32768) 31 1 := by unfold pure_wshr_is; decide
+
+-- `usat` (sorted eighth as `fn7`) binds `let k: u32 = 31;` in `max_steps =`
+-- `abs_diff(a, b) + saturating_add(n, 1u32) + (n & 15u32) + (n >> 30) + (n >> k)`
+-- `+ n as u8 as u32`.
+example : fn7_max_steps { args := [u8Val 9, u8Val 2, u32Val 5] } = 23 := rfl
+example : fn7_max_steps { args := [u8Val 3, u8Val 250, u32Val 4294967295] } =
+    4294967816 := rfl
 end Spec.Check
