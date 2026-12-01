@@ -27,7 +27,8 @@ use crate::{
         R_X86_64_JUMP_SLOT, R_X86_64_PC32, R_X86_64_PLT32, R_X86_64_RELATIVE,
         R_X86_64_REX_GOTPCRELX, SHF_ALLOC, SHF_COMPRESSED, SHF_EXECINSTR, SHF_MERGE, SHF_STRINGS,
         SHF_WRITE, SHN_UNDEF, SHT_CREL, SHT_LLVM_LTO, SHT_PROGBITS, SHT_REL, SHT_RELR, STB_GLOBAL,
-        STB_LOCAL, STT_FILE, STT_FUNC, STT_GNU_IFUNC, STT_NOTYPE, STT_SECTION, STV_PROTECTED,
+        STB_LOCAL, STT_FILE, STT_FUNC, STT_GNU_IFUNC, STT_NOTYPE, STT_SECTION, STT_TLS,
+        STV_DEFAULT, STV_HIDDEN, STV_INTERNAL, STV_PROTECTED,
     },
     x86_len::{pc_rel_disp32_bias, rip_rel_pc_bias},
 };
@@ -881,6 +882,36 @@ fn is_aarch64_mapping_symbol(arch: Arch, sym: &Symbol, from_dynsym: bool) -> boo
             || sym.name.starts_with("$d."))
 }
 
+/// Whether a pre-link non-local symbol has `STV_HIDDEN` or `STV_INTERNAL`
+/// visibility, which ELF gABI linkers (`lld`, GNU `ld -shared`) demote to
+/// `STB_LOCAL` and exclude from `.dynsym`.
+fn sym_is_hidden_or_internal(sym: &Symbol) -> bool {
+    sym.bind() != STB_LOCAL && matches!(sym.st_other & 0x3, STV_INTERNAL | STV_HIDDEN)
+}
+
+/// Whether a pre-link symbol is non-exported (either `STB_LOCAL` or
+/// `STV_HIDDEN`/`STV_INTERNAL`, never expected in `.dynsym`).
+fn sym_allows_linked_local(sym: &Symbol) -> bool {
+    sym.bind() == STB_LOCAL || sym_is_hidden_or_internal(sym)
+}
+
+/// Whether a linked `.symtab` symbol's binding is compatible with a pre-link
+/// symbol under ELF gABI visibility rules:
+/// - `STB_LOCAL` pre-link -> must be `STB_LOCAL`.
+/// - Non-local `STV_HIDDEN`/`STV_INTERNAL` -> may be demoted to `STB_LOCAL`
+///   or kept non-local in `.symtab`.
+/// - Non-local `STV_DEFAULT`/`STV_PROTECTED` -> must remain non-local.
+fn linked_symtab_bind_compatible(prelink_sym: &Symbol, linked_sym: &Symbol) -> bool {
+    let linked_local = linked_sym.bind() == STB_LOCAL;
+    if prelink_sym.bind() == STB_LOCAL {
+        linked_local
+    } else if sym_is_hidden_or_internal(prelink_sym) {
+        true
+    } else {
+        !linked_local
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn audit_one_symbol(
     linked: &Elf64<'_>,
@@ -1007,13 +1038,14 @@ fn audit_one_symbol(
             }
         };
 
-    // Locate symbol in linked ELF with matching local/global binding parity.
-    let obj_is_local = obj_sym.bind() == STB_LOCAL;
+    // Locate symbol in linked ELF with ELF gABI binding/visibility parity
+    // (`STV_HIDDEN`/`STV_INTERNAL` globals may be demoted to `STB_LOCAL`).
+    let obj_non_exported = sym_allows_linked_local(obj_sym);
     let linked_matches: Vec<&Symbol> = linked
         .symbols
         .iter()
         .filter(|s| {
-            s.name == entry.name && s.is_defined() && (s.bind() == STB_LOCAL) == obj_is_local
+            s.name == entry.name && s.is_defined() && linked_symtab_bind_compatible(obj_sym, s)
         })
         .collect();
     if linked_matches.len() != 1 {
@@ -1053,12 +1085,13 @@ fn audit_one_symbol(
         return sym_fail(&entry.name, obj_label, Some(linked_va), obj_sym.st_size);
     }
 
-    // For non-local symbols, if `.dynsym` (verified byte-identical to
-    // `DT_SYMTAB`) exports `entry.name`, require a single defined non-local
-    // non-IFUNC entry matching the audited `.symtab` VA and size so dynamic
-    // callers cannot be redirected. (`STB_LOCAL` symbols are never exported
-    // in `.dynsym`; any overlapping `.dynsym` entry is caught by ICF below.)
-    if !obj_is_local {
+    // For exported-eligible symbols (non-local and not `STV_HIDDEN`/
+    // `STV_INTERNAL`), if `.dynsym` (verified byte-identical to `DT_SYMTAB`)
+    // exports `entry.name`, require a single defined non-local non-IFUNC entry
+    // matching the audited `.symtab` VA and size so dynamic callers cannot be
+    // redirected. (Non-exported symbols are never expected in `.dynsym`; any
+    // overlapping `.dynsym` entry is caught by ICF below.)
+    if !obj_non_exported {
         let dyn_matches: Vec<&Symbol> =
             linked.dynsyms.iter().filter(|s| s.name == entry.name).collect();
         if dyn_matches.len() > 1 {
@@ -1137,6 +1170,7 @@ fn audit_one_symbol(
     }
     verified_ranges.push((linked_va, linked_end, entry.name.clone()));
 
+    let linked_sym_is_local = linked_sym.bind() == STB_LOCAL;
     let mut saw_self_symtab = false;
     let mut saw_self_dynsym = false;
     let mut reported_aliases = BTreeSet::new();
@@ -1151,8 +1185,8 @@ fn audit_one_symbol(
             continue;
         }
         let is_exact_self = other.name == entry.name
-            && (other.bind() == STB_LOCAL) == obj_is_local
-            && !(from_dynsym && obj_is_local)
+            && (other.bind() == STB_LOCAL) == linked_sym_is_local
+            && !(from_dynsym && obj_non_exported)
             && other.st_value == linked_va
             && other.st_size == linked_sym.st_size;
         if is_exact_self {
@@ -1414,6 +1448,7 @@ fn audit_x86_64_relocs(
                             dyn_info,
                             relro,
                             require_relro,
+                            objects,
                             obj,
                             obj_sym,
                             obj_bytes,
@@ -1607,7 +1642,7 @@ fn verify_x86_got_slot(
     }
 
     let expected_direct =
-        resolve_direct_symbol_va(linked, obj, obj_sym, target_sym, 0, 0, linked_va);
+        resolve_direct_symbol_va(linked, objects, obj, obj_sym, target_sym, 0, 0, linked_va);
     let rodata_origin = resolve_rodata_origin(obj_idx, obj, objects, target_sym);
     let is_rodata_target = !matches!(rodata_origin, RodataOrigin::None);
     let linked_defines_sym = linked
@@ -1634,13 +1669,44 @@ fn verify_x86_got_slot(
                         || dsym_vis == STV_PROTECTED;
                     dsym.name.as_deref() == Some(target_sym.name.as_str())
                         && dsym.bind() != STB_LOCAL
-                        && dsym.sym_type() != STT_GNU_IFUNC
+                        && !matches!(
+                            dsym.sym_type(),
+                            STT_GNU_IFUNC | STT_SECTION | STT_FILE | STT_TLS
+                        )
                         && match expected_direct {
                             Some(exp_va) => {
+                                // Require a unique `.dynsym` entry for
+                                // `target_sym.name` and, for non-
+                                // `STV_PROTECTED` bindings, verify exact
+                                // `DT_GNU_HASH`/`DT_HASH` name resolution to
+                                // `dr.r_sym` so `ld.so` cannot miss or resolve
+                                // a rogue entry.
+                                let unique_in_dynsym = linked
+                                    .dynsyms
+                                    .iter()
+                                    .filter(|s| s.name == target_sym.name)
+                                    .count()
+                                    == 1;
+                                let hash_resolves = if dsym_vis == STV_PROTECTED {
+                                    true
+                                } else {
+                                    (dyn_info.dt_gnu_hash.is_some() || dyn_info.dt_hash.is_some())
+                                        && dyn_info.dt_gnu_hash.is_none_or(|va| {
+                                            linked.gnu_hash_lookup(va, &target_sym.name)
+                                                == Some(dr.r_sym)
+                                        })
+                                        && dyn_info.dt_hash.is_none_or(|va| {
+                                            linked.sysv_hash_lookup(va, &target_sym.name)
+                                                == Some(dr.r_sym)
+                                        })
+                                };
                                 dsym.is_defined()
                                     && dsym.bind() == STB_GLOBAL
+                                    && matches!(dsym_vis, STV_DEFAULT | STV_PROTECTED)
                                     && dsym.st_value == exp_va
                                     && non_interposable
+                                    && unique_in_dynsym
+                                    && hash_resolves
                             }
                             None => {
                                 target_sym.st_shndx == SHN_UNDEF
@@ -1840,7 +1906,8 @@ fn audit_aarch64_relocs(
                 let imm26 = sext(linked_insn & 0x03ff_ffff, 26);
                 let target_va = patch_va.wrapping_add((imm26 << 2) as u64);
                 verify_aarch64_direct_branch(
-                    linked, obj, obj_sym, target_sym, r, sym_name, linked_va, target_va, findings,
+                    linked, objects, obj, obj_sym, target_sym, r, sym_name, linked_va, target_va,
+                    findings,
                 );
             }
             R_AARCH64_ADR_PREL_PG_HI21 => {
@@ -1867,7 +1934,7 @@ fn audit_aarch64_relocs(
                 let imm21 = sext((immhi << 2) | immlo, 21);
                 let target_page = (patch_va & !0xfffu64).wrapping_add((imm21 << 12) as u64);
                 let resolved = resolve_direct_symbol_va(
-                    linked, obj, obj_sym, target_sym, r.r_addend, 0, linked_va,
+                    linked, objects, obj, obj_sym, target_sym, r.r_addend, 0, linked_va,
                 );
                 let ro_origin = resolve_rodata_origin(obj_idx, obj, objects, target_sym);
                 let is_ro = !matches!(ro_origin, RodataOrigin::None);
@@ -1964,8 +2031,9 @@ fn audit_aarch64_relocs(
         let Some(target_sym) = obj.symbols.get(r.r_sym as usize) else {
             continue;
         };
-        let resolved =
-            resolve_direct_symbol_va(linked, obj, obj_sym, target_sym, r.r_addend, 0, linked_va);
+        let resolved = resolve_direct_symbol_va(
+            linked, objects, obj, obj_sym, target_sym, r.r_addend, 0, linked_va,
+        );
         let ro_origin = resolve_rodata_origin(obj_idx, obj, objects, target_sym);
         let is_ro = !matches!(ro_origin, RodataOrigin::None);
 
@@ -2064,6 +2132,7 @@ fn verify_x86_code_or_data_target(
     dyn_info: &DynamicInfo,
     relro: &RelroReport,
     require_relro: bool,
+    objects: &[(&str, Elf64<'_>)],
     obj: &Elf64<'_>,
     obj_sym: &Symbol,
     obj_bytes: &[u8],
@@ -2090,9 +2159,9 @@ fn verify_x86_code_or_data_target(
         );
         return;
     };
-    if let Some(expected_va) =
-        resolve_direct_symbol_va(linked, obj, obj_sym, target_sym, r.r_addend, pc_bias, linked_va)
-    {
+    if let Some(expected_va) = resolve_direct_symbol_va(
+        linked, objects, obj, obj_sym, target_sym, r.r_addend, pc_bias, linked_va,
+    ) {
         let expected_disp = (expected_va as i128) - (patch_va as i128);
         if i32::try_from(expected_disp).ok() != Some(disp32) {
             push_finding(
@@ -2280,6 +2349,7 @@ fn verify_x86_plt_stub(
 #[allow(clippy::too_many_arguments)]
 fn verify_aarch64_direct_branch(
     linked: &Elf64<'_>,
+    objects: &[(&str, Elf64<'_>)],
     obj: &Elf64<'_>,
     obj_sym: &Symbol,
     target_sym: &Symbol,
@@ -2295,9 +2365,9 @@ fn verify_aarch64_direct_branch(
         .find(|s| s.is_defined() && s.st_value == branch_target && !s.name.is_empty());
     let looks_like_thunk = landing_sym.is_some_and(|s| is_thunk_name(&s.name));
 
-    let Some(expected_va) =
-        resolve_direct_symbol_va(linked, obj, obj_sym, target_sym, r.r_addend, 0, linked_va)
-    else {
+    let Some(expected_va) = resolve_direct_symbol_va(
+        linked, objects, obj, obj_sym, target_sym, r.r_addend, 0, linked_va,
+    ) else {
         push_finding(
             findings,
             if looks_like_thunk {
@@ -2337,8 +2407,10 @@ fn is_thunk_name(name: &str) -> bool {
         || name.contains("__thunk")
 }
 
+#[allow(clippy::too_many_arguments)]
 fn resolve_direct_symbol_va(
     linked: &Elf64<'_>,
+    objects: &[(&str, Elf64<'_>)],
     _obj: &Elf64<'_>,
     obj_sym: &Symbol,
     target_sym: &Symbol,
@@ -2373,13 +2445,39 @@ fn resolve_direct_symbol_va(
         return None;
     }
     let target_is_local = target_sym.bind() == STB_LOCAL;
+    // Under ELF gABI, a non-local `STV_HIDDEN`/`STV_INTERNAL` symbol (on the
+    // relocation target itself, or on its unique cross-object pre-link
+    // definition when `target_sym` is `SHN_UNDEF`) may be demoted to
+    // `STB_LOCAL` in linked `.symtab`.
+    let target_is_hidden = if target_is_local {
+        false
+    } else if sym_is_hidden_or_internal(target_sym) {
+        true
+    } else if !target_sym.is_defined() {
+        let mut defs = objects
+            .iter()
+            .flat_map(|(_, o)| &o.symbols)
+            .filter(|s| s.is_defined() && s.bind() != STB_LOCAL && s.name == target_sym.name);
+        match (defs.next(), defs.next()) {
+            (Some(def), None) => sym_is_hidden_or_internal(def),
+            _ => false,
+        }
+    } else {
+        false
+    };
     let matched: Vec<&Symbol> = linked
         .symbols
         .iter()
         .filter(|s| {
             s.is_defined()
                 && s.name == target_sym.name
-                && (s.bind() == STB_LOCAL) == target_is_local
+                && if target_is_local {
+                    s.bind() == STB_LOCAL
+                } else if target_is_hidden {
+                    true
+                } else {
+                    s.bind() != STB_LOCAL
+                }
         })
         .collect();
     if matched.len() == 1 {
@@ -2555,8 +2653,16 @@ fn audit_section_rodata_icf(
     );
 
     // Budget of symbols legitimately owned by `(ro_obj, shndx)` at their exact
-    // rigid linked VA (`sec_base + st_value`), keyed by `(name, va, is_local)`.
-    let mut owned_budget: BTreeMap<(String, u64, bool), Vec<u64>> = BTreeMap::new();
+    // rigid linked VA (`sec_base + st_value`), keyed by `(name, va)` to allow
+    // gABI `STV_HIDDEN`/`STV_INTERNAL` -> `STB_LOCAL` demotion in `.symtab`
+    // (never `.dynsym`).
+    #[derive(Clone, Copy)]
+    struct OwnedRodataSym {
+        size: u64,
+        pre_local: bool,
+        pre_hidden: bool,
+    }
+    let mut owned_budget: BTreeMap<(String, u64), Vec<OwnedRodataSym>> = BTreeMap::new();
     for s in &ro_obj.symbols {
         if s.is_defined()
             && s.st_shndx == shndx
@@ -2564,10 +2670,11 @@ fn audit_section_rodata_icf(
             && !matches!(s.sym_type(), STT_SECTION | STT_FILE)
         {
             if let Some(va) = sec_base.checked_add(s.st_value) {
-                owned_budget
-                    .entry((s.name.clone(), va, s.bind() == STB_LOCAL))
-                    .or_default()
-                    .push(s.st_size);
+                owned_budget.entry((s.name.clone(), va)).or_default().push(OwnedRodataSym {
+                    size: s.st_size,
+                    pre_local: s.bind() == STB_LOCAL,
+                    pre_hidden: sym_is_hidden_or_internal(s),
+                });
             }
         }
     }
@@ -2594,14 +2701,24 @@ fn audit_section_rodata_icf(
             continue;
         }
         let is_local = other.bind() == STB_LOCAL;
-        let key = (other.name.clone(), other.st_value, is_local);
+        let key = (other.name.clone(), other.st_value);
         if !(from_dynsym && is_local) {
             let pool = if from_dynsym { &mut rem_dynsym } else { &mut rem_symtab };
-            if let Some(sizes) = pool.get_mut(&key) {
-                if let Some(pos) =
-                    sizes.iter().position(|&sz| other.st_size == 0 || sz == other.st_size)
-                {
-                    sizes.swap_remove(pos);
+            if let Some(entries) = pool.get_mut(&key) {
+                if let Some(pos) = entries.iter().position(|e| {
+                    let size_ok = other.st_size == 0 || e.size == other.st_size;
+                    let bind_ok = if from_dynsym {
+                        !e.pre_local && !e.pre_hidden && !is_local
+                    } else if e.pre_local {
+                        is_local
+                    } else if e.pre_hidden {
+                        true
+                    } else {
+                        !is_local
+                    };
+                    size_ok && bind_ok
+                }) {
+                    entries.swap_remove(pos);
                     continue;
                 }
             }
@@ -2700,7 +2817,8 @@ fn verify_named_rodata_symbol(
             );
             return;
         }
-        if ro_sym.bind() != STB_LOCAL {
+        let ro_is_hidden = sym_is_hidden_or_internal(ro_sym);
+        if ro_sym.bind() != STB_LOCAL && !ro_is_hidden {
             let linked_vas: BTreeSet<u64> = linked
                 .symbols
                 .iter()
@@ -2716,6 +2834,23 @@ fn verify_named_rodata_symbol(
                     format!(
                         ".rodata symbol `{}` resolved to 0x{linked_va:x}, disagreeing with \
                          linked symbol table VAs {linked_vas:#x?}",
+                        ro_sym.name
+                    ),
+                );
+                return;
+            }
+        } else if ro_is_hidden {
+            let linked_matches: Vec<&Symbol> =
+                linked.symbols.iter().filter(|s| s.is_defined() && s.name == ro_sym.name).collect();
+            if linked_matches.len() != 1 || linked_matches[0].st_value != linked_va {
+                let vas: Vec<u64> = linked_matches.iter().map(|s| s.st_value).collect();
+                push_finding(
+                    findings,
+                    mismatch_code,
+                    Some(sym_name),
+                    format!(
+                        "hidden .rodata symbol `{}` resolved to 0x{linked_va:x}, disagreeing \
+                         with linked .symtab definitions {vas:#x?}",
                         ro_sym.name
                     ),
                 );
@@ -2789,8 +2924,8 @@ fn verify_named_rodata_symbol(
                 continue;
             }
             let is_exact_self = other.name == ro_sym.name
-                && (other.bind() == STB_LOCAL) == (ro_sym.bind() == STB_LOCAL)
-                && !(from_dynsym && ro_sym.bind() == STB_LOCAL)
+                && linked_symtab_bind_compatible(ro_sym, other)
+                && !(from_dynsym && sym_allows_linked_local(ro_sym))
                 && other.st_value == linked_va
                 && (other.st_size == 0 || other.st_size == expected.len() as u64);
             if is_exact_self {
