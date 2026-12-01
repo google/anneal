@@ -375,10 +375,10 @@ and resetting active `rex := none` on every legacy prefix. -/
 /-- Decoder mode configuration. When `requireRelocForRip = true` (relocatable
 object mode), RIP-relative operands must match an `R_X86_64_PC32` relocation
 with zero placeholder bytes and un-relocated base-less `[disp32]` addressing is
-rejected fail-closed. `F3 0F BC` decodes as `.tzcnt` only when `bmi1 = true`,
-`F3 [REX] 0F B8` decodes as `.popcnt` only when `popcnt = true`, and
-`F3 [REX] 0F BD` decodes as `.lzcnt` only when `lzcnt = true` (failing closed
-otherwise, since non-LZCNT hardware executes `F3 0F BD` as `BSR`). -/
+rejected fail-closed. `F3 [REX] 0F BC` decodes as `.tzcnt` only when
+`bmi1 = true`, `F3 [REX] 0F B8` decodes as `.popcnt` only when `popcnt = true`,
+and `F3 [REX] 0F BD` decodes as `.lzcnt` only when `lzcnt = true` (failing
+closed otherwise, since non-LZCNT hardware executes `F3 0F BD` as `BSR`). -/
 structure DecodeConfig where
   requireRelocForRip : Bool := true
   bmi1 : Bool := false
@@ -432,14 +432,38 @@ inductive VecOpnd where
   | .mem m1, .mem m2 => MemAddr.beq m1 m2
   | _, _ => false
 
-/-- General-purpose register or memory operand. -/
+/-- Legacy x86-64 8-bit high-byte registers (`AH`/`CH`/`DH`/`BH`, bits
+`[15:8]` of `RAX`/`RCX`/`RDX`/`RBX`), encoded by `ModR/M.rm ∈ {4,5,6,7}` when
+no active `REX` prefix precedes an 8-bit opcode (`pfx.rex = none`). -/
+inductive HighByteReg where
+  | ah | ch | dh | bh
+
+@[expose] def HighByteReg.toNat (r : HighByteReg) : Nat :=
+  match r with
+  | .ah => 0 | .ch => 1 | .dh => 2 | .bh => 3
+
+@[expose] def HighByteReg.beq (a b : HighByteReg) : Bool :=
+  Nat.beq a.toNat b.toNat
+
+/-- Architectural parent 64-bit GPR enclosing a legacy high-byte register. -/
+@[expose] def HighByteReg.parentGpr (r : HighByteReg) : Gpr :=
+  match r with
+  | .ah => .rax
+  | .ch => .rcx
+  | .dh => .rdx
+  | .bh => .rbx
+
+/-- General-purpose register, legacy 8-bit high-byte register
+(`AH`/`CH`/`DH`/`BH`), or memory operand. -/
 inductive GpOpnd where
   | reg (r : Gpr)
+  | highByte (r : HighByteReg)
   | mem (m : MemAddr)
 
 @[expose] def GpOpnd.beq (a b : GpOpnd) : Bool :=
   match a, b with
   | .reg x, .reg y => Gpr.beq x y
+  | .highByte x, .highByte y => HighByteReg.beq x y
   | .mem m1, .mem m2 => MemAddr.beq m1 m2
   | _, _ => false
 
@@ -851,6 +875,29 @@ addressing fail-closed. -/
     | some m => some (.mem m)
     | none => none
 
+/-- Resolve an 8-bit GP register or memory operand (`r/m8`). When no active
+`REX` prefix precedes the opcode (`hasActiveRex = false`), `ModR/M.rm`
+encodings `4..7` select legacy high-byte registers `AH`/`CH`/`DH`/`BH` rather
+than `SPL`/`BPL`/`SIL`/`DIL` (`rsp`/`rbp`/`rsi`/`rdi`). -/
+@[expose] def resolveGpByteOpnd (cfg : DecodeConfig)
+    (relocs : List PcRelReloc) (insnEnd : Nat) (hasActiveRex : Bool)
+    (rm : RawRm) : Option GpOpnd :=
+  match rm with
+  | .reg r =>
+    if !hasActiveRex then
+      match r with
+      | 4 => some (.highByte .ah)
+      | 5 => some (.highByte .ch)
+      | 6 => some (.highByte .dh)
+      | 7 => some (.highByte .bh)
+      | _ => some (.reg (gprOfNat r))
+    else
+      some (.reg (gprOfNat r))
+  | _ =>
+    match resolveMemAddr cfg relocs insnEnd rm with
+    | some m => some (.mem m)
+    | none => none
+
 /-! ## 5. VEX (`C4`/`C5`) and Legacy/REX Instruction Decoding -/
 
 /-- Decoded VEX prefix fields (extension bits R/X/B and vvvv un-inverted). -/
@@ -1046,9 +1093,9 @@ structure VexFields where
         else none
 
 /-- Decode a two-byte `0x0F` escape instruction, enforcing `LOCK` and `REP`
-prefix legality on every opcode, and requiring the exact canonical single-`F3`
-prefix set (`isCanonicalSingleF3`) on mandatory-prefix encodings (`F3 0F 1E FA`
-`endbr64` and `bmi1`-gated `F3 0F BC` `tzcnt`). -/
+prefix legality on every opcode, requiring `isCanonicalSingleF3` on
+`F3 0F 1E FA` (`endbr64`), and requiring `isCanonicalF3WithOptRex` on
+`F3 [REX] 0F B8`/`BC`/`BD` (`popcnt`, `tzcnt`, `lzcnt`). -/
 @[expose] def decodeEsc0F (cfg : DecodeConfig) (relocs : List PcRelReloc)
     (pfx : PrefixState) (insnPos : Nat) (after0F : List UInt8) :
     Option (DecodedInsn × Nat) :=
@@ -1108,7 +1155,7 @@ prefix set (`isCanonicalSingleF3`) on mandatory-prefix encodings (`F3 0F 1E FA`
             match resolveGpOpnd cfg relocs (insnPos + len2) rm with
             | some s => some (.bsf sz dstG s, len2)
             | none => none
-          else if pfx.isCanonicalSingleF3 && cfg.bmi1 then
+          else if cfg.bmi1 && pfx.isCanonicalF3WithOptRex then
             match resolveGpOpnd cfg relocs (insnPos + len2) rm with
             | some s => some (.tzcnt sz dstG s, len2)
             | none => none
@@ -1342,7 +1389,8 @@ to avoid a branch-predictor penalty on older AMD cores, and emitted by x86inc
               if pfx.hasLock || pfx.has66 || rexW pfx.rex then none
               else if Nat.beq reg3 6 || Nat.beq reg3 7 then
                 let isSigned := Nat.beq reg3 7
-                match resolveGpOpnd cfg relocs (insnPos + len1) rm with
+                match resolveGpByteOpnd cfg relocs (insnPos + len1)
+                    pfx.rex.isSome rm with
                 | some s => some (.div isSigned true .s32 s, len1)
                 | none => none
               else none

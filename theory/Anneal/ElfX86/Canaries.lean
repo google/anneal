@@ -241,14 +241,37 @@ theorem canary_f2_f3_conflict_and_canonical_mandatory_prefix_rejected :
     decodeOne canaryBmi1Cfg [] 0 [0x67, 0xF3, 0x0F, 0xBC, 0xC1] = none ∧
     decodeOne canaryBmi1Cfg [] 0 [0x66, 0xF3, 0x0F, 0xBC, 0xC1] = none ∧
     decodeOne canaryBmi1Cfg [] 0 [0x48, 0xF3, 0x0F, 0xBC, 0xC1] = none ∧
-    decodeOne canaryBmi1Cfg [] 0 [0xF3, 0x48, 0x0F, 0xBC, 0xC1] = none ∧
+    decodeOne canaryBmi1Cfg [] 0 [0xF3, 0x48, 0x48, 0x0F, 0xBC, 0xC1] = none ∧
+    decodeOne canaryBmi1Cfg [] 0 [0xF3, 0x48, 0x2E, 0x0F, 0xBC, 0xC1] = none ∧
     decodeOne canaryRelocCfg [] 0 [0xF2, 0xF3, 0x0F, 0x1E, 0xFA] = none ∧
     decodeOne canaryRelocCfg [] 0 [0x64, 0xF3, 0x0F, 0x1E, 0xFA] = none ∧
     decodeOne canaryRelocCfg [] 0 [0x67, 0xF3, 0x0F, 0x1E, 0xFA] = none ∧
     decodeOne canaryRelocCfg [] 0 [0x2E, 0xF3, 0x0F, 0x1E, 0xFA] = none ∧
     decodeOne canaryRelocCfg [] 0 [0x66, 0xF3, 0x0F, 0x1E, 0xFA] = none ∧
     decodeOne canaryRelocCfg [] 0 [0xF3, 0xF3, 0x0F, 0x1E, 0xFA] = none :=
-  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+/-- `tzcnt` (`F3 [REX] 0F BC`) accepts a single optional trailing `REX` prefix
+(matching `popcnt` and `lzcnt` for 64-bit `REX.W` and `r8..r15`), remains
+gated on `cfg.bmi1 = true`, and is rejected by `checkStreamDoitmConstantTime`.
+-/
+theorem canary_tzcnt_rex_accepted_and_gated :
+    decodeOne canaryBmi1Cfg [] 0 [0xF3, 0x48, 0x0F, 0xBC, 0xC1] =
+      some (.tzcnt .s64 .rax (.reg .rcx), 5) ∧
+    decodeOne canaryBmi1Cfg [] 0 [0xF3, 0x41, 0x0F, 0xBC, 0xC0] =
+      some (.tzcnt .s32 .rax (.reg .r8), 5) ∧
+    decodeOne canaryBmi1Cfg [] 0 [0xF3, 0x44, 0x0F, 0xBC, 0xC0] =
+      some (.tzcnt .s32 .r8 (.reg .rax), 5) ∧
+    decodeOne canaryBmi1Cfg [] 0 [0xF3, 0x40, 0x0F, 0xBC, 0xC1] =
+      some (.tzcnt .s32 .rax (.reg .rcx), 5) ∧
+    decodeOne canaryBmi1Cfg [] 0 [0xF3, 0x4D, 0x0F, 0xBC, 0xC1] =
+      some (.tzcnt .s64 .r8 (.reg .r9), 5) ∧
+    decodeOne canaryRelocCfg [] 0 [0xF3, 0x48, 0x0F, 0xBC, 0xC1] = none ∧
+    decodeOne doitmImageDecodeCfg [] 0 [0xF3, 0x48, 0x0F, 0xBC, 0xC1] =
+      some (.tzcnt .s64 .rax (.reg .rcx), 5) ∧
+    checkStreamDoitmConstantTime doitmImageDecodeCfg
+      [0xF3, 0x48, 0x0F, 0xBC, 0xC1, 0xC3] = false :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 /-- Canonical `F3 C3` (`rep ret`) decodes as `.ret` (length `2`) and passes
 coverage and leaf SFI, while every non-canonical prefix combination on `ret`
@@ -1923,6 +1946,69 @@ theorem canary_gnu_segment_file_range_checked :
         pVaddr := 0, pPaddr := 0, pFilesz := 8, pMemsz := 8,
         pAlign := 4 } = true :=
   ⟨rfl, rfl⟩
+
+/-- 8-bit `DIV`/`IDIV` (`0xF6 /6,/7`) distinguishes legacy high-byte registers
+`AH`/`CH`/`DH`/`BH` (no active `REX`, including when a preceding `REX` was
+nullified by `0x2E`) from `SPL`/`BPL`/`SIL`/`DIL` (active `REX`), so
+`div ah`/`div ch` do not alias `rsp`/`rbp` in `DecodedInsn` or SFI. -/
+theorem canary_div_idiv_r8_high_byte_vs_rex :
+    -- No active REX: `F6 F4..F7` (`div ah/ch/dh/bh`)
+    decodeOne canaryNoRelocCfg [] 0 [0xF6, 0xF4] =
+      some (.div false true .s32 (.highByte .ah), 2) ∧
+    decodeOne canaryNoRelocCfg [] 0 [0xF6, 0xF5] =
+      some (.div false true .s32 (.highByte .ch), 2) ∧
+    decodeOne canaryNoRelocCfg [] 0 [0xF6, 0xF6] =
+      some (.div false true .s32 (.highByte .dh), 2) ∧
+    decodeOne canaryNoRelocCfg [] 0 [0xF6, 0xF7] =
+      some (.div false true .s32 (.highByte .bh), 2) ∧
+    -- No active REX: `F6 FC..FF` (`idiv ah/ch/dh/bh`)
+    decodeOne canaryNoRelocCfg [] 0 [0xF6, 0xFC] =
+      some (.div true true .s32 (.highByte .ah), 2) ∧
+    decodeOne canaryNoRelocCfg [] 0 [0xF6, 0xFD] =
+      some (.div true true .s32 (.highByte .ch), 2) ∧
+    decodeOne canaryNoRelocCfg [] 0 [0xF6, 0xFE] =
+      some (.div true true .s32 (.highByte .dh), 2) ∧
+    decodeOne canaryNoRelocCfg [] 0 [0xF6, 0xFF] =
+      some (.div true true .s32 (.highByte .bh), 2) ∧
+    -- Active REX: `40 F6 F4..F7` (`spl/bpl/sil/dil`) and `41 F6 F4` (`r12b`)
+    decodeOne canaryNoRelocCfg [] 0 [0x40, 0xF6, 0xF4] =
+      some (.div false true .s32 (.reg .rsp), 3) ∧
+    decodeOne canaryNoRelocCfg [] 0 [0x40, 0xF6, 0xF5] =
+      some (.div false true .s32 (.reg .rbp), 3) ∧
+    decodeOne canaryNoRelocCfg [] 0 [0x40, 0xF6, 0xF6] =
+      some (.div false true .s32 (.reg .rsi), 3) ∧
+    decodeOne canaryNoRelocCfg [] 0 [0x40, 0xF6, 0xF7] =
+      some (.div false true .s32 (.reg .rdi), 3) ∧
+    decodeOne canaryNoRelocCfg [] 0 [0x41, 0xF6, 0xF4] =
+      some (.div false true .s32 (.reg .r12), 3) ∧
+    -- Nullified REX before `0x2E` still decodes as `AH`
+    decodeOne canaryNoRelocCfg [] 0 [0x40, 0x2E, 0xF6, 0xF4] =
+      some (.div false true .s32 (.highByte .ah), 4) ∧
+    decodeOne canaryNoRelocCfg [] 0 [0x41, 0x2E, 0xF6, 0xF4] =
+      some (.div false true .s32 (.highByte .ah), 4) ∧
+    decodeOne canaryNoRelocCfg [] 0 [0x40, 0x2E, 0xF6, 0xFC] =
+      some (.div true true .s32 (.highByte .ah), 4) ∧
+    -- Low-byte registers without REX (`al`/`cl`/`dl`/`bl`) unchanged
+    decodeOne canaryNoRelocCfg [] 0 [0xF6, 0xF0] =
+      some (.div false true .s32 (.reg .rax), 2) ∧
+    decodeOne canaryNoRelocCfg [] 0 [0xF6, 0xF3] =
+      some (.div false true .s32 (.reg .rbx), 2) ∧
+    -- AST distinctness and SFI stack/frame classification
+    DecodedInsn.beq
+      (.div false true .s32 (.highByte .ah))
+      (.div false true .s32 (.reg .rsp)) = false ∧
+    insnTouchesStackOrFrame (.div false true .s32 (.highByte .ah)) = false ∧
+    insnTouchesStackOrFrame (.div false true .s32 (.highByte .ch)) = false ∧
+    insnTampersReturnStack (.div true true .s32 (.highByte .ah)) = false ∧
+    insnTouchesStackOrFrame (.div false true .s32 (.reg .rsp)) = true ∧
+    insnTouchesStackOrFrame (.div false true .s32 (.reg .rbp)) = true ∧
+    insnTampersReturnStack (.div false true .s32 (.reg .rsp)) = true ∧
+    checkStreamDoitmConstantTime doitmImageDecodeCfg [0xF6, 0xF4, 0xC3] =
+      false ∧
+    checkStreamDoitmConstantTime doitmImageDecodeCfg [0x40, 0xF6, 0xF4, 0xC3] =
+      false :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl,
+   rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 end Anneal.ElfX86.Canaries
 end

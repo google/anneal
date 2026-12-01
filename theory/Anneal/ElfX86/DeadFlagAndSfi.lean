@@ -578,6 +578,7 @@ ensuring any new `DecodedInsn` constructor must be classified here. -/
   | .movRmReg _ dst _ =>
     match dst with
     | .reg g => [g]
+    | .highByte h => [h.parentGpr]
     | .mem _ => []
   | .movImm _ dst _ => [dst]
   | .aluRmReg _ _ op dst _ =>
@@ -587,6 +588,7 @@ ensuring any new `DecodedInsn` constructor must be classified here. -/
     | .add | .or | .adc | .sbb | .and | .sub | .xor =>
       match dst with
       | .reg g => [g]
+      | .highByte h => [h.parentGpr]
       | .mem _ => []
   | .aluRegRm _ op dst _ =>
     match op with
@@ -600,10 +602,12 @@ ensuring any new `DecodedInsn` constructor must be classified here. -/
     | .add | .or | .adc | .sbb | .and | .sub | .xor =>
       match dst with
       | .reg g => [g]
+      | .highByte h => [h.parentGpr]
       | .mem _ => []
   | .shiftRmImm _ _ dst _ =>
     match dst with
     | .reg g => [g]
+    | .highByte h => [h.parentGpr]
     | .mem _ => []
   | .imulRegRm _ dst _ => [dst]
   | .bsf _ dst _ => [dst]
@@ -659,10 +663,12 @@ operand. -/
   | none => false
 
 /-- True iff `opnd` references `rsp` or `rbp` either directly or in a memory
-address. -/
+address (`AH`/`CH`/`DH`/`BH` reside in `rax`/`rcx`/`rdx`/`rbx`, never
+`rsp`/`rbp`). -/
 @[expose] def gpOpndTouchesStackOrFrame (opnd : GpOpnd) : Bool :=
   match opnd with
   | .reg g => g.isStackOrFramePtr
+  | .highByte h => h.parentGpr.isStackOrFramePtr
   | .mem m => memAddrTouchesStackOrFrame m
 
 /-- True iff `ins` (other than terminal `ret`) mutates/accesses `rsp` or `rbp`
