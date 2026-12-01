@@ -11,6 +11,13 @@ name: CI (PR)
 on:
   pull_request:
 
+concurrency:
+  # Cancel superseded PR runs on new pushes (attempt 1), while isolating
+  # re-runs (attempt 2+, e.g. ci-review-rerun.yml) so a delayed re-run of
+  # a superseded head cannot cancel the current head's run.
+  group: ${{ github.run_attempt == '1' && format('ci-core-pr-{0}', github.event.pull_request.number) || format('ci-core-pr-{0}-rerun-{1}-{2}', github.event.pull_request.number, github.run_id, github.run_attempt) }}
+  cancel-in-progress: ${{ github.run_attempt == '1' }}
+
 permissions: {}
 
 jobs:

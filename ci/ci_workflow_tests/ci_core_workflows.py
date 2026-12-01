@@ -450,3 +450,18 @@ class CiCoreWorkflowCases:
                 matched,
                 f"anneal-audit inputs must match case-variant root override {variant!r}",
             )
+
+    def test_pr_workflow_cancels_superseded_runs_while_trusted_does_not(self):
+        self.assertEqual(
+            self.pr_wf.get("concurrency"),
+            {
+                "group": (
+                    "${{ github.run_attempt == '1' && "
+                    "format('ci-core-pr-{0}', github.event.pull_request.number) || "
+                    "format('ci-core-pr-{0}-rerun-{1}-{2}', "
+                    "github.event.pull_request.number, github.run_id, github.run_attempt) }}"
+                ),
+                "cancel-in-progress": "${{ github.run_attempt == '1' }}",
+            },
+        )
+        self.assertNotIn("concurrency", self.trusted_wf)

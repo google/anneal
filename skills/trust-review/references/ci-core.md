@@ -36,6 +36,15 @@ except the per-workflow `permissions:` scopes listed under
 - `ci-core-pr.yml` passes `shadow_mode: false`, so pull-request runs execute
   check shards. Reject re-enabling shadow mode, and never accept a `ci-core`
   change as grounds to drop or weaken a base CI gate.
+- `ci-core-pr.yml` cancels superseded PR runs on initial push attempts
+  (`github.run_attempt == '1'`, keyed by `github.event.pull_request.number`)
+  while isolating re-runs (`github.run_attempt != '1'`, including
+  `ci-review-rerun.yml`) into a per-run-attempt group with
+  `cancel-in-progress: false` so a delayed re-run of a superseded head cannot
+  cancel the current head's run. `ci-core-trusted.yml` must not set
+  `concurrency` (enforced by `ci_core_workflows.py`, since
+  `ci-core verify-repo`'s `forbid_cancel_in_progress` only rejects literal
+  boolean `true`), so `merge_group` and `main` `push` runs are never cancelled.
 - `PR hygiene` is soft-blocking: a `Skip-pr-hygiene:` trailer on the PR's
   `HEAD` commit may waive named checks, as
   [`docs/contributing/scaffolding.md`](../../../docs/contributing/scaffolding.md)
