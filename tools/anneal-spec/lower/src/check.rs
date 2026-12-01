@@ -1626,7 +1626,7 @@ impl<'a> Env<'a> {
             let (cond, undecidable) = match &arm.guard {
                 None => (cond, None),
                 Some(g) => {
-                    let p = env.lower_prop_in(g, false, &mut arm_facts.clone())?;
+                    let p = env.lower_prop_in(g, math, &mut arm_facts.clone())?;
                     arm_facts.extend(p.on_true.iter().cloned());
                     if catches_all {
                         let local = |f: &String| binder.as_ref().is_some_and(|b| f.contains(b));

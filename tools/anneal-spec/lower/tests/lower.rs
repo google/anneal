@@ -3381,6 +3381,21 @@ fn match_guards_lower_exactly() {
         &lean("max_steps = match n { k if k > 10 => k, _ => 1 }", "fn f(n: u32)"),
         "(if (let «k» : Nat := «match»; ",
     );
+    // An enclosing `math(...)` propagates into `match` and `matches!` arm
+    // guards just as into `if` conditions, while `max_steps` keeps
+    // `math = false` in guards.
+    for clause in [
+        "ensures(|r| math(r) == math(match a { _ if a + 1 > 5 => a, _ => 0 }))",
+        "ensures(|r| math(r) == math(match a { n if n + 1 > a + 1 => n, _ => 0 }))",
+        "ensures(|r| math(r) == math(match a { _ if 1 < 2 => a, _ => 0 }))",
+        "requires(math(matches!(a, _ if a + 1 > 5)))",
+    ] {
+        lower_one(&wrap(clause, "fn f(a: u8) -> u8")).unwrap_or_else(|e| panic!("{clause}: {e:?}"));
+    }
+    expect_error(
+        &wrap("max_steps = match n { _ if n + 1 > 5 => 1, _ => 2 }", "fn f(n: u32)"),
+        "E_ANNEAL_AMBIGUOUS_SPEC_ARITH",
+    );
 }
 
 #[test]
