@@ -11,4 +11,4 @@
 # these crates in zone 2 (`tools/`).
 [workspace]
 resolver = "2"
-members = ["lower-common", "lower-cpp", "cpp-diff", "ffi-check"]
+members = ["lower-common", "lower-cpp", "cpp-diff", "ffi-check", "isa-oracle"]

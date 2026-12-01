@@ -21,6 +21,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "anneal-isa-oracle"
+version = "0.0.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "anneal-lower-common"
 version = "0.0.0"
 
