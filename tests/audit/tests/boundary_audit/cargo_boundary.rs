@@ -19,40 +19,7 @@ use super::*;
 fn rejects_cargo_workspace_members_and_path_deps_outside_trusted() {
     let checkout = repo_root();
     let mut fix = TempFixture::new(None);
-    fs::copy(checkout.join("Cargo.toml"), fix.root.join("Cargo.toml")).unwrap();
-    for rel in [
-        "trusted/audit/Cargo.toml",
-        "tests/testkit/Cargo.toml",
-        "tests/audit/Cargo.toml",
-        "tests/cargo-anneal/Cargo.toml",
-        "tests/itree_diff/Cargo.toml",
-        "tests/rustc-capture/Cargo.toml",
-        "tests/differential/Cargo.toml",
-        "crates/exocrate/Cargo.toml",
-        "crates/exocrate/Cargo.lock",
-        "tools/anneal-cpp/Cargo.toml",
-        "tools/anneal-cpp/Cargo.lock",
-        "tools/anneal-cpp/lower-common/Cargo.toml",
-        "tools/anneal-cpp/lower-cpp/Cargo.toml",
-        "tools/anneal-mir-eval/Cargo.toml",
-        "tools/anneal-mir-eval/Cargo.lock",
-        "tools/anneal-scaffold/Cargo.toml",
-        "tools/anneal-scaffold/Cargo.lock",
-        "tools/anneal-scaffold/scaffold/Cargo.toml",
-        "tools/anneal-spec/Cargo.toml",
-        "tools/anneal-spec/Cargo.lock",
-        "tools/anneal-spec/obligations/Cargo.toml",
-        "tools/anneal-spec/lower/Cargo.toml",
-        "tools/anneal-spec/macros/Cargo.toml",
-    ] {
-        let dest = fix.root.join(rel);
-        fs::create_dir_all(dest.parent().unwrap()).unwrap();
-        fs::copy(checkout.join(rel), dest).unwrap();
-    }
-    copy_dir_all(&checkout.join("trusted/rustc-capture"), &fix.root.join("trusted/rustc-capture"))
-        .unwrap();
-    copy_dir_all(&checkout.join("trusted/cargo-anneal"), &fix.root.join("trusted/cargo-anneal"))
-        .unwrap();
+    common::copy_cargo_workspace_manifests(&checkout, &fix.root);
     check_cargo_boundary(&fix.root).unwrap();
 
     fs::create_dir_all(fix.root.join("misc/untrusted-helper/src")).unwrap();
@@ -1286,4 +1253,115 @@ fn enforces_four_zone_crates_cargo_boundary() {
     fs::remove_file(ws.work_dir().join("crates")).unwrap();
 
     ws.stage().unwrap().finish(Ok(())).unwrap();
+}
+
+/// Verifies that `copy_cargo_workspace_manifests` dynamically copies newly
+/// added member crates from excluded tool `[workspace]` manifests (without
+/// hardcoding member lists) and fails loudly if a declared member manifest is
+/// missing on disk.
+#[test]
+fn copies_excluded_tool_workspace_members_dynamically() {
+    let src = tempfile::tempdir().unwrap();
+    let dst = tempfile::tempdir().unwrap();
+    let write = |base: &Path, rel: &str, body: &str| {
+        let path = base.join(rel);
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).unwrap();
+        }
+        fs::write(path, body).unwrap();
+    };
+
+    write(
+        src.path(),
+        "Cargo.toml",
+        "[workspace]\nresolver = \"2\"\nmembers = [\n    \"trusted/rustc-capture\",\n    \"trusted/cargo-anneal\",\n    \"tests/audit\",\n]\nexclude = [\n    \"crates/exocrate\",\n    \"tools/anneal-cpp\",\n    \"tools/anneal-mir-eval\",\n]\n",
+    );
+    write(
+        src.path(),
+        "trusted/rustc-capture/Cargo.toml",
+        "[package]\nname = \"anneal-rustc-capture\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    );
+    write(
+        src.path(),
+        "trusted/cargo-anneal/Cargo.toml",
+        "[package]\nname = \"cargo-anneal\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    );
+    write(src.path(), "trusted/cargo-anneal/build.rs", "fn main() {}\n");
+    write(
+        src.path(),
+        "tests/audit/Cargo.toml",
+        "[package]\nname = \"anneal-audit-tests\"\nversion = \"0.1.0\"\nedition = \"2024\"\npublish = false\n",
+    );
+    write(
+        src.path(),
+        "crates/exocrate/Cargo.toml",
+        "[package]\nname = \"exocrate\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    );
+    write(
+        src.path(),
+        "crates/exocrate/Cargo.lock",
+        "version = 4\n[[package]]\nname = \"exocrate\"\nversion = \"0.1.0\"\n",
+    );
+    write(
+        src.path(),
+        "tools/anneal-mir-eval/Cargo.toml",
+        "[package]\nname = \"anneal-mir-eval\"\nversion = \"0.1.0\"\nedition = \"2024\"\npublish = false\n",
+    );
+    write(
+        src.path(),
+        "tools/anneal-mir-eval/Cargo.lock",
+        "version = 4\n[[package]]\nname = \"anneal-mir-eval\"\nversion = \"0.1.0\"\n",
+    );
+    write(
+        src.path(),
+        "tools/anneal-cpp/Cargo.toml",
+        "[workspace]\nresolver = \"2\"\nmembers = [\"lower-common\", \"postlink\", \"isa-oracle\"]\n",
+    );
+    write(
+        src.path(),
+        "tools/anneal-cpp/Cargo.lock",
+        "version = 4\n[[package]]\nname = \"lower-common\"\nversion = \"0.1.0\"\n[[package]]\nname = \"postlink\"\nversion = \"0.1.0\"\n[[package]]\nname = \"isa-oracle\"\nversion = \"0.1.0\"\n",
+    );
+    for (dir, pkg) in [
+        ("tools/anneal-cpp/lower-common", "lower-common"),
+        ("tools/anneal-cpp/postlink", "postlink"),
+        ("tools/anneal-cpp/isa-oracle", "isa-oracle"),
+    ] {
+        write(
+            src.path(),
+            &format!("{dir}/Cargo.toml"),
+            &format!(
+                "[package]\nname = \"{pkg}\"\nversion = \"0.1.0\"\nedition = \"2024\"\npublish = false\n"
+            ),
+        );
+    }
+
+    common::copy_cargo_workspace_manifests(src.path(), dst.path());
+    for expected in [
+        "Cargo.toml",
+        "crates/exocrate/Cargo.toml",
+        "crates/exocrate/Cargo.lock",
+        "tools/anneal-mir-eval/Cargo.toml",
+        "tools/anneal-mir-eval/Cargo.lock",
+        "tools/anneal-cpp/Cargo.toml",
+        "tools/anneal-cpp/Cargo.lock",
+        "tools/anneal-cpp/lower-common/Cargo.toml",
+        "tools/anneal-cpp/postlink/Cargo.toml",
+        "tools/anneal-cpp/isa-oracle/Cargo.toml",
+    ] {
+        assert!(dst.path().join(expected).is_file(), "expected copied manifest: {expected}");
+    }
+    check_cargo_boundary(dst.path()).unwrap();
+
+    // Missing listed member must fail loudly instead of silently skipping.
+    write(
+        src.path(),
+        "tools/anneal-cpp/Cargo.toml",
+        "[workspace]\nresolver = \"2\"\nmembers = [\"lower-common\", \"missing-member\"]\n",
+    );
+    let dst_missing = tempfile::tempdir().unwrap();
+    let result = std::panic::catch_unwind(|| {
+        common::copy_excluded_workspace_manifests(src.path(), dst_missing.path());
+    });
+    assert!(result.is_err(), "expected panic when listed sub-workspace member manifest is missing");
 }

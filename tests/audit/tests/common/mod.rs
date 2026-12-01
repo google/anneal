@@ -18,7 +18,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use anneal_audit::{Checker, Failure, ImportEdge, Json, ModuleArtifacts};
+use anneal_audit::{Checker, Failure, ImportEdge, Json, ModuleArtifacts, is_clean_relative_path};
 use anneal_testkit::{LeanAuditFixture, OleanCachePolicy};
 
 pub const HEADER: &str = "-- anneal-trust-tier: vetted\nprelude\nimport Init.NotationExtra\n";
@@ -41,49 +41,111 @@ pub fn copy_dir_all(src: &Path, dst: &Path) -> io::Result<()> {
     Ok(())
 }
 
+fn copy_file(src: &Path, dest: &Path) {
+    if let Some(parent) = dest.parent() {
+        fs::create_dir_all(parent)
+            .unwrap_or_else(|e| panic!("failed to create {}: {e}", parent.display()));
+    }
+    fs::copy(src, dest)
+        .unwrap_or_else(|e| panic!("failed to copy {} -> {}: {e}", src.display(), dest.display()));
+}
+
+fn parse_toml_table(path: &Path) -> toml::Table {
+    let text = fs::read_to_string(path)
+        .unwrap_or_else(|e| panic!("failed to read {}: {e}", path.display()));
+    toml::from_str(&text).unwrap_or_else(|e| panic!("failed to parse {}: {e}", path.display()))
+}
+
+fn workspace_string_array(
+    table: &toml::Table,
+    key: &str,
+    path: &Path,
+    required: bool,
+) -> Vec<String> {
+    let ws = table
+        .get("workspace")
+        .and_then(toml::Value::as_table)
+        .unwrap_or_else(|| panic!("expected [workspace] table in {}", path.display()));
+    let Some(val) = ws.get(key) else {
+        assert!(!required, "missing [workspace].{key} in {}", path.display());
+        return Vec::new();
+    };
+    let arr = val
+        .as_array()
+        .unwrap_or_else(|| panic!("expected [workspace].{key} array in {}", path.display()));
+    arr.iter()
+        .map(|item| {
+            let entry = item.as_str().unwrap_or_else(|| {
+                panic!("expected string entry in [workspace].{key} of {}", path.display())
+            });
+            assert!(
+                is_clean_relative_path(entry),
+                "unclean [workspace].{key} entry {entry:?} in {}",
+                path.display()
+            );
+            entry.to_string()
+        })
+        .collect()
+}
+
+/// Copies `Cargo.toml` and `Cargo.lock` for every excluded crate and standalone
+/// tool workspace listed in `[workspace].exclude` of `checkout/Cargo.toml`,
+/// plus `<ws>/<member>/Cargo.toml` for every member declared in each excluded
+/// `[workspace]`.
+///
+/// Panics if any listed excluded crate, required `Cargo.lock`, or sub-workspace
+/// member manifest is missing.
+pub fn copy_excluded_workspace_manifests(checkout: &Path, dest_root: &Path) {
+    let root_toml_src = checkout.join("Cargo.toml");
+    let root_table = parse_toml_table(&root_toml_src);
+    for excl in workspace_string_array(&root_table, "exclude", &root_toml_src, false) {
+        let excl_toml_rel = format!("{excl}/Cargo.toml");
+        let excl_toml_src = checkout.join(&excl_toml_rel);
+        copy_file(&excl_toml_src, &dest_root.join(&excl_toml_rel));
+
+        let excl_lock_rel = format!("{excl}/Cargo.lock");
+        let excl_lock_src = checkout.join(&excl_lock_rel);
+        if excl.starts_with("crates/") || excl.starts_with("tools/") || excl_lock_src.exists() {
+            copy_file(&excl_lock_src, &dest_root.join(&excl_lock_rel));
+        }
+
+        let excl_table = parse_toml_table(&excl_toml_src);
+        if excl_table.contains_key("workspace") {
+            for member in workspace_string_array(&excl_table, "members", &excl_toml_src, true) {
+                let member_toml_rel = format!("{excl}/{member}/Cargo.toml");
+                copy_file(&checkout.join(&member_toml_rel), &dest_root.join(&member_toml_rel));
+            }
+        }
+    }
+}
+
+/// Copies root `Cargo.toml`, every root `[workspace].members` manifest, every
+/// excluded crate/tool manifest and lockfile (including sub-workspace member
+/// manifests), and the full `trusted/rustc-capture` and `trusted/cargo-anneal`
+/// trees from `checkout` into `root`, omitting root `Cargo.lock`, `flake.nix`,
+/// `flake.lock`, and `trusted/root-manifest.sha256`.
+pub fn copy_cargo_workspace_manifests(checkout: &Path, root: &Path) {
+    let root_toml_src = checkout.join("Cargo.toml");
+    copy_file(&root_toml_src, &root.join("Cargo.toml"));
+    let root_table = parse_toml_table(&root_toml_src);
+    for member in workspace_string_array(&root_table, "members", &root_toml_src, true) {
+        let rel = format!("{member}/Cargo.toml");
+        copy_file(&checkout.join(&rel), &root.join(&rel));
+    }
+    copy_excluded_workspace_manifests(checkout, root);
+    for rel in ["trusted/rustc-capture", "trusted/cargo-anneal"] {
+        copy_dir_all(&checkout.join(rel), &root.join(rel)).unwrap();
+    }
+}
+
 /// Copies the root build files, `trusted/root-manifest.sha256`, and the Cargo
 /// workspace member crates that `check_cargo_boundary` inspects from the real
 /// checkout into `root`.
 pub fn copy_cargo_workspace(root: &Path) {
     let checkout = repo_root();
-    for rel in [
-        "Cargo.toml",
-        "Cargo.lock",
-        "flake.nix",
-        "flake.lock",
-        "trusted/root-manifest.sha256",
-        "trusted/audit/Cargo.toml",
-        "tests/testkit/Cargo.toml",
-        "tests/audit/Cargo.toml",
-        "tests/cargo-anneal/Cargo.toml",
-        "tests/itree_diff/Cargo.toml",
-        "tests/rustc-capture/Cargo.toml",
-        "tests/differential/Cargo.toml",
-        "crates/exocrate/Cargo.toml",
-        "crates/exocrate/Cargo.lock",
-        "tools/anneal-cpp/Cargo.toml",
-        "tools/anneal-cpp/Cargo.lock",
-        "tools/anneal-cpp/lower-common/Cargo.toml",
-        "tools/anneal-cpp/lower-cpp/Cargo.toml",
-        "tools/anneal-mir-eval/Cargo.toml",
-        "tools/anneal-mir-eval/Cargo.lock",
-        "tools/anneal-spec/Cargo.toml",
-        "tools/anneal-spec/Cargo.lock",
-        "tools/anneal-spec/obligations/Cargo.toml",
-        "tools/anneal-spec/lower/Cargo.toml",
-        "tools/anneal-spec/macros/Cargo.toml",
-        "tools/anneal-scaffold/Cargo.toml",
-        "tools/anneal-scaffold/Cargo.lock",
-        "tools/anneal-scaffold/scaffold/Cargo.toml",
-    ] {
-        let dest = root.join(rel);
-        if let Some(parent) = dest.parent() {
-            fs::create_dir_all(parent).unwrap();
-        }
-        fs::copy(checkout.join(rel), dest).unwrap();
-    }
-    for rel in ["trusted/rustc-capture", "trusted/cargo-anneal"] {
-        copy_dir_all(&checkout.join(rel), &root.join(rel)).unwrap();
+    copy_cargo_workspace_manifests(&checkout, root);
+    for rel in ["Cargo.lock", "flake.nix", "flake.lock", "trusted/root-manifest.sha256"] {
+        copy_file(&checkout.join(rel), &root.join(rel));
     }
 }
 
