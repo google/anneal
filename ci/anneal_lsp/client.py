@@ -45,6 +45,12 @@ _ETC_RO_PATHS = (
 )
 _RAW_RE = re.compile(r'r(#*)"')
 _CHAR_RE = re.compile(r"'(?:[^'\\\r\n]|\\(?:x[0-9a-fA-F]{2}|u[0-9a-fA-F]{4}|[^\r\n]))'")
+_CODE_TOK_RE = re.compile(r'--|/-|["\'«]|r(?=[#"])')
+_INTERP_CODE_TOK_RE = re.compile(r'--|/-|["\'«{}]|r(?=[#"])')
+_CMT_TOK_RE = re.compile(r'/-|-/|\n')
+_STR_TOK_RE = re.compile(r'[\\"{\n]')
+_RAW_TOK_RE = re.compile(r'["\n]')
+_NON_EOL_RE = re.compile(r"[^\r\n]")
 
 
 def py_col_to_utf16(line: str, py_col: int) -> int:
@@ -66,83 +72,127 @@ def utf16_to_py_col(line: str, utf16_col: int) -> int:
 def mask_lean_comments(text: str) -> str:
     """Mask comments and string literals while keeping `{...}` interpolations."""
     out: list[str] = []
-    i, n, depth, raw_h = 0, len(text), 0, -1
+    i, n, depth, raw_h, raw_hashes = 0, len(text), 0, -1, ""
     stack: list[str | list[int]] = []
     while i < n:
-        ch, nxt = text[i], (text[i + 1] if i + 1 < n else "")
         top = stack[-1] if stack else None
         in_str = top == "str" or (isinstance(top, list) and top[0] == 0)
-        if depth > 0 and ch in "/-" and nxt in "-/" and ch != nxt:
-            depth, i = depth + (1 if ch == "/" else -1), i + 2
-            out.append("  ")
-        elif raw_h >= 0 and ch == '"' and text.startswith("#" * raw_h, i + 1):
-            out.append('"' + " " * raw_h)
-            i, raw_h = i + 1 + raw_h, -1
-        elif depth > 0 or raw_h >= 0:
-            out.append("\n" if ch == "\n" else " ")
-            i += 1
-        elif in_str:
-            if ch == "\\" and i + 1 < n and nxt not in ("\n", "\r"):
+        if depth > 0:
+            m = _CMT_TOK_RE.search(text, i)
+            if m is None:
+                out.append(" " * (n - i))
+                break
+            pos = m.start()
+            if pos > i:
+                out.append(" " * (pos - i))
+            tok = m.group(0)
+            if tok == "\n":
+                out.append("\n")
+                i = pos + 1
+            else:
+                depth += 1 if tok == "/-" else -1
                 out.append("  ")
-                i += 2
+                i = pos + 2
+        elif raw_h >= 0:
+            m = _RAW_TOK_RE.search(text, i)
+            if m is None:
+                out.append(" " * (n - i))
+                break
+            pos = m.start()
+            if pos > i:
+                out.append(" " * (pos - i))
+            ch = text[pos]
+            if ch == '"' and (raw_h == 0 or text.startswith(raw_hashes, pos + 1)):
+                out.append('"' + " " * raw_h)
+                i, raw_h, raw_hashes = pos + 1 + raw_h, -1, ""
+            else:
+                out.append("\n" if ch == "\n" else " ")
+                i = pos + 1
+        elif in_str:
+            m = _STR_TOK_RE.search(text, i)
+            if m is None:
+                out.append(" " * (n - i))
+                break
+            pos = m.start()
+            if pos > i:
+                out.append(" " * (pos - i))
+            ch = text[pos]
+            if ch == "\\" and pos + 1 < n and text[pos + 1] not in ("\n", "\r"):
+                out.append("  ")
+                i = pos + 2
             elif ch == '"':
                 stack.pop()
                 out.append('"')
-                i += 1
+                i = pos + 1
             elif isinstance(top, list) and ch == "{":
                 top[0] = 1
                 out.append("{")
-                i += 1
+                i = pos + 1
             else:
                 out.append("\n" if ch == "\n" else " ")
-                i += 1
-        elif isinstance(top, list) and top[0] > 0 and ch in "{}":
-            top[0] += 1 if ch == "{" else -1
-            out.append(ch)
-            i += 1
-        elif ch == "«":
-            end_g = text.find("»", i + 1)
-            stop = end_g + 1 if end_g >= 0 else n
-            inner = text[i + 1 : end_g] if end_g >= 0 else text[i + 1 :]
-            if inner in ("sorryAx", "_root_"):
-                out.append(text[i:stop])
-            else:
-                masked = "".join(c if c in "\r\n" else " " for c in inner)
-                out.append("«" + masked + ("»" if end_g >= 0 else ""))
-            i = stop
-        elif (
-            ch == "'"
-            and (i == 0 or not (text[i - 1].isalnum() or text[i - 1] in "_'»"))
-            and (cm := _CHAR_RE.match(text, i))
-        ):
-            out.append("'" + " " * (cm.end() - i - 2) + "'")
-            i = cm.end()
-        elif (
-            ch == "r"
-            and (i == 0 or not (text[i - 1].isalnum() or text[i - 1] in "_'»."))
-            and (mr := _RAW_RE.match(text, i))
-        ):
-            raw_h, i = len(mr.group(1)), mr.end()
-            out.append(" " * raw_h + ' "')
-        elif ch == '"':
-            is_interp = (
-                i >= 2
-                and text[i - 1] == "!"
-                and (text[i - 2].isalnum() or text[i - 2] in "_'»")
-            )
-            stack.append([0] if is_interp else "str")
-            out.append('"')
-            i += 1
-        elif ch == "-" and nxt == "-":
-            end_i = n if (e := text.find("\n", i)) < 0 else e
-            out.append(" " * (end_i - i))
-            i = end_i
-        elif ch == "/" and nxt == "-":
-            depth, i = 1, i + 2
-            out.append("  ")
+                i = pos + 1
         else:
-            out.append(ch)
-            i += 1
+            in_interp_code = isinstance(top, list) and top[0] > 0
+            tok_re = _INTERP_CODE_TOK_RE if in_interp_code else _CODE_TOK_RE
+            m = tok_re.search(text, i)
+            if m is None:
+                out.append(text[i:])
+                break
+            pos = m.start()
+            if pos > i:
+                out.append(text[i:pos])
+            tok = m.group(0)
+            if tok == "--":
+                end_i = n if (e := text.find("\n", pos)) < 0 else e
+                out.append(" " * (end_i - pos))
+                i = end_i
+            elif tok == "/-":
+                depth, i = 1, pos + 2
+                out.append("  ")
+            elif in_interp_code and tok in ("{", "}"):
+                top[0] += 1 if tok == "{" else -1
+                out.append(tok)
+                i = pos + 1
+            elif tok == "«":
+                end_g = text.find("»", pos + 1)
+                stop = end_g + 1 if end_g >= 0 else n
+                inner = text[pos + 1 : end_g] if end_g >= 0 else text[pos + 1 :]
+                if inner in ("sorryAx", "_root_"):
+                    out.append(text[pos:stop])
+                else:
+                    masked = _NON_EOL_RE.sub(" ", inner)
+                    out.append("«" + masked + ("»" if end_g >= 0 else ""))
+                i = stop
+            elif tok == "'":
+                if (
+                    (pos == 0 or not (text[pos - 1].isalnum() or text[pos - 1] in "_'»"))
+                    and (cm := _CHAR_RE.match(text, pos))
+                ):
+                    out.append("'" + " " * (cm.end() - pos - 2) + "'")
+                    i = cm.end()
+                else:
+                    out.append("'")
+                    i = pos + 1
+            elif tok == "r":
+                if (
+                    (pos == 0 or not (text[pos - 1].isalnum() or text[pos - 1] in "_'»."))
+                    and (mr := _RAW_RE.match(text, pos))
+                ):
+                    raw_h, i = len(mr.group(1)), mr.end()
+                    raw_hashes = "#" * raw_h
+                    out.append(" " * raw_h + ' "')
+                else:
+                    out.append("r")
+                    i = pos + 1
+            else:
+                is_interp = (
+                    pos >= 2
+                    and text[pos - 1] == "!"
+                    and (text[pos - 2].isalnum() or text[pos - 2] in "_'»")
+                )
+                stack.append([0] if is_interp else "str")
+                out.append('"')
+                i = pos + 1
     return "".join(out)
 
 

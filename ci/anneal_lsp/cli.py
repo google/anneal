@@ -33,6 +33,7 @@ from typing import Any
 
 from .client import caller_homes
 from .discovery import discover_workspace, find_lean_binary, validate_no_symlink_target
+from .proof_health import format_health_report, scan_path
 from .workspace import WorkspacePool
 
 SERVER_NAME, SERVER_VERSION = "anneal-lsp", "0.1.0"
@@ -647,6 +648,10 @@ def build_parser() -> argparse.ArgumentParser:
     sr.add_argument("--workspace", default=".")
     sr.add_argument("--max-results", type=int, default=30)
     sub.add_parser("discover", parents=[common]).add_argument("file")
+    hl = sub.add_parser("health", parents=[common])
+    hl.add_argument("path")
+    hl.add_argument("--advisories", action="store_true", default=False)
+    hl.add_argument("--strict", action="store_true", default=False)
     sub.add_parser("restart", parents=[common]).add_argument("root", nargs="?", default="all")
     sub.add_parser("mcp", parents=[common])
     sub.add_parser("daemon", parents=[common]).add_argument("--socket", default=None)
@@ -674,6 +679,18 @@ def main(argv: list[str] | None = None) -> int:
             return serve_daemon(ns.socket or default_socket_path(), sandbox=sandbox)
         if ns.cmd == "stop-daemon":
             return stop_daemon(ns.socket or default_socket_path())
+        if ns.cmd == "health":
+            homes = caller_homes()
+            ch_lex = Path(os.path.abspath(str(homes[0].expanduser()))) if homes else None
+            report = scan_path(
+                ns.path,
+                include_advisories=bool(ns.advisories),
+                strict=bool(ns.strict),
+                home=ch_lex,
+            )
+            print(json.dumps(report, indent=2) if ns.json else format_health_report(report))
+            # `--strict` fails when `report["ok"]` is false (errors or 0 files).
+            return 1 if (ns.strict and not report["ok"]) else 0
         if ns.cmd == "discover":
             ctx = discover_workspace(
                 ns.file, artifacts_dir=Path(ns.artifacts) if ns.artifacts else None,
