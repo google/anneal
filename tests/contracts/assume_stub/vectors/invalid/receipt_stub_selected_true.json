@@ -1,0 +1,37 @@
+{
+  "kind": "receipt",
+  "schema_version": 3,
+  "expected_failure": "stub_cannot_be_selected",
+  "scope": {
+    "assumed_stubs": [
+      "demo::ext_leaf"
+    ]
+  },
+  "configuration": {
+    "assumed_stubs": [
+      "demo::ext_leaf"
+    ]
+  },
+  "selected": [
+    {
+      "def_id": 1,
+      "path": "demo::ext_leaf",
+      "body_index": 0
+    }
+  ],
+  "census": [
+    {
+      "def_id": 1,
+      "path": "demo::ext_leaf",
+      "kind": "Fn",
+      "has_body": true,
+      "selected": true,
+      "required": true,
+      "assumed_stub_reason": "external C FFI leaf"
+    }
+  ],
+  "assumptions": [
+    "Rust MIR semantics",
+    "items stubbed via --assume-stub or #[anneal::assume_stub] (demo::ext_leaf) are unverified external stub declarations"
+  ]
+}

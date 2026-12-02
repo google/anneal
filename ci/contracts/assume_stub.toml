@@ -1,0 +1,130 @@
+# Copyright 2026 The Fuchsia Authors
+#
+# Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+# <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+# license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+# This file may not be copied, modified, or distributed except according to
+# those terms.
+
+# Maintenance workflow (enforced by `ci/check_contract_lockstep.py`):
+# 1. Add or update JSON vectors under `tests/contracts/assume_stub/vectors/`.
+# 2. Mirror identical bytes into `tools/anneal-spec/tests/fixtures/assume_stub/`
+#    and list every vector stem in `include_str!` inside
+#    `tools/anneal-spec/obligations/tests/assume_stub_contract.rs`.
+# 3. Regenerate `tests/contracts_test/AssumeStubVectors.lean` via
+#    `python3 ci/check_contract_lockstep.py --write-lean`.
+# 4. Run `python3 ci/check_contract_lockstep.py` to verify all consumers.
+
+[contract]
+name = "assume_stub"
+schema_version = 1
+owner = "anneal-maintainers"
+description = "Cross-consumer receipt and attribute/CLI contract for #[anneal::assume_stub] and --assume-stub"
+identifiers = [
+  "assume_stub",
+  "assumed_stub",
+  "assumed_stubs",
+  "assumed_stub_reason",
+]
+generated_lean_fixture = "tests/contracts_test/AssumeStubVectors.lean"
+vectors_dir = "tests/contracts/assume_stub/vectors"
+vector_mirrors = [
+  "tools/anneal-spec/tests/fixtures/assume_stub",
+]
+
+[schema]
+receipt_fields = ["schema_version", "scope", "configuration", "selected", "census", "assumptions"]
+
+[capture_property_positions]
+# Real capture-side tests in `tests/rustc-capture/tests/typed_capture.rs`
+# covering ABI/asm/target_feature/foreign_mod, opaque lifetime DefIds,
+# late-bound regions, same-path sibling disambiguation, and Schema v5
+# external-stub body emission.
+test_entry = "tests/rustc-capture/tests/typed_capture.rs"
+required_test_symbols = [
+  "assume_stub_cli_and_attr_isolate_asm_target_feature_and_foreign_mod",
+  "assume_stub_scan_skips_synthetic_opaque_lifetime_def_ids_without_hir_id",
+  "assume_stub_late_bound_regions_in_vec_and_option_box_do_not_ice",
+  "assume_stub_cli_resolves_fn_despite_same_path_type_or_mod_siblings",
+  "assume_stub_emits_schema_v5_external_stub_body",
+]
+
+[[consumers]]
+path_prefix = "trusted/rustc-capture/"
+language = "rust"
+test_entry = "tests/rustc-capture/tests/typed_capture.rs"
+
+[[consumers]]
+path_prefix = "trusted/cargo-anneal/"
+language = "rust"
+test_entry = "tests/cargo-anneal/tests/inspect/assume_stub_contract.rs"
+test_root = "tests/cargo-anneal/tests/inspect.rs"
+required_vector_ref = "tests/contracts/assume_stub/vectors"
+
+[[consumers]]
+path_prefix = "tools/anneal-spec/obligations/"
+language = "rust"
+test_entry = "tools/anneal-spec/obligations/tests/assume_stub_contract.rs"
+required_vector_ref = "tests/fixtures/assume_stub"
+require_all_vector_stems = true
+
+[[consumers]]
+path_prefix = "tools/anneal-spec/macros/"
+language = "rust"
+test_entry = "tools/anneal-spec/macros/tests/inert.rs"
+
+[[consumers]]
+path_prefix = "tools/anneal-spec/lower/"
+language = "rust"
+test_entry = "tools/anneal-spec/lower/tests/lower.rs"
+
+[[consumers]]
+path_prefix = "ci/check_contract_lockstep.py"
+language = "python"
+test_entry = "ci/test_check_contract_lockstep.py"
+
+[[consumers]]
+path_prefix = "ci/contracts/assume_stub.toml"
+language = "policy"
+test_entry = "ci/test_check_contract_lockstep.py"
+
+[[consumers]]
+path_prefix = "tests/contracts/assume_stub/"
+language = "data"
+test_entry = "ci/test_check_contract_lockstep.py"
+
+[[exemptions]]
+path_prefix = "trusted/audit/TrustedBoundary.lean"
+reason = "Audits Lean Trusted.Framework.AssumedStub declarations rather than JSON receipt envelopes"
+
+[[exemptions]]
+path_prefix = "trusted/lean/Trusted/MirAst/Body.lean"
+reason = "Documents Body.isExternal relation to #[anneal::assume_stub]; Lean AST module does not parse JSON envelopes"
+
+[[exemptions]]
+path_prefix = "trusted/lean/Trusted/CppSemantics.lean"
+reason = "Defines Lean CppAssumedStub alias over Trusted.Framework.AssumedStub rather than parsing JSON envelopes"
+
+[[exemptions]]
+path_prefix = "trusted/lean/Trusted/Framework.lean"
+reason = "Defines Lean semantic Trusted.Framework.AssumedStub structure rather than parsing JSON envelopes"
+
+[[exemptions]]
+path_prefix = "trusted/lean/Trusted/Framework/"
+reason = "Defines Lean semantic linking and bridge lemmas over Trusted.Framework.AssumedStub rather than parsing JSON envelopes"
+
+[[exemptions]]
+path_prefix = "theory/Anneal/CppEquiv.lean"
+reason = "Proves Lean equivalence lemmas over Trusted.Framework.AssumedStub rather than parsing JSON envelopes"
+
+[[exemptions]]
+path_prefix = "theory/Anneal/Framework.lean"
+reason = "Proves Lean framework lemmas over Trusted.Framework.AssumedStub rather than parsing JSON envelopes"
+
+[[exemptions]]
+path_prefix = "theory/Anneal/Framework/"
+reason = "Proves Lean linking and canary theorems over Trusted.Framework.AssumedStub rather than parsing JSON envelopes"
+
+[[exemptions]]
+path_prefix = "ci/check_guard_mutation.py"
+reason = "Embedded negative-test source fixture string for guard-mutation harness; not a runtime assume_stub consumer"

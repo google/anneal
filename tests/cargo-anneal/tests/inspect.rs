@@ -232,6 +232,8 @@ fn sample_receipt_bundle(dir: &Path) -> (Value, String, String, String, String) 
 
 #[path = "inspect/artifacts_and_three_tier_diff.rs"]
 mod artifacts_and_three_tier_diff;
+#[path = "inspect/assume_stub_contract.rs"]
+mod assume_stub_contract;
 #[path = "inspect/cli_and_policy_gates.rs"]
 mod cli_and_policy_gates;
 #[path = "inspect/correspondence_provenance.rs"]

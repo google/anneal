@@ -1,0 +1,40 @@
+{
+  "kind": "receipt",
+  "schema_version": 3,
+  "scope": {},
+  "configuration": {
+    "assumed_stubs": [
+      "demo::attr_leaf"
+    ]
+  },
+  "selected": [
+    {
+      "def_id": 1,
+      "path": "demo::caller",
+      "body_index": 0
+    }
+  ],
+  "census": [
+    {
+      "def_id": 1,
+      "path": "demo::caller",
+      "kind": "Fn",
+      "has_body": true,
+      "selected": true,
+      "required": true
+    },
+    {
+      "def_id": 2,
+      "path": "demo::attr_leaf",
+      "kind": "Fn",
+      "has_body": true,
+      "selected": false,
+      "required": true,
+      "assumed_stub_reason": "attribute-only stub"
+    }
+  ],
+  "assumptions": [
+    "Rust MIR semantics",
+    "items stubbed via --assume-stub or #[anneal::assume_stub] (demo::attr_leaf) are unverified external stub declarations (signature-only, isExternal = true)"
+  ]
+}

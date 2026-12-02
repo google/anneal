@@ -15347,3 +15347,65 @@ pub fn selected(x: u32) -> u32 { x }
         fixture.assert_no_capture_artifacts();
     }
 }
+
+#[test]
+fn assume_stub_emits_schema_v5_external_stub_body() {
+    let fix = Capture::new(
+        br#"#![no_std]
+pub unsafe fn ext_leaf(x: u32) -> u32 {
+    let out: u32;
+    unsafe {
+        core::arch::asm!("mov {0:e}, {1:e}", out(reg) out, in(reg) x, options(pure, nomem, nostack));
+    }
+    out
+}
+pub fn portable_id(x: u32) -> u32 {
+    x
+}
+"#,
+    );
+    let out = fix
+        .command()
+        .args(["--scope=crate", "--assume-stub=ext_leaf"])
+        .output()
+        .expect("run assume_stub schema v5 capture");
+    assert!(
+        out.status.success(),
+        "expected assume_stub schema v5 capture to succeed:\n{}\n{}",
+        stdout(&out),
+        stderr(&out),
+    );
+    let manifest = fix.manifest();
+    assert_eq!(manifest["schema_version"], 5);
+    let bodies = manifest["program"]["bodies"].as_array().expect("program.bodies array");
+
+    let expected_stub = serde_json::json!({
+        "arg_count": 1,
+        "is_unsafe": true,
+        "local_tys": [
+            {"kind": "int", "width": "i32", "signed": false},
+            {"kind": "int", "width": "i32", "signed": false}
+        ],
+        "blocks": [],
+        "identity": "rust-path-v1::ext_leaf",
+        "is_external": true
+    });
+    let emitted_stub = bodies
+        .iter()
+        .find(|b| b["identity"] == "rust-path-v1::ext_leaf")
+        .unwrap_or_else(|| panic!("missing stub body in capture.json: {bodies:?}"));
+    assert_eq!(emitted_stub, &expected_stub, "unexpected external stub body JSON");
+
+    let emitted_non_stub = bodies
+        .iter()
+        .find(|b| b["identity"] == "rust-path-v1::portable_id")
+        .unwrap_or_else(|| panic!("missing portable_id body in capture.json: {bodies:?}"));
+    assert!(
+        emitted_non_stub.get("is_external").is_none(),
+        "non-stub body must omit `is_external`: {emitted_non_stub}",
+    );
+    assert!(
+        !emitted_non_stub["blocks"].as_array().unwrap().is_empty(),
+        "non-stub body must have non-empty blocks: {emitted_non_stub}",
+    );
+}

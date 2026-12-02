@@ -1,0 +1,29 @@
+{
+  "kind": "receipt",
+  "schema_version": 3,
+  "expected_failure": "empty_assumed_stubs_array",
+  "scope": {},
+  "configuration": {
+    "assumed_stubs": []
+  },
+  "selected": [
+    {
+      "def_id": 1,
+      "path": "demo::caller",
+      "body_index": 0
+    }
+  ],
+  "census": [
+    {
+      "def_id": 1,
+      "path": "demo::caller",
+      "kind": "Fn",
+      "has_body": true,
+      "selected": true,
+      "required": true
+    }
+  ],
+  "assumptions": [
+    "Rust MIR semantics"
+  ]
+}

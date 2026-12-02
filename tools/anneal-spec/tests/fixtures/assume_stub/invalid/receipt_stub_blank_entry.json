@@ -1,0 +1,45 @@
+{
+  "kind": "receipt",
+  "schema_version": 3,
+  "expected_failure": "blank_assumed_stub_entry",
+  "scope": {
+    "assumed_stubs": [
+      "   "
+    ]
+  },
+  "configuration": {
+    "assumed_stubs": [
+      "   "
+    ]
+  },
+  "selected": [
+    {
+      "def_id": 1,
+      "path": "demo::caller",
+      "body_index": 0
+    }
+  ],
+  "census": [
+    {
+      "def_id": 1,
+      "path": "demo::caller",
+      "kind": "Fn",
+      "has_body": true,
+      "selected": true,
+      "required": true
+    },
+    {
+      "def_id": 2,
+      "path": "   ",
+      "kind": "Fn",
+      "has_body": true,
+      "selected": false,
+      "required": true,
+      "assumed_stub_reason": "blank path test"
+    }
+  ],
+  "assumptions": [
+    "Rust MIR semantics",
+    "items stubbed via --assume-stub or #[anneal::assume_stub] (   ) are unverified external stub declarations"
+  ]
+}

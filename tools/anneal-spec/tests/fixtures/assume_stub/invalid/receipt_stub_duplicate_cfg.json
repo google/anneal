@@ -1,0 +1,49 @@
+{
+  "kind": "receipt",
+  "schema_version": 3,
+  "expected_failures": [
+    "unsorted_or_duplicate_assumed_stubs",
+    "cfg_disagrees_with_census_stubs"
+  ],
+  "scope": {
+    "assumed_stubs": [
+      "demo::ext_leaf"
+    ]
+  },
+  "configuration": {
+    "assumed_stubs": [
+      "demo::ext_leaf",
+      "demo::ext_leaf"
+    ]
+  },
+  "selected": [
+    {
+      "def_id": 1,
+      "path": "demo::caller",
+      "body_index": 0
+    }
+  ],
+  "census": [
+    {
+      "def_id": 1,
+      "path": "demo::caller",
+      "kind": "Fn",
+      "has_body": true,
+      "selected": true,
+      "required": true
+    },
+    {
+      "def_id": 2,
+      "path": "demo::ext_leaf",
+      "kind": "Fn",
+      "has_body": true,
+      "selected": false,
+      "required": true,
+      "assumed_stub_reason": "external C FFI leaf"
+    }
+  ],
+  "assumptions": [
+    "Rust MIR semantics",
+    "items stubbed via --assume-stub or #[anneal::assume_stub] (demo::ext_leaf, demo::ext_leaf) are unverified external stub declarations (signature-only, isExternal = true)"
+  ]
+}

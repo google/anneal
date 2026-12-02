@@ -100,7 +100,7 @@ impl Receipt {
         let config = obj_field(root, "configuration", "")?;
         let crate_name = str_field(config, "crate_name", "/configuration")?;
         let cfg_assumed_stubs: BTreeSet<String> = match config.get("assumed_stubs") {
-            None => BTreeSet::new(),
+            None | Some(Value::Null) => BTreeSet::new(),
             Some(val) => {
                 let raw = value_str_array(val, "/configuration/assumed_stubs")?;
                 if raw.is_empty() {

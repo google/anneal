@@ -1,0 +1,56 @@
+{
+  "kind": "receipt",
+  "schema_version": 3,
+  "expected_failure": "unsorted_or_duplicate_assumed_stubs",
+  "scope": {
+    "assumed_stubs": [
+      "demo::ext_b",
+      "demo::ext_a"
+    ]
+  },
+  "configuration": {
+    "assumed_stubs": [
+      "demo::ext_a",
+      "demo::ext_b"
+    ]
+  },
+  "selected": [
+    {
+      "def_id": 1,
+      "path": "demo::caller",
+      "body_index": 0
+    }
+  ],
+  "census": [
+    {
+      "def_id": 1,
+      "path": "demo::caller",
+      "kind": "Fn",
+      "has_body": true,
+      "selected": true,
+      "required": true
+    },
+    {
+      "def_id": 2,
+      "path": "demo::ext_a",
+      "kind": "Fn",
+      "has_body": true,
+      "selected": false,
+      "required": true,
+      "assumed_stub_reason": "external stub A"
+    },
+    {
+      "def_id": 3,
+      "path": "demo::ext_b",
+      "kind": "Fn",
+      "has_body": true,
+      "selected": false,
+      "required": true,
+      "assumed_stub_reason": "external stub B"
+    }
+  ],
+  "assumptions": [
+    "Rust MIR semantics",
+    "items stubbed via --assume-stub or #[anneal::assume_stub] (demo::ext_a, demo::ext_b) are unverified external stub declarations (signature-only, isExternal = true)"
+  ]
+}
