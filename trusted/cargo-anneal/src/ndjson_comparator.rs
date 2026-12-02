@@ -3291,6 +3291,16 @@ pub fn verify_ndjson_structure(
                         ),
                     ));
                 }
+            } else if root == "Anneal" {
+                if origin.is_some() || label != "proof_full" {
+                    return Err(Failure::policy(
+                        phase,
+                        format!(
+                            "{label} declares constant `{}` under reserved root `Anneal` outside bundled theory modules",
+                            arena.name_str(cid)
+                        ),
+                    ));
+                }
             } else if RESERVED_KERNEL_ROOTS.contains(&root)
                 && !arena.is_generated_eq_helper(cid, ci, &is_sysroot_parts)
             {
@@ -5332,7 +5342,59 @@ mod tests {
                 err_reserved.message.contains("under reserved root `Proof` outside proof modules"),
                 "{mod_name} reserved: {err_reserved}"
             );
+
+            // 6b. Non-proof target modules also cannot declare constants under
+            // the reserved `Anneal` root, in either `expected_cone` or
+            // `proof_full`.
+            let anneal_exp_decl = concat!(
+                "{\"in\":47,\"str\":{\"pre\":0,\"str\":\"Anneal\"}}\n",
+                "{\"in\":48,\"str\":{\"pre\":47,\"str\":\"spoof\"}}\n",
+                "{\"def\":{\"all\":[48],\"hints\":\"abbrev\",\"levelParams\":[],\"name\":48,\"safety\":\"safe\",\"type\":10,\"value\":10}}\n",
+            );
+            let anneal_proof_decl = concat!(
+                "{\"in\":346,\"str\":{\"pre\":0,\"str\":\"Anneal\"}}\n",
+                "{\"in\":347,\"str\":{\"pre\":346,\"str\":\"spoof\"}}\n",
+                "{\"def\":{\"all\":[347],\"hints\":\"abbrev\",\"levelParams\":[],\"name\":347,\"safety\":\"safe\",\"type\":100,\"value\":100}}\n",
+            );
+            let bad_proof_anneal = format!("{proof_s}{anneal_proof_decl}");
+            let bad_exp_anneal = format!("{expected_s}{anneal_exp_decl}");
+            let mut anneal_origins = default_origins();
+            anneal_origins.insert("Anneal.spoof".to_owned(), origin(mod_name, role));
+            let mut anneal_req = default_req(false, &sysroot, &anneal_origins);
+            anneal_req.forbidden_expected_roots.clear();
+            anneal_req.forbidden_expected_modules.clear();
+            let err_anneal_both =
+                run_compare_with(&init_s, &bad_exp_anneal, &bad_proof_anneal, &anneal_req)
+                    .unwrap_err();
+            assert_eq!(err_anneal_both.code, 1, "{mod_name} anneal both: {err_anneal_both}");
+            assert!(
+                err_anneal_both
+                    .message
+                    .contains("under reserved root `Anneal` outside bundled theory modules"),
+                "{mod_name} anneal both: {err_anneal_both}"
+            );
+            let err_anneal_exp =
+                run_compare_with(&init_s, &bad_exp_anneal, &proof_s, &anneal_req).unwrap_err();
+            assert_eq!(err_anneal_exp.code, 1, "{mod_name} anneal expected: {err_anneal_exp}");
+            assert!(
+                err_anneal_exp
+                    .message
+                    .contains("under reserved root `Anneal` outside bundled theory modules"),
+                "{mod_name} anneal expected: {err_anneal_exp}"
+            );
         }
+        // Positive control: a bundled `Anneal.*` proof-origin constant
+        // (`origin.is_none()` in `proof_full`) remains accepted.
+        let bundled_anneal_proof = format!(
+            "{proof_s}{}",
+            concat!(
+                "{\"in\":346,\"str\":{\"pre\":0,\"str\":\"Anneal\"}}\n",
+                "{\"in\":347,\"str\":{\"pre\":346,\"str\":\"helper\"}}\n",
+                "{\"def\":{\"all\":[347],\"hints\":\"abbrev\",\"levelParams\":[],\"name\":347,\"safety\":\"safe\",\"type\":100,\"value\":100}}\n",
+            )
+        );
+        let ok_anneal_req = default_req(false, &sysroot, &origins);
+        run_compare_with(&init_s, &expected_s, &bundled_anneal_proof, &ok_anneal_req).unwrap();
 
         // 7. The target theorem must be proof-origin: a target-module or
         // sysroot origin fails closed.

@@ -2249,6 +2249,8 @@ def collectTargetConsts (j : Json) (foundation : Array Name) : IO Json := do
           else if aliasRoot == `Expected then targetRole != "expected"
           else if aliasRoot == `Proof then
             targetRole != "proof" || isAnnealModuleName t
+          else if aliasRoot == `Anneal then
+            targetRole != "proof" || !isAnnealModuleName t
           else reservedKernelRoots.contains aliasRoot
         if badAliasReserved then
           fail (s!"target module {t} cannot export alias " ++

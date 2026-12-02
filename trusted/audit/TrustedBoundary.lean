@@ -3981,6 +3981,77 @@ def isRealizedOrCompilerHelper (env : Environment) (allMatchers : NameSet)
         false
   | _, _, _ => false
 
+/-- Return `true` when `suffix` is a lazily-realized helper theorem suffix
+generated directly beneath a bundled definition by Lean 4.35 (`eq_<n>`,
+`eq_def`, `eq_unfold`, `induct`, `induct_unfolding`, `mutual_induct`,
+`mutual_induct_unfolding`, `fun_cases`, `fun_cases_unfolding`, or
+`congr_eq_<n>`). Matcher `splitter` constants are private `.defnInfo`s (not
+theorems), and `else_eq` is handled separately beneath private
+`_sparseCasesOn_<n>`. -/
+def isBundledTheoryDefHelperSuffix (suffix : String) : Bool :=
+  ["eq_def", "eq_unfold", "induct", "induct_unfolding",
+    "mutual_induct", "mutual_induct_unfolding",
+    "fun_cases", "fun_cases_unfolding"].contains suffix ||
+    isDigitsAfterPrefix "eq_" suffix ||
+    isDigitsAfterPrefix "congr_eq_" suffix
+
+/-- Return `true` when `suffix` is a congruence or injectivity helper theorem
+suffix (`congr_simp`, `hinj`, `hcongr_<n>`) that Lean 4.35 can generate for a
+public bundled definition, constructor, or inductive type. -/
+def isBundledTheoryCongrHelperSuffix (suffix : String) : Bool :=
+  ["congr_simp", "hinj"].contains suffix ||
+    isDigitsAfterPrefix "hcongr_" suffix
+
+/-- Return `true` when `ci` is a helper that Lean generates inside an authored
+proof module for a public bundled theory declaration transitively imported by
+that module:
+- a lazily-realized definition helper theorem (`Anneal.X.f.eq_1`,
+  `Anneal.X.f.induct`, `Anneal.X.f.match_1.congr_eq_1`, etc.) directly under an
+  imported public bundled `.defnInfo` (`isBundledDef`);
+- a lazily-realized congruence/injectivity theorem (`Anneal.X.f.congr_simp`,
+  `Anneal.X.T.c.hinj`, `Anneal.X.f.hcongr_1`) directly under an imported public
+  bundled definition, constructor, inductive, or recursor
+  (`isBundledCongrParent`);
+- a private matcher splitter definition
+  (`_private.Proof.0.Anneal.X.f.match_1.splitter`) under `isBundledDef`;
+- a sparse-case helper definition (`_sparseCasesOn_<n>`) beneath either a
+  private matcher `.splitter` (private only) or a `congr_eq_<k>` helper of an
+  imported public bundled definition (`fun_cases`), or an `else_eq` theorem
+  beneath `_sparseCasesOn_<n>` attached to `isBundledDef`, its private
+  `.splitter`, or its `congr_eq_<k>`.
+Bundled theory reaches `targetAudit` only through the proof export, never
+through the imported environment, so `isRealizedOrCompilerHelper` cannot see
+these parents. Every admitted helper is also axiom-checked (with `sorryAx`
+forbidden) and kernel-replayed regardless of whether `Proof.verify` references
+it. -/
+def isBundledTheoryHelper (isBundledDef : Name → Bool)
+    (isBundledCongrParent : Name → Bool) (ci : ConstantInfo) : Bool :=
+  match ci, stripRootAndPrivatePrefixes ci.name with
+  | .thmInfo _, .str parent "else_eq" =>
+    match parent with
+    | .str gp suffix =>
+      isDigitsAfterPrefix "_sparseCasesOn_" suffix &&
+        (isBundledDef gp ||
+          match gp with
+          | .str ggp "splitter" => isPrivateName ci.name && isBundledDef ggp
+          | .str ggp congrSuffix =>
+            isDigitsAfterPrefix "congr_eq_" congrSuffix && isBundledDef ggp
+          | _ => false)
+    | _ => false
+  | .thmInfo _, .str parent suffix =>
+    (isBundledDef parent && isBundledTheoryDefHelperSuffix suffix) ||
+      (isBundledCongrParent parent && isBundledTheoryCongrHelperSuffix suffix)
+  | .defnInfo _, .str parent "splitter" =>
+    isPrivateName ci.name && isBundledDef parent
+  | .defnInfo _, .str parent suffix =>
+    isDigitsAfterPrefix "_sparseCasesOn_" suffix &&
+      match parent with
+      | .str gp "splitter" => isPrivateName ci.name && isBundledDef gp
+      | .str gp congrSuffix =>
+        isDigitsAfterPrefix "congr_eq_" congrSuffix && isBundledDef gp
+      | _ => false
+  | _, _ => false
+
 /-- Enforce per-constant policy invariants on a constant `ci` defined in Anneal
 repository module `m` with `SourceRole` `role` (shared across Pass 1 and
 Pass 2):
@@ -9537,9 +9608,69 @@ def targetAudit (j : Json) (foundation : Array Name) : IO Json := do
     (fun r => r matches .source .capture)
   let isExpectedConst := constHasRole env roles
     (fun r => r matches .source .expected)
+  let proofModByName : Std.HashMap Name ExportedProofModule :=
+    proofExport.modules.foldl (init := {}) fun acc pm =>
+      acc.insert pm.moduleName pm
+  let bundledModPublicDefs : Std.HashMap Name NameSet :=
+    proofExport.modules.foldl (init := {}) fun acc pm =>
+      if isAnnealModuleName pm.moduleName then
+        let defs := pm.constants.foldl (init := ({} : NameSet)) fun s ci =>
+          if isPrivateName ci.name then
+            s
+          else
+            match ci with
+            | .defnInfo _ => s.insert (stripRootAndPrivatePrefixes ci.name)
+            | _ => s
+        acc.insert pm.moduleName defs
+      else
+        acc
+  let bundledModPublicCongrParents : Std.HashMap Name NameSet :=
+    proofExport.modules.foldl (init := {}) fun acc pm =>
+      if isAnnealModuleName pm.moduleName then
+        let parents := pm.constants.foldl (init := ({} : NameSet)) fun s ci =>
+          if isPrivateName ci.name then
+            s
+          else
+            match ci with
+            | .defnInfo _ | .ctorInfo _ | .inductInfo _ | .recInfo _ =>
+              s.insert (stripRootAndPrivatePrefixes ci.name)
+            | _ => s
+        acc.insert pm.moduleName parents
+      else
+        acc
+  let bundledParentsByMod : Std.HashMap Name (NameSet × NameSet) :=
+    proofExport.modules.foldl (init := {}) fun acc pm =>
+      if isAnnealModuleName pm.moduleName then
+        acc
+      else
+        let parents := Id.run do
+          let mut seen : NameSet := {}
+          let mut queue : List Name := (pm.imports.map (·.module)).toList
+          let mut defs : NameSet := {}
+          let mut congr : NameSet := {}
+          while !queue.isEmpty do
+            let cur :: rest := queue | break
+            queue := rest
+            if seen.contains cur then
+              continue
+            seen := seen.insert cur
+            if let some ds := bundledModPublicDefs.get? cur then
+              for n in ds do
+                defs := defs.insert n
+            if let some cs := bundledModPublicCongrParents.get? cur then
+              for n in cs do
+                congr := congr.insert n
+            if let some importedMod := proofModByName.get? cur then
+              for imp in importedMod.imports do
+                if !seen.contains imp.module then
+                  queue := imp.module :: queue
+          return (defs, congr)
+        acc.insert pm.moduleName parents
   let isReservedTargetRootForbidden (modName : Name) (targetRole : TargetRole)
       (ci : ConstantInfo) (allowUnimportedProofSparse : Bool := false) : Bool :=
     let userRoot := (stripRootAndPrivatePrefixes ci.name).getRoot
+    let (modBundledDefs, modBundledCongr) :=
+      bundledParentsByMod.getD modName ({}, {})
     if userRoot == `Captured then
       targetRole != .capture &&
         !isRealizedOrCompilerHelper env allMatchers isCaptureConst ci
@@ -9550,6 +9681,23 @@ def targetAudit (j : Json) (foundation : Array Name) : IO Json := do
           allowUnimportedProofSparse
     else if userRoot == `Proof then
       targetRole != .proof || isAnnealModuleName modName
+    else if userRoot == `Anneal then
+      -- `Anneal.*` belongs to bundled theory (`TargetRole::Proof` modules
+      -- under `Anneal.*`). An authored module or non-proof module that
+      -- declares a constant there, even an unreferenced one, could stand in
+      -- for a bundled declaration of the same name in any consumer that keys
+      -- bundled theory by name, for example once bundled theory is admitted
+      -- from a hash-pinned prefix instead of replayed from this target's
+      -- export. The only exception is the realized theorems and private
+      -- splitters Lean generates when an authored proof unfolds or inducts on
+      -- a public bundled declaration transitively imported by that module;
+      -- every admitted helper is also axiom-checked (without `sorryAx`) and
+      -- kernel-replayed. `Spec` is already barred from `Anneal` during
+      -- preflight.
+      !(targetRole == .proof && isAnnealModuleName modName) &&
+        !(targetRole == .proof &&
+          isBundledTheoryHelper modBundledDefs.contains
+            modBundledCongr.contains ci)
     else
       reservedKernelRoots.contains userRoot &&
         !isRealizedOrCompilerHelper env allMatchers isSysrootConst ci
@@ -9695,6 +9843,8 @@ def targetAudit (j : Json) (foundation : Array Name) : IO Json := do
         pendingSourceAlternates.push (firstRole?, stored, ci)
   let mut proofOrigins : Std.HashMap Name Name := {}
   let mut proofConsts : Std.HashMap Name ConstantInfo := {}
+  let mut exemptedAnnealHelpers : List Name := []
+  let mut exemptedAnnealSet : NameSet := {}
   for pm in proofExport.modules do
     let some expected := expectedIsMod.get? pm.moduleName
       | fail s!"missing expected isModule for {pm.moduleName}"
@@ -9724,6 +9874,9 @@ def targetAudit (j : Json) (foundation : Array Name) : IO Json := do
           (allowUnimportedProofSparse := true) then
         fail (s!"target module {pm.moduleName} cannot declare constant " ++
           s!"{ci.name} in reserved kernel namespace {userRoot}")
+      if userRoot == `Anneal && !isAnnealModuleName pm.moduleName then
+        exemptedAnnealHelpers := ci.name :: exemptedAnnealHelpers
+        exemptedAnnealSet := exemptedAnnealSet.insert ci.name
       if let some stored := env.checked.get.find? ci.name then
         let actualOrig ← origin env ci.name
         if roles.get? actualOrig == some .library &&
@@ -9841,6 +9994,8 @@ def targetAudit (j : Json) (foundation : Array Name) : IO Json := do
   -- declares `Init.Prelude.sorryAx`) enters `sourceAlternateProofs` (and
   -- `phase2Roots` when `idx == 0`) for fresh kernel typechecking.
   let mut specAltDeps : List Name := []
+  let mut exemptedAnnealAltDeps : List Name := []
+  let mut altDepsByName : Std.HashMap Name (List Name) := {}
   let mut phase2Roots : List Name := [theoremName]
   let mut altSorryDecls : NameSet := {}
   let mut altSorryAxioms : NameSet := {}
@@ -9867,7 +10022,8 @@ def targetAudit (j : Json) (foundation : Array Name) : IO Json := do
               TargetOrigin.edgeViolation? cand.name .library dep depRole then
             fail msg
         if dep == `sorryAx && depMod == `Init.Prelude then
-          if !allowSorryInProof || candOrigin != .source .proof then
+          if !allowSorryInProof || candOrigin != .source .proof ||
+              exemptedAnnealSet.contains cand.name then
             fail s!"unapproved axiom {dep} from {depMod}"
           if let some msg :=
               TargetOrigin.edgeViolation? cand.name candOrigin dep depRole then
@@ -9885,7 +10041,13 @@ def targetAudit (j : Json) (foundation : Array Name) : IO Json := do
                 s!"reference {dep}")
             specAltDeps := dep :: specAltDeps
           else
-            phase2Roots := dep :: phase2Roots
+            altDepsByName :=
+              altDepsByName.insert cand.name
+                (dep :: altDepsByName.getD cand.name [])
+            if exemptedAnnealSet.contains cand.name then
+              exemptedAnnealAltDeps := dep :: exemptedAnnealAltDeps
+            else
+              phase2Roots := dep :: phase2Roots
     let alts ← inventoryAlternates stored ci
     for idx in [:alts.size] do
       let p := alts[idx]!
@@ -9894,14 +10056,23 @@ def targetAudit (j : Json) (foundation : Array Name) : IO Json := do
       for dep in pDeps do
         let (depMod, _) ← provenance dep
         if dep == `sorryAx && depMod == `Init.Prelude then
-          if !allowSorryInProof || pOrigin != .source .proof then
+          if !allowSorryInProof || pOrigin != .source .proof ||
+              exemptedAnnealSet.contains p.name then
             fail s!"unapproved axiom {dep} from {depMod}"
         else
-          phase2Roots := dep :: phase2Roots
+          altDepsByName :=
+            altDepsByName.insert p.name (dep :: altDepsByName.getD p.name [])
+          if exemptedAnnealSet.contains p.name then
+            exemptedAnnealAltDeps := dep :: exemptedAnnealAltDeps
+          else
+            phase2Roots := dep :: phase2Roots
       sourceAlternateProofs := sourceAlternateProofs.push p
       if idx == 0 then
         -- First entry is `stored` (matching `lookup p.name`).
-        phase2Roots := p.name :: phase2Roots
+        if exemptedAnnealSet.contains p.name then
+          exemptedAnnealAltDeps := p.name :: exemptedAnnealAltDeps
+        else
+          phase2Roots := p.name :: phase2Roots
   -- Phase 1: Claim and whole-specification closure (strict 3-axiom ceiling,
   -- zero `sorryAx`, non-opaque specs, no direct `Lean.Syntax` edges).
   let claimRoots := [
@@ -9929,11 +10100,31 @@ def targetAudit (j : Json) (foundation : Array Name) : IO Json := do
     for dep in deps do
       if !specSeen.contains dep then
         specQueue := dep :: specQueue
+  -- Exempted `Anneal.*` helpers realized inside authored proof modules (and
+  -- all transitive dependencies of their alternate realizations) must pass the
+  -- strict 3-axiom ceiling (no `sorryAx` even when `--allow-sorry-in-proof` is
+  -- set) and kernel replay whether or not `Proof.verify` references them.
+  let mut phase1bState := phase1State
+  let mut phase1bPending := exemptedAnnealHelpers ++ exemptedAnnealAltDeps
+  while !phase1bPending.isEmpty do
+    phase1bState ← runTargetClosurePhase lookup provenance axiomPolicy
+      libraryInventories libraryExports false false phase1Closure
+      phase1bPending phase1bState
+    let mut nextPending : List Name := []
+    for (altName, deps) in altDepsByName do
+      if phase1bState.visited.contains altName then
+        for dep in deps do
+          if !phase1bState.visited.contains dep then
+            nextPending := dep :: nextPending
+    phase1bPending := nextPending
+  for n in altSorryDecls do
+    if phase1bState.visited.contains n then
+      fail "unapproved axiom sorryAx from Init.Prelude"
   -- Phase 2: Proof closure (`[theoremName]`), reusing memoized Phase 1 state
   -- and admitting `sorryAx` strictly on proof-only edges when requested.
   let phase2State ← runTargetClosurePhase lookup provenance axiomPolicy
     libraryInventories libraryExports false allowSorryInProof phase1Closure
-    phase2Roots phase1State
+    phase2Roots phase1bState
   let reached := phase2State.visited
   let axioms :=
     (phase2State.axioms ++ altSorryAxioms).toArray.qsort Name.lt
@@ -10117,6 +10308,8 @@ def targetAudit (j : Json) (foundation : Array Name) : IO Json := do
               else if aliasRoot == `Expected then targetRole != TargetRole.expected
               else if aliasRoot == `Proof then
                 targetRole != TargetRole.proof || isAnnealModuleName m.module
+              else if aliasRoot == `Anneal then
+                targetRole != TargetRole.proof || !isAnnealModuleName m.module
               else reservedKernelRoots.contains aliasRoot
             if badAliasReserved then
               fail (s!"target module {m.module} cannot export alias " ++

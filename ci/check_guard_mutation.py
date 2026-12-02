@@ -11189,6 +11189,8 @@ VALID_TARGET_BOUNDARY_FIXTURE_IDS: frozenset[str] = frozenset(
         "target_transitive_std_async",
         "target_reserved_captured_in_spec",
         "target_reserved_proof_in_spec",
+        "target_reserved_anneal_in_proof",
+        "target_anneal_helper_unknown_parent",
         "target_reserved_tb_in_spec",
         "target_spec_alias_opaque",
         "target_spec_alias_extern",
@@ -11200,6 +11202,7 @@ VALID_TARGET_BOUNDARY_FIXTURE_IDS: frozenset[str] = frozenset(
         "target_spec_alias_forbidden",
         "target_cap_alias_trusted_root",
         "target_cap_alias_reserved_root",
+        "target_cap_alias_anneal_root",
         "target_companion_extra_const",
         "target_companion_imports_mismatch",
         "target_companion_const_mismatch",
@@ -11591,6 +11594,46 @@ AUDIT_BOUNDARY_GUARDS: tuple[AuditBoundaryGuard, ...] = (
         fixture_id="target_reserved_proof_in_spec",
     ),
     AuditBoundaryGuard(
+        guard_id="target_audit_reject_reserved_anneal_in_authored",
+        target_file="trusted/audit/TrustedBoundary.lean",
+        mode="target-audit",
+        description=(
+            "isReservedTargetRootForbidden rejects `Anneal.*` outside bundled "
+            "theory modules, including unreferenced homonyms in authored proofs"
+        ),
+        anchor=(
+            "    else if userRoot == `Anneal then\n"
+            "      -- `Anneal.*` belongs to bundled theory (`TargetRole::Proof` modules"
+        ),
+        replacement=(
+            "    else if userRoot == `Anneal then\n"
+            "      false &&\n"
+            "      -- `Anneal.*` belongs to bundled theory (`TargetRole::Proof` modules"
+        ),
+        fixture_id="target_reserved_anneal_in_proof",
+    ),
+    AuditBoundaryGuard(
+        guard_id="target_audit_reject_anneal_helper_unknown_parent",
+        target_file="trusted/audit/TrustedBoundary.lean",
+        mode="target-audit",
+        description=(
+            "isBundledTheoryHelper exempts helper-shaped `Anneal.*` theorems "
+            "only when their parent is an imported public bundled theory "
+            "declaration"
+        ),
+        anchor=(
+            "  | .thmInfo _, .str parent suffix =>\n"
+            "    (isBundledDef parent && isBundledTheoryDefHelperSuffix suffix) ||\n"
+            "      (isBundledCongrParent parent && isBundledTheoryCongrHelperSuffix suffix)"
+        ),
+        replacement=(
+            "  | .thmInfo _, .str parent suffix =>\n"
+            "    ((parent == parent) && isBundledTheoryDefHelperSuffix suffix) ||\n"
+            "      ((parent == parent) && isBundledTheoryCongrHelperSuffix suffix)"
+        ),
+        fixture_id="target_anneal_helper_unknown_parent",
+    ),
+    AuditBoundaryGuard(
         guard_id="target_audit_reject_reserved_tb_in_spec",
         target_file="trusted/audit/TrustedBoundary.lean",
         mode="target-audit",
@@ -11748,6 +11791,24 @@ AUDIT_BOUNDARY_GUARDS: tuple[AuditBoundaryGuard, ...] = (
             '                s!"{aliasName} in reserved kernel namespace {aliasRoot}")'
         ),
         fixture_id="target_cap_alias_reserved_root",
+    ),
+    AuditBoundaryGuard(
+        guard_id="target_audit_reject_cap_alias_anneal_root",
+        target_file="trusted/audit/TrustedBoundary.lean",
+        mode="target-audit",
+        description=(
+            "targetAudit aliasExtension scan rejects `Anneal`-root alias "
+            "outside bundled theory modules"
+        ),
+        anchor=(
+            "              else if aliasRoot == `Anneal then\n"
+            "                targetRole != TargetRole.proof || !isAnnealModuleName m.module"
+        ),
+        replacement=(
+            "              else if aliasRoot == `Anneal then\n"
+            "                false"
+        ),
+        fixture_id="target_cap_alias_anneal_root",
     ),
     AuditBoundaryGuard(
         guard_id="audit_repo_reject_non_auto_syntax",
@@ -15092,6 +15153,50 @@ def _build_boundary_fixtures(
         proof_o=proof_ok_olean,
     )
 
+    # Case: target_reserved_anneal_in_proof (authored `Proof` declares an
+    # unreferenced homonym of a bundled `Anneal.*` theorem whose module it does
+    # not import).
+    proof_anneal_o, _ = compile_target_mod(
+        "Proof",
+        "prelude\nimport Expected\n"
+        "theorem Anneal.InitLemmas.bool_and_left : True := True.intro\n"
+        "theorem Proof.verify : Expected.claim := And.intro rfl rfl\n",
+        "reserved_anneal_in_proof",
+        deps_olean_dirs=[base_odir],
+    )
+    target_reqs["target_reserved_anneal_in_proof"] = make_ta_case(
+        "reserved_anneal_in_proof",
+        mod_oleans={
+            "Model": model_olean,
+            "Captured": cap_olean,
+            "Spec": spec_olean,
+            "Expected": exp_olean,
+        },
+        proof_o=proof_anneal_o,
+    )
+
+    # Case: target_anneal_helper_unknown_parent (authored `Proof` declares an
+    # equation-lemma-shaped `Anneal.*` theorem whose parent is not a bundled
+    # theory definition).
+    proof_anneal_helper_o, _ = compile_target_mod(
+        "Proof",
+        "prelude\nimport Expected\n"
+        "theorem Anneal.Missing.f.eq_1 : True := True.intro\n"
+        "theorem Proof.verify : Expected.claim := And.intro rfl rfl\n",
+        "anneal_helper_unknown_parent",
+        deps_olean_dirs=[base_odir],
+    )
+    target_reqs["target_anneal_helper_unknown_parent"] = make_ta_case(
+        "anneal_helper_unknown_parent",
+        mod_oleans={
+            "Model": model_olean,
+            "Captured": cap_olean,
+            "Spec": spec_olean,
+            "Expected": exp_olean,
+        },
+        proof_o=proof_anneal_helper_o,
+    )
+
     # Case: target_reserved_tb_in_spec (`Spec` declares
     # `TrustedBoundary.badDecl`).
     spec_tb_o, _ = compile_target_mod(
@@ -15319,6 +15424,11 @@ def _build_boundary_fixtures(
             "target_cap_alias_reserved_root",
             "namespace Expected\nexport Std.TestOverrideLib (okDef)\n"
             "end Expected\n",
+        ),
+        (
+            "target_cap_alias_anneal_root",
+            "namespace Anneal\nexport Std.TestOverrideLib (okDef)\n"
+            "end Anneal\n",
         ),
     ]:
         cap_al_o, cap_al_odir = compile_target_mod(

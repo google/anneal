@@ -1264,7 +1264,7 @@ fn spec_preflight_module_index_scans_all_module_parts_and_duplicate_entries() {
             "spec_alias_anneal_root",
             "Spec",
             "(`Anneal.spoof, `Nat.add)",
-            "specification module Spec cannot export alias Anneal.spoof",
+            "cannot export alias Anneal.spoof in reserved kernel namespace Anneal",
         ),
         (
             "spec_alias_role_edge_capture",
