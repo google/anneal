@@ -255,6 +255,44 @@ class SmokeAndSpecCases:
         ):
             self.assertIn(needle, script)
 
+    def test_tools_anneal_corpus_scan_check_is_scoped_and_offline(self):
+        checks = {c["id"]: c for c in self.checks_cfg["checks"]}
+        check = checks["tools-anneal-corpus-scan"]
+        self.assertEqual(
+            check["command"], ["./ci/scripts/run_anneal_corpus_scan_check.sh"]
+        )
+        self.assertEqual(check["caches"], ["anneal-corpus-scan-cargo-v1"])
+        self.assertEqual(
+            self.checks_cfg["caches"]["anneal-corpus-scan-cargo-v1"][
+                "cargo_locked"
+            ],
+            {"workspace": "tools/anneal-corpus-scan/Cargo.toml"},
+        )
+        self.assertIn(
+            {
+                "kind": "cargo_workspace",
+                "manifest_path": "tools/anneal-corpus-scan/Cargo.toml",
+            },
+            check["inputs"],
+        )
+        globs = [g for e in check["inputs"] for g in e.get("include", [])]
+        self.assertIn("tools/anneal-corpus-scan/canonical_taxonomy_v1.json", globs)
+        self.assertIn("ci/scripts/run_anneal_corpus_scan_check.sh", globs)
+        self.assertIn(
+            "tools/anneal-corpus-scan/Cargo.toml",
+            (REPO_ROOT / "ci/scripts/run_fmt_domain.sh").read_text(),
+        )
+        script = (
+            REPO_ROOT / "ci/scripts/run_anneal_corpus_scan_check.sh"
+        ).read_text()
+        for needle in (
+            "export CARGO_NET_OFFLINE=true",
+            "clippy --locked --offline",
+            "--target wasm32-unknown-unknown",
+            "test --locked --offline",
+        ):
+            self.assertIn(needle, script)
+
     def test_tools_anneal_spec_freshness_skips_spec_sources_units(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

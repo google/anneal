@@ -192,6 +192,10 @@ inputs = [
 mount = "/cargo-home"
 cargo_locked = { workspace = "crates/exocrate/Cargo.toml" }
 
+[caches.anneal-corpus-scan-cargo-v1]
+mount = "/cargo-home"
+cargo_locked = { workspace = "tools/anneal-corpus-scan/Cargo.toml" }
+
 [caches.anneal-mir-eval-cargo-v1]
 mount = "/cargo-home"
 cargo_locked = { workspace = "tools/anneal-mir-eval/Cargo.toml" }
@@ -262,6 +266,24 @@ inputs = [
 ]
 env = { CARGO_HOME = "/cargo-home" }
 command = ["./ci/scripts/run_exocrate_test.sh"]
+
+[[checks]]
+id = "tools-anneal-corpus-scan"
+image = "anneal-rust"
+runner = "ubuntu-24.04"
+shard_group = "tools-rust"
+pins = ["rust-toolchains"]
+caches = ["anneal-corpus-scan-cargo-v1"]
+writable_dirs = ["tools/anneal-corpus-scan/target"]
+inputs = [
+  { kind = "cargo_workspace", manifest_path = "tools/anneal-corpus-scan/Cargo.toml" },
+  { kind = "glob", include = [
+    "tools/anneal-corpus-scan/canonical_taxonomy_v1.json",
+    "ci/scripts/run_anneal_corpus_scan_check.sh",
+  ] },
+]
+env = { CARGO_HOME = "/cargo-home" }
+command = ["./ci/scripts/run_anneal_corpus_scan_check.sh"]
 
 [[checks]]
 id = "tools-anneal-mir-eval"
