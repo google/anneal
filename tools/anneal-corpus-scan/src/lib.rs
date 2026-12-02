@@ -25,6 +25,12 @@ use alloc::{
 
 use serde::{Deserialize, Serialize};
 
+pub mod pareto;
+pub use pareto::{
+    CoupledBundle, GreedyUnlockStep, MAX_ACTIONABLE_BUNDLES, MAX_GREEDY_STEPS, ParetoEntry,
+    ParetoReport, compute_line_dedup_pareto,
+};
+
 /// Canonical per-crate scan JSON schema identifier.
 pub const SCAN_SCHEMA: &str = "anneal-crate-scan/v1";
 
