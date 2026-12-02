@@ -131,6 +131,7 @@ class CiCoreWorkflowCases:
             "anneal-ws-meta",
             "anneal-ws-test",
             "anneal-installed-smoke",
+            "anneal-dogfood-full",
         )
         for cid in expected_anneal:
             self.assertIn(cid, checks_by_id)
@@ -305,12 +306,6 @@ class CiCoreWorkflowCases:
         )
         self.assertIn("--cargo-boundary-only", cb_body)
 
-        dogfood_chk = checks_by_id["anneal-dogfood-full"]
-        self.assertEqual(
-            dogfood_chk.get("events"),
-            ["merge_group", "push"],
-            "anneal-dogfood-full must gate merge_group and push",
-        )
         self.assertEqual(
             checks_by_id["anneal-guard-mutation"]["matrix"]["shard"],
             ["1/6", "2/6", "3/6", "4/6", "5/6", "6/6"],

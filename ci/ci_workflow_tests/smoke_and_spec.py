@@ -84,8 +84,9 @@ class SmokeAndSpecCases:
         # The untrusted `tools/anneal-spec` lowering is built from its own
         # locked workspace and run against the installed toolchain inside a
         # fresh sandbox that sees the checkout read-only, gated on
-        # `merge_group`/`push` in `dogfood-full`, while `installed-smoke` runs
-        # a fast 2-unit `zerocopy` canary on every pull request.
+        # `pull_request`/`merge_group`/`push` in `dogfood-full`, while
+        # `installed-smoke` runs a fast 2-unit `zerocopy` canary on every pull
+        # request.
         smoke = self._runner_mode("installed-smoke")
         self.assertIn("ci/verify_zerocopy.py", smoke)
         self.assertIn("--unit 01_usize_pointer_metadata", smoke)

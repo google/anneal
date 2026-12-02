@@ -772,7 +772,6 @@ id = "anneal-dogfood-full"
 image = "anneal-tc"
 sandbox = "nested_bwrap"
 runner = "ubuntu-24.04"
-events = ["merge_group", "push"]
 caches = ["anneal-bundled-oleans-v1"]
 inputs = [
   { kind = "glob", include = [

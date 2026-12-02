@@ -256,7 +256,8 @@ an outer deadline: `ci/run_anneal_check.sh` re-runs itself under `timeout`
 also checks `ci/probe_alpha.py` and a 2-unit `zerocopy` canary inside
 bubblewrap on every pull request, while `anneal-dogfood-full` runs
 `ci/verify_starnix_e2e.py`, full `ci/verify_zerocopy.py`, and
-`ci/verify_anneal_spec_zerocopy.py` on `merge_group` and `push`, and
+`ci/verify_anneal_spec_zerocopy.py` on input-matching pull requests,
+`merge_group`, and `push`, and
 [the release workflow](https://github.com/google/anneal/blob/main/.github/workflows/release.yml)
 runs `ci/probe_alpha.py` during release qualification.
 
