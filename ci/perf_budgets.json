@@ -103,6 +103,16 @@
       "min_value": 5,
       "unit": "count",
       "description": "Non-backsliding first-customer verified proof unit floor"
+    },
+    {
+      "metric": "zerocopy_proofs.suite.t_proof_ms_per_fn",
+      "max_regression_vs_trailing_median": 0.15,
+      "window": 25,
+      "min_history": 5,
+      "min_count_metric": "zerocopy_proofs.suite.verified_functions_count",
+      "min_count_value": 20,
+      "unit": "ms/fn",
+      "description": "Amortized capture-excluded per-function verification time (T_proof) 15% trailing-median regression gate over batches of >=20 verified functions (no absolute ceiling)"
     }
   ]
 }

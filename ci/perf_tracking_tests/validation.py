@@ -80,3 +80,50 @@ class ValidationCases:
                 perf_tracking.load_record(link)
             with self.assertRaises(perf_tracking.ValidationError):
                 perf_tracking.append_record(link, _make_record())
+
+    def test_load_budgets_rejects_invalid_regression_rule_fields(self):
+        base = {
+            "schema": perf_tracking.BUDGETS_SCHEMA,
+            "budgets": [],
+        }
+        bad_rules = [
+            {
+                "metric": "zerocopy_proofs.suite.t_proof_ms_per_fn",
+                "max_regression_vs_trailing_median": -0.1,
+            },
+            {
+                "metric": "zerocopy_proofs.suite.t_proof_ms_per_fn",
+                "max_regression_vs_trailing_median": True,
+            },
+            {
+                "metric": "zerocopy_proofs.suite.t_proof_ms_per_fn",
+                "max_regression_vs_trailing_median": 0.15,
+                "window": 0,
+            },
+            {
+                "metric": "zerocopy_proofs.suite.t_proof_ms_per_fn",
+                "max_regression_vs_trailing_median": 0.15,
+                "min_history": 0,
+            },
+            {
+                "metric": "zerocopy_proofs.suite.t_proof_ms_per_fn",
+                "max_regression_vs_trailing_median": 0.15,
+                "min_count_metric": "zerocopy_proofs.suite.verified_functions_count",
+            },
+            {
+                "metric": "zerocopy_proofs.suite.t_proof_ms_per_fn",
+                "max_regression_vs_trailing_median": 0.15,
+                "min_count_metric": "bad_id",
+                "min_count_value": 20,
+            },
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            for idx, rule in enumerate(bad_rules):
+                p = Path(tmp) / f"bad_{idx}.json"
+                p.write_text(
+                    json.dumps(dict(base, budgets=[rule])),
+                    encoding="utf-8",
+                )
+                with self.subTest(rule=rule):
+                    with self.assertRaises(perf_tracking.ValidationError):
+                        perf_tracking.load_budgets(p)

@@ -105,10 +105,19 @@ class PerfWorkflowStaticCases:
 
         publish = steps[publish_idx]
         self.assertEqual(publish["env"]["GH_TOKEN"], "${{ github.token }}")
+        self.assertEqual(
+            publish["env"]["HISTORY_PATH"],
+            "${{ runner.temp }}/anneal-perf-records.jsonl",
+        )
 
         check_budgets = steps[check_idx]
         self.assertIn("perf_tracking.py check-budgets", check_budgets["run"])
         self.assertIn("--budgets ci/perf_budgets.json", check_budgets["run"])
+        self.assertIn('--history "$HISTORY_PATH"', check_budgets["run"])
+        self.assertEqual(
+            check_budgets["env"]["HISTORY_PATH"],
+            "${{ runner.temp }}/anneal-perf-records.jsonl",
+        )
 
         for step in steps:
             if step.get("id") != "publish":
@@ -157,6 +166,7 @@ class PerfWorkflowPublishExecutionCases:
                 "ORIGIN_URL": bare_repo.as_uri(),
                 "REPO_REMOTE_URL": bare_repo.as_uri(),
                 "RECORD_PATH": str(rec_path),
+                "HISTORY_PATH": str(runner_temp / "anneal-perf-records.jsonl"),
                 "PROFILE_NAME": "github-ubuntu-24.04-x86_64",
                 "RUNNER_TEMP": str(runner_temp),
                 "GITHUB_STEP_SUMMARY": str(summary_path),
@@ -320,6 +330,7 @@ class PerfWorkflowPublishExecutionCases:
             rec_path = fx.write_file("breach_record.json", json.dumps(breach_rec))
             env = os.environ.copy()
             env["RECORD_PATH"] = str(rec_path)
+            env["HISTORY_PATH"] = str(root / "runner_temp/anneal-perf-records.jsonl")
             chk_res = fx.run_bash(
                 self.check_budgets_script, cwd=ANNEAL_DIR, env=env, strict=False
             )
@@ -340,9 +351,75 @@ class PerfWorkflowPublishExecutionCases:
         rec["metrics"]["artifact_size.archive.omnibus_tar_zst_bytes"] = 802_309_416
         with WorkflowRepoFixture(prefix="anneal-perf-ok-") as fx:
             rec_path = fx.write_file("record.json", json.dumps(rec))
+            hist_path = fx.write_file("history.jsonl", "")
             env = os.environ.copy()
             env["RECORD_PATH"] = str(rec_path)
+            env["HISTORY_PATH"] = str(hist_path)
             chk_res = fx.run_bash(
                 self.check_budgets_script, cwd=ANNEAL_DIR, env=env, strict=False
             )
             self.assertEqual(chk_res.returncode, 0, chk_res.stdout + chk_res.stderr)
+
+    def test_publish_hands_history_to_check_budgets_for_t_proof_regression_gate(self):
+        with WorkflowRepoFixture(prefix="anneal-perf-tproof-") as fx:
+            root = fx.root
+            bare = fx.init_repo("remote.git", bare=True)
+            summary = root / "step_summary.md"
+            history_path = root / "runner_temp/anneal-perf-records.jsonl"
+
+            def _t_proof_record(idx: int, val: float) -> dict:
+                rec = _make_record(idx, 1000 + idx * 60, subject=f"Commit {idx}")
+                rec["metrics"]["zerocopy_proofs.suite.t_proof_ms_per_fn"] = val
+                rec["metrics"]["zerocopy_proofs.suite.verified_functions_count"] = 25
+                return rec
+
+            # Seed 5 baseline commits at 1000.0 ms/fn on benchmark-data.
+            for idx in range(1, 6):
+                res = self._run_publish(
+                    fx=fx,
+                    bare_repo=bare,
+                    record=_t_proof_record(idx, 1000.0),
+                    tmp_root=root,
+                    summary_path=summary,
+                )
+                self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+            self.assertTrue(history_path.is_file())
+
+            # +15.0% delta passes check-budgets with persisted history.
+            rec_ok = _t_proof_record(6, 1150.0)
+            pub_ok = self._run_publish(
+                fx=fx,
+                bare_repo=bare,
+                record=rec_ok,
+                tmp_root=root,
+                summary_path=summary,
+            )
+            self.assertEqual(pub_ok.returncode, 0, pub_ok.stdout + pub_ok.stderr)
+            rec_ok_path = fx.write_file("rec_ok.json", json.dumps(rec_ok))
+            env = os.environ.copy()
+            env["RECORD_PATH"] = str(rec_ok_path)
+            env["HISTORY_PATH"] = str(history_path)
+            chk_ok = fx.run_bash(
+                self.check_budgets_script, cwd=ANNEAL_DIR, env=env, strict=False
+            )
+            self.assertEqual(chk_ok.returncode, 0, chk_ok.stdout + chk_ok.stderr)
+
+            # +16.0% regression is published first, then fails check-budgets.
+            rec_bad = _t_proof_record(7, 1160.0)
+            pub_bad = self._run_publish(
+                fx=fx,
+                bare_repo=bare,
+                record=rec_bad,
+                tmp_root=root,
+                summary_path=summary,
+            )
+            self.assertEqual(pub_bad.returncode, 0, pub_bad.stdout + pub_bad.stderr)
+            self.assertIn("budget_breach", summary.read_text(encoding="utf-8"))
+            rec_bad_path = fx.write_file("rec_bad.json", json.dumps(rec_bad))
+            env["RECORD_PATH"] = str(rec_bad_path)
+            chk_bad = fx.run_bash(
+                self.check_budgets_script, cwd=ANNEAL_DIR, env=env, strict=False
+            )
+            self.assertNotEqual(chk_bad.returncode, 0)
+            self.assertIn("BUDGET VIOLATION", chk_bad.stderr)
+            self.assertIn("zerocopy_proofs.suite.t_proof_ms_per_fn", chk_bad.stderr)

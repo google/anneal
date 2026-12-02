@@ -114,6 +114,24 @@ THEORY_COMPILE_FLAGS = [
     "-DwarningAsError=true",
 ]
 
+# NDJSON comparator sub-timings emitted by `cargo-anneal` in
+# `receipt["audit"]["timingMs"]` (matching `NDJSON_TIMING_FIELDS` in
+# `trusted/cargo-anneal/src/core/inspect/schema.rs`), mapped to canonical
+# snake_case metric slugs.
+AUDIT_TIMING_MS_KEYS: tuple[tuple[str, str], ...] = (
+    ("conRon", "con_ron"),
+    ("exportExpected", "export_expected"),
+    ("exportProof", "export_proof"),
+    ("initPrimitives", "init_primitives"),
+    ("nanoda", "nanoda"),
+    ("paranoidQuorum", "paranoid_quorum"),
+    ("rustCompare", "rust_compare"),
+    ("sysrootPins", "sysroot_pins"),
+    ("targetConsts", "target_consts"),
+    ("total", "total"),
+)
+_AUDIT_TIMING_SLUGS = frozenset(slug for _, slug in AUDIT_TIMING_MS_KEYS)
+
 
 class ValidationError(ValueError):
     """Raised when telemetry or budget inputs violate schema invariants."""
@@ -295,9 +313,36 @@ def load_budgets(path: Path) -> dict[str, Any]:
             raise ValidationError(f"budgets[{idx}] must be an object")
         if not rule.get("metric") and not rule.get("pattern"):
             raise ValidationError(f"budgets[{idx}] needs metric or pattern")
-        for bound in ("max_value", "min_value"):
+        for bound in ("max_value", "min_value", "max_regression_vs_trailing_median"):
             if bound in rule and not _is_finite_nonneg_number(rule[bound]):
                 raise ValidationError(f"budgets[{idx}].{bound} invalid: {rule[bound]!r}")
+        for int_key in ("window", "min_history"):
+            if int_key in rule and (
+                not _is_non_bool_int(rule[int_key]) or rule[int_key] < 1
+            ):
+                raise ValidationError(
+                    f"budgets[{idx}].{int_key} must be an int >= 1: {rule[int_key]!r}"
+                )
+        has_cnt_metric = "min_count_metric" in rule
+        has_cnt_val = "min_count_value" in rule
+        if has_cnt_metric != has_cnt_val:
+            raise ValidationError(
+                f"budgets[{idx}] must specify both min_count_metric and min_count_value"
+            )
+        if has_cnt_metric:
+            cnt_m = rule["min_count_metric"]
+            if (
+                not isinstance(cnt_m, str)
+                or not METRIC_ID_RE.match(cnt_m)
+                or cnt_m.split(".", 1)[0] not in ALLOWED_CATEGORIES
+            ):
+                raise ValidationError(
+                    f"budgets[{idx}].min_count_metric invalid: {cnt_m!r}"
+                )
+            if not _is_finite_nonneg_number(rule["min_count_value"]):
+                raise ValidationError(
+                    f"budgets[{idx}].min_count_value invalid: {rule['min_count_value']!r}"
+                )
     return {"schema": BUDGETS_SCHEMA, "rolling": rolling, "budgets": budgets}
 
 
@@ -322,6 +367,69 @@ def describe_metric(metric_id: str) -> dict[str, Any]:
     if category == "verify":
         subject = parts[1]
         measure = parts[2]
+        if measure == "f1_total_ms":
+            return {
+                "id": metric_id,
+                "label": f"{subject} verify (F1 total, capture included)",
+                "category": "verify",
+                "group": f"verify.{subject}.f1",
+                "unit": "ms",
+                "direction": "lower_is_better",
+                "deterministic": False,
+            }
+        if measure == "t_incr_ms":
+            return {
+                "id": metric_id,
+                "label": f"{subject} verify (T_incr warm incremental)",
+                "category": "verify",
+                "group": f"verify.{subject}.t_incr",
+                "unit": "ms",
+                "direction": "lower_is_better",
+                "deterministic": False,
+            }
+        if measure in ("proof_lines_count", "spec_lines_count", "rust_lines_count"):
+            kind = measure.removesuffix("_lines_count")
+            return {
+                "id": metric_id,
+                "label": f"{subject} {kind} lines",
+                "category": "verify",
+                "group": f"verify.{subject}.loc",
+                "unit": "count",
+                "direction": (
+                    "lower_is_better" if kind == "proof" else "informational"
+                ),
+                "deterministic": True,
+            }
+        if measure in ("proof_to_rust_ratio", "spec_to_rust_ratio"):
+            is_proof = measure == "proof_to_rust_ratio"
+            return {
+                "id": metric_id,
+                "label": (
+                    f"{subject} proof-to-Rust ratio (R)"
+                    if is_proof
+                    else f"{subject} spec-to-Rust ratio"
+                ),
+                "category": "verify",
+                "group": f"verify.{subject}.ratio",
+                "unit": "x",
+                "direction": "lower_is_better" if is_proof else "informational",
+                "deterministic": True,
+            }
+        if measure.endswith("_ms"):
+            mode_raw, sep, sub_raw = measure.removesuffix("_ms").partition("_audit_")
+            if sep and sub_raw in _AUDIT_TIMING_SLUGS:
+                return {
+                    "id": metric_id,
+                    "label": (
+                        f"{subject} verify ({mode_raw.replace('_', ' ')}, "
+                        f"audit {sub_raw.replace('_', ' ')})"
+                    ),
+                    "category": "verify",
+                    "group": f"verify.{subject}.audit_{sub_raw}",
+                    "unit": "ms",
+                    "direction": "lower_is_better",
+                    "deterministic": False,
+                }
         if measure.endswith("_total_ms"):
             phase = "total"
         elif measure.endswith("_capture_ms"):
@@ -474,15 +582,142 @@ def describe_metric(metric_id: str) -> dict[str, Any]:
             "direction": "higher_is_better",
             "deterministic": True,
         }
-    if unit_name == "suite":
+    if unit_name == "suite" and measure == "verified_functions_count":
         return {
             "id": metric_id,
-            "label": "zerocopy suite total time",
+            "label": "zerocopy verified functions",
+            "category": "zerocopy_proofs",
+            "group": "zerocopy_proofs.suite.count",
+            "unit": "count",
+            "direction": "higher_is_better",
+            "deterministic": True,
+        }
+    if unit_name == "suite" and measure == "t_batch_ms_per_fn":
+        return {
+            "id": metric_id,
+            "label": "zerocopy suite T_batch (capture included)",
+            "category": "zerocopy_proofs",
+            "group": "zerocopy_proofs.suite.throughput",
+            "unit": "ms/fn",
+            "direction": "lower_is_better",
+            "deterministic": False,
+        }
+    if unit_name == "suite" and measure == "t_proof_ms_per_fn":
+        return {
+            "id": metric_id,
+            "label": "zerocopy suite T_proof (capture excluded)",
+            "category": "zerocopy_proofs",
+            "group": "zerocopy_proofs.suite.throughput",
+            "unit": "ms/fn",
+            "direction": "lower_is_better",
+            "deterministic": False,
+        }
+    if unit_name == "suite" and measure == "t_incr_ms":
+        return {
+            "id": metric_id,
+            "label": "zerocopy suite T_incr (warm 1-unit)",
+            "category": "zerocopy_proofs",
+            "group": "zerocopy_proofs.suite.t_incr",
+            "unit": "ms",
+            "direction": "lower_is_better",
+            "deterministic": False,
+        }
+    if unit_name == "suite" and measure in ("proof_lines_count", "spec_lines_count"):
+        is_proof = measure == "proof_lines_count"
+        return {
+            "id": metric_id,
+            "label": (
+                "zerocopy suite authored proof lines"
+                if is_proof
+                else "zerocopy suite specification lines"
+            ),
+            "category": "zerocopy_proofs",
+            "group": "zerocopy_proofs.suite.loc",
+            "unit": "count",
+            "direction": "informational",
+            "deterministic": True,
+        }
+    if unit_name == "suite" and measure in ("proof_to_rust_ratio", "spec_to_rust_ratio"):
+        is_proof = measure == "proof_to_rust_ratio"
+        return {
+            "id": metric_id,
+            "label": (
+                "zerocopy suite proof-to-Rust ratio (R)"
+                if is_proof
+                else "zerocopy suite spec-to-Rust ratio"
+            ),
+            "category": "zerocopy_proofs",
+            "group": "zerocopy_proofs.suite.ratio",
+            "unit": "x",
+            "direction": "lower_is_better" if is_proof else "informational",
+            "deterministic": True,
+        }
+    if unit_name == "suite" and measure.startswith("audit_") and measure.endswith("_ms"):
+        sub = measure.removeprefix("audit_").removesuffix("_ms")
+        return {
+            "id": metric_id,
+            "label": f"zerocopy suite audit ({sub.replace('_', ' ')})",
+            "category": "zerocopy_proofs",
+            "group": "zerocopy_proofs.suite.audit_phases",
+            "unit": "ms",
+            "direction": "lower_is_better",
+            "deterministic": False,
+        }
+    if unit_name == "suite":
+        phase = measure.removesuffix("_ms")
+        label = (
+            "zerocopy suite total time"
+            if phase == "total"
+            else f"zerocopy suite {phase.replace('_', ' ')} time"
+        )
+        return {
+            "id": metric_id,
+            "label": label,
             "category": "zerocopy_proofs",
             "group": "zerocopy_proofs.suite.total",
             "unit": "ms",
             "direction": "lower_is_better",
             "deterministic": False,
+        }
+    if measure == "verified_functions_count":
+        return {
+            "id": metric_id,
+            "label": f"zerocopy {unit_name} verified functions",
+            "category": "zerocopy_proofs",
+            "group": "zerocopy_proofs.verified_functions_count",
+            "unit": "count",
+            "direction": "higher_is_better",
+            "deterministic": True,
+        }
+    if measure in ("proof_lines_count", "spec_lines_count"):
+        is_proof = measure == "proof_lines_count"
+        return {
+            "id": metric_id,
+            "label": (
+                f"zerocopy {unit_name} authored proof lines"
+                if is_proof
+                else f"zerocopy {unit_name} specification lines"
+            ),
+            "category": "zerocopy_proofs",
+            "group": f"zerocopy_proofs.{measure}",
+            "unit": "count",
+            "direction": "lower_is_better" if is_proof else "informational",
+            "deterministic": True,
+        }
+    if measure in ("proof_to_rust_ratio", "spec_to_rust_ratio"):
+        is_proof = measure == "proof_to_rust_ratio"
+        return {
+            "id": metric_id,
+            "label": (
+                f"zerocopy {unit_name} proof-to-Rust ratio (R)"
+                if is_proof
+                else f"zerocopy {unit_name} spec-to-Rust ratio"
+            ),
+            "category": "zerocopy_proofs",
+            "group": f"zerocopy_proofs.{measure}",
+            "unit": "x",
+            "direction": "lower_is_better" if is_proof else "informational",
+            "deterministic": True,
         }
     phase = measure.removesuffix("_ms")
     return {
@@ -784,6 +1019,368 @@ def _mirror_lean_prefix_without_prebuilt(
     return dst_prefix / "bin/lean"
 
 
+def extract_audit_timing_ms(receipt: dict[str, Any]) -> dict[str, float]:
+    """Extract NDJSON comparator sub-timings from `receipt["audit"]["timingMs"]`."""
+    audit = receipt.get("audit")
+    if not isinstance(audit, dict):
+        return {}
+    timing_ms = audit.get("timingMs")
+    if timing_ms is None:
+        return {}
+    if not isinstance(timing_ms, dict):
+        raise ValidationError(f"receipt audit.timingMs must be an object, got {timing_ms!r}")
+    out: dict[str, float] = {}
+    for raw_key, slug in AUDIT_TIMING_MS_KEYS:
+        if raw_key not in timing_ms:
+            continue
+        val = timing_ms[raw_key]
+        if not _is_finite_nonneg_number(val):
+            raise ValidationError(
+                f"invalid receipt audit.timingMs.{raw_key}: {val!r}"
+            )
+        out[slug] = round(float(val), 3)
+    return out
+
+
+def _match_lean_char_literal(text: str, i: int) -> int | None:
+    """If `text[i]` starts a Lean 4 character literal, return the end index."""
+    n = len(text)
+    if i >= n or text[i] != "'":
+        return None
+    if i > 0 and (text[i - 1].isalnum() or text[i - 1] in ("_", "'")):
+        return None
+    if i + 2 >= n or text[i + 1] == "\n":
+        return None
+    if text[i + 1] == "\\":
+        # Escaped char literal: `\'`, `\"`, `\\`, `\n`, `\xHH`, `\uHHHH`.
+        if i + 3 < n and text[i + 2] != "\n" and text[i + 3] == "'":
+            return i + 4
+        if (
+            i + 5 < n
+            and text[i + 2] == "x"
+            and all(c in "0123456789abcdefABCDEF" for c in text[i + 3 : i + 5])
+            and text[i + 5] == "'"
+        ):
+            return i + 6
+        if (
+            i + 7 < n
+            and text[i + 2] == "u"
+            and all(c in "0123456789abcdefABCDEF" for c in text[i + 3 : i + 7])
+            and text[i + 7] == "'"
+        ):
+            return i + 8
+        return None
+    if text[i + 1] != "'" and text[i + 2] == "'":
+        return i + 3
+    return None
+
+
+def _match_rust_char_literal(text: str, i: int) -> int | None:
+    """If `text[i]` starts a Rust char literal (not a lifetime), return end index."""
+    n = len(text)
+    if i >= n or text[i] != "'":
+        return None
+    if i + 2 >= n or text[i + 1] == "\n":
+        return None
+    if text[i + 1] == "\\":
+        # Simple escapes (`\'`, `\"`, `\\`, `\n`, `\0`, ...), `\xHH`, `\u{...}`.
+        if i + 3 < n and text[i + 2] != "\n" and text[i + 3] == "'":
+            return i + 4
+        if (
+            i + 5 < n
+            and text[i + 2] == "x"
+            and all(c in "0123456789abcdefABCDEF" for c in text[i + 3 : i + 5])
+            and text[i + 5] == "'"
+        ):
+            return i + 6
+        if i + 5 < n and text[i + 2 : i + 4] == "u{":
+            close = text.find("}", i + 4)
+            if (
+                close > i + 4
+                and close + 1 < n
+                and text[close + 1] == "'"
+                and all(
+                    c in "0123456789abcdefABCDEF_" for c in text[i + 4 : close]
+                )
+            ):
+                return close + 2
+        return None
+    if text[i + 1] != "'" and text[i + 2] == "'":
+        return i + 3
+    return None
+
+
+def count_lean_code_lines(text: str) -> int:
+    """Count non-blank, non-comment lines in Lean 4 source (`D4` counting rule).
+
+    Strips `--` line comments and nested `/- ... -/` block/doc comments while
+    preserving normal strings, raw (`r#"..."#`) strings, and character literals
+    so comment/quote markers inside literals are handled accurately.
+    """
+    code_lines = 0
+    has_code = False
+    i = 0
+    n = len(text)
+    block_depth = 0
+    in_string = False
+    raw_hashes: int | None = None
+
+    while i < n:
+        ch = text[i]
+        if ch == "\n":
+            if has_code:
+                code_lines += 1
+                has_code = False
+            i += 1
+            continue
+        if raw_hashes is not None:
+            has_code = True
+            if ch == '"' and text[i + 1 : i + 1 + raw_hashes] == "#" * raw_hashes:
+                i += 1 + raw_hashes
+                raw_hashes = None
+                continue
+            i += 1
+            continue
+        if in_string:
+            if ch == "\\" and i + 1 < n:
+                if text[i + 1] == "\n":
+                    has_code = True
+                    code_lines += 1
+                    has_code = False
+                else:
+                    has_code = True
+                i += 2
+                continue
+            has_code = True
+            if ch == '"':
+                in_string = False
+            i += 1
+            continue
+        if block_depth > 0:
+            if ch == "/" and i + 1 < n and text[i + 1] == "-":
+                block_depth += 1
+                i += 2
+            elif ch == "-" and i + 1 < n and text[i + 1] == "/":
+                block_depth -= 1
+                i += 2
+            else:
+                i += 1
+            continue
+        if ch == "-" and i + 1 < n and text[i + 1] == "-":
+            nl = text.find("\n", i + 2)
+            if nl < 0:
+                break
+            i = nl
+            continue
+        if ch == "/" and i + 1 < n and text[i + 1] == "-":
+            block_depth = 1
+            i += 2
+            continue
+        if ch == "r" and (i == 0 or not (text[i - 1].isalnum() or text[i - 1] in ("_", "'"))):
+            j = i + 1
+            while j < n and text[j] == "#":
+                j += 1
+            if j > i + 1 and j < n and text[j] == '"':
+                raw_hashes = j - (i + 1)
+                has_code = True
+                i = j + 1
+                continue
+        if ch == "'":
+            end = _match_lean_char_literal(text, i)
+            if end is not None:
+                has_code = True
+                i = end
+                continue
+        if ch == '"':
+            in_string = True
+            has_code = True
+            i += 1
+            continue
+        if not ch.isspace():
+            has_code = True
+        i += 1
+
+    if has_code:
+        code_lines += 1
+    return code_lines
+
+
+def count_rust_code_lines(text: str) -> int:
+    """Count non-blank, non-comment lines in Rust source (`D4` counting rule).
+
+    Strips `//` line comments and nested `/* ... */` block/doc comments while
+    respecting char/byte-char literals, normal strings, and raw (`r#"..."#`,
+    `br#"..."#`, `cr#"..."#`) string literals.
+    """
+    code_lines = 0
+    has_code = False
+    i = 0
+    n = len(text)
+    block_depth = 0
+    in_string = False
+    raw_hashes: int | None = None
+
+    while i < n:
+        ch = text[i]
+        if ch == "\n":
+            if has_code:
+                code_lines += 1
+                has_code = False
+            i += 1
+            continue
+        if raw_hashes is not None:
+            has_code = True
+            if ch == '"' and text[i + 1 : i + 1 + raw_hashes] == "#" * raw_hashes:
+                i += 1 + raw_hashes
+                raw_hashes = None
+                continue
+            i += 1
+            continue
+        if in_string:
+            if ch == "\\" and i + 1 < n:
+                has_code = True
+                if text[i + 1] == "\n":
+                    code_lines += 1
+                    has_code = False
+                i += 2
+                continue
+            has_code = True
+            if ch == '"':
+                in_string = False
+            i += 1
+            continue
+        if block_depth > 0:
+            if ch == "/" and i + 1 < n and text[i + 1] == "*":
+                block_depth += 1
+                i += 2
+            elif ch == "*" and i + 1 < n and text[i + 1] == "/":
+                block_depth -= 1
+                i += 2
+            else:
+                i += 1
+            continue
+        if ch == "/" and i + 1 < n and text[i + 1] == "/":
+            nl = text.find("\n", i + 2)
+            if nl < 0:
+                break
+            i = nl
+            continue
+        if ch == "/" and i + 1 < n and text[i + 1] == "*":
+            block_depth = 1
+            i += 2
+            continue
+        # Raw strings: `r"..."`, `r#"..."#`, `br"..."`, `br#"..."#`,
+        # `cr#"..."#`.
+        if i == 0 or not (text[i - 1].isalnum() or text[i - 1] == "_"):
+            raw_start: int | None = None
+            if ch == "r":
+                raw_start = i + 1
+            elif ch in ("b", "c") and i + 1 < n and text[i + 1] == "r":
+                raw_start = i + 2
+            if raw_start is not None:
+                j = raw_start
+                while j < n and text[j] == "#":
+                    j += 1
+                if j < n and text[j] == '"':
+                    raw_hashes = j - raw_start
+                    has_code = True
+                    i = j + 1
+                    continue
+            # Byte character literal: `b'...'`.
+            if ch == "b" and i + 1 < n and text[i + 1] == "'":
+                end = _match_rust_char_literal(text, i + 1)
+                if end is not None:
+                    has_code = True
+                    i = end
+                    continue
+        if ch == "'":
+            end = _match_rust_char_literal(text, i)
+            if end is not None:
+                has_code = True
+                i = end
+                continue
+        if ch == '"':
+            in_string = True
+            has_code = True
+            i += 1
+            continue
+        if not ch.isspace():
+            has_code = True
+        i += 1
+
+    if has_code:
+        code_lines += 1
+    return code_lines
+
+
+def count_unit_lean_lines(
+    unit_dir: Path,
+    request: dict[str, Any],
+    *,
+    generated_paths: set[Path] | None = None,
+) -> tuple[int, int]:
+    """Count authored `Proof*` and `Spec*` code lines for one proof unit.
+
+    Implements the proof-ratio numerator rule: non-blank, non-comment lines in
+    `role == "proof"` sources, excluding any path in `generated_paths` (CI
+    byte-for-byte regenerated files). `role == "specification"` lines are
+    returned separately for reporting without gating.
+    """
+    proof_cfg = request.get("proof")
+    if not isinstance(proof_cfg, dict):
+        return 0, 0
+    sources = proof_cfg.get("sources")
+    if not isinstance(sources, list):
+        return 0, 0
+    source_root = unit_dir / str(proof_cfg.get("source_root", "."))
+    resolved_generated = (
+        {p.resolve() for p in generated_paths} if generated_paths else set()
+    )
+    proof_lines = 0
+    spec_lines = 0
+    for entry in sources:
+        if not isinstance(entry, dict):
+            continue
+        rel = entry.get("path")
+        role = entry.get("role")
+        if not isinstance(rel, str) or role not in ("proof", "specification"):
+            continue
+        src_path = source_root / rel
+        ensure_not_symlink(src_path, f"unit source {rel}")
+        if not src_path.is_file():
+            continue
+        if role == "proof" and src_path.resolve() in resolved_generated:
+            continue
+        count = count_lean_code_lines(src_path.read_text(encoding="utf-8"))
+        if role == "proof":
+            proof_lines += count
+        else:
+            spec_lines += count
+    return proof_lines, spec_lines
+
+
+def compute_proof_ratios(
+    *,
+    authored_proof_lines: int,
+    spec_lines: int,
+    verified_rust_lines: int,
+) -> tuple[float, float]:
+    """Compute `(proof_to_rust_ratio, spec_to_rust_ratio)` per the D4(A) rule."""
+    for label, val in (
+        ("authored_proof_lines", authored_proof_lines),
+        ("spec_lines", spec_lines),
+        ("verified_rust_lines", verified_rust_lines),
+    ):
+        if not _is_non_bool_int(val) or val < 0:
+            raise ValidationError(f"{label} must be a non-negative integer, got {val!r}")
+    if verified_rust_lines == 0:
+        raise ValidationError("verified_rust_lines must be > 0 to compute proof ratio")
+    return (
+        round(authored_proof_lines / verified_rust_lines, 4),
+        round(spec_lines / verified_rust_lines, 4),
+    )
+
+
 def collect_verify_scalar(
     *,
     anneal_root: Path,
@@ -854,6 +1451,7 @@ def collect_verify_scalar(
             captures: list[float] = []
             proof_audits: list[float] = []
             rss_vals: list[int] = []
+            audit_sub_samples: dict[str, list[float]] = {}
             for rep in range(repeats):
                 work_dir = tmp / f"{mode_name}-{rep}"
                 _stage_scalar_fixture(fixture_dir, work_dir)
@@ -881,6 +1479,8 @@ def collect_verify_scalar(
                 captures.append(float(t.get("capture", 0.0)))
                 proof_audits.append(float(t.get("proof_and_audit", 0.0)))
                 rss_vals.append(int(meas.maxrss_kib))
+                for sub_slug, sub_val in extract_audit_timing_ms(receipt).items():
+                    audit_sub_samples.setdefault(sub_slug, []).append(sub_val)
 
             metrics[f"verify.scalar.{mode_name}_total_ms"] = round(
                 float(statistics.median(totals)), 3
@@ -894,6 +1494,47 @@ def collect_verify_scalar(
             metrics[f"memory_rss.verify_scalar.{mode_name}_maxrss_kib"] = int(
                 statistics.median(rss_vals)
             )
+            for sub_slug, samples in sorted(audit_sub_samples.items()):
+                metrics[f"verify.scalar.{mode_name}_audit_{sub_slug}_ms"] = round(
+                    float(statistics.median(samples)), 3
+                )
+
+    # Record F_1 (1-function scalar wall time, capture included; prebuilt when
+    # available, matching cold-crate + toolchain-archive regime, else warm_disk)
+    # and T_incr (warm incremental 1-function wall time).
+    if "verify.scalar.cold_prebuilt_total_ms" in metrics:
+        metrics["verify.scalar.f1_total_ms"] = metrics[
+            "verify.scalar.cold_prebuilt_total_ms"
+        ]
+    elif "verify.scalar.warm_disk_total_ms" in metrics:
+        metrics["verify.scalar.f1_total_ms"] = metrics[
+            "verify.scalar.warm_disk_total_ms"
+        ]
+    if "verify.scalar.warm_disk_total_ms" in metrics:
+        metrics["verify.scalar.t_incr_ms"] = metrics[
+            "verify.scalar.warm_disk_total_ms"
+        ]
+
+    # Scalar fixture proof/spec/Rust code lines and D4(A) ratio.
+    scalar_proof = fixture_dir / "Proof.lean"
+    scalar_spec = fixture_dir / "Spec.lean"
+    scalar_rust = fixture_dir / "lib.rs"
+    if scalar_proof.is_file() and scalar_spec.is_file() and scalar_rust.is_file():
+        proof_loc = count_lean_code_lines(scalar_proof.read_text(encoding="utf-8"))
+        spec_loc = count_lean_code_lines(scalar_spec.read_text(encoding="utf-8"))
+        rust_loc = count_rust_code_lines(scalar_rust.read_text(encoding="utf-8"))
+        metrics["verify.scalar.proof_lines_count"] = proof_loc
+        metrics["verify.scalar.spec_lines_count"] = spec_loc
+        metrics["verify.scalar.rust_lines_count"] = rust_loc
+        if rust_loc > 0:
+            proof_ratio, spec_ratio = compute_proof_ratios(
+                authored_proof_lines=proof_loc,
+                spec_lines=spec_loc,
+                verified_rust_lines=rust_loc,
+            )
+            metrics["verify.scalar.proof_to_rust_ratio"] = proof_ratio
+            metrics["verify.scalar.spec_to_rust_ratio"] = spec_ratio
+
     return metrics, rss_methods
 
 
@@ -1360,6 +2001,9 @@ def collect_zerocopy_proofs(
     tools: dict[str, Path | None],
     timeout: float,
     time_bin: Path | None,
+    measure_incremental: bool = True,
+    generated_paths: set[Path] | None = None,
+    rust_lines_by_unit: dict[str, int] | None = None,
 ) -> tuple[dict[str, float | int], set[str]]:
     """Verify `zerocopy/proofs/*` against unmodified `zerocopy/src/`."""
     for req in ("cli", "capture", "sysroot", "lean"):
@@ -1376,6 +2020,16 @@ def collect_zerocopy_proofs(
     rss_methods: set[str] = set()
     suite_started = time.monotonic()
     verified_count = 0
+    verified_functions_total = 0
+    suite_total_sum_ms = 0.0
+    suite_capture_sum_ms = 0.0
+    suite_proof_audit_sum_ms = 0.0
+    suite_audit_sub_sums: dict[str, float] = {}
+    suite_proof_lines = 0
+    suite_spec_lines = 0
+    suite_rust_lines = 0
+    all_units_have_rust_lines = True
+    incr_candidate: tuple[int, str, Path, dict[str, Any]] | None = None
 
     with tempfile.TemporaryDirectory(prefix="anneal-perf-zc-") as tmp_str:
         tmp = Path(tmp_str)
@@ -1410,23 +2064,127 @@ def collect_zerocopy_proofs(
                 timeout=timeout,
             )
             verified_count += 1
+            selected = receipt.get("selected", [])
+            fn_count = len(selected) if isinstance(selected, list) else 0
+            verified_functions_total += fn_count
+
             t = receipt.get("timing_ms", {})
+            unit_total_ms = float(t.get("total", meas.elapsed_ms))
+            unit_capture_ms = float(t.get("capture", 0.0))
+            if "proof_and_audit" in t:
+                unit_proof_audit_ms = float(t["proof_and_audit"])
+            else:
+                unit_proof_audit_ms = max(0.0, unit_total_ms - unit_capture_ms)
+            suite_total_sum_ms += unit_total_ms
+            suite_capture_sum_ms += unit_capture_ms
+            suite_proof_audit_sum_ms += unit_proof_audit_ms
+
             unit_slug = re.sub(r"[^a-z0-9_-]+", "_", unit_dir.name.lower()).strip("_") or "unit"
-            metrics[f"zerocopy_proofs.{unit_slug}.total_ms"] = round(
-                float(t.get("total", meas.elapsed_ms)), 3
-            )
+            metrics[f"zerocopy_proofs.{unit_slug}.total_ms"] = round(unit_total_ms, 3)
             metrics[f"zerocopy_proofs.{unit_slug}.capture_ms"] = round(
-                float(t.get("capture", 0.0)), 3
+                unit_capture_ms, 3
             )
             metrics[f"zerocopy_proofs.{unit_slug}.proof_audit_ms"] = round(
-                float(t.get("proof_and_audit", 0.0)), 3
+                unit_proof_audit_ms, 3
             )
+            metrics[f"zerocopy_proofs.{unit_slug}.verified_functions_count"] = fn_count
             metrics[f"memory_rss.zerocopy_{unit_slug}.maxrss_kib"] = meas.maxrss_kib
 
-    metrics["zerocopy_proofs.suite.total_ms"] = round(
-        (time.monotonic() - suite_started) * 1000.0, 3
+            for sub_slug, sub_val in extract_audit_timing_ms(receipt).items():
+                metrics[f"zerocopy_proofs.{unit_slug}.audit_{sub_slug}_ms"] = sub_val
+                suite_audit_sub_sums[sub_slug] = (
+                    suite_audit_sub_sums.get(sub_slug, 0.0) + sub_val
+                )
+
+            proof_loc, spec_loc = count_unit_lean_lines(
+                unit_dir, request, generated_paths=generated_paths
+            )
+            suite_proof_lines += proof_loc
+            suite_spec_lines += spec_loc
+            metrics[f"zerocopy_proofs.{unit_slug}.proof_lines_count"] = proof_loc
+            metrics[f"zerocopy_proofs.{unit_slug}.spec_lines_count"] = spec_loc
+
+            unit_rust_loc: int | None = None
+            if rust_lines_by_unit is not None and unit_dir.name in rust_lines_by_unit:
+                unit_rust_loc = rust_lines_by_unit[unit_dir.name]
+            if unit_rust_loc is not None and unit_rust_loc > 0:
+                p_ratio, s_ratio = compute_proof_ratios(
+                    authored_proof_lines=proof_loc,
+                    spec_lines=spec_loc,
+                    verified_rust_lines=unit_rust_loc,
+                )
+                metrics[f"zerocopy_proofs.{unit_slug}.proof_to_rust_ratio"] = p_ratio
+                metrics[f"zerocopy_proofs.{unit_slug}.spec_to_rust_ratio"] = s_ratio
+                suite_rust_lines += unit_rust_loc
+            else:
+                all_units_have_rust_lines = False
+
+            cand_key = (fn_count if fn_count > 0 else 10**9, unit_dir.name)
+            if incr_candidate is None or cand_key < incr_candidate[:2]:
+                incr_candidate = (cand_key[0], cand_key[1], unit_dir, request)
+
+        suite_elapsed_ms = (time.monotonic() - suite_started) * 1000.0
+
+        # Measure T_incr (warm incremental 1-unit time) against the warmed XDG
+        # cache by re-verifying the smallest verified unit once after the suite.
+        if measure_incremental and incr_candidate is not None:
+            _, _, incr_unit_dir, incr_request = incr_candidate
+            incr_meas, incr_receipt = anneal_ci_lib.run_cargo_anneal_verify(
+                cli=tools["cli"],
+                request_path=incr_unit_dir / "request.json",
+                cwd=incr_unit_dir,
+                capture=tools["capture"],
+                sysroot=tools["sysroot"],
+                lean=tools["lean"],
+                artifacts_dir=tmp / f"{incr_unit_dir.name}-incr",
+                env=env,
+                timeout=timeout,
+                runner=lambda cmd, cwd, env, timeout: run_measured_subprocess(
+                    cmd, cwd=cwd, env=env, timeout=timeout, time_bin=time_bin
+                ),
+                label=f"{incr_unit_dir.name} (warm incr)",
+            )
+            rss_methods.add(incr_meas.rss_method)
+            incr_receipt = verify_zerocopy.validate_unit_receipt(
+                incr_unit_dir,
+                incr_meas.returncode,
+                incr_receipt,
+                incr_request,
+                capture=tools["capture"],
+                sysroot=tools["sysroot"],
+                timeout=timeout,
+            )
+            incr_t = incr_receipt.get("timing_ms", {})
+            metrics["zerocopy_proofs.suite.t_incr_ms"] = round(
+                float(incr_t.get("total", incr_meas.elapsed_ms)), 3
+            )
+
+    metrics["zerocopy_proofs.suite.total_ms"] = round(suite_elapsed_ms, 3)
+    metrics["zerocopy_proofs.suite.capture_ms"] = round(suite_capture_sum_ms, 3)
+    metrics["zerocopy_proofs.suite.proof_audit_ms"] = round(
+        suite_proof_audit_sum_ms, 3
     )
     metrics["zerocopy_proofs.suite.verified_units_count"] = verified_count
+    metrics["zerocopy_proofs.suite.verified_functions_count"] = verified_functions_total
+    if verified_functions_total > 0:
+        metrics["zerocopy_proofs.suite.t_batch_ms_per_fn"] = round(
+            suite_total_sum_ms / verified_functions_total, 3
+        )
+        metrics["zerocopy_proofs.suite.t_proof_ms_per_fn"] = round(
+            suite_proof_audit_sum_ms / verified_functions_total, 3
+        )
+    for sub_slug, sub_total in sorted(suite_audit_sub_sums.items()):
+        metrics[f"zerocopy_proofs.suite.audit_{sub_slug}_ms"] = round(sub_total, 3)
+    metrics["zerocopy_proofs.suite.proof_lines_count"] = suite_proof_lines
+    metrics["zerocopy_proofs.suite.spec_lines_count"] = suite_spec_lines
+    if verified_count > 0 and all_units_have_rust_lines and suite_rust_lines > 0:
+        suite_p_ratio, suite_s_ratio = compute_proof_ratios(
+            authored_proof_lines=suite_proof_lines,
+            spec_lines=suite_spec_lines,
+            verified_rust_lines=suite_rust_lines,
+        )
+        metrics["zerocopy_proofs.suite.proof_to_rust_ratio"] = suite_p_ratio
+        metrics["zerocopy_proofs.suite.spec_to_rust_ratio"] = suite_s_ratio
     return metrics, rss_methods
 
 
@@ -1568,12 +2326,52 @@ def budget_bounds_for_metric(
     return min_val, max_val
 
 
-def evaluate_budgets(
-    record: dict[str, Any], budgets_cfg: dict[str, Any]
+def regression_rules_for_metric(
+    budgets_cfg: dict[str, Any], metric_id: str
 ) -> list[dict[str, Any]]:
-    """Evaluate Tier A `max_value` and `min_value` rules against one record."""
+    """Return all budget rules defining `max_regression_vs_trailing_median` for `metric_id`."""
+    return [
+        rule
+        for rule in budgets_cfg.get("budgets", ())
+        if _rule_matches_metric(rule, metric_id)
+        and "max_regression_vs_trailing_median" in rule
+    ]
+
+
+def evaluate_budgets_with_diagnostics(
+    record: dict[str, Any],
+    budgets_cfg: dict[str, Any],
+    *,
+    history: list[dict[str, Any]] | None = None,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Evaluate Tier A ceilings/floors and trailing-median regression rules.
+
+    Returns `(violations, skipped_regression_gates)` so callers can surface
+    explicit diagnostics whenever a `max_regression_vs_trailing_median` gate
+    cannot be evaluated (for example due to insufficient same-SKU history,
+    missing `--history`, or a batch below `min_count_value`).
+    """
     validate_record(record)
+    rolling = dict(DEFAULT_ROLLING_POLICY)
+    rolling.update(budgets_cfg.get("rolling", {}))
+
+    same_sku_history: list[dict[str, Any]] = []
+    if history is not None:
+        target_profile = record["environment"]["profile"]
+        target_cpu = record["environment"]["cpu_model"]
+        # Filter (rather than breaking on the first mismatch) to records with
+        # the same profile and CPU model: hosted CI runners alternate CPU SKUs
+        # frequently, so requiring contiguity would starve same-SKU baselines.
+        same_sku_history = [
+            r
+            for r in history
+            if r["environment"]["profile"] == target_profile
+            and r["environment"]["cpu_model"] == target_cpu
+            and r["commit"]["sha"] != record["commit"]["sha"]
+        ]
+
     violations: list[dict[str, Any]] = []
+    skipped_regression_gates: list[dict[str, Any]] = []
     for metric_id, raw_val in sorted(record["metrics"].items()):
         val = float(raw_val)
         min_val, max_val = budget_bounds_for_metric(budgets_cfg, metric_id)
@@ -1595,6 +2393,114 @@ def evaluate_budgets(
                     "limit": min_val,
                 }
             )
+        for rule in regression_rules_for_metric(budgets_cfg, metric_id):
+            rule_window = int(rule.get("window", rolling["window"]))
+            rule_min_history = int(rule.get("min_history", rolling["min_history"]))
+            if history is None:
+                skipped_regression_gates.append(
+                    {
+                        "metric": metric_id,
+                        "kind": "max_regression_vs_trailing_median",
+                        "reason": "no_history",
+                        "history_count": 0,
+                        "min_history": rule_min_history,
+                    }
+                )
+                continue
+            cnt_metric = rule.get("min_count_metric")
+            min_cnt_val = rule.get("min_count_value")
+            if cnt_metric is not None and min_cnt_val is not None:
+                if cnt_metric not in record["metrics"]:
+                    skipped_regression_gates.append(
+                        {
+                            "metric": metric_id,
+                            "kind": "max_regression_vs_trailing_median",
+                            "reason": "missing_min_count_metric",
+                            "count_metric": cnt_metric,
+                            "min_count_value": float(min_cnt_val),
+                        }
+                    )
+                    continue
+                if float(record["metrics"][cnt_metric]) < float(min_cnt_val):
+                    skipped_regression_gates.append(
+                        {
+                            "metric": metric_id,
+                            "kind": "max_regression_vs_trailing_median",
+                            "reason": "below_min_count",
+                            "count_metric": cnt_metric,
+                            "count_value": float(record["metrics"][cnt_metric]),
+                            "min_count_value": float(min_cnt_val),
+                        }
+                    )
+                    continue
+            max_rel = float(rule["max_regression_vs_trailing_median"])
+            eligible_hist = same_sku_history
+            if cnt_metric is not None and min_cnt_val is not None:
+                eligible_hist = [
+                    r
+                    for r in eligible_hist
+                    if cnt_metric in r["metrics"]
+                    and float(r["metrics"][cnt_metric]) >= float(min_cnt_val)
+                ]
+            trailing_vals = [
+                float(r["metrics"][metric_id])
+                for r in eligible_hist
+                if metric_id in r["metrics"]
+            ][-rule_window:]
+            if len(trailing_vals) < rule_min_history:
+                skipped_regression_gates.append(
+                    {
+                        "metric": metric_id,
+                        "kind": "max_regression_vs_trailing_median",
+                        "reason": "insufficient_history",
+                        "history_count": len(trailing_vals),
+                        "min_history": rule_min_history,
+                    }
+                )
+                continue
+            baseline = float(statistics.median(trailing_vals))
+            if baseline == 0.0:
+                if val > 0.0:
+                    violations.append(
+                        {
+                            "metric": metric_id,
+                            "kind": "max_regression_vs_trailing_median",
+                            "value": val,
+                            "limit": 0.0,
+                            "baseline": 0.0,
+                            "max_rel_delta": max_rel,
+                            "rel_delta": None,
+                            "history_count": len(trailing_vals),
+                        }
+                    )
+            else:
+                rel_delta = (val - baseline) / baseline
+                if rel_delta > max_rel + 1.0e-12:
+                    violations.append(
+                        {
+                            "metric": metric_id,
+                            "kind": "max_regression_vs_trailing_median",
+                            "value": val,
+                            "limit": round(baseline * (1.0 + max_rel), 6),
+                            "baseline": round(baseline, 6),
+                            "max_rel_delta": max_rel,
+                            "rel_delta": round(rel_delta, 6),
+                            "history_count": len(trailing_vals),
+                        }
+                    )
+    return violations, skipped_regression_gates
+
+
+def evaluate_budgets(
+    record: dict[str, Any],
+    budgets_cfg: dict[str, Any],
+    *,
+    history: list[dict[str, Any]] | None = None,
+) -> list[dict[str, Any]]:
+    """Evaluate Tier A `max_value`, `min_value`, and trailing-median regression rules."""
+    violations, _ = evaluate_budgets_with_diagnostics(
+        record, budgets_cfg, history=history
+    )
     return violations
 
 
@@ -1739,6 +2645,11 @@ def analyze_history(
         desc = descriptors[metric_id]
         if desc["direction"] != "lower_is_better":
             continue
+        reg_rules = (
+            regression_rules_for_metric(budgets_cfg, metric_id)
+            if budgets_cfg is not None
+            else []
+        )
         series = [rec["metrics"].get(metric_id) for rec in filtered]
 
         if desc["deterministic"]:
@@ -1781,6 +2692,96 @@ def analyze_history(
                 prev_z = None
                 continue
             val = float(raw_val)
+            if reg_rules:
+                # Evaluate explicit trailing-median budget rules per commit.
+                # Suppress generic Tier B MAD only on commits where at least
+                # one regression rule actually evaluated; if all rules skipped
+                # (e.g. small batch or insufficient same-SKU history), fall
+                # through to Tier B MAD so regressions remain visible.
+                reg_evaluated = False
+                target_cpu = filtered[idx]["environment"]["cpu_model"]
+                same_cpu_prior = [
+                    r
+                    for r in filtered[:idx]
+                    if r["environment"]["cpu_model"] == target_cpu
+                    and r["commit"]["sha"] != filtered[idx]["commit"]["sha"]
+                ]
+                for rule in reg_rules:
+                    cnt_metric = rule.get("min_count_metric")
+                    min_cnt_val = rule.get("min_count_value")
+                    if cnt_metric is not None and min_cnt_val is not None and (
+                        cnt_metric not in filtered[idx]["metrics"]
+                        or float(filtered[idx]["metrics"][cnt_metric])
+                        < float(min_cnt_val)
+                    ):
+                        continue
+                    rule_window = int(rule.get("window", window))
+                    rule_min_history = int(rule.get("min_history", min_history))
+                    eligible_prior = same_cpu_prior
+                    if cnt_metric is not None and min_cnt_val is not None:
+                        eligible_prior = [
+                            r
+                            for r in eligible_prior
+                            if cnt_metric in r["metrics"]
+                            and float(r["metrics"][cnt_metric]) >= float(min_cnt_val)
+                        ]
+                    trailing_vals = [
+                        float(r["metrics"][metric_id])
+                        for r in eligible_prior
+                        if metric_id in r["metrics"]
+                    ][-rule_window:]
+                    if len(trailing_vals) < rule_min_history:
+                        continue
+                    reg_evaluated = True
+                    # Historical breaches (idx < latest) are recorded here so
+                    # dashboard history preserves past regressions; the latest
+                    # commit's breaches are emitted via `evaluate_budgets`
+                    # below to avoid duplication.
+                    if idx < len(filtered) - 1:
+                        max_rel = float(rule["max_regression_vs_trailing_median"])
+                        baseline = float(statistics.median(trailing_vals))
+                        if baseline == 0.0:
+                            if val > 0.0:
+                                anomalies.append(
+                                    {
+                                        "commit_index": idx,
+                                        "sha": commits_meta[idx]["sha"],
+                                        "short_sha": commits_meta[idx]["short"],
+                                        "metric": metric_id,
+                                        "kind": "budget_breach",
+                                        "severity": "error",
+                                        "value": val,
+                                        "limit": 0.0,
+                                        "bound": "max_regression_vs_trailing_median",
+                                        "baseline": 0.0,
+                                        "max_rel_delta": max_rel,
+                                        "rel_delta": None,
+                                        "history_count": len(trailing_vals),
+                                    }
+                                )
+                        else:
+                            rel_delta = (val - baseline) / baseline
+                            if rel_delta > max_rel + 1.0e-12:
+                                anomalies.append(
+                                    {
+                                        "commit_index": idx,
+                                        "sha": commits_meta[idx]["sha"],
+                                        "short_sha": commits_meta[idx]["short"],
+                                        "metric": metric_id,
+                                        "kind": "budget_breach",
+                                        "severity": "error",
+                                        "value": val,
+                                        "limit": round(baseline * (1.0 + max_rel), 6),
+                                        "bound": "max_regression_vs_trailing_median",
+                                        "baseline": round(baseline, 6),
+                                        "max_rel_delta": max_rel,
+                                        "rel_delta": round(rel_delta, 6),
+                                        "history_count": len(trailing_vals),
+                                    }
+                                )
+                if reg_evaluated:
+                    prev_z = None
+                    continue
             history = [
                 float(x)
                 for x in series[max(segment_start, idx - window) : idx]
@@ -1847,22 +2848,26 @@ def analyze_history(
 
     latest_rec = filtered[-1]
     latest_budgets = (
-        evaluate_budgets(latest_rec, budgets_cfg) if budgets_cfg is not None else []
+        evaluate_budgets(latest_rec, budgets_cfg, history=filtered[:-1])
+        if budgets_cfg is not None
+        else []
     )
     for b in latest_budgets:
-        anomalies.append(
-            {
-                "commit_index": len(filtered) - 1,
-                "sha": latest_rec["commit"]["sha"],
-                "short_sha": latest_rec["commit"]["short_sha"],
-                "metric": b["metric"],
-                "kind": "budget_breach",
-                "severity": "error",
-                "value": b["value"],
-                "limit": b["limit"],
-                "bound": b["kind"],
-            }
-        )
+        anom: dict[str, Any] = {
+            "commit_index": len(filtered) - 1,
+            "sha": latest_rec["commit"]["sha"],
+            "short_sha": latest_rec["commit"]["short_sha"],
+            "metric": b["metric"],
+            "kind": "budget_breach",
+            "severity": "error",
+            "value": b["value"],
+            "limit": b["limit"],
+            "bound": b["kind"],
+        }
+        for extra_k in ("baseline", "rel_delta", "max_rel_delta", "history_count"):
+            if extra_k in b:
+                anom[extra_k] = b[extra_k]
+        anomalies.append(anom)
 
     latest_idx = len(filtered) - 1
     latest_anomalies = [a for a in anomalies if a["commit_index"] == latest_idx]
@@ -1958,13 +2963,23 @@ def render_summary_markdown(
         "verify.scalar.cold_no_cache_total_ms",
         "verify.scalar.cold_prebuilt_total_ms",
         "verify.scalar.warm_disk_total_ms",
+        "verify.scalar.f1_total_ms",
+        "verify.scalar.t_incr_ms",
         "theory_elab.summary.critical_path_ms",
         "theory_elab.summary.slowest_module_ms",
         "memory_rss.theory_elab.max_module_maxrss_kib",
         "artifact_size.bundled_olean.total_bytes",
         "artifact_size.bin.cargo_anneal_bytes",
         "zerocopy_proofs.suite.total_ms",
+        "zerocopy_proofs.suite.t_batch_ms_per_fn",
+        "zerocopy_proofs.suite.t_proof_ms_per_fn",
+        "zerocopy_proofs.suite.t_incr_ms",
         "zerocopy_proofs.suite.verified_units_count",
+        "zerocopy_proofs.suite.verified_functions_count",
+        "zerocopy_proofs.suite.proof_lines_count",
+        "zerocopy_proofs.suite.spec_lines_count",
+        "zerocopy_proofs.suite.proof_to_rust_ratio",
+        "zerocopy_proofs.suite.spec_to_rust_ratio",
     ]
     present_keys = [k for k in key_metrics if k in latest["metrics"]]
     if present_keys:
@@ -2065,6 +3080,12 @@ def main(argv: list[str] | None = None) -> int:
         type=Path,
         default=DEFAULT_BUDGETS_PATH,
     )
+    p_bud.add_argument(
+        "--history",
+        type=Path,
+        default=None,
+        help="Optional records.jsonl history for trailing-median regression rules",
+    )
     p_bud.add_argument("--json-out", type=Path)
 
     p_app = sub.add_parser("append", help="Idempotently append record to JSONL")
@@ -2138,12 +3159,54 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "check-budgets":
         rec = load_record(args.record)
         cfg = load_budgets(args.budgets)
-        violations = evaluate_budgets(rec, cfg)
+        prior_history: list[dict[str, Any]] | None = None
+        if args.history is not None:
+            ensure_not_symlink(args.history, "records JSONL")
+            if not args.history.is_file():
+                raise ValidationError(f"missing history file: {args.history}")
+            hist_recs = load_records_jsonl(args.history)
+            rec_key = (rec["commit"]["unix_ts"], rec["commit"]["sha"])
+            prior_history = [
+                r
+                for r in hist_recs
+                if r["environment"]["profile"] == rec["environment"]["profile"]
+                and r["commit"]["sha"] != rec["commit"]["sha"]
+                and (r["commit"]["unix_ts"], r["commit"]["sha"]) < rec_key
+            ]
+        violations, skipped = evaluate_budgets_with_diagnostics(
+            rec, cfg, history=prior_history
+        )
         if args.json_out:
             _atomic_write_text(
                 args.json_out,
-                json.dumps({"violations": violations}, indent=2) + "\n",
+                json.dumps(
+                    {
+                        "violations": violations,
+                        "skipped_regression_gates": skipped,
+                    },
+                    indent=2,
+                )
+                + "\n",
             )
+        for skip in skipped:
+            if skip["reason"] == "below_min_count":
+                print(
+                    f"regression gate skipped ({skip['metric']}): "
+                    f"{skip['count_metric']}={skip['count_value']} < "
+                    f"{skip['min_count_value']}"
+                )
+            elif skip["reason"] == "missing_min_count_metric":
+                print(
+                    f"regression gate skipped ({skip['metric']}): "
+                    f"missing {skip['count_metric']} "
+                    f"(requires >= {skip['min_count_value']})"
+                )
+            else:
+                print(
+                    f"regression gate skipped ({skip['metric']}): "
+                    f"{skip['history_count']}/{skip['min_history']} baseline "
+                    f"records ({skip['reason']})"
+                )
         if violations:
             for v in violations:
                 print(

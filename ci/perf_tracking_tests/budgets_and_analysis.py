@@ -290,6 +290,558 @@ class AppendBudgetsAndAnalysisCases:
             )
             self.assertEqual(json.loads(out_json.read_text())["violations"], [])
 
+    def test_t_proof_regression_gate_passes_le_15pct_and_fails_gt_15pct(self):
+        budgets_path = Path(__file__).resolve().parent.parent / "perf_budgets.json"
+        cfg = perf_tracking.load_budgets(budgets_path)
+
+        # Confirm NO absolute `max_value` ceiling is configured on T_proof
+        # (D2=(B): no <= 0.2 s/fn absolute gate; only 15% regression gate).
+        b_min, b_max = perf_tracking.budget_bounds_for_metric(
+            cfg, "zerocopy_proofs.suite.t_proof_ms_per_fn"
+        )
+        self.assertIsNone(b_min)
+        self.assertIsNone(b_max)
+        reg_rules = perf_tracking.regression_rules_for_metric(
+            cfg, "zerocopy_proofs.suite.t_proof_ms_per_fn"
+        )
+        self.assertEqual(len(reg_rules), 1)
+        self.assertAlmostEqual(reg_rules[0]["max_regression_vs_trailing_median"], 0.15)
+
+        # Baseline of 5 commits at 1000.0 ms/fn (5x above 0.2 s/fn — proves
+        # steady high absolute values pass when not regressing >15%).
+        def _t_proof_rec(sha_idx: int, val: float, fn_count: int = 25, cpu: str = "AMD EPYC 7763 64-Core Processor"):
+            return _make_record(
+                sha_idx=sha_idx,
+                unix_ts=1000 + sha_idx,
+                cpu_model=cpu,
+                metrics={
+                    "zerocopy_proofs.suite.t_proof_ms_per_fn": val,
+                    "zerocopy_proofs.suite.t_batch_ms_per_fn": val + 50.0,
+                    "zerocopy_proofs.suite.verified_functions_count": fn_count,
+                    "zerocopy_proofs.suite.verified_units_count": 19,
+                },
+            )
+
+        base_hist = [_t_proof_rec(i, 1000.0) for i in range(1, 6)]
+
+        # 1. Exact +15.0% delta passes evaluate_budgets and analyze_history.
+        rec_15 = _t_proof_rec(6, 1150.0)
+        self.assertEqual(
+            perf_tracking.evaluate_budgets(rec_15, cfg, history=base_hist), []
+        )
+        rep_15 = perf_tracking.analyze_history(base_hist + [rec_15], cfg)
+        self.assertEqual(rep_15["latest_budget_violations"], [])
+        self.assertEqual(
+            [
+                a
+                for a in rep_15["latest_anomalies"]
+                if a["metric"] == "zerocopy_proofs.suite.t_proof_ms_per_fn"
+            ],
+            [],
+        )
+        self.assertEqual(
+            [
+                a
+                for a in rep_15["latest_anomalies"]
+                if a["kind"] in ("confirmed_regression", "budget_breach")
+            ],
+            [],
+        )
+
+        # 2. Sustained +14.0% across two commits also passes (governed by the
+        # 15% budget gate, not generic 8% MAD).
+        recs_14 = base_hist + [_t_proof_rec(6, 1140.0), _t_proof_rec(7, 1140.0)]
+        rep_14 = perf_tracking.analyze_history(recs_14, cfg)
+        self.assertEqual(rep_14["latest_budget_violations"], [])
+        self.assertEqual(
+            [
+                a
+                for a in rep_14["latest_anomalies"]
+                if a["metric"] == "zerocopy_proofs.suite.t_proof_ms_per_fn"
+            ],
+            [],
+        )
+
+        # 3. Negative control: >15% regression (+15.5% = 1155.0 ms/fn) triggers
+        # the budget gate in evaluate_budgets, analyze_history, CLI analyze
+        # --fail-on-regression, and CLI check-budgets --history.
+        rec_reg = _t_proof_rec(6, 1155.0)
+        violations = perf_tracking.evaluate_budgets(rec_reg, cfg, history=base_hist)
+        self.assertEqual(len(violations), 1)
+        self.assertEqual(
+            violations[0]["metric"], "zerocopy_proofs.suite.t_proof_ms_per_fn"
+        )
+        self.assertEqual(violations[0]["kind"], "max_regression_vs_trailing_median")
+        self.assertAlmostEqual(violations[0]["baseline"], 1000.0)
+        self.assertAlmostEqual(violations[0]["rel_delta"], 0.155, places=4)
+
+        rep_reg = perf_tracking.analyze_history(base_hist + [rec_reg], cfg)
+        self.assertEqual(len(rep_reg["latest_budget_violations"]), 1)
+        self.assertTrue(
+            any(
+                a["kind"] == "budget_breach"
+                and a["metric"] == "zerocopy_proofs.suite.t_proof_ms_per_fn"
+                for a in rep_reg["latest_anomalies"]
+            )
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            jsonl_ok = root / "ok.jsonl"
+            for r in base_hist + [rec_15]:
+                perf_tracking.append_record(jsonl_ok, r)
+            self.assertEqual(
+                perf_tracking.main(
+                    [
+                        "analyze",
+                        str(jsonl_ok),
+                        "--budgets",
+                        str(budgets_path),
+                        "--json-out",
+                        str(root / "ok_report.json"),
+                        "--fail-on-regression",
+                    ]
+                ),
+                0,
+            )
+            rec_15_path = root / "rec15.json"
+            rec_15_path.write_text(json.dumps(rec_15), encoding="utf-8")
+            self.assertEqual(
+                perf_tracking.main(
+                    [
+                        "check-budgets",
+                        str(rec_15_path),
+                        "--budgets",
+                        str(budgets_path),
+                        "--history",
+                        str(jsonl_ok),
+                        "--json-out",
+                        str(root / "ok_budgets.json"),
+                    ]
+                ),
+                0,
+            )
+
+            jsonl_bad = root / "bad.jsonl"
+            for r in base_hist + [rec_reg]:
+                perf_tracking.append_record(jsonl_bad, r)
+            self.assertEqual(
+                perf_tracking.main(
+                    [
+                        "analyze",
+                        str(jsonl_bad),
+                        "--budgets",
+                        str(budgets_path),
+                        "--json-out",
+                        str(root / "bad_report.json"),
+                        "--fail-on-regression",
+                    ]
+                ),
+                1,
+            )
+            rec_reg_path = root / "recreg.json"
+            rec_reg_path.write_text(json.dumps(rec_reg), encoding="utf-8")
+            self.assertEqual(
+                perf_tracking.main(
+                    [
+                        "check-budgets",
+                        str(rec_reg_path),
+                        "--budgets",
+                        str(budgets_path),
+                        "--history",
+                        str(jsonl_bad),
+                        "--json-out",
+                        str(root / "bad_budgets.json"),
+                    ]
+                ),
+                1,
+            )
+
+        # 4. Batch below minimum 20-function floor skips the Tier A budget gate
+        # with an explicit skip diagnostic, while Tier B MAD still flags a
+        # sustained small-batch regression in `analyze_history`.
+        rec_small_batch = _t_proof_rec(6, 2000.0, fn_count=5)
+        v_small, skipped_small = perf_tracking.evaluate_budgets_with_diagnostics(
+            rec_small_batch, cfg, history=base_hist
+        )
+        self.assertEqual(v_small, [])
+        self.assertEqual(len(skipped_small), 1)
+        self.assertEqual(skipped_small[0]["reason"], "below_min_count")
+
+        small_hist = [_t_proof_rec(i, 1000.0, fn_count=5) for i in range(1, 6)]
+        small_hist.append(_t_proof_rec(6, 3000.0, fn_count=5))
+        rep_small = perf_tracking.analyze_history(small_hist, cfg)
+        self.assertEqual(rep_small["latest_budget_violations"], [])
+        self.assertTrue(
+            any(
+                a["kind"] == "confirmed_regression"
+                and a["metric"] == "zerocopy_proofs.suite.t_proof_ms_per_fn"
+                for a in rep_small["latest_anomalies"]
+            )
+        )
+
+        # Historical >15% T_proof regressions remain visible in `anomalies`
+        # even after a later healthy commit lands.
+        hist_with_past_breach = base_hist + [
+            _t_proof_rec(6, 1250.0),
+            _t_proof_rec(7, 1000.0),
+        ]
+        rep_past = perf_tracking.analyze_history(hist_with_past_breach, cfg)
+        self.assertEqual(rep_past["latest_budget_violations"], [])
+        self.assertEqual(
+            [
+                (a["commit_index"], a["kind"])
+                for a in rep_past["anomalies"]
+                if a["metric"] == "zerocopy_proofs.suite.t_proof_ms_per_fn"
+            ],
+            [(5, "budget_breach")],
+        )
+
+        # 5. Interleaved CPU SKUs (hosted-runner alternation) still collect the
+        # trailing same-SKU baseline (filter, not contiguous break) so the 15%
+        # gate remains active on AMD commits while skipping on unseen SKUs.
+        interleaved_hist = []
+        for idx in range(1, 11):
+            if idx % 2 == 1:
+                interleaved_hist.append(
+                    _t_proof_rec(idx, 1000.0, cpu="AMD EPYC 7763 64-Core Processor")
+                )
+            else:
+                interleaved_hist.append(
+                    _t_proof_rec(idx, 2000.0, cpu="Intel Xeon 8370C")
+                )
+        rec_amd_ok = _t_proof_rec(11, 1150.0, cpu="AMD EPYC 7763 64-Core Processor")
+        self.assertEqual(
+            perf_tracking.evaluate_budgets(rec_amd_ok, cfg, history=interleaved_hist),
+            [],
+        )
+        rec_amd_bad = _t_proof_rec(11, 1160.0, cpu="AMD EPYC 7763 64-Core Processor")
+        v_interleaved = perf_tracking.evaluate_budgets(
+            rec_amd_bad, cfg, history=interleaved_hist
+        )
+        self.assertEqual(len(v_interleaved), 1)
+        self.assertAlmostEqual(v_interleaved[0]["baseline"], 1000.0)
+        self.assertEqual(v_interleaved[0]["history_count"], 5)
+
+        # Unseen CPU SKU has 0/5 same-SKU predecessors -> explicit skip.
+        rec_new_sku = _t_proof_rec(11, 2000.0, cpu="ARM Neoverse N2")
+        v_sku, skipped_sku = perf_tracking.evaluate_budgets_with_diagnostics(
+            rec_new_sku, cfg, history=interleaved_hist
+        )
+        self.assertEqual(v_sku, [])
+        self.assertEqual(len(skipped_sku), 1)
+        self.assertEqual(skipped_sku[0]["reason"], "insufficient_history")
+        self.assertEqual(skipped_sku[0]["history_count"], 0)
+        self.assertEqual(skipped_sku[0]["min_history"], 5)
+
+        # 6. Passing a nonexistent `--history` file fails closed.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            rec_p = root / "rec.json"
+            rec_p.write_text(json.dumps(rec_15), encoding="utf-8")
+            with self.assertRaises(perf_tracking.ValidationError):
+                perf_tracking.main(
+                    [
+                        "check-budgets",
+                        str(rec_p),
+                        "--budgets",
+                        str(budgets_path),
+                        "--history",
+                        str(root / "does-not-exist.jsonl"),
+                    ]
+                )
+
+    def test_lean_rust_line_counts_ratios_and_audit_timing_extract(self):
+        lean_src = (
+            "-- full line comment\n"
+            "\n"
+            "/- outer /- nested -/ block -/\n"
+            "module\n"
+            "/- multiline\n"
+            "   block comment -/\n"
+            "theorem t : True := trivial -- inline\n"
+            'def s : String := "-- inside string"\n'
+            'def s2 : String := "/- inside string -/"\n'
+            "def q : Char := '\"'\n"
+            "-- comment after char quote literal\n"
+            "-- second comment after char quote literal\n"
+            "def q2 : Char := '\\\"'\n"
+            "-- comment after escaped char quote literal\n"
+            'def rs : String := r#"odd " quote -- inside raw"#\n'
+            "-- comment after raw string\n"
+        )
+        self.assertEqual(perf_tracking.count_lean_code_lines(lean_src), 7)
+
+        rust_src = (
+            "// comment\n"
+            "/* nested /* block */ comment */\n"
+            "\n"
+            "pub fn f<'a>(s: &'a str) -> char {\n"
+            '    let a = "// not comment";\n'
+            '    let b = r#"/* also not comment */"#;\n'
+            '    let c = br#"/* raw byte string */"#;\n'
+            "    let q = '\"';\n"
+            "    // comment after char quote literal\n"
+            "    // second comment after char quote literal\n"
+            "    let bq = b'\"';\n"
+            "    // comment after byte-char quote literal\n"
+            "    q\n"
+            "} // trailing\n"
+        )
+        self.assertEqual(perf_tracking.count_rust_code_lines(rust_src), 8)
+
+        p_ratio, s_ratio = perf_tracking.compute_proof_ratios(
+            authored_proof_lines=15,
+            spec_lines=10,
+            verified_rust_lines=10,
+        )
+        self.assertEqual(p_ratio, 1.5)
+        self.assertEqual(s_ratio, 1.0)
+        with self.assertRaises(perf_tracking.ValidationError):
+            perf_tracking.compute_proof_ratios(
+                authored_proof_lines=10, spec_lines=5, verified_rust_lines=0
+            )
+        with self.assertRaises(perf_tracking.ValidationError):
+            perf_tracking.compute_proof_ratios(
+                authored_proof_lines=True, spec_lines=5, verified_rust_lines=10
+            )
+
+        extracted = perf_tracking.extract_audit_timing_ms(
+            {
+                "audit": {
+                    "timingMs": {
+                        "conRon": 100,
+                        "exportExpected": 200.5,
+                        "exportProof": 300,
+                        "initPrimitives": 50,
+                        "nanoda": 12.5,
+                        "paranoidQuorum": 0,
+                        "rustCompare": 25,
+                        "sysrootPins": 75,
+                        "targetConsts": 150,
+                        "total": 913,
+                    }
+                }
+            }
+        )
+        self.assertEqual(
+            extracted,
+            {
+                "con_ron": 100.0,
+                "export_expected": 200.5,
+                "export_proof": 300.0,
+                "init_primitives": 50.0,
+                "nanoda": 12.5,
+                "paranoid_quorum": 0.0,
+                "rust_compare": 25.0,
+                "sysroot_pins": 75.0,
+                "target_consts": 150.0,
+                "total": 913.0,
+            },
+        )
+        with self.assertRaises(perf_tracking.ValidationError):
+            perf_tracking.extract_audit_timing_ms({"audit": {"timingMs": {"conRon": -1}}})
+        with self.assertRaises(perf_tracking.ValidationError):
+            perf_tracking.extract_audit_timing_ms({"audit": {"timingMs": {"conRon": True}}})
+
+        # Verify pre-existing `*_proof_audit_ms` metrics are NOT misclassified
+        # by the `*_audit_<subphase>_ms` branch, while genuine NDJSON sub-timing
+        # metrics map cleanly to `verify.scalar.audit_<subphase>`.
+        pa_desc = perf_tracking.describe_metric(
+            "verify.scalar.cold_prebuilt_proof_audit_ms"
+        )
+        self.assertEqual(pa_desc["group"], "verify.scalar.proof_audit")
+        self.assertEqual(pa_desc["label"], "scalar verify (cold prebuilt, proof audit)")
+        sub_desc = perf_tracking.describe_metric(
+            "verify.scalar.cold_prebuilt_audit_con_ron_ms"
+        )
+        self.assertEqual(sub_desc["group"], "verify.scalar.audit_con_ron")
+        self.assertEqual(
+            sub_desc["label"], "scalar verify (cold prebuilt, audit con ron)"
+        )
+
+        # Verify descriptor semantics for new Phase 0 metrics: suite-level line
+        # counts and spec ratios are informational (never gated), while per-unit
+        # proof lines and proof-to-Rust ratios remain lower_is_better.
+        self.assertEqual(
+            perf_tracking.describe_metric("zerocopy_proofs.suite.t_proof_ms_per_fn")["unit"],
+            "ms/fn",
+        )
+        self.assertEqual(
+            perf_tracking.describe_metric("zerocopy_proofs.suite.t_batch_ms_per_fn")["unit"],
+            "ms/fn",
+        )
+        self.assertEqual(
+            perf_tracking.describe_metric("verify.scalar.f1_total_ms")["unit"],
+            "ms",
+        )
+        self.assertEqual(
+            perf_tracking.describe_metric("zerocopy_proofs.suite.t_incr_ms")["unit"],
+            "ms",
+        )
+        self.assertEqual(
+            perf_tracking.describe_metric("zerocopy_proofs.suite.proof_lines_count")[
+                "direction"
+            ],
+            "informational",
+        )
+        self.assertEqual(
+            perf_tracking.describe_metric("zerocopy_proofs.suite.spec_lines_count")[
+                "direction"
+            ],
+            "informational",
+        )
+        self.assertEqual(
+            perf_tracking.describe_metric("zerocopy_proofs.01_demo.proof_lines_count")[
+                "direction"
+            ],
+            "lower_is_better",
+        )
+        self.assertEqual(
+            perf_tracking.describe_metric("zerocopy_proofs.suite.proof_to_rust_ratio")["direction"],
+            "lower_is_better",
+        )
+        self.assertEqual(
+            perf_tracking.describe_metric("zerocopy_proofs.suite.spec_to_rust_ratio")["direction"],
+            "informational",
+        )
+        self.assertEqual(
+            perf_tracking.describe_metric("verify.scalar.spec_to_rust_ratio")["direction"],
+            "informational",
+        )
+
+    def test_min_count_metric_fails_closed_when_missing_and_validates_category(self):
+        # load_budgets rejects unknown category in min_count_metric.
+        bad_cfg = {
+            "schema": perf_tracking.BUDGETS_SCHEMA,
+            "rolling": {"window": 20, "min_history": 3, "sigma": 3.0},
+            "budgets": [
+                {
+                    "metric": "zerocopy_proofs.suite.t_proof_ms_per_fn",
+                    "max_regression_vs_trailing_median": 0.15,
+                    "min_history": 1,
+                    "min_count_metric": "unknown_cat.suite.verified_functions_count",
+                    "min_count_value": 20,
+                }
+            ],
+        }
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td) / "budgets.json"
+            p.write_text(json.dumps(bad_cfg), encoding="utf-8")
+            with self.assertRaises(perf_tracking.ValidationError):
+                perf_tracking.load_budgets(p)
+
+        cfg = {
+            "schema": perf_tracking.BUDGETS_SCHEMA,
+            "rolling": {"window": 20, "min_history": 2, "sigma": 3.0},
+            "budgets": [
+                {
+                    "metric": "zerocopy_proofs.suite.t_proof_ms_per_fn",
+                    "max_regression_vs_trailing_median": 0.15,
+                    "min_history": 2,
+                    "min_count_metric": "zerocopy_proofs.suite.verified_functions_count",
+                    "min_count_value": 20,
+                }
+            ],
+        }
+        hist = [
+            _make_record(
+                sha_idx=i,
+                unix_ts=1700000000 + i * 60,
+                metrics={
+                    "zerocopy_proofs.suite.t_proof_ms_per_fn": 500.0,
+                    "zerocopy_proofs.suite.verified_functions_count": 25.0,
+                },
+            )
+            for i in range(1, 3)
+        ]
+        # Current record missing min_count_metric must skip (fail closed) rather
+        # than triggering a regression violation.
+        uncounted_curr = _make_record(
+            sha_idx=3,
+            unix_ts=1700001000,
+            metrics={"zerocopy_proofs.suite.t_proof_ms_per_fn": 900.0},
+        )
+        viols, skipped = perf_tracking.evaluate_budgets_with_diagnostics(
+            uncounted_curr, cfg, history=hist
+        )
+        self.assertEqual(viols, [])
+        self.assertEqual(len(skipped), 1)
+        self.assertEqual(skipped[0]["reason"], "missing_min_count_metric")
+        # analyze_history must agree (no budget_breach anomaly).
+        anoms = perf_tracking.analyze_history(hist + [uncounted_curr], budgets_cfg=cfg)[
+            "anomalies"
+        ]
+        self.assertFalse(any(a.get("kind") == "budget_breach" for a in anoms))
+        # CLI `check-budgets --history` must print skip diagnostic and exit 0
+        # instead of crashing on missing_min_count_metric.
+        with tempfile.TemporaryDirectory() as td:
+            td_p = Path(td)
+            rec_p = td_p / "rec.json"
+            cfg_p = td_p / "budgets.json"
+            hist_p = td_p / "records.jsonl"
+            rec_p.write_text(json.dumps(uncounted_curr), encoding="utf-8")
+            cfg_p.write_text(json.dumps(cfg), encoding="utf-8")
+            hist_p.write_text(
+                "\n".join(json.dumps(r) for r in hist) + "\n", encoding="utf-8"
+            )
+            rc = perf_tracking.main(
+                [
+                    "check-budgets",
+                    str(rec_p),
+                    "--budgets",
+                    str(cfg_p),
+                    "--history",
+                    str(hist_p),
+                ]
+            )
+            self.assertEqual(rc, 0)
+
+        # Positive control: when verified_functions_count >= 20 is present,
+        # analyze_history DOES emit a `budget_breach` anomaly for the +80% jump.
+        counted_breach = _make_record(
+            sha_idx=5,
+            unix_ts=1700001000,
+            metrics={
+                "zerocopy_proofs.suite.t_proof_ms_per_fn": 900.0,
+                "zerocopy_proofs.suite.verified_functions_count": 25.0,
+            },
+        )
+        anoms_pos = perf_tracking.analyze_history(
+            hist + [counted_breach], budgets_cfg=cfg
+        )["anomalies"]
+        self.assertTrue(any(a.get("kind") == "budget_breach" for a in anoms_pos))
+
+        # Historical records missing min_count_metric must be excluded from the
+        # trailing baseline (reducing eligible history below min_history=2).
+        hist_with_uncounted = [
+            hist[0],
+            _make_record(
+                sha_idx=9,
+                unix_ts=1700000200,
+                metrics={"zerocopy_proofs.suite.t_proof_ms_per_fn": 500.0},
+            ),
+        ]
+        counted_curr = _make_record(
+            sha_idx=4,
+            unix_ts=1700001000,
+            metrics={
+                "zerocopy_proofs.suite.t_proof_ms_per_fn": 900.0,
+                "zerocopy_proofs.suite.verified_functions_count": 25.0,
+            },
+        )
+        viols2, skipped2 = perf_tracking.evaluate_budgets_with_diagnostics(
+            counted_curr, cfg, history=hist_with_uncounted
+        )
+        self.assertEqual(viols2, [])
+        self.assertEqual(len(skipped2), 1)
+        self.assertEqual(skipped2[0]["reason"], "insufficient_history")
+        self.assertEqual(skipped2[0]["history_count"], 1)
+        anoms2 = perf_tracking.analyze_history(
+            hist_with_uncounted + [counted_curr], budgets_cfg=cfg
+        )["anomalies"]
+        self.assertFalse(any(a.get("kind") == "budget_breach" for a in anoms2))
+
 
 def rep_step_hw(recs: list[dict]) -> list[dict]:
     return perf_tracking.analyze_history(recs)["anomalies"]

@@ -263,6 +263,49 @@ class RenderPerfDashboardTests(unittest.TestCase):
             data = json.loads((anneal_out / "data.json").read_text(encoding="utf-8"))
             self.assertEqual(data["schema"], render_perf_dashboard.DASHBOARD_SCHEMA)
 
+    def test_phase0_metrics_and_t_proof_regression_metadata(self):
+        budgets = perf_tracking.load_budgets(
+            Path(__file__).resolve().parent / "perf_budgets.json"
+        )
+        recs = [
+            _record(
+                i,
+                1000 + i * 60,
+                metrics={
+                    "verify.scalar.f1_total_ms": 15000.0,
+                    "verify.scalar.t_incr_ms": 14800.0,
+                    "zerocopy_proofs.suite.t_batch_ms_per_fn": 1200.0,
+                    "zerocopy_proofs.suite.t_proof_ms_per_fn": (
+                        1000.0 if i < 6 else 1200.0
+                    ),
+                    "zerocopy_proofs.suite.t_incr_ms": 22000.0,
+                    "zerocopy_proofs.suite.verified_functions_count": 25,
+                    "zerocopy_proofs.suite.verified_units_count": 19,
+                    "zerocopy_proofs.suite.audit_con_ron_ms": 4000.0,
+                    "zerocopy_proofs.suite.proof_to_rust_ratio": 3.1,
+                    "zerocopy_proofs.suite.spec_to_rust_ratio": 0.9,
+                },
+            )
+            for i in range(1, 7)
+        ]
+        bundle = render_perf_dashboard.build_dashboard_bundle(recs, budgets)
+        t_proof_meta = bundle["metrics"]["zerocopy_proofs.suite.t_proof_ms_per_fn"]
+        self.assertEqual(t_proof_meta["unit"], "ms/fn")
+        self.assertNotIn("budget_max", t_proof_meta)
+        self.assertAlmostEqual(
+            t_proof_meta["budget_max_regression_vs_trailing_median"], 0.15
+        )
+        self.assertTrue(
+            any(
+                a["kind"] == "budget_breach"
+                and a["metric"] == "zerocopy_proofs.suite.t_proof_ms_per_fn"
+                for a in bundle["anomalies"]
+            )
+        )
+        html = render_perf_dashboard.render_html(bundle)
+        self.assertIn('if (unit === "ms/fn")', html)
+        self.assertIn('if (unit === "x")', html)
+
 
 if __name__ == "__main__":
     unittest.main()

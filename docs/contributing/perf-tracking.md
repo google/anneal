@@ -147,7 +147,7 @@ Every scalar measurement is identified by a dot-separated ASCII key
 | `label` | `str` | Human-readable metric title displayed in charts and tables. |
 | `category` | `str` | One of `"verify"`, `"theory_elab"`, `"memory_rss"`, `"artifact_size"`, `"zerocopy_proofs"`, `"differential_oracle"`. |
 | `group` | `str` | Logical comparison group (for example, `"verify.scalar.total"` groups cold, prebuilt, and warm `scalar` verification times for single-click multi-series overlay). |
-| `unit` | `str` | One of `"ms"`, `"KiB"`, `"B"`, `"count"`, `"%"`. |
+| `unit` | `str` | One of `"ms"`, `"ms/fn"`, `"KiB"`, `"B"`, `"count"`, `"%"`, `"x"`. |
 | `direction` | `str` | `"lower_is_better"` (latencies, RSS, byte sizes), `"higher_is_better"` (verified item counts), or `"informational"`. |
 | `deterministic` | `bool` | `true` for zero-variance structural metrics (`.olean*` bytes, binary sizes, counts); `false` for wall-clock timings and sampled RSS. |
 
@@ -273,11 +273,11 @@ compiles `anneal/records.jsonl` into a dense columnar structure:
 
 | Category | Metric ID Pattern | Source & Collection Method | Variance Class |
 | :--- | :--- | :--- | :--- |
-| **`verify` (CLI End-to-End & Phases)** | `verify.scalar.{cold_no_cache,cold_prebuilt,warm_disk}_{total,capture,proof_audit}_ms` | Runs `cargo-anneal verify` on `trusted/cargo-anneal/tests/fixtures/scalar`: (1) `--no-cache`, (2) fresh empty `$XDG_CACHE_HOME` with prebuilt archive (`--no-rebuild-bundled`, when `share/anneal/prebuilt/manifest.json` exists), and (3) warm `$XDG_CACHE_HOME` (`--no-rebuild-bundled` without `share/anneal/prebuilt`), extracting Receipt v3 `timing_ms.{total,capture,proof_and_audit}` across $k$ repeats (median). | Sampled (`CV ~3–8%`) |
+| **`verify` (CLI End-to-End & Phases)** | `verify.scalar.{cold_no_cache,cold_prebuilt,warm_disk}_{total,capture,proof_audit}_ms`, `verify.scalar.{f1_total,t_incr}_ms`, `verify.scalar.<mode>_audit_<subphase>_ms`, `verify.scalar.{proof,spec,rust}_lines_count`, `verify.scalar.{proof,spec}_to_rust_ratio` | Runs `cargo-anneal verify` on `trusted/cargo-anneal/tests/fixtures/scalar`: (1) `--no-cache`, (2) fresh empty `$XDG_CACHE_HOME` with prebuilt archive (`--no-rebuild-bundled`, when `share/anneal/prebuilt/manifest.json` exists), and (3) warm `$XDG_CACHE_HOME` (`--no-rebuild-bundled` without `share/anneal/prebuilt`), extracting Receipt v3 `timing_ms.{total,capture,proof_and_audit}` and all 10 `audit.timingMs` fields (`conRon`, `exportExpected`, `exportProof`, `initPrimitives`, `nanoda`, `paranoidQuorum`, `rustCompare`, `sysrootPins`, `targetConsts`, `total`) across $k$ repeats (median), recording 1-function floor `F_1` (`f1_total_ms`, capture included) and warm incremental time `T_incr` (`t_incr_ms`), plus authored proof/spec/Rust code lines and proof-to-Rust ratios. | Sampled (`CV ~3–8%`) + Deterministic (`count`/`x`) |
 | **`theory_elab` (Cold Per-Module `lean -j1`)** | `theory_elab.<mod_slug>.cold_j1_ms` & `theory_elab.summary.{critical_path_ms,total_cpu_ms,slowest_module_ms}` | Compiles bundled `Trusted.*`, `Anneal.*` (`theory/bundle-manifest.json`), and `TrustedBoundary.lean` in topological order under `lean -j1 -t0 -DElab.async=false -Ddebug.skipKernelTC=false` (plus `-DwarningAsError=true` for `Anneal.*`). | Sampled (`CV ~2–6%`) |
 | **`memory_rss` (Isolated Peak RSS)** | `memory_rss.<target>.maxrss_kib` | Captures per-child peak RSS (`KiB`) via fresh-`exec` `/usr/bin/time` wrapper across `cargo-anneal verify`, `TrustedBoundary.lean`, and every cold `lean -j1` module compile, plus `memory_rss.theory_elab.max_module_maxrss_kib`. | Low-noise (`CV < 2%`) |
 | **`artifact_size` (Deterministic Footprints)** | `artifact_size.bundled_olean.{public,private,server,total}_bytes`, `artifact_size.module.<mod_slug>.{olean,olean_server,olean_private}_bytes`, `artifact_size.bin.{cargo_anneal,anneal_rustc_capture,anneal_audit}_bytes`, `artifact_size.archive.omnibus_tar_zst_bytes` | Exact `st_size` byte counts of compiled `.olean` / `.olean.server` / `.olean.private` artifacts, release Rust binaries, and (when built) the packaged `.tar.zst` toolchain archive. | Deterministic (`CV = 0%`) |
-| **`zerocopy_proofs` (First-Customer Suite)** | `zerocopy_proofs.<unit>.{total,capture,proof_audit}_ms`, `zerocopy_proofs.suite.{total_ms,verified_units_count}` | Invokes `cargo-anneal verify` across `zerocopy/proofs/*` with warm/prebuilt `.olean` cache against unmodified `zerocopy/src/`. | Sampled (`ms`) + Deterministic (`count`) |
+| **`zerocopy_proofs` (First-Customer Suite)** | `zerocopy_proofs.<unit>.{total,capture,proof_audit}_ms`, `zerocopy_proofs.<unit>.audit_<subphase>_ms`, `zerocopy_proofs.<unit>.{verified_functions,proof_lines,spec_lines}_count`, `zerocopy_proofs.suite.{total,capture,proof_audit,t_incr}_ms`, `zerocopy_proofs.suite.{t_batch,t_proof}_ms_per_fn`, `zerocopy_proofs.suite.audit_<subphase>_ms`, `zerocopy_proofs.suite.{verified_units,verified_functions,proof_lines,spec_lines}_count`; schema- and helper-supported (not yet populated by CI `collect`): `zerocopy_proofs.{suite,<unit>}.{proof,spec}_to_rust_ratio` | Invokes `cargo-anneal verify` across `zerocopy/proofs/*` with warm/prebuilt `.olean` cache against unmodified `zerocopy/src/`. Records amortized per-function wall time with capture included (`T_batch = sum(unit.total_ms) / verified_functions_count`) and capture excluded (`T_proof = sum(unit.proof_audit_ms) / verified_functions_count`), warm incremental 1-unit time (`T_incr`), per-unit and suite NDJSON comparator sub-timings from `receipt.audit.timingMs`, and non-blank non-comment Lean line counts (`Proof*` authored vs. `Spec*`; suite totals are `informational`). Proof-to-Rust ratio `R = authored_proof_lines / verified_rust_lines` (excluding CI-regenerated byte-for-byte generated proof files via `generated_paths`) and `spec_to_rust_ratio = spec_lines / verified_rust_lines` (marked `informational`, never gated) are supported in schema, dashboard, and helpers (`compute_proof_ratios`, `count_unit_lean_lines`, optional `collect_zerocopy_proofs` arguments) and are not yet populated by CI `collect` because verification receipts do not yet emit per-function Rust line spans. | Sampled (`ms`, `ms/fn`) + Deterministic (`count`, `x`) |
 | **`differential_oracle` (MIR Differential & Mutant Counts)** | `differential_oracle.litmus.{compared,pass_agreed,ub_agreed,conservative_unsupported,kernel_checked_pass,kernel_checked_ub,unsound_missed_fault,value_mismatch,unexpected_conservative,leg_divergence}_count`, `differential_oracle.mutants.killed_pct`, `differential_oracle.red_flags.passed_count`, `differential_oracle.fuzz.{total_cases,bi_fault_equiv,ub_probes_agreed,conservative_over_approx,spurious_lean_ub,admitted_authority_ub,unsound_accept,authority_disagreement,admitted_cases,move_reinit_exercised}_count` | Schema- and renderer-supported (`RENDER_ONLY_CATEGORIES`) for `ci/check_mir_differential.py --perf-record-out` (`anneal-diff run --json --self-check-oracle` plus `anneal-diff fuzz --json` unless `--no-fuzz` is set) across Profile v1 litmus, AST mutants, and deterministic `SplitMix64` fuzzing; not yet collected by `anneal-perf.yml` (`ci-core` `anneal-ws-test` runs `check_mir_differential.py` as a correctness gate without artifact upload). | Deterministic (`CV = 0%`) |
 
 ### 4.2 Linux `exec_mm_put_old` `ru_maxrss` Isolation Rule
@@ -320,8 +320,18 @@ accurate memory telemetry down to small verifier tools.
     cold `lean -j1 <= 75,000 ms` below `installed_smoke`'s `120 s` child
     timeout).
 - **Monotone Ratchet Floors (`min_value`):**
-  - `zerocopy_proofs.suite.verified_units_count >= 4` (non-backsliding
+  - `zerocopy_proofs.suite.verified_units_count >= 5` (non-backsliding
     first-customer coverage).
+- **Trailing-Median Regression Gates (`max_regression_vs_trailing_median`):**
+  - `zerocopy_proofs.suite.t_proof_ms_per_fn`: fails only when the amortized
+    capture-excluded per-function verification time (`T_proof`) over a batch of
+    `>= 20` verified functions regresses by strictly more than `+15%` against
+    the trailing 25-commit same-SKU median (filtered by `cpu_model` across
+    interleaved hosted-runner SKUs; minimum 5 baseline commits). Skipped gates
+    emit explicit diagnostics (`skipped_regression_gates`), and passing a
+    missing `--history` file fails closed. No absolute per-function ceiling is
+    imposed; `T_batch`, `F_1`, `T_incr`, per-phase NDJSON sub-timings, and
+    proof/spec line ratios are tracked as trends without budget ceilings.
 
 ### 5.2 Tier B — Rolling `Median / MAD` Continuous Time-Series Detector
 
@@ -329,7 +339,14 @@ Over historical `anneal/records.jsonl` commits matching the same
 `environment.profile`, `perf_tracking.py analyze` evaluates each
 `lower_is_better` metric $x_t$ against its trailing baseline window
 $W_t = (x_{t-W}, \dots, x_{t-1})$ (default $W = 25$ non-null commits, minimum
-`5` commits):
+`5` commits). When a metric is governed by a Tier A
+`max_regression_vs_trailing_median` rule whose minimum history and
+`min_count_metric` preconditions are met for that commit, the Tier A
+trailing-median rule supersedes Tier B MAD detection for that commit (so
+changes within the configured Tier A margin, such as `<= +15%` on `T_proof`, do
+not raise Tier B MAD alerts); whenever the Tier A rule is skipped (for example
+below `min_count_value` or with insufficient history), Tier B MAD detection
+remains active:
 
 1. **Deterministic Metrics (`deterministic == true`):**
    - Baseline noise is zero. Any single-commit jump
@@ -430,9 +447,18 @@ zero npm build steps and zero external runtime URLs:
   5-attempt `git fetch origin benchmark-data` + idempotent replay + `git push`
   compare-and-swap loop, plus a Markdown table and anomaly report written to
   `$GITHUB_STEP_SUMMARY`—so budget breaches remain visible in red on
-  `dashboard/anneal/`. A final `Check performance budgets` step (with no
-  `GH_TOKEN`) then runs `perf_tracking.py check-budgets` and fails CI if any
-  Tier A budget is violated.
+  `dashboard/anneal/`—and copies the updated `records.jsonl` to `HISTORY_PATH`
+  inside `$RUNNER_TEMP`. A final `Check performance budgets` step (with no
+  `GH_TOKEN`) runs `perf_tracking.py check-budgets --history "$HISTORY_PATH"`
+  and fails CI if any Tier A ceiling/floor or trailing-median regression gate
+  is violated. Because standalone `google/anneal` does not check in
+  `zerocopy/proofs/`, the `Collect and validate performance metrics` step
+  currently aborts on the missing `zerocopy/proofs/` directory in standalone
+  `anneal-perf.yml` runs (before `Publish telemetry and dashboard` and
+  `Check performance budgets` run); Tier A ceilings and the `T_proof`
+  trailing-median gate execute once the workflow runs against a checkout
+  containing `zerocopy/proofs/` (or is pointed at one via `--repo-root` /
+  `--categories`).
 - **GitHub Pages Redeployment (`.github/workflows/docs.yml`):** `docs.yml`
   listens on `workflow_run` (`completed`, `branches: [main]`) for
   `Anneal Performance Tracking` in addition to `CI (Trusted)`. When triggered

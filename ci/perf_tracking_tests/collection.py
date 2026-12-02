@@ -54,6 +54,37 @@ class MockCollectionCases:
             self.assertEqual(m["verify.scalar.cold_no_cache_total_ms"], 140.0)
             self.assertEqual(m["verify.scalar.cold_prebuilt_total_ms"], 55.0)
             self.assertEqual(m["verify.scalar.warm_disk_total_ms"], 55.0)
+            self.assertEqual(m["verify.scalar.f1_total_ms"], 55.0)
+            self.assertEqual(m["verify.scalar.t_incr_ms"], 55.0)
+            self.assertEqual(m["verify.scalar.cold_prebuilt_audit_con_ron_ms"], 11.5)
+            self.assertEqual(
+                m["verify.scalar.cold_prebuilt_audit_export_expected_ms"], 7.0
+            )
+            self.assertEqual(
+                m["verify.scalar.cold_prebuilt_audit_export_proof_ms"], 9.25
+            )
+            self.assertEqual(
+                m["verify.scalar.cold_prebuilt_audit_init_primitives_ms"], 4.0
+            )
+            self.assertEqual(m["verify.scalar.cold_prebuilt_audit_nanoda_ms"], 1.25)
+            self.assertEqual(
+                m["verify.scalar.cold_prebuilt_audit_paranoid_quorum_ms"], 0.0
+            )
+            self.assertEqual(
+                m["verify.scalar.cold_prebuilt_audit_rust_compare_ms"], 2.5
+            )
+            self.assertEqual(
+                m["verify.scalar.cold_prebuilt_audit_sysroot_pins_ms"], 3.0
+            )
+            self.assertEqual(
+                m["verify.scalar.cold_prebuilt_audit_target_consts_ms"], 5.75
+            )
+            self.assertEqual(m["verify.scalar.cold_prebuilt_audit_total_ms"], 44.25)
+            self.assertEqual(m["verify.scalar.proof_lines_count"], 1)
+            self.assertEqual(m["verify.scalar.spec_lines_count"], 1)
+            self.assertEqual(m["verify.scalar.rust_lines_count"], 3)
+            self.assertAlmostEqual(m["verify.scalar.proof_to_rust_ratio"], 0.3333)
+            self.assertAlmostEqual(m["verify.scalar.spec_to_rust_ratio"], 0.3333)
             self.assertIn("theory_elab.trusted_mirast.cold_j1_ms", m)
             self.assertIn("theory_elab.anneal_mirwp.cold_j1_ms", m)
             self.assertIn("theory_elab.trustedboundary.cold_j1_ms", m)
@@ -64,7 +95,31 @@ class MockCollectionCases:
                 len(b"zstd-archive-payload"),
             )
             self.assertEqual(m["zerocopy_proofs.suite.verified_units_count"], 1)
+            self.assertEqual(m["zerocopy_proofs.suite.verified_functions_count"], 1)
             self.assertEqual(m["zerocopy_proofs.01_demo.total_ms"], 55.0)
+            self.assertEqual(m["zerocopy_proofs.01_demo.verified_functions_count"], 1)
+            self.assertEqual(m["zerocopy_proofs.suite.t_batch_ms_per_fn"], 55.0)
+            self.assertEqual(m["zerocopy_proofs.suite.t_proof_ms_per_fn"], 40.0)
+            self.assertEqual(m["zerocopy_proofs.suite.t_incr_ms"], 55.0)
+            self.assertEqual(m["zerocopy_proofs.01_demo.audit_con_ron_ms"], 11.5)
+            self.assertEqual(m["zerocopy_proofs.01_demo.audit_export_expected_ms"], 7.0)
+            self.assertEqual(m["zerocopy_proofs.01_demo.audit_export_proof_ms"], 9.25)
+            self.assertEqual(m["zerocopy_proofs.01_demo.audit_init_primitives_ms"], 4.0)
+            self.assertEqual(m["zerocopy_proofs.01_demo.audit_nanoda_ms"], 1.25)
+            self.assertEqual(m["zerocopy_proofs.01_demo.audit_paranoid_quorum_ms"], 0.0)
+            self.assertEqual(m["zerocopy_proofs.01_demo.audit_rust_compare_ms"], 2.5)
+            self.assertEqual(m["zerocopy_proofs.01_demo.audit_sysroot_pins_ms"], 3.0)
+            self.assertEqual(m["zerocopy_proofs.01_demo.audit_target_consts_ms"], 5.75)
+            self.assertEqual(m["zerocopy_proofs.01_demo.audit_total_ms"], 44.25)
+            self.assertEqual(m["zerocopy_proofs.suite.audit_con_ron_ms"], 11.5)
+            self.assertEqual(m["zerocopy_proofs.suite.audit_nanoda_ms"], 1.25)
+            self.assertEqual(m["zerocopy_proofs.suite.audit_paranoid_quorum_ms"], 0.0)
+            self.assertEqual(m["zerocopy_proofs.suite.audit_target_consts_ms"], 5.75)
+            self.assertEqual(m["zerocopy_proofs.suite.audit_total_ms"], 44.25)
+            self.assertEqual(m["zerocopy_proofs.01_demo.proof_lines_count"], 1)
+            self.assertEqual(m["zerocopy_proofs.01_demo.spec_lines_count"], 1)
+            self.assertEqual(m["zerocopy_proofs.suite.proof_lines_count"], 1)
+            self.assertEqual(m["zerocopy_proofs.suite.spec_lines_count"], 1)
 
             # Verify `-DwarningAsError=true` is enabled ONLY for Anneal.* theory
             # modules and omitted for TrustedBoundary and Trusted.* modules.
@@ -333,6 +388,70 @@ class MockCollectionCases:
             self.assertIn("verify.scalar.cold_no_cache_total_ms", metrics)
             self.assertNotIn("verify.scalar.cold_prebuilt_total_ms", metrics)
             self.assertIn("verify.scalar.warm_disk_total_ms", metrics)
+            self.assertEqual(
+                metrics["verify.scalar.f1_total_ms"],
+                metrics["verify.scalar.warm_disk_total_ms"],
+            )
+            self.assertEqual(
+                metrics["verify.scalar.t_incr_ms"],
+                metrics["verify.scalar.warm_disk_total_ms"],
+            )
+
+    def test_collect_zerocopy_proofs_amortized_metrics_and_proof_ratio(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            paths = self._build_synthetic_repo(Path(tmp))
+            unit_dir = paths["repo"] / "zerocopy/proofs/01_demo"
+            (unit_dir / "Proof.lean").write_text(
+                "-- header comment\n"
+                "/- nested /- block -/ comment -/\n"
+                "prelude\n"
+                "theorem verify : True := trivial -- trailing comment\n"
+                "\n"
+                "def helper : String := \"-- not a comment\"\n",
+                encoding="utf-8",
+            )
+            (unit_dir / "ProofAuto.lean").write_text(
+                "theorem generated : True := trivial\n",
+                encoding="utf-8",
+            )
+            req = json.loads((unit_dir / "request.json").read_text(encoding="utf-8"))
+            req["scope"]["roots"] = ["id", "id2"]
+            req["proof"]["sources"].append(
+                {
+                    "module": "Proof.Auto",
+                    "path": "ProofAuto.lean",
+                    "role": "proof",
+                }
+            )
+            (unit_dir / "request.json").write_text(json.dumps(req), encoding="utf-8")
+            tools = {
+                "cli": paths["cli"],
+                "capture": paths["capture"],
+                "sysroot": paths["sysroot"],
+                "lean": paths["lean"],
+            }
+            metrics, _ = perf_tracking.collect_zerocopy_proofs(
+                repo_root=paths["repo"],
+                tools=tools,
+                timeout=30.0,
+                time_bin=paths["time_bin"],
+                generated_paths={unit_dir / "ProofAuto.lean"},
+                rust_lines_by_unit={"01_demo": 2},
+            )
+            # 2 verified functions -> T_batch = 55/2 = 27.5,
+            # T_proof = 40/2 = 20.0.
+            self.assertEqual(metrics["zerocopy_proofs.suite.verified_functions_count"], 2)
+            self.assertEqual(metrics["zerocopy_proofs.suite.t_batch_ms_per_fn"], 27.5)
+            self.assertEqual(metrics["zerocopy_proofs.suite.t_proof_ms_per_fn"], 20.0)
+            self.assertEqual(metrics["zerocopy_proofs.suite.t_incr_ms"], 55.0)
+            # Generated ProofAuto.lean is excluded; 3 authored proof lines
+            # over 2 Rust lines yields 1.5x.
+            self.assertEqual(metrics["zerocopy_proofs.01_demo.proof_lines_count"], 3)
+            self.assertEqual(metrics["zerocopy_proofs.01_demo.spec_lines_count"], 1)
+            self.assertEqual(metrics["zerocopy_proofs.01_demo.proof_to_rust_ratio"], 1.5)
+            self.assertEqual(metrics["zerocopy_proofs.01_demo.spec_to_rust_ratio"], 0.5)
+            self.assertEqual(metrics["zerocopy_proofs.suite.proof_to_rust_ratio"], 1.5)
+            self.assertEqual(metrics["zerocopy_proofs.suite.spec_to_rust_ratio"], 0.5)
 
     def test_collect_modules_subset_filter(self):
         with tempfile.TemporaryDirectory() as tmp:

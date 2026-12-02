@@ -123,6 +123,14 @@ def build_dashboard_bundle(
                 desc["budget_max"] = b_max
             if b_min is not None:
                 desc["budget_min"] = b_min
+            reg_rules = perf_tracking.regression_rules_for_metric(
+                budgets_cfg, metric_id
+            )
+            if reg_rules:
+                desc["budget_max_regression_vs_trailing_median"] = min(
+                    float(r["max_regression_vs_trailing_median"])
+                    for r in reg_rules
+                )
         metrics_meta[metric_id] = desc
         # Columnar alignment invariant: every series has exact length
         # `len(commits)` with `None` for commits missing that metric.
@@ -501,6 +509,12 @@ td.num, th.num { text-align: right; font-family: var(--mono); }
     if (val === null || val === undefined || !Number.isFinite(val)) return "-";
     if (unit === "ms") {
       return val >= 1000 ? (val / 1000).toFixed(2) + " s" : val.toFixed(1) + " ms";
+    }
+    if (unit === "ms/fn") {
+      return val >= 1000 ? (val / 1000).toFixed(2) + " s/fn" : val.toFixed(1) + " ms/fn";
+    }
+    if (unit === "x") {
+      return val.toFixed(2) + "x";
     }
     if (unit === "KiB") {
       return val >= 1024 ? (val / 1024).toFixed(1) + " MiB" : Math.round(val) + " KiB";

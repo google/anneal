@@ -3115,7 +3115,8 @@ class CheckMirDifferentialTests(unittest.TestCase):
             "perf-tracking.md"
         ).read_text(encoding="utf-8")
         self.assertIn(
-            'One of `"ms"`, `"KiB"`, `"B"`, `"count"`, `"%"`.', docs_text
+            'One of `"ms"`, `"ms/fn"`, `"KiB"`, `"B"`, `"count"`, `"%"`, `"x"`.',
+            docs_text,
         )
         self.assertIn("differential_oracle.fuzz.", docs_text)
         self.assertIn("anneal-diff fuzz --json", docs_text)

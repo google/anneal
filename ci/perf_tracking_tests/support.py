@@ -129,8 +129,18 @@ class SyntheticRepoFixture:
 
         # Scalar fixture
         scalar_dir = anneal / "trusted/cargo-anneal/tests/fixtures/scalar"
-        for name in ("lib.rs", "Spec.lean", "Proof.lean"):
-            (scalar_dir / name).write_text("// stub\n")
+        (scalar_dir / "lib.rs").write_text(
+            "// scalar fixture\npub fn zero() -> u64 {\n    0\n}\n",
+            encoding="utf-8",
+        )
+        (scalar_dir / "Spec.lean").write_text(
+            "-- spec comment\ndef specs : Unit := ()\n",
+            encoding="utf-8",
+        )
+        (scalar_dir / "Proof.lean").write_text(
+            "/- block comment -/\ntheorem verify : True := trivial\n",
+            encoding="utf-8",
+        )
         (scalar_dir / "request.json").write_text(
             json.dumps({"scope": {"kind": "selected_unit", "roots": ["zero"]}})
         )
@@ -382,6 +392,18 @@ receipt = {{
             "captureSha256": "capsha",
             "specificationManifestSha256": "specsha",
             "modelManifestSha256": "modsha",
+        }},
+        "timingMs": {{
+            "conRon": 11.5,
+            "exportExpected": 7.0,
+            "exportProof": 9.25,
+            "initPrimitives": 4.0,
+            "nanoda": 1.25,
+            "paranoidQuorum": 0.0,
+            "rustCompare": 2.5,
+            "sysrootPins": 3.0,
+            "targetConsts": 5.75,
+            "total": 44.25,
         }},
     }},
 }}

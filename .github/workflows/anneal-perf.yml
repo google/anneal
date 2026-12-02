@@ -156,6 +156,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           REPO_REMOTE_URL: ${{ github.server_url }}/${{ github.repository }}.git
           RECORD_PATH: ${{ runner.temp }}/anneal-perf-record.json
+          HISTORY_PATH: ${{ runner.temp }}/anneal-perf-records.jsonl
           PROFILE_NAME: github-ubuntu-24.04-x86_64
         run: |
           set -euo pipefail
@@ -223,6 +224,7 @@ jobs:
             diff_rc=$?
             set -e
             if [ "$diff_rc" -eq 0 ]; then
+              cp -f "$publish_dir/repo/anneal/records.jsonl" "$HISTORY_PATH"
               pushed=1
               break
             fi
@@ -236,6 +238,7 @@ jobs:
             push_rc=$?
             set -e
             if [ "$push_rc" -eq 0 ]; then
+              cp -f "$publish_dir/repo/anneal/records.jsonl" "$HISTORY_PATH"
               pushed=1
               break
             fi
@@ -251,7 +254,9 @@ jobs:
         id: check-budgets
         env:
           RECORD_PATH: ${{ runner.temp }}/anneal-perf-record.json
+          HISTORY_PATH: ${{ runner.temp }}/anneal-perf-records.jsonl
         run: |
           set -euo pipefail
           /usr/bin/python3 -I -B ci/perf_tracking.py check-budgets "$RECORD_PATH" \
-            --budgets ci/perf_budgets.json
+            --budgets ci/perf_budgets.json \
+            --history "$HISTORY_PATH"
