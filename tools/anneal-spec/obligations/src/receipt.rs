@@ -402,6 +402,10 @@ impl Receipt {
                     gap.strip_prefix("configuredReferenceScope(").and_then(|s| s.strip_suffix(')'))
                 {
                     conditions.insert(format!("configured_reference_scope:{id}"));
+                } else if let Some(scope) =
+                    gap.strip_prefix("targetProfileScope(").and_then(|s| s.strip_suffix(')'))
+                {
+                    conditions.insert(format!("target_profile_scope:{scope}"));
                 } else if gap.starts_with("unbridgedSemantics(") && gap.ends_with(')') {
                     conditions.insert("unbridged_semantics".to_owned());
                 } else if gap.starts_with("callerMemoryThreadIsolation(") && gap.ends_with(')') {

@@ -272,14 +272,16 @@ without wrapping inner small-step execution rules:
   (`unbridgedSemantics`, `callerRawPtrAliasing`,
   `callerMemoryThreadIsolation`, `configuredReferenceScope`,
   `assumedExternalCallee`, `waivedInhabitation`, `selectedUnitScope`,
-  `rawLegacySpec`, and `unverifiedDownstream`). `MirProfileV1` and
-  `MirProfileV2` enforce `defaultMirDownstreamGaps` (`rustc_mir_opt`,
-  `llvm_codegen`, `linker`, and `microarch_timing`) mechanically via
-  `ExecutionModel.modelGaps` in `EnvelopeTheorem`. Receipt-level `assumptions`
-  / `deferred` entries outside `DisclosedGap` carry the pinned capture
-  environment and build-reproducibility provenance (toolchain, target, profile
-  pinning, `rustc` frontend/MIR extraction fidelity, and audit-time-to-deploy
-  drift; see [Capture profile and the binary
+  `rawLegacySpec`, `unverifiedDownstream`, and `targetProfileScope`, where
+  `targetProfileScope` is a non-boundary scope disclosure preserved across
+  cross-crate linking). `MirProfileV1` and `MirProfileV2` enforce
+  `defaultMirDownstreamGaps` (`rustc_mir_opt`, `llvm_codegen`, `linker`, and
+  `microarch_timing`) mechanically via `ExecutionModel.modelGaps` in
+  `EnvelopeTheorem`.
+  Receipt-level `assumptions` / `deferred` entries outside `DisclosedGap` carry
+  the pinned capture environment and build-reproducibility provenance
+  (toolchain, target, profile pinning, `rustc` frontend/MIR extraction
+  fidelity, and audit-time-to-deploy drift; see [Capture profile and the binary
   seam](#capture-profile-and-the-binary-seam) below).
 - **MIR instances & compatibility bridges (`Trusted.Framework.Instances` and
   `Trusted.Framework.Bridge`):** Instantiates `MirProfileV1`

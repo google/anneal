@@ -9210,6 +9210,9 @@ private def decodeDisclosedGapTag (env : Environment) (e : Expr) :
   | some `Trusted.Framework.DisclosedGap.unverifiedDownstream, 1 =>
     let msg ← reqSpecString env "DisclosedGap" args[0]!
     return s!"unverifiedDownstream({msg})"
+  | some `Trusted.Framework.DisclosedGap.targetProfileScope, 1 =>
+    let msg ← reqSpecString env "DisclosedGap" args[0]!
+    return s!"targetProfileScope({msg})"
   | _, _ => fail s!"unexpected DisclosedGap constructor: {fn}"
 
 /-- Extract structured [`SpecEnvelopeSummary`] JSON for a `MirEnvelopeSpec`

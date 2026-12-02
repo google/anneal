@@ -232,6 +232,8 @@ noncomputable def eraseDischargedStubGap (sym : String) :
     .rawLegacySpec :: eraseDischargedStubGap sym rest
   | .unverifiedDownstream s :: rest =>
     .unverifiedDownstream s :: eraseDischargedStubGap sym rest
+  | .targetProfileScope s :: rest =>
+    .targetProfileScope s :: eraseDischargedStubGap sym rest
 
 /-- Combined cross-language linking theorem uniting a caller verification
 envelope, a callee verification envelope, and a `StubDischargedByVerifiedCallee`

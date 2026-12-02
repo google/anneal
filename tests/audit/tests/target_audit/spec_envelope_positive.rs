@@ -774,20 +774,32 @@ def specs : MirEnvelopeSpec := {
   gaps := .selectedUnitScope ::
           .unbridgedSemantics \"mir_profile_v2\" ::
           .callerMemoryThreadIsolation \"mir_profile_v2\" ::
+          .targetProfileScope \"excluded:avr-none\" ::
           defaultMirDownstreamGaps
   laws := []
 }
 end Spec
 ";
+    let target_scope_proof = unit_envelope_proof("True.intro", "True.intro").replace(
+        "List.Mem.tail _ (List.Mem.tail _ (List.Mem.tail _ hg))",
+        "List.Mem.tail _ (List.Mem.tail _ (List.Mem.tail _ (List.Mem.tail _ hg)))",
+    );
     let rep_v2_unit = EnvelopeAuditCase::new(
         "Trusted.Framework.UnitMirEnvelopeTheorem",
         ".unit",
         spec_v2_unit,
-        &unit_envelope_proof("True.intro", "True.intro"),
+        &target_scope_proof,
     )
     .run()
     .expect("UnitMirEnvelopeTheorem audit succeeds on Profile v2 capture");
     assert_eq!(rep_v2_unit["replay"], json!(true));
+    assert!(
+        rep_v2_unit["specificationEnvelope"]["gaps"]
+            .as_array()
+            .expect("gaps array")
+            .contains(&json!("targetProfileScope(excluded:avr-none)")),
+        "expected targetProfileScope gap in envelope report: {rep_v2_unit}"
+    );
 }
 
 #[test]

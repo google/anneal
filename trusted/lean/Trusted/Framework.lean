@@ -104,6 +104,7 @@ inductive DisclosedGap where
   | selectedUnitScope
   | rawLegacySpec
   | unverifiedDownstream        (stage : String)
+  | targetProfileScope          (scopeId : String)
 
 /-- Profile-parametric operational or denotational model plugging directly into
 concrete semantics without wrapping inner step transitions. -/

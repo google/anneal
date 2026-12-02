@@ -96,7 +96,8 @@ theorem eraseDischargedStubGap_not_mem (sym : String)
     | waivedInhabitation _
     | selectedUnitScope
     | rawLegacySpec
-    | unverifiedDownstream _ =>
+    | unverifiedDownstream _
+    | targetProfileScope _ =>
       unfold eraseDischargedStubGap at hMem
       cases hMem with
       | tail _ hTail => exact ih hTail
@@ -129,7 +130,8 @@ theorem eraseDischargedStubGap_preserves_other (sym : String)
       | waivedInhabitation _
       | selectedUnitScope
       | rawLegacySpec
-      | unverifiedDownstream _ =>
+      | unverifiedDownstream _
+      | targetProfileScope _ =>
         unfold eraseDischargedStubGap
         exact List.Mem.head _
     | tail _ hTail =>
@@ -147,7 +149,8 @@ theorem eraseDischargedStubGap_preserves_other (sym : String)
       | waivedInhabitation _
       | selectedUnitScope
       | rawLegacySpec
-      | unverifiedDownstream _ =>
+      | unverifiedDownstream _
+      | targetProfileScope _ =>
         unfold eraseDischargedStubGap
         exact List.Mem.tail _ hRec
 

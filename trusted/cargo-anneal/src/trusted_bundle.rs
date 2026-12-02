@@ -66,6 +66,7 @@ pub const TRUSTED_BUNDLE_SOURCES: &[&str] = &[
     "trusted/lean/Trusted/MirAst/Places.lean",
     "trusted/lean/Trusted/MirAst/Rvalues.lean",
     "trusted/lean/Trusted/MirAst/Statements.lean",
+    "trusted/lean/Trusted/MirAst/TargetProfile.lean",
     "trusted/lean/Trusted/MirAst/Terminators.lean",
     "trusted/lean/Trusted/MirAst/Types.lean",
     "trusted/lean/Trusted/MirModel.lean",

@@ -216,14 +216,19 @@ fn canonical_root_must_match_scope() {
         json!(false);
     assert_eq!(conditions(&parse(&waived_entry)), ["waived_inhabitation:rust-path-v1::a"]);
 
-    // `stubs` and `assumedExternalCallee` / `configuredReferenceScope` gaps
-    // also surface as conditions.
+    // `stubs` and `assumedExternalCallee` / `configuredReferenceScope` /
+    // `targetProfileScope` gaps also surface as conditions.
     let mut env_gaps = env_v1.clone();
     env_gaps["audit"]["specificationEnvelope"]["stubs"] = json!(["rust-path-v1::ext"]);
-    env_gaps["audit"]["specificationEnvelope"]["gaps"] = json!(["configuredReferenceScope(core)"]);
+    env_gaps["audit"]["specificationEnvelope"]["gaps"] =
+        json!(["configuredReferenceScope(core)", "targetProfileScope(excluded:avr-none)"]);
     assert_eq!(
         conditions(&parse(&env_gaps)),
-        ["assumed_external_callee:rust-path-v1::ext", "configured_reference_scope:core"]
+        [
+            "assumed_external_callee:rust-path-v1::ext",
+            "configured_reference_scope:core",
+            "target_profile_scope:excluded:avr-none",
+        ]
     );
 
     let mut env_v2 = receipt_json(&["a"]);

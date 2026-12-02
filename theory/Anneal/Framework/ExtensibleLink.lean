@@ -125,7 +125,7 @@ inductive OriginTag where
   | extensionModel (extId : String) (coneSha256 : String)
   | proof
 
-/-- Exhaustive 9-arm classifier distinguishing Ring-0 scope/profile disclosures
+/-- Exhaustive 10-arm classifier distinguishing Ring-0 scope/profile disclosures
 (`false`) from boundary assumptions requiring `verifiedWithExtensions` (`true`).
 -/
 @[expose] def isBoundaryAssumption : DisclosedGap → Bool
@@ -138,6 +138,7 @@ inductive OriginTag where
   | .selectedUnitScope             => false
   | .rawLegacySpec                 => false
   | .unverifiedDownstream _        => false
+  | .targetProfileScope _          => false
 
 /-- Return `true` iff `gaps` contains at least one `isBoundaryAssumption` entry
 (`List.foldr`, `0` `._unsafe_rec`). -/
@@ -1366,7 +1367,7 @@ symbol `sym`. -/
     (fun e acc => (Nat.beq e.callerIdx nodeIdx && (e.sym == sym)) || acc)
     false edges
 
-/-- Exhaustive 9-arm single-gap filter erasing `.assumedExternalCallee id`
+/-- Exhaustive 10-arm single-gap filter erasing `.assumedExternalCallee id`
 strictly when `dischargedForNode nodeIdx id edges = true`. -/
 @[expose] def filterLocalGap (nodeIdx : Nat) (edges : List DagLinkEdge)
     (g : DisclosedGap) (acc : List DisclosedGap) : List DisclosedGap :=
@@ -1383,6 +1384,7 @@ strictly when `dischargedForNode nodeIdx id edges = true`. -/
   | .selectedUnitScope => .selectedUnitScope :: acc
   | .rawLegacySpec => .rawLegacySpec :: acc
   | .unverifiedDownstream s => .unverifiedDownstream s :: acc
+  | .targetProfileScope s => .targetProfileScope s :: acc
 
 /-- Compute remaining disclosed gaps for node `nodeIdx` after local stub
 erasure. -/
@@ -1512,6 +1514,7 @@ private theorem mem_filterLocalGap_tail {nodeIdx : Nat}
   | selectedUnitScope => exact List.Mem.tail _ h
   | rawLegacySpec => exact List.Mem.tail _ h
   | unverifiedDownstream _ => exact List.Mem.tail _ h
+  | targetProfileScope _ => exact List.Mem.tail _ h
 
 private theorem mem_localRemainingGaps_of_undischarged {nodeIdx : Nat}
     {edges : List DagLinkEdge} {sym : String}
