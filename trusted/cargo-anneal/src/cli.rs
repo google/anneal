@@ -1056,4 +1056,404 @@ mod tests {
             assert!(matches!(run_without_install(args(argv)), Ok(Action::Verify { .. })), "{flag}");
         }
     }
+
+    // Zero-dependency hand-written skill-hygiene matcher kept in semantic
+    // lockstep with `skill_hygiene_line_findings` in `ci/check_pr_hygiene.py`.
+    mod skill_hygiene {
+        fn is_word(b: u8) -> bool {
+            b.is_ascii_alphanumeric() || b == b'_'
+        }
+
+        fn is_theory_char(b: u8) -> bool {
+            b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-')
+        }
+
+        fn find_positions<'a>(line: &'a str, needle: &'a str) -> impl Iterator<Item = usize> + 'a {
+            let mut start = 0;
+            std::iter::from_fn(move || {
+                let rel = line[start..].find(needle)?;
+                let pos = start + rel;
+                start = pos + 1;
+                while start < line.len() && !line.is_char_boundary(start) {
+                    start += 1;
+                }
+                Some(pos)
+            })
+        }
+
+        fn has_word(line: &str, needle: &str) -> bool {
+            let b = line.as_bytes();
+            find_positions(line, needle).any(|p| {
+                (p == 0 || !is_word(b[p - 1]))
+                    && (p + needle.len() == b.len() || !is_word(b[p + needle.len()]))
+            })
+        }
+
+        fn has_ascii_ci(line: &str, needle: &str) -> bool {
+            let (lb, nb) = (line.as_bytes(), needle.as_bytes());
+            nb.len() <= lb.len()
+                && (0..=lb.len() - nb.len()).any(|p| lb[p..p + nb.len()].eq_ignore_ascii_case(nb))
+        }
+
+        fn shortlink_prefix_ok(b: &[u8], pos: usize) -> bool {
+            pos == 0
+                || !(b[pos - 1].is_ascii_alphanumeric()
+                    || matches!(b[pos - 1], b'_' | b'.' | b'/' | b'-'))
+                || (pos >= 3 && &b[pos - 3..pos] == b"://")
+        }
+
+        fn has_shortlink(line: &str) -> bool {
+            let b = line.as_bytes();
+            ["b/", "cl/", "yaqs/", "xid/", "fxr/"].iter().any(|&pfx| {
+                find_positions(line, pfx).any(|p| {
+                    if !shortlink_prefix_ok(b, p) {
+                        return false;
+                    }
+                    let d0 = p + pfx.len();
+                    let d1 = d0 + b[d0..].iter().take_while(|c| c.is_ascii_digit()).count();
+                    d1 - d0 >= 4 && (d1 == b.len() || !is_word(b[d1]))
+                })
+            })
+        }
+
+        fn has_go_shortlink(line: &str) -> bool {
+            const EXTS: &[&str] = &[
+                "rs", "py", "go", "lean", "md", "toml", "json", "yaml", "yml", "sh", "c", "h",
+                "cc", "cpp", "hpp", "txt", "lock",
+            ];
+            let b = line.as_bytes();
+            find_positions(line, "go/").any(|p| {
+                let s0 = p + 3;
+                if !shortlink_prefix_ok(b, p) || s0 >= b.len() || !b[s0].is_ascii_alphanumeric() {
+                    return false;
+                }
+                let s1 = s0
+                    + 1
+                    + b[s0 + 1..]
+                        .iter()
+                        .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))
+                        .count();
+                if s1 - s0 < 3 {
+                    return false;
+                }
+                if s1 < b.len() && b[s1] == b'.' {
+                    let e0 = s1 + 1;
+                    let e1 = e0 + b[e0..].iter().take_while(|c| is_word(**c)).count();
+                    if EXTS.contains(&&line[e0..e1]) {
+                        return false;
+                    }
+                }
+                true
+            })
+        }
+
+        fn token_prefix(line: &str, pos: usize) -> &str {
+            let s = &line[..pos];
+            let i = s
+                .rfind(|c: char| matches!(c, ' ' | '\t' | '(' | '`' | '[' | '"' | '\'' | '|'))
+                .map_or(0, |k| k + 1);
+            s[i..].trim_start_matches('<')
+        }
+
+        fn is_tag_delim(b: u8) -> bool {
+            b == b'/'
+                || b.is_ascii_whitespace()
+                || b == b'\x0b'
+                || matches!(b, b'`' | b')' | b']' | b'|' | b'"' | b'\'')
+        }
+
+        fn valid_tag(seg: &str) -> bool {
+            !seg.is_empty() && !seg.bytes().any(is_tag_delim)
+        }
+
+        fn is_pinned_zc_anneal(pfx: &str) -> bool {
+            [
+                "https://github.com/google/zerocopy/blob/anneal-v",
+                "https://github.com/google/zerocopy/tree/anneal-v",
+            ]
+            .iter()
+            .filter_map(|base| pfx.strip_prefix(base))
+            .any(|rest| rest.strip_suffix('/').is_some_and(valid_tag))
+        }
+
+        fn is_pinned_repo_root(pfx: &str) -> bool {
+            [
+                "https://github.com/google/anneal/blob/anneal-v",
+                "https://github.com/google/anneal/tree/anneal-v",
+            ]
+            .iter()
+            .filter_map(|base| pfx.strip_prefix(base))
+            .any(|rest| rest.strip_suffix('/').is_some_and(valid_tag))
+                || [
+                    "https://github.com/google/zerocopy/blob/anneal-v",
+                    "https://github.com/google/zerocopy/tree/anneal-v",
+                ]
+                .iter()
+                .filter_map(|base| pfx.strip_prefix(base))
+                .any(|rest| rest.strip_suffix("/anneal/").is_some_and(valid_tag))
+        }
+
+        fn is_pinned_doc(pfx: &str) -> bool {
+            pfx.strip_prefix("https://github.com/google/anneal/blob/anneal-v")
+                .and_then(|r| r.strip_suffix('/'))
+                .is_some_and(valid_tag)
+                || pfx
+                    .strip_prefix("https://github.com/google/zerocopy/blob/anneal-v")
+                    .and_then(|r| r.strip_suffix("/anneal/"))
+                    .is_some_and(valid_tag)
+        }
+
+        fn has_unbundled_anneal_path(line: &str) -> bool {
+            ["anneal/docs/", "anneal/trusted/", "anneal/ci/", "anneal/theory/"].iter().any(|&n| {
+                find_positions(line, n).any(|p| {
+                    !line[..p].ends_with("share/") && !is_pinned_zc_anneal(token_prefix(line, p))
+                })
+            })
+        }
+
+        fn has_unpinned_anneal_repo_url(line: &str) -> bool {
+            ["https://github.com/google/anneal/blob/", "https://github.com/google/anneal/tree/"]
+                .iter()
+                .any(|&base| {
+                    find_positions(line, base).any(|p| {
+                        let rest = &line[p + base.len()..];
+                        let end = rest.bytes().position(is_tag_delim).unwrap_or(rest.len());
+                        let mut seg = &rest[..end];
+                        if !seg.contains('<') {
+                            seg = seg.trim_end_matches('>');
+                        }
+                        !seg.is_empty()
+                            && !seg.strip_prefix("anneal-v").is_some_and(|t| !t.is_empty())
+                    })
+                })
+        }
+
+        fn count_unpinned_docs(line: &str) -> usize {
+            ["docs/alpha.md", "THREAT_MODEL.md"]
+                .iter()
+                .map(|&n| {
+                    find_positions(line, n)
+                        .filter(|&p| {
+                            !(n == "THREAT_MODEL.md" && line[..p].ends_with("../../"))
+                                && !is_pinned_doc(token_prefix(line, p))
+                        })
+                        .count()
+                })
+                .sum()
+        }
+
+        pub(super) fn line_findings(line: &str, scope2: bool) -> Vec<&'static str> {
+            let mut out = Vec::new();
+            if has_word(line, "DisclosedGap") {
+                out.push("s1:lexicon:DisclosedGap");
+            }
+            if ["Ring-0", "Ring 0", "Ring-1", "Ring 1"].iter().any(|w| has_word(line, w)) {
+                out.push("s1:lexicon:Ring-N");
+            }
+            if has_shortlink(line) {
+                out.push("s1:leak:shortlink");
+            }
+            if has_go_shortlink(line) {
+                out.push("s1:leak:go");
+            }
+            if has_ascii_ci(line, concat!("conversation", "://")) {
+                out.push("s1:leak:conversation_uri");
+            }
+            if scope2 {
+                if has_word(line, "Pass 1") || has_word(line, "Pass 2") {
+                    out.push("s2:lexicon:bare-Pass-N");
+                }
+                if has_unbundled_anneal_path(line) {
+                    out.push("s2:path:anneal/{docs,trusted,ci,theory}");
+                }
+                if has_unpinned_anneal_repo_url(line) {
+                    out.push("s2:path:unpinned-repo-url");
+                }
+                if find_positions(line, "theory/bundle-manifest.json").any(|p| {
+                    !line[..p].ends_with("share/anneal/")
+                        && !is_pinned_repo_root(token_prefix(line, p))
+                }) {
+                    out.push("s2:path:theory/bundle-manifest");
+                }
+                let b = line.as_bytes();
+                if find_positions(line, "theory/").any(|p| {
+                    (p == 0 || !is_theory_char(b[p - 1]))
+                        && !line[..p].ends_with("anneal/")
+                        && !is_pinned_repo_root(token_prefix(line, p))
+                }) {
+                    out.push("s2:path:theory/");
+                }
+                if line.contains("../../skills") {
+                    out.push("s2:path:../../skills");
+                }
+                if line.contains("../../THREAT_MODEL.md") {
+                    out.push("s2:path:../../THREAT_MODEL.md");
+                }
+                for _ in 0..count_unpinned_docs(line) {
+                    out.push("s2:path:unpinned-local-doc");
+                }
+            }
+            out
+        }
+    }
+
+    #[test]
+    fn bundled_skills_public_and_lexicon_hygiene() {
+        let mut violations = Vec::new();
+        for (_, name, contents) in SKILLS {
+            for (idx, line) in contents.lines().enumerate() {
+                let labels = skill_hygiene::line_findings(line, true);
+                let has_leak = labels.iter().any(|l| l.starts_with("s1:leak:"));
+                for label in labels {
+                    let detail = if has_leak { "(line redacted)" } else { line.trim() };
+                    violations.push(format!("{name}:{}: [{label}] {detail}", idx + 1));
+                }
+            }
+        }
+        assert!(
+            violations.is_empty(),
+            "bundled skill hygiene violations:\n{}",
+            violations.join("\n")
+        );
+
+        // Synthetic matrix exercising Scope 1, Scope 2, UTF-8 boundaries, and
+        // benign carve-outs without embedding literal internal shortlinks.
+        let cases: &[(&str, bool, &[&str])] = &[
+            ("Run the audit after verification succeeds.", true, &[]),
+            ("The UnitTheorem banner names the claim.", true, &[]),
+            (concat!("Use cargo/go/bin paths; see ", "go/", "main.go."), true, &[]),
+            ("Read `<toolchain_prefix>/share/anneal/trusted/lean/Trusted/M.lean`.", true, &[]),
+            (
+                "See https://github.com/google/anneal/blob/anneal-v<version>/docs/alpha.md",
+                true,
+                &[],
+            ),
+            (
+                "See <https://github.com/google/anneal/blob/anneal-v<version>/THREAT_MODEL.md>",
+                true,
+                &[],
+            ),
+            (
+                "See https://github.com/google/zerocopy/blob/anneal-v0.2.0-alpha.14/anneal/docs/alpha.md",
+                true,
+                &[],
+            ),
+            (
+                "See https://github.com/google/zerocopy/tree/anneal-v<version>/anneal/trusted/lean/",
+                true,
+                &[],
+            ),
+            (
+                "See https://github.com/google/anneal/blob/anneal-v<version>/theory/bundle-manifest.json",
+                true,
+                &[],
+            ),
+            (
+                "See https://github.com/google/anneal/blob/anneal-v<version>/theory/Anneal/PureLift.lean",
+                true,
+                &[],
+            ),
+            ("|https://github.com/google/anneal/blob/anneal-v0.2.0/docs/alpha.md|", true, &[]),
+            ("<https://github.com/google/anneal/tree/anneal-v0.2.0>", true, &[]),
+            (
+                "See https://github.com/google/zerocopy/blob/anneal-v<version>/anneal/theory/bundle-manifest.json",
+                true,
+                &[],
+            ),
+            (
+                "See https://github.com/google/anneal/blob/anneal-v\u{2014}abcd/docs/alpha.md",
+                true,
+                &[],
+            ),
+            ("`<toolchain_prefix>/share/anneal/theory/bundle-manifest.json`", true, &[]),
+            ("Check each DisclosedGap before shipping.", true, &["s1:lexicon:DisclosedGap"]),
+            ("\u{00e9}DisclosedGap", true, &["s1:lexicon:DisclosedGap"]),
+            ("The Ring-0 and Ring 1 layers.", true, &["s1:lexicon:Ring-N"]),
+            (concat!("File at ", "go/", "example-bug."), true, &["s1:leak:go"]),
+            (
+                concat!("See ", "b/", "123456 and https://", "cl/", "123456."),
+                true,
+                &["s1:leak:shortlink"],
+            ),
+            (concat!("See ", "b/", "\u{0661}\u{0662}\u{0663}\u{0664}."), true, &[]),
+            (concat!("Link ", "conversation", "://abc-123"), true, &["s1:leak:conversation_uri"]),
+            ("Pass 1 containment applies.", true, &["s2:lexicon:bare-Pass-N"]),
+            ("Pass 2 audit runs.", false, &[]),
+            (
+                "Read anneal/docs/alpha.md on disk.",
+                true,
+                &["s2:path:anneal/{docs,trusted,ci,theory}", "s2:path:unpinned-local-doc"],
+            ),
+            ("Run anneal/ci/anneal-lean-run.", true, &["s2:path:anneal/{docs,trusted,ci,theory}"]),
+            ("Check anneal/theory/ checkout.", true, &["s2:path:anneal/{docs,trusted,ci,theory}"]),
+            ("\u{2014} see docs/alpha.md", true, &["s2:path:unpinned-local-doc"]),
+            (
+                "\u{2014} see anneal/docs/alpha.md",
+                true,
+                &["s2:path:anneal/{docs,trusted,ci,theory}", "s2:path:unpinned-local-doc"],
+            ),
+            ("\u{2014} read local theory/Anneal.lean", true, &["s2:path:theory/"]),
+            (
+                "Check theory/bundle-manifest.json.",
+                true,
+                &["s2:path:theory/bundle-manifest", "s2:path:theory/"],
+            ),
+            ("See theory/Anneal/BitVec.lean.", true, &["s2:path:theory/"]),
+            ("And PureLift in theory/.", true, &["s2:path:theory/"]),
+            (
+                "See ../../THREAT_MODEL.md and ../../skills/x.",
+                true,
+                &["s2:path:../../skills", "s2:path:../../THREAT_MODEL.md"],
+            ),
+            ("See ../../docs/alpha.md.", true, &["s2:path:unpinned-local-doc"]),
+            (
+                "See https://github.com/google/anneal/blob/main/trusted/lean/",
+                true,
+                &["s2:path:unpinned-repo-url"],
+            ),
+            (
+                "See https://github.com/google/anneal/tree/main",
+                true,
+                &["s2:path:unpinned-repo-url"],
+            ),
+            ("<https://github.com/google/anneal/tree/main>", true, &["s2:path:unpinned-repo-url"]),
+            (
+                "<https://github.com/google/anneal/tree/anneal-v>",
+                true,
+                &["s2:path:unpinned-repo-url"],
+            ),
+            (
+                "|https://github.com/google/anneal/tree/anneal-v0.2.0|https://github.com/google/anneal/blob/main/trusted/lean/|",
+                true,
+                &["s2:path:unpinned-repo-url"],
+            ),
+            (
+                "See docs/alpha.md and https://github.com/google/anneal/blob/main/docs/alpha.md",
+                true,
+                &[
+                    "s2:path:unpinned-repo-url",
+                    "s2:path:unpinned-local-doc",
+                    "s2:path:unpinned-local-doc",
+                ],
+            ),
+            (
+                "See https://github.com/google/zerocopy/blob/main/anneal/docs/alpha.md",
+                true,
+                &["s2:path:anneal/{docs,trusted,ci,theory}", "s2:path:unpinned-local-doc"],
+            ),
+            (
+                "Copy share/anneal/trusted/lean/ not anneal/trusted/lean/.",
+                true,
+                &["s2:path:anneal/{docs,trusted,ci,theory}"],
+            ),
+            ("See ../../THREAT_MODEL.md.", false, &[]),
+        ];
+        for &(line, scope2, expected) in cases {
+            assert_eq!(
+                skill_hygiene::line_findings(line, scope2),
+                expected,
+                "line={line:?} scope2={scope2}"
+            );
+        }
+    }
 }

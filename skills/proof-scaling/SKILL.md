@@ -23,14 +23,13 @@ Before decomposing a proof, verify the toolchain actually captures the target:
    If `unsupported` or `compiler_failed` appears, stop and report the exact
    unsupported Rust construct rather than refactoring blindly.
 2. Respect host memory budgets: prefer interactive Lean 4 LSP queries (your
-   editor, host `lake serve`, or, in a `google/zerocopy` checkout,
-   `anneal/ci/anneal-lsp` described in `anneal/docs/contributing/anneal-lsp.md`
-   for zero-`lakefile` `request.json` units and in-memory `try` tactic checks
-   with no `.lean` edits; once clean, verify the final receipt with
-   `cargo anneal verify`) over repeated cold `lake env lean` runs, and do not
-   launch parallel unbounded `lean` builds. In a `google/zerocopy` checkout,
-   wrap CLI `lean` / `lake` / `cargo` invocations in
-   `anneal/ci/anneal-lean-run`; outside a `google/zerocopy` checkout, pass
+   editor, host `lake serve`, or, in an Anneal repository checkout,
+   `ci/anneal-lsp` for zero-`lakefile` `request.json` units and in-memory `try`
+   tactic checks with no `.lean` edits; once clean, verify the final receipt
+   with `cargo anneal verify`) over repeated cold `lake env lean` runs, and do
+   not launch parallel unbounded `lean` builds. In an Anneal repository
+   checkout, wrap CLI `lean` / `lake` / `cargo` invocations in
+   `ci/anneal-lean-run`; outside a repository checkout, pass
    `--lean-memory-mb <MB>` to `cargo anneal` or wrap CLI `lake` / `lean` builds
    in an OS cgroup memory cap. On delegated
    `systemd --user` Linux hosts, `ci/anneal-lean-run` reconciles
@@ -68,9 +67,8 @@ Pick the smallest decomposition matching the code pattern:
 ## Step 3: Certificate-first and 6 algebraic representation shifts
 
 Reach first for the bundled `Anneal.*` certificate and lemma libraries shipped
-with `cargo anneal` (`share/anneal/theory/bundle-manifest.json` in an installed
-bundle, or `anneal/theory/bundle-manifest.json` in a `google/zerocopy` source
-checkout), then apply structural representation shifts:
+with `cargo anneal` (listed in `share/anneal/theory/bundle-manifest.json` in an
+installed bundle), then apply structural representation shifts:
 
 **Bundled cert & lemma modules (shipped with `cargo anneal`):**
 <!-- pass1-bundled-modules:begin -->
@@ -79,13 +77,14 @@ checkout), then apply structural representation shifts:
   `Anneal.AiPcc`, `Anneal.AiPcc.MirPcc`, `Anneal.AiPcc.MirBridge`,
   `Anneal.AiPcc.MirTransfer`, `Anneal.AiPcc.ReducedProduct`,
   `Anneal.AiPcc.Tnum`, `Anneal.AiPcc.WrappedInterval`, `Anneal.AiPcc.BitArith`
-- Linear arithmetic Farkas certificates (replaces `omega` in Pass 1):
-  `Anneal.LinearArith`
+- Linear arithmetic Farkas certificates (replaces `omega` in restricted theory
+  modules): `Anneal.LinearArith`
 - Bitvector/SAT LRAT certificates and linear `BitVec` offset normalization
-  (replaces `bv_decide` in Pass 1): `Anneal.BitTrieLrat`, `Anneal.BitVec`,
-  `Anneal.BitVecArith`, `Anneal.PureLift.BvLin`
+  (replaces `bv_decide` in restricted theory modules): `Anneal.BitTrieLrat`,
+  `Anneal.BitVec`, `Anneal.BitVecArith`, `Anneal.PureLift.BvLin`
 - Classical law-of-excluded-middle & core `Init` helpers (replaces `by_cases`
-  in Pass 1): `Anneal.ClassicalEm`, `Anneal.InitLemmas`, `Anneal.NatBitwise`
+  in restricted theory modules): `Anneal.ClassicalEm`, `Anneal.InitLemmas`,
+  `Anneal.NatBitwise`
 - MIR WP, step cores, symbolic execution, and envelope soundness:
   `Anneal.MirWp`, `Anneal.MirWp.Core`, `Anneal.MirWp.Execution`,
   `Anneal.MirWp.Reflection`, `Anneal.MirWp.Scalars`, `Anneal.MirWp.V2Memory`,
@@ -103,25 +102,24 @@ checkout), then apply structural representation shifts:
 
 Note: `Anneal.MirTotal.Ops`, `Anneal.MirTotal.StepCore`,
 `Anneal.PureLift.BvLin`, and `Anneal.PureLift.CppBridge` are bundled with
-`cargo anneal` above, while unbundled modules in a `google/zerocopy` source
-checkout (such as `anneal/theory/Anneal/PureLift.lean`, `Simd.lean`,
-`Core.lean`, and the rest of `MirTotal` and `PureLift`) are available only
-inside the repository tree (`bundle-manifest.json` lists the bundled subset).
+`cargo anneal` above, while unbundled modules in an Anneal source checkout
+(such as `Anneal.PureLift`, `Anneal.Simd`, `Anneal.Core`, and the rest of
+`MirTotal` and `PureLift`) are available only inside the repository tree
+(`bundle-manifest.json` lists the bundled subset).
 
 **When and how to use `Anneal.LinearArith` (and `ci/farkas_cert_gen.py`):**
 Reach for `Anneal.LinearArith` (bundled in both `cargo-anneal` and
-`google/zerocopy`) when proving multi-variable linear `Nat`/`Int` inequalities
-or parity/alignment floor cuts inside Pass-1 (`prelude` + `Init.*`-only)
-proofs where `omega` is unavailable or kernel reduction stalls (use
+`google/anneal`) when proving multi-variable linear `Nat`/`Int` inequalities or
+parity/alignment floor cuts inside Pass-1 (`prelude` + `Init.*`-only) proofs
+where `omega` is unavailable or kernel reduction stalls (use
 `Anneal.BitVec`/`Anneal.BitTrieLrat` for bitwise/SAT problems, or `rfl` for
 closed constants). Directly write a `NatCutGoal`/`IntCutGoal` + `List CutStep`
 proof checked by `checkNatCutGoal_sound`/`checkIntCutGoal_sound` with `rfl`.
-In a `google/zerocopy` checkout (not installed with standalone `cargo-anneal`),
-run `python3 anneal/ci/farkas_cert_gen.py` with `--domain <nat|int>`,
-`--hyp "..."`, and `--goal "..."` (see
-`anneal/docs/contributing/farkas-cert-gen.md`, or fetch the script from
-`https://github.com/google/zerocopy`) to emit a balanced certificate bounded
-within Lean's default `maxRecDepth=512` and `--max-nodes` search budget.
+In an Anneal source checkout (not installed with standalone `cargo-anneal`),
+run `python3 ci/farkas_cert_gen.py` with `--domain <nat|int>`, `--hyp "..."`,
+and `--goal "..."` (or fetch the script from `https://github.com/google/anneal`)
+to emit a balanced certificate bounded within Lean's default `maxRecDepth=512`
+and `--max-nodes` search budget.
 
 **Kernel-recursion & `whnf` guardrails (avoid `#4292` / `#4295` traps):**
 - **Use `Anneal.AiPcc.MirPcc` (`AutoProve`) first for acyclic scalar/signed
@@ -194,12 +192,11 @@ within Lean's default `maxRecDepth=512` and `--max-nodes` search budget.
 
 **6 algebraic representation shifts (when elaboration or `whnf` explodes):**
 1. **Import `prelude` + targeted `Init.*` (`~152 MiB` vs `~473 MiB`):** Both
-   pinned `cargo anneal verify` and repository `anneal/theory/` checks reject
-   monolithic `import Init` fail-closed; import `prelude` plus only targeted
-   `Init.*` modules (`anneal/theory/` admits only the `51` modules in
-   `anneal/trusted/lean/foundation-lock.json`, whereas pinned
-   `cargo anneal verify` on target crates also admits sysroot modules covered
-   by its embedded `anneal/trusted/audit/library-lock.json`, such as
+   pinned `cargo anneal verify` and repository theory checks reject monolithic
+   `import Init` fail-closed; import `prelude` plus only targeted `Init.*`
+   modules (the repository theory tree admits only the `51` foundation-locked
+   modules, whereas pinned `cargo anneal verify` on target crates also admits
+   sysroot modules covered by its embedded library lockfile, such as
    `Init.Data.BitVec.Basic`).
 2. **Defunctionalize closures and higher-order combinators:** Replace captured
    `fun` closures inside proof-carrying states with small inductive tags + an
@@ -215,22 +212,21 @@ within Lean's default `maxRecDepth=512` and `--max-nodes` search budget.
 5. **Control reduction eagerly:** Use `Anneal.SpineForce` to force spine shapes
    before `rw`/`simp` instead of letting `whnf` unfold deep bitvectors/states.
 6. **Lift pure regions first:** Factor pure computation with `Anneal.MirWp`,
-   `Anneal.LoopInv`, and `Anneal.BitVec` (and `PureLift` in `theory/`) before
-   reasoned arithmetic/bitvector certs.
+   `Anneal.LoopInv`, and `Anneal.BitVec` (and unbundled `Anneal.PureLift` in an
+   Anneal source checkout) before reasoned arithmetic/bitvector certs.
 
 ## Step 4: Pass-1 `TrustedBoundary` rules (repository checkout only)
 
 Target `proof` modules (`TargetRole::Proof`) in standalone crates import bundled
-`Anneal.*` modules to prove `Expected.claim` and skip this step. Inside a
-`google/zerocopy` source checkout, when authoring Pass-1 libraries under
-`anneal/theory/` or `anneal/correspondence/` (`SourceRole.theory`),
-`TrustedBoundary.lean` enforces:
-- Imports: `prelude` + foundation-pinned `Init.*`
-  (`anneal/trusted/lean/foundation-lock.json`) + `Trusted.*` + `theory/`
-  modules in `anneal/theory/` (`anneal/correspondence/` also admits sysroot
-  foundation `Init.*`/`Std.*`/`Lean.*`, vendored `lean-miri`, and sibling
-  `correspondence/` modules); axioms strictly in
-  `[propext, Quot.sound, Classical.choice]`; zero `._unsafe_rec`.
+`Anneal.*` modules to prove `Expected.claim` and skip this step. Inside an
+Anneal source checkout, when authoring Pass-1 libraries in the repository
+theory or correspondence trees (`SourceRole.theory`), `TrustedBoundary.lean`
+enforces:
+- Imports: `prelude` + foundation-locked `Init.*` + `Trusted.*` + repository
+  theory modules (the correspondence tree also admits sysroot foundation
+  `Init.*`/`Std.*`/`Lean.*`, vendored `lean-miri`, and sibling correspondence
+  modules); axioms strictly in `[propext, Quot.sound, Classical.choice]`; zero
+  `._unsafe_rec`.
 - Forbidden tactics/items: `omega`, `bv_decide`, `by_cases`, `native_decide`,
   `decide!`, `rfl'`, `sorry`, `run_tac`, `sleep`, `dbg_trace`, `unhygienic`,
   `grind`, and `+native`/`+kernel` (`Parser.Tactic.configItem`).

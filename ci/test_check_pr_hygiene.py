@@ -48,6 +48,7 @@ from check_pr_hygiene_tests.pr_text import (
     ReceiptCases,
     UnwrapUnitCases,
 )
+from check_pr_hygiene_tests.skill_hygiene import SkillHygieneCases
 from check_pr_hygiene_tests.support import RepoTestCase, SCRIPT
 from check_pr_hygiene_tests.waivers import (
     PrTitlePolicyCases,
@@ -116,6 +117,10 @@ class ThirdPartyNoticesTests(ThirdPartyNoticesCases, RepoTestCase):
 
 
 class AcknowledgmentsAdvisoryTests(AcknowledgmentsAdvisoryCases, RepoTestCase):
+    pass
+
+
+class SkillHygieneTests(SkillHygieneCases, RepoTestCase):
     pass
 
 

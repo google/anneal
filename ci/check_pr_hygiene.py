@@ -33,6 +33,10 @@ tree at `--head`:
 - `agents-budget` and `code-review-rules-parity`: the cumulative `AGENTS.md`
   byte budget and the verbatim `Code Review Rules` mirror in
   `.gemini/styleguide.md`.
+- `skill-hygiene`: public-skill lexicon and leak hygiene across `SKILL.md`
+  files under `skills/` and `trusted/cargo-anneal/` (Scope 1), plus
+  installed-bundle path and lexicon checks on bundled user-facing skills
+  (Scope 2). Non-waivable.
 - `rustc-workaround`: malformed or unresolved (`#PENDING`) upstream `rustc`
   workaround anchors in Anneal source files at `--head` (see
   `docs/rustc-workarounds.md`; `ci/audit_rustc_workarounds.py` prints the
@@ -3173,6 +3177,269 @@ def experimental_pr_findings(
     return out
 
 
+SKILL_HYGIENE_GLOBS: tuple[re.Pattern[str], ...] = (
+    re.compile(r"^skills/[^/]+/.+(?i:\.md)\Z", re.ASCII | re.DOTALL),
+    re.compile(
+        r"^trusted/cargo-anneal/skills/[^/]+/.+(?i:\.md)\Z",
+        re.ASCII | re.DOTALL,
+    ),
+    re.compile(
+        r"^trusted/cargo-anneal/assets/skills/[^/]+/.+(?i:\.md)\Z",
+        re.ASCII | re.DOTALL,
+    ),
+)
+_SKILL_HYGIENE_ROOT_PREFIXES: tuple[str, ...] = (
+    "skills/",
+    "trusted/cargo-anneal/skills/",
+    "trusted/cargo-anneal/assets/skills/",
+)
+_SKILL_HYGIENE_ANCESTOR_PATHS: frozenset[str] = frozenset({
+    "skills",
+    "trusted",
+    "trusted/cargo-anneal",
+    "trusted/cargo-anneal/skills",
+    "trusted/cargo-anneal/assets",
+    "trusted/cargo-anneal/assets/skills",
+})
+SKILL_HYGIENE_SCOPE2_SKILLS: frozenset[str] = frozenset({
+    "cargo-anneal",
+    "spec-authoring",
+    "proof-scaling",
+    "boundary-audit",
+})
+# Generic public-sink lexicon and leak patterns aligned with
+# `ci/pr_preflight.py::PUBLIC_LEAK_PATTERNS`. Organization- or host-specific
+# patterns belong out of tree via `ANNEAL_PREFLIGHT_EXTRA_LEAK_REGEX` or
+# `ANNEAL_PREFLIGHT_EXTRA_LEAK_FILE`.
+SKILL_HYGIENE_SCOPE1: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("s1:lexicon:DisclosedGap", re.compile(r"\bDisclosedGap\b", re.ASCII)),
+    ("s1:lexicon:Ring-N", re.compile(r"\bRing[- ][01]\b", re.ASCII)),
+    (
+        "s1:leak:shortlink",
+        re.compile(
+            r"(?:(?<![A-Za-z0-9_./-])|(?<=://))"
+            r"\b(?:b|cl|yaqs|xid|fxr)/\d{4,}\b",
+            re.ASCII,
+        ),
+    ),
+    (
+        "s1:leak:go",
+        re.compile(
+            r"(?:(?<![A-Za-z0-9_./-])|(?<=://))\bgo/"
+            r"(?![A-Za-z0-9_-]+\.(?:rs|py|go|lean|md|toml|json|yaml|yml|"
+            r"sh|c|h|cc|cpp|hpp|txt|lock)\b)"
+            r"[A-Za-z0-9][A-Za-z0-9_-]{2,}",
+            re.ASCII,
+        ),
+    ),
+    (
+        "s1:leak:conversation_uri",
+        re.compile(r"conversation" r"://", re.IGNORECASE | re.ASCII),
+    ),
+)
+_SKILL_TAG_CHARS = r"[^/ \t\n\r\f\x0b\x60)\]|\"']+"
+_SKILL_ANNEAL_PATH_RE = re.compile(
+    r"anneal/(?:docs|trusted|ci|theory)/",
+    re.ASCII,
+)
+_SKILL_PINNED_ZC_ANNEAL_RE = re.compile(
+    rf"^https://github\.com/google/zerocopy/(?:blob|tree)/"
+    rf"anneal-v{_SKILL_TAG_CHARS}/$",
+    re.ASCII,
+)
+_SKILL_PINNED_REPO_ROOT_RE = re.compile(
+    rf"^(?:https://github\.com/google/anneal/(?:blob|tree)/"
+    rf"anneal-v{_SKILL_TAG_CHARS}/|"
+    rf"https://github\.com/google/zerocopy/(?:blob|tree)/"
+    rf"anneal-v{_SKILL_TAG_CHARS}/anneal/)$",
+    re.ASCII,
+)
+_SKILL_ANNEAL_REPO_URL_RE = re.compile(
+    rf"https://github\.com/google/anneal/(?:blob|tree)/(?=({_SKILL_TAG_CHARS}))",
+    re.ASCII,
+)
+# Bare `Pass 1` / `Pass 2` internal review-stage shorthand is banned in
+# standalone bundled skills; hyphenated `Pass-1` (as in `Pass-1`
+# `TrustedBoundary`) is intentionally sanctioned for the Lean theory phase.
+_SKILL_SCOPE2_PRE: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("s2:lexicon:bare-Pass-N", re.compile(r"\bPass [12]\b", re.ASCII)),
+)
+_SKILL_THEORY_MANIFEST_RE = re.compile(
+    r"(?<!share/anneal/)theory/bundle-manifest\.json",
+    re.ASCII,
+)
+_SKILL_THEORY_PATH_RE = re.compile(
+    r"(?<!anneal/)(?<![A-Za-z0-9_.-])theory/",
+    re.ASCII,
+)
+_SKILL_SCOPE2_POST: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("s2:path:../../skills", re.compile(r"\.\./\.\./skills", re.ASCII)),
+    (
+        "s2:path:../../THREAT_MODEL.md",
+        re.compile(r"\.\./\.\./THREAT_MODEL\.md", re.ASCII),
+    ),
+)
+_SKILL_LOCAL_DOC_RE = re.compile(r"(?:docs/alpha\.md|THREAT_MODEL\.md)", re.ASCII)
+_SKILL_PINNED_DOC_PREFIX_RE = re.compile(
+    rf"^(?:https://github\.com/google/anneal/blob/anneal-v{_SKILL_TAG_CHARS}/|"
+    rf"https://github\.com/google/zerocopy/blob/"
+    rf"anneal-v{_SKILL_TAG_CHARS}/anneal/)$",
+    re.ASCII,
+)
+
+
+def _skill_token_prefix(line: str, pos: int) -> str:
+    start = max((line.rfind(ch, 0, pos) for ch in " \t(\x60[\"'|"), default=-1) + 1
+    return line[start:pos].lstrip("<")
+
+
+def _skill_has_unbundled_anneal_path(line: str) -> bool:
+    for m in _SKILL_ANNEAL_PATH_RE.finditer(line):
+        if line[:m.start()].endswith("share/"):
+            continue
+        if _SKILL_PINNED_ZC_ANNEAL_RE.match(_skill_token_prefix(line, m.start())):
+            continue
+        return True
+    return False
+
+
+def _skill_has_unpinned_anneal_repo_url(line: str) -> bool:
+    for m in _SKILL_ANNEAL_REPO_URL_RE.finditer(line):
+        ref = m.group(1)
+        if "<" not in ref:
+            ref = ref.rstrip(">")
+        if not ref:
+            continue
+        if not (ref.startswith("anneal-v") and len(ref) > len("anneal-v")):
+            return True
+    return False
+
+
+def _skill_has_unbundled_theory_match(line: str, pat: re.Pattern[str]) -> bool:
+    for m in pat.finditer(line):
+        if _SKILL_PINNED_REPO_ROOT_RE.match(_skill_token_prefix(line, m.start())):
+            continue
+        return True
+    return False
+
+
+def _skill_count_unpinned_local_docs(line: str) -> int:
+    count = 0
+    for m in _SKILL_LOCAL_DOC_RE.finditer(line):
+        if (
+            m.group(0) == "THREAT_MODEL.md"
+            and line[:m.start()].endswith("../../")
+        ):
+            continue
+        if not _SKILL_PINNED_DOC_PREFIX_RE.match(
+                _skill_token_prefix(line, m.start())):
+            count += 1
+    return count
+
+
+def skill_hygiene_line_findings(line: str, scope2: bool) -> list[str]:
+    """Return rule labels triggered on one skill Markdown line.
+
+    Keep semantics in lockstep with `bundled_skills_public_and_lexicon_hygiene`
+    in `trusted/cargo-anneal/src/cli.rs` (both use ASCII token boundaries).
+    """
+    out: list[str] = []
+    for label, pat in SKILL_HYGIENE_SCOPE1:
+        if pat.search(line):
+            out.append(label)
+    if scope2:
+        for label, pat in _SKILL_SCOPE2_PRE:
+            if pat.search(line):
+                out.append(label)
+        if _skill_has_unbundled_anneal_path(line):
+            out.append("s2:path:anneal/{docs,trusted,ci,theory}")
+        if _skill_has_unpinned_anneal_repo_url(line):
+            out.append("s2:path:unpinned-repo-url")
+        if _skill_has_unbundled_theory_match(line, _SKILL_THEORY_MANIFEST_RE):
+            out.append("s2:path:theory/bundle-manifest")
+        if _skill_has_unbundled_theory_match(line, _SKILL_THEORY_PATH_RE):
+            out.append("s2:path:theory/")
+        for label, pat in _SKILL_SCOPE2_POST:
+            if pat.search(line):
+                out.append(label)
+        for _ in range(_skill_count_unpinned_local_docs(line)):
+            out.append("s2:path:unpinned-local-doc")
+    return out
+
+
+def _skill_name_from_path(path: str) -> str:
+    parts = path.split("/")
+    if path.startswith("trusted/cargo-anneal/assets/skills/"):
+        return parts[4]
+    if path.startswith("trusted/cargo-anneal/skills/"):
+        return parts[3]
+    return parts[1]
+
+
+def skill_hygiene_findings(git: Git, head: str) -> list[Finding]:
+    """Enforce Scope-1 and Scope-2 hygiene across committed skill Markdown."""
+    listing = git.run("ls-tree", "-r", "-z", "--full-tree", head, "--")
+    entries: list[tuple[str, str, str]] = []
+    out: list[Finding] = []
+    for rec in listing.decode("utf-8", "surrogateescape").split("\0"):
+        if not rec or "\t" not in rec:
+            continue
+        meta, path = rec.split("\t", 1)
+        in_skill_tree = (
+            path in _SKILL_HYGIENE_ANCESTOR_PATHS
+            or path.startswith(_SKILL_HYGIENE_ROOT_PREFIXES)
+        )
+        if not in_skill_tree:
+            continue
+        parts = meta.split(" ", 2)
+        mode, kind = (parts[0], parts[1]) if len(parts) >= 2 else ("", "")
+        if kind != "blob" or mode not in ("100644", "100755"):
+            out.append(Finding(
+                "skill-hygiene:non-regular-entry",
+                f"expected regular file blob, got {mode} {kind}",
+                path,
+                1,
+            ))
+            continue
+        if any(g.match(path) for g in SKILL_HYGIENE_GLOBS):
+            entries.append((mode, kind, path))
+    scope2_skills = set(SKILL_HYGIENE_SCOPE2_SKILLS)
+    for _, _, path in entries:
+        if path.startswith("trusted/cargo-anneal/"):
+            scope2_skills.add(_skill_name_from_path(path))
+    for _, _, path in entries:
+        content = git.blob_text(head, path)
+        if content is None:
+            out.append(Finding(
+                "skill-hygiene:non-regular-entry",
+                "could not read skill blob text",
+                path,
+                1,
+            ))
+            continue
+        scope2 = _skill_name_from_path(path) in scope2_skills
+        lines = content.split("\n")
+        if lines and lines[-1] == "":
+            lines.pop()
+        for lineno, raw_line in enumerate(lines, 1):
+            line = raw_line[:-1] if raw_line.endswith("\r") else raw_line
+            labels = skill_hygiene_line_findings(line, scope2)
+            line_has_leak = any(lbl.startswith("s1:leak:") for lbl in labels)
+            for label in labels:
+                msg = (
+                    f"matched {label} (line redacted)"
+                    if line_has_leak
+                    else line.strip()[:120]
+                )
+                out.append(Finding(
+                    f"skill-hygiene:{label}",
+                    msg,
+                    path,
+                    lineno,
+                ))
+    return out
+
+
 def check(
     git: Git, base: str | None, head_ref: str, *,
     pr_body: str | None = None, pr_title: str | None = None,
@@ -3187,6 +3454,7 @@ def check(
     meta: dict[str, object] = {"head": head, "tree": tree}
     report.findings += agents_budget_findings(git, head)
     report.findings += crr_parity_findings(git, head)
+    report.findings += skill_hygiene_findings(git, head)
     report.findings += tree_workarounds(git, head)[1]
     report.findings += third_party_notices_findings(git, head)
     if forbid_pr_title is not None:
