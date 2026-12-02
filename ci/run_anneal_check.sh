@@ -646,6 +646,44 @@ case "$MODE" in
     cargo test --workspace --locked --offline \
       "${FULL_OPT_ARGS[@]}" \
       --doc
+    # Mechanically enforce the Ring-0 zero-external-crate contract by compiling
+    # `core-verified` and `anneal-tcb-verify` directly with `rustc` (no `-L`
+    # crates.io dependencies) and exercising the standalone verifier binary.
+    STANDALONE_VERIFY_DIR="${SCRATCH_ROOT}/anneal-tcb-verify-standalone"
+    rm -rf "$STANDALONE_VERIFY_DIR"
+    mkdir -p "$STANDALONE_VERIFY_DIR"
+    STANDALONE_RUSTC="${RUSTC:-rustc}"
+    "$STANDALONE_RUSTC" --edition 2024 --crate-type lib \
+      --crate-name anneal_core_verified -D warnings \
+      trusted/core-verified/src/lib.rs \
+      -o "$STANDALONE_VERIFY_DIR/libanneal_core_verified.rlib"
+    "$STANDALONE_RUSTC" --edition 2024 --crate-type lib \
+      --crate-name anneal_tcb_verify -D warnings \
+      --extern "anneal_core_verified=$STANDALONE_VERIFY_DIR/libanneal_core_verified.rlib" \
+      trusted/anneal-tcb-verify/src/lib.rs \
+      -o "$STANDALONE_VERIFY_DIR/libanneal_tcb_verify.rlib"
+    "$STANDALONE_RUSTC" --edition 2024 --crate-type bin \
+      --crate-name anneal_tcb_verify -D warnings \
+      --extern "anneal_core_verified=$STANDALONE_VERIFY_DIR/libanneal_core_verified.rlib" \
+      --extern "anneal_tcb_verify=$STANDALONE_VERIFY_DIR/libanneal_tcb_verify.rlib" \
+      trusted/anneal-tcb-verify/src/main.rs \
+      -o "$STANDALONE_VERIFY_DIR/anneal-tcb-verify"
+    if [[ -f trusted/locks/cartridges.lock.json ]]; then
+      "$STANDALONE_VERIFY_DIR/anneal-tcb-verify" lock-seal \
+        --cartridges trusted/locks/cartridges.lock.json
+    fi
+    printf '%s\n' \
+      '{"schema_version":3,"status":"crate_verified","taint_reasons":[],"elaboration_sandbox":"linux_bwrap","experimental":true,"candidate_features":["refinement"]}' \
+      > "$STANDALONE_VERIFY_DIR/smoke_receipt.json"
+    if "$STANDALONE_VERIFY_DIR/anneal-tcb-verify" check-unstable-channel \
+      --receipt "$STANDALONE_VERIFY_DIR/smoke_receipt.json" >/dev/null; then
+      echo "error: standalone anneal-tcb-verify failed to reject unallowed candidate_features" >&2
+      exit 1
+    fi
+    "$STANDALONE_VERIFY_DIR/anneal-tcb-verify" check-unstable-channel \
+      --receipt "$STANDALONE_VERIFY_DIR/smoke_receipt.json" \
+      --allow-anneal-unstable=refinement >/dev/null
+    rm -rf "$STANDALONE_VERIFY_DIR"
     ;;
 
   ws-test)

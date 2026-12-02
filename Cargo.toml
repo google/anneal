@@ -18,8 +18,10 @@ resolver = "2"
 # depend on `experimental/` (enforced mechanically by `check_cargo_boundary`
 # in `anneal-audit`).
 members = [
+    "trusted/anneal-tcb-verify",
     "trusted/audit",
     "trusted/cargo-anneal",
+    "trusted/core-verified",
     "trusted/rustc-capture",
     "tests/testkit",
     "tests/audit",

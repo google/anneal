@@ -78,8 +78,10 @@ RUN mkdir -p /opt/anneal-nix && \
 
 COPY Cargo.toml /tmp/anneal-cargo-seed/Cargo.toml
 COPY Cargo.lock /tmp/anneal-cargo-seed/Cargo.lock
+COPY trusted/anneal-tcb-verify/Cargo.toml /tmp/anneal-cargo-seed/trusted/anneal-tcb-verify/Cargo.toml
 COPY trusted/audit/Cargo.toml /tmp/anneal-cargo-seed/trusted/audit/Cargo.toml
 COPY trusted/cargo-anneal/Cargo.toml /tmp/anneal-cargo-seed/trusted/cargo-anneal/Cargo.toml
+COPY trusted/core-verified/Cargo.toml /tmp/anneal-cargo-seed/trusted/core-verified/Cargo.toml
 COPY trusted/rustc-capture/Cargo.toml /tmp/anneal-cargo-seed/trusted/rustc-capture/Cargo.toml
 COPY tests/testkit/Cargo.toml /tmp/anneal-cargo-seed/tests/testkit/Cargo.toml
 COPY tests/audit/Cargo.toml /tmp/anneal-cargo-seed/tests/audit/Cargo.toml
@@ -89,9 +91,11 @@ COPY tests/rustc-capture/Cargo.toml /tmp/anneal-cargo-seed/tests/rustc-capture/C
 COPY tests/itree_diff/Cargo.toml /tmp/anneal-cargo-seed/tests/itree_diff/Cargo.toml
 
 RUN mkdir -p /opt/anneal-cargo-vendor /tmp/vendor-cargo-home \
+      /tmp/anneal-cargo-seed/trusted/anneal-tcb-verify/src \
       /tmp/anneal-cargo-seed/trusted/audit/src \
       /tmp/anneal-cargo-seed/trusted/cargo-anneal/examples \
       /tmp/anneal-cargo-seed/trusted/cargo-anneal/src \
+      /tmp/anneal-cargo-seed/trusted/core-verified/src \
       /tmp/anneal-cargo-seed/trusted/rustc-capture/src \
       /tmp/anneal-cargo-seed/tests/testkit/src \
       /tmp/anneal-cargo-seed/tests/audit/src/bin \
@@ -99,11 +103,14 @@ RUN mkdir -p /opt/anneal-cargo-vendor /tmp/vendor-cargo-home \
       /tmp/anneal-cargo-seed/tests/differential/src/bin \
       /tmp/anneal-cargo-seed/tests/rustc-capture/src/bin \
       /tmp/anneal-cargo-seed/tests/itree_diff/src/bin && \
-    touch /tmp/anneal-cargo-seed/trusted/audit/src/lib.rs \
+    touch /tmp/anneal-cargo-seed/trusted/anneal-tcb-verify/src/lib.rs \
+      /tmp/anneal-cargo-seed/trusted/anneal-tcb-verify/src/main.rs \
+      /tmp/anneal-cargo-seed/trusted/audit/src/lib.rs \
       /tmp/anneal-cargo-seed/trusted/audit/src/main.rs \
       /tmp/anneal-cargo-seed/trusted/cargo-anneal/examples/regenerate_bundle.rs \
       /tmp/anneal-cargo-seed/trusted/cargo-anneal/src/lib.rs \
       /tmp/anneal-cargo-seed/trusted/cargo-anneal/src/main.rs \
+      /tmp/anneal-cargo-seed/trusted/core-verified/src/lib.rs \
       /tmp/anneal-cargo-seed/trusted/rustc-capture/src/lib.rs \
       /tmp/anneal-cargo-seed/trusted/rustc-capture/src/main.rs \
       /tmp/anneal-cargo-seed/tests/testkit/src/lib.rs \

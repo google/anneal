@@ -64,8 +64,10 @@ COPY flake.nix /tmp/anneal-seed/anneal/flake.nix
 COPY flake.lock /tmp/anneal-seed/anneal/flake.lock
 COPY Cargo.toml /tmp/anneal-seed/anneal/Cargo.toml
 COPY Cargo.lock /tmp/anneal-seed/anneal/Cargo.lock
+COPY trusted/anneal-tcb-verify/Cargo.toml /tmp/anneal-seed/anneal/trusted/anneal-tcb-verify/Cargo.toml
 COPY trusted/audit/Cargo.toml /tmp/anneal-seed/anneal/trusted/audit/Cargo.toml
 COPY trusted/cargo-anneal/Cargo.toml /tmp/anneal-seed/anneal/trusted/cargo-anneal/Cargo.toml
+COPY trusted/core-verified/Cargo.toml /tmp/anneal-seed/anneal/trusted/core-verified/Cargo.toml
 COPY trusted/rustc-capture/Cargo.toml /tmp/anneal-seed/anneal/trusted/rustc-capture/Cargo.toml
 COPY tests/testkit/Cargo.toml /tmp/anneal-seed/anneal/tests/testkit/Cargo.toml
 COPY tests/audit/Cargo.toml /tmp/anneal-seed/anneal/tests/audit/Cargo.toml
@@ -82,9 +84,11 @@ RUN mkdir -p /opt/nix-cache /opt/anneal-nix/runtime-libs /opt/anneal-cargo-vendo
       /tmp/anneal-seed/anneal/ci \
       /tmp/anneal-seed/anneal/correspondence \
       /tmp/anneal-seed/anneal/theory \
+      /tmp/anneal-seed/anneal/trusted/anneal-tcb-verify/src \
       /tmp/anneal-seed/anneal/trusted/audit/src \
       /tmp/anneal-seed/anneal/trusted/cargo-anneal/examples \
       /tmp/anneal-seed/anneal/trusted/cargo-anneal/src \
+      /tmp/anneal-seed/anneal/trusted/core-verified/src \
       /tmp/anneal-seed/anneal/trusted/correspondence \
       /tmp/anneal-seed/anneal/trusted/rustc-capture/src \
       /tmp/anneal-seed/anneal/vendor/lean-miri \
@@ -101,12 +105,15 @@ RUN mkdir -p /opt/nix-cache /opt/anneal-nix/runtime-libs /opt/anneal-cargo-vendo
       /tmp/anneal-seed/anneal/trusted/audit/SpecPreflight.lean \
       /tmp/anneal-seed/anneal/trusted/audit/TrustedBoundary.lean \
       /tmp/anneal-seed/anneal/trusted/audit/library-lock.json \
+      /tmp/anneal-seed/anneal/trusted/anneal-tcb-verify/src/lib.rs \
+      /tmp/anneal-seed/anneal/trusted/anneal-tcb-verify/src/main.rs \
       /tmp/anneal-seed/anneal/trusted/audit/src/lib.rs \
       /tmp/anneal-seed/anneal/trusted/audit/src/main.rs \
       /tmp/anneal-seed/anneal/trusted/cargo-anneal/examples/regenerate_bundle.rs \
       /tmp/anneal-seed/anneal/trusted/cargo-anneal/src/lib.rs \
       /tmp/anneal-seed/anneal/trusted/cargo-anneal/src/main.rs \
       /tmp/anneal-seed/anneal/trusted/cargo-anneal/src/trusted_bundle.rs \
+      /tmp/anneal-seed/anneal/trusted/core-verified/src/lib.rs \
       /tmp/anneal-seed/anneal/trusted/rustc-capture/src/lib.rs \
       /tmp/anneal-seed/anneal/trusted/rustc-capture/src/main.rs \
       /tmp/anneal-seed/anneal/tests/testkit/src/lib.rs \

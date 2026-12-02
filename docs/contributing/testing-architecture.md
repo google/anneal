@@ -137,6 +137,12 @@ anneal/
 │   │   ├── skills/cargo-anneal/
 │   │   └── src/{lib,main,bundle,cli,diagnostics,init,olean_cache,sandbox,setup,stage,target,theory_bundle,toolchain,trusted_bundle,verify}.rs
 │   │       # (target #4016 adds ndjson_comparator.rs)
+│   ├── core-verified/                 # package = "anneal-core-verified" (zero external Cargo deps)
+│   │   ├── Cargo.toml
+│   │   └── src/lib.rs                 # Strict RFC 8259 JSON parser/serializer and bounded file reader
+│   ├── anneal-tcb-verify/             # package = "anneal-tcb-verify" (depends only on core-verified)
+│   │   ├── Cargo.toml
+│   │   └── src/{lib,main}.rs          # Standalone `lock-seal` and `check-unstable-channel` verifier
 │   ├── rustc-capture/                 # package = "anneal-rustc-capture" (#![feature(rustc_private)])
 │   │   ├── Cargo.toml
 │   │   └── src/{lib,main,capture,ctfe,driver,extract,identity,ir,lean,mono,publication,shard,tripwires}.rs

@@ -99,6 +99,16 @@ Use battle-tested crates (parsing, serialization, hashing, logging) to limit
 bespoke TCB code; prefer focused deps with few transitives and low soundness
 risk. Check provenance, pinned checksums, and transitives on additions/updates.
 
+Documented exception: the Ring-0 standalone verification crates
+(`trusted/core-verified/` and `trusted/anneal-tcb-verify/`) intentionally take
+zero external Cargo dependencies so non-Cargo build systems and independent
+verifiers can compile the standalone verifier directly with `rustc` without
+importing or auditing a third-party `crates.io` transitive dependency graph
+into the verification TCB. This exception is scoped strictly to RFC 8259 JSON
+parsing/canonicalization, final-component symlink-rejecting file reads, and
+minimal argv parsing (zero hand-rolled cryptography), and is mechanically
+enforced in CI (`ws-meta`) via bare `rustc` compilation.
+
 ## Technical reference corpus
 
 - Before repeating broad research, consult the orphan `reference` branch if

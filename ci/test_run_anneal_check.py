@@ -217,6 +217,8 @@ class OmnibusPackWiringTests(unittest.TestCase):
             "--test cli --test inspect",
             "cargo test --workspace --locked --offline",
             "--doc",
+            "--crate-name anneal_core_verified",
+            "anneal-tcb-verify\" check-unstable-channel",
         ):
             self.assertIn(cmd_fragment, ws_meta)
             self.assertNotIn(cmd_fragment, ws_test)
