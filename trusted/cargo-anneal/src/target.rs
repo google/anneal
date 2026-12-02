@@ -895,7 +895,10 @@ impl Checker {
             InspectorTargetAuditRequest::from_request_and_modes(request, is_modules)?;
         let expected_graph = self.admitted()?.graph.clone();
         // Step 1: Run `"target-export"` (`run_target_export`).
-        let proof_export = self.run_target_export(&inspector_target)?;
+        let t_export = Instant::now();
+        let proof_export_res = self.run_target_export(&inspector_target);
+        self.telemetry.target_export_ms = t_export.elapsed().as_millis() as u64;
+        let proof_export = proof_export_res?;
 
         let export_run_id = self.next_counter();
         let proof_export_host = self.stage.join(format!("proof-export-{export_run_id:03}.json"));
@@ -1025,8 +1028,10 @@ impl Checker {
                 "target": &inspector_target,
             })
         };
+        let t_audit = Instant::now();
         let typed_res: Result<TargetAuditReport, Failure> =
             self.invoke_inspector_typed("target-audit", &audit_req);
+        self.telemetry.target_audit_ms = t_audit.elapsed().as_millis() as u64;
         let _ = set_mode(&proof_export_host, 0o600);
         let _ = fs::remove_file(&proof_export_host);
         let report = typed_res?;
@@ -1435,9 +1440,11 @@ impl Checker {
         // because elaborators can introduce references not visible here.
         let header_sources: Vec<(String, PathBuf)> =
             staged.iter().map(|(n, p)| (n.clone(), p.clone())).collect();
-        let headers: PreflightResult =
-            serde_json::from_value(self.inspect_headers(&header_sources)?)
-                .map_err(|e| Failure::operational("headers", e.to_string()))?;
+        let t_headers = Instant::now();
+        let headers_res = self.inspect_headers(&header_sources);
+        self.telemetry.headers_ms = t_headers.elapsed().as_millis() as u64;
+        let headers: PreflightResult = serde_json::from_value(headers_res?)
+            .map_err(|e| Failure::operational("headers", e.to_string()))?;
         let mut imports = BTreeMap::new();
         let mut is_module = BTreeMap::new();
         for header in headers.headers {
@@ -1545,8 +1552,10 @@ impl Checker {
             .map(|(m, p)| (m.clone(), p.clone()))
             .collect();
         on_progress(TargetProgress::SpecPreflight { module_count: spec_sources.len() });
-        let (checked_specs_vec, preflight_user_decls) =
-            self.inspect_spec_preflight_grouped(&spec_sources, &imports)?;
+        let t_spec_pf = Instant::now();
+        let spec_pf_res = self.inspect_spec_preflight_grouped(&spec_sources, &imports);
+        self.telemetry.spec_preflight_ms = t_spec_pf.elapsed().as_millis() as u64;
+        let (checked_specs_vec, preflight_user_decls) = spec_pf_res?;
         let spec_digests: BTreeMap<String, String> = filtered_request
             .modules
             .iter()
@@ -1562,7 +1571,8 @@ impl Checker {
         // imported artifacts across the verified module DAG inside `ExecSeal`.
         self.compiled_roles = roles.clone();
         on_progress(TargetProgress::Elaborate { done: 0, total: order.len(), cached: 0 });
-        self.compile_lean_modules_parallel_with_progress(
+        let t_elab = Instant::now();
+        let elab_res = self.compile_lean_modules_parallel_with_progress(
             &order,
             &staged,
             &imports,
@@ -1575,7 +1585,9 @@ impl Checker {
             |done, total, cached| {
                 on_progress(TargetProgress::Elaborate { done, total, cached });
             },
-        )?;
+        );
+        self.telemetry.elaborate_ms = t_elab.elapsed().as_millis() as u64;
+        elab_res?;
         Ok(ElaboratedTarget { filtered_request, roles, is_module, order, staged })
     }
 
@@ -1849,40 +1861,83 @@ impl Checker {
             module_roles.insert(module.clone(), origin_role);
         }
 
-        let total_start = Instant::now();
+        // Reset per-audit NDJSON telemetry so a reused `Checker` never reports
+        // stale phase timings from a previous audit.
+        self.telemetry.sysroot_consts_cache_hit = false;
+        self.telemetry.init_primitives_cache_hit = false;
+        self.telemetry.sysroot_consts_ms = 0;
+        self.telemetry.init_primitives_ms = 0;
+        self.telemetry.target_consts_ms = 0;
+        self.telemetry.export_proof_ms = 0;
+        self.telemetry.export_expected_ms = 0;
+        self.telemetry.sysroot_pins_ms = 0;
+        self.telemetry.rust_compare_ms = 0;
+        self.telemetry.nanoda_ms = 0;
+        self.telemetry.con_ron_ms = 0;
+        self.telemetry.paranoid_quorum_ms = 0;
+        self.telemetry.ndjson_total_ms = 0;
 
+        let total_start = Instant::now();
+        let result = self.audit_target_ndjson_inner(
+            request,
+            &trusted_modules,
+            &module_roles,
+            forbidden_expected_roots,
+            forbidden_expected_modules,
+            is_module,
+            precomputed_target_consts,
+            total_start,
+        );
+        if result.is_err() {
+            self.telemetry.ndjson_total_ms = total_start.elapsed().as_millis() as u64;
+        }
+        result
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn audit_target_ndjson_inner(
+        &mut self,
+        request: &TargetAuditRequest,
+        trusted_modules: &[String],
+        module_roles: &BTreeMap<String, TargetOriginRole>,
+        forbidden_expected_roots: BTreeSet<String>,
+        forbidden_expected_modules: BTreeSet<String>,
+        is_module: &BTreeMap<String, bool>,
+        precomputed_target_consts: Option<&Json>,
+        total_start: Instant,
+    ) -> Result<Json, Failure> {
         // Collect authenticated sysroot `encodeCanonName -> module` inventory
         // with zero target `.olean`s loaded.
         let sysroot_const_to_module = self.collect_sysroot_consts_cached()?;
 
         // Action 5-init: clean sysroot primitive cone.
-        let t_init = Instant::now();
         let init_cached = self.export_ndjson_init_primitives()?;
-        let init_primitives_ms = t_init.elapsed().as_millis() as u64;
 
         // Exact module index of every retained non-`Proof` target module.
         // In pinned mode, `TrustedBoundary` `"target-audit"` already loaded
         // the exact same non-`Proof` environment and emitted `targetConsts`;
         // reuse it directly rather than spawning a second `lean --run`.
         let t_targets = Instant::now();
+        let target_consts_res = if let Some(raw_entries) = precomputed_target_consts {
+            Self::parse_target_consts_entries("target-consts", module_roles, raw_entries)
+        } else {
+            self.collect_target_consts(module_roles, is_module)
+        };
+        self.telemetry.target_consts_ms = t_targets.elapsed().as_millis() as u64;
         let TargetConstIndex { origins: target_const_origins, compiler_overrides } =
-            if let Some(raw_entries) = precomputed_target_consts {
-                Self::parse_target_consts_entries("target-consts", &module_roles, raw_entries)?
-            } else {
-                self.collect_target_consts(&module_roles, is_module)?
-            };
-        let target_consts_ms = t_targets.elapsed().as_millis() as u64;
+            target_consts_res?;
 
         // Action 5b: sandboxed proof export.
         let t_proof = Instant::now();
-        let (proof_path, proof_ndjson_sha256) = self.export_ndjson_proof(
+        let proof_res = self.export_ndjson_proof(
             &request.expected_module,
             &request.theorem_module,
             &request.expected_declaration,
             &request.theorem_name,
             "proof_full.ndjson",
-        )?;
-        let export_proof_ms = t_proof.elapsed().as_millis() as u64;
+        );
+        self.telemetry.export_proof_ms = t_proof.elapsed().as_millis() as u64;
+        let (proof_path, proof_ndjson_sha256) = proof_res?;
 
         // `con-ron --verified` depends only on `proof_full.ndjson` (Action 5b).
         // On the standard pinned route (where `nanoda_bin` does not precede
@@ -1900,6 +1955,10 @@ impl Checker {
         let overlap_con_ron = !unpinned && !paranoid_quorum && !request.allow_sorry_in_proof;
         self.ensure_sandbox_ready()?;
         create_dir_mode(&self.stage.join("runs"), 0o700)?;
+
+        let mut export_expected_ms = 0u64;
+        let mut sysroot_pins_ms = 0u64;
+        let mut rust_compare_ms = 0u64;
 
         let run_con_ron_leg = overlap_con_ron.then(|| {
             let proof_path_ref = proof_path.as_path();
@@ -1928,52 +1987,60 @@ impl Checker {
 
                 // Action 5a: disjoint trusted-only expected export.
                 let t_exp = Instant::now();
-                let expected_plan = plan_expected_export(
-                    &mut arena,
-                    &proof_env,
-                    &target_const_origins,
-                    &trusted_modules,
-                    &request.expected_declaration,
-                )?;
-                let (expected_path, expected_cone_sha256) = self.export_ndjson_expected(
-                    &trusted_modules,
-                    &expected_plan,
-                    "expected_cone.ndjson",
-                )?;
-                let (expected_env, parsed_expected_sha) =
-                    parse_ndjson_file(&expected_path, &mut arena, "expected_cone")?;
-                if parsed_expected_sha != expected_cone_sha256 {
-                    return Err(Failure::operational(
-                        "ndjson-comparator",
-                        "expected_cone.ndjson changed before verification",
-                    ));
-                }
-                let export_expected_ms = t_exp.elapsed().as_millis() as u64;
+                let exp_res = (|| -> Result<_, Failure> {
+                    let expected_plan = plan_expected_export(
+                        &mut arena,
+                        &proof_env,
+                        &target_const_origins,
+                        trusted_modules,
+                        &request.expected_declaration,
+                    )?;
+                    let (expected_path, expected_cone_sha256) = self.export_ndjson_expected(
+                        trusted_modules,
+                        &expected_plan,
+                        "expected_cone.ndjson",
+                    )?;
+                    let (expected_env, parsed_expected_sha) =
+                        parse_ndjson_file(&expected_path, &mut arena, "expected_cone")?;
+                    if parsed_expected_sha != expected_cone_sha256 {
+                        return Err(Failure::operational(
+                            "ndjson-comparator",
+                            "expected_cone.ndjson changed before verification",
+                        ));
+                    }
+                    Ok((expected_env, expected_cone_sha256))
+                })();
+                export_expected_ms = t_exp.elapsed().as_millis() as u64;
+                let (expected_env, expected_cone_sha256) = exp_res?;
 
                 // Action 5-pin: clean-sysroot re-export of every sysroot-named
                 // constant either export uses. With no such constant, importing
                 // `Init` alone still yields a metadata-only export to compare
                 // against.
                 let t_pins = Instant::now();
-                let mut pin_plan = plan_sysroot_pin_export(
-                    &arena,
-                    &[&expected_env, &proof_env],
-                    &sysroot_const_to_module,
-                )?;
-                if pin_plan.modules.is_empty() {
-                    pin_plan.modules.push("Init".to_owned());
-                }
-                let (pins_path, sysroot_pins_sha256) =
-                    self.export_ndjson_sysroot_pins(&pin_plan, "sysroot_pins.ndjson")?;
-                let (pins_env, parsed_pins_sha) =
-                    parse_ndjson_file(&pins_path, &mut arena, "sysroot_pins")?;
-                if parsed_pins_sha != sysroot_pins_sha256 {
-                    return Err(Failure::operational(
-                        "ndjson-comparator",
-                        "sysroot_pins.ndjson changed before verification",
-                    ));
-                }
-                let sysroot_pins_ms = t_pins.elapsed().as_millis() as u64;
+                let pins_res = (|| -> Result<_, Failure> {
+                    let mut pin_plan = plan_sysroot_pin_export(
+                        &arena,
+                        &[&expected_env, &proof_env],
+                        &sysroot_const_to_module,
+                    )?;
+                    if pin_plan.modules.is_empty() {
+                        pin_plan.modules.push("Init".to_owned());
+                    }
+                    let (pins_path, sysroot_pins_sha256) =
+                        self.export_ndjson_sysroot_pins(&pin_plan, "sysroot_pins.ndjson")?;
+                    let (pins_env, parsed_pins_sha) =
+                        parse_ndjson_file(&pins_path, &mut arena, "sysroot_pins")?;
+                    if parsed_pins_sha != sysroot_pins_sha256 {
+                        return Err(Failure::operational(
+                            "ndjson-comparator",
+                            "sysroot_pins.ndjson changed before verification",
+                        ));
+                    }
+                    Ok((pins_env, sysroot_pins_sha256))
+                })();
+                sysroot_pins_ms = t_pins.elapsed().as_millis() as u64;
+                let (pins_env, sysroot_pins_sha256) = pins_res?;
 
                 // Action 5c (Part 1): pure memory-safe Rust structural
                 // verification.
@@ -1992,27 +2059,31 @@ impl Checker {
                     target_const_origins: &target_const_origins,
                     target_compiler_overrides: &compiler_overrides,
                 };
-                let summary = verify_ndjson_structure(
+                let summary_res = verify_ndjson_structure(
                     &mut arena,
                     &init_env,
                     &pins_env,
                     &expected_env,
                     &proof_env,
                     &compare_req,
-                )?;
-                let rust_compare_ms = t_cmp.elapsed().as_millis() as u64;
+                );
+                rust_compare_ms = t_cmp.elapsed().as_millis() as u64;
+                let summary = summary_res?;
 
                 Ok(NdjsonCompareLegOutput {
                     expected_cone_sha256,
                     sysroot_pins_sha256,
-                    export_expected_ms,
-                    sysroot_pins_ms,
-                    rust_compare_ms,
                     summary,
                 })
             },
             run_con_ron_leg,
         );
+        self.telemetry.export_expected_ms = export_expected_ms;
+        self.telemetry.sysroot_pins_ms = sysroot_pins_ms;
+        self.telemetry.rust_compare_ms = rust_compare_ms;
+        if let Some((_, ms)) = con_ron_overlapped.as_ref() {
+            self.telemetry.con_ron_ms = *ms;
+        }
 
         // Action 5c (Part 2): independent NDJSON kernels.
         // - `con-ron` (formally verified Rust arena kernel, `--verified`) is
@@ -2035,69 +2106,67 @@ impl Checker {
         // `proof_ndjson_sha256`, the digest verified above.
         let mut kernels_passed = Vec::new();
         let mut kernels_skipped = Vec::new();
-        let (compare_out, nanoda_ms, con_ron_pre_ms) = resolve_ndjson_overlap_precedence(
+        let (compare_out, _nanoda_ms, con_ron_pre_ms) = resolve_ndjson_overlap_precedence(
             compare_leg_res,
             |out| {
                 if out.summary.sorry_used || paranoid_quorum || unpinned {
                     let t_nanoda = Instant::now();
-                    self.run_ndjson_nanoda(
+                    let res = self.run_ndjson_nanoda(
                         &proof_path,
                         &proof_ndjson_sha256,
                         request.allow_sorry_in_proof,
-                    )?;
+                    );
+                    let ms = t_nanoda.elapsed().as_millis() as u64;
+                    self.telemetry.nanoda_ms = ms;
+                    res?;
                     kernels_passed.push("nanoda_bin".to_owned());
-                    Ok(t_nanoda.elapsed().as_millis() as u64)
+                    Ok(ms)
                 } else {
                     Ok(0)
                 }
             },
             con_ron_overlapped,
         )?;
-        let NdjsonCompareLegOutput {
-            expected_cone_sha256,
-            sysroot_pins_sha256,
-            export_expected_ms,
-            sysroot_pins_ms,
-            rust_compare_ms,
-            summary,
-        } = compare_out;
-        let con_ron_ms = if summary.sorry_used {
+        let NdjsonCompareLegOutput { expected_cone_sha256, sysroot_pins_sha256, summary } =
+            compare_out;
+        if summary.sorry_used {
             kernels_skipped.push(SkippedKernel {
                 kernel: "con-ron".to_owned(),
                 reason: "sorryAx_present_under_allow_sorry_in_proof".to_owned(),
             });
-            0
-        } else if let Some(ms) = con_ron_pre_ms {
+        } else if con_ron_pre_ms.is_some() {
             kernels_passed.push("con-ron".to_owned());
-            ms
         } else {
             let t_con = Instant::now();
-            self.run_ndjson_con_ron(&proof_path, &proof_ndjson_sha256)?;
+            let res = self.run_ndjson_con_ron(&proof_path, &proof_ndjson_sha256);
+            self.telemetry.con_ron_ms = t_con.elapsed().as_millis() as u64;
+            res?;
             kernels_passed.push("con-ron".to_owned());
-            t_con.elapsed().as_millis() as u64
-        };
+        }
 
         // Optional `--paranoid-quorum`: cross-check `proof_full.ndjson` across
         // two additional independent bundled Lean `v4.35.0+` kernels
         // (`con-leche` and `lean4lean --import`) directly inside `ExecSeal`
         // for a four-independent-kernel quorum.
-        let paranoid_quorum_ms = if paranoid_quorum {
+        if paranoid_quorum {
             let t_pq = Instant::now();
-            if summary.sorry_used {
-                kernels_skipped.push(SkippedKernel {
-                    kernel: "con-leche".to_owned(),
-                    reason: "sorryAx_present_under_allow_sorry_in_proof".to_owned(),
-                });
-            } else {
-                self.run_ndjson_con_leche(&proof_path, &proof_ndjson_sha256)?;
-                kernels_passed.push("con-leche".to_owned());
-            }
-            self.run_ndjson_lean4lean(&proof_path, &proof_ndjson_sha256)?;
-            kernels_passed.push("lean4lean".to_owned());
-            t_pq.elapsed().as_millis() as u64
-        } else {
-            0
-        };
+            let pq_res = (|| -> Result<(), Failure> {
+                if summary.sorry_used {
+                    kernels_skipped.push(SkippedKernel {
+                        kernel: "con-leche".to_owned(),
+                        reason: "sorryAx_present_under_allow_sorry_in_proof".to_owned(),
+                    });
+                } else {
+                    self.run_ndjson_con_leche(&proof_path, &proof_ndjson_sha256)?;
+                    kernels_passed.push("con-leche".to_owned());
+                }
+                self.run_ndjson_lean4lean(&proof_path, &proof_ndjson_sha256)?;
+                kernels_passed.push("lean4lean".to_owned());
+                Ok(())
+            })();
+            self.telemetry.paranoid_quorum_ms = t_pq.elapsed().as_millis() as u64;
+            pq_res?;
+        }
 
         let (
             leanexport_sha256,
@@ -2121,6 +2190,8 @@ impl Checker {
                 if paranoid_quorum { tools.lean4lean_sha256.clone() } else { None },
             )
         };
+
+        self.telemetry.ndjson_total_ms = total_start.elapsed().as_millis() as u64;
 
         let verdict = NdjsonAuditVerdict {
             audit_mode: "ndjson_comparator".to_owned(),
@@ -2151,16 +2222,16 @@ impl Checker {
             kernels_skipped,
             paranoid_quorum,
             timing_ms: NdjsonTimingMs {
-                init_primitives: init_primitives_ms,
-                target_consts: target_consts_ms,
-                sysroot_pins: sysroot_pins_ms,
-                export_expected: export_expected_ms,
-                export_proof: export_proof_ms,
-                rust_compare: rust_compare_ms,
-                nanoda: nanoda_ms,
-                con_ron: con_ron_ms,
-                paranoid_quorum: paranoid_quorum_ms,
-                total: total_start.elapsed().as_millis() as u64,
+                init_primitives: self.telemetry.init_primitives_ms,
+                target_consts: self.telemetry.target_consts_ms,
+                sysroot_pins: self.telemetry.sysroot_pins_ms,
+                export_expected: self.telemetry.export_expected_ms,
+                export_proof: self.telemetry.export_proof_ms,
+                rust_compare: self.telemetry.rust_compare_ms,
+                nanoda: self.telemetry.nanoda_ms,
+                con_ron: self.telemetry.con_ron_ms,
+                paranoid_quorum: self.telemetry.paranoid_quorum_ms,
+                total: self.telemetry.ndjson_total_ms,
             },
             subject_closure: summary.subject_closure,
             model_closure: summary.model_closure,
@@ -2381,9 +2452,6 @@ impl Checker {
 struct NdjsonCompareLegOutput {
     expected_cone_sha256: String,
     sysroot_pins_sha256: String,
-    export_expected_ms: u64,
-    sysroot_pins_ms: u64,
-    rust_compare_ms: u64,
     summary: crate::ndjson_comparator::StructuralCompareSummary,
 }
 

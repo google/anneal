@@ -1512,4 +1512,48 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn verify_batch_and_timing_sidecar_cli_parsing() {
+        #[cfg(feature = "setup")]
+        let base_tools: &[&str] = &[];
+        #[cfg(not(feature = "setup"))]
+        let base_tools: &[&str] = &["--capture", "cap", "--sysroot", "sys", "--lean", "lean"];
+
+        let with_tools = |extra: &[&str]| -> Vec<OsString> {
+            let mut argv = vec!["cargo-anneal", "anneal", "verify"];
+            argv.extend_from_slice(base_tools);
+            argv.extend_from_slice(extra);
+            args(&argv)
+        };
+
+        assert!(matches!(
+            run_without_install(with_tools(&["--batch", "batch.json", "--batch-jobs", "2"])),
+            Ok(Action::Verify { .. })
+        ));
+        assert!(matches!(
+            run_without_install(with_tools(&[
+                "--request",
+                "request.json",
+                "--timing-sidecar-out",
+                "timing.json"
+            ])),
+            Ok(Action::Verify { .. })
+        ));
+        for bad in [
+            &["--batch", "batch.json", "--batch-jobs", "0"][..],
+            &["--batch", "batch.json", "--request", "request.json"][..],
+            &["--batch", "batch.json", "--receipt-out", "r.json"][..],
+            &["--batch", "batch.json", "--timing-sidecar-out", "t.json"][..],
+            &["--batch", "batch.json", "--fast-check"][..],
+            &["--batch", "batch.json", "rustc", "src/lib.rs", "--crate-name", "demo"][..],
+            &["--request", "request.json", "--batch-jobs", "2"][..],
+            &["--request", "request.json", "--timing-sidecar-out", "t.json", "--fast-check"][..],
+        ] {
+            assert!(
+                matches!(run_without_install(with_tools(bad)), Err(Failure::Arguments(_))),
+                "must reject {bad:?}"
+            );
+        }
+    }
 }

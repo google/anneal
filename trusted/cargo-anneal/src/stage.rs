@@ -21,12 +21,12 @@ use std::{
     process::{Command, Output},
     sync::{
         Arc, Mutex, OnceLock,
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicU64, AtomicUsize, Ordering},
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::ndjson_comparator::{
@@ -1257,6 +1257,31 @@ fn verify_pinned_exec_and_prefix_runtime_libs(
     Ok(true)
 }
 
+/// Per-unit phase wall-clock timings and subprocess counts collected outside
+/// Receipt Schema v3 (written only to an explicit timing sidecar file).
+#[derive(Clone, Debug, Default, Serialize)]
+pub(crate) struct CheckerTelemetry {
+    pub headers_ms: u64,
+    pub spec_preflight_ms: u64,
+    pub elaborate_ms: u64,
+    pub target_export_ms: u64,
+    pub target_audit_ms: u64,
+    pub sysroot_consts_ms: u64,
+    pub sysroot_consts_cache_hit: bool,
+    pub init_primitives_ms: u64,
+    pub init_primitives_cache_hit: bool,
+    pub target_consts_ms: u64,
+    pub export_proof_ms: u64,
+    pub export_expected_ms: u64,
+    pub sysroot_pins_ms: u64,
+    pub rust_compare_ms: u64,
+    pub nanoda_ms: u64,
+    pub con_ron_ms: u64,
+    pub paranoid_quorum_ms: u64,
+    pub ndjson_total_ms: u64,
+    pub subprocess_count: u64,
+}
+
 /// Executes Lean 4.35.0 compilation and `TrustedBoundary.lean` inspection
 /// inside a private `0o700` staging directory with optional OS containment
 /// (`ExecSeal`).
@@ -1268,6 +1293,8 @@ pub struct Checker {
     pub(crate) execution_began: bool,
     environment: BTreeMap<String, String>,
     counter: AtomicUsize,
+    subprocess_count: AtomicU64,
+    pub(crate) telemetry: CheckerTelemetry,
     admitted: Option<AdmittedToolchain>,
     allow_unpinned_lean: bool,
     paranoid_quorum: bool,
@@ -1368,6 +1395,8 @@ impl Checker {
             execution_began: false,
             environment,
             counter: AtomicUsize::new(0),
+            subprocess_count: AtomicU64::new(0),
+            telemetry: CheckerTelemetry::default(),
             admitted: None,
             allow_unpinned_lean: false,
             paranoid_quorum: false,
@@ -1653,6 +1682,16 @@ impl Checker {
     #[doc(hidden)]
     pub fn next_counter(&self) -> usize {
         self.counter.fetch_add(1, Ordering::Relaxed) + 1
+    }
+
+    pub(crate) fn record_subprocess(&self) {
+        self.subprocess_count.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub(crate) fn telemetry_snapshot(&self) -> CheckerTelemetry {
+        let mut snap = self.telemetry.clone();
+        snap.subprocess_count = self.subprocess_count.load(Ordering::Relaxed);
+        snap
     }
 
     /// Copy compiled `.olean`, `.olean.server`, and `.olean.private` files
@@ -2020,6 +2059,8 @@ impl Checker {
         self.compiled_roles.clear();
         self.last_proof_skipped_kernel_tc = false;
         self.spec_preflight_cache = None;
+        self.subprocess_count.store(0, Ordering::Relaxed);
+        self.telemetry = CheckerTelemetry::default();
         Ok(())
     }
 
@@ -2604,6 +2645,7 @@ impl Checker {
             extra_env: BTreeMap::new(),
             timeout: self.child_timeout,
         };
+        self.record_subprocess();
         let exec_res = runtime.execute_with_profile(&policy, SeccompProfile::ReadOnlyStream);
         let out_nonempty = fs::read_dir(&out_dir)
             .map(|mut entries| entries.next().is_some())
@@ -2684,6 +2726,7 @@ impl Checker {
         lean_path: Option<&OsStr>,
         rlimit_fsize_bytes: u64,
     ) -> Result<Output, Failure> {
+        self.record_subprocess();
         let lean_bin =
             self.admitted.as_ref().map_or(self.lean.as_path(), |a| a.exec_lean.as_path());
         run_direct_lean_command(
@@ -3024,6 +3067,7 @@ impl Checker {
             let Self {
                 stage,
                 environment,
+                subprocess_count,
                 admitted,
                 compiled_roles,
                 child_timeout,
@@ -3033,6 +3077,7 @@ impl Checker {
             } = self;
             let stage: &Path = stage;
             let environment: &BTreeMap<String, String> = environment;
+            let subprocess_count: &AtomicU64 = subprocess_count;
             let compiled_roles: &BTreeMap<String, TargetRole> = compiled_roles;
             let child_timeout = *child_timeout;
             let adm = admitted
@@ -3126,6 +3171,7 @@ impl Checker {
                     } => {
                         let module = &order[idx];
                         let label = format!("compile-{module}");
+                        subprocess_count.fetch_add(1, Ordering::Relaxed);
                         let output = run_direct_lean_command(
                             &exec_lean,
                             &compile_args,
@@ -3211,6 +3257,7 @@ impl Checker {
         let Self {
             stage,
             counter,
+            subprocess_count,
             admitted,
             compiled_roles,
             generated_modules,
@@ -3221,6 +3268,7 @@ impl Checker {
             ..
         } = self;
         let child_timeout = *child_timeout;
+        let subprocess_count: &AtomicU64 = subprocess_count;
         let compiled_roles: &BTreeMap<String, TargetRole> = compiled_roles;
         let generated_modules: &BTreeSet<String> = generated_modules;
         let adm = admitted.as_mut().expect("toolchain admission verified above");
@@ -3370,6 +3418,7 @@ impl Checker {
                 } => {
                     let module = &order[idx];
                     let label = format!("compile-{module}");
+                    subprocess_count.fetch_add(1, Ordering::Relaxed);
                     let output = runtime.execute(&policy);
                     let _ = fs::remove_dir_all(&tmp_dir);
                     let output = output?;
@@ -3984,6 +4033,7 @@ impl Checker {
                     extra_env: BTreeMap::new(),
                     timeout: self.child_timeout,
                 };
+                self.record_subprocess();
                 let output = runtime.execute(&policy);
                 let _ = fs::remove_dir_all(&tmp_dir);
                 let output = output?;
@@ -4229,6 +4279,7 @@ impl Checker {
         // ensuring Door 1 rejects it on `fstat` with the size-cap diagnostic.
         let rlimit_fsize =
             RLIMIT_FSIZE_BYTES.max(self.max_inspector_result_bytes.saturating_add(1));
+        self.record_subprocess();
         let output = runtime.execute_with_rlimit_fsize(&policy, rlimit_fsize);
         let _ = fs::remove_dir_all(&tmp_dir);
         let output = output?;
@@ -4448,6 +4499,7 @@ impl Checker {
             extra_env,
             timeout: self.child_timeout,
         };
+        self.record_subprocess();
         let output = runtime.execute_stdout_to_file_with_profile(
             &policy,
             dest_ndjson,
@@ -4515,8 +4567,11 @@ impl Checker {
                 .or_insert_with(|| Arc::new(Mutex::new(None)))
                 .clone()
         };
+        let t_init = Instant::now();
         let mut guard = slot.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(cached) = guard.as_ref() {
+            self.telemetry.init_primitives_cache_hit = true;
+            self.telemetry.init_primitives_ms = t_init.elapsed().as_millis() as u64;
             return Ok(cached.clone());
         }
         let ndjson_dir = self.stage.join("ndjson");
@@ -4526,8 +4581,13 @@ impl Checker {
         args.extend(PINNED_INIT_PRIMITIVES.iter().map(|s| (*s).to_owned()));
         args.extend(STANDARD_PERMITTED_AXIOMS.iter().map(|s| (*s).to_owned()));
         args.extend(PINNED_SYSTEM_PLATFORM_DECLS.iter().map(|s| (*s).to_owned()));
-        self.ensure_sandbox_ready()?;
-        let sha256 = self.run_sandboxed_leanexport("ndjson-init-primitives", None, &args, &dest)?;
+        let sha256_res = (|| -> Result<String, Failure> {
+            self.ensure_sandbox_ready()?;
+            self.run_sandboxed_leanexport("ndjson-init-primitives", None, &args, &dest)
+        })();
+        self.telemetry.init_primitives_cache_hit = false;
+        self.telemetry.init_primitives_ms = t_init.elapsed().as_millis() as u64;
+        let sha256 = sha256_res?;
         let bytes = fs::read(&dest)
             .map_err(|e| Failure::operational("ndjson-init-primitives", e.to_string()))?;
         let entry = Arc::new(CachedInitPrimitives { bytes, sha256 });
@@ -4583,11 +4643,17 @@ impl Checker {
                 .or_insert_with(|| Arc::new(Mutex::new(None)))
                 .clone()
         };
+        let t_sysroot = Instant::now();
         let mut guard = slot.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(cached) = guard.as_ref() {
+            self.telemetry.sysroot_consts_cache_hit = true;
+            self.telemetry.sysroot_consts_ms = t_sysroot.elapsed().as_millis() as u64;
             return Ok(cached.clone());
         }
-        let resp = self.invoke_inspector("sysroot-consts", &req)?;
+        let resp_res = self.invoke_inspector("sysroot-consts", &req);
+        self.telemetry.sysroot_consts_cache_hit = false;
+        self.telemetry.sysroot_consts_ms = t_sysroot.elapsed().as_millis() as u64;
+        let resp = resp_res?;
         let entries = resp
             .get("sysrootConsts")
             .and_then(Json::as_array)
@@ -4831,6 +4897,7 @@ impl Checker {
             extra_env,
             timeout: self.child_timeout,
         };
+        self.record_subprocess();
         let output = match stack_bytes {
             Some(stack_bytes) => runtime.execute_with_profile_and_stack_rlimit(
                 &policy,
@@ -4916,6 +4983,7 @@ impl Checker {
                 SeccompProfile::ReadOnlyStream
             }
         };
+        self.record_subprocess();
         let output = runtime.execute_with_profile(&policy, seccomp_profile);
         let out_nonempty = fs::read_dir(&out_dir)
             .map(|mut entries| entries.next().is_some())

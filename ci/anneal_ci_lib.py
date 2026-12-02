@@ -413,38 +413,19 @@ def build_cargo_anneal_verify_cmd(
     return cmd
 
 
-def run_cargo_anneal_verify(
+def _run_and_decode_json(
+    cmd: list[str],
     *,
-    cli: Path,
-    request_path: Path,
     cwd: Path,
-    capture: Path | None = None,
-    sysroot: Path | None = None,
-    lean: Path | None = None,
-    artifacts_dir: Path | None = None,
-    extra_flags: Sequence[str] = (),
-    env: dict[str, str] | None = None,
-    strip_actions_creds: bool = True,
-    timeout: float = 600.0,
-    runner: Callable[..., Any] | None = None,
-    log_prefix: Path | None = None,
-    label: str = "verify",
+    env: dict[str, str] | None,
+    strip_actions_creds: bool,
+    timeout: float,
+    runner: Callable[..., Any] | None,
+    log_prefix: Path | None,
+    label: str,
+    stdout_kind: str,
+    json_kind: str,
 ) -> tuple[Any, dict[str, Any]]:
-    """Run `cargo-anneal verify`, persist optional logs, and decode JSON.
-
-    When `runner` is omitted and `log_prefix` is set, child stdout and stderr
-    stream straight to `<log_prefix>.stdout` and `<log_prefix>.stderr` so raw
-    diagnostics survive timeouts and UTF-8 decode failures.
-    """
-    cmd = build_cargo_anneal_verify_cmd(
-        cli=cli,
-        request_path=request_path,
-        capture=capture,
-        sysroot=sysroot,
-        lean=lean,
-        artifacts_dir=artifacts_dir,
-        extra_flags=extra_flags,
-    )
     child_env = (
         strip_actions_env(env, include_oidc=True)
         if strip_actions_creds
@@ -477,7 +458,7 @@ def run_cargo_anneal_verify(
         except UnicodeDecodeError as exc:
             stdout_preview = raw_stdout.decode("utf-8", errors="replace")[:800]
             raise RuntimeError(
-                f"{label}: invalid UTF-8 receipt stdout "
+                f"{label}: invalid UTF-8 {stdout_kind} stdout "
                 f"(exit {raw_proc.returncode}): {exc}\n"
                 f"stdout={stdout_preview}\nstderr={stderr_text[:800]}"
             ) from exc
@@ -503,7 +484,7 @@ def run_cargo_anneal_verify(
         except UnicodeDecodeError as exc:
             stdout_preview = raw_stdout.decode("utf-8", errors="replace")[:800]
             raise RuntimeError(
-                f"{label}: invalid UTF-8 receipt stdout "
+                f"{label}: invalid UTF-8 {stdout_kind} stdout "
                 f"(exit {raw_proc.returncode}): {exc}\n"
                 f"stdout={stdout_preview}\nstderr={stderr_text[:800]}"
             ) from exc
@@ -514,17 +495,244 @@ def run_cargo_anneal_verify(
             stderr=stderr_text,
         )
     try:
-        receipt = json.loads(
+        payload = json.loads(
             proc.stdout, object_pairs_hook=reject_duplicate_json_keys
         )
     except (ValueError, json.JSONDecodeError) as exc:
         raise RuntimeError(
-            f"{label}: invalid JSON receipt (exit {proc.returncode}): {exc}\n"
+            f"{label}: invalid JSON {json_kind} (exit {proc.returncode}): {exc}\n"
             f"stdout={proc.stdout[:800]}\nstderr={proc.stderr[:800]}"
         ) from exc
-    if not isinstance(receipt, dict):
-        raise RuntimeError(f"{label}: receipt JSON must be an object")
-    return proc, receipt
+    if not isinstance(payload, dict):
+        raise RuntimeError(f"{label}: {json_kind} JSON must be an object")
+    return proc, payload
+
+
+def run_cargo_anneal_verify(
+    *,
+    cli: Path,
+    request_path: Path,
+    cwd: Path,
+    capture: Path | None = None,
+    sysroot: Path | None = None,
+    lean: Path | None = None,
+    artifacts_dir: Path | None = None,
+    extra_flags: Sequence[str] = (),
+    env: dict[str, str] | None = None,
+    strip_actions_creds: bool = True,
+    timeout: float = 600.0,
+    runner: Callable[..., Any] | None = None,
+    log_prefix: Path | None = None,
+    label: str = "verify",
+) -> tuple[Any, dict[str, Any]]:
+    """Run `cargo-anneal verify`, persist optional logs, and decode JSON.
+
+    When `runner` is omitted and `log_prefix` is set, child stdout and stderr
+    stream straight to `<log_prefix>.stdout` and `<log_prefix>.stderr` so raw
+    diagnostics survive timeouts and UTF-8 decode failures.
+    """
+    cmd = build_cargo_anneal_verify_cmd(
+        cli=cli,
+        request_path=request_path,
+        capture=capture,
+        sysroot=sysroot,
+        lean=lean,
+        artifacts_dir=artifacts_dir,
+        extra_flags=extra_flags,
+    )
+    return _run_and_decode_json(
+        cmd,
+        cwd=cwd,
+        env=env,
+        strip_actions_creds=strip_actions_creds,
+        timeout=timeout,
+        runner=runner,
+        log_prefix=log_prefix,
+        label=label,
+        stdout_kind="receipt",
+        json_kind="receipt",
+    )
+
+
+def build_cargo_anneal_verify_batch_cmd(
+    *,
+    cli: Path,
+    batch_manifest: Path,
+    batch_jobs: int = 1,
+    capture: Path | None = None,
+    sysroot: Path | None = None,
+    lean: Path | None = None,
+    extra_flags: Sequence[str] = (),
+) -> list[str]:
+    """Construct the canonical `cargo-anneal verify --batch` command line."""
+    if type(batch_jobs) is not int or batch_jobs < 1:
+        raise ValueError(
+            f"batch_jobs must be a positive integer, got {batch_jobs!r}"
+        )
+    cmd = [
+        str(cli),
+        "verify",
+        "--format",
+        "json",
+        "--batch",
+        str(batch_manifest),
+        "--batch-jobs",
+        str(batch_jobs),
+        *extra_flags,
+    ]
+    if capture is not None:
+        cmd.extend(["--capture", str(capture)])
+    if sysroot is not None:
+        cmd.extend(["--sysroot", str(sysroot)])
+    if lean is not None:
+        cmd.extend(["--lean", str(lean)])
+    return cmd
+
+
+def run_cargo_anneal_verify_batch(
+    *,
+    cli: Path,
+    batch_manifest: Path,
+    cwd: Path,
+    batch_jobs: int = 1,
+    capture: Path | None = None,
+    sysroot: Path | None = None,
+    lean: Path | None = None,
+    extra_flags: Sequence[str] = (),
+    env: dict[str, str] | None = None,
+    strip_actions_creds: bool = True,
+    timeout: float = 1800.0,
+    runner: Callable[..., Any] | None = None,
+    log_prefix: Path | None = None,
+    label: str = "verify-batch",
+) -> tuple[Any, dict[str, Any]]:
+    """Run `cargo-anneal verify --batch`, persist optional logs, and decode JSON."""
+    cmd = build_cargo_anneal_verify_batch_cmd(
+        cli=cli,
+        batch_manifest=batch_manifest,
+        batch_jobs=batch_jobs,
+        capture=capture,
+        sysroot=sysroot,
+        lean=lean,
+        extra_flags=extra_flags,
+    )
+    return _run_and_decode_json(
+        cmd,
+        cwd=cwd,
+        env=env,
+        strip_actions_creds=strip_actions_creds,
+        timeout=timeout,
+        runner=runner,
+        log_prefix=log_prefix,
+        label=label,
+        stdout_kind="batch",
+        json_kind="batch summary",
+    )
+
+
+def validate_batch_summary(
+    proc: Any,
+    batch_summary: dict[str, Any],
+    expected_ids: Sequence[str],
+    *,
+    require_all_passed: bool = False,
+) -> dict[str, dict[str, Any]]:
+    """Validate a `cargo-anneal verify --batch` process exit and JSON summary.
+
+    Enforces `schema_version == 1`, `mode == "batch"`, exact non-boolean
+    integer unit/passed/failed counts, non-duplicate unit IDs matching
+    `expected_ids`, exact non-boolean integer per-unit `exit_code`, and an
+    aggregated process exit code matching the per-unit exit codes (`0` if all
+    passed, `2` if any unit exited >= 2, else `1`).
+    """
+    if not isinstance(batch_summary, dict):
+        raise RuntimeError(
+            f"batch summary must be a JSON object, got {type(batch_summary).__name__}"
+        )
+    if not is_exact_int(batch_summary.get("schema_version"), 1):
+        raise RuntimeError(
+            f"unexpected batch summary schema_version: "
+            f"{batch_summary.get('schema_version')!r}"
+        )
+    if batch_summary.get("mode") != "batch":
+        raise RuntimeError(
+            f"unexpected batch summary mode: {batch_summary.get('mode')!r}"
+        )
+    raw_units = batch_summary.get("units")
+    if not isinstance(raw_units, list):
+        raise RuntimeError(
+            f"unexpected batch summary units field: {type(raw_units).__name__}"
+        )
+    expected_set = set(expected_ids)
+    if len(expected_set) != len(expected_ids):
+        raise ValueError("expected_ids contains duplicate unit IDs")
+    if len(raw_units) != len(expected_set):
+        raise RuntimeError(
+            f"batch summary unit count mismatch: expected {len(expected_set)} "
+            f"entries, got {len(raw_units)}"
+        )
+    by_id: dict[str, dict[str, Any]] = {}
+    passed = 0
+    failed = 0
+    any_tool_error = False
+    for idx, entry in enumerate(raw_units):
+        if not isinstance(entry, dict):
+            raise RuntimeError(f"batch summary units[{idx}] must be a JSON object")
+        unit_id = entry.get("id")
+        if not isinstance(unit_id, str) or not unit_id:
+            raise RuntimeError(
+                f"batch summary units[{idx}] missing string id: {unit_id!r}"
+            )
+        if unit_id in by_id:
+            raise RuntimeError(f"duplicate unit id {unit_id!r} in batch summary")
+        unit_rc = entry.get("exit_code")
+        if type(unit_rc) is not int or unit_rc < 0:
+            raise RuntimeError(
+                f"batch unit {unit_id!r} has non-integer or negative "
+                f"exit_code: {unit_rc!r}"
+            )
+        if not isinstance(entry.get("receipt"), dict):
+            raise RuntimeError(f"batch unit {unit_id!r} missing JSON object receipt")
+        by_id[unit_id] = entry
+        if unit_rc == 0:
+            passed += 1
+        else:
+            failed += 1
+            if unit_rc >= 2:
+                any_tool_error = True
+    if set(by_id.keys()) != expected_set:
+        raise RuntimeError(
+            f"batch summary unit mismatch: expected {sorted(expected_set)}, "
+            f"got {sorted(by_id.keys())}"
+        )
+    if not is_exact_int(batch_summary.get("unit_count"), len(expected_set)):
+        raise RuntimeError(
+            f"batch summary unit_count={batch_summary.get('unit_count')!r}, "
+            f"expected {len(expected_set)}"
+        )
+    if not is_exact_int(batch_summary.get("passed_count"), passed):
+        raise RuntimeError(
+            f"batch summary passed_count={batch_summary.get('passed_count')!r}, "
+            f"expected {passed}"
+        )
+    if not is_exact_int(batch_summary.get("failed_count"), failed):
+        raise RuntimeError(
+            f"batch summary failed_count={batch_summary.get('failed_count')!r}, "
+            f"expected {failed}"
+        )
+    expected_proc_rc = 0 if failed == 0 else (2 if any_tool_error else 1)
+    proc_rc = getattr(proc, "returncode", None)
+    if not is_exact_int(proc_rc, expected_proc_rc):
+        raise RuntimeError(
+            f"batch process exit code {proc_rc!r} disagrees with unit results "
+            f"(expected {expected_proc_rc})"
+        )
+    if require_all_passed and (proc_rc != 0 or failed != 0):
+        raise RuntimeError(
+            f"batch verification failed: exit_code={proc_rc}, "
+            f"passed={passed}/{len(expected_set)}, failed={failed}"
+        )
+    return by_id
 
 
 def validate_receipt_v3_envelope(
@@ -537,8 +745,8 @@ def validate_receipt_v3_envelope(
 ) -> list[str]:
     """Validate common Receipt v3 envelope invariants and return failures."""
     failures: list[str] = []
-    if returncode != expected_returncode:
-        failures.append(f"exit={returncode}")
+    if not is_exact_int(returncode, expected_returncode):
+        failures.append(f"exit={returncode!r}")
     if not is_exact_int(receipt.get("schema_version"), 3):
         failures.append(f"schema_version={receipt.get('schema_version')!r}")
     if receipt.get("status") != expected_status:

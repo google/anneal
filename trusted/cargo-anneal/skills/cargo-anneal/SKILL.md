@@ -101,10 +101,31 @@ Output and diagnostic flags:
   ANSI styling (`auto` follows stream `isatty`, `CARGO_TERM_COLOR`, `NO_COLOR`,
   and `TERM=dumb`), quiet summaries (never hiding taint or warning caveats),
   and untruncated diagnostics/line progress.
+- `--timing-sidecar-out <path>`: atomically writes per-phase timing, cache-hit,
+  and subprocess-count JSON strictly outside Receipt Schema v3 (cleared once
+  verification inputs pass aliasing checks; written on completed verifications
+  and post-preflight verification failures unless artifact retention or output
+  writing fails or is suppressed; conflicts with `--fast-check` and `--batch`).
 
 Other entrypoints:
 - Cargo packages: `cargo anneal verify --manifest-path path/to/Cargo.toml --proof-dir path/to/proofs [--exclude-trait <trait> ...] [--no-default-features] [--features <list>] [--all-features]`
 - Build systems with explicit inputs: `cargo anneal verify rustc <crate_root> --crate-name <name> [--exclude-trait <trait> ...] [--env KEY=VALUE ...] --spec-file <Mod>=<path> --proof-file <Mod>=<path> ...`
+- Multi-unit batch runs: `cargo anneal verify --batch path/to/manifest.json`
+  (with optional `--batch-jobs <k>`) verifies multiple request units in one
+  process (amortizing read-only toolchain caches while keeping per-unit staging,
+  `Checker`, and Receipt v3 isolation). The manifest
+  (`{"schema_version": 1, "units": [...]}`) lists each unit's `id`, `request`,
+  and optional `receipt_out`, `timing_sidecar_out`, and `artifacts`; relative
+  unit paths resolve against the canonicalized manifest directory. Pre-stage
+  validation fails closed (exit `2`, leaving existing files untouched) on
+  invalid unit outputs, non-UTF-8 or omitted `artifacts` under
+  `--overwrite-artifacts` or `--export-lean-lib`, duplicate IDs, control
+  characters, any cross-unit output, input, artifact, or manifest aliasing, or
+  `--olean-cache-dir` / `--prebuilt-dir` overlap with the manifest or any
+  unit's inputs; each unit clears its own pre-existing `receipt_out` and
+  `timing_sidecar_out` once all of its verification inputs pass aliasing checks.
+  Batch exit codes aggregate unit outcomes (`0` if all pass, `2` if any
+  operational/tool error occurs, else `1` if any verification fails).
 
 ## Create a request and starter proof
 
@@ -257,9 +278,9 @@ For fast inner-loop proof iteration, `--fast-check` runs capture, toolchain
 admission, specification preflight, and Lean elaboration while skipping `[6/6]`
 kernel replay and target audit: it surfaces taint `fast_check_dev_mode` and
 `UNVERIFIED_DEV_ONLY`, exits `3` (never `0`), never produces Receipt v3 JSON,
-and refuses `--receipt-out`, `--artifacts`, `--overwrite-artifacts`,
-`--export-lean-lib`, `--paranoid-quorum`, and `--format json`. Re-run without
-`--fast-check` before claiming verification.
+and refuses `--receipt-out`, `--timing-sidecar-out`, `--batch`, `--artifacts`,
+`--overwrite-artifacts`, `--export-lean-lib`, `--paranoid-quorum`, and
+`--format json`. Re-run without `--fast-check` before claiming verification.
 
 On exit `0` (`selected_unit_verified` / `crate_verified`, or `tainted_*` when
 `taint_reasons` is non-empty), inspect `status`, `taint_reasons`,

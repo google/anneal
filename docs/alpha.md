@@ -635,9 +635,68 @@ admission, specification preflight, and full Lean elaboration while skipping
 stage `[6/6]` kernel replay and target auditing. Because replay is skipped,
 `--fast-check` prints `TAINTED` / `UNVERIFIED_DEV_ONLY`, exits with code `3`
 (never `0`), forces unverified dev output (never Receipt v3 JSON), and fails
-closed if combined with `--receipt-out`, `--artifacts`,
-`--overwrite-artifacts`, `--export-lean-lib`, `--paranoid-quorum`, or
-`--format json`. Re-run without `--fast-check` to emit a verification receipt.
+closed if combined with `--receipt-out`, `--timing-sidecar-out`, `--batch`,
+`--artifacts`, `--overwrite-artifacts`, `--export-lean-lib`,
+`--paranoid-quorum`, or `--format json`. Re-run without `--fast-check` to emit
+a verification receipt.
+
+## Batch verification and timing sidecars
+
+Pass `--timing-sidecar-out <path>` on a single-unit `verify` run to write
+per-phase wall-clock timings (`phases_ms`), process cache-hit flags
+(`cache_hits`), and total spawned subprocess count (`subprocess_count`) to a
+separate JSON file kept strictly outside Receipt Schema v3. Pre-existing
+sidecars are cleared once verification inputs pass aliasing checks (matching
+`--receipt-out`), and the sidecar is committed atomically before
+`--receipt-out` on completed runs and post-preflight verification failures
+(omitted if artifact retention or output writing fails, or when output writing
+is suppressed).
+
+To verify multiple request units in one `cargo-anneal` process and amortize
+read-only toolchain caches (`sysroot-consts`, `init_primitives`, and compiled
+inspector modules) while keeping every unit's `Checker`, staging directory,
+and Receipt Schema v3 output completely isolated, pass
+`--batch <manifest.json> [--batch-jobs <k>]` (default `1` worker):
+
+```json
+{
+  "schema_version": 1,
+  "units": [
+    {
+      "id": "unit_a",
+      "request": "unit_a/request.json",
+      "receipt_out": "out/unit_a.receipt.json",
+      "timing_sidecar_out": "out/unit_a.timing.json",
+      "artifacts": "out/unit_a-artifacts"
+    }
+  ]
+}
+```
+
+Relative unit paths resolve against the canonicalized manifest directory.
+Before touching any file or executing any unit, `--batch` fails closed (exit
+`2`, leaving existing files untouched) if the manifest is malformed, unit IDs
+are duplicated or contain control characters, any output path (`receipt_out` /
+`timing_sidecar_out`) is invalid, any `artifacts` path is non-UTF-8 (or omitted
+under `--overwrite-artifacts` or `--export-lean-lib`), any output or artifact
+path overlaps the manifest, another unit's outputs or artifacts, or any
+parseable unit's request or declared inputs (including `spec_closure` companion
+goldens, even if a companion fails validation; a fresh `artifacts` subdirectory
+inside a declared `source_root` or `proof_root` that contains no declared input
+file is permitted, matching single-unit `--artifacts`), or `--olean-cache-dir` /
+`--prebuilt-dir` overlaps the manifest directory or any unit's checkout inputs.
+Each unit clears its own pre-existing `receipt_out` and `timing_sidecar_out`
+once all of its verification inputs pass aliasing checks (if input loading fails
+beforehand, any non-aliased destination receives the failure receipt/sidecar so
+no stale passing output survives, while any input-aliased destination remains
+untouched), and checks its `artifacts` destination validity (such as parent
+existence or `--overwrite-artifacts` eligibility) when it runs. Each unit runs
+independently (panics and malformed unit outputs become `tool_failed` exit `2`),
+streaming its `[<id>]`-prefixed stderr as it completes, and the batch exits `0`
+only if every unit verifies, `2` if any unit hits a tool/operational error, or
+`1` if any unit fails verification. `--batch` conflicts with single-unit inputs
+and outputs (`--request`, `--manifest-path`, `--receipt-out`,
+`--timing-sidecar-out`, `--artifacts`, `--fast-check`, and `verify rustc`).
 
 ## Inspect receipts offline
 

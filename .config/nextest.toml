@@ -78,6 +78,13 @@ filter = 'binary(ndjson_comparator_e2e) | test(/enforces_ancestor_and_cargo_home
 threads-required = 2
 slow-timeout = { period = "90s", terminate-after = 4 }
 
+# `batch_verify` exercises multi-unit `--batch` verification including a
+# 20-unit `(e)`-analog canary at `--batch-jobs 4`.
+[[profile.default.overrides]]
+filter = 'binary(batch_verify)'
+threads-required = 4
+slow-timeout = { period = "150s", terminate-after = 4 }
+
 [profile.ci]
 retries = 0
 slow-timeout = { period = "30s", terminate-after = 4 }

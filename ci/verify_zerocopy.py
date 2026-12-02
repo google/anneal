@@ -3028,7 +3028,7 @@ def validate_unit_receipt(
     raw_insts = expected_scope.get("instantiations", [])
     lowered = None
     if (
-        returncode == 0
+        anneal_ci_lib.is_exact_int(returncode, 0)
         and receipt.get("status") == "selected_unit_verified"
         and raw_insts
         and capture is not None
@@ -3094,6 +3094,30 @@ env_tool = anneal_ci_lib.env_tool
 discover_local_defaults = anneal_ci_lib.discover_local_defaults
 
 
+def _build_unit_record(unit_expected, receipt, elapsed):
+    return {
+        "status": receipt["status"],
+        "profile": unit_expected["profile"],
+        "canonical_root": receipt["audit"]["canonicalRoot"],
+        "scope": receipt["scope"],
+        "axioms": receipt["audit"]["axioms"],
+        "taint_reasons": receipt["taint_reasons"],
+        "assumptions": receipt["assumptions"],
+        "deferred": receipt["deferred"],
+        "spec_warnings": receipt["spec_warnings"],
+        "correspondence_provenance": receipt["correspondence_provenance"],
+        "elaboration_sandbox": receipt["elaboration_sandbox"],
+        "selected": receipt["selected"],
+        "request_sha256": receipt["request_sha256"],
+        "capture_sha256": receipt["capture_sha256"],
+        "specification_manifest_sha256": receipt[
+            "specification_manifest_sha256"
+        ],
+        "timing_ms": receipt.get("timing_ms", {}),
+        "wall_seconds": elapsed,
+    }
+
+
 def verify_unit(arguments, unit_dir, request, artifacts_root):
     started = time.monotonic()
     proc, receipt = anneal_ci_lib.run_cargo_anneal_verify(
@@ -3119,27 +3143,110 @@ def verify_unit(arguments, unit_dir, request, artifacts_root):
         sysroot=arguments.sysroot,
         timeout=arguments.timeout,
     )
-    return unit_dir.name, {
-        "status": receipt["status"],
-        "profile": unit_expected["profile"],
-        "canonical_root": receipt["audit"]["canonicalRoot"],
-        "scope": receipt["scope"],
-        "axioms": receipt["audit"]["axioms"],
-        "taint_reasons": receipt["taint_reasons"],
-        "assumptions": receipt["assumptions"],
-        "deferred": receipt["deferred"],
-        "spec_warnings": receipt["spec_warnings"],
-        "correspondence_provenance": receipt["correspondence_provenance"],
-        "elaboration_sandbox": receipt["elaboration_sandbox"],
-        "selected": receipt["selected"],
-        "request_sha256": receipt["request_sha256"],
-        "capture_sha256": receipt["capture_sha256"],
-        "specification_manifest_sha256": receipt[
-            "specification_manifest_sha256"
+    return unit_dir.name, _build_unit_record(unit_expected, receipt, elapsed)
+
+
+def verify_units_batch(arguments, units, work_dir, workers):
+    """Run all discovered units inside a single `cargo-anneal verify --batch` process."""
+    batch_meta_dir = work_dir / ".anneal-batch"
+    batch_manifest = batch_meta_dir / "manifest.json"
+    receipts_dir = batch_meta_dir / "receipts"
+    timings_dir = batch_meta_dir / "timings"
+    receipts_dir.mkdir(parents=True, exist_ok=True)
+    timings_dir.mkdir(parents=True, exist_ok=True)
+    manifest_payload = {
+        "schema_version": 1,
+        "units": [
+            {
+                "id": unit_dir.name,
+                "request": str((unit_dir / "request.json").resolve()),
+                "receipt_out": str((receipts_dir / f"{unit_dir.name}.receipt.json").resolve()),
+                "timing_sidecar_out": str(
+                    (timings_dir / f"{unit_dir.name}.timing.json").resolve()
+                ),
+                "artifacts": str((work_dir / unit_dir.name).resolve()),
+            }
+            for unit_dir, _ in units
         ],
-        "timing_ms": receipt.get("timing_ms", {}),
-        "wall_seconds": elapsed,
     }
+    anneal_ci_lib.atomic_write_text(
+        batch_manifest, json.dumps(manifest_payload, indent=2) + "\n"
+    )
+    batch_timeout = max(arguments.timeout, arguments.timeout * max(1, len(units)))
+    proc, batch_summary = anneal_ci_lib.run_cargo_anneal_verify_batch(
+        cli=arguments.cli,
+        batch_manifest=batch_manifest,
+        cwd=work_dir,
+        batch_jobs=workers,
+        capture=arguments.capture,
+        sysroot=arguments.sysroot,
+        lean=arguments.lean,
+        timeout=batch_timeout,
+        log_prefix=batch_meta_dir / "batch",
+        label="zerocopy-batch",
+    )
+    by_id = anneal_ci_lib.validate_batch_summary(
+        proc,
+        batch_summary,
+        [unit_dir.name for unit_dir, _ in units],
+        require_all_passed=False,
+    )
+    results = {}
+    for unit_dir, request in units:
+        name = unit_dir.name
+        entry = by_id[name]
+        unit_rc = entry["exit_code"]
+        embedded_receipt = entry["receipt"]
+        is_synthetic_batch_error = (
+            isinstance(embedded_receipt, dict)
+            and embedded_receipt.get("phase") == "batch"
+            and unit_rc == 2
+        )
+        receipt_path = receipts_dir / f"{name}.receipt.json"
+        if is_synthetic_batch_error and not receipt_path.is_file():
+            receipt = embedded_receipt
+        else:
+            if not receipt_path.is_file():
+                raise RuntimeError(
+                    f"{name}: missing on-disk batch receipt {receipt_path}"
+                )
+            receipt = anneal_ci_lib.load_strict_json_object(
+                receipt_path, f"{name} batch receipt"
+            )
+            if json.dumps(receipt, sort_keys=True) != json.dumps(
+                embedded_receipt, sort_keys=True
+            ):
+                raise RuntimeError(
+                    f"{name}: on-disk batch receipt differs from batch summary "
+                    f"embedded receipt"
+                )
+        anneal_ci_lib.atomic_write_text(
+            work_dir / f"{name}.stdout",
+            json.dumps(receipt, indent=2) + "\n",
+        )
+        anneal_ci_lib.atomic_write_text(
+            work_dir / f"{name}.stderr",
+            entry.get("stderr", ""),
+        )
+        validated = validate_unit_receipt(
+            unit_dir,
+            unit_rc,
+            receipt,
+            request,
+            capture=arguments.capture,
+            sysroot=arguments.sysroot,
+            timeout=arguments.timeout,
+        )
+        total_ms = validated.get("timing_ms", {}).get("total", 0)
+        elapsed = round(total_ms / 1000.0, 3) if isinstance(total_ms, (int, float)) else 0.0
+        results[name] = _build_unit_record(
+            request["_unit_expected"], validated, elapsed
+        )
+    if not anneal_ci_lib.is_exact_int(proc.returncode, 0):
+        raise RuntimeError(
+            f"batch verification exited with non-zero code {proc.returncode!r}"
+        )
+    return results
 
 
 def run_suite(arguments, work_dir, *, repo_root=None):
@@ -3171,15 +3278,18 @@ def run_suite(arguments, work_dir, *, repo_root=None):
         )
     workers = max(1, min(arguments.jobs, len(units)))
     started = time.monotonic()
-    results = {}
-    with ThreadPoolExecutor(max_workers=workers) as pool:
-        futures = [
-            pool.submit(verify_unit, arguments, unit_dir, request, work_dir)
-            for unit_dir, request in units
-        ]
-        for future in futures:
-            name, record = future.result()
-            results[name] = record
+    if getattr(arguments, "batch", False):
+        results = verify_units_batch(arguments, units, work_dir, workers)
+    else:
+        results = {}
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            futures = [
+                pool.submit(verify_unit, arguments, unit_dir, request, work_dir)
+                for unit_dir, request in units
+            ]
+            for future in futures:
+                name, record = future.result()
+                results[name] = record
     summary = {
         "units": results,
         "unit_count": len(results),
@@ -3248,6 +3358,15 @@ def main(argv=None):
         type=int,
         default=600,
         help="Per-unit `cargo-anneal verify` timeout in seconds",
+    )
+    parser.add_argument(
+        "--batch",
+        action="store_true",
+        default=False,
+        help=(
+            "Run all discovered units inside one `cargo-anneal verify --batch` "
+            "process (opt-in; shares process-static sysroot and inspector caches)"
+        ),
     )
     for name in ("cli", "capture", "sysroot", "lean"):
         parser.add_argument(f"--{name}", type=Path)

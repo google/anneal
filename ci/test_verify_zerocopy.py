@@ -4983,6 +4983,298 @@ impl NeverTrait for ! {
                 verify_zerocopy.expected_unit_profile(unit, req), 2
             )
 
+    def test_verify_units_batch_mode_dispatches_single_batch_process(self):
+        import subprocess
+        import types
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            u1 = root / "01_unit_a"
+            u2 = root / "02_unit_b"
+            u1.mkdir()
+            u2.mkdir()
+            for u in (u1, u2):
+                (u / "request.json").write_text("{}\n", encoding="utf-8")
+
+            req_template = {
+                "_unit_expected": {
+                    "profile": 1,
+                    "scope": {"roots": ["util::macros::__unsafe"], "instantiations": []},
+                    "compilation": {
+                        "crate_root": "lib.rs",
+                        "crate_name": "zerocopy",
+                        "crate_type": "lib",
+                        "edition": "2021",
+                        "target": "x86_64-unknown-linux-gnu",
+                        "cfg": ["no_zerocopy_allocator_api_1_100_0"],
+                        "env": {"CARGO_PKG_VERSION": "0.8.64"},
+                        "panic": "unwind",
+                        "overflow_checks": False,
+                        "source_files": ["lib.rs"],
+                    },
+                    "proof": {
+                        "specification": "Spec.specs",
+                        "theorem": "Proof.verify",
+                    },
+                    "allowed_axioms": ["propext"],
+                }
+            }
+            units = [(u1, req_template), (u2, req_template)]
+            work_dir = root / "work"
+            work_dir.mkdir()
+
+            calls = []
+
+            def fake_run_batch(**kwargs):
+                calls.append(kwargs)
+                manifest = json.loads(
+                    kwargs["batch_manifest"].read_text(encoding="utf-8")
+                )
+                unit_entries = []
+                for entry in manifest["units"]:
+                    rec = make_receipt()
+                    Path(entry["receipt_out"]).write_text(
+                        json.dumps(rec) + "\n", encoding="utf-8"
+                    )
+                    unit_entries.append(
+                        {
+                            "id": entry["id"],
+                            "exit_code": 0,
+                            "status": rec["status"],
+                            "receipt": rec,
+                            "stderr": f"diag for {entry['id']}\n",
+                        }
+                    )
+                return (
+                    subprocess.CompletedProcess(["cargo-anneal"], 0, stdout="", stderr=""),
+                    {
+                        "schema_version": 1,
+                        "mode": "batch",
+                        "batch_jobs": kwargs["batch_jobs"],
+                        "unit_count": len(unit_entries),
+                        "passed_count": len(unit_entries),
+                        "failed_count": 0,
+                        "elapsed_ms": 42,
+                        "units": unit_entries,
+                    },
+                )
+
+            args = types.SimpleNamespace(
+                cli=root / "cargo-anneal",
+                capture=None,
+                sysroot=None,
+                lean=None,
+                timeout=120,
+                batch=True,
+            )
+            orig = verify_zerocopy.anneal_ci_lib.run_cargo_anneal_verify_batch
+            verify_zerocopy.anneal_ci_lib.run_cargo_anneal_verify_batch = fake_run_batch
+            try:
+                results = verify_zerocopy.verify_units_batch(args, units, work_dir, 2)
+            finally:
+                verify_zerocopy.anneal_ci_lib.run_cargo_anneal_verify_batch = orig
+
+            self.assertEqual(len(calls), 1, "batch mode must invoke one process")
+            self.assertEqual(calls[0]["batch_jobs"], 2)
+            self.assertEqual(set(results.keys()), {"01_unit_a", "02_unit_b"})
+            for name, rec in results.items():
+                self.assertEqual(rec["status"], "selected_unit_verified")
+                self.assertEqual(
+                    (work_dir / f"{name}.stderr").read_text(encoding="utf-8"),
+                    f"diag for {name}\n",
+                )
+                self.assertTrue((work_dir / f"{name}.stdout").is_file())
+
+    def test_verify_units_batch_rejects_forged_summary_and_nonzero_exit(self):
+        import subprocess
+        import types
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            u1 = root / "01_unit_a"
+            u1.mkdir()
+            (u1 / "request.json").write_text("{}\n", encoding="utf-8")
+            req_template = {
+                "_unit_expected": {
+                    "profile": 1,
+                    "scope": {"roots": ["util::macros::__unsafe"], "instantiations": []},
+                    "compilation": {
+                        "crate_root": "lib.rs",
+                        "crate_name": "zerocopy",
+                        "crate_type": "lib",
+                        "edition": "2021",
+                        "target": "x86_64-unknown-linux-gnu",
+                        "cfg": ["no_zerocopy_allocator_api_1_100_0"],
+                        "env": {"CARGO_PKG_VERSION": "0.8.64"},
+                        "panic": "unwind",
+                        "overflow_checks": False,
+                        "source_files": ["lib.rs"],
+                    },
+                    "proof": {
+                        "specification": "Spec.specs",
+                        "theorem": "Proof.verify",
+                    },
+                    "allowed_axioms": ["propext"],
+                }
+            }
+            units = [(u1, req_template)]
+            args = types.SimpleNamespace(
+                cli=root / "cargo-anneal",
+                capture=None,
+                sysroot=None,
+                lean=None,
+                timeout=120,
+                batch=True,
+            )
+
+            cases = [
+                (
+                    "duplicate_id_overwrite",
+                    0,
+                    lambda p, rec: p.__setitem__(
+                        "units",
+                        [
+                            {
+                                "id": "01_unit_a",
+                                "exit_code": 1,
+                                "status": "proof_failed",
+                                "receipt": make_receipt(status="proof_failed"),
+                            },
+                            {
+                                "id": "01_unit_a",
+                                "exit_code": 0,
+                                "status": "selected_unit_verified",
+                                "receipt": rec,
+                            },
+                        ],
+                    ),
+                ),
+                ("nonzero_proc_rc", 2, lambda _p, _rec: None),
+                (
+                    "bad_schema_version",
+                    0,
+                    lambda p, _rec: p.__setitem__("schema_version", 999),
+                ),
+                (
+                    "bool_exit_code",
+                    0,
+                    lambda p, _rec: p["units"][0].__setitem__("exit_code", False),
+                ),
+                (
+                    "mismatched_failed_count",
+                    0,
+                    lambda p, _rec: p.__setitem__("failed_count", 1),
+                ),
+                (
+                    "embedded_vs_disk_bool_int_divergence",
+                    0,
+                    lambda p, rec: p["units"][0].__setitem__(
+                        "receipt",
+                        dict(
+                            rec,
+                            schema_version=3.0,
+                            audit=dict(rec["audit"], replay=1),
+                        ),
+                    ),
+                ),
+            ]
+
+            for label, proc_rc, mutate in cases:
+                work_dir = root / f"work_{label}"
+                work_dir.mkdir()
+
+                def fake_run_batch(**kwargs):
+                    manifest = json.loads(
+                        kwargs["batch_manifest"].read_text(encoding="utf-8")
+                    )
+                    entry = manifest["units"][0]
+                    rec = make_receipt()
+                    Path(entry["receipt_out"]).write_text(
+                        json.dumps(rec) + "\n", encoding="utf-8"
+                    )
+                    payload = {
+                        "schema_version": 1,
+                        "mode": "batch",
+                        "batch_jobs": kwargs["batch_jobs"],
+                        "unit_count": 1,
+                        "passed_count": 1,
+                        "failed_count": 0,
+                        "elapsed_ms": 10,
+                        "units": [
+                            {
+                                "id": entry["id"],
+                                "exit_code": 0,
+                                "status": rec["status"],
+                                "receipt": rec,
+                                "stderr": "",
+                            }
+                        ],
+                    }
+                    mutate(payload, rec)
+                    return (
+                        subprocess.CompletedProcess(
+                            ["cargo-anneal"], proc_rc, stdout="", stderr=""
+                        ),
+                        payload,
+                    )
+
+                orig = verify_zerocopy.anneal_ci_lib.run_cargo_anneal_verify_batch
+                verify_zerocopy.anneal_ci_lib.run_cargo_anneal_verify_batch = fake_run_batch
+                try:
+                    with self.assertRaises(RuntimeError, msg=f"case={label}"):
+                        verify_zerocopy.verify_units_batch(args, units, work_dir, 1)
+                finally:
+                    verify_zerocopy.anneal_ci_lib.run_cargo_anneal_verify_batch = orig
+
+            # Same-length 2-unit duplicate ID directly hits duplicate guard.
+            u2 = root / "02_unit_b"
+            u2.mkdir()
+            (u2 / "request.json").write_text("{}\n", encoding="utf-8")
+            work_dup = root / "work_two_dup"
+            work_dup.mkdir()
+
+            def fake_two_dup(**kwargs):
+                rec = make_receipt()
+                return (
+                    subprocess.CompletedProcess(
+                        ["cargo-anneal"], 0, stdout="", stderr=""
+                    ),
+                    {
+                        "schema_version": 1,
+                        "mode": "batch",
+                        "batch_jobs": 1,
+                        "unit_count": 2,
+                        "passed_count": 2,
+                        "failed_count": 0,
+                        "elapsed_ms": 10,
+                        "units": [
+                            {
+                                "id": "01_unit_a",
+                                "exit_code": 0,
+                                "status": rec["status"],
+                                "receipt": rec,
+                                "stderr": "",
+                            },
+                            {
+                                "id": "01_unit_a",
+                                "exit_code": 0,
+                                "status": rec["status"],
+                                "receipt": rec,
+                                "stderr": "",
+                            },
+                        ],
+                    },
+                )
+
+            orig = verify_zerocopy.anneal_ci_lib.run_cargo_anneal_verify_batch
+            verify_zerocopy.anneal_ci_lib.run_cargo_anneal_verify_batch = fake_two_dup
+            try:
+                with self.assertRaisesRegex(RuntimeError, "duplicate unit id"):
+                    verify_zerocopy.verify_units_batch(
+                        args, [(u1, req_template), (u2, req_template)], work_dup, 1
+                    )
+            finally:
+                verify_zerocopy.anneal_ci_lib.run_cargo_anneal_verify_batch = orig
+
 
 if __name__ == "__main__":
     unittest.main()

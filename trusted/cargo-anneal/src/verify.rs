@@ -19,6 +19,10 @@ use std::{
     io::{ErrorKind as IoErrorKind, Write as _},
     path::{Component, Path, PathBuf},
     process::{Command, ExitCode},
+    sync::{
+        Mutex,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -42,9 +46,9 @@ use crate::{
     },
     diagnostics,
     output::{
-        CardRenderOptions, ColorChoice, FailureCardInput, OutputSession, ResolvedVerifyFormat,
-        SanitizedInline, VerifyFormat, VerifyPhase, finish_with_writers, render_failure_card,
-        render_success_card,
+        CardRenderOptions, ColorChoice, FailureCardInput, OutputSession, ProgressMode,
+        ResolvedVerifyFormat, SanitizedInline, StreamStyle, VerifyFormat, VerifyPhase,
+        finish_with_writers, render_failure_card, render_success_card,
     },
     parse_trusted_tier_directive, read_regular_file_deref, read_regular_file_strict, sha256_bytes,
     shard::{
@@ -52,6 +56,7 @@ use crate::{
         compare_shard_plan, parse_and_validate_capture_shards, render_id_tree_module,
     },
     source_starts_with_module_keyword,
+    stage::CheckerTelemetry,
 };
 
 // Generated deterministically by `build.rs` into `$OUT_DIR` from canonical
@@ -65,6 +70,820 @@ pub(crate) const EMBEDDED_BUNDLE_SOURCES: &[(&str, &str)] = BUNDLE;
 const PINNED_CAPTURE_SCHEMA_VERSION: u32 = 5;
 const PINNED_RUSTC_COMMIT: &str = "f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1";
 const RECEIPT_SCHEMA_VERSION: u32 = 3;
+const TIMING_SIDECAR_SCHEMA_VERSION: u32 = 1;
+const BATCH_MANIFEST_SCHEMA_VERSION: u32 = 1;
+const BATCH_SUMMARY_SCHEMA_VERSION: u32 = 1;
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BatchManifest {
+    schema_version: u32,
+    units: Vec<BatchUnitSpec>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BatchUnitSpec {
+    id: String,
+    request: PathBuf,
+    #[serde(default)]
+    receipt_out: Option<PathBuf>,
+    #[serde(default)]
+    timing_sidecar_out: Option<PathBuf>,
+    #[serde(default)]
+    artifacts: Option<PathBuf>,
+}
+
+#[derive(Debug, Serialize)]
+struct BatchUnitReport {
+    id: String,
+    exit_code: u8,
+    status: String,
+    receipt: Value,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    stderr: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    receipt_out: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    timing_sidecar_out: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    artifacts: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+struct BatchSummary {
+    schema_version: u32,
+    mode: &'static str,
+    batch_jobs: usize,
+    unit_count: usize,
+    passed_count: usize,
+    failed_count: usize,
+    elapsed_ms: u64,
+    units: Vec<BatchUnitReport>,
+}
+
+fn resolve_batch_path(base: &Path, raw: &Path) -> PathBuf {
+    if raw.is_absolute() { raw.to_path_buf() } else { base.join(raw) }
+}
+
+fn build_batch_unit_args(
+    parent: &VerifyArgs,
+    unit: &BatchUnitSpec,
+    manifest_dir: &Path,
+) -> VerifyArgs {
+    VerifyArgs {
+        request: Some(resolve_batch_path(manifest_dir, &unit.request)),
+        batch: None,
+        batch_jobs: None,
+        manifest_path: None,
+        proof_dir: None,
+        panic: None,
+        overflow_checks: false,
+        select: Vec::new(),
+        instantiate: Vec::new(),
+        exclude_trait: Vec::new(),
+        assume_stub: Vec::new(),
+        features: Vec::new(),
+        all_features: false,
+        no_default_features: false,
+        capture: parent.capture.clone(),
+        lean: parent.lean.clone(),
+        sysroot: parent.sysroot.clone(),
+        artifacts: unit.artifacts.as_ref().map(|p| resolve_batch_path(manifest_dir, p)),
+        format: VerifyFormat::Json,
+        receipt_out: unit.receipt_out.as_ref().map(|p| resolve_batch_path(manifest_dir, p)),
+        timing_sidecar_out: unit
+            .timing_sidecar_out
+            .as_ref()
+            .map(|p| resolve_batch_path(manifest_dir, p)),
+        export_lean_lib: parent.export_lean_lib,
+        overwrite_artifacts: parent.overwrite_artifacts,
+        allow_unpinned_lean: parent.allow_unpinned_lean,
+        allow_unsandboxed_elaboration: parent.allow_unsandboxed_elaboration,
+        allow_sorry_in_proof: parent.allow_sorry_in_proof,
+        paranoid_quorum: parent.paranoid_quorum,
+        allow_stdlib_crate: parent.allow_stdlib_crate,
+        allow_unstable_feature: parent.allow_unstable_feature.clone(),
+        lean_memory_mb: parent.lean_memory_mb,
+        max_inspector_output_bytes: parent.max_inspector_output_bytes,
+        child_timeout_secs: parent.child_timeout_secs,
+        no_cache: parent.no_cache,
+        no_rebuild_bundled: parent.no_rebuild_bundled,
+        olean_cache_dir: parent.olean_cache_dir.clone(),
+        prebuilt_dir: parent.prebuilt_dir.clone(),
+        shard: parent.shard,
+        verify_shard_plan: None,
+        fast_check: false,
+        command: None,
+    }
+}
+
+struct PreparedBatchUnit {
+    id: String,
+    args: VerifyArgs,
+    receipt_out_display: Option<String>,
+    timing_sidecar_display: Option<String>,
+    artifacts_display: Option<String>,
+}
+
+struct PreparedBatch {
+    units: Vec<PreparedBatchUnit>,
+}
+
+fn paths_alias_or_nest(a: &Path, b: &Path) -> bool {
+    a == b || a.starts_with(b) || b.starts_with(a)
+}
+
+fn load_and_validate_batch(
+    args: &VerifyArgs,
+    manifest_path: &Path,
+) -> std::result::Result<PreparedBatch, String> {
+    let canon_manifest = fs::canonicalize(manifest_path).map_err(|e| {
+        format!("cannot canonicalize batch manifest {}: {e}", manifest_path.display())
+    })?;
+    let meta = fs::metadata(&canon_manifest)
+        .map_err(|e| format!("cannot inspect batch manifest {}: {e}", manifest_path.display()))?;
+    if !meta.is_file() {
+        return Err(format!("batch manifest must be a regular file: {}", manifest_path.display()));
+    }
+    if meta.len() > 16 * 1024 * 1024 {
+        return Err(format!("batch manifest exceeds 16 MiB limit: {}", manifest_path.display()));
+    }
+    let bytes = fs::read(&canon_manifest)
+        .map_err(|e| format!("cannot read batch manifest {}: {e}", manifest_path.display()))?;
+    let manifest: BatchManifest = serde_json::from_slice(&bytes)
+        .map_err(|e| format!("invalid batch manifest {}: {e}", manifest_path.display()))?;
+    if manifest.schema_version != BATCH_MANIFEST_SCHEMA_VERSION {
+        return Err(format!(
+            "unsupported batch manifest schema_version {} (expected {})",
+            manifest.schema_version, BATCH_MANIFEST_SCHEMA_VERSION
+        ));
+    }
+    if manifest.units.is_empty() {
+        return Err("batch manifest must contain at least one unit".to_owned());
+    }
+
+    let manifest_dir = receipt_parent(&canon_manifest);
+    let mut seen_ids = BTreeSet::new();
+    let mut prepared = Vec::with_capacity(manifest.units.len());
+    let mut all_outputs: Vec<(String, &'static str, ValidatedReceiptOut)> = Vec::new();
+    let mut all_artifacts: Vec<(String, PathBuf)> = Vec::new();
+    let mut all_requests: Vec<(String, PathBuf)> = Vec::new();
+
+    for unit in &manifest.units {
+        if unit.id.trim().is_empty() || unit.id.chars().any(char::is_control) {
+            return Err("batch unit id must be non-empty and must not contain control characters"
+                .to_owned());
+        }
+        if !seen_ids.insert(unit.id.clone()) {
+            return Err(format!("duplicate batch unit id `{}`", unit.id));
+        }
+        let unit_args = build_batch_unit_args(args, unit, manifest_dir);
+        let artifacts_str =
+            match unit_args.artifacts.as_deref() {
+                Some(p) => Some(p.to_str().ok_or_else(|| {
+                    format!("batch unit `{}` artifacts path must be UTF-8", unit.id)
+                })?),
+                None => None,
+            };
+        if args.export_lean_lib && artifacts_str.is_none() {
+            return Err(format!(
+                "batch unit `{}` requires `artifacts` when `--export-lean-lib` is set",
+                unit.id
+            ));
+        }
+        if args.overwrite_artifacts && artifacts_str.is_none() {
+            return Err(format!(
+                "batch unit `{}` requires `artifacts` when `--overwrite-artifacts` is set",
+                unit.id
+            ));
+        }
+        let ro = validate_receipt_out_pre_stage(&unit_args, artifacts_str)
+            .map_err(|e| format!("batch unit `{}`: {e}", unit.id))?;
+        let so = validate_timing_sidecar_out_pre_stage(&unit_args, artifacts_str, ro.as_ref())
+            .map_err(|e| format!("batch unit `{}`: {e}", unit.id))?;
+        let ro_display = ro.as_ref().map(|r| r.display_str.clone());
+        let so_display = so.as_ref().map(|s| s.display_str.clone());
+        if let Some(ro_val) = ro {
+            all_outputs.push((format!("{}:receipt_out", unit.id), "receipt", ro_val));
+        }
+        if let Some(so_val) = so {
+            all_outputs.push((format!("{}:timing_sidecar_out", unit.id), "timing sidecar", so_val));
+        }
+        if let Some(art_str) = artifacts_str {
+            let resolved = resolve_path_preserving_symlinks(Path::new(art_str))
+                .unwrap_or_else(|_| PathBuf::from(art_str));
+            all_artifacts.push((unit.id.clone(), resolved));
+        }
+        if let Some(req_path) = unit_args.request.as_ref() {
+            all_requests.push((unit.id.clone(), req_path.clone()));
+        }
+        let artifacts_display = artifacts_str.map(str::to_owned);
+        prepared.push(PreparedBatchUnit {
+            id: unit.id.clone(),
+            args: unit_args,
+            receipt_out_display: ro_display,
+            timing_sidecar_display: so_display,
+            artifacts_display,
+        });
+    }
+
+    // Cross-batch output aliasing checks: no two units may share an output
+    // file (receipt or timing sidecar), no output may alias the batch manifest,
+    // any sibling unit's request/inputs, or any sibling unit's artifacts dir,
+    // and no two units' artifacts dirs may alias or nest.
+    for i in 0..all_outputs.len() {
+        let (ref label_i, kind_i, ref out_i) = all_outputs[i];
+        if candidate_aliases_receipt_out(out_i, &canon_manifest) {
+            return Err(format!(
+                "batch output `{label_i}` ({}) aliases batch manifest {}",
+                out_i.raw_path.display(),
+                manifest_path.display()
+            ));
+        }
+        for (label_j, _, out_j) in &all_outputs[i + 1..] {
+            if validated_outputs_alias(out_i, out_j) {
+                return Err(format!(
+                    "batch outputs `{label_i}` and `{label_j}` alias the same path {}",
+                    out_i.raw_path.display()
+                ));
+            }
+        }
+        for (art_unit, art_resolved) in &all_artifacts {
+            if out_i.canon_target == *art_resolved
+                || out_i.canon_target.starts_with(art_resolved)
+                || art_resolved.starts_with(&out_i.canon_target)
+            {
+                return Err(format!(
+                    "batch output `{label_i}` ({}) aliases or resides inside batch unit `{art_unit}` artifacts {}",
+                    out_i.raw_path.display(),
+                    art_resolved.display()
+                ));
+            }
+        }
+        for (req_unit, req_path) in &all_requests {
+            if candidate_aliases_receipt_out(out_i, req_path) {
+                return Err(format!(
+                    "batch output `{label_i}` ({}) aliases batch unit `{req_unit}` request {}",
+                    out_i.raw_path.display(),
+                    req_path.display()
+                ));
+            }
+            if fs::metadata(req_path).is_ok_and(|m| m.is_file() && m.len() <= 16 * 1024 * 1024)
+                && let Ok(canon_req) = fs::canonicalize(req_path)
+                && let Ok(req_bytes) = fs::read(&canon_req)
+                && let Ok(parsed_req) = serde_json::from_slice::<Request>(&req_bytes)
+            {
+                let req_dir = receipt_parent(&canon_req);
+                check_request_inputs_output_aliasing(Some(out_i), kind_i, req_dir, &parsed_req)
+                    .map_err(|e| {
+                        format!("batch output `{label_i}` vs unit `{req_unit}`: {}", e.detail)
+                    })?;
+                if let Some(sc_rel) = parsed_req.proof.spec_closure.as_deref()
+                    && let Ok(proof_root) = root(req_dir, &parsed_req.proof.source_root)
+                    && let Ok(sc_path) = declared_file(&proof_root, sc_rel)
+                {
+                    let mut sc_originals = Vec::new();
+                    collect_spec_closure_declared_paths(&proof_root, &sc_path, &mut sc_originals);
+                    reject_output_originals_aliasing(Some(out_i), kind_i, &sc_originals).map_err(
+                        |e| format!("batch output `{label_i}` vs unit `{req_unit}`: {}", e.detail),
+                    )?;
+                }
+            }
+        }
+    }
+    for i in 0..all_artifacts.len() {
+        let (ref unit_i, ref art_i) = all_artifacts[i];
+        if paths_alias_or_nest(art_i, &canon_manifest) {
+            return Err(format!(
+                "batch artifacts directory for unit `{unit_i}` ({}) overlaps batch manifest {}",
+                art_i.display(),
+                manifest_path.display()
+            ));
+        }
+        for (unit_j, art_j) in &all_artifacts[i + 1..] {
+            if paths_alias_or_nest(art_i, art_j) {
+                return Err(format!(
+                    "batch artifacts directories for units `{unit_i}` and `{unit_j}` overlap"
+                ));
+            }
+        }
+        for (req_unit, req_path) in &all_requests {
+            let req_resolved = fs::canonicalize(req_path)
+                .or_else(|_| resolve_path_preserving_symlinks(req_path))
+                .unwrap_or_else(|_| req_path.clone());
+            let req_dir = receipt_parent(&req_resolved);
+            // Reject when `art_i` aliases `request.json` or is equal to / an
+            // ancestor of `req_dir` (which would wipe `request.json` under
+            // overwrite), while allowing a sibling subdirectory such as
+            // `<unit>/artifacts` beside `<unit>/request.json` (matching
+            // single-unit `--artifacts`).
+            if paths_alias_or_nest(art_i, &req_resolved) || req_dir.starts_with(art_i) {
+                return Err(format!(
+                    "batch artifacts directory for unit `{unit_i}` ({}) overlaps batch unit \
+                     `{req_unit}` request directory {}",
+                    art_i.display(),
+                    req_dir.display()
+                ));
+            }
+            if fs::metadata(&req_resolved).is_ok_and(|m| m.is_file() && m.len() <= 16 * 1024 * 1024)
+                && let Ok(req_bytes) = fs::read(&req_resolved)
+                && let Ok(parsed_req) = serde_json::from_slice::<Request>(&req_bytes)
+            {
+                let mut unit_inputs = request_input_paths(req_dir, &parsed_req);
+                if let Some(sc_rel) = parsed_req.proof.spec_closure.as_deref()
+                    && let Ok(proof_root) = root(req_dir, &parsed_req.proof.source_root)
+                    && let Ok(sc_path) = declared_file(&proof_root, sc_rel)
+                {
+                    let mut sc_originals = Vec::new();
+                    collect_spec_closure_declared_paths(&proof_root, &sc_path, &mut sc_originals);
+                    unit_inputs.extend(sc_originals.into_iter().map(|(path, _)| path));
+                }
+                for inp in unit_inputs {
+                    let inp_resolved = fs::canonicalize(&inp)
+                        .or_else(|_| resolve_path_preserving_symlinks(&inp))
+                        .unwrap_or(inp);
+                    // Reject if `art_i` equals or contains any declared input
+                    // (directory or file, including spec-closure companion
+                    // goldens), or sits beneath a declared file, while
+                    // allowing a fresh child directory inside
+                    // `source_root`/`proof_root`.
+                    let overlaps_input = inp_resolved.starts_with(art_i)
+                        || (art_i.starts_with(&inp_resolved) && !inp_resolved.is_dir());
+                    if overlaps_input {
+                        return Err(format!(
+                            "batch artifacts directory for unit `{unit_i}` ({}) overlaps batch \
+                             unit `{req_unit}` input {}",
+                            art_i.display(),
+                            inp_resolved.display()
+                        ));
+                    }
+                }
+            }
+        }
+    }
+
+    Ok(PreparedBatch { units: prepared })
+}
+
+/// Collect the root spec-closure golden and every declared companion golden
+/// and source path into `originals` even if full `load_spec_closure_inputs`
+/// validation fails partway through (for example when one companion has
+/// malformed JSON or a stale SHA-256).
+fn collect_spec_closure_declared_paths(
+    proof_root: &Path,
+    sc_path: &Path,
+    originals: &mut Vec<(PathBuf, String)>,
+) {
+    let _ =
+        load_spec_closure_inputs(sc_path, SymlinkPolicy::Reject, Some(proof_root), None, originals);
+    let mut push_unique = |path: PathBuf| {
+        if !originals.iter().any(|(existing, _)| existing == &path) {
+            originals.push((path, String::new()));
+        }
+    };
+    push_unique(sc_path.to_path_buf());
+    if fs::metadata(sc_path).is_ok_and(|m| m.is_file() && m.len() <= 16 * 1024 * 1024)
+        && let Ok(bytes) = fs::read(sc_path)
+        && let Ok(val) = serde_json::from_slice::<Value>(&bytes)
+        && let Some(imported) = val.get("imported_spec_modules").and_then(Value::as_object)
+    {
+        for entry in imported.values() {
+            for key in ["golden_path", "source_path"] {
+                if let Some(rel) = entry.get(key).and_then(Value::as_str)
+                    && let Ok(clean) = clean_relative_path(rel)
+                    && let Ok(path) = declared_file(proof_root, clean)
+                {
+                    push_unique(path);
+                }
+            }
+        }
+    }
+}
+
+/// Collect the root spec-closure golden and every declared companion golden
+/// and source path reachable in `verify rustc` mode, where relative
+/// `--spec-closure` paths, symlinked ancestor directories, and symlinked
+/// companions are permitted (`SymlinkPolicy::DereferenceRegular`).
+fn collect_rustc_spec_closure_declared_paths(
+    sc_path: &Path,
+    spec_files: &[ModuleFileArg],
+    originals: &mut Vec<(PathBuf, String)>,
+) {
+    let mut push_unique = |path: PathBuf| {
+        if !originals.iter().any(|(existing, _)| existing == &path) {
+            originals.push((path, String::new()));
+        }
+    };
+    push_unique(sc_path.to_path_buf());
+    let sc_dir = receipt_parent(sc_path);
+    let canon_sc_dir =
+        fs::canonicalize(sc_path).ok().and_then(|p| p.parent().map(Path::to_path_buf));
+    if fs::metadata(sc_path).is_ok_and(|m| m.is_file() && m.len() <= 16 * 1024 * 1024)
+        && let Ok(bytes) = fs::read(sc_path)
+        && let Ok(val) = serde_json::from_slice::<Value>(&bytes)
+        && let Some(imported) = val.get("imported_spec_modules").and_then(Value::as_object)
+    {
+        for entry in imported.values() {
+            for key in ["golden_path", "source_path"] {
+                if let Some(rel) = entry.get(key).and_then(Value::as_str)
+                    && let Ok(clean) = clean_relative_path(rel)
+                {
+                    push_unique(sc_dir.join(clean));
+                    if let Some(ref cdir) = canon_sc_dir {
+                        push_unique(cdir.join(clean));
+                    }
+                }
+            }
+        }
+    }
+    for spec in spec_files {
+        let sibling = spec.path.with_extension("spec-surface.golden.json");
+        if sibling.exists() {
+            push_unique(sibling);
+        }
+    }
+}
+
+fn validate_batch_cache_and_prebuilt_roots(
+    args: &VerifyArgs,
+    units: &[PreparedBatchUnit],
+    env: Option<&OsStr>,
+    home: Option<&OsStr>,
+    xdg_cache_home: Option<&OsStr>,
+) -> std::result::Result<(), String> {
+    validate_olean_cache_root(args, env, home, xdg_cache_home)?;
+    validate_prebuilt_dir_root(args)?;
+    for unit in units {
+        validate_olean_cache_root(&unit.args, env, home, xdg_cache_home)
+            .map_err(|detail| format!("batch unit `{}`: {detail}", unit.id))?;
+        validate_prebuilt_dir_root(&unit.args)
+            .map_err(|detail| format!("batch unit `{}`: {detail}", unit.id))?;
+    }
+    Ok(())
+}
+
+fn run_batch_unit_catching_panic(
+    unit: &PreparedBatchUnit,
+    quiet: bool,
+    verbose: bool,
+) -> BatchUnitReport {
+    let outputs_safe_to_clear = AtomicBool::new(false);
+    run_batch_unit_with_panic_guard(unit, &outputs_safe_to_clear, || {
+        run_batch_unit_isolated(unit, quiet, verbose, &outputs_safe_to_clear)
+    })
+}
+
+fn run_batch_unit_with_panic_guard(
+    unit: &PreparedBatchUnit,
+    outputs_safe_to_clear: &AtomicBool,
+    f: impl FnOnce() -> BatchUnitReport,
+) -> BatchUnitReport {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)) {
+        Ok(report) => report,
+        Err(_) => {
+            // Only remove committed receipt/sidecar outputs if the worker
+            // passed all input-aliasing checks before panicking, so an early
+            // panic can never unlink a pre-existing hardlinked input file.
+            if outputs_safe_to_clear.load(Ordering::Acquire) {
+                let artifacts = unit.artifacts_display.as_deref();
+                let ro = validate_receipt_out_pre_stage(&unit.args, artifacts).ok().flatten();
+                let so = validate_timing_sidecar_out_pre_stage(&unit.args, artifacts, ro.as_ref())
+                    .ok()
+                    .flatten();
+                if let Some(ref ro) = ro {
+                    let _ = invalidate_stale_receipt_out(ro);
+                }
+                if let Some(ref so) = so {
+                    let _ = invalidate_stale_receipt_out(so);
+                }
+            }
+            BatchUnitReport {
+                id: unit.id.clone(),
+                exit_code: 2,
+                status: "tool_failed".to_owned(),
+                receipt: json!({
+                    "schema_version": RECEIPT_SCHEMA_VERSION,
+                    "status": "tool_failed",
+                    "phase": "batch",
+                    "detail": "batch worker panicked before completing unit",
+                }),
+                stderr: String::new(),
+                receipt_out: unit.receipt_out_display.clone(),
+                timing_sidecar_out: unit.timing_sidecar_display.clone(),
+                artifacts: unit.artifacts_display.clone(),
+            }
+        }
+    }
+}
+
+fn finalize_batch_unit_outcome(
+    unit: &PreparedBatchUnit,
+    raw_exit_code: u8,
+    raw_stdout: &[u8],
+    raw_stderr: &[u8],
+) -> BatchUnitReport {
+    let (mut exit_code, receipt) = match serde_json::from_slice::<Value>(raw_stdout) {
+        Ok(val) => (raw_exit_code, val),
+        Err(e) => (
+            2,
+            json!({
+                "schema_version": RECEIPT_SCHEMA_VERSION,
+                "status": "tool_failed",
+                "phase": "batch",
+                "detail": format!("failed to parse unit receipt JSON: {e}"),
+            }),
+        ),
+    };
+    let status = match receipt.get("status").and_then(Value::as_str) {
+        Some(s) => s.to_owned(),
+        None => {
+            exit_code = 2;
+            "tool_failed".to_owned()
+        }
+    };
+    if exit_code == 0 && !status.ends_with("_verified") {
+        exit_code = 2;
+    }
+    BatchUnitReport {
+        id: unit.id.clone(),
+        exit_code,
+        status,
+        receipt,
+        stderr: String::from_utf8_lossy(raw_stderr).into_owned(),
+        receipt_out: unit.receipt_out_display.clone(),
+        timing_sidecar_out: unit.timing_sidecar_display.clone(),
+        artifacts: unit.artifacts_display.clone(),
+    }
+}
+
+fn run_batch_unit_isolated(
+    unit: &PreparedBatchUnit,
+    quiet: bool,
+    verbose: bool,
+    outputs_safe_to_clear: &AtomicBool,
+) -> BatchUnitReport {
+    let style = StreamStyle { is_tty: false, ansi_color: false, width: 80 };
+    let mut unit_session = OutputSession::with_writers(
+        Vec::<u8>::new(),
+        Vec::<u8>::new(),
+        style,
+        style,
+        quiet,
+        verbose,
+        ProgressMode::Silent,
+        false,
+    );
+    let (_ec, raw_exit_code) = execute_single_unit_with_guard(
+        &unit.args,
+        &mut unit_session,
+        ResolvedVerifyFormat::Json,
+        Some(outputs_safe_to_clear),
+    );
+    finalize_batch_unit_outcome(unit, raw_exit_code, &unit_session.stdout, &unit_session.stderr)
+}
+
+fn emit_batch_unit_stderr(stderr: &mut impl std::io::Write, report: &BatchUnitReport) {
+    if report.stderr.is_empty() {
+        return;
+    }
+    let safe_id = SanitizedInline::new(&report.id);
+    for line in report.stderr.lines() {
+        let safe_line = SanitizedInline::new(line);
+        let _ = writeln!(stderr, "[{}] {}", safe_id.as_str(), safe_line.as_str());
+    }
+    let _ = stderr.flush();
+}
+
+fn run_batch_main<Out: std::io::Write + Send, ErrOut: std::io::Write + Send>(
+    args: &VerifyArgs,
+    session: &mut OutputSession<Out, ErrOut>,
+    resolved_format: ResolvedVerifyFormat,
+) -> ExitCode {
+    let start = Instant::now();
+    let taints = active_taints(args);
+    for taint in &taints {
+        session.write_taint_banner(taint.warning_banner());
+    }
+    let taint_vec = taint_reason_strings(&taints);
+    let taint_reasons: &[&str] = &taint_vec;
+    if args.command.is_some() {
+        return emit_failure(
+            session,
+            resolved_format,
+            None,
+            taint_reasons,
+            None,
+            "tool_failed",
+            "batch",
+            None,
+            "--batch cannot be used with subcommands",
+            None,
+            2,
+        );
+    }
+    let Some(manifest_path) = args.batch.as_deref() else {
+        return emit_failure(
+            session,
+            resolved_format,
+            None,
+            taint_reasons,
+            None,
+            "tool_failed",
+            "batch",
+            None,
+            "missing --batch manifest path",
+            None,
+            2,
+        );
+    };
+    let PreparedBatch { units: prepared } = match load_and_validate_batch(args, manifest_path) {
+        Ok(batch) => batch,
+        Err(detail) => {
+            return emit_failure(
+                session,
+                resolved_format,
+                None,
+                taint_reasons,
+                None,
+                "tool_failed",
+                "batch",
+                None,
+                &detail,
+                None,
+                2,
+            );
+        }
+    };
+    // Validate `--olean-cache-dir` / `ANNEAL_OLEAN_CACHE_DIR` and
+    // `--prebuilt-dir` against both the batch manifest (`args.batch`) and
+    // every unit's checkout input directories before touching any output file
+    // or executing any unit, so no unit can load untrusted `.olean` artifacts
+    // into process-static `OnceLock` caches. Each unit then clears its own
+    // pre-existing `receipt_out` and `timing_sidecar_out` inside `run_inner`
+    // only after all of its request and spec-closure inputs pass aliasing
+    // checks.
+    if let Err(detail) = validate_batch_cache_and_prebuilt_roots(
+        args,
+        &prepared,
+        std::env::var_os("ANNEAL_OLEAN_CACHE_DIR").as_deref(),
+        std::env::var_os("HOME").as_deref(),
+        std::env::var_os("XDG_CACHE_HOME").as_deref(),
+    ) {
+        return emit_failure(
+            session,
+            resolved_format,
+            None,
+            taint_reasons,
+            None,
+            "tool_failed",
+            "olean-cache",
+            None,
+            &detail,
+            None,
+            2,
+        );
+    }
+    let unit_count = prepared.len();
+    let requested_jobs =
+        args.batch_jobs.map(|n| usize::try_from(n).unwrap_or(usize::MAX)).unwrap_or(1);
+    let batch_jobs = requested_jobs.clamp(1, unit_count);
+    let quiet = session.quiet;
+    let verbose = session.verbose;
+    let reports: Vec<BatchUnitReport> = if batch_jobs == 1 {
+        prepared
+            .iter()
+            .map(|unit| {
+                let report = run_batch_unit_catching_panic(unit, quiet, verbose);
+                emit_batch_unit_stderr(&mut session.stderr, &report);
+                report
+            })
+            .collect()
+    } else {
+        let next_idx = AtomicUsize::new(0);
+        let slots: Mutex<Vec<Option<BatchUnitReport>>> =
+            Mutex::new((0..unit_count).map(|_| None).collect());
+        let stderr_lock = Mutex::new(&mut session.stderr);
+        std::thread::scope(|scope| {
+            for _ in 0..batch_jobs {
+                let prepared_ref = &prepared;
+                let next_ref = &next_idx;
+                let slots_ref = &slots;
+                let stderr_ref = &stderr_lock;
+                scope.spawn(move || {
+                    loop {
+                        let idx = next_ref.fetch_add(1, Ordering::Relaxed);
+                        if idx >= prepared_ref.len() {
+                            break;
+                        }
+                        let report =
+                            run_batch_unit_catching_panic(&prepared_ref[idx], quiet, verbose);
+                        {
+                            let mut err_guard =
+                                stderr_ref.lock().unwrap_or_else(|e| e.into_inner());
+                            emit_batch_unit_stderr(&mut **err_guard, &report);
+                        }
+                        slots_ref.lock().unwrap_or_else(|e| e.into_inner())[idx] = Some(report);
+                    }
+                });
+            }
+        });
+        slots
+            .into_inner()
+            .unwrap_or_else(|e| e.into_inner())
+            .into_iter()
+            .enumerate()
+            .map(|(idx, slot)| {
+                slot.unwrap_or_else(|| BatchUnitReport {
+                    id: prepared[idx].id.clone(),
+                    exit_code: 2,
+                    status: "tool_failed".to_owned(),
+                    receipt: json!({
+                        "schema_version": RECEIPT_SCHEMA_VERSION,
+                        "status": "tool_failed",
+                        "phase": "batch",
+                        "detail": "batch worker did not produce a unit report",
+                    }),
+                    stderr: String::new(),
+                    receipt_out: prepared[idx].receipt_out_display.clone(),
+                    timing_sidecar_out: prepared[idx].timing_sidecar_display.clone(),
+                    artifacts: prepared[idx].artifacts_display.clone(),
+                })
+            })
+            .collect()
+    };
+
+    let passed_count = reports.iter().filter(|r| r.exit_code == 0).count();
+    let failed_count = unit_count.saturating_sub(passed_count);
+    let batch_exit_code = if failed_count == 0 {
+        0
+    } else if reports.iter().any(|r| r.exit_code >= 2) {
+        2
+    } else {
+        1
+    };
+    let summary = BatchSummary {
+        schema_version: BATCH_SUMMARY_SCHEMA_VERSION,
+        mode: "batch",
+        batch_jobs,
+        unit_count,
+        passed_count,
+        failed_count,
+        elapsed_ms: u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX),
+        units: reports,
+    };
+    let primary = match resolved_format {
+        ResolvedVerifyFormat::Json => {
+            format!(
+                "{}\n",
+                serde_json::to_string_pretty(&summary).expect("serializable batch summary")
+            )
+        }
+        ResolvedVerifyFormat::Human => {
+            let mut lines = String::new();
+            for u in &summary.units {
+                let tag = if u.exit_code != 0 {
+                    "FAIL"
+                } else if u
+                    .receipt
+                    .get("taint_reasons")
+                    .and_then(Value::as_array)
+                    .is_some_and(|arr| !arr.is_empty())
+                    || u.status.starts_with("tainted_")
+                {
+                    "TAINTED"
+                } else if u
+                    .receipt
+                    .get("spec_warnings")
+                    .and_then(Value::as_array)
+                    .is_some_and(|arr| !arr.is_empty())
+                {
+                    "WARN"
+                } else {
+                    "PASS"
+                };
+                let safe_id = SanitizedInline::new(&u.id);
+                let safe_status = SanitizedInline::new(&u.status);
+                lines.push_str(&format!(
+                    "[{tag}] {} ({}, exit {})\n",
+                    safe_id.as_str(),
+                    safe_status.as_str(),
+                    u.exit_code
+                ));
+            }
+            lines.push_str(&format!(
+                "Batch summary: {}/{} passed ({} failed) in {} ms (jobs={})\n",
+                summary.passed_count,
+                summary.unit_count,
+                summary.failed_count,
+                summary.elapsed_ms,
+                summary.batch_jobs
+            ));
+            lines
+        }
+    };
+    finish_with_writers(session, primary.as_bytes(), batch_exit_code)
+}
+
 const FAST_CHECK_EXIT_CODE: u8 = 3;
 
 // FIXME: Interim honest receipt disclosure pending handle/buffer and
@@ -301,6 +1120,7 @@ pub struct VerifyArgs {
     #[arg(
         long,
         conflicts_with_all = [
+            "batch",
             "manifest_path",
             "proof_dir",
             "panic",
@@ -315,6 +1135,43 @@ pub struct VerifyArgs {
         ]
     )]
     request: Option<PathBuf>,
+    /// JSON batch manifest listing multiple verification units to run inside
+    /// one `cargo-anneal` process, sharing process-static sysroot and
+    /// inspector caches while keeping each unit's `Checker`, staging, and
+    /// receipt independent.
+    #[arg(
+        long,
+        value_name = "MANIFEST",
+        conflicts_with_all = [
+            "request",
+            "manifest_path",
+            "proof_dir",
+            "panic",
+            "overflow_checks",
+            "select",
+            "instantiate",
+            "exclude_trait",
+            "assume_stub",
+            "features",
+            "all_features",
+            "no_default_features",
+            "receipt_out",
+            "timing_sidecar_out",
+            "artifacts",
+            "verify_shard_plan",
+            "fast_check",
+        ]
+    )]
+    batch: Option<PathBuf>,
+    /// Maximum concurrent units to verify inside a `--batch` process
+    /// (default: `1`).
+    #[arg(
+        long,
+        requires = "batch",
+        value_name = "N",
+        value_parser = clap::value_parser!(u64).range(1..)
+    )]
+    batch_jobs: Option<u64>,
     /// A library or binary crate with no required normal or build dependencies
     /// (dev-dependencies and inactive optional dependencies are ignored) for
     /// the `x86_64-unknown-linux-gnu` scalar profile.
@@ -357,12 +1214,7 @@ pub struct VerifyArgs {
     /// Replace an explicitly named monomorphic `extern "Rust"` function item
     /// with a signature-only external stub (`isExternal = true`) during
     /// capture.
-    #[arg(
-        long,
-        requires = "manifest_path",
-        conflicts_with = "request",
-        value_name = "DEF_PATH"
-    )]
+    #[arg(long, requires = "manifest_path", conflicts_with = "request", value_name = "DEF_PATH")]
     assume_stub: Vec<String>,
     /// Space or comma separated list of Cargo features to activate.
     #[arg(
@@ -441,6 +1293,17 @@ pub struct VerifyArgs {
     /// receipt behind. Always check the process exit code alongside PATH.
     #[arg(long, global = true, value_name = "PATH")]
     receipt_out: Option<PathBuf>,
+    /// Atomically write per-phase timing and subprocess-count telemetry JSON
+    /// to PATH, kept strictly outside Receipt Schema v3.
+    ///
+    /// Written on completed verifications and post-preflight verification
+    /// failures (omitted if artifact retention or output writing fails, or if
+    /// output writing is suppressed); cleared once verification inputs pass
+    /// aliasing checks (matching `--receipt-out`) so subsequent failures
+    /// cannot leave a stale passing sidecar behind. Always check the process
+    /// exit code alongside PATH.
+    #[arg(long, global = true, value_name = "PATH", conflicts_with = "fast_check")]
+    timing_sidecar_out: Option<PathBuf>,
     /// Export compiled `.olean*` files to `<artifacts>/lean-lib/`.
     #[arg(long, global = true)]
     export_lean_lib: bool,
@@ -555,6 +1418,7 @@ pub struct VerifyArgs {
         global = true,
         conflicts_with_all = [
             "receipt_out",
+            "timing_sidecar_out",
             "export_lean_lib",
             "artifacts",
             "overwrite_artifacts",
@@ -718,12 +1582,7 @@ pub struct ShardPlanArgs {
     /// Replace an explicitly named monomorphic `extern "Rust"` function item
     /// with a signature-only external stub (`isExternal = true`) during
     /// capture.
-    #[arg(
-        long,
-        requires = "manifest_path",
-        conflicts_with = "request",
-        value_name = "DEF_PATH"
-    )]
+    #[arg(long, requires = "manifest_path", conflicts_with = "request", value_name = "DEF_PATH")]
     assume_stub: Vec<String>,
     /// Space or comma separated list of Cargo features to activate.
     #[arg(
@@ -984,6 +1843,8 @@ impl VerifyArgs {
     pub fn validate(&self, mut cmd: clap::Command) -> std::result::Result<(), clap::Error> {
         if let Some(VerifySubcommand::Rustc(rustc)) = &self.command {
             if self.request.is_some()
+                || self.batch.is_some()
+                || self.batch_jobs.is_some()
                 || self.manifest_path.is_some()
                 || self.proof_dir.is_some()
                 || self.panic.is_some()
@@ -998,10 +1859,10 @@ impl VerifyArgs {
             {
                 return Err(cmd.error(
                     ErrorKind::ArgumentConflict,
-                    "--request, --manifest-path, --proof-dir, parent --panic, parent \
-                     --overflow-checks, parent --select, parent --instantiate, parent \
-                     --exclude-trait, parent --assume-stub, --features, --all-features, and \
-                     --no-default-features cannot be used with the `rustc` subcommand",
+                    "--request, --batch, --batch-jobs, --manifest-path, --proof-dir, parent \
+                     --panic, parent --overflow-checks, parent --select, parent --instantiate, \
+                     parent --exclude-trait, parent --assume-stub, --features, --all-features, \
+                     and --no-default-features cannot be used with the `rustc` subcommand",
                 ));
             }
             for raw in &rustc.assume_stub {
@@ -1050,17 +1911,23 @@ impl VerifyArgs {
                 }
             }
         } else {
-            if self.request.is_none() && self.manifest_path.is_none() {
+            if self.request.is_none() && self.manifest_path.is_none() && self.batch.is_none() {
                 return Err(cmd.error(
                     ErrorKind::MissingRequiredArgument,
-                    "specify one of `--request <JSON>`, `--manifest-path <Cargo.toml> \
-                     --proof-dir <DIR>`, or `rustc <CRATE_ROOT> ...`",
+                    "specify one of `--request <JSON>`, `--batch <MANIFEST>`, `--manifest-path \
+                     <Cargo.toml> --proof-dir <DIR>`, or `rustc <CRATE_ROOT> ...`",
                 ));
             }
             if self.manifest_path.is_some() && self.proof_dir.is_none() {
                 return Err(cmd.error(
                     ErrorKind::MissingRequiredArgument,
                     "`--proof-dir <DIR>` is required with `--manifest-path`",
+                ));
+            }
+            if self.batch_jobs.is_some() && self.batch.is_none() {
+                return Err(cmd.error(
+                    ErrorKind::MissingRequiredArgument,
+                    "`--batch <MANIFEST>` is required with `--batch-jobs`",
                 ));
             }
             for raw in &self.assume_stub {
@@ -1081,10 +1948,13 @@ impl VerifyArgs {
 
         // In clap 4, `conflicts_with_all` on `global = true` args validates
         // each command level before `propagate_globals`, so enforce the full
-        // `--fast-check` conflict set here across `verify ... rustc` too.
+        // `--fast-check` and `--batch` conflict sets across `verify ... rustc`
+        // too.
         if self.fast_check {
             for (present, flag) in [
                 (self.receipt_out.is_some(), "--receipt-out"),
+                (self.timing_sidecar_out.is_some(), "--timing-sidecar-out"),
+                (self.batch.is_some(), "--batch"),
                 (self.artifacts.is_some(), "--artifacts"),
                 (self.export_lean_lib, "--export-lean-lib"),
                 (self.overwrite_artifacts, "--overwrite-artifacts"),
@@ -1105,13 +1975,28 @@ impl VerifyArgs {
                 ));
             }
         }
-        if self.export_lean_lib && self.artifacts.is_none() {
+        if self.batch.is_some() {
+            for (present, flag) in [
+                (self.receipt_out.is_some(), "--receipt-out"),
+                (self.timing_sidecar_out.is_some(), "--timing-sidecar-out"),
+                (self.artifacts.is_some(), "--artifacts"),
+                (self.verify_shard_plan.is_some(), "--verify-shard-plan"),
+            ] {
+                if present {
+                    return Err(cmd.error(
+                        ErrorKind::ArgumentConflict,
+                        format!("`--batch` cannot be used with `{flag}`"),
+                    ));
+                }
+            }
+        }
+        if self.export_lean_lib && self.artifacts.is_none() && self.batch.is_none() {
             return Err(cmd.error(
                 ErrorKind::MissingRequiredArgument,
                 "`--export-lean-lib` requires `--artifacts <DIR>`",
             ));
         }
-        if self.overwrite_artifacts && self.artifacts.is_none() {
+        if self.overwrite_artifacts && self.artifacts.is_none() && self.batch.is_none() {
             return Err(cmd.error(
                 ErrorKind::MissingRequiredArgument,
                 "`--overwrite-artifacts` requires `--artifacts <DIR>`",
@@ -1450,6 +2335,7 @@ struct Error {
     elaboration_sandbox: Option<&'static str>,
     suppress_retention: bool,
     suppress_receipt_out: bool,
+    suppress_timing_sidecar: bool,
 }
 
 impl Error {
@@ -1472,6 +2358,11 @@ impl Error {
         self.suppress_receipt_out = true;
         self
     }
+
+    const fn without_timing_sidecar(mut self) -> Self {
+        self.suppress_timing_sidecar = true;
+        self
+    }
 }
 
 type Result<T> = std::result::Result<T, Error>;
@@ -1485,6 +2376,7 @@ fn error(status: &'static str, phase: &'static str, detail: impl ToString) -> Er
         elaboration_sandbox: None,
         suppress_retention: false,
         suppress_receipt_out: false,
+        suppress_timing_sidecar: false,
     }
 }
 
@@ -3005,13 +3897,19 @@ fn checkout_input_dirs(args: &VerifyArgs) -> Vec<(&'static str, PathBuf)> {
     }
     let manifest = if let Some(mp) = &args.manifest_path {
         Some(mp.clone())
-    } else if args.request.is_none() && !matches!(args.command, Some(VerifySubcommand::Rustc(_))) {
+    } else if args.request.is_none()
+        && args.batch.is_none()
+        && !matches!(args.command, Some(VerifySubcommand::Rustc(_)))
+    {
         Some(PathBuf::from("Cargo.toml"))
     } else {
         None
     };
     if let Some(mp) = manifest {
         push_file_dir(&mut checkout_dirs, "manifest directory", &mp);
+    }
+    if let Some(batch) = &args.batch {
+        push_file_dir(&mut checkout_dirs, "batch manifest directory", batch);
     }
     if let Some(VerifySubcommand::Rustc(rustc)) = &args.command {
         push_file_dir(&mut checkout_dirs, "crate directory", &rustc.crate_root);
@@ -3363,8 +4261,51 @@ fn validate_receipt_out_pre_stage(
     let Some(raw_path) = args.receipt_out.as_ref() else {
         return Ok(None);
     };
+    validate_output_file_pre_stage(raw_path, "receipt", args, artifacts).map(Some)
+}
+
+fn validate_timing_sidecar_out_pre_stage(
+    args: &VerifyArgs,
+    artifacts: Option<&str>,
+    receipt_out: Option<&ValidatedReceiptOut>,
+) -> std::result::Result<Option<ValidatedReceiptOut>, String> {
+    let Some(raw_path) = args.timing_sidecar_out.as_ref() else {
+        return Ok(None);
+    };
+    let validated = validate_output_file_pre_stage(raw_path, "timing sidecar", args, artifacts)?;
+    if let Some(ro) = receipt_out
+        && validated_outputs_alias(&validated, ro)
+    {
+        return Err(format!(
+            "timing sidecar destination {} must not alias receipt destination {}",
+            raw_path.display(),
+            ro.raw_path.display()
+        ));
+    }
+    Ok(Some(validated))
+}
+
+fn validated_outputs_alias(a: &ValidatedReceiptOut, b: &ValidatedReceiptOut) -> bool {
+    if a.canon_target == b.canon_target {
+        return true;
+    }
+    #[cfg(unix)]
+    if let (Some(ino_a), Some(ino_b)) = (a.existing_inode, b.existing_inode)
+        && ino_a == ino_b
+    {
+        return true;
+    }
+    false
+}
+
+fn validate_output_file_pre_stage(
+    raw_path: &Path,
+    label: &str,
+    args: &VerifyArgs,
+    artifacts: Option<&str>,
+) -> std::result::Result<ValidatedReceiptOut, String> {
     let Some(display_str) = raw_path.to_str() else {
-        return Err("receipt destination path must be UTF-8".to_owned());
+        return Err(format!("{label} destination path must be UTF-8"));
     };
     let raw_bytes = raw_path.as_os_str().as_encoded_bytes();
     let invalid_leaf = display_str.is_empty()
@@ -3377,7 +4318,7 @@ fn validate_receipt_out_pre_stage(
         || raw_bytes.ends_with(b"\\..")
         || !matches!(raw_path.components().next_back(), Some(Component::Normal(_)));
     let Some(file_name) = raw_path.file_name().filter(|_| !invalid_leaf) else {
-        return Err(format!("invalid receipt destination path: {}", raw_path.display()));
+        return Err(format!("invalid {label} destination path: {}", raw_path.display()));
     };
     let parent = receipt_parent(raw_path);
     // Canonicalize the parent directory (matching `--artifacts` so paths under
@@ -3385,13 +4326,13 @@ fn validate_receipt_out_pre_stage(
     // while keeping all leaf-symlink, swap, and input-aliasing checks on the
     // canonical path.
     let canon_parent = fs::canonicalize(parent).map_err(|e| {
-        format!("cannot canonicalize receipt parent directory {}: {e}", parent.display())
+        format!("cannot canonicalize {label} parent directory {}: {e}", parent.display())
     })?;
     let parent_meta = fs::metadata(&canon_parent).map_err(|e| {
-        format!("cannot inspect receipt parent directory {}: {e}", canon_parent.display())
+        format!("cannot inspect {label} parent directory {}: {e}", canon_parent.display())
     })?;
     if !parent_meta.is_dir() {
-        return Err(format!("receipt parent path is not a directory: {}", parent.display()));
+        return Err(format!("{label} parent path is not a directory: {}", parent.display()));
     }
     #[cfg(unix)]
     let canon_parent_inode = inode_key(&parent_meta);
@@ -3402,18 +4343,18 @@ fn validate_receipt_out_pre_stage(
     match fs::symlink_metadata(&canon_target) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => {
-            return Err(format!("cannot inspect receipt destination {}: {e}", raw_path.display()));
+            return Err(format!("cannot inspect {label} destination {}: {e}", raw_path.display()));
         }
         Ok(meta) => {
             if meta.file_type().is_symlink() {
                 return Err(format!(
-                    "receipt destination must not be a symlink: {}",
+                    "{label} destination must not be a symlink: {}",
                     raw_path.display()
                 ));
             }
             if !meta.file_type().is_file() {
                 return Err(format!(
-                    "receipt destination must be a regular file: {}",
+                    "{label} destination must be a regular file: {}",
                     raw_path.display()
                 ));
             }
@@ -3432,7 +4373,7 @@ fn validate_receipt_out_pre_stage(
                 || art_resolved.starts_with(&canon_target))
         {
             return Err(format!(
-                "receipt destination {} must not alias or reside inside --artifacts {}",
+                "{label} destination {} must not alias or reside inside --artifacts {}",
                 raw_path.display(),
                 art_path.display()
             ));
@@ -3440,7 +4381,7 @@ fn validate_receipt_out_pre_stage(
     }
 
     let validated = ValidatedReceiptOut {
-        raw_path: raw_path.clone(),
+        raw_path: raw_path.to_path_buf(),
         display_str: display_str.to_owned(),
         canon_parent,
         canon_target,
@@ -3469,7 +4410,7 @@ fn validate_receipt_out_pre_stage(
         || protected_file_name
     {
         return Err(format!(
-            "receipt destination {} must not target a Rust/Lean source or toolchain manifest",
+            "{label} destination {} must not target a Rust/Lean source or toolchain manifest",
             raw_path.display()
         ));
     }
@@ -3482,7 +4423,7 @@ fn validate_receipt_out_pre_stage(
         })
     {
         return Err(format!(
-            "receipt destination {} must not target a spec-closure golden file",
+            "{label} destination {} must not target a spec-closure golden file",
             raw_path.display()
         ));
     }
@@ -3502,8 +4443,16 @@ fn validate_receipt_out_pre_stage(
             && let Ok(parsed_req) = serde_json::from_slice::<Request>(&bytes)
         {
             let req_dir = receipt_parent(&canon_req);
-            check_request_inputs_receipt_out_aliasing(Some(&validated), req_dir, &parsed_req)
+            check_request_inputs_output_aliasing(Some(&validated), label, req_dir, &parsed_req)
                 .map_err(|e| e.detail)?;
+            if let Some(sc_rel) = parsed_req.proof.spec_closure.as_deref()
+                && let Ok(proof_root) = root(req_dir, &parsed_req.proof.source_root)
+                && let Ok(sc_path) = declared_file(&proof_root, sc_rel)
+            {
+                let mut sc_originals = Vec::new();
+                collect_spec_closure_declared_paths(&proof_root, &sc_path, &mut sc_originals);
+                direct_inputs.extend(sc_originals.into_iter().map(|(path, _)| path));
+            }
         }
     }
     let effective_manifest = if let Some(mp) = args.manifest_path.as_deref() {
@@ -3574,7 +4523,7 @@ fn validate_receipt_out_pre_stage(
             && validated.canon_target.starts_with(&canon_dir)
         {
             return Err(format!(
-                "receipt destination {} must not reside inside toolchain or .olean cache \
+                "{label} destination {} must not reside inside toolchain or .olean cache \
                  directory {}",
                 raw_path.display(),
                 dir.display()
@@ -3599,34 +4548,81 @@ fn validate_receipt_out_pre_stage(
             direct_inputs.push(proof.path.clone());
         }
         if let Some(sc) = &rustc.spec_closure {
-            direct_inputs.push(sc.clone());
+            let mut sc_originals = Vec::new();
+            collect_rustc_spec_closure_declared_paths(sc, &rustc.spec_file, &mut sc_originals);
+            direct_inputs.extend(sc_originals.into_iter().map(|(path, _)| path));
         }
     }
     for input in &direct_inputs {
         if candidate_aliases_receipt_out(&validated, input) {
             return Err(format!(
-                "receipt destination {} aliases verification input {}",
+                "{label} destination {} aliases verification input {}",
                 raw_path.display(),
                 input.display()
             ));
         }
     }
-    Ok(Some(validated))
+    Ok(validated)
 }
 
-fn check_receipt_out_candidate(target: &ValidatedReceiptOut, candidate: &Path) -> Result<()> {
+fn check_output_candidate(
+    target: &ValidatedReceiptOut,
+    label: &str,
+    candidate: &Path,
+) -> Result<()> {
     if candidate_aliases_receipt_out(target, candidate) {
-        return Err(error(
+        let is_receipt = label == "receipt";
+        let phase = if is_receipt { "receipt-out" } else { "timing-sidecar-out" };
+        let err = error(
             "tool_failed",
-            "receipt-out",
+            phase,
             format!(
-                "receipt destination {} aliases verification input {}",
+                "{label} destination {} aliases verification input {}",
                 target.raw_path.display(),
                 candidate.display()
             ),
         )
-        .without_receipt_out()
-        .without_retention());
+        .without_retention();
+        return Err(if is_receipt {
+            err.without_receipt_out()
+        } else {
+            err.without_timing_sidecar()
+        });
+    }
+    Ok(())
+}
+
+fn check_request_inputs_output_aliasing(
+    output: Option<&ValidatedReceiptOut>,
+    label: &str,
+    base: &Path,
+    request: &Request,
+) -> Result<()> {
+    let Some(target) = output else {
+        return Ok(());
+    };
+    let resolve_dir = |raw_dir: &Path| -> PathBuf {
+        root(base, raw_dir).unwrap_or_else(|_| {
+            if raw_dir.is_absolute() { raw_dir.to_path_buf() } else { base.join(raw_dir) }
+        })
+    };
+    let source_root = resolve_dir(&request.compilation.source_root);
+    check_output_candidate(target, label, &source_root)?;
+    for relative in &request.compilation.source_files {
+        let candidate =
+            declared_file(&source_root, relative).unwrap_or_else(|_| source_root.join(relative));
+        check_output_candidate(target, label, &candidate)?;
+    }
+    let proof_root = resolve_dir(&request.proof.source_root);
+    check_output_candidate(target, label, &proof_root)?;
+    for input in &request.proof.sources {
+        let candidate = declared_file(&proof_root, &input.path)
+            .unwrap_or_else(|_| proof_root.join(&input.path));
+        check_output_candidate(target, label, &candidate)?;
+    }
+    if let Some(sc) = &request.proof.spec_closure {
+        let candidate = declared_file(&proof_root, sc).unwrap_or_else(|_| proof_root.join(sc));
+        check_output_candidate(target, label, &candidate)?;
     }
     Ok(())
 }
@@ -3636,31 +4632,19 @@ fn check_request_inputs_receipt_out_aliasing(
     base: &Path,
     request: &Request,
 ) -> Result<()> {
-    let Some(target) = receipt_out else {
+    check_request_inputs_output_aliasing(receipt_out, "receipt", base, request)
+}
+
+fn reject_output_originals_aliasing(
+    output: Option<&ValidatedReceiptOut>,
+    label: &str,
+    originals: &[(PathBuf, String)],
+) -> Result<()> {
+    let Some(target) = output else {
         return Ok(());
     };
-    let resolve_dir = |raw_dir: &Path| -> PathBuf {
-        root(base, raw_dir).unwrap_or_else(|_| {
-            if raw_dir.is_absolute() { raw_dir.to_path_buf() } else { base.join(raw_dir) }
-        })
-    };
-    let source_root = resolve_dir(&request.compilation.source_root);
-    check_receipt_out_candidate(target, &source_root)?;
-    for relative in &request.compilation.source_files {
-        let candidate =
-            declared_file(&source_root, relative).unwrap_or_else(|_| source_root.join(relative));
-        check_receipt_out_candidate(target, &candidate)?;
-    }
-    let proof_root = resolve_dir(&request.proof.source_root);
-    check_receipt_out_candidate(target, &proof_root)?;
-    for input in &request.proof.sources {
-        let candidate = declared_file(&proof_root, &input.path)
-            .unwrap_or_else(|_| proof_root.join(&input.path));
-        check_receipt_out_candidate(target, &candidate)?;
-    }
-    if let Some(sc) = &request.proof.spec_closure {
-        let candidate = declared_file(&proof_root, sc).unwrap_or_else(|_| proof_root.join(sc));
-        check_receipt_out_candidate(target, &candidate)?;
+    for (orig_path, _) in originals {
+        check_output_candidate(target, label, orig_path)?;
     }
     Ok(())
 }
@@ -3669,13 +4653,7 @@ fn reject_receipt_out_originals_aliasing(
     receipt_out: Option<&ValidatedReceiptOut>,
     originals: &[(PathBuf, String)],
 ) -> Result<()> {
-    let Some(target) = receipt_out else {
-        return Ok(());
-    };
-    for (orig_path, _) in originals {
-        check_receipt_out_candidate(target, orig_path)?;
-    }
-    Ok(())
+    reject_output_originals_aliasing(receipt_out, "receipt", originals)
 }
 
 fn verify_receipt_target_unchanged(
@@ -3793,15 +4771,34 @@ fn stage_receipt_out_temp(
     Ok(tmp)
 }
 
+fn commit_receipt_out_temp_tracked(
+    tmp: tempfile::NamedTempFile,
+    target: &ValidatedReceiptOut,
+) -> std::result::Result<ValidatedReceiptOut, String> {
+    verify_receipt_target_unchanged(target)?;
+    let persisted = tmp.persist(&target.canon_target).map_err(|e| {
+        format!("cannot atomically persist receipt to {}: {}", target.raw_path.display(), e.error)
+    })?;
+    #[cfg(unix)]
+    let existing_inode = persisted.metadata().ok().map(|m| inode_key(&m));
+    drop(persisted);
+    Ok(ValidatedReceiptOut {
+        raw_path: target.raw_path.clone(),
+        display_str: target.display_str.clone(),
+        canon_parent: target.canon_parent.clone(),
+        canon_target: target.canon_target.clone(),
+        #[cfg(unix)]
+        canon_parent_inode: target.canon_parent_inode,
+        #[cfg(unix)]
+        existing_inode,
+    })
+}
+
 fn commit_receipt_out_temp(
     tmp: tempfile::NamedTempFile,
     target: &ValidatedReceiptOut,
 ) -> std::result::Result<(), String> {
-    verify_receipt_target_unchanged(target)?;
-    tmp.persist(&target.canon_target).map_err(|e| {
-        format!("cannot atomically persist receipt to {}: {}", target.raw_path.display(), e.error)
-    })?;
-    Ok(())
+    commit_receipt_out_temp_tracked(tmp, target).map(|_| ())
 }
 
 fn write_receipt_out_atomic(
@@ -4204,6 +5201,92 @@ struct FastCheckDevOutcome {
 enum VerifyOutcome {
     Receipt(Value),
     FastCheckDevOnly(FastCheckDevOutcome),
+}
+
+/// Per-unit phase timings and subprocess counts written to an optional
+/// sidecar file strictly outside Receipt Schema v3 (preserving closed receipt
+/// key sets).
+#[derive(Clone, Debug, Serialize)]
+struct TimingSidecar {
+    schema_version: u32,
+    status: String,
+    capture_ms: u64,
+    proof_and_audit_ms: u64,
+    total_ms: u64,
+    subprocess_count: u64,
+    phases_ms: TimingPhasesMs,
+    cache_hits: TimingCacheHits,
+}
+
+#[derive(Clone, Debug, Serialize)]
+struct TimingPhasesMs {
+    capture: u64,
+    headers: u64,
+    spec_preflight: u64,
+    elaborate: u64,
+    export: u64,
+    audit: u64,
+    sysroot_consts: u64,
+    init_primitives: u64,
+    target_consts: u64,
+    export_proof: u64,
+    export_expected: u64,
+    sysroot_pins: u64,
+    rust_compare: u64,
+    nanoda: u64,
+    con_ron: u64,
+    paranoid_quorum: u64,
+    ndjson_total: u64,
+}
+
+#[derive(Clone, Debug, Serialize)]
+struct TimingCacheHits {
+    sysroot_consts: bool,
+    init_primitives: bool,
+}
+
+fn build_timing_sidecar(
+    status: &str,
+    capture_ms: u128,
+    proof_ms: u128,
+    total_ms: u128,
+    capture_subprocesses: u64,
+    tel: &CheckerTelemetry,
+) -> TimingSidecar {
+    let capture_u64 = u64::try_from(capture_ms).unwrap_or(u64::MAX);
+    let proof_u64 = u64::try_from(proof_ms).unwrap_or(u64::MAX);
+    let total_u64 = u64::try_from(total_ms).unwrap_or(u64::MAX);
+    TimingSidecar {
+        schema_version: TIMING_SIDECAR_SCHEMA_VERSION,
+        status: status.to_owned(),
+        capture_ms: capture_u64,
+        proof_and_audit_ms: proof_u64,
+        total_ms: total_u64,
+        subprocess_count: capture_subprocesses.saturating_add(tel.subprocess_count),
+        phases_ms: TimingPhasesMs {
+            capture: capture_u64,
+            headers: tel.headers_ms,
+            spec_preflight: tel.spec_preflight_ms,
+            elaborate: tel.elaborate_ms,
+            export: tel.target_export_ms,
+            audit: tel.target_audit_ms,
+            sysroot_consts: tel.sysroot_consts_ms,
+            init_primitives: tel.init_primitives_ms,
+            target_consts: tel.target_consts_ms,
+            export_proof: tel.export_proof_ms,
+            export_expected: tel.export_expected_ms,
+            sysroot_pins: tel.sysroot_pins_ms,
+            rust_compare: tel.rust_compare_ms,
+            nanoda: tel.nanoda_ms,
+            con_ron: tel.con_ron_ms,
+            paranoid_quorum: tel.paranoid_quorum_ms,
+            ndjson_total: tel.ndjson_total_ms,
+        },
+        cache_hits: TimingCacheHits {
+            sysroot_consts: tel.sysroot_consts_cache_hit,
+            init_primitives: tel.init_primitives_cache_hit,
+        },
+    }
 }
 
 struct LoadedSpecClosure {
@@ -4687,14 +5770,82 @@ fn verify_spec_closure_audit(
     Ok(())
 }
 
+struct RunTimingState {
+    start: Instant,
+    capture_ms: u128,
+    proof_and_audit_ms: u128,
+    driver_subprocesses: u64,
+    checker_telemetry: crate::stage::CheckerTelemetry,
+}
+
+fn finalize_run_timing_sidecar_on_error(
+    timing_sidecar: &mut Option<TimingSidecar>,
+    timing_state: &RunTimingState,
+    err: &Error,
+) {
+    if err.suppress_receipt_out || err.suppress_timing_sidecar {
+        *timing_sidecar = None;
+    } else {
+        *timing_sidecar = Some(build_timing_sidecar(
+            err.status,
+            timing_state.capture_ms,
+            timing_state.proof_and_audit_ms,
+            timing_state.start.elapsed().as_millis(),
+            timing_state.driver_subprocesses,
+            &timing_state.checker_telemetry,
+        ));
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn run<Out: std::io::Write + Send, ErrOut: std::io::Write + Send>(
     args: &VerifyArgs,
     work: &Path,
     receipt_out: Option<&ValidatedReceiptOut>,
+    timing_sidecar_out: Option<&ValidatedReceiptOut>,
+    timing_sidecar: &mut Option<TimingSidecar>,
     session: &mut OutputSession<Out, ErrOut>,
     overwrite_inputs: &mut Vec<PathBuf>,
+    preflight_subprocesses: u64,
+    outputs_safe_to_clear: Option<&AtomicBool>,
 ) -> Result<VerifyOutcome> {
-    let start = Instant::now();
+    let mut timing_state = RunTimingState {
+        start: Instant::now(),
+        capture_ms: 0,
+        proof_and_audit_ms: 0,
+        driver_subprocesses: preflight_subprocesses,
+        checker_telemetry: crate::stage::CheckerTelemetry::default(),
+    };
+    let result = run_inner(
+        args,
+        work,
+        receipt_out,
+        timing_sidecar_out,
+        timing_sidecar,
+        &mut timing_state,
+        session,
+        overwrite_inputs,
+        outputs_safe_to_clear,
+    );
+    if let Err(ref err) = result {
+        finalize_run_timing_sidecar_on_error(timing_sidecar, &timing_state, err);
+    }
+    result
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_inner<Out: std::io::Write + Send, ErrOut: std::io::Write + Send>(
+    args: &VerifyArgs,
+    work: &Path,
+    receipt_out: Option<&ValidatedReceiptOut>,
+    timing_sidecar_out: Option<&ValidatedReceiptOut>,
+    timing_sidecar: &mut Option<TimingSidecar>,
+    timing_state: &mut RunTimingState,
+    session: &mut OutputSession<Out, ErrOut>,
+    overwrite_inputs: &mut Vec<PathBuf>,
+    outputs_safe_to_clear: Option<&AtomicBool>,
+) -> Result<VerifyOutcome> {
+    let start = timing_state.start;
     session.report_phase(VerifyPhase::Stage);
     let mut originals = Vec::new();
     let (
@@ -4706,8 +5857,15 @@ fn run<Out: std::io::Write + Send, ErrOut: std::io::Write + Send>(
         orig_spec_paths,
         loaded_spec_closure,
     ) = if let Some(VerifySubcommand::Rustc(rustc)) = &args.command {
-        let prepared = prepare_rustc_request(rustc, work, &mut originals)?;
+        let prepared_res = prepare_rustc_request(rustc, work, &mut originals);
+        if prepared_res.is_err()
+            && let Some(sc_path) = &rustc.spec_closure
+        {
+            collect_rustc_spec_closure_declared_paths(sc_path, &rustc.spec_file, &mut originals);
+        }
         reject_receipt_out_originals_aliasing(receipt_out, &originals)?;
+        reject_output_originals_aliasing(timing_sidecar_out, "timing sidecar", &originals)?;
+        let prepared = prepared_res?;
         reject_overwrite_input_aliasing(
             args,
             overwrite_inputs,
@@ -4723,8 +5881,19 @@ fn run<Out: std::io::Write + Send, ErrOut: std::io::Write + Send>(
             prepared.loaded_spec_closure,
         )
     } else {
+        // Cargo (`--manifest-path` or default `Cargo.toml`) discovery runs
+        // one `cargo metadata` subprocess inside `load_request`.
+        if args.request.is_none() {
+            timing_state.driver_subprocesses = timing_state.driver_subprocesses.saturating_add(1);
+        }
         let (request, base) = load_request(args)?;
         check_request_inputs_receipt_out_aliasing(receipt_out, &base, &request)?;
+        check_request_inputs_output_aliasing(
+            timing_sidecar_out,
+            "timing sidecar",
+            &base,
+            &request,
+        )?;
         reject_overwrite_input_aliasing(
             args,
             overwrite_inputs,
@@ -4741,11 +5910,7 @@ fn run<Out: std::io::Write + Send, ErrOut: std::io::Write + Send>(
                 for input in &request.proof.sources {
                     if request.proof.source_root == Path::new("authored") {
                         let in_str = input.path.to_str().ok_or_else(|| {
-                            error(
-                                "unsupported",
-                                "spec",
-                                "proof.sources path must be valid UTF-8",
-                            )
+                            error("unsupported", "spec", "proof.sources path must be valid UTF-8")
                         })?;
                         let _ = clean_relative_path(in_str)?;
                     }
@@ -4754,14 +5919,19 @@ fn run<Out: std::io::Write + Send, ErrOut: std::io::Write + Send>(
                     }
                 }
                 let sc_path = declared_file(&proof_root, clean_sc_rel)?;
-                let loaded = load_spec_closure_inputs(
+                let loaded_res = load_spec_closure_inputs(
                     &sc_path,
                     SymlinkPolicy::Reject,
                     Some(&proof_root),
                     None,
                     &mut originals,
-                )?;
+                );
+                if loaded_res.is_err() {
+                    collect_spec_closure_declared_paths(&proof_root, &sc_path, &mut originals);
+                }
                 reject_receipt_out_originals_aliasing(receipt_out, &originals)?;
+                reject_output_originals_aliasing(timing_sidecar_out, "timing sidecar", &originals)?;
+                let loaded = loaded_res?;
                 reject_overwrite_input_aliasing(
                     args,
                     overwrite_inputs,
@@ -4775,12 +5945,23 @@ fn run<Out: std::io::Write + Send, ErrOut: std::io::Write + Send>(
         (request, base, None, None, SymlinkPolicy::Reject, orig_spec_paths, loaded_spec_closure)
     };
     // All Rust and Lean verification inputs have passed aliasing checks above.
-    // Clear any pre-existing regular file at `--receipt-out` before capture or
-    // proof checking begins so a timeout, signal, panic, or later receipt-write
-    // error cannot leave an older passing receipt behind on disk.
+    // Clear any pre-existing regular file at `--receipt-out` (and optional
+    // `--timing-sidecar-out`) before capture or proof checking begins so a
+    // timeout, signal, panic, or later write error cannot leave older output
+    // behind on disk.
+    if let Some(flag) = outputs_safe_to_clear {
+        flag.store(true, Ordering::Release);
+    }
     if let Some(ro) = receipt_out {
         invalidate_stale_receipt_out(ro).map_err(|detail| {
             error("tool_failed", "receipt-out", detail).without_receipt_out().without_retention()
+        })?;
+    }
+    if let Some(so) = timing_sidecar_out {
+        invalidate_stale_receipt_out(so).map_err(|detail| {
+            error("tool_failed", "timing-sidecar-out", detail)
+                .without_timing_sidecar()
+                .without_retention()
         })?;
     }
     if request.schema_version != 1 || request.compilation.source_files.is_empty() {
@@ -4895,16 +6076,19 @@ fn run<Out: std::io::Write + Send, ErrOut: std::io::Write + Send>(
     // `default_lean_path` when unavailable. When built without `setup`, all
     // three tool paths must be passed explicitly.
     let tools = select_tools(args)?;
-    if let Some(target) = receipt_out {
-        check_receipt_out_candidate(target, &tools.capture)?;
-        if let Some(sysroot) = tools.sysroot.as_deref() {
-            check_receipt_out_candidate(target, sysroot)?;
-        }
-        if let Some(lean) = tools.lean.as_deref() {
-            check_receipt_out_candidate(target, lean)?;
+    for (target, label) in [(receipt_out, "receipt"), (timing_sidecar_out, "timing sidecar")] {
+        if let Some(target) = target {
+            check_output_candidate(target, label, &tools.capture)?;
+            if let Some(sysroot) = tools.sysroot.as_deref() {
+                check_output_candidate(target, label, sysroot)?;
+            }
+            if let Some(lean) = tools.lean.as_deref() {
+                check_output_candidate(target, label, lean)?;
+            }
         }
     }
     reject_receipt_out_originals_aliasing(receipt_out, &originals)?;
+    reject_output_originals_aliasing(timing_sidecar_out, "timing sidecar", &originals)?;
     reject_overwrite_input_aliasing(
         args,
         overwrite_inputs,
@@ -4925,7 +6109,9 @@ fn run<Out: std::io::Write + Send, ErrOut: std::io::Write + Send>(
     });
     let capture_dir = work.join("capture");
     let allowed_features = allowed_unstable_features(args);
-    let capture_outcome = run_capture_process(
+    timing_state.driver_subprocesses = timing_state.driver_subprocesses.saturating_add(1);
+    let capture_wall_start = Instant::now();
+    let capture_res = run_capture_process(
         &tools,
         &request.compilation,
         &request.scope,
@@ -4937,7 +6123,17 @@ fn run<Out: std::io::Write + Send, ErrOut: std::io::Write + Send>(
         expected_shard_plan.as_ref().map(|(_, path)| path.as_path()),
         &allowed_features,
         |stderr| session.write_compiler_stderr(stderr),
-    )?;
+    );
+    let capture_outcome = match capture_res {
+        Ok(outcome) => {
+            timing_state.capture_ms = outcome.capture_ms;
+            outcome
+        }
+        Err(err) => {
+            timing_state.capture_ms = capture_wall_start.elapsed().as_millis();
+            return Err(err);
+        }
+    };
     if let Some((ref expected_plan, _)) = expected_shard_plan {
         let actual_plan = match &capture_outcome.shards {
             Some(shards) => ShardPlan::from_sharded(&shards.manifest, shard_config),
@@ -5140,6 +6336,7 @@ fn run<Out: std::io::Write + Send, ErrOut: std::io::Write + Send>(
         }
     }
     reject_receipt_out_originals_aliasing(receipt_out, &originals)?;
+    reject_output_originals_aliasing(timing_sidecar_out, "timing sidecar", &originals)?;
     reject_overwrite_input_aliasing(
         args,
         overwrite_inputs,
@@ -5323,14 +6520,26 @@ fn run<Out: std::io::Write + Send, ErrOut: std::io::Write + Send>(
                     &err,
                 ) =>
             {
-                checker.run_target_with_progress_and_options(
+                let first_attempt_subprocesses = checker.telemetry_snapshot().subprocess_count;
+                let retry = checker.run_target_with_progress_and_options(
                     &audit_request,
                     false,
                     &mut map_progress,
-                )
+                );
+                // `reset_stage()` clears `checker.subprocess_count` only when
+                // it succeeds (not when it fails in phase `"snapshot"`), so
+                // fold the first attempt's count in only if `reset_stage()`
+                // completed.
+                if !matches!(&retry, Err(e) if e.phase == "snapshot") {
+                    timing_state.driver_subprocesses =
+                        timing_state.driver_subprocesses.saturating_add(first_attempt_subprocesses);
+                }
+                retry
             }
             other => other,
         };
+        timing_state.proof_and_audit_ms = proof_start.elapsed().as_millis();
+        timing_state.checker_telemetry = checker.telemetry_snapshot();
         let sandbox_label = checker.active_sandbox().map(ActiveSandbox::as_str);
         let audit = res.map_err(|e| {
             classify_target_audit_error(
@@ -5637,11 +6846,7 @@ fn run<Out: std::io::Write + Send, ErrOut: std::io::Write + Send>(
     if let Some(stubs) = manifest.configuration.get("assumed_stubs").and_then(Value::as_array)
         && !stubs.is_empty()
     {
-        let stub_list = stubs
-            .iter()
-            .filter_map(Value::as_str)
-            .collect::<Vec<_>>()
-            .join(", ");
+        let stub_list = stubs.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", ");
         assumptions.push(format!(
             "items stubbed via --assume-stub or #[anneal::assume_stub] ({stub_list}) are \
              unverified external stub declarations (signature-only, isExternal = true) whose \
@@ -5691,6 +6896,7 @@ fn run<Out: std::io::Write + Send, ErrOut: std::io::Write + Send>(
             "compiler-override attributes on Proof-module declarations (not inspected by the NDJSON comparator)",
         );
     }
+    let total_ms = start.elapsed().as_millis();
     let mut result = json!({
         "schema_version": RECEIPT_SCHEMA_VERSION,
         "status": status,
@@ -5711,7 +6917,7 @@ fn run<Out: std::io::Write + Send, ErrOut: std::io::Write + Send>(
         "timing_ms": {
             "capture": capture_ms,
             "proof_and_audit": proof_ms,
-            "total": start.elapsed().as_millis(),
+            "total": total_ms,
         },
         "assumptions": assumptions,
         "deferred": deferred
@@ -5829,6 +7035,15 @@ fn run<Out: std::io::Write + Send, ErrOut: std::io::Write + Send>(
         checker.export_target_oleans_gated(dest, true)
     })
     .map_err(|e| e.with_sandbox(Some(active_sandbox.as_str())))?;
+    let tel = checker.telemetry_snapshot();
+    *timing_sidecar = Some(build_timing_sidecar(
+        status,
+        capture_ms,
+        proof_ms,
+        total_ms,
+        timing_state.driver_subprocesses,
+        &tel,
+    ));
     Ok(VerifyOutcome::Receipt(result))
 }
 
@@ -6285,6 +7500,36 @@ fn emit_failure<Out: std::io::Write, ErrOut: std::io::Write>(
     artifacts: Option<Option<&str>>,
     code: u8,
 ) -> ExitCode {
+    emit_failure_with_code(
+        session,
+        resolved_format,
+        receipt_out,
+        taint_reasons,
+        elaboration_sandbox,
+        status,
+        phase,
+        reason,
+        detail,
+        artifacts,
+        code,
+    )
+    .0
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit_failure_with_code<Out: std::io::Write, ErrOut: std::io::Write>(
+    session: &mut OutputSession<Out, ErrOut>,
+    resolved_format: ResolvedVerifyFormat,
+    receipt_out: Option<&ValidatedReceiptOut>,
+    taint_reasons: &[&str],
+    elaboration_sandbox: Option<&str>,
+    status: &str,
+    phase: &str,
+    reason: Option<&str>,
+    detail: &str,
+    artifacts: Option<Option<&str>>,
+    code: u8,
+) -> (ExitCode, u8) {
     let mut final_status = status;
     let mut final_phase = phase;
     let mut final_detail = detail.to_owned();
@@ -6356,7 +7601,7 @@ fn emit_failure<Out: std::io::Write, ErrOut: std::io::Write>(
             },
         ),
     };
-    finish_with_writers(session, primary.as_bytes(), final_code)
+    (finish_with_writers(session, primary.as_bytes(), final_code), final_code)
 }
 
 pub fn main(args: VerifyArgs, color: ColorChoice, quiet: bool, verbose: bool) -> ExitCode {
@@ -6365,7 +7610,27 @@ pub fn main(args: VerifyArgs, color: ColorChoice, quiet: bool, verbose: bool) ->
     let effective_format = if args.fast_check { VerifyFormat::Human } else { args.format };
     let (mut session, resolved_format) =
         OutputSession::live(color, quiet, verbose, effective_format);
-    let taints = active_taints(&args);
+    if args.batch.is_some() {
+        return run_batch_main(&args, &mut session, resolved_format);
+    }
+    execute_single_unit(&args, &mut session, resolved_format).0
+}
+
+fn execute_single_unit<Out: std::io::Write + Send, ErrOut: std::io::Write + Send>(
+    args: &VerifyArgs,
+    session: &mut OutputSession<Out, ErrOut>,
+    resolved_format: ResolvedVerifyFormat,
+) -> (ExitCode, u8) {
+    execute_single_unit_with_guard(args, session, resolved_format, None)
+}
+
+fn execute_single_unit_with_guard<Out: std::io::Write + Send, ErrOut: std::io::Write + Send>(
+    args: &VerifyArgs,
+    session: &mut OutputSession<Out, ErrOut>,
+    resolved_format: ResolvedVerifyFormat,
+    outputs_safe_to_clear: Option<&AtomicBool>,
+) -> (ExitCode, u8) {
+    let taints = active_taints(args);
     for taint in &taints {
         session.write_taint_banner(taint.warning_banner());
     }
@@ -6378,6 +7643,12 @@ pub fn main(args: VerifyArgs, color: ColorChoice, quiet: bool, verbose: bool) ->
                 "receipt-out",
                 "--fast-check cannot be used with --receipt-out",
             ),
+            (
+                args.timing_sidecar_out.is_some(),
+                "timing-sidecar-out",
+                "--fast-check cannot be used with --timing-sidecar-out",
+            ),
+            (args.batch.is_some(), "batch", "--fast-check cannot be used with --batch"),
             (args.artifacts.is_some(), "retention", "--fast-check cannot be used with --artifacts"),
             (
                 args.export_lean_lib,
@@ -6401,8 +7672,8 @@ pub fn main(args: VerifyArgs, color: ColorChoice, quiet: bool, verbose: bool) ->
             ),
         ] {
             if present {
-                return emit_failure(
-                    &mut session,
+                return emit_failure_with_code(
+                    session,
                     resolved_format,
                     None,
                     taint_reasons,
@@ -6425,8 +7696,8 @@ pub fn main(args: VerifyArgs, color: ColorChoice, quiet: bool, verbose: bool) ->
         Some(path) => match path.to_str() {
             Some(path) => Some(path),
             None => {
-                return emit_failure(
-                    &mut session,
+                return emit_failure_with_code(
+                    session,
                     resolved_format,
                     None,
                     taint_reasons,
@@ -6442,11 +7713,11 @@ pub fn main(args: VerifyArgs, color: ColorChoice, quiet: bool, verbose: bool) ->
         },
         None => None,
     };
-    let receipt_out = match validate_receipt_out_pre_stage(&args, artifacts) {
+    let receipt_out = match validate_receipt_out_pre_stage(args, artifacts) {
         Ok(ro) => ro,
         Err(detail) => {
-            return emit_failure(
-                &mut session,
+            return emit_failure_with_code(
+                session,
                 resolved_format,
                 None,
                 taint_reasons,
@@ -6460,14 +7731,47 @@ pub fn main(args: VerifyArgs, color: ColorChoice, quiet: bool, verbose: bool) ->
             );
         }
     };
+    let timing_sidecar_out =
+        match validate_timing_sidecar_out_pre_stage(args, artifacts, receipt_out.as_ref()) {
+            Ok(so) => so,
+            Err(detail) => {
+                // Suppress writing to `--receipt-out` only if
+                // `--timing-sidecar-out` aliases `--receipt-out`; otherwise
+                // write the failure receipt so a stale passing receipt is never
+                // left behind on disk.
+                let aliases_receipt = receipt_out.as_ref().is_some_and(|ro| {
+                    args.timing_sidecar_out
+                        .as_deref()
+                        .is_some_and(|so| candidate_aliases_receipt_out(ro, so))
+                });
+                let ro_ref = if aliases_receipt { None } else { receipt_out.as_ref() };
+                return emit_failure_with_code(
+                    session,
+                    resolved_format,
+                    ro_ref,
+                    taint_reasons,
+                    None,
+                    "tool_failed",
+                    "timing-sidecar-out",
+                    None,
+                    &detail,
+                    None,
+                    2,
+                );
+            }
+        };
+    // Defer unlinking any pre-existing `--timing-sidecar-out` until `run_inner`
+    // completes all Cargo, request, and spec-closure companion input-aliasing
+    // checks (matching `--receipt-out`) so hardlinks to protected inputs are
+    // never unlinked before aliasing checks run.
     if let Err(detail) = validate_olean_cache_root(
-        &args,
+        args,
         std::env::var_os("ANNEAL_OLEAN_CACHE_DIR").as_deref(),
         std::env::var_os("HOME").as_deref(),
         std::env::var_os("XDG_CACHE_HOME").as_deref(),
     ) {
-        return emit_failure(
-            &mut session,
+        return emit_failure_with_code(
+            session,
             resolved_format,
             receipt_out.as_ref(),
             taint_reasons,
@@ -6480,9 +7784,9 @@ pub fn main(args: VerifyArgs, color: ColorChoice, quiet: bool, verbose: bool) ->
             2,
         );
     }
-    if let Err(detail) = validate_prebuilt_dir_root(&args) {
-        return emit_failure(
-            &mut session,
+    if let Err(detail) = validate_prebuilt_dir_root(args) {
+        return emit_failure_with_code(
+            session,
             resolved_format,
             receipt_out.as_ref(),
             taint_reasons,
@@ -6496,7 +7800,8 @@ pub fn main(args: VerifyArgs, color: ColorChoice, quiet: bool, verbose: bool) ->
         );
     }
     let mut overwrite_inputs =
-        if args.overwrite_artifacts { overwrite_protected_inputs(&args) } else { Vec::new() };
+        if args.overwrite_artifacts { overwrite_protected_inputs(args) } else { Vec::new() };
+    let mut preflight_subprocesses = 0u64;
     // In Cargo mode, any target root (not only the selected one) could sit
     // inside an existing destination. List them before preflight so it
     // refuses such a destination before anything modifies it, and refuse to
@@ -6508,11 +7813,12 @@ pub fn main(args: VerifyArgs, color: ColorChoice, quiet: bool, verbose: bool) ->
         && fs::symlink_metadata(destination).is_ok()
     {
         let manifest = args.manifest_path.as_deref().unwrap_or(Path::new("Cargo.toml"));
+        preflight_subprocesses += 1;
         match cargo_target_paths(manifest) {
             Ok(paths) => overwrite_inputs.extend(paths),
             Err(failure) => {
-                return emit_failure(
-                    &mut session,
+                return emit_failure_with_code(
+                    session,
                     resolved_format,
                     receipt_out.as_ref(),
                     taint_reasons,
@@ -6541,8 +7847,8 @@ pub fn main(args: VerifyArgs, color: ColorChoice, quiet: bool, verbose: bool) ->
         None | Some(Ok(None)) => None,
         Some(Ok(Some(existing))) => Some(existing),
         Some(Err(failure)) => {
-            return emit_failure(
-                &mut session,
+            return emit_failure_with_code(
+                session,
                 resolved_format,
                 receipt_out.as_ref(),
                 taint_reasons,
@@ -6562,8 +7868,8 @@ pub fn main(args: VerifyArgs, color: ColorChoice, quiet: bool, verbose: bool) ->
     if let Some(existing) = existing
         && let Err(detail) = existing.invalidate(&overwrite_inputs)
     {
-        return emit_failure(
-            &mut session,
+        return emit_failure_with_code(
+            session,
             resolved_format,
             receipt_out.as_ref(),
             taint_reasons,
@@ -6579,8 +7885,8 @@ pub fn main(args: VerifyArgs, color: ColorChoice, quiet: bool, verbose: bool) ->
     let stage = match verification_stage() {
         Ok(stage) => stage,
         Err(failure) => {
-            return emit_failure(
-                &mut session,
+            return emit_failure_with_code(
+                session,
                 resolved_format,
                 receipt_out.as_ref(),
                 taint_reasons,
@@ -6597,28 +7903,19 @@ pub fn main(args: VerifyArgs, color: ColorChoice, quiet: bool, verbose: bool) ->
     // Preserve diagnostic evidence for rejected requests as well as proved
     // ones. Export failure takes precedence over the verification result:
     // the requested evidence operation has not completed successfully.
-    let outcome =
-        run(&args, stage.path(), receipt_out.as_ref(), &mut session, &mut overwrite_inputs);
+    let mut timing_sidecar: Option<TimingSidecar> = None;
+    let outcome = run(
+        args,
+        stage.path(),
+        receipt_out.as_ref(),
+        timing_sidecar_out.as_ref(),
+        &mut timing_sidecar,
+        session,
+        &mut overwrite_inputs,
+        preflight_subprocesses,
+        outputs_safe_to_clear,
+    );
     session.finish_phases(outcome.is_ok());
-    if let Err(failure) = &outcome
-        && failure.suppress_retention
-    {
-        let code = failure_exit_code(failure.status);
-        let ro_ref = if failure.suppress_receipt_out { None } else { receipt_out.as_ref() };
-        return emit_failure(
-            &mut session,
-            resolved_format,
-            ro_ref,
-            taint_reasons,
-            failure.elaboration_sandbox,
-            failure.status,
-            failure.phase,
-            failure.reason.as_deref(),
-            &failure.detail,
-            if artifacts.is_some() { None } else { Some(None) },
-            code,
-        );
-    }
     // Stage `--receipt-out` (`0o600` temp file in the canonical parent) before
     // retaining `--artifacts` so an unwritable receipt parent fails closed
     // without publishing passing evidence or `lean-lib/` to `--artifacts`, and
@@ -6629,8 +7926,8 @@ pub fn main(args: VerifyArgs, color: ColorChoice, quiet: bool, verbose: bool) ->
     match outcome {
         Ok(VerifyOutcome::FastCheckDevOnly(summary)) => {
             if receipt_out.is_some() || artifacts.is_some() || args.export_lean_lib {
-                return emit_failure(
-                    &mut session,
+                return emit_failure_with_code(
+                    session,
                     resolved_format,
                     None,
                     taint_reasons,
@@ -6668,7 +7965,10 @@ pub fn main(args: VerifyArgs, color: ColorChoice, quiet: bool, verbose: bool) ->
                     receipt_out_path: None,
                 },
             );
-            finish_with_writers(&mut session, primary.as_bytes(), FAST_CHECK_EXIT_CODE)
+            (
+                finish_with_writers(session, primary.as_bytes(), FAST_CHECK_EXIT_CODE),
+                FAST_CHECK_EXIT_CODE,
+            )
         }
         Ok(VerifyOutcome::Receipt(mut result)) => {
             if let Some(destination) = artifacts {
@@ -6680,9 +7980,12 @@ pub fn main(args: VerifyArgs, color: ColorChoice, quiet: bool, verbose: bool) ->
                     Ok(tmp) => Some(tmp),
                     Err(ro_err) => {
                         let _ = invalidate_stale_receipt_out(ro);
+                        if let Some(so) = timing_sidecar_out.as_ref() {
+                            let _ = invalidate_stale_receipt_out(so);
+                        }
                         let sandbox = result.get("elaboration_sandbox").and_then(Value::as_str);
-                        return emit_failure(
-                            &mut session,
+                        return emit_failure_with_code(
+                            session,
                             resolved_format,
                             None,
                             taint_reasons,
@@ -6691,6 +7994,38 @@ pub fn main(args: VerifyArgs, color: ColorChoice, quiet: bool, verbose: bool) ->
                             "receipt-out",
                             None,
                             &ro_err,
+                            unretained_artifacts,
+                            2,
+                        );
+                    }
+                }
+            } else {
+                None
+            };
+            let staged_sidecar = if let (Some(so), Some(sidecar)) =
+                (timing_sidecar_out.as_ref(), timing_sidecar.as_ref())
+            {
+                let sidecar_json =
+                    serde_json::to_string_pretty(sidecar).expect("serializable timing sidecar");
+                match stage_receipt_out_temp(so, &sidecar_json) {
+                    Ok(tmp) => Some(tmp),
+                    Err(so_err) => {
+                        drop(staged_receipt);
+                        if let Some(ro) = receipt_out.as_ref() {
+                            let _ = invalidate_stale_receipt_out(ro);
+                        }
+                        let _ = invalidate_stale_receipt_out(so);
+                        let sandbox = result.get("elaboration_sandbox").and_then(Value::as_str);
+                        return emit_failure_with_code(
+                            session,
+                            resolved_format,
+                            None,
+                            taint_reasons,
+                            sandbox,
+                            "tool_failed",
+                            "timing-sidecar-out",
+                            None,
+                            &so_err,
                             unretained_artifacts,
                             2,
                         );
@@ -6712,10 +8047,11 @@ pub fn main(args: VerifyArgs, color: ColorChoice, quiet: bool, verbose: bool) ->
                 ) {
                     Ok(guard) => Some(guard),
                     Err(failure) => {
+                        drop(staged_sidecar);
                         drop(staged_receipt);
                         let sandbox = result.get("elaboration_sandbox").and_then(Value::as_str);
-                        return emit_failure(
-                            &mut session,
+                        return emit_failure_with_code(
+                            session,
                             resolved_format,
                             receipt_out.as_ref(),
                             taint_reasons,
@@ -6732,17 +8068,59 @@ pub fn main(args: VerifyArgs, color: ColorChoice, quiet: bool, verbose: bool) ->
             } else {
                 None
             };
+            // Commit the non-authoritative timing sidecar before the
+            // authoritative receipt so a sidecar commit failure can never leave
+            // a passing receipt on disk; if receipt commit later fails, clean
+            // up the newly committed sidecar via its tracked inode.
+            let committed_sidecar =
+                if let (Some(tmp), Some(so)) = (staged_sidecar, timing_sidecar_out.as_ref()) {
+                    match commit_receipt_out_temp_tracked(tmp, so) {
+                        Ok(committed) => Some(committed),
+                        Err(so_err) => {
+                            drop(staged_receipt);
+                            let _ = invalidate_stale_receipt_out(so);
+                            if let Some(ro) = receipt_out.as_ref() {
+                                let _ = invalidate_stale_receipt_out(ro);
+                            }
+                            let sandbox = result.get("elaboration_sandbox").and_then(Value::as_str);
+                            let detail = match retained {
+                                Some(guard) => guard.rollback(so_err),
+                                None => so_err,
+                            };
+                            return emit_failure_with_code(
+                                session,
+                                resolved_format,
+                                None,
+                                taint_reasons,
+                                sandbox,
+                                "tool_failed",
+                                "timing-sidecar-out",
+                                None,
+                                &detail,
+                                unretained_artifacts,
+                                2,
+                            );
+                        }
+                    }
+                } else {
+                    None
+                };
             if let (Some(tmp), Some(ro)) = (staged_receipt, receipt_out.as_ref())
                 && let Err(ro_err) = commit_receipt_out_temp(tmp, ro)
             {
                 let _ = invalidate_stale_receipt_out(ro);
+                if let Some(ref committed_so) = committed_sidecar {
+                    let _ = invalidate_stale_receipt_out(committed_so);
+                } else if let Some(so) = timing_sidecar_out.as_ref() {
+                    let _ = invalidate_stale_receipt_out(so);
+                }
                 let sandbox = result.get("elaboration_sandbox").and_then(Value::as_str);
                 let detail = match retained {
                     Some(guard) => guard.rollback(ro_err),
                     None => ro_err,
                 };
-                return emit_failure(
-                    &mut session,
+                return emit_failure_with_code(
+                    session,
                     resolved_format,
                     None,
                     taint_reasons,
@@ -6796,13 +8174,20 @@ pub fn main(args: VerifyArgs, color: ColorChoice, quiet: bool, verbose: bool) ->
                     },
                 ),
             };
-            finish_with_writers(&mut session, primary.as_bytes(), 0)
+            (finish_with_writers(session, primary.as_bytes(), 0), 0)
         }
         Err(failure) => {
             let code = failure_exit_code(failure.status);
             let ro_ref = if failure.suppress_receipt_out { None } else { receipt_out.as_ref() };
+            let so_ref = if failure.suppress_receipt_out || failure.suppress_timing_sidecar {
+                None
+            } else {
+                timing_sidecar_out.as_ref()
+            };
             let hint =
                 diagnostics::hint_for_failure(failure.status, failure.phase, &failure.detail);
+            let receipt_artifacts =
+                if failure.suppress_retention { unretained_artifacts } else { Some(artifacts) };
             let serialized = serde_json::to_string(&FailureReceipt {
                 schema_version: RECEIPT_SCHEMA_VERSION,
                 taint_reasons,
@@ -6812,7 +8197,7 @@ pub fn main(args: VerifyArgs, color: ColorChoice, quiet: bool, verbose: bool) ->
                 reason: failure.reason.as_deref(),
                 detail: &failure.detail,
                 hint: hint.as_deref(),
-                artifacts: Some(artifacts),
+                artifacts: receipt_artifacts,
             })
             .expect("serializable failure receipt");
             let staged_receipt = if let Some(ro) = ro_ref {
@@ -6820,9 +8205,12 @@ pub fn main(args: VerifyArgs, color: ColorChoice, quiet: bool, verbose: bool) ->
                     Ok(tmp) => Some(tmp),
                     Err(ro_err) => {
                         let _ = invalidate_stale_receipt_out(ro);
+                        if let Some(so) = so_ref {
+                            let _ = invalidate_stale_receipt_out(so);
+                        }
                         let detail = format!("{}; {ro_err}", failure.detail);
-                        return emit_failure(
-                            &mut session,
+                        return emit_failure_with_code(
+                            session,
                             resolved_format,
                             None,
                             taint_reasons,
@@ -6839,8 +8227,45 @@ pub fn main(args: VerifyArgs, color: ColorChoice, quiet: bool, verbose: bool) ->
             } else {
                 None
             };
+            // Mirror the success path: stage and commit any failure-path timing
+            // sidecar atomically, surfacing write errors as `tool_failed`
+            // (phase `timing-sidecar-out`, exit 2) with the original failure
+            // detail preserved rather than silently ignoring them.
+            let staged_sidecar =
+                if let (Some(so), Some(sidecar)) = (so_ref, timing_sidecar.as_ref()) {
+                    let sidecar_json =
+                        serde_json::to_string_pretty(sidecar).expect("serializable timing sidecar");
+                    match stage_receipt_out_temp(so, &sidecar_json) {
+                        Ok(tmp) => Some(tmp),
+                        Err(so_err) => {
+                            drop(staged_receipt);
+                            let _ = invalidate_stale_receipt_out(so);
+                            if let Some(ro) = ro_ref {
+                                let _ = invalidate_stale_receipt_out(ro);
+                            }
+                            let detail = format!("{}; {so_err}", failure.detail);
+                            return emit_failure_with_code(
+                                session,
+                                resolved_format,
+                                None,
+                                taint_reasons,
+                                failure.elaboration_sandbox,
+                                "tool_failed",
+                                "timing-sidecar-out",
+                                None,
+                                &detail,
+                                unretained_artifacts,
+                                2,
+                            );
+                        }
+                    }
+                } else {
+                    None
+                };
             let mut retained_guard = None;
-            let retained = if let Some(destination) = artifacts {
+            let retained = if !failure.suppress_retention
+                && let Some(destination) = artifacts
+            {
                 match retain_artifacts(
                     args.overwrite_artifacts,
                     stage.path(),
@@ -6854,8 +8279,12 @@ pub fn main(args: VerifyArgs, color: ColorChoice, quiet: bool, verbose: bool) ->
                     }
                     Err(ret_failure) => {
                         drop(staged_receipt);
-                        return emit_failure(
-                            &mut session,
+                        drop(staged_sidecar);
+                        if let Some(so) = so_ref {
+                            let _ = invalidate_stale_receipt_out(so);
+                        }
+                        return emit_failure_with_code(
+                            session,
                             resolved_format,
                             ro_ref,
                             taint_reasons,
@@ -6872,17 +8301,58 @@ pub fn main(args: VerifyArgs, color: ColorChoice, quiet: bool, verbose: bool) ->
             } else {
                 None
             };
+            // Commit the non-authoritative timing sidecar before the receipt so
+            // a sidecar commit failure leaves no committed receipt behind; if
+            // the subsequent receipt commit fails, remove the committed sidecar
+            // via its tracked inode.
+            let committed_sidecar = if let (Some(tmp), Some(so)) = (staged_sidecar, so_ref) {
+                match commit_receipt_out_temp_tracked(tmp, so) {
+                    Ok(committed) => Some(committed),
+                    Err(so_err) => {
+                        drop(staged_receipt);
+                        let _ = invalidate_stale_receipt_out(so);
+                        if let Some(ro) = ro_ref {
+                            let _ = invalidate_stale_receipt_out(ro);
+                        }
+                        let detail = format!("{}; {so_err}", failure.detail);
+                        let detail = match retained_guard {
+                            Some(guard) => guard.rollback(detail),
+                            None => detail,
+                        };
+                        return emit_failure_with_code(
+                            session,
+                            resolved_format,
+                            None,
+                            taint_reasons,
+                            failure.elaboration_sandbox,
+                            "tool_failed",
+                            "timing-sidecar-out",
+                            None,
+                            &detail,
+                            unretained_artifacts,
+                            2,
+                        );
+                    }
+                }
+            } else {
+                None
+            };
             if let (Some(tmp), Some(ro)) = (staged_receipt, ro_ref)
                 && let Err(ro_err) = commit_receipt_out_temp(tmp, ro)
             {
                 let _ = invalidate_stale_receipt_out(ro);
+                if let Some(ref committed_so) = committed_sidecar {
+                    let _ = invalidate_stale_receipt_out(committed_so);
+                } else if let Some(so) = so_ref {
+                    let _ = invalidate_stale_receipt_out(so);
+                }
                 let detail = format!("{}; {ro_err}", failure.detail);
                 let detail = match retained_guard {
                     Some(guard) => guard.rollback(detail),
                     None => detail,
                 };
-                return emit_failure(
-                    &mut session,
+                return emit_failure_with_code(
+                    session,
                     resolved_format,
                     None,
                     taint_reasons,
@@ -6919,7 +8389,7 @@ pub fn main(args: VerifyArgs, color: ColorChoice, quiet: bool, verbose: bool) ->
                     },
                 ),
             };
-            finish_with_writers(&mut session, primary.as_bytes(), code)
+            (finish_with_writers(session, primary.as_bytes(), code), code)
         }
     }
 }
@@ -8888,7 +10358,10 @@ mod tests {
         let base = VerifyArgs {
             format: VerifyFormat::Human,
             receipt_out: None,
+            timing_sidecar_out: None,
             request: Some(PathBuf::from("request.json")),
+            batch: None,
+            batch_jobs: None,
             manifest_path: None,
             proof_dir: None,
             panic: None,
@@ -8939,6 +10412,7 @@ mod tests {
                         let args = VerifyArgs {
                             format: VerifyFormat::Human,
                             receipt_out: None,
+                            timing_sidecar_out: None,
                             allow_sorry_in_proof: sorry,
                             allow_unstable_feature: if unstable {
                                 vec!["doc_cfg".to_owned()]
@@ -8949,6 +10423,8 @@ mod tests {
                             allow_unpinned_lean: unpinned,
                             allow_unsandboxed_elaboration: unsandboxed,
                             request: base.request.clone(),
+                            batch: None,
+                            batch_jobs: None,
                             manifest_path: None,
                             proof_dir: None,
                             panic: None,
@@ -9553,7 +11029,10 @@ mod tests {
         let base = VerifyArgs {
             format: VerifyFormat::Human,
             receipt_out: None,
+            timing_sidecar_out: None,
             request: Some(PathBuf::from("request.json")),
+            batch: None,
+            batch_jobs: None,
             manifest_path: None,
             proof_dir: None,
             panic: None,
@@ -9611,10 +11090,13 @@ mod tests {
             let args = VerifyArgs {
                 format: VerifyFormat::Human,
                 receipt_out: None,
+                timing_sidecar_out: None,
                 capture,
                 sysroot,
                 lean,
                 request: base.request.clone(),
+                batch: None,
+                batch_jobs: None,
                 manifest_path: None,
                 proof_dir: None,
                 panic: None,
@@ -11018,6 +12500,8 @@ mod tests {
         let args = VerifyArgs {
             command: None,
             request: None,
+            batch: None,
+            batch_jobs: None,
             manifest_path: None,
             proof_dir: None,
             panic: None,
@@ -11031,6 +12515,7 @@ mod tests {
             no_default_features: false,
             artifacts: None,
             receipt_out: Some(receipt_path.clone()),
+            timing_sidecar_out: None,
             format: crate::output::VerifyFormat::Json,
             capture: None,
             sysroot: None,
@@ -11076,11 +12561,11 @@ mod tests {
         assert_eq!(detail, "receipt persist failed");
         assert!(!retained_dir.exists());
 
-        // Late `check_receipt_out_candidate` aliasing rejections must suppress
+        // Late `check_output_candidate` aliasing rejections must suppress
         // both receipt-out writes and `--artifacts` retention for both
         // non-existent and existing candidate paths.
         let alias_err =
-            check_receipt_out_candidate(&validated, &validated.canon_target).unwrap_err();
+            check_output_candidate(&validated, "receipt", &validated.canon_target).unwrap_err();
         assert_eq!(alias_err.status, "tool_failed");
         assert_eq!(alias_err.phase, "receipt-out");
         assert!(alias_err.suppress_receipt_out);
@@ -11092,7 +12577,7 @@ mod tests {
         let existing_validated =
             validate_receipt_out_pre_stage(&existing_args, None).unwrap().unwrap();
         let existing_err =
-            check_receipt_out_candidate(&existing_validated, &existing_file).unwrap_err();
+            check_output_candidate(&existing_validated, "receipt", &existing_file).unwrap_err();
         assert_eq!(existing_err.status, "tool_failed");
         assert_eq!(existing_err.phase, "receipt-out");
         assert!(existing_err.suppress_receipt_out);
@@ -11448,16 +12933,10 @@ mod tests {
             "specs\\SpecHelper.lean",
             "specs/a\0b.lean",
         ] {
-            assert!(
-                clean_relative_path(bad).is_err(),
-                "clean_relative_path must reject `{bad}`"
-            );
+            assert!(clean_relative_path(bad).is_err(), "clean_relative_path must reject `{bad}`");
         }
         for good in ["SpecHelper.lean", "specs/SpecHelper.lean", "Spec.spec-surface.golden.json"] {
-            assert!(
-                clean_relative_path(good).is_ok(),
-                "clean_relative_path must accept `{good}`"
-            );
+            assert!(clean_relative_path(good).is_ok(), "clean_relative_path must accept `{good}`");
         }
 
         let tmp = tempfile::tempdir().unwrap();
@@ -11695,6 +13174,7 @@ mod tests {
         fs::write(proof_root.join("Proof.lean"), b"prelude\n").unwrap();
 
         use clap::Parser;
+
         use crate::output::{ProgressMode, StreamStyle};
 
         #[derive(clap::Parser)]
@@ -11724,7 +13204,18 @@ mod tests {
             false,
         );
         let mut overwrite_inputs = Vec::new();
-        let err = match run(&args, &work, None, &mut session, &mut overwrite_inputs) {
+        let mut timing_sidecar = None;
+        let err = match run(
+            &args,
+            &work,
+            None,
+            None,
+            &mut timing_sidecar,
+            &mut session,
+            &mut overwrite_inputs,
+            0,
+            None,
+        ) {
             Ok(_) => panic!("verify --request must reject non-canonical proof.spec_closure"),
             Err(err) => err,
         };
@@ -11884,5 +13375,1400 @@ mod tests {
             "Lean exited Some(2): kernel replay rejected target dependency",
         );
         assert!(!should_recheck_skip_kernel_tc_failure(false, true, &wrong_phase));
+    }
+
+    #[test]
+    fn batch_manifest_rejects_cross_member_aliasing_and_invalid_configs() {
+        use clap::{CommandFactory as _, Parser};
+
+        #[derive(clap::Parser)]
+        struct Wrapper {
+            #[command(flatten)]
+            verify: VerifyArgs,
+        }
+
+        let tmp = tempfile::tempdir().unwrap();
+        let u1_dir = tmp.path().join("u1");
+        let u2_dir = tmp.path().join("u2");
+        fs::create_dir_all(&u1_dir).unwrap();
+        fs::create_dir_all(&u2_dir).unwrap();
+        let req1 = u1_dir.join("request.json");
+        let req2 = u2_dir.join("request.json");
+        fs::write(&req1, b"{}\n").unwrap();
+        fs::write(&req2, b"{}\n").unwrap();
+
+        let parse_batch_args = |manifest: &Path| -> VerifyArgs {
+            let args = Wrapper::try_parse_from([
+                OsStr::new("verify"),
+                OsStr::new("--capture"),
+                OsStr::new("cap"),
+                OsStr::new("--sysroot"),
+                OsStr::new("sys"),
+                OsStr::new("--lean"),
+                OsStr::new("lean"),
+                OsStr::new("--batch"),
+                manifest.as_os_str(),
+                OsStr::new("--batch-jobs"),
+                OsStr::new("2"),
+            ])
+            .unwrap()
+            .verify;
+            args.validate(Wrapper::command()).unwrap();
+            args
+        };
+
+        // 1. Duplicate receipt_out across two batch units fails closed.
+        let shared_receipt = tmp.path().join("shared.receipt.json");
+        let m_dup_ro = tmp.path().join("dup-receipt.json");
+        fs::write(
+            &m_dup_ro,
+            serde_json::to_vec(&json!({
+                "schema_version": 1,
+                "units": [
+                    { "id": "a", "request": req1, "receipt_out": shared_receipt },
+                    { "id": "b", "request": req2, "receipt_out": shared_receipt },
+                ]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let err = load_and_validate_batch(&parse_batch_args(&m_dup_ro), &m_dup_ro)
+            .err()
+            .expect("duplicate receipt_out must be rejected");
+        assert!(err.contains("alias"), "{err}");
+
+        // 2. Unit B's receipt_out aliasing Unit A's request file fails closed.
+        let m_cross_req = tmp.path().join("cross-req.json");
+        fs::write(
+            &m_cross_req,
+            serde_json::to_vec(&json!({
+                "schema_version": 1,
+                "units": [
+                    { "id": "a", "request": req1, "receipt_out": tmp.path().join("a.receipt.json") },
+                    { "id": "b", "request": req2, "receipt_out": req1 },
+                ]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let err = load_and_validate_batch(&parse_batch_args(&m_cross_req), &m_cross_req)
+            .err()
+            .expect("receipt_out aliasing sibling request must be rejected");
+        assert!(err.contains("aliases"), "{err}");
+
+        // 3. Unit A's timing_sidecar_out aliasing Unit B's receipt_out fails
+        // closed.
+        let collide_sidecar = tmp.path().join("collide.json");
+        let m_sidecar = tmp.path().join("cross-sidecar.json");
+        fs::write(
+            &m_sidecar,
+            serde_json::to_vec(&json!({
+                "schema_version": 1,
+                "units": [
+                    { "id": "a", "request": req1, "timing_sidecar_out": collide_sidecar },
+                    { "id": "b", "request": req2, "receipt_out": collide_sidecar },
+                ]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let err = load_and_validate_batch(&parse_batch_args(&m_sidecar), &m_sidecar)
+            .err()
+            .expect("sidecar aliasing sibling receipt_out must be rejected");
+        assert!(err.contains("alias"), "{err}");
+
+        // 4. Overlapping artifacts directories across units fails closed.
+        let art_parent = tmp.path().join("arts");
+        let art_child = art_parent.join("nested");
+        let m_arts = tmp.path().join("overlap-arts.json");
+        fs::write(
+            &m_arts,
+            serde_json::to_vec(&json!({
+                "schema_version": 1,
+                "units": [
+                    { "id": "a", "request": req1, "artifacts": art_parent },
+                    { "id": "b", "request": req2, "artifacts": art_child },
+                ]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let err = load_and_validate_batch(&parse_batch_args(&m_arts), &m_arts)
+            .err()
+            .expect("nested artifacts directories must be rejected");
+        assert!(err.contains("overlap"), "{err}");
+
+        // 5. Receipt_out aliasing batch manifest itself fails closed.
+        let m_self = tmp.path().join("self-alias.json");
+        fs::write(
+            &m_self,
+            serde_json::to_vec(&json!({
+                "schema_version": 1,
+                "units": [
+                    { "id": "a", "request": req1, "receipt_out": m_self },
+                ]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let err = load_and_validate_batch(&parse_batch_args(&m_self), &m_self)
+            .err()
+            .expect("receipt_out aliasing batch manifest must be rejected");
+        assert!(err.contains("batch manifest"), "{err}");
+
+        // 6. Artifacts overlapping sibling request directory or batch manifest
+        // fails closed.
+        let m_art_req = tmp.path().join("art-req-alias.json");
+        fs::write(
+            &m_art_req,
+            serde_json::to_vec(&json!({
+                "schema_version": 1,
+                "units": [
+                    { "id": "a", "request": req1, "artifacts": u2_dir },
+                    { "id": "b", "request": req2 },
+                ]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let err = load_and_validate_batch(&parse_batch_args(&m_art_req), &m_art_req)
+            .err()
+            .expect("artifacts aliasing sibling request dir must be rejected");
+        assert!(err.contains("overlaps batch unit"), "{err}");
+
+        let m_art_manifest = tmp.path().join("art-manifest-alias.json");
+        fs::write(
+            &m_art_manifest,
+            serde_json::to_vec(&json!({
+                "schema_version": 1,
+                "units": [
+                    { "id": "a", "request": req1, "artifacts": tmp.path() },
+                ]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let err = load_and_validate_batch(&parse_batch_args(&m_art_manifest), &m_art_manifest)
+            .err()
+            .expect("artifacts containing batch manifest must be rejected");
+        assert!(err.contains("overlaps batch manifest"), "{err}");
+
+        // 6b. Artifacts overlapping a sibling unit's `spec_closure` companion
+        // golden (either a subdirectory containing the companion golden or the
+        // companion golden file itself) must fail closed pre-stage.
+        let sc_unit_dir = tmp.path().join("u_sc");
+        let sc_specs_dir = sc_unit_dir.join("specs");
+        fs::create_dir_all(&sc_specs_dir).unwrap();
+        let sc_root_src = b"prelude\ndef rootSpec : Nat := 0\n";
+        let sc_helper_src = b"prelude\ndef helperVal : Nat := 1\n";
+        let sc_root_sha = sha256_bytes(sc_root_src);
+        let sc_helper_sha = sha256_bytes(sc_helper_src);
+        fs::write(sc_unit_dir.join("lib.rs"), b"pub fn id(x: u32) -> u32 { x }\n").unwrap();
+        fs::write(sc_unit_dir.join("Spec.lean"), sc_root_src).unwrap();
+        fs::write(sc_specs_dir.join("Helper.lean"), sc_helper_src).unwrap();
+        fs::write(sc_unit_dir.join("Proof.lean"), b"module\nprelude\n").unwrap();
+        let sc_helper_golden = sc_specs_dir.join("Helper.spec-surface.golden.json");
+        fs::write(
+            &sc_helper_golden,
+            serde_json::to_vec(&json!({
+                "module": "Helper",
+                "sha256": sc_helper_sha,
+                "trailing_newline": true,
+                "lines": ["prelude", "def helperVal : Nat := 1"]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        fs::write(
+            sc_unit_dir.join("spec-surface.golden.json"),
+            serde_json::to_vec(&json!({
+                "root_spec_module": {
+                    "module": "Spec",
+                    "sha256": sc_root_sha,
+                    "trailing_newline": true,
+                    "lines": ["prelude", "def rootSpec : Nat := 0"]
+                },
+                "imported_spec_modules": {
+                    "Helper": {
+                        "source_path": "specs/Helper.lean",
+                        "golden_path": "specs/Helper.spec-surface.golden.json",
+                        "sha256": sc_helper_sha
+                    }
+                },
+                "user_declarations": [],
+                "envelope_summary": {
+                    "entries": [],
+                    "stubs": [],
+                    "refutations": [],
+                    "claim_shapes": [],
+                    "gaps": [],
+                    "law_heads": [],
+                    "has_step_bounds": false
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let req_sc = sc_unit_dir.join("request.json");
+        fs::write(
+            &req_sc,
+            serde_json::to_vec(&json!({
+                "schema_version": 1,
+                "compilation": {
+                    "crate_name": "sc_batch_demo",
+                    "crate_type": "lib",
+                    "edition": "2024",
+                    "target": "x86_64-unknown-linux-gnu",
+                    "source_root": ".",
+                    "crate_root": "lib.rs",
+                    "source_files": ["lib.rs"]
+                },
+                "scope": { "kind": "crate" },
+                "proof": {
+                    "source_root": ".",
+                    "spec_closure": "spec-surface.golden.json",
+                    "sources": [
+                        { "module": "Spec", "role": "specification", "path": "Spec.lean" },
+                        { "module": "Helper", "role": "specification", "path": "specs/Helper.lean" },
+                        { "module": "Proof", "role": "proof", "path": "Proof.lean" }
+                    ],
+                    "specification": "Spec.spec",
+                    "theorem": "Proof.verify"
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        for (tag, bad_art) in [
+            ("companion_dir", sc_specs_dir.as_path()),
+            ("companion_file", sc_helper_golden.as_path()),
+        ] {
+            let m_art_sc = tmp.path().join(format!("art-sc-{tag}.json"));
+            fs::write(
+                &m_art_sc,
+                serde_json::to_vec(&json!({
+                    "schema_version": 1,
+                    "units": [
+                        { "id": "a", "request": req1, "artifacts": bad_art },
+                        { "id": "b", "request": req_sc },
+                    ]
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+            let err = load_and_validate_batch(&parse_batch_args(&m_art_sc), &m_art_sc)
+                .err()
+                .expect("artifacts overlapping sibling companion golden must be rejected");
+            assert!(err.contains("overlaps batch unit `b` input"), "{tag}: {err}");
+        }
+
+        // 6c. Even if a sibling unit's companion golden is malformed (so full
+        // `load_spec_closure_inputs` returns `Err`), pre-stage validation must
+        // still reject both output aliases and artifacts overlaps against
+        // declared companion goldens.
+        fs::write(&sc_helper_golden, b"{malformed companion json").unwrap();
+        let sc_alias_out = tmp.path().join("alias-to-broken-companion.timing.json");
+        fs::hard_link(&sc_helper_golden, &sc_alias_out).unwrap();
+        let m_broken_sc_out = tmp.path().join("broken-sc-out.json");
+        fs::write(
+            &m_broken_sc_out,
+            serde_json::to_vec(&json!({
+                "schema_version": 1,
+                "units": [
+                    { "id": "a", "request": req1, "timing_sidecar_out": sc_alias_out },
+                    { "id": "b", "request": req_sc },
+                ]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let err = load_and_validate_batch(&parse_batch_args(&m_broken_sc_out), &m_broken_sc_out)
+            .err()
+            .expect("output aliasing malformed companion golden must still be rejected");
+        assert!(err.contains("timing sidecar"), "{err}");
+        let m_broken_sc_art = tmp.path().join("broken-sc-art.json");
+        fs::write(
+            &m_broken_sc_art,
+            serde_json::to_vec(&json!({
+                "schema_version": 1,
+                "units": [
+                    { "id": "a", "request": req1, "artifacts": sc_specs_dir },
+                    { "id": "b", "request": req_sc },
+                ]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let err = load_and_validate_batch(&parse_batch_args(&m_broken_sc_art), &m_broken_sc_art)
+            .err()
+            .expect("artifacts overlapping malformed companion golden dir must still be rejected");
+        assert!(err.contains("overlaps batch unit `b` input"), "{err}");
+
+        // 7. Disjoint valid batch manifest succeeds pre-stage validation
+        // (including an artifacts subdir placed beside `request.json`), and
+        // panic guard converts a unit panic into a tool_failed report without
+        // unwinding.
+        let m_ok = tmp.path().join("valid-batch.json");
+        fs::write(
+            &m_ok,
+            serde_json::to_vec(&json!({
+                "schema_version": 1,
+                "units": [
+                    {
+                        "id": "a",
+                        "request": req1,
+                        "receipt_out": tmp.path().join("a.receipt.json"),
+                        "timing_sidecar_out": tmp.path().join("a.timing.json"),
+                        "artifacts": u1_dir.join("artifacts"),
+                    },
+                    {
+                        "id": "b",
+                        "request": req2,
+                        "receipt_out": tmp.path().join("b.receipt.json"),
+                        "timing_sidecar_out": tmp.path().join("b.timing.json"),
+                        "artifacts": tmp.path().join("arts-b"),
+                    },
+                ]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let prepared = load_and_validate_batch(&parse_batch_args(&m_ok), &m_ok).unwrap();
+        assert_eq!(prepared.units.len(), 2);
+        assert_eq!(prepared.units[0].id, "a");
+        assert_eq!(prepared.units[1].id, "b");
+        assert!(prepared.units[0].receipt_out_display.is_some());
+        assert!(prepared.units[0].timing_sidecar_display.is_some());
+        assert!(prepared.units[1].receipt_out_display.is_some());
+        assert!(prepared.units[1].timing_sidecar_display.is_some());
+
+        // Early panic before input-aliasing checks complete must NOT unlink
+        // pre-existing receipt/sidecar paths.
+        let early_ro = prepared.units[0].args.receipt_out.as_ref().unwrap();
+        let early_so = prepared.units[0].args.timing_sidecar_out.as_ref().unwrap();
+        fs::write(early_ro, b"preexisting-ro").unwrap();
+        fs::write(early_so, b"preexisting-so").unwrap();
+        let not_safe = AtomicBool::new(false);
+        let early_panicked = run_batch_unit_with_panic_guard(&prepared.units[0], &not_safe, || {
+            panic!("early panic before aliasing checks");
+        });
+        assert_eq!(early_panicked.exit_code, 2);
+        assert_eq!(fs::read(early_ro).unwrap(), b"preexisting-ro");
+        assert_eq!(fs::read(early_so).unwrap(), b"preexisting-so");
+
+        let safe_to_clear = AtomicBool::new(true);
+        let panicked = run_batch_unit_with_panic_guard(&prepared.units[0], &safe_to_clear, || {
+            // Simulate a late panic after committing outputs; panic guard must
+            // remove both files so no passing receipt survives a tool_failed
+            // summary.
+            fs::write(
+                prepared.units[0].args.receipt_out.as_ref().unwrap(),
+                br#"{"schema_version":3,"status":"crate_verified"}"#,
+            )
+            .unwrap();
+            fs::write(
+                prepared.units[0].args.timing_sidecar_out.as_ref().unwrap(),
+                br#"{"schema_version":1,"status":"crate_verified"}"#,
+            )
+            .unwrap();
+            panic!("simulated unit panic");
+        });
+        assert_eq!(panicked.id, "a");
+        assert_eq!(panicked.exit_code, 2);
+        assert_eq!(panicked.status, "tool_failed");
+        assert!(
+            !prepared.units[0].args.receipt_out.as_ref().unwrap().exists(),
+            "panicked batch unit must clear any committed receipt_out"
+        );
+        assert!(
+            !prepared.units[0].args.timing_sidecar_out.as_ref().unwrap().exists(),
+            "panicked batch unit must clear any committed timing_sidecar_out"
+        );
+        assert!(
+            panicked.receipt["detail"].as_str().unwrap_or("").contains("panicked"),
+            "{}",
+            panicked.receipt
+        );
+
+        // Unparseable stdout or non-verified status must fail closed with
+        // exit_code 2 even if raw_exit_code was 0, while preserving stderr.
+        let malformed =
+            finalize_batch_unit_outcome(&prepared.units[0], 0, b"{not json", b"unit warning\n");
+        assert_eq!(malformed.exit_code, 2);
+        assert_eq!(malformed.status, "tool_failed");
+        assert_eq!(malformed.stderr, "unit warning\n");
+
+        let mismatched = finalize_batch_unit_outcome(
+            &prepared.units[0],
+            0,
+            br#"{"schema_version":3,"status":"proof_failed"}"#,
+            b"",
+        );
+        assert_eq!(mismatched.exit_code, 2);
+
+        // Control characters in unit id fail closed.
+        let m_ctrl = tmp.path().join("ctrl-id.json");
+        fs::write(
+            &m_ctrl,
+            serde_json::to_vec(&json!({
+                "schema_version": 1,
+                "units": [{ "id": "bad\x1b[31mid", "request": req1 }]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let err = load_and_validate_batch(&parse_batch_args(&m_ctrl), &m_ctrl)
+            .err()
+            .expect("control chars in batch unit id must be rejected");
+        assert!(err.contains("control characters"), "{err}");
+    }
+
+    #[test]
+    fn timing_sidecar_pre_stage_rejects_receipt_alias_and_protected_files() {
+        use clap::Parser;
+
+        #[derive(clap::Parser)]
+        struct Wrapper {
+            #[command(flatten)]
+            verify: VerifyArgs,
+        }
+
+        let tmp = tempfile::tempdir().unwrap();
+        let req = tmp.path().join("request.json");
+        let ro = tmp.path().join("receipt.json");
+        fs::write(&req, b"{}\n").unwrap();
+
+        let args = Wrapper::try_parse_from([
+            OsStr::new("verify"),
+            OsStr::new("--request"),
+            req.as_os_str(),
+            OsStr::new("--receipt-out"),
+            ro.as_os_str(),
+            OsStr::new("--timing-sidecar-out"),
+            ro.as_os_str(),
+        ])
+        .unwrap()
+        .verify;
+        let validated_ro = validate_receipt_out_pre_stage(&args, None).unwrap();
+        let err = validate_timing_sidecar_out_pre_stage(&args, None, validated_ro.as_ref())
+            .expect_err("timing sidecar aliasing receipt_out must be rejected");
+        assert!(err.contains("must not alias receipt destination"), "{err}");
+
+        let bad_rs = tmp.path().join("lib.rs");
+        let args_rs = Wrapper::try_parse_from([
+            OsStr::new("verify"),
+            OsStr::new("--request"),
+            req.as_os_str(),
+            OsStr::new("--timing-sidecar-out"),
+            bad_rs.as_os_str(),
+        ])
+        .unwrap()
+        .verify;
+        let err = validate_timing_sidecar_out_pre_stage(&args_rs, None, None)
+            .expect_err("timing sidecar targeting .rs source must be rejected");
+        assert!(err.contains("timing sidecar destination"), "{err}");
+        assert!(err.contains("Rust/Lean source"), "{err}");
+
+        // Invalid `--receipt-out` must fail closed before touching any
+        // pre-existing `--timing-sidecar-out` file.
+        let untouched_so = tmp.path().join("untouched.timing.json");
+        fs::write(&untouched_so, br#"{"schema_version":1,"status":"crate_verified"}"#).unwrap();
+        let bad_ro_args = Wrapper::try_parse_from([
+            OsStr::new("verify"),
+            OsStr::new("--format"),
+            OsStr::new("json"),
+            OsStr::new("--request"),
+            req.as_os_str(),
+            OsStr::new("--receipt-out"),
+            bad_rs.as_os_str(),
+            OsStr::new("--timing-sidecar-out"),
+            untouched_so.as_os_str(),
+        ])
+        .unwrap()
+        .verify;
+        let style = StreamStyle { is_tty: false, ansi_color: false, width: 80 };
+        let mut session_bad_ro = OutputSession::with_writers(
+            Vec::<u8>::new(),
+            Vec::<u8>::new(),
+            style,
+            style,
+            true,
+            false,
+            ProgressMode::Silent,
+            false,
+        );
+        let (_, bad_ro_code) =
+            execute_single_unit(&bad_ro_args, &mut session_bad_ro, ResolvedVerifyFormat::Json);
+        assert_eq!(bad_ro_code, 2, "invalid --receipt-out must exit 2");
+        assert!(
+            untouched_so.exists(),
+            "invalid --receipt-out must not touch pre-existing timing sidecar"
+        );
+
+        // Early single-unit preflight failure (e.g. bad --prebuilt-dir) must
+        // NOT unlink a pre-existing `--timing-sidecar-out` before `run_inner`
+        // discovers and alias-checks all Cargo / spec-closure inputs (matching
+        // `--receipt-out`).
+        let untouched_preflight_so = tmp.path().join("preflight-untouched.timing.json");
+        fs::write(&untouched_preflight_so, br#"{"schema_version":1,"status":"crate_verified"}"#)
+            .unwrap();
+        let bad_prebuilt = tmp.path().join("does-not-exist-prebuilt");
+        let early_fail_args = Wrapper::try_parse_from([
+            OsStr::new("verify"),
+            OsStr::new("--format"),
+            OsStr::new("json"),
+            OsStr::new("--request"),
+            req.as_os_str(),
+            OsStr::new("--prebuilt-dir"),
+            bad_prebuilt.as_os_str(),
+            OsStr::new("--timing-sidecar-out"),
+            untouched_preflight_so.as_os_str(),
+        ])
+        .unwrap()
+        .verify;
+        let mut session = OutputSession::with_writers(
+            Vec::<u8>::new(),
+            Vec::<u8>::new(),
+            style,
+            style,
+            true,
+            false,
+            ProgressMode::Silent,
+            false,
+        );
+        let (_, code) =
+            execute_single_unit(&early_fail_args, &mut session, ResolvedVerifyFormat::Json);
+        assert_eq!(code, 2, "invalid --prebuilt-dir must fail closed with exit 2");
+        assert!(
+            untouched_preflight_so.exists(),
+            "early preflight failure before input-aliasing checks must not unlink timing sidecar"
+        );
+
+        // Hardlink to a spec-closure companion golden file must be rejected
+        // by `run_inner` aliasing checks WITHOUT unlinking or overwriting the
+        // companion input file.
+        let sc_dir = tmp.path().join("sc_unit");
+        fs::create_dir_all(&sc_dir).unwrap();
+        let root_src = b"prelude\ndef rootSpec : Nat := 0\n";
+        let companion_src = b"prelude\ndef helperVal : Nat := 1\n";
+        let root_sha = sha256_bytes(root_src);
+        let companion_sha = sha256_bytes(companion_src);
+        fs::write(sc_dir.join("lib.rs"), b"pub fn id(x: u32) -> u32 { x }\n").unwrap();
+        fs::write(sc_dir.join("Spec.lean"), root_src).unwrap();
+        fs::write(sc_dir.join("Companion.lean"), companion_src).unwrap();
+        fs::write(sc_dir.join("Proof.lean"), b"module\nprelude\n").unwrap();
+        let companion_body = serde_json::to_vec(&json!({
+            "module": "Companion",
+            "sha256": companion_sha,
+            "trailing_newline": true,
+            "lines": ["prelude", "def helperVal : Nat := 1"]
+        }))
+        .unwrap();
+        let companion_path = sc_dir.join("Companion.spec-surface.golden.json");
+        fs::write(&companion_path, &companion_body).unwrap();
+        let root_golden = sc_dir.join("spec-surface.golden.json");
+        fs::write(
+            &root_golden,
+            serde_json::to_vec(&json!({
+                "root_spec_module": {
+                    "module": "Spec",
+                    "sha256": root_sha,
+                    "trailing_newline": true,
+                    "lines": ["prelude", "def rootSpec : Nat := 0"]
+                },
+                "imported_spec_modules": {
+                    "Companion": {
+                        "source_path": "Companion.lean",
+                        "golden_path": "Companion.spec-surface.golden.json",
+                        "sha256": companion_sha
+                    }
+                },
+                "user_declarations": [],
+                "envelope_summary": {
+                    "entries": [],
+                    "stubs": [],
+                    "refutations": [],
+                    "claim_shapes": [],
+                    "gaps": [],
+                    "law_heads": [],
+                    "has_step_bounds": false
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let sc_req = sc_dir.join("request.json");
+        fs::write(
+            &sc_req,
+            serde_json::to_vec(&json!({
+                "schema_version": 1,
+                "compilation": {
+                    "crate_name": "sc_demo",
+                    "crate_type": "lib",
+                    "edition": "2024",
+                    "target": "x86_64-unknown-linux-gnu",
+                    "source_root": ".",
+                    "crate_root": "lib.rs",
+                    "source_files": ["lib.rs"]
+                },
+                "scope": { "kind": "crate" },
+                "proof": {
+                    "source_root": ".",
+                    "spec_closure": "spec-surface.golden.json",
+                    "sources": [
+                        { "module": "Spec", "role": "specification", "path": "Spec.lean" },
+                        { "module": "Companion", "role": "specification", "path": "Companion.lean" },
+                        { "module": "Proof", "role": "proof", "path": "Proof.lean" }
+                    ],
+                    "specification": "Spec.spec",
+                    "theorem": "Proof.verify"
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let alias_so = tmp.path().join("aliased-companion.timing.json");
+        fs::hard_link(&companion_path, &alias_so).unwrap();
+        let alias_args = Wrapper::try_parse_from([
+            OsStr::new("verify"),
+            OsStr::new("--format"),
+            OsStr::new("json"),
+            OsStr::new("--request"),
+            sc_req.as_os_str(),
+            OsStr::new("--timing-sidecar-out"),
+            alias_so.as_os_str(),
+        ])
+        .unwrap()
+        .verify;
+        let mut session_alias = OutputSession::with_writers(
+            Vec::<u8>::new(),
+            Vec::<u8>::new(),
+            style,
+            style,
+            true,
+            false,
+            ProgressMode::Silent,
+            false,
+        );
+        let (_, alias_code) =
+            execute_single_unit(&alias_args, &mut session_alias, ResolvedVerifyFormat::Json);
+        let alias_json: Value = serde_json::from_slice(&session_alias.stdout).unwrap();
+        assert_eq!(
+            alias_code, 2,
+            "sidecar hardlinked to companion golden must exit 2: {alias_json}"
+        );
+        assert!(
+            alias_json["detail"].as_str().unwrap_or("").contains("timing sidecar"),
+            "rejection must cite timing sidecar alias: {alias_json}"
+        );
+        assert_eq!(
+            fs::read(&alias_so).expect("hardlink alias must NOT be unlinked"),
+            companion_body,
+            "hardlinked companion golden file must remain intact"
+        );
+        assert_eq!(
+            fs::read(&companion_path).expect("companion golden must remain intact"),
+            companion_body
+        );
+
+        // Even when `load_spec_closure_inputs` fails (malformed companion
+        // golden), hardlinked `--timing-sidecar-out` or `--receipt-out` must
+        // never be overwritten or unlinked.
+        let malformed_companion = b"{malformed companion";
+        fs::write(&companion_path, malformed_companion).unwrap();
+        let alias_ro = tmp.path().join("aliased-companion.receipt.json");
+        fs::hard_link(&companion_path, &alias_ro).unwrap();
+        let broken_sc_args = Wrapper::try_parse_from([
+            OsStr::new("verify"),
+            OsStr::new("--format"),
+            OsStr::new("json"),
+            OsStr::new("--request"),
+            sc_req.as_os_str(),
+            OsStr::new("--receipt-out"),
+            alias_ro.as_os_str(),
+            OsStr::new("--timing-sidecar-out"),
+            alias_so.as_os_str(),
+        ])
+        .unwrap()
+        .verify;
+        let mut session_broken_sc = OutputSession::with_writers(
+            Vec::<u8>::new(),
+            Vec::<u8>::new(),
+            style,
+            style,
+            true,
+            false,
+            ProgressMode::Silent,
+            false,
+        );
+        let (_, broken_sc_code) = execute_single_unit(
+            &broken_sc_args,
+            &mut session_broken_sc,
+            ResolvedVerifyFormat::Json,
+        );
+        assert_eq!(broken_sc_code, 2, "hardlinked outputs to malformed companion must exit 2");
+        assert_eq!(
+            fs::read(&alias_ro).expect("hardlinked receipt_out must remain intact"),
+            malformed_companion
+        );
+        assert_eq!(
+            fs::read(&alias_so).expect("hardlinked timing_sidecar_out must remain intact"),
+            malformed_companion
+        );
+
+        // Distinct non-aliased pre-existing `--receipt-out` MUST be overwritten
+        // with the failure receipt (never leaving a stale passing receipt on
+        // disk) even when `--timing-sidecar-out` aliases a malformed companion
+        // golden (which itself remains untouched).
+        let distinct_ro = tmp.path().join("distinct-preexisting.receipt.json");
+        fs::write(&distinct_ro, br#"{"schema_version":3,"status":"crate_verified"}"#).unwrap();
+        let broken_sc_distinct_args = Wrapper::try_parse_from([
+            OsStr::new("verify"),
+            OsStr::new("--format"),
+            OsStr::new("json"),
+            OsStr::new("--request"),
+            sc_req.as_os_str(),
+            OsStr::new("--receipt-out"),
+            distinct_ro.as_os_str(),
+            OsStr::new("--timing-sidecar-out"),
+            alias_so.as_os_str(),
+        ])
+        .unwrap()
+        .verify;
+        let mut session_broken_distinct = OutputSession::with_writers(
+            Vec::<u8>::new(),
+            Vec::<u8>::new(),
+            style,
+            style,
+            true,
+            false,
+            ProgressMode::Silent,
+            false,
+        );
+        let (_, broken_distinct_code) = execute_single_unit(
+            &broken_sc_distinct_args,
+            &mut session_broken_distinct,
+            ResolvedVerifyFormat::Json,
+        );
+        assert_eq!(
+            broken_distinct_code, 2,
+            "malformed companion alias on timing_sidecar_out must fail closed with exit 2"
+        );
+        let replaced_ro: Value = serde_json::from_slice(
+            &fs::read(&distinct_ro).expect("non-aliased receipt_out must get failure receipt"),
+        )
+        .unwrap();
+        assert_eq!(replaced_ro["status"], json!("tool_failed"));
+        assert_eq!(replaced_ro["phase"], json!("timing-sidecar-out"));
+        assert_eq!(
+            fs::read(&alias_so).expect("hardlinked malformed companion must remain intact"),
+            malformed_companion
+        );
+
+        // When neither output aliases an input, a spec-closure load failure
+        // (malformed companion) replaces stale passing `--receipt-out` and
+        // `--timing-sidecar-out` with failure outputs.
+        let distinct_so = tmp.path().join("distinct-preexisting.timing.json");
+        fs::write(&distinct_ro, br#"{"schema_version":3,"status":"crate_verified"}"#).unwrap();
+        fs::write(&distinct_so, br#"{"schema_version":1,"status":"crate_verified"}"#).unwrap();
+        let sc_load_fail_args = Wrapper::try_parse_from([
+            OsStr::new("verify"),
+            OsStr::new("--format"),
+            OsStr::new("json"),
+            OsStr::new("--request"),
+            sc_req.as_os_str(),
+            OsStr::new("--receipt-out"),
+            distinct_ro.as_os_str(),
+            OsStr::new("--timing-sidecar-out"),
+            distinct_so.as_os_str(),
+        ])
+        .unwrap()
+        .verify;
+        let mut session_sc_load_fail = OutputSession::with_writers(
+            Vec::<u8>::new(),
+            Vec::<u8>::new(),
+            style,
+            style,
+            true,
+            false,
+            ProgressMode::Silent,
+            false,
+        );
+        let (_, sc_load_fail_code) = execute_single_unit(
+            &sc_load_fail_args,
+            &mut session_sc_load_fail,
+            ResolvedVerifyFormat::Json,
+        );
+        assert_eq!(sc_load_fail_code, 1, "malformed companion must fail with exit 1");
+        let sc_fail_ro: Value =
+            serde_json::from_slice(&fs::read(&distinct_ro).expect("failure receipt written"))
+                .unwrap();
+        assert_eq!(sc_fail_ro["status"], json!("unsupported"));
+        assert_eq!(sc_fail_ro["phase"], json!("spec"));
+        let sc_fail_so: Value =
+            serde_json::from_slice(&fs::read(&distinct_so).expect("failure sidecar written"))
+                .unwrap();
+        assert_eq!(sc_fail_so["status"], json!("unsupported"));
+
+        // When `--timing-sidecar-out` aliases `--receipt-out` directly,
+        // neither pre-existing file is overwritten.
+        let self_alias = tmp.path().join("self-alias.json");
+        fs::write(&self_alias, b"keep-self-aliased").unwrap();
+        let self_alias_args = Wrapper::try_parse_from([
+            OsStr::new("verify"),
+            OsStr::new("--format"),
+            OsStr::new("json"),
+            OsStr::new("--request"),
+            sc_req.as_os_str(),
+            OsStr::new("--receipt-out"),
+            self_alias.as_os_str(),
+            OsStr::new("--timing-sidecar-out"),
+            self_alias.as_os_str(),
+        ])
+        .unwrap()
+        .verify;
+        let mut session_self_alias = OutputSession::with_writers(
+            Vec::<u8>::new(),
+            Vec::<u8>::new(),
+            style,
+            style,
+            true,
+            false,
+            ProgressMode::Silent,
+            false,
+        );
+        let (_, self_alias_code) = execute_single_unit(
+            &self_alias_args,
+            &mut session_self_alias,
+            ResolvedVerifyFormat::Json,
+        );
+        assert_eq!(self_alias_code, 2);
+        assert_eq!(
+            fs::read(&self_alias).expect("self-aliased output must remain untouched"),
+            b"keep-self-aliased"
+        );
+
+        let preexisting_so = tmp.path().join("preexisting-load-fail.timing.json");
+        fs::write(&preexisting_so, br#"{"schema_version":1,"status":"crate_verified"}"#).unwrap();
+        let load_fail_preexisting_args = Wrapper::try_parse_from([
+            OsStr::new("verify"),
+            OsStr::new("--format"),
+            OsStr::new("json"),
+            OsStr::new("--request"),
+            req.as_os_str(),
+            OsStr::new("--timing-sidecar-out"),
+            preexisting_so.as_os_str(),
+        ])
+        .unwrap()
+        .verify;
+        let mut session_preexisting = OutputSession::with_writers(
+            Vec::<u8>::new(),
+            Vec::<u8>::new(),
+            style,
+            style,
+            true,
+            false,
+            ProgressMode::Silent,
+            false,
+        );
+        let (_, pre_code) = execute_single_unit(
+            &load_fail_preexisting_args,
+            &mut session_preexisting,
+            ResolvedVerifyFormat::Json,
+        );
+        assert_eq!(pre_code, 1, "empty request JSON must fail with exit 1");
+        let replaced_so: Value = serde_json::from_slice(
+            &fs::read(&preexisting_so).expect("non-aliased stale sidecar must be replaced"),
+        )
+        .unwrap();
+        assert_eq!(replaced_so["schema_version"], json!(1));
+        assert_eq!(replaced_so["status"], json!("unsupported"));
+
+        // Post-preflight failures inside `run()` (such as an invalid request)
+        // must still emit a partial timing sidecar with the failure status.
+        let run_fail_so = tmp.path().join("run-fail.timing.json");
+        let run_fail_args = Wrapper::try_parse_from([
+            OsStr::new("verify"),
+            OsStr::new("--format"),
+            OsStr::new("json"),
+            OsStr::new("--request"),
+            req.as_os_str(),
+            OsStr::new("--timing-sidecar-out"),
+            run_fail_so.as_os_str(),
+        ])
+        .unwrap()
+        .verify;
+        let mut session2 = OutputSession::with_writers(
+            Vec::<u8>::new(),
+            Vec::<u8>::new(),
+            style,
+            style,
+            true,
+            false,
+            ProgressMode::Silent,
+            false,
+        );
+        let (_, code2) =
+            execute_single_unit(&run_fail_args, &mut session2, ResolvedVerifyFormat::Json);
+        assert_eq!(code2, 1, "empty request JSON must fail with exit 1");
+        let parsed_so: Value = serde_json::from_slice(
+            &fs::read(&run_fail_so).expect("sidecar written on run failure"),
+        )
+        .unwrap();
+        assert_eq!(parsed_so["schema_version"], json!(1));
+        assert_eq!(parsed_so["status"], json!("unsupported"));
+
+        // Late-failure sidecar finalizer must always overwrite any prior
+        // verified status with `err.status` and clear when receipt-out is
+        // suppressed.
+        let timing_state = RunTimingState {
+            start: Instant::now(),
+            capture_ms: 12,
+            proof_and_audit_ms: 34,
+            driver_subprocesses: 1,
+            checker_telemetry: crate::stage::CheckerTelemetry::default(),
+        };
+        let mut sidecar = Some(build_timing_sidecar(
+            "selected_unit_verified",
+            12,
+            34,
+            50,
+            1,
+            &timing_state.checker_telemetry,
+        ));
+        let late_err = error("proof_failed", "audit", "late spec-closure failure");
+        finalize_run_timing_sidecar_on_error(&mut sidecar, &timing_state, &late_err);
+        assert_eq!(sidecar.as_ref().unwrap().status, "proof_failed");
+        let suppressed_err =
+            error("tool_failed", "receipt-out", "suppressed").without_receipt_out();
+        finalize_run_timing_sidecar_on_error(&mut sidecar, &timing_state, &suppressed_err);
+        assert!(sidecar.is_none());
+    }
+
+    #[test]
+    fn batch_cache_and_prebuilt_validation_covers_manifest_all_units_and_home_exemption() {
+        use clap::Parser;
+
+        #[derive(clap::Parser)]
+        struct Wrapper {
+            #[command(flatten)]
+            verify: VerifyArgs,
+        }
+
+        let tmp = tempfile::tempdir().unwrap();
+        let batch_repo = tmp.path().join("batch_repo");
+        let clean_unit_dir = tmp.path().join("clean_u1");
+        let untrusted_unit_dir = tmp.path().join("untrusted_u2");
+        fs::create_dir_all(&batch_repo).unwrap();
+        fs::create_dir_all(&clean_unit_dir).unwrap();
+        fs::create_dir_all(&untrusted_unit_dir).unwrap();
+
+        let req1 = clean_unit_dir.join("request.json");
+        let req2 = untrusted_unit_dir.join("request.json");
+        fs::write(&req1, b"{}\n").unwrap();
+        fs::write(&req2, b"{}\n").unwrap();
+
+        let batch_manifest = batch_repo.join("batch.json");
+        let ro1 = tmp.path().join("out_u1.receipt.json");
+        let so1 = tmp.path().join("out_u1.timing.json");
+        fs::write(&ro1, br#"{"schema_version":3,"status":"selected_unit_verified"}"#).unwrap();
+        fs::write(&so1, br#"{"schema_version":1,"status":"selected_unit_verified"}"#).unwrap();
+        fs::write(
+            &batch_manifest,
+            serde_json::to_vec(&json!({
+                "schema_version": 1,
+                "units": [
+                    {
+                        "id": "u1",
+                        "request": req1,
+                        "receipt_out": ro1,
+                        "timing_sidecar_out": so1
+                    },
+                    {
+                        "id": "u2",
+                        "request": req2
+                    }
+                ]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        // Trigger 1: `--olean-cache-dir` inside `args.batch`'s directory must
+        // be rejected before executing any unit.
+        let cache_in_batch_repo = batch_repo.join("cache");
+        let args_t1 = Wrapper::try_parse_from([
+            OsStr::new("verify"),
+            OsStr::new("--batch"),
+            batch_manifest.as_os_str(),
+            OsStr::new("--olean-cache-dir"),
+            cache_in_batch_repo.as_os_str(),
+        ])
+        .unwrap()
+        .verify;
+        let prepared_t1 = load_and_validate_batch(&args_t1, &batch_manifest).unwrap();
+        let err_t1 =
+            validate_batch_cache_and_prebuilt_roots(&args_t1, &prepared_t1.units, None, None, None)
+                .expect_err("cache inside batch manifest dir must be rejected");
+        assert!(err_t1.contains("batch manifest directory"), "{err_t1}");
+
+        // Trigger 2: `--olean-cache-dir` / `--prebuilt-dir` inside unit 2's
+        // checkout must fail up front before executing unit 1 or unlinking
+        // unit 1's pre-existing outputs.
+        let cache_in_u2 = untrusted_unit_dir.join("cache");
+        let prebuilt_in_u2 = untrusted_unit_dir.join("prebuilt");
+        fs::create_dir_all(&prebuilt_in_u2).unwrap();
+        fs::write(prebuilt_in_u2.join("manifest.json"), b"{}\n").unwrap();
+
+        let args_t2_cache = Wrapper::try_parse_from([
+            OsStr::new("verify"),
+            OsStr::new("--batch"),
+            batch_manifest.as_os_str(),
+            OsStr::new("--olean-cache-dir"),
+            cache_in_u2.as_os_str(),
+        ])
+        .unwrap()
+        .verify;
+        let prepared_t2 = load_and_validate_batch(&args_t2_cache, &batch_manifest).unwrap();
+        let err_t2_cache = validate_batch_cache_and_prebuilt_roots(
+            &args_t2_cache,
+            &prepared_t2.units,
+            None,
+            None,
+            None,
+        )
+        .expect_err("cache inside unit 2 checkout must be rejected up front");
+        assert!(err_t2_cache.contains("batch unit `u2`"), "{err_t2_cache}");
+
+        let args_t2_prebuilt = Wrapper::try_parse_from([
+            OsStr::new("verify"),
+            OsStr::new("--batch"),
+            batch_manifest.as_os_str(),
+            OsStr::new("--prebuilt-dir"),
+            prebuilt_in_u2.as_os_str(),
+        ])
+        .unwrap()
+        .verify;
+        let style = StreamStyle { is_tty: false, ansi_color: false, width: 80 };
+        let mut session = OutputSession::with_writers(
+            Vec::<u8>::new(),
+            Vec::<u8>::new(),
+            style,
+            style,
+            true,
+            false,
+            ProgressMode::Silent,
+            false,
+        );
+        let code = run_batch_main(&args_t2_prebuilt, &mut session, ResolvedVerifyFormat::Json);
+        assert_eq!(code, ExitCode::from(2));
+        let failure_json: Value = serde_json::from_slice(&session.stdout).unwrap();
+        assert_eq!(failure_json["phase"], json!("olean-cache"));
+        assert!(
+            failure_json["detail"].as_str().unwrap_or("").contains("batch unit `u2`"),
+            "{failure_json}"
+        );
+        assert!(ro1.exists(), "batch preflight rejection must not unlink unit 1 receipt_out");
+        assert!(
+            so1.exists(),
+            "batch preflight rejection must not unlink unit 1 timing_sidecar_out"
+        );
+
+        // Trigger 3: `checkout_input_dirs` must NOT add a spurious
+        // `"manifest directory"` (`"."`) in `--batch` mode, so an explicit
+        // cache root under `user_cache_bases` (inside `cwd`) is accepted via
+        // the `WORKING_DIRECTORY` `beside_default_cache` exemption.
+        let args_t3 = Wrapper::try_parse_from([
+            OsStr::new("verify"),
+            OsStr::new("--batch"),
+            batch_manifest.as_os_str(),
+        ])
+        .unwrap()
+        .verify;
+        let dirs = checkout_input_dirs(&args_t3);
+        assert!(
+            !dirs.iter().any(|(what, _)| *what == "manifest directory"),
+            "batch mode must not add spurious Cargo manifest directory: {dirs:?}"
+        );
+        assert!(
+            dirs.iter().any(|(what, _)| *what == "batch manifest directory"),
+            "batch mode must include batch manifest directory: {dirs:?}"
+        );
+        let cwd = std::env::current_dir().unwrap();
+        let cache = if cfg!(target_os = "macos") { "Library/Caches" } else { ".cache" };
+        let custom_cache = cwd.join(format!("{cache}/custom-olean-cache"));
+        let args_t3_cache = Wrapper::try_parse_from([
+            OsStr::new("verify"),
+            OsStr::new("--batch"),
+            batch_manifest.as_os_str(),
+            OsStr::new("--olean-cache-dir"),
+            custom_cache.as_os_str(),
+        ])
+        .unwrap()
+        .verify;
+        let prepared_t3 = load_and_validate_batch(&args_t3_cache, &batch_manifest).unwrap();
+        validate_batch_cache_and_prebuilt_roots(
+            &args_t3_cache,
+            &prepared_t3.units,
+            None,
+            Some(cwd.as_os_str()),
+            None,
+        )
+        .expect("explicit cache under user cache base inside cwd must be accepted in batch mode");
+    }
+
+    #[test]
+    fn rustc_spec_closure_and_sidecar_invalidation_preserve_aliasing_and_receipt_contracts() {
+        use clap::Parser;
+
+        #[derive(clap::Parser)]
+        struct Wrapper {
+            #[command(flatten)]
+            verify: VerifyArgs,
+        }
+
+        let tmp = tempfile::tempdir().unwrap();
+        let real_dir = tmp.path().join("real_rustc");
+        let other_dir = tmp.path().join("other_specs");
+        fs::create_dir_all(&real_dir).unwrap();
+        fs::create_dir_all(&other_dir).unwrap();
+        let lib_rs = real_dir.join("lib.rs");
+        let spec_lean = real_dir.join("Spec.lean");
+        let proof_lean = real_dir.join("Proof.lean");
+        let comp_lean = other_dir.join("Comp.lean");
+        fs::write(&lib_rs, b"pub fn id(x: u8) -> u8 { x }\n").unwrap();
+        fs::write(&spec_lean, b"import Comp\n").unwrap();
+        fs::write(&proof_lean, b"import Spec\n").unwrap();
+        fs::write(&comp_lean, b"def helper : Nat := 1\n").unwrap();
+
+        let real_comp = tmp.path().join("real_companion.json");
+        let malformed_comp = b"{malformed rustc companion";
+        fs::write(&real_comp, malformed_comp).unwrap();
+
+        let comp_in_sc_dir = real_dir.join("Comp.spec-surface.golden.json");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&real_comp, &comp_in_sc_dir).unwrap();
+        #[cfg(not(unix))]
+        fs::write(&comp_in_sc_dir, malformed_comp).unwrap();
+
+        let sc_path = real_dir.join("spec-surface.golden.json");
+        fs::write(
+            &sc_path,
+            serde_json::to_vec(&json!({
+                "imported_spec_modules": {
+                    "Comp": {
+                        "source_path": "Comp.lean",
+                        "golden_path": "Comp.spec-surface.golden.json",
+                        "sha256": "0".repeat(64)
+                    }
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        #[cfg(unix)]
+        {
+            // Relative `--spec-closure` through a symlinked ancestor directory
+            // referencing a symlinked companion golden must still reject
+            // `--receipt-out` and `--timing-sidecar-out` targeting or
+            // hardlinked to the companion's canonical target.
+            let sym_dir = tmp.path().join("sym_rustc");
+            std::os::unix::fs::symlink(&real_dir, &sym_dir).unwrap();
+            let sym_sc = sym_dir.join("spec-surface.golden.json");
+            let cwd = std::env::current_dir().unwrap();
+            let mut rel_sc = PathBuf::new();
+            for _ in cwd.components().filter(|c| matches!(c, Component::Normal(_))) {
+                rel_sc.push("..");
+            }
+            for c in sym_sc.components() {
+                if let Component::Normal(part) = c {
+                    rel_sc.push(part);
+                }
+            }
+            assert!(!rel_sc.is_absolute());
+
+            let hardlink_so = tmp.path().join("hardlinked-rustc-comp.timing.json");
+            fs::hard_link(&real_comp, &hardlink_so).unwrap();
+
+            let rustc_args_ro = Wrapper::try_parse_from([
+                OsStr::new("verify"),
+                OsStr::new("--format"),
+                OsStr::new("json"),
+                OsStr::new("--receipt-out"),
+                real_comp.as_os_str(),
+                OsStr::new("rustc"),
+                lib_rs.as_os_str(),
+                OsStr::new("--crate-name"),
+                OsStr::new("demo"),
+                OsStr::new("--spec-file"),
+                OsStr::new(&format!("Spec={}", spec_lean.display())),
+                OsStr::new("--spec-file"),
+                OsStr::new(&format!("Comp={}", comp_lean.display())),
+                OsStr::new("--proof-file"),
+                OsStr::new(&format!("Proof={}", proof_lean.display())),
+                OsStr::new("--spec-decl"),
+                OsStr::new("Spec.spec"),
+                OsStr::new("--theorem"),
+                OsStr::new("Proof.verify"),
+                OsStr::new("--spec-closure"),
+                rel_sc.as_os_str(),
+            ])
+            .unwrap()
+            .verify;
+            let err_ro = validate_receipt_out_pre_stage(&rustc_args_ro, None).expect_err(
+                "rustc relative/symlinked spec-closure must reject aliased receipt_out",
+            );
+            assert!(err_ro.contains("aliases verification input"), "{err_ro}");
+
+            let rustc_args_so = Wrapper::try_parse_from([
+                OsStr::new("verify"),
+                OsStr::new("--format"),
+                OsStr::new("json"),
+                OsStr::new("--timing-sidecar-out"),
+                hardlink_so.as_os_str(),
+                OsStr::new("rustc"),
+                lib_rs.as_os_str(),
+                OsStr::new("--crate-name"),
+                OsStr::new("demo"),
+                OsStr::new("--spec-file"),
+                OsStr::new(&format!("Spec={}", spec_lean.display())),
+                OsStr::new("--spec-file"),
+                OsStr::new(&format!("Comp={}", comp_lean.display())),
+                OsStr::new("--proof-file"),
+                OsStr::new(&format!("Proof={}", proof_lean.display())),
+                OsStr::new("--spec-decl"),
+                OsStr::new("Spec.spec"),
+                OsStr::new("--theorem"),
+                OsStr::new("Proof.verify"),
+                OsStr::new("--spec-closure"),
+                rel_sc.as_os_str(),
+            ])
+            .unwrap()
+            .verify;
+            let style = StreamStyle { is_tty: false, ansi_color: false, width: 80 };
+            let mut session = OutputSession::with_writers(
+                Vec::<u8>::new(),
+                Vec::<u8>::new(),
+                style,
+                style,
+                true,
+                false,
+                ProgressMode::Silent,
+                false,
+            );
+            let (_, code) =
+                execute_single_unit(&rustc_args_so, &mut session, ResolvedVerifyFormat::Json);
+            assert_eq!(code, 2);
+            assert_eq!(
+                fs::read(&real_comp).expect("symlinked companion target must remain intact"),
+                malformed_comp
+            );
+            assert_eq!(
+                fs::read(&hardlink_so).expect("hardlinked companion alias must remain intact"),
+                malformed_comp
+            );
+        }
+
+        // When `invalidate_stale_receipt_out(so)` fails after `ro` has already
+        // been invalidated, `run()` must suppress ONLY `--timing-sidecar-out`
+        // (leaving `suppress_receipt_out == false`) so `--receipt-out` still
+        // receives the structured `tool_failed` receipt on disk.
+        let req_dir = tmp.path().join("inv_req");
+        fs::create_dir_all(req_dir.join("src")).unwrap();
+        fs::create_dir_all(req_dir.join("proof")).unwrap();
+        fs::write(req_dir.join("src/lib.rs"), b"pub fn id(x: u8) -> u8 { x }\n").unwrap();
+        fs::write(req_dir.join("proof/Spec.lean"), b"def s : Nat := 1\n").unwrap();
+        fs::write(req_dir.join("proof/Proof.lean"), b"def p : Nat := 1\n").unwrap();
+        let req_path = req_dir.join("request.json");
+        fs::write(
+            &req_path,
+            serde_json::to_vec(&json!({
+                "schema_version": 1,
+                "compilation": {
+                    "source_root": "src",
+                    "crate_root": "lib.rs",
+                    "crate_name": "inv_demo",
+                    "edition": "2024",
+                    "target": "x86_64-unknown-linux-gnu",
+                    "source_files": ["lib.rs"]
+                },
+                "scope": { "kind": "crate" },
+                "proof": {
+                    "source_root": "proof",
+                    "sources": [
+                        { "module": "Spec", "path": "Spec.lean", "role": "specification" },
+                        { "module": "Proof", "path": "Proof.lean", "role": "proof" }
+                    ]
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let ro_path = tmp.path().join("valid.receipt.json");
+        let so_path = tmp.path().join("raced.timing.json");
+        fs::write(&ro_path, br#"{"schema_version":3,"status":"crate_verified"}"#).unwrap();
+        let inv_args = Wrapper::try_parse_from([
+            OsStr::new("verify"),
+            OsStr::new("--format"),
+            OsStr::new("json"),
+            OsStr::new("--request"),
+            req_path.as_os_str(),
+            OsStr::new("--receipt-out"),
+            ro_path.as_os_str(),
+            OsStr::new("--timing-sidecar-out"),
+            so_path.as_os_str(),
+        ])
+        .unwrap()
+        .verify;
+        let validated_ro = validate_receipt_out_pre_stage(&inv_args, None).unwrap().unwrap();
+        let validated_so =
+            validate_timing_sidecar_out_pre_stage(&inv_args, None, Some(&validated_ro))
+                .unwrap()
+                .unwrap();
+        // Simulate a concurrent replacement at `--timing-sidecar-out` with a
+        // non-regular entry before `invalidate_stale_receipt_out(so)` runs.
+        fs::create_dir(&so_path).unwrap();
+        let work_dir = tmp.path().join("work");
+        fs::create_dir_all(&work_dir).unwrap();
+        let style = StreamStyle { is_tty: false, ansi_color: false, width: 80 };
+        let mut session = OutputSession::with_writers(
+            Vec::<u8>::new(),
+            Vec::<u8>::new(),
+            style,
+            style,
+            true,
+            false,
+            ProgressMode::Silent,
+            false,
+        );
+        let mut timing_sidecar = None;
+        let mut overwrite_inputs = Vec::new();
+        let err = match run(
+            &inv_args,
+            &work_dir,
+            Some(&validated_ro),
+            Some(&validated_so),
+            &mut timing_sidecar,
+            &mut session,
+            &mut overwrite_inputs,
+            0,
+            None,
+        ) {
+            Err(err) => err,
+            Ok(_) => panic!("non-regular timing_sidecar_out must fail invalidation"),
+        };
+        assert_eq!(err.status, "tool_failed");
+        assert_eq!(err.phase, "timing-sidecar-out");
+        assert!(
+            !err.suppress_receipt_out,
+            "timing-sidecar invalidation failure must NOT suppress writing receipt_out"
+        );
+        assert!(
+            err.suppress_timing_sidecar,
+            "timing-sidecar invalidation failure MUST suppress writing timing_sidecar_out"
+        );
+        assert!(timing_sidecar.is_none());
+        assert!(!ro_path.exists(), "stale receipt_out must have been cleared");
     }
 }
