@@ -254,3 +254,6 @@ fn unstable_features_diff_tracks_allowed_observed_and_incomplete_changes() {
         "unstable_features.incomplete_observed",
     );
 }
+
+#[path = "unstable_features_and_limits/cli_validate_and_profile_edges.rs"]
+mod cli_validate_and_profile_edges;
