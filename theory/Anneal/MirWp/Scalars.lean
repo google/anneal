@@ -1579,6 +1579,1130 @@ theorem evalBinOp_subUnchecked_unsigned_of_le (w : IntWidth)
       ite_bool_false (b := (false && _)) rfl,
       ite_bool_false (b := BinOp.subUnchecked.isOverflowing) rfl, hEq]
 
+/-! ## Overflow-Checked Arithmetic, Signed Shifts, Unchecked Shifts, Signed
+Arithmetic & Comparisons, and `CoreCallOp.numDivCeil` Closed Forms -/
+
+private theorem nat_mod_lt (a : Nat) {b : Nat} (h : 0 < b) : Nat.mod a b < b := Nat.mod_lt a h
+private theorem nat_add_mod_right (a b : Nat) : Nat.mod (a + b) b = Nat.mod a b := Nat.add_mod_right a b
+private theorem nat_zero_mod (b : Nat) : Nat.mod 0 b = 0 := Nat.zero_mod b
+private theorem nat_lt_of_add_lt_add_right {a b c : Nat} (h : a + c < b + c) : a < b := by
+  induction c with
+  | zero => rw [Nat.add_zero, Nat.add_zero] at h; exact h
+  | succ c ih => rw [Nat.add_succ, Nat.add_succ] at h; exact ih (Nat.lt_of_succ_lt_succ h)
+private theorem nat_sub_sub_self_local {a b : Nat} (h : b ≤ a) : a - (a - b) = b := by
+  have hStep := congrArg (fun z => z - (a - b)) (Nat.sub_add_cancel h).symm
+  rw [Nat.add_comm (a - b) b, Nat.add_sub_cancel] at hStep; exact hStep
+private theorem int_ofNat_le_iff (a b : Nat) : (Int.ofNat a ≤ Int.ofNat b) ↔ a ≤ b := by
+  refine ⟨fun hLe => ?_, fun hLe => by change Int.NonNeg _; rw [int_ofNat_sub_of_le hLe]; exact Int.NonNeg.mk _⟩
+  have hN : Int.NonNeg (Int.ofNat b - Int.ofNat a) := hLe
+  cases Nat.lt_or_ge b a with | inr hGe => exact hGe | inl hLt => rw [int_ofNat_sub_of_lt hLt] at hN; nomatch hN
+private theorem int_ofNat_lt_iff (a b : Nat) : (Int.ofNat a < Int.ofNat b) ↔ a < b := int_ofNat_le_iff (Nat.succ a) b
+private theorem int_negSucc_le_ofNat (m n : Nat) : Int.negSucc m ≤ Int.ofNat n := Int.NonNeg.mk (n + Nat.succ m)
+private theorem int_negSucc_lt_ofNat (m n : Nat) : Int.negSucc m < Int.ofNat n := by
+  change Int.NonNeg (Int.ofNat n - (Int.negSucc m + 1)); cases m <;> exact Int.NonNeg.mk _
+private theorem int_not_ofNat_le_negSucc (n m : Nat) : ¬ (Int.ofNat n ≤ Int.negSucc m) := by intro h; cases n <;> nomatch h
+private theorem int_not_ofNat_lt_negSucc (n m : Nat) : ¬ (Int.ofNat n < Int.negSucc m) := fun h => nomatch h
+private theorem int_negSucc_le_negSucc_iff (m n : Nat) : (Int.negSucc m ≤ Int.negSucc n) ↔ n ≤ m := by
+  refine ⟨fun h => ?_, fun h => by change Int.NonNeg (Int.subNatNat _ _); rw [int_subNatNat_of_le _ _ (Nat.succ_le_succ h)]; exact Int.NonNeg.mk _⟩
+  change Int.NonNeg (Int.subNatNat (Nat.succ m) (Nat.succ n)) at h
+  cases Nat.lt_or_ge m n with | inr hGe => exact hGe | inl hLt => rw [int_subNatNat_of_lt _ _ (Nat.succ_lt_succ hLt)] at h; nomatch h
+private theorem int_negSucc_lt_negSucc_iff (m n : Nat) : (Int.negSucc m < Int.negSucc n) ↔ n < m := by
+  cases m with
+  | zero => constructor <;> (intro h; nomatch h)
+  | succ m' => change (Int.negSucc m' ≤ Int.negSucc n) ↔ n < m' + 1; exact (int_negSucc_le_negSucc_iff m' n).trans ⟨Nat.lt_succ_of_le, Nat.le_of_lt_succ⟩
+private theorem int_neg_ofNat_pos {n : Nat} (h : 0 < n) : Neg.neg (Int.ofNat n) = Int.negSucc (n - 1) := by
+  cases n with | zero => exact False.elim (Nat.lt_irrefl 0 h) | succ _ => rfl
+private theorem bne_true_of_ne {α : Type} [BEq α] [LawfulBEq α] {a b : α} (h : a ≠ b) : (a != b) = true := by
+  change (!(a == b)) = true; cases hEq : (a == b) with | false => rfl | true => exact False.elim (h (eq_of_beq hEq))
+private theorem int_bne_self_false (x : Int) : (x != x) = false := by change (!decide (x = x)) = false; rw [decide_eq_true rfl]; rfl
+private theorem int_bne_true_of_ne {x y : Int} (h : x ≠ y) : (x != y) = true := by change (!decide (x = y)) = true; rw [decide_eq_false h]; rfl
+private theorem decide_eq_of_iff {P Q : Prop} [Decidable P] [Decidable Q] (h : P ↔ Q) : decide P = decide Q := by
+  cases hQ : decide Q with | true => exact decide_eq_true (h.2 (of_decide_eq_true hQ)) | false => exact decide_eq_false (fun hp => of_decide_eq_false hQ (h.1 hp))
+private theorem signExtendBits_lt_half (w : IntWidth) (b : BitVec 128) : signExtendBits w b < Int.ofNat (intWidthHalfModulus w) := by
+  cases Nat.lt_or_ge (Nat.mod b.toNat (intWidthModulus w)) (intWidthHalfModulus w) with
+  | inl hLt => rw [signExtendBits_eq_of_lt_half w b hLt]; exact (int_ofNat_lt_iff _ _).2 hLt
+  | inr hGe => rw [signExtendBits_eq_of_ge_half w b hGe]; exact int_negSucc_lt_ofNat _ _
+private theorem signExtendBits_ge_neg_half (w : IntWidth) (b : BitVec 128) : Neg.neg (Int.ofNat (intWidthHalfModulus w)) ≤ signExtendBits w b := by
+  rw [int_neg_ofNat_pos (intWidthHalfModulus_pos w)]
+  cases Nat.lt_or_ge (Nat.mod b.toNat (intWidthModulus w)) (intWidthHalfModulus w) with
+  | inl hLt => rw [signExtendBits_eq_of_lt_half w b hLt]; exact int_negSucc_le_ofNat _ _
+  | inr hGe =>
+    rw [signExtendBits_eq_of_ge_half w b hGe]; apply (int_negSucc_le_negSucc_iff _ _).2
+    have h1 := Nat.sub_le_sub_left hGe (intWidthModulus w)
+    have h2 : intWidthModulus w - intWidthHalfModulus w = intWidthHalfModulus w := by rw [intWidthModulus_eq_half_add_half w, Nat.add_sub_cancel]
+    rw [h2] at h1; exact Nat.sub_le_sub_right h1 1
+
+/-- Exact unsigned overflow-flag characterization across all six widths:
+`hostOverflow || lossy` holds iff `result < 0` or `result ≥ intWidthModulus w`.
+-/
+theorem unsigned_overflow_flag_eq (w : IntWidth) (result : Int) :
+    ((decide (result < 0) || decide (result ≥ HPow.hPow (2 : Int) 128)) ||
+      (truncateBits w (bvOfInt 128 result) != bvOfInt 128 result)) =
+      decide (result < 0 ∨ result ≥ Int.ofNat (intWidthModulus w)) := by
+  cases result with
+  | negSucc m => have hLt0 : Int.negSucc m < 0 := int_negSucc_lt_ofNat m 0; rw [decide_eq_true hLt0, Bool.true_or, Bool.true_or, decide_eq_true (Or.inl hLt0)]
+  | ofNat n =>
+    cases Nat.lt_or_ge n (intWidthModulus w) with
+    | inl hLt =>
+      rw [(unsigned_in_range hLt).2]; apply (decide_eq_false _).symm; intro hOr
+      cases hOr with | inl h0 => exact int_ofNat_not_lt_zero n h0 | inr hGe => exact Nat.not_le_of_gt hLt ((int_ofNat_le_iff _ _).1 hGe)
+    | inr hGe =>
+      rw [decide_eq_true (Or.inr ((int_ofNat_le_iff _ _).2 hGe))]
+      cases Nat.lt_or_ge n (Nat.pow 2 128) with
+      | inr hGe128 => rw [show HPow.hPow (2 : Int) 128 = Int.ofNat (Nat.pow 2 128) from by decide, decide_eq_true ((int_ofNat_le_iff _ _).2 hGe128), Bool.or_true, Bool.true_or]
+      | inl hLt128 =>
+        have hNe : truncateBits w (bvOfInt 128 (Int.ofNat n)) ≠ bvOfInt 128 (Int.ofNat n) := by
+          intro hEq; have hToNat := congrArg BitVec.toNat hEq
+          rw [truncateBits_bvOfInt_ofNat_toNat, bvOfInt_ofNat_toNat, nat_mod_eq_of_lt hLt128] at hToNat
+          have hModLt := nat_mod_lt n (intWidth_modulus_pos w); rw [hToNat] at hModLt; exact Nat.not_le_of_gt hModLt hGe
+        rw [bne_true_of_ne hNe, Bool.or_true]
+
+private theorem signed_overflow_congr (w : IntWidth) {x y : Int} (h : x = y) :
+    decide (x < Neg.neg (Int.ofNat (intWidthHalfModulus w)) ∨ x ≥ Int.ofNat (intWidthHalfModulus w)) =
+      decide (y < Neg.neg (Int.ofNat (intWidthHalfModulus w)) ∨ y ≥ Int.ofNat (intWidthHalfModulus w)) := by rw [h]
+private theorem signed_ofNat_overflow_decide (w : IntWidth) (n : Nat) :
+    decide (Int.ofNat n < Neg.neg (Int.ofNat (intWidthHalfModulus w)) ∨
+      Int.ofNat n ≥ Int.ofNat (intWidthHalfModulus w)) = decide (intWidthHalfModulus w ≤ n) := by
+  rw [int_neg_ofNat_pos (intWidthHalfModulus_pos w)]
+  cases Nat.lt_or_ge n (intWidthHalfModulus w) with
+  | inl hLt =>
+    rw [decide_eq_false (Nat.not_le_of_gt hLt)]; apply decide_eq_false; intro hOr
+    cases hOr with | inl h0 => exact int_not_ofNat_lt_negSucc n _ h0 | inr hG => exact Nat.not_le_of_gt hLt ((int_ofNat_le_iff _ _).1 hG)
+  | inr hGe => rw [decide_eq_true hGe, decide_eq_true (Or.inr ((int_ofNat_le_iff _ _).2 hGe))]
+private theorem signed_negSucc_overflow_decide (w : IntWidth) (m : Nat) :
+    decide (Int.negSucc m < Neg.neg (Int.ofNat (intWidthHalfModulus w)) ∨
+      Int.negSucc m ≥ Int.ofNat (intWidthHalfModulus w)) = decide (intWidthHalfModulus w ≤ m) := by
+  have hHalfPos := intWidthHalfModulus_pos w; rw [int_neg_ofNat_pos hHalfPos]
+  cases Nat.lt_or_ge m (intWidthHalfModulus w) with
+  | inl hLt =>
+    rw [decide_eq_false (Nat.not_le_of_gt hLt)]; apply decide_eq_false; intro hOr
+    cases hOr with
+    | inl hN => exact Nat.not_le_of_gt ((int_negSucc_lt_negSucc_iff _ _).1 hN) (Nat.le_sub_one_of_lt hLt)
+    | inr hG => exact int_not_ofNat_le_negSucc _ m hG
+  | inr hGe =>
+    have hLtN : Int.negSucc m < Int.negSucc (intWidthHalfModulus w - 1) :=
+      (int_negSucc_lt_negSucc_iff _ _).2 (Nat.lt_of_lt_of_le (Nat.sub_lt hHalfPos (Nat.zero_lt_succ 0)) hGe)
+    rw [decide_eq_true hGe, decide_eq_true (Or.inl hLtN)]
+private theorem signed_subNatNat_in_range (w : IntWidth) {a b : Nat}
+    (ha : a < intWidthHalfModulus w) (hb : b ≤ intWidthHalfModulus w) :
+    decide (Int.subNatNat a b < Neg.neg (Int.ofNat (intWidthHalfModulus w)) ∨
+      Int.subNatNat a b ≥ Int.ofNat (intWidthHalfModulus w)) = false := by
+  cases Nat.lt_or_ge a b with
+  | inr hGe => rw [int_subNatNat_of_le a b hGe, signed_ofNat_overflow_decide]; exact decide_eq_false (Nat.not_le_of_gt (Nat.lt_of_le_of_lt (Nat.sub_le _ _) ha))
+  | inl hLt =>
+    rw [int_subNatNat_of_lt a b hLt, signed_negSucc_overflow_decide]
+    exact decide_eq_false (Nat.not_le_of_gt (Nat.lt_of_lt_of_le (Nat.sub_lt (Nat.sub_pos_of_lt hLt) (Nat.zero_lt_succ 0)) (Nat.le_trans (Nat.sub_le b a) hb)))
+private theorem signed_negOfNat_overflow_decide (w : IntWidth) (p : Nat) :
+    decide (Int.negOfNat p < Neg.neg (Int.ofNat (intWidthHalfModulus w)) ∨
+      Int.negOfNat p ≥ Int.ofNat (intWidthHalfModulus w)) = decide (intWidthHalfModulus w < p) := by
+  cases p with
+  | zero =>
+    rw [signed_overflow_congr w (show Int.negOfNat 0 = Int.ofNat 0 from rfl), signed_ofNat_overflow_decide,
+        decide_eq_false (Nat.not_le_of_gt (intWidthHalfModulus_pos w)), decide_eq_false (Nat.not_lt_zero _)]
+  | succ p' =>
+    rw [signed_overflow_congr w (show Int.negOfNat (p' + 1) = Int.negSucc p' from rfl), signed_negSucc_overflow_decide]
+    exact decide_eq_of_iff ⟨Nat.lt_succ_of_le, Nat.le_of_lt_succ⟩
+
+/-- Exact signed overflow-flag characterization across all six widths:
+`hostOverflow || lossy` holds iff `result < -2^(bits-1)` or
+`result ≥ 2^(bits-1)`. -/
+theorem signed_overflow_flag_eq (w : IntWidth) (result : Int) :
+    ((decide (result < Neg.neg (HPow.hPow (2 : Int) 127)) ||
+        decide (result ≥ HPow.hPow (2 : Int) 127)) ||
+      (signExtendBits w (truncateBits w (bvOfInt 128 result)) != bvToInt (bvOfInt 128 result))) =
+      decide (result < Neg.neg (Int.ofNat (intWidthHalfModulus w)) ∨
+        result ≥ Int.ofNat (intWidthHalfModulus w)) := by
+  have hNeg127 : Neg.neg (HPow.hPow (2 : Int) 127) = Int.negSucc (Nat.pow 2 127 - 1) := by decide
+  have hPow127 : HPow.hPow (2 : Int) 127 = Int.ofNat (Nat.pow 2 127) := by decide
+  rw [hNeg127, hPow127]
+  cases result with
+  | ofNat n =>
+    rw [signed_ofNat_overflow_decide]
+    cases Nat.lt_or_ge n (intWidthHalfModulus w) with
+    | inl hLt =>
+      have hLt127 := Nat.lt_of_lt_of_le hLt (intWidthHalfModulus_le_pow_127 w)
+      have hLtM := Nat.lt_trans hLt (intWidthHalfModulus_lt_modulus w)
+      have hMod : Nat.mod (truncateBits w (bvOfInt 128 (Int.ofNat n))).toNat (intWidthModulus w) = n := by
+        rw [truncateBits_bvOfInt_ofNat_toNat, nat_mod_eq_of_lt hLtM, nat_mod_eq_of_lt hLtM]
+      rw [decide_eq_false (int_not_ofNat_lt_negSucc n _), decide_eq_false (fun h => Nat.not_le_of_gt hLt127 ((int_ofNat_le_iff _ _).1 h)),
+          signExtendBits_eq_of_lt_half w _ (by rw [hMod]; exact hLt), hMod,
+          bvToInt_bvOfInt_128_of_lt_half hLt127, int_bne_self_false, decide_eq_false (Nat.not_le_of_gt hLt)]; rfl
+    | inr hGe =>
+      rw [decide_eq_true hGe]
+      cases Nat.lt_or_ge n (Nat.pow 2 127) with
+      | inr hGe127 => rw [decide_eq_true ((int_ofNat_le_iff _ _).2 hGe127), Bool.or_true, Bool.true_or]
+      | inl hLt127 =>
+        rw [bvToInt_bvOfInt_128_of_lt_half hLt127]
+        have hNe : signExtendBits w (truncateBits w (bvOfInt 128 (Int.ofNat n))) ≠ Int.ofNat n := fun hEq =>
+          Nat.not_le_of_gt ((int_ofNat_lt_iff _ _).1 (hEq ▸ signExtendBits_lt_half w (truncateBits w (bvOfInt 128 (Int.ofNat n))))) hGe
+        rw [int_bne_true_of_ne hNe, Bool.or_true]
+  | negSucc m =>
+    rw [signed_negSucc_overflow_decide]; have hHalfPos := intWidthHalfModulus_pos w
+    cases Nat.lt_or_ge m (intWidthHalfModulus w) with
+    | inl hLt =>
+      have hLt127 := Nat.lt_of_lt_of_le hLt (intWidthHalfModulus_le_pow_127 w)
+      have hLtM := Nat.lt_trans hLt (intWidthHalfModulus_lt_modulus w)
+      have hSubGeHalf : intWidthHalfModulus w ≤ intWidthModulus w - (m + 1) := by
+        have h1 : intWidthHalfModulus w + (m + 1) ≤ intWidthModulus w := by rw [intWidthModulus_eq_half_add_half w]; exact Nat.add_le_add_left hLt _
+        have h2 := Nat.sub_le_sub_right h1 (m + 1); rw [Nat.add_sub_cancel] at h2; exact h2
+      have hMod : Nat.mod (truncateBits w (bvOfInt 128 (Int.negSucc m))).toNat (intWidthModulus w) = intWidthModulus w - (m + 1) := by
+        rw [truncateBits_bvOfInt_negSucc_toNat, nat_mod_eq_of_lt hLtM, nat_mod_eq_of_lt (Nat.sub_lt (intWidth_modulus_pos w) (Nat.zero_lt_succ m))]
+      have hDec : signExtendBits w (truncateBits w (bvOfInt 128 (Int.negSucc m))) = Int.negSucc m := by
+        rw [signExtendBits_eq_of_ge_half w _ (by rw [hMod]; exact hSubGeHalf), hMod, nat_sub_sub_self_local hLtM]; rfl
+      rw [decide_eq_false (fun h => Nat.not_le_of_gt ((int_negSucc_lt_negSucc_iff _ _).1 h) (Nat.le_sub_one_of_lt hLt127)),
+          decide_eq_false (int_not_ofNat_le_negSucc _ m), hDec, bvToInt_bvOfInt_128_negSucc_of_lt_half hLt127,
+          int_bne_self_false, decide_eq_false (Nat.not_le_of_gt hLt)]; rfl
+    | inr hGe =>
+      rw [decide_eq_true hGe]
+      cases Nat.lt_or_ge m (Nat.pow 2 127) with
+      | inr hGe127 =>
+        have hLt127 : Int.negSucc m < Int.negSucc (Nat.pow 2 127 - 1) :=
+          (int_negSucc_lt_negSucc_iff _ _).2 (Nat.lt_of_lt_of_le (Nat.sub_lt (by decide) (Nat.zero_lt_succ 0)) hGe127)
+        rw [decide_eq_true hLt127, Bool.true_or, Bool.true_or]
+      | inl hLt127 =>
+        rw [bvToInt_bvOfInt_128_negSucc_of_lt_half hLt127]
+        have hNe : signExtendBits w (truncateBits w (bvOfInt 128 (Int.negSucc m))) ≠ Int.negSucc m := by
+          intro hEq; have hGeS := signExtendBits_ge_neg_half w (truncateBits w (bvOfInt 128 (Int.negSucc m)))
+          rw [int_neg_ofNat_pos hHalfPos, hEq] at hGeS
+          exact Nat.not_lt_of_ge hGe (Nat.lt_of_le_of_lt ((int_negSucc_le_negSucc_iff _ _).1 hGeS) (Nat.sub_lt hHalfPos (Nat.zero_lt_succ 0)))
+        rw [int_bne_true_of_ne hNe, Bool.or_true]
+
+private theorem bv128_truncate_ofNat_mod (w : IntWidth) (n : Nat) :
+    truncateBits w (bvOfInt 128 (Int.ofNat n)) = BitVec.ofNat 128 (Nat.mod n (intWidthModulus w)) := by
+  apply bitVec_eq_of_toNat_eq; rw [truncateBits_bvOfInt_ofNat_toNat]; change _ = Nat.mod _ (Nat.pow 2 128)
+  rw [nat_mod_eq_of_lt (Nat.lt_of_lt_of_le (nat_mod_lt n (intWidth_modulus_pos w)) (intWidthModulus_le_pow_128 w))]
+private theorem unsigned_nat_overflow_decide (w : IntWidth) (n : Nat) :
+    decide (Int.ofNat n < 0 ∨ Int.ofNat n ≥ Int.ofNat (intWidthModulus w)) = decide (intWidthModulus w ≤ n) := by
+  cases Nat.lt_or_ge n (intWidthModulus w) with
+  | inl hLt =>
+    rw [decide_eq_false (Nat.not_le_of_gt hLt)]; apply decide_eq_false; intro hOr
+    cases hOr with | inl h0 => exact int_ofNat_not_lt_zero n h0 | inr hGe => exact Nat.not_le_of_gt hLt ((int_ofNat_le_iff _ _).1 hGe)
+  | inr hGe => rw [decide_eq_true hGe, decide_eq_true (Or.inr ((int_ofNat_le_iff _ _).2 hGe))]
+private theorem evalBinOp_withOverflow_body_unsigned (w : IntWidth) (res : Int) :
+    (match truncateScalar w false res with
+      | Except.error k => Except.error k
+      | Except.ok (val, lossy) =>
+        if ((decide (res < 0) || decide (res ≥ HPow.hPow (2 : Int) 128)) || lossy) && false then Except.error FaultKind.undefined
+        else if true then Except.ok (Val.tuple [.scalar val, .bool ((decide (res < 0) || decide (res ≥ HPow.hPow (2 : Int) 128)) || lossy)])
+        else Except.ok (Val.scalar val)) =
+    Except.ok (Val.tuple [.scalar ⟨w, false, truncateBits w (bvOfInt 128 res)⟩,
+      .bool (decide (res < 0 ∨ res ≥ Int.ofNat (intWidthModulus w)))]) := by
+  rw [truncateScalar_unsigned_eq]; dsimp only; rw [ite_bool_false (Bool.and_false _), ite_bool_true rfl, unsigned_overflow_flag_eq]
+private theorem evalBinOp_withOverflow_body_signed (w : IntWidth) (res : Int) :
+    (match truncateScalar w true res with
+      | Except.error k => Except.error k
+      | Except.ok (val, lossy) =>
+        if ((decide (res < Neg.neg (HPow.hPow (2 : Int) 127)) || decide (res ≥ HPow.hPow (2 : Int) 127)) || lossy) && false then Except.error FaultKind.undefined
+        else if true then Except.ok (Val.tuple [.scalar val, .bool ((decide (res < Neg.neg (HPow.hPow (2 : Int) 127)) || decide (res ≥ HPow.hPow (2 : Int) 127)) || lossy)])
+        else Except.ok (Val.scalar val)) =
+    Except.ok (Val.tuple [.scalar ⟨w, true, truncateBits w (bvOfInt 128 res)⟩,
+      .bool (decide (res < Neg.neg (Int.ofNat (intWidthHalfModulus w)) ∨ res ≥ Int.ofNat (intWidthHalfModulus w)))]) := by
+  rw [truncateScalar_signed_eq]; dsimp only; rw [ite_bool_false (Bool.and_false _), ite_bool_true rfl, signed_overflow_flag_eq]
+
+/-- Unsigned `.addWithOverflow` closed form across all six integer widths. -/
+theorem evalBinOp_addWithOverflow_unsigned_eq (w : IntWidth) {b₁ b₂ : BitVec 128}
+    (h₁ : b₁.toNat < intWidthModulus w) (h₂ : b₂.toNat < intWidthModulus w) :
+    evalBinOp .addWithOverflow (.scalar ⟨w, false, b₁⟩) (.scalar ⟨w, false, b₂⟩) =
+      .ok (.tuple [.scalar ⟨w, false, BitVec.ofNat 128 (Nat.mod (b₁.toNat + b₂.toNat) (intWidthModulus w))⟩,
+        .bool (decide (intWidthModulus w ≤ b₁.toNat + b₂.toNat))]) := by
+  dsimp only [evalBinOp]; rw [ite_bool_false (b := BinOp.addWithOverflow.isShift) rfl, ite_bool_false (same_scalar_guard_false w false),
+      decodeScalar_unsigned_of_lt h₁, decodeScalar_unsigned_of_lt h₂]; dsimp only [evalArithOp]
+  rw [ite_bool_false (b := (false && _)) rfl, ite_bool_false (b := (false && false && _)) rfl,
+      show Int.ofNat b₁.toNat + Int.ofNat b₂.toNat = Int.ofNat (b₁.toNat + b₂.toNat) from rfl]
+  refine (evalBinOp_withOverflow_body_unsigned w _).trans ?_; rw [bv128_truncate_ofNat_mod, unsigned_nat_overflow_decide]
+
+/-- Unsigned `.subWithOverflow` closed form across all six integer widths. -/
+theorem evalBinOp_subWithOverflow_unsigned_eq (w : IntWidth) {b₁ b₂ : BitVec 128}
+    (h₁ : b₁.toNat < intWidthModulus w) (h₂ : b₂.toNat < intWidthModulus w) :
+    evalBinOp .subWithOverflow (.scalar ⟨w, false, b₁⟩) (.scalar ⟨w, false, b₂⟩) =
+      .ok (.tuple [.scalar ⟨w, false, BitVec.ofNat 128 (Nat.mod (b₁.toNat + (intWidthModulus w - b₂.toNat)) (intWidthModulus w))⟩,
+        .bool (decide (b₁.toNat < b₂.toNat))]) := by
+  dsimp only [evalBinOp]; rw [ite_bool_false (b := BinOp.subWithOverflow.isShift) rfl, ite_bool_false (same_scalar_guard_false w false),
+      decodeScalar_unsigned_of_lt h₁, decodeScalar_unsigned_of_lt h₂]; dsimp only [evalArithOp]
+  rw [ite_bool_false (b := (false && _)) rfl, ite_bool_false (b := (false && false && _)) rfl]
+  refine (evalBinOp_withOverflow_body_unsigned w _).trans ?_
+  have hSubVal : truncateBits w (bvOfInt 128 (Int.ofNat b₁.toNat - Int.ofNat b₂.toNat)) =
+      BitVec.ofNat 128 (Nat.mod (b₁.toNat + (intWidthModulus w - b₂.toNat)) (intWidthModulus w)) := by
+    have hEq := evalBinOp_sub_unsigned_eq w h₁ h₂
+    rw [evalBinOp_sub_eq, decodeScalar_unsigned_of_lt h₁, decodeScalar_unsigned_of_lt h₂] at hEq
+    injection hEq with hV; injection hV with hS; injection hS with _ _ hB
+  rw [hSubVal]
+  cases Nat.lt_or_ge b₁.toNat b₂.toNat with
+  | inl hLt =>
+    have hNeg : Int.negSucc (b₂.toNat - b₁.toNat - 1) < 0 := int_negSucc_lt_ofNat _ 0
+    rw [int_ofNat_sub_of_lt hLt, decide_eq_true hLt, decide_eq_true (Or.inl hNeg)]
+  | inr hGe =>
+    rw [int_ofNat_sub_of_le hGe, unsigned_nat_overflow_decide,
+        decide_eq_false (Nat.not_le_of_gt (Nat.lt_of_le_of_lt (Nat.sub_le _ _) h₁)), decide_eq_false (Nat.not_lt_of_ge hGe)]
+
+/-- Unsigned `.mulWithOverflow` closed form across all six integer widths. -/
+theorem evalBinOp_mulWithOverflow_unsigned_eq (w : IntWidth) {b₁ b₂ : BitVec 128}
+    (h₁ : b₁.toNat < intWidthModulus w) (h₂ : b₂.toNat < intWidthModulus w) :
+    evalBinOp .mulWithOverflow (.scalar ⟨w, false, b₁⟩) (.scalar ⟨w, false, b₂⟩) =
+      .ok (.tuple [.scalar ⟨w, false, BitVec.ofNat 128 (Nat.mod (b₁.toNat * b₂.toNat) (intWidthModulus w))⟩,
+        .bool (decide (intWidthModulus w ≤ b₁.toNat * b₂.toNat))]) := by
+  dsimp only [evalBinOp]; rw [ite_bool_false (b := BinOp.mulWithOverflow.isShift) rfl, ite_bool_false (same_scalar_guard_false w false),
+      decodeScalar_unsigned_of_lt h₁, decodeScalar_unsigned_of_lt h₂]; dsimp only [evalArithOp]
+  rw [ite_bool_false (b := (false && _)) rfl, ite_bool_false (b := (false && false && _)) rfl,
+      show Int.ofNat b₁.toNat * Int.ofNat b₂.toNat = Int.ofNat (b₁.toNat * b₂.toNat) from rfl]
+  refine (evalBinOp_withOverflow_body_unsigned w _).trans ?_; rw [bv128_truncate_ofNat_mod, unsigned_nat_overflow_decide]
+
+/-! ### Two's-Complement Residue Homomorphism for Signed Wrapping & Shifts -/
+
+private def intResidue (M : Nat) : Int → Nat
+  | .ofNat a => Nat.mod a M
+  | .negSucc m => M - (Nat.mod m M + 1)
+private theorem truncateBits_bvOfInt_toNat (w : IntWidth) (x : Int) :
+    (truncateBits w (bvOfInt 128 x)).toNat = intResidue (intWidthModulus w) x := by
+  cases x with | ofNat a => exact truncateBits_bvOfInt_ofNat_toNat w a | negSucc m => exact truncateBits_bvOfInt_negSucc_toNat w m
+private theorem intResidue_decodeScalar_signed {w : IntWidth} {b : BitVec 128} (hLt : b.toNat < intWidthModulus w) :
+    intResidue (intWidthModulus w) (decodeScalar ⟨w, true, b⟩) = b.toNat := by
+  cases Nat.lt_or_ge b.toNat (intWidthHalfModulus w) with
+  | inl hHalf => rw [decodeScalar_signed_of_lt_half hHalf]; exact nat_mod_eq_of_lt hLt
+  | inr hHalf =>
+    rw [decodeScalar_signed_of_ge_half hHalf hLt]; dsimp only [intResidue]
+    have hDiffPos := Nat.sub_pos_of_lt hLt
+    rw [nat_mod_eq_of_lt (Nat.lt_of_lt_of_le (Nat.sub_lt hDiffPos (Nat.zero_lt_succ 0)) (Nat.sub_le _ _)),
+        Nat.sub_add_cancel hDiffPos]; exact nat_sub_sub_self_local (Nat.le_of_lt hLt)
+private theorem nat_add_mod_right_eq (a b m : Nat) : Nat.mod (a + Nat.mod b m) m = Nat.mod (a + b) m := by
+  rw [Nat.add_comm a (Nat.mod b m), nat_add_mod_left_eq, Nat.add_comm b a]
+private theorem nat_mul_mod_left_eq (a b m : Nat) : Nat.mod (Nat.mod a m * b) m = Nat.mod (a * b) m := by
+  have h1 : a * b = Nat.mod a m * b + m * (Nat.div a m * b) := by
+    have hD := congrArg (fun z => z * b) (Nat.div_add_mod a m).symm
+    rw [Nat.add_mul, Nat.mul_assoc, Nat.add_comm] at hD; exact hD
+  rw [h1, nat_add_mul_mod_self_left]
+private theorem nat_mul_mod_right_eq (a b m : Nat) : Nat.mod (a * Nat.mod b m) m = Nat.mod (a * b) m := by
+  rw [Nat.mul_comm a (Nat.mod b m), nat_mul_mod_left_eq, Nat.mul_comm b a]
+private theorem intResidue_negSucc_eq_of_congr_zero {M m r : Nat}
+    (hM : 0 < M) (hr : r < M) (hCong : Nat.mod (r + (m + 1)) M = 0) : intResidue M (Int.negSucc m) = r := by
+  dsimp only [intResidue]
+  have hSum : Nat.mod (r + (Nat.mod m M + 1)) M = 0 := by
+    have hStep : Nat.mod (r + (Nat.mod m M + 1)) M = Nat.mod (Nat.mod m M + (r + 1)) M := by
+      rw [Nat.add_comm (Nat.mod m M) 1, ← Nat.add_assoc, Nat.add_comm r 1, Nat.add_comm (1 + r) (Nat.mod m M), Nat.add_comm 1 r]
+    rw [hStep, nat_add_mod_left_eq, Nat.add_comm m (r + 1), Nat.add_assoc r 1 m, Nat.add_comm 1 m]; exact hCong
+  have hRLe : Nat.mod m M + 1 ≤ M := Nat.succ_le_of_lt (nat_mod_lt m hM)
+  cases r with
+  | zero => rw [Nat.zero_add] at hSum; cases Nat.eq_or_lt_of_le hRLe with | inl hEq => rw [hEq, Nat.sub_self] | inr hLt => rw [nat_mod_eq_of_lt hLt] at hSum; nomatch hSum
+  | succ r' =>
+    have hGeM : M ≤ Nat.succ r' + (Nat.mod m M + 1) := by
+      cases Nat.lt_or_ge (Nat.succ r' + (Nat.mod m M + 1)) M with | inr hG => exact hG | inl hL => rw [nat_mod_eq_of_lt hL] at hSum; nomatch hSum
+    have hSubLt : Nat.succ r' + (Nat.mod m M + 1) - M < M := by
+      have h1 := Nat.sub_lt_sub_right hGeM (Nat.lt_of_lt_of_le (Nat.add_lt_add_right hr _) (Nat.add_le_add_left hRLe M)); rw [Nat.add_sub_cancel] at h1; exact h1
+    have hSub0 : Nat.succ r' + (Nat.mod m M + 1) - M = 0 := by
+      have hEq := congrArg (fun z => Nat.mod z M) (Nat.sub_add_cancel hGeM); rw [nat_add_mod_right, hSum, nat_mod_eq_of_lt hSubLt] at hEq; exact hEq
+    exact Nat.sub_eq_of_eq_add (Nat.le_antisymm (Nat.le_of_sub_eq_zero hSub0) hGeM).symm
+private theorem intResidue_add_neg_zero {M : Nat} (hM : 0 < M) (m : Nat) :
+    Nat.mod (intResidue M (Int.negSucc m) + (m + 1)) M = 0 := by
+  dsimp only [intResidue]; have hLe : Nat.mod m M + 1 ≤ M := Nat.succ_le_of_lt (nat_mod_lt m hM)
+  rw [← nat_add_mod_right_eq, show Nat.mod (m + 1) M = Nat.mod (Nat.mod m M + 1) M from (nat_add_mod_left_eq m 1 M).symm,
+      nat_add_mod_right_eq, Nat.sub_add_cancel hLe, nat_mod_self]
+private theorem intResidue_add_ofNat_negSucc {M : Nat} (hM : 0 < M) (a n : Nat) :
+    intResidue M (Int.subNatNat a (n + 1)) = Nat.mod (intResidue M (Int.ofNat a) + intResidue M (Int.negSucc n)) M := by
+  have hNeg := intResidue_add_neg_zero hM n
+  cases Nat.lt_or_ge a (n + 1) with
+  | inr hGe =>
+    rw [int_subNatNat_of_le a (n + 1) hGe]; dsimp only [intResidue]
+    have hEq1 : Nat.mod (a - (n + 1) + (n + 1)) M = Nat.mod a M := by rw [Nat.sub_add_cancel hGe]
+    have hEq2 : Nat.mod (Nat.mod a M + intResidue M (Int.negSucc n)) M = Nat.mod (a - (n + 1)) M := by
+      rw [← hEq1, nat_add_mod_left_eq, Nat.add_assoc, ← nat_add_mod_right_eq, Nat.add_comm (n + 1), hNeg, Nat.add_zero]
+    exact hEq2.symm
+  | inl hLt =>
+    rw [int_subNatNat_of_lt a (n + 1) hLt]; apply intResidue_negSucc_eq_of_congr_zero hM (nat_mod_lt _ hM)
+    have hAddSub : a + ((n + 1 - a - 1) + 1) = n + 1 := by rw [Nat.sub_add_cancel (Nat.sub_pos_of_lt hLt), Nat.add_sub_of_le (Nat.le_of_lt hLt)]
+    rw [nat_add_mod_left_eq, Nat.add_assoc, Nat.add_comm (intResidue M (Int.negSucc n)), ← Nat.add_assoc (intResidue M (Int.ofNat a)),
+        show intResidue M (Int.ofNat a) = Nat.mod a M from rfl, ← nat_add_mod_left_eq (Nat.mod a M + (n + 1 - a - 1 + 1)),
+        nat_add_mod_left_eq a, hAddSub, nat_add_mod_left_eq, Nat.add_comm]; exact hNeg
+private theorem intResidue_add {M : Nat} (hM : 0 < M) (x y : Int) :
+    intResidue M (x + y) = Nat.mod (intResidue M x + intResidue M y) M := by
+  cases x with
+  | ofNat a => cases y with
+    | ofNat b => change Nat.mod (a + b) M = Nat.mod (Nat.mod a M + Nat.mod b M) M; rw [nat_add_mod_left_eq, nat_add_mod_right_eq]
+    | negSucc n => exact intResidue_add_ofNat_negSucc hM a n
+  | negSucc m => cases y with
+    | ofNat b => rw [Nat.add_comm (intResidue M (Int.negSucc m))]; exact intResidue_add_ofNat_negSucc hM b m
+    | negSucc n =>
+      change intResidue M (Int.negSucc (m + n + 1)) = _; apply intResidue_negSucc_eq_of_congr_zero hM (nat_mod_lt _ hM); rw [nat_add_mod_left_eq]
+      have hmn : m + n + 1 + 1 = (m + 1) + (n + 1) := by
+        rw [Nat.add_assoc m n 1, Nat.add_comm n 1, ← Nat.add_assoc m 1 n, Nat.add_assoc (m + 1) n 1, Nat.add_comm n 1, Nat.add_comm 1 n]
+      have hRearr : intResidue M (Int.negSucc m) + intResidue M (Int.negSucc n) + (m + n + 1 + 1) =
+          (intResidue M (Int.negSucc m) + (m + 1)) + (intResidue M (Int.negSucc n) + (n + 1)) := by
+        rw [hmn, Nat.add_assoc (intResidue M (Int.negSucc m)), ← Nat.add_assoc (intResidue M (Int.negSucc n)) (m + 1) (n + 1),
+            Nat.add_comm (intResidue M (Int.negSucc n)) (m + 1), Nat.add_assoc (m + 1) (intResidue M (Int.negSucc n)) (n + 1),
+            ← Nat.add_assoc (intResidue M (Int.negSucc m)) (m + 1)]
+      rw [hRearr, ← nat_add_mod_left_eq, ← nat_add_mod_right_eq, intResidue_add_neg_zero hM m, intResidue_add_neg_zero hM n]; rfl
+private theorem intResidue_neg {M : Nat} (hM : 0 < M) (x : Int) :
+    intResidue M (Neg.neg x) = Nat.mod (M - intResidue M x) M := by
+  cases x with
+  | ofNat a => cases a with
+    | zero => change Nat.mod 0 M = Nat.mod (M - Nat.mod 0 M) M; rw [nat_zero_mod, Nat.sub_zero, nat_mod_self]
+    | succ a' =>
+      change M - (Nat.mod a' M + 1) = Nat.mod (M - Nat.mod (a' + 1) M) M
+      have hLe : Nat.mod a' M + 1 ≤ M := Nat.succ_le_of_lt (nat_mod_lt a' hM)
+      cases Nat.eq_or_lt_of_le hLe with
+      | inl hEq => rw [hEq, Nat.sub_self, show Nat.mod (a' + 1) M = 0 from by rw [← nat_add_mod_left_eq, hEq, nat_mod_self], Nat.sub_zero, nat_mod_self]
+      | inr hLt => rw [show Nat.mod (a' + 1) M = Nat.mod a' M + 1 from by rw [← nat_add_mod_left_eq, nat_mod_eq_of_lt hLt], nat_mod_eq_of_lt (Nat.sub_lt hM (Nat.zero_lt_succ _))]
+  | negSucc m =>
+    change Nat.mod (m + 1) M = Nat.mod (M - (M - (Nat.mod m M + 1))) M
+    have hLe : Nat.mod m M + 1 ≤ M := Nat.succ_le_of_lt (nat_mod_lt m hM)
+    rw [nat_sub_sub_self_local hLe, nat_add_mod_left_eq]
+private theorem intResidue_sub {M : Nat} (hM : 0 < M) (x y : Int) :
+    intResidue M (x - y) = Nat.mod (intResidue M x + (M - intResidue M y)) M := by
+  change intResidue M (x + Neg.neg y) = _; rw [intResidue_add hM x (Neg.neg y), intResidue_neg hM y, nat_add_mod_right_eq]
+private theorem intResidue_mul_ofNat_negSucc {M : Nat} (hM : 0 < M) (a n : Nat) :
+    intResidue M (Int.negOfNat (a * (n + 1))) = Nat.mod (intResidue M (Int.ofNat a) * intResidue M (Int.negSucc n)) M := by
+  cases a with
+  | zero => rw [Nat.zero_mul]; change Nat.mod 0 M = Nat.mod (Nat.mod 0 M * intResidue M (Int.negSucc n)) M; rw [nat_zero_mod, Nat.zero_mul, nat_zero_mod]
+  | succ a' =>
+    have hPos : 0 < (a' + 1) * (n + 1) := Nat.mul_pos (Nat.zero_lt_succ a') (Nat.zero_lt_succ n)
+    have hNegOf : Int.negOfNat ((a' + 1) * (n + 1)) = Int.negSucc ((a' + 1) * (n + 1) - 1) := by
+      cases hP : (a' + 1) * (n + 1) with | zero => rw [hP] at hPos; nomatch hPos | succ _ => rfl
+    rw [hNegOf]; apply intResidue_negSucc_eq_of_congr_zero hM (nat_mod_lt _ hM)
+    rw [Nat.sub_add_cancel hPos, nat_add_mod_left_eq, show intResidue M (Int.ofNat (a' + 1)) = Nat.mod (a' + 1) M from rfl,
+        ← nat_add_mod_left_eq (Nat.mod (a' + 1) M * intResidue M (Int.negSucc n)), nat_mul_mod_left_eq, nat_add_mod_left_eq,
+        ← Nat.mul_add, ← nat_mul_mod_right_eq, intResidue_add_neg_zero hM n, Nat.mul_zero, nat_zero_mod]
+private theorem intResidue_mul {M : Nat} (hM : 0 < M) (x y : Int) :
+    intResidue M (x * y) = Nat.mod (intResidue M x * intResidue M y) M := by
+  cases x with
+  | ofNat a => cases y with
+    | ofNat b => change Nat.mod (a * b) M = Nat.mod (Nat.mod a M * Nat.mod b M) M; rw [nat_mul_mod_left_eq, nat_mul_mod_right_eq]
+    | negSucc n => exact intResidue_mul_ofNat_negSucc hM a n
+  | negSucc m => cases y with
+    | ofNat b => change intResidue M (Int.negOfNat ((m + 1) * b)) = _; rw [Nat.mul_comm (m + 1) b, Nat.mul_comm (intResidue M (Int.negSucc m))]; exact intResidue_mul_ofNat_negSucc hM b m
+    | negSucc n =>
+      change Nat.mod ((m + 1) * (n + 1)) M = Nat.mod (intResidue M (Int.negSucc m) * intResidue M (Int.negSucc n)) M
+      have hEq1 : Nat.mod (intResidue M (Int.negSucc m) * intResidue M (Int.negSucc n) + (m + 1) * intResidue M (Int.negSucc n)) M = 0 := by
+        rw [← Nat.add_mul, ← nat_mul_mod_left_eq, intResidue_add_neg_zero hM m, Nat.zero_mul, nat_zero_mod]
+      have hEq2 : Nat.mod ((m + 1) * intResidue M (Int.negSucc n) + (m + 1) * (n + 1)) M = 0 := by
+        rw [← Nat.mul_add, ← nat_mul_mod_right_eq, intResidue_add_neg_zero hM n, Nat.mul_zero, nat_zero_mod]
+      have h1 : Nat.mod (intResidue M (Int.negSucc m) * intResidue M (Int.negSucc n) +
+          ((m + 1) * intResidue M (Int.negSucc n) + (m + 1) * (n + 1))) M = Nat.mod (intResidue M (Int.negSucc m) * intResidue M (Int.negSucc n)) M := by
+        rw [← nat_add_mod_right_eq, hEq2, Nat.add_zero]
+      have h2 : Nat.mod (intResidue M (Int.negSucc m) * intResidue M (Int.negSucc n) +
+          ((m + 1) * intResidue M (Int.negSucc n) + (m + 1) * (n + 1))) M = Nat.mod ((m + 1) * (n + 1)) M := by
+        rw [← Nat.add_assoc, ← nat_add_mod_left_eq, hEq1, Nat.zero_add]
+      exact h2.symm.trans h1
+private theorem nat_shiftLeft_eq_mul_pow : ∀ (a k : Nat), Nat.shiftLeft a k = a * Nat.pow 2 k
+  | a, 0 => (Nat.mul_one a).symm
+  | a, k + 1 => by
+    change Nat.shiftLeft (2 * a) k = a * Nat.pow 2 (k + 1)
+    have hPow : Nat.pow 2 (k + 1) = Nat.pow 2 k * 2 := Nat.pow_succ 2 k
+    rw [nat_shiftLeft_eq_mul_pow (2 * a) k, hPow, Nat.mul_comm 2 a, Nat.mul_assoc, Nat.mul_comm 2 (Nat.pow 2 k), ← Nat.mul_assoc]
+private theorem intResidue_intShiftLeft {M : Nat} (hM : 0 < M) (x : Int) (k : Nat) :
+    intResidue M (intShiftLeft x k) = Nat.mod (Nat.shiftLeft (intResidue M x) k) M := by
+  cases x with
+  | ofNat a => dsimp only [intShiftLeft, intResidue]; rw [nat_shiftLeft_eq_mul_pow, nat_shiftLeft_eq_mul_pow, nat_mul_mod_left_eq]
+  | negSucc m =>
+    dsimp only [intShiftLeft]; apply intResidue_negSucc_eq_of_congr_zero hM (nat_mod_lt _ hM)
+    have hPos : 0 < Nat.shiftLeft (m + 1) k := by rw [nat_shiftLeft_eq_mul_pow]; exact Nat.mul_pos (Nat.zero_lt_succ m) (Nat.pow_pos (Nat.zero_lt_succ 1))
+    rw [Nat.sub_add_cancel hPos, nat_add_mod_left_eq, nat_shiftLeft_eq_mul_pow, nat_shiftLeft_eq_mul_pow,
+        ← Nat.add_mul, ← nat_mul_mod_left_eq, intResidue_add_neg_zero hM m, Nat.zero_mul, nat_zero_mod]
+private theorem bv128_eq_of_mod_eq (w : IntWidth) (bv : BitVec 128) (n : Nat)
+    (h : bv.toNat = Nat.mod n (intWidthModulus w)) : bv = BitVec.ofNat 128 (Nat.mod n (intWidthModulus w)) := by
+  apply bitVec_eq_of_toNat_eq; rw [h]; change _ = Nat.mod _ (Nat.pow 2 128)
+  rw [nat_mod_eq_of_lt (Nat.lt_of_lt_of_le (nat_mod_lt n (intWidth_modulus_pos w)) (intWidthModulus_le_pow_128 w))]
+
+/-! ### Signed Wrapping Arithmetic & Comparison Closed Forms -/
+
+/-- Width-parametric signed wrapping `.add` closed form across all six widths.
+-/
+theorem evalBinOp_add_signed_eq (w : IntWidth) {b₁ b₂ : BitVec 128}
+    (h₁ : b₁.toNat < intWidthModulus w) (h₂ : b₂.toNat < intWidthModulus w) :
+    evalBinOp .add (.scalar ⟨w, true, b₁⟩) (.scalar ⟨w, true, b₂⟩) =
+      .ok (.scalar ⟨w, true, BitVec.ofNat 128 (Nat.mod (b₁.toNat + b₂.toNat) (intWidthModulus w))⟩) := by
+  rw [evalBinOp_add_eq]; apply congrArg Except.ok; apply congrArg (fun bv => Val.scalar ⟨w, true, bv⟩)
+  apply bv128_eq_of_mod_eq
+  rw [truncateBits_bvOfInt_toNat, intResidue_add (intWidth_modulus_pos w),
+      intResidue_decodeScalar_signed h₁, intResidue_decodeScalar_signed h₂]
+
+/-- Width-parametric signed wrapping `.sub` closed form across all six widths.
+-/
+theorem evalBinOp_sub_signed_eq (w : IntWidth) {b₁ b₂ : BitVec 128}
+    (h₁ : b₁.toNat < intWidthModulus w) (h₂ : b₂.toNat < intWidthModulus w) :
+    evalBinOp .sub (.scalar ⟨w, true, b₁⟩) (.scalar ⟨w, true, b₂⟩) =
+      .ok (.scalar ⟨w, true, BitVec.ofNat 128
+        (Nat.mod (b₁.toNat + (intWidthModulus w - b₂.toNat)) (intWidthModulus w))⟩) := by
+  rw [evalBinOp_sub_eq]; apply congrArg Except.ok; apply congrArg (fun bv => Val.scalar ⟨w, true, bv⟩)
+  apply bv128_eq_of_mod_eq
+  rw [truncateBits_bvOfInt_toNat, intResidue_sub (intWidth_modulus_pos w),
+      intResidue_decodeScalar_signed h₁, intResidue_decodeScalar_signed h₂]
+
+/-- Width-parametric signed wrapping `.mul` closed form across all six widths.
+-/
+theorem evalBinOp_mul_signed_eq (w : IntWidth) {b₁ b₂ : BitVec 128}
+    (h₁ : b₁.toNat < intWidthModulus w) (h₂ : b₂.toNat < intWidthModulus w) :
+    evalBinOp .mul (.scalar ⟨w, true, b₁⟩) (.scalar ⟨w, true, b₂⟩) =
+      .ok (.scalar ⟨w, true, BitVec.ofNat 128 (Nat.mod (b₁.toNat * b₂.toNat) (intWidthModulus w))⟩) := by
+  rw [evalBinOp_mul_eq]; apply congrArg Except.ok; apply congrArg (fun bv => Val.scalar ⟨w, true, bv⟩)
+  apply bv128_eq_of_mod_eq
+  rw [truncateBits_bvOfInt_toNat, intResidue_mul (intWidth_modulus_pos w),
+      intResidue_decodeScalar_signed h₁, intResidue_decodeScalar_signed h₂]
+
+private theorem nat_eq_sub_of_add_eq {a b c : Nat} (h : a + b = c) : a = c - b := by
+  rw [← h, Nat.add_sub_cancel]
+
+private theorem nat_mod_sub_of_ge_lt2 {M x : Nat} (hGe : M ≤ x) (hLt : x < M + M) :
+    Nat.mod x M = x - M := by
+  have hSubLt : x - M < M := nat_lt_of_add_lt_add_right (by rw [Nat.sub_add_cancel hGe]; exact hLt)
+  have hEq := congrArg (fun z => Nat.mod z M) (Nat.sub_add_cancel hGe).symm
+  rw [nat_add_mod_right, nat_mod_eq_of_lt hSubLt] at hEq; exact hEq
+
+private theorem signed_neg_mag_le_half {w : IntWidth} {x : Nat}
+    (hGe : intWidthHalfModulus w ≤ x) : intWidthModulus w - x ≤ intWidthHalfModulus w := by
+  have h1 := Nat.sub_le_sub_left hGe (intWidthHalfModulus w + intWidthHalfModulus w)
+  rw [Nat.add_sub_cancel] at h1; rw [intWidthModulus_eq_half_add_half w]; exact h1
+
+private theorem signed_neg_wrap_overflow_decide (w : IntWidth) {r : Nat}
+    (hRLt : r < intWidthModulus w) :
+    decide (intWidthHalfModulus w ≤ intWidthModulus w - r - 1) =
+      decide (r < intWidthHalfModulus w) := by
+  cases Nat.lt_or_ge r (intWidthHalfModulus w) with
+  | inl hR =>
+    have hGeH : intWidthHalfModulus w ≤ intWidthModulus w - r - 1 := by
+      have h1 : intWidthHalfModulus w + 1 + r ≤ intWidthModulus w := by
+        rw [intWidthModulus_eq_half_add_half w, Nat.add_assoc]; exact Nat.add_le_add_left (Nat.add_comm 1 r ▸ hR) _
+      have h2 := Nat.sub_le_sub_right (Nat.sub_le_sub_right h1 r) 1
+      rw [Nat.add_sub_cancel, Nat.add_sub_cancel] at h2; exact h2
+    rw [decide_eq_true hGeH, decide_eq_true hR]
+  | inr hR =>
+    have hLtH : intWidthModulus w - r - 1 < intWidthHalfModulus w :=
+      Nat.lt_of_lt_of_le (Nat.sub_lt (Nat.sub_pos_of_lt hRLt) (Nat.zero_lt_succ 0)) (signed_neg_mag_le_half hR)
+    rw [decide_eq_false (Nat.not_le_of_gt hLtH), decide_eq_false (Nat.not_lt_of_ge hR)]
+
+/-- Pure-`Nat` signed `.addWithOverflow` closed form across all six widths. -/
+theorem evalBinOp_addWithOverflow_signed_eq (w : IntWidth) {b₁ b₂ : BitVec 128}
+    (h₁ : b₁.toNat < intWidthModulus w) (h₂ : b₂.toNat < intWidthModulus w) :
+    evalBinOp .addWithOverflow (.scalar ⟨w, true, b₁⟩) (.scalar ⟨w, true, b₂⟩) =
+      .ok (.tuple [
+        .scalar ⟨w, true, BitVec.ofNat 128 (Nat.mod (b₁.toNat + b₂.toNat) (intWidthModulus w))⟩,
+        .bool ((decide (b₁.toNat < intWidthHalfModulus w) == decide (b₂.toNat < intWidthHalfModulus w)) &&
+          (decide (Nat.mod (b₁.toNat + b₂.toNat) (intWidthModulus w) < intWidthHalfModulus w) !=
+            decide (b₁.toNat < intWidthHalfModulus w)))
+      ]) := by
+  dsimp only [evalBinOp]; rw [ite_bool_false (b := BinOp.addWithOverflow.isShift) rfl,
+      ite_bool_false (same_scalar_guard_false w true)]
+  dsimp only [evalArithOp]; rw [ite_bool_false (b := (false && _)) rfl, ite_bool_false (b := (true && false && _)) rfl]
+  refine (evalBinOp_withOverflow_body_signed w _).trans ?_
+  have hVal : truncateBits w (bvOfInt 128 (decodeScalar ⟨w, true, b₁⟩ + decodeScalar ⟨w, true, b₂⟩)) =
+      BitVec.ofNat 128 (Nat.mod (b₁.toNat + b₂.toNat) (intWidthModulus w)) := by
+    apply bv128_eq_of_mod_eq
+    rw [truncateBits_bvOfInt_toNat, intResidue_add (intWidth_modulus_pos w),
+        intResidue_decodeScalar_signed h₁, intResidue_decodeScalar_signed h₂]
+  rw [hVal]; apply congrArg Except.ok; apply congrArg Val.tuple
+  apply congrArg (fun fl => [Val.scalar _, Val.bool fl])
+  cases Nat.lt_or_ge b₁.toNat (intWidthHalfModulus w) with
+  | inl h1 =>
+    cases Nat.lt_or_ge b₂.toNat (intWidthHalfModulus w) with
+    | inl h2 =>
+      have hSumLt : b₁.toNat + b₂.toNat < intWidthModulus w := by
+        rw [intWidthModulus_eq_half_add_half w]; exact Nat.add_lt_add h1 h2
+      rw [decodeScalar_signed_of_lt_half h1, decodeScalar_signed_of_lt_half h2,
+          decide_eq_true h1, decide_eq_true h2, nat_mod_eq_of_lt hSumLt,
+          signed_overflow_congr w (show Int.ofNat b₁.toNat + Int.ofNat b₂.toNat = Int.ofNat (b₁.toNat + b₂.toNat) from rfl),
+          signed_ofNat_overflow_decide]
+      cases Nat.lt_or_ge (b₁.toNat + b₂.toNat) (intWidthHalfModulus w) with
+      | inl hS => rw [decide_eq_false (Nat.not_le_of_gt hS), decide_eq_true hS]; rfl
+      | inr hS => rw [decide_eq_true hS, decide_eq_false (Nat.not_lt_of_ge hS)]; rfl
+    | inr h2 =>
+      rw [decodeScalar_signed_of_lt_half h1, decodeScalar_signed_of_ge_half h2 h₂,
+          decide_eq_true h1, decide_eq_false (Nat.not_lt_of_ge h2),
+          signed_overflow_congr w (by
+            change Int.subNatNat b₁.toNat (intWidthModulus w - b₂.toNat - 1 + 1) = Int.subNatNat b₁.toNat (intWidthModulus w - b₂.toNat)
+            rw [Nat.sub_add_cancel (Nat.sub_pos_of_lt h₂)])]
+      exact signed_subNatNat_in_range w h1 (signed_neg_mag_le_half h2)
+  | inr h1 =>
+    cases Nat.lt_or_ge b₂.toNat (intWidthHalfModulus w) with
+    | inl h2 =>
+      rw [decodeScalar_signed_of_ge_half h1 h₁, decodeScalar_signed_of_lt_half h2,
+          decide_eq_false (Nat.not_lt_of_ge h1), decide_eq_true h2,
+          signed_overflow_congr w (by
+            change Int.subNatNat b₂.toNat (intWidthModulus w - b₁.toNat - 1 + 1) = Int.subNatNat b₂.toNat (intWidthModulus w - b₁.toNat)
+            rw [Nat.sub_add_cancel (Nat.sub_pos_of_lt h₁)])]
+      exact signed_subNatNat_in_range w h2 (signed_neg_mag_le_half h1)
+    | inr h2 =>
+      have hGeM : intWidthModulus w ≤ b₁.toNat + b₂.toNat := by
+        rw [intWidthModulus_eq_half_add_half w]; exact Nat.add_le_add h1 h2
+      have hMod := nat_mod_sub_of_ge_lt2 hGeM (Nat.add_lt_add h₁ h₂)
+      have hP1 := Nat.sub_pos_of_lt h₁; have hP2 := Nat.sub_pos_of_lt h₂
+      have hIdx : (intWidthModulus w - b₁.toNat - 1) + (intWidthModulus w - b₂.toNat - 1) + 1 =
+          intWidthModulus w - (b₁.toNat + b₂.toNat - intWidthModulus w) - 1 := by
+        have hS1 : (intWidthModulus w - b₁.toNat) + (intWidthModulus w - b₂.toNat) =
+            intWidthModulus w - (b₁.toNat + b₂.toNat - intWidthModulus w) := by
+          have hA : (intWidthModulus w - b₁.toNat) + (intWidthModulus w - b₂.toNat) + (b₁.toNat + b₂.toNat) =
+              intWidthModulus w + intWidthModulus w := by
+            rw [Nat.add_assoc, ← Nat.add_assoc (intWidthModulus w - b₂.toNat) b₁.toNat b₂.toNat,
+                Nat.add_comm (intWidthModulus w - b₂.toNat) b₁.toNat, Nat.add_assoc b₁.toNat,
+                Nat.sub_add_cancel (Nat.le_of_lt h₂), ← Nat.add_assoc, Nat.sub_add_cancel (Nat.le_of_lt h₁)]
+          have hB := congrArg (fun z => z - intWidthModulus w) hA
+          rw [Nat.add_sub_cancel, Nat.add_sub_assoc hGeM] at hB
+          exact nat_eq_sub_of_add_eq hB
+        have hEq2 : (intWidthModulus w - b₁.toNat - 1) + (intWidthModulus w - b₂.toNat - 1) + 1 + 1 =
+            (intWidthModulus w - b₁.toNat) + (intWidthModulus w - b₂.toNat) := by
+          rw [Nat.add_assoc, Nat.add_comm 1 1, ← Nat.add_assoc _ 1 1, Nat.add_assoc _ (intWidthModulus w - b₂.toNat - 1) 1,
+              Nat.sub_add_cancel hP2, Nat.add_right_comm, Nat.sub_add_cancel hP1]
+        exact nat_eq_sub_of_add_eq (hEq2.trans hS1)
+      rw [decodeScalar_signed_of_ge_half h1 h₁, decodeScalar_signed_of_ge_half h2 h₂,
+          decide_eq_false (Nat.not_lt_of_ge h1), decide_eq_false (Nat.not_lt_of_ge h2), hMod,
+          signed_overflow_congr w (show Int.negSucc _ + Int.negSucc _ = Int.negSucc _ from congrArg Int.negSucc hIdx),
+          signed_negSucc_overflow_decide]
+      have hSubLtM : b₁.toNat + b₂.toNat - intWidthModulus w < intWidthModulus w :=
+        nat_lt_of_add_lt_add_right (by rw [Nat.sub_add_cancel hGeM]; exact Nat.add_lt_add h₁ h₂)
+      rw [signed_neg_wrap_overflow_decide w hSubLtM]
+      cases decide (b₁.toNat + b₂.toNat - intWidthModulus w < intWidthHalfModulus w) <;> rfl
+
+/-- Pure-`Nat` signed `.subWithOverflow` closed form across all six widths. -/
+theorem evalBinOp_subWithOverflow_signed_eq (w : IntWidth) {b₁ b₂ : BitVec 128}
+    (h₁ : b₁.toNat < intWidthModulus w) (h₂ : b₂.toNat < intWidthModulus w) :
+    evalBinOp .subWithOverflow (.scalar ⟨w, true, b₁⟩) (.scalar ⟨w, true, b₂⟩) =
+      .ok (.tuple [
+        .scalar ⟨w, true, BitVec.ofNat 128
+          (Nat.mod (b₁.toNat + (intWidthModulus w - b₂.toNat)) (intWidthModulus w))⟩,
+        .bool ((decide (b₁.toNat < intWidthHalfModulus w) != decide (b₂.toNat < intWidthHalfModulus w)) &&
+          (decide (Nat.mod (b₁.toNat + (intWidthModulus w - b₂.toNat)) (intWidthModulus w) < intWidthHalfModulus w) !=
+            decide (b₁.toNat < intWidthHalfModulus w)))
+      ]) := by
+  dsimp only [evalBinOp]; rw [ite_bool_false (b := BinOp.subWithOverflow.isShift) rfl,
+      ite_bool_false (same_scalar_guard_false w true)]
+  dsimp only [evalArithOp]; rw [ite_bool_false (b := (false && _)) rfl, ite_bool_false (b := (true && false && _)) rfl]
+  refine (evalBinOp_withOverflow_body_signed w _).trans ?_
+  have hVal : truncateBits w (bvOfInt 128 (decodeScalar ⟨w, true, b₁⟩ - decodeScalar ⟨w, true, b₂⟩)) =
+      BitVec.ofNat 128 (Nat.mod (b₁.toNat + (intWidthModulus w - b₂.toNat)) (intWidthModulus w)) := by
+    apply bv128_eq_of_mod_eq
+    rw [truncateBits_bvOfInt_toNat, intResidue_sub (intWidth_modulus_pos w),
+        intResidue_decodeScalar_signed h₁, intResidue_decodeScalar_signed h₂]
+  rw [hVal]; apply congrArg Except.ok; apply congrArg Val.tuple
+  apply congrArg (fun fl => [Val.scalar _, Val.bool fl])
+  cases Nat.lt_or_ge b₁.toNat (intWidthHalfModulus w) with
+  | inl h1 =>
+    cases Nat.lt_or_ge b₂.toNat (intWidthHalfModulus w) with
+    | inl h2 =>
+      rw [decodeScalar_signed_of_lt_half h1, decodeScalar_signed_of_lt_half h2,
+          decide_eq_true h1, decide_eq_true h2,
+          signed_overflow_congr w (show Int.ofNat b₁.toNat - Int.ofNat b₂.toNat = Int.subNatNat b₁.toNat b₂.toNat from by
+            cases b₂.toNat with
+            | zero => rw [int_ofNat_sub_of_le (Nat.zero_le _)]; exact (int_subNatNat_of_le _ 0 (Nat.zero_le _)).symm
+            | succ _ => rfl)]
+      exact signed_subNatNat_in_range w h1 (Nat.le_of_lt h2)
+    | inr h2 =>
+      have hSumLt : b₁.toNat + (intWidthModulus w - b₂.toNat) < intWidthModulus w :=
+        Nat.lt_of_lt_of_le (Nat.add_lt_add_right h1 _)
+          (Nat.le_trans (Nat.add_le_add_left (signed_neg_mag_le_half h2) _)
+            (Nat.le_of_eq (intWidthModulus_eq_half_add_half w).symm))
+      rw [decodeScalar_signed_of_lt_half h1, decodeScalar_signed_of_ge_half h2 h₂,
+          decide_eq_true h1, decide_eq_false (Nat.not_lt_of_ge h2), nat_mod_eq_of_lt hSumLt,
+          signed_overflow_congr w (by
+            change Int.ofNat (b₁.toNat + (intWidthModulus w - b₂.toNat - 1 + 1)) = Int.ofNat (b₁.toNat + (intWidthModulus w - b₂.toNat))
+            rw [Nat.sub_add_cancel (Nat.sub_pos_of_lt h₂)]),
+          signed_ofNat_overflow_decide]
+      cases Nat.lt_or_ge (b₁.toNat + (intWidthModulus w - b₂.toNat)) (intWidthHalfModulus w) with
+      | inl hS => rw [decide_eq_false (Nat.not_le_of_gt hS), decide_eq_true hS]; rfl
+      | inr hS => rw [decide_eq_true hS, decide_eq_false (Nat.not_lt_of_ge hS)]; rfl
+  | inr h1 =>
+    cases Nat.lt_or_ge b₂.toNat (intWidthHalfModulus w) with
+    | inr h2 =>
+      rw [decodeScalar_signed_of_ge_half h1 h₁, decodeScalar_signed_of_ge_half h2 h₂,
+          decide_eq_false (Nat.not_lt_of_ge h1), decide_eq_false (Nat.not_lt_of_ge h2),
+          signed_overflow_congr w (by
+            change Int.subNatNat (intWidthModulus w - b₂.toNat - 1 + 1) (intWidthModulus w - b₁.toNat - 1 + 1) =
+              Int.subNatNat (intWidthModulus w - b₂.toNat) (intWidthModulus w - b₁.toNat)
+            rw [Nat.sub_add_cancel (Nat.sub_pos_of_lt h₂), Nat.sub_add_cancel (Nat.sub_pos_of_lt h₁)])]
+      have hM1 := signed_neg_mag_le_half h1; have hM2 := signed_neg_mag_le_half h2
+      cases Nat.lt_or_ge (intWidthModulus w - b₂.toNat) (intWidthModulus w - b₁.toNat) with
+      | inr hGe =>
+        rw [int_subNatNat_of_le _ _ hGe, signed_ofNat_overflow_decide]
+        exact decide_eq_false (Nat.not_le_of_gt (Nat.lt_of_lt_of_le (Nat.sub_lt (Nat.sub_pos_of_lt h₂) (Nat.sub_pos_of_lt h₁)) hM2))
+      | inl hLt =>
+        rw [int_subNatNat_of_lt _ _ hLt, signed_negSucc_overflow_decide]
+        exact decide_eq_false (Nat.not_le_of_gt (Nat.lt_of_lt_of_le (Nat.sub_lt (Nat.sub_pos_of_lt hLt) (Nat.zero_lt_succ 0)) (Nat.le_trans (Nat.sub_le _ _) hM1)))
+    | inl h2 =>
+      have hB2LtB1 : b₂.toNat < b₁.toNat := Nat.lt_of_lt_of_le h2 h1
+      have hMod : Nat.mod (b₁.toNat + (intWidthModulus w - b₂.toNat)) (intWidthModulus w) = b₁.toNat - b₂.toNat := by
+        have hSum : b₁.toNat + (intWidthModulus w - b₂.toNat) = (b₁.toNat - b₂.toNat) + intWidthModulus w := by
+          apply Nat.add_right_cancel (m := b₂.toNat)
+          rw [Nat.add_assoc b₁.toNat, Nat.sub_add_cancel (Nat.le_of_lt h₂),
+              Nat.add_right_comm (b₁.toNat - b₂.toNat), Nat.sub_add_cancel (Nat.le_of_lt hB2LtB1)]
+        rw [hSum, nat_add_mod_right, nat_mod_eq_of_lt (Nat.lt_of_le_of_lt (Nat.sub_le _ _) h₁)]
+      have hSubEq : Int.negSucc (intWidthModulus w - b₁.toNat - 1) - Int.ofNat b₂.toNat =
+          Int.negSucc (intWidthModulus w - (b₁.toNat - b₂.toNat) - 1) := by
+        cases hB2 : b₂.toNat with
+        | zero => rw [Nat.sub_zero]; rfl
+        | succ k =>
+          change Int.negSucc ((intWidthModulus w - b₁.toNat - 1) + k + 1) =
+            Int.negSucc (intWidthModulus w - (b₁.toNat - (k + 1)) - 1)
+          apply congrArg Int.negSucc
+          have hS : (intWidthModulus w - b₁.toNat) + (k + 1) = intWidthModulus w - (b₁.toNat - (k + 1)) := by
+            have hA : (intWidthModulus w - b₁.toNat) + (k + 1) + (b₁.toNat - (k + 1)) = intWidthModulus w := by
+              rw [Nat.add_assoc, Nat.add_comm (k + 1), Nat.sub_add_cancel (Nat.le_of_lt (hB2 ▸ hB2LtB1)),
+                  Nat.sub_add_cancel (Nat.le_of_lt h₁)]
+            exact nat_eq_sub_of_add_eq hA
+          have hS2 : (intWidthModulus w - b₁.toNat - 1) + k + 1 + 1 = (intWidthModulus w - b₁.toNat) + (k + 1) := by
+            rw [Nat.add_assoc _ k 1, Nat.add_right_comm _ (k + 1) 1, Nat.sub_add_cancel (Nat.sub_pos_of_lt h₁)]
+          exact nat_eq_sub_of_add_eq (hS2.trans hS)
+      rw [decodeScalar_signed_of_ge_half h1 h₁, decodeScalar_signed_of_lt_half h2,
+          decide_eq_false (Nat.not_lt_of_ge h1), decide_eq_true h2, hMod,
+          signed_overflow_congr w hSubEq, signed_negSucc_overflow_decide,
+          signed_neg_wrap_overflow_decide w (Nat.lt_of_le_of_lt (Nat.sub_le _ _) h₁)]
+      cases decide (b₁.toNat - b₂.toNat < intWidthHalfModulus w) <;> rfl
+
+/-- Pure-`Nat` signed `.mulWithOverflow` closed form across all six widths. -/
+theorem evalBinOp_mulWithOverflow_signed_eq (w : IntWidth) {b₁ b₂ : BitVec 128}
+    (h₁ : b₁.toNat < intWidthModulus w) (h₂ : b₂.toNat < intWidthModulus w) :
+    evalBinOp .mulWithOverflow (.scalar ⟨w, true, b₁⟩) (.scalar ⟨w, true, b₂⟩) =
+      .ok (.tuple [
+        .scalar ⟨w, true, BitVec.ofNat 128 (Nat.mod (b₁.toNat * b₂.toNat) (intWidthModulus w))⟩,
+        .bool (
+          let mag₁ := if b₁.toNat < intWidthHalfModulus w then b₁.toNat else intWidthModulus w - b₁.toNat
+          let mag₂ := if b₂.toNat < intWidthHalfModulus w then b₂.toNat else intWidthModulus w - b₂.toNat
+          if decide (b₁.toNat < intWidthHalfModulus w) == decide (b₂.toNat < intWidthHalfModulus w)
+          then decide (intWidthHalfModulus w ≤ mag₁ * mag₂)
+          else decide (intWidthHalfModulus w < mag₁ * mag₂))
+      ]) := by
+  dsimp only [evalBinOp]; rw [ite_bool_false (b := BinOp.mulWithOverflow.isShift) rfl,
+      ite_bool_false (same_scalar_guard_false w true)]
+  dsimp only [evalArithOp]; rw [ite_bool_false (b := (false && _)) rfl, ite_bool_false (b := (true && false && _)) rfl]
+  refine (evalBinOp_withOverflow_body_signed w _).trans ?_
+  have hVal : truncateBits w (bvOfInt 128 (decodeScalar ⟨w, true, b₁⟩ * decodeScalar ⟨w, true, b₂⟩)) =
+      BitVec.ofNat 128 (Nat.mod (b₁.toNat * b₂.toNat) (intWidthModulus w)) := by
+    apply bv128_eq_of_mod_eq
+    rw [truncateBits_bvOfInt_toNat, intResidue_mul (intWidth_modulus_pos w),
+        intResidue_decodeScalar_signed h₁, intResidue_decodeScalar_signed h₂]
+  rw [hVal]; apply congrArg Except.ok; apply congrArg Val.tuple
+  apply congrArg (fun fl => [Val.scalar _, Val.bool fl])
+  cases Nat.lt_or_ge b₁.toNat (intWidthHalfModulus w) with
+  | inl h1 =>
+    cases Nat.lt_or_ge b₂.toNat (intWidthHalfModulus w) with
+    | inl h2 =>
+      rw [decodeScalar_signed_of_lt_half h1, decodeScalar_signed_of_lt_half h2,
+          ite_prop_true h1, ite_prop_true h2, decide_eq_true h1, decide_eq_true h2]
+      exact signed_ofNat_overflow_decide w (b₁.toNat * b₂.toNat)
+    | inr h2 =>
+      rw [decodeScalar_signed_of_lt_half h1, decodeScalar_signed_of_ge_half h2 h₂,
+          ite_prop_true h1, ite_prop_false (Nat.not_lt_of_ge h2),
+          decide_eq_true h1, decide_eq_false (Nat.not_lt_of_ge h2),
+          signed_overflow_congr w (by
+            change Int.negOfNat (b₁.toNat * (intWidthModulus w - b₂.toNat - 1 + 1)) =
+              Int.negOfNat (b₁.toNat * (intWidthModulus w - b₂.toNat))
+            rw [Nat.sub_add_cancel (Nat.sub_pos_of_lt h₂)])]
+      exact signed_negOfNat_overflow_decide w _
+  | inr h1 =>
+    cases Nat.lt_or_ge b₂.toNat (intWidthHalfModulus w) with
+    | inl h2 =>
+      rw [decodeScalar_signed_of_ge_half h1 h₁, decodeScalar_signed_of_lt_half h2,
+          ite_prop_false (Nat.not_lt_of_ge h1), ite_prop_true h2,
+          decide_eq_false (Nat.not_lt_of_ge h1), decide_eq_true h2,
+          signed_overflow_congr w (by
+            change Int.negOfNat ((intWidthModulus w - b₁.toNat - 1 + 1) * b₂.toNat) =
+              Int.negOfNat ((intWidthModulus w - b₁.toNat) * b₂.toNat)
+            rw [Nat.sub_add_cancel (Nat.sub_pos_of_lt h₁)])]
+      exact signed_negOfNat_overflow_decide w _
+    | inr h2 =>
+      rw [decodeScalar_signed_of_ge_half h1 h₁, decodeScalar_signed_of_ge_half h2 h₂,
+          ite_prop_false (Nat.not_lt_of_ge h1), ite_prop_false (Nat.not_lt_of_ge h2),
+          decide_eq_false (Nat.not_lt_of_ge h1), decide_eq_false (Nat.not_lt_of_ge h2),
+          signed_overflow_congr w (by
+            change Int.ofNat ((intWidthModulus w - b₁.toNat - 1 + 1) * (intWidthModulus w - b₂.toNat - 1 + 1)) =
+              Int.ofNat ((intWidthModulus w - b₁.toNat) * (intWidthModulus w - b₂.toNat))
+            rw [Nat.sub_add_cancel (Nat.sub_pos_of_lt h₁), Nat.sub_add_cancel (Nat.sub_pos_of_lt h₂)])]
+      exact signed_ofNat_overflow_decide w _
+
+private theorem signed_bias_of_lt_half {w : IntWidth} {x : Nat} (h : x < intWidthHalfModulus w) :
+    Nat.mod (x + intWidthHalfModulus w) (intWidthModulus w) = x + intWidthHalfModulus w :=
+  nat_mod_eq_of_lt (by rw [intWidthModulus_eq_half_add_half w]; exact Nat.add_lt_add_right h _)
+private theorem signed_bias_lt_half_of_ge {w : IntWidth} {x : Nat} (hGe : intWidthHalfModulus w ≤ x) (hLt : x < intWidthModulus w) :
+    x - intWidthHalfModulus w < intWidthHalfModulus w :=
+  nat_lt_of_add_lt_add_right (by rw [Nat.sub_add_cancel hGe, ← intWidthModulus_eq_half_add_half w]; exact hLt)
+private theorem signed_bias_of_ge_half {w : IntWidth} {x : Nat} (hGe : intWidthHalfModulus w ≤ x) (hLt : x < intWidthModulus w) :
+    Nat.mod (x + intWidthHalfModulus w) (intWidthModulus w) = x - intWidthHalfModulus w := by
+  have hSum : x + intWidthHalfModulus w = (x - intWidthHalfModulus w) + intWidthModulus w := by
+    rw [intWidthModulus_eq_half_add_half w, ← Nat.add_assoc, Nat.sub_add_cancel hGe]
+  rw [hSum, nat_add_mod_right, nat_mod_eq_of_lt (Nat.lt_trans (signed_bias_lt_half_of_ge hGe hLt) (intWidthHalfModulus_lt_modulus w))]
+
+/-- Order-preserving two's-complement `<` characterization: adding the sign
+bit `intWidthHalfModulus w` modulo `intWidthModulus w` maps signed order onto
+ordinary `Nat` `<`. -/
+theorem decodeScalar_signed_lt_iff {w : IntWidth} {b₁ b₂ : BitVec 128}
+    (h₁ : b₁.toNat < intWidthModulus w) (h₂ : b₂.toNat < intWidthModulus w) :
+    (decodeScalar ⟨w, true, b₁⟩ < decodeScalar ⟨w, true, b₂⟩) ↔
+      Nat.mod (b₁.toNat + intWidthHalfModulus w) (intWidthModulus w) <
+        Nat.mod (b₂.toNat + intWidthHalfModulus w) (intWidthModulus w) := by
+  cases Nat.lt_or_ge b₁.toNat (intWidthHalfModulus w) with
+  | inl h1 => cases Nat.lt_or_ge b₂.toNat (intWidthHalfModulus w) with
+    | inl h2 =>
+      rw [decodeScalar_signed_of_lt_half h1, decodeScalar_signed_of_lt_half h2, signed_bias_of_lt_half h1, signed_bias_of_lt_half h2, int_ofNat_lt_iff]
+      exact ⟨fun h => Nat.add_lt_add_right h _, nat_lt_of_add_lt_add_right⟩
+    | inr h2 =>
+      rw [decodeScalar_signed_of_lt_half h1, decodeScalar_signed_of_ge_half h2 h₂, signed_bias_of_lt_half h1, signed_bias_of_ge_half h2 h₂]
+      exact ⟨fun h => False.elim (int_not_ofNat_lt_negSucc _ _ h), fun h => False.elim (Nat.not_lt_of_ge (Nat.le_add_left _ _) (Nat.lt_trans h (signed_bias_lt_half_of_ge h2 h₂)))⟩
+  | inr h1 => cases Nat.lt_or_ge b₂.toNat (intWidthHalfModulus w) with
+    | inl h2 =>
+      rw [decodeScalar_signed_of_ge_half h1 h₁, decodeScalar_signed_of_lt_half h2, signed_bias_of_ge_half h1 h₁, signed_bias_of_lt_half h2]
+      exact ⟨fun _ => Nat.lt_of_lt_of_le (signed_bias_lt_half_of_ge h1 h₁) (Nat.le_add_left _ _), fun _ => int_negSucc_lt_ofNat _ _⟩
+    | inr h2 =>
+      rw [decodeScalar_signed_of_ge_half h1 h₁, decodeScalar_signed_of_ge_half h2 h₂, signed_bias_of_ge_half h1 h₁, signed_bias_of_ge_half h2 h₂, int_negSucc_lt_negSucc_iff]
+      have hP1 := Nat.sub_pos_of_lt h₁; have hP2 := Nat.sub_pos_of_lt h₂
+      refine ⟨fun h => ?_, fun h => ?_⟩
+      · have hSubLt : intWidthModulus w - b₂.toNat < intWidthModulus w - b₁.toNat := by rw [← Nat.sub_add_cancel hP2, ← Nat.sub_add_cancel hP1]; exact Nat.succ_lt_succ h
+        have hLtB : b₁.toNat < b₂.toNat := by cases Nat.lt_or_ge b₁.toNat b₂.toNat with | inl hL => exact hL | inr hG => exact False.elim (Nat.not_le_of_gt hSubLt (Nat.sub_le_sub_left hG _))
+        exact nat_lt_of_add_lt_add_right (by rw [Nat.sub_add_cancel h1, Nat.sub_add_cancel h2]; exact hLtB)
+      · have hLtB : b₁.toNat < b₂.toNat := by rw [← Nat.sub_add_cancel h1, ← Nat.sub_add_cancel h2]; exact Nat.add_lt_add_right h _
+        have hSubLt : intWidthModulus w - b₂.toNat < intWidthModulus w - b₁.toNat := by
+          cases Nat.lt_or_ge (intWidthModulus w - b₂.toNat) (intWidthModulus w - b₁.toNat) with
+          | inl hL => exact hL
+          | inr hG =>
+            have hGt := Nat.lt_of_le_of_lt (Nat.add_le_add_right hG b₁.toNat) (Nat.add_lt_add_left hLtB (intWidthModulus w - b₂.toNat))
+            rw [Nat.sub_add_cancel (Nat.le_of_lt h₁), Nat.sub_add_cancel (Nat.le_of_lt h₂)] at hGt; exact False.elim (Nat.lt_irrefl _ hGt)
+        rw [← Nat.sub_add_cancel hP2, ← Nat.sub_add_cancel hP1] at hSubLt; exact Nat.lt_of_succ_lt_succ hSubLt
+private theorem int_le_iff_not_gt (a b : Int) : (a ≤ b) ↔ ¬ (b < a) := by
+  cases a with
+  | ofNat x => cases b with
+    | ofNat y => rw [int_ofNat_le_iff, int_ofNat_lt_iff]; exact ⟨Nat.not_lt_of_ge, fun h => by cases Nat.lt_or_ge y x with | inl hL => exact False.elim (h hL) | inr hG => exact hG⟩
+    | negSucc y => exact ⟨fun h => False.elim (int_not_ofNat_le_negSucc x y h), fun h => False.elim (h (int_negSucc_lt_ofNat y x))⟩
+  | negSucc x => cases b with
+    | ofNat y => exact ⟨fun _ => int_not_ofNat_lt_negSucc y x, fun _ => int_negSucc_le_ofNat x y⟩
+    | negSucc y => rw [int_negSucc_le_negSucc_iff, int_negSucc_lt_negSucc_iff]; exact ⟨Nat.not_lt_of_ge, fun h => by cases Nat.lt_or_ge x y with | inl hL => exact False.elim (h hL) | inr hG => exact hG⟩
+
+/-- Order-preserving two's-complement `≤` characterization on `Nat`. -/
+theorem decodeScalar_signed_le_iff {w : IntWidth} {b₁ b₂ : BitVec 128}
+    (h₁ : b₁.toNat < intWidthModulus w) (h₂ : b₂.toNat < intWidthModulus w) :
+    (decodeScalar ⟨w, true, b₁⟩ ≤ decodeScalar ⟨w, true, b₂⟩) ↔
+      Nat.mod (b₁.toNat + intWidthHalfModulus w) (intWidthModulus w) ≤
+        Nat.mod (b₂.toNat + intWidthHalfModulus w) (intWidthModulus w) := by
+  rw [int_le_iff_not_gt, decodeScalar_signed_lt_iff h₂ h₁]
+  exact ⟨fun h => by cases Nat.lt_or_ge (Nat.mod (b₂.toNat + intWidthHalfModulus w) (intWidthModulus w)) (Nat.mod (b₁.toNat + intWidthHalfModulus w) (intWidthModulus w)) with | inl hL => exact False.elim (h hL) | inr hG => exact hG, Nat.not_lt_of_ge⟩
+
+/-- Width-parametric signed `.lt` closed form across all six widths. -/
+theorem evalBinOp_lt_signed_eq (w : IntWidth) {b₁ b₂ : BitVec 128}
+    (h₁ : b₁.toNat < intWidthModulus w) (h₂ : b₂.toNat < intWidthModulus w) :
+    evalBinOp .lt (.scalar ⟨w, true, b₁⟩) (.scalar ⟨w, true, b₂⟩) =
+      .ok (.bool (decide (Nat.mod (b₁.toNat + intWidthHalfModulus w) (intWidthModulus w) <
+        Nat.mod (b₂.toNat + intWidthHalfModulus w) (intWidthModulus w)))) := by
+  rw [(evalBinOp_cmp_eq w true b₁ b₂).2.2.1, decide_eq_of_iff (decodeScalar_signed_lt_iff h₁ h₂)]
+
+/-- Width-parametric signed `.le` closed form across all six widths. -/
+theorem evalBinOp_le_signed_eq (w : IntWidth) {b₁ b₂ : BitVec 128}
+    (h₁ : b₁.toNat < intWidthModulus w) (h₂ : b₂.toNat < intWidthModulus w) :
+    evalBinOp .le (.scalar ⟨w, true, b₁⟩) (.scalar ⟨w, true, b₂⟩) =
+      .ok (.bool (decide (Nat.mod (b₁.toNat + intWidthHalfModulus w) (intWidthModulus w) ≤
+        Nat.mod (b₂.toNat + intWidthHalfModulus w) (intWidthModulus w)))) := by
+  rw [(evalBinOp_cmp_eq w true b₁ b₂).2.2.2.1, decide_eq_of_iff (decodeScalar_signed_le_iff h₁ h₂)]
+
+/-- Signed `.lt` closed form when both operands are non-negative. -/
+theorem evalBinOp_lt_signed_of_lt_half (w : IntWidth) {b₁ b₂ : BitVec 128}
+    (h₁ : b₁.toNat < intWidthHalfModulus w) (h₂ : b₂.toNat < intWidthHalfModulus w) :
+    evalBinOp .lt (.scalar ⟨w, true, b₁⟩) (.scalar ⟨w, true, b₂⟩) = .ok (.bool (decide (b₁.toNat < b₂.toNat))) := by
+  rw [(evalBinOp_cmp_eq w true b₁ b₂).2.2.1, decodeScalar_signed_of_lt_half h₁, decodeScalar_signed_of_lt_half h₂, decide_eq_of_iff (int_ofNat_lt_iff _ _)]
+
+/-- Signed `.le` closed form when both operands are non-negative. -/
+theorem evalBinOp_le_signed_of_lt_half (w : IntWidth) {b₁ b₂ : BitVec 128}
+    (h₁ : b₁.toNat < intWidthHalfModulus w) (h₂ : b₂.toNat < intWidthHalfModulus w) :
+    evalBinOp .le (.scalar ⟨w, true, b₁⟩) (.scalar ⟨w, true, b₂⟩) = .ok (.bool (decide (b₁.toNat ≤ b₂.toNat))) := by
+  rw [(evalBinOp_cmp_eq w true b₁ b₂).2.2.2.1, decodeScalar_signed_of_lt_half h₁, decodeScalar_signed_of_lt_half h₂, decide_eq_of_iff (int_ofNat_le_iff _ _)]
+
+/-! ### Signed Wrapping Shifts & UB-Guarded `*Unchecked` Shifts -/
+
+/-- Width-parametric signed wrapping `.shl` closed form for any shift-amount
+operand that decodes to `Int.ofNat b₂.toNat`. -/
+theorem evalBinOp_shl_signed_of_decode_eq (w rw_ : IntWidth) (rs : Bool)
+    {b₁ b₂ : BitVec 128} (h₁ : b₁.toNat < intWidthModulus w)
+    (h₂ : decodeScalar ⟨rw_, rs, b₂⟩ = Int.ofNat b₂.toNat) :
+    evalBinOp .shl (.scalar ⟨w, true, b₁⟩) (.scalar ⟨rw_, rs, b₂⟩) =
+      .ok (.scalar ⟨w, true, BitVec.ofNat 128
+        (Nat.mod (Nat.shiftLeft b₁.toNat (Nat.mod b₂.toNat w.bitWidth)) (intWidthModulus w))⟩) := by
+  rw [evalBinOp_shl_eq, h₂, intEmod_ofNat]; apply congrArg Except.ok
+  apply congrArg (fun bv => Val.scalar ⟨w, true, bv⟩); apply bv128_eq_of_mod_eq
+  dsimp only [Int.toNat]
+  rw [truncateBits_bvOfInt_toNat, intResidue_intShiftLeft (intWidth_modulus_pos w),
+      intResidue_decodeScalar_signed h₁]
+
+/-- Width-parametric signed wrapping `.shl` closed form with unsigned RHS. -/
+theorem evalBinOp_shl_signed_eq (w rw_ : IntWidth) {b₁ b₂ : BitVec 128}
+    (h₁ : b₁.toNat < intWidthModulus w) (h₂ : b₂.toNat < intWidthModulus rw_) :
+    evalBinOp .shl (.scalar ⟨w, true, b₁⟩) (.scalar ⟨rw_, false, b₂⟩) =
+      .ok (.scalar ⟨w, true, BitVec.ofNat 128
+        (Nat.mod (Nat.shiftLeft b₁.toNat (Nat.mod b₂.toNat w.bitWidth)) (intWidthModulus w))⟩) :=
+  evalBinOp_shl_signed_of_decode_eq w rw_ false h₁ (decodeScalar_unsigned_of_lt h₂)
+
+/-- Signed arithmetic `.shr` closed form on non-negative LHS (`b₁ < 2^(w-1)`).
+-/
+theorem evalBinOp_shr_signed_of_lt_half (w rw_ : IntWidth) (rs : Bool)
+    {b₁ b₂ : BitVec 128} (h₁ : b₁.toNat < intWidthHalfModulus w)
+    (h₂ : decodeScalar ⟨rw_, rs, b₂⟩ = Int.ofNat b₂.toNat) :
+    evalBinOp .shr (.scalar ⟨w, true, b₁⟩) (.scalar ⟨rw_, rs, b₂⟩) =
+      .ok (.scalar ⟨w, true,
+        BitVec.ofNat 128 (Nat.shiftRight b₁.toNat (Nat.mod b₂.toNat w.bitWidth))⟩) := by
+  rw [evalBinOp_shr_eq, decodeScalar_signed_of_lt_half h₁, h₂, intEmod_ofNat]
+  apply congrArg Except.ok; apply congrArg (fun bv => Val.scalar ⟨w, true, bv⟩)
+  apply bitVec_eq_of_toNat_eq; dsimp only [Int.toNat, intShiftRight]
+  have hLt : Nat.shiftRight b₁.toNat (Nat.mod b₂.toNat w.bitWidth) < intWidthModulus w :=
+    Nat.lt_of_le_of_lt (Nat.shiftRight_le _ _) (Nat.lt_trans h₁ (intWidthHalfModulus_lt_modulus w))
+  rw [truncateBits_bvOfInt_ofNat_toNat, nat_mod_eq_of_lt hLt]
+  change _ = Nat.mod _ (Nat.pow 2 128)
+  rw [nat_mod_eq_of_lt (Nat.lt_of_lt_of_le hLt (intWidthModulus_le_pow_128 w))]
+
+/-- Signed arithmetic `.shr` closed form on negative LHS (`2^(w-1) ≤ b₁ < 2^w`),
+sign-extending with leading `1` bits. -/
+theorem evalBinOp_shr_signed_of_ge_half (w rw_ : IntWidth) (rs : Bool)
+    {b₁ b₂ : BitVec 128} (hGe : intWidthHalfModulus w ≤ b₁.toNat)
+    (hLt : b₁.toNat < intWidthModulus w)
+    (h₂ : decodeScalar ⟨rw_, rs, b₂⟩ = Int.ofNat b₂.toNat) :
+    evalBinOp .shr (.scalar ⟨w, true, b₁⟩) (.scalar ⟨rw_, rs, b₂⟩) =
+      .ok (.scalar ⟨w, true, BitVec.ofNat 128 (intWidthModulus w -
+        (Nat.shiftRight (intWidthModulus w - b₁.toNat - 1)
+          (Nat.mod b₂.toNat w.bitWidth) + 1))⟩) := by
+  rw [evalBinOp_shr_eq, decodeScalar_signed_of_ge_half hGe hLt, h₂, intEmod_ofNat]
+  apply congrArg Except.ok; apply congrArg (fun bv => Val.scalar ⟨w, true, bv⟩)
+  apply bitVec_eq_of_toNat_eq; dsimp only [Int.toNat, intShiftRight]
+  have hMagLt : Nat.shiftRight (intWidthModulus w - b₁.toNat - 1)
+      (Nat.mod b₂.toNat w.bitWidth) < intWidthModulus w :=
+    Nat.lt_of_le_of_lt (Nat.shiftRight_le _ _)
+      (Nat.lt_of_lt_of_le (Nat.sub_lt (Nat.sub_pos_of_lt hLt) (Nat.zero_lt_succ 0))
+        (Nat.sub_le (intWidthModulus w) b₁.toNat))
+  rw [truncateBits_bvOfInt_negSucc_toNat, nat_mod_eq_of_lt hMagLt]
+  change _ = Nat.mod _ (Nat.pow 2 128)
+  exact (nat_mod_eq_of_lt (Nat.lt_of_lt_of_le
+    (Nat.sub_lt (intWidth_modulus_pos w) (Nat.zero_lt_succ _))
+    (intWidthModulus_le_pow_128 w))).symm
+
+/-- Unified signed arithmetic `.shr` closed form across both sign halves. -/
+theorem evalBinOp_shr_signed_eq (w rw_ : IntWidth) (rs : Bool)
+    {b₁ b₂ : BitVec 128} (h₁ : b₁.toNat < intWidthModulus w)
+    (h₂ : decodeScalar ⟨rw_, rs, b₂⟩ = Int.ofNat b₂.toNat) :
+    evalBinOp .shr (.scalar ⟨w, true, b₁⟩) (.scalar ⟨rw_, rs, b₂⟩) =
+      .ok (.scalar ⟨w, true, BitVec.ofNat 128
+        (if b₁.toNat < intWidthHalfModulus w then
+          Nat.shiftRight b₁.toNat (Nat.mod b₂.toNat w.bitWidth)
+        else intWidthModulus w - (Nat.shiftRight (intWidthModulus w - b₁.toNat - 1)
+          (Nat.mod b₂.toNat w.bitWidth) + 1))⟩) := by
+  cases Nat.lt_or_ge b₁.toNat (intWidthHalfModulus w) with
+  | inl hLt => rw [ite_prop_true hLt]; exact evalBinOp_shr_signed_of_lt_half w rw_ rs hLt h₂
+  | inr hGe => rw [ite_prop_false (Nat.not_lt_of_ge hGe)]; exact evalBinOp_shr_signed_of_ge_half w rw_ rs hGe h₁ h₂
+
+private theorem intWidth_bitWidth_pos (w : IntWidth) : 0 < w.bitWidth := by cases w <;> decide
+
+private theorem evalBinOp_shlUnchecked_eq_shl (w : IntWidth) (s : Bool) (b₁ : BitVec 128)
+    (rw_ : IntWidth) (rs : Bool) {b₂ : BitVec 128}
+    (h₂ : decodeScalar ⟨rw_, rs, b₂⟩ = Int.ofNat b₂.toNat) (hAmt : b₂.toNat < w.bitWidth) :
+    evalBinOp .shlUnchecked (.scalar ⟨w, s, b₁⟩) (.scalar ⟨rw_, rs, b₂⟩) =
+      evalBinOp .shl (.scalar ⟨w, s, b₁⟩) (.scalar ⟨rw_, rs, b₂⟩) := by
+  dsimp only [evalBinOp]; rw [ite_bool_true (b := BinOp.shlUnchecked.isShift) rfl,
+      ite_bool_true (b := BinOp.shl.isShift) rfl, h₂]; dsimp only [evalShiftOp]
+  rw [intEmod_ofNat, nat_mod_eq_of_lt hAmt, int_bne_self_false]
+  cases s with
+  | false => rw [truncateScalar_unsigned_eq]; dsimp only; rw [ite_bool_false (b := (false && _)) rfl, ite_bool_false (b := (false && _)) rfl]
+  | true => rw [truncateScalar_signed_eq]; dsimp only; rw [ite_bool_false (b := (false && _)) rfl, ite_bool_false (b := (false && _)) rfl]
+
+private theorem evalBinOp_shrUnchecked_eq_shr (w : IntWidth) (s : Bool) (b₁ : BitVec 128)
+    (rw_ : IntWidth) (rs : Bool) {b₂ : BitVec 128}
+    (h₂ : decodeScalar ⟨rw_, rs, b₂⟩ = Int.ofNat b₂.toNat) (hAmt : b₂.toNat < w.bitWidth) :
+    evalBinOp .shrUnchecked (.scalar ⟨w, s, b₁⟩) (.scalar ⟨rw_, rs, b₂⟩) =
+      evalBinOp .shr (.scalar ⟨w, s, b₁⟩) (.scalar ⟨rw_, rs, b₂⟩) := by
+  dsimp only [evalBinOp]; rw [ite_bool_true (b := BinOp.shrUnchecked.isShift) rfl,
+      ite_bool_true (b := BinOp.shr.isShift) rfl, h₂]; dsimp only [evalShiftOp]
+  rw [intEmod_ofNat, nat_mod_eq_of_lt hAmt, int_bne_self_false]
+  cases s with
+  | false => rw [truncateScalar_unsigned_eq]; dsimp only; rw [ite_bool_false (b := (false && _)) rfl, ite_bool_false (b := (false && _)) rfl]
+  | true => rw [truncateScalar_signed_eq]; dsimp only; rw [ite_bool_false (b := (false && _)) rfl, ite_bool_false (b := (false && _)) rfl]
+
+private theorem evalBinOp_shiftUnchecked_ub_of_ne (op : BinOp)
+    (hShift : op.isShift = true) (hUnch : op.isUnchecked = true)
+    (w : IntWidth) (s : Bool) (b₁ : BitVec 128) (rw_ : IntWidth) (rs : Bool) (b₂ : BitVec 128)
+    (hNe : intEmod (decodeScalar ⟨rw_, rs, b₂⟩) (Int.ofNat w.bitWidth) ≠ decodeScalar ⟨rw_, rs, b₂⟩) :
+    evalBinOp op (.scalar ⟨w, s, b₁⟩) (.scalar ⟨rw_, rs, b₂⟩) = .error .undefined := by
+  dsimp only [evalBinOp]; rw [ite_bool_true hShift]; dsimp only [evalShiftOp]
+  cases s with
+  | false => rw [truncateScalar_unsigned_eq]; dsimp only; rw [int_bne_true_of_ne hNe, hUnch]; rfl
+  | true => rw [truncateScalar_signed_eq]; dsimp only; rw [int_bne_true_of_ne hNe, hUnch]; rfl
+
+private theorem evalBinOp_shiftUnchecked_ub_of_ge_aux (op : BinOp)
+    (hShift : op.isShift = true) (hUnch : op.isUnchecked = true)
+    (w : IntWidth) (s : Bool) (b₁ : BitVec 128)
+    (rw_ : IntWidth) (rs : Bool) {b₂ : BitVec 128}
+    (h₂ : decodeScalar ⟨rw_, rs, b₂⟩ = Int.ofNat b₂.toNat)
+    (hGe : w.bitWidth ≤ b₂.toNat) :
+    evalBinOp op (.scalar ⟨w, s, b₁⟩) (.scalar ⟨rw_, rs, b₂⟩) =
+      .error .undefined := by
+  apply evalBinOp_shiftUnchecked_ub_of_ne op hShift hUnch w s b₁ rw_ rs b₂
+  rw [h₂, intEmod_ofNat]; intro hEq; injection hEq with hNat
+  have hLt := nat_mod_lt b₂.toNat (intWidth_bitWidth_pos w)
+  rw [hNat] at hLt; exact Nat.not_le_of_gt hLt hGe
+
+private theorem evalBinOp_shiftUnchecked_ub_of_neg_aux (op : BinOp)
+    (hShift : op.isShift = true) (hUnch : op.isUnchecked = true)
+    (w : IntWidth) (s : Bool) (b₁ : BitVec 128)
+    (rw_ : IntWidth) (rs : Bool) {b₂ : BitVec 128} {m : Nat}
+    (h₂ : decodeScalar ⟨rw_, rs, b₂⟩ = Int.negSucc m) :
+    evalBinOp op (.scalar ⟨w, s, b₁⟩) (.scalar ⟨rw_, rs, b₂⟩) =
+      .error .undefined := by
+  apply evalBinOp_shiftUnchecked_ub_of_ne op hShift hUnch w s b₁ rw_ rs b₂
+  rw [h₂, intEmod_negSucc_of_pos m w.bitWidth (intWidth_bitWidth_pos w)]
+  intro hEq; nomatch hEq
+
+/-- Unsigned `.shlUnchecked` closed form when `b₂ < w.bitWidth`. -/
+theorem evalBinOp_shlUnchecked_unsigned_of_lt (w rw_ : IntWidth) (rs : Bool)
+    {b₁ b₂ : BitVec 128} (h₁ : b₁.toNat < intWidthModulus w)
+    (h₂ : decodeScalar ⟨rw_, rs, b₂⟩ = Int.ofNat b₂.toNat) (hAmt : b₂.toNat < w.bitWidth) :
+    evalBinOp .shlUnchecked (.scalar ⟨w, false, b₁⟩) (.scalar ⟨rw_, rs, b₂⟩) =
+      .ok (.scalar ⟨w, false, BitVec.ofNat 128 (Nat.mod (Nat.shiftLeft b₁.toNat b₂.toNat) (intWidthModulus w))⟩) := by
+  rw [evalBinOp_shlUnchecked_eq_shl w false b₁ rw_ rs h₂ hAmt,
+      evalBinOp_shl_unsigned_of_decode_eq w rw_ rs h₁ h₂, nat_mod_eq_of_lt hAmt]
+
+/-- Signed `.shlUnchecked` closed form when `b₂ < w.bitWidth`. -/
+theorem evalBinOp_shlUnchecked_signed_of_lt (w rw_ : IntWidth) (rs : Bool)
+    {b₁ b₂ : BitVec 128} (h₁ : b₁.toNat < intWidthModulus w)
+    (h₂ : decodeScalar ⟨rw_, rs, b₂⟩ = Int.ofNat b₂.toNat) (hAmt : b₂.toNat < w.bitWidth) :
+    evalBinOp .shlUnchecked (.scalar ⟨w, true, b₁⟩) (.scalar ⟨rw_, rs, b₂⟩) =
+      .ok (.scalar ⟨w, true, BitVec.ofNat 128 (Nat.mod (Nat.shiftLeft b₁.toNat b₂.toNat) (intWidthModulus w))⟩) := by
+  rw [evalBinOp_shlUnchecked_eq_shl w true b₁ rw_ rs h₂ hAmt,
+      evalBinOp_shl_signed_of_decode_eq w rw_ rs h₁ h₂, nat_mod_eq_of_lt hAmt]
+
+/-- `.shlUnchecked` faults with `.undefined` when `b₂ ≥ w.bitWidth`. -/
+theorem evalBinOp_shlUnchecked_ub_of_ge (w : IntWidth) (s : Bool) (b₁ : BitVec 128)
+    (rw_ : IntWidth) (rs : Bool) {b₂ : BitVec 128}
+    (h₂ : decodeScalar ⟨rw_, rs, b₂⟩ = Int.ofNat b₂.toNat) (hGe : w.bitWidth ≤ b₂.toNat) :
+    evalBinOp .shlUnchecked (.scalar ⟨w, s, b₁⟩) (.scalar ⟨rw_, rs, b₂⟩) = .error .undefined :=
+  evalBinOp_shiftUnchecked_ub_of_ge_aux .shlUnchecked rfl rfl w s b₁ rw_ rs h₂ hGe
+
+/-- `.shlUnchecked` faults with `.undefined` on a negative shift amount. -/
+theorem evalBinOp_shlUnchecked_ub_of_neg (w : IntWidth) (s : Bool) (b₁ : BitVec 128)
+    (rw_ : IntWidth) (rs : Bool) {b₂ : BitVec 128} {m : Nat}
+    (h₂ : decodeScalar ⟨rw_, rs, b₂⟩ = Int.negSucc m) :
+    evalBinOp .shlUnchecked (.scalar ⟨w, s, b₁⟩) (.scalar ⟨rw_, rs, b₂⟩) = .error .undefined :=
+  evalBinOp_shiftUnchecked_ub_of_neg_aux .shlUnchecked rfl rfl w s b₁ rw_ rs h₂
+
+/-- Unsigned `.shrUnchecked` closed form when `b₂ < w.bitWidth`. -/
+theorem evalBinOp_shrUnchecked_unsigned_of_lt (w rw_ : IntWidth) (rs : Bool)
+    {b₁ b₂ : BitVec 128} (h₁ : b₁.toNat < intWidthModulus w)
+    (h₂ : decodeScalar ⟨rw_, rs, b₂⟩ = Int.ofNat b₂.toNat) (hAmt : b₂.toNat < w.bitWidth) :
+    evalBinOp .shrUnchecked (.scalar ⟨w, false, b₁⟩) (.scalar ⟨rw_, rs, b₂⟩) =
+      .ok (.scalar ⟨w, false, BitVec.ofNat 128 (Nat.shiftRight b₁.toNat b₂.toNat)⟩) := by
+  rw [evalBinOp_shrUnchecked_eq_shr w false b₁ rw_ rs h₂ hAmt,
+      evalBinOp_shr_unsigned_of_decode_eq w rw_ rs h₁ h₂, nat_mod_eq_of_lt hAmt]
+
+/-- Signed `.shrUnchecked` closed form on non-negative LHS (`b₂ < w.bitWidth`).
+-/
+theorem evalBinOp_shrUnchecked_signed_of_lt_half (w rw_ : IntWidth) (rs : Bool)
+    {b₁ b₂ : BitVec 128} (h₁ : b₁.toNat < intWidthHalfModulus w)
+    (h₂ : decodeScalar ⟨rw_, rs, b₂⟩ = Int.ofNat b₂.toNat) (hAmt : b₂.toNat < w.bitWidth) :
+    evalBinOp .shrUnchecked (.scalar ⟨w, true, b₁⟩) (.scalar ⟨rw_, rs, b₂⟩) =
+      .ok (.scalar ⟨w, true, BitVec.ofNat 128 (Nat.shiftRight b₁.toNat b₂.toNat)⟩) := by
+  rw [evalBinOp_shrUnchecked_eq_shr w true b₁ rw_ rs h₂ hAmt,
+      evalBinOp_shr_signed_of_lt_half w rw_ rs h₁ h₂, nat_mod_eq_of_lt hAmt]
+
+/-- Signed `.shrUnchecked` closed form on negative LHS (`b₂ < w.bitWidth`). -/
+theorem evalBinOp_shrUnchecked_signed_of_ge_half (w rw_ : IntWidth) (rs : Bool)
+    {b₁ b₂ : BitVec 128} (hGe : intWidthHalfModulus w ≤ b₁.toNat) (hLt : b₁.toNat < intWidthModulus w)
+    (h₂ : decodeScalar ⟨rw_, rs, b₂⟩ = Int.ofNat b₂.toNat) (hAmt : b₂.toNat < w.bitWidth) :
+    evalBinOp .shrUnchecked (.scalar ⟨w, true, b₁⟩) (.scalar ⟨rw_, rs, b₂⟩) =
+      .ok (.scalar ⟨w, true, BitVec.ofNat 128 (intWidthModulus w -
+        (Nat.shiftRight (intWidthModulus w - b₁.toNat - 1) b₂.toNat + 1))⟩) := by
+  rw [evalBinOp_shrUnchecked_eq_shr w true b₁ rw_ rs h₂ hAmt,
+      evalBinOp_shr_signed_of_ge_half w rw_ rs hGe hLt h₂, nat_mod_eq_of_lt hAmt]
+
+/-- `.shrUnchecked` faults with `.undefined` when `b₂ ≥ w.bitWidth`. -/
+theorem evalBinOp_shrUnchecked_ub_of_ge (w : IntWidth) (s : Bool) (b₁ : BitVec 128)
+    (rw_ : IntWidth) (rs : Bool) {b₂ : BitVec 128}
+    (h₂ : decodeScalar ⟨rw_, rs, b₂⟩ = Int.ofNat b₂.toNat) (hGe : w.bitWidth ≤ b₂.toNat) :
+    evalBinOp .shrUnchecked (.scalar ⟨w, s, b₁⟩) (.scalar ⟨rw_, rs, b₂⟩) = .error .undefined :=
+  evalBinOp_shiftUnchecked_ub_of_ge_aux .shrUnchecked rfl rfl w s b₁ rw_ rs h₂ hGe
+
+/-- `.shrUnchecked` faults with `.undefined` on a negative shift amount. -/
+theorem evalBinOp_shrUnchecked_ub_of_neg (w : IntWidth) (s : Bool) (b₁ : BitVec 128)
+    (rw_ : IntWidth) (rs : Bool) {b₂ : BitVec 128} {m : Nat}
+    (h₂ : decodeScalar ⟨rw_, rs, b₂⟩ = Int.negSucc m) :
+    evalBinOp .shrUnchecked (.scalar ⟨w, s, b₁⟩) (.scalar ⟨rw_, rs, b₂⟩) = .error .undefined :=
+  evalBinOp_shiftUnchecked_ub_of_neg_aux .shrUnchecked rfl rfl w s b₁ rw_ rs h₂
+
+/-! ### `CoreCallOp.numDivCeil` Closed Forms -/
+
+/-- Equivalence between `CoreContracts`'s remainder-branch ceiling division and
+`HDiv.hDiv (l + r - 1) r` (matching `Anneal.ListChunks.divCeil_eq_add_sub_div`
+under `rw` without introducing an import edge on `Anneal.ListChunks`). -/
+theorem nat_divCeil_rem_eq_add_sub_div {l r : Nat} (hr : 0 < r) :
+    (if Nat.blt 0 (Nat.mod l r) then Nat.div l r + 1 else Nat.div l r) = HDiv.hDiv (l + r - 1) r := by
+  have hAux : ∀ q, r * q + Nat.mod l r = l →
+      (if Nat.blt 0 (Nat.mod l r) then q + 1 else q) = HDiv.hDiv (l + r - 1) r := by
+    intro q hDecomp; have hRemLt := nat_mod_lt l hr
+    cases hRem : Nat.mod l r with
+    | zero =>
+      rw [hRem, Nat.add_zero] at hDecomp
+      have hSum : l + r - 1 = (r - 1) + q * r := by rw [← hDecomp, Nat.mul_comm r q, Nat.add_sub_assoc hr, Nat.add_comm]
+      rw [hSum, Nat.add_mul_div_right (r - 1) q hr, Nat.div_eq_of_lt (Nat.sub_lt hr (Nat.zero_lt_succ 0)), Nat.zero_add]; rfl
+    | succ rem' =>
+      rw [hRem] at hDecomp hRemLt
+      have hSum : l + r - 1 = rem' + (q + 1) * r := by
+        rw [← hDecomp, Nat.mul_comm r q, Nat.add_assoc (q * r) (rem' + 1) r, Nat.add_comm (rem' + 1) r,
+            ← Nat.add_assoc (q * r) r (rem' + 1), ← Nat.succ_mul, ← Nat.add_assoc (q.succ * r) rem' 1, Nat.add_sub_cancel, Nat.add_comm (q.succ * r) rem']
+      rw [hSum, Nat.add_mul_div_right rem' (q + 1) hr, Nat.div_eq_of_lt (Nat.lt_of_succ_lt hRemLt), Nat.zero_add]; rfl
+  exact hAux (Nat.div l r) (Nat.div_add_mod l r)
+private theorem nat_divCeil_le_self {l r : Nat} (hr : 0 < r) : HDiv.hDiv (l + r - 1) r ≤ l := by
+  cases l with
+  | zero => rw [Nat.zero_add, Nat.div_eq_of_lt (Nat.sub_lt hr (Nat.zero_lt_succ 0))]; exact Nat.le_refl 0
+  | succ m => rw [show m + 1 + r - 1 = m + r from by rw [Nat.add_right_comm, Nat.add_sub_cancel], Nat.add_div_right m hr]; exact Nat.succ_le_succ (Nat.div_le_self m r)
+private theorem intWidth_beq_self (w : IntWidth) : IntWidth.beq w w = true := by cases w <;> rfl
+private theorem mirTy_beq_int_self (w : IntWidth) (s : Bool) : MirTy.beq (.int w s) (.int w s) = true := by
+  dsimp only [MirTy.beq]; rw [intWidth_beq_self w]; cases s <;> rfl
+private theorem execCoreContractOpInfallible_numDivCeil_unfold (m : MemoryState) (w : IntWidth) (b₁ b₂ : BitVec 128) :
+    execCoreContractOpInfallible m (.numDivCeil w false) [(.int w false, .scalar ⟨w, false, b₁⟩), (.int w false, .scalar ⟨w, false, b₂⟩)] (.int w false) =
+      let l := (truncateBits w b₁).toNat; let r := (truncateBits w b₂).toNat
+      if Nat.beq r 0 then .error corePanicTrap
+      else .ok (.scalar ⟨w, false, truncateBits w (BitVec.ofNat 128 (if Nat.blt 0 (Nat.mod l r) then Nat.div l r + 1 else Nat.div l r))⟩, m) := by
+  change (if false || false || false || !IntWidth.beq w w || !IntWidth.beq w w || !MirTy.beq (.int w false) (.int w false) then Except.error FaultKind.unsupported
+    else let l := (truncateBits w b₁).toNat; let r := (truncateBits w b₂).toNat
+      if Nat.beq r 0 then Except.error corePanicTrap
+      else Except.ok (Val.scalar ⟨w, false, truncateBits w (BitVec.ofNat 128 (if Nat.blt 0 (Nat.mod l r) then Nat.div l r + 1 else Nat.div l r))⟩, m)) = _
+  rw [intWidth_beq_self w, mirTy_beq_int_self w false]; rfl
+
+/-- Closed form for `execCoreContractOpInfallible` on `CoreCallOp.numDivCeil`
+with a non-zero unsigned divisor (`0 < b₂.toNat`). -/
+theorem execCoreContractOpInfallible_numDivCeil_ok (m : MemoryState) (w : IntWidth) {b₁ b₂ : BitVec 128}
+    (h₁ : b₁.toNat < intWidthModulus w) (h₂ : b₂.toNat < intWidthModulus w) (hPos : 0 < b₂.toNat) :
+    execCoreContractOpInfallible m (.numDivCeil w false) [(.int w false, .scalar ⟨w, false, b₁⟩), (.int w false, .scalar ⟨w, false, b₂⟩)] (.int w false) =
+      .ok (.scalar ⟨w, false, BitVec.ofNat 128 (HDiv.hDiv (b₁.toNat + b₂.toNat - 1) b₂.toNat)⟩, m) := by
+  rw [execCoreContractOpInfallible_numDivCeil_unfold]; dsimp only
+  rw [toNat_truncateBits, toNat_truncateBits, nat_mod_eq_of_lt h₁, nat_mod_eq_of_lt h₂]
+  have hNe0 : Nat.beq b₂.toNat 0 = false := by cases hb : b₂.toNat with | zero => rw [hb] at hPos; exact False.elim (Nat.lt_irrefl 0 hPos) | succ _ => rfl
+  rw [hNe0, ite_bool_false rfl, nat_divCeil_rem_eq_add_sub_div hPos]
+  have hResLt := Nat.lt_of_le_of_lt (nat_divCeil_le_self hPos) h₁
+  rw [truncateBits_of_toNat_lt (by change Nat.mod _ (Nat.pow 2 128) < intWidthModulus w; rw [nat_mod_eq_of_lt (Nat.lt_of_lt_of_le hResLt (intWidthModulus_le_pow_128 w))]; exact hResLt)]
+
+/-- `execCoreContractOpInfallible` on `CoreCallOp.numDivCeil` traps with
+`corePanicTrap` when the unsigned divisor is `0`. -/
+theorem execCoreContractOpInfallible_numDivCeil_zero (m : MemoryState) (w : IntWidth) {b₁ b₂ : BitVec 128}
+    (h₂ : b₂.toNat < intWidthModulus w) (hZero : b₂.toNat = 0) :
+    execCoreContractOpInfallible m (.numDivCeil w false) [(.int w false, .scalar ⟨w, false, b₁⟩), (.int w false, .scalar ⟨w, false, b₂⟩)] (.int w false) = .error corePanicTrap := by
+  rw [execCoreContractOpInfallible_numDivCeil_unfold]; dsimp only; rw [toNat_truncateBits, nat_mod_eq_of_lt h₂, hZero]; rfl
+
+/-- Closed form for `execCoreContractOpOutcome` on `CoreCallOp.numDivCeil` with
+a non-zero unsigned divisor. -/
+theorem execCoreContractOpOutcome_numDivCeil_ok (m : MemoryState) (w : IntWidth) {b₁ b₂ : BitVec 128}
+    (h₁ : b₁.toNat < intWidthModulus w) (h₂ : b₂.toNat < intWidthModulus w) (hPos : 0 < b₂.toNat) :
+    execCoreContractOpOutcome m (.numDivCeil w false) [(.int w false, .scalar ⟨w, false, b₁⟩), (.int w false, .scalar ⟨w, false, b₂⟩)] (.int w false) =
+      .ok (.scalar ⟨w, false, BitVec.ofNat 128 (HDiv.hDiv (b₁.toNat + b₂.toNat - 1) b₂.toNat)⟩) m := by
+  change CoreCallOutcome.ofExcept (execCoreContractOpInfallible m (.numDivCeil w false) _ _) = _
+  rw [execCoreContractOpInfallible_numDivCeil_ok m w h₁ h₂ hPos]; rfl
+
+/-- `execCoreContractOpOutcome` on `CoreCallOp.numDivCeil` faults with
+`corePanicTrap` when the unsigned divisor is `0`. -/
+theorem execCoreContractOpOutcome_numDivCeil_zero (m : MemoryState) (w : IntWidth) {b₁ b₂ : BitVec 128}
+    (h₂ : b₂.toNat < intWidthModulus w) (hZero : b₂.toNat = 0) :
+    execCoreContractOpOutcome m (.numDivCeil w false) [(.int w false, .scalar ⟨w, false, b₁⟩), (.int w false, .scalar ⟨w, false, b₂⟩)] (.int w false) = .fault corePanicTrap := by
+  change CoreCallOutcome.ofExcept (execCoreContractOpInfallible m (.numDivCeil w false) _ _) = _
+  rw [execCoreContractOpInfallible_numDivCeil_zero m w h₂ hZero]; rfl
+
+/-- Closed form for `execCoreCallOpWithMemOutcome` on `CoreCallOp.numDivCeil`
+with a non-zero unsigned divisor. -/
+theorem evalCoreCallOp_numDivCeil_ok (m : MemoryState) (w : IntWidth) {b₁ b₂ : BitVec 128}
+    (h₁ : b₁.toNat < intWidthModulus w) (h₂ : b₂.toNat < intWidthModulus w) (hPos : 0 < b₂.toNat) :
+    execCoreCallOpWithMemOutcome m (.numDivCeil w false) [(.int w false, .scalar ⟨w, false, b₁⟩), (.int w false, .scalar ⟨w, false, b₂⟩)] (.int w false) =
+      .ok (.scalar ⟨w, false, BitVec.ofNat 128 (HDiv.hDiv (b₁.toNat + b₂.toNat - 1) b₂.toNat)⟩) m :=
+  execCoreContractOpOutcome_numDivCeil_ok m w h₁ h₂ hPos
+
+/-- `execCoreCallOpWithMemOutcome` on `CoreCallOp.numDivCeil` faults with
+`corePanicTrap` when the unsigned divisor is `0`. -/
+theorem evalCoreCallOp_numDivCeil_zero (m : MemoryState) (w : IntWidth) {b₁ b₂ : BitVec 128}
+    (h₂ : b₂.toNat < intWidthModulus w) (hZero : b₂.toNat = 0) :
+    execCoreCallOpWithMemOutcome m (.numDivCeil w false) [(.int w false, .scalar ⟨w, false, b₁⟩), (.int w false, .scalar ⟨w, false, b₂⟩)] (.int w false) = .fault corePanicTrap :=
+  execCoreContractOpOutcome_numDivCeil_zero m w h₂ hZero
+
 end Anneal.MirWp
 
 end

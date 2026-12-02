@@ -2114,7 +2114,15 @@ private theorem getElem?_drop_eq {α : Type} :
   | _ :: _, 0 => rfl
   | _ :: xs, k + 1 => getElem?_drop_eq xs k
 
-private theorem list_drop_add {α : Type} :
+/-- Splitting a list at `n` via `take` and `drop` reconstructs the list. -/
+theorem list_take_append_drop {α : Type} :
+    ∀ (n : Nat) (xs : List α), xs.take n ++ xs.drop n = xs
+  | 0, _ => rfl
+  | _ + 1, [] => rfl
+  | n + 1, x :: xs => congrArg (List.cons x) (list_take_append_drop n xs)
+
+/-- Successive `List.drop` calls add their offsets. -/
+theorem list_drop_add {α : Type} :
     ∀ (n m : Nat) (xs : List α), (xs.drop n).drop m = xs.drop (n + m)
   | 0, m, xs => by rw [Nat.zero_add]; rfl
   | n + 1, m, [] => by
@@ -2277,6 +2285,201 @@ theorem initLocalsLoop_eq_entryLocals {body : Body} {args : List Val}
     dsimp only [List.drop] at hApp
     rw [hApp, ← hTail]
     rfl
+
+/-! ### Scalable Entry-Range and Chunked `initLocalsLoop` Lemmas (`137+` Locals) -/
+
+/-- Entry-range condition ensuring `body` declares a return local (`_0`) plus
+all `body.argumentCount` parameter locals (`body.argumentCount <
+body.locals.length`). Defined as an `abbrev` so proofs of `ValidEntryRange
+body` unify definitionally with `initLocalsLoop_eq_entryLocals`. -/
+abbrev ValidEntryRange (body : Body) : Prop :=
+  body.argumentCount < body.locals.length
+
+/-- Prove `n < xs.length` in `O(n)` reduction depth from a `List.drop` witness
+`xs.drop n = x :: rest`, avoiding unary `List.length` traversal of the tail. -/
+theorem lt_length_of_drop_cons {α : Type} {n : Nat} {xs : List α}
+    {x : α} {rest : List α} (h : xs.drop n = x :: rest) :
+    n < xs.length := by
+  have hLen : (xs.drop n).length = xs.length - n := list_length_drop n xs
+  rw [h] at hLen
+  cases Nat.lt_or_ge n xs.length with
+  | inl hLt => exact hLt
+  | inr hGe =>
+    rw [Nat.sub_eq_zero_of_le hGe] at hLen
+    nomatch hLen
+
+/-- Prove `n < xs.length` from `xs.drop n ≠ []` without evaluating `xs.length`
+over the remaining suffix. -/
+theorem lt_length_of_drop_ne_nil {α : Type} {n : Nat} {xs : List α}
+    (h : xs.drop n ≠ []) : n < xs.length := by
+  cases hD : xs.drop n with
+  | nil => exact False.elim (h hD)
+  | cons x rest => exact lt_length_of_drop_cons hD
+
+/-- Prove `n < xs.length` by `rfl` via `(xs.drop n).isEmpty = false`, avoiding
+both `List.length` traversal and metavariables for the suffix. -/
+theorem lt_length_of_drop_isEmpty_false {α : Type} {n : Nat} {xs : List α}
+    (h : (xs.drop n).isEmpty = false) : n < xs.length := by
+  cases hD : xs.drop n with
+  | nil => rw [hD] at h; nomatch h
+  | cons x rest => exact lt_length_of_drop_cons hD
+
+/-- Prove `ValidEntryRange body` (`body.argumentCount < body.locals.length`)
+from `body.locals.drop body.argumentCount = ty :: rest` in `O(argumentCount)`
+kernel stack depth. -/
+theorem validEntryRange_of_drop_cons {body : Body}
+    {ty : MirTy} {rest : List MirTy}
+    (h : body.locals.drop body.argumentCount = ty :: rest) :
+    ValidEntryRange body :=
+  lt_length_of_drop_cons h
+
+/-- Prove `ValidEntryRange body` from `body.locals.drop body.argumentCount ≠ []`
+without recursing down the full `body.locals` spine. -/
+theorem validEntryRange_of_drop_ne_nil {body : Body}
+    (h : body.locals.drop body.argumentCount ≠ []) :
+    ValidEntryRange body :=
+  lt_length_of_drop_ne_nil h
+
+/-- Prove `ValidEntryRange body` directly by `rfl` on
+`(body.locals.drop body.argumentCount).isEmpty = false`. -/
+theorem validEntryRange_of_drop_isEmpty_false {body : Body}
+    (h : (body.locals.drop body.argumentCount).isEmpty = false) :
+    ValidEntryRange body :=
+  lt_length_of_drop_isEmpty_false h
+
+/-- Base equation for `initLocalsLoop` on the empty local-type suffix. -/
+theorem initLocalsLoop_nil (body : Body) (args : List Val) (idx : Nat) :
+    initLocalsLoop body args idx [] = [] := rfl
+
+/-- `initLocalsLoop` distributes over list concatenation `xs ++ ys`, advancing
+the starting local index by `xs.length`. -/
+theorem initLocalsLoop_append (body : Body) (args : List Val) :
+    ∀ (idx : Nat) (xs ys : List MirTy),
+      initLocalsLoop body args idx (xs ++ ys) =
+        initLocalsLoop body args idx xs ++
+          initLocalsLoop body args (idx + xs.length) ys
+  | _, [], _ => by
+    rw [List.nil_append, List.length_nil, Nat.add_zero]
+    rfl
+  | idx, ty :: rest, ys => by
+    rw [List.cons_append, initLocalsLoop_cons, initLocalsLoop_cons,
+      List.cons_append, initLocalsLoop_append body args (idx + 1) rest ys,
+      List.length_cons, Nat.add_assoc, Nat.add_comm 1 rest.length]
+
+/-- Decompose `initLocalsLoop body args idx tys` into an `n`-local prefix chunk
+and the remaining suffix `tys.drop n`, keeping every `rfl` check bounded to
+depth `n` instead of `tys.length`. -/
+theorem initLocalsLoop_tail_chunk (body : Body) (args : List Val)
+    (idx n : Nat) (tys : List MirTy)
+    (headSlots tailSlots : List LocalSlot)
+    (hLen : (tys.take n).length = n)
+    (hHead : initLocalsLoop body args idx (tys.take n) = headSlots)
+    (hTail : initLocalsLoop body args (idx + n) (tys.drop n) = tailSlots) :
+    initLocalsLoop body args idx tys = headSlots ++ tailSlots := by
+  rw [← list_take_append_drop n tys, initLocalsLoop_append, hLen, hHead, hTail]
+
+/-- `drop`-indexed form of `initLocalsLoop_tail_chunk` over
+`body.locals.drop k`, advancing directly to `body.locals.drop (k + n)`. -/
+theorem initLocalsLoop_drop_chunk (body : Body) (args : List Val)
+    (k n : Nat) (headSlots tailSlots : List LocalSlot)
+    (hLen : ((body.locals.drop k).take n).length = n)
+    (hHead :
+      initLocalsLoop body args k ((body.locals.drop k).take n) = headSlots)
+    (hTail :
+      initLocalsLoop body args (k + n) (body.locals.drop (k + n)) =
+        tailSlots) :
+    initLocalsLoop body args k (body.locals.drop k) =
+      headSlots ++ tailSlots := by
+  apply initLocalsLoop_tail_chunk body args k n (body.locals.drop k)
+    headSlots tailSlots hLen hHead
+  rw [list_drop_add]
+  exact hTail
+
+/-- Total `@Nat.rec` check that `hasStorageAnnotation body i` holds for every
+local index `i` in `[idx, idx + n)` (zero `._unsafe_rec` auxiliaries). -/
+@[expose] noncomputable def allHaveStorageAnnotation (body : Body)
+    (idx n : Nat) : Bool :=
+  @Nat.rec (fun _ => Nat → Bool)
+    (fun _ => true)
+    (fun _ ih i => hasStorageAnnotation body i && ih (i + 1))
+    n idx
+
+/-- Base equation for `allHaveStorageAnnotation` on an empty range. -/
+theorem allHaveStorageAnnotation_zero (body : Body) (idx : Nat) :
+    allHaveStorageAnnotation body idx 0 = true := rfl
+
+/-- Step equation for `allHaveStorageAnnotation` on a non-empty range. -/
+theorem allHaveStorageAnnotation_succ (body : Body) (idx n : Nat) :
+    allHaveStorageAnnotation body idx (n + 1) =
+      (hasStorageAnnotation body idx &&
+        allHaveStorageAnnotation body (idx + 1) n) := rfl
+
+private theorem bool_and_left_local {a b : Bool} (h : (a && b) = true) : a = true := by
+  cases a with | false => cases b <;> nomatch h | true => rfl
+
+private theorem bool_and_right_local {a b : Bool} (h : (a && b) = true) : b = true := by
+  cases a with | false => cases b <;> nomatch h | true => exact h
+
+/-- Storage-annotated locals beyond `argumentCount` initialize to `.dead`. -/
+theorem initLocalsLoop_dead_of_allHaveStorageAnnotation (body : Body)
+    (args : List Val) :
+    ∀ (idx : Nat) (tys : List MirTy),
+      body.argumentCount < idx →
+      allHaveStorageAnnotation body idx tys.length = true →
+      initLocalsLoop body args idx tys = List.replicate tys.length LocalSlot.dead
+  | _, [], _, _ => rfl
+  | idx, ty :: rest, hGt, hAnn => by
+    rw [List.length_cons, allHaveStorageAnnotation_succ] at hAnn
+    have hCur := bool_and_left_local hAnn
+    have hRest := bool_and_right_local hAnn
+    have hNe0 : Nat.beq idx 0 = false := by
+      cases idx with | zero => exact False.elim (Nat.not_lt_zero _ hGt) | succ _ => rfl
+    have hBle : Nat.ble idx body.argumentCount = false := by
+      cases hb : Nat.ble idx body.argumentCount with
+      | false => rfl
+      | true => exact False.elim (Nat.not_le_of_gt hGt (Nat.le_of_ble_eq_true hb))
+    rw [initLocalsLoop_cons, hNe0, hBle, hCur]
+    exact congrArg (List.cons LocalSlot.dead)
+      (initLocalsLoop_dead_of_allHaveStorageAnnotation body args (idx + 1) rest
+        (Nat.lt_succ_of_lt hGt) hRest)
+
+/-- Discharge an `n`-local storage-annotated tail chunk of `initLocalsLoop`. -/
+theorem initLocalsLoop_dead_tail_chunk (body : Body) (args : List Val)
+    (idx n : Nat) (tys : List MirTy) (tailSlots : List LocalSlot)
+    (hGt : body.argumentCount < idx) (hLen : (tys.take n).length = n)
+    (hAnn : allHaveStorageAnnotation body idx n = true)
+    (hTail : initLocalsLoop body args (idx + n) (tys.drop n) = tailSlots) :
+    initLocalsLoop body args idx tys = List.replicate n LocalSlot.dead ++ tailSlots := by
+  apply initLocalsLoop_tail_chunk body args idx n tys (List.replicate n LocalSlot.dead) tailSlots hLen ?_ hTail
+  have hAnnTake : allHaveStorageAnnotation body idx (tys.take n).length = true := by rw [hLen]; exact hAnn
+  rw [initLocalsLoop_dead_of_allHaveStorageAnnotation body args idx (tys.take n) hGt hAnnTake, hLen]
+
+/-- 16-local specialization of `initLocalsLoop_dead_tail_chunk` for `137+`-local
+bodies under Lean's default `maxRecDepth 512`. -/
+theorem initLocalsLoop_dead_tail_chunk16 (body : Body) (args : List Val)
+    (idx : Nat) (tys : List MirTy) (tailSlots : List LocalSlot)
+    (hGt : body.argumentCount < idx) (hLen : (tys.take 16).length = 16)
+    (hAnn : allHaveStorageAnnotation body idx 16 = true)
+    (hTail : initLocalsLoop body args (idx + 16) (tys.drop 16) = tailSlots) :
+    initLocalsLoop body args idx tys = List.replicate 16 LocalSlot.dead ++ tailSlots :=
+  initLocalsLoop_dead_tail_chunk body args idx 16 tys tailSlots hGt hLen hAnn hTail
+
+/-- `drop`-indexed 16-local storage-annotated chunk on `body.locals.drop k`. -/
+theorem initLocalsLoop_dead_drop_chunk16 (body : Body) (args : List Val)
+    (k : Nat) (tailSlots : List LocalSlot)
+    (hGt : body.argumentCount < k) (hLen : ((body.locals.drop k).take 16).length = 16)
+    (hAnn : allHaveStorageAnnotation body k 16 = true)
+    (hTail : initLocalsLoop body args (k + 16) (body.locals.drop (k + 16)) = tailSlots) :
+    initLocalsLoop body args k (body.locals.drop k) = List.replicate 16 LocalSlot.dead ++ tailSlots := by
+  apply initLocalsLoop_dead_tail_chunk16 body args k (body.locals.drop k) tailSlots hGt hLen hAnn
+  rw [list_drop_add]; exact hTail
+
+/-- Definitional unfolding of `entryLocalsTail` to `initLocalsLoop` over
+`body.locals.drop (body.argumentCount + 1)`. -/
+theorem entryLocalsTail_eq_initLocalsLoop (body : Body) :
+    entryLocalsTail body =
+      initLocalsLoop body [] (body.argumentCount + 1)
+        (body.locals.drop (body.argumentCount + 1)) := rfl
 
 /-- Establish `Safe body args` from `SafeFrom` on a pre-flattened entry-locals
 frame `locals0` (`hLoc : initLocalsLoop body args 0 body.locals = locals0`). -/

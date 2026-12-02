@@ -139,6 +139,16 @@ theorem bool_eq_true_of_ne_false {b : Bool} (h : b ≠ false) : b = true := by
   | false => exact False.elim (h rfl)
   | true => rfl
 
+theorem bool_bne_false : ∀ x : Bool, bne x false = x
+  | false => rfl
+  | true => rfl
+
+theorem bool_and_false_left (b : Bool) : (false && b) = false := rfl
+
+theorem bool_and_false_right : ∀ a : Bool, (a && false) = false
+  | false => rfl
+  | true => rfl
+
 theorem ite_true_of {α : Type u} {c : Prop} [d : Decidable c] {a b : α}
     (h : c) : (if c then a else b) = a := by
   cases d with
@@ -494,6 +504,92 @@ theorem nat_mod_sq_sub_succ (p k : Nat) (hk : k < p) :
   rw [hFactor, Nat.add_sub_assoc hk, Nat.add_comm (p * (p - 1)) (p - (k + 1)),
       nat_add_mul_mod_self_left]
   exact Nat.mod_eq_of_lt (Nat.sub_lt hPos (Nat.zero_lt_succ k))
+
+theorem nat_ble_true {a b : Nat} (h : a ≤ b) : Nat.ble a b = true :=
+  Nat.ble_eq_true_of_le h
+
+theorem nat_ble_false {a b : Nat} (h : b < a) : Nat.ble a b = false :=
+  (nat_ble_false_iff a b).2 h
+
+theorem nat_blt_true {a b : Nat} (h : a < b) : Nat.blt a b = true :=
+  Nat.ble_eq_true_of_le h
+
+theorem nat_blt_false {a b : Nat} (h : b ≤ a) : Nat.blt a b = false :=
+  (nat_blt_false_iff a b).2 h
+
+theorem nat_lt_of_mul_lt_mul_right {a b c : Nat} (h : a * c < b * c) : a < b := by
+  cases Nat.lt_or_ge a b with
+  | inl hlt => exact hlt
+  | inr hge =>
+    exact False.elim (Nat.not_lt_of_ge (Nat.mul_le_mul_right c hge) h)
+
+theorem nat_sub_eq_of_eq_add {a b c : Nat} (h : a = b + c) : a - c = b := by
+  rw [h, Nat.add_sub_cancel]
+
+/-! ### `2 ^ k` (`HPow`), Divisibility (`Dvd`), and `%` (`HMod`) Algebra Pack -/
+
+theorem two_pow_eq_nat_pow (k : Nat) : HPow.hPow (2 : Nat) k = Nat.pow 2 k := rfl
+theorem two_pow_succ (w : Nat) : HPow.hPow (2 : Nat) (w + 1) = 2 * HPow.hPow (2 : Nat) w := by
+  rw [Nat.pow_succ, Nat.mul_comm]
+theorem two_pow_add (a b : Nat) :
+    HPow.hPow (2 : Nat) (a + b) = HPow.hPow (2 : Nat) a * HPow.hPow (2 : Nat) b := nat_pow_add 2 a b
+theorem pow2_le_of_le {i j : Nat} (h : i ≤ j) : HPow.hPow (2 : Nat) i ≤ HPow.hPow (2 : Nat) j :=
+  nat_two_pow_le_of_le h
+theorem pow2_lt_of_lt {i j : Nat} (h : i < j) : HPow.hPow (2 : Nat) i < HPow.hPow (2 : Nat) j :=
+  nat_two_pow_lt_of_lt h
+theorem pow2_lt_64 {k : Nat} (hk : k < 64) : HPow.hPow (2 : Nat) k < HPow.hPow (2 : Nat) 64 :=
+  pow2_lt_of_lt hk
+
+theorem pow2_dvd_of_le {i j : Nat} (h : i ≤ j) :
+    Dvd.dvd (HPow.hPow (2 : Nat) i) (HPow.hPow (2 : Nat) j) :=
+  ⟨HPow.hPow (2 : Nat) (j - i), by rw [← two_pow_add, Nat.add_sub_of_le h]⟩
+
+theorem pow2_dvd_64 {k : Nat} (hk : k ≤ 64) :
+    Dvd.dvd (HPow.hPow (2 : Nat) k) (HPow.hPow (2 : Nat) 64) := pow2_dvd_of_le hk
+theorem nat_dvd_refl (a : Nat) : Dvd.dvd a a := ⟨1, (Nat.mul_one a).symm⟩
+theorem nat_dvd_zero (a : Nat) : Dvd.dvd a 0 := ⟨0, (Nat.mul_zero a).symm⟩
+theorem nat_dvd_mul_right (a b : Nat) : Dvd.dvd a (a * b) := ⟨b, rfl⟩
+
+theorem nat_dvd_mul_left_of_dvd {a b : Nat} (h : Dvd.dvd a b) (c : Nat) :
+    Dvd.dvd a (c * b) := by
+  cases h with | intro q hq => exact ⟨c * q, by rw [hq, Nat.mul_left_comm]⟩
+
+theorem nat_dvd_add {d a b : Nat} (ha : Dvd.dvd d a) (hb : Dvd.dvd d b) :
+    Dvd.dvd d (a + b) := by
+  cases ha with
+  | intro qa hqa =>
+    cases hb with
+    | intro qb hqb => exact ⟨qa + qb, by rw [hqa, hqb, Nat.mul_add]⟩
+
+theorem nat_dvd_of_mod_eq_zero {a b : Nat} (h : HMod.hMod a b = 0) : Dvd.dvd b a := by
+  refine ⟨Nat.div a b, ?_⟩
+  have h1 := Nat.div_add_mod a b; rw [h, Nat.add_zero] at h1; exact h1.symm
+
+theorem nat_hmod_add_mod (a b d : Nat) :
+    HMod.hMod (HMod.hMod a d + b) d = HMod.hMod (a + b) d := nat_mod_add_mod a b d
+theorem nat_add_hmod_mod (a b d : Nat) :
+    HMod.hMod (a + HMod.hMod b d) d = HMod.hMod (a + b) d := nat_add_mod_mod a b d
+theorem nat_add_hmod (a b d : Nat) :
+    HMod.hMod (a + b) d = HMod.hMod (HMod.hMod a d + HMod.hMod b d) d :=
+  (nat_add_hmod_mod a b d).symm.trans (nat_hmod_add_mod a (HMod.hMod b d) d).symm
+theorem nat_hmod_mod (a d : Nat) : HMod.hMod (HMod.hMod a d) d = HMod.hMod a d := nat_mod_mod a d
+
+theorem nat_mul_hmod_mod (a b d : Nat) :
+    HMod.hMod (a * HMod.hMod b d) d = HMod.hMod (a * b) d := by
+  have hB : b = d * Nat.div b d + HMod.hMod b d := (Nat.div_add_mod b d).symm
+  have h1 := (Nat.mul_add_mod_self_left d (a * Nat.div b d) (a * HMod.hMod b d)).symm
+  have h2 : d * (a * Nat.div b d) + a * HMod.hMod b d = a * (d * Nat.div b d + HMod.hMod b d) := by
+    rw [Nat.mul_add, Nat.mul_left_comm d a (Nat.div b d)]
+  rw [h2, ← hB] at h1; exact h1
+
+theorem nat_hmod_mod_of_dvd (a : Nat) {m n : Nat} (h : Dvd.dvd m n) :
+    HMod.hMod (HMod.hMod a n) m = HMod.hMod a m := by
+  cases h with
+  | intro q hq => exact nat_mod_mod_of_dvd (by rw [hq]; exact Nat.mul_mod_right m q)
+
+theorem mod_twoPow_of_add_mul {x y d : Nat} (hd : Dvd.dvd d x) :
+    HMod.hMod (x + y) d = HMod.hMod y d := by
+  cases hd with | intro q hq => rw [hq, Nat.mul_add_mod_self_left]
 
 /-! ## 4. Constructive `IntBalance` Sign-Magnitude `Nat` Bridge -/
 
@@ -961,6 +1057,35 @@ theorem bv_not_add_lt_left_of_lt {w : Nat} {x y : BitVec w}
   rw [bv_lt_iff_toNat_lt, bv_toNat_add_of_lt h]
   exact Nat.not_lt_of_ge (Nat.le_add_right x.toNat y.toNat)
 
+theorem bv64_eq_of_toNat_eq {a b : BitVec 64} (h : a.toNat = b.toNat) : a = b :=
+  bitVec_eq_of_toNat_eq h
+
+theorem bv64_toNat_ofNat (n : Nat) :
+    (BitVec.ofNat 64 n).toNat = HMod.hMod n (HPow.hPow (2 : Nat) 64) := rfl
+
+theorem bv64_toNat_add (a b : BitVec 64) :
+    (a + b).toNat = HMod.hMod (a.toNat + b.toNat) (HPow.hPow (2 : Nat) 64) := rfl
+
+theorem bv64_toNat_sub (a b : BitVec 64) :
+    (a - b).toNat =
+      HMod.hMod (HPow.hPow (2 : Nat) 64 - b.toNat + a.toNat) (HPow.hPow (2 : Nat) 64) := rfl
+
+theorem bv64_toNat_sub_of_le {a b : BitVec 64} (h : b.toNat ≤ a.toNat) :
+    (a - b).toNat = a.toNat - b.toNat := by
+  rw [bv64_toNat_sub]
+  have hbLt : b.toNat < HPow.hPow (2 : Nat) 64 := b.isLt
+  have haLt : a.toNat < HPow.hPow (2 : Nat) 64 := a.isLt
+  have hSub : a.toNat - b.toNat < HPow.hPow (2 : Nat) 64 :=
+    Nat.lt_of_le_of_lt (Nat.sub_le _ _) haLt
+  have hSum : HPow.hPow (2 : Nat) 64 - b.toNat + a.toNat =
+      HPow.hPow (2 : Nat) 64 + (a.toNat - b.toNat) := by
+    have h1 : HPow.hPow (2 : Nat) 64 - b.toNat + a.toNat =
+        (HPow.hPow (2 : Nat) 64 - b.toNat + b.toNat) + (a.toNat - b.toNat) := by
+      have hba : b.toNat + (a.toNat - b.toNat) = a.toNat := Nat.add_sub_of_le h
+      rw [Nat.add_assoc, hba]
+    rw [h1, Nat.sub_add_cancel (Nat.le_of_lt hbLt)]
+  rw [hSum, Nat.add_mod_left, Nat.mod_eq_of_lt hSub]
+
 /-! ## 7. Fixed-Width `UInt8`, `UInt16`, `UInt32`, and `UInt64` Lemmas -/
 
 theorem u8_eq_of_toNat_eq {x y : UInt8} (h : x.toNat = y.toNat) : x = y := by
@@ -1204,6 +1329,23 @@ theorem canary_uint_edge :
     u16_ofNat_ne_zero (by decide) (by decide),
     u32_ofNat_ne_zero (by decide) (by decide),
     u64_ofNat_ne_zero (by decide) (by decide)⟩
+
+/-- Canary exercising the `2 ^ k` (`HPow`), divisibility, `%` (`HMod`), and
+`BitVec 64` algebra helpers. -/
+theorem canary_pow2_dvd_bv64_edge (a b : Nat) :
+    HPow.hPow (2 : Nat) (2 + 3) = HPow.hPow (2 : Nat) 2 * HPow.hPow (2 : Nat) 3 ∧
+    HPow.hPow (2 : Nat) 4 < HPow.hPow (2 : Nat) 64 ∧
+    Dvd.dvd (HPow.hPow (2 : Nat) 4) (HPow.hPow (2 : Nat) 64) ∧
+    HMod.hMod (HMod.hMod a (HPow.hPow (2 : Nat) 64)) (HPow.hPow (2 : Nat) 4) =
+      HMod.hMod a (HPow.hPow (2 : Nat) 4) ∧
+    HMod.hMod (HMod.hMod a 8 + b) 8 = HMod.hMod (a + b) 8 ∧
+    (BitVec.ofNat 64 20 - BitVec.ofNat 64 7).toNat = 13 :=
+  ⟨two_pow_add 2 3,
+    pow2_lt_64 (by decide),
+    pow2_dvd_64 (by decide),
+    nat_hmod_mod_of_dvd a (pow2_dvd_64 (by decide)),
+    nat_hmod_add_mod a b 8,
+    bv64_toNat_sub_of_le (by decide)⟩
 
 end Anneal.InitLemmas
 
