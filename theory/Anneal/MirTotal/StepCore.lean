@@ -1532,7 +1532,8 @@ theorem callTargetAdmittedBy_eq (tyEq : MirTy → MirTy → Bool)
       match compGetElem? p.bodies callee with
       | none => false
       | some calleeBody =>
-        !calleeBody.isUnsafe &&
+        !calleeBody.isExternal &&
+          !calleeBody.isUnsafe &&
           callTargetAdmittedBy tyEq body bb calleeBody args dst target unwind
     | .sysrootCall op args dst target unwind =>
       callTargetAdmittedBy tyEq body bb (sysrootNumBodyComp op) args dst
@@ -1554,7 +1555,7 @@ theorem callsAdmittedBy_eq (tyEq : MirTy → MirTy → Bool)
     cases Trusted.MirSemantics.getElem? p.bodies callee with
     | none => rfl
     | some calleeBody =>
-      exact congrArg (fun b => !calleeBody.isUnsafe && b)
+      exact congrArg (fun b => !calleeBody.isExternal && !calleeBody.isUnsafe && b)
         (callTargetAdmittedBy_eq tyEq hTyEq body bb calleeBody args dst target
           unwind)
   | sysrootCall op args dst target unwind =>
@@ -2259,6 +2260,7 @@ by `tyEq`. -/
     (unwind : UnwindAction) : StepResult State TerminalOut :=
   if !callTargetAdmittedBy tyEq callerBody bb calleeBody args dst target
         unwind ||
+      calleeBody.isExternal ||
       calleeBody.basicBlocks.isEmpty ||
       !storageAnnotationsInBoundsComp calleeBody ||
       !discriminantTypesValidBy tyEq calleeBody ||
@@ -2315,6 +2317,7 @@ theorem evalCallTerminatorBy_eq (tyEq : MirTy → MirTy → Bool)
     assignTypesValidBy_eq tyEq hTyEq,
     listAll_congr calleeBody.locals isSupportedScalarOrUnitTyComp_eq]
   cases (!callTargetAdmitted callerBody bb calleeBody args dst target unwind ||
+      calleeBody.isExternal ||
       calleeBody.basicBlocks.isEmpty ||
       !storageAnnotationsInBounds calleeBody ||
       !discriminantTypesValid calleeBody ||
@@ -2717,6 +2720,7 @@ parameterized by `tyEq`. -/
   Nat.beq p.pointerWidthBits 64 &&
     Nat.beq p.mirProfileVersion 1 &&
     !body.identity.toByteArray.data.toList.isEmpty &&
+    !body.isExternal &&
     !body.basicBlocks.isEmpty &&
     Nat.blt body.argumentCount body.locals.length &&
     storageAnnotationsInBoundsComp body &&
@@ -2772,7 +2776,8 @@ by `tyEq`. -/
 @[expose] def bodyStaticAdmittedBy (tyEq : MirTy → MirTy → Bool) (p : Program)
     (body : Body) : Bool :=
   singleBodyStaticAdmittedBy tyEq p body &&
-    allCallBodiesStaticAdmittedBy tyEq p body
+    allCallBodiesStaticAdmittedBy tyEq p body &&
+    !body.isExternal
 
 /-- Agreement between `bodyStaticAdmittedBy` and `BodyStaticAdmitted` when
 `tyEq` agrees with `MirTy.beq`. -/
@@ -2795,7 +2800,7 @@ theorem bodyStaticAdmittedBy_eq (tyEq : MirTy → MirTy → Bool)
     match compGetElem? p.bodies p.entryDefId with
     | none => .error .unsupported
     | some body =>
-      if body.basicBlocks.isEmpty then .error .unsupported
+      if body.isExternal || body.basicBlocks.isEmpty then .error .unsupported
       else if !Nat.blt body.argumentCount body.locals.length then .error .unsupported
       else if !storageAnnotationsInBoundsComp body then .error .unsupported
       else if !discriminantTypesValidBy tyEq body then .error .unsupported

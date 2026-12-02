@@ -633,6 +633,7 @@ theorem programVerifiedV2_iff_legacyEnvelope (p : Program) (specs : SpecsV2)
     (hBodyGaps :
       ∀ defId body,
         Trusted.MirSemantics.getElem? p.bodies defId = some body →
+        body.isExternal = false →
         ∀ g, g ∈ mirProfileV2RequiredGaps body → g ∈ gaps)
     (hRaw : DisclosedGap.rawLegacySpec ∈ gaps) :
     EnvelopeTheorem
@@ -658,7 +659,13 @@ theorem programVerifiedV2_iff_legacyEnvelope (p : Program) (specs : SpecsV2)
     have hProp := hEnv.2.2.2.2
     refine ⟨hPtr, hProf, hNonEmpty, hEntry, hUniq, ?_, hProp⟩
     intro defId body hGet
-    refine ⟨hGet, hBodiesAdm defId body hGet, ?_⟩
+    have hNotExt : body.isExternal = false := (hBodies defId body hGet).1
+    have hBodyAdm : BodyStaticAdmittedV2 p body = true := by
+      have hM := hBodiesAdm defId body hGet
+      dsimp only [MirProfileV2, mkMirExecutionModel, MirBodyAdmittedV2] at hM
+      rw [hNotExt] at hM
+      exact hM
+    refine ⟨hGet, hBodyAdm, ?_⟩
     intro q hArgs hSafe
     exact (hBodies defId body hGet).2.2 q hArgs hSafe
   · intro hProg
@@ -670,13 +677,27 @@ theorem programVerifiedV2_iff_legacyEnvelope (p : Program) (specs : SpecsV2)
     have hUniq := hProg.2.2.2.2.1
     have hBodies := hProg.2.2.2.2.2.1
     have hProp := hProg.2.2.2.2.2.2
+    have hNotExtOf : ∀ defId body,
+        Trusted.MirSemantics.getElem? p.bodies defId = some body →
+        body.isExternal = false := by
+      intro defId body hGet
+      have hSta := (hBodies defId body hGet).2.1
+      unfold BodyStaticAdmittedV2 at hSta
+      cases hExt : body.isExternal
+      · rfl
+      · rw [hExt] at hSta
+        simp only [Bool.true_or, Bool.not_true, Bool.and_false, Bool.false_and] at hSta
+        cases hSta
     have hAdm :
         mirProgramAdmitted 2 p = true := by
       unfold mirProgramAdmitted
       rw [hPtr, hProf, hNonEmptyBool, hEntry]
       rfl
     refine ⟨⟨nonEmpty_profile_v2_id, hAdm,
-             (fun defId body hGet => (hBodies defId body hGet).2.1),
+             (fun defId body hGet => by
+               dsimp only [MirProfileV2, mkMirExecutionModel, MirBodyAdmittedV2]
+               rw [hNotExtOf defId body hGet]
+               exact (hBodies defId body hGet).2.1),
              hUniq, hScope, ⟨rfl, hUnbridged⟩, ?_, hDownstream⟩,
             hRaw, List.Mem.head _, ?_, hProp⟩
     · intro cs hMem
@@ -684,7 +705,8 @@ theorem programVerifiedV2_iff_legacyEnvelope (p : Program) (specs : SpecsV2)
       | head => exact ⟨rfl, absurd_mem_nil⟩
       | tail _ hTail => cases hTail
     · intro defId body hGet
-      refine ⟨rfl, hBodyGaps defId body hGet, ?_⟩
+      refine ⟨hNotExtOf defId body hGet,
+        hBodyGaps defId body hGet (hNotExtOf defId body hGet), ?_⟩
       intro q hDom hSafe
       exact (hBodies defId body hGet).2.2 q hDom hSafe
 
@@ -696,20 +718,21 @@ theorem profileV2_unbridged_mem (p : Program) :
     exact List.Mem.head _
 
 theorem profileV2_bodyGaps_mem (p : Program) (defId : Nat) (body : Body)
-    (hGet : Trusted.MirSemantics.getElem? p.bodies defId = some body) :
+    (hGet : Trusted.MirSemantics.getElem? p.bodies defId = some body)
+    (hNotExt : body.isExternal = false) :
     ∀ g, g ∈ mirProfileV2RequiredGaps body → g ∈ profileV2ProgramGaps p := by
   intro g hg
   unfold mirProfileV2RequiredGaps at hg
   cases hRaw : bodyHasRawPtrLocalV2 body with
   | false =>
-    rw [hRaw] at hg
+    rw [hRaw, hNotExt] at hg
     have hEq := eq_of_mem_singleton hg
     subst hEq
     unfold profileV2ProgramGaps
     cases p.bodies.any bodyHasRawPtrLocalV2 <;>
       exact List.Mem.tail _ (List.Mem.head _)
   | true =>
-    rw [hRaw] at hg
+    rw [hRaw, hNotExt] at hg
     cases hg with
     | head =>
       unfold profileV2ProgramGaps
@@ -740,9 +763,9 @@ theorem crateEnvelopeTheoremV2_iff_crateTheoremV2 (c : CrateV2) :
         exact Bool.noConfusion hPart)
       (mem_append_left _ _ (profileV2_unbridged_mem c.program))
       (fun _ h => mem_append_right _ _ (List.Mem.tail _ h))
-      (fun defId body hGet g hg =>
+      (fun defId body hGet hNotExt g hg =>
         mem_append_left _ _
-          (profileV2_bodyGaps_mem c.program defId body hGet g hg))
+          (profileV2_bodyGaps_mem c.program defId body hGet hNotExt g hg))
       (mem_append_right _ _ (List.Mem.head _))).mp hEnv
   · intro ⟨hScope, hProg⟩
     refine ⟨hScope, ?_⟩
@@ -754,9 +777,9 @@ theorem crateEnvelopeTheoremV2_iff_crateTheoremV2 (c : CrateV2) :
         exact Bool.noConfusion hPart)
       (mem_append_left _ _ (profileV2_unbridged_mem c.program))
       (fun _ h => mem_append_right _ _ (List.Mem.tail _ h))
-      (fun defId body hGet g hg =>
+      (fun defId body hGet hNotExt g hg =>
         mem_append_left _ _
-          (profileV2_bodyGaps_mem c.program defId body hGet g hg))
+          (profileV2_bodyGaps_mem c.program defId body hGet hNotExt g hg))
       (mem_append_right _ _ (List.Mem.head _))).mpr hProg
 
 /-- Bidirectional equivalence between `UnitEnvelopeTheoremV2` and
@@ -771,9 +794,9 @@ theorem unitEnvelopeTheoremV2_iff_unitTheoremV2 (c : CrateV2) :
       (fun _ => mem_append_right _ _ (List.Mem.head _))
       (mem_append_left _ _ (profileV2_unbridged_mem c.program))
       (fun _ h => mem_append_right _ _ (List.Mem.tail _ (List.Mem.tail _ h)))
-      (fun defId body hGet g hg =>
+      (fun defId body hGet hNotExt g hg =>
         mem_append_left _ _
-          (profileV2_bodyGaps_mem c.program defId body hGet g hg))
+          (profileV2_bodyGaps_mem c.program defId body hGet hNotExt g hg))
       (mem_append_right _ _ (List.Mem.tail _ (List.Mem.head _)))).mp hEnv
   · intro ⟨hScope, hProg⟩
     refine ⟨hScope, ?_⟩
@@ -782,9 +805,9 @@ theorem unitEnvelopeTheoremV2_iff_unitTheoremV2 (c : CrateV2) :
       (fun _ => mem_append_right _ _ (List.Mem.head _))
       (mem_append_left _ _ (profileV2_unbridged_mem c.program))
       (fun _ h => mem_append_right _ _ (List.Mem.tail _ (List.Mem.tail _ h)))
-      (fun defId body hGet g hg =>
+      (fun defId body hGet hNotExt g hg =>
         mem_append_left _ _
-          (profileV2_bodyGaps_mem c.program defId body hGet g hg))
+          (profileV2_bodyGaps_mem c.program defId body hGet hNotExt g hg))
       (mem_append_right _ _ (List.Mem.tail _ (List.Mem.head _)))).mpr hProg
 
 end Anneal.Framework

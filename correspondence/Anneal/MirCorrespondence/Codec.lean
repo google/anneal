@@ -1235,7 +1235,7 @@ theorem collectBody_spec (acc : List MirTy) (b : Body) :
     (∀ ts, SubTable (collectBody acc b) ts →
       decodeBody ts (encodeBody ts b) = some b) := by
   cases b with
-  | mk argCount locals bbs isUnsafe identity =>
+  | mk argCount locals bbs isUnsafe identity isExternal =>
     let ⟨h_sub₁, h_dec₁⟩ := collectTyList_spec acc locals
     let ⟨h_sub₂, h_dec₂⟩ := foldl_collect_mapOption_spec collectBasicBlock
       encodeBasicBlock decodeBasicBlock collectBasicBlock_spec

@@ -699,7 +699,7 @@ noncomputable def blockAdmitted (exact : Bool) (argCount : Nat)
 
 /-- Core static admission predicate on a `Body` (parameterized by `exact`). -/
 noncomputable def bodyAdmittedWith (exact : Bool) (body : Body) : Bool :=
-  !body.basicBlocks.isEmpty &&
+  !(body.isExternal || body.basicBlocks.isEmpty) &&
     Nat.blt body.argumentCount body.locals.length &&
     storageAnnotationsInBounds body &&
     discriminantTypesValid body &&
@@ -968,7 +968,7 @@ theorem miniRustAdmitted_of_exact {p : Program} {q : Query}
               bodyAdmittedWith] at hprog
             dsimp only [MiniRustBodyAdmitted, MiniRustExactBodyAdmitted,
               bodyAdmittedWith]
-            cases h1 : !body.basicBlocks.isEmpty with
+            cases h1 : !(body.isExternal || body.basicBlocks.isEmpty) with
             | false => rw [h1] at hprog; cases hprog
             | true =>
               cases h2 : Nat.blt body.argumentCount body.locals.length with
@@ -1679,7 +1679,7 @@ theorem minirust_admitted_prog_wellFormed {p : Program} {q : Query}
         | some body =>
           rw [hbody] at hprog
           dsimp only [MiniRustBodyAdmitted, bodyAdmittedWith] at hprog
-          cases h1 : !body.basicBlocks.isEmpty with
+          cases h1 : !(body.isExternal || body.basicBlocks.isEmpty) with
           | false => rw [h1] at hprog; cases hprog
           | true =>
             cases h2 : Nat.blt body.argumentCount body.locals.length with
@@ -1704,7 +1704,7 @@ theorem minirust_admitted_prog_wellFormed {p : Program} {q : Query}
                         Nat.lt_of_le_of_lt (Nat.zero_le _) hargLt
                       have hbbPos : 0 < body.basicBlocks.length := by
                         cases hbbs : body.basicBlocks with
-                        | nil => rw [hbbs] at h1; cases h1
+                        | nil => rw [hbbs] at h1; cases he : body.isExternal <;> rw [he] at h1 <;> cases h1
                         | cons _ _ => exact Nat.zero_lt_succ _
                       dsimp only [mrProgWellFormed, translateProg]
                       rw [hbody]

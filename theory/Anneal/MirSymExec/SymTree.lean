@@ -986,7 +986,7 @@ private theorem evalCallTerminator_step_shape {callerBody : Body}
                 callerMem := ⟨[]⟩, mem := entryMemory } := by
   unfold evalCallTerminator at hCall
   cases hAdm : (!callTargetAdmitted callerBody bb cb args dst target unwind ||
-      cb.basicBlocks.isEmpty || !storageAnnotationsInBounds cb ||
+      cb.isExternal || cb.basicBlocks.isEmpty || !storageAnnotationsInBounds cb ||
       !discriminantTypesValid cb || !castTypesValid cb ||
       !assignTypesValid cb || !cb.locals.all isSupportedScalarOrUnitTy) with
   | true => rw [hAdm, if_true_eq] at hCall; cases hCall
@@ -1625,7 +1625,7 @@ private theorem evalCallTerminator_ne_done {cB : Body} {bb : BasicBlock}
   intro hC
   unfold evalCallTerminator at hC
   cases hAdm : (!callTargetAdmitted cB bb cb as_ d tg uw ||
-      cb.basicBlocks.isEmpty || !storageAnnotationsInBounds cb ||
+      cb.isExternal || cb.basicBlocks.isEmpty || !storageAnnotationsInBounds cb ||
       !discriminantTypesValid cb || !castTypesValid cb ||
       !assignTypesValid cb || !cb.locals.all isSupportedScalarOrUnitTy) with
   | true => rw [hAdm, if_true_eq] at hC; cases hC
@@ -1923,7 +1923,7 @@ private theorem initState_entryProg_callee_shape {p : Program} {callee : DefId}
           false from rfl,
         if_false_eq, hCb] at hInit
     dsimp only at hInit
-    cases h2 : cb.basicBlocks.isEmpty with
+    cases h2 : (cb.isExternal || cb.basicBlocks.isEmpty) with
     | true => rw [symTree_ite_true h2] at hInit; cases hInit
     | false =>
       rw [symTree_ite_false h2] at hInit

@@ -39,10 +39,13 @@ pub struct CapturedBodySummary {
     /// normalized with `rust-path-v1::` when unprefixed).
     pub identity: String,
     pub is_unsafe: bool,
+    /// `true` when this body is a signature-only external stub emitted via
+    /// `--assume-stub` or `#[anneal::assume_stub(reason = "...")]`.
+    pub is_external: bool,
     /// Captured return and parameter types lowered to Lean `MirTy` syntax, or
     /// the lowering error when an unrecognized/malformed type is present.
-    /// Checked lazily only for unannotated safe callees whose synthesized
-    /// `MirSignature` is emitted.
+    /// Checked lazily only for unannotated safe callees and external stubs
+    /// whose synthesized `MirSignature` is emitted.
     pub signature: Result<CapturedSignature, String>,
     pub has_raw_ptr_local: bool,
 }
@@ -153,11 +156,13 @@ pub fn sha256_hex(data: &[u8]) -> String {
 
 /// Renders pretty-printed `spec-surface.golden.json` JSON matching
 /// `cargo-anneal`'s `SpecClosureGolden` schema.
+#[allow(clippy::too_many_arguments)]
 pub fn render_spec_closure_golden(
     lean_module: &str,
     spec_lean: &str,
     decls: &[ClosureDecl],
     entries: &[ClosureEntry],
+    stubs: &[String],
     claim_shapes: &[&str],
     gaps: &[String],
     has_step_bounds: bool,
@@ -230,7 +235,7 @@ pub fn render_spec_closure_golden(
         "user_declarations": user_declarations,
         "envelope_summary": {
             "entries": entries_json,
-            "stubs": Vec::<String>::new(),
+            "stubs": stubs,
             "refutations": Vec::<String>::new(),
             "claim_shapes": claim_shapes,
             "gaps": gaps,
@@ -291,6 +296,12 @@ pub fn parse_capture_json(text: &str) -> Result<CapturedProgramSummary, String> 
             .get("is_unsafe")
             .and_then(Value::as_bool)
             .ok_or_else(|| format!("capture body `{identity}` missing boolean `is_unsafe`"))?;
+        let is_external = match body.get("is_external") {
+            None => false,
+            Some(v) => v.as_bool().ok_or_else(|| {
+                format!("capture body `{identity}` has non-boolean `is_external`")
+            })?,
+        };
         let arg_count: usize = body
             .get("arg_count")
             .and_then(Value::as_u64)
@@ -310,7 +321,13 @@ pub fn parse_capture_json(text: &str) -> Result<CapturedProgramSummary, String> 
         let signature = lower_captured_signature(&identity, local_tys, arg_count);
         let blocks = body.get("blocks").and_then(Value::as_array).map(Vec::as_slice);
         let has_raw_ptr_local = body_has_raw_ptr_local_v2(arg_count, local_tys, blocks);
-        bodies.push(CapturedBodySummary { identity, is_unsafe, signature, has_raw_ptr_local });
+        bodies.push(CapturedBodySummary {
+            identity,
+            is_unsafe,
+            is_external,
+            signature,
+            has_raw_ptr_local,
+        });
     }
     Ok(CapturedProgramSummary { scope, mir_profile_version, bodies })
 }

@@ -1551,7 +1551,7 @@ theorem initState_entryProgForBody_ok {p : Program} {defId : DefId}
   rw [ite_bool_false (rfl : (!([].isEmpty)) = false)] at h_init
   rw [h_body] at h_init
   dsimp only at h_init
-  cases h3 : body.basicBlocks.isEmpty
+  cases h3 : (body.isExternal || body.basicBlocks.isEmpty)
   · rw [ite_bool_false h3] at h_init
     cases h4 : Nat.blt body.argumentCount body.locals.length
     · rw [ite_bool_true (by rw [h4]; rfl)] at h_init; cases h_init

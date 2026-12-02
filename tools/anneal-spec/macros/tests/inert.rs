@@ -56,6 +56,11 @@ fn bounded_id(len: usize) -> usize {
 #[anneal::spec(requires(false), may_diverge, may_unwind)]
 fn never_called() {}
 
+#[anneal::assume_stub(reason = "exercises the inert external stub attribute")]
+fn stubbed_helper(x: u32) -> u32 {
+    x
+}
+
 #[anneal::spec(ensures(|ret| ret == (b >= b'0' && b <= b'9')))]
 fn is_ascii_digit(b: u8) -> bool {
     b.is_ascii_digit()
@@ -90,5 +95,6 @@ fn annotated_items_keep_their_behavior() {
     assert!(is_ascii_digit(b'5'));
     assert!(!is_ascii_digit(b'a'));
     assert_eq!(widen_u8(42), 42);
+    assert_eq!(stubbed_helper(11), 11);
     never_called();
 }

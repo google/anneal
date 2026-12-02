@@ -253,6 +253,7 @@ pub struct VerifyArgs {
             "select",
             "instantiate",
             "exclude_trait",
+            "assume_stub",
             "features",
             "all_features",
             "no_default_features",
@@ -298,6 +299,16 @@ pub struct VerifyArgs {
         value_parser = parse_excluded_trait_arg
     )]
     exclude_trait: Vec<ExcludedTrait>,
+    /// Replace an explicitly named monomorphic `extern "Rust"` function item
+    /// with a signature-only external stub (`isExternal = true`) during
+    /// capture.
+    #[arg(
+        long,
+        requires = "manifest_path",
+        conflicts_with = "request",
+        value_name = "DEF_PATH"
+    )]
+    assume_stub: Vec<String>,
     /// Space or comma separated list of Cargo features to activate.
     #[arg(
         long,
@@ -587,6 +598,11 @@ struct RustcArgs {
         value_parser = parse_excluded_trait_arg
     )]
     exclude_trait: Vec<ExcludedTrait>,
+    /// Replace an explicitly named monomorphic `extern "Rust"` function item
+    /// with a signature-only external stub (`isExternal = true`) during
+    /// capture.
+    #[arg(long, value_name = "DEF_PATH")]
+    assume_stub: Vec<String>,
     /// Canonical structured specification-closure golden JSON
     /// (`spec-surface.golden.json`).
     #[arg(long, value_name = "PATH")]
@@ -605,6 +621,7 @@ pub struct ShardPlanArgs {
             "overflow_checks",
             "select",
             "instantiate",
+            "assume_stub",
             "features",
             "all_features",
             "no_default_features",
@@ -633,6 +650,16 @@ pub struct ShardPlanArgs {
         value_parser = parse_instantiation_arg
     )]
     instantiate: Vec<Instantiation>,
+    /// Replace an explicitly named monomorphic `extern "Rust"` function item
+    /// with a signature-only external stub (`isExternal = true`) during
+    /// capture.
+    #[arg(
+        long,
+        requires = "manifest_path",
+        conflicts_with = "request",
+        value_name = "DEF_PATH"
+    )]
+    assume_stub: Vec<String>,
     /// Space or comma separated list of Cargo features to activate.
     #[arg(
         long,
@@ -891,6 +918,7 @@ impl VerifyArgs {
                 || !self.select.is_empty()
                 || !self.instantiate.is_empty()
                 || !self.exclude_trait.is_empty()
+                || !self.assume_stub.is_empty()
                 || !self.features.is_empty()
                 || self.all_features
                 || self.no_default_features
@@ -899,9 +927,14 @@ impl VerifyArgs {
                     ErrorKind::ArgumentConflict,
                     "--request, --manifest-path, --proof-dir, parent --panic, parent \
                      --overflow-checks, parent --select, parent --instantiate, parent \
-                     --exclude-trait, --features, --all-features, and --no-default-features \
-                     cannot be used with the `rustc` subcommand",
+                     --exclude-trait, parent --assume-stub, --features, --all-features, and \
+                     --no-default-features cannot be used with the `rustc` subcommand",
                 ));
+            }
+            for raw in &rustc.assume_stub {
+                if let Err(msg) = validate_assume_stub_path(raw) {
+                    return Err(cmd.error(ErrorKind::InvalidValue, msg));
+                }
             }
             if rustc.stdlib_crate.is_some() && !self.allow_unstable_feature.is_empty() {
                 return Err(cmd.error(
@@ -946,6 +979,11 @@ impl VerifyArgs {
                     ErrorKind::MissingRequiredArgument,
                     "`--proof-dir <DIR>` is required with `--manifest-path`",
                 ));
+            }
+            for raw in &self.assume_stub {
+                if let Err(msg) = validate_assume_stub_path(raw) {
+                    return Err(cmd.error(ErrorKind::InvalidValue, msg));
+                }
             }
         }
 
@@ -1104,6 +1142,21 @@ fn parse_instantiation_arg(raw: &str) -> std::result::Result<Instantiation, Stri
     serde_json::from_str(raw).map_err(|err| format!("invalid `--instantiate` JSON `{raw}`: {err}"))
 }
 
+fn validate_assume_stub_path(raw: &str) -> std::result::Result<(), String> {
+    if raw.trim().is_empty() {
+        return Err("--assume-stub path must not be empty".to_owned());
+    }
+    if raw.contains('\0') {
+        return Err("--assume-stub path must not contain NUL bytes".to_owned());
+    }
+    if raw != raw.trim() {
+        return Err(format!(
+            "--assume-stub path must not have leading or trailing whitespace: {raw:?}"
+        ));
+    }
+    Ok(())
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 enum Scope {
@@ -1111,16 +1164,28 @@ enum Scope {
         roots: BTreeSet<String>,
         #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
         instantiations: BTreeSet<Instantiation>,
+        #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+        assumed_stubs: BTreeSet<String>,
     },
     // Struct variant so `deny_unknown_fields` rejects extra keys such as
-    // `roots` on `{"kind":"crate"}` while allowing optional `excluded_traits`.
+    // `roots` on `{"kind":"crate"}` while allowing optional `excluded_traits`
+    // and `assumed_stubs`.
     Crate {
         #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
         excluded_traits: BTreeSet<ExcludedTrait>,
+        #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+        assumed_stubs: BTreeSet<String>,
     },
 }
 
 impl Scope {
+    fn assumed_stubs(&self) -> &BTreeSet<String> {
+        match self {
+            Self::SelectedUnit { assumed_stubs, .. } | Self::Crate { assumed_stubs, .. } => {
+                assumed_stubs
+            }
+        }
+    }
     const fn root_theorem(&self, profile_version: u32) -> (&'static str, &'static str) {
         match (self, profile_version) {
             (Self::Crate { .. }, 2) => ("CrateTheoremV2", "CrateV2"),
@@ -2019,6 +2084,7 @@ fn cargo_compilation(
     select: &[String],
     instantiate: &[Instantiation],
     exclude_trait: &[ExcludedTrait],
+    assume_stub: &[String],
     features: &[String],
     all_features: bool,
     no_default_features: bool,
@@ -2146,11 +2212,15 @@ fn cargo_compilation(
     }
     source_files.sort();
     let scope = if select.is_empty() && instantiate.is_empty() {
-        Scope::Crate { excluded_traits: exclude_trait.iter().copied().collect() }
+        Scope::Crate {
+            excluded_traits: exclude_trait.iter().copied().collect(),
+            assumed_stubs: assume_stub.iter().cloned().collect(),
+        }
     } else {
         Scope::SelectedUnit {
             roots: select.iter().cloned().collect(),
             instantiations: instantiate.iter().cloned().collect(),
+            assumed_stubs: assume_stub.iter().cloned().collect(),
         }
     };
     let pkg_dir = source_root.clone();
@@ -2189,6 +2259,7 @@ fn cargo_request(args: &VerifyArgs, manifest: &Path) -> Result<(Request, PathBuf
         &args.select,
         &args.instantiate,
         &args.exclude_trait,
+        &args.assume_stub,
         &args.features,
         args.all_features,
         args.no_default_features,
@@ -2529,11 +2600,15 @@ fn prepare_rustc_request(
     };
 
     let scope = if rustc.select.is_empty() && rustc.instantiate.is_empty() {
-        Scope::Crate { excluded_traits: rustc.exclude_trait.iter().copied().collect() }
+        Scope::Crate {
+            excluded_traits: rustc.exclude_trait.iter().copied().collect(),
+            assumed_stubs: rustc.assume_stub.iter().cloned().collect(),
+        }
     } else {
         Scope::SelectedUnit {
             roots: rustc.select.iter().cloned().collect(),
             instantiations: rustc.instantiate.iter().cloned().collect(),
+            assumed_stubs: rustc.assume_stub.iter().cloned().collect(),
         }
     };
     let request = Request {
@@ -3768,13 +3843,16 @@ fn run_capture_process(
         command.arg("--sysroot").arg(sysroot);
     }
     match scope {
-        Scope::Crate { excluded_traits } => {
+        Scope::Crate { excluded_traits, assumed_stubs } => {
             command.args(["--scope", "crate"]);
             for tr in excluded_traits {
                 command.arg("--exclude-trait").arg(tr.as_str());
             }
+            for stub in assumed_stubs {
+                command.arg(format!("--assume-stub={stub}"));
+            }
         }
-        Scope::SelectedUnit { roots, instantiations } => {
+        Scope::SelectedUnit { roots, instantiations, assumed_stubs } => {
             if roots.is_empty() && instantiations.is_empty() {
                 return Err(error("unsupported", "request", "empty selected scope"));
             }
@@ -3785,6 +3863,9 @@ fn run_capture_process(
                 let encoded =
                     serde_json::to_string(inst).map_err(|e| error("unsupported", "request", e))?;
                 command.arg("--instantiate").arg(encoded);
+            }
+            for stub in assumed_stubs {
+                command.arg(format!("--assume-stub={stub}"));
             }
         }
     }
@@ -4632,6 +4713,9 @@ fn run<Out: std::io::Write + Send, ErrOut: std::io::Write + Send>(
     for (key, value) in &request.compilation.env {
         validate_env_binding(key, value).map_err(|msg| error("unsupported", "request", msg))?;
     }
+    for stub in request.scope.assumed_stubs() {
+        validate_assume_stub_path(stub).map_err(|msg| error("unsupported", "request", msg))?;
+    }
     if !identifier(&request.proof.specification) || !identifier(&request.proof.theorem) {
         return Err(error("unsupported", "request", "invalid Lean declaration identifier"));
     }
@@ -5394,7 +5478,7 @@ fn run<Out: std::io::Write + Send, ErrOut: std::io::Write + Send>(
                 .to_owned()
         });
     }
-    if let Scope::Crate { excluded_traits } = &request.scope
+    if let Scope::Crate { excluded_traits, .. } = &request.scope
         && !excluded_traits.is_empty()
     {
         let traits_list = excluded_traits.iter().map(|t| t.as_str()).collect::<Vec<_>>().join(", ");
@@ -5403,6 +5487,54 @@ fn run<Out: std::io::Write + Send, ErrOut: std::io::Write + Send>(
              proven unreachable from all verified bodies by rustc-capture, which also keeps any \
              item containing unsafe code or inline assembly out of the exclusion; the \
              whole-crate claim does not cover excluded trait impls or their nested definitions"
+        ));
+    }
+    if let Some(census_items) = manifest.census.as_array() {
+        for item in census_items {
+            if item.get("assumed_stub_reason").is_some_and(|v| !v.is_null())
+                && item.get("selected").and_then(Value::as_bool) != Some(false)
+            {
+                return Err(error(
+                    "tool_failed",
+                    "capture",
+                    "capture marked an assumed-stub census item as selected",
+                ));
+            }
+        }
+    }
+    let captured_stubs: BTreeSet<&str> = manifest
+        .configuration
+        .get("assumed_stubs")
+        .and_then(Value::as_array)
+        .map(|stubs| stubs.iter().filter_map(Value::as_str).collect())
+        .unwrap_or_default();
+    for requested_stub in request.scope.assumed_stubs() {
+        if !captured_stubs.contains(requested_stub.as_str()) {
+            return Err(error(
+                "tool_failed",
+                "capture",
+                format!(
+                    "capture manifest omitted requested assumed stub `{requested_stub}` from \
+                     configuration.assumed_stubs"
+                ),
+            ));
+        }
+    }
+    if let Some(stubs) = manifest.configuration.get("assumed_stubs").and_then(Value::as_array)
+        && !stubs.is_empty()
+    {
+        let stub_list = stubs
+            .iter()
+            .filter_map(Value::as_str)
+            .collect::<Vec<_>>()
+            .join(", ");
+        assumptions.push(format!(
+            "items stubbed via --assume-stub or #[anneal::assume_stub] ({stub_list}) are \
+             unverified external stub declarations (signature-only, isExternal = true) whose \
+             implementations are excluded from MIR capture and are not inspected for unsafe code \
+             or inline assembly; stubbed code may therefore introduce unmodeled effects without \
+             any call edge from verified code (such as load-time .init_array constructors or \
+             linker-level .globl symbol definitions) and must be discharged separately"
         ));
     }
     if active_sandbox == ActiveSandbox::LinuxLandlockSeccomp {
@@ -5858,7 +5990,9 @@ fn validate_excluded_census(census: &Value, scope: &Scope) -> Result<Option<Vec<
         return Err(error("tool_failed", "capture", "malformed capture census metadata"));
     };
     let allowed: BTreeSet<&str> = match scope {
-        Scope::Crate { excluded_traits } => excluded_traits.iter().map(|t| t.as_str()).collect(),
+        Scope::Crate { excluded_traits, .. } => {
+            excluded_traits.iter().map(|t| t.as_str()).collect()
+        }
         Scope::SelectedUnit { .. } => BTreeSet::new(),
     };
     let mut excluded_items = Vec::new();
@@ -6884,6 +7018,7 @@ fn run_shard_plan(args: &ShardPlanArgs, work: &Path) -> Result<ShardPlan> {
             &args.select,
             &args.instantiate,
             &[],
+            &args.assume_stub,
             &args.features,
             args.all_features,
             args.no_default_features,
@@ -6903,6 +7038,9 @@ fn run_shard_plan(args: &ShardPlanArgs, work: &Path) -> Result<ShardPlan> {
     }
     for (key, value) in &compilation.env {
         validate_env_binding(key, value).map_err(|msg| error("unsupported", "request", msg))?;
+    }
+    for stub in scope.assumed_stubs() {
+        validate_assume_stub_path(stub).map_err(|msg| error("unsupported", "request", msg))?;
     }
     let mut originals = Vec::new();
     let rust_stage = work.join("rust");
@@ -8617,6 +8755,7 @@ mod tests {
             select: Vec::new(),
             instantiate: Vec::new(),
             exclude_trait: Vec::new(),
+            assume_stub: Vec::new(),
             features: Vec::new(),
             all_features: false,
             no_default_features: false,
@@ -8643,10 +8782,12 @@ mod tests {
             fast_check: false,
             command: None,
         };
-        let crate_scope = Scope::Crate { excluded_traits: BTreeSet::new() };
+        let crate_scope =
+            Scope::Crate { excluded_traits: BTreeSet::new(), assumed_stubs: BTreeSet::new() };
         let unit_scope = Scope::SelectedUnit {
             roots: BTreeSet::from(["foo".to_owned()]),
             instantiations: BTreeSet::new(),
+            assumed_stubs: BTreeSet::new(),
         };
 
         for (sorry, unstable) in [(false, false), (false, true), (true, false), (true, true)] {
@@ -8671,6 +8812,7 @@ mod tests {
                         select: Vec::new(),
                         instantiate: Vec::new(),
                         exclude_trait: Vec::new(),
+                        assume_stub: Vec::new(),
                         features: Vec::new(),
                         all_features: false,
                         no_default_features: false,
@@ -9032,6 +9174,7 @@ mod tests {
             select: Vec::new(),
             instantiate: Vec::new(),
             exclude_trait: Vec::new(),
+            assume_stub: Vec::new(),
             spec_closure: None,
         };
         let mut originals = Vec::new();
@@ -9083,6 +9226,7 @@ mod tests {
                 select: Vec::new(),
                 instantiate: Vec::new(),
                 exclude_trait: Vec::new(),
+                assume_stub: Vec::new(),
                 spec_closure: None,
             }
         };
@@ -9111,7 +9255,8 @@ mod tests {
 
     #[test]
     fn scope_deserialization_rejects_extra_fields_on_crate_and_selected_unit() {
-        let empty_crate = Scope::Crate { excluded_traits: BTreeSet::new() };
+        let empty_crate =
+            Scope::Crate { excluded_traits: BTreeSet::new(), assumed_stubs: BTreeSet::new() };
         assert_eq!(serde_json::from_str::<Scope>(r#"{"kind":"crate"}"#).unwrap(), empty_crate);
         assert_eq!(serde_json::to_string(&empty_crate).unwrap(), r#"{"kind":"crate"}"#);
         let excluded_crate = Scope::Crate {
@@ -9120,6 +9265,7 @@ mod tests {
                 ExcludedTrait::Debug,
                 ExcludedTrait::Display,
             ]),
+            assumed_stubs: BTreeSet::new(),
         };
         assert_eq!(
             serde_json::from_str::<Scope>(
@@ -9132,17 +9278,33 @@ mod tests {
             serde_json::to_string(&excluded_crate).unwrap(),
             r#"{"kind":"crate","excluded_traits":["core::error::Error","core::fmt::Debug","core::fmt::Display"]}"#
         );
+        let stubbed_crate = Scope::Crate {
+            excluded_traits: BTreeSet::new(),
+            assumed_stubs: BTreeSet::from(["a::leaf".to_owned(), "z_leaf".to_owned()]),
+        };
+        assert_eq!(
+            serde_json::from_str::<Scope>(
+                r#"{"kind":"crate","assumed_stubs":["z_leaf","a::leaf","z_leaf"]}"#
+            )
+            .unwrap(),
+            stubbed_crate
+        );
+        assert_eq!(
+            serde_json::to_string(&stubbed_crate).unwrap(),
+            r#"{"kind":"crate","assumed_stubs":["a::leaf","z_leaf"]}"#
+        );
         assert_eq!(
             serde_json::from_str::<Scope>(r#"{"kind":"selected_unit","roots":["a","b","a"]}"#)
                 .unwrap(),
             Scope::SelectedUnit {
                 roots: BTreeSet::from(["a".to_owned(), "b".to_owned()]),
                 instantiations: BTreeSet::new(),
+                assumed_stubs: BTreeSet::new(),
             }
         );
         assert_eq!(
             serde_json::from_str::<Scope>(
-                r#"{"kind":"selected_unit","roots":[],"instantiations":[{"path":"foo","args":["usize"]}]}"#
+                r#"{"kind":"selected_unit","roots":[],"instantiations":[{"path":"foo","args":["usize"]}],"assumed_stubs":["ext_leaf"]}"#
             )
             .unwrap(),
             Scope::SelectedUnit {
@@ -9151,8 +9313,13 @@ mod tests {
                     path: "foo".to_owned(),
                     args: vec!["usize".to_owned()],
                 }]),
+                assumed_stubs: BTreeSet::from(["ext_leaf".to_owned()]),
             }
         );
+        for bad in ["", "   ", "bad\0path", " leading", "trailing "] {
+            assert!(validate_assume_stub_path(bad).is_err(), "{bad:?}");
+        }
+        assert!(validate_assume_stub_path("foo::bar").is_ok());
         for invalid in [
             r#"{"kind":"crate","roots":["a"]}"#,
             r#"{"kind":"crate","roots":null}"#,
@@ -9176,8 +9343,12 @@ mod tests {
 
     #[test]
     fn validate_excluded_census_enforces_scope_and_selected_false() {
-        let empty_crate = Scope::Crate { excluded_traits: BTreeSet::new() };
-        let debug_crate = Scope::Crate { excluded_traits: BTreeSet::from([ExcludedTrait::Debug]) };
+        let empty_crate =
+            Scope::Crate { excluded_traits: BTreeSet::new(), assumed_stubs: BTreeSet::new() };
+        let debug_crate = Scope::Crate {
+            excluded_traits: BTreeSet::from([ExcludedTrait::Debug]),
+            assumed_stubs: BTreeSet::new(),
+        };
         let plain_census = json!([
             {"def_id": 1, "path": "ok", "kind": "Fn", "has_body": true, "selected": true, "required": true}
         ]);
@@ -9219,6 +9390,7 @@ mod tests {
             select: Vec::new(),
             instantiate: Vec::new(),
             exclude_trait: Vec::new(),
+            assume_stub: Vec::new(),
             features: Vec::new(),
             all_features: false,
             no_default_features: false,
@@ -9278,6 +9450,7 @@ mod tests {
                 select: Vec::new(),
                 instantiate: Vec::new(),
                 exclude_trait: Vec::new(),
+                assume_stub: Vec::new(),
                 features: Vec::new(),
                 all_features: false,
                 no_default_features: false,
@@ -9361,6 +9534,7 @@ mod tests {
             select: Vec::new(),
             instantiate: Vec::new(),
             exclude_trait: Vec::new(),
+            assume_stub: Vec::new(),
             spec_closure: None,
         };
 
@@ -10678,6 +10852,7 @@ mod tests {
             select: Vec::new(),
             instantiate: Vec::new(),
             exclude_trait: Vec::new(),
+            assume_stub: Vec::new(),
             features: Vec::new(),
             all_features: false,
             no_default_features: false,

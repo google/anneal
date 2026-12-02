@@ -54,8 +54,8 @@ composition canary complementing the `Unit`-only composition canaries in
    across an `extern "C"` unwind-to-abort trampoline via
    `AssuranceConservation.withUnbridgedBoundary` (`unwindToAbortTransform`) and
    lifted via `AssuranceConservation.withAttributedBoundaryLedger`. Because
-   `MirProfileV2` currently sets `bodyIsExternal := fun _ => false` and
-   `evalStepV2` does not substitute external stub contracts at MIR call sites,
+   `evalStepV2` does not substitute external stub contracts at MIR call sites
+   (calls to `isExternal = true` stubs fault `.unsupported`),
    this `0`-TCB canary overrides `bodyIsExternal` locally on `MBase` to
    register `c11_scale_helper` as an external stub and proves an independent
    concrete body for `rust_wrapper`.

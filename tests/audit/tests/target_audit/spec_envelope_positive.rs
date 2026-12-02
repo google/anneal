@@ -1102,3 +1102,526 @@ end Spec
     ]);
     assert_eq!(seen, expected, "exact user_declarations set mismatch");
 }
+
+#[test]
+fn crate_v2_envelope_with_external_assumed_stub_passes_and_reports_stub() {
+    let fix = LeanAuditFixture::with_cache_policy(
+        &anneal_root(),
+        "anneal-spec-env-stub-",
+        None,
+        false,
+        OleanCachePolicy::Shared,
+    )
+    .unwrap();
+    let mut modules = stage_real_model_and_theory(&fix, true);
+
+    let captured_src = "\
+prelude
+import Init.NotationExtra
+import Trusted.MirAst
+namespace Captured
+open Trusted.MirAst
+def body0 : Body := {
+  argumentCount := 0
+  locals := [.unit]
+  basicBlocks := [{ statements := [], terminator := .return_ }]
+  isUnsafe := false
+  identity := \"demo::zero\"
+}
+def body1 : Body := {
+  argumentCount := 1
+  locals := [.int .i32 false, .int .i32 false]
+  basicBlocks := []
+  isUnsafe := false
+  identity := \"demo::ext_leaf\"
+  isExternal := true
+}
+def program : Program := {
+  scope := .crate
+  pointerWidthBits := 64
+  mirProfileVersion := 2
+  bodies := [body0, body1]
+}
+end Captured
+";
+    let spec_src = "\
+prelude
+import Init.NotationExtra
+import Trusted.Framework.Bridge
+namespace Spec
+open Trusted.MirAst Trusted.MirSemantics Trusted.Framework
+def specs : MirEnvelopeSpec := {
+  entries := [{
+    identity := \"demo::zero\"
+    sig := { isUnsafe := false, abi := .rust, params := [], ret := .unit }
+    contract := {
+      postReturn := fun _ r _ => r = .unit
+      effects := { terminates := true, noUnwind := true, noAbort := true }
+    }
+  }]
+  stubs := [{
+    identity := \"demo::ext_leaf\"
+    sig := {
+      isUnsafe := false
+      abi := .rust
+      params := [.int .i32 false]
+      ret := .int .i32 false
+    }
+    contract := {
+      postReturn := fun _ _ _ => True
+      effects := { terminates := true, noUnwind := true, noAbort := true }
+    }
+  }]
+  claimShapes := [.forallSafety, .termination]
+  gaps := .unbridgedSemantics \"mir_profile_v2\" ::
+          .callerMemoryThreadIsolation \"mir_profile_v2\" ::
+          .unverifiedDownstream \"uninspected_stub_body\" ::
+          .assumedExternalCallee \"demo::ext_leaf\" ::
+          defaultMirDownstreamGaps
+  laws := []
+}
+end Spec
+";
+    let expected_src = "\
+prelude
+import Captured
+import Spec
+import Trusted.Framework.Bridge
+def Expected.claim : Prop :=
+  Trusted.Framework.CrateMirEnvelopeTheorem
+    (Trusted.Framework.MirEnvelope.mk Captured.program Spec.specs)
+";
+    let proof_src = format!(
+        "{ENVELOPE_PROOF_BODY}\
+theorem verify : Expected.claim := by
+  dsimp only [Expected.claim, CrateMirEnvelopeTheorem, MirEnvelopeHolds,
+    mirEnvelopeModel, EnvelopeTheorem, mkEnvelope, AllSpecLaws, NoDupStrings,
+    List.map, List.append]
+  refine ⟨rfl, (fun h => by cases h),
+      ⟨⟨nonEmpty_profile_v2_id, rfl, ?_, rfl,
+          fun h => Bool.noConfusion h, ⟨rfl, List.Mem.head _⟩, ?_,
+          fun g hg => List.Mem.tail _ (List.Mem.tail _ (List.Mem.tail _ (List.Mem.tail _ hg)))⟩,
+        ?_, ?_, ?_, ?_, (fun _ h => by cases h), ?_⟩,
+      True.intro, True.intro⟩
+  · intro defId b hGet
+    cases defId with
+    | zero =>
+      injection hGet with hEq
+      subst hEq
+      rfl
+    | succ n =>
+      cases n with
+      | zero =>
+        injection hGet with hEq
+        subst hEq
+        rfl
+      | succ _ =>
+        dsimp [Captured.program, Trusted.MirSemantics.getElem?] at hGet
+        cases hGet
+  · intro cs hMem
+    cases hMem with
+    | head => exact ⟨rfl, absurd_mem_nil⟩
+    | tail _ h2 =>
+      cases h2 with
+      | head => exact ⟨rfl, absurd_mem_nil⟩
+      | tail _ hNil => cases hNil
+  · intro _ _
+    exact ⟨List.Mem.head _, fun _ => List.Mem.tail _ (List.Mem.head _)⟩
+  · refine ⟨ne_string_of_len_beq_false rfl, ?_,
+        ne_string_of_len_beq_false rfl, absurd_mem_nil, True.intro⟩
+    intro t ht
+    cases ht with
+    | head => exact ne_string_of_len_beq_false rfl
+    | tail _ hNil => cases hNil
+  · intro e hMem
+    cases hMem with
+    | head =>
+      refine ⟨0, Captured.body0, rfl, rfl, rfl, rfl, ?_, ?_, ?_, ?_⟩
+      · intro g hg
+        have hEq : g = .callerMemoryThreadIsolation \"mir_profile_v2\" := by
+          cases hg with
+          | head => rfl
+          | tail _ hNil => cases hNil
+        subst hEq
+        exact List.Mem.tail _ (List.Mem.head _)
+      · intro q hDom _
+        cases q with
+        | mk args callerMem =>
+          have hValCm : validCallerMemory callerMem = true := hDom.1
+          cases args with
+          | nil => exact (spec_and_behaviorV2_of_exec_eq (exec_zero callerMem hValCm)).1
+          | cons _ _ => exact Bool.noConfusion hDom.2.1
+      · intro q hDom _
+        cases q with
+        | mk args callerMem =>
+          have hValCm : validCallerMemory callerMem = true := hDom.1
+          cases args with
+          | nil =>
+            have hSpec := spec_and_behaviorV2_of_exec_eq (exec_zero callerMem hValCm)
+            refine ⟨fun _ => hSpec.2.2.1, ?_, ?_, ?_⟩
+            · intro r m ⟨out, hBeh, hMap⟩
+              have hSat := hSpec.2.2.2 _ rfl
+              have hEq := hSat.2 out hBeh
+              subst hEq
+              injection hMap with hR hM
+              subst hR hM
+              exact ⟨⟨rfl, hValCm, rfl, rfl, rfl⟩, rfl⟩
+            · intro m ⟨out, hBeh, hMap⟩
+              have hSat := hSpec.2.2.2 _ rfl
+              have hEq := hSat.2 out hBeh
+              subst hEq
+              cases hMap
+            · intro m ⟨out, hBeh, hMap⟩
+              have hSat := hSpec.2.2.2 _ rfl
+              have hEq := hSat.2 out hBeh
+              subst hEq
+              cases hMap
+          | cons _ _ => exact Bool.noConfusion hDom.2.1
+      · exact Or.inl ⟨rfl, Or.inl ⟨{{ args := [], callerMem := ⟨[]⟩ }},
+          ⟨rfl, rfl, rfl, rfl⟩, ⟨fun h => Bool.noConfusion h, True.intro⟩⟩⟩
+    | tail _ hNil => cases hNil
+  · intro s hMem
+    cases hMem with
+    | head =>
+      refine ⟨1, Captured.body1, rfl, rfl, rfl, rfl, ?_,
+        List.Mem.tail _ (List.Mem.tail _ (List.Mem.tail _ (List.Mem.head _))), ?_⟩
+      · intro g hg
+        cases hg with
+        | head => exact List.Mem.tail _ (List.Mem.tail _ (List.Mem.head _))
+        | tail _ h2 =>
+          cases h2 with
+          | head => exact List.Mem.tail _ (List.Mem.head _)
+          | tail _ hNil => cases hNil
+      · intro q hDom _
+        exact Or.inr (Or.inl ⟨.scalar ⟨.i32, false, 0⟩, q.callerMem,
+          ⟨rfl, hDom.1, rfl, rfl, rfl⟩, True.intro⟩)
+    | tail _ hNil => cases hNil
+  · intro defId b hGet
+    cases defId with
+    | zero =>
+      injection hGet with hEq
+      subst hEq
+      exact List.Mem.head _
+    | succ n =>
+      cases n with
+      | zero =>
+        injection hGet with hEq
+        subst hEq
+        exact List.Mem.tail _ (List.Mem.head _)
+      | succ _ =>
+        dsimp [Captured.program, Trusted.MirSemantics.getElem?] at hGet
+        cases hGet
+end Proof
+"
+    );
+
+    for (rel, module, src, role) in [
+        ("case/Captured.lean", "Captured", captured_src, TargetRole::Capture),
+        ("case/Spec.lean", "Spec", spec_src, TargetRole::Specification),
+        ("case/Expected.lean", "Expected", expected_src, TargetRole::Expected),
+        ("case/Proof.lean", "Proof", proof_src.as_str(), TargetRole::Proof),
+    ] {
+        let bytes = src.as_bytes();
+        let path = fix.write_rel(Path::new(rel), bytes).unwrap();
+        modules.push(TargetModule {
+            module: module.to_owned(),
+            source: path,
+            expected_sha256: sha256_bytes(bytes),
+            role,
+        });
+    }
+
+    let req = TargetAuditRequest {
+        modules,
+        theorem_module: "Proof".to_owned(),
+        theorem_name: "Proof.verify".to_owned(),
+        expected_module: "Expected".to_owned(),
+        expected_declaration: "Expected.claim".to_owned(),
+        canonical_root: "Trusted.Framework.CrateMirEnvelopeTheorem".to_owned(),
+        subject_declaration: "Captured.program".to_owned(),
+        specification_declaration: "Spec.specs".to_owned(),
+        allow_sorry_in_proof: false,
+        bindings: TargetBindings {
+            request_sha256: "a".repeat(64),
+            capture_sha256: "b".repeat(64),
+            model_manifest_sha256: "c".repeat(64),
+            specification_manifest_sha256: "d".repeat(64),
+        },
+    };
+    let env = fix.checker_env().unwrap();
+    let mut checker = Checker::new_with_env(fix.root(), None, env).unwrap();
+    let rep = checker
+        .run_target(&req)
+        .expect("CrateMirEnvelopeTheorem with verified entry + external AssumedStub must pass");
+    assert_eq!(rep["specificationEnvelope"]["stubs"], json!(["demo::ext_leaf"]));
+    let gaps = rep["specificationEnvelope"]["gaps"].as_array().unwrap();
+    assert!(
+        gaps.iter().any(|g| g == "assumedExternalCallee(demo::ext_leaf)"),
+        "expected assumedExternalCallee(demo::ext_leaf) in gaps: {gaps:?}"
+    );
+    assert!(
+        gaps.iter().any(|g| g == "unverifiedDownstream(uninspected_stub_body)"),
+        "expected unverifiedDownstream(uninspected_stub_body) in gaps: {gaps:?}"
+    );
+}
+
+#[test]
+fn crate_v2_envelope_with_external_stub_missing_uninspected_gap_rejected() {
+    // Sensitivity test for `mirProfileV2RequiredGaps`: omitting
+    // `DisclosedGap.unverifiedDownstream "uninspected_stub_body"` from a
+    // `CrateMirEnvelopeTheorem` spec with an `isExternal := true` stub must
+    // fail Lean typechecking / target audit (cannot be proved even when
+    // `assumedExternalCallee` is present).
+    let fix = LeanAuditFixture::with_cache_policy(
+        &anneal_root(),
+        "anneal-spec-env-stub-neg-",
+        None,
+        false,
+        OleanCachePolicy::Shared,
+    )
+    .unwrap();
+    let mut modules = stage_real_model_and_theory(&fix, true);
+
+    let captured_src = "\
+prelude
+import Init.NotationExtra
+import Trusted.MirAst
+namespace Captured
+open Trusted.MirAst
+def body0 : Body := {
+  argumentCount := 0
+  locals := [.unit]
+  basicBlocks := [{ statements := [], terminator := .return_ }]
+  isUnsafe := false
+  identity := \"demo::zero\"
+}
+def body1 : Body := {
+  argumentCount := 1
+  locals := [.int .i32 false, .int .i32 false]
+  basicBlocks := []
+  isUnsafe := false
+  identity := \"demo::ext_leaf\"
+  isExternal := true
+}
+def program : Program := {
+  scope := .crate
+  pointerWidthBits := 64
+  mirProfileVersion := 2
+  bodies := [body0, body1]
+}
+end Captured
+";
+    let spec_src = "\
+prelude
+import Init.NotationExtra
+import Trusted.Framework.Bridge
+namespace Spec
+open Trusted.MirAst Trusted.MirSemantics Trusted.Framework
+def specs : MirEnvelopeSpec := {
+  entries := [{
+    identity := \"demo::zero\"
+    sig := { isUnsafe := false, abi := .rust, params := [], ret := .unit }
+    contract := {
+      postReturn := fun _ r _ => r = .unit
+      effects := { terminates := true, noUnwind := true, noAbort := true }
+    }
+  }]
+  stubs := [{
+    identity := \"demo::ext_leaf\"
+    sig := {
+      isUnsafe := false
+      abi := .rust
+      params := [.int .i32 false]
+      ret := .int .i32 false
+    }
+    contract := {
+      postReturn := fun _ _ _ => True
+      effects := { terminates := true, noUnwind := true, noAbort := true }
+    }
+  }]
+  claimShapes := [.forallSafety, .termination]
+  gaps := .unbridgedSemantics \"mir_profile_v2\" ::
+          .callerMemoryThreadIsolation \"mir_profile_v2\" ::
+          .assumedExternalCallee \"demo::ext_leaf\" ::
+          defaultMirDownstreamGaps
+  laws := []
+}
+end Spec
+";
+    let expected_src = "\
+prelude
+import Captured
+import Spec
+import Trusted.Framework.Bridge
+def Expected.claim : Prop :=
+  Trusted.Framework.CrateMirEnvelopeTheorem
+    (Trusted.Framework.MirEnvelope.mk Captured.program Spec.specs)
+";
+    let proof_src = format!(
+        "{ENVELOPE_PROOF_BODY}\
+theorem verify : Expected.claim := by
+  dsimp only [Expected.claim, CrateMirEnvelopeTheorem, MirEnvelopeHolds,
+    mirEnvelopeModel, EnvelopeTheorem, mkEnvelope, AllSpecLaws, NoDupStrings,
+    List.map, List.append]
+  refine ⟨rfl, (fun h => by cases h),
+      ⟨⟨nonEmpty_profile_v2_id, rfl, ?_, rfl,
+          fun h => Bool.noConfusion h, ⟨rfl, List.Mem.head _⟩, ?_,
+          fun g hg => List.Mem.tail _ (List.Mem.tail _ (List.Mem.tail _ hg))⟩,
+        ?_, ?_, ?_, ?_, (fun _ h => by cases h), ?_⟩,
+      True.intro, True.intro⟩
+  · intro defId b hGet
+    cases defId with
+    | zero =>
+      injection hGet with hEq
+      subst hEq
+      rfl
+    | succ n =>
+      cases n with
+      | zero =>
+        injection hGet with hEq
+        subst hEq
+        rfl
+      | succ _ =>
+        dsimp [Captured.program, Trusted.MirSemantics.getElem?] at hGet
+        cases hGet
+  · intro cs hMem
+    cases hMem with
+    | head => exact ⟨rfl, absurd_mem_nil⟩
+    | tail _ h2 =>
+      cases h2 with
+      | head => exact ⟨rfl, absurd_mem_nil⟩
+      | tail _ hNil => cases hNil
+  · intro _ _
+    exact ⟨List.Mem.head _, fun _ => List.Mem.tail _ (List.Mem.head _)⟩
+  · refine ⟨ne_string_of_len_beq_false rfl, ?_,
+        ne_string_of_len_beq_false rfl, absurd_mem_nil, True.intro⟩
+    intro t ht
+    cases ht with
+    | head => exact ne_string_of_len_beq_false rfl
+    | tail _ hNil => cases hNil
+  · intro e hMem
+    cases hMem with
+    | head =>
+      refine ⟨0, Captured.body0, rfl, rfl, rfl, rfl, ?_, ?_, ?_, ?_⟩
+      · intro g hg
+        have hEq : g = .callerMemoryThreadIsolation \"mir_profile_v2\" := by
+          cases hg with
+          | head => rfl
+          | tail _ hNil => cases hNil
+        subst hEq
+        exact List.Mem.tail _ (List.Mem.head _)
+      · intro q hDom _
+        cases q with
+        | mk args callerMem =>
+          have hValCm : validCallerMemory callerMem = true := hDom.1
+          cases args with
+          | nil => exact (spec_and_behaviorV2_of_exec_eq (exec_zero callerMem hValCm)).1
+          | cons _ _ => exact Bool.noConfusion hDom.2.1
+      · intro q hDom _
+        cases q with
+        | mk args callerMem =>
+          have hValCm : validCallerMemory callerMem = true := hDom.1
+          cases args with
+          | nil =>
+            have hSpec := spec_and_behaviorV2_of_exec_eq (exec_zero callerMem hValCm)
+            refine ⟨fun _ => hSpec.2.2.1, ?_, ?_, ?_⟩
+            · intro r m ⟨out, hBeh, hMap⟩
+              have hSat := hSpec.2.2.2 _ rfl
+              have hEq := hSat.2 out hBeh
+              subst hEq
+              injection hMap with hR hM
+              subst hR hM
+              exact ⟨⟨rfl, hValCm, rfl, rfl, rfl⟩, rfl⟩
+            · intro m ⟨out, hBeh, hMap⟩
+              have hSat := hSpec.2.2.2 _ rfl
+              have hEq := hSat.2 out hBeh
+              subst hEq
+              cases hMap
+            · intro m ⟨out, hBeh, hMap⟩
+              have hSat := hSpec.2.2.2 _ rfl
+              have hEq := hSat.2 out hBeh
+              subst hEq
+              cases hMap
+          | cons _ _ => exact Bool.noConfusion hDom.2.1
+      · exact Or.inl ⟨rfl, Or.inl ⟨{{ args := [], callerMem := ⟨[]⟩ }},
+          ⟨rfl, rfl, rfl, rfl⟩, ⟨fun h => Bool.noConfusion h, True.intro⟩⟩⟩
+    | tail _ hNil => cases hNil
+  · intro s hMem
+    cases hMem with
+    | head =>
+      refine ⟨1, Captured.body1, rfl, rfl, rfl, rfl, ?_,
+        List.Mem.tail _ (List.Mem.tail _ (List.Mem.head _)), ?_⟩
+      · intro g hg
+        have hEq : g = .callerMemoryThreadIsolation \"mir_profile_v2\" := by
+          cases hg with
+          | head => rfl
+          | tail _ hNil => cases hNil
+        subst hEq
+        exact List.Mem.tail _ (List.Mem.head _)
+      · intro q hDom _
+        exact Or.inr (Or.inl ⟨.scalar ⟨.i32, false, 0⟩, q.callerMem,
+          ⟨rfl, hDom.1, rfl, rfl, rfl⟩, True.intro⟩)
+    | tail _ hNil => cases hNil
+  · intro defId b hGet
+    cases defId with
+    | zero =>
+      injection hGet with hEq
+      subst hEq
+      exact List.Mem.head _
+    | succ n =>
+      cases n with
+      | zero =>
+        injection hGet with hEq
+        subst hEq
+        exact List.Mem.tail _ (List.Mem.head _)
+      | succ _ =>
+        dsimp [Captured.program, Trusted.MirSemantics.getElem?] at hGet
+        cases hGet
+end Proof
+"
+    );
+
+    for (rel, module, src, role) in [
+        ("case/Captured.lean", "Captured", captured_src, TargetRole::Capture),
+        ("case/Spec.lean", "Spec", spec_src, TargetRole::Specification),
+        ("case/Expected.lean", "Expected", expected_src, TargetRole::Expected),
+        ("case/Proof.lean", "Proof", proof_src.as_str(), TargetRole::Proof),
+    ] {
+        let bytes = src.as_bytes();
+        let path = fix.write_rel(Path::new(rel), bytes).unwrap();
+        modules.push(TargetModule {
+            module: module.to_owned(),
+            source: path,
+            expected_sha256: sha256_bytes(bytes),
+            role,
+        });
+    }
+
+    let req = TargetAuditRequest {
+        modules,
+        theorem_module: "Proof".to_owned(),
+        theorem_name: "Proof.verify".to_owned(),
+        expected_module: "Expected".to_owned(),
+        expected_declaration: "Expected.claim".to_owned(),
+        canonical_root: "Trusted.Framework.CrateMirEnvelopeTheorem".to_owned(),
+        subject_declaration: "Captured.program".to_owned(),
+        specification_declaration: "Spec.specs".to_owned(),
+        allow_sorry_in_proof: false,
+        bindings: TargetBindings {
+            request_sha256: "a".repeat(64),
+            capture_sha256: "b".repeat(64),
+            model_manifest_sha256: "c".repeat(64),
+            specification_manifest_sha256: "d".repeat(64),
+        },
+    };
+    let env = fix.checker_env().unwrap();
+    let mut checker = Checker::new_with_env(fix.root(), None, env).unwrap();
+    let err = checker.run_target(&req).expect_err(
+        "CrateMirEnvelopeTheorem with external stub omitting uninspected_stub_body gap must fail",
+    );
+    let msg = format!("{err:?}");
+    assert!(
+        msg.contains("Proof") || msg.contains("type mismatch") || msg.contains("compile"),
+        "expected Lean proof rejection when uninspected_stub_body is omitted: {msg}"
+    );
+}

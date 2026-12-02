@@ -342,7 +342,8 @@ theorem initRefStateV2_ub_of_invalidRefs_v2 (rp : RefProg) (q : Query)
       Trusted.MirSemantics.getElem? rp.bodies rp.entryDefId = some rbody)
     (h_lt : decodeLocalTys rp.types rbody.locals = some localTys)
     (h_chk :
-      (rbody.basicBlocks.isEmpty ||
+      (rbody.isExternal ||
+        rbody.basicBlocks.isEmpty ||
         !Nat.blt rbody.argumentCount localTys.length ||
         !refStorageAnnotationsInBounds rbody ||
         !refDiscriminantTypesValid localTys rbody ||

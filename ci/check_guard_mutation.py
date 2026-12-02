@@ -2032,7 +2032,7 @@ MIR_SEMANTICS_GUARDS: tuple[MirSemanticsGuard, ...] = (
         description="initState rejects empty basicBlocks list",
         anchor=(
             "    | some body =>\n"
-            "      if body.basicBlocks.isEmpty then\n"
+            "      if body.isExternal || body.basicBlocks.isEmpty then\n"
             "        .error .unsupported\n"
             "      else if !Nat.blt body.argumentCount body.locals.length then\n"
             "        .error .unsupported\n"
@@ -2049,7 +2049,7 @@ MIR_SEMANTICS_GUARDS: tuple[MirSemanticsGuard, ...] = (
         ),
         replacement=(
             "    | some body =>\n"
-            "      if false then\n"
+            "      if body.isExternal || false then\n"
             "        .error .unsupported\n"
             "      else if !Nat.blt body.argumentCount body.locals.length then\n"
             "        .error .unsupported\n"
@@ -2074,7 +2074,7 @@ MIR_SEMANTICS_GUARDS: tuple[MirSemanticsGuard, ...] = (
         description="initState requires argumentCount < locals.length",
         anchor=(
             "    | some body =>\n"
-            "      if body.basicBlocks.isEmpty then\n"
+            "      if body.isExternal || body.basicBlocks.isEmpty then\n"
             "        .error .unsupported\n"
             "      else if !Nat.blt body.argumentCount body.locals.length then\n"
             "        .error .unsupported\n"
@@ -2091,7 +2091,7 @@ MIR_SEMANTICS_GUARDS: tuple[MirSemanticsGuard, ...] = (
         ),
         replacement=(
             "    | some body =>\n"
-            "      if body.basicBlocks.isEmpty then\n"
+            "      if body.isExternal || body.basicBlocks.isEmpty then\n"
             "        .error .unsupported\n"
             "      else if false then\n"
             "        .error .unsupported\n"
@@ -2116,7 +2116,7 @@ MIR_SEMANTICS_GUARDS: tuple[MirSemanticsGuard, ...] = (
         description="initState enforces storageAnnotationsInBounds",
         anchor=(
             "    | some body =>\n"
-            "      if body.basicBlocks.isEmpty then\n"
+            "      if body.isExternal || body.basicBlocks.isEmpty then\n"
             "        .error .unsupported\n"
             "      else if !Nat.blt body.argumentCount body.locals.length then\n"
             "        .error .unsupported\n"
@@ -2133,7 +2133,7 @@ MIR_SEMANTICS_GUARDS: tuple[MirSemanticsGuard, ...] = (
         ),
         replacement=(
             "    | some body =>\n"
-            "      if body.basicBlocks.isEmpty then\n"
+            "      if body.isExternal || body.basicBlocks.isEmpty then\n"
             "        .error .unsupported\n"
             "      else if !Nat.blt body.argumentCount body.locals.length then\n"
             "        .error .unsupported\n"
@@ -2168,7 +2168,7 @@ MIR_SEMANTICS_GUARDS: tuple[MirSemanticsGuard, ...] = (
         description="initState enforces discriminantTypesValid",
         anchor=(
             "    | some body =>\n"
-            "      if body.basicBlocks.isEmpty then\n"
+            "      if body.isExternal || body.basicBlocks.isEmpty then\n"
             "        .error .unsupported\n"
             "      else if !Nat.blt body.argumentCount body.locals.length then\n"
             "        .error .unsupported\n"
@@ -2185,7 +2185,7 @@ MIR_SEMANTICS_GUARDS: tuple[MirSemanticsGuard, ...] = (
         ),
         replacement=(
             "    | some body =>\n"
-            "      if body.basicBlocks.isEmpty then\n"
+            "      if body.isExternal || body.basicBlocks.isEmpty then\n"
             "        .error .unsupported\n"
             "      else if !Nat.blt body.argumentCount body.locals.length then\n"
             "        .error .unsupported\n"
@@ -2228,7 +2228,7 @@ MIR_SEMANTICS_GUARDS: tuple[MirSemanticsGuard, ...] = (
         description="initState enforces castTypesValid",
         anchor=(
             "    | some body =>\n"
-            "      if body.basicBlocks.isEmpty then\n"
+            "      if body.isExternal || body.basicBlocks.isEmpty then\n"
             "        .error .unsupported\n"
             "      else if !Nat.blt body.argumentCount body.locals.length then\n"
             "        .error .unsupported\n"
@@ -2245,7 +2245,7 @@ MIR_SEMANTICS_GUARDS: tuple[MirSemanticsGuard, ...] = (
         ),
         replacement=(
             "    | some body =>\n"
-            "      if body.basicBlocks.isEmpty then\n"
+            "      if body.isExternal || body.basicBlocks.isEmpty then\n"
             "        .error .unsupported\n"
             "      else if !Nat.blt body.argumentCount body.locals.length then\n"
             "        .error .unsupported\n"
@@ -2655,11 +2655,13 @@ MIR_SEMANTICS_GUARDS: tuple[MirSemanticsGuard, ...] = (
         description="callsAdmitted rejects intra-crate .call targets that are unsafe fns",
         anchor=(
             "      | some calleeBody =>\n"
-            "        !calleeBody.isUnsafe &&\n"
+            "        !calleeBody.isExternal &&\n"
+            "          !calleeBody.isUnsafe &&\n"
             "          callTargetAdmitted body bb calleeBody args dst target unwind"
         ),
         replacement=(
             "      | some calleeBody =>\n"
+            "        !calleeBody.isExternal &&\n"
             "          callTargetAdmitted body bb calleeBody args dst target unwind"
         ),
         fixture_module="StepRefutations",
@@ -5663,11 +5665,13 @@ MIR_SEMANTICS_GUARDS: tuple[MirSemanticsGuard, ...] = (
         ),
         anchor=(
             "noncomputable def bodyCallAdmittedV2 (callee : Body) : Bool :=\n"
-            "  !callee.isUnsafe &&"
+            "  !callee.isExternal &&\n"
+            "    !callee.isUnsafe &&"
         ),
         replacement=(
             "noncomputable def bodyCallAdmittedV2 (callee : Body) : Bool :=\n"
-            "  true &&"
+            "  !callee.isExternal &&\n"
+            "    true &&"
         ),
         fixture_module="StepRefutations",
         theorem_name="refute_step_v2_call_unsafe_callee",
@@ -5782,8 +5786,14 @@ MIR_SEMANTICS_GUARDS: tuple[MirSemanticsGuard, ...] = (
         target_file="trusted/lean/Trusted/MirSemantics/Boundary.lean",
         target_module="Trusted/MirSemantics/Boundary",
         description="BodyStaticAdmittedV2 rejects bodies mixing refs and raw pointers",
-        anchor="    !bodyMixesRefsAndRawPtrsV2 body &&",
-        replacement="    true &&",
+        anchor=(
+            "    assertConditionTypesValid body &&\n"
+            "    !bodyMixesRefsAndRawPtrsV2 body &&"
+        ),
+        replacement=(
+            "    assertConditionTypesValid body &&\n"
+            "    true &&"
+        ),
         fixture_module="BoundaryRefutations",
         theorem_name="refute_boundary_v2_rejects_mixed_refs_and_raw_ptrs",
         needs_wf_helper=False,
@@ -7782,8 +7792,14 @@ MIR_SEMANTICS_GUARDS: tuple[MirSemanticsGuard, ...] = (
         target_file="trusted/lean/Trusted/MirSemantics/Boundary.lean",
         target_module="Trusted/MirSemantics/Boundary",
         description="BodyStaticAdmittedV2 rejects bodies with &&int in signatures",
-        anchor="    !bodyHasNestedRefSignatureV2 body &&",
-        replacement="    true &&",
+        anchor=(
+            "    bodyFakeAddressOfValidV2 body &&\n"
+            "    !bodyHasNestedRefSignatureV2 body &&"
+        ),
+        replacement=(
+            "    bodyFakeAddressOfValidV2 body &&\n"
+            "    true &&"
+        ),
         fixture_module="BoundaryRefutations",
         theorem_name="refute_boundary_v2_rejects_nested_ref_signature",
         needs_wf_helper=False,
@@ -8962,10 +8978,14 @@ MIR_SEMANTICS_GUARDS: tuple[MirSemanticsGuard, ...] = (
             "BodyStaticAdmittedV2 rejects incoherent recursive struct types"
         ),
         anchor=(
+            "    bodyFakeAddressOfValidV2 body &&\n"
+            "    !bodyHasNestedRefSignatureV2 body &&\n"
             "    body.locals.all isSupportedV2LocalTy &&\n"
             "    programRecTysAdmittedV2 p"
         ),
         replacement=(
+            "    bodyFakeAddressOfValidV2 body &&\n"
+            "    !bodyHasNestedRefSignatureV2 body &&\n"
             "    body.locals.all isSupportedV2LocalTy &&\n"
             "    true"
         ),
@@ -9048,11 +9068,13 @@ MIR_SEMANTICS_GUARDS: tuple[MirSemanticsGuard, ...] = (
         anchor=(
             "    Nat.beq p.mirProfileVersion 1 &&\n"
             "    !stringIsEmpty body.identity &&\n"
+            "    !body.isExternal &&\n"
             "    !body.basicBlocks.isEmpty &&"
         ),
         replacement=(
             "    Nat.beq p.mirProfileVersion 1 &&\n"
             "    !stringIsEmpty body.identity &&\n"
+            "    !body.isExternal &&\n"
             "    true &&"
         ),
         fixture_module="BoundaryRefutations",
@@ -9067,17 +9089,97 @@ MIR_SEMANTICS_GUARDS: tuple[MirSemanticsGuard, ...] = (
         anchor=(
             "    Nat.beq p.mirProfileVersion 1 &&\n"
             "    !stringIsEmpty body.identity &&\n"
+            "    !body.isExternal &&\n"
             "    !body.basicBlocks.isEmpty &&\n"
             "    Nat.blt body.argumentCount body.locals.length &&"
         ),
         replacement=(
             "    Nat.beq p.mirProfileVersion 1 &&\n"
             "    !stringIsEmpty body.identity &&\n"
+            "    !body.isExternal &&\n"
             "    !body.basicBlocks.isEmpty &&\n"
             "    true &&"
         ),
         fixture_module="BoundaryRefutations",
         theorem_name="refute_boundary_static_admitted_arg_count_bound",
+        needs_wf_helper=False,
+    ),
+    MirSemanticsGuard(
+        guard_id="single_body_v1_rejects_external_stub",
+        target_file="trusted/lean/Trusted/MirSemantics/State.lean",
+        target_module="Trusted/MirSemantics/State",
+        description="singleBodyStaticAdmitted rejects isExternal = true bodies",
+        anchor=(
+            "    Nat.beq p.mirProfileVersion 1 &&\n"
+            "    !stringIsEmpty body.identity &&\n"
+            "    !body.isExternal &&\n"
+            "    !body.basicBlocks.isEmpty &&"
+        ),
+        replacement=(
+            "    Nat.beq p.mirProfileVersion 1 &&\n"
+            "    !stringIsEmpty body.identity &&\n"
+            "    true &&\n"
+            "    !body.basicBlocks.isEmpty &&"
+        ),
+        fixture_module="BoundaryRefutations",
+        theorem_name="refute_single_body_v1_rejects_external_stub",
+        needs_wf_helper=False,
+    ),
+    MirSemanticsGuard(
+        guard_id="boundary_v2_rejects_external_stub",
+        target_file="trusted/lean/Trusted/MirSemantics/Boundary.lean",
+        target_module="Trusted/MirSemantics/Boundary",
+        description="BodyStaticAdmittedV2 rejects isExternal = true bodies",
+        anchor=(
+            "    Nat.beq p.mirProfileVersion 2 &&\n"
+            "    !stringIsEmpty body.identity &&\n"
+            "    !(body.isExternal || body.basicBlocks.isEmpty) &&"
+        ),
+        replacement=(
+            "    Nat.beq p.mirProfileVersion 2 &&\n"
+            "    !stringIsEmpty body.identity &&\n"
+            "    !body.basicBlocks.isEmpty &&"
+        ),
+        fixture_module="BoundaryRefutations",
+        theorem_name="refute_boundary_v2_rejects_external_stub",
+        needs_wf_helper=False,
+    ),
+    MirSemanticsGuard(
+        guard_id="stub_boundary_v2_rejects_nonempty_blocks",
+        target_file="trusted/lean/Trusted/MirSemantics/Boundary.lean",
+        target_module="Trusted/MirSemantics/Boundary",
+        description="StubBodyStaticAdmittedV2 requires empty basicBlocks",
+        anchor=(
+            "    body.isExternal &&\n"
+            "    body.basicBlocks.isEmpty &&\n"
+            "    Nat.beq body.locals.length (body.argumentCount + 1) &&"
+        ),
+        replacement=(
+            "    body.isExternal &&\n"
+            "    true &&\n"
+            "    Nat.beq body.locals.length (body.argumentCount + 1) &&"
+        ),
+        fixture_module="BoundaryRefutations",
+        theorem_name="refute_stub_boundary_v2_rejects_nonempty_blocks",
+        needs_wf_helper=False,
+    ),
+    MirSemanticsGuard(
+        guard_id="stub_boundary_v2_rejects_extra_locals",
+        target_file="trusted/lean/Trusted/MirSemantics/Boundary.lean",
+        target_module="Trusted/MirSemantics/Boundary",
+        description="StubBodyStaticAdmittedV2 requires signature-only locals",
+        anchor=(
+            "    body.isExternal &&\n"
+            "    body.basicBlocks.isEmpty &&\n"
+            "    Nat.beq body.locals.length (body.argumentCount + 1) &&"
+        ),
+        replacement=(
+            "    body.isExternal &&\n"
+            "    body.basicBlocks.isEmpty &&\n"
+            "    true &&"
+        ),
+        fixture_module="BoundaryRefutations",
+        theorem_name="refute_stub_boundary_v2_rejects_extra_locals",
         needs_wf_helper=False,
     ),
     MirSemanticsGuard(
@@ -11410,7 +11512,7 @@ EXTRACT_GUARDS: tuple[ExtractGuard, ...] = (
         mode="capture",
         description="codegen_attrs rejects #[target_feature] entry obligations",
         anchor=(
-            "    if !target_features.is_empty() || *safe_target_features {\n"
+            "    if !is_stub && (!target_features.is_empty() || *safe_target_features) {\n"
             '        return Err("target-feature entry obligations are unsupported".into());\n'
             "    }"
         ),
@@ -12961,6 +13063,35 @@ EXTRACT_GUARDS: tuple[ExtractGuard, ...] = (
         unit_test_name=(
             "ctfe::tests::eval_mir_const_audited_rejects_const_kind_expr_and_placeholder"
         ),
+    ),
+    ExtractGuard(
+        guard_id="extract_stub_reject_c_abi",
+        target_file="trusted/rustc-capture/src/extract.rs",
+        mode="capture",
+        capture_scope="crate",
+        description=(
+            "extract_stub_body rejects non-Rust ABI (including extern \"C\") "
+            "until Trusted.MirAst.Body records per-body ABIs"
+        ),
+        anchor=(
+            "    if signature.c_variadic() || signature.abi() != ExternAbi::Rust {"
+        ),
+        replacement=(
+            "    if signature.c_variadic()\n"
+            "        || !matches!(signature.abi(), ExternAbi::Rust | ExternAbi::C { unwind: false })\n"
+            "    {"
+        ),
+        negative_source=(
+            "#![feature(register_tool)]\n"
+            "#![register_tool(anneal)]\n"
+            "unsafe extern \"C\" {\n"
+            "    #[anneal::assume_stub(reason = \"external C fn\")]\n"
+            "    pub fn c_helper(x: u32) -> u32;\n"
+            "}\n"
+            "pub fn portable(x: u32) -> u32 { x }\n"
+        ),
+        allow_unstable_features=("register_tool",),
+        expected_baseline_diagnostic="Rust ABI",
     ),
 )
 

@@ -1469,9 +1469,11 @@ theorem init_stateRel (exact : Bool) (p : Program) (q : Query)
                   dsimp only [initState]
                   rw [hpw, hpv]
                   have hf1 : (!Nat.beq 64 64 || !Nat.beq 1 1) = false := rfl
+                  have hnotExt : body.isExternal = false :=
+                    bodyAdmittedWith_notExternal exact body hbadm
                   rw [hf1, if_false_eq_true, hcm, if_not_true, hbody]
                   dsimp only
-                  rw [hbbNe, if_false_eq_true, nat_blt_eq_true_of_lt hargLt, if_not_true,
+                  rw [hnotExt, hbbNe, Bool.false_or, if_false_eq_true, nat_blt_eq_true_of_lt hargLt, if_not_true,
                     hstab, if_not_true, hdiscV, if_not_true, hcastV, if_not_true,
                     assertConditionTypesValid_of_blocksAdm exact body hblocksAdm, if_not_true,
                     hsupp, if_not_true,
@@ -3105,7 +3107,7 @@ theorem init_fullStateRel (exact : Bool) (p : Program) (q : Query)
                         | none => rw [h3'] at hi; cases hi
                         | some bd =>
                           rw [h3'] at hi; dsimp only at hi
-                          cases h4' : bd.basicBlocks.isEmpty with
+                          cases h4' : (bd.isExternal || bd.basicBlocks.isEmpty) with
                           | true => rw [h4', if_true_eq_true] at hi; cases hi
                           | false =>
                             rw [h4', if_false_eq_true] at hi

@@ -2588,7 +2588,7 @@ theorem bodyAdmittedWith_spec (exact : Bool) (body : Body)
       (blockAdmitted exact body.argumentCount body.locals
         body.basicBlocks.length) = true := by
   dsimp only [bodyAdmittedWith] at h
-  cases h1 : !body.basicBlocks.isEmpty with
+  cases h1 : !(body.isExternal || body.basicBlocks.isEmpty) with
   | false => rw [h1] at h; cases h
   | true =>
     cases h2 : Nat.blt body.argumentCount body.locals.length with
@@ -2606,7 +2606,7 @@ theorem bodyAdmittedWith_spec (exact : Bool) (body : Body)
             have hne : body.basicBlocks.isEmpty = false := by
               cases he : body.basicBlocks.isEmpty with
               | false => rfl
-              | true => rw [he] at h1; cases h1
+              | true => rw [he, Bool.or_true] at h1; cases h1
             cases exact with
             | false =>
               cases h6 : body.locals.all isSupportedScalarOrUnitTy with
@@ -2623,6 +2623,15 @@ theorem bodyAdmittedWith_spec (exact : Bool) (body : Body)
                   list_all_imp _ _ body.locals
                     isSupportedScalarOrUnitTy_of_exact h6
                 exact ⟨hne, nat_lt_of_blt_eq_true h2, rfl, rfl, rfl, hsupp, h⟩
+
+/-- Any body admitted by `bodyAdmittedWith` is non-external. -/
+theorem bodyAdmittedWith_notExternal (exact : Bool) (body : Body)
+    (h : bodyAdmittedWith exact body = true) :
+    body.isExternal = false := by
+  dsimp only [bodyAdmittedWith] at h
+  cases he : body.isExternal with
+  | false => rfl
+  | true => rw [he] at h; cases h
 
 theorem localMapRemove_inBounds (id : LocalName) (n : Nat) :
     ∀ (ls : LocalMap),

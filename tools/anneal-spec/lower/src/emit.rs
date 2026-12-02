@@ -262,6 +262,7 @@ pub fn emit(
     helpers: &[(&PureFn, String)],
     fns: &[(&SpecFn, LoweredFn)],
     unannotated_safe_callees: &[(&CapturedBodySummary, &CapturedSignature)],
+    external_stubs: &[(&CapturedBodySummary, &CapturedSignature)],
     capture: Option<&CapturedProgramSummary>,
     scope: Scope,
     runtime: &Uses,
@@ -500,6 +501,10 @@ pub fn emit(
                 gap_lean_prefix.push(".callerRawPtrAliasing \"mir_profile_v2\"".to_string());
                 gap_tags.push("callerRawPtrAliasing(mir_profile_v2)".to_string());
             }
+            if !external_stubs.is_empty() {
+                gap_lean_prefix.push(".unverifiedDownstream \"uninspected_stub_body\"".to_string());
+                gap_tags.push("unverifiedDownstream(uninspected_stub_body)".to_string());
+            }
         }
     }
 
@@ -696,6 +701,51 @@ pub fn emit(
         });
     }
 
+    let mut lean_stubs = Vec::new();
+    let mut closure_stubs = Vec::new();
+    for (s, (stub, sig)) in external_stubs.iter().enumerate() {
+        let sig_str = captured_mir_signature_record(stub, sig);
+        let short_path = stub.identity.strip_prefix("rust-path-v1::").unwrap_or(&stub.identity);
+        w.push("");
+        w.runtime_def(
+            &format!("stub{s}_id"),
+            &format!(
+                "{}\ndef stub{s}_id : String :=\n  {}",
+                doc_comment(&format!(
+                    "Assumed external stub `{}` (`isExternal = true`).",
+                    doc_text(short_path)
+                )),
+                lean_string(&stub.identity),
+            ),
+        );
+        w.push("");
+        w.runtime_def(
+            &format!("stub{s}_sig"),
+            &format!(
+                "{}\ndef stub{s}_sig : MirSignature :=\n  {sig_str}",
+                doc_comment(&format!(
+                    "Captured MIR signature of assumed stub `{}`.",
+                    doc_text(short_path)
+                )),
+            ),
+        );
+        w.push("");
+        w.runtime_def(
+            &format!("stub{s}_contract"),
+            &format!(
+                "noncomputable def stub{s}_contract :\n    \
+                 Trusted.Framework.FnContract Query Val CallerMemory := {{\n  \
+                 effects := {{ terminates := false, noUnwind := false, noAbort := false }}\n}}"
+            ),
+        );
+        gap_lean_prefix.push(format!(".assumedExternalCallee stub{s}_id"));
+        gap_tags.push(format!("assumedExternalCallee({})", stub.identity));
+        lean_stubs.push(format!(
+            "    {{ identity := stub{s}_id, sig := stub{s}_sig, contract := stub{s}_contract }}"
+        ));
+        closure_stubs.push(stub.identity.clone());
+    }
+
     for tag in DOWNSTREAM_GAP_TAGS {
         gap_tags.push((*tag).to_string());
     }
@@ -723,12 +773,13 @@ pub fn emit(
         formatted_entries.push(format!("{item}{sep}"));
     }
 
-    let mut spec_fields = vec![
-        format!("  entries := [\n{}\n  ]", formatted_entries.join("\n")),
-        format!("  claimShapes := {claim_shapes_lean}"),
-        format!("  gaps := {gaps_lean}"),
-        "  laws := []".to_string(),
-    ];
+    let mut spec_fields = vec![format!("  entries := [\n{}\n  ]", formatted_entries.join("\n"))];
+    if !lean_stubs.is_empty() {
+        spec_fields.push(format!("  stubs := [\n{}\n  ]", lean_stubs.join(",\n")));
+    }
+    spec_fields.push(format!("  claimShapes := {claim_shapes_lean}"));
+    spec_fields.push(format!("  gaps := {gaps_lean}"));
+    spec_fields.push("  laws := []".to_string());
     if any_max_steps {
         let mut step_items = Vec::new();
         for (k, (_, l)) in fns.iter().enumerate() {
@@ -760,6 +811,7 @@ pub fn emit(
         &w.text,
         &w.decls,
         &closure_entries,
+        &closure_stubs,
         claim_shapes_tags,
         &gap_tags,
         any_max_steps,

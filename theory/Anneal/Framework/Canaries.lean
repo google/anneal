@@ -1821,6 +1821,54 @@ theorem framework_canary : FrameworkCanaryClaim := by
   · intro hCert
     exact hCert.non_unbridged "mir_profile_v2" rfl
 
+/-- Sensitivity canary for `mirProfileV2RequiredGaps`: external stubs
+(`isExternal = true`) with or without raw-pointer locals require
+`DisclosedGap.unverifiedDownstream "uninspected_stub_body"`, and omitting that
+gap makes `BodySatisfiesStub MirProfileV2` refutable in the Lean kernel. -/
+theorem canary_v2_external_stub_requires_uninspected_stub_body_gap :
+    let extNonRaw : Body := {
+      argumentCount := 1
+      locals := [u32Ty, u32Ty]
+      basicBlocks := []
+      isUnsafe := false
+      identity := "canary::ext_stub"
+      isExternal := true
+    }
+    let extRaw : Body := {
+      argumentCount := 1
+      locals := [.unit, .rawPtr .shared u8Ty]
+      basicBlocks := []
+      isUnsafe := false
+      identity := "canary::ext_stub_raw"
+      isExternal := true
+    }
+    let stubSpec : MirAssumedStub := {
+      identity := "canary::ext_stub"
+      sig := { isUnsafe := false, abi := .rust, params := [u32Ty], ret := u32Ty }
+      contract := { effects := canaryTotalEffects }
+    }
+    mirProfileV2RequiredGaps extNonRaw =
+      [.unverifiedDownstream "uninspected_stub_body",
+       .callerMemoryThreadIsolation "mir_profile_v2"] ∧
+    mirProfileV2RequiredGaps extRaw =
+      [.unverifiedDownstream "uninspected_stub_body",
+       .callerMemoryThreadIsolation "mir_profile_v2",
+       .callerRawPtrAliasing "mir_profile_v2"] ∧
+    ¬ BodySatisfiesStub MirProfileV2
+        [.callerMemoryThreadIsolation "mir_profile_v2",
+         .assumedExternalCallee "canary::ext_stub"]
+        extNonRaw stubSpec := by
+  refine ⟨rfl, rfl, fun hSat => ?_⟩
+  have hMem :
+      DisclosedGap.unverifiedDownstream "uninspected_stub_body" ∈
+        [DisclosedGap.callerMemoryThreadIsolation "mir_profile_v2",
+         DisclosedGap.assumedExternalCallee "canary::ext_stub"] :=
+    hSat.2.2.2.1 (.unverifiedDownstream "uninspected_stub_body") (List.Mem.head _)
+  cases hMem with
+  | tail _ h2 =>
+    cases h2 with
+    | tail _ h3 => cases h3
+
 end Anneal.Framework.Canaries
 
 end

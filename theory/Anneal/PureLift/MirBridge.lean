@@ -2341,6 +2341,7 @@ supported; see `mirCastTypesValid_eq`). -/
   Nat.beq p.pointerWidthBits 64 &&
     Nat.beq p.mirProfileVersion 1 &&
     !body.identity.toByteArray.data.toList.isEmpty &&
+    !body.isExternal &&
     !body.basicBlocks.isEmpty &&
     Nat.blt body.argumentCount body.locals.length &&
     mirStorageAnnotationsInBounds body &&
@@ -2359,10 +2360,11 @@ supported; see `mirCastTypesValid_eq`). -/
 `Trusted.MirSemantics.BodyStaticAdmitted`. -/
 @[expose] def mirBodyStaticAdmitted (p : Program) (body : Body) : Bool :=
   mirSingleBodyStaticAdmitted p body &&
-    if Anneal.MirTotal.bodyHasAnyCallComp body then
+    (if Anneal.MirTotal.bodyHasAnyCallComp body then
       mirAssignTypesValid body && mirListAll (mirCallBodyStaticAdmitted p) p.bodies
     else
-      true
+      true) &&
+    !body.isExternal
 
 /-- Computable constant-literal evaluator matching
 `Trusted.MirSemantics.evalConstLit` (preserving the exact distinction between
@@ -3492,7 +3494,7 @@ theorem mirBodyStaticAdmitted_eq (p : Program) (body : Body) :
   | false => rfl
   | true =>
     cases hSingle : singleBodyStaticAdmitted p body with
-    | false => rw [Bool.false_and, Bool.false_and]
+    | false => rw [Bool.false_and, Bool.false_and, Bool.false_and, Bool.false_and]
     | true =>
       have hAnd : ∀ {a b : Bool}, (a && b) = true → a = true ∧ b = true := by
         intro a b h; cases a <;> cases b <;> cases h <;> exact ⟨rfl, rfl⟩

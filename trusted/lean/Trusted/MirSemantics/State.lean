@@ -531,7 +531,8 @@ noncomputable def callsAdmitted (p : Program) (body : Body) : Bool :=
       match getElem? p.bodies callee with
       | none => false
       | some calleeBody =>
-        !calleeBody.isUnsafe &&
+        !calleeBody.isExternal &&
+          !calleeBody.isUnsafe &&
           callTargetAdmitted body bb calleeBody args dst target unwind
     | .sysrootCall op args dst target unwind =>
       callTargetAdmitted body bb (sysrootNumBody op) args dst target unwind
@@ -549,6 +550,7 @@ noncomputable def singleBodyStaticAdmitted (p : Program) (body : Body) : Bool :=
   Nat.beq p.pointerWidthBits 64 &&
     Nat.beq p.mirProfileVersion 1 &&
     !stringIsEmpty body.identity &&
+    !body.isExternal &&
     !body.basicBlocks.isEmpty &&
     Nat.blt body.argumentCount body.locals.length &&
     storageAnnotationsInBounds body &&
@@ -630,7 +632,7 @@ noncomputable def initState (p : Program) (q : Query) :
     match getElem? p.bodies p.entryDefId with
     | none => .error .unsupported
     | some body =>
-      if body.basicBlocks.isEmpty then
+      if body.isExternal || body.basicBlocks.isEmpty then
         .error .unsupported
       else if !Nat.blt body.argumentCount body.locals.length then
         .error .unsupported
@@ -687,7 +689,7 @@ noncomputable def initStateV2 (p : Program) (q : Query) :
     match getElem? p.bodies p.entryDefId with
     | none => .error .unsupported
     | some body =>
-      if body.basicBlocks.isEmpty then
+      if body.isExternal || body.basicBlocks.isEmpty then
         .error .unsupported
       else if !Nat.blt body.argumentCount body.locals.length then
         .error .unsupported

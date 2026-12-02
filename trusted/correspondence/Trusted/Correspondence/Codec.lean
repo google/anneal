@@ -127,6 +127,7 @@ structure RefBody where
   basicBlocks : List RefBasicBlock
   isUnsafe : Bool := false
   identity : String := ""
+  isExternal : Bool := false
 
 /-- Reference program with a single-source deduplicated `types : List MirTy`
 table indexed by `TyId`.
@@ -413,7 +414,8 @@ noncomputable def encodeBody (ts : List MirTy) (b : Body) : RefBody :=
    b.locals.map (lookupTyId ts),
    b.basicBlocks.map (encodeBasicBlock ts),
    b.isUnsafe,
-   b.identity⟩
+   b.identity,
+   b.isExternal⟩
 
 /-- Total encoder from `Program` to `RefProg`. -/
 noncomputable def encodeProg (p : Program) : RefProg :=
@@ -543,7 +545,7 @@ noncomputable def decodeLocalTys (ts : List MirTy) :
 /-- Decode a `RefBody` against type table `ts`. -/
 noncomputable def decodeBody (ts : List MirTy) (b : RefBody) : Option Body :=
   optMap2 (fun locals bbs => ⟨b.argumentCount, locals, bbs, b.isUnsafe,
-      b.identity⟩)
+      b.identity, b.isExternal⟩)
     (decodeLocalTys ts b.locals)
     (mapOption (decodeBasicBlock ts) b.basicBlocks)
 

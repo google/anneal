@@ -220,12 +220,13 @@ private theorem initStateV2_ok_of {p : Program} {q : Query} {body : Body}
       (entryMemoryWithCaller q.callerMem)
       ((body.locals.drop 1).take body.argumentCount) q.args) = true)
     (hNoRaw : tyListHasRawPtrV2
-      ((body.locals.drop 1).take body.argumentCount) = false := by rfl) :
+      ((body.locals.drop 1).take body.argumentCount) = false := by rfl)
+    (hNotExt : body.isExternal = false := by rfl) :
     initStateV2 p q = .ok
       ⟨[⟨p.entryDefId, 0, 0, initLocalsLoop body q.args 0 body.locals, none, none, none⟩],
         q.callerMem, entryMemoryWithCaller q.callerMem⟩ := by
   have h := Anneal.MirWp.initStateV2_ok_of hPW hPV hCM hEntry hNonEmpty hArgLt
-    hSto hDiscr hCast hAssert hLocs hArgs hRefs hDisj
+    hSto hDiscr hCast hAssert hLocs hArgs hRefs hDisj hNotExt
   unfold entryMemoryForArgsV2 at h
   rw [hNoRaw] at h
   exact h

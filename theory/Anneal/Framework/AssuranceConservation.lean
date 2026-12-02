@@ -89,7 +89,8 @@ gates:
 `SimConv`, and `InPlaceCertGate`).** Just as `ExecutionModel` is a free
 parameter of `Trusted.Framework.EnvelopeTheorem` and `SimConv` is a free
 parameter of `Trusted.Framework.CrossLangLinkedTheorem` (where `MirProfileV1`
-and `MirProfileV2` currently set `bodyIsExternal := fun _ => false` and Ring 0
+currently sets `bodyIsExternal := fun _ => false`, `MirProfileV2` wires
+`bodyIsExternal := Body.isExternal` for external stubs, and Ring 0
 exports zero pinned `SimConv`, `BoundaryRefOracle`, `BoundaryTransform`, or
 `InPlaceCertGate` instances), `isPinnedRef`, `isPinnedTransform`, `isPinnedSim`,
 and `isPinnedGate` appear explicitly in theorem signatures here. Outside a
@@ -2383,8 +2384,10 @@ theorem unpinned_boundaryAdapter_blocks_coreVerified
 
 /-- Closed default Ring-0 `SimConv` pinning predicate (`fun _ => False`),
 reflecting that `Trusted.Framework.Link` currently pins zero `SimConv` instances
-in Ring 0 (`MirProfileV1` and `MirProfileV2` set
-`bodyIsExternal := fun _ => false`). Any future Pass-1 linking root in
+in Ring 0 (`MirProfileV1` sets `bodyIsExternal := fun _ => false`, while
+`MirProfileV2` wires `bodyIsExternal := Body.isExternal` for external stubs
+whose calls fault `.unsupported` in `evalCallV2`). Any future Pass-1 linking
+root in
 `Trusted.*` must explicitly pin its vetted `SimConv` predicate in the root
 theorem statement; outside such a root, `SimProvenance.ring0Pinned` is
 uninhabited and every caller-supplied `SimConv` must use `.callerAdapter`,

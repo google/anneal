@@ -251,19 +251,35 @@ it writes; see `docs/trust-model.md` §Concurrency,
 `DisclosedGap.callerMemoryThreadIsolation "mir_profile_v2"`), and bodies
 containing non-fake raw-pointer locals (`bodyHasRawPtrLocalV2`) also omit
 intra-body aliasing checks
-(`DisclosedGap.callerRawPtrAliasing "mir_profile_v2"`). -/
+(`DisclosedGap.callerRawPtrAliasing "mir_profile_v2"`). External stub bodies
+(`body.isExternal = true`) are excluded from MIR capture and not inspected for
+`unsafe` code or inline assembly, so they additionally require
+`DisclosedGap.unverifiedDownstream "uninspected_stub_body"` (which is not
+erased by `eraseDischargedStubGap`), recording that stub implementations may
+introduce unmodeled effects without any call edge from verified code (such as
+load-time `.init_array` constructors or linker-level `.globl` symbol
+definitions). -/
 noncomputable def mirProfileV2RequiredGaps (body : Body) :
     List DisclosedGap :=
   if bodyHasRawPtrLocalV2 body then
-    [.callerMemoryThreadIsolation "mir_profile_v2",
-     .callerRawPtrAliasing "mir_profile_v2"]
+    if body.isExternal then
+      [.unverifiedDownstream "uninspected_stub_body",
+       .callerMemoryThreadIsolation "mir_profile_v2",
+       .callerRawPtrAliasing "mir_profile_v2"]
+    else
+      [.callerMemoryThreadIsolation "mir_profile_v2",
+       .callerRawPtrAliasing "mir_profile_v2"]
+  else if body.isExternal then
+    [.unverifiedDownstream "uninspected_stub_body",
+     .callerMemoryThreadIsolation "mir_profile_v2"]
   else
     [.callerMemoryThreadIsolation "mir_profile_v2"]
 
 /-- Profile v2 MIR `ExecutionModel` projecting directly onto
-`BodyStaticAdmittedV2`, `ValidEntryArgsV2`, `ValidMirReturnValV2`,
-`WellFormedV2`, `BehaviorV2`, `DivergesV2`, and
-`ReachesResultV2 ... (.fault .undefined)` under
+`MirBodyAdmittedV2` (`BodyStaticAdmittedV2` for non-external bodies and
+`StubBodyStaticAdmittedV2` for `isExternal = true` stubs), `Body.isExternal`,
+`ValidEntryArgsV2`, `ValidMirReturnValV2`, `WellFormedV2`, `BehaviorV2`,
+`DivergesV2`, and `ReachesResultV2 ... (.fault .undefined)` under
 `OracleGrade.unbridged "mir_profile_v2"` (requiring `defaultMirDownstreamGaps`
 unconditionally) until Pass-2 Profile v2 `lean-miri` correspondence lands. -/
 @[reducible] noncomputable def MirProfileV2 :
@@ -272,8 +288,8 @@ unconditionally) until Pass-2 Profile v2 `lean-miri` correspondence lands. -/
     "mir_profile_v2"
     2
     (.unbridged "mir_profile_v2")
-    BodyStaticAdmittedV2
-    (fun _ => false)
+    MirBodyAdmittedV2
+    Body.isExternal
     defaultMirDownstreamGaps
     mirProfileV2RequiredGaps
     (fun _ => [])

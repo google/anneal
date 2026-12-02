@@ -4957,7 +4957,8 @@ assume a caller-supplied safety precondition (`Specs.safety`, see
 that precondition can exclude behavior the model does not treat as UB (such
 as aliasing violations), so calls to `unsafe` callees fail closed. -/
 noncomputable def bodyCallAdmittedV2 (callee : Body) : Bool :=
-  !callee.isUnsafe &&
+  !callee.isExternal &&
+    !callee.isUnsafe &&
     !callee.basicBlocks.isEmpty &&
     Nat.blt callee.argumentCount callee.locals.length &&
     storageAnnotationsInBounds callee &&
@@ -5349,6 +5350,7 @@ noncomputable def evalCallTerminator (callerBody : Body) (bb : BasicBlock)
     (args : List Operand) (dst : Place) (target : Option BasicBlockId)
     (unwind : UnwindAction) : StepResult State TerminalOut :=
   if !callTargetAdmitted callerBody bb calleeBody args dst target unwind ||
+      calleeBody.isExternal ||
       calleeBody.basicBlocks.isEmpty ||
       !storageAnnotationsInBounds calleeBody ||
       !discriminantTypesValid calleeBody ||

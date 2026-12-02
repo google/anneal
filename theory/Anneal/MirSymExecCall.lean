@@ -336,6 +336,7 @@ the callee's parameter types, threading moved-local deinitialization. -/
     (target : Option BasicBlockId) (unwind : UnwindAction) : Bool :=
   !callTargetAdmittedBy MirTy.beq callerBody bb calleeBody args dst target
         unwind ||
+      calleeBody.isExternal ||
       calleeBody.basicBlocks.isEmpty ||
       !storageAnnotationsInBoundsComp calleeBody ||
       !discriminantTypesValidBy MirTy.beq calleeBody ||

@@ -220,3 +220,76 @@ fn crate_scoped_requests_bind_request_sha256_and_ratchet_catches_stale_receipts(
     }
     assert!(!ratchet(&baseline, &partial_ledger).unwrap().is_empty());
 }
+
+#[test]
+fn crate_receipt_with_assumed_stub_parses_and_records_stub_condition() {
+    let mut r = crate_receipt_json();
+    r["configuration"]["assumed_stubs"] = json!(["c"]);
+    r["census"] = json!([
+        {"def_id": 1, "path": "a", "kind": "Fn", "has_body": true, "selected": true, "required": true},
+        {"def_id": 2, "path": "b", "kind": "Fn", "has_body": true, "selected": true, "required": true},
+        {
+            "def_id": 3,
+            "path": "c",
+            "kind": "Fn",
+            "has_body": true,
+            "selected": false,
+            "required": true,
+            "assumed_stub_reason": "inline asm leaf"
+        },
+        {
+            "def_id": 4,
+            "path": "c::{constant#0}",
+            "kind": "AnonConst",
+            "has_body": true,
+            "selected": false,
+            "required": false
+        }
+    ]);
+    r["selected"] = json!([
+        {"def_id": 1, "path": "a", "body_index": 0},
+        {"def_id": 2, "path": "b", "body_index": 1}
+    ]);
+    let parsed = Receipt::from_json(&r).unwrap_or_else(|e| panic!("expected parse ok: {e}"));
+    assert!(parsed.selected.contains("a"));
+    assert!(parsed.selected.contains("b"));
+    assert!(!parsed.selected.contains("c"));
+    assert!(parsed.functions.contains("c"));
+    let Some(Discharge::Proven(conditions)) = parsed.discharge else {
+        panic!("expected Discharge::Proven, got {:?}", parsed.discharge);
+    };
+    assert!(
+        conditions.contains("assumed_stub:c"),
+        "expected assumed_stub:c condition, got {conditions:?}"
+    );
+
+    // An unselected function in a same-named module/type namespace
+    // (`mod c { fn sibling_mod_unverified() }` or `impl c { ... }`) shares the
+    // `c::` prefix with stub `c` but has no `assumed_stub_reason`; crate scope
+    // must reject it fail-closed.
+    let mut bad_ns_sibling = r.clone();
+    bad_ns_sibling["census"].as_array_mut().unwrap().push(json!({
+        "def_id": 5,
+        "path": "c::sibling_mod_unverified",
+        "kind": "Fn",
+        "has_body": true,
+        "selected": false,
+        "required": true
+    }));
+    let err = Receipt::from_json(&bad_ns_sibling)
+        .expect_err("unselected same-prefix Fn without assumed_stub_reason must fail closed");
+    assert!(
+        err.contains("leaves function `c::sibling_mod_unverified` unselected"),
+        "unexpected error: {err}"
+    );
+
+    // Spoofing `selected: true` on an assumed stub must fail closed.
+    let mut bad_sel = r.clone();
+    bad_sel["census"][2]["selected"] = json!(true);
+    assert!(Receipt::from_json(&bad_sel).is_err());
+
+    // Mismatched `configuration.assumed_stubs` must fail closed.
+    let mut bad_cfg = r;
+    bad_cfg["configuration"]["assumed_stubs"] = json!(["other"]);
+    assert!(Receipt::from_json(&bad_cfg).is_err());
+}

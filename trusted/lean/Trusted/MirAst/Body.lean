@@ -91,6 +91,23 @@ Local slot layout (`compiler/rustc_middle/src/mir/mod.rs`):
   `ProgramVerified` enforces pairwise-distinct identities across all bodies in
   `Program.bodies` (failing closed on any collision) so two functions can never
   silently alias in `Specs.safety`.
+- `isExternal` records whether the body is an external stub (such as an item
+  stubbed via `#[anneal::assume_stub(reason = "...")]` or `--assume-stub`)
+  carrying only its signature (`locals` = `[retTy, paramTys...]`,
+  `basicBlocks = []`) rather than a captured executable MIR body. Single-body
+  unit test fixtures default `isExternal := false`; MIR producers (such as
+  `anneal-rustc-capture`) MUST emit `isExternal` explicitly on every body.
+  Profile v1 (`BodyStaticAdmitted`), `BodyStaticAdmittedV2`, and `initStateV2`
+  fail closed on any `isExternal = true` body so an external stub can never be
+  executed or verified as a `VerifiedEntry`, while `MirProfileV2` admits
+  well-formed external stubs exclusively as `AssumedStub` entries requiring
+  both `DisclosedGap.assumedExternalCallee` and
+  `DisclosedGap.unverifiedDownstream "uninspected_stub_body"` in
+  `VerificationEnvelope.gaps`. Because stubbed implementations are excluded
+  from MIR capture and are not inspected for `unsafe` code or inline assembly,
+  stubbed code may introduce unmodeled effects without any call edge from
+  verified code (such as load-time `.init_array` constructors or linker-level
+  `.globl` symbol definitions).
 -/
 structure Body where
   argumentCount : Nat
@@ -98,6 +115,7 @@ structure Body where
   basicBlocks : List BasicBlock
   isUnsafe : Bool := false
   identity : String := ""
+  isExternal : Bool := false
 
 /-- Total, kernel-reducible UTF-8 string concatenation used by
 `anneal-rustc-capture` to balance long function identities into `<= 16`-char
@@ -215,17 +233,19 @@ concise hand-written canary literals. Two defaults equal unprojected/non-cleanup
 values (`BasicBlock.cleanup := false` and `Place.projection := []`),
 `Program.entryDefId := 0` selects body `0` as the entry point, and
 `Program.overflowChecks := false` matches the default capture configuration.
-The remaining four defaults fail closed: `Body.isUnsafe := false` withholds
+The remaining defaults fail closed: `Body.isUnsafe := false` withholds
 caller safety preconditions, `Body.identity := ""` is rejected by
-`BodyStaticAdmitted`, `Program.panicStrategy := .unwind` disables abort
-modeling on failing safe assertions, and `Program.hasLocalPanicHandler := true`
-likewise keeps failing safe assertions `.fault .unsupported` unless both
-`panicStrategy := .abort` and `hasLocalPanicHandler := false` are supplied
-explicitly. Any serializer or MIR producer (such as `anneal-rustc-capture`)
-MUST explicitly populate all of these fields—`pointerWidthBits` (from the
-compiled target's data layout), `mirProfileVersion` (from the capture profile
-contract), `scope`, `entryDefId`, `overflowChecks` (from the compiler session),
-`panicStrategy`, `hasLocalPanicHandler`, `Body.isUnsafe`, `Body.identity`,
+`BodyStaticAdmitted`, `Body.isExternal := false` prevents accidental stub
+waivers on non-external bodies, `Program.panicStrategy := .unwind` disables
+abort modeling on failing safe assertions, and
+`Program.hasLocalPanicHandler := true` likewise keeps failing safe assertions
+`.fault .unsupported` unless both `panicStrategy := .abort` and
+`hasLocalPanicHandler := false` are supplied explicitly. Any serializer or MIR
+producer (such as `anneal-rustc-capture`) MUST explicitly populate all of these
+fields—`pointerWidthBits` (from the compiled target's data layout),
+`mirProfileVersion` (from the capture profile contract), `scope`, `entryDefId`,
+`overflowChecks` (from the compiler session), `panicStrategy`,
+`hasLocalPanicHandler`, `Body.isUnsafe`, `Body.identity`, `Body.isExternal`,
 `BasicBlock.cleanup` (from `BasicBlockData::is_cleanup`), and
 `Place.projection` (from `Place::projection`). Likewise, when `scope = .crate`,
 completeness of `bodies` (ensuring every executable body and reachable callee

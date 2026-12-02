@@ -105,10 +105,28 @@ flowchart TD
      obligation for selected proof-unit `.unit` captures, and calls into
      `theory/` to prove it). A `.crate` capture includes every executable body
      of the crate, except that `--exclude-trait` may omit the local `Debug`,
-     `Display`, and `Error` impls. Items containing `unsafe` code or inline
-     assembly are never omitted. Capture then fails closed unless no included
-     body can reach an omitted item, and the receipt lists the omitted traits
-     and items as unverified assumptions.
+     `Display`, and `Error` impls (items containing `unsafe` code or inline
+     assembly are never omitted by `--exclude-trait`, capture fails closed
+     unless no included body can reach an omitted item, and the receipt lists
+     the omitted traits and items as unverified assumptions) and
+     `--assume-stub <DEF_PATH>` (stable Rust, recommended) or a bare
+     `#[anneal::assume_stub(reason = "...")]` tool attribute under
+     `#![feature(register_tool)] #![register_tool(anneal)]` (with
+     `--allow-unstable-feature=register_tool`; inert proc-macro or inactive
+     `cfg_attr(anneal, ...)` forms are stripped before HIR and require
+     `--assume-stub`) may replace explicitly named crate-local or `ForeignMod`
+     `extern "Rust"` function items with signature-only external stub
+     declarations (`isExternal = true`, `basicBlocks = []`, recorded with
+     `selected = false` in `manifest.census` and omitted from
+     `manifest.selected`). Unlike `--exclude-trait`, stubbed items are intended
+     to isolate uncaptured `unsafe`, `#[target_feature]`, and inline-assembly
+     leaves, so their bodies are not inspected for `unsafe` code or inline
+     assembly; stubbed code may therefore introduce unmodeled effects without
+     any call edge from verified code (such as load-time `.init_array`
+     constructors or linker-level `.globl` symbol definitions), which is
+     disclosed in both
+     `DisclosedGap.unverifiedDownstream "uninspected_stub_body"` and the
+     receipt's `assumptions` list.
    - Because `trusted/rustc-capture/` generates `Mir.lean` and `Proof.lean`
      directly, the theorem *statement* (`ConstantInfo.type`) is guaranteed to
      be `Trusted.CrateTheorem Mir.crate` (or `Trusted.UnitTheorem Mir.crate`
@@ -295,10 +313,27 @@ without wrapping inner small-step execution rules:
   `.callerMemoryThreadIsolation` on every Profile v2 result plus
   `.callerRawPtrAliasing` on bodies with non-fake raw-pointer locals) over
   existing `WellFormed` / `WellFormedV2`, `Behavior` / `BehaviorV2`, and
-  `Diverges` / `DivergesV2` (with `bodyIsExternal := fun _ => false` so every
-  captured local MIR body in Profile v1 and Profile v2 must be verified or
-  refuted rather than stubbed), exposes MIR entry aliases (`MirVerifiedEntry`,
-  `MirAssumedStub`, `MirRefutationEntry`) used by `MirEnvelopeTheoremV1` and
+  `Diverges` / `DivergesV2`. `MirProfileV1` keeps
+  `bodyIsExternal := fun _ => false` (and `BodyStaticAdmitted` /
+  `singleBodyStaticAdmitted` / `initState` / `callsAdmitted` reject
+  `isExternal = true`), while `MirProfileV2` wires
+  `bodyIsExternal := Body.isExternal` and `bodyAdmitted := MirBodyAdmittedV2`
+  so external stubs emitted by `anneal-rustc-capture` (`--assume-stub` or
+  `#[anneal::assume_stub(reason = "...")]`, restricted to non-variadic
+  `extern "Rust"` signatures until `Trusted.MirAst.Body` records per-body ABIs,
+  carrying `isExternal := true` and `basicBlocks := []`, omitted from
+  `manifest.selected`, and recorded in `configuration.assumed_stubs` plus
+  receipt-level `"unverified"` assumptions) are admitted solely as `AssumedStub`
+  entries requiring both `DisclosedGap.assumedExternalCallee` and
+  `DisclosedGap.unverifiedDownstream "uninspected_stub_body"` (recording that
+  stubbed implementations are not inspected for `unsafe` code or inline
+  assembly and may therefore act without any call edge, e.g., via load-time
+  `.init_array` constructors or linker-level `.globl` symbol definitions) in
+  `VerificationEnvelope.gaps` and fail closed in `initStateV2`,
+  `BodyStaticAdmittedV2`, `bodyCallAdmittedV2`, `evalCallTerminator`, and
+  `VerifiedEntry`. It also
+  exposes MIR entry aliases (`MirVerifiedEntry`, `MirAssumedStub`,
+  `MirRefutationEntry`) used by `MirEnvelopeTheoremV1` and
   `MirEnvelopeTheoremV2`, defines `OracleCertificate` for offline Pass-2
   correspondence, and exposes model-pinned Pass-1 roots
   (`Trusted.Framework.CrateMirEnvelopeTheorem`,
@@ -352,22 +387,22 @@ without wrapping inner small-step execution rules:
   `.assumedExternalCallee stub.identity` from `gapsA` while carrying `gapsB`
   and `sim.disclosedGaps` into `effectiveGaps`. Because base `ExecutionModel`
   (`Trusted.Framework`) checks syntactic signatures via `bodyMatchesSig`
-  without threading `AssumedStub` contracts into `execForBody` (and current
-  `MirProfileV1` and `MirProfileV2` set `bodyIsExternal := fun _ => false`,
-  leaving `stubsA` empty on today's MIR roots), any future Pass-1 linking root
-  in `Trusted.*` must pin `SimConv` and both execution models (`MA`, `MB`)
-  inside `Trusted.*` so that: (1) `SimConv` is faithful to the real calling
-  convention, padding/address nondeterminism, and `grade`; (2) `MA`'s call
-  semantics in `progA` for `stub.identity` is exactly the demonic choice over
-  the matching `stub.contract` in `stubsA` (for example by constructing `MA`
-  from `stubsA`, faulting on `!effectiveSafetyPre` and quantifying demonically
-  over all valid outcomes allowed by `effects` and `behaviorPre → post*`); and
-  (3) `MA.requiredGaps` emits `.assumedExternalCallee sym` only for external
-  calls governed by that stub. The judgment covers one stub edge and defines no
-  multi-edge or cyclic composition. Untrusted soundness lemmas and negative
-  refutations live in `Anneal.Framework.Link` (with constructive positive and
-  negative model-instantiation canaries in decoupled
-  `Anneal.Framework.LinkCanaries`).
+  without threading `AssumedStub` contracts into `execForBody` (and calling an
+  `isExternal = true`, `basicBlocks = []` stub body in `MirProfileV2` fails
+  closed with `.fault .unsupported` in `evalCallV2` until linked), any future
+  Pass-1 linking root in `Trusted.*` must pin `SimConv` and both execution
+  models (`MA`, `MB`) inside `Trusted.*` so that: (1) `SimConv` is faithful to
+  the real calling convention, padding/address nondeterminism, and `grade`; (2)
+  `MA`'s call semantics in `progA` for `stub.identity` is exactly the demonic
+  choice over the matching `stub.contract` in `stubsA` (for example by
+  constructing `MA` from `stubsA`, faulting on `!effectiveSafetyPre` and
+  quantifying demonically over all valid outcomes allowed by `effects` and
+  `behaviorPre → post*`); and (3) `MA.requiredGaps` emits
+  `.assumedExternalCallee sym` only for external calls governed by that stub.
+  The judgment covers one stub edge and defines no multi-edge or cyclic
+  composition. Untrusted soundness lemmas and negative refutations live in
+  `Anneal.Framework.Link` (with constructive positive and negative
+  model-instantiation canaries in decoupled `Anneal.Framework.LinkCanaries`).
 - **C11 and C++20 operational semantics (`Trusted.CppAst`,
   `Trusted.CppSemantics`, `candidate:refinement`):** Define a basic-block CFG
   for C11 (`ISO/IEC 9899:2011`) and `-fno-exceptions` C++20

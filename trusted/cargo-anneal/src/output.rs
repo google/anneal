@@ -1119,10 +1119,19 @@ pub fn render_success_card(receipt: &Value, opts: CardRenderOptions<'_>) -> Stri
         ),
         AssuranceBadge::Warn => {
             let scope_short = if is_crate_scope {
-                format!(
-                    "crate: {}/{} required crate bodies",
-                    cov.selected_required_bodies, cov.required_bodies
-                )
+                if cov.unverified_required_total > 0 {
+                    format!(
+                        "crate: {}/{} required crate bodies; {} UNVERIFIED",
+                        cov.selected_required_bodies,
+                        cov.required_bodies,
+                        cov.unverified_required_total
+                    )
+                } else {
+                    format!(
+                        "crate: {}/{} required crate bodies",
+                        cov.selected_required_bodies, cov.required_bodies
+                    )
+                }
             } else {
                 format!(
                     "selected: {}/{} required crate bodies; {} UNVERIFIED",

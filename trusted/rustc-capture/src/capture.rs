@@ -1840,15 +1840,413 @@ fn admit_anon_const(
     Ok(())
 }
 
+/// Return `true` when `item` is an `#[anneal::assume_stub(...)]` tool
+/// attribute.
+fn is_anneal_assume_stub_attr(item: &hir::AttrItem) -> bool {
+    let segments = item.path.segments.as_ref();
+    segments.len() == 2
+        && segments[0].as_str() == "anneal"
+        && segments[1].as_str() == "assume_stub"
+}
+
+/// Resolve `def` to its `HirId` without panicking on synthetic
+/// `MaybeOwner::Phantom` definitions (such as RPIT opaque-type lifetime
+/// parameters `{opaque#0}::'a`), mirroring `rustc_middle/src/hir/map.rs`
+/// lines 107-113 and `rustc_middle/src/hir/mod.rs` lines 489-500
+/// (`rust-lang/rust` `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`).
+fn opt_local_hir_id(tcx: TyCtxt<'_>, def: LocalDefId) -> Option<hir::HirId> {
+    match tcx.hir_crate(()).owner(tcx, def) {
+        hir::MaybeOwner::Owner(_) => Some(hir::HirId::make_owner(def)),
+        hir::MaybeOwner::NonOwner(hir_id) => Some(hir_id),
+        hir::MaybeOwner::Phantom => None,
+    }
+}
+
+/// Parse and validate any `#[anneal::assume_stub(reason = "...")]` HIR tool
+/// attribute attached to `def`.
+///
+/// Fails closed on duplicate attributes, missing or non-parenthesized
+/// arguments, wrong or extra keys, non-string values, or empty/whitespace-only
+/// reasons.
+fn parse_assume_stub_attr(tcx: TyCtxt<'_>, def: LocalDefId) -> extract::Result<Option<String>> {
+    let Some(hir_id) = opt_local_hir_id(tcx, def) else {
+        return Ok(None);
+    };
+    let mut found: Option<String> = None;
+    for attr in tcx.hir_attrs(hir_id) {
+        let hir::Attribute::Unparsed(item) = attr else {
+            continue;
+        };
+        if !is_anneal_assume_stub_attr(item) {
+            continue;
+        }
+        if found.is_some() {
+            return Err("duplicate `#[anneal::assume_stub(...)]` attribute is unsupported".into());
+        }
+        let hir::AttrArgs::Delimited(delim) = &item.args else {
+            return Err(
+                "`#[anneal::assume_stub]` requires a non-empty `reason = \"...\"` argument".into(),
+            );
+        };
+        if delim.delim != rustc_ast::token::Delimiter::Parenthesis {
+            return Err(
+                "`#[anneal::assume_stub]` requires parenthesized `reason = \"...\"`".into(),
+            );
+        }
+        let Some(items) = attr.meta_item_list() else {
+            return Err(
+                "`#[anneal::assume_stub]` requires a non-empty `reason = \"...\"` argument".into(),
+            );
+        };
+        if items.len() != 1 {
+            return Err(
+                "`#[anneal::assume_stub]` expects exactly one `reason = \"...\"` argument".into(),
+            );
+        }
+        let Some(meta) = items[0].meta_item() else {
+            return Err(
+                "`#[anneal::assume_stub]` requires a non-empty `reason = \"...\"` argument".into(),
+            );
+        };
+        let is_reason_key = meta.path.segments.len() == 1
+            && meta.path.segments[0].ident.name.as_str() == "reason";
+        if !is_reason_key {
+            return Err(
+                "`#[anneal::assume_stub]` requires a `reason = \"...\"` key-value argument".into(),
+            );
+        }
+        let Some(reason_sym) = meta.value_str() else {
+            return Err(
+                "`#[anneal::assume_stub]` requires a string literal `reason = \"...\"`".into(),
+            );
+        };
+        let reason = reason_sym.as_str();
+        if reason.trim().is_empty() {
+            return Err(
+                "`#[anneal::assume_stub]` requires a non-empty `reason = \"...\"`".into(),
+            );
+        }
+        if reason.chars().any(|c| {
+            c.is_control()
+                || matches!(
+                    c,
+                    '\u{AD}'
+                        | '\u{61C}'
+                        | '\u{180E}'
+                        | '\u{200B}'..='\u{200F}'
+                        | '\u{2028}'..='\u{202E}'
+                        | '\u{2060}'..='\u{206F}'
+                        | '\u{FEFF}'
+                )
+        }) {
+            return Err(
+                "`#[anneal::assume_stub]` reason must not contain control or formatting characters"
+                    .into(),
+            );
+        }
+        found = Some(reason.to_owned());
+    }
+    Ok(found)
+}
+
+/// Validate HIR attributes on an explicitly stubbed `Fn`, `AssocFn`, or
+/// `ForeignMod` `extern` function item.
+///
+/// Admits `#[anneal::assume_stub(reason = "...")]`, `#[target_feature(...)]`,
+/// admitted `#[inline]` modes, `#[cold]`, `#[optimize(...)]`, and benign
+/// doc/lint/clippy/rustfmt attributes; fails closed on any other unmodeled
+/// attribute.
+fn check_stub_hir_attrs(tcx: TyCtxt<'_>, def: LocalDefId) -> extract::Result<()> {
+    let Some(hir_id) = opt_local_hir_id(tcx, def) else {
+        return Err("stubbed item has no HIR node".into());
+    };
+    for attr in tcx.hir_attrs(hir_id) {
+        match attr {
+            hir::Attribute::Parsed(AttributeKind::Inline(inline, _))
+                if inline_mode_admitted(inline) => {}
+            hir::Attribute::Parsed(kind) => match kind {
+                AttributeKind::AutomaticallyDerived
+                | AttributeKind::CfgAttrTrace
+                | AttributeKind::CfgTrace(_)
+                | AttributeKind::Cold
+                | AttributeKind::Deprecated { .. }
+                | AttributeKind::Doc(_)
+                | AttributeKind::DocComment { .. }
+                | AttributeKind::DoNotRecommend
+                | AttributeKind::MustUse { .. }
+                | AttributeKind::OnConst { .. }
+                | AttributeKind::OnMove { .. }
+                | AttributeKind::OnUnimplemented { .. }
+                | AttributeKind::OnUnknown { .. }
+                | AttributeKind::OnUnmatchArgs { .. }
+                | AttributeKind::Optimize(_, _)
+                | AttributeKind::TargetFeature { .. } => {}
+                other => {
+                    return Err(format!(
+                        "stubbed item: unmodeled attribute {other:?} is unsupported"
+                    ));
+                }
+            },
+            hir::Attribute::Unparsed(item) => {
+                if is_anneal_assume_stub_attr(item) {
+                    continue;
+                }
+                let segments = item.path.segments.as_ref();
+                let is_lint_attr = segments.len() == 1
+                    && matches!(
+                        segments[0],
+                        sym::allow | sym::warn | sym::deny | sym::forbid | sym::expect
+                    );
+                let is_tool_attr =
+                    segments.len() >= 2 && matches!(segments[0].as_str(), "clippy" | "rustfmt");
+                if !is_lint_attr && !is_tool_attr {
+                    return Err(format!(
+                        "stubbed item: unmodeled attribute `{}` is unsupported",
+                        item.path
+                    ));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Whether `def` is eligible to be stubbed as an external declaration:
+/// a local `Fn` or `AssocFn` with a body, or a `ForeignMod` `extern` `Fn`
+/// declaration (bodyless `Fn` whose parent is `DefKind::ForeignMod`).
+fn is_stubbable_item(tcx: TyCtxt<'_>, def: LocalDefId, kind: DefKind, has_body: bool) -> bool {
+    match kind {
+        DefKind::Fn | DefKind::AssocFn if has_body => true,
+        DefKind::Fn if !has_body => {
+            tcx.opt_local_parent(def).is_some_and(|parent| tcx.def_kind(parent) == DefKind::ForeignMod)
+        }
+        _ => false,
+    }
+}
+
+/// Index of all explicitly stubbed local items (via `#[anneal::assume_stub]` or
+/// `--assume-stub <def_path>`).
+#[derive(Default)]
+struct StubIndex {
+    reasons: HashMap<LocalDefId, String>,
+}
+
+impl StubIndex {
+    fn is_stubbed(&self, def: LocalDefId) -> bool {
+        self.reasons.contains_key(&def)
+    }
+
+    fn reason(&self, def: LocalDefId) -> Option<&str> {
+        self.reasons.get(&def).map(String::as_str)
+    }
+
+    /// Return all stubbed item canonical paths (sorted and deduplicated),
+    /// covering both `--assume-stub` CLI arguments and
+    /// `#[anneal::assume_stub(reason = "...")]` attributes.
+    fn sorted_paths(&self, tcx: TyCtxt<'_>) -> Vec<String> {
+        let paths: BTreeSet<String> =
+            self.reasons.keys().map(|&def| tcx.def_path_str(def)).collect();
+        paths.into_iter().collect()
+    }
+
+    /// Return `true` when `def` is a body-internal compiler-synthesized child
+    /// (`Closure`, `AnonConst`, or `InlineConst`) nested strictly inside a
+    /// stubbed function's skipped `hir::Body` expression (NOT in the function's
+    /// signature, such as array-length `AnonConst`s in parameter/return types),
+    /// without crossing any crate-wide or link-time escape hatch (`GlobalAsm`,
+    /// `ForeignMod`, `ForeignTy`, `Impl`, `Static`, `Trait`, `Macro`, or
+    /// another `Fn`/`AssocFn`).
+    fn is_body_internal_child(&self, tcx: TyCtxt<'_>, def: LocalDefId, kind: DefKind) -> bool {
+        if !matches!(kind, DefKind::Closure | DefKind::AnonConst | DefKind::InlineConst) {
+            return false;
+        }
+        let Some(def_hir_id) = opt_local_hir_id(tcx, def) else {
+            return false;
+        };
+        let mut stub_parent = None;
+        let mut cur = tcx.opt_local_parent(def);
+        while let Some(parent) = cur {
+            if self.is_stubbed(parent) {
+                stub_parent = Some(parent);
+                break;
+            }
+            match tcx.def_kind(parent) {
+                DefKind::Closure | DefKind::AnonConst | DefKind::InlineConst => {
+                    cur = tcx.opt_local_parent(parent);
+                }
+                _ => return false,
+            }
+        }
+        let Some(parent) = stub_parent else {
+            return false;
+        };
+        let Some(parent_hir_id) = opt_local_hir_id(tcx, parent) else {
+            return false;
+        };
+        let Some(body_id) = tcx.hir_node(parent_hir_id).body_id() else {
+            return false;
+        };
+        let body_val_id = tcx.hir_body(body_id).value.hir_id;
+        let mut cur_hir = def_hir_id;
+        while cur_hir != parent_hir_id {
+            if cur_hir == body_val_id {
+                return true;
+            }
+            let next = tcx.parent_hir_id(cur_hir);
+            if next == cur_hir {
+                return false;
+            }
+            cur_hir = next;
+        }
+        false
+    }
+}
+
+fn build_stub_index(
+    tcx: TyCtxt<'_>,
+    body_owners: &BTreeSet<u32>,
+    cli_stubs: &BTreeSet<String>,
+    exclusion_index: &ExclusionIndex,
+) -> Result<StubIndex, Failure> {
+    let mut index = StubIndex::default();
+    let mut matched_cli = BTreeSet::new();
+    let mut cli_ineligible: BTreeMap<String, Vec<(u32, DefKind)>> = BTreeMap::new();
+    let mut errors = Vec::new();
+    for def in tcx.iter_local_def_id() {
+        let kind = tcx.def_kind(def);
+        let path = tcx.def_path_str(def);
+        let has_body = body_owners.contains(&def.local_def_index.as_u32());
+        let eligible = is_stubbable_item(tcx, def, kind, has_body);
+        let attr_reason = match parse_assume_stub_attr(tcx, def) {
+            Ok(reason) => reason,
+            Err(reason) => {
+                errors.push(ir::Unsupported {
+                    def_id: def.local_def_index.as_u32(),
+                    path,
+                    reason,
+                });
+                continue;
+            }
+        };
+        let cli_matched = cli_stubs.contains(&path) && !matches!(kind, DefKind::Field);
+        if attr_reason.is_none() && !cli_matched {
+            continue;
+        }
+        if !eligible {
+            if attr_reason.is_some() {
+                errors.push(ir::Unsupported {
+                    def_id: def.local_def_index.as_u32(),
+                    path,
+                    reason: format!(
+                        "#[anneal::assume_stub] is supported only on `Fn`, `AssocFn` \
+                         (with a body), and `ForeignMod` `extern` function items, not {kind:?}"
+                    ),
+                });
+            } else {
+                // Defer CLI mismatch errors until after the full local scan so
+                // a type- or module-namespace sibling (`struct`, `enum`, `mod`)
+                // sharing `tcx.def_path_str` with a value-namespace `fn` does
+                // not block stubbing the function.
+                cli_ineligible
+                    .entry(path)
+                    .or_default()
+                    .push((def.local_def_index.as_u32(), kind));
+            }
+            continue;
+        }
+        if cli_matched {
+            matched_cli.insert(path.clone());
+        }
+        if let Some(tr) = exclusion_index.excluded_for_local(def) {
+            errors.push(ir::Unsupported {
+                def_id: def.local_def_index.as_u32(),
+                path,
+                reason: format!(
+                    "item cannot be both stubbed and excluded by --exclude-trait `{}`",
+                    tr.as_str()
+                ),
+            });
+            continue;
+        }
+        let reason = attr_reason.unwrap_or_else(|| "--assume-stub".to_owned());
+        index.reasons.insert(def, reason);
+    }
+    for (path, entries) in cli_ineligible {
+        if matched_cli.contains(&path) {
+            continue;
+        }
+        for (def_id, kind) in entries {
+            errors.push(ir::Unsupported {
+                def_id,
+                path: path.clone(),
+                reason: format!(
+                    "--assume-stub is supported only on `Fn`, `AssocFn` (with a body), \
+                     and `ForeignMod` `extern` function items, not {kind:?}"
+                ),
+            });
+        }
+    }
+    if !errors.is_empty() {
+        return Err(Failure::unsupported_items(errors));
+    }
+    if &matched_cli != cli_stubs {
+        let missing: Vec<&String> = cli_stubs.difference(&matched_cli).collect();
+        return Err(Failure::unsupported(format!(
+            "--assume-stub paths matched zero stubbable items: {missing:?}"
+        )));
+    }
+    Ok(index)
+}
+
 fn whole_crate_item(
     tcx: TyCtxt<'_>,
     def: LocalDefId,
     has_body: bool,
     exclusion_index: &ExclusionIndex,
+    stub_index: &StubIndex,
     crate_facts: &tripwires::CrateFacts<'_>,
 ) -> extract::Result<()> {
-    match tcx.def_kind(def) {
+    let kind = tcx.def_kind(def);
+    if stub_index.is_stubbed(def) {
+        return check_stub_hir_attrs(tcx, def);
+    }
+    if stub_index.is_body_internal_child(tcx, def, kind) {
+        return Ok(());
+    }
+    match kind {
         DefKind::Fn | DefKind::AssocFn if has_body => Ok(()),
+        DefKind::ForeignMod => {
+            check_non_callable_attrs(
+                tcx,
+                def,
+                ExtraAttr::None,
+                "whole-crate obligation is unsupported: ForeignMod",
+            )?;
+            let hir::ItemKind::ForeignMod { items, .. } = tcx.hir_expect_item(def).kind else {
+                return Err("whole-crate obligation is unsupported: ForeignMod".into());
+            };
+            if items.is_empty() {
+                return Err("empty ForeignMod block is unsupported".into());
+            }
+            for item_ref in items {
+                let child = item_ref.owner_id.def_id;
+                if tcx.def_kind(child) != DefKind::Fn {
+                    return Err(format!(
+                        "ForeignMod item `{}` of kind {:?} is unsupported",
+                        tcx.def_path_str(child),
+                        tcx.def_kind(child)
+                    ));
+                }
+                if !stub_index.is_stubbed(child) {
+                    return Err(format!(
+                        "unstubbed ForeignMod extern function `{}` is unsupported \
+                         (use #[anneal::assume_stub(reason = \"...\")] or --assume-stub)",
+                        tcx.def_path_str(child)
+                    ));
+                }
+            }
+            Ok(())
+        }
         DefKind::AssocFn => {
             let parent = tcx.local_parent(def);
             if tcx.def_kind(parent) != DefKind::Trait {
@@ -1915,7 +2313,7 @@ fn whole_crate_item(
             if tcx.def_kind(parent) != DefKind::Struct {
                 return Err("whole-crate obligation is unsupported: Ctor".into());
             }
-            whole_crate_item(tcx, parent, false, exclusion_index, crate_facts)
+            whole_crate_item(tcx, parent, false, exclusion_index, stub_index, crate_facts)
         }
         other => Err(format!("whole-crate obligation is unsupported: {other:?}")),
     }
@@ -3499,6 +3897,8 @@ fn collect(
     };
     let body_owners: BTreeSet<_> =
         tcx.hir_body_owners().map(|def| def.local_def_index.as_u32()).collect();
+    let cli_stubs = args.resolved_assume_stubs()?;
+    let stub_index = build_stub_index(tcx, &body_owners, &cli_stubs, &exclusion_index)?;
     let mut found = BTreeSet::new();
     let mut census = Vec::new();
     let mut selected_defs = Vec::new();
@@ -3536,6 +3936,8 @@ fn collect(
         let has_body = body_owners.contains(&def.local_def_index.as_u32());
         let is_required = required(tcx, def, kind, has_body);
         let excluded_by = exclusion_index.excluded_for_local(def);
+        let is_stubbed = stub_index.is_stubbed(def);
+        let is_stub_child = stub_index.is_body_internal_child(tcx, def, kind);
         // Selected-unit claims cover only the requested callable bodies. Keep
         // every other item visible in the census without pretending to verify
         // it. Whole-crate mode instead requires admission of every required
@@ -3554,21 +3956,36 @@ fn collect(
                 matched
             }
         };
+        // Stubbed items and their skipped body-internal children are not
+        // verified bodies: emit `selected: false` in `manifest.census` so
+        // receipt coverage accounting counts them as unverified required items
+        // (`[SCOPED]`, never `[OK]`), while still running `whole_crate_item`
+        // admission and signature-only stub extraction below.
+        let census_selected = selected && !is_stubbed && !is_stub_child;
         census.push(ir::CensusItem {
             def_id: def.local_def_index.as_u32(),
             path: path.clone(),
             kind: format!("{kind:?}"),
             has_body,
-            selected,
+            selected: census_selected,
             required: is_required,
             excluded_by,
+            assumed_stub_reason: stub_index.reason(def).map(str::to_owned),
         });
         if !selected {
             continue;
         }
         let admission = match scope {
-            ir::Scope::Crate { .. } => {
-                whole_crate_item(tcx, def, has_body, &exclusion_index, &crate_facts)
+            ir::Scope::Crate { .. } => whole_crate_item(
+                tcx,
+                def,
+                has_body,
+                &exclusion_index,
+                &stub_index,
+                &crate_facts,
+            ),
+            ir::Scope::SelectedUnit { .. } if is_stubbed => {
+                Err("stubbed items cannot be selected as verified roots".into())
             }
             ir::Scope::SelectedUnit { .. } if callable(kind) && has_body => Ok(()),
             ir::Scope::SelectedUnit { .. } => {
@@ -3576,7 +3993,7 @@ fn collect(
             }
         };
         match admission {
-            Ok(()) if callable(kind) && has_body => selected_defs.push(def),
+            Ok(()) if (callable(kind) && has_body) || is_stubbed => selected_defs.push(def),
             Ok(()) => {
                 if let Some(id) = enum_key {
                     admitted_enum_ids.insert(id);
@@ -3677,6 +4094,25 @@ fn collect(
             }
             Ok(())
         }
+
+        fn record_stub_body(
+            &mut self,
+            tcx: TyCtxt<'tcx>,
+            target: LocalDefId,
+            path: String,
+        ) {
+            let key = target.local_def_index.as_u32();
+            let result = check_stub_hir_attrs(tcx, target)
+                .and_then(|()| extract::extract_stub_body(tcx, target, self.features));
+            match result {
+                Ok(extracted) => {
+                    let body_index = self.raw_bodies.len();
+                    self.body_indices.insert(key, body_index);
+                    self.raw_bodies.push((target, path, extracted));
+                }
+                Err(reason) => self.unsupported.push(ir::Unsupported { def_id: key, path, reason }),
+            }
+        }
     }
 
     let mut state = LocalCaptureState {
@@ -3693,7 +4129,12 @@ fn collect(
     let mut visited_callees: BTreeSet<u32> = BTreeSet::new();
     for def in selected_defs {
         visited_callees.insert(def.local_def_index.as_u32());
-        state.record_local_body(tcx, def, tcx.def_path_str(def), true)?;
+        let path = tcx.def_path_str(def);
+        if stub_index.is_stubbed(def) {
+            state.record_stub_body(tcx, def, path);
+        } else {
+            state.record_local_body(tcx, def, path, true)?;
+        }
     }
     if let ir::Scope::SelectedUnit { instantiations, .. } = scope {
         for inst in instantiations {
@@ -3704,6 +4145,14 @@ fn collect(
                     }
                     let inst_path = extract::instance_path(tcx, resolved.instance);
                     let key = resolved.resolved_local.local_def_index.as_u32();
+                    if stub_index.is_stubbed(resolved.resolved_local) {
+                        state.unsupported.push(ir::Unsupported {
+                            def_id: key,
+                            path: inst_path,
+                            reason: "stubbed items cannot be instantiated as verified roots".into(),
+                        });
+                        continue;
+                    }
                     let observed = OBSERVED_HOOK
                         .lock()
                         .map_err(|_| Failure::tool("capture hook mutex poisoned"))?
@@ -3773,6 +4222,10 @@ fn collect(
             });
             continue;
         }
+        if stub_index.is_stubbed(callee) {
+            state.record_stub_body(tcx, callee, path);
+            continue;
+        }
         if !callable(kind) || !body_owners.contains(&key) {
             state.unsupported.push(ir::Unsupported {
                 def_id: key,
@@ -3786,7 +4239,10 @@ fn collect(
         state.record_local_body(tcx, callee, path, false)?;
     }
     if !exclusion_index.is_empty() {
-        for (def, path, _) in &state.raw_bodies {
+        for (def, path, extracted) in &state.raw_bodies {
+            if extracted.is_external() {
+                continue;
+            }
             if let Err(reason) = exclusion_index.check_mentioned_items(
                 tcx,
                 *def,
@@ -3977,6 +4433,7 @@ fn collect(
             observed_unstable_features: observed_features.manifest_unstable,
             incomplete_observed_unstable_features: observed_features.manifest_incomplete,
             stabilized_features_present: observed_features.manifest_stabilized,
+            assumed_stubs: stub_index.sorted_paths(tcx),
         },
         source_files,
         census,

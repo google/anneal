@@ -5337,3 +5337,167 @@ fn missing_ret_binder_in_ensures_emits_help_hint() {
     );
     assert!(!r.contains("ensures"), "{r}");
 }
+
+#[test]
+fn assume_stub_coexists_with_specs_and_validates_reason() {
+    let l = lower_one(
+        "#[anneal::spec(total, ensures(|ret| ret == x))]
+         pub fn portable(x: u32) -> u32 { x }
+
+         #[anneal::assume_stub(reason = \"inline asm leaf\")]
+         pub fn asm_leaf(x: u32) -> u32 { x }
+
+         #[cfg_attr(anneal, anneal::assume_stub(reason = \"gated avx2\"))]
+         pub unsafe fn avx2_leaf(x: u32) -> u32 { x }
+
+         unsafe extern \"Rust\" {
+             #[anneal::assume_stub(reason = \"external rust stub\")]
+             pub fn ext_leaf(x: u32) -> u32;
+         }",
+    )
+    .unwrap_or_else(|e| panic!("unexpected lowering failure: {e:?}"));
+    assert!(l.spec_lean.contains("portable"), "{}", l.spec_lean);
+
+    let err = expect_error(
+        "#[anneal::assume_stub(reason = \"   \")]
+         pub fn bad_stub(x: u32) -> u32 { x }",
+        "E_ANNEAL_ASSUME_STUB_REASON",
+    );
+    assert!(err.contains("reason"), "{err}");
+
+    // `#[anneal::assume_stub]` combined with `#[anneal::spec]` on a free fn,
+    // on an impl method, or placed inside `external_spec!` must fail closed.
+    let err_fn = expect_error(
+        "#[anneal::spec(total, ensures(|ret| ret == x))]
+         #[anneal::assume_stub(reason = \"conflict\")]
+         pub fn both_fn(x: u32) -> u32 { x }",
+        "E_ANNEAL_ASSUME_STUB_REASON",
+    );
+    assert!(err_fn.contains("assume_stub"), "{err_fn}");
+
+    let err_impl = expect_error(
+        "pub struct S;
+         impl S {
+             #[anneal::spec(target = \"S::m\", total, ensures(|ret| ret == x))]
+             #[anneal::assume_stub(reason = \"conflict\")]
+             pub fn m(x: u32) -> u32 { x }
+         }",
+        "E_ANNEAL_ASSUME_STUB_REASON",
+    );
+    assert!(err_impl.contains("assume_stub"), "{err_impl}");
+
+    let err_ext = expect_error(
+        "anneal::external_spec! {
+             #[anneal::assume_stub(reason = \"conflict\")]
+             #[anneal::spec(total, ensures(|ret| ret == x))]
+             fn ext_f(x: u32) -> u32;
+         }",
+        "E_ANNEAL_ASSUME_STUB_REASON",
+    );
+    assert!(err_ext.contains("external_spec"), "{err_ext}");
+}
+
+#[test]
+fn capture_json_external_stubs_lower_to_assumed_stubs_and_required_gaps() {
+    let capture_json = serde_json::json!({
+        "program": {
+            "scope": "crate",
+            "mir_profile_version": 2,
+            "bodies": [
+                {
+                    "identity": "rust-path-v1::portable",
+                    "is_unsafe": false,
+                    "is_external": false,
+                    "arg_count": 1,
+                    "local_tys": [
+                        {"kind": "int", "signed": false, "width": "i32"},
+                        {"kind": "int", "signed": false, "width": "i32"}
+                    ]
+                },
+                {
+                    "identity": "rust-path-v1::asm_leaf",
+                    "is_unsafe": false,
+                    "is_external": true,
+                    "arg_count": 1,
+                    "local_tys": [
+                        {"kind": "int", "signed": false, "width": "i32"},
+                        {"kind": "int", "signed": false, "width": "i32"}
+                    ],
+                    "blocks": []
+                },
+                {
+                    "identity": "rust-path-v1::mmio_write",
+                    "is_unsafe": true,
+                    "is_external": true,
+                    "arg_count": 1,
+                    "local_tys": [
+                        {"kind": "unit"},
+                        {"kind": "int", "signed": false, "width": "i32"}
+                    ],
+                    "blocks": []
+                }
+            ]
+        }
+    })
+    .to_string();
+    let cap = parse_capture_json(&capture_json).unwrap();
+    let sources = [src(
+        "lib.rs",
+        "#[anneal::spec(total, ensures(|ret| ret == x))]
+         pub fn portable(x: u32) -> u32 { x }
+
+         #[anneal::assume_stub(reason = \"inline asm leaf\")]
+         pub fn asm_leaf(x: u32) -> u32 { x }
+
+         #[anneal::assume_stub(reason = \"mmio register write\")]
+         pub unsafe fn mmio_write(x: u32) {}",
+    )];
+    let opts = Options { scope: Scope::Crate, capture: Some(cap.clone()), ..Options::default() };
+    let lowered = lower_with(&sources, &opts).unwrap_or_else(|errs| {
+        let rendered: Vec<String> = errs.iter().map(|e| e.render(&sources)).collect();
+        panic!("expected stubbed capture lowering to succeed: {rendered:?}")
+    });
+
+    assert!(lowered.spec_lean.contains("def stub0_id : String :=\n  \"rust-path-v1::asm_leaf\""));
+    assert!(lowered.spec_lean.contains("def stub1_id : String :=\n  \"rust-path-v1::mmio_write\""));
+    assert!(lowered.spec_lean.contains("stubs := ["));
+    assert!(lowered.spec_lean.contains(".unverifiedDownstream \"uninspected_stub_body\""));
+    assert!(lowered.spec_lean.contains(".assumedExternalCallee stub0_id"));
+    assert!(lowered.spec_lean.contains(".assumedExternalCallee stub1_id"));
+    assert!(!lowered.spec_lean.contains("callee0_id"), "stubs must not lower as verified entries");
+
+    let golden: serde_json::Value = serde_json::from_str(&lowered.spec_closure).unwrap();
+    assert_eq!(
+        golden["envelope_summary"]["stubs"],
+        serde_json::json!(["rust-path-v1::asm_leaf", "rust-path-v1::mmio_write"])
+    );
+    let entries = golden["envelope_summary"]["entries"].as_array().unwrap();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0]["identity"], "rust-path-v1::portable");
+    let gaps: Vec<&str> = golden["envelope_summary"]["gaps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(serde_json::Value::as_str)
+        .collect();
+    assert!(gaps.contains(&"unverifiedDownstream(uninspected_stub_body)"), "{gaps:?}");
+    assert!(gaps.contains(&"assumedExternalCallee(rust-path-v1::asm_leaf)"), "{gaps:?}");
+    assert!(gaps.contains(&"assumedExternalCallee(rust-path-v1::mmio_write)"), "{gaps:?}");
+
+    // Annotating an `is_external: true` stub with `#[anneal::spec]` must fail
+    // closed.
+    let conflict_sources = [src(
+        "lib.rs",
+        "#[anneal::spec(total, ensures(|ret| ret == x))]
+         pub fn asm_leaf(x: u32) -> u32 { x }",
+    )];
+    let errs = match lower_with(&conflict_sources, &opts) {
+        Err(errs) => errs,
+        Ok(_) => panic!("expected E_ANNEAL_STUB_SPEC_CONFLICT when stub carries #[anneal::spec]"),
+    };
+    let codes: Vec<&str> = errs.iter().map(|e| e.diag.code).collect();
+    assert!(
+        codes.contains(&"E_ANNEAL_STUB_SPEC_CONFLICT"),
+        "expected E_ANNEAL_STUB_SPEC_CONFLICT, got {codes:?}"
+    );
+}

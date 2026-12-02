@@ -205,20 +205,54 @@ pub fn list_targets(sources: &[Source]) -> Result<Vec<TargetInfo>, Vec<LowerErro
         .collect())
 }
 
-type ResolvedSafeCallees<'a> = Vec<(&'a CapturedBodySummary, &'a CapturedSignature)>;
+type ResolvedCapturedBodies<'a> = Vec<(&'a CapturedBodySummary, &'a CapturedSignature)>;
 
 fn resolve_unannotated_callees<'a>(
     fns: &[(&ast::SpecFn, check::LoweredFn)],
     opts: &'a Options,
-) -> Result<(Scope, ResolvedSafeCallees<'a>), Vec<LowerError>> {
+) -> Result<(Scope, ResolvedCapturedBodies<'a>, ResolvedCapturedBodies<'a>), Vec<LowerError>> {
     let Some(cap) = &opts.capture else {
-        return Ok((opts.scope, Vec::new()));
+        return Ok((opts.scope, Vec::new(), Vec::new()));
     };
     let annotated_ids: BTreeSet<String> =
         fns.iter().map(|(f, _)| format!("rust-path-v1::{}", f.path)).collect();
     let mut errors = Vec::new();
     let mut safe_callees = Vec::new();
+    let mut external_stubs = Vec::new();
     for body in &cap.bodies {
+        if body.is_external {
+            let short = body.identity.strip_prefix("rust-path-v1::").unwrap_or(&body.identity);
+            if annotated_ids.contains(&body.identity) {
+                errors.push(LowerError {
+                    file: 0,
+                    diag: Diagnostic::new(
+                        "E_ANNEAL_STUB_SPEC_CONFLICT",
+                        Span::call_site(),
+                        format!(
+                            "captured external stub `{short}` cannot also carry an `anneal::spec` \
+                             contract; `BodySatisfiesEntry` requires non-external bodies"
+                        ),
+                    )
+                    .help(
+                        "remove `#[anneal::spec]` / `external_spec!` for this stubbed item, or \
+                         remove `--assume-stub` / `#[anneal::assume_stub]`",
+                    ),
+                });
+                continue;
+            }
+            match &body.signature {
+                Ok(sig) => external_stubs.push((body, sig)),
+                Err(msg) => errors.push(LowerError {
+                    file: 0,
+                    diag: Diagnostic::new(
+                        "E_ANNEAL_UNSUPPORTED_CAPTURE_TYPE",
+                        Span::call_site(),
+                        msg.clone(),
+                    ),
+                }),
+            }
+            continue;
+        }
         if annotated_ids.contains(&body.identity) {
             continue;
         }
@@ -234,7 +268,10 @@ fn resolve_unannotated_callees<'a>(
                          `unsafe` callees cannot receive an implicit contract"
                     ),
                 )
-                .help("add an explicit `#[cfg_attr(anneal, anneal::spec(...))]` or `external_spec!` entry"),
+                .help(
+                    "add an explicit `#[cfg_attr(anneal, anneal::spec(...))]` or `external_spec!` \
+                     entry",
+                ),
             });
         } else {
             match &body.signature {
@@ -253,7 +290,7 @@ fn resolve_unannotated_callees<'a>(
     if !errors.is_empty() {
         return Err(errors);
     }
-    Ok((cap.scope, safe_callees))
+    Ok((cap.scope, safe_callees, external_stubs))
 }
 
 /// Parses, checks, and lowers the items of `sources` that `opts` selects.
@@ -290,12 +327,13 @@ pub fn lower_with(sources: &[Source], opts: &Options) -> Result<Lowered, Vec<Low
         let helpers: Vec<_> =
             a.helper_bodies.iter().map(|(i, b)| (&a.helpers[*i], b.clone())).collect();
         let fns: Vec<_> = a.fns.iter().zip(a.lowered_fns).collect();
-        let (eff_scope, safe_callees) = resolve_unannotated_callees(&fns, opts)?;
+        let (eff_scope, safe_callees, external_stubs) = resolve_unannotated_callees(&fns, opts)?;
         return Ok(emit::emit(
             sources,
             &helpers,
             &fns,
             &safe_callees,
+            &external_stubs,
             opts.capture.as_ref(),
             eff_scope,
             &a.runtime,
@@ -357,12 +395,14 @@ pub fn lower_with(sources: &[Source], opts: &Options) -> Result<Lowered, Vec<Low
     if !errors.is_empty() {
         return Err(errors);
     }
-    let (eff_scope, safe_callees) = resolve_unannotated_callees(&lowered_fns, opts)?;
+    let (eff_scope, safe_callees, external_stubs) =
+        resolve_unannotated_callees(&lowered_fns, opts)?;
     Ok(emit::emit(
         sources,
         &helper_bodies,
         &lowered_fns,
         &safe_callees,
+        &external_stubs,
         opts.capture.as_ref(),
         eff_scope,
         &runtime,

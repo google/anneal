@@ -267,7 +267,7 @@ private theorem initStateV2_body0_ok (q : Query)
   dsimp only
   have hHdr1 : (!Nat.beq 64 64 || !Nat.beq 2 2) = false := rfl
   have hHdr2 : (!(true : Bool)) = false := rfl
-  have hB1 : Captured.body_0.basicBlocks.isEmpty = false := rfl
+  have hB1 : (Captured.body_0.isExternal || Captured.body_0.basicBlocks.isEmpty) = false := rfl
   have hB2 : (!Nat.blt Captured.body_0.argumentCount Captured.body_0.locals.length) = false := rfl
   have hB3 : (!storageAnnotationsInBounds Captured.body_0) = false := by decide
   have hB4 : (!discriminantTypesValidV2 Captured.body_0) = false := by decide
@@ -1841,7 +1841,7 @@ private theorem initStateV2_body1_ok (q : Query)
   dsimp only
   have hHdr1 : (!Nat.beq 64 64 || !Nat.beq 2 2) = false := rfl
   have hHdr2 : (!(true : Bool)) = false := rfl
-  have hB1 : Captured.body_1.basicBlocks.isEmpty = false := rfl
+  have hB1 : (Captured.body_1.isExternal || Captured.body_1.basicBlocks.isEmpty) = false := rfl
   have hB2 : (!Nat.blt Captured.body_1.argumentCount Captured.body_1.locals.length) = false := rfl
   have hB3 : (!storageAnnotationsInBounds Captured.body_1) = false := by decide
   have hB4 : (!discriminantTypesValidV2 Captured.body_1) = false := by decide

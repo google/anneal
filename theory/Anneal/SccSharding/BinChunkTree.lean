@@ -1432,7 +1432,8 @@ theorem bodiesHaveUniqueIdentities_of_decisionTree
     Trusted.MirSemantics.castTypesValid body &&
     Trusted.MirSemantics.assertConditionTypesValid body &&
     body.locals.all Trusted.MirSemantics.isSupportedScalarOrUnitTy &&
-    (!Trusted.MirSemantics.bodyHasAnyCall body)
+    (!Trusted.MirSemantics.bodyHasAnyCall body) &&
+    (!body.isExternal)
 
 /-- Fast `BodyStaticIntrinsic` introduction for
 `body.identity = _root_.String.ofList cs`, bypassing `List.toByteArray.loop`
@@ -1448,7 +1449,8 @@ theorem bodyStaticIntrinsic_of_ofList {body : Body} {cs : List Char}
       Trusted.MirSemantics.castTypesValid body &&
       Trusted.MirSemantics.assertConditionTypesValid body &&
       body.locals.all Trusted.MirSemantics.isSupportedScalarOrUnitTy &&
-      (!Trusted.MirSemantics.bodyHasAnyCall body)) = true) :
+      (!Trusted.MirSemantics.bodyHasAnyCall body) &&
+      (!body.isExternal)) = true) :
     BodyStaticIntrinsic body = true := by
   unfold BodyStaticIntrinsic Trusted.MirSemantics.stringIsEmpty
   rw [hEq, string_ofList_bytes_eq]
@@ -1675,7 +1677,8 @@ private theorem callsAdmitted_of_noCall (p : Program) (body : Body)
           match Trusted.MirSemantics.getElem? p.bodies callee with
           | none => false
           | some calleeBody =>
-            !calleeBody.isUnsafe &&
+            !calleeBody.isExternal &&
+              !calleeBody.isUnsafe &&
               Trusted.MirSemantics.callTargetAdmitted body bb calleeBody args
                 dst target unwind
         | .sysrootCall op args dst target unwind =>
@@ -1725,7 +1728,7 @@ theorem bodyStaticAdmitted_and_noCall_of_intrinsic {p : Program}
       body.locals.all Trusted.MirSemantics.isSupportedScalarOrUnitTy) with
     | true | false =>
       rw [hPre] at hIntr
-      nomatch hIntr
+      cases body.isExternal <;> nomatch hIntr
   | false =>
     rw [hNoCall] at hIntr
     refine ⟨?_, rfl⟩
@@ -1733,8 +1736,24 @@ theorem bodyStaticAdmitted_and_noCall_of_intrinsic {p : Program}
       Trusted.MirSemantics.allCallBodiesStaticAdmitted
     rw [hPtr, hProf, hNoCall, callsAdmitted_of_noCall p body hNoCall]
     rw [Bool.not_false] at hIntr
-    rw [Bool.true_and, Bool.true_and, hIntr]
-    rfl
+    rw [Bool.true_and, Bool.true_and]
+    cases hExt : body.isExternal with
+    | true =>
+      rw [hExt] at hIntr
+      cases hPre : ((!Trusted.MirSemantics.stringIsEmpty body.identity) &&
+        (!body.basicBlocks.isEmpty) &&
+        Nat.blt body.argumentCount body.locals.length &&
+        Trusted.MirSemantics.storageAnnotationsInBounds body &&
+        Trusted.MirSemantics.discriminantTypesValid body &&
+        Trusted.MirSemantics.castTypesValid body &&
+        Trusted.MirSemantics.assertConditionTypesValid body &&
+        body.locals.all Trusted.MirSemantics.isSupportedScalarOrUnitTy) <;>
+        rw [hPre] at hIntr <;> nomatch hIntr
+    | false =>
+      rw [hExt, Bool.not_false, Bool.and_true, Bool.and_true] at hIntr
+      simp only [Bool.not_false, Bool.and_true]
+      rw [hIntr]
+      rfl
 
 /-- Master compositional assembly theorem: lifts shard-local `TreeLocalVerified`
 proofs (`Proof.Shard_000 .. Proof.Shard_{K-1}`) and `O(N log N)`

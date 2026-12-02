@@ -79,6 +79,51 @@ pub fn vacuous_ok(attr: TokenStream, item: TokenStream) -> TokenStream {
     item
 }
 
+/// `#[anneal::assume_stub(reason = "...")]`: inert syntax-checking companion
+/// attribute for items stubbed during MIR capture.
+///
+/// Because this proc-macro attribute expands away before HIR, it does not by
+/// itself instruct `anneal-rustc-capture` to stub the item: crates using this
+/// proc-macro crate (or `#[cfg_attr(anneal, anneal::assume_stub(...))]`) must
+/// also pass `--assume-stub <DEF_PATH>` to `anneal-rustc-capture`. To have
+/// `anneal-rustc-capture` read `#[anneal::assume_stub(reason = "...")]`
+/// directly from HIR without `--assume-stub`, use a bare tool attribute under
+/// `#![feature(register_tool)] #![register_tool(anneal)]` with
+/// `--allow-unstable-feature=register_tool` (without importing this crate).
+#[proc_macro_attribute]
+pub fn assume_stub(attr: TokenStream, item: TokenStream) -> TokenStream {
+    let attr = proc_macro2::TokenStream::from(attr);
+    let ok = syn::parse2::<syn::MetaNameValue>(attr).ok().is_some_and(|nv| {
+        nv.path.is_ident("reason")
+            && matches!(&nv.value, syn::Expr::Lit(syn::ExprLit { lit: syn::Lit::Str(s), .. })
+            if !s.value().trim().is_empty()
+                && !s.value().chars().any(|c| {
+                    c.is_control()
+                        || matches!(
+                            c,
+                            '\u{AD}'
+                                | '\u{61C}'
+                                | '\u{180E}'
+                                | '\u{200B}'..='\u{200F}'
+                                | '\u{2028}'..='\u{202E}'
+                                | '\u{2060}'..='\u{206F}'
+                                | '\u{FEFF}'
+                        )
+                }))
+    });
+    if !ok {
+        let d = anneal_spec_lower::Diagnostic::new(
+            "E_ANNEAL_ASSUME_STUB_REASON",
+            Span::call_site(),
+            "`assume_stub` requires a non-empty `reason = \"...\"` without control or formatting characters",
+        );
+        let err = proc_macro2::TokenStream::from(error(d));
+        let item2 = proc_macro2::TokenStream::from(item);
+        return quote!(#err #item2).into();
+    }
+    item
+}
+
 /// `anneal::external_spec! { impl Trait for Ty { #[spec(..)] fn f(..); } }`
 ///
 /// Expands to nothing after checking syntax.

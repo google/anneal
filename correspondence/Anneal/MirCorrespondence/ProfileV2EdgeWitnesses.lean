@@ -1266,7 +1266,8 @@ theorem profileV2_rejects_allocId_overflow :
         dsimp only
         rw [show decodeLocalTys prog.types rbody.locals = some [.unit] from rfl]
         dsimp only
-        rw [show (rbody.basicBlocks.isEmpty ||
+        rw [show (rbody.isExternal ||
+            rbody.basicBlocks.isEmpty ||
             !Nat.blt rbody.argumentCount ([MirTy.unit] : List MirTy).length ||
             !refStorageAnnotationsInBounds rbody ||
             !refDiscriminantTypesValid [.unit] rbody ||
@@ -1408,7 +1409,8 @@ theorem profileV2_partial_provenance_and_fragments_spec :
     dsimp only
     rw [show decodeLocalTys prog.types rbody.locals = some [.unit] from rfl]
     dsimp only
-    rw [show (rbody.basicBlocks.isEmpty ||
+    rw [show (rbody.isExternal ||
+        rbody.basicBlocks.isEmpty ||
         !Nat.blt rbody.argumentCount ([MirTy.unit] : List MirTy).length ||
         !refStorageAnnotationsInBounds rbody ||
         !refDiscriminantTypesValid [.unit] rbody ||
@@ -2214,7 +2216,8 @@ theorem profileV2_uninhabited_and_large_ptrAdd_spec :
     rw [show decodeLocalTys rp.types rbody.locals =
         some [.unit, .ref .shared neverArr1] from rfl]
     dsimp only
-    rw [show (rbody.basicBlocks.isEmpty ||
+    rw [show (rbody.isExternal ||
+        rbody.basicBlocks.isEmpty ||
         !Nat.blt rbody.argumentCount ([.unit, .ref .shared neverArr1] :
           List MirTy).length ||
         !refStorageAnnotationsInBounds rbody ||
@@ -2542,7 +2545,8 @@ theorem profileV2_zeroLenSlice_uninitAlloc_accepted_spec :
   dsimp only
   rw [show decodeLocalTys rp.types rbody.locals = some [.unit, sliceU8] from rfl]
   dsimp only
-  rw [show (rbody.basicBlocks.isEmpty ||
+  rw [show (rbody.isExternal ||
+      rbody.basicBlocks.isEmpty ||
       !Nat.blt rbody.argumentCount ([.unit, sliceU8] : List MirTy).length ||
       !refStorageAnnotationsInBounds rbody ||
       !refDiscriminantTypesValid [.unit, sliceU8] rbody ||

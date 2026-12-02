@@ -945,12 +945,14 @@ fn body_record(body: &ir::Body, indent: usize, basic_blocks: &str) -> String {
          {field_pad}isUnsafe := {},\n\
          {field_pad}locals := {},\n\
          {field_pad}basicBlocks := {basic_blocks},\n\
-         {field_pad}identity := {}\n\
+         {field_pad}identity := {},\n\
+         {field_pad}isExternal := {}\n\
          {close_pad}}}",
         body.arg_count(),
         body.is_unsafe(),
         list_pretty(body.local_tys(), field_col, ty_at),
-        identity_at(body.identity(), field_col)
+        identity_at(body.identity(), field_col),
+        body.is_external(),
     )
 }
 
@@ -1666,5 +1668,45 @@ mod tests {
                 .unwrap();
         let rendered = render(&program);
         assert_eq!(rendered.matches("Trusted.MirAst.StatementKind.nop").count(), 2, "{rendered}");
+        assert!(rendered.contains("isExternal := false"), "{rendered}");
+    }
+
+    #[test]
+    fn render_emits_is_external_explicitly_for_normal_and_stub_bodies() {
+        let u32_ty = Ty::Int(IntTy { width: IntWidth::I32, signed: false });
+        let normal = Body::try_new(
+            1,
+            false,
+            vec![u32_ty.clone(), u32_ty.clone()],
+            vec![Block {
+                statements: vec![Statement::Assign {
+                    local: 0,
+                    value: Rvalue::Use {
+                        operand: Operand::Copy { local: 1 },
+                        with_retag: false,
+                    },
+                }],
+                terminator: Terminator::Ret,
+            }],
+            "rust-path-v1::portable".into(),
+        )
+        .unwrap();
+        let stub = Body::try_new_external_stub(
+            1,
+            true,
+            vec![u32_ty.clone(), u32_ty],
+            "rust-path-v1::ext_stub".into(),
+        )
+        .unwrap();
+        let program = Program::try_new(
+            Scope::Crate { excluded_traits: BTreeSet::new() },
+            vec![normal, stub],
+        )
+        .unwrap();
+        let rendered = render(&program);
+        assert!(rendered.contains("mirProfileVersion := 2"), "{rendered}");
+        assert_eq!(rendered.matches("isExternal := false").count(), 1, "{rendered}");
+        assert_eq!(rendered.matches("isExternal := true").count(), 1, "{rendered}");
+        assert!(rendered.contains("basicBlocks := [],"), "{rendered}");
     }
 }

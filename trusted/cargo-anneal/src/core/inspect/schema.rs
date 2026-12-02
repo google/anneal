@@ -415,6 +415,8 @@ pub struct ReceiptCensusItem {
     pub has_body: bool,
     pub selected: bool,
     pub required: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub assumed_stub_reason: Option<String>,
 }
 
 /// Typed phase timings (`timing_ms`).
@@ -534,6 +536,8 @@ pub struct SuccessReceipt {
     pub target: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stdlib_crate: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub assumed_stubs: Vec<String>,
     pub selected: Vec<ReceiptSelectedBody>,
     pub census: Vec<ReceiptCensusItem>,
     pub sources: Vec<ReceiptSourceIdentity>,
@@ -1122,6 +1126,11 @@ fn parse_success_receipt(
             return Err(format!("unrecognized scope.kind `{other}`"));
         }
     };
+    let scope_assumed_stubs = parse_assumed_stubs_list(
+        scope.opt_array("assumed_stubs")?,
+        "/scope/assumed_stubs",
+        violations,
+    )?;
     scope.collect_unrecognized(unknown);
 
     let selected = parse_selected(root.req_array("selected")?, unknown)?;
@@ -1155,6 +1164,11 @@ fn parse_success_receipt(
     let cfg_observed_unstable = cfg_feature_list("observed_unstable_features")?;
     let cfg_incomplete_unstable = cfg_feature_list("incomplete_observed_unstable_features")?;
     let stabilized_features_present = cfg_feature_list("stabilized_features_present")?;
+    let cfg_assumed_stubs = parse_assumed_stubs_list(
+        cfg.opt_array("assumed_stubs")?,
+        "/configuration/assumed_stubs",
+        violations,
+    )?;
     for known_cfg_key in [
         "crate_root",
         "cfg",
@@ -1223,6 +1237,14 @@ fn parse_success_receipt(
         &taint_reasons,
         unstable_features.as_ref(),
         [&cfg_allowed_unstable, &cfg_observed_unstable, &cfg_incomplete_unstable],
+        &assumptions,
+        violations,
+    );
+    check_assumed_stubs_envelope(
+        &scope_assumed_stubs,
+        &cfg_assumed_stubs,
+        &census,
+        &selected,
         &assumptions,
         violations,
     );
@@ -1759,6 +1781,7 @@ fn parse_success_receipt(
         edition,
         target,
         stdlib_crate,
+        assumed_stubs: cfg_assumed_stubs,
         selected,
         census,
         sources,
@@ -2212,6 +2235,12 @@ fn parse_census(
             let obj =
                 val.as_object().ok_or_else(|| format!("census[{i}] must be a JSON object"))?;
             let mut c = ObjectCursor::nested(format!("/census/{i}"), obj);
+            let assumed_stub_reason = c.opt_str("assumed_stub_reason")?.map(str::to_owned);
+            if let Some(ref reason) = assumed_stub_reason
+                && reason.trim().is_empty()
+            {
+                return Err(format!("/census/{i}/assumed_stub_reason must not be blank"));
+            }
             let item = ReceiptCensusItem {
                 def_id: c.req_u64("def_id")?,
                 path: c.req_str("path")?.to_owned(),
@@ -2219,6 +2248,7 @@ fn parse_census(
                 has_body: c.req_bool("has_body")?,
                 selected: c.req_bool("selected")?,
                 required: c.req_bool("required")?,
+                assumed_stub_reason,
             };
             c.collect_unrecognized(unknown);
             Ok(item)
@@ -2421,6 +2451,98 @@ fn check_unstable_features_envelope(
     if tainted != assumptions.iter().any(|a| a == UNSTABLE_FEATURES_ASSUMPTION) {
         violations.push(
             "`unmodeled_unstable_features` taint must match the unstable-features assumption"
+                .into(),
+        );
+    }
+}
+
+const ASSUMED_STUB_ASSUMPTION_PREFIX: &str =
+    "items stubbed via --assume-stub or #[anneal::assume_stub]";
+
+fn parse_assumed_stubs_list(
+    arr: Option<&Vec<Value>>,
+    ptr: &str,
+    violations: &mut Vec<String>,
+) -> Result<Vec<String>, String> {
+    let Some(arr) = arr else {
+        return Ok(Vec::new());
+    };
+    let list = parse_str_list(arr, ptr)?;
+    if list.is_empty() {
+        violations.push(format!("`{ptr}` must be omitted rather than empty"));
+    }
+    for (i, path) in list.iter().enumerate() {
+        if path.trim().is_empty() {
+            violations.push(format!("{ptr}/{i} must not be blank"));
+        }
+    }
+    if !list.windows(2).all(|w| w[0] < w[1]) {
+        violations.push(format!("`{ptr}` must be sorted and deduplicated"));
+    }
+    Ok(list)
+}
+
+/// Cross-check `/scope/assumed_stubs`, `/configuration/assumed_stubs`,
+/// `/census[*].assumed_stub_reason`, `/census[*].selected`, `/selected`, and
+/// the stub disclosure in `/assumptions`.
+fn check_assumed_stubs_envelope(
+    scope_assumed_stubs: &[String],
+    cfg_assumed_stubs: &[String],
+    census: &[ReceiptCensusItem],
+    selected: &[ReceiptSelectedBody],
+    assumptions: &[String],
+    violations: &mut Vec<String>,
+) {
+    let mut stub_def_ids = BTreeSet::new();
+    let mut census_stub_paths = BTreeSet::new();
+    for item in census {
+        if item.assumed_stub_reason.is_some() {
+            stub_def_ids.insert(item.def_id);
+            census_stub_paths.insert(item.path.clone());
+            if item.selected {
+                violations.push(format!(
+                    "census item `{}` has `assumed_stub_reason` but `selected: true`",
+                    item.path
+                ));
+            }
+        }
+    }
+    for sel in selected {
+        if stub_def_ids.contains(&sel.def_id) {
+            violations.push(format!(
+                "selected body `{}` (def_id {}) is marked as an assumed stub in census",
+                sel.path, sel.def_id
+            ));
+        }
+    }
+    let census_stubs_sorted: Vec<String> = census_stub_paths.into_iter().collect();
+    if cfg_assumed_stubs != census_stubs_sorted {
+        violations.push(format!(
+            "`configuration.assumed_stubs` ({cfg_assumed_stubs:?}) disagrees with census \
+             `assumed_stub_reason` items ({census_stubs_sorted:?})"
+        ));
+    }
+    for req_stub in scope_assumed_stubs {
+        if !cfg_assumed_stubs.contains(req_stub) {
+            violations.push(format!(
+                "`scope.assumed_stubs` entry `{req_stub}` is missing from \
+                 `configuration.assumed_stubs`"
+            ));
+        }
+    }
+    if !cfg_assumed_stubs.is_empty() {
+        let expected_prefix =
+            format!("{ASSUMED_STUB_ASSUMPTION_PREFIX} ({}) are ", cfg_assumed_stubs.join(", "));
+        if !assumptions.iter().any(|a| a.starts_with(&expected_prefix)) {
+            violations.push(
+                "`configuration.assumed_stubs` is non-empty but `assumptions` lacks matching \
+                 stub disclosure"
+                    .into(),
+            );
+        }
+    } else if assumptions.iter().any(|a| a.starts_with(ASSUMED_STUB_ASSUMPTION_PREFIX)) {
+        violations.push(
+            "`assumptions` discloses assumed stubs while `configuration.assumed_stubs` is empty"
                 .into(),
         );
     }
@@ -5082,5 +5204,125 @@ pub(crate) mod tests {
         legacy_extra["spec_closure_sha256"] = json!("d".repeat(64));
         let e5 = parse_and_validate_receipt(&serde_json::to_vec(&legacy_extra).unwrap()).unwrap();
         assert!(e5.invariant_violations.iter().any(|v| v.contains("spec_closure_sha256")));
+    }
+
+    #[test]
+    fn receipt_with_assumed_stub_census_reason_parses_without_unknown_fields() {
+        let mut with_stub = sample_envelope_v2_json();
+        with_stub["scope"]["assumed_stubs"] = json!(["demo::ext_leaf"]);
+        with_stub["configuration"]["assumed_stubs"] = json!(["demo::ext_leaf"]);
+        with_stub["census"] = json!([
+            {
+                "def_id": 1,
+                "path": "demo::zero",
+                "kind": "Fn",
+                "has_body": true,
+                "selected": true,
+                "required": true
+            },
+            {
+                "def_id": 2,
+                "path": "demo::ext_leaf",
+                "kind": "Fn",
+                "has_body": true,
+                "selected": false,
+                "required": true,
+                "assumed_stub_reason": "inline asm leaf"
+            }
+        ]);
+        with_stub["assumptions"].as_array_mut().unwrap().push(json!(
+            "items stubbed via --assume-stub or #[anneal::assume_stub] (demo::ext_leaf) are \
+             unverified external stub declarations (signature-only, isExternal = true)"
+        ));
+        let parsed = parse_and_validate_receipt(&serde_json::to_vec(&with_stub).unwrap()).unwrap();
+        assert!(
+            parsed.unrecognized_fields.is_empty(),
+            "unexpected unrecognized fields: {:?}",
+            parsed.unrecognized_fields
+        );
+        assert!(
+            parsed.invariant_violations.is_empty(),
+            "unexpected violations: {:?}",
+            parsed.invariant_violations
+        );
+        let ParsedReceipt::Success(success) = &parsed.receipt else {
+            panic!("expected SuccessReceipt, got {:?}", parsed.receipt);
+        };
+        assert_eq!(success.assumed_stubs, vec!["demo::ext_leaf".to_owned()]);
+        assert_eq!(success.census.len(), 2);
+        assert_eq!(success.census[0].assumed_stub_reason, None);
+        assert_eq!(
+            success.census[1].assumed_stub_reason.as_deref(),
+            Some("inline asm leaf")
+        );
+
+        let mut selected_stub = with_stub.clone();
+        selected_stub["census"][1]["selected"] = json!(true);
+        let parsed_sel =
+            parse_and_validate_receipt(&serde_json::to_vec(&selected_stub).unwrap()).unwrap();
+        assert!(
+            parsed_sel.invariant_violations.iter().any(|v| v.contains("selected: true")),
+            "expected selected=true stub violation, got {:?}",
+            parsed_sel.invariant_violations
+        );
+
+        let mut missing_assumption = with_stub.clone();
+        missing_assumption["assumptions"].as_array_mut().unwrap().pop();
+        let parsed_no_assump =
+            parse_and_validate_receipt(&serde_json::to_vec(&missing_assumption).unwrap()).unwrap();
+        assert!(
+            parsed_no_assump
+                .invariant_violations
+                .iter()
+                .any(|v| v.contains("lacks matching stub disclosure")),
+            "expected missing stub assumption violation, got {:?}",
+            parsed_no_assump.invariant_violations
+        );
+
+        let mut mismatched_cfg = with_stub.clone();
+        mismatched_cfg["configuration"]["assumed_stubs"] = json!(["demo::other"]);
+        let parsed_mismatch =
+            parse_and_validate_receipt(&serde_json::to_vec(&mismatched_cfg).unwrap()).unwrap();
+        assert!(
+            parsed_mismatch
+                .invariant_violations
+                .iter()
+                .any(|v| v.contains("disagrees with census")),
+            "expected cfg/census mismatch violation, got {:?}",
+            parsed_mismatch.invariant_violations
+        );
+
+        let mut blank_reason = with_stub.clone();
+        blank_reason["census"][1]["assumed_stub_reason"] = json!("   ");
+        let err = parse_and_validate_receipt(&serde_json::to_vec(&blank_reason).unwrap())
+            .expect_err("blank assumed_stub_reason must be rejected");
+        let err_msg = format!("{err:?}");
+        assert!(err_msg.contains("assumed_stub_reason"), "{err_msg}");
+
+        let mut empty_stubs = with_stub.clone();
+        empty_stubs["configuration"]["assumed_stubs"] = json!([]);
+        let parsed_empty =
+            parse_and_validate_receipt(&serde_json::to_vec(&empty_stubs).unwrap()).unwrap();
+        assert!(
+            parsed_empty
+                .invariant_violations
+                .iter()
+                .any(|v| v.contains("/configuration/assumed_stubs")),
+            "expected empty assumed_stubs violation, got {:?}",
+            parsed_empty.invariant_violations
+        );
+
+        let mut unsorted_stubs = with_stub;
+        unsorted_stubs["configuration"]["assumed_stubs"] = json!(["z::fn", "a::fn"]);
+        let parsed_unsorted =
+            parse_and_validate_receipt(&serde_json::to_vec(&unsorted_stubs).unwrap()).unwrap();
+        assert!(
+            parsed_unsorted
+                .invariant_violations
+                .iter()
+                .any(|v| v.contains("sorted and deduplicated")),
+            "expected unsorted assumed_stubs violation, got {:?}",
+            parsed_unsorted.invariant_violations
+        );
     }
 }

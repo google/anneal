@@ -1152,7 +1152,7 @@ private theorem initStateV2_ok_of {p : Program} {body : Body} {q : Query}
       !Nat.beq p.mirProfileVersion 2) (by rw [hPW, hMV]; rfl)]
   rw [ite_bool_false (!validCallerMemory q.callerMem) (by rw [hCM]; rfl)]
   rw [hEntry]; dsimp only
-  rw [ite_bool_false body.basicBlocks.isEmpty hEmpty]
+  rw [ite_bool_false (body.isExternal || body.basicBlocks.isEmpty) hEmpty]
   rw [ite_bool_false (!Nat.blt body.argumentCount body.locals.length)
     (by rw [hArgLt]; rfl)]
   rw [ite_bool_false (!storageAnnotationsInBounds body) (by rw [hStB]; rfl)]

@@ -97,8 +97,28 @@ impl Receipt {
         let request_sha256 = opt_sha256_field(root, "request_sha256", "")?;
         let specification_manifest_sha256 =
             opt_sha256_field(root, "specification_manifest_sha256", "")?;
-        let crate_name =
-            str_field(obj_field(root, "configuration", "")?, "crate_name", "/configuration")?;
+        let config = obj_field(root, "configuration", "")?;
+        let crate_name = str_field(config, "crate_name", "/configuration")?;
+        let cfg_assumed_stubs: BTreeSet<String> = match config.get("assumed_stubs") {
+            None => BTreeSet::new(),
+            Some(val) => {
+                let raw = value_str_array(val, "/configuration/assumed_stubs")?;
+                if raw.is_empty() {
+                    return Err(
+                        "`/configuration/assumed_stubs` must be omitted rather than empty".into()
+                    );
+                }
+                if raw.iter().any(|s| s.trim().is_empty()) {
+                    return Err("`/configuration/assumed_stubs` entries must not be blank".into());
+                }
+                if !raw.windows(2).all(|w| w[0] < w[1]) {
+                    return Err(
+                        "`/configuration/assumed_stubs` must be sorted and deduplicated".into()
+                    );
+                }
+                raw.into_iter().collect()
+            }
+        };
         let scope = obj_field(root, "scope", "")?;
         let scope_kind = str_field(scope, "kind", "/scope")?;
         let crate_scope = match scope_kind {
@@ -141,6 +161,7 @@ impl Receipt {
         let mut ty_aliases = BTreeSet::new();
         let mut concrete_types = BTreeSet::new();
         let mut generic_param_owners = BTreeSet::new();
+        let mut census_assumed_stubs = BTreeSet::new();
         for (i, entry) in array_field(root, "census", "")?.iter().enumerate() {
             let ptr = format!("/census/{i}");
             let entry = entry.as_object().ok_or_else(|| format!("{ptr} must be an object"))?;
@@ -148,6 +169,21 @@ impl Receipt {
             let kind = str_field(entry, "kind", &ptr)?;
             let has_body = bool_field(entry, "has_body", &ptr)?;
             let census_selected = bool_field(entry, "selected", &ptr)?;
+            let assumed_stub_reason = match entry.get("assumed_stub_reason") {
+                None | Some(Value::Null) => None,
+                Some(Value::String(s)) if !s.trim().is_empty() => Some(s.as_str()),
+                Some(_) => {
+                    return Err(format!("{ptr}/assumed_stub_reason must be a non-blank string"));
+                }
+            };
+            if assumed_stub_reason.is_some() {
+                if census_selected {
+                    return Err(format!(
+                        "receipt census marks assumed-stub item `{path}` as selected"
+                    ));
+                }
+                census_assumed_stubs.insert(path.to_owned());
+            }
             if kind == "TyAlias" {
                 ty_aliases.insert(path.to_owned());
             } else if matches!(kind, "Struct" | "Enum" | "Union") {
@@ -160,7 +196,7 @@ impl Receipt {
             if !(has_body && FUNCTION_KINDS.contains(&kind)) {
                 continue;
             }
-            if crate_scope && !census_selected {
+            if crate_scope && !census_selected && assumed_stub_reason.is_none() {
                 return Err(format!("crate receipt census leaves function `{path}` unselected"));
             }
             let def_id = u64_field(entry, "def_id", &ptr)?;
@@ -170,6 +206,12 @@ impl Receipt {
             if !functions.insert(path.to_owned()) {
                 duplicates.insert(path.to_owned());
             }
+        }
+        if cfg_assumed_stubs != census_assumed_stubs {
+            return Err(format!(
+                "`/configuration/assumed_stubs` ({cfg_assumed_stubs:?}) disagrees with census \
+                 `assumed_stub_reason` items ({census_assumed_stubs:?})"
+            ));
         }
         let census_roots: BTreeSet<&str> = by_def
             .values()
@@ -434,6 +476,9 @@ impl Receipt {
         }
         if !crate_scope {
             conditions.insert("selected_unit_scope".to_owned());
+        }
+        for stub_path in &census_assumed_stubs {
+            conditions.insert(format!("assumed_stub:{stub_path}"));
         }
         if profile_v2 {
             conditions.insert("unbridged_semantics".to_owned());

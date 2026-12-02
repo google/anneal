@@ -3027,6 +3027,12 @@ pub struct Body {
     /// Inventory indices remain navigation metadata; this value enters the
     /// theorem subject and selects the reviewed unsafe caller requirements.
     identity: String,
+    /// Whether this body is an external stub (`isExternal := true`,
+    /// `basicBlocks := []`) whose signature is captured without translating
+    /// its body. Omitted from `capture.json` when `false` so existing Schema
+    /// v5 captures keep their exact serialized bytes.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    is_external: bool,
     /// Intra-crate static `ty::FnDef` callee identities extracted from MIR
     /// assign-rvalue operands and call/branch/assert terminators for Tarjan SCC
     /// `.olean` sharding. Omitted from `capture.json` and projected into
@@ -3036,6 +3042,46 @@ pub struct Body {
 }
 
 impl Body {
+    /// Validate and construct a signature-only external stub body
+    /// (`is_external = true`, `blocks = []`), mirroring
+    /// `Trusted.MirSemantics.StubBodyStaticAdmittedV2`.
+    pub fn try_new_external_stub(
+        arg_count: usize,
+        is_unsafe: bool,
+        local_tys: Vec<Ty>,
+        identity: String,
+    ) -> Result<Self, String> {
+        if identity.is_empty() {
+            return Err("captured function identity must not be empty".into());
+        }
+        if local_tys.len() != arg_count + 1 {
+            return Err(format!(
+                "external stub has {} locals for argument count {arg_count} (expected {})",
+                local_tys.len(),
+                arg_count + 1
+            ));
+        }
+        validate_local_tys_with_exemptions(&local_tys, &BTreeSet::new())?;
+        if let Some((idx, ty)) = local_tys
+            .iter()
+            .enumerate()
+            .find(|(_, ty)| ty.has_nested_shared_int_ref_v2())
+        {
+            return Err(format!(
+                "signature local _{idx} of type {ty:?} contains a nested `&&int` reference, \
+                 which Profile v2 admits only as an intra-body local"
+            ));
+        }
+        Ok(Self {
+            arg_count,
+            is_unsafe,
+            local_tys,
+            blocks: Vec::new(),
+            identity,
+            is_external: true,
+            callees: BTreeSet::new(),
+        })
+    }
     #[cfg(test)]
     pub fn try_new(
         arg_count: usize,
@@ -4480,6 +4526,7 @@ impl Body {
             local_tys,
             blocks,
             identity,
+            is_external: false,
             callees,
         })
     }
@@ -4490,6 +4537,10 @@ impl Body {
 
     pub fn is_unsafe(&self) -> bool {
         self.is_unsafe
+    }
+
+    pub fn is_external(&self) -> bool {
+        self.is_external
     }
 
     pub fn local_tys(&self) -> &[Ty] {
@@ -4518,6 +4569,9 @@ impl Body {
     /// [`Program::try_new_with_options`] names this construct when it refuses
     /// a Profile v1 call, so users can find which body selected Profile v2.
     pub fn profile_v2_trigger(&self) -> Option<String> {
+        if self.is_external {
+            return Some("external stub declaration".into());
+        }
         let v2_local = self.local_tys.iter().enumerate().find(|(_, ty)| ty.is_profile_v2());
         if let Some((idx, ty)) = v2_local {
             return Some(format!("local _{idx} has Profile v2 type {ty:?}"));
@@ -5147,6 +5201,11 @@ pub struct Configuration {
     /// unstable behavior and do not taint.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub stabilized_features_present: Vec<String>,
+    /// Canonical paths explicitly stubbed via `--assume-stub` or
+    /// `#[anneal::assume_stub(reason = "...")]` (sorted and deduplicated).
+    /// Omitted when empty so default captures keep their exact manifest bytes.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub assumed_stubs: Vec<String>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -5169,6 +5228,8 @@ pub struct CensusItem {
     pub required: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub excluded_by: Option<ExcludedTrait>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub assumed_stub_reason: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -12297,5 +12358,86 @@ mod tests {
         let opt_box_str = Ty::Option { elem: Box::new(box_str.clone()) };
         assert_eq!(box_str.v2_layout(), Some((16, 3)));
         assert_eq!(opt_box_str.v2_layout(), Some((16, 3)));
+    }
+
+    #[test]
+    fn external_stub_body_validates_signature_and_selects_profile_v2() {
+        let u32_ty = Ty::Int(IntTy { width: IntWidth::I32, signed: false });
+        let stub = Body::try_new_external_stub(
+            1,
+            true,
+            vec![u32_ty.clone(), u32_ty.clone()],
+            "rust-path-v1::ext_helper".into(),
+        )
+        .unwrap();
+        assert!(stub.is_external());
+        assert!(stub.blocks().is_empty());
+        assert!(stub.uses_profile_v2());
+        let stub_json = serde_json::to_value(&stub).unwrap();
+        assert_eq!(stub_json["is_external"], true);
+
+        let normal = Body::try_new(
+            0,
+            false,
+            vec![Ty::Unit],
+            vec![Block { statements: vec![], terminator: Terminator::Ret }],
+            "rust-path-v1::portable".into(),
+        )
+        .unwrap();
+        assert!(!normal.is_external());
+        let normal_json = serde_json::to_value(&normal).unwrap();
+        assert!(normal_json.get("is_external").is_none());
+
+        let prog = Program::try_new(
+            Scope::Crate { excluded_traits: BTreeSet::new() },
+            vec![normal, stub],
+        )
+        .unwrap();
+        assert_eq!(prog.mir_profile_version(), 2);
+
+        // Reject empty identity, wrong local count, mixed ref/raw-ptr, and
+        // `&&int`.
+        assert!(
+            Body::try_new_external_stub(0, false, vec![Ty::Unit], String::new()).is_err()
+        );
+        assert!(
+            Body::try_new_external_stub(
+                1,
+                false,
+                vec![u32_ty.clone(), u32_ty.clone(), u32_ty.clone()],
+                "rust-path-v1::extra_local".into(),
+            )
+            .is_err()
+        );
+        let shared_ref = Ty::Ref {
+            mutability: Mutability::Shared,
+            pointee: Box::new(u32_ty.clone()),
+        };
+        let raw_ptr = Ty::RawPtr {
+            mutability: Mutability::Shared,
+            pointee: Box::new(u32_ty.clone()),
+        };
+        assert!(
+            Body::try_new_external_stub(
+                2,
+                true,
+                vec![u32_ty, shared_ref.clone(), raw_ptr],
+                "rust-path-v1::mixed_ref_ptr".into(),
+            )
+            .is_err()
+        );
+        let nested_ref = Ty::Ref {
+            mutability: Mutability::Shared,
+            pointee: Box::new(shared_ref),
+        };
+        assert!(
+            Body::try_new_external_stub(
+                1,
+                false,
+                vec![Ty::Unit, nested_ref],
+                "rust-path-v1::nested_ref".into(),
+            )
+            .is_err()
+        );
     }
 }

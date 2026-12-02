@@ -780,7 +780,8 @@ theorem initState_eq_ok {p : Program} {body : Body} {args : List Val}
   rw [h_args]
   have hAnd : ∀ {a b : Bool}, (a && b) = true → a = true ∧ b = true := by
     intro a b h; cases a <;> cases b <;> cases h <;> exact ⟨rfl, rfl⟩
-  let ⟨h1to7, h8⟩ := hAnd h_adm
+  let ⟨h1to8, _hNotExt⟩ := hAnd h_adm
+  let ⟨h1to7, h8⟩ := hAnd h1to8
   let ⟨h1to6c, h7⟩ := hAnd h1to7
   let ⟨h1to6a, h6⟩ := hAnd h1to6c
   let ⟨h1to5c, h5a⟩ := hAnd h1to6a
@@ -788,13 +789,16 @@ theorem initState_eq_ok {p : Program} {body : Body} {args : List Val}
   let ⟨h1to5, h5d⟩ := hAnd h1to5d
   let ⟨h1to4, h5⟩ := hAnd h1to5
   let ⟨h1to3, h4⟩ := hAnd h1to4
-  let ⟨h1toId, h3⟩ := hAnd h1to3
+  let ⟨h1toExt, h3⟩ := hAnd h1to3
+  let ⟨h1toId, hExt1⟩ := hAnd h1toExt
   let ⟨h1to2, hid⟩ := hAnd h1toId
   let ⟨h1, h2⟩ := hAnd h1to2
-  cases h3e : body.basicBlocks.isEmpty
-  · rw [h1, h2, h4, h5, h5d, h5c, h5a, h6, h7, h8]
-    rfl
-  · rw [h3e] at h3; cases h3
+  cases hExte : body.isExternal
+  · cases h3e : body.basicBlocks.isEmpty
+    · rw [h1, h2, h4, h5, h5d, h5c, h5a, h6, h7, h8]
+      rfl
+    · rw [h3e] at h3; cases h3
+  · rw [hExte] at hExt1; cases hExt1
 
 /-! ### Width- and Signedness-Parametric Operator Adequacy -/
 

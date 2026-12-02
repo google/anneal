@@ -1263,8 +1263,8 @@ theorem ErasureInternal.openWellFormed_day1Some_to_wellFormed (prog : OpenProgra
             | some body =>
                 intro hI
                 dsimp only at hI
-                cases hE : body.basicBlocks.isEmpty with
-                | true => rw [hE] at hI; cases hI
+                cases hE : (body.isExternal || body.basicBlocks.isEmpty) with
+                | true => rw [ite_cond_true hE] at hI; cases hI
                 | false =>
                     rw [ite_cond_false hE] at hI
                     cases hArg : (!Nat.blt body.argumentCount

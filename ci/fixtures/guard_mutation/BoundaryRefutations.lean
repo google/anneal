@@ -929,4 +929,108 @@ theorem positive_boundary_v2_rec_tys_admitted :
         (kRecBodyV2 (kRecTy [16, 0, 8]) (kRecTy [16, 0, 8])) = true :=
   rfl
 
+/-- A Profile v1 body marked `isExternal := true` (even with non-empty blocks)
+must fail `singleBodyStaticAdmitted` and `BodyVerified`. -/
+noncomputable def extBodyV1 : Body := {
+  argumentCount := 0
+  locals := [.unit]
+  basicBlocks := [{ statements := [], terminator := .return_ }]
+  identity := "guard_mutation::ext_v1"
+  isExternal := true
+}
+
+noncomputable def extProgV1 : Program := {
+  scope := .unit
+  pointerWidthBits := 64
+  mirProfileVersion := 1
+  bodies := [extBodyV1]
+}
+
+/-- Guard `single_body_v1_rejects_external_stub`: `singleBodyStaticAdmitted`
+rejects `isExternal = true` bodies even when `basicBlocks` is non-empty. -/
+theorem refute_single_body_v1_rejects_external_stub :
+    singleBodyStaticAdmitted extProgV1 extBodyV1 = false :=
+  rfl
+
+/-- A Profile v2 body marked `isExternal := true` with non-empty blocks must
+fail both `BodyStaticAdmittedV2` and `StubBodyStaticAdmittedV2`. -/
+noncomputable def extNonEmptyBodyV2 : Body := {
+  argumentCount := 1
+  locals := [.int .i32 false, .int .i32 false]
+  basicBlocks := [{ statements := [], terminator := .return_ }]
+  identity := "guard_mutation::ext_nonempty_v2"
+  isExternal := true
+}
+
+noncomputable def extNonEmptyProgV2 : Program := {
+  scope := .unit
+  pointerWidthBits := 64
+  mirProfileVersion := 2
+  bodies := [extNonEmptyBodyV2]
+}
+
+/-- Guard `boundary_v2_rejects_external_stub`: `BodyStaticAdmittedV2` rejects
+`isExternal = true` bodies even when `basicBlocks` is non-empty. -/
+theorem refute_boundary_v2_rejects_external_stub :
+    ¬ BodyVerifiedV2 extNonEmptyProgV2 0 extNonEmptyBodyV2 (fun _ => True) :=
+  fun hVer => Bool.noConfusion hVer.2.1
+
+/-- Guard `stub_boundary_v2_rejects_nonempty_blocks`:
+`StubBodyStaticAdmittedV2` rejects an external stub carrying basic blocks. -/
+theorem refute_stub_boundary_v2_rejects_nonempty_blocks :
+    StubBodyStaticAdmittedV2 extNonEmptyProgV2 extNonEmptyBodyV2 = false :=
+  rfl
+
+/-- An external stub carrying an extra non-signature local must fail
+`StubBodyStaticAdmittedV2`. -/
+noncomputable def extExtraLocalBodyV2 : Body := {
+  argumentCount := 1
+  locals := [.int .i32 false, .int .i32 false, .int .i32 false]
+  basicBlocks := []
+  identity := "guard_mutation::ext_extra_local_v2"
+  isExternal := true
+}
+
+noncomputable def extExtraLocalProgV2 : Program := {
+  scope := .unit
+  pointerWidthBits := 64
+  mirProfileVersion := 2
+  bodies := [extExtraLocalBodyV2]
+}
+
+/-- Guard `stub_boundary_v2_rejects_extra_locals`: `StubBodyStaticAdmittedV2`
+requires exact signature-only locals (`locals.length = argumentCount + 1`). -/
+theorem refute_stub_boundary_v2_rejects_extra_locals :
+    StubBodyStaticAdmittedV2 extExtraLocalProgV2 extExtraLocalBodyV2 = false :=
+  rfl
+
+/-- Well-formed signature-only external stub body for positive Profile v2
+admission and fail-closed operational execution checks. -/
+noncomputable def validExtStubBodyV2 : Body := {
+  argumentCount := 1
+  locals := [.int .i32 false, .int .i32 false]
+  basicBlocks := []
+  identity := "guard_mutation::valid_ext_stub_v2"
+  isExternal := true
+}
+
+noncomputable def validExtStubProgV2 : Program := {
+  scope := .unit
+  pointerWidthBits := 64
+  mirProfileVersion := 2
+  bodies := [validExtStubBodyV2]
+}
+
+/-- Anti-overreach canary: a valid signature-only external stub is admitted by
+`MirBodyAdmittedV2` / `StubBodyStaticAdmittedV2`, rejected as an executable
+body by `BodyStaticAdmittedV2`, and rejected operationally by `initStateV2` and
+`bodyCallAdmittedV2`. -/
+theorem positive_valid_ext_stub_v2_boundary :
+    MirBodyAdmittedV2 validExtStubProgV2 validExtStubBodyV2 = true ∧
+    BodyStaticAdmittedV2 validExtStubProgV2 validExtStubBodyV2 = false ∧
+    bodyCallAdmittedV2 validExtStubBodyV2 = false ∧
+    initStateV2 validExtStubProgV2 { args := [], callerMem := ⟨[]⟩ } =
+      .error .unsupported :=
+  ⟨rfl, rfl, rfl, rfl⟩
+
 end GuardMutation

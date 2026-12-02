@@ -452,8 +452,9 @@ private theorem init_sim (prog : OpenProgram) (env' : OpenExecEnv)
       StateRel prog σ defId ob ds₀ os₀ := by
   have hParts := erasedOb_locals_eq_map prog σ ob erasedOb hObEq
   unfold BodyStaticAdmitted singleBodyStaticAdmitted at hDay1Adm
-  have hAllCall := bool_and_right hDay1Adm
-  have h0 := bool_and_left hDay1Adm
+  have hDay1Core := bool_and_left hDay1Adm
+  have hAllCall := bool_and_right hDay1Core
+  have h0 := bool_and_left hDay1Core
   have hCallsAdm := bool_and_right h0
   have hS0 := bool_and_left h0
   have hSupp := bool_and_right hS0
@@ -469,7 +470,9 @@ private theorem init_sim (prog : OpenProgram) (env' : OpenExecEnv)
   have hArgLt := bool_and_right h4
   have h5 := bool_and_left h4
   have hBbsNE := bool_and_right h5
-  have h6 := bool_and_left h5
+  have h5e := bool_and_left h5
+  have hExtNE := bool_and_right h5e
+  have h6 := bool_and_left h5e
   have hIdNE := bool_and_right h6
   have h7 := bool_and_left h6
   have hVer := bool_and_right h7
@@ -502,7 +505,11 @@ private theorem init_sim (prog : OpenProgram) (env' : OpenExecEnv)
       rfl
     have hCmD : (!({ args := args } : Query).callerMem.allocations.isEmpty) =
         false := rfl
-    have hE : erasedOb.basicBlocks.isEmpty = false := not_bool_eq_true hBbsNE
+    have hExtF : erasedOb.isExternal = false := not_bool_eq_true hExtNE
+    have hBbsF : erasedOb.basicBlocks.isEmpty = false := not_bool_eq_true hBbsNE
+    have hE : (erasedOb.isExternal || erasedOb.basicBlocks.isEmpty) = false := by
+      rw [hExtF, hBbsF]
+      rfl
     have hEntryD :
         (entryProgForBody (eraseOpenProgram σ prog) defId).entryDefId =
           defId := rfl
@@ -3205,7 +3212,7 @@ theorem ClosedInstantiationTransfer :
         hMap ob.sig.whereClauses hBounded hWhereDisch)).2
   have hSupp : erasedOb.locals.all isSupportedScalarOrUnitTy = true := by
     unfold BodyStaticAdmitted singleBodyStaticAdmitted at hDay1Adm
-    exact bool_and_right (bool_and_left (bool_and_left hDay1Adm))
+    exact bool_and_right (bool_and_left (bool_and_left (bool_and_left hDay1Adm)))
   have hValidOpen : ValidOpenEntryArgs prog env' ob args :=
     validEntryArgs_to_validOpenEntryArgs prog hRegWf env σ paramSpecs' hPsLen
       hMap' ob erasedOb hObEq hAdm'.2.2.2.2.2.2.2.2.2 hSupp args hValidEntry
@@ -3255,7 +3262,7 @@ theorem ClosedInstantiationTransfer :
               unfold BodyStaticAdmitted singleBodyStaticAdmitted at hDay1Adm
               have hAL := bool_and_right (bool_and_left (bool_and_left
                 (bool_and_left (bool_and_left (bool_and_left
-                  (bool_and_left (bool_and_left hDay1Adm)))))))
+                  (bool_and_left (bool_and_left (bool_and_left hDay1Adm))))))))
               rw [hParts.1, hParts.2.1, length_map_eq] at hAL
               exact hAL
             have hStepSim := openStep_sim prog hRegWf env σ paramSpecs' hPsLen
@@ -3280,7 +3287,7 @@ theorem ClosedInstantiationTransfer :
           unfold BodyStaticAdmitted singleBodyStaticAdmitted at hDay1Adm
           have hAL := bool_and_right (bool_and_left (bool_and_left
             (bool_and_left (bool_and_left (bool_and_left
-              (bool_and_left (bool_and_left hDay1Adm)))))))
+              (bool_and_left (bool_and_left (bool_and_left hDay1Adm))))))))
           rw [hParts.1, hParts.2.1, length_map_eq] at hAL
           exact hAL
         have hStepSim := openStep_sim prog hRegWf env σ paramSpecs' hPsLen hMap'

@@ -242,7 +242,8 @@ theorem allAt_getElem {α : Type} {P : Nat → α → Prop} :
   Nat.beq body.argumentCount 0 && (body.isUnsafe == expectedUnsafe) &&
   (!stringIsEmpty identity) && stringBeq body.identity identity &&
   isSingleton isUnitTy body.locals &&
-  isSingleton isCanonicalUnitMarkerBlock body.basicBlocks
+  isSingleton isCanonicalUnitMarkerBlock body.basicBlocks &&
+  (!body.isExternal)
 
 private theorem bool_and_split {a b : Bool} (h : (a && b) = true) :
     a = true ∧ b = true :=
@@ -317,16 +318,18 @@ theorem eq_canonicalUnitMarkerBody_of_check {body : Body} {identity : String}
     body = canonicalUnitMarkerBody identity expectedUnsafe ∧
     (!stringIsEmpty identity) = true := by
   unfold isCanonicalUnitMarkerBody at h
-  have ⟨h1, hBB⟩ := bool_and_split h
+  have ⟨h0, hNotExt⟩ := bool_and_split h
+  have ⟨h1, hBB⟩ := bool_and_split h0
   have ⟨h2, hLoc⟩ := bool_and_split h1
   have ⟨h3, hIdBeq⟩ := bool_and_split h2
   have ⟨h4, hNonEmpty⟩ := bool_and_split h3
   have ⟨hArgc, hUns⟩ := bool_and_split h4
-  cases body with | mk argCount locals bbs isUns idStr =>
-    dsimp only at hArgc hUns hIdBeq hLoc hBB
+  cases body with | mk argCount locals bbs isUns idStr isExt =>
+    dsimp only at hArgc hUns hIdBeq hLoc hBB hNotExt
     rw [Nat.eq_of_beq_eq_true hArgc, eq_of_beq hUns, eq_of_stringBeq hIdBeq,
       eq_singleton_of_isSingleton (fun _ => eq_unit_of_isUnitTy) hLoc,
-      eq_singleton_of_isSingleton (fun _ => eq_canonicalUnitMarkerBlock) hBB]
+      eq_singleton_of_isSingleton (fun _ => eq_canonicalUnitMarkerBlock) hBB,
+      Anneal.InitLemmas.bool_not_true_eq_false hNotExt]
     exact ⟨rfl, hNonEmpty⟩
 
 theorem canonical_body_verified_and_at {p : Program} {defId : DefId} {body : Body}

@@ -589,9 +589,10 @@ private theorem refCallsAdmitted_eq {rp : RefProg} {p : Program}
       let ⟨calleeRbody, h_rcb, h_cbdec⟩ :=
         (mapOption_getElem? h_bodies callee).2 calleeBody h_cb
       let ⟨h_carg, h_clocs, _, h_cunsafe, _⟩ := decodeBody_inv h_cbdec
+      have h_cext := decodeBody_isExternal h_cbdec
       rw [h_rcb]; dsimp only; rw [h_clocs]; dsimp only
-      rw [h_cunsafe]
-      exact congrArg (fun b => !calleeBody.isUnsafe && b)
+      rw [h_cext, h_cunsafe]
+      exact congrArg (fun b => !calleeBody.isExternal && !calleeBody.isUnsafe && b)
         (refCallTargetAdmitted_eq h_bdec h_bb h_carg rfl h_args h_dst)
   | sysrootCall op rargs rdst tgt uw =>
     rw [h_rt] at h_term
@@ -676,12 +677,13 @@ private theorem refSingleBodyStaticAdmitted_eq {rp : RefProg} {p : Program}
     refSingleBodyStaticAdmitted rp rbody = singleBodyStaticAdmitted p body := by
   let ⟨_, h_width, h_prof, _, _⟩ := decodeProg_inv h_dec
   let ⟨h_arg, h_loc, h_bbs, _, h_id⟩ := decodeBody_inv h_bdec
+  have h_ext := decodeBody_isExternal h_bdec
   have h_str : stringIsEmpty body.identity = rbody.identity.toByteArray.data.toList.isEmpty := by
     rw [← h_id]; rfl
   unfold refSingleBodyStaticAdmitted singleBodyStaticAdmitted
   rw [h_loc]
   dsimp only
-  rw [h_width, h_prof, h_str, h_arg, mapOption_isEmpty h_bbs,
+  rw [h_width, h_prof, h_str, h_ext, h_arg, mapOption_isEmpty h_bbs,
     refStorageAnnotationsInBounds_eq h_bdec,
     refDiscriminantTypesValid_eq h_bdec, refCastTypesValid_eq h_bdec,
     refAssertConditionTypesValid_eq h_bdec,
@@ -739,16 +741,17 @@ theorem initRefState_sim_base : InitRefStateSimClaim := by
           let ⟨rbody, h_rb_get, h_rb_dec⟩ :=
             (mapOption_getElem? h_bodies p.entryDefId).2 body h_b
           let ⟨h_arg, h_loc_dec, h_bbs_dec, _, _⟩ := decodeBody_inv h_rb_dec
+          have h_ext := decodeBody_isExternal h_rb_dec
           rw [h_rb_get]
           dsimp only
           rw [h_loc_dec]
           dsimp only
-          rw [mapOption_isEmpty h_bbs_dec, h_arg,
+          rw [h_ext, mapOption_isEmpty h_bbs_dec, h_arg,
             refStorageAnnotationsInBounds_eq h_rb_dec,
             refDiscriminantTypesValid_eq h_rb_dec,
             refCastTypesValid_eq h_rb_dec,
             refAssertConditionTypesValid_eq h_rb_dec]
-          cases body.basicBlocks.isEmpty
+          cases (body.isExternal || body.basicBlocks.isEmpty)
           · cases h_blt : Nat.blt body.argumentCount body.locals.length
             · refine ⟨?_, fun s₀ hs₀ => by cases hs₀⟩
               intro k hk; injection hk with hk_eq; rw [← hk_eq]; rfl
@@ -1736,6 +1739,7 @@ private theorem evalCallTerminator_args_elim
     {args : List Operand} {dst : Place} {target : Option BasicBlockId}
     {unwind : UnwindAction} {s' : State}
     (h_chk : (!callTargetAdmitted body bb calleeBody args dst target unwind ||
+        calleeBody.isExternal ||
         calleeBody.basicBlocks.isEmpty ||
         !storageAnnotationsInBounds calleeBody ||
         !discriminantTypesValid calleeBody ||
@@ -1891,6 +1895,7 @@ private theorem evalCallTerminator_step_preserves_aux {rp : RefProg} {p : Progra
     unfold evalCallTerminator at h_ec
     cases h_chk :
         (!callTargetAdmitted body bb calleeBody args dst target unwind ||
+          calleeBody.isExternal ||
           calleeBody.basicBlocks.isEmpty ||
           !storageAnnotationsInBounds calleeBody ||
           !discriminantTypesValid calleeBody ||
@@ -1902,7 +1907,7 @@ private theorem evalCallTerminator_step_preserves_aux {rp : RefProg} {p : Progra
       let ⟨argVals, callerLocals', mem', h_eca, h_ec⟩ :=
         evalCallTerminator_args_elim h_chk h_ec_orig
       simp only [Bool.or_eq_false_iff, Bool.not_eq_false'] at h_chk
-      let ⟨⟨⟨⟨⟨⟨h_adm, h_emp⟩, h_csa⟩, h_cdv⟩, h_ccv⟩, h_casg⟩, h_csupp⟩ := h_chk
+      let ⟨⟨⟨⟨⟨⟨⟨h_adm, _⟩, h_emp⟩, h_csa⟩, h_cdv⟩, h_ccv⟩, h_casg⟩, h_csupp⟩ := h_chk
       cases h_gdst : MirSemantics.getElem? callerLocals' dst.localId with
       | none => rw [h_gdst] at h_ec; cases h_ec
       | some dstSl =>
@@ -2140,6 +2145,7 @@ private theorem evalCallTerminator_step_preserves_aux {rp : RefProg} {p : Progra
     unfold evalCallTerminator at h_ec
     cases h_chk :
         (!callTargetAdmitted body bb calleeBody args dst target unwind ||
+          calleeBody.isExternal ||
           calleeBody.basicBlocks.isEmpty ||
           !storageAnnotationsInBounds calleeBody ||
           !discriminantTypesValid calleeBody ||
@@ -2151,7 +2157,7 @@ private theorem evalCallTerminator_step_preserves_aux {rp : RefProg} {p : Progra
       let ⟨argVals, callerLocals', mem', h_eca, h_ec⟩ :=
         evalCallTerminator_args_elim h_chk h_ec_orig
       simp only [Bool.or_eq_false_iff, Bool.not_eq_false'] at h_chk
-      let ⟨⟨⟨⟨⟨⟨h_adm, h_emp⟩, h_csa⟩, h_cdv⟩, h_ccv⟩, h_casg⟩, h_csupp⟩ := h_chk
+      let ⟨⟨⟨⟨⟨⟨⟨h_adm, _⟩, h_emp⟩, h_csa⟩, h_cdv⟩, h_ccv⟩, h_casg⟩, h_csupp⟩ := h_chk
       cases h_gdst : MirSemantics.getElem? callerLocals' dst.localId with
       | none => rw [h_gdst] at h_ec; cases h_ec
       | some dstSl =>
@@ -3071,7 +3077,7 @@ theorem evalStep_step_preserves {rp : RefProg} {p : Program} {c : Choice}
               list_all_mirGetElem? h_all_st.2 h_cb
             unfold callBodyStaticAdmitted singleBodyStaticAdmitted at h_csat
             simp only [Bool.and_eq_true] at h_csat
-            let ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨_, _⟩, _⟩, _⟩, _⟩, _⟩, _⟩, _⟩, callee_act⟩, _⟩, callee_calls⟩,
+            let ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨_, _⟩, _⟩, _⟩, _⟩, _⟩, _⟩, _⟩, _⟩, callee_act⟩, _⟩, callee_calls⟩,
               callee_assign⟩ := h_csat
             have h_call_all : allCallBodiesStaticAdmitted p calleeBody = true := by
               dsimp only [allCallBodiesStaticAdmitted]

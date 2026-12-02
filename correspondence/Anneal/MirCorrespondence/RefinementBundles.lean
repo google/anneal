@@ -524,7 +524,7 @@ private theorem initState_ok_frame_of_body0 (p : Program) (q : Query)
   · rw [h1] at h_init
     cases h2 : (!q.callerMem.allocations.isEmpty)
     · rw [h2] at h_init
-      cases h3 : body.basicBlocks.isEmpty
+      cases h3 : (body.isExternal || body.basicBlocks.isEmpty)
       · rw [h3] at h_init
         cases h4 : (!Nat.blt body.argumentCount body.locals.length)
         · rw [h4] at h_init

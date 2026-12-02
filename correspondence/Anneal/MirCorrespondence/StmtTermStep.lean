@@ -109,6 +109,20 @@ theorem decodeBody_inv {ts : List MirTy} {rbody : RefBody} {body : Body}
       rw [← h_eq]
       exact ⟨rfl, rfl, rfl, rfl, rfl⟩
 
+theorem decodeBody_isExternal {ts : List MirTy} {rbody : RefBody} {body : Body}
+    (h : decodeBody ts rbody = some body) :
+    rbody.isExternal = body.isExternal := by
+  dsimp only [decodeBody, optMap2] at h
+  cases h₁ : decodeLocalTys ts rbody.locals with
+  | none => rw [h₁] at h; cases h
+  | some locals =>
+    cases h₂ : mapOption (decodeBasicBlock ts) rbody.basicBlocks with
+    | none => rw [h₁, h₂] at h; cases h
+    | some bbs =>
+      rw [h₁, h₂] at h
+      injection h with h_eq
+      rw [← h_eq]
+
 theorem decodeProg_inv {rp : RefProg} {p : Program}
     (h : decodeProg rp = some p) :
     rp.entryDefId = p.entryDefId ∧
@@ -4700,7 +4714,7 @@ private theorem allCallBodiesStaticAdmitted_callee (p : Program) (callerBody : B
   rw [Bool.and_eq_true] at h_cs
   let ⟨h_single, h_assign⟩ := h_cs
   simp only [Bool.and_eq_true] at h_single
-  let ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨_, _⟩, _⟩, h_nb⟩, h_arg⟩, h_sa⟩, h_dv⟩, h_cv⟩, _⟩, h_supp⟩, h_calls⟩ :=
+  let ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨_, _⟩, _⟩, _⟩, h_nb⟩, h_arg⟩, h_sa⟩, h_dv⟩, h_cv⟩, _⟩, h_supp⟩, h_calls⟩ :=
     h_single
   have h_ne : calleeBody.basicBlocks.isEmpty = false := by
     cases h_e : calleeBody.basicBlocks.isEmpty with
@@ -9364,6 +9378,7 @@ private theorem callTerminator_common_ref_eq (rp : RefProg) (c : Choice)
     (h_dargs : mapOption (decodeOperand rp.types) rargs = some args)
     (h_ddst : decodePlace rp.types rdst = some dst)
     (h_call_admitted : callTargetAdmitted body bb calleeBody args dst target unwind = true)
+    (h_not_ext : calleeBody.isExternal = false)
     (h_nb : calleeBody.basicBlocks.isEmpty = false)
     (h_sa : storageAnnotationsInBounds calleeBody = true)
     (h_dv : discriminantTypesValid calleeBody = true)
@@ -9487,7 +9502,7 @@ private theorem callTerminator_common_ref_eq (rp : RefProg) (c : Choice)
               mem := mem'
             } := by
     dsimp only [evalCallTerminator]
-    rw [h_cta_orig, h_nb, h_sa, h_dv, h_cv, h_av, h_csupp]
+    rw [h_cta_orig, h_not_ext, h_nb, h_sa, h_dv, h_cv, h_av, h_csupp]
     rfl
   let calls := Miri.Interpreter.ExecutionMachine.callHooks (refExecCfg rp) refLimits
   have h_fi0 : calls.frameIndex st = .ok ctx.below.size st :=
@@ -9818,7 +9833,7 @@ private theorem callTerminator_sysroot_ref_eq (rp : RefProg) (c : Choice)
     body (sysrootNumBody op) rbb bb f callers callerCache mem ctrl cm amem 0 (fnTagForSysroot op) (some op)
     rargs args rdst dst target unwind h_bdec h_rbb h_rbb_dec h_c_len h_tr h_loc h_inv
     h_callee_res h_cbdec h_dargs h_ddst h_cta
-    rfl rfl rfl rfl (sysrootNumBody_assignTypesValid op) (by cases op.kind <;> rfl)
+    rfl rfl rfl rfl rfl (sysrootNumBody_assignTypesValid op) (by cases op.kind <;> rfl)
   dsimp only [res, miriTerm]
   rw [h_rt]
   exact h_comm
@@ -9908,12 +9923,12 @@ private theorem callTerminator_crate_ref_eq (rp : RefProg) (p : Program) (c : Ch
     rw [h_clocs]
   dsimp only [callBodyStaticAdmitted, singleBodyStaticAdmitted] at h_csat
   simp only [Bool.and_eq_true, Bool.not_eq_true'] at h_csat
-  let ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨_, _⟩, _⟩, h_nb⟩, _⟩, h_sa⟩, h_dv⟩, h_cv⟩, _⟩, h_csupp⟩, _⟩, h_av⟩ :=
+  let ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨_, _⟩, _⟩, h_not_ext⟩, h_nb⟩, _⟩, h_sa⟩, h_dv⟩, h_cv⟩, _⟩, h_csupp⟩, _⟩, h_av⟩ :=
     h_csat
   have h_comm := callTerminator_common_ref_eq rp c ctx rbody calleeRbody body calleeBody rbb bb f callers
     callerCache mem ctrl cm amem calleeDefId (fnTagForCrate calleeDefId) none
     rargs args rdst dst target unwind h_bdec h_rbb h_rbb_dec h_c_len h_tr h_loc h_inv
-    h_callee_res h_cbdec h_dargs h_ddst h_cta h_nb h_sa h_dv h_cv h_av h_csupp
+    h_callee_res h_cbdec h_dargs h_ddst h_cta h_not_ext h_nb h_sa h_dv h_cv h_av h_csupp
   dsimp only [res, miriTerm]
   rw [h_rt]
   exact h_comm

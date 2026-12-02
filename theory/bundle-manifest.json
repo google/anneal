@@ -131,7 +131,7 @@
     },
     {
       "path": "theory/Anneal/Framework.lean",
-      "sha256": "7628b78b199fd7ecd6fd423dc164105489acc02b12bc53c0a0ce4700d4a3b143"
+      "sha256": "7a20ea9ac80aad77bacbf3f983a94620fc82bd311fe0635fb10e3fc9e9051233"
     },
     {
       "path": "theory/Anneal/Framework/Link.lean",
@@ -183,7 +183,7 @@
     },
     {
       "path": "theory/Anneal/MirSymExec/SymTree.lean",
-      "sha256": "89702b8441ca57223b30b35c2c92709a884fad7f1ae17fab1b22a861d3fcda45"
+      "sha256": "05b975c46d2bf4ca33a045a321c8e12aa2124e080033ee9e97baa1972ebaa9fe"
     },
     {
       "path": "theory/Anneal/MirSymExec/V2.lean",
@@ -191,7 +191,7 @@
     },
     {
       "path": "theory/Anneal/MirSymExecCall.lean",
-      "sha256": "40f6b4e558f9a39cca3b0aeb015e31b37051073f702682f0689009d2981cc2fc"
+      "sha256": "640f86cb395483ddc883b7d9f88d0d26bd07039bdf127b707349a59d321ec2a3"
     },
     {
       "path": "theory/Anneal/MirTotal/Ops.lean",
@@ -199,7 +199,7 @@
     },
     {
       "path": "theory/Anneal/MirTotal/StepCore.lean",
-      "sha256": "4230583889d202c969f346f5579970b64b6c341644eaa53865e04400bb7aba4c"
+      "sha256": "4b9e822212cb2af9691f10210248b550b26aa4a1670af59ba6fe7caeab1fd7a1"
     },
     {
       "path": "theory/Anneal/MirWp.lean",
@@ -211,7 +211,7 @@
     },
     {
       "path": "theory/Anneal/MirWp/Execution.lean",
-      "sha256": "d773f5bf1ec6504651540e8ff4414aa30613991653dfa513b249685931809c72"
+      "sha256": "60cae1e1f24fdb05d346fe5581f514a7dbc1dd7ee85459c690d03bc3eb6cdf64"
     },
     {
       "path": "theory/Anneal/MirWp/LeBytesBridge.lean",
@@ -219,11 +219,11 @@
     },
     {
       "path": "theory/Anneal/MirWp/MarkerCrate.lean",
-      "sha256": "5cbf747730938f25cdb2cfae9527bcdd362f28173105dbb2ecd7cd7761ebae65"
+      "sha256": "37634f9128bb082dbb0bc9d52f43f23a5f23c7b3a48994db30d6bcec8ff746d0"
     },
     {
       "path": "theory/Anneal/MirWp/Reflection.lean",
-      "sha256": "cc8324af61f438cc372464db96cdafee87958f3f085e1b571fb85b9239fb4c1e"
+      "sha256": "ef3b15cdb09a4330b4bb60bf6a7f9a2818fc692babbca23c8ad38e8761f2fba3"
     },
     {
       "path": "theory/Anneal/MirWp/Scalars.lean",
@@ -231,7 +231,7 @@
     },
     {
       "path": "theory/Anneal/MirWp/V2Memory.lean",
-      "sha256": "fd93cda1f7050f386cf28b4da240652471dd267d436963ef0f5091b04cf6cd8c"
+      "sha256": "f16fefb545e9b215f7fc708945f77aa9b04c42d194f2645667a95bfb627c12fe"
     },
     {
       "path": "theory/Anneal/MirWp/V2ReturnMem.lean",
@@ -287,7 +287,7 @@
     },
     {
       "path": "theory/Anneal/SccSharding/BinChunkTree.lean",
-      "sha256": "4f68ae772c918053ca6bd2bd04e3c5d7b9d4a7aa93a140288f71864ed742d02d"
+      "sha256": "c5b9cdc1470c687d539f28c7f87b7740ec65d9461a1de065ad03e13a6b23c551"
     },
     {
       "path": "theory/Anneal/SccSharding/InterprocCallModel.lean",

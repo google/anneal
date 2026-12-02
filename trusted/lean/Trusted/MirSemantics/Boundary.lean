@@ -215,16 +215,18 @@ noncomputable def bodiesHaveUniqueIdentities (bodies : List Body) : Bool :=
 
 /-- Unconditional static admission predicate for `(p, body)`: checks 64-bit
 target layout, MIR semantic profile version 1, non-empty `body.identity`,
-non-empty basic blocks, `argumentCount < locals.length`, in-bounds storage
-annotations, well-typed `Discriminant` and `Cast` destinations and `Assert`
-conditions, supported local
+non-external body (`!body.isExternal`), non-empty basic blocks,
+`argumentCount < locals.length`, in-bounds storage annotations, well-typed
+`Discriminant` and `Cast` destinations and `Assert` conditions, supported local
 types (`isSupportedScalarOrUnitTy`), valid intra-crate and pinned-sysroot
 call sites (`callsAdmitted`), and—whenever `body` contains any call—all bodies
 in `p.bodies` (`allCallBodiesStaticAdmitted`), even when `body` has
 uninhabited (`MirTy.never`) parameters and `ValidEntryArgs body args` is
 vacuously empty. -/
 noncomputable def BodyStaticAdmitted (p : Program) (body : Body) : Bool :=
-  singleBodyStaticAdmitted p body && allCallBodiesStaticAdmitted p body
+  singleBodyStaticAdmitted p body &&
+    allCallBodiesStaticAdmitted p body &&
+    !body.isExternal
 
 /-- Verification judgment for a single MIR function body `body` at index `defId`
 in `p`:
@@ -412,18 +414,19 @@ noncomputable def ValidEntryArgsV2 (body : Body) (q : Query) : Prop :=
   refsValidInMemList entryMem paramTys q.args = true ∧
   spansPairwiseDisjoint (valueAccessSpansList entryMem paramTys q.args) = true
 
-/-- Unconditional static admission predicate for Profile v2
-(`p.mirProfileVersion = 2`) and `(p, body)`, which also rejects bodies that mix
-reference and non-fake raw-pointer locals (`bodyMixesRefsAndRawPtrsV2`),
-misuse `Rvalue.fakeAddressOf` (`bodyFakeAddressOfValidV2`), expose
-two-level `&&int` references in function signatures
-(`bodyHasNestedRefSignatureV2`), or belong to a program whose self-recursive
-struct types are ill-formed or incoherent (`programRecTysAdmittedV2`). -/
+/-- Unconditional static admission predicate for executable (non-external)
+Profile v2 bodies (`p.mirProfileVersion = 2`, `body.isExternal = false`) and
+`(p, body)`, which also rejects bodies that mix reference and non-fake
+raw-pointer locals (`bodyMixesRefsAndRawPtrsV2`), misuse
+`Rvalue.fakeAddressOf` (`bodyFakeAddressOfValidV2`), expose two-level `&&int`
+references in function signatures (`bodyHasNestedRefSignatureV2`), or belong to
+a program whose self-recursive struct types are ill-formed or incoherent
+(`programRecTysAdmittedV2`). -/
 noncomputable def BodyStaticAdmittedV2 (p : Program) (body : Body) : Bool :=
   Nat.beq p.pointerWidthBits 64 &&
     Nat.beq p.mirProfileVersion 2 &&
     !stringIsEmpty body.identity &&
-    !body.basicBlocks.isEmpty &&
+    !(body.isExternal || body.basicBlocks.isEmpty) &&
     Nat.blt body.argumentCount body.locals.length &&
     storageAnnotationsInBounds body &&
     discriminantTypesValidV2 body &&
@@ -434,6 +437,34 @@ noncomputable def BodyStaticAdmittedV2 (p : Program) (body : Body) : Bool :=
     !bodyHasNestedRefSignatureV2 body &&
     body.locals.all isSupportedV2LocalTy &&
     programRecTysAdmittedV2 p
+
+/-- Static admission predicate for an external stub body
+(`body.isExternal = true`) under Profile v2: requires 64-bit target layout,
+Profile v2, non-empty `identity`, empty `basicBlocks` (no executable body),
+exact signature-only `locals` (`locals.length = argumentCount + 1`), no
+reference/raw-pointer mixing or nested `&&int` signature types, all signature
+types in `isSupportedV2LocalTy`, and coherent self-recursive struct types in
+`p`. -/
+noncomputable def StubBodyStaticAdmittedV2 (p : Program) (body : Body) : Bool :=
+  Nat.beq p.pointerWidthBits 64 &&
+    Nat.beq p.mirProfileVersion 2 &&
+    !stringIsEmpty body.identity &&
+    body.isExternal &&
+    body.basicBlocks.isEmpty &&
+    Nat.beq body.locals.length (body.argumentCount + 1) &&
+    !bodyMixesRefsAndRawPtrsV2 body &&
+    !bodyHasNestedRefSignatureV2 body &&
+    body.locals.all isSupportedV2LocalTy &&
+    programRecTysAdmittedV2 p
+
+/-- Profile v2 static admission predicate used by `MirProfileV2`: admits
+non-external bodies via `BodyStaticAdmittedV2` and external stub declarations
+(`body.isExternal = true`) via `StubBodyStaticAdmittedV2`. -/
+noncomputable def MirBodyAdmittedV2 (p : Program) (body : Body) : Bool :=
+  if body.isExternal then
+    StubBodyStaticAdmittedV2 p body
+  else
+    BodyStaticAdmittedV2 p body
 
 /-- Profile v2 verification judgment for a single body `body` at index `defId`
 in `p`, quantifying over both `q.args` and caller-supplied heap/stack memory

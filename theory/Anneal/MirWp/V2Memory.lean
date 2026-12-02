@@ -3114,7 +3114,8 @@ theorem initStateV2_ok_of {p : Program} {q : Query} {body : Body}
       ((body.locals.drop 1).take body.argumentCount) q.args = true)
     (hDisj : spansPairwiseDisjoint (valueAccessSpansList
       (entryMemoryWithCaller q.callerMem)
-      ((body.locals.drop 1).take body.argumentCount) q.args) = true) :
+      ((body.locals.drop 1).take body.argumentCount) q.args) = true)
+    (hNotExt : body.isExternal = false := by rfl) :
     initStateV2 p q = .ok ⟨[⟨p.entryDefId, 0, 0,
       initLocalsLoop body q.args 0 body.locals, none, none, none⟩],
       q.callerMem,
@@ -3140,7 +3141,7 @@ theorem initStateV2_ok_of {p : Program} {q : Query} {body : Body}
   unfold initStateV2
   rw [hPW, hPV, hCM, hEntry]
   dsimp only
-  rw [hNonEmpty, hArgLt, hSto, hDiscr, hCast, hAct, hLocs]
+  rw [hNotExt, hNonEmpty, hArgLt, hSto, hDiscr, hCast, hAct, hLocs]
   rw [hArgs, hRefsForArgs, hSpansForArgs, hDisj]
   rfl
 
@@ -3174,13 +3175,20 @@ theorem initStateV2_ok_of_admitted {p : Program} {q : Query} {body : Body}
   have r4 := bool_and_left r5
   have hArgLt := bool_and_right r4
   have r3 := bool_and_left r4
-  have hEmpty := eq_false_of_not_eq_true (bool_and_right r3)
+  have hNotExtOrEmpty := eq_false_of_not_eq_true (bool_and_right r3)
+  have hNotExt : body.isExternal = false := by
+    cases h : body.isExternal
+    · rfl
+    · rw [h] at hNotExtOrEmpty; cases hNotExtOrEmpty
+  have hEmpty : body.basicBlocks.isEmpty = false := by
+    rw [hNotExt] at hNotExtOrEmpty
+    exact hNotExtOrEmpty
   have r2 := bool_and_left r3
   have r1 := bool_and_left r2
   have hPV := bool_and_right r1
   have hPW := bool_and_left r1
   exact initStateV2_ok_of hPW hPV hCM hEntry hEmpty hArgLt hSto
-    hDiscr hCast hAct hLocs hArgs hRefs hDisj
+    hDiscr hCast hAct hLocs hArgs hRefs hDisj hNotExt
 
 /-- Entry initialization equation specialized to `ctx.entryProg`. -/
 theorem BodyCtx.initStateV2_ok_of (ctx : BodyCtx) (h_body : ctx.HasBody)

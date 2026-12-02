@@ -2907,7 +2907,8 @@ noncomputable def initRefStateV2 (rp : RefProg) (q : Query)
       match decodeLocalTys rp.types rbody.locals with
       | none => .error .unsupported
       | some localTys =>
-        if rbody.basicBlocks.isEmpty ||
+        if rbody.isExternal ||
+            rbody.basicBlocks.isEmpty ||
             !Nat.blt rbody.argumentCount localTys.length ||
             !refStorageAnnotationsInBounds rbody ||
             !refDiscriminantTypesValid localTys rbody ||

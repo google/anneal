@@ -320,6 +320,65 @@ pub fn diff_receipts(
             );
         }
 
+        let b_stubs: BTreeSet<&str> = b.assumed_stubs.iter().map(String::as_str).collect();
+        let h_stubs: BTreeSet<&str> = h.assumed_stubs.iter().map(String::as_str).collect();
+        if b_stubs != h_stubs {
+            let added = h_stubs.difference(&b_stubs).next().is_some();
+            push(
+                &mut changes,
+                if added { DiffTier::TierA } else { DiffTier::TierB },
+                "configuration.assumed_stubs",
+                if b.assumed_stubs.is_empty() {
+                    "<none>".to_owned()
+                } else {
+                    b.assumed_stubs.join(",")
+                },
+                if h.assumed_stubs.is_empty() {
+                    "<none>".to_owned()
+                } else {
+                    h.assumed_stubs.join(",")
+                },
+                if added {
+                    "new assumed stub(s) introduced in head"
+                } else {
+                    "assumed stub(s) retired in head"
+                },
+            );
+        }
+
+        let b_census_stubs: BTreeMap<&str, &str> = b
+            .census
+            .iter()
+            .filter_map(|c| c.assumed_stub_reason.as_deref().map(|r| (c.path.as_str(), r)))
+            .collect();
+        let h_census_stubs: BTreeMap<&str, &str> = h
+            .census
+            .iter()
+            .filter_map(|c| c.assumed_stub_reason.as_deref().map(|r| (c.path.as_str(), r)))
+            .collect();
+        if b_census_stubs != h_census_stubs {
+            let added = h_census_stubs.keys().any(|k| !b_census_stubs.contains_key(k));
+            let fmt_map = |m: &BTreeMap<&str, &str>| -> String {
+                if m.is_empty() {
+                    "<none>".to_owned()
+                } else {
+                    m.iter().map(|(k, v)| format!("{k}:{v}")).collect::<Vec<_>>().join(",")
+                }
+            };
+            push(
+                &mut changes,
+                if added { DiffTier::TierA } else { DiffTier::TierB },
+                "census.assumed_stubs",
+                fmt_map(&b_census_stubs),
+                fmt_map(&h_census_stubs),
+                if added {
+                    "new assumed-stub census item(s) introduced in head"
+                } else {
+                    "assumed-stub census item(s) retired or reason changed in head"
+                },
+            );
+        }
+
         let b_def: BTreeSet<&str> = b.deferred.iter().map(String::as_str).collect();
         let h_def: BTreeSet<&str> = h.deferred.iter().map(String::as_str).collect();
         if b_def != h_def {
@@ -2767,6 +2826,91 @@ mod tests {
                 .any(|c| c.field == "spec_closure_sha256" && c.tier == DiffTier::TierA),
             "{:?}",
             diff.changes
+        );
+    }
+
+    #[test]
+    fn diff_classifies_added_assumed_stub_as_tier_a_and_retirement_as_tier_b() {
+        use crate::core::inspect::schema::tests::sample_success_json;
+
+        let base_json = sample_success_json();
+        let mut head_json = sample_success_json();
+        head_json["configuration"]["assumed_stubs"] = json!(["demo::ext_leaf"]);
+        head_json["census"] = json!([
+            {
+                "def_id": 1,
+                "path": "demo::zero",
+                "kind": "Fn",
+                "has_body": true,
+                "selected": true,
+                "required": true
+            },
+            {
+                "def_id": 2,
+                "path": "demo::ext_leaf",
+                "kind": "Fn",
+                "has_body": true,
+                "selected": false,
+                "required": true,
+                "assumed_stub_reason": "inline asm leaf"
+            }
+        ]);
+        head_json["assumptions"].as_array_mut().unwrap().push(json!(
+            "items stubbed via --assume-stub or #[anneal::assume_stub] (demo::ext_leaf) are \
+             unverified external stub declarations"
+        ));
+
+        let base = parse_and_validate_receipt(&serde_json::to_vec(&base_json).unwrap()).unwrap();
+        let head = parse_and_validate_receipt(&serde_json::to_vec(&head_json).unwrap()).unwrap();
+        assert!(head.invariant_violations.is_empty(), "{:?}", head.invariant_violations);
+
+        let diff_add = diff_receipts(&base, &head, false);
+        assert!(diff_add.has_regressions, "{:?}", diff_add.changes);
+        assert!(
+            diff_add
+                .changes
+                .iter()
+                .any(|c| c.field == "configuration.assumed_stubs" && c.tier == DiffTier::TierA),
+            "{:?}",
+            diff_add.changes
+        );
+        assert!(
+            diff_add
+                .changes
+                .iter()
+                .any(|c| c.field == "census.assumed_stubs" && c.tier == DiffTier::TierA),
+            "{:?}",
+            diff_add.changes
+        );
+
+        // Even a spoofed receipt omitting `configuration.assumed_stubs` and
+        // `assumptions` triggers a Tier-A regression via
+        // `census.assumed_stubs`.
+        let mut spoofed_json = sample_success_json();
+        spoofed_json["census"] = head_json["census"].clone();
+        let spoofed =
+            parse_and_validate_receipt(&serde_json::to_vec(&spoofed_json).unwrap()).unwrap();
+        assert!(!spoofed.invariant_violations.is_empty());
+        let diff_spoof = diff_receipts(&base, &spoofed, false);
+        assert!(diff_spoof.has_regressions, "{:?}", diff_spoof.changes);
+        assert!(
+            diff_spoof
+                .changes
+                .iter()
+                .any(|c| c.field == "census.assumed_stubs" && c.tier == DiffTier::TierA),
+            "{:?}",
+            diff_spoof.changes
+        );
+
+        let diff_retire = diff_receipts(&head, &base, false);
+        assert!(!diff_retire.has_regressions, "{:?}", diff_retire.changes);
+        assert!(
+            diff_retire
+                .changes
+                .iter()
+                .any(|c| c.field == "configuration.assumed_stubs" && c.tier == DiffTier::TierB),
+            "{:?}",
+            diff_retire.changes
         );
     }
 }

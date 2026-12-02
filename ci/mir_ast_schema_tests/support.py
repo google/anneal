@@ -33,6 +33,7 @@ ALLOWED_DEFAULT_FIELDS: dict[tuple[str, str], str] = {
     ("BasicBlock", "cleanup"): "false",
     ("Body", "isUnsafe"): "false",
     ("Body", "identity"): '""',
+    ("Body", "isExternal"): "false",
     ("Program", "entryDefId"): "0",
     ("Program", "overflowChecks"): "false",
     ("Program", "panicStrategy"): ".unwind",

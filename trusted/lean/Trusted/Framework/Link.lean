@@ -72,8 +72,11 @@ both `ExecutionModel`s (`MA`, `MB`) are free parameters here, just as
 `ExecutionModel` is a free parameter of `EnvelopeTheorem`. In particular, base
 `ExecutionModel` (`Trusted.Framework`) checks syntactic stub signatures via
 `bodyMatchesSig : Body → Sig → Bool` and does not thread `AssumedStub` contracts
-into `execForBody` (today's `MirProfileV1` and `MirProfileV2` set
-`bodyIsExternal := fun _ => false`, so `stubsA` is empty on current MIR roots).
+into `execForBody` (`MirProfileV1` sets `bodyIsExternal := fun _ => false`, so
+`stubsA` is empty on Profile v1 roots; `MirProfileV2` wires
+`bodyIsExternal := Body.isExternal` so `stubsA` may contain signature-only
+`isExternal = true` stubs whose calls conservatively fault `.unsupported` in
+`evalCallV2` until a future linking model threads demonic stub semantics).
 Soundness therefore requires any future Pass-1 linking root in `Trusted.*` that
 instantiates `CrossLangLinkedTheorem` to pin `SimConv`, `MA`, and `MB` inside
 `Trusted.*` (never supplied by `Specification` or `Proof` modules) such that:

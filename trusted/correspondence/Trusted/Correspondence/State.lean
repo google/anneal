@@ -1643,8 +1643,9 @@ noncomputable def refCallTargetAdmitted (types localTys : List MirTy)
 
 /-- Independent $M_{\text{ref}}$ admission check for all call terminators in
 `rbody`. Like `Trusted.MirSemantics.callsAdmitted`, it rejects `.call` targets
-whose `isUnsafe` flag is set (`isUnsafe` is otherwise inert in
-$M_{\text{ref}}$), so both models refuse the same programs at entry. -/
+whose `isExternal` or `isUnsafe` flag is set (`isExternal` and `isUnsafe` are
+otherwise inert in $M_{\text{ref}}$), so both models refuse the same programs
+at entry. -/
 noncomputable def refCallsAdmitted (rp : RefProg) (localTys : List MirTy)
     (rbody : RefBody) : Bool :=
   rbody.basicBlocks.all (fun bb =>
@@ -1656,7 +1657,8 @@ noncomputable def refCallsAdmitted (rp : RefProg) (localTys : List MirTy)
         match decodeLocalTys rp.types calleeRbody.locals with
         | none => false
         | some calleeLocalTys =>
-          !calleeRbody.isUnsafe &&
+          !calleeRbody.isExternal &&
+            !calleeRbody.isUnsafe &&
             refCallTargetAdmitted rp.types localTys rbody bb
               calleeRbody.argumentCount calleeLocalTys args dst target unwind
     | .sysrootCall op args dst target unwind =>
@@ -1682,6 +1684,7 @@ noncomputable def refSingleBodyStaticAdmitted (rp : RefProg) (rbody : RefBody) :
     Nat.beq rp.pointerWidthBits 64 &&
       Nat.beq rp.mirProfileVersion 1 &&
       !rbody.identity.toByteArray.data.toList.isEmpty &&
+      !rbody.isExternal &&
       !rbody.basicBlocks.isEmpty &&
       Nat.blt rbody.argumentCount localTys.length &&
       refStorageAnnotationsInBounds rbody &&
@@ -1715,12 +1718,12 @@ noncomputable def refAllCallBodiesStaticAdmitted (rp : RefProg)
 
 /-- Entry initialization of $M_{\text{ref}}$ (`initRefState rp q maxSteps`):
 validates 64-bit target layout, MIR profile version 1, empty `callerMem`,
-entry body existence, non-empty basic blocks, `argumentCount < locals.length`,
-in-bounds storage annotations, well-typed `Discriminant` and `Cast`
-destinations, supported local types, admitted calls, and matching arguments;
-allocates the caller-owned return buffer in `MemoryState.empty`; and initializes
-a single-frame `Miri.Interpreter.MachineHooks.State` ready for
-`ExecutionMachine.step`. -/
+entry body existence, non-external body, non-empty basic blocks,
+`argumentCount < locals.length`, in-bounds storage annotations, well-typed
+`Discriminant` and `Cast` destinations, supported local types, admitted calls,
+and matching arguments; allocates the caller-owned return buffer in
+`MemoryState.empty`; and initializes a single-frame
+`Miri.Interpreter.MachineHooks.State` ready for `ExecutionMachine.step`. -/
 noncomputable def initRefState (rp : RefProg) (q : Query)
     (maxSteps : Nat) : Except FaultKind RefState :=
   if !Nat.beq rp.pointerWidthBits 64 || !Nat.beq rp.mirProfileVersion 1 then
@@ -1734,7 +1737,7 @@ noncomputable def initRefState (rp : RefProg) (q : Query)
       match decodeLocalTys rp.types rbody.locals with
       | none => .error .unsupported
       | some localTys =>
-        if rbody.basicBlocks.isEmpty then
+        if rbody.isExternal || rbody.basicBlocks.isEmpty then
           .error .unsupported
         else if !Nat.blt rbody.argumentCount localTys.length then
           .error .unsupported

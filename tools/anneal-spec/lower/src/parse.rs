@@ -1435,6 +1435,7 @@ enum AnnealAttr {
     Spec(TokenStream, Span),
     Pure,
     VacuousOk(String),
+    AssumeStub(String),
 }
 
 /// Recognizes `#[anneal::X(..)]`, `#[X(..)]` (inside `external_spec!`), and
@@ -1502,7 +1503,26 @@ fn classify_meta(
             };
             Ok(Some(AnnealAttr::VacuousOk(reason)))
         }
-        ("spec" | "pure" | "vacuous_ok", _) => Err(Diagnostic::new(
+        ("assume_stub", syn::Meta::List(l)) => {
+            let nv: syn::MetaNameValue = syn::parse2(l.tokens.clone())?;
+            let reason = match (&nv.value, nv.path.is_ident("reason")) {
+                (syn::Expr::Lit(syn::ExprLit { lit: syn::Lit::Str(s), .. }), true)
+                    if !s.value().trim().is_empty() && !s.value().chars().any(is_hidden_char) =>
+                {
+                    s.value()
+                }
+                _ => {
+                    return Err(Diagnostic::new(
+                        "E_ANNEAL_ASSUME_STUB_REASON",
+                        span,
+                        "`assume_stub` requires a non-empty `reason = \"...\"` without control \
+                         or invisible characters",
+                    ));
+                }
+            };
+            Ok(Some(AnnealAttr::AssumeStub(reason)))
+        }
+        ("spec" | "pure" | "vacuous_ok" | "assume_stub", _) => Err(Diagnostic::new(
             "E_ANNEAL_SPEC_SYNTAX",
             span,
             format!("malformed `anneal::{name}` attribute"),
@@ -1527,6 +1547,7 @@ struct FnAttrs {
     spec: Option<(TokenStream, Span)>,
     pure: bool,
     vacuous_ok: Option<(String, Span)>,
+    assume_stub: Option<(String, Span)>,
 }
 
 impl FnAttrs {
@@ -1540,6 +1561,17 @@ impl FnAttrs {
             None => Ok(()),
         }
     }
+
+    fn reject_assume_stub(&self, why: &str) -> Result<(), Diagnostic> {
+        match &self.assume_stub {
+            Some((_, span)) => Err(Diagnostic::new(
+                "E_ANNEAL_ASSUME_STUB_REASON",
+                *span,
+                format!("`assume_stub` is not allowed {why}"),
+            )),
+            None => Ok(()),
+        }
+    }
 }
 
 fn collect_attrs(
@@ -1547,7 +1579,7 @@ fn collect_attrs(
     bare_ok: bool,
     handled: &mut Vec<Span>,
 ) -> Result<FnAttrs, Diagnostic> {
-    let mut out = FnAttrs { spec: None, pure: false, vacuous_ok: None };
+    let mut out = FnAttrs { spec: None, pure: false, vacuous_ok: None, assume_stub: None };
     for attr in attrs {
         match classify_attr(attr, bare_ok, handled)? {
             Some(AnnealAttr::Spec(tokens, span)) => {
@@ -1570,6 +1602,16 @@ fn collect_attrs(
                     ));
                 }
                 out.vacuous_ok = Some((r, attr.span()));
+            }
+            Some(AnnealAttr::AssumeStub(r)) => {
+                if out.assume_stub.is_some() {
+                    return Err(Diagnostic::new(
+                        "E_ANNEAL_DUPLICATE_CLAUSE",
+                        attr.span(),
+                        "an item may carry at most one `anneal::assume_stub` attribute",
+                    ));
+                }
+                out.assume_stub = Some((r, attr.span()));
             }
             None => {}
         }
@@ -1758,6 +1800,7 @@ impl Collected {
             ));
         }
         attrs.reject_vacuous_ok("on a `#[anneal::pure]` helper")?;
+        attrs.reject_assume_stub("on a `#[anneal::pure]` helper")?;
         self.helpers.push(pure_fn(sig, block)?);
         Ok(())
     }
@@ -1885,6 +1928,7 @@ fn collect_ext_fn(
     self_ty: Option<Ty>,
 ) -> Result<(), Diagnostic> {
     let attrs = collect_attrs(&f.attrs, true, &mut out.handled)?;
+    attrs.reject_assume_stub("inside `external_spec!`")?;
     if attrs.pure {
         let Some(body) = &f.body else {
             return Err(Diagnostic::new(
@@ -2096,6 +2140,7 @@ pub fn collect_items(
                 if attrs.pure {
                     out.push_helper(&attrs, &f.sig, &f.block)?;
                 } else if let Some(spec) = attrs.spec.clone() {
+                    attrs.reject_assume_stub("on a function with `#[anneal::spec]`")?;
                     let path = join_path(module, &f.sig.ident.to_string());
                     let vacuous_ok = attrs.vacuous_ok.map(|(r, _)| r);
                     out.fns.push(apply_target(spec_fn(path, &f.sig, None, spec, vacuous_ok)?)?);
@@ -2119,6 +2164,7 @@ pub fn collect_items(
                         attrs.reject_vacuous_ok("without an `anneal::spec` attribute")?;
                         continue;
                     };
+                    attrs.reject_assume_stub("on an impl method with `#[anneal::spec]`")?;
                     let base = if module.is_empty() {
                         match &imp.trait_ {
                             Some((None, tr, _)) => {
@@ -2151,6 +2197,27 @@ pub fn collect_items(
                     let mut sub = module.to_vec();
                     sub.push(m.ident.to_string());
                     collect_items(items, &sub, out)?;
+                }
+            }
+            syn::Item::ForeignMod(fm) => {
+                for fi in &fm.items {
+                    let syn::ForeignItem::Fn(f) = fi else { continue };
+                    let attrs = collect_attrs(&f.attrs, false, &mut out.handled)?;
+                    if attrs.pure {
+                        return Err(Diagnostic::new(
+                            "E_ANNEAL_SPEC_SYNTAX",
+                            f.sig.span(),
+                            "`#[anneal::pure]` helpers must be free functions",
+                        ));
+                    }
+                    if let Some((_, span)) = attrs.spec {
+                        return Err(Diagnostic::new(
+                            "E_ANNEAL_SPEC_SYNTAX",
+                            span,
+                            "`#[anneal::spec]` is not supported directly on `extern` items",
+                        ));
+                    }
+                    attrs.reject_vacuous_ok("without an `anneal::spec` attribute")?;
                 }
             }
             syn::Item::Macro(m) if is_external_spec_macro(&m.mac.path) => {
@@ -2212,7 +2279,9 @@ pub fn ignored_anneal_paths(stream: TokenStream, handled: &[Span]) -> Vec<(Span,
                             if g.delimiter() == Delimiter::Brace);
                 let named = path
                     && matches!(tts.get(i + 3), Some(TokenTree::Ident(n))
-                        if ["spec", "pure", "vacuous_ok", "external_spec"].iter().any(|k| n == k));
+                        if ["spec", "pure", "vacuous_ok", "assume_stub", "external_spec"]
+                            .iter()
+                            .any(|k| n == k));
                 if renamed || glob {
                     out.push((id.span(), "E_ANNEAL_UNSUPPORTED_IMPORT"));
                 } else if named && !handled.contains(&key(id.span())) {
@@ -2224,7 +2293,8 @@ pub fn ignored_anneal_paths(stream: TokenStream, handled: &[Span]) -> Vec<(Span,
                 // `id == "anneal"`.
                 let Some(TokenTree::Ident(n)) = tts.get(i + 3) else { continue };
                 let name = n.to_string();
-                let is_attr = in_attr && matches!(name.as_str(), "spec" | "pure" | "vacuous_ok");
+                let is_attr = in_attr
+                    && matches!(name.as_str(), "spec" | "pure" | "vacuous_ok" | "assume_stub");
                 let is_macro = name == "external_spec"
                     && matches!(tts.get(i + 4), Some(TokenTree::Punct(p)) if p.as_char() == '!')
                     && matches!(tts.get(i + 5), Some(TokenTree::Group(_)));
@@ -2241,8 +2311,9 @@ pub fn ignored_anneal_paths(stream: TokenStream, handled: &[Span]) -> Vec<(Span,
 }
 
 /// Uses of the `anneal` cfg, or of the identifier `anneal`, other than
-/// `#[cfg_attr(anneal, A)]` where `A` is `anneal::spec(..)`, `anneal::pure`, or
-/// `anneal::vacuous_ok(..)`, and `anneal::` paths.
+/// `#[cfg_attr(anneal, A)]` where `A` is `anneal::spec(..)`, `anneal::pure`,
+/// `anneal::vacuous_ok(..)`, or `anneal::assume_stub(..)`, and `anneal::`
+/// paths.
 ///
 /// Those attributes carry specifications and nothing else. Any other code
 /// conditional on `anneal` (a `#[cfg(anneal)]` item, a compound predicate such
@@ -2251,7 +2322,8 @@ pub fn ignored_anneal_paths(stream: TokenStream, handled: &[Span]) -> Vec<(Span,
 /// assemble such a predicate from tokens that are never adjacent in the source
 /// (`#[cfg($p)]` with `m!(not(anneal))`), so the identifier `anneal` is
 /// reserved: it may appear only as the predicate of an accepted `cfg_attr` or
-/// at the start of an `anneal::{spec,pure,vacuous_ok,external_spec}` path.
+/// at the start of an
+/// `anneal::{spec,pure,vacuous_ok,assume_stub,external_spec}` path.
 pub fn cfg_anneal_misuse(stream: TokenStream) -> Vec<Span> {
     /// Whether `id` is `name`, written plainly or as the raw identifier
     /// `r#name`, which `rustc` treats identically in a cfg.
@@ -2281,7 +2353,7 @@ pub fn cfg_anneal_misuse(stream: TokenStream) -> Vec<Span> {
             [TokenTree::Group(g)] => g.delimiter() == Delimiter::Parenthesis,
             _ => false,
         };
-        head && matches!(name.as_str(), "spec" | "pure" | "vacuous_ok") && args_ok
+        head && matches!(name.as_str(), "spec" | "pure" | "vacuous_ok" | "assume_stub") && args_ok
     }
     /// Walks `stream`. `in_attr` is set inside `#[..]` and `#![..]`;
     /// `reported` inside a group already reported, so that one misuse yields
@@ -2323,13 +2395,15 @@ pub fn cfg_anneal_misuse(stream: TokenStream) -> Vec<Span> {
             let mut misused = None;
             if is(id, "anneal") {
                 // Exactly `anneal::spec`, `anneal::pure`, `anneal::vacuous_ok`,
-                // or `anneal::external_spec`. `ignored_anneal_paths` rejects
-                // those that are not in a position the parser reads, such as
-                // macro arguments.
+                // `anneal::assume_stub`, or `anneal::external_spec`.
+                // `ignored_anneal_paths` rejects those that are not in a
+                // position the parser reads, such as macro arguments.
                 let joint = matches!(tts.get(i + 1),
                     Some(TokenTree::Punct(p)) if p.as_char() == ':' && p.spacing() == Spacing::Joint);
                 let named = matches!(tts.get(i + 3), Some(TokenTree::Ident(n))
-                    if ["spec", "pure", "vacuous_ok", "external_spec"].iter().any(|k| n == k));
+                    if ["spec", "pure", "vacuous_ok", "assume_stub", "external_spec"]
+                        .iter()
+                        .any(|k| n == k));
                 let path = *id == "anneal" && joint && punct(Some(i + 2), ':') && named;
                 if !path && !(allow_first && i == 0) {
                     out.push(id.span());

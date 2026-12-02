@@ -2156,6 +2156,7 @@ theorem profileV2_entry_ref_and_provenance_isolation :
         some [.unit, .ref .shared .unit] from rfl]
     dsimp only
     rw [show (let rbody := @GetElem.getElem _ Nat _ _ _ rp.bodies 0 (by decide)
+        rbody.isExternal ||
         rbody.basicBlocks.isEmpty ||
         !Nat.blt rbody.argumentCount
           ([MirTy.unit, MirTy.ref .shared .unit] : List MirTy).length ||
@@ -2203,6 +2204,7 @@ theorem profileV2_entry_ref_and_provenance_isolation :
         some [.unit, .ref .shared sliceU8Ty] from rfl]
     dsimp only
     rw [show (let rbody := @GetElem.getElem _ Nat _ _ _ rp.bodies 0 (by decide)
+        rbody.isExternal ||
         rbody.basicBlocks.isEmpty ||
         !Nat.blt rbody.argumentCount
           ([MirTy.unit, MirTy.ref .shared sliceU8Ty] : List MirTy).length ||
@@ -2294,7 +2296,8 @@ theorem profileV2_entry_ref_and_provenance_isolation :
       rw [show decodeLocalTys rp.types rbody.locals =
           some [u8Ty, .rawPtr .mut u8Ty] from rfl]
       dsimp only
-      rw [show (rbody.basicBlocks.isEmpty ||
+      rw [show (rbody.isExternal ||
+          rbody.basicBlocks.isEmpty ||
           !Nat.blt rbody.argumentCount
             ([u8Ty, .rawPtr .mut u8Ty] : List MirTy).length ||
           !refStorageAnnotationsInBounds rbody ||
@@ -2635,7 +2638,8 @@ theorem profileV2_entry_ref_and_provenance_isolation :
       rw [show decodeLocalTys rp.types rbody.locals =
           some [rawTy, rawTy] from rfl]
       dsimp only
-      rw [show (rbody.basicBlocks.isEmpty ||
+      rw [show (rbody.isExternal ||
+          rbody.basicBlocks.isEmpty ||
           !Nat.blt rbody.argumentCount ([rawTy, rawTy] : List MirTy).length ||
           !refStorageAnnotationsInBounds rbody ||
           !refDiscriminantTypesValid [rawTy, rawTy] rbody ||
@@ -2729,7 +2733,8 @@ theorem profileV2_entry_ref_and_provenance_isolation :
           some [u8Ty, .rawPtr .mut u8Ty, .unit, .rawPtr .shared .unit]
         from rfl]
       dsimp only
-      rw [show (rbody.basicBlocks.isEmpty ||
+      rw [show (rbody.isExternal ||
+          rbody.basicBlocks.isEmpty ||
           !Nat.blt rbody.argumentCount
             ([u8Ty, .rawPtr .mut u8Ty, .unit,
               .rawPtr .shared .unit] : List MirTy).length ||
@@ -3059,7 +3064,8 @@ theorem profileV2_entry_ref_and_provenance_isolation :
     dsimp only
     rw [show decodeLocalTys rp.types rbody.locals = some [.unit] from rfl]
     dsimp only
-    rw [show (rbody.basicBlocks.isEmpty ||
+    rw [show (rbody.isExternal ||
+        rbody.basicBlocks.isEmpty ||
         !Nat.blt rbody.argumentCount ([MirTy.unit] : List MirTy).length ||
         !refStorageAnnotationsInBounds rbody ||
         !refDiscriminantTypesValid [.unit] rbody ||

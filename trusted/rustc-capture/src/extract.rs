@@ -3087,16 +3087,32 @@ pub(crate) struct ExtractedBody {
     local_tys: Vec<ir::Ty>,
     blocks: Vec<(Vec<ir::Statement>, RawTerminator)>,
     identity: String,
+    is_external: bool,
     local_callees: Vec<LocalDefId>,
     callees: BTreeSet<String>,
 }
 
 impl ExtractedBody {
+    pub(crate) fn is_external(&self) -> bool {
+        self.is_external
+    }
+
     pub(crate) fn local_callees(&self) -> &[LocalDefId] {
         &self.local_callees
     }
 
     pub(crate) fn resolve(self, body_indices: &BTreeMap<u32, usize>) -> Result<ir::Body> {
+        if self.is_external {
+            if !self.blocks.is_empty() {
+                return Err("external stub body must not contain basic blocks".into());
+            }
+            return ir::Body::try_new_external_stub(
+                self.arg_count,
+                self.is_unsafe,
+                self.local_tys,
+                self.identity,
+            );
+        }
         let blocks = self
             .blocks
             .into_iter()
@@ -5041,6 +5057,15 @@ pub(crate) fn codegen_attrs(tcx: TyCtxt<'_>, def: LocalDefId) -> Result<()> {
 }
 
 fn codegen_attrs_for_def(tcx: TyCtxt<'_>, def: DefId, allow_track_caller: bool) -> Result<()> {
+    codegen_attrs_for_def_with_options(tcx, def, allow_track_caller, false)
+}
+
+fn codegen_attrs_for_def_with_options(
+    tcx: TyCtxt<'_>,
+    def: DefId,
+    allow_track_caller: bool,
+    is_stub: bool,
+) -> Result<()> {
     let CodegenFnAttrs {
         flags,
         inline,
@@ -5060,20 +5085,21 @@ fn codegen_attrs_for_def(tcx: TyCtxt<'_>, def: DefId, allow_track_caller: bool) 
         objc_class,
         objc_selector,
     } = tcx.codegen_fn_attrs(def);
-    // Refuse `#[target_feature]` functions. `target_features` records "The
-    // `#[target_feature(enable = "...")]` attribute and the enabled
-    // features", and `safe_target_features` records "Whether the function was
-    // declared safe, but has target features". A safe function with target
-    // features has `HeaderSafety::SafeTargetFeatures`; the type system "treats
-    // this function as an unsafe function", and `FnHeader::safety` maps it to
-    // `Safety::Unsafe`. The signature safety read in [`body`] would therefore
-    // report `Unsafe`, capture would emit `isUnsafe := true`, and verification
-    // would assume `specs.safety` without modeling the hardware-feature entry
-    // obligation.
+    // Refuse `#[target_feature]` functions unless the caller is explicitly
+    // extracting an external stub (`is_stub = true`).
+    // `target_features` records "The `#[target_feature(enable = "...")]`
+    // attribute and the enabled features", and `safe_target_features` records
+    // "Whether the function was declared safe, but has target features". A safe
+    // function with target features has `HeaderSafety::SafeTargetFeatures`; the
+    // type system "treats this function as an unsafe function", and
+    // `FnHeader::safety` maps it to `Safety::Unsafe`. The signature safety read
+    // in [`body`] would therefore report `Unsafe`, capture would emit
+    // `isUnsafe := true`, and verification would assume `specs.safety` without
+    // modeling the hardware-feature entry obligation.
     // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/middle/codegen_fn_attrs.rs#L82-L87
     // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_hir/src/hir.rs#L4668-L4673
     // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_hir/src/hir.rs#L4708-L4713
-    if !target_features.is_empty() || *safe_target_features {
+    if !is_stub && (!target_features.is_empty() || *safe_target_features) {
         return Err("target-feature entry obligations are unsupported".into());
     }
     // `linkage` holds "The `#[linkage = "..."]` attribute on Rust-defined
@@ -5139,11 +5165,20 @@ fn codegen_attrs_for_def(tcx: TyCtxt<'_>, def: DefId, allow_track_caller: bool) 
     // is unreviewed. The rest apply to statics or foreign items.
     // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/middle/codegen_fn_attrs.rs#L156-L214
     // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_codegen_ssa/src/codegen_attrs.rs#L348-L353
-    let allowed_flags = if allow_track_caller {
+    let mut allowed_flags = if allow_track_caller {
         ADMITTED_CODEGEN_FLAGS.union(CodegenFnAttrFlags::TRACK_CALLER)
     } else {
         ADMITTED_CODEGEN_FLAGS
     };
+    // Foreign function declarations (`extern "C" { fn ...; }`) inherently carry
+    // `FOREIGN_ITEM | NO_MANGLE` from rustc. Admit those two flags only for
+    // explicitly stubbed foreign declarations; non-foreign `#[no_mangle]`
+    // definitions stay refused.
+    if is_stub && tcx.is_foreign_item(def) {
+        allowed_flags = allowed_flags
+            .union(CodegenFnAttrFlags::FOREIGN_ITEM)
+            .union(CodegenFnAttrFlags::NO_MANGLE);
+    }
     let unmodeled = flags.difference(allowed_flags);
     if !unmodeled.is_empty() {
         return Err(format!(
@@ -5196,6 +5231,103 @@ fn codegen_attrs_for_def(tcx: TyCtxt<'_>, def: DefId, allow_track_caller: bool) 
         return Err("link ordinals and Objective-C names are unsupported".into());
     }
     Ok(())
+}
+
+/// Extract only the signature (`is_external = true`, `blocks = []`) of an
+/// explicitly stubbed `Fn`, `AssocFn`, or `ForeignMod` `extern "Rust"`
+/// function item.
+///
+/// Fails closed on intrinsics, non-lifetime generics or predicates, variadic or
+/// non-Rust ABIs (admitting only non-variadic `extern "Rust"` until
+/// `Trusted.MirAst.Body` records per-body ABIs), unmodeled codegen attributes
+/// (admitting `#[target_feature]`), and any parameter or return type outside
+/// the modeled Profile v2 fragment.
+pub(crate) fn extract_stub_body<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    def: LocalDefId,
+    features: crate::capture::FeaturePolicy<'_>,
+) -> Result<ExtractedBody> {
+    if let Some(intrinsic) = tcx.intrinsic(def) {
+        return Err(format!(
+            "intrinsic `{}` is unsupported: intrinsics cannot be stubbed",
+            intrinsic.name
+        ));
+    }
+    if !tcx.sess.opts.unstable_opts.mir_preserve_ub {
+        return Err(
+            "capture requires -Zmir-preserve-ub so PlaceMention and SwitchInt \
+             UB checks survive Runtime(PostCleanup)"
+                .into(),
+        );
+    }
+    crate::capture::check_allowed_features(tcx, features)?;
+    if tcx.features().ergonomic_clones() {
+        return Err(
+            "#![feature(ergonomic_clones)] is unsupported during capture: \
+             post-capture optimize_use_clone can diverge from captured MIR"
+                .into(),
+        );
+    }
+    let mut cur_gen = Some(def.to_def_id());
+    while let Some(did) = cur_gen {
+        let gens = tcx.generics_of(did);
+        for param in &gens.own_params {
+            if !matches!(param.kind, ty::GenericParamDefKind::Lifetime) {
+                return Err(
+                    "generic functions require quantified instantiation obligations".into(),
+                );
+            }
+        }
+        if !tcx.predicates_of(did).predicates.is_empty() {
+            return Err("functions with generic or lifetime bounds are unsupported".into());
+        }
+        cur_gen = gens.parent;
+    }
+    let bound_sig = tcx.fn_sig(def).instantiate_identity();
+    let normalized_sig = tcx
+        .try_normalize_erasing_regions(TypingEnv::fully_monomorphized(), bound_sig)
+        .map_err(|_| "failed to normalize stubbed function signature".to_owned())?;
+    // Instantiate late-bound lifetime parameters with `ReErased` before
+    // querying `tcx.layout_of` inside `ty(...)`; calling `skip_binder()`
+    // directly would leak escaping `ReBound` regions into `check_vec_layout`
+    // / `verify_addressable_option_layout` and ICE.
+    let signature = tcx.instantiate_bound_regions_with_erased(normalized_sig);
+    if signature.has_non_region_param()
+        || signature.has_non_region_infer()
+        || signature.references_error()
+    {
+        return Err("stubbed function signature remains generic or erroneous".into());
+    }
+    if signature.c_variadic() || signature.abi() != ExternAbi::Rust {
+        return Err(format!(
+            "stubbed function ABI {:?} (c_variadic={}) is unsupported: \
+             only non-variadic Rust ABI is admitted until Trusted.MirAst.Body \
+             records per-body ABIs",
+            signature.abi(),
+            signature.c_variadic()
+        ));
+    }
+    codegen_attrs_for_def_with_options(tcx, def.to_def_id(), false, true)?;
+    let ret_ty = ty(tcx, signature.output())?;
+    let mut local_tys = Vec::with_capacity(1 + signature.inputs().len());
+    local_tys.push(ret_ty);
+    for &input in signature.inputs() {
+        local_tys.push(ty(tcx, input)?);
+    }
+    let arg_count = signature.inputs().len();
+    let identity = item_identity(tcx, def.to_def_id());
+    let extracted = ExtractedBody {
+        arg_count,
+        is_unsafe: signature.safety().is_unsafe(),
+        local_tys,
+        blocks: Vec::new(),
+        identity,
+        is_external: true,
+        local_callees: Vec::new(),
+        callees: BTreeSet::new(),
+    };
+    let _ = extracted.clone().resolve(&BTreeMap::new())?;
+    Ok(extracted)
 }
 
 /// Translate the provider's exact body, evaluating all `required_consts`
@@ -5531,6 +5663,7 @@ fn body_inner<'tcx>(
         local_tys,
         blocks,
         identity,
+        is_external: false,
         local_callees,
         callees,
     };

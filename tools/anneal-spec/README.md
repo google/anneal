@@ -67,15 +67,15 @@ fn from_elem_count(elems: usize) -> usize { elems }
 ```
 
 The `anneal` cfg may enable only these attributes, one per `cfg_attr`:
-`#[cfg_attr(anneal, A)]` where `A` is `anneal::spec(..)`, `anneal::pure`, or
-`anneal::vacuous_ok(..)`. Anything else conditional on
-`anneal` (`#[cfg(anneal)]`, a compound predicate such as
+`#[cfg_attr(anneal, A)]` where `A` is `anneal::spec(..)`, `anneal::pure`,
+`anneal::vacuous_ok(..)`, or `anneal::assume_stub(..)`. Anything else
+conditional on `anneal` (`#[cfg(anneal)]`, a compound predicate such as
 `cfg_attr(any(anneal, test), ..)`, or `cfg!(anneal)`) would make the crate the
 specifications describe differ from the crate users build, so it is rejected in
 every input file. Because a macro can assemble a cfg predicate from tokens
 that are never adjacent in the source, the identifier `anneal` is reserved: it
 may appear only as such a `cfg_attr` predicate or at the start of an
-`anneal::{spec,pure,vacuous_ok,external_spec}` path.
+`anneal::{spec,pure,vacuous_ok,assume_stub,external_spec}` path.
 
 Lower a unit with:
 
@@ -108,6 +108,7 @@ writes `Spec.lean` (namespace `Spec`) and `spec_span_map.json`.
 | `instantiate = [["u8"], ...]` | Generic instantiations to verify. Parsed and validated, but rejected by profile v1, which has no generics. |
 | `#[anneal::pure]` | A non-recursive, side-effect-free helper usable in clauses. Its name must be an ASCII identifier other than `math`, `old`, `abs_diff`, `wrapping_*`, `no_overflow_*`, or `saturating_*`, and its parameters may not be named `Int`, `Nat`, `True`, `False`, `Trusted`, `Min`, `Max`, `Spec`, `Specs`, or `_root_`. |
 | `#[anneal::vacuous_ok(reason = "...")]` | Waives the check that the precondition admits some input. |
+| `#[anneal::assume_stub(reason = "...")]` | Syntax- and conflict-checked marker for a function, associated function, or `extern "Rust"` declaration stubbed during MIR capture (`isExternal := true`). Because the inert `anneal::assume_stub` proc-macro expands away before HIR and `anneal-rustc-capture` does not set `--cfg anneal`, crates using this proc-macro crate or `#[cfg_attr(anneal, anneal::assume_stub(...))]` must also pass `--assume-stub <DEF_PATH>` to `cargo anneal verify` / `anneal-rustc-capture` (or set `scope.assumed_stubs` in `request.json`; recommended on stable Rust). Direct in-source HIR stubbing without `--assume-stub` requires a bare tool attribute under `#![feature(register_tool)] #![register_tool(anneal)]` with `--allow-unstable-feature=register_tool` (without importing the `anneal` proc-macro crate). |
 
 Expressions: `true`/`false`, integer literals (with optional suffix), byte
 literals such as `b'a'`, which are `u8`s as in Rust, the integer constants

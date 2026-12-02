@@ -1202,7 +1202,7 @@ private theorem evalCallTerminator_cases (callerBody : Body) (bb : BasicBlock)
           calleeDefId sysrootOp? calleeBody args dst target unwind = .step s' ∧
         s'.callerMem = callerMem) := by
   cases hGate : (!callTargetAdmitted callerBody bb calleeBody args dst target
-      unwind || calleeBody.basicBlocks.isEmpty ||
+      unwind || calleeBody.isExternal || calleeBody.basicBlocks.isEmpty ||
       !storageAnnotationsInBounds calleeBody ||
       !discriminantTypesValid calleeBody ||
       !castTypesValid calleeBody ||

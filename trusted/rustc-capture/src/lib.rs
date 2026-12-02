@@ -143,6 +143,12 @@ pub struct Args {
     /// `--scope crate` capture once proven unreachable from verified bodies.
     #[arg(long, action = clap::ArgAction::Append, value_name = "TRAIT")]
     exclude_trait: Vec<String>,
+    /// Stub a local function, associated function, or `ForeignMod` `extern`
+    /// function by its `def_path_str`, capturing only its signature
+    /// (`isExternal := true`, `basicBlocks := []`) without translating its
+    /// body. Fails closed if any named path matches zero stubbable items.
+    #[arg(long, action = clap::ArgAction::Append, value_name = "DEF_PATH")]
+    assume_stub: Vec<String>,
     #[arg(long, action = clap::ArgAction::Append)]
     cfg: Vec<String>,
     /// Declare a compile-time environment variable (`KEY=VALUE`) for `env!`
@@ -296,6 +302,29 @@ impl Args {
             }
         }
         Ok(declared)
+    }
+
+    pub(crate) fn resolved_assume_stubs(&self) -> Result<BTreeSet<String>, Failure> {
+        let mut stubs = BTreeSet::new();
+        for raw in &self.assume_stub {
+            if raw.trim().is_empty() {
+                return Err(Failure::unsupported(
+                    "--assume-stub path must not be empty",
+                ));
+            }
+            if raw.contains('\0') {
+                return Err(Failure::unsupported(
+                    "--assume-stub path must not contain NUL bytes",
+                ));
+            }
+            if raw != raw.trim() {
+                return Err(Failure::unsupported(format!(
+                    "--assume-stub path must not have leading or trailing whitespace: {raw:?}"
+                )));
+            }
+            stubs.insert(raw.clone());
+        }
+        Ok(stubs)
     }
 }
 
@@ -538,6 +567,8 @@ fn run(mut args: Args) -> Result<serde_json::Value, Failure> {
     args.cfg.dedup();
     args.allow_unstable_feature.sort();
     args.allow_unstable_feature.dedup();
+    let resolved_stubs = args.resolved_assume_stubs()?;
+    args.assume_stub = resolved_stubs.into_iter().collect();
     let declared_env = args.resolved_env()?;
     // Resolve explicit or packaged sysroot lexically (preserving virtual
     // symlink-forest layouts such as `<sysroot>/bin/rustc` beside
@@ -1021,6 +1052,35 @@ mod tests {
                 err.diagnostics[0].contains("--exclude-trait is valid only with --scope crate"),
                 "{sel}: {err:?}"
             );
+        }
+    }
+
+    #[test]
+    fn resolved_assume_stubs_deduplicates_sorts_and_rejects_invalid_paths() {
+        let base = [
+            "anneal-rustc-capture capture",
+            "--crate-root=lib.rs",
+            "--crate-name=demo",
+            "--target=x86_64-unknown-linux-gnu",
+            "--out-dir=out",
+            "--scope=crate",
+            "--source-file=lib.rs",
+        ];
+
+        let args = Args::try_parse_from(base.into_iter().chain([
+            "--assume-stub=z_fn",
+            "--assume-stub=a::b_fn",
+            "--assume-stub=z_fn",
+        ]))
+        .unwrap();
+        let resolved: Vec<String> = args.resolved_assume_stubs().unwrap().into_iter().collect();
+        assert_eq!(resolved, vec!["a::b_fn", "z_fn"]);
+
+        for bad in ["", "   ", "bad\0path", " leading", "trailing "] {
+            let args =
+                Args::try_parse_from(base.into_iter().chain(["--assume-stub", bad])).unwrap();
+            let err = args.resolved_assume_stubs().unwrap_err();
+            assert_eq!(err.status, "unsupported", "{bad:?}: {err:?}");
         }
     }
 }
