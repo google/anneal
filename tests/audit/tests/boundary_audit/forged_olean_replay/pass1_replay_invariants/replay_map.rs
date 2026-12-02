@@ -10,6 +10,8 @@
 
 use super::*;
 
+#[path = "replay_map/checker_soundness.rs"]
+mod checker_soundness;
 #[path = "replay_map/ctors_and_asym.rs"]
 mod ctors_and_asym;
 #[path = "replay_map/mutual_all.rs"]
@@ -17,7 +19,7 @@ mod mutual_all;
 #[path = "replay_map/variants.rs"]
 mod variants;
 
-/// Runs sections 5 through 5c and returns the checker.
+/// Runs sections 5 through 5d and returns the checker.
 pub(super) fn rejects_forged_replay_maps(
     mut checker: Checker,
     stage: &Path,
@@ -39,7 +41,14 @@ pub(super) fn rejects_forged_replay_maps(
         core_edge.clone(),
         inspect_pass1_mod,
     );
-    variants::rejects_forged_replay_variants(
+    checker = variants::rejects_forged_replay_variants(
+        checker,
+        stage,
+        forged_lib,
+        core_edge.clone(),
+        inspect_pass1_mod,
+    );
+    checker_soundness::rejects_checker_soundness_vectors(
         checker,
         stage,
         forged_lib,

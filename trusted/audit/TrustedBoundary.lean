@@ -4846,6 +4846,1029 @@ def validateReplayMap (base : Kernel.Environment)
       checkAll ci v.all true
     | .axiomInfo _ | .quotInfo _ => pure ()
 
+/-! ## Pre-replay checker soundness guards
+
+Total, fuel-bounded guards that run before `Environment.replay` to close
+kernel and external-checker soundness gaps:
+
+* `Bool` / `Bool.true` / `Bool.false` provenance, shape, and zero-universe-param
+  invariant on `base` plus canonicalized shadow-name rejection on `replayMap`
+  (Lean's C++ kernel fast path ignores `const_levels` on `Bool.true`).
+* Nested-inductive constructor naming, metadata parity, recursor rules, and
+  `Expr.proj` target/field/scrutinee integrity (`ammkrn/nanoda_lib#97`).
+* Universe-level integrity: duplicate/undeclared params, unnormalized
+  `Level.imax` with a syntactically zero argument (including alias-hidden
+  instantiations), and canonical constructor return levels
+  (`ammkrn/nanoda_lib#95`).
+* Canonicalized native-evaluation constants and computational
+  `partial_fixpoint` combinators (`leanprover/lean4#16887`). -/
+
+private def stormIsDigitSeg (s : String) : Bool :=
+  !s.isEmpty && s.all Char.isDigit
+
+/-- Split every string component of `n` on `.` and drop empty segments so
+guillemet-escaped single-component names like `«Bool.true»` flatten to
+`["Bool", "true"]`. -/
+private def stormRawSegments (n : Name) : List String :=
+  n.components.foldr (init := []) fun c acc =>
+    match c with
+    | .str _ s => (s.splitOn ".").filter (!·.isEmpty) ++ acc
+    | .num _ k => toString k :: acc
+    | .anonymous => acc
+
+private def stormStripAfterLastDigit (segs : List String) :
+    Option (List String) :=
+  let rec go : List String → Option (List String) → Option (List String)
+    | [], best => best
+    | s :: rest, best =>
+      let best' :=
+        if stormIsDigitSeg s && !rest.isEmpty then some rest else best
+      go rest best'
+  go segs none
+
+private def stormStripPrefixes : List String → Nat → List String
+  | segs, 0 => segs
+  | "_root_" :: rest, k + 1 => stormStripPrefixes rest k
+  | "_private" :: rest, k + 1 =>
+    match stormStripAfterLastDigit rest with
+    | some after => stormStripPrefixes after k
+    | none => stormStripPrefixes rest k
+  | segs, _ + 1 => segs
+
+/-- Strip flattened macro-hygiene suffixes (`_@.<mod>._hyg.<n>`) without
+letting a leading or forged `_@` erase the real name. -/
+private def stormStripMacroSegments (segs : List String) : List String :=
+  let rec go (prefixRev : List String) : List String → List String
+    | [] => prefixRev.reverse
+    | "_@" :: rest =>
+      if !prefixRev.isEmpty && prefixRev != ["_private"] &&
+          (rest.contains "_hyg" || rest.contains "_hygCtx") then
+        prefixRev.reverse
+      else
+        go prefixRev rest
+    | s :: rest => go (s :: prefixRev) rest
+  go [] segs
+
+/-- Canonical user-facing segments of `n`: dot-flattened, macro scopes erased
+(structurally and flattened), and `_root_`/`_private.<mod>.<idx>` stripped. -/
+def stormCanonSegments (n : Name) : List String :=
+  let segs := stormStripMacroSegments (stormRawSegments n.eraseMacroScopes)
+  stormStripPrefixes segs 16
+
+private def stormBoolCanonNames : List (List String) :=
+  [["Bool"], ["Bool", "true"], ["Bool", "false"]]
+
+private def stormNativeEvalCanonNames : List (List String) :=
+  [["Lean", "ofReduceBool"], ["Lean", "ofReduceNat"],
+   ["Lean", "trustCompiler"], ["Lean", "reduceBool"], ["Lean", "reduceNat"]]
+
+/-- Return `true` when `n` canonicalizes to a native-evaluation constant or
+contains a `_native` segment (closing escaped/private/macro spoofs). -/
+def isCanonicalNativeEval (n : Name) : Bool :=
+  (stormRawSegments n).contains "_native" ||
+    (stormCanonSegments n).contains "_native" ||
+    stormNativeEvalCanonNames.contains (stormCanonSegments n)
+
+/-- Return `true` when `n` canonicalizes to the computational `partial_fixpoint`
+combinator `Lean.Order.fix` (or `Lean.Order.fix_*`), whose compiled code can
+diverge from its kernel definition (`leanprover/lean4#16887`). -/
+def isCanonicalPartialFixpoint (n : Name) : Bool :=
+  match stormCanonSegments n with
+  | "Lean" :: "Order" :: rest =>
+    rest.any fun s => s == "fix" || s.startsWith "fix_"
+  | _ => false
+
+/-- Memoized, fuel-bounded fold over distinct subterms of `roots` (`none` on
+fuel exhaustion so callers fail closed). -/
+private def stormFoldSubterms {σ : Type} (roots : List Expr) (fuel : Nat)
+    (init : σ) (f : σ → Expr → σ) : Option σ := Id.run do
+  let mut seen : Std.HashSet Expr := {}
+  let mut stack := roots
+  let mut acc := init
+  for _ in [0:fuel] do
+    match stack with
+    | [] => break
+    | x :: rest =>
+      stack := rest
+      if seen.contains x then continue
+      seen := seen.insert x
+      acc := f acc x
+      match x with
+      | .app g a => stack := g :: a :: stack
+      | .lam _ t b _ | .forallE _ t b _ => stack := t :: b :: stack
+      | .letE _ t v b _ => stack := t :: v :: b :: stack
+      | .mdata _ b | .proj _ _ b => stack := b :: stack
+      | _ => pure ()
+  if stack.isEmpty then some acc else none
+
+private def stormStoredExprs (ci : ConstantInfo) : List Expr :=
+  let base := ci.type ::
+    (match ci.value? (allowOpaque := true) with | some v => [v] | none => [])
+  match ci with
+  | .recInfo rv => base ++ rv.rules.map (·.rhs)
+  | _ => base
+
+private def stormExprFuel : Nat := 8000000
+private def stormLetProjBudget : Nat := 4000000
+private def stormLevelFuel : Nat := 1000000
+
+private def stormOriginOf? (env : Environment) (n : Name) : Option Name := do
+  let idx ← env.getModuleIdxFor? n
+  let mod ← env.header.modules[idx]?
+  return mod.module
+
+/-- Verify `Bool`, `Bool.false`, and `Bool.true` on `base` whenever any of
+them is present: all three must exist with zero universe parameters, exact
+kernel-assumed inductive/constructor shapes, and `Init.Prelude` origin when
+`baseEnv?` is supplied. -/
+def checkBaseBoolTrueInvariant (base : Kernel.Environment)
+    (baseEnv? : Option Environment) (errPrefix : String) : IO Unit := do
+  let hasAny := (base.find? ``Bool).isSome ||
+    (base.find? ``Bool.false).isSome ||
+    (base.find? ``Bool.true).isSome
+  unless hasAny do return ()
+  let checkOrigin (n : Name) : IO Unit := do
+    if let some env := baseEnv? then
+      match stormOriginOf? env n with
+      | some `Init.Prelude => pure ()
+      | some m =>
+        fail (s!"{errPrefix}: pre-replay Bool invariant: {n} originates from " ++
+          s!"{m}, expected Init.Prelude")
+      | none =>
+        fail (s!"{errPrefix}: pre-replay Bool invariant: {n} has no module " ++
+          "origin, expected Init.Prelude")
+  match base.find? ``Bool with
+  | none =>
+    fail s!"{errPrefix}: pre-replay Bool invariant: Bool is missing from base"
+  | some ci =>
+    checkOrigin ``Bool
+    unless ci.levelParams.isEmpty do
+      fail (s!"{errPrefix}: pre-replay Bool invariant: Bool has " ++
+        s!"{ci.levelParams.length} universe param(s), expected 0")
+    let shapeOk : Bool := match ci with
+      | .inductInfo iv =>
+        !iv.isUnsafe && !iv.isRec && !iv.isReflexive && iv.numParams == 0 &&
+          iv.numIndices == 0 && iv.numNested == 0 && iv.all == [``Bool] &&
+          iv.ctors == [``Bool.false, ``Bool.true] &&
+          iv.type == .sort (.succ .zero)
+      | _ => false
+    unless shapeOk do
+      fail (s!"{errPrefix}: pre-replay Bool invariant: Bool does not have " ++
+        "the canonical non-recursive `Bool : Type` shape")
+  for (ctor, idx) in [(``Bool.false, 0), (``Bool.true, 1)] do
+    match base.find? ctor with
+    | none =>
+      fail (s!"{errPrefix}: pre-replay Bool invariant: {ctor} is missing " ++
+        "from base")
+    | some ci =>
+      checkOrigin ctor
+      unless ci.levelParams.isEmpty do
+        fail (s!"{errPrefix}: pre-replay Bool invariant: {ctor} has " ++
+          s!"{ci.levelParams.length} universe param(s), expected 0")
+      let shapeOk : Bool := match ci with
+        | .ctorInfo cv =>
+          !cv.isUnsafe && cv.induct == ``Bool && cv.cidx == idx &&
+            cv.numParams == 0 && cv.numFields == 0 &&
+            cv.type == mkConst ``Bool
+        | _ => false
+      unless shapeOk do
+        fail (s!"{errPrefix}: pre-replay Bool invariant: {ctor} is not the " ++
+          s!"canonical fieldless constructor #{idx} of Bool")
+
+/-- Reject any `replayMap` declaration whose canonicalized name collides with
+`Bool`, `Bool.true`, or `Bool.false` (including guillemet-escaped, flattened,
+private, `_root_`, macro-scoped, or nested `*.Bool.{true,false}` spellings). -/
+def checkReplayBoolShadowNames (replayMap : Std.HashMap Name ConstantInfo)
+    (errPrefix : String) : IO Unit := do
+  for (k, ci) in replayMap do
+    for n in [k, ci.name] do
+      let c := stormCanonSegments n
+      let tail2 := c.drop (c.length - 2)
+      if stormBoolCanonNames.contains c then
+        fail (s!"{errPrefix}: pre-replay Bool invariant: declaration {n} " ++
+          "shadows Bool, Bool.true, or Bool.false")
+      if tail2 == ["Bool", "true"] || tail2 == ["Bool", "false"] then
+        fail (s!"{errPrefix}: pre-replay Bool invariant: declaration {n} " ++
+          "ends in nested Bool.true or Bool.false spelling")
+
+private def stormCtorPrefixed (ind ctor : Name) : Bool :=
+  ind.isPrefixOf ctor && ctor != ind
+
+private def stormSameMacroScopes (a b : Name) : Bool :=
+  a.hasMacroScopes && b.hasMacroScopes &&
+    (let ma := extractMacroScopes a
+     let mb := extractMacroScopes b
+     ma.ctx == mb.ctx && ma.imported == mb.imported && ma.scopes == mb.scopes)
+
+private def stormFindConst (base : Kernel.Environment)
+    (replayMap : Std.HashMap Name ConstantInfo) (n : Name) :
+    Option ConstantInfo :=
+  replayMap.get? n <|> base.find? n
+
+private def stormFindInd (base : Kernel.Environment)
+    (replayMap : Std.HashMap Name ConstantInfo) (n : Name) :
+    Option InductiveVal :=
+  match stormFindConst base replayMap n with
+  | some (.inductInfo iv) => some iv
+  | _ => none
+
+private def stormFindCtor (base : Kernel.Environment)
+    (replayMap : Std.HashMap Name ConstantInfo) (n : Name) :
+    Option ConstructorVal :=
+  match stormFindConst base replayMap n with
+  | some (.ctorInfo cv) => some cv
+  | _ => none
+
+private def stormCtorNameOk (base : Kernel.Environment)
+    (replayMap : Std.HashMap Name ConstantInfo) (ind ctor : Name) : Bool :=
+  stormCtorPrefixed ind ctor ||
+  (!isPrivateName ind && isPrivateName ctor &&
+    stormCtorPrefixed ind (privateToUserName ctor)) ||
+  (stormSameMacroScopes ind ctor &&
+    (stormCtorPrefixed ind.eraseMacroScopes ctor.eraseMacroScopes ||
+      (!isPrivateName ind.eraseMacroScopes &&
+        isPrivateName ctor.eraseMacroScopes &&
+        stormCtorPrefixed ind.eraseMacroScopes
+          (privateToUserName ctor.eraseMacroScopes)))) ||
+  (match ind, ctor with
+   | .str x "_impl", .str c "_impl" =>
+     stormCtorPrefixed x c &&
+       (match stormFindInd base replayMap x with
+        | some xv => xv.ctors.contains c
+        | none => false)
+   | _, _ => false)
+
+private def stormUnprefixedCtors (base : Kernel.Environment)
+    (replayMap : Std.HashMap Name ConstantInfo) (c : Name) : List Name :=
+  match stormFindInd base replayMap c with
+  | some iv => iv.ctors.filter (!stormCtorPrefixed c ·)
+  | none => []
+
+private def stormGetAppFnMData : Expr → Expr
+  | .mdata _ b => stormGetAppFnMData b
+  | .app f _ => stormGetAppFnMData f
+  | e => e
+
+private def stormGetAppArgsMData : Expr → List Expr
+  | .mdata _ b => stormGetAppArgsMData b
+  | .app f a => a :: stormGetAppArgsMData f
+  | _ => []
+
+private def stormWhnfProjScrut (targetDefs : Std.HashMap Name DefinitionVal)
+    (seen : NameSet := {}) : Nat → Expr → Expr
+  | 0, e => e
+  | fuel + 1, e =>
+    match e with
+    | .mdata _ b => stormWhnfProjScrut targetDefs seen fuel b
+    | .letE _ _ v b _ =>
+      stormWhnfProjScrut targetDefs seen fuel (b.instantiate1 v)
+    | .const c _ =>
+      if !seen.contains c then
+        match targetDefs[c]? with
+        | some dv => stormWhnfProjScrut targetDefs (seen.insert c) fuel dv.value
+        | none => e
+      else e
+    | .app .. =>
+      let h := stormGetAppFnMData e
+      let args := (stormGetAppArgsMData e).reverse.toArray
+      match h with
+      | .lam .. => stormWhnfProjScrut targetDefs seen fuel (h.beta args)
+      | .letE _ _ v b _ =>
+        stormWhnfProjScrut targetDefs seen fuel (mkAppN (b.instantiate1 v) args)
+      | .const c _ =>
+        if !seen.contains c then
+          match targetDefs[c]? with
+          | some dv =>
+            stormWhnfProjScrut targetDefs (seen.insert c) fuel
+              (mkAppN dv.value args)
+          | none => mkAppN h args
+        else mkAppN h args
+      | _ => mkAppN h args
+    | _ => e
+
+private def stormPeelLamAtApp (f : Expr) : Option Expr :=
+  let rec spine (e : Expr) (k : Nat) : Expr × Nat :=
+    match e with
+    | .mdata _ b => spine b k
+    | .app g _ => spine g (k + 1)
+    | _ => (e, k)
+  let rec dropLams : Expr → Nat → Option Expr
+    | .mdata _ b, k => dropLams b k
+    | .lam _ _ b _, 0 => some b
+    | .lam _ _ b _, k + 1 => dropLams b k
+    | _, _ => none
+  let (h, k) := spine f 0
+  dropLams h k
+
+private def stormLetBoundCtorProjIssues
+    (targetDefs : Std.HashMap Name DefinitionVal)
+    (sv : ConstructorVal) (ctorName : Name) (body : Expr) (budget : Nat) :
+    Option (Array String × Nat) := Id.run do
+  let mut seen : Std.HashSet (Expr × Nat) := {}
+  let mut stack : List (Expr × Nat) := [(body, 0)]
+  let mut acc : Array String := #[]
+  let mut left := budget
+  while left > 0 do
+    match stack with
+    | [] => break
+    | (e, depth) :: rest =>
+      stack := rest
+      left := left - 1
+      if e.looseBVarRange ≤ depth || seen.contains (e, depth) then continue
+      seen := seen.insert (e, depth)
+      match e with
+      | .proj s _ scrut =>
+        if let .bvar k := stormWhnfProjScrut targetDefs {} 16 scrut then
+          if k == depth && sv.induct != s then
+            acc := acc.push (s!"projection of {s} applied to bound " ++
+              s!"constructor {ctorName} of {sv.induct}")
+        stack := (scrut, depth) :: stack
+      | .mdata _ b => stack := (b, depth) :: stack
+      | .app f a =>
+        if let some b := stormPeelLamAtApp f then
+          if let .bvar k := stormWhnfProjScrut targetDefs {} 16 a then
+            if k == depth then stack := (b, 0) :: stack
+        stack := (f, depth) :: (a, depth) :: stack
+      | .lam _ t b _ | .forallE _ t b _ =>
+        stack := (t, depth) :: (b, depth + 1) :: stack
+      | .letE _ t v b _ =>
+        if let .bvar k := stormWhnfProjScrut targetDefs {} 16 v then
+          if k == depth then stack := (b, 0) :: stack
+        stack := (t, depth) :: (v, depth) :: (b, depth + 1) :: stack
+      | _ => pure ()
+  if stack.isEmpty then some (acc, left) else none
+
+private def stormPeelForalls : Expr → Nat → Option Expr
+  | e, 0 => some e.consumeMData
+  | e, n + 1 =>
+    match e.consumeMData with
+    | .forallE _ _ b _ => stormPeelForalls b n
+    | _ => none
+
+private def stormForallDomains : Expr → Nat → List Expr
+  | _, 0 => []
+  | e, n + 1 =>
+    match e.consumeMData with
+    | .forallE _ t b _ => t :: stormForallDomains b n
+    | _ => []
+
+private def stormIsTypeFormerDefFuel (base : Kernel.Environment)
+    (targetDefs : Std.HashMap Name DefinitionVal) (dv : DefinitionVal)
+    (fuel : Nat := 4096) : Option Bool := Id.run do
+  let mut cur := dv.type
+  let mut seen : NameSet := ({} : NameSet).insert dv.name
+  for _ in [0:fuel] do
+    match cur.consumeMData with
+    | .forallE _ _ b _ => cur := b
+    | .letE _ _ _ b _ => cur := b
+    | .sort _ => return some true
+    | e' =>
+      match stormGetAppFnMData e' with
+      | .const c _ =>
+        if seen.contains c then return some false
+        seen := seen.insert c
+        let defOpt := targetDefs[c]? <|>
+          (match base.find? c with | some (.defnInfo d) => some d | _ => none)
+        match defOpt with
+        | some d => cur := d.value
+        | none => return some false
+      | _ => return some false
+  return none
+
+private def stormBuildTypeFormerMap (base : Kernel.Environment)
+    (targetDefs : Std.HashMap Name DefinitionVal) :
+    Std.HashMap Name Bool × Array Name := Id.run do
+  let mut m : Std.HashMap Name Bool := {}
+  let mut exh : Array Name := #[]
+  for (n, dv) in targetDefs.toList do
+    match stormIsTypeFormerDefFuel base targetDefs dv with
+    | some b => m := m.insert n b
+    | none => exh := exh.push n
+  return (m, exh)
+
+private def stormProjTargetCtor? (base : Kernel.Environment)
+    (replayMap : Std.HashMap Name ConstantInfo) (indName : Name) :
+    Option ConstructorVal := do
+  let iv ← stormFindInd base replayMap indName
+  guard (iv.ctors.length == 1 && iv.numIndices == 0)
+  let c ← iv.ctors.head?
+  stormFindCtor base replayMap c
+
+/-- Nested-inductive constructor naming, metadata parity, recursor rules, and
+`Expr.proj` target/field/scrutinee integrity (`ammkrn/nanoda_lib#97`). -/
+def checkReplayNestedInductiveAndProjIntegrity (base : Kernel.Environment)
+    (replayMap : Std.HashMap Name ConstantInfo)
+    (targetDefs : Std.HashMap Name DefinitionVal)
+    (typeFormerMap : Std.HashMap Name Bool) (errPrefix : String) :
+    IO Unit := do
+  let mut ctorOwner : Std.HashMap Name Name := {}
+  for (k, ci) in replayMap do
+    if (stormRawSegments k).any (·.startsWith "_nested") ||
+        (stormCanonSegments k).any (·.startsWith "_nested") then
+      fail (s!"{errPrefix}: pre-replay nested-inductive guard: declaration " ++
+        s!"{k} uses reserved `_nested` namespace")
+    if let .inductInfo iv := ci then
+      for c in iv.ctors do
+        match ctorOwner[c]? with
+        | some other =>
+          fail (s!"{errPrefix}: pre-replay nested-inductive guard: " ++
+            s!"constructor {c} listed by both {other} and {iv.name}")
+        | none => ctorOwner := ctorOwner.insert c iv.name
+  for (_, ci) in replayMap do
+    match ci with
+    | .inductInfo iv =>
+      for j in iv.all do
+        match stormFindInd base replayMap j with
+        | some jv =>
+          unless jv.numParams == iv.numParams &&
+              jv.levelParams == iv.levelParams do
+            fail (s!"{errPrefix}: pre-replay nested-inductive guard: mutual " ++
+              s!"peer {j} disagrees with {iv.name} on numParams/levelParams")
+        | none =>
+          fail (s!"{errPrefix}: pre-replay nested-inductive guard: mutual " ++
+            s!"peer {j} of {iv.name} is not an inductive")
+      let mut idx := 0
+      for c in iv.ctors do
+        match stormFindCtor base replayMap c with
+        | some cv =>
+          unless cv.induct == iv.name && cv.cidx == idx &&
+              cv.numParams == iv.numParams &&
+              cv.levelParams == iv.levelParams do
+            fail (s!"{errPrefix}: pre-replay nested-inductive guard: " ++
+              s!"constructor {c} metadata disagrees with {iv.name}")
+        | none =>
+          fail (s!"{errPrefix}: pre-replay nested-inductive guard: listed " ++
+            s!"constructor {c} of {iv.name} is not a constructor")
+        idx := idx + 1
+      let mentionsBlock (e : Expr) : Bool := (e.find? fun x =>
+        match x with
+        | .const c _ => iv.all.contains c
+        | _ => false).isSome
+      let mut pending : List (Expr × Bool) := []
+      for c in iv.ctors do
+        if let some cv := stormFindCtor base replayMap c then
+          pending :=
+            (stormForallDomains cv.type (cv.numParams + cv.numFields)).map
+              (·, false) ++ pending
+      let mut seenDefs : NameSet := {}
+      let mut steps := 0
+      let mut exhausted := false
+      while steps < 4096 do
+        steps := steps + 1
+        match pending with
+        | [] => break
+        | (e, inAlias) :: rest =>
+          pending := rest
+          let heads? := stormFoldSubterms [e] stormExprFuel (#[] : Array Name)
+            fun acc x =>
+              let x' := stormWhnfProjScrut {} {} 32 x
+              match stormGetAppFnMData x' with
+              | .const c _ =>
+                if iv.all.contains c then acc
+                else if inAlias ||
+                    (stormGetAppArgsMData x').any mentionsBlock then
+                  acc.push c
+                else acc
+              | _ => acc
+          let some heads := heads? | exhausted := true; break
+          for c in heads do
+            match stormFindConst base replayMap c with
+            | some (.inductInfo _) =>
+              let bad := stormUnprefixedCtors base replayMap c
+              unless bad.isEmpty do
+                fail (s!"{errPrefix}: pre-replay nested-inductive guard: " ++
+                  s!"nested container {c} of {iv.name} has unprefixed " ++
+                  s!"constructors {bad}")
+            | some (.defnInfo dv) =>
+              if targetDefs.contains c && !seenDefs.contains c &&
+                  typeFormerMap.getD c false then
+                seenDefs := seenDefs.insert c
+                pending := (dv.value, true) :: pending
+            | _ => pure ()
+      if exhausted || !pending.isEmpty then
+        fail (s!"{errPrefix}: pre-replay nested-inductive guard: alias walk " ++
+          s!"exhausted fuel on {iv.name}")
+    | .ctorInfo cv =>
+      unless stormCtorNameOk base replayMap cv.induct cv.name do
+        fail (s!"{errPrefix}: pre-replay nested-inductive guard: " ++
+          s!"constructor {cv.name} does not carry inductive {cv.induct} prefix")
+      match stormFindInd base replayMap cv.induct with
+      | some iv =>
+        unless iv.ctors[cv.cidx]? == some cv.name do
+          fail (s!"{errPrefix}: pre-replay nested-inductive guard: " ++
+            s!"constructor {cv.name} is not entry #{cv.cidx} of {cv.induct}")
+      | none =>
+        fail (s!"{errPrefix}: pre-replay nested-inductive guard: parent " ++
+          s!"{cv.induct} of constructor {cv.name} is not an inductive")
+      if (stormPeelForalls cv.type (cv.numParams + cv.numFields)).isNone then
+        fail (s!"{errPrefix}: pre-replay nested-inductive guard: " ++
+          s!"constructor {cv.name} type has fewer than " ++
+          s!"{cv.numParams + cv.numFields} binders")
+    | .recInfo rv =>
+      let major? : Option Name := match rv.name with
+        | .str p "rec" => if rv.all.contains p then some p else none
+        | _ => none
+      let ruleCtors := rv.rules.map (·.ctor)
+      let owner? : Option Name := match ruleCtors.head? with
+        | some c => (stormFindCtor base replayMap c).map (·.induct)
+        | none => major?
+      let majorInd? : Option InductiveVal :=
+        (major? <|> owner?).bind (stormFindInd base replayMap)
+      let expected : Option (List Name) := majorInd?.map (·.ctors)
+      let headParams := rv.all.head?.bind fun h =>
+        (stormFindInd base replayMap h).map (·.numParams)
+      let mut ok := expected == some ruleCtors &&
+        headParams == some rv.numParams &&
+        rv.numMotives ≥ rv.all.length && rv.numMotives > 0 &&
+        rv.numMinors ≥ rv.rules.length &&
+        rv.all.eraseDups.length == rv.all.length
+      for j in rv.all do
+        match stormFindInd base replayMap j with
+        | some jv => ok := ok && jv.all == rv.all && jv.numParams == rv.numParams
+        | none => ok := false
+      if let some miv := majorInd? then
+        ok := ok && rv.numIndices == miv.numIndices
+      if let (some ind, some own) := (major?, owner?) then
+        ok := ok && ind == own
+      if major?.isNone then
+        ok := ok && (match owner? with
+          | some own => !rv.all.contains own
+          | none => false)
+      for r in rv.rules do
+        match stormFindCtor base replayMap r.ctor with
+        | some cv => ok := ok && r.nfields == cv.numFields
+        | none => ok := false
+      unless ok do
+        fail (s!"{errPrefix}: pre-replay nested-inductive guard: recursor " ++
+          s!"{rv.name} rules {ruleCtors} or counts mismatch major inductive")
+    | _ => pure ()
+  for (_, ci) in replayMap do
+    let r := stormFoldSubterms (stormStoredExprs ci) stormExprFuel
+      ((#[] : Array String), some stormLetProjBudget)
+      fun (acc, budget?) e =>
+        match e with
+        | .proj s idx scrut =>
+          match stormProjTargetCtor? base replayMap s with
+          | none =>
+            (acc.push (s!"projection .{idx} of {s}, which is not a " ++
+              "one-constructor index-free inductive"), budget?)
+          | some cv =>
+            if idx ≥ cv.numFields then
+              (acc.push (s!"projection .{idx} of {s} out of range " ++
+                s!"({cv.numFields} fields)"), budget?)
+            else
+              match stormGetAppFnMData
+                  (stormWhnfProjScrut targetDefs {} 32 scrut) with
+              | .const c _ =>
+                match stormFindCtor base replayMap c with
+                | some sv =>
+                  if sv.induct != s then
+                    (acc.push (s!"projection of {s} applied to constructor " ++
+                      s!"{c} of {sv.induct}"), budget?)
+                  else (acc, budget?)
+                | none => (acc, budget?)
+              | _ => (acc, budget?)
+        | .letE _ _ v b _ =>
+          match stormGetAppFnMData (stormWhnfProjScrut targetDefs {} 32 v),
+              budget? with
+          | .const c _, some budget =>
+            match stormFindCtor base replayMap c with
+            | some sv =>
+              match stormLetBoundCtorProjIssues targetDefs sv c b budget with
+              | some (issues, left) => (acc ++ issues, some left)
+              | none => (acc, none)
+            | none => (acc, budget?)
+          | _, _ => (acc, budget?)
+        | .app f a =>
+          match stormPeelLamAtApp f, budget? with
+          | some b, some budget =>
+            match stormGetAppFnMData (stormWhnfProjScrut targetDefs {} 32 a) with
+            | .const c _ =>
+              match stormFindCtor base replayMap c with
+              | some sv =>
+                match stormLetBoundCtorProjIssues targetDefs sv c b budget with
+                | some (issues, left) => (acc ++ issues, some left)
+                | none => (acc, none)
+              | none => (acc, budget?)
+            | _ => (acc, budget?)
+          | _, _ => (acc, budget?)
+        | _ => (acc, budget?)
+    match r with
+    | none | some (_, none) =>
+      fail (s!"{errPrefix}: pre-replay projection guard: fuel exhausted on " ++
+        s!"{ci.name}")
+    | some (issues, some _) =>
+      if let some first := issues[0]? then
+        fail s!"{errPrefix}: pre-replay projection guard on {ci.name}: {first}"
+
+/-- Memoized, fuel-bounded post-order analysis of a `Level` DAG:
+`(defZero, hasUnnormalizedImax, hasLeftZeroImax, hasMVar, hasAnyImax, undeclared)`. -/
+private def stormInspectLevelDag (l : Level) (lps : List Name)
+    (fuel : Nat := stormLevelFuel) :
+    Option (Bool × Bool × Bool × Bool × Bool × List Name) := Id.run do
+  match l with
+  | .zero => return some (true, false, false, false, false, [])
+  | .param p =>
+    return some (false, false, false, false, false,
+      if lps.contains p then [] else [p])
+  | .mvar _ => return some (false, false, false, true, false, [])
+  | .succ .zero => return some (false, false, false, false, false, [])
+  | .succ (.param p) =>
+    return some (false, false, false, false, false,
+      if lps.contains p then [] else [p])
+  | _ => pure ()
+  let mut res : Std.HashMap Level (Bool × Bool × Bool × Bool × Bool) := {}
+  let mut undeclared : List Name := []
+  let mut seenUndecl : NameSet := {}
+  let mut stack : List (Level × Bool) := [(l, false)]
+  let mut left := fuel
+  while left > 0 do
+    match stack with
+    | [] => break
+    | (cur, ready) :: rest =>
+      stack := rest
+      left := left - 1
+      if res.contains cur then continue
+      match cur with
+      | .zero => res := res.insert cur (true, false, false, false, false)
+      | .param p =>
+        if !lps.contains p && !seenUndecl.contains p then
+          seenUndecl := seenUndecl.insert p
+          undeclared := p :: undeclared
+        res := res.insert cur (false, false, false, false, false)
+      | .mvar _ => res := res.insert cur (false, false, false, true, false)
+      | .succ a =>
+        if ready then
+          let (_, im, lzim, mv, anyIm) :=
+            res.getD a (false, true, true, true, true)
+          res := res.insert cur (false, im, lzim, mv, anyIm)
+        else
+          stack := (a, false) :: (cur, true) :: stack
+      | .max a b =>
+        if ready then
+          let (za, ima, lzima, mva, anyA) :=
+            res.getD a (false, true, true, true, true)
+          let (zb, imb, lzimb, mvb, anyB) :=
+            res.getD b (false, true, true, true, true)
+          res := res.insert cur
+            (za && zb, ima || imb, lzima || lzimb, mva || mvb, anyA || anyB)
+        else
+          stack := (a, false) :: (b, false) :: (cur, true) :: stack
+      | .imax a b =>
+        if ready then
+          let (za, ima, lzima, mva, _) :=
+            res.getD a (false, true, true, true, true)
+          let (zb, imb, lzimb, mvb, _) :=
+            res.getD b (false, true, true, true, true)
+          res := res.insert cur
+            (zb, za || zb || ima || imb, (za && !zb) || lzima || lzimb,
+              mva || mvb, true)
+        else
+          stack := (a, false) :: (b, false) :: (cur, true) :: stack
+  if !stack.isEmpty then return none
+  let some (dz, im, lzim, mv, anyIm) := res[l]? | return none
+  return some (dz, im, lzim, mv, anyIm, undeclared)
+
+/-- Memoized, fuel-bounded, non-normalizing universe substitution over a
+`Level` DAG (so aliases cannot hide `imax 0 u` behind smart constructors). -/
+private def stormSubstLevelSyntactic (σ : List (Name × Level)) (l : Level)
+    (fuel : Nat := stormLevelFuel) : Option Level := Id.run do
+  if σ.isEmpty then return some l
+  match l with
+  | .zero | .mvar _ => return some l
+  | .param p => return some ((σ.lookup p).getD (.param p))
+  | _ => pure ()
+  let mut res : Std.HashMap Level Level := {}
+  let mut stack : List (Level × Bool) := [(l, false)]
+  let mut left := fuel
+  while left > 0 do
+    match stack with
+    | [] => break
+    | (cur, ready) :: rest =>
+      stack := rest
+      left := left - 1
+      if res.contains cur then continue
+      match cur with
+      | .zero | .mvar _ => res := res.insert cur cur
+      | .param p => res := res.insert cur ((σ.lookup p).getD (.param p))
+      | .succ a =>
+        if ready then res := res.insert cur (.succ (res.getD a a))
+        else stack := (a, false) :: (cur, true) :: stack
+      | .max a b =>
+        if ready then
+          res := res.insert cur (.max (res.getD a a) (res.getD b b))
+        else stack := (a, false) :: (b, false) :: (cur, true) :: stack
+      | .imax a b =>
+        if ready then
+          res := res.insert cur (.imax (res.getD a a) (res.getD b b))
+        else stack := (a, false) :: (b, false) :: (cur, true) :: stack
+  if !stack.isEmpty then return none
+  return res[l]?
+
+private def stormExprLevels : Expr → List Level
+  | .sort l => [l]
+  | .const _ ls => ls
+  | _ => []
+
+private def stormBuildImaxDefSet
+    (targetDefs : Std.HashMap Name DefinitionVal) :
+    NameSet × Array Name := Id.run do
+  let mut direct : NameSet := {}
+  let mut callers : Std.HashMap Name (Array Name) := {}
+  let mut exh : Array Name := #[]
+  for (n, dv) in targetDefs.toList do
+    if dv.levelParams.isEmpty then continue
+    let r := stormFoldSubterms [dv.type, dv.value] stormExprFuel
+      (false, false, (#[] : Array Name)) fun (hasIm, lExh, deps) x =>
+        let (hasIm, lExh) := (stormExprLevels x).foldl (init := (hasIm, lExh))
+          fun (hi, le) l =>
+            if hi || le then (hi, le)
+            else match stormInspectLevelDag l dv.levelParams with
+              | some (_, _, _, _, anyIm, _) => (hi || anyIm, le)
+              | none => (hi, true)
+        let deps := match x with
+          | .const c _ => if targetDefs.contains c then deps.push c else deps
+          | _ => deps
+        (hasIm, lExh, deps)
+    match r with
+    | none => exh := exh.push n
+    | some (hasIm, lExh, deps) =>
+      if lExh then exh := exh.push n
+      if hasIm then direct := direct.insert n
+      for d in deps do
+        callers := callers.insert d ((callers.getD d #[]).push n)
+  let mut reach := direct
+  let mut work := direct.toList
+  for _ in [0:targetDefs.size + 1] do
+    match work with
+    | [] => break
+    | cur :: rest =>
+      work := rest
+      for p in callers.getD cur #[] do
+        unless reach.contains p do
+          reach := reach.insert p
+          work := p :: work
+  return (reach, exh)
+
+/-- Universe-level and constructor return-level integrity
+(`ammkrn/nanoda_lib#95`). -/
+def checkReplayCtorReturnLevels (base : Kernel.Environment)
+    (replayMap : Std.HashMap Name ConstantInfo)
+    (targetDefs : Std.HashMap Name DefinitionVal)
+    (typeFormerMap : Std.HashMap Name Bool) (errPrefix : String) :
+    IO Unit := do
+  let (imaxDefs, imExh) := stormBuildImaxDefSet targetDefs
+  if let some n := imExh[0]? then
+    fail (s!"{errPrefix}: pre-replay universe-level guard: pre-scan fuel " ++
+      s!"exhausted on {n}")
+  for (_, ci) in replayMap do
+    let lps := ci.levelParams
+    if lps.eraseDups.length != lps.length then
+      fail (s!"{errPrefix}: pre-replay universe-level guard: duplicate " ++
+        s!"universe parameters {lps} on {ci.name}")
+    let r := stormFoldSubterms (stormStoredExprs ci) stormExprFuel
+      (false, false, false, ([] : List Name), (#[] : Array String),
+        ([] : List (Name × List Expr × List (Name × Level))))
+      fun (imax0, hasMVar, lvlExh, undeclared, arityBad, zeroAliasApps) e =>
+        let (imax0, hasMVar, lvlExh, undeclared) :=
+          (stormExprLevels e).foldl
+            (init := (imax0, hasMVar, lvlExh, undeclared))
+            fun (imax0, hasMVar, lvlExh, undeclared) l =>
+              match stormInspectLevelDag l lps with
+              | none => (imax0, hasMVar, true, undeclared)
+              | some (_, im, _, mv, _, und) =>
+                let undeclared := und.foldl (init := undeclared) fun u p =>
+                  if u.contains p then u else p :: u
+                (imax0 || im, hasMVar || mv, lvlExh, undeclared)
+        let (arityBad, lvlExh, zeroAliasApps) := match e with
+          | .const c us =>
+            let expected? :=
+              (stormFindConst base replayMap c).map (·.levelParams.length)
+            let arityBad := match expected? with
+              | some exp =>
+                if us.length != exp then
+                  arityBad.push (s!"constant {c} instantiated with " ++
+                    s!"{us.length} level(s), expected {exp}")
+                else arityBad
+              | none => arityBad
+            match targetDefs[c]? with
+            | some dv =>
+              if !dv.levelParams.isEmpty &&
+                  (imaxDefs.contains c || typeFormerMap.getD c false) then
+                let (hasZero, zExh) := us.foldl (init := (false, false))
+                  fun (hz, ze) u =>
+                    match (stormInspectLevelDag u []).map (·.1) with
+                    | some b => (hz || b, ze)
+                    | none => (hz, true)
+                let zeroAliasApps :=
+                  if hasZero then
+                    (c, [dv.type, dv.value], dv.levelParams.zip us) ::
+                      zeroAliasApps
+                  else zeroAliasApps
+                (arityBad, lvlExh || zExh, zeroAliasApps)
+              else (arityBad, lvlExh, zeroAliasApps)
+            | none => (arityBad, lvlExh, zeroAliasApps)
+          | _ => (arityBad, lvlExh, zeroAliasApps)
+        (imax0, hasMVar, lvlExh, undeclared, arityBad, zeroAliasApps)
+    match r with
+    | none =>
+      fail (s!"{errPrefix}: pre-replay universe-level guard: expression walk " ++
+        s!"fuel exhausted on {ci.name}")
+    | some (imax0, hasMVar, lvlExh, undeclared, arityBad, zeroAliasApps) =>
+      if lvlExh then
+        fail (s!"{errPrefix}: pre-replay universe-level guard: level DAG " ++
+          s!"fuel exhausted on {ci.name}")
+      if imax0 then
+        fail (s!"{errPrefix}: pre-replay universe-level guard: unnormalized " ++
+          s!"`imax` with syntactically zero argument in {ci.name}")
+      if hasMVar then
+        fail (s!"{errPrefix}: pre-replay universe-level guard: level " ++
+          s!"metavariable in {ci.name}")
+      unless undeclared.isEmpty do
+        fail (s!"{errPrefix}: pre-replay universe-level guard: undeclared " ++
+          s!"universe parameters {undeclared.reverse} in {ci.name}")
+      if let some bad := arityBad[0]? then
+        fail s!"{errPrefix}: pre-replay universe-level guard on {ci.name}: {bad}"
+      unless zeroAliasApps.isEmpty do
+        let mut apending := zeroAliasApps
+        let mut aseen : Std.HashSet (Name × List Level) := {}
+        let mut asteps := 0
+        let mut aexhausted := false
+        while asteps < 4096 do
+          asteps := asteps + 1
+          match apending with
+          | [] => break
+          | (aname, aes, aσ) :: rest =>
+            apending := rest
+            if aseen.contains (aname, aσ.map (·.2)) then continue
+            aseen := aseen.insert (aname, aσ.map (·.2))
+            let ar := stormFoldSubterms aes stormExprFuel
+              (none, false,
+                ([] : List (Name × List Expr × List (Name × Level))))
+              fun (abad?, lex, more) x =>
+                let (abad?, lex) := (stormExprLevels x).foldl
+                  (init := (abad?, lex)) fun (abad?, lex) l =>
+                    if abad?.isSome || lex then (abad?, lex)
+                    else match stormSubstLevelSyntactic aσ l with
+                      | none => (none, true)
+                      | some l' =>
+                        match stormInspectLevelDag l' [] with
+                        | none => (none, true)
+                        | some (_, _, lzim, _, _, _) =>
+                          if lzim then
+                            (some (s!"local alias {aname} instantiates to " ++
+                              s!"unnormalized level {l'}"), lex)
+                          else (none, lex)
+                match x with
+                | .const c us =>
+                  match us.mapM (stormSubstLevelSyntactic aσ) with
+                  | none => (abad?, true, more)
+                  | some us' =>
+                    match targetDefs[c]? with
+                    | some dv =>
+                      if !dv.levelParams.isEmpty &&
+                          (imaxDefs.contains c ||
+                            typeFormerMap.getD c false) then
+                        (abad?, lex,
+                          (c, [dv.type, dv.value], dv.levelParams.zip us') ::
+                            more)
+                      else (abad?, lex, more)
+                    | none => (abad?, lex, more)
+                | _ => (abad?, lex, more)
+            match ar with
+            | none => aexhausted := true; break
+            | some (some bad, _, _) =>
+              fail (s!"{errPrefix}: pre-replay universe-level guard on " ++
+                s!"{ci.name}: {bad}")
+            | some (none, lex, more) =>
+              if lex then aexhausted := true; break
+              apending := more ++ apending
+        if aexhausted || !apending.isEmpty then
+          fail (s!"{errPrefix}: pre-replay universe-level guard: alias walk " ++
+            s!"fuel exhausted on {ci.name}")
+    let .ctorInfo cv := ci | continue
+    let canon : List Level := cv.levelParams.map Level.param
+    let all : List Name :=
+      (stormFindInd base replayMap cv.induct).map (·.all) |>.getD [cv.induct]
+    let mut retArgs : List Expr := []
+    match stormPeelForalls cv.type (cv.numParams + cv.numFields) with
+    | some ret =>
+      retArgs := stormGetAppArgsMData ret
+      match ret.getAppFn with
+      | .const h us =>
+        unless h == cv.induct && us == canon do
+          fail (s!"{errPrefix}: pre-replay universe-level guard: constructor " ++
+            s!"{cv.name} returns {h}.{us}, expected {cv.induct}.{canon}")
+      | _ =>
+        fail (s!"{errPrefix}: pre-replay universe-level guard: constructor " ++
+          s!"{cv.name} return type is not a constant application")
+    | none =>
+      fail (s!"{errPrefix}: pre-replay universe-level guard: constructor " ++
+        s!"{cv.name} has fewer than {cv.numParams + cv.numFields} binders")
+    let mut pending : List (Expr × List (Name × Level)) :=
+      ((stormForallDomains cv.type (cv.numParams + cv.numFields)) ++
+        retArgs).map (·, [])
+    let mut steps := 0
+    let mut exhausted := false
+    let mut seenAlias : Std.HashSet (Name × List Level) := {}
+    while steps < 4096 do
+      steps := steps + 1
+      match pending with
+      | [] => break
+      | (e, σ) :: rest =>
+        pending := rest
+        let r := stormFoldSubterms [e] stormExprFuel
+          (none, false, ([] : List (Name × Expr × List (Name × Level))))
+          fun (badRec?, lex, more) x =>
+            match x with
+            | .const c us =>
+              match us.mapM (stormSubstLevelSyntactic σ) with
+              | none => (badRec?, true, more)
+              | some us' =>
+                let badRec? :=
+                  if badRec?.isNone && all.contains c && us' != canon then
+                    some (s!"recursive occurrence {c}.{us'} in constructor " ++
+                      s!"{cv.name}, expected {c}.{canon}")
+                  else badRec?
+                match targetDefs[c]? with
+                | some dv =>
+                  if typeFormerMap.getD c false then
+                    (badRec?, lex,
+                      (c, dv.value, dv.levelParams.zip us') :: more)
+                  else (badRec?, lex, more)
+                | none => (badRec?, lex, more)
+            | _ => (badRec?, lex, more)
+        match r with
+        | none => exhausted := true; break
+        | some (some bad, _, _) =>
+          fail s!"{errPrefix}: pre-replay universe-level guard: {bad}"
+        | some (none, lex, more) =>
+          if lex then exhausted := true; break
+          for (aliasName, v, σ') in more do
+            unless seenAlias.contains (aliasName, σ'.map (·.2)) do
+              seenAlias := seenAlias.insert (aliasName, σ'.map (·.2))
+              pending := (v, σ') :: pending
+    if exhausted || !pending.isEmpty then
+      fail (s!"{errPrefix}: pre-replay universe-level guard: ctor field " ++
+        s!"walk fuel exhausted on {cv.name}")
+
+/-- Reject canonicalized native-evaluation constants and (when
+`banPartialFixpoint` is `true`) computational `Lean.Order.fix` combinators in
+`replayMap` declaration names and stored expressions
+(`leanprover/lean4#16887`). -/
+def checkReplayNativeEvalAndFixpoint
+    (replayMap : Std.HashMap Name ConstantInfo) (errPrefix : String)
+    (banPartialFixpoint : Bool := true) : IO Unit := do
+  for (k, ci) in replayMap do
+    if isCanonicalNativeEval k || isCanonicalNativeEval ci.name then
+      fail (s!"{errPrefix}: pre-replay claim-cone guard: native-evaluation " ++
+        s!"declaration {ci.name}")
+    if banPartialFixpoint &&
+        (isCanonicalPartialFixpoint k || isCanonicalPartialFixpoint ci.name) then
+      fail (s!"{errPrefix}: pre-replay claim-cone guard: computational " ++
+        s!"partial_fixpoint declaration {ci.name}")
+    let r := stormFoldSubterms (stormStoredExprs ci) stormExprFuel
+      (none : Option (String × Name)) fun found? e =>
+        if found?.isSome then found?
+        else match e with
+          | .const c _ =>
+            if isCanonicalNativeEval c then
+              some ("native-evaluation constant", c)
+            else if banPartialFixpoint && isCanonicalPartialFixpoint c then
+              some ("computational partial_fixpoint combinator", c)
+            else none
+          | _ => none
+    match r with
+    | none =>
+      fail (s!"{errPrefix}: pre-replay claim-cone guard: fuel exhausted on " ++
+        s!"{ci.name}")
+    | some (some (label, c)) =>
+      fail (s!"{errPrefix}: pre-replay claim-cone guard: {ci.name} " ++
+        s!"references forbidden {label} {c}")
+    | some none => pure ()
+
+/-- Run all pre-replay checker soundness guards on `base` and `replayMap`
+before `Kernel.Environment.replay`. -/
+def validatePreReplaySoundness (base : Kernel.Environment)
+    (baseEnv? : Option Environment)
+    (replayMap : Std.HashMap Name ConstantInfo) (errPrefix : String)
+    (banPartialFixpoint : Bool := true) : IO Unit := do
+  checkBaseBoolTrueInvariant base baseEnv? errPrefix
+  checkReplayBoolShadowNames replayMap errPrefix
+  let targetDefs : Std.HashMap Name DefinitionVal :=
+    replayMap.fold (init := {}) fun acc _ ci =>
+      match ci with
+      | .defnInfo dv => acc.insert ci.name dv
+      | _ => acc
+  let (typeFormerMap, tfExh) := stormBuildTypeFormerMap base targetDefs
+  if let some n := tfExh[0]? then
+    fail (s!"{errPrefix}: pre-replay type-former guard: alias chain fuel " ++
+      s!"exhausted on {n}")
+  checkReplayNestedInductiveAndProjIntegrity base replayMap targetDefs
+    typeFormerMap errPrefix
+  checkReplayCtorReturnLevels base replayMap targetDefs typeFormerMap errPrefix
+  checkReplayNativeEvalAndFixpoint replayMap errPrefix banPartialFixpoint
+
 -- Lean 4.34 moved `Lean.Environment.replay` to `Lean.Kernel.Environment.replay`
 -- and deprecated the old entry point; keep calling `Environment.replay` with
 -- the deprecation linter disabled locally so this inspector builds cleanly with
@@ -4854,15 +5877,22 @@ set_option linter.deprecated false in
 /-- Replay `replayMap` onto `base` with a fixed operational error prefix (so
 `Lean.Replay`'s stringified `Kernel.Exception` cannot spoof `"policy:"`).
 Validates cached `Name.hash`, `Level.data`, `Expr.data` words, key alignment,
-mutual `.all` invariants, and post-replay completeness across `replayMap`.
+mutual `.all` invariants, pre-replay checker soundness guards (`Bool.true`
+provenance/universes, nested-inductive/`Expr.proj` integrity, universe `imax`
+and constructor return levels, canonicalized native-eval / `partial_fixpoint`),
+and post-replay completeness across `replayMap`.
 https://github.com/leanprover/lean4/blob/5045d0056413266e57c625dcd7c365b10e377c52/src/Lean/Replay.lean#L54-L63
 https://github.com/leanprover/lean4/blob/5045d0056413266e57c625dcd7c365b10e377c52/src/Lean/Replay.lean#L135-L136
 -/
 def replayKernelEnv (base : Kernel.Environment)
     (replayMap : Std.HashMap Name ConstantInfo)
-    (errPrefix : String := "kernel replay failed") :
+    (errPrefix : String := "kernel replay failed")
+    (baseEnv? : Option Environment := none)
+    (banPartialFixpoint : Bool := true) :
     IO Kernel.Environment := do
   validateReplayMap base replayMap errPrefix
+  validatePreReplaySoundness base baseEnv? replayMap errPrefix
+    banPartialFixpoint
   validateConstantsCachedMetadata (replayMap.fold (init := #[]) fun acc _ ci => acc.push ci)
   let replayed ←
     try pure (← (Environment.ofKernelEnv base).replay replayMap).toKernelEnv
@@ -4884,6 +5914,7 @@ def replayOntoBase (base : Environment)
     (errPrefix : String := "kernel replay failed") :
     IO Kernel.Environment := do
   let replayed ← replayKernelEnv base.toKernelEnv replayMap errPrefix
+    (baseEnv? := some base)
   checkAlternateProofs replayed alternateProofs
   return replayed
 
@@ -5351,7 +6382,8 @@ def isForbiddenVendorRef (n : Name) : Bool :=
   n == `Lean.ofReduceNat ||
   n == `Lean.trustCompiler ||
   n == `Lean.reduceBool ||
-  n == `Lean.reduceNat
+  n == `Lean.reduceNat ||
+  isCanonicalNativeEval n
 
 /-- Return the first forbidden vendor constant (`sorryAx` or a compiler
 reflection primitive) directly referenced in `ci`'s type, value (including
@@ -6261,7 +7293,8 @@ def replayCorrAndVendor (sysrootStr : String)
     if (baseEnv.checked.get.find? n).isSome then
       fail s!"vendor Miri constant {n} shadows sysroot declaration"
   let replayedVendor ← replayKernelEnv baseEnv.toKernelEnv vendorReplayLocals
-    "vendor Miri kernel replay failed"
+    "vendor Miri kernel replay failed" (baseEnv? := some baseEnv)
+    (banPartialFixpoint := false)
   checkAlternateProofs replayedVendor vendorAlternateProofs
   let miriReplayed :=
     vendorReplayLocals.fold (init := (0 : Nat)) fun acc n _ =>

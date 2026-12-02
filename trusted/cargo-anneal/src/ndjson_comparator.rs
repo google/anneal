@@ -779,6 +779,183 @@ impl CanonicalArena {
             || u.iter().any(|p| matches!(p, NamePart::Str("_root_")))
     }
 
+    /// Raw segments of `id` with every string component split on `.` and empty
+    /// segments dropped, so guillemet-escaped names such as `«Bool.true»`
+    /// flatten to `["Bool", "true"]`.
+    fn storm_raw_segments(&self, id: CanonNameId) -> Vec<String> {
+        let mut out = Vec::new();
+        for part in self.name_parts(id) {
+            match part {
+                NamePart::Str(s) => {
+                    for seg in s.split('.').filter(|seg| !seg.is_empty()) {
+                        out.push(seg.to_owned());
+                    }
+                }
+                NamePart::Num(n) => out.push(n.to_string()),
+            }
+        }
+        out
+    }
+
+    /// Canonical user-facing dot-flattened segments of `id`: macro-hygiene
+    /// suffixes (`_@.<mod>._hyg.<n>`) and leading `_root_` /
+    /// `_private.<mod>.<n>` prefixes stripped.
+    fn storm_canon_segments(&self, id: CanonNameId) -> Vec<String> {
+        let raw = self.storm_raw_segments(id);
+        let mut no_macro: Vec<String> = Vec::with_capacity(raw.len());
+        let mut idx = 0;
+        while idx < raw.len() {
+            if raw[idx] == "_@" {
+                let rest = &raw[idx + 1..];
+                if !no_macro.is_empty()
+                    && no_macro.as_slice() != ["_private"]
+                    && rest.iter().any(|s| s == "_hyg" || s == "_hygCtx")
+                {
+                    break;
+                }
+            } else {
+                no_macro.push(raw[idx].clone());
+            }
+            idx += 1;
+        }
+        let mut cur = no_macro.as_slice();
+        for _ in 0..16 {
+            if let Some(rest) = cur.strip_prefix(&["_root_".to_owned()]) {
+                cur = rest;
+            } else if let Some(rest) = cur.strip_prefix(&["_private".to_owned()]) {
+                let mut best = None;
+                for (i, seg) in rest.iter().enumerate() {
+                    if !seg.is_empty()
+                        && seg.bytes().all(|b| b.is_ascii_digit())
+                        && i + 1 < rest.len()
+                    {
+                        best = Some(&rest[i + 1..]);
+                    }
+                }
+                cur = best.unwrap_or(rest);
+            } else {
+                break;
+            }
+        }
+        cur.to_vec()
+    }
+
+    /// Return `true` when `id` canonicalizes to `Bool`, `Bool.true`, or
+    /// `Bool.false`, or ends in `Bool.true` / `Bool.false`.
+    fn is_bool_shadow_name(&self, id: CanonNameId) -> bool {
+        let segs = self.storm_canon_segments(id);
+        let refs: Vec<&str> = segs.iter().map(String::as_str).collect();
+        if matches!(refs.as_slice(), ["Bool"] | ["Bool", "true"] | ["Bool", "false"]) {
+            return true;
+        }
+        refs.len() >= 2
+            && matches!(
+                &refs[refs.len() - 2..],
+                ["Bool", "true"] | ["Bool", "false"]
+            )
+    }
+
+    /// Return `true` when any raw or canonical dot-split segment of `id`
+    /// begins with the reserved nested-inductive auxiliary prefix `_nested`.
+    fn has_nested_segment(&self, id: CanonNameId) -> bool {
+        self.storm_raw_segments(id).iter().any(|s| s.starts_with("_nested"))
+            || self.storm_canon_segments(id).iter().any(|s| s.starts_with("_nested"))
+    }
+
+    /// Return `true` when `id` canonicalizes to a Lean native-evaluation
+    /// constant or contains a `_native` segment.
+    fn is_canonical_native_eval(&self, id: CanonNameId) -> bool {
+        let raw = self.storm_raw_segments(id);
+        if raw.iter().any(|s| s == "_native") {
+            return true;
+        }
+        let canon = self.storm_canon_segments(id);
+        if canon.iter().any(|s| s == "_native") {
+            return true;
+        }
+        let refs: Vec<&str> = canon.iter().map(String::as_str).collect();
+        matches!(
+            refs.as_slice(),
+            ["Lean", "ofReduceBool"]
+                | ["Lean", "ofReduceNat"]
+                | ["Lean", "trustCompiler"]
+                | ["Lean", "reduceBool"]
+                | ["Lean", "reduceNat"]
+        )
+    }
+
+    /// Return `true` when `id` canonicalizes to the computational
+    /// `partial_fixpoint` combinator `Lean.Order.fix` / `Lean.Order.fix_*`.
+    fn is_canonical_partial_fixpoint(&self, id: CanonNameId) -> bool {
+        let canon = self.storm_canon_segments(id);
+        let refs: Vec<&str> = canon.iter().map(String::as_str).collect();
+        match refs.as_slice() {
+            ["Lean", "Order", rest @ ..] => {
+                rest.iter().any(|s| *s == "fix" || s.starts_with("fix_"))
+            }
+            _ => false,
+        }
+    }
+
+    /// Memoized post-order check over `CanonLevel`: returns
+    /// `(is_def_zero, has_unnormalized_imax)` where an `imax a b` with a
+    /// syntactically zero `a` or `b` flags `has_unnormalized_imax`.
+    fn inspect_level_zero_and_imax(
+        &self,
+        root: CanonLevelId,
+        cache: &mut BTreeMap<CanonLevelId, (bool, bool)>,
+    ) -> (bool, bool) {
+        if let Some(&res) = cache.get(&root) {
+            return res;
+        }
+        let mut stack = vec![(root, false)];
+        while let Some((cur, ready)) = stack.pop() {
+            if cache.contains_key(&cur) {
+                continue;
+            }
+            match self.levels[cur.0 as usize] {
+                CanonLevel::Zero => {
+                    cache.insert(cur, (true, false));
+                }
+                CanonLevel::Param(_) => {
+                    cache.insert(cur, (false, false));
+                }
+                CanonLevel::Succ(a) => {
+                    if ready {
+                        let (_, im) = cache[&a];
+                        cache.insert(cur, (false, im));
+                    } else {
+                        stack.push((cur, true));
+                        stack.push((a, false));
+                    }
+                }
+                CanonLevel::Max(a, b) => {
+                    if ready {
+                        let (za, ima) = cache[&a];
+                        let (zb, imb) = cache[&b];
+                        cache.insert(cur, (za && zb, ima || imb));
+                    } else {
+                        stack.push((cur, true));
+                        stack.push((a, false));
+                        stack.push((b, false));
+                    }
+                }
+                CanonLevel::IMax(a, b) => {
+                    if ready {
+                        let (za, ima) = cache[&a];
+                        let (zb, imb) = cache[&b];
+                        cache.insert(cur, (zb, za || zb || ima || imb));
+                    } else {
+                        stack.push((cur, true));
+                        stack.push((a, false));
+                        stack.push((b, false));
+                    }
+                }
+            }
+        }
+        cache[&root]
+    }
+
     fn belongs_to_module_parts(parts: &[NamePart<'_>], module: &str) -> bool {
         let mod_segs: Vec<&str> = module.split('.').collect();
         if mod_segs.is_empty() {
@@ -1187,6 +1364,18 @@ pub fn parse_ndjson_reader<R: BufRead>(
         .next()
         .ok_or_else(|| Failure::policy(label, format!("{label}: empty NDJSON export")))?
         .map_err(|e| Failure::operational(label, format!("{label}: I/O error reading line 1: {e}")))?;
+    if first_line.starts_with('\u{feff}') {
+        return Err(Failure::policy(
+            label,
+            format!("{label}:1: unexpected UTF-8 BOM in NDJSON export"),
+        ));
+    }
+    if first_line.contains('\u{2028}') || first_line.contains('\u{2029}') {
+        return Err(Failure::policy(
+            label,
+            format!("{label}:1: forbidden Unicode line separator in NDJSON export"),
+        ));
+    }
     let meta = parse_meta_line(&first_line, label)?;
 
     let mut line_no: usize = 1;
@@ -1205,6 +1394,12 @@ pub fn parse_ndjson_reader<R: BufRead>(
         // guess how the external kernels' parsers would treat it.
         if line.is_empty() {
             return Err(Failure::policy(label, format!("{label}:{line_no}: empty NDJSON line")));
+        }
+        if line.contains('\u{2028}') || line.contains('\u{2029}') {
+            return Err(Failure::policy(
+                label,
+                format!("{label}:{line_no}: forbidden Unicode line separator in NDJSON export"),
+            ));
         }
         let val = parse_json_no_duplicate_keys(&line).map_err(|e| {
             Failure::policy(label, format!("{label}:{line_no}: invalid JSON: {e}"))
@@ -2821,6 +3016,156 @@ fn check_export_well_formed(
         }
         declared.insert(cid);
     }
+    // Structural soundness checks (ammkrn/nanoda_lib#95 and #97):
+    // - no duplicate universe parameters on any declaration;
+    // - no unnormalized `Level.imax` with a syntactically zero argument;
+    // - every `Expr.proj` targets a one-constructor, index-free inductive
+    //   with `idx < num_fields`;
+    // - every constructor returns its inductive instantiated at canonical
+    //   level parameters.
+    let mut level_cache: BTreeMap<CanonLevelId, (bool, bool)> = BTreeMap::new();
+    for &cid in &env.const_order {
+        let ci = &env.constants[&cid];
+        let lps = ci.level_params();
+        let mut seen_lps = BTreeSet::new();
+        for &lp in lps {
+            if !seen_lps.insert(lp) {
+                return Err(fail(format!(
+                    "{label}: declaration `{}` has duplicate universe parameter `{}`",
+                    arena.name_str(cid),
+                    arena.name_str(lp)
+                )));
+            }
+        }
+        let mut expr_stack: Vec<CanonExprId> = Vec::new();
+        match ci {
+            CanonConstInfo::Axiom { ty, .. }
+            | CanonConstInfo::Quot { ty, .. }
+            | CanonConstInfo::Induct { ty, .. }
+            | CanonConstInfo::Ctor { ty, .. } => expr_stack.push(*ty),
+            CanonConstInfo::Defn { ty, value, .. }
+            | CanonConstInfo::Thm { ty, value, .. }
+            | CanonConstInfo::Opaque { ty, value, .. } => {
+                expr_stack.push(*ty);
+                expr_stack.push(*value);
+            }
+            CanonConstInfo::Rec { ty, rules, .. } => {
+                expr_stack.push(*ty);
+                for rule in rules {
+                    expr_stack.push(rule.rhs);
+                }
+            }
+        }
+        let mut seen_exprs: BTreeSet<CanonExprId> = BTreeSet::new();
+        while let Some(eid) = expr_stack.pop() {
+            if !seen_exprs.insert(eid) {
+                continue;
+            }
+            match &arena.exprs[eid.0 as usize] {
+                CanonExpr::Sort(lvl) => {
+                    let (_, bad_imax) = arena.inspect_level_zero_and_imax(*lvl, &mut level_cache);
+                    if bad_imax {
+                        return Err(fail(format!(
+                            "{label}: declaration `{}` contains unnormalized Level.imax with zero",
+                            arena.name_str(cid)
+                        )));
+                    }
+                }
+                CanonExpr::Const(_, us) => {
+                    for &lvl in us {
+                        let (_, bad_imax) =
+                            arena.inspect_level_zero_and_imax(lvl, &mut level_cache);
+                        if bad_imax {
+                            return Err(fail(format!(
+                                "{label}: declaration `{}` contains unnormalized Level.imax with zero",
+                                arena.name_str(cid)
+                            )));
+                        }
+                    }
+                }
+                CanonExpr::App(f, a) => {
+                    expr_stack.push(*f);
+                    expr_stack.push(*a);
+                }
+                CanonExpr::Lam { ty, body } | CanonExpr::ForallE { ty, body } => {
+                    expr_stack.push(*ty);
+                    expr_stack.push(*body);
+                }
+                CanonExpr::LetE { ty, value, body } => {
+                    expr_stack.push(*ty);
+                    expr_stack.push(*value);
+                    expr_stack.push(*body);
+                }
+                CanonExpr::Proj { type_name, idx, struct_expr } => {
+                    let target_fields = match env.constants.get(type_name) {
+                        Some(CanonConstInfo::Induct { ctors, num_indices, .. })
+                            if ctors.len() == 1 && *num_indices == 0 =>
+                        {
+                            match env.constants.get(&ctors[0]) {
+                                Some(CanonConstInfo::Ctor { num_fields, .. }) => Some(*num_fields),
+                                _ => None,
+                            }
+                        }
+                        _ => None,
+                    };
+                    match target_fields {
+                        None => {
+                            return Err(fail(format!(
+                                "{label}: declaration `{}` projects `{}` which is not a one-constructor index-free inductive",
+                                arena.name_str(cid),
+                                arena.name_str(*type_name)
+                            )));
+                        }
+                        Some(nf) if *idx >= nf => {
+                            return Err(fail(format!(
+                                "{label}: declaration `{}` projection .{idx} of `{}` is out of range ({nf} fields)",
+                                arena.name_str(cid),
+                                arena.name_str(*type_name)
+                            )));
+                        }
+                        Some(_) => {}
+                    }
+                    expr_stack.push(*struct_expr);
+                }
+                CanonExpr::BVar(_) | CanonExpr::NatLit(_) | CanonExpr::StrLit(_) => {}
+            }
+        }
+        if let CanonConstInfo::Ctor { induct, num_params, num_fields, level_params, ty, .. } = ci {
+            let mut cur = *ty;
+            let total_binders = num_params.saturating_add(*num_fields);
+            for _ in 0..total_binders {
+                match arena.exprs[cur.0 as usize] {
+                    CanonExpr::ForallE { body, .. } => cur = body,
+                    _ => {
+                        return Err(fail(format!(
+                            "{label}: constructor `{}` type has fewer than {total_binders} binders",
+                            arena.name_str(cid)
+                        )));
+                    }
+                }
+            }
+            while let CanonExpr::App(f, _) = arena.exprs[cur.0 as usize] {
+                cur = f;
+            }
+            let expected_ok = match &arena.exprs[cur.0 as usize] {
+                CanonExpr::Const(h, us) => {
+                    *h == *induct
+                        && us.len() == level_params.len()
+                        && us.iter().zip(level_params.iter()).all(|(&u, &lp)| {
+                            matches!(arena.levels[u.0 as usize], CanonLevel::Param(p) if p == lp)
+                        })
+                }
+                _ => false,
+            };
+            if !expected_ok {
+                return Err(fail(format!(
+                    "{label}: constructor `{}` has non-canonical return type (expected `{}` at canonical level params)",
+                    arena.name_str(cid),
+                    arena.name_str(*induct)
+                )));
+            }
+        }
+    }
     Ok(())
 }
 
@@ -3001,6 +3346,75 @@ pub fn verify_ndjson_structure(
                 phase,
                 format!("init_primitives_cone is missing required primitive `{prim}`"),
             ));
+        }
+    }
+    // Verify `Bool`, `Bool.false`, and `Bool.true` have zero universe params
+    // and exact canonical inductive/constructor shapes in `init_primitives`
+    // (closing the kernel `Bool.true` `const_levels` soundness gap).
+    let bool_id = arena.intern_dotted_name("Bool");
+    let bool_false_id = arena.intern_dotted_name("Bool.false");
+    let bool_true_id = arena.intern_dotted_name("Bool.true");
+    let level_one = arena.intern_level(CanonLevel::Succ(arena.zero_level));
+    let type_zero = arena.intern_expr(CanonExpr::Sort(level_one));
+    let bool_const = arena.intern_expr(CanonExpr::Const(bool_id, Vec::new()));
+    match init_primitives.constants.get(&bool_id) {
+        Some(CanonConstInfo::Induct {
+            level_params,
+            ty,
+            num_params,
+            num_indices,
+            all,
+            ctors,
+            num_nested,
+            is_rec,
+            is_unsafe,
+            is_reflexive,
+            ..
+        }) if level_params.is_empty()
+            && *ty == type_zero
+            && *num_params == 0
+            && *num_indices == 0
+            && *num_nested == 0
+            && !*is_rec
+            && !*is_unsafe
+            && !*is_reflexive
+            && all.as_slice() == [bool_id]
+            && ctors.as_slice() == [bool_false_id, bool_true_id] => {}
+        _ => {
+            return Err(Failure::operational(
+                phase,
+                "init_primitives_cone has malformed Bool inductive (expected universe-monomorphic Bool : Type with [Bool.false, Bool.true])",
+            ));
+        }
+    }
+    for (ctor_id, expected_cidx, ctor_name) in
+        [(bool_false_id, 0u64, "Bool.false"), (bool_true_id, 1u64, "Bool.true")]
+    {
+        match init_primitives.constants.get(&ctor_id) {
+            Some(CanonConstInfo::Ctor {
+                level_params,
+                ty,
+                induct,
+                cidx,
+                num_params,
+                num_fields,
+                is_unsafe,
+                ..
+            }) if level_params.is_empty()
+                && *ty == bool_const
+                && *induct == bool_id
+                && *cidx == expected_cidx
+                && *num_params == 0
+                && *num_fields == 0
+                && !*is_unsafe => {}
+            _ => {
+                return Err(Failure::operational(
+                    phase,
+                    format!(
+                        "init_primitives_cone has malformed `{ctor_name}` constructor (expected 0-level fieldless ctor #{expected_cidx} of Bool)"
+                    ),
+                ));
+            }
         }
     }
     for ax in STANDARD_PERMITTED_AXIOMS {
@@ -3233,8 +3647,48 @@ pub fn verify_ndjson_structure(
                     ),
                 ));
             }
+            if arena.is_bool_shadow_name(cid) {
+                return Err(Failure::policy(
+                    phase,
+                    format!(
+                        "{label} declares constant `{}` shadowing Bool, Bool.true, or Bool.false",
+                        arena.name_str(cid)
+                    ),
+                ));
+            }
+            if arena.has_nested_segment(cid) {
+                return Err(Failure::policy(
+                    phase,
+                    format!(
+                        "{label} declares constant `{}` using reserved `_nested` namespace",
+                        arena.name_str(cid)
+                    ),
+                ));
+            }
+            if arena.is_canonical_native_eval(cid) {
+                return Err(Failure::policy(
+                    phase,
+                    format!(
+                        "{label} declares forbidden native-evaluation constant `{}`",
+                        arena.name_str(cid)
+                    ),
+                ));
+            }
+            if arena.is_canonical_partial_fixpoint(cid) {
+                return Err(Failure::policy(
+                    phase,
+                    format!(
+                        "{label} declares forbidden computational partial_fixpoint constant `{}`",
+                        arena.name_str(cid)
+                    ),
+                ));
+            }
+            let canon_segs = arena.storm_canon_segments(cid);
+            let canon_dotted = canon_segs.join(".");
             let user_dotted = arena.user_dotted_string(cid);
-            if KERNEL_ACCELERATED_NAMES.contains(&user_dotted.as_str()) {
+            if KERNEL_ACCELERATED_NAMES.contains(&user_dotted.as_str())
+                || KERNEL_ACCELERATED_NAMES.contains(&canon_dotted.as_str())
+            {
                 return Err(Failure::policy(
                     phase,
                     format!(
@@ -3244,6 +3698,7 @@ pub fn verify_ndjson_structure(
                 ));
             }
             let root = arena.user_name_root(cid);
+            let canon_root = canon_segs.first().map(String::as_str).unwrap_or("");
             let is_capture_parts = |parts: &[NamePart<'_>]| {
                 req.target_const_origins
                     .get(&CanonicalArena::encode_parts(parts))
@@ -3288,13 +3743,15 @@ pub fn verify_ndjson_structure(
                         ),
                     ));
                 }
-            } else if RESERVED_KERNEL_ROOTS.contains(&root)
+            } else if (RESERVED_KERNEL_ROOTS.contains(&root)
+                || RESERVED_KERNEL_ROOTS.contains(&canon_root))
                 && !arena.is_generated_eq_helper(cid, ci, &is_sysroot_parts)
             {
+                let hit_root = if RESERVED_KERNEL_ROOTS.contains(&root) { root } else { canon_root };
                 return Err(Failure::policy(
                     phase,
                     format!(
-                        "{label} declares constant `{}` under reserved kernel/sysroot root `{root}`",
+                        "{label} declares constant `{}` under reserved kernel/sysroot root `{hit_root}`",
                         arena.name_str(cid)
                     ),
                 ));
@@ -3325,6 +3782,26 @@ pub fn verify_ndjson_structure(
             let src = target_origin(arena, cid);
             let src_is_sysroot = src.is_none() && is_sysroot_id(arena, cid);
             for dep in arena.collect_const_deps(&cone.constants[&cid], false) {
+                if arena.is_canonical_native_eval(dep) {
+                    return Err(Failure::policy(
+                        phase,
+                        format!(
+                            "forbidden native-evaluation dependency: `{}` references `{}`",
+                            arena.name_str(cid),
+                            arena.name_str(dep)
+                        ),
+                    ));
+                }
+                if arena.is_canonical_partial_fixpoint(dep) {
+                    return Err(Failure::policy(
+                        phase,
+                        format!(
+                            "forbidden computational partial_fixpoint dependency: `{}` references `{}`",
+                            arena.name_str(cid),
+                            arena.name_str(dep)
+                        ),
+                    ));
+                }
                 let Some(dst) = target_origin(arena, dep) else {
                     continue;
                 };
@@ -3943,7 +4420,24 @@ mod tests {
         init_lines.push(r#"{"il":1,"succ":0}"#.to_owned());
         init_lines.push(r#"{"ie":1,"sort":1}"#.to_owned());
 
+        let mut emitted_bool_block = false;
         for prim in PINNED_INIT_PRIMITIVES {
+            if matches!(prim, "Bool" | "Bool.false" | "Bool.true") {
+                if !emitted_bool_block {
+                    emitted_bool_block = true;
+                    let b_id = ensure_name(&mut init_lines, "Bool");
+                    let bf_id = ensure_name(&mut init_lines, "Bool.false");
+                    let bt_id = ensure_name(&mut init_lines, "Bool.true");
+                    let br_id = ensure_name(&mut init_lines, "Bool.rec");
+                    init_lines.push(format!(
+                        r#"{{"ie":2,"const":{{"name":{b_id},"us":[]}}}}"#
+                    ));
+                    init_lines.push(format!(
+                        r#"{{"inductive":{{"types":[{{"name":{b_id},"levelParams":[],"type":1,"numParams":0,"numIndices":0,"all":[{b_id}],"ctors":[{bf_id},{bt_id}],"numNested":0,"isRec":false,"isUnsafe":false,"isReflexive":false}}],"ctors":[{{"name":{bf_id},"levelParams":[],"type":2,"induct":{b_id},"cidx":0,"numParams":0,"numFields":0,"isUnsafe":false}},{{"name":{bt_id},"levelParams":[],"type":2,"induct":{b_id},"cidx":1,"numParams":0,"numFields":0,"isUnsafe":false}}],"recs":[{{"name":{br_id},"levelParams":[],"type":1,"all":[{b_id}],"numParams":0,"numIndices":0,"numMotives":1,"numMinors":2,"rules":[{{"ctor":{bf_id},"nfields":0,"rhs":0}},{{"ctor":{bt_id},"nfields":0,"rhs":0}}],"k":false,"isUnsafe":false}}]}}}}"#
+                    ));
+                }
+                continue;
+            }
             let nid = ensure_name(&mut init_lines, prim);
             if let Some((_, qkind)) = QUOT_PRIMITIVES.iter().find(|(n, _)| *n == prim) {
                 let kind_str = match qkind {
@@ -6108,6 +6602,152 @@ mod tests {
 {"in":163,"str":{"pre":162,"str":"spoof"}}
 {"def":{"all":[163],"hints":"abbrev","levelParams":[],"name":163,"safety":"safe","type":100,"value":100}}"#,
                 "malformed `_root_` or `_private` prefix",
+            ),
+        ] {
+            let forged_proof = proof_s.replace(verify_line, &format!("{extra_lines}\n{verify_line}"));
+            assert_ne!(forged_proof, proof_s, "{case_label}");
+            let err = run_compare_with(&init_s, &expected_s, &forged_proof, &req).unwrap_err();
+            assert!(
+                err.message.contains(expected_substr),
+                "{case_label}: expected {expected_substr:?}, got {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_bool_true_and_checker_soundness_storm_vectors() {
+        let (init_s, expected_s, proof_s) = synthetic_ndjson_fixture();
+        let sysroot = default_sysroot_map();
+        let origins = default_origins();
+        let req = default_req(false, &sysroot, &origins);
+        let verify_line =
+            r#"{"thm":{"all":[112],"levelParams":[],"name":112,"type":108,"value":100}}"#;
+
+        // 1. Raw NDJSON hygiene: UTF-8 BOM, Unicode line separator, lone
+        // UTF-16 surrogate, non-decimal natVal (`1_0`), and dual-kind record.
+        let mut arena = CanonicalArena::new();
+        let err = parse_ndjson_reader(
+            format!("\u{feff}{init_s}").as_bytes(),
+            &mut arena,
+            "bom",
+        )
+        .unwrap_err();
+        assert!(err.message.contains("UTF-8 BOM"), "{err}");
+
+        let err = parse_ndjson_reader(
+            format!("{init_s}\u{2028}").as_bytes(),
+            &mut arena,
+            "ls",
+        )
+        .unwrap_err();
+        assert!(err.message.contains("Unicode line separator"), "{err}");
+
+        let surrogate_ndjson = format!(
+            "{}\n{{\"in\":1,\"str\":{{\"pre\":0,\"str\":\"\\ud800\"}}}}\n",
+            init_s.lines().next().unwrap()
+        );
+        let err = parse_ndjson_reader(surrogate_ndjson.as_bytes(), &mut arena, "surr")
+            .unwrap_err();
+        assert!(err.message.contains("invalid JSON"), "{err}");
+
+        let bad_nat_ndjson = format!(
+            "{}\n{{\"ie\":0,\"natVal\":\"1_0\"}}\n",
+            init_s.lines().next().unwrap()
+        );
+        let err = parse_ndjson_reader(bad_nat_ndjson.as_bytes(), &mut arena, "nat")
+            .unwrap_err();
+        assert!(err.message.contains("non-decimal natVal"), "{err}");
+
+        let dual_kind_ndjson = format!(
+            "{}\n{{\"in\":1,\"str\":{{\"pre\":0,\"str\":\"X\"}}}}\n\
+             {{\"ie\":0,\"sort\":0}}\n\
+             {{\"def\":{{\"all\":[1],\"hints\":\"abbrev\",\"levelParams\":[],\"name\":1,\"safety\":\"safe\",\"type\":0,\"value\":0}},\"thm\":{{\"all\":[1],\"levelParams\":[],\"name\":1,\"type\":0,\"value\":0}}}}\n",
+            init_s.lines().next().unwrap()
+        );
+        let err = parse_ndjson_reader(dual_kind_ndjson.as_bytes(), &mut arena, "dual")
+            .unwrap_err();
+        assert!(err.message.contains("unexpected top-level record keys"), "{err}");
+
+        // 2. Malformed `Bool` / `Bool.true` in `init_primitives`:
+        // (a) `Bool.true` with a fake field (caught by binder-count check),
+        // (b) `Bool` inductive with `isRec: true` (caught by canonical shape).
+        let bad_bool_fields = init_s.replacen(
+            r#""cidx":1,"numParams":0,"numFields":0"#,
+            r#""cidx":1,"numParams":0,"numFields":1"#,
+            1,
+        );
+        assert_ne!(bad_bool_fields, init_s);
+        let err = run_compare_with(&bad_bool_fields, &expected_s, &proof_s, &req).unwrap_err();
+        assert!(err.message.contains("fewer than 1 binders"), "{err}");
+
+        let bad_bool_shape = init_s.replacen(r#""isRec":false"#, r#""isRec":true"#, 1);
+        assert_ne!(bad_bool_shape, init_s);
+        let err = run_compare_with(&bad_bool_shape, &expected_s, &proof_s, &req).unwrap_err();
+        assert!(err.message.contains("malformed Bool inductive"), "{err}");
+
+        // 3. Flattened/escaped `«Bool.true»`, nested `Foo.Bool.true`,
+        // `_nested`, canonicalized native-eval spoof `«Lean.ofReduceBool»`,
+        // computational `Lean.Order.fix`, unnormalized `imax 0 u`, duplicate
+        // universe params, and invalid `Expr.proj` target.
+        for (case_label, extra_lines, expected_substr) in [
+            (
+                "escaped_bool_true",
+                r#"{"in":170,"str":{"pre":0,"str":"Bool.true"}}
+{"def":{"all":[170],"hints":"abbrev","levelParams":[],"name":170,"safety":"safe","type":100,"value":100}}"#,
+                "shadowing Bool, Bool.true, or Bool.false",
+            ),
+            (
+                "nested_bool_true",
+                r#"{"in":170,"str":{"pre":0,"str":"Foo"}}
+{"in":171,"str":{"pre":170,"str":"Bool"}}
+{"in":172,"str":{"pre":171,"str":"true"}}
+{"def":{"all":[172],"hints":"abbrev","levelParams":[],"name":172,"safety":"safe","type":100,"value":100}}"#,
+                "shadowing Bool, Bool.true, or Bool.false",
+            ),
+            (
+                "nested_aux_namespace",
+                r#"{"in":170,"str":{"pre":0,"str":"Foo"}}
+{"in":171,"str":{"pre":170,"str":"_nested"}}
+{"def":{"all":[171],"hints":"abbrev","levelParams":[],"name":171,"safety":"safe","type":100,"value":100}}"#,
+                "reserved `_nested` namespace",
+            ),
+            (
+                "escaped_native_eval",
+                r#"{"in":170,"str":{"pre":0,"str":"Lean.ofReduceBool"}}
+{"def":{"all":[170],"hints":"abbrev","levelParams":[],"name":170,"safety":"safe","type":100,"value":100}}"#,
+                "forbidden native-evaluation constant",
+            ),
+            (
+                "partial_fixpoint_decl",
+                r#"{"in":170,"str":{"pre":0,"str":"Lean"}}
+{"in":171,"str":{"pre":170,"str":"Order"}}
+{"in":172,"str":{"pre":171,"str":"fix"}}
+{"def":{"all":[172],"hints":"abbrev","levelParams":[],"name":172,"safety":"safe","type":100,"value":100}}"#,
+                "forbidden computational partial_fixpoint constant",
+            ),
+            (
+                "unnormalized_imax_zero",
+                r#"{"in":170,"str":{"pre":0,"str":"u"}}
+{"in":171,"str":{"pre":0,"str":"BadImax"}}
+{"il":170,"param":170}
+{"il":171,"imax":[0,170]}
+{"ie":170,"sort":171}
+{"def":{"all":[171],"hints":"abbrev","levelParams":[170],"name":171,"safety":"safe","type":170,"value":100}}"#,
+                "unnormalized Level.imax with zero",
+            ),
+            (
+                "dup_level_param",
+                r#"{"in":170,"str":{"pre":0,"str":"u"}}
+{"in":171,"str":{"pre":0,"str":"DupLp"}}
+{"def":{"all":[171],"hints":"abbrev","levelParams":[170,170],"name":171,"safety":"safe","type":100,"value":100}}"#,
+                "duplicate universe parameter",
+            ),
+            (
+                "bad_proj_target",
+                r#"{"in":170,"str":{"pre":0,"str":"BadProj"}}
+{"ie":170,"proj":{"idx":0,"struct":100,"typeName":102}}
+{"def":{"all":[170],"hints":"abbrev","levelParams":[],"name":170,"safety":"safe","type":100,"value":170}}"#,
+                "not a one-constructor index-free inductive",
             ),
         ] {
             let forged_proof = proof_s.replace(verify_line, &format!("{extra_lines}\n{verify_line}"));

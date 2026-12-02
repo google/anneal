@@ -389,8 +389,24 @@ fn build_init_ndjson(omit_primitive: Option<&str>) -> String {
         }
         cur
     };
+    let omit_bool_prim = matches!(omit_primitive, Some("Bool" | "Bool.false" | "Bool.true"));
+    let mut emitted_bool_block = false;
     for prim in PINNED_INIT_PRIMITIVES {
         if omit_primitive == Some(prim) {
+            continue;
+        }
+        if matches!(prim, "Bool" | "Bool.false" | "Bool.true") && !omit_bool_prim {
+            if !emitted_bool_block {
+                emitted_bool_block = true;
+                let b_id = intern("Bool", &mut init_lines);
+                let bf_id = intern("Bool.false", &mut init_lines);
+                let bt_id = intern("Bool.true", &mut init_lines);
+                let br_id = intern("Bool.rec", &mut init_lines);
+                init_lines.push(format!(r#"{{"ie":2,"const":{{"name":{b_id},"us":[]}}}}"#));
+                init_lines.push(format!(
+                    r#"{{"inductive":{{"types":[{{"name":{b_id},"levelParams":[],"type":1,"numParams":0,"numIndices":0,"all":[{b_id}],"ctors":[{bf_id},{bt_id}],"numNested":0,"isRec":false,"isUnsafe":false,"isReflexive":false}}],"ctors":[{{"name":{bf_id},"levelParams":[],"type":2,"induct":{b_id},"cidx":0,"numParams":0,"numFields":0,"isUnsafe":false}},{{"name":{bt_id},"levelParams":[],"type":2,"induct":{b_id},"cidx":1,"numParams":0,"numFields":0,"isUnsafe":false}}],"recs":[{{"name":{br_id},"levelParams":[],"type":1,"all":[{b_id}],"numParams":0,"numIndices":0,"numMotives":1,"numMinors":2,"rules":[{{"ctor":{bf_id},"nfields":0,"rhs":0}},{{"ctor":{bt_id},"nfields":0,"rhs":0}}],"k":false,"isUnsafe":false}}]}}}}"#
+                ));
+            }
             continue;
         }
         let nid = intern(prim, &mut init_lines);
