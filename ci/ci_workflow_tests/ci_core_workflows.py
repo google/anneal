@@ -121,6 +121,7 @@ class CiCoreWorkflowCases:
         )
 
         expected_anneal = (
+            "anneal-structure-lint",
             "anneal-flake-eval",
             "anneal-ci-tests",
             "anneal-clippy",
@@ -141,6 +142,7 @@ class CiCoreWorkflowCases:
             )
 
         expected_bwrap_images = {
+            "anneal-structure-lint": "anneal-lean-lite",
             "anneal-flake-eval": "anneal-tc",
             "anneal-ci-tests": "anneal-lean-lite",
             "anneal-audit": "anneal-audit-lite",
@@ -154,6 +156,22 @@ class CiCoreWorkflowCases:
             chk = checks_by_id[bwrap_cid]
             self.assertEqual(chk.get("sandbox"), "nested_bwrap", bwrap_cid)
             self.assertEqual(chk.get("image"), expected_image, bwrap_cid)
+
+        # `ci-core` requires every check in a `shard_group` to share the same
+        # execution environment (`image`, `runner`, and `sandbox`).
+        shard_group_envs: dict[str, tuple[str | None, str | None, str | None]] = {}
+        for chk in self.checks_cfg["checks"]:
+            sg = chk.get("shard_group")
+            if sg is None:
+                continue
+            env_key = (chk.get("image"), chk.get("runner"), chk.get("sandbox"))
+            prev = shard_group_envs.setdefault(sg, env_key)
+            self.assertEqual(
+                env_key,
+                prev,
+                f"check {chk['id']} in shard_group {sg!r} has mismatched "
+                f"(image, runner, sandbox): {env_key} != {prev}",
+            )
 
         lite_img = self.checks_cfg["images"]["anneal-lean-lite"]
         self.assertEqual(

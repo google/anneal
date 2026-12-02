@@ -237,7 +237,7 @@ INBOUND_SYMLINK_SKIP_DIRS = frozenset({
 })
 
 # Only policy prose and this checker (+ its unit test) are exempt from all
-# inbound text patterns; the 5 sibling test files that construct synthetic
+# inbound text patterns; the 6 sibling test files that construct synthetic
 # `"experimental/<slug>"` strings are exempt only from the generic script/path
 # literal regex (`INBOUND_EDGE_PATTERNS[3]`) and are still scanned for Cargo
 # `path` dependencies, Rust `#[path]`/`include*!`, and Lean `import` edges.
@@ -253,6 +253,7 @@ INBOUND_SCRIPT_LITERAL_EXEMPT_FILES = frozenset({
     "ci/check_pr_hygiene_tests/hardening.py",
     "ci/ci_workflow_tests/ci_core_workflows.py",
     "ci/release_workflow_tests/history_guards.py",
+    "ci/test_run_experimental_ci.py",
     "tests/audit/tests/boundary_audit/cargo_boundary.rs",
 })
 

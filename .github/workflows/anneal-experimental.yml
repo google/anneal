@@ -1,0 +1,116 @@
+# Copyright 2026 The Fuchsia Authors
+#
+# Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+# <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+# license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+# This file may not be copied, modified, or distributed except according to
+# those terms.
+
+name: Anneal Experimental PR Checks
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review, edited]
+  merge_group:
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  experimental-pr:
+    name: Experimental incubator PR checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    # Strip workflow runtime credentials so experiment code cannot touch
+    # caches or artifacts.
+    env:
+      ACTIONS_CACHE_URL: ''
+      ACTIONS_RESULTS_URL: ''
+      ACTIONS_RUNTIME_TOKEN: ''
+      ACTIONS_RUNTIME_URL: ''
+    steps:
+      - name: Checkout repository
+        if: github.event_name == 'pull_request'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Detect changed experiments
+        id: changed
+        if: github.event_name == 'pull_request'
+        env:
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          slugs="$(python3 -I -B -c '
+          import pathlib, sys
+          sys.path.insert(0, "ci")
+          import run_experimental_ci as rec
+          print(" ".join(rec.discover_changed_slugs(
+              pathlib.Path("."), sys.argv[1], sys.argv[2]
+          )))
+          ' "$PR_BASE_SHA" "$PR_HEAD_SHA")"
+          if [ -n "$slugs" ]; then
+            echo "any=true" >> "$GITHUB_OUTPUT"
+            echo "Changed experiments: $slugs"
+          else
+            echo "any=false" >> "$GITHUB_OUTPUT"
+            echo "No experimental slugs changed; fast-passing."
+          fi
+
+      - name: Install and verify bubblewrap
+        if: github.event_name == 'pull_request' && steps.changed.outputs.any == 'true'
+        run: |
+          set -euo pipefail
+          if ! command -v bwrap >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y bubblewrap
+          fi
+          if [ ! -f /etc/apparmor.d/bwrap ] && command -v apparmor_parser >/dev/null 2>&1; then
+            sudo tee /etc/apparmor.d/bwrap <<'PROFILE' >/dev/null
+          abi <abi/4.0>,
+          include <tunables/global>
+
+          profile bwrap /usr/bin/bwrap flags=(unconfined) {
+            userns,
+            include if exists <local/bwrap>
+          }
+          PROFILE
+            sudo apparmor_parser -r /etc/apparmor.d/bwrap
+          fi
+          bwrap --unshare-all --unshare-user --disable-userns --cap-drop ALL \
+            --die-with-parent --new-session --clearenv \
+            --tmpfs / --dev /dev --proc /proc \
+            --ro-bind /usr/lib /usr/lib \
+            --ro-bind-try /usr/lib64 /usr/lib64 \
+            --ro-bind-try /lib /lib \
+            --ro-bind-try /lib64 /lib64 \
+            --ro-bind-try /etc/ld.so.cache /etc/ld.so.cache \
+            --ro-bind /usr/bin/true /true \
+            -- /true
+
+      - name: Run changed experiments in sandbox
+        if: github.event_name == 'pull_request' && steps.changed.outputs.any == 'true'
+        env:
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          python3 -I -B ci/run_experimental_ci.py \
+            --mode changed \
+            --base "$PR_BASE_SHA" \
+            --head "$PR_HEAD_SHA" \
+            --timeout-secs 300
+
+      - name: Skip on merge groups
+        if: github.event_name == 'merge_group'
+        run: |
+          echo "::notice::Experimental PR checks run on pull_request events."
+          exit 0

@@ -922,6 +922,17 @@ for entry in expected_entries:
             f"ERROR: expected archive entry missing or not a file/symlink in {out_archive}: {entry}"
         )
 
+experimental_leaks = sorted(
+    e
+    for e in seen_entries
+    if "experimental" in e.lower().strip("/").split("/")
+)
+if experimental_leaks:
+    sys.exit(
+        f"ERROR: experimental/ incubator files leaked into {out_archive}: "
+        f"{experimental_leaks[:5]}"
+    )
+
 if platform == "linux":
     for lib_prefix in ("libLLVM", "librustc_driver-"):
         target_prefix = f"rust/lib/rustlib/{rust_target}/lib/{lib_prefix}"

@@ -352,6 +352,7 @@ class PackOmnibusArchiveBehaviorTests(unittest.TestCase):
         duplicate_llvm_identical: bool = True,
         leak_prebuilt_canary: bool = False,
         leak_prebuilt_umbrella: bool = False,
+        leak_prebuilt_experimental: bool = False,
         manifest_extra_paths: list[str] | None = None,
         tamper_lock: bool = False,
         plant_sysroot_symlink: bool = False,
@@ -703,6 +704,13 @@ class PackOmnibusArchiveBehaviorTests(unittest.TestCase):
             if leak_prebuilt_umbrella
             else ""
         )
+        experimental_stmt = (
+            "exp_dir = out / 'lib' / 'Experimental'\n"
+            "exp_dir.mkdir(parents=True, exist_ok=True)\n"
+            "(exp_dir / 'Leak.olean').write_bytes(b'exp')\n"
+            if leak_prebuilt_experimental
+            else ""
+        )
         prebuild_script = anneal / "ci" / "prebuild_bundled_oleans.py"
         prebuild_script.write_text(
             "import argparse, json\n"
@@ -721,7 +729,8 @@ class PackOmnibusArchiveBehaviorTests(unittest.TestCase):
             "(out / 'lib/Anneal/Scalar.olean').write_bytes(b'scalar-olean')\n"
             "(out / 'lib/Anneal/Wp.olean').write_bytes(b'wp-umbrella-olean')\n"
             + canary_stmt
-            + umbrella_stmt,
+            + umbrella_stmt
+            + experimental_stmt,
             encoding="utf-8",
         )
 
@@ -1129,6 +1138,12 @@ class PackOmnibusArchiveBehaviorTests(unittest.TestCase):
                 "retired monolithic Anneal umbrella leaked",
             ),
             (
+                "prebuilt_experimental_leak",
+                "linux",
+                {"leak_prebuilt_experimental": True},
+                "experimental/ incubator files leaked into",
+            ),
+            (
                 "elf_rpath_nix_store_leak",
                 "linux",
                 {"leak_elf_rpath_nix_store": True},
@@ -1448,6 +1463,7 @@ class ModeTimeoutTests(unittest.TestCase):
         "sandbox": 1800,
         "cargo-boundary": 1800,
         "ws-meta": 1800,
+        "structure-lint": 1800,
     }
     FUNCTIONS = ("check_timeout_secs", "report_sigterm", "reexec_under_timeout")
     # Each driver mode runs after the guard, standing in for a real mode.

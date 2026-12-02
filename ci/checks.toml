@@ -359,6 +359,53 @@ inputs = [
 ]
 command = ["./ci/scripts/check_shell_and_hooks.sh", "--require-shellcheck"]
 
+[[checks]]
+id = "anneal-structure-lint"
+image = "anneal-lean-lite"
+runner = "ubuntu-24.04"
+sandbox = "nested_bwrap"
+inputs = [
+  { kind = "glob", include = [
+    "*.md",
+    "Cargo.toml",
+    "Cargo.lock",
+    "flake.nix",
+    "flake.lock",
+    "rustfmt.toml",
+    ".agents/**",
+    ".config/**",
+    ".gemini/**",
+    ".github/**",
+    "ci/**",
+    "correspondence/**",
+    "crates/**",
+    "docs/**",
+    "[eE][xX][pP][eE][rR][iI][mM][eE][nN][tT][aA][lL]",
+    "[eE][xX][pP][eE][rR][iI][mM][eE][nN][tT][aA][lL]/**",
+    "site/**",
+    "skills/**",
+    "tests/**",
+    "theory/**",
+    "tools/**",
+    "trusted/**",
+    "vendor/**",
+    "Specs/**",
+    "specs/Specs/**",
+  ], exclude = [
+    "target/**",
+    "tools/*/target/**",
+    "crates/*/target/**",
+  ] },
+  { kind = "glob", include = [
+    ".cargo",
+    ".cargo/**",
+    ".gitmodules",
+    "rust-toolchain",
+    "rust-toolchain.toml",
+  ] },
+]
+command = ["./ci/run_anneal_check.sh", "structure-lint"]
+
 # ---------------------------------------------------------------------------
 # Anneal Checks (NestedBwrap + Stable Clippy)
 # ---------------------------------------------------------------------------
