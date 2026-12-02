@@ -911,9 +911,6 @@ class GuardMutationUnitTests(unittest.TestCase):
             "collectPartTargetOverrides",
             "collectModuleTargetOverrides",
             "collectTargetConsts",
-            "isPairedUnsafeRec",
-            "isRealizedTheoremName",
-            "sameConstantInfo",
         }
         for name, body in sp_defs.items():
             if name in divergent:

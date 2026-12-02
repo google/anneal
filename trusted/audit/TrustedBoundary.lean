@@ -6412,6 +6412,54 @@ def isForbiddenSpecTransitiveConst (n : Name) : Bool :=
     else
       forbiddenPureIdentifiers.contains u
 
+/-- Return `true` when `a` and `b` agree on kind, name, universe parameters,
+type, mutual block, safety, and value (including theorem proofs and `opaque`
+bodies), which covers every pair of declarations Lean's import admits under
+one name (theorems and axioms). Lean 4.34.1's `ConstantInfo` has no `BEq`. -/
+def sameConstantInfo (a b : ConstantInfo) : Bool :=
+  let kind : ConstantInfo → Nat
+    | .axiomInfo _ => 0 | .defnInfo _ => 1 | .thmInfo _ => 2
+    | .opaqueInfo _ => 3 | .quotInfo _ => 4 | .inductInfo _ => 5
+    | .ctorInfo _ => 6 | .recInfo _ => 7
+  kind a == kind b && a.name == b.name && a.levelParams == b.levelParams &&
+    a.type == b.type && a.all == b.all && a.isUnsafe == b.isUnsafe &&
+    a.isPartial == b.isPartial &&
+    a.value? (allowOpaque := true) == b.value? (allowOpaque := true)
+
+/-- Return `true` when `n`'s last component is a suffix Lean uses for lazily
+realized equation-style theorems (`eq_<n>`, `eq_def`, `eq_unfold`,
+`else_eq`, `induct`, `induct_unfolding`, `fun_cases`, `fun_cases_unfolding`,
+`congr_simp`, `hinj`, `hcongr_<n>`, `congr_eq_<n>`), which independent modules
+may each realize with an identical header. -/
+def isRealizedTheoremName (n : Name) : Bool :=
+  match n with
+  | .str _ s =>
+    let digitsAfter (pfx : String) : Bool :=
+      match s.dropPrefix? pfx with
+      | some rest => !rest.isEmpty && rest.all Char.isDigit
+      | none => false
+    ["eq_def", "eq_unfold", "else_eq", "induct", "induct_unfolding",
+      "fun_cases", "fun_cases_unfolding", "congr_simp", "hinj"].contains s ||
+      digitsAfter "eq_" || digitsAfter "hcongr_" || digitsAfter "congr_eq_"
+  | _ => false
+
+/-- Return `true` when `ci` is a compiler-generated `p._unsafe_rec` auxiliary
+whose parent `p` is a non-`unsafe`, non-`partial` `.defnInfo` declared in the
+same module `m` with matching `type` and `levelParams` (mirroring
+`TrustedBoundary.pairedSpecUnsafeRecParent?`). -/
+def isPairedUnsafeRec (env : Environment) (m : Name) (ci : ConstantInfo) :
+    Bool :=
+  if !ci.isPartial || ci.isUnsafe || !(ci matches .defnInfo _) then false
+  else match Compiler.isUnsafeRecName? ci.name with
+    | some parent =>
+      match env.find? parent, env.getModuleIdxFor? parent with
+      | some parentCi@(.defnInfo _), some idx =>
+        env.header.moduleNames[idx.toNat]? == some m &&
+          !parentCi.isUnsafe && !parentCi.isPartial &&
+          sameUnsafeRecHeader ci parentCi
+      | _, _ => false
+    | none => false
+
 /-- Check the 4-part `p._unsafe_rec` pairing invariant for a
 `.source .specification` constant `ci` in module `m`:
 1. `ci.isPartial && !ci.isUnsafe` and `ci` is a `.defnInfo`,
@@ -9376,11 +9424,20 @@ def extractTargetAuditEnvelopeFields (j : Json)
 Target auditing never opens or maps any untrusted authored `Proof` `.olean` in
 the verdict-producing process: only trusted/preflighted non-proof modules
 (`foundation`, `libraries`, `model`, `capture`, `specification`, `expected`)
-are imported via `importEnv` (`loadExts := false`), while every `Proof` module
-is reconstructed fresh from the pure structural JSON stream emitted by the
-isolated `"target-export"` process. Every reached declaration then undergoes
-raw-`UInt64` cached-metadata validation and fresh kernel replay onto
-`foundation-lock.json`. -/
+are imported via `importEnv` (`loadExts := false`) in canonical sorted target
+order (`foundation ++ libraries ++ sorted non-proof targets`, matching the
+sorted `BTreeMap` order `cargo-anneal` sends to standalone `SpecPreflight`
+`"target-consts"` so shared realized theorems receive the same owning module
+regardless of request order), while every `Proof` module is reconstructed fresh
+from the pure structural JSON stream emitted by the isolated `"target-export"`
+process. Every reached declaration then undergoes raw-`UInt64` cached-metadata
+validation and fresh kernel replay onto `foundation-lock.json`.
+
+When the request sets `"includeTargetConsts": true`, `"target-audit"` also
+emits `"targetConsts"` with the exact entry shape and validation checks of
+`SpecPreflight.collectTargetConsts` from the already-loaded non-proof
+environment and compiler-override maps, allowing pinned comparator runs to
+reuse that inventory without spawning a second `SpecPreflight` process. -/
 def targetAudit (j : Json) (foundation : Array Name) : IO Json := do
   let target ← field (α := Json) j "target"
   let libraries ← names j "libraries"
@@ -9391,6 +9448,9 @@ def targetAudit (j : Json) (foundation : Array Name) : IO Json := do
   let allowSorryInProof ← match target.getObjVal? "allowSorryInProof" with
     | .error _ => pure false
     | .ok val => IO.ofExcept (fromJson? (α := Bool) val)
+  let includeTargetConsts ← match j.getObjVal? "includeTargetConsts" with
+    | .error _ => pure false
+    | .ok val => IO.ofExcept (fromJson? (α := Bool) val)
   let proofExportPath ← field (α := String) j "proofExportPath"
   let proofExportRaw ← IO.ofExcept <| Json.parse (← IO.FS.readFile proofExportPath)
   let proofExport ← decodeProofExport proofExportRaw
@@ -9399,7 +9459,7 @@ def targetAudit (j : Json) (foundation : Array Name) : IO Json := do
   for m in foundation do roles := roles.insert m .foundation
   for m in libraries do
     roles ← insertRole roles m .library "overlapping target module"
-  let mut nonProofRoots := foundation ++ libraries
+  let mut nonProofTargets : Array Name := #[]
   let mut expectedProofMods : NameSet := {}
   let mut expectedIsMod : Std.HashMap Name Bool := {}
   for item in modules do
@@ -9424,7 +9484,14 @@ def targetAudit (j : Json) (foundation : Array Name) : IO Json := do
       let some art := arts.find? m
         | fail s!"missing target artifacts for {m}"
       validateTargetArtifactPreImport m art expectedIsModule
-      nonProofRoots := nonProofRoots.push m
+      nonProofTargets := nonProofTargets.push m
+  -- Match the sorted `BTreeMap` target order `cargo-anneal` passes to
+  -- standalone `SpecPreflight` `"target-consts"`
+  -- (`foundation ++ libraries ++ sorted targets`) so realized-theorem ownership
+  -- (`getModuleIdxFor?`) is identical across embedded and standalone
+  -- `"target-consts"`.
+  let nonProofRoots :=
+    foundation ++ libraries ++ nonProofTargets.qsort (·.toString < ·.toString)
   -- Enforce role-graph separation against the admitted DAG before calling
   -- `importEnv` on `nonProofRoots` so a non-`Proof` module importing a
   -- `Proof` module fails closed with a policy violation rather than a missing
@@ -9966,11 +10033,13 @@ def targetAudit (j : Json) (foundation : Array Name) : IO Json := do
   -- https://github.com/leanprover/lean4/blob/5045d0056413266e57c625dcd7c365b10e377c52/src/Lean/Attributes.lean#L306-L321
   let mut sourceOverrides := proofExport.overrides
   let mut targetOverridesCache : Std.HashMap Name ProofCompilerOverrides := {}
+  let mut targetConstEntries : Array Json := #[]
   for m in env.header.modules do
     unless roles.get? m.module matches some .foundation | some .library do
       let (ov, oleanParts, irParts) ←
         collectModuleCompilerOverridesAndParts arts m.module
       rejectForbiddenCompilerOverrides ov s!" in {m.module}" false
+      targetOverridesCache := targetOverridesCache.insert m.module ov
       sourceOverrides := { sourceOverrides with
         implementedBy := sourceOverrides.implementedBy ++ ov.implementedBy
         externDecls := sourceOverrides.externDecls ++ ov.externDecls
@@ -9978,6 +10047,42 @@ def targetAudit (j : Json) (foundation : Array Name) : IO Json := do
       if let some (.source targetRole) := roles.get? m.module then
         let some (privData, privConsts) := sourceModData.get? m.module
           | throw <| IO.userError s!"missing source module data for {m.module}"
+        if includeTargetConsts then
+          let some idx := env.header.moduleNames.idxOf? m.module
+            | fail s!"target module {m.module} missing from imported environment"
+          let mut all : Array String := #[]
+          let mut paired : Array String := #[]
+          for ci in privData.constants do
+            if ci.isUnsafe then
+              fail s!"target module {m.module} declares unsafe constant {ci.name}"
+            -- Mirror `SpecPreflight.collectTargetConsts`: every target constant
+            -- must equal the stored constant, and an admitted duplicate must be
+            -- a realized theorem identical to the owning module's.
+            unless (env.find? ci.name).any (sameConstantInfo ci) do
+              fail (s!"target constant {ci.name} of {m.module} differs from " ++
+                "the stored one")
+            let owner := env.getModuleIdxFor? ci.name |>.map (·.toNat)
+            if owner != some idx then
+              let other := owner.bind (env.header.moduleNames[·]?)
+              let ownerCi := owner.bind (env.header.moduleData[·]?) |>.bind
+                fun d => d.constants.find? (·.name == ci.name)
+              unless isRealizedTheoremName ci.name && (ci matches .thmInfo _) &&
+                  ownerCi.any (sameConstantInfo ci) do
+                fail s!"constant {ci.name} declared by {m.module} and {other}"
+              continue
+            let enc := encodeCanonName ci.name
+            all := all.push enc
+            if isPairedUnsafeRec env m.module ci then
+              paired := paired.push enc
+          let overrideNames :=
+            ov.implementedBy ++ ov.externDecls ++ ov.csimp
+          let overrides :=
+            (overrideNames.toArray.map encodeCanonName).qsort (· < ·)
+          targetConstEntries := targetConstEntries.push <| Json.arr #[
+            toJson m.module.toString,
+            toJson (all.qsort (· < ·)),
+            toJson (paired.qsort (· < ·)),
+            toJson overrides]
         for (partData, _) in oleanParts do
           unless partData.imports == privData.imports do
             fail s!"mismatched target companion imports in {m.module}"
@@ -10102,7 +10207,11 @@ def targetAudit (j : Json) (foundation : Array Name) : IO Json := do
         specMods expectedIsMod specAllConsts subjectName specName
     else
       pure []
-  return Json.mkObj (baseFields ++ envFields)
+  let targetConstsField := if includeTargetConsts then
+      [("targetConsts", .arr targetConstEntries)]
+    else
+      []
+  return Json.mkObj (baseFields ++ envFields ++ targetConstsField)
 
 /-- Dispatch a repository or target inspection request. -/
 def run (j : Json) : IO Json := do

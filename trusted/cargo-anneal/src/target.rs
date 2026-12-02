@@ -580,6 +580,8 @@ struct TargetAuditReport {
     specification_user_decls: Option<Vec<SpecUserDecl>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     specification_envelope: Option<SpecEnvelopeSummary>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    target_consts: Option<Vec<Json>>,
 }
 
 /// Validate every invariant of a deserialized [`TargetAuditReport`] against
@@ -853,7 +855,19 @@ impl Checker {
         request: &TargetAuditRequest,
         is_modules: &BTreeMap<String, bool>,
     ) -> Result<Json, Failure> {
-        self.inspect_target_with_modes_inner(request, is_modules, false)
+        self.inspect_target_with_modes_inner(request, is_modules, false, false)
+    }
+
+    /// Test hook: run `"target-audit"` with `includeTargetConsts: true` so
+    /// differential tests can compare its embedded `targetConsts` inventory
+    /// directly against standalone `SpecPreflight` `"target-consts"`.
+    #[doc(hidden)]
+    pub fn inspect_target_with_consts(
+        &mut self,
+        request: &TargetAuditRequest,
+        is_modules: &BTreeMap<String, bool>,
+    ) -> Result<Json, Failure> {
+        self.inspect_target_with_modes_inner(request, is_modules, false, true)
     }
 
     fn inspect_target_with_modes_inner(
@@ -861,6 +875,7 @@ impl Checker {
         request: &TargetAuditRequest,
         is_modules: &BTreeMap<String, bool>,
         trust_cached_spec_digests: bool,
+        include_target_consts: bool,
     ) -> Result<Json, Failure> {
         for m in request.modules.iter().filter(|m| m.role == TargetRole::Specification) {
             if !target_name_valid(&m.module) {
@@ -1006,6 +1021,7 @@ impl Checker {
                 "proofExportPath": proof_export_host.to_string_lossy(),
                 "specPreflightMods": spec_pf_mods,
                 "specPreflightDecls": spec_pf_decls,
+                "includeTargetConsts": include_target_consts,
                 "target": &inspector_target,
             })
         };
@@ -1015,6 +1031,18 @@ impl Checker {
         let _ = fs::remove_file(&proof_export_host);
         let report = typed_res?;
         validate_target_audit_report(&report, request, &expected_graph)?;
+        if include_target_consts && report.target_consts.is_none() {
+            return Err(Failure::operational(
+                "target-audit",
+                "target-audit omitted requested targetConsts inventory",
+            ));
+        }
+        if !include_target_consts && report.target_consts.is_some() {
+            return Err(Failure::operational(
+                "target-audit",
+                "target-audit returned unexpected targetConsts inventory",
+            ));
+        }
         serde_json::to_value(&report).map_err(|e| {
             Failure::operational("target-audit", format!("cannot encode validated report: {e}"))
         })
@@ -1556,12 +1584,24 @@ impl Checker {
         // comparator binaries use `"target-audit"` alone.
         let use_ndjson_comparator = self.admitted()?.ndjson_tools.is_some();
         let mut report = if use_ndjson_comparator {
-            let replay = if self.admitted()?.unpinned {
-                None
+            let (replay, precomputed_target_consts) = if self.admitted()?.unpinned {
+                (None, None)
             } else {
-                Some(self.inspect_target_with_modes_inner(&filtered_request, &is_module, true)?)
+                let mut r = self.inspect_target_with_modes_inner(
+                    &filtered_request,
+                    &is_module,
+                    true,
+                    true,
+                )?;
+                let tc = r.as_object_mut().and_then(|o| o.remove("targetConsts"));
+                (Some(r), tc)
             };
-            let mut report = self.audit_target_ndjson(&filtered_request, &roles, &is_module)?;
+            let mut report = self.audit_target_ndjson(
+                &filtered_request,
+                &roles,
+                &is_module,
+                precomputed_target_consts.as_ref(),
+            )?;
             if let Some(replay) = replay {
                 // Carry the replay-only results that receipts report.
                 let obj = report.as_object_mut().ok_or_else(|| {
@@ -1598,7 +1638,7 @@ impl Checker {
                      nanoda_bin, con-ron, con-leche, and lean4lean",
                 ));
             }
-            self.inspect_target_with_modes_inner(&filtered_request, &is_module, true)?
+            self.inspect_target_with_modes_inner(&filtered_request, &is_module, true, false)?
         };
         let mut provenance = Vec::new();
         for module in &filtered_request.modules {
@@ -1727,8 +1767,13 @@ impl Checker {
     /// - `5-init`: clean sysroot export of all 39 [`PINNED_INIT_PRIMITIVES`]
     ///   (cached per `(sysroot, leanexport_sha256)`).
     /// - `target-consts`: exact constant inventory of every retained `Model`,
-    ///   `Capture`, `Specification`, and `Expected` module (`SpecPreflight`,
-    ///   `loadExts := false`, zero `Proof` `.olean`s mounted).
+    ///   `Capture`, `Specification`, and `Expected` module (`loadExts := false`
+    ///   and zero `Proof` `.olean`s mounted). On pinned runs, this inventory
+    ///   comes from the `targetConsts` field embedded by `TrustedBoundary`
+    ///   `"target-audit"` (`includeTargetConsts: true`) and is passed in via
+    ///   `precomputed_target_consts`; on unpinned runs (when
+    ///   `precomputed_target_consts` is `None`), standalone `SpecPreflight`
+    ///   `"target-consts"` supplies it.
     /// - `5b` (`AnnealExportProof`): sandboxed `leanexport` of
     ///   `<expected_module>` + `<theorem_module>` to `proof_full.ndjson` with
     ///   read-only inputs and empty `rw_out`.
@@ -1752,6 +1797,7 @@ impl Checker {
         request: &TargetAuditRequest,
         roles: &BTreeMap<String, TargetRole>,
         is_module: &BTreeMap<String, bool>,
+        precomputed_target_consts: Option<&Json>,
     ) -> Result<Json, Failure> {
         let mut trusted_modules = Vec::new();
         let mut module_roles: BTreeMap<String, TargetOriginRole> = BTreeMap::new();
@@ -1784,9 +1830,16 @@ impl Checker {
         let init_primitives_ms = t_init.elapsed().as_millis() as u64;
 
         // Exact module index of every retained non-`Proof` target module.
+        // In pinned mode, `TrustedBoundary` `"target-audit"` already loaded
+        // the exact same non-`Proof` environment and emitted `targetConsts`;
+        // reuse it directly rather than spawning a second `lean --run`.
         let t_targets = Instant::now();
         let TargetConstIndex { origins: target_const_origins, compiler_overrides } =
-            self.collect_target_consts(&module_roles, is_module)?;
+            if let Some(raw_entries) = precomputed_target_consts {
+                Self::parse_target_consts_entries("target-consts", &module_roles, raw_entries)?
+            } else {
+                self.collect_target_consts(&module_roles, is_module)?
+            };
         let target_consts_ms = t_targets.elapsed().as_millis() as u64;
 
         // Action 5b: sandboxed proof export.
@@ -2096,9 +2149,19 @@ impl Checker {
             })
         };
         let resp = self.invoke_inspector(phase, &req)?;
-        let entries = resp
+        let raw_entries = resp
             .get("targetConsts")
-            .and_then(Json::as_array)
+            .ok_or_else(|| Failure::operational(phase, "missing targetConsts inventory"))?;
+        Self::parse_target_consts_entries(phase, module_roles, raw_entries)
+    }
+
+    fn parse_target_consts_entries(
+        phase: &str,
+        module_roles: &BTreeMap<String, TargetOriginRole>,
+        raw_entries: &Json,
+    ) -> Result<TargetConstIndex, Failure> {
+        let entries = raw_entries
+            .as_array()
             .ok_or_else(|| Failure::operational(phase, "missing targetConsts inventory"))?;
         let mut seen_modules = BTreeSet::new();
         let mut index = TargetConstIndex::default();

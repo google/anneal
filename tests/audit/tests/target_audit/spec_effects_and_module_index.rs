@@ -488,8 +488,8 @@ fn spec_preflight_module_index_attributes_generated_target_constants() {
 /// module's index for equal theorem headers).
 #[test]
 fn spec_preflight_module_index_rejects_unsafe_and_colliding_target_constants() {
-    let proof =
-        "import Expected\ntheorem Proof.verify : Expected.claim := And.intro rfl BitVec.and_self\n";
+    let proof = "prelude\nimport Expected\nimport Init.Data.BitVec.Lemmas\n\
+        theorem Proof.verify : Expected.claim := And.intro rfl BitVec.and_self\n";
 
     let mut unsafe_f = Fixture::new(proof);
     unsafe_f.set(
@@ -505,6 +505,10 @@ fn spec_preflight_module_index_rejects_unsafe_and_colliding_target_constants() {
     let err = checker.inspect_target_consts(&roles, &is_module).unwrap_err();
     assert_eq!(err.code, 1, "{err}");
     assert!(err.message.contains("declares unsafe constant Captured.evil"), "{err}");
+    let mut pinned = unsafe_f.cargo_checker();
+    let pinned_err = pinned.run_target(&unsafe_f.request).unwrap_err();
+    assert_eq!(pinned_err.code, 1, "{pinned_err}");
+    assert!(pinned_err.message.contains("declares unsafe constant Captured.evil"), "{pinned_err}");
 
     let mut dup_f = Fixture::new(proof);
     for name in ["SpecA", "SpecB"] {
@@ -527,6 +531,10 @@ fn spec_preflight_module_index_rejects_unsafe_and_colliding_target_constants() {
     let err = checker.inspect_target_consts(&roles, &is_module).unwrap_err();
     assert_eq!(err.code, 1, "{err}");
     assert!(err.message.contains("constant Contract.t declared by"), "{err}");
+    let mut pinned = dup_f.cargo_checker();
+    let pinned_err = pinned.run_target(&dup_f.request).unwrap_err();
+    assert_eq!(pinned_err.code, 1, "{pinned_err}");
+    assert!(pinned_err.message.contains("constant Contract.t declared by"), "{pinned_err}");
 
     // Lean's import keeps the later of two equal-header theorems under the
     // earlier module's index, even for an equation-style name; differing
@@ -552,6 +560,10 @@ fn spec_preflight_module_index_rejects_unsafe_and_colliding_target_constants() {
     let err = checker.inspect_target_consts(&roles, &is_module).unwrap_err();
     assert_eq!(err.code, 1, "{err}");
     assert!(err.message.contains("Contract.foo.eq_1"), "{err}");
+    let mut pinned = realized_f.cargo_checker();
+    let pinned_err = pinned.run_target(&realized_f.request).unwrap_err();
+    assert_eq!(pinned_err.code, 1, "{pinned_err}");
+    assert!(pinned_err.message.contains("Contract.foo.eq_1"), "{pinned_err}");
 }
 
 /// The module index reports a non-`Proof` target module's
@@ -1355,4 +1367,185 @@ fn spec_preflight_paired_unsafe_rec_checks_header_parity() {
         Some(("Spec", false)),
         "levelParams-mismatched p._unsafe_rec must not be paired: {origins:?}"
     );
+}
+
+#[test]
+fn target_audit_embedded_target_consts_matches_standalone_spec_preflight() {
+    // Differential equivalence: the `targetConsts` inventory emitted inside
+    // `TrustedBoundary` `"target-audit"` (`includeTargetConsts: true`) must
+    // match standalone `SpecPreflight` `"target-consts"` identically across
+    // all non-`Proof` roles (including `deriving` instances, paired
+    // `_unsafe_rec` helpers, and compiler overrides) in both legacy and
+    // 3-part `module`-system mode.
+    for is_mod in [false, true] {
+        let mod_hdr = if is_mod { "module\n" } else { "" };
+        let pub_kw = if is_mod { "public " } else { "" };
+        let pub_imp = if is_mod { "public import" } else { "import" };
+        let sec_open = if is_mod { "@[expose] public section\n" } else { "" };
+        let sec_close = if is_mod { "end\n" } else { "" };
+        let mut f = Fixture::new(&format!(
+            "{mod_hdr}prelude\n{pub_imp} Expected\n{pub_imp} Init.Data.BitVec.Lemmas\n\
+             {pub_kw}theorem Proof.verify : Expected.claim := \
+             And.intro rfl (And.intro rfl BitVec.and_self)\n"
+        ));
+        f.set(
+            "Model",
+            TargetRole::Model,
+            &format!(
+                "{mod_hdr}prelude\n{pub_imp} Init.Data.BitVec.Basic\n\
+                 {sec_open}\
+                 namespace Trusted.MirSemantics\n\
+                 def sharedStep : Nat → Nat\n  \
+                 | 0 => 1\n  | n + 1 => n\n\
+                 structure Crate where\n  program : BitVec 8\n  specs : BitVec 8 → Prop\n\
+                 def UnitTheorem (c : Crate) : Prop := \
+                 c.program.toNat = 7 ∧ c.specs c.program\n\
+                 end Trusted.MirSemantics\n\
+                 {sec_close}"
+            ),
+        );
+        f.set(
+            "Captured",
+            TargetRole::Capture,
+            &format!(
+                "{mod_hdr}prelude\n{pub_imp} Model\n\
+                 {sec_open}\
+                 def Captured.program : BitVec 8 := BitVec.ofNat 8 7\n\
+                 def Captured.unusedA : Nat := 0\n\
+                 def Captured.unusedB : Nat := 0\n\
+                 @[csimp] theorem Captured.unusedCsimp : \
+                 @Captured.unusedA = @Captured.unusedB := rfl\n\
+                 {sec_close}"
+            ),
+        );
+        f.set(
+            "SpecA",
+            TargetRole::Specification,
+            &format!(
+                "{mod_hdr}prelude\n{pub_imp} Model\n\
+                 {sec_open}\
+                 theorem SpecA.useShared : Trusted.MirSemantics.sharedStep 0 = 1 := by\n  \
+                 rw [Trusted.MirSemantics.sharedStep]\n\
+                 {sec_close}"
+            ),
+        );
+        f.set(
+            "SpecZ",
+            TargetRole::Specification,
+            &format!(
+                "{mod_hdr}prelude\n{pub_imp} Model\n\
+                 {sec_open}\
+                 theorem SpecZ.useShared : Trusted.MirSemantics.sharedStep 0 = 1 := by\n  \
+                 rw [Trusted.MirSemantics.sharedStep]\n\
+                 {sec_close}"
+            ),
+        );
+        f.set(
+            "Spec",
+            TargetRole::Specification,
+            &format!(
+                "{mod_hdr}prelude\n{pub_imp} Model\n{pub_imp} SpecA\n{pub_imp} SpecZ\n\
+                 {sec_open}\
+                 structure Spec.Tag where\n  raw : Nat\n  deriving DecidableEq\n\
+                 def Spec.countDown : Nat → Nat\n  \
+                 | 0 => 0\n  | n + 1 => Spec.countDown n\n\
+                 def Spec.specs (p : BitVec 8) : Prop := \
+                 Spec.countDown 0 = 0 ∧ BitVec.and p p = p\n\
+                 {sec_close}"
+            ),
+        );
+        f.set(
+            "Expected",
+            TargetRole::Expected,
+            &format!(
+                "{mod_hdr}prelude\n{pub_imp} Model\n{pub_imp} Captured\n{pub_imp} Spec\n\
+                 {sec_open}\
+                 def Expected.claim : Prop := \
+                 Trusted.MirSemantics.UnitTheorem \
+                 (Trusted.MirSemantics.Crate.mk Captured.program Spec.specs)\n\
+                 {sec_close}"
+            ),
+        );
+        let mut checker = f.cargo_checker();
+        let report = checker.run_target(&f.request).unwrap();
+        assert_eq!(report["exactType"], true, "is_mod={is_mod}");
+        assert_eq!(report["auditMode"], "ndjson_comparator", "is_mod={is_mod}");
+        let roles: BTreeMap<String, TargetRole> =
+            f.request.modules.iter().map(|m| (m.module.clone(), m.role)).collect();
+        let is_module: BTreeMap<String, bool> =
+            f.request.modules.iter().map(|m| (m.module.clone(), is_mod)).collect();
+        let (standalone_origins, standalone_overrides) =
+            checker.inspect_target_consts(&roles, &is_module).unwrap();
+        // Place `SpecZ` ahead of `SpecA` in request order (reverse
+        // lexicographical order) so a shared realized equation theorem
+        // (`Trusted.MirSemantics.sharedStep.eq_1`) declared by both modules
+        // only gets the same `getModuleIdxFor?` owner as `SpecPreflight` if
+        // `"target-audit"` sorts non-`Proof` target imports before importing.
+        let mut unsorted_req = f.request.clone();
+        let spec_a_idx = unsorted_req
+            .modules
+            .iter()
+            .position(|m| m.module == "SpecA")
+            .expect("SpecA module present");
+        let spec_z_idx = unsorted_req
+            .modules
+            .iter()
+            .position(|m| m.module == "SpecZ")
+            .expect("SpecZ module present");
+        if spec_a_idx < spec_z_idx {
+            unsorted_req.modules.swap(spec_a_idx, spec_z_idx);
+        }
+        let audit_with_consts =
+            checker.inspect_target_with_consts(&unsorted_req, &is_module).unwrap();
+        let raw_entries = audit_with_consts["targetConsts"]
+            .as_array()
+            .expect("includeTargetConsts: true must emit targetConsts");
+        let mut embedded_origins: BTreeMap<String, (String, bool)> = BTreeMap::new();
+        let mut embedded_overrides: BTreeSet<String> = BTreeSet::new();
+        for entry in raw_entries {
+            let parts = entry.as_array().unwrap();
+            let module = parts[0].as_str().unwrap().to_owned();
+            let paired: BTreeSet<String> = parts[2]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|v| v.as_str().unwrap().to_owned())
+                .collect();
+            for c in parts[1].as_array().unwrap() {
+                let name = c.as_str().unwrap().to_owned();
+                let is_paired = paired.contains(&name);
+                assert!(
+                    embedded_origins.insert(name, (module.clone(), is_paired)).is_none(),
+                    "duplicate constant in embedded targetConsts"
+                );
+            }
+            for ov in parts[3].as_array().unwrap() {
+                embedded_overrides.insert(ov.as_str().unwrap().to_owned());
+            }
+        }
+        assert_eq!(embedded_origins, standalone_origins, "is_mod={is_mod}");
+        assert_eq!(embedded_overrides, standalone_overrides, "is_mod={is_mod}");
+        // Non-vacuity: verify paired `_unsafe_rec` and compiler overrides were
+        // both populated in this fixture.
+        assert!(
+            embedded_origins.values().any(|(_, paired)| *paired),
+            "expected at least one paired _unsafe_rec constant (is_mod={is_mod}): {embedded_origins:?}"
+        );
+        assert!(
+            embedded_origins.contains_key("Trusted.MirSemantics.sharedStep.eq_1"),
+            "expected shared realized theorem Trusted.MirSemantics.sharedStep.eq_1 in embedded targetConsts (is_mod={is_mod}): {embedded_origins:?}"
+        );
+        assert!(
+            embedded_overrides.contains("Captured.unusedA"),
+            "expected Captured.unusedA in compiler overrides (is_mod={is_mod}): {embedded_overrides:?}"
+        );
+        // Negative control: `includeTargetConsts: false` (default) omits
+        // the field.
+        let audit_without_consts =
+            checker.inspect_target_with_modes(&f.request, &is_module).unwrap();
+        assert!(
+            audit_without_consts.get("targetConsts").is_none(),
+            "default target-audit must not emit targetConsts (is_mod={is_mod})"
+        );
+    }
 }

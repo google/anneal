@@ -2496,7 +2496,8 @@ fn validate_axiom_list(
 // ---------------------------------------------------------------------------
 
 /// Defining role of a retained non-`Proof` target module, as recorded by the
-/// `SpecPreflight` `"target-consts"` module index.
+/// target module index (`TrustedBoundary` `"target-audit"` `targetConsts` on
+/// pinned runs, or standalone `SpecPreflight` `"target-consts"`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum TargetOriginRole {
     Model,
@@ -2531,8 +2532,9 @@ impl TargetOriginRole {
     }
 }
 
-/// Module index of the retained non-`Proof` target modules returned by
-/// `SpecPreflight` `"target-consts"`.
+/// Module index of the retained non-`Proof` target modules (embedded as
+/// `targetConsts` by `TrustedBoundary` `"target-audit"` on pinned runs, or
+/// returned by standalone `SpecPreflight` `"target-consts"`).
 #[derive(Debug, Clone, Default)]
 pub struct TargetConstIndex {
     /// `encodeCanonName -> origin` for every target-module constant.
@@ -2566,7 +2568,8 @@ pub struct StructuralCompareRequest<'a> {
     pub sysroot_const_to_module: &'a BTreeMap<String, String>,
     /// Exact `encodeCanonName -> origin` index of every constant declared by a
     /// retained `Model`, `Capture`, `Specification`, or `Expected` module
-    /// (`SpecPreflight` `"target-consts"`).
+    /// (`TrustedBoundary` `"target-audit"` `targetConsts` on pinned runs, or
+    /// standalone `SpecPreflight` `"target-consts"`).
     pub target_const_origins: &'a BTreeMap<String, TargetConstOrigin>,
     /// Encoded names of target-module constants carrying compiler overrides
     /// (`@[implemented_by]`, `@[extern]`, `@[csimp]`); none may be reached.

@@ -17,7 +17,10 @@ those terms. -->
 > `loadExts := false` `TrustedBoundary.lean` replay (with its preflight
 > modes, anti-vacuity specification lint, and alternate-proof check) and the
 > **Universal NDJSON Comparator** (`5-init`/`5a`/`5b`/`5-pin`/`5c`, with
-> `SpecPreflight` serving `"sysroot-consts"` and `"target-consts"`), which
+> `SpecPreflight` serving `"sysroot-consts"`; on pinned runs `TrustedBoundary`
+> `"target-audit"` embeds the `"targetConsts"` module index, while
+> `SpecPreflight` serves standalone `"target-consts"` on unpinned runs and
+> direct calls), which
 > rejects `opaque`, `partial`, and `unsafe` dependencies that replay admits.
 > Pinned runs require the `con-ron` kernel and run `nanoda_bin` only under
 > `--paranoid-quorum` (or when `--allow-sorry-in-proof` admits `sorryAx`,
@@ -130,27 +133,34 @@ verifier backed by independent stock Lean `v4.35.0+` kernels.
 
 ### Exact contract of actions `5a`, `5b`, and `5c`
 
-- **`"target-consts"` (module index):** `SpecPreflight` imports the admitted
-  sysroot plus the compiled `Model`, `Capture`, `Specification`, and
-  `Expected` `.olean`s (never a `Proof` `.olean`; `loadExts := false`,
-  `importAll := true`, no initializers), validates `"targetRoles"` against
-  `"targets"`, and reports each module's exact constant inventory from each
-  module's `ModuleData`. Before and after importing, every target `.olean*`
-  part passes the same pre-import header, companion `imports`/inventory/
-  `isValidCompanionConstant` payload-and-erasure consistency, and `isModule`
-  validation as `"target-audit"`. It rejects any `unsafe` target constant and
-  any non-realized constant that another loaded module also declares, scans
-  every `.olean*` and `.ir*` part and repeated `ModuleData.entries` pair to
-  report `@[implemented_by]`/`@[extern]`/`@[csimp]` subjects (none of which
-  may be reached) and enforce `Lean.aliasExtension` role, namespace, safety,
-  axiom, `opaque`, and compiler-override rules. Compiler-generated constants
-  (anonymous and `deriving` instances, structure constructors/projections,
-  `where`/`let rec` auxiliaries, matchers, `private` declarations) are thereby
-  attributed to their defining module. Unlike the legacy `"target-audit"`, the
-  comparator route does not inspect compiler-override attributes on `Proof`
-  declarations (their `.olean`s never load outside the sandboxed exporter;
-  such attributes cannot change kernel reduction), and receipts list that and
-  the anti-vacuity lint under `deferred`.
+- **`"target-consts"` (module index):** On pinned runs, `TrustedBoundary`
+  `"target-audit"` emits `"targetConsts"` directly (when invoked with
+  `includeTargetConsts: true`) from the already-loaded non-proof environment
+  using the same canonical sorted target import order
+  (`foundation ++ libraries ++ sorted targets`) and validation checks,
+  validating `target.modules` roles via `insertRole`; on unpinned runs and
+  direct callers, `SpecPreflight` `"target-consts"` serves the standalone
+  module index and validates `"targetRoles"` against `"targets"`. In both
+  paths, the inspector imports the admitted sysroot plus the compiled `Model`,
+  `Capture`, `Specification`, and `Expected` `.olean`s (never a `Proof`
+  `.olean`; `loadExts := false`, `importAll := true`, no initializers) and
+  reports each module's exact constant inventory from each module's
+  `ModuleData`. Before and after importing, every target `.olean*` part passes
+  the same pre-import header, companion
+  `imports`/inventory/`isValidCompanionConstant` payload-and-erasure
+  consistency, and `isModule` validation as `"target-audit"`. It rejects any
+  `unsafe` target constant and any non-realized constant that another loaded
+  module also declares, scans every `.olean*` and `.ir*` part and repeated
+  `ModuleData.entries` pair to report `@[implemented_by]`/`@[extern]`/`@[csimp]`
+  subjects (none of which may be reached) and enforce `Lean.aliasExtension`
+  role, namespace, safety, axiom, `opaque`, and compiler-override rules.
+  Compiler-generated constants (anonymous and `deriving` instances, structure
+  constructors/projections, `where`/`let rec` auxiliaries, matchers, `private`
+  declarations) are thereby attributed to their defining module. Unlike the
+  legacy `"target-audit"`, the comparator route does not inspect
+  compiler-override attributes on `Proof` declarations (their `.olean`s never
+  load outside the sandboxed exporter; such attributes cannot change kernel
+  reduction), and receipts list that and the anti-vacuity lint under `deferred`.
 - **Action `5a` (`AnnealExportExpected`):** Mounts strictly the trusted and
   reviewed statement closure (`Init.*`, `Trusted.*`, `Captured`, `Spec.*`, and
   `Expected`, including `.olean.server`/`.olean.private` parts for `module`
