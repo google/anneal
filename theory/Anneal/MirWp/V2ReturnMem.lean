@@ -719,6 +719,80 @@ theorem entryMemoryForArgsV2_eq_entryMemoryWithCaller {cm : CallerMemory}
       rw [nat_max_eq_left hLe]
       rfl
 
+/-! ## `entryMemoryForArgsV2` Entry-Frame Collapse
+
+Every Profile v2 entry state starts in `entryMemoryForArgsV2 cm paramTys args`.
+Its allocations are exactly the caller's; only `nextAllocId` may differ (it is
+raised above every raw-pointer argument's allocation id). A body that never
+allocates or writes therefore returns the caller's memory unchanged, whatever
+its parameter types. -/
+
+/-- Without raw-pointer parameters, the entry memory is
+`entryMemoryWithCaller cm`. -/
+theorem entryMemoryForArgsV2_of_noRawPtr {cm : CallerMemory}
+    {paramTys : List MirTy} {args : List Val}
+    (hNoRaw : tyListHasRawPtrV2 paramTys = false) :
+    entryMemoryForArgsV2 cm paramTys args = entryMemoryWithCaller cm := by
+  unfold entryMemoryForArgsV2
+  rw [hNoRaw]
+  rfl
+
+/-- A body without parameters starts in `entryMemoryWithCaller cm`. -/
+theorem entryMemoryForArgsV2_nil (cm : CallerMemory) (args : List Val) :
+    entryMemoryForArgsV2 cm [] args = entryMemoryWithCaller cm :=
+  entryMemoryForArgsV2_of_noRawPtr rfl
+
+/-- The allocations of any entry memory are the caller's allocations. -/
+theorem entryMemoryForArgsV2_allocations (cm : CallerMemory)
+    (paramTys : List MirTy) (args : List Val) :
+    (entryMemoryForArgsV2 cm paramTys args).allocations = cm.allocations := by
+  unfold entryMemoryForArgsV2
+  cases tyListHasRawPtrV2 paramTys <;> rfl
+
+/-- `extractCallerMemory` returns a valid caller's memory unchanged from any
+memory that still holds exactly the caller's allocations. -/
+theorem extractCallerMemoryV2_of_allocations_eq {cm : CallerMemory}
+    {mem : MemoryState} (hAllocs : mem.allocations = cm.allocations)
+    (hCM : validCallerMemory cm = true) :
+    extractCallerMemory cm mem = cm := by
+  cases mem with
+  | mk next allocs =>
+    dsimp only at hAllocs
+    subst hAllocs
+    have h := extractCallerMemory_append (cm := cm) (n := next) [] hCM
+    rw [List.append_nil] at h
+    exact h
+
+/-- `extractReturnMemoryV2` returns a valid caller's memory unchanged from any
+memory that still holds exactly the caller's allocations. -/
+theorem extractReturnMemoryV2_of_allocations_eq {cm : CallerMemory}
+    {mem : MemoryState} (locals : List LocalSlot)
+    (hAllocs : mem.allocations = cm.allocations)
+    (hCM : validCallerMemory cm = true) :
+    extractReturnMemoryV2 cm mem locals = cm := by
+  rw [extractReturnMemoryV2_of_sub locals (fun a ha =>
+    mem_allocIdsOf (hAllocs ▸ ha)),
+    extractCallerMemoryV2_of_allocations_eq hAllocs hCM]
+
+/-- Returning from an unmodified entry memory exposes a valid caller's memory
+unchanged (`extractCallerMemory` form), for any parameter types. -/
+theorem extractCallerMemory_entryForArgs (cm : CallerMemory)
+    (paramTys : List MirTy) (args : List Val)
+    (hCM : validCallerMemory cm = true) :
+    extractCallerMemory cm (entryMemoryForArgsV2 cm paramTys args) = cm :=
+  extractCallerMemoryV2_of_allocations_eq
+    (entryMemoryForArgsV2_allocations cm paramTys args) hCM
+
+/-- Returning from an unmodified entry memory exposes a valid caller's memory
+unchanged, for any parameter types and any frame locals. -/
+theorem extractReturnMemoryV2_entryForArgs (cm : CallerMemory)
+    (paramTys : List MirTy) (args : List Val) (locals : List LocalSlot)
+    (hCM : validCallerMemory cm = true) :
+    extractReturnMemoryV2 cm (entryMemoryForArgsV2 cm paramTys args) locals =
+      cm :=
+  extractReturnMemoryV2_of_allocations_eq locals
+    (entryMemoryForArgsV2_allocations cm paramTys args) hCM
+
 end Anneal.MirWp
 
 end

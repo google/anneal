@@ -190,6 +190,10 @@
       "sha256": "6a47c236cf07bf553cb6d371058fb615ea9ead2364899f78fee12ad4395ba1c4"
     },
     {
+      "path": "theory/Anneal/MirSymExec/V2/MemAndSwitch.lean",
+      "sha256": "1c493ae646d330e0e70b89fa664b31a8808ce46119d34377c299e08dbc3e674b"
+    },
+    {
       "path": "theory/Anneal/MirSymExecCall.lean",
       "sha256": "40f6b4e558f9a39cca3b0aeb015e31b37051073f702682f0689009d2981cc2fc"
     },
@@ -235,7 +239,7 @@
     },
     {
       "path": "theory/Anneal/MirWp/V2ReturnMem.lean",
-      "sha256": "2b463fb7a2c70b950ee48413d4b44f877f57fd238b435f343d7cbb06f0074a52"
+      "sha256": "bc4fa95d14136c66bba7ec2d4c387e66c46bd9aa46ebc685d98053f03406534b"
     },
     {
       "path": "theory/Anneal/MirWp/V2StepShield.lean",
