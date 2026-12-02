@@ -35,10 +35,11 @@ enforcement, and interactive static dashboard pipeline.
 
 1. **Fork-Safe Privilege Separation:** Pull-request checks execute strictly
    with read-only repository permissions (`contents: read`) and zero secret or
-   deployment tokens. Only trusted runs on `google/zerocopy` (`push` to `main`,
-   scheduled cron runs, and authorized `workflow_dispatch` runs) hold
-   job-scoped `contents: write` permission to append telemetry to the orphan
-   `benchmark-data` branch.
+   deployment tokens. On `google/anneal` (`refs/heads/main` only, across `push`,
+   scheduled cron, and `workflow_dispatch`), the `collect` job also runs with
+   `contents: read`; only the isolated `collect-and-publish` job (with no
+   repository checkout and no Python/Nix/Cargo/`sudo`) holds `contents: write`
+   to append telemetry to the orphan `benchmark-data` branch.
 2. **Zero-TCB and Magnet-File Isolation:** All benchmark collection, schema
    validation, regression evaluation, and dashboard generation live outside
    `anneal/trusted/` under `anneal/ci/`, introducing zero production Cargo
@@ -82,37 +83,47 @@ enforcement, and interactive static dashboard pipeline.
 ## 2. System Topology and Trust Boundaries
 
 ```text
-  Untrusted PRs (pull_request / merge_group)       Trusted Default Branch (push: main / schedule)
-  ┌────────────────────────────────────────┐       ┌────────────────────────────────────────────┐
-  │ permissions: { contents: read }        │       │ .github/workflows/anneal-perf.yml          │
-  │ - Deterministic .olean* & binary caps  │       │ permissions: {} (root)                     │
-  │ - Per-child ru_maxrss OOM ceilings     │       │ job permissions: { contents: write }       │
-  │ - Zero writes to benchmark-data        │       │ concurrency: anneal-perf-tracking          │
-  └────────────────────────────────────────┘       └─────────────────────┬──────────────────────┘
-                                                                         │
-                                                     1. Collect & validate (`perf_tracking.py`)
-                                                     2. Append + CAS push & render bundle
-                                                     3. Check Tier A budgets (fail on breach)
-                                                                         │
-                                                                         ▼
-                                                   ┌────────────────────────────────────────────┐
-                                                   │ Orphan Branch: refs/heads/benchmark-data   │
-                                                   │ ├── dashboard/{index.html,data.js} (kept)  │
-                                                   │ ├── anneal/records.jsonl   (canonical log) │
-                                                   │ └── dashboard/anneal/                      │
-                                                   │     ├── index.html (zero-CDN SPA + inline) │
-                                                   │     └── data.json  (columnar series + reg) │
-                                                   └─────────────────────┬──────────────────────┘
-                                                                         │
+  Untrusted PRs (pull_request / merge_group)       Trusted Default Branch (main: push/schedule/dispatch)
+  ┌────────────────────────────────────────┐       ┌───────────────────────────────────────────────────┐
+  │ permissions: { contents: read }        │       │ .github/workflows/anneal-perf.yml                 │
+  │ - Deterministic .olean* & binary caps  │       │ permissions: {} (root)                            │
+  │ - Per-child ru_maxrss OOM ceilings     │       │ concurrency: anneal-perf-tracking                 │
+  │ - Zero writes to benchmark-data        │       ├───────────────────────────────────────────────────┤
+  └────────────────────────────────────────┘       │ Job 1: collect (permissions: { contents: read })  │
+                                                   │ 1. Guard main ref + --first-parent + align SHA    │
+                                                   │ 2. Collect, validate, render & pack stage tarball │
+                                                   │ 3. Upload artifact + check-budgets (continue)     │
+                                                   └────────────────────────┬──────────────────────────┘
+                                                                            │ immutable artifact ID +
+                                                                            │ SHA-256 + budget_outcome
+                                                                            ▼
+                                                   ┌───────────────────────────────────────────────────┐
+                                                   │ Job 2: collect-and-publish (contents: write)      │
+                                                   │ (fresh runner, no checkout/Python/Nix/Cargo/sudo) │
+                                                   │ 1. Download artifact, verify SHA-256 & tar safety │
+                                                   │ 2. env -i git push (fail closed on Anneal race)   │
+                                                   │ 3. Enforce performance budgets (fail on breach)   │
+                                                   └────────────────────────┬──────────────────────────┘
+                                                                            │
+                                                                            ▼
+                                                   ┌───────────────────────────────────────────────────┐
+                                                   │ Orphan Branch: refs/heads/benchmark-data          │
+                                                   │ ├── dashboard/{index.html,data.js} (kept)         │
+                                                   │ ├── anneal/records.jsonl   (canonical log)        │
+                                                   │ └── dashboard/anneal/                             │
+                                                   │     ├── index.html (zero-CDN SPA + inline)        │
+                                                   │     └── data.json  (columnar series + reg)        │
+                                                   └────────────────────────┬──────────────────────────┘
+                                                                            │
                                                      Checked out read-only (`persist-credentials: false`)
                                                      by `.github/workflows/docs.yml` (`temp-bench`)
-                                                                         │
-                                                                         ▼
-                                                   ┌────────────────────────────────────────────┐
-                                                   │ GitHub Pages (`actions/deploy-pages`)      │
-                                                   │ https://google.github.io/anneal/           │
-                                                   │   └── bench/anneal/{index.html,data.json}  │
-                                                   └────────────────────────────────────────────┘
+                                                                            │
+                                                                            ▼
+                                                   ┌───────────────────────────────────────────────────┐
+                                                   │ GitHub Pages (`actions/deploy-pages`)             │
+                                                   │ https://google.github.io/anneal/                  │
+                                                   │   └── bench/anneal/{index.html,data.json}         │
+                                                   └───────────────────────────────────────────────────┘
 ```
 
 ### 2.1 Co-Tenancy on `refs/heads/benchmark-data`
@@ -429,33 +440,57 @@ zero npm build steps and zero external runtime URLs:
 - **Triggers:**
   `on: { push: { branches: [main] }, schedule: [{ cron: '17 04 * * *' }],`
   `workflow_dispatch: {} }` — never `pull_request` or `pull_request_target`.
-- **Permissions:** Workflow-level `permissions: {}`; single job
-  `collect-and-publish` gated by `if: github.repository == 'google/zerocopy'`
-  with documented `permissions: { contents: write }` scoped to appending
-  telemetry to the orphan `benchmark-data` branch.
+- **Permissions & Two-Job Isolation:** Workflow-level `permissions: {}`; two
+  jobs both gated by
+  `if: github.repository == 'google/anneal' && github.ref == 'refs/heads/main'`
+  (with pre-step `test "$GITHUB_REF" = refs/heads/main` checks):
+  1. `collect` runs with `permissions: { contents: read }`, checks out
+     `ref: refs/heads/main` (`fetch-depth: 0`, `persist-credentials: false`),
+     installs Nix with `github-token: ''` so no token is written to
+     `/etc/nix/nix.conf`, builds/collects metrics, prepares the updated
+     `anneal/records.jsonl` and `dashboard/anneal/` into a gzipped tarball
+     (`anneal-perf-stage.tar.gz`) with its SHA-256 digest and base git object
+     IDs, uploads it via `./.github/actions/upload-file-artifact`, and evaluates
+     `perf_tracking.py check-budgets` (`continue-on-error: true`) so its outcome
+     is carried to the publish job.
+  2. `collect-and-publish` (`needs: collect`, named
+     `Collect and publish performance telemetry` for
+     `.github/workflows/docs.yml`) runs on a fresh runner with
+     `permissions: { contents: write }`, zero repository checkout, and zero
+     Python/Nix/Cargo/`sudo` execution. It downloads the immutable artifact ID
+     via pinned `actions/download-artifact`, verifies its SHA-256 digest and
+     rejects non-regular or traversal tar entries before extraction.
 - **Concurrency:**
   `concurrency: { group: anneal-perf-tracking, cancel-in-progress: false }` so
   rapid `main` merges serialize cleanly without aborting in-progress
   measurements.
-- **Root TCB Manifest, Checkout Hygiene, & Publish-Before-Gate Ordering:**
-  `actions/checkout` is pinned by 40-hex commit SHA with
-  `persist-credentials: false`, verifying `trusted/root-manifest.sha256` and
-  symlink/override guards before building or invoking Anneal binaries. After
-  `perf_tracking.py collect` and `perf_tracking.py validate` succeed,
-  `Publish telemetry and dashboard` always runs first—using an isolated
-  temporary clone authenticated strictly in that step via `GH_TOKEN` with a
-  5-attempt `git fetch origin benchmark-data` + idempotent replay + `git push`
-  compare-and-swap loop, plus a Markdown table and anomaly report written to
-  `$GITHUB_STEP_SUMMARY`—so budget breaches remain visible in red on
-  `dashboard/anneal/`—and copies the updated `records.jsonl` to `HISTORY_PATH`
-  inside `$RUNNER_TEMP`. A final `Check performance budgets` step (with no
-  `GH_TOKEN`) runs `perf_tracking.py check-budgets --history "$HISTORY_PATH"`
-  and fails CI if any Tier A ceiling/floor or trailing-median regression gate
-  is violated. Because standalone `google/anneal` does not check in
-  `zerocopy/proofs/`, the `Collect and validate performance metrics` step
-  currently aborts on the missing `zerocopy/proofs/` directory in standalone
-  `anneal-perf.yml` runs (before `Publish telemetry and dashboard` and
-  `Check performance budgets` run); Tier A ceilings and the `T_proof`
+- **Root TCB Manifest, First-Parent Ancestry, & Publish-Before-Gate Ordering:**
+  In `collect`, `actions/checkout` is pinned by 40-hex commit SHA with
+  `ref: refs/heads/main` and `persist-credentials: false`; `manifest` verifies
+  both `HEAD` and `github.sha` appear in `refs/remotes/origin/main`'s
+  `--first-parent` history, aligns local `main` to `github.sha`, and checks
+  `trusted/root-manifest.sha256` plus symlink/override guards before building
+  or invoking Anneal binaries. After `perf_tracking.py collect` and
+  `perf_tracking.py validate` succeed, `prepare-publish` renders
+  `dashboard/anneal/`, writes the Markdown summary to `$GITHUB_STEP_SUMMARY`
+  (with `GITHUB_ENV`, `GITHUB_PATH`, and `GITHUB_OUTPUT` unset for the Python
+  subprocesses), and copies the updated `records.jsonl` to `HISTORY_PATH`
+  inside `$RUNNER_TEMP`; `Check performance budgets` (`continue-on-error: true`)
+  then evaluates `perf_tracking.py check-budgets --history "$HISTORY_PATH"`. In
+  `collect-and-publish`, `Publish telemetry and dashboard` runs first—using
+  `/usr/bin/env -i` allowlisted `/usr/bin/git` calls with `GIT_CONFIG_VALUE_0`
+  scoped strictly to `git push`, treating already-landed payloads as idempotent
+  on retry, retrying disjoint sibling `benchmark-data` updates up to 5 times,
+  and failing closed if `anneal/records.jsonl` or `dashboard/anneal` diverged
+  concurrently—so budget breaches remain visible in red on `dashboard/anneal/`.
+  A final `Enforce performance budgets` step (with no `GH_TOKEN`) then checks
+  `needs.collect.outputs.budget_outcome` and fails CI if any Tier A
+  ceiling/floor or trailing-median regression gate was violated. Because
+  standalone `google/anneal` does not check in `zerocopy/proofs/`, the
+  `Collect and validate performance metrics` step currently aborts on the
+  missing `zerocopy/proofs/` directory in standalone `anneal-perf.yml` runs
+  (before `Prepare telemetry and dashboard`, `Publish telemetry and dashboard`,
+  and `Check performance budgets` run); Tier A ceilings and the `T_proof`
   trailing-median gate execute once the workflow runs against a checkout
   containing `zerocopy/proofs/` (or is pointed at one via `--repo-root` /
   `--categories`).
@@ -463,11 +498,11 @@ zero npm build steps and zero external runtime URLs:
   listens on `workflow_run` (`completed`, `branches: [main]`) for
   `Anneal Performance Tracking` in addition to `CI (Trusted)`. When triggered
   by `anneal-perf.yml`, `coordinate` verifies by workflow path/filename that
-  the run belongs to `google/zerocopy` (`main`,
+  the run belongs to `google/anneal` (`main`,
   `push`/`schedule`/`workflow_dispatch`) and that its
   `Publish telemetry and dashboard` step concluded `success` (even if the final
-  `Check performance budgets` step failed), confirms `ci-core-trusted.yml`
+  `Enforce performance budgets` step failed), confirms `ci-core-trusted.yml`
   succeeded on `push` for the same commit, and verifies that commit still
-  matches `refs/heads/main` before building rustdoc and copying
+  matches `refs/heads/main` before building the site and copying
   `benchmark-data/dashboard/*` read-only (`persist-credentials: false`) to
   GitHub Pages.

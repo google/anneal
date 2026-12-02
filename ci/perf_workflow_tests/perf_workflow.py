@@ -10,6 +10,11 @@
 
 from __future__ import annotations
 
+import copy
+import hashlib
+import subprocess
+import tarfile
+
 from .support import (
     ANNEAL_DIR,
     BUDGETS_PATH,
@@ -24,6 +29,13 @@ from .support import (
     WorkflowRepoFixture,
 )
 
+_ACTIONS_RUNTIME_VARS = (
+    "ACTIONS_CACHE_URL",
+    "ACTIONS_RESULTS_URL",
+    "ACTIONS_RUNTIME_TOKEN",
+    "ACTIONS_RUNTIME_URL",
+)
+
 
 class PerfWorkflowStaticCases:
     """`PerfWorkflowStaticTests` methods for the performance workflow's static
@@ -31,6 +43,187 @@ class PerfWorkflowStaticCases:
 
     def setUp(self):
         self.workflow = load_workflow(WORKFLOW_PATH)
+
+    def _assert_dispatch_and_credential_hardening(self, workflow: dict):
+        jobs = workflow["jobs"]
+        self.assertEqual(list(jobs.keys()), ["collect", "collect-and-publish"])
+
+        collect_job = jobs["collect"]
+        publish_job = jobs["collect-and-publish"]
+        expected_if = (
+            "github.repository == 'google/anneal' && github.ref == 'refs/heads/main'"
+        )
+        self.assertEqual(collect_job["if"], expected_if)
+        self.assertEqual(publish_job["if"], expected_if)
+        self.assertEqual(collect_job["permissions"], {"contents": "read"})
+        self.assertEqual(publish_job["permissions"], {"contents": "write"})
+        self.assertEqual(publish_job["needs"], "collect")
+        self.assertEqual(
+            publish_job["name"], "Collect and publish performance telemetry"
+        )
+
+        # Collect job steps: validate-ref -> checkout -> manifest -> ... ->
+        # collect -> prepare-publish -> upload-stage -> check-budgets.
+        c_steps = collect_job["steps"]
+        c_ids = [s.get("id") for s in c_steps]
+        v_idx = c_ids.index("validate-ref")
+        co_idx = c_ids.index("checkout")
+        m_idx = c_ids.index("manifest")
+        nix_idx = c_ids.index("nix")
+        col_idx = c_ids.index("collect")
+        prep_idx = c_ids.index("prepare-publish")
+        up_idx = c_ids.index("upload-stage")
+        chk_idx = c_ids.index("check-budgets")
+        self.assertLess(v_idx, co_idx)
+        self.assertLess(co_idx, m_idx)
+        self.assertLess(m_idx, col_idx)
+        self.assertLess(col_idx, prep_idx)
+        self.assertEqual(prep_idx + 1, up_idx)
+        self.assertEqual(up_idx + 1, chk_idx)
+        self.assertEqual(chk_idx, len(c_steps) - 1)
+
+        self.assertIn(
+            'test "$GITHUB_REF" = refs/heads/main', c_steps[v_idx]["run"]
+        )
+        checkout = c_steps[co_idx]
+        self.assertEqual(checkout["with"].get("ref"), "refs/heads/main")
+        self.assertEqual(checkout["with"].get("fetch-depth"), "0")
+        self.assertEqual(checkout["with"].get("persist-credentials"), "false")
+
+        manifest = c_steps[m_idx]
+        self.assertEqual(
+            manifest.get("env", {}).get("TRIGGER_SHA"), "${{ github.sha }}"
+        )
+        self.assertIn('test "$GITHUB_REF" = refs/heads/main', manifest["run"])
+        self.assertIn(
+            "git fetch --force origin +refs/heads/main:refs/remotes/origin/main",
+            manifest["run"],
+        )
+        self.assertIn(
+            "git rev-list --first-parent refs/remotes/origin/main",
+            manifest["run"],
+        )
+        self.assertIn('grep -Fxq -- "$head_sha"', manifest["run"])
+        self.assertIn('grep -Fxq -- "$TRIGGER_SHA"', manifest["run"])
+        self.assertIn('checkout --quiet -B main "$TRIGGER_SHA"', manifest["run"])
+        self.assertIn('test "$(git rev-parse HEAD)" = "$TRIGGER_SHA"', manifest["run"])
+
+        nix = c_steps[nix_idx]
+        self.assertEqual(nix.get("with", {}).get("github-token"), "")
+
+        prep = c_steps[prep_idx]
+        self.assertIn(
+            "/usr/bin/env -u GITHUB_ENV -u GITHUB_PATH -u GITHUB_OUTPUT",
+            prep["run"],
+        )
+        self.assertIn("perf_tracking.py", prep["run"])
+        self.assertIn("render_perf_dashboard.py", prep["run"])
+
+        self.assertEqual(
+            c_steps[up_idx].get("uses"), "./.github/actions/upload-file-artifact"
+        )
+        self.assertEqual(c_steps[chk_idx].get("continue-on-error"), "true")
+
+        for step in c_steps:
+            step_env = step.get("env", {})
+            step_run = step.get("run", "")
+            self.assertNotIn("GH_TOKEN", step_env)
+            for secret_tok in (
+                "GH_TOKEN",
+                "GIT_CONFIG_VALUE_0",
+                "AUTHORIZATION: basic",
+                "github.token",
+            ):
+                self.assertNotIn(secret_tok, step_run)
+            for val in step_env.values():
+                self.assertNotIn("github.token", str(val))
+            self.assertNotIn("${{", step_run)
+            if step.get("id") != "upload-stage":
+                for tok in _ACTIONS_RUNTIME_VARS:
+                    self.assertEqual(step_env.get(tok), "")
+            uses = step.get("uses", "")
+            if uses and uses != "./.github/actions/upload-file-artifact":
+                if uses.startswith("actions/checkout@"):
+                    self.assertEqual(
+                        step.get("with", {}).get("persist-credentials"), "false"
+                    )
+                else:
+                    self.assertEqual(step.get("with", {}).get("github-token"), "")
+
+        # Publish job: fresh VM with zero repo checkout, zero Python, zero sudo.
+        p_steps = publish_job["steps"]
+        p_ids = [s.get("id") for s in p_steps]
+        self.assertEqual(
+            p_ids,
+            [
+                "validate-publish",
+                "download-stage-1",
+                "retry-download-1",
+                "download-stage-2",
+                "retry-download-2",
+                "download-stage-3",
+                "verify-download",
+                "publish",
+                "enforce-budgets",
+            ],
+        )
+        self.assertIn(
+            'test "$GITHUB_REF" = refs/heads/main', p_steps[0]["run"]
+        )
+        dl_ids = {"download-stage-1", "download-stage-2", "download-stage-3"}
+        for dl in (s for s in p_steps if s.get("id") in dl_ids):
+            self.assertRegex(
+                dl["uses"], r"^actions/download-artifact@[0-9a-f]{40}$"
+            )
+            self.assertEqual(
+                dl.get("with", {}).get("artifact-ids"),
+                "${{ needs.collect.outputs.artifact_id }}",
+            )
+            self.assertNotIn("pattern", dl.get("with", {}))
+        self.assertEqual(p_steps[1].get("continue-on-error"), "true")
+        self.assertEqual(p_steps[3].get("continue-on-error"), "true")
+        self.assertIn('test -s "$STAGE_ARCHIVE"', p_steps[6]["run"])
+
+        publish = p_steps[7]
+        self.assertEqual(publish.get("name"), "Publish telemetry and dashboard")
+        self.assertEqual(
+            publish.get("shell"), "/usr/bin/bash --noprofile --norc -e {0}"
+        )
+        pub_env = publish.get("env", {})
+        self.assertEqual(pub_env.get("GH_TOKEN"), "${{ github.token }}")
+        for cleared in ("BASH_ENV", "ENV", "LD_PRELOAD", "LD_LIBRARY_PATH"):
+            self.assertEqual(pub_env.get(cleared), "")
+        self.assertEqual(pub_env.get("GIT_CONFIG_GLOBAL"), "/dev/null")
+        self.assertEqual(pub_env.get("GIT_CONFIG_NOSYSTEM"), "1")
+        self.assertEqual(
+            pub_env.get("PATH"),
+            "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+        )
+        self.assertIn("/usr/bin/env -i", publish["run"])
+        self.assertIn("safe_git()", publish["run"])
+        self.assertIn("/usr/bin/sha256sum --check --strict", publish["run"])
+        self.assertNotIn("export GIT_CONFIG_VALUE_0", publish["run"])
+
+        for step in p_steps:
+            step_env = step.get("env", {})
+            step_run = step.get("run", "")
+            uses = step.get("uses", "")
+            self.assertFalse(uses.startswith("actions/checkout@"))
+            for forbidden in (
+                "python3",
+                "perf_tracking.py",
+                "render_perf_dashboard.py",
+                "sudo",
+            ):
+                self.assertNotIn(forbidden, step_run)
+            if step.get("id") != "publish":
+                self.assertNotIn("GH_TOKEN", step_env)
+                for val in step_env.values():
+                    self.assertNotIn("github.token", str(val))
+            if step.get("id") not in dl_ids:
+                for tok in _ACTIONS_RUNTIME_VARS:
+                    self.assertEqual(step_env.get(tok), "")
+            self.assertNotIn("${{", step_run)
 
     def test_triggers_permissions_and_concurrency_are_fork_safe(self):
         on_cfg = self.workflow["on"]
@@ -52,65 +245,37 @@ class PerfWorkflowStaticCases:
         )
 
     def test_job_pinning_env_stripping_and_token_scoping(self):
-        jobs = self.workflow["jobs"]
-        self.assertEqual(list(jobs.keys()), ["collect-and-publish"])
-        job = jobs["collect-and-publish"]
-        self.assertEqual(job["if"], "github.repository == 'google/anneal'")
-        self.assertEqual(job["runs-on"], "ubuntu-24.04")
-        self.assertEqual(job["timeout-minutes"], "45")
-        self.assertEqual(job["permissions"], {"contents": "write"})
-        for tok in (
-            "ACTIONS_CACHE_URL",
-            "ACTIONS_RESULTS_URL",
-            "ACTIONS_RUNTIME_TOKEN",
-            "ACTIONS_RUNTIME_URL",
-        ):
-            self.assertEqual(job["env"][tok], "")
+        self._assert_dispatch_and_credential_hardening(self.workflow)
 
-        steps = job["steps"]
-        sandbox = next(s for s in steps if s.get("id") == "sandbox")
+        collect_job = self.workflow["jobs"]["collect"]
+        self.assertEqual(collect_job["runs-on"], "ubuntu-24.04")
+        self.assertEqual(collect_job["timeout-minutes"], "45")
+
+        c_steps = collect_job["steps"]
+        sandbox = next(s for s in c_steps if s.get("id") == "sandbox")
         self.assertIn("bubblewrap", sandbox["run"])
         self.assertIn("/etc/apparmor.d/bwrap", sandbox["run"])
         self.assertIn("bwrap --unshare-all", sandbox["run"])
         self.assertIn("-- /true", sandbox["run"])
-        checkout = next(s for s in steps if s.get("id") == "checkout")
-        self.assertRegex(
-            checkout["uses"],
-            r"^actions/checkout@[0-9a-f]{40}$",
-        )
-        self.assertEqual(checkout["with"]["persist-credentials"], "false")
-
-        nix = next(s for s in steps if s.get("id") == "nix")
+        checkout = next(s for s in c_steps if s.get("id") == "checkout")
+        self.assertRegex(checkout["uses"], r"^actions/checkout@[0-9a-f]{40}$")
+        nix = next(s for s in c_steps if s.get("id") == "nix")
         self.assertRegex(
             nix["uses"],
             r"^DeterminateSystems/determinate-nix-action@[0-9a-f]{40}$",
         )
-
-        # `collect` must only collect+validate, `publish` must run next with
-        # `GH_TOKEN` scoped strictly to it, and `check-budgets` must run last
-        # without `GH_TOKEN`. No `${{ ... }}` expression may appear inside any
-        # `run:` script.
-        step_ids = [s.get("id") for s in steps]
-        collect_idx = step_ids.index("collect")
-        publish_idx = step_ids.index("publish")
-        check_idx = step_ids.index("check-budgets")
-        self.assertLess(collect_idx, publish_idx)
-        self.assertEqual(publish_idx + 1, check_idx)
-        self.assertEqual(check_idx, len(steps) - 1)
-
-        collect = steps[collect_idx]
+        collect = next(s for s in c_steps if s.get("id") == "collect")
         self.assertIn("perf_tracking.py collect", collect["run"])
         self.assertIn("perf_tracking.py validate", collect["run"])
         self.assertNotIn("check-budgets", collect["run"])
 
-        publish = steps[publish_idx]
-        self.assertEqual(publish["env"]["GH_TOKEN"], "${{ github.token }}")
+        prepare = next(s for s in c_steps if s.get("id") == "prepare-publish")
         self.assertEqual(
-            publish["env"]["HISTORY_PATH"],
+            prepare["env"]["HISTORY_PATH"],
             "${{ runner.temp }}/anneal-perf-records.jsonl",
         )
 
-        check_budgets = steps[check_idx]
+        check_budgets = next(s for s in c_steps if s.get("id") == "check-budgets")
         self.assertIn("perf_tracking.py check-budgets", check_budgets["run"])
         self.assertIn("--budgets ci/perf_budgets.json", check_budgets["run"])
         self.assertIn('--history "$HISTORY_PATH"', check_budgets["run"])
@@ -119,12 +284,7 @@ class PerfWorkflowStaticCases:
             "${{ runner.temp }}/anneal-perf-records.jsonl",
         )
 
-        for step in steps:
-            if step.get("id") != "publish":
-                self.assertNotIn("GH_TOKEN", step.get("env", {}))
-            self.assertNotIn("${{", step.get("run", ""))
-
-        manifest_step = next(s for s in steps if s.get("id") == "manifest")
+        manifest_step = next(s for s in c_steps if s.get("id") == "manifest")
         self.assertIn(
             "sha256sum --check --strict trusted/root-manifest.sha256",
             manifest_step["run"],
@@ -132,19 +292,185 @@ class PerfWorkflowStaticCases:
         for forbidden in (".cargo", "rust-toolchain", "rust-toolchain.toml", ".gitmodules"):
             self.assertIn(forbidden, manifest_step["run"])
 
+    def test_dispatch_and_credential_hardening_negative_controls(self):
+        def _mutate_and_expect_fail(mutator):
+            wf = copy.deepcopy(self.workflow)
+            mutator(wf)
+            with self.assertRaises(AssertionError):
+                self._assert_dispatch_and_credential_hardening(wf)
+
+        # 1. Dropping `&& github.ref == 'refs/heads/main'` on either job fails.
+        _mutate_and_expect_fail(
+            lambda wf: wf["jobs"]["collect"].__setitem__(
+                "if", "github.repository == 'google/anneal'"
+            )
+        )
+        _mutate_and_expect_fail(
+            lambda wf: wf["jobs"]["collect-and-publish"].__setitem__(
+                "if", "github.repository == 'google/anneal'"
+            )
+        )
+        # 2. Granting `contents: write` to the collect job fails.
+        _mutate_and_expect_fail(
+            lambda wf: wf["jobs"]["collect"]["permissions"].__setitem__(
+                "contents", "write"
+            )
+        )
+        # 3. Dropping `ref: refs/heads/main` from checkout fails.
+        _mutate_and_expect_fail(
+            lambda wf: next(
+                s for s in wf["jobs"]["collect"]["steps"] if s.get("id") == "checkout"
+            )["with"].pop("ref")
+        )
+        # 4. Dropping `github-token: ''` from determinate-nix-action fails.
+        _mutate_and_expect_fail(
+            lambda wf: next(
+                s for s in wf["jobs"]["collect"]["steps"] if s.get("id") == "nix"
+            )["with"].pop("github-token")
+        )
+        # 5. Dropping first-parent or `$GITHUB_REF` check from manifest fails.
+        def _drop_fp(wf):
+            m = next(
+                s for s in wf["jobs"]["collect"]["steps"] if s.get("id") == "manifest"
+            )
+            m["run"] = m["run"].replace(
+                "git rev-list --first-parent refs/remotes/origin/main", "true"
+            )
+
+        _mutate_and_expect_fail(_drop_fp)
+
+        def _drop_gref(wf):
+            m = next(
+                s for s in wf["jobs"]["collect"]["steps"] if s.get("id") == "manifest"
+            )
+            m["run"] = m["run"].replace('test "$GITHUB_REF" = refs/heads/main', "true")
+
+        _mutate_and_expect_fail(_drop_gref)
+
+        # 6. Exposing `GH_TOKEN` or `GIT_CONFIG_VALUE_0` in `prepare-publish`.
+        _mutate_and_expect_fail(
+            lambda wf: next(
+                s
+                for s in wf["jobs"]["collect"]["steps"]
+                if s.get("id") == "prepare-publish"
+            )["env"].__setitem__("GH_TOKEN", "${{ github.token }}")
+        )
+        mut_gitcfg = copy.deepcopy(self.workflow)
+        prep_cfg = next(
+            s
+            for s in mut_gitcfg["jobs"]["collect"]["steps"]
+            if s.get("id") == "prepare-publish"
+        )
+        prep_cfg["run"] += "\nexport GIT_CONFIG_VALUE_0=secret\n"
+        with self.assertRaises(AssertionError) as gitcfg_err:
+            self._assert_dispatch_and_credential_hardening(mut_gitcfg)
+        self.assertIn("GIT_CONFIG_VALUE_0", str(gitcfg_err.exception))
+        # 7. Running Python telemetry scripts inside `publish` fails.
+        def _add_py_to_publish(wf):
+            pub = next(
+                s
+                for s in wf["jobs"]["collect-and-publish"]["steps"]
+                if s.get("id") == "publish"
+            )
+            pub["run"] += "\n/usr/bin/python3 -I -B ci/perf_tracking.py append a b\n"
+
+        _mutate_and_expect_fail(_add_py_to_publish)
+
 
 class PerfWorkflowPublishExecutionCases:
     """`PerfWorkflowPublishExecutionTests` methods for executing the performance
-    workflow's publish step."""
+    workflow's ref-guard, prepare, publish, and budget steps."""
 
     def setUp(self):
         self.workflow = load_workflow(WORKFLOW_PATH)
+        self.validate_ref_script = find_workflow_step(
+            self.workflow, "collect", step_id="validate-ref"
+        )["run"]
+        self.manifest_script = find_workflow_step(
+            self.workflow, "collect", step_id="manifest"
+        )["run"]
+        self.prepare_script = find_workflow_step(
+            self.workflow, "collect", step_id="prepare-publish"
+        )["run"]
+        self.check_budgets_script = find_workflow_step(
+            self.workflow, "collect", step_id="check-budgets"
+        )["run"]
         self.publish_script = find_workflow_step(
             self.workflow, "collect-and-publish", step_id="publish"
         )["run"]
-        self.check_budgets_script = find_workflow_step(
-            self.workflow, "collect-and-publish", step_id="check-budgets"
+        self.enforce_budgets_script = find_workflow_step(
+            self.workflow, "collect-and-publish", step_id="enforce-budgets"
         )["run"]
+
+    def _run_prepare(
+        self,
+        *,
+        fx: WorkflowRepoFixture,
+        bare_repo: Path,
+        record: dict,
+        tmp_root: Path,
+        summary_path: Path,
+        stage_archive: Path,
+    ):
+        rec_path = tmp_root / "record.json"
+        rec_path.write_text(json.dumps(record), encoding="utf-8")
+        runner_temp = tmp_root / "runner_temp"
+        runner_temp.mkdir(exist_ok=True)
+        gh_out = tmp_root / "github_output.txt"
+        gh_out.write_text("", encoding="utf-8")
+        env = os.environ.copy()
+        env.pop("GH_TOKEN", None)
+        env.pop("GIT_CONFIG_VALUE_0", None)
+        env.update(
+            {
+                "REPO_REMOTE_URL": bare_repo.as_uri(),
+                "RECORD_PATH": str(rec_path),
+                "HISTORY_PATH": str(runner_temp / "anneal-perf-records.jsonl"),
+                "STAGE_ARCHIVE": str(stage_archive),
+                "PROFILE_NAME": "github-ubuntu-24.04-x86_64",
+                "RUNNER_TEMP": str(runner_temp),
+                "GITHUB_STEP_SUMMARY": str(summary_path),
+                "GITHUB_OUTPUT": str(gh_out),
+            }
+        )
+        res = fx.run_bash(self.prepare_script, cwd=ANNEAL_DIR, env=env, strict=False)
+        digest = ""
+        for line in gh_out.read_text(encoding="utf-8").splitlines():
+            if line.startswith("stage_sha256="):
+                digest = line.split("=", 1)[1].strip()
+        return res, digest
+
+    def _run_publish_only(
+        self,
+        *,
+        fx: WorkflowRepoFixture,
+        bare_repo: Path,
+        tmp_root: Path,
+        stage_archive: Path,
+        stage_sha256: str,
+        extra_env: dict[str, str] | None = None,
+    ):
+        runner_temp = tmp_root / "runner_temp"
+        runner_temp.mkdir(exist_ok=True)
+        env = os.environ.copy()
+        env.update(
+            {
+                "GH_TOKEN": "test-dummy-token",
+                "REPO_REMOTE_URL": bare_repo.as_uri(),
+                "STAGE_ARCHIVE": str(stage_archive),
+                "STAGE_SHA256": stage_sha256,
+                "RUNNER_TEMP": str(runner_temp),
+                "BASH_ENV": "",
+                "ENV": "",
+                "LD_PRELOAD": "",
+                "LD_LIBRARY_PATH": "",
+                "GIT_CONFIG_GLOBAL": "/dev/null",
+                "GIT_CONFIG_NOSYSTEM": "1",
+            }
+        )
+        if extra_env:
+            env.update(extra_env)
+        return fx.run_bash(self.publish_script, cwd=ANNEAL_DIR, env=env, strict=False)
 
     def _run_publish(
         self,
@@ -155,24 +481,141 @@ class PerfWorkflowPublishExecutionCases:
         tmp_root: Path,
         summary_path: Path,
     ):
-        rec_path = tmp_root / "record.json"
-        rec_path.write_text(json.dumps(record), encoding="utf-8")
-        runner_temp = tmp_root / "runner_temp"
-        runner_temp.mkdir(exist_ok=True)
-        env = os.environ.copy()
-        env.update(
-            {
-                "GH_TOKEN": "",
-                "ORIGIN_URL": bare_repo.as_uri(),
-                "REPO_REMOTE_URL": bare_repo.as_uri(),
-                "RECORD_PATH": str(rec_path),
-                "HISTORY_PATH": str(runner_temp / "anneal-perf-records.jsonl"),
-                "PROFILE_NAME": "github-ubuntu-24.04-x86_64",
-                "RUNNER_TEMP": str(runner_temp),
-                "GITHUB_STEP_SUMMARY": str(summary_path),
-            }
+        stage_archive = tmp_root / "anneal-perf-stage.tar.gz"
+        prep_res, digest = self._run_prepare(
+            fx=fx,
+            bare_repo=bare_repo,
+            record=record,
+            tmp_root=tmp_root,
+            summary_path=summary_path,
+            stage_archive=stage_archive,
         )
-        return fx.run_bash(self.publish_script, cwd=ANNEAL_DIR, env=env, strict=False)
+        if prep_res.returncode != 0:
+            return prep_res
+        return self._run_publish_only(
+            fx=fx,
+            bare_repo=bare_repo,
+            tmp_root=tmp_root,
+            stage_archive=stage_archive,
+            stage_sha256=digest,
+        )
+
+    def test_validate_ref_and_manifest_first_parent_guard(self):
+        manifest_offline = self.manifest_script.replace(
+            "git fetch --force origin +refs/heads/main:refs/remotes/origin/main",
+            "true",
+        )
+        with WorkflowRepoFixture(prefix="anneal-perf-refguard-") as fx:
+            repo = fx.root / "repo"
+            runner_temp = fx.root / "runner_temp"
+            runner_temp.mkdir()
+            (repo / "trusted").mkdir(parents=True)
+            manifest_lines = []
+            for name in ("Cargo.toml", "Cargo.lock", "flake.nix", "flake.lock"):
+                data = f"# {name}\n".encode("utf-8")
+                (repo / name).write_bytes(data)
+                manifest_lines.append(
+                    f"{hashlib.sha256(data).hexdigest()}  {name}\n"
+                )
+            (repo / "trusted/root-manifest.sha256").write_text(
+                "".join(manifest_lines), encoding="utf-8"
+            )
+            fx.git(fx.root, "init", "-q", "--initial-branch=main", str(repo))
+            fx.git(repo, "add", ".")
+            fx.git(
+                repo, "-c", "user.name=T", "-c", "user.email=t@e", "commit", "-qm", "c0"
+            )
+            base_tree = fx.git(repo, "rev-parse", "HEAD^{tree}").stdout.strip()
+            head_sha = fx.git(repo, "rev-parse", "HEAD").stdout.strip()
+            # Build 2,000 first-parent commits (>80 KiB) so `grep -Fxq` on the
+            # temp file verifies no SIGPIPE on large histories.
+            fi_lines = []
+            for idx in range(1, 2001):
+                msg = f"c{idx}\n"
+                parent = head_sha if idx == 1 else f":{idx - 1}"
+                fi_lines.append(
+                    f"commit refs/heads/main\nmark :{idx}\n"
+                    f"committer T <t@e> 1700000000 +0000\n"
+                    f"data {len(msg)}\n{msg}from {parent}\n"
+                )
+                if idx == 2000:
+                    newer = "newer tip commit\n"
+                    fi_lines.append(
+                        f"M 100644 inline newer.txt\ndata {len(newer)}\n{newer}"
+                    )
+            subprocess.run(
+                ["git", "fast-import", "--quiet"],
+                cwd=repo,
+                input="".join(fi_lines),
+                text=True,
+                check=True,
+            )
+            tip_sha = fx.git(repo, "rev-parse", "refs/heads/main").stdout.strip()
+            self.assertNotEqual(tip_sha, head_sha)
+            fx.git(repo, "checkout", "--force", "--quiet", "--detach", tip_sha)
+            self.assertTrue((repo / "newer.txt").is_file())
+            fx.git(repo, "update-ref", "refs/remotes/origin/main", tip_sha)
+            side_sha = fx.git(
+                repo,
+                "-c",
+                "user.name=T",
+                "-c",
+                "user.email=t@e",
+                "commit-tree",
+                base_tree,
+                "-m",
+                "side",
+            ).stdout.strip()
+
+            base_env = {
+                **os.environ,
+                "GITHUB_REF": "refs/heads/main",
+                "GITHUB_WORKSPACE": str(repo),
+                "RUNNER_TEMP": str(runner_temp),
+                "TRIGGER_SHA": head_sha,
+            }
+            ok_ref = fx.run_bash(
+                self.validate_ref_script, cwd=repo, env=base_env, strict=False
+            )
+            self.assertEqual(ok_ref.returncode, 0, ok_ref.stdout + ok_ref.stderr)
+            ok_man = fx.run_bash(
+                manifest_offline, cwd=repo, env=base_env, strict=False
+            )
+            self.assertEqual(ok_man.returncode, 0, ok_man.stdout + ok_man.stderr)
+            self.assertEqual(fx.git(repo, "rev-parse", "HEAD").stdout.strip(), head_sha)
+            self.assertEqual(
+                fx.git(repo, "rev-parse", "--abbrev-ref", "HEAD").stdout.strip(),
+                "main",
+            )
+            self.assertFalse((repo / "newer.txt").exists())
+
+            bad_ref_env = {**base_env, "GITHUB_REF": "refs/heads/feature"}
+            self.assertNotEqual(
+                fx.run_bash(
+                    self.validate_ref_script, cwd=repo, env=bad_ref_env, strict=False
+                ).returncode,
+                0,
+            )
+            self.assertNotEqual(
+                fx.run_bash(
+                    manifest_offline, cwd=repo, env=bad_ref_env, strict=False
+                ).returncode,
+                0,
+            )
+            bad_trig_env = {**base_env, "TRIGGER_SHA": side_sha}
+            self.assertNotEqual(
+                fx.run_bash(
+                    manifest_offline, cwd=repo, env=bad_trig_env, strict=False
+                ).returncode,
+                0,
+            )
+            fx.git(repo, "checkout", "--quiet", "--detach", side_sha)
+            self.assertNotEqual(
+                fx.run_bash(
+                    manifest_offline, cwd=repo, env=base_env, strict=False
+                ).returncode,
+                0,
+            )
 
     def test_orphan_creation_cotenancy_idempotency_and_cas_retry(self):
         with WorkflowRepoFixture(prefix="anneal-perf-pub-") as fx:
@@ -193,8 +636,7 @@ class PerfWorkflowPublishExecutionCases:
             self.assertTrue((inspect / "dashboard/anneal/index.html").is_file())
             self.assertTrue((inspect / "dashboard/anneal/data.json").is_file())
 
-            # 2. Add pre-existing sibling Criterion dashboard files and verify
-            # they survive subsequent publishes untouched.
+            # 2. Pre-existing sibling Criterion files survive publishes.
             (inspect / "dashboard/index.html").write_text(
                 "<html>Criterion</html>\n", encoding="utf-8"
             )
@@ -210,28 +652,25 @@ class PerfWorkflowPublishExecutionCases:
             )
             fx.git(inspect, "push", "-q", "origin", "benchmark-data")
 
-            # 3. Idempotent same-SHA rerun keeps exactly 1 record and preserves
-            # sibling Criterion files.
+            # 3. Idempotent same-SHA rerun keeps 1 record and sibling files.
             res_dup = self._run_publish(
                 fx=fx, bare_repo=bare, record=rec1, tmp_root=root, summary_path=summary
             )
             self.assertEqual(res_dup.returncode, 0, res_dup.stdout + res_dup.stderr)
 
-            # 4. Concurrent-writer CAS retry: install a pre-receive hook that
-            # commits a concurrent record on the first push attempt and rejects
-            # attempt 1, forcing the publish script's CAS loop to re-fetch,
-            # merge both records, and succeed on attempt 2.
-            rec_concurrent = _make_record(2, 2000, subject="Concurrent commit")
+            # 4. Disjoint concurrent Criterion CAS retry succeeds on attempt 2.
             concurrent_work = fx.clone_repo(
                 bare, "concurrent_work", branch="benchmark-data"
             )
             fx.git(concurrent_work, "config", "user.name", "Other")
             fx.git(concurrent_work, "config", "user.email", "o@example.com")
-            perf_tracking.append_record(
-                concurrent_work / "anneal/records.jsonl", rec_concurrent
+            (concurrent_work / "dashboard/index.html").write_text(
+                "<html>Criterion v2</html>\n", encoding="utf-8"
             )
             concurrent_sha = fx.commit_all(
-                concurrent_work, "Concurrent push", paths=("anneal/records.jsonl",)
+                concurrent_work,
+                "Concurrent Criterion push",
+                paths=("dashboard/index.html",),
             )
             fx.git(
                 bare,
@@ -242,19 +681,14 @@ class PerfWorkflowPublishExecutionCases:
                 str(concurrent_work),
                 f"{concurrent_sha}:refs/tmp/concurrent",
             )
-
             marker = root / "cas_hook_fired"
             fx.write_executable(
                 bare / "hooks/pre-receive",
-                "#!/usr/bin/env bash\n"
-                "set -euo pipefail\n"
-                "unset GIT_QUARANTINE_PATH\n"
+                "#!/usr/bin/env bash\nset -euo pipefail\nunset GIT_QUARANTINE_PATH\n"
                 f"if [ ! -f '{marker}' ]; then\n"
                 f"  touch '{marker}'\n"
                 f"  git update-ref refs/heads/benchmark-data '{concurrent_sha}'\n"
-                "  echo 'simulated concurrent push race' >&2\n"
-                "  exit 1\n"
-                "fi\n",
+                "  echo 'simulated concurrent push race' >&2\n  exit 1\nfi\n",
             )
 
             rec3 = _make_record(3, 3000, subject="Third commit")
@@ -268,7 +702,7 @@ class PerfWorkflowPublishExecutionCases:
             fx.git(inspect, "checkout", "--quiet", "FETCH_HEAD")
             self.assertEqual(
                 (inspect / "dashboard/index.html").read_text(encoding="utf-8"),
-                "<html>Criterion</html>\n",
+                "<html>Criterion v2</html>\n",
             )
             self.assertEqual(
                 (inspect / "dashboard/data.js").read_text(encoding="utf-8"),
@@ -279,7 +713,230 @@ class PerfWorkflowPublishExecutionCases:
             )
             self.assertEqual(
                 [r["commit"]["sha"] for r in final_records],
-                [rec1["commit"]["sha"], rec_concurrent["commit"]["sha"], rec3["commit"]["sha"]],
+                [rec1["commit"]["sha"], rec3["commit"]["sha"]],
+            )
+
+            # 5. Conflicting concurrent update to `anneal/records.jsonl` fails
+            # closed rather than clobbering.
+            (bare / "hooks/pre-receive").unlink()
+            stage_conflict = root / "stage_conflict.tar.gz"
+            rec4 = _make_record(4, 4000, subject="Fourth commit")
+            prep_ok, digest_conflict = self._run_prepare(
+                fx=fx,
+                bare_repo=bare,
+                record=rec4,
+                tmp_root=root,
+                summary_path=summary,
+                stage_archive=stage_conflict,
+            )
+            self.assertEqual(prep_ok.returncode, 0, prep_ok.stdout + prep_ok.stderr)
+
+            conflict_work = fx.clone_repo(
+                bare, "conflict_work", branch="benchmark-data"
+            )
+            fx.git(conflict_work, "config", "user.name", "Other")
+            fx.git(conflict_work, "config", "user.email", "o@example.com")
+            perf_tracking.append_record(
+                conflict_work / "anneal/records.jsonl",
+                _make_record(5, 5000, subject="Concurrent telemetry racer"),
+            )
+            fx.commit_all(
+                conflict_work, "Concurrent telemetry push", paths=("anneal/records.jsonl",)
+            )
+            fx.git(conflict_work, "push", "-q", "origin", "benchmark-data")
+
+            res_conflict = self._run_publish_only(
+                fx=fx,
+                bare_repo=bare,
+                tmp_root=root,
+                stage_archive=stage_conflict,
+                stage_sha256=digest_conflict,
+            )
+            self.assertNotEqual(res_conflict.returncode, 0)
+            self.assertIn("modified anneal/records.jsonl", res_conflict.stderr)
+
+    def test_publish_rejects_bad_digest_symlink_and_traversal_archives(self):
+        with WorkflowRepoFixture(prefix="anneal-perf-badarc-") as fx:
+            root = fx.root
+            bare = fx.init_repo("remote.git", bare=True)
+            summary = root / "summary.md"
+            stage_arc = root / "stage.tar.gz"
+            prep, digest = self._run_prepare(
+                fx=fx,
+                bare_repo=bare,
+                record=_make_record(1, 1000),
+                tmp_root=root,
+                summary_path=summary,
+                stage_archive=stage_arc,
+            )
+            self.assertEqual(prep.returncode, 0, prep.stdout + prep.stderr)
+
+            # 1. Wrong SHA-256 digest fails closed.
+            bad_dig = self._run_publish_only(
+                fx=fx,
+                bare_repo=bare,
+                tmp_root=root,
+                stage_archive=stage_arc,
+                stage_sha256="0" * 64,
+            )
+            self.assertNotEqual(bad_dig.returncode, 0)
+
+            # 2. Archive containing a symlink fails closed before extraction.
+            sym_arc = root / "sym.tar.gz"
+            with tarfile.open(sym_arc, "w:gz") as tf:
+                info = tarfile.TarInfo("dashboard/anneal/escape")
+                info.type = tarfile.SYMTYPE
+                info.linkname = "/etc/passwd"
+                tf.addfile(info)
+            sym_res = self._run_publish_only(
+                fx=fx,
+                bare_repo=bare,
+                tmp_root=root,
+                stage_archive=sym_arc,
+                stage_sha256=hashlib.sha256(sym_arc.read_bytes()).hexdigest(),
+            )
+            self.assertNotEqual(sym_res.returncode, 0)
+            self.assertIn("disallowed archive entry type", sym_res.stderr)
+
+            # 3. Archive containing `../` traversal fails closed.
+            trav_arc = root / "trav.tar.gz"
+            with tarfile.open(trav_arc, "w:gz") as tf:
+                payload = b"evil\n"
+                info = tarfile.TarInfo("../escape.txt")
+                info.size = len(payload)
+                import io
+
+                tf.addfile(info, io.BytesIO(payload))
+            trav_res = self._run_publish_only(
+                fx=fx,
+                bare_repo=bare,
+                tmp_root=root,
+                stage_archive=trav_arc,
+                stage_sha256=hashlib.sha256(trav_arc.read_bytes()).hexdigest(),
+            )
+            self.assertNotEqual(trav_res.returncode, 0)
+            self.assertIn("disallowed archive entry path", trav_res.stderr)
+
+    def test_publish_neutralizes_env_git_config(self):
+        with WorkflowRepoFixture(prefix="anneal-perf-envgit-") as fx:
+            root = fx.root
+            bare = fx.init_repo("remote.git", bare=True)
+            summary = root / "summary.md"
+            stage_arc = root / "stage.tar.gz"
+            prep, digest = self._run_prepare(
+                fx=fx,
+                bare_repo=bare,
+                record=_make_record(1, 1000, subject="Env git test"),
+                tmp_root=root,
+                summary_path=summary,
+                stage_archive=stage_arc,
+            )
+            self.assertEqual(prep.returncode, 0, prep.stdout + prep.stderr)
+
+            evil_hooks = root / "evil_hooks"
+            evil_hooks.mkdir()
+            pwn_marker = root / "hook_ran"
+            fx.write_executable(
+                evil_hooks / "pre-commit",
+                f"#!/usr/bin/env bash\ntouch '{pwn_marker}'\nexit 1\n",
+            )
+            res = self._run_publish_only(
+                fx=fx,
+                bare_repo=bare,
+                tmp_root=root,
+                stage_archive=stage_arc,
+                stage_sha256=digest,
+                extra_env={
+                    "GIT_CONFIG_PARAMETERS": f"'core.hooksPath={evil_hooks}'",
+                    "GIT_CONFIG_COUNT": "1",
+                    "GIT_CONFIG_KEY_0": "core.hooksPath",
+                    "GIT_CONFIG_VALUE_0": str(evil_hooks),
+                    "GIT_EXEC_PATH": str(evil_hooks),
+                },
+            )
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+            self.assertFalse(pwn_marker.exists())
+
+    def test_publish_retry_succeeds_after_ambiguous_push_error(self):
+        with WorkflowRepoFixture(prefix="anneal-perf-ambig-") as fx:
+            root = fx.root
+            bare = fx.init_repo("remote.git", bare=True)
+            summary = root / "step_summary.md"
+
+            rec1 = _make_record(1, 1000, subject="First commit")
+            res1 = self._run_publish(
+                fx=fx, bare_repo=bare, record=rec1, tmp_root=root, summary_path=summary
+            )
+            self.assertEqual(res1.returncode, 0, res1.stdout + res1.stderr)
+
+            stage_arc = root / "stage_rec2.tar.gz"
+            rec2 = _make_record(2, 2000, subject="Second commit")
+            prep2, digest2 = self._run_prepare(
+                fx=fx,
+                bare_repo=bare,
+                record=rec2,
+                tmp_root=root,
+                summary_path=summary,
+                stage_archive=stage_arc,
+            )
+            self.assertEqual(prep2.returncode, 0, prep2.stdout + prep2.stderr)
+
+            # Extract the staged archive to build the exact landed commit.
+            landed_work = fx.clone_repo(bare, "landed_work", branch="benchmark-data")
+            fx.git(landed_work, "config", "user.name", "Other")
+            fx.git(landed_work, "config", "user.email", "o@example.com")
+            with tarfile.open(stage_arc, "r:gz") as tf:
+                tf.extractall(root / "unpacked", filter="data")
+            (landed_work / "anneal/records.jsonl").write_bytes(
+                (root / "unpacked/anneal/records.jsonl").read_bytes()
+            )
+            for src in (root / "unpacked/dashboard/anneal").rglob("*"):
+                if src.is_file():
+                    dst = landed_work / src.relative_to(root / "unpacked")
+                    dst.parent.mkdir(parents=True, exist_ok=True)
+                    dst.write_bytes(src.read_bytes())
+            landed_sha = fx.commit_all(
+                landed_work,
+                "Record Anneal performance telemetry",
+                paths=("anneal/records.jsonl", "dashboard/anneal"),
+            )
+            fx.git(
+                bare,
+                "--git-dir",
+                str(bare),
+                "fetch",
+                "--quiet",
+                str(landed_work),
+                f"{landed_sha}:refs/tmp/landed",
+            )
+
+            marker = root / "ambiguous_push_fired"
+            fx.write_executable(
+                bare / "hooks/pre-receive",
+                "#!/usr/bin/env bash\nset -euo pipefail\nunset GIT_QUARANTINE_PATH\n"
+                f"if [ ! -f '{marker}' ]; then\n"
+                f"  touch '{marker}'\n"
+                f"  git update-ref refs/heads/benchmark-data '{landed_sha}'\n"
+                "  echo 'simulated post-commit transport error' >&2\n  exit 1\nfi\n",
+            )
+
+            res2 = self._run_publish_only(
+                fx=fx,
+                bare_repo=bare,
+                tmp_root=root,
+                stage_archive=stage_arc,
+                stage_sha256=digest2,
+            )
+            self.assertEqual(res2.returncode, 0, res2.stdout + res2.stderr)
+            self.assertIn("conflicted; retrying", res2.stderr)
+
+            inspect = fx.clone_repo(bare, "inspect", branch="benchmark-data")
+            final_records = perf_tracking.load_records_jsonl(
+                inspect / "anneal/records.jsonl"
+            )
+            self.assertEqual(
+                [r["commit"]["sha"] for r in final_records],
+                [rec1["commit"]["sha"], rec2["commit"]["sha"]],
             )
 
     def test_ls_remote_error_surfaces_stderr_and_fails_closed(self):
@@ -337,6 +994,26 @@ class PerfWorkflowPublishExecutionCases:
             self.assertNotEqual(chk_res.returncode, 0)
             self.assertIn("BUDGET VIOLATION", chk_res.stderr)
             self.assertIn("omnibus_tar_zst_bytes", chk_res.stderr)
+
+            enf_fail = fx.run_bash(
+                self.enforce_budgets_script,
+                cwd=ANNEAL_DIR,
+                env={**os.environ, "BUDGET_OUTCOME": "failure"},
+                strict=False,
+            )
+            self.assertNotEqual(enf_fail.returncode, 0)
+            self.assertIn(
+                "::error title=Performance budget violation::", enf_fail.stdout
+            )
+            self.assertIn("outcome=failure", enf_fail.stdout)
+            self.assertIn("Check performance budgets", enf_fail.stdout)
+            enf_ok = fx.run_bash(
+                self.enforce_budgets_script,
+                cwd=ANNEAL_DIR,
+                env={**os.environ, "BUDGET_OUTCOME": "success"},
+                strict=False,
+            )
+            self.assertEqual(enf_ok.returncode, 0)
 
     def test_omnibus_budget_ceiling_accommodates_current_archive_with_headroom(self):
         budgets = json.loads(BUDGETS_PATH.read_text(encoding="utf-8"))

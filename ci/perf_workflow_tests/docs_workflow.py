@@ -336,7 +336,7 @@ else:
                         "name": "Collect and publish performance telemetry",
                         "steps": [
                             {"name": "Publish telemetry and dashboard", "conclusion": "success"},
-                            {"name": "Check performance budgets", "conclusion": "failure"},
+                            {"name": "Enforce performance budgets", "conclusion": "failure"},
                         ],
                     }
                 ]

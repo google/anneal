@@ -23,31 +23,65 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  collect-and-publish:
-    # Job and `publish` step names are matched by `.github/workflows/docs.yml`
-    # via the Actions API; update both files together if renamed.
-    name: Collect and publish performance telemetry
-    if: github.repository == 'google/anneal'
+  collect:
+    name: Collect performance telemetry
+    if: github.repository == 'google/anneal' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     permissions:
-      contents: write # Append validated JSONL record and static dashboard to orphan benchmark-data branch
-    env:
-      ACTIONS_CACHE_URL: ''
-      ACTIONS_RESULTS_URL: ''
-      ACTIONS_RUNTIME_TOKEN: ''
-      ACTIONS_RUNTIME_URL: ''
+      contents: read
+    outputs:
+      artifact_id: ${{ steps.upload-stage.outputs.artifact-id }}
+      stage_sha256: ${{ steps.prepare-publish.outputs.stage_sha256 }}
+      budget_outcome: ${{ steps.check-budgets.outcome }}
     steps:
+      - name: Validate main ref
+        id: validate-ref
+        env:
+          ACTIONS_CACHE_URL: ''
+          ACTIONS_RESULTS_URL: ''
+          ACTIONS_RUNTIME_TOKEN: ''
+          ACTIONS_RUNTIME_URL: ''
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REF" = refs/heads/main
+
       - name: Checkout repository
         id: checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        env:
+          ACTIONS_CACHE_URL: ''
+          ACTIONS_RESULTS_URL: ''
+          ACTIONS_RUNTIME_TOKEN: ''
+          ACTIONS_RUNTIME_URL: ''
         with:
+          # Dispatch refs must not select unreviewed branch code.
+          ref: refs/heads/main
+          fetch-depth: 0
           persist-credentials: false
 
-      - name: Verify root TCB manifest
+      - name: Verify main ancestry and root TCB manifest
         id: manifest
+        env:
+          TRIGGER_SHA: ${{ github.sha }}
+          ACTIONS_CACHE_URL: ''
+          ACTIONS_RESULTS_URL: ''
+          ACTIONS_RUNTIME_TOKEN: ''
+          ACTIONS_RUNTIME_URL: ''
         run: |
           set -euo pipefail
+          test "$GITHUB_REF" = refs/heads/main
+          git fetch --force origin +refs/heads/main:refs/remotes/origin/main
+          head_sha="$(git rev-parse HEAD)"
+          [[ "$head_sha" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$TRIGGER_SHA" =~ ^[0-9a-f]{40}$ ]]
+          git rev-list --first-parent refs/remotes/origin/main \
+            > "$RUNNER_TEMP/first-parent.txt"
+          grep -Fxq -- "$head_sha" "$RUNNER_TEMP/first-parent.txt"
+          grep -Fxq -- "$TRIGGER_SHA" "$RUNNER_TEMP/first-parent.txt"
+          git -c core.hooksPath=/dev/null -c core.fsmonitor=false \
+            checkout --quiet -B main "$TRIGGER_SHA"
+          test "$(git rev-parse HEAD)" = "$TRIGGER_SHA"
           linked_path="$(find trusted -type l -print -quit)"
           if [ -n "$linked_path" ]; then
             echo "symlink in Anneal trusted tree: $linked_path" >&2
@@ -67,9 +101,21 @@ jobs:
       - name: Install Nix
         id: nix
         uses: DeterminateSystems/determinate-nix-action@92957199488000b908fdad19f63711000965d8f3 # v3.24.1
+        env:
+          ACTIONS_CACHE_URL: ''
+          ACTIONS_RESULTS_URL: ''
+          ACTIONS_RUNTIME_TOKEN: ''
+          ACTIONS_RUNTIME_URL: ''
+        with:
+          github-token: ''
 
       - name: Build omnibus archive and release binaries
         id: build
+        env:
+          ACTIONS_CACHE_URL: ''
+          ACTIONS_RESULTS_URL: ''
+          ACTIONS_RUNTIME_TOKEN: ''
+          ACTIONS_RUNTIME_URL: ''
         run: |
           set -euo pipefail
           if ! command -v /usr/bin/time >/dev/null 2>&1; then
@@ -84,6 +130,11 @@ jobs:
 
       - name: Install bubblewrap and zstd
         id: sandbox
+        env:
+          ACTIONS_CACHE_URL: ''
+          ACTIONS_RESULTS_URL: ''
+          ACTIONS_RUNTIME_TOKEN: ''
+          ACTIONS_RUNTIME_URL: ''
         run: |
           set -euo pipefail
           pkgs=()
@@ -121,6 +172,11 @@ jobs:
 
       - name: Unpack and verify toolchain bundle
         id: unpack
+        env:
+          ACTIONS_CACHE_URL: ''
+          ACTIONS_RESULTS_URL: ''
+          ACTIONS_RUNTIME_TOKEN: ''
+          ACTIONS_RUNTIME_URL: ''
         run: |
           set -euo pipefail
           install_cache="$(mktemp -d "$RUNNER_TEMP/anneal-perf-toolchain.XXXXXX")"
@@ -135,6 +191,10 @@ jobs:
       - name: Collect and validate performance metrics
         id: collect
         env:
+          ACTIONS_CACHE_URL: ''
+          ACTIONS_RESULTS_URL: ''
+          ACTIONS_RUNTIME_TOKEN: ''
+          ACTIONS_RUNTIME_URL: ''
           PROFILE_NAME: github-ubuntu-24.04-x86_64
           RECORD_PATH: ${{ runner.temp }}/anneal-perf-record.json
         run: |
@@ -150,95 +210,423 @@ jobs:
             --output "$RECORD_PATH"
           /usr/bin/python3 -I -B ci/perf_tracking.py validate "$RECORD_PATH"
 
-      - name: Publish telemetry and dashboard # Name matched by `.github/workflows/docs.yml`
-        id: publish
+      - name: Prepare telemetry and dashboard
+        id: prepare-publish
         env:
-          GH_TOKEN: ${{ github.token }}
+          ACTIONS_CACHE_URL: ''
+          ACTIONS_RESULTS_URL: ''
+          ACTIONS_RUNTIME_TOKEN: ''
+          ACTIONS_RUNTIME_URL: ''
           REPO_REMOTE_URL: ${{ github.server_url }}/${{ github.repository }}.git
           RECORD_PATH: ${{ runner.temp }}/anneal-perf-record.json
           HISTORY_PATH: ${{ runner.temp }}/anneal-perf-records.jsonl
+          STAGE_ARCHIVE: ${{ runner.temp }}/anneal-perf-stage.tar.gz
           PROFILE_NAME: github-ubuntu-24.04-x86_64
         run: |
           set -euo pipefail
-          publish_dir="$(mktemp -d "${RUNNER_TEMP:-/tmp}/anneal-perf-publish.XXXXXX")"
-          cleanup_publish() {
-            rm -rf "$publish_dir"
+          work_dir="$(mktemp -d "${RUNNER_TEMP:-/tmp}/anneal-perf-prepare.XXXXXX")"
+          cleanup_prepare() {
+            rm -rf "$work_dir"
           }
-          trap cleanup_publish EXIT
+          trap cleanup_prepare EXIT
 
-          remote_url="${ORIGIN_URL:-$REPO_REMOTE_URL}"
-          if [ -n "${GH_TOKEN:-}" ]; then
-            auth_b64="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\n')"
-            export GIT_CONFIG_COUNT=1
-            export GIT_CONFIG_KEY_0="http.https://github.com/.extraheader"
-            export GIT_CONFIG_VALUE_0="AUTHORIZATION: basic ${auth_b64}"
+          stage_dir="$work_dir/stage"
+          mkdir -p "$stage_dir" "$work_dir/repo"
+          rm -f "$STAGE_ARCHIVE"
+
+          git -C "$work_dir/repo" -c core.hooksPath=/dev/null -c core.fsmonitor=false \
+            -c init.defaultBranch=benchmark-data init -q
+          git -C "$work_dir/repo" config core.hooksPath /dev/null
+          git -C "$work_dir/repo" config core.fsmonitor false
+          git -C "$work_dir/repo" remote add origin "$REPO_REMOTE_URL"
+
+          set +e
+          git -C "$work_dir/repo" ls-remote --exit-code --heads origin benchmark-data \
+            >"$work_dir/ls_remote.out" 2>"$work_dir/ls_remote.err"
+          ls_rc=$?
+          set -e
+
+          base_sha=""
+          base_records_oid=""
+          base_dashboard_oid=""
+          if [ "$ls_rc" -eq 0 ]; then
+            git -C "$work_dir/repo" fetch --quiet --depth=1 origin benchmark-data
+            git -C "$work_dir/repo" checkout --quiet -B benchmark-data FETCH_HEAD
+            base_sha="$(git -C "$work_dir/repo" rev-parse HEAD)"
+            base_records_oid="$(git -C "$work_dir/repo" rev-parse --verify --quiet 'HEAD:anneal/records.jsonl' || true)"
+            base_dashboard_oid="$(git -C "$work_dir/repo" rev-parse --verify --quiet 'HEAD:dashboard/anneal' || true)"
+          elif [ "$ls_rc" -eq 2 ]; then
+            git -C "$work_dir/repo" checkout --quiet --orphan benchmark-data
+          else
+            cat "$work_dir/ls_remote.err" >&2
+            echo "Failed probing remote benchmark-data branch (exit $ls_rc)" >&2
+            exit "$ls_rc"
           fi
 
           anneal_ci_dir="$PWD/ci"
+          mkdir -p "$work_dir/repo/anneal" "$work_dir/repo/dashboard/anneal"
+          /usr/bin/env -u GITHUB_ENV -u GITHUB_PATH -u GITHUB_OUTPUT \
+            /usr/bin/python3 -I -B "$anneal_ci_dir/perf_tracking.py" append \
+            "$work_dir/repo/anneal/records.jsonl" "$RECORD_PATH"
+          /usr/bin/env -u GITHUB_ENV -u GITHUB_PATH -u GITHUB_OUTPUT \
+            /usr/bin/python3 -I -B "$anneal_ci_dir/render_perf_dashboard.py" \
+            --records "$work_dir/repo/anneal/records.jsonl" \
+            --budgets "$anneal_ci_dir/perf_budgets.json" \
+            --profile "$PROFILE_NAME" \
+            --output-dir "$work_dir/repo/dashboard/anneal"
+
+          if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+            /usr/bin/env -u GITHUB_ENV -u GITHUB_PATH -u GITHUB_OUTPUT \
+              /usr/bin/python3 -I -B "$anneal_ci_dir/perf_tracking.py" summary-markdown \
+              "$work_dir/repo/anneal/records.jsonl" \
+              --budgets "$anneal_ci_dir/perf_budgets.json" \
+              --profile "$PROFILE_NAME" \
+              > "$GITHUB_STEP_SUMMARY"
+          fi
+
+          git -C "$work_dir/repo" add -A -- anneal/records.jsonl dashboard/anneal
+          set +e
+          git -C "$work_dir/repo" diff --cached --quiet
+          diff_rc=$?
+          set -e
+          printf '%s\n' "$base_sha" > "$stage_dir/base_sha"
+          printf '%s\n' "$base_records_oid" > "$stage_dir/base_records_oid"
+          printf '%s\n' "$base_dashboard_oid" > "$stage_dir/base_dashboard_oid"
+
+          if [ "$diff_rc" -eq 0 ]; then
+            printf '0\n' > "$stage_dir/has_changes"
+            /usr/bin/tar -czf "$STAGE_ARCHIVE" -C "$stage_dir" \
+              has_changes base_sha base_records_oid base_dashboard_oid
+          elif [ "$diff_rc" -eq 1 ]; then
+            bad_out="$(find "$work_dir/repo/anneal" "$work_dir/repo/dashboard/anneal" ! -type f ! -type d -print -quit)"
+            if [ -n "$bad_out" ]; then
+              echo "non-regular entry in prepared telemetry output: $bad_out" >&2
+              exit 1
+            fi
+            mkdir -p "$stage_dir/anneal" "$stage_dir/dashboard/anneal"
+            cp -f "$work_dir/repo/anneal/records.jsonl" "$stage_dir/anneal/records.jsonl"
+            cp -R "$work_dir/repo/dashboard/anneal/." "$stage_dir/dashboard/anneal/"
+            printf '1\n' > "$stage_dir/has_changes"
+            /usr/bin/tar -czf "$STAGE_ARCHIVE" -C "$stage_dir" \
+              has_changes base_sha base_records_oid base_dashboard_oid anneal dashboard
+          else
+            exit "$diff_rc"
+          fi
+
+          cp -f "$work_dir/repo/anneal/records.jsonl" "$HISTORY_PATH"
+
+          digest_line="$(/usr/bin/sha256sum "$STAGE_ARCHIVE")"
+          stage_sha256="${digest_line%% *}"
+          if [ -n "${GITHUB_OUTPUT:-}" ]; then
+            printf 'stage_sha256=%s\n' "$stage_sha256" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Upload staged telemetry archive
+        id: upload-stage
+        uses: ./.github/actions/upload-file-artifact
+        with:
+          name: anneal-perf-stage.tar.gz
+          path: ${{ runner.temp }}/anneal-perf-stage.tar.gz
+
+      - name: Check performance budgets
+        id: check-budgets
+        continue-on-error: true
+        env:
+          ACTIONS_CACHE_URL: ''
+          ACTIONS_RESULTS_URL: ''
+          ACTIONS_RUNTIME_TOKEN: ''
+          ACTIONS_RUNTIME_URL: ''
+          RECORD_PATH: ${{ runner.temp }}/anneal-perf-record.json
+          HISTORY_PATH: ${{ runner.temp }}/anneal-perf-records.jsonl
+        run: |
+          set -euo pipefail
+          /usr/bin/python3 -I -B ci/perf_tracking.py check-budgets "$RECORD_PATH" \
+            --budgets ci/perf_budgets.json \
+            --history "$HISTORY_PATH"
+
+  collect-and-publish:
+    # Job and `publish` step names are matched by `.github/workflows/docs.yml`
+    # via the Actions API; update both files together if renamed.
+    name: Collect and publish performance telemetry
+    needs: collect
+    if: github.repository == 'google/anneal' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write # Append validated JSONL record and static dashboard to orphan benchmark-data branch
+    steps:
+      - name: Validate publish inputs
+        id: validate-publish
+        env:
+          ACTIONS_CACHE_URL: ''
+          ACTIONS_RESULTS_URL: ''
+          ACTIONS_RUNTIME_TOKEN: ''
+          ACTIONS_RUNTIME_URL: ''
+          ARTIFACT_ID: ${{ needs.collect.outputs.artifact_id }}
+          STAGE_SHA256: ${{ needs.collect.outputs.stage_sha256 }}
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REF" = refs/heads/main
+          [[ "$ARTIFACT_ID" =~ ^[0-9]+$ ]]
+          [[ "$STAGE_SHA256" =~ ^[0-9a-f]{64}$ ]]
+
+      - name: Download staged telemetry archive (attempt 1)
+        id: download-stage-1
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.collect.outputs.artifact_id }}
+          path: ${{ runner.temp }}/anneal-perf-download
+
+      - name: Clean up and wait to retry artifact download
+        id: retry-download-1
+        if: ${{ !cancelled() && steps.download-stage-1.outcome == 'failure' }}
+        env:
+          ACTIONS_CACHE_URL: ''
+          ACTIONS_RESULTS_URL: ''
+          ACTIONS_RUNTIME_TOKEN: ''
+          ACTIONS_RUNTIME_URL: ''
+          STAGE_ARCHIVE: ${{ runner.temp }}/anneal-perf-download/anneal-perf-stage.tar.gz
+        run: |
+          set -eu
+          rm -f -- "$STAGE_ARCHIVE"
+          delay=$((5 + RANDOM % 11))
+          echo "Artifact download failed; retrying in ${delay}s"
+          sleep "$delay"
+
+      - name: Download staged telemetry archive (attempt 2)
+        id: download-stage-2
+        if: ${{ !cancelled() && steps.download-stage-1.outcome == 'failure' }}
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.collect.outputs.artifact_id }}
+          path: ${{ runner.temp }}/anneal-perf-download
+
+      - name: Clean up and wait to retry artifact download again
+        id: retry-download-2
+        if: ${{ !cancelled() && steps.download-stage-2.outcome == 'failure' }}
+        env:
+          ACTIONS_CACHE_URL: ''
+          ACTIONS_RESULTS_URL: ''
+          ACTIONS_RUNTIME_TOKEN: ''
+          ACTIONS_RUNTIME_URL: ''
+          STAGE_ARCHIVE: ${{ runner.temp }}/anneal-perf-download/anneal-perf-stage.tar.gz
+        run: |
+          set -eu
+          rm -f -- "$STAGE_ARCHIVE"
+          delay=$((15 + RANDOM % 16))
+          echo "Artifact download failed again; retrying in ${delay}s"
+          sleep "$delay"
+
+      - name: Download staged telemetry archive (attempt 3)
+        id: download-stage-3
+        if: ${{ !cancelled() && steps.download-stage-2.outcome == 'failure' }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.collect.outputs.artifact_id }}
+          path: ${{ runner.temp }}/anneal-perf-download
+
+      - name: Verify downloaded telemetry archive
+        id: verify-download
+        if: ${{ !cancelled() }}
+        env:
+          ACTIONS_CACHE_URL: ''
+          ACTIONS_RESULTS_URL: ''
+          ACTIONS_RUNTIME_TOKEN: ''
+          ACTIONS_RUNTIME_URL: ''
+          STAGE_ARCHIVE: ${{ runner.temp }}/anneal-perf-download/anneal-perf-stage.tar.gz
+        run: |
+          set -eu
+          test -s "$STAGE_ARCHIVE"
+
+      - name: Publish telemetry and dashboard # Name matched by `.github/workflows/docs.yml`
+        id: publish
+        shell: /usr/bin/bash --noprofile --norc -e {0}
+        env:
+          ACTIONS_CACHE_URL: ''
+          ACTIONS_RESULTS_URL: ''
+          ACTIONS_RUNTIME_TOKEN: ''
+          ACTIONS_RUNTIME_URL: ''
+          GH_TOKEN: ${{ github.token }}
+          REPO_REMOTE_URL: ${{ github.server_url }}/${{ github.repository }}.git
+          STAGE_ARCHIVE: ${{ runner.temp }}/anneal-perf-download/anneal-perf-stage.tar.gz
+          STAGE_SHA256: ${{ needs.collect.outputs.stage_sha256 }}
+          BASH_ENV: ''
+          ENV: ''
+          LD_PRELOAD: ''
+          LD_LIBRARY_PATH: ''
+          GIT_CONFIG_GLOBAL: /dev/null
+          GIT_CONFIG_NOSYSTEM: '1'
+          PATH: /usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+        run: |
+          set -euo pipefail
+          publish_dir="$(/usr/bin/mktemp -d "${RUNNER_TEMP:-/tmp}/anneal-perf-publish.XXXXXX")"
+          cleanup_publish() {
+            /usr/bin/rm -rf "$publish_dir" "$STAGE_ARCHIVE"
+          }
+          trap cleanup_publish EXIT
+
+          if [ -L "$STAGE_ARCHIVE" ] || [ ! -f "$STAGE_ARCHIVE" ]; then
+            echo "missing or invalid staged telemetry archive: $STAGE_ARCHIVE" >&2
+            exit 1
+          fi
+          if [[ ! "$STAGE_SHA256" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "invalid staged archive digest: $STAGE_SHA256" >&2
+            exit 1
+          fi
+          printf '%s  %s\n' "$STAGE_SHA256" "$STAGE_ARCHIVE" | /usr/bin/sha256sum --check --strict >/dev/null
+
+          tar_list="$(/usr/bin/tar -tzvf "$STAGE_ARCHIVE")"
+          tar_names="$(/usr/bin/tar -tzf "$STAGE_ARCHIVE")"
+          test -n "$tar_names"
+          while IFS= read -r entry; do
+            case "$entry" in
+              -*|d*) ;;
+              *)
+                echo "disallowed archive entry type: $entry" >&2
+                exit 1
+                ;;
+            esac
+          done <<< "$tar_list"
+          while IFS= read -r name; do
+            case "$name" in
+              /*|..|../*|*/..|*/../*)
+                echo "disallowed archive entry path: $name" >&2
+                exit 1
+                ;;
+            esac
+          done <<< "$tar_names"
+
+          stage_dir="$publish_dir/stage"
+          /usr/bin/mkdir -p "$stage_dir"
+          /usr/bin/tar --no-same-owner --no-same-permissions -xzf "$STAGE_ARCHIVE" -C "$stage_dir"
+
+          bad_stage="$(/usr/bin/find "$stage_dir" ! -type f ! -type d -print -quit)"
+          if [ -n "$bad_stage" ]; then
+            echo "non-regular entry in staged telemetry payload: $bad_stage" >&2
+            exit 1
+          fi
+          for meta in has_changes base_sha base_records_oid base_dashboard_oid; do
+            if [ ! -f "$stage_dir/$meta" ]; then
+              echo "missing staged metadata file: $stage_dir/$meta" >&2
+              exit 1
+            fi
+          done
+
+          has_changes="$(/usr/bin/cat "$stage_dir/has_changes")"
+          case "$has_changes" in
+            0) exit 0 ;;
+            1) ;;
+            *)
+              echo "invalid has_changes marker: $has_changes" >&2
+              exit 1
+              ;;
+          esac
+
+          base_sha="$(/usr/bin/cat "$stage_dir/base_sha")"
+          base_records_oid="$(/usr/bin/cat "$stage_dir/base_records_oid")"
+          base_dashboard_oid="$(/usr/bin/cat "$stage_dir/base_dashboard_oid")"
+          for oid in "$base_sha" "$base_records_oid" "$base_dashboard_oid"; do
+            if [ -n "$oid" ] && [[ ! "$oid" =~ ^[0-9a-f]{40}$ ]]; then
+              echo "invalid staged git object id: $oid" >&2
+              exit 1
+            fi
+          done
+          if [ ! -f "$stage_dir/anneal/records.jsonl" ] || [ ! -d "$stage_dir/dashboard/anneal" ]; then
+            echo "incomplete staged telemetry payload in $stage_dir" >&2
+            exit 1
+          fi
+
+          if [ -z "${GH_TOKEN:-}" ]; then
+            echo "missing GH_TOKEN for benchmark-data push" >&2
+            exit 1
+          fi
+          auth_b64="$(printf 'x-access-token:%s' "$GH_TOKEN" | /usr/bin/base64 | /usr/bin/tr -d '\n')"
           pushed=0
+          /usr/bin/mkdir -p "$publish_dir/home"
+          safe_git() {
+            /usr/bin/env -i \
+              PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" \
+              HOME="$publish_dir/home" \
+              GIT_CONFIG_GLOBAL=/dev/null \
+              GIT_CONFIG_NOSYSTEM=1 \
+              /usr/bin/git "$@"
+          }
           for attempt in 1 2 3 4 5; do
-            rm -rf "$publish_dir/repo"
-            mkdir -p "$publish_dir/repo"
-            git -C "$publish_dir/repo" -c init.defaultBranch=benchmark-data init -q
-            git -C "$publish_dir/repo" config user.name "github-actions[bot]"
-            git -C "$publish_dir/repo" config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            git -C "$publish_dir/repo" remote add origin "$remote_url"
+            /usr/bin/rm -rf "$publish_dir/repo"
+            /usr/bin/mkdir -p "$publish_dir/repo"
+            safe_git -C "$publish_dir/repo" -c core.hooksPath=/dev/null -c core.fsmonitor=false \
+              -c init.defaultBranch=benchmark-data init -q
+            safe_git -C "$publish_dir/repo" config core.hooksPath /dev/null
+            safe_git -C "$publish_dir/repo" config core.fsmonitor false
+            safe_git -C "$publish_dir/repo" config user.name "github-actions[bot]"
+            safe_git -C "$publish_dir/repo" config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            safe_git -C "$publish_dir/repo" remote add origin "$REPO_REMOTE_URL"
 
             set +e
-            git -C "$publish_dir/repo" ls-remote --exit-code --heads origin benchmark-data \
+            safe_git -C "$publish_dir/repo" ls-remote --exit-code --heads origin benchmark-data \
               >"$publish_dir/ls_remote.out" 2>"$publish_dir/ls_remote.err"
             ls_rc=$?
             set -e
 
+            fetch_records_oid=""
+            fetch_dashboard_oid=""
             if [ "$ls_rc" -eq 0 ]; then
-              git -C "$publish_dir/repo" fetch --quiet --depth=1 origin benchmark-data
-              git -C "$publish_dir/repo" checkout --quiet -B benchmark-data FETCH_HEAD
+              safe_git -C "$publish_dir/repo" fetch --quiet --depth=1 origin benchmark-data
+              safe_git -C "$publish_dir/repo" checkout --quiet -B benchmark-data FETCH_HEAD
+              fetch_records_oid="$(safe_git -C "$publish_dir/repo" rev-parse --verify --quiet 'FETCH_HEAD:anneal/records.jsonl' || true)"
+              fetch_dashboard_oid="$(safe_git -C "$publish_dir/repo" rev-parse --verify --quiet 'FETCH_HEAD:dashboard/anneal' || true)"
             elif [ "$ls_rc" -eq 2 ]; then
-              git -C "$publish_dir/repo" checkout --quiet --orphan benchmark-data
+              if [ -n "$base_sha" ]; then
+                echo "Remote benchmark-data branch disappeared since preparation ($base_sha); refusing to overwrite" >&2
+                exit 1
+              fi
+              safe_git -C "$publish_dir/repo" checkout --quiet --orphan benchmark-data
             else
-              cat "$publish_dir/ls_remote.err" >&2
+              /usr/bin/cat "$publish_dir/ls_remote.err" >&2
               echo "Failed probing remote benchmark-data branch (exit $ls_rc)" >&2
               exit "$ls_rc"
             fi
 
-            mkdir -p "$publish_dir/repo/anneal" "$publish_dir/repo/dashboard/anneal"
-            /usr/bin/python3 -I -B "$anneal_ci_dir/perf_tracking.py" append \
-              "$publish_dir/repo/anneal/records.jsonl" "$RECORD_PATH"
-            /usr/bin/python3 -I -B "$anneal_ci_dir/render_perf_dashboard.py" \
-              --records "$publish_dir/repo/anneal/records.jsonl" \
-              --budgets "$anneal_ci_dir/perf_budgets.json" \
-              --profile "$PROFILE_NAME" \
-              --output-dir "$publish_dir/repo/dashboard/anneal"
+            /usr/bin/mkdir -p "$publish_dir/repo/anneal" "$publish_dir/repo/dashboard"
+            /usr/bin/rm -f "$publish_dir/repo/anneal/records.jsonl"
+            /usr/bin/cp -f "$stage_dir/anneal/records.jsonl" "$publish_dir/repo/anneal/records.jsonl"
+            /usr/bin/rm -rf "$publish_dir/repo/dashboard/anneal"
+            /usr/bin/mkdir -p "$publish_dir/repo/dashboard/anneal"
+            /usr/bin/cp -R "$stage_dir/dashboard/anneal/." "$publish_dir/repo/dashboard/anneal/"
 
-            if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
-              /usr/bin/python3 -I -B "$anneal_ci_dir/perf_tracking.py" summary-markdown \
-                "$publish_dir/repo/anneal/records.jsonl" \
-                --budgets "$anneal_ci_dir/perf_budgets.json" \
-                --profile "$PROFILE_NAME" \
-                > "$GITHUB_STEP_SUMMARY"
-            fi
-
-            git -C "$publish_dir/repo" add -- anneal/records.jsonl dashboard/anneal
+            safe_git -C "$publish_dir/repo" add -A -- anneal/records.jsonl dashboard/anneal
             set +e
-            git -C "$publish_dir/repo" diff --cached --quiet
+            safe_git -C "$publish_dir/repo" diff --cached --quiet
             diff_rc=$?
             set -e
             if [ "$diff_rc" -eq 0 ]; then
-              cp -f "$publish_dir/repo/anneal/records.jsonl" "$HISTORY_PATH"
               pushed=1
               break
             fi
             if [ "$diff_rc" -ne 1 ]; then
               exit "$diff_rc"
             fi
+            if [ "$ls_rc" -eq 0 ] && { [ "$fetch_records_oid" != "$base_records_oid" ] || [ "$fetch_dashboard_oid" != "$base_dashboard_oid" ]; }; then
+              echo "Remote benchmark-data modified anneal/records.jsonl or dashboard/anneal concurrently; refusing to overwrite without re-rendering" >&2
+              exit 1
+            fi
 
-            git -C "$publish_dir/repo" commit -qm "Record Anneal performance telemetry"
+            safe_git -C "$publish_dir/repo" commit -qm "Record Anneal performance telemetry"
             set +e
-            git -C "$publish_dir/repo" push --quiet origin HEAD:refs/heads/benchmark-data
+            /usr/bin/env -i \
+              PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" \
+              HOME="$publish_dir/home" \
+              GIT_CONFIG_GLOBAL=/dev/null \
+              GIT_CONFIG_NOSYSTEM=1 \
+              GIT_CONFIG_COUNT=1 \
+              GIT_CONFIG_KEY_0="http.https://github.com/.extraheader" \
+              GIT_CONFIG_VALUE_0="AUTHORIZATION: basic ${auth_b64}" \
+              /usr/bin/git -C "$publish_dir/repo" push --quiet origin HEAD:refs/heads/benchmark-data
             push_rc=$?
             set -e
             if [ "$push_rc" -eq 0 ]; then
-              cp -f "$publish_dir/repo/anneal/records.jsonl" "$HISTORY_PATH"
               pushed=1
               break
             fi
@@ -250,13 +638,18 @@ jobs:
             exit 1
           fi
 
-      - name: Check performance budgets
-        id: check-budgets
+      - name: Enforce performance budgets
+        id: enforce-budgets
         env:
-          RECORD_PATH: ${{ runner.temp }}/anneal-perf-record.json
-          HISTORY_PATH: ${{ runner.temp }}/anneal-perf-records.jsonl
+          ACTIONS_CACHE_URL: ''
+          ACTIONS_RESULTS_URL: ''
+          ACTIONS_RUNTIME_TOKEN: ''
+          ACTIONS_RUNTIME_URL: ''
+          BUDGET_OUTCOME: ${{ needs.collect.outputs.budget_outcome }}
         run: |
           set -euo pipefail
-          /usr/bin/python3 -I -B ci/perf_tracking.py check-budgets "$RECORD_PATH" \
-            --budgets ci/perf_budgets.json \
-            --history "$HISTORY_PATH"
+          if [ "$BUDGET_OUTCOME" != success ]; then
+            printf '::error title=Performance budget violation::Check performance budgets failed (outcome=%s); see the collect job "Check performance budgets" step log for details.\n' \
+              "$BUDGET_OUTCOME"
+            exit 1
+          fi
