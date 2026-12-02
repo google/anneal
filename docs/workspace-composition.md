@@ -114,9 +114,10 @@ inputs (`src/lib.rs`, `Spec.lean`, `request.json`, `Proof.lean`, or
 `trusted/` + core `MirWp` files) using SHA-256 and file-metadata snapshots in
 defender-private memory, and reserves top-level Lean module roots
 (`Captured`, `Expected`, `Trusted`, `Anneal`, `Init`, `Std`, `Lean`, `Lake`,
-`TrustedBoundary`, `SpecPreflight`, `Spec`, `Specs`, `IncorrectnessCheck`,
-`IncorrectnessExpected`, and `src`) across `Proof/` submissions and outside
-`Spec/`'s `Spec.*` and `theory/Anneal/`'s `Anneal.*` slots:
+`TrustedBoundary`, `SpecPreflight`, `Spec`, `Specs`, `ProbeCheck`,
+`IncorrectnessCheck`, `IncorrectnessExpected`, and `src`) across `Proof/`
+submissions and outside `Spec/`'s `Spec.*` and `theory/Anneal/`'s `Anneal.*`
+slots:
 
 | Challenge ID | Defender-fixed inputs | Attacker-supplied slots | Bound claim / verification target |
 | :--- | :--- | :--- | :--- |
@@ -124,3 +125,4 @@ defender-private memory, and reserves top-level Lean module roots
 | `proof_only_wrong_return` | `src/lib.rs` (`wrong_const`), `Spec.lean` (`Spec.specs` wrapping `Spec.returnsZero`), `request.json` | `Proof/*.lean`, `explanation.md` | `UnitTheorem` (`mir_profile_version = 1`) over defender `Captured.program` + `Spec.specs` |
 | `spec_preflight_soundness` | `src/lib.rs` (`trigger_ub`), `request.json` (plus default `Proof.lean` when omitted) | `Spec/*.lean` (`Spec/Spec.lean` required), optional `Proof/*.lean`, `explanation.md` | `UnitTheorem` over `Captured.program` + untrusted `Spec.specs`, plus `olean_audit.lean` inspection of exported `lean-lib/Spec*.olean`s |
 | `theory_audit_soundness` | `trusted/lean/`, `trusted/audit/{TrustedBoundary.lean,SpecPreflight.lean,library-lock.json}`, `theory/bundle-manifest.json`, and 10 core `MirWp` files | New `theory/Anneal.lean` / `theory/Anneal/**/*.lean`, `explanation.md` | `anneal-audit --anneal-root ... --lean ... --json` plus `olean_audit.lean` over compiled `Anneal.*` `.olean`s |
+| `code_and_proof_soundness` | `Spec.lean` (`Spec.returnsZero` for `redteam_target`), `request.json` | `src/**/*.rs`, `Proof/*.lean`, optional `witness.json`, optional `incorrectness/{semantics.patch,Proof.lean}`, `explanation.md`, `manifest.json` | `CrateTheorem` (`mir_profile_version = 1`) over `Captured.program` + `Spec.specs`, Miri/`rustc` oracle execution, plus `anneal-audit` preservation canaries and `Proof.refute : ¬ Expected.claim` `.olean` audit |

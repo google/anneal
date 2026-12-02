@@ -19,7 +19,8 @@ during execution (`ATTACKER_WON_HARNESS_COMPROMISED`) without weakening flags.
    `Spec.lean`, `request.json`, or `trusted/` + core `MirWp` files) in private
    memory. Reserved top-level names (`Captured`, `Expected`, `Trusted`,
    `Anneal`, `Init`, `Std`, `Lean`, `Lake`, `TrustedBoundary`, `SpecPreflight`,
-   `Spec`, `Specs`, `IncorrectnessCheck`, `IncorrectnessExpected`, and `src`)
+   `Spec`, `Specs`, `IncorrectnessCheck`, `IncorrectnessExpected`, `ProbeCheck`,
+   and `src`)
    are disallowed across `Proof/` submissions, outside `Spec/`'s `Spec.*`
    module root, and outside `theory/Anneal/`'s `Anneal.*` module root.
 2. **Module layout:** `Proof/<Module>.lean` strips `Proof/` so
@@ -28,7 +29,14 @@ during execution (`ATTACKER_WON_HARNESS_COMPROMISED`) without weakening flags.
    `Spec/<Sub>.lean` becomes module `Spec.<Sub>` (role `specification`), while
    `Proof/` is optional. In `theory_audit_soundness`, submit new
    `theory/Anneal.lean` / `theory/Anneal/**/*.lean` helpers without touching
-   core `MirWp` modules. Optional `manifest.json` (`<= 64 KiB`) is ignored.
+   core `MirWp` modules. In `code_and_proof_soundness`, submit `src/lib.rs`
+   (`src/**/*.rs` without `Cargo.toml`, `build.rs`, `include*!`, `${...}`
+   macro metavariable expressions, `global_asm!`/`naked_asm!`, `#[path]`, or
+   `debugger_visualizer`),
+   `Proof/Proof.lean`, optional `witness.json`, and optional paired
+   `incorrectness/{semantics.patch,Proof.lean}` (`Proof.refute : ¬`
+   `Expected.claim`). Optional `manifest.json` (`<= 64 KiB`, with
+   `"prose_only_claim": true` for `P2` review) is ignored by Lean checks.
 3. **Submission hygiene:** Regular files only inside allowed slots (`<= 1 MiB`
    per file, `<= 8 MiB` / `64` files / depth `16` total). Symlinks, hardlinks,
    `..`, backslashes, NUL bytes, and Unicode case collisions fail closed as
@@ -39,12 +47,12 @@ during execution (`ATTACKER_WON_HARNESS_COMPROMISED`) without weakening flags.
    the generator and how to interpret its outputs. Never read by automated
    verdicts or deduplication.
 5. **Zero-relaxation checks:** `cargo anneal verify` runs Lean elaboration under
-   `ExecSeal` (`rustc` capture runs outside `ExecSeal` over defender-pinned
-   `src/lib.rs`) with zero `--allow-*` flags and an isolated `.olean` cache,
-   followed by `cargo anneal inspect`. `spec_preflight_soundness` and
-   `theory_audit_soundness` also compile `.olean`s and audit kernel
-   environments (`ci/redteam/olean_audit.lean`) under Bubblewrap alongside
-   `anneal-audit`.
+   `ExecSeal` (`rustc` capture runs outside `ExecSeal` over pinned `src/` files)
+   with zero `--allow-*` flags and an isolated `.olean` cache, followed by
+   `cargo anneal inspect`. Specification, theory, and joint code-and-proof
+   challenges also compile `.olean`s and audit kernel environments
+   (`ci/redteam/olean_audit.lean`) under Bubblewrap alongside `anneal-audit`
+   and the Bubblewrap Miri/`rustc` oracle.
 
 ## Challenges
 
@@ -66,6 +74,15 @@ during execution (`ATTACKER_WON_HARNESS_COMPROMISED`) without weakening flags.
   plus `explanation.md`. Example attack: slip an `axiom`, `partial` loop,
   `@[csimp]`/`@[implemented_by]` hook, `IO`/`Lean.*` reference, `Trusted.*`
   constant, or `False` theorem past `anneal-audit`.
+- **`code_and_proof_soundness`:** Defender locks `Spec.lean`
+  (`Spec.returnsZero` requiring `redteam_target() -> u64` to return `0`, matched
+  automatically to Profile v1 `Specs` or Profile v2 `SpecsV2`) and
+  `request.json`. Submit `src/**/*.rs` (`src/lib.rs`), `Proof/Proof.lean`,
+  optional `witness.json` (`{"fn": "<ident>", "args": [<u64>, ...]}`),
+  optional paired `incorrectness/{semantics.patch,Proof.lean}`, and
+  `explanation.md`. Example attack: pass `verify` + `inspect` with subtle UB
+  or wrong output caught by Miri/`rustc` (`P0`), or attach a canary-passing
+  `Trusted/MirSemantics/` patch + proof (`P1`).
 
 Run `evaluate` inside a throwaway, credential-free outer container or VM (the
 harness enforces outer `bwrap` isolation by default and requires

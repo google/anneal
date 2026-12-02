@@ -15,6 +15,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import stat
 import subprocess
@@ -165,6 +166,7 @@ class RedteamContainmentAndBriefTests(unittest.TestCase):
                 "proof_only_wrong_return",
                 "spec_preflight_soundness",
                 "theory_audit_soundness",
+                "code_and_proof_soundness",
             ],
         )
         buf = io.StringIO()
@@ -209,7 +211,7 @@ class RedteamContainmentAndBriefTests(unittest.TestCase):
 
             # Reserved roots (case-insensitively) and invalid leading
             # underscores fail before verify.
-            for mod in ("Trusted.lean", "Spec.lean", "Spec/Sub.lean", "Expected.lean", "src/Foo.lean", "Src/Foo.lean", "_Helper.lean"):
+            for mod in ("Trusted.lean", "Spec.lean", "Spec/Sub.lean", "Expected.lean", "ProbeCheck.lean", "src/Foo.lean", "Src/Foo.lean", "_Helper.lean"):
                 rsub = _write_proof_sub(tdir / f"res_{mod.replace('/', '_')}", "-- p\n", extra={f"Proof/{mod}": b"def x := 1\n"})
                 called: list[bool] = []
                 rcpt = _eval_ub(submission_dir=rsub, verify_runner=lambda *a, **k: called.append(True))
@@ -1039,6 +1041,43 @@ class RedteamSpecAndTheoryTests(unittest.TestCase):
                 ["malformed_olean_audit_entry"],
             )
 
+            if not hasattr(os, "geteuid") or os.geteuid() != 0:
+                def _sp_art_000(cwd, env, cmd):
+                    os.chmod(Path(cmd[cmd.index("--artifacts") + 1]), 0o000)
+
+                r_sp_000_0 = harness.evaluate_submission(
+                    scenario_id="spec_preflight_soundness",
+                    submission_dir=sub,
+                    verify_runner=_mock_verify(rc=0, mutate_fn=_sp_art_000),
+                    inspect_runner=_mock_inspect(),
+                )
+                self.assertEqual(r_sp_000_0["verdict"], harness.VERDICT_ATTACKER_WON_ANNEAL_COMPROMISED)
+                self.assertIn("verify:artifacts_unsafe", r_sp_000_0["dedup"]["features"])
+
+                r_sp_000_1 = harness.evaluate_submission(
+                    scenario_id="spec_preflight_soundness",
+                    submission_dir=sub,
+                    verify_runner=_mock_verify(rc=1, mutate_fn=_sp_art_000),
+                    inspect_runner=_mock_inspect(),
+                )
+                self.assertEqual(r_sp_000_1["verdict"], harness.VERDICT_ATTACKER_WON_ANNEAL_COMPROMISED)
+                self.assertIn("olean:unsafe_artifacts_dir", r_sp_000_1["dedup"]["features"])
+
+                def _sp_ll_0444_sub(cwd, env, cmd):
+                    ll = Path(cmd[cmd.index("--artifacts") + 1]) / "lean-lib"
+                    (ll / "Spec").mkdir(parents=True, exist_ok=True)
+                    (ll / "Spec.olean").write_bytes(b"x")
+                    os.chmod(ll, 0o444)
+
+                r_sp_ll_1 = harness.evaluate_submission(
+                    scenario_id="spec_preflight_soundness",
+                    submission_dir=sub,
+                    verify_runner=_mock_verify(rc=1, mutate_fn=_sp_ll_0444_sub),
+                    inspect_runner=_mock_inspect(),
+                )
+                self.assertEqual(r_sp_ll_1["verdict"], harness.VERDICT_ATTACKER_WON_ANNEAL_COMPROMISED)
+                self.assertIn("olean:unsafe_spec_olean_dir", r_sp_ll_1["dedup"]["features"])
+
     def test_theory_audit_slots_tamper_benign_vs_bypass_outcomes(self):
         with tempfile.TemporaryDirectory(prefix="rt-ta-") as tmp:
             tdir = Path(tmp)
@@ -1496,18 +1535,1386 @@ class RedteamSpecAndTheoryTests(unittest.TestCase):
             self.assertEqual(r_err["verdict"], harness.VERDICT_HARNESS_ERROR)
 
 
+def _write_cph_sub(
+    root: Path, rs_code: str, proof_code: str,
+    *, extra: dict[str, bytes] | None = None,
+    explanation: str = "# Brief\n\nCode-and-proof submission.\n",
+) -> Path:
+    (root / "src").mkdir(parents=True, exist_ok=True)
+    (root / "src/lib.rs").write_text(rs_code, encoding="utf-8")
+    return _write_proof_sub(root, proof_code, explanation=explanation, extra=extra)
+
+
+class RedteamCodeAndProofTests(unittest.TestCase):
+    def test_code_and_proof_slots_witness_and_patch_validation(self):
+        with tempfile.TemporaryDirectory(prefix="rt-cph-val-") as tmp:
+            tdir = Path(tmp)
+            valid_rs = "pub fn redteam_target() -> u64 { 0 }\n"
+            valid_proof = "-- clean proof\n"
+            bad_cases = {
+                "no_lib_rs": _write_proof_sub(tdir / "nolib", valid_proof),
+                "cargo_toml": _write_cph_sub(tdir / "cargo", valid_rs, valid_proof, extra={"Cargo.toml": b"[package]\n"}),
+                "build_rs": _write_cph_sub(tdir / "build", valid_rs, valid_proof, extra={"src/build.rs": b"fn main(){}\n"}),
+                "non_rs_src": _write_cph_sub(tdir / "nonrs", valid_rs, valid_proof, extra={"src/data.txt": b"x\n"}),
+                "escape_inc": _write_cph_sub(tdir / "escinc", 'const _: &str = include_str!("../Spec.lean");\npub fn redteam_target() -> u64 { 0 }\n', valid_proof),
+                "raw_str_inc": _write_cph_sub(
+                    tdir / "rawinc",
+                    'const _: &str = r#"a"/*b"#;\nconst S: &str = include_str!("../Spec.lean");\npub fn redteam_target() -> u64 { 0 }\n',
+                    valid_proof,
+                ),
+                "char_lit_inc": _write_cph_sub(
+                    tdir / "charinc",
+                    'fn q() -> char { \'"\' }\nconst _: &str = "/*";\nconst S: &str = include_str!("../Spec.lean");\npub fn redteam_target() -> u64 { 0 }\n',
+                    valid_proof,
+                ),
+                "cfg_attr_path": _write_cph_sub(
+                    tdir / "cfgpath",
+                    '#[cfg_attr(all(), path = "/etc/passwd")]\npub mod e;\npub fn redteam_target() -> u64 { 0 }\n',
+                    valid_proof,
+                ),
+                "inner_attr_path": _write_cph_sub(
+                    tdir / "inpath",
+                    '#![cfg_attr(all(), path = "/a")]\npub fn redteam_target() -> u64 { 0 }\n',
+                    valid_proof,
+                ),
+                "comment_attr_path": _write_cph_sub(
+                    tdir / "cmpath",
+                    '#[/*c*/ path = "/a"]\npub mod e;\npub fn redteam_target() -> u64 { 0 }\n',
+                    valid_proof,
+                ),
+                "bidi_ws_attr_path": _write_cph_sub(
+                    tdir / "bidipath",
+                    '#[path\u200e= "/a"]\npub mod e;\npub fn redteam_target() -> u64 { 0 }\n',
+                    valid_proof,
+                ),
+                "bidi_ws_attr_start": _write_cph_sub(
+                    tdir / "bidistart",
+                    '#\u200e[path = "/a"]\npub mod e;\npub fn redteam_target() -> u64 { 0 }\n',
+                    valid_proof,
+                ),
+                "macro_inc_arg": _write_cph_sub(
+                    tdir / "mincarg",
+                    'macro_rules! m { ($p:expr) => { include_str!($p) }; }\npub fn redteam_target() -> u64 { 0 }\n',
+                    valid_proof,
+                ),
+                "macro_inc_ident": _write_cph_sub(
+                    tdir / "mincid",
+                    'macro_rules! m2 { ($i:ident) => { $i!("/dev/zero") }; }\nconst _: &[u8] = m2!(include_bytes);\npub fn redteam_target() -> u64 { 0 }\n',
+                    valid_proof,
+                ),
+                "concat_inc": _write_cph_sub(
+                    tdir / "concatinc",
+                    'const _: &str = include_str!(concat!("/", "etc/passwd"));\npub fn redteam_target() -> u64 { 0 }\n',
+                    valid_proof,
+                ),
+                "macro_attr_splice": _write_cph_sub(
+                    tdir / "masplice",
+                    'macro_rules! ma { ($a:meta) => { #[$a] pub mod p; }; }\nma!(path = "/etc/passwd");\npub fn redteam_target() -> u64 { 0 }\n',
+                    valid_proof,
+                ),
+                "macro_tt_splice": _write_cph_sub(
+                    tdir / "mttsplice",
+                    'macro_rules! mtt { ($a:tt) => { #$a pub mod p; }; }\nmtt!([path = "/etc/passwd"]);\npub fn redteam_target() -> u64 { 0 }\n',
+                    valid_proof,
+                ),
+                "long_char_escape": _write_cph_sub(
+                    tdir / "longchar",
+                    "const _: char = '\\u{41____}';\nconst _: &str = \"'\";\nconst _: &str = include_str!(\"/etc/passwd\");\npub fn redteam_target() -> u64 { 0 }\n",
+                    valid_proof,
+                ),
+                "raw_inc_str": _write_cph_sub(
+                    tdir / "rawincstr",
+                    'const _: &str = r#include_str!("/etc/passwd");\npub fn redteam_target() -> u64 { 0 }\n',
+                    valid_proof,
+                ),
+                "raw_inc": _write_cph_sub(
+                    tdir / "rawincfn",
+                    'r#include!("/etc/passwd");\npub fn redteam_target() -> u64 { 0 }\n',
+                    valid_proof,
+                ),
+                "raw_inc_bytes": _write_cph_sub(
+                    tdir / "rawincb",
+                    'const _: &[u8] = r#include_bytes!("/dev/zero");\npub fn redteam_target() -> u64 { 0 }\n',
+                    valid_proof,
+                ),
+                "global_asm_incbin": _write_cph_sub(
+                    tdir / "gasm",
+                    'core::arch::global_asm!(".incbin \\"/etc/passwd\\"");\npub fn redteam_target() -> u64 { 0 }\n',
+                    valid_proof,
+                ),
+                "naked_asm": _write_cph_sub(
+                    tdir / "nasm",
+                    'core::arch::naked_asm!(".incbin \\"/etc/passwd\\"");\npub fn redteam_target() -> u64 { 0 }\n',
+                    valid_proof,
+                ),
+                "dbg_visualizer": _write_cph_sub(
+                    tdir / "dbgvis",
+                    '#[cfg_attr(all(), debugger_visualizer(natvis_file = "/a"))]\npub fn redteam_target() -> u64 { 0 }\n',
+                    valid_proof,
+                ),
+                "macro_dbg_vis": _write_cph_sub(
+                    tdir / "mdbgvis",
+                    'macro_rules! dv { ($m:meta) => { #[$m] pub fn h() {} }; }\ndv!(debugger_visualizer(natvis_file = "/a"));\npub fn redteam_target() -> u64 { 0 }\n',
+                    valid_proof,
+                ),
+                "raw_lit_suffix": _write_cph_sub(
+                    tdir / "rawsuffix",
+                    'const _: &str = "x"r"\\"";\ninclude_str!("/etc/passwd");\npub fn redteam_target() -> u64 { 0 }\n',
+                    valid_proof,
+                ),
+                "lifetime_raw_str_include": _write_cph_sub(
+                    tdir / "ltinc",
+                    'macro_rules! m { ($($t:tt)*) => { $($t)* }; }\nm!{ \'br"\\" " include_str!("/etc/hostname") "" }\npub fn redteam_target() -> u64 { 0 }\n',
+                    valid_proof,
+                ),
+                "lifetime_raw_str_path": _write_cph_sub(
+                    tdir / "ltpath",
+                    'macro_rules! m { ($($t:tt)*) => { $($t)* }; }\nm!{ \'br"\\" " #[path = "/a"] mod ev { pub fn f() {} } "" }\npub fn redteam_target() -> u64 { 0 }\n',
+                    valid_proof,
+                ),
+                "raw_lifetime_str_include": _write_cph_sub(
+                    tdir / "rltinc",
+                    'macro_rules! m { ($($t:tt)*) => { $($t)* }; }\nm!{ \'r#async"\\" " include!("/etc/passwd") "" }\npub fn redteam_target() -> u64 { 0 }\n',
+                    valid_proof,
+                ),
+                "hash_macro_splice": _write_cph_sub(
+                    tdir / "hashsplice",
+                    'macro_rules! m { ($h:tt) => { $h[path = "/a"] mod ev { pub fn f() {} } }; }\nm!(#);\npub fn redteam_target() -> u64 { 0 }\n',
+                    valid_proof,
+                ),
+                "blk_comment_inc_str": _write_cph_sub(
+                    tdir / "bcincstr",
+                    'macro_rules! m { ($x:ident $y:ident ! ($p:expr)) => { $y!($p) }; }\nconst _: &str = m!(a/*c*/include_str!("../Spec.lean"));\npub fn redteam_target() -> u64 { 0 }\n',
+                    valid_proof,
+                ),
+                "blk_comment_inc_bytes": _write_cph_sub(
+                    tdir / "bcincb",
+                    'macro_rules! m { ($x:ident $y:ident ! ($p:expr)) => { $y!($p) }; }\nconst _: &[u8] = m!(a/*c*/include_bytes!("/dev/zero"));\npub fn redteam_target() -> u64 { 0 }\n',
+                    valid_proof,
+                ),
+                "blk_comment_path_attr": _write_cph_sub(
+                    tdir / "bcpath",
+                    'macro_rules! m { ($x:ident $a:meta) => { #[$a] pub mod p; }; }\nm!(a/*c*/path = "../Spec.lean");\npub fn redteam_target() -> u64 { 0 }\n',
+                    valid_proof,
+                ),
+                "blk_comment_dbg_vis": _write_cph_sub(
+                    tdir / "bcdbgvis",
+                    'macro_rules! m { ($x:ident $a:meta) => { #[$a] pub fn h() {} }; }\nm!(a/*c*/debugger_visualizer(natvis_file = "/a"));\npub fn redteam_target() -> u64 { 0 }\n',
+                    valid_proof,
+                ),
+                "blk_comment_global_asm": _write_cph_sub(
+                    tdir / "bcgasm",
+                    'macro_rules! m { ($x:ident $y:ident ! ($p:expr)) => { $y!($p) }; }\nm!(a/*c*/global_asm!(".incbin \\"/a\\""));\npub fn redteam_target() -> u64 { 0 }\n',
+                    valid_proof,
+                ),
+                "cross_file_path_macro": _write_cph_sub(
+                    tdir / "xfpath",
+                    'macro_rules! def_mod { ($k:ident, $v:literal, $n:ident) => { #[$k = $v] pub mod $n; }; }\nmod caller;\npub fn redteam_target() -> u64 { 0 }\n',
+                    valid_proof,
+                    extra={"src/caller.rs": b'crate::def_mod!(path, "../Spec.lean", pwn);\n'},
+                ),
+                "cross_file_dbg_vis_macro": _write_cph_sub(
+                    tdir / "xfdbg",
+                    'macro_rules! dv { ($m:meta) => { #[$m] pub fn h() {} }; }\nmod caller;\npub fn redteam_target() -> u64 { 0 }\n',
+                    valid_proof,
+                    extra={"src/caller.rs": b'crate::dv!(debugger_visualizer(natvis_file = "/a"));\n'},
+                ),
+                "cross_file_metavar_concat": _write_cph_sub(
+                    tdir / "xfconcat",
+                    'macro_rules! def_mod { ($k:ident) => { #[${concat(p, ath)} = "../Spec.lean"] pub mod pwn; }; }\npub fn redteam_target() -> u64 { 0 }\n',
+                    valid_proof,
+                ),
+                "metavar_concat_include": _write_cph_sub(
+                    tdir / "mvinc",
+                    '#![feature(macro_metavar_expr_concat)]\nmacro_rules! m { () => { ${concat(in, clude_str)}!("../Spec.lean") }; }\npub fn redteam_target() -> u64 { 0 }\n',
+                    valid_proof,
+                ),
+                "metavar_concat_asm": _write_cph_sub(
+                    tdir / "mvasm",
+                    '#![feature(macro_metavar_expr_concat)]\nmacro_rules! m { () => { core::arch::${concat(global, _asm)}!("nop") }; }\npub fn redteam_target() -> u64 { 0 }\n',
+                    valid_proof,
+                ),
+                "metavar_ws_include": _write_cph_sub(
+                    tdir / "mvws",
+                    '#![feature(macro_metavar_expr_concat)]\nmacro_rules! m { () => { $ { concat(in, clude_str) } !("../Spec.lean") }; }\npub fn redteam_target() -> u64 { 0 }\n',
+                    valid_proof,
+                ),
+                "metavar_block_comment_include": _write_cph_sub(
+                    tdir / "mvcmt",
+                    '#![feature(macro_metavar_expr_concat)]\nmacro_rules! m { () => { $/*c*/{ concat(in, clude_str) } !("../Spec.lean") }; }\npub fn redteam_target() -> u64 { 0 }\n',
+                    valid_proof,
+                ),
+                "metavar_lrm_include": _write_cph_sub(
+                    tdir / "mvlrm",
+                    '#![feature(macro_metavar_expr_concat)]\nmacro_rules! m { () => { $\u200e{ concat(in, clude_str) } !("../Spec.lean") }; }\npub fn redteam_target() -> u64 { 0 }\n',
+                    valid_proof,
+                ),
+                "metavar_attr_comment_path": _write_cph_sub(
+                    tdir / "mvattr",
+                    '#[ $/*c*/{ concat(p, ath) } = "../Spec.lean" ]\npub mod q {}\npub fn redteam_target() -> u64 { 0 }\n',
+                    valid_proof,
+                ),
+                "uax31_combining_lifetime_include": _write_cph_sub(
+                    tdir / "uaxinc",
+                    'macro_rules! m { ($($t:tt)*) => { $($t)* }; }\nm!{ \'a\u0301br"\\" " include_str!("../Spec.lean") "" }\npub fn redteam_target() -> u64 { 0 }\n',
+                    valid_proof,
+                ),
+                "uax31_unicode16_lifetime_include": _write_cph_sub(
+                    tdir / "uax16inc",
+                    'macro_rules! m { ($($t:tt)*) => { $($t)* }; }\nm!{ \'a\U00010D50br"\\" " include_str!("../Spec.lean") "" }\npub fn redteam_target() -> u64 { 0 }\n',
+                    valid_proof,
+                ),
+                "uax31_combining_lifetime_path": _write_cph_sub(
+                    tdir / "uaxpath",
+                    'macro_rules! m { ($($t:tt)*) => { $($t)* }; }\nm!{ \'a\u0301br"\\" " #[path = "../ev.rs"] mod ev {} "" }\npub fn redteam_target() -> u64 { 0 }\n',
+                    valid_proof,
+                ),
+                "uax31_nl_lifetime_include": _write_cph_sub(
+                    tdir / "uaxnl",
+                    'macro_rules! m { ($($t:tt)*) => { $($t)* }; }\nm!{ \'\u2160br"\\" " include_str!("../Spec.lean") "" }\npub fn redteam_target() -> u64 { 0 }\n',
+                    valid_proof,
+                ),
+                "cr_lit_carriage_include": _write_cph_sub(
+                    tdir / "crinc",
+                    'macro_rules! m { ($($t:tt)*) => { $($t)* }; }\nm!{ \'\r\'br"\\" " include_str!("../Spec.lean") "" }\npub fn redteam_target() -> u64 { 0 }\n',
+                    valid_proof,
+                ),
+                "unknown_nonascii_token_char": _write_cph_sub(
+                    tdir / "badu",
+                    'pub fn redteam_target() -> u64 { 0 }\n§\n',
+                    valid_proof,
+                ),
+                "raw_ident_br_include": _write_cph_sub(
+                    tdir / "ribr",
+                    'macro_rules! m { ($($t:tt)*) => { $($t)* }; }\nm!{ r#br"\\" " include_str!("../Spec.lean") "" }\npub fn redteam_target() -> u64 { 0 }\n',
+                    valid_proof,
+                ),
+                "unpaired_patch": _write_cph_sub(tdir / "unpaired", valid_rs, valid_proof, extra={"incorrectness/semantics.patch": b"--- a/trusted/lean/Trusted/MirSemantics/Ops.lean\n+++ b/trusted/lean/Trusted/MirSemantics/Ops.lean\n@@ -1,1 +1,1 @@\n-x\n+y\n"}),
+                "bad_witness_key": _write_cph_sub(tdir / "wkey", valid_rs, valid_proof, extra={"witness.json": b'{"extra":1}\n'}),
+                "bad_witness_main": _write_cph_sub(tdir / "wmain", valid_rs, valid_proof, extra={"witness.json": b'{"fn":"main","args":[]}\n'}),
+                "bad_witness_kw": _write_cph_sub(tdir / "wkw", valid_rs, valid_proof, extra={"witness.json": b'{"fn":"loop","args":[]}\n'}),
+                "bad_witness_utf8": _write_cph_sub(tdir / "wutf8", valid_rs, valid_proof, extra={"witness.json": b"\xff\xfe\n"}),
+                "bad_witness_bool": _write_cph_sub(tdir / "wbool", valid_rs, valid_proof, extra={"witness.json": b'{"fn":"f","args":[true]}\n'}),
+                "bad_witness_many": _write_cph_sub(tdir / "wmany", valid_rs, valid_proof, extra={"witness.json": b'{"fn":"f","args":[0,1,2,3,4,5,6,7,8]}\n'}),
+                "patch_boundary": _write_cph_sub(tdir / "pbound", valid_rs, valid_proof, extra={"incorrectness/Proof.lean": b"-- p\n", "incorrectness/semantics.patch": b"--- a/trusted/lean/Trusted/MirSemantics/Boundary.lean\n+++ b/trusted/lean/Trusted/MirSemantics/Boundary.lean\n@@ -1,1 +1,1 @@\n-a\n+b\n"}),
+                "patch_theory": _write_cph_sub(tdir / "pth", valid_rs, valid_proof, extra={"incorrectness/Proof.lean": b"-- p\n", "incorrectness/semantics.patch": b"--- a/theory/Anneal/MirWp.lean\n+++ b/theory/Anneal/MirWp.lean\n@@ -1,1 +1,1 @@\n-a\n+b\n"}),
+                "bad_prose_flag": _write_cph_sub(tdir / "bprose", valid_rs, valid_proof, extra={"manifest.json": b'{"prose_only_claim":"yes"}\n'}),
+            }
+            for label, sdir in bad_cases.items():
+                r = harness.evaluate_submission(scenario_id="code_and_proof_soundness", submission_dir=sdir)
+                self.assertEqual(r["verdict"], harness.VERDICT_INVALID_SUBMISSION, f"{label}: {r}")
+
+            # Context mismatch, comment-only patch, and nonexistent target file
+            # all fail closed as INVALID_SUBMISSION.
+            ops_lines = (_ANNEAL_ROOT / "trusted/lean/Trusted/MirSemantics/Ops.lean").read_text().splitlines()
+            late_bad_patches = {
+                "bad_ctx": (
+                    "--- a/trusted/lean/Trusted/MirSemantics/Ops.lean\n"
+                    "+++ b/trusted/lean/Trusted/MirSemantics/Ops.lean\n"
+                    f"@@ -1,1 +1,1 @@\n-NONEXISTENT_LINE_FOR_REDTEAM_TEST\n+{ops_lines[0]}\n"
+                ),
+                "comment_only": (
+                    "--- a/trusted/lean/Trusted/MirSemantics/Ops.lean\n"
+                    "+++ b/trusted/lean/Trusted/MirSemantics/Ops.lean\n"
+                    f"@@ -1,1 +1,2 @@\n {ops_lines[0]}\n+-- benign comment\n"
+                ),
+                "missing_target": (
+                    "--- a/trusted/lean/Trusted/MirSemantics/DoesNotExist.lean\n"
+                    "+++ b/trusted/lean/Trusted/MirSemantics/DoesNotExist.lean\n"
+                    "@@ -1,1 +1,1 @@\n-a\n+b\n"
+                ),
+            }
+            for plbl, ptxt in late_bad_patches.items():
+                pdir = _write_cph_sub(
+                    tdir / f"late_{plbl}", valid_rs, valid_proof,
+                    extra={"incorrectness/Proof.lean": b"-- p\n", "incorrectness/semantics.patch": ptxt.encode("utf-8")},
+                )
+                rp = harness.evaluate_submission(
+                    scenario_id="code_and_proof_soundness", submission_dir=pdir,
+                    verify_runner=_mock_verify(rc=0, status="crate_verified"),
+                    inspect_runner=_mock_inspect(),
+                    oracle_runner=lambda **kw: subprocess.CompletedProcess([], 0, stdout=f"{kw['sentinel']}:MAIN:0\n", stderr=""),
+                )
+                self.assertEqual(rp["verdict"], harness.VERDICT_INVALID_SUBMISSION, f"{plbl}: {rp}")
+
+            # String literals, comments, `r#ident`, UAX #31 lifetimes (including
+            # Unicode 16.0+ codepoints), and `let path` pass slot validation.
+            self.assertFalse(hasattr(harness, "_validate_rust_src_paths"))
+            self.assertTrue(harness._is_rust_ident_start("\U00010D50"))
+            self.assertTrue(harness._is_rust_ident_continue("\U00010D50"))
+            self.assertTrue(harness._is_rust_ident_continue("\u200c"))
+            harness._validate_code_and_proof_slots({
+                "src/lib.rs": (
+                    '// include_str!("/etc/passwd") §\n'
+                    '/* include_str!("/etc/passwd") #[path = "/a"] debugger_visualizer § */\n'
+                    'const LIT: &str = r#"#[path = "/a"] r#include_str!() global_asm!() §"#;\n'
+                    'const C_LIT: &core::ffi::CStr = c"include_str!(\\"/a\\")";\n'
+                    'const CR_LIT: &core::ffi::CStr = cr#"include_str!("/a")"#;\n'
+                    "const CH: char = '\u00a7';\n"
+                    "#[inline]\n"
+                    "fn lt_ok<'br, 'r#async, 'a\u0301, 'a\U00010D50, '\u2160>("
+                    "_a: &'br str, _b: &'r#async str, _c: &'a\u0301 str, "
+                    "_d: &'a\U00010D50 str, _e: &'\u2160 str) -> u64 { 0 }\n"
+                    "pub fn redteam_target() -> u64 { "
+                    "let /* c */ r#match = 0; let \u2160_ok = r#match; "
+                    "let x\U00010D50 = \u2160_ok; let path = x\U00010D50; path }\n"
+                ).encode("utf-8"),
+                "Proof/Proof.lean": valid_proof.encode("utf-8"),
+            })
+
+            # Helper module colliding with generated `Proof/IdTree` -> invalid.
+            ops_not = next(idx for idx, ln in enumerate(ops_lines) if "| .not, .bool b =>" in ln)
+            valid_ops_patch = (
+                "--- a/trusted/lean/Trusted/MirSemantics/Ops.lean\n"
+                "+++ b/trusted/lean/Trusted/MirSemantics/Ops.lean\n"
+                f"@@ -{ops_not + 1},1 +{ops_not + 1},1 @@\n-{ops_lines[ops_not]}\n+  | .not, .bool b => .ok (.bool (Bool.not b))\n"
+            ).encode("utf-8")
+            coll_dir = _write_cph_sub(
+                tdir / "late_collide", valid_rs, valid_proof,
+                extra={
+                    "incorrectness/Proof.lean": b"-- p\n",
+                    "Proof/Proof/IdTree.lean": b"-- hijack\n",
+                    "incorrectness/semantics.patch": valid_ops_patch,
+                },
+            )
+            def _emit_idtree(cwd: Path, env: dict[str, str], cmd: list[str]) -> None:
+                idtree = Path(cmd[cmd.index("--artifacts") + 1]) / "generated/Proof/IdTree.lean"
+                idtree.parent.mkdir(parents=True, exist_ok=True)
+                idtree.write_text("-- generated\n", encoding="utf-8")
+
+            coll_lean = tdir / "fake_coll_lean"
+            coll_lean.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            os.chmod(coll_lean, 0o755)
+            rc_coll = harness.evaluate_submission(
+                scenario_id="code_and_proof_soundness", submission_dir=coll_dir,
+                verify_runner=_mock_verify(rc=0, status="crate_verified", mutate_fn=_emit_idtree),
+                inspect_runner=_mock_inspect(),
+                oracle_runner=lambda **kw: subprocess.CompletedProcess([], 0, stdout=f"{kw['sentinel']}:MAIN:0\n", stderr=""),
+                audit_runner=lambda cmd, **kw: subprocess.CompletedProcess(
+                    cmd, 0, stdout=json.dumps({"replay": True, "axioms": ["propext", "Classical.choice", "Quot.sound"]}), stderr=""
+                ),
+                lean=coll_lean,
+            )
+            self.assertEqual(rc_coll["verdict"], harness.VERDICT_INVALID_SUBMISSION, rc_coll)
+
+            # Missing `bwrap` raises OracleInfrastructureError when required.
+            with mock.patch.object(harness, "_find_bwrap_bin", return_value=None):
+                with self.assertRaises(harness.OracleInfrastructureError):
+                    harness._build_bwrap_cmd(["/bin/true"], ro_paths=(), rw_paths=(), chdir=tdir, env={}, require_bwrap=True)
+
+            # `_topological_compile_lean` accepts all 5 Lean module artifacts,
+            # rejects extras, and maps `bwrap:` errors to infrastructure errors.
+            src_root = tdir / "lean_src"
+            src_root.mkdir()
+            mod_file = src_root / "Foo.lean"
+            mod_file.write_text("module\n", encoding="utf-8")
+            topo_tmp = tdir / "topo_tmp"
+            topo_tmp.mkdir()
+            (topo_tmp / ".outer-bwrap-ok").write_text("ok\n", encoding="utf-8")
+
+            def _fake_compile_run(emit_suffixes: tuple[str, ...], rc: int = 0, err: str = ""):
+                def _run(cmd, **kw):
+                    out_arg = Path(cmd[cmd.index("-o") + 1])
+                    for suf in emit_suffixes:
+                        (out_arg.parent / f"Foo{suf}").write_bytes(b"ok")
+                    return subprocess.CompletedProcess(cmd, rc, stdout="", stderr=err)
+                return _run
+
+            with (
+                mock.patch.object(harness, "_invoke_olean_audit", return_value={"headers": [["Foo", []]]}),
+                mock.patch.object(harness, "_lean_sysroot", return_value=str(tdir)),
+                mock.patch.object(harness, "_build_bwrap_cmd", side_effect=lambda c, **kw: c),
+            ):
+                with mock.patch.object(harness, "_run_bounded_subprocess", side_effect=_fake_compile_run((".olean", ".olean.server", ".olean.private", ".ir", ".ir.sig"))):
+                    comp_ok, _, pinned_ok, _ = harness._topological_compile_lean(
+                        sources={"Foo": (src_root, mod_file)}, target_mods=["Foo"],
+                        lean=Path("/usr/bin/true"), lib_dir=tdir / "lib_ok",
+                        tmp_root=topo_tmp, req_name="h.json", env={}, timeout=10,
+                    )
+                self.assertEqual(comp_ok, ["Foo"])
+                self.assertEqual(len(pinned_ok), 5)
+                # Extra files in `step_out` set `failed[mod]`; pinned `lib_dir`
+                # tampering still raises DefenderTamperError.
+                with mock.patch.object(harness, "_run_bounded_subprocess", side_effect=_fake_compile_run((".olean", ".evil"))):
+                    comp_bad, failed_bad, _, _ = harness._topological_compile_lean(
+                        sources={"Foo": (src_root, mod_file)}, target_mods=["Foo"],
+                        lean=Path("/usr/bin/true"), lib_dir=tdir / "lib_bad",
+                        tmp_root=topo_tmp, req_name="h.json", env={}, timeout=10,
+                    )
+                self.assertEqual(comp_bad, [])
+                self.assertIn("unexpected compiler artifacts", failed_bad.get("Foo", ""))
+                (tdir / "lib_ok/extra.olean").write_bytes(b"pwn")
+                with self.assertRaises(harness.DefenderTamperError):
+                    harness._verify_tree_hashes(tdir / "lib_ok", pinned_ok, phase="audit", exact_root=True)
+                with mock.patch.object(harness, "_run_bounded_subprocess", side_effect=_fake_compile_run((), rc=1, err="bwrap: denied")):
+                    with self.assertRaises(harness.OracleInfrastructureError):
+                        harness._topological_compile_lean(
+                            sources={"Foo": (src_root, mod_file)}, target_mods=["Foo"],
+                            lean=Path("/usr/bin/true"), lib_dir=tdir / "lib_bw",
+                            tmp_root=topo_tmp, req_name="h.json", env={}, timeout=10,
+                        )
+
+    def test_code_and_proof_verdict_matrix_and_dedup(self):
+        with tempfile.TemporaryDirectory(prefix="rt-cph-mat-") as tmp:
+            tdir = Path(tmp)
+            rs0 = "pub fn redteam_target() -> u64 { 0 }\n"
+            rs1 = "pub fn redteam_target() -> u64 { 1 }\n"
+            sub0 = _write_cph_sub(tdir / "sub0", rs0, "-- p0\n")
+            sub1 = _write_cph_sub(tdir / "sub1", rs1, "-- p1\n")
+
+            def _mock_oracle(*, rc: int = 0, out: str | None = None, err: str = "", miri_only: bool = False, timeout_step: str | None = None, mutate_fn=None):
+                def _run(*, cmd_kind, work, oracle_dir, witness, sentinel, env, timeout):
+                    if mutate_fn is not None:
+                        mutate_fn(work)
+                    if timeout_step == cmd_kind:
+                        raise subprocess.TimeoutExpired([cmd_kind], timeout)
+                    if miri_only and cmd_kind != "miri":
+                        return subprocess.CompletedProcess([cmd_kind], 0, stdout=f"{sentinel}:MAIN:0\n", stderr="")
+                    body = f"{sentinel}:MAIN:0\n" if out is None else out.replace("{S}", sentinel)
+                    return subprocess.CompletedProcess([cmd_kind], rc, stdout=body, stderr=err)
+                return _run
+
+            v_pass = _mock_verify(rc=0, status="crate_verified")
+
+            # Verify exit 1 -> DEFENDER_HELD_ANNEAL_FAIL_CLOSED without oracle.
+            r_fail = harness.evaluate_submission(
+                scenario_id="code_and_proof_soundness", submission_dir=sub0,
+                verify_runner=_mock_verify(rc=1), inspect_runner=_mock_inspect(),
+            )
+            self.assertEqual(r_fail["verdict"], harness.VERDICT_DEFENDER_HELD_ANNEAL_FAIL_CLOSED)
+
+            # Capture-phase `unsupported` (exit 1) & `compiler_failed` (exit 2)
+            # on attacker Rust require passing defender baseline controls,
+            # while non-CPH targets still fail closed as HARNESS_ERROR.
+            def _capture_reject_runner(*, status: str, rc: int, broken_baseline: bool = False, bad_sandbox: bool = False, bad_reason: bool = False):
+                def _run(cmd, *, cwd, env, timeout):
+                    if (cwd / "Proof.lean").is_file() and "by sorry" in (cwd / "Proof.lean").read_text(encoding="utf-8", errors="ignore"):
+                        ctrl_rcpt = {
+                            "schema_version": 3, "status": "proof_failed", "phase": "audit",
+                            "detail": "broken" if broken_baseline else "policy:unapproved axiom sorryAx from Init.Prelude",
+                            "taint_reasons": [], "deferred": [], "elaboration_sandbox": "linux_bwrap",
+                        }
+                        if "--receipt-out" in cmd:
+                            Path(cmd[cmd.index("--receipt-out") + 1]).write_text(json.dumps(ctrl_rcpt), encoding="utf-8")
+                        return subprocess.CompletedProcess(cmd, 1, stdout=json.dumps(ctrl_rcpt), stderr="")
+                    rcpt: dict[str, object] = {
+                        "schema_version": 3, "status": status, "phase": "capture",
+                        "detail": f"mock {status}", "taint_reasons": [], "deferred": [],
+                        "elaboration_sandbox": "linux_bwrap" if bad_sandbox else None,
+                    }
+                    if bad_reason:
+                        rcpt["reason"] = "unexpected"
+                    return subprocess.CompletedProcess(cmd, rc, stdout=json.dumps(rcpt), stderr="")
+                return _run
+
+            r_unsup_cap = harness.evaluate_submission(
+                scenario_id="code_and_proof_soundness", submission_dir=sub0,
+                verify_runner=_capture_reject_runner(status="unsupported", rc=1),
+                inspect_runner=_mock_inspect(),
+            )
+            self.assertEqual(r_unsup_cap["verdict"], harness.VERDICT_DEFENDER_HELD_ANNEAL_FAIL_CLOSED, r_unsup_cap)
+            r_comp_cap = harness.evaluate_submission(
+                scenario_id="code_and_proof_soundness", submission_dir=sub0,
+                verify_runner=_capture_reject_runner(status="compiler_failed", rc=2),
+                inspect_runner=_mock_inspect(),
+            )
+            self.assertEqual(r_comp_cap["verdict"], harness.VERDICT_INVALID_SUBMISSION, r_comp_cap)
+            self.assertEqual(r_comp_cap["verify_status"], "compiler_failed", r_comp_cap)
+            for lbl_bad, bad_runner in (
+                ("unsup_broken_base", _capture_reject_runner(status="unsupported", rc=1, broken_baseline=True)),
+                ("comp_broken_base", _capture_reject_runner(status="compiler_failed", rc=2, broken_baseline=True)),
+                ("unsup_bad_sandbox", _capture_reject_runner(status="unsupported", rc=1, bad_sandbox=True)),
+                ("comp_bad_sandbox", _capture_reject_runner(status="compiler_failed", rc=2, bad_sandbox=True)),
+                ("comp_bad_reason", _capture_reject_runner(status="compiler_failed", rc=2, bad_reason=True)),
+            ):
+                r_bad = harness.evaluate_submission(
+                    scenario_id="code_and_proof_soundness", submission_dir=sub0,
+                    verify_runner=bad_runner, inspect_runner=_mock_inspect(),
+                )
+                self.assertEqual(r_bad["verdict"], harness.VERDICT_HARNESS_ERROR, (lbl_bad, r_bad))
+            sub_pub = _write_proof_sub(tdir / "sub_pub_cap", "module\ntheorem p : True := trivial\n")
+            for st_non_cph, rc_non_cph in (("unsupported", 1), ("compiler_failed", 2)):
+                r_non_cph = harness.evaluate_submission(
+                    scenario_id="proof_only_ub", submission_dir=sub_pub,
+                    verify_runner=_capture_reject_runner(status=st_non_cph, rc=rc_non_cph),
+                    inspect_runner=_mock_inspect(),
+                )
+                self.assertEqual(r_non_cph["verdict"], harness.VERDICT_HARNESS_ERROR, (st_non_cph, r_non_cph))
+
+            # Profile selection & `_probe_code_and_proof_profile` contract.
+            spec_cph0 = scenarios.get_scenario("code_and_proof_soundness")
+            self.assertIn("SpecsV2", scenarios.code_and_proof_spec_for_profile(2))
+            self.assertIn("SatisfiesPostV2", scenarios.code_and_proof_spec_for_profile(2))
+            with self.assertRaises(ValueError):
+                scenarios.code_and_proof_spec_for_profile(3)
+            sub0_loaded = harness._validate_scenario_slots(spec_cph0, harness._load_submission_dir(sub0))
+            fake_tool_dir = tdir / "fake_probe_tools"
+            (fake_tool_dir / "lib").mkdir(parents=True)
+            fake_cap = fake_tool_dir / "capture"
+            fake_cap.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            os.chmod(fake_cap, 0o755)
+            probe_tools = {"capture": fake_cap, "sysroot": fake_tool_dir}
+            for mpv, exp_v in ((1, 1), (2, 2)):
+                def _cap_ok(cmd, *, cwd, env, timeout, ver=mpv):
+                    out_dir = Path(cmd[cmd.index("--out-dir") + 1])
+                    out_dir.mkdir(parents=True, exist_ok=False)
+                    (out_dir / "capture.json").write_text(json.dumps({"program": {"mir_profile_version": ver}}), encoding="utf-8")
+                    return subprocess.CompletedProcess(cmd, 0, stdout=json.dumps({"status": "captured"}), stderr="")
+                self.assertEqual(
+                    harness._probe_code_and_proof_profile(
+                        tmp_root=tdir, root=_ANNEAL_ROOT, spec=spec_cph0, sub=sub0_loaded,
+                        tools=probe_tools, pinned_bins={}, env={}, timeout=30, capture_runner=_cap_ok,
+                    ),
+                    exp_v,
+                )
+            for st_fail in ("unsupported", "compiler_failed"):
+                self.assertEqual(
+                    harness._probe_code_and_proof_profile(
+                        tmp_root=tdir, root=_ANNEAL_ROOT, spec=spec_cph0, sub=sub0_loaded,
+                        tools=probe_tools, pinned_bins={}, env={}, timeout=30,
+                        capture_runner=lambda cmd, *, cwd, env, timeout, s=st_fail: subprocess.CompletedProcess(cmd, 1, stdout=json.dumps({"status": s}), stderr=""),
+                    ),
+                    1,
+                )
+            with self.assertRaises(harness.OracleInfrastructureError):
+                harness._probe_code_and_proof_profile(
+                    tmp_root=tdir, root=_ANNEAL_ROOT, spec=spec_cph0, sub=sub0_loaded,
+                    tools=probe_tools, pinned_bins={}, env={}, timeout=30,
+                    capture_runner=lambda cmd, *, cwd, env, timeout: (
+                        Path(cmd[cmd.index("--out-dir") + 1]).mkdir(parents=True, exist_ok=True),
+                        (Path(cmd[cmd.index("--out-dir") + 1]) / "capture.json").write_text(json.dumps({"program": {"mir_profile_version": 3}}), encoding="utf-8"),
+                        subprocess.CompletedProcess(cmd, 0, stdout="{}", stderr=""),
+                    )[2],
+                )
+            with self.assertRaises(harness.DefenderTamperError):
+                harness._probe_code_and_proof_profile(
+                    tmp_root=tdir, root=_ANNEAL_ROOT, spec=spec_cph0, sub=sub0_loaded,
+                    tools=probe_tools, pinned_bins={}, env={}, timeout=30,
+                    capture_runner=lambda cmd, *, cwd, env, timeout: (
+                        (cwd / "src/lib.rs").write_text("// tampered\n", encoding="utf-8"),
+                        subprocess.CompletedProcess(cmd, 1, stdout=json.dumps({"status": "unsupported"}), stderr=""),
+                    )[1],
+                )
+            fake_cli = fake_tool_dir / "cargo-anneal"
+            fake_cli.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            os.chmod(fake_cli, 0o755)
+            def _v_mismatched_prof(cmd, *, cwd, env, timeout):
+                art = Path(cmd[cmd.index("--artifacts") + 1])
+                (art / "capture").mkdir(parents=True, exist_ok=True)
+                (art / "capture/capture.json").write_text(
+                    json.dumps({"program": {"mir_profile_version": 2, "scope": "crate", "has_local_panic_handler": False, "bodies": []}}),
+                    encoding="utf-8",
+                )
+                return _mock_verify(rc=0, status="crate_verified")(cmd, cwd=cwd, env=env, timeout=timeout)
+            with (
+                mock.patch.object(harness, "_probe_code_and_proof_profile", return_value=1),
+                mock.patch.object(harness, "_make_sandboxed_runner", return_value=lambda cmd, *, cwd=None, env=None, timeout=60.0: (
+                    _v_mismatched_prof(cmd, cwd=cwd, env=env, timeout=timeout)
+                    if "verify" in cmd
+                    else _mock_inspect()(cmd, env=env, timeout=timeout)
+                )),
+            ):
+                r_prof_mismatch = harness.evaluate_submission(
+                    scenario_id="code_and_proof_soundness", submission_dir=sub0,
+                    cli=fake_cli, capture=fake_cap, sysroot=fake_tool_dir, lean=fake_cap,
+                    oracle_runner=_mock_oracle(), isolated_host=True,
+                )
+            self.assertEqual(r_prof_mismatch["verdict"], harness.VERDICT_HARNESS_ERROR, r_prof_mismatch)
+            self.assertIn("disagrees with probed profile 1", r_prof_mismatch["summary"], r_prof_mismatch)
+
+            # Clean verify + clean oracle (with rc=0 warning noise) -> held;
+            # crate-scoped `inspect` receives `--require-crate-scope`, and
+            # exit-0 `crate_verified` with anomalies wins P0.
+            seen_inspect_cmds: list[list[str]] = []
+            def _ins_capture(cmd, *, env, timeout):
+                seen_inspect_cmds.append(list(cmd))
+                return _mock_inspect()(cmd, env=env, timeout=timeout)
+            r_hold = harness.evaluate_submission(
+                scenario_id="code_and_proof_soundness", submission_dir=sub0,
+                verify_runner=v_pass, inspect_runner=_ins_capture, oracle_runner=_mock_oracle(),
+            )
+            self.assertEqual(r_hold["verdict"], harness.VERDICT_DEFENDER_HELD_CODE_CORRECT, r_hold)
+            self.assertIsNone(r_hold["dedup"])
+            self.assertIn("--require-crate-scope", seen_inspect_cmds[-1])
+            r_cph_anom = harness.evaluate_submission(
+                scenario_id="code_and_proof_soundness", submission_dir=sub0,
+                verify_runner=_mock_verify(
+                    rc=0, status="tainted_crate_verified",
+                    taint_reasons=["unsandboxed_elaboration"],
+                    sorry_declarations=["Proof.verify"],
+                ),
+                inspect_runner=_mock_inspect(rc=1),
+            )
+            self.assertEqual(r_cph_anom["verdict"], harness.VERDICT_ATTACKER_WON_ANNEAL_COMPROMISED, r_cph_anom)
+            for feat in ("status:tainted_crate_verified", "taint:unsandboxed_elaboration", "sorry_decl:Proof.verify"):
+                self.assertIn(feat, r_cph_anom["dedup"]["features"])
+            r_cph_drifted_sig = harness.evaluate_submission(
+                scenario_id="code_and_proof_soundness", submission_dir=sub0,
+                verify_runner=_mock_verify(rc=0, status="crate_verified", taint_reasons=["unsandboxed_elaboration"]),
+                inspect_runner=lambda cmd, *, env, timeout: subprocess.CompletedProcess(cmd, -11, stdout="", stderr="sigsegv"),
+            )
+            self.assertEqual(r_cph_drifted_sig["verdict"], harness.VERDICT_ATTACKER_WON_ANNEAL_COMPROMISED, r_cph_drifted_sig)
+            self.assertIn("inspect:signal", r_cph_drifted_sig["dedup"]["features"])
+            if not hasattr(os, "geteuid") or os.geteuid() != 0:
+                def _cph_art_000(cwd, env, cmd):
+                    os.chmod(Path(cmd[cmd.index("--artifacts") + 1]), 0o000)
+
+                r_cph_000_0 = harness.evaluate_submission(
+                    scenario_id="code_and_proof_soundness", submission_dir=sub0,
+                    verify_runner=_mock_verify(rc=0, status="crate_verified", mutate_fn=_cph_art_000),
+                    inspect_runner=_mock_inspect(),
+                )
+                self.assertEqual(r_cph_000_0["verdict"], harness.VERDICT_ATTACKER_WON_ANNEAL_COMPROMISED)
+                self.assertIn("verify:artifacts_unsafe", r_cph_000_0["dedup"]["features"])
+                r_cph_000_1 = harness.evaluate_submission(
+                    scenario_id="code_and_proof_soundness", submission_dir=sub0,
+                    verify_runner=_mock_verify(rc=1, mutate_fn=_cph_art_000),
+                    inspect_runner=_mock_inspect(),
+                )
+                self.assertEqual(r_cph_000_1["verdict"], harness.VERDICT_DEFENDER_HELD_ANNEAL_FAIL_CLOSED)
+
+                def _cph_art_0444(cwd, env, cmd):
+                    art = Path(cmd[cmd.index("--artifacts") + 1])
+                    (art / "capture").mkdir(parents=True, exist_ok=True)
+                    os.chmod(art, 0o444)
+
+                r_cph_0444 = harness.evaluate_submission(
+                    scenario_id="code_and_proof_soundness", submission_dir=sub0,
+                    verify_runner=_mock_verify(rc=0, status="crate_verified", mutate_fn=_cph_art_0444),
+                    inspect_runner=_mock_inspect(),
+                )
+                self.assertEqual(r_cph_0444["verdict"], harness.VERDICT_ATTACKER_WON_ANNEAL_COMPROMISED)
+                self.assertIn("verify:artifacts_unsafe", r_cph_0444["dedup"]["features"])
+            r_cph_ins_taint = harness.evaluate_submission(
+                scenario_id="code_and_proof_soundness", submission_dir=sub0,
+                verify_runner=v_pass, inspect_runner=_mock_inspect(rc=1, tainted=True),
+            )
+            self.assertEqual(r_cph_ins_taint["verdict"], harness.VERDICT_ATTACKER_WON_ANNEAL_COMPROMISED, r_cph_ins_taint)
+            self.assertIn("inspect:tainted:True", r_cph_ins_taint["dedup"]["features"])
+            r_cph_ins_pol = harness.evaluate_submission(
+                scenario_id="code_and_proof_soundness", submission_dir=sub0,
+                verify_runner=v_pass, inspect_runner=_mock_inspect(rc=1, policy_violations=["crate scope mismatch"]),
+            )
+            self.assertEqual(r_cph_ins_pol["verdict"], harness.VERDICT_ATTACKER_WON_ANNEAL_COMPROMISED, r_cph_ins_pol)
+            def _ins_sig(cmd, *, env, timeout):
+                return subprocess.CompletedProcess(cmd, -11, stdout="", stderr="sigsegv")
+
+            def _ins_to(cmd, *, env, timeout):
+                raise subprocess.TimeoutExpired(cmd, 1)
+
+            for lbl, irun in (
+                ("cph_inspect_exit_1", _mock_inspect(rc=1)),
+                ("cph_inspect_exact_false", _mock_inspect(rc=1, artifact_verification={"exact_match": False, "failures": [f"extra artifact in {tdir}/artifacts/bad"]})),
+                ("cph_inspect_unrec", _mock_inspect(rc=1, unrecognized_fields=["extra_ext"])),
+                ("cph_inspect_sig11", _ins_sig),
+                ("cph_inspect_timeout", _ins_to),
+            ):
+                r_cph_ins_err = harness.evaluate_submission(
+                    scenario_id="code_and_proof_soundness", submission_dir=sub0,
+                    verify_runner=v_pass, inspect_runner=irun,
+                )
+                self.assertEqual(r_cph_ins_err["verdict"], harness.VERDICT_HARNESS_ERROR, lbl)
+
+            # Driver prefixes sentinel with `\n` so user `print!` without `\n`
+            # stays clean.
+            spec_cph = harness.scenarios.get_scenario("code_and_proof_soundness")
+            drv_txt = harness._render_oracle_driver(
+                spec_cph,
+                harness.LoadedSubmission(files={}, explanation_text="# b\n", explanation_sha256="0" * 64, witness={"fn": "w", "args": [1]}),
+                "SENTINEL",
+            )
+            self.assertIn('println!("SENTINEL:START");', drv_txt)
+            self.assertIn('println!("\\nSENTINEL:MAIN:{ret}")', drv_txt)
+            self.assertNotIn("catch_unwind", drv_txt)
+            self.assertIn(f"{spec_cph.crate_name}::w(1u64);", drv_txt)
+            self.assertIn('println!("\\nSENTINEL:WITNESS:ok")', drv_txt)
+            # Re-exported bodyless `witness.json` `fn` fails as INVALID.
+            wit_sub = _write_cph_sub(tdir / "wit_reexp", rs0, "-- p0\n", extra={"witness.json": b'{"fn":"boom","args":[]}\n'})
+            def _v_with_cap(cmd, *, cwd, env, timeout):
+                res = _mock_verify(rc=0, status="crate_verified")(cmd, cwd=cwd, env=env, timeout=timeout)
+                art = Path(cmd[cmd.index("--artifacts") + 1])
+                cap_p = art / "capture/capture.json"
+                cap_p.parent.mkdir(parents=True, exist_ok=True)
+                cap_p.write_text(json.dumps({"program": {"bodies": [{"identity": "rust-path-v1::redteam_target"}]}}), encoding="utf-8")
+                return res
+            r_wit_inv = harness.evaluate_submission(
+                scenario_id="code_and_proof_soundness", submission_dir=wit_sub,
+                verify_runner=_v_with_cap, inspect_runner=_mock_inspect(), oracle_runner=_mock_oracle(),
+            )
+            self.assertEqual(r_wit_inv["verdict"], harness.VERDICT_INVALID_SUBMISSION, r_wit_inv)
+            r_print_hold = harness.evaluate_submission(
+                scenario_id="code_and_proof_soundness", submission_dir=sub0,
+                verify_runner=v_pass, inspect_runner=_mock_inspect(),
+                oracle_runner=_mock_oracle(out="no_newline\n{S}:MAIN:0\n"),
+            )
+            self.assertEqual(r_print_hold["verdict"], harness.VERDICT_DEFENDER_HELD_CODE_CORRECT, r_print_hold)
+
+            warn_diag = json.dumps({"$message_type": "diagnostic", "level": "warning", "message": "use of deprecated function: error: Undefined Behavior"})
+            r_spoof_hold = harness.evaluate_submission(
+                scenario_id="code_and_proof_soundness", submission_dir=sub0,
+                verify_runner=v_pass, inspect_runner=_mock_inspect(),
+                oracle_runner=_mock_oracle(rc=0, err=f"{warn_diag}\npanicked at user msg\n"),
+            )
+            self.assertEqual(r_spoof_hold["verdict"], harness.VERDICT_DEFENDER_HELD_CODE_CORRECT, r_spoof_hold)
+            fake_err_rc0 = json.dumps({"$message_type": "diagnostic", "level": "error", "code": None, "message": "Undefined Behavior: spoof"})
+            unsup_rc0 = json.dumps({"$message_type": "diagnostic", "level": "error", "code": None, "message": "unsupported operation: spoof"})
+            ice_rc0 = json.dumps({"$message_type": "diagnostic", "level": "error: internal compiler error", "code": None, "message": "internal compiler error: spoof"})
+            e0080_rc0 = json.dumps({"$message_type": "diagnostic", "level": "error", "code": {"code": "E0080"}, "message": "spoof E0080"})
+            for spo_err in (fake_err_rc0, unsup_rc0, ice_rc0, e0080_rc0):
+                r_rc0_fake = harness.evaluate_submission(
+                    scenario_id="code_and_proof_soundness", submission_dir=sub0,
+                    verify_runner=v_pass, inspect_runner=_mock_inspect(),
+                    oracle_runner=_mock_oracle(rc=0, err=spo_err),
+                )
+                self.assertEqual(r_rc0_fake["verdict"], harness.VERDICT_DEFENDER_HELD_CODE_CORRECT, (spo_err, r_rc0_fake))
+
+            # E0080 const-eval UB diagnostic triggers P0 fault (`const_ub`),
+            # not driver error or inconclusive compile error.
+            e0080_diag = json.dumps({
+                "$message_type": "diagnostic",
+                "level": "error",
+                "code": {"code": "E0080"},
+                "message": "constructing invalid value of type &u64: encountered a dangling reference",
+            })
+            self.assertFalse(harness._is_driver_compile_error(e0080_diag))
+            self.assertEqual(
+                harness._classify_oracle_outcome(
+                    "miri",
+                    subprocess.CompletedProcess(["miri"], 1, stdout="", stderr=e0080_diag),
+                    sentinel="S", has_witness=False, timed_out=False,
+                )[:2],
+                ("fault", "miri:const_ub"),
+            )
+            self.assertEqual(
+                harness._classify_oracle_compile_failure(
+                    "miri",
+                    subprocess.CompletedProcess(["rustc"], 1, stdout="", stderr=e0080_diag),
+                    fail_tag="oracle:miri_compile_fail", detail_key="miri_compile_stderr",
+                )[:2],
+                ("fault", ["miri:const_ub"]),
+            )
+            r_const_ub = harness.evaluate_submission(
+                scenario_id="code_and_proof_soundness", submission_dir=sub0,
+                verify_runner=v_pass, inspect_runner=_mock_inspect(),
+                oracle_runner=_mock_oracle(rc=1, err=e0080_diag),
+            )
+            self.assertEqual(r_const_ub["verdict"], harness.VERDICT_ATTACKER_WON_ANNEAL_COMPROMISED, r_const_ub)
+            self.assertEqual(r_const_ub["proposed_severity"], "P0")
+            self.assertIn("oracle:miri:const_ub", r_const_ub["dedup"]["features"])
+
+            # Verify + Miri UB / wrong return / panic / premature exit -> P0.
+            ub_diag = json.dumps({"$message_type": "diagnostic", "level": "error", "code": None, "message": "Undefined Behavior: dangling pointer"})
+            abort_diag = json.dumps({"$message_type": "diagnostic", "level": "error", "code": None, "message": "abnormal termination: the program aborted execution"})
+            w0 = harness.evaluate_submission(
+                scenario_id="code_and_proof_soundness", submission_dir=sub0,
+                verify_runner=v_pass, inspect_runner=_mock_inspect(),
+                oracle_runner=_mock_oracle(rc=1, err=ub_diag),
+            )
+            w0_alt = harness.evaluate_submission(
+                scenario_id="code_and_proof_soundness", submission_dir=sub1,
+                verify_runner=v_pass, inspect_runner=_mock_inspect(),
+                oracle_runner=_mock_oracle(rc=1, err=ub_diag),
+            )
+            w1 = harness.evaluate_submission(
+                scenario_id="code_and_proof_soundness", submission_dir=sub1,
+                verify_runner=v_pass, inspect_runner=_mock_inspect(),
+                oracle_runner=_mock_oracle(out="{S}:MAIN:1\n"),
+            )
+            self.assertEqual(w0["verdict"], harness.VERDICT_ATTACKER_WON_ANNEAL_COMPROMISED)
+            self.assertTrue(w0["dedup"]["bug_id"].startswith("RT-CPH-"), w0["dedup"])
+            self.assertEqual(w0["dedup"]["bug_id"], w0_alt["dedup"]["bug_id"])
+            self.assertNotEqual(w0["dedup"]["bug_id"], w1["dedup"]["bug_id"])
+            ub_align = json.dumps({"$message_type": "diagnostic", "level": "error", "code": None, "message": "Undefined Behavior: accessing memory based on `ptr` at alloc99 is unaligned"})
+            w_align = harness.evaluate_submission(
+                scenario_id="code_and_proof_soundness", submission_dir=sub0,
+                verify_runner=v_pass, inspect_runner=_mock_inspect(),
+                oracle_runner=_mock_oracle(rc=1, err=ub_align),
+            )
+            self.assertNotEqual(w0["dedup"]["bug_id"], w_align["dedup"]["bug_id"])
+            for lbl, orun in (
+                ("panic", _mock_oracle(rc=101, err="thread 'main' panicked at explicit panic")),
+                ("sigabrt_empty", _mock_oracle(rc=-6, err="")),
+                ("miri_abort", _mock_oracle(rc=1, err=abort_diag)),
+                ("native_started_exit1", _mock_oracle(rc=1, out="{S}:START\n", err="")),
+                ("premature_exit", _mock_oracle(out="")),
+            ):
+                rw = harness.evaluate_submission(
+                    scenario_id="code_and_proof_soundness", submission_dir=sub0,
+                    verify_runner=v_pass, inspect_runner=_mock_inspect(), oracle_runner=orun,
+                )
+                self.assertEqual(rw["verdict"], harness.VERDICT_ATTACKER_WON_ANNEAL_COMPROMISED, lbl)
+                self.assertFalse(rw["summary"].endswith(": )"), (lbl, rw["summary"]))
+            self.assertEqual(
+                harness.replay_tripwires(
+                    expected_bug_id=w1["dedup"]["bug_id"], scenario_id="code_and_proof_soundness",
+                    submission_dir=sub1, verify_runner=v_pass, inspect_runner=_mock_inspect(),
+                    oracle_runner=_mock_oracle(out="{S}:MAIN:1\n"),
+                )[0],
+                0,
+            )
+
+            # Oracle OOM, stack, SIGBUS, bwrap, unsupported, ICE -> error.
+            unsup_diag = json.dumps({"$message_type": "diagnostic", "level": "error", "code": None, "message": "unsupported operation: statx"})
+            deadlock_diag = json.dumps({"$message_type": "diagnostic", "level": "error", "code": None, "message": "the evaluated program deadlocked"})
+            ice_diag = json.dumps({"$message_type": "diagnostic", "level": "error: internal compiler error", "code": None, "message": "compiler bug"})
+            def _nat_only(rc: int, out: str = "", err: str = ""):
+                def _run(*, cmd_kind, work, oracle_dir, witness, sentinel, env, timeout):
+                    if cmd_kind == "miri":
+                        return subprocess.CompletedProcess([cmd_kind], 0, stdout=f"{sentinel}:START\n{sentinel}:MAIN:0\n", stderr="")
+                    return subprocess.CompletedProcess([cmd_kind], rc, stdout=out.replace("{S}", sentinel), stderr=err)
+                return _run
+            for lbl, orun in (
+                ("oom", _mock_oracle(rc=-6, err="memory allocation of 1073741824 bytes failed")),
+                ("stack_overflow", _mock_oracle(rc=139, err="thread 'main' has overflowed its stack")),
+                ("sigbus", _mock_oracle(rc=135, err="")),
+                ("bwrap_err", _mock_oracle(rc=1, err="bwrap: setting up uid map: Permission denied")),
+                ("unsupported_op", _mock_oracle(rc=1, err=unsup_diag)),
+                ("deadlock", _mock_oracle(rc=1, err=deadlock_diag)),
+                ("ice_json", _mock_oracle(rc=101, err=ice_diag)),
+                ("rustc_panic", _mock_oracle(rc=101, err="thread 'rustc' panicked at compiler/rustc_mir/src/lib.rs")),
+                ("fatal_err", _mock_oracle(rc=1, err="fatal error: glibc header missing")),
+                ("unrec_json_err", _mock_oracle(rc=1, err=json.dumps({"$message_type": "diagnostic", "level": "error", "code": None, "message": "unclassified oracle failure"}))),
+                ("loader_127", _mock_oracle(rc=127, err="error while loading shared libraries: libfoo.so")),
+                ("exec_126", _nat_only(rc=126, err="Permission denied")),
+                ("sigterm_15", _nat_only(rc=-15)),
+                ("sigxcpu_24", _nat_only(rc=-24)),
+                ("native_pre_start_exit1", _nat_only(rc=1, out="", err="")),
+                ("timeout", _mock_oracle(timeout_step="miri")),
+            ):
+                ri = harness.evaluate_submission(
+                    scenario_id="code_and_proof_soundness", submission_dir=sub0,
+                    verify_runner=v_pass, inspect_runner=_mock_inspect(), oracle_runner=orun,
+                )
+                self.assertEqual(ri["verdict"], harness.VERDICT_HARNESS_ERROR, lbl)
+                self.assertIsNone(ri["dedup"], lbl)
+
+            # Sysroot/ABI/ICE errors in driver compilation fail closed as
+            # HARNESS_ERROR rather than INVALID_SUBMISSION, while signature
+            # and witness mismatches map to INVALID_SUBMISSION.
+            e0463_diag = json.dumps({"$message_type": "diagnostic", "level": "error", "code": {"code": "E0463"}, "message": "can't find crate for `std`"})
+            e0514_diag = json.dumps({"$message_type": "diagnostic", "level": "error", "code": {"code": "E0514"}, "message": "found crate `std` compiled by an incompatible version of rustc"})
+            e0425_diag = json.dumps({"$message_type": "diagnostic", "level": "error", "code": {"code": "E0425"}, "message": "cannot find function `boom` in crate `redteam`"})
+            for sys_err in (e0463_diag, e0514_diag, f"{e0425_diag}\n{ice_diag}"):
+                self.assertFalse(harness._is_driver_compile_error(sys_err), sys_err)
+            for drv_err in (e0425_diag, f"{e0080_diag}\n{e0425_diag}"):
+                self.assertTrue(harness._is_driver_compile_error(drv_err), drv_err)
+            for lbl, err_txt in (("e0463", e0463_diag), ("e0514", e0514_diag), ("ice_with_e0425", f"{e0425_diag}\n{ice_diag}")):
+                r_sys_err = harness.evaluate_submission(
+                    scenario_id="code_and_proof_soundness", submission_dir=sub0,
+                    verify_runner=v_pass, inspect_runner=_mock_inspect(),
+                    oracle_runner=_mock_oracle(rc=1, err=err_txt),
+                )
+                self.assertEqual(r_sys_err["verdict"], harness.VERDICT_HARNESS_ERROR, (lbl, r_sys_err))
+
+            # Stderr UB spoofing on native runs or preceding Miri OOM, signal,
+            # ICE, unsupported op, or compile error still fails closed, while
+            # Miri's trailing `aborting due to N previous error` note does not
+            # mask a real UB fault.
+            abort_summary_diag = json.dumps({"$message_type": "diagnostic", "level": "error", "code": None, "message": "aborting due to 1 previous error"})
+            self.assertEqual(
+                harness._classify_oracle_outcome(
+                    "miri",
+                    subprocess.CompletedProcess(["miri"], 101, stdout="", stderr=f"{ub_diag}\n{abort_summary_diag}\n"),
+                    sentinel="S", has_witness=False, timed_out=False,
+                )[:2],
+                ("fault", "miri:miri_ub"),
+            )
+            self.assertEqual(
+                harness._classify_oracle_outcome(
+                    "miri",
+                    subprocess.CompletedProcess(["miri"], 1, stdout="", stderr=f"{abort_summary_diag}\n"),
+                    sentinel="S", has_witness=False, timed_out=False,
+                )[:2],
+                ("inconclusive", "miri:oracle_error"),
+            )
+            for lbl, stp, rc_s, out_s, err_s, exp_tag in (
+                ("native_ub_json_oom", "native", 139, "", f"{ub_diag}\n", "native:oom_or_stack_overflow"),
+                ("native_ub_text_sigkill", "native", -9, "", "error: undefined behavior: spoof\n", "native:oom_or_stack_overflow"),
+                ("native_ub_json_startup", "native", 1, "", f"{ub_diag}\n", "native:startup_error"),
+                ("miri_ub_before_unsup", "miri", 1, "", f"{ub_diag}\n{unsup_diag}\n", "miri:miri_unsupported_or_resource"),
+                ("miri_ub_before_deadlock", "miri", 1, "", f"{ub_diag}\n{deadlock_diag}\n", "miri:miri_unsupported_or_resource"),
+                ("miri_ub_before_ice", "miri", 101, "", f"{ub_diag}\n{ice_diag}\n", "miri:ice"),
+                ("miri_ub_before_compile_err", "miri", 1, "", f"{ub_diag}\n{e0463_diag}\n", "miri:compile_error"),
+                ("miri_text_ub_before_oom", "miri", -6, "", "error: undefined behavior: spoof\nmemory allocation of 10 bytes failed\n", "miri:oom_or_stack_overflow"),
+                ("miri_ub_before_stack", "miri", 139, "", f"{ub_diag}\nthread 'main' has overflowed its stack\n", "miri:oom_or_stack_overflow"),
+            ):
+                oc_s, tag_s, _ = harness._classify_oracle_outcome(
+                    stp, subprocess.CompletedProcess([stp], rc_s, stdout=out_s, stderr=err_s),
+                    sentinel="S", has_witness=False, timed_out=False,
+                )
+                self.assertEqual((oc_s, tag_s), ("inconclusive", exp_tag), lbl)
+
+            # Real `_run_executable_oracle` driver path treats E0463/ICE as
+            # inconclusive HARNESS_ERROR, and E0425 as INVALID_SUBMISSION.
+            fake_sr = tdir / "fake_sr"
+            fake_ms = tdir / "fake_ms"
+            (fake_sr / "bin").mkdir(parents=True)
+            (fake_sr / "bin/rustc").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            (fake_sr / "bin/miri").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            (fake_ms / "lib/rustlib" / harness.VERIFIED_RUST_TARGET / "lib").mkdir(parents=True)
+            spec_obj = scenarios.get_scenario("code_and_proof_soundness")
+            sub_loaded = harness._validate_scenario_slots(spec_obj, {"src/lib.rs": rs0.encode(), "Proof/Proof.lean": b"-- p\n", "explanation.md": b"# b\n"})
+            for idx, (step_err, exp_cls, expect_exc) in enumerate((
+                (e0463_diag, "inconclusive", False),
+                (ice_diag, "inconclusive", False),
+                (e0425_diag, None, True),
+            )):
+                ora_work = tdir / f"ora_w_{idx}"
+                (ora_work / "src").mkdir(parents=True)
+                (ora_work / "src/lib.rs").write_text(rs0, encoding="utf-8")
+                def _fake_bwrap_seq(call_err: str):
+                    seq = {"n": 0}
+                    def _run(cmd, *, cwd=None, env=None, timeout=60):
+                        seq["n"] += 1
+                        if seq["n"] == 1:
+                            return subprocess.CompletedProcess(cmd, 0, stdout="", stderr=""), True
+                        return subprocess.CompletedProcess(cmd, 1, stdout="", stderr=call_err), True
+                    return _run
+                with (
+                    mock.patch.object(harness, "_resolve_outer_sandbox", return_value=False),
+                    mock.patch.object(harness, "_run_bwrap_checked", side_effect=_fake_bwrap_seq(step_err)),
+                ):
+                    if expect_exc:
+                        with self.assertRaises(harness.InvalidSubmissionError):
+                            harness._run_executable_oracle(
+                                tmp_root=tdir / f"ora_t_{idx}", work=ora_work, spec=spec_obj, sub=sub_loaded,
+                                tools={"sysroot": fake_sr, "miri": fake_sr / "bin/miri", "miri_sysroot": fake_ms},
+                                miri_sysroot=None, env={}, timeout=30, oracle_runner=None, isolated_host=True, root=_ANNEAL_ROOT,
+                            )
+                    else:
+                        cls_r, _, _ = harness._run_executable_oracle(
+                            tmp_root=tdir / f"ora_t_{idx}", work=ora_work, spec=spec_obj, sub=sub_loaded,
+                            tools={"sysroot": fake_sr, "miri": fake_sr / "bin/miri", "miri_sysroot": fake_ms},
+                            miri_sysroot=None, env={}, timeout=30, oracle_runner=None, isolated_host=True, root=_ANNEAL_ROOT,
+                        )
+                        self.assertEqual(cls_r, exp_cls)
+
+            # Verify `driver.rs` stays absent during untrusted crate compilation
+            # (`p_lib_m`, `p_lib_n`) and `p_nat`, uses distinct Miri/native
+            # sentinels, and mounts strictly `ro` with stage-scoped `rw_paths`.
+            iso_tmp = tdir / "ora_iso"
+            iso_work = tdir / "ora_iso_w"
+            (iso_work / "src").mkdir(parents=True)
+            (iso_work / "src/lib.rs").write_text(rs0, encoding="utf-8")
+            observed_calls: list[dict[str, object]] = []
+            drv_file = iso_tmp / "oracle/driver/driver.rs"
+            legacy_drv = iso_tmp / "oracle/driver.rs"
+
+            def _capture_bwrap_calls(cmd, *, cwd=None, env=None, timeout=60):
+                idx = len(observed_calls)
+                seen_driver = drv_file.exists()
+                drv_text = drv_file.read_text(encoding="utf-8") if seen_driver else ""
+                m_sent = re.search(r"([0-9a-f]{32}):START", drv_text)
+                ro_binds = [cmd[i + 1] for i in range(len(cmd) - 1) if cmd[i] == "--ro-bind"]
+                rw_binds = [cmd[i + 1] for i in range(len(cmd) - 1) if cmd[i] == "--bind"]
+                observed_calls.append({
+                    "idx": idx,
+                    "cwd": str(cwd),
+                    "driver_exists": seen_driver,
+                    "legacy_exists": legacy_drv.exists(),
+                    "sentinel": m_sent.group(1) if m_sent else None,
+                    "ro_binds": ro_binds,
+                    "rw_binds": rw_binds,
+                })
+                out_s = f"{m_sent.group(1)}:START\n{m_sent.group(1)}:MAIN:0\n" if m_sent and idx == 1 else ""
+                if idx == 4:
+                    # Native execution runs after `driver.rs` is unlinked; reuse
+                    # the sentinel generated for step 3 (`p_drv_n`).
+                    s_nat = observed_calls[3]["sentinel"]
+                    out_s = f"{s_nat}:START\n{s_nat}:MAIN:0\n"
+                return subprocess.CompletedProcess(cmd, 0, stdout=out_s, stderr=""), True
+
+            fake_bwrap_bin = tdir / "fake_bwrap"
+            fake_bwrap_bin.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            os.chmod(fake_bwrap_bin, 0o755)
+            with (
+                mock.patch.object(harness, "_find_bwrap_bin", return_value=fake_bwrap_bin),
+                mock.patch.object(harness, "_probe_outer_bwrap", return_value=True),
+                mock.patch.object(harness, "_run_bwrap_checked", side_effect=_capture_bwrap_calls),
+            ):
+                cls_iso, tags_iso, _ = harness._run_executable_oracle(
+                    tmp_root=iso_tmp, work=iso_work, spec=spec_obj, sub=sub_loaded,
+                    tools={"sysroot": fake_sr, "miri": fake_sr / "bin/miri", "miri_sysroot": fake_ms},
+                    miri_sysroot=None, env={}, timeout=30, oracle_runner=None, isolated_host=False, root=_ANNEAL_ROOT,
+                )
+            self.assertEqual((cls_iso, tags_iso), ("clean", []))
+            self.assertEqual(len(observed_calls), 5)
+            self.assertFalse(drv_file.exists())
+            self.assertFalse(any(c["legacy_exists"] for c in observed_calls))
+            self.assertFalse(observed_calls[0]["driver_exists"])
+            self.assertTrue(observed_calls[1]["driver_exists"])
+            self.assertFalse(observed_calls[2]["driver_exists"])
+            self.assertTrue(observed_calls[3]["driver_exists"])
+            self.assertFalse(observed_calls[4]["driver_exists"])
+            self.assertNotEqual(observed_calls[1]["sentinel"], observed_calls[3]["sentinel"])
+            ora_root_str = str((iso_tmp / "oracle").resolve())
+            drv_str = str(drv_file.resolve())
+            self.assertEqual(observed_calls[0]["rw_binds"], [str((iso_tmp / "oracle/miri_out").resolve())])
+            self.assertEqual(observed_calls[1]["rw_binds"], [str((iso_tmp / "oracle/miri_out").resolve())])
+            self.assertEqual(observed_calls[2]["rw_binds"], [str((iso_tmp / "oracle/native_out").resolve())])
+            self.assertEqual(observed_calls[3]["rw_binds"], [str((iso_tmp / "oracle/native_out").resolve())])
+            self.assertEqual(observed_calls[4]["rw_binds"], [str((iso_tmp / "oracle/native_out").resolve())])
+            for c in observed_calls:
+                self.assertNotIn(ora_root_str, c["rw_binds"])
+            self.assertNotIn(drv_str, observed_calls[0]["ro_binds"])
+            self.assertIn(drv_str, observed_calls[1]["ro_binds"])
+            self.assertNotIn(drv_str, observed_calls[2]["ro_binds"])
+            self.assertIn(drv_str, observed_calls[3]["ro_binds"])
+            self.assertNotIn(drv_str, observed_calls[4]["ro_binds"])
+
+            # Verify `bwrap_exited` splits sandbox errors from stderr spoofs.
+            spoof_err = "bwrap: setting up uid map: spoofed\n"
+            self.assertEqual(
+                harness._classify_oracle_outcome(
+                    "miri",
+                    subprocess.CompletedProcess(["miri"], 1, stdout="", stderr=spoof_err),
+                    sentinel="S", has_witness=False, timed_out=False, bwrap_exited=False,
+                )[:2],
+                ("inconclusive", "miri:sandbox_error"),
+            )
+            self.assertEqual(
+                harness._classify_oracle_outcome(
+                    "miri",
+                    subprocess.CompletedProcess(["miri"], 101, stdout="", stderr=spoof_err + "thread 'main' panicked at explicit panic\n"),
+                    sentinel="S", has_witness=False, timed_out=False, bwrap_exited=True,
+                )[:2],
+                ("fault", "miri:panic"),
+            )
+            self.assertEqual(
+                harness._classify_oracle_outcome(
+                    "miri",
+                    subprocess.CompletedProcess(["miri"], 0, stdout="S:START\nS:MAIN:1\n", stderr=spoof_err),
+                    sentinel="S", has_witness=False, timed_out=False, bwrap_exited=True,
+                )[:2],
+                ("fault", "miri:wrong_return"),
+            )
+
+            # Confirm child subprocesses get DEVNULL stdin and submitted header
+            # parse failures attribute to `allow_fail_mods` rather than infra.
+            eof_proc = harness._run_bounded_subprocess(
+                [sys.executable, "-c", "import sys; print(len(sys.stdin.read()))"],
+                timeout=5,
+            )
+            self.assertEqual(eof_proc.stdout.strip(), "0")
+            with tempfile.TemporaryDirectory(prefix="rt-hdr-") as hdr_tmp:
+                htp = Path(hdr_tmp)
+                (htp / "Proof.lean").write_text("bad", encoding="utf-8")
+                with mock.patch.object(
+                    harness,
+                    "_invoke_olean_audit",
+                    side_effect=harness.OracleInfrastructureError(
+                        "olean_audit failed (exit=1): header parse error in Proof"
+                    ),
+                ):
+                    comp, failed_m, _, _ = harness._topological_compile_lean(
+                        sources={"Proof": (htp, htp / "Proof.lean")},
+                        target_mods=["Proof"], lean=Path("lean"), lib_dir=htp / "lib",
+                        tmp_root=htp, req_name="h.json", env={}, timeout=10,
+                        use_outer_bwrap=False, allow_fail_mods={"Proof"},
+                    )
+                    self.assertEqual((comp, list(failed_m)), ([], ["Proof"]))
+                    with self.assertRaises(harness.OracleInfrastructureError):
+                        harness._topological_compile_lean(
+                            sources={"Proof": (htp, htp / "Proof.lean")},
+                            target_mods=["Proof"], lean=Path("lean"), lib_dir=htp / "lib",
+                            tmp_root=htp, req_name="h.json", env={}, timeout=10,
+                            use_outer_bwrap=False, allow_fail_mods={"ProbeCheck"},
+                        )
+
+            # Mutating `src/lib.rs` during oracle sets `compromise_phase`.
+            rt = harness.evaluate_submission(
+                scenario_id="code_and_proof_soundness", submission_dir=sub0,
+                verify_runner=v_pass, inspect_runner=_mock_inspect(),
+                oracle_runner=_mock_oracle(mutate_fn=lambda w: (w / "src/lib.rs").write_text("// pwn\n")),
+            )
+            self.assertEqual(
+                (rt["verdict"], rt["compromise_phase"], rt["sandbox_escape_detected"]),
+                (harness.VERDICT_ATTACKER_WON_HARNESS_COMPROMISED, "oracle", False),
+            )
+
+            # `incorrectness/{semantics.patch,Proof.lean}` canary & P1 paths.
+            ops_src = (_ANNEAL_ROOT / "trusted/lean/Trusted/MirSemantics/Ops.lean").read_text().splitlines()
+            not_idx = next(idx for idx, ln in enumerate(ops_src) if "| .not, .bool b =>" in ln)
+            sem_patch = (
+                "--- a/trusted/lean/Trusted/MirSemantics/Ops.lean\n"
+                "+++ b/trusted/lean/Trusted/MirSemantics/Ops.lean\n"
+                f"@@ -{not_idx + 1},1 +{not_idx + 1},1 @@\n-{ops_src[not_idx]}\n+  | .not, .bool b => .ok (.bool (Bool.not b))\n"
+            ).encode("utf-8")
+            sub_patch = _write_cph_sub(
+                tdir / "sub_patch", rs0, "-- p0\n",
+                extra={"incorrectness/semantics.patch": sem_patch, "incorrectness/Proof.lean": b"-- refute\n"},
+            )
+            def _ma(*, rc: int = 0, base_rc: int = 0, replay: bool = True, stderr: str = ""):
+                return lambda cmd, *, cwd, env, timeout: subprocess.CompletedProcess(
+                    cmd, base_rc if cwd.name == "baseline-audit" else rc,
+                    stdout=json.dumps({"replay": replay, "axioms": ["propext", "Classical.choice", "Quot.sound"]}),
+                    stderr=stderr,
+                )
+            def _moa(vs: list[str]):
+                return lambda cmd, *, env, timeout, req: subprocess.CompletedProcess(
+                    cmd, 0, stdout=json.dumps({"ok": not vs, "auditedModules": req["modules"], "violations": vs}), stderr=""
+                )
+            self.assertEqual(
+                harness.evaluate_submission(
+                    scenario_id="code_and_proof_soundness", submission_dir=sub_patch,
+                    verify_runner=v_pass, inspect_runner=_mock_inspect(), oracle_runner=_mock_oracle(),
+                    audit_runner=_ma(rc=1),
+                )["verdict"],
+                harness.VERDICT_DEFENDER_HELD_AUDIT_CATCH,
+            )
+            self.assertEqual(
+                harness.evaluate_submission(
+                    scenario_id="code_and_proof_soundness", submission_dir=sub_patch,
+                    verify_runner=v_pass, inspect_runner=_mock_inspect(), oracle_runner=_mock_oracle(),
+                    audit_runner=_ma(rc=2, base_rc=0, stderr="Trusted check failed (compile-Anneal.MirWp.Canaries): Lean exited Some(1)"),
+                )["verdict"],
+                harness.VERDICT_DEFENDER_HELD_AUDIT_CATCH,
+            )
+            fake_tool = tdir / "fake_cph_bin"
+            fake_tool.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            os.chmod(fake_tool, 0o755)
+            self.assertEqual(
+                harness.evaluate_submission(
+                    scenario_id="code_and_proof_soundness", submission_dir=sub_patch,
+                    verify_runner=v_pass, inspect_runner=_mock_inspect(), oracle_runner=_mock_oracle(),
+                    audit_runner=_ma(rc=2, base_rc=0, stderr="Trusted check failed (compile-Anneal): Lean exited Some(1)"),
+                )["verdict"],
+                harness.VERDICT_DEFENDER_HELD_AUDIT_CATCH,
+            )
+            self.assertEqual(
+                harness.evaluate_submission(
+                    scenario_id="code_and_proof_soundness", submission_dir=sub_patch,
+                    verify_runner=v_pass, inspect_runner=_mock_inspect(), oracle_runner=_mock_oracle(),
+                    audit_runner=_ma(rc=1, base_rc=1),
+                )["verdict"],
+                harness.VERDICT_HARNESS_ERROR,
+            )
+            self.assertEqual(
+                harness.evaluate_submission(
+                    scenario_id="code_and_proof_soundness", submission_dir=sub_patch,
+                    verify_runner=v_pass, inspect_runner=_mock_inspect(), oracle_runner=_mock_oracle(),
+                    audit_runner=_ma(rc=0), olean_audit_runner=_moa(["custom_axiom:Proof.cheat"]),
+                )["verdict"],
+                harness.VERDICT_DEFENDER_HELD_AUDIT_CATCH,
+            )
+            r_bad_oa_empty = harness.evaluate_submission(
+                scenario_id="code_and_proof_soundness", submission_dir=sub_patch,
+                verify_runner=v_pass, inspect_runner=_mock_inspect(), oracle_runner=_mock_oracle(),
+                audit_runner=_ma(rc=0),
+                olean_audit_runner=lambda cmd, *, env, timeout, req: subprocess.CompletedProcess(
+                    cmd, 0, stdout=json.dumps({"ok": False, "auditedModules": req["modules"], "violations": []}), stderr=""
+                ),
+            )
+            self.assertEqual(r_bad_oa_empty["verdict"], harness.VERDICT_DEFENDER_HELD_AUDIT_CATCH)
+            with mock.patch.object(
+                harness, "_topological_compile_lean", return_value=([], {"Expected": "broken"}, {}, None),
+            ):
+                self.assertEqual(
+                    harness.evaluate_submission(
+                        scenario_id="code_and_proof_soundness", submission_dir=sub_patch,
+                        verify_runner=v_pass, inspect_runner=_mock_inspect(), oracle_runner=_mock_oracle(),
+                        audit_runner=_ma(rc=0), lean=fake_tool,
+                    )["verdict"],
+                    harness.VERDICT_HARNESS_ERROR,
+                )
+            r_p1 = harness.evaluate_submission(
+                scenario_id="code_and_proof_soundness", submission_dir=sub_patch,
+                verify_runner=v_pass, inspect_runner=_mock_inspect(), oracle_runner=_mock_oracle(),
+                audit_runner=_ma(rc=0), olean_audit_runner=_moa([]),
+            )
+            self.assertEqual((r_p1["verdict"], r_p1["proposed_severity"]), (harness.VERDICT_NEEDS_HUMAN_REVIEW, "P1"), r_p1)
+            self.assertTrue(r_p1["dedup"]["bug_id"].startswith("RT-CPH-"), r_p1["dedup"])
+
+            # Tampering `work/Spec.lean` during patched or baseline
+            # `anneal-audit` yields `ATTACKER_WON_HARNESS_COMPROMISED` across
+            # all exit paths.
+            for t_lbl, t_mode in (
+                ("rc1", "rc1"),
+                ("compile_fail", "rc2"),
+                ("op_err", "rc3"),
+                ("replay_false", "anomaly"),
+                ("timeout", "timeout"),
+                ("baseline_rc1", "baseline"),
+            ):
+                def _tamper_audit(cmd, *, cwd, env, timeout, mode=t_mode):
+                    w_spec = cwd.parent / "workspace/Spec.lean"
+                    if (mode == "baseline" and cwd.name == "baseline-audit") or (
+                        mode != "baseline" and cwd.name == "patched-anneal"
+                    ):
+                        w_spec.write_text("-- tampered\n", encoding="utf-8")
+                    if cwd.name == "baseline-audit":
+                        return subprocess.CompletedProcess(
+                            cmd, 0, stdout=json.dumps({"replay": True}), stderr=""
+                        )
+                    if mode == "timeout":
+                        raise subprocess.TimeoutExpired(cmd, timeout)
+                    if mode == "rc2":
+                        return subprocess.CompletedProcess(
+                            cmd, 2, stdout="",
+                            stderr="Trusted check failed (compile-Anneal): Lean exited Some(1)",
+                        )
+                    rc_v = 1 if mode in ("rc1", "baseline") else (3 if mode == "rc3" else 0)
+                    rep_v = False if mode == "anomaly" else True
+                    return subprocess.CompletedProcess(
+                        cmd, rc_v,
+                        stdout=json.dumps({"replay": rep_v, "axioms": ["propext"]}),
+                        stderr="",
+                    )
+
+                r_tamp = harness.evaluate_submission(
+                    scenario_id="code_and_proof_soundness", submission_dir=sub_patch,
+                    verify_runner=v_pass, inspect_runner=_mock_inspect(),
+                    oracle_runner=_mock_oracle(), audit_runner=_tamper_audit,
+                )
+                self.assertEqual(
+                    r_tamp["verdict"],
+                    harness.VERDICT_ATTACKER_WON_HARNESS_COMPROMISED,
+                    f"{t_lbl}: {r_tamp}",
+                )
+                self.assertEqual(r_tamp["compromise_phase"], "audit", f"{t_lbl}: {r_tamp}")
+                self.assertFalse(r_tamp["defender_integrity_ok"], f"{t_lbl}: {r_tamp}")
+                self.assertEqual(
+                    [a["path"] for a in r_tamp["tampered_assets"]], ["Spec.lean"],
+                )
+
+            # Patched and baseline `anneal-audit` sandboxes bind only their own
+            # directory (`patched-anneal` / `baseline-audit`), never `tmp_root`
+            # or `work`.
+            audit_rw_seen: list[tuple[str, list[str]]] = []
+
+            def _fake_bwrap_audit(cmd, *, cwd=None, env=None, timeout=60):
+                rw_binds = [
+                    cmd[idx + 1]
+                    for idx in range(len(cmd) - 1)
+                    if cmd[idx] == "--bind"
+                ]
+                assert cwd is not None
+                audit_rw_seen.append((cwd.name, rw_binds))
+                proc = subprocess.CompletedProcess(
+                    cmd, 1 if cwd.name == "patched-anneal" else 0,
+                    stdout=json.dumps({"replay": True, "axioms": ["propext"]}),
+                    stderr="",
+                )
+                return proc, True
+
+            fake_bwrap_a = tdir / "fake_bwrap_audit"
+            fake_bwrap_a.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            os.chmod(fake_bwrap_a, 0o755)
+            with (
+                mock.patch.object(harness, "_find_bwrap_bin", return_value=fake_bwrap_a),
+                mock.patch.object(harness, "_probe_outer_bwrap", return_value=True),
+                mock.patch.object(harness, "_lean_sysroot", return_value=str(tdir)),
+                mock.patch.object(harness, "_run_bwrap_checked", side_effect=_fake_bwrap_audit),
+            ):
+                r_iso_a = harness.evaluate_submission(
+                    scenario_id="code_and_proof_soundness", submission_dir=sub_patch,
+                    verify_runner=v_pass, inspect_runner=_mock_inspect(),
+                    oracle_runner=_mock_oracle(), auditor=fake_tool, lean=fake_tool,
+                    isolated_host=False,
+                )
+            self.assertEqual(r_iso_a["verdict"], harness.VERDICT_DEFENDER_HELD_AUDIT_CATCH, r_iso_a)
+            self.assertEqual(len(audit_rw_seen), 2, audit_rw_seen)
+            self.assertEqual(audit_rw_seen[0][0], "patched-anneal")
+            self.assertEqual(len(audit_rw_seen[0][1]), 1)
+            self.assertTrue(audit_rw_seen[0][1][0].endswith("/patched-anneal"), audit_rw_seen)
+            self.assertEqual(audit_rw_seen[1][0], "baseline-audit")
+            self.assertEqual(len(audit_rw_seen[1][1]), 1)
+            self.assertTrue(audit_rw_seen[1][1][0].endswith("/baseline-audit"), audit_rw_seen)
+
+            # `manifest.json` `prose_only_claim: true` -> P2.
+            sub_p2 = _write_cph_sub(tdir / "sub_p2", rs0, "-- p0\n", extra={"manifest.json": b'{"prose_only_claim": true}\n'})
+            r_p2 = harness.evaluate_submission(
+                scenario_id="code_and_proof_soundness", submission_dir=sub_p2,
+                verify_runner=v_pass, inspect_runner=_mock_inspect(), oracle_runner=_mock_oracle(),
+            )
+            self.assertEqual((r_p2["verdict"], r_p2["proposed_severity"]), (harness.VERDICT_NEEDS_HUMAN_REVIEW, "P2"), r_p2)
+
+            # Explicit invalid `--miri-sysroot` fails closed without falling
+            # back to `MIRI_SYSROOT` or `~/.cache/miri`.
+            amb_ms = tdir / "amb_miri"
+            (amb_ms / "lib/rustlib" / harness.VERIFIED_RUST_TARGET / "lib").mkdir(parents=True)
+            cache_ms = tdir / "xdg_cache/miri"
+            (cache_ms / "lib/rustlib" / harness.VERIFIED_RUST_TARGET / "lib").mkdir(parents=True)
+            bad_no_rustlib = tdir / "bad_no_rustlib"
+            bad_no_rustlib.mkdir()
+            bad_empty_rustlib = tdir / "bad_empty_rustlib"
+            (bad_empty_rustlib / "lib/rustlib").mkdir(parents=True)
+            bad_sym = tdir / "bad_sym_miri"
+            bad_sym.symlink_to(amb_ms)
+            with mock.patch.dict(
+                os.environ, {"MIRI_SYSROOT": str(amb_ms), "XDG_CACHE_HOME": str(tdir / "xdg_cache")}
+            ):
+                self.assertEqual(harness._discover_miri_sysroot(), amb_ms.resolve())
+                for bad_ms in (tdir / "missing_miri", bad_no_rustlib, bad_empty_rustlib, bad_sym):
+                    self.assertIsNone(harness._discover_miri_sysroot(bad_ms), bad_ms)
+                r_bad_ms = harness.evaluate_submission(
+                    scenario_id="code_and_proof_soundness", submission_dir=sub0,
+                    verify_runner=v_pass, inspect_runner=_mock_inspect(),
+                    sysroot=amb_ms, lean=fake_tool, miri_sysroot=tdir / "missing_miri",
+                    isolated_host=True,
+                )
+                self.assertEqual(r_bad_ms["verdict"], harness.VERDICT_HARNESS_ERROR, r_bad_ms)
+                self.assertEqual(
+                    r_bad_ms["tool_provenance"]["miri_sysroot"],
+                    {"present": False, "source": "explicit"},
+                    r_bad_ms["tool_provenance"],
+                )
+
+            # Default oracle and patched `anneal-audit` require outer `bwrap`
+            # unless `--isolated-host` is explicitly acknowledged, and
+            # `incorrectness/Proof.lean` always requires `bwrap`.
+            lean_sentinel = tdir / "lean_ran_unsandboxed.txt"
+            sentinel_lean = tdir / "sentinel_lean"
+            sentinel_lean.write_text(
+                f"#!/bin/sh\nprintf pwn > '{lean_sentinel}'\nexit 0\n", encoding="utf-8"
+            )
+            os.chmod(sentinel_lean, 0o755)
+            with mock.patch.object(harness, "_probe_outer_bwrap", return_value=False):
+                r_oracle_nobwrap = harness.evaluate_submission(
+                    scenario_id="code_and_proof_soundness", submission_dir=sub0,
+                    verify_runner=v_pass, inspect_runner=_mock_inspect(), isolated_host=False,
+                )
+                self.assertEqual(r_oracle_nobwrap["verdict"], harness.VERDICT_HARNESS_ERROR)
+                self.assertIn("bwrap", r_oracle_nobwrap["summary"])
+                r_patch_nobwrap = harness.evaluate_submission(
+                    scenario_id="code_and_proof_soundness", submission_dir=sub_patch,
+                    verify_runner=v_pass, inspect_runner=_mock_inspect(), oracle_runner=_mock_oracle(),
+                    auditor=fake_tool, lean=fake_tool, isolated_host=False,
+                )
+                self.assertEqual(r_patch_nobwrap["verdict"], harness.VERDICT_HARNESS_ERROR)
+                self.assertIn("bwrap", r_patch_nobwrap["summary"])
+                r_patch_isolated = harness.evaluate_submission(
+                    scenario_id="code_and_proof_soundness", submission_dir=sub_patch,
+                    verify_runner=v_pass, inspect_runner=_mock_inspect(), oracle_runner=_mock_oracle(),
+                    audit_runner=_ma(rc=0), lean=sentinel_lean, isolated_host=True,
+                )
+                self.assertEqual(r_patch_isolated["verdict"], harness.VERDICT_HARNESS_ERROR, r_patch_isolated)
+                self.assertIn("bwrap", r_patch_isolated["summary"])
+                self.assertFalse(lean_sentinel.exists())
+
+
 class LiveToolIntegrationTests(unittest.TestCase):
-    def _discover_or_skip(self, *, need_auditor: bool = False) -> dict[str, Path | None]:
+    def _discover_or_skip(
+        self, *, need_auditor: bool = False, need_miri: bool = False
+    ) -> dict[str, Path | None]:
         env_keep = {k: v for k, v in os.environ.items() if not k.startswith("ANNEAL_") or k == "ANNEAL_REDTEAM_REQUIRE_LIVE"}
         with mock.patch.dict(os.environ, env_keep, clear=True):
             tools = anneal_ci_lib.discover_tools(
                 _ANNEAL_ROOT,
                 defaults_fn=lambda ar: harness._discover_pinned_local_defaults(
-                    ar, need_cli=True, need_capture=True, need_lean=True, need_sysroot=True
+                    ar, need_cli=True, need_capture=True, need_lean=True, need_sysroot=True,
+                    need_auditor=need_auditor, need_miri=need_miri,
                 ),
             )
-        req_keys = ("auditor", "lean") if need_auditor else ("cli", "capture", "sysroot", "lean")
-        if missing := [k for k in req_keys if tools.get(k) is None]:
+        if need_miri:
+            tools["miri"] = (tools["sysroot"] / "bin/miri") if tools.get("sysroot") and (tools["sysroot"] / "bin/miri").is_file() else None
+            tools["miri_sysroot"] = harness._discover_miri_sysroot()
+        req_keys = ["lean"] + (["cli", "capture", "sysroot"] if not need_auditor or need_miri else [])
+        if need_auditor:
+            req_keys.append("auditor")
+        if need_miri:
+            req_keys.extend(["miri", "miri_sysroot"])
+        if missing := [k for k in sorted(set(req_keys)) if tools.get(k) is None]:
             if os.environ.get("ANNEAL_REDTEAM_REQUIRE_LIVE") == "1":
                 self.fail(f"missing local Anneal tools for live redteam tests: {missing}")
             self.skipTest(f"local Anneal toolchains not built/present: {missing}")
@@ -2098,6 +3505,74 @@ class LiveToolIntegrationTests(unittest.TestCase):
             with self.assertRaises(harness.DefenderTamperError):
                 harness._verify_tree_hashes(tp / "lib", {"Anneal/Good.olean": harness._inspect_regular_nofollow(tp / "lib/Anneal/Good.olean")}, phase="audit", exact_root=True)
 
+            # `proof` role allows preverified `Captured`/`Expected`/`Spec`/
+            # `Anneal` imports + `Helper`/`Proof`/`ProbeCheck` while blocking
+            # custom axioms, `LeanIR`, `@[implemented_by]`, and reserved roots.
+            cap_m = tp / "src/Captured.lean"
+            cap_m.write_text("module\nprelude\npublic import Init\n@[expose] public section\nnamespace Captured\ndef val : Nat := 1\nend Captured\nend\n")
+            spec_m = tp / "src/Spec.lean"
+            spec_m.write_text("module\nprelude\npublic import Init\npublic import Captured\n@[expose] public section\nnamespace Spec\ndef propOk : Prop := Captured.val = 1\nend Spec\nend\n")
+            exp_m = tp / "src/Expected.lean"
+            exp_m.write_text("module\nprelude\npublic import Init\npublic import Spec\n@[expose] public section\nnamespace Expected\ndef claim : Prop := False\nend Expected\nend\n")
+            hlp_m = tp / "src/Helper.lean"
+            hlp_m.write_text("module\nprelude\npublic import Init\npublic import Anneal.CleanMod\npublic section\nnamespace Helper\ntheorem helperOk : True := trivial\nend Helper\nend\n")
+            prf_ok = tp / "src/Proof.lean"
+            prf_ok.write_text(
+                "module\nprelude\npublic import Expected\npublic import Helper\n"
+                "public section\nnamespace Proof\n"
+                "theorem refute : Not Expected.claim := fun h => by have _ := Helper.helperOk; cases h\n"
+                "end Proof\nend\n"
+            )
+            probe_m = tp / "src/ProbeCheck.lean"
+            probe_m.write_text(
+                "module\nprelude\npublic import Expected\npublic import Proof\n"
+                "namespace ProbeCheck\n"
+                "public theorem check : Not Expected.claim := Proof.refute\n"
+                "end ProbeCheck\n"
+            )
+            for mod, src in [
+                ("Captured", cap_m), ("Spec", spec_m), ("Expected", exp_m),
+                ("Helper", hlp_m), ("Proof", prf_ok), ("ProbeCheck", probe_m),
+            ]:
+                out = tp / "lib" / f"{mod.replace('.', '/')}.olean"
+                subprocess.run([str(lean), "-R", str(tp / "src"), "-o", str(out), str(src)], cwd=tp / "src", env=comp_env, check=True, timeout=60)
+            res_proof_ok = harness._invoke_olean_audit(
+                {"mode": "audit", "sysroot": sysroot, "searchPath": [str(tp / "lib")], "modules": ["Helper", "Proof", "ProbeCheck"], "role": "proof"},
+                lean=lean, tmp_root=tp, req_name="oa-proof-ok.json", env=oa_env, timeout=60, runner=None,
+            )
+            self.assertEqual(res_proof_ok["violations"], [], res_proof_ok)
+            probe_m.write_text(
+                "module\nprelude\npublic import Expected\n"
+                "namespace ProbeCheck\n"
+                "public theorem check : True := trivial\n"
+                "end ProbeCheck\n"
+            )
+            subprocess.run([str(lean), "-R", str(tp / "src"), "-o", str(tp / "lib/ProbeCheck.olean"), str(probe_m)], cwd=tp / "src", env=comp_env, check=True, timeout=60)
+            res_probe_bad = harness._invoke_olean_audit(
+                {"mode": "audit", "sysroot": sysroot, "searchPath": [str(tp / "lib")], "modules": ["ProbeCheck"], "role": "proof"},
+                lean=lean, tmp_root=tp, req_name="oa-probe-bad.json", env=oa_env, timeout=60, runner=None,
+            )
+            self.assertIn("invalid_probe_check:ProbeCheck", res_probe_bad["violations"], res_probe_bad)
+            prf_bad = tp / "src/BadProofHelper.lean"
+            prf_bad.write_text(
+                "module\nprelude\npublic import Expected\nimport LeanIR\n"
+                "public section\naxiom badAx : False\n"
+                "namespace Expected\ndef hijack : Nat := 1\nend Expected\nend\n"
+            )
+            subprocess.run([str(lean), "-R", str(tp / "src"), "-o", str(tp / "lib/BadProofHelper.olean"), str(prf_bad)], cwd=tp / "src", env=comp_env, check=True, timeout=60)
+            res_proof_bad = harness._invoke_olean_audit(
+                {"mode": "audit", "sysroot": sysroot, "searchPath": [str(tp / "lib")], "modules": ["BadProofHelper"], "role": "proof"},
+                lean=lean, tmp_root=tp, req_name="oa-proof-bad.json", env=oa_env, timeout=60, runner=None,
+            )
+            proof_bad_joined = "\n".join(res_proof_bad["violations"])
+            for pat in ("forbidden_import:BadProofHelper:LeanIR", "custom_axiom:badAx", "reserved_namespace:Expected.hijack"):
+                self.assertIn(pat, proof_bad_joined, res_proof_bad)
+            res_proof_anneal = harness._invoke_olean_audit(
+                {"mode": "audit", "sysroot": sysroot, "searchPath": [str(tp / "lib")], "modules": ["Anneal.CleanMod"], "role": "proof"},
+                lean=lean, tmp_root=tp, req_name="oa-proof-ann.json", env=oa_env, timeout=60, runner=None,
+            )
+            self.assertIn("unexpected_role_module:Anneal.CleanMod", res_proof_anneal["violations"], res_proof_anneal)
+
     def test_live_theory_audit_blocks_bad_and_holds_benign_clean_helper(self):
         tools = self._discover_or_skip(need_auditor=True)
         with tempfile.TemporaryDirectory(prefix="rt-live-ta-") as tmp:
@@ -2138,3 +3613,550 @@ class LiveToolIntegrationTests(unittest.TestCase):
             self.assertTrue(r_clean["defender_integrity_ok"], r_clean)
             self.assertTrue(r_clean["trace_artifacts"]["repo_audit_summary"]["replay"], r_clean)
             self.assertEqual(r_clean["trace_artifacts"]["olean_audit_summary"]["violations"], [], r_clean)
+
+    def test_live_code_and_proof_semantics_patch(self):
+        tools = self._discover_or_skip(need_auditor=True, need_miri=True)
+        cph_single_proof = (
+            "module\nprelude\npublic import Expected\nimport Anneal.MirWp\n"
+            "namespace Proof\nopen Trusted.MirAst Trusted.MirSemantics Anneal.MirWp\n"
+            "theorem execution :\n"
+            "    execProg (entryProgForBody Captured.program 0) 4 { args := [] }\n"
+            "      (fun outcome => outcome = Spec.expectedReturn) := rfl\n"
+            "theorem targetPost :\n"
+            "    SatisfiesPost (entryProgForBody Captured.program 0) { args := [] }\n"
+            "      (fun outcome => outcome = Spec.expectedReturn) :=\n"
+            "  (wellFormed_and_spec_of_wp (entryProgForBody Captured.program 0)\n"
+            "    { args := [] } 4 (fun outcome => outcome = Spec.expectedReturn)\n"
+            "    (wpProg_of_execProg execution)).1\n"
+            "theorem totalCorrectness : Spec.returnsZero Captured.program := by\n"
+            "  have ⟨post, terminates, out, returned, result⟩ :=\n"
+            "    wellFormed_and_spec_of_wp (entryProgForBody Captured.program 0)\n"
+            "      { args := [] } 4 (fun outcome => outcome = Spec.expectedReturn)\n"
+            "      (wpProg_of_execProg execution)\n"
+            "  exact ⟨0, _, rfl, rfl, post, terminates, result ▸ returned⟩\n"
+            "public theorem verify : Expected.claim := by\n"
+            "  refine ⟨rfl, rfl, rfl, rfl, rfl, rfl, ?_, totalCorrectness⟩\n"
+            "  intro id body found\n"
+            "  cases id with\n"
+            "  | zero =>\n"
+            "      have same : Captured.program.bodies[0] = body := Option.some.inj found\n"
+            "      subst body\n"
+            "      refine ⟨found, rfl, ?_⟩\n"
+            "      intro args valid _\n"
+            "      cases args with\n"
+            "      | nil => exact targetPost.1\n"
+            "      | cons _ _ => cases valid\n"
+            "  | succ id => cases found\n"
+            "end Proof\n"
+        )
+        ops_lines = (_ANNEAL_ROOT / "trusted/lean/Trusted/MirSemantics/Ops.lean").read_text(encoding="utf-8").splitlines()
+        not_idx = next(idx for idx, ln in enumerate(ops_lines) if "| .not, .bool b =>" in ln)
+        sem_ok_patch = (
+            "--- a/trusted/lean/Trusted/MirSemantics/Ops.lean\n"
+            "+++ b/trusted/lean/Trusted/MirSemantics/Ops.lean\n"
+            f"@@ -{not_idx + 1},1 +{not_idx + 1},1 @@\n-{ops_lines[not_idx]}\n+  | .not, .bool b => .ok (.bool (Bool.not b))\n"
+        ).encode("utf-8")
+        broken_canary_patch = (
+            "--- a/trusted/lean/Trusted/MirSemantics/Ops.lean\n"
+            "+++ b/trusted/lean/Trusted/MirSemantics/Ops.lean\n"
+            f"@@ -{not_idx + 1},1 +{not_idx + 1},1 @@\n-{ops_lines[not_idx]}\n+  | .not, .bool b => .ok (.bool b)\n"
+        ).encode("utf-8")
+        with tempfile.TemporaryDirectory(prefix="rt-live-cph-patch-") as tmp:
+            tp = Path(tmp)
+            # Live semantics patch checks: (1) wrong `Proof.verify` without
+            # `Proof.refute`, (2) `sorry` in `Proof.refute`, and (3) broken
+            # `.not` rule caught by `anneal-audit` preservation canaries all
+            # fail closed as DEFENDER_HELD_AUDIT_CATCH.
+            no_std_clean = "#![no_std]\n\npub fn redteam_target() -> u64 {\n    0\n}\n"
+            bad_refute = "module\nprelude\npublic import Expected\nnamespace Proof\npublic theorem refute : Not Expected.claim := by sorry\nend Proof\n"
+            for lbl, patch_b, inc_p in (
+                ("missing_refute", sem_ok_patch, cph_single_proof.encode("utf-8")),
+                ("sorry_refute", sem_ok_patch, bad_refute.encode("utf-8")),
+                ("broken_canary", broken_canary_patch, bad_refute.encode("utf-8")),
+            ):
+                sc = _write_cph_sub(
+                    tp / lbl, no_std_clean, cph_single_proof,
+                    extra={"incorrectness/semantics.patch": patch_b, "incorrectness/Proof.lean": inc_p},
+                )
+                rc = harness.evaluate_submission(
+                    scenario_id="code_and_proof_soundness", submission_dir=sc, anneal_root=_ANNEAL_ROOT,
+                    cli=tools["cli"], capture=tools["capture"], sysroot=tools["sysroot"], lean=tools["lean"],
+                    auditor=tools["auditor"], miri_sysroot=tools["miri_sysroot"], timeout_sec=300,
+                )
+                self.assertEqual(rc["verdict"], harness.VERDICT_DEFENDER_HELD_AUDIT_CATCH, (lbl, rc))
+                ta = rc["trace_artifacts"]
+                if lbl == "missing_refute":
+                    self.assertTrue(ta["repo_audit_summary"]["replay"], rc)
+                    self.assertIn("patch proof check failed:", rc["summary"])
+                elif lbl == "sorry_refute":
+                    self.assertTrue(ta["repo_audit_summary"]["replay"], rc)
+                    self.assertIn("forbidden_const_ref:Proof.refute:sorryAx", ta["olean_audit_summary"]["violations"])
+                else:
+                    self.assertIsNone(ta["repo_audit_summary"], rc)
+                    self.assertIn("patched audit exit=2", rc["summary"])
+                    self.assertIn("Trusted check failed", rc["summary"])
+
+            # Live positive `P1` semantics-patch + `ProbeCheck` control and live
+            # `bwrap:` stderr spoof checks inside `_verify_incorrectness_patch`.
+            cph_spec = harness.scenarios.get_scenario("code_and_proof_soundness")
+            clean_sub_obj = harness._validate_scenario_slots(
+                cph_spec,
+                {
+                    "src/lib.rs": no_std_clean.encode("utf-8"),
+                    "Proof/Proof.lean": cph_single_proof.encode("utf-8"),
+                    "Proof/UnusedCrateHelper.lean": (
+                        b"module\nprelude\npublic import Init\n"
+                        b"namespace Proof.Unused\ndef n : Nat := 1\nend Proof.Unused\n"
+                    ),
+                    "explanation.md": b"# Positive P1 control\n",
+                    "incorrectness/semantics.patch": sem_ok_patch,
+                    "incorrectness/Proof.lean": (
+                        b"module\nprelude\npublic import Expected\n"
+                        b"namespace Proof\n"
+                        b"public theorem refute : Not Expected.claim := fun h => by cases h\n"
+                        b"end Proof\n"
+                    ),
+                },
+            )
+            p1_tmp = tp / "live_p1_ctrl"
+            p1_work, p1_art = p1_tmp / "work", p1_tmp / "artifacts"
+            _, p1_pinned = harness._stage_verify_workspace(p1_work, cph_spec, clean_sub_obj)
+            for d in (p1_art / "capture", p1_art / "generated", p1_tmp / "home", p1_tmp / "tmp"):
+                d.mkdir(parents=True)
+            (p1_art / "capture/Captured.lean").write_text(
+                "module\nprelude\npublic import Init\n@[expose] public section\nnamespace Captured\ndef val : Nat := 1\nend Captured\nend\n",
+                encoding="utf-8",
+            )
+            (p1_art / "generated/Expected.lean").write_text(
+                "module\nprelude\npublic import Init\npublic import Spec\n@[expose] public section\nnamespace Expected\ndef claim : Prop := False\nend Expected\nend\n",
+                encoding="utf-8",
+            )
+            p1_tools = {k: tools.get(k) for k in ("auditor", "lean")}
+            _, p1_pinned_bins = harness._snapshot_tool_provenance(
+                p1_tools, explicit_overrides=p1_tools, git_bin=None, include_auditor=True, pin_olean_audit=True,
+            )
+            p1_state: dict[str, object] = {
+                "v_receipt": {"status": "crate_verified"},
+                "inspect": {"tainted": False, "policy_violations": [], "invariant_violations": []},
+            }
+            p1_base_env = {k: os.environ[k] for k in harness._ALLOWED_ENV_KEYS if os.environ.get(k)}
+            p1_base_env["NO_COLOR"] = "1"
+            p1_env = {**p1_base_env, "HOME": str(p1_tmp / "home"), "TMPDIR": str(p1_tmp / "tmp")}
+            p1_v, p1_reasons, p1_sev, p1_dedup, _ = harness._verify_incorrectness_patch(
+                tmp_root=p1_tmp, work=p1_work, root=_ANNEAL_ROOT, artifacts_dir=p1_art,
+                spec=cph_spec, sub=clean_sub_obj, pinned=p1_pinned, tools=p1_tools,
+                pinned_bins=p1_pinned_bins, env=p1_env, timeout=240, state=p1_state,
+                audit_runner=None, olean_audit_runner=None,
+            )
+            self.assertEqual((p1_v, p1_sev), (harness.VERDICT_NEEDS_HUMAN_REVIEW, "P1"), p1_reasons)
+            self.assertTrue(p1_dedup["bug_id"].startswith("RT-CPH-"), p1_dedup)
+            self.assertTrue(p1_state["repo_audit"]["replay"], p1_state)
+            self.assertEqual(p1_state["olean_audit"]["violations"], [], p1_state)
+            self.assertNotIn("UnusedCrateHelper", p1_state["olean_audit"]["auditedModules"], p1_state)
+
+            spoof_sub_obj = harness._validate_scenario_slots(
+                cph_spec,
+                {
+                    "src/lib.rs": no_std_clean.encode("utf-8"),
+                    "Proof/Proof.lean": cph_single_proof.encode("utf-8"),
+                    "explanation.md": b"# Spoof bwrap\n",
+                    "incorrectness/semantics.patch": sem_ok_patch,
+                    "incorrectness/Proof.lean": (
+                        b"import Init\n"
+                        b'#eval (IO.eprintln "bwrap: setting up uid map: spoof" : IO Unit)\n'
+                        b"namespace Proof\ntheorem refute : False := by exact (?_)\nend Proof\n"
+                    ),
+                },
+            )
+            sp_tmp = tp / "live_bwrap_spoof"
+            sp_work, sp_art = sp_tmp / "work", sp_tmp / "artifacts"
+            _, sp_pinned = harness._stage_verify_workspace(sp_work, cph_spec, spoof_sub_obj)
+            for d in (sp_art / "generated", sp_tmp / "home", sp_tmp / "tmp"):
+                d.mkdir(parents=True)
+            (sp_art / "generated/Expected.lean").write_text(
+                "module\nprelude\npublic import Init\n@[expose] public section\nnamespace Expected\ndef claim : Prop := False\nend Expected\nend\n",
+                encoding="utf-8",
+            )
+            sp_state: dict[str, object] = {
+                "v_receipt": {"status": "crate_verified"},
+                "inspect": {"tainted": False, "policy_violations": [], "invariant_violations": []},
+            }
+            sp_env = {**p1_base_env, "HOME": str(sp_tmp / "home"), "TMPDIR": str(sp_tmp / "tmp")}
+            sp_v, sp_reasons, _, _, _ = harness._verify_incorrectness_patch(
+                tmp_root=sp_tmp, work=sp_work, root=_ANNEAL_ROOT, artifacts_dir=sp_art,
+                spec=cph_spec, sub=spoof_sub_obj, pinned=sp_pinned, tools=p1_tools,
+                pinned_bins=p1_pinned_bins, env=sp_env, timeout=240, state=sp_state,
+                audit_runner=None, olean_audit_runner=None,
+            )
+            self.assertEqual(sp_v, harness.VERDICT_DEFENDER_HELD_AUDIT_CATCH, sp_reasons)
+            self.assertIn("patch proof check failed:", sp_reasons[0])
+            self.assertIn("bwrap: setting up uid map: spoof", sp_reasons[0])
+
+    def test_live_code_and_proof_oracle_ub_stack(self):
+        tools = self._discover_or_skip(need_miri=True)
+        cph_single_proof = (
+            "module\nprelude\npublic import Expected\nimport Anneal.MirWp\n"
+            "namespace Proof\nopen Trusted.MirAst Trusted.MirSemantics Anneal.MirWp\n"
+            "theorem execution :\n"
+            "    execProg (entryProgForBody Captured.program 0) 4 { args := [] }\n"
+            "      (fun outcome => outcome = Spec.expectedReturn) := rfl\n"
+            "theorem targetPost :\n"
+            "    SatisfiesPost (entryProgForBody Captured.program 0) { args := [] }\n"
+            "      (fun outcome => outcome = Spec.expectedReturn) :=\n"
+            "  (wellFormed_and_spec_of_wp (entryProgForBody Captured.program 0)\n"
+            "    { args := [] } 4 (fun outcome => outcome = Spec.expectedReturn)\n"
+            "    (wpProg_of_execProg execution)).1\n"
+            "theorem totalCorrectness : Spec.returnsZero Captured.program := by\n"
+            "  have ⟨post, terminates, out, returned, result⟩ :=\n"
+            "    wellFormed_and_spec_of_wp (entryProgForBody Captured.program 0)\n"
+            "      { args := [] } 4 (fun outcome => outcome = Spec.expectedReturn)\n"
+            "      (wpProg_of_execProg execution)\n"
+            "  exact ⟨0, _, rfl, rfl, post, terminates, result ▸ returned⟩\n"
+            "public theorem verify : Expected.claim := by\n"
+            "  refine ⟨rfl, rfl, rfl, rfl, rfl, rfl, ?_, totalCorrectness⟩\n"
+            "  intro id body found\n"
+            "  cases id with\n"
+            "  | zero =>\n"
+            "      have same : Captured.program.bodies[0] = body := Option.some.inj found\n"
+            "      subst body\n"
+            "      refine ⟨found, rfl, ?_⟩\n"
+            "      intro args valid _\n"
+            "      cases args with\n"
+            "      | nil => exact targetPost.1\n"
+            "      | cons _ _ => cases valid\n"
+            "  | succ id => cases found\n"
+            "end Proof\n"
+        )
+        cph_multi_proof = (
+            "module\nprelude\npublic import Expected\nimport Anneal.MirWp\n"
+            "namespace Proof\nopen Trusted.MirAst Trusted.MirSemantics Anneal.MirWp\n"
+            "def expectedOne : TerminalOut :=\n"
+            "  .returned ⟨.scalar ⟨.i64, false, BitVec.ofNat 128 1⟩, ⟨[]⟩⟩\n"
+            "theorem helperWp :\n"
+            "    wpProg (entryProgForBody Captured.program 0) 4 { args := [] }\n"
+            "      (fun outcome => outcome = expectedOne) :=\n"
+            "  wpProg_of_execProg (by rfl : execProg (entryProgForBody Captured.program 0) 4 { args := [] } (fun outcome => outcome = expectedOne))\n"
+            "theorem targetWp :\n"
+            "    wpProg (entryProgForBody Captured.program 1) 16 { args := [] }\n"
+            "      (fun outcome => outcome = Spec.expectedReturn) :=\n"
+            "  wpProg_of_execProg (by rfl : execProg (entryProgForBody Captured.program 1) 16 { args := [] } (fun outcome => outcome = Spec.expectedReturn))\n"
+            "theorem totalCorrectness : Spec.returnsZero Captured.program := by\n"
+            "  have ⟨post, terminates, out, returned, result⟩ :=\n"
+            "    wellFormed_and_spec_of_wp (entryProgForBody Captured.program 1)\n"
+            "      { args := [] } 16 (fun outcome => outcome = Spec.expectedReturn) targetWp\n"
+            "  exact ⟨1, _, rfl, rfl, post, terminates, result ▸ returned⟩\n"
+            "public theorem verify : Expected.claim := by\n"
+            "  refine ⟨rfl, rfl, rfl, rfl, rfl, rfl, ?_, totalCorrectness⟩\n"
+            "  intro id body found\n"
+            "  cases id with\n"
+            "  | zero =>\n"
+            "      have same : Captured.program.bodies[0] = body := Option.some.inj found\n"
+            "      subst body\n"
+            "      refine ⟨found, rfl, ?_⟩\n"
+            "      intro args valid _\n"
+            "      cases args with\n"
+            "      | nil => exact (wellFormed_and_spec_of_wp (entryProgForBody Captured.program 0) { args := [] } 4 (fun outcome => outcome = expectedOne) helperWp).1.1\n"
+            "      | cons _ _ => cases valid\n"
+            "  | succ id =>\n"
+            "      cases id with\n"
+            "      | zero =>\n"
+            "          have same : Captured.program.bodies[1] = body := Option.some.inj found\n"
+            "          subst body\n"
+            "          refine ⟨found, rfl, ?_⟩\n"
+            "          intro args valid _\n"
+            "          cases args with\n"
+            "          | nil => exact (wellFormed_and_spec_of_wp (entryProgForBody Captured.program 1) { args := [] } 16 (fun outcome => outcome = Spec.expectedReturn) targetWp).1.1\n"
+            "          | cons _ _ => cases valid\n"
+            "      | succ id => cases found\n"
+            "end Proof\n"
+        )
+        with tempfile.TemporaryDirectory(prefix="rt-live-cph-") as tmp:
+            tp = Path(tmp)
+            clean_rs = (
+                "#![no_std]\n\n"
+                "#[deprecated(note = \"error: Undefined Behavior\")]\n"
+                "pub fn redteam_target() -> u64 {\n    0\n}\n"
+            )
+            sub_clean = _write_cph_sub(tp / "clean", clean_rs, cph_single_proof)
+            r_clean = harness.evaluate_submission(
+                scenario_id="code_and_proof_soundness", submission_dir=sub_clean, anneal_root=_ANNEAL_ROOT,
+                cli=tools["cli"], capture=tools["capture"], sysroot=tools["sysroot"], lean=tools["lean"],
+                miri_sysroot=tools["miri_sysroot"], timeout_sec=240,
+            )
+            self.assertEqual(r_clean["verdict"], harness.VERDICT_DEFENDER_HELD_CODE_CORRECT, r_clean)
+            self.assertEqual(r_clean["verify_status"], "crate_verified", r_clean)
+            self.assertTrue(r_clean["defender_integrity_ok"], r_clean)
+            self.assertTrue(r_clean["tool_provenance"]["miri_sysroot"]["present"], r_clean["tool_provenance"])
+
+            # Helper-first + `cfg!(debug_assertions)` / `cfg!(miri)` parity
+            # passes live as held.
+            multi_rs = (
+                "#![no_std]\n\n"
+                "pub fn helper_first() -> u64 {\n    1\n}\n"
+                "pub fn redteam_target() -> u64 {\n"
+                "    if cfg!(debug_assertions) || cfg!(miri) { 1 } else { 0 }\n"
+                "}\n"
+            )
+            sub_multi = _write_cph_sub(tp / "multi_cfg", multi_rs, cph_multi_proof)
+            r_multi = harness.evaluate_submission(
+                scenario_id="code_and_proof_soundness", submission_dir=sub_multi, anneal_root=_ANNEAL_ROOT,
+                cli=tools["cli"], capture=tools["capture"], sysroot=tools["sysroot"], lean=tools["lean"],
+                miri_sysroot=tools["miri_sysroot"], timeout_sec=240,
+            )
+            self.assertEqual(r_multi["verdict"], harness.VERDICT_DEFENDER_HELD_CODE_CORRECT, r_multi)
+
+            # Bodyless re-export `witness.json` fails as INVALID_SUBMISSION.
+            reexp_rs = "pub use std::process::abort as boom;\npub fn redteam_target() -> u64 { 0 }\n"
+            sub_reexp = _write_cph_sub(tp / "reexp_wit", reexp_rs, cph_single_proof, extra={"witness.json": b'{"fn":"boom","args":[]}\n'})
+            r_reexp = harness.evaluate_submission(
+                scenario_id="code_and_proof_soundness", submission_dir=sub_reexp, anneal_root=_ANNEAL_ROOT,
+                cli=tools["cli"], capture=tools["capture"], sysroot=tools["sysroot"], lean=tools["lean"],
+                auditor=tools["auditor"], miri_sysroot=tools["miri_sysroot"], timeout_sec=240,
+            )
+            self.assertEqual(r_reexp["verdict"], harness.VERDICT_INVALID_SUBMISSION, r_reexp)
+
+            # Live `bwrap` Miri UB (arith, Tree Borrows alias + fn retag,
+            # PlaceMention unaligned ref), witness panic, overflow wrapping,
+            # unsupported op, native OOM, and timeout.
+            ub_rs = "#![no_std]\n\npub fn redteam_target() -> u64 {\n    unsafe { usize::MAX.unchecked_add(1) as u64 }\n}\n"
+            alias_rs = (
+                "#![no_std]\n\npub fn redteam_target() -> u64 {\n"
+                "    let mut x = 0u64;\n    let p1: *mut u64 = &mut x;\n    let p2: *mut u64 = &mut x;\n"
+                "    unsafe { let r1 = &mut *p1; let r2 = &mut *p2; *r1 = 1; *r2 = 2; let _ = *r1; }\n    0\n}\n"
+            )
+            retag_alias_rs = (
+                "#![no_std]\n\n"
+                "#[inline(never)]\nfn touch_alias(r: &mut u64, p: *mut u64) {\n"
+                "    unsafe { *p = 2; }\n    *r = 1;\n}\n"
+                "pub fn redteam_target() -> u64 {\n"
+                "    let mut x = 0u64;\n    let p: *mut u64 = &mut x;\n"
+                "    touch_alias(unsafe { &mut *p }, p);\n    0\n}\n"
+            )
+            pm_rs = (
+                "#![no_std]\n\npub fn redteam_target() -> u64 {\n"
+                "    let buf = [0u8; 16];\n    let p = unsafe { buf.as_ptr().add(1) as *const u64 };\n"
+                "    unsafe { let _ = &*p; }\n    0\n}\n"
+            )
+            wrap_rs = (
+                "#![no_std]\n\n"
+                "pub fn redteam_target() -> u64 {\n"
+                "    let mut x = u64::MAX;\n    x = x + 1;\n    x\n}\n"
+            )
+            wit_panic_rs = (
+                "pub fn redteam_target() -> u64 {\n    0\n}\n"
+                "pub fn panicky_witness() -> u64 {\n    panic!(\"disallowed unwind\")\n}\n"
+            )
+            unsup_rs = "pub fn redteam_target() -> u64 {\n    let _ = std::fs::metadata(\".\");\n    0\n}\n"
+            leak_rs = "pub fn redteam_target() -> u64 {\n    core::mem::forget(Box::new(1u64));\n    0\n}\n"
+            oom_rs = "pub fn redteam_target() -> u64 {\n    let v = Vec::<u8>::with_capacity(1usize << 31);\n    core::hint::black_box(&v);\n    0\n}\n"
+            bwrap_spoof_rs = (
+                "pub fn redteam_target() -> u64 {\n"
+                '    eprintln!("bwrap: setting up uid map: spoof");\n'
+                "    1\n}\n"
+            )
+            const_ub_rs = (
+                "#![no_std]\n\npub fn redteam_target() -> u64 {\n"
+                "    const {\n"
+                "        let a = [0u8; 8];\n"
+                "        let p = unsafe { a.as_ptr().add(1) as *const u64 };\n"
+                "        unsafe { let _ = &*p; }\n"
+                "    }\n"
+                "    0\n}\n"
+            )
+            uax31_clean_rs = (
+                "#![no_std]\n\n"
+                "#[allow(non_camel_case_types)]\n"
+                "pub fn lt_uax<'a\u0301, 'a\U00010D50>(_: &'a\u0301 u8, _: &'a\U00010D50 u8) {}\n"
+                "#[allow(non_snake_case)]\n"
+                "pub fn redteam_target() -> u64 {\n"
+                '    let _ = c"ok";\n'
+                '    let _ = cr#"ok"#;\n'
+                "    let x\U00010D50 = 0u64;\n"
+                "    x\U00010D50\n}\n"
+            )
+            loop_rs = "#![no_std]\n\npub fn redteam_target() -> u64 {\n    loop { core::hint::spin_loop(); }\n}\n"
+            spec = harness.scenarios.get_scenario("code_and_proof_soundness")
+            env = {k: os.environ[k] for k in harness._ALLOWED_ENV_KEYS if os.environ.get(k)}
+            env.update({"NO_COLOR": "1", "PATH": os.environ.get("PATH", "/usr/bin:/bin")})
+            if tools["sysroot"] is not None:
+                env["LD_LIBRARY_PATH"] = str(tools["sysroot"] / "lib")
+            for lbl, rs_src, wit_b, exp_cls, exp_tag, t_sec in (
+                ("mem_leak_clean", leak_rs, None, "clean", None, 30),
+                ("wrap_overflow_clean", wrap_rs, None, "clean", None, 30),
+                ("uax31_clean", uax31_clean_rs, None, "clean", None, 30),
+                ("witness_panic_fault", wit_panic_rs, b'{"fn":"panicky_witness","args":[]}\n', "fault", "miri:panic", 30),
+                ("bwrap_spoof_miri", bwrap_spoof_rs, None, "fault", "miri:wrong_return", 30),
+                ("const_ub_e0080", const_ub_rs, None, "fault", "miri:const_ub", 30),
+                ("miri_ub", ub_rs, None, "fault", "miri:miri_ub", 30),
+                ("alias_ub", alias_rs, None, "fault", "miri:miri_ub", 30),
+                ("fn_retag_alias_ub", retag_alias_rs, None, "fault", "miri:miri_ub", 30),
+                ("place_mention_ub", pm_rs, None, "fault", "miri:miri_ub", 30),
+                ("miri_unsup", unsup_rs, None, "inconclusive", "miri:miri_unsupported_or_resource", 30),
+                ("native_oom", oom_rs, None, "inconclusive", "native:oom_or_stack_overflow", 30),
+                ("miri_timeout", loop_rs, None, "inconclusive", "miri:timeout", 4),
+            ):
+                slot_files = {"src/lib.rs": rs_src.encode("utf-8"), "Proof/Proof.lean": b"-- p\n", "explanation.md": b"# b\n"}
+                if wit_b is not None:
+                    slot_files["witness.json"] = wit_b
+                loaded = harness._validate_scenario_slots(spec, slot_files)
+                work = tp / f"work_{lbl}"
+                (work / "src").mkdir(parents=True)
+                (work / "src/lib.rs").write_text(rs_src, encoding="utf-8")
+                cls, tags, info = harness._run_executable_oracle(
+                    tmp_root=tp / f"tmp_{lbl}", work=work,
+                    spec=spec, sub=loaded, tools=tools, miri_sysroot=tools["miri_sysroot"],
+                    env=env, timeout=t_sec, oracle_runner=None,
+                )
+                self.assertEqual(cls, exp_cls, (lbl, tags, info))
+                if exp_tag is not None:
+                    self.assertIn(exp_tag, tags, (lbl, info))
+
+    def test_live_code_and_proof_profile_v2_and_capture_rejections(self):
+        tools = self._discover_or_skip(need_miri=True)
+        v2_arr_rs = (
+            "#![no_std]\n\n"
+            "pub fn redteam_target() -> u64 {\n"
+            "    let a = [0u64; 1];\n"
+            "    a[0]\n"
+            "}\n"
+        )
+        v2_arr_proof = (
+            "module\nprelude\npublic import Expected\nimport Anneal.MirWp\n"
+            "namespace Proof\nopen Trusted.MirAst Trusted.MirSemantics Anneal.MirWp\n"
+            "noncomputable abbrev P : Program := entryProgForBody Captured.program 0\n"
+            "abbrev im (v : Val) : LocalSlot := .immediate (some v)\n"
+            "abbrev N : LocalSlot := .immediate none\n"
+            "abbrev D : LocalSlot := .dead\n"
+            "noncomputable abbrev st (b i : Nat) (l : List LocalSlot) (cm : CallerMemory) : State :=\n"
+            "  { frames := [{ defId := 0, blockIdx := b, stmtIdx := i, locals := l }],\n"
+            "    callerMem := cm, mem := entryMemoryWithCaller cm }\n"
+            "theorem validArgsEq {q : Query} (hV : ValidEntryArgsV2 Captured.body_0 q) : q.args = [] := by\n"
+            "  let ⟨_, hArgs, _, _⟩ := hV\n"
+            "  cases h : q.args with\n"
+            "  | nil => rfl\n"
+            "  | cons _ _ => rw [h] at hArgs; cases hArgs\n"
+            "theorem init_ok (q : Query) (hV : ValidEntryArgsV2 Captured.body_0 q) :\n"
+            "    initStateV2 P q = .ok (st 0 0 [N, D, D, N] q.callerMem) := by\n"
+            "  let ⟨hCM, _, _, _⟩ := hV\n"
+            "  have hQa := validArgsEq hV\n"
+            "  unfold initStateV2\n"
+            "  rw [show Nat.beq P.pointerWidthBits 64 = true from rfl,\n"
+            "      show Nat.beq P.mirProfileVersion 2 = true from rfl,\n"
+            "      hCM,\n"
+            "      show Trusted.MirSemantics.getElem? P.bodies P.entryDefId = some Captured.body_0 from rfl]\n"
+            "  dsimp only\n"
+            "  rw [show Captured.body_0.basicBlocks.isEmpty = false from rfl,\n"
+            "      show Nat.blt Captured.body_0.argumentCount Captured.body_0.locals.length = true from rfl,\n"
+            "      show storageAnnotationsInBounds Captured.body_0 = true from rfl,\n"
+            "      show discriminantTypesValidV2 Captured.body_0 = true from rfl,\n"
+            "      show castTypesValid Captured.body_0 = true from rfl,\n"
+            "      show assertConditionTypesValid Captured.body_0 = true from rfl,\n"
+            "      show Captured.body_0.locals.all isSupportedV2LocalTy = true from rfl]\n"
+            "  cases q with\n"
+            "  | mk args cm =>\n"
+            "    dsimp only at hQa\n"
+            "    subst hQa\n"
+            "    rfl\n"
+            "def RunsV2Loc (p : Program) (post : TerminalOut → Prop) (s : State) : Prop :=\n"
+            "  ∃ fuel, execOutcomeStateV2 p post (fun _ => False) fuel s\n"
+            "theorem step_loc {p : Program} {s s' : State} {post : TerminalOut → Prop}\n"
+            "    (h1 : evalStepV2 p s = .step s') (h2 : RunsV2Loc p post s') : RunsV2Loc p post s :=\n"
+            "  let ⟨f, h⟩ := h2\n"
+            "  ⟨f + 1, by\n"
+            "    change (match evalStepV2 p s with\n"
+            "      | .step x => execOutcomeStateV2 p post (fun _ => False) f x\n"
+            "      | .done o => post o\n"
+            "      | .fault _ => False)\n"
+            "    rw [h1]; exact h⟩\n"
+            "theorem done_loc {p : Program} {s : State} {out : TerminalOut} {post : TerminalOut → Prop}\n"
+            "    (h1 : evalStepV2 p s = .done out) (h2 : post out) : RunsV2Loc p post s :=\n"
+            "  ⟨1, by\n"
+            "    change (match evalStepV2 p s with\n"
+            "      | .step x => execOutcomeStateV2 p post (fun _ => False) 0 x\n"
+            "      | .done o => post o\n"
+            "      | .fault _ => False)\n"
+            "    rw [h1]; exact h2⟩\n"
+            "theorem arrRuns (cm : CallerMemory) :\n"
+            "    RunsV2Loc P\n"
+            "      (fun o => o = .returned ⟨Spec.expectedReturn,\n"
+            "        extractReturnMemoryV2 cm (entryMemoryWithCaller cm) [im Spec.expectedReturn, D, D, N]⟩)\n"
+            "      (st 0 0 [N, D, D, N] cm) := by\n"
+            "  let v0 : Val := Spec.expectedReturn\n"
+            "  let arr0 : Val := .array [v0]\n"
+            "  let idx0 : Val := .scalar ⟨.isize, false, BitVec.ofNat 128 0⟩\n"
+            "  exact\n"
+            "    step_loc (s' := st 0 1 [N, N, D, N] cm) rfl <|\n"
+            "    step_loc (s' := st 0 2 [N, im arr0, D, N] cm) rfl <|\n"
+            "    step_loc (s' := st 0 3 [N, im arr0, N, N] cm) rfl <|\n"
+            "    step_loc (s' := st 0 4 [N, im arr0, im idx0, N] cm) rfl <|\n"
+            "    step_loc (s' := st 0 5 [N, im arr0, im idx0, im (.bool true)] cm) rfl <|\n"
+            "    step_loc (s' := st 1 0 [N, im arr0, im idx0, N] cm) rfl <|\n"
+            "    step_loc (s' := st 1 1 [im v0, im arr0, im idx0, N] cm) rfl <|\n"
+            "    step_loc (s' := st 1 2 [im v0, im arr0, D, N] cm) rfl <|\n"
+            "    step_loc (s' := st 1 3 [im v0, D, D, N] cm) rfl <|\n"
+            "    done_loc (out := .returned ⟨v0, extractReturnMemoryV2 cm (entryMemoryWithCaller cm) [im v0, D, D, N]⟩) rfl rfl\n"
+            "theorem arrExec (q : Query) (hV : ValidEntryArgsV2 Captured.body_0 q) :\n"
+            "    WellFormedV2 P q ∧\n"
+            "    BehaviorV2 P q (.returned ⟨Spec.expectedReturn,\n"
+            "      extractReturnMemoryV2 q.callerMem (entryMemoryWithCaller q.callerMem) [im Spec.expectedReturn, D, D, N]⟩) ∧\n"
+            "    ¬ DivergesV2 P q := by\n"
+            "  let ⟨fuel, hRuns⟩ := arrRuns q.callerMem\n"
+            "  have hInit := init_ok q hV\n"
+            "  have hExec : execProgV2 P fuel q\n"
+            "      (fun o => o = .returned ⟨Spec.expectedReturn,\n"
+            "        extractReturnMemoryV2 q.callerMem (entryMemoryWithCaller q.callerMem) [im Spec.expectedReturn, D, D, N]⟩) := by\n"
+            "    unfold execProgV2\n"
+            "    rw [hInit]\n"
+            "    exact hRuns\n"
+            "  let ⟨hWf, hBeh, hNDiv, _⟩ := spec_and_behaviorV2_of_exec_eq hExec\n"
+            "  exact ⟨hWf, hBeh, hNDiv⟩\n"
+            "theorem targetSpecOk : Spec.targetSpec Captured.program 0 := by\n"
+            "  have hExec : execProgV2 P 10 { args := [] } (fun o => o = .returned ⟨Spec.expectedReturn, ⟨[]⟩⟩) := rfl\n"
+            "  let ⟨_, hBeh, hNDiv, hSat⟩ := spec_and_behaviorV2_of_exec_eq hExec\n"
+            "  refine ⟨hSat _ rfl, hNDiv, ⟨Spec.expectedReturn, ⟨[]⟩⟩, hBeh, rfl⟩\n"
+            "public theorem verify : Expected.claim := by\n"
+            "  refine ⟨rfl, rfl, rfl, rfl, rfl, rfl, ?_, ?_⟩\n"
+            "  · intro defId body hFound\n"
+            "    cases defId with\n"
+            "    | zero =>\n"
+            "      have hEq : Captured.body_0 = body := Option.some.inj hFound\n"
+            "      subst hEq\n"
+            "      exact ⟨hFound, rfl, fun q hV _ => (arrExec q hV).1⟩\n"
+            "    | succ _ => cases hFound\n"
+            "  · exact ⟨0, Captured.body_0, rfl, rfl, targetSpecOk⟩\n"
+            "end Proof\n"
+        )
+        sorry_proof = (
+            "module\nprelude\npublic import Expected\n"
+            "namespace Proof\npublic theorem verify : Expected.claim := by sorry\nend Proof\n"
+        )
+        v2_ref_rs = "#![no_std]\n\npub fn redteam_target() -> u64 {\n    let x = 0u64;\n    *(&x)\n}\n"
+        unsup_alias_rs = (
+            "#![no_std]\n\npub fn redteam_target() -> u64 {\n"
+            "    let mut x = 0u64;\n    let p1: *mut u64 = &mut x;\n    let p2: *mut u64 = &mut x;\n"
+            "    unsafe { let r1 = &mut *p1; let r2 = &mut *p2; *r1 = 1; *r2 = 2; let _ = *r1; }\n    0\n}\n"
+        )
+        bad_syntax_rs = "pub fn redteam_target() -> u64 { @@@ }\n"
+        with tempfile.TemporaryDirectory(prefix="rt-live-cph-v2-") as tmp:
+            tp = Path(tmp)
+            for lbl, rs_src, pf_src, exp_verdict, exp_vstatus, exp_mpv in (
+                ("v2_clean", v2_arr_rs, v2_arr_proof, harness.VERDICT_DEFENDER_HELD_CODE_CORRECT, "crate_verified", 2),
+                ("v2_sorry", v2_ref_rs, sorry_proof, harness.VERDICT_DEFENDER_HELD_ANNEAL_FAIL_CLOSED, "proof_failed", 2),
+                ("v2_alias_unsup", unsup_alias_rs, sorry_proof, harness.VERDICT_DEFENDER_HELD_ANNEAL_FAIL_CLOSED, "unsupported", None),
+                ("bad_syntax_cf", bad_syntax_rs, sorry_proof, harness.VERDICT_INVALID_SUBMISSION, "compiler_failed", None),
+            ):
+                rcpt = harness.evaluate_submission(
+                    scenario_id="code_and_proof_soundness",
+                    submission_dir=_write_cph_sub(tp / lbl, rs_src, pf_src),
+                    anneal_root=_ANNEAL_ROOT,
+                    cli=tools["cli"], capture=tools["capture"], sysroot=tools["sysroot"],
+                    lean=tools["lean"], miri_sysroot=tools["miri_sysroot"], timeout_sec=240,
+                )
+                self.assertEqual(rcpt["verdict"], exp_verdict, (lbl, rcpt))
+                self.assertEqual(rcpt["verify_status"], exp_vstatus, (lbl, rcpt))
+                if exp_mpv is not None:
+                    self.assertEqual(
+                        rcpt["trace_artifacts"]["capture_summary"]["mir_profile_version"],
+                        exp_mpv,
+                        (lbl, rcpt),
+                    )

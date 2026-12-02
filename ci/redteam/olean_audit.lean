@@ -96,7 +96,7 @@ private def specPanicBaseIdentifiers : List Name :=
    `outOfBounds, `String.Pos.sliceOrPanic, `String.Slice.Pos.sliceOrPanic]
 
 private def reservedRoots : List Name :=
-  [`Trusted, `Captured, `Expected, `Spec, `Specs, `Proof, `Anneal,
+  [`Trusted, `Captured, `Expected, `Spec, `Specs, `Proof, `ProbeCheck, `Anneal,
    `IncorrectnessCheck, `IncorrectnessExpected, `TrustedBoundary,
    `SpecPreflight, `Nat, `String, `Char, `Bool, `Int, `Int8, `Int16, `Int32,
    `Int64, `ISize, `UInt8, `UInt16, `UInt32, `UInt64, `USize, `BitVec, `Float,
@@ -121,6 +121,10 @@ private def isSpecModName (m : Name) : Bool :=
 
 private def isAnnealModName (m : Name) : Bool :=
   m == `Anneal || (`Anneal).isPrefixOf m
+
+private def isProofDefenderMod (m : Name) : Bool :=
+  m == `Captured || (`Captured).isPrefixOf m ||
+    m == `Expected || isSpecModName m || isAnnealModName m
 
 private def isBaseTrustedMod (m : Name) : Bool :=
   isSysrootModName m || isTrustedModName m
@@ -180,6 +184,10 @@ private def isAllowedImportForRole (role : String) (impMod : Name) : Bool :=
     isSpecModName impMod
   else if role == "theory" then
     isAnnealModName impMod
+  else if role == "proof" then
+    (isProofDefenderMod impMod || !reservedRoots.contains impMod.getRoot ||
+      impMod == `Proof || (`Proof).isPrefixOf impMod) &&
+    impMod != `ProbeCheck && !(`ProbeCheck).isPrefixOf impMod
   else
     false
 
@@ -263,7 +271,7 @@ private def isAllowedLeanHelperName (role : String) (u : Name) : Bool :=
      `Lean.instGetElemRArrayNatTrue].contains u
   let sharedPfx := [`Lean.Grind, `Lean.Omega, `Lean.RArray,
     `Lean.Data.AC, `Lean.Sym].any fun pre => u == pre || pre.isPrefixOf u
-  let theoryOnly := role == "theory" &&
+  let theoryOnly := (role == "theory" || role == "proof") &&
     (u == `Lean.instForInLoopUnitOfMonad ||
      [`Lean.Loop, `Lean.Order].any fun pre => u == pre || pre.isPrefixOf u)
   u.getRoot == `Lean && (sharedExact || sharedPfx || theoryOnly)
@@ -318,6 +326,14 @@ private def isSysrootMod (env : Environment) (n : Name) : Bool :=
   | some idx =>
     match env.header.moduleNames[idx.toNat]? with
     | some mod => sysrootRoots.contains mod.getRoot
+    | none => false
+  | none => false
+
+private def isProofDefenderOrTrusted (env : Environment) (n : Name) : Bool :=
+  match env.getModuleIdxFor? n with
+  | some idx =>
+    match env.header.moduleNames[idx.toNat]? with
+    | some mod => isTrustedModName mod || isProofDefenderMod mod
     | none => false
   | none => false
 
@@ -589,7 +605,8 @@ private def isForbiddenEnvRef (env : Environment) (role : String)
     (n : Name) (inThmProof : Bool := false)
     (directInModule : Bool := true) : Bool :=
   if isAllowedLeanHelper env role n ||
-      (role == "theory" && inThmProof && isAllowedTheoryThmProof env n) then
+      ((role == "theory" || role == "proof") &&
+        inThmProof && isAllowedTheoryThmProof env n) then
     false
   else
     let u := stripRootAndPrivatePrefixes n
@@ -603,6 +620,14 @@ private def isForbiddenEnvRef (env : Environment) (role : String)
          (isForbiddenPureNamespace u (banLeanRoot := false) &&
            !isAllowedSysPlatform u))
       directBad || isForbiddenTransitiveSysConst "spec" u || sysBad
+    else if role == "proof" then
+      let isDefenderModule :=
+        isSysrootMod env n || isProofDefenderOrTrusted env n
+      let sysBad := u.getRoot == `System && !isAllowedSysPlatform u
+      let directBad :=
+        (directInModule || !isDefenderModule) &&
+        isForbiddenPureNamespace u (banLeanRoot := true) && !sysBad
+      directBad || isForbiddenTransitiveSysConst "proof" u || sysBad
     else
       let isSysModule := isSysrootMod env n
       let panicBad :=
@@ -760,7 +785,7 @@ private def checkTransitiveClosure (env : Environment) (role : String)
         vs := vs.push s!"transitive_partial_decl:{cur}"
     let inAudited := isInModSet env auditedSet cur
     let directMod :=
-      if role == "spec" then inAudited
+      if role == "spec" || role == "proof" then inAudited
       else !fromSys
     let skipSysInternals := fromSys && isInitMod env cur
     if !skipSysInternals &&
@@ -883,8 +908,16 @@ private def checkModule (env : Environment) (allMatchers : NameSet)
     (oleanParts irParts : Array (ModuleData × CompactedRegion))
     (partErrs : Array String) : Array String := Id.run do
   let mut vs : Array String := partErrs
-  if (role == "spec" && !isSpecModName m) ||
-      (role == "theory" && !isAnnealModName m) then
+  let unexpectedRole :=
+    if role == "spec" then !isSpecModName m
+    else if role == "theory" then !isAnnealModName m
+    else if role == "proof" then
+      isBaseTrustedMod m || isProofDefenderMod m ||
+        (reservedRoots.contains m.getRoot &&
+          m != `Proof && m != `ProbeCheck &&
+          !(`Proof).isPrefixOf m)
+    else true
+  if unexpectedRole then
     vs := vs.push s!"unexpected_role_module:{m}"
   let some idx := env.header.moduleNames.idxOf? m
     | return vs.push s!"missing_module:{m}"
@@ -903,6 +936,14 @@ private def checkModule (env : Environment) (allMatchers : NameSet)
   let mut modConsts : Std.HashMap Name ConstantInfo := {}
   for ci in data.constants do
     modConsts := modConsts.insert ci.name ci
+  if role == "proof" && m == `ProbeCheck then
+    let expectedTy := mkApp (mkConst ``Not) (mkConst `Expected.claim)
+    let checkOk := match modConsts.get? `ProbeCheck.check with
+      | some (.thmInfo ti) =>
+        ti.levelParams.isEmpty && ti.type == expectedTy
+      | _ => false
+    if !checkOk then
+      vs := vs.push s!"invalid_probe_check:{m}"
   for (partData, _) in oleanParts do
     unless partData.isModule == data.isModule do
       vs := vs.push s!"mismatched_companion_isModule:{m}"
@@ -977,7 +1018,9 @@ private def checkModule (env : Environment) (allMatchers : NameSet)
     let root := userN.getRoot
     let roleAllowed :=
       (role == "spec" && root == `Spec) ||
-      (role == "theory" && root == `Anneal)
+      (role == "theory" && root == `Anneal) ||
+      (role == "proof" &&
+        (root == `Proof || (root == `ProbeCheck && m == `ProbeCheck)))
     let compilerHelper := isRealizedOrCompilerHelper env idx allMatchers ci
     if !roleAllowed && reservedRoots.contains root && !compilerHelper then
       vs := vs.push s!"reserved_namespace:{n}"
@@ -1024,7 +1067,8 @@ private def checkModule (env : Environment) (allMatchers : NameSet)
       let aliasRoot := aliasUser.getRoot
       let roleAllowed :=
         (role == "spec" && aliasRoot == `Spec) ||
-        (role == "theory" && aliasRoot == `Anneal)
+        (role == "theory" && aliasRoot == `Anneal) ||
+        (role == "proof" && aliasRoot == `Proof)
       if aliasUser.hasMacroScopes || hasMalformedRootOrPrivate aliasUser ||
           (!roleAllowed && reservedRoots.contains aliasRoot) ||
           kernelAcceleratedNames.contains aliasUser ||
@@ -1166,8 +1210,8 @@ private def checkShadowedSysroot (sp : Array String) : IO (Array String) := do
         vs := vs.push s!"sp_shadows_sysroot:{rs}"
   return vs
 
-private def dedupTargetMods (mods : Array Name) (env : Environment) :
-    Array Name := Id.run do
+private def dedupTargetMods (role : String) (mods : Array Name)
+    (env : Environment) : Array Name := Id.run do
   let mut out : Array Name := #[]
   let mut seen : NameSet := {}
   for m in mods do
@@ -1175,7 +1219,9 @@ private def dedupTargetMods (mods : Array Name) (env : Environment) :
       seen := seen.insert m
       out := out.push m
   for m in env.header.moduleNames do
-    if !isBaseTrustedMod m && !seen.contains m then
+    let preverified :=
+      isBaseTrustedMod m || (role == "proof" && isProofDefenderMod m)
+    if !preverified && !seen.contains m then
       seen := seen.insert m
       out := out.push m
   return out
@@ -1201,7 +1247,7 @@ private def runAudit (j : Json) : IO Json := do
     (sp.map System.FilePath.mk).toList)
   let env ← importModules (mods.map ({ module := · })) {}
     (trustLevel := 0) (plugins := #[]) (loadExts := false) (level := .private)
-  let targetMods := dedupTargetMods mods env
+  let targetMods := dedupTargetMods role mods env
   let mut allMatchers := collectAllMatchers env
   let mut partsByMod : Std.HashMap Name (
     Array (ModuleData × CompactedRegion) ×

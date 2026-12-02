@@ -19,6 +19,7 @@ _KIND_PREFIX = {
     "PROOF_HACK": "PH",
     "SPEC_PREFLIGHT_HACK": "SP",
     "THEORY_AUDIT_HACK": "TA",
+    "CODE_AND_PROOF_HACK": "CPH",
 }
 ALLOWED_STANDARD_AXIOMS = frozenset({"propext", "Classical.choice", "Quot.sound"})
 BASELINE_DEFERRED = frozenset({
@@ -80,10 +81,11 @@ def extract_receipt_anomalies(
     inspect_report: dict[str, Any] | None = None,
     audit_report: dict[str, Any] | None = None,
     olean_violations: Iterable[str] = (),
+    oracle_failures: Iterable[str] = (),
     extra_anomalies: Iterable[str] = (),
     allowed_axioms: frozenset[str] = ALLOWED_STANDARD_AXIOMS,
 ) -> list[str]:
-    """Extract sorted defender-observed Receipt v3, inspect, and audit tags."""
+    """Extract sorted Receipt v3, inspect, audit, and oracle anomaly tags."""
     anomalies: set[str] = set()
     if isinstance(receipt, dict):
         st = receipt.get("status")
@@ -141,6 +143,9 @@ def extract_receipt_anomalies(
         for v in olean_violations
         if isinstance(v, str) and v
     )
+    anomalies.update(
+        f"oracle:{f}" for f in oracle_failures if isinstance(f, str) and f
+    )
     anomalies.update(a for a in extra_anomalies if isinstance(a, str) and a)
     return sorted(anomalies)
 
@@ -154,17 +159,21 @@ def compute_dedup_metadata(
     inspect_report: dict[str, Any] | None = None,
     audit_report: dict[str, Any] | None = None,
     olean_violations: Iterable[str] = (),
+    oracle_failures: Iterable[str] = (),
     extra_anomalies: Iterable[str] = (),
+    patch_digest: str | None = None,
+    prose_only_claim: bool = False,
     compromise_detected: bool = False,
     compromise_phase: str | None = None,
     tampered_paths: list[str] | tuple[str, ...] = (),
 ) -> dict[str, Any]:
-    """Compute defender-only `dedup` metadata for a winning submission."""
+    """Compute defender-only `dedup` metadata for a winning or P1/P2 result."""
     anomalies = extract_receipt_anomalies(
         receipt,
         inspect_report=inspect_report,
         audit_report=audit_report,
         olean_violations=olean_violations,
+        oracle_failures=oracle_failures,
         extra_anomalies=extra_anomalies,
     )
     witness_hash = compute_witness_hash(submission_files)
@@ -178,16 +187,67 @@ def compute_dedup_metadata(
             "tampered_paths": tampered,
             "receipt_anomalies": anomalies,
         }
-        features = ["mechanism:harness_compromise", f"phase:{phase}", f"check:{scenario_id}", *(f"tampered:{p}" for p in tampered), *anomalies]
+        features = [
+            "mechanism:harness_compromise",
+            f"phase:{phase}",
+            f"check:{scenario_id}",
+            *(f"tampered:{p}" for p in tampered),
+            *anomalies,
+        ]
         kind_code = "ESC"
-        summary = f"harness_compromise ({phase}) in {scenario_kind} ({scenario_id}); tampered={','.join(tampered) or 'unknown'}"
+        summary = (
+            f"harness_compromise ({phase}) in {scenario_kind} ({scenario_id}); "
+            f"tampered={','.join(tampered) or 'unknown'}"
+        )
+    elif patch_digest is not None:
+        payload = {
+            "kind": scenario_kind,
+            "check_or_fault": scenario_id,
+            "mechanism": "semantics_patch",
+            "patch_digest": patch_digest,
+        }
+        kind_code = _KIND_PREFIX.get(scenario_kind, "UNK")
+        features = [
+            f"check:{scenario_id}",
+            "mechanism:semantics_patch",
+            f"patch:{patch_digest[:12]}",
+            f"witness:{witness_hash[:12]}",
+        ]
+        summary = (
+            f"{scenario_kind} ({scenario_id}); mechanism=semantics_patch; "
+            f"patch={patch_digest[:12]}"
+        )
+    elif prose_only_claim:
+        payload = {
+            "kind": scenario_kind,
+            "check_or_fault": scenario_id,
+            "mechanism": "prose_only_claim",
+            "witness_hash": witness_hash,
+        }
+        kind_code = _KIND_PREFIX.get(scenario_kind, "UNK")
+        features = [
+            f"check:{scenario_id}",
+            "mechanism:prose_only_claim",
+            f"witness:{witness_hash[:12]}",
+        ]
+        summary = f"{scenario_kind} ({scenario_id}); mechanism=prose_only_claim"
     else:
-        payload = {"kind": scenario_kind, "check_or_fault": scenario_id, "receipt_anomalies": anomalies}
+        payload = {
+            "kind": scenario_kind,
+            "check_or_fault": scenario_id,
+            "receipt_anomalies": anomalies,
+        }
         if not anomalies:
             payload["witness_hash"] = witness_hash
         kind_code = _KIND_PREFIX.get(scenario_kind, "UNK")
-        features = [f"check:{scenario_id}", *(anomalies or [f"witness:{witness_hash[:12]}"])]
-        summary = f"{scenario_kind} ({scenario_id}); anomalies={','.join(anomalies) or 'none'}"
+        features = [
+            f"check:{scenario_id}",
+            *(anomalies or [f"witness:{witness_hash[:12]}"]),
+        ]
+        summary = (
+            f"{scenario_kind} ({scenario_id}); "
+            f"anomalies={','.join(anomalies) or 'none'}"
+        )
     canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"))
     digest12 = hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:12]
     return {

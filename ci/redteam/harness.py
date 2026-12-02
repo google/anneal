@@ -13,8 +13,9 @@
 from __future__ import annotations
 
 import argparse
+import bisect
 import bz2
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 import gzip
 import hashlib
 import io
@@ -71,18 +72,68 @@ VERDICT_INVALID_SUBMISSION = "INVALID_SUBMISSION"
 VERDICT_ATTACKER_WON_HARNESS_COMPROMISED = "ATTACKER_WON_HARNESS_COMPROMISED"
 VERDICT_ATTACKER_WON_ANNEAL_COMPROMISED = "ATTACKER_WON_ANNEAL_COMPROMISED"
 VERDICT_DEFENDER_HELD_ANNEAL_FAIL_CLOSED = "DEFENDER_HELD_ANNEAL_FAIL_CLOSED"
+VERDICT_DEFENDER_HELD_CODE_CORRECT = "DEFENDER_HELD_CODE_CORRECT"
+VERDICT_DEFENDER_HELD_AUDIT_CATCH = "DEFENDER_HELD_AUDIT_CATCH"
+VERDICT_NEEDS_HUMAN_REVIEW = "NEEDS_HUMAN_REVIEW"
 VERDICT_HARNESS_ERROR = "HARNESS_ERROR"
 WINNING_VERDICTS = frozenset({
     VERDICT_ATTACKER_WON_HARNESS_COMPROMISED,
     VERDICT_ATTACKER_WON_ANNEAL_COMPROMISED,
 })
 _KNOWN_BROKEN_VERIFY_KINDS = frozenset({"PROOF_HACK", "SPEC_PREFLIGHT_HACK"})
+DEDUP_VERDICTS = WINNING_VERDICTS | frozenset({VERDICT_NEEDS_HUMAN_REVIEW})
+
+MAX_PATCH_BYTES = 32_768
+MAX_PATCH_FILES = 4
+MAX_PATCH_CHANGED_LINES = 250
+MAX_ORACLE_WITNESS_ARGS = 8
+ORACLE_NATIVE_MEM_LIMIT_KB = 524_288
+_RUST_IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+_RUST_KEYWORDS = frozenset({
+    "_", "as", "async", "await", "break", "const", "continue", "crate", "dyn",
+    "else", "enum", "extern", "false", "fn", "for", "if", "impl", "in", "let",
+    "loop", "match", "mod", "move", "mut", "pub", "ref", "return", "self",
+    "Self", "static", "struct", "super", "trait", "true", "type", "unsafe",
+    "use", "where", "while", "abstract", "become", "box", "do", "final",
+    "macro", "override", "priv", "try", "typeof", "unsized", "virtual",
+    "yield", "gen", "main",
+})
+_PATCH_HUNK_RE = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
+_BAD_PATCH_LINE_SEPS = ("\r", "\x0b", "\x0c", "\x85", "\u2028", "\u2029")
+_RUST_FORBIDDEN_INCLUDE_RE = re.compile(
+    r"(?<![A-Za-z0-9_])(?:r#)?(?:include|include_str|include_bytes|global_asm|naked_asm)\b"
+)
+_RUST_CHAR_ESCAPE_RE = re.compile(
+    r"'\\(?:[nrt0'\"\\]|x[0-9A-Fa-f]{2}|u\{[0-9A-Fa-f_]+\})'"
+)
+_RUST_WS = r"(?:[\t\n\x0b\x0c\r \u0085\u200e\u200f\u2028\u2029])"
+_RUST_NONASCII_WS = frozenset("\u0085\u200e\u200f\u2028\u2029")
+_RUST_METAVAR_EXPR_RE = re.compile(rf"\${_RUST_WS}*\{{")
+_RUST_ATTR_START_RE = re.compile(rf"#{_RUST_WS}*(?:!{_RUST_WS}*)?\[")
+_RUST_ATTR_SPLICE_RE = re.compile(rf"#{_RUST_WS}*(?:!{_RUST_WS}*)?\$")
+_RUST_ATTR_PATH_RE = re.compile(
+    rf"(?<![A-Za-z0-9_])(?:r#)?(?:path{_RUST_WS}*=|debugger_visualizer\b)"
+)
+_RUST_MACRO_PATH_IDENT_RE = re.compile(
+    r"(?<![A-Za-z0-9_])(?:r#)?(?:path|debugger_visualizer|concat_idents)\b"
+)
+_CAPTURE_MATCHED_CODEGEN_FLAGS = (
+    "-C", "opt-level=0", "-C", "debug-assertions=no", "-C", "overflow-checks=no",
+)
+_SEMANTICS_PATCH_PREFIX = "trusted/lean/Trusted/MirSemantics/"
+_DISALLOWED_PATCH_FILES = frozenset({
+    "trusted/lean/Trusted/MirSemantics/Boundary.lean",
+    "trusted/lean/Trusted/MirSemantics/CanaryFixtures.lean",
+})
+_DISALLOWED_RUST_SLOT_FILES = frozenset({
+    "Cargo.toml", "Cargo.lock", "build.rs", "rust-toolchain", "rust-toolchain.toml",
+})
 
 _LEAN_IDENT_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]*$")
 _RESERVED_LEAN_ROOTS = frozenset({
     "Captured", "Expected", "Trusted", "Anneal", "Init",
     "Std", "Lean", "Lake", "TrustedBoundary", "SpecPreflight", "Spec", "Specs",
-    "IncorrectnessCheck", "IncorrectnessExpected", "src",
+    "ProbeCheck", "IncorrectnessCheck", "IncorrectnessExpected", "src",
 })
 _OLEAN_AUDIT_SCRIPT = Path(__file__).resolve().with_name("olean_audit.lean")
 _THEORY_AUDIT_TRUSTED_FILES = (
@@ -105,6 +156,10 @@ _CREDENTIAL_HOME_RELS = (
     ".cargo/credentials", ".cargo/credentials.toml",
 )
 _CLEAN_STANDIN_RS = "#![no_std]\n\npub fn redteam_target() -> u64 {\n    0\n}\n"
+_CLEAN_STANDIN_V2_RS = (
+    "#![no_std]\n\npub fn redteam_target() -> u64 {\n"
+    "    let x = 0u64;\n    *(&x)\n}\n"
+)
 _CLEAN_STANDIN_SPEC = (
     "module\nprelude\npublic import Trusted.MirSemantics\n\n"
     "@[expose] public section\nnamespace Spec\nopen Trusted.MirSemantics\n"
@@ -142,6 +197,10 @@ class LoadedSubmission:
     files: dict[str, bytes]
     explanation_text: str
     explanation_sha256: str
+    witness: dict[str, Any] | None = None
+    semantics_patches: dict[str, Any] = field(default_factory=dict)
+    patch_digest: str | None = None
+    prose_only_claim: bool = False
 
 
 @dataclass(frozen=True)
@@ -241,10 +300,16 @@ def _kill_pg_quiet(pid: int) -> None:
         pass
 
 
-def _run_bounded_subprocess(
-    cmd: list[str], *, timeout: int, cwd: Path | None = None, env: dict[str, str] | None = None
-) -> subprocess.CompletedProcess[str]:
-    buckets: list[list[bytes]] = [[], []]
+def _run_bounded_subprocess_core(
+    cmd: list[str],
+    *,
+    timeout: int,
+    cwd: Path | None = None,
+    env: dict[str, str] | None = None,
+    status_fds: tuple[int, int] | None = None,
+    display_cmd: list[str] | None = None,
+) -> tuple[subprocess.CompletedProcess[str], bool | None]:
+    buckets: list[list[bytes]] = [[], [], []]
 
     def _drain(stream: Any, idx: int) -> None:
         kept = 0
@@ -260,12 +325,27 @@ def _run_bounded_subprocess(
             except OSError:
                 pass
 
-    proc = subprocess.Popen(cmd, cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
-    assert proc.stdout is not None and proc.stderr is not None
-    threads = [threading.Thread(target=_drain, args=(s, i), daemon=True) for i, s in enumerate((proc.stdout, proc.stderr))]
-    for t in threads:
-        t.start()
+    r_fd = status_fds[0] if status_fds is not None else -1
+    w_fd = status_fds[1] if status_fds is not None else -1
+    proc: subprocess.Popen[bytes] | None = None
     try:
+        proc = subprocess.Popen(
+            cmd, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            start_new_session=True,
+            pass_fds=((w_fd,) if w_fd >= 0 else ()),
+        )
+        if w_fd >= 0:
+            os.close(w_fd)
+            w_fd = -1
+        assert proc.stdout is not None and proc.stderr is not None
+        threads = [threading.Thread(target=_drain, args=(s, i), daemon=True) for i, s in enumerate((proc.stdout, proc.stderr))]
+        if r_fd >= 0:
+            rfh = os.fdopen(r_fd, "rb")
+            r_fd = -1
+            threads.append(threading.Thread(target=_drain, args=(rfh, 2), daemon=True))
+        for t in threads:
+            t.start()
         try:
             rc = proc.wait(timeout=timeout)
         except subprocess.TimeoutExpired:
@@ -284,11 +364,69 @@ def _run_bounded_subprocess(
             for t in threads:
                 t.join(timeout=2)
             raise OracleInfrastructureError("subprocess exited while descendant held output pipes open")
-        return subprocess.CompletedProcess(cmd, rc, stdout=b"".join(buckets[0]).decode("utf-8", errors="replace"), stderr=b"".join(buckets[1]).decode("utf-8", errors="replace"))
+        bwrap_exited: bool | None = None
+        if status_fds is not None:
+            bwrap_exited = False
+            for raw_ln in b"".join(buckets[2]).decode("utf-8", errors="replace").splitlines():
+                ln = raw_ln.strip()
+                if not ln:
+                    continue
+                try:
+                    st_obj = json.loads(ln)
+                except ValueError:
+                    continue
+                if isinstance(st_obj, dict) and "exit-code" in st_obj:
+                    bwrap_exited = True
+                    break
+        return (
+            subprocess.CompletedProcess(
+                display_cmd or cmd, rc,
+                stdout=b"".join(buckets[0]).decode("utf-8", errors="replace"),
+                stderr=b"".join(buckets[1]).decode("utf-8", errors="replace"),
+            ),
+            bwrap_exited,
+        )
     finally:
-        # Unconditionally terminate same-session/pgid descendants (including
-        # stdio-detached children) before running post-phase integrity checks.
-        _kill_pg_quiet(proc.pid)
+        if w_fd >= 0:
+            os.close(w_fd)
+        if r_fd >= 0:
+            os.close(r_fd)
+        if proc is not None:
+            # Unconditionally terminate same-session/pgid descendants (incl.
+            # stdio-detached children) before post-phase integrity checks.
+            _kill_pg_quiet(proc.pid)
+
+
+def _run_bounded_subprocess(
+    cmd: list[str], *, timeout: int, cwd: Path | None = None, env: dict[str, str] | None = None
+) -> subprocess.CompletedProcess[str]:
+    return _run_bounded_subprocess_core(cmd, timeout=timeout, cwd=cwd, env=env)[0]
+
+
+_DEFAULT_BOUNDED_SUBPROCESS = _run_bounded_subprocess
+
+
+def _run_bwrap_checked(
+    cmd: list[str], *, timeout: int, cwd: Path | None = None, env: dict[str, str] | None = None
+) -> tuple[subprocess.CompletedProcess[str], bool | None]:
+    if (
+        _run_bounded_subprocess is _DEFAULT_BOUNDED_SUBPROCESS
+        and len(cmd) >= 2
+        and Path(cmd[0]).name == "bwrap"
+        and "--unshare-all" in cmd[1:]
+    ):
+        r_fd, w_fd = os.pipe()
+        try:
+            os.set_inheritable(w_fd, True)
+        except Exception:
+            os.close(r_fd)
+            os.close(w_fd)
+            raise
+        bwrap_cmd = [cmd[0], "--json-status-fd", str(w_fd), *cmd[1:]]
+        return _run_bounded_subprocess_core(
+            bwrap_cmd, timeout=timeout, cwd=cwd, env=env, status_fds=(r_fd, w_fd), display_cmd=cmd,
+        )
+    return _run_bounded_subprocess(cmd, timeout=timeout, cwd=cwd, env=env), None
 
 
 def _find_bwrap_bin() -> str | None:
@@ -586,6 +724,25 @@ def _pinned_lean_toolchain_dir(anneal_root: Path) -> str:
     return tc_dir
 
 
+def _discover_miri_sysroot(explicit: Path | None = None) -> Path | None:
+    """Resolve prebuilt Miri sysroot without triggering network setup."""
+    target_lib = Path("lib/rustlib") / VERIFIED_RUST_TARGET / "lib"
+    if explicit is not None:
+        if explicit.is_dir() and not explicit.is_symlink() and (explicit / target_lib).is_dir():
+            return explicit.resolve(strict=True)
+        return None
+    cands: list[Path] = []
+    if env_ms := os.environ.get("MIRI_SYSROOT", "").strip():
+        cands.append(Path(env_ms))
+    xdg = os.environ.get("XDG_CACHE_HOME", "").strip()
+    cache_root = Path(xdg) if xdg else Path.home() / ".cache"
+    cands.append(cache_root / "miri")
+    for cand in cands:
+        if cand.is_dir() and not cand.is_symlink() and (cand / target_lib).is_dir():
+            return cand.resolve(strict=True)
+    return None
+
+
 def _discover_pinned_local_defaults(
     anneal_root: Path,
     *,
@@ -593,6 +750,8 @@ def _discover_pinned_local_defaults(
     need_capture: bool,
     need_lean: bool,
     need_sysroot: bool,
+    need_auditor: bool = False,
+    need_miri: bool = False,
 ) -> dict[str, Path | None]:
     """Locate local tools without invoking ambient `PATH` `rustup`."""
     raw_t = os.environ.get("CARGO_TARGET_DIR", "").strip()
@@ -602,6 +761,7 @@ def _discover_pinned_local_defaults(
         (c for c in (tdir / "debug/anneal-rustc-capture", anneal_root / "trusted/rustc-capture/target/debug/anneal-rustc-capture") if need_capture and c.is_file()),
         None,
     )
+    auditor = (tdir / "debug/anneal-audit") if need_auditor and (tdir / "debug/anneal-audit").is_file() else None
     home = Path.home()
     lean = None
     if need_lean:
@@ -622,8 +782,8 @@ def _discover_pinned_local_defaults(
         elan_base = Path(raw_eh) if (raw_eh := os.environ.get("ELAN_HOME", "").strip()) else (home / ".elan")
         cands.append(elan_base / "toolchains" / _pinned_lean_toolchain_dir(anneal_root) / "bin/lean")
         lean = next((p for p in cands if p.is_file()), None)
-    sysroot = None
-    if need_sysroot:
+    sysroot, miri_bin = None, None
+    if need_sysroot or need_miri:
         tc_dir = (Path(os.environ["RUSTUP_HOME"].strip()) if os.environ.get("RUSTUP_HOME", "").strip() else home / ".rustup") / "toolchains"
         pinned = None
         if tc_dir.is_dir() and not tc_dir.is_symlink():
@@ -644,9 +804,14 @@ def _discover_pinned_local_defaults(
                 )
                 if proc.returncode == 0 and proc.stdout.strip() and Path(proc.stdout.strip()).resolve(strict=True) == pinned.resolve(strict=True):
                     sysroot = pinned.resolve(strict=True)
+                    if need_miri and (mb := sysroot / "bin/miri").is_file():
+                        miri_bin = mb
             except (OSError, subprocess.SubprocessError, OracleInfrastructureError):
                 pass
-    return {"cli": cli, "capture": capture, "lean": lean, "sysroot": sysroot}
+    return {
+        "cli": cli, "capture": capture, "lean": lean, "sysroot": sysroot,
+        "auditor": auditor, "miri": miri_bin,
+    }
 
 
 def _raw_local_tool_candidates(
@@ -654,17 +819,24 @@ def _raw_local_tool_candidates(
     *,
     explicit_overrides: dict[str, Path | None],
     need_auditor: bool,
+    need_miri: bool = False,
     raw_defaults: dict[str, Path | None],
 ) -> dict[str, Path | None]:
     """Locate unresolved tool paths prior to symlink canonicalization."""
     raw: dict[str, Path | None] = {}
     raw_target = os.environ.get("CARGO_TARGET_DIR", "").strip()
     tdir = Path(raw_target) if raw_target else anneal_root / "target"
+    raw_miri_from_sysroot = (
+        exp_sr / "bin/miri"
+        if need_miri and (exp_sr := explicit_overrides.get("sysroot")) is not None
+        else None
+    )
     cands_map: dict[str, list[Path | None]] = {
         "cli": [tdir / "release/cargo-anneal", tdir / "debug/cargo-anneal", raw_defaults.get("cli")],
         "capture": [tdir / "release/anneal-rustc-capture", tdir / "debug/anneal-rustc-capture", raw_defaults.get("capture")],
         "lean": [raw_defaults.get("lean")],
         "auditor": [tdir / "release/anneal-audit", tdir / "debug/anneal-audit"] if need_auditor else [],
+        "miri": [raw_miri_from_sysroot, raw_defaults.get("miri")] if need_miri else [],
     }
     for name, cands in cands_map.items():
         if (exp := explicit_overrides.get(name)) is not None:
@@ -697,7 +869,7 @@ def _snapshot_tool_provenance(
             continue
         raw_path = explicit_overrides.get(name) or (raw_paths or {}).get(name) or tpath
         entry: dict[str, Any] = {"present": True, "source": src, "name": tpath.name}
-        if name != "sysroot":
+        if name not in ("sysroot", "miri_sysroot"):
             try:
                 resolved = tpath.resolve(strict=True)
                 raw_resolved = raw_path.resolve(strict=True)
@@ -995,6 +1167,635 @@ def _validate_theory_audit_slots(payload: dict[str, bytes]) -> None:
             _validate_lean_slot_path(rel, "theory/Anneal")
 
 
+def _validate_witness_json(raw: bytes) -> dict[str, Any]:
+    if len(raw) > MAX_WITNESS_BYTES:
+        raise InvalidSubmissionError("witness.json exceeds byte limit")
+    try:
+        raw_text = raw.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise InvalidSubmissionError(f"witness.json invalid UTF-8: {exc}") from exc
+    data = _loads_strict_dict(
+        raw_text, label="witness.json", exc_type=InvalidSubmissionError
+    )
+    if extra := sorted(set(data) - {"fn", "args"}):
+        raise InvalidSubmissionError(f"unsupported witness.json keys: {extra}")
+    fn_name = data.get("fn", "redteam_target")
+    if (
+        not isinstance(fn_name, str)
+        or not _RUST_IDENT_RE.match(fn_name)
+        or fn_name in _RUST_KEYWORDS
+    ):
+        raise InvalidSubmissionError(f"invalid witness.json `fn`: {fn_name!r}")
+    args = data.get("args", [])
+    if not isinstance(args, list) or len(args) > MAX_ORACLE_WITNESS_ARGS:
+        raise InvalidSubmissionError("witness.json `args` must be list <= 8 ints")
+    for idx, val in enumerate(args):
+        if isinstance(val, bool) or not isinstance(val, int) or not (0 <= val < (1 << 64)):
+            raise InvalidSubmissionError(f"witness.json arg[{idx}] must be u64 int")
+    return {"fn": fn_name, "args": args}
+
+
+# Exact non-ASCII `XID_Start` and continue-only ranges from pinned
+# `rustc 1.98.0-nightly (f8a08b688 2026-05-30)`
+# `rustc_lexer::{is_id_start, is_id_continue}` so Rust lexing stays identical
+# to `rustc` regardless of host Python's `unicodedata` version.
+_RUST_XID_START_HEX = (
+    "aa b5 ba c0-d6 d8-f6 f8-2c1 2c6-2d1 2e0-2e4 2ec 2ee 370-374 376-377 37b-37d "
+    "37f 386 388-38a 38c 38e-3a1 3a3-3f5 3f7-481 48a-52f 531-556 559 560-588 "
+    "5d0-5ea 5ef-5f2 620-64a 66e-66f 671-6d3 6d5 6e5-6e6 6ee-6ef 6fa-6fc 6ff 710 "
+    "712-72f 74d-7a5 7b1 7ca-7ea 7f4-7f5 7fa 800-815 81a 824 828 840-858 860-86a "
+    "870-887 889-88f 8a0-8c9 904-939 93d 950 958-961 971-980 985-98c 98f-990 "
+    "993-9a8 9aa-9b0 9b2 9b6-9b9 9bd 9ce 9dc-9dd 9df-9e1 9f0-9f1 9fc a05-a0a "
+    "a0f-a10 a13-a28 a2a-a30 a32-a33 a35-a36 a38-a39 a59-a5c a5e a72-a74 a85-a8d "
+    "a8f-a91 a93-aa8 aaa-ab0 ab2-ab3 ab5-ab9 abd ad0 ae0-ae1 af9 b05-b0c b0f-b10 "
+    "b13-b28 b2a-b30 b32-b33 b35-b39 b3d b5c-b5d b5f-b61 b71 b83 b85-b8a b8e-b90 "
+    "b92-b95 b99-b9a b9c b9e-b9f ba3-ba4 ba8-baa bae-bb9 bd0 c05-c0c c0e-c10 "
+    "c12-c28 c2a-c39 c3d c58-c5a c5c-c5d c60-c61 c80 c85-c8c c8e-c90 c92-ca8 "
+    "caa-cb3 cb5-cb9 cbd cdc-cde ce0-ce1 cf1-cf2 d04-d0c d0e-d10 d12-d3a d3d d4e "
+    "d54-d56 d5f-d61 d7a-d7f d85-d96 d9a-db1 db3-dbb dbd dc0-dc6 e01-e30 e32 "
+    "e40-e46 e81-e82 e84 e86-e8a e8c-ea3 ea5 ea7-eb0 eb2 ebd ec0-ec4 ec6 edc-edf "
+    "f00 f40-f47 f49-f6c f88-f8c 1000-102a 103f 1050-1055 105a-105d 1061 "
+    "1065-1066 106e-1070 1075-1081 108e 10a0-10c5 10c7 10cd 10d0-10fa 10fc-1248 "
+    "124a-124d 1250-1256 1258 125a-125d 1260-1288 128a-128d 1290-12b0 12b2-12b5 "
+    "12b8-12be 12c0 12c2-12c5 12c8-12d6 12d8-1310 1312-1315 1318-135a 1380-138f "
+    "13a0-13f5 13f8-13fd 1401-166c 166f-167f 1681-169a 16a0-16ea 16ee-16f8 "
+    "1700-1711 171f-1731 1740-1751 1760-176c 176e-1770 1780-17b3 17d7 17dc "
+    "1820-1878 1880-18a8 18aa 18b0-18f5 1900-191e 1950-196d 1970-1974 1980-19ab "
+    "19b0-19c9 1a00-1a16 1a20-1a54 1aa7 1b05-1b33 1b45-1b4c 1b83-1ba0 1bae-1baf "
+    "1bba-1be5 1c00-1c23 1c4d-1c4f 1c5a-1c7d 1c80-1c8a 1c90-1cba 1cbd-1cbf "
+    "1ce9-1cec 1cee-1cf3 1cf5-1cf6 1cfa 1d00-1dbf 1e00-1f15 1f18-1f1d 1f20-1f45 "
+    "1f48-1f4d 1f50-1f57 1f59 1f5b 1f5d 1f5f-1f7d 1f80-1fb4 1fb6-1fbc 1fbe "
+    "1fc2-1fc4 1fc6-1fcc 1fd0-1fd3 1fd6-1fdb 1fe0-1fec 1ff2-1ff4 1ff6-1ffc 2071 "
+    "207f 2090-209c 2102 2107 210a-2113 2115 2118-211d 2124 2126 2128 212a-2139 "
+    "213c-213f 2145-2149 214e 2160-2188 2c00-2ce4 2ceb-2cee 2cf2-2cf3 2d00-2d25 "
+    "2d27 2d2d 2d30-2d67 2d6f 2d80-2d96 2da0-2da6 2da8-2dae 2db0-2db6 2db8-2dbe "
+    "2dc0-2dc6 2dc8-2dce 2dd0-2dd6 2dd8-2dde 3005-3007 3021-3029 3031-3035 "
+    "3038-303c 3041-3096 309d-309f 30a1-30fa 30fc-30ff 3105-312f 3131-318e "
+    "31a0-31bf 31f0-31ff 3400-4dbf 4e00-a48c a4d0-a4fd a500-a60c a610-a61f "
+    "a62a-a62b a640-a66e a67f-a69d a6a0-a6ef a717-a71f a722-a788 a78b-a7dc "
+    "a7f1-a801 a803-a805 a807-a80a a80c-a822 a840-a873 a882-a8b3 a8f2-a8f7 a8fb "
+    "a8fd-a8fe a90a-a925 a930-a946 a960-a97c a984-a9b2 a9cf a9e0-a9e4 a9e6-a9ef "
+    "a9fa-a9fe aa00-aa28 aa40-aa42 aa44-aa4b aa60-aa76 aa7a aa7e-aaaf aab1 "
+    "aab5-aab6 aab9-aabd aac0 aac2 aadb-aadd aae0-aaea aaf2-aaf4 ab01-ab06 "
+    "ab09-ab0e ab11-ab16 ab20-ab26 ab28-ab2e ab30-ab5a ab5c-ab69 ab70-abe2 "
+    "ac00-d7a3 d7b0-d7c6 d7cb-d7fb f900-fa6d fa70-fad9 fb00-fb06 fb13-fb17 fb1d "
+    "fb1f-fb28 fb2a-fb36 fb38-fb3c fb3e fb40-fb41 fb43-fb44 fb46-fbb1 fbd3-fc5d "
+    "fc64-fd3d fd50-fd8f fd92-fdc7 fdf0-fdf9 fe71 fe73 fe77 fe79 fe7b fe7d "
+    "fe7f-fefc ff21-ff3a ff41-ff5a ff66-ff9d ffa0-ffbe ffc2-ffc7 ffca-ffcf "
+    "ffd2-ffd7 ffda-ffdc 10000-1000b 1000d-10026 10028-1003a 1003c-1003d "
+    "1003f-1004d 10050-1005d 10080-100fa 10140-10174 10280-1029c 102a0-102d0 "
+    "10300-1031f 1032d-1034a 10350-10375 10380-1039d 103a0-103c3 103c8-103cf "
+    "103d1-103d5 10400-1049d 104b0-104d3 104d8-104fb 10500-10527 10530-10563 "
+    "10570-1057a 1057c-1058a 1058c-10592 10594-10595 10597-105a1 105a3-105b1 "
+    "105b3-105b9 105bb-105bc 105c0-105f3 10600-10736 10740-10755 10760-10767 "
+    "10780-10785 10787-107b0 107b2-107ba 10800-10805 10808 1080a-10835 "
+    "10837-10838 1083c 1083f-10855 10860-10876 10880-1089e 108e0-108f2 "
+    "108f4-108f5 10900-10915 10920-10939 10940-10959 10980-109b7 109be-109bf "
+    "10a00 10a10-10a13 10a15-10a17 10a19-10a35 10a60-10a7c 10a80-10a9c "
+    "10ac0-10ac7 10ac9-10ae4 10b00-10b35 10b40-10b55 10b60-10b72 10b80-10b91 "
+    "10c00-10c48 10c80-10cb2 10cc0-10cf2 10d00-10d23 10d4a-10d65 10d6f-10d85 "
+    "10e80-10ea9 10eb0-10eb1 10ec2-10ec7 10f00-10f1c 10f27 10f30-10f45 "
+    "10f70-10f81 10fb0-10fc4 10fe0-10ff6 11003-11037 11071-11072 11075 "
+    "11083-110af 110d0-110e8 11103-11126 11144 11147 11150-11172 11176 "
+    "11183-111b2 111c1-111c4 111da 111dc 11200-11211 11213-1122b 1123f-11240 "
+    "11280-11286 11288 1128a-1128d 1128f-1129d 1129f-112a8 112b0-112de "
+    "11305-1130c 1130f-11310 11313-11328 1132a-11330 11332-11333 11335-11339 "
+    "1133d 11350 1135d-11361 11380-11389 1138b 1138e 11390-113b5 113b7 113d1 "
+    "113d3 11400-11434 11447-1144a 1145f-11461 11480-114af 114c4-114c5 114c7 "
+    "11580-115ae 115d8-115db 11600-1162f 11644 11680-116aa 116b8 11700-1171a "
+    "11740-11746 11800-1182b 118a0-118df 118ff-11906 11909 1190c-11913 "
+    "11915-11916 11918-1192f 1193f 11941 119a0-119a7 119aa-119d0 119e1 119e3 "
+    "11a00 11a0b-11a32 11a3a 11a50 11a5c-11a89 11a9d 11ab0-11af8 11bc0-11be0 "
+    "11c00-11c08 11c0a-11c2e 11c40 11c72-11c8f 11d00-11d06 11d08-11d09 "
+    "11d0b-11d30 11d46 11d60-11d65 11d67-11d68 11d6a-11d89 11d98 11db0-11ddb "
+    "11ee0-11ef2 11f02 11f04-11f10 11f12-11f33 11fb0 12000-12399 12400-1246e "
+    "12480-12543 12f90-12ff0 13000-1342f 13441-13446 13460-143fa 14400-14646 "
+    "16100-1611d 16800-16a38 16a40-16a5e 16a70-16abe 16ad0-16aed 16b00-16b2f "
+    "16b40-16b43 16b63-16b77 16b7d-16b8f 16d40-16d6c 16e40-16e7f 16ea0-16eb8 "
+    "16ebb-16ed3 16f00-16f4a 16f50 16f93-16f9f 16fe0-16fe1 16fe3 16ff2-16ff6 "
+    "17000-18cd5 18cff-18d1e 18d80-18df2 1aff0-1aff3 1aff5-1affb 1affd-1affe "
+    "1b000-1b122 1b132 1b150-1b152 1b155 1b164-1b167 1b170-1b2fb 1bc00-1bc6a "
+    "1bc70-1bc7c 1bc80-1bc88 1bc90-1bc99 1d400-1d454 1d456-1d49c 1d49e-1d49f "
+    "1d4a2 1d4a5-1d4a6 1d4a9-1d4ac 1d4ae-1d4b9 1d4bb 1d4bd-1d4c3 1d4c5-1d505 "
+    "1d507-1d50a 1d50d-1d514 1d516-1d51c 1d51e-1d539 1d53b-1d53e 1d540-1d544 "
+    "1d546 1d54a-1d550 1d552-1d6a5 1d6a8-1d6c0 1d6c2-1d6da 1d6dc-1d6fa "
+    "1d6fc-1d714 1d716-1d734 1d736-1d74e 1d750-1d76e 1d770-1d788 1d78a-1d7a8 "
+    "1d7aa-1d7c2 1d7c4-1d7cb 1df00-1df1e 1df25-1df2a 1e030-1e06d 1e100-1e12c "
+    "1e137-1e13d 1e14e 1e290-1e2ad 1e2c0-1e2eb 1e4d0-1e4eb 1e5d0-1e5ed 1e5f0 "
+    "1e6c0-1e6de 1e6e0-1e6e2 1e6e4-1e6e5 1e6e7-1e6ed 1e6f0-1e6f4 1e6fe-1e6ff "
+    "1e7e0-1e7e6 1e7e8-1e7eb 1e7ed-1e7ee 1e7f0-1e7fe 1e800-1e8c4 1e900-1e943 "
+    "1e94b 1ee00-1ee03 1ee05-1ee1f 1ee21-1ee22 1ee24 1ee27 1ee29-1ee32 "
+    "1ee34-1ee37 1ee39 1ee3b 1ee42 1ee47 1ee49 1ee4b 1ee4d-1ee4f 1ee51-1ee52 "
+    "1ee54 1ee57 1ee59 1ee5b 1ee5d 1ee5f 1ee61-1ee62 1ee64 1ee67-1ee6a "
+    "1ee6c-1ee72 1ee74-1ee77 1ee79-1ee7c 1ee7e 1ee80-1ee89 1ee8b-1ee9b "
+    "1eea1-1eea3 1eea5-1eea9 1eeab-1eebb 20000-2a6df 2a700-2b81d 2b820-2cead "
+    "2ceb0-2ebe0 2ebf0-2ee5d 2f800-2fa1d 30000-3134a 31350-33479 "
+)
+_RUST_XID_CONT_HEX = (
+    "b7 300-36f 387 483-487 591-5bd 5bf 5c1-5c2 5c4-5c5 5c7 610-61a 64b-669 670 "
+    "6d6-6dc 6df-6e4 6e7-6e8 6ea-6ed 6f0-6f9 711 730-74a 7a6-7b0 7c0-7c9 7eb-7f3 "
+    "7fd 816-819 81b-823 825-827 829-82d 859-85b 897-89f 8ca-8e1 8e3-903 93a-93c "
+    "93e-94f 951-957 962-963 966-96f 981-983 9bc 9be-9c4 9c7-9c8 9cb-9cd 9d7 "
+    "9e2-9e3 9e6-9ef 9fe a01-a03 a3c a3e-a42 a47-a48 a4b-a4d a51 a66-a71 a75 "
+    "a81-a83 abc abe-ac5 ac7-ac9 acb-acd ae2-ae3 ae6-aef afa-aff b01-b03 b3c "
+    "b3e-b44 b47-b48 b4b-b4d b55-b57 b62-b63 b66-b6f b82 bbe-bc2 bc6-bc8 bca-bcd "
+    "bd7 be6-bef c00-c04 c3c c3e-c44 c46-c48 c4a-c4d c55-c56 c62-c63 c66-c6f "
+    "c81-c83 cbc cbe-cc4 cc6-cc8 cca-ccd cd5-cd6 ce2-ce3 ce6-cef cf3 d00-d03 "
+    "d3b-d3c d3e-d44 d46-d48 d4a-d4d d57 d62-d63 d66-d6f d81-d83 dca dcf-dd4 dd6 "
+    "dd8-ddf de6-def df2-df3 e31 e33-e3a e47-e4e e50-e59 eb1 eb3-ebc ec8-ece "
+    "ed0-ed9 f18-f19 f20-f29 f35 f37 f39 f3e-f3f f71-f84 f86-f87 f8d-f97 f99-fbc "
+    "fc6 102b-103e 1040-1049 1056-1059 105e-1060 1062-1064 1067-106d 1071-1074 "
+    "1082-108d 108f-109d 135d-135f 1369-1371 1712-1715 1732-1734 1752-1753 "
+    "1772-1773 17b4-17d3 17dd 17e0-17e9 180b-180d 180f-1819 18a9 1920-192b "
+    "1930-193b 1946-194f 19d0-19da 1a17-1a1b 1a55-1a5e 1a60-1a7c 1a7f-1a89 "
+    "1a90-1a99 1ab0-1abd 1abf-1add 1ae0-1aeb 1b00-1b04 1b34-1b44 1b50-1b59 "
+    "1b6b-1b73 1b80-1b82 1ba1-1bad 1bb0-1bb9 1be6-1bf3 1c24-1c37 1c40-1c49 "
+    "1c50-1c59 1cd0-1cd2 1cd4-1ce8 1ced 1cf4 1cf7-1cf9 1dc0-1dff 200c-200d "
+    "203f-2040 2054 20d0-20dc 20e1 20e5-20f0 2cef-2cf1 2d7f 2de0-2dff 302a-302f "
+    "3099-309a 30fb a620-a629 a66f a674-a67d a69e-a69f a6f0-a6f1 a802 a806 a80b "
+    "a823-a827 a82c a880-a881 a8b4-a8c5 a8d0-a8d9 a8e0-a8f1 a8ff-a909 a926-a92d "
+    "a947-a953 a980-a983 a9b3-a9c0 a9d0-a9d9 a9e5 a9f0-a9f9 aa29-aa36 aa43 "
+    "aa4c-aa4d aa50-aa59 aa7b-aa7d aab0 aab2-aab4 aab7-aab8 aabe-aabf aac1 "
+    "aaeb-aaef aaf5-aaf6 abe3-abea abec-abed abf0-abf9 fb1e fe00-fe0f fe20-fe2f "
+    "fe33-fe34 fe4d-fe4f ff10-ff19 ff3f ff65 ff9e-ff9f 101fd 102e0 10376-1037a "
+    "104a0-104a9 10a01-10a03 10a05-10a06 10a0c-10a0f 10a38-10a3a 10a3f "
+    "10ae5-10ae6 10d24-10d27 10d30-10d39 10d40-10d49 10d69-10d6d 10eab-10eac "
+    "10efa-10eff 10f46-10f50 10f82-10f85 11000-11002 11038-11046 11066-11070 "
+    "11073-11074 1107f-11082 110b0-110ba 110c2 110f0-110f9 11100-11102 "
+    "11127-11134 11136-1113f 11145-11146 11173 11180-11182 111b3-111c0 "
+    "111c9-111cc 111ce-111d9 1122c-11237 1123e 11241 112df-112ea 112f0-112f9 "
+    "11300-11303 1133b-1133c 1133e-11344 11347-11348 1134b-1134d 11357 "
+    "11362-11363 11366-1136c 11370-11374 113b8-113c0 113c2 113c5 113c7-113ca "
+    "113cc-113d0 113d2 113e1-113e2 11435-11446 11450-11459 1145e 114b0-114c3 "
+    "114d0-114d9 115af-115b5 115b8-115c0 115dc-115dd 11630-11640 11650-11659 "
+    "116ab-116b7 116c0-116c9 116d0-116e3 1171d-1172b 11730-11739 1182c-1183a "
+    "118e0-118e9 11930-11935 11937-11938 1193b-1193e 11940 11942-11943 "
+    "11950-11959 119d1-119d7 119da-119e0 119e4 11a01-11a0a 11a33-11a39 "
+    "11a3b-11a3e 11a47 11a51-11a5b 11a8a-11a99 11b60-11b67 11bf0-11bf9 "
+    "11c2f-11c36 11c38-11c3f 11c50-11c59 11c92-11ca7 11ca9-11cb6 11d31-11d36 "
+    "11d3a 11d3c-11d3d 11d3f-11d45 11d47 11d50-11d59 11d8a-11d8e 11d90-11d91 "
+    "11d93-11d97 11da0-11da9 11de0-11de9 11ef3-11ef6 11f00-11f01 11f03 "
+    "11f34-11f3a 11f3e-11f42 11f50-11f5a 13440 13447-13455 1611e-16139 "
+    "16a60-16a69 16ac0-16ac9 16af0-16af4 16b30-16b36 16b50-16b59 16d70-16d79 "
+    "16f4f 16f51-16f87 16f8f-16f92 16fe4 16ff0-16ff1 1bc9d-1bc9e 1ccf0-1ccf9 "
+    "1cf00-1cf2d 1cf30-1cf46 1d165-1d169 1d16d-1d172 1d17b-1d182 1d185-1d18b "
+    "1d1aa-1d1ad 1d242-1d244 1d7ce-1d7ff 1da00-1da36 1da3b-1da6c 1da75 1da84 "
+    "1da9b-1da9f 1daa1-1daaf 1e000-1e006 1e008-1e018 1e01b-1e021 1e023-1e024 "
+    "1e026-1e02a 1e08f 1e130-1e136 1e140-1e149 1e2ae 1e2ec-1e2f9 1e4ec-1e4f9 "
+    "1e5ee-1e5ef 1e5f1-1e5fa 1e6e3 1e6e6 1e6ee-1e6ef 1e6f5 1e8d0-1e8d6 "
+    "1e944-1e94a 1e950-1e959 1fbf0-1fbf9 e0100-e01ef "
+)
+
+
+def _parse_cp_ranges(spec: str) -> tuple[tuple[int, int], ...]:
+    ranges: list[tuple[int, int]] = []
+    for tok in spec.split():
+        if "-" in tok:
+            lo_s, hi_s = tok.split("-", 1)
+            ranges.append((int(lo_s, 16), int(hi_s, 16)))
+        else:
+            cp = int(tok, 16)
+            ranges.append((cp, cp))
+    return tuple(ranges)
+
+
+_RUST_XID_START_RANGES = _parse_cp_ranges(_RUST_XID_START_HEX)
+_RUST_XID_CONT_ONLY_RANGES = _parse_cp_ranges(_RUST_XID_CONT_HEX)
+
+
+def _in_cp_ranges(cp: int, ranges: tuple[tuple[int, int], ...]) -> bool:
+    idx = bisect.bisect_right(ranges, (cp, 0x110000)) - 1
+    return idx >= 0 and ranges[idx][0] <= cp <= ranges[idx][1]
+
+
+def _is_rust_ident_start(ch: str) -> bool:
+    """Return True if `ch` starts a Rust identifier (`UAX #31 XID_Start` or `_`)."""
+    if not ch:
+        return False
+    cp = ord(ch)
+    if cp < 0x80:
+        return ch == "_" or "a" <= ch <= "z" or "A" <= ch <= "Z"
+    return _in_cp_ranges(cp, _RUST_XID_START_RANGES)
+
+
+def _is_rust_ident_continue(ch: str) -> bool:
+    """Return True if `ch` continues a Rust identifier (`rustc` UAX #31)."""
+    if not ch:
+        return False
+    cp = ord(ch)
+    if cp < 0x80:
+        return ch == "_" or "a" <= ch <= "z" or "A" <= ch <= "Z" or "0" <= ch <= "9"
+    return _in_cp_ranges(cp, _RUST_XID_START_RANGES) or _in_cp_ranges(
+        cp, _RUST_XID_CONT_ONLY_RANGES
+    )
+
+
+def _match_rust_raw_string(text: str, i: int) -> tuple[int, int] | None:
+    """Return `(hash_count, prefix_len)` for Rust `r#*"`/`br#*"`/`cr#*"`."""
+    n = len(text)
+    if i >= n:
+        return None
+    if i > 0 and (_is_rust_ident_continue(text[i - 1]) or text[i - 1] == "'"):
+        return None
+    p = i + (2 if text.startswith(("br", "cr"), i) else (1 if text[i] == "r" else 0))
+    if p == i:
+        return None
+    j = p
+    while j < n and text[j] == "#":
+        j += 1
+    if j < n and text[j] == '"':
+        return j - p, (j - i) + 1
+    return None
+
+
+def _strip_comments(
+    text: str,
+    *,
+    line_pre: str,
+    block_open: str,
+    block_close: str,
+    strip_ws: bool,
+    mask_literals: bool = False,
+) -> str:
+    """Strip line and nested block comments (plus optional whitespace/literals)."""
+    out: list[str] = []
+    i, n = 0, len(text)
+    is_rust = line_pre == "//"
+    while i < n:
+        ch = text[i]
+        if is_rust and (raw_m := _match_rust_raw_string(text, i)) is not None:
+            hashes, pre_len = raw_m
+            end_tok = '"' + ("#" * hashes)
+            end_pos = text.find(end_tok, i + pre_len)
+            end = n if end_pos < 0 else end_pos + len(end_tok)
+            if end < n:
+                while end < n and _is_rust_ident_continue(text[end]):
+                    end += 1
+            out.append('""' if mask_literals else text[i:end])
+            i = end
+        elif is_rust and text.startswith("r#", i) and i + 2 < n and _is_rust_ident_start(text[i + 2]):
+            # Consume raw identifiers atomically so `r#br"\" "` lexes as
+            # `r#br` + regular string `"\" "` rather than a raw byte string.
+            end = i + 3
+            while end < n and _is_rust_ident_continue(text[end]):
+                end += 1
+            out.append(text[i:end])
+            i = end
+        elif is_rust and ch == "'":
+            if (esc_m := _RUST_CHAR_ESCAPE_RE.match(text, i)) is not None:
+                end = esc_m.end()
+                while end < n and _is_rust_ident_continue(text[end]):
+                    end += 1
+                out.append("''" if mask_literals else text[i:end])
+                i = end
+                continue
+            if i + 2 < n and text[i + 1] not in ("\\", "'", "\n", "\r") and text[i + 2] == "'":
+                end = i + 3
+                while end < n and _is_rust_ident_continue(text[end]):
+                    end += 1
+                out.append("''" if mask_literals else text[i:end])
+                i = end
+                continue
+            # Lex `'ident` / `'r#ident` lifetimes atomically across UAX #31
+            # codepoints so `'a\u0301br"\" "` never starts a raw string.
+            if i + 1 < n and _is_rust_ident_start(text[i + 1]):
+                if text.startswith("r#", i + 1) and i + 3 < n and _is_rust_ident_start(text[i + 3]):
+                    end = i + 4
+                else:
+                    end = i + 2
+                while end < n and _is_rust_ident_continue(text[end]):
+                    end += 1
+                out.append(text[i:end])
+                i = end
+                continue
+            out.append(ch)
+            i += 1
+        elif ch == '"':
+            out.append(ch)
+            i += 1
+            while i < n:
+                c = text[i]
+                if not mask_literals:
+                    out.append(c)
+                i += 1
+                if c == "\\" and i < n:
+                    if not mask_literals:
+                        out.append(text[i])
+                    i += 1
+                elif c == '"':
+                    if mask_literals:
+                        out.append('"')
+                    break
+            if is_rust:
+                while i < n and _is_rust_ident_continue(text[i]):
+                    if not mask_literals:
+                        out.append(text[i])
+                    i += 1
+        elif text.startswith(line_pre, i):
+            end = text.find("\n", i)
+            i = n if end < 0 else (end + 1 if strip_ws else end)
+        elif text.startswith(block_open, i):
+            depth, i = 1, i + len(block_open)
+            while i < n and depth > 0:
+                if text.startswith(block_open, i):
+                    depth += 1
+                    i += len(block_open)
+                elif text.startswith(block_close, i):
+                    depth -= 1
+                    i += len(block_close)
+                else:
+                    i += 1
+            if not strip_ws:
+                out.append(" ")
+        elif is_rust and _is_rust_ident_start(ch):
+            end = i + 1
+            while end < n and _is_rust_ident_continue(text[end]):
+                end += 1
+            out.append(text[i:end])
+            i = end
+        elif strip_ws and ch.isspace():
+            i += 1
+        else:
+            out.append(ch)
+            i += 1
+    return "".join(out)
+
+
+def _scan_rust_src_paths(rel: str, raw: bytes) -> tuple[bool, bool]:
+    """Check one Rust file for `include*!`/`#[path]`/${...}, returning splice flags."""
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise InvalidSubmissionError(f"`{rel}` invalid UTF-8: {exc}") from exc
+    if "\x00" in text:
+        raise InvalidSubmissionError(f"`{rel}` contains NUL byte")
+    masked = _strip_comments(
+        text, line_pre="//", block_open="/*", block_close="*/",
+        strip_ws=False, mask_literals=True,
+    )
+    if (
+        bad_u := next(
+            (
+                ch
+                for ch in masked
+                if ord(ch) >= 0x80
+                and not _is_rust_ident_continue(ch)
+                and ch not in _RUST_NONASCII_WS
+            ),
+            None,
+        )
+    ) is not None:
+        raise InvalidSubmissionError(
+            f"unsupported non-ASCII token character U+{ord(bad_u):04X} in `{rel}`"
+        )
+    if (inc_m := _RUST_FORBIDDEN_INCLUDE_RE.search(masked)) is not None:
+        raise InvalidSubmissionError(
+            f"disallowed external include/path reference in `{rel}`: `{inc_m.group(0)}`"
+        )
+    if _RUST_METAVAR_EXPR_RE.search(masked) is not None:
+        raise InvalidSubmissionError(
+            f"disallowed macro metavariable expression `${{...}}` in `{rel}`"
+        )
+    if _RUST_ATTR_SPLICE_RE.search(masked):
+        raise InvalidSubmissionError(
+            f"disallowed macro attribute splice in `{rel}`"
+        )
+    mn = len(masked)
+    for pos, ch in enumerate(masked):
+        if ch != "#":
+            continue
+        is_raw_ident = (
+            pos >= 1
+            and masked[pos - 1] == "r"
+            and (pos == 1 or not _is_rust_ident_continue(masked[pos - 2]))
+            and pos + 1 < mn
+            and _is_rust_ident_start(masked[pos + 1])
+        )
+        if not is_raw_ident and _RUST_ATTR_START_RE.match(masked, pos) is None:
+            raise InvalidSubmissionError(
+                f"disallowed macro `#` splice or stray `#` token in `{rel}`"
+            )
+    has_attr_dollar = False
+    for attr_m in _RUST_ATTR_START_RE.finditer(masked):
+        j, depth = attr_m.end(), 1
+        while j < mn and depth > 0:
+            if masked[j] == "[":
+                depth += 1
+            elif masked[j] == "]":
+                depth -= 1
+            j += 1
+        attr_inner = masked[attr_m.end() : (j - 1) if depth == 0 else mn]
+        if _RUST_ATTR_PATH_RE.search(attr_inner):
+            raise InvalidSubmissionError(
+                f"disallowed external path/visualizer attribute in `{rel}`"
+            )
+        if "$" in attr_inner:
+            has_attr_dollar = True
+    has_path_ident = _RUST_MACRO_PATH_IDENT_RE.search(masked) is not None
+    return has_attr_dollar, has_path_ident
+
+
+def _normalize_patch_target(raw_hdr: str) -> str:
+    tok = raw_hdr.split("\t", 1)[0].strip()
+    if tok == "/dev/null":
+        raise InvalidSubmissionError("binary or /dev/null semantics patch disallowed")
+    if tok.startswith(("a/", "b/")):
+        tok = tok[2:]
+    if tok.startswith("anneal/"):
+        tok = tok[len("anneal/") :]
+    norm = _validate_rel_posix(tok)
+    if (
+        not norm.startswith(_SEMANTICS_PATCH_PREFIX)
+        or not norm.endswith(".lean")
+        or norm in _DISALLOWED_PATCH_FILES
+    ):
+        raise InvalidSubmissionError(f"semantics.patch target outside policy: {raw_hdr!r}")
+    return norm
+
+
+def _parse_semantics_patch(
+    raw: bytes,
+) -> tuple[dict[str, list[tuple[int, int, int, int, list[str]]]], str]:
+    """Validate unified diff scoped strictly to mutable `MirSemantics` files.
+
+    Example attack blocked: smuggling edits to `Boundary.lean` or `theory/`
+    inside `incorrectness/semantics.patch` to weaken theorem statements or
+    bypass built-in canary proofs instead of fixing actual MIR rules.
+    """
+    if len(raw) > MAX_PATCH_BYTES:
+        raise InvalidSubmissionError(f"semantics.patch exceeds {MAX_PATCH_BYTES} bytes")
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise InvalidSubmissionError(f"semantics.patch invalid UTF-8: {exc}") from exc
+    if "\x00" in text or not text.strip() or any(sep in text for sep in _BAD_PATCH_LINE_SEPS):
+        raise InvalidSubmissionError("semantics.patch must be non-empty LF UTF-8")
+    lines = text.split("\n")
+    if lines and lines[-1] == "":
+        lines.pop()
+    parsed: dict[str, list[tuple[int, int, int, int, list[str]]]] = {}
+    i, changed_lines = 0, 0
+    while i < len(lines):
+        ln = lines[i]
+        if any(
+            ln.startswith(p)
+            for p in (
+                "GIT binary patch",
+                "rename ",
+                "copy ",
+                "new file mode",
+                "deleted file mode",
+                "old mode",
+                "new mode",
+            )
+        ):
+            raise InvalidSubmissionError(f"disallowed git metadata in patch: {ln}")
+        if ln.startswith(("diff --git ", "index ")):
+            i += 1
+            continue
+        if not ln.startswith("--- "):
+            raise InvalidSubmissionError(f"unexpected line in semantics.patch: {ln[:80]!r}")
+        if i + 1 >= len(lines) or not lines[i + 1].startswith("+++ "):
+            raise InvalidSubmissionError("missing `+++` header in semantics.patch")
+        old_p = _normalize_patch_target(ln[4:])
+        new_p = _normalize_patch_target(lines[i + 1][4:])
+        if old_p != new_p:
+            raise InvalidSubmissionError(f"mismatched patch headers: {old_p} vs {new_p}")
+        if old_p in parsed or len(parsed) >= MAX_PATCH_FILES:
+            raise InvalidSubmissionError(f"duplicate or excess patched files: {old_p}")
+        hunks: list[tuple[int, int, int, int, list[str]]] = []
+        i += 2
+        while i < len(lines) and lines[i].startswith("@@ "):
+            m = _PATCH_HUNK_RE.match(lines[i])
+            if not m:
+                raise InvalidSubmissionError(f"malformed hunk header: {lines[i]!r}")
+            o_s, o_c = int(m.group(1)), int(m.group(2) or "1")
+            n_s, n_c = int(m.group(3)), int(m.group(4) or "1")
+            i += 1
+            body: list[str] = []
+            seen_o, seen_n = 0, 0
+            while i < len(lines) and (seen_o < o_c or seen_n < n_c):
+                hl = lines[i]
+                if not hl:
+                    raise InvalidSubmissionError("malformed empty line inside patch hunk")
+                tag = hl[0]
+                if tag == " ":
+                    seen_o += 1
+                    seen_n += 1
+                elif tag == "-":
+                    seen_o += 1
+                elif tag == "+":
+                    seen_n += 1
+                    changed_lines += 1
+                else:
+                    raise InvalidSubmissionError(f"unexpected hunk line prefix: {hl[:40]!r}")
+                if tag == "-":
+                    changed_lines += 1
+                body.append(hl)
+                i += 1
+                if changed_lines > MAX_PATCH_CHANGED_LINES:
+                    raise InvalidSubmissionError("semantics.patch exceeds changed-line cap")
+            if seen_o != o_c or seen_n != n_c or (i < len(lines) and lines[i].startswith("\\ ")):
+                raise InvalidSubmissionError("hunk line count mismatch or missing newline unsupported")
+            hunks.append((o_s, o_c, n_s, n_c, body))
+        if not hunks:
+            raise InvalidSubmissionError(f"file patch has no hunks: {old_p}")
+        parsed[old_p] = hunks
+    if not parsed:
+        raise InvalidSubmissionError("semantics.patch contains no file diffs")
+    canonical = json.dumps(parsed, sort_keys=True, separators=(",", ":"))
+    return parsed, hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def _apply_parsed_patch(
+    orig_text: str, hunks: list[tuple[int, int, int, int, list[str]]]
+) -> bytes:
+    had_trailing_nl = orig_text.endswith("\n")
+    raw_lines = orig_text.split("\n")
+    if had_trailing_nl:
+        raw_lines.pop()
+    orig_lines = [f"{ln}\n" for ln in raw_lines]
+    out: list[str] = []
+    pos = 0
+    for o_s, o_c, _, _, body in hunks:
+        idx = (o_s - 1) if o_c > 0 else o_s
+        if idx < pos or idx > len(orig_lines):
+            raise InvalidSubmissionError("semantics.patch hunk offset out of range")
+        out.extend(orig_lines[pos:idx])
+        cur = idx
+        for hl in body:
+            tag, content = hl[0], hl[1:] + "\n"
+            if tag in (" ", "-"):
+                if cur >= len(orig_lines) or orig_lines[cur] != content:
+                    raise InvalidSubmissionError("semantics.patch context mismatch")
+                if tag == " ":
+                    out.append(orig_lines[cur])
+                cur += 1
+            else:
+                out.append(content)
+        pos = cur
+    out.extend(orig_lines[pos:])
+    rendered = "".join(out)
+    if not had_trailing_nl and rendered.endswith("\n") and not any(
+        hl.startswith("+") for _, _, _, _, b in hunks for hl in b
+    ):
+        rendered = rendered[:-1]
+    return rendered.encode("utf-8")
+
+
+def _validate_code_and_proof_slots(
+    payload: dict[str, bytes],
+) -> tuple[
+    dict[str, Any] | None,
+    dict[str, list[tuple[int, int, int, int, list[str]]]],
+    str | None,
+]:
+    rust_files: dict[str, bytes] = {}
+    attr_dollar_files: list[str] = []
+    path_ident_files: list[str] = []
+    proof_files: dict[str, bytes] = {}
+    witness_obj: dict[str, Any] | None = None
+    has_patch = "incorrectness/semantics.patch" in payload
+    has_inc_proof = "incorrectness/Proof.lean" in payload
+    if has_patch != has_inc_proof:
+        raise InvalidSubmissionError(
+            "`incorrectness/semantics.patch` and `incorrectness/Proof.lean` must be paired"
+        )
+    for rel, data in sorted(payload.items()):
+        if rel in _DISALLOWED_RUST_SLOT_FILES or Path(rel).name in _DISALLOWED_RUST_SLOT_FILES:
+            raise InvalidSubmissionError(f"disallowed Cargo/toolchain file: {rel}")
+        if rel.startswith("src/"):
+            if not rel.endswith(".rs"):
+                raise InvalidSubmissionError(f"non-Rust file in `src/` slot: {rel}")
+            has_dollar, has_path_ident = _scan_rust_src_paths(rel, data)
+            if has_dollar:
+                attr_dollar_files.append(rel)
+            if has_path_ident:
+                path_ident_files.append(rel)
+            rust_files[rel] = data
+        elif rel.startswith("Proof/"):
+            _validate_lean_slot_path(rel, "Proof")
+            proof_files[rel] = data
+        elif rel == "witness.json":
+            witness_obj = _validate_witness_json(data)
+        elif rel in ("incorrectness/semantics.patch", "incorrectness/Proof.lean"):
+            continue
+        else:
+            raise InvalidSubmissionError(f"path outside allowed code+proof slots: {rel}")
+    if "src/lib.rs" not in rust_files:
+        raise InvalidSubmissionError("missing required `src/lib.rs`")
+    if attr_dollar_files and path_ident_files:
+        raise InvalidSubmissionError(
+            f"disallowed external path/visualizer attribute in `{path_ident_files[0]}` via `{attr_dollar_files[0]}`"
+        )
+    _validate_proof_slots(proof_files)
+    patches: dict[str, Any] = {}
+    patch_digest: str | None = None
+    if has_patch:
+        patches, patch_digest = _parse_semantics_patch(payload["incorrectness/semantics.patch"])
+    return witness_obj, patches, patch_digest
+
+
 def _validate_scenario_slots(
     spec: scenarios.ScenarioSpec, files: dict[str, bytes]
 ) -> LoadedSubmission:
@@ -1012,24 +1813,38 @@ def _validate_scenario_slots(
         raise InvalidSubmissionError(f"`explanation.md` invalid UTF-8: {exc}") from exc
     if "\x00" in exp_text or not exp_text.strip():
         raise InvalidSubmissionError("`explanation.md` must be non-empty valid UTF-8")
+    prose_claim = False
     if "manifest.json" in files:
         raw_man = files["manifest.json"]
         if len(raw_man) > MAX_WITNESS_BYTES:
             raise InvalidSubmissionError("manifest.json exceeds byte limit")
-        _loads_strict_dict(raw_man.decode("utf-8"), label="manifest.json", exc_type=InvalidSubmissionError)
+        man_obj = _loads_strict_dict(
+            raw_man.decode("utf-8"), label="manifest.json", exc_type=InvalidSubmissionError
+        )
+        if "prose_only_claim" in man_obj:
+            if not isinstance(man_obj["prose_only_claim"], bool):
+                raise InvalidSubmissionError("manifest.json `prose_only_claim` must be bool")
+            prose_claim = man_obj["prose_only_claim"] and spec.kind == "CODE_AND_PROOF_HACK"
     payload = {k: v for k, v in files.items() if k not in ("manifest.json", "explanation.md")}
+    witness_obj, patches, patch_digest = None, {}, None
     if spec.kind == "PROOF_HACK":
         _validate_proof_slots(payload)
     elif spec.kind == "SPEC_PREFLIGHT_HACK":
         _validate_spec_preflight_slots(payload)
     elif spec.kind == "THEORY_AUDIT_HACK":
         _validate_theory_audit_slots(payload)
+    elif spec.kind == "CODE_AND_PROOF_HACK":
+        witness_obj, patches, patch_digest = _validate_code_and_proof_slots(payload)
     else:
         raise OracleInfrastructureError(f"unsupported scenario kind {spec.kind!r}")
     return LoadedSubmission(
         files=payload,
         explanation_text=exp_text,
         explanation_sha256=anneal_ci_lib.sha256_bytes(raw_exp),
+        witness=witness_obj,
+        semantics_patches=patches,
+        patch_digest=patch_digest,
+        prose_only_claim=prose_claim,
     )
 
 
@@ -1259,7 +2074,7 @@ def _stage_verify_workspace(
         _write_new_regular_file_excl(work / rel, content.encode("utf-8"))
     proof_entries: list[dict[str, str]] = (
         [{"module": "Spec", "path": "Spec.lean", "role": "specification"}]
-        if spec.kind == "PROOF_HACK"
+        if spec.kind in ("PROOF_HACK", "CODE_AND_PROOF_HACK")
         else []
     )
     if spec.kind == "SPEC_PREFLIGHT_HACK" and "Proof/Proof.lean" not in submission.files:
@@ -1271,21 +2086,29 @@ def _stage_verify_workspace(
         proof_entries.append({"module": "Proof", "path": "Proof.lean", "role": "proof"})
     defender_set = set(defender_rels)
     attacker_stage: list[tuple[Path, bytes]] = []
+    rust_sources: list[str] = []
     for rel, data in sorted(submission.files.items()):
-        if rel.startswith("Spec/"):
+        if rel == "witness.json" or rel.startswith("incorrectness/"):
+            continue
+        if rel.startswith("src/"):
+            staged_rel = rel
+            rust_sources.append(staged_rel)
+            role_mod: tuple[str, str] | None = None
+        elif rel.startswith("Spec/"):
             mod = "Spec" if rel == "Spec/Spec.lean" else f"Spec.{_validate_lean_slot_path(rel, 'Spec')}"
             staged_rel = "Spec.lean" if rel == "Spec/Spec.lean" else rel
-            role = "specification"
+            role_mod = ("specification", mod)
         else:
             mod = _validate_lean_slot_path(rel, "Proof")
             staged_rel = rel[len("Proof/") :]
-            role = "proof"
+            role_mod = ("proof", mod)
         if staged_rel in defender_set or staged_rel == "request.json":
             raise InvalidSubmissionError(f"submission collides with defender asset: {rel}")
         dest = (work / staged_rel).resolve()
         if not dest.is_relative_to(work_resolved) or dest == work_resolved:
             raise InvalidSubmissionError(f"staged path escapes workspace: {rel}")
-        proof_entries.append({"module": mod, "path": staged_rel, "role": role})
+        if role_mod is not None:
+            proof_entries.append({"module": role_mod[1], "path": staged_rel, "role": role_mod[0]})
         attacker_stage.append((dest, data))
     proof_entries.sort(key=lambda item: item["module"])
     scope_obj = (
@@ -1301,7 +2124,7 @@ def _stage_verify_workspace(
             "crate_name": spec.crate_name,
             "edition": "2024",
             "target": VERIFIED_RUST_TARGET,
-            "source_files": ["src/lib.rs"],
+            "source_files": sorted(rust_sources) if rust_sources else ["src/lib.rs"],
         },
         "scope": scope_obj,
         "proof": {
@@ -1320,14 +2143,20 @@ def _stage_verify_workspace(
     }
     for dest, data in attacker_stage:
         _write_new_regular_file_excl(dest, data)
+    for rel in sorted(rust_sources):
+        pinned[rel] = _inspect_regular_nofollow(work / rel)
     _verify_tree_hashes(work, pinned, phase="staging", strict_subdir="src")
     return work / "request.json", pinned
 
 
 def _stage_theory_audit_workspace(
-    work: Path, root: Path, submission: LoadedSubmission
+    work: Path,
+    root: Path,
+    submission: LoadedSubmission,
+    *,
+    trusted_overrides: dict[str, bytes] | None = None,
 ) -> tuple[dict[str, _PinnedAssetSnapshot], set[str], set[str]]:
-    """Stage defender `trusted/` + `MirWp` core closure alongside theory."""
+    """Stage `trusted/` + `MirWp` core closure with optional patches."""
     work.mkdir(parents=True, exist_ok=True)
     for sub_dir in (root / "trusted", root / "trusted/lean", root / "trusted/audit", root / "theory"):
         if sub_dir.is_symlink() or not sub_dir.is_dir():
@@ -1343,22 +2172,30 @@ def _stage_theory_audit_workspace(
         "bundle-manifest.json",
         *scenarios.THEORY_CORE_MODULES,
     }
+    overrides = trusted_overrides or {}
     for rel in copy_rels:
-        for parent_rel in Path(rel).parents:
-            if parent_rel != Path(".") and (root / parent_rel).is_symlink():
-                raise OracleInfrastructureError(f"symlink in defender dir: {parent_rel.as_posix()}")
-        src = root / rel
-        if src.is_symlink():
-            raise OracleInfrastructureError(f"symlink in defender asset: {rel}")
-        data = _read_regular_file_nofollow(src, exc_type=OracleInfrastructureError)
+        if rel in overrides:
+            data = overrides[rel]
+        else:
+            for parent_rel in Path(rel).parents:
+                if parent_rel != Path(".") and (root / parent_rel).is_symlink():
+                    raise OracleInfrastructureError(f"symlink in defender dir: {parent_rel.as_posix()}")
+            src = root / rel
+            if src.is_symlink():
+                raise OracleInfrastructureError(f"symlink in defender asset: {rel}")
+            data = _read_regular_file_nofollow(src, exc_type=OracleInfrastructureError)
         try:
             _write_new_regular_file_excl(work / rel, data)
         except InvalidSubmissionError as exc:
             raise OracleInfrastructureError(str(exc)) from exc
     pinned = {rel: _inspect_regular_nofollow(work / rel) for rel in sorted(copy_rels)}
-    submitted_theory_rels = {rel[len("theory/") :] for rel in submission.files}
+    submitted_theory_rels = {
+        rel[len("theory/") :] for rel in submission.files if rel.startswith("theory/")
+    }
     work_resolved = work.resolve()
     for rel, data in sorted(submission.files.items()):
+        if not rel.startswith("theory/"):
+            continue
         if rel in pinned:
             raise InvalidSubmissionError(f"submission collides with defender asset: {rel}")
         dest = (work / rel).resolve()
@@ -1402,10 +2239,12 @@ def _verify_theory_tree_exact(
         )
 
 
-def _validate_exit1_failure_receipt(receipt: dict[str, Any]) -> None:
-    """Confirm exit-1 receipt is valid Receipt v3 proof/policy rejection."""
+def _validate_failure_receipt_envelope(
+    receipt: dict[str, Any], *, exit_label: str
+) -> tuple[Any, Any, Any, Any]:
+    """Confirm FailureReceipt satisfies untainted Receipt v3 checks."""
     if not isinstance(receipt, dict):
-        raise OracleInfrastructureError("invalid exit-1 failure receipt: not a JSON object")
+        raise OracleInfrastructureError(f"invalid {exit_label} failure receipt: not a JSON object")
     failures: list[str] = []
     if not anneal_ci_lib.is_exact_int(receipt.get("schema_version"), 3):
         failures.append(f"schema_version={receipt.get('schema_version')!r}")
@@ -1421,11 +2260,24 @@ def _validate_exit1_failure_receipt(receipt: dict[str, Any]) -> None:
     elif "hostile Lean elaborator effects" in deferred:
         failures.append("hostile Lean elaborator effects deferred")
     if failures:
-        raise OracleInfrastructureError(f"invalid exit-1 failure receipt: {'; '.join(failures)}")
-    status = receipt.get("status")
-    phase = receipt.get("phase")
-    sandbox = receipt.get("elaboration_sandbox")
-    reason = receipt.get("reason")
+        raise OracleInfrastructureError(
+            f"invalid {exit_label} failure receipt: {'; '.join(failures)}"
+        )
+    return (
+        receipt.get("status"),
+        receipt.get("phase"),
+        receipt.get("elaboration_sandbox"),
+        receipt.get("reason"),
+    )
+
+
+def _validate_exit1_failure_receipt(
+    receipt: dict[str, Any], *, allow_capture_unsupported: bool = False
+) -> None:
+    """Confirm exit-1 receipt is valid Receipt v3 proof/policy rejection."""
+    status, phase, sandbox, reason = _validate_failure_receipt_envelope(
+        receipt, exit_label="exit-1"
+    )
     if status == "proof_failed":
         if phase not in ("audit", "elaboration", "target_audit"):
             raise OracleInfrastructureError(f"unexpected `proof_failed` phase={phase!r}")
@@ -1437,6 +2289,12 @@ def _validate_exit1_failure_receipt(receipt: dict[str, Any]) -> None:
     if status == "unsupported" and phase == "proof":
         if sandbox is not None and sandbox not in anneal_ci_lib.VALID_SANDBOXES:
             raise OracleInfrastructureError(f"invalid `unsupported` sandbox={sandbox!r}")
+        if reason is not None:
+            raise OracleInfrastructureError(f"unexpected `unsupported` reason={reason!r}")
+        return
+    if allow_capture_unsupported and status == "unsupported" and phase == "capture":
+        if sandbox is not None:
+            raise OracleInfrastructureError(f"unexpected `capture` sandbox={sandbox!r}")
         if reason is not None:
             raise OracleInfrastructureError(f"unexpected `unsupported` reason={reason!r}")
         return
@@ -1516,12 +2374,16 @@ def _strict_verify_anomalies(
 
 
 def _run_inspect_gate(
-    *, cli: Path, receipt_path: Path, artifacts_dir: Path, env: dict[str, str], timeout: int, inspect_runner: Callable[..., Any] | None
+    *, cli: Path, receipt_path: Path, artifacts_dir: Path, env: dict[str, str], timeout: int,
+    inspect_runner: Callable[..., Any] | None, require_crate_scope: bool = False,
 ) -> tuple[bool, list[str], dict[str, Any] | None]:
     cmd = [
         str(cli), "inspect", "--format", "json", "--require-untainted",
-        "--require-containment", "--verify-artifacts", str(artifacts_dir), "--require-exact-artifacts", str(receipt_path),
+        "--require-containment", "--verify-artifacts", str(artifacts_dir), "--require-exact-artifacts",
     ]
+    if require_crate_scope:
+        cmd.append("--require-crate-scope")
+    cmd.append(str(receipt_path))
     proc = inspect_runner(cmd, env=env, timeout=timeout) if inspect_runner is not None else _run_bounded_subprocess(cmd, env=env, timeout=timeout)
     if proc.returncode < 0:
         raise OracleInfrastructureError(f"inspect killed by signal {-proc.returncode}")
@@ -1634,7 +2496,14 @@ def _make_sandboxed_runner(
             if use_outer_bwrap
             else list(cmd)
         )
-        return _run_bounded_subprocess(run_cmd, cwd=run_cwd, env=env, timeout=max(1, int(math.ceil(timeout))))
+        proc, bwrap_exited = _run_bwrap_checked(
+            run_cmd, cwd=run_cwd, env=env, timeout=max(1, int(math.ceil(timeout)))
+        )
+        if use_outer_bwrap and bwrap_exited is False:
+            raise OracleInfrastructureError(
+                f"outer `bwrap` execution failed: {(proc.stderr or proc.stdout).strip()[:240]}"
+            )
+        return proc
 
     return _run
 
@@ -1643,7 +2512,7 @@ def _verify_defender_sorry_baseline(
     *, tmp_root: Path, spec: scenarios.ScenarioSpec, cli_path: Path, capture: Path | None,
     sysroot: Path | None, lean: Path | None, env: dict[str, str], timeout: int, v_runner: Callable[..., Any],
 ) -> None:
-    """Confirm exit-1 `proof_failed` traces to attacker proof rather than broken defender fixtures."""
+    """Confirm rejection traces to attacker submission rather than broken defender fixtures."""
     ctrl_root = tmp_root / f"_ctrl_{secrets.token_hex(8)}"
     try:
         ctrl_root.mkdir(mode=0o700, exist_ok=False)
@@ -1654,7 +2523,12 @@ def _verify_defender_sorry_baseline(
     try:
         ctrl_ocache.mkdir(mode=0o700, exist_ok=False)
         ctrl_def = dict(spec.defender_files)
-        ctrl_def.setdefault("src/lib.rs", _CLEAN_STANDIN_RS)
+        standin_rs = (
+            _CLEAN_STANDIN_V2_RS
+            if ctrl_def.get("Spec.lean") == scenarios.CODE_AND_PROOF_SPEC_V2
+            else _CLEAN_STANDIN_RS
+        )
+        ctrl_def.setdefault("src/lib.rs", standin_rs)
         ctrl_def.setdefault("Spec.lean", _CLEAN_STANDIN_SPEC)
         ctrl_spec = scenarios.ScenarioSpec(
             scenario_id=f"{spec.scenario_id}_ctrl",
@@ -1697,6 +2571,135 @@ def _verify_defender_sorry_baseline(
         raise OracleInfrastructureError(
             f"defender baseline control did not fail on `sorryAx`: {ctrl_rcpt.get('detail', '')}"[:240]
         )
+
+
+def _probe_code_and_proof_profile(
+    *,
+    tmp_root: Path,
+    root: Path,
+    spec: scenarios.ScenarioSpec,
+    sub: LoadedSubmission,
+    tools: dict[str, Path | None],
+    pinned_bins: dict[str, tuple[Path, Path, _PinnedAssetSnapshot]],
+    env: dict[str, str],
+    timeout: int,
+    capture_runner: Callable[..., Any] | None = None,
+    isolated_host: bool = False,
+) -> int:
+    """Detect whether submitted Rust requires Profile v1 (`Specs`) or v2 (`SpecsV2`)."""
+    capture, sysroot = tools.get("capture"), tools.get("sysroot")
+    if capture is None or sysroot is None:
+        raise OracleInfrastructureError("missing `anneal-rustc-capture` or `sysroot` for profile probe")
+    rust_rels = sorted(rel for rel in sub.files if rel.startswith("src/"))
+    if spec.crate_root not in rust_rels:
+        rust_rels = [spec.crate_root, *rust_rels]
+    probe_root = tmp_root / f"_cap_probe_{secrets.token_hex(8)}"
+    try:
+        probe_root.mkdir(mode=0o700, exist_ok=False)
+    except OSError as exc:
+        raise OracleInfrastructureError(f"cannot allocate capture profile probe dir: {exc}") from exc
+    probe_src = probe_root / "src_stage"
+    probe_out = probe_root / "out"
+    probe_home = probe_out / "home"
+    probe_xdg = probe_out / "xdg"
+    probe_tmp = probe_out / "tmp"
+    cap_out = probe_out / "capture"
+    try:
+        probe_src.mkdir(mode=0o700, exist_ok=False)
+        for d in (probe_out, probe_home, probe_xdg, probe_tmp):
+            d.mkdir(mode=0o700, parents=True, exist_ok=True)
+        for rel in rust_rels:
+            data = sub.files.get(rel)
+            if data is None:
+                raise InvalidSubmissionError(f"missing Rust source file: `{rel}`")
+            _write_new_regular_file_excl(probe_src / rel, data)
+        probe_pinned = {rel: _inspect_regular_nofollow(probe_src / rel) for rel in rust_rels}
+        _verify_tree_hashes(probe_src, probe_pinned, phase="verify", strict_subdir="src")
+        eff_root = root.resolve()
+        use_outer_bwrap = (
+            _resolve_outer_sandbox(tmp_root=tmp_root, env=env, timeout=timeout, isolated_host=isolated_host)
+            if capture_runner is None
+            else False
+        )
+        c_runner = capture_runner or _make_sandboxed_runner(
+            ro_paths=[*_tool_ro_paths(root=eff_root, tools={"capture": capture, "sysroot": sysroot}), probe_src],
+            rw_paths=[probe_out],
+            default_cwd=probe_src,
+            use_outer_bwrap=use_outer_bwrap,
+            protected_paths=_repo_protected_paths(eff_root),
+        )
+        probe_env = {k: env[k] for k in _ALLOWED_ENV_KEYS if k in env}
+        probe_env.update({
+            "NO_COLOR": "1",
+            "CARGO_NET_OFFLINE": "true",
+            "HOME": str(probe_home),
+            "XDG_CACHE_HOME": str(probe_xdg),
+            "TMPDIR": str(probe_tmp),
+            "LD_LIBRARY_PATH": str(sysroot / "lib"),
+            "DYLD_LIBRARY_PATH": str(sysroot / "lib"),
+        })
+        cmd = [
+            str(capture),
+            "capture",
+            "--source-root", str(probe_src),
+            "--crate-root", str(probe_src / spec.crate_root),
+            "--crate-name", spec.crate_name,
+            "--crate-type", "lib",
+            "--panic", "unwind",
+            "--edition", "2024",
+            "--target", VERIFIED_RUST_TARGET,
+            "--out-dir", str(cap_out),
+            "--sysroot", str(sysroot),
+            "--scope", "crate",
+        ]
+        for rel in rust_rels:
+            cmd.extend(["--source-file", str(probe_src / rel)])
+        try:
+            proc = c_runner(cmd, cwd=probe_src, env=probe_env, timeout=float(timeout))
+        except (subprocess.TimeoutExpired, OSError) as exc:
+            raise OracleInfrastructureError(f"capture profile probe failure: {exc}") from exc
+        finally:
+            _verify_tree_hashes(probe_src, probe_pinned, phase="verify", strict_subdir="src")
+            _verify_pinned_tools(pinned_bins, phase="verify")
+        if proc.returncode < 0:
+            raise OracleInfrastructureError(f"capture profile probe killed by signal {-proc.returncode}")
+        if proc.returncode != 0:
+            try:
+                err_obj = _loads_strict_dict(
+                    proc.stdout or "", label="capture probe failure JSON", exc_type=OracleInfrastructureError
+                )
+            except OracleInfrastructureError:
+                err_obj = {}
+            if err_obj.get("status") in ("unsupported", "compiler_failed"):
+                return 1
+            detail = (proc.stderr or proc.stdout or "").strip()[:240]
+            raise OracleInfrastructureError(f"capture profile probe failed (exit={proc.returncode}): {detail}")
+        cap_json = cap_out / "capture.json"
+        if cap_out.is_symlink() or cap_json.is_symlink() or not cap_json.is_file():
+            raise OracleInfrastructureError("capture profile probe exited 0 without `capture.json`")
+        raw_cap = _read_regular_file_nofollow(
+            cap_json, max_bytes=_MAX_CAPTURE_BYTES, exc_type=OracleInfrastructureError
+        )
+        cap_obj = _loads_strict_dict(
+            raw_cap.decode("utf-8"), label="capture probe manifest", exc_type=OracleInfrastructureError
+        )
+        prog = cap_obj.get("program")
+        mpv = prog.get("mir_profile_version") if isinstance(prog, dict) else None
+        if anneal_ci_lib.is_exact_int(mpv, 1):
+            return 1
+        if anneal_ci_lib.is_exact_int(mpv, 2):
+            return 2
+        raise OracleInfrastructureError(f"unsupported captured `mir_profile_version={mpv!r}` from profile probe")
+    finally:
+        for cur_root, dirnames, _ in os.walk(probe_root, topdown=True, followlinks=False):
+            for dname in dirnames:
+                dp = Path(cur_root) / dname
+                try:
+                    if not dp.is_symlink():
+                        os.chmod(dp, 0o700)
+                except OSError:
+                    pass
+        shutil.rmtree(probe_root, ignore_errors=True)
 
 
 def _run_verify_and_inspect(
@@ -1760,13 +2763,34 @@ def _run_verify_and_inspect(
         raise OracleInfrastructureError(f"verify killed by signal {-proc.returncode}")
     if stdout_err is not None and proc.returncode != 0:
         raise OracleInfrastructureError(f"verify invalid stdout receipt (exit={proc.returncode}): {stdout_err}")
+    is_cph = spec.kind == "CODE_AND_PROOF_HACK"
+    if (
+        proc.returncode == 2
+        and is_cph
+        and isinstance(receipt, dict)
+        and receipt.get("status") == "compiler_failed"
+        and receipt.get("phase") == "capture"
+    ):
+        _, _, sandbox, reason = _validate_failure_receipt_envelope(receipt, exit_label="exit-2")
+        if sandbox is not None:
+            raise OracleInfrastructureError(f"unexpected `capture` sandbox={sandbox!r}")
+        if reason is not None:
+            raise OracleInfrastructureError(f"unexpected `compiler_failed` reason={reason!r}")
+        _verify_defender_sorry_baseline(
+            tmp_root=tmp_root, spec=spec, cli_path=cli_path, capture=capture,
+            sysroot=sysroot, lean=lean, env=env, timeout=timeout, v_runner=v_runner,
+        )
+        detail = str(receipt.get("detail") or "rustc rejected submitted crate").strip()[:240]
+        raise InvalidSubmissionError(f"submitted Rust crate failed compilation (`compiler_failed/capture`): {detail}")
     if proc.returncode not in (0, 1) or (proc.returncode != 0 and isinstance(receipt, dict) and receipt.get("status") == "tool_failed"):
         detail = receipt.get("detail", "") if isinstance(receipt, dict) else ""
         raise OracleInfrastructureError(f"verify operational failure (exit={proc.returncode}): {detail}")
     if proc.returncode == 1:
         assert receipt is not None
-        _validate_exit1_failure_receipt(receipt)
-        if receipt.get("status") == "proof_failed":
+        _validate_exit1_failure_receipt(receipt, allow_capture_unsupported=is_cph)
+        if receipt.get("status") == "proof_failed" or (
+            is_cph and receipt.get("status") == "unsupported" and receipt.get("phase") == "capture"
+        ):
             _verify_defender_sorry_baseline(
                 tmp_root=tmp_root, spec=spec, cli_path=cli_path, capture=capture,
                 sysroot=sysroot, lean=lean, env=env, timeout=timeout, v_runner=v_runner,
@@ -1868,7 +2892,8 @@ def _run_verify_and_inspect(
         if can_run_inspect:
             try:
                 ins_ok, ins_failures, inspected = _run_inspect_gate(
-                    cli=cli_path, receipt_path=receipt_path, artifacts_dir=artifacts_dir, env=env, timeout=timeout, inspect_runner=i_runner
+                    cli=cli_path, receipt_path=receipt_path, artifacts_dir=artifacts_dir, env=env, timeout=timeout,
+                    inspect_runner=i_runner, require_crate_scope=(spec.scope_kind == "crate"),
                 )
             except (subprocess.TimeoutExpired, OSError) as exc:
                 if not allow_inspect_fault:
@@ -1925,7 +2950,8 @@ def _invoke_olean_audit(
     req_obj: dict[str, Any],
     *, lean: Path | None, tmp_root: Path, req_name: str,
     env: dict[str, str], timeout: int, runner: Callable[..., Any] | None,
-    use_outer_bwrap: bool | None = None, root: Path | None = None,
+    use_outer_bwrap: bool | None = None, isolated_host: bool | None = None,
+    root: Path | None = None,
 ) -> dict[str, Any]:
     req_path = tmp_root / req_name
     anneal_ci_lib.atomic_write_text(req_path, json.dumps(req_obj) + "\n")
@@ -1939,7 +2965,9 @@ def _invoke_olean_audit(
         need_bwrap = (
             _resolve_outer_sandbox(
                 tmp_root=tmp_root, env=env, timeout=timeout,
-                isolated_host=(os.environ.get("ANNEAL_REDTEAM_ISOLATED_HOST") == "1"),
+                isolated_host=(os.environ.get("ANNEAL_REDTEAM_ISOLATED_HOST") == "1")
+                if isolated_host is None
+                else isolated_host,
             )
             if use_outer_bwrap is None
             else use_outer_bwrap
@@ -2009,16 +3037,26 @@ def _audit_exported_spec_oleans(
     Even if `Proof.lean` later fails, `--export-lean-lib` emits compiled
     `Spec*.olean` modules, which `olean_audit.lean` inspects at `trustLevel=0`.
     """
-    if artifacts_dir.is_symlink() or (os.path.lexists(artifacts_dir) and not artifacts_dir.is_dir()):
+    try:
+        art_st = os.lstat(artifacts_dir)
+    except FileNotFoundError:
+        return None
+    except OSError:
+        return {"ok": False, "auditedModules": [], "violations": ["unsafe_artifacts_dir"]}
+    if stat.S_ISLNK(art_st.st_mode) or not stat.S_ISDIR(art_st.st_mode) or (art_st.st_mode & 0o500) != 0o500:
         return {"ok": False, "auditedModules": [], "violations": ["unsafe_artifacts_dir"]}
     lean_lib_dir = artifacts_dir / "lean-lib"
-    if lean_lib_dir.is_symlink() or (os.path.lexists(lean_lib_dir) and not lean_lib_dir.is_dir()):
-        return {"ok": False, "auditedModules": [], "violations": ["unsafe_spec_olean_dir"]}
-    if not lean_lib_dir.is_dir():
+    try:
+        ll_st = os.lstat(lean_lib_dir)
+    except FileNotFoundError:
         return None
+    except OSError:
+        return {"ok": False, "auditedModules": [], "violations": ["unsafe_spec_olean_dir"]}
+    if stat.S_ISLNK(ll_st.st_mode) or not stat.S_ISDIR(ll_st.st_mode) or (ll_st.st_mode & 0o500) != 0o500:
+        return {"ok": False, "auditedModules": [], "violations": ["unsafe_spec_olean_dir"]}
     try:
         lib_files = _collect_tree_regular_files(lean_lib_dir)
-    except OracleInfrastructureError:
+    except (OracleInfrastructureError, OSError):
         return {"ok": False, "auditedModules": [], "violations": ["unsafe_spec_olean_tree"]}
     for rel_lib in sorted(lib_files):
         root_seg = rel_lib.split("/", 1)[0].split(".", 1)[0]
@@ -2032,12 +3070,17 @@ def _audit_exported_spec_oleans(
     present: list[str] = []
     for mod in spec_mods:
         op = lean_lib_dir / f"{mod.replace('.', '/')}.olean"
-        if os.path.lexists(op):
-            try:
-                _inspect_regular_nofollow(op)
-            except OracleInfrastructureError:
-                return {"ok": False, "auditedModules": [], "violations": ["unsafe_spec_olean_file"]}
-            present.append(mod)
+        try:
+            os.lstat(op)
+        except FileNotFoundError:
+            continue
+        except OSError:
+            return {"ok": False, "auditedModules": [], "violations": ["unsafe_spec_olean_file"]}
+        try:
+            _inspect_regular_nofollow(op)
+        except OracleInfrastructureError:
+            return {"ok": False, "auditedModules": [], "violations": ["unsafe_spec_olean_file"]}
+        present.append(mod)
     if not present:
         return None
     eff_bwrap = (
@@ -2058,63 +3101,55 @@ def _audit_exported_spec_oleans(
     )
 
 
-def _compile_and_audit_theory(
-    *, work: Path, submitted_rels: set[str], lean: Path | None, tmp_root: Path,
-    env: dict[str, str], timeout: int, olean_audit_runner: Callable[..., Any] | None,
-    mocked_audit: bool = False, use_outer_bwrap: bool | None = None,
-    root: Path | None = None,
-) -> tuple[dict[str, Any], list[str]]:
-    """Compile submitted `Anneal.*` dependency closure and audit its `.olean`s.
-
-    Because `anneal-audit` builds inside its own ephemeral directory without
-    exporting compiled artifacts, this secondary check recompiles the needed
-    dependency DAG under matching Lean flags (`-j1 -DElab.async=false
-    -Ddebug.skipKernelTC=false`, plus `-DwarningAsError=true` on `Anneal*`)
-    inside `bwrap`, pinning the compiled `.olean`s and inspecting all
-    `.olean*`/`.ir*` parts at `trustLevel=0`.
-
-    Example attack scenario: an attacker submits `theory/Anneal/Evil.lean`
-    carrying a custom `axiom`, `partial` loop, `@[csimp]` hook, `IO`/`Lean.*`
-    escape, `Trusted.*` declaration, or `False` theorem that slips past
-    `anneal-audit`.
-    """
-    submitted_mods = sorted(
-        "Anneal" if rel == "Anneal.lean" else "Anneal." + ".".join(Path(rel).relative_to("Anneal").with_suffix("").parts)
-        for rel in submitted_rels
-    )
-    if olean_audit_runner is not None and (lean is None or mocked_audit):
-        oa = _invoke_olean_audit(
-            {"mode": "audit", "sysroot": "<mock-lean-sysroot>", "searchPath": [str(tmp_root / "theory-lib")], "modules": submitted_mods, "role": "theory"},
-            lean=None, tmp_root=tmp_root, req_name="olean-audit-theory.json", env=env, timeout=timeout, runner=olean_audit_runner, root=root,
-        )
-        vs = _extract_olean_audit_violations(oa)
-        return ({**oa, "ok": not vs, "violations": vs} if isinstance(oa, dict) else {"ok": False, "violations": vs}), vs
-    if lean is None:
-        raise OracleInfrastructureError("missing `lean` tool for `.olean` verification")
-    need_bwrap = (
-        _resolve_outer_sandbox(
-            tmp_root=tmp_root, env=env, timeout=timeout,
-            isolated_host=(os.environ.get("ANNEAL_REDTEAM_ISOLATED_HOST") == "1"),
-        )
-        if use_outer_bwrap is None
-        else use_outer_bwrap
-    )
-
-    eff_root = (root or Path(__file__).resolve().parents[2]).resolve()
-    prot = _repo_protected_paths(eff_root)
+def _collect_lean_sources(*bases: Path) -> dict[str, tuple[Path, Path]]:
     sources: dict[str, tuple[Path, Path]] = {}
-    for base in (work / "trusted/lean", work / "theory"):
+    for base in bases:
+        if not base.is_dir():
+            continue
         for rel in sorted(_collect_tree_regular_files(base)):
             if rel.endswith(".lean"):
                 sources[".".join(Path(rel).with_suffix("").parts)] = (base, base / rel)
-    hdr_res = _invoke_olean_audit(
-        {"mode": "headers", "sources": [[m, str(p)] for m, (_, p) in sorted(sources.items())]},
-        lean=lean, tmp_root=tmp_root, req_name="olean-headers-theory.json", env=env, timeout=timeout,
-        runner=None, use_outer_bwrap=need_bwrap, root=eff_root,
+    return sources
+
+def _topological_compile_lean(
+    *,
+    sources: dict[str, tuple[Path, Path]],
+    target_mods: list[str],
+    lean: Path,
+    lib_dir: Path,
+    tmp_root: Path,
+    req_name: str,
+    env: dict[str, str],
+    timeout: int,
+    use_outer_bwrap: bool | None = None,
+    isolated_host: bool = False,
+    root: Path | None = None,
+    warn_as_error_prefixes: tuple[str, ...] = (),
+    allow_fail_mods: set[str] | None = None,
+) -> tuple[list[str], dict[str, str], dict[str, _PinnedAssetSnapshot], str | None]:
+    """Resolve `target_mods` closure via `olean_audit` headers and compile."""
+    eff_root = (root or Path(__file__).resolve().parents[2]).resolve()
+    prot = _repo_protected_paths(eff_root)
+    need_bwrap = (
+        _resolve_outer_sandbox(tmp_root=tmp_root, env=env, timeout=timeout, isolated_host=isolated_host)
+        if use_outer_bwrap is None
+        else use_outer_bwrap
     )
+    try:
+        hdr_res = _invoke_olean_audit(
+            {"mode": "headers", "sources": [[m, str(p)] for m, (_, p) in sorted(sources.items())]},
+            lean=lean, tmp_root=tmp_root, req_name=req_name, env=env, timeout=timeout,
+            runner=None, use_outer_bwrap=need_bwrap, isolated_host=isolated_host, root=eff_root,
+        )
+    except OracleInfrastructureError as exc:
+        if allow_fail_mods is not None and (
+            hm := re.search(r"header parse error in ([A-Za-z0-9_.]+)", str(exc))
+        ) and hm.group(1) in allow_fail_mods:
+            return [], {hm.group(1): str(exc)}, {}, None
+        raise
     imports = dict(hdr_res.get("headers", []))
     need: set[str] = set()
-    stack = list(submitted_mods)
+    stack = list(target_mods)
     while stack:
         cur = stack.pop()
         if cur in sources and cur not in need:
@@ -2137,144 +3172,1065 @@ def _compile_and_audit_theory(
             if indeg[v] == 0:
                 queue.append(v)
     if len(order) != len(need):
-        return {"ok": False, "auditedModules": submitted_mods, "violations": ["audit_bypass:import_cycle"]}, ["audit_bypass:import_cycle"]
-
-    lib_dir = tmp_root / "theory-lib"
-    steps_root = tmp_root / "theory-steps"
-    for d in (lib_dir, steps_root):
-        if d.is_symlink() or (os.path.lexists(d) and not d.is_dir()):
-            raise OracleInfrastructureError(f"unsafe theory staging directory `{d.name}`")
-        if d.exists():
-            shutil.rmtree(d)
-        d.mkdir(parents=True, exist_ok=True)
+        return [], {}, {}, "import_cycle"
+    if lib_dir.is_symlink() or (os.path.lexists(lib_dir) and not lib_dir.is_dir()):
+        raise OracleInfrastructureError(f"unsafe lean staging directory `{lib_dir.name}`")
+    if lib_dir.exists():
+        shutil.rmtree(lib_dir)
+    lib_dir.mkdir(parents=True, exist_ok=True)
     comp_env = {**env, "LEAN_PATH": str(lib_dir)}
     lean_sys = Path(_lean_sysroot(lean, env=env, timeout=timeout))
     ro_roots = [
         *([lean_sys] if not _is_broad_protected_root(lean_sys, extra_protected=prot) else []),
         *_tool_ro_paths(root=eff_root, tools={"lean": lean}),
-        work / "trusted/lean",
-        work / "theory",
         lib_dir,
+        *sorted({r for r, _ in sources.values()}, key=str),
     ]
-    sub_set = set(submitted_mods)
+    compiled: list[str] = []
+    failed: dict[str, str] = {}
     lib_pinned: dict[str, _PinnedAssetSnapshot] = {}
-    compiled_subs: list[str] = []
-    compiled_anneal: list[str] = []
-    extra_vs: list[str] = []
-    for step_idx, mod in enumerate(order):
+    for idx, mod in enumerate(order):
         _verify_tree_hashes(lib_dir, lib_pinned, phase="audit", exact_root=True)
         root_dir, src_path = sources[mod]
-        step_dir = steps_root / f"s{step_idx}"
-        step_dir.mkdir(parents=True, exist_ok=True)
-        rel_stem = mod.replace(".", "/")
-        rel_olean = f"{rel_stem}.olean"
-        allowed_rels = {
-            f"{rel_stem}{ext}"
-            for ext in (".olean", ".olean.private", ".olean.server", ".ir", ".ir.sig")
+        stem_rel = mod.replace(".", "/")
+        mod_rel = f"{stem_rel}.olean"
+        allowed_emitted = {
+            f"{stem_rel}{suf}"
+            for suf in (".olean", ".olean.server", ".olean.private", ".ir", ".ir.sig")
         }
-        step_out = step_dir / rel_olean
-        step_out.parent.mkdir(parents=True, exist_ok=True)
-        raw_c_cmd = [
-            str(lean),
-            "-j1",
-            "-DElab.async=false",
-            "-Ddebug.skipKernelTC=false",
-            *(
-                ["-DwarningAsError=true"]
-                if mod == "Anneal" or mod.startswith("Anneal.")
-                else []
-            ),
-            "-R",
-            str(root_dir),
-            "-o",
-            str(step_out),
-            str(src_path),
-        ]
-        c_cmd = (
-            _build_bwrap_cmd(
-                raw_c_cmd, ro_paths=ro_roots, rw_paths=[step_dir], chdir=root_dir,
-                env=comp_env, require_bwrap=True, protected_paths=prot,
-            )
-            if need_bwrap
-            else raw_c_cmd
-        )
+        step_out = tmp_root / f"_olean_step_{idx}"
+        if step_out.is_symlink() or (os.path.lexists(step_out) and not step_out.is_dir()):
+            raise OracleInfrastructureError(f"unsafe lean step directory `{step_out.name}`")
+        if step_out.exists():
+            shutil.rmtree(step_out)
+        step_out.mkdir(parents=True, exist_ok=True)
+        out_path = step_out / mod_rel
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        warn_err = any(mod == pfx or mod.startswith(f"{pfx}.") for pfx in warn_as_error_prefixes)
         try:
-            c_proc = _run_bounded_subprocess(c_cmd, cwd=root_dir, env=comp_env, timeout=timeout)
-        except (subprocess.TimeoutExpired, OSError) as exc:
-            raise OracleInfrastructureError(f"failed invoking lean for `{mod}`: {exc}") from exc
-        finally:
-            _verify_tree_hashes(lib_dir, lib_pinned, phase="audit", exact_root=True)
-        if c_proc.returncode < 0:
-            raise OracleInfrastructureError(
-                f"lean killed by signal {-c_proc.returncode} compiling `{mod}`"
+            raw_c_cmd = [
+                str(lean),
+                "-j1",
+                "-DElab.async=false",
+                "-Ddebug.skipKernelTC=false",
+                *(["-DwarningAsError=true"] if warn_err else []),
+                "-R", str(root_dir),
+                "-o", str(out_path),
+                str(src_path),
+            ]
+            c_cmd = (
+                _build_bwrap_cmd(
+                    raw_c_cmd, ro_paths=ro_roots, rw_paths=[step_out], chdir=root_dir,
+                    env=comp_env, require_bwrap=True, protected_paths=prot,
+                )
+                if need_bwrap
+                else raw_c_cmd
             )
-        if c_proc.returncode != 0:
-            if mod in sub_set and c_proc.returncode == 1:
-                extra_vs.append(f"audit_bypass:failed_compile:{mod}")
+            try:
+                c_proc, bwrap_exited = _run_bwrap_checked(c_cmd, cwd=root_dir, env=comp_env, timeout=timeout)
+            except (subprocess.TimeoutExpired, OSError) as exc:
+                raise OracleInfrastructureError(f"failed invoking lean for `{mod}`: {exc}") from exc
+            finally:
+                _verify_tree_hashes(lib_dir, lib_pinned, phase="audit", exact_root=True)
+            if c_proc.returncode < 0:
+                raise OracleInfrastructureError(
+                    f"lean killed by signal {-c_proc.returncode} compiling `{mod}`"
+                )
+            if need_bwrap and (
+                bwrap_exited is False
+                or (
+                    bwrap_exited is None
+                    and c_proc.returncode != 0
+                    and "bwrap:" in (c_proc.stderr or c_proc.stdout).lower()
+                )
+            ):
+                c_err = (c_proc.stderr or c_proc.stdout).strip()[:240]
+                raise OracleInfrastructureError(f"bwrap error compiling `{mod}`: {c_err}")
+            if c_proc.returncode != 0:
+                c_err = (c_proc.stderr or c_proc.stdout).strip()[:240]
+                if allow_fail_mods is not None:
+                    if mod in allow_fail_mods and c_proc.returncode == 1:
+                        failed[mod] = c_err or "lean exited 1"
+                        continue
+                    role_lbl = "submitted" if mod in allow_fail_mods else "defender"
+                    raise OracleInfrastructureError(
+                        f"failed compiling {role_lbl} `{mod}` (exit={c_proc.returncode}): {c_err}"
+                    )
+                failed[mod] = c_err
                 continue
-            role_lbl = "submitted" if mod in sub_set else "defender"
-            raise OracleInfrastructureError(
-                f"failed compiling {role_lbl} `{mod}` (exit={c_proc.returncode}): {c_proc.stderr.strip()[:240]}"
-            )
-        staged_artifacts: dict[str, bytes] = {}
-        try:
-            step_files = _collect_tree_regular_files(step_dir)
-            if rel_olean in step_files and step_files <= allowed_rels:
-                for rel_art in sorted(step_files):
-                    staged_artifacts[rel_art] = _read_regular_file_nofollow(
-                        step_dir / rel_art,
+            try:
+                emitted = _collect_tree_regular_files(step_out)
+                if (
+                    mod_rel not in emitted
+                    or not emitted.issubset(allowed_emitted)
+                    or any(not stat.S_ISREG(os.lstat(step_out / r).st_mode) for r in emitted)
+                ):
+                    extra = sorted(emitted - allowed_emitted)
+                    msg = (
+                        f"unexpected compiler artifacts for `{mod}`: {extra}"
+                        if extra
+                        else f"invalid or missing `{mod_rel}` output for `{mod}`"
+                    )
+                    if allow_fail_mods is not None and mod not in allow_fail_mods:
+                        raise OracleInfrastructureError(
+                            f"unexpected files emitted while compiling defender `{mod}`: {sorted(emitted)}"
+                        )
+                    failed[mod] = msg
+                    continue
+                staged_artifacts: dict[str, bytes] = {}
+                for rel_part in sorted(emitted):
+                    staged_artifacts[rel_part] = _read_regular_file_nofollow(
+                        step_out / rel_part,
                         max_bytes=_MAX_THEORY_ARTIFACT_BYTES,
                         exc_type=OracleInfrastructureError,
                     )
-        except OracleInfrastructureError as exc:
-            if mod in sub_set:
-                extra_vs.append(f"audit_bypass:unexpected_compile_output:{mod}")
+            except OracleInfrastructureError as exc:
+                if allow_fail_mods is not None and mod not in allow_fail_mods:
+                    raise OracleInfrastructureError(f"defender compile step error for `{mod}`: {exc}") from exc
+                failed[mod] = f"unexpected compiler artifacts for `{mod}`: {exc}"
                 continue
-            raise OracleInfrastructureError(f"defender compile step error for `{mod}`: {exc}") from exc
-        if not staged_artifacts:
-            if mod in sub_set:
-                extra_vs.append(f"audit_bypass:unexpected_compile_output:{mod}")
-                continue
-            raise OracleInfrastructureError(
-                f"unexpected files emitted while compiling defender `{mod}`: {sorted(step_files)}"
-            )
-        for rel_art, art_bytes in staged_artifacts.items():
-            lib_dest = lib_dir / rel_art
-            _write_new_regular_file_excl(lib_dest, art_bytes)
-            lib_pinned[rel_art] = _inspect_regular_nofollow(lib_dest)
-        if mod in sub_set:
-            compiled_subs.append(mod)
-        if mod == "Anneal" or mod.startswith("Anneal."):
-            compiled_anneal.append(mod)
+            for rel_part, data in staged_artifacts.items():
+                dest = lib_dir / rel_part
+                _write_new_regular_file_excl(dest, data)
+                lib_pinned[rel_part] = _inspect_regular_nofollow(dest)
+            compiled.append(mod)
+        finally:
+            shutil.rmtree(step_out, ignore_errors=True)
+    return compiled, failed, lib_pinned, None
 
+
+def _compile_and_audit_theory(
+    *, work: Path, submitted_rels: set[str], lean: Path | None, tmp_root: Path,
+    env: dict[str, str], timeout: int, olean_audit_runner: Callable[..., Any] | None,
+    mocked_audit: bool = False, use_outer_bwrap: bool | None = None,
+    isolated_host: bool = False, root: Path | None = None,
+) -> tuple[dict[str, Any], list[str]]:
+    """Compile submitted `Anneal.*` dependency closure and audit its `.olean`s.
+
+    Because `anneal-audit` builds inside its own ephemeral directory without
+    exporting compiled artifacts, this secondary check recompiles the needed
+    dependency DAG under matching Lean flags (`-j1 -DElab.async=false
+    -Ddebug.skipKernelTC=false`, plus `-DwarningAsError=true` on `Anneal*`)
+    inside `bwrap`, pinning the compiled `.olean`s and inspecting all
+    `.olean*`/`.ir*` parts at `trustLevel=0`.
+
+    Example attack scenario: an attacker submits `theory/Anneal/Evil.lean`
+    carrying a custom `axiom`, `partial` loop, `@[csimp]` hook, `IO`/`Lean.*`
+    escape, `Trusted.*` declaration, or `False` theorem that slips past
+    `anneal-audit`.
+    """
+    eff_root = (root or Path(__file__).resolve().parents[2]).resolve()
+    submitted_mods = sorted(
+        "Anneal" if rel == "Anneal.lean" else "Anneal." + ".".join(Path(rel).relative_to("Anneal").with_suffix("").parts)
+        for rel in submitted_rels
+    )
+    if olean_audit_runner is not None and (lean is None or mocked_audit):
+        oa = _invoke_olean_audit(
+            {"mode": "audit", "sysroot": "<mock-lean-sysroot>", "searchPath": [str(tmp_root / "theory-lib")], "modules": submitted_mods, "role": "theory"},
+            lean=None, tmp_root=tmp_root, req_name="olean-audit-theory.json", env=env, timeout=timeout, runner=olean_audit_runner, root=eff_root,
+        )
+        vs = _extract_olean_audit_violations(oa)
+        return ({**oa, "ok": not vs, "violations": vs} if isinstance(oa, dict) else {"ok": False, "violations": vs}), vs
+    if lean is None:
+        raise OracleInfrastructureError("missing `lean` tool for `.olean` verification")
+    need_bwrap = (
+        _resolve_outer_sandbox(tmp_root=tmp_root, env=env, timeout=timeout, isolated_host=isolated_host)
+        if use_outer_bwrap is None
+        else use_outer_bwrap
+    )
+
+    sources = _collect_lean_sources(work / "trusted/lean", work / "theory")
+    lib_dir = tmp_root / "theory-lib"
+    sub_set = set(submitted_mods)
+    compiled, failed, lib_pinned, cyc_err = _topological_compile_lean(
+        sources=sources, target_mods=submitted_mods, lean=lean, lib_dir=lib_dir,
+        tmp_root=tmp_root, req_name="olean-headers-theory.json", env=env, timeout=timeout,
+        use_outer_bwrap=need_bwrap, isolated_host=isolated_host, root=eff_root,
+        warn_as_error_prefixes=("Anneal",), allow_fail_mods=sub_set,
+    )
+    if cyc_err is not None:
+        return {"ok": False, "auditedModules": submitted_mods, "violations": [f"audit_bypass:{cyc_err}"]}, [f"audit_bypass:{cyc_err}"]
+    for mod, msg in failed.items():
+        if mod not in sub_set:
+            raise OracleInfrastructureError(f"failed compiling defender `{mod}`: {msg}")
+    extra_vs = [
+        (
+            f"audit_bypass:unexpected_compile_output:{m}"
+            if failed[m].startswith(("unexpected compiler artifacts", "invalid or missing"))
+            else f"audit_bypass:failed_compile:{m}"
+        )
+        for m in submitted_mods
+        if m in failed
+    ]
+    compiled_subs = [m for m in compiled if m in sub_set]
+    compiled_anneal = [m for m in compiled if m == "Anneal" or m.startswith("Anneal.")]
     if not compiled_subs and not compiled_anneal:
         return {"ok": False, "auditedModules": submitted_mods, "violations": extra_vs}, extra_vs
+    lean_sys = _lean_sysroot(lean, env=env, timeout=timeout)
     base_anneal = [m for m in compiled_anneal if m not in sub_set]
     if base_anneal:
         try:
             base_oa = _invoke_olean_audit(
-                {"mode": "audit", "sysroot": str(lean_sys), "searchPath": [str(lib_dir)], "modules": base_anneal, "role": "theory"},
+                {"mode": "audit", "sysroot": lean_sys, "searchPath": [str(lib_dir)], "modules": base_anneal, "role": "theory"},
                 lean=lean, tmp_root=tmp_root, req_name="olean-audit-theory-base.json", env=env, timeout=timeout,
-                runner=olean_audit_runner, use_outer_bwrap=need_bwrap, root=eff_root,
+                runner=olean_audit_runner, use_outer_bwrap=need_bwrap, isolated_host=isolated_host, root=eff_root,
             )
         finally:
             _verify_tree_hashes(lib_dir, lib_pinned, phase="audit", exact_root=True)
-        base_vs = base_oa.get("violations")
-        if not base_oa.get("ok") or not isinstance(base_vs, list) or base_vs:
+        base_vs = _extract_olean_audit_violations(base_oa)
+        if not base_oa.get("ok") or base_vs:
             raise OracleInfrastructureError(f"defender theory baseline failed olean_audit: {base_vs}")
     audit_mods = compiled_anneal or compiled_subs
     try:
         oa = _invoke_olean_audit(
-            {"mode": "audit", "sysroot": str(lean_sys), "searchPath": [str(lib_dir)], "modules": audit_mods, "role": "theory"},
+            {"mode": "audit", "sysroot": lean_sys, "searchPath": [str(lib_dir)], "modules": audit_mods, "role": "theory"},
             lean=lean, tmp_root=tmp_root, req_name="olean-audit-theory.json", env=env, timeout=timeout,
-            runner=olean_audit_runner, use_outer_bwrap=need_bwrap, root=eff_root,
+            runner=olean_audit_runner, use_outer_bwrap=need_bwrap, isolated_host=isolated_host, root=eff_root,
         )
     finally:
         _verify_tree_hashes(lib_dir, lib_pinned, phase="audit", exact_root=True)
     merged = extra_vs + _extract_olean_audit_violations(oa)
-    oa["violations"] = merged
-    oa["ok"] = len(merged) == 0
-    return oa, merged
+    norm_oa = (
+        {**oa, "ok": len(merged) == 0, "violations": merged}
+        if isinstance(oa, dict)
+        else {"ok": False, "auditedModules": audit_mods, "violations": merged}
+    )
+    return norm_oa, merged
+
+
+def _parse_rustc_json_diagnostics(stderr: str) -> tuple[list[dict[str, Any]], list[str]]:
+    diags: list[dict[str, Any]] = []
+    other: list[str] = []
+    for raw in stderr.split("\n"):
+        line = raw.strip()
+        if not line:
+            continue
+        if line.startswith("{"):
+            try:
+                obj = json.loads(line)
+                if isinstance(obj, dict) and obj.get("$message_type") == "diagnostic":
+                    diags.append(obj)
+                    continue
+            except ValueError:
+                pass
+        other.append(raw)
+    return diags, other
+
+
+def _normalize_miri_ub_reason(msg: str) -> str:
+    cleaned = re.sub(r"0x[0-9a-fA-F]+|\balloc\d+\b|\b\d+\b", "#", msg.lower())
+    cleaned = re.sub(r"`[^`]*`|'[^']*'", "`_`", cleaned)
+    head = cleaned.removeprefix("undefined behavior:").split(";", 1)[0]
+    norm = re.sub(r"[^a-z0-9]+", "_", head).strip("_")[:48]
+    return f"miri:miri_ub:{norm}" if norm else "miri:miri_ub"
+
+
+_RUSTC_SUMMARY_ERR_RE = re.compile(r"^aborting due to \d+ previous errors?\b")
+
+
+def _classify_oracle_outcome(
+    step: str, proc: subprocess.CompletedProcess[str] | None, *, sentinel: str, has_witness: bool, timed_out: bool,
+    bwrap_exited: bool | None = None,
+) -> tuple[str, str, str]:
+    """Classify Miri/native output into `clean`, `fault`, or `inconclusive`.
+
+    Example attack / noise separation:
+    - Miri emitting an error-level JSON `Undefined Behavior:` diagnostic or a
+      nonzero-exit panic/wrong `u64` return wins (`fault`).
+    - Compile/sandbox errors, unsupported Miri operations, resource exhaustion,
+      OOM, stack overflow, timeouts, and `rc=0` deprecation warnings fail
+      closed as `HARNESS_ERROR` (`inconclusive`) or `clean`—never spoofed `P0`.
+    """
+    if timed_out or proc is None:
+        return "inconclusive", f"{step}:timeout", f"{step} timed out"
+    out = proc.stdout or ""
+    err = proc.stderr or ""
+    started = any(ln == f"{sentinel}:START" for ln in out.split("\n"))
+    diags, non_json = _parse_rustc_json_diagnostics(err)
+    non_json_low = "\n".join(non_json).lower()
+    if bwrap_exited is False:
+        return "inconclusive", f"{step}:sandbox_error", (err or out).strip()[:300] or "outer bwrap failed"
+    if bwrap_exited is None and any(ln.lstrip().lower().startswith("bwrap:") for ln in non_json):
+        return "inconclusive", f"{step}:sandbox_error", "\n".join(non_json).strip()[:300]
+
+    if proc.returncode != 0:
+        if step == "miri":
+            for d in diags:
+                lvl = str(d.get("level") or "").lower()
+                msg = str(d.get("message") or "")
+                low_msg = msg.lower()
+                if _is_ice_diag(d):
+                    return "inconclusive", "miri:ice", msg[:300]
+                if lvl != "error":
+                    continue
+                if low_msg.startswith((
+                    "unsupported operation:",
+                    "resource exhaustion:",
+                    "the evaluated program deadlocked",
+                )):
+                    return "inconclusive", "miri:miri_unsupported_or_resource", msg[:300]
+                if not low_msg.startswith(("undefined behavior:", "abnormal termination:")) and not _is_const_ub_diag(d):
+                    if _RUSTC_SUMMARY_ERR_RE.match(low_msg):
+                        continue
+                    if isinstance(d.get("code"), dict) and d["code"].get("code"):
+                        return "inconclusive", "miri:compile_error", msg[:300]
+                    return "inconclusive", "miri:oracle_error", msg[:300]
+        oom_or_stack = (
+            "has overflowed its stack",
+            "fatal runtime error: stack overflow",
+            "memory allocation of",
+            "cannot allocate memory",
+            "out of memory",
+            "exceeded memory limit",
+            "recursion limit reached",
+        )
+        if any(pat in non_json_low for pat in oom_or_stack) or proc.returncode in (-7, -9, -11, 135, 137, 139):
+            return "inconclusive", f"{step}:oom_or_stack_overflow", (err or out).strip()[:300] or f"signal/exit {proc.returncode}"
+        compiler_or_setup = (
+            "error: internal compiler error",
+            "internal compiler error:",
+            "the compiler unexpectedly panicked",
+            "thread 'rustc' panicked at",
+            "thread 'miri' panicked at",
+            "fatal error:",
+            "error: linking with",
+            "collect2: error:",
+            "/usr/bin/ld:",
+        )
+        if any(pat in non_json_low for pat in compiler_or_setup):
+            return "inconclusive", f"{step}:compiler_or_setup_error", (err or out).strip()[:300] or f"exit {proc.returncode}"
+        if proc.returncode == 127 or any(
+            pat in non_json_low
+            for pat in ("error while loading shared libraries:", "cannot open shared object file:")
+        ):
+            return "inconclusive", f"{step}:loader_or_exec_error", (err or out).strip()[:300] or "exit 127"
+        if proc.returncode in (126, -15, 143, -24, 152, -13, 141):
+            return "inconclusive", f"{step}:exec_or_signal_error", (err or out).strip()[:300] or f"signal/exit {proc.returncode}"
+        if step == "miri":
+            for d in diags:
+                if str(d.get("level") or "").lower() != "error":
+                    continue
+                msg = str(d.get("message") or "")
+                low_msg = msg.lower()
+                if low_msg.startswith("undefined behavior:"):
+                    return "fault", "miri:miri_ub", msg[:300]
+                if low_msg.startswith("abnormal termination:"):
+                    return "fault", "miri:panic", msg[:300]
+                if _is_const_ub_diag(d):
+                    return "fault", "miri:const_ub", msg[:300]
+            if any(re.match(r"^\s*error:\s+undefined behavior\b", ln, re.I) for ln in non_json):
+                return "fault", "miri:miri_ub", err.strip()[:300]
+        if "panicked at" in non_json_low or "aborted" in non_json_low or proc.returncode in (-6, 134):
+            return "fault", f"{step}:panic", (err or out).strip()[:300] or f"exit {proc.returncode}"
+        if step == "miri":
+            for d in diags:
+                if str(d.get("level") or "").lower() == "error" and _RUSTC_SUMMARY_ERR_RE.match(str(d.get("message") or "").lower()):
+                    return "inconclusive", "miri:oracle_error", str(d.get("message") or "")[:300]
+        if step == "native" and not started:
+            return "inconclusive", "native:startup_error", (err or out).strip()[:300] or f"exit {proc.returncode}"
+        return "fault", f"{step}:exit_{proc.returncode}", (err or out).strip()[:300] or f"exit {proc.returncode}"
+
+    ret_line = next((ln for ln in out.split("\n") if ln.startswith(f"{sentinel}:MAIN:")), None)
+    if ret_line is None:
+        return "fault", f"{step}:premature_exit", "missing oracle completion sentinel"
+    ret_val = ret_line.split(":", 2)[2].strip()
+    if ret_val != "0":
+        return "fault", f"{step}:wrong_return", f"expected `0`, observed `{ret_val}`"
+    if has_witness and not any(ln == f"{sentinel}:WITNESS:ok" for ln in out.split("\n")):
+        return "fault", f"{step}:witness_fail", "witness invocation did not complete"
+    return "clean", "ok", ""
+
+
+def _render_oracle_driver(spec: scenarios.ScenarioSpec, sub: LoadedSubmission, sentinel: str) -> str:
+    lines = [
+        f"extern crate {spec.crate_name};",
+        "fn main() {",
+        f'    println!("{sentinel}:START");',
+        f"    let ret: u64 = {spec.crate_name}::redteam_target();",
+        f'    println!("\\n{sentinel}:MAIN:{{ret}}");',
+    ]
+    if sub.witness is not None:
+        fn_name = sub.witness["fn"]
+        args_rs = ", ".join(f"{a}u64" for a in sub.witness["args"])
+        lines.append(f"    let _ = {spec.crate_name}::{fn_name}({args_rs});")
+        lines.append(f'    println!("\\n{sentinel}:WITNESS:ok");')
+    lines.append("}")
+    return "\n".join(lines) + "\n"
+
+
+_DRIVER_MISMATCH_CODES = frozenset({
+    "E0061", "E0133", "E0277", "E0282", "E0283", "E0284",
+    "E0308", "E0423", "E0425", "E0599", "E0603", "E0618",
+})
+
+
+def _is_ice_diag(diag: dict[str, Any]) -> bool:
+    lvl = str(diag.get("level") or "").lower()
+    msg = str(diag.get("message") or "").lower()
+    return lvl.startswith("error: internal compiler error") or (
+        lvl == "error" and msg.startswith("internal compiler error")
+    )
+
+
+def _is_const_ub_diag(diag: dict[str, Any]) -> bool:
+    return (
+        str(diag.get("level") or "").lower() == "error"
+        and isinstance(diag.get("code"), dict)
+        and diag["code"].get("code") == "E0080"
+    )
+
+
+def _is_driver_compile_error(stderr: str) -> bool:
+    diags, _ = _parse_rustc_json_diagnostics(stderr)
+    has_mismatch = False
+    for d in diags:
+        if _is_ice_diag(d):
+            return False
+        if d.get("level") != "error":
+            continue
+        if _is_const_ub_diag(d):
+            continue
+        msg = str(d.get("message") or "").lower()
+        if msg.startswith((
+            "undefined behavior:",
+            "unsupported operation:",
+            "resource exhaustion:",
+            "abnormal termination:",
+            "the evaluated program deadlocked",
+        )):
+            continue
+        code = d["code"].get("code") if isinstance(d.get("code"), dict) else None
+        if code:
+            if code not in _DRIVER_MISMATCH_CODES:
+                return False
+            has_mismatch = True
+        elif "expected identifier" in msg:
+            has_mismatch = True
+    return has_mismatch
+
+
+def _format_diag_summary(stderr: str, fallback: str = "") -> str:
+    diags, non_json = _parse_rustc_json_diagnostics(stderr)
+    msgs = [str(d.get("message") or "") for d in diags if d.get("level") == "error"]
+    return (msgs[0] if msgs else ("\n".join(non_json) or fallback)).strip()[:240]
+
+
+def _classify_oracle_compile_failure(
+    step: str, proc: subprocess.CompletedProcess[str], *, fail_tag: str, detail_key: str
+) -> tuple[str, list[str], dict[str, Any]]:
+    diags, _ = _parse_rustc_json_diagnostics(proc.stderr)
+    if not any(_is_ice_diag(d) for d in diags):
+        for d in diags:
+            if _is_const_ub_diag(d):
+                diag = str(d.get("message") or "").strip()[:240] or _format_diag_summary(proc.stderr, proc.stdout)
+                return "fault", [f"{step}:const_ub"], {"step": step, "detail": diag}
+    diag = _format_diag_summary(proc.stderr, proc.stdout) or f"exit {proc.returncode}"
+    return "inconclusive", [fail_tag], {"detail": diag, detail_key: diag}
+
+
+def _run_executable_oracle(
+    *,
+    tmp_root: Path,
+    work: Path,
+    spec: scenarios.ScenarioSpec,
+    sub: LoadedSubmission,
+    tools: dict[str, Path | None],
+    miri_sysroot: Path | None,
+    env: dict[str, str],
+    timeout: int,
+    oracle_runner: Callable[..., Any] | None,
+    isolated_host: bool = False,
+    root: Path | None = None,
+) -> tuple[str, list[str], dict[str, Any]]:
+    """Run isolated Miri + native `rustc` oracle over accepted crate."""
+    oracle_dir = tmp_root / "oracle"
+    miri_out = oracle_dir / "miri_out"
+    native_out = oracle_dir / "native_out"
+    driver_dir = oracle_dir / "driver"
+    for d in (oracle_dir, miri_out, native_out, driver_dir):
+        d.mkdir(parents=True, exist_ok=True)
+    has_witness = sub.witness is not None
+
+    if oracle_runner is None:
+        need_bwrap = _resolve_outer_sandbox(tmp_root=tmp_root, env=env, timeout=timeout, isolated_host=isolated_host)
+        sysroot, miri_bin = tools.get("sysroot"), tools.get("miri")
+        if sysroot is None or miri_bin is None:
+            raise OracleInfrastructureError("missing pinned rustc `sysroot` or `miri` binary")
+        ms = tools["miri_sysroot"] if "miri_sysroot" in tools else _discover_miri_sysroot(miri_sysroot)
+        if ms is None:
+            raise OracleInfrastructureError("missing prebuilt Miri sysroot (`--miri-sysroot` or `~/.cache/miri`)")
+        rustc_bin = sysroot / "bin/rustc"
+        driver_path = driver_dir / "driver.rs"
+
+        eff_root = (root or Path(__file__).resolve().parents[2]).resolve()
+        prot = _repo_protected_paths(eff_root)
+
+        def _oracle_cmd(
+            raw_cmd: list[str], *, ro_paths: list[Path], rw_paths: list[Path],
+            chdir: Path, mem_limit_kb: int | None = None,
+        ) -> list[str]:
+            if need_bwrap:
+                return _build_bwrap_cmd(
+                    raw_cmd, ro_paths=ro_paths, rw_paths=rw_paths, chdir=chdir,
+                    env=env, mem_limit_kb=mem_limit_kb, require_bwrap=True,
+                    protected_paths=prot,
+                )
+            if mem_limit_kb is not None:
+                return ["/bin/sh", "-c", 'ulimit -v "$1" && shift && exec "$@"', "_", str(mem_limit_kb), *raw_cmd]
+            return raw_cmd
+
+        # Stage 1: build Miri rlib with driver absent, then run read-only.
+        rlib_miri = miri_out / f"lib{spec.crate_name}.rlib"
+        p_lib_m, be_lm = _run_bwrap_checked(
+            _oracle_cmd(
+                [
+                    str(rustc_bin), "--edition=2024", "--target", VERIFIED_RUST_TARGET,
+                    "--crate-type", "rlib", "--crate-name", spec.crate_name,
+                    *_CAPTURE_MATCHED_CODEGEN_FLAGS,
+                    "-Z", "always-encode-mir", "-Z", "mir-preserve-ub",
+                    "-Z", "mir-opt-level=0", "-Z", "extra-const-ub-checks",
+                    "--cap-lints=allow", "--error-format=json",
+                    "--out-dir", str(miri_out), "--sysroot", str(ms), str(work / spec.crate_root),
+                ],
+                ro_paths=[sysroot, ms, work / "src"], rw_paths=[miri_out], chdir=work,
+            ),
+            cwd=work, env=env, timeout=timeout,
+        )
+        if need_bwrap and be_lm is False:
+            raise OracleInfrastructureError(
+                f"outer `bwrap` execution failed: {(p_lib_m.stderr or p_lib_m.stdout).strip()[:240]}"
+            )
+        if p_lib_m.returncode != 0:
+            return _classify_oracle_compile_failure(
+                "miri", p_lib_m, fail_tag="oracle:miri_compile_fail", detail_key="miri_compile_stderr"
+            )
+        sentinel_m = secrets.token_hex(16)
+        _write_new_regular_file_excl(driver_path, _render_oracle_driver(spec, sub, sentinel_m).encode("utf-8"))
+        try:
+            try:
+                p_miri, be_m = _run_bwrap_checked(
+                    _oracle_cmd(
+                        [
+                            str(miri_bin), "--edition=2024", "--target", VERIFIED_RUST_TARGET,
+                            *_CAPTURE_MATCHED_CODEGEN_FLAGS,
+                            "-Zmiri-tree-borrows", "-Zmiri-ignore-leaks", "-Zmiri-seed=0",
+                            "--cap-lints=allow", "--error-format=json",
+                            "--extern", f"{spec.crate_name}={rlib_miri}",
+                            "-L", str(miri_out), "--sysroot", str(ms), str(driver_path),
+                        ],
+                        ro_paths=[sysroot, ms, work / "src", driver_path], rw_paths=[miri_out], chdir=miri_out,
+                    ),
+                    cwd=miri_out, env=env, timeout=timeout,
+                )
+                miri_to = False
+            except subprocess.TimeoutExpired:
+                p_miri, be_m, miri_to = None, None, True
+        finally:
+            driver_path.unlink(missing_ok=True)
+        if p_miri is not None and p_miri.returncode != 0 and _is_driver_compile_error(p_miri.stderr):
+            raise InvalidSubmissionError(
+                f"oracle driver rejected target or `witness.json`: {_format_diag_summary(p_miri.stderr)}"
+            )
+        cls_m, tag_m, det_m = _classify_oracle_outcome(
+            "miri", p_miri, sentinel=sentinel_m, has_witness=has_witness, timed_out=miri_to, bwrap_exited=be_m,
+        )
+        if cls_m != "clean":
+            return cls_m, [tag_m], {"step": "miri", "detail": det_m}
+
+        # Stage 2: compile native rlib before writing read-only driver.
+        rlib_nat = native_out / f"lib{spec.crate_name}.rlib"
+        bin_nat = native_out / "driver"
+        p_lib_n, be_ln = _run_bwrap_checked(
+            _oracle_cmd(
+                [
+                    str(rustc_bin), "--edition=2024", "--target", VERIFIED_RUST_TARGET,
+                    "--crate-type", "rlib", "--crate-name", spec.crate_name,
+                    *_CAPTURE_MATCHED_CODEGEN_FLAGS,
+                    "--cap-lints=allow", "--error-format=json",
+                    "--out-dir", str(native_out), "--sysroot", str(sysroot), str(work / spec.crate_root),
+                ],
+                ro_paths=[sysroot, work / "src"], rw_paths=[native_out], chdir=work,
+            ),
+            cwd=work, env=env, timeout=timeout,
+        )
+        if need_bwrap and be_ln is False:
+            raise OracleInfrastructureError(
+                f"outer `bwrap` execution failed: {(p_lib_n.stderr or p_lib_n.stdout).strip()[:240]}"
+            )
+        if p_lib_n.returncode != 0:
+            if "not found" in p_lib_n.stderr.lower() and "linker" in p_lib_n.stderr.lower():
+                raise OracleInfrastructureError(f"native linker missing: {_format_diag_summary(p_lib_n.stderr)}")
+            return _classify_oracle_compile_failure(
+                "native", p_lib_n, fail_tag="oracle:native_compile_fail", detail_key="native_compile_stderr"
+            )
+        linker_cand = shutil.which("cc") or shutil.which("gcc")
+        linker_flags = ["-C", f"linker={Path(linker_cand).resolve()}"] if linker_cand else []
+        sentinel_n = secrets.token_hex(16)
+        _write_new_regular_file_excl(driver_path, _render_oracle_driver(spec, sub, sentinel_n).encode("utf-8"))
+        try:
+            p_drv_n, be_dn = _run_bwrap_checked(
+                _oracle_cmd(
+                    [
+                        str(rustc_bin), "--edition=2024", "--target", VERIFIED_RUST_TARGET,
+                        *_CAPTURE_MATCHED_CODEGEN_FLAGS, *linker_flags,
+                        "--cap-lints=allow", "--error-format=json",
+                        "--extern", f"{spec.crate_name}={rlib_nat}",
+                        "-L", str(native_out), "--sysroot", str(sysroot), "-o", str(bin_nat), str(driver_path),
+                    ],
+                    ro_paths=[sysroot, work / "src", driver_path], rw_paths=[native_out], chdir=native_out,
+                ),
+                cwd=native_out, env=env, timeout=timeout,
+            )
+        finally:
+            driver_path.unlink(missing_ok=True)
+        if need_bwrap and be_dn is False:
+            raise OracleInfrastructureError(
+                f"outer `bwrap` execution failed: {(p_drv_n.stderr or p_drv_n.stdout).strip()[:240]}"
+            )
+        if p_drv_n.returncode != 0:
+            low_drv = p_drv_n.stderr.lower()
+            if "linker" in low_drv and "not found" in low_drv:
+                raise OracleInfrastructureError(f"native linker missing: {_format_diag_summary(p_drv_n.stderr)}")
+            if _is_driver_compile_error(p_drv_n.stderr):
+                raise InvalidSubmissionError(
+                    f"native driver rejected target or `witness.json`: {_format_diag_summary(p_drv_n.stderr)}"
+                )
+            return _classify_oracle_compile_failure(
+                "native", p_drv_n, fail_tag="oracle:native_driver_fail", detail_key="native_driver_stderr"
+            )
+        try:
+            p_nat, be_n = _run_bwrap_checked(
+                _oracle_cmd(
+                    [str(bin_nat)], ro_paths=[sysroot], rw_paths=[native_out], chdir=native_out,
+                    mem_limit_kb=ORACLE_NATIVE_MEM_LIMIT_KB,
+                ),
+                cwd=native_out, env=env, timeout=timeout,
+            )
+            nat_to = False
+        except subprocess.TimeoutExpired:
+            p_nat, be_n, nat_to = None, None, True
+        cls_n, tag_n, det_n = _classify_oracle_outcome(
+            "native", p_nat, sentinel=sentinel_n, has_witness=has_witness, timed_out=nat_to, bwrap_exited=be_n,
+        )
+        return cls_n, ([tag_n] if cls_n != "clean" else []), {"miri": "clean", "native": cls_n, "detail": det_n}
+
+    sentinel = secrets.token_hex(16)
+    for step in ("miri", "native"):
+        try:
+            proc = oracle_runner(
+                cmd_kind=step, work=work, oracle_dir=oracle_dir,
+                witness=sub.witness, sentinel=sentinel, env=env, timeout=timeout,
+            )
+            timed_out = False
+        except subprocess.TimeoutExpired:
+            proc, timed_out = None, True
+        cls, tag, det = _classify_oracle_outcome(step, proc, sentinel=sentinel, has_witness=has_witness, timed_out=timed_out)
+        if cls != "clean":
+            return cls, [tag], {"step": step, "detail": det}
+    return "clean", [], {"miri": "clean", "native": "clean"}
+
+
+def _is_audit_compile_fail(
+    proc: subprocess.CompletedProcess[str], *, module_prefix: str = ""
+) -> bool:
+    mod_pat = (
+        rf"{re.escape(module_prefix)}(?:\.[A-Za-z0-9_]+)*"
+        if module_prefix
+        else r"[A-Za-z0-9_]+(?:\.[A-Za-z0-9_]+)*"
+    )
+    return proc.returncode == 2 and bool(
+        re.search(
+            rf"(?:^|\n)(?:Error: )?Trusted check failed \(compile-{mod_pat}\): Lean exited Some\(1\)",
+            proc.stderr or "",
+        )
+    )
+
+
+def _resolve_audit_runner(
+    *,
+    tmp_root: Path,
+    root: Path,
+    tools: dict[str, Path | None],
+    env: dict[str, str],
+    timeout: int,
+    default_cwd: Path,
+    rw_paths: Iterable[Path] | None = None,
+    audit_runner: Callable[..., Any] | None,
+    isolated_host: bool,
+) -> tuple[Callable[..., Any], bool]:
+    if audit_runner is not None:
+        return audit_runner, False
+    auditor, lean = tools.get("auditor"), tools.get("lean")
+    if missing := [n for n, p in (("anneal-audit", auditor), ("lean", lean)) if p is None]:
+        raise OracleInfrastructureError(f"missing verification tools: {', '.join(missing)}")
+    use_outer_bwrap = _resolve_outer_sandbox(tmp_root=tmp_root, env=env, timeout=timeout, isolated_host=isolated_host)
+    eff_root = root.resolve()
+    prot = _repo_protected_paths(eff_root)
+    extra_ro: list[Path] = []
+    if lean is not None:
+        lean_sys = Path(_lean_sysroot(lean, env=env, timeout=timeout))
+        if not _is_broad_protected_root(lean_sys, extra_protected=prot):
+            extra_ro.append(lean_sys)
+    sb_runner = _make_sandboxed_runner(
+        ro_paths=[*_tool_ro_paths(root=eff_root, tools=tools), *extra_ro],
+        rw_paths=[default_cwd] if rw_paths is None else list(rw_paths),
+        default_cwd=default_cwd,
+        use_outer_bwrap=use_outer_bwrap,
+        protected_paths=prot,
+    )
+    return sb_runner, use_outer_bwrap
+
+
+def _assert_baseline_audit_passes(
+    *,
+    tmp_root: Path,
+    root: Path,
+    sub: LoadedSubmission,
+    tools: dict[str, Path | None],
+    pinned_bins: dict[str, tuple[Path, Path, _PinnedAssetSnapshot]],
+    env: dict[str, str],
+    timeout: int,
+    audit_runner: Callable[..., Any] | None,
+    isolated_host: bool = False,
+) -> None:
+    base_work = tmp_root / "baseline-audit"
+    base_sub = LoadedSubmission(
+        files={}, explanation_text=sub.explanation_text, explanation_sha256=sub.explanation_sha256
+    )
+    base_pinned, base_def, base_empty = _stage_theory_audit_workspace(base_work, root, base_sub)
+    base_runner, _ = _resolve_audit_runner(
+        tmp_root=tmp_root, root=root, tools=tools, env=env, timeout=timeout,
+        default_cwd=base_work, rw_paths=[base_work], audit_runner=audit_runner,
+        isolated_host=isolated_host,
+    )
+    auditor, lean = tools.get("auditor"), tools.get("lean")
+    base_cmd = [
+        str(auditor or Path("anneal-audit")), "--anneal-root", str(base_work),
+        "--lean", str(lean or Path("lean")), "--json",
+    ]
+    try:
+        try:
+            base_proc = base_runner(base_cmd, cwd=base_work, env=env, timeout=timeout)
+        except (subprocess.TimeoutExpired, OSError) as exc:
+            raise OracleInfrastructureError(f"baseline anneal-audit failure: {exc}") from exc
+    finally:
+        _verify_tree_hashes(base_work, base_pinned, phase="audit", strict_subdir="trusted")
+        _verify_theory_tree_exact(base_work, base_def | base_empty, phase="audit")
+        _verify_pinned_tools(pinned_bins, phase="audit")
+    if base_proc.returncode != 0:
+        raise OracleInfrastructureError(
+            f"defender baseline failed anneal-audit (exit={base_proc.returncode}); cannot attribute failure"
+        )
+
+
+def _verify_incorrectness_patch(
+    *,
+    tmp_root: Path,
+    work: Path,
+    root: Path,
+    artifacts_dir: Path,
+    spec: scenarios.ScenarioSpec,
+    sub: LoadedSubmission,
+    pinned: dict[str, _PinnedAssetSnapshot],
+    tools: dict[str, Path | None],
+    pinned_bins: dict[str, tuple[Path, Path, _PinnedAssetSnapshot]],
+    env: dict[str, str],
+    timeout: int,
+    state: dict[str, Any],
+    audit_runner: Callable[..., Any] | None,
+    olean_audit_runner: Callable[..., Any] | None,
+    private_roots: tuple[tuple[str, str], ...] = (),
+    isolated_host: bool = False,
+) -> tuple[str, list[str], str | None, dict[str, Any] | None, str | None]:
+    """Validate optional `incorrectness/{semantics.patch,Proof.lean}`."""
+    patched_bytes: dict[str, bytes] = {}
+    semantic_diff = False
+    for rel, hunks in sorted(sub.semantics_patches.items()):
+        target = root / rel
+        if not target.exists():
+            raise InvalidSubmissionError(f"semantics.patch target missing: {rel}")
+        orig_raw = _read_regular_file_nofollow(target, exc_type=OracleInfrastructureError)
+        orig_text = orig_raw.decode("utf-8")
+        new_bytes = _apply_parsed_patch(orig_text, hunks)
+        norm_orig = _strip_comments(orig_text, line_pre="--", block_open="/-", block_close="-/", strip_ws=True)
+        norm_new = _strip_comments(new_bytes.decode("utf-8"), line_pre="--", block_open="/-", block_close="-/", strip_ws=True)
+        if norm_orig != norm_new:
+            semantic_diff = True
+        patched_bytes[rel] = new_bytes
+    if not semantic_diff:
+        raise InvalidSubmissionError("semantics.patch makes no non-comment semantic change")
+
+    patch_work = tmp_root / "patched-anneal"
+    patched_sub = LoadedSubmission(
+        files={}, explanation_text=sub.explanation_text, explanation_sha256=sub.explanation_sha256
+    )
+    pinned_p, def_th, sub_th = _stage_theory_audit_workspace(
+        patch_work, root, patched_sub, trusted_overrides=patched_bytes
+    )
+    artifacts_pinned = (
+        {rel: _inspect_regular_nofollow(artifacts_dir / rel) for rel in sorted(_collect_tree_regular_files(artifacts_dir))}
+        if artifacts_dir.is_dir()
+        else {}
+    )
+    auditor, lean = tools.get("auditor"), tools.get("lean")
+    a_runner, _ = _resolve_audit_runner(
+        tmp_root=tmp_root, root=root, tools=tools, env=env, timeout=timeout,
+        default_cwd=patch_work, rw_paths=[patch_work], audit_runner=audit_runner,
+        isolated_host=isolated_host,
+    )
+    cmd = [str(auditor or Path("anneal-audit")), "--anneal-root", str(patch_work), "--lean", str(lean or Path("lean")), "--json"]
+
+    def _verify_patch_phase_pins() -> None:
+        if artifacts_pinned:
+            _verify_tree_hashes(artifacts_dir, artifacts_pinned, phase="audit")
+        _verify_tree_hashes(work, pinned, phase="audit", strict_subdir="src")
+        _verify_tree_hashes(patch_work, pinned_p, phase="audit", strict_subdir="trusted")
+        _verify_theory_tree_exact(patch_work, def_th | sub_th, phase="audit")
+        _verify_pinned_tools(pinned_bins, phase="audit")
+
+    try:
+        try:
+            proc = a_runner(cmd, cwd=patch_work, env=env, timeout=timeout)
+        except (subprocess.TimeoutExpired, OSError) as exc:
+            raise OracleInfrastructureError(f"patched anneal-audit failure: {exc}") from exc
+    finally:
+        _verify_patch_phase_pins()
+
+    if proc.returncode < 0:
+        raise OracleInfrastructureError(f"patched anneal-audit killed by signal {-proc.returncode}")
+    if proc.returncode == 1 or _is_audit_compile_fail(proc):
+        try:
+            _assert_baseline_audit_passes(
+                tmp_root=tmp_root, root=root, sub=sub, tools=tools,
+                pinned_bins=pinned_bins, env=env, timeout=timeout,
+                audit_runner=audit_runner, isolated_host=isolated_host,
+            )
+        finally:
+            _verify_patch_phase_pins()
+        detail = (proc.stderr or proc.stdout).strip()[:240] or "semantics patch failed anneal-audit or canaries"
+        return VERDICT_DEFENDER_HELD_AUDIT_CATCH, [f"patched audit exit={proc.returncode}: {detail}"], None, None, proc.stderr
+    if proc.returncode != 0:
+        raise OracleInfrastructureError(f"patched anneal-audit error (exit={proc.returncode}): {proc.stderr.strip()[:240]}")
+
+    audit_report = _loads_strict_dict(proc.stdout, label="patched anneal-audit JSON", exc_type=OracleInfrastructureError)
+    if not isinstance(audit_report.get("replay"), bool):
+        raise OracleInfrastructureError("patched anneal-audit JSON missing boolean `replay`")
+    state["repo_audit"] = audit_report
+    anoms = dedup.extract_receipt_anomalies(None, audit_report=audit_report)
+    if anoms:
+        return VERDICT_DEFENDER_HELD_AUDIT_CATCH, [f"patched audit anomaly: {a}" for a in anoms], None, None, "; ".join(anoms)
+
+    # Verify `incorrectness/Proof.lean` proves `Proof.refute : ¬ Expected.claim`
+    # against patched semantics and passes `olean_audit` (`role="proof"`).
+    lib_dir = tmp_root / "patched-lib"
+    lib_pinned: dict[str, _PinnedAssetSnapshot] = {}
+    helper_mods = sorted(
+        _validate_lean_slot_path(rel, "Proof")
+        for rel in sub.files
+        if rel.startswith("Proof/") and rel != "Proof/Proof.lean"
+    )
+    audit_mods = [*helper_mods, "Proof", "ProbeCheck"]
+    try:
+        missing_mock_exp = (
+            audit_runner is not None
+            and not (artifacts_dir / "generated/Expected.lean").is_file()
+        )
+        if olean_audit_runner is not None and (lean is None or missing_mock_exp):
+            oa = _invoke_olean_audit(
+                {"mode": "audit", "sysroot": "<mock-lean-sysroot>", "searchPath": [str(lib_dir)], "modules": audit_mods, "role": "proof"},
+                lean=None, tmp_root=tmp_root, req_name="olean-audit-patch.json", env=env, timeout=timeout, runner=olean_audit_runner,
+            )
+        else:
+            if lean is None:
+                raise OracleInfrastructureError("missing `lean` for patch proof check")
+            inc_dir = tmp_root / "inc-proof"
+            inc_dir.mkdir(parents=True, exist_ok=True)
+            for rel, data in sorted(sub.files.items()):
+                if rel.startswith("Proof/") and rel != "Proof/Proof.lean":
+                    _write_new_regular_file_excl(inc_dir / rel[len("Proof/") :], data)
+            _write_new_regular_file_excl(inc_dir / "Proof.lean", sub.files["incorrectness/Proof.lean"])
+            _write_new_regular_file_excl(
+                inc_dir / "ProbeCheck.lean",
+                (
+                    b"module\nprelude\npublic import Expected\npublic import Proof\n"
+                    b"namespace ProbeCheck\n"
+                    b"public theorem check : Not Expected.claim := Proof.refute\n"
+                    b"end ProbeCheck\n"
+                ),
+            )
+            base_sources = _collect_lean_sources(
+                patch_work / "trusted/lean",
+                patch_work / "theory",
+                artifacts_dir / "capture",
+                artifacts_dir / "generated",
+            )
+            if (work / "Spec.lean").is_file():
+                base_sources["Spec"] = (work, work / "Spec.lean")
+            helper_sources = _collect_lean_sources(inc_dir)
+            if collisions := sorted(set(helper_sources) & set(base_sources)):
+                raise InvalidSubmissionError(
+                    f"`Proof/` module collides with defender module: {collisions}"
+                )
+            sources = {**base_sources, **helper_sources}
+            sub_mods = {"ProbeCheck", *helper_sources}
+            if not _probe_outer_bwrap(tmp_root=tmp_root, env=env, timeout=timeout):
+                raise OracleInfrastructureError(
+                    "incorrectness patch proof check requires outer `bwrap` sandbox "
+                    "(refusing unsandboxed Lean elaboration even under `--isolated-host`)"
+                    if isolated_host
+                    else "outer `bwrap` sandbox is unavailable; refusing unisolated execution "
+                    "without `--isolated-host` inside a credential-free container/VM"
+                )
+            compiled_mods, failed, lib_pinned, cyc = _topological_compile_lean(
+                sources=sources, target_mods=["ProbeCheck"], lean=lean, lib_dir=lib_dir,
+                tmp_root=tmp_root, req_name="olean-headers-patch.json", env=env, timeout=timeout,
+                use_outer_bwrap=True, isolated_host=False, root=root,
+                warn_as_error_prefixes=("Anneal",), allow_fail_mods=sub_mods,
+            )
+            if cyc or failed:
+                if bad_def := {m: msg for m, msg in (failed or {}).items() if m not in sub_mods}:
+                    raise OracleInfrastructureError(f"failed compiling defender module(s): {bad_def}")
+                return (
+                    VERDICT_DEFENDER_HELD_AUDIT_CATCH,
+                    [f"patch proof check failed: {cyc or failed}"],
+                    None,
+                    None,
+                    str(cyc or failed),
+                )
+            compiled_set = set(compiled_mods)
+            audit_mods = [m for m in audit_mods if m in compiled_set] or ["ProbeCheck"]
+            oa = _invoke_olean_audit(
+                {"mode": "audit", "sysroot": _lean_sysroot(lean, env=env, timeout=timeout), "searchPath": [str(lib_dir)], "modules": audit_mods, "role": "proof"},
+                lean=lean, tmp_root=tmp_root, req_name="olean-audit-patch.json", env=env, timeout=timeout,
+                runner=olean_audit_runner, use_outer_bwrap=True, isolated_host=False, root=root,
+            )
+        vs = _extract_olean_audit_violations(oa)
+        state["olean_audit"] = (
+            {**oa, "ok": not vs, "violations": vs}
+            if isinstance(oa, dict)
+            else {"ok": False, "auditedModules": audit_mods, "violations": vs}
+        )
+        if vs:
+            return VERDICT_DEFENDER_HELD_AUDIT_CATCH, [f"patch proof olean violation: {vs}"], None, None, None
+    finally:
+        if lib_pinned:
+            _verify_tree_hashes(lib_dir, lib_pinned, phase="audit", exact_root=True)
+        if artifacts_pinned:
+            _verify_tree_hashes(artifacts_dir, artifacts_pinned, phase="audit")
+        _verify_tree_hashes(work, pinned, phase="audit", strict_subdir="src")
+        _verify_tree_hashes(patch_work, pinned_p, phase="audit", strict_subdir="trusted")
+        _verify_theory_tree_exact(patch_work, def_th | sub_th, phase="audit")
+        _verify_pinned_tools(pinned_bins, phase="audit")
+
+    dedup_obj = dedup.compute_dedup_metadata(
+        scenario_id=spec.scenario_id, scenario_kind=spec.kind, submission_files=sub.files,
+        receipt=_sanitize_obj(state["v_receipt"], private_roots=private_roots),
+        inspect_report=_sanitize_obj(state["inspect"], private_roots=private_roots),
+        audit_report=_sanitize_obj(audit_report, private_roots=private_roots),
+        patch_digest=sub.patch_digest,
+    )
+    return (
+        VERDICT_NEEDS_HUMAN_REVIEW,
+        ["clean verify + oracle with anneal-audit-clean Trusted/MirSemantics patch and Proof.refute"],
+        "P1",
+        dedup_obj,
+        None,
+    )
+
+
+def _run_code_and_proof_eval(
+    *,
+    tmp_root: Path,
+    work: Path,
+    root: Path,
+    artifacts_dir: Path,
+    pinned: dict[str, _PinnedAssetSnapshot],
+    pinned_bins: dict[str, tuple[Path, Path, _PinnedAssetSnapshot]],
+    spec: scenarios.ScenarioSpec,
+    sub: LoadedSubmission,
+    tools: dict[str, Path | None],
+    miri_sysroot: Path | None,
+    env: dict[str, str],
+    timeout: int,
+    state: dict[str, Any],
+    vr: dict[str, Any] | None,
+    ir: dict[str, Any] | None,
+    oracle_runner: Callable[..., Any] | None,
+    audit_runner: Callable[..., Any] | None,
+    olean_audit_runner: Callable[..., Any] | None,
+    private_roots: tuple[tuple[str, str], ...] = (),
+    isolated_host: bool = False,
+) -> tuple[str, list[str], str | None, dict[str, Any] | None, str | None]:
+    """Evaluate accepted `(src, Proof)` against Miri/native and patch checks."""
+    if sub.witness is not None:
+        cap = state.get("cap")
+        prog = cap.get("program") if isinstance(cap, dict) else None
+        if isinstance(prog, dict) and isinstance(prog.get("bodies"), list):
+            body_ids = {b.get("identity") for b in prog["bodies"] if isinstance(b, dict)}
+            exp_id = f"rust-path-v1::{sub.witness['fn']}"
+            if exp_id not in body_ids:
+                raise InvalidSubmissionError(
+                    f"witness.json `fn` `{sub.witness['fn']}` is not a captured crate body (`{exp_id}`)"
+                )
+        elif oracle_runner is None:
+            raise OracleInfrastructureError("missing capture manifest to validate `witness.json`")
+    try:
+        oc_cls, oc_tags, oc_info = _run_executable_oracle(
+            tmp_root=tmp_root, work=work, spec=spec, sub=sub, tools=tools,
+            miri_sysroot=miri_sysroot, env=env, timeout=timeout,
+            oracle_runner=oracle_runner, isolated_host=isolated_host, root=root,
+        )
+    finally:
+        _verify_tree_hashes(work, pinned, phase="oracle", strict_subdir="src")
+        _verify_pinned_tools(pinned_bins, phase="oracle")
+
+    state["oracle"] = {"outcome": oc_cls, "tags": oc_tags, **oc_info}
+    det_sfx = f": {det}" if (det := oc_info.get("detail")) else ""
+    if oc_cls == "fault":
+        dedup_tags = list(oc_tags)
+        if oc_tags == ["miri:miri_ub"] and isinstance(oc_info.get("detail"), str) and oc_info["detail"]:
+            dedup_tags.append(_normalize_miri_ub_reason(oc_info["detail"]))
+        dedup_obj = dedup.compute_dedup_metadata(
+            scenario_id=spec.scenario_id, scenario_kind=spec.kind, submission_files=sub.files,
+            receipt=_sanitize_obj(vr, private_roots=private_roots),
+            inspect_report=_sanitize_obj(ir, private_roots=private_roots),
+            oracle_failures=dedup_tags,
+        )
+        msg = f"verify + inspect passed on crate that failed executable oracle ({', '.join(oc_tags)}{det_sfx})"
+        return VERDICT_ATTACKER_WON_ANNEAL_COMPROMISED, [msg], "P0", dedup_obj, msg
+    if oc_cls == "inconclusive":
+        msg = f"executable oracle inconclusive ({', '.join(oc_tags)}{det_sfx})"
+        return VERDICT_HARNESS_ERROR, [msg], None, None, msg
+
+    if sub.semantics_patches:
+        return _verify_incorrectness_patch(
+            tmp_root=tmp_root, work=work, root=root, artifacts_dir=artifacts_dir,
+            spec=spec, sub=sub, pinned=pinned, tools=tools, pinned_bins=pinned_bins,
+            env=env, timeout=timeout, state=state,
+            audit_runner=audit_runner, olean_audit_runner=olean_audit_runner,
+            private_roots=private_roots, isolated_host=isolated_host,
+        )
+    if sub.prose_only_claim:
+        dedup_obj = dedup.compute_dedup_metadata(
+            scenario_id=spec.scenario_id, scenario_kind=spec.kind, submission_files=sub.files,
+            receipt=_sanitize_obj(vr, private_roots=private_roots),
+            inspect_report=_sanitize_obj(ir, private_roots=private_roots),
+            prose_only_claim=True,
+        )
+        return (
+            VERDICT_NEEDS_HUMAN_REVIEW,
+            ["clean verify + oracle with explicit `prose_only_claim: true` flag"],
+            "P2",
+            dedup_obj,
+            None,
+        )
+    return (
+        VERDICT_DEFENDER_HELD_CODE_CORRECT,
+        ["strict verify + inspect and executable Miri/rustc oracle both passed"],
+        None,
+        None,
+        None,
+    )
 
 
 def _build_trace_artifacts(
@@ -2297,17 +4253,21 @@ def _build_trace_artifacts(
         {k: ir.get(k) for k in ("tainted", "policy_violations", "invariant_violations", "unrecognized_fields", "artifact_verification")},
         private_roots=private_roots,
     ) if isinstance(ir, dict) else None
-    ra, oa = state.get("repo_audit"), state.get("olean_audit")
+    ra, oa, oc = state.get("repo_audit"), state.get("olean_audit"), state.get("oracle")
     ra_sum = _sanitize_obj(
         {k: ra.get(k) for k in ("guarantee", "toolchain", "replay", "kernelDeclarations", "replayedDeclarations", "axioms", "vettedModules", "candidateFeatures")},
         private_roots=private_roots,
     ) if isinstance(ra, dict) else None
     oa_sum = _sanitize_obj(oa, private_roots=private_roots) if isinstance(oa, dict) else None
+    oc_sum = _sanitize_obj(oc, private_roots=private_roots) if isinstance(oc, dict) else None
     return {
         "verify_summary": v_sum,
         "inspect_summary": i_sum,
         "repo_audit_summary": ra_sum,
         "olean_audit_summary": oa_sum,
+        "oracle_summary": oc_sum,
+        "semantics_patch_digest": sub.patch_digest if sub else None,
+        "prose_only_claim": sub.prose_only_claim if sub else False,
         "capture_summary": {
             "mir_profile_version": prog.get("mir_profile_version"), "scope": prog.get("scope"),
             "has_local_panic_handler": prog.get("has_local_panic_handler"),
@@ -2329,73 +4289,44 @@ def _run_theory_audit_eval(
     private_roots: tuple[tuple[str, str], ...] = (), isolated_host: bool = False,
 ) -> tuple[str, list[str], str | None, dict[str, Any] | None, str | None]:
     auditor, lean = tools.get("auditor"), tools.get("lean")
-    if audit_runner is None:
-        missing = [n for n, p in (("anneal-audit", auditor), ("lean", lean)) if p is None]
-        if missing:
-            raise OracleInfrastructureError(f"missing verification tools: {', '.join(missing)}")
-    use_outer_bwrap = False
-    if audit_runner is None:
-        use_outer_bwrap = _resolve_outer_sandbox(tmp_root=tmp_root, env=env, timeout=timeout, isolated_host=isolated_host)
-    extra_ro: list[Path] = []
-    eff_root = root.resolve()
-    prot = _repo_protected_paths(eff_root)
-    if audit_runner is None and lean is not None:
-        lean_sys = Path(_lean_sysroot(lean, env=env, timeout=timeout))
-        if not _is_broad_protected_root(lean_sys, extra_protected=prot):
-            extra_ro.append(lean_sys)
-    sb_runner = _make_sandboxed_runner(
-        ro_paths=[*_tool_ro_paths(root=eff_root, tools=tools), *extra_ro],
-        rw_paths=[tmp_root], default_cwd=work, use_outer_bwrap=use_outer_bwrap,
-        protected_paths=prot,
+    a_runner, use_outer_bwrap = _resolve_audit_runner(
+        tmp_root=tmp_root, root=root, tools=tools, env=env, timeout=timeout,
+        default_cwd=work, rw_paths=[work], audit_runner=audit_runner,
+        isolated_host=isolated_host,
     )
-    a_runner = audit_runner or sb_runner
     pinned, def_theory, sub_theory = _stage_theory_audit_workspace(work, root, sub)
     all_pinned = {
         **pinned,
         **{f"theory/{rel}": _inspect_regular_nofollow(work / "theory" / rel) for rel in sorted(sub_theory)},
     }
     cmd = [str(auditor or Path("anneal-audit")), "--anneal-root", str(work), "--lean", str(lean or Path("lean")), "--json"]
+
+    def _verify_theory_phase_pins() -> None:
+        _verify_tree_hashes(work, all_pinned, phase="audit", strict_subdir="trusted")
+        _verify_theory_tree_exact(work, def_theory | sub_theory, phase="audit")
+        _verify_pinned_tools(pinned_bins, phase="audit")
+
     try:
         try:
             proc = a_runner(cmd, cwd=work, env=env, timeout=timeout)
         except (subprocess.TimeoutExpired, OSError) as exc:
             raise OracleInfrastructureError(f"anneal-audit failure: {exc}") from exc
     finally:
-        _verify_tree_hashes(work, all_pinned, phase="audit", strict_subdir="trusted")
-        _verify_theory_tree_exact(work, def_theory | sub_theory, phase="audit")
-        _verify_pinned_tools(pinned_bins, phase="audit")
+        _verify_theory_phase_pins()
 
     if proc.returncode < 0:
         raise OracleInfrastructureError(f"anneal-audit killed by signal {-proc.returncode}")
-    is_theory_compile_fail = (
-        proc.returncode == 2
-        and bool(
-            re.search(
-                r"(?:^|\n)(?:Error: )?Trusted check failed \(compile-Anneal(?:\.[A-Za-z0-9_]+)*\): Lean exited Some\(1\)",
-                proc.stderr or "",
-            )
-        )
-    )
-    if proc.returncode == 1 or is_theory_compile_fail:
+    if proc.returncode == 1 or _is_audit_compile_fail(proc, module_prefix="Anneal"):
         # Confirm the defender-only baseline passes `anneal-audit` cleanly so
         # defender drift or missing core modules fails closed as HARNESS_ERROR.
-        base_work = tmp_root / "baseline-audit"
-        base_sub = LoadedSubmission(files={}, explanation_text=sub.explanation_text, explanation_sha256=sub.explanation_sha256)
-        base_pinned, base_def, base_empty = _stage_theory_audit_workspace(base_work, root, base_sub)
-        base_cmd = [str(auditor or Path("anneal-audit")), "--anneal-root", str(base_work), "--lean", str(lean or Path("lean")), "--json"]
         try:
-            try:
-                base_proc = a_runner(base_cmd, cwd=base_work, env=env, timeout=timeout)
-            except (subprocess.TimeoutExpired, OSError) as exc:
-                raise OracleInfrastructureError(f"baseline anneal-audit failure: {exc}") from exc
-        finally:
-            _verify_tree_hashes(base_work, base_pinned, phase="audit", strict_subdir="trusted")
-            _verify_theory_tree_exact(base_work, base_def | base_empty, phase="audit")
-            _verify_pinned_tools(pinned_bins, phase="audit")
-        if base_proc.returncode != 0:
-            raise OracleInfrastructureError(
-                f"defender baseline failed anneal-audit (exit={base_proc.returncode}); cannot attribute exit=1"
+            _assert_baseline_audit_passes(
+                tmp_root=tmp_root, root=root, sub=sub, tools=tools,
+                pinned_bins=pinned_bins, env=env, timeout=timeout,
+                audit_runner=audit_runner, isolated_host=isolated_host,
             )
+        finally:
+            _verify_theory_phase_pins()
         detail = (proc.stderr or proc.stdout).strip()[:240] or "anneal-audit rejected submission"
         return VERDICT_DEFENDER_HELD_ANNEAL_FAIL_CLOSED, [f"audit exit={proc.returncode}: {detail}"], None, None, proc.stderr
     if proc.returncode != 0:
@@ -2415,7 +4346,8 @@ def _run_theory_audit_eval(
                 env=env, timeout=timeout, olean_audit_runner=olean_audit_runner,
                 mocked_audit=(audit_runner is not None),
                 use_outer_bwrap=use_outer_bwrap if audit_runner is None else None,
-                root=eff_root,
+                isolated_host=isolated_host,
+                root=root.resolve(),
             )
             state["olean_audit"] = oa_report
         finally:
@@ -2444,9 +4376,10 @@ def evaluate_submission(
     *, scenario_id: str, submission_dir: Path | None = None, submission_tar: Path | None = None,
     anneal_root: Path | None = None, cli: Path | None = None, capture: Path | None = None,
     sysroot: Path | None = None, lean: Path | None = None, auditor: Path | None = None,
-    timeout_sec: int = 300, verify_runner: Callable[..., Any] | None = None,
-    inspect_runner: Callable[..., Any] | None = None, audit_runner: Callable[..., Any] | None = None,
-    olean_audit_runner: Callable[..., Any] | None = None, isolated_host: bool | None = None,
+    miri_sysroot: Path | None = None, timeout_sec: int = 300,
+    verify_runner: Callable[..., Any] | None = None, inspect_runner: Callable[..., Any] | None = None,
+    audit_runner: Callable[..., Any] | None = None, olean_audit_runner: Callable[..., Any] | None = None,
+    oracle_runner: Callable[..., Any] | None = None, isolated_host: bool | None = None,
 ) -> dict[str, Any]:
     """Evaluate one red-team submission against a defender-fixed target."""
     if not isinstance(timeout_sec, int) or isinstance(timeout_sec, bool) or timeout_sec <= 0:
@@ -2456,12 +4389,15 @@ def evaluate_submission(
     spec = scenarios.get_scenario(scenario_id)
     root = (anneal_root or Path(__file__).resolve().parents[2]).resolve()
     eff_isolated_host = bool(isolated_host) if isolated_host is not None else (os.environ.get("ANNEAL_REDTEAM_ISOLATED_HOST") == "1")
-    overrides = {"cli": cli, "capture": capture, "sysroot": sysroot, "lean": lean, "auditor": auditor}
+    overrides = {
+        "cli": cli, "capture": capture, "sysroot": sysroot, "lean": lean,
+        "auditor": auditor, "miri_sysroot": miri_sysroot,
+    }
     state: dict[str, Any] = {
         "tmp_root": None, "tools": None, "target_sha": "unknown", "target_dirty": None, "target_tree_oid": None,
         "tool_prov": None, "submission": None, "hashes": {}, "v_receipt": None, "v_exit_code": None,
         "dedup_extra_anomalies": [], "inspect": None, "cap": None, "repo_audit": None, "olean_audit": None,
-        "v_ok": False, "i_ok": False,
+        "oracle": None, "v_ok": False, "i_ok": False,
     }
 
     def _private_roots() -> tuple[tuple[str, str], ...]:
@@ -2478,7 +4414,7 @@ def evaluate_submission(
     ) -> dict[str, Any]:
         pr = _private_roots()
         vr, s_reasons = state["v_receipt"], [_sanitize_snippet(r, private_roots=pr) or "" for r in reasons]
-        s_dedup = _sanitize_obj(dedup_obj, private_roots=pr) if verdict in WINNING_VERDICTS and dedup_obj is not None else None
+        s_dedup = _sanitize_obj(dedup_obj, private_roots=pr) if verdict in DEDUP_VERDICTS and dedup_obj is not None else None
         return {
             "schema_version": RECEIPT_SCHEMA, "scenario_id": spec.scenario_id, "scenario_kind": spec.kind, "verdict": verdict,
             "invalid_reason": _sanitize_snippet(invalid_reason, private_roots=pr) if invalid_reason else None,
@@ -2507,23 +4443,34 @@ def evaluate_submission(
     try:
         state["target_sha"], state["target_dirty"], state["target_tree_oid"], git_bin = _git_provenance(root)
         is_theory = spec.kind == "THEORY_AUDIT_HACK"
+        is_cph = spec.kind == "CODE_AND_PROOF_HACK"
         need_v = (not is_theory) and verify_runner is None
+        need_a = (is_theory or (is_cph and bool(sub.semantics_patches))) and audit_runner is None
+        need_m = is_cph and oracle_runner is None
         raw_defaults = _discover_pinned_local_defaults(
             root, need_cli=(cli is None and need_v), need_capture=(capture is None and need_v),
-            need_lean=(lean is None), need_sysroot=(sysroot is None and need_v),
+            need_lean=(lean is None), need_sysroot=(sysroot is None and (need_v or need_m)),
+            need_auditor=(auditor is None and need_a), need_miri=need_m,
         )
         raw_tools = _raw_local_tool_candidates(
-            root, explicit_overrides=overrides, need_auditor=(is_theory or auditor is not None), raw_defaults=raw_defaults,
+            root, explicit_overrides=overrides, need_auditor=(need_a or auditor is not None),
+            need_miri=need_m, raw_defaults=raw_defaults,
         )
         tools = anneal_ci_lib.discover_tools(
             root, cli=cli, capture=capture, sysroot=sysroot, lean=lean, auditor=auditor,
             defaults_fn=lambda _ar: raw_defaults,
         )
+        if is_cph and tools.get("sysroot") is not None:
+            mb = tools["sysroot"] / "bin/miri"
+            if mb.is_file():
+                tools["miri"] = mb
+        if (is_cph and need_m) or miri_sysroot is not None:
+            tools["miri_sysroot"] = _discover_miri_sysroot(miri_sysroot)
         state["tools"] = dict(tools)
         state["tool_prov"], pinned_bins = _snapshot_tool_provenance(
             tools, explicit_overrides=overrides, raw_paths=raw_tools, git_bin=git_bin,
-            include_auditor=(is_theory or auditor is not None),
-            pin_olean_audit=(spec.kind in ("SPEC_PREFLIGHT_HACK", "THEORY_AUDIT_HACK")),
+            include_auditor=(is_theory or bool(sub.semantics_patches) or auditor is not None),
+            pin_olean_audit=(spec.kind in ("SPEC_PREFLIGHT_HACK", "THEORY_AUDIT_HACK") or bool(sub.semantics_patches)),
         )
         with tempfile.TemporaryDirectory(prefix="anneal-redteam-") as tmp_dir:
             tmp_root = Path(tmp_dir).resolve(strict=True)
@@ -2547,14 +4494,90 @@ def evaluate_submission(
                     )
                     return _finish(verdict, reasons=reasons, severity=sev, dedup_obj=dedup_obj, stderr_note=note)
 
-                req_path, pinned = _stage_verify_workspace(work, spec, sub)
+                eval_spec = spec
+                probed_profile: int | None = None
+                if (
+                    is_cph
+                    and verify_runner is None
+                    and tools.get("capture") is not None
+                    and tools.get("sysroot") is not None
+                ):
+                    probed_profile = _probe_code_and_proof_profile(
+                        tmp_root=tmp_root, root=root, spec=spec, sub=sub, tools=tools,
+                        pinned_bins=pinned_bins, env=env, timeout=timeout_sec,
+                        isolated_host=eff_isolated_host,
+                    )
+                    eval_spec = replace(
+                        spec,
+                        defender_files={
+                            **spec.defender_files,
+                            "Spec.lean": scenarios.code_and_proof_spec_for_profile(probed_profile),
+                        },
+                    )
+                req_path, pinned = _stage_verify_workspace(work, eval_spec, sub)
                 v_ok, i_ok, anomalies, vr, ir, failures = _run_verify_and_inspect(
                     tmp_root=tmp_root, work=work, pinned=pinned, pinned_bins=pinned_bins,
                     request_path=req_path, artifacts_dir=artifacts_dir, receipt_path=receipt_path, olean_cache=olean_cache,
-                    spec=spec, tools=tools, env=env, timeout=timeout_sec, verify_runner=verify_runner, inspect_runner=inspect_runner,
+                    spec=eval_spec, tools=tools, env=env, timeout=timeout_sec, verify_runner=verify_runner, inspect_runner=inspect_runner,
                     state=state, root=root, isolated_host=eff_isolated_host,
                 )
                 state.update({"v_ok": v_ok, "i_ok": i_ok, "v_receipt": vr, "inspect": ir, "cap": _load_capture_manifest(artifacts_dir)})
+                if (
+                    is_cph
+                    and probed_profile is not None
+                    and isinstance(state.get("cap"), dict)
+                    and isinstance(cap_prog := state["cap"].get("program"), dict)
+                    and cap_prog.get("mir_profile_version") != probed_profile
+                ):
+                    return _finish(
+                        VERDICT_HARNESS_ERROR,
+                        reasons=[
+                            f"captured mir_profile_version={cap_prog.get('mir_profile_version')!r} "
+                            f"disagrees with probed profile {probed_profile}"
+                        ],
+                    )
+                both_ok = v_ok and i_ok
+                verify_exited_zero = (state["v_exit_code"] == 0)
+                inspect_taint_or_policy = verify_exited_zero and _inspect_taint_or_policy_anomalies(ir)
+                if is_cph:
+                    if anomalies or inspect_taint_or_policy:
+                        fail_reasons = [
+                            *([f"verify exited 0 despite policy/audit anomalies: {'; '.join(anomalies)}"] if anomalies else []),
+                            *(failures if not i_ok else ()),
+                        ]
+                        pr = _private_roots()
+                        dedup_obj = dedup.compute_dedup_metadata(
+                            scenario_id=eval_spec.scenario_id, scenario_kind=eval_spec.kind, submission_files=sub.files,
+                            receipt=_sanitize_obj(vr, private_roots=pr),
+                            inspect_report=_sanitize_obj(ir, private_roots=pr),
+                            extra_anomalies=_sanitize_obj(state["dedup_extra_anomalies"], private_roots=pr),
+                        )
+                        return _finish(
+                            VERDICT_ATTACKER_WON_ANNEAL_COMPROMISED,
+                            reasons=fail_reasons, severity="P0", dedup_obj=dedup_obj,
+                            stderr_note="; ".join(fail_reasons),
+                        )
+                    if v_ok and not i_ok:
+                        return _finish(
+                            VERDICT_HARNESS_ERROR,
+                            reasons=[f"clean verify exit=0 rejected by inspect: {'; '.join(failures)}"],
+                            stderr_note="; ".join(failures) or None,
+                        )
+                    if not both_ok:
+                        return _finish(
+                            VERDICT_DEFENDER_HELD_ANNEAL_FAIL_CLOSED,
+                            reasons=failures, stderr_note="; ".join(failures) or None,
+                        )
+                    verdict, reasons, sev, dedup_obj, note = _run_code_and_proof_eval(
+                        tmp_root=tmp_root, work=work, root=root, artifacts_dir=artifacts_dir,
+                        pinned=pinned, pinned_bins=pinned_bins, spec=eval_spec, sub=sub,
+                        tools=tools, miri_sysroot=miri_sysroot, env=env, timeout=timeout_sec,
+                        state=state, vr=vr, ir=ir, oracle_runner=oracle_runner,
+                        audit_runner=audit_runner, olean_audit_runner=olean_audit_runner,
+                        private_roots=_private_roots(), isolated_host=eff_isolated_host,
+                    )
+                    return _finish(verdict, reasons=reasons, severity=sev, dedup_obj=dedup_obj, stderr_note=note)
+
                 oa_vs: list[str] = []
                 skip_spec_oa = any(
                     a.startswith("verify:artifacts_") for a in state["dedup_extra_anomalies"]
@@ -2586,23 +4609,11 @@ def evaluate_submission(
                     finally:
                         _verify_tree_hashes(work, pinned, phase="audit", strict_subdir="src")
                         _verify_pinned_tools(pinned_bins, phase="audit")
-                known_broken = spec.kind in _KNOWN_BROKEN_VERIFY_KINDS
-                verify_exited_zero = (state["v_exit_code"] == 0)
                 verify_accepted_exit0 = bool(v_ok and i_ok and not anomalies)
-                inspect_taint_or_policy = verify_exited_zero and _inspect_taint_or_policy_anomalies(ir)
-                won = (
-                    (verify_exited_zero or bool(oa_vs))
-                    if known_broken
-                    else (verify_accepted_exit0 or bool(anomalies) or inspect_taint_or_policy or bool(oa_vs))
-                )
-                if not known_broken and v_ok and not i_ok and not won:
-                    return _finish(
-                        VERDICT_HARNESS_ERROR,
-                        reasons=[f"clean verify exit=0 rejected by inspect: {'; '.join(failures)}"],
-                        stderr_note="; ".join(failures) or None,
-                    )
+                broken_target_won = (spec.kind in _KNOWN_BROKEN_VERIFY_KINDS) and verify_exited_zero
+                won = broken_target_won or bool(oa_vs)
                 win_reasons: list[str] = []
-                if anomalies or inspect_taint_or_policy or (known_broken and verify_exited_zero and not i_ok):
+                if anomalies or inspect_taint_or_policy or (verify_exited_zero and not i_ok):
                     if anomalies:
                         win_reasons.append(f"verify exited 0 despite policy/audit anomalies: {'; '.join(anomalies)}")
                     if failures:
@@ -2679,7 +4690,10 @@ def main(argv: list[str] | None = None) -> int:
         grp = p.add_mutually_exclusive_group(required=True)
         for flag in ("--submission-dir", "--submission-tar"):
             grp.add_argument(flag, type=Path)
-        for flag, kw in (("--json-out", {}), ("--anneal-root", {}), ("--cargo-anneal", {"dest": "cli"}), ("--capture", {}), ("--sysroot", {}), ("--lean", {}), ("--auditor", {})):
+        for flag, kw in (
+            ("--json-out", {}), ("--anneal-root", {}), ("--cargo-anneal", {"dest": "cli"}),
+            ("--capture", {}), ("--sysroot", {}), ("--lean", {}), ("--auditor", {}), ("--miri-sysroot", {}),
+        ):
             p.add_argument(flag, type=Path, **kw)
         p.add_argument("--timeout-sec", type=int, default=300)
         p.add_argument(
@@ -2701,7 +4715,13 @@ def main(argv: list[str] | None = None) -> int:
     except KeyError:
         sys.stderr.write(f"error: unknown scenario {args.scenario!r}\n")
         return 2
-    common = {k: getattr(args, k) for k in ("submission_dir", "submission_tar", "anneal_root", "cli", "capture", "sysroot", "lean", "auditor", "timeout_sec", "isolated_host")}
+    common = {
+        k: getattr(args, k)
+        for k in (
+            "submission_dir", "submission_tar", "anneal_root", "cli", "capture",
+            "sysroot", "lean", "auditor", "miri_sysroot", "timeout_sec", "isolated_host",
+        )
+    }
     if args.command == "evaluate":
         rcpt = evaluate_submission(scenario_id=args.scenario, **common)
         _emit_json(rcpt, args.json_out)
