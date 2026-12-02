@@ -10,9 +10,10 @@ those terms. -->
 
 Downstream Rust crates can supply project-specific specification models and
 external witness checkers outside `anneal/` via `--spec-file` and `--proof-file`
-without editing `anneal/trusted/` or `anneal/theory/bundle-manifest.json`, while
-in-tree theory and pass authors can build reusable gates and dialect rule packs
-with [`Anneal.Hybrid.ExtGateKit`](../theory/Anneal/Hybrid/ExtGateKit.lean).
+without editing `anneal/trusted/` or `anneal/theory/bundle-manifest.json`, and
+both in-tree and out-of-tree proof authors can build reusable gates and dialect
+rule packs with
+[`Anneal.Hybrid.ExtGateKit`](../theory/Anneal/Hybrid/ExtGateKit.lean).
 
 ## 1. Out-of-tree modules with `cargo anneal verify rustc`
 
@@ -93,10 +94,12 @@ Equivalent `request.json` for `cargo anneal verify --request`:
    modules listed in
    [`theory/bundle-manifest.json`](../theory/bundle-manifest.json) (including
    `Trusted.Framework`, `Anneal.InitLemmas`, `Anneal.Framework.StepWp`,
-   `Anneal.MirWp`, `Anneal.LinearArith`, and `Anneal.BitTrieLrat`). Out-of-tree
-   `--proof-file` helpers can wrap external witness checkers directly over
-   bundled `Anneal.Framework.StepWp.BoolCertCut` with zero edits to
-   `bundle-manifest.json` (if your `Proof` module uses `module` + `prelude`,
+   `Anneal.MirWp`, `Anneal.LinearArith`, `Anneal.BitTrieLrat`,
+   `Anneal.Backend`, `Anneal.Hybrid`, `Anneal.Hybrid.ExtGateKit`,
+   `Anneal.ElfX86`, and `Anneal.ElfAArch64`). Out-of-tree `--proof-file`
+   helpers can import these bundled modules—or wrap custom external witness
+   checkers directly over `Anneal.Framework.StepWp.BoolCertCut`—with zero edits
+   to `bundle-manifest.json` (if your `Proof` module uses `module` + `prelude`,
    prepend `module`, replace `import` with `public import`, and open an
    `@[expose] public section` in `ExtGates.lean` as well):
 
@@ -123,15 +126,16 @@ def gateBoundedCheck {X Y W : Type} {Pre : X -> Prop} {Spec : X -> Y -> Prop}
 end ExtGates
 ```
 
-## 2. In-tree gate and dialect builders (`Anneal.Hybrid.ExtGateKit`)
+## 2. Gate and dialect builders (`Anneal.Hybrid.ExtGateKit`)
 
 [`Anneal.Hybrid.ExtGateKit`](../theory/Anneal/Hybrid/ExtGateKit.lean) provides
 Pass-1 builders over [`Anneal.Hybrid`](../theory/Anneal/Hybrid.lean) and
-[`Anneal.Backend`](../theory/Anneal/Backend.lean) for `anneal/theory/` modules
-and `LEAN_PATH` proof workspaces (note that `Anneal.Hybrid`, `Anneal.Backend`,
-and `Anneal.Hybrid.ExtGateKit` are unbundled theory modules outside
-`theory/bundle-manifest.json`, so out-of-tree `cargo anneal verify` runs should
-use the `ExtGates` `--proof-file` pattern in §1 unless bundling them):
+[`Anneal.Backend`](../theory/Anneal/Backend.lean). Because `Anneal.Hybrid`,
+`Anneal.Backend`, and `Anneal.Hybrid.ExtGateKit` (along with the
+`Anneal.ElfX86` and `Anneal.ElfAArch64` umbrellas) are bundled in
+[`theory/bundle-manifest.json`](../theory/bundle-manifest.json), both in-tree
+`theory/` modules and out-of-tree `cargo anneal verify` proofs can import them
+directly without a custom `--proof-file` wrapper:
 
 - **`mkNonVacuousSubgoalGate` and `mkWitnessFreeGate`:** Construct a
   `NonVacuousGate` (carrying a verified accepted-input witness via
