@@ -649,6 +649,38 @@ applies symmetric transitive library bans in `"sysroot-consts"` and
    strictly when `origin parent == .source .proof && !phase1Closure.contains
    parent` and recording `parent` into `sorryDeclarations`.
 
+**Post-replay unreached authored-proof completeness pass:** On pinned
+`cargo anneal verify` runs without `--fast-check` or `--export-lean-lib` (via
+`run_target_with_progress_and_options(..., true, ...)`; `Checker::run_target`
+keeps `allow_skip_kernel_tc = false` so `export_target_oleans` callers keep
+working), authored (non-bundled, non-generated) `TargetRole::Proof` target
+modules elaborate with `-Ddebug.skipKernelTC=true` (all other roles, bundled
+`Anneal.*`, runner-generated modules such as `Proof.IdTree`, `--fast-check`,
+`--export-lean-lib`, unpinned runs, and Pass-1/Pass-2 builds keep
+`-Ddebug.skipKernelTC=false`, and `export_target_oleans` fails closed if any
+authored proof module skipped elaboration kernel checking). After replaying
+`replayMap` onto `base`, `"target-audit"` rejects any non-`unsafe` authored
+`Proof` declaration that directly references an `unsafe` declaration and any
+safe (`!isUnsafe && !isPartial`) authored `Proof` declaration that directly
+references a `partial` declaration, and replays every remaining replayable
+persisted unreached authored declaration (including `.opaqueInfo` such as
+`partial def` and `.axiomInfo`) onto `replayed` in a throwaway kernel
+environment without altering `checkedEnv` or `replayedDeclarations`. Only
+non-persisted elaboration-only commands (such as
+`example ... := by decide +kernel`, discarded before `.olean` serialization)
+and unreached non-replayable authored roots (`unsafe`, `partial`, `quot`) or
+unreached declarations whose transitive closures touch them are skipped;
+neither can enter `Proof.verify`'s `.olean` closure or affect verification
+soundness. If a run with `skipKernelTC=true` fails either with a
+`"target-audit"` code-2 kernel replay rejection or with a `compile-*` code-1
+rejection, `cargo anneal verify` re-runs once through the full
+`allow_skip_kernel_tc = false` incumbent pipeline so genuine proof-author
+kernel errors (such as a failing `decide +kernel` or `rfl` proof) surface with
+incumbent `compile-*` `proof_failed` (exit `1`) diagnostics and backtracking
+tactics (such as `first | decide +kernel | <alt>` or
+`try decide +kernel; simp`) produce the same verdict as
+`-Ddebug.skipKernelTC=false`.
+
 ## 5. `TaintMonoid` and Receipt Schema v3
 
 Receipt Schema v3 (`RECEIPT_SCHEMA_VERSION = 3`, a breaking bump from v2)

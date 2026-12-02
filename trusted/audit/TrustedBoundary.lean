@@ -10192,6 +10192,76 @@ def targetAudit (j : Json) (foundation : Array Name) : IO Json := do
   let base ← importEnv j foundation
   let replayed ← replayOntoBase base replayMap alternateProofs
     "kernel replay rejected target dependency"
+  -- Authored `Proof` modules may be elaborated with `debug.skipKernelTC=true`,
+  -- so unreached authored declarations are not guaranteed to have been checked
+  -- by Lean's kernel during compilation. First reject any non-`unsafe`
+  -- authored `Proof` declaration that directly references an `unsafe`
+  -- declaration, and any safe (`!isUnsafe && !isPartial`) authored `Proof`
+  -- declaration that directly references a `partial` declaration (checks
+  -- Lean's elaborator defers to the kernel). Then replay every remaining
+  -- replayable constant authored in non-bundled `Proof` modules (including
+  -- `.opaqueInfo` such as `partial def` and `.axiomInfo`, along with their
+  -- transitive replayable dependencies) onto `replayed` in a throwaway kernel
+  -- environment, leaving `checkedEnv` and `replayedDeclarations` untouched.
+  -- Skip only unreached authored declarations whose transitive closures touch
+  -- a non-replayable constant (`unsafe`, `partial`, or `quot`); foundation
+  -- axioms such as `sorryAx` remain in `replayed` and are replayed normally.
+  let mut unreachedAuthoredQueue : List Name := []
+  for pm in proofExport.modules do
+    if !isAnnealModuleName pm.moduleName then
+      for ci in pm.constants do
+        if !ci.isUnsafe then
+          for dep in ← declarationEdges ci do
+            let depCi ← lookup dep
+            if depCi.isUnsafe then
+              throw <| IO.userError
+                (s!"kernel replay rejected unreached authored proof " ++
+                  s!"declaration {ci.name}: non-unsafe declaration references " ++
+                  s!"unsafe declaration {dep}")
+            if !ci.isPartial && depCi.isPartial then
+              throw <| IO.userError
+                (s!"kernel replay rejected unreached authored proof " ++
+                  s!"declaration {ci.name}: safe declaration references " ++
+                  s!"partial declaration {dep}")
+        if !replayMap.contains ci.name && (replayed.find? ci.name).isNone &&
+            !ci.isUnsafe && !ci.isPartial && !(ci matches .quotInfo _) then
+          unreachedAuthoredQueue := ci.name :: unreachedAuthoredQueue
+  if !unreachedAuthoredQueue.isEmpty then
+    let mut extraReplayMap : Std.HashMap Name ConstantInfo := {}
+    for root in unreachedAuthoredQueue do
+      if extraReplayMap.contains root || (replayed.find? root).isSome then
+        continue
+      let mut candMap : Std.HashMap Name ConstantInfo := {}
+      let mut candSeen : NameSet := {}
+      let mut queue : List Name := [root]
+      let mut replayable := true
+      while !queue.isEmpty && replayable do
+        let n :: rest := queue | break
+        queue := rest
+        if candSeen.contains n || extraReplayMap.contains n ||
+            (replayed.find? n).isSome then
+          continue
+        candSeen := candSeen.insert n
+        let ci ← lookup n
+        let (_, role) ← provenance n
+        match role with
+        | .foundation => pure ()
+        | .library | .source _ =>
+          if ci.isUnsafe || ci.isPartial || (ci matches .quotInfo _) then
+            replayable := false
+          else
+            candMap := candMap.insert n ci
+            let deps ← declarationEdges ci
+            for dep in deps do
+              if !candSeen.contains dep && !extraReplayMap.contains dep &&
+                  (replayed.find? dep).isNone then
+                queue := dep :: queue
+      if replayable then
+        for (k, v) in candMap do
+          extraReplayMap := extraReplayMap.insert k v
+    if !extraReplayMap.isEmpty then
+      discard <| replayKernelEnv replayed extraReplayMap
+        "kernel replay rejected unreached authored proof declaration"
   let checkedEnv := Environment.ofKernelEnv replayed
   let canonicalType ← kernelResult "canonical root type check"
     (Kernel.check checkedEnv {} canonical)

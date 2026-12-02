@@ -246,7 +246,10 @@ or audit them is permitted).
   `checkDeclarationEdges`, fresh kernel replay (`base.toKernelEnv.replay`),
   `check_cargo_boundary`, `scan_lean_tree`, environment stripping (`env_clear`
   and ambient `LEAN_*`/`LAKE_*`/`ELAN_*`/`LD_*`), synchronous kernel flags
-  (`-DElab.async=false`, `-Ddebug.skipKernelTC=false`), and manifest checks.
+  (`-DElab.async=false`, and `-Ddebug.skipKernelTC=false` everywhere except
+  authored non-bundled `TargetRole::Proof` target modules on pinned runs where
+  stage `[6/6]` completeness replay executes and `--export-lean-lib` is off),
+  and manifest checks.
 - **File-local import-closure resolution:** Require any syntactic or preflight
   analyzer to resolve namespaces and imports strictly within the checked file's
   own import closure, never a repo-wide union susceptible to decoy shadowing.

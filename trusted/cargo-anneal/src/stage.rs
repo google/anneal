@@ -34,8 +34,9 @@ use crate::ndjson_comparator::{
     STANDARD_PERMITTED_AXIOMS, build_nanoda_config_json,
 };
 use crate::olean_cache::{
-    CacheKind, OleanCache, OleanCacheKeyInput, build_import_bindings, canonical_compile_flags,
-    canonical_inspector_flags, is_cacheable_bundled_module, is_cacheable_target_shard_module,
+    CacheKind, OleanCache, OleanCacheKeyInput, build_import_bindings,
+    canonical_compile_flags_with_skip_kernel_tc, canonical_inspector_flags,
+    is_cacheable_bundled_module, is_cacheable_target_shard_module,
 };
 use crate::sandbox::{
     ActiveSandbox, DEFAULT_CHILD_TIMEOUT, DEFAULT_MAX_INSPECTOR_RESULT_BYTES, MountSpec,
@@ -444,6 +445,28 @@ fn write_setup_json_to_path(
     Ok(())
 }
 
+fn should_skip_elaboration_kernel_tc(
+    module: &str,
+    compiled_roles: &BTreeMap<String, TargetRole>,
+    generated_modules: &BTreeSet<String>,
+    target_rejection: bool,
+    unpinned: bool,
+    allow_skip_kernel_tc: bool,
+) -> bool {
+    // Only skip elaboration-time kernel checking for authored (non-bundled,
+    // non-generated) `TargetRole::Proof` target modules when pinned
+    // `"target-audit"` will replay every authored proof declaration from
+    // scratch (so `--fast-check`, which skips stage `[6/6]` audit, and
+    // unpinned runs always keep `-Ddebug.skipKernelTC=false`). Bundled theory,
+    // runner-generated modules (such as `Proof.IdTree`), `Model`, `Capture`,
+    // `Specification`, and `Expected` always keep `-Ddebug.skipKernelTC=false`.
+    allow_skip_kernel_tc
+        && target_rejection
+        && !unpinned
+        && is_authored_proof_module(module, compiled_roles, generated_modules)
+}
+
+#[allow(clippy::too_many_arguments)]
 fn build_lean_compile_args(
     setup_path: &Path,
     output: &Path,
@@ -452,13 +475,18 @@ fn build_lean_compile_args(
     warn_as_err: bool,
     target_rejection: bool,
     disable_auto_implicit: bool,
+    skip_kernel_tc: bool,
 ) -> Vec<String> {
     let mut compile_args = vec![
         "-j1".to_string(),
         format!("-M{mem_limit_mb}"),
         "-t0".to_string(),
         "-DElab.async=false".to_string(),
-        "-Ddebug.skipKernelTC=false".to_string(),
+        if skip_kernel_tc {
+            "-Ddebug.skipKernelTC=true".to_string()
+        } else {
+            "-Ddebug.skipKernelTC=false".to_string()
+        },
     ];
     if disable_auto_implicit {
         // Prevent undeclared typos in `TargetRole::Specification` signatures
@@ -662,6 +690,7 @@ fn prepare_module_cache(
     lib_dir: &Path,
     warn_as_err: bool,
     disable_auto_implicit: bool,
+    skip_kernel_tc: bool,
     allow_target_shard_cache: bool,
     cache_ctx: Option<&(String, String)>,
     path_sha_cache: &mut BTreeMap<String, String>,
@@ -682,7 +711,7 @@ fn prepare_module_cache(
         sysroot_manifest_sha256: sysroot_sha.clone(),
         source_sha256: sha256_bytes(&src_bytes),
         is_module: mod_is_module,
-        flags: canonical_compile_flags(warn_as_err),
+        flags: canonical_compile_flags_with_skip_kernel_tc(warn_as_err, skip_kernel_tc),
         imports: build_import_bindings(
             edge_list,
             &adm.artifacts,
@@ -1256,6 +1285,7 @@ pub struct Checker {
     pub(crate) olean_ledger: BTreeMap<PathBuf, String>,
     pub(crate) compiled_roles: BTreeMap<String, TargetRole>,
     pub(crate) generated_modules: BTreeSet<String>,
+    pub(crate) last_proof_skipped_kernel_tc: bool,
     pub(crate) spec_preflight_cache: Option<SpecPreflightCache>,
 }
 
@@ -1355,6 +1385,7 @@ impl Checker {
             olean_ledger: BTreeMap::new(),
             compiled_roles: BTreeMap::new(),
             generated_modules: BTreeSet::new(),
+            last_proof_skipped_kernel_tc: false,
             spec_preflight_cache: None,
         })
     }
@@ -1654,18 +1685,27 @@ impl Checker {
     /// `Specification`, `Expected`, and bundled `Anneal.*` modules remain
     /// exported for interactive proof inspection.
     ///
-    /// Export is atomic with respect to `dest`: any pre-existing directory at
-    /// `dest` is removed upfront, every candidate and ledger entry is validated
-    /// before copying, files are written into a sibling temporary staging
-    /// directory (automatically removed on error), and `dest` is promoted via
-    /// `fs::rename` only after all validations and copies succeed. On `Err`,
-    /// `dest` is never left populated (and a pre-existing directory at `dest`
-    /// is removed).
+    /// Export is atomic with respect to `dest`: upfront gate checks (the
+    /// `skipKernelTC=true` check and `dest` path validation) fail closed before
+    /// modifying the filesystem; once filesystem mutation begins, any
+    /// pre-existing directory at `dest` is removed upfront, every candidate and
+    /// ledger entry is validated before copying, files are written into a
+    /// sibling temporary staging directory (automatically removed on error),
+    /// and `dest` is promoted via `fs::rename` only after all validations and
+    /// copies succeed. On post-validation `Err`, `dest` is never left
+    /// populated (and a pre-existing directory at `dest` is removed).
     pub fn export_target_oleans_gated(
         &self,
         dest: &Path,
         include_authored_proofs: bool,
     ) -> Result<bool, Failure> {
+        if include_authored_proofs && self.last_proof_skipped_kernel_tc {
+            return Err(Failure::policy(
+                "export-lean-lib",
+                "cannot export authored Proof .olean* artifacts compiled with \
+                 -Ddebug.skipKernelTC=true; run with allow_skip_kernel_tc = false",
+            ));
+        }
         // Validate `dest` path shape upfront before touching the filesystem:
         // trailing separators or `.` / `..` leaf components can cause POSIX
         // `lstat` and `remove_dir_all` to follow symlinks or target `/` / `.`.
@@ -1978,6 +2018,7 @@ impl Checker {
         self.probed_backend = None;
         self.olean_ledger.clear();
         self.compiled_roles.clear();
+        self.last_proof_skipped_kernel_tc = false;
         self.spec_preflight_cache = None;
         Ok(())
     }
@@ -2804,6 +2845,8 @@ impl Checker {
         let mapped_src = PathBuf::from(mapper.map_str(&in_src)?);
         let disable_auto_implicit =
             self.compiled_roles.get(module) == Some(&TargetRole::Specification);
+        // `compile_lean_module` always enforces `-Ddebug.skipKernelTC=false`.
+        let skip_kernel_tc = false;
         let compile_args = build_lean_compile_args(
             &mapped_setup,
             &mapped_out,
@@ -2812,6 +2855,7 @@ impl Checker {
             warn_as_err,
             target_rejection,
             disable_auto_implicit,
+            skip_kernel_tc,
         );
 
         let policy = SandboxPolicy {
@@ -2879,6 +2923,7 @@ impl Checker {
             warn_as_err,
             false,
             disable_auto_implicit,
+            false,
         );
         self.process_with_exit_policy(&format!("compile-{module}"), &compile_args, false)?;
         let mod_arts = collect_compiled_artifacts(module, &output)?;
@@ -2914,6 +2959,7 @@ impl Checker {
             lib_subdir,
             warn_as_err,
             target_rejection,
+            false,
             max_workers,
             |_, _, _| {},
         )
@@ -2930,6 +2976,7 @@ impl Checker {
         lib_subdir: &str,
         warn_as_err: bool,
         target_rejection: bool,
+        allow_skip_kernel_tc: bool,
         max_workers: usize,
         mut on_module_done: impl FnMut(usize, usize, usize) + Send,
     ) -> Result<(), Failure> {
@@ -3029,6 +3076,7 @@ impl Checker {
                         &lib_dir,
                         warn_as_err,
                         disable_auto_implicit,
+                        false,
                         target_rejection,
                         cache_ctx.as_ref(),
                         path_sha_cache,
@@ -3059,6 +3107,7 @@ impl Checker {
                                 warn_as_err,
                                 false,
                                 disable_auto_implicit,
+                                false,
                             );
                             Ok(PreparedModuleCompile::Compile {
                                 work: (output, compile_args),
@@ -3165,6 +3214,7 @@ impl Checker {
             admitted,
             compiled_roles,
             generated_modules,
+            last_proof_skipped_kernel_tc,
             child_timeout,
             olean_cache,
             olean_ledger,
@@ -3186,6 +3236,7 @@ impl Checker {
             0usize,
             0usize,
             &mut on_module_done,
+            last_proof_skipped_kernel_tc,
         );
 
         run_parallel_dag(
@@ -3194,13 +3245,35 @@ impl Checker {
             "compile",
             "worker panicked during Lean compilation",
             &mut shared,
-            |(adm, olean_cache, _, path_sha_cache, transitive_memo, ..), idx| {
+            |(
+                adm,
+                olean_cache,
+                _,
+                path_sha_cache,
+                transitive_memo,
+                _,
+                _,
+                _,
+                last_proof_skipped_kernel_tc,
+            ),
+             idx| {
                 let module = &order[idx];
                 let edge_list = &imports[module];
                 let mod_is_module = is_module.get(module).copied().unwrap_or(false);
                 let src_path = &sources[module];
                 let disable_auto_implicit =
                     compiled_roles.get(module) == Some(&TargetRole::Specification);
+                let skip_kernel_tc = should_skip_elaboration_kernel_tc(
+                    module,
+                    compiled_roles,
+                    generated_modules,
+                    target_rejection,
+                    adm.unpinned,
+                    allow_skip_kernel_tc,
+                );
+                if skip_kernel_tc {
+                    **last_proof_skipped_kernel_tc = true;
+                }
                 match prepare_module_cache(
                     olean_cache,
                     adm,
@@ -3211,6 +3284,7 @@ impl Checker {
                     &lib_dir,
                     warn_as_err,
                     disable_auto_implicit,
+                    skip_kernel_tc,
                     allow_target_shard_cache,
                     cache_ctx.as_ref(),
                     path_sha_cache,
@@ -3269,6 +3343,7 @@ impl Checker {
                             warn_as_err,
                             target_rejection,
                             disable_auto_implicit,
+                            skip_kernel_tc,
                         );
                         let policy = SandboxPolicy {
                             exec_bin: runtime.exec_lean.clone(),
@@ -3312,7 +3387,7 @@ impl Checker {
                     })
                 }
             },
-            |(adm, olean_cache, olean_ledger, path_sha_cache, _, completed, cached_count, cb),
+            |(adm, olean_cache, olean_ledger, path_sha_cache, _, completed, cached_count, cb, _),
              idx,
              exec_res| {
                 let module = &order[idx];
@@ -6625,13 +6700,64 @@ exit 1
         let out = Path::new("/work/out/Spec.olean");
         let src = Path::new("/work/in/Spec.lean");
 
-        let spec_args = build_lean_compile_args(setup, out, src, 2048, false, true, true);
+        let spec_args = build_lean_compile_args(setup, out, src, 2048, false, true, true, false);
         assert!(spec_args.iter().any(|a| a == "-DautoImplicit=false"));
         assert!(spec_args.iter().any(|a| a == "-DrelaxedAutoImplicit=false"));
+        assert!(spec_args.iter().any(|a| a == "-Ddebug.skipKernelTC=false"));
 
-        let proof_args = build_lean_compile_args(setup, out, src, 2048, false, true, false);
+        let proof_args = build_lean_compile_args(setup, out, src, 2048, false, true, false, true);
         assert!(!proof_args.iter().any(|a| a.contains("autoImplicit")));
         assert!(!proof_args.iter().any(|a| a.contains("relaxedAutoImplicit")));
+        assert!(proof_args.iter().any(|a| a == "-Ddebug.skipKernelTC=true"));
+
+        let mut roles = BTreeMap::new();
+        roles.insert("Proof".to_owned(), TargetRole::Proof);
+        roles.insert("Proof.Shard_000".to_owned(), TargetRole::Proof);
+        roles.insert("Proof.IdTree".to_owned(), TargetRole::Proof);
+        roles.insert("Anneal.MirWp".to_owned(), TargetRole::Proof);
+        roles.insert("Spec".to_owned(), TargetRole::Specification);
+        roles.insert("Captured".to_owned(), TargetRole::Capture);
+        roles.insert("Expected".to_owned(), TargetRole::Expected);
+        let generated = BTreeSet::from(["Proof.IdTree".to_owned()]);
+        assert!(should_skip_elaboration_kernel_tc("Proof", &roles, &generated, true, false, true));
+        assert!(should_skip_elaboration_kernel_tc(
+            "Proof.Shard_000",
+            &roles,
+            &generated,
+            true,
+            false,
+            true
+        ));
+        assert!(!should_skip_elaboration_kernel_tc(
+            "Proof.IdTree",
+            &roles,
+            &generated,
+            true,
+            false,
+            true
+        ));
+        assert!(!should_skip_elaboration_kernel_tc(
+            "Proof", &roles, &generated, true, false, false
+        ));
+        assert!(!should_skip_elaboration_kernel_tc("Proof", &roles, &generated, true, true, true));
+        assert!(!should_skip_elaboration_kernel_tc(
+            "Proof", &roles, &generated, false, false, true
+        ));
+        assert!(!should_skip_elaboration_kernel_tc(
+            "Anneal.MirWp",
+            &roles,
+            &generated,
+            true,
+            false,
+            true
+        ));
+        assert!(!should_skip_elaboration_kernel_tc("Spec", &roles, &generated, true, false, true));
+        assert!(!should_skip_elaboration_kernel_tc(
+            "Captured", &roles, &generated, true, false, true
+        ));
+        assert!(!should_skip_elaboration_kernel_tc(
+            "Expected", &roles, &generated, true, false, true
+        ));
     }
 
     #[cfg(unix)]
@@ -7849,7 +7975,7 @@ exit 1
             sysroot_manifest_sha256: sysroot_sha,
             source_sha256: sha256_bytes(&fs::read(&cap_src).unwrap()),
             is_module: false,
-            flags: canonical_compile_flags(false),
+            flags: canonical_compile_flags_with_skip_kernel_tc(false, false),
             imports: Vec::new(),
         };
         let mut seed_cache = OleanCache::with_env_vars(None, None);

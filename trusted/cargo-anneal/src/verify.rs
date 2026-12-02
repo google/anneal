@@ -5169,7 +5169,7 @@ fn run<Out: std::io::Write + Send, ErrOut: std::io::Write + Send>(
     checker.set_require_prebuilt_olean_dir(args.prebuilt_dir.is_some());
     checker.set_paranoid_quorum(args.paranoid_quorum);
     checker.set_generated_modules(generated_modules);
-    let map_progress = |ev| {
+    let mut map_progress = |ev| {
         let phase = match ev {
             TargetProgress::Toolchain => VerifyPhase::Toolchain,
             TargetProgress::SpecPreflight { module_count } => {
@@ -5187,14 +5187,47 @@ fn run<Out: std::io::Write + Send, ErrOut: std::io::Write + Send>(
         FastCheck { module_count: usize },
     }
     let target_dispatch = if args.fast_check {
-        let res = checker.run_target_fast_check_with_progress(&audit_request, map_progress);
+        let res = checker.run_target_fast_check_with_progress(&audit_request, &mut map_progress);
         let sandbox_label = checker.active_sandbox().map(ActiveSandbox::as_str);
         let module_count = res.map_err(|e| {
             handle_failed_target_audit(&checker, work, args.export_lean_lib, sandbox_label, e)
         })?;
         TargetAuditDispatch::FastCheck { module_count }
     } else {
-        let res = checker.run_target_with_progress(&audit_request, map_progress);
+        // Keep `-Ddebug.skipKernelTC=false` when exporting `.olean*` artifacts
+        // via `--export-lean-lib` so `cargo-anneal` never skips elaboration
+        // kernel checking on exported proof modules.
+        let res = checker.run_target_with_progress_and_options(
+            &audit_request,
+            !args.export_lean_lib,
+            &mut map_progress,
+        );
+        // When `-Ddebug.skipKernelTC=true` alters elaboration or defers a
+        // proof-author kernel error out of `compile-*` (for example a failing
+        // `decide +kernel`/`rfl` proof rejected by `"target-audit"` replay, or
+        // a backtracking tactic like `try decide +kernel; simp` or
+        // `first | decide +kernel | <alt>` that fails during `compile-*` or
+        // commits to a failing branch when kernel checking is deferred), re-run
+        // once through the full `allow_skip_kernel_tc = false` incumbent
+        // pipeline so genuine proof failures surface with incumbent `compile-*`
+        // `proof_failed` (exit 1) diagnostics and backtracking proofs succeed
+        // identically to `-Ddebug.skipKernelTC=false`.
+        let res = match res {
+            Err(err)
+                if should_recheck_skip_kernel_tc_failure(
+                    args.export_lean_lib,
+                    checker.last_proof_skipped_kernel_tc,
+                    &err,
+                ) =>
+            {
+                checker.run_target_with_progress_and_options(
+                    &audit_request,
+                    false,
+                    &mut map_progress,
+                )
+            }
+            other => other,
+        };
         let sandbox_label = checker.active_sandbox().map(ActiveSandbox::as_str);
         let audit = res.map_err(|e| {
             classify_target_audit_error(
@@ -6099,6 +6132,20 @@ fn verification_stage() -> std::io::Result<tempfile::TempDir> {
         builder.permissions(fs::Permissions::from_mode(0o700));
     }
     builder.tempdir_in(parent)
+}
+
+fn should_recheck_skip_kernel_tc_failure(
+    export_lean_lib: bool,
+    last_proof_skipped_kernel_tc: bool,
+    err: &crate::Failure,
+) -> bool {
+    if export_lean_lib || !last_proof_skipped_kernel_tc {
+        return false;
+    }
+    (err.code == 2
+        && err.phase == "target-audit"
+        && err.message.contains("kernel replay rejected "))
+        || (err.code == 1 && err.phase.starts_with("compile-"))
 }
 
 fn classify_target_audit_error(
@@ -11672,5 +11719,44 @@ mod tests {
         );
         assert_eq!(unpinned_op.status, "tool_failed");
         assert_eq!(failure_exit_code(unpinned_op.status), 2);
+    }
+
+    #[test]
+    fn recheck_skip_kernel_tc_failure_matches_skipped_replay_and_compile_rejections() {
+        let replay_err = crate::Failure::operational(
+            "target-audit",
+            "Lean exited Some(2): kernel replay rejected target dependency: (kernel) application type mismatch",
+        );
+        assert!(should_recheck_skip_kernel_tc_failure(false, true, &replay_err));
+        assert!(!should_recheck_skip_kernel_tc_failure(true, true, &replay_err));
+        assert!(!should_recheck_skip_kernel_tc_failure(false, false, &replay_err));
+
+        let unreached_err = crate::Failure::operational(
+            "target-audit",
+            "Lean exited Some(2): kernel replay rejected unreached authored proof declaration",
+        );
+        assert!(should_recheck_skip_kernel_tc_failure(false, true, &unreached_err));
+
+        let compile_err = crate::Failure::policy("compile-Proof", "Lean exited Some(1): no goals");
+        assert!(should_recheck_skip_kernel_tc_failure(false, true, &compile_err));
+        assert!(!should_recheck_skip_kernel_tc_failure(true, true, &compile_err));
+        assert!(!should_recheck_skip_kernel_tc_failure(false, false, &compile_err));
+
+        let compile_op_err =
+            crate::Failure::operational("compile-Proof", "Lean exited Some(137): killed");
+        assert!(!should_recheck_skip_kernel_tc_failure(false, true, &compile_op_err));
+
+        let policy_err =
+            crate::Failure::policy("target-audit", "kernel replay rejected target dependency");
+        assert!(!should_recheck_skip_kernel_tc_failure(false, true, &policy_err));
+
+        let oom_err = crate::Failure::operational("target-audit", "Lean exited Some(137): killed");
+        assert!(!should_recheck_skip_kernel_tc_failure(false, true, &oom_err));
+
+        let wrong_phase = crate::Failure::operational(
+            "target-export",
+            "Lean exited Some(2): kernel replay rejected target dependency",
+        );
+        assert!(!should_recheck_skip_kernel_tc_failure(false, true, &wrong_phase));
     }
 }

@@ -285,11 +285,13 @@ never proves defect absence or substitutes for CI or merge gates.
       `extensions := false` / `loadExts := false`, restricting `extensions :=
       true` to locked `"preflight"`/`"correspondence-preflight"` parsing),
       fresh kernel replay (`base.toKernelEnv.replay`), synchronous flags
-      (`-DElab.async=false`, `-Ddebug.skipKernelTC=false`),
-      `check_cargo_boundary`, `scan_lean_tree`, and env stripping (`env_clear`
-      and `LEAN_*`/`LAKE_*`/`ELAN_*`/`LD_*`). Syntactic/preflight analyzers
-      must resolve namespaces and imports strictly within the checked file's
-      import closure.
+      (`-DElab.async=false`, and `-Ddebug.skipKernelTC=false` everywhere except
+      authored non-bundled `TargetRole::Proof` target modules on pinned runs
+      where stage `[6/6]` completeness replay executes and `--export-lean-lib`
+      is off), `check_cargo_boundary`, `scan_lean_tree`, and env stripping
+      (`env_clear` and `LEAN_*`/`LAKE_*`/`ELAN_*`/`LD_*`). Syntactic/preflight
+      analyzers must resolve namespaces and imports strictly within the checked
+      file's import closure.
     - Require new or updated negative tests in
       `tests/audit/tests/boundary_audit.rs` asserting exit code `1` (or `2`
       for kernel-replay rejections) and the target diagnostic for every

@@ -194,17 +194,30 @@ struct DiskCacheMetadata {
 
 /// Canonical compiler flags encoded in module cache keys (omitting `-M<MB>`,
 /// `--json`, and file paths that do not alter compiled bytecode).
-pub(crate) fn canonical_compile_flags(warn_as_err: bool) -> Vec<String> {
+pub(crate) fn canonical_compile_flags_with_skip_kernel_tc(
+    warn_as_err: bool,
+    skip_kernel_tc: bool,
+) -> Vec<String> {
     let mut flags = vec![
         "-j1".to_owned(),
         "-t0".to_owned(),
         "-DElab.async=false".to_owned(),
-        "-Ddebug.skipKernelTC=false".to_owned(),
+        if skip_kernel_tc {
+            "-Ddebug.skipKernelTC=true".to_owned()
+        } else {
+            "-Ddebug.skipKernelTC=false".to_owned()
+        },
     ];
     if warn_as_err {
         flags.push("-DwarningAsError=true".to_owned());
     }
     flags
+}
+
+/// Canonical compiler flags encoded in module cache keys (omitting `-M<MB>`,
+/// `--json`, and file paths that do not alter compiled bytecode).
+pub(crate) fn canonical_compile_flags(warn_as_err: bool) -> Vec<String> {
+    canonical_compile_flags_with_skip_kernel_tc(warn_as_err, false)
 }
 
 /// Canonical compiler flags encoded in `TrustedBoundary.olean` cache keys.
@@ -1234,6 +1247,11 @@ mod tests {
         mod_src = base.clone();
         mod_src.flags = canonical_compile_flags(true);
         assert_ne!(base.cache_key(), mod_src.cache_key());
+
+        let mut skip_tc = base.clone();
+        skip_tc.flags = canonical_compile_flags_with_skip_kernel_tc(false, true);
+        assert_ne!(base.cache_key(), skip_tc.cache_key());
+        assert!(!base.matches_entry(&skip_tc));
 
         mod_src = base.clone();
         mod_src.imports[0].part_sha256s[0] = "d".repeat(64);

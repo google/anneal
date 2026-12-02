@@ -1268,6 +1268,14 @@ impl Checker {
     /// Like [`Checker::run_target`], invoking `on_progress` synchronously as
     /// each target verification stage begins or completes a Lean module.
     ///
+    /// Keeps elaboration-time kernel checking enabled
+    /// (`allow_skip_kernel_tc = false`) so callers may export authored
+    /// `Proof.olean*` artifacts via [`Checker::export_target_oleans`]
+    /// afterwards. Use [`Checker::run_target_with_progress_and_options`] with
+    /// `allow_skip_kernel_tc = true` when authored `Proof.olean*` artifacts
+    /// will not be exported (as `cargo anneal verify` does when
+    /// `--export-lean-lib` is not set).
+    ///
     /// `Toolchain`, `SpecPreflight`, and `Audit` callbacks run on the calling
     /// thread; per-module `Elaborate` callbacks run on `run_parallel_dag`
     /// worker threads serialized under the scheduler mutex, so `on_progress`
@@ -1276,9 +1284,28 @@ impl Checker {
     pub fn run_target_with_progress(
         &mut self,
         request: &TargetAuditRequest,
+        on_progress: impl FnMut(TargetProgress) + Send,
+    ) -> Result<Json, Failure> {
+        self.run_target_with_progress_and_options(request, false, on_progress)
+    }
+
+    /// Like [`Checker::run_target_with_progress`], additionally controlling
+    /// whether authored (non-bundled) `TargetRole::Proof` modules may skip
+    /// redundant elaboration-time kernel checking (`-Ddebug.skipKernelTC=true`)
+    /// on pinned runs where stage `[6/6]` audit performs replay and
+    /// completeness checks. Pass `allow_skip_kernel_tc = false` when callers
+    /// will export authored `Proof.olean*` artifacts via
+    /// [`Checker::export_target_oleans`], which fails closed if any authored
+    /// proof module was compiled with `-Ddebug.skipKernelTC=true`.
+    #[doc(hidden)]
+    pub fn run_target_with_progress_and_options(
+        &mut self,
+        request: &TargetAuditRequest,
+        allow_skip_kernel_tc: bool,
         mut on_progress: impl FnMut(TargetProgress) + Send,
     ) -> Result<Json, Failure> {
-        let elaborated = self.prepare_and_elaborate_target(request, &mut on_progress)?;
+        let elaborated =
+            self.prepare_and_elaborate_target(request, allow_skip_kernel_tc, &mut on_progress)?;
         self.audit_elaborated_target(request, elaborated, &mut on_progress)
     }
 
@@ -1299,13 +1326,16 @@ impl Checker {
                 "--fast-check cannot be combined with --paranoid-quorum",
             ));
         }
-        let elaborated = self.prepare_and_elaborate_target(request, &mut on_progress)?;
+        // `--fast-check` skips stage `[6/6]` kernel replay, so keep
+        // elaboration-time kernel typechecking enabled.
+        let elaborated = self.prepare_and_elaborate_target(request, false, &mut on_progress)?;
         Ok(elaborated.order.len())
     }
 
     fn prepare_and_elaborate_target(
         &mut self,
         request: &TargetAuditRequest,
+        allow_skip_kernel_tc: bool,
         on_progress: &mut (impl FnMut(TargetProgress) + Send),
     ) -> Result<ElaboratedTarget, Failure> {
         self.reset_stage()?;
@@ -1540,6 +1570,7 @@ impl Checker {
             "lib",
             false,
             true,
+            allow_skip_kernel_tc,
             default_compile_workers(4),
             |done, total, cached| {
                 on_progress(TargetProgress::Elaborate { done, total, cached });

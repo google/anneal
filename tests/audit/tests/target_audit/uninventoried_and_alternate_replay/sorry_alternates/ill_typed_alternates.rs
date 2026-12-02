@@ -135,3 +135,216 @@ pub(in super::super) fn rejects_ill_typed_first_proof_module_alternate() {
         "expected kernel replay rejection on idx == 0 ill-typed sorryAx alternate ProofHelper.unused, got: {two_err}"
     );
 }
+
+#[test]
+fn target_audit_replays_unreached_authored_proof_declarations_under_skip_kernel_tc() {
+    // Canary (f): authored `Proof` modules are elaborated with
+    // `-Ddebug.skipKernelTC=true`, so an unreached ill-typed theorem injected
+    // into `Proof.olean` (which would have been rejected by Lean's kernel
+    // during elaboration under `-Ddebug.skipKernelTC=false`) can reach
+    // `"target-audit"` without being in `Proof.verify`'s dependency cone.
+    // Target audit must still kernel-replay every replayable declaration in
+    // authored proof modules and reject the ill-typed unreached theorem, while
+    // leaving `replayedDeclarations` unaffected on valid proofs.
+    let f_bad = Fixture::new(
+        "prelude\nimport Expected\nimport Init.Data.BitVec.Lemmas\n\
+         theorem Proof.verify : Expected.claim := And.intro rfl BitVec.and_self\n",
+    );
+    let mut checker = f_bad.accepted_checker();
+    let proof_olean = checker.stage().join("lib/Proof.olean");
+    let script = checker.stage().join("ForgeUnreachedBogusProof.lean");
+    run_lean_script(
+        &mut checker,
+        "forge-unreached-bogus-proof",
+        &script,
+        &format!(
+            "import Lean\n\
+             open Lean in\n\
+             def main : IO Unit := do\n  \
+               let p := System.FilePath.mk {:?}\n  \
+               let (data, _) ← readModuleData p\n  \
+               let bogus : ConstantInfo := .thmInfo {{\n    \
+                 name := `Proof.unreachedBogus, levelParams := [],\n    \
+                 type := .const ``False [], value := .const ``True.intro [],\n    \
+                 all := [`Proof.unreachedBogus] }}\n  \
+               saveModuleData p `Proof {{ data with\n    \
+                 constNames := data.constNames.push `Proof.unreachedBogus,\n    \
+                 constants := data.constants.push bogus }}\n",
+            proof_olean.to_string_lossy()
+        ),
+    );
+    let err = checker
+        .inspect(anneal_audit::InspectorRequest::TargetAudit { request: f_bad.request.clone() })
+        .unwrap_err();
+    assert_eq!(err.code, 2, "{err}");
+    assert_eq!(err.phase, "target-audit", "{err}");
+    assert!(
+        err.message.contains("kernel replay rejected unreached authored proof declaration")
+            && err.message.contains("Proof.unreachedBogus"),
+        "expected completeness-replay rejection of unreached ill-typed Proof.unreachedBogus, got: {err}"
+    );
+
+    // Positive control: a valid unreached helper theorem in `Proof` passes
+    // full end-to-end verification under `-Ddebug.skipKernelTC=true`, and
+    // leaves `TrustedBoundary.lean`'s own `"target-audit"`
+    // `replayedDeclarations` (as well as the end-to-end comparator report)
+    // unchanged.
+    let f_base = Fixture::new(
+        "prelude\nimport Expected\nimport Init.Data.BitVec.Lemmas\n\
+         theorem Proof.verify : Expected.claim := And.intro rfl BitVec.and_self\n",
+    );
+    let mut base_checker = f_base.cargo_checker();
+    let base_report = base_checker
+        .run_target_with_progress_and_options(&f_base.request, true, |_| {})
+        .unwrap();
+    let f_extra = Fixture::new(
+        "prelude\nimport Expected\nimport Init.Data.BitVec.Lemmas\n\
+         theorem Proof.unusedHelper : True := True.intro\n\
+         theorem Proof.verify : Expected.claim := And.intro rfl BitVec.and_self\n",
+    );
+    let mut extra_checker = f_extra.cargo_checker();
+    let extra_report = extra_checker
+        .run_target_with_progress_and_options(&f_extra.request, true, |_| {})
+        .unwrap();
+    assert_eq!(extra_report["exactType"], true);
+    assert_eq!(extra_report["replayedDeclarations"], base_report["replayedDeclarations"]);
+
+    // Query `TrustedBoundary.lean` directly via
+    // `InspectorRequest::TargetAudit` so this assertion directly tests
+    // `TrustedBoundary.lean`'s `replayMap.size` rather than only the NDJSON
+    // comparator's `checked_declarations`.
+    let base_tb = f_base
+        .accepted_checker()
+        .inspect(anneal_audit::InspectorRequest::TargetAudit { request: f_base.request.clone() })
+        .unwrap();
+    let extra_tb = f_extra
+        .accepted_checker()
+        .inspect(anneal_audit::InspectorRequest::TargetAudit { request: f_extra.request.clone() })
+        .unwrap();
+    assert_eq!(extra_tb["exactType"], true);
+    assert!(
+        base_tb["replayedDeclarations"].as_u64().unwrap_or(0) > 0,
+        "expected non-zero TrustedBoundary replayedDeclarations, got: {base_tb}"
+    );
+    assert_eq!(extra_tb["replayedDeclarations"], base_tb["replayedDeclarations"]);
+}
+
+#[test]
+fn target_audit_rejects_unreached_safe_referencing_unsafe_and_gates_export_under_skip_kernel_tc() {
+    // Real `-Ddebug.skipKernelTC=true` elaboration path: Lean's elaborator
+    // defers safe-references-`unsafe` and safe-references-`partial` checks to
+    // the kernel, so surface syntax referencing an `unsafe` def or a `partial`
+    // well-founded `._unsafe_rec` compiles under `-Ddebug.skipKernelTC=true`
+    // and must be rejected by `"target-audit"` completeness replay with exit 2.
+    let f_unsafe = Fixture::new(
+        "prelude\nimport Expected\nimport Init.Data.BitVec.Lemmas\n\
+         unsafe def Proof.loop : False := Proof.loop\n\
+         theorem Proof.bogus : False := Proof.loop\n\
+         theorem Proof.verify : Expected.claim := And.intro rfl BitVec.and_self\n",
+    );
+    let mut unsafe_checker = f_unsafe.cargo_checker();
+    let unsafe_err = unsafe_checker
+        .run_target_with_progress_and_options(&f_unsafe.request, true, |_| {})
+        .unwrap_err();
+    assert_eq!(unsafe_err.code, 2, "{unsafe_err}");
+    assert_eq!(unsafe_err.phase, "target-audit", "{unsafe_err}");
+    assert!(
+        unsafe_err.message.contains("Proof.bogus")
+            && unsafe_err.message.contains("references unsafe declaration Proof.loop"),
+        "expected completeness-replay rejection of safe-calling-unsafe Proof.bogus, got: {unsafe_err}"
+    );
+
+    // Real `-Ddebug.skipKernelTC=true` safe-references-`partial` path: a
+    // well-founded recursive definition generates a `DefinitionSafety.partial`
+    // `._unsafe_rec` auxiliary (`isPartial = true`, `isUnsafe = false`).
+    let f_partial = Fixture::new(
+        "prelude\nimport Expected\nimport Init.Data.BitVec.Lemmas\n\
+         def Proof.wfHalf (n : Nat) : Nat := if n = 0 then 0 else Proof.wfHalf (n / 2)\n\
+         def Proof.usePartial : Nat := Proof.wfHalf._unsafe_rec 0\n\
+         theorem Proof.verify : Expected.claim := And.intro rfl BitVec.and_self\n",
+    );
+    let mut partial_checker = f_partial.cargo_checker();
+    let partial_err = partial_checker
+        .run_target_with_progress_and_options(&f_partial.request, true, |_| {})
+        .unwrap_err();
+    assert_eq!(partial_err.code, 2, "{partial_err}");
+    assert_eq!(partial_err.phase, "target-audit", "{partial_err}");
+    assert!(
+        partial_err.message.contains("Proof.usePartial")
+            && partial_err
+                .message
+                .contains("references partial declaration Proof.wfHalf._unsafe_rec"),
+        "expected completeness-replay rejection of safe-calling-partial Proof.usePartial, got: {partial_err}"
+    );
+
+    // Exporting authored `Proof.olean*` artifacts via `export_target_oleans`
+    // fails closed after `run_target_with_progress_and_options(_, true, _)`,
+    // while default `run_target` (`allow_skip_kernel_tc = false`) preserves
+    // `export_target_oleans` compatibility.
+    let f_export = Fixture::new(
+        "prelude\nimport Expected\nimport Init.Data.BitVec.Lemmas\n\
+         theorem Proof.verify : Expected.claim := And.intro rfl BitVec.and_self\n",
+    );
+    let mut skip_checker = f_export.cargo_checker();
+    skip_checker.run_target_with_progress_and_options(&f_export.request, true, |_| {}).unwrap();
+    let export_dir = tempfile::tempdir().unwrap();
+    let export_err = skip_checker.export_target_oleans(export_dir.path()).unwrap_err();
+    assert_eq!(export_err.code, 1, "{export_err}");
+    assert_eq!(export_err.phase, "export-lean-lib", "{export_err}");
+    assert!(export_err.message.contains("skipKernelTC=true"), "{export_err}");
+
+    let mut full_checker = f_export.cargo_checker();
+    full_checker.run_target(&f_export.request).unwrap();
+    assert!(full_checker.export_target_oleans(export_dir.path()).unwrap());
+}
+
+#[test]
+fn target_audit_recheck_fallback_preserves_proof_failed_on_bad_decide() {
+    // Failing `decide +kernel` proof under `skipKernelTC=true`: elaboration
+    // accepts the deferred `Eq.refl` certificate, `"target-audit"` rejects it
+    // with exit 2 and `"kernel replay rejected "`, and re-running with
+    // `allow_skip_kernel_tc = false` reproduces the incumbent `compile-Proof`
+    // policy rejection (exit 1) used by `cargo anneal verify`'s fallback.
+    let f_bad_decide = Fixture::new(
+        "prelude\nimport Expected\nimport Init.Data.BitVec.Lemmas\n\
+         theorem Proof.badDecide : (1 = 2) := by decide +kernel\n\
+         theorem Proof.verify : Expected.claim := And.intro rfl BitVec.and_self\n",
+    );
+    let mut bad_skip_checker = f_bad_decide.cargo_checker();
+    let skip_decide_err = bad_skip_checker
+        .run_target_with_progress_and_options(&f_bad_decide.request, true, |_| {})
+        .unwrap_err();
+    assert_eq!(skip_decide_err.code, 2, "{skip_decide_err}");
+    assert_eq!(skip_decide_err.phase, "target-audit", "{skip_decide_err}");
+    assert!(
+        skip_decide_err.message.contains("kernel replay rejected "),
+        "expected kernel replay rejection for bad decide, got: {skip_decide_err}"
+    );
+    let fallback_err = bad_skip_checker
+        .run_target_with_progress_and_options(&f_bad_decide.request, false, |_| {})
+        .unwrap_err();
+    assert_eq!(fallback_err.code, 1, "{fallback_err}");
+    assert_eq!(fallback_err.phase, "compile-Proof", "{fallback_err}");
+
+    // Completeness replay also checks unreached authored theorems whose
+    // closures reference `.opaqueInfo` (such as `partial def` or `opaque`) or
+    // `.axiomInfo`, rejecting ill-typed `decide +kernel` bodies rather than
+    // skipping them.
+    let f_opaque_bogus = Fixture::new(
+        "prelude\nimport Expected\nimport Init.Data.BitVec.Lemmas\n\
+         partial def Proof.pTag (n : Nat) : Nat := Proof.pTag (n + 1)\n\
+         theorem Proof.unreachedPartialBogus :\n    \
+           (fun (_ : Nat) => 1) (Proof.pTag 0) = 2 := by decide +kernel\n\
+         theorem Proof.verify : Expected.claim := And.intro rfl BitVec.and_self\n",
+    );
+    let mut opaque_checker = f_opaque_bogus.cargo_checker();
+    let opaque_err = opaque_checker
+        .run_target_with_progress_and_options(&f_opaque_bogus.request, true, |_| {})
+        .unwrap_err();
+    assert_eq!(opaque_err.code, 2, "{opaque_err}");
+    assert_eq!(opaque_err.phase, "target-audit", "{opaque_err}");
+    assert!(
+        opaque_err.message.contains("kernel replay rejected unreached authored proof declaration"),
+        "expected completeness replay to reject partial-def bogus theorem, got: {opaque_err}"
+    );
+}
