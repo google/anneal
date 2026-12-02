@@ -25,6 +25,10 @@ use crate::core::{
             DEFAULT_MAX_RECEIPT_JSON_BYTES, ObjectCursor, StrictJsonDom, escape_json_pointer_token,
         },
     },
+    unstable::{
+        ObservedUnstableFeature, ObservedUnstableSource, StabilityChannel,
+        evaluate_unstable_channel,
+    },
 };
 
 const EXPECTED_RECEIPT_SCHEMA_VERSION: u64 = 3;
@@ -111,6 +115,9 @@ pub struct PolicyRequirements {
     /// Admit the `unmodeled_unstable_features` taint (and no other) when
     /// every allowed and observed unstable feature belongs to this set.
     pub allowed_unstable_features: Option<BTreeSet<String>>,
+    /// Relying-party allowlist of opt-in Anneal unstable features (`-Z <id>`)
+    /// admitted from `observed_anneal_unstable_features[]` (default empty).
+    pub allowed_anneal_unstable: BTreeSet<String>,
     /// Fail when the receipt reports any incomplete unstable feature.
     pub forbid_incomplete_unstable_features: bool,
     /// Handling policy for unrecognized RFC 6901 JSON fields.
@@ -127,6 +134,7 @@ impl Default for PolicyRequirements {
             require_kernel_replay: None,
             allowed_axioms: None,
             allowed_unstable_features: None,
+            allowed_anneal_unstable: BTreeSet::new(),
             forbid_incomplete_unstable_features: false,
             unknown_fields: UnknownFieldsPolicy::Warn,
         }
@@ -145,6 +153,7 @@ impl PolicyRequirements {
             require_kernel_replay: None,
             allowed_axioms: None,
             allowed_unstable_features: None,
+            allowed_anneal_unstable: BTreeSet::new(),
             forbid_incomplete_unstable_features: false,
             unknown_fields: UnknownFieldsPolicy::Warn,
         }
@@ -480,6 +489,8 @@ pub struct SuccessReceipt {
     pub experimental: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub candidate_features: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub observed_anneal_unstable_features: Vec<ObservedUnstableFeature>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub permitted_axioms: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -711,6 +722,7 @@ impl ReceiptEnvelope {
                     || policy.require_kernel_replay.is_some()
                     || policy.allowed_axioms.is_some()
                     || policy.allowed_unstable_features.is_some()
+                    || !policy.allowed_anneal_unstable.is_empty()
                     || policy.forbid_incomplete_unstable_features
                 {
                     failures.push(format!(
@@ -733,6 +745,23 @@ impl ReceiptEnvelope {
                     .collect();
                 if (policy.check || policy.require_untainted) && !residual_taints.is_empty() {
                     failures.push(format!("receipt is tainted ({})", residual_taints.join(", ")));
+                }
+                if (policy.check || !policy.allowed_anneal_unstable.is_empty())
+                    && !s.observed_anneal_unstable_features.is_empty()
+                {
+                    let audit = evaluate_unstable_channel(
+                        &s.observed_anneal_unstable_features,
+                        &policy.allowed_anneal_unstable,
+                    );
+                    for taint in audit.blocking_taints {
+                        let fid = taint
+                            .strip_prefix("unallowed_unstable_feature:")
+                            .unwrap_or(taint.as_str());
+                        failures.push(format!(
+                            "{taint} (pass --allow-anneal-unstable={fid} to admit this unstable \
+                             feature)"
+                        ));
+                    }
                 }
                 if let Some(permitted) = &policy.allowed_unstable_features
                     && let Some(record) = &s.unstable_features
@@ -1027,6 +1056,11 @@ fn parse_success_receipt(
         }
         None => None,
     };
+    let observed_anneal_unstable_features =
+        match root.opt_array("observed_anneal_unstable_features")? {
+            Some(arr) => parse_observed_unstable_features(arr, unknown, violations)?,
+            None => Vec::new(),
+        };
     let permitted_axioms = match root.opt_array("permitted_axioms")? {
         Some(arr) => {
             let list = parse_str_list(arr, "/permitted_axioms")?;
@@ -1742,6 +1776,7 @@ fn parse_success_receipt(
         elaboration_sandbox,
         experimental,
         candidate_features,
+        observed_anneal_unstable_features,
         permitted_axioms,
         tcb_shims,
         model_system_relation,
@@ -3062,6 +3097,76 @@ fn validate_claim_kind_relation(
             rel.kind, rel.qualifier, rel.direction
         ));
     }
+}
+
+impl SuccessReceipt {
+    /// Stability channel derived from `observed_anneal_unstable_features[]`,
+    /// orthogonal to verification grade and taint waivers.
+    pub fn stability_channel(&self) -> StabilityChannel {
+        if self.observed_anneal_unstable_features.is_empty() {
+            StabilityChannel::Stable
+        } else {
+            StabilityChannel::Unstable
+        }
+    }
+}
+
+fn parse_observed_unstable_features(
+    arr: &[Value],
+    unknown: &mut Vec<String>,
+    violations: &mut Vec<String>,
+) -> Result<Vec<ObservedUnstableFeature>, String> {
+    let mut out = Vec::with_capacity(arr.len());
+    let mut seen = BTreeSet::new();
+    let mut prev: Option<ObservedUnstableFeature> = None;
+    for (idx, item) in arr.iter().enumerate() {
+        let ptr = format!("/observed_anneal_unstable_features/{idx}");
+        let obj = item
+            .as_object()
+            .ok_or_else(|| format!("{ptr} must be an object with `id` and `source`"))?;
+        let mut cur = ObjectCursor::nested(ptr.clone(), obj);
+        let id = cur.req_str("id")?.to_owned();
+        let source_raw = cur.req_str("source")?;
+        cur.collect_unrecognized(unknown);
+        if !is_feature_name(&id) {
+            violations.push(format!(
+                "{ptr}/id `{id}` is not a valid lowercase snake_case unstable feature ID"
+            ));
+        }
+        let source = match ObservedUnstableSource::parse_str(source_raw) {
+            Some(s) => s,
+            None => {
+                violations.push(format!(
+                    "{ptr}/source `{source_raw}` must be one of capture, cartridge, dependency, \
+                     spec_prelude"
+                ));
+                ObservedUnstableSource::Unknown(source_raw.to_owned())
+            }
+        };
+        let entry = ObservedUnstableFeature { id, source };
+        if !seen.insert(entry.clone()) {
+            violations.push(format!(
+                "{ptr}: duplicate observed unstable feature ({}, {source_raw})",
+                entry.id
+            ));
+            continue;
+        }
+        if let Some(ref p) = prev
+            && p > &entry
+        {
+            violations.push(format!(
+                "{ptr}: observed_anneal_unstable_features must be strictly sorted by (id, source) \
+                 (`{}:{}` before `{}:{}`)",
+                p.id,
+                p.source.as_str(),
+                entry.id,
+                entry.source.as_str()
+            ));
+        }
+        prev = Some(entry.clone());
+        out.push(entry);
+    }
+    Ok(out)
 }
 
 fn parse_tcb_shims(
@@ -5323,6 +5428,151 @@ pub(crate) mod tests {
                 .any(|v| v.contains("sorted and deduplicated")),
             "expected unsorted assumed_stubs violation, got {:?}",
             parsed_unsorted.invariant_violations
+        );
+    }
+
+    #[test]
+    fn observed_anneal_unstable_features_gate_and_stability_channel() {
+        let mut r = sample_success_json();
+        r["observed_anneal_unstable_features"] = json!([
+            { "id": "mir_alloc", "source": "cartridge" },
+            { "id": "spec_models", "source": "dependency" }
+        ]);
+        let env = parse_and_validate_receipt(&serde_json::to_vec(&r).unwrap()).unwrap();
+        assert!(env.invariant_violations.is_empty(), "{:?}", env.invariant_violations);
+        assert!(env.unrecognized_fields.is_empty(), "{:?}", env.unrecognized_fields);
+        let ParsedReceipt::Success(ref s) = env.receipt else {
+            panic!("expected SuccessReceipt");
+        };
+        assert_eq!(s.stability_channel(), StabilityChannel::Unstable);
+
+        // Default audit rejects every unallowed observed unstable feature.
+        let default_fails = env.evaluate_policy(&PolicyRequirements::default());
+        assert!(
+            default_fails.iter().any(|f| f.contains("unallowed_unstable_feature:mir_alloc")),
+            "{default_fails:?}"
+        );
+        assert!(
+            default_fails.iter().any(|f| f.contains("unallowed_unstable_feature:spec_models")),
+            "{default_fails:?}"
+        );
+
+        // Allowing both clears the policy failure while keeping stability
+        // channel orthogonal to `taint_reasons`.
+        let allowed_policy = PolicyRequirements {
+            allowed_anneal_unstable: BTreeSet::from([
+                "mir_alloc".to_owned(),
+                "spec_models".to_owned(),
+            ]),
+            ..PolicyRequirements::default()
+        };
+        assert!(
+            env.evaluate_policy(&allowed_policy).is_empty(),
+            "{:?}",
+            env.evaluate_policy(&allowed_policy)
+        );
+
+        // Even when `policy.check` is false, a non-empty
+        // `allowed_anneal_unstable` allowlist rejects unallowed observed
+        // features on `SuccessReceipt` and fails closed on `FailureReceipt`.
+        let partial_passive = PolicyRequirements {
+            allowed_anneal_unstable: BTreeSet::from(["mir_alloc".to_owned()]),
+            ..PolicyRequirements::passive()
+        };
+        let partial_fails = env.evaluate_policy(&partial_passive);
+        assert!(
+            partial_fails.iter().any(|f| f.contains("unallowed_unstable_feature:spec_models")),
+            "{partial_fails:?}"
+        );
+        let fail_json = json!({
+            "schema_version": 3,
+            "taint_reasons": [],
+            "elaboration_sandbox": "linux_bwrap",
+            "status": "proof_failed",
+            "phase": "audit",
+            "detail": "kernel rejected declaration",
+            "artifacts": null
+        });
+        let fail_env =
+            parse_and_validate_receipt(&serde_json::to_vec(&fail_json).unwrap()).unwrap();
+        let fail_gate = fail_env.evaluate_policy(&partial_passive);
+        assert!(
+            fail_gate.iter().any(|f| f.contains("did not succeed")),
+            "{fail_gate:?}"
+        );
+    }
+
+    #[test]
+    fn rejects_malformed_observed_anneal_unstable_features() {
+        // 1. Invalid feature ID, unknown source, duplicate entry, unsorted
+        // entries, and unrecognized nested keys.
+        let mut r = sample_success_json();
+        r["observed_anneal_unstable_features"] = json!([
+            { "id": "Bad-Id", "source": "cartridge" },
+            { "id": "mir_alloc", "source": "future_source" },
+            { "id": "spec_models", "source": "dependency", "extra": 1 },
+            { "id": "spec_models", "source": "dependency" },
+            { "id": "mir_alloc", "source": "cartridge" }
+        ]);
+        let env = parse_and_validate_receipt(&serde_json::to_vec(&r).unwrap()).unwrap();
+        assert!(
+            env.invariant_violations.iter().any(|v| v.contains("Bad-Id")),
+            "{:?}",
+            env.invariant_violations
+        );
+        assert!(
+            env.invariant_violations.iter().any(|v| v.contains("future_source")),
+            "{:?}",
+            env.invariant_violations
+        );
+        assert!(
+            env.invariant_violations
+                .iter()
+                .any(|v| v.contains("duplicate observed unstable feature (spec_models, dependency)")),
+            "{:?}",
+            env.invariant_violations
+        );
+        assert!(
+            env.invariant_violations
+                .iter()
+                .any(|v| v.contains("strictly sorted by (id, source)")),
+            "{:?}",
+            env.invariant_violations
+        );
+        assert!(
+            env.unrecognized_fields
+                .contains(&"/observed_anneal_unstable_features/2/extra".to_owned()),
+            "{:?}",
+            env.unrecognized_fields
+        );
+        // Preserving malformed/future-source entries ensures the receipt never
+        // downgrades to `StabilityChannel::Stable` or erases diff regressions.
+        let ParsedReceipt::Success(ref malformed_s) = env.receipt else {
+            panic!("expected SuccessReceipt");
+        };
+        assert_eq!(malformed_s.stability_channel(), StabilityChannel::Unstable);
+        assert_eq!(malformed_s.observed_anneal_unstable_features.len(), 4);
+
+        // Lexicographic `(id, source)` ordering (`capture` < `cartridge` <
+        // `dependency` < `spec_prelude`) is accepted for entries sharing an ID.
+        let mut multi_src = sample_success_json();
+        multi_src["observed_anneal_unstable_features"] = json!([
+            { "id": "mir_alloc", "source": "capture" },
+            { "id": "mir_alloc", "source": "cartridge" },
+            { "id": "mir_alloc", "source": "dependency" },
+            { "id": "mir_alloc", "source": "spec_prelude" }
+        ]);
+        let multi_env =
+            parse_and_validate_receipt(&serde_json::to_vec(&multi_src).unwrap()).unwrap();
+        assert!(multi_env.invariant_violations.is_empty(), "{:?}", multi_env.invariant_violations);
+
+        // 2. Non-object array element fails operational schema parsing.
+        let mut non_obj = sample_success_json();
+        non_obj["observed_anneal_unstable_features"] = json!(["not_an_object"]);
+        let err = parse_and_validate_receipt(&serde_json::to_vec(&non_obj).unwrap()).unwrap_err();
+        assert!(
+            format!("{err:?}").contains("must be an object with `id` and `source`"),
+            "{err:?}"
         );
     }
 }

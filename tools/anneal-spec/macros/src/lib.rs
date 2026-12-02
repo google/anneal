@@ -124,6 +124,41 @@ pub fn assume_stub(attr: TokenStream, item: TokenStream) -> TokenStream {
     item
 }
 
+/// `#[anneal::feature(<id>)]`: declares opt-in use of a registered unstable
+/// specification feature.
+#[proc_macro_attribute]
+pub fn feature(attr: TokenStream, item: TokenStream) -> TokenStream {
+    let attr = proc_macro2::TokenStream::from(attr);
+    let item2 = proc_macro2::TokenStream::from(item.clone());
+    let ok = syn::parse2::<syn::Ident>(attr).map_err(|_| {
+        anneal_spec_lower::Diagnostic::new(
+            "E_ANNEAL_SPEC_SYNTAX",
+            Span::call_site(),
+            "`anneal::feature(...)` expects a single lowercase snake_case feature ID",
+        )
+    });
+    let diag = match ok {
+        Err(d) => Some(d),
+        Ok(ident) => {
+            let id = ident.to_string();
+            if anneal_spec_lower::parse::PREVIEW_UNSTABLE_FEATURES.contains(&id.as_str()) {
+                None
+            } else {
+                Some(anneal_spec_lower::Diagnostic::new(
+                    "E_ANNEAL_UNKNOWN_UNSTABLE_FEATURE",
+                    ident.span(),
+                    format!("unknown unstable specification feature `{id}`"),
+                ))
+            }
+        }
+    };
+    if let Some(d) = diag {
+        let err = proc_macro2::TokenStream::from(error(d));
+        return quote!(#err #item2).into();
+    }
+    item
+}
+
 /// `anneal::external_spec! { impl Trait for Ty { #[spec(..)] fn f(..); } }`
 ///
 /// Expands to nothing after checking syntax.

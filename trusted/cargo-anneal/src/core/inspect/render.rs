@@ -146,6 +146,8 @@ pub fn render_inspection(
             struct JsonView<'a> {
                 receipt_sha256: &'a str,
                 status: &'a str,
+                #[serde(skip_serializing_if = "Option::is_none")]
+                stability_channel: Option<crate::core::unstable::StabilityChannel>,
                 tainted: bool,
                 taint_reasons: &'a [String],
                 profile: &'a crate::core::inspect::profile::AssuranceProfile,
@@ -155,9 +157,14 @@ pub fn render_inspection(
                 artifact_verification: Option<&'a ArtifactVerificationSummary>,
                 receipt: &'a ParsedReceipt,
             }
+            let stability_channel = match &env.receipt {
+                ParsedReceipt::Success(s) => Some(s.stability_channel()),
+                ParsedReceipt::Failure(_) => None,
+            };
             let view = JsonView {
                 receipt_sha256: &env.receipt_sha256,
                 status: env.receipt.status(),
+                stability_channel,
                 tainted: !env.receipt.taint_reasons().is_empty(),
                 taint_reasons: env.receipt.taint_reasons(),
                 profile: &env.profile,
@@ -496,10 +503,15 @@ fn render_human(
     let tainted = !env.receipt.taint_reasons().is_empty();
     let qual_tags = assurance_qualification_tags(&env.receipt);
     let qualified = !qual_tags.is_empty();
+    let unstable_chan = matches!(
+        &env.receipt,
+        ParsedReceipt::Success(s)
+            if s.stability_channel() == crate::core::unstable::StabilityChannel::Unstable
+    );
     let badge = style_badge(
         opts.use_color,
         env.receipt.is_success() && env.invariant_violations.is_empty(),
-        tainted || qualified || !env.unrecognized_fields.is_empty(),
+        tainted || qualified || unstable_chan || !env.unrecognized_fields.is_empty(),
         &sanitize_inline_string(env.receipt.status()),
     );
     let qual_suffix = if qualified { " [QUALIFIED]" } else { "" };
@@ -553,6 +565,20 @@ fn render_human(
                         out,
                         "  candidate_features: {}",
                         sanitize_inline_string(&cf.join(", "))
+                    );
+                }
+                if !s.observed_anneal_unstable_features.is_empty() {
+                    let sorted: BTreeSet<&crate::core::unstable::ObservedUnstableFeature> =
+                        s.observed_anneal_unstable_features.iter().collect();
+                    let entries: Vec<String> = sorted
+                        .into_iter()
+                        .map(|e| format!("{}:{}", e.id, e.source.as_str()))
+                        .collect();
+                    let _ = writeln!(
+                        out,
+                        "  stability_channel: {} ({})",
+                        s.stability_channel().as_str(),
+                        sanitize_inline_string(&entries.join(", "))
                     );
                 }
                 let stdlib_suffix = s
@@ -916,6 +942,20 @@ fn render_ledger(
                 let _ =
                     writeln!(out, "candidate_features={}", sanitize_inline_string(&cf.join(",")));
             }
+            if !s.observed_anneal_unstable_features.is_empty() {
+                let sorted: BTreeSet<&crate::core::unstable::ObservedUnstableFeature> =
+                    s.observed_anneal_unstable_features.iter().collect();
+                let entries: Vec<String> = sorted
+                    .into_iter()
+                    .map(|e| sanitize_inline_string(&format!("{}:{}", e.id, e.source.as_str())))
+                    .collect();
+                let _ = writeln!(out, "stability_channel={}", s.stability_channel().as_str());
+                let _ = writeln!(
+                    out,
+                    "observed_anneal_unstable_features={}",
+                    entries.join(",")
+                );
+            }
             if let Some(pa) = &s.permitted_axioms {
                 let _ = writeln!(out, "permitted_axioms={}", sanitize_inline_string(&pa.join(",")));
             }
@@ -1162,6 +1202,20 @@ fn render_markdown(
         {
             let _ =
                 writeln!(out, "| Candidate Features | {} |", format_gfm_code_cell(&cf.join(", ")));
+        }
+        if !s.observed_anneal_unstable_features.is_empty() {
+            let sorted: BTreeSet<&crate::core::unstable::ObservedUnstableFeature> =
+                s.observed_anneal_unstable_features.iter().collect();
+            let entries: Vec<String> = sorted
+                .into_iter()
+                .map(|e| format!("{}:{}", e.id, e.source.as_str()))
+                .collect();
+            let _ = writeln!(
+                out,
+                "| Stability Channel | {} ({}) |",
+                format_gfm_code_cell(s.stability_channel().as_str()),
+                format_gfm_code_cell(&entries.join(", "))
+            );
         }
         let _ = writeln!(out, "| Axioms | {} |", format_gfm_code_cell(&s.axioms.join(", ")));
         if let Some(pa) = &s.permitted_axioms {
@@ -1803,6 +1857,66 @@ mod tests {
                  law_heads=[Eq(Nat), And], step_bounds=false` |"
             ),
             "{md}"
+        );
+    }
+
+    #[test]
+    fn renders_stability_channel_and_observed_anneal_unstable_features_across_formats() {
+        let mut r = sample_success_json();
+        r["observed_anneal_unstable_features"] = json!([
+            { "id": "mir_alloc", "source": "cartridge" },
+            { "id": "spec_models", "source": "dependency" }
+        ]);
+        let env = parse_and_validate_receipt(&serde_json::to_vec(&r).unwrap()).unwrap();
+        assert!(env.invariant_violations.is_empty(), "{:?}", env.invariant_violations);
+
+        let human = render_inspection(&env, None, &[], &RenderOptions::default());
+        assert!(
+            human.contains("  stability_channel: unstable (mir_alloc:cartridge, spec_models:dependency)\n"),
+            "{human}"
+        );
+
+        let ledger = render_inspection(
+            &env,
+            None,
+            &[],
+            &RenderOptions { format: InspectFormat::Ledger, ..RenderOptions::default() },
+        );
+        assert!(ledger.contains("stability_channel=unstable\n"), "{ledger}");
+        assert!(
+            ledger.contains(
+                "observed_anneal_unstable_features=mir_alloc:cartridge,spec_models:dependency\n"
+            ),
+            "{ledger}"
+        );
+
+        let md = render_inspection(
+            &env,
+            None,
+            &[],
+            &RenderOptions { format: InspectFormat::Markdown, ..RenderOptions::default() },
+        );
+        assert!(
+            md.contains(
+                "| Stability Channel | `unstable` (`mir_alloc:cartridge, spec_models:dependency`) |\n"
+            ),
+            "{md}"
+        );
+
+        let json_out = render_inspection(
+            &env,
+            None,
+            &[],
+            &RenderOptions { format: InspectFormat::Json, ..RenderOptions::default() },
+        );
+        let parsed: serde_json::Value = serde_json::from_str(&json_out).unwrap();
+        assert_eq!(parsed["stability_channel"], json!("unstable"));
+        assert_eq!(
+            parsed["receipt"]["observed_anneal_unstable_features"],
+            json!([
+                { "id": "mir_alloc", "source": "cartridge" },
+                { "id": "spec_models", "source": "dependency" }
+            ])
         );
     }
 }

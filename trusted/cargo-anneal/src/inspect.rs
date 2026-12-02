@@ -169,6 +169,7 @@ pub struct InspectArgs {
             "require_kernel_replay",
             "allowed_axioms",
             "allowed_unstable_features",
+            "allow_anneal_unstable",
             "forbid_incomplete_unstable_features",
             "require_exact_artifacts",
             "no_regressions",
@@ -205,6 +206,16 @@ pub struct InspectArgs {
         conflicts_with_all = ["diff", "require_untainted"]
     )]
     pub allowed_unstable_features: Option<Vec<String>>,
+    /// Opt-in Anneal unstable feature IDs (`-Z <id>`) admitted for this audit
+    /// (comma-separated or repeatable; default empty).
+    #[arg(
+        long = "allow-anneal-unstable",
+        value_delimiter = ',',
+        value_name = "FEATURE",
+        value_parser = parse_feature_name_arg,
+        conflicts_with = "diff"
+    )]
+    pub allow_anneal_unstable: Vec<String>,
     /// Exit `1` if the receipt enables any unstable feature that `rustc`
     /// marks incomplete.
     #[arg(long, conflicts_with = "diff")]
@@ -394,6 +405,7 @@ fn run(
             .allowed_unstable_features
             .as_ref()
             .map(|list| list.iter().cloned().collect()),
+        allowed_anneal_unstable: args.allow_anneal_unstable.iter().cloned().collect(),
         forbid_incomplete_unstable_features: args.forbid_incomplete_unstable_features,
         unknown_fields: unknown_policy,
     };

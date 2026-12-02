@@ -77,6 +77,9 @@ mod target;
 mod theory_bundle;
 mod toolchain;
 mod trusted_bundle;
+#[forbid(unsafe_code)]
+#[doc(hidden)]
+pub mod unstable;
 mod verify;
 
 #[doc(hidden)]

@@ -235,6 +235,36 @@ pub fn diff_receipts(
             );
         }
 
+        let b_obs: BTreeSet<&crate::core::unstable::ObservedUnstableFeature> =
+            b.observed_anneal_unstable_features.iter().collect();
+        let h_obs: BTreeSet<&crate::core::unstable::ObservedUnstableFeature> =
+            h.observed_anneal_unstable_features.iter().collect();
+        if b_obs != h_obs {
+            let regressed = h_obs.difference(&b_obs).next().is_some();
+            let fmt_obs = |set: &BTreeSet<&crate::core::unstable::ObservedUnstableFeature>| {
+                if set.is_empty() {
+                    "[]".to_owned()
+                } else {
+                    set.iter()
+                        .map(|e| format!("{}:{}", e.id, e.source.as_str()))
+                        .collect::<Vec<_>>()
+                        .join(",")
+                }
+            };
+            push(
+                &mut changes,
+                if regressed { DiffTier::TierA } else { DiffTier::TierB },
+                "observed_anneal_unstable_features",
+                fmt_obs(&b_obs),
+                fmt_obs(&h_obs),
+                if regressed {
+                    "head observes new or wider Anneal unstable feature dependency"
+                } else {
+                    "head retired Anneal unstable feature dependency"
+                },
+            );
+        }
+
         if b.elaboration_sandbox != h.elaboration_sandbox {
             let weakened = h.elaboration_sandbox == "none" && b.elaboration_sandbox != "none";
             push(
@@ -2911,6 +2941,67 @@ mod tests {
                 .any(|c| c.field == "configuration.assumed_stubs" && c.tier == DiffTier::TierB),
             "{:?}",
             diff_retire.changes
+        );
+    }
+
+    #[test]
+    fn diff_classifies_observed_anneal_unstable_features_addition_as_tier_a() {
+        let base_json = sample_success_json();
+        let mut head_json = sample_success_json();
+        head_json["observed_anneal_unstable_features"] = json!([
+            { "id": "mir_alloc", "source": "cartridge" }
+        ]);
+
+        let base = parse_and_validate_receipt(&serde_json::to_vec(&base_json).unwrap()).unwrap();
+        let head = parse_and_validate_receipt(&serde_json::to_vec(&head_json).unwrap()).unwrap();
+        let forward = diff_receipts(&base, &head, false);
+        assert!(forward.has_regressions, "{:?}", forward.changes);
+        assert!(
+            forward.changes.iter().any(|c| {
+                c.field == "observed_anneal_unstable_features"
+                    && c.tier == DiffTier::TierA
+                    && c.base == "[]"
+                    && c.head == "mir_alloc:cartridge"
+            }),
+            "{:?}",
+            forward.changes
+        );
+
+        let reverse = diff_receipts(&head, &base, false);
+        assert!(!reverse.has_regressions, "{:?}", reverse.changes);
+        assert!(
+            reverse.changes.iter().any(|c| {
+                c.field == "observed_anneal_unstable_features"
+                    && c.tier == DiffTier::TierB
+                    && c.base == "mir_alloc:cartridge"
+                    && c.head == "[]"
+            }),
+            "{:?}",
+            reverse.changes
+        );
+
+        let mut perm_a_json = sample_success_json();
+        perm_a_json["observed_anneal_unstable_features"] = json!([
+            { "id": "mir_alloc", "source": "cartridge" },
+            { "id": "spec_models", "source": "dependency" }
+        ]);
+        let mut perm_b_json = sample_success_json();
+        perm_b_json["observed_anneal_unstable_features"] = json!([
+            { "id": "spec_models", "source": "dependency" },
+            { "id": "mir_alloc", "source": "cartridge" }
+        ]);
+        let perm_a =
+            parse_and_validate_receipt(&serde_json::to_vec(&perm_a_json).unwrap()).unwrap();
+        let perm_b =
+            parse_and_validate_receipt(&serde_json::to_vec(&perm_b_json).unwrap()).unwrap();
+        let perm_diff = diff_receipts(&perm_a, &perm_b, false);
+        assert!(
+            !perm_diff
+                .changes
+                .iter()
+                .any(|c| c.field == "observed_anneal_unstable_features"),
+            "{:?}",
+            perm_diff.changes
         );
     }
 }

@@ -409,12 +409,13 @@ pub struct VerifyArgs {
     /// directly inside `ExecSeal` on Lean `v4.35.0+`.
     #[arg(long, global = true)]
     paranoid_quorum: bool,
-    /// Admit an unstable `#![feature(...)]` gate on the target crate; repeat
-    /// or comma-separate for several (never wildcards). Taints the receipt
-    /// even when the crate enables none of them. Compiler-internal features,
-    /// `ergonomic_clones`, and `rustc_private` stay refused.
+    /// Admit an unmodeled unstable `#![feature(...)]` gate on the target crate;
+    /// repeat or comma-separate for several (never wildcards). Taints the
+    /// receipt even when the crate enables none of them. Compiler-internal
+    /// features, `ergonomic_clones`, and `rustc_private` stay refused.
     #[arg(
-        long,
+        long = "allow-unmodeled-rust-feature",
+        visible_alias = "allow-unstable-feature",
         global = true,
         value_name = "FEATURE",
         value_delimiter = ',',

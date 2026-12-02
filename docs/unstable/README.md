@@ -20,13 +20,19 @@ capabilities that are not yet ready for default verification.
   validation run in CI (`ci/check_unstable_registry.py` and
   `ci/check_cartridges_lock.py` under `anneal-ci-tests`), and PR hygiene
   enforces the 90-day `review_by` horizon and graduation anti-laundering
-  (`ci/check_pr_hygiene.py`). No `trusted/locks/cartridges.lock.json` file or
-  active unstable features exist on `main` yet.
-- **Planned follow-up PRs (not yet active on `main`):** CLI flag plumbing
-  (`-Z <id>`, `--anneal-unstable <id>`, and `cargo anneal -Z help`),
-  `anneal.toml` `[unstable] proof_libraries` for `Anneal.Unstable.<id>`,
-  verdict-binding `trusted/locks/cartridges.lock.json` pinning, and receipt
-  recording/audit gating.
+  (`ci/check_pr_hygiene.py`). CLI flag parsing (`-Z <id>`,
+  `--anneal-unstable <id>`, and `cargo anneal -Z help`), inline specification
+  attribute validation (`#[anneal::feature(<id>)]` and
+  `E_ANNEAL_UNKNOWN_UNSTABLE_FEATURE`), and receipt inspection, diffing, and
+  audit gating (`observed_anneal_unstable_features[]` and
+  `--allow-anneal-unstable=<id>`, with `--allow-unmodeled-rust-feature` as the
+  primary flag for unmodeled target Rust `#![feature(...)]` gates) are also
+  active. No `trusted/locks/cartridges.lock.json` file or active unstable
+  features exist on `main` yet.
+- **Planned follow-up PRs (as the first unstable feature registers):** Stage-O /
+  Stage-L emission of `observed_anneal_unstable_features[]`, verdict-binding
+  `trusted/locks/cartridges.lock.json` pinning, and opt-in
+  `Anneal.Unstable.<id>` proof libraries.
 
 ## Verdict-binding facts vs. governance metadata
 
@@ -36,19 +42,18 @@ governs feature lifecycle:
 - **Verdict-binding facts (planned)** will live in authenticated verification
   artifacts (`trusted/locks/cartridges.lock.json`, per-capture
   `capture_unstable_features[]`, and byte-pinned unstable specification
-  preludes under `Specs.Unstable.<id>`). Once receipt plumbing lands,
+  preludes under `Specs.Unstable.<id>`). Once Stage-O / Stage-L emission lands,
   verification will derive the set of Anneal unstable features a proof
   actually used—including transitively through verified dependencies—and
   record them in `receipt.json` under `observed_anneal_unstable_features[]`
   (distinct from Receipt v3's existing target-Rust `#![feature(...)]` list at
   `unstable_features.observed[]` and its capture mirror
   `configuration.observed_unstable_features[]`, which are controlled by
-  `--allow-unstable-feature`). Default audits will then reject any receipt
-  reporting an Anneal unstable feature unless the auditor explicitly passes
-  `--allow-anneal-unstable=<id>`. Unstable proof-only libraries
-  (`Anneal.Unstable.<id>`) will be opt-in via per-target `anneal.toml`
-  `[unstable] proof_libraries` and cannot enter proved statements, so they
-  will not taint a stable verdict.
+  `--allow-unmodeled-rust-feature` or its `--allow-unstable-feature` alias).
+  Default audits reject any receipt reporting an Anneal unstable feature unless
+  the auditor explicitly passes `--allow-anneal-unstable=<id>`. Unstable
+  proof-only libraries (`Anneal.Unstable.<id>`) will be opt-in and cannot enter
+  proved statements, so they will not taint a stable verdict.
 - **Governance metadata (active today)** lives in this directory as one TOML
   file and one documentation page per feature (`docs/unstable/<id>.toml` and
   `docs/unstable/<id>.md`). Updating owners, documentation, or a 90-day review

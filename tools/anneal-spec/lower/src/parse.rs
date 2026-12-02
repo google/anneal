@@ -1430,12 +1430,18 @@ fn token_path(tokens: TokenStream) -> String {
     tokens.to_string().replace(' ', "")
 }
 
+/// Preview unstable features recognized by `#[anneal::feature(<id>)]` and
+/// `#[cfg_attr(anneal, anneal::feature(<id>))]`. Checked for bidirectional
+/// parity against `docs/unstable/<id>.toml` by `ci/check_unstable_registry.py`.
+pub const PREVIEW_UNSTABLE_FEATURES: &[&str] = &[];
+
 /// The anneal attribute an item carries, if any.
 enum AnnealAttr {
     Spec(TokenStream, Span),
     Pure,
     VacuousOk(String),
     AssumeStub(String),
+    Feature,
 }
 
 /// Recognizes `#[anneal::X(..)]`, `#[X(..)]` (inside `external_spec!`), and
@@ -1522,7 +1528,28 @@ fn classify_meta(
             };
             Ok(Some(AnnealAttr::AssumeStub(reason)))
         }
-        ("spec" | "pure" | "vacuous_ok" | "assume_stub", _) => Err(Diagnostic::new(
+        ("feature", syn::Meta::List(l)) => {
+            let ident: syn::Ident = syn::parse2(l.tokens.clone()).map_err(|_| {
+                Diagnostic::new(
+                    "E_ANNEAL_SPEC_SYNTAX",
+                    span,
+                    "`anneal::feature(...)` expects a single lowercase snake_case feature ID",
+                )
+            })?;
+            let id = ident.to_string();
+            if !PREVIEW_UNSTABLE_FEATURES.contains(&id.as_str()) {
+                return Err(Diagnostic::new(
+                    "E_ANNEAL_UNKNOWN_UNSTABLE_FEATURE",
+                    ident.span(),
+                    format!(
+                        "unknown unstable specification feature `{id}` (run `cargo anneal -Z \
+                         help` to list active unstable features)"
+                    ),
+                ));
+            }
+            Ok(Some(AnnealAttr::Feature))
+        }
+        ("spec" | "pure" | "vacuous_ok" | "assume_stub" | "feature", _) => Err(Diagnostic::new(
             "E_ANNEAL_SPEC_SYNTAX",
             span,
             format!("malformed `anneal::{name}` attribute"),
@@ -1613,6 +1640,7 @@ fn collect_attrs(
                 }
                 out.assume_stub = Some((r, attr.span()));
             }
+            Some(AnnealAttr::Feature) => {}
             None => {}
         }
     }
@@ -2053,6 +2081,7 @@ const RESERVED_CLAIM_NAMES: &[&str] = &[
     "Expected",
     "Specs",
     "Spec",
+    "Unstable",
     "Generated",
     "Proof",
     "ProofLib",
@@ -2279,7 +2308,7 @@ pub fn ignored_anneal_paths(stream: TokenStream, handled: &[Span]) -> Vec<(Span,
                             if g.delimiter() == Delimiter::Brace);
                 let named = path
                     && matches!(tts.get(i + 3), Some(TokenTree::Ident(n))
-                        if ["spec", "pure", "vacuous_ok", "assume_stub", "external_spec"]
+                        if ["spec", "pure", "vacuous_ok", "assume_stub", "feature", "external_spec"]
                             .iter()
                             .any(|k| n == k));
                 if renamed || glob {
@@ -2294,7 +2323,10 @@ pub fn ignored_anneal_paths(stream: TokenStream, handled: &[Span]) -> Vec<(Span,
                 let Some(TokenTree::Ident(n)) = tts.get(i + 3) else { continue };
                 let name = n.to_string();
                 let is_attr = in_attr
-                    && matches!(name.as_str(), "spec" | "pure" | "vacuous_ok" | "assume_stub");
+                    && matches!(
+                        name.as_str(),
+                        "spec" | "pure" | "vacuous_ok" | "assume_stub" | "feature"
+                    );
                 let is_macro = name == "external_spec"
                     && matches!(tts.get(i + 4), Some(TokenTree::Punct(p)) if p.as_char() == '!')
                     && matches!(tts.get(i + 5), Some(TokenTree::Group(_)));
@@ -2312,8 +2344,8 @@ pub fn ignored_anneal_paths(stream: TokenStream, handled: &[Span]) -> Vec<(Span,
 
 /// Uses of the `anneal` cfg, or of the identifier `anneal`, other than
 /// `#[cfg_attr(anneal, A)]` where `A` is `anneal::spec(..)`, `anneal::pure`,
-/// `anneal::vacuous_ok(..)`, or `anneal::assume_stub(..)`, and `anneal::`
-/// paths.
+/// `anneal::vacuous_ok(..)`, `anneal::assume_stub(..)`, or
+/// `anneal::feature(..)`, and `anneal::` paths.
 ///
 /// Those attributes carry specifications and nothing else. Any other code
 /// conditional on `anneal` (a `#[cfg(anneal)]` item, a compound predicate such
@@ -2323,7 +2355,7 @@ pub fn ignored_anneal_paths(stream: TokenStream, handled: &[Span]) -> Vec<(Span,
 /// (`#[cfg($p)]` with `m!(not(anneal))`), so the identifier `anneal` is
 /// reserved: it may appear only as the predicate of an accepted `cfg_attr` or
 /// at the start of an
-/// `anneal::{spec,pure,vacuous_ok,assume_stub,external_spec}` path.
+/// `anneal::{spec,pure,vacuous_ok,assume_stub,feature,external_spec}` path.
 pub fn cfg_anneal_misuse(stream: TokenStream) -> Vec<Span> {
     /// Whether `id` is `name`, written plainly or as the raw identifier
     /// `r#name`, which `rustc` treats identically in a cfg.
@@ -2353,7 +2385,8 @@ pub fn cfg_anneal_misuse(stream: TokenStream) -> Vec<Span> {
             [TokenTree::Group(g)] => g.delimiter() == Delimiter::Parenthesis,
             _ => false,
         };
-        head && matches!(name.as_str(), "spec" | "pure" | "vacuous_ok" | "assume_stub") && args_ok
+        head && matches!(name.as_str(), "spec" | "pure" | "vacuous_ok" | "assume_stub" | "feature")
+            && args_ok
     }
     /// Walks `stream`. `in_attr` is set inside `#[..]` and `#![..]`;
     /// `reported` inside a group already reported, so that one misuse yields
@@ -2395,13 +2428,14 @@ pub fn cfg_anneal_misuse(stream: TokenStream) -> Vec<Span> {
             let mut misused = None;
             if is(id, "anneal") {
                 // Exactly `anneal::spec`, `anneal::pure`, `anneal::vacuous_ok`,
-                // `anneal::assume_stub`, or `anneal::external_spec`.
-                // `ignored_anneal_paths` rejects those that are not in a
-                // position the parser reads, such as macro arguments.
+                // `anneal::assume_stub`, `anneal::feature`, or
+                // `anneal::external_spec`. `ignored_anneal_paths` rejects those
+                // that are not in a position the parser reads, such as macro
+                // arguments.
                 let joint = matches!(tts.get(i + 1),
                     Some(TokenTree::Punct(p)) if p.as_char() == ':' && p.spacing() == Spacing::Joint);
                 let named = matches!(tts.get(i + 3), Some(TokenTree::Ident(n))
-                    if ["spec", "pure", "vacuous_ok", "assume_stub", "external_spec"]
+                    if ["spec", "pure", "vacuous_ok", "assume_stub", "feature", "external_spec"]
                         .iter()
                         .any(|k| n == k));
                 let path = *id == "anneal" && joint && punct(Some(i + 2), ':') && named;
@@ -2453,4 +2487,30 @@ pub fn check_clause_syntax(stream: TokenStream, span: Span) -> Result<(), Diagno
 /// Checks only the syntax of an `external_spec! { ... }` body.
 pub fn check_external_syntax(stream: TokenStream) -> Result<(), Diagnostic> {
     parse_external(stream, &mut Collected::default())
+}
+
+#[cfg(test)]
+mod unstable_feature_tests {
+    use super::*;
+
+    #[test]
+    fn unstable_slug_is_reserved() {
+        assert!(!is_claim_ident("Unstable"));
+        assert!(!is_claim_ident("unstable"));
+        assert!(is_claim_ident("MyCrate"));
+    }
+
+    #[test]
+    fn unknown_anneal_feature_attr_fails_closed() {
+        let src = r#"
+            #[cfg_attr(anneal, anneal::feature(mir_alloc))]
+            #[cfg_attr(anneal, anneal::spec(ensures(|r| r == 0)))]
+            pub fn zero() -> u32 { 0 }
+        "#;
+        let file: syn::File = syn::parse_str(src).unwrap();
+        let mut out = Collected::default();
+        let err = collect_items(&file.items, &[], &mut out).unwrap_err();
+        assert_eq!(err.code, "E_ANNEAL_UNKNOWN_UNSTABLE_FEATURE");
+        assert!(err.message.contains("mir_alloc"), "{}", err.message);
+    }
 }

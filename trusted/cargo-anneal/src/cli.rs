@@ -10,7 +10,14 @@
 
 #[cfg(feature = "setup")]
 use crate::setup;
-use crate::{init, inspect, verify};
+use crate::{
+    init, inspect,
+    unstable::{
+        UnstableFlagResolution, format_graduated_warning, render_unstable_help,
+        resolve_unstable_flag,
+    },
+    verify,
+};
 
 /// Package version of `cargo-anneal` for CLI version output and external test
 /// assertions.
@@ -50,6 +57,16 @@ struct Cli {
     /// `inspect` keeps 12-char digests unless `--full-digests` is passed).
     #[arg(short = 'v', long, global = true, conflicts_with = "quiet")]
     verbose: bool,
+    /// Enable an opt-in Anneal unstable feature (repeatable; pass `-Z help`
+    /// to list registered features).
+    #[arg(
+        short = 'Z',
+        long = "anneal-unstable",
+        global = true,
+        action = clap::ArgAction::Append,
+        value_name = "FEATURE"
+    )]
+    anneal_unstable: Vec<String>,
     #[command(subcommand)]
     command: Option<Command>,
 }
@@ -173,11 +190,30 @@ fn parse(mut args: Vec<OsString>) -> Result<Cli, clap::Error> {
         args.remove(1);
     }
     let cli = Cli::try_parse_from(args)?;
-    match cli.command {
-        Some(Command::Verify(ref verify_args)) => verify_args.validate(Cli::command())?,
-        Some(Command::Inspect(ref inspect_args)) => inspect_args.validate(Cli::command())?,
-        Some(Command::ShardPlan(ref shard_args)) => shard_args.validate(Cli::command())?,
-        _ => {}
+    let mut help_requested = false;
+    let mut graduated_warnings = Vec::new();
+    for flag in &cli.anneal_unstable {
+        match resolve_unstable_flag(flag) {
+            Ok(UnstableFlagResolution::Help) => help_requested = true,
+            Ok(UnstableFlagResolution::Active(_)) => {}
+            Ok(UnstableFlagResolution::Graduated(grad)) => {
+                graduated_warnings.push(format_graduated_warning(grad));
+            }
+            Err(msg) => {
+                return Err(Cli::command().error(ErrorKind::InvalidValue, msg));
+            }
+        }
+    }
+    if !help_requested {
+        match cli.command {
+            Some(Command::Verify(ref verify_args)) => verify_args.validate(Cli::command())?,
+            Some(Command::Inspect(ref inspect_args)) => inspect_args.validate(Cli::command())?,
+            Some(Command::ShardPlan(ref shard_args)) => shard_args.validate(Cli::command())?,
+            _ => {}
+        }
+        for warn in graduated_warnings {
+            eprintln!("{warn}");
+        }
     }
     Ok(cli)
 }
@@ -203,7 +239,10 @@ fn dispatch(
     cli: Cli,
     install: impl FnOnce(Option<PathBuf>, bool, bool) -> Result<PathBuf, String>,
 ) -> Result<Action, Failure> {
-    let Cli { color, quiet, verbose, command } = cli;
+    let Cli { color, quiet, verbose, anneal_unstable, command } = cli;
+    if anneal_unstable.iter().any(|f| f == "help") {
+        return Ok(Action::Print { output: render_unstable_help(), color, quiet, verbose });
+    }
     match command {
         None => Ok(Action::Print {
             output: format!("{}\n", Cli::command().render_help()),
@@ -235,7 +274,10 @@ fn dispatch(
 
 #[cfg(not(feature = "setup"))]
 fn dispatch(cli: Cli) -> Result<Action, Failure> {
-    let Cli { color, quiet, verbose, command } = cli;
+    let Cli { color, quiet, verbose, anneal_unstable, command } = cli;
+    if anneal_unstable.iter().any(|f| f == "help") {
+        return Ok(Action::Print { output: render_unstable_help(), color, quiet, verbose });
+    }
     match command {
         None => Ok(Action::Print {
             output: format!("{}\n", Cli::command().render_help()),
@@ -958,5 +1000,60 @@ mod tests {
             ]))
             .is_err()
         );
+    }
+
+    #[test]
+    fn anneal_unstable_flag_and_rust_feature_alias() {
+        let help_action = run_without_install(args(&["cargo-anneal", "-Z", "help"]))
+            .expect("-Z help must print live unstable feature list");
+        match help_action {
+            Action::Print { output, .. } => {
+                assert!(output.contains("Opt-in unstable features"), "{output}");
+            }
+            _ => panic!("expected Action::Print for -Z help"),
+        }
+        assert!(matches!(
+            run_without_install(args(&["cargo-anneal", "-Z", "unknown_feature"])),
+            Err(Failure::Arguments(_))
+        ));
+        assert!(matches!(
+            run_without_install(args(&[
+                "cargo-anneal",
+                "inspect",
+                "receipt.json",
+                "--allow-anneal-unstable=mir_alloc",
+            ])),
+            Ok(Action::Inspect { .. })
+        ));
+        assert!(matches!(
+            run_without_install(args(&[
+                "cargo-anneal",
+                "inspect",
+                "receipt.json",
+                "--passive",
+                "--allow-anneal-unstable=mir_alloc",
+            ])),
+            Err(Failure::Arguments(_))
+        ));
+        for flag in ["--allow-unmodeled-rust-feature=fn_align", "--allow-unstable-feature=fn_align"]
+        {
+            #[cfg(feature = "setup")]
+            let argv = &["cargo-anneal", "verify", "--request", "request.json", flag][..];
+            #[cfg(not(feature = "setup"))]
+            let argv = &[
+                "cargo-anneal",
+                "verify",
+                "--capture",
+                "cap",
+                "--sysroot",
+                "sys",
+                "--lean",
+                "lean",
+                "--request",
+                "request.json",
+                flag,
+            ][..];
+            assert!(matches!(run_without_install(args(argv)), Ok(Action::Verify { .. })), "{flag}");
+        }
     }
 }
