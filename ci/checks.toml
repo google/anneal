@@ -387,6 +387,7 @@ inputs = [
     "theory/**",
     "correspondence/**",
     "tools/cargo-anneal/**",
+    "tools/anneal-corpus-scan/canonical_taxonomy_v1.json",
     "tools/anneal-spec/lower/src/**",
     "tools/anneal-spec/tests/**",
     "Specs/**",

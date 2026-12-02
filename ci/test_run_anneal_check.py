@@ -173,6 +173,13 @@ class OmnibusPackWiringTests(unittest.TestCase):
         )
         self.assertTrue(
             any(
+                line.strip() == '"$PY_BIN" -I -B ./ci/check_taxonomy_lockstep.py'
+                for line in ci_tests_mode.splitlines()
+            ),
+            "ci-tests must invoke check_taxonomy_lockstep.py",
+        )
+        self.assertTrue(
+            any(
                 line.strip() == '"$PY_BIN" -I -B ./ci/check_unstable_registry.py'
                 for line in ci_tests_mode.splitlines()
             ),

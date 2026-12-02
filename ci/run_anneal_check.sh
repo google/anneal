@@ -480,6 +480,7 @@ case "$MODE" in
     fi
     "$PY_BIN" -I -B ./ci/check_minirust_pin.py \
       --repo-root . --check-lean --check-anchors
+    "$PY_BIN" -I -B ./ci/check_taxonomy_lockstep.py
     "$PY_BIN" -I -B ./ci/check_phase0_tripwires.py --mode tree
     "$PY_BIN" -I -B ./ci/check_unstable_registry.py
     "$PY_BIN" -I -B ./ci/check_cartridges_lock.py
