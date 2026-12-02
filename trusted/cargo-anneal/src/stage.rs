@@ -2623,6 +2623,17 @@ impl Checker {
         Ok(rt)
     }
 
+    /// Return the already-probed [`SandboxRuntime`] via `&self` for concurrent
+    /// child execution after [`Self::ensure_sandbox_ready`] has run.
+    fn sandbox_runtime_ready(&self, phase: &str) -> Result<SandboxRuntime, Failure> {
+        self.sandbox_runtime.clone().ok_or_else(|| {
+            Failure::operational(
+                phase,
+                "sandbox runtime was not initialized before concurrent child execution",
+            )
+        })
+    }
+
     /// Execute a direct (unsandboxed) Lean child in the stage with
     /// `self.child_timeout` enforced across execution and pipe draining.
     fn run_direct_lean_with_path(
@@ -4261,7 +4272,7 @@ impl Checker {
     /// empty, re-hashing the binary after exit, and streaming NDJSON stdout
     /// directly to `dest_ndjson`.
     fn run_sandboxed_leanexport(
-        &mut self,
+        &self,
         phase: &str,
         extra_olean_root: Option<&Path>,
         args: &[String],
@@ -4297,7 +4308,7 @@ impl Checker {
             ));
         }
 
-        let runtime = self.ensure_sandbox_ready()?;
+        let runtime = self.sandbox_runtime_ready(phase)?;
         let (_run_dir, in_dir, out_dir, tmp_dir) = self.prepare_run_dirs()?;
         set_mode(&in_dir, 0o500)?;
 
@@ -4440,6 +4451,7 @@ impl Checker {
         args.extend(PINNED_INIT_PRIMITIVES.iter().map(|s| (*s).to_owned()));
         args.extend(STANDARD_PERMITTED_AXIOMS.iter().map(|s| (*s).to_owned()));
         args.extend(PINNED_SYSTEM_PLATFORM_DECLS.iter().map(|s| (*s).to_owned()));
+        self.ensure_sandbox_ready()?;
         let sha256 = self.run_sandboxed_leanexport("ndjson-init-primitives", None, &args, &dest)?;
         let bytes = fs::read(&dest)
             .map_err(|e| Failure::operational("ndjson-init-primitives", e.to_string()))?;
@@ -4545,7 +4557,7 @@ impl Checker {
     /// `--ignore-missing` is never passed: `leanexport` aborts on any absent
     /// root or dependency instead of silently truncating the export.
     pub(crate) fn export_ndjson_expected(
-        &mut self,
+        &self,
         trusted_modules: &[String],
         plan: &ExportPlan,
         filename: &str,
@@ -4586,7 +4598,7 @@ impl Checker {
     /// sysroot alone, with zero target `.olean`s mounted, so Action `5c` can
     /// require each sysroot-named constant to equal its clean definition.
     pub(crate) fn export_ndjson_sysroot_pins(
-        &mut self,
+        &self,
         plan: &ExportPlan,
         filename: &str,
     ) -> Result<(PathBuf, String), Failure> {
@@ -4626,6 +4638,7 @@ impl Checker {
         args.push("--".to_string());
         args.push(expected_declaration.to_string());
         args.push(theorem_name.to_string());
+        self.ensure_sandbox_ready()?;
         let sha = self.run_sandboxed_leanexport(phase, Some(&lib_dir), &args, &dest)?;
         Ok((dest, sha))
     }
@@ -4774,7 +4787,7 @@ impl Checker {
     /// binary SHA-256 against its admission digest before and after execution
     /// and enforcing empty `rw_out`.
     fn run_ndjson_standalone_kernel(
-        &mut self,
+        &self,
         phase: &'static str,
         kernel: StandaloneNdjsonKernel,
         bin_host: PathBuf,
@@ -4790,7 +4803,7 @@ impl Checker {
             ));
         }
 
-        let runtime = self.ensure_sandbox_ready()?;
+        let runtime = self.sandbox_runtime_ready(phase)?;
         let (_run_dir, in_dir, out_dir, tmp_dir) = self.prepare_run_dirs()?;
         let in_ndjson = in_dir.join("proof_full.ndjson");
         copy_verified_kernel_input(proof_ndjson_host, &in_ndjson, proof_ndjson_sha256, phase)?;
@@ -4868,7 +4881,7 @@ impl Checker {
     /// kernel bundled in Lean `v4.35.0+`) over `proof_ndjson_host` inside
     /// `ExecSeal`.
     pub(crate) fn run_ndjson_con_ron(
-        &mut self,
+        &self,
         proof_ndjson_host: &Path,
         proof_ndjson_sha256: &str,
     ) -> Result<(), Failure> {
@@ -4925,6 +4938,7 @@ impl Checker {
                 }
             }
         };
+        self.ensure_sandbox_ready()?;
         self.run_ndjson_standalone_kernel(
             phase,
             StandaloneNdjsonKernel::ConLeche,
@@ -4958,6 +4972,7 @@ impl Checker {
                 }
             }
         };
+        self.ensure_sandbox_ready()?;
         self.run_ndjson_standalone_kernel(
             phase,
             StandaloneNdjsonKernel::Lean4lean,
@@ -8009,5 +8024,30 @@ exit 1
         direct_checker.set_max_inspector_result_bytes(Some(4096)).unwrap();
         let ok_json = direct_checker.invoke_inspector("audit", &serde_json::json!({})).unwrap();
         assert!(ok_json["pad"].as_str().unwrap().len() >= 200);
+    }
+
+    #[test]
+    fn prepare_run_dirs_concurrent_disjoint() {
+        let dir = tempfile::tempdir().unwrap();
+        let checker = Checker::new_with_env(dir.path(), None, []).unwrap();
+        create_dir_mode(&checker.stage.join("runs"), 0o700).unwrap();
+        let run_dirs: Vec<PathBuf> = std::thread::scope(|scope| {
+            let handles: Vec<_> = (0..8)
+                .map(|_| {
+                    let checker_ref = &checker;
+                    scope.spawn(move || {
+                        let (run_dir, in_dir, out_dir, tmp_dir) =
+                            checker_ref.prepare_run_dirs().unwrap();
+                        assert!(in_dir.is_dir());
+                        assert!(out_dir.is_dir());
+                        assert!(tmp_dir.is_dir());
+                        run_dir
+                    })
+                })
+                .collect();
+            handles.into_iter().map(|h| h.join().unwrap()).collect()
+        });
+        let unique: BTreeSet<PathBuf> = run_dirs.iter().cloned().collect();
+        assert_eq!(unique.len(), 8, "concurrent prepare_run_dirs collided: {run_dirs:?}");
     }
 }

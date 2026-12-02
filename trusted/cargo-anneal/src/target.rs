@@ -1800,96 +1800,144 @@ impl Checker {
         )?;
         let export_proof_ms = t_proof.elapsed().as_millis() as u64;
 
-        let mut arena = CanonicalArena::new();
-        let init_env = parse_ndjson_reader(
-            io::BufReader::new(init_cached.bytes.as_slice()),
-            &mut arena,
-            "init_primitives_cone",
-        )?;
-        verify_export_meta_matches_toolchain(&init_env.meta, &self.admitted()?.version)?;
-        let (proof_env, parsed_proof_sha) =
-            parse_ndjson_file(&proof_path, &mut arena, "proof_full")?;
-        if parsed_proof_sha != proof_ndjson_sha256 {
-            return Err(Failure::operational(
-                "ndjson-comparator",
-                "proof_full.ndjson changed before verification",
-            ));
-        }
+        // `con-ron --verified` depends only on `proof_full.ndjson` (Action 5b).
+        // On the standard pinned route (where `nanoda_bin` does not precede
+        // `con-ron` and `sorryAx` is disallowed), run `con-ron` concurrently
+        // with `5a` (`exportExpected`) -> `5-pin` (`sysrootPins`) -> Rust
+        // structural compare. Unpinned, `--paranoid-quorum`, and
+        // `--allow-sorry-in-proof` runs keep `nanoda_bin` ahead of `con-ron`
+        // so `nanoda_bin` and structural-compare rejections still fail closed
+        // before spawning `con-ron`. Ensure sandbox state and `runs/` exist
+        // before spawning so both legs borrow `&self` cleanly, join both legs
+        // before returning, and preserve exact incumbent error precedence
+        // (`5a` -> `5-pin` -> compare -> `con-ron`).
+        let paranoid_quorum = self.paranoid_quorum();
+        let unpinned = self.admitted()?.unpinned;
+        let overlap_con_ron = !unpinned && !paranoid_quorum && !request.allow_sorry_in_proof;
+        self.ensure_sandbox_ready()?;
+        create_dir_mode(&self.stage.join("runs"), 0o700)?;
 
-        // Action 5a: disjoint trusted-only expected export.
-        let t_exp = Instant::now();
-        let expected_plan = plan_expected_export(
-            &mut arena,
-            &proof_env,
-            &target_const_origins,
-            &trusted_modules,
-            &request.expected_declaration,
-        )?;
-        let (expected_path, expected_cone_sha256) =
-            self.export_ndjson_expected(&trusted_modules, &expected_plan, "expected_cone.ndjson")?;
-        let (expected_env, parsed_expected_sha) =
-            parse_ndjson_file(&expected_path, &mut arena, "expected_cone")?;
-        if parsed_expected_sha != expected_cone_sha256 {
-            return Err(Failure::operational(
-                "ndjson-comparator",
-                "expected_cone.ndjson changed before verification",
-            ));
-        }
-        let export_expected_ms = t_exp.elapsed().as_millis() as u64;
+        let run_con_ron_leg = overlap_con_ron.then(|| {
+            let proof_path_ref = proof_path.as_path();
+            let proof_sha_ref = proof_ndjson_sha256.as_str();
+            let checker_ref: &Checker = &*self;
+            move || checker_ref.run_ndjson_con_ron(proof_path_ref, proof_sha_ref)
+        });
 
-        // Action 5-pin: clean-sysroot re-export of every sysroot-named
-        // constant either export uses. With no such constant, importing
-        // `Init` alone still yields a metadata-only export to compare against.
-        let t_pins = Instant::now();
-        let mut pin_plan = plan_sysroot_pin_export(
-            &arena,
-            &[&expected_env, &proof_env],
-            &sysroot_const_to_module,
-        )?;
-        if pin_plan.modules.is_empty() {
-            pin_plan.modules.push("Init".to_owned());
-        }
-        let (pins_path, sysroot_pins_sha256) =
-            self.export_ndjson_sysroot_pins(&pin_plan, "sysroot_pins.ndjson")?;
-        let (pins_env, parsed_pins_sha) =
-            parse_ndjson_file(&pins_path, &mut arena, "sysroot_pins")?;
-        if parsed_pins_sha != sysroot_pins_sha256 {
-            return Err(Failure::operational(
-                "ndjson-comparator",
-                "sysroot_pins.ndjson changed before verification",
-            ));
-        }
-        let sysroot_pins_ms = t_pins.elapsed().as_millis() as u64;
+        let (compare_leg_res, con_ron_overlapped) = execute_ndjson_overlap(
+            || -> Result<NdjsonCompareLegOutput, Failure> {
+                let mut arena = CanonicalArena::new();
+                let init_env = parse_ndjson_reader(
+                    io::BufReader::new(init_cached.bytes.as_slice()),
+                    &mut arena,
+                    "init_primitives_cone",
+                )?;
+                verify_export_meta_matches_toolchain(&init_env.meta, &self.admitted()?.version)?;
+                let (proof_env, parsed_proof_sha) =
+                    parse_ndjson_file(&proof_path, &mut arena, "proof_full")?;
+                if parsed_proof_sha != proof_ndjson_sha256 {
+                    return Err(Failure::operational(
+                        "ndjson-comparator",
+                        "proof_full.ndjson changed before verification",
+                    ));
+                }
 
-        // Action 5c (Part 1): pure memory-safe Rust structural verification.
-        let t_cmp = Instant::now();
-        let compare_req = StructuralCompareRequest {
-            theorem_name: &request.theorem_name,
-            expected_module: &request.expected_module,
-            expected_declaration: &request.expected_declaration,
-            canonical_root: &request.canonical_root,
-            subject_declaration: &request.subject_declaration,
-            specification_declaration: &request.specification_declaration,
-            allow_sorry_in_proof: request.allow_sorry_in_proof,
-            forbidden_expected_roots,
-            forbidden_expected_modules,
-            sysroot_const_to_module: &sysroot_const_to_module,
-            target_const_origins: &target_const_origins,
-            target_compiler_overrides: &compiler_overrides,
-        };
-        let summary = verify_ndjson_structure(
-            &mut arena,
-            &init_env,
-            &pins_env,
-            &expected_env,
-            &proof_env,
-            &compare_req,
-        )?;
-        let rust_compare_ms = t_cmp.elapsed().as_millis() as u64;
+                // Action 5a: disjoint trusted-only expected export.
+                let t_exp = Instant::now();
+                let expected_plan = plan_expected_export(
+                    &mut arena,
+                    &proof_env,
+                    &target_const_origins,
+                    &trusted_modules,
+                    &request.expected_declaration,
+                )?;
+                let (expected_path, expected_cone_sha256) = self.export_ndjson_expected(
+                    &trusted_modules,
+                    &expected_plan,
+                    "expected_cone.ndjson",
+                )?;
+                let (expected_env, parsed_expected_sha) =
+                    parse_ndjson_file(&expected_path, &mut arena, "expected_cone")?;
+                if parsed_expected_sha != expected_cone_sha256 {
+                    return Err(Failure::operational(
+                        "ndjson-comparator",
+                        "expected_cone.ndjson changed before verification",
+                    ));
+                }
+                let export_expected_ms = t_exp.elapsed().as_millis() as u64;
+
+                // Action 5-pin: clean-sysroot re-export of every sysroot-named
+                // constant either export uses. With no such constant, importing
+                // `Init` alone still yields a metadata-only export to compare
+                // against.
+                let t_pins = Instant::now();
+                let mut pin_plan = plan_sysroot_pin_export(
+                    &arena,
+                    &[&expected_env, &proof_env],
+                    &sysroot_const_to_module,
+                )?;
+                if pin_plan.modules.is_empty() {
+                    pin_plan.modules.push("Init".to_owned());
+                }
+                let (pins_path, sysroot_pins_sha256) =
+                    self.export_ndjson_sysroot_pins(&pin_plan, "sysroot_pins.ndjson")?;
+                let (pins_env, parsed_pins_sha) =
+                    parse_ndjson_file(&pins_path, &mut arena, "sysroot_pins")?;
+                if parsed_pins_sha != sysroot_pins_sha256 {
+                    return Err(Failure::operational(
+                        "ndjson-comparator",
+                        "sysroot_pins.ndjson changed before verification",
+                    ));
+                }
+                let sysroot_pins_ms = t_pins.elapsed().as_millis() as u64;
+
+                // Action 5c (Part 1): pure memory-safe Rust structural
+                // verification.
+                let t_cmp = Instant::now();
+                let compare_req = StructuralCompareRequest {
+                    theorem_name: &request.theorem_name,
+                    expected_module: &request.expected_module,
+                    expected_declaration: &request.expected_declaration,
+                    canonical_root: &request.canonical_root,
+                    subject_declaration: &request.subject_declaration,
+                    specification_declaration: &request.specification_declaration,
+                    allow_sorry_in_proof: request.allow_sorry_in_proof,
+                    forbidden_expected_roots,
+                    forbidden_expected_modules,
+                    sysroot_const_to_module: &sysroot_const_to_module,
+                    target_const_origins: &target_const_origins,
+                    target_compiler_overrides: &compiler_overrides,
+                };
+                let summary = verify_ndjson_structure(
+                    &mut arena,
+                    &init_env,
+                    &pins_env,
+                    &expected_env,
+                    &proof_env,
+                    &compare_req,
+                )?;
+                let rust_compare_ms = t_cmp.elapsed().as_millis() as u64;
+
+                Ok(NdjsonCompareLegOutput {
+                    expected_cone_sha256,
+                    sysroot_pins_sha256,
+                    export_expected_ms,
+                    sysroot_pins_ms,
+                    rust_compare_ms,
+                    summary,
+                })
+            },
+            run_con_ron_leg,
+        );
 
         // Action 5c (Part 2): independent NDJSON kernels.
         // - `con-ron` (formally verified Rust arena kernel, `--verified`) is
-        //   required unless `sorryAx` is used.
+        //   required unless `sorryAx` is used. On the standard pinned route
+        //   (`!unpinned && !paranoid_quorum && !allow_sorry_in_proof`; see
+        //   `overlap_con_ron`), `con-ron` already ran concurrently with
+        //   `5a -> 5-pin -> compare` and its verdict is surfaced only after
+        //   the compare leg succeeds; otherwise it runs sequentially below
+        //   after `nanoda_bin`.
         // - `nanoda_bin` (Rust, `"unpermitted_axiom_hard_error": true`) runs
         //   first on unpinned runs, under `--paranoid-quorum`, and whenever
         //   `sorryAx` is used (only under `--allow-sorry-in-proof`, which
@@ -1901,24 +1949,43 @@ impl Checker {
         //   replay.
         // Each kernel re-hashes its private copy against
         // `proof_ndjson_sha256`, the digest verified above.
-        let paranoid_quorum = self.paranoid_quorum();
-        let unpinned = self.admitted()?.unpinned;
         let mut kernels_passed = Vec::new();
         let mut kernels_skipped = Vec::new();
-        let nanoda_ms = if summary.sorry_used || paranoid_quorum || unpinned {
-            let t_nanoda = Instant::now();
-            self.run_ndjson_nanoda(&proof_path, &proof_ndjson_sha256, request.allow_sorry_in_proof)?;
-            kernels_passed.push("nanoda_bin".to_owned());
-            t_nanoda.elapsed().as_millis() as u64
-        } else {
-            0
-        };
+        let (compare_out, nanoda_ms, con_ron_pre_ms) = resolve_ndjson_overlap_precedence(
+            compare_leg_res,
+            |out| {
+                if out.summary.sorry_used || paranoid_quorum || unpinned {
+                    let t_nanoda = Instant::now();
+                    self.run_ndjson_nanoda(
+                        &proof_path,
+                        &proof_ndjson_sha256,
+                        request.allow_sorry_in_proof,
+                    )?;
+                    kernels_passed.push("nanoda_bin".to_owned());
+                    Ok(t_nanoda.elapsed().as_millis() as u64)
+                } else {
+                    Ok(0)
+                }
+            },
+            con_ron_overlapped,
+        )?;
+        let NdjsonCompareLegOutput {
+            expected_cone_sha256,
+            sysroot_pins_sha256,
+            export_expected_ms,
+            sysroot_pins_ms,
+            rust_compare_ms,
+            summary,
+        } = compare_out;
         let con_ron_ms = if summary.sorry_used {
             kernels_skipped.push(SkippedKernel {
                 kernel: "con-ron".to_owned(),
                 reason: "sorryAx_present_under_allow_sorry_in_proof".to_owned(),
             });
             0
+        } else if let Some(ms) = con_ron_pre_ms {
+            kernels_passed.push("con-ron".to_owned());
+            ms
         } else {
             let t_con = Instant::now();
             self.run_ndjson_con_ron(&proof_path, &proof_ndjson_sha256)?;
@@ -2191,6 +2258,7 @@ impl Checker {
         &mut self,
         proof_ndjson: &Path,
     ) -> Result<KernelVerdicts, Failure> {
+        self.ensure_sandbox_ready()?;
         let sha = sha256_file(proof_ndjson, "ndjson-kernels")?;
         let mut verdicts = vec![
             ("nanoda_bin", self.run_ndjson_nanoda(proof_ndjson, &sha, false)),
@@ -2212,6 +2280,78 @@ impl Checker {
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect())
     }
+}
+
+/// Output of the `5a -> 5-pin -> structural compare` leg when overlapped with
+/// `con-ron --verified`.
+struct NdjsonCompareLegOutput {
+    expected_cone_sha256: String,
+    sysroot_pins_sha256: String,
+    export_expected_ms: u64,
+    sysroot_pins_ms: u64,
+    rust_compare_ms: u64,
+    summary: crate::ndjson_comparator::StructuralCompareSummary,
+}
+
+/// Result of the concurrently executed `con-ron` leg: `(verdict, elapsed_ms)`.
+type OverlappedConRonResult = (Result<(), Failure>, u64);
+
+/// Run the `5a -> 5-pin -> structural compare` leg concurrently with
+/// `con-ron --verified` (when `run_con_ron` is `Some`), joining both threads
+/// inside `std::thread::scope` before returning either outcome so no child
+/// work outlives the call.
+fn execute_ndjson_overlap<T, FMain, FConRon>(
+    run_main_leg: FMain,
+    run_con_ron: Option<FConRon>,
+) -> (Result<T, Failure>, Option<OverlappedConRonResult>)
+where
+    FMain: FnOnce() -> Result<T, Failure>,
+    FConRon: FnOnce() -> Result<(), Failure> + Send,
+{
+    std::thread::scope(|scope| {
+        let con_ron_handle = run_con_ron.map(|f| {
+            scope.spawn(move || {
+                let t_con = Instant::now();
+                let res = f();
+                (res, t_con.elapsed().as_millis() as u64)
+            })
+        });
+        let main_res = run_main_leg();
+        let con_ron_res = con_ron_handle.map(|handle| {
+            handle.join().unwrap_or_else(|_| {
+                (
+                    Err(Failure::operational(
+                        "ndjson-con-ron",
+                        "con-ron worker thread panicked",
+                    )),
+                    0,
+                )
+            })
+        });
+        (main_res, con_ron_res)
+    })
+}
+
+/// Resolve overlapped NDJSON leg results in strict incumbent error precedence
+/// order: `5a` -> `5-pin` -> structural compare -> `nanoda_bin` -> `con-ron`.
+fn resolve_ndjson_overlap_precedence<T, FNanoda>(
+    main_res: Result<T, Failure>,
+    run_nanoda: FNanoda,
+    con_ron_res: Option<OverlappedConRonResult>,
+) -> Result<(T, u64, Option<u64>), Failure>
+where
+    FNanoda: FnOnce(&T) -> Result<u64, Failure>,
+{
+    let main_out = main_res?;
+    let nanoda_ms = run_nanoda(&main_out)?;
+    let con_ron_ms = match con_ron_res {
+        Some((res, ms)) => {
+            res?;
+            Some(ms)
+        }
+        None => None,
+    };
+    Ok((main_out, nanoda_ms, con_ron_ms))
 }
 
 /// Fail closed unless the NDJSON export metadata names exactly the admitted
@@ -7349,5 +7489,196 @@ theorem Proof.verify : Expected.claim := by
             .map(|a| a.as_str().unwrap())
             .collect();
         assert!(panic_axioms.is_subset(&allowed_axioms), "unexpected axioms: {panic_axioms:?}");
+    }
+
+    #[test]
+    fn ndjson_overlap_enforces_incumbent_error_precedence() {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        };
+
+        #[derive(Clone, Copy)]
+        struct Faults {
+            fail_5a: bool,
+            fail_5_pin: bool,
+            fail_compare: bool,
+            fail_nanoda: bool,
+            fail_con_ron: bool,
+        }
+
+        let run_case = |faults: Faults| -> (Result<(&'static str, u64, Option<u64>), Failure>, bool) {
+            let con_ron_joined = Arc::new(AtomicBool::new(false));
+            let con_ron_flag = Arc::clone(&con_ron_joined);
+            let con_ron_started = Arc::new(AtomicBool::new(false));
+            let con_ron_started_bg = Arc::clone(&con_ron_started);
+
+            let (main_res, con_ron_res) = execute_ndjson_overlap(
+                || {
+                    // Wait until con-ron starts so it can fail first,
+                    // verifying that incumbent precedence does not depend on
+                    // which thread finishes earlier.
+                    if faults.fail_con_ron {
+                        let deadline = Instant::now() + std::time::Duration::from_secs(2);
+                        while !con_ron_started.load(Ordering::Acquire) && Instant::now() < deadline
+                        {
+                            std::thread::yield_now();
+                        }
+                    }
+                    if faults.fail_5a {
+                        return Err(Failure::operational("ndjson-export-expected", "injected 5a"));
+                    }
+                    if faults.fail_5_pin {
+                        return Err(Failure::operational("ndjson-sysroot-pins", "injected 5-pin"));
+                    }
+                    if faults.fail_compare {
+                        return Err(Failure::policy("ndjson-comparator", "injected compare"));
+                    }
+                    Ok("compared")
+                },
+                Some(move || {
+                    con_ron_started_bg.store(true, Ordering::Release);
+                    let res = if faults.fail_con_ron {
+                        Err(Failure::policy("ndjson-con-ron", "injected con-ron"))
+                    } else {
+                        Ok(())
+                    };
+                    con_ron_flag.store(true, Ordering::Release);
+                    res
+                }),
+            );
+            let joined = con_ron_joined.load(Ordering::Acquire);
+            let resolved = resolve_ndjson_overlap_precedence(
+                main_res,
+                |_out| {
+                    if faults.fail_nanoda {
+                        Err(Failure::policy("ndjson-nanoda", "injected nanoda"))
+                    } else {
+                        Ok(0)
+                    }
+                },
+                con_ron_res,
+            );
+            (resolved, joined)
+        };
+
+        // 5a beats 5-pin, compare, nanoda, and con-ron (even when con-ron
+        // finishes first).
+        let (res, joined) = run_case(Faults {
+            fail_5a: true,
+            fail_5_pin: true,
+            fail_compare: true,
+            fail_nanoda: true,
+            fail_con_ron: true,
+        });
+        assert!(joined, "con-ron thread must be joined before returning");
+        let err = res.unwrap_err();
+        assert_eq!(err.phase, "ndjson-export-expected", "unexpected error: {err}");
+        assert!(err.message.contains("injected 5a"), "unexpected message: {err}");
+
+        // 5-pin beats compare, nanoda, and con-ron.
+        let (res, joined) = run_case(Faults {
+            fail_5a: false,
+            fail_5_pin: true,
+            fail_compare: true,
+            fail_nanoda: true,
+            fail_con_ron: true,
+        });
+        assert!(joined, "con-ron thread must be joined before returning");
+        let err = res.unwrap_err();
+        assert_eq!(err.phase, "ndjson-sysroot-pins", "unexpected error: {err}");
+        assert!(err.message.contains("injected 5-pin"), "unexpected message: {err}");
+
+        // Structural compare beats nanoda and con-ron.
+        let (res, joined) = run_case(Faults {
+            fail_5a: false,
+            fail_5_pin: false,
+            fail_compare: true,
+            fail_nanoda: true,
+            fail_con_ron: true,
+        });
+        assert!(joined, "con-ron thread must be joined before returning");
+        let err = res.unwrap_err();
+        assert_eq!(err.phase, "ndjson-comparator", "unexpected error: {err}");
+        assert!(err.message.contains("injected compare"), "unexpected message: {err}");
+
+        // nanoda_bin beats con-ron when both fail.
+        let (res, joined) = run_case(Faults {
+            fail_5a: false,
+            fail_5_pin: false,
+            fail_compare: false,
+            fail_nanoda: true,
+            fail_con_ron: true,
+        });
+        assert!(joined, "con-ron thread must be joined before returning");
+        let err = res.unwrap_err();
+        assert_eq!(err.phase, "ndjson-nanoda", "unexpected error: {err}");
+        assert!(err.message.contains("injected nanoda"), "unexpected message: {err}");
+
+        // Negative control: con-ron failure alone is surfaced (never
+        // swallowed).
+        let (res, joined) = run_case(Faults {
+            fail_5a: false,
+            fail_5_pin: false,
+            fail_compare: false,
+            fail_nanoda: false,
+            fail_con_ron: true,
+        });
+        assert!(joined, "con-ron thread must be joined before returning");
+        let err = res.unwrap_err();
+        assert_eq!(err.phase, "ndjson-con-ron", "unexpected error: {err}");
+        assert!(err.message.contains("injected con-ron"), "unexpected message: {err}");
+
+        // All legs pass -> Ok with con-ron elapsed ms recorded.
+        let (res, joined) = run_case(Faults {
+            fail_5a: false,
+            fail_5_pin: false,
+            fail_compare: false,
+            fail_nanoda: false,
+            fail_con_ron: false,
+        });
+        assert!(joined, "con-ron thread must be joined before returning");
+        let (val, nanoda_ms, con_ron_ms) = res.unwrap();
+        assert_eq!(val, "compared");
+        assert_eq!(nanoda_ms, 0);
+        assert!(con_ron_ms.is_some());
+    }
+
+    #[test]
+    fn ndjson_overlap_starts_con_ron_before_5a_completes() {
+        use std::sync::{Arc, Condvar, Mutex};
+
+        // Synchronization gate: 5a waits until con-ron signals that it has
+        // started. Under sequential execution (without overlap), con-ron would
+        // never run until after 5a returns, so this wait would time out.
+        let gate = Arc::new((Mutex::new(false), Condvar::new()));
+        let gate_main = Arc::clone(&gate);
+        let gate_con = Arc::clone(&gate);
+
+        let (main_res, con_ron_res) = execute_ndjson_overlap(
+            || {
+                let (lock, cvar) = &*gate_main;
+                let started = lock.lock().unwrap();
+                let (started, timeout_res) = cvar
+                    .wait_timeout_while(started, std::time::Duration::from_secs(5), |s| !*s)
+                    .unwrap();
+                assert!(
+                    *started && !timeout_res.timed_out(),
+                    "con-ron did not start before 5a completed"
+                );
+                Ok(())
+            },
+            Some(move || {
+                let (lock, cvar) = &*gate_con;
+                let mut started = lock.lock().unwrap();
+                *started = true;
+                cvar.notify_all();
+                Ok(())
+            }),
+        );
+        let ((), nanoda_ms, con_ron_ms) =
+            resolve_ndjson_overlap_precedence(main_res, |_| Ok(0), con_ron_res).unwrap();
+        assert_eq!(nanoda_ms, 0);
+        assert!(con_ron_ms.is_some());
     }
 }
