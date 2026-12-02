@@ -94,10 +94,16 @@ Invoke the built binary directly against `rustc` arguments or as
 `RUSTC_WRAPPER` in Cargo. This skeleton enforces crate/signature gates and
 attaches `mir_body_walk_unimplemented` to every function so reports fail closed
 with zero admitted lines until body walking lands (reports from this revision
-are not admission or Pareto measurements). Unless
-`ANNEAL_CORPUS_SCAN_NO_PINNED_FLAGS=1` is set, target crate invocations append
-`-Copt-level=0`, `-Cdebug-assertions=no`, `-Coverflow-checks=no`,
-`-Zmir-preserve-ub`, and `-Zmir-opt-level=0`.
+are not admission or Pareto measurements). Set `LD_LIBRARY_PATH` to include the
+pinned nightly toolchain's `lib/` directory and run Cargo on that same pinned
+nightly. Unless `ANNEAL_CORPUS_SCAN_NO_PINNED_FLAGS=1` is set, target crate
+invocations strip `-Cincremental` (so disk-cached incremental queries cannot
+skip dynamic CTFE hooks) and append `-Copt-level=0`, `-Cdebug-assertions=no`,
+`-Coverflow-checks=no`, `-Zmir-preserve-ub`, `-Zmir-opt-level=0`, and
+`-Zthreads=1`. Constants that create or evaluate function pointers or `dyn`
+values (or call `core` APIs whose preconditions invoke `ptr_guaranteed_cmp`) map
+to `ctfe_ambient_location_and_intrinsics`, and runtime `#[track_caller]`
+functions with promoted constants inherit that CTFE gate.
 
 - **`ANNEAL_CORPUS_SCAN_OUT`**: output JSON file path or directory (directory
   mode writes `<crate>.<crate_type>[.test]-<hash>.json` keyed by compilation
@@ -105,8 +111,9 @@ are not admission or Pareto measurements). Unless
   each other).
 - **`ANNEAL_CORPUS_SCAN_CRATES`**: optional comma-separated crate allowlist;
   when unset, `build_script_build` is skipped and other crates are scanned.
-- **`ANNEAL_CORPUS_SCAN_STOP`**: set to `1` to stop compilation after
-  `after_analysis` (the report is written after `run_compiler` returns).
+- **`ANNEAL_CORPUS_SCAN_STOP`**: set to `1` to skip LLVM codegen right after
+  `after_analysis` (post-monomorphization CTFE audit still runs before
+  returning; set it to `0` to also detect codegen and linker failures).
 - **`ANNEAL_CORPUS_SCAN_RUSTC`** / **`ANNEAL_SYSROOT`**: fallback `rustc`
   binary for direct pass-through (`RUSTC_WRAPPER` uses Cargo's `argv[1]`) and
   fallback sysroot path.

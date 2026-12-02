@@ -14,10 +14,13 @@ extern crate rustc_abi;
 extern crate rustc_ast;
 extern crate rustc_driver;
 extern crate rustc_hir;
+extern crate rustc_index;
 extern crate rustc_interface;
 extern crate rustc_middle;
 extern crate rustc_session;
 extern crate rustc_span;
+
+mod ctfe;
 
 use std::{
     cell::RefCell,
@@ -49,8 +52,7 @@ use rustc_middle::{
 use rustc_session::config::{CrateType, ExternEntry, ExternLocation};
 use rustc_span::{DUMMY_SP, FileName, Span, def_id::LOCAL_CRATE, hygiene::*, sym};
 
-const PIN_STR: &str =
-    "-Copt-level=0 -Cdebug-assertions=no -Coverflow-checks=no -Zmir-preserve-ub -Zmir-opt-level=0";
+const PIN_STR: &str = "-Copt-level=0 -Cdebug-assertions=no -Coverflow-checks=no -Zmir-preserve-ub -Zmir-opt-level=0 -Zthreads=1";
 const TAINT_BLK: &str = "crate_tainted_errors_and_mir_phase";
 const FFI_BLK: &str = "item_extern_ffi_and_non_rust_abi";
 const UNIMPL_BLK: &str = "mir_body_walk_unimplemented";
@@ -152,6 +154,11 @@ fn blk(rec: &mut RawFunctionInput, id: &str) {
     rec.direct_blockers.insert(id.into());
 }
 
+fn add_unit(m: &mut ScanMetadata, id: &str) {
+    m.crate_level_blockers.insert(id.into());
+    m.unit_level_blockers.insert(id.into());
+}
+
 // Matches `capture.rs#check_no_ambient_builtin_macros`.
 // RUSTC-WORKAROUND(#4502): HygieneData::local_expn_data is private.
 fn ambient_macro(tcx: TyCtxt<'_>) -> bool {
@@ -229,6 +236,7 @@ struct DriverCallbacks {
     out: PathBuf,
     meta: ScanMetadata,
     stop: bool,
+    pinned: bool,
     raw_fns: Vec<RawFunctionInput>,
     analyzed: bool,
 }
@@ -305,8 +313,7 @@ fn scan_crate_gates(tcx: TyCtxt<'_>, ctx: &SpanCtx, m: &mut ScanMetadata) {
         (tcx.dcx().has_errors().is_some(), TAINT_BLK),
     ] {
         if hit {
-            m.crate_level_blockers.insert(id.into());
-            m.unit_level_blockers.insert(id.into());
+            add_unit(m, id);
         }
     }
     let (bin, cust_a) = (tcx.crate_types() == [CrateType::Executable], has_custom_allocator(tcx));
@@ -377,6 +384,10 @@ impl rustc_driver::Callbacks for DriverCallbacks {
                 }
             }
         }
+        if self.pinned {
+            config.opts.incremental = None;
+        }
+        config.override_queries = Some(|_, p| ctfe::install_query_overrides(p));
     }
 
     fn after_analysis<'tcx>(&mut self, _: &interface::Compiler, tcx: TyCtxt<'tcx>) -> Compilation {
@@ -446,6 +457,19 @@ impl rustc_driver::Callbacks for DriverCallbacks {
             let gr = if fn_like { did } else { tcx.typeck_root_def_id(did) };
             rec.is_generic = tcx.generics_of(gr).requires_monomorphization(tcx);
             self.raw_fns.push(rec);
+        }
+        if tcx.sess.opts.incremental.is_some()
+            || tcx.sess.threads().is_some_and(|n| n != 1)
+            || catch_unwind(AssertUnwindSafe(|| {
+                let _ = tcx.collect_and_partition_mono_items(());
+            }))
+            .is_err()
+        {
+            add_unit(&mut self.meta, TAINT_BLK);
+        } else if catch_unwind(AssertUnwindSafe(|| ctfe::audit_after_analysis(tcx))).is_err()
+            || ctfe::has_violation()
+        {
+            add_unit(&mut self.meta, "ctfe_ambient_location_and_intrinsics");
         }
         self.analyzed = true;
         if self.stop { Compilation::Stop } else { Compilation::Continue }
@@ -533,12 +557,19 @@ fn main() -> ExitCode {
         edition: last("--edition").unwrap_or_else(|| "2015".into()),
         ..Default::default()
     };
-    if env::var("ANNEAL_CORPUS_SCAN_NO_PINNED_FLAGS").map_or(true, |v| v != "1") {
+    let pinned = env::var("ANNEAL_CORPUS_SCAN_NO_PINNED_FLAGS").map_or(true, |v| v != "1");
+    if pinned {
+        while let Some(i) =
+            rargs[1..].windows(2).position(|w| w[0] == "-C" && w[1].starts_with("incremental"))
+        {
+            rargs.drain(i + 1..=i + 2);
+        }
+        rargs.retain(|a| !a.starts_with("-Cincremental"));
         rargs.extend(PIN_STR.split(' ').map(String::from));
     }
     let stop = env::var("ANNEAL_CORPUS_SCAN_STOP").is_ok_and(|v| v == "1");
-    let mut cb =
-        DriverCallbacks { exe, out: out_path, meta, stop, raw_fns: Vec::new(), analyzed: false };
+    let (raw_fns, analyzed) = (Vec::new(), false);
+    let mut cb = DriverCallbacks { exe, out: out_path, meta, stop, pinned, raw_fns, analyzed };
     // Persist failure first so crashes, aborts, or pre-analysis errors never
     // leave a missing or stale passing report on disk.
     cb.write_report();
@@ -551,6 +582,9 @@ fn main() -> ExitCode {
         Ok(c) => (1, if *c == ExitCode::SUCCESS { ExitCode::FAILURE } else { *c }),
         Err(_) => (1, ExitCode::FAILURE),
     };
+    if cb.analyzed && !cb.meta.unit_level_blockers.contains(TAINT_BLK) && ctfe::has_violation() {
+        add_unit(&mut cb.meta, "ctfe_ambient_location_and_intrinsics");
+    }
     cb.meta.rustc_exit_code = ec;
     cb.write_report();
     if let Err(payload) = res {

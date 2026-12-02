@@ -17,6 +17,7 @@ use anneal_corpus_scan::{CrateScanReport as Rep, MacroOrigin, SCAN_SCHEMA};
 const DRV: &str = env!("CARGO_BIN_EXE_anneal-corpus-scan-driver");
 const AMB: &str = "crate_gate_ambient_builtin_macros_and_exported_macros";
 const EXT: &str = "crate_gate_external_deps_proc_macro";
+const CTFE_B: &str = "ctfe_ambient_location_and_intrinsics";
 const LANG: &str = "crate_gate_crate_local_lang_items";
 const UNIMPL: &str = "mir_body_walk_unimplemented";
 const LIB: &str = "--crate-type=lib";
@@ -218,7 +219,7 @@ fn external_crates_and_gate_regressions() {
     ok_closed(&read_rep(&wr_p));
     let nb = x.lib("#![no_builtins]\npub fn f() -> u32 { 1 }\n", &[]);
     assert!(has(&nb.functions[0].direct_blockers, "crate_gate_codegen_attrs"));
-    let ph = "#![no_std]\n#[panic_handler]\nfn p(_: &core::panic::PanicInfo) -> ! { loop {} }\nfn main() {}\n";
+    let ph = "#![no_std]\n#![no_main]\n#[panic_handler]\nfn p(_: &core::panic::PanicInfo) -> ! { loop {} }\npub fn ok() -> u32 { 1 }\n";
     let bph = x.scan(ph, true, &["--crate-type=bin", "-Cpanic=abort"], &[]).0.unwrap();
     let lph = x.lib(ph, &["-Cpanic=abort"]);
     ok_closed(&bph);
@@ -235,4 +236,68 @@ fn external_crates_and_gate_regressions() {
     let (sk, rc) =
         x.scan("pub fn ok() -> u32 { 1 }\n", true, em, &[("ANNEAL_CORPUS_SCAN_CRATES", "other")]);
     assert!(rc == 0 && sk.is_none() && !no.exists());
+}
+
+#[test]
+fn ctfe_audit_gates_ambient_location_fn_ptrs_and_static_reads() {
+    let x = Ctx::new("ctfe");
+    let pos = [
+        "const fn f()->u32{core::panic::Location::caller().line()} pub const C:u32=f();",
+        "fn h() -> u32 { 1 }\npub const F: fn() -> u32 = h;\n",
+        "static S: u8 = 1;\npub const P: *const u8 = &S;\n",
+        "pub fn f() -> u32 { const { core::panic::Location::caller().line() } }\n",
+        "#[track_caller]\nconst fn f() -> u32 { 1 }\npub const X: u32 = f();\n",
+        "pub const N:usize=core::mem::size_of_val(&1u8 as &dyn core::fmt::Debug);",
+        "fn h()->u32{1} pub const N:usize={let f:fn()->u32=h;core::mem::size_of_val(&f)};",
+        "fn h()->u32{1} struct W<T>(T);impl<T> W<T>{const K:fn()->u32=h;} pub fn g<T>()->usize{core::mem::size_of_val(&W::<T>::K)}",
+        "pub trait U:core::fmt::Debug+Unpin{}impl U for u8{}trait W{type P;}impl W for (){type P=&'static dyn U;}trait O{type X;}impl O for (){type X=core::pin::Pin<<() as W>::P>;}pub const M:usize={let p0=core::pin::Pin::new(&1u8);let p:<() as O>::X=p0;core::mem::size_of_val(&p)};",
+        "#![feature(coerce_unsized,unsize)] trait H{type P:?Sized;}impl<T:?Sized> H for T{type P=*const T;}struct S<T:?Sized>(u8,u16,<T as H>::P);impl<T:?Sized+core::marker::Unsize<U>,U:?Sized> core::ops::CoerceUnsized<S<U>> for S<T>{}pub const N:usize={let p=S::<u8>(0,0,&1u8) as S<dyn core::fmt::Debug>;core::mem::size_of_val(&p)};",
+        "trait F{type T;}impl F for (){type T=fn();}pub const fn k(p:*const ())->*const <() as F>::T{p as _}pub const C:*const <() as F>::T=k(core::ptr::null());",
+        "const fn c(p:*const u8)->bool{p.is_null()} pub const B:bool=c(core::ptr::null());",
+    ];
+    let neg = [
+        "pub trait T{const K:u32;} pub const fn u_null(p:*const u8)->bool{p.is_null()}",
+        "struct A;impl A{const fn m()->u32{1}}pub const X:u32=A::m();",
+        "pub fn g()->impl Copy{if false{let _s:&[_]=&[g()];}0u8}pub const fn r()->impl Copy{0u8}pub const V:()={if false{let _s:&[_]=&[r()];}};",
+        "pub const S: usize = core::mem::size_of::<fn()>();",
+        "use core::fmt::Debug as D; pub const X: Option<&dyn D> = None;",
+        "use core::marker::PhantomData as P; pub const SL: &[P<fn()>] = &[P];",
+        "use core::fmt::Debug as D; pub const DL: &[Option<&dyn D>] = &[None];",
+        "use core::marker::PhantomData as P; struct M<T>(P<fn()->T>); impl<T> M<T>{const fn new()->Self{M(P)}} pub const C:M<u8>=M::new();",
+        "#[track_caller] pub const fn u_tc()->u32{core::panic::Location::caller().line()}",
+        "const C:u32={assert!(1+1==2);Some(3u32).unwrap()};const S:usize=match core::str::from_utf8(b\"ab\"){Ok(s)=>s.len(),Err(_)=>panic!()};pub fn ok()->usize{C as usize+S}",
+        "trait Tr{type Arr;}const fn sz()->usize{4}impl Tr for (){type Arr=[u8;sz()];}pub const A:usize={if false{let _=core::ptr::null::<()>() as *const <() as Tr>::Arr;}4};",
+    ];
+    for (exp, list) in [(true, &pos[..]), (false, &neg[..])] {
+        for src in list {
+            let (rep, rc) = x.scan(src, true, &["--crate-type=lib"], &[]);
+            let rep = rep.unwrap();
+            assert_eq!((rc, has(&rep.unit_level_blockers, CTFE_B)), (0, exp), "{src}");
+            assert!(!exp || rep.transitive_admitted_loc == 0, "{src}");
+        }
+    }
+    let lib = &["--crate-type=lib"];
+    let ms = x.scan("fn mf<T>(){const{panic!(\"m\");}} pub fn e(){mf::<u8>();}\n", true, lib, &[]);
+    let mr = ms.0.unwrap();
+    assert!(ms.1 != 0 && mr.post_write_compiler_error && mr.transitive_admitted_loc == 0);
+    assert!(!has(&mr.unit_level_blockers, CTFE_B));
+    let late = "fn a(){} trait K{const X:usize=7;} impl<F> K for F{} fn ck<F>(_:F)->usize{<F as K>::X}\npub fn late()->usize{ck(a)}\npub fn p(b:bool){if b{panic!(\"ok\");}}\n";
+    let rp = x.scan(late, false, lib, &[]);
+    assert!(rp.1 == 0 && !has(&rp.0.unwrap().unit_level_blockers, CTFE_B));
+
+    let inc = "const fn f()->u32{core::panic::Location::caller().line()} pub const C:u32=f();";
+    let t_blk = "crate_tainted_errors_and_mir_phase";
+    let (fa, fb) = (
+        format!("incremental={}", x.0.join("ia").display()),
+        format!("-Cincremental={}", x.0.join("ib").display()),
+    );
+    let npf = &[("ANNEAL_CORPUS_SCAN_NO_PINNED_FLAGS", "1")];
+    for fl in [&[lib[0], &fb][..], &[lib[0], "-Zthreads=2"][..]] {
+        let r = x.scan(inc, false, fl, npf).0.unwrap();
+        assert!(has(&r.unit_level_blockers, t_blk) && r.transitive_admitted_loc == 0);
+    }
+    for _ in 0..2 {
+        let r = x.scan(inc, false, &[lib[0], "-C", &fa], &[]).0.unwrap();
+        assert!(has(&r.unit_level_blockers, CTFE_B) && r.transitive_admitted_loc == 0);
+    }
 }
