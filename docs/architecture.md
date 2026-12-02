@@ -660,8 +660,9 @@ MIR-specific semantics:
 - **`Trusted/CppAst.lean`** and **`Trusted/CppSemantics.lean`** (with
   `Trusted/CppSemantics/`, all `candidate:refinement`) define a C11 and C++20
   `ExecutionModel` (`CppProfileRung0`) and its model-pinned root
-  `CppEnvelopeTheorem` over `Trusted/Framework.lean`, importing no MIR
-  modules, so a C or C++ callee can be verified in `Trusted.Framework` and
+  `CppEnvelopeTheorem` over `Trusted/Framework.lean`, importing only
+  `Trusted/MirAst/TargetProfile.lean` (`AbiAlignTable`, with zero MIR syntax or
+  semantics), so a C or C++ callee can be verified in `Trusted.Framework` and
   discharged against a caller stub through `Trusted/Framework/Link.lean` once a
   Pass-1 root pins the calling convention.
 - **`theory/Anneal/Framework.lean`** and

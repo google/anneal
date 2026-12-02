@@ -12,6 +12,7 @@ prelude
 public import Init.NotationExtra
 public import Init.Data.List.Basic
 public import Init.Data.Int.Basic
+public import Trusted.MirAst.TargetProfile
 
 @[expose] public section
 
@@ -22,25 +23,25 @@ namespace Trusted.CppAst
 
 Tactic-free Ring-0 basic-block CFG representation for C11 and `-fno-exceptions`
 C++20 functions lowered from Clang ASTs under SSENF (Single-Side-Effect Normal
-Form). Policy endianness (`CppLangPolicy.littleEndian`) and object/member
-`const` status (`CppLocalDecl.isConst`, `CppFieldDecl.isConst`) carry zero
-defaults, so any lowered or constructed AST omitting them fails Lean
-elaboration rather than silently satisfying admission. A lowering bridge
-connecting `anneal-lower-cpp` to `Trusted.CppAst` must reject unsequenced scalar
-modifications (C11 §6.5p2) and `volatile` accesses, make integer promotions and
-implicit conversions explicit, and explicitly supply `littleEndian` together
-with `CppLocalDecl.isConst` and `CppFieldDecl.isConst` on `const`-qualified
-objects and members (including arrays of `const` elements); schema v1 of the
-in-tree `anneal-lower-cpp` emitter omits those three fields and therefore does
-not elaborate against `Trusted.CppAst` until updated. Standard references
+Form). Policy endianness (`CppLangPolicy.littleEndian`), target ABI integer
+alignments (`CppLangPolicy.intAligns`), and object/member `const` status
+(`CppLocalDecl.isConst`, `CppFieldDecl.isConst`) carry zero defaults, so any
+lowered or constructed AST omitting them fails Lean elaboration rather than
+silently satisfying admission. A lowering bridge connecting `anneal-lower-cpp`
+to `Trusted.CppAst` must reject unsequenced scalar modifications (C11 §6.5p2)
+and `volatile` accesses, make integer promotions and implicit conversions
+explicit, and explicitly supply `littleEndian` and `intAligns` together with
+`CppLocalDecl.isConst` and `CppFieldDecl.isConst` on `const`-qualified objects
+and members (including arrays of `const` elements). Standard references
 throughout `Trusted.Cpp*` cite pinned editions `ISO/IEC 9899:2011` (WG14 N1570,
-"C11") and `ISO/IEC 14882:2020` (WG21 N4860, "C++20") under Clang/GCC LP64
-target conventions (64-bit pointers, 8-bit two's-complement bytes, modulo-`2^W`
-narrowing signed integer conversion and signed bit-field truncation without
-signals per C++20 [conv.integral]p3 and Clang C11 §6.3.1.3p3, and arithmetic
-right shift of negative signed integers per C++20 [expr.shift]p3 and Clang C11
-§6.5.7p5). Every recursive or helper value definition carries `noncomputable` so
-Lean 4 emits zero `._unsafe_rec` or `partial` auxiliary constants.
+"C11") and `ISO/IEC 14882:2020` (WG21 N4860, "C++20") under Clang/GCC ILP32 and
+LP64 target conventions (32-bit or 64-bit pointers, 8-bit two's-complement
+bytes, modulo-`2^W` narrowing signed integer conversion and signed bit-field
+truncation without signals per C++20 [conv.integral]p3 and Clang C11 §6.3.1.3p3,
+and arithmetic right shift of negative signed integers per C++20 [expr.shift]p3
+and Clang C11 §6.5.7p5). Every recursive or helper value definition carries
+`noncomputable` so Lean 4 emits zero `._unsafe_rec` or `partial` auxiliary
+constants.
 -/
 
 /-- Fixed-width integer widths admitted by Rung-0 C11 (`8`..`128` bits). -/
@@ -69,9 +70,15 @@ structure CppLangPolicy where
   strictAliasing   : Bool
   signedOverflow   : SignedOverflowMode
   exceptionsOff    : Bool
-  /-- Byte and bit-field order; only little-endian targets are admitted. No
+  /-- Byte order of multi-byte integers (`true` = little-endian, `false` =
+  big-endian; big-endian bit-fields fail closed with `.unsupported`). No
   default so omitted target endianness fails Lean elaboration. -/
   littleEndian     : Bool
+  /-- Explicit ABI alignment table (log2 bytes) for integer and pointer types,
+  matching Clang's target data layout (e.g., `i686` `i64AlignLog2 = 2`,
+  `s390x` `i128AlignLog2 = 3`). No default so omitted target alignments fail
+  Lean elaboration. -/
+  intAligns        : Trusted.MirAst.AbiAlignTable
 
 /-- Calling-convention ABI kind for C/C++ functions. -/
 inductive CppAbiKind where
@@ -273,7 +280,8 @@ noncomputable def CppLangPolicy.beq (a b : CppLangPolicy) : Bool :=
     (a.strictAliasing == b.strictAliasing) &&
     SignedOverflowMode.beq a.signedOverflow b.signedOverflow &&
     (a.exceptionsOff == b.exceptionsOff) &&
-    (a.littleEndian == b.littleEndian)
+    (a.littleEndian == b.littleEndian) &&
+    Trusted.MirAst.AbiAlignTable.beq a.intAligns b.intAligns
 
 /-- Structural equality on `CppAbiKind`. -/
 noncomputable def CppAbiKind.beq : CppAbiKind → CppAbiKind → Bool

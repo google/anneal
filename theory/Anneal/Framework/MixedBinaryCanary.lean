@@ -908,14 +908,18 @@ theorem rust_node_backed_by_envelope :
 /-! ## 3. Layer 1: Concrete C11 Helper (`Trusted.CppAst`, `CppProfileRung0`) -/
 
 /-- Concrete Rung-0 C11 translation-unit policy with explicit
-`littleEndian := true` (all required `CppLangPolicy` fields populated). -/
+`littleEndian := true` and natural LP64 `intAligns` (all required
+`CppLangPolicy` fields populated). -/
 @[expose] def c11Policy : CppLangPolicy :=
   { pointerWidthBits := 64
     charIsSigned := true
     strictAliasing := false
     signedOverflow := .isoUB
     exceptionsOff := true
-    littleEndian := true }
+    littleEndian := true
+    intAligns := { i8AlignLog2 := 0, i16AlignLog2 := 1, i32AlignLog2 := 2,
+                   i64AlignLog2 := 3, i128AlignLog2 := 4, ptrAlignLog2 := 3,
+                   aggregateAlignLog2 := 0 } }
 
 /-- Concrete `uint32_t` C11 type. -/
 @[expose] def c11U32Ty : CppTy := .int .w32 .unsigned false
@@ -1069,9 +1073,9 @@ private theorem c11_sig_beq_self :
 private theorem valid_c11_u32_query_inv {body : CppBody}
     (hSig : body.sig = c11U32Sig) {q : CppQuery}
     (hDom : CppEntryDom c11Policy [c11MixedHeaderRecord] body q) :
-    validCppMemory q.mem = true ∧
+    validCppMemory c11Policy q.mem = true ∧
     ∃ n : Nat, q.args = [.int .w32 .unsigned n] ∧ n < u32Mod := by
-  have hValMem : validCppMemory q.mem = true := hDom.1
+  have hValMem : validCppMemory c11Policy q.mem = true := hDom.1
   have hChk :
       checkCppArgs c11Policy [c11MixedHeaderRecord] q.args [c11U32Ty] =
         true := by
@@ -1110,7 +1114,7 @@ valid `uint32_t` input `n < 2^32` and every valid `CppMemory` `m`, executing
 `c11MixedProg` at `defId = 0` terminates UB-freely in 2 steps returning
 `(n + 4) mod 2^32` with unchanged `m`. -/
 theorem c11_helper_exec_all (n : Nat) (m : CppMemory)
-    (hLt : n < u32Mod) (hValMem : validCppMemory m = true) :
+    (hLt : n < u32Mod) (hValMem : validCppMemory c11Policy m = true) :
     let ep := cppExecForBody c11MixedProg 0
     let q : CppQuery := { args := [.int .w32 .unsigned n], mem := m }
     let out : CppTerminalOut :=
@@ -1151,10 +1155,8 @@ theorem c11_helper_exec_all (n : Nat) (m : CppMemory)
   have hInit : initCppState ep q = .ok s0 := by
     unfold initCppState
     change
-      (if !true || false then Except.error CppFaultKind.unsupported
-       else if !Nat.beq 64 64 || !true then
-         Except.error CppFaultKind.unsupported
-       else if !validCppMemory m ||
+      (if !cppPolicyAdmitted c11Policy then Except.error CppFaultKind.unsupported
+       else if !validCppMemory c11Policy m ||
                !cppRecordsValid c11Policy [c11MixedHeaderRecord] then
          Except.error CppFaultKind.unsupported
        else if !bodyRuntimeAdmitted c11MixedProg c11HelperBody then
@@ -1869,7 +1871,7 @@ records `(callerMem, cppMem)` in the frame witness. -/
     (qa : Query) (qb : CppQuery) : Prop :=
   frame.1 = qa.callerMem ∧
   frame.2 = qb.mem ∧
-  validCppMemory qb.mem = true ∧
+  validCppMemory c11Policy qb.mem = true ∧
   ∃ (bits : BitVec 128) (n : Nat),
     qa.args = [.scalar ⟨.i32, false, bits⟩] ∧
     qb.args = [.int .w32 .unsigned n] ∧
@@ -2030,7 +2032,7 @@ private theorem hop01_stub_discharge_core :
       (fun cm => validCallerMemory cm = true)
       (CppEntryDom c11Policy [c11MixedHeaderRecord] c11HelperBody)
       (CppReturnValid c11Policy [c11MixedHeaderRecord] c11HelperBody)
-      (fun m => validCppMemory m = true)
+      (fun m => validCppMemory c11Policy m = true)
       rustC11Stub c11HelperEntry := by
   refine ⟨rfl, rfl, ⟨fun h => h, fun h => h, fun h => h⟩, ?_⟩
   intro qa hDomA _
@@ -2082,7 +2084,7 @@ private theorem hop12_stub_discharge_core :
     ExtStubDischarged c11ToAsmExtSimConv true true
       (CppEntryDom c11Policy [c11MixedHeaderRecord] c11AsmStubBody)
       (CppReturnValid c11Policy [c11MixedHeaderRecord] c11AsmStubBody)
-      (fun m => validCppMemory m = true)
+      (fun m => validCppMemory c11Policy m = true)
       (fun q => q.edi < u32Mod)
       (fun r _ => r.eax < u32Mod)
       (fun _ => True)
@@ -2875,7 +2877,7 @@ theorem mixed_binary_negative_sanity_checks :
         (fun cm => validCallerMemory cm = true)
         (CppEntryDom c11Policy [c11MixedHeaderRecord] c11HelperBody)
         (CppReturnValid c11Policy [c11MixedHeaderRecord] c11HelperBody)
-        (fun m => validCppMemory m = true)
+        (fun m => validCppMemory c11Policy m = true)
         rustC11Stub itaniumEntry ∧
     ¬ ExtStubDischarged rustToC11ExtSimConv true true
         (ValidEntryArgsV2 rustC11StubBody)
@@ -2887,7 +2889,7 @@ theorem mixed_binary_negative_sanity_checks :
         (fun cm => validCallerMemory cm = true)
         (CppEntryDom c11Policy [c11MixedHeaderRecord] c11HelperBody)
         (CppReturnValid c11Policy [c11MixedHeaderRecord] c11HelperBody)
-        (fun m => validCppMemory m = true)
+        (fun m => validCppMemory c11Policy m = true)
         wrongValStub c11HelperEntry ∧
     asmLeafModel.programAdmitted syscallProg = false ∧
     asmLeafModel.programAdmitted clobberRbxProg = false ∧
@@ -2945,7 +2947,7 @@ theorem mixed_binary_negative_sanity_checks :
       (fun cm => validCallerMemory cm = true)
       (CppEntryDom c11Policy [c11MixedHeaderRecord] c11HelperBody)
       (CppReturnValid c11Policy [c11MixedHeaderRecord] c11HelperBody)
-      (fun m => validCppMemory m = true)
+      (fun m => validCppMemory c11Policy m = true)
       rustC11Stub itaniumEntry rfl
   · intro hDis
     let qa : Query := { args := [mkRustU32Val 10], callerMem := ⟨[]⟩ }

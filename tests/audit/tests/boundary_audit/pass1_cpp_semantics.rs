@@ -86,7 +86,7 @@ fn trusted_cpp_semantics_pass1_replay_reachability_and_vetted_isolation() {
 }
 
 /// Kernel-checked execution canaries in `Anneal.CppEquivCanaries`.
-const CPP_CANARIES: [&str; 47] = [
+const CPP_CANARIES: [&str; 52] = [
     "Anneal.CppEquivCanaries.canary_isoUB_overflow",
     "Anneal.CppEquivCanaries.canary_wrapv_wraps",
     "Anneal.CppEquivCanaries.canary_dangling_read",
@@ -134,6 +134,11 @@ const CPP_CANARIES: [&str; 47] = [
     "Anneal.CppEquivCanaries.canary_r5_record_padding_clobber",
     "Anneal.CppEquivCanaries.canary_r6_padded_addrof_and_hygiene",
     "Anneal.CppEquivCanaries.canary_r7_overlap_cast_and_ptrdiff_max",
+    "Anneal.CppEquivCanaries.canary_ilp32_max_obj_size_rejected",
+    "Anneal.CppEquivCanaries.canary_non_natural_int_aligns",
+    "Anneal.CppEquivCanaries.canary_big_endian_int_codec",
+    "Anneal.CppEquivCanaries.canary_big_endian_bitfield_unsupported",
+    "Anneal.CppEquivCanaries.canary_big_endian_bitfield_overlap_unsupported",
 ];
 
 /// Returns a Lean script that, for each `(olean, required)` pair, checks that

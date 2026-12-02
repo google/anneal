@@ -198,8 +198,8 @@ noncomputable def evalIntBinOp (policy : CppLangPolicy) (op : CppBinOp)
         if Nat.ble bw sh then .error .undefined
         else
           -- Arithmetic right shift of negative signed values matches C++20
-          -- [expr.shift]p3 and Clang LP64's implementation-defined C11
-          -- §6.5.7p5 choice.
+          -- [expr.shift]p3 and Clang's implementation-defined C11 §6.5.7p5
+          -- choice.
           match a with
           | Int.ofNat an => .ok (.int w .signed (Nat.shiftRight an sh))
           | Int.negSucc _ =>
@@ -353,7 +353,8 @@ noncomputable def forceLocalToMemory (prog : CppProgram) (body : CppBody)
       | some sz, some al =>
         let (aid, mem1) := allocStack mem sz al false
         let memRes : Except CppFaultKind CppMemory :=
-          if !Nat.blt mem1.nextAddr ptrAddrBound then .error .unsupported
+          if !Nat.blt mem1.nextAddr (ptrAddrBound prog.policy) then
+            .error .unsupported
           else
           match slot with
           | .val v =>
@@ -679,14 +680,17 @@ noncomputable def splitBitfield :
     | some (pre, bf) => some (p :: pre, bf)
     | none           => none
 
-/-- Check that a `.bitfield rid idx o w sgn` projection read or written at
-type `ty` matches the record it projects from: `r` has type `.record rid`, and
-field `idx` of `rid` is a named bit-field of type `ty`, an integer type with
-signedness `sgn` at least `w > 0` bits wide, at bit offset `o` of width `w`
-inside the record. -/
+/-- Check that a `.bitfield rid idx o w sgn` projection is well-formed: the
+target is little-endian (big-endian bit-field layout is unaudited and must fail
+closed with `.unsupported` before `assignOverlapCheck` / `bitfieldPlaced` can
+classify an access as `.undefined`), `r.ty` is `.record rid`, and field `idx`
+of `rid` is a named bit-field of type `ty`, an integer type with signedness
+`sgn` at least `w > 0` bits wide, at bit offset `o` of width `w` inside the
+record. -/
 noncomputable def bitfieldOk (prog : CppProgram) (r : ResolvedAddr)
     (rid : String) (idx o w : Nat) (sgn : Bool) (ty : CppTy) : Bool :=
-  CppTy.beq r.ty (.record rid) && Nat.blt 0 w &&
+  prog.policy.littleEndian &&
+    CppTy.beq r.ty (.record rid) && Nat.blt 0 w &&
     match findRecord? prog.records rid with
     | none => false
     | some rec =>
@@ -722,16 +726,19 @@ noncomputable def bitSpan (o w : Nat) : Nat × Nat :=
   (Nat.div o 8, Nat.div (o + w + 7) 8 - Nat.div o 8)
 
 /-- Read bit-field bits `[o, o + w)` of the record at `r` as `ty`
-(little-endian bit order, sign-extended iff `sgn`). -/
+(little-endian bit order, sign-extended iff `sgn`; big-endian bit-fields fail
+closed with `.unsupported`). -/
 noncomputable def readBitfield (prog : CppProgram) (mem : CppMemory)
     (r : ResolvedAddr) (o w : Nat) (sgn : Bool) (ty : CppTy) :
     Except CppFaultKind CppVal :=
+  if !prog.policy.littleEndian then .error .unsupported
+  else
   match ty, bitSpan o w with
   | .int tw ts _, (b0, n) =>
     match readRawBytes prog.policy prog.records mem r.allocId (r.addr + b0)
             r.subRange false n with
     | .ok bs =>
-      match decodeIntBytes bs with
+      match decodeIntBytes prog.policy.littleEndian bs with
       | none   => .error (classifyBadLoad bs ty)
       | some u =>
         let field := Nat.mod (Nat.shiftRight u (Nat.mod o 8)) (pow2 w)
@@ -766,14 +773,17 @@ noncomputable def patchBitfieldBytes (mask valBits : Nat) :
     | some hd, some tl => some (hd :: tl)
     | _, _ => none
 
-/-- Store `v` (truncated modulo `2^w` per C++20 [conv.integral]p3 and Clang
-LP64's implementation-defined C11 §6.3.1.3p3 choice) into bit-field bits
-`[o, o + w)` of the record at `r` by per-byte read-modify-write. Fully covered
-bytes may overwrite `.uninit` storage; partially overwriting an uninitialized
-or pointer-fragment byte is `.unsupported` (fail closed). -/
+/-- Store `v` (truncated modulo `2^w` per C++20 [conv.integral]p3 and Clang's
+implementation-defined C11 §6.3.1.3p3 choice) into bit-field bits `[o, o + w)`
+of the record at `r` by per-byte read-modify-write. Fully covered bytes may
+overwrite `.uninit` storage; partially overwriting an uninitialized or
+pointer-fragment byte is `.unsupported` (fail closed), as are big-endian
+bit-field stores. -/
 noncomputable def writeBitfield (prog : CppProgram) (mem : CppMemory)
     (r : ResolvedAddr) (o w : Nat) (v : CppVal) :
     Except CppFaultKind CppMemory :=
+  if !prog.policy.littleEndian then .error .unsupported
+  else
   match v, bitSpan o w with
   | .int _ _ bits, (b0, n) =>
     let sh := Nat.mod o 8
@@ -1129,7 +1139,7 @@ noncomputable def evalExpr (prog : CppProgram) (body : CppBody)
         | .error k => .error k
   | .intCast fromW fromS toW toS _ arg =>
     -- Narrowing conversion to a signed integer wraps modulo `2^W` with no
-    -- signal, matching C++20 [conv.integral]p3 and Clang LP64's
+    -- signal, matching C++20 [conv.integral]p3 and Clang's
     -- implementation-defined C11 §6.3.1.3p3 behavior.
     match evalExpr prog body frame mem arg with
     | .error k => .error k

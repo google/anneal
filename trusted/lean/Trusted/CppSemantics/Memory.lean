@@ -27,28 +27,45 @@ open Trusted.CppAst
 /-!
 # Rung-0 C11 Memory, Provenance, and Alignment (`Trusted.CppSemantics.Memory`)
 
-Tactic-free Ring-0 memory rules implementing LP64 type layout, allocation-id
-and subobject-range provenance, intrinsic allocation-alignment and bounds
-checks, and `.uninit` / `.ptrFrag` classification. Programs compiled with
+Tactic-free Ring-0 memory rules implementing ILP32/LP64 target-parameterized
+type layout, allocation-id and subobject-range provenance, intrinsic
+allocation-alignment and bounds checks, endian-parameterized integer byte
+codecs, and `.uninit` / `.ptrFrag` classification. Programs compiled with
 strict aliasing are not admitted; accesses under such a policy fail closed with
 `.unsupported`.
 -/
 
-/-- Pointer size in bytes from `policy` (`8` on LP64). -/
+/-- Pointer size in bytes from `policy` (`4` on ILP32, `8` on LP64). -/
 noncomputable def ptrByteSize (policy : CppLangPolicy) : Nat :=
   Nat.div policy.pointerWidthBits 8
 
-/-- Exclusive upper bound `2^64` on LP64 addresses. -/
-noncomputable def ptrAddrBound : Nat := Nat.pow 2 64
+/-- Exclusive upper bound `2^pointerWidthBits` on target addresses (`2^32` on
+ILP32, `2^64` on LP64). -/
+noncomputable def ptrAddrBound (policy : CppLangPolicy) : Nat :=
+  Nat.pow 2 policy.pointerWidthBits
 
-/-- Exclusive upper bound `2^63` (`PTRDIFF_MAX + 1` on LP64) on single-object
-byte sizes and pointer-addition byte displacements (matching Clang/LLVM LP64
-`getelementptr inbounds` and `Trusted.MirSemantics.isizeMaxBytes`). -/
-noncomputable def maxObjSizeBytes : Nat := Nat.pow 2 63
+/-- Exclusive upper bound `2^(pointerWidthBits - 1)` (`PTRDIFF_MAX + 1`: `2^31`
+on ILP32, `2^63` on LP64) on single-object byte sizes and pointer-addition byte
+displacements (matching Clang/LLVM `getelementptr inbounds` and
+`Trusted.MirSemantics.isizeMaxBytes`). -/
+noncomputable def maxObjSizeBytes (policy : CppLangPolicy) : Nat :=
+  Nat.pow 2 (policy.pointerWidthBits - 1)
 
 /-- Maximum alignment `2^29` bytes accepted by this model (conservatively
 matching `Trusted.MirSemantics` `alignLog2 <= 29`). -/
 noncomputable def maxAlignBytes : Nat := Nat.pow 2 29
+
+/-- `true` iff `policy` specifies an admitted C11/C++20 target profile:
+`-fno-exceptions`, `-fno-strict-aliasing`, 32-bit (ILP32) or 64-bit (LP64)
+pointers, and a well-formed `AbiAlignTable` bounded by `2^29`. Both
+little-endian and big-endian targets are admitted (big-endian bit-fields fail
+closed at evaluation). -/
+noncomputable def cppPolicyAdmitted (policy : CppLangPolicy) : Bool :=
+  policy.exceptionsOff &&
+    !policy.strictAliasing &&
+    (Nat.beq policy.pointerWidthBits 32 || Nat.beq policy.pointerWidthBits 64) &&
+    policy.intAligns.valid
+      (if Nat.beq policy.pointerWidthBits 32 then .p32 else .p64) 29
 
 /-- `true` iff `a` is a positive power-of-two alignment at most `2^29` (C11
 §6.2.8p3, C++20 [basic.align]p4). -/
@@ -56,9 +73,20 @@ noncomputable def validAlignBytes (a : Nat) : Bool :=
   Nat.blt 0 a && Nat.ble a maxAlignBytes &&
     Nat.beq (Nat.land a (a - 1)) 0
 
-/-- Non-zero byte size `< 2^63` of a `CppTy` (`none` for `.void`, zero-length
-or `>= 2^63`-byte arrays, zero-sized/over-sized/misaligned records, or unknown
-records; C11 §6.7.6.2p1, §6.7.2.1p8, C++20 [dcl.array]p1, [intro.object]p9). -/
+/-- ABI alignment in bytes of a fixed-width integer from `policy.intAligns`
+(e.g., `4` for `int64_t` on `i686`, `8` for `__int128` on `s390x`/`arm`/
+`powerpc`). -/
+noncomputable def cppIntAlign (policy : CppLangPolicy) : CppIntWidth → Nat
+  | .w8   => Nat.pow 2 policy.intAligns.i8AlignLog2
+  | .w16  => Nat.pow 2 policy.intAligns.i16AlignLog2
+  | .w32  => Nat.pow 2 policy.intAligns.i32AlignLog2
+  | .w64  => Nat.pow 2 policy.intAligns.i64AlignLog2
+  | .w128 => Nat.pow 2 policy.intAligns.i128AlignLog2
+
+/-- Non-zero byte size `< maxObjSizeBytes policy` of a `CppTy` (`none` for
+`.void`, zero-length or over-sized arrays, zero-sized/over-sized/misaligned
+records, or unknown records; C11 §6.7.6.2p1, §6.7.2.1p8, C++20 [dcl.array]p1,
+[intro.object]p9). -/
 noncomputable def cppTySize? (policy : CppLangPolicy)
     (records : List CppRecordDef) : CppTy → Option Nat
   | .void         => none
@@ -71,24 +99,25 @@ noncomputable def cppTySize? (policy : CppLangPolicy)
       match cppTySize? policy records elem with
       | some esz =>
         let sz := esz * n
-        if Nat.blt sz maxObjSizeBytes then some sz else none
+        if Nat.blt sz (maxObjSizeBytes policy) then some sz else none
       | none     => none
   | .record rid =>
     match findRecord? records rid with
     | some r =>
-      if Nat.blt 0 r.sizeBytes && Nat.blt r.sizeBytes maxObjSizeBytes &&
+      if Nat.blt 0 r.sizeBytes &&
+         Nat.blt r.sizeBytes (maxObjSizeBytes policy) &&
          validAlignBytes r.alignBytes then
         some r.sizeBytes
       else none
     | none   => none
 
-/-- Alignment in bytes of a sized `CppTy`. -/
+/-- Alignment in bytes of a sized `CppTy`, consulting `policy.intAligns`. -/
 noncomputable def cppTyAlign? (policy : CppLangPolicy)
     (records : List CppRecordDef) : CppTy → Option Nat
   | .void         => none
   | .bool         => some 1
-  | .int w _ _    => some w.byteSize
-  | .ptr _ _ _ _  => some (ptrByteSize policy)
+  | .int w _ _    => some (cppIntAlign policy w)
+  | .ptr _ _ _ _  => some (Nat.pow 2 policy.intAligns.ptrAlignLog2)
   | .array elem n =>
     match cppTySize? policy records (.array elem n) with
     | some _ => cppTyAlign? policy records elem
@@ -96,7 +125,8 @@ noncomputable def cppTyAlign? (policy : CppLangPolicy)
   | .record rid   =>
     match findRecord? records rid with
     | some r =>
-      if Nat.blt 0 r.sizeBytes && Nat.blt r.sizeBytes maxObjSizeBytes &&
+      if Nat.blt 0 r.sizeBytes &&
+         Nat.blt r.sizeBytes (maxObjSizeBytes policy) &&
          validAlignBytes r.alignBytes then
         some r.alignBytes
       else none
@@ -149,7 +179,7 @@ noncomputable def tyHasNoPadding (policy : CppLangPolicy)
     match findRecord? records rid with
     | some r =>
       !r.isUnion && Nat.blt 0 r.sizeBytes &&
-        Nat.blt r.sizeBytes maxObjSizeBytes &&
+        Nat.blt r.sizeBytes (maxObjSizeBytes policy) &&
         validAlignBytes r.alignBytes &&
         fieldsDense policy records (tyHasNoPadding policy records boolOk fuel)
           0 (r.sizeBytes * 8) r.fields
@@ -241,7 +271,8 @@ noncomputable def cppRecordsValidAux (policy : CppLangPolicy)
   | r :: rest =>
     !(r.recordId == "") && strNotSeen r.recordId seen &&
       !r.isUnion && Nat.blt 0 r.sizeBytes &&
-      Nat.blt r.sizeBytes maxObjSizeBytes && validAlignBytes r.alignBytes &&
+      Nat.blt r.sizeBytes (maxObjSizeBytes policy) &&
+      validAlignBytes r.alignBytes &&
       Nat.beq (Nat.mod r.sizeBytes r.alignBytes) 0 &&
       allTysOk (tyAcyclic allRecords (allRecords.length + 16))
         (r.fields.map CppFieldDecl.ty) &&
@@ -293,21 +324,23 @@ noncomputable def bytesProvIdsBounded (nextId : Nat) : List CppByte → Bool
   | _ :: rest => bytesProvIdsBounded nextId rest
 
 /-- Validate `CppAlloc` list invariants (non-zero unique IDs `< nextId`,
-`sizeBytes < 2^63`, power-of-two `alignBytes <= 2^29`, non-zero aligned
-`baseAddr`, `bytes.length == sizeBytes`, bounded provenance IDs, and every
-allocation below `nextAddr`, so later stack allocations cannot overlap it). -/
-noncomputable def allocsValidAux (seen : List Nat) (nextId nextAddr : Nat) :
-    List CppAlloc → Bool
+`sizeBytes < maxObjSizeBytes policy`, power-of-two `alignBytes <= 2^29`,
+non-zero aligned `baseAddr`, `bytes.length == sizeBytes`, bounded provenance
+IDs, and every allocation below `nextAddr`, so later stack allocations cannot
+overlap it). -/
+noncomputable def allocsValidAux (policy : CppLangPolicy) (seen : List Nat)
+    (nextId nextAddr : Nat) : List CppAlloc → Bool
   | [] => true
   | a :: rest =>
     Nat.blt 0 a.allocId && Nat.blt a.allocId nextId &&
-    allocIdNotSeen a.allocId seen && Nat.blt a.sizeBytes maxObjSizeBytes &&
+    allocIdNotSeen a.allocId seen &&
+    Nat.blt a.sizeBytes (maxObjSizeBytes policy) &&
     validAlignBytes a.alignBytes &&
     Nat.blt 0 a.baseAddr && Nat.beq (Nat.mod a.baseAddr a.alignBytes) 0 &&
     Nat.beq a.bytes.length a.sizeBytes &&
     bytesProvIdsBounded nextId a.bytes &&
     Nat.ble (allocEnd a) nextAddr &&
-    allocsValidAux (a.allocId :: seen) nextId nextAddr rest
+    allocsValidAux policy (a.allocId :: seen) nextId nextAddr rest
 
 /-- `true` iff `a` is dead or overlaps no live allocation in `others`. -/
 noncomputable def allocDisjointFrom (a : CppAlloc) : List CppAlloc → Bool
@@ -322,11 +355,13 @@ noncomputable def allocsDisjoint : List CppAlloc → Bool
   | a :: rest => allocDisjointFrom a rest && allocsDisjoint rest
 
 /-- Validate `CppMemory` well-formedness: every allocation, and so every
-in-bounds or one-past-the-end address, lies below `nextAddr < 2^64`. -/
-noncomputable def validCppMemory (mem : CppMemory) : Bool :=
+in-bounds or one-past-the-end address, lies below
+`nextAddr < ptrAddrBound policy`. -/
+noncomputable def validCppMemory (policy : CppLangPolicy)
+    (mem : CppMemory) : Bool :=
   Nat.blt 0 mem.nextAllocId && Nat.blt 0 mem.nextAddr &&
-    Nat.blt mem.nextAddr ptrAddrBound &&
-    allocsValidAux [] mem.nextAllocId mem.nextAddr mem.allocs &&
+    Nat.blt mem.nextAddr (ptrAddrBound policy) &&
+    allocsValidAux policy [] mem.nextAllocId mem.nextAddr mem.allocs &&
     allocsDisjoint mem.allocs
 
 /-- Align `addr` upward to a multiple of `align`. -/
@@ -414,18 +449,18 @@ noncomputable def subRangeContains (sr : Option (Nat × Nat))
 /-- `true` iff pointer `(id, addr, sr)` points into live allocation `id` or
 one past its end, and `sr` (if any) is a range inside the allocation that
 contains `addr` or ends at it. -/
-noncomputable def ptrInRangeOrEnd (mem : CppMemory) (id addr : Nat)
-    (sr : Option (Nat × Nat)) : Bool :=
+noncomputable def ptrInRangeOrEnd (policy : CppLangPolicy) (mem : CppMemory)
+    (id addr : Nat) (sr : Option (Nat × Nat)) : Bool :=
   match findAlloc? id mem.allocs with
   | none => false
   | some a =>
-    a.live && Nat.blt a.sizeBytes maxObjSizeBytes &&
+    a.live && Nat.blt a.sizeBytes (maxObjSizeBytes policy) &&
       Nat.ble a.baseAddr addr &&
       Nat.ble addr (a.baseAddr + a.sizeBytes) &&
       match sr with
       | none => true
       | some (lo, sz) =>
-        Nat.blt sz maxObjSizeBytes &&
+        Nat.blt sz (maxObjSizeBytes policy) &&
           Nat.ble a.baseAddr lo &&
           Nat.ble (lo + sz) (a.baseAddr + a.sizeBytes) &&
           Nat.ble lo addr && Nat.ble addr (lo + sz)
@@ -437,22 +472,35 @@ noncomputable def optRangeBeq : Option (Nat × Nat) → Option (Nat × Nat) → 
   | _,             _             => false
 
 /-- Encode unsigned integer `uval` into `nbytes` little-endian `CppByte`s. -/
-noncomputable def encodeIntBytes (nbytes : Nat) (uval : Nat) : List CppByte :=
+noncomputable def encodeIntBytesLe (nbytes : Nat) (uval : Nat) : List CppByte :=
   match nbytes with
   | 0 => []
   | k + 1 =>
     .data (UInt8.ofNat (Nat.mod uval 256)) ::
-      encodeIntBytes k (Nat.div uval 256)
+      encodeIntBytesLe k (Nat.div uval 256)
+
+/-- Encode unsigned integer `uval` into `nbytes` `CppByte`s in the byte order
+selected by `littleEndian` (`true` = little-endian, `false` = big-endian). -/
+noncomputable def encodeIntBytes (littleEndian : Bool) (nbytes : Nat)
+    (uval : Nat) : List CppByte :=
+  let le := encodeIntBytesLe nbytes uval
+  if littleEndian then le else le.reverse
 
 /-- Decode little-endian `CppByte`s; fails (`none`) on `.uninit`/`.ptrFrag`. -/
-noncomputable def decodeIntBytes : List CppByte → Option Nat
+noncomputable def decodeIntBytesLe : List CppByte → Option Nat
   | [] => some 0
   | .data b :: rest =>
-    match decodeIntBytes rest with
+    match decodeIntBytesLe rest with
     | some hi => some (b.toNat + 256 * hi)
     | none    => none
   | .uninit :: _          => none
   | .ptrFrag _ _ _ _ _ :: _ => none
+
+/-- Decode `CppByte`s in the byte order selected by `littleEndian`; fails
+(`none`) on `.uninit`/`.ptrFrag`. -/
+noncomputable def decodeIntBytes (littleEndian : Bool) (bs : List CppByte) :
+    Option Nat :=
+  decodeIntBytesLe (if littleEndian then bs else bs.reverse)
 
 /-- Encode pointer provenance/address/subobject range (with static pointee
 `ptee`) into `remaining` `CppByte`s. -/
@@ -483,8 +531,8 @@ noncomputable def decodePtrFragsAux (expectedPtee : CppTy) (aid addr : Nat)
 mismatched-pointee provenance fragments (preventing `*(U **)&p` from bypassing
 `.ptrCast`), or non-zero raw data bytes (only all-zero data bytes decode to
 `NULL`, `.ptr none 0 none`). -/
-noncomputable def decodePtrBytes (expectedPtee : CppTy) (bs : List CppByte) :
-    Option CppVal :=
+noncomputable def decodePtrBytes (littleEndian : Bool) (expectedPtee : CppTy)
+    (bs : List CppByte) : Option CppVal :=
   match bs with
   | .ptrFrag p0 aid addr sr 0 :: rest =>
     if CppTy.beq p0 expectedPtee &&
@@ -492,7 +540,7 @@ noncomputable def decodePtrBytes (expectedPtee : CppTy) (bs : List CppByte) :
       some (.ptr (some aid) addr sr)
     else none
   | _ =>
-    match decodeIntBytes bs with
+    match decodeIntBytes littleEndian bs with
     | some addr =>
       if Nat.beq addr 0 then some (.ptr none 0 none) else none
     | none => none
@@ -506,7 +554,7 @@ noncomputable def encodeValBytes (policy : CppLangPolicy)
     some [.data (UInt8.ofNat (if b then 1 else 0))]
   | .int w1 s1 bits, .int w2 s2 _ =>
     if CppIntWidth.beq w1 w2 && Signedness.beq s1 s2 then
-      some (encodeIntBytes w1.byteSize bits)
+      some (encodeIntBytes policy.littleEndian w1.byteSize bits)
     else none
   | .ptr aid addr sr, .ptr ptee _ _ _ =>
     some (encodePtrBytesAux ptee aid addr sr 0 (ptrByteSize policy))
@@ -535,13 +583,13 @@ noncomputable def decodeValBytes (policy : CppLangPolicy)
     | _ => none
   | .int w s _ =>
     if Nat.beq bs.length w.byteSize then
-      match decodeIntBytes bs with
+      match decodeIntBytes policy.littleEndian bs with
       | some u => some (.int w s (Nat.mod u (Nat.pow 2 w.bitWidth)))
       | none   => none
     else none
   | .ptr expectedPtee _ _ _ =>
     if Nat.beq bs.length (ptrByteSize policy) then
-      decodePtrBytes expectedPtee bs
+      decodePtrBytes policy.littleEndian expectedPtee bs
     else none
   | .array elem n =>
     match cppTySize? policy records (.array elem n) with
@@ -567,24 +615,25 @@ noncomputable def bytesHasUninit : List CppByte → Bool
   | .uninit :: _ => true
   | _ :: rest    => bytesHasUninit rest
 
-/-- `true` iff `ptr (aid, addr, sr)` is a well-formed LP64 pointer value:
-either `NULL` (`aid = none`, `addr = 0`, `sr = none`), or a provenance-carrying
-pointer (`aid = some id`) whose address and subobject range lie below `2^64`
-(and inside live allocation `id` when `memOpt` is given). -/
-noncomputable def ptrValOk (memOpt : Option CppMemory) (aid : Option Nat)
-    (addr : Nat) (sr : Option (Nat × Nat)) : Bool :=
+/-- `true` iff `ptr (aid, addr, sr)` is a well-formed pointer value under
+`policy`: either `NULL` (`aid = none`, `addr = 0`, `sr = none`), or a
+provenance-carrying pointer (`aid = some id`) whose address and subobject range
+lie below `ptrAddrBound policy` (and inside live allocation `id` when `memOpt`
+is given). -/
+noncomputable def ptrValOk (policy : CppLangPolicy) (memOpt : Option CppMemory)
+    (aid : Option Nat) (addr : Nat) (sr : Option (Nat × Nat)) : Bool :=
   match aid with
   | none => Nat.beq addr 0 && optRangeBeq sr none
   | some id =>
-    Nat.blt 0 id && Nat.blt addr ptrAddrBound &&
+    Nat.blt 0 id && Nat.blt addr (ptrAddrBound policy) &&
       (match sr with
        | none => true
        | some (lo, sz) =>
-         Nat.blt sz maxObjSizeBytes &&
+         Nat.blt sz (maxObjSizeBytes policy) &&
            Nat.ble lo addr && Nat.ble addr (lo + sz) &&
-           Nat.blt (lo + sz) ptrAddrBound) &&
+           Nat.blt (lo + sz) (ptrAddrBound policy)) &&
       match memOpt with
-      | some mem => ptrInRangeOrEnd mem id addr sr
+      | some mem => ptrInRangeOrEnd policy mem id addr sr
       | none     => true
 
 /-- `true` iff `n` consecutive `esz`-byte chunks of `bs` each satisfy `chk`. -/
@@ -630,13 +679,13 @@ noncomputable def aggBytesValid (policy : CppLangPolicy)
     | _ => false
   | _ + 1, bs, .int w _ _ =>
     Nat.beq bs.length w.byteSize &&
-      match decodeIntBytes bs with
+      match decodeIntBytes policy.littleEndian bs with
       | some _ => true
       | none   => false
   | _ + 1, bs, .ptr expectedPtee _ _ _ =>
     Nat.beq bs.length (ptrByteSize policy) &&
-      match decodePtrBytes expectedPtee bs with
-      | some (.ptr aid addr sr) => ptrValOk memOpt aid addr sr
+      match decodePtrBytes policy.littleEndian expectedPtee bs with
+      | some (.ptr aid addr sr) => ptrValOk policy memOpt aid addr sr
       | _ => false
   | fuel + 1, bs, .array elem n =>
     match cppTySize? policy records elem with
@@ -655,8 +704,8 @@ noncomputable def aggBytesValid (policy : CppLangPolicy)
     | none => false
 
 /-- Check that `v` is a canonical value of type `ty`: integers in range,
-pointers below `2^64` with well-formed ranges, and aggregates of padding-free
-types whose members are all valid. -/
+pointers below `ptrAddrBound policy` with well-formed ranges, and aggregates of
+padding-free types whose members are all valid. -/
 noncomputable def checkCppVal (policy : CppLangPolicy)
     (records : List CppRecordDef) (v : CppVal) (ty : CppTy) : Bool :=
   match v, ty with
@@ -665,7 +714,7 @@ noncomputable def checkCppVal (policy : CppLangPolicy)
   | .int w1 s1 bits, .int w2 s2 _ =>
     CppIntWidth.beq w1 w2 && Signedness.beq s1 s2 &&
       Nat.blt bits (Nat.pow 2 w1.bitWidth)
-  | .ptr aid addr sr, .ptr _ _ _ _ => ptrValOk none aid addr sr
+  | .ptr aid addr sr, .ptr _ _ _ _ => ptrValOk policy none aid addr sr
   | .aggregate bs, .array elem n =>
     tyHasNoPadding policy records true 16 (.array elem n) &&
       aggBytesValid policy records none 16 bs (.array elem n)
@@ -689,7 +738,7 @@ noncomputable def valLiveInMem (policy : CppLangPolicy)
     (records : List CppRecordDef) (mem : CppMemory) (v : CppVal) (ty : CppTy) :
     Bool :=
   match v with
-  | .ptr aid addr sr => ptrValOk (some mem) aid addr sr
+  | .ptr aid addr sr => ptrValOk policy (some mem) aid addr sr
   | .aggregate bs => aggBytesValid policy records (some mem) 16 bs ty
   | _ => true
 
@@ -1038,11 +1087,11 @@ noncomputable def cppIntToMathInt (w : CppIntWidth) (s : Signedness)
     else Int.negSucc (Nat.pow 2 w.bitWidth - u - 1)
 
 /-- Pointer addition (`base + offset * sizeof(elemTy)`), enforcing live
-provenance, LP64 `PTRDIFF_MAX` (`< 2^63`) object-size and byte-displacement
-bounds, intrinsic allocation alignment for `elemTy`, and that the result stays
-within the pointer's subobject range, or its allocation if it has none, or one
-past its end (C11 §6.5.6p8). `NULL + 0` and misaligned `base`/result addresses
-step to `.unsupported`. -/
+provenance, target `PTRDIFF_MAX` (`< maxObjSizeBytes policy`) object-size and
+byte-displacement bounds, intrinsic allocation alignment for `elemTy`, and that
+the result stays within the pointer's subobject range, or its allocation if it
+has none, or one past its end (C11 §6.5.6p8). `NULL + 0` and misaligned
+`base`/result addresses step to `.unsupported`. -/
 noncomputable def ptrAddOffset (policy : CppLangPolicy)
     (records : List CppRecordDef) (mem : CppMemory) (elemTy : CppTy)
     (base : CppVal) (offset : CppVal) : Except CppFaultKind CppVal :=
@@ -1057,9 +1106,9 @@ noncomputable def ptrAddOffset (policy : CppLangPolicy)
         let srValid := match sr with
           | none => true
           | some (l, sz) =>
-            Nat.blt sz maxObjSizeBytes && Nat.ble alloc.baseAddr l &&
+            Nat.blt sz (maxObjSizeBytes policy) && Nat.ble alloc.baseAddr l &&
               Nat.ble (l + sz) (alloc.baseAddr + alloc.sizeBytes)
-        if !Nat.blt alloc.sizeBytes maxObjSizeBytes || !srValid then
+        if !Nat.blt alloc.sizeBytes (maxObjSizeBytes policy) || !srValid then
           .error .unsupported
         else
           let lo := match sr with
@@ -1077,14 +1126,16 @@ noncomputable def ptrAddOffset (policy : CppLangPolicy)
             | Int.ofNat k =>
               let delta := k * elemSize
               let newAddr := addr + delta
-              if !Nat.blt delta maxObjSizeBytes || !Nat.ble newAddr hi then
+              if !Nat.blt delta (maxObjSizeBytes policy) ||
+                 !Nat.ble newAddr hi then
                 .error .undefined
               else if !allocAlignedAt alloc newAddr elemAlign then
                 .error .unsupported
               else .ok (.ptr (some aid) newAddr sr)
             | Int.negSucc k =>
               let delta := (k + 1) * elemSize
-              if !Nat.blt delta maxObjSizeBytes || !Nat.ble (lo + delta) addr
+              if !Nat.blt delta (maxObjSizeBytes policy) ||
+                 !Nat.ble (lo + delta) addr
               then
                 .error .undefined
               else if !allocAlignedAt alloc (addr - delta) elemAlign then

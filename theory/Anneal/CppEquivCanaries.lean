@@ -30,11 +30,51 @@ concrete test programs stay excluded from `theory/bundle-manifest.json` while
 remaining audited by `scan_lean_tree`.
 -/
 
+/-- Natural LP64 ABI alignment table (`i8:1 .. i128:16`, `ptr:8`, `agg:1`). -/
+@[expose] def cnAlignsLp64A16 : Trusted.MirAst.AbiAlignTable :=
+  { i8AlignLog2 := 0, i16AlignLog2 := 1, i32AlignLog2 := 2,
+    i64AlignLog2 := 3, i128AlignLog2 := 4, ptrAlignLog2 := 3,
+    aggregateAlignLog2 := 0 }
+
+/-- `i686` ILP32 ABI alignment table (`i64:4`, `i128:16`, `ptr:4`). -/
+@[expose] def cnAlignsIlp32A4_16 : Trusted.MirAst.AbiAlignTable :=
+  { i8AlignLog2 := 0, i16AlignLog2 := 1, i32AlignLog2 := 2,
+    i64AlignLog2 := 2, i128AlignLog2 := 4, ptrAlignLog2 := 2,
+    aggregateAlignLog2 := 0 }
+
+/-- `s390x` LP64 ABI alignment table (`i128:8`, `ptr:8`). -/
+@[expose] def cnAlignsLp64A8 : Trusted.MirAst.AbiAlignTable :=
+  { i8AlignLog2 := 0, i16AlignLog2 := 1, i32AlignLog2 := 2,
+    i64AlignLog2 := 3, i128AlignLog2 := 3, ptrAlignLog2 := 3,
+    aggregateAlignLog2 := 0 }
+
+/-- `powerpc` / `arm` ILP32 ABI alignment table (`i64:8`, `i128:8`, `ptr:4`). -/
+@[expose] def cnAlignsIlp32A8_8 : Trusted.MirAst.AbiAlignTable :=
+  { i8AlignLog2 := 0, i16AlignLog2 := 1, i32AlignLog2 := 2,
+    i64AlignLog2 := 3, i128AlignLog2 := 3, ptrAlignLog2 := 2,
+    aggregateAlignLog2 := 0 }
+
 /-- Canary policy: LP64, little-endian, no strict aliasing, ISO overflow. -/
 @[expose] def cnPolicy : CppLangPolicy :=
   { pointerWidthBits := 64, charIsSigned := true, strictAliasing := false,
     signedOverflow := .isoUB, exceptionsOff := true,
-    littleEndian := true }
+    littleEndian := true, intAligns := cnAlignsLp64A16 }
+
+/-- ILP32 `i686` canary policy: 32-bit little-endian with 4-byte `int64_t`
+alignment (`cnAlignsIlp32A4_16`). -/
+@[expose] def cnPolicyI686 : CppLangPolicy :=
+  { cnPolicy with pointerWidthBits := 32, intAligns := cnAlignsIlp32A4_16 }
+
+/-- LP64 `s390x` canary policy: 64-bit big-endian with 8-byte `__int128`
+alignment (`cnAlignsLp64A8`). -/
+@[expose] def cnPolicyS390x : CppLangPolicy :=
+  { cnPolicy with littleEndian := false, intAligns := cnAlignsLp64A8 }
+
+/-- ILP32 `powerpc` canary policy: 32-bit big-endian with 8-byte `int64_t` and
+`__int128` alignment (`cnAlignsIlp32A8_8`). -/
+@[expose] def cnPolicyPowerpc32 : CppLangPolicy :=
+  { cnPolicy with pointerWidthBits := 32, littleEndian := false,
+                  intAligns := cnAlignsIlp32A8_8 }
 
 /-- `int32_t`. -/
 @[expose] def cnI32 : CppTy := .int .w32 .signed false
@@ -734,10 +774,18 @@ theorem canary_call_and_ref_param :
   ⟨⟨_, rfl⟩, rfl⟩
 
 /-- Static admission rejects unions, `restrict` pointers, `strictAliasing`,
-big-endian policies, and record-table mismatches. -/
+unsupported pointer widths (`pointerWidthBits = 16`), invalid `intAligns`
+tables (e.g., 64-bit pointer alignment under ILP32 or non-zero `i8` alignment),
+and record-table mismatches, while admitting valid ILP32 and big-endian
+policies. -/
 theorem canary_admission_rejections :
     let uRec : CppRecordDef := { cnW with isUnion := true }
     let rPtr : CppTy := .ptr cnI32 false true false
+    let w16Pol := { cnPolicy with pointerWidthBits := 16 }
+    let badAlignPtr32Pol := { cnPolicy with pointerWidthBits := 32 }
+    let badAlignI8Pol :=
+      { cnPolicy with
+        intAligns := { cnPolicy.intAligns with i8AlignLog2 := 1 } }
     cppProgramAdmitted cnPolicy [uRec] (cnProg cnPolicy [uRec] cnIncBody) =
       false ∧
     cppBodyAdmitted (cnProg cnPolicy [] cnIncBody)
@@ -745,10 +793,23 @@ theorem canary_admission_rejections :
         { ty := rPtr, isParam := true, isConst := false }] []) = false ∧
     (let saPol := { cnPolicy with strictAliasing := true }
      cppProgramAdmitted saPol [] (cnProg saPol [] cnIncBody)) = false ∧
-    (let bePol := { cnPolicy with littleEndian := false }
-     cppProgramAdmitted bePol [] (cnProg bePol [] cnIncBody)) = false ∧
-    cppProgramAdmitted cnPolicy [] (cnProg cnPolicy [cnW] cnIncBody) = false :=
-  ⟨rfl, rfl, rfl, rfl, rfl⟩
+    cppProgramAdmitted w16Pol [] (cnProg w16Pol [] cnIncBody) = false ∧
+    cppRun (cnProg w16Pol [] cnIncBody)
+      { args := [.int .w32 .signed 1] } 2 = .fault .unsupported ∧
+    cppProgramAdmitted badAlignPtr32Pol []
+      (cnProg badAlignPtr32Pol [] cnIncBody) = false ∧
+    cppProgramAdmitted badAlignI8Pol []
+      (cnProg badAlignI8Pol [] cnIncBody) = false ∧
+    cppRun (cnProg badAlignI8Pol [] cnIncBody)
+      { args := [.int .w32 .signed 1] } 2 = .fault .unsupported ∧
+    cppProgramAdmitted cnPolicy [] (cnProg cnPolicy [cnW] cnIncBody) = false ∧
+    cppProgramAdmitted cnPolicyI686 [] (cnProg cnPolicyI686 [] cnIncBody) =
+      true ∧
+    cppProgramAdmitted cnPolicyS390x [] (cnProg cnPolicyS390x [] cnIncBody) =
+      true ∧
+    cppProgramAdmitted cnPolicyPowerpc32 []
+      (cnProg cnPolicyPowerpc32 [] cnIncBody) = true :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 /-- `cppBodyAdmitted` rejects parameters whose `CppEntryDom` would be
 uninhabited (padded by-value structs and `paramNonNull` references to missing
@@ -915,7 +976,7 @@ theorem canary_ptrcast_narrows_struct_subrange :
 
 /-- An infinite empty loop (`bb0: goto 0`) diverges (`CppDiverges`) and
 therefore falsifies `CppWellFormed` (C++20 [intro.progress]p1, C11 §6.8.5p6). -/
-@[expose] def cnSpinProg : CppProgram :=
+@[expose] noncomputable def cnSpinProg : CppProgram :=
   cnProg cnPolicy []
     { identity := "spin", isExternal := false,
       sig := { abi := .c, params := [], ret := .void },
@@ -1589,13 +1650,13 @@ theorem canary_r7_overlap_cast_and_ptrdiff_max :
       (.int .w64 .unsigned (Nat.pow 2 63)) = .error .undefined ∧
     ptrAddOffset cnPolicy [] smallMem cnUChar (.ptr (some 1) 4096 none)
       (.int .w64 .signed (Nat.pow 2 63)) = .error .undefined ∧
-    validCppMemory
+    validCppMemory cnPolicy
       { allocs := [{ allocId := 1, sizeBytes := 6, alignBytes := 3,
                      live := true, isConst := false,
                      bytes := cppReplicate 6 (.data (UInt8.ofNat 0)),
                      baseAddr := 4095 }],
         nextAllocId := 2, nextAddr := 4112 } = false ∧
-    validCppMemory
+    validCppMemory cnPolicy
       { allocs := [{ allocId := 1, sizeBytes := 8, alignBytes := 8,
                      live := true, isConst := false,
                      bytes := encodePtrBytesAux cnI32 (some 2) 4112 none 0 8,
@@ -1612,6 +1673,171 @@ theorem canary_r7_overlap_cast_and_ptrdiff_max :
    List.Mem.tail _ (List.Mem.head _),
    List.Mem.tail _ (List.Mem.tail _ (List.Mem.head _)),
    List.Mem.tail _ (List.Mem.tail _ (List.Mem.tail _ (List.Mem.head _)))⟩
+
+/-- ILP32 (`pointerWidthBits = 32`) enforces `maxObjSizeBytes = 2^31` and
+`ptrAddrBound = 2^32`, rejecting `>= 2^31` (`3 GiB`) arrays, records,
+allocations, and pointer addresses while LP64 accepts `3 GiB` objects. -/
+theorem canary_ilp32_max_obj_size_rejected :
+    let threeGiB : Nat := 3 * Nat.pow 2 30
+    let bigRec : CppRecordDef := {
+      recordId := "ThreeGiB", isUnion := false, sizeBytes := threeGiB,
+      alignBytes := 1,
+      fields := [{ name := "buf", offsetBits := 0, bitWidth := none,
+                   ty := .array cnUChar threeGiB, isConst := false }]
+    }
+    let bodyBigLocal :=
+      cnBody [] .void
+        [{ ty := .void, isParam := false, isConst := false },
+         { ty := .array cnUChar threeGiB, isParam := false,
+           isConst := false }] []
+    -- `3 GiB` array and record rejected on ILP32, accepted on LP64.
+    cppTySize? cnPolicyI686 [] (.array cnUChar threeGiB) = none ∧
+    cppTySize? cnPolicy [] (.array cnUChar threeGiB) = some threeGiB ∧
+    cppRecordsValid cnPolicyI686 [bigRec] = false ∧
+    cppRecordsValid cnPolicy [bigRec] = true ∧
+    -- `2^31 - 1` fits under ILP32 while `2^31` fails.
+    cppTySize? cnPolicyI686 [] (.array cnUChar (Nat.pow 2 31)) = none ∧
+    cppTySize? cnPolicyI686 [] (.array cnUChar (Nat.pow 2 31 - 1)) =
+      some (Nat.pow 2 31 - 1) ∧
+    -- ILP32 rejects `3 GiB` local body at admission and runtime, and enforces
+    -- `ptrAddrBound = 2^32` on pointers and memory `nextAddr`.
+    cppBodyAdmitted (cnProg cnPolicyI686 [] cnIncBody) bodyBigLocal = false ∧
+    cppRun (cnProg cnPolicyI686 [] bodyBigLocal) { args := [] } 2 =
+      .fault .unsupported ∧
+    checkCppVal cnPolicyI686 [] (.ptr (some 1) (Nat.pow 2 32) none) cnPI32 =
+      false ∧
+    checkCppVal cnPolicyI686 [] (.ptr (some 1) (Nat.pow 2 32 - 1) none) cnPI32 =
+      true ∧
+    validCppMemory cnPolicyI686
+      { allocs := [], nextAllocId := 1, nextAddr := Nat.pow 2 32 } = false ∧
+    validCppMemory cnPolicy
+      { allocs := [], nextAllocId := 1, nextAddr := Nat.pow 2 32 } = true :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+/-- `cppTyAlign?` consults `policy.intAligns`: `i686` (`ilp32A4_16`) gives
+`alignof(int64_t) = 4` and `alignof(void*) = 4` (admitting a 4-byte-aligned
+`int64_t` read on `i686` that faults `.undefined` on LP64), and `s390x` /
+`powerpc` (`lp64A8` / `ilp32A8_8`) give `alignof(__int128) = 8`. -/
+theorem canary_non_natural_int_aligns :
+    let i64Ty : CppTy := .int .w64 .signed false
+    let i128Ty : CppTy := .int .w128 .signed false
+    let pI64 : CppTy := .ptr i64Ty false false false
+    let readI64Body :=
+      cnBody [pI64] i64Ty
+        [{ ty := i64Ty, isParam := false, isConst := false },
+         { ty := pI64, isParam := true, isConst := false }]
+        [.assign (cnL 0) i64Ty
+          (.readPlace { base := 1, projs := [.deref] } i64Ty)]
+    let memAlign4 : CppMemory := {
+      allocs := [{ allocId := 1, sizeBytes := 8, alignBytes := 4,
+                   live := true, isConst := false,
+                   bytes := encodeIntBytes true 8 42, baseAddr := 4096 }],
+      nextAllocId := 2, nextAddr := 4112
+    }
+    cppTyAlign? cnPolicyI686 [] i64Ty = some 4 ∧
+    cppTyAlign? cnPolicyI686 [] pI64 = some 4 ∧
+    cppTyAlign? cnPolicy [] i64Ty = some 8 ∧
+    cppTyAlign? cnPolicyS390x [] i128Ty = some 8 ∧
+    cppTyAlign? cnPolicyPowerpc32 [] i128Ty = some 8 ∧
+    cppTyAlign? cnPolicy [] i128Ty = some 16 ∧
+    (∃ m, cppRun (cnProg cnPolicyI686 [] readI64Body)
+        { args := [.ptr (some 1) 4096 none], mem := memAlign4 } 4 =
+      .done (.returned { ret := .int .w64 .signed 42, mem := m })) ∧
+    cppRun (cnProg cnPolicy [] readI64Body)
+      { args := [.ptr (some 1) 4096 none], mem := memAlign4 } 4 =
+      .fault .undefined :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, ⟨_, rfl⟩, rfl⟩
+
+/-- Big-endian integer encoding reverses byte order relative to little-endian,
+round-trips cleanly through `decodeIntBytes`, and exposes MSB-first layout on
+byte-wise `unsigned char *` reads in `cppRun`. -/
+theorem canary_big_endian_int_codec :
+    let u32Ty : CppTy := .int .w32 .unsigned false
+    let pU32 : CppTy := .ptr u32Ty false false false
+    let v : Nat := 16909060 -- 0x01020304
+    let leBytes := encodeIntBytes true 4 v
+    let beBytes := encodeIntBytes false 4 v
+    let firstByteBody :=
+      cnBody [] cnUChar
+        [{ ty := cnUChar, isParam := false, isConst := false },
+         { ty := u32Ty, isParam := false, isConst := false },
+         { ty := cnPUChar, isParam := false, isConst := false }]
+        [.assign (cnL 1) u32Ty (.constInt .w32 .unsigned false (Int.ofNat v)),
+         .assign (cnL 2) cnPUChar (.ptrCast cnPUChar (.addrOf (cnL 1) pU32)),
+         .assign (cnL 0) cnUChar
+           (.readPlace { base := 2, projs := [.deref] } cnUChar)]
+    beBytes = leBytes.reverse ∧
+    beBytes = [.data (UInt8.ofNat 1), .data (UInt8.ofNat 2),
+               .data (UInt8.ofNat 3), .data (UInt8.ofNat 4)] ∧
+    decodeIntBytes false beBytes = some v ∧
+    decodeIntBytes true leBytes = some v ∧
+    (∃ m, cppRun (cnProg cnPolicyS390x [] firstByteBody) { args := [] } 6 =
+      .done (.returned { ret := .int .w8 .unsigned 1, mem := m })) ∧
+    (∃ m, cppRun (cnProg cnPolicy [] firstByteBody) { args := [] } 6 =
+      .done (.returned { ret := .int .w8 .unsigned 4, mem := m })) :=
+  ⟨rfl, rfl, rfl, rfl, ⟨_, rfl⟩, ⟨_, rfl⟩⟩
+
+/-- Big-endian bit-field reads and writes both fail closed with
+`.fault .unsupported` until big-endian Clang bit-field layout is audited,
+whereas the same programs succeed on little-endian targets. -/
+theorem canary_big_endian_bitfield_unsupported :
+    let bfWriteBody :=
+      cnBody [] .void
+        [{ ty := .void, isParam := false, isConst := false },
+         { ty := .record "BF8", isParam := false, isConst := false }]
+        [.assign { base := 1, projs := [.bitfield "BF8" 0 0 8 false] } cnU8
+          (.constInt .w8 .unsigned false 9)]
+    let bfReadBody :=
+      cnBody [] cnU8
+        [{ ty := cnU8, isParam := false, isConst := false },
+         { ty := .record "BF8", isParam := false, isConst := false }]
+        [.zeroInit (cnL 1) (.record "BF8"),
+         .assign (cnL 0) cnU8
+           (.readPlace { base := 1, projs := [.bitfield "BF8" 0 0 8 false] }
+             cnU8)]
+    cppRun (cnProg cnPolicyS390x [cnBF8] bfWriteBody) { args := [] } 4 =
+      .fault .unsupported ∧
+    cppRun (cnProg cnPolicyS390x [cnBF8] bfReadBody) { args := [] } 4 =
+      .fault .unsupported ∧
+    (∃ m, cppRun (cnProg cnPolicy [cnBF8] bfWriteBody) { args := [] } 4 =
+      .done (.returned { ret := .void, mem := m })) ∧
+    (∃ m, cppRun (cnProg cnPolicy [cnBF8] bfReadBody) { args := [] } 4 =
+      .done (.returned { ret := .int .w8 .unsigned 0, mem := m })) :=
+  ⟨rfl, rfl, ⟨_, rfl⟩, ⟨_, rfl⟩⟩
+
+/-- Overlapping big-endian bit-field assignments (`s.a = *(unsigned char *)&s`)
+must fail closed with `.fault .unsupported` in `bitfieldOk` before
+`assignOverlapCheck` / `resolvePlaceBitSpan` can report `.fault .undefined`
+(`CppFaultsUB`), while the identical partial-overlap assignment on little-endian
+still faults `.fault .undefined`. -/
+theorem canary_big_endian_bitfield_overlap_unsupported :
+    let bf4Rec : CppRecordDef := {
+      recordId := "BF4"
+      isUnion := false
+      sizeBytes := 1
+      alignBytes := 1
+      fields := [
+        { name := "a", offsetBits := 0, bitWidth := some 4, ty := cnUChar,
+          isConst := false },
+        { name := "b", offsetBits := 4, bitWidth := some 4, ty := cnUChar,
+          isConst := false }
+      ]
+    }
+    let pRec : CppTy := .ptr (.record "BF4") false false false
+    let overlapBody :=
+      cnBody [] .void
+        [{ ty := .void, isParam := false, isConst := false },
+         { ty := .record "BF4", isParam := false, isConst := false },
+         { ty := cnPUChar, isParam := false, isConst := false }]
+        [.zeroInit (cnL 1) (.record "BF4"),
+         .assign (cnL 2) cnPUChar (.ptrCast cnPUChar (.addrOf (cnL 1) pRec)),
+         .assign { base := 1, projs := [.bitfield "BF4" 0 0 4 false] } cnUChar
+           (.readPlace { base := 2, projs := [.deref] } cnUChar)]
+    cppRun (cnProg cnPolicyS390x [bf4Rec] overlapBody) { args := [] } 6 =
+      .fault .unsupported ∧
+    cppRun (cnProg cnPolicy [bf4Rec] overlapBody) { args := [] } 6 =
+      .fault .undefined :=
+  ⟨rfl, rfl⟩
 
 end Anneal.CppEquivCanaries
 

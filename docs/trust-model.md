@@ -373,13 +373,17 @@ without wrapping inner small-step execution rules:
   for C11 (`ISO/IEC 9899:2011`) and `-fno-exceptions` C++20
   (`ISO/IEC 14882:2020`) functions lowered from Clang ASTs into
   single-side-effect normal form, and a deterministic small-step semantics
-  over it for little-endian LP64 targets. Pointers carry allocation-id and
+  over it for little-endian and big-endian ILP32/LP64 targets (32-bit or
+  64-bit pointers with explicit ABI integer/pointer alignments via
+  `CppLangPolicy.intAligns`). Pointers carry allocation-id and
   subobject-range provenance (no integer-to-pointer casts or address exposure),
   and every dereference, member access, subscript, reference binding, pointer
   conversion (`ptrCast`), and pointer addition is checked for liveness, bounds
-  (of the subobject, not just the allocation, with single-object sizes and
-  pointer-addition byte displacements bounded below LP64 `PTRDIFF_MAX + 1`,
-  `2^63`, and power-of-two alignments bounded by `2^29`), and intrinsic
+  (of the subobject, not just the allocation, with addresses bounded below
+  `ptrAddrBound policy = 2^pointerWidthBits`, single-object sizes and
+  pointer-addition byte displacements bounded below target `PTRDIFF_MAX + 1`,
+  `maxObjSizeBytes policy = 2^(pointerWidthBits - 1)`, and power-of-two
+  alignments bounded by `2^29`), and intrinsic
   allocation alignment (`alloc.alignBytes` as well as byte offset, so
   under-aligned stack or caller allocations reject over-aligned accesses
   regardless of concrete base address; same-pointee `cv`-qualifier `ptrCast`s
@@ -387,10 +391,13 @@ without wrapping inner small-step execution rules:
   decayed `T[N]` subobject, casts away from `T (*)[N]` clamp `subRange` to that
   `T[N]` subobject before converting, and non-character casts to sized `U*`
   narrow `subRange` to a single `U` element). The
-  model also covers `-fwrapv`-selectable signed overflow, Clang LP64
+  model also covers `-fwrapv`-selectable signed overflow, Clang
   implementation-defined signed narrowing `intCast`/bit-field truncation
   (modulo `2^W` without signals, matching C++20 [conv.integral]p3) and
-  shifts (matching C++20 [expr.shift]p3), per-byte bit-field read-modify-write,
+  shifts (matching C++20 [expr.shift]p3), endian-parameterized integer byte
+  serialization, per-byte little-endian bit-field read-modify-write (with
+  big-endian bit-fields failing closed as `.unsupported` until big-endian
+  Clang bit-field layout is audited),
   `std::bit_cast` between padding-free types, zero-initialization of records
   without partial-byte or `bool` bit-fields (leaving padding bytes
   uninitialized per C11 §6.7.9p10/p21 and invalidating enclosing record
@@ -406,7 +413,8 @@ without wrapping inner small-step execution rules:
   as `&*p` one past the end, `NULL + 0`, relational comparison across
   objects/subobjects or against `NULL`, misaligned `ptrCast`, signed left shifts
   into the sign bit, character-typed reads of uninitialized or pointer-fragment
-  bytes, aggregate copies with unset or dangling members, partially overwriting
+  bytes, aggregate copies with unset or dangling members, big-endian bit-field
+  accesses or partially overwriting
   an uninitialized byte in a bit-field, taking the address of a subobject
   inside a padded record or non-`cv` casting away from a pointer to a padded
   type, overlapping assignments whose RHS converts or type-mismatches a memory
@@ -417,33 +425,38 @@ without wrapping inner small-step execution rules:
   aliasing (integer types record only their width, so `long` and `long long` are
   indistinguishable), `restrict`, `union` (C and C++ disagree on reading an
   inactive member), `const` record members (marked via `CppFieldDecl.isConst`),
-  zero-sized or `>= 2^63`-byte arrays, records, and locals, records with
+  unsupported pointer widths (`pointerWidthBits ∉ {32, 64}`), invalid
+  `CppLangPolicy.intAligns` tables,
+  zero-sized or `>= maxObjSizeBytes policy`-byte arrays, records, and locals,
+  records with
   non-power-of-two or `> 2^29` `alignBytes` or `sizeBytes` not a multiple of
   `alignBytes`, cyclic or out-of-bounds or overlapping record field layouts,
   call results stored through projections (C11 leaves their evaluation
-  unsequenced with the call), big-endian targets (marked via
-  `CppLangPolicy.littleEndian = false`), and record tables that differ from the
+  unsequenced with the call), and record tables that differ from the
   one `CppProfileRung0` checks entry values against.
-  `CppLangPolicy.littleEndian`, `CppFieldDecl.isConst`, and
-  `CppLocalDecl.isConst` carry zero defaults so omitted fields fail Lean
-  elaboration instead of silently satisfying admission (schema v1 of the in-tree
-  `anneal-lower-cpp` emitter omits those three fields and thus fails
-  elaboration until updated). Copying a value of a type with padding, by value
-  or through an immediate local, is `.unsupported`; reading an uninitialized
-  non-character scalar or a scalar pointer to a dead object is `.undefined`, as
-  is any unconverted partially overlapping assignment across scalars,
-  bit-fields, arrays, or records. `CppProfileRung0` instantiates
-  `ExecutionModel` with `OracleGrade.unbridged "cpp_rung0_c11"` (no
-  reference-semantics correspondence yet) and requires
+  `CppLangPolicy.littleEndian`, `CppLangPolicy.intAligns`,
+  `CppFieldDecl.isConst`, and `CppLocalDecl.isConst` carry zero defaults so
+  omitted fields fail Lean elaboration instead of silently satisfying admission
+  (schema v1 of `anneal-lower-cpp` still admits only LP64 little-endian
+  natural-alignment `target_triple`s — `x86_64`, `aarch64`, `arm64`, `riscv64`,
+  and `loongarch64` — and emits their natural `intAligns` table until raw Clang
+  bundle capture records explicit ABI alignments). Copying a value of a type
+  with padding, by value or through an immediate local, is `.unsupported`;
+  reading an uninitialized non-character scalar or a scalar pointer to a dead
+  object is `.undefined`, as is any unconverted partially overlapping
+  assignment across scalars, bit-fields, arrays, or records. `CppProfileRung0`
+  instantiates `ExecutionModel` with `OracleGrade.unbridged "cpp_rung0_c11"`
+  (no reference-semantics correspondence yet) and requires
   `.callerMemoryThreadIsolation "cpp_rung0_c11"` and
   `.callerRawPtrAliasing "cpp_rung0_c11"` (covering untyped caller-pointer
   subobject and lifetime discipline, including absence of caller-supplied
   subobject pointers into padded enclosing records) alongside
   `.unverifiedDownstream` gaps for `clang_ast_lowering` (including same-width
   nominal integer rank distinctions and `const`/AST extraction fidelity),
-  `cpp_lang_policy_flags` (endianness, `-fwrapv`, `-fno-strict-aliasing`, and
-  `char` signedness), `clang_opt`, `llvm_codegen`, `linker`, and
-  `microarch_timing` in `modelGaps`.
+  `cpp_lang_policy_flags` (`pointerWidthBits`, `littleEndian`, `intAligns`
+  matching Clang's target data layout, `-fwrapv`, `-fno-strict-aliasing`,
+  `-fno-exceptions`, and `char` signedness), `clang_opt`, `llvm_codegen`,
+  `linker`, and `microarch_timing` in `modelGaps`.
   `CppEnvelopeTheorem` pins the model inside `Trusted.*` and is the planned
   Pass-1 root from which every `Trusted.Cpp*` declaration is reachable.
   Untrusted determinism, step-bridge, and C-ABI linking lemmas live in

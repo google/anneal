@@ -490,11 +490,11 @@ subobject range `sr` targeting a Rust slice (`&[u8]` when `reqMut = .shared`,
 (`ptrInRangeOrEnd`), subobject containment over `[addr, addr + len)`
 (`subRangeContains`), exact power-of-two alignment preservation, and
 initialized provenance-free data bytes (`cppBytesAllData`). -/
-@[expose] def CppPtrLenSliceValid (mem : CppMemory)
+@[expose] def CppPtrLenSliceValid (policy : CppLangPolicy) (mem : CppMemory)
     (aid addr len : Nat) (sr : Option (Nat × Nat))
     (reqMut : Mutability) : Prop :=
-  validCppMemory mem = true ∧
-  ptrInRangeOrEnd mem aid addr sr = true ∧
+  validCppMemory policy mem = true ∧
+  ptrInRangeOrEnd policy mem aid addr sr = true ∧
   subRangeContains sr addr len = true ∧
   ∃ a : CppAlloc,
     findAlloc? aid mem.allocs = some a ∧
@@ -502,7 +502,7 @@ initialized provenance-free data bytes (`cppBytesAllData`). -/
     a.baseAddr ≤ addr ∧
     (addr - a.baseAddr) + len ≤ a.sizeBytes ∧
     a.bytes.length = a.sizeBytes ∧
-    len < maxObjSizeBytes ∧
+    len < maxObjSizeBytes policy ∧
     a.alignBytes = Nat.pow 2 (cppAlignLog2 a.alignBytes) ∧
     (reqMut = .mut → a.isConst = false) ∧
     cppBytesAllData (cppListSlice a.bytes (addr - a.baseAddr) len) = true
@@ -511,10 +511,11 @@ initialized provenance-free data bytes (`cppBytesAllData`). -/
 are `[ptr, len]` where `ptr` is non-null with provenance, `sr` satisfies
 `ptrInRangeOrEnd` and `subRangeContains` over `[addr, addr + len)`, and the
 backing slice is live, in-bounds, mutability-compatible, and initialized. -/
-@[expose] def CPtrLenSliceDom (reqMut : Mutability) (q : CppQuery) : Prop :=
+@[expose] def CPtrLenSliceDom (policy : CppLangPolicy) (reqMut : Mutability)
+    (q : CppQuery) : Prop :=
   ∃ (aid addr len : Nat) (sr : Option (Nat × Nat)),
     q.args = [.ptr (some aid) addr sr, .int .w64 .unsigned len] ∧
-    CppPtrLenSliceValid q.mem aid addr len sr reqMut
+    CppPtrLenSliceValid policy q.mem aid addr len sr reqMut
 
 /-- Computable partial translation from a C11 `(ptr, len)` `CppQuery` to a Rust
 Profile v2 `(&[u8])` / `(&mut [u8])` `Query`. -/
@@ -532,14 +533,14 @@ Profile v2 `(&[u8])` / `(&mut [u8])` `Query`. -/
 /-- Reusable `InputAdapter.ofPartialFn` (`Anneal.SafeTwin.V2:83`) mapping C11
 `(const uint8_t *ptr, size_t len)` or `(uint8_t *ptr, size_t len)` to a Rust
 `&[u8]` or `&mut [u8]` slice. -/
-@[expose] def cPtrLenToSliceAdapter (reqMut : Mutability) :
-    InputAdapter CppQuery Query :=
-  InputAdapter.ofPartialFn (CPtrLenSliceDom reqMut) cPtrLenToSliceQuery
+@[expose] def cPtrLenToSliceAdapter (policy : CppLangPolicy)
+    (reqMut : Mutability) : InputAdapter CppQuery Query :=
+  InputAdapter.ofPartialFn (CPtrLenSliceDom policy reqMut) cPtrLenToSliceQuery
 
 /-- Exact relational characterization of `cPtrLenToSliceAdapter`. -/
-theorem cPtrLenToSliceAdapter_relIn_characterize {reqMut : Mutability}
-    {qC : CppQuery} {qR : Query}
-    (hRel : (cPtrLenToSliceAdapter reqMut).relIn qC qR) :
+theorem cPtrLenToSliceAdapter_relIn_characterize {policy : CppLangPolicy}
+    {reqMut : Mutability} {qC : CppQuery} {qR : Query}
+    (hRel : (cPtrLenToSliceAdapter policy reqMut).relIn qC qR) :
     ∃ (aid addr len : Nat) (sr : Option (Nat × Nat)) (a : CppAlloc),
       qC.args = [.ptr (some aid) addr sr, .int .w64 .unsigned len] ∧
       findAlloc? aid qC.mem.allocs = some a ∧
@@ -562,11 +563,11 @@ theorem cPtrLenToSliceAdapter_relIn_characterize {reqMut : Mutability}
 `ptrInRangeOrEnd` (e.g., `sr = some (0, 0)` on an allocation at
 `baseAddr = 16`). -/
 theorem cPtrLenSliceDom_rejects_invalid_subRange
-    {reqMut : Mutability} {q : CppQuery} {aid addr len : Nat}
-    {sr : Option (Nat × Nat)}
+    {policy : CppLangPolicy} {reqMut : Mutability} {q : CppQuery}
+    {aid addr len : Nat} {sr : Option (Nat × Nat)}
     (hArgs : q.args = [.ptr (some aid) addr sr, .int .w64 .unsigned len])
-    (hBad : ptrInRangeOrEnd q.mem aid addr sr = false) :
-    ¬ CPtrLenSliceDom reqMut q := by
+    (hBad : ptrInRangeOrEnd policy q.mem aid addr sr = false) :
+    ¬ CPtrLenSliceDom policy reqMut q := by
   intro hDom
   cases hDom with
   | intro aid' h1 =>
@@ -589,11 +590,11 @@ theorem cPtrLenSliceDom_rejects_invalid_subRange
 /-- `CPtrLenSliceDom` rejects any query whose narrowed C11 `subRange` does not
 contain `[addr, addr + len)` (e.g., `sr = some (addr, 0)` when `len = 1`). -/
 theorem cPtrLenSliceDom_rejects_narrow_subRange
-    {reqMut : Mutability} {q : CppQuery} {aid addr len : Nat}
-    {sr : Option (Nat × Nat)}
+    {policy : CppLangPolicy} {reqMut : Mutability} {q : CppQuery}
+    {aid addr len : Nat} {sr : Option (Nat × Nat)}
     (hArgs : q.args = [.ptr (some aid) addr sr, .int .w64 .unsigned len])
     (hNarrow : subRangeContains sr addr len = false) :
-    ¬ CPtrLenSliceDom reqMut q := by
+    ¬ CPtrLenSliceDom policy reqMut q := by
   intro hDom
   cases hDom with
   | intro aid' h1 =>
@@ -616,7 +617,7 @@ theorem cPtrLenSliceDom_rejects_narrow_subRange
 
 /-- Validity domain for two-buffer C11 `(in_ptr, in_len, out_ptr, out_len)`
 mapped to disjoint Rust `(&[u8], &mut [u8])` slices (`srcAid ≠ dstAid`). -/
-@[expose] def CInOutBufsDom (q : CppQuery) : Prop :=
+@[expose] def CInOutBufsDom (policy : CppLangPolicy) (q : CppQuery) : Prop :=
   ∃ (srcAid srcAddr srcLen dstAid dstAddr dstLen : Nat)
     (srcSr dstSr : Option (Nat × Nat)),
     q.args = [
@@ -624,8 +625,8 @@ mapped to disjoint Rust `(&[u8], &mut [u8])` slices (`srcAid ≠ dstAid`). -/
       .ptr (some dstAid) dstAddr dstSr, .int .w64 .unsigned dstLen
     ] ∧
     srcAid ≠ dstAid ∧
-    CppPtrLenSliceValid q.mem srcAid srcAddr srcLen srcSr .shared ∧
-    CppPtrLenSliceValid q.mem dstAid dstAddr dstLen dstSr .mut
+    CppPtrLenSliceValid policy q.mem srcAid srcAddr srcLen srcSr .shared ∧
+    CppPtrLenSliceValid policy q.mem dstAid dstAddr dstLen dstSr .mut
 
 /-- Computable translation from C11 `(in_ptr, in_len, out_ptr, out_len)` to
 Rust `(&[u8], &mut [u8])`. -/
@@ -652,8 +653,9 @@ Rust `(&[u8], &mut [u8])`. -/
 
 /-- Reusable `InputAdapter.ofPartialFn` mapping disjoint C11 input/output
 buffers `(src, src_len, dst, dst_len)` to Rust `(&[u8], &mut [u8])`. -/
-@[expose] def cInOutBufsToSlicesAdapter : InputAdapter CppQuery Query :=
-  InputAdapter.ofPartialFn CInOutBufsDom cInOutBufsToSlicesQuery
+@[expose] def cInOutBufsToSlicesAdapter (policy : CppLangPolicy) :
+    InputAdapter CppQuery Query :=
+  InputAdapter.ofPartialFn (CInOutBufsDom policy) cInOutBufsToSlicesQuery
 
 /-- Post-call buffer-output correspondence between C11 `CppMemory` and Rust
 `CallerMemory` over initialized slice `[off, off + len)` of allocation `aid`.
@@ -1058,6 +1060,9 @@ theorem equivPartitionContract_singleChange_of_symBridge
   signedOverflow := .isoUB
   exceptionsOff := true
   littleEndian := true
+  intAligns := { i8AlignLog2 := 0, i16AlignLog2 := 1, i32AlignLog2 := 2,
+                 i64AlignLog2 := 3, i128AlignLog2 := 4, ptrAlignLog2 := 3,
+                 aggregateAlignLog2 := 0 }
 
 /-- C11 `uint8_t`. -/
 @[expose] def sbCppU8 : CppTy := .int .w8 .unsigned false
@@ -1235,7 +1240,7 @@ private theorem validAlignBytes_one : validAlignBytes 1 = true := by
 
 /-- `validCppMemory` holds for `canaryCppByte1Query b` for every `b : UInt8`. -/
 private theorem validCppMemory_canaryByte1 (b : UInt8) :
-    validCppMemory (canaryCppByte1Query b).mem = true := by
+    validCppMemory sbCppPolicy (canaryCppByte1Query b).mem = true := by
   unfold validCppMemory allocsValidAux canaryCppByte1Query
   dsimp only
   rw [validAlignBytes_one]
@@ -1381,8 +1386,7 @@ private theorem canaryCppFirstByte_exec (b : UInt8) :
   have hInit : initCppState canaryCppFirstByteProg q = Except.ok s0 := by
     unfold initCppState
     change (if false = true then Except.error CppFaultKind.unsupported
-      else if false = true then Except.error CppFaultKind.unsupported
-      else if (!validCppMemory q.mem || false) = true then
+      else if (!validCppMemory sbCppPolicy q.mem || false) = true then
         Except.error CppFaultKind.unsupported
       else Except.ok s0) = Except.ok s0
     rw [validCppMemory_canaryByte1 b]
@@ -1648,8 +1652,9 @@ private theorem canaryMirFirstByte_empty_exec :
 `EquivPartitionContract` + `NonVacuousEntry` + separate `NULL`-deref UB
 upgrade): couples non-null C11 `(const uint8_t *ptr, uint64_t len)` queries to
 hand-constructed `Trusted.MirAst` `canaryMirFirstByteBody` through
-`cPtrLenToSliceAdapter .shared`, and separately establishes `ExecUbRefines`
-for a `NULL`-pointer UB query paired with `canaryMirEmptySliceQuery`. -/
+`cPtrLenToSliceAdapter sbCppPolicy .shared`, and separately establishes
+`ExecUbRefines` for a `NULL`-pointer UB query paired with
+`canaryMirEmptySliceQuery`. -/
 theorem canary_symBridge_cpp_to_mirV2_slice_first_byte :
     let dBase : CppQuery → Prop := fun q => ∃ b : UInt8, q = canaryCppByte1Query b
     let qNull : CppQuery := { args := [.ptr none 0 none, .int .w64 .unsigned 0] }
@@ -1657,7 +1662,7 @@ theorem canary_symBridge_cpp_to_mirV2_slice_first_byte :
       canaryMirFirstByteContract ∧
     EquivPartitionContract (CppProfileRung0 sbCppPolicy []) MirProfileV2
       canaryCppFirstByteProg canaryMirFirstByteProg
-      dBase (cPtrLenToSliceAdapter .shared) canaryU8RetRel [] [] ∧
+      dBase (cPtrLenToSliceAdapter sbCppPolicy .shared) canaryU8RetRel [] [] ∧
     ExecUbRefines (CppProfileRung0 sbCppPolicy []) MirProfileV2
       canaryCppFirstByteUncheckedProg canaryMirFirstByteProg
       qNull canaryMirEmptySliceQuery canaryU8RetRel ∧
@@ -1689,7 +1694,8 @@ theorem canary_symBridge_cpp_to_mirV2_slice_first_byte :
       injection hHead with hBeq _
       subst hBeq
       rfl
-  have hCover : ∀ qC, dBase qC → (cPtrLenToSliceAdapter .shared).dom qC := by
+  have hCover :
+      ∀ qC, dBase qC → (cPtrLenToSliceAdapter sbCppPolicy .shared).dom qC := by
     intro qC hD
     cases hD with
     | intro b hq =>
@@ -1698,7 +1704,9 @@ theorem canary_symBridge_cpp_to_mirV2_slice_first_byte :
         { allocId := 1, sizeBytes := 1, alignBytes := 1, live := true,
           isConst := true, bytes := [.data b], baseAddr := 16 },
         rfl, rfl, Nat.le_refl _, Nat.le_refl _, rfl,
-        Nat.lt_of_succ_le (Nat.le_of_ble_eq_true (rfl : Nat.ble 2 maxObjSizeBytes = true)),
+        Nat.lt_of_succ_le
+          (Nat.le_of_ble_eq_true
+            (rfl : Nat.ble 2 (maxObjSizeBytes sbCppPolicy) = true)),
         rfl, (fun h => by cases h), rfl⟩
   have hSrc :
       SourceNonUBWitness (CppProfileRung0 sbCppPolicy []) canaryCppFirstByteProg
@@ -1711,7 +1719,7 @@ theorem canary_symBridge_cpp_to_mirV2_slice_first_byte :
   have hPart :
       EquivPartitionContract (CppProfileRung0 sbCppPolicy []) MirProfileV2
         canaryCppFirstByteProg canaryMirFirstByteProg
-        dBase (cPtrLenToSliceAdapter .shared) canaryU8RetRel [] [] := by
+        dBase (cPtrLenToSliceAdapter sbCppPolicy .shared) canaryU8RetRel [] [] := by
     apply equivPartitionContract_default_of_symBridge (pR := canaryMirFirstByteProg)
       (defIdR := 0) hCover hSrc
     intro qC qR hD hRel

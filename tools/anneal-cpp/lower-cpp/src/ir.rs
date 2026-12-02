@@ -70,6 +70,31 @@ pub enum SignedOverflowMode {
     Wrapv,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AbiAlignTable {
+    pub i8_align_log2: u8,
+    pub i16_align_log2: u8,
+    pub i32_align_log2: u8,
+    pub i64_align_log2: u8,
+    pub i128_align_log2: u8,
+    pub ptr_align_log2: u8,
+    pub aggregate_align_log2: u8,
+}
+
+impl AbiAlignTable {
+    /// Natural LP64 ABI alignments (`i8:1`, `i16:2`, `i32:4`, `i64:8`,
+    /// `i128:16`, `ptr:8`, `agg:1`).
+    pub const LP64_NATURAL: Self = Self {
+        i8_align_log2: 0,
+        i16_align_log2: 1,
+        i32_align_log2: 2,
+        i64_align_log2: 3,
+        i128_align_log2: 4,
+        ptr_align_log2: 3,
+        aggregate_align_log2: 0,
+    };
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LangPolicy {
     pub pointer_width_bits: u64,
@@ -78,6 +103,7 @@ pub struct LangPolicy {
     pub signed_overflow: SignedOverflowMode,
     pub exceptions_off: bool,
     pub little_endian: bool,
+    pub int_aligns: AbiAlignTable,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]

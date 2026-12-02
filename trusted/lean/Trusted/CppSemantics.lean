@@ -34,7 +34,12 @@ model-pinned root obligation `CppEnvelopeTheorem`.
 -/
 
 /-- Canonical frontend-lowering, compiler-flag, downstream compilation, and
-hardware execution stages outside a Pass-1 C11/C++20 AST proof. -/
+hardware execution stages outside a Pass-1 C11/C++20 AST proof. In particular,
+`cpp_lang_policy_flags` discloses that the trusted claim's `CppLangPolicy`
+fields (`pointerWidthBits`, `littleEndian`, `intAligns`, `charIsSigned`,
+`strictAliasing`, `signedOverflow`, and `exceptionsOff`) must match the actual
+Clang target data layout and compilation flags (`-fno-exceptions`,
+`-fno-strict-aliasing`, `-fwrapv`, char signedness, and ABI alignments). -/
 @[reducible] def defaultCppDownstreamGaps : List DisclosedGap :=
   [ .unverifiedDownstream "clang_ast_lowering",
     .unverifiedDownstream "cpp_lang_policy_flags",
@@ -90,11 +95,11 @@ noncomputable def paramsAdmitted (policy : CppLangPolicy)
 
 /-- `true` iff every `paramNonNull` flag pairs with a pointer parameter to a
 sized, aligned pointee and fresh allocations for all such pointees fit below
-`ptrAddrBound` (ensuring `CppEntryDom` is constructively inhabited). -/
+`ptrAddrBound policy` (ensuring `CppEntryDom` is constructively inhabited). -/
 noncomputable def refParamsInhabited (policy : CppLangPolicy)
     (records : List CppRecordDef) (mem : CppMemory) :
     List Bool → List CppTy → Bool
-  | [], _ => Nat.blt mem.nextAddr ptrAddrBound
+  | [], _ => Nat.blt mem.nextAddr (ptrAddrBound policy)
   | _ :: _, [] => false
   | false :: fs, _ :: ts => refParamsInhabited policy records mem fs ts
   | true :: fs, t :: ts =>
@@ -104,7 +109,7 @@ noncomputable def refParamsInhabited (policy : CppLangPolicy)
             cppTyAlign? policy records pointee with
       | some sz, some al =>
         let (_, mem') := allocStack mem sz al false
-        Nat.blt mem'.nextAddr ptrAddrBound &&
+        Nat.blt mem'.nextAddr (ptrAddrBound policy) &&
           refParamsInhabited policy records mem' fs ts
       | _, _ => false
     | _ => false
@@ -136,10 +141,7 @@ model cannot tell `long` from `long long` as C11 §6.5p7 requires. -/
 noncomputable def cppProgramAdmitted (policy : CppLangPolicy)
     (records : List CppRecordDef) (p : CppProgram) : Bool :=
   CppLangPolicy.beq p.policy policy &&
-    Nat.beq p.policy.pointerWidthBits 64 &&
-    p.policy.exceptionsOff &&
-    p.policy.littleEndian &&
-    !p.policy.strictAliasing &&
+    cppPolicyAdmitted p.policy &&
     CppRecordDef.beqList p.records records &&
     cppRecordsValid policy p.records &&
     !p.bodies.isEmpty &&
@@ -148,7 +150,7 @@ noncomputable def cppProgramAdmitted (policy : CppLangPolicy)
 /-- Entry domain predicate for Rung-0 C11 functions. -/
 def CppEntryDom (policy : CppLangPolicy)
     (records : List CppRecordDef) (body : CppBody) (q : CppQuery) : Prop :=
-  validCppMemory q.mem = true ∧
+  validCppMemory policy q.mem = true ∧
     checkCppArgs policy records q.args body.sig.params = true ∧
     refArgsOk policy records q.mem body.sig.paramNonNull body.sig.params
       q.args = true ∧
@@ -158,7 +160,7 @@ def CppEntryDom (policy : CppLangPolicy)
 def CppReturnValid (policy : CppLangPolicy)
     (records : List CppRecordDef) (body : CppBody) (ret : CppVal)
     (mem : CppMemory) : Prop :=
-  validCppMemory mem = true ∧
+  validCppMemory policy mem = true ∧
     checkCppVal policy records ret body.sig.ret = true ∧
     valLiveInMem policy records mem ret body.sig.ret = true
 
@@ -189,7 +191,7 @@ until a Pass-2 correspondence to a reference C semantics lands
     claimShapeGaps := fun _ => []
     entryDom := CppEntryDom policy records
     returnValid := CppReturnValid policy records
-    memValid := fun m => validCppMemory m = true
+    memValid := fun m => validCppMemory policy m = true
     execForBody := cppExecForBody
     wellFormed := CppWellFormed
     produces := CppProduces

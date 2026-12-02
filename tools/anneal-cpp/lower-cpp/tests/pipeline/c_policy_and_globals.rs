@@ -59,6 +59,17 @@ fn rejects_big_endian_and_missing_little_endian() {
 }
 
 #[test]
+fn rejects_unattested_target_triple_int_aligns() {
+    let unattested = edit("clean_adler32", |v| {
+        v["target_triple"] = "mips64el-unknown-linux-gnu".into();
+    });
+    assert!(matches!(
+        lower_bundle_json(&unattested, &Options::default()),
+        Err(LowerError::UnsupportedLangPolicy { .. })
+    ));
+}
+
+#[test]
 fn rejects_wrong_schema_version() {
     let text = edit("clean_adler32", |v| v["schema_version"] = 2.into());
     assert!(matches!(

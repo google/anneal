@@ -165,6 +165,20 @@ impl Program {
         );
         let _ = writeln!(out, "  exceptionsOff := {}", lean_bool(p.exceptions_off));
         let _ = writeln!(out, "  littleEndian := {}", lean_bool(p.little_endian));
+        let a = p.int_aligns;
+        let _ = writeln!(
+            out,
+            "  intAligns := {{ i8AlignLog2 := {}, i16AlignLog2 := {}, i32AlignLog2 := {}, \
+             i64AlignLog2 := {}, i128AlignLog2 := {}, ptrAlignLog2 := {}, \
+             aggregateAlignLog2 := {} }}",
+            a.i8_align_log2,
+            a.i16_align_log2,
+            a.i32_align_log2,
+            a.i64_align_log2,
+            a.i128_align_log2,
+            a.ptr_align_log2,
+            a.aggregate_align_log2,
+        );
         out.push_str("}\n\n");
 
         out.push_str("def records : List CppRecordDef := [");

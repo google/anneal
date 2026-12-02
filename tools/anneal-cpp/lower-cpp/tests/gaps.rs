@@ -2441,6 +2441,14 @@ fn emits_little_endian_and_const_fields_params_and_locals() {
         .expect("Lean emission must succeed");
     assert!(lean.contains("  littleEndian := true\n"), "missing littleEndian in:\n{lean}");
     assert!(
+        lean.contains(
+            "  intAligns := { i8AlignLog2 := 0, i16AlignLog2 := 1, i32AlignLog2 := 2, \
+             i64AlignLog2 := 3, i128AlignLog2 := 4, ptrAlignLog2 := 3, \
+             aggregateAlignLog2 := 0 }\n"
+        ),
+        "missing intAligns in:\n{lean}"
+    );
+    assert!(
         lean.contains("name := \"ro\", offsetBits := 0, bitWidth := none, ty := (CppTy.int CppIntWidth.w32 Signedness.signed false), isConst := true"),
         "missing const field isConst := true in:\n{lean}"
     );

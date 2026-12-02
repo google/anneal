@@ -94,7 +94,8 @@ noncomputable def frameLocalsMatchSig (b : CppBody) : Bool :=
     !retDecl.isParam && CppTy.beq retDecl.ty b.sig.ret &&
       paramLocalsMatch rest b.sig.params
 
-/-- `true` iff `retTy` is `.void` or has a valid LP64 size and alignment. -/
+/-- `true` iff `retTy` is `.void` or has a valid size and alignment under
+`policy`. -/
 noncomputable def retSized (policy : CppLangPolicy)
     (records : List CppRecordDef) (retTy : CppTy) : Bool :=
   match retTy with
@@ -105,8 +106,9 @@ noncomputable def retSized (policy : CppLangPolicy)
     | some _, some _ => true
     | _, _           => false
 
-/-- `true` iff every non-return local declaration in `ds` has a valid LP64 size
-and alignment (`< 2^63` bytes, non-`.void`, non-ZST, known record). -/
+/-- `true` iff every non-return local declaration in `ds` has a valid size and
+alignment under `policy` (`< maxObjSizeBytes policy`, non-`.void`, non-ZST,
+known record). -/
 noncomputable def nonRetLocalsSized (policy : CppLangPolicy)
     (records : List CppRecordDef) : List CppLocalDecl → Bool
   | [] => true
@@ -117,7 +119,7 @@ noncomputable def nonRetLocalsSized (policy : CppLangPolicy)
      | _, _           => false) && nonRetLocalsSized policy records ds
 
 /-- `true` iff `b.locals[0]` is `.void` or sized/aligned, and every local
-`b.locals[1..]` is sized/aligned (`< 2^63` bytes). -/
+`b.locals[1..]` is sized/aligned (`< maxObjSizeBytes policy`). -/
 noncomputable def bodyLocalsSized (policy : CppLangPolicy)
     (records : List CppRecordDef) (b : CppBody) : Bool :=
   match b.locals with
@@ -157,12 +159,9 @@ noncomputable def bodyRuntimeAdmitted (prog : CppProgram)
 /-- Initialize execution state for `prog` at `prog.entryDefId` on query `q`. -/
 noncomputable def initCppState (prog : CppProgram) (q : CppQuery) :
     Except CppFaultKind CppState :=
-  if !prog.policy.exceptionsOff || prog.policy.strictAliasing then
+  if !cppPolicyAdmitted prog.policy then
     .error .unsupported
-  else if !Nat.beq prog.policy.pointerWidthBits 64 ||
-          !prog.policy.littleEndian then
-    .error .unsupported
-  else if !validCppMemory q.mem ||
+  else if !validCppMemory prog.policy q.mem ||
           !cppRecordsValid prog.policy prog.records then
     .error .unsupported
   else
@@ -309,7 +308,8 @@ noncomputable def zeroInitFreshLocal (prog : CppProgram) (frame : CppFrame)
         cppTyAlign? prog.policy prog.records ty with
   | some sz, some al =>
     let (aid, mem1) := allocStack mem sz al false
-    if !Nat.blt mem1.nextAddr ptrAddrBound then .error .unsupported
+    if !Nat.blt mem1.nextAddr (ptrAddrBound prog.policy) then
+      .error .unsupported
     else
       match findAlloc? aid mem1.allocs with
       | none => .error .undefined

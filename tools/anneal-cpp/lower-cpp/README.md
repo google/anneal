@@ -51,8 +51,10 @@ validation, rather than trusting excluded-tool output directly.
 1. **Language policy.** Rung 0 admits C11 (`c11` / `gnu11`) and Rung 1 admits
    C++17/C++20 (`c++17` / `gnu++17` / `c++20` / `gnu++20`), both with
    exceptions and fast-math disabled, 64-bit pointers, little-endian targets
-   (`little_endian: true`), and ISO (`isoUB`) or `-fwrapv` (`wrapv`) signed
-   overflow (`LowerError::UnsupportedLangPolicy`).
+   (`little_endian: true`), an admitted LP64 natural-alignment `target_triple`
+   architecture (`x86_64`, `aarch64`, `arm64`, `riscv64`, or `loongarch64`),
+   and ISO (`isoUB`) or `-fwrapv` (`wrapv`) signed overflow
+   (`LowerError::UnsupportedLangPolicy`).
 2. **ABI cross-check.** Clang's `abi_witness` must classify every scalar
    parameter and return value as directly passed at the declared width
    (`LowerError::AbiMismatch`). C by-value aggregates are unsupported; C++

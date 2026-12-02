@@ -39,6 +39,7 @@ pub const LEAN_RESULT_PREFIX: &str = "ANNEAL_CPP_DIFF_CASE:";
 /// Lean differential driver.
 pub const TRUSTED_CPP_MODULES: &[&str] = &[
     "Trusted.Framework",
+    "Trusted.MirAst.TargetProfile",
     "Trusted.CppAst",
     "Trusted.CppSemantics.State",
     "Trusted.CppSemantics.Memory",

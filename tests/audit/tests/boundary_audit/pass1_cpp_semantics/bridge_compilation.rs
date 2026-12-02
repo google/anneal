@@ -101,8 +101,8 @@ pub(super) fn cpp_bridge_compiles_without_partial_or_unsafe_rec() {
         String::from_utf8_lossy(&output.stderr)
     );
 
-    // Negative: omitting `littleEndian`, `CppFieldDecl.isConst`, or
-    // `CppLocalDecl.isConst` fails Lean elaboration (zero unsafe defaults).
+    // Negative: omitting `littleEndian`, `intAligns`, `CppFieldDecl.isConst`,
+    // or `CppLocalDecl.isConst` fails Lean elaboration (zero unsafe defaults).
     let ast_lib = lib.join("Trusted/CppAst.olean");
     assert!(ast_lib.exists(), "missing compiled {}", ast_lib.display());
     let missing_field_cases = [
@@ -115,7 +115,23 @@ pub(super) fn cpp_bridge_compiles_without_partial_or_unsafe_rec() {
                charIsSigned := true,\n  \
                strictAliasing := false,\n  \
                signedOverflow := .isoUB,\n  \
-               exceptionsOff := true\n\
+               exceptionsOff := true,\n  \
+               intAligns := { i8AlignLog2 := 0, i16AlignLog2 := 1, i32AlignLog2 := 2, \
+                              i64AlignLog2 := 3, i128AlignLog2 := 4, ptrAlignLog2 := 3, \
+                              aggregateAlignLog2 := 0 }\n\
+             }\n",
+        ),
+        (
+            "omit_int_aligns.lean",
+            "intAligns",
+            "import Trusted.CppAst\n\
+             def bad : Trusted.CppAst.CppLangPolicy := {\n  \
+               pointerWidthBits := 64,\n  \
+               charIsSigned := true,\n  \
+               strictAliasing := false,\n  \
+               signedOverflow := .isoUB,\n  \
+               exceptionsOff := true,\n  \
+               littleEndian := true\n\
              }\n",
         ),
         (

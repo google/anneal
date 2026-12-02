@@ -28,8 +28,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use crate::{
     error::{malformed, unsupported, LowerError, Result},
     ir::{
-        BinOp, Block, Body, Expr, FieldDecl, LangPolicy, LocalDecl, Place, Program, Proj,
-        RecordDef, Sign, Signature, SignedOverflowMode, Stmt, Terminator, Ty, UnOp, Width,
+        AbiAlignTable, BinOp, Block, Body, Expr, FieldDecl, LangPolicy, LocalDecl, Place, Program,
+        Proj, RecordDef, Sign, Signature, SignedOverflowMode, Stmt, Terminator, Ty, UnOp, Width,
     },
     raw::{
         ArithOp, BinaryOp, CastKind, MethodKind, RawBundle, RawCtorInit, RawExpr, RawExprKind,
@@ -53,8 +53,10 @@ pub struct Options {
 // -------------------------------------------------------------------------
 
 /// Enforces the admission policy on the sealed `LangOptions`: Rung-0 C11, or
-/// Rung-1 C++ (`-std=c++17`/`c++20`) without exceptions.
-pub fn check_policy(lp: &RawLangPolicy) -> Result<LangPolicy> {
+/// Rung-1 C++ (`-std=c++17`/`c++20`) without exceptions, and validates that
+/// `target_triple` belongs to an LP64 little-endian natural-alignment target
+/// family whose Clang ABI alignments match `AbiAlignTable::LP64_NATURAL`.
+pub fn check_policy(lp: &RawLangPolicy, target_triple: &str) -> Result<LangPolicy> {
     let reject = |detail: String| Err(LowerError::UnsupportedLangPolicy { detail });
     if lp.exceptions_enabled {
         return reject(
@@ -83,6 +85,16 @@ pub fn check_policy(lp: &RawLangPolicy) -> Result<LangPolicy> {
     if !lp.little_endian {
         return reject("big-endian target (Rungs 0 and 1 require little-endian)".into());
     }
+    let arch = target_triple.split('-').next().unwrap_or("");
+    let int_aligns = match arch {
+        "x86_64" | "aarch64" | "arm64" | "riscv64" | "loongarch64" => AbiAlignTable::LP64_NATURAL,
+        _ => {
+            return reject(format!(
+                "target triple `{target_triple}` has unattested ABI integer alignments \
+                 (schema v1 admits only x86_64, aarch64, arm64, riscv64, and loongarch64)"
+            ));
+        }
+    };
     let signed_overflow = match lp.signed_overflow.as_str() {
         "iso_ub" => SignedOverflowMode::IsoUB,
         "wrapv" => SignedOverflowMode::Wrapv,
@@ -95,6 +107,7 @@ pub fn check_policy(lp: &RawLangPolicy) -> Result<LangPolicy> {
         signed_overflow,
         exceptions_off: true,
         little_endian: lp.little_endian,
+        int_aligns,
     })
 }
 
@@ -3888,7 +3901,7 @@ fn lower_record(r: &crate::raw::RawRecord) -> Result<(RecordDef, BTreeSet<String
 type LoweredFn = (Body, BTreeSet<String>, BTreeMap<String, Ty>);
 
 pub fn lower_bundle(b: &RawBundle, opts: &Options) -> Result<Program> {
-    let policy = check_policy(&b.lang_policy)?;
+    let policy = check_policy(&b.lang_policy, &b.target_triple)?;
 
     let mut records = HashMap::new();
     for r in &b.records {
