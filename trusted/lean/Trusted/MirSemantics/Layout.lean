@@ -188,6 +188,18 @@ noncomputable abbrev layoutOfPtrOrRangeV2 : MirTy → Option LayoutData
   | .rangeTo (.int .isize false) | .rangeFrom (.int .isize false) => some ⟨8, 3⟩
   | _ => none
 
+/-- Exclusive upper bound `isize::MAX + 1` on a 64-bit target (`2^63` bytes).
+
+Every sized Rust type and runtime allocation on a 64-bit target has byte size
+strictly below `2^63` (`src/behavior-considered-undefined.md:149-152`,
+`rust-lang/reference` `ad35aca481751a06afeb23820a672b0f3b11a476`):
+
+> "In particular, the dynamic size of a Rust value (as determined by
+> `size_of_val`) must never exceed `isize::MAX`, since it is impossible for a
+> single allocation to be larger than `isize::MAX`." -/
+noncomputable def isizeMaxBytes : Nat :=
+  Nat.pow 2 63
+
 /-- Exclusive upper bound on the size of a Profile v2 struct layout on 64-bit
 targets, matching `TargetDataLayout::obj_size_bound`
 (`compiler/rustc_abi/src/lib.rs`, `rust-lang/rust`
@@ -229,7 +241,12 @@ mutual
     | .array elem len =>
       match layoutOfArrayV2 elem with
       | none => none
-      | some elemLay => some ⟨len * elemLay.size, elemLay.alignLog2⟩
+      | some elemLay =>
+        let sz := len * elemLay.size
+        if !Nat.blt sz isizeMaxBytes then
+          none
+        else
+          some ⟨sz, elemLay.alignLog2⟩
     | .struct_ l fields =>
       match structFieldSpansV2 l.size l.alignLog2 l.fieldOffsets fields with
       | none => none
@@ -355,18 +372,16 @@ For addressable `Option<T>` (where both `isSizedNoRefV2Ty inner` and
 
   On `x86_64`, `Integer::for_align` (`compiler/rustc_abi/src/lib.rs:1306-1312`)
   matches `[I8, I16, I32, I64, I128]` for aligns `1, 2, 4, 8, 16`, so `tagBytes`
-  equals `2^lay.alignLog2`, total size is `tagBytes + lay.size`, and alignment
-  is `lay.alignLog2`. Non-addressable `Option<&T>` / `Option<*const/*mut T>`
-  locals never enter memory and return `none`. -/
+  equals `2^lay.alignLog2`, total size is `tagBytes + lay.size` (bounded below
+  `isizeMaxBytes`), and alignment is `lay.alignLog2`. Non-addressable
+  `Option<&T>` / `Option<*const/*mut T>` locals never enter memory and return
+  `none`. -/
 noncomputable def layoutOfTyV2 (ty : MirTy) : Option LayoutData :=
   match layoutOfTy ty with
   | some l => some l
   | none =>
     match ty with
-    | .array elem len =>
-      match layoutOfArrayV2 elem with
-      | none => none
-      | some elemLay => some ⟨len * elemLay.size, elemLay.alignLog2⟩
+    | .array _ _ => layoutOfArrayV2 ty
     | .box pt => if isUnsizedTy pt then some ⟨16, 3⟩ else some ⟨8, 3⟩
     | .vec _ => some ⟨24, 3⟩
     | .option inner =>
@@ -383,7 +398,11 @@ noncomputable def layoutOfTyV2 (ty : MirTy) : Option LayoutData :=
           | none => none
           | some lay =>
             let tagBytes := Nat.pow 2 lay.alignLog2
-            some ⟨tagBytes + lay.size, lay.alignLog2⟩
+            let sz := tagBytes + lay.size
+            if !Nat.blt sz isizeMaxBytes then
+              none
+            else
+              some ⟨sz, lay.alignLog2⟩
     | .struct_ _ _ => layoutOfArrayV2 ty
     | .recAdt _ defn => layoutOfArrayV2 defn
     -- An inline `.recSelf` (rejected by `recTyWfV2`) would have infinite

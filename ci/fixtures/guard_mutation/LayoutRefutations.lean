@@ -15,7 +15,7 @@ import Trusted.MirSemantics.Bytes
 /-!
 # Negative Refutations for `Trusted.MirSemantics.Layout` Guards
 
-Exercises every alignment and admission guard in
+Exercises every alignment, size, and admission guard in
 `Trusted/MirSemantics/Layout.lean`:
 
 - `layoutOfTy`: unadmitted fieldless enums and unsupported types return `none`
@@ -135,5 +135,18 @@ theorem refute_layout_v2_rec_self_field_none :
         (.struct_ { id := 7, size := 8, alignLog2 := 3, fieldOffsets := [0] }
           [.recSelf 7]) = none :=
   rfl
+
+/-- Guard `layout_v2_array_isize_max`: `[u8; 2^63]` and nested
+`[[u8; 2]; 2^62]` exceed 64-bit `isize::MAX` (`isizeMaxBytes = 2^63`) and
+return `none` in both `layoutOfTyV2` and `layoutOfArrayV2`, while
+`[u8; 2^63 - 1]` and `[(); 2^63]` remain valid. -/
+theorem refute_layout_v2_array_isize_max :
+    layoutOfTyV2 (.array (.int .i8 false) isizeMaxBytes) = none ∧
+    layoutOfArrayV2 (.array (.int .i8 false) isizeMaxBytes) = none ∧
+    layoutOfTyV2 (.array (.array (.int .i8 false) 2) (Nat.pow 2 62)) = none ∧
+    layoutOfTyV2 (.array (.int .i8 false) (isizeMaxBytes - 1)) =
+      some ⟨isizeMaxBytes - 1, 0⟩ ∧
+    layoutOfTyV2 (.array .unit isizeMaxBytes) = some ⟨0, 0⟩ :=
+  ⟨rfl, rfl, rfl, rfl, rfl⟩
 
 end GuardMutation
