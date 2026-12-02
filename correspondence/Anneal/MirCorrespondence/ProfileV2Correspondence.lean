@@ -1263,6 +1263,15 @@ theorem refIsSupportedPointeeTyV2_implies_corresponded
     inCorrespondedPointeeTyV2 pt = true :=
   refIsSupportedPointeeTyV2_sound_aux pt h
 
+/-- On the corresponded data types, owned data (`isOwnedDataTyV2`) is
+exactly data (`isSupportedV2DataTy`): none of them holds a heap handle. -/
+private theorem isOwnedDataTyV2_eq_dataView :
+    ∀ {pt : MirTy}, CorrespondedDataTyV2View pt →
+      isOwnedDataTyV2 pt = isSupportedV2DataTy pt
+  | _, .bool | _, .int _ _ | _, .char | _, .ordering | _, .unit | _, .never
+  | _, .enum _ => rfl
+  | _, .array elem _ hel => (isOwnedDataTyV2_eq_dataView (pt := elem) hel :)
+
 /-- On the corresponded data types, the trusted check admits a reference
 exactly when it admits a raw pointer to the same pointee: such a pointee is
 owned data (`isOwnedDataTyV2`) exactly when it is data
@@ -1273,9 +1282,14 @@ private theorem isSupportedV2LocalTy_ref_eq_rawPtr_dataView
     isSupportedV2LocalTy (.ref m pt) = isSupportedV2LocalTy (.rawPtr m pt) := by
   cases hd with
   | bool | int _ _ | char | ordering | unit | never => rfl
-  | enum _ | array _ _ _ =>
+  | enum _ =>
     dsimp only [isSupportedV2LocalTy, isOwnedDataTyV2, isSupportedV2PointeeTy]
     rw [Bool.or_assoc, Bool.or_self]
+  | array elem len hel =>
+    dsimp only [isSupportedV2LocalTy, isOwnedDataTyV2, isSupportedV2PointeeTy]
+    rw [isOwnedDataTyV2_eq_dataView hel,
+      show isSupportedV2DataTy elem = isSupportedV2DataTy (.array elem len)
+        from rfl, Bool.or_assoc, Bool.or_self]
 
 private theorem isSupportedV2LocalTy_ptr_dataView
     (m : Trusted.MirAst.Mutability) {pt : MirTy}
@@ -1315,6 +1329,7 @@ mutual
     | _, .enum _ => refEnumAdmitted_eq _
     | _, .array _ _ hel => by
       dsimp only [refIsSupportedLocalTyV2, isSupportedV2LocalTy]
+      rw [isOwnedDataTyV2_eq_dataView hel, Bool.or_self]
       exact refIsSupportedDataTyV2_eq_dataView hel
     | _, .rawPtr m _ hpt => by
       cases hpt with
@@ -1380,7 +1395,8 @@ mutual
       | enum ety =>
         exact ⟨rfl, (isSupportedV2LocalTy_eq_tyView (.enum ety)).symm.trans h⟩
       | array elem _ =>
-        exact refIsSupportedDataTyV2_implies_isSupportedV2DataTy h
+        have ⟨hc, hd⟩ := refIsSupportedDataTyV2_implies_isSupportedV2DataTy h
+        exact ⟨hc, by dsimp only [isSupportedV2LocalTy]; rw [hd, Bool.true_or]⟩
       | rawPtr m pt =>
         have h_pt := refIsSupportedPointeeTyV2_implies_corresponded h
         exact ⟨h_pt, by

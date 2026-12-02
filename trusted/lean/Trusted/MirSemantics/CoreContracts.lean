@@ -320,16 +320,11 @@ panic behavior), returning `CoreCallOutcome` so out-of-bounds ranges return
 noncomputable def execArraySubsliceOutcome (m : MemoryState)
     (reqMut inMut : Mutability) (elem : MirTy) (len : Nat) (p : PtrVal)
     (startOff endOff : Nat) : CoreCallOutcome :=
-  if !isSizedNoRefV2Ty elem || !Nat.blt len (Nat.pow 2 64) then
+  if !Nat.blt len (Nat.pow 2 64) then
     .fault .unsupported
-  else if Mutability.beq inMut .shared && Mutability.beq reqMut .mut then
-    .fault .undefined
   else
-    match refValidInMem m inMut (.array elem len) (.ptr p) with
-    | .error k => .fault k
-    | .ok () =>
-      execSliceSubsliceOutcome m reqMut inMut elem p (UInt64.ofNat len)
-        startOff endOff
+    execSliceSubsliceOutcome m reqMut inMut elem p (UInt64.ofNat len)
+      startOff endOff
 
 /-- Execute `core::slice::split_at` or `split_at_mut` returning a structured
 `CoreCallOutcome`: validates `elem`, forbids `&[T]` -> `&mut [T]` upgrades,
@@ -464,6 +459,30 @@ noncomputable def adtOptionShapeV2 (inner : MirTy) : List MirTy → Bool
   | [.struct_ _ [], .struct_ _ [t]] => MirTy.beq t inner
   | _ => false
 
+/-- `vs` are the variants `[Ok(ok), Err(err)]` of `Result<ok, err>`. -/
+noncomputable def adtResultShapeV2 (ok err : MirTy) : List MirTy → Bool
+  | [.struct_ _ [o], .struct_ _ [e]] => MirTy.beq o ok && MirTy.beq e err
+  | _ => false
+
+/-- `ty` is `?`'s residual `Result<Infallible, err>`, whose `Ok` holds `!`. -/
+noncomputable def adtResultResidualV2 (err : MirTy) : MirTy → Bool
+  | .adtEnum _ vs => adtResultShapeV2 .never err vs
+  | _ => false
+
+/-- `ty` is `?`'s residual `Option<Infallible>`, whose `Some` holds `!`. -/
+noncomputable def adtOptionResidualV2 : MirTy → Bool
+  | .adtEnum _ vs => adtOptionShapeV2 .never vs
+  | _ => false
+
+/-- `ty` is `ControlFlow<B, cont>`, with variants `[Continue(cont), Break(B)]`
+(`library/core/src/ops/control_flow.rs`), for a `B` satisfying
+`isResidual`. -/
+noncomputable def adtControlFlowV2 (cont : MirTy) (isResidual : MirTy → Bool) :
+    MirTy → Bool
+  | .adtEnum _ [.struct_ _ [c], .struct_ _ [b]] =>
+    MirTy.beq c cont && isResidual b
+  | _ => false
+
 /-- Validate `&ty` for a payload enum `ty` via pointer `p` and read the
 variant it holds. -/
 noncomputable def loadAdtRefVariantV2 (m : MemoryState) (reqMut : Mutability)
@@ -525,6 +544,13 @@ noncomputable def loadRefIntV2 (m : MemoryState) (w : IntWidth) (s : Bool)
           | .ok (some (.scalar sv)) => .ok (.scalar sv)
           | .ok _ => .error .undefined
       | .ok _ => .error .undefined
+
+/-- Validate a by-value payload crossing a `Try::branch` or
+`FromResidual::from_residual` call boundary: embedded references and heap
+handles must satisfy `refsValidInMem`, and active mutable/owned byte spans
+must be pairwise disjoint. -/
+noncomputable def tryPayloadValidV2 (m : MemoryState) (ty : MirTy) (v : Val) : Bool :=
+  refsValidInMem m ty v && spansPairwiseDisjoint (valueAccessSpans m ty v)
 
 /-- Execute `CoreCallOp` contract calls added for `core` scalars, slices,
 `mem::replace`, `Range`, `Option`, `Default`, and `PartialEq` (`rust-lang/rust`
@@ -782,6 +808,85 @@ noncomputable def execCoreContractOpInfallible (m : MemoryState)
       .error .unsupported
     else
       execMemReplace m (.option inner) p (.optionVal none)
+  -- `<Result<ok, err> as Try>::branch` (`library/core/src/result.rs:2177-2182`,
+  -- `rust-lang/rust` `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`):
+  -- "Ok(v) => ControlFlow::Continue(v), Err(e) => ControlFlow::Break(Err(e))".
+  -- By-value payloads cross a call boundary, so dangling references, invalid
+  -- heap handles, or aliasing owned handles fail with `.undefined`.
+  | .tryBranchResult ok err, [(.adtEnum _ vs, .adtVal i p)] =>
+    if !adtResultShapeV2 ok err vs ||
+        !adtControlFlowV2 ok (adtResultResidualV2 err) dstTy then
+      .error .unsupported
+    else
+      match i, p with
+      | 0, .tuple [v] =>
+        if !tryPayloadValidV2 m ok v then
+          .error .undefined
+        else
+          .ok (.adtVal 0 (.tuple [v]), m)
+      | 1, .tuple [e] =>
+        if !tryPayloadValidV2 m err e then
+          .error .undefined
+        else
+          .ok (.adtVal 1 (.tuple [.adtVal 1 (.tuple [e])]), m)
+      | _, _ => .error .undefined
+  -- `<Option<inner> as Try>::branch` (`library/core/src/option.rs:2779-2784`):
+  -- "Some(v) => ControlFlow::Continue(v), None => ControlFlow::Break(None)".
+  | .tryBranchOption inner, [(.option inInner, .optionVal o)] =>
+    if !MirTy.beq inner inInner ||
+        !adtControlFlowV2 inner adtOptionResidualV2 dstTy then
+      .error .unsupported
+    else
+      match o with
+      | some v =>
+        if !tryPayloadValidV2 m inner v then
+          .error .undefined
+        else
+          .ok (.adtVal 0 (.tuple [v]), m)
+      | none => .ok (.adtVal 1 (.tuple [.adtVal 0 (.tuple [])]), m)
+  | .tryBranchOption inner, [(.adtEnum _ vs, .adtVal i p)] =>
+    if !adtOptionShapeV2 inner vs ||
+        !adtControlFlowV2 inner adtOptionResidualV2 dstTy then
+      .error .unsupported
+    else
+      match i, p with
+      | 1, .tuple [v] =>
+        if !tryPayloadValidV2 m inner v then
+          .error .undefined
+        else
+          .ok (.adtVal 0 (.tuple [v]), m)
+      | 0, .tuple [] => .ok (.adtVal 1 (.tuple [.adtVal 0 (.tuple [])]), m)
+      | _, _ => .error .undefined
+  -- `FromResidual<Result<Infallible, err>>` for `Result<ok, err>`
+  -- (`library/core/src/result.rs:2192-2196`): "Err(e) => Err(From::from(e))",
+  -- where `From` is the identity because both error types are `err`.
+  | .fromResidualResult ok err, [(resTy, .adtVal 1 (.tuple [e]))] =>
+    if !adtResultResidualV2 err resTy then
+      .error .unsupported
+    else
+      match dstTy with
+      | .adtEnum _ vs =>
+        if !adtResultShapeV2 ok err vs then
+          .error .unsupported
+        else if !tryPayloadValidV2 m err e then
+          .error .undefined
+        else
+          .ok (.adtVal 1 (.tuple [e]), m)
+      | _ => .error .unsupported
+  -- `FromResidual<Option<Infallible>>` for `Option<inner>`
+  -- (`library/core/src/option.rs:2793-2797`): "None => None".
+  | .fromResidualOption inner, [(resTy, .adtVal 0 (.tuple []))] =>
+    if !adtOptionResidualV2 resTy then
+      .error .unsupported
+    else
+      match dstTy with
+      | .option dInner =>
+        if MirTy.beq dInner inner then .ok (.optionVal none, m)
+        else .error .unsupported
+      | .adtEnum _ vs =>
+        if adtOptionShapeV2 inner vs then .ok (.adtVal 0 (.tuple []), m)
+        else .error .unsupported
+      | _ => .error .unsupported
   | .defaultVal (.int w s), [] =>
     if !MirTy.beq dstTy (.int w s) then
       .error .unsupported

@@ -1179,7 +1179,7 @@ checked on normal-return paths (`canNormal = true`); unwind-only calls
             | .sysrootCall _ _ _ _ _ => False
             | .unsupported => False
             | .coreCall _ _ _ _ _ => False
-            | .callNe _ _ _ _ _ => False
+            | .callNe _ _ _ _ _ | .callVia _ _ _ _ _ _ => False
             | .drop _ _ _ => False
           else
             match evalStep (Anneal.MirWp.bodyProg body) 0 st with
@@ -1610,7 +1610,7 @@ private theorem evalStep_single_done_cases (p : Program) (c : Choice)
                 unfold evalTerminator at hUnw
                 rw [hTerm] at hUnw
                 cases hUnw
-              | callNe _ _ _ _ _ =>
+              | callNe _ _ _ _ _ | callVia _ _ _ _ _ _ =>
                 intro hUnw
                 unfold evalTerminator at hUnw
                 rw [hTerm] at hUnw
@@ -1880,7 +1880,7 @@ private theorem evalStep_done_cases (p : Program) (c : Choice) (s : State)
                   caller rest s.mem s.callerMem out hDone)
               | goto _ | switchInt _ _ | unreachable | assert _ _ _ _ _
               | unwindResume | coreCall _ _ _ _ _ | unsupported
-              | callNe _ _ _ _ _ | drop _ _ _ =>
+              | callNe _ _ _ _ _ | callVia _ _ _ _ _ _ | drop _ _ _ =>
                 intro hDone; dsimp only at hDone
                 have hSub := attachCallers_done_inv hDone
                 have hSingle :
@@ -2049,7 +2049,7 @@ private theorem evalTerminator_single_frame {body : Body} {bb : BasicBlock}
         intro hTerm; cases hTerm
   | unreachable | unwindResume | call _ _ _ _ _
   | sysrootCall _ _ _ _ _ | coreCall _ _ _ _ _ | unsupported
-  | callNe _ _ _ _ _ | drop _ _ _ =>
+  | callNe _ _ _ _ _ | callVia _ _ _ _ _ _ | drop _ _ _ =>
     intro hTerm
     cases hTerm
   | return_ =>
@@ -2199,7 +2199,7 @@ private theorem evalStep_bodyProg_single_frame {body : Body} {s st' : State}
                 rw [hKind] at hNoCallBb; cases hNoCallBb
               | goto _ | switchInt _ _ | return_ | unreachable
               | assert _ _ _ _ _ | unwindResume | coreCall _ _ _ _ _ | callNe _ _ _ _ _
-              | drop _ _ _ | unsupported =>
+              | callVia _ _ _ _ _ _ | drop _ _ _ | unsupported =>
                 rw [hKind] at hStep
                 dsimp only [attachCallers] at hStep
                 exact evalTerminator_single_frame hStep
@@ -2430,7 +2430,7 @@ theorem wpFrameOutcome_of_mirWpState (callerLens : ByteSubLens)
                   rw [hTerm] at hEval
                   exact False.elim hEval
 
-                | callNe _ _ _ _ _ =>
+                | callNe _ _ _ _ _ | callVia _ _ _ _ _ _ =>
                   unfold evalStep at hEval
                   rw [hFr] at hEval; dsimp only at hEval
                   rw [hSomeB] at hEval; dsimp only at hEval
@@ -3002,7 +3002,7 @@ private theorem evalStep_step_preserves_callerMem (b : Body) (fr : FrameState)
             unfold evalTerminator at hStep
             rw [hTerm] at hStep
             cases hStep
-          | callNe _ _ _ _ _ =>
+          | callNe _ _ _ _ _ | callVia _ _ _ _ _ _ =>
             intro hStep
             unfold evalTerminator at hStep
             rw [hTerm] at hStep
@@ -3651,7 +3651,7 @@ theorem wpFrameOutcome_implies_stackExecutes
             | unsupported => intro hWp; exact False.elim hWp
             | coreCall _ _ _ _ _ => intro hWp; exact False.elim hWp
             | sysrootCall _ _ _ _ _ => intro hWp; exact False.elim hWp
-            | callNe _ _ _ _ _ => intro hWp; exact False.elim hWp
+            | callNe _ _ _ _ _ | callVia _ _ _ _ _ _ => intro hWp; exact False.elim hWp
             | drop _ _ _ => intro hWp; exact False.elim hWp
             | call callee args dst onRet onUnwind =>
               intro hWp
@@ -3722,7 +3722,7 @@ theorem wpFrameOutcome_implies_stackExecutes
             cases hTerm : bb.terminator with
             | unsupported => rw [hTerm] at hWp; exact False.elim hWp
             | coreCall _ _ _ _ _ => rw [hTerm] at hWp; exact False.elim hWp
-            | callNe _ _ _ _ _ => rw [hTerm] at hWp; exact False.elim hWp
+            | callNe _ _ _ _ _ | callVia _ _ _ _ _ _ => rw [hTerm] at hWp; exact False.elim hWp
             | drop _ _ _ => rw [hTerm] at hWp; exact False.elim hWp
             | sysrootCall _ _ _ _ _ => rw [hTerm] at hWp; exact False.elim hWp
             | unwindResume =>

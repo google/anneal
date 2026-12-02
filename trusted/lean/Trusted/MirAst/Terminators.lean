@@ -166,6 +166,12 @@ Every other external `Call` remains `.unsupported`.
   `.optionUnwrap`, `.defaultVal`, `.refIntPartialEq`, and `.unitPartialEq`
   model the corresponding `core` slice, scalar, `cmp`, `default`, `mem`, and
   `Option` operations (`Trusted.MirSemantics.CoreContracts`).
+- `.tryBranchResult ok err` and `.tryBranchOption inner` are
+  `<Result<ok, err> as Try>::branch` and `<Option<inner> as Try>::branch`,
+  and `.fromResidualResult ok err` and `.fromResidualOption inner` are
+  `FromResidual::from_residual` of their residuals, as `?` calls them
+  (`library/core/src/result.rs`, `library/core/src/option.rs`), with the
+  error converted by the identity `From` (`Trusted.MirSemantics.CoreContracts`).
 - `.partialEqNe ty` is the provided `core::cmp::PartialEq::ne` method
   (`!self.eq(other)`, quoted at `TerminatorKind.callNe`) on `T = ty`, a
   primitive type or a fixed array thereof, whose `eq` is structural.
@@ -215,6 +221,10 @@ inductive CoreCallOp where
   | optionIsNone (inner : MirTy)
   | optionTake (inner : MirTy)
   | optionUnwrap (inner : MirTy)
+  | tryBranchResult (ok err : MirTy)
+  | tryBranchOption (inner : MirTy)
+  | fromResidualResult (ok err : MirTy)
+  | fromResidualOption (inner : MirTy)
   | defaultVal (ty : MirTy)
   | refIntPartialEq (width : IntWidth) (signed : Bool) (isNe : Bool)
   | unitPartialEq (isNe : Bool)
@@ -265,6 +275,48 @@ structure SysrootNumOp where
   kind : SysrootNumKind
   width : IntWidth
   signed : Bool
+
+/-- How a `TerminatorKind.callVia` reaches its captured callee: a sysroot
+function whose body only prepares the arguments of one call to a crate-local
+method (`callee`) and post-processes its result, executed as that call. The
+sysroot function is identified at capture time, and capture checks its
+`tcx.instance_mir` against the shape described here at `rust-lang/rust`
+`f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`.
+
+- `.refPartialEq negate` is `<&A as PartialEq<&B>>::{eq, ne}`, `core`'s
+  forwarding impl for shared references (`library/core/src/cmp.rs`, same
+  pin):
+
+  > "fn eq(&self, other: &&B) -> bool {
+  >     PartialEq::eq(*self, *other)
+  > }"
+
+  and likewise for `ne`. It takes `args = [a, b]` with `a b : &&A` and calls
+  `callee`, the crate-local `A::eq` (or an overriding `A::ne`), with `*a` and
+  `*b`. With `negate`, the call is `ne` and `A`'s `ne` is the provided
+  `!self.eq(other)`, so the result of `A::eq` is negated (as for
+  `TerminatorKind.callNe`).
+- `.boxClone pointee` is `<Box<T> as Clone>::clone` for `T = pointee` that
+  is not `TrivialClone`, with the global allocator
+  (`library/alloc/src/boxed.rs:2043-2049`, same pin):
+
+  > "let mut boxed = Self::new_uninit_in(self.1.clone());
+  > unsafe {
+  >     (**self).clone_to_uninit(boxed.as_mut_ptr().cast());
+  >     boxed.assume_init()
+  > }"
+
+  where `clone_to_uninit` is `CopySpec::clone_one`, whose body for such a
+  `T` is (`library/core/src/clone/uninit.rs:12-22`, same pin):
+
+  > "ptr::write(dst, src.clone());"
+
+  It takes `args = [self]` with `self : &Box<T>` and calls `callee`, the
+  crate-local `T::clone`, with `&**self`, between allocating the box and
+  writing the result into it. -/
+inductive CallVia where
+  | refPartialEq (negate : Bool)
+  | boxClone (pointee : MirTy)
 
 /-- A MIR basic-block terminator (`rustc_middle::mir::TerminatorKind` in
 `compiler/rustc_middle/src/mir/syntax.rs`, `rust-lang/rust`
@@ -323,6 +375,10 @@ Constructor correspondence:
   > "fn ne(&self, other: &Rhs) -> bool {
   >     !self.eq(other)
   > }"
+- `.callVia via callee args dst target unwind` corresponds to a direct `FnDef`
+  `TerminatorKind::Call` of the sysroot function that `via` names, executed
+  as the call of the captured body `Program.bodies[callee]` that the
+  function's body makes (`CallVia`, Profile v2).
 - `.drop place target unwind` corresponds to
   `TerminatorKind::Drop { place, target, unwind, .. }` after drop elaboration
   (Profile v2; `compiler/rustc_middle/src/mir/syntax.rs:744-746`,
@@ -356,6 +412,8 @@ inductive TerminatorKind where
       (target : Option BasicBlockId) (unwind : UnwindAction)
   | callNe (eqCallee : DefId) (args : List Operand) (dst : Place)
       (target : Option BasicBlockId) (unwind : UnwindAction)
+  | callVia (via : CallVia) (callee : DefId) (args : List Operand)
+      (dst : Place) (target : Option BasicBlockId) (unwind : UnwindAction)
   | drop (place : Place) (target : BasicBlockId) (unwind : UnwindAction)
   | unsupported
 

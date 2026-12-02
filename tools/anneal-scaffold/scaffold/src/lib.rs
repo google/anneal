@@ -359,6 +359,7 @@ const TERMINATOR_EDGES: &[(&str, &[(&str, Edge)])] = &[
     ("call", &[("target", Edge::OptionalBlock)]),
     ("sysroot_call", &[("target", Edge::OptionalBlock)]),
     ("call_ne", &[("target", Edge::OptionalBlock)]),
+    ("call_via", &[("target", Edge::OptionalBlock)]),
     ("drop", &[("target", Edge::Block)]),
     ("ret", &[]),
     ("unreachable", &[]),

@@ -122,11 +122,11 @@ theorem evalStepV2_stmt {p : Program} {body : Body} {bb : BasicBlock}
   rw [hStmt]
   rfl
 
-/-- Whether `t` is an intra-crate call (`.call` or `.callNe`), which
-`evalStepV2` executes by pushing a callee frame (`evalCallV2`) rather than
-through `evalTerminatorV2`. -/
+/-- Whether `t` is an intra-crate call (`.call`, `.callNe`, or `.callVia`),
+which `evalStepV2` executes by pushing a callee frame (`evalCallV2` or
+`evalCallViaV2`) rather than through `evalTerminatorV2`. -/
 @[expose] def isCallTerminatorV2 : TerminatorKind → Bool
-  | .call _ _ _ _ _ | .callNe _ _ _ _ _ => true
+  | .call _ _ _ _ _ | .callNe _ _ _ _ _ | .callVia _ _ _ _ _ _ => true
   | _ => false
 
 /-- A single-frame state positioned just past the last statement of a block
@@ -155,6 +155,7 @@ theorem evalStepV2_term {p : Program} {body : Body} {bb : BasicBlock}
   cases bb.terminator with
   | call _ _ _ _ _ => intro hNotCall; cases hNotCall
   | callNe _ _ _ _ _ => intro hNotCall; cases hNotCall
+  | callVia _ _ _ _ _ _ => intro hNotCall; cases hNotCall
   | _ => intro _; rfl
 
 /-- An `assign` to an unprojected local, split into the evaluation of its
@@ -508,6 +509,7 @@ theorem evalStepV2_term_single {p : Program} {s : State} {frame : FrameState}
   cases bb.terminator with
   | call _ _ _ _ _ => intro h; cases h
   | callNe _ _ _ _ _ => intro h; cases h
+  | callVia _ _ _ _ _ _ => intro h; cases h
   | _ => intro _; rfl
 
 /-! ## Multi-Frame Steps, Calls, and Returns -/

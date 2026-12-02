@@ -5202,6 +5202,201 @@ fn verifies_profile_v2_payload_enum_and_rejects_wrong_variant() {
     run_request(dir.path(), "payload-enum-zero-ok", &request).expect_proof_failed();
 }
 
+/// Verifies `?` on `Result` and `Option` (`Try::branch` into a `ControlFlow`
+/// and `FromResidual::from_residual` of the residual) under `CrateTheoremV2`:
+/// `res` returns its `Result<u32, E>` argument, whether it continues on `Ok`
+/// or breaks on either `Err` variant, and `opt` returns its `Option<u32>`
+/// argument. The negative cases reject a spec that claims `res(Err(E::Zero))`
+/// returns `Ok(0)`, and capture refuses `?` that converts the error type with
+/// `From`.
+#[test]
+fn verifies_profile_v2_question_mark_and_rejects_wrong_break() {
+    const TRY_LIB: &str = include_str!("fixtures/profile_v2_try/lib.rs");
+    const TRY_SPEC: &str = include_str!("fixtures/profile_v2_try/Spec.lean");
+    const TRY_PROOF: &str = include_str!("fixtures/profile_v2_try/Proof.lean");
+
+    let dir = TempDir::new().unwrap();
+    let rust_dir = dir.path().join("rust");
+    let lean_dir = dir.path().join("lean");
+    fs::create_dir_all(&rust_dir).unwrap();
+    fs::create_dir_all(&lean_dir).unwrap();
+
+    fs::write(rust_dir.join("lib.rs"), TRY_LIB).unwrap();
+    fs::write(lean_dir.join("Spec.lean"), TRY_SPEC).unwrap();
+    fs::write(lean_dir.join("Proof.lean"), TRY_PROOF).unwrap();
+    let mut request = structs_request(&rust_dir, &lean_dir, "try_demo", json!({"kind": "crate"}));
+    request["compilation"]["panic"] = json!("abort");
+
+    let ok = run_request(dir.path(), "try-ok", &request);
+    ok.expect_ok("crate_verified");
+    ok.expect_profile_v2_assumptions();
+    let capture_json: Value = serde_json::from_slice(
+        &fs::read(dir.path().join("artifacts-try-ok/capture/capture.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(capture_json["program"]["mir_profile_version"], 2, "{capture_json}");
+    let identities: Vec<&str> = capture_json["program"]["bodies"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|b| b["identity"].as_str().unwrap())
+        .collect();
+    assert_eq!(identities, vec!["rust-path-v1::res", "rust-path-v1::opt"], "{capture_json}");
+    let captured_lean =
+        fs::read_to_string(dir.path().join("artifacts-try-ok/capture/Captured.lean")).unwrap();
+    for needle in [
+        "Trusted.MirAst.CoreCallOp.tryBranchResult",
+        "Trusted.MirAst.CoreCallOp.fromResidualResult",
+        "Trusted.MirAst.CoreCallOp.tryBranchOption",
+        "Trusted.MirAst.CoreCallOp.fromResidualOption",
+        "Trusted.MirAst.AdtTagEncoding.single",
+        "Trusted.MirAst.MirTy.never",
+    ] {
+        assert!(captured_lean.contains(needle), "missing {needle} in:\n{captured_lean}");
+    }
+
+    // Negative: claim `res(Err(E::Zero))` returns `Ok(0)` instead of
+    // `Err(E::Zero)`.
+    let bad_spec = TRY_SPEC.replacen(
+        "⟨.adtVal 1 (.tuple [.adtVal 0 (.tuple [])]), q.callerMem⟩",
+        "⟨.adtVal 0 (.tuple [u32Val 0]), q.callerMem⟩",
+        1,
+    );
+    assert_ne!(bad_spec, TRY_SPEC);
+    fs::write(lean_dir.join("Spec.lean"), bad_spec).unwrap();
+    run_request(dir.path(), "try-wrong-break", &request).expect_proof_failed();
+
+    // Negative: `?` converting `u8` into `u16` with `From` is refused.
+    fs::write(lean_dir.join("Spec.lean"), TRY_SPEC).unwrap();
+    fs::write(
+        rust_dir.join("lib.rs"),
+        "#![no_std]\npub fn widen(r: Result<u8, u8>) -> Result<u8, u16> { Ok(r?) }\n",
+    )
+    .unwrap();
+    run_request(dir.path(), "try-from", &request)
+        .expect_capture_refused("with `From` is unsupported");
+}
+
+/// Verifies `a == b` on `&Digest` under `CrateTheoremV2`: the call of `core`'s
+/// forwarding `impl PartialEq<&B> for &A` is captured as a `callVia`
+/// (`refPartialEq`) of the derived `<Digest as PartialEq>::eq`, whose step
+/// reads the borrowed arguments back out of the memory they were promoted to
+/// and calls `eq` with them. The negative cases reject a spec that claims the
+/// comparison is negated, and capture refuses comparing `&A` against `&B` for
+/// distinct crate-local types.
+#[test]
+fn verifies_profile_v2_reference_partial_eq_and_rejects_negation() {
+    const REF_EQ_LIB: &str = include_str!("fixtures/profile_v2_ref_eq/lib.rs");
+    const REF_EQ_SPEC: &str = include_str!("fixtures/profile_v2_ref_eq/Spec.lean");
+    const REF_EQ_PROOF: &str = include_str!("fixtures/profile_v2_ref_eq/Proof.lean");
+
+    let dir = TempDir::new().unwrap();
+    let rust_dir = dir.path().join("rust");
+    let lean_dir = dir.path().join("lean");
+    fs::create_dir_all(&rust_dir).unwrap();
+    fs::create_dir_all(&lean_dir).unwrap();
+
+    fs::write(rust_dir.join("lib.rs"), REF_EQ_LIB).unwrap();
+    fs::write(lean_dir.join("Spec.lean"), REF_EQ_SPEC).unwrap();
+    fs::write(lean_dir.join("Proof.lean"), REF_EQ_PROOF).unwrap();
+    let request = structs_request(&rust_dir, &lean_dir, "ref_eq_demo", json!({"kind": "crate"}));
+
+    let ok = run_request(dir.path(), "ref-eq-ok", &request);
+    ok.expect_ok("crate_verified");
+    ok.expect_profile_v2_assumptions();
+    let capture_json: Value = serde_json::from_slice(
+        &fs::read(dir.path().join("artifacts-ref-eq-ok/capture/capture.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(capture_json["program"]["mir_profile_version"], 2, "{capture_json}");
+    let identities: Vec<&str> = capture_json["program"]["bodies"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|b| b["identity"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        identities,
+        vec!["rust-path-v1::digests_same", "rust-path-v1::<Digest as core::cmp::PartialEq>::eq"],
+        "{capture_json}"
+    );
+    let captured_lean =
+        fs::read_to_string(dir.path().join("artifacts-ref-eq-ok/capture/Captured.lean")).unwrap();
+    assert!(
+        captured_lean.contains("(Trusted.MirAst.CallVia.refPartialEq false)"),
+        "{captured_lean}"
+    );
+
+    // Negative: claim `digests_same` returns whether the digests differ.
+    let bad_spec = REF_EQ_SPEC.replacen(
+        "(TerminalOut.returned ⟨.bool (arrayBytesEq a b), q.callerMem⟩)",
+        "(TerminalOut.returned ⟨.bool (!(arrayBytesEq a b)), q.callerMem⟩)",
+        1,
+    );
+    assert_ne!(bad_spec, REF_EQ_SPEC);
+    fs::write(lean_dir.join("Spec.lean"), bad_spec).unwrap();
+    run_request(dir.path(), "ref-eq-negated", &request).expect_proof_failed();
+
+    // Negative: comparing `&A` against `&B` is refused.
+    fs::write(lean_dir.join("Spec.lean"), REF_EQ_SPEC).unwrap();
+    fs::write(
+        rust_dir.join("lib.rs"),
+        "pub struct A(pub u8);\n\
+         pub struct B(pub u8);\n\
+         impl PartialEq<B> for A { fn eq(&self, o: &B) -> bool { self.0 == o.0 } }\n\
+         pub fn cross(a: &A, b: &B) -> bool { a == b }\n",
+    )
+    .unwrap();
+    run_request(dir.path(), "ref-eq-cross", &request)
+        .expect_capture_refused("PartialEq::eq on &A against &B is unsupported");
+}
+
+/// Verifies `<Box<W> as Clone>::clone` for a hand-written `Clone` on `W`
+/// under `CrateTheoremV2`: the call is captured as a `callVia` (`boxClone`) of
+/// `<W as Clone>::clone`, whose step allocates the box, runs `W::clone` on
+/// the boxed value, and writes the result into the box, so `dup` returns a
+/// fresh box holding a copy of the source bytes. The negative case rejects a
+/// spec that claims the copy swaps two bytes.
+#[test]
+fn verifies_profile_v2_box_clone_and_rejects_wrong_bytes() {
+    const BOX_CLONE_LIB: &str = include_str!("fixtures/profile_v2_box_clone/lib.rs");
+    const BOX_CLONE_SPEC: &str = include_str!("fixtures/profile_v2_box_clone/Spec.lean");
+    const BOX_CLONE_PROOF: &str = include_str!("fixtures/profile_v2_box_clone/Proof.lean");
+
+    let dir = TempDir::new().unwrap();
+    let rust_dir = dir.path().join("rust");
+    let lean_dir = dir.path().join("lean");
+    fs::create_dir_all(&rust_dir).unwrap();
+    fs::create_dir_all(&lean_dir).unwrap();
+
+    fs::write(rust_dir.join("lib.rs"), BOX_CLONE_LIB).unwrap();
+    fs::write(lean_dir.join("Spec.lean"), BOX_CLONE_SPEC).unwrap();
+    fs::write(lean_dir.join("Proof.lean"), BOX_CLONE_PROOF).unwrap();
+    let request =
+        structs_request(&rust_dir, &lean_dir, "box_clone_demo", json!({"kind": "crate"}));
+
+    let ok = run_request(dir.path(), "box-clone-ok", &request);
+    ok.expect_ok("crate_verified");
+    ok.expect_profile_v2_assumptions();
+    let captured_lean =
+        fs::read_to_string(dir.path().join("artifacts-box-clone-ok/capture/Captured.lean"))
+            .unwrap();
+    assert!(
+        captured_lean.contains("(Trusted.MirAst.CallVia.boxClone "),
+        "{captured_lean}"
+    );
+
+    // Negative: claim the copy swaps its first two bytes.
+    let bad_spec = BOX_CLONE_SPEC.replacen(
+        "[ .init x0 none, .init x1 none, .init x2 none",
+        "[ .init x1 none, .init x0 none, .init x2 none",
+        1,
+    );
+    assert_ne!(bad_spec, BOX_CLONE_SPEC);
+    fs::write(lean_dir.join("Spec.lean"), bad_spec).unwrap();
+    run_request(dir.path(), "box-clone-wrong-bytes", &request).expect_proof_failed();
+}
+
 /// Verifies Profile v2 construction of crate-local fieldless enum variants
 /// (`Rvalue.aggregateAdtEnum` at a `.enum` type): `make_bad` returns variant
 /// `1` of a `#[repr(u8)]` enum with discriminants `[3, 7]`, and `make_only`

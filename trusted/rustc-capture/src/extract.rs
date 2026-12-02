@@ -364,7 +364,7 @@ fn ty_in<'tcx>(
                     }
                     fields.push(ft);
                 }
-                Ok(ir::Ty::Tuple { fields })
+                tuple_ty(tcx, t, fields)
             }
         }
         ty::Tuple(elements) => {
@@ -376,7 +376,7 @@ fn ty_in<'tcx>(
                 }
                 fields.push(ft);
             }
-            Ok(ir::Ty::Tuple { fields })
+            tuple_ty(tcx, t, fields)
         }
         ty::Ref(_region, pointee, mutability) => {
             let mutability = match mutability {
@@ -583,6 +583,31 @@ fn ty_in<'tcx>(
         {
             adt_enum_ty(tcx, t, adt, args, std_adt_id(t), false, visiting)
         }
+        // `core::ops::ControlFlow<B, C>` (variants `Continue(C)` = 0 and
+        // `Break(B)` = 1), the result of `Try::branch` that `?` matches on,
+        // pinned to the sysroot `core` crate like `Result`.
+        // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/ops/control_flow.rs#L89-L101
+        ty::Adt(adt, args)
+            if args.len() == 2
+                && adt.is_enum()
+                && core_def_path(tcx, adt.did()).as_deref()
+                    == Some("core::ops::control_flow::ControlFlow") =>
+        {
+            adt_enum_ty(tcx, t, adt, args, std_adt_id(t), false, visiting)
+        }
+        // `core::convert::Infallible`, the empty enum in `?`'s residuals
+        // `Result<Infallible, E>` and `Option<Infallible>`, has no values, as
+        // `!` has none.
+        // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/convert/mod.rs#L930
+        ty::Adt(adt, args)
+            if args.is_empty()
+                && adt.is_enum()
+                && adt.variants().is_empty()
+                && core_def_path(tcx, adt.did()).as_deref()
+                    == Some("core::convert::Infallible") =>
+        {
+            Ok(ir::Ty::Never)
+        }
         // `Trusted.MirAst.EnumTy` keys nominal enum identity by the `u32` that
         // `enum_id` derives from the enum's semantic path, so the key does not
         // move when unrelated items shift compiler indices. Admission requires
@@ -723,6 +748,87 @@ fn adt_enum_aggregate<'tcx>(
     })
 }
 
+/// Translate the tuple `t`, whose fields translate to `fields`.
+///
+/// A Profile v2 `.tuple` has no memory layout: `rustc` lays tuples out like
+/// `repr(Rust)` structs and may reorder their fields. So a tuple of owned
+/// data with a non-primitive element (one that owns a heap buffer, or a
+/// struct, enum, or array), which may need to be stored in memory as a heap
+/// element, an array element, or a struct or variant field, is lowered to a
+/// struct ([`ir::StructTy::try_new_tuple`]) with `rustc`'s field offsets.
+/// `FieldsShape::Arbitrary` stores "Offsets for the first byte of each
+/// field, ordered to match the source definition order", so the struct's
+/// fields stay in source order: `.k` projects the `k`th element, and drop
+/// glue drops the elements in order, as for the tuple. Each element's model
+/// layout must agree with `rustc`'s. Every other tuple stays a `.tuple`: one
+/// of primitives and scalar `Option`s only (such as `(bool, Option<u64>)`),
+/// one holding a reference or raw pointer, and the `(int, bool)` overflow
+/// pair.
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_abi/src/lib.rs#L1663-L1667
+fn tuple_ty<'tcx>(tcx: TyCtxt<'tcx>, t: ty::Ty<'tcx>, fields: Vec<ir::Ty>) -> Result<ir::Ty> {
+    let non_primitive = |f: &ir::Ty| {
+        f.has_heap_handle_v2()
+            || matches!(
+                f,
+                ir::Ty::Struct(_)
+                    | ir::Ty::AdtEnum(_)
+                    | ir::Ty::RecAdt { .. }
+                    | ir::Ty::Enum(_)
+                    | ir::Ty::Array { .. }
+            )
+    };
+    if !fields.iter().any(non_primitive) || !fields.iter().all(ir::Ty::is_owned_data) {
+        return Ok(ir::Ty::Tuple { fields });
+    }
+    // A back edge inside the tuple would key the struct by open field types
+    // that differ from the closed ones it has elsewhere.
+    if !fields.iter().all(|f| f.rec_ty_wf(None)) {
+        return Err(format!("a recursive occurrence inside the tuple {t:?} is unsupported"));
+    }
+    let typing_env = TypingEnv::fully_monomorphized();
+    let layout = tcx
+        .layout_of(typing_env.as_query_input(t))
+        .map_err(|err| format!("failed to compute tuple layout for {t:?}: {err}"))?;
+    if layout.is_uninhabited() {
+        return Err(format!("uninhabited tuples are unsupported: {t:?}"));
+    }
+    if !matches!(layout.variants, Variants::Single { index } if index.as_usize() == 0) {
+        return Err(format!("unexpected tuple variant layout: {t:?}"));
+    }
+    let FieldsShape::Arbitrary { offsets, .. } = &layout.fields else {
+        return Err(format!("unexpected tuple field layout: {t:?}"));
+    };
+    let ty::Tuple(elements) = *t.kind() else {
+        return Err(format!("expected a tuple type, got {t:?}"));
+    };
+    if offsets.len() != fields.len() || elements.len() != fields.len() {
+        return Err(format!("tuple layout field count disagrees with {t:?}"));
+    }
+    let mut field_offsets = Vec::with_capacity(fields.len());
+    for (index, (field_ty, elem_raw)) in fields.iter().zip(elements.iter()).enumerate() {
+        let (field_size, field_align_log2) = field_ty
+            .v2_layout()
+            .ok_or_else(|| format!("tuple element {index} in {t:?} lacks layout"))?;
+        let elem_layout = tcx
+            .layout_of(typing_env.as_query_input(elem_raw))
+            .map_err(|err| format!("failed to compute layout for {elem_raw:?}: {err}"))?;
+        if elem_layout.size.bytes() != field_size as u64
+            || elem_layout.align.abi.bytes().trailing_zeros() != field_align_log2
+        {
+            return Err(format!("tuple element {index} model layout disagrees with rustc in {t:?}"));
+        }
+        let offset = usize::try_from(offsets[rustc_abi::FieldIdx::from_usize(index)].bytes())
+            .map_err(|_| format!("tuple element offset overflows usize in {t:?}"))?;
+        field_offsets.push(offset);
+    }
+    let size = usize::try_from(layout.size.bytes())
+        .map_err(|_| format!("tuple size overflows usize in {t:?}"))?;
+    let align_log2 = layout.align.abi.bytes().trailing_zeros();
+    let sty = ir::StructTy::try_new_tuple(size, align_log2, field_offsets, fields)
+        .map_err(|reason| format!("{reason}: {t:?}"))?;
+    Ok(ir::Ty::Struct(sty))
+}
+
 /// Key a sysroot payload enum instantiation (`Result<T, E>`, or an
 /// `Option<T>` without a `MirTy.option` layout) for `AdtEnumLayout.id` by its
 /// printed monomorphic type, with the `anneal:adt:v1:` prefix. Such a type is
@@ -802,15 +908,22 @@ fn adt_enum_ty<'tcx>(
             other => Err(format!("non-integer enum tag primitive {other:?}: {t:?}")),
         }
     };
+    // `Variants::Single { index }` holds one inhabited variant, recorded in
+    // the tag range; its other variants must be uninhabited (checked below
+    // and in [`ir::AdtEnumTy::try_new`]).
+    let single = match &layout.variants {
+        Variants::Single { index } => Some(index.as_usize()),
+        _ => None,
+    };
     let (encoding, tag_offset, tag, tag_valid_range) = match &layout.variants {
-        Variants::Single { index } if index.as_usize() == 0 && n == 1 => (
+        Variants::Single { index } if index.as_usize() < n => (
             ir::AdtTagEncoding::Single,
             0,
             IntTy {
                 width: IntWidth::I8,
                 signed: false,
             },
-            (0, 0),
+            (index.as_u32() as u128, index.as_u32() as u128),
         ),
         Variants::Multiple {
             tag,
@@ -871,11 +984,21 @@ fn adt_enum_ty<'tcx>(
     let mut variants = Vec::with_capacity(n);
     for (vidx, variant) in adt.variants().iter_enumerated() {
         let vlayout = layout.for_variant(&cx, vidx);
-        if vlayout.is_uninhabited() {
+        // Only a variant that a `Variants::Single` layout does not hold may be
+        // uninhabited, such as `Ok(Infallible)` of `Result<Infallible, E>`.
+        if vlayout.is_uninhabited() && single.is_none_or(|i| i == vidx.as_usize()) {
             return Err(format!("uninhabited enum variants are unsupported: {t:?}"));
         }
-        let FieldsShape::Arbitrary { offsets, .. } = &vlayout.fields else {
-            return Err(format!("unexpected enum variant field layout: {t:?}"));
+        // An uninhabited variant of a `Variants::Single` enum has the
+        // `uninhabited_variant` layout: its fields all at offset 0
+        // (`FieldsShape::Union`), or none.
+        // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_abi/src/layout/simple.rs#L128-L139
+        let offsets: Vec<rustc_abi::Size> = match &vlayout.fields {
+            FieldsShape::Arbitrary { offsets, .. } => offsets.iter().copied().collect(),
+            FieldsShape::Union(count) if vlayout.is_uninhabited() => {
+                vec![rustc_abi::Size::ZERO; count.get()]
+            }
+            _ => return Err(format!("unexpected enum variant field layout: {t:?}")),
         };
         if offsets.len() != variant.fields.len() {
             return Err(format!("enum variant layout field count disagrees with {t:?}"));
@@ -887,11 +1010,20 @@ fn adt_enum_ty<'tcx>(
                 .try_normalize_erasing_regions(typing_env, field.ty(tcx, args))
                 .map_err(|_| format!("unnormalizable enum field {index:?} in {t:?}"))?;
             // As for struct fields ([`struct_ty`]): no reference or raw
-            // pointer anywhere in the field's own type.
-            if field_raw.walk().any(|arg| {
-                arg.as_type()
-                    .is_some_and(|inner| matches!(inner.kind(), ty::Ref(..) | ty::RawPtr(..)))
-            }) {
+            // pointer anywhere in the field's own type, except that the field
+            // may itself be a shared reference to such a type, as in
+            // `Result<&T, E>` ([`ir::Ty::is_ref_enum_field_v2`]).
+            let no_ptr = |t: ty::Ty<'tcx>| {
+                !t.walk().any(|arg| {
+                    arg.as_type()
+                        .is_some_and(|inner| matches!(inner.kind(), ty::Ref(..) | ty::RawPtr(..)))
+                })
+            };
+            let shared_ref_field = matches!(
+                field_raw.kind(),
+                ty::Ref(_, pointee, Mutability::Not) if no_ptr(*pointee)
+            );
+            if !shared_ref_field && !no_ptr(field_raw) {
                 return Err(format!(
                     "enum field {index:?} of type {field_raw:?} contains a reference or raw \
                      pointer, which is outside the Profile v2 data fragment: {t:?}"
@@ -909,12 +1041,12 @@ fn adt_enum_ty<'tcx>(
             {
                 return Err(format!("enum field {index:?} model layout disagrees with rustc in {t:?}"));
             }
-            let offset = usize::try_from(offsets[index].bytes())
+            let offset = usize::try_from(offsets[index.as_usize()].bytes())
                 .map_err(|_| format!("enum field offset overflows usize in {t:?}"))?;
             fields.push(field_ty);
             field_offsets.push(offset);
         }
-        let sty = ir::StructTy::try_new(
+        let sty = ir::StructTy::try_new_variant(
             variant_struct_id(id, vidx.as_usize()),
             size,
             align_log2,
@@ -1925,7 +2057,9 @@ fn rvalue<'tcx>(
         }
         // `Aggregate` "Creates an aggregate value, like a tuple or struct."
         // Arrays lower to `ir::Rvalue::AggregateArray`, and tuples (including
-        // the empty unit tuple `()`) lower to `ir::Rvalue::AggregateTuple`. For
+        // the empty unit tuple `()`) lower to `ir::Rvalue::AggregateTuple`,
+        // except a tuple [`tuple_ty`] lowers to a struct, which lowers to
+        // `ir::Rvalue::AggregateStruct` of that struct. For
         // `AggregateKind::Adt(def, variant, ..)`, "The second field is the
         // variant index. It's equal to 0 for struct and union expressions."
         // Only the sysroot `core::ops::range::{RangeTo, RangeFrom}` lang-item
@@ -1954,7 +2088,14 @@ fn rvalue<'tcx>(
                 for op in ops.iter() {
                     fields.push(operand(tcx, typing_env, op)?);
                 }
-                ir::Rvalue::AggregateTuple { fields }
+                // A tuple lowered to a struct ([`tuple_ty`]) is built as that
+                // struct, from the same operands in the same order.
+                let tuple_raw =
+                    ty::Ty::new_tup_from_iter(tcx, ops.iter().map(|op| op.ty(local_decls, tcx)));
+                match ty(tcx, tuple_raw)? {
+                    ty_ir @ ir::Ty::Struct(_) => ir::Rvalue::AggregateStruct { ty: ty_ir, fields },
+                    _ => ir::Rvalue::AggregateTuple { fields },
+                }
             }
             // For `AggregateKind::Adt`, "The second field is the variant
             // index. It's equal to 0 for struct and union expressions. The
@@ -2427,6 +2568,32 @@ fn try_peel_box_raw_ptr_transmute<'tcx>(
     }))
 }
 
+/// Which locals of `body` a statement, terminator, or debuginfo entry
+/// mentions. `Visitor::visit_local` sees every mention, including storage
+/// markers (`NonUseContext::StorageLive`/`StorageDead`), `PlaceMention`,
+/// `Drop` places, `Index` projection operands, and debuginfo places
+/// (`NonUseContext::VarDebugInfo`); local declarations themselves are not
+/// mentions.
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/mir/visit.rs#L439-L459
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/mir/visit.rs#L930-L939
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/mir/visit.rs#L1072-L1091
+fn mentioned_locals(body: &mir::Body<'_>) -> Vec<bool> {
+    struct Mentions(Vec<bool>);
+    impl<'tcx> mir::visit::Visitor<'tcx> for Mentions {
+        fn visit_local(
+            &mut self,
+            local: mir::Local,
+            _context: mir::visit::PlaceContext,
+            _location: mir::Location,
+        ) {
+            self.0[local.as_usize()] = true;
+        }
+    }
+    let mut mentions = Mentions(vec![false; body.local_decls.len()]);
+    mir::visit::Visitor::visit_body(&mut mentions, body);
+    mentions.0
+}
+
 /// Promote non-argument locals `_raw : *const P` (never `_0`, arguments, or
 /// `*mut P`) whose only assignments are `try_peel_box_raw_ptr_transmute`
 /// (`CastKind::BoxAsRawPtr` with matching pointee `P`) and whose only uses are
@@ -2586,7 +2753,8 @@ fn promote_box_as_ref(
             }
             let term_ok = match terminator {
                 RawTerminator::LocalCall { args, dst, .. }
-                | RawTerminator::LocalCallNe { args, dst, .. } => {
+                | RawTerminator::LocalCallNe { args, dst, .. }
+                | RawTerminator::LocalCallVia { args, dst, .. } => {
                     *dst != lid && args.iter().all(|a| operand_only_shared_deref_reads(a, lid))
                 }
                 RawTerminator::Resolved(terminator) => match terminator {
@@ -2602,6 +2770,7 @@ fn promote_box_as_ref(
                     }
                     ir::Terminator::Call { args, dst, .. }
                     | ir::Terminator::CallNe { args, dst, .. }
+                    | ir::Terminator::CallVia { args, dst, .. }
                     | ir::Terminator::SysrootCall { args, dst, .. } => {
                         *dst != lid && args.iter().all(|a| operand_only_shared_deref_reads(a, lid))
                     }
@@ -3032,6 +3201,64 @@ fn core_call_op<'tcx>(
                 inner: ty(tcx, inner_ty)?,
             })
         }
+        // `?`: `Try::branch` and `FromResidual::from_residual` on `Result` and
+        // `Option`, resolved to their `core` impls, whose generic arguments
+        // are the impls' (`[T, E]` for `impl<T, E> Try for Result<T, E>`;
+        // `[T, E, F]` with `F: From<E>` for the impl of
+        // `FromResidual<Result<Infallible, E>>` on `Result<T, F>`; and `[T]`
+        // for the `Option<T>` impls).
+        // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/result.rs#L2167-L2198
+        // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/option.rs#L2769-L2798
+        "<core::result::Result<T, E> as core::ops::try_trait::Try>::branch" => {
+            let arg = |i: usize| {
+                fn_args
+                    .get(i)
+                    .and_then(|a| a.as_type())
+                    .ok_or_else(|| format!("missing type argument {i} in {path}"))
+            };
+            Ok(ir::CoreCallOp::TryBranchResult {
+                ok: ty(tcx, arg(0)?)?,
+                err: ty(tcx, arg(1)?)?,
+            })
+        }
+        "<core::option::Option<T> as core::ops::try_trait::Try>::branch" => {
+            let inner_ty = fn_args
+                .first()
+                .and_then(|a| a.as_type())
+                .ok_or_else(|| format!("missing Option inner type in {path}"))?;
+            Ok(ir::CoreCallOp::TryBranchOption {
+                inner: ty(tcx, inner_ty)?,
+            })
+        }
+        "<core::result::Result<T, F> as core::ops::try_trait::FromResidual<core::result::Result<core::convert::Infallible, E>>>::from_residual" => {
+            let arg = |i: usize| {
+                fn_args
+                    .get(i)
+                    .and_then(|a| a.as_type())
+                    .ok_or_else(|| format!("missing type argument {i} in {path}"))
+            };
+            let (ok_raw, err_raw, out_err_raw) = (arg(0)?, arg(1)?, arg(2)?);
+            // `Err(From::from(e))` is modeled only for the identity `From`
+            // (`impl<T> From<T> for T`), when both error types are the same.
+            if err_raw != out_err_raw {
+                return Err(format!(
+                    "`?` converting `{err_raw:?}` into `{out_err_raw:?}` with `From` is unsupported"
+                ));
+            }
+            Ok(ir::CoreCallOp::FromResidualResult {
+                ok: ty(tcx, ok_raw)?,
+                err: ty(tcx, err_raw)?,
+            })
+        }
+        "<core::option::Option<T> as core::ops::try_trait::FromResidual<core::option::Option<core::convert::Infallible>>>::from_residual" => {
+            let inner_ty = fn_args
+                .first()
+                .and_then(|a| a.as_type())
+                .ok_or_else(|| format!("missing Option inner type in {path}"))?;
+            Ok(ir::CoreCallOp::FromResidualOption {
+                inner: ty(tcx, inner_ty)?,
+            })
+        }
         "core::option::Option::<T>::unwrap" => {
             let inner_ty = fn_args
                 .first()
@@ -3445,6 +3672,16 @@ pub(crate) enum RawTerminator {
         target: Option<u32>,
         unwind: ir::UnwindAction,
     },
+    /// A sysroot call executed as its call of the crate-local `callee`
+    /// ([`ir::Terminator::CallVia`]).
+    LocalCallVia {
+        via: ir::CallVia,
+        callee: LocalDefId,
+        args: Vec<ir::Operand>,
+        dst: u32,
+        target: Option<u32>,
+        unwind: ir::UnwindAction,
+    },
 }
 
 #[derive(Clone, Debug)]
@@ -3518,6 +3755,27 @@ impl ExtractedBody {
                         })?;
                         ir::Terminator::CallNe {
                             eq_callee: body_index,
+                            args,
+                            dst,
+                            target,
+                            unwind,
+                        }
+                    }
+                    RawTerminator::LocalCallVia {
+                        via,
+                        callee,
+                        args,
+                        dst,
+                        target,
+                        unwind,
+                    } => {
+                        let key = callee.local_def_index.as_u32();
+                        let body_index = *body_indices.get(&key).ok_or_else(|| {
+                            format!("resolved body index missing for local callee {callee:?}")
+                        })?;
+                        ir::Terminator::CallVia {
+                            via,
+                            callee: body_index,
                             args,
                             dst,
                             target,
@@ -4400,6 +4658,54 @@ fn verify_sysroot_ref_forwarding_partial_eq_mir<'tcx>(
     let Some(core_crate) = sysroot_core_crate(tcx) else {
         return Err(format!("{context}: sysroot core unavailable"));
     };
+    let inner_args = verify_sysroot_ref_forwarding_shape(
+        tcx,
+        typing_env,
+        impl_method_did,
+        impl_args,
+        expected_trait_method,
+        context,
+    )?;
+    let inner_inst = ty::Instance::try_resolve(tcx, typing_env, expected_trait_method, inner_args)
+        .map_err(|err| format!("{context}: failed to resolve inner PartialEq: {err:?}"))?
+        .ok_or_else(|| format!("{context}: unresolvable inner PartialEq"))?;
+    let ty::InstanceKind::Item(inner_method_did) = inner_inst.def else {
+        return Err(format!("{context}: unexpected non-item inner PartialEq instance"));
+    };
+    if inner_method_did.is_local() || inner_method_did.krate != core_crate {
+        return Err(format!(
+            "{context}: inner PartialEq impl `{}` is outside sysroot core",
+            tcx.def_path_str(inner_method_did)
+        ));
+    }
+    let inner_impl_did = tcx
+        .impl_of_assoc(inner_method_did)
+        .ok_or_else(|| format!("{context}: inner PartialEq lacks parent impl"))?;
+    if tcx.associated_item(inner_method_did).trait_item_def_id() != Some(expected_trait_method)
+        || tcx.impl_trait_header(inner_impl_did).trait_ref.skip_binder().def_id != peq_trait
+        || tcx.intrinsic(inner_method_did).is_some()
+        || tcx.generics_of(inner_method_did).count() != 0
+        || !tcx.predicates_of(inner_method_did).predicates.is_empty()
+        || !inner_inst.args.is_empty()
+    {
+        return Err(format!("{context}: unexpected inner PartialEq impl shape"));
+    }
+    codegen_attrs_for_def(tcx, inner_method_did, false)?;
+    verify_sysroot_int_partial_eq_mir(tcx, inner_method_did, ity, is_ne, context)
+}
+
+/// Verify that sysroot `core`'s forwarding `impl<A, B> PartialEq<&B> for &A`
+/// `instance_mir` is exactly a call of `expected_trait_method` with
+/// `copy (*_1)` and `copy (*_2)` into `_0`, followed by `return`, and return
+/// the forwarded call's generic arguments instantiated with `impl_args`.
+fn verify_sysroot_ref_forwarding_shape<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    typing_env: TypingEnv<'tcx>,
+    impl_method_did: DefId,
+    impl_args: ty::GenericArgsRef<'tcx>,
+    expected_trait_method: DefId,
+    context: &str,
+) -> Result<ty::GenericArgsRef<'tcx>> {
     let body = tcx.instance_mir(ty::InstanceKind::Item(impl_method_did));
     if body.arg_count != 2
         || body.tainted_by_errors.is_some()
@@ -4503,39 +4809,12 @@ fn verify_sysroot_ref_forwarding_partial_eq_mir<'tcx>(
     ) {
         return Err(format!("{context}: forwarding return block does not Return"));
     }
-    // Instantiate and resolve the forwarded `<int as PartialEq>::{eq, ne}`.
-    let inner_args = tcx
-        .try_normalize_erasing_regions(
-            typing_env,
-            ty::EarlyBinder::bind(inner_poly_args).instantiate(tcx, impl_args),
-        )
-        .map_err(|_| format!("{context}: failed to normalize inner PartialEq args"))?;
-    let inner_inst = ty::Instance::try_resolve(tcx, typing_env, inner_fn_did, inner_args)
-        .map_err(|err| format!("{context}: failed to resolve inner PartialEq: {err:?}"))?
-        .ok_or_else(|| format!("{context}: unresolvable inner PartialEq"))?;
-    let ty::InstanceKind::Item(inner_method_did) = inner_inst.def else {
-        return Err(format!("{context}: unexpected non-item inner PartialEq instance"));
-    };
-    if inner_method_did.is_local() || inner_method_did.krate != core_crate {
-        return Err(format!(
-            "{context}: inner PartialEq impl `{}` is outside sysroot core",
-            tcx.def_path_str(inner_method_did)
-        ));
-    }
-    let inner_impl_did = tcx
-        .impl_of_assoc(inner_method_did)
-        .ok_or_else(|| format!("{context}: inner PartialEq lacks parent impl"))?;
-    if tcx.associated_item(inner_method_did).trait_item_def_id() != Some(expected_trait_method)
-        || tcx.impl_trait_header(inner_impl_did).trait_ref.skip_binder().def_id != peq_trait
-        || tcx.intrinsic(inner_method_did).is_some()
-        || tcx.generics_of(inner_method_did).count() != 0
-        || !tcx.predicates_of(inner_method_did).predicates.is_empty()
-        || !inner_inst.args.is_empty()
-    {
-        return Err(format!("{context}: unexpected inner PartialEq impl shape"));
-    }
-    codegen_attrs_for_def(tcx, inner_method_did, false)?;
-    verify_sysroot_int_partial_eq_mir(tcx, inner_method_did, ity, is_ne, context)
+    // Instantiate the forwarded call's generic arguments.
+    tcx.try_normalize_erasing_regions(
+        typing_env,
+        ty::EarlyBinder::bind(inner_poly_args).instantiate(tcx, impl_args),
+    )
+    .map_err(|_| format!("{context}: failed to normalize inner PartialEq args"))
 }
 
 /// `<Vec<T, A> as Index<I>>` is generic over every `I: SliceIndex<[T]>`
@@ -4575,7 +4854,6 @@ fn check_trivial_clone_arg<'tcx>(
     fn_args: ty::GenericArgsRef<'tcx>,
     path: &str,
 ) -> Result<()> {
-    use rustc_trait_selection::infer::{InferCtxtExt as _, TyCtxtInferExt as _};
     let elem = fn_args
         .first()
         .and_then(|a| a.as_type())
@@ -4583,18 +4861,28 @@ fn check_trivial_clone_arg<'tcx>(
     let Some(trivial_clone) = tcx.lang_items().get(rustc_hir::LangItem::TrivialClone) else {
         return Err(format!("missing `TrivialClone` lang item for `{path}`"));
     };
-    let (infcx, param_env) =
-        tcx.infer_ctxt().build_with_typing_env(TypingEnv::fully_monomorphized());
-    if !infcx
-        .type_implements_trait(trivial_clone, [elem], param_env)
-        .must_apply_modulo_regions()
-    {
+    if !implements_trivial_clone(tcx, trivial_clone, elem) {
         return Err(format!(
             "`{path}` on element type {elem:?}, which is not `TrivialClone`, \
              is unsupported"
         ));
     }
     Ok(())
+}
+
+/// Whether `elem` implements `TrivialClone`, the lang item `trivial_clone`
+/// ([`check_trivial_clone_arg`]).
+fn implements_trivial_clone<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    trivial_clone: DefId,
+    elem: ty::Ty<'tcx>,
+) -> bool {
+    use rustc_trait_selection::infer::{InferCtxtExt as _, TyCtxtInferExt as _};
+    let (infcx, param_env) =
+        tcx.infer_ctxt().build_with_typing_env(TypingEnv::fully_monomorphized());
+    infcx
+        .type_implements_trait(trivial_clone, [elem], param_env)
+        .must_apply_modulo_regions()
 }
 
 fn check_alloc_global_arg<'tcx>(
@@ -4789,6 +5077,32 @@ fn terminator<'tcx>(
             {
                 RawTerminator::LocalCallNe {
                     eq_callee,
+                    args,
+                    dst: local(destination)?,
+                    target: Some(target_bb.as_u32()),
+                    unwind: unwind_action(*unwind, "call")?,
+                }
+            } else if let Some(forwarded) =
+                ref_forwarded_local_partial_eq(tcx, typing_env, callee_did, generic_args)?
+            {
+                let (callee, negate) = match forwarded {
+                    RefForwardedPartialEq::Call(callee) => (callee, false),
+                    RefForwardedPartialEq::Ne(eq_callee) => (eq_callee, true),
+                };
+                RawTerminator::LocalCallVia {
+                    via: ir::CallVia::RefPartialEq { negate },
+                    callee,
+                    args,
+                    dst: local(destination)?,
+                    target: Some(target_bb.as_u32()),
+                    unwind: unwind_action(*unwind, "call")?,
+                }
+            } else if let Some((callee, pointee)) =
+                local_box_clone(tcx, typing_env, callee_did, generic_args)?
+            {
+                RawTerminator::LocalCallVia {
+                    via: ir::CallVia::BoxClone { pointee },
+                    callee,
                     args,
                     dst: local(destination)?,
                     target: Some(target_bb.as_u32()),
@@ -5063,9 +5377,587 @@ fn local_trait_impl_callee<'tcx>(
     Ok(Some(local))
 }
 
-/// Recognize `core::cmp::PartialEq::ne` on a crate-local admitted enum or
-/// struct whose `PartialEq` impl does not override `ne`, returning that
-/// impl's `eq` item.
+/// Recognize `<Box<T> as Clone>::clone`, for the global allocator and a
+/// crate-local `T` that is not `TrivialClone`, and return `T`'s crate-local
+/// `clone` and `T`.
+///
+/// `alloc` implements it as (`library/alloc/src/boxed.rs:2043-2049`,
+/// `rust-lang/rust` `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`):
+///
+/// > "let mut boxed = Self::new_uninit_in(self.1.clone());
+/// > unsafe {
+/// >     (**self).clone_to_uninit(boxed.as_mut_ptr().cast());
+/// >     boxed.assume_init()
+/// > }"
+///
+/// `clone_to_uninit` on a sized `T: Clone` is `CopySpec::clone_one`
+/// (`library/core/src/clone.rs:631-637`), whose default body for a `T` that
+/// is not `TrivialClone` is (`library/core/src/clone/uninit.rs:12-22`):
+///
+/// > "ptr::write(dst, src.clone());"
+///
+/// So the call allocates an uninitialized box for `T`, runs `T::clone` on the
+/// boxed value, and writes the result into the box;
+/// [`verify_sysroot_box_clone_mir`] checks that the pinned `instance_mir`s
+/// are exactly that. Capture keeps the call itself, with its argument, as
+/// `ir::Terminator::CallVia` with `ir::CallVia::BoxClone`, whose model
+/// (`Trusted.MirSemantics.evalCallViaV2`) performs those three steps in that
+/// order around a call of the `clone` found here. That `clone` must resolve
+/// like an intra-crate callee ([`local_trait_impl_callee`]: a method without
+/// generics or `#[track_caller]`). A `TrivialClone` `T` stays the bitwise
+/// copy `CoreCallOp::BoxClone`.
+fn local_box_clone<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    typing_env: TypingEnv<'tcx>,
+    clone_did: DefId,
+    fn_args: ty::GenericArgsRef<'tcx>,
+) -> Result<Option<(LocalDefId, ir::Ty)>> {
+    if core_def_path(tcx, clone_did).as_deref() != Some("core::clone::Clone::clone") {
+        return Ok(None);
+    }
+    let Some(self_ty) = fn_args.first().and_then(|a| a.as_type()) else {
+        return Ok(None);
+    };
+    let ty::Adt(box_def, _) = *self_ty.kind() else {
+        return Ok(None);
+    };
+    if !box_def.is_box() {
+        return Ok(None);
+    }
+    let pointee = self_ty.expect_boxed_ty();
+    let ty::Adt(pointee_adt, _) = *pointee.kind() else {
+        return Ok(None);
+    };
+    if !pointee_adt.did().is_local() {
+        return Ok(None);
+    }
+    let Some(trivial_clone) = tcx.lang_items().get(rustc_hir::LangItem::TrivialClone) else {
+        return Err("missing `TrivialClone` lang item for `Box::clone`".into());
+    };
+    if implements_trivial_clone(tcx, trivial_clone, pointee) {
+        return Ok(None);
+    }
+    let context = format!("`Box<{pointee:?}>::clone`");
+    let (impl_did, impl_args) =
+        match ty::Instance::try_resolve(tcx, typing_env, clone_did, fn_args) {
+            Ok(Some(ty::Instance { def: ty::InstanceKind::Item(resolved), args })) => {
+                (resolved, args)
+            }
+            _ => return Err(format!("{context} does not resolve to an item")),
+        };
+    if core_or_alloc_def_path(tcx, impl_did).as_deref()
+        != Some("<alloc::boxed::Box<T, A> as core::clone::Clone>::clone")
+    {
+        return Err(format!("{context} does not resolve to `alloc`'s `Box::clone`"));
+    }
+    check_alloc_global_arg(tcx, impl_args, 1, &context)?;
+    verify_sysroot_box_clone_mir(
+        tcx, typing_env, impl_did, impl_args, clone_did, pointee, &context,
+    )?;
+    let clone_args = tcx.mk_args(&[pointee.into()]);
+    let resolved = match ty::Instance::try_resolve(tcx, typing_env, clone_did, clone_args) {
+        Ok(Some(ty::Instance { def: ty::InstanceKind::Item(resolved), .. })) => resolved,
+        _ => return Err(format!("{context}: `{pointee:?}::clone` does not resolve to an item")),
+    };
+    let Some(clone_callee) = resolved.as_local() else {
+        return Err(format!("{context}: `{pointee:?}::clone` is not a crate-local function"));
+    };
+    if !matches!(tcx.def_kind(resolved), DefKind::AssocFn) || tcx.generics_of(resolved).count() != 0
+    {
+        return Err(format!("{context}: `{pointee:?}::clone` is generic or not a method"));
+    }
+    if tcx.codegen_fn_attrs(resolved).flags.contains(CodegenFnAttrFlags::TRACK_CALLER) {
+        return Err(format!("{context}: `{pointee:?}::clone` is #[track_caller]"));
+    }
+    Ok(Some((clone_callee, ty(tcx, pointee)?)))
+}
+
+/// Where a local of `alloc`'s `<Box<T, A> as Clone>::clone` body got its
+/// value ([`verify_sysroot_box_clone_mir`]).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BoxCloneOrigin {
+    /// `self`'s box pointer, `(*self).0.0: NonNull<T>`.
+    SelfNonNull,
+    /// That pointer transmuted to `*const T`.
+    SelfPtr,
+    /// `&*` of that pointer: `&**self`.
+    SelfRef,
+    /// The new box's pointer, `boxed.0.0` transmuted to a raw pointer.
+    NewPtr,
+    /// `&raw mut *` of the new box's pointer, or a pointer cast of it.
+    NewRaw,
+}
+
+/// Verify the sysroot MIR that `local_box_clone` relies on.
+///
+/// `alloc`'s `<Box<T, A> as Clone>::clone` `instance_mir` must be exactly:
+/// `x = &(*self).1`; `a = <A as Clone>::clone(x)`, which must resolve to
+/// `Global`'s `clone`; `boxed = Box::<T, A>::new_uninit_in(a)`; then, from
+/// only `self`'s box pointer and `boxed`'s pointer,
+/// `<T as CopySpec>::clone_one(&**self, <boxed as *mut T>)`; then
+/// `_0 = boxed` by transmute, and `return`. This is the source quoted at
+/// [`local_box_clone`] with `as_mut_ptr`, `cast`, `clone_to_uninit`, and
+/// `assume_init` inlined. `<T as CopySpec>::clone_one` must resolve to a body
+/// that is exactly `v = <T as Clone>::clone(src)`; `(*dst) = move v`;
+/// `return` (the default `ptr::write(dst, src.clone())` with `ptr::write`
+/// inlined), not the `TrivialClone` specialization. Any other shape is
+/// refused.
+#[allow(clippy::too_many_arguments)]
+fn verify_sysroot_box_clone_mir<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    typing_env: TypingEnv<'tcx>,
+    impl_did: DefId,
+    impl_args: ty::GenericArgsRef<'tcx>,
+    clone_did: DefId,
+    pointee: ty::Ty<'tcx>,
+    context: &str,
+) -> Result<()> {
+    fn plain_body(body: &mir::Body<'_>, arg_count: usize) -> bool {
+        body.arg_count == arg_count
+            && body.tainted_by_errors.is_none()
+            && body.coroutine.is_none()
+            && body.spread_arg.is_none()
+    }
+    fn is_marker(stmt: &mir::StatementKind<'_>) -> bool {
+        matches!(
+            stmt,
+            mir::StatementKind::StorageLive(_)
+                | mir::StatementKind::StorageDead(_)
+                | mir::StatementKind::Nop
+        )
+    }
+    fn unprojected(place: &mir::Place<'_>) -> Option<u32> {
+        place.projection.is_empty().then(|| place.local.as_u32())
+    }
+    fn operand_local(op: &mir::Operand<'_>) -> Option<u32> {
+        match op {
+            mir::Operand::Copy(p) | mir::Operand::Move(p) => unprojected(p),
+            _ => None,
+        }
+    }
+    type Call<'a, 'tcx> = (
+        DefId,
+        ty::GenericArgsRef<'tcx>,
+        &'a [rustc_span::Spanned<mir::Operand<'tcx>>],
+        u32,
+        mir::BasicBlock,
+    );
+    // A returning call `dst = f::<args>(ops)` with an unprojected `dst`.
+    fn call<'a, 'tcx>(term: &'a mir::TerminatorKind<'tcx>) -> Option<Call<'a, 'tcx>> {
+        let mir::TerminatorKind::Call {
+            func: mir::Operand::Constant(c),
+            args,
+            destination,
+            target: Some(target),
+            ..
+        } = term
+        else {
+            return None;
+        };
+        let ty::FnDef(did, fn_args) = *c.const_.ty().kind() else {
+            return None;
+        };
+        Some((did, fn_args, args.as_ref(), unprojected(destination)?, *target))
+    }
+    let instantiate = |fn_args: ty::GenericArgsRef<'tcx>| {
+        tcx.try_normalize_erasing_regions(
+            typing_env,
+            ty::EarlyBinder::bind(fn_args).instantiate(tcx, impl_args),
+        )
+        .map_err(|_| format!("{context}: failed to normalize sysroot call arguments"))
+    };
+    let refuse = |what: &str| Err(format!("{context}: unexpected `Box::clone` MIR: {what}"));
+    let body = tcx.instance_mir(ty::InstanceKind::Item(impl_did));
+    if !plain_body(body, 1) {
+        return refuse("signature");
+    }
+    let block = |bb: mir::BasicBlock| -> Result<&mir::BasicBlockData<'tcx>> {
+        let data = &body.basic_blocks[bb];
+        if data.is_cleanup {
+            return Err(format!("{context}: unexpected `Box::clone` MIR: cleanup block"));
+        }
+        data.terminator
+            .as_ref()
+            .map(|_| data)
+            .ok_or_else(|| format!("{context}: unexpected `Box::clone` MIR: no terminator"))
+    };
+
+    // `x = &(*self).1; a = <A as Clone>::clone(x)`.
+    let bb0 = block(mir::START_BLOCK)?;
+    let mut alloc_ref = None;
+    for stmt in &bb0.statements {
+        match &stmt.kind {
+            k if is_marker(k) => {}
+            mir::StatementKind::Assign(assign)
+                if alloc_ref.is_none()
+                    && matches!(
+                        &assign.1,
+                        mir::Rvalue::Ref(_, mir::BorrowKind::Shared, p)
+                            if p.local.as_u32() == 1
+                                && matches!(
+                                    p.projection.as_slice(),
+                                    [mir::ProjectionElem::Deref, mir::ProjectionElem::Field(f, _)]
+                                        if f.as_u32() == 1
+                                )
+                    ) =>
+            {
+                alloc_ref = unprojected(&assign.0).filter(|l| *l > 1);
+            }
+            _ => return refuse("allocator borrow"),
+        }
+    }
+    let Some((did, fn_args, args, alloc_val, bb1)) = call(&bb0.terminator().kind) else {
+        return refuse("allocator clone call");
+    };
+    let alloc_clone = ty::Instance::try_resolve(tcx, typing_env, did, instantiate(fn_args)?);
+    if did != clone_did
+        || args.len() != 1
+        || alloc_ref.is_none()
+        || operand_local(&args[0].node) != alloc_ref
+        || !matches!(
+            alloc_clone,
+            Ok(Some(ty::Instance { def: ty::InstanceKind::Item(d), .. }))
+                if core_or_alloc_def_path(tcx, d).as_deref()
+                    == Some("<alloc::alloc::Global as core::clone::Clone>::clone")
+        )
+    {
+        return refuse("allocator clone call");
+    }
+
+    // `boxed = Box::<T, A>::new_uninit_in(a)`.
+    let bb1 = block(bb1)?;
+    let Some((did, _, args, boxed, bb2)) = call(&bb1.terminator().kind) else {
+        return refuse("allocation call");
+    };
+    if !bb1.statements.iter().all(|s| is_marker(&s.kind))
+        || core_or_alloc_def_path(tcx, did).as_deref()
+            != Some("alloc::boxed::Box::<T, A>::new_uninit_in")
+        || args.len() != 1
+        || operand_local(&args[0].node) != Some(alloc_val)
+        || boxed <= 1
+    {
+        return refuse("allocation call");
+    }
+
+    // `clone_one(&**self, <boxed as *mut T>)`.
+    let bb2 = block(bb2)?;
+    let mut origin: BTreeMap<u32, BoxCloneOrigin> = BTreeMap::new();
+    for stmt in &bb2.statements {
+        if is_marker(&stmt.kind) {
+            continue;
+        }
+        let mir::StatementKind::Assign(assign) = &stmt.kind else {
+            return refuse("pointer statement");
+        };
+        let Some(dst) = unprojected(&assign.0).filter(|l| *l > 1 && *l != boxed) else {
+            return refuse("pointer statement destination");
+        };
+        let from = |op: &mir::Operand<'_>| operand_local(op).and_then(|l| origin.get(&l).copied());
+        let derefs = |p: &mir::Place<'_>| {
+            matches!(p.projection.as_slice(), [mir::ProjectionElem::Deref])
+                .then(|| origin.get(&p.local.as_u32()).copied())
+                .flatten()
+        };
+        let is_ptr_field = |p: &mir::Place<'_>, base: u32, deref: bool| {
+            let fields = |rest: &[mir::PlaceElem<'_>]| {
+                matches!(
+                    rest,
+                    [mir::ProjectionElem::Field(a, _), mir::ProjectionElem::Field(b, _)]
+                        if a.as_u32() == 0 && b.as_u32() == 0
+                )
+            };
+            p.local.as_u32() == base
+                && match (deref, p.projection.as_slice()) {
+                    (true, [mir::ProjectionElem::Deref, rest @ ..]) => fields(rest),
+                    (false, rest) => fields(rest),
+                    _ => false,
+                }
+        };
+        let o = match &assign.1 {
+            mir::Rvalue::Use(mir::Operand::Copy(p) | mir::Operand::Move(p), _)
+                if is_ptr_field(p, 1, true) =>
+            {
+                BoxCloneOrigin::SelfNonNull
+            }
+            mir::Rvalue::Cast(mir::CastKind::Transmute, op, _)
+                if from(op) == Some(BoxCloneOrigin::SelfNonNull) =>
+            {
+                BoxCloneOrigin::SelfPtr
+            }
+            mir::Rvalue::Cast(mir::CastKind::Transmute, mir::Operand::Copy(p), _)
+                if is_ptr_field(p, boxed, false) =>
+            {
+                BoxCloneOrigin::NewPtr
+            }
+            mir::Rvalue::Ref(_, mir::BorrowKind::Shared, p)
+                if derefs(p) == Some(BoxCloneOrigin::SelfPtr) =>
+            {
+                BoxCloneOrigin::SelfRef
+            }
+            mir::Rvalue::RawPtr(mir::RawPtrKind::Mut, p)
+                if derefs(p) == Some(BoxCloneOrigin::NewPtr) =>
+            {
+                BoxCloneOrigin::NewRaw
+            }
+            mir::Rvalue::Cast(mir::CastKind::PtrToPtr, op, _)
+                if from(op) == Some(BoxCloneOrigin::NewRaw) =>
+            {
+                BoxCloneOrigin::NewRaw
+            }
+            _ => return refuse("pointer statement"),
+        };
+        if origin.insert(dst, o).is_some() {
+            return refuse("pointer local assigned twice");
+        }
+    }
+    let Some((clone_one_did, fn_args, args, _, bb3)) = call(&bb2.terminator().kind) else {
+        return refuse("clone_one call");
+    };
+    let arg_origin = |i: usize| operand_local(&args[i].node).and_then(|l| origin.get(&l).copied());
+    if core_def_path(tcx, clone_one_did).as_deref()
+        != Some("core::clone::uninit::CopySpec::clone_one")
+        || args.len() != 2
+        || arg_origin(0) != Some(BoxCloneOrigin::SelfRef)
+        || arg_origin(1) != Some(BoxCloneOrigin::NewRaw)
+    {
+        return refuse("clone_one call");
+    }
+    let clone_one_args = instantiate(fn_args)?;
+    if clone_one_args.first().and_then(|a| a.as_type()) != Some(pointee) {
+        return refuse("clone_one type");
+    }
+
+    // `_0 = boxed` (by transmute, possibly through a moved copy); `return`.
+    let bb3 = block(bb3)?;
+    let mut boxed_copy = None;
+    let mut returned = false;
+    for stmt in &bb3.statements {
+        match &stmt.kind {
+            k if is_marker(k) => {}
+            mir::StatementKind::Assign(assign) => {
+                let dst = unprojected(&assign.0);
+                match &assign.1 {
+                    mir::Rvalue::Use(mir::Operand::Move(p), _)
+                        if boxed_copy.is_none()
+                            && unprojected(p) == Some(boxed)
+                            && dst.is_some_and(|d| d > 1 && d != boxed) =>
+                    {
+                        boxed_copy = dst;
+                    }
+                    mir::Rvalue::Cast(mir::CastKind::Transmute, op, _)
+                        if !returned
+                            && dst == Some(0)
+                            && (operand_local(op) == Some(boxed)
+                                || (boxed_copy.is_some() && operand_local(op) == boxed_copy)) =>
+                    {
+                        returned = true;
+                    }
+                    _ => return refuse("return statement"),
+                }
+            }
+            _ => return refuse("return statement"),
+        }
+    }
+    if !returned || !matches!(bb3.terminator().kind, mir::TerminatorKind::Return) {
+        return refuse("return");
+    }
+
+    // `<T as CopySpec>::clone_one` must be `(*dst) = <T as Clone>::clone(src)`.
+    let resolved = match ty::Instance::try_resolve(tcx, typing_env, clone_one_did, clone_one_args) {
+        Ok(Some(ty::Instance { def: def @ ty::InstanceKind::Item(d), .. }))
+            if core_def_path(tcx, d).is_some() =>
+        {
+            def
+        }
+        _ => return refuse("clone_one resolution"),
+    };
+    let body = tcx.instance_mir(resolved);
+    if !plain_body(body, 2) {
+        return refuse("clone_one signature");
+    }
+    let refuse_one = || Err(format!("{context}: unexpected `CopySpec::clone_one` MIR"));
+    let entry = &body.basic_blocks[mir::START_BLOCK];
+    let Some((did, fn_args, args, value, next)) =
+        entry.terminator.as_ref().and_then(|t| call(&t.kind))
+    else {
+        return refuse_one();
+    };
+    let clone_arg = tcx
+        .try_normalize_erasing_regions(
+            typing_env,
+            ty::EarlyBinder::bind(fn_args).instantiate(tcx, clone_one_args),
+        )
+        .ok()
+        .and_then(|a| a.first().and_then(|a| a.as_type()));
+    if entry.is_cleanup
+        || !entry.statements.iter().all(|s| is_marker(&s.kind))
+        || did != clone_did
+        || clone_arg != Some(pointee)
+        || args.len() != 1
+        || operand_local(&args[0].node) != Some(1)
+        || value <= 2
+    {
+        return refuse_one();
+    }
+    let next = &body.basic_blocks[next];
+    let mut wrote = false;
+    for stmt in &next.statements {
+        match &stmt.kind {
+            k if is_marker(k) => {}
+            mir::StatementKind::Assign(assign)
+                if !wrote
+                    && assign.0.local.as_u32() == 2
+                    && matches!(assign.0.projection.as_slice(), [mir::ProjectionElem::Deref])
+                    && matches!(
+                        &assign.1,
+                        mir::Rvalue::Use(mir::Operand::Move(p), _) if unprojected(p) == Some(value)
+                    ) =>
+            {
+                wrote = true;
+            }
+            _ => return refuse_one(),
+        }
+    }
+    if next.is_cleanup
+        || !wrote
+        || !matches!(next.terminator.as_ref().map(|t| &t.kind), Some(mir::TerminatorKind::Return))
+    {
+        return refuse_one();
+    }
+    Ok(())
+}
+
+/// The crate-local code that `<&A as PartialEq<&A>>::{eq, ne}` runs
+/// ([`ref_forwarded_local_partial_eq`]).
+enum RefForwardedPartialEq {
+    /// A crate-local `eq`, or an overriding crate-local `ne`.
+    Call(LocalDefId),
+    /// The provided `ne`, executed as the crate-local `eq` item and negated
+    /// ([`default_partial_eq_ne`]).
+    Ne(LocalDefId),
+}
+
+/// Recognize `core::cmp::PartialEq::{eq, ne}` on `&A` against `&A`, where `A`
+/// is a crate-local type, and return the crate-local code that the call runs.
+///
+/// Sysroot `core` implements the trait for shared references by forwarding
+/// through one dereference (`library/core/src/cmp.rs`, `rust-lang/rust`
+/// `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`):
+///
+/// > "fn eq(&self, other: &&B) -> bool {
+/// >     PartialEq::eq(*self, *other)
+/// > }"
+///
+/// and likewise for `ne`. [`verify_sysroot_ref_forwarding_shape`] checks that
+/// the resolved impl's `instance_mir` is exactly that call followed by
+/// `return`. Capture keeps the call itself, with its arguments, as
+/// `ir::Terminator::CallVia` with `ir::CallVia::RefPartialEq`, whose model
+/// (`Trusted.MirSemantics.evalCallViaV2`) executes that body: it reads `*a`
+/// and `*b` and calls the crate-local method found here. That method must
+/// resolve like an intra-crate callee ([`local_trait_impl_callee`]: an `eq`
+/// or an overriding `ne` item without generics or `#[track_caller]`) or be
+/// the provided `ne` ([`default_partial_eq_ne`]), whose `eq` the model calls
+/// and negates. Any other reference comparison on a crate-local type is
+/// refused.
+fn ref_forwarded_local_partial_eq<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    typing_env: TypingEnv<'tcx>,
+    def_id: DefId,
+    fn_args: ty::GenericArgsRef<'tcx>,
+) -> Result<Option<RefForwardedPartialEq>> {
+    let Some(core_crate) = sysroot_core_crate(tcx) else {
+        return Ok(None);
+    };
+    let Some(peq_trait) = tcx.lang_items().get(rustc_hir::LangItem::PartialEq) else {
+        return Ok(None);
+    };
+    let is_ne = match core_def_path(tcx, def_id).as_deref() {
+        Some("core::cmp::PartialEq::eq") => false,
+        Some("core::cmp::PartialEq::ne") => true,
+        _ => return Ok(None),
+    };
+    if peq_trait.is_local() || peq_trait.krate != core_crate || tcx.parent(def_id) != peq_trait {
+        return Ok(None);
+    }
+    let (Some(self_raw), Some(rhs_raw)) =
+        (fn_args.first().and_then(|a| a.as_type()), fn_args.get(1).and_then(|a| a.as_type()))
+    else {
+        return Ok(None);
+    };
+    let (ty::Ref(_, pointee, Mutability::Not), ty::Ref(_, rhs_pointee, Mutability::Not)) =
+        (*self_raw.kind(), *rhs_raw.kind())
+    else {
+        return Ok(None);
+    };
+    let ty::Adt(adt, _) = *pointee.kind() else {
+        return Ok(None);
+    };
+    if !adt.did().is_local() {
+        return Ok(None);
+    }
+    let method_name = if is_ne { "ne" } else { "eq" };
+    let context = format!("PartialEq::{method_name} on &{pointee:?}");
+    if pointee != rhs_pointee {
+        return Err(format!("{context} against &{rhs_pointee:?} is unsupported"));
+    }
+    let (impl_method_did, impl_args) =
+        match ty::Instance::try_resolve(tcx, typing_env, def_id, fn_args) {
+            Ok(Some(ty::Instance { def: ty::InstanceKind::Item(resolved), args })) => {
+                (resolved, args)
+            }
+            _ => return Err(format!("{context} does not resolve to an item")),
+        };
+    if impl_method_did.is_local() || impl_method_did.krate != core_crate {
+        return Err(format!("{context} does not resolve to sysroot core"));
+    }
+    let Some(impl_did) = tcx.impl_of_assoc(impl_method_did) else {
+        return Err(format!("{context}: resolved method lacks parent impl"));
+    };
+    if tcx.associated_item(impl_method_did).trait_item_def_id() != Some(def_id)
+        || tcx.impl_trait_header(impl_did).trait_ref.skip_binder().def_id != peq_trait
+        || tcx.intrinsic(impl_method_did).is_some()
+    {
+        return Err(format!("{context}: resolved method does not implement PartialEq"));
+    }
+    codegen_attrs_for_def(tcx, impl_method_did, false)?;
+    let inner_args = verify_sysroot_ref_forwarding_shape(
+        tcx,
+        typing_env,
+        impl_method_did,
+        impl_args,
+        def_id,
+        &context,
+    )?;
+    if inner_args.first().and_then(|a| a.as_type()) != Some(pointee)
+        || inner_args.get(1).and_then(|a| a.as_type()) != Some(pointee)
+    {
+        return Err(format!("{context}: forwarded to unexpected arguments {inner_args:?}"));
+    }
+    let resolved = match ty::Instance::try_resolve(tcx, typing_env, def_id, inner_args) {
+        Ok(Some(ty::Instance { def: ty::InstanceKind::Item(resolved), .. })) => resolved,
+        _ => return Err(format!("{context}: forwarded call does not resolve to an item")),
+    };
+    if is_ne && resolved == def_id {
+        return default_partial_eq_ne(tcx, typing_env, def_id, inner_args)?
+            .map(|eq| Some(RefForwardedPartialEq::Ne(eq)))
+            .ok_or_else(|| format!("{context}: provided ne is unsupported"));
+    }
+    let Some(local) = resolved.as_local() else {
+        return Err(format!("{context}: forwarded call is not a crate-local function"));
+    };
+    if !matches!(tcx.def_kind(resolved), DefKind::AssocFn) || tcx.generics_of(resolved).count() != 0
+    {
+        return Err(format!("{context}: forwarded call is generic or not a method"));
+    }
+    if tcx.codegen_fn_attrs(resolved).flags.contains(CodegenFnAttrFlags::TRACK_CALLER) {
+        return Err(format!("{context}: forwarded call is #[track_caller]"));
+    }
+    Ok(Some(RefForwardedPartialEq::Call(local)))
+}
+
+/// Recognize `core::cmp::PartialEq::ne` on a crate-local admitted enum,
+/// struct, payload enum, or self-recursive type whose `PartialEq` impl does
+/// not override `ne`, returning that impl's `eq` item.
 ///
 /// The provided method's body is `!self.eq(other)`, so the call executes the
 /// impl's `eq` and negates the result; `Trusted.MirAst.TerminatorKind.callNe`
@@ -5098,7 +5990,12 @@ fn default_partial_eq_ne<'tcx>(
     if !adt.did().is_local() {
         return Ok(None);
     }
-    if self_raw != rhs_raw || !matches!(ty(tcx, self_raw)?, ir::Ty::Enum(_) | ir::Ty::Struct(_)) {
+    if self_raw != rhs_raw
+        || !matches!(
+            ty(tcx, self_raw)?,
+            ir::Ty::Enum(_) | ir::Ty::Struct(_) | ir::Ty::AdtEnum(_) | ir::Ty::RecAdt { .. }
+        )
+    {
         return Err(format!("PartialEq::ne between {self_raw:?} and {rhs_raw:?} is unsupported"));
     }
     // The call must execute the provided `ne` itself, not an override.
@@ -5920,10 +6817,16 @@ fn body_inner<'tcx>(
     // renumbering would change the subject and require a separate proof.
     // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/mir/mod.rs#L207-L209
     // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/mir/mod.rs#L235-L251
+    // A dead local whose type the model cannot express is kept with type
+    // `()` ([`ir::dead_local_ty`]), so it does not refuse the body.
+    let mentioned = mentioned_locals(body);
     let mut local_tys = body
         .local_decls
-        .iter()
-        .map(|decl| ty(tcx, decl.ty))
+        .iter_enumerated()
+        .map(|(local, decl)| {
+            let idx = local.as_usize();
+            ir::dead_local_ty(idx, body.arg_count, mentioned[idx], ty(tcx, decl.ty))
+        })
         .collect::<Result<Vec<_>>>()?;
     // Enforce the Profile v2 local type fragment before lowering statements so
     // disallowed local types (e.g. `&&T` or `*const &T`) report the type
@@ -6002,10 +6905,18 @@ fn body_inner<'tcx>(
             if let RawTerminator::LocalCall { callee, .. }
             | RawTerminator::LocalCallNe {
                 eq_callee: callee, ..
-            } = &terminator
+            }
+            | RawTerminator::LocalCallVia { callee, .. } = &terminator
                 && seen_callees.insert(callee.local_def_index.as_u32())
             {
                 local_callees.push(*callee);
+                // A `CallNe` or `CallVia` callee is reached through a sysroot
+                // method that `collect_block_callees` does not see through,
+                // so record its identity here too: sharding orders bodies
+                // and computes callee shards from `callees`. Every such
+                // callee has no generics, so its identity is
+                // `item_identity`, as for a `Body`.
+                callees.insert(item_identity(tcx, callee.to_def_id()));
             }
             // `collect_block_callees` sees the call operand of a provided
             // `PartialEq::ne`, which resolves to the non-local `core` item, so

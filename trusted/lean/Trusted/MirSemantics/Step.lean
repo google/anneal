@@ -1008,8 +1008,8 @@ noncomputable def evalTerminator (body : Body) (bb : BasicBlock)
             hasLocalPanicHandler
       | _ => .fault .unsupported
   | .unwindResume | .call _ _ _ _ _ | .coreCall _ _ _ _ _
-  | .sysrootCall _ _ _ _ _ | .callNe _ _ _ _ _ | .drop _ _ _
-  | .unsupported =>
+  | .sysrootCall _ _ _ _ _ | .callNe _ _ _ _ _ | .callVia _ _ _ _ _ _
+  | .drop _ _ _ | .unsupported =>
     .fault .unsupported
 
 /-!
@@ -1905,7 +1905,11 @@ noncomputable def readPlaceV2 (bodyLocals : List MirTy) (locals : List LocalSlot
                   | .error k => .error k
                   | .ok optVal =>
                     match pt, optVal with
-                    | .ref _ _, some v =>
+                    -- Copying a `&mut T` out from behind a shared reference
+                    -- would duplicate a unique reference, so only a shared
+                    -- inner reference is read.
+                    | .ref .mut _, some _ => .error .unsupported
+                    | .ref .shared _, some v =>
                       if !refsValidInMem mem pt v then
                         .error .undefined
                       else
@@ -4776,8 +4780,9 @@ noncomputable def execCoreCallWithMemOutcome (m : MemoryState)
   | .numCountOnes _ _ | .numTrailingZeros _ _ | .numNextPowerOfTwo _ _
   | .numOverflowingAdd _ _ | .numOverflowingSub _ _ | .numOverflowingMul _ _
   | .cmpMin _ _ | .cmpMax _ _ | .memReplace _ | .optionIsSome _
-  | .optionIsNone _ | .optionTake _ | .optionUnwrap _ | .defaultVal _
-  | .refIntPartialEq _ _ _ | .unitPartialEq _ | .vecNew _
+  | .optionIsNone _ | .optionTake _ | .optionUnwrap _ | .tryBranchResult _ _
+  | .tryBranchOption _ | .fromResidualResult _ _ | .fromResidualOption _
+  | .defaultVal _ | .refIntPartialEq _ _ _ | .unitPartialEq _ | .vecNew _
   | .vecWithCapacity _ | .vecLen | .vecPush | .vecResize | .vecExtendFromSlice
   | .vecIndex | .vecIndexMut | .vecDeref | .vecDerefMut | .vecReserve
   | .boxFromVec | .boxDeref | .boxDerefMut | .boxClone | .boxNew _ =>
@@ -4893,6 +4898,113 @@ noncomputable def extractReturnMemoryV2 (callerMem : CallerMemory)
   ⟨(extractCallerMemory callerMem mem).allocations ++
     calleeLiveAllocations (allocIdsOf callerMem.allocations)
       (frameLocalAllocIds frameLocals) mem.allocations⟩
+
+/-- Whether local `localId` is `r : &mut Vec<T>` or `r : &mut Box<P>`, whose
+`Drop` of `(*r)` goes through the `Vec`/`Box` handle readers
+(`readVecFromRef`, `readBoxFromRef`) rather than `dropProjectedV2`. -/
+noncomputable def isDropHandleRefV2 (bodyLocals : List MirTy)
+    (localId : LocalId) : Bool :=
+  match getElem? bodyLocals localId with
+  | some (.ref .mut (.vec _)) | some (.ref .mut (.box _)) => true
+  | _ => false
+
+/-- Whether `e` is a `.field` projection. -/
+noncomputable def isFieldProjV2 : ProjectionElem → Bool
+  | .field _ _ => true
+  | _ => false
+
+/-- The `Drop` of the place `(*r).rest` with `r : &mut pt` holding `pv`. It is
+the drop half of an assignment through a mutable reference (`*r = v`,
+`(*r).f = v`), which `rustc` lowers to a `Drop` of the old value followed by
+the store. `rest` may hold only `.field` projections (`isFieldProjV2`); a
+downcast, index, or constant index is `.unsupported`.
+
+As for writes through `r` (`writePlaceDestV2`), the whole pointee must be live,
+mutable, in bounds, and aligned. The leaf value is loaded (`loadIndirectV2`
+validates it, and an uninitialized value, which drop elaboration never leaves
+behind, is `.unsupported`), its drop glue runs (`dropGlueV2`, which handles
+self-recursive values with fuel), and the leaf is deinitialized, as the
+unprojected arms do. A leaf type without drop glue, which drop elaboration
+never leaves a `Drop` on, a leaf type that is not a supported local type
+(which bounds the types `dropGlueV2` reaches), and a pointer without
+provenance are `.unsupported`. -/
+noncomputable def dropDerefPlaceV2 (mem : MemoryState) (pt : MirTy)
+    (pv : PtrVal) (rest : List ProjectionElem) :
+    Except FaultKind MemoryState :=
+  if !rest.all isFieldProjV2 then
+    .error .unsupported
+  else
+  match layoutOfTyV2 pt, projectMemoryLayoutV2 pt rest, pv.allocId with
+  | none, _, _ => .error .unsupported
+  | _, .error k, _ => .error k
+  | _, _, none => .error .unsupported
+  | some ptLay, .ok (leafTy, subOff), some aid =>
+    if !isSupportedV2LocalTy leafTy then
+      .error .unsupported
+    else if !tyNeedsDropV2 leafTy then
+      .error .unsupported
+    else
+      match findAllocation aid mem.allocations with
+      | none => .error .undefined
+      | some a =>
+        if !a.live || !Mutability.beq a.mutability .mut ||
+            !isInBounds a pv.offsetBytes.toNat ptLay.size ||
+            !isAligned a pv.offsetBytes.toNat ptLay.alignLog2 then
+          .error .undefined
+        else
+          let leaf : MemPlace := ⟨aid, pv.offsetBytes.toNat + subOff⟩
+          match loadIndirectV2 mem leafTy leaf with
+          | .error k => .error k
+          | .ok none => .error .unsupported
+          | .ok (some v) =>
+            match dropGlueV2 mem leafTy v with
+            | .error k => .error k
+            | .ok mem1 => deinitIndirectV2 mem1 leafTy leaf
+
+/-- The `Drop` of a projected place, returning the locals and memory after it:
+- `(*r).rest` with `r : &mut pt` (`rest` possibly empty) is
+  `dropDerefPlaceV2`, which leaves the locals unchanged. A dead `r` is
+  `.undefined`, as for any read of it.
+- A field `t.i` of a tuple local is moved out of the tuple as `move t.i` is
+  (`readPlaceV2`, which leaves the other fields in place and faults on a field
+  already moved out), and then its drop glue runs. Its type must be a
+  supported local type with drop glue.
+Every other place is `.unsupported`. -/
+noncomputable def dropProjectedV2 (bodyLocals : List MirTy)
+    (locals : List LocalSlot) (mem : MemoryState) (place : Place) :
+    Except FaultKind (List LocalSlot × MemoryState) :=
+  match place.projection with
+  | .deref :: rest =>
+    match getElem? bodyLocals place.localId, getElem? locals place.localId with
+    | some (.ref .mut pt), some slot =>
+      let ptrRes : Except FaultKind (Option Val) :=
+        match slot with
+        | .dead | .partialTuple _ => .error .undefined
+        | .immediate optVal => .ok optVal
+        | .indirect mp => loadIndirectV2 mem (.ref .mut pt) mp
+      match ptrRes with
+      | .error k => .error k
+      | .ok (some (.ptr pv)) =>
+        match dropDerefPlaceV2 mem pt pv rest with
+        | .ok mem1 => .ok (locals, mem1)
+        | .error k => .error k
+      | .ok _ => .error .undefined
+    | _, _ => .error .unsupported
+  | [.field _ _] =>
+    match getElem? bodyLocals place.localId with
+    | some (.tuple _) =>
+      match readPlaceV2 bodyLocals locals mem true place with
+      | .error k => .error k
+      | .ok (_, none, _, _) => .error .unsupported
+      | .ok (fTy, some v, locals1, mem1) =>
+        if !isSupportedV2LocalTy fTy || !tyNeedsDropV2 fTy then
+          .error .unsupported
+        else
+          match dropGlueV2 mem1 fTy v with
+          | .error k => .error k
+          | .ok mem2 => .ok (locals1, mem2)
+    | _ => .error .unsupported
+  | _ => .error .unsupported
 
 /-- Evaluate a basic block's `TerminatorKind` in Profile v2.
 
@@ -5102,9 +5214,12 @@ noncomputable def evalTerminatorV2 (body : Body) (bb : BasicBlock)
     --
     -- The admitted places are an unprojected local of a supported local type
     -- (`isSupportedV2LocalTy`, which bounds the owned types `dropGlueV2` can
-    -- reach) and, for types with drop glue, `(*r)` with `r : &mut Vec<T>` or
-    -- `r : &mut Box<P>` (the drop half of `*r = new`). Every other place
-    -- faults with `.unsupported`.
+    -- reach); for types with drop glue, `(*r)` and `(*r).f..` with
+    -- `r : &mut T` (the drop half of `*r = new` and `(*r).f = new`): through
+    -- the handle readers for `r : &mut Vec<T>` or `r : &mut Box<P>`, and
+    -- otherwise `dropProjectedV2`, as is a field `t.i` of a tuple local, whose
+    -- value is moved out as by `Operand.move` before its drop glue runs. Every
+    -- other place faults with `.unsupported`.
     match place.projection with
     | [] =>
       match getElem? body.locals place.localId,
@@ -5148,12 +5263,18 @@ noncomputable def evalTerminatorV2 (body : Body) (bb : BasicBlock)
             | .error k => .fault k
       | _, _ => .fault .unsupported
     | [.deref] =>
+      if !isDropHandleRefV2 body.locals place.localId then
+        match dropProjectedV2 body.locals frame.locals mem place with
+        | .ok (locals1, mem1) =>
+          jumpToBlock { frame with locals := locals1 } mem1 callerMem target
+        | .error k => .fault k
+      else
       match getElem? body.locals place.localId,
           getElem? frame.locals place.localId with
       | some (.ref .mut pt), some slot =>
-        -- Only `Vec` and `Box` pointees are dropped through a reference; every
-        -- other pointee faults with `.unsupported` (`handleRes`). The
-        -- reference's own type was admitted with the body
+        -- Only `Vec` and `Box` pointees reach this arm (`isDropHandleRefV2`);
+        -- any other pointee would fault with `.unsupported` (`handleRes`).
+        -- The reference's own type was admitted with the body
         -- (`isSupportedV2LocalTy`), and `readVecFromRef`/`readBoxFromRef`
         -- check the element or pointee type again.
         let ptrRes : Except FaultKind (Option Val) :=
@@ -5188,7 +5309,11 @@ noncomputable def evalTerminatorV2 (body : Body) (bb : BasicBlock)
               | .error k => .fault k
         | .ok _ => .fault .undefined
       | _, _ => .fault .unsupported
-    | _ => .fault .unsupported
+    | _ =>
+      match dropProjectedV2 body.locals frame.locals mem place with
+      | .ok (locals1, mem1) =>
+        jumpToBlock { frame with locals := locals1 } mem1 callerMem target
+      | .error k => .fault k
   | .sysrootCall op args dst (some target) unwind =>
     if !callTargetAdmitted body bb (sysrootNumBody op) args dst
         (some target) unwind then
@@ -5211,7 +5336,8 @@ noncomputable def evalTerminatorV2 (body : Body) (bb : BasicBlock)
                 target
         | _ => .fault .unsupported
   | .coreCall _ _ _ none _ | .sysrootCall _ _ _ none _
-  | .unwindResume | .call _ _ _ _ _ | .callNe _ _ _ _ _ | .unsupported =>
+  | .unwindResume | .call _ _ _ _ _ | .callNe _ _ _ _ _
+  | .callVia _ _ _ _ _ _ | .unsupported =>
     .fault .unsupported
 
 /-- Static admission of a callee body for a Profile v2 intra-crate call:
@@ -5378,6 +5504,196 @@ noncomputable def evalCallV2 (p : Program) (body : Body) (frame : FrameState)
                     }
       | _, _ => .fault .unsupported
 
+/-- Static types only from an evaluated argument list. -/
+noncomputable def argTypes : List (MirTy × Val) → List MirTy
+  | [] => []
+  | (t, _) :: rest => t :: argTypes rest
+
+/-- The `&A` values that the evaluated `&&A` arguments `args` of a
+`CallVia.refPartialEq` call point to, as `core`'s forwarding body reads them
+with `*self` and `*other` (`TerminatorKind.callVia`). Each argument must be a
+shared reference to a shared reference, and the loaded inner reference must
+be initialized (`.undefined` otherwise). -/
+noncomputable def derefSharedRefArgsV2 (mem : MemoryState) :
+    List (MirTy × Val) → Except FaultKind (List (MirTy × Val))
+  | [] => .ok []
+  | (.ref .shared (.ref .shared pt), .ptr p) :: rest =>
+    match p.allocId with
+    | none => .error .undefined
+    | some aid =>
+      match loadIndirectV2 mem (.ref .shared pt) ⟨aid, p.offsetBytes.toNat⟩
+      with
+      | .error k => .error k
+      | .ok none => .error .undefined
+      | .ok (some inner) =>
+        match derefSharedRefArgsV2 mem rest with
+        | .error k => .error k
+        | .ok vs => .ok ((.ref .shared pt, inner) :: vs)
+  | _ :: _ => .error .unsupported
+
+/-- Enter the captured callee `calleeBody` (`callee`) with the evaluated
+arguments `typedArgs`, as the tail of `evalCallV2` does: the arguments must
+match the callee's parameter types statically and by value, every reference
+argument must be valid and mutable references must not overlap
+(`.undefined` otherwise), and the callee frame starts at block 0, recording
+the return place `dst` and continuation `target`. -/
+noncomputable def enterCalleeV2 (frame : FrameState)
+    (callers : List FrameState) (callerMem : CallerMemory) (callee : DefId)
+    (calleeBody : Body) (typedArgs : List (MirTy × Val))
+    (locals1 : List LocalSlot) (mem1 : MemoryState) (dst : Place)
+    (target : Option BasicBlockId) : StepResult State TerminalOut :=
+  let paramTys := (calleeBody.locals.drop 1).take calleeBody.argumentCount
+  let argVals := argValues typedArgs
+  if !typedArgsMatchV2 typedArgs paramTys ||
+      !checkArgsMatchV2 argVals paramTys then
+    .fault .unsupported
+  else if !refsValidInMemList mem1 paramTys argVals ||
+      !spansPairwiseDisjoint (refAccessSpansList paramTys argVals) then
+    .fault .undefined
+  else
+    let calleeFrame : FrameState := {
+      defId := callee
+      blockIdx := 0
+      stmtIdx := 0
+      locals := initLocalsLoop calleeBody argVals 0 calleeBody.locals
+      retDst? := some dst
+      retTarget? := target
+    }
+    .step {
+      frames := calleeFrame :: { frame with locals := locals1 } :: callers
+      callerMem
+      mem := mem1
+    }
+
+/-- Evaluate `TerminatorKind.callVia via callee args dst target unwind` in
+Profile v2: a call of a sysroot function whose body only prepares the
+arguments of one call to the captured body `p.bodies[callee]` (`CallVia`),
+executed as that call.
+
+As in `evalCallV2`, the call must return without a cleanup unwind edge, the
+moved arguments and `dst` must be pairwise distinct unprojected locals, no
+argument may trigger unmodeled in-place passing (`callInPlaceArgsV2`), `dst`
+must not be an indirect local (`localIsIndirectV2`), the callee must pass
+`bodyCallAdmittedV2`, the arguments are evaluated left to right, and `dst`
+must be live.
+
+- `.refPartialEq negate`: there are two arguments, and the callee returns
+  `bool`, as does `dst`. Entering
+  `core`'s forwarding function checks its two `&&A` arguments as any call
+  does (`refsValidInMemList` and `spansPairwiseDisjoint`, `.undefined`
+  otherwise); its body then reads `*self` and `*other`
+  (`derefSharedRefArgsV2`) and calls the callee with them
+  (`enterCalleeV2`). `evalReturnToCallerV2` negates the result when
+  `negate` holds. The forwarding frame itself has no other effect, so it is
+  not materialized.
+- `.boxClone pointee`: the callee returns `pointee`, a sized owned data type
+  (`isOwnedDataTyV2`), and `dst` is a `Box<pointee>`. `Box::clone`'s frame
+  entry checks its `&Box<pointee>` argument as any call does; its body
+  borrows `&**self` (`readBoxFromRef`), allocates the box
+  (`Box::new_uninit_in`: `allocHeapBuffer`, or a dangling pointer for a
+  zero-sized `pointee`), and calls the callee with that borrow
+  (`enterCalleeV2`). The new box is held in `dst` until the callee returns,
+  when `evalReturnToCallerV2` writes the result into it
+  (`storeBoxCloneResultV2`). `rustc` would hold it in `Box::clone`'s frame
+  instead, and write it to `dst` on return; since `pointee` is owned data,
+  the callee cannot reach `dst` through its argument, so it cannot tell the
+  difference. -/
+noncomputable def evalCallViaV2 (p : Program) (body : Body) (frame : FrameState)
+    (callers : List FrameState) (mem : MemoryState) (callerMem : CallerMemory)
+    (via : CallVia) (callee : DefId) (args : List Operand) (dst : Place)
+    (target : Option BasicBlockId) (unwind : UnwindAction) :
+    StepResult State TerminalOut :=
+  match target, unwind with
+  | none, _ | some _, .cleanup _ => .fault .unsupported
+  | some _, _ =>
+    if !(moveDefinitelyDisjoint args dst) then
+      .fault .unsupported
+    else if callInPlaceArgsV2 frame.locals args then
+      .fault .unsupported
+    else if localIsIndirectV2 frame.locals dst.localId then
+      .fault .unsupported
+    else
+      match getElem? body.locals dst.localId, getElem? p.bodies callee with
+      | some dstTy, some calleeBody =>
+        if !bodyCallAdmittedV2 calleeBody then
+          .fault .unsupported
+        else
+          match getElem? calleeBody.locals 0 with
+          | none => .fault .unsupported
+          | some retTy =>
+            match via with
+            | .refPartialEq _ =>
+              if !MirTy.beq retTy .bool || !MirTy.beq dstTy .bool ||
+                  !Nat.beq args.length 2 then
+                .fault .unsupported
+              else
+                match evalArgOperandsV2 body.locals frame.locals mem args with
+                | .error k => .fault k
+                | .ok (outerArgs, locals1, mem1) =>
+                  match getElem? locals1 dst.localId with
+                  | none => .fault .unsupported
+                  | some .dead => .fault .undefined
+                  | some _ =>
+                    let outerTys := argTypes outerArgs
+                    let outerVals := argValues outerArgs
+                    if !refsValidInMemList mem1 outerTys outerVals ||
+                        !spansPairwiseDisjoint
+                          (refAccessSpansList outerTys outerVals) then
+                      .fault .undefined
+                    else
+                      match derefSharedRefArgsV2 mem1 outerArgs with
+                      | .error k => .fault k
+                      | .ok typedArgs =>
+                        enterCalleeV2 frame callers callerMem callee
+                          calleeBody typedArgs locals1 mem1 dst target
+            | .boxClone pointee =>
+              if !MirTy.beq retTy pointee || !MirTy.beq dstTy (.box pointee) ||
+                  isUnsizedTy pointee || !isOwnedDataTyV2 pointee then
+                .fault .unsupported
+              else
+                match layoutOfTyV2 pointee,
+                    evalArgOperandsV2 body.locals frame.locals mem args with
+                | none, _ => .fault .unsupported
+                | _, .error k => .fault k
+                | some lay, .ok (outerArgs, locals1, mem1) =>
+                  match getElem? locals1 dst.localId with
+                  | none => .fault .unsupported
+                  | some .dead => .fault .undefined
+                  | some _ =>
+                    let outerTys := argTypes outerArgs
+                    let outerVals := argValues outerArgs
+                    if !refsValidInMemList mem1 outerTys outerVals ||
+                        !spansPairwiseDisjoint
+                          (refAccessSpansList outerTys outerVals) then
+                      .fault .undefined
+                    else
+                      match outerArgs with
+                      | [(.ref .shared (.box pt), .ptr selfPtr)] =>
+                        if !MirTy.beq pt pointee then
+                          .fault .unsupported
+                        else
+                          match readBoxFromRef mem1 false pointee selfPtr with
+                          | .error k => .fault k
+                          | .ok b =>
+                            match b.len with
+                            | some _ => .fault .unsupported
+                            | none =>
+                              let (mem2, newPtr) :=
+                                if Nat.beq lay.size 0 then
+                                  (mem1, danglingAligned lay.alignLog2)
+                                else
+                                  allocHeapBuffer mem1 lay.size lay.alignLog2
+                              match writePlaceV2 body.locals locals1 mem2 dst
+                                  (.box pointee) (.boxPtr newPtr none) with
+                              | .error k => .fault k
+                              | .ok (locals2, mem3) =>
+                                enterCalleeV2 frame callers callerMem callee
+                                  calleeBody
+                                  [(.ref .shared pointee, .ptr b.ptr)]
+                                  locals2 mem3 dst target
+                      | _ => .fault .unsupported
+      | _, _ => .fault .unsupported
+
 /-- Deallocate the stack allocations of a popped frame's locals
 (`deallocateLocal` on every slot). -/
 noncomputable def deallocateFrameLocalsV2 (mem : MemoryState) :
@@ -5387,6 +5703,47 @@ noncomputable def deallocateFrameLocalsV2 (mem : MemoryState) :
     match deallocateLocal mem slot with
     | .error k => .error k
     | .ok mem1 => deallocateFrameLocalsV2 mem1 rest
+
+/-- Finish a `CallVia.boxClone pointee` call that the callee has returned
+from with `retVal`: write `retVal` into the box that `evalCallViaV2` holds in
+the caller's `dst` (`ptr::write(dst, src.clone())` in `CopySpec::clone_one`),
+leaving `dst` unchanged, and continue the caller at `t`. `retVal` must be a
+valid `pointee`, and nothing is written for a zero-sized `pointee`. -/
+noncomputable def storeBoxCloneResultV2 (callerBb : BasicBlock)
+    (caller : FrameState) (rest : List FrameState) (mem : MemoryState)
+    (callerMem : CallerMemory) (dst : Place) (t : BasicBlockId)
+    (pointee : MirTy) (retVal : Val) : StepResult State TerminalOut :=
+  if !Nat.beq caller.stmtIdx callerBb.statements.length ||
+      !dst.projection.isEmpty || !checkValV2 retVal pointee then
+    .fault .unsupported
+  else
+    let boxRes : Except FaultKind (Option Val) :=
+      match getElem? caller.locals dst.localId with
+      | some (.immediate v) => .ok v
+      | some (.indirect mplace) => loadIndirectV2 mem (.box pointee) mplace
+      | _ => .error .unsupported
+    match boxRes, layoutOfTyV2 pointee with
+    | .error k, _ => .fault k
+    | .ok (some (.boxPtr p none)), some lay =>
+      let memRes : Except FaultKind MemoryState :=
+        if Nat.beq lay.size 0 then
+          .ok mem
+        else
+          match p.allocId,
+              encodeValV2 profileV2TargetEndian pointee retVal with
+          | none, _ => .error .undefined
+          | _, .error k => .error k
+          | some aid, .ok bytes =>
+            writeBytes mem ⟨aid, p.offsetBytes.toNat⟩ lay.alignLog2 bytes
+      match memRes with
+      | .error k => .fault k
+      | .ok mem2 =>
+        .step {
+          frames := { caller with blockIdx := t, stmtIdx := 0 } :: rest
+          callerMem
+          mem := mem2
+        }
+    | .ok _, _ => .fault .unsupported
 
 /-- Return from callee frame `frame` to `caller` in Profile v2, matching
 `return_from_current_stack_frame` in
@@ -5412,9 +5769,12 @@ The callee's `_0` must be initialized. The callee's stack allocations are
 deallocated, after which every reference in the returned value must still be
 valid with non-overlapping mutable references (so a reference into the
 popped frame faults with `.undefined`). The value is written to the return
-place `frame.retDst?` that `evalCallV2` recorded, negated when the caller
-frame (still at its call terminator) is at a `.callNe`, and the caller
-continues at `frame.retTarget?`. -/
+place `frame.retDst?` that `evalCallV2` recorded, and the caller continues at
+`frame.retTarget?`. The caller frame is still at its call terminator, which
+decides how the value is stored: a `.callNe` negates it, a
+`.callVia (.refPartialEq negate)` negates it when `negate` is set, and a
+`.callVia (.boxClone _)` writes it into the heap buffer of the pending box
+held in the return place (`storeBoxCloneResultV2`). -/
 noncomputable def evalReturnToCallerV2 (p : Program) (body : Body)
     (bb : BasicBlock) (frame caller : FrameState) (rest : List FrameState)
     (mem : MemoryState) (callerMem : CallerMemory) :
@@ -5454,10 +5814,17 @@ noncomputable def evalReturnToCallerV2 (p : Program) (body : Body)
                 match getElem? callerBody.basicBlocks caller.blockIdx with
                 | none => .fault .unsupported
                 | some callerBb =>
+                  match callerBb.terminator with
+                  | .callVia (.boxClone pt) _ _ _ _ _ =>
+                    storeBoxCloneResultV2 callerBb caller rest mem1 callerMem
+                      dst t pt retVal
+                  | _ =>
                   let resRes : Except FaultKind Val :=
                     match callerBb.terminator, retVal with
                     | .call _ _ _ _ _, _ => .ok retVal
                     | .callNe _ _ _ _ _, .bool b => .ok (.bool !b)
+                    | .callVia (.refPartialEq negate) _ _ _ _ _, .bool b =>
+                      .ok (.bool (if negate then !b else b))
                     | _, _ => .error .unsupported
                   match resRes, getElem? callerBody.locals dst.localId with
                   | .error k, _ => .fault k
@@ -5487,7 +5854,8 @@ noncomputable def evalReturnToCallerV2 (p : Program) (body : Body)
 
 The active frame is the head of `s.frames`, and its body is
 `activeFrameBody` (Profile v2 never creates `sysrootOp?` frames). A `.call` or
-`.callNe` terminator pushes a callee frame (`evalCallV2`). A `.return_`
+`.callNe` terminator pushes a callee frame (`evalCallV2`), as does a
+`.callVia` terminator (`evalCallViaV2`). A `.return_`
 terminator in the outermost frame finishes the execution (`evalTerminatorV2`),
 while in a callee frame it pops the frame and resumes the caller
 (`evalReturnToCallerV2`). Every other statement and terminator steps the
@@ -5515,6 +5883,9 @@ noncomputable def evalStepV2 (p : Program) (s : State) :
             | .callNe eqCallee args dst target unwind =>
               evalCallV2 p body frame callers s.mem s.callerMem eqCallee args
                 dst target unwind
+            | .callVia via callee args dst target unwind =>
+              evalCallViaV2 p body frame callers s.mem s.callerMem via callee
+                args dst target unwind
             | .return_ =>
               match callers with
               | [] =>

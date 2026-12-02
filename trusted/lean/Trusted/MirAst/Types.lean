@@ -268,8 +268,10 @@ structure StructLayout where
 >     },
 > }"
 
-- `.single` is `Variants::Single { index: 0 }` of a one-variant enum: no
-  tag is stored.
+- `.single` is `Variants::Single { index }`: no tag is stored, and
+  `tagValidStart = tagValidEnd = index` names the one inhabited variant
+  (variant 0 of a one-variant enum, or the inhabited variant of an enum
+  such as `Result<Infallible, E>` whose other variants are uninhabited).
 - `.direct` is `Variants::Multiple` with `TagEncoding::Direct`.
 - `.niche untagged first last start` is `TagEncoding::Niche` with
   `untagged_variant = untagged`, `niche_variants = first..=last`, and
@@ -292,7 +294,8 @@ computes it for the enum (`LayoutData` with `Variants::Single` or
 - `tagOffset` is the byte offset of `Variants::Multiple::tag_field`,
   `tagWidth` and `tagSigned` the integer `tag.primitive().to_int_ty()`, and
   `tagValidStart`/`tagValidEnd` the tag scalar's `WrappingRange`
-  (`start..=end`, wrapping when `end < start`);
+  (`start..=end`, wrapping when `end < start`), or, for `.single`, both the
+  inhabited variant's index;
 - `encoding` is the tag encoding.
 
 Each variant's fields are packed into one `.struct_` payload whose size and

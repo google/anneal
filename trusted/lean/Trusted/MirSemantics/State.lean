@@ -804,7 +804,8 @@ noncomputable def terminatorMentionsLocalV2 (lid : LocalId) :
   | .switchInt discr _ => operandMentionsLocalV2 lid discr
   | .assert cond _ _ _ _ => operandMentionsLocalV2 lid cond
   | .call _ args dst _ _ | .coreCall _ args dst _ _
-  | .sysrootCall _ args dst _ _ | .callNe _ args dst _ _ =>
+  | .sysrootCall _ args dst _ _ | .callNe _ args dst _ _
+  | .callVia _ _ args dst _ _ =>
     operandListMentionsLocalV2 lid args || placeMentionsLocalV2 lid dst
   | .drop place _ _ => placeMentionsLocalV2 lid place
 
@@ -962,12 +963,12 @@ noncomputable def bodyMixesRefsAndRawPtrsV2 (body : Body) : Bool :=
   tyListHasRefV2 body.locals && bodyHasRawPtrLocalV2 body
 
 /-- Return `true` when the return place (`_0`) or any parameter local
-(`_1..=argumentCount`) of `body` is or contains a two-level `&&int` reference.
+(`_1..=argumentCount`) of `body` is or contains a two-level `&&T` reference.
 `BodyStaticAdmittedV2` and `bodyCallAdmittedV2` reject such signatures so
-`&&int` exists only as an intra-body temporary local for `<&T as PartialEq>`,
-keeping 1-level entry and return reference checks complete. -/
+`&&T` exists only as an intra-body local, keeping 1-level entry and return
+reference checks complete. -/
 noncomputable def bodyHasNestedRefSignatureV2 (body : Body) : Bool :=
-  tyListHasNestedSharedIntRefV2 (body.locals.take (body.argumentCount + 1))
+  tyListHasNestedRefV2 (body.locals.take (body.argumentCount + 1))
 
 end Trusted.MirSemantics
 

@@ -4177,8 +4177,8 @@ noncomputable def dropFault (r : StepResult State TerminalOut) :
   | _ => none
 
 /-- Guard `step_v2_drop_deref_non_handle`: `drop(*_1)` through a reference to
-anything other than a `Vec` or `Box` (here `&mut u8`) faults with
-`.unsupported`. -/
+a pointee without drop glue (here `&mut u8`), which drop elaboration never
+leaves a `Drop` on, faults with `.unsupported`. -/
 theorem refute_step_v2_drop_deref_non_handle :
     dropFault (evalStepV2 progDropTwiceV2
       (dropState 2 (.immediate (some (.ptr ⟨some 4, 0, .isize⟩)))
@@ -4625,38 +4625,11 @@ theorem refute_step_v2_core_call_dead_destination :
 
 /-- Guard `core_contracts_array_subslice_len_u64_bound`:
 `execArraySubsliceOutcome` rejects synthetic array lengths `>= 2^64` as
-`.unsupported` before entering `refValidInMem` (which would fault `.undefined`
-on a null pointer). -/
+`.unsupported` before entering `execSliceSubsliceOutcome` (which would fault
+`.undefined` on a null pointer). -/
 theorem refute_core_contracts_array_subslice_len_u64_bound :
     execArraySubsliceOutcome mutInit3Mem .shared .shared .unit (Nat.pow 2 64)
       ⟨none, 0, .isize⟩ 0 0 = .fault .unsupported :=
-  rfl
-
-/-- Guard `core_contracts_array_subslice_no_shared_upgrade`:
-`execArraySubsliceOutcome` rejects `&[T; N]` -> `&mut [T]` upgrades as
-`.undefined` before array-pointee admission checks. -/
-theorem refute_core_contracts_array_subslice_no_shared_upgrade :
-    execArraySubsliceOutcome mutInit3Mem .mut .shared
-      (.option (.int .i64 false)) 1 ⟨some 1, 0, .isize⟩ 0 1 =
-      .fault .undefined :=
-  rfl
-
-/-- Guard `core_contracts_array_subslice_ref_valid`: `execArraySubsliceOutcome`
-validates `&[T; N]` via `refValidInMem` before delegating to
-`execSliceSubsliceOutcome`, rejecting unmodeled `[Option<u64>; 1]` array
-pointees as `.unsupported` even when `&[Option<u64>]` slice validation would
-succeed. -/
-theorem refute_core_contracts_array_subslice_ref_valid :
-    let optNoneArrMem : MemoryState := {
-      allocations := [{
-        allocId := 1, alignLog2 := 3, mutability := .shared,
-        bytes := List.replicate 16 (AllocByte.init 0 none),
-        live := true
-      }], nextAllocId := 2
-    }
-    execArraySubsliceOutcome optNoneArrMem .shared .shared
-      (.option (.int .i64 false)) 1 ⟨some 1, 0, .isize⟩ 0 1 =
-      .fault .unsupported :=
   rfl
 
 /-- Guard `core_contracts_subslice_oob_panics`: `&s[1..4]` on a 3-element
@@ -4776,6 +4749,71 @@ theorem refute_alloc_extend_from_slice_data_only :
         ⟨none, 8, .isize⟩ ⟨none, 8, .isize⟩ 0 with
      | .fault .unsupported => True
      | _ => False) :=
+  trivial
+
+/-- Allocation 1 holds a live `bool`; allocation 2 a `&bool` pointing at it
+and allocation 3 a `&bool` pointing at the missing allocation 9. -/
+private noncomputable def nestedBoolMem : MemoryState := {
+  allocations := [
+    { allocId := 1, alignLog2 := 0, mutability := .shared,
+      bytes := [.init 1 none], live := true },
+    { allocId := 2, alignLog2 := 3, mutability := .mut,
+      bytes := List.replicate 8 (.init 0 (some 1)), live := true },
+    { allocId := 3, alignLog2 := 3, mutability := .mut,
+      bytes := List.replicate 8 (.init 0 (some 9)), live := true }]
+  nextAllocId := 4
+}
+
+/-- Guard `bytes_v2_ref_valid_nested_inner`: a `&&bool` is valid only if the
+`&bool` it points at is, so one whose inner reference dangles is invalid. -/
+theorem refute_bytes_v2_ref_valid_nested_inner :
+    refValidInMem nestedBoolMem .shared (.ref .shared .bool)
+        (.ptr ⟨some 3, 0, .isize⟩) = .error .undefined ∧
+    refValidInMem nestedBoolMem .shared (.ref .shared .bool)
+        (.ptr ⟨some 2, 0, .isize⟩) = .ok () :=
+  ⟨rfl, rfl⟩
+
+/-- Guard `bytes_v2_ref_valid_nested_shared_only`: a two-level reference is
+only ever shared, so `&mut &bool` validity is `.unsupported` even over valid
+memory. -/
+theorem refute_bytes_v2_ref_valid_nested_shared_only :
+    (match refValidInMem nestedBoolMem .mut (.ref .shared .bool)
+        (.ptr ⟨some 2, 0, .isize⟩) with
+     | .error .unsupported => True
+     | _ => False) :=
+  trivial
+
+/-- Guard `step_v2_deref_copy_mut_ref_unsupported`: copying a `&mut T` out
+from behind a shared reference would duplicate a unique reference, so the
+read is `.unsupported`. -/
+theorem refute_step_v2_deref_copy_mut_ref_unsupported :
+    (match readPlaceV2 [.unit, .ref .shared (.ref .mut .bool)]
+        [.immediate none, .immediate (some (.ptr ⟨some 2, 0, .isize⟩))]
+        nestedBoolMem false ⟨1, [.deref]⟩ with
+     | .error .unsupported => True
+     | _ => False) :=
+  trivial
+
+/-- Anti-overreach canary: reading `*x` of a `&&bool` local copies out the
+valid inner `&bool`. -/
+theorem positive_step_v2_deref_copy_shared_ref :
+    (match readPlaceV2 [.unit, .ref .shared (.ref .shared .bool)]
+        [.immediate none, .immediate (some (.ptr ⟨some 2, 0, .isize⟩))]
+        nestedBoolMem false ⟨1, [.deref]⟩ with
+     | .ok (ty, some (.ptr p), _, _) =>
+       MirTy.beq ty (.ref .shared .bool) &&
+         (match p.allocId with | some 1 => true | _ => false)
+     | _ => false) = true :=
+  rfl
+
+/-- Canary: no place dereferences twice, so `&**x` of a `&&bool` local is not
+an address Profile v2 computes. -/
+theorem canary_step_v2_place_addr_double_deref :
+    (match placeAddrV2 [.unit, .ref .shared (.ref .shared .bool)]
+        [.immediate none, .immediate (some (.ptr ⟨some 2, 0, .isize⟩))]
+        nestedBoolMem true 1 [.deref, .deref] with
+     | .error _ => True
+     | .ok _ => False) :=
   trivial
 
 /-- `&Box<Box<bool>>` at allocation 1: the outer box's buffer (allocation 2)
@@ -6122,5 +6160,737 @@ theorem refute_step_v2_assign_adt_enum_self_overlap_unsupported :
         (.aggregateAdtEnum seArrEnumTy 0
           [.copy ⟨1, [.downcast 0, .field 0 seArr2Ty]⟩]) = .ok () :=
   ⟨rfl, rfl⟩
+
+/-- A `u8` value. -/
+noncomputable def tryU8 (n : Nat) : Val := .scalar ⟨.i8, false, BitVec.ofNat 128 n⟩
+
+/-- `Result<u8, err>`, `[Ok(u8), Err(err)]`. The contracts below read only
+the variant shapes, not the layout. -/
+noncomputable def tryResTy (ok err : MirTy) : MirTy :=
+  .adtEnum ⟨70, 2, 0, .isize, true, [0, 1], 0, .i8, false, 0, 1, .direct⟩
+    [.struct_ ⟨71, 2, 0, [1]⟩ [ok], .struct_ ⟨72, 2, 0, [1]⟩ [err]]
+
+/-- `?`'s residual `Result<Infallible, err>`, `Variants::Single { index: 1 }`.
+-/
+noncomputable def tryResidualTy (err : MirTy) : MirTy :=
+  .adtEnum ⟨73, 1, 0, .isize, true, [0, 1], 0, .i8, false, 1, 1, .single⟩
+    [.struct_ ⟨74, 0, 0, [0]⟩ [.never], .struct_ ⟨75, 1, 0, [0]⟩ [err]]
+
+/-- `ControlFlow<b, cont>`, `[Continue(cont), Break(b)]`. -/
+noncomputable def tryCfTy (cont b : MirTy) : MirTy :=
+  .adtEnum ⟨76, 2, 0, .isize, true, [0, 1], 0, .i8, false, 0, 1, .direct⟩
+    [.struct_ ⟨77, 2, 0, [1]⟩ [cont], .struct_ ⟨78, 2, 0, [1]⟩ [b]]
+
+/-- `Option<inner>` as a payload enum, `[None, Some(inner)]`. -/
+noncomputable def tryOptTy (inner : MirTy) : MirTy :=
+  .adtEnum ⟨79, 2, 0, .isize, true, [0, 1], 0, .i8, false, 0, 1, .direct⟩
+    [.struct_ ⟨80, 2, 0, []⟩ [], .struct_ ⟨81, 2, 0, [1]⟩ [inner]]
+
+/-- `?`'s residual `Option<Infallible>`, `Variants::Single { index: 0 }`. -/
+noncomputable def tryOptResidualTy : MirTy :=
+  .adtEnum ⟨82, 0, 0, .isize, true, [0, 1], 0, .i8, false, 0, 0, .single⟩
+    [.struct_ ⟨83, 0, 0, []⟩ [], .struct_ ⟨84, 0, 0, [0]⟩ [.never]]
+
+/-- `u8`, `u16`, and the `ControlFlow` that `Result<u8, u8>::branch` returns.
+-/
+noncomputable def tryU8Ty : MirTy := .int .i8 false
+noncomputable def tryU16Ty : MirTy := .int .i16 false
+noncomputable def tryResCfTy : MirTy :=
+  tryCfTy tryU8Ty (tryResidualTy tryU8Ty)
+
+/-- Guards `core_try_branch_result_*`, `core_adt_result_shape_{ok,err}`, and
+`core_adt_control_flow_{continue,break}`: `Result<u8, u8>::branch` maps
+`Ok(4)` to `Continue(4)` and `Err(5)` to `Break(Err(5))`, while another
+source `Result` or a destination other than
+`ControlFlow<Result<Infallible, u8>, u8>` is unsupported. -/
+theorem refute_core_try_branch_result :
+    execCoreContractOp MemoryState.empty (.tryBranchResult tryU8Ty tryU8Ty)
+        [(tryResTy tryU8Ty tryU8Ty, .adtVal 0 (.tuple [tryU8 4]))]
+        tryResCfTy =
+      .ok (.adtVal 0 (.tuple [tryU8 4]), MemoryState.empty) ∧
+    execCoreContractOp MemoryState.empty (.tryBranchResult tryU8Ty tryU8Ty)
+        [(tryResTy tryU8Ty tryU8Ty, .adtVal 1 (.tuple [tryU8 5]))]
+        tryResCfTy =
+      .ok (.adtVal 1 (.tuple [.adtVal 1 (.tuple [tryU8 5])]),
+        MemoryState.empty) ∧
+    execCoreContractOp MemoryState.empty (.tryBranchResult tryU8Ty tryU8Ty)
+        [(tryResTy tryU16Ty tryU8Ty, .adtVal 1 (.tuple [tryU8 5]))]
+        tryResCfTy = .error .unsupported ∧
+    execCoreContractOp MemoryState.empty (.tryBranchResult tryU8Ty tryU8Ty)
+        [(tryResTy tryU8Ty tryU16Ty, .adtVal 1 (.tuple [tryU8 5]))]
+        tryResCfTy = .error .unsupported ∧
+    execCoreContractOp MemoryState.empty (.tryBranchResult tryU8Ty tryU8Ty)
+        [(tryResTy tryU8Ty tryU8Ty, .adtVal 1 (.tuple [tryU8 5]))]
+        (tryCfTy tryU8Ty (tryResidualTy tryU16Ty)) = .error .unsupported ∧
+    execCoreContractOp MemoryState.empty (.tryBranchResult tryU8Ty tryU8Ty)
+        [(tryResTy tryU8Ty tryU8Ty, .adtVal 1 (.tuple [tryU8 5]))]
+        (tryCfTy tryU8Ty (tryResTy tryU8Ty tryU8Ty)) = .error .unsupported ∧
+    execCoreContractOp MemoryState.empty (.tryBranchResult tryU8Ty tryU8Ty)
+        [(tryResTy tryU8Ty tryU8Ty, .adtVal 1 (.tuple [tryU8 5]))]
+        (tryCfTy tryU16Ty (tryResidualTy tryU8Ty)) = .error .unsupported :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+/-- Guards `core_try_branch_option_*` and `core_adt_option_residual`:
+`Option<u8>::branch`, on an `Option` or a payload-enum `Option`, maps
+`Some(4)` to `Continue(4)` and `None` to `Break(None)`, while another source
+`Option` or a destination other than `ControlFlow<Option<Infallible>, u8>` is
+unsupported. -/
+theorem refute_core_try_branch_option :
+    execCoreContractOp MemoryState.empty (.tryBranchOption tryU8Ty)
+        [(.option tryU8Ty, .optionVal (some (tryU8 4)))]
+        (tryCfTy tryU8Ty tryOptResidualTy) =
+      .ok (.adtVal 0 (.tuple [tryU8 4]), MemoryState.empty) ∧
+    execCoreContractOp MemoryState.empty (.tryBranchOption tryU8Ty)
+        [(.option tryU8Ty, .optionVal none)]
+        (tryCfTy tryU8Ty tryOptResidualTy) =
+      .ok (.adtVal 1 (.tuple [.adtVal 0 (.tuple [])]), MemoryState.empty) ∧
+    execCoreContractOp MemoryState.empty (.tryBranchOption tryU8Ty)
+        [(.option tryU16Ty, .optionVal none)]
+        (tryCfTy tryU8Ty tryOptResidualTy) = .error .unsupported ∧
+    execCoreContractOp MemoryState.empty (.tryBranchOption tryU8Ty)
+        [(.option tryU8Ty, .optionVal none)]
+        (tryCfTy tryU8Ty (tryResidualTy tryU8Ty)) = .error .unsupported ∧
+    execCoreContractOp MemoryState.empty (.tryBranchOption tryU8Ty)
+        [(.option tryU8Ty, .optionVal none)]
+        (tryCfTy tryU8Ty (tryOptTy tryU8Ty)) = .error .unsupported ∧
+    execCoreContractOp MemoryState.empty (.tryBranchOption tryU8Ty)
+        [(tryOptTy tryU8Ty, .adtVal 1 (.tuple [tryU8 4]))]
+        (tryCfTy tryU8Ty tryOptResidualTy) =
+      .ok (.adtVal 0 (.tuple [tryU8 4]), MemoryState.empty) ∧
+    execCoreContractOp MemoryState.empty (.tryBranchOption tryU8Ty)
+        [(tryOptTy tryU8Ty, .adtVal 0 (.tuple []))]
+        (tryCfTy tryU8Ty tryOptResidualTy) =
+      .ok (.adtVal 1 (.tuple [.adtVal 0 (.tuple [])]), MemoryState.empty) ∧
+    execCoreContractOp MemoryState.empty (.tryBranchOption tryU8Ty)
+        [(tryOptTy tryU16Ty, .adtVal 0 (.tuple []))]
+        (tryCfTy tryU8Ty tryOptResidualTy) = .error .unsupported ∧
+    execCoreContractOp MemoryState.empty (.tryBranchOption tryU8Ty)
+        [(tryOptTy tryU8Ty, .adtVal 0 (.tuple []))]
+        (tryCfTy tryU16Ty tryOptResidualTy) = .error .unsupported :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+/-- Guards `core_from_residual_result_*`: `Result<u8, u8>::from_residual`
+maps the residual `Err(5)` to `Err(5)` only when the residual's and the
+destination's error types are both `u8`, so that `From` is the identity. -/
+theorem refute_core_from_residual_result :
+    execCoreContractOp MemoryState.empty
+        (.fromResidualResult tryU8Ty tryU8Ty)
+        [(tryResidualTy tryU8Ty, .adtVal 1 (.tuple [tryU8 5]))]
+        (tryResTy tryU8Ty tryU8Ty) =
+      .ok (.adtVal 1 (.tuple [tryU8 5]), MemoryState.empty) ∧
+    execCoreContractOp MemoryState.empty
+        (.fromResidualResult tryU8Ty tryU8Ty)
+        [(tryResidualTy tryU16Ty, .adtVal 1 (.tuple [tryU8 5]))]
+        (tryResTy tryU8Ty tryU8Ty) = .error .unsupported ∧
+    execCoreContractOp MemoryState.empty
+        (.fromResidualResult tryU8Ty tryU8Ty)
+        [(tryResidualTy tryU8Ty, .adtVal 1 (.tuple [tryU8 5]))]
+        (tryResTy tryU8Ty tryU16Ty) = .error .unsupported :=
+  ⟨rfl, rfl, rfl⟩
+
+/-- Guards `core_from_residual_option_*`: `Option<u8>::from_residual` maps
+the residual `None` to `None`, as an `Option` or a payload-enum `Option`,
+while another residual or destination is unsupported. -/
+theorem refute_core_from_residual_option :
+    execCoreContractOp MemoryState.empty (.fromResidualOption tryU8Ty)
+        [(tryOptResidualTy, .adtVal 0 (.tuple []))] (.option tryU8Ty) =
+      .ok (.optionVal none, MemoryState.empty) ∧
+    execCoreContractOp MemoryState.empty (.fromResidualOption tryU8Ty)
+        [(tryOptResidualTy, .adtVal 0 (.tuple []))] (tryOptTy tryU8Ty) =
+      .ok (.adtVal 0 (.tuple []), MemoryState.empty) ∧
+    execCoreContractOp MemoryState.empty (.fromResidualOption tryU8Ty)
+        [(tryOptTy tryU8Ty, .adtVal 0 (.tuple []))] (.option tryU8Ty) =
+      .error .unsupported ∧
+    execCoreContractOp MemoryState.empty (.fromResidualOption tryU8Ty)
+        [(tryOptResidualTy, .adtVal 0 (.tuple []))] (.option tryU16Ty) =
+      .error .unsupported ∧
+    execCoreContractOp MemoryState.empty (.fromResidualOption tryU8Ty)
+        [(tryOptResidualTy, .adtVal 0 (.tuple []))] (tryOptTy tryU16Ty) =
+      .error .unsupported :=
+  ⟨rfl, rfl, rfl, rfl, rfl⟩
+
+/-- Shared `&u8` type and dangling pointer for `?` call-boundary validity
+refutations. -/
+noncomputable def tryRefU8Ty : MirTy := .ref .shared tryU8Ty
+noncomputable def tryDanglingPtr : Val := .ptr ⟨some 9, 0, .isize⟩
+
+/-- A live 1-byte heap allocation for aliasing `Box<u8>` pair refutations. -/
+noncomputable def tryBoxPairTy : MirTy := .tuple [.box tryU8Ty, .box tryU8Ty]
+noncomputable def tryAliasedBoxPair : Val :=
+  .tuple [.boxPtr ⟨some 1, 0, .isize⟩ none, .boxPtr ⟨some 1, 0, .isize⟩ none]
+noncomputable def tryOneByteMem : MemoryState :=
+  { nextAllocId := 2
+    allocations := [{ allocId := 1, alignLog2 := 0, mutability := .mut,
+                      bytes := [.init 7 none], live := true }] }
+
+/-- Guards `core_try_payload_refs_valid`, `core_try_payload_spans_disjoint`,
+`core_try_branch_result_{ok,err}_valid`, `core_try_branch_option{,_adt}_valid`,
+and `core_from_residual_result_valid`: by-value payloads crossing a `?`
+`Try::branch` or `FromResidual::from_residual` call boundary reject dangling
+references and aliasing owned handles with `.error .undefined`. -/
+theorem refute_core_try_payload_valid :
+    execCoreContractOp MemoryState.empty (.tryBranchResult tryRefU8Ty tryU8Ty)
+        [(tryResTy tryRefU8Ty tryU8Ty, .adtVal 0 (.tuple [tryDanglingPtr]))]
+        (tryCfTy tryRefU8Ty (tryResidualTy tryU8Ty)) = .error .undefined ∧
+    execCoreContractOp MemoryState.empty (.tryBranchResult tryU8Ty tryRefU8Ty)
+        [(tryResTy tryU8Ty tryRefU8Ty, .adtVal 1 (.tuple [tryDanglingPtr]))]
+        (tryCfTy tryU8Ty (tryResidualTy tryRefU8Ty)) = .error .undefined ∧
+    execCoreContractOp MemoryState.empty (.tryBranchOption tryRefU8Ty)
+        [(.option tryRefU8Ty, .optionVal (some tryDanglingPtr))]
+        (tryCfTy tryRefU8Ty tryOptResidualTy) = .error .undefined ∧
+    execCoreContractOp MemoryState.empty (.tryBranchOption tryRefU8Ty)
+        [(tryOptTy tryRefU8Ty, .adtVal 1 (.tuple [tryDanglingPtr]))]
+        (tryCfTy tryRefU8Ty tryOptResidualTy) = .error .undefined ∧
+    execCoreContractOp MemoryState.empty (.fromResidualResult tryU8Ty tryRefU8Ty)
+        [(tryResidualTy tryRefU8Ty, .adtVal 1 (.tuple [tryDanglingPtr]))]
+        (tryResTy tryU8Ty tryRefU8Ty) = .error .undefined ∧
+    execCoreContractOp tryOneByteMem (.tryBranchResult tryBoxPairTy tryU8Ty)
+        [(tryResTy tryBoxPairTy tryU8Ty, .adtVal 0 (.tuple [tryAliasedBoxPair]))]
+        (tryCfTy tryBoxPairTy (tryResidualTy tryU8Ty)) = .error .undefined :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+
+/-- `struct S { v: Vec<u8>, n: u32 }` with `v` at offset 0 and `n` at 24. -/
+noncomputable def pdStructTy : MirTy :=
+  .struct_ ⟨90, 32, 3, [0, 24]⟩ [.vec dropU8, .int .i32 false]
+
+/-- Profile v2 program dropping `(*_1).0` with `_1 : &mut S` twice (body 0),
+`*_1` with `_1 : &mut Option<Vec<u8>>` (body 1), `_1.1` of a local
+`(Vec<u8>, Vec<u8>)` twice (body 2), `(*_1).1 : u32` (body 3), `_1.0` of a
+local `(u8, Vec<u8>)` (body 4), and `(*_1)[0]` with `_1 : &mut [Vec<u8>; 1]`
+(body 5). -/
+noncomputable def progDropProjV2 : Program := {
+  scope := .unit
+  pointerWidthBits := 64
+  mirProfileVersion := 2
+  bodies := [{
+    argumentCount := 1
+    locals := [.unit, .ref .mut pdStructTy]
+    basicBlocks := [
+      { statements := []
+        terminator := .drop ⟨1, [.deref, .field 0 (.vec dropU8)]⟩ 1
+          .unreachable },
+      { statements := []
+        terminator := .drop ⟨1, [.deref, .field 0 (.vec dropU8)]⟩ 2
+          .unreachable },
+      { statements := [], terminator := .return_ }]
+    identity := "guard_mutation::drop_deref_field_twice"
+  }, {
+    argumentCount := 1
+    locals := [.unit, .ref .mut (.option (.vec dropU8))]
+    basicBlocks := [
+      { statements := [], terminator := .drop ⟨1, [.deref]⟩ 1 .unreachable },
+      { statements := [], terminator := .return_ }]
+    identity := "guard_mutation::drop_deref_option_vec"
+  }, {
+    argumentCount := 1
+    locals := [.unit, .tuple [.vec dropU8, .vec dropU8]]
+    basicBlocks := [
+      { statements := []
+        terminator := .drop ⟨1, [.field 1 (.vec dropU8)]⟩ 1 .unreachable },
+      { statements := []
+        terminator := .drop ⟨1, [.field 1 (.vec dropU8)]⟩ 2 .unreachable },
+      { statements := [], terminator := .return_ }]
+    identity := "guard_mutation::drop_tuple_field_twice"
+  }, {
+    argumentCount := 1
+    locals := [.unit, .ref .mut pdStructTy]
+    basicBlocks := [
+      { statements := []
+        terminator := .drop ⟨1, [.deref, .field 1 (.int .i32 false)]⟩ 1
+          .unreachable },
+      { statements := [], terminator := .return_ }]
+    identity := "guard_mutation::drop_deref_field_no_glue"
+  }, {
+    argumentCount := 1
+    locals := [.unit, .tuple [dropU8, .vec dropU8]]
+    basicBlocks := [
+      { statements := [], terminator := .drop ⟨1, [.field 0 dropU8]⟩ 1
+          .unreachable },
+      { statements := [], terminator := .return_ }]
+    identity := "guard_mutation::drop_tuple_field_no_glue"
+  }, {
+    argumentCount := 1
+    locals := [.unit, .ref .mut (.array (.vec dropU8) 1)]
+    basicBlocks := [
+      { statements := []
+        terminator := .drop ⟨1, [.deref, .constantIndex 0 1 false]⟩ 1
+          .unreachable },
+      { statements := [], terminator := .return_ }]
+    identity := "guard_mutation::drop_deref_constant_index"
+  }]
+}
+
+/-- `dropMem` plus allocation `5` (of `size` bytes) holding `S` with
+`v = dropVec1` (allocation `1`) and `n = 9`, or `Some(dropVec1)` when
+`opt`. -/
+noncomputable def pdMem (size : Nat) (opt : Bool) : MemoryState :=
+  let bytes : List AllocByte :=
+    if opt then
+      match encodeValV2 profileV2TargetEndian (.option (.vec dropU8))
+          (.optionVal (some dropVec1)) with
+      | .ok bs => bs
+      | .error _ => []
+    else
+      match encodeValV2 profileV2TargetEndian pdStructTy
+          (.tuple [dropVec1, .scalar ⟨.i32, false, BitVec.ofNat 128 9⟩]) with
+      | .ok bs => bs
+      | .error _ => []
+  { nextAllocId := 6,
+    allocations := dropMem.allocations ++
+      [{ allocId := 5, alignLog2 := 3, mutability := .mut,
+         bytes := bytes.take size }] }
+
+/-- State at block 0 of `progDropProjV2` body `defId` with `_1` in `slot`. -/
+noncomputable def pdState (defId : DefId) (slot : LocalSlot)
+    (mem : MemoryState) : State :=
+  dropState defId slot mem
+
+/-- `_1 = &mut *alloc5`. -/
+noncomputable def pdPtr : LocalSlot := .immediate (some (.ptr ⟨some 5, 0, .isize⟩))
+
+/-- Fault kind, or liveness of allocation `a`, after `n + 1` steps. -/
+noncomputable def pdLive (a : AllocId) (s : State) (n : Nat) :
+    Except FaultKind (Option Bool) :=
+  let rec go (s : State) : Nat → StepResult State TerminalOut
+    | 0 => evalStepV2 progDropProjV2 s
+    | k + 1 =>
+      match evalStepV2 progDropProjV2 s with
+      | .step s' => go s' k
+      | r => r
+  match go s n with
+  | .step s' => .ok ((findAllocation a s'.mem.allocations).map (·.live))
+  | .done _ => .ok none
+  | .fault k => .error k
+
+/-- Guard `step_v2_drop_deref_field_runs_glue`: `drop((*_1).0)` with
+`_1 : &mut S` runs the drop glue of the `Vec` field, freeing allocation
+`1`. -/
+theorem refute_step_v2_drop_deref_field_runs_glue :
+    pdLive 1 (pdState 0 pdPtr (pdMem 32 false)) 0 = .ok (some false) := rfl
+
+/-- Guard `step_v2_drop_deref_field_deinit`: `drop((*_1).0)` deinitializes the
+field, so dropping it again faults with `.unsupported` (an uninitialized
+value) rather than freeing allocation `1` a second time. -/
+theorem refute_step_v2_drop_deref_field_deinit :
+    pdLive 1 (pdState 0 pdPtr (pdMem 32 false)) 1 = .error .unsupported :=
+  rfl
+
+/-- Guard `step_v2_drop_deref_field_bounds`: the whole pointee must be in
+bounds, even when the dropped field is: with allocation `5` cut to the `Vec`
+field's 24 bytes, `drop((*_1).0)` faults with `.undefined`. -/
+theorem refute_step_v2_drop_deref_field_bounds :
+    pdLive 1 (pdState 0 pdPtr (pdMem 24 false)) 0 = .error .undefined := rfl
+
+/-- Guard `step_v2_drop_deref_generic_pointee`: `drop(*_1)` with
+`_1 : &mut Option<Vec<u8>>` runs the drop glue of the `Some` payload. -/
+theorem refute_step_v2_drop_deref_generic_pointee :
+    pdLive 1 (pdState 1 pdPtr (pdMem 24 true)) 0 = .ok (some false) := rfl
+
+/-- Guard `step_v2_drop_tuple_field_runs_glue`: `drop(_1.1)` of a local
+`(Vec<u8>, Vec<u8>)` runs the drop glue of field 1, freeing allocation `2`
+and leaving allocation `1` (field 0) live. -/
+theorem refute_step_v2_drop_tuple_field_runs_glue :
+    pdLive 2 (pdState 2 (.immediate (some (.tuple [dropVec1, dropVec2])))
+      dropMem) 0 = .ok (some false) ∧
+    pdLive 1 (pdState 2 (.immediate (some (.tuple [dropVec1, dropVec2])))
+      dropMem) 0 = .ok (some true) :=
+  ⟨rfl, rfl⟩
+
+/-- The slot of `_1` after one step of `progDropProjV2` body `defId`. -/
+noncomputable def pdSlot1 (s : State) : Option LocalSlot :=
+  match evalStepV2 progDropProjV2 s with
+  | .step s' =>
+    match s'.frames with
+    | f :: _ => Trusted.MirSemantics.getElem? f.locals 1
+    | [] => none
+  | _ => none
+
+/-- Guard `step_v2_drop_tuple_field_moves`: `drop(_1.1)` moves field 1 out of
+the tuple, as `move _1.1` does, leaving field 0 in a partial tuple, and a
+second `drop(_1.1)` faults with `.undefined`. -/
+theorem refute_step_v2_drop_tuple_field_moves :
+    pdSlot1 (pdState 2 (.immediate (some (.tuple [dropVec1, dropVec2])))
+      dropMem) = some (.partialTuple [some dropVec1, none]) ∧
+    pdLive 2 (pdState 2 (.immediate (some (.tuple [dropVec1, dropVec2])))
+      dropMem) 1 = .error .undefined :=
+  ⟨rfl, rfl⟩
+
+/-- Guard `step_v2_drop_tuple_field_no_glue`: `drop(_1.0)` of a `u8` field,
+which has no drop glue and which drop elaboration never leaves a `Drop` on,
+faults with `.unsupported`. -/
+theorem refute_step_v2_drop_tuple_field_no_glue :
+    pdLive 1 (pdState 4 (.immediate (some (.tuple
+      [.scalar ⟨.i8, false, 0⟩, dropVec1]))) dropMem) 0 = .error .unsupported :=
+  rfl
+
+/-- Guard `step_v2_drop_deref_fields_only`: `drop((*_1)[0])` with
+`_1 : &mut [Vec<u8>; 1]` faults with `.unsupported`, although the array has a
+layout and its element is a `Vec` with drop glue: only field projections may
+follow the dereference. -/
+theorem refute_step_v2_drop_deref_fields_only :
+    pdLive 1 (pdState 5 pdPtr (pdMem 24 false)) 0 = .error .unsupported := rfl
+
+/-- Canary: `drop((*_1).1)` of a `u32` field faults with `.unsupported`, and
+`drop((*_1).0)` through a dead reference local faults with `.undefined`. -/
+theorem canary_step_v2_drop_deref_field_refusals :
+    pdLive 1 (pdState 3 pdPtr (pdMem 32 false)) 0 = .error .unsupported ∧
+    pdLive 1 (pdState 0 .dead (pdMem 32 false)) 0 = .error .undefined :=
+  ⟨rfl, rfl⟩
+
+/-- Profile v2 program comparing two `&&bool` locals through `core`'s
+`<&A as PartialEq<&B>>` forwarding impl (`TerminatorKind.callVia`). Block 0
+calls `ne` on `bool_eq` (body 1, returning `true`), block 1 calls `eq` on a
+callee returning `u8` (body 2), and block 2 calls `eq` on a callee taking a
+single `&bool` (body 3). -/
+noncomputable def progCallViaRefEqV2 : Program := {
+  scope := .unit
+  pointerWidthBits := 64
+  mirProfileVersion := 2
+  bodies := [{
+    argumentCount := 0
+    locals := [.bool, .ref .shared (.ref .shared .bool),
+      .ref .shared (.ref .shared .bool)]
+    basicBlocks := [
+      { statements := []
+        terminator := .callVia (.refPartialEq true) 1
+          [.copy ⟨1, []⟩, .copy ⟨2, []⟩] ⟨0, []⟩ (some 3) .continue_ },
+      { statements := []
+        terminator := .callVia (.refPartialEq false) 2
+          [.copy ⟨1, []⟩, .copy ⟨2, []⟩] ⟨0, []⟩ (some 3) .continue_ },
+      { statements := []
+        terminator := .callVia (.refPartialEq false) 3
+          [.copy ⟨1, []⟩, .copy ⟨2, []⟩] ⟨0, []⟩ (some 3) .continue_ },
+      { statements := []
+        terminator := .return_ }]
+    identity := "guard_mutation::call_via_ref_eq_main"
+  }, {
+    argumentCount := 2
+    locals := [.bool, .ref .shared .bool, .ref .shared .bool]
+    basicBlocks := [{
+      statements := [
+        .assign ⟨0, []⟩ (.use (.constant ⟨.bool, .scalar 1⟩))
+      ]
+      terminator := .return_
+    }]
+    identity := "guard_mutation::call_via_ref_eq_bool_eq"
+  }, {
+    argumentCount := 2
+    locals := [.int .i8 false, .ref .shared .bool, .ref .shared .bool]
+    basicBlocks := [{ statements := [], terminator := .return_ }]
+    identity := "guard_mutation::call_via_ref_eq_u8_eq"
+  }, {
+    argumentCount := 1
+    locals := [.bool, .ref .shared .bool]
+    basicBlocks := [{ statements := [], terminator := .return_ }]
+    identity := "guard_mutation::call_via_ref_eq_unary_eq"
+  }]
+}
+
+/-- The `progCallViaRefEqV2` caller at block `blk` with `_1 = a` and
+`_2 = b`, over `nestedBoolMem`. -/
+noncomputable def callViaRefEqS0 (blk : Nat) (a b : AllocId) : State := {
+  frames := [{
+    defId := 0
+    blockIdx := blk
+    stmtIdx := 0
+    locals := [.immediate none,
+      .immediate (some (.ptr ⟨some a, 0, .isize⟩)),
+      .immediate (some (.ptr ⟨some b, 0, .isize⟩))]
+  }]
+  mem := nestedBoolMem
+}
+
+/-- Guard `step_v2_call_via_ref_eq_negates`: `<&bool as PartialEq>::ne`
+forwarding to a `bool_eq` that returns `true` writes `false` to the caller's
+destination when the callee returns. -/
+theorem refute_step_v2_call_via_ref_eq_negates :
+    (match evalStepV2 progCallViaRefEqV2 (callViaRefEqS0 0 2 2) with
+     | .step s₁ =>
+       match evalStepV2 progCallViaRefEqV2 s₁ with
+       | .step s₂ =>
+         match evalStepV2 progCallViaRefEqV2 s₂ with
+         | .step s₃ =>
+           match s₃.frames with
+           | [{ locals := .immediate (some (.bool false)) :: _, .. }] =>
+             True
+           | _ => False
+         | _ => False
+       | _ => False
+     | _ => False) :=
+  trivial
+
+/-- Guard `step_v2_call_via_ref_eq_bool_sig`: forwarding
+`<&A as PartialEq>::eq` to a callee whose return type is not `bool` faults
+with `.unsupported` before the callee frame is pushed. -/
+theorem refute_step_v2_call_via_ref_eq_bool_sig :
+    (match evalStepV2 progCallViaRefEqV2 (callViaRefEqS0 1 2 2) with
+     | .fault .unsupported => True
+     | _ => False) :=
+  trivial
+
+/-- Guard `step_v2_call_via_outer_ref_validity`: entering the forwarding
+`eq` validates each whole `&&bool` argument, so an argument whose outer
+reference is valid but whose inner `&bool` dangles (allocation 3 points at
+the missing allocation 9) faults with `.undefined` before `*a` and `*b` are
+passed on, even to a callee whose signature (one `&bool`) would not accept
+them. -/
+theorem refute_step_v2_call_via_outer_ref_validity :
+    (match evalStepV2 progCallViaRefEqV2 (callViaRefEqS0 2 3 2) with
+     | .fault .undefined => True
+     | _ => False) :=
+  trivial
+
+/-- Guard `step_v2_call_via_deref_inner_arg`: the callee receives `*a` (the
+`&bool` stored in allocation 2, pointing at allocation 1), not the outer
+`&&bool` `a` itself. -/
+theorem refute_step_v2_call_via_deref_inner_arg :
+    (match evalStepV2 progCallViaRefEqV2 (callViaRefEqS0 0 2 2) with
+     | .step s₁ =>
+       match s₁.frames with
+       | { locals := [_, .immediate (some (.ptr ⟨some 1, _, _⟩)),
+             .immediate (some (.ptr ⟨some 1, _, _⟩))], .. } :: _ => True
+       | _ => False
+     | _ => False) :=
+  trivial
+
+/-- Profile v2 program cloning boxes through `<Box<T> as Clone>::clone`
+(`TerminatorKind.callVia`), with `_2 : &Box<u8>`, `_4 : &Box<()>`, and
+`_5 : &Box<i8>`:
+- block 0 clones `*_2` into `_1` with `<u8 as Clone>::clone` (body 1,
+  returning `*self`);
+- block 1 clones `*_2` into `_1` with a callee returning `i16` (body 3);
+- block 2 clones `*_5` into `_1` as a `Box<u8>` with body 1;
+- block 3 clones `*_4` into `_3` with `<() as Clone>::clone` (body 2). -/
+noncomputable def progCallViaBoxCloneV2 : Program := {
+  scope := .unit
+  pointerWidthBits := 64
+  mirProfileVersion := 2
+  bodies := [{
+    argumentCount := 0
+    locals := [.unit, .box (.int .i8 false),
+      .ref .shared (.box (.int .i8 false)), .box .unit,
+      .ref .shared (.box .unit), .ref .shared (.box (.int .i8 true))]
+    basicBlocks := [
+      { statements := []
+        terminator := .callVia (.boxClone (.int .i8 false)) 1
+          [.copy ⟨2, []⟩] ⟨1, []⟩ (some 4) .continue_ },
+      { statements := []
+        terminator := .callVia (.boxClone (.int .i8 false)) 3
+          [.copy ⟨2, []⟩] ⟨1, []⟩ (some 4) .continue_ },
+      { statements := []
+        terminator := .callVia (.boxClone (.int .i8 false)) 1
+          [.copy ⟨5, []⟩] ⟨1, []⟩ (some 4) .continue_ },
+      { statements := []
+        terminator := .callVia (.boxClone .unit) 2
+          [.copy ⟨4, []⟩] ⟨3, []⟩ (some 4) .continue_ },
+      { statements := []
+        terminator := .return_ }]
+    identity := "guard_mutation::call_via_box_clone_main"
+  }, {
+    argumentCount := 1
+    locals := [.int .i8 false, .ref .shared (.int .i8 false)]
+    basicBlocks := [{
+      statements := [
+        .assign ⟨0, []⟩ (.use (.copy ⟨1, [.deref]⟩))
+      ]
+      terminator := .return_
+    }]
+    identity := "guard_mutation::call_via_box_clone_u8_clone"
+  }, {
+    argumentCount := 1
+    locals := [.unit, .ref .shared .unit]
+    basicBlocks := [{ statements := [], terminator := .return_ }]
+    identity := "guard_mutation::call_via_box_clone_unit_clone"
+  }, {
+    argumentCount := 1
+    locals := [.int .i16 false, .ref .shared (.int .i8 false)]
+    basicBlocks := [{ statements := [], terminator := .return_ }]
+    identity := "guard_mutation::call_via_box_clone_i16_clone"
+  }]
+}
+
+/-- Allocation 1 is the heap buffer of a `Box<u8>` holding `7`, and
+allocation 2 holds that box. -/
+noncomputable def boxCloneMem : MemoryState := {
+  allocations := [
+    { allocId := 1, alignLog2 := 0, mutability := .mut,
+      bytes := [.init 7 none], live := true },
+    { allocId := 2, alignLog2 := 3, mutability := .shared,
+      bytes := List.replicate 8 (.init 0 (some 1)), live := true }]
+  nextAllocId := 3
+}
+
+/-- The `progCallViaBoxCloneV2` caller at block `blk`, with `_2`, `_4`, and
+`_5` pointing at the box in allocation 2. -/
+noncomputable def callViaBoxCloneS0 (blk : Nat) : State := {
+  frames := [{
+    defId := 0
+    blockIdx := blk
+    stmtIdx := 0
+    locals := [.immediate none, .immediate none,
+      .immediate (some (.ptr ⟨some 2, 0, .isize⟩)), .immediate none,
+      .immediate (some (.ptr ⟨some 2, 0, .isize⟩)),
+      .immediate (some (.ptr ⟨some 2, 0, .isize⟩))]
+  }]
+  mem := boxCloneMem
+}
+
+/-- Guard `step_v2_call_via_box_clone_writes_dst`: the call allocates the
+clone's buffer (allocation 3) and holds the new box in `dst` while the callee
+runs, which is where the return finds it. -/
+theorem refute_step_v2_call_via_box_clone_writes_dst :
+    (match evalStepV2 progCallViaBoxCloneV2 (callViaBoxCloneS0 0) with
+     | .step s₁ =>
+       match s₁.frames with
+       | [_, { locals := [_, .immediate (some (.boxPtr ⟨some 3, _, _⟩ none)),
+             _, _, _, _], .. }] => True
+       | _ => False
+     | _ => False) :=
+  trivial
+
+/-- Guard `step_v2_box_clone_store_writes_result`: when `<u8 as Clone>::clone`
+returns, its result `7` is written into the clone's buffer, and the caller
+continues at block 4. -/
+theorem refute_step_v2_box_clone_store_writes_result :
+    (match evalStepV2 progCallViaBoxCloneV2 (callViaBoxCloneS0 0) with
+     | .step s₁ =>
+       match evalStepV2 progCallViaBoxCloneV2 s₁ with
+       | .step s₂ =>
+         match evalStepV2 progCallViaBoxCloneV2 s₂ with
+         | .step s₃ =>
+           (s₃.frames.map (·.blockIdx),
+             (findAllocation 3 s₃.mem.allocations).map (·.bytes)) =
+             ([4], some [.init 7 none])
+         | _ => False
+       | _ => False
+     | _ => False) :=
+  rfl
+
+/-- Guard `step_v2_call_via_box_clone_ret_sig`: cloning a `Box<u8>` with a
+callee that returns `i16` rather than `u8` is `.unsupported` before the
+callee frame is pushed. -/
+theorem refute_step_v2_call_via_box_clone_ret_sig :
+    (match evalStepV2 progCallViaBoxCloneV2 (callViaBoxCloneS0 1) with
+     | .fault .unsupported => True
+     | _ => False) :=
+  trivial
+
+/-- Guard `step_v2_call_via_box_clone_arg_pointee`: a `Box<u8>` clone whose
+argument is a valid `&Box<i8>` is `.unsupported` rather than reading the
+`i8` buffer as a `u8`. -/
+theorem refute_step_v2_call_via_box_clone_arg_pointee :
+    (match evalStepV2 progCallViaBoxCloneV2 (callViaBoxCloneS0 2) with
+     | .fault .unsupported => True
+     | _ => False) :=
+  trivial
+
+/-- Guard `step_v2_call_via_box_clone_zst_dangling`: cloning a `Box<()>`
+allocates nothing, and the new box holds a dangling pointer without
+provenance (`Box::new_uninit_in` for a zero-sized `T`). -/
+theorem refute_step_v2_call_via_box_clone_zst_dangling :
+    (match evalStepV2 progCallViaBoxCloneV2 (callViaBoxCloneS0 3) with
+     | .step s₁ =>
+       match s₁.frames with
+       | [_, { locals := [_, _, _,
+             .immediate (some (.boxPtr ⟨none, _, _⟩ none)), _, _], .. }] =>
+         True
+       | _ => False
+     | _ => False) :=
+  trivial
+
+/-- Guard `step_v2_box_clone_store_checks_ret`: a returned value that is not
+a valid pointee is `.unsupported`, even for a zero-sized pointee, for which
+nothing would be written. -/
+theorem refute_step_v2_box_clone_store_checks_ret :
+    (match storeBoxCloneResultV2 { statements := [], terminator := .return_ }
+        { defId := 0
+          blockIdx := 0
+          stmtIdx := 0
+          locals := [.immediate none,
+            .immediate (some (.boxPtr ⟨none, 1, .isize⟩ none))] }
+        [] emptyMemory { allocations := [] } ⟨1, []⟩ 1 .unit
+        (.bool true) with
+     | .fault .unsupported => True
+     | _ => False) :=
+  trivial
+
+/-- Memory extending `nestedBoolMem` with an indirect slot (alloc 4) holding
+a valid `&&bool` pointing at alloc 2, used to exercise `callInPlaceArgsV2` in
+`evalCallViaV2`. -/
+private noncomputable def callViaInPlaceMem : MemoryState := {
+  allocations := nestedBoolMem.allocations ++ [{
+    allocId := 4, alignLog2 := 3, mutability := .mut,
+    bytes := List.replicate 8 (.init 0 (some 2)), live := true
+  }]
+  nextAllocId := 5
+}
+
+/-- Caller executing `CallVia.refPartialEq` with a moved argument (`_1`) so
+an `.indirect` `_1` triggers `callInPlaceArgsV2`. -/
+private noncomputable def progCallViaInPlaceV2 : Program := {
+  scope := .unit
+  pointerWidthBits := 64
+  mirProfileVersion := 2
+  bodies := [{
+    argumentCount := 0
+    locals := [.bool, .ref .shared (.ref .shared .bool),
+      .ref .shared (.ref .shared .bool)]
+    basicBlocks := [
+      { statements := []
+        terminator := .callVia (.refPartialEq false) 1
+          [.move ⟨1, []⟩, .copy ⟨2, []⟩] ⟨0, []⟩ (some 1) .continue_ },
+      { statements := []
+        terminator := .return_ }]
+    identity := "guard_mutation::call_via_in_place_main"
+  }, {
+    argumentCount := 2
+    locals := [.bool, .ref .shared .bool, .ref .shared .bool]
+    basicBlocks := [{
+      statements := [
+        .assign ⟨0, []⟩ (.use (.constant ⟨.bool, .scalar 1⟩))
+      ]
+      terminator := .return_
+    }]
+    identity := "guard_mutation::call_via_in_place_bool_eq"
+  }]
+}
+
+/-- Guard `step_v2_call_via_in_place_args`: `evalCallViaV2` rejects a call
+whose moved argument lives in memory (`callInPlaceArgsV2`), matching
+`evalCallV2`. -/
+theorem refute_step_v2_call_via_in_place_args :
+    (match evalStepV2 progCallViaInPlaceV2 {
+        frames := [{
+          defId := 0
+          blockIdx := 0
+          stmtIdx := 0
+          locals := [.immediate none, .indirect ⟨4, 0⟩,
+            .immediate (some (.ptr ⟨some 2, 0, .isize⟩))]
+        }]
+        mem := callViaInPlaceMem
+      } with
+     | .fault .unsupported => True
+     | _ => False) :=
+  trivial
+
+/-- Guard `step_v2_call_via_indirect_dst`: `evalCallViaV2` rejects a call
+whose destination lives in memory (`localIsIndirectV2`), matching
+`evalCallV2`. -/
+theorem refute_step_v2_call_via_indirect_dst :
+    (match evalStepV2 progCallViaRefEqV2 {
+        frames := [{
+          defId := 0
+          blockIdx := 0
+          stmtIdx := 0
+          locals := [.indirect ⟨1, 0⟩,
+            .immediate (some (.ptr ⟨some 2, 0, .isize⟩)),
+            .immediate (some (.ptr ⟨some 2, 0, .isize⟩))]
+        }]
+        mem := nestedBoolMem
+      } with
+     | .fault .unsupported => True
+     | _ => False) :=
+  trivial
 
 end GuardMutation

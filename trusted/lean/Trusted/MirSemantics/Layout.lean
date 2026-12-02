@@ -233,6 +233,25 @@ noncomputable def adtVariantTaggedV2 (l : AdtEnumLayout) (i : Nat) : Bool :=
   | .direct => true
   | .niche u _ _ _ => !Nat.beq i u
 
+/-- Whether variant `i` of a payload enum with layout `l` is one that a
+`.single` enum's layout does not hold: `rustc` gives an enum whose variants
+but one are uninhabited `Variants::Single { index }`, which `.single` records
+as `tagValidStart` (`compiler/rustc_abi/src/layout.rs`, `rust-lang/rust`
+`f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`), so every other variant must be
+uninhabited. -/
+noncomputable def adtSingleOtherVariantV2 (l : AdtEnumLayout) (i : Nat) :
+    Bool :=
+  match l.encoding with
+  | .single => !Nat.beq i l.tagValidStart
+  | _ => false
+
+/-- Whether some field in `fs` has the uninhabited type `.never`, so that no
+value of a struct with fields `fs` exists. -/
+noncomputable def fieldsHaveNeverV2 : List MirTy → Bool
+  | [] => false
+  | .never :: _ => true
+  | _ :: fs => fieldsHaveNeverV2 fs
+
 /-- The list `[0, 1, ..., n - 1]`, offset by `start`. -/
 noncomputable def natRangeFrom (start : Nat) : Nat → List Nat
   | 0 => []
@@ -252,7 +271,8 @@ from its variant payloads (`adtVariantsWfV2`):
 - a size below `structSizeBound` that is a multiple of the alignment;
 - for a tag, a span inside the enum, a valid range of `tagWidth`-bit
   values, and an encoding the variants agree with:
-  - `.single`: exactly one variant;
+  - `.single`: the inhabited variant `tagValidStart = tagValidEnd` is a
+    variant index (the others must be uninhabited, `adtVariantWfV2`);
   - `.direct`: each discriminant survives truncation to the tag and the
     cast back (`tagBitsToDiscrBits`), so the tag determines the variant;
   - `.niche u first last start`: `u` and `first <= last` are variant
@@ -273,7 +293,8 @@ noncomputable def adtEnumHeadWfV2 (l : AdtEnumLayout) (n : Nat) : Bool :=
     Nat.blt l.size structSizeBound &&
     Nat.beq (Nat.mod l.size (Nat.pow 2 l.alignLog2)) 0 &&
     match l.encoding with
-    | .single => Nat.beq n 1
+    | .single =>
+      Nat.blt l.tagValidStart n && Nat.beq l.tagValidStart l.tagValidEnd
     | .direct =>
       tagFits && ds.all (fun d =>
         let dBits := BitVec.ofNat 128 d
@@ -344,11 +365,14 @@ mutual
   inside the enum, and do not overlap (`structFieldSpansV2`). The fields of
   a tagged variant (`adtVariantTaggedV2`) also do not overlap the tag
   (zero-sized fields may sit at its offset): the tag is written over the
-  variant's bytes, as in `rustc`'s `write_discriminant`. -/
+  variant's bytes, as in `rustc`'s `write_discriminant`. A variant that a
+  `.single` layout does not hold (`adtSingleOtherVariantV2`) has an
+  uninhabited field. -/
   noncomputable def adtVariantWfV2 (l : AdtEnumLayout) (i : Nat) :
       MirTy → Bool
     | .struct_ sl fs =>
       Nat.beq sl.size l.size && Nat.beq sl.alignLog2 l.alignLog2 &&
+        (!adtSingleOtherVariantV2 l i || fieldsHaveNeverV2 fs) &&
         match structFieldSpansV2 sl.size sl.alignLog2 sl.fieldOffsets fs with
         | none => false
         | some spans =>

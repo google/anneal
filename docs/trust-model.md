@@ -648,6 +648,27 @@ those checks never fire, that overflows abort rather than wrap, that panics
 abort rather than unwind, or as covering code that only such a build
 compiles.
 
+### Sysroot calls that run a captured callee (`callVia`)
+
+`TerminatorKind.callVia` models a direct call of a sysroot function whose
+body only prepares the arguments of one call to a crate-local method and
+handles its result. Capture keeps rustc's call as it is, after checking the
+sysroot `instance_mir` against the expected shape at the pinned compiler, and
+`Trusted.MirSemantics.evalCallViaV2` executes the function's body around a
+frame for the crate-local method. The function's own frame is not
+materialized:
+
+- `.refPartialEq` (`<&A as PartialEq<&B>>::{eq, ne}`) checks the two `&&A`
+  arguments as entering the function does, reads `*a` and `*b`, and calls
+  `A`'s method.
+- `.boxClone` (`<Box<T> as Clone>::clone`) borrows `&**self`, allocates the
+  box, calls `T::clone`, and on return writes the result into the box, in
+  `alloc`'s order. **One representation choice differs from rustc:** while
+  `T::clone` runs, the new box is held in the call's destination rather than
+  in `Box::clone`'s frame. `T` is owned data with no references, so nothing
+  `T::clone` can reach points to the destination, and it cannot observe the
+  difference.
+
 ### Concurrency
 
 Anneal's MIR semantics model a single thread of execution, with no other

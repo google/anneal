@@ -560,7 +560,8 @@ from its tag as `read_discriminant` does
 `rust-lang/rust` `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`), or `.ok none`
 for an invalid tag, which the caller faults on with `.undefined`
 (`throw_ub!(InvalidTag(..))`):
-- `.single` holds variant 0 and reads no tag.
+- `.single` holds its one inhabited variant, `tagValidStart`, and reads no
+  tag.
 - An uninitialized tag is invalid.
 - A tag with provenance on every byte is a pointer: for the niche `{0}` of
   a single niche variant it holds the untagged variant (a pointer with
@@ -580,7 +581,7 @@ noncomputable def adtDecodeVariantV2 (endian : TargetEndian)
     (l : AdtEnumLayout) (bytes : List AllocByte) :
     Except FaultKind (Option Nat) :=
   match l.encoding with
-  | .single => .ok (some 0)
+  | .single => .ok (some l.tagValidStart)
   | enc =>
     let tagBytes := (bytes.drop l.tagOffset).take l.tagWidth.byteSize
     let tagMod := Nat.pow 2 l.tagWidth.bitWidth
@@ -1719,16 +1720,55 @@ noncomputable def ownedHandleRecAccessSpans (j : Nat) (defn : MirTy)
   ownedHandleWalkAccessSpans (some (j, defn)) t v
 
 /-- The access spans of the top-level heap buffers that an owned `Vec`, `Box`,
-self-recursive `.recAdt`, or payload `.adtEnum` value `(ty, v)` owns
-(`ownedBufAccessSpans`), or `[]` for any other value. -/
+or self-recursive `.recAdt` value `(ty, v)` owns (`ownedBufAccessSpans`), or
+`[]` for any other value (non-recursive payload `.adtEnum` values are walked
+directly by `refAccessSpans`). -/
 noncomputable def ownedHandleAccessSpans :
     MirTy → Val → List (Bool × AllocId × Nat × Nat)
   | .vec elem, .vec p cap _ => ownedBufAccessSpans elem p cap
   | .box (.slice elem), .boxPtr p (some len) => ownedBufAccessSpans elem p len
   | .box pt, .boxPtr p none => ownedBufAccessSpans pt p 1
   | .recAdt j defn, v => ownedHandleRecAccessSpans j defn defn v
-  | .adtEnum _ vs, .adtVal i p => ownedHandleWalkAccessSpansNth none p i vs
   | _, _ => []
+
+/-- Validity of a shared reference `p` to `pointee`, a sized type that is not
+itself a reference, exactly as `refValidInMem m .shared pointee (.ptr p)`
+checks it. `refValidInMem` uses it for the inner reference of an intra-body
+`&&T` local, which it cannot validate by calling itself without becoming
+recursive. -/
+noncomputable def sharedPtrValidInMemV2 (m : MemoryState) (pointee : MirTy)
+    (p : PtrVal) : Except FaultKind Unit :=
+  if !isSupportedV2PointeeTy pointee && !isOwnedDataTyV2 pointee then
+    .error .unsupported
+  else
+    match layoutOfTyV2 pointee with
+    | none => .error .unsupported
+    | some lay =>
+      match p.allocId with
+      | none =>
+        if Nat.beq p.offsetBytes.toNat 0 || Nat.blt 0 lay.size then
+          .error .undefined
+        else if !Nat.beq
+            (Nat.mod p.offsetBytes.toNat (Nat.pow 2 lay.alignLog2)) 0 then
+          .error .undefined
+        else
+          match decodeValV2 profileV2TargetEndian pointee [] with
+          | .ok (some decVal) => ownedValidInMem m false pointee decVal
+          | .ok none => .error .undefined
+          | .error k => .error k
+      | some aid =>
+        match findAllocation aid m.allocations with
+        | none => .error .undefined
+        | some a =>
+          if !a.live || !isInBounds a p.offsetBytes.toNat lay.size ||
+              !isAligned a p.offsetBytes.toNat lay.alignLog2 then
+            .error .undefined
+          else
+            let sliceBytes := (a.bytes.drop p.offsetBytes.toNat).take lay.size
+            match decodeValV2 profileV2TargetEndian pointee sliceBytes with
+            | .ok (some decVal) => ownedValidInMem m false pointee decVal
+            | .ok none => .error .undefined
+            | .error k => .error k
 
 /-- Validate Rust language validity invariants for a `&T`, `&mut T`, `&[T]`,
 `&mut [T]`, or `&str` value `v` in `m`: non-null, provenance-backed (except
@@ -1860,6 +1900,32 @@ noncomputable def refValidInMem (m : MemoryState) (reqMut : Mutability)
             | .ok (some _) => .error .unsupported
             | .ok none => .error .undefined
             | .error k => .error k
+  -- An intra-body `&&T` (`isNestedRefInnerPointeeV2`): the outer reference
+  -- must point at a live, aligned, pointer-sized slot holding a valid
+  -- shared reference to `innerPt`.
+  | .ref .shared innerPt, .ptr p =>
+    if !Mutability.beq reqMut .shared ||
+        !isNestedRefInnerPointeeV2 innerPt then
+      .error .unsupported
+    else
+      match p.allocId with
+      | none => .error .undefined
+      | some aid =>
+        match findAllocation aid m.allocations with
+        | none => .error .undefined
+        | some a =>
+          if !a.live || !isInBounds a p.offsetBytes.toNat 8 ||
+              !isAligned a p.offsetBytes.toNat 3 then
+            .error .undefined
+          else
+            let sliceBytes := (a.bytes.drop p.offsetBytes.toNat).take 8
+            match decodeValV2 profileV2TargetEndian (.ref .shared innerPt)
+                sliceBytes with
+            | .ok (some (.ptr innerP)) =>
+              sharedPtrValidInMemV2 m innerPt innerP
+            | .ok (some _) => .error .unsupported
+            | .ok none => .error .undefined
+            | .error k => .error k
   | _, .ptr p =>
     if !isSupportedV2PointeeTy pointee && !isOwnedDataTyV2 pointee then
       .error .unsupported
@@ -1936,17 +2002,37 @@ mutual
       | .ok () => true
       | .error _ => false
     | .tuple ts, .tuple vs => refsValidInMemList m ts vs
-    | .array elem _, .array vs => refsValidInMemArray m elem vs
+    -- An array whose elements own heap buffers is checked as owned data, and
+    -- any other array element by element.
+    | .array elem n, v =>
+      if tyHasHeapHandleV2 elem then
+        match ownedValidInMem m true (.array elem n) v with
+        | .ok () => true
+        | .error _ => false
+      else
+        match v with
+        | .array vs => refsValidInMemArray m elem vs
+        | _ => true
     | .struct_ _ ts, .tuple vs => refsValidInMemList m ts vs
     | .recAdt id defn, v =>
       match ownedValidInMem m true (.recAdt id defn) v with
       | .ok () => true
       | .error _ => false
-    -- A payload enum is owned data (`isOwnedDataTyV2`), checked whole.
+    -- A payload enum with reference fields (`isRefEnumTyV2`) is valid when
+    -- its active variant's payload is; any other payload enum is owned data
+    -- (`isOwnedDataTyV2`), checked whole.
     | .adtEnum l vs, v =>
-      match ownedValidInMem m true (.adtEnum l vs) v with
-      | .ok () => true
-      | .error _ => false
+      if isRefEnumTyV2 (.adtEnum l vs) then
+        match v with
+        | .adtVal i (.tuple pvs) =>
+          match getElem? vs i with
+          | some (.struct_ _ fs) => refsValidInMemList m fs pvs
+          | _ => false
+        | _ => false
+      else
+        match ownedValidInMem m true (.adtEnum l vs) v with
+        | .ok () => true
+        | .error _ => false
     | _, _ => true
 
   noncomputable def refsValidInMemList (m : MemoryState) :
@@ -1959,6 +2045,7 @@ mutual
       List Val → Bool
     | [] => true
     | v :: vs => refsValidInMem m elem v && refsValidInMemArray m elem vs
+
 end
 
 mutual
@@ -1990,6 +2077,10 @@ mutual
     | .tuple ts, .tuple vs => refAccessSpansList ts vs
     | .array elem _, .array vs => refAccessSpansArray elem vs
     | .struct_ _ ts, .tuple vs => refAccessSpansList ts vs
+    | .adtEnum _ vs, .adtVal i p =>
+      match getElem? vs i with
+      | some t => refAccessSpans t p
+      | none => []
     | ty, v => ownedHandleAccessSpans ty v
 
   noncomputable def refAccessSpansList :
@@ -2002,6 +2093,7 @@ mutual
       List Val → List (Bool × AllocId × Nat × Nat)
     | [] => []
     | v :: vs => refAccessSpans elem v ++ refAccessSpansArray elem vs
+
 end
 
 /-- Emit nested owned-buffer spans for a handle `(p, cap, len)` of closed
@@ -2138,6 +2230,10 @@ mutual
     | .tuple ts, .tuple vs => refAllocIdsList ts vs
     | .array elem _, .array vs => refAllocIdsArray elem vs
     | .struct_ _ ts, .tuple vs => refAllocIdsList ts vs
+    | .adtEnum _ vs, .adtVal i p =>
+      match getElem? vs i with
+      | some t => refAllocIds t p
+      | none => []
     | _, _ => []
 
   noncomputable def refAllocIdsList : List MirTy → List Val → List AllocId
@@ -2148,6 +2244,7 @@ mutual
   noncomputable def refAllocIdsArray (elem : MirTy) : List Val → List AllocId
     | [] => []
     | v :: vs => refAllocIds elem v ++ refAllocIdsArray elem vs
+
 end
 
 mutual
@@ -2169,6 +2266,10 @@ mutual
     | .tuple ts, .tuple vs => ptrOrRefAllocIdsList ts vs
     | .array elem _, .array vs => ptrOrRefAllocIdsArray elem vs
     | .struct_ _ ts, .tuple vs => ptrOrRefAllocIdsList ts vs
+    | .adtEnum _ vs, .adtVal i p =>
+      match getElem? vs i with
+      | some t => ptrOrRefAllocIds t p
+      | none => []
     | _, _ => []
 
   noncomputable def ptrOrRefAllocIdsList : List MirTy → List Val → List AllocId
@@ -2180,6 +2281,7 @@ mutual
       List Val → List AllocId
     | [] => []
     | v :: vs => ptrOrRefAllocIds elem v ++ ptrOrRefAllocIdsArray elem vs
+
 end
 
 /-- Return `true` when `aid` identifies a callee-allocated immutable `.rodata`

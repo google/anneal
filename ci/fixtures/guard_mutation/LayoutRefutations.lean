@@ -211,4 +211,27 @@ theorem refute_layout_adt_tag_in_bounds :
       [.struct_ ⟨11, 8, 2, []⟩ [], .struct_ ⟨12, 8, 2, []⟩ []]) = none :=
   rfl
 
+/-- Guard `layout_adt_single_other_uninhabited`: an untagged enum's other
+variants must be uninhabited, so one whose `Ok` holds a `u8` has no
+layout. -/
+theorem refute_layout_adt_single_other_uninhabited :
+    layoutOfTyV2
+      (.adtEnum ⟨12, 2, 0, .isize, true, [0, 1], 0, .i8, false, 1, 1, .single⟩
+        [.struct_ ⟨121, 2, 0, [0]⟩ [.int .i8 false],
+         .struct_ ⟨122, 2, 0, [0]⟩
+           [.adtEnum ⟨11, 2, 0, .isize, true, [0, 1], 0, .i8, false, 0, 1,
+               .direct⟩
+             [.struct_ ⟨111, 2, 0, []⟩ [],
+              .struct_ ⟨112, 2, 0, [1]⟩ [.int .i8 false]]]]) = none :=
+  rfl
+
+/-- Guard `layout_adt_single_head_index`: the inhabited variant an untagged
+enum names must be one of its variants. -/
+theorem refute_layout_adt_single_head_index :
+    layoutOfTyV2
+      (.adtEnum ⟨12, 0, 0, .isize, true, [0, 1], 0, .i8, false, 2, 2, .single⟩
+        [.struct_ ⟨121, 0, 0, [0]⟩ [.never],
+         .struct_ ⟨122, 0, 0, [0]⟩ [.never]]) = none :=
+  rfl
+
 end GuardMutation

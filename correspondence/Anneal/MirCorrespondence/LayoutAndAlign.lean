@@ -3615,7 +3615,7 @@ theorem evalTerminatorV2_return_enforces_callerMem_validity_and_disjoint_spans
               | immediate _ | indirect _ | partialTuple _ =>
                 dsimp only at h_t
                 exact False.elim (h_live h_t)
-  | unwindResume | call _ _ _ _ _ | unsupported | callNe _ _ _ _ _ =>
+  | unwindResume | call _ _ _ _ _ | unsupported | callNe _ _ _ _ _ | callVia _ _ _ _ _ _ =>
     rw [h_term] at h_t; cases h_t
   | drop place target _ =>
     rw [h_term] at h_t
@@ -3698,89 +3698,46 @@ theorem evalTerminatorV2_return_enforces_callerMem_validity_and_disjoint_spans
       cases hd with
       | deref =>
         cases tl with
-        | cons _ _ => rw [h_p] at h_t; cases h_t
+        | cons _ _ =>
+          rw [h_p] at h_t
+          dsimp only at h_t
+          cases h_dp : dropProjectedV2 body.locals frame.locals m place with
+          | error _ => rw [h_dp] at h_t; cases h_t
+          | ok r =>
+            cases r with
+            | mk _ _ => rw [h_dp] at h_t; cases h_t
         | nil =>
           rw [h_p] at h_t
           dsimp only at h_t
-          cases h_ty : MirSemantics.getElem? body.locals place.localId with
-          | none => rw [h_ty] at h_t; cases h_t
-          | some bty =>
-            rw [h_ty] at h_t
-            cases bty with
-            | ref rm pt =>
-              cases rm with
-              | shared => cases h_t
-              | «mut» =>
-                cases h_sl :
-                    MirSemantics.getElem? frame.locals place.localId with
-                | none => rw [h_sl] at h_t; cases h_t
-                | some slot =>
-                  rw [h_sl] at h_t
-                  cases slot with
-                  | dead => cases h_t
-                  | partialTuple _ => cases h_t
-                  | immediate optVal =>
-                    dsimp only at h_t
-                    cases optVal with
-                    | none => cases h_t
-                    | some pv =>
-                      cases pv with
-                      | ptr selfPtr =>
-                        dsimp only at h_t
-                        cases pt with
-                        | vec elem =>
-                          dsimp only at h_t
-                          cases h_rd : readVecFromRef m true elem selfPtr with
-                          | error _ => rw [h_rd] at h_t; cases h_t
-                          | ok vv =>
-                            rw [h_rd] at h_t
-                            dsimp only at h_t
-                            cases h_aid : selfPtr.allocId with
-                            | none => rw [h_aid] at h_t; cases h_t
-                            | some aid =>
-                              rw [h_aid] at h_t
-                              dsimp only at h_t
-                              cases h_g : dropGlueV2 m (.vec elem) vv.toVal with
-                              | error _ => rw [h_g] at h_t; cases h_t
-                              | ok mem1 =>
-                                rw [h_g] at h_t
-                                dsimp only at h_t
-                                cases h_d : deinitIndirectV2 mem1 (.vec elem)
-                                    ⟨aid, selfPtr.offsetBytes.toNat⟩ with
-                                | error _ => rw [h_d] at h_t; cases h_t
-                                | ok _ => rw [h_d] at h_t; cases h_t
-                        | box pointee =>
-                          dsimp only at h_t
-                          cases h_rd :
-                              readBoxFromRef m true pointee selfPtr with
-                          | error _ => rw [h_rd] at h_t; cases h_t
-                          | ok bx =>
-                            rw [h_rd] at h_t
-                            dsimp only at h_t
-                            cases h_aid : selfPtr.allocId with
-                            | none => rw [h_aid] at h_t; cases h_t
-                            | some aid =>
-                              rw [h_aid] at h_t
-                              dsimp only at h_t
-                              cases h_g :
-                                  dropGlueV2 m (.box pointee)
-                                    (.boxPtr bx.ptr bx.len) with
-                              | error _ => rw [h_g] at h_t; cases h_t
-                              | ok mem1 =>
-                                rw [h_g] at h_t
-                                dsimp only at h_t
-                                cases h_d : deinitIndirectV2 mem1 (.box pointee)
-                                    ⟨aid, selfPtr.offsetBytes.toNat⟩ with
-                                | error _ => rw [h_d] at h_t; cases h_t
-                                | ok _ => rw [h_d] at h_t; cases h_t
-                        | _ => cases h_t
-                      | _ => cases h_t
-                  | indirect mplace =>
-                    dsimp only at h_t
-                    cases h_ld : loadIndirectV2 m (.ref .mut pt) mplace with
-                    | error _ => rw [h_ld] at h_t; cases h_t
-                    | ok optVal =>
-                      rw [h_ld] at h_t
+          cases h_hd : isDropHandleRefV2 body.locals place.localId with
+          | false =>
+            rw [h_hd, ite_pos_eq (c := (!false) = true) rfl] at h_t
+            cases h_dp : dropProjectedV2 body.locals frame.locals m place with
+            | error _ => rw [h_dp] at h_t; cases h_t
+            | ok r =>
+              cases r with
+              | mk _ _ => rw [h_dp] at h_t; cases h_t
+          | true =>
+            rw [h_hd, ite_neg_eq (by decide : ¬ ((!true) = true))] at h_t
+            cases h_ty : MirSemantics.getElem? body.locals place.localId with
+            | none => rw [h_ty] at h_t; cases h_t
+            | some bty =>
+              rw [h_ty] at h_t
+              cases bty with
+              | ref rm pt =>
+                cases rm with
+                | shared => cases h_t
+                | «mut» =>
+                  cases h_sl :
+                      MirSemantics.getElem? frame.locals place.localId with
+                  | none => rw [h_sl] at h_t; cases h_t
+                  | some slot =>
+                    rw [h_sl] at h_t
+                    cases slot with
+                    | dead => cases h_t
+                    | partialTuple _ => cases h_t
+                    | immediate optVal =>
+                      dsimp only at h_t
                       cases optVal with
                       | none => cases h_t
                       | some pv =>
@@ -3800,8 +3757,7 @@ theorem evalTerminatorV2_return_enforces_callerMem_validity_and_disjoint_spans
                               | some aid =>
                                 rw [h_aid] at h_t
                                 dsimp only at h_t
-                                cases h_g :
-                                    dropGlueV2 m (.vec elem) vv.toVal with
+                                cases h_g : dropGlueV2 m (.vec elem) vv.toVal with
                                 | error _ => rw [h_g] at h_t; cases h_t
                                 | ok mem1 =>
                                   rw [h_g] at h_t
@@ -3830,17 +3786,84 @@ theorem evalTerminatorV2_return_enforces_callerMem_validity_and_disjoint_spans
                                 | ok mem1 =>
                                   rw [h_g] at h_t
                                   dsimp only at h_t
-                                  cases h_d :
-                                      deinitIndirectV2 mem1 (.box pointee)
+                                  cases h_d : deinitIndirectV2 mem1 (.box pointee)
                                       ⟨aid, selfPtr.offsetBytes.toNat⟩ with
                                   | error _ => rw [h_d] at h_t; cases h_t
                                   | ok _ => rw [h_d] at h_t; cases h_t
                           | _ => cases h_t
                         | _ => cases h_t
-            | _ => cases h_t
+                    | indirect mplace =>
+                      dsimp only at h_t
+                      cases h_ld : loadIndirectV2 m (.ref .mut pt) mplace with
+                      | error _ => rw [h_ld] at h_t; cases h_t
+                      | ok optVal =>
+                        rw [h_ld] at h_t
+                        cases optVal with
+                        | none => cases h_t
+                        | some pv =>
+                          cases pv with
+                          | ptr selfPtr =>
+                            dsimp only at h_t
+                            cases pt with
+                            | vec elem =>
+                              dsimp only at h_t
+                              cases h_rd : readVecFromRef m true elem selfPtr with
+                              | error _ => rw [h_rd] at h_t; cases h_t
+                              | ok vv =>
+                                rw [h_rd] at h_t
+                                dsimp only at h_t
+                                cases h_aid : selfPtr.allocId with
+                                | none => rw [h_aid] at h_t; cases h_t
+                                | some aid =>
+                                  rw [h_aid] at h_t
+                                  dsimp only at h_t
+                                  cases h_g :
+                                      dropGlueV2 m (.vec elem) vv.toVal with
+                                  | error _ => rw [h_g] at h_t; cases h_t
+                                  | ok mem1 =>
+                                    rw [h_g] at h_t
+                                    dsimp only at h_t
+                                    cases h_d : deinitIndirectV2 mem1 (.vec elem)
+                                        ⟨aid, selfPtr.offsetBytes.toNat⟩ with
+                                    | error _ => rw [h_d] at h_t; cases h_t
+                                    | ok _ => rw [h_d] at h_t; cases h_t
+                            | box pointee =>
+                              dsimp only at h_t
+                              cases h_rd :
+                                  readBoxFromRef m true pointee selfPtr with
+                              | error _ => rw [h_rd] at h_t; cases h_t
+                              | ok bx =>
+                                rw [h_rd] at h_t
+                                dsimp only at h_t
+                                cases h_aid : selfPtr.allocId with
+                                | none => rw [h_aid] at h_t; cases h_t
+                                | some aid =>
+                                  rw [h_aid] at h_t
+                                  dsimp only at h_t
+                                  cases h_g :
+                                      dropGlueV2 m (.box pointee)
+                                        (.boxPtr bx.ptr bx.len) with
+                                  | error _ => rw [h_g] at h_t; cases h_t
+                                  | ok mem1 =>
+                                    rw [h_g] at h_t
+                                    dsimp only at h_t
+                                    cases h_d :
+                                        deinitIndirectV2 mem1 (.box pointee)
+                                        ⟨aid, selfPtr.offsetBytes.toNat⟩ with
+                                    | error _ => rw [h_d] at h_t; cases h_t
+                                    | ok _ => rw [h_d] at h_t; cases h_t
+                            | _ => cases h_t
+                          | _ => cases h_t
+              | _ => cases h_t
       | field _ _ | constantIndex _ _ _ | downcast _ | index _
       | unsupported =>
-        rw [h_p] at h_t; cases h_t
+        rw [h_p] at h_t
+        dsimp only at h_t
+        cases h_dp : dropProjectedV2 body.locals frame.locals m place with
+        | error _ => rw [h_dp] at h_t; cases h_t
+        | ok r =>
+          cases r with
+          | mk _ _ => rw [h_dp] at h_t; cases h_t
   | sysrootCall op args dst target unw =>
     rw [h_term] at h_t
     cases target with

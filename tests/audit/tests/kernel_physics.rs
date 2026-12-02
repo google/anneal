@@ -92,7 +92,10 @@ const ALLOWED_QUOT_SOUND_ENTRIES: &[(&str, &str)] = &[
 ///   and the `.adtEnum` arms of `recOwnedWalkV2` and
 ///   `nestedOwnedWalkSpansV2`, which enlarge the splitters `V2Memory`
 ///   generates for them (+2).
-const MAX_SPARSE_CASES_ON: usize = 503;
+/// - `503 -> 508`: the `.array` and two-level `&&T` arms of `refAccessSpans`
+///   and `refsValidInMem` in `V2Memory` (+5, verified by
+///   `kernel_physics_census.lean`).
+const MAX_SPARSE_CASES_ON: usize = 508;
 
 fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().parent().unwrap().to_path_buf()

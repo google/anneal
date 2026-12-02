@@ -3375,7 +3375,8 @@ private theorem mirCallsAdmitted_eq (p : Program) (body : Body)
   refine Anneal.MirTotal.listAll_congr body.basicBlocks (fun bb => ?_)
   cases bb.terminator with
   | goto _ | switchInt _ _ | return_ | unreachable | unwindResume
-  | assert _ _ _ _ _ | coreCall _ _ _ _ _ | callNe _ _ _ _ _ | drop _ _ _
+  | assert _ _ _ _ _ | coreCall _ _ _ _ _ | callNe _ _ _ _ _
+  | callVia _ _ _ _ _ _ | drop _ _ _
   | unsupported => rfl
   | call callee args dst target unwind =>
     dsimp only
@@ -3456,7 +3457,7 @@ theorem mirAssertConditionTypesValid_eq (body : Body) :
     | constant c => exact mirTyBeq_bool_eq c.ty
   | goto _ | switchInt _ _ | return_ | unreachable | unwindResume
   | call _ _ _ _ _ | coreCall _ _ _ _ _ | sysrootCall _ _ _ _ _
-  | callNe _ _ _ _ _ | drop _ _ _ | unsupported => rfl
+  | callNe _ _ _ _ _ | callVia _ _ _ _ _ _ | drop _ _ _ | unsupported => rfl
 
 private theorem mirSingleBodyStaticAdmitted_eq (p : Program) (body : Body) :
     mirSingleBodyStaticAdmitted p body = singleBodyStaticAdmitted p body := by

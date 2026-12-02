@@ -283,22 +283,50 @@ theorem refute_enum_v2_option_nested_ref_rejected :
         (.option (.ref .shared (.ref .shared (.int .i32 false)))) = false :=
   rfl
 
-/-- Anti-overreach canary: intra-body `&&int` and `Option<&int>` remain
-admitted while `&mut &int`, `&&mut int`, `&&bool`, and `&&&int` stay
-rejected. -/
-theorem positive_enum_v2_nested_shared_int_ref :
+/-- Anti-overreach canary: intra-body `&&int`, `&&bool`, `&&Box<u8>`, and
+`Option<&int>` are admitted while `&mut &int`, `&&mut int`, `&&[u8]`, and
+`&&&int` stay rejected. -/
+theorem positive_enum_v2_nested_shared_ref :
     isSupportedV2LocalTy (.ref .shared (.ref .shared (.int .i32 false))) =
       true ∧
+    isSupportedV2LocalTy (.ref .shared (.ref .shared .bool)) = true ∧
+    isSupportedV2LocalTy
+        (.ref .shared (.ref .shared (.box (.int .i8 false)))) = true ∧
     isSupportedV2LocalTy (.option (.ref .shared (.int .i32 false))) = true ∧
     isSupportedV2LocalTy (.ref .mut (.ref .shared (.int .i32 false))) =
       false ∧
     isSupportedV2LocalTy (.ref .shared (.ref .mut (.int .i32 false))) =
       false ∧
-    isSupportedV2LocalTy (.ref .shared (.ref .shared .bool)) = false ∧
+    isSupportedV2LocalTy
+        (.ref .shared (.ref .shared (.slice (.int .i8 false)))) = false ∧
     isSupportedV2LocalTy
         (.ref .shared (.ref .shared (.ref .shared (.int .i32 false)))) =
       false :=
-  ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+/-- Guard `enum_v2_nested_ref_outer_shared`: the outer reference of a
+two-level local must be shared, so `&mut &T` is not a local type. -/
+theorem refute_enum_v2_nested_ref_outer_shared :
+    isSupportedV2LocalTy (.ref .mut (.ref .shared (.int .i32 false))) =
+      false :=
+  rfl
+
+/-- Guard `enum_v2_nested_ref_inner_shared`: the inner reference of a
+two-level local must be shared, so `& &mut T` is not a local type. -/
+theorem refute_enum_v2_nested_ref_inner_shared :
+    isSupportedV2LocalTy (.ref .shared (.ref .mut .bool)) = false :=
+  rfl
+
+/-- Guard `enum_v2_nested_ref_inner_pointee`: a two-level local is exactly
+two references deep over a sized pointee, so `&&&T` and `&&[T]` are not
+local types. -/
+theorem refute_enum_v2_nested_ref_inner_pointee :
+    isSupportedV2LocalTy
+        (.ref .shared (.ref .shared (.ref .shared (.int .i32 false)))) =
+      false ∧
+    isSupportedV2LocalTy
+        (.ref .shared (.ref .shared (.slice (.int .i8 false)))) = false :=
+  ⟨rfl, rfl⟩
 
 /-- Guard `enum_v2_owned_struct_fields`: a struct is owned data only when every
 field is, so a struct with a reference field is not an admitted local. -/

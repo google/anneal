@@ -7222,10 +7222,10 @@ fn profile_v2_admits_owned_heap_field_structs_and_struct_elements() {
     }
 }
 
-/// Owned data that contains a handle stays out of raw-pointer pointees and
-/// array elements. A `Vec` counts as a reference, so it may not share a body
-/// with raw pointers, and a constant of a struct owning a heap buffer is
-/// refused. (An `Option` of such a struct is a payload enum.)
+/// Owned data that contains a handle stays out of raw-pointer pointees,
+/// including as an array element. A `Vec` counts as a reference, so it may
+/// not share a body with raw pointers, and a constant of a struct owning a
+/// heap buffer is refused. (An `Option` of such a struct is a payload enum.)
 #[test]
 fn profile_v2_refuses_owned_heap_data_outside_its_fragment() {
     let prelude = "pub struct Verifier { hashes: Box<[u8]> }\n\
@@ -7237,8 +7237,8 @@ fn profile_v2_refuses_owned_heap_data_outside_its_fragment() {
             "outside the Profile v2 type fragment",
         ),
         (
-            "array-of-boxes",
-            "pub fn selected(a: &[Box<u8>; 2]) -> &[Box<u8>; 2] { a }\n",
+            "raw-ptr-to-array-of-boxes",
+            "pub fn selected(p: *const [Box<u8>; 2]) -> *const [Box<u8>; 2] { p }\n",
             "outside the Profile v2 type fragment",
         ),
         (
@@ -7276,12 +7276,13 @@ fn profile_v2_refuses_owned_heap_data_outside_its_fragment() {
     }
 }
 
-/// `Vec::extend_from_slice`, `Vec::resize`, and `Box::clone` are modeled as
-/// bitwise element copies, which matches Rust only for `TrivialClone`
+/// `Vec::extend_from_slice`, `Vec::resize`, and `Box<[T]>::clone` are modeled
+/// as bitwise element copies, which matches Rust only for `TrivialClone`
 /// elements. An enum with a hand-written `Clone` that returns another variant
-/// is refused for each operation (`Box<T>` and `Box<[T]>` clones included),
-/// with or without `#[derive(Copy)]`; the same enum with
-/// `#[derive(Clone, Copy)]` is admitted.
+/// is refused for each operation, with or without `#[derive(Copy)]`; the same
+/// enum with `#[derive(Clone, Copy)]` is admitted. (`Box<T>::clone` of such an
+/// enum calls its `clone`; see
+/// `profile_v2_captures_box_clone_of_local_types_as_a_clone_call`.)
 #[test]
 fn profile_v2_clone_based_alloc_ops_require_trivial_clone_elements() {
     let manual = "pub enum E { A, B }\n\
@@ -7295,10 +7296,6 @@ fn profile_v2_clone_based_alloc_ops_require_trivial_clone_elements() {
         (
             "resize",
             "pub fn selected(v: &mut Vec<E>, x: E) { v.resize(3, x) }\n",
-        ),
-        (
-            "box-clone",
-            "pub fn selected(b: &Box<E>) -> Box<E> { b.clone() }\n",
         ),
         (
             "boxed-slice-clone",
@@ -7663,6 +7660,263 @@ fn profile_v2_sharded_capture_keeps_call_ne_bound_to_partial_eq_eq() {
     }
 }
 
+/// `a == b` and `a != b` on `&A` call `core`'s forwarding
+/// `impl PartialEq<&B> for &A`, whose body is `PartialEq::eq(*self, *other)`
+/// (likewise `ne`). For a crate-local `A`, capture keeps that call, with its
+/// `move` arguments, as a `call_via` (`ref_partial_eq`) naming the method the
+/// forwarding body calls: `eq` or an overriding `ne`, or `eq` negated for the
+/// provided `ne`. The provided `ne` is also admitted directly on payload enums
+/// and self-recursive types, and a derived `eq` is called like a hand-written
+/// one.
+#[test]
+fn profile_v2_captures_reference_partial_eq_forwarded_to_local_impls() {
+    let src = b"\
+        pub enum Tree { Leaf(u64), Node(u64, Box<Tree>) }\n\
+        impl PartialEq for Tree {\n\
+            fn eq(&self, other: &Self) -> bool {\n\
+                match (self, other) {\n\
+                    (Tree::Leaf(a), Tree::Leaf(b)) => *a == *b,\n\
+                    (Tree::Node(a, x), Tree::Node(b, y)) => *a == *b && (**x).eq(&**y),\n\
+                    _ => false,\n\
+                }\n\
+            }\n\
+        }\n\
+        pub struct Overrides(pub u8);\n\
+        impl PartialEq for Overrides {\n\
+            fn eq(&self, other: &Self) -> bool { self.0 == other.0 }\n\
+            fn ne(&self, other: &Self) -> bool { self.0 != other.0 }\n\
+        }\n\
+        pub fn same(a: &Tree, b: &Tree) -> bool { a == b }\n\
+        pub fn differ(a: &Tree, b: &Tree) -> bool { a != b }\n\
+        pub fn differ_by_value(a: &Tree, b: &Tree) -> bool { *a != *b }\n\
+        pub fn overridden(a: &Overrides, b: &Overrides) -> bool { a != b }\n\
+        #[repr(u8)]\n\
+        #[derive(Copy, Clone, PartialEq)]\n\
+        pub enum Tag { A = 0, B = 1 }\n\
+        pub fn same_tag(a: &Tag, b: &Tag) -> bool { a == b }\n";
+    let cap = Capture::new(src);
+    let out = cap.command().arg("--scope=crate").output().unwrap();
+    assert!(
+        out.status.success(),
+        "reference PartialEq capture should succeed:\n{}\n{}",
+        stdout(&out),
+        stderr(&out)
+    );
+    let manifest = cap.manifest();
+    assert_eq!(manifest["program"]["mir_profile_version"], 2, "{manifest}");
+    let bodies = manifest["program"]["bodies"].as_array().unwrap();
+    let index_of = |identity: &str| {
+        bodies
+            .iter()
+            .position(|body| body["identity"] == identity)
+            .unwrap_or_else(|| panic!("missing body {identity} in {manifest}"))
+    };
+    let tree_eq = index_of("rust-path-v1::<Tree as core::cmp::PartialEq>::eq");
+    let overrides_ne = index_of("rust-path-v1::<Overrides as core::cmp::PartialEq>::ne");
+    let tag_eq = index_of("rust-path-v1::<Tag as core::cmp::PartialEq>::eq");
+    // Each caller's single call moves `_3` and `_4`, the `&&A` borrows of its
+    // two arguments, as rustc's call does.
+    let moved = |local: u64| serde_json::json!({ "kind": "move", "local": local });
+    for (caller, negate, callee) in [
+        ("rust-path-v1::same", false, tree_eq),
+        ("rust-path-v1::differ", true, tree_eq),
+        ("rust-path-v1::overridden", false, overrides_ne),
+        ("rust-path-v1::same_tag", false, tag_eq),
+    ] {
+        let body = &bodies[index_of(caller)];
+        let calls: Vec<&Value> = body["blocks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|block| &block["terminator"])
+            .filter(|t| t["kind"].as_str().is_some_and(|k| k.starts_with("call")))
+            .collect();
+        assert_eq!(calls.len(), 1, "{caller}: {body}");
+        assert_eq!(calls[0]["kind"], "call_via", "{caller}: {body}");
+        assert_eq!(
+            calls[0]["via"],
+            serde_json::json!({ "kind": "ref_partial_eq", "negate": negate }),
+            "{caller}: {body}"
+        );
+        assert_eq!(calls[0]["callee"], callee, "{caller}: {body}");
+        assert_eq!(calls[0]["args"], serde_json::json!([moved(3), moved(4)]), "{caller}: {body}");
+    }
+    // `*a != *b` calls the provided `ne` on the self-recursive `Tree` itself.
+    assert!(
+        body_terminator_kinds(&manifest, "rust-path-v1::differ_by_value")
+            .contains(&"call_ne".into())
+    );
+    let lean = std::fs::read_to_string(cap.output.join("Captured.lean")).unwrap();
+    for needle in [
+        "(Trusted.MirAst.TerminatorKind.callVia\n",
+        "(Trusted.MirAst.CallVia.refPartialEq false)",
+        "(Trusted.MirAst.CallVia.refPartialEq true)",
+    ] {
+        assert!(lean.contains(needle), "missing {needle}:\n{lean}");
+    }
+
+    // A comparison against a different crate-local type, and a forwarded
+    // `#[track_caller]` method, stay refused.
+    let refused: &[(&str, &[u8], &str)] = &[
+        (
+            "cross_type",
+            b"pub struct A(pub u8);\n\
+              pub struct B(pub u8);\n\
+              impl PartialEq<B> for A { fn eq(&self, o: &B) -> bool { self.0 == o.0 } }\n\
+              pub fn selected(a: &A, b: &B) -> bool { a == b }\n",
+            "PartialEq::eq on &A against &B is unsupported",
+        ),
+        (
+            "track_caller",
+            b"pub struct A(pub u8);\n\
+              impl PartialEq for A {\n\
+                  #[track_caller]\n\
+                  fn eq(&self, o: &Self) -> bool { self.0 == o.0 }\n\
+              }\n\
+              pub fn selected(a: &A, b: &A) -> bool { a == b }\n",
+            "forwarded call is #[track_caller]",
+        ),
+    ];
+    for (name, source, expected) in refused {
+        let fixture = Capture::new(source);
+        let output = fixture.selected_command().output().unwrap();
+        assert_eq!(output.status.code(), Some(1), "{name}: {output:?}");
+        let failure = status(&output);
+        assert_eq!(failure["status"], "unsupported", "{name}: {failure}");
+        assert!(failure.to_string().contains(expected), "{name}: {failure}");
+        fixture.assert_no_capture_artifacts();
+    }
+}
+
+/// A crate with more than 20 bodies is sharded, which renumbers its bodies
+/// callee-first. The `callVia` of `x == y` on `&Tag` must still name
+/// `<Tag as PartialEq>::eq` afterwards, not whatever body takes its old slot
+/// (here one of the `fake_eq` callers, which return `false`), and `eq` must
+/// come first even for a caller whose identity sorts before it.
+#[test]
+fn profile_v2_sharding_keeps_call_via_bound_to_its_callee() {
+    let mut src = String::from(
+        "pub enum Tag { A, B }\n\
+         impl PartialEq for Tag {\n\
+             fn eq(&self, other: &Self) -> bool {\n\
+                 match (self, other) { (Tag::A, Tag::A) | (Tag::B, Tag::B) => true, _ => false }\n\
+             }\n\
+         }\n\
+         pub trait AaaFake { fn fake_eq(&self, other: &Self) -> bool; }\n\
+         impl AaaFake for Tag { fn fake_eq(&self, _: &Self) -> bool { false } }\n\
+         pub fn tag_eq(x: &Tag, y: &Tag) -> bool { x == y }\n\
+         pub struct Aaa;\n\
+         pub trait AaaCaller { fn call(x: &Tag, y: &Tag) -> bool; }\n\
+         impl AaaCaller for Aaa { fn call(x: &Tag, y: &Tag) -> bool { x == y } }\n",
+    );
+    for i in 0..24 {
+        src.push_str(&format!(
+            "pub fn fake_caller_{i:02}(x: &Tag, y: &Tag) -> bool {{ <Tag as AaaFake>::fake_eq(x, y) }}\n"
+        ));
+    }
+    let cap = Capture::new(src.as_bytes());
+    let out = cap.command().arg("--scope=crate").output().unwrap();
+    assert!(out.status.success(), "capture should succeed:\n{}\n{}", stdout(&out), stderr(&out));
+    assert!(cap.output.join("Captured").is_dir(), "expected a sharded capture");
+    let manifest = cap.manifest();
+    let bodies = manifest["program"]["bodies"].as_array().unwrap();
+    assert!(bodies.len() > 20, "{}", bodies.len());
+    let index_of = |identity: &str| {
+        bodies
+            .iter()
+            .position(|body| body["identity"] == identity)
+            .unwrap_or_else(|| panic!("missing body {identity}"))
+    };
+    let eq = index_of("rust-path-v1::<Tag as core::cmp::PartialEq>::eq");
+    for identity in ["rust-path-v1::tag_eq", "rust-path-v1::<Aaa as AaaCaller>::call"] {
+        let caller_index = index_of(identity);
+        assert!(eq < caller_index, "{identity}: {eq} >= {caller_index}");
+        let caller = &bodies[caller_index];
+        let call = caller["blocks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|block| &block["terminator"])
+            .find(|t| t["kind"] == "call_via")
+            .unwrap_or_else(|| panic!("no call_via in {caller}"));
+        assert_eq!(call["callee"], eq, "{caller}");
+    }
+}
+
+/// `<Box<T> as Clone>::clone` for a crate-local `T` that is not
+/// `TrivialClone` allocates a box, runs `T::clone`, and writes the result into
+/// the box. Capture keeps the call, with its argument, as a `call_via`
+/// (`box_clone`) naming `T::clone`. A `TrivialClone` `T` stays the bitwise
+/// `BoxClone`, and a `#[track_caller]` `clone` is refused.
+#[test]
+fn profile_v2_captures_box_clone_of_local_types_as_a_clone_call() {
+    let src = b"\
+        pub enum E { A, B }\n\
+        impl Clone for E { fn clone(&self) -> E { E::B } }\n\
+        pub struct Desc { pub fields: Vec<u32> }\n\
+        impl Clone for Desc {\n\
+            fn clone(&self) -> Self {\n\
+                let mut fields = Vec::new();\n\
+                let mut i = 0;\n\
+                while i < self.fields.len() { fields.push(self.fields[i]); i += 1; }\n\
+                Self { fields }\n\
+            }\n\
+        }\n\
+        #[derive(Clone, Copy)]\n\
+        pub struct P(pub u32);\n\
+        pub fn dup_e(b: &Box<E>) -> Box<E> { b.clone() }\n\
+        pub fn dup_desc(b: &Box<Desc>) -> Box<Desc> { b.clone() }\n\
+        pub fn dup_p(b: &Box<P>) -> Box<P> { b.clone() }\n";
+    let cap = Capture::new(src);
+    let out = cap.command().arg("--scope=crate").arg("--panic=abort").output().unwrap();
+    assert!(
+        out.status.success(),
+        "Box::clone capture should succeed:\n{}\n{}",
+        stdout(&out),
+        stderr(&out)
+    );
+    let manifest = cap.manifest();
+    let bodies = manifest["program"]["bodies"].as_array().unwrap();
+    let index_of = |identity: &str| {
+        bodies
+            .iter()
+            .position(|body| body["identity"] == identity)
+            .unwrap_or_else(|| panic!("missing body {identity} in {manifest}"))
+    };
+    for (caller, clone) in [
+        ("rust-path-v1::dup_e", "rust-path-v1::<E as core::clone::Clone>::clone"),
+        ("rust-path-v1::dup_desc", "rust-path-v1::<Desc as core::clone::Clone>::clone"),
+    ] {
+        let body = &bodies[index_of(caller)];
+        // The return type is `Box<T>`; the call names `T`.
+        let pointee = &body["local_tys"][0]["pointee"];
+        let blocks = body["blocks"].as_array().unwrap();
+        assert_eq!(blocks.len(), 2, "{caller}: {body}");
+        let call = &blocks[0]["terminator"];
+        assert_eq!(call["kind"], "call_via", "{caller}: {body}");
+        assert_eq!(call["via"]["kind"], "box_clone", "{caller}: {body}");
+        assert_eq!(&call["via"]["pointee"], pointee, "{caller}: {body}");
+        assert_eq!(call["callee"], index_of(clone), "{caller}: {body}");
+        assert_eq!(call["args"].as_array().unwrap().len(), 1, "{caller}: {body}");
+        assert_eq!(call["dst"], 0, "{caller}: {body}");
+    }
+    let dup_p = &bodies[index_of("rust-path-v1::dup_p")];
+    assert_eq!(dup_p["blocks"][0]["terminator"]["op"]["kind"], "box_clone", "{dup_p}");
+    let lean = std::fs::read_to_string(cap.output.join("Captured.lean")).unwrap();
+    assert!(lean.contains("(Trusted.MirAst.CallVia.boxClone "), "{lean}");
+
+    let refused = Capture::new(
+        b"pub struct W(pub u32);\n\
+          impl Clone for W { #[track_caller] fn clone(&self) -> W { W(self.0) } }\n\
+          pub fn selected(b: &Box<W>) -> Box<W> { b.clone() }\n",
+    );
+    let output = refused.selected_command().arg("--panic=abort").output().unwrap();
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let failure = status(&output);
+    assert!(failure.to_string().contains("`W::clone` is #[track_caller]"), "{failure}");
+    refused.assert_no_capture_artifacts();
+}
+
 #[test]
 fn profile_v2_captures_no_drop_glue_drop_terminators_in_instantiations() {
     let src = b"pub fn consume<T>(_x: T) {}\n";
@@ -7863,6 +8117,551 @@ fn collect_rec_adts(v: &Value, out: &mut Vec<(u64, Value)>) {
         }
         _ => {}
     }
+}
+
+/// Collect every struct object (`"kind": "struct"`) in a manifest value.
+fn collect_structs(v: &Value, out: &mut Vec<Value>) {
+    match v {
+        Value::Object(map) => {
+            if map.get("kind").and_then(Value::as_str) == Some("struct") {
+                out.push(v.clone());
+            }
+            for child in map.values() {
+                collect_structs(child, out);
+            }
+        }
+        Value::Array(items) => {
+            for child in items {
+                collect_structs(child, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// A tuple that owns a heap buffer has no `.tuple` memory layout, so capture
+/// lowers it to a struct with `rustc`'s field offsets, keeping its fields in
+/// source order (`.1` stays the second element even where `rustc` places it
+/// first), and keys it by that layout, so every occurrence is the same term.
+/// A reference inside such a tuple, or a recursive occurrence, fails closed.
+#[test]
+fn profile_v2_lowers_heap_owning_tuples_to_layout_structs() {
+    let src = br#"
+        pub struct Node {
+            pub id: u64,
+            pub parent: Option<Box<Node>>,
+        }
+
+        pub struct Bounds {
+            pub entries: Vec<(Node, u64)>,
+        }
+
+        pub fn count(b: &Bounds) -> usize {
+            b.entries.len()
+        }
+
+        pub fn count_again(b: &Bounds) -> usize {
+            b.entries.len()
+        }
+
+        pub fn second_len(t: &(u8, Vec<u8>, u16)) -> usize {
+            t.1.len()
+        }
+
+        pub fn make_triple(a: u8, v: Vec<u8>, b: u16) -> (u8, Vec<u8>, u16) {
+            (a, v, b)
+        }
+
+        pub fn make_pair(a: u8, b: u16) -> (u8, u16) {
+            (a, b)
+        }
+    "#;
+    let fixture = Capture::new(src);
+    let out = fixture.command().arg("--scope=crate").output().unwrap();
+    assert!(out.status.success(), "{}\n{}", stdout(&out), stderr(&out));
+    let manifest = fixture.manifest();
+    let mut structs = Vec::new();
+    collect_structs(&manifest, &mut structs);
+    let offsets = |s: &Value| s["layout"]["field_offsets"].clone();
+    // `(Node, u64)`: rustc's 24-byte layout, `Node` at 0 and the `u64` at 16.
+    let pair: Vec<&Value> = structs
+        .iter()
+        .filter(|s| s["fields"].as_array().is_some_and(|f| f.len() == 2 && f[0]["kind"] == "rec_adt"))
+        .collect();
+    assert!(!pair.is_empty(), "{manifest}");
+    for s in &pair {
+        assert_eq!(*s, pair[0], "tuple struct is not canonical");
+        assert_eq!(s["layout"]["size"], 24, "{s}");
+        assert_eq!(offsets(s), serde_json::json!([0, 16]), "{s}");
+    }
+    // `(u8, Vec<u8>, u16)`: rustc puts the `Vec` first, but it stays field 1.
+    let triple = structs
+        .iter()
+        .find(|s| s["fields"].as_array().is_some_and(|f| f.len() == 3))
+        .unwrap_or_else(|| panic!("{manifest}"));
+    assert_eq!(triple["fields"][1]["kind"], "vec", "{triple}");
+    assert_eq!(offsets(triple), serde_json::json!([24, 0, 26]), "{triple}");
+    let lean = std::fs::read_to_string(fixture.output.join("Captured.lean")).unwrap();
+    assert!(lean.contains("[24, 0, 26]"), "{lean}");
+    // Building the triple builds that struct; a tuple of primitives is still
+    // built as a tuple.
+    assert!(
+        lean.lines().any(|l| l.contains("Rvalue.aggregateStruct") && l.contains("[24, 0, 26]")),
+        "{lean}"
+    );
+    assert!(lean.contains("Trusted.MirAst.Rvalue.aggregateTuple"), "{lean}");
+
+    for (name, source, needle) in [
+        (
+            "ref-in-heap-tuple",
+            &b"pub fn f(t: &(&u8, Vec<u8>)) -> usize { t.1.len() }\n"[..],
+            "outside the Profile v2",
+        ),
+        (
+            "recursive-in-tuple",
+            &b"pub struct T { pub kids: Vec<(Box<T>, u8)> }\n\
+               pub fn f(t: &T) -> usize { t.kids.len() }\n"[..],
+            "recursive occurrence inside the tuple",
+        ),
+    ] {
+        let fixture = Capture::new(source);
+        let out = fixture.command().arg("--scope=crate").output().unwrap();
+        assert_eq!(out.status.code(), Some(1), "{name}: {out:?}");
+        let failure = status(&out);
+        assert!(failure.to_string().contains(needle), "{name}: {failure}");
+    }
+}
+
+/// A tuple of owned data with a non-primitive element (here a fieldless
+/// enum or a struct) is lowered to a layout struct too, so it can be the
+/// payload of an `Option`, as Starnix eBPF's
+/// `Option<(usize, u8, VerifierLogEvent)>` is. A tuple of primitives and
+/// scalar `Option`s only, a tuple holding a reference, and the `(int, bool)`
+/// overflow pair stay `.tuple`.
+#[test]
+fn profile_v2_lowers_only_tuples_with_non_primitive_owned_elements() {
+    let src = br#"
+        #[derive(Clone, Copy)]
+        pub enum Kind { A, B }
+
+        pub struct P { pub x: u32 }
+
+        pub struct Log {
+            pub last: Option<(usize, u8, Kind)>,
+            pub pair: (P, u16),
+        }
+
+        pub fn last_kind_is_some(l: &Log) -> bool {
+            l.last.is_some()
+        }
+
+        pub fn prims(a: u8, b: u16) -> u16 {
+            let t = (a, b);
+            t.1
+        }
+
+        pub fn with_ref(a: &u8, b: u8) -> u8 {
+            let t = (a, b);
+            *t.0 + t.1
+        }
+
+        pub fn opt_pair(a: bool, b: Option<u64>) -> bool {
+            let t = (a, b);
+            t.0
+        }
+
+        pub fn overflow_pair(a: u32, b: u32) -> bool {
+            a.overflowing_add(b).1
+        }
+    "#;
+    let fixture = Capture::new(src);
+    let out = fixture.command().arg("--scope=crate").output().unwrap();
+    assert!(out.status.success(), "{}\n{}", stdout(&out), stderr(&out));
+    let manifest = fixture.manifest();
+    let mut structs = Vec::new();
+    collect_structs(&manifest, &mut structs);
+    // `(usize, u8, Kind)` and `(P, u16)` are lowered.
+    assert!(
+        structs.iter().any(|s| s["fields"].as_array().is_some_and(|f| {
+            f.len() == 3 && f[2]["kind"] == "enum"
+        })),
+        "{manifest}"
+    );
+    assert!(
+        structs.iter().any(|s| s["fields"].as_array().is_some_and(|f| {
+            f.len() == 2 && f[0]["kind"] == "struct"
+        })),
+        "{manifest}"
+    );
+    // `(u8, u16)`, `(&u8, u8)`, and `(bool, Option<u64>)` stay tuples, and
+    // `(u32, bool)` an overflow pair.
+    let bodies = manifest["program"]["bodies"].as_array().unwrap();
+    let body = |name: &str| {
+        bodies
+            .iter()
+            .find(|b| b["identity"].as_str().unwrap().ends_with(name))
+            .unwrap_or_else(|| panic!("missing {name}: {manifest}"))
+    };
+    for (name, kind) in [
+        ("prims", "tuple"),
+        ("with_ref", "tuple"),
+        ("opt_pair", "tuple"),
+        ("overflow_pair", "overflow_pair"),
+    ] {
+        let tys = body(name)["local_tys"].as_array().unwrap();
+        assert!(tys.iter().any(|t| t["kind"] == kind), "{name}: {tys:?}");
+        assert!(tys.iter().all(|t| t["kind"] != "struct"), "{name}: {tys:?}");
+    }
+}
+
+/// A local that no statement, terminator, or debuginfo entry mentions is
+/// unobservable, so capture keeps it with type `()` when the model cannot
+/// express its type. `rustc` leaves such locals behind when it removes the
+/// fake borrows of a match guard: here the `&&mut T` borrow of `big_b`'s
+/// scrutinee (`_4`), as in Starnix eBPF's `Type::set_null`, is the only local
+/// erased; the `&&T` borrow of `ws`'s (`_2`), as in `Type::written_scalar`, is
+/// an admitted two-level local and keeps its type. A local that is mentioned,
+/// even only by storage markers and debuginfo, keeps its type and still fails
+/// closed.
+#[test]
+fn profile_v2_erases_only_dead_locals_of_unsupported_types() {
+    let src = br#"
+        pub enum T { A(u64), B { id: u64, v: Vec<u8> }, C }
+
+        impl T {
+            pub fn ws(&self) -> Option<u64> {
+                match self {
+                    T::A(d) if *d > 3 => Some(*d),
+                    _ => None,
+                }
+            }
+
+            pub fn big_b(&mut self, n: u64) -> u8 {
+                match self {
+                    T::B { .. } if n > 3 => 1,
+                    _ => 0,
+                }
+            }
+        }
+    "#;
+    let fixture = Capture::new(src);
+    let out = fixture.command().arg("--scope=crate").output().unwrap();
+    assert!(out.status.success(), "{}\n{}", stdout(&out), stderr(&out));
+    let manifest = fixture.manifest();
+    let bodies = manifest["program"]["bodies"].as_array().unwrap();
+    for (name, erased) in [("ws", vec![]), ("big_b", vec![4])] {
+        let body = bodies
+            .iter()
+            .find(|b| b["identity"].as_str().unwrap().ends_with(name))
+            .unwrap_or_else(|| panic!("missing {name}: {manifest}"));
+        let units: Vec<usize> = body["local_tys"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .enumerate()
+            .filter(|(_, t)| t["kind"] == "unit")
+            .map(|(i, _)| i)
+            .collect();
+        assert_eq!(units, erased, "{name}: {body}");
+    }
+
+    let fixture = Capture::new(b"pub fn uninit() -> u8 { let _x: f64; 0 }\n");
+    let out = fixture.command().arg("--scope=crate").output().unwrap();
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    let failure = status(&out);
+    assert!(failure.to_string().contains("f64"), "{failure}");
+}
+
+/// A match guard binds by reference, so a binding of a field reached through
+/// `&self` is a two-level `&&T` local, as in Starnix eBPF's
+/// `Type::written_scalar` (`&&ScalarValueData`) and `Type::constraint`
+/// (`&&Box<Type>`). Such a local is admitted when both references are shared
+/// and the inner one is an admitted local. A `& &mut T` binding, which a
+/// guard on a `&mut self` match creates, a `&mut &T`, and a `&&T` signature
+/// stay refused.
+#[test]
+fn profile_v2_admits_shared_two_level_reference_locals() {
+    let src = br#"
+        pub struct S { pub x: u64 }
+
+        pub enum T { A(S), B(Box<u8>), C }
+
+        impl T {
+            pub fn a_x(&self) -> u64 {
+                match self {
+                    T::A(s) if s.x > 3 => s.x,
+                    _ => 0,
+                }
+            }
+
+            pub fn b_big(&self) -> bool {
+                match self {
+                    T::B(b) if **b > 3 => true,
+                    _ => false,
+                }
+            }
+        }
+    "#;
+    let fixture = Capture::new(src);
+    let out = fixture.command().arg("--scope=crate").output().unwrap();
+    assert!(out.status.success(), "{}\n{}", stdout(&out), stderr(&out));
+    let manifest = fixture.manifest();
+    let bodies = manifest["program"]["bodies"].as_array().unwrap();
+    for (name, inner) in [("a_x", "struct"), ("b_big", "box")] {
+        let body = bodies
+            .iter()
+            .find(|b| b["identity"].as_str().unwrap().ends_with(name))
+            .unwrap_or_else(|| panic!("missing {name}: {manifest}"));
+        let tys = body["local_tys"].as_array().unwrap();
+        assert!(
+            tys.iter().any(|t| t["kind"] == "ref"
+                && t["pointee"]["kind"] == "ref"
+                && t["pointee"]["pointee"]["kind"] == inner),
+            "{name}: {tys:?}"
+        );
+    }
+
+    for (name, source, needle) in [
+        (
+            "guard-on-mut-self",
+            &b"pub struct S { pub x: u64 }\n\
+               pub enum T { A(S), C }\n\
+               pub fn f(t: &mut T) -> u64 { match t { T::A(s) if s.x > 3 => 1, _ => 0 } }\n"[..],
+            "outside the Profile v2 type fragment",
+        ),
+        (
+            "mut-outer",
+            &b"pub fn f(a: &u8) -> u8 { let mut r: &u8 = a; let m: &mut &u8 = &mut r; **m }\n"[..],
+            "outside the Profile v2 type fragment",
+        ),
+        (
+            "signature",
+            &b"pub struct S { pub x: u64 }\n\
+               pub fn f(a: &&S) -> u64 { a.x }\n"[..],
+            "nested `&&T` reference",
+        ),
+    ] {
+        let fixture = Capture::new(source);
+        let out = fixture.command().arg("--scope=crate").output().unwrap();
+        assert_eq!(out.status.code(), Some(1), "{name}: {out:?}");
+        let failure = status(&out);
+        assert!(failure.to_string().contains(needle), "{name}: {failure}");
+    }
+}
+
+/// A payload enum whose fields are shared references or heap-free owned
+/// data, such as Starnix eBPF's `Result<&Type, VerifierErrorKind>` returned by
+/// `Type::inner`, is a local, argument, and return type: it is built, matched,
+/// and its reference copied out. It is not owned data, so it may not be a
+/// heap element, a pointee, or an `Option` payload, and a mutable reference
+/// or a heap handle beside a reference keeps the enum out.
+#[test]
+fn profile_v2_admits_payload_enums_with_shared_reference_fields() {
+    let src = br#"
+        pub struct Big { pub x: u64 }
+
+        #[derive(Clone, Copy)]
+        pub enum E { A, B(u8) }
+
+        pub fn inner(b: &Big, ok: bool) -> Result<&Big, E> {
+            if ok { Ok(b) } else { Err(E::B(1)) }
+        }
+
+        pub fn user(b: &Big, ok: bool) -> u64 {
+            match inner(b, ok) {
+                Ok(r) => r.x,
+                Err(_) => 0,
+            }
+        }
+    "#;
+    let fixture = Capture::new(src);
+    let out = fixture.command().arg("--scope=crate").output().unwrap();
+    assert!(out.status.success(), "{}\n{}", stdout(&out), stderr(&out));
+    let manifest = fixture.manifest();
+    let bodies = manifest["program"]["bodies"].as_array().unwrap();
+    for name in ["inner", "user"] {
+        let body = bodies
+            .iter()
+            .find(|b| b["identity"].as_str().unwrap().ends_with(name))
+            .unwrap_or_else(|| panic!("missing {name}: {manifest}"));
+        let tys = body["local_tys"].as_array().unwrap();
+        assert!(
+            tys.iter().any(|t| t["kind"] == "adt_enum"
+                && t["variants"].as_array().is_some_and(|vs| vs.iter().any(|v| {
+                    v["fields"].as_array().is_some_and(|fs| fs.iter().any(|f| f["kind"] == "ref"))
+                }))),
+            "{name}: {tys:?}"
+        );
+    }
+
+    for (name, source, needle) in [
+        (
+            "mut-ref-field",
+            &b"pub fn f(b: &mut u8) -> Result<&mut u8, u8> { Ok(b) }\n"[..],
+            "contains a reference or raw pointer",
+        ),
+        (
+            "option-payload",
+            &b"pub fn f(b: &u8) -> Option<Result<&u8, u8>> { Some(Ok(b)) }\n"[..],
+            "outside the Profile v2",
+        ),
+        (
+            "vec-elem",
+            &b"pub fn f(v: &Vec<Result<&u8, u8>>) -> usize { v.len() }\n"[..],
+            "outside the Profile v2",
+        ),
+        (
+            "heap-beside-ref",
+            &b"pub fn f(b: &u8) -> Result<&u8, Box<u8>> { Ok(b) }\n"[..],
+            "outside the Profile v2",
+        ),
+    ] {
+        let fixture = Capture::new(source);
+        let out = fixture.command().arg("--scope=crate").output().unwrap();
+        assert_eq!(out.status.code(), Some(1), "{name}: {out:?}");
+        let failure = status(&out);
+        assert!(failure.to_string().contains(needle), "{name}: {failure}");
+    }
+}
+
+/// `?` desugars through `ControlFlow<R, T>` and the residuals
+/// `Result<Infallible, E>` and `Option<Infallible>`. `rustc` lays a residual
+/// out as `Variants::Single { index }` of its one inhabited variant (`Err`,
+/// index 1, or `None`, index 0), which capture records as an untagged
+/// (`single`) payload enum naming that variant, with `Infallible` as `!`.
+/// `ControlFlow` is a sysroot payload enum like `Result`.
+#[test]
+fn profile_v2_captures_try_residual_and_control_flow_types() {
+    let src = br#"
+        use core::convert::Infallible;
+        use core::ops::ControlFlow;
+
+        #[derive(Clone, Copy)]
+        pub enum E { A, B(u8) }
+
+        pub fn err_of(r: Result<Infallible, E>) -> E {
+            match r {
+                Err(e) => e,
+                Ok(x) => match x {},
+            }
+        }
+
+        pub fn none_of(o: Option<Infallible>) -> bool {
+            match o {
+                None => true,
+                Some(x) => match x {},
+            }
+        }
+
+        pub fn cont(c: ControlFlow<E, u16>) -> u16 {
+            match c {
+                ControlFlow::Continue(x) => x,
+                ControlFlow::Break(_) => 0,
+            }
+        }
+    "#;
+    let fixture = Capture::new(src);
+    let out = fixture.command().arg("--scope=crate").output().unwrap();
+    assert!(out.status.success(), "{}\n{}", stdout(&out), stderr(&out));
+    let manifest = fixture.manifest();
+    let bodies = manifest["program"]["bodies"].as_array().unwrap();
+    let arg_ty = |name: &str| {
+        let body = bodies
+            .iter()
+            .find(|b| b["identity"].as_str().unwrap().ends_with(name))
+            .unwrap_or_else(|| panic!("missing {name}: {manifest}"));
+        body["local_tys"][1].clone()
+    };
+    for (name, index) in [("err_of", 1), ("none_of", 0)] {
+        let ty = arg_ty(name);
+        assert_eq!(ty["kind"], "adt_enum", "{name}: {ty}");
+        assert_eq!(ty["layout"]["encoding"]["kind"], "single", "{name}: {ty}");
+        assert_eq!(ty["layout"]["tag_valid_start"], index.to_string(), "{name}: {ty}");
+        let other = &ty["variants"][1 - index];
+        assert_eq!(other["fields"][0]["kind"], "never", "{name}: {ty}");
+    }
+    let ty = arg_ty("cont");
+    assert_eq!(ty["kind"], "adt_enum", "{ty}");
+    assert_eq!(ty["variants"].as_array().map(Vec::len), Some(2), "{ty}");
+}
+
+/// `?` on `Result` and `Option` lowers to the `CoreCallOp`s for `Try::branch`
+/// and `FromResidual::from_residual`. The error is converted with the
+/// identity `From` only, so `?` that converts one error type into another is
+/// refused.
+#[test]
+fn profile_v2_captures_question_mark_with_identity_from() {
+    let src = br#"
+        #[derive(Clone, Copy)]
+        pub enum E { A, B(u8) }
+
+        fn get(x: u8) -> Result<u8, E> {
+            if x > 3 { Ok(x) } else { Err(E::A) }
+        }
+
+        pub fn res(x: u8) -> Result<u8, E> {
+            let y = get(x)?;
+            Ok(y + 1)
+        }
+
+        pub fn opt(x: Option<u8>) -> Option<u8> {
+            let y = x?;
+            Some(y)
+        }
+    "#;
+    let fixture = Capture::new(src);
+    let out = fixture.command().arg("--scope=crate").output().unwrap();
+    assert!(out.status.success(), "{}\n{}", stdout(&out), stderr(&out));
+    let lean = fixture.lean_source();
+    for op in ["tryBranchResult", "fromResidualResult", "tryBranchOption", "fromResidualOption"] {
+        assert!(lean.contains(&format!("Trusted.MirAst.CoreCallOp.{op} ")), "{op}: {lean}");
+    }
+
+    let fixture = Capture::new(b"pub fn f(r: Result<u8, u8>) -> Result<u8, u16> { Ok(r?) }\n");
+    let out = fixture.command().arg("--scope=crate").output().unwrap();
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    let failure = status(&out);
+    assert!(failure.to_string().contains("with `From` is unsupported"), "{failure}");
+}
+
+/// An array whose elements own heap buffers, such as Starnix eBPF's
+/// `registers: [Type; 10]`, is owned data: it may be a struct field or a
+/// local, and its elements are projected and laid out at `rustc`'s stride.
+#[test]
+fn profile_v2_captures_arrays_of_owned_data() {
+    let src = br#"
+        pub struct Node {
+            pub id: u64,
+            pub parent: Option<Box<Node>>,
+        }
+
+        pub struct Regs {
+            pub regs: [Node; 3],
+            pub bufs: [Vec<u8>; 2],
+            pub pc: u32,
+        }
+
+        pub fn reg_id(r: &Regs, i: usize) -> u64 {
+            r.regs[i].id
+        }
+
+        pub fn buf_len(r: &Regs) -> usize {
+            r.bufs[1].len()
+        }
+    "#;
+    let fixture = Capture::new(src);
+    let out = fixture.command().arg("--scope=crate").output().unwrap();
+    assert!(out.status.success(), "{}\n{}", stdout(&out), stderr(&out));
+    let manifest = fixture.manifest();
+    let mut structs = Vec::new();
+    collect_structs(&manifest, &mut structs);
+    let regs = structs
+        .iter()
+        .find(|s| s["fields"].as_array().is_some_and(|f| f.len() == 3 && f[0]["kind"] == "array"))
+        .unwrap_or_else(|| panic!("{manifest}"));
+    assert_eq!(regs["fields"][0]["elem"]["kind"], "rec_adt", "{regs}");
+    assert_eq!(regs["fields"][0]["len"], 3, "{regs}");
+    assert_eq!(regs["fields"][1]["elem"]["kind"], "vec", "{regs}");
 }
 
 /// Self-recursive structs reached through a direct `Box<Self>`,
@@ -9511,12 +10310,12 @@ fn profile_v2_refuses_unmodeled_default_partial_eq_nested_refs_and_local_orderin
         (
             "ref_bool_partial_eq",
             b"pub fn selected(a: &bool, b: &bool) -> bool { a == b }\n",
-            "outside the Profile v2 type fragment",
+            "unsupported PartialEq::eq types",
         ),
         (
             "ref_unit_partial_eq",
             b"pub fn selected(a: &(), b: &()) -> bool { a == b }\n",
-            "outside the Profile v2 type fragment",
+            "unsupported PartialEq::eq types",
         ),
         (
             "mut_ref_int_partial_eq",
@@ -9531,12 +10330,12 @@ fn profile_v2_refuses_unmodeled_default_partial_eq_nested_refs_and_local_orderin
         (
             "nested_ref_signature_param",
             b"pub fn selected(a: &&u32) -> u32 { **a }\n",
-            "nested `&&int` reference",
+            "nested `&&T` reference",
         ),
         (
             "nested_ref_signature_return",
             b"pub fn selected<'a>(a: &'a &'a u32) -> &'a &'a u32 { a }\n",
-            "nested `&&int` reference",
+            "nested `&&T` reference",
         ),
         (
             "option_nested_ref",
@@ -9553,14 +10352,6 @@ fn profile_v2_refuses_unmodeled_default_partial_eq_nested_refs_and_local_orderin
                   let rr: &&&u32 = &r;\n\
                   ***rr\n\
               }\n",
-            "outside the Profile v2 type fragment",
-        ),
-        (
-            "local_enum_partial_eq",
-            b"#[repr(u8)]\n\
-              #[derive(Copy, Clone, PartialEq)]\n\
-              pub enum Tag { A = 0, B = 1 }\n\
-              pub fn selected(a: &Tag, b: &Tag) -> bool { a == b }\n",
             "outside the Profile v2 type fragment",
         ),
     ];
@@ -9786,6 +10577,38 @@ fn profile_v2_captures_heap_owning_drop_glue() {
     );
 }
 
+/// `Drop` of projected and dereferenced places: the drop half of
+/// `s.v = ...` through `&mut S` (`drop((*_1).0)`) and of `*e = ...` through
+/// `&mut E` for a payload enum (`drop(*_1)`). (A tuple whose field has drop
+/// glue owns a heap handle and is lowered to a struct, whose partial move is
+/// refused at the move, so a tuple-field `Drop` is covered by the `ir` unit
+/// test instead.)
+#[test]
+fn profile_v2_captures_projected_and_deref_drops() {
+    let src = b"\
+        pub struct S { pub v: Vec<u8>, pub n: u32 }\n\
+        pub fn clear(s: &mut S) { s.v = Vec::new(); }\n\
+        pub enum E { A(Vec<u8>), B }\n\
+        pub fn set(e: &mut E, v: E) { *e = v; }\n";
+    let cap = Capture::new(src);
+    let out = cap.command().args(["--panic=abort", "--scope=crate"]).output().unwrap();
+    assert!(
+        out.status.success(),
+        "projected Drop capture should succeed:\n{}\n{}",
+        stdout(&out),
+        stderr(&out)
+    );
+    let manifest = cap.manifest();
+    for identity in ["rust-path-v1::clear", "rust-path-v1::set"] {
+        let kinds = body_terminator_kinds(&manifest, identity);
+        assert!(kinds.iter().any(|kind| *kind == "drop"), "{identity}: {kinds:?}");
+    }
+    let lean = cap.lean_source();
+    let needle = "Trusted.MirAst.TerminatorKind.drop (Trusted.MirAst.Place.mk 1 \
+                  [Trusted.MirAst.ProjectionElem.deref, (Trusted.MirAst.ProjectionElem.field 0";
+    assert!(lean.contains(needle), "missing {needle}:\n{lean}");
+}
+
 /// Drop glue the model does not run is refused: a `Drop` impl on a type that
 /// the type fragment otherwise admits (a fieldless enum), alone or in a
 /// tuple, or on a struct owning a `Vec`.
@@ -9911,8 +10734,8 @@ fn refuses_unsupported_core_scalar_ops() {
             "lacks v2 layout",
         ),
         (
-            "size-of-array-of-option",
-            "pub fn selected() -> usize { core::mem::size_of::<[Option<u64>; 2]>() }\n",
+            "size-of-array-of-ref",
+            "pub fn selected() -> usize { core::mem::size_of::<[&'static u64; 2]>() }\n",
             "unsupported core::mem::size_of type",
         ),
         (

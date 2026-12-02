@@ -451,7 +451,8 @@ private theorem evalStepV2_term {p : Program} {s : State} {frame : FrameState}
       Trusted.MirSemantics.getElem? body.basicBlocks frame.blockIdx = some bb)
     (hEnd : frame.stmtIdx = bb.statements.length)
     (hNC : (match bb.terminator with
-      | .call _ _ _ _ _ | .callNe _ _ _ _ _ => false
+      | .call _ _ _ _ _ | .callNe _ _ _ _ _
+      | .callVia _ _ _ _ _ _ => false
       | _ => true) = true) :
     evalStepV2 p s =
       evalTerminatorV2 body bb frame s.mem s.callerMem p.panicStrategy

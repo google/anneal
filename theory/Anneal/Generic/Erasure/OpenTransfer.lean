@@ -1699,7 +1699,7 @@ theorem evalStep_single_preserves_defId (p : Program) (df : FrameState)
                               | optionVal optV => cases optV <;> (cases h)
               | unreachable | unwindResume
               | coreCall _ _ _ _ _ | unsupported | callNe _ _ _ _ _
-              | drop _ _ _ =>
+              | callVia _ _ _ _ _ _ | drop _ _ _ =>
                   intro h; dsimp only [attachCallers] at h; cases h
 
 /-- `evalOpenOperand` preserves `frame.defId`. -/

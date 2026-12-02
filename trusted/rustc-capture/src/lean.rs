@@ -723,6 +723,22 @@ fn core_call_op(op: &CoreCallOp, indent: usize) -> String {
         CoreCallOp::OptionUnwrap { inner } => {
             format!("(Trusted.MirAst.CoreCallOp.optionUnwrap {})", ty_at(inner, indent))
         }
+        CoreCallOp::TryBranchResult { ok, err } => format!(
+            "(Trusted.MirAst.CoreCallOp.tryBranchResult {} {})",
+            ty_at(ok, indent),
+            ty_at(err, indent)
+        ),
+        CoreCallOp::TryBranchOption { inner } => {
+            format!("(Trusted.MirAst.CoreCallOp.tryBranchOption {})", ty_at(inner, indent))
+        }
+        CoreCallOp::FromResidualResult { ok, err } => format!(
+            "(Trusted.MirAst.CoreCallOp.fromResidualResult {} {})",
+            ty_at(ok, indent),
+            ty_at(err, indent)
+        ),
+        CoreCallOp::FromResidualOption { inner } => {
+            format!("(Trusted.MirAst.CoreCallOp.fromResidualOption {})", ty_at(inner, indent))
+        }
         CoreCallOp::DefaultVal { ty } => {
             format!("(Trusted.MirAst.CoreCallOp.defaultVal {})", ty_at(ty, indent))
         }
@@ -884,6 +900,36 @@ fn terminator_at(term: &Terminator, indent: usize) -> String {
             format!(
                 "(Trusted.MirAst.TerminatorKind.callNe\n\
                  {child_pad}{eq_callee}\n\
+                 {child_pad}{}\n\
+                 {child_pad}(Trusted.MirAst.Place.mk {dst} [])\n\
+                 {child_pad}{}\n\
+                 {child_pad}Trusted.MirAst.UnwindAction.{})",
+                list_pretty(args, indent + 2, operand_at),
+                block_target_opt(*target),
+                unwind.lean_name(),
+            )
+        }
+        Terminator::CallVia {
+            via,
+            callee,
+            args,
+            dst,
+            target,
+            unwind,
+        } => {
+            let child_pad = " ".repeat(indent + 2);
+            let via = match via {
+                crate::ir::CallVia::RefPartialEq { negate } => {
+                    format!("(Trusted.MirAst.CallVia.refPartialEq {negate})")
+                }
+                crate::ir::CallVia::BoxClone { pointee } => {
+                    format!("(Trusted.MirAst.CallVia.boxClone {})", ty_at(pointee, indent + 2))
+                }
+            };
+            format!(
+                "(Trusted.MirAst.TerminatorKind.callVia\n\
+                 {child_pad}{via}\n\
+                 {child_pad}{callee}\n\
                  {child_pad}{}\n\
                  {child_pad}(Trusted.MirAst.Place.mk {dst} [])\n\
                  {child_pad}{}\n\

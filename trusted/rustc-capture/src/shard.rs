@@ -664,15 +664,17 @@ struct CoarsenedBucket {
 }
 
 /// Indices into `Program::bodies` that `body`'s terminators call:
-/// `Terminator::Call::callee` and `Terminator::CallNe::eq_callee`. These are
-/// the edges the Lean program follows, so sharding derives its call graph
-/// from them as well as from `Body::callees`.
+/// `Terminator::Call::callee`, `Terminator::CallNe::eq_callee`, and
+/// `Terminator::CallVia::callee`. These are the edges the Lean program
+/// follows, so sharding derives its call graph from them as well as from
+/// `Body::callees`.
 fn terminator_callee_indices(body: &ir::Body) -> BTreeSet<usize> {
     body.blocks()
         .iter()
         .filter_map(|block| match &block.terminator {
             ir::Terminator::Call { callee, .. } => Some(*callee),
             ir::Terminator::CallNe { eq_callee, .. } => Some(*eq_callee),
+            ir::Terminator::CallVia { callee, .. } => Some(*callee),
             _ => None,
         })
         .collect()
@@ -1589,5 +1591,82 @@ mod tests {
         assert_eq!(ne_shard.shard_idx, shard_of("rust-path-v1::z_eq").shard_idx);
         assert!(ne_shard.has_cycle);
         assert_eq!(prepared.manifest.cyclic_sccs, 1);
+    }
+
+    #[test]
+    fn sharding_remaps_call_ne_and_call_via_callee_indices_after_body_reorder() {
+        // As above, for the `eq` body of `CallNe` and the callee of
+        // `CallVia`: `a_caller` (index 0) compares through both into
+        // `z_eq` (index 2), which callee-first sharding moves before it.
+        let pair = Ty::Struct(ir::StructTy::try_new(7, 1, 0, vec![0], vec![Ty::Bool]).unwrap());
+        let pair_ref =
+            Ty::Ref { mutability: ir::Mutability::Shared, pointee: Box::new(pair.clone()) };
+        let pair_ref_ref =
+            Ty::Ref { mutability: ir::Mutability::Shared, pointee: Box::new(pair_ref.clone()) };
+        let call_block = |terminator| Block { statements: vec![], terminator };
+        let caller = Body::try_new_with_callees(
+            2,
+            false,
+            vec![
+                Ty::Bool,
+                pair_ref.clone(),
+                pair_ref.clone(),
+                pair_ref_ref.clone(),
+                pair_ref_ref,
+            ],
+            vec![
+                call_block(Terminator::CallNe {
+                    eq_callee: 2,
+                    args: vec![ir::Operand::Copy { local: 1 }, ir::Operand::Copy { local: 2 }],
+                    dst: 0,
+                    target: Some(1),
+                    unwind: ir::UnwindAction::Continue,
+                }),
+                call_block(Terminator::CallVia {
+                    via: ir::CallVia::RefPartialEq { negate: false },
+                    callee: 2,
+                    args: vec![ir::Operand::Copy { local: 3 }, ir::Operand::Copy { local: 4 }],
+                    dst: 0,
+                    target: Some(2),
+                    unwind: ir::UnwindAction::Continue,
+                }),
+                Block { statements: vec![], terminator: Terminator::Ret },
+            ],
+            "rust-path-v1::a_caller".into(),
+            BTreeSet::from(["rust-path-v1::z_eq".to_owned()]),
+        )
+        .unwrap();
+        let pad = synth_body("rust-path-v1::m_pad", 1, &[]);
+        let eq = Body::try_new_with_callees(
+            2,
+            false,
+            vec![Ty::Bool, pair_ref.clone(), pair_ref],
+            vec![Block { statements: vec![], terminator: Terminator::Ret }],
+            "rust-path-v1::z_eq".into(),
+            BTreeSet::new(),
+        )
+        .unwrap();
+        let mut m = dummy_manifest(vec![caller, pad, eq]);
+        let cfg = ShardConfig {
+            shard_min_bodies: 2,
+            shard_max_bodies: 1,
+            shard_max_ast_nodes: 100_000,
+        };
+        let _ = maybe_shard_manifest(&mut m, cfg).unwrap().unwrap();
+        let index_of = |identity: &str| {
+            m.program.bodies().iter().position(|b| b.identity() == identity).unwrap()
+        };
+        let new_eq_idx = index_of("rust-path-v1::z_eq");
+        let new_caller_idx = index_of("rust-path-v1::a_caller");
+        assert!(new_eq_idx < new_caller_idx);
+        let blocks = m.program.bodies()[new_caller_idx].blocks();
+        match &blocks[0].terminator {
+            Terminator::CallNe { eq_callee, .. } => assert_eq!(*eq_callee, new_eq_idx),
+            other => panic!("expected CallNe terminator, got {other:?}"),
+        }
+        match &blocks[1].terminator {
+            Terminator::CallVia { callee, .. } => assert_eq!(*callee, new_eq_idx),
+            other => panic!("expected CallVia terminator, got {other:?}"),
+        }
     }
 }

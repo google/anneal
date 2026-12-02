@@ -1513,69 +1513,15 @@ private theorem refValid_shared_of_mut_ref {m : MemoryState}
       | array _ | optionVal _ | range _ _ | vec _ _ _ | boxPtr _ _ | adtVal _ _ =>
         cases h)
   | shared =>
-    cases rpt with
-    | int w s =>
+    -- `&&int` and every other intra-body `&&T` are admitted only behind a
+    -- shared outer reference, so the `&mut &T` hypothesis is unsupported.
+    cases rpt <;> (
       cases v with
       | ptr p =>
         dsimp only at h
         have ⟨hU, _⟩ := ite_err_eq_ok h
         cases hU
-      | _ => cases h
-    | _ =>
-      cases v with
-      | ptr p =>
-        dsimp only at h
-        dsimp only
-        let ⟨hSup, h0⟩ := ite_err_eq_ok h
-        rw [ite_bool_false hSup]
-        cases hLay : layoutOfTyV2 _ with
-        | none => rw [hLay] at h0; dsimp only at h0; cases h0
-        | some lay =>
-          rw [hLay] at h0
-          dsimp only at h0
-          dsimp only
-          cases hAid : p.allocId with
-          | none =>
-            rw [hAid] at h0
-            dsimp only at h0
-            dsimp only
-            have ⟨hN1, h01⟩ := ite_err_eq_ok h0
-            have ⟨hN2, h02⟩ := ite_err_eq_ok h01
-            rw [ite_bool_false hN1, ite_bool_false hN2]
-            cases hD : decodeValV2 profileV2TargetEndian _ [] with
-            | error k => rw [hD] at h02; cases h02
-            | ok o =>
-              rw [hD] at h02
-              cases o with
-              | none => cases h02
-              | some decVal => exact ownedValidInMem_shared_of_mut _ _ h02
-          | some aid =>
-            rw [hAid] at h0
-            dsimp only at h0
-            dsimp only
-            cases hFind : findAllocation aid m.allocations with
-            | none => rw [hFind] at h0; dsimp only at h0; cases h0
-            | some a =>
-              rw [hFind] at h0
-              dsimp only at h0
-              dsimp only
-              let ⟨hG, h3⟩ := ite_err_eq_ok h0
-              let ⟨_, h4⟩ := ite_err_eq_ok h3
-              rw [ite_bool_false hG,
-                ite_bool_false
-                  (rfl : (Mutability.beq .shared .mut && Nat.blt 0 lay.size &&
-                    !Mutability.beq a.mutability .mut) = false)]
-              cases hD : decodeValV2 profileV2TargetEndian _ _ with
-              | error k => rw [hD] at h4; cases h4
-              | ok o =>
-                rw [hD] at h4
-                cases o with
-                | none => cases h4
-                | some decVal => exact ownedValidInMem_shared_of_mut _ _ h4
-      | scalar _ | bool _ | char _ | ordering _ | unit | enumVal _ _
-      | slicePtr _ _ | rangeTo _ | rangeFrom _ | bytes _ | tuple _
-      | array _ | optionVal _ | range _ _ | vec _ _ _ | boxPtr _ _ | adtVal _ _ =>
-        cases h
+      | _ => cases h)
 /-- Weaken `&mut T` / `&mut [T]` `refValidInMem` to shared `&T` / `&[T]`. -/
 theorem refValid_shared_of_mut {m : MemoryState} {pointee : MirTy} {v : Val}
     (h : refValidInMem m .mut pointee v = .ok ()) :
@@ -1735,69 +1681,15 @@ theorem refValid_shared_of_mut {m : MemoryState} {pointee : MirTy} {v : Val}
         | array _ | optionVal _ | range _ _ | vec _ _ _ | boxPtr _ _ | adtVal _ _ =>
           cases h)
     | shared =>
-      cases rpt with
-      | int w s =>
+      -- `&&int` and every other intra-body `&&T` are admitted only behind a
+      -- shared outer reference, so the `&mut &T` hypothesis is unsupported.
+      cases rpt <;> (
         cases v with
         | ptr p =>
           dsimp only at h
           have ⟨hU, _⟩ := ite_err_eq_ok h
           cases hU
-        | _ => cases h
-      | _ =>
-        cases v with
-        | ptr p =>
-          dsimp only at h
-          dsimp only
-          let ⟨hSup, h0⟩ := ite_err_eq_ok h
-          rw [ite_bool_false hSup]
-          cases hLay : layoutOfTyV2 _ with
-          | none => rw [hLay] at h0; dsimp only at h0; cases h0
-          | some lay =>
-            rw [hLay] at h0
-            dsimp only at h0
-            dsimp only
-            cases hAid : p.allocId with
-            | none =>
-              rw [hAid] at h0
-              dsimp only at h0
-              dsimp only
-              have ⟨hN1, h01⟩ := ite_err_eq_ok h0
-              have ⟨hN2, h02⟩ := ite_err_eq_ok h01
-              rw [ite_bool_false hN1, ite_bool_false hN2]
-              cases hD : decodeValV2 profileV2TargetEndian _ [] with
-              | error k => rw [hD] at h02; cases h02
-              | ok o =>
-                rw [hD] at h02
-                cases o with
-                | none => cases h02
-                | some decVal => exact ownedValidInMem_shared_of_mut _ _ h02
-            | some aid =>
-              rw [hAid] at h0
-              dsimp only at h0
-              dsimp only
-              cases hFind : findAllocation aid m.allocations with
-              | none => rw [hFind] at h0; dsimp only at h0; cases h0
-              | some a =>
-                rw [hFind] at h0
-                dsimp only at h0
-                dsimp only
-                let ⟨hG, h3⟩ := ite_err_eq_ok h0
-                let ⟨_, h4⟩ := ite_err_eq_ok h3
-                rw [ite_bool_false hG,
-                  ite_bool_false
-                    (rfl : (Mutability.beq .shared .mut && Nat.blt 0 lay.size &&
-                      !Mutability.beq a.mutability .mut) = false)]
-                cases hD : decodeValV2 profileV2TargetEndian _ _ with
-                | error k => rw [hD] at h4; cases h4
-                | ok o =>
-                  rw [hD] at h4
-                  cases o with
-                  | none => cases h4
-                  | some decVal => exact ownedValidInMem_shared_of_mut _ _ h4
-        | scalar _ | bool _ | char _ | ordering _ | unit | enumVal _ _
-        | slicePtr _ _ | rangeTo _ | rangeFrom _ | bytes _ | tuple _
-        | array _ | optionVal _ | range _ _ | vec _ _ _ | boxPtr _ _ | adtVal _ _ =>
-          cases h
+        | _ => cases h)
   | int _ _ | bool | char | ordering | unit | tuple _ | enum _ | unsupported
   | rawPtr _ _ | rangeTo _ | rangeFrom _ | array _ _ | never
   | option _ | range _ | struct_ _ _ | vec _ | box _ | recAdt _ _
@@ -2010,55 +1902,28 @@ theorem refsStayInCallerMem_of_refValid {cm : CallerMemory}
         | optionVal _ | range _ _ | vec _ _ _ | boxPtr _ _ | adtVal _ _ =>
           unfold refValidInMem at h; cases h)
     | shared =>
-      cases rpt with
-      | int w s =>
-        cases v with
-        | ptr p =>
-          cases p with
-          | mk pAid pOff pW =>
-            cases pAid with
-            | none => rfl
-            | some aid =>
-              unfold refValidInMem entryMemoryWithCaller at h
-              dsimp only at h
-              let ⟨_, h0⟩ := ite_err_eq_ok h
-              cases hFind : findAllocation aid cm.allocations with
-              | none => rw [hFind] at h0; dsimp only at h0; cases h0
-              | some _ =>
-                unfold refAllocIds
-                change (findAllocation aid cm.allocations).isSome &&
-                  true = true
-                rw [hFind]
-                rfl
-        | _ => unfold refValidInMem at h; cases h
-      | _ =>
-        cases v with
-        | ptr p =>
-          cases p with
-          | mk pAid pOff pW =>
-            cases pAid with
-            | none => rfl
-            | some aid =>
-              unfold refValidInMem entryMemoryWithCaller at h
-              dsimp only at h
-              let ⟨_, h0⟩ := ite_err_eq_ok h
-              cases hLay : layoutOfTyV2 _ with
-              | none => rw [hLay] at h0; dsimp only at h0; cases h0
-              | some lay =>
-                rw [hLay] at h0
-                dsimp only at h0
+      -- `&&int` and every other intra-body `&&T` check the outer
+      -- pointer's allocation before decoding the inner reference.
+      cases rpt <;> (
+          cases v with
+          | ptr p =>
+            cases p with
+            | mk pAid pOff pW =>
+              cases pAid with
+              | none => rfl
+              | some aid =>
+                unfold refValidInMem entryMemoryWithCaller at h
+                dsimp only at h
+                let ⟨_, h0⟩ := ite_err_eq_ok h
                 cases hFind : findAllocation aid cm.allocations with
                 | none => rw [hFind] at h0; dsimp only at h0; cases h0
                 | some _ =>
                   unfold refAllocIds
-                  change (findAllocation aid cm.allocations).isSome && true =
-                    true
+                  change (findAllocation aid cm.allocations).isSome &&
+                    true = true
                   rw [hFind]
                   rfl
-        | scalar _ | bool _ | char _ | ordering _ | unit | enumVal _ _
-        | slicePtr _ _ | rangeTo _ | rangeFrom _ | bytes _ | tuple _ | array _
-        | optionVal _ | range _ _ | vec _ _ _ | boxPtr _ _ | adtVal _ _ =>
-          unfold refValidInMem at h; cases h
+          | _ => unfold refValidInMem at h; cases h)
   | int _ _ | bool | char | ordering | unit | tuple _ | enum _ | unsupported
   | rawPtr _ _ | rangeTo _ | rangeFrom _ | array _ _ | never
   | option _ | range _ | vec _ | box _ | struct_ _ _ | recAdt _ _
@@ -2745,6 +2610,41 @@ private theorem sharedIntRefValidInMem_allocations_eq {m1 m2 : MemoryState}
       subst hEq
       rfl
 
+-- Stated for the partial application, as above, for the `&&T` arm.
+private theorem sharedPtrValidInMemV2_allocations_eq {m1 m2 : MemoryState}
+    (hEq : m1.allocations = m2.allocations) (pointee : MirTy) (p : PtrVal) :
+    sharedPtrValidInMemV2 m1 pointee p = sharedPtrValidInMemV2 m2 pointee p := by
+  -- Case on each discriminant that binds the decoded value, so that the
+  -- rewrite meets `ownedValidInMem` outside any binder (no `funext`).
+  unfold sharedPtrValidInMemV2
+  rw [hEq]
+  cases layoutOfTyV2 pointee with
+  | none => rfl
+  | some lay =>
+    dsimp only
+    cases p.allocId with
+    | none =>
+      dsimp only
+      cases decodeValV2 profileV2TargetEndian pointee [] with
+      | error k => rfl
+      | ok o =>
+        cases o with
+        | none => rfl
+        | some d => dsimp only; rw [ownedValidInMem_allocations_eq hEq]
+    | some aid =>
+      dsimp only
+      cases findAllocation aid m2.allocations with
+      | none => rfl
+      | some a =>
+        dsimp only
+        cases decodeValV2 profileV2TargetEndian pointee
+            ((a.bytes.drop p.offsetBytes.toNat).take lay.size) with
+        | error k => rfl
+        | ok o =>
+          cases o with
+          | none => rfl
+          | some d => dsimp only; rw [ownedValidInMem_allocations_eq hEq]
+
 private theorem refValidInMem_allocations_eq {m1 m2 : MemoryState}
     (hEq : m1.allocations = m2.allocations) (reqMut : Mutability)
     (pt : MirTy) (v : Val) :
@@ -2802,6 +2702,27 @@ private theorem refValidInMem_allocations_eq {m1 m2 : MemoryState}
     | ref rm rpt =>
       cases rm <;> cases rpt <;> first
         | (dsimp only; rw [hEq, sharedIntRefValidInMem_allocations_eq hEq])
+        | (dsimp only
+           rw [← hpt, hEq]
+           cases p.allocId with
+           | none => rfl
+           | some aid =>
+             dsimp only
+             cases findAllocation aid m2.allocations with
+             | none => rfl
+             | some a =>
+               dsimp only
+               cases decodeValV2 profileV2TargetEndian pt
+                   ((a.bytes.drop p.offsetBytes.toNat).take 8) with
+               | error k => rfl
+               | ok o =>
+                 cases o with
+                 | none => rfl
+                 | some w =>
+                   cases w <;> first
+                     | rfl
+                     | (dsimp only
+                        rw [sharedPtrValidInMemV2_allocations_eq hEq]))
         | (dsimp only
            rw [← hpt, hEq]
            cases layoutOfTyV2 pt with
@@ -2889,14 +2810,19 @@ mutual
     | .tuple _, .bytes _ | .tuple _, .adtVal _ _ => rfl
     | .array elem _, .array vs => by
       unfold refsValidInMem
-      exact refsValidInMemArray_allocations_eq hEq elem vs
+      dsimp only
+      rw [ownedValidInMem_allocations_eq hEq,
+        refsValidInMemArray_allocations_eq hEq elem vs]
     | .array _ _, .scalar _ | .array _ _, .bool _ | .array _ _, .char _
     | .array _ _, .ordering _ | .array _ _, .unit | .array _ _, .enumVal _ _
     | .array _ _, .ptr _ | .array _ _, .slicePtr _ _ | .array _ _, .rangeTo _
     | .array _ _, .rangeFrom _ | .array _ _, .range _ _
     | .array _ _, .optionVal _ | .array _ _, .tuple _
     | .array _ _, .vec _ _ _ | .array _ _, .boxPtr _ _
-    | .array _ _, .bytes _ | .array _ _, .adtVal _ _ => rfl
+    | .array _ _, .bytes _ | .array _ _, .adtVal _ _ => by
+      unfold refsValidInMem
+      dsimp only
+      rw [ownedValidInMem_allocations_eq hEq]
     | .option inner, .optionVal (some innerV) => by
       unfold refsValidInMem
       exact refsValidInMem_allocations_eq hEq inner innerV
@@ -2938,8 +2864,44 @@ mutual
     | .unsupported, v => by
       unfold refsValidInMem
       cases v <;> rfl
-    | .adtEnum _ _, v => by
+    -- A payload enum recurses into the payload fields, so its value is
+    -- matched here to keep the recursion structural.
+    | .adtEnum _ ts, .adtVal i (.tuple pvs) => by
       unfold refsValidInMem
+      rw [ownedValidInMem_allocations_eq hEq]
+      dsimp only
+      cases Trusted.MirSemantics.getElem? ts i with
+      | none => rfl
+      | some t =>
+        cases t with
+        | struct_ _ fs =>
+          dsimp only
+          rw [refsValidInMemList_allocations_eq hEq fs pvs]
+        | _ => rfl
+    | .adtEnum _ _, .adtVal _ (.scalar _) | .adtEnum _ _, .adtVal _ (.ptr _)
+    | .adtEnum _ _, .adtVal _ (.slicePtr _ _)
+    | .adtEnum _ _, .adtVal _ (.vec _ _ _)
+    | .adtEnum _ _, .adtVal _ (.boxPtr _ _)
+    | .adtEnum _ _, .adtVal _ (.rangeTo _)
+    | .adtEnum _ _, .adtVal _ (.rangeFrom _)
+    | .adtEnum _ _, .adtVal _ (.range _ _)
+    | .adtEnum _ _, .adtVal _ (.optionVal _)
+    | .adtEnum _ _, .adtVal _ (.bool _) | .adtEnum _ _, .adtVal _ (.char _)
+    | .adtEnum _ _, .adtVal _ (.ordering _) | .adtEnum _ _, .adtVal _ .unit
+    | .adtEnum _ _, .adtVal _ (.enumVal _ _)
+    | .adtEnum _ _, .adtVal _ (.adtVal _ _)
+    | .adtEnum _ _, .adtVal _ (.array _) | .adtEnum _ _, .adtVal _ (.bytes _)
+    | .adtEnum _ _, .scalar _ | .adtEnum _ _, .ptr _
+    | .adtEnum _ _, .slicePtr _ _ | .adtEnum _ _, .vec _ _ _
+    | .adtEnum _ _, .boxPtr _ _ | .adtEnum _ _, .rangeTo _
+    | .adtEnum _ _, .rangeFrom _ | .adtEnum _ _, .range _ _
+    | .adtEnum _ _, .optionVal _ | .adtEnum _ _, .bool _
+    | .adtEnum _ _, .char _ | .adtEnum _ _, .ordering _
+    | .adtEnum _ _, .unit | .adtEnum _ _, .enumVal _ _
+    | .adtEnum _ _, .tuple _ | .adtEnum _ _, .array _
+    | .adtEnum _ _, .bytes _ => by
+      unfold refsValidInMem
+      dsimp only
       rw [ownedValidInMem_allocations_eq hEq]
 
   /-- `refsValidInMemList` depends only on `m.allocations`. -/
@@ -3547,6 +3509,26 @@ theorem anyRodataAllocId_false_of_all_in_caller {cm : CallerMemory}
       rw [hFind]
       exact anyRodataAllocId_false_of_all_in_caller rest hRest
 
+/-- A payload enum's variant has no raw pointer when the enum has none. -/
+theorem tyHasRawPtrV2_of_getElem :
+    ∀ {vs : List MirTy} {i : Nat} {t : MirTy},
+      tyListHasRawPtrV2 vs = false →
+      Trusted.MirSemantics.getElem? vs i = some t → tyHasRawPtrV2 t = false
+  | [], _, _, _, h => by cases h
+  | v :: vs, 0, _, hNo, h => by
+    cases h
+    have hNo' : (tyHasRawPtrV2 v || tyListHasRawPtrV2 vs) = false := hNo
+    cases hv : tyHasRawPtrV2 v with
+    | false => rfl
+    | true => rw [hv] at hNo'; cases hNo'
+  | v :: vs, _ + 1, _, hNo, h => by
+    have hNo' : (tyHasRawPtrV2 v || tyListHasRawPtrV2 vs) = false := hNo
+    cases hv : tyHasRawPtrV2 v with
+    | true => rw [hv] at hNo'; cases hNo'
+    | false =>
+      rw [hv] at hNo'
+      exact tyHasRawPtrV2_of_getElem hNo' h
+
 mutual
   /-- On types containing no raw pointers, `ptrOrRefAllocIds` agrees with
   `refAllocIds`. -/
@@ -3592,8 +3574,18 @@ mutual
     | .unit, v, _ | .slice _, v, _ | .str, v, _ | .enum _, v, _ | .rangeTo _, v, _
     | .rangeFrom _, v, _ | .unsupported, v, _ | .never, v, _
     | .range _, v, _ | .vec _, v, _ | .box _, v, _ | .recAdt _ _, v, _
-    | .recSelf _, v, _ | .adtEnum _ _, v, _ => by
+    | .recSelf _, v, _ => by
       cases v <;> rfl
+    | .adtEnum _ vs, v, hNoRaw => by
+      cases v with
+      | adtVal i p =>
+        dsimp only [ptrOrRefAllocIds, refAllocIds]
+        cases hG : Trusted.MirSemantics.getElem? vs i with
+        | none => rfl
+        | some t =>
+          exact ptrOrRefAllocIds_eq_refAllocIds_of_noRawPtr t p
+            (tyHasRawPtrV2_of_getElem hNoRaw hG)
+      | _ => rfl
 
   theorem ptrOrRefAllocIdsList_eq_refAllocIdsList :
       ∀ (ts : List MirTy) (vs : List Val),

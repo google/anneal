@@ -1049,9 +1049,9 @@ theorem refute_bytes_adt_owned_valid :
       .error .undefined :=
   ⟨rfl, rfl, rfl⟩
 
-/-- Guard `bytes_adt_handle_spans`: `ownedHandleAccessSpans` walks a payload
-enum's active variant so its top-level owned buffers conflict with aliasing
-sibling handles. -/
+/-- Canary (exercised alongside `bytes_ref_access_spans_ref_enum`):
+`refAccessSpans` walks a payload enum's active variant so its top-level owned
+buffers conflict with aliasing sibling handles. -/
 theorem refute_bytes_adt_handle_spans :
     spansPairwiseDisjoint
       (refAccessSpans (.tuple [aVTy, .box (.int .i8 false)])
@@ -1141,5 +1141,288 @@ theorem refute_bytes_adt_rec_handle_spans :
       (valueAccessSpans aRecEnumChainMem aRecEnumTy
         (aRecEnumNode (some 2))) = true :=
   ⟨rfl, rfl, rfl⟩
+
+/-! ### Tuples lowered to structs (`(MemoryId, u64)`) -/
+
+/-- `MemoryId` with `rustc`'s layout (24 bytes, align 8): `namespace` (a
+one-byte stand-in) at 16, `id` at 0, `parent` at 8, and 7 bytes of padding. -/
+noncomputable def tMemIdDefn : MirTy :=
+  .struct_ ⟨7, 24, 3, [16, 0, 8]⟩
+    [.int .i8 false, .int .i64 false, .option (.box (.recSelf 7))]
+
+/-- The closed recursive type of `tMemIdDefn`. -/
+noncomputable def tMemIdTy : MirTy := .recAdt 7 tMemIdDefn
+
+/-- The tuple `(MemoryId, u64)` as capture lowers it: `rustc`'s 32-byte
+layout with the `MemoryId` at 0 and the `u64` at 24 (measured with
+`offset_of!` on `rustc` `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`). -/
+noncomputable def tPairTy : MirTy :=
+  .struct_ ⟨99, 32, 3, [0, 24]⟩ [tMemIdTy, .int .i64 false]
+
+/-- The value `(MemoryId { namespace: 1, id, parent }, n)`. -/
+noncomputable def tPairVal (id n : Nat) (parent : Option AllocId) : Val :=
+  .tuple [.tuple [.scalar ⟨.i8, false, 1⟩, bU64 id,
+      .optionVal (parent.map fun a => .boxPtr ⟨some a, 0, .isize⟩ none)],
+    bU64 n]
+
+/-- The little-endian bytes of `n` in `k` bytes, without provenance. -/
+noncomputable def tLe : Nat → Nat → List AllocByte
+  | 0, _ => []
+  | k + 1, n => .init (UInt8.ofNat (n % 256)) none :: tLe k (n / 256)
+
+/-- Canary: encoding `(MemoryId { 1, 5, Some(Box@3) }, 9)` puts every byte
+where `rustc` does: `id` at 0..8, the `parent` pointer (with provenance) at
+8..16, `namespace` at 16, uninitialized padding at 17..24, and the `u64` at
+24..32; decoding gives the value back. -/
+theorem positive_bytes_tuple_struct_bytes :
+    encodeValV2 profileV2TargetEndian tPairTy (tPairVal 5 9 (some 3)) =
+      .ok (tLe 8 5 ++ (List.replicate 8 (.init 0 (some 3))) ++
+        [.init 1 none] ++ List.replicate 7 .uninit ++ tLe 8 9) ∧
+    decodeValV2 profileV2TargetEndian tPairTy
+        (tLe 8 5 ++ (List.replicate 8 (.init 0 (some 3))) ++
+          [.init 1 none] ++ List.replicate 7 .uninit ++ tLe 8 9) =
+      .ok (some (tPairVal 5 9 (some 3))) :=
+  ⟨rfl, rfl⟩
+
+/-! ### Arrays of owned data -/
+
+/-- The `u8` type. -/
+noncomputable def aU8 : MirTy := .int .i8 false
+
+/-- A `Box<u8>` handle owning allocation `aid`. -/
+noncomputable def aBox (aid : AllocId) : Val := .boxPtr ⟨some aid, 0, .isize⟩ none
+
+/-- Allocations 1 and 2 each hold a `u8` owned by a `Box`. -/
+noncomputable def aBoxMem : MemoryState := {
+  allocations := [
+    { allocId := 1, alignLog2 := 0, mutability := .mut,
+      bytes := [.init 7 none] },
+    { allocId := 2, alignLog2 := 0, mutability := .mut,
+      bytes := [.init 8 none] }]
+  nextAllocId := 3
+}
+
+/-- Guard `bytes_array_owned_each_elem`: an array that owns heap buffers is
+valid only if every element is, so a dangling second `Box` is invalid. -/
+theorem refute_bytes_array_owned_each_elem :
+    ownedValidInMem aBoxMem false (.array (.box aU8) 2)
+        (.array [aBox 1, aBox 99]) = .error .undefined :=
+  rfl
+
+/-- Guard `bytes_array_owned_len`: the array value must have `n` elements. -/
+theorem refute_bytes_array_owned_len :
+    ownedValidInMem aBoxMem false (.array (.box aU8) 2) (.array [aBox 1]) =
+      .error .undefined :=
+  rfl
+
+/-- Guard `bytes_refs_valid_array`: entry, retag, return, and call validity
+(`refsValidInMem`) checks an array of owned data element by element. -/
+theorem refute_bytes_refs_valid_array :
+    refsValidInMem aBoxMem (.array (.box aU8) 2) (.array [aBox 1, aBox 99]) =
+      false ∧
+    refsValidInMem aBoxMem (.array (.box aU8) 2) (.array [aBox 1]) = false :=
+  ⟨rfl, rfl⟩
+
+/-- Guard `bytes_rec_walk_array_each_elem`: the recursive walk checks every
+element of an array of recursive structs, so a dangling parent in the second
+element is invalid. -/
+theorem refute_bytes_rec_walk_array_each_elem :
+    recOwnedValidV2 bRecChainMem false (.array bRecTy 2)
+        (.array [bRecNode 7 (some 2), bRecNode 8 (some 99)]) =
+      .error .undefined :=
+  rfl
+
+/-- Guard `bytes_array_owned_shape`: a non-array value at an array type that
+owns heap buffers is invalid, in `ownedValidInMem` and so in
+`refsValidInMem`. -/
+theorem refute_bytes_array_owned_shape :
+    ownedValidInMem aBoxMem false (.array (.box aU8) 2) .unit =
+      .error .undefined ∧
+    refsValidInMem aBoxMem (.array (.box aU8) 2) .unit = false :=
+  ⟨rfl, rfl⟩
+
+/-- Guard `bytes_rec_walk_array_shape`: the recursive walk rejects a
+non-array value at an array of recursive structs. -/
+theorem refute_bytes_rec_walk_array_shape :
+    recOwnedValidV2 bRecChainMem false (.array bRecTy 2) .unit =
+      .error .undefined :=
+  rfl
+
+/-- Anti-overreach canary: arrays of owned data are owned data and local
+types; two valid `Box`es, an empty array, and an array of recursive structs
+with disjoint chains are valid; and two elements owning one buffer are not. -/
+theorem positive_bytes_array_owned_valid :
+    isOwnedDataTyV2 (.array (.box aU8) 2) = true ∧
+    isSupportedV2LocalTy (.array bRecTy 10) = true ∧
+    ownedValidInMem aBoxMem false (.array (.box aU8) 2)
+        (.array [aBox 1, aBox 2]) = .ok () ∧
+    ownedValidInMem aBoxMem false (.array (.box aU8) 0) (.array []) = .ok () ∧
+    recOwnedValidV2 bRecChainMem false (.array bRecTy 2)
+        (.array [bRecNode 7 (some 2), bRecNode 8 none]) = .ok () ∧
+    recOwnedValidV2 bRecChainMem false (.array bRecTy 2)
+        (.array [bRecNode 7 (some 2), bRecNode 8 (some 1)]) =
+      .error .undefined :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+/-- `Result<&bool, u8>`-shaped: `Ok` holds a `&bool` at offset 8, and `Err`
+a `u8` at offset 1, behind a direct `u8` tag at offset 0. -/
+noncomputable def rRefTy : MirTy :=
+  .adtEnum ⟨7, 16, 3, .isize, true, [0, 1], 0, .i8, false, 0, 1, .direct⟩
+    [.struct_ ⟨71, 16, 3, [8]⟩ [.ref .shared .bool],
+     .struct_ ⟨72, 16, 3, [1]⟩ [.int .i8 false]]
+
+/-- Allocation 1 holds a live `bool` and allocation 4 a read-only `.rodata`
+`bool`; allocation 9 does not exist. -/
+noncomputable def rRefMem : MemoryState := {
+  allocations := [
+    { allocId := 1, alignLog2 := 0, mutability := .mut,
+      bytes := [.init 1 none], live := true },
+    { allocId := 4, alignLog2 := 0, mutability := .shared,
+      bytes := [.init 1 none], live := true }]
+  nextAllocId := 5
+}
+
+/-- The caller's memory: allocation 1 only. -/
+noncomputable def rRefCaller : CallerMemory := {
+  allocations := [
+    { allocId := 1, alignLog2 := 0, mutability := .mut,
+      bytes := [.init 1 none], live := true }]
+}
+
+/-- `Ok(r)` of `rRefTy` with `r` pointing into allocation `aid`. -/
+noncomputable def rOk (aid : AllocId) : Val :=
+  .adtVal 0 (.tuple [.ptr ⟨some aid, 0, .isize⟩])
+
+/-- Guard `bytes_refs_valid_ref_enum`: a payload enum's reference fields are
+validated through the active variant, so a dangling `Ok` reference is
+invalid, while a valid one and an `Err` are valid. -/
+theorem refute_bytes_refs_valid_ref_enum :
+    refsValidInMem rRefMem rRefTy (rOk 9) = false ∧
+    refsValidInMem rRefMem rRefTy (rOk 1) = true ∧
+    refsValidInMem rRefMem rRefTy
+      (.adtVal 1 (.tuple [.scalar ⟨.i8, false, BitVec.ofNat 128 3⟩])) = true :=
+  ⟨rfl, rfl, rfl⟩
+
+/-- Guard `bytes_refs_valid_ref_enum_shape`: a payload that is not a tuple of
+the variant's fields is invalid. -/
+theorem refute_bytes_refs_valid_ref_enum_shape :
+    refsValidInMem rRefMem rRefTy (.adtVal 0 .unit) = false :=
+  rfl
+
+/-- Guard `bytes_ref_alloc_ids_ref_enum`: returning `Ok(&local)` of a callee
+local (allocation 4 is not caller memory) is caught by
+`refsStayInCallerMem`, which sees the reference through the enum. -/
+theorem refute_bytes_ref_alloc_ids_ref_enum :
+    refAllocIds rRefTy (rOk 4) = [4] ∧
+    refsStayInCallerMem rRefCaller rRefTy (rOk 4) = false ∧
+    refsStayInCallerMem rRefCaller rRefTy (rOk 1) = true :=
+  ⟨rfl, rfl, rfl⟩
+
+/-- Guard `bytes_ptr_or_ref_alloc_ids_ref_enum`: an `Ok` reference into a
+callee `.rodata` allocation escapes (`hasEscapingRodataPtr`). -/
+theorem refute_bytes_ptr_or_ref_alloc_ids_ref_enum :
+    hasEscapingRodataPtr rRefCaller rRefMem rRefTy (rOk 4) = true ∧
+    hasEscapingRodataPtr rRefCaller rRefMem rRefTy (rOk 1) = false :=
+  ⟨rfl, rfl⟩
+
+/-- Guard `bytes_ref_access_spans_ref_enum`: an `Ok` reference contributes its
+access span for the entry aliasing check. -/
+theorem refute_bytes_ref_access_spans_ref_enum :
+    refAccessSpans rRefTy (rOk 1) = [(false, 1, 0, 1)] :=
+  rfl
+
+/-- Guard `enum_v2_ref_enum_fields`: a payload enum with reference fields is
+a local only when every field is a shared reference or heap-free owned data,
+so `Result<&mut bool, u8>` and `Result<&bool, Box<u8>>` are not. -/
+theorem refute_enum_v2_ref_enum_fields :
+    isSupportedV2LocalTy
+      (.adtEnum ⟨7, 16, 3, .isize, true, [0, 1], 0, .i8, false, 0, 1, .direct⟩
+        [.struct_ ⟨71, 16, 3, [8]⟩ [.ref .mut .bool],
+         .struct_ ⟨72, 16, 3, [1]⟩ [.int .i8 false]]) = false ∧
+    isSupportedV2LocalTy
+      (.adtEnum ⟨7, 16, 3, .isize, true, [0, 1], 0, .i8, false, 0, 1, .direct⟩
+        [.struct_ ⟨71, 16, 3, [8]⟩ [.ref .shared .bool],
+         .struct_ ⟨72, 16, 3, [8]⟩ [.box (.int .i8 false)]]) = false :=
+  ⟨rfl, rfl⟩
+
+/-- Anti-overreach canary: `Result<&bool, u8>` is a local but not owned
+data, so it may not be a `Vec` element, a pointee, or an `Option` payload. -/
+theorem positive_enum_v2_ref_enum_local_only :
+    isSupportedV2LocalTy rRefTy = true ∧
+    isOwnedDataTyV2 rRefTy = false ∧
+    isSupportedV2LocalTy (.vec rRefTy) = false ∧
+    isSupportedV2LocalTy (.ref .shared rRefTy) = false ∧
+    isSupportedV2LocalTy (.option rRefTy) = false :=
+  ⟨rfl, rfl, rfl, rfl, rfl⟩
+
+/-- `enum E { A, B(u8) }`: a direct `u8` tag at offset 0 and `B`'s `u8` at
+offset 1. -/
+noncomputable def tryETy : MirTy :=
+  .adtEnum ⟨11, 2, 0, .isize, true, [0, 1], 0, .i8, false, 0, 1, .direct⟩
+    [.struct_ ⟨111, 2, 0, []⟩ [], .struct_ ⟨112, 2, 0, [1]⟩ [.int .i8 false]]
+
+/-- `Result<Infallible, E>`: `rustc`'s `Variants::Single { index: 1 }`, so
+the layout is `E`'s and only `Err` exists. -/
+noncomputable def tryResTy : MirTy :=
+  .adtEnum ⟨12, 2, 0, .isize, true, [0, 1], 0, .i8, false, 1, 1, .single⟩
+    [.struct_ ⟨121, 2, 0, [0]⟩ [.never], .struct_ ⟨122, 2, 0, [0]⟩ [tryETy]]
+
+/-- `Option<Infallible>`: `Variants::Single { index: 0 }`, zero-sized. -/
+noncomputable def tryOptTy : MirTy :=
+  .adtEnum ⟨13, 0, 0, .isize, true, [0, 1], 0, .i8, false, 0, 0, .single⟩
+    [.struct_ ⟨131, 0, 0, []⟩ [], .struct_ ⟨132, 0, 0, [0]⟩ [.never]]
+
+/-- `ControlFlow<Result<Infallible, E>, u8>`: `Continue` (0) is tagged with
+niche value 2 in `E`'s tag byte, and `Break` (1) is untagged. -/
+noncomputable def tryCfTy : MirTy :=
+  .adtEnum ⟨14, 2, 0, .isize, true, [0, 1], 0, .i8, false, 0, 2,
+      .niche 1 0 0 2⟩
+    [.struct_ ⟨141, 2, 0, [1]⟩ [.int .i8 false],
+     .struct_ ⟨142, 2, 0, [0]⟩ [tryResTy]]
+
+/-- `E::B(n)`. -/
+noncomputable def tryEB (n : Nat) : Val :=
+  .adtVal 1 (.tuple [.scalar ⟨.i8, false, BitVec.ofNat 128 n⟩])
+
+/-- Anti-overreach canary, matching `rustc`'s bytes (`transmute` on
+x86_64): `Err(E::B(9)) : Result<Infallible, E>` is `[1, 9]`,
+`None : Option<Infallible>` is no bytes, and
+`ControlFlow::Break(Err(E::B(7)))` and `ControlFlow::Continue(3)` are
+`[1, 7]` and `[2, 3]`; the residuals have layouts and decode to their
+inhabited variants. -/
+theorem positive_bytes_try_residual_layouts :
+    layoutOfTyV2 tryResTy = some ⟨2, 0⟩ ∧
+    layoutOfTyV2 tryOptTy = some ⟨0, 0⟩ ∧
+    layoutOfTyV2 tryCfTy = some ⟨2, 0⟩ ∧
+    encodeValV2 profileV2TargetEndian tryResTy
+        (.adtVal 1 (.tuple [tryEB 9])) = .ok [.init 1 none, .init 9 none] ∧
+    encodeValV2 profileV2TargetEndian tryOptTy (.adtVal 0 (.tuple [])) =
+      .ok [] ∧
+    encodeValV2 profileV2TargetEndian tryCfTy
+        (.adtVal 1 (.tuple [.adtVal 1 (.tuple [tryEB 7])])) =
+      .ok [.init 1 none, .init 7 none] ∧
+    encodeValV2 profileV2TargetEndian tryCfTy
+        (.adtVal 0 (.tuple [.scalar ⟨.i8, false, BitVec.ofNat 128 3⟩])) =
+      .ok [.init 2 none, .init 3 none] ∧
+    decodeValV2 profileV2TargetEndian tryResTy [.init 1 none, .init 9 none] =
+      .ok (some (.adtVal 1 (.tuple [tryEB 9]))) ∧
+    decodeValV2 profileV2TargetEndian tryOptTy [] =
+      .ok (some (.adtVal 0 (.tuple []))) :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+/-- Guard `bytes_adt_single_index`: an untagged enum holds the variant its
+layout names, so `Result<Infallible, E>`'s bytes are an `Err`. -/
+theorem refute_bytes_adt_single_index :
+    adtDecodeVariantV2 profileV2TargetEndian
+        ⟨12, 2, 0, .isize, true, [0, 1], 0, .i8, false, 1, 1, .single⟩
+        [.init 1 none, .init 9 none] = .ok (some 1) :=
+  rfl
+
+/-- Guard `bytes_v2_never_no_value`: `!` has no value, so decoding it gives
+none, and an `Ok(Infallible)` cannot be checked into existence. -/
+theorem refute_bytes_v2_never_no_value :
+    decodeValV2 profileV2TargetEndian .never [] = .ok none ∧
+    checkValV2 .unit .never = false :=
+  ⟨rfl, rfl⟩
 
 end GuardMutation

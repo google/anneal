@@ -14,6 +14,7 @@ use std::path::PathBuf;
 
 use serde::ser::SerializeSeq;
 use serde::{Serialize, Serializer};
+use sha2::{Digest, Sha256};
 
 // Version 4 widens integer widths to include `i128` (`IntWidth::I128`), encodes
 // 128-bit bit-pattern fields (`ConstLit::Scalar.bits`, `EnumTy.discriminants`,
@@ -274,6 +275,11 @@ pub struct StructTy {
     layout: StructLayout,
     #[serde(serialize_with = "serialize_ty_slice")]
     fields: Vec<Ty>,
+    /// Whether this is a tuple lowered to a struct so that it has a memory
+    /// layout ([`StructTy::try_new_tuple`]), rather than a crate-local struct
+    /// definition. The model sees an ordinary `.struct_` either way.
+    #[serde(skip)]
+    tuple: bool,
 }
 
 impl StructTy {
@@ -283,6 +289,33 @@ impl StructTy {
         align_log2: u32,
         field_offsets: Vec<usize>,
         fields: Vec<Ty>,
+    ) -> Result<Self, String> {
+        Self::try_new_with(id, size, align_log2, field_offsets, fields, Ty::is_owned_data)
+    }
+
+    /// A payload enum variant's payload struct, whose fields may also be
+    /// those of a payload enum with reference fields
+    /// ([`Ty::is_ref_enum_field_v2`]); [`AdtEnumTy`] then admits the enum only
+    /// as owned data or as such an enum ([`Ty::is_supported_v2_local`]).
+    pub fn try_new_variant(
+        id: u32,
+        size: usize,
+        align_log2: u32,
+        field_offsets: Vec<usize>,
+        fields: Vec<Ty>,
+    ) -> Result<Self, String> {
+        Self::try_new_with(id, size, align_log2, field_offsets, fields, |f| {
+            f.is_owned_data() || f.is_ref_enum_field_v2()
+        })
+    }
+
+    fn try_new_with(
+        id: u32,
+        size: usize,
+        align_log2: u32,
+        field_offsets: Vec<usize>,
+        fields: Vec<Ty>,
+        field_ok: impl Fn(&Ty) -> bool,
     ) -> Result<Self, String> {
         if field_offsets.len() != fields.len() {
             return Err(format!(
@@ -307,7 +340,7 @@ impl StructTy {
         }
         let mut occupied: Vec<(usize, usize)> = Vec::with_capacity(fields.len());
         for (index, (field, &offset)) in fields.iter().zip(&field_offsets).enumerate() {
-            if !field.is_owned_data() {
+            if !field_ok(field) {
                 return Err(format!(
                     "struct field {index} of type {field:?} is outside the Profile v2 owned \
                      data fragment"
@@ -333,7 +366,30 @@ impl StructTy {
                 occupied.push((offset, end));
             }
         }
-        Ok(Self { layout: StructLayout { id, size, align_log2, field_offsets }, fields })
+        Ok(Self { layout: StructLayout { id, size, align_log2, field_offsets }, fields, tuple: false })
+    }
+
+    /// A tuple lowered to a struct: `fields` in source order (so `.k`
+    /// projections and drop order are unchanged) at `rustc`'s field offsets,
+    /// keyed by [`tuple_struct_id`], which depends only on the layout and
+    /// the translated field types as capture serializes them. Such a struct
+    /// is not nominal, so the crate-local struct collision check skips it
+    /// ([`Ty::collect_struct_ids`]) and [`check_tuple_struct_ids`] checks it
+    /// instead.
+    pub fn try_new_tuple(
+        size: usize,
+        align_log2: u32,
+        field_offsets: Vec<usize>,
+        fields: Vec<Ty>,
+    ) -> Result<Self, String> {
+        let id = tuple_struct_id(size, align_log2, &field_offsets, &fields)?;
+        let sty = Self::try_new(id, size, align_log2, field_offsets, fields)?;
+        Ok(Self { tuple: true, ..sty })
+    }
+
+    /// Whether this is a tuple lowered to a struct.
+    pub fn is_tuple(&self) -> bool {
+        self.tuple
     }
 
     pub fn layout(&self) -> &StructLayout {
@@ -343,6 +399,50 @@ impl StructTy {
     pub fn fields(&self) -> &[Ty] {
         &self.fields
     }
+}
+
+/// Key a tuple lowered to a struct by the canonical encoding of the layout
+/// and translated field types as capture serializes them (including fields
+/// the Lean term omits, such as an enum's `local` flag), with the
+/// `anneal:tuple:v1:` prefix, so the same tuple type always gets the same
+/// key and two tuples share a key only if their encodings are equal (or the
+/// truncated digests collide, which [`check_tuple_struct_ids`] refuses).
+pub fn tuple_struct_id(
+    size: usize,
+    align_log2: u32,
+    field_offsets: &[usize],
+    fields: &[Ty],
+) -> Result<u32, String> {
+    let encoded = serde_json::to_string(&(size, align_log2, field_offsets, fields))
+        .map_err(|err| format!("cannot encode tuple layout: {err}"))?;
+    let digest = Sha256::digest(format!("anneal:tuple:v1:{encoded}"));
+    Ok(u32::from_be_bytes([digest[0], digest[1], digest[2], digest[3]]))
+}
+
+/// Refuse a key shared by two different tuple structs, or by a tuple struct
+/// and a crate-local struct or enum definition, so every struct key that
+/// enters the program still names one type.
+pub fn check_tuple_struct_ids<'a>(
+    tuples: impl IntoIterator<Item = &'a StructTy>,
+    local_struct_ids: &BTreeSet<u32>,
+    local_enum_ids: &BTreeSet<u32>,
+) -> Result<(), String> {
+    let mut seen: BTreeMap<u32, &StructTy> = BTreeMap::new();
+    for sty in tuples {
+        let id = sty.layout().id();
+        if local_struct_ids.contains(&id) || local_enum_ids.contains(&id) {
+            return Err(format!("tuple identity collision: a tuple and a local definition share id {id}"));
+        }
+        match seen.get(&id) {
+            Some(prev) if *prev != sty => {
+                return Err(format!("tuple identity collision: two tuple types share id {id}"));
+            }
+            _ => {
+                seen.insert(id, sty);
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Tag encoding of a payload enum, matching `Trusted.MirAst.AdtTagEncoding`
@@ -493,9 +593,12 @@ impl AdtEnumTy {
             && tag_valid_range.0 <= tag_mask
             && tag_valid_range.1 <= tag_mask;
         match encoding {
+            // `Variants::Single { index }` names its one inhabited variant
+            // in `tag_valid_range` (`Trusted.MirSemantics.adtEnumHeadWfV2`);
+            // every other variant must be uninhabited (checked below).
             AdtTagEncoding::Single => {
-                if n != 1 {
-                    return Err("an untagged payload enum must have one variant".into());
+                if tag_valid_range.0 != tag_valid_range.1 || tag_valid_range.0 >= n as u128 {
+                    return Err("an untagged payload enum must name one inhabited variant".into());
                 }
             }
             AdtTagEncoding::Direct => {
@@ -545,6 +648,16 @@ impl AdtEnumTy {
             };
             if sty.layout().size() != size || sty.layout().align_log2() != align_log2 {
                 return Err(format!("payload enum variant {i} payload layout differs from the enum"));
+            }
+            // `Trusted.MirSemantics.adtSingleOtherVariantV2`: an untagged
+            // enum's other variants have an uninhabited (`!`) field.
+            if encoding == AdtTagEncoding::Single
+                && i as u128 != tag_valid_range.0
+                && !sty.fields().iter().any(|f| matches!(f, Ty::Never))
+            {
+                return Err(format!(
+                    "payload enum variant {i} is inhabited but not the untagged variant"
+                ));
             }
             if layout.variant_tagged(i) && tag_len != 0 {
                 for (field, &off) in sty.fields().iter().zip(sty.layout().field_offsets()) {
@@ -1115,11 +1228,51 @@ impl Ty {
     /// Whether this type is owned Profile v2 data
     /// (`Trusted.MirSemantics.isOwnedDataTyV2`): a data type
     /// ([`Self::is_supported_v2_data`]), a `Vec<T>`, `Box<T>`, or `Box<[T]>`
-    /// handle whose element is owned data, or a struct whose fields are all
-    /// owned data. Owned data may be a `Vec`/`Box` element, a struct field, a
-    /// local, or a reference pointee, but never a raw-pointer pointee or an
-    /// array element unless it is plain data, so the model's handle encoding
-    /// is never observable by reinterpreting bytes.
+    /// handle whose element is owned data, a struct whose fields are all
+    /// owned data, or an array of owned data. Owned data may be a `Vec`/`Box`
+    /// element, a struct field, an array element, a local, or a reference
+    /// pointee, but never a raw-pointer pointee unless it is plain data, so
+    /// the model's handle encoding is never observable by reinterpreting
+    /// bytes.
+    /// Whether this type may be a field of a payload enum with reference
+    /// fields (`Trusted.MirSemantics.isRefEnumFieldTyV2`): a shared `&T` that
+    /// is an admitted 1-level local over a sized pointee that is not a
+    /// reference or raw pointer (`isNestedRefInnerPointeeV2`), or owned data
+    /// that owns no heap buffer.
+    pub fn is_ref_enum_field_v2(&self) -> bool {
+        match self {
+            Self::Ref { mutability: Mutability::Shared, pointee } => {
+                !matches!(
+                    &**pointee,
+                    Self::Slice { .. } | Self::Str | Self::Ref { .. } | Self::RawPtr { .. }
+                ) && self.is_supported_v2_local()
+            }
+            _ => self.is_owned_data() && !self.has_heap_handle_v2(),
+        }
+    }
+
+    /// Whether this type is a payload enum with at least one reference field
+    /// whose variant fields are all [`Self::is_ref_enum_field_v2`]
+    /// (`Trusted.MirSemantics.isRefEnumTyV2`), such as `Result<&T, E>`.
+    pub fn is_ref_enum_v2(&self) -> bool {
+        let Self::AdtEnum(aty) = self else { return false };
+        let fields = |v: &Ty| match v {
+            Self::Struct(sty) => Some(sty.fields().to_vec()),
+            _ => None,
+        };
+        let mut has_ref = false;
+        for v in aty.variants() {
+            let Some(fs) = fields(v) else { return false };
+            for f in &fs {
+                if !f.is_ref_enum_field_v2() {
+                    return false;
+                }
+                has_ref |= matches!(f, Self::Ref { .. });
+            }
+        }
+        has_ref
+    }
+
     pub fn is_owned_data(&self) -> bool {
         match self {
             Self::Vec { elem } => match &**elem {
@@ -1135,6 +1288,9 @@ impl Ty {
             },
             Self::RecAdt { defn, .. } => defn.is_owned_data(),
             Self::Struct(sty) => sty.fields().iter().all(Self::is_owned_data),
+            // An array is owned data when its element is
+            // (`Trusted.MirSemantics.isOwnedDataTyV2`).
+            Self::Array { elem, .. } => elem.is_owned_data(),
             // A payload enum is owned data when every variant's payload is.
             Self::AdtEnum(aty) => aty.variants().iter().all(Self::is_owned_data),
             // `Option<Box<T>>` and `Option<Vec<T>>` use the handle's niche
@@ -1195,7 +1351,7 @@ impl Ty {
             | Self::Never
             | Self::Enum(_)
             | Self::OverflowPair(_) => true,
-            Self::Array { elem, .. } => elem.is_supported_v2_data(),
+            Self::Array { elem, .. } => elem.is_supported_v2_data() || elem.is_owned_data(),
             Self::Struct(_) => self.is_owned_data(),
             Self::Tuple { fields } => fields.iter().all(Self::is_supported_v2_local),
             // As in Lean, the payload itself must be owned data, so a bare
@@ -1214,14 +1370,17 @@ impl Ty {
                 Self::Vec { .. } | Self::Box { .. } => {
                     pointee.handle_payload_is_owned_data()
                 }
+                // An intra-body `&&T`: the outer shared reference points at a
+                // slot holding an admitted 1-level shared reference
+                // (`Trusted.MirSemantics.isNestedRefInnerPointeeV2`).
                 Self::Ref {
-                    mutability: inner_mut,
+                    mutability: Mutability::Shared,
                     pointee: inner_pt,
-                } if *mutability == Mutability::Shared
-                    && *inner_mut == Mutability::Shared
-                    && matches!(&**inner_pt, Self::Int(_)) =>
-                {
-                    true
+                } if *mutability == Mutability::Shared => {
+                    !matches!(
+                        &**inner_pt,
+                        Self::Slice { .. } | Self::Str | Self::Ref { .. } | Self::RawPtr { .. }
+                    ) && pointee.is_supported_v2_local()
                 }
                 other => other.is_supported_v2_pointee() || other.is_owned_data(),
             },
@@ -1239,7 +1398,8 @@ impl Ty {
             // A recursive struct is owned data
             // (`Trusted.MirSemantics.isOwnedDataTyV2`); an inline back edge
             // never is.
-            Self::RecAdt { .. } | Self::AdtEnum(_) => self.is_owned_data(),
+            Self::RecAdt { .. } => self.is_owned_data(),
+            Self::AdtEnum(_) => self.is_owned_data() || self.is_ref_enum_v2(),
             Self::Slice { .. } | Self::RecSelf { .. } | Self::Str => false,
         }
     }
@@ -1349,24 +1509,38 @@ impl Ty {
         }
     }
 
-    /// Whether this type is or contains a two-level shared `&&int` reference,
-    /// mirroring `Trusted.MirSemantics.tyHasNestedSharedIntRefV2`.
-    pub fn has_nested_shared_int_ref_v2(&self) -> bool {
+    /// Whether this type is or contains a two-level `&&T` reference,
+    /// mirroring `Trusted.MirSemantics.tyHasNestedRefV2`.
+    pub fn has_nested_ref_v2(&self) -> bool {
         match self {
-            Self::Ref {
-                mutability: Mutability::Shared,
-                pointee,
-            } => matches!(
-                pointee.as_ref(),
-                Self::Ref {
-                    mutability: Mutability::Shared,
-                    pointee: inner,
-                } if matches!(inner.as_ref(), Self::Int(_))
-            ),
-            Self::Tuple { fields } => fields.iter().any(Self::has_nested_shared_int_ref_v2),
-            Self::Option { elem } => elem.has_nested_shared_int_ref_v2(),
+            Self::Ref { pointee, .. } => matches!(pointee.as_ref(), Self::Ref { .. }),
+            Self::Tuple { fields } => fields.iter().any(Self::has_nested_ref_v2),
+            Self::Option { elem } => elem.has_nested_ref_v2(),
             _ => false,
         }
+    }
+
+    /// For a payload enum with the shape of `Result<T, E>` (two variants with
+    /// one field each), `(T, E)` (`Trusted.MirSemantics.adtResultShapeV2`).
+    pub fn adt_result_payloads(&self) -> Option<(&Ty, &Ty)> {
+        let Self::AdtEnum(aty) = self else {
+            return None;
+        };
+        match aty.variants() {
+            [Self::Struct(ok), Self::Struct(err)]
+                if ok.fields().len() == 1 && err.fields().len() == 1 =>
+            {
+                Some((&ok.fields()[0], &err.fields()[0]))
+            }
+            _ => None,
+        }
+    }
+
+    /// For a `ControlFlow<B, C>`-shaped payload enum (two variants with one
+    /// field each, `Continue(C)` first), `(C, B)`
+    /// (`Trusted.MirSemantics.adtControlFlowV2`).
+    pub fn adt_control_flow_payloads(&self) -> Option<(&Ty, &Ty)> {
+        self.adt_result_payloads()
     }
 
     /// For a payload enum with the shape of `Option<T>` (variant 0 without
@@ -1524,6 +1698,7 @@ impl Ty {
             Self::Struct(sty) => Self::Struct(StructTy {
                 layout: sty.layout.clone(),
                 fields: sty.fields.iter().map(|t| t.subst_rec_self(id, r)).collect(),
+                tuple: sty.tuple,
             }),
             Self::AdtEnum(aty) => Self::AdtEnum(Box::new(AdtEnumTy {
                 layout: aty.layout.clone(),
@@ -1622,8 +1797,21 @@ impl Ty {
     /// Record every nominal [`StructLayout::id`] embedded in this type.
     pub fn collect_struct_ids(&self, out: &mut BTreeSet<u32>) {
         self.for_each_nested(&mut |ty| {
-            if let Self::Struct(sty) = ty {
+            if let Self::Struct(sty) = ty
+                && !sty.is_tuple()
+            {
                 out.insert(sty.layout().id());
+            }
+        });
+    }
+
+    /// Collect every tuple lowered to a struct in this type.
+    pub fn collect_tuple_structs(&self, out: &mut Vec<StructTy>) {
+        self.for_each_nested(&mut |ty| {
+            if let Self::Struct(sty) = ty
+                && sty.is_tuple()
+            {
+                out.push(sty.clone());
             }
         });
     }
@@ -2552,6 +2740,25 @@ pub enum CoreCallOp {
     OptionUnwrap {
         inner: Ty,
     },
+    /// `<Result<ok, err> as Try>::branch`.
+    TryBranchResult {
+        ok: Ty,
+        err: Ty,
+    },
+    /// `<Option<inner> as Try>::branch`.
+    TryBranchOption {
+        inner: Ty,
+    },
+    /// `FromResidual<Result<Infallible, err>>::from_residual` for
+    /// `Result<ok, err>` (the identity `From` on `err`).
+    FromResidualResult {
+        ok: Ty,
+        err: Ty,
+    },
+    /// `<Option<inner> as FromResidual<Option<Infallible>>>::from_residual`.
+    FromResidualOption {
+        inner: Ty,
+    },
     DefaultVal {
         ty: Ty,
     },
@@ -2614,6 +2821,21 @@ pub struct SysrootNumOp {
     pub ty: IntTy,
 }
 
+/// How a [`Terminator::CallVia`] reaches its captured callee
+/// (`Trusted.MirAst.CallVia`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum CallVia {
+    /// `<&A as PartialEq<&B>>::{eq, ne}`, calling `A::eq` (or an overriding
+    /// `A::ne`) with the two dereferenced arguments; `negate` negates the
+    /// result for the provided `ne`.
+    RefPartialEq { negate: bool },
+    /// `<Box<T> as Clone>::clone` for a crate-local `T = pointee` that is not
+    /// `TrivialClone`, calling `T::clone` with `&**self` between allocating
+    /// the box and writing the result into it.
+    BoxClone { pointee: Ty },
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Terminator {
@@ -2666,6 +2888,18 @@ pub enum Terminator {
         target: Option<u32>,
         unwind: UnwindAction,
     },
+    /// Call of the sysroot function that `via` names, executed as the call
+    /// of `Program::bodies[callee]` that its body makes. Like
+    /// [`Terminator::Call`], it is resolved from a crate-local callee when the
+    /// program is assembled.
+    CallVia {
+        via: CallVia,
+        callee: usize,
+        args: Vec<Operand>,
+        dst: u32,
+        target: Option<u32>,
+        unwind: UnwindAction,
+    },
     /// `Drop` of an unprojected local or `*r` dereference (`r: &mut Vec<T>` or
     /// `&mut Box<P>`) whose drop glue is admitted in Profile v2.
     Drop {
@@ -2699,6 +2933,67 @@ fn check_move_disjoint(args: &[Operand], dst: u32) -> Result<(), String> {
     Ok(())
 }
 
+/// Check a [`Terminator::CallVia`] against its resolved callee, mirroring
+/// the static checks of `Trusted.MirSemantics.evalCallViaV2`.
+fn check_call_via_callee(
+    local_tys: &[Ty],
+    via: &CallVia,
+    args: &[Operand],
+    dst: u32,
+    callee_body: &Body,
+) -> Result<(), String> {
+    let arg_ty = |op: &Operand| match op {
+        Operand::Copy { local } | Operand::Move { local } => {
+            local_tys.get(*local as usize).cloned()
+        }
+        Operand::Constant { ty, .. } => Some(ty.clone()),
+        Operand::CopyPlace { .. } | Operand::MovePlace { .. } => None,
+    };
+    let params = callee_body.local_tys.iter().skip(1).take(callee_body.arg_count);
+    match via {
+        // `A::eq(&A, &A) -> bool` (or an overriding `A::ne`), called with the
+        // `&A`s that the two `&&A` arguments point to.
+        CallVia::RefPartialEq { .. } => {
+            let derefed: Vec<Option<Ty>> = args
+                .iter()
+                .map(|op| match arg_ty(op) {
+                    Some(Ty::Ref {
+                        mutability: Mutability::Shared,
+                        pointee,
+                    }) => Some(*pointee),
+                    _ => None,
+                })
+                .collect();
+            let params: Vec<Option<Ty>> = params.cloned().map(Some).collect();
+            if derefed != params
+                || callee_body.local_tys[0] != Ty::Bool
+                || local_tys.get(dst as usize) != Some(&Ty::Bool)
+            {
+                return Err(format!(
+                    "reference PartialEq call of {} with {derefed:?} disagrees with its \
+                     signature",
+                    callee_body.identity
+                ));
+            }
+        }
+        // `T::clone(&T) -> T`, called with `&**self`.
+        CallVia::BoxClone { pointee } => {
+            let param = Ty::Ref {
+                mutability: Mutability::Shared,
+                pointee: Box::new(pointee.clone()),
+            };
+            let params: Vec<&Ty> = params.collect();
+            if params != [&param] || callee_body.local_tys[0] != *pointee {
+                return Err(format!(
+                    "Box::clone call of {} disagrees with its signature",
+                    callee_body.identity
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 impl Terminator {
     fn ast_nodes(&self) -> usize {
         match self {
@@ -2723,7 +3018,13 @@ impl Terminator {
                     CoreCallOp::OptionIsSome { inner }
                     | CoreCallOp::OptionIsNone { inner }
                     | CoreCallOp::OptionTake { inner }
-                    | CoreCallOp::OptionUnwrap { inner } => 1 + inner.ast_nodes(),
+                    | CoreCallOp::OptionUnwrap { inner }
+                    | CoreCallOp::TryBranchOption { inner }
+                    | CoreCallOp::FromResidualOption { inner } => 1 + inner.ast_nodes(),
+                    CoreCallOp::TryBranchResult { ok, err }
+                    | CoreCallOp::FromResidualResult { ok, err } => {
+                        1 + ok.ast_nodes() + err.ast_nodes()
+                    }
                     CoreCallOp::SliceLen
                     | CoreCallOp::SliceGetUncheckedRangeTo
                     | CoreCallOp::SliceGetUncheckedRangeFrom
@@ -2773,6 +3074,7 @@ impl Terminator {
             Self::Call { args, .. } | Self::SysrootCall { args, .. } | Self::CallNe { args, .. } => {
                 2 + args.iter().map(Operand::ast_nodes).sum::<usize>()
             }
+            Self::CallVia { args, .. } => 3 + args.iter().map(Operand::ast_nodes).sum::<usize>(),
             Self::Drop { place, .. } => 2 + place.ast_nodes(),
         }
     }
@@ -3209,7 +3511,8 @@ fn terminator_mentions_local_v2(term: &Terminator, lid: u32) -> bool {
         }
         Terminator::Call { args, dst, .. }
         | Terminator::SysrootCall { args, dst, .. }
-        | Terminator::CallNe { args, dst, .. } => {
+        | Terminator::CallNe { args, dst, .. }
+        | Terminator::CallVia { args, dst, .. } => {
             args.iter().any(|op| operand_mentions_local_v2(op, lid)) || *dst == lid
         }
         Terminator::Drop { place, .. } => place_mentions_local_v2(place, lid),
@@ -3358,6 +3661,31 @@ fn collect_fake_ptr_metadata_locals_v2(
         .collect()
 }
 
+/// The type capture gives local `_idx` of a body with `arg_count` arguments,
+/// whose `rustc` type translates to `translated`. A dead local, one that is
+/// neither the return place nor an argument and that no statement,
+/// terminator, or debuginfo entry mentions (not even a storage marker or a
+/// `PlaceMention`), is never read, written, borrowed, allocated, or dropped,
+/// so its type is unobservable. Such a local whose type is outside the
+/// Profile v2 local fragment, or does not translate, gets `()` instead of
+/// failing the body; `rustc` leaves such locals behind when it removes the
+/// fake borrows of a match guard. Every other local keeps its translation,
+/// so this depends only on the body.
+pub(crate) fn dead_local_ty(
+    idx: usize,
+    arg_count: usize,
+    mentioned: bool,
+    translated: Result<Ty, String>,
+) -> Result<Ty, String> {
+    if idx <= arg_count || mentioned {
+        return translated;
+    }
+    match translated {
+        Ok(t) if t.is_sized() && t.is_supported_v2_local() => Ok(t),
+        _ => Ok(Ty::Unit),
+    }
+}
+
 /// Validates that every local in a MIR body is `Sized` and belongs to the
 /// Profile v2 local type fragment
 /// (`Trusted.MirSemantics.isSupportedV2LocalTy`), prior to aliasing-mix checks
@@ -3471,10 +3799,10 @@ impl Body {
         if let Some((idx, ty)) = local_tys
             .iter()
             .enumerate()
-            .find(|(_, ty)| ty.has_nested_shared_int_ref_v2())
+            .find(|(_, ty)| ty.has_nested_ref_v2())
         {
             return Err(format!(
-                "signature local _{idx} of type {ty:?} contains a nested `&&int` reference, \
+                "signature local _{idx} of type {ty:?} contains a nested `&&T` reference, \
                  which Profile v2 admits only as an intra-body local"
             ));
         }
@@ -3548,15 +3876,15 @@ impl Body {
             }
         }
         // Mirrors `Trusted.MirSemantics.bodyHasNestedRefSignatureV2`: two-level
-        // `&&int` references are admitted only as intra-body temporaries (for
-        // `<&T as PartialEq>`), never in return or parameter signatures.
+        // `&&T` references are admitted only as intra-body locals, never in
+        // return or parameter signatures.
         if let Some((idx, ty)) = local_tys[..=arg_count]
             .iter()
             .enumerate()
-            .find(|(_, ty)| ty.has_nested_shared_int_ref_v2())
+            .find(|(_, ty)| ty.has_nested_ref_v2())
         {
             return Err(format!(
-                "signature local _{idx} of type {ty:?} contains a nested `&&int` reference, \
+                "signature local _{idx} of type {ty:?} contains a nested `&&T` reference, \
                  which Profile v2 admits only as an intra-body local"
             ));
         }
@@ -4758,6 +5086,30 @@ impl Body {
                             }],
                         ) if **pointee == Ty::Str && dst_ty == Ty::Never => {}
 
+                        // `?` (`Trusted.MirSemantics.adtResultShapeV2`,
+                        // `adtResultResidualV2`, `adtOptionResidualV2`, and
+                        // `adtControlFlowV2`): `branch` maps a `Result` or
+                        // `Option` to `ControlFlow<residual, T>`, and
+                        // `from_residual` maps the residual back, with the
+                        // same error type on both sides.
+                        (CoreCallOp::TryBranchResult { ok, err }, [src_ty])
+                            if src_ty.adt_result_payloads() == Some((ok, err))
+                                && dst_ty.adt_control_flow_payloads().is_some_and(|(c, b)| {
+                                    c == ok && b.adt_result_payloads() == Some((&Ty::Never, err))
+                                }) => {}
+                        (CoreCallOp::TryBranchOption { inner }, [src_ty])
+                            if (*src_ty == Ty::Option { elem: Box::new(inner.clone()) }
+                                || src_ty.adt_option_payload() == Some(inner))
+                                && dst_ty.adt_control_flow_payloads().is_some_and(|(c, b)| {
+                                    c == inner && b.adt_option_payload() == Some(&Ty::Never)
+                                }) => {}
+                        (CoreCallOp::FromResidualResult { ok, err }, [src_ty])
+                            if src_ty.adt_result_payloads() == Some((&Ty::Never, err))
+                                && dst_ty.adt_result_payloads() == Some((ok, err)) => {}
+                        (CoreCallOp::FromResidualOption { inner }, [src_ty])
+                            if src_ty.adt_option_payload() == Some(&Ty::Never)
+                                && (dst_ty == Ty::Option { elem: Box::new(inner.clone()) }
+                                    || dst_ty.adt_option_payload() == Some(inner)) => {}
                         (CoreCallOp::DefaultVal { ty }, [])
                             if matches!(ty, Ty::Int(_) | Ty::Bool) && dst_ty == *ty => {}
                         (
@@ -4984,7 +5336,14 @@ impl Body {
                         // admitted crate-local type and returns `bool`.
                         let comparable = match arg_tys.as_slice() {
                             [Ty::Ref { pointee: l, .. }, Ty::Ref { pointee: r, .. }] => {
-                                l == r && matches!(&**l, Ty::Enum(_) | Ty::Struct(_))
+                                l == r
+                                    && matches!(
+                                        &**l,
+                                        Ty::Enum(_)
+                                            | Ty::Struct(_)
+                                            | Ty::AdtEnum(_)
+                                            | Ty::RecAdt { .. }
+                                    )
                             }
                             _ => false,
                         };
@@ -4992,6 +5351,79 @@ impl Body {
                             return Err(format!(
                                 "invalid PartialEq::ne call {arg_tys:?} -> {dst_ty:?}"
                             ));
+                        }
+                    }
+                    if let Some(target_block) = target {
+                        check_block(*target_block)?;
+                    }
+                }
+                Terminator::CallVia {
+                    via,
+                    args,
+                    dst,
+                    target,
+                    ..
+                } => {
+                    let arg_tys = args
+                        .iter()
+                        .map(|op| check_operand(&local_tys, op))
+                        .collect::<Result<Vec<_>, _>>()?;
+                    let dst_ty = check_local(&local_tys, *dst, "call destination")?;
+                    check_move_disjoint(args, *dst)?;
+                    match via {
+                        // `<&A as PartialEq<&A>>::{eq, ne}` compares two
+                        // `&&A` of one admitted crate-local type and returns
+                        // `bool`.
+                        CallVia::RefPartialEq { .. } => {
+                            let shared_ref_pointee = |t: &Ty| match t {
+                                Ty::Ref {
+                                    mutability: Mutability::Shared,
+                                    pointee,
+                                } => match &**pointee {
+                                    Ty::Ref {
+                                        mutability: Mutability::Shared,
+                                        pointee,
+                                    } => Some((**pointee).clone()),
+                                    _ => None,
+                                },
+                                _ => None,
+                            };
+                            let comparable = match arg_tys.as_slice() {
+                                [l, r] => match (shared_ref_pointee(l), shared_ref_pointee(r)) {
+                                    (Some(l), Some(r)) => {
+                                        l == r
+                                            && matches!(
+                                                l,
+                                                Ty::Enum(_)
+                                                    | Ty::Struct(_)
+                                                    | Ty::AdtEnum(_)
+                                                    | Ty::RecAdt { .. }
+                                            )
+                                    }
+                                    _ => false,
+                                },
+                                _ => false,
+                            };
+                            if !comparable || *dst_ty != Ty::Bool || target.is_none() {
+                                return Err(format!(
+                                    "invalid reference PartialEq call {arg_tys:?} -> {dst_ty:?}"
+                                ));
+                            }
+                        }
+                        // `Box::clone` takes `&Box<T>` and returns `Box<T>`.
+                        CallVia::BoxClone { pointee } => {
+                            let boxed = Ty::Box {
+                                pointee: Box::new(pointee.clone()),
+                            };
+                            let self_ty = Ty::Ref {
+                                mutability: Mutability::Shared,
+                                pointee: Box::new(boxed.clone()),
+                            };
+                            if arg_tys != [self_ty] || *dst_ty != boxed || target.is_none() {
+                                return Err(format!(
+                                    "invalid Box::clone call {arg_tys:?} -> {dst_ty:?}"
+                                ));
+                            }
                         }
                     }
                     if let Some(target_block) = target {
@@ -5035,27 +5467,59 @@ impl Body {
                 }
                 Terminator::Drop { place, target, .. } => {
                     // `Trusted.MirSemantics.evalTerminatorV2` executes a
-                    // `Drop` of an unprojected local, or of `*r` with
-                    // `r: &mut Vec<T>` or `r: &mut Box<P>` (the drop half of
-                    // `*r = new`), and faults on every other place.
+                    // `Drop` of an unprojected local; of `*r` or `(*r).f..`
+                    // with `r: &mut T` (the drop half of `*r = new` and
+                    // `(*r).f = new`): through the handle readers for a `Vec`
+                    // or `Box` pointee and `dropDerefPlaceV2` otherwise, which
+                    // requires a supported leaf type with drop glue; and of a
+                    // field `t.i` of a tuple local, moved out as by
+                    // `Operand.move`. It faults on every other place.
                     let base = check_local(&local_tys, place.local, "drop")?;
                     match place.projection.as_slice() {
                         [] => {}
-                        [PlaceElem::Deref] => match base {
-                            Ty::Ref {
-                                mutability: Mutability::Mut,
-                                pointee,
-                            } if matches!(**pointee, Ty::Vec { .. } | Ty::Box { .. }) => {}
-                            _ => {
+                        [PlaceElem::Deref] if matches!(
+                            base,
+                            Ty::Ref { mutability: Mutability::Mut, pointee }
+                                if matches!(**pointee, Ty::Vec { .. } | Ty::Box { .. })
+                        ) => {}
+                        [PlaceElem::Deref, rest @ ..]
+                            if rest.iter().all(|e| matches!(e, PlaceElem::Field { .. })) =>
+                        {
+                            if !matches!(base, Ty::Ref { mutability: Mutability::Mut, .. }) {
                                 return Err(format!(
                                     "Drop through a dereference of {base:?} is unsupported; \
-                                     only `&mut Vec<T>` and `&mut Box<P>` are admitted"
+                                     only `&mut T` is admitted"
                                 ));
                             }
-                        },
+                            let leaf = check_place(&local_tys, place, "drop", false, true)?;
+                            if !leaf.is_supported_v2_local() || !leaf.needs_drop_v2() {
+                                return Err(format!(
+                                    "Drop through a dereference to {leaf:?} is unsupported; \
+                                     the dropped type must be a supported local type \
+                                     with drop glue"
+                                ));
+                            }
+                        }
+                        [PlaceElem::Field { .. }] => {
+                            if !matches!(base, Ty::Tuple { .. }) {
+                                return Err(format!(
+                                    "Drop of a field of {base:?} is unsupported; only \
+                                     fields of tuple locals are admitted"
+                                ));
+                            }
+                            let leaf = check_place(&local_tys, place, "drop", false, false)?;
+                            if !leaf.is_supported_v2_local() || !leaf.needs_drop_v2() {
+                                return Err(format!(
+                                    "Drop of a tuple field of type {leaf:?} is unsupported; \
+                                     the dropped type must be a supported local type \
+                                     with drop glue"
+                                ));
+                            }
+                        }
                         _ => {
-                            return Err("Drop place must be an unprojected local or a \
-                                        dereference of `&mut Vec<T>` or `&mut Box<P>`"
+                            return Err("Drop place must be an unprojected local, a field of \
+                                        a tuple local, or a dereference of `&mut T` \
+                                        followed by field projections"
                                 .into());
                         }
                     }
@@ -5230,6 +5694,9 @@ impl Body {
                 Terminator::CallNe { eq_callee, .. } => {
                     return Some(format!("bb{bb} terminator: `PartialEq::ne` via body {eq_callee}"));
                 }
+                Terminator::CallVia { via, callee, .. } => {
+                    return Some(format!("bb{bb} terminator: `{via:?}` via body {callee}"));
+                }
                 Terminator::Drop { place, .. } => {
                     return Some(format!("bb{bb} terminator: `Drop` of {place:?}"));
                 }
@@ -5284,6 +5751,11 @@ impl Body {
     /// body.
     pub fn collect_struct_ids(&self, out: &mut BTreeSet<u32>) {
         self.for_each_ty(&mut |ty| ty.collect_struct_ids(out));
+    }
+
+    /// Collect every tuple lowered to a struct in this body.
+    pub fn collect_tuple_structs(&self, out: &mut Vec<StructTy>) {
+        self.for_each_ty(&mut |ty| ty.collect_tuple_structs(out));
     }
 
     /// Visit every type written in this body: local types, projection field
@@ -5386,9 +5858,16 @@ impl Body {
                         | CoreCallOp::OptionIsNone { inner: ty }
                         | CoreCallOp::OptionTake { inner: ty }
                         | CoreCallOp::OptionUnwrap { inner: ty }
+                        | CoreCallOp::TryBranchOption { inner: ty }
+                        | CoreCallOp::FromResidualOption { inner: ty }
                         | CoreCallOp::VecNew { elem: ty }
                         | CoreCallOp::VecWithCapacity { elem: ty }
                         | CoreCallOp::PartialEqNe { ty } => f(ty),
+                        CoreCallOp::TryBranchResult { ok, err }
+                        | CoreCallOp::FromResidualResult { ok, err } => {
+                            f(ok);
+                            f(err);
+                        }
                         CoreCallOp::SliceLen
                         | CoreCallOp::SliceGetUncheckedRangeTo
                         | CoreCallOp::SliceGetUncheckedRangeFrom
@@ -5441,6 +5920,15 @@ impl Body {
                 Terminator::Call { args, .. }
                 | Terminator::CallNe { args, .. }
                 | Terminator::SysrootCall { args, .. } => {
+                    for a in args {
+                        a.for_each_ty(f);
+                    }
+                }
+                Terminator::CallVia { via, args, .. } => {
+                    match via {
+                        CallVia::RefPartialEq { .. } => {}
+                        CallVia::BoxClone { pointee } => f(pointee),
+                    }
                     for a in args {
                         a.for_each_ty(f);
                     }
@@ -5569,6 +6057,22 @@ impl Program {
         check_rec_tys(bodies.iter().flat_map(|b| b.local_tys.iter()))?;
         for body in &bodies {
             for block in &body.blocks {
+                if let Terminator::CallVia {
+                    via,
+                    callee,
+                    args,
+                    dst,
+                    ..
+                } = &block.terminator
+                {
+                    let callee_body = bodies.get(*callee).ok_or_else(|| {
+                        format!(
+                            "call target body index {callee} out of bounds for {} bodies",
+                            bodies.len()
+                        )
+                    })?;
+                    check_call_via_callee(&body.local_tys, via, args, *dst, callee_body)?;
+                }
                 if let Terminator::Call {
                     callee, args, dst, ..
                 }
@@ -5843,20 +6347,17 @@ impl Manifest {
             let mut body = old_opts[old_idx]
                 .take()
                 .ok_or_else(|| format!("missing body at {old_idx}"))?;
-            // Remap every intra-crate body index a terminator carries
-            // (`Call::callee`, `CallNe::eq_callee`) into the new canonical
-            // callee-first body numbering so call targets stay bound to the
-            // exact same `Body` after sharding. The match is exhaustive so that
-            // a new body-referencing terminator cannot be silently left
-            // unmapped.
+            // Remap every intra-crate callee body index into the new
+            // canonical callee-first body numbering so call targets stay bound
+            // to the exact same `Body` after sharding. The match is exhaustive
+            // so that a new terminator with a body index cannot be missed.
             for block in &mut body.blocks {
-                match &mut block.terminator {
+                let callee = match &mut block.terminator {
                     Terminator::Call { callee, .. }
-                    | Terminator::CallNe { eq_callee: callee, .. } => {
-                        *callee = old_to_new.get(*callee).and_then(|opt| *opt).ok_or_else(
-                            || format!("call callee index {} out of bounds", *callee),
-                        )?;
+                    | Terminator::CallNe {
+                        eq_callee: callee, ..
                     }
+                    | Terminator::CallVia { callee, .. } => callee,
                     Terminator::Goto { .. }
                     | Terminator::SwitchInt { .. }
                     | Terminator::Assert { .. }
@@ -5865,8 +6366,12 @@ impl Manifest {
                     | Terminator::Drop { .. }
                     | Terminator::Ret
                     | Terminator::Unreachable
-                    | Terminator::Unsupported => {}
-                }
+                    | Terminator::Unsupported => continue,
+                };
+                *callee = old_to_new
+                    .get(*callee)
+                    .and_then(|opt| *opt)
+                    .ok_or_else(|| format!("call callee index {} out of bounds", *callee))?;
             }
             new_bodies.push(body);
         }
@@ -11633,6 +12138,7 @@ mod tests {
         Ty::Struct(StructTy {
             layout: StructLayout { id, size, align_log2: 3, field_offsets },
             fields,
+            tuple: false,
         })
     }
 
@@ -11643,6 +12149,86 @@ mod tests {
             elem: Box::new(Ty::Box { pointee: Box::new(Ty::RecSelf { id: 7 }) }),
         };
         Ty::RecAdt { id: 7, defn: Box::new(raw_struct(7, 16, field_offsets, vec![u64_ty, parent])) }
+    }
+
+    /// An array of owned data is owned data and a local type, mirroring
+    /// `Trusted.MirSemantics.isOwnedDataTyV2` and `isSupportedV2LocalTy`; an
+    /// array of references is neither.
+    #[test]
+    fn arrays_of_owned_data_are_owned_and_local() {
+        let u8_ty = Ty::Int(IntTy { width: IntWidth::I8, signed: false });
+        let boxes = Ty::Array { elem: Box::new(Ty::Box { pointee: Box::new(u8_ty.clone()) }), len: 2 };
+        assert!(boxes.is_owned_data());
+        assert!(boxes.is_supported_v2_local());
+        let nodes = Ty::Array { elem: Box::new(rec_node(vec![0, 8])), len: 10 };
+        assert!(nodes.is_owned_data());
+        assert!(nodes.is_supported_v2_local());
+        let refs = Ty::Array {
+            elem: Box::new(Ty::Ref { mutability: Mutability::Shared, pointee: Box::new(u8_ty) }),
+            len: 2,
+        };
+        assert!(!refs.is_owned_data());
+        assert!(!refs.is_supported_v2_local());
+    }
+
+    /// Only a dead local (neither the return place nor an argument, and
+    /// mentioned by nothing, not even a storage marker) whose type is outside
+    /// the local fragment or untranslatable gets `()`; a mentioned local, an
+    /// argument, the return place, and a dead local of a supported type keep
+    /// their translation, so validation still refuses the first three.
+    #[test]
+    fn dead_local_ty_erases_only_unmentioned_unsupported_locals() {
+        let bool_ref = Ty::Ref { mutability: Mutability::Shared, pointee: Box::new(Ty::Bool) };
+        // `&mut &bool` is outside the local fragment.
+        let ref_ref = Ty::Ref { mutability: Mutability::Mut, pointee: Box::new(bool_ref.clone()) };
+        assert!(!ref_ref.is_supported_v2_local());
+        let bad = || Err::<Ty, String>("unsupported type: str".into());
+        // Dead: erased whether the type is outside the fragment or fails.
+        assert_eq!(dead_local_ty(3, 1, false, Ok(ref_ref.clone())), Ok(Ty::Unit));
+        assert_eq!(dead_local_ty(3, 1, false, bad()), Ok(Ty::Unit));
+        // Dead but supported: unchanged.
+        assert_eq!(dead_local_ty(3, 1, false, Ok(bool_ref.clone())), Ok(bool_ref));
+        // Mentioned (for example only by `StorageLive`): unchanged.
+        assert_eq!(dead_local_ty(3, 1, true, Ok(ref_ref.clone())), Ok(ref_ref.clone()));
+        assert_eq!(dead_local_ty(3, 1, true, bad()), bad());
+        // The return place and arguments: unchanged even when unmentioned.
+        assert_eq!(dead_local_ty(0, 1, false, Ok(ref_ref.clone())), Ok(ref_ref.clone()));
+        assert_eq!(dead_local_ty(1, 1, false, Ok(ref_ref.clone())), Ok(ref_ref));
+        assert_eq!(dead_local_ty(1, 1, false, bad()), bad());
+    }
+
+    /// A tuple lowered to a struct is keyed by its model layout, so the same
+    /// layout always gets the same key; the key check refuses one shared by
+    /// two different tuples, or by a tuple and a local struct or enum.
+    #[test]
+    fn tuple_structs_are_keyed_by_layout_and_checked_for_collisions() {
+        let u64_ty = Ty::Int(IntTy { width: IntWidth::I64, signed: false });
+        let u8_ty = Ty::Int(IntTy { width: IntWidth::I8, signed: false });
+        let vec_u8 = Ty::Vec { elem: Box::new(u8_ty.clone()) };
+        let a = StructTy::try_new_tuple(32, 3, vec![24, 0], vec![u64_ty.clone(), vec_u8.clone()])
+            .unwrap();
+        let a2 = StructTy::try_new_tuple(32, 3, vec![24, 0], vec![u64_ty.clone(), vec_u8.clone()])
+            .unwrap();
+        assert!(a.is_tuple());
+        assert_eq!(a, a2);
+        let b = StructTy::try_new_tuple(32, 3, vec![0, 8], vec![u64_ty.clone(), vec_u8.clone()])
+            .unwrap();
+        assert_ne!(a.layout().id(), b.layout().id());
+        let none = BTreeSet::new();
+        assert_eq!(check_tuple_struct_ids([&a, &a2, &b], &none, &none), Ok(()));
+        // A crate-local struct does not count as a tuple, and vice versa.
+        let mut ids = BTreeSet::new();
+        Ty::Struct(a.clone()).collect_struct_ids(&mut ids);
+        assert!(ids.is_empty());
+        // Injected collisions fail closed in both directions.
+        let id = a.layout().id();
+        let clash = BTreeSet::from([id]);
+        assert!(check_tuple_struct_ids([&a], &clash, &none).unwrap_err().contains("collision"));
+        assert!(check_tuple_struct_ids([&a], &none, &clash).unwrap_err().contains("collision"));
+        let forged = StructTy { tuple: true, ..StructTy::try_new(id, 8, 3, vec![0], vec![u64_ty]).unwrap() };
+        assert!(check_tuple_struct_ids([&a, &forged], &none, &none)
+            .unwrap_err()
+            .contains("two tuple types"));
     }
 
     #[test]
@@ -12147,11 +12733,44 @@ mod tests {
         assert!(
             drop_body(place(1, vec![PlaceElem::Field { index: 0, ty: u8_ty() }]))
                 .unwrap_err()
-                .contains("unprojected")
+                .contains("tuple locals")
+        );
+        let vec_tuple = Ty::Tuple {
+            fields: vec![u8_ty(), Ty::Vec { elem: Box::new(u8_ty()) }],
+        };
+        let tuple_field_drop = |local_ty: Ty, projection: Vec<PlaceElem>| {
+            single_block_body(
+                1,
+                vec![Ty::Unit, local_ty],
+                vec![],
+                Terminator::Drop {
+                    place: place(1, projection),
+                    target: 1,
+                    unwind: UnwindAction::Unreachable,
+                },
+                "rust-path-v1::consume_field",
+            )
+        };
+        let vec_field =
+            PlaceElem::Field { index: 1, ty: Ty::Vec { elem: Box::new(u8_ty()) } };
+        assert!(tuple_field_drop(vec_tuple.clone(), vec![vec_field.clone()]).is_ok());
+        assert!(
+            tuple_field_drop(vec_tuple.clone(), vec![PlaceElem::Field { index: 0, ty: u8_ty() }])
+                .unwrap_err()
+                .contains("drop glue")
+        );
+        assert!(
+            tuple_field_drop(
+                vec_tuple.clone(),
+                vec![vec_field.clone(), PlaceElem::Field { index: 0, ty: u8_ty() }]
+            )
+            .unwrap_err()
+            .contains("Drop place must be")
         );
 
-        // A `Drop` through a dereference needs `&mut Vec<T>` or
-        // `&mut Box<P>`.
+        // A `Drop` through a dereference needs `&mut T`, and a pointee other
+        // than `Vec<T>` or `Box<P>` must be a supported local type with drop
+        // glue, possibly reached through field projections.
         let vec_u8 = Ty::Vec { elem: Box::new(u8_ty()) };
         let box_u8 = Ty::Box { pointee: Box::new(u8_ty()) };
         let deref_drop = |ptr_ty: Ty| {
@@ -12192,6 +12811,32 @@ mod tests {
         // Raw pointers to handles are not admitted local types at all.
         let raw_box = Ty::RawPtr { mutability: Mutability::Mut, pointee: Box::new(box_u8.clone()) };
         assert!(deref_drop(raw_box).is_err());
+        let opt_box = Ty::Option { elem: Box::new(box_u8.clone()) };
+        assert!(
+            deref_drop(Ty::Ref { mutability: Mutability::Mut, pointee: Box::new(opt_box) })
+                .is_ok()
+        );
+        let vec_struct = Ty::Struct(
+            StructTy::try_new(78, 32, 3, vec![24, 0], vec![u32_ty(), vec_u8.clone()]).unwrap(),
+        );
+        let mut_ref_struct =
+            Ty::Ref { mutability: Mutability::Mut, pointee: Box::new(vec_struct) };
+        let deref_field =
+            |projection: Vec<PlaceElem>| tuple_field_drop(mut_ref_struct.clone(), projection);
+        assert!(deref_field(vec![
+            PlaceElem::Deref,
+            PlaceElem::Field { index: 1, ty: vec_u8.clone() }
+        ])
+        .is_ok());
+        assert!(deref_field(vec![PlaceElem::Deref, PlaceElem::Field { index: 0, ty: u32_ty() }])
+            .unwrap_err()
+            .contains("drop glue"));
+        assert!(deref_field(vec![
+            PlaceElem::Deref,
+            PlaceElem::ConstantIndex { offset: 0, min_length: 1, from_end: false }
+        ])
+        .unwrap_err()
+        .contains("Drop place must be"));
 
         // `needs_drop_v2` mirrors `Trusted.MirSemantics.tyNeedsDropV2`.
         assert!(vec_u8.needs_drop_v2());
@@ -12908,7 +13553,7 @@ mod tests {
         let nested_ref = Ty::Ref {
             mutability: Mutability::Shared,
             pointee: Box::new(Ty::Ref {
-                mutability: Mutability::Shared,
+                mutability: Mutability::Mut,
                 pointee: Box::new(Ty::Bool),
             }),
         };
@@ -12968,6 +13613,101 @@ mod tests {
             vec![u64_ty],
             CoreCallOp::MemSizeOf { ty: u8_ty() },
         );
+    }
+
+    #[test]
+    fn call_via_ref_partial_eq_is_typed_against_its_callee() {
+        // `<&Pair as PartialEq>::eq(move _3, move _4)` with `_3, _4: &&Pair`,
+        // executed as `<Pair as PartialEq>::eq(*_3, *_4)`.
+        let pair_ref = Ty::Ref { mutability: Mutability::Shared, pointee: Box::new(pair_ty()) };
+        let pair_ref_ref =
+            Ty::Ref { mutability: Mutability::Shared, pointee: Box::new(pair_ref.clone()) };
+        let eq = |ret: Ty| {
+            single_block_body(
+                2,
+                vec![ret, pair_ref.clone(), pair_ref.clone()],
+                vec![],
+                Terminator::Ret,
+                "rust-path-v1::<Pair as PartialEq>::eq",
+            )
+            .unwrap()
+        };
+        let caller = |dst_ty: Ty, arg_ty: Ty, negate: bool| {
+            single_block_body(
+                2,
+                vec![dst_ty, pair_ref.clone(), pair_ref.clone(), arg_ty.clone(), arg_ty],
+                vec![],
+                Terminator::CallVia {
+                    via: CallVia::RefPartialEq { negate },
+                    callee: 1,
+                    args: vec![Operand::Move { local: 3 }, Operand::Move { local: 4 }],
+                    dst: 0,
+                    target: Some(1),
+                    unwind: UnwindAction::Continue,
+                },
+                "rust-path-v1::same",
+            )
+        };
+        let scope = || Scope::Crate { excluded_traits: BTreeSet::new() };
+        let body = caller(Ty::Bool, pair_ref_ref.clone(), true).unwrap();
+        assert!(body.uses_profile_v2());
+        let program = Program::try_new(scope(), vec![body, eq(Ty::Bool)]).unwrap();
+        let rendered = crate::lean::render(&program);
+        assert!(rendered.contains("(Trusted.MirAst.TerminatorKind.callVia\n"), "{rendered}");
+        assert!(rendered.contains("(Trusted.MirAst.CallVia.refPartialEq true)"), "{rendered}");
+        // The callee must return `bool`.
+        let body = caller(Ty::Bool, pair_ref_ref.clone(), false).unwrap();
+        assert!(Program::try_new(scope(), vec![body, eq(u8_ty())]).is_err());
+        // The arguments must be `&&A` and the destination `bool`.
+        assert!(caller(Ty::Bool, pair_ref.clone(), false).is_err());
+        assert!(caller(u8_ty(), pair_ref_ref, false).is_err());
+    }
+
+    #[test]
+    fn call_via_box_clone_is_typed_against_its_callee() {
+        // `<Box<Pair> as Clone>::clone(move _1)` with `_1: &Box<Pair>`,
+        // executed as a call of `<Pair as Clone>::clone(&**_1)`.
+        let pair = pair_ty();
+        let pair_ref = Ty::Ref { mutability: Mutability::Shared, pointee: Box::new(pair.clone()) };
+        let boxed = Ty::Box { pointee: Box::new(pair.clone()) };
+        let box_ref = Ty::Ref { mutability: Mutability::Shared, pointee: Box::new(boxed.clone()) };
+        let clone = |ret: Ty| {
+            single_block_body(
+                1,
+                vec![ret, pair_ref.clone()],
+                vec![],
+                Terminator::Ret,
+                "rust-path-v1::<Pair as Clone>::clone",
+            )
+            .unwrap()
+        };
+        let caller = |dst_ty: Ty, arg_ty: Ty| {
+            single_block_body(
+                1,
+                vec![dst_ty, arg_ty],
+                vec![],
+                Terminator::CallVia {
+                    via: CallVia::BoxClone { pointee: pair.clone() },
+                    callee: 1,
+                    args: vec![Operand::Move { local: 1 }],
+                    dst: 0,
+                    target: Some(1),
+                    unwind: UnwindAction::Continue,
+                },
+                "rust-path-v1::dup",
+            )
+        };
+        let scope = || Scope::Crate { excluded_traits: BTreeSet::new() };
+        let body = caller(boxed.clone(), box_ref.clone()).unwrap();
+        let program = Program::try_new(scope(), vec![body, clone(pair.clone())]).unwrap();
+        let rendered = crate::lean::render(&program);
+        assert!(rendered.contains("(Trusted.MirAst.CallVia.boxClone "), "{rendered}");
+        // The callee must return the pointee.
+        let body = caller(boxed.clone(), box_ref.clone()).unwrap();
+        assert!(Program::try_new(scope(), vec![body, clone(u8_ty())]).is_err());
+        // The argument must be `&Box<T>` and the destination `Box<T>`.
+        assert!(caller(boxed.clone(), pair_ref).is_err());
+        assert!(caller(u8_ty(), box_ref).is_err());
     }
 
     #[test]
@@ -13377,5 +14117,21 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn str_ref_rejected_in_nested_ref_and_ref_enum_v2() {
+        let shared_str = Ty::Ref {
+            mutability: Mutability::Shared,
+            pointee: Box::new(Ty::Str),
+        };
+        assert!(shared_str.is_supported_v2_local());
+        assert!(!shared_str.is_ref_enum_field_v2());
+
+        let nested_str = Ty::Ref {
+            mutability: Mutability::Shared,
+            pointee: Box::new(shared_str),
+        };
+        assert!(!nested_str.is_supported_v2_local());
     }
 }

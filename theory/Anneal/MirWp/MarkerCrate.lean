@@ -225,7 +225,8 @@ theorem allAt_getElem {α : Type} {P : Nat → α → Prop} :
 @[expose] def isReturnTerminator (t : TerminatorKind) : Bool :=
   TerminatorKind.casesOn t (fun _ => false) (fun _ _ => false) true false false
     (fun _ _ _ _ _ => false) (fun _ _ _ _ _ => false) (fun _ _ _ _ _ => false)
-    (fun _ _ _ _ _ => false) (fun _ _ _ _ _ => false) (fun _ _ _ => false) false
+    (fun _ _ _ _ _ => false) (fun _ _ _ _ _ => false) (fun _ _ _ _ _ _ => false)
+    (fun _ _ _ => false) false
 
 @[expose] def isCanonicalUnitMarkerStmt (st : StatementKind) : Bool :=
   StatementKind.casesOn st

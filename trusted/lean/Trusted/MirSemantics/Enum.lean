@@ -558,25 +558,21 @@ noncomputable def isOptionPayloadSupportedV2 (inner : MirTy) : Bool :=
   | _ => isNicheFreeOptionPayloadV2 inner
 
 mutual
-  /-- Return `true` when `ty` is or contains a two-level shared reference to a
-  primitive integer (`&&uN` / `&&iN`), admitted for `core`'s forwarding
-  `impl<A, B> PartialEq<&B> for &A` (`library/core/src/cmp.rs:2117-2129`,
-  `rust-lang/rust` `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`).
-  `BodyStaticAdmittedV2` and `bodyCallAdmittedV2` reject such types in function
-  signatures (return place `_0` and parameters `_1..=argumentCount`) so `&&int`
-  exists only as an intra-body temporary for `<&T as PartialEq>`, keeping
-  1-level `ValidEntryArgsV2`, `refsStayInCallerMem`, `hasEscapingRodataPtr`,
-  and `refAccessSpans` complete. -/
-  noncomputable def tyHasNestedSharedIntRefV2 : MirTy → Bool
-    | .ref .shared (.ref .shared (.int _ _)) => true
-    | .tuple fs => tyListHasNestedSharedIntRefV2 fs
-    | .option inner => tyHasNestedSharedIntRefV2 inner
+  /-- Return `true` when `ty` is or contains a two-level reference (`&&T`).
+  `BodyStaticAdmittedV2` and `bodyCallAdmittedV2` reject such types in
+  function signatures (return place `_0` and parameters `_1..=argumentCount`)
+  so `&&T` exists only as an intra-body local, keeping 1-level
+  `ValidEntryArgsV2`, `refsStayInCallerMem`, `hasEscapingRodataPtr`, and
+  `refAccessSpans` complete. -/
+  noncomputable def tyHasNestedRefV2 : MirTy → Bool
+    | .ref _ (.ref _ _) => true
+    | .tuple fs => tyListHasNestedRefV2 fs
+    | .option inner => tyHasNestedRefV2 inner
     | _ => false
 
-  noncomputable def tyListHasNestedSharedIntRefV2 : List MirTy → Bool
+  noncomputable def tyListHasNestedRefV2 : List MirTy → Bool
     | [] => false
-    | t :: ts =>
-      tyHasNestedSharedIntRefV2 t || tyListHasNestedSharedIntRefV2 ts
+    | t :: ts => tyHasNestedRefV2 t || tyListHasNestedRefV2 ts
 end
 
 /-- Return `true` when `ty` is a sized Profile v2 pointee or slice-element type
@@ -699,9 +695,10 @@ mutual
   buffers is walked with fuel (`recOwnedValidV2`).
 
   Owned data that contains a handle is never `isSupportedV2DataTy`: it may
-  sit in a local, behind a reference, or in a heap buffer, but never behind a
-  raw pointer or inside a fixed-size array, so the model's byte encoding of a
-  handle (`encodeValV2`) is never observable by reinterpreting bytes. -/
+  sit in a local, behind a reference, in a heap buffer, or in a fixed-size
+  array of owned data, but never behind a raw pointer, so the model's byte
+  encoding of a handle (`encodeValV2`) is never observable by reinterpreting
+  bytes. -/
   noncomputable def isOwnedDataTyV2 : MirTy → Bool
     -- A back edge of a self-recursive struct: its pointee is the enclosing
     -- binder, which is owned data when its definition is (`recTyWfV2` binds
@@ -711,6 +708,9 @@ mutual
     | .box (.slice e) => isOwnedDataTyV2 e
     | .box p => isOwnedDataTyV2 p
     | .struct_ _ fs => isOwnedDataTyListV2 fs
+    -- An array is owned data when its element is, such as `[Type; 10]`,
+    -- whose elements own `Box`es.
+    | .array elem _ => isOwnedDataTyV2 elem
     -- `Option` of a handle uses the handle's niche; `Option` of plain sized
     -- data has its `rustc` layout (`isSizedNoRefV2Ty`, `layoutOfTyV2`).
     | .option inner =>
@@ -741,6 +741,62 @@ mutual
     | t :: ts => tyHasHeapHandleV2 t || tyListHasHeapHandleV2 ts
 end
 
+/-- Return `true` when `pt` may be the pointee of the inner reference of an
+intra-body `&&T` local: a sized type with no reference or raw pointer at its
+top, so the local is exactly two references deep, that `isSupportedV2LocalTy`
+admits behind a 1-level reference. -/
+noncomputable def isNestedRefInnerPointeeV2 : MirTy → Bool
+  | .slice _ | .ref _ _ | .rawPtr _ _ => false
+  | .vec elem => isOwnedDataTyV2 elem
+  | .box (.slice elem) => isOwnedDataTyV2 elem
+  | .box pt => isOwnedDataTyV2 pt
+  | pt => isSupportedV2PointeeTy pt || isOwnedDataTyV2 pt
+
+/-- Return `true` when `ty` may be a field of a payload enum with reference
+fields (`isRefEnumTyV2`): a shared reference `&T` to a pointee that an
+admitted 1-level reference may have (`isNestedRefInnerPointeeV2`), or owned
+data that owns no heap buffer. -/
+noncomputable def isRefEnumFieldTyV2 : MirTy → Bool
+  | .ref .shared pt => isNestedRefInnerPointeeV2 pt
+  | ty => isOwnedDataTyV2 ty && !tyHasHeapHandleV2 ty
+
+mutual
+  /-- Every variant in `vs` is a payload struct whose fields all satisfy
+  `isRefEnumFieldTyV2`. -/
+  noncomputable def isRefEnumVariantsV2 : List MirTy → Bool
+    | [] => true
+    | .struct_ _ fs :: vs => isRefEnumFieldsV2 fs && isRefEnumVariantsV2 vs
+    | _ :: _ => false
+
+  noncomputable def isRefEnumFieldsV2 : List MirTy → Bool
+    | [] => true
+    | f :: fs => isRefEnumFieldTyV2 f && isRefEnumFieldsV2 fs
+end
+
+/-- Whether some field in `fs` is a reference. -/
+noncomputable def fieldsHaveRefV2 : List MirTy → Bool
+  | [] => false
+  | .ref _ _ :: _ => true
+  | _ :: fs => fieldsHaveRefV2 fs
+
+/-- Whether some payload struct in `vs` has a reference field. -/
+noncomputable def variantsHaveRefFieldV2 : List MirTy → Bool
+  | [] => false
+  | .struct_ _ fs :: vs => fieldsHaveRefV2 fs || variantsHaveRefFieldV2 vs
+  | _ :: vs => variantsHaveRefFieldV2 vs
+
+/-- Return `true` when `ty` is a payload enum, such as `Result<&T, E>`, with
+at least one reference field, whose variant fields are 1-level shared
+references or heap-free owned data (`isRefEnumVariantsV2`). Such an enum is
+not owned data: it has no drop glue,
+and it may be a local, an argument, or a return value, but never a heap
+element, an array element, a struct field, an `Option` payload, or a pointee,
+so every reference in it is visible to the 1-level reference checks
+(`refsValidInMem`, `refAccessSpans`, `refAllocIds`, `ptrOrRefAllocIds`). -/
+noncomputable def isRefEnumTyV2 : MirTy → Bool
+  | .adtEnum _ vs => isRefEnumVariantsV2 vs && variantsHaveRefFieldV2 vs
+  | _ => false
+
 mutual
   /-- Return `true` when `ty` may own a nested heap buffer two or more handles
   deep (`Vec<Vec<T>>`, `Box<Box<T>>`, `Box<StructWithVec>`, or a self-recursive
@@ -766,11 +822,11 @@ mutual
   fixed-size arrays `[T; N]` of data types, tuples, supported `Option`,
   `Range`/`RangeTo`/`RangeFrom` over `usize`, shared `&str`, flat non-nested
   pointers or references to ref-free sized, fixed-array, or slice pointees, and
-  bounded two-level shared `&&int` intra-body references for
-  `<&T as PartialEq>`).
-  All other nested references/pointers (`&&&T`, `&mut &T`, `&&mut T`,
-  `&&bool`, `*mut &T`, `&[&T]`, `[&T; N]`, `Option<&&T>`) are rejected
-  fail-closed, and `BodyStaticAdmittedV2` rejects `&&int` in function
+  bounded two-level shared `&&T` intra-body references whose inner `&T` is
+  itself an admitted local, as `<&T as PartialEq>` temporaries and match-guard
+  bindings create). All other nested references/pointers (`&&&T`, `&mut &T`,
+  `&&mut T`, `&&[T]`, `*mut &T`, `&[&T]`, `[&T; N]`, `Option<&&T>`) are
+  rejected fail-closed, and `BodyStaticAdmittedV2` rejects `&&T` in function
   signatures so entry/return reference checks stay complete at depth 1.
   References to `Vec` and `Box` handles, and to owned data
   (`isOwnedDataTyV2`) containing them, are admitted but raw pointers to them
@@ -796,7 +852,7 @@ mutual
   noncomputable def isSupportedV2LocalTy : MirTy → Bool
     | .bool | .int _ _ | .char | .ordering | .unit | .never => true
     | .enum ety => enumAdmitted ety
-    | .array elem _ => isSupportedV2DataTy elem
+    | .array elem _ => isSupportedV2DataTy elem || isOwnedDataTyV2 elem
     | .tuple fs => isSupportedV2LocalTyList fs
     | .vec elem => isOwnedDataTyV2 elem
     | .box (.slice elem) => isOwnedDataTyV2 elem
@@ -807,7 +863,9 @@ mutual
     | .ref _ (.vec elem) => isOwnedDataTyV2 elem
     | .ref _ (.box (.slice elem)) => isOwnedDataTyV2 elem
     | .ref _ (.box pt) => isOwnedDataTyV2 pt
-    | .ref .shared (.ref .shared (.int _ _)) => true
+    -- The outer shared reference points at a slot holding the inner one,
+    -- which must be an admitted 1-level shared reference.
+    | .ref .shared (.ref .shared pt) => isNestedRefInnerPointeeV2 pt
     | .ref _ pt => isSupportedV2PointeeTy pt || isOwnedDataTyV2 pt
     | .rawPtr _ pt => isSupportedV2PointeeTy pt
     | .rangeTo (.int .isize false) | .rangeFrom (.int .isize false) => true
@@ -817,7 +875,8 @@ mutual
         isOwnedDataTyV2 (.option inner)
     | .struct_ l fs => isOwnedDataTyV2 (.struct_ l fs)
     | .recAdt id defn => isOwnedDataTyV2 (.recAdt id defn)
-    | .adtEnum l vs => isOwnedDataTyV2 (.adtEnum l vs)
+    | .adtEnum l vs =>
+      isOwnedDataTyV2 (.adtEnum l vs) || isRefEnumTyV2 (.adtEnum l vs)
     | _ => false
 
   noncomputable def isSupportedV2LocalTyList : List MirTy → Bool

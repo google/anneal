@@ -1216,7 +1216,8 @@ theorem evalAssertFailureComp_eq (msg : AssertKind)
             hasLocalPanicHandler
       | _ => .fault .unsupported
   | .unwindResume | .call _ _ _ _ _ | .coreCall _ _ _ _ _
-  | .sysrootCall _ _ _ _ _ | .callNe _ _ _ _ _ | .drop _ _ _ | .unsupported =>
+  | .sysrootCall _ _ _ _ _ | .callNe _ _ _ _ _
+  | .callVia _ _ _ _ _ _ | .drop _ _ _ | .unsupported =>
     .fault .unsupported
 
 /-- Agreement between `evalTerminatorComp` and `evalTerminator`. -/
@@ -1231,7 +1232,8 @@ theorem evalTerminatorComp_eq (body : Body) (bb : BasicBlock)
   unfold evalTerminatorComp evalTerminator
   cases bb.terminator with
   | goto _ | unreachable | unwindResume | call _ _ _ _ _ | coreCall _ _ _ _ _
-  | sysrootCall _ _ _ _ _ | unsupported | callNe _ _ _ _ _ | drop _ _ _ => rfl
+  | sysrootCall _ _ _ _ _ | unsupported | callNe _ _ _ _ _
+  | callVia _ _ _ _ _ _ | drop _ _ _ => rfl
   | assert cond expected msg target unwind =>
     dsimp only
     rw [evalPrimitiveOperandComp_eq]
@@ -1548,7 +1550,8 @@ theorem callsAdmittedBy_eq (tyEq : MirTy → MirTy → Bool)
   refine listAll_congr body.basicBlocks (fun bb => ?_)
   cases bb.terminator with
   | goto _ | switchInt _ _ | return_ | unreachable | unwindResume
-  | assert _ _ _ _ _ | coreCall _ _ _ _ _ | callNe _ _ _ _ _ | drop _ _ _
+  | assert _ _ _ _ _ | coreCall _ _ _ _ _ | callNe _ _ _ _ _
+  | callVia _ _ _ _ _ _ | drop _ _ _
   | unsupported => rfl
   | call callee args dst target unwind =>
     dsimp only
@@ -2185,7 +2188,7 @@ theorem assertConditionTypesValidBy_eq (tyEq : MirTy → MirTy → Bool)
     | constant c => exact hTyEq c.ty .bool
   | goto _ | switchInt _ _ | return_ | unreachable | unwindResume
   | call _ _ _ _ _ | coreCall _ _ _ _ _ | sysrootCall _ _ _ _ _
-  | callNe _ _ _ _ _ | drop _ _ _ | unsupported => rfl
+  | callNe _ _ _ _ _ | callVia _ _ _ _ _ _ | drop _ _ _ | unsupported => rfl
 
 /-- Computable mirror of `Trusted.MirSemantics.checkArgsMatch` parameterized by
 `tyEq`. -/
@@ -2646,6 +2649,7 @@ theorem evalMirStepBy_eq (tyEq : MirTy → MirTy → Bool)
                   rest s.mem s.callerMem
             | goto _ | switchInt _ _ | unreachable | unwindResume
             | assert _ _ _ _ _ | coreCall _ _ _ _ _ | callNe _ _ _ _ _
+            | callVia _ _ _ _ _ _
             | drop _ _ _ | unsupported =>
               dsimp only
               rw [attachCallersComp_eq,

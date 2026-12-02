@@ -4205,7 +4205,7 @@ cleanup `.return_`, uninitialized `_0`, and unsupported terminators. -/
     | _ => none
   | .unreachable | .unwindResume | .assert _ _ _ _ _ | .call _ _ _ _ _
   | .coreCall _ _ _ _ _ | .sysrootCall _ _ _ _ _ | .callNe _ _ _ _ _
-  | .drop _ _ _ | .unsupported => none
+  | .callVia _ _ _ _ _ _ | .drop _ _ _ | .unsupported => none
 
 /-- 1-step soundness of `stepTermAbs` against `MirSemantics.evalTerminator`. -/
 theorem stepTermAbs_sound {body : Body} {bb : BasicBlock} {frame : FrameState}
@@ -4425,7 +4425,7 @@ theorem stepTermAbs_sound {body : Body} {bb : BasicBlock} {frame : FrameState}
               exact False.elim hR.2.1.2.2
   | unreachable | unwindResume | assert _ _ _ _ _ | call _ _ _ _ _
   | coreCall _ _ _ _ _ | sysrootCall _ _ _ _ _ | callNe _ _ _ _ _ | drop _ _ _
-  | unsupported =>
+  | callVia _ _ _ _ _ _ | unsupported =>
     dsimp only [stepTermAbs] at hTerm
     rw [hT] at hTerm
     nomatch hTerm

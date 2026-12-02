@@ -106,6 +106,8 @@ inductive RefTerminatorKind where
       (target : Option BasicBlockId) (unwind : UnwindAction)
   | callNe (eqCallee : DefId) (args : List RefOperand) (dst : RefPlace)
       (target : Option BasicBlockId) (unwind : UnwindAction)
+  | callVia (via : CallVia) (callee : DefId) (args : List RefOperand)
+      (dst : RefPlace) (target : Option BasicBlockId) (unwind : UnwindAction)
   | drop (place : RefPlace) (target : BasicBlockId) (unwind : UnwindAction)
   | unsupported
 
@@ -306,7 +308,8 @@ noncomputable def collectTerminator (acc : List MirTy) :
     TerminatorKind → List MirTy
   | .switchInt d _ => collectOperand acc d
   | .assert c _ _ _ _ => collectOperand acc c
-  | .call _ args dst _ _ | .coreCall _ args dst _ _ | .callNe _ args dst _ _ =>
+  | .call _ args dst _ _ | .coreCall _ args dst _ _ | .callNe _ args dst _ _
+  | .callVia _ _ args dst _ _ =>
     collectPlace (args.foldl collectOperand acc) dst
   | .sysrootCall op args dst _ _ =>
     collectPlace
@@ -409,6 +412,8 @@ noncomputable def encodeTerminator (ts : List MirTy) :
     .sysrootCall op (args.map (encodeOperand ts)) (encodePlace ts dst) t u
   | .callNe callee args dst t u =>
     .callNe callee (args.map (encodeOperand ts)) (encodePlace ts dst) t u
+  | .callVia via callee args dst t u =>
+    .callVia via callee (args.map (encodeOperand ts)) (encodePlace ts dst) t u
   | .drop place t u => .drop (encodePlace ts place) t u
   | .unsupported => .unsupported
 
@@ -540,6 +545,9 @@ noncomputable def decodeTerminator (ts : List MirTy) :
       (mapOption (decodeOperand ts) args) (decodePlace ts dst)
   | .callNe callee args dst t u =>
     optMap2 (fun args' dst' => .callNe callee args' dst' t u)
+      (mapOption (decodeOperand ts) args) (decodePlace ts dst)
+  | .callVia via callee args dst t u =>
+    optMap2 (fun args' dst' => .callVia via callee args' dst' t u)
       (mapOption (decodeOperand ts) args) (decodePlace ts dst)
   | .drop place t u =>
     optMap (fun place' => .drop place' t u) (decodePlace ts place)

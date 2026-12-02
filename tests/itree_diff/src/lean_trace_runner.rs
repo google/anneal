@@ -2268,13 +2268,15 @@ def describeUndefinedStepFault (prog : Program) (frame : FrameState) (mem : Memo
               | .numOverflowingSub _ _ | .numOverflowingMul _ _
               | .cmpMin _ _ | .cmpMax _ _ | .memSizeOf _ | .optionIsSome _
               | .optionIsNone _ | .optionUnwrap _ | .intToLeBytes _ _
-              | .intFromLeBytes _ _ | .panicAbort | .vecNew _
+              | .intFromLeBytes _ _ | .tryBranchResult _ _ | .tryBranchOption _
+              | .fromResidualResult _ _ | .fromResidualOption _
+              | .panicAbort | .vecNew _
               | .defaultVal _ =>
                 "uninitialized or invalid value undefined: Trusted.MirSemantics.FaultKind.undefined"
             | .error _ =>
               "uninitialized or invalid value undefined: Trusted.MirSemantics.FaultKind.undefined"
         | .call _ argOps dstPlace _ _ | .sysrootCall _ argOps dstPlace _ _
-        | .callNe _ argOps dstPlace _ _ =>
+        | .callNe _ argOps dstPlace _ _ | .callVia _ _ argOps dstPlace _ _ =>
           match evalCallArgs body.locals argOps frame.locals mem with
           | .ok _ =>
             if isDeadSlotOpt (compGetElem? frame.locals dstPlace.localId) then
@@ -2389,6 +2391,10 @@ def inspectStrictPreAction (prog : Program) (extCallees : List String) (st : Sta
             -- its result, which the call-event/snapshot bookkeeping does not model.
             | .callNe _ _ _ _ _ =>
               .unsupportedTerminator "callNe unsupported in StrictVerbatim"
+            -- Fail closed: `callVia` dereferences its arguments before the
+            -- callee runs, which the call-event bookkeeping does not model.
+            | .callVia _ _ _ _ _ _ =>
+              .unsupportedTerminator "callVia unsupported in StrictVerbatim"
             | .return_ =>
               if callers.isEmpty then
                 .none
@@ -3043,6 +3049,12 @@ partial def compositionalLoop (prog : Program) (extCallees : List String) (origF
           | .callNe _ _ _ _ _ =>
             finishJson "fault_unsupported" "null"
               "callNe unsupported in CompositionalITree"
+              origFuel bSlots sched localsOk allocsOk padOk viols eventsRev
+          -- Fail closed: `callVia` prepares its callee's arguments and result
+          -- outside the callee, which `PendingCall` bookkeeping does not model.
+          | .callVia _ _ _ _ _ _ =>
+            finishJson "fault_unsupported" "null"
+              "callVia unsupported in CompositionalITree"
               origFuel bSlots sched localsOk allocsOk padOk viols eventsRev
 
 end

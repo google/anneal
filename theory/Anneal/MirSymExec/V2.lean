@@ -91,104 +91,336 @@ private theorem refsStay_of_refValid_inner (cm : CallerMemory)
     | error _ => rw [hR] at h; cases h
   exact refsStayInCallerMem_of_refValid hOk
 
-/-- For every `MirTy` and `Val`, reference validity in
-`entryMemoryWithCaller cm` implies `refsStayInCallerMem cm ty v = true`. -/
-theorem refsStayInCallerMem_of_entry_refsValid (cm : CallerMemory) :
-    ∀ (ty : MirTy) (v : Val),
-      refsValidInMem (entryMemoryWithCaller cm) ty v = true →
-      refsStayInCallerMem cm ty v = true := by
-  intro ty
-  refine @MirTy.rec
-    (motive_1 := fun ty =>
-      ∀ (v : Val),
-        refsValidInMem (entryMemoryWithCaller cm) ty v = true →
-        refsStayInCallerMem cm ty v = true)
-    (motive_2 := fun ts =>
-      ∀ (vs : List Val),
-        refsValidInMemList (entryMemoryWithCaller cm) ts vs = true →
-        (refAllocIdsList ts vs).all
-          (fun aid => (findAllocation aid cm.allocations).isSome) = true)
-    (bool := fun v _ => by cases v <;> rfl)
-    (int := fun _ _ v _ => by cases v <;> rfl)
-    (unit := fun v _ => by cases v <;> rfl)
-    (never := fun v _ => by cases v <;> rfl)
-    (char := fun v _ => by cases v <;> rfl)
-    (ordering := fun v _ => by cases v <;> rfl)
-    (enum := fun _ v _ => by cases v <;> rfl)
-    (tuple := fun ts ihTs v hV => by
+@[expose] noncomputable def mirTyListAll (p : MirTy → Bool) : List MirTy → Bool
+  | [] => true
+  | t :: ts => p t && mirTyListAll p ts
+
+/-- Fuelled structural check (`Nat` recursion, zero `MirTy.brecOn` /
+`_sparseCasesOn`) returning `true` when `ty` contains no `.ref` inside any
+tuple, struct, `Option`, array, or `adtEnum` variant traversed by
+`refAllocIds`. -/
+@[expose] noncomputable def tyHasNoRefV2Go : Nat → MirTy → Bool
+  | 0, _ => false
+  | fuel + 1, ty =>
+    match ty with
+    | .bool => true
+    | .int _ _ => true
+    | .unit => true
+    | .never => true
+    | .char => true
+    | .ordering => true
+    | .enum _ => true
+    | .tuple ts => mirTyListAll (tyHasNoRefV2Go fuel) ts
+    | .ref _ _ => false
+    | .rawPtr _ _ => true
+    | .slice _ => true
+    | .str => true
+    | .array elem _ => tyHasNoRefV2Go fuel elem
+    | .vec _ => true
+    | .box _ => true
+    | .rangeTo _ => true
+    | .rangeFrom _ => true
+    | .range _ => true
+    | .option inner => tyHasNoRefV2Go fuel inner
+    | .struct_ _ ts => mirTyListAll (tyHasNoRefV2Go fuel) ts
+    | .recAdt _ _ => true
+    | .recSelf _ => true
+    | .adtEnum _ ts => mirTyListAll (tyHasNoRefV2Go fuel) ts
+    | .unsupported => true
+
+private theorem refAllocIds_nil_of_noRefGo :
+    ∀ (fuel : Nat) (ty : MirTy) (v : Val),
+      tyHasNoRefV2Go fuel ty = true → refAllocIds ty v = []
+  | 0, _, _, hN => by cases hN
+  | fuel + 1, ty, v, hN => by
+    have ihList : ∀ (ts : List MirTy) (vs : List Val),
+        mirTyListAll (tyHasNoRefV2Go fuel) ts = true → refAllocIdsList ts vs = [] := by
+      intro ts
+      induction ts with
+      | nil => intro vs _; cases vs <;> rfl
+      | cons t rest ihTs =>
+        intro vs hAll
+        cases vs with
+        | nil => rfl
+        | cons x xs =>
+          change refAllocIds t x ++ refAllocIdsList rest xs = []
+          rw [refAllocIds_nil_of_noRefGo fuel t x (bool_and_eq_true_left hAll),
+            ihTs xs (bool_and_eq_true_right hAll)]
+          rfl
+    have ihNth : ∀ (ts : List MirTy) (i : Nat) (t : MirTy) (p : Val),
+        mirTyListAll (tyHasNoRefV2Go fuel) ts = true →
+        Trusted.MirSemantics.getElem? ts i = some t →
+        refAllocIds t p = [] := by
+      intro ts
+      induction ts with
+      | nil => intro i _ _ _ hG; cases i <;> cases hG
+      | cons hd tl ihTs =>
+        intro i t p hAll hG
+        cases i with
+        | zero =>
+          cases hG
+          exact refAllocIds_nil_of_noRefGo fuel hd p (bool_and_eq_true_left hAll)
+        | succ i' =>
+          exact ihTs i' t p (bool_and_eq_true_right hAll) hG
+    cases ty with
+    | bool | int _ _ | unit | never | char | ordering | enum _
+    | rawPtr _ _ | slice _ | str | vec _ | box _ | rangeTo _ | rangeFrom _
+    | range _ | recAdt _ _ | recSelf _ | unsupported => cases v <;> rfl
+    | ref _ _ => cases hN
+    | tuple ts =>
       cases v with
-      | tuple vs => exact ihTs vs hV
+      | tuple vs => exact ihList ts vs hN
       | bool _ | scalar _ | char _ | ordering _ | unit | enumVal _ _
       | ptr _ | slicePtr _ _ | array _ | rangeTo _ | rangeFrom _ | range _ _
-      | optionVal _ | boxPtr _ _ | vec _ _ _ | adtVal _ _ | bytes _ => rfl)
-    (ref := fun reqMut pt _ v hV => refsStay_of_refValid_inner cm reqMut pt v hV)
-    (rawPtr := fun _ _ _ v _ => by cases v <;> rfl)
-    (slice := fun _ _ v _ => by cases v <;> rfl)
-    (str := fun v _ => by cases v <;> rfl)
-    (array := fun elem n ihElem v hV => by
+      | optionVal _ | boxPtr _ _ | vec _ _ _ | adtVal _ _ | bytes _ => rfl
+    | struct_ _ ts =>
+      cases v with
+      | tuple vs => exact ihList ts vs hN
+      | bool _ | scalar _ | char _ | ordering _ | unit | enumVal _ _
+      | ptr _ | slicePtr _ _ | array _ | rangeTo _ | rangeFrom _ | range _ _
+      | optionVal _ | boxPtr _ _ | vec _ _ _ | adtVal _ _ | bytes _ => rfl
+    | array elem _ =>
       cases v with
       | array vs =>
-        have hArr : ∀ xs : List Val,
-            refsValidInMemArray (entryMemoryWithCaller cm) elem xs = true →
-            (refAllocIdsArray elem xs).all
-              (fun aid => (findAllocation aid cm.allocations).isSome) = true := by
+        have hArr : ∀ xs : List Val, refAllocIdsArray elem xs = [] := by
           intro xs
           induction xs with
-          | nil => intro _; rfl
+          | nil => rfl
           | cons x rest ihX =>
-            intro hX
-            change (refsValidInMem (entryMemoryWithCaller cm) elem x &&
-              refsValidInMemArray (entryMemoryWithCaller cm) elem rest) = true at hX
-            change (refAllocIds elem x ++ refAllocIdsArray elem rest).all
-              (fun aid => (findAllocation aid cm.allocations).isSome) = true
-            have h1 : (refAllocIds elem x).all
-                (fun aid => (findAllocation aid cm.allocations).isSome) = true :=
-              ihElem x (bool_and_eq_true_left hX)
-            rw [list_all_append, h1, ihX (bool_and_eq_true_right hX)]
-            rfl
-        exact hArr vs hV
+            change refAllocIds elem x ++ refAllocIdsArray elem rest = []
+            rw [refAllocIds_nil_of_noRefGo fuel elem x hN, ihX]; rfl
+        exact hArr vs
       | bool _ | scalar _ | char _ | ordering _ | unit | enumVal _ _
       | ptr _ | slicePtr _ _ | tuple _ | rangeTo _ | rangeFrom _ | range _ _
-      | optionVal _ | boxPtr _ _ | vec _ _ _ | adtVal _ _ | bytes _ => rfl)
-    (vec := fun _ _ v _ => by cases v <;> rfl)
-    (box := fun _ _ v _ => by cases v <;> rfl)
-    (rangeTo := fun _ _ v _ => by cases v <;> rfl)
-    (rangeFrom := fun _ _ v _ => by cases v <;> rfl)
-    (range := fun _ _ v _ => by cases v <;> rfl)
-    (option := fun inner ihInner v hV => by
+      | optionVal _ | boxPtr _ _ | vec _ _ _ | adtVal _ _ | bytes _ => rfl
+    | option inner =>
       cases v with
       | optionVal o =>
         cases o with
         | none => rfl
-        | some w => exact ihInner w hV
+        | some w => exact refAllocIds_nil_of_noRefGo fuel inner w hN
       | bool _ | scalar _ | char _ | ordering _ | unit | enumVal _ _
       | ptr _ | slicePtr _ _ | tuple _ | array _ | rangeTo _ | rangeFrom _
-      | range _ _ | boxPtr _ _ | vec _ _ _ | adtVal _ _ | bytes _ => rfl)
-    (struct_ := fun _ ts ihTs v hV => by
+      | range _ _ | boxPtr _ _ | vec _ _ _ | adtVal _ _ | bytes _ => rfl
+    | adtEnum _ ts =>
       cases v with
-      | tuple vs => exact ihTs vs hV
+      | adtVal i p =>
+        change (match Trusted.MirSemantics.getElem? ts i with
+          | some t => refAllocIds t p
+          | none => []) = []
+        cases hG : Trusted.MirSemantics.getElem? ts i with
+        | none => rfl
+        | some t => exact ihNth ts i t p hN hG
+      | bool _ | scalar _ | char _ | ordering _ | unit | enumVal _ _
+      | ptr _ | slicePtr _ _ | tuple _ | array _ | rangeTo _ | rangeFrom _
+      | range _ _ | optionVal _ | boxPtr _ _ | vec _ _ _ | bytes _ => rfl
+
+/-- Fuelled structural check (`Nat` recursion, zero `MirTy.brecOn` /
+`_sparseCasesOn`) returning `true` when every `.ref` traversed by `refAllocIds`
+inside `ty` is validated by `refsValidInMem`. -/
+@[expose] noncomputable def refsTrackedByValidV2Go : Nat → MirTy → Bool
+  | 0, _ => false
+  | fuel + 1, ty =>
+    match ty with
+    | .bool => true
+    | .int _ _ => true
+    | .unit => true
+    | .never => true
+    | .char => true
+    | .ordering => true
+    | .enum _ => true
+    | .tuple ts => mirTyListAll (refsTrackedByValidV2Go fuel) ts
+    | .ref _ _ => true
+    | .rawPtr _ _ => true
+    | .slice _ => true
+    | .str => true
+    | .array elem _ =>
+      if tyHasHeapHandleV2 elem then tyHasNoRefV2Go fuel elem
+      else refsTrackedByValidV2Go fuel elem
+    | .vec _ => true
+    | .box _ => true
+    | .rangeTo _ => true
+    | .rangeFrom _ => true
+    | .range _ => true
+    | .option inner => refsTrackedByValidV2Go fuel inner
+    | .struct_ _ ts => mirTyListAll (refsTrackedByValidV2Go fuel) ts
+    | .recAdt _ _ => true
+    | .recSelf _ => true
+    | .adtEnum l ts =>
+      if isRefEnumTyV2 (.adtEnum l ts) then mirTyListAll (refsTrackedByValidV2Go fuel) ts
+      else mirTyListAll (tyHasNoRefV2Go fuel) ts
+    | .unsupported => true
+
+/-- Bounded depth-64 entrypoint for `refsTrackedByValidV2Go` (true for every
+admitted Profile v2 type of nesting depth `< 64`). -/
+@[expose] noncomputable def refsTrackedByValidV2 (ty : MirTy) : Bool :=
+  refsTrackedByValidV2Go 64 ty
+
+private theorem refsStayInCallerMem_of_entry_refsValidGo (cm : CallerMemory) :
+    ∀ (fuel : Nat) (ty : MirTy) (v : Val),
+      refsTrackedByValidV2Go fuel ty = true →
+      refsValidInMem (entryMemoryWithCaller cm) ty v = true →
+      refsStayInCallerMem cm ty v = true
+  | 0, _, _, hTr, _ => by cases hTr
+  | fuel + 1, ty, v, hTr, hV => by
+    have ihList : ∀ (ts : List MirTy) (vs : List Val),
+        mirTyListAll (refsTrackedByValidV2Go fuel) ts = true →
+        refsValidInMemList (entryMemoryWithCaller cm) ts vs = true →
+        (refAllocIdsList ts vs).all
+          (fun aid => (findAllocation aid cm.allocations).isSome) = true := by
+      intro ts
+      induction ts with
+      | nil => intro vs _ _; cases vs <;> rfl
+      | cons t rest ihTs =>
+        intro vs hAll hVL
+        cases vs with
+        | nil => cases hVL
+        | cons x xs =>
+          change (refsValidInMem (entryMemoryWithCaller cm) t x &&
+            refsValidInMemList (entryMemoryWithCaller cm) rest xs) = true at hVL
+          change (refAllocIds t x ++ refAllocIdsList rest xs).all
+            (fun aid => (findAllocation aid cm.allocations).isSome) = true
+          have h1 : (refAllocIds t x).all
+              (fun aid => (findAllocation aid cm.allocations).isSome) = true :=
+            refsStayInCallerMem_of_entry_refsValidGo cm fuel t x
+              (bool_and_eq_true_left hAll) (bool_and_eq_true_left hVL)
+          rw [list_all_append, h1,
+            ihTs xs (bool_and_eq_true_right hAll) (bool_and_eq_true_right hVL)]
+          rfl
+    have ihNth : ∀ (ts : List MirTy) (i : Nat) (t : MirTy) (p : Val),
+        mirTyListAll (refsTrackedByValidV2Go fuel) ts = true →
+        Trusted.MirSemantics.getElem? ts i = some t →
+        refsValidInMem (entryMemoryWithCaller cm) t p = true →
+        refsStayInCallerMem cm t p = true := by
+      intro ts
+      induction ts with
+      | nil => intro i _ _ _ hG _; cases i <;> cases hG
+      | cons hd tl ihTs =>
+        intro i t p hAll hG hVP
+        cases i with
+        | zero =>
+          cases hG
+          exact refsStayInCallerMem_of_entry_refsValidGo cm fuel hd p
+            (bool_and_eq_true_left hAll) hVP
+        | succ i' =>
+          exact ihTs i' t p (bool_and_eq_true_right hAll) hG hVP
+    cases ty with
+    | bool | int _ _ | unit | never | char | ordering | enum _
+    | rawPtr _ _ | slice _ | str | vec _ | box _ | rangeTo _ | rangeFrom _
+    | range _ | recAdt _ _ | recSelf _ | unsupported => cases v <;> rfl
+    | ref reqMut pt => exact refsStay_of_refValid_inner cm reqMut pt v hV
+    | tuple ts =>
+      cases v with
+      | tuple vs => exact ihList ts vs hTr hV
       | bool _ | scalar _ | char _ | ordering _ | unit | enumVal _ _
       | ptr _ | slicePtr _ _ | array _ | rangeTo _ | rangeFrom _ | range _ _
-      | optionVal _ | boxPtr _ _ | vec _ _ _ | adtVal _ _ | bytes _ => rfl)
-    (recAdt := fun _ _ _ v _ => by cases v <;> rfl)
-    (recSelf := fun _ v _ => by cases v <;> rfl)
-    (adtEnum := fun _ _ _ v _ => by cases v <;> rfl)
-    (unsupported := fun v _ => by cases v <;> rfl)
-    (nil := fun vs _ => by cases vs <;> rfl)
-    (cons := fun t ts ihT ihTs vs hV => by
-      cases vs with
-      | nil => cases hV
-      | cons v rest =>
-        change (refsValidInMem (entryMemoryWithCaller cm) t v &&
-          refsValidInMemList (entryMemoryWithCaller cm) ts rest) = true at hV
-        change (refAllocIds t v ++ refAllocIdsList ts rest).all
-          (fun aid => (findAllocation aid cm.allocations).isSome) = true
-        have h1 : (refAllocIds t v).all
-            (fun aid => (findAllocation aid cm.allocations).isSome) = true :=
-          ihT v (bool_and_eq_true_left hV)
-        rw [list_all_append, h1, ihTs rest (bool_and_eq_true_right hV)]
-        rfl)
-    ty
+      | optionVal _ | boxPtr _ _ | vec _ _ _ | adtVal _ _ | bytes _ => rfl
+    | struct_ _ ts =>
+      cases v with
+      | tuple vs => exact ihList ts vs hTr hV
+      | bool _ | scalar _ | char _ | ordering _ | unit | enumVal _ _
+      | ptr _ | slicePtr _ _ | array _ | rangeTo _ | rangeFrom _ | range _ _
+      | optionVal _ | boxPtr _ _ | vec _ _ _ | adtVal _ _ | bytes _ => rfl
+    | array elem n =>
+      cases v with
+      | array vs =>
+        dsimp only [refsTrackedByValidV2Go] at hTr
+        unfold refsValidInMem at hV
+        cases hH : tyHasHeapHandleV2 elem with
+        | true =>
+          rw [hH, ite_bool_true rfl] at hTr
+          have hNil : refAllocIds (.array elem n) (.array vs) = [] :=
+            refAllocIds_nil_of_noRefGo (fuel + 1) (.array elem n) (.array vs) hTr
+          unfold refsStayInCallerMem
+          rw [hNil]; rfl
+        | false =>
+          rw [hH, ite_bool_false rfl] at hTr hV
+          dsimp only at hV
+          have hArr : ∀ xs : List Val,
+              refsValidInMemArray (entryMemoryWithCaller cm) elem xs = true →
+              (refAllocIdsArray elem xs).all
+                (fun aid => (findAllocation aid cm.allocations).isSome) = true := by
+            intro xs
+            induction xs with
+            | nil => intro _; rfl
+            | cons x rest ihX =>
+              intro hX
+              change (refsValidInMem (entryMemoryWithCaller cm) elem x &&
+                refsValidInMemArray (entryMemoryWithCaller cm) elem rest) = true at hX
+              change (refAllocIds elem x ++ refAllocIdsArray elem rest).all
+                (fun aid => (findAllocation aid cm.allocations).isSome) = true
+              have h1 : (refAllocIds elem x).all
+                  (fun aid => (findAllocation aid cm.allocations).isSome) = true :=
+                refsStayInCallerMem_of_entry_refsValidGo cm fuel elem x hTr
+                  (bool_and_eq_true_left hX)
+              rw [list_all_append, h1, ihX (bool_and_eq_true_right hX)]
+              rfl
+          exact hArr vs hV
+      | bool _ | scalar _ | char _ | ordering _ | unit | enumVal _ _
+      | ptr _ | slicePtr _ _ | tuple _ | rangeTo _ | rangeFrom _ | range _ _
+      | optionVal _ | boxPtr _ _ | vec _ _ _ | adtVal _ _ | bytes _ => rfl
+    | option inner =>
+      cases v with
+      | optionVal o =>
+        cases o with
+        | none => rfl
+        | some w => exact refsStayInCallerMem_of_entry_refsValidGo cm fuel inner w hTr hV
+      | bool _ | scalar _ | char _ | ordering _ | unit | enumVal _ _
+      | ptr _ | slicePtr _ _ | tuple _ | array _ | rangeTo _ | rangeFrom _
+      | range _ _ | boxPtr _ _ | vec _ _ _ | adtVal _ _ | bytes _ => rfl
+    | adtEnum l ts =>
+      cases v with
+      | adtVal i p =>
+        dsimp only [refsTrackedByValidV2Go] at hTr
+        unfold refsValidInMem at hV
+        cases hRE : isRefEnumTyV2 (.adtEnum l ts) with
+        | false =>
+          rw [hRE, ite_bool_false rfl] at hTr
+          have hNil : refAllocIds (.adtEnum l ts) (.adtVal i p) = [] :=
+            refAllocIds_nil_of_noRefGo (fuel + 1) (.adtEnum l ts) (.adtVal i p) hTr
+          unfold refsStayInCallerMem
+          rw [hNil]; rfl
+        | true =>
+          rw [hRE, ite_bool_true rfl] at hTr hV
+          cases p with
+          | tuple pvs =>
+            dsimp only at hV
+            cases hG : Trusted.MirSemantics.getElem? ts i with
+            | none => rw [hG] at hV; cases hV
+            | some t =>
+              rw [hG] at hV
+              cases t with
+              | struct_ l' fs =>
+                have hStayT : refsStayInCallerMem cm (.struct_ l' fs) (.tuple pvs) = true :=
+                  ihNth ts i (.struct_ l' fs) (.tuple pvs) hTr hG hV
+                unfold refsStayInCallerMem
+                change ((match Trusted.MirSemantics.getElem? ts i with
+                  | some t => refAllocIds t (.tuple pvs)
+                  | none => []).all
+                    (fun aid => (findAllocation aid cm.allocations).isSome)) = true
+                rw [hG]
+                exact hStayT
+              | bool | int _ _ | unit | never | char | ordering | enum _
+              | tuple _ | ref _ _ | rawPtr _ _ | slice _ | str | array _ _
+              | vec _ | box _ | rangeTo _ | rangeFrom _ | range _
+              | option _ | recAdt _ _ | recSelf _ | adtEnum _ _
+              | unsupported => cases hV
+          | bool _ | scalar _ | char _ | ordering _ | unit | enumVal _ _
+          | ptr _ | slicePtr _ _ | array _ | rangeTo _ | rangeFrom _
+          | range _ _ | optionVal _ | boxPtr _ _ | vec _ _ _
+          | adtVal _ _ | bytes _ => cases hV
+      | bool _ | scalar _ | char _ | ordering _ | unit | enumVal _ _
+      | ptr _ | slicePtr _ _ | tuple _ | array _ | rangeTo _ | rangeFrom _
+      | range _ _ | optionVal _ | boxPtr _ _ | vec _ _ _ | bytes _ => rfl
+
+/-- For every `MirTy` satisfying `refsTrackedByValidV2` (every admitted Profile
+v2 type) and every `Val`, reference validity in `entryMemoryWithCaller cm`
+implies `refsStayInCallerMem cm ty v = true`. -/
+theorem refsStayInCallerMem_of_entry_refsValid (cm : CallerMemory)
+    (ty : MirTy) (v : Val) (hTr : refsTrackedByValidV2 ty = true)
+    (hV : refsValidInMem (entryMemoryWithCaller cm) ty v = true) :
+    refsStayInCallerMem cm ty v = true :=
+  refsStayInCallerMem_of_entry_refsValidGo cm 64 ty v hTr hV
 
 private theorem isRodataAllocId_entry_false (cm : CallerMemory)
     (aid : AllocId) :
@@ -1458,7 +1690,9 @@ matching `projectValFieldV2`. -/
   | .numTrailingZeros _ _ | .numNextPowerOfTwo _ _ | .numOverflowingAdd _ _
   | .numOverflowingSub _ _ | .numOverflowingMul _ _ | .cmpMin _ _ | .cmpMax _ _
   | .memReplace _ | .memSizeOf _ | .optionIsSome _ | .optionIsNone _
-  | .optionTake _ | .optionUnwrap _ | .defaultVal _ | .refIntPartialEq _ _ _
+  | .optionTake _ | .optionUnwrap _ | .tryBranchResult _ _
+  | .tryBranchOption _ | .fromResidualResult _ _ | .fromResidualOption _
+  | .defaultVal _ | .refIntPartialEq _ _ _
   | .unitPartialEq _ | .ptrAdd _ _ | .usizeUncheckedSub | .arrayEq _ _
   | .panicAbort | .vecNew _ | .vecWithCapacity _ | .vecLen | .vecPush
   | .vecResize | .vecExtendFromSlice | .vecIndex | .vecIndexMut | .vecDeref
@@ -1951,14 +2185,17 @@ building a first-order `SymTreeV2` with modular cutpoints (`0` `._unsafe_rec`).
                 match symGetElem? body.locals 0 with
                 | none => .error (.invalidLocal 0)
                 | some retTy =>
-                  match symGetElem? f.locals 0 with
-                  | none => .error (.invalidLocal 0)
-                  | some sl =>
-                    match sl with
-                    | .dead => .error (.invalidLocal 0)
-                    | .uninit _ => .error (.invalidLocal 0)
-                    | .partialTuple _ => .error (.invalidLocal 0)
-                    | .val retSv => .ok (.ret retTy retSv accObs)
+                  if !refsTrackedByValidV2 retTy then
+                    .error (.invalidLocal 0)
+                  else
+                    match symGetElem? f.locals 0 with
+                    | none => .error (.invalidLocal 0)
+                    | some sl =>
+                      match sl with
+                      | .dead => .error (.invalidLocal 0)
+                      | .uninit _ => .error (.invalidLocal 0)
+                      | .partialTuple _ => .error (.invalidLocal 0)
+                      | .val retSv => .ok (.ret retTy retSv accObs)
             | .switchInt discr targets =>
               match symEvalOperandV2 body.locals f.locals discr with
               | none => .error (.unsupportedTerm bb.terminator)
@@ -2048,6 +2285,8 @@ building a first-order `SymTreeV2` with modular cutpoints (`0` `._unsafe_rec`).
               .error (.unsupportedTerm (.sysrootCall op args dst tgt uw))
             | .callNe eqC args dst tgt uw =>
               .error (.unsupportedTerm (.callNe eqC args dst tgt uw))
+            | .callVia via c args dst tgt uw =>
+              .error (.unsupportedTerm (.callVia via c args dst tgt uw))
             | .drop p tgt uw => .error (.unsupportedTerm (.drop p tgt uw))
             | .unsupported => .error (.unsupportedTerm .unsupported)
 
@@ -4581,7 +4820,9 @@ private theorem symEvalPureCoreCallV2_sound {args : List Val}
   | numTrailingZeros _ _ | numNextPowerOfTwo _ _ | numOverflowingAdd _ _
   | numOverflowingSub _ _ | numOverflowingMul _ _ | cmpMin _ _ | cmpMax _ _
   | memReplace _ | memSizeOf _ | optionIsSome _ | optionIsNone _
-  | optionTake _ | optionUnwrap _ | defaultVal _ | refIntPartialEq _ _ _
+  | optionTake _ | optionUnwrap _ | tryBranchResult _ _
+  | tryBranchOption _ | fromResidualResult _ _ | fromResidualOption _
+  | defaultVal _ | refIntPartialEq _ _ _
   | unitPartialEq _ | ptrAdd _ _ | usizeUncheckedSub | arrayEq _ _
   | panicAbort | vecNew _ | vecWithCapacity _ | vecLen | vecPush
   | vecResize | vecExtendFromSlice | vecIndex | vecIndexMut | vecDeref
@@ -4770,10 +5011,11 @@ theorem evalStepV2_return_entry_any {p : Program} {body : Body}
     (hRetSlot : Trusted.MirSemantics.getElem? l 0 = some (.immediate (some retVal)))
     (hValid : refsValidInMem (entryMemoryWithCaller cm) retTy retVal = true)
     (hDisj : spansPairwiseDisjoint
-      (valueAccessSpans (entryMemoryWithCaller cm) retTy retVal) = true) :
+      (valueAccessSpans (entryMemoryWithCaller cm) retTy retVal) = true)
+    (hTracked : refsTrackedByValidV2 retTy = true := by rfl) :
     evalStepV2 p (stateV2 (frameV2 defId b i l) cm (entryMemoryWithCaller cm)) =
       .done (.returned ⟨retVal, cm⟩) := by
-  have hStay := refsStayInCallerMem_of_entry_refsValid cm retTy retVal hValid
+  have hStay := refsStayInCallerMem_of_entry_refsValid cm retTy retVal hTracked hValid
   have hNoRo := hasEscapingRodataPtr_entry_false cm retTy retVal
   rw [evalStepV2_term hBody hBB hStmt hEnd (by rw [hTerm]; rfl)]
   exact evalTerminatorV2_return_ok_of_retMem hTerm hCleanup hRetTy hRetSlot
@@ -4829,15 +5071,20 @@ private theorem symExecTreeV2_extractObs {p : Program} {body : Body}
                 rw [hCl0, ite_bool_false rfl] at hEx
                 cases hR0 : symGetElem? body.locals 0 with
                 | none => rw [hR0] at hEx; cases hEx
-                | some _ =>
+                | some retTy0 =>
                   rw [hR0] at hEx
-                  cases hL0 : symGetElem? fx.locals 0 with
-                  | none => rw [hL0] at hEx; cases hEx
-                  | some sl0 =>
-                    rw [hL0] at hEx
-                    cases sl0 with
-                    | val _ => cases hEx; exact hHo.1
-                    | dead | uninit _ | partialTuple _ => cases hEx
+                  dsimp only at hEx
+                  cases hTr0 : refsTrackedByValidV2 retTy0 with
+                  | false => rw [hTr0, Bool.not_false, ite_bool_true rfl] at hEx; cases hEx
+                  | true =>
+                    rw [hTr0, Bool.not_true, ite_bool_false rfl] at hEx
+                    cases hL0 : symGetElem? fx.locals 0 with
+                    | none => rw [hL0] at hEx; cases hEx
+                    | some sl0 =>
+                      rw [hL0] at hEx
+                      cases sl0 with
+                      | val _ => cases hEx; exact hHo.1
+                      | dead | uninit _ | partialTuple _ => cases hEx
             | switchInt discr0 tgts0 =>
               rw [hT0] at hEx
               dsimp only at hEx
@@ -4963,8 +5210,8 @@ private theorem symExecTreeV2_extractObs {p : Program} {body : Body}
                                 dsimp only at hEx
                                 exact (symObligationsHoldV2_appendObs.mp
                                   (symExecTreeV2_extractObs hEx hHo)).1
-            | unreachable | unwindResume | callNe _ _ _ _ _ | sysrootCall _ _ _ _ _
-            | drop _ _ _ | unsupported =>
+            | unreachable | unwindResume | callNe _ _ _ _ _ | callVia _ _ _ _ _ _
+            | sysrootCall _ _ _ _ _ | drop _ _ _ | unsupported =>
               rw [hT0] at hEx; cases hEx
 
 /-- Soundness of `symExecTreeV2`: a verified `SymTreeV2` with sound cutpoint
@@ -5052,23 +5299,28 @@ theorem symExecTreeV2_sound {p : Program} {body : Body} {q : Query}
                 | none => rw [hRetTy] at hExec; cases hExec
                 | some retTy =>
                   rw [hRetTy] at hExec
-                  cases hRetSl : symGetElem? f.locals 0 with
-                  | none => rw [hRetSl] at hExec; cases hExec
-                  | some retSl =>
-                    rw [hRetSl] at hExec
-                    cases retSl with
-                    | dead | uninit _ | partialTuple _ => cases hExec
-                    | val retSv =>
-                      cases hExec
-                      let ⟨_, retVal, hEvRet, hRefV, hDisjV, hPostV⟩ := hHolds
-                      let ⟨c0, hC0, hLs0⟩ := concretizeLocalsV2_getElem? q.args hConc hRetSl
-                      dsimp only [SymSlotV2.concretize] at hC0
-                      rw [hEvRet] at hC0; cases hC0
-                      rw [symGetElem?_eq] at hRetTy
-                      exact runsV2_done
-                        (evalStepV2_return_entry_any hCM hBody hBB' hStmt' hEnd
-                          hTerm hCl hRetTy hLs0 hRefV hDisjV)
-                        hPostV
+                  dsimp only at hExec
+                  cases hTr : refsTrackedByValidV2 retTy with
+                  | false => rw [hTr, Bool.not_false, ite_bool_true rfl] at hExec; cases hExec
+                  | true =>
+                    rw [hTr, Bool.not_true, ite_bool_false rfl] at hExec
+                    cases hRetSl : symGetElem? f.locals 0 with
+                    | none => rw [hRetSl] at hExec; cases hExec
+                    | some retSl =>
+                      rw [hRetSl] at hExec
+                      cases retSl with
+                      | dead | uninit _ | partialTuple _ => cases hExec
+                      | val retSv =>
+                        cases hExec
+                        let ⟨_, retVal, hEvRet, hRefV, hDisjV, hPostV⟩ := hHolds
+                        let ⟨c0, hC0, hLs0⟩ := concretizeLocalsV2_getElem? q.args hConc hRetSl
+                        dsimp only [SymSlotV2.concretize] at hC0
+                        rw [hEvRet] at hC0; cases hC0
+                        rw [symGetElem?_eq] at hRetTy
+                        exact runsV2_done
+                          (evalStepV2_return_entry_any hCM hBody hBB' hStmt' hEnd
+                            hTerm hCl hRetTy hLs0 hRefV hDisjV hTr)
+                          hPostV
             | switchInt discr targets =>
               rw [hTerm] at hExec
               dsimp only at hExec
@@ -5245,8 +5497,8 @@ theorem symExecTreeV2_sound {p : Program} {body : Body} {q : Query}
                                   (symExecTreeV2_sound
                                     (f := ⟨f.defId, target, 0, s2⟩)
                                     hCM hCutBlock hCutCall hBody hConc2 hExec hHolds)
-            | unreachable | unwindResume | callNe _ _ _ _ _ | sysrootCall _ _ _ _ _
-            | drop _ _ _ | unsupported =>
+            | unreachable | unwindResume | callNe _ _ _ _ _ | callVia _ _ _ _ _ _
+            | sysrootCall _ _ _ _ _ | drop _ _ _ | unsupported =>
               rw [hTerm] at hExec; cases hExec
 
 /-! ## 5. Entry Frame Concretization & High-Level Adequacy Theorems -/

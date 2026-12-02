@@ -4326,6 +4326,19 @@ fn collect(
     }
     check_admitted_nominal_collisions(tcx, "enum", &enum_ids, &admitted_enum_ids)?;
     check_admitted_nominal_collisions(tcx, "struct", &struct_ids, &admitted_struct_ids)?;
+    // Tuples lowered to structs are keyed by their model layout, not by a
+    // definition; refuse a key they share with each other or with any local
+    // struct or enum definition.
+    let mut tuple_structs = Vec::new();
+    for body in &bodies {
+        body.collect_tuple_structs(&mut tuple_structs);
+    }
+    ir::check_tuple_struct_ids(
+        &tuple_structs,
+        &struct_ids.keys().copied().collect(),
+        &enum_ids.keys().copied().collect(),
+    )
+    .map_err(Failure::unsupported)?;
     // Defense in depth: confirm `rustc`'s logical environment still matches the
     // explicit `--env` map installed in `Callbacks::config`.
     if tcx.sess.opts.logical_env.len() != declared_env.len()
