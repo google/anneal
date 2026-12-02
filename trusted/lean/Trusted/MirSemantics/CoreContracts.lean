@@ -921,6 +921,21 @@ noncomputable def execCoreContractOpInfallible (m : MemoryState)
       | .error k, _ => .error k
       | _, .error k => .error k
       | .ok (), .ok () => .ok (.bool (!isNe), m)
+  | .scalarClone ty, [(.ref .shared pt, .ptr p)] =>
+    let isPrim : Bool :=
+      match ty with
+      | .bool | .char | .int _ _ => true
+      | _ => false
+    if !isPrim || !MirTy.beq ty pt || !MirTy.beq dstTy ty then
+      .error .unsupported
+    else
+      match p.allocId with
+      | none => .error .undefined
+      | some aid =>
+        match loadIndirectV2 m ty ⟨aid, p.offsetBytes.toNat⟩ with
+        | .error k => .error k
+        | .ok (some v) => .ok (v, m)
+        | .ok none => .error .undefined
   | _, _ => .error .unsupported
 
 /-- Execute a `CoreContracts` operation returning `CoreCallOutcome`, so the

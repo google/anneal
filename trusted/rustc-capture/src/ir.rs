@@ -1373,8 +1373,12 @@ impl Ty {
                 // An intra-body `&&T`: the outer shared reference points at a
                 // slot holding an admitted 1-level shared reference
                 // (`Trusted.MirSemantics.isNestedRefInnerPointeeV2`).
+                // A match guard on `&mut self` also views a `&mut T` binding
+                // through a shared reference (`& &mut T`). Capture only admits
+                // reads through such a local and through the `&mut T` copied
+                // out of it (`check_nested_mut_ref_copies` in `extract.rs`).
                 Self::Ref {
-                    mutability: Mutability::Shared,
+                    mutability: Mutability::Shared | Mutability::Mut,
                     pointee: inner_pt,
                 } if *mutability == Mutability::Shared => {
                     !matches!(
@@ -1999,6 +2003,88 @@ pub fn check_rec_tys<'a>(tys: impl IntoIterator<Item = &'a Ty>) -> Result<(), St
     Ok(())
 }
 
+/// Mirror `Trusted.MirSemantics.rodataAdtVariantDataOkV2`: return `true` when
+/// `ty` is an owned payload enum (`Ty::AdtEnum` or `Ty::RecAdt` wrapping
+/// `Ty::AdtEnum`) whose active variant decoded from provenance-free `bytes`
+/// is heap-free owned data (zero heap handles and zero `RecSelf`, admitting
+/// heap-free `Option` and nested payload-enum fields).
+fn rodata_adt_variant_is_heap_free_owned(ty: &Ty, bytes: &[RodataByte]) -> bool {
+    if !ty.is_owned_data() {
+        return false;
+    }
+    let aty = match ty {
+        Ty::AdtEnum(aty) => aty,
+        Ty::RecAdt { defn, .. } => match &**defn {
+            Ty::AdtEnum(aty) => aty,
+            _ => return false,
+        },
+        _ => return false,
+    };
+    let layout = aty.layout();
+    if layout.size() == 0 || bytes.len() != layout.size() {
+        return false;
+    }
+    let variant_idx: Option<usize> = match layout.encoding() {
+        AdtTagEncoding::Single => usize::try_from(layout.tag_valid_range().0).ok(),
+        enc => {
+            let tag_size = (layout.tag().width.bits() / 8) as usize;
+            let end = match layout.tag_offset().checked_add(tag_size) {
+                Some(e) if e <= bytes.len() => e,
+                _ => return false,
+            };
+            let mut tag: u128 = 0;
+            for (idx, b) in bytes[layout.tag_offset()..end].iter().enumerate() {
+                let RodataByte::Init { byte } = b else {
+                    return false;
+                };
+                tag |= (*byte as u128) << (idx * 8);
+            }
+            let (start_v, end_v) = layout.tag_valid_range();
+            let in_range = if start_v <= end_v {
+                tag >= start_v && tag <= end_v
+            } else {
+                tag >= start_v || tag <= end_v
+            };
+            match enc {
+                AdtTagEncoding::Niche { untagged, first, last, start } => {
+                    let mask = layout.tag().width.mask();
+                    let rel = tag.wrapping_sub(start) & mask;
+                    let span = (last as u128).saturating_sub(first as u128);
+                    if rel <= span {
+                        let cand = (first as u128) + rel;
+                        if cand == untagged as u128 {
+                            None
+                        } else {
+                            usize::try_from(cand).ok()
+                        }
+                    } else if in_range {
+                        Some(untagged as usize)
+                    } else {
+                        None
+                    }
+                }
+                AdtTagEncoding::Direct => {
+                    if !in_range {
+                        None
+                    } else {
+                        let discr =
+                            tag_bits_to_discr_bits(layout.tag(), layout.discr().width, tag);
+                        layout.discriminants().iter().position(|&d| d == discr)
+                    }
+                }
+                AdtTagEncoding::Single => unreachable!(),
+            }
+        }
+    };
+    variant_idx
+        .and_then(|idx| aty.variant(idx))
+        .is_some_and(|sty| {
+            sty.fields()
+                .iter()
+                .all(|f| f.is_owned_data() && !f.has_heap_handle_v2())
+        })
+}
+
 /// Validate a typed constant literal against `evalConstLit` / Profile v2
 /// `.rodata` invariants.
 pub fn validate_constant(ty: &Ty, lit: &ConstLit) -> Result<(), String> {
@@ -2090,8 +2176,10 @@ pub fn validate_constant(ty: &Ty, lit: &ConstLit) -> Result<(), String> {
         }
         // A zero-sized payload enum constant uses `ZeroSized`; every other
         // payload enum constant is its provenance-free byte image, decoded at
-        // its type (`Trusted.MirSemantics.evalOperandToSlotV2`). As for
-        // structs, one owning a heap buffer is refused.
+        // its type (`Trusted.MirSemantics.evalOperandToSlotV2`). A heap-owning
+        // payload enum or recursive payload enum (`RecAdt(AdtEnum)`) is
+        // admitted only when its active variant carries no heap handles or
+        // `RecSelf` (`rodata_adt_variant_is_heap_free_owned`).
         (Ty::AdtEnum(aty), ConstLit::ZeroSized) => {
             if ty.has_heap_handle_v2() {
                 return Err("constant of a payload enum owning a heap buffer is unsupported".into());
@@ -2103,9 +2191,6 @@ pub fn validate_constant(ty: &Ty, lit: &ConstLit) -> Result<(), String> {
             }
         }
         (Ty::AdtEnum(aty), ConstLit::RodataBytes { bytes }) => {
-            if ty.has_heap_handle_v2() {
-                return Err("constant of a payload enum owning a heap buffer is unsupported".into());
-            }
             let size = aty.layout().size();
             if size == 0 {
                 return Err(
@@ -2118,10 +2203,25 @@ pub fn validate_constant(ty: &Ty, lit: &ConstLit) -> Result<(), String> {
                     bytes.len()
                 ));
             }
+            if !rodata_adt_variant_is_heap_free_owned(ty, bytes) {
+                return Err(
+                    "payload enum constant must select a heap-free owned variant".into(),
+                );
+            }
             Ok(())
         }
         (Ty::AdtEnum(_), _) => {
             Err("payload enum constant must use ZeroSized or RodataBytes literal".into())
+        }
+        (Ty::RecAdt { defn, .. }, ConstLit::RodataBytes { bytes })
+            if matches!(&**defn, Ty::AdtEnum(_)) =>
+        {
+            if !rodata_adt_variant_is_heap_free_owned(ty, bytes) {
+                return Err(
+                    "recursive payload enum constant must select a heap-free variant".into(),
+                );
+            }
+            Ok(())
         }
         (Ty::RecAdt { .. } | Ty::RecSelf { .. }, _) => {
             Err("recursive struct constants are unsupported".into())
@@ -2218,7 +2318,7 @@ pub fn validate_constant(ty: &Ty, lit: &ConstLit) -> Result<(), String> {
                     .map_err(|_| "non-UTF-8 rodata &str constant is unsupported".to_string())?;
                 Ok(())
             }
-            (pt, None) if pt.is_supported_v2_data() => {
+            (pt, None) => {
                 let Some((pt_size, pt_align_log2)) = pt.v2_layout() else {
                     return Err(format!("rodata pointee type {pt:?} lacks layout"));
                 };
@@ -2229,6 +2329,15 @@ pub fn validate_constant(ty: &Ty, lit: &ConstLit) -> Result<(), String> {
                     return Err(format!(
                         "rodata pointer range [{offset_bytes}..{end}) exceeds rodata size {}",
                         bytes.len()
+                    ));
+                }
+                let is_ref = matches!(ty, Ty::Ref { .. });
+                let ok_adt = is_ref
+                    && rodata_adt_variant_is_heap_free_owned(pt, &bytes[*offset_bytes..end]);
+                if !pt.is_supported_v2_data() && !ok_adt {
+                    return Err(format!(
+                        "unsupported rodata reference pointee {pointee:?} \
+                         / slice_len {slice_len:?}"
                     ));
                 }
                 let align_bytes = 1usize.checked_shl(pt_align_log2).unwrap_or(usize::MAX);
@@ -2769,6 +2878,11 @@ pub enum CoreCallOp {
     UnitPartialEq {
         is_ne: bool,
     },
+    /// `<T as core::clone::Clone>::clone(&self) -> Self` for primitive `Copy`
+    /// scalars (`bool`, `char`, and integer widths).
+    ScalarClone {
+        ty: Ty,
+    },
     PtrAdd {
         mutability: Mutability,
         pointee: Ty,
@@ -3014,7 +3128,8 @@ impl Terminator {
                     CoreCallOp::MemReplace { ty }
                     | CoreCallOp::MemSizeOf { ty }
                     | CoreCallOp::PartialEqNe { ty }
-                    | CoreCallOp::DefaultVal { ty } => 1 + ty.ast_nodes(),
+                    | CoreCallOp::DefaultVal { ty }
+                    | CoreCallOp::ScalarClone { ty } => 1 + ty.ast_nodes(),
                     CoreCallOp::OptionIsSome { inner }
                     | CoreCallOp::OptionIsNone { inner }
                     | CoreCallOp::OptionTake { inner }
@@ -3857,22 +3972,109 @@ impl Body {
         let fake_meta_locals =
             collect_fake_ptr_metadata_locals_v2(arg_count, &local_tys, &blocks);
         validate_local_tys_with_exemptions(&local_tys, &fake_meta_locals)?;
-        // Locals whose address may be taken (`promoteLocalToMemory` in
-        // `Step.lean`, invoked exclusively by `Rvalue::Ref` and
-        // `Rvalue::AddressOf` when `place.projection` does not begin with
-        // `PlaceElem::Deref`). Moving out of `(x as V).i` is modeled only for
-        // immediate `Option` and payload-enum locals (`allowDowncastMove`), so
-        // any such local whose address is taken anywhere in the body stays
-        // refused for downcast moves.
+        // Locals that may be moved into stack memory (`promoteLocalToMemory` in
+        // `Step.lean`), covering all four callers:
+        // 1. `Rvalue::Ref` / `Rvalue::AddressOf` on a non-deref place.
+        // 2. `moveLocalPlaceV2` (`Operand::MovePlace` on a field chain of a
+        //    non-tuple, non-overflow-pair local with a Profile v2 layout).
+        // 3. `dropLocalPlaceV2` (`Terminator::Drop` on a non-deref projection
+        //    of a local other than a tuple field chain).
+        // Because a promoted local remains `.indirect` for the rest of the
+        // body, immediate-only `Option`/payload-enum downcast moves
+        // (`allowDowncastMove`) and unmodeled in-memory `Option` payload
+        // downcasts (`Option<bool>`, `Option<()>`, `Option<Vec<ZST>>`) stay
+        // refused on any local in `promoted_locals`.
         let mut promoted_locals = BTreeSet::new();
+        let record_move_operand = |op: &Operand, promoted: &mut BTreeSet<u32>| {
+            if let Operand::MovePlace { place } = op
+                && matches!(place.projection.first(), Some(PlaceElem::Field { .. }))
+                && local_tys
+                    .get(place.local as usize)
+                    .is_some_and(|t| {
+                        !matches!(t, Ty::Tuple { .. } | Ty::OverflowPair(_))
+                            && t.v2_layout().is_some()
+                    })
+            {
+                promoted.insert(place.local);
+            }
+        };
+        let record_rvalue = |value: &Rvalue, promoted: &mut BTreeSet<u32>| match value {
+            Rvalue::Ref { place, .. } | Rvalue::AddressOf { place, .. } => {
+                if !matches!(place.projection.first(), Some(PlaceElem::Deref)) {
+                    promoted.insert(place.local);
+                }
+            }
+            Rvalue::Use { operand, .. }
+            | Rvalue::UseRetag { operand }
+            | Rvalue::Unary { operand, .. }
+            | Rvalue::Cast { operand, .. }
+            | Rvalue::Repeat { operand, .. }
+            | Rvalue::AggregateRangeTo { end: operand, .. }
+            | Rvalue::AggregateRangeFrom { start: operand, .. } => {
+                record_move_operand(operand, promoted);
+            }
+            Rvalue::Binary { left, right, .. }
+            | Rvalue::AggregateRange {
+                start: left,
+                end: right,
+                ..
+            } => {
+                record_move_operand(left, promoted);
+                record_move_operand(right, promoted);
+            }
+            Rvalue::AggregateTuple { fields }
+            | Rvalue::AggregateArray { elems: fields, .. }
+            | Rvalue::AggregateStruct { fields, .. }
+            | Rvalue::AggregateAdtEnum { fields, .. } => {
+                for op in fields {
+                    record_move_operand(op, promoted);
+                }
+            }
+            Rvalue::AggregateOption { payload, .. } => {
+                if let Some(op) = payload {
+                    record_move_operand(op, promoted);
+                }
+            }
+            Rvalue::Discriminant { .. }
+            | Rvalue::FakeAddressOf { .. }
+            | Rvalue::AggregateOrdering { .. } => {}
+        };
         for block in &blocks {
             for stmt in &block.statements {
                 if let Statement::Assign { value, .. } | Statement::AssignPlace { value, .. } = stmt
-                    && let Rvalue::Ref { place, .. } | Rvalue::AddressOf { place, .. } = value
-                    && !matches!(place.projection.first(), Some(PlaceElem::Deref))
                 {
-                    promoted_locals.insert(place.local);
+                    record_rvalue(value, &mut promoted_locals);
                 }
+            }
+            match &block.terminator {
+                Terminator::SwitchInt { operand, .. } | Terminator::Assert { cond: operand, .. } => {
+                    record_move_operand(operand, &mut promoted_locals);
+                }
+                Terminator::CoreCall { args, .. }
+                | Terminator::Call { args, .. }
+                | Terminator::SysrootCall { args, .. }
+                | Terminator::CallNe { args, .. }
+                | Terminator::CallVia { args, .. } => {
+                    for op in args {
+                        record_move_operand(op, &mut promoted_locals);
+                    }
+                }
+                Terminator::Drop { place, .. } => {
+                    if !place.projection.is_empty()
+                        && !matches!(place.projection.first(), Some(PlaceElem::Deref))
+                        && !(matches!(place.projection.first(), Some(PlaceElem::Field { .. }))
+                            && matches!(
+                                local_tys.get(place.local as usize),
+                                Some(Ty::Tuple { .. })
+                            ))
+                    {
+                        promoted_locals.insert(place.local);
+                    }
+                }
+                Terminator::Goto { .. }
+                | Terminator::Ret
+                | Terminator::Unreachable
+                | Terminator::Unsupported => {}
             }
         }
         // Mirrors `Trusted.MirSemantics.bodyHasNestedRefSignatureV2`: two-level
@@ -3899,6 +4101,7 @@ impl Body {
             role: &str,
             allow_unsized_deref: bool,
             require_mut_deref: bool,
+            in_memory_local: bool,
         ) -> Result<Ty, String> {
             let base = check_local(local_tys, place.local, role)?;
             let mut cur = base.clone();
@@ -3955,12 +4158,20 @@ impl Body {
                         // `projectMemoryPlaceV2`. Writing one, or borrowing it
                         // mutably, could store bytes at the tag of a niche
                         // enum without `adtFinishEncodeV2`'s check, so both
-                        // are refused.
+                        // are refused, except a mutable borrow of a field of
+                        // a `Direct` enum, whose every variant's fields lie
+                        // outside the tag
+                        // (`Trusted.MirSemantics.projsDowncastMutUnsafeV2`).
                         // A recursive payload enum's variants are those of
                         // its one-step unfolding
                         // (`Trusted.MirSemantics.adtVariantsV2`).
                         if let Some(aty) = cur.as_adt_enum() {
-                            if require_mut_deref || role == "ref_mut" || role == "assignment" {
+                            let direct_ref_mut = role == "ref_mut"
+                                && matches!(aty.layout.encoding, AdtTagEncoding::Direct);
+                            if require_mut_deref
+                                || role == "assignment"
+                                || (role == "ref_mut" && !direct_ref_mut)
+                            {
                                 return Err(format!(
                                     "a write or mutable borrow through a downcast of {cur:?} is \
                                      unsupported"
@@ -3986,7 +4197,8 @@ impl Body {
                         // offset (`Trusted.MirSemantics.optionSomeOffsetV2`),
                         // and a slice element place is resolved without
                         // downcasts (`Trusted.MirSemantics.sliceElemAddrV2`).
-                        let in_memory = saw_deref || role == "ref" || role == "ref_mut";
+                        let in_memory =
+                            saw_deref || in_memory_local || role == "ref" || role == "ref_mut";
                         let unmodeled_payload = matches!(&cur, Ty::Option { elem } if match &**elem {
                             Ty::Bool | Ty::Unit => true,
                             Ty::Vec { elem } => elem.v2_layout().is_none_or(|(size, _)| size == 0),
@@ -4130,14 +4342,21 @@ impl Body {
                 Operand::Copy { local } | Operand::Move { local } => {
                     Ok(check_local(local_tys, *local, "operand")?.clone())
                 }
-                Operand::CopyPlace { place } => check_place(local_tys, place, "operand", false, false),
+                Operand::CopyPlace { place } => check_place(
+                    local_tys,
+                    place,
+                    "operand",
+                    false,
+                    false,
+                    promoted_locals.contains(&place.local),
+                ),
                 // `Trusted.MirSemantics.readPlaceV2` models a move out of one
                 // field of a tuple local (`move (_t.1)`, which rustc emits for
                 // overflow checks) by deinitializing just that field, and a
                 // move out of `(x as Some).0` on an immediate `Option` local
-                // (`allowDowncastMove`) by deinitializing the whole local.
-                // Every other projected move (`move (*p)`, nested fields,
-                // ranges, or an in-memory `Option` local) stays `.unsupported`:
+                // (`allowDowncastMove`) by deinitializing the whole local. A
+                // projected move through a dereference (`move (*p)`) or out of
+                // an in-memory `Option` local stays `.unsupported`:
                 // moving out of `*p` may deinitialize caller memory, which
                 // MIR leaves unspecified, and moving out of an `.indirect`
                 // `Option` would leave a live copy in memory. Refuse those
@@ -4150,13 +4369,35 @@ impl Body {
                             Some(Ty::Tuple { .. } | Ty::OverflowPair(_))
                         ) =>
                 {
-                    check_place(local_tys, place, "operand", false, false)
+                    check_place(local_tys, place, "operand", false, false, false)
+                }
+                // A move out of a nested variant field chain of a tuple local
+                // (`move ((_t.1 as Some).0)`) projects the leaf from the
+                // tuple's value (`moveTuplePathV2`): a tuple has no layout for
+                // `moveLocalPlaceV2` to move it in, and a non-downcast nested
+                // tuple move fails closed because `partialTuple` tracks only
+                // top-level field initialization.
+                Operand::MovePlace { place }
+                    if place.projection.len() >= 2
+                        && matches!(place.projection.first(), Some(PlaceElem::Field { .. }))
+                        && place.projection.iter().all(|e| {
+                            matches!(e, PlaceElem::Field { .. } | PlaceElem::Downcast { .. })
+                        })
+                        && place.projection[1..]
+                            .iter()
+                            .any(|e| matches!(e, PlaceElem::Downcast { .. }))
+                        && matches!(
+                            local_tys.get(place.local as usize),
+                            Some(Ty::Tuple { .. })
+                        ) =>
+                {
+                    check_place(local_tys, place, "operand", false, false, false)
                 }
                 // A move out of `(x as Some).0` on an immediate `Option` local
                 // or `(x as V).0` on a single-field variant of a
-                // non-heap-owning immediate payload-enum local is modeled by
-                // deinitializing the whole local (`allowDowncastMove`), while
-                // multi-field variants, heap-owning enums, and address-taken
+                // non-heap-owning immediate payload-enum local is modeled on
+                // the immediate slot (`allowDowncastMove`), while multi-field
+                // variants, heap-owning payload enums, and address-taken
                 // locals stay refused here.
                 Operand::MovePlace { place }
                     if local_tys.get(place.local as usize).is_some_and(|t| {
@@ -4184,12 +4425,28 @@ impl Body {
                         }
                     }) && !promoted_locals.contains(&place.local) =>
                 {
-                    check_place(local_tys, place, "operand", false, false)
+                    check_place(local_tys, place, "operand", false, false, false)
+                }
+                // A move out of any other field chain of a local
+                // (`move (_s.f)`, `move ((_s.f).g)`, `move ((_s.f as V).i)`)
+                // runs in the local's stack allocation (`moveLocalPlaceV2`),
+                // which needs a layout, and deinitializes the moved field
+                // there unless it is reached through a variant.
+                Operand::MovePlace { place }
+                    if matches!(place.projection.first(), Some(PlaceElem::Field { .. }))
+                        && place.projection.iter().all(|e| {
+                            matches!(e, PlaceElem::Field { .. } | PlaceElem::Downcast { .. })
+                        })
+                        && local_tys
+                            .get(place.local as usize)
+                            .is_some_and(|t| t.v2_layout().is_some()) =>
+                {
+                    check_place(local_tys, place, "operand", false, false, true)
                 }
                 Operand::MovePlace { .. } => Err(
-                    "projected move operands other than a field of a tuple local \
-                     or an immediate Option/enum downcast (`move (*p)`, nested \
-                     fields, in-memory downcast) are unsupported"
+                    "projected move operands other than a field chain of a local \
+                     with a layout (`move (*p)`, indices) are unsupported: \
+                     Profile v2 models partial deinitialization by a move only for locals"
                         .into(),
                 ),
                 Operand::Constant { ty, lit } => {
@@ -4245,7 +4502,14 @@ impl Body {
                     check_cast_types(*cast_kind, &src_ty, ty, dst_ty)?;
                 }
                 Rvalue::Discriminant { place } => {
-                    let src_ty = check_place(local_tys, place, "discriminant", false, false)?;
+                    let src_ty = check_place(
+                        local_tys,
+                        place,
+                        "discriminant",
+                        false,
+                        false,
+                        promoted_locals.contains(&place.local),
+                    )?;
                     let expected_discr = match &src_ty {
                         Ty::Enum(ety) => ety.discr(),
                         Ty::Ordering => IntTy {
@@ -4310,7 +4574,7 @@ impl Body {
                         }
                     }
                     let role = if *mutability == Mutability::Mut { "ref_mut" } else { "ref" };
-                    let pointee = check_place(local_tys, place, role, true, false)?;
+                    let pointee = check_place(local_tys, place, role, true, false, true)?;
                     refuse_overflow_pair_pointee(&pointee, "Rvalue::Ref")?;
                     let expected = Ty::Ref {
                         mutability: *mutability,
@@ -4362,7 +4626,7 @@ impl Body {
                             );
                         }
                     }
-                    let pointee = check_place(local_tys, place, "addressOf", true, false)?;
+                    let pointee = check_place(local_tys, place, "addressOf", true, false, true)?;
                     refuse_overflow_pair_pointee(&pointee, "Rvalue::AddressOf")?;
                     let expected = Ty::RawPtr {
                         mutability: *mutability,
@@ -4387,7 +4651,8 @@ impl Body {
                                 .into(),
                         );
                     }
-                    let pointee = check_place(local_tys, place, "fakeAddressOf", true, false)?;
+                    let pointee =
+                        check_place(local_tys, place, "fakeAddressOf", true, false, true)?;
                     refuse_overflow_pair_pointee(&pointee, "Rvalue::FakeAddressOf")?;
                     let expected = Ty::RawPtr {
                         mutability: Mutability::Shared,
@@ -4664,6 +4929,7 @@ impl Body {
                             "assignment",
                             false,
                             require_mut_deref,
+                            true,
                         )?;
                         check_rvalue(&local_tys, &dst_ty, value)?;
                     }
@@ -4694,7 +4960,14 @@ impl Body {
                         if place.projection.is_empty() {
                             return Err("PlaceMentionPlace requires a projected place".into());
                         }
-                        check_place(&local_tys, place, "operand", false, false)?;
+                        check_place(
+                            &local_tys,
+                            place,
+                            "operand",
+                            false,
+                            false,
+                            promoted_locals.contains(&place.local),
+                        )?;
                     }
                     Statement::Nop => {}
                 }
@@ -5144,6 +5417,12 @@ impl Body {
                                 Ty::Ref { pointee: pt2, .. },
                             ],
                         ) if **pt1 == Ty::Unit && **pt2 == Ty::Unit && dst_ty == Ty::Bool => {}
+                        (
+                            CoreCallOp::ScalarClone { ty },
+                            [Ty::Ref { mutability: Mutability::Shared, pointee }],
+                        ) if matches!(ty, Ty::Bool | Ty::Char | Ty::Int(_))
+                            && **pointee == *ty
+                            && dst_ty == *ty => {}
                         (CoreCallOp::VecNew { elem }, [])
                             if elem.is_owned_data()
                                 && dst_ty == Ty::Vec { elem: Box::new(elem.clone()) } => {}
@@ -5467,13 +5746,17 @@ impl Body {
                 }
                 Terminator::Drop { place, target, .. } => {
                     // `Trusted.MirSemantics.evalTerminatorV2` executes a
-                    // `Drop` of an unprojected local; of `*r` or `(*r).f..`
-                    // with `r: &mut T` (the drop half of `*r = new` and
-                    // `(*r).f = new`): through the handle readers for a `Vec`
-                    // or `Box` pointee and `dropDerefPlaceV2` otherwise, which
-                    // requires a supported leaf type with drop glue; and of a
-                    // field `t.i` of a tuple local, moved out as by
-                    // `Operand.move`. It faults on every other place.
+                    // `Drop` of an unprojected local; of `*r` or `*r` followed
+                    // by field and (constant) index projections with
+                    // `r: &mut T` (the drop half of `*r = new`,
+                    // `(*r).f = new`, and `(*r).f[i] = new`): through the
+                    // handle readers for a `Vec` or `Box` pointee and
+                    // `dropDerefPlaceV2` otherwise, which requires a supported
+                    // leaf type with drop glue; of a field `t.i` of a tuple
+                    // local, moved out as by `Operand.move`; and of field and
+                    // (constant) index projections of a local (`s.f[i]`),
+                    // dropped in its stack allocation (`dropLocalPlaceV2`).
+                    // It faults on every other place.
                     let base = check_local(&local_tys, place.local, "drop")?;
                     match place.projection.as_slice() {
                         [] => {}
@@ -5483,15 +5766,26 @@ impl Body {
                                 if matches!(**pointee, Ty::Vec { .. } | Ty::Box { .. })
                         ) => {}
                         [PlaceElem::Deref, rest @ ..]
-                            if rest.iter().all(|e| matches!(e, PlaceElem::Field { .. })) =>
+                            if rest.iter().all(|e| {
+                                matches!(
+                                    e,
+                                    PlaceElem::Field { .. }
+                                        | PlaceElem::Index { .. }
+                                        | PlaceElem::ConstantIndex { .. }
+                                )
+                            }) =>
                         {
-                            if !matches!(base, Ty::Ref { mutability: Mutability::Mut, .. }) {
+                            if !matches!(
+                                base,
+                                Ty::Ref { mutability: Mutability::Mut, pointee }
+                                    if pointee.is_sized()
+                            ) {
                                 return Err(format!(
                                     "Drop through a dereference of {base:?} is unsupported; \
-                                     only `&mut T` is admitted"
+                                     only `&mut T` with a sized `T` is admitted"
                                 ));
                             }
-                            let leaf = check_place(&local_tys, place, "drop", false, true)?;
+                            let leaf = check_place(&local_tys, place, "drop", false, true, true)?;
                             if !leaf.is_supported_v2_local() || !leaf.needs_drop_v2() {
                                 return Err(format!(
                                     "Drop through a dereference to {leaf:?} is unsupported; \
@@ -5500,26 +5794,55 @@ impl Body {
                                 ));
                             }
                         }
-                        [PlaceElem::Field { .. }] => {
-                            if !matches!(base, Ty::Tuple { .. }) {
+                        rest if rest.iter().all(|e| {
+                            matches!(
+                                e,
+                                PlaceElem::Field { .. }
+                                    | PlaceElem::Index { .. }
+                                    | PlaceElem::ConstantIndex { .. }
+                                    | PlaceElem::Downcast { .. }
+                            )
+                        }) =>
+                        {
+                            // A field chain of a tuple held directly in its
+                            // slot (fields and variants only) is moved out
+                            // (`moveTuplePathV2` when nested) and its glue run;
+                            // every other such place is dropped in the local's
+                            // stack allocation (`dropLocalPlaceV2`), which
+                            // needs a layout. A variant field (`(l.f as V).i`)
+                            // has its glue run in place.
+                            let tuple_path = matches!(base, Ty::Tuple { .. })
+                                && matches!(rest.first(), Some(PlaceElem::Field { .. }))
+                                && rest.iter().all(|e| {
+                                    matches!(
+                                        e,
+                                        PlaceElem::Field { .. } | PlaceElem::Downcast { .. }
+                                    )
+                                })
+                                && (rest.len() == 1
+                                    || rest[1..]
+                                        .iter()
+                                        .any(|e| matches!(e, PlaceElem::Downcast { .. })));
+                            if !tuple_path && base.v2_layout().is_none() {
                                 return Err(format!(
-                                    "Drop of a field of {base:?} is unsupported; only \
-                                     fields of tuple locals are admitted"
+                                    "Drop of a projection of {base:?} is unsupported; \
+                                     the local must have a Profile v2 layout"
                                 ));
                             }
-                            let leaf = check_place(&local_tys, place, "drop", false, false)?;
+                            let leaf =
+                                check_place(&local_tys, place, "drop", false, false, !tuple_path)?;
                             if !leaf.is_supported_v2_local() || !leaf.needs_drop_v2() {
                                 return Err(format!(
-                                    "Drop of a tuple field of type {leaf:?} is unsupported; \
+                                    "Drop of a projection of type {leaf:?} is unsupported; \
                                      the dropped type must be a supported local type \
                                      with drop glue"
                                 ));
                             }
                         }
                         _ => {
-                            return Err("Drop place must be an unprojected local, a field of \
-                                        a tuple local, or a dereference of `&mut T` \
-                                        followed by field projections"
+                            return Err("Drop place must be an unprojected local, a local \
+                                        or a dereference of `&mut T` followed by field \
+                                        and index projections"
                                 .into());
                         }
                     }
@@ -5862,7 +6185,8 @@ impl Body {
                         | CoreCallOp::FromResidualOption { inner: ty }
                         | CoreCallOp::VecNew { elem: ty }
                         | CoreCallOp::VecWithCapacity { elem: ty }
-                        | CoreCallOp::PartialEqNe { ty } => f(ty),
+                        | CoreCallOp::PartialEqNe { ty }
+                        | CoreCallOp::ScalarClone { ty } => f(ty),
                         CoreCallOp::TryBranchResult { ok, err }
                         | CoreCallOp::FromResidualResult { ok, err } => {
                             f(ok);
@@ -7043,7 +7367,7 @@ mod tests {
     }
 
     #[test]
-    fn body_try_new_admits_only_tuple_local_field_moves() {
+    fn body_try_new_admits_only_local_field_chain_moves() {
         let u8_ty = Ty::Int(IntTy {
             width: IntWidth::I8,
             signed: false,
@@ -7155,9 +7479,33 @@ mod tests {
             promoted_opt_err.contains("projected move operands"),
             "{promoted_opt_err}"
         );
-        // Refused: `move (*_1)` through a `*const u8`, a nested field move
-        // `move ((_1.0).0)`, and a field move out of a non-tuple
-        // `RangeFrom<usize>` local.
+        // `move ((_1.1).0)` out of a struct local nested in a struct local is
+        // admitted: it runs in the local's stack allocation.
+        let inner_struct =
+            Ty::Struct(StructTy::try_new(81, 8, 3, vec![0], vec![usize_ty.clone()]).unwrap());
+        let outer_struct = Ty::Struct(
+            StructTy::try_new(82, 16, 3, vec![8, 0], vec![u8_ty.clone(), inner_struct.clone()])
+                .unwrap(),
+        );
+        let struct_field = Place {
+            local: 1,
+            projection: vec![
+                PlaceElem::Field { index: 1, ty: inner_struct },
+                PlaceElem::Field { index: 0, ty: usize_ty.clone() },
+            ],
+        };
+        body(
+            vec![usize_ty.clone(), outer_struct],
+            Operand::MovePlace { place: struct_field },
+        )
+        .unwrap();
+        // Refused: `move (*_1)` through a `*const u8`, a nested non-downcast
+        // field move `move ((_1.0).0)` out of a tuple, and a nested move
+        // `move ((_1.0)[0])` out of a tuple through a constant index, which
+        // `moveTuplePathV2` does not model. Admitted: a nested variant field
+        // move `move ((_1.1 as Some).0)` out of a tuple (`moveTuplePathV2`),
+        // and a field move out of a non-tuple `RangeFrom<usize>` local, which
+        // runs in its stack allocation.
         let ptr_locals = vec![
             u8_ty.clone(),
             Ty::RawPtr {
@@ -7199,15 +7547,56 @@ mod tests {
                 ty: usize_ty.clone(),
             }],
         };
-        let cases = [
-            (ptr_locals.clone(), deref.clone()),
-            (nested_locals.clone(), nested.clone()),
-            (range_locals.clone(), range_field.clone()),
+        let err =
+            body(ptr_locals.clone(), Operand::MovePlace { place: deref.clone() }).unwrap_err();
+        assert!(err.contains("projected move operands"), "{err}");
+        let err =
+            body(nested_locals.clone(), Operand::MovePlace { place: nested.clone() }).unwrap_err();
+        assert!(err.contains("projected move operands"), "{err}");
+        // `move ((_1.1 as Some).0)` out of a `(usize, Option<usize>)` tuple,
+        // the shape of a `match` on a tuple temporary, is admitted too.
+        let opt_usize = Ty::Option {
+            elem: Box::new(usize_ty.clone()),
+        };
+        let opt_locals = vec![
+            usize_ty.clone(),
+            Ty::Tuple {
+                fields: vec![usize_ty.clone(), opt_usize.clone()],
+            },
         ];
-        for (locals, place) in cases {
-            let err = body(locals, Operand::MovePlace { place }).unwrap_err();
-            assert!(err.contains("projected move operands"), "{err}");
-        }
+        let payload = Place {
+            local: 1,
+            projection: vec![
+                PlaceElem::Field { index: 1, ty: opt_usize },
+                PlaceElem::Downcast { variant_idx: 1 },
+                PlaceElem::Field { index: 0, ty: usize_ty.clone() },
+            ],
+        };
+        body(opt_locals, Operand::MovePlace { place: payload }).unwrap();
+        let arr = Ty::Array {
+            elem: Box::new(usize_ty.clone()),
+            len: 2,
+        };
+        let arr_locals = vec![
+            usize_ty.clone(),
+            Ty::Tuple {
+                fields: vec![arr.clone(), usize_ty.clone()],
+            },
+        ];
+        let arr_elem = Place {
+            local: 1,
+            projection: vec![
+                PlaceElem::Field { index: 0, ty: arr },
+                PlaceElem::ConstantIndex {
+                    offset: 0,
+                    min_length: 2,
+                    from_end: false,
+                },
+            ],
+        };
+        let err = body(arr_locals, Operand::MovePlace { place: arr_elem }).unwrap_err();
+        assert!(err.contains("projected move operands"), "{err}");
+        body(range_locals.clone(), Operand::MovePlace { place: range_field.clone() }).unwrap();
         // Copying the same places stays admitted.
         body(tuple_locals, Operand::CopyPlace { place: field }).unwrap();
         body(ptr_locals, Operand::CopyPlace { place: deref }).unwrap();
@@ -12730,10 +13119,11 @@ mod tests {
             "{rendered}"
         );
         assert!(drop_body(place(5, vec![])).unwrap_err().contains("out of bounds"));
+        // A field of a local is admitted only when its type has drop glue.
         assert!(
             drop_body(place(1, vec![PlaceElem::Field { index: 0, ty: u8_ty() }]))
                 .unwrap_err()
-                .contains("tuple locals")
+                .contains("drop glue")
         );
         let vec_tuple = Ty::Tuple {
             fields: vec![u8_ty(), Ty::Vec { elem: Box::new(u8_ty()) }],
@@ -12764,9 +13154,90 @@ mod tests {
                 vec_tuple.clone(),
                 vec![vec_field.clone(), PlaceElem::Field { index: 0, ty: u8_ty() }]
             )
-            .unwrap_err()
-            .contains("Drop place must be")
+            .is_err()
         );
+        // Field and element places of a struct local are dropped in its stack
+        // allocation; a downcast is refused.
+        let vec_u8_ty = || Ty::Vec { elem: Box::new(u8_ty()) };
+        let vec_pair_struct = Ty::Struct(
+            StructTy::try_new(79, 48, 3, vec![0, 24], vec![vec_u8_ty(), vec_u8_ty()])
+                .unwrap(),
+        );
+        assert!(tuple_field_drop(
+            vec_pair_struct.clone(),
+            vec![PlaceElem::Field { index: 1, ty: vec_u8_ty() }]
+        )
+        .is_ok());
+        let vec_arr2 = Ty::Array { elem: Box::new(vec_u8_ty()), len: 2 };
+        let arr_struct = Ty::Struct(
+            StructTy::try_new(80, 56, 3, vec![48, 0], vec![u32_ty(), vec_arr2.clone()])
+                .unwrap(),
+        );
+        assert!(tuple_field_drop(
+            arr_struct.clone(),
+            vec![
+                PlaceElem::Field { index: 1, ty: vec_arr2.clone() },
+                PlaceElem::ConstantIndex { offset: 1, min_length: 2, from_end: false },
+            ]
+        )
+        .is_ok());
+        assert!(
+            tuple_field_drop(
+                arr_struct,
+                vec![
+                    PlaceElem::Field { index: 1, ty: vec_arr2 },
+                    PlaceElem::Downcast { variant_idx: 0 },
+                ]
+            )
+            .is_err()
+        );
+        // A variant field of an enum field of a tuple local,
+        // `(t.1 as Some).0`, is moved out of the tuple's value and its glue
+        // run; a nested tuple place through a constant index is refused.
+        let opt_vec_tuple = Ty::Tuple {
+            fields: vec![u8_ty(), Ty::Option { elem: Box::new(vec_u8_ty()) }],
+        };
+        assert!(tuple_field_drop(
+            opt_vec_tuple,
+            vec![
+                PlaceElem::Field { index: 1, ty: Ty::Option { elem: Box::new(vec_u8_ty()) } },
+                PlaceElem::Downcast { variant_idx: 1 },
+                PlaceElem::Field { index: 0, ty: vec_u8_ty() },
+            ]
+        )
+        .is_ok());
+        let arr_tuple = Ty::Tuple {
+            fields: vec![u8_ty(), Ty::Array { elem: Box::new(vec_u8_ty()), len: 2 }],
+        };
+        assert!(
+            tuple_field_drop(
+                arr_tuple,
+                vec![
+                    PlaceElem::Field {
+                        index: 1,
+                        ty: Ty::Array { elem: Box::new(vec_u8_ty()), len: 2 }
+                    },
+                    PlaceElem::ConstantIndex { offset: 0, min_length: 2, from_end: false },
+                ]
+            )
+            .unwrap_err()
+            .contains("Profile v2 layout")
+        );
+        // A variant field of an enum field of a struct local,
+        // `(s.0 as Some).0`, has its glue run in place.
+        let opt_vec = Ty::Option { elem: Box::new(vec_u8_ty()) };
+        let opt_struct = Ty::Struct(
+            StructTy::try_new(83, 32, 3, vec![0, 24], vec![opt_vec.clone(), u32_ty()]).unwrap(),
+        );
+        assert!(tuple_field_drop(
+            opt_struct,
+            vec![
+                PlaceElem::Field { index: 0, ty: opt_vec },
+                PlaceElem::Downcast { variant_idx: 1 },
+                PlaceElem::Field { index: 0, ty: vec_u8_ty() },
+            ]
+        )
+        .is_ok());
 
         // A `Drop` through a dereference needs `&mut T`, and a pointee other
         // than `Vec<T>` or `Box<P>` must be a supported local type with drop
@@ -12831,12 +13302,54 @@ mod tests {
         assert!(deref_field(vec![PlaceElem::Deref, PlaceElem::Field { index: 0, ty: u32_ty() }])
             .unwrap_err()
             .contains("drop glue"));
-        assert!(deref_field(vec![
+        assert!(deref_field(vec![PlaceElem::Deref, PlaceElem::Downcast { variant_idx: 0 }])
+            .unwrap_err()
+            .contains("Drop place must be"));
+        // An element of an array of handles, by a constant or a local index.
+        let vec_array = Ty::Array { elem: Box::new(vec_u8.clone()), len: 2 };
+        let array_drop = |projection: Vec<PlaceElem>| {
+            single_block_body(
+                1,
+                vec![
+                    Ty::Unit,
+                    Ty::Ref { mutability: Mutability::Mut, pointee: Box::new(vec_array.clone()) },
+                    Ty::Int(IntTy { width: IntWidth::Isize, signed: false }),
+                ],
+                vec![],
+                Terminator::Drop {
+                    place: place(1, projection),
+                    target: 1,
+                    unwind: UnwindAction::Unreachable,
+                },
+                "rust-path-v1::drop_elem",
+            )
+        };
+        assert!(array_drop(vec![PlaceElem::Deref, PlaceElem::Index { local: 2 }]).is_ok());
+        // A slice of handles has no layout, so an element of one is refused.
+        let slice_drop = single_block_body(
+            1,
+            vec![
+                Ty::Unit,
+                Ty::Ref {
+                    mutability: Mutability::Mut,
+                    pointee: Box::new(Ty::Slice { elem: Box::new(vec_u8.clone()) }),
+                },
+                Ty::Int(IntTy { width: IntWidth::Isize, signed: false }),
+            ],
+            vec![],
+            Terminator::Drop {
+                place: place(1, vec![PlaceElem::Deref, PlaceElem::Index { local: 2 }]),
+                target: 1,
+                unwind: UnwindAction::Unreachable,
+            },
+            "rust-path-v1::drop_slice_elem",
+        );
+        assert!(slice_drop.unwrap_err().contains("sized"));
+        assert!(array_drop(vec![
             PlaceElem::Deref,
-            PlaceElem::ConstantIndex { offset: 0, min_length: 1, from_end: false }
+            PlaceElem::ConstantIndex { offset: 1, min_length: 2, from_end: false }
         ])
-        .unwrap_err()
-        .contains("Drop place must be"));
+        .is_ok());
 
         // `needs_drop_v2` mirrors `Trusted.MirSemantics.tyNeedsDropV2`.
         assert!(vec_u8.needs_drop_v2());
@@ -13551,7 +14064,7 @@ mod tests {
         );
         // Sized with `v2_layout` (`Some((8, 3))`), `!is_supported_v2_local()`.
         let nested_ref = Ty::Ref {
-            mutability: Mutability::Shared,
+            mutability: Mutability::Mut,
             pointee: Box::new(Ty::Ref {
                 mutability: Mutability::Mut,
                 pointee: Box::new(Ty::Bool),
@@ -14133,5 +14646,180 @@ mod tests {
             pointee: Box::new(shared_str),
         };
         assert!(!nested_str.is_supported_v2_local());
+    }
+
+    #[test]
+    fn validate_constant_admits_heap_free_rec_adt_variant_and_refuses_heap_variant() {
+        let v_empty = Ty::Struct(StructTy::try_new(901, 16, 3, vec![], vec![]).unwrap());
+        let v_rec = Ty::Struct(
+            StructTy::try_new(
+                902,
+                16,
+                3,
+                vec![8],
+                vec![Ty::Box { pointee: Box::new(Ty::RecSelf { id: 900 }) }],
+            )
+            .unwrap(),
+        );
+        let adt = AdtEnumTy::try_new(
+            900,
+            true,
+            16,
+            3,
+            IntTy { width: IntWidth::Isize, signed: true },
+            vec![0, 1],
+            0,
+            IntTy { width: IntWidth::I8, signed: false },
+            (0, 1),
+            AdtTagEncoding::Direct,
+            vec![v_empty, v_rec],
+        )
+        .unwrap();
+        let rec_ty = Ty::RecAdt { id: 900, defn: Box::new(Ty::AdtEnum(Box::new(adt))) };
+        let mut empty_bytes = vec![RodataByte::Uninit; 16];
+        empty_bytes[0] = RodataByte::Init { byte: 0 };
+        let mut rec_bytes = vec![RodataByte::Uninit; 16];
+        rec_bytes[0] = RodataByte::Init { byte: 1 };
+
+        assert!(
+            validate_constant(&rec_ty, &ConstLit::RodataBytes { bytes: empty_bytes.clone() })
+                .is_ok()
+        );
+        assert!(
+            validate_constant(&rec_ty, &ConstLit::RodataBytes { bytes: rec_bytes.clone() })
+                .is_err()
+        );
+        let ref_ty = Ty::Ref {
+            mutability: Mutability::Shared,
+            pointee: Box::new(rec_ty.clone()),
+        };
+        assert!(
+            validate_constant(
+                &ref_ty,
+                &ConstLit::RodataRef {
+                    bytes: empty_bytes.clone(),
+                    align_log2: 3,
+                    offset_bytes: 0,
+                    slice_len: None,
+                },
+            )
+            .is_ok()
+        );
+        assert!(
+            validate_constant(
+                &ref_ty,
+                &ConstLit::RodataRef {
+                    bytes: rec_bytes,
+                    align_log2: 3,
+                    offset_bytes: 0,
+                    slice_len: None,
+                },
+            )
+            .is_err()
+        );
+        // Raw pointers into `.rodata` stay restricted to pure V2 data types.
+        let raw_ptr_ty = Ty::RawPtr {
+            mutability: Mutability::Shared,
+            pointee: Box::new(rec_ty),
+        };
+        assert!(
+            validate_constant(
+                &raw_ptr_ty,
+                &ConstLit::RodataRef {
+                    bytes: empty_bytes,
+                    align_log2: 3,
+                    offset_bytes: 0,
+                    slice_len: None,
+                },
+            )
+            .is_err()
+        );
+
+        // Niche-encoded Box-null recursive enum `{ A(Box<Self>), B }`:
+        // tag 0 selects heap-free variant `B` (admitted), non-zero tag 8
+        // selects `A(Box<Self>)` (refused), and uninit tag is refused.
+        let niche_v_rec = Ty::Struct(
+            StructTy::try_new(
+                911,
+                8,
+                3,
+                vec![0],
+                vec![Ty::Box { pointee: Box::new(Ty::RecSelf { id: 910 }) }],
+            )
+            .unwrap(),
+        );
+        let niche_v_empty = Ty::Struct(StructTy::try_new(912, 8, 3, vec![], vec![]).unwrap());
+        let niche_adt = AdtEnumTy::try_new(
+            910,
+            true,
+            8,
+            3,
+            IntTy { width: IntWidth::Isize, signed: true },
+            vec![0, 1],
+            0,
+            IntTy { width: IntWidth::I64, signed: false },
+            (1, u64::MAX as u128),
+            AdtTagEncoding::Niche { untagged: 0, first: 1, last: 1, start: 0 },
+            vec![niche_v_rec, niche_v_empty],
+        )
+        .unwrap();
+        let niche_rec_ty = Ty::RecAdt { id: 910, defn: Box::new(Ty::AdtEnum(Box::new(niche_adt))) };
+        let niche_empty_bytes = vec![RodataByte::Init { byte: 0 }; 8];
+        let mut niche_rec_bytes = vec![RodataByte::Init { byte: 0 }; 8];
+        niche_rec_bytes[0] = RodataByte::Init { byte: 8 };
+        let niche_uninit_bytes = vec![RodataByte::Uninit; 8];
+        assert!(
+            validate_constant(
+                &niche_rec_ty,
+                &ConstLit::RodataBytes { bytes: niche_empty_bytes },
+            )
+            .is_ok()
+        );
+        assert!(
+            validate_constant(
+                &niche_rec_ty,
+                &ConstLit::RodataBytes { bytes: niche_rec_bytes },
+            )
+            .is_err()
+        );
+        assert!(
+            validate_constant(
+                &niche_rec_ty,
+                &ConstLit::RodataBytes { bytes: niche_uninit_bytes },
+            )
+            .is_err()
+        );
+
+        // Heap-free non-recursive payload enum carrying `Option<u32>` (e.g.
+        // `Result<Option<u32>, ()>::Ok(Some(5))`) remains admitted as a
+        // `.rodataBytes` constant.
+        let opt_u32 = Ty::Option {
+            elem: Box::new(Ty::Int(IntTy { width: IntWidth::I32, signed: false })),
+        };
+        let v_ok_opt =
+            Ty::Struct(StructTy::try_new(921, 12, 2, vec![4], vec![opt_u32]).unwrap());
+        let v_err_unit = Ty::Struct(StructTy::try_new(922, 12, 2, vec![], vec![]).unwrap());
+        let res_opt_adt = AdtEnumTy::try_new(
+            920,
+            false,
+            12,
+            2,
+            IntTy { width: IntWidth::Isize, signed: true },
+            vec![0, 1],
+            0,
+            IntTy { width: IntWidth::I8, signed: false },
+            (0, 1),
+            AdtTagEncoding::Direct,
+            vec![v_ok_opt, v_err_unit],
+        )
+        .unwrap();
+        let res_opt_ty = Ty::AdtEnum(Box::new(res_opt_adt));
+        let mut res_opt_bytes = vec![RodataByte::Init { byte: 0 }; 12];
+        res_opt_bytes[4] = RodataByte::Init { byte: 1 };
+        res_opt_bytes[8] = RodataByte::Init { byte: 5 };
+        assert!(
+            validate_constant(&res_opt_ty, &ConstLit::RodataBytes { bytes: res_opt_bytes })
+                .is_ok()
+        );
     }
 }

@@ -5484,8 +5484,11 @@ fn verifies_profile_v2_recursive_struct_aggregate_and_rejects_wrong_field() {
     let captured_lean =
         fs::read_to_string(dir.path().join("artifacts-rec-struct-ok/capture/Captured.lean"))
             .unwrap();
+    // The recursive type is rendered once, as `ty_0`, which the aggregate
+    // names.
     for needle in [
-        "Trusted.MirAst.Rvalue.aggregateStruct (Trusted.MirAst.MirTy.recAdt",
+        "def ty_0 : Trusted.MirAst.MirTy :=\n  (Trusted.MirAst.MirTy.recAdt",
+        "Trusted.MirAst.Rvalue.aggregateStruct ty_0",
         "Trusted.MirAst.MirTy.recSelf",
     ] {
         assert!(captured_lean.contains(needle), "missing {needle} in:\n{captured_lean}");

@@ -1927,7 +1927,12 @@ private theorem matches_pattern_correct (q : Query)
                 rodataByteToAllocByte, List.map]
               rw [ite_bool_false]; rotate_left; decide
               rw [ite_bool_false]; rotate_left; decide
-              rw [ite_bool_false]; rotate_left; decide
+              -- `rw` cannot abstract this guard (the motive is not type
+              -- correct), so `simp only` discharges it in place.
+              simp only [show (isUnsizedTy ((MirTy.int IntWidth.i8 false).array 4) ||
+                  !rodataPointeeOkV2 ((MirTy.int IntWidth.i8 false).array 4)
+                    [AllocByte.init 1, AllocByte.init 2, AllocByte.init 3, AllocByte.init 4] 0) =
+                  false by decide, Bool.false_eq_true, ite_false]
               rw [show (entryMemoryWithCaller q.callerMem).allocations = q.callerMem.allocations from rfl]
               have hFindRo : findAllocation roAid (roAlloc :: q.callerMem.allocations) = some roAlloc := by
                 change (if Nat.beq roAid roAid then some roAlloc else _) = some roAlloc

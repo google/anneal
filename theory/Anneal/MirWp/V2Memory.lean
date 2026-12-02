@@ -1454,74 +1454,16 @@ private theorem refValid_shared_of_mut_ref {m : MemoryState}
     refValidInMem m .shared (.ref rm rpt) v = .ok () := by
   unfold refValidInMem at h
   unfold refValidInMem
-  -- `&&int` pointees have their own (shared-only) `refValidInMem` arm.
-  cases rm with
-  | «mut» =>
-    cases rpt <;> (
-      cases v with
-      | ptr p =>
-        dsimp only at h
-        dsimp only
-        let ⟨hSup, h0⟩ := ite_err_eq_ok h
-        rw [ite_bool_false hSup]
-        cases hLay : layoutOfTyV2 _ with
-        | none => rw [hLay] at h0; dsimp only at h0; cases h0
-        | some lay =>
-          rw [hLay] at h0
-          dsimp only at h0
-          dsimp only
-          cases hAid : p.allocId with
-          | none =>
-            rw [hAid] at h0
-            dsimp only at h0
-            dsimp only
-            have ⟨hN1, h01⟩ := ite_err_eq_ok h0
-            have ⟨hN2, h02⟩ := ite_err_eq_ok h01
-            rw [ite_bool_false hN1, ite_bool_false hN2]
-            cases hD : decodeValV2 profileV2TargetEndian _ [] with
-            | error k => rw [hD] at h02; cases h02
-            | ok o =>
-              rw [hD] at h02
-              cases o with
-              | none => cases h02
-              | some decVal => exact ownedValidInMem_shared_of_mut _ _ h02
-          | some aid =>
-            rw [hAid] at h0
-            dsimp only at h0
-            dsimp only
-            cases hFind : findAllocation aid m.allocations with
-            | none => rw [hFind] at h0; dsimp only at h0; cases h0
-            | some a =>
-              rw [hFind] at h0
-              dsimp only at h0
-              dsimp only
-              let ⟨hG, h3⟩ := ite_err_eq_ok h0
-              let ⟨_, h4⟩ := ite_err_eq_ok h3
-              rw [ite_bool_false hG,
-                ite_bool_false
-                  (rfl : (Mutability.beq .shared .mut && Nat.blt 0 lay.size &&
-                    !Mutability.beq a.mutability .mut) = false)]
-              cases hD : decodeValV2 profileV2TargetEndian _ _ with
-              | error k => rw [hD] at h4; cases h4
-              | ok o =>
-                rw [hD] at h4
-                cases o with
-                | none => cases h4
-                | some decVal => exact ownedValidInMem_shared_of_mut _ _ h4
-      | scalar _ | bool _ | char _ | ordering _ | unit | enumVal _ _
-      | slicePtr _ _ | rangeTo _ | rangeFrom _ | bytes _ | tuple _
-      | array _ | optionVal _ | range _ _ | vec _ _ _ | boxPtr _ _ | adtVal _ _ =>
-        cases h)
-  | shared =>
-    -- `&&int` and every other intra-body `&&T` are admitted only behind a
-    -- shared outer reference, so the `&mut &T` hypothesis is unsupported.
-    cases rpt <;> (
-      cases v with
-      | ptr p =>
-        dsimp only at h
-        have ⟨hU, _⟩ := ite_err_eq_ok h
-        cases hU
-      | _ => cases h)
+  -- `&&int` pointees have their own (shared-only) `refValidInMem` arm, and
+  -- every other intra-body `&&T` or `& &mut T` is admitted only behind a
+  -- shared outer reference, so the `&mut &T` hypothesis is unsupported.
+  cases rm <;> cases rpt <;> (
+    cases v with
+    | ptr p =>
+      dsimp only at h
+      have ⟨hU, _⟩ := ite_err_eq_ok h
+      cases hU
+    | _ => cases h)
 /-- Weaken `&mut T` / `&mut [T]` `refValidInMem` to shared `&T` / `&[T]`. -/
 theorem refValid_shared_of_mut {m : MemoryState} {pointee : MirTy} {v : Val}
     (h : refValidInMem m .mut pointee v = .ok ()) :
@@ -1622,74 +1564,16 @@ theorem refValid_shared_of_mut {m : MemoryState} {pointee : MirTy} {v : Val}
   | str =>
     cases v <;> cases h
   | ref rm rpt =>
-    -- `&&int` pointees have their own (shared-only) `refValidInMem` arm.
-    cases rm with
-    | «mut» =>
-      cases rpt <;> (
-        cases v with
-        | ptr p =>
-          dsimp only at h
-          dsimp only
-          let ⟨hSup, h0⟩ := ite_err_eq_ok h
-          rw [ite_bool_false hSup]
-          cases hLay : layoutOfTyV2 _ with
-          | none => rw [hLay] at h0; dsimp only at h0; cases h0
-          | some lay =>
-            rw [hLay] at h0
-            dsimp only at h0
-            dsimp only
-            cases hAid : p.allocId with
-            | none =>
-              rw [hAid] at h0
-              dsimp only at h0
-              dsimp only
-              have ⟨hN1, h01⟩ := ite_err_eq_ok h0
-              have ⟨hN2, h02⟩ := ite_err_eq_ok h01
-              rw [ite_bool_false hN1, ite_bool_false hN2]
-              cases hD : decodeValV2 profileV2TargetEndian _ [] with
-              | error k => rw [hD] at h02; cases h02
-              | ok o =>
-                rw [hD] at h02
-                cases o with
-                | none => cases h02
-                | some decVal => exact ownedValidInMem_shared_of_mut _ _ h02
-            | some aid =>
-              rw [hAid] at h0
-              dsimp only at h0
-              dsimp only
-              cases hFind : findAllocation aid m.allocations with
-              | none => rw [hFind] at h0; dsimp only at h0; cases h0
-              | some a =>
-                rw [hFind] at h0
-                dsimp only at h0
-                dsimp only
-                let ⟨hG, h3⟩ := ite_err_eq_ok h0
-                let ⟨_, h4⟩ := ite_err_eq_ok h3
-                rw [ite_bool_false hG,
-                  ite_bool_false
-                    (rfl : (Mutability.beq .shared .mut && Nat.blt 0 lay.size &&
-                      !Mutability.beq a.mutability .mut) = false)]
-                cases hD : decodeValV2 profileV2TargetEndian _ _ with
-                | error k => rw [hD] at h4; cases h4
-                | ok o =>
-                  rw [hD] at h4
-                  cases o with
-                  | none => cases h4
-                  | some decVal => exact ownedValidInMem_shared_of_mut _ _ h4
-        | scalar _ | bool _ | char _ | ordering _ | unit | enumVal _ _
-        | slicePtr _ _ | rangeTo _ | rangeFrom _ | bytes _ | tuple _
-        | array _ | optionVal _ | range _ _ | vec _ _ _ | boxPtr _ _ | adtVal _ _ =>
-          cases h)
-    | shared =>
-      -- `&&int` and every other intra-body `&&T` are admitted only behind a
-      -- shared outer reference, so the `&mut &T` hypothesis is unsupported.
-      cases rpt <;> (
-        cases v with
-        | ptr p =>
-          dsimp only at h
-          have ⟨hU, _⟩ := ite_err_eq_ok h
-          cases hU
-        | _ => cases h)
+    -- `&&int` pointees have their own (shared-only) `refValidInMem` arm, and
+    -- every other intra-body `&&T` or `& &mut T` is admitted only behind a
+    -- shared outer reference, so the `&mut &T` hypothesis is unsupported.
+    cases rm <;> cases rpt <;> (
+      cases v with
+      | ptr p =>
+        dsimp only at h
+        have ⟨hU, _⟩ := ite_err_eq_ok h
+        cases hU
+      | _ => cases h)
   | int _ _ | bool | char | ordering | unit | tuple _ | enum _ | unsupported
   | rawPtr _ _ | rangeTo _ | rangeFrom _ | array _ _ | never
   | option _ | range _ | struct_ _ _ | vec _ | box _ | recAdt _ _
@@ -1870,60 +1754,28 @@ theorem refsStayInCallerMem_of_refValid {cm : CallerMemory}
     | optionVal _ | range _ _ | boxPtr _ _ | vec _ _ _ | adtVal _ _ =>
       unfold refValidInMem at h; cases h
   | ref rm rpt =>
-    -- `&&int` pointees have their own (shared-only) `refValidInMem` arm.
-    cases rm with
-    | «mut» =>
-      cases rpt <;> (
-        cases v with
-        | ptr p =>
-          cases p with
-          | mk pAid pOff pW =>
-            cases pAid with
-            | none => rfl
-            | some aid =>
-              unfold refValidInMem entryMemoryWithCaller at h
-              dsimp only at h
-              let ⟨_, h0⟩ := ite_err_eq_ok h
-              cases hLay : layoutOfTyV2 _ with
-              | none => rw [hLay] at h0; dsimp only at h0; cases h0
-              | some lay =>
-                rw [hLay] at h0
-                dsimp only at h0
-                cases hFind : findAllocation aid cm.allocations with
-                | none => rw [hFind] at h0; dsimp only at h0; cases h0
-                | some _ =>
-                  unfold refAllocIds
-                  change (findAllocation aid cm.allocations).isSome && true =
-                    true
-                  rw [hFind]
-                  rfl
-        | scalar _ | bool _ | char _ | ordering _ | unit | enumVal _ _
-        | slicePtr _ _ | rangeTo _ | rangeFrom _ | bytes _ | tuple _ | array _
-        | optionVal _ | range _ _ | vec _ _ _ | boxPtr _ _ | adtVal _ _ =>
-          unfold refValidInMem at h; cases h)
-    | shared =>
-      -- `&&int` and every other intra-body `&&T` check the outer
-      -- pointer's allocation before decoding the inner reference.
-      cases rpt <;> (
-          cases v with
-          | ptr p =>
-            cases p with
-            | mk pAid pOff pW =>
-              cases pAid with
-              | none => rfl
-              | some aid =>
-                unfold refValidInMem entryMemoryWithCaller at h
-                dsimp only at h
-                let ⟨_, h0⟩ := ite_err_eq_ok h
-                cases hFind : findAllocation aid cm.allocations with
-                | none => rw [hFind] at h0; dsimp only at h0; cases h0
-                | some _ =>
-                  unfold refAllocIds
-                  change (findAllocation aid cm.allocations).isSome &&
-                    true = true
-                  rw [hFind]
-                  rfl
-          | _ => unfold refValidInMem at h; cases h)
+    -- `&&int` and every other intra-body `&&T` or `& &mut T` check the
+    -- outer pointer's allocation before decoding the inner reference.
+    cases rm <;> cases rpt <;> (
+      cases v with
+      | ptr p =>
+        cases p with
+        | mk pAid pOff pW =>
+          cases pAid with
+          | none => rfl
+          | some aid =>
+            unfold refValidInMem entryMemoryWithCaller at h
+            dsimp only at h
+            let ⟨_, h0⟩ := ite_err_eq_ok h
+            cases hFind : findAllocation aid cm.allocations with
+            | none => rw [hFind] at h0; dsimp only at h0; cases h0
+            | some _ =>
+              unfold refAllocIds
+              change (findAllocation aid cm.allocations).isSome &&
+                true = true
+              rw [hFind]
+              rfl
+      | _ => unfold refValidInMem at h; cases h)
   | int _ _ | bool | char | ordering | unit | tuple _ | enum _ | unsupported
   | rawPtr _ _ | rangeTo _ | rangeFrom _ | array _ _ | never
   | option _ | range _ | vec _ | box _ | struct_ _ _ | recAdt _ _
@@ -2610,13 +2462,14 @@ private theorem sharedIntRefValidInMem_allocations_eq {m1 m2 : MemoryState}
       subst hEq
       rfl
 
--- Stated for the partial application, as above, for the `&&T` arm.
-private theorem sharedPtrValidInMemV2_allocations_eq {m1 m2 : MemoryState}
-    (hEq : m1.allocations = m2.allocations) (pointee : MirTy) (p : PtrVal) :
-    sharedPtrValidInMemV2 m1 pointee p = sharedPtrValidInMemV2 m2 pointee p := by
+private theorem ptrValidInMemV2_allocations_eq {m1 m2 : MemoryState}
+    (hEq : m1.allocations = m2.allocations) (isMut : Bool) (pointee : MirTy)
+    (p : PtrVal) :
+    ptrValidInMemV2 m1 isMut pointee p =
+      ptrValidInMemV2 m2 isMut pointee p := by
   -- Case on each discriminant that binds the decoded value, so that the
   -- rewrite meets `ownedValidInMem` outside any binder (no `funext`).
-  unfold sharedPtrValidInMemV2
+  unfold ptrValidInMemV2
   rw [hEq]
   cases layoutOfTyV2 pointee with
   | none => rfl
@@ -2722,7 +2575,7 @@ private theorem refValidInMem_allocations_eq {m1 m2 : MemoryState}
                    cases w <;> first
                      | rfl
                      | (dsimp only
-                        rw [sharedPtrValidInMemV2_allocations_eq hEq]))
+                        rw [ptrValidInMemV2_allocations_eq hEq]))
         | (dsimp only
            rw [← hpt, hEq]
            cases layoutOfTyV2 pt with

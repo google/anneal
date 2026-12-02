@@ -1805,6 +1805,97 @@ noncomputable def tupleSlotFields? : LocalSlot → Option (List (Option Val))
   | .partialTuple fs => some fs
   | _ => none
 
+/-- Return `true` when `projs` contains a `.downcast`. -/
+noncomputable def projsHaveDowncastV2 : List ProjectionElem → Bool
+  | [] => false
+  | .downcast _ :: _ => true
+  | _ :: rest => projsHaveDowncastV2 rest
+
+/-- A `move` out of the field chain `l.rest` of the local `l`, with no
+dereference (`move (_l.f)`, `move ((_l.f).g)`, `move ((_l.f as V).i)`), the
+shape `rustc` emits for a partial move out of a struct or out of a variant of
+an enum field. The local is first moved to its stack allocation
+(`promoteLocalToMemory`, as taking a reference to it does; a local already
+there stays put). The leaf at `rest`, whose projections may be field,
+constant-index, and variant (`.downcast v` then `.field i`) ones
+(`projectMemoryPlaceV2`, which reads the whole enum at a downcast and faults
+with `.undefined` unless it holds `v`), is loaded (`loadIndirectV2`
+validates it; an uninitialized leaf is `.undefined`, as reading a moved-out
+local is).
+
+MIR leaves open whether a move deinitializes its place (see `readPlaceV2`).
+Without a downcast the leaf is deinitialized, the stricter reading: the
+place is a local rather than caller memory, and a body that reads the moved
+field again faults rather than reading the stale bytes. Through a downcast
+the leaf is left in place, the reading Miri implements: a variant's field may
+hold a niche enum's tag, and a later downcast reads the whole enum, so
+deinitializing the field would make both fault. MIR never reads a moved
+field again, and drop elaboration never drops an enum whole after a partial
+move out of it, so leaving the bytes changes no execution of a body `rustc`
+emits. The locals returned are those after the promotion. -/
+noncomputable def moveLocalPlaceV2 (bodyLocals : List MirTy)
+    (locals : List LocalSlot) (mem : MemoryState) (place : Place) :
+    Except FaultKind (MirTy × Option Val × List LocalSlot × MemoryState) :=
+  match promoteLocalToMemory bodyLocals locals mem place.localId with
+  | .error k => .error k
+  | .ok (lt, mp, locals1, mem1) =>
+    match projectMemoryPlaceV2 mem1 mp.allocId mp.offset lt [] place.projection
+        with
+    | .error k => .error k
+    | .ok (leafTy, off) =>
+      let leaf : MemPlace := ⟨mp.allocId, off⟩
+      match loadIndirectV2 mem1 leafTy leaf with
+      | .error k => .error k
+      | .ok none => .error .undefined
+      | .ok (some v) =>
+        if projsHaveDowncastV2 place.projection then
+          .ok (leafTy, some v, locals1, mem1)
+        else
+          match deinitIndirectV2 mem1 leafTy leaf with
+          | .error k => .error k
+          | .ok mem2 => .ok (leafTy, some v, locals1, mem2)
+
+/-- Return `true` when every element of `projs` is a `.field` or a
+`.downcast`. -/
+noncomputable def projsFieldOrDowncastV2 : List ProjectionElem → Bool
+  | [] => true
+  | .field _ _ :: rest | .downcast _ :: rest => projsFieldOrDowncastV2 rest
+  | _ :: _ => false
+
+/-- A `move` out of the nested field/variant chain `(_t.idx).rest` (`rest`
+non-empty, holding only `.field` and `.downcast` elements, and containing at
+least one `.downcast`) of a tuple `_t` held directly in its local slot `slot`,
+such as `move ((_t.1 as Some).0)` after a `match` on a tuple temporary. A
+tuple has no layout, so `moveLocalPlaceV2` cannot move it to memory; the leaf
+is projected from the value of field `idx` instead (`projectValFieldV2`,
+which faults with `.undefined` on a variant the value does not hold), and the
+tuple is left in place, as `moveLocalPlaceV2` does through a downcast. A
+nested non-downcast tuple move (`move ((_t.0).1)`) fails closed with
+`.unsupported` because `LocalSlot.partialTuple` tracks only top-level field
+initialization and cannot deinitialize a single sub-field without falsely
+faulting sibling sub-fields. -/
+noncomputable def moveTuplePathV2 (locals : List LocalSlot)
+    (mem : MemoryState) (fs : List (Option Val))
+    (ts : List MirTy) (idx : Nat) (fTy : MirTy)
+    (rest : List ProjectionElem) :
+    Except FaultKind (MirTy × Option Val × List LocalSlot × MemoryState) :=
+  if !projsFieldOrDowncastV2 rest then
+    .error .unsupported
+  else if !projsHaveDowncastV2 rest then
+    .error .unsupported
+  else
+    match getElem? ts idx, getElem? fs idx with
+    | some elemTy, some (some elemVal) =>
+      if !MirTy.beq elemTy fTy then
+        .error .unsupported
+      else
+        match projectValFieldV2 elemTy elemVal rest with
+        | .error k => .error k
+        | .ok (leafTy, leafVal) =>
+          .ok (leafTy, some leafVal, locals, mem)
+    | some _, some none => .error .undefined
+    | _, _ => .error .unsupported
+
 /-- Read a projected `Place` in Profile v2, supporting unprojected locals,
 immediate tuple/range/array `.field`/`.constantIndex` projections, and `.deref`
 (optionally followed by sub-projections) on sized references and raw pointers.
@@ -1825,9 +1916,11 @@ faults with `.undefined`. Once every field is uninitialized the slot is
 `.immediate none` again, the state a whole-tuple move leaves. MIR leaves open
 whether a move deinitializes its place (see below), but the tuple is a local
 rather than caller memory, so a body that never reads the moved field again,
-as every verified body must, behaves the same under either reading. Field
-moves out of `.indirect` locals and nested field moves fail closed with
-`.unsupported`.
+as every verified body must, behaves the same under either reading. A move
+out of a nested field chain of such a tuple is `moveTuplePathV2`. Every other
+move out of a field chain of a local (a field of a struct local, a nested
+field, or a field of a local already in memory) is `moveLocalPlaceV2`, which
+moves the field out of the local's stack allocation.
 
 The deref case follows the Reference
 (`src/behavior-considered-undefined.md:26-28`, `rust-lang/reference`
@@ -1967,11 +2060,13 @@ noncomputable def readPlaceV2 (bodyLocals : List MirTy) (locals : List LocalSlot
                   | .error k => .error k
                   | .ok optVal =>
                     match pt, optVal with
-                    -- Copying a `&mut T` out from behind a shared reference
-                    -- would duplicate a unique reference, so only a shared
-                    -- inner reference is read.
-                    | .ref .mut _, some _ => .error .unsupported
-                    | .ref .shared _, some v =>
+                    -- An inner reference is read only if it is valid. A
+                    -- `&mut T` read from behind a shared reference is the
+                    -- `deref_copy` a match guard on `&mut self` reads its
+                    -- binding with; capture refuses every use of the copy
+                    -- but reads through it (`check_nested_mut_ref_copies`),
+                    -- so it is never written through.
+                    | .ref _ _, some v =>
                       if !refsValidInMem mem pt v then
                         .error .undefined
                       else
@@ -1982,7 +2077,13 @@ noncomputable def readPlaceV2 (bodyLocals : List MirTy) (locals : List LocalSlot
     | .field idx fTy :: rest =>
       if isMove then
         if !rest.isEmpty then
-          .error .unsupported
+          match slot with
+          | .dead | .immediate none => .error .undefined
+          | _ =>
+            match baseTy, tupleSlotFields? slot with
+            | .tuple ts, some fs =>
+              moveTuplePathV2 locals mem fs ts idx fTy rest
+            | _, _ => moveLocalPlaceV2 bodyLocals locals mem place
         else
           match slot with
           | .dead | .immediate none => .error .undefined
@@ -2009,7 +2110,7 @@ noncomputable def readPlaceV2 (bodyLocals : List MirTy) (locals : List LocalSlot
                   | none => .error .unsupported
               | some _, some none => .error .undefined
               | _, _ => .error .unsupported
-            | _, _ => .error .unsupported
+            | _, _ => moveLocalPlaceV2 bodyLocals locals mem place
       else
         -- Resolve `Index` projections in `rest` (`t.f[i]`) before reading.
         match resolveIndexProjsV2 bodyLocals locals mem place.projection with
@@ -2047,10 +2148,13 @@ noncomputable def readPlaceV2 (bodyLocals : List MirTy) (locals : List LocalSlot
     | .constantIndex _ _ _ :: _ | .downcast _ :: _ | .index _ :: _ =>
       -- Only an immediate `Option` local (`(x as Some).0`) or a single-field
       -- variant of a non-heap-owning immediate payload enum (`(x as V).0`)
-      -- may be moved out of through a downcast: the move deinitializes the
-      -- whole local below, so multi-field variants (whose sibling fields could
-      -- still be read), heap-owning enums (whose drop-elaborated `discriminant`
-      -- check would fault `.undefined`), and in-memory locals stay refused.
+      -- may be moved out of through a downcast: non-heap moves deinitialize
+      -- the whole local below, while a heap-owning `Option` local
+      -- (`Option<Vec<T>>`, `Option<Box<P>>`) is left in place so drop
+      -- elaboration's `discriminant(_x)` check on conditional partial moves
+      -- succeeds (matching `moveLocalPlaceV2` and `moveTuplePathV2`).
+      -- Multi-field variants, heap-owning payload enums, and in-memory locals
+      -- stay refused.
       let allowDowncastMove :=
         match baseTy, place.projection, slot with
         | .option _, [.downcast 1, .field 0 _], .immediate _ => true
@@ -2075,9 +2179,12 @@ noncomputable def readPlaceV2 (bodyLocals : List MirTy) (locals : List LocalSlot
             | .error k => .error k
             | .ok (fty, fv) =>
               if isMove then
-                match setElem? locals place.localId (liveUninitSlot baseTy) with
-                | some locals1 => .ok (fty, some fv, locals1, mem)
-                | none => .error .unsupported
+                if tyHasHeapHandleV2 baseTy then
+                  .ok (fty, some fv, locals, mem)
+                else
+                  match setElem? locals place.localId (liveUninitSlot baseTy) with
+                  | some locals1 => .ok (fty, some fv, locals1, mem)
+                  | none => .error .unsupported
               else
                 .ok (fty, some fv, locals, mem)
           | .indirect mplace =>
@@ -2090,6 +2197,50 @@ noncomputable def readPlaceV2 (bodyLocals : List MirTy) (locals : List LocalSlot
               | .ok optVal => .ok (leafTy, optVal, locals, mem)
     | .unsupported :: _ => .error .unsupported
   | _, _ => .error .unsupported
+
+/-- Return `true` when `ty` is an owned payload enum (`.adtEnum` or
+`.recAdt _ (.adtEnum _ _)`) whose active variant decoded from provenance-free
+`bytes` is heap-free owned data (`isOwnedDataTyV2 vTy` and
+`!tyHasHeapHandleV2 vTy`), guaranteeing that decoding the constant never
+fabricates a `Vec`/`Box` heap handle or `RecSelf` from `.rodata` while
+admitting heap-free `Option` and nested payload-enum fields. -/
+noncomputable def rodataAdtVariantDataOkV2 (ty : MirTy)
+    (bytes : List AllocByte) : Bool :=
+  if !isOwnedDataTyV2 ty then
+    false
+  else
+    let adt? : Option (AdtEnumLayout × List MirTy) :=
+      match ty with
+      | .adtEnum l vs => some (l, vs)
+      | .recAdt _ (.adtEnum l vs) => some (l, vs)
+      | _ => none
+    match adt? with
+    | none => false
+    | some (l, vs) =>
+      match layoutOfTyV2 ty with
+      | none => false
+      | some lay =>
+        if !Nat.beq bytes.length lay.size then
+          false
+        else
+          match adtDecodeVariantV2 profileV2TargetEndian l bytes with
+          | .ok (some i) =>
+            match getElem? vs i with
+            | some vTy => isOwnedDataTyV2 vTy && !tyHasHeapHandleV2 vTy
+            | none => false
+          | _ => false
+
+/-- Return `true` when sized `.rodataRef` pointee `pt` at `offsetBytes` in
+`allocBytes` is either pure V2 data or an owned payload enum whose active
+variant is heap-free owned data. -/
+noncomputable def rodataPointeeOkV2 (pt : MirTy) (allocBytes : List AllocByte)
+    (offsetBytes : Nat) : Bool :=
+  isSupportedV2DataTy pt ||
+    match layoutOfTyV2 pt with
+    | some lay =>
+      rodataAdtVariantDataOkV2 pt
+        ((allocBytes.drop offsetBytes).take lay.size)
+    | none => false
 
 /-- Evaluate an immutable `.rodata` constant reference/slice by allocating a
 read-only provenance-free `Allocation` in `mem` and checking `refValidInMem`
@@ -2149,7 +2300,7 @@ noncomputable def evalRodataRefConstV2 (ty : MirTy) (bytes : List RodataByte)
       else
         .ok (ty, some (.slicePtr ptr (UInt64.ofNat len)), locals, mem1)
     | .ref reqMut pt, none =>
-      if isUnsizedTy pt then
+      if isUnsizedTy pt || !rodataPointeeOkV2 pt allocBytes offsetBytes then
         .error .unsupported
       else if Mutability.beq reqMut .mut then
         .error .unsupported
@@ -2159,7 +2310,7 @@ noncomputable def evalRodataRefConstV2 (ty : MirTy) (bytes : List RodataByte)
         | .error k => .error k
         | .ok () => .ok (ty, some v, locals, mem1)
     | .rawPtr reqMut pt, none =>
-      if isUnsizedTy pt then
+      if isUnsizedTy pt || !isSupportedV2DataTy pt then
         .error .unsupported
       else if Mutability.beq reqMut .mut then
         .error .unsupported
@@ -2201,16 +2352,11 @@ noncomputable def evalOperandToSlotV2 (bodyLocals : List MirTy)
         | .ok v => .ok (c.ty, some v, locals, mem)
         | .error k => .error k
     | .rodataBytes bytes =>
-      let allowRodataBytes :=
-        isSupportedV2DataTy c.ty ||
-          match c.ty with
-          | .adtEnum _ _ =>
-            isOwnedDataTyV2 c.ty && !tyHasHeapHandleV2 c.ty
-          | _ => false
-      if !allowRodataBytes then
+      let allocBytes := bytes.map rodataByteToAllocByte
+      if !isSupportedV2DataTy c.ty &&
+          !rodataAdtVariantDataOkV2 c.ty allocBytes then
         .error .unsupported
       else
-        let allocBytes := bytes.map rodataByteToAllocByte
         match decodeValV2 profileV2TargetEndian c.ty allocBytes with
         | .ok (some v) => .ok (c.ty, some v, locals, mem)
         | .ok none => .error .undefined
@@ -2318,12 +2464,6 @@ noncomputable def evalPtrToPtrCastV2 (srcTy : MirTy) (srcVal : Val)
       | _, _ => .error .unsupported
   | _ => .error .unsupported
 
-/-- Return `true` when `projs` contains a `.downcast`. -/
-noncomputable def projsHaveDowncastV2 : List ProjectionElem → Bool
-  | [] => false
-  | .downcast _ :: _ => true
-  | _ :: rest => projsHaveDowncastV2 rest
-
 /-- Return `true` when the projections `projs` of a place of type `ty`
 downcast anything other than an `Option`: a payload enum (`.adtEnum`), or a
 type that the static walk below loses track of (conservatively). The walk
@@ -2333,10 +2473,11 @@ element of an array or slice index.
 A pointer that permits writes to a payload enum variant's field could store
 bytes at the tag of a niche enum, whose untagged variant's fields overlap the
 niche, without the check `adtFinishEncodeV2` makes when a whole enum value is
-written. So `Rvalue.ref` and `Rvalue.addressOf` refuse a mutable borrow or
-raw-mut address-of through such a downcast (`.unsupported`); `rustc-capture`
-(`ir.rs` `check_place`) also refuses mutable borrows (`ref_mut`) and writes
-(`assignment`), while `resolvePlaceDestV2` has no downcast. -/
+written. So `Rvalue.addressOf` refuses a mutable raw borrow through such a
+downcast (`.unsupported`), as `rustc-capture` does (`ir.rs` `check_place`,
+which also refuses writes), and `Rvalue.ref` refuses a mutable borrow except
+of a field outside the tag (`projsDowncastMutUnsafeV2`). Writes through a
+downcast place are already refused: `resolvePlaceDestV2` has no downcast. -/
 noncomputable def projsDowncastNonOptionV2 : MirTy → List ProjectionElem → Bool
   | _, [] => false
   | ty, .downcast _ :: rest =>
@@ -2351,6 +2492,68 @@ noncomputable def projsDowncastNonOptionV2 : MirTy → List ProjectionElem → B
   | ty, .index _ :: rest | ty, .constantIndex _ _ _ :: rest =>
     match ty with
     | .array elem _ | .slice elem => projsDowncastNonOptionV2 elem rest
+    | _ => projsHaveDowncastV2 rest
+  | _, .unsupported :: rest => projsHaveDowncastV2 rest
+
+/-- The layout of a payload enum, recursive or not (as `adtVariantsV2`). -/
+noncomputable def adtEnumLayoutV2 : MirTy → Option AdtEnumLayout
+  | .adtEnum l _ => some l
+  | .recAdt id defn =>
+    match unfoldRecV2 id defn with
+    | .adtEnum l _ => some l
+    | _ => none
+  | _ => none
+
+/-- Return `true` when field `fi` (of type `fTy`) of variant `vi` of the
+payload enum `ty` lies outside the enum's tag, so that no store through a
+pointer to the field changes which variant the enum holds: the enum has
+`.direct` encoding, variant `vi` is a struct whose field `fi` has type `fTy`
+and a layout, and the field's byte span `(offset, size)` is disjoint from
+the tag's (`adtTagSpanV2`). `adtVariantWfV2` already requires this of every
+tagged variant; checking it here keeps the borrow rule independent of that.
+A niche enum's untagged variant overlaps the niche, so `.niche`, and
+`.single`, are refused. -/
+noncomputable def adtDirectFieldOffTagV2 (ty : MirTy) (vi fi : Nat)
+    (fTy : MirTy) : Bool :=
+  match adtEnumLayoutV2 ty, adtVariantPayloadV2 ty vi with
+  | some l, some (.struct_ sl fs) =>
+    match l.encoding, getElem? sl.fieldOffsets fi, getElem? fs fi with
+    | .direct, some off, some ty' =>
+      if !MirTy.beq ty' fTy then
+        false
+      else
+        match layoutOfTyV2 fTy with
+        | some lay => natSpanDisjointWith (off, lay.size) [adtTagSpanV2 l]
+        | none => false
+    | _, _, _ => false
+  | _, _ => false
+
+/-- Return `true` when a mutable reference to the place with projections
+`projs` from a base of type `ty` could change which variant some payload
+enum holds: as `projsDowncastNonOptionV2`, except that the field of a
+payload enum variant that lies outside the tag (`adtDirectFieldOffTagV2`)
+is admitted. `projectMemoryPlaceV2` resolves such a field only when the
+enum holds variant `vi` (`.undefined` otherwise), and the reference spans
+exactly the field's bytes, so a store through it leaves the tag alone. -/
+noncomputable def projsDowncastMutUnsafeV2 : MirTy → List ProjectionElem → Bool
+  | _, [] => false
+  | ty, .downcast vi :: .field fi fTy :: rest =>
+    match ty with
+    | .option _ => projsDowncastMutUnsafeV2 fTy rest
+    | _ =>
+      !adtDirectFieldOffTagV2 ty vi fi fTy || projsDowncastMutUnsafeV2 fTy rest
+  | ty, .downcast _ :: rest =>
+    match ty with
+    | .option _ => projsDowncastMutUnsafeV2 ty rest
+    | _ => true
+  | _, .field _ fTy :: rest => projsDowncastMutUnsafeV2 fTy rest
+  | ty, .deref :: rest =>
+    match ty with
+    | .ref _ pt | .rawPtr _ pt | .box pt => projsDowncastMutUnsafeV2 pt rest
+    | _ => projsHaveDowncastV2 rest
+  | ty, .index _ :: rest | ty, .constantIndex _ _ _ :: rest =>
+    match ty with
+    | .array elem _ | .slice elem => projsDowncastMutUnsafeV2 elem rest
     | _ => projsHaveDowncastV2 rest
   | _, .unsupported :: rest => projsHaveDowncastV2 rest
 
@@ -2527,7 +2730,7 @@ noncomputable def evalRefRvalueV2 (bodyLocals : List MirTy)
     | .ok projs' =>
       let baseTy := (getElem? bodyLocals place.localId).getD .unsupported
       if Mutability.beq reqMut .mut &&
-          projsDowncastNonOptionV2 baseTy projs' then
+          projsDowncastMutUnsafeV2 baseTy projs' then
         .error .unsupported
       else
       match placeAddrV2 bodyLocals locals mem true place.localId projs' with
@@ -3881,6 +4084,16 @@ noncomputable def normalizeImmProjPathV2 :
       if !MirTy.beq elemTy fTy then none
       else (normalizeImmProjPathV2 elemTy rest).map (.field idx :: ·)
     | none => none
+  | .rangeTo (.int .isize false), .field 0 fTy :: rest
+  | .rangeFrom (.int .isize false), .field 0 fTy :: rest =>
+    if !MirTy.beq (.int .isize false) fTy then none
+    else (normalizeImmProjPathV2 (.int .isize false) rest).map (.field 0 :: ·)
+  | .range (.int .isize false), .field idx fTy :: rest =>
+    if !Nat.blt idx 2 || !MirTy.beq (.int .isize false) fTy then none
+    else
+      (normalizeImmProjPathV2 (.int .isize false) rest).map (.field idx :: ·)
+  -- A recursive struct's fields are those of its unfolding (`unfoldRecV2`),
+  -- as for `projectMemoryLayoutV2`.
   | .recAdt id defn, .field idx fTy :: rest =>
     match unfoldRecV2 id defn with
     | .struct_ _ fs =>
@@ -3890,14 +4103,6 @@ noncomputable def normalizeImmProjPathV2 :
         else (normalizeImmProjPathV2 elemTy rest).map (.field idx :: ·)
       | none => none
     | _ => none
-  | .rangeTo (.int .isize false), .field 0 fTy :: rest
-  | .rangeFrom (.int .isize false), .field 0 fTy :: rest =>
-    if !MirTy.beq (.int .isize false) fTy then none
-    else (normalizeImmProjPathV2 (.int .isize false) rest).map (.field 0 :: ·)
-  | .range (.int .isize false), .field idx fTy :: rest =>
-    if !Nat.blt idx 2 || !MirTy.beq (.int .isize false) fTy then none
-    else
-      (normalizeImmProjPathV2 (.int .isize false) rest).map (.field idx :: ·)
   -- The `Some` payload is the only sub-place of an immediate `Option`, so it
   -- is normalized as field `0`; a write to the whole `Option` overlaps it.
   | .option inner, .downcast 1 :: .field 0 fTy :: rest =>
@@ -4063,16 +4268,20 @@ noncomputable def srcPlaceCopySpanV2 (bodyLocals : List MirTy)
       | .ok projs' =>
         match slot with
         | .indirect mplace =>
-          match projectMemoryLayoutV2 baseTy projs' with
-          | .ok (leafTy, subOff) =>
-            (layoutOfTyV2 leafTy).map (fun lay =>
-              .memRange mplace.allocId (mplace.offset + subOff) lay.size)
-          | .error _ =>
+          -- A place through a variant resolves as a move out of it does
+          -- (`moveLocalPlaceV2`), reading the enum at the downcast.
+          if projsHaveDowncastV2 projs' then
             match projectMemoryPlaceV2 mem mplace.allocId mplace.offset baseTy
                 [] projs' with
             | .ok (leafTy, off) =>
               (layoutOfTyV2 leafTy).map (fun lay =>
                 .memRange mplace.allocId off lay.size)
+            | .error _ => none
+          else
+            match projectMemoryLayoutV2 baseTy projs' with
+            | .ok (leafTy, subOff) =>
+              (layoutOfTyV2 leafTy).map (fun lay =>
+                .memRange mplace.allocId (mplace.offset + subOff) lay.size)
             | .error _ => none
         | .immediate _ | .partialTuple _ =>
           (normalizeImmProjPathV2 baseTy projs').map (.immPath place.localId ·)
@@ -4843,7 +5052,8 @@ noncomputable def execCoreCallWithMemOutcome (m : MemoryState)
   | .cmpMin _ _ | .cmpMax _ _ | .memReplace _ | .optionIsSome _
   | .optionIsNone _ | .optionTake _ | .optionUnwrap _ | .tryBranchResult _ _
   | .tryBranchOption _ | .fromResidualResult _ _ | .fromResidualOption _
-  | .defaultVal _ | .refIntPartialEq _ _ _ | .unitPartialEq _ | .vecNew _
+  | .defaultVal _ | .refIntPartialEq _ _ _ | .unitPartialEq _
+  | .scalarClone _ | .vecNew _
   | .vecWithCapacity _ | .vecLen | .vecPush | .vecResize | .vecExtendFromSlice
   | .vecIndex | .vecIndexMut | .vecDeref | .vecDerefMut | .vecReserve
   | .boxFromVec | .boxDeref | .boxDerefMut | .boxClone | .boxNew _ =>
@@ -4969,16 +5179,16 @@ noncomputable def isDropHandleRefV2 (bodyLocals : List MirTy)
   | some (.ref .mut (.vec _)) | some (.ref .mut (.box _)) => true
   | _ => false
 
-/-- Whether `e` is a `.field` projection. -/
-noncomputable def isFieldProjV2 : ProjectionElem → Bool
-  | .field _ _ => true
-  | _ => false
-
 /-- The `Drop` of the place `(*r).rest` with `r : &mut pt` holding `pv`. It is
 the drop half of an assignment through a mutable reference (`*r = v`,
-`(*r).f = v`), which `rustc` lowers to a `Drop` of the old value followed by
-the store. `rest` may hold only `.field` projections (`isFieldProjV2`); a
-downcast, index, or constant index is `.unsupported`.
+`(*r).f = v`, `(*r).f[i] = v`), which `rustc` lowers to a `Drop` of the old
+value followed by the store. `rest` has had its `.index` projections resolved
+to `.constantIndex` (`resolveIndexProjsV2`), and `projectMemoryLayoutV2`
+admits only field and constant-index projections, bounds-checking the index
+against the array length (`.undefined` when out of bounds). A downcast is
+`.unsupported`: deinitializing a variant's field in place could leave a niche
+enum's tag bytes inconsistent with its payload, so only whole enums are
+dropped.
 
 As for writes through `r` (`writePlaceDestV2`), the whole pointee must be live,
 mutable, in bounds, and aligned. The leaf value is loaded (`loadIndirectV2`
@@ -4992,9 +5202,6 @@ provenance are `.unsupported`. -/
 noncomputable def dropDerefPlaceV2 (mem : MemoryState) (pt : MirTy)
     (pv : PtrVal) (rest : List ProjectionElem) :
     Except FaultKind MemoryState :=
-  if !rest.all isFieldProjV2 then
-    .error .unsupported
-  else
   match layoutOfTyV2 pt, projectMemoryLayoutV2 pt rest, pv.allocId with
   | none, _, _ => .error .unsupported
   | _, .error k, _ => .error k
@@ -5022,14 +5229,72 @@ noncomputable def dropDerefPlaceV2 (mem : MemoryState) (pt : MirTy)
             | .error k => .error k
             | .ok mem1 => deinitIndirectV2 mem1 leafTy leaf
 
+/-- The `Drop` of a projected place `l.rest` rooted at the local `l`, with no
+dereference: the drop half of an assignment into a field or element of a
+local (`s.f[i] = v`), or the drop of a field a partial move left behind. The
+local is first moved to its stack allocation (`promoteLocalToMemory`, as
+taking a reference to it does; a local already there stays put), then `rest`
+has its `.index` projections resolved (`resolveIndexProjsV2`, `.undefined` on
+a dead or uninitialized index local), and the leaf is dropped in place as
+through a reference to the local (`dropDerefPlaceV2`), which admits field
+and constant-index projections, with constant indices bounds-checked.
+
+A place through a variant (`(l.f as V).i`), which drop elaboration leaves
+for the fields a partial move out of the variant did not take, is resolved
+by `projectMemoryPlaceV2` instead (`.undefined` unless the enum holds `V`).
+Its drop glue runs and the field is left in place, as `moveLocalPlaceV2`
+leaves a field moved out through a variant: a variant's field may hold a
+niche enum's tag, which a later downcast to drop another field reads. MIR
+never drops the field again nor drops the enum whole. The leaf type must be
+a supported local type with drop glue. A local's stack place starts its
+allocation (`allocateStack`), so the pointer is `⟨mp.allocId, 0⟩`; any other
+place is `.unsupported`. The locals returned are those after the
+promotion. -/
+noncomputable def dropLocalPlaceV2 (bodyLocals : List MirTy)
+    (locals : List LocalSlot) (mem : MemoryState) (place : Place) :
+    Except FaultKind (List LocalSlot × MemoryState) :=
+  match promoteLocalToMemory bodyLocals locals mem place.localId with
+  | .error k => .error k
+  | .ok (lt, mp, locals1, mem1) =>
+    if !Nat.beq mp.offset 0 then .error .unsupported else
+    match resolveIndexProjsV2 bodyLocals locals1 mem1 place.projection with
+    | .error k => .error k
+    | .ok resolved =>
+      if projsHaveDowncastV2 resolved then
+        match projectMemoryPlaceV2 mem1 mp.allocId mp.offset lt [] resolved with
+        | .error k => .error k
+        | .ok (leafTy, off) =>
+          if !isSupportedV2LocalTy leafTy || !tyNeedsDropV2 leafTy then
+            .error .unsupported
+          else
+            match loadIndirectV2 mem1 leafTy ⟨mp.allocId, off⟩ with
+            | .error k => .error k
+            | .ok none => .error .unsupported
+            | .ok (some v) =>
+              match dropGlueV2 mem1 leafTy v with
+              | .error k => .error k
+              | .ok mem2 => .ok (locals1, mem2)
+      else
+        match dropDerefPlaceV2 mem1 lt
+            ⟨some mp.allocId, 0, .isize⟩ resolved with
+        | .ok mem2 => .ok (locals1, mem2)
+        | .error k => .error k
+
 /-- The `Drop` of a projected place, returning the locals and memory after it:
 - `(*r).rest` with `r : &mut pt` (`rest` possibly empty) is
-  `dropDerefPlaceV2`, which leaves the locals unchanged. A dead `r` is
-  `.undefined`, as for any read of it.
-- A field `t.i` of a tuple local is moved out of the tuple as `move t.i` is
-  (`readPlaceV2`, which leaves the other fields in place and faults on a field
-  already moved out), and then its drop glue runs. Its type must be a
-  supported local type with drop glue.
+  `dropDerefPlaceV2`, which leaves the locals unchanged. As `rustc` evaluates
+  the place before dropping it, the pointer is read first and then every index
+  local in `rest` (`resolveIndexProjsV2`); a dead `r` or index local is
+  `.undefined`, as for any read of it. A wide pointer (to a slice, which has
+  no layout) is `.unsupported`.
+- A field `t.i` of a tuple local held directly in its slot, or a field
+  chain `(t.i).rest` of one (`moveTuplePathV2`), is moved out of the tuple as
+  `move` of the same place is (`readPlaceV2`, which leaves the other fields
+  in place, faults on a field already moved out, and leaves a variant's field
+  in place), and then its drop glue runs. Its type must be a supported local
+  type with drop glue.
+- Every other place rooted at a local is `dropLocalPlaceV2`, which drops it
+  through the local's stack allocation.
 Every other place is `.unsupported`. -/
 noncomputable def dropProjectedV2 (bodyLocals : List MirTy)
     (locals : List LocalSlot) (mem : MemoryState) (place : Place) :
@@ -5045,15 +5310,20 @@ noncomputable def dropProjectedV2 (bodyLocals : List MirTy)
         | .indirect mp => loadIndirectV2 mem (.ref .mut pt) mp
       match ptrRes with
       | .error k => .error k
+      | .ok none => .error .undefined
       | .ok (some (.ptr pv)) =>
-        match dropDerefPlaceV2 mem pt pv rest with
-        | .ok mem1 => .ok (locals, mem1)
+        match resolveIndexProjsV2 bodyLocals locals mem rest with
         | .error k => .error k
-      | .ok _ => .error .undefined
+        | .ok resolved =>
+          match dropDerefPlaceV2 mem pt pv resolved with
+          | .ok mem1 => .ok (locals, mem1)
+          | .error k => .error k
+      | .ok (some _) => .error .unsupported
     | _, _ => .error .unsupported
-  | [.field _ _] =>
-    match getElem? bodyLocals place.localId with
-    | some (.tuple _) =>
+  | .field _ _ :: _ =>
+    match getElem? bodyLocals place.localId, getElem? locals place.localId with
+    | some (.tuple _), some (.immediate _)
+    | some (.tuple _), some (.partialTuple _) =>
       match readPlaceV2 bodyLocals locals mem true place with
       | .error k => .error k
       | .ok (_, none, _, _) => .error .unsupported
@@ -5064,8 +5334,9 @@ noncomputable def dropProjectedV2 (bodyLocals : List MirTy)
           match dropGlueV2 mem1 fTy v with
           | .error k => .error k
           | .ok mem2 => .ok (locals1, mem2)
-    | _ => .error .unsupported
-  | _ => .error .unsupported
+    | _, _ => dropLocalPlaceV2 bodyLocals locals mem place
+  | _ :: _ => dropLocalPlaceV2 bodyLocals locals mem place
+  | [] => .error .unsupported
 
 /-- Evaluate a basic block's `TerminatorKind` in Profile v2.
 
@@ -5278,9 +5549,10 @@ noncomputable def evalTerminatorV2 (body : Body) (bb : BasicBlock)
     -- reach); for types with drop glue, `(*r)` and `(*r).f..` with
     -- `r : &mut T` (the drop half of `*r = new` and `(*r).f = new`): through
     -- the handle readers for `r : &mut Vec<T>` or `r : &mut Box<P>`, and
-    -- otherwise `dropProjectedV2`, as is a field `t.i` of a tuple local, whose
-    -- value is moved out as by `Operand.move` before its drop glue runs. Every
-    -- other place faults with `.unsupported`.
+    -- otherwise `dropProjectedV2`, as are a field `t.i` of a tuple local, whose
+    -- value is moved out as by `Operand.move` before its drop glue runs, and
+    -- field and element places of a local (`s.f[i]`), dropped in place in the
+    -- local's stack allocation. Every other place faults with `.unsupported`.
     match place.projection with
     | [] =>
       match getElem? body.locals place.localId,

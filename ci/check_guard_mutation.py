@@ -849,20 +849,23 @@ MIR_SEMANTICS_GUARDS: tuple[MirSemanticsGuard, ...] = (
         target_file="trusted/lean/Trusted/MirSemantics/Enum.lean",
         target_module="Trusted/MirSemantics/Enum",
         description="a two-level reference local has a shared outer reference",
-        anchor="    | .ref .shared (.ref .shared pt) => isNestedRefInnerPointeeV2 pt",
-        replacement="    | .ref _ (.ref .shared pt) => isNestedRefInnerPointeeV2 pt",
+        anchor="    | .ref .shared (.ref _ pt) => isNestedRefInnerPointeeV2 pt",
+        replacement="    | .ref _ (.ref _ pt) => isNestedRefInnerPointeeV2 pt",
         fixture_module="EnumRefutations",
         theorem_name="refute_enum_v2_nested_ref_outer_shared",
     ),
     MirSemanticsGuard(
-        guard_id="enum_v2_nested_ref_inner_shared",
+        guard_id="enum_v2_nested_ref_arm_pointee",
         target_file="trusted/lean/Trusted/MirSemantics/Enum.lean",
         target_module="Trusted/MirSemantics/Enum",
-        description="a two-level reference local has a shared inner reference",
-        anchor="    | .ref .shared (.ref .shared pt) => isNestedRefInnerPointeeV2 pt",
-        replacement="    | .ref .shared (.ref _ pt) => isNestedRefInnerPointeeV2 pt",
+        description=(
+            "a two-level reference local, `&&T` or `& &mut T`, has an admitted "
+            "inner pointee"
+        ),
+        anchor="    | .ref .shared (.ref _ pt) => isNestedRefInnerPointeeV2 pt",
+        replacement="    | .ref .shared (.ref _ pt) => true",
         fixture_module="EnumRefutations",
-        theorem_name="refute_enum_v2_nested_ref_inner_shared",
+        theorem_name="refute_enum_v2_nested_ref_arm_pointee",
     ),
     MirSemanticsGuard(
         guard_id="enum_v2_nested_ref_inner_pointee",
@@ -882,7 +885,7 @@ MIR_SEMANTICS_GUARDS: tuple[MirSemanticsGuard, ...] = (
         target_file="trusted/lean/Trusted/MirSemantics/Bytes.lean",
         target_module="Trusted/MirSemantics/Bytes",
         description="refValidInMem checks the inner reference of a `&&T`",
-        anchor="              sharedPtrValidInMemV2 m innerPt innerP",
+        anchor="              ptrValidInMemV2 m (Mutability.beq innerMut .mut) innerPt innerP",
         replacement="              (Except.ok () : Except FaultKind Unit)",
         fixture_module="StepRefutations",
         theorem_name="refute_bytes_v2_ref_valid_nested_inner",
@@ -904,19 +907,50 @@ MIR_SEMANTICS_GUARDS: tuple[MirSemanticsGuard, ...] = (
         theorem_name="refute_bytes_v2_ref_valid_nested_shared_only",
     ),
     MirSemanticsGuard(
-        guard_id="step_v2_deref_copy_mut_ref_unsupported",
-        target_file="trusted/lean/Trusted/MirSemantics/Step.lean",
-        target_module="Trusted/MirSemantics/Step",
+        guard_id="bytes_v2_ref_valid_nested_inner_mut_alloc",
+        target_file="trusted/lean/Trusted/MirSemantics/Bytes.lean",
+        target_module="Trusted/MirSemantics/Bytes",
         description=(
-            "readPlaceV2 refuses to copy a `&mut T` out from behind a shared "
-            "reference"
+            "refValidInMem requires the inner `&mut T` of a `& &mut T` to point "
+            "into a mutable allocation"
         ),
-        anchor="                    | .ref .mut _, some _ => .error .unsupported",
+        anchor=(
+            "          else if isMut && Nat.blt 0 lay.size &&\n"
+            "              !Mutability.beq a.mutability .mut then\n"
+            "            .error .undefined"
+        ),
         replacement=(
-            "                    | .ref .mut _, some v => .ok (pt, some v, locals, mem)"
+            "          else if false then\n"
+            "            .error .undefined"
         ),
         fixture_module="StepRefutations",
-        theorem_name="refute_step_v2_deref_copy_mut_ref_unsupported",
+        theorem_name="refute_bytes_v2_ref_valid_nested_inner_mut_alloc",
+    ),
+    MirSemanticsGuard(
+        guard_id="bytes_v2_ref_valid_nested_inner_mut_checked",
+        target_file="trusted/lean/Trusted/MirSemantics/Bytes.lean",
+        target_module="Trusted/MirSemantics/Bytes",
+        description=(
+            "refValidInMem applies the mutable-allocation check to an inner "
+            "`&mut T`"
+        ),
+        anchor="              ptrValidInMemV2 m (Mutability.beq innerMut .mut) innerPt innerP",
+        replacement="              ptrValidInMemV2 m false innerPt innerP",
+        fixture_module="StepRefutations",
+        theorem_name="refute_bytes_v2_ref_valid_nested_inner_mut_checked",
+    ),
+    MirSemanticsGuard(
+        guard_id="bytes_v2_ref_valid_nested_inner_mut_heap",
+        target_file="trusted/lean/Trusted/MirSemantics/Bytes.lean",
+        target_module="Trusted/MirSemantics/Bytes",
+        description=(
+            "refValidInMem requires the inner `&mut T` of a `& &mut T` to own "
+            "mutable heap buffers"
+        ),
+        anchor="            | .ok (some decVal) => ownedValidInMem m isMut pointee decVal",
+        replacement="            | .ok (some decVal) => ownedValidInMem m false pointee decVal",
+        fixture_module="StepRefutations",
+        theorem_name="refute_bytes_v2_ref_valid_nested_inner_mut_heap",
     ),
     MirSemanticsGuard(
         guard_id="bytes_array_owned_each_elem",
@@ -5023,37 +5057,24 @@ MIR_SEMANTICS_GUARDS: tuple[MirSemanticsGuard, ...] = (
         target_module="Trusted/MirSemantics/Step",
         description=(
             "evalOperandToSlotV2 restricts ConstLit.rodataBytes to "
-            "isSupportedV2DataTy or non-heap owned .adtEnum and fails closed on references"
+            "isSupportedV2DataTy or heap-free payload-enum variants and "
+            "fails closed on references"
         ),
         anchor=(
-            "      if !allowRodataBytes then\n"
+            "    | .rodataBytes bytes =>\n"
+            "      let allocBytes := bytes.map rodataByteToAllocByte\n"
+            "      if !isSupportedV2DataTy c.ty &&\n"
+            "          !rodataAdtVariantDataOkV2 c.ty allocBytes then\n"
             "        .error .unsupported"
         ),
         replacement=(
+            "    | .rodataBytes bytes =>\n"
+            "      let allocBytes := bytes.map rodataByteToAllocByte\n"
             "      if false then\n"
             "        .error .unsupported"
         ),
         fixture_module="StepRefutations",
         theorem_name="refute_step_v2_rodata_bytes_data_ty_only",
-        needs_wf_helper=False,
-    ),
-    MirSemanticsGuard(
-        guard_id="step_v2_rodata_bytes_adt_enum_no_heap",
-        target_file="trusted/lean/Trusted/MirSemantics/Step.lean",
-        target_module="Trusted/MirSemantics/Step",
-        description=(
-            "evalOperandToSlotV2 rejects heap-owning .adtEnum ConstLit.rodataBytes constants"
-        ),
-        anchor=(
-            "          | .adtEnum _ _ =>\n"
-            "            isOwnedDataTyV2 c.ty && !tyHasHeapHandleV2 c.ty"
-        ),
-        replacement=(
-            "          | .adtEnum _ _ =>\n"
-            "            true"
-        ),
-        fixture_module="StepRefutations",
-        theorem_name="refute_step_v2_adt_enum_consts",
         needs_wf_helper=False,
     ),
     MirSemanticsGuard(
@@ -5079,26 +5100,74 @@ MIR_SEMANTICS_GUARDS: tuple[MirSemanticsGuard, ...] = (
         needs_wf_helper=False,
     ),
     MirSemanticsGuard(
+        guard_id="step_v2_rodata_adt_active_variant_data_only",
+        target_file="trusted/lean/Trusted/MirSemantics/Step.lean",
+        target_module="Trusted/MirSemantics/Step",
+        description=(
+            "rodataAdtVariantDataOkV2 requires the active payload-enum "
+            "variant to be heap-free owned data (rejecting heap handles)"
+        ),
+        anchor=(
+            "          match adtDecodeVariantV2 profileV2TargetEndian l bytes with\n"
+            "          | .ok (some i) =>\n"
+            "            match getElem? vs i with\n"
+            "            | some vTy => isOwnedDataTyV2 vTy && !tyHasHeapHandleV2 vTy\n"
+            "            | none => false"
+        ),
+        replacement=(
+            "          match adtDecodeVariantV2 profileV2TargetEndian l bytes with\n"
+            "          | .ok (some i) =>\n"
+            "            match getElem? vs i with\n"
+            "            | some _ => true\n"
+            "            | none => false"
+        ),
+        fixture_module="StepRefutations",
+        theorem_name="refute_step_v2_rodata_adt_active_variant_data_only",
+        needs_wf_helper=False,
+    ),
+    MirSemanticsGuard(
         guard_id="step_v2_rodata_ref_mut",
         target_file="trusted/lean/Trusted/MirSemantics/Step.lean",
         target_module="Trusted/MirSemantics/Step",
         description="evalRodataRefConstV2 rejects mutable &mut T reference over .rodata as unsupported",
         anchor=(
             "    | .ref reqMut pt, none =>\n"
-            "      if isUnsizedTy pt then\n"
+            "      if isUnsizedTy pt || !rodataPointeeOkV2 pt allocBytes offsetBytes then\n"
             "        .error .unsupported\n"
             "      else if Mutability.beq reqMut .mut then\n"
             "        .error .unsupported"
         ),
         replacement=(
             "    | .ref reqMut pt, none =>\n"
-            "      if isUnsizedTy pt then\n"
+            "      if isUnsizedTy pt || !rodataPointeeOkV2 pt allocBytes offsetBytes then\n"
             "        .error .unsupported\n"
             "      else if false then\n"
             "        .error .unsupported"
         ),
         fixture_module="StepRefutations",
         theorem_name="refute_step_v2_rodata_ref_mut",
+        needs_wf_helper=False,
+    ),
+    MirSemanticsGuard(
+        guard_id="step_v2_rodata_ref_pointee_ok",
+        target_file="trusted/lean/Trusted/MirSemantics/Step.lean",
+        target_module="Trusted/MirSemantics/Step",
+        description=(
+            "evalRodataRefConstV2 requires sized &T rodata pointees to pass "
+            "rodataPointeeOkV2"
+        ),
+        anchor=(
+            "    | .ref reqMut pt, none =>\n"
+            "      if isUnsizedTy pt || !rodataPointeeOkV2 pt allocBytes offsetBytes then\n"
+            "        .error .unsupported"
+        ),
+        replacement=(
+            "    | .ref reqMut pt, none =>\n"
+            "      if isUnsizedTy pt then\n"
+            "        .error .unsupported"
+        ),
+        fixture_module="StepRefutations",
+        theorem_name="refute_step_v2_rodata_ref_pointee_ok",
         needs_wf_helper=False,
     ),
     MirSemanticsGuard(
@@ -5131,20 +5200,42 @@ MIR_SEMANTICS_GUARDS: tuple[MirSemanticsGuard, ...] = (
         description="evalRodataRefConstV2 rejects mutable *mut T raw pointer over .rodata as unsupported",
         anchor=(
             "    | .rawPtr reqMut pt, none =>\n"
-            "      if isUnsizedTy pt then\n"
+            "      if isUnsizedTy pt || !isSupportedV2DataTy pt then\n"
             "        .error .unsupported\n"
             "      else if Mutability.beq reqMut .mut then\n"
             "        .error .unsupported"
         ),
         replacement=(
             "    | .rawPtr reqMut pt, none =>\n"
-            "      if isUnsizedTy pt then\n"
+            "      if isUnsizedTy pt || !isSupportedV2DataTy pt then\n"
             "        .error .unsupported\n"
             "      else if false then\n"
             "        .error .unsupported"
         ),
         fixture_module="StepRefutations",
         theorem_name="refute_step_v2_rodata_raw_ptr_mut",
+        needs_wf_helper=False,
+    ),
+    MirSemanticsGuard(
+        guard_id="step_v2_rodata_raw_ptr_data_ty_only",
+        target_file="trusted/lean/Trusted/MirSemantics/Step.lean",
+        target_module="Trusted/MirSemantics/Step",
+        description=(
+            "evalRodataRefConstV2 restricts sized *const T raw pointers over "
+            ".rodata to isSupportedV2DataTy"
+        ),
+        anchor=(
+            "    | .rawPtr reqMut pt, none =>\n"
+            "      if isUnsizedTy pt || !isSupportedV2DataTy pt then\n"
+            "        .error .unsupported"
+        ),
+        replacement=(
+            "    | .rawPtr reqMut pt, none =>\n"
+            "      if isUnsizedTy pt then\n"
+            "        .error .unsupported"
+        ),
+        fixture_module="StepRefutations",
+        theorem_name="refute_step_v2_rodata_raw_ptr_data_ty_only",
         needs_wf_helper=False,
     ),
     MirSemanticsGuard(
@@ -6661,10 +6752,13 @@ MIR_SEMANTICS_GUARDS: tuple[MirSemanticsGuard, ...] = (
         guard_id="step_v2_adt_mut_downcast_ref",
         target_file="trusted/lean/Trusted/MirSemantics/Step.lean",
         target_module="Trusted/MirSemantics/Step",
-        description="evalRefRvalueV2 refuses &mut through a payload enum downcast",
+        description=(
+            "evalRefRvalueV2 refuses &mut through a payload enum downcast that "
+            "could change the variant"
+        ),
         anchor=(
             "      if Mutability.beq reqMut .mut &&\n"
-            "          projsDowncastNonOptionV2 baseTy projs' then\n"
+            "          projsDowncastMutUnsafeV2 baseTy projs' then\n"
             "        .error .unsupported\n"
             "      else\n"
             "      match placeAddrV2 bodyLocals locals mem true place.localId projs' with"
@@ -6676,7 +6770,7 @@ MIR_SEMANTICS_GUARDS: tuple[MirSemanticsGuard, ...] = (
             "      match placeAddrV2 bodyLocals locals mem true place.localId projs' with"
         ),
         fixture_module="StepRefutations",
-        theorem_name="refute_step_v2_adt_mut_downcast",
+        theorem_name="refute_step_v2_adt_mut_downcast_ref",
     ),
     MirSemanticsGuard(
         guard_id="step_v2_adt_mut_downcast_raw",
@@ -6708,6 +6802,90 @@ MIR_SEMANTICS_GUARDS: tuple[MirSemanticsGuard, ...] = (
         replacement="    | .option _ => projsDowncastNonOptionV2 ty rest\n    | _ => false",
         fixture_module="StepRefutations",
         theorem_name="refute_step_v2_adt_mut_downcast",
+    ),
+    MirSemanticsGuard(
+        guard_id="step_v2_ref_mut_downcast_direct_only",
+        target_file="trusted/lean/Trusted/MirSemantics/Step.lean",
+        target_module="Trusted/MirSemantics/Step",
+        description=(
+            "a &mut through a downcast is admitted only for a .direct enum"
+        ),
+        anchor=(
+            "    | .direct, some off, some ty' =>"
+        ),
+        replacement=(
+            "    | _, some off, some ty' =>"
+        ),
+        fixture_module="StepRefutations",
+        theorem_name="refute_step_v2_ref_mut_downcast",
+    ),
+    MirSemanticsGuard(
+        guard_id="step_v2_ref_mut_downcast_off_tag",
+        target_file="trusted/lean/Trusted/MirSemantics/Step.lean",
+        target_module="Trusted/MirSemantics/Step",
+        description=(
+            "a &mut through a downcast is admitted only for a field outside the tag"
+        ),
+        anchor=(
+            "        | some lay => natSpanDisjointWith (off, lay.size) [adtTagSpanV2 l]"
+        ),
+        replacement=(
+            "        | some lay => true"
+        ),
+        fixture_module="StepRefutations",
+        theorem_name="refute_step_v2_ref_mut_downcast",
+    ),
+    MirSemanticsGuard(
+        guard_id="step_v2_ref_mut_downcast_field_ty",
+        target_file="trusted/lean/Trusted/MirSemantics/Step.lean",
+        target_module="Trusted/MirSemantics/Step",
+        description=(
+            "a &mut through a downcast checks the field at its recorded type"
+        ),
+        anchor=(
+            "      if !MirTy.beq ty' fTy then\n"
+            "        false"
+        ),
+        replacement=(
+            "      if false then\n"
+            "        false"
+        ),
+        fixture_module="StepRefutations",
+        theorem_name="refute_step_v2_ref_mut_downcast",
+    ),
+    MirSemanticsGuard(
+        guard_id="step_v2_ref_mut_downcast_kind",
+        target_file="trusted/lean/Trusted/MirSemantics/Step.lean",
+        target_module="Trusted/MirSemantics/Step",
+        description=(
+            "a &mut through a bare non-Option downcast is flagged"
+        ),
+        anchor=(
+            "    | .option _ => projsDowncastMutUnsafeV2 ty rest\n"
+            "    | _ => true"
+        ),
+        replacement=(
+            "    | .option _ => projsDowncastMutUnsafeV2 ty rest\n"
+            "    | _ => false"
+        ),
+        fixture_module="StepRefutations",
+        theorem_name="refute_step_v2_ref_mut_downcast",
+    ),
+    MirSemanticsGuard(
+        guard_id="step_v2_ref_mut_downcast_nested",
+        target_file="trusted/lean/Trusted/MirSemantics/Step.lean",
+        target_module="Trusted/MirSemantics/Step",
+        description=(
+            "a &mut through a downcast checks the downcasts inside the field"
+        ),
+        anchor=(
+            "      !adtDirectFieldOffTagV2 ty vi fi fTy || projsDowncastMutUnsafeV2 fTy rest"
+        ),
+        replacement=(
+            "      !adtDirectFieldOffTagV2 ty vi fi fTy"
+        ),
+        fixture_module="StepRefutations",
+        theorem_name="refute_step_v2_ref_mut_downcast",
     ),
     MirSemanticsGuard(
         guard_id="enum_rec_adt_head_enum_id",
@@ -9421,12 +9599,12 @@ MIR_SEMANTICS_GUARDS: tuple[MirSemanticsGuard, ...] = (
         target_module="Trusted/MirSemantics/Step",
         description="readPlaceV2 re-validates a loaded inner &int on deref",
         anchor=(
-            "                    | .ref .shared _, some v =>\n"
+            "                    | .ref _ _, some v =>\n"
             "                      if !refsValidInMem mem pt v then\n"
             "                        .error .undefined"
         ),
         replacement=(
-            "                    | .ref .shared _, some v =>\n"
+            "                    | .ref _ _, some v =>\n"
             "                      if false then\n"
             "                        .error .undefined"
         ),
@@ -12080,22 +12258,22 @@ MIR_SEMANTICS_GUARDS: tuple[MirSemanticsGuard, ...] = (
         needs_wf_helper=False,
     ),
     MirSemanticsGuard(
-        guard_id="step_v2_drop_deref_fields_only",
+        guard_id="step_v2_drop_deref_index_resolves",
         target_file="trusted/lean/Trusted/MirSemantics/Step.lean",
         target_module="Trusted/MirSemantics/Step",
         description=(
-            "Drop through a mutable reference admits only field projections"
+            "Drop through a mutable reference resolves index locals first"
         ),
         anchor=(
-            "  if !rest.all isFieldProjV2 then\n"
-            "    .error .unsupported"
+            "        | .ok resolved =>\n"
+            "          match dropDerefPlaceV2 mem pt pv resolved with"
         ),
         replacement=(
-            "  if false then\n"
-            "    .error .unsupported"
+            "        | .ok resolved =>\n"
+            "          match dropDerefPlaceV2 mem pt pv rest with"
         ),
         fixture_module="StepRefutations",
-        theorem_name="refute_step_v2_drop_deref_fields_only",
+        theorem_name="refute_step_v2_drop_deref_index_resolves",
         needs_wf_helper=False,
     ),
     MirSemanticsGuard(
@@ -12135,6 +12313,365 @@ MIR_SEMANTICS_GUARDS: tuple[MirSemanticsGuard, ...] = (
         replacement="        if !isSupportedV2LocalTy fTy then",
         fixture_module="StepRefutations",
         theorem_name="refute_step_v2_drop_tuple_field_no_glue",
+        needs_wf_helper=False,
+    ),
+    MirSemanticsGuard(
+        guard_id="step_v2_drop_local_place",
+        target_file="trusted/lean/Trusted/MirSemantics/Step.lean",
+        target_module="Trusted/MirSemantics/Step",
+        description="Drop of a field and element place of a local runs in memory",
+        anchor="  | _ :: _ => dropLocalPlaceV2 bodyLocals locals mem place\n",
+        replacement="  | _ :: _ => .error .unsupported\n",
+        fixture_module="StepRefutations",
+        theorem_name="refute_step_v2_drop_local_place",
+        needs_wf_helper=False,
+    ),
+    MirSemanticsGuard(
+        guard_id="step_v2_drop_local_field",
+        target_file="trusted/lean/Trusted/MirSemantics/Step.lean",
+        target_module="Trusted/MirSemantics/Step",
+        description="Drop of a field of a struct local runs in memory",
+        anchor="    | _, _ => dropLocalPlaceV2 bodyLocals locals mem place\n",
+        replacement="    | _, _ => .error .unsupported\n",
+        fixture_module="StepRefutations",
+        theorem_name="refute_step_v2_drop_local_field",
+        needs_wf_helper=False,
+    ),
+    MirSemanticsGuard(
+        guard_id="step_v2_drop_local_keeps_promotion",
+        target_file="trusted/lean/Trusted/MirSemantics/Step.lean",
+        target_module="Trusted/MirSemantics/Step",
+        description="Drop of a local's field keeps the local in its stack allocation",
+        anchor=(
+            "            ⟨some mp.allocId, 0, .isize⟩ resolved with\n"
+            "        | .ok mem2 => .ok (locals1, mem2)\n"
+        ),
+        replacement=(
+            "            ⟨some mp.allocId, 0, .isize⟩ resolved with\n"
+            "        | .ok mem2 => .ok (locals, mem2)\n"
+        ),
+        fixture_module="StepRefutations",
+        theorem_name="refute_step_v2_drop_local_keeps_promotion",
+        needs_wf_helper=False,
+    ),
+    MirSemanticsGuard(
+        guard_id="step_v2_drop_local_index_resolves",
+        target_file="trusted/lean/Trusted/MirSemantics/Step.lean",
+        target_module="Trusted/MirSemantics/Step",
+        description="Drop of an element of a local resolves index locals first",
+        anchor=(
+            "        match dropDerefPlaceV2 mem1 lt\n"
+            "            ⟨some mp.allocId, 0, .isize⟩ resolved with\n"
+        ),
+        replacement=(
+            "        match dropDerefPlaceV2 mem1 lt\n"
+            "            ⟨some mp.allocId, 0, .isize⟩\n"
+            "            place.projection with\n"
+        ),
+        fixture_module="StepRefutations",
+        theorem_name="refute_step_v2_drop_local_place",
+        needs_wf_helper=False,
+    ),
+    MirSemanticsGuard(
+        guard_id="step_v2_move_local_field",
+        target_file="trusted/lean/Trusted/MirSemantics/Step.lean",
+        target_module="Trusted/MirSemantics/Step",
+        description="A move out of a field of a struct local runs in memory",
+        anchor=(
+            "              | _, _ => .error .unsupported\n"
+            "            | _, _ => moveLocalPlaceV2 bodyLocals locals mem place\n"
+        ),
+        replacement=(
+            "              | _, _ => .error .unsupported\n"
+            "            | _, _ => .error .unsupported\n"
+        ),
+        fixture_module="StepRefutations",
+        theorem_name="refute_step_v2_move_local_field",
+        needs_wf_helper=False,
+    ),
+    MirSemanticsGuard(
+        guard_id="step_v2_move_local_nested",
+        target_file="trusted/lean/Trusted/MirSemantics/Step.lean",
+        target_module="Trusted/MirSemantics/Step",
+        description="A move out of a nested field of a local runs in memory",
+        anchor=(
+            "              moveTuplePathV2 locals mem fs ts idx fTy rest\n"
+            "            | _, _ => moveLocalPlaceV2 bodyLocals locals mem place\n"
+        ),
+        replacement=(
+            "              moveTuplePathV2 locals mem fs ts idx fTy rest\n"
+            "            | _, _ => .error .unsupported\n"
+        ),
+        fixture_module="StepRefutations",
+        theorem_name="refute_step_v2_move_local_nested",
+        needs_wf_helper=False,
+    ),
+    MirSemanticsGuard(
+        guard_id="step_v2_move_local_deinit",
+        target_file="trusted/lean/Trusted/MirSemantics/Step.lean",
+        target_module="Trusted/MirSemantics/Step",
+        description="A move out of a field of a local deinitializes the field",
+        anchor=(
+            "          match deinitIndirectV2 mem1 leafTy leaf with\n"
+            "          | .error k => .error k\n"
+            "          | .ok mem2 => .ok (leafTy, some v, locals1, mem2)\n"
+        ),
+        replacement="          .ok (leafTy, some v, locals1, mem1)\n",
+        fixture_module="StepRefutations",
+        theorem_name="refute_step_v2_move_local_deinit",
+        needs_wf_helper=False,
+    ),
+    MirSemanticsGuard(
+        guard_id="step_v2_move_local_keeps_promotion",
+        target_file="trusted/lean/Trusted/MirSemantics/Step.lean",
+        target_module="Trusted/MirSemantics/Step",
+        description="A move out of a field of a local keeps the local in memory",
+        anchor="          | .ok mem2 => .ok (leafTy, some v, locals1, mem2)\n",
+        replacement="          | .ok mem2 => .ok (leafTy, some v, locals, mem2)\n",
+        fixture_module="StepRefutations",
+        theorem_name="refute_step_v2_move_local_field",
+        needs_wf_helper=False,
+    ),
+    MirSemanticsGuard(
+        guard_id="step_v2_hazard_rec_struct_path",
+        target_file="trusted/lean/Trusted/MirSemantics/Step.lean",
+        target_module="Trusted/MirSemantics/Step",
+        description="Copy-hazard paths follow a recursive struct's unfolding",
+        anchor=(
+            "  -- as for `projectMemoryLayoutV2`.\n"
+            "  | .recAdt id defn, .field idx fTy :: rest =>\n"
+            "    match unfoldRecV2 id defn with\n"
+        ),
+        replacement=(
+            "  -- as for `projectMemoryLayoutV2`.\n"
+            "  | .recAdt id defn, .field idx fTy :: rest =>\n"
+            "    match (MirTy.unit : MirTy) with\n"
+        ),
+        fixture_module="StepRefutations",
+        theorem_name="refute_step_v2_hazard_rec_struct_path",
+        needs_wf_helper=False,
+    ),
+    MirSemanticsGuard(
+        guard_id="step_v2_move_local_downcast_keeps_bytes",
+        target_file="trusted/lean/Trusted/MirSemantics/Step.lean",
+        target_module="Trusted/MirSemantics/Step",
+        description="A move out of a variant field of a local leaves its bytes",
+        anchor="        if projsHaveDowncastV2 place.projection then\n",
+        replacement="        if false then\n",
+        fixture_module="StepRefutations",
+        theorem_name="refute_step_v2_move_local_downcast_keeps_bytes",
+        needs_wf_helper=False,
+    ),
+    MirSemanticsGuard(
+        guard_id="step_v2_move_local_downcast_only",
+        target_file="trusted/lean/Trusted/MirSemantics/Step.lean",
+        target_module="Trusted/MirSemantics/Step",
+        description="Only a move through a variant leaves the moved field's bytes",
+        anchor="        if projsHaveDowncastV2 place.projection then\n",
+        replacement="        if true then\n",
+        fixture_module="StepRefutations",
+        theorem_name="refute_step_v2_move_local_deinit",
+        needs_wf_helper=False,
+    ),
+    MirSemanticsGuard(
+        guard_id="step_v2_drop_local_downcast",
+        target_file="trusted/lean/Trusted/MirSemantics/Step.lean",
+        target_module="Trusted/MirSemantics/Step",
+        description="Drop of a variant field of a local runs its glue in place",
+        anchor="      if projsHaveDowncastV2 resolved then\n",
+        replacement="      if false then\n",
+        fixture_module="StepRefutations",
+        theorem_name="refute_step_v2_drop_local_downcast",
+        needs_wf_helper=False,
+    ),
+    MirSemanticsGuard(
+        guard_id="step_v2_move_tuple_dispatch",
+        target_file="trusted/lean/Trusted/MirSemantics/Step.lean",
+        target_module="Trusted/MirSemantics/Step",
+        description="A nested move out of a tuple local is projected from its value",
+        anchor="              moveTuplePathV2 locals mem fs ts idx fTy rest\n",
+        replacement="              moveLocalPlaceV2 bodyLocals locals mem place\n",
+        fixture_module="StepRefutations",
+        theorem_name="refute_step_v2_move_tuple_dispatch",
+        needs_wf_helper=False,
+    ),
+    MirSemanticsGuard(
+        guard_id="step_v2_move_tuple_downcast_keeps",
+        target_file="trusted/lean/Trusted/MirSemantics/Step.lean",
+        target_module="Trusted/MirSemantics/Step",
+        description="A nested tuple move through a variant leaves the tuple in place",
+        anchor=(
+            "        | .ok (leafTy, leafVal) =>\n"
+            "          .ok (leafTy, some leafVal, locals, mem)\n"
+        ),
+        replacement=(
+            "        | .ok (leafTy, leafVal) =>\n"
+            "          .ok (leafTy, some leafVal, [], mem)\n"
+        ),
+        fixture_module="StepRefutations",
+        theorem_name="refute_step_v2_move_tuple_downcast_keeps",
+        needs_wf_helper=False,
+    ),
+    MirSemanticsGuard(
+        guard_id="step_v2_move_tuple_requires_downcast",
+        target_file="trusted/lean/Trusted/MirSemantics/Step.lean",
+        target_module="Trusted/MirSemantics/Step",
+        description="A nested tuple move without a variant downcast fails closed",
+        anchor="  else if !projsHaveDowncastV2 rest then\n",
+        replacement="  else if false then\n",
+        fixture_module="StepRefutations",
+        theorem_name="refute_step_v2_move_tuple_requires_downcast",
+        needs_wf_helper=False,
+    ),
+    MirSemanticsGuard(
+        guard_id="step_v2_move_tuple_field_or_downcast",
+        target_file="trusted/lean/Trusted/MirSemantics/Step.lean",
+        target_module="Trusted/MirSemantics/Step",
+        description="A nested tuple move admits only field and variant projections",
+        anchor="  if !projsFieldOrDowncastV2 rest then\n",
+        replacement="  if false then\n",
+        fixture_module="StepRefutations",
+        theorem_name="refute_step_v2_move_tuple_field_or_downcast",
+        needs_wf_helper=False,
+    ),
+    MirSemanticsGuard(
+        guard_id="step_v2_move_tuple_field_type",
+        target_file="trusted/lean/Trusted/MirSemantics/Step.lean",
+        target_module="Trusted/MirSemantics/Step",
+        description="A nested tuple move checks the type of the tuple field",
+        anchor=(
+            "      if !MirTy.beq elemTy fTy then\n"
+            "        .error .unsupported\n"
+            "      else\n"
+            "        match projectValFieldV2 elemTy elemVal rest with\n"
+        ),
+        replacement=(
+            "      if false then\n"
+            "        .error .unsupported\n"
+            "      else\n"
+            "        match projectValFieldV2 elemTy elemVal rest with\n"
+        ),
+        fixture_module="StepRefutations",
+        theorem_name="refute_step_v2_move_tuple_field_type",
+        needs_wf_helper=False,
+    ),
+    MirSemanticsGuard(
+        guard_id="step_v2_move_option_heap_keeps_discriminant",
+        target_file="trusted/lean/Trusted/MirSemantics/Step.lean",
+        target_module="Trusted/MirSemantics/Step",
+        description=(
+            "Moving out of an immediate heap-owning Option local leaves its "
+            "discriminant intact for drop elaboration"
+        ),
+        anchor=(
+            "              if isMove then\n"
+            "                if tyHasHeapHandleV2 baseTy then\n"
+            "                  .ok (fty, some fv, locals, mem)\n"
+        ),
+        replacement=(
+            "              if isMove then\n"
+            "                if false then\n"
+            "                  .ok (fty, some fv, locals, mem)\n"
+        ),
+        fixture_module="StepRefutations",
+        theorem_name="refute_step_v2_move_option_heap_keeps_discriminant",
+        needs_wf_helper=False,
+    ),
+    MirSemanticsGuard(
+        guard_id="step_v2_drop_tuple_path",
+        target_file="trusted/lean/Trusted/MirSemantics/Step.lean",
+        target_module="Trusted/MirSemantics/Step",
+        description="A drop of a field chain of a tuple local moves it out first",
+        anchor=(
+            "  | .field _ _ :: _ =>\n"
+            "    match getElem? bodyLocals place.localId, getElem? locals place.localId with\n"
+        ),
+        replacement=(
+            "  | [.field _ _] =>\n"
+            "    match getElem? bodyLocals place.localId, getElem? locals place.localId with\n"
+        ),
+        fixture_module="StepRefutations",
+        theorem_name="refute_step_v2_drop_tuple_path",
+        needs_wf_helper=False,
+    ),
+    MirSemanticsGuard(
+        guard_id="step_v2_hazard_indirect_variant_path",
+        target_file="trusted/lean/Trusted/MirSemantics/Step.lean",
+        target_module="Trusted/MirSemantics/Step",
+        description="Copy-hazard spans follow a variant field of an in-memory local",
+        anchor=(
+            "          -- (`moveLocalPlaceV2`), reading the enum at the downcast.\n"
+            "          if projsHaveDowncastV2 projs' then\n"
+        ),
+        replacement=(
+            "          -- (`moveLocalPlaceV2`), reading the enum at the downcast.\n"
+            "          if false then\n"
+        ),
+        fixture_module="StepRefutations",
+        theorem_name="refute_step_v2_hazard_indirect_variant_path",
+        needs_wf_helper=False,
+    ),
+    MirSemanticsGuard(
+        guard_id="core_scalar_clone_prim_only",
+        target_file="trusted/lean/Trusted/MirSemantics/CoreContracts.lean",
+        target_module="Trusted/MirSemantics/CoreContracts",
+        description=(
+            "`CoreCallOp.scalarClone` restricts `ty` to primitive Copy scalars"
+        ),
+        anchor=(
+            "    if !isPrim || !MirTy.beq ty pt || !MirTy.beq dstTy ty then\n"
+            "      .error .unsupported"
+        ),
+        replacement=(
+            "    if false || !MirTy.beq ty pt || !MirTy.beq dstTy ty then\n"
+            "      .error .unsupported"
+        ),
+        fixture_module="StepRefutations",
+        theorem_name="refute_core_scalar_clone_prim_only",
+        needs_wf_helper=False,
+    ),
+    MirSemanticsGuard(
+        guard_id="core_scalar_clone_ty_match",
+        target_file="trusted/lean/Trusted/MirSemantics/CoreContracts.lean",
+        target_module="Trusted/MirSemantics/CoreContracts",
+        description=(
+            "`CoreCallOp.scalarClone` checks receiver pointee and destination"
+            " match `ty`"
+        ),
+        anchor=(
+            "    if !isPrim || !MirTy.beq ty pt || !MirTy.beq dstTy ty then\n"
+            "      .error .unsupported"
+        ),
+        replacement=(
+            "    if !isPrim then\n"
+            "      .error .unsupported"
+        ),
+        fixture_module="StepRefutations",
+        theorem_name="refute_core_scalar_clone_ty_match",
+        needs_wf_helper=False,
+    ),
+    MirSemanticsGuard(
+        guard_id="core_scalar_clone_invalid_bytes",
+        target_file="trusted/lean/Trusted/MirSemantics/CoreContracts.lean",
+        target_module="Trusted/MirSemantics/CoreContracts",
+        description=(
+            "`CoreCallOp.scalarClone` faults `.undefined` when"
+            " `loadIndirectV2` returns `none`"
+        ),
+        anchor=(
+            "        match loadIndirectV2 m ty ⟨aid, p.offsetBytes.toNat⟩ with\n"
+            "        | .error k => .error k\n"
+            "        | .ok (some v) => .ok (v, m)\n"
+            "        | .ok none => .error .undefined"
+        ),
+        replacement=(
+            "        match loadIndirectV2 m ty ⟨aid, p.offsetBytes.toNat⟩ with\n"
+            "        | .error k => .error k\n"
+            "        | .ok (some v) => .ok (v, m)\n"
+            "        | .ok none => .ok (.bool false, m)"
+        ),
+        fixture_module="StepRefutations",
+        theorem_name="refute_core_scalar_clone_invalid_bytes",
         needs_wf_helper=False,
     ),
 )
@@ -13459,6 +13996,20 @@ CAPTURE_REC_STRUCT_DEFENSE_IN_DEPTH_EXEMPTIONS: dict[str, str] = {
     ),
 }
 
+# Documentation-only catalog of defense-in-depth capture checks in
+# `trusted/rustc-capture/src/` that no Rust source can reach, so they have no
+# `EXTRACT_GUARDS` entry.
+CAPTURE_DEFENSE_IN_DEPTH_EXEMPTIONS: dict[str, str] = {
+    "capture_nested_mut_ref_copy_site": (
+        "extract.rs check_nested_mut_ref_copies() refusals of a copy of `*g` "
+        "(g: `& &mut T`) other than `_k = copy (*g)` into a fresh non-argument "
+        "local defined once, and of a move of or write to `*g`, are "
+        "defense-in-depth: the Derefer pass emits every such copy in that "
+        "form, and the borrow checker forbids moving or writing through "
+        "`& &mut T` (E0507, E0594), so no Rust source reaches them."
+    ),
+}
+
 EXTRACT_GUARDS: tuple[ExtractGuard, ...] = (
     # ------------------------------------------------------------------
     # UB-preservation & compiler profile guards (capture.rs)
@@ -14611,10 +15162,32 @@ EXTRACT_GUARDS: tuple[ExtractGuard, ...] = (
             "Body::try_new refuses a mutable borrow or write through a payload "
             "enum downcast, which could store bytes at a niche enum's tag"
         ),
-        anchor="                            if require_mut_deref || role == \"ref_mut\" || role == \"assignment\" {",
+        anchor=(
+            "                            if require_mut_deref\n"
+            "                                || role == \"assignment\"\n"
+            "                                || (role == \"ref_mut\" && !direct_ref_mut)\n"
+            "                            {"
+        ),
         replacement="                            if false {",
         negative_source=(
-            "pub fn selected(r: &mut Result<u32, u16>) { if let Ok(x) = r { *x = 1; } }\n"
+            "pub enum N { A(bool, u8), B }\n"
+            "pub fn selected(n: &mut N) { if let N::A(_, x) = n { *x = 1; } }\n"
+        ),
+        expected_baseline_diagnostic="mutable borrow through a downcast",
+    ),
+    ExtractGuard(
+        guard_id="capture_adt_mut_downcast_direct_only",
+        target_file="trusted/rustc-capture/src/ir.rs",
+        mode="capture",
+        description=(
+            "Body::try_new admits a mutable borrow through a payload enum "
+            "downcast only for a Direct enum, whose fields lie outside the tag"
+        ),
+        anchor="                                && matches!(aty.layout.encoding, AdtTagEncoding::Direct);",
+        replacement="                                && true;",
+        negative_source=(
+            "pub enum N { A(bool, u8), B }\n"
+            "pub fn selected(n: &mut N) { if let N::A(_, x) = n { *x = 1; } }\n"
         ),
         expected_baseline_diagnostic="mutable borrow through a downcast",
     ),
@@ -14627,7 +15200,14 @@ EXTRACT_GUARDS: tuple[ExtractGuard, ...] = (
             "operand, refusing an unsized deref"
         ),
         anchor=(
-            "                        check_place(&local_tys, place, \"operand\", false, false)?;\n"
+            "                        check_place(\n"
+            "                            &local_tys,\n"
+            "                            place,\n"
+            "                            \"operand\",\n"
+            "                            false,\n"
+            "                            false,\n"
+            "                            promoted_locals.contains(&place.local),\n"
+            "                        )?;\n"
             "                    }\n"
             "                    Statement::Nop => {}"
         ),
@@ -15270,6 +15850,63 @@ EXTRACT_GUARDS: tuple[ExtractGuard, ...] = (
         ),
         panic_strategy="abort",
         expected_baseline_diagnostic="`W::clone` is #[track_caller]",
+    ),
+    ExtractGuard(
+        guard_id="capture_nested_mut_ref_copy_read_only",
+        target_file="trusted/rustc-capture/src/extract.rs",
+        mode="capture",
+        description=(
+            "a `&mut T` copied out of a `& &mut T` may only be reborrowed "
+            "shared or read, so no write can go through it"
+        ),
+        anchor=(
+            "                _ => false,\n"
+            "            };\n"
+            "            if !allowed && self.error.is_none() {"
+        ),
+        replacement=(
+            "                _ => true,\n"
+            "            };\n"
+            "            if !allowed && self.error.is_none() {"
+        ),
+        negative_source="pub fn selected(m: &mut u8) -> u8 { let x = &m; let _ = **x; 0 }\n",
+        expected_baseline_diagnostic="copied out of a `& &mut T` may only be reborrowed",
+    ),
+    ExtractGuard(
+        guard_id="capture_nested_mut_ref_fence_enforced",
+        target_file="trusted/rustc-capture/src/extract.rs",
+        mode="capture",
+        description=(
+            "check_nested_mut_ref_copies refuses every use of a `&mut T` copied "
+            "out of a `& &mut T` outside its allowlist; disabling the refusal "
+            "would also let a write through the copy pass, which the borrow "
+            "checker keeps out of Rust source, so a refused read kills it"
+        ),
+        anchor="            if !allowed && self.error.is_none() {",
+        replacement="            if false && self.error.is_none() {",
+        negative_source=(
+            "#[derive(Clone, Copy)]\n"
+            "pub struct S { pub a: u64, pub b: u64 }\n"
+            "pub fn selected(m: &mut S) -> u64 { let x = &m; let v: S = **x; v.a }\n"
+        ),
+        expected_baseline_diagnostic="copied out of a `& &mut T` may only be reborrowed",
+    ),
+    ExtractGuard(
+        guard_id="capture_nested_mut_ref_scalar_copy",
+        target_file="trusted/rustc-capture/src/extract.rs",
+        mode="capture",
+        description=(
+            "a `&mut T` copied out of a `& &mut T` is read whole only when T "
+            "is a bool, char, or integer"
+        ),
+        anchor="                            || self.scalar_copies.contains(&place.local))",
+        replacement="                            || true)",
+        negative_source=(
+            "#[derive(Clone, Copy)]\n"
+            "pub struct S { pub a: u64, pub b: u64 }\n"
+            "pub fn selected(m: &mut S) -> u64 { let x = &m; let v: S = **x; v.a }\n"
+        ),
+        expected_baseline_diagnostic="copied out of a `& &mut T` may only be reborrowed",
     ),
 )
 

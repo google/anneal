@@ -1852,7 +1852,7 @@ private theorem pb_refValid_digest_of {m : MemoryState} {p : PtrVal} {aid : Allo
     pb_decodeValV2_u8x4_init b0 b1 b2 b3 p0 p1 p2 p3]
   rfl
 
-/-- The inner-reference check of an `&&Digest` (`sharedPtrValidInMemV2`). -/
+/-- The inner-reference check of an `&&Digest` (`ptrValidInMemV2`). -/
 private theorem pb_sharedPtrValid_digest_of {m : MemoryState} {p : PtrVal}
     {aid : AllocId} {a : Allocation} {b0 b1 b2 b3 : UInt8}
     {p0 p1 p2 p3 : Option AllocId}
@@ -1866,8 +1866,8 @@ private theorem pb_sharedPtrValid_digest_of {m : MemoryState} {p : PtrVal}
       some (.init b2 p2))
     (hg3 : Trusted.MirSemantics.getElem? a.bytes (p.offsetBytes.toNat + 3) =
       some (.init b3 p3)) :
-    sharedPtrValidInMemV2 m pb_digestTy p = .ok () := by
-  unfold sharedPtrValidInMemV2
+    ptrValidInMemV2 m false pb_digestTy p = .ok () := by
+  unfold ptrValidInMemV2
   rw [ite_bool_false (b := !isSupportedV2PointeeTy pb_digestTy &&
       !isOwnedDataTyV2 pb_digestTy) (by decide)]
   rw [pb_layoutOfTyV2_digest]
@@ -1875,6 +1875,7 @@ private theorem pb_sharedPtrValid_digest_of {m : MemoryState} {p : PtrVal}
   rw [hId]; dsimp only
   rw [hFind]; dsimp only
   rw [ite_bool_false]; rotate_left; (rw [hLive, hInB, pb_isAligned_zero]; rfl)
+  rw [ite_bool_false]; rotate_left; rfl
   rw [pb_drop_take_four_of_getElem hg0 hg1 hg2 hg3, pb_decodeValV2_digest,
     pb_decodeValV2_u8x4_init b0 b1 b2 b3 p0 p1 p2 p3]
   rfl
@@ -1888,7 +1889,7 @@ private theorem outerRefValid_of {m : MemoryState} {p : PtrVal} {aid : AllocId}
       !isAligned a p.offsetBytes.toNat 3) = false)
     (hSlice : (a.bytes.drop p.offsetBytes.toNat).take 8 = ptrBytes pIn)
     (hW : pIn.width = .isize)
-    (hIn : sharedPtrValidInMemV2 m pb_digestTy pIn = .ok ()) :
+    (hIn : ptrValidInMemV2 m false pb_digestTy pIn = .ok ()) :
     refValidInMem m .shared pb_refDigestTy (.ptr p) = .ok () := by
   unfold refValidInMem
   dsimp only

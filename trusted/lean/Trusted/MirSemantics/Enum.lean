@@ -822,12 +822,13 @@ mutual
   fixed-size arrays `[T; N]` of data types, tuples, supported `Option`,
   `Range`/`RangeTo`/`RangeFrom` over `usize`, shared `&str`, flat non-nested
   pointers or references to ref-free sized, fixed-array, or slice pointees, and
-  bounded two-level shared `&&T` intra-body references whose inner `&T` is
-  itself an admitted local, as `<&T as PartialEq>` temporaries and match-guard
-  bindings create). All other nested references/pointers (`&&&T`, `&mut &T`,
-  `&&mut T`, `&&[T]`, `*mut &T`, `&[&T]`, `[&T; N]`, `Option<&&T>`) are
-  rejected fail-closed, and `BodyStaticAdmittedV2` rejects `&&T` in function
-  signatures so entry/return reference checks stay complete at depth 1.
+  bounded two-level shared `&&T` and `& &mut T` intra-body references whose
+  inner `&T` or `&mut T` is itself an admitted local, as `<&T as PartialEq>`
+  temporaries and match-guard bindings create). All other nested
+  references/pointers (`&&&T`, `&mut &T`, `&mut &mut T`, `&&[T]`, `*mut &T`,
+  `&[&T]`, `[&T; N]`, `Option<&&T>`) are rejected fail-closed, and
+  `BodyStaticAdmittedV2` rejects `&&T` and `& &mut T` in function signatures
+  so entry/return reference checks stay complete at depth 1.
   References to `Vec` and `Box` handles, and to owned data
   (`isOwnedDataTyV2`) containing them, are admitted but raw pointers to them
   are not: Rust leaves the layout of `Vec` unspecified, so the model's byte
@@ -864,8 +865,10 @@ mutual
     | .ref _ (.box (.slice elem)) => isOwnedDataTyV2 elem
     | .ref _ (.box pt) => isOwnedDataTyV2 pt
     -- The outer shared reference points at a slot holding the inner one,
-    -- which must be an admitted 1-level shared reference.
-    | .ref .shared (.ref .shared pt) => isNestedRefInnerPointeeV2 pt
+    -- which must be an admitted 1-level reference. A `& &mut T` is the view
+    -- a match guard on `&mut self` has of a `&mut T` binding; capture admits
+    -- only reads through it and through the `&mut T` copied out of it.
+    | .ref .shared (.ref _ pt) => isNestedRefInnerPointeeV2 pt
     | .ref _ pt => isSupportedV2PointeeTy pt || isOwnedDataTyV2 pt
     | .rawPtr _ pt => isSupportedV2PointeeTy pt
     | .rangeTo (.int .isize false) | .rangeFrom (.int .isize false) => true

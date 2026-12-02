@@ -4934,16 +4934,97 @@ theorem refute_bytes_v2_ref_valid_nested_shared_only :
      | _ => False) :=
   trivial
 
-/-- Guard `step_v2_deref_copy_mut_ref_unsupported`: copying a `&mut T` out
-from behind a shared reference would duplicate a unique reference, so the
-read is `.unsupported`. -/
-theorem refute_step_v2_deref_copy_mut_ref_unsupported :
+/-- Allocation 1 holds a live `bool` in mutable memory and allocation 4 one in
+shared memory; allocation 2 holds a reference to allocation 1 and allocation 3
+one to allocation 4. -/
+private noncomputable def nestedMutBoolMem : MemoryState := {
+  allocations := [
+    { allocId := 1, alignLog2 := 0, mutability := .mut,
+      bytes := [.init 1 none], live := true },
+    { allocId := 2, alignLog2 := 3, mutability := .mut,
+      bytes := List.replicate 8 (.init 0 (some 1)), live := true },
+    { allocId := 3, alignLog2 := 3, mutability := .mut,
+      bytes := List.replicate 8 (.init 0 (some 4)), live := true },
+    { allocId := 4, alignLog2 := 0, mutability := .shared,
+      bytes := [.init 1 none], live := true }]
+  nextAllocId := 5
+}
+
+/-- Guard `bytes_v2_ref_valid_nested_inner_mut_alloc`: a `& &mut bool` whose
+inner reference points into shared memory is invalid, while one pointing into
+mutable memory is valid, and a `& &mut ()` (ZST pointee) pointing into live
+shared memory is valid (matching `refValidInMem` for `&mut ()`). -/
+theorem refute_bytes_v2_ref_valid_nested_inner_mut_alloc :
+    refValidInMem nestedMutBoolMem .shared (.ref .mut .bool)
+        (.ptr ⟨some 3, 0, .isize⟩) = .error .undefined ∧
+    refValidInMem nestedMutBoolMem .shared (.ref .mut .bool)
+        (.ptr ⟨some 2, 0, .isize⟩) = .ok () ∧
+    refValidInMem nestedMutBoolMem .shared (.ref .mut .unit)
+        (.ptr ⟨some 3, 0, .isize⟩) = .ok () :=
+  ⟨rfl, rfl, rfl⟩
+
+/-- Guard `bytes_v2_ref_valid_nested_inner_mut_checked`: the mutable-memory
+check applies to an inner `&mut bool` but not to an inner `&bool`, which may
+point into shared memory. -/
+theorem refute_bytes_v2_ref_valid_nested_inner_mut_checked :
+    refValidInMem nestedMutBoolMem .shared (.ref .mut .bool)
+        (.ptr ⟨some 3, 0, .isize⟩) = .error .undefined ∧
+    refValidInMem nestedMutBoolMem .shared (.ref .shared .bool)
+        (.ptr ⟨some 3, 0, .isize⟩) = .ok () :=
+  ⟨rfl, rfl⟩
+
+/-- Allocation 1 is the shared-memory heap buffer of the `Box<bool>` handle in
+allocation 5, and allocation 6 holds a reference to that handle. -/
+private noncomputable def nestedBoxMem : MemoryState := {
+  allocations := [
+    { allocId := 1, alignLog2 := 0, mutability := .shared,
+      bytes := [.init 1 none], live := true },
+    { allocId := 5, alignLog2 := 3, mutability := .mut,
+      bytes := List.replicate 8 (.init 0 (some 1)), live := true },
+    { allocId := 6, alignLog2 := 3, mutability := .mut,
+      bytes := List.replicate 8 (.init 0 (some 5)), live := true }]
+  nextAllocId := 7
+}
+
+/-- Guard `bytes_v2_ref_valid_nested_inner_mut_heap`: the inner `&mut Box<bool>`
+of a `& &mut Box<bool>` must own a mutable heap buffer, as `&mut Box<bool>`
+must, so one whose buffer is in shared memory is invalid, while the inner
+`&Box<bool>` of a `&&Box<bool>` may own a shared one. -/
+theorem refute_bytes_v2_ref_valid_nested_inner_mut_heap :
+    refValidInMem nestedBoxMem .shared (.ref .mut (.box .bool))
+        (.ptr ⟨some 6, 0, .isize⟩) = .error .undefined ∧
+    refValidInMem nestedBoxMem .shared (.ref .shared (.box .bool))
+        (.ptr ⟨some 6, 0, .isize⟩) = .ok () ∧
+    refValidInMem nestedBoxMem .mut (.box .bool) (.ptr ⟨some 5, 0, .isize⟩) =
+      .error .undefined :=
+  ⟨rfl, rfl, rfl⟩
+
+/-- Reading `*x` of a `& &mut bool` local re-validates the inner `&mut bool`:
+it faults when that reference points into shared memory or dangles. -/
+theorem refute_step_v2_deref_copy_mut_ref_invalid :
+    (match readPlaceV2 [.unit, .ref .shared (.ref .mut .bool)]
+        [.immediate none, .immediate (some (.ptr ⟨some 3, 0, .isize⟩))]
+        nestedMutBoolMem false ⟨1, [.deref]⟩ with
+     | .error .undefined => True
+     | _ => False) ∧
+    (match readPlaceV2 [.unit, .ref .shared (.ref .mut .bool)]
+        [.immediate none, .immediate (some (.ptr ⟨some 3, 0, .isize⟩))]
+        nestedBoolMem false ⟨1, [.deref]⟩ with
+     | .error .undefined => True
+     | _ => False) :=
+  ⟨trivial, trivial⟩
+
+/-- Anti-overreach canary: reading `*x` of a `& &mut bool` local copies out
+the valid inner `&mut bool`, as a match guard on `&mut self` does. -/
+theorem positive_step_v2_deref_copy_mut_ref :
     (match readPlaceV2 [.unit, .ref .shared (.ref .mut .bool)]
         [.immediate none, .immediate (some (.ptr ⟨some 2, 0, .isize⟩))]
-        nestedBoolMem false ⟨1, [.deref]⟩ with
-     | .error .unsupported => True
-     | _ => False) :=
-  trivial
+        nestedMutBoolMem false ⟨1, [.deref]⟩ with
+     | .ok (ty, some (.ptr p), _, _) =>
+       MirTy.beq ty (.ref .mut .bool) &&
+         (match p.allocId with | some 1 => true | _ => false)
+     | _ => false) = true :=
+  rfl
 
 /-- Anti-overreach canary: reading `*x` of a `&&bool` local copies out the
 valid inner `&bool`. -/
@@ -5918,16 +5999,19 @@ noncomputable def seMutLocals : List LocalSlot :=
 noncomputable def seMutPlace : Place :=
   ⟨2, [.deref, .downcast 1, .field 0 (.int .i16 false)]⟩
 
-/-- Guards `step_v2_adt_mut_downcast_ref`, `step_v2_adt_mut_downcast_raw`, and
-`step_v2_adt_mut_downcast_kind`: `&mut` and `&raw mut` of a payload enum
-variant's field are refused, through a pointer and on a local, while `&` of
-the same field is the address of the field. -/
+/-- Guards `step_v2_adt_mut_downcast_raw` and `step_v2_adt_mut_downcast_kind`:
+`&raw mut` of a payload enum variant's field is refused, while `&mut` of a
+field of the variant a `.direct` enum holds, outside its tag, and `&` of the
+same field are the address of the field, and `&mut` of a field of a variant
+it does not hold is `.undefined`. -/
 theorem refute_step_v2_adt_mut_downcast :
     evalRefRvalueV2 (seMutTys false) seMutLocals seMem
-        (.ref .mut (.int .i16 false)) .mut seMutPlace = .error .unsupported ∧
+        (.ref .mut (.int .i16 false)) .mut seMutPlace =
+      .ok (.ptr ⟨some 1, 2, .isize⟩, seMutLocals, seMem) ∧
     evalRefRvalueV2 (seMutTys false) seMutLocals seMem
-        (.ref .mut (.int .i16 false)) .mut
-        ⟨1, [.downcast 1, .field 0 (.int .i16 false)]⟩ = .error .unsupported ∧
+        (.ref .mut (.int .i32 false)) .mut
+        ⟨2, [.deref, .downcast 0, .field 0 (.int .i32 false)]⟩ =
+      .error .undefined ∧
     evalAddressOfRvalueV2 (seMutTys true) seMutLocals seMem
         (.rawPtr .mut (.int .i16 false)) .mut seMutPlace = .error .unsupported ∧
     evalRefRvalueV2 (seMutTys false) seMutLocals seMem
@@ -5948,6 +6032,67 @@ noncomputable def seOptMem : MemoryState := {
     dcAlloc 2 2 seOptTy (.adtVal 0 (.tuple []))]
   nextAllocId := 3
 }
+
+/-- The local types `[isize, Option<E>, &mut Option<E>]`. -/
+noncomputable def seOptMutTys : List MirTy :=
+  [.int .isize true, seOptTy, .ref .mut seOptTy]
+
+/-- Locals whose `_2 : &mut Option<E>` points at allocation 1. -/
+noncomputable def seOptMutLocals : List LocalSlot :=
+  [.immediate none, .immediate none,
+   .immediate (some (.ptr ⟨some 1, 0, .isize⟩))]
+
+/-- Guard `step_v2_adt_mut_downcast_ref`: `&mut` of the payload of a niche
+enum, which overlaps the niche, is refused even when the enum holds that
+variant. -/
+theorem refute_step_v2_adt_mut_downcast_ref :
+    evalRefRvalueV2 seOptMutTys seOptMutLocals seOptMem (.ref .mut seETy) .mut
+        ⟨2, [.deref, .downcast 1, .field 0 seETy]⟩ = .error .unsupported :=
+  rfl
+
+/-- `enum N { A(u16), B(u32) }` with a `u16` niche at 0 in `A`'s field, so `B`
+is tagged and its field, at 4, lies outside the tag. -/
+noncomputable def seNicheTy : MirTy :=
+  .adtEnum ⟨3, 8, 2, .isize, true, [0, 1], 0, .i16, false, 0, 3,
+    .niche 0 1 1 3⟩
+    [.struct_ ⟨31, 8, 2, [0]⟩ [.int .i16 false],
+     .struct_ ⟨32, 8, 2, [4]⟩ [.int .i32 false]]
+
+/-- A `.direct` enum whose one variant's `u32` field overlaps its `u16` tag,
+which `adtVariantWfV2` rejects. -/
+noncomputable def seBadTy : MirTy :=
+  .adtEnum ⟨4, 8, 2, .isize, true, [0], 0, .i16, false, 0, 0, .direct⟩
+    [.struct_ ⟨41, 8, 2, [0]⟩ [.int .i32 false]]
+
+/-- A `.direct` enum whose one variant holds an `N` at 8, outside its tag. -/
+noncomputable def seOuterTy : MirTy :=
+  .adtEnum ⟨5, 16, 2, .isize, true, [0], 0, .i16, false, 0, 0, .direct⟩
+    [.struct_ ⟨51, 16, 2, [8]⟩ [seNicheTy]]
+
+/-- Guards `step_v2_ref_mut_downcast_direct_only`,
+`step_v2_ref_mut_downcast_off_tag`, `step_v2_ref_mut_downcast_field_ty`,
+`step_v2_ref_mut_downcast_kind`, and `step_v2_ref_mut_downcast_nested`: a
+mutable reference through a downcast may change the variant unless every
+downcast is of a `.direct` enum and is followed by a field of the recorded
+type outside the tag. So a niche enum's tagged field, a field overlapping a
+tag, a field at the wrong type, a bare downcast, and a niche enum inside a
+`.direct` enum's field are all flagged, while `E`'s `B.0` is not. -/
+theorem refute_step_v2_ref_mut_downcast :
+    projsDowncastMutUnsafeV2 (.ref .mut seNicheTy)
+        [.deref, .downcast 1, .field 0 (.int .i32 false)] = true ∧
+    projsDowncastMutUnsafeV2 (.ref .mut seBadTy)
+        [.deref, .downcast 0, .field 0 (.int .i32 false)] = true ∧
+    projsDowncastMutUnsafeV2 (.ref .mut seETy)
+        [.deref, .downcast 1, .field 0 (.int .i32 false)] = true ∧
+    projsDowncastMutUnsafeV2 (.ref .mut seETy) [.deref, .downcast 1] = true ∧
+    projsDowncastMutUnsafeV2 (.ref .mut seOuterTy)
+        [.deref, .downcast 0, .field 0 seNicheTy, .downcast 1,
+          .field 0 (.int .i32 false)] = true ∧
+    projsDowncastMutUnsafeV2 (.ref .mut seETy)
+        [.deref, .downcast 1, .field 0 (.int .i16 false)] = false ∧
+    projsDowncastMutUnsafeV2 (.ref .mut seOuterTy)
+        [.deref, .downcast 0, .field 0 seNicheTy] = false :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 /-- Guard `core_adt_option_shape`: `Option::is_none` on an `Option` that is a
 payload enum reads its variant, and the payload enum must have the shape of
@@ -6140,10 +6285,10 @@ theorem refute_step_v2_adt_move_downcast_guards :
       .error .unsupported :=
   ⟨rfl, rfl, rfl⟩
 
-/-- Guards `step_v2_rodata_bytes_adt_enum_no_heap` and
-`step_v2_zero_sized_adt_enum`: `evalOperandToSlotV2` decodes non-heap
-`.adtEnum` `.rodataBytes` and `.zeroSized` constants, while rejecting a
-heap-owning `.adtEnum` `.rodataBytes` constant as `.unsupported`. -/
+/-- Guard `step_v2_zero_sized_adt_enum`: `evalOperandToSlotV2` decodes
+non-heap `.adtEnum` `.rodataBytes` and `.zeroSized` constants, while rejecting
+an active heap-owning variant of a `.adtEnum` `.rodataBytes` constant as
+`.unsupported`. -/
 theorem refute_step_v2_adt_enum_consts :
     (evalOperandToSlotV2 [.unit] [.immediate none] MemoryState.empty
         (.constant ⟨dmPlainEnumTy,
@@ -6151,7 +6296,7 @@ theorem refute_step_v2_adt_enum_consts :
       .ok (some (.adtVal 0 (.tuple [srU8 7]))) ∧
     evalOperandToSlotV2 [.unit] [.immediate none] MemoryState.empty
         (.constant ⟨dmHeapEnumTy,
-          .rodataBytes (List.replicate 16 (.init 0))⟩) =
+          .rodataBytes ([.init 1] ++ List.replicate 15 (.init 0))⟩) =
       .error .unsupported ∧
     (evalOperandToSlotV2 [.unit] [.immediate none] MemoryState.empty
         (.constant ⟨zstAdtEnumTy, .zeroSized⟩)).map (·.2.1) =
@@ -6572,6 +6717,31 @@ noncomputable def progDropProjV2 : Program := {
           .unreachable },
       { statements := [], terminator := .return_ }]
     identity := "guard_mutation::drop_deref_constant_index"
+  }, {
+    argumentCount := 2
+    locals := [.unit, .ref .mut (.array (.vec dropU8) 2), .int .isize false]
+    basicBlocks := [
+      { statements := []
+        terminator := .drop ⟨1, [.deref, .index 2]⟩ 1 .unreachable },
+      { statements := [], terminator := .return_ }]
+    identity := "guard_mutation::drop_deref_index"
+  }, {
+    argumentCount := 1
+    locals := [.unit, .ref .mut (.option (.vec dropU8))]
+    basicBlocks := [
+      { statements := []
+        terminator := .drop ⟨1, [.deref, .downcast 1, .field 0 (.vec dropU8)]⟩
+          1 .unreachable },
+      { statements := [], terminator := .return_ }]
+    identity := "guard_mutation::drop_deref_downcast"
+  }, {
+    argumentCount := 2
+    locals := [.unit, .ref .mut (.slice (.vec dropU8)), .int .isize false]
+    basicBlocks := [
+      { statements := []
+        terminator := .drop ⟨1, [.deref, .index 2]⟩ 1 .unreachable },
+      { statements := [], terminator := .return_ }]
+    identity := "guard_mutation::drop_deref_slice_index"
   }]
 }
 
@@ -6678,12 +6848,48 @@ theorem refute_step_v2_drop_tuple_field_no_glue :
       [.scalar ⟨.i8, false, 0⟩, dropVec1]))) dropMem) 0 = .error .unsupported :=
   rfl
 
-/-- Guard `step_v2_drop_deref_fields_only`: `drop((*_1)[0])` with
-`_1 : &mut [Vec<u8>; 1]` faults with `.unsupported`, although the array has a
-layout and its element is a `Vec` with drop glue: only field projections may
-follow the dereference. -/
-theorem refute_step_v2_drop_deref_fields_only :
-    pdLive 1 (pdState 5 pdPtr (pdMem 24 false)) 0 = .error .unsupported := rfl
+/-- `dropMem` plus allocation `5` holding `[dropVec1, dropVec2]` (buffers in
+allocations `1` and `2`). -/
+noncomputable def pdArrMem : MemoryState :=
+  { nextAllocId := 6,
+    allocations := dropMem.allocations ++
+      [{ allocId := 5, alignLog2 := 3, mutability := .mut,
+         bytes :=
+           match encodeValV2 profileV2TargetEndian (.array (.vec dropU8) 2)
+               (.array [dropVec1, dropVec2]) with
+           | .ok bs => bs
+           | .error _ => [] }] }
+
+/-- Body 6 with `_1 = &mut *alloc5` and `_2` in `idx`. -/
+noncomputable def pdIdxState (idx : LocalSlot) : State :=
+  dropStateAt 6 0 pdPtr [idx] pdArrMem
+
+/-- A `usize` local holding `n`. -/
+noncomputable def pdUsize (n : Nat) : LocalSlot :=
+  .immediate (some (.scalar ⟨.isize, false, BitVec.ofNat 128 n⟩))
+
+/-- Guard `step_v2_drop_deref_index_resolves`: `drop((*_1)[_2])` with
+`_2 = 1` reads the index local and drops element 1, freeing allocation `2`
+and leaving element 0's allocation `1` live. -/
+theorem refute_step_v2_drop_deref_index_resolves :
+    pdLive 2 (pdIdxState (pdUsize 1)) 0 = .ok (some false) ∧
+    pdLive 1 (pdIdxState (pdUsize 1)) 0 = .ok (some true) :=
+  ⟨rfl, rfl⟩
+
+/-- Canary: an out-of-bounds index (`_2 = 2` into `[_; 2]`) and a dead index
+local fault with `.undefined`; `drop((*_1)[0])` through a constant index
+drops element 0; `drop(((*_1) as Some).0)` is refused, since a downcast may
+not follow the dereference; and an element of a `&mut [Vec<u8>]` slice is
+refused. -/
+theorem canary_step_v2_drop_deref_index_refusals :
+    pdLive 2 (pdIdxState (pdUsize 2)) 0 = .error .undefined ∧
+    pdLive 2 (pdIdxState .dead) 0 = .error .undefined ∧
+    pdLive 1 (pdState 5 pdPtr (pdMem 24 false)) 0 = .ok (some false) ∧
+    pdLive 1 (pdState 7 pdPtr (pdMem 24 true)) 0 = .error .unsupported ∧
+    pdLive 1 (dropStateAt 8 0
+      (.immediate (some (.slicePtr ⟨some 5, 0, .isize⟩ 2)))
+      [pdUsize 0] pdArrMem) 0 = .error .unsupported :=
+  ⟨rfl, rfl, rfl, rfl, rfl⟩
 
 /-- Canary: `drop((*_1).1)` of a `u32` field faults with `.unsupported`, and
 `drop((*_1).0)` through a dead reference local faults with `.undefined`. -/
@@ -7046,5 +7252,703 @@ theorem refute_step_v2_call_via_indirect_dst :
      | .fault .unsupported => True
      | _ => False) :=
   trivial
+
+
+/-- `struct T { a: [Vec<u8>; 2], n: u32 }` with `a` at offset 0 and `n` at
+48. -/
+noncomputable def plArrStructTy : MirTy :=
+  .struct_ ⟨91, 56, 3, [0, 48]⟩ [.array (.vec dropU8) 2, .int .i32 false]
+
+/-- Profile v2 program dropping `_1.0` of a local `S` (body 0), `_1.0[_2]` of
+a local `T` (body 1), and `(_1 as Some).0` of a local `Option<Vec<u8>>`
+(body 2). -/
+noncomputable def progDropLocalV2 : Program := {
+  scope := .unit
+  pointerWidthBits := 64
+  mirProfileVersion := 2
+  bodies := [{
+    argumentCount := 1
+    locals := [.unit, pdStructTy]
+    basicBlocks := [
+      { statements := []
+        terminator := .drop ⟨1, [.field 0 (.vec dropU8)]⟩ 1 .unreachable },
+      { statements := []
+        terminator := .drop ⟨1, [.field 0 (.vec dropU8)]⟩ 2 .unreachable },
+      { statements := [], terminator := .return_ }]
+    identity := "guard_mutation::drop_local_field_twice"
+  }, {
+    argumentCount := 2
+    locals := [.unit, plArrStructTy, .int .isize false]
+    basicBlocks := [
+      { statements := []
+        terminator := .drop
+          ⟨1, [.field 0 (.array (.vec dropU8) 2), .index 2]⟩ 1 .unreachable },
+      { statements := [], terminator := .return_ }]
+    identity := "guard_mutation::drop_local_field_index"
+  }, {
+    argumentCount := 1
+    locals := [.unit, .option (.vec dropU8)]
+    basicBlocks := [
+      { statements := []
+        terminator := .drop ⟨1, [.downcast 1, .field 0 (.vec dropU8)]⟩ 1
+          .unreachable },
+      { statements := [], terminator := .return_ }]
+    identity := "guard_mutation::drop_local_downcast"
+  }]
+}
+
+/-- `S` with `v = dropVec1` and `n = 9`. -/
+noncomputable def plSVal : Val :=
+  .tuple [dropVec1, .scalar ⟨.i32, false, BitVec.ofNat 128 9⟩]
+
+/-- `T` with `a = [dropVec1, dropVec2]` and `n = 9`. -/
+noncomputable def plTVal : Val :=
+  .tuple [.array [dropVec1, dropVec2], .scalar ⟨.i32, false, BitVec.ofNat 128 9⟩]
+
+/-- The final state, or fault kind, after `n + 1` steps of
+`progDropLocalV2`. -/
+noncomputable def plRun (s : State) (n : Nat) :
+    StepResult State TerminalOut :=
+  let rec go (s : State) : Nat → StepResult State TerminalOut
+    | 0 => evalStepV2 progDropLocalV2 s
+    | k + 1 =>
+      match evalStepV2 progDropLocalV2 s with
+      | .step s' => go s' k
+      | r => r
+  go s n
+
+/-- Fault kind, or liveness of allocation `a`, after `n + 1` steps. -/
+noncomputable def plLive (a : AllocId) (s : State) (n : Nat) :
+    Except FaultKind (Option Bool) :=
+  match plRun s n with
+  | .step s' => .ok ((findAllocation a s'.mem.allocations).map (·.live))
+  | .done _ => .ok none
+  | .fault k => .error k
+
+/-- The slot of `_1` after one step. -/
+noncomputable def plSlot1 (s : State) : Option LocalSlot :=
+  match plRun s 0 with
+  | .step s' =>
+    match s'.frames with
+    | f :: _ => Trusted.MirSemantics.getElem? f.locals 1
+    | [] => none
+  | _ => none
+
+/-- Guard `step_v2_drop_local_field`: `drop(_1.0)` of a local `S` held
+directly in its slot runs the `Vec` field's drop glue, freeing allocation
+`1`; and so it does for `S` already in memory (allocation `5`). -/
+theorem refute_step_v2_drop_local_field :
+    plLive 1 (dropState 0 (.immediate (some plSVal)) dropMem) 0 =
+      .ok (some false) ∧
+    plLive 1 (dropState 0 (.indirect ⟨5, 0⟩) (pdMem 32 false)) 0 =
+      .ok (some false) :=
+  ⟨rfl, rfl⟩
+
+/-- Guard `step_v2_drop_local_keeps_promotion`: the drop moves `_1` to its
+stack allocation (`5`, the next id), where it stays, so the dropped field is
+uninitialized there: a second `drop(_1.0)` faults with `.unsupported` rather
+than freeing allocation `1` again. -/
+theorem refute_step_v2_drop_local_keeps_promotion :
+    plSlot1 (dropState 0 (.immediate (some plSVal)) dropMem) =
+      some (.indirect ⟨5, 0⟩) ∧
+    plLive 1 (dropState 0 (.immediate (some plSVal)) dropMem) 1 =
+      .error .unsupported :=
+  ⟨rfl, rfl⟩
+
+/-- Guards `step_v2_drop_local_place` and `step_v2_drop_local_index_resolves`:
+`drop(_1.0[_2])` of a local `T` with `_2 = 1` reads the index local and drops
+element 1, freeing allocation `2` and leaving element 0's allocation `1`
+live, and `drop((_1 as Some).0)` of a local `Option<Vec<u8>>`, a place that
+does not start with a field, runs the payload's drop glue in place, freeing
+allocation `1`. -/
+theorem refute_step_v2_drop_local_place :
+    plLive 2 (dropStateAt 1 0 (.immediate (some plTVal)) [pdUsize 1] dropMem)
+      0 = .ok (some false) ∧
+    plLive 1 (dropStateAt 1 0 (.immediate (some plTVal)) [pdUsize 1] dropMem)
+      0 = .ok (some true) ∧
+    plLive 1 (dropState 2 (.immediate (some (.optionVal (some dropVec1))))
+      dropMem) 0 = .ok (some false) :=
+  ⟨rfl, rfl, rfl⟩
+
+/-- Canary: an out-of-bounds index (`_2 = 2`), a dead index local, and a dead
+local fault with `.undefined`, and `drop((_1 as Some).0)` of a local
+`Option<Vec<u8>>` runs the payload's drop glue in place, freeing allocation
+`1`. -/
+theorem canary_step_v2_drop_local_refusals :
+    plLive 2 (dropStateAt 1 0 (.immediate (some plTVal)) [pdUsize 2] dropMem)
+      0 = .error .undefined ∧
+    plLive 2 (dropStateAt 1 0 (.immediate (some plTVal)) [.dead] dropMem)
+      0 = .error .undefined ∧
+    plLive 1 (dropState 0 .dead dropMem) 0 = .error .undefined ∧
+    plLive 1 (dropState 2 (.immediate (some (.optionVal (some dropVec1))))
+      dropMem) 0 = .ok (some false) :=
+  ⟨rfl, rfl, rfl, rfl⟩
+
+/-- `struct U { b: u8, s: S }` with `s` at offset 0 and `b` at 32. -/
+noncomputable def pmOuterTy : MirTy :=
+  .struct_ ⟨92, 40, 3, [32, 0]⟩ [.int .i8 false, pdStructTy]
+
+/-- `struct Tree { val: i64, kids: Vec<Tree> }` with `kids` at offset 0 and
+`val` at 24. -/
+noncomputable def pmTreeTy : MirTy :=
+  .recAdt 97 (.struct_ ⟨97, 32, 3, [24, 0]⟩ [.int .i64 false, .vec (.recSelf 97)])
+
+/-- Profile v2 program moving `_1.0` out of a local `S` into `_2` twice
+(body 0), `(_1.1).0` out of a local `U` into `_2` (body 1), and `_1.1` out
+of a local `Tree` into `_2` (body 2). -/
+noncomputable def progMoveLocalV2 : Program := {
+  scope := .unit
+  pointerWidthBits := 64
+  mirProfileVersion := 2
+  bodies := [{
+    argumentCount := 1
+    locals := [.unit, pdStructTy, .vec dropU8]
+    basicBlocks := [
+      { statements := [
+          .assign ⟨2, []⟩ (.use (.move ⟨1, [.field 0 (.vec dropU8)]⟩)),
+          .assign ⟨2, []⟩ (.use (.move ⟨1, [.field 0 (.vec dropU8)]⟩))]
+        terminator := .return_ }]
+    identity := "guard_mutation::move_local_field_twice"
+  }, {
+    argumentCount := 1
+    locals := [.unit, pmOuterTy, .vec dropU8]
+    basicBlocks := [
+      { statements := [
+          .assign ⟨2, []⟩ (.use (.move
+            ⟨1, [.field 1 pdStructTy, .field 0 (.vec dropU8)]⟩))]
+        terminator := .return_ }]
+    identity := "guard_mutation::move_local_nested_field"
+  }, {
+    argumentCount := 1
+    locals := [.unit, pmTreeTy, .vec pmTreeTy]
+    basicBlocks := [
+      { statements := [
+          .assign ⟨2, []⟩ (.use (.move ⟨1, [.field 1 (.vec pmTreeTy)]⟩))]
+        terminator := .return_ }]
+    identity := "guard_mutation::move_rec_struct_field"
+  }]
+}
+
+/-- The state, or fault kind, after `n + 1` steps of `progMoveLocalV2`. -/
+noncomputable def pmRun (s : State) (n : Nat) :
+    StepResult State TerminalOut :=
+  let rec go (s : State) : Nat → StepResult State TerminalOut
+    | 0 => evalStepV2 progMoveLocalV2 s
+    | k + 1 =>
+      match evalStepV2 progMoveLocalV2 s with
+      | .step s' => go s' k
+      | r => r
+  go s n
+
+/-- Fault kind, or the slots of `_1` and `_2`, after `n + 1` steps. -/
+noncomputable def pmSlots (s : State) (n : Nat) :
+    Except FaultKind (Option LocalSlot × Option LocalSlot) :=
+  match pmRun s n with
+  | .step s' =>
+    match s'.frames with
+    | f :: _ =>
+      .ok (Trusted.MirSemantics.getElem? f.locals 1,
+        Trusted.MirSemantics.getElem? f.locals 2)
+    | [] => .ok (none, none)
+  | .done _ => .ok (none, none)
+  | .fault k => .error k
+
+/-- Body `defId` at its first statement with `_1` holding `v` and `_2`
+uninitialized. -/
+noncomputable def pmState (defId : DefId) (v : Val) : State :=
+  dropStateAt defId 0 (.immediate (some v)) [.immediate none] dropMem
+
+/-- Guards `step_v2_move_local_field` and
+`step_v2_move_local_keeps_promotion`: `_2 = move _1.0` out of a local `S`
+moves `_1` to its stack allocation (`5`) and gives `_2` the `Vec`. -/
+theorem refute_step_v2_move_local_field :
+    pmSlots (pmState 0 plSVal) 0 =
+      .ok (some (.indirect ⟨5, 0⟩), some (.immediate (some dropVec1))) :=
+  rfl
+
+/-- Guard `step_v2_move_local_deinit`: the move deinitializes the field, so a
+second `move _1.0` faults with `.undefined` rather than duplicating the
+`Vec`. -/
+theorem refute_step_v2_move_local_deinit :
+    pmSlots (pmState 0 plSVal) 1 = .error .undefined := rfl
+
+/-- Guard `step_v2_hazard_rec_struct_path`: `_2 = move _1.1` out of a local
+`Tree` held directly in its slot passes the copy-hazard check, which follows
+the recursive struct's unfolding, and gives `_2` the `Vec`. -/
+theorem refute_step_v2_hazard_rec_struct_path :
+    pmSlots (pmState 2 (.tuple [.scalar ⟨.i64, false, 0⟩, dropVecEmpty])) 0 =
+      .ok (some (.indirect ⟨5, 0⟩), some (.immediate (some dropVecEmpty))) :=
+  rfl
+
+/-- Guard `step_v2_move_local_nested`: `_2 = move (_1.1).0` out of a local
+`U` gives `_2` the inner `Vec`. -/
+theorem refute_step_v2_move_local_nested :
+    pmSlots (pmState 1 (.tuple [.scalar ⟨.i8, false, 0⟩, plSVal])) 0 =
+      .ok (some (.indirect ⟨5, 0⟩), some (.immediate (some dropVec1))) :=
+  rfl
+
+/-- `Option<Vec<u8>>`, whose `None` is the `Vec` pointer's null niche. -/
+noncomputable def pvOptTy : MirTy := .option (.vec dropU8)
+
+/-- `struct W { o: Option<Vec<u8>>, n: u32 }` with `o` at offset 0 and `n` at
+24. -/
+noncomputable def pvStructTy : MirTy :=
+  .struct_ ⟨93, 32, 3, [0, 24]⟩ [pvOptTy, .int .i32 false]
+
+/-- `(_1.0 as Some).0`, the `Vec` inside `W`'s `o`. -/
+noncomputable def pvPayload : Place :=
+  ⟨1, [.field 0 pvOptTy, .downcast 1, .field 0 (.vec dropU8)]⟩
+
+/-- Profile v2 program moving `(_1.0 as Some).0` out of a local `W` into `_2`
+and then reading `discriminant(_1.0)` into `_3` (body 0), and dropping
+`(_1.0 as Some).0` and then reading `discriminant(_1.0)` into `_3`
+(body 1). -/
+noncomputable def progVariantV2 : Program := {
+  scope := .unit
+  pointerWidthBits := 64
+  mirProfileVersion := 2
+  bodies := [{
+    argumentCount := 1
+    locals := [.unit, pvStructTy, .vec dropU8, .int .isize true]
+    basicBlocks := [
+      { statements := [
+          .assign ⟨2, []⟩ (.use (.move pvPayload)),
+          .assign ⟨3, []⟩ (.discriminant ⟨1, [.field 0 pvOptTy]⟩)]
+        terminator := .return_ }]
+    identity := "guard_mutation::move_variant_field"
+  }, {
+    argumentCount := 1
+    locals := [.unit, pvStructTy, .vec dropU8, .int .isize true]
+    basicBlocks := [
+      { statements := [], terminator := .drop pvPayload 1 .unreachable },
+      { statements := [
+          .assign ⟨3, []⟩ (.discriminant ⟨1, [.field 0 pvOptTy]⟩)]
+        terminator := .return_ }]
+    identity := "guard_mutation::drop_variant_field"
+  }]
+}
+
+/-- Fault kind, or the slot of `_3` and the liveness of allocation `1`, after
+`n + 1` steps of `progVariantV2`. -/
+noncomputable def pvAfter (s : State) (n : Nat) :
+    Except FaultKind (Option LocalSlot × Option Bool) :=
+  let rec go (s : State) : Nat → StepResult State TerminalOut
+    | 0 => evalStepV2 progVariantV2 s
+    | k + 1 =>
+      match evalStepV2 progVariantV2 s with
+      | .step s' => go s' k
+      | r => r
+  match go s n with
+  | .step s' =>
+    match s'.frames with
+    | f :: _ =>
+      .ok (Trusted.MirSemantics.getElem? f.locals 3,
+        (findAllocation 1 s'.mem.allocations).map (·.live))
+    | [] => .ok (none, none)
+  | .done _ => .ok (none, none)
+  | .fault k => .error k
+
+/-- Body `defId` with `_1 = W { o: Some(dropVec1), n: 9 }`. -/
+noncomputable def pvState (defId : DefId) : State :=
+  dropStateAt defId 0 (.immediate (some (.tuple [.optionVal (some dropVec1),
+    .scalar ⟨.i32, false, BitVec.ofNat 128 9⟩]))) [.immediate none,
+    .immediate none] dropMem
+
+/-- The `isize` discriminant `1` (`Some`). -/
+noncomputable def pvSome : LocalSlot :=
+  .immediate (some (.scalar ⟨.isize, true, BitVec.ofNat 128 1⟩))
+
+/-- Guard `step_v2_move_local_downcast_keeps_bytes`: moving
+`(_1.0 as Some).0` out leaves `o`'s bytes in place, so reading the niche tag
+of `o` afterwards is well-defined and still gives `Some`. -/
+theorem refute_step_v2_move_local_downcast_keeps_bytes :
+    pvAfter (pvState 0) 1 = .ok (some pvSome, some true) := rfl
+
+/-- Guard `step_v2_drop_local_downcast`: dropping `(_1.0 as Some).0` runs the
+`Vec`'s drop glue, freeing allocation `1`, and leaves `o`'s bytes in place,
+so its niche tag still reads as `Some`. -/
+theorem refute_step_v2_drop_local_downcast :
+    pvAfter (pvState 1) 1 = .ok (some pvSome, some false) := rfl
+
+/-- `enum E2 { A(Box<u8>, Vec<u8>) }`: one variant, with the `Vec` at offset
+0 and the `Box` at 24. -/
+noncomputable def pvE2Ty : MirTy :=
+  .adtEnum ⟨94, 32, 3, .isize, true, [0], 0, .i8, false, 0, 0, .single⟩
+    [.struct_ ⟨95, 32, 3, [24, 0]⟩ [.box dropU8, .vec dropU8]]
+
+/-- `struct W2 { e: E2, n: u32 }` with `e` at offset 0 and `n` at 32. -/
+noncomputable def pvW2Ty : MirTy :=
+  .struct_ ⟨96, 40, 3, [0, 32]⟩ [pvE2Ty, .int .i32 false]
+
+/-- `(_1.0 as A).i` of a local `W2`. -/
+noncomputable def pvE2Field (i : Nat) (ty : MirTy) : Place :=
+  ⟨1, [.field 0 pvE2Ty, .downcast 0, .field i ty]⟩
+
+/-- Profile v2 program dropping `(_1.0 as A).0` and then `(_1.0 as A).1` of a
+local `W2` (body 0), moving `(_1.0 as A).1` (`Vec`, `.memoryCopy`) into `_2`
+and then dropping `(_1.0 as A).0` (body 1), and moving `(_1.0 as A).0` into
+`_2` and then `(_1.0 as A).1` into `_3` (body 2). -/
+noncomputable def progVariant2V2 : Program := {
+  scope := .unit
+  pointerWidthBits := 64
+  mirProfileVersion := 2
+  bodies := [{
+    argumentCount := 1
+    locals := [.unit, pvW2Ty, .box dropU8]
+    basicBlocks := [
+      { statements := []
+        terminator := .drop (pvE2Field 0 (.box dropU8)) 1 .unreachable },
+      { statements := []
+        terminator := .drop (pvE2Field 1 (.vec dropU8)) 2 .unreachable },
+      { statements := [], terminator := .return_ }]
+    identity := "guard_mutation::drop_variant_two_heap_fields"
+  }, {
+    argumentCount := 1
+    locals := [.unit, pvW2Ty, .vec dropU8]
+    basicBlocks := [
+      { statements := [.assign ⟨2, []⟩ (.use (.move (pvE2Field 1 (.vec dropU8))))]
+        terminator := .drop (pvE2Field 0 (.box dropU8)) 1 .unreachable },
+      { statements := [], terminator := .return_ }]
+    identity := "guard_mutation::move_then_drop_variant_field"
+  }, {
+    argumentCount := 1
+    locals := [.unit, pvW2Ty, .box dropU8, .vec dropU8]
+    basicBlocks := [
+      { statements := [
+          .assign ⟨2, []⟩ (.use (.move (pvE2Field 0 (.box dropU8)))),
+          .assign ⟨3, []⟩ (.use (.move (pvE2Field 1 (.vec dropU8))))]
+        terminator := .return_ }]
+    identity := "guard_mutation::move_two_variant_fields"
+  }]
+}
+
+/-- Fault kind, or the liveness of allocations `1` (the `Vec`'s buffer) and
+`3` (the `Box`'s), after `n + 1` steps of `progVariant2V2`. -/
+noncomputable def pv2Live (s : State) (n : Nat) :
+    Except FaultKind (Option Bool × Option Bool) :=
+  let rec go (s : State) : Nat → StepResult State TerminalOut
+    | 0 => evalStepV2 progVariant2V2 s
+    | k + 1 =>
+      match evalStepV2 progVariant2V2 s with
+      | .step s' => go s' k
+      | r => r
+  match go s n with
+  | .step s' =>
+    .ok ((findAllocation 1 s'.mem.allocations).map (·.live),
+      (findAllocation 3 s'.mem.allocations).map (·.live))
+  | .done _ => .ok (none, none)
+  | .fault k => .error k
+
+/-- Body `defId` with `_1 = W2 { e: A(Box(alloc 3), dropVec1), n: 9 }`. -/
+noncomputable def pv2State (defId : DefId) : State :=
+  dropStateAt defId 0 (.immediate (some (.tuple [.adtVal 0 (.tuple
+    [.boxPtr ⟨some 3, 0, .isize⟩ none, dropVec1]),
+    .scalar ⟨.i32, false, BitVec.ofNat 128 9⟩]))) [.immediate none,
+    .immediate none] dropMem
+
+/-- Guard `step_v2_hazard_indirect_variant_path`: after
+`_2 = move (_1.0 as A).0` moves `_1` to its stack allocation, the copy-hazard
+check of
+`_3 = move (_1.0 as A).1` resolves the variant field there, so both moves
+succeed and free nothing. -/
+theorem refute_step_v2_hazard_indirect_variant_path :
+    pv2Live (pv2State 2) 1 = .ok (some true, some true) := rfl
+
+/-- Canary: after a variant's first heap field is dropped (its `Box` freed)
+or moved out, the downcast that reaches the second field still reads the
+enum, so dropping both fields one at a time, and moving one out and then
+dropping the other, both succeed and free exactly the dropped buffers. -/
+theorem canary_step_v2_variant_two_heap_fields :
+    pv2Live (pv2State 0) 0 = .ok (some true, some false) ∧
+    pv2Live (pv2State 0) 1 = .ok (some false, some false) ∧
+    pv2Live (pv2State 1) 1 = .ok (some true, some false) :=
+  ⟨rfl, rfl, rfl⟩
+
+/-! ## Nested moves out of tuple locals (`moveTuplePathV2`)
+
+`match (&v[i], opt) { (_, Some(a)) => .. }` moves `a` out of the tuple
+temporary with `move ((_t.1 as Some).0)`. A tuple has no layout, so the leaf
+is projected from the tuple's value. -/
+
+/-- The `u8` value `n`. -/
+noncomputable def mtU8 (n : Nat) : Val := .scalar ⟨.i8, false, BitVec.ofNat 128 n⟩
+
+/-- `(u8, Option<u8>)`. -/
+noncomputable def mtOptTy : MirTy :=
+  .tuple [.int .i8 false, .option (.int .i8 false)]
+
+/-- `((u8, u8), u8)`. -/
+noncomputable def mtNestTy : MirTy :=
+  .tuple [.tuple [.int .i8 false, .int .i8 false], .int .i8 false]
+
+/-- `(u8, Option<[u8; 2]>)`. -/
+noncomputable def mtArrTy : MirTy :=
+  .tuple [.int .i8 false, .option (.array (.int .i8 false) 2)]
+
+/-- Locals `_0 = ()` and `_1 = v`. -/
+noncomputable def mtLocals (v : Val) : List LocalSlot :=
+  [.immediate (some .unit), .immediate (some v)]
+
+/-- The variant-field path `(_1.1 as Some).0` of `mtOptTy`, with field `1`
+typed `ty1`. -/
+noncomputable def mtSomePath (ty1 : MirTy) : Place :=
+  { localId := 1,
+    projection := [.field 1 ty1, .downcast 1, .field 0 (.int .i8 false)] }
+
+/-- Guard `step_v2_move_tuple_dispatch`: `move ((_1.1 as Some).0)` out of a
+tuple local returns the payload. A tuple cannot move to memory, so routing
+the move to `moveLocalPlaceV2` would refuse it. -/
+theorem refute_step_v2_move_tuple_dispatch :
+    readPlaceV2 [.unit, mtOptTy]
+        (mtLocals (.tuple [mtU8 3, .optionVal (some (mtU8 5))]))
+        MemoryState.empty true (mtSomePath (.option (.int .i8 false))) =
+      .ok (.int .i8 false, some (mtU8 5),
+        mtLocals (.tuple [mtU8 3, .optionVal (some (mtU8 5))]),
+        MemoryState.empty) :=
+  rfl
+
+/-- Guard `step_v2_move_tuple_downcast_keeps`: a move through a variant
+leaves the tuple as it was (the copy-move reading of `moveLocalPlaceV2`), so
+the field enclosing the enum stays readable. Moving the payload of `None`
+faults with `.undefined`. -/
+theorem refute_step_v2_move_tuple_downcast_keeps :
+    (match readPlaceV2 [.unit, mtOptTy]
+        (mtLocals (.tuple [mtU8 3, .optionVal (some (mtU8 5))]))
+        MemoryState.empty true (mtSomePath (.option (.int .i8 false))) with
+     | .ok (_, _, locals1, _) =>
+       locals1 = mtLocals (.tuple [mtU8 3, .optionVal (some (mtU8 5))])
+     | .error _ => False) ∧
+    (match readPlaceV2 [.unit, mtOptTy]
+        (mtLocals (.tuple [mtU8 3, .optionVal none]))
+        MemoryState.empty true (mtSomePath (.option (.int .i8 false))) with
+     | .error .undefined => True
+     | _ => False) :=
+  ⟨rfl, trivial⟩
+
+/-- Guard `step_v2_move_tuple_requires_downcast`: `move ((_1.0).1)` without a
+variant downcast fails closed with `.unsupported` instead of deinitializing
+the whole field `_1.0` and falsely faulting sibling sub-fields as
+`.undefined`. -/
+theorem refute_step_v2_move_tuple_requires_downcast :
+    (match readPlaceV2 [.unit, mtNestTy]
+        (mtLocals (.tuple [.tuple [mtU8 1, mtU8 2], mtU8 3]))
+        MemoryState.empty true
+        { localId := 1,
+          projection := [.field 0 (.tuple [.int .i8 false, .int .i8 false]),
+            .field 1 (.int .i8 false)] } with
+     | .error .unsupported => True
+     | _ => False) :=
+  trivial
+
+/-- Guard `step_v2_move_tuple_field_or_downcast`: a nested tuple move through
+a constant index (`move (((_1.1 as Some).0)[0])`) is not modeled and fails
+closed even when the path contains a downcast. -/
+theorem refute_step_v2_move_tuple_field_or_downcast :
+    (match readPlaceV2 [.unit, mtArrTy]
+        (mtLocals (.tuple [mtU8 3, .optionVal (some (.array [mtU8 1, mtU8 2]))]))
+        MemoryState.empty true
+        { localId := 1,
+          projection := [.field 1 (.option (.array (.int .i8 false) 2)),
+            .downcast 1, .field 0 (.array (.int .i8 false) 2),
+            .constantIndex 0 2 false] } with
+     | .error .unsupported => True
+     | _ => False) :=
+  trivial
+
+/-- Guard `step_v2_move_tuple_field_type`: a path whose field `1` is typed
+`u16`, not the tuple's `Option<u8>`, is refused. -/
+theorem refute_step_v2_move_tuple_field_type :
+    (match readPlaceV2 [.unit, mtOptTy]
+        (mtLocals (.tuple [mtU8 3, .optionVal (some (mtU8 5))]))
+        MemoryState.empty true (mtSomePath (.int .i16 false)) with
+     | .error .unsupported => True
+     | _ => False) :=
+  trivial
+
+/-- `(u8, Option<Vec<u8>>)`. -/
+noncomputable def mtVecTy : MirTy := .tuple [dropU8, .option (.vec dropU8)]
+
+/-- Guard `step_v2_drop_tuple_path`: `drop((_1.1 as Some).0)` of a tuple
+local `(u8, Option<Vec<u8>>)` held in its slot, which drop elaboration leaves
+after a `match` on a tuple temporary, runs the `Vec`'s drop glue, freeing its
+buffer (allocation `1`), and leaves the tuple in place, as a move through a
+variant does. -/
+theorem refute_step_v2_drop_tuple_path :
+    (match dropProjectedV2 [.unit, mtVecTy]
+        (mtLocals (.tuple [mtU8 3, .optionVal (some dropVec1)])) dropMem
+        { localId := 1,
+          projection := [.field 1 (.option (.vec dropU8)), .downcast 1,
+            .field 0 (.vec dropU8)] } with
+     | .ok (locals1, mem1) =>
+       .ok (locals1, (findAllocation 1 mem1.allocations).map (·.live))
+     | .error k => .error k) =
+      (.ok (mtLocals (.tuple [mtU8 3, .optionVal (some dropVec1)]), some false) :
+        Except FaultKind (List LocalSlot × Option Bool)) :=
+  rfl
+
+/-- Recursive payload enum `{ Empty, Rec(Box<Self>) }` used for `.rodata`
+active-variant and raw-pointer refutation guards. -/
+noncomputable def rodataRecAdtTy : MirTy :=
+  .recAdt 900
+    (.adtEnum
+      ⟨900, 16, 3, .isize, true, [0, 1], 0, .i8, false, 0, 1, .direct⟩
+      [.struct_ ⟨901, 16, 3, []⟩ [],
+       .struct_ ⟨902, 16, 3, [8]⟩ [.box (.recSelf 900)]])
+
+/-- Guard `step_v2_rodata_adt_active_variant_data_only`: evaluating a
+`.rodataBytes` constant of a recursive enum whose active variant owns a
+`Box<Self>` fails closed with `.error .unsupported`. -/
+theorem refute_step_v2_rodata_adt_active_variant_data_only :
+    (match evalOperandToSlotV2
+        [.unit]
+        [.immediate none]
+        emptyMemory
+        (.constant ⟨rodataRecAdtTy,
+          .rodataBytes
+            (.init 1 :: List.replicate 7 .uninit ++
+             [.init 8, .init 0, .init 0, .init 0,
+              .init 0, .init 0, .init 0, .init 0])⟩) with
+     | .error .unsupported => True
+     | _ => False) :=
+  trivial
+
+/-- Canary: a heap-free non-recursive payload enum constant whose active
+variant holds an `Option<u32>` (`Result<Option<u32>, ()>::Ok(Some(5))`) is
+admitted by `rodataAdtVariantDataOkV2` and decodes cleanly. -/
+theorem canary_rodata_adt_option_field_admitted :
+    let resOptTy : MirTy :=
+      .adtEnum
+        ⟨920, 12, 2, .isize, true, [0, 1], 0, .i8, false, 0, 1, .direct⟩
+        [.struct_ ⟨921, 12, 2, [4]⟩ [.option (.int .i32 false)],
+         .struct_ ⟨922, 12, 2, []⟩ []]
+    (match evalOperandToSlotV2 [.unit] [.immediate none] emptyMemory
+        (.constant ⟨resOptTy,
+          .rodataBytes
+            [.init 0, .uninit, .uninit, .uninit,
+             .init 1, .init 0, .init 0, .init 0,
+             .init 5, .init 0, .init 0, .init 0]⟩) with
+     | .ok (_, some (.adtVal 0 (.tuple [.optionVal (some (.scalar sv))])), _, _) =>
+       sv.bits = BitVec.ofNat 128 5
+     | _ => False) :=
+  rfl
+
+/-- Guard `step_v2_rodata_ref_pointee_ok`: evaluating a `.rodataRef` shared
+reference to a recursive enum whose active variant owns a `Box<Self>` fails
+closed with `.error .unsupported`. -/
+theorem refute_step_v2_rodata_ref_pointee_ok :
+    (match evalRodataRefConstV2
+        (.ref .shared rodataRecAdtTy)
+        (.init 1 :: List.replicate 7 .uninit ++
+         [.init 8, .init 0, .init 0, .init 0,
+          .init 0, .init 0, .init 0, .init 0])
+        3 0 none
+        [.immediate none] emptyMemory with
+     | .error .unsupported => True
+     | _ => False) :=
+  trivial
+
+/-- Guard `step_v2_rodata_raw_ptr_data_ty_only`: evaluating a `.rodataRef`
+raw pointer to a recursive enum fails closed with `.error .unsupported` even
+when the active variant is heap-free. -/
+theorem refute_step_v2_rodata_raw_ptr_data_ty_only :
+    (match evalRodataRefConstV2
+        (.rawPtr .shared rodataRecAdtTy)
+        (.init 0 :: List.replicate 15 .uninit)
+        3 0 none
+        [.immediate none] emptyMemory with
+     | .error .unsupported => True
+     | _ => False) :=
+  trivial
+
+/-- Guard `core_scalar_clone_prim_only`: `CoreCallOp.scalarClone` fails closed
+with `.error .unsupported` on non-primitive types such as `.unit` even when
+backed by a valid shared reference. -/
+theorem refute_core_scalar_clone_prim_only :
+    let m : MemoryState :=
+      { allocations := [{
+          allocId := 1
+          alignLog2 := 0
+          mutability := .shared
+          bytes := [.init 0]
+          live := true }]
+      , nextAllocId := 2 }
+    execCoreContractOp m (.scalarClone .unit)
+      [(.ref .shared .unit, .ptr ⟨some 1, 0, .isize⟩)] .unit =
+      .error .unsupported :=
+  rfl
+
+/-- Guard `core_scalar_clone_ty_match`: `CoreCallOp.scalarClone` fails closed
+with `.error .unsupported` when the receiver pointee or destination type
+disagrees with the operation's primitive type. -/
+theorem refute_core_scalar_clone_ty_match :
+    let m : MemoryState :=
+      { allocations := [{
+          allocId := 1
+          alignLog2 := 1
+          mutability := .shared
+          bytes := [.init 1, .init 0]
+          live := true }]
+      , nextAllocId := 2 }
+    execCoreContractOp m (.scalarClone (.int .i8 false))
+      [(.ref .shared (.int .i16 false), .ptr ⟨some 1, 0, .isize⟩)]
+      (.int .i8 false) = .error .unsupported ∧
+    execCoreContractOp m (.scalarClone (.int .i8 false))
+      [(.ref .shared (.int .i8 false), .ptr ⟨some 1, 0, .isize⟩)]
+      (.int .i16 false) = .error .unsupported :=
+  ⟨rfl, rfl⟩
+
+/-- Guard `core_scalar_clone_invalid_bytes`: `CoreCallOp.scalarClone` faults
+with `.error .undefined` when `loadIndirectV2` returns `.ok none` on
+uninitialized bytes. -/
+theorem refute_core_scalar_clone_invalid_bytes :
+    let m : MemoryState :=
+      { allocations := [{
+          allocId := 1
+          alignLog2 := 0
+          mutability := .shared
+          bytes := [.uninit]
+          live := true }]
+      , nextAllocId := 2 }
+    execCoreContractOp m (.scalarClone .bool)
+      [(.ref .shared .bool, .ptr ⟨some 1, 0, .isize⟩)]
+      .bool = .error .undefined :=
+  rfl
+
+/-- Guard `step_v2_move_option_heap_keeps_discriminant`: moving
+`((_1 as Some).0)` out of an immediate heap-owning `Option<Box<u8>>` local
+leaves `_1` intact so a subsequent drop-elaborated `discriminant(_1)` returns
+`1` instead of faulting `.undefined`, while moving out of a non-heap
+`Option<u32>` still deinitializes `_1`. -/
+theorem refute_step_v2_move_option_heap_keeps_discriminant :
+    let optBoxTy : MirTy := .option (.box (.int .i8 false))
+    let optU32Ty : MirTy := .option (.int .i32 false)
+    let boxVal : Val := .ptr ⟨some 1, 0, .isize⟩
+    let mem : MemoryState :=
+      { allocations := [{
+          allocId := 1
+          alignLog2 := 0
+          mutability := .mut
+          bytes := [.init 7]
+          live := true }]
+      , nextAllocId := 2 }
+    (match readPlaceV2 [.unit, optBoxTy]
+        [.immediate none, .immediate (some (.optionVal (some boxVal)))]
+        mem true ⟨1, [.downcast 1, .field 0 (.box (.int .i8 false))]⟩ with
+     | .ok (_, _, locals1, mem1) =>
+       match evalRvalueV2 [.unit, optBoxTy] locals1 mem1 (.int .isize true)
+           (.discriminant ⟨1, []⟩) with
+       | .ok (v, _, _) => Except.ok v
+       | .error k => Except.error k
+     | .error k => Except.error k) = Except.ok (Val.scalar ⟨.isize, true, 1⟩) ∧
+    (match readPlaceV2 [.unit, optU32Ty]
+        [.immediate none, .immediate (some (.optionVal (some (Val.scalar ⟨.i32, false, 9⟩))))]
+        MemoryState.empty true ⟨1, [.downcast 1, .field 0 (.int .i32 false)]⟩ with
+     | .ok (_, _, locals1, mem1) =>
+       match evalRvalueV2 [.unit, optU32Ty] locals1 mem1 (.int .isize true)
+           (.discriminant ⟨1, []⟩) with
+       | .ok (v, _, _) => Except.ok v
+       | .error k => Except.error k
+     | .error k => Except.error k) = Except.error .undefined :=
+  ⟨rfl, rfl⟩
 
 end GuardMutation

@@ -175,6 +175,13 @@ Every other external `Call` remains `.unsupported`.
 - `.partialEqNe ty` is the provided `core::cmp::PartialEq::ne` method
   (`!self.eq(other)`, quoted at `TerminatorKind.callNe`) on `T = ty`, a
   primitive type or a fixed array thereof, whose `eq` is structural.
+- `.scalarClone ty` models `<T as core::clone::Clone>::clone(&self) -> Self`
+  for primitive `Copy` scalars (`bool`, `char`, and integer widths), whose
+  pinned `library/core/src/clone.rs` body (`impl_clone!`, same pin) is:
+
+  > "fn clone(&self) -> Self {"
+  > "    *self"
+  > "}"
 - `.panicAbort` is a diverging call (`target = none`) to
   `core::panicking::{panic, panic_nounwind}` taking its evaluated shared
   `&'static str` operand (`args = [expr]`,
@@ -251,6 +258,7 @@ inductive CoreCallOp where
   | boxClone
   | boxNew (pointee : MirTy)
   | partialEqNe (ty : MirTy)
+  | scalarClone (ty : MirTy)
 
 /-- Closed set of `core::num` primitive arithmetic operations supported via
 pinned sysroot-body lowering (verified at capture time against `core`'s

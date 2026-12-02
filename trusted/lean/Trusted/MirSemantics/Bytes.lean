@@ -1731,13 +1731,15 @@ noncomputable def ownedHandleAccessSpans :
   | .recAdt j defn, v => ownedHandleRecAccessSpans j defn defn v
   | _, _ => []
 
-/-- Validity of a shared reference `p` to `pointee`, a sized type that is not
-itself a reference, exactly as `refValidInMem m .shared pointee (.ptr p)`
-checks it. `refValidInMem` uses it for the inner reference of an intra-body
-`&&T` local, which it cannot validate by calling itself without becoming
-recursive. -/
-noncomputable def sharedPtrValidInMemV2 (m : MemoryState) (pointee : MirTy)
-    (p : PtrVal) : Except FaultKind Unit :=
+/-- Validity of a reference `p` to `pointee`, a sized type that is not itself
+a reference, exactly as `refValidInMem m .shared pointee (.ptr p)` checks it
+(`isMut = false`) or `refValidInMem m .mut pointee (.ptr p)` does
+(`isMut = true`: the pointee's allocation and any heap buffer it owns must be
+mutable). `refValidInMem` uses it for the inner reference of an intra-body
+`&&T` or `& &mut T` local, which it cannot validate by calling itself without
+becoming recursive. -/
+noncomputable def ptrValidInMemV2 (m : MemoryState) (isMut : Bool)
+    (pointee : MirTy) (p : PtrVal) : Except FaultKind Unit :=
   if !isSupportedV2PointeeTy pointee && !isOwnedDataTyV2 pointee then
     .error .unsupported
   else
@@ -1753,7 +1755,7 @@ noncomputable def sharedPtrValidInMemV2 (m : MemoryState) (pointee : MirTy)
           .error .undefined
         else
           match decodeValV2 profileV2TargetEndian pointee [] with
-          | .ok (some decVal) => ownedValidInMem m false pointee decVal
+          | .ok (some decVal) => ownedValidInMem m isMut pointee decVal
           | .ok none => .error .undefined
           | .error k => .error k
       | some aid =>
@@ -1763,10 +1765,13 @@ noncomputable def sharedPtrValidInMemV2 (m : MemoryState) (pointee : MirTy)
           if !a.live || !isInBounds a p.offsetBytes.toNat lay.size ||
               !isAligned a p.offsetBytes.toNat lay.alignLog2 then
             .error .undefined
+          else if isMut && Nat.blt 0 lay.size &&
+              !Mutability.beq a.mutability .mut then
+            .error .undefined
           else
             let sliceBytes := (a.bytes.drop p.offsetBytes.toNat).take lay.size
             match decodeValV2 profileV2TargetEndian pointee sliceBytes with
-            | .ok (some decVal) => ownedValidInMem m false pointee decVal
+            | .ok (some decVal) => ownedValidInMem m isMut pointee decVal
             | .ok none => .error .undefined
             | .error k => .error k
 
@@ -1900,10 +1905,10 @@ noncomputable def refValidInMem (m : MemoryState) (reqMut : Mutability)
             | .ok (some _) => .error .unsupported
             | .ok none => .error .undefined
             | .error k => .error k
-  -- An intra-body `&&T` (`isNestedRefInnerPointeeV2`): the outer reference
-  -- must point at a live, aligned, pointer-sized slot holding a valid
-  -- shared reference to `innerPt`.
-  | .ref .shared innerPt, .ptr p =>
+  -- An intra-body `&&T` or `& &mut T` (`isNestedRefInnerPointeeV2`): the
+  -- outer reference must point at a live, aligned, pointer-sized slot holding
+  -- a reference to `innerPt` that is valid at its own mutability.
+  | .ref innerMut innerPt, .ptr p =>
     if !Mutability.beq reqMut .shared ||
         !isNestedRefInnerPointeeV2 innerPt then
       .error .unsupported
@@ -1919,10 +1924,10 @@ noncomputable def refValidInMem (m : MemoryState) (reqMut : Mutability)
             .error .undefined
           else
             let sliceBytes := (a.bytes.drop p.offsetBytes.toNat).take 8
-            match decodeValV2 profileV2TargetEndian (.ref .shared innerPt)
+            match decodeValV2 profileV2TargetEndian (.ref innerMut innerPt)
                 sliceBytes with
             | .ok (some (.ptr innerP)) =>
-              sharedPtrValidInMemV2 m innerPt innerP
+              ptrValidInMemV2 m (Mutability.beq innerMut .mut) innerPt innerP
             | .ok (some _) => .error .unsupported
             | .ok none => .error .undefined
             | .error k => .error k

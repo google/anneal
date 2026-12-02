@@ -1399,6 +1399,133 @@ theorem canary_array_index_range_and_range_from :
       ⟨none, 1, .isize⟩ 0 0 = .fault .unsupported :=
   ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
+/-- `evalOperandToSlotV2` and `evalRodataRefConstV2` admit a `.recAdt`
+payload-enum constant whose active variant is heap-free (both `.direct` and
+Box-null `.niche` encodings, via `.rodataBytes` and shared `.rodataRef`),
+while failing closed (`.error .unsupported`) when the active variant owns a
+heap handle (`Box<Self>`), when the niche tag is uninitialized, or when a
+raw pointer targets a non-data recursive enum. -/
+theorem canary_rec_adt_rodata_const_heap_free_vs_owned :
+    let vEmpty : MirTy := .struct_ ⟨901, 16, 3, []⟩ []
+    let vRec : MirTy :=
+      .struct_ ⟨902, 16, 3, [8]⟩ [.box (.recSelf 900)]
+    let lay : AdtEnumLayout :=
+      ⟨900, 16, 3, .isize, true, [0, 1], 0, .i8, false, 0, 1, .direct⟩
+    let recTy : MirTy := .recAdt 900 (.adtEnum lay [vEmpty, vRec])
+    let emptyBytes : List RodataByte :=
+      .init 0 :: List.replicate 15 .uninit
+    let recBytes : List RodataByte :=
+      .init 1 :: List.replicate 7 .uninit ++
+      [.init 8, .init 0, .init 0, .init 0,
+       .init 0, .init 0, .init 0, .init 0]
+    let cEmpty : Operand :=
+      .constant ⟨recTy, .rodataBytes emptyBytes⟩
+    let cRec : Operand :=
+      .constant ⟨recTy, .rodataBytes recBytes⟩
+    let rEmpty : Operand :=
+      .constant ⟨.ref .shared recTy, .rodataRef emptyBytes 3 0 none⟩
+    let rRec : Operand :=
+      .constant ⟨.ref .shared recTy, .rodataRef recBytes 3 0 none⟩
+    let pEmpty : Operand :=
+      .constant ⟨.rawPtr .shared recTy, .rodataRef emptyBytes 3 0 none⟩
+    let nVRec : MirTy :=
+      .struct_ ⟨911, 8, 3, [0]⟩ [.box (.recSelf 910)]
+    let nVEmpty : MirTy := .struct_ ⟨912, 8, 3, []⟩ []
+    let nLay : AdtEnumLayout :=
+      ⟨910, 8, 3, .isize, true, [0, 1], 0, .i64, false,
+       1, 18446744073709551615, .niche 0 1 1 0⟩
+    let nRecTy : MirTy := .recAdt 910 (.adtEnum nLay [nVRec, nVEmpty])
+    let nEmptyBytes : List RodataByte := List.replicate 8 (.init 0)
+    let nRecBytes : List RodataByte :=
+      .init 8 :: List.replicate 7 (.init 0)
+    let nUninitBytes : List RodataByte := List.replicate 8 .uninit
+    let ncEmpty : Operand :=
+      .constant ⟨nRecTy, .rodataBytes nEmptyBytes⟩
+    let ncRec : Operand :=
+      .constant ⟨nRecTy, .rodataBytes nRecBytes⟩
+    let ncUninit : Operand :=
+      .constant ⟨nRecTy, .rodataBytes nUninitBytes⟩
+    evalOperandToSlotV2 [] [] MemoryState.empty cEmpty =
+      .ok (recTy, some (.adtVal 0 (.tuple [])), [], MemoryState.empty) ∧
+    evalOperandToSlotV2 [] [] MemoryState.empty cRec =
+      .error .unsupported ∧
+    (match evalOperandToSlotV2 [] [] MemoryState.empty rEmpty with
+     | .ok (ty, some (.ptr _), [], _) => MirTy.beq ty (.ref .shared recTy)
+     | _ => false) = true ∧
+    evalOperandToSlotV2 [] [] MemoryState.empty rRec =
+      .error .unsupported ∧
+    evalOperandToSlotV2 [] [] MemoryState.empty pEmpty =
+      .error .unsupported ∧
+    evalOperandToSlotV2 [] [] MemoryState.empty ncEmpty =
+      .ok (nRecTy, some (.adtVal 1 (.tuple [])), [], MemoryState.empty) ∧
+    evalOperandToSlotV2 [] [] MemoryState.empty ncRec =
+      .error .unsupported ∧
+    evalOperandToSlotV2 [] [] MemoryState.empty ncUninit =
+      .error .unsupported := by
+  exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+/-- `execCoreContractOp (.scalarClone ty)` clones primitive `Copy` scalars
+(`usize`, `bool`) through valid shared references, faults `.undefined` on
+dangling pointers or invalid `bool`/`char` bit patterns, and fails closed
+`.unsupported` on non-primitive types, `&mut` receivers, or mismatched
+pointee/destination types. -/
+theorem canary_scalar_clone_core_call :
+    let uTy : MirTy := .int .isize false
+    let uVal : Val := .scalar ⟨.isize, false, BitVec.ofNat 128 42⟩
+    let uBytes : List AllocByte :=
+      (encodeVal profileV2TargetEndian uTy uVal).toOption.getD []
+    let allocU : Allocation :=
+      { allocId := 1
+      , alignLog2 := 3
+      , mutability := .shared
+      , bytes := uBytes
+      , live := true }
+    let allocB : Allocation :=
+      { allocId := 2
+      , alignLog2 := 0
+      , mutability := .shared
+      , bytes := [.init 1]
+      , live := true }
+    let allocBadBool : Allocation :=
+      { allocId := 3
+      , alignLog2 := 0
+      , mutability := .shared
+      , bytes := [.init 2]
+      , live := true }
+    let allocBadChar : Allocation :=
+      { allocId := 4
+      , alignLog2 := 2
+      , mutability := .shared
+      , bytes := [.init 0, .init 216, .init 0, .init 0]
+      , live := true }
+    let mem : MemoryState :=
+      { allocations := [allocU, allocB, allocBadBool, allocBadChar]
+      , nextAllocId := 5 }
+    let pU : PtrVal := ⟨some 1, 0, .isize⟩
+    let pB : PtrVal := ⟨some 2, 0, .isize⟩
+    let pBadBool : PtrVal := ⟨some 3, 0, .isize⟩
+    let pBadChar : PtrVal := ⟨some 4, 0, .isize⟩
+    let pNull : PtrVal := ⟨none, 0, .isize⟩
+    execCoreContractOpInfallible mem (.scalarClone uTy)
+      [(.ref .shared uTy, .ptr pU)] uTy = .ok (uVal, mem) ∧
+    execCoreContractOpInfallible mem (.scalarClone .bool)
+      [(.ref .shared .bool, .ptr pB)] .bool = .ok (.bool true, mem) ∧
+    execCoreContractOpInfallible mem (.scalarClone uTy)
+      [(.ref .shared uTy, .ptr pNull)] uTy = .error .undefined ∧
+    execCoreContractOpInfallible mem (.scalarClone .bool)
+      [(.ref .shared .bool, .ptr pBadBool)] .bool = .error .undefined ∧
+    execCoreContractOpInfallible mem (.scalarClone .char)
+      [(.ref .shared .char, .ptr pBadChar)] .char = .error .undefined ∧
+    execCoreContractOpInfallible mem (.scalarClone .unit)
+      [(.ref .shared .unit, .ptr pB)] .unit = .error .unsupported ∧
+    execCoreContractOpInfallible mem (.scalarClone .bool)
+      [(.ref .mut .bool, .ptr pB)] .bool = .error .unsupported ∧
+    execCoreContractOpInfallible mem (.scalarClone .bool)
+      [(.ref .shared uTy, .ptr pU)] .bool = .error .unsupported ∧
+    execCoreContractOpInfallible mem (.scalarClone .bool)
+      [(.ref .shared .bool, .ptr pB)] uTy = .error .unsupported := by
+  exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+
 end Anneal.Core
 
 end

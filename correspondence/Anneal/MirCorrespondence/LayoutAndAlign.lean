@@ -2588,7 +2588,7 @@ private theorem evalRefRvalueV2_projs_refValid
       (match resolveIndexProjsV2 bodyLocals locals m place.projection with
       | .error k => .error k
       | .ok projs' =>
-        if Mutability.beq reqMut .mut && projsDowncastNonOptionV2
+        if Mutability.beq reqMut .mut && projsDowncastMutUnsafeV2
             ((MirSemantics.getElem? bodyLocals place.localId).getD .unsupported)
             projs' then
           .error .unsupported
@@ -2614,7 +2614,7 @@ private theorem evalRefRvalueV2_projs_refValid
   | ok projs' =>
     rw [hR] at h_ref
     dsimp only at h_ref
-    cases hD : (Mutability.beq reqMut .mut && projsDowncastNonOptionV2
+    cases hD : (Mutability.beq reqMut .mut && projsDowncastMutUnsafeV2
         ((MirSemantics.getElem? bodyLocals place.localId).getD .unsupported)
         projs') with
     | true => rw [hD] at h_ref; cases h_ref

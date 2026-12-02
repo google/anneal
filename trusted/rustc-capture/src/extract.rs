@@ -1536,6 +1536,11 @@ fn operand<'tcx>(
                     ir::validate_constant(&t, &lit)?;
                     return Ok(ir::Operand::Constant { ty: t, lit });
                 }
+                ir::Ty::RecAdt { defn, .. } if matches!(&**defn, ir::Ty::AdtEnum(_)) => {
+                    let lit = decode_rodata_bytes_lit(tcx, typing_env, const_val, raw_ty, &t)?;
+                    ir::validate_constant(&t, &lit)?;
+                    return Ok(ir::Operand::Constant { ty: t, lit });
+                }
                 ir::Ty::Ref { mutability, .. } | ir::Ty::RawPtr { mutability, .. } => {
                     if *mutability != ir::Mutability::Shared {
                         return Err(format!(
@@ -2594,6 +2599,168 @@ fn mentioned_locals(body: &mir::Body<'_>) -> Vec<bool> {
     mentions.0
 }
 
+/// Refuse every use of a `&mut T` copied out from behind a shared reference
+/// other than reading through it.
+///
+/// A match guard on `&mut self` sees a by-reference binding `b: &mut T`
+/// through a shared reference `g = &b` (`& &mut T`). To read through it,
+/// the `Derefer` pass copies the `&mut T` out into a temporary,
+/// `_k = copy (*g)` ("`deref_copy`"), and the guard then reborrows that copy:
+/// `&(*_k)`. `Trusted.MirSemantics.readPlaceV2` admits that copy, but the
+/// model has no aliasing semantics, so two `&mut T` values to the same place
+/// would be indistinguishable from unique ones. This check keeps the copy
+/// read-only: besides its single definition and storage or debuginfo
+/// markers, `_k` may appear only as `&(*_k)` or `&((*_k).f...)` (a shared
+/// reborrow), as `copy ((*_k).f...)` (a field read), or, when `T` is a `bool`,
+/// `char`, or integer, as `copy (*_k)` (a read of `T`). Every other use is
+/// refused: a mutable or raw borrow, a write through `*_k`, a move or copy of
+/// `_k` itself (into a call, an aggregate, the return place, or another
+/// local), and a drop. `rustc`'s borrow checker already forbids writes through
+/// `& &mut T` (E0594, E0596); this makes the model depend on that explicitly.
+/// A copy of `*g` anywhere other than into a fresh non-argument local, and a
+/// move of or write to `*g`, are refused too.
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_mir_transform/src/deref_separator.rs#L1-L60
+fn check_nested_mut_ref_copies(body: &mir::Body<'_>) -> Result<()> {
+    use mir::visit::{
+        MutatingUseContext, NonMutatingUseContext, NonUseContext, PlaceContext, Visitor,
+    };
+    let is_shared_ref_to_mut_ref = |local: mir::Local| {
+        matches!(
+            body.local_decls[local].ty.kind(),
+            ty::Ref(_, inner, Mutability::Not)
+                if matches!(inner.kind(), ty::Ref(_, _, Mutability::Mut))
+        )
+    };
+    let mut copies: BTreeMap<mir::Local, mir::Location> = BTreeMap::new();
+    for (block, data) in body.basic_blocks.iter_enumerated() {
+        for (statement_index, stmt) in data.statements.iter().enumerate() {
+            let mir::StatementKind::Assign(assign) = &stmt.kind else {
+                continue;
+            };
+            let (dst, rv) = &**assign;
+            let mir::Rvalue::Use(mir::Operand::Copy(src), _) = rv else {
+                continue;
+            };
+            if src.projection.as_slice() != [mir::ProjectionElem::Deref]
+                || !is_shared_ref_to_mut_ref(src.local)
+            {
+                continue;
+            }
+            let location = mir::Location { block, statement_index };
+            if !dst.projection.is_empty()
+                || dst.local.as_usize() <= body.arg_count
+                || copies.insert(dst.local, location).is_some()
+            {
+                return Err(format!(
+                    "{block:?} statement {statement_index}: a `&mut T` copied out of a \
+                     `& &mut T` must be copied into a fresh local exactly once"
+                ));
+            }
+        }
+    }
+    let nested: Vec<bool> = body.local_decls.indices().map(is_shared_ref_to_mut_ref).collect();
+    if !nested.iter().any(|n| *n) {
+        return Ok(());
+    }
+    let copy_sites: BTreeSet<mir::Location> = copies.values().copied().collect();
+    // A copy `_k: &mut T` of a primitive `T` may also be read whole,
+    // `copy (*_k)`, which yields a value that holds no reference.
+    let scalar_copies: BTreeSet<mir::Local> = copies
+        .keys()
+        .copied()
+        .filter(|k| {
+            matches!(
+                body.local_decls[*k].ty.kind(),
+                ty::Ref(_, inner, Mutability::Mut)
+                    if matches!(inner.kind(), ty::Bool | ty::Char | ty::Int(_) | ty::Uint(_))
+            )
+        })
+        .collect();
+    struct Fence<'a> {
+        copies: &'a BTreeMap<mir::Local, mir::Location>,
+        copy_sites: &'a BTreeSet<mir::Location>,
+        scalar_copies: &'a BTreeSet<mir::Local>,
+        nested: &'a [bool],
+        error: Option<String>,
+    }
+    impl<'tcx> Visitor<'tcx> for Fence<'_> {
+        fn visit_place(
+            &mut self,
+            place: &mir::Place<'tcx>,
+            context: PlaceContext,
+            location: mir::Location,
+        ) {
+            // The `&mut T` slot `*g` itself may be copied out only by one of
+            // the `copy_sites` collected above, and never moved or written.
+            if self.nested[place.local.as_usize()]
+                && !place.projection.is_empty()
+                && self.error.is_none()
+            {
+                let allowed = match context {
+                    PlaceContext::NonMutatingUse(NonMutatingUseContext::Copy) => {
+                        self.copy_sites.contains(&location)
+                    }
+                    PlaceContext::NonMutatingUse(NonMutatingUseContext::Move)
+                    | PlaceContext::MutatingUse(_) => false,
+                    _ => true,
+                };
+                if !allowed {
+                    self.error = Some(format!(
+                        "{location:?}: the `&mut T` behind a `& &mut T` may only be copied \
+                         into a fresh local, not used as {context:?} of `{place:?}`"
+                    ));
+                }
+            }
+            let Some(def) = self.copies.get(&place.local) else {
+                self.super_place(place, context, location);
+                return;
+            };
+            let read_through = matches!(place.projection.first(), Some(mir::ProjectionElem::Deref))
+                && place.projection[1..]
+                    .iter()
+                    .all(|elem| matches!(elem, mir::ProjectionElem::Field(..)));
+            let allowed = match context {
+                PlaceContext::MutatingUse(MutatingUseContext::Store) => {
+                    place.projection.is_empty() && location == *def
+                }
+                PlaceContext::NonUse(
+                    NonUseContext::StorageLive
+                    | NonUseContext::StorageDead
+                    | NonUseContext::VarDebugInfo,
+                ) => place.projection.is_empty(),
+                PlaceContext::NonMutatingUse(NonMutatingUseContext::SharedBorrow) => {
+                    read_through
+                }
+                PlaceContext::NonMutatingUse(NonMutatingUseContext::Copy) => {
+                    read_through
+                        && (place.projection.len() >= 2
+                            || self.scalar_copies.contains(&place.local))
+                }
+                _ => false,
+            };
+            if !allowed && self.error.is_none() {
+                self.error = Some(format!(
+                    "{:?}: a `&mut T` copied out of a `& &mut T` may only be reborrowed \
+                     shared or read, not used as {context:?} of `{place:?}`",
+                    location
+                ));
+            }
+        }
+    }
+    let mut fence = Fence {
+        copies: &copies,
+        copy_sites: &copy_sites,
+        scalar_copies: &scalar_copies,
+        nested: &nested,
+        error: None,
+    };
+    fence.visit_body(body);
+    match fence.error {
+        Some(err) => Err(err),
+        None => Ok(()),
+    }
+}
+
 /// Promote non-argument locals `_raw : *const P` (never `_0`, arguments, or
 /// `*mut P`) whose only assignments are `try_peel_box_raw_ptr_transmute`
 /// (`CastKind::BoxAsRawPtr` with matching pointee `P`) and whose only uses are
@@ -3428,6 +3595,84 @@ fn core_call_op<'tcx>(
                 Ok(ir::CoreCallOp::PartialEqNe { ty: self_ty })
             } else {
                 Err(format!("unsupported PartialEq::ne types ({self_ty:?}, {rhs_ty:?})"))
+            }
+        }
+        "core::clone::impls::<impl core::clone::Clone for bool>::clone" => {
+            Ok(ir::CoreCallOp::ScalarClone { ty: ir::Ty::Bool })
+        }
+        "core::clone::impls::<impl core::clone::Clone for char>::clone" => {
+            Ok(ir::CoreCallOp::ScalarClone { ty: ir::Ty::Char })
+        }
+        "core::clone::impls::<impl core::clone::Clone for i8>::clone" => {
+            Ok(ir::CoreCallOp::ScalarClone {
+                ty: ir::Ty::Int(IntTy { width: IntWidth::I8, signed: true }),
+            })
+        }
+        "core::clone::impls::<impl core::clone::Clone for i16>::clone" => {
+            Ok(ir::CoreCallOp::ScalarClone {
+                ty: ir::Ty::Int(IntTy { width: IntWidth::I16, signed: true }),
+            })
+        }
+        "core::clone::impls::<impl core::clone::Clone for i32>::clone" => {
+            Ok(ir::CoreCallOp::ScalarClone {
+                ty: ir::Ty::Int(IntTy { width: IntWidth::I32, signed: true }),
+            })
+        }
+        "core::clone::impls::<impl core::clone::Clone for i64>::clone" => {
+            Ok(ir::CoreCallOp::ScalarClone {
+                ty: ir::Ty::Int(IntTy { width: IntWidth::I64, signed: true }),
+            })
+        }
+        "core::clone::impls::<impl core::clone::Clone for i128>::clone" => {
+            Ok(ir::CoreCallOp::ScalarClone {
+                ty: ir::Ty::Int(IntTy { width: IntWidth::I128, signed: true }),
+            })
+        }
+        "core::clone::impls::<impl core::clone::Clone for isize>::clone" => {
+            Ok(ir::CoreCallOp::ScalarClone {
+                ty: ir::Ty::Int(IntTy { width: IntWidth::Isize, signed: true }),
+            })
+        }
+        "core::clone::impls::<impl core::clone::Clone for u8>::clone" => {
+            Ok(ir::CoreCallOp::ScalarClone {
+                ty: ir::Ty::Int(IntTy { width: IntWidth::I8, signed: false }),
+            })
+        }
+        "core::clone::impls::<impl core::clone::Clone for u16>::clone" => {
+            Ok(ir::CoreCallOp::ScalarClone {
+                ty: ir::Ty::Int(IntTy { width: IntWidth::I16, signed: false }),
+            })
+        }
+        "core::clone::impls::<impl core::clone::Clone for u32>::clone" => {
+            Ok(ir::CoreCallOp::ScalarClone {
+                ty: ir::Ty::Int(IntTy { width: IntWidth::I32, signed: false }),
+            })
+        }
+        "core::clone::impls::<impl core::clone::Clone for u64>::clone" => {
+            Ok(ir::CoreCallOp::ScalarClone {
+                ty: ir::Ty::Int(IntTy { width: IntWidth::I64, signed: false }),
+            })
+        }
+        "core::clone::impls::<impl core::clone::Clone for u128>::clone" => {
+            Ok(ir::CoreCallOp::ScalarClone {
+                ty: ir::Ty::Int(IntTy { width: IntWidth::I128, signed: false }),
+            })
+        }
+        "core::clone::impls::<impl core::clone::Clone for usize>::clone" => {
+            Ok(ir::CoreCallOp::ScalarClone {
+                ty: ir::Ty::Int(IntTy { width: IntWidth::Isize, signed: false }),
+            })
+        }
+        "core::clone::Clone::clone" => {
+            let self_raw = fn_args
+                .first()
+                .and_then(|a| a.as_type())
+                .ok_or_else(|| format!("missing Self type argument in {path}"))?;
+            let self_ty = ty(tcx, self_raw)?;
+            if matches!(self_ty, ir::Ty::Bool | ir::Ty::Char | ir::Ty::Int(_)) {
+                Ok(ir::CoreCallOp::ScalarClone { ty: self_ty })
+            } else {
+                Err(format!("unsupported core::clone::Clone::clone type {self_ty:?}"))
             }
         }
         _ => Err(format!("unsupported core/alloc call `{path}`")),
@@ -6819,6 +7064,7 @@ fn body_inner<'tcx>(
     // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/mir/mod.rs#L235-L251
     // A dead local whose type the model cannot express is kept with type
     // `()` ([`ir::dead_local_ty`]), so it does not refuse the body.
+    check_nested_mut_ref_copies(body)?;
     let mentioned = mentioned_locals(body);
     let mut local_tys = body
         .local_decls

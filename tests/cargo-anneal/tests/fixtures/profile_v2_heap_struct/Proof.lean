@@ -52,7 +52,7 @@ private theorem ib_false {α : Type} (c : Bool) {a b : α} (h : c = false) :
 payload enum downcast. -/
 private theorem ite_mut_guard_shared {α : Type} (t : MirTy)
     (ps : List ProjectionElem) {a b : α} :
-    (if (Mutability.beq .shared .mut && projsDowncastNonOptionV2 t ps) = true
+    (if (Mutability.beq .shared .mut && projsDowncastMutUnsafeV2 t ps) = true
       then a else b) = b := rfl
 
 private theorem ib_true {α : Type} (c : Bool) {a b : α} (h : c = true) :

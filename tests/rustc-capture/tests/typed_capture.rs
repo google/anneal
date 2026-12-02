@@ -7265,6 +7265,30 @@ fn profile_v2_refuses_owned_heap_data_outside_its_fragment() {
              }\n",
             "projected move operands",
         ),
+        (
+            "drop-promoted-option-downcast-move",
+            "pub fn selected(mut o: Option<Vec<u8>>, flag: bool) -> usize {\n\
+                 let mut out = 0;\n\
+                 if flag {\n\
+                     if let Some(v) = o {\n\
+                         out = v.len();\n\
+                     }\n\
+                 }\n\
+                 o = Some(Vec::new());\n\
+                 if let Some(v) = o {\n\
+                     out += v.len();\n\
+                 }\n\
+                 out\n\
+             }\n",
+            "projected move operands",
+        ),
+        (
+            "drop-promoted-option-vec-zst-move",
+            "pub fn selected(o: Option<Vec<()>>, flag: bool) -> usize {\n\
+                 if flag { match o { Some(v) => v.len(), None => 0 } } else { 1 }\n\
+             }\n",
+            "projected move operands",
+        ),
     ] {
         let fixture = Capture::new(format!("{prelude}{body}").as_bytes());
         let output = fixture.selected_command().arg("--panic=abort").output().unwrap();
@@ -8317,12 +8341,13 @@ fn profile_v2_lowers_only_tuples_with_non_primitive_owned_elements() {
 /// A local that no statement, terminator, or debuginfo entry mentions is
 /// unobservable, so capture keeps it with type `()` when the model cannot
 /// express its type. `rustc` leaves such locals behind when it removes the
-/// fake borrows of a match guard: here the `&&mut T` borrow of `big_b`'s
-/// scrutinee (`_4`), as in Starnix eBPF's `Type::set_null`, is the only local
-/// erased; the `&&T` borrow of `ws`'s (`_2`), as in `Type::written_scalar`, is
-/// an admitted two-level local and keeps its type. A local that is mentioned,
-/// even only by storage markers and debuginfo, keeps its type and still fails
-/// closed.
+/// fake borrows of a match guard, but those are admitted two-level locals and
+/// keep their types: the `&&T` borrow of `ws`'s scrutinee (`_2`), as in
+/// Starnix eBPF's `Type::written_scalar`, and the `& &mut T` borrow of
+/// `big_b`'s (`_4`), as in `Type::set_null`, so neither body erases a local;
+/// a unit test of `dead_local_ty` in `ir.rs` covers erasure itself. A local
+/// that is mentioned, even only by storage markers and debuginfo, keeps its
+/// type and still fails closed.
 #[test]
 fn profile_v2_erases_only_dead_locals_of_unsupported_types() {
     let src = br#"
@@ -8349,7 +8374,7 @@ fn profile_v2_erases_only_dead_locals_of_unsupported_types() {
     assert!(out.status.success(), "{}\n{}", stdout(&out), stderr(&out));
     let manifest = fixture.manifest();
     let bodies = manifest["program"]["bodies"].as_array().unwrap();
-    for (name, erased) in [("ws", vec![]), ("big_b", vec![4])] {
+    for (name, erased) in [("ws", Vec::<usize>::new()), ("big_b", vec![])] {
         let body = bodies
             .iter()
             .find(|b| b["identity"].as_str().unwrap().ends_with(name))
@@ -8375,10 +8400,12 @@ fn profile_v2_erases_only_dead_locals_of_unsupported_types() {
 /// A match guard binds by reference, so a binding of a field reached through
 /// `&self` is a two-level `&&T` local, as in Starnix eBPF's
 /// `Type::written_scalar` (`&&ScalarValueData`) and `Type::constraint`
-/// (`&&Box<Type>`). Such a local is admitted when both references are shared
-/// and the inner one is an admitted local. A `& &mut T` binding, which a
-/// guard on a `&mut self` match creates, a `&mut &T`, and a `&&T` signature
-/// stay refused.
+/// (`&&Box<Type>`). Such a local is admitted when the outer reference is
+/// shared and the inner one is an admitted local, shared or mutable: a guard
+/// on a `&mut self` match sees its bindings as `& &mut T`. A `&mut &T` and a
+/// `&&T` or `& &mut T` signature stay refused, and so does any use of a
+/// `&mut T` copied out of a `& &mut T` other than a shared reborrow or a read
+/// of a field or of a primitive.
 #[test]
 fn profile_v2_admits_shared_two_level_reference_locals() {
     let src = br#"
@@ -8401,13 +8428,52 @@ fn profile_v2_admits_shared_two_level_reference_locals() {
                 }
             }
         }
+
+        pub struct P { pub x: S, pub y: u64 }
+
+        impl P {
+            pub fn reset_x(&mut self, n: u64) -> u64 {
+                match self {
+                    P { x, .. } if x.x > n => {
+                        x.x = 0;
+                        1
+                    }
+                    _ => 0,
+                }
+            }
+
+            pub fn y_big(&mut self, n: u64) -> bool {
+                match self {
+                    P { y, .. } if *y > n => true,
+                    _ => false,
+                }
+            }
+        }
+
+        impl T {
+            pub fn reset_a(&mut self) -> u64 {
+                match self {
+                    T::A(s) if s.x > 3 => {
+                        s.x = 0;
+                        1
+                    }
+                    _ => 0,
+                }
+            }
+        }
     "#;
     let fixture = Capture::new(src);
     let out = fixture.command().arg("--scope=crate").output().unwrap();
     assert!(out.status.success(), "{}\n{}", stdout(&out), stderr(&out));
     let manifest = fixture.manifest();
     let bodies = manifest["program"]["bodies"].as_array().unwrap();
-    for (name, inner) in [("a_x", "struct"), ("b_big", "box")] {
+    for (name, inner_mut, inner) in [
+        ("a_x", "shared", "struct"),
+        ("b_big", "shared", "box"),
+        ("reset_x", "mut", "struct"),
+        ("y_big", "mut", "int"),
+        ("reset_a", "mut", "struct"),
+    ] {
         let body = bodies
             .iter()
             .find(|b| b["identity"].as_str().unwrap().ends_with(name))
@@ -8415,20 +8481,15 @@ fn profile_v2_admits_shared_two_level_reference_locals() {
         let tys = body["local_tys"].as_array().unwrap();
         assert!(
             tys.iter().any(|t| t["kind"] == "ref"
+                && t["mutability"] == "shared"
                 && t["pointee"]["kind"] == "ref"
+                && t["pointee"]["mutability"] == inner_mut
                 && t["pointee"]["pointee"]["kind"] == inner),
             "{name}: {tys:?}"
         );
     }
 
     for (name, source, needle) in [
-        (
-            "guard-on-mut-self",
-            &b"pub struct S { pub x: u64 }\n\
-               pub enum T { A(S), C }\n\
-               pub fn f(t: &mut T) -> u64 { match t { T::A(s) if s.x > 3 => 1, _ => 0 } }\n"[..],
-            "outside the Profile v2 type fragment",
-        ),
         (
             "mut-outer",
             &b"pub fn f(a: &u8) -> u8 { let mut r: &u8 = a; let m: &mut &u8 = &mut r; **m }\n"[..],
@@ -8439,6 +8500,24 @@ fn profile_v2_admits_shared_two_level_reference_locals() {
             &b"pub struct S { pub x: u64 }\n\
                pub fn f(a: &&S) -> u64 { a.x }\n"[..],
             "nested `&&T` reference",
+        ),
+        (
+            "mut-inner-signature",
+            &b"pub struct S { pub x: u64 }\n\
+               pub fn f(a: &&mut S) -> u64 { a.x }\n"[..],
+            "nested `&&T` reference",
+        ),
+        (
+            "copied-mut-ref-place-mention",
+            &b"pub fn f(m: &mut u8) -> u8 { let x = &m; let _ = **x; 0 }\n"[..],
+            "copied out of a `& &mut T` may only be reborrowed",
+        ),
+        (
+            "copied-mut-ref-whole-struct-read",
+            &b"#[derive(Clone, Copy)]\n\
+               pub struct S { pub a: u64, pub b: u64 }\n\
+               pub fn f(m: &mut S) -> u64 { let x = &m; let v: S = **x; v.a }\n"[..],
+            "copied out of a `& &mut T` may only be reborrowed",
         ),
     ] {
         let fixture = Capture::new(source);
@@ -8814,9 +8893,32 @@ fn profile_v2_captures_option_payload_borrows_through_references() {
                    match o { Some(v) => { let _w: &Vec<()> = v; 1 } None => 0 }\n\
                }\n"[..],
         ),
+        (
+            "vec-zst-move-local",
+            &b"pub struct S { pub o: Option<Vec<()>>, pub n: u32 }\n\
+               pub fn take(s: S) -> Vec<()> {\n\
+                   match s.o { Some(v) => v, None => Vec::new() }\n\
+               }\n"[..],
+        ),
+        (
+            "bool-after-move-local",
+            &b"pub struct S { pub o: Option<bool>, pub v: Vec<u8> }\n\
+               pub fn f(s: S) -> bool {\n\
+                   let _v = s.v;\n\
+                   match s.o { Some(b) => b, None => false }\n\
+               }\n"[..],
+        ),
+        (
+            "bool-after-drop-local",
+            &b"pub struct S { pub o: Option<bool>, pub v: Vec<u8> }\n\
+               pub fn f(mut s: S) -> bool {\n\
+                   s.v = Vec::new();\n\
+                   match s.o { Some(b) => b, None => false }\n\
+               }\n"[..],
+        ),
     ] {
         let fixture = Capture::new(source);
-        let out = fixture.command().arg("--scope=crate").output().unwrap();
+        let out = fixture.command().args(["--panic=abort", "--scope=crate"]).output().unwrap();
         assert_eq!(out.status.code(), Some(1), "{name}: {out:?}");
         let failure = status(&out);
         assert!(failure.to_string().contains("in-memory downcast"), "{name}: {failure}");
@@ -8922,16 +9024,41 @@ fn profile_v2_captures_recursive_payload_enums_and_enum_drop() {
     }
 }
 
-/// What payload-enum capture refuses: a mutable borrow or a write through a
-/// variant downcast, recursion other than through a direct `Box<Self>` or
+/// A mutable borrow of a field of a `Direct` payload enum's variant, as an
+/// `if let` or a `match` on `&mut` takes, is captured: every variant's fields
+/// lie outside the tag, so a store through the borrow cannot change the
+/// variant (`Trusted.MirSemantics.projsDowncastMutUnsafeV2`).
+#[test]
+fn profile_v2_admits_mut_borrows_of_direct_enum_fields() {
+    let fixture = Capture::new(
+        b"pub fn bump(r: &mut Result<u32, u16>) { if let Ok(x) = r { *x = 1; } }\n",
+    );
+    let out = fixture.command().arg("--scope=crate").arg("--panic=abort").output().unwrap();
+    assert!(out.status.success(), "{}\n{}", stdout(&out), stderr(&out));
+    let lean = fixture.lean_source();
+    assert!(
+        lean.contains(
+            "Rvalue.ref Trusted.MirAst.Mutability.mut (Trusted.MirAst.Place.mk 1 \
+             [Trusted.MirAst.ProjectionElem.deref, (Trusted.MirAst.ProjectionElem.downcast 0)"
+        ),
+        "{lean}"
+    );
+}
+
+/// What payload-enum capture refuses: a mutable borrow through a variant
+/// downcast of a niche enum, whose payload may overlap the niche (a `Direct`
+/// enum's fields lie outside its tag, so `Result<u32, u16>` is borrowed
+/// mutably), a write through a downcast, recursion other than through a
+/// direct `Box<Self>` or
 /// `Vec<Self>` field, mutual recursion with a struct, and a reference in a
 /// variant.
 #[test]
 fn profile_v2_refuses_unmodeled_payload_enums() {
     for (name, source, needle) in [
         (
-            "mut-borrow",
-            &b"pub fn bump(r: &mut Result<u32, u16>) { if let Ok(x) = r { *x = 1; } }\n"[..],
+            "mut-borrow-niche",
+            &b"pub enum N { A(bool, u8), B }\n\
+               pub fn bump(n: &mut N) { if let N::A(_, x) = n { *x = 1; } }\n"[..],
             "mutable borrow through a downcast",
         ),
         (
@@ -10320,12 +10447,12 @@ fn profile_v2_refuses_unmodeled_default_partial_eq_nested_refs_and_local_orderin
         (
             "mut_ref_int_partial_eq",
             b"pub fn selected(a: &mut u32, b: &mut u32) -> bool { a == b }\n",
-            "outside the Profile v2 type fragment",
+            "unsupported PartialEq::eq types",
         ),
         (
             "mixed_ref_int_partial_eq",
             b"pub fn selected(a: &u32, b: &mut u32) -> bool { a == b }\n",
-            "outside the Profile v2 type fragment",
+            "unsupported PartialEq::eq types",
         ),
         (
             "nested_ref_signature_param",
@@ -10451,8 +10578,16 @@ fn whole_crate_admits_struct_and_enum_consts_and_refuses_invalid_consts() {
         (
             "heap_enum_const",
             b"pub enum HeapEnum { Empty, Owned(Vec<u8>) }\n\
-              pub const HEAP_ENUM: HeapEnum = HeapEnum::Empty;\n\
+              pub const HEAP_ENUM: HeapEnum = HeapEnum::Owned(Vec::new());\n\
               pub fn read_heap_const() -> HeapEnum { HEAP_ENUM }\n"
+                .as_slice(),
+            "payload enum constant must select a heap-free owned variant",
+        ),
+        (
+            "heap_struct_const",
+            b"pub struct HeapStruct(pub Vec<u8>);\n\
+              pub const HEAP_STRUCT: HeapStruct = HeapStruct(Vec::new());\n\
+              pub fn read_heap_struct() -> HeapStruct { HEAP_STRUCT }\n"
                 .as_slice(),
             "owning a heap buffer is unsupported",
         ),
@@ -10479,6 +10614,7 @@ fn whole_crate_admits_struct_and_enum_consts_and_refuses_invalid_consts() {
                     "interior_mutable_const" => path == "COUNTER",
                     "static_ref_const" => path == "REF",
                     "unused_heap_enum_const" => path == "HEAP_ENUM_UNUSED",
+                    "heap_struct_const" => path == "HEAP_STRUCT" || path == "read_heap_struct",
                     _ => path == "HEAP_ENUM" || path == "read_heap_const",
                 };
                 path_ok && entry["reason"].as_str().unwrap_or("").contains(expected)
@@ -10578,18 +10714,26 @@ fn profile_v2_captures_heap_owning_drop_glue() {
 }
 
 /// `Drop` of projected and dereferenced places: the drop half of
-/// `s.v = ...` through `&mut S` (`drop((*_1).0)`) and of `*e = ...` through
-/// `&mut E` for a payload enum (`drop(*_1)`). (A tuple whose field has drop
-/// glue owns a heap handle and is lowered to a struct, whose partial move is
-/// refused at the move, so a tuple-field `Drop` is covered by the `ir` unit
-/// test instead.)
+/// `s.v = ...` through `&mut S` (`drop((*_1).0)`), of `*e = ...` through
+/// `&mut E` for a payload enum (`drop(*_1)`), and of `a[i] = ...` and
+/// `r.regs[i] = ...` through references to arrays of handles
+/// (`drop((*_1)[_2])`, `drop((*_1).0[_2])`), after their bounds check, and of
+/// `s.v = ...` and `r.regs[i] = ...` on locals (`drop(_1.0)`,
+/// `drop(_1.0[_2])`). (A tuple whose field has drop glue owns a heap handle
+/// and is lowered to a struct, whose partial move is refused at the move, so a
+/// tuple-field `Drop` is covered by the `ir` unit test instead.)
 #[test]
 fn profile_v2_captures_projected_and_deref_drops() {
     let src = b"\
         pub struct S { pub v: Vec<u8>, pub n: u32 }\n\
         pub fn clear(s: &mut S) { s.v = Vec::new(); }\n\
         pub enum E { A(Vec<u8>), B }\n\
-        pub fn set(e: &mut E, v: E) { *e = v; }\n";
+        pub fn set(e: &mut E, v: E) { *e = v; }\n\
+        pub fn set_elem(a: &mut [Vec<u8>; 2], i: usize) { a[i] = Vec::new(); }\n\
+        pub struct R { pub regs: [Vec<u8>; 2] }\n\
+        pub fn set_reg(r: &mut R, i: usize) { r.regs[i] = Vec::new(); }\n\
+        pub fn clear_local(mut s: S) -> S { s.v = Vec::new(); s }\n\
+        pub fn set_local_reg(mut r: R, i: usize) -> R { r.regs[i] = Vec::new(); r }\n";
     let cap = Capture::new(src);
     let out = cap.command().args(["--panic=abort", "--scope=crate"]).output().unwrap();
     assert!(
@@ -10599,13 +10743,69 @@ fn profile_v2_captures_projected_and_deref_drops() {
         stderr(&out)
     );
     let manifest = cap.manifest();
-    for identity in ["rust-path-v1::clear", "rust-path-v1::set"] {
+    for identity in [
+        "rust-path-v1::clear",
+        "rust-path-v1::set",
+        "rust-path-v1::set_elem",
+        "rust-path-v1::set_reg",
+        "rust-path-v1::clear_local",
+        "rust-path-v1::set_local_reg",
+    ] {
         let kinds = body_terminator_kinds(&manifest, identity);
         assert!(kinds.iter().any(|kind| *kind == "drop"), "{identity}: {kinds:?}");
     }
     let lean = cap.lean_source();
     let needle = "Trusted.MirAst.TerminatorKind.drop (Trusted.MirAst.Place.mk 1 \
                   [Trusted.MirAst.ProjectionElem.deref, (Trusted.MirAst.ProjectionElem.field 0";
+    assert!(lean.contains(needle), "missing {needle}:\n{lean}");
+    let needle = "Trusted.MirAst.TerminatorKind.drop (Trusted.MirAst.Place.mk 1 \
+                  [Trusted.MirAst.ProjectionElem.deref, (Trusted.MirAst.ProjectionElem.index";
+    assert!(lean.contains(needle), "missing {needle}:\n{lean}");
+    let needle = "Trusted.MirAst.TerminatorKind.drop (Trusted.MirAst.Place.mk 1 \
+                  [(Trusted.MirAst.ProjectionElem.field 0";
+    assert!(lean.contains(needle), "missing {needle}:\n{lean}");
+}
+
+/// Partial moves out of struct locals: `s.v` out of a local `S`, and the
+/// nested `o.s.v` out of a local `O`, move the field out of the local's stack
+/// allocation (`moveLocalPlaceV2`); the remaining fields are dropped in
+/// place (`drop(_1.1)` style). A variant field (`(p.t as B).1`) is moved out
+/// of a local `P` the same way, and the variant's other field is dropped in
+/// place. A variant field of a tuple temporary (`(_t.1 as Some).0`, from a
+/// `match` on `(x, o)`) is moved out of the tuple's value
+/// (`moveTuplePathV2`).
+#[test]
+fn profile_v2_captures_struct_partial_moves() {
+    let src = b"\
+        pub struct S { pub v: Vec<u8>, pub w: Vec<u8> }\n\
+        pub fn take(s: S) -> Vec<u8> { s.v }\n\
+        pub struct O { pub s: S, pub n: u32 }\n\
+        pub fn take_nested(o: O) -> Vec<u8> { o.s.v }\n\
+        pub enum T { A(u32), B(Box<u8>, Vec<u8>) }\n\
+        pub struct P { pub t: T, pub n: u32 }\n\
+        pub fn take_variant(p: P) -> Vec<u8> {\n\
+            match p.t { T::B(_, v) => v, T::A(_) => Vec::new() }\n\
+        }\n\
+        pub struct A { pub x: u32, pub y: u64 }\n\
+        pub fn take_tuple(x: u32, o: Option<A>) -> u32 {\n\
+            match (x, o) { (_, Some(a)) => a.x, (y, None) => y }\n\
+        }\n";
+    let cap = Capture::new(src);
+    let out = cap.command().args(["--panic=abort", "--scope=crate"]).output().unwrap();
+    assert!(
+        out.status.success(),
+        "struct partial move capture should succeed:\n{}\n{}",
+        stdout(&out),
+        stderr(&out)
+    );
+    let lean = cap.lean_source();
+    let needle = "Trusted.MirAst.ProjectionElem.downcast 1";
+    assert!(lean.contains(needle), "missing {needle}:\n{lean}");
+    let needle = "(Trusted.MirAst.Operand.move (Trusted.MirAst.Place.mk 1 \
+                  [(Trusted.MirAst.ProjectionElem.field 0";
+    assert!(lean.contains(needle), "missing {needle}:\n{lean}");
+    let needle = "Trusted.MirAst.TerminatorKind.drop (Trusted.MirAst.Place.mk 1 \
+                  [(Trusted.MirAst.ProjectionElem.field";
     assert!(lean.contains(needle), "missing {needle}:\n{lean}");
 }
 
@@ -15190,6 +15390,90 @@ pub fn selected(x: u32) -> u32 { *Box::new(x) }
 }
 
 #[test]
+fn captures_rec_adt_rodata_consts() {
+    let src = br#"
+pub enum Node {
+    Unknown,
+    Child(Box<Node>),
+    Owned(Vec<u8>),
+}
+
+pub const DEFAULT_NODE: Node = Node::Unknown;
+pub const DEFAULT_NODE_REF: &Node = &Node::Unknown;
+pub const OPT_RES: Result<Option<u32>, ()> = Ok(Some(5));
+
+pub fn probe(pick: bool) -> u8 {
+    let n = DEFAULT_NODE;
+    let r = if pick { DEFAULT_NODE_REF } else { &n };
+    let extra = match OPT_RES {
+        Ok(Some(_)) => 0,
+        _ => 2,
+    };
+    match r {
+        Node::Unknown => extra,
+        Node::Child(_) | Node::Owned(_) => 1,
+    }
+}
+"#;
+    let good = Capture::new(src);
+    let out = good
+        .command()
+        .arg("--panic=abort")
+        .arg("--select=probe")
+        .output()
+        .expect("capture RecAdt rodata consts in closed Profile v2");
+    assert_eq!(out.status.code(), Some(0), "expected capture success: {out:?}");
+    let env = status(&out);
+    assert_eq!(env["status"], "captured", "{env}");
+    let captured_lean = good.output.join("Captured.lean");
+    let lean_text = std::fs::read_to_string(&captured_lean).unwrap();
+    assert!(lean_text.contains("ConstLit.rodataBytes"), "{lean_text}");
+    assert!(lean_text.contains("ConstLit.rodataRef"), "{lean_text}");
+    assert!(compile_captured_lean_if_trusted_sources_present(&captured_lean));
+
+    // Selecting a heap-owning variant (`Vec::new()`) of a recursive payload
+    // enum constant, or a raw pointer into recursive enum `.rodata`, must fail
+    // closed at capture time.
+    for (name, bad_src) in [
+        (
+            "heap-variant",
+            br#"
+pub enum Node {
+    Unknown,
+    Child(Box<Node>),
+    Owned(Vec<u8>),
+}
+pub const BAD_NODE: Node = Node::Owned(Vec::new());
+pub fn bad() -> Node { BAD_NODE }
+"# as &[u8],
+        ),
+        (
+            "raw-ptr-rodata",
+            br#"
+pub enum Node {
+    Unknown,
+    Child(Box<Node>),
+}
+pub const BAD_RAW: *const Node = &Node::Unknown;
+pub fn bad() -> *const Node { BAD_RAW }
+"#,
+        ),
+    ] {
+        let bad = Capture::new(bad_src);
+        let bad_out = bad
+            .command()
+            .arg("--panic=abort")
+            .arg("--select=bad")
+            .output()
+            .unwrap();
+        assert_ne!(bad_out.status.code(), Some(0), "{name}: expected refusal");
+        let bad_env = status(&bad_out);
+        assert_eq!(bad_env["status"], "unsupported", "{name}: {bad_env}");
+        bad.assert_no_capture_artifacts();
+    }
+}
+
+#[test]
 fn default_allocator_positive_controls_capture_cleanly() {
     // Positive controls: clean `std` `lib` and `bin` crates using `Box`/`Vec`
     // (without `#[global_allocator]`) and a crate with an inactive
@@ -15407,5 +15691,89 @@ pub fn portable_id(x: u32) -> u32 {
     assert!(
         !emitted_non_stub["blocks"].as_array().unwrap().is_empty(),
         "non-stub body must have non-empty blocks: {emitted_non_stub}",
+    );
+}
+
+#[test]
+fn captures_derived_clone_for_primitive_scalars() {
+    let src = br#"
+#[derive(Clone)]
+pub struct Desc {
+    pub offset: usize,
+    pub active: bool,
+    pub tag: char,
+    pub count: u64,
+}
+
+pub fn dup(d: &Desc) -> Desc {
+    d.clone()
+}
+"#;
+    let good = Capture::new(src);
+    let out = good
+        .command()
+        .arg("--panic=abort")
+        .arg("--select=dup")
+        .output()
+        .expect("capture derived Clone on primitive scalars");
+    assert_eq!(out.status.code(), Some(0), "expected capture success: {out:?}");
+    let env = status(&out);
+    assert_eq!(env["status"], "captured", "{env}");
+    let captured_lean = good.output.join("Captured.lean");
+    let lean_text = std::fs::read_to_string(&captured_lean).unwrap();
+    assert!(lean_text.contains("CoreCallOp.scalarClone"), "{lean_text}");
+    assert!(compile_captured_lean_if_trusted_sources_present(&captured_lean));
+
+    // Negative: `f64::clone` must not be admitted as `CoreCallOp::ScalarClone`
+    // (floating-point types are outside the modeled scalar fragment).
+    let float_src = br#"
+pub fn dup_f64(v: &f64) -> f64 {
+    v.clone()
+}
+"#;
+    let bad_float = Capture::new(float_src);
+    let out_float = bad_float
+        .command()
+        .arg("--panic=abort")
+        .arg("--select=dup_f64")
+        .output()
+        .expect("refuse f64::clone");
+    assert_ne!(out_float.status.code(), Some(0), "expected f64::clone refusal");
+    let float_env = status(&out_float);
+    assert_eq!(float_env["status"], "unsupported", "{float_env}");
+    bad_float.assert_no_capture_artifacts();
+
+    // Negative: a user-defined `Clone` impl on a non-primitive struct must be
+    // captured as a regular intra-crate body call, never misclassified as
+    // `CoreCallOp::ScalarClone`.
+    let custom_src = br#"
+pub struct Custom(pub u64);
+
+impl Clone for Custom {
+    fn clone(&self) -> Self {
+        Custom(self.0.wrapping_add(1))
+    }
+}
+
+pub fn dup_custom(c: &Custom) -> Custom {
+    c.clone()
+}
+"#;
+    let custom = Capture::new(custom_src);
+    let out_custom = custom
+        .command()
+        .arg("--panic=abort")
+        .arg("--select=dup_custom")
+        .output()
+        .expect("capture custom Clone impl");
+    assert_eq!(
+        out_custom.status.code(),
+        Some(0),
+        "expected custom Clone capture success: {out_custom:?}"
+    );
+    let custom_lean = std::fs::read_to_string(custom.output.join("Captured.lean")).unwrap();
+    assert!(
+        !custom_lean.contains("CoreCallOp.scalarClone"),
+        "custom Clone impl must not lower to ScalarClone: {custom_lean}"
     );
 }
