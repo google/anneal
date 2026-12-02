@@ -223,7 +223,7 @@ theorem verify : Expected.claim := by
       · refine Or.inl ⟨rfl, Or.inl ⟨{{
             args := [.slicePtr ⟨none, 1, .isize⟩ 0, .scalar ⟨.isize, false, 0⟩],
             callerMem := ⟨[]⟩ }}, ?_, ⟨fun _ => Nat.le_refl 0, True.intro⟩⟩⟩
-        refine ⟨rfl, rfl, ?_, rfl⟩
+        refine ⟨rfl, rfl, ?_, rfl, rfl⟩
         have hTys : List.take Captured.body_0.argumentCount (List.drop 1 Captured.body_0.locals) =
             [.ref .shared (.slice (.int .i8 false)), .int .isize false] := by rfl
         rw [hTys]

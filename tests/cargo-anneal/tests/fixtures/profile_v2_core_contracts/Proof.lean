@@ -663,7 +663,7 @@ private theorem writePlaceV2_local_live {bodyLocals : List MirTy}
     | some s =>
       cases s with
       | dead => rw [hDst] at hWp; cases hWp
-      | immediate _ | indirect _ | partialTuple _ =>
+      | immediate _ | indirect _ | partialTuple _ | movedEnumDiscr _ =>
         exact ⟨_, rfl, by intro h; cases h⟩
 
 /-- Fixture-local `Except` projection over `CoreCallOutcome`. -/
@@ -741,7 +741,7 @@ private theorem evalStepV2_coreCall_ok {p : Program} {body : Body}
   rw [hSlot]
   cases slot with
   | dead => exact False.elim (hNeDead rfl)
-  | immediate _ | indirect _ | partialTuple _ =>
+  | immediate _ | indirect _ | partialTuple _ | movedEnumDiscr _ =>
     dsimp only; rw [hCall']; dsimp only; rw [hWr]; rfl
 
 private theorem evalTerminatorV2_return_any {body : Body} {bb : BasicBlock}
@@ -1643,7 +1643,7 @@ private theorem subslice_correct (q : Query)
         (TerminalOut.returned ⟨.slicePtr pOut outLen, q.callerMem⟩)
     | _ => False := by
   unfold ValidEntryArgsV2 at hValid
-  let ⟨hCM, hMatch, hRefs, hDisj⟩ := hValid
+  let ⟨hCM, hMatch, hRefs, hDisj, _⟩ := hValid
   let ⟨ptr, len, aBits, bBits, hArgs, hPtrW, hATr, hBTr⟩ :=
     checkArgsMatchV2_subslice_inv hMatch
   unfold Spec.subsliceSafety at hSafe
@@ -1845,7 +1845,7 @@ private theorem opt_unwrap_correct (q : Query)
       BehaviorV2 (entryProgForBody Captured.program 1) q
         (TerminalOut.returned ⟨v, q.callerMem⟩)
     | _ => False := by
-  let ⟨hCM, hMatch, _, _⟩ := hValid
+  let ⟨hCM, hMatch, _, _, _⟩ := hValid
   unfold Spec.optUnwrapSafety at hSafe
   cases hArgs : q.args with
   | nil => rw [hArgs] at hSafe; exact False.elim hSafe
@@ -2577,7 +2577,7 @@ private theorem checked_scalar_ovf_ok (m : MemoryState) (cm : CallerMemory)
 private theorem checked_scalar_correct (q : Query)
     (hValid : ValidEntryArgsV2 Captured.body_2 q) :
     WellFormedV2 (entryProgForBody Captured.program 2) q := by
-  let ⟨hCM, hMatch, _, _⟩ := hValid
+  let ⟨hCM, hMatch, _, _, _⟩ := hValid
   let ⟨aBits, bBits, sBits, hArgs, hATr, hBTr, hSTr⟩ :=
     checkArgsMatchV2_u64_u64_u32_inv hMatch
   have hAChk : checkValV2 (.scalar ⟨.i64, false, aBits⟩) (.int .i64 false) = true :=
@@ -2955,7 +2955,7 @@ private theorem execMemReplace_u64_ok (m : MemoryState) (p : PtrVal)
 private theorem slice_and_replace_correct (q : Query)
     (hValid : ValidEntryArgsV2 Captured.body_3 q) :
     WellFormedV2 (entryProgForBody Captured.program 3) q := by
-  let ⟨hCM, hMatch, hRefs, hDisj⟩ := hValid
+  let ⟨hCM, hMatch, hRefs, hDisj, _⟩ := hValid
   let ⟨sPtr, sLen, dPtr, nBits, hArgs, hsW, hdW, hNTr⟩ :=
     checkArgsMatchV2_slice_mutU64_u64_inv hMatch
   have hNChk : checkValV2 (.scalar ⟨.i64, false, nBits⟩) (.int .i64 false) =
@@ -3313,7 +3313,7 @@ private theorem option_ops_of_valid (m : MemoryState) (p : PtrVal)
 private theorem take_option_correct (q : Query)
     (hValid : ValidEntryArgsV2 Captured.body_4 q) :
     WellFormedV2 (entryProgForBody Captured.program 4) q := by
-  let ⟨hCM, hMatch, hRefs, _⟩ := hValid
+  let ⟨hCM, hMatch, hRefs, _, _⟩ := hValid
   cases hArgs : q.args with
   | nil => rw [hArgs] at hMatch; cases hMatch
   | cons a0 r0 =>

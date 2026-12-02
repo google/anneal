@@ -729,27 +729,13 @@ private theorem ownedValidInMem_vec_int {m : MemoryState} {isMut : Bool}
   unfold recEnterBufV2
   try dsimp only
   have hTy : (!tyHasHeapHandleV2 (.int w s)) = true := rfl
-  cases layoutOfTyV2 (.int w s) with
-  | none =>
-    try dsimp only
-    cases p.allocId <;>
-    (try dsimp only) <;>
-    (try rw [ite_bool_false _ (allocIdListContains_nil _)]) <;>
-    (try dsimp only
-     cases ownedHeapBufValidInMem m isMut (.int w s) p cap len with
-     | error k => rfl
-     | ok u => cases u; try dsimp only; rw [ite_bool_true _ hTy])
-  | some lay =>
-    try dsimp only
-    cases !Nat.beq (cap.toNat * lay.size) 0 <;>
-    (try dsimp only) <;>
-    cases p.allocId <;>
-    (try dsimp only) <;>
-    (try rw [ite_bool_false _ (allocIdListContains_nil _)]) <;>
-    (try dsimp only
-     cases ownedHeapBufValidInMem m isMut (.int w s) p cap len with
-     | error k => rfl
-     | ok u => cases u; try dsimp only; rw [ite_bool_true _ hTy])
+  cases p.allocId <;>
+  (try dsimp only) <;>
+  (try rw [ite_bool_false _ (allocIdListContains_nil _)]) <;>
+  (try dsimp only
+   cases ownedHeapBufValidInMem m isMut (.int w s) p cap len with
+   | error k => rfl
+   | ok u => cases u; try dsimp only; rw [ite_bool_true _ hTy])
 
 private theorem recOwnedValidFromV2_vec_int {m : MemoryState} {isMut : Bool}
     {aid : AllocId} {w : IntWidth} {s : Bool} {p : PtrVal} {cap len : UInt64}
@@ -767,49 +753,23 @@ private theorem recOwnedValidFromV2_vec_int {m : MemoryState} {isMut : Bool}
   unfold recEnterBufV2
   try dsimp only
   have hTy : (!tyHasHeapHandleV2 (.int w s)) = true := rfl
-  cases layoutOfTyV2 (.int w s) with
+  cases hAid : p.allocId with
   | none =>
     try dsimp only
-    cases hAid : p.allocId with
-    | none =>
-      try dsimp only
-      cases ownedHeapBufValidInMem m isMut (.int w s) p cap len with
-      | error k => rfl
-      | ok u => cases u; try dsimp only; rw [ite_bool_true _ hTy]
-    | some bid =>
-      try dsimp only
-      cases ownedHeapBufValidInMem m isMut (.int w s) p cap len with
-      | error k => rfl
-      | ok u => cases u; try dsimp only; rw [ite_bool_true _ hTy]
-  | some lay =>
+    cases ownedHeapBufValidInMem m isMut (.int w s) p cap len with
+    | error k => rfl
+    | ok u => cases u; try dsimp only; rw [ite_bool_true _ hTy]
+  | some bid =>
+    rw [hAid] at hDisj
     try dsimp only
-    cases !Nat.beq (cap.toNat * lay.size) 0 with
-    | false =>
-      try dsimp only
-      cases p.allocId <;>
-      (try dsimp only
-       cases ownedHeapBufValidInMem m isMut (.int w s) p cap len with
-       | error k => rfl
-       | ok u => cases u; try dsimp only; rw [ite_bool_true _ hTy])
-    | true =>
-      try dsimp only
-      cases hAid : p.allocId with
-      | none =>
-        try dsimp only
-        cases ownedHeapBufValidInMem m isMut (.int w s) p cap len with
-        | error k => rfl
-        | ok u => cases u; try dsimp only; rw [ite_bool_true _ hTy]
-      | some bid =>
-        rw [hAid] at hDisj
-        try dsimp only
-        have hNotIn : allocIdListContains bid [aid] = false := by
-          unfold allocIdListContains
-          rw [hDisj]; rfl
-        rw [ite_bool_false _ hNotIn]
-        dsimp only
-        cases ownedHeapBufValidInMem m isMut (.int w s) p cap len with
-        | error k => rfl
-        | ok u => cases u; try dsimp only; rw [ite_bool_true _ hTy]
+    have hNotIn : allocIdListContains bid [aid] = false := by
+      unfold allocIdListContains
+      rw [hDisj]; rfl
+    rw [ite_bool_false _ hNotIn]
+    dsimp only
+    cases ownedHeapBufValidInMem m isMut (.int w s) p cap len with
+    | error k => rfl
+    | ok u => cases u; try dsimp only; rw [ite_bool_true _ hTy]
 
 private theorem refValidInMem_vec_u8_ok {m : MemoryState}
     {reqMut : Mutability} {aid : AllocId} {a : Allocation}
@@ -981,7 +941,7 @@ private theorem writePlaceV2_local_live {bodyLocals : List MirTy}
     | some s =>
       cases s with
       | dead => rw [hDst] at hWp; cases hWp
-      | immediate _ | indirect _ | partialTuple _ =>
+      | immediate _ | indirect _ | partialTuple _ | movedEnumDiscr _ =>
         exact ⟨_, rfl, by intro h; cases h⟩
 
 /-- Fixture-local `Except` projection over `CoreCallOutcome`. -/
@@ -1073,7 +1033,7 @@ private theorem evalStepV2_coreCall {p : Program} {frame : FrameState}
   rw [hSlot]
   cases slot with
   | dead => exact False.elim (hNeDead rfl)
-  | immediate _ | indirect _ | partialTuple _ =>
+  | immediate _ | indirect _ | partialTuple _ | movedEnumDiscr _ =>
     dsimp only; rw [hCall']; dsimp only; rw [hWp]; rfl
 
 private theorem evalStepV2_storageDead_indirect {p : Program}
@@ -1216,7 +1176,7 @@ private theorem initStateV2_ok_of {p : Program} {body : Body} {q : Query}
   rcases hStatic' with
     ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨hPW, hMV⟩, _⟩, hEmpty⟩, hArgLt⟩, hStB⟩, hDisc⟩, hCast⟩,
       hAssert⟩, _⟩, _⟩, _⟩, hLocs⟩, _⟩
-  rcases hValid with ⟨hCM, hArgs, hRefs, hSpans⟩
+  rcases hValid with ⟨hCM, hArgs, hRefs, hSpans, _⟩
   unfold initStateV2
   rw [ite_bool_false (!Nat.beq p.pointerWidthBits 64 ||
       !Nat.beq p.mirProfileVersion 2) (by rw [hPW, hMV]; rfl)]
@@ -1715,13 +1675,13 @@ private theorem body0_ok (q : Query)
   have hCM : validCallerMemory q.callerMem = true := hValid.1
   have hInit : initStateV2 (entryProgForBody Captured.program 0) q =
       .ok (s0 q.callerMem (entryMemoryWithCaller q.callerMem).nextAllocId) := by
-    rcases hValid with ⟨_, hArgs, hRefs, hSpans⟩
+    rcases hValid with ⟨_, hArgs, hRefs, hSpans, hOwn⟩
     have hStatic :
         BodyStaticAdmittedV2 (entryProgForBody Captured.program 0)
           Captured.body_0 = true := by
       unfold BodyStaticAdmittedV2; decide
     have hBase := initStateV2_ok_of (p := (entryProgForBody Captured.program 0))
-      (body := Captured.body_0) rfl hStatic ⟨hCM, hArgs, hRefs, hSpans⟩
+      (body := Captured.body_0) rfl hStatic ⟨hCM, hArgs, hRefs, hSpans, hOwn⟩
     have hP0 : (entryProgForBody Captured.program 0).entryDefId = 0 := rfl
     have hArgsEmpty : q.args = [] := by
       cases hQ : q.args with

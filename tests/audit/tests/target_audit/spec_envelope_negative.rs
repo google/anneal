@@ -108,7 +108,7 @@ theorem Proof.verify : ¬ Expected.claim := fun h => by
               cases hWit with
               | intro _ hQ => exact hQ.2.2
             | inr hUninh =>
-              exact hUninh { args := [], callerMem := ⟨[]⟩ } ⟨rfl, rfl, rfl, rfl⟩
+              exact hUninh { args := [], callerMem := ⟨[]⟩ } ⟨rfl, rfl, rfl, rfl, rfl⟩
           | inr hR => exact Bool.noConfusion hR.1
         | succ _ =>
           dsimp [Trusted.Framework.mirEnvelopeModel, Captured.program,

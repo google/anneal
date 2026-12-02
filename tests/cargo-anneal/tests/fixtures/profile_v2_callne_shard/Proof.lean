@@ -91,7 +91,7 @@ theorem tag_val_args_inv {body : Body} {q : Query}
     (hValid : ValidEntryArgsV2 body q) :
     ∃ x y : Nat, q.args = [.enumVal tagE x, .enumVal tagE y] ∧
       (x = 0 ∨ x = 1) ∧ (y = 0 ∨ y = 1) := by
-  let ⟨_, hArgs, _, _⟩ := hValid
+  let ⟨_, hArgs, _, _, _⟩ := hValid
   change checkArgsMatchV2 q.args ((body.locals.drop 1).take body.argumentCount) = true at hArgs
   rw [hParams] at hArgs
   let ⟨v0, v1, hList, hV0, hV1⟩ := checkArgsMatchV2_pair_inv hArgs
@@ -109,7 +109,7 @@ theorem tag_ref_args_inv {body : Body} {q : Query}
       checkValV2 (.ptr pb) refTagTy = true ∧
       refValidInMem (entryMemoryWithCaller q.callerMem) .shared tagTy (.ptr pa) = .ok () ∧
       refValidInMem (entryMemoryWithCaller q.callerMem) .shared tagTy (.ptr pb) = .ok () := by
-  let ⟨_, hArgs, hRefs, _⟩ := hValid
+  let ⟨_, hArgs, hRefs, _, _⟩ := hValid
   change checkArgsMatchV2 q.args ((body.locals.drop 1).take body.argumentCount) = true at hArgs
   change refsValidInMemList (entryMemoryWithCaller q.callerMem)
     ((body.locals.drop 1).take body.argumentCount) q.args = true at hRefs
@@ -586,7 +586,7 @@ theorem eq_correct (q : Query) (hValid : ValidEntryArgsV2 Captured.body_1 q) :
     WellFormedV2 (entryProgForBody Captured.program 1) q := by
   rcases tag_ref_args_inv (body := Captured.body_1) rfl hValid with
     ⟨pa, pb, hList, hV0, hV1, hRA, hRB⟩
-  let ⟨hCM, _, _, _⟩ := hValid
+  let ⟨hCM, _, _, _, _⟩ := hValid
   rcases tag_load_of_refValid hRA with ⟨ida, va, hPaId, hLoadA, hva⟩
   rcases tag_load_of_refValid hRB with ⟨idb, vb, hPbId, hLoadB, hvb⟩
   have hIdx : ∀ {v : Val}, (v = .enumVal tagE 0 ∨ v = .enumVal tagE 1) →
@@ -619,7 +619,7 @@ theorem fake_eq_correct (q : Query) (hValid : ValidEntryArgsV2 Captured.body_0 q
     WellFormedV2 (entryProgForBody Captured.program 0) q := by
   rcases tag_ref_args_inv (body := Captured.body_0) rfl hValid with
     ⟨pa, pb, hList, _, _, _, _⟩
-  let ⟨hCM, _, _, _⟩ := hValid
+  let ⟨hCM, _, _, _, _⟩ := hValid
   have hB0 : Trusted.MirSemantics.getElem? (entryProgForBody Captured.program 0).bodies 0 =
       some Captured.body_0 := rfl
   have hInit : initStateV2 (entryProgForBody Captured.program 0) q =
@@ -652,7 +652,7 @@ theorem fake_caller_correct (k : Nat) (id : String)
     WellFormedV2 (entryProgForBody Captured.program k) q := by
   rcases tag_ref_args_inv (body := fcBody id) rfl hValid with
     ⟨pa, pb, hList, hV0, hV1, hRA, hRB⟩
-  let ⟨hCM, hArgs, hRefs, hDisj⟩ := hValid
+  let ⟨hCM, hArgs, hRefs, hDisj, _⟩ := hValid
   have hBk : Trusted.MirSemantics.getElem? (entryProgForBody Captured.program k).bodies k =
       some (fcBody id) := hB
   have hB0 : Trusted.MirSemantics.getElem? (entryProgForBody Captured.program k).bodies 0 =
@@ -879,7 +879,7 @@ theorem tag_ne_correct (q : Query) (hValid : ValidEntryArgsV2 Captured.body_20 q
         (TerminalOut.returned ⟨.bool (!(Nat.beq x y)), q.callerMem⟩)
     | _ => False := by
   rcases tag_val_args_inv (body := Captured.body_20) rfl hValid with ⟨x, y, hList, hx, hy⟩
-  let ⟨hCM, _, _, _⟩ := hValid
+  let ⟨hCM, _, _, _, _⟩ := hValid
   have hInit : initStateV2 (entryProgForBody Captured.program 20) q =
       .ok (stateV2 (frameV2 20 0 0 (initLocalsLoop Captured.body_20 q.args 0 Captured.body_20.locals))
         q.callerMem (entryMemoryWithCaller q.callerMem)) :=

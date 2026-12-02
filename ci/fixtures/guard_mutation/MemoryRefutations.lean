@@ -247,6 +247,23 @@ theorem refute_mem_v2_slice_uninit :
       ⟨some 1, 0, .isize⟩ 4 = .error .undefined :=
   rfl
 
+/-- Guard `mem_v2_slice_missing_alloc`: `sliceRefRawCheck` rejects a pointer
+whose allocation does not exist, even for a zero-length slice. -/
+theorem refute_mem_v2_slice_missing_alloc :
+    sliceRefRawCheck MemoryState.empty false 1 0 ⟨some 1, 0, .isize⟩ 0 =
+      .error .undefined :=
+  rfl
+
+/-- Anti-overreach canary: unlike `sliceFromRawPartsCheck`
+(`refute_mem_v2_slice_uninit`), `sliceRefRawCheck` accepts uninitialized
+bytes; `refValidInMem` checks element validity itself. -/
+theorem canary_mem_v2_slice_raw_uninit :
+    (match sliceRefRawCheck (singleAllocMem uninitMut4Alloc) false 1 0
+        ⟨some 1, 0, .isize⟩ 4 with
+     | .ok (some _) => True
+     | _ => False) :=
+  trivial
+
 /-- Guard `mem_v2_slice_get_unchecked_oob`: subslicing with `endOff > len`
 faults with `.undefined` even when the underlying allocation has extra bytes. -/
 theorem refute_mem_v2_slice_get_unchecked_oob :

@@ -223,7 +223,7 @@ private theorem body0_ok (q : Query)
         | _, _ => False
       | _, _ => False
     | _ => False := by
-  have ⟨hCM, hArgs, hRefs, hDisj⟩ := hValid
+  have ⟨hCM, hArgs, hRefs, hDisj, _⟩ := hValid
   let ⟨v1, v2, hQ, hArg1, hArg2⟩ := checkArgsMatchV2_pair_inv hArgs
   let ⟨p1, hV1, _⟩ := val_ptr_of_check_ref_u64 hArg1
   let ⟨p2, hV2, _⟩ := val_ptr_of_check_ref_u64 hArg2
@@ -652,7 +652,7 @@ private theorem body1_ok (q : Query)
         | _, _ => False
       | _, _ => False
     | _ => False := by
-  have ⟨hCM, hArgs, hRefs, hDisj⟩ := hValid
+  have ⟨hCM, hArgs, hRefs, hDisj, _⟩ := hValid
   let ⟨v1, v2, hQ, hArg1, hArg2⟩ := checkArgsMatchV2_pair_inv hArgs
   let ⟨p1, hV1, _⟩ := val_ptr_of_check_ref_u64 hArg1
   let ⟨p2, hV2, _⟩ := val_ptr_of_check_ref_u64 hArg2

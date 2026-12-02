@@ -727,11 +727,11 @@ theorem recOwnedValidFromV2_vec_byte {m : MemoryState} {aid : AllocId}
     | Except.ok _ => Except.ok ()
     | Except.error k => Except.error k) = _
   rw [iteF (!Nat.blt cap.toNat isizeMaxBytes) (by rw [hcap]; rfl)]
-  change (match (match (match !(cap.toNat * 1).beq 0, p.allocId with
-      | true, some bid =>
+  change (match (match (match p.allocId with
+      | some bid =>
         if allocIdListContains bid [aid] = true then none
         else some (bid :: [aid])
-      | _, _ => some [aid]) with
+      | none => some [aid]) with
     | none => Except.error FaultKind.undefined
     | some vis' =>
       match ownedHeapBufValidInMem m true byteTy p cap len with
@@ -739,27 +739,21 @@ theorem recOwnedValidFromV2_vec_byte {m : MemoryState} {aid : AllocId}
       | Except.ok () => Except.ok vis') with
     | Except.ok _ => Except.ok ()
     | Except.error k => Except.error k) = _
-  cases !(cap.toNat * 1).beq 0 with
-  | false =>
+  cases hAid : p.allocId with
+  | none =>
     cases ownedHeapBufValidInMem m true byteTy p cap len with
     | error k => rfl
     | ok u => cases u; rfl
-  | true =>
-    cases hAid : p.allocId with
-    | none =>
-      cases ownedHeapBufValidInMem m true byteTy p cap len with
-      | error k => rfl
-      | ok u => cases u; rfl
-    | some bid =>
-      rw [hAid] at hDisj
-      have hNotIn : allocIdListContains bid [aid] = false := by
-        unfold allocIdListContains
-        rw [hDisj]; rfl
-      dsimp only
-      rw [iteF (allocIdListContains bid [aid]) hNotIn]
-      cases ownedHeapBufValidInMem m true byteTy p cap len with
-      | error k => rfl
-      | ok u => cases u; rfl
+  | some bid =>
+    rw [hAid] at hDisj
+    have hNotIn : allocIdListContains bid [aid] = false := by
+      unfold allocIdListContains
+      rw [hDisj]; rfl
+    dsimp only
+    rw [iteF (allocIdListContains bid [aid]) hNotIn]
+    cases ownedHeapBufValidInMem m true byteTy p cap len with
+    | error k => rfl
+    | ok u => cases u; rfl
 
 theorem ownedValidInMem_vec_byte {m : MemoryState} {p : PtrVal}
     {cap len : UInt64} (hcap : Nat.blt cap.toNat isizeMaxBytes = true) :
@@ -774,9 +768,9 @@ theorem ownedValidInMem_vec_byte {m : MemoryState} {p : PtrVal}
     | Except.ok _ => Except.ok ()
     | Except.error k => Except.error k) = _
   rw [iteF (!Nat.blt cap.toNat isizeMaxBytes) (by rw [hcap]; rfl)]
-  change (match (match (match !(cap.toNat * 1).beq 0, p.allocId with
-      | true, some aid => some [aid]
-      | _, _ => some []) with
+  change (match (match (match p.allocId with
+      | some aid => some [aid]
+      | none => some []) with
     | none => Except.error FaultKind.undefined
     | some vis' =>
       match ownedHeapBufValidInMem m true byteTy p cap len with
@@ -784,21 +778,15 @@ theorem ownedValidInMem_vec_byte {m : MemoryState} {p : PtrVal}
       | Except.ok () => Except.ok vis') with
     | Except.ok _ => Except.ok ()
     | Except.error k => Except.error k) = _
-  cases !(cap.toNat * 1).beq 0 with
-  | false =>
+  cases p.allocId with
+  | none =>
     cases ownedHeapBufValidInMem m true byteTy p cap len with
     | error k => rfl
     | ok u => cases u; rfl
-  | true =>
-    cases p.allocId with
-    | none =>
-      cases ownedHeapBufValidInMem m true byteTy p cap len with
-      | error k => rfl
-      | ok u => cases u; rfl
-    | some aid =>
-      cases ownedHeapBufValidInMem m true byteTy p cap len with
-      | error k => rfl
-      | ok u => cases u; rfl
+  | some aid =>
+    cases ownedHeapBufValidInMem m true byteTy p cap len with
+    | error k => rfl
+    | ok u => cases u; rfl
 
 /-- Overwriting the 24 bytes of the stack allocation of `v`. -/
 theorem write_S {cm : CallerMemory} {bs E : List AllocByte}
@@ -2263,7 +2251,7 @@ theorem imm_exit {post : TerminalOut → Prop} (cm : CallerMemory)
 /-- A valid query passes one `usize` argument `n < 2^64`. -/
 theorem fill_validArgs_inv {q : Query} (hValid : ValidEntryArgsV2 fillBody q) :
     ∃ n, n < Nat.pow 2 64 ∧ q.args = [usz n] := by
-  let ⟨_, hMatch, _, _⟩ := hValid
+  let ⟨_, hMatch, _, _, _⟩ := hValid
   let ⟨v0, hArgs, hChk⟩ := checkArgsMatchV2_singleton_inv
     (t0 := usizeTy) hMatch
   let ⟨bits, hv, hWf⟩ := checkValV2_isize_inv hChk
@@ -2410,7 +2398,7 @@ satisfies the bound, so `fill_spec` applies to it and `fill` returns a vector
 of length `3`. -/
 theorem fill_validArgs_three :
     ValidEntryArgsV2 fillBody { args := [usz 3], callerMem := ⟨[]⟩ } :=
-  ⟨rfl, rfl, rfl, rfl⟩
+  ⟨rfl, rfl, rfl, rfl, rfl⟩
 
 theorem fill_returns_three :
     ∃ out, BehaviorV2 fillProg { args := [usz 3], callerMem := ⟨[]⟩ } out ∧

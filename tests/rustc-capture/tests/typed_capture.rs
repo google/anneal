@@ -102,6 +102,26 @@ impl Capture {
     }
 }
 
+/// The right-hand side of `abbrev {name} : Trusted.MirAst.MirTy` in a
+/// rendered capture, which names each struct and enum type once.
+fn ty_def_rhs<'a>(lean: &'a str, name: &str) -> &'a str {
+    let header = format!("abbrev {name} : Trusted.MirAst.MirTy :=\n  ");
+    let start = lean.find(&header).unwrap_or_else(|| panic!("{header}: {lean}")) + header.len();
+    &lean[start..start + lean[start..].find("\n\n").unwrap_or(lean.len() - start)]
+}
+
+/// The name of the first type definition in a rendered capture whose
+/// right-hand side contains `needle`.
+fn ty_def_named(lean: &str, needle: &str) -> String {
+    lean.match_indices("abbrev ty_")
+        .map(|(at, _)| {
+            let name_end = at + 7 + lean[at + 7..].find(' ').unwrap();
+            lean[at + 7..name_end].to_owned()
+        })
+        .find(|name| ty_def_rhs(lean, name).contains(needle))
+        .unwrap_or_else(|| panic!("no type definition contains {needle}: {lean}"))
+}
+
 fn stdout(output: &Output) -> String {
     String::from_utf8_lossy(&output.stdout).into_owned()
 }
@@ -1276,8 +1296,13 @@ fn selected_unit_captures_explicit_fieldless_enum_discriminants_and_variant_aggr
         let aggregate = &aggregate[..aggregate.find(variant).unwrap_or_else(|| {
             panic!("{name}: expected variant {variant:?}: {lean}")
         })];
-        assert!(aggregate.contains("MirTy.enum"), "{name}: {lean}");
-        assert!(!aggregate.contains("MirTy.adtEnum"), "{name}: {lean}");
+        // The aggregate names the enum's type definition (`abbrev ty_<k>`).
+        let rhs = aggregate
+            .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+            .find(|w| w.starts_with("ty_"))
+            .map(|name| ty_def_rhs(&lean, name))
+            .unwrap_or_else(|| panic!("{name}: no type definition: {lean}"));
+        assert!(rhs.starts_with("(Trusted.MirAst.MirTy.enum "), "{name}: {lean}");
     }
 
     // Aggregates other than `()`, `core::cmp::Ordering`, admitted structs,
@@ -8447,8 +8472,9 @@ fn profile_v2_lowers_heap_owning_tuples_to_layout_structs() {
     assert!(lean.contains("[24, 0, 26]"), "{lean}");
     // Building the triple builds that struct; a tuple of primitives is still
     // built as a tuple.
+    let triple_ty = ty_def_named(&lean, "[24, 0, 26]");
     assert!(
-        lean.lines().any(|l| l.contains("Rvalue.aggregateStruct") && l.contains("[24, 0, 26]")),
+        lean.lines().any(|l| l.contains("Rvalue.aggregateStruct") && l.contains(&triple_ty)),
         "{lean}"
     );
     assert!(lean.contains("Trusted.MirAst.Rvalue.aggregateTuple"), "{lean}");
@@ -9553,13 +9579,6 @@ fn profile_v2_refuses_unmodeled_payload_enums() {
             &b"pub struct NoCopy(pub u32);\n\
                pub enum Pair { P(NoCopy, u32), Empty }\n\
                pub fn f(p: Pair) -> u32 { match p { Pair::P(a, b) => a.0 + b, Pair::Empty => 0 } }\n"[..],
-            "projected move operands",
-        ),
-        (
-            "heap-enum-downcast-move",
-            &b"pub fn f(r: Result<Box<u32>, u32>) -> u32 {\n\
-                   match r { Ok(b) => *b, Err(e) => e }\n\
-               }\n"[..],
             "projected move operands",
         ),
     ] {

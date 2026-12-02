@@ -644,34 +644,7 @@ theorem refute_bytes_vec_word_order :
       .ok (some (.optionVal none)) :=
   ⟨rfl, rfl, rfl⟩
 
-/-! ### Zero-capacity / ZST handles, nested alias checks, and nested spans -/
-
-/-- Recursive struct `{ data: Vec<u8>, next: Option<Box<Self>> }` (id `13`). -/
-noncomputable def bZeroCapDefn : MirTy :=
-  .struct_ ⟨13, 32, 3, [0, 24]⟩
-    [.vec (.int .i8 false), .option (.box (.recSelf 13))]
-
-/-- Closed recursive type of `bZeroCapDefn`. -/
-noncomputable def bZeroCapTy : MirTy := .recAdt 13 bZeroCapDefn
-
-/-- Allocation 1 holds a leaf `bZeroCapDefn` whose zero-capacity `Vec<u8>`
-points into allocation 1 itself (`cap = 0, len = 0`). -/
-noncomputable def bZeroCapSharedMem : MemoryState := {
-  allocations := [
-    bTyAlloc 1 bZeroCapDefn
-      (.tuple [.vec ⟨some 1, 0, .isize⟩ 0 0, .optionVal none])
-  ]
-  nextAllocId := 2
-}
-
-/-- Guard `bytes_v2_rec_enter_owns_bytes`: two zero-capacity `Vec<u8>` handles
-inside a recursive value may share provenance with a live allocation because
-neither handle owns bytes (`cap * size = 0`). -/
-theorem refute_bytes_v2_rec_enter_owns_bytes :
-    ownedValidInMem bZeroCapSharedMem false bZeroCapTy
-      (.tuple [.vec ⟨some 1, 0, .isize⟩ 0 0,
-        .optionVal (some (.boxPtr ⟨some 1, 0, .isize⟩ none))]) = .ok () :=
-  rfl
+/-! ### Nested alias checks and nested spans -/
 
 /-- Memory in which allocation 1 holds two `Vec<u8>` handles that both claim
 ownership of non-empty allocation 2 (`cap = 1, len = 1`). -/
@@ -1472,8 +1445,8 @@ noncomputable def nestedSelfAliasBoxMem : MemoryState := {
   nextAllocId := 3
 }
 
-/-- Distinct-allocation `Vec<u64>` (handle in 1, buffer in 2) and zero-capacity
-self-referencing `Vec<u64>` (handle in 3, `cap = len = 0`, owns 0 bytes) for
+/-- Distinct-allocation `Vec<u64>` (handle in 1, buffer in 2) and dangling
+zero-capacity `Vec<u64>` (handle in 3, `cap = len = 0`, no provenance) for
 anti-overreach positive controls. -/
 noncomputable def distinctAndZeroCapVecMem : MemoryState := {
   allocations := [
@@ -1490,7 +1463,7 @@ noncomputable def distinctAndZeroCapVecMem : MemoryState := {
     { allocId := 3
       alignLog2 := 3
       mutability := .mut
-      bytes := encodeVecHandleV2 profileV2TargetEndian ⟨some 3, 0, .isize⟩ 0 0
+      bytes := encodeVecHandleV2 profileV2TargetEndian ⟨none, 8, .isize⟩ 0 0
       live := true },
     { allocId := 4
       alignLog2 := 3
@@ -1504,7 +1477,7 @@ noncomputable def distinctAndZeroCapVecMem : MemoryState := {
 /-- Guard `bytes_v2_ref_valid_self_alias_ptr`: `refValidInMem` seeds the
 owned-buffer visited list with `[aid]`, rejecting self-aliasing `&mut Vec<u64>`,
 `&Vec<u64>`, `&mut Box<u64>`, and `&Box<u64>` while still accepting distinct
-allocations and zero-capacity handles. -/
+allocations and dangling zero-capacity handles. -/
 theorem refute_bytes_v2_ref_valid_self_alias_ptr :
     refValidInMem selfAliasVecMem .mut (.vec (.int .i64 false))
         (.ptr ⟨some 1, 0, .isize⟩) = .error .undefined ∧
@@ -1666,5 +1639,231 @@ theorem refute_bytes_v2_nested_spans_ref_mut_narrow :
         [.ref .shared (.vec u8Ty), .ref .shared (.vec u8Ty)]
         [.ptr ⟨some 1, 0, .isize⟩, .ptr ⟨some 1, 0, .isize⟩]) = true :=
   ⟨rfl, rfl⟩
+
+/-! ### Owned-footprint tree (`ownedTreeOkV2`) -/
+
+/-- `struct S { v: Vec<u64> }`: one 24-byte, 8-aligned field. -/
+noncomputable def heldVecTy : MirTy :=
+  .struct_ ⟨11, 24, 3, [0]⟩ [.vec (.int .i64 false)]
+
+/-- A `Vec<u64>` with capacity 3 and length 0 whose buffer is allocation
+`aid`. -/
+noncomputable def vecIn (aid : AllocId) : Val := .vec ⟨some aid, 0, .isize⟩ 3 0
+
+/-- Allocation `aid`: 24 bytes `bytes`, 8-aligned, mutable, live. -/
+noncomputable def alloc24 (aid : AllocId) (bytes : List AllocByte) :
+    Allocation :=
+  ⟨aid, 3, .mut, bytes, true⟩
+
+/-- The bytes of `S { v: vecIn aid }`. -/
+noncomputable def heldVecBytes (aid : AllocId) : List AllocByte :=
+  match encodeValV2 profileV2TargetEndian heldVecTy (.tuple [vecIn aid]) with
+  | .ok bs => bs
+  | .error _ => []
+
+/-- Allocation `1` holds an `S` whose `Vec`'s buffer is allocation `1`
+itself (a valid empty buffer of three `u64`s). -/
+noncomputable def selfOwnedMem : MemoryState :=
+  { allocations := [alloc24 1 (heldVecBytes 1)], nextAllocId := 2 }
+
+/-- Allocation `1` is an unused 24-byte buffer; allocation `2` holds an `S`
+whose `Vec`'s buffer is allocation `1`. -/
+noncomputable def ownedBufMem : MemoryState :=
+  { allocations := [alloc24 1 (List.replicate 24 .uninit),
+      alloc24 2 (heldVecBytes 1)], nextAllocId := 3 }
+
+/-- Guard `bytes_owned_tree_self`: a `&mut S` whose `Vec` owns the allocation
+that holds `S` (so dropping the `Vec` frees `*self`) is not a valid owned
+forest. -/
+theorem refute_bytes_owned_tree_self :
+    ownedTreeOkV2 selfOwnedMem [.ref .mut heldVecTy]
+      [.ptr ⟨some 1, 0, .isize⟩] = false :=
+  rfl
+
+/-- Guard `bytes_owned_tree_pair_footprints`: two `Vec<u64>` arguments that
+own the same buffer are not a valid owned forest. -/
+theorem refute_bytes_owned_tree_pair_footprints :
+    ownedTreeOkV2 ownedBufMem [.vec (.int .i64 false), .vec (.int .i64 false)]
+      [vecIn 1, vecIn 1] = false :=
+  rfl
+
+/-- Guard `bytes_owned_tree_by_value_root`: a `Vec` passed by value is an
+ownership root, so a second owner of its buffer (here a `&mut S` whose field
+owns it) is refused. -/
+theorem refute_bytes_owned_tree_by_value_root :
+    ownedTreeOkV2 ownedBufMem [.vec (.int .i64 false), .ref .mut heldVecTy]
+      [vecIn 1, .ptr ⟨some 2, 0, .isize⟩] = false :=
+  rfl
+
+/-- Guard `bytes_owned_tree_other_span`: a shared reference into the buffer
+of a `Vec` passed by value (a borrow of a moved owner) is refused. -/
+theorem refute_bytes_owned_tree_other_span :
+    ownedTreeOkV2 ownedBufMem
+      [.vec (.int .i64 false), .ref .shared (.int .i64 false)]
+      [vecIn 1, .ptr ⟨some 1, 0, .isize⟩] = false :=
+  rfl
+
+/-- Guard `bytes_owned_tree_own_span`: a `&mut u64` into the buffer of a
+`Vec` passed by value after it is refused. -/
+theorem refute_bytes_owned_tree_own_span :
+    ownedTreeOkV2 ownedBufMem
+      [.ref .mut (.int .i64 false), .vec (.int .i64 false)]
+      [.ptr ⟨some 1, 0, .isize⟩, vecIn 1] = false :=
+  rfl
+
+/-- Guard `bytes_owned_tree_shared_pairs` (anti-overreach): two shared
+references to the same `S` reach the same buffer, which safe Rust allows, so
+the forest condition admits them. -/
+theorem refute_bytes_owned_tree_shared_pairs :
+    ownedTreeOkV2 ownedBufMem [.ref .shared heldVecTy, .ref .shared heldVecTy]
+      [.ptr ⟨some 2, 0, .isize⟩, .ptr ⟨some 2, 0, .isize⟩] = true :=
+  rfl
+
+/-- Guard `bytes_owned_tree_str_root`: a `&str` pointing into a buffer uniquely
+owned by a `&mut S` (holding a `Vec`) is refused by `ownedTreeOkV2`. -/
+theorem refute_bytes_owned_tree_str_root :
+    ownedTreeOkV2 ownedBufMem
+      [.ref .mut heldVecTy, .ref .shared .str]
+      [.ptr ⟨some 2, 0, .isize⟩, .slicePtr ⟨some 1, 0, .isize⟩ 0] = false :=
+  rfl
+
+/-- Allocations `1` and `2` are unused 24-byte buffers; allocation `3` holds
+two `Vec<u64>` handles, at offsets 0 and 24, that own them. -/
+noncomputable def twoFieldMem : MemoryState :=
+  { allocations := [alloc24 1 (List.replicate 24 .uninit),
+      alloc24 2 (List.replicate 24 .uninit),
+      ⟨3, 3, .mut,
+        encodeVecHandleV2 profileV2TargetEndian ⟨some 1, 0, .isize⟩ 3 0 ++
+          encodeVecHandleV2 profileV2TargetEndian ⟨some 2, 0, .isize⟩ 3 0,
+        true⟩], nextAllocId := 4 }
+
+/-- Anti-overreach canary: two `&mut` to different fields of one allocation,
+each a `Vec<u64>` that owns its own buffer, are a valid owned forest, as safe
+Rust's disjoint field borrows produce. -/
+theorem canary_bytes_owned_tree_mut_fields :
+    ownedTreeOkV2 twoFieldMem
+      [.ref .mut (.vec (.int .i64 false)), .ref .mut (.vec (.int .i64 false))]
+      [.ptr ⟨some 3, 0, .isize⟩, .ptr ⟨some 3, 24, .isize⟩] = true :=
+  rfl
+
+/-! ### Slice references validate each element, not each byte
+
+`refValidInMem` requires every byte of a `&[uN]` to be initialized, but
+decodes each element of any other slice, so padding may stay uninitialized
+while every byte an element's value is read from may not. -/
+
+/-- Memory whose allocation 1 (`alignLog2 = 3`, so aligned for every element
+type below) holds `bytes`. -/
+def sliceMem (bytes : List AllocByte) : MemoryState := {
+  allocations := [{
+    allocId := 1
+    alignLog2 := 3
+    mutability := .shared
+    bytes := bytes
+    live := true
+  }]
+  nextAllocId := 2
+}
+
+/-- Validate a shared slice of `len` elements of `elem` at offset 0 of
+`sliceMem bytes`. -/
+noncomputable def sliceRefValid (elem : MirTy) (bytes : List AllocByte)
+    (len : UInt64) : Except FaultKind Unit :=
+  refValidInMem (sliceMem bytes) .shared (.slice elem)
+    (.slicePtr ⟨some 1, 0, .isize⟩ len)
+
+/-- Guard `bytes_ref_slice_int_all_init`: a `&[u16]` with an uninitialized
+byte is not valid. -/
+theorem refute_bytes_ref_slice_int_all_init :
+    (match sliceRefValid (.int .i16 false) [.init 1 none, .uninit] 1 with
+     | .error .undefined => True
+     | _ => False) :=
+  trivial
+
+/-- Guard `bytes_ref_slice_bool_decoded`: a `&[bool]` whose element byte is
+uninitialized is not valid. -/
+theorem refute_bytes_ref_slice_bool_decoded :
+    (match sliceRefValid .bool [.uninit] 1 with
+     | .error .undefined => True
+     | _ => False) :=
+  trivial
+
+/-- Guard `bytes_ref_slice_char_decoded`: a `&[char]` with one uninitialized
+byte of its four is not valid. -/
+theorem refute_bytes_ref_slice_char_decoded :
+    (match sliceRefValid .char
+        [.init 65 none, .init 0 none, .init 0 none, .uninit] 1 with
+     | .error .undefined => True
+     | _ => False) :=
+  trivial
+
+/-- Guard `bytes_ref_slice_enum_tag_decoded`: a slice of a fieldless enum
+whose tag byte is uninitialized is not valid. -/
+theorem refute_bytes_ref_slice_enum_tag_decoded :
+    (match sliceRefValid (.enum reprU8EnumTy) [.uninit] 1 with
+     | .error .undefined => True
+     | _ => False) :=
+  trivial
+
+/-- Guard `bytes_ref_slice_adt_tag_decoded`: a slice of a payload enum whose
+tag is uninitialized is not valid, even though its payload bytes are. -/
+theorem refute_bytes_ref_slice_adt_tag_decoded :
+    (match sliceRefValid aETy
+        [.uninit, .uninit, .uninit, .uninit,
+         .init 5 none, .init 0 none, .init 0 none, .init 0 none] 1 with
+     | .error .undefined => True
+     | _ => False) :=
+  trivial
+
+/-- Guard `bytes_ref_slice_field_decoded`: a slice of a padded struct whose
+field `b` is partly uninitialized is not valid. -/
+theorem refute_bytes_ref_slice_field_decoded :
+    (match sliceRefValid paddedElemTy
+        [.init 1 none, .uninit, .uninit, .init 0 none] 1 with
+     | .error .undefined => True
+     | _ => False) :=
+  trivial
+
+/-- Guard `bytes_ref_slice_ref_elem_unsupported`: a slice of references is
+outside the supported element types and fails closed, so its uninitialized
+pointer bytes are never decoded. -/
+theorem refute_bytes_ref_slice_ref_elem_unsupported :
+    (match sliceRefValid (.ref .shared .bool) (List.replicate 8 .uninit) 1 with
+     | .error .unsupported => True
+     | _ => False) :=
+  trivial
+
+/-- Anti-overreach canary: an empty slice of `!` is valid, also when its
+pointer has provenance. -/
+theorem canary_bytes_ref_slice_zst_empty :
+    sliceRefValid .never [] 0 = .ok () :=
+  rfl
+
+/-- A slice of `Box<bool>` whose pointer bytes are uninitialized is not valid.
+Both `validateSliceElemsV2` and the later `decodeElemsV2` reject it, so no
+single guard owns this case. -/
+theorem bytes_ref_slice_box_ptr_uninit :
+    (match sliceRefValid (.box .bool) (List.replicate 8 .uninit) 1 with
+     | .error .undefined => True
+     | _ => False) :=
+  trivial
+
+/-- Anti-overreach canary: a slice of a padded struct whose only
+uninitialized byte is padding is valid. -/
+theorem canary_bytes_ref_slice_padding_uninit :
+    sliceRefValid paddedElemTy
+        [.init 1 none, .uninit, .init 2 none, .init 0 none] 1 = .ok () :=
+  rfl
+
+/-- Anti-overreach canary: a slice of `E` holding `E::A(5)` and then
+`E::B(7)` is valid although every byte that neither variant reads (2-3 of
+`A`, 4-7 of `B`) is uninitialized. -/
+theorem canary_bytes_ref_slice_enum_padding_uninit :
+    sliceRefValid aETy
+        [.init 0 none, .init 0 none, .uninit, .uninit,
+         .init 5 none, .init 0 none, .init 0 none, .init 0 none,
+         .init 1 none, .init 0 none, .init 7 none, .init 0 none,
+         .uninit, .uninit, .uninit, .uninit] 2 = .ok () :=
+  rfl
 
 end GuardMutation

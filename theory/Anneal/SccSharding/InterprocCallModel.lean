@@ -394,7 +394,7 @@ theorem evalInterprocStep_congr_on_cone {t₁ t₂ : BinChunkTree Body}
               | none => rfl
               | some slot =>
                 cases slot with
-                | dead | indirect _ | partialTuple _ => rfl
+                | dead | indirect _ | partialTuple _ | movedEnumDiscr _ => rfl
                 | immediate optV =>
                   cases optV with
                   | none => rfl

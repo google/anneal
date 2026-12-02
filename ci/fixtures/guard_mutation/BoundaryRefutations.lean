@@ -130,7 +130,7 @@ theorem refute_boundary_v2_safe_fn_ignores_safety_pre :
     ¬ BodyVerifiedV2 progUnreachableV2 0 bodyUnreachableV2 (fun _ => False) :=
   fun hVer =>
     refute_boundary_v2_wellformed_forbids_faults
-      (hVer.2.2 queryEmpty ⟨rfl, rfl, rfl, rfl⟩ (fun h => Bool.noConfusion h))
+      (hVer.2.2 queryEmpty ⟨rfl, rfl, rfl, rfl, rfl⟩ (fun h => Bool.noConfusion h))
 
 /-- Uninhabited (`MirTy.never`) parameter Profile v2 body with an out-of-bounds
 `StorageLive 9` annotation, failing `BodyStaticAdmittedV2`. -/
@@ -222,7 +222,7 @@ theorem refute_boundary_v2_safe_contract_allow_abort_default :
       { postAbort := fun _ _ => True } :=
   fun hSat =>
     Bool.noConfusion
-      ((hSat.2.2 queryEmpty ⟨rfl, rfl, rfl, rfl⟩ trivial).2
+      ((hSat.2.2 queryEmpty ⟨rfl, rfl, rfl, rfl, rfl⟩ trivial).2
         (.aborted queryEmpty.callerMem) ⟨_, ReachesV2.refl _, ⟨0, rfl, rfl⟩⟩).1
 
 /-- Guard `boundary_v2_safe_contract_post_abort_default`: `SafeContractV2`
@@ -232,7 +232,7 @@ theorem refute_boundary_v2_safe_contract_post_abort_default :
     ¬ BodySatisfiesSafeContractV2 abortSafeProgV2 0 abortSafeBodyV2
       { effects := { allowAbort := true } } :=
   fun hSat =>
-    ((hSat.2.2 queryEmpty ⟨rfl, rfl, rfl, rfl⟩ trivial).2
+    ((hSat.2.2 queryEmpty ⟨rfl, rfl, rfl, rfl, rfl⟩ trivial).2
       (.aborted queryEmpty.callerMem) ⟨_, ReachesV2.refl _, ⟨0, rfl, rfl⟩⟩).2
 
 /-- Profile v2 body where parameter `_2` (`2 <= argumentCount`) is written by
@@ -1050,5 +1050,46 @@ theorem refute_boundary_v2_fake_ptr_metadata_forbids_place_mention :
         (.placeMention { localId := 2, projection := [.deref] }) =
       false :=
   rfl
+
+/-- A body taking two `Vec<u64>` arguments. -/
+noncomputable def sharedZeroCapBody : Body :=
+  { argumentCount := 2,
+    locals := [.unit, .vec (.int .i64 false), .vec (.int .i64 false)],
+    basicBlocks := [] }
+
+/-- Two zero-capacity `Vec<u64>` handles whose pointers both carry provenance
+for live allocation `1`. Because `cap * size = 0`, `valueAccessSpansList` emits
+no spans for either handle and each handle is individually valid under
+`refsValidInMemList`, leaving `ownedTreeOkV2` as the sole check rejecting the
+shared provenance. -/
+noncomputable def sharedZeroCapQuery : Query :=
+  { args := [.vec ⟨some 1, 0, .isize⟩ 0 0, .vec ⟨some 1, 0, .isize⟩ 0 0],
+    callerMem := ⟨[⟨1, 3, .mut, List.replicate 8 (.init 0 none), true⟩]⟩ }
+
+/-- The aliased zero-capacity `Vec<u64>` pair passes every other entry check:
+caller memory, argument types, reference/owned-buffer validity, and
+`valueAccessSpansList` borrow disjointness. -/
+theorem sharedZeroCap_other_entry_checks :
+    let paramTys := (sharedZeroCapBody.locals.drop 1).take
+      sharedZeroCapBody.argumentCount
+    let entryMem := entryMemoryWithCaller sharedZeroCapQuery.callerMem
+    validCallerMemory sharedZeroCapQuery.callerMem = true ∧
+    checkArgsMatchV2 sharedZeroCapQuery.args paramTys = true ∧
+    refsValidInMemList entryMem paramTys sharedZeroCapQuery.args = true ∧
+    spansPairwiseDisjoint
+      (valueAccessSpansList entryMem paramTys sharedZeroCapQuery.args) = true :=
+  ⟨rfl, rfl, rfl, rfl⟩
+
+/-- Guard `boundary_v2_entry_owned_tree`: `ValidEntryArgsV2` refuses two
+zero-capacity `Vec<u64>` arguments that share provenance for allocation `1`
+(`sharedZeroCap_other_entry_checks`). -/
+theorem refute_boundary_v2_entry_owned_tree :
+    ¬ ValidEntryArgsV2 sharedZeroCapBody sharedZeroCapQuery := by
+  intro h
+  have hFalse : ownedTreeOkV2
+      (entryMemoryWithCaller sharedZeroCapQuery.callerMem)
+      ((sharedZeroCapBody.locals.drop 1).take sharedZeroCapBody.argumentCount)
+      sharedZeroCapQuery.args = false := rfl
+  exact Bool.noConfusion (hFalse.symm.trans h.2.2.2.2)
 
 end GuardMutation

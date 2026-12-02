@@ -536,7 +536,7 @@ theorem promote_eff {tg : LocalId → TagV2} {W : PtrVal → Prop} {n0 : Nat}
     | some slot =>
       cases slot with
       | dead => intro h; cases h
-      | partialTuple fs => intro h; cases h
+      | partialTuple _ | movedEnumDiscr _ => intro h; cases h
       | indirect mp0 =>
         dsimp only
         cases isUnsizedTy bt with
@@ -921,6 +921,9 @@ theorem writeLocalE {tg : LocalId → TagV2} {W : PtrVal → Prop} {n0 : Nat}
       exact ⟨FreshStepV2.of_eq hF a, linv_set hL (slotInv_imm hv) b⟩
     | partialTuple fs =>
       let ⟨a, b, _⟩ := Anneal.WlpInvV2.writePlaceDestV2_local_partial hk h
+      exact ⟨FreshStepV2.of_eq hF a, linv_set hL (slotInv_imm hv) b⟩
+    | movedEnumDiscr vi =>
+      let ⟨a, b, _⟩ := Anneal.WlpInvV2.writePlaceDestV2_local_moved hk h
       exact ⟨FreshStepV2.of_eq hF a, linv_set hL (slotInv_imm hv) b⟩
 
 theorem derefStmtE {tg : LocalId → TagV2} {W : PtrVal → Prop}
@@ -2152,7 +2155,7 @@ theorem root_ok {body : Body} {bb : BasicBlock} {f : FrameState}
         cases slot with
         | indirect mp => exact absurd hz (h0 mp)
         | dead => exact Or.inr ⟨_, rfl⟩
-        | partialTuple fs => exact Or.inr ⟨_, rfl⟩
+        | partialTuple _ | movedEnumDiscr _ => exact Or.inr ⟨_, rfl⟩
         | immediate o =>
           cases o with
           | none => exact Or.inr ⟨_, rfl⟩
@@ -2180,7 +2183,7 @@ theorem nonroot_ok {p : Program} {body : Body} {bb : BasicBlock}
         cases slot with
         | indirect mp => exact absurd hz (h0 mp)
         | dead => exact Or.inr ⟨_, rfl⟩
-        | partialTuple fs => exact Or.inr ⟨_, rfl⟩
+        | partialTuple _ | movedEnumDiscr _ => exact Or.inr ⟨_, rfl⟩
         | immediate o =>
           cases o with
           | none => exact Or.inr ⟨_, rfl⟩

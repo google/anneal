@@ -2717,7 +2717,7 @@ theorem evalRefRvalueV2_requires_refValidInMem
           | some slot =>
             cases slot with
             | dead => rw [h_sl] at h_ref; dsimp only at h_ref; cases h_ref
-            | partialTuple _ =>
+            | partialTuple _ | movedEnumDiscr _ =>
               rw [h_sl] at h_ref
               dsimp only at h_ref
               cases baseTy with
@@ -3271,7 +3271,7 @@ theorem resolvePlaceDestV2_deref_requires_mut_ptr
         | unsupported | option _ | range _ | box _ | vec _
         | struct_ _ _ | recAdt _ _ | recSelf _ | adtEnum _ _ =>
           cases h_res
-      | partialTuple _ =>
+      | partialTuple _ | movedEnumDiscr _ =>
         rw [h_sl] at h_res
         cases ptrTy with
         | ref ptrMut pt =>
@@ -3531,7 +3531,7 @@ theorem evalTerminatorV2_return_enforces_callerMem_validity_and_disjoint_spans
               | some slot =>
                 rw [h_sl] at h_t
                 cases slot with
-                | dead | partialTuple _ => cases h_t
+                | dead | partialTuple _ | movedEnumDiscr _ => cases h_t
                 | immediate _ | indirect _ =>
                   cases h_args :
                       evalArgOperandsV2 body.locals frame.locals m args with
@@ -3616,7 +3616,7 @@ theorem evalTerminatorV2_return_enforces_callerMem_validity_and_disjoint_spans
                 rw [h_dst] at h_t
                 cases slot with
                 | dead => dsimp only at h_t; cases h_t
-                | immediate _ | indirect _ | partialTuple _ =>
+                | immediate _ | indirect _ | partialTuple _ | movedEnumDiscr _ =>
                   dsimp only at h_t
                   exact False.elim (h_live h_t)
   | unwindResume | call _ _ _ _ _ | unsupported | callNe _ _ _ _ _
@@ -3639,7 +3639,7 @@ theorem evalTerminatorV2_return_enforces_callerMem_validity_and_disjoint_spans
           rw [h_sl] at h_t
           cases sl with
           | dead => cases h_t
-          | partialTuple _ => cases h_t
+          | partialTuple _ | movedEnumDiscr _ => cases h_t
           | immediate optVal =>
             dsimp only at h_t
             cases h_s : isSupportedV2LocalTy ty with
@@ -3740,7 +3740,7 @@ theorem evalTerminatorV2_return_enforces_callerMem_validity_and_disjoint_spans
                     rw [h_sl] at h_t
                     cases slot with
                     | dead => cases h_t
-                    | partialTuple _ => cases h_t
+                    | partialTuple _ | movedEnumDiscr _ => cases h_t
                     | immediate optVal =>
                       dsimp only at h_t
                       cases optVal with
@@ -4010,9 +4010,8 @@ and `ProfileV2RefMachine` does not yet model `Vec`/`Box` or Tree Borrows,
 enclosing pointee allocation id (`[aid]` / `[a.allocId]`). Consequently,
 `refValidInMem` and `ptrValidInMemFromV2` reject self-aliasing `&mut Vec<u64>`,
 `&Vec<u64>`, `&mut Box<u64>`, `&Box<u64>`, `&mut [Vec<u64>]`, and
-`& &mut Vec<u64>` whose positive-byte heap buffer aliases its own handle
-allocation, while still accepting distinct-allocation and zero-capacity
-handles. -/
+`& &mut Vec<u64>` whose heap buffer aliases its own handle allocation, while
+still accepting distinct-allocation and dangling zero-capacity handles. -/
 theorem refValidInMem_self_aliasing_vec_box_correspondence_controls :
     let u64Ty : MirTy := .int .i64 false
     let selfVecMem : MirSemantics.MemoryState := {
@@ -4055,7 +4054,7 @@ theorem refValidInMem_self_aliasing_vec_box_correspondence_controls :
           live := true },
         { allocId := 3, alignLog2 := 3, mutability := .mut,
           bytes := encodeVecHandleV2 profileV2TargetEndian
-            ⟨some 3, 0, .isize⟩ 0 0,
+            ⟨none, 8, .isize⟩ 0 0,
           live := true }
       ]
       nextAllocId := 4

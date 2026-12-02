@@ -407,7 +407,7 @@ theorem verify : Expected.claim := by
               cases hMap
           | cons _ _ => exact Bool.noConfusion hDom.2.1
       · exact Or.inl ⟨rfl, Or.inl ⟨{{ args := [], callerMem := ⟨[]⟩ }},
-          ⟨rfl, rfl, rfl, rfl⟩, ⟨fun h => Bool.noConfusion h, True.intro⟩⟩⟩
+          ⟨rfl, rfl, rfl, rfl, rfl⟩, ⟨fun h => Bool.noConfusion h, True.intro⟩⟩⟩
     | tail _ hNil => cases hNil
   · intro defId b hGet
     cases defId with
@@ -604,7 +604,7 @@ theorem verify : Expected.claim := by
               cases hMap
           | cons _ _ => exact Bool.noConfusion hDom.2.1
       · exact Or.inl ⟨rfl, Or.inl ⟨{{ args := [], callerMem := ⟨[]⟩ }},
-          ⟨rfl, rfl, rfl, rfl⟩, ⟨fun h => Bool.noConfusion h, True.intro⟩⟩⟩
+          ⟨rfl, rfl, rfl, rfl, rfl⟩, ⟨fun h => Bool.noConfusion h, True.intro⟩⟩⟩
     | tail _ hNil => cases hNil
   · intro defId b hGet
     cases defId with
@@ -1312,7 +1312,7 @@ theorem verify : Expected.claim := by
               cases hMap
           | cons _ _ => exact Bool.noConfusion hDom.2.1
       · exact Or.inl ⟨rfl, Or.inl ⟨{{ args := [], callerMem := ⟨[]⟩ }},
-          ⟨rfl, rfl, rfl, rfl⟩, ⟨fun h => Bool.noConfusion h, True.intro⟩⟩⟩
+          ⟨rfl, rfl, rfl, rfl, rfl⟩, ⟨fun h => Bool.noConfusion h, True.intro⟩⟩⟩
     | tail _ hNil => cases hNil
   · intro s hMem
     cases hMem with
@@ -1589,7 +1589,7 @@ theorem verify : Expected.claim := by
               cases hMap
           | cons _ _ => exact Bool.noConfusion hDom.2.1
       · exact Or.inl ⟨rfl, Or.inl ⟨{{ args := [], callerMem := ⟨[]⟩ }},
-          ⟨rfl, rfl, rfl, rfl⟩, ⟨fun h => Bool.noConfusion h, True.intro⟩⟩⟩
+          ⟨rfl, rfl, rfl, rfl, rfl⟩, ⟨fun h => Bool.noConfusion h, True.intro⟩⟩⟩
     | tail _ hNil => cases hNil
   · intro s hMem
     cases hMem with

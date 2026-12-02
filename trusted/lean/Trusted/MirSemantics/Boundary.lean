@@ -372,12 +372,16 @@ noncomputable def SatisfiesPostV2 (p : Program) (q : Query)
    mutability narrowed by reference mutability (`valueAccessSpansList` and
    `spansPairwiseDisjoint`), while raw pointers remain unconstrained (so
    unsafe functions must explicitly discharge raw pointer safety in
-   `SpecsV2.safety`).
+   `SpecsV2.safety`);
+4. the heap buffers owned by the arguments, by value or through references,
+   form a forest disjoint from every uniquely held argument's storage
+   (`ownedTreeOkV2`).
 
-Item 3 is a hypothesis of `BodyVerifiedV2`, not a runtime check, so anything
-it requires beyond Rust's actual contract narrows the quantified inputs. Two
-parts rest on rules that are not settled upstream, and receipts record
-them as assumptions:
+Items 3 and 4 are hypotheses of `BodyVerifiedV2`, not runtime checks, so
+anything they require beyond Rust's actual contract narrows the quantified
+inputs. Three parts rest on rules that are not settled upstream or are
+library rather than language invariants, and receipts record them as
+assumptions:
 - (i) Every `&T`/`&mut T`/`&[T]` argument points to an initialized, valid
   pointee. The Reference calls this point debated
   (`src/behavior-considered-undefined.md:195-199`, `rust-lang/reference`
@@ -404,14 +408,49 @@ them as assumptions:
   `rust-lang/rust` `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`) tests the
   allocation's size (`size != Size::ZERO`) rather than the pointee span; gating
   on pointee span is intentionally more permissive for runtime callers and
-  strictly widens `ValidEntryArgsV2`. -/
+  strictly widens `ValidEntryArgsV2`.
+- (iii) Item 4: owned buffers form a tree. This is the safety invariant of
+  `Box` and `Vec`, which own their allocation uniquely through `Unique<T>`
+  (`library/core/src/ptr/unique.rs:7-15`, same pin):
+
+  > "A wrapper around a raw non-null `*mut T` that indicates that the
+  > possessor of this wrapper owns the referent. Useful for building
+  > abstractions like `Box<T>`, `Vec<T>`, `String`, and `HashMap<K, V>`.
+  >
+  > Unlike `*mut T`, `Unique<T>` behaves "as if" it were an instance of `T`.
+  > It implements `Send`/`Sync` if `T` is `Send`/`Sync`. It also implies
+  > the kind of strong aliasing guarantees an instance of `T` can expect:
+  > the referent of the pointer should not be modified without a unique path
+  > to its owning Unique."
+
+  (Rewrapped here.)
+
+  It is not language-level validity, so an `unsafe` caller that passes two
+  owners of one buffer, or a buffer that holds its own owner, is outside the
+  quantified inputs. Without it the model admits such states, and a body that
+  drops the owned value can free the storage it then writes.
+
+  This is stricter than Rust in one case: a `Box` or `Vec` whose pointer
+  carries provenance owns that allocation here even when it owns zero bytes
+  (a zero-sized element type, or zero capacity), and the tree condition
+  applies to it as to any other owned buffer. Rust lets such a handle point
+  into storage that something else owns
+  (`library/alloc/src/vec/mod.rs:552-553`, same pin):
+
+  > "If `T` is a zero-sized type or the capacity is zero, `ptr` need
+  > only be non-null and aligned."
+
+  (Rewrapped here.) Safe code does not build them: `Vec::new` and `Box::new`
+  of a zero-sized value use `NonNull::dangling`, which carries no provenance
+  and owns nothing. -/
 noncomputable def ValidEntryArgsV2 (body : Body) (q : Query) : Prop :=
   let paramTys := (body.locals.drop 1).take body.argumentCount
   let entryMem := entryMemoryWithCaller q.callerMem
   validCallerMemory q.callerMem = true ∧
   checkArgsMatchV2 q.args paramTys = true ∧
   refsValidInMemList entryMem paramTys q.args = true ∧
-  spansPairwiseDisjoint (valueAccessSpansList entryMem paramTys q.args) = true
+  spansPairwiseDisjoint (valueAccessSpansList entryMem paramTys q.args) = true ∧
+  ownedTreeOkV2 entryMem paramTys q.args = true
 
 /-- Unconditional static admission predicate for executable (non-external)
 Profile v2 bodies (`p.mirProfileVersion = 2`, `body.isExternal = false`) and

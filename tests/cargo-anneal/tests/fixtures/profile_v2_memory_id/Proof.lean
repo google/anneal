@@ -488,7 +488,7 @@ private theorem initStateV2_ok_of {p : Program} {body : Body} {q : Query}
   rcases hStatic' with
     ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨hPW, hMV⟩, _⟩, hEmpty⟩, hArgLt⟩, hStB⟩, hDisc⟩, hCast⟩,
       hAssert⟩, _⟩, _⟩, _⟩, hLocs⟩, _⟩
-  rcases hValid with ⟨hCM, hArgs, hRefs, hSpans⟩
+  rcases hValid with ⟨hCM, hArgs, hRefs, hSpans, _⟩
   unfold initStateV2
   rw [ib_false (!Nat.beq p.pointerWidthBits 64 ||
       !Nat.beq p.mirProfileVersion 2) (by rw [hPW, hMV]; rfl)]
@@ -555,7 +555,7 @@ private theorem entry_ref_inv {body : Body} {q : Query} {pt : MirTy}
     ∃ pv : PtrVal, q.args = [.ptr pv] ∧ pv.width = .isize ∧
       refValidInMem (entryMemoryWithCaller q.callerMem) .shared pt (.ptr pv) =
         .ok () := by
-  rcases hValid with ⟨_, hArgs, hRefs, _⟩
+  rcases hValid with ⟨_, hArgs, hRefs, _, _⟩
   have hArgs' : checkArgsMatchV2 q.args [.ref .shared pt] = true := by
     rw [← hParams]; exact hArgs
   have hRefs' : refsValidInMemList (entryMemoryWithCaller q.callerMem)

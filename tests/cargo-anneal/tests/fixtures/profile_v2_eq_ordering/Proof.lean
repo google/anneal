@@ -220,7 +220,7 @@ private theorem body0_ok (q : Query)
       (TerminalOut.returned
         ⟨.tuple [.scalar ⟨.i32, false, BitVec.ofNat 128 0⟩, .bool false],
           q.callerMem⟩) := by
-  have ⟨hCM, hArgs, _, _⟩ := hValid
+  have ⟨hCM, hArgs, _, _, _⟩ := hValid
   cases hQ : q.args with
   | cons _ _ => rw [hQ] at hArgs; cases hArgs
   | nil =>
@@ -441,7 +441,7 @@ private theorem body1_ok (q : Query)
         | _, _ => False
       | _, _ => False
     | _ => False := by
-  have ⟨hCM, hArgs, hRefs, hDisj⟩ := hValid
+  have ⟨hCM, hArgs, hRefs, hDisj, _⟩ := hValid
   let ⟨v1, v2, hQ, hArg1, hArg2⟩ := checkArgs_len2 hArgs
   let ⟨p1, hV1, hW1⟩ := val_ptr_of_check_ref_u32 hArg1
   let ⟨p2, hV2, hW2⟩ := val_ptr_of_check_ref_u32 hArg2
@@ -1143,7 +1143,7 @@ private theorem body2_ok (q : Query)
     WellFormedV2 (entryProgForBody Captured.program 2) q ∧
     BehaviorV2 (entryProgForBody Captured.program 2) q
       (TerminalOut.returned ⟨.tuple [.bool true, .bool false], q.callerMem⟩) := by
-  have ⟨hCM, hArgs, _, _⟩ := hValid
+  have ⟨hCM, hArgs, _, _, _⟩ := hValid
   let ⟨v1, v2, hQ, hArg1, hArg2⟩ := checkArgs_len2 hArgs
   have hV1 := val_unit_of_check hArg1
   have hV2 := val_unit_of_check hArg2
@@ -1623,7 +1623,7 @@ private theorem body3_ok (q : Query)
       BehaviorV2 (entryProgForBody Captured.program 3) q
         (TerminalOut.returned ⟨.ordering expected, q.callerMem⟩)
     | _ => False := by
-  have ⟨hCM, hArgs, _, _⟩ := hValid
+  have ⟨hCM, hArgs, _, _, _⟩ := hValid
   let ⟨v1, v2, hQ, hArg1, hArg2⟩ := checkArgs_len2 hArgs
   let ⟨aSv, hV1, hAW, hAS, hAT⟩ := val_u8_of_check hArg1
   let ⟨bSv, hV2, hBW, hBS, hBT⟩ := val_u8_of_check hArg2

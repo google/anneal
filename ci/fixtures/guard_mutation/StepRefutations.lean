@@ -6261,22 +6261,21 @@ noncomputable def zstAdtEnumTy : MirTy :=
   .adtEnum ⟨97, 0, 0, .isize, true, [0], 0, .i8, false, 0, 0, .single⟩
     [.struct_ ⟨98, 0, 0, [0]⟩ [.unit]]
 
-/-- Guards `step_v2_adt_move_downcast_no_heap` and
-`step_v2_adt_move_downcast_single_field_only`: moving out of an immediate
-payload enum local succeeds for a single-field variant of a non-heap enum, but
-fails closed with `.unsupported` when the enum owns a heap handle or the
-variant has more than one field. -/
+/-- Guard `step_v2_adt_move_downcast_single_field_only`: moving out of an
+immediate payload enum local succeeds for a single-field variant (including on
+a heap-owning enum, recording `.movedEnumDiscr`), but fails closed with
+`.unsupported` when the variant has more than one field. -/
 theorem refute_step_v2_adt_move_downcast_guards :
     (readPlaceV2 [.unit, dmPlainEnumTy]
         [.immediate none, .immediate (some (.adtVal 0 (.tuple [srU8 7])))]
         MemoryState.empty true
         ⟨1, [.downcast 0, .field 0 (.int .i8 false)]⟩).map (·.2.1) =
       .ok (some (srU8 7)) ∧
-    readPlaceV2 [.unit, dmHeapEnumTy]
+    (readPlaceV2 [.unit, dmHeapEnumTy]
         [.immediate none, .immediate (some (.adtVal 0 (.tuple [srU8 7])))]
         MemoryState.empty true
-        ⟨1, [.downcast 0, .field 0 (.int .i8 false)]⟩ =
-      .error .unsupported ∧
+        ⟨1, [.downcast 0, .field 0 (.int .i8 false)]⟩).map (·.2.1) =
+      .ok (some (srU8 7)) ∧
     readPlaceV2 [.unit, dmPlainEnumTy]
         [.immediate none,
          .immediate (some (.adtVal 1 (.tuple [srU8 7, srU8 9])))]
@@ -7914,44 +7913,6 @@ theorem refute_core_scalar_clone_invalid_bytes :
       .bool = .error .undefined :=
   rfl
 
-/-- Guard `step_v2_move_option_heap_keeps_discriminant`: moving
-`((_1 as Some).0)` out of an immediate heap-owning `Option<Box<u8>>` local
-leaves `_1` intact so a subsequent drop-elaborated `discriminant(_1)` returns
-`1` instead of faulting `.undefined`, while moving out of a non-heap
-`Option<u32>` still deinitializes `_1`. -/
-theorem refute_step_v2_move_option_heap_keeps_discriminant :
-    let optBoxTy : MirTy := .option (.box (.int .i8 false))
-    let optU32Ty : MirTy := .option (.int .i32 false)
-    let boxVal : Val := .ptr ⟨some 1, 0, .isize⟩
-    let mem : MemoryState :=
-      { allocations := [{
-          allocId := 1
-          alignLog2 := 0
-          mutability := .mut
-          bytes := [.init 7]
-          live := true }]
-      , nextAllocId := 2 }
-    (match readPlaceV2 [.unit, optBoxTy]
-        [.immediate none, .immediate (some (.optionVal (some boxVal)))]
-        mem true ⟨1, [.downcast 1, .field 0 (.box (.int .i8 false))]⟩ with
-     | .ok (_, _, locals1, mem1) =>
-       match evalRvalueV2 [.unit, optBoxTy] locals1 mem1 (.int .isize true)
-           (.discriminant ⟨1, []⟩) with
-       | .ok (v, _, _) => Except.ok v
-       | .error k => Except.error k
-     | .error k => Except.error k) = Except.ok (Val.scalar ⟨.isize, true, 1⟩) ∧
-    (match readPlaceV2 [.unit, optU32Ty]
-        [.immediate none, .immediate (some (.optionVal (some (Val.scalar ⟨.i32, false, 9⟩))))]
-        MemoryState.empty true ⟨1, [.downcast 1, .field 0 (.int .i32 false)]⟩ with
-     | .ok (_, _, locals1, mem1) =>
-       match evalRvalueV2 [.unit, optU32Ty] locals1 mem1 (.int .isize true)
-           (.discriminant ⟨1, []⟩) with
-       | .ok (v, _, _) => Except.ok v
-       | .error k => Except.error k
-     | .error k => Except.error k) = Except.error .undefined :=
-  ⟨rfl, rfl⟩
-
-
 /-! ### `mem::replace` and `Option::take` of owned data -/
 
 /-- The owned `Vec<u8>` type. -/
@@ -8418,6 +8379,145 @@ theorem refute_step_v2_ref_mut_niche_admitted :
       .ok (.ptr ⟨some 1, 2, .isize⟩, nfLocals 1, nfMem) ∧
     evalRefRvalueV2 nfTys (nfLocals 2) nfMem (.ref .mut nfOptU8) .mut
         ⟨2, [.deref, .downcast 1, .field 0 nfOptU8]⟩ = .error .undefined :=
+  ⟨rfl, rfl, rfl⟩
+
+/-! ### Discriminant-only moved immediate enums (`LocalSlot.movedEnumDiscr`) -/
+
+/-- Minimal 2-variant direct-tag payload enum `Result<u32, u8>` with
+discriminants `0` (`Ok`) and `1` (`Err`). -/
+noncomputable def medAdtTy : MirTy :=
+  .adtEnum ⟨91, 8, 2, .isize, true, [0, 1], 0, .i8, false, 0, 1, .direct⟩
+    [.struct_ ⟨910, 8, 2, [4]⟩ [.int .i32 false],
+     .struct_ ⟨911, 8, 2, [4]⟩ [.int .i8 false]]
+
+/-- Minimal `Option<u32>` type for downcast-move tests. -/
+noncomputable def medOptTy : MirTy := .option (.int .i32 false)
+
+/-- Local list `[isize, Option<u32>, Result<u32, u8>]`. -/
+noncomputable def medBodyLocals : List MirTy :=
+  [.int .isize true, medOptTy, medAdtTy]
+
+/-- Value `Some(42_u32)` for `medOptTy`. -/
+noncomputable def medSomeVal : Val :=
+  .optionVal (some (.scalar ⟨.i32, false, BitVec.ofNat 128 42⟩))
+
+/-- Value `Ok(42_u32)` (variant `0`) for `medAdtTy`. -/
+noncomputable def medOkVal : Val :=
+  .adtVal 0 (.tuple [.scalar ⟨.i32, false, BitVec.ofNat 128 42⟩])
+
+/-- Value `Err(7_u8)` (variant `1`) for `medAdtTy`. -/
+noncomputable def medErrVal : Val :=
+  .adtVal 1 (.tuple [.scalar ⟨.i8, false, BitVec.ofNat 128 7⟩])
+
+/-- Slots with `_1 = .movedEnumDiscr 1` and `_2 = .movedEnumDiscr 0`. -/
+noncomputable def medMovedLocals : List LocalSlot :=
+  [.immediate none, .movedEnumDiscr 1, .movedEnumDiscr 0]
+
+/-- Minimal body dropping local `1` (an `Option<Box<u32>>` with drop glue). -/
+noncomputable def medDropOptBoxBody : Body := {
+  argumentCount := 1
+  locals := [.unit, .option (.box (.int .i32 false))]
+  basicBlocks := [{
+    statements := []
+    terminator := .drop ⟨1, []⟩ 0 .continue_
+  }]
+}
+
+/-- Guard `step_v2_moved_enum_discr_records_variant`: moving a variant field out
+of an immediate `Option` or payload enum records `.movedEnumDiscr vi` so
+subsequent drop-elaboration `Rvalue.discriminant` reads return the original
+variant's discriminant (`1isize` for `Some`, `0isize` for `Ok`, `1isize` for
+`Err`). -/
+theorem refute_step_v2_moved_enum_discr_records_variant :
+    readPlaceV2 medBodyLocals
+        [.immediate none, .immediate (some medSomeVal), .immediate (some medOkVal)]
+        MemoryState.empty true ⟨1, [.downcast 1, .field 0 (.int .i32 false)]⟩ =
+      .ok (.int .i32 false, some (.scalar ⟨.i32, false, BitVec.ofNat 128 42⟩),
+        [.immediate none, .movedEnumDiscr 1, .immediate (some medOkVal)],
+        MemoryState.empty) ∧
+    readPlaceV2 medBodyLocals
+        [.immediate none, .immediate (some medSomeVal), .immediate (some medOkVal)]
+        MemoryState.empty true ⟨2, [.downcast 0, .field 0 (.int .i32 false)]⟩ =
+      .ok (.int .i32 false, some (.scalar ⟨.i32, false, BitVec.ofNat 128 42⟩),
+        [.immediate none, .immediate (some medSomeVal), .movedEnumDiscr 0],
+        MemoryState.empty) ∧
+    evalRvalueV2 medBodyLocals medMovedLocals MemoryState.empty
+        (.int .isize true) (.discriminant ⟨1, []⟩) =
+      .ok (.scalar ⟨.isize, true, BitVec.ofNat 128 1⟩,
+        medMovedLocals, MemoryState.empty) ∧
+    evalRvalueV2 medBodyLocals medMovedLocals MemoryState.empty
+        (.int .isize true) (.discriminant ⟨2, []⟩) =
+      .ok (.scalar ⟨.isize, true, BitVec.ofNat 128 0⟩,
+        medMovedLocals, MemoryState.empty) ∧
+    evalRvalueV2 medBodyLocals
+        [.immediate none, .movedEnumDiscr 1, .movedEnumDiscr 1]
+        MemoryState.empty (.int .isize true) (.discriminant ⟨2, []⟩) =
+      .ok (.scalar ⟨.isize, true, BitVec.ofNat 128 1⟩,
+        [.immediate none, .movedEnumDiscr 1, .movedEnumDiscr 1],
+        MemoryState.empty) :=
+  ⟨rfl, rfl, rfl, rfl, rfl⟩
+
+/-- Guard `step_v2_moved_enum_discr_no_reread`: after a downcast move leaves
+`.movedEnumDiscr vi`, any second read or move of the moved variant field or of
+the whole local faults with `.undefined` (preventing double-move / aliasing). -/
+theorem refute_step_v2_moved_enum_discr_no_reread :
+    readPlaceV2 medBodyLocals medMovedLocals MemoryState.empty false ⟨1, []⟩ =
+      .error .undefined ∧
+    readPlaceV2 medBodyLocals medMovedLocals MemoryState.empty true ⟨1, []⟩ =
+      .error .undefined ∧
+    readPlaceV2 medBodyLocals medMovedLocals MemoryState.empty false
+        ⟨1, [.downcast 1, .field 0 (.int .i32 false)]⟩ =
+      .error .undefined ∧
+    readPlaceV2 medBodyLocals medMovedLocals MemoryState.empty true
+        ⟨1, [.downcast 1, .field 0 (.int .i32 false)]⟩ =
+      .error .undefined ∧
+    readPlaceV2 medBodyLocals medMovedLocals MemoryState.empty false
+        ⟨2, [.downcast 0, .field 0 (.int .i32 false)]⟩ =
+      .error .undefined ∧
+    readPlaceV2 medBodyLocals medMovedLocals MemoryState.empty true
+        ⟨2, [.downcast 0, .field 0 (.int .i32 false)]⟩ =
+      .error .undefined :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+/-- Guard `step_v2_moved_enum_discr_checks`: reading `discriminant` of a
+`.movedEnumDiscr` slot rejects out-of-range variant indices and mismatched
+destination types with `.unsupported`, and `TerminatorKind.drop` on a
+`.movedEnumDiscr` local faults `.unsupported`. -/
+theorem refute_step_v2_moved_enum_discr_checks :
+    evalRvalueV2 medBodyLocals
+        [.immediate none, .movedEnumDiscr 2, .movedEnumDiscr 0]
+        MemoryState.empty (.int .isize true) (.discriminant ⟨1, []⟩) =
+      .error .unsupported ∧
+    evalRvalueV2 medBodyLocals medMovedLocals MemoryState.empty
+        (.int .i8 false) (.discriminant ⟨1, []⟩) =
+      .error .unsupported ∧
+    evalRvalueV2 medBodyLocals
+        [.immediate none, .movedEnumDiscr 1, .movedEnumDiscr 9]
+        MemoryState.empty (.int .isize true) (.discriminant ⟨2, []⟩) =
+      .error .unsupported ∧
+    evalRvalueV2 medBodyLocals medMovedLocals MemoryState.empty
+        (.int .i8 false) (.discriminant ⟨2, []⟩) =
+      .error .unsupported ∧
+    (match evalTerminatorV2 medDropOptBoxBody
+        { statements := [], terminator := .drop ⟨1, []⟩ 0 .continue_ }
+        { defId := 0, blockIdx := 0, stmtIdx := 0,
+          locals := [.immediate (some .unit), .movedEnumDiscr 1] }
+        MemoryState.empty {} with
+     | .fault .unsupported => True
+     | _ => False) :=
+  ⟨rfl, rfl, rfl, rfl, trivial⟩
+
+/-- Guard `step_v2_moved_enum_discr_overwrite`: overwriting a whole
+`.movedEnumDiscr` local via `writePlaceDestV2` and `destCopySpanV2` succeeds
+and restores an initialized `.immediate (some v)` slot. -/
+theorem refute_step_v2_moved_enum_discr_overwrite :
+    writePlaceDestV2 medMovedLocals MemoryState.empty (.local 2) medAdtTy
+        medErrVal =
+      .ok ([.immediate none, .movedEnumDiscr 1, .immediate (some medErrVal)],
+        MemoryState.empty) ∧
+    destCopySpanV2 medMovedLocals (.local 2) medAdtTy = some (.immPath 2 []) ∧
+    srcPlaceCopySpanV2 medBodyLocals medMovedLocals MemoryState.empty ⟨2, []⟩ =
+      some (.immPath 2 []) :=
   ⟨rfl, rfl, rfl⟩
 
 end GuardMutation

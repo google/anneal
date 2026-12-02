@@ -318,7 +318,7 @@ theorem resolveDeref {bl : List MirTy} {l : List LocalSlot} {m : MemoryState}
       cases slot with
       | dead => intro h; cases h
       | indirect mp => exact absurd hz (hNw mp)
-      | partialTuple fs =>
+      | partialTuple _ | movedEnumDiscr _ =>
         cases bt with
         | ref mu pt =>
           dsimp only
@@ -436,6 +436,9 @@ theorem writeLocal_set {l : List LocalSlot} {m : MemoryState} {k : LocalId}
       exact ⟨a, b⟩
     | partialTuple fs =>
       let ⟨a, b, _⟩ := Anneal.WlpInvV2.writePlaceDestV2_local_partial hk h
+      exact ⟨a, b⟩
+    | movedEnumDiscr vi =>
+      let ⟨a, b, _⟩ := Anneal.WlpInvV2.writePlaceDestV2_local_moved hk h
       exact ⟨a, b⟩
 
 theorem derefStmt_set {body : Body} {f : FrameState} {m : MemoryState}

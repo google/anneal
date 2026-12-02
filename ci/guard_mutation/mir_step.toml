@@ -2439,21 +2439,6 @@ theorem_name = "refute_step_v2_adt_rec_aggregate"
 needs_wf_helper = false
 
 [[guards]]
-guard_id = "step_v2_adt_move_downcast_no_heap"
-target_file = "trusted/lean/Trusted/MirSemantics/Step.lean"
-target_module = "Trusted/MirSemantics/Step"
-description = "readPlaceV2 refuses immediate payload-enum downcast moves when the enum owns a heap handle (drop-elaboration discriminant check)"
-anchor = """
-        | .adtEnum _ vs, [.downcast vidx, .field 0 _], .immediate _ =>
-          if tyHasHeapHandleV2 baseTy then false"""
-replacement = """
-        | .adtEnum _ vs, [.downcast vidx, .field 0 _], .immediate _ =>
-          if false then false"""
-fixture_module = "StepRefutations"
-theorem_name = "refute_step_v2_adt_move_downcast_guards"
-needs_wf_helper = false
-
-[[guards]]
 guard_id = "step_v2_adt_move_downcast_single_field_only"
 target_file = "trusted/lean/Trusted/MirSemantics/Step.lean"
 target_module = "Trusted/MirSemantics/Step"
@@ -3206,11 +3191,11 @@ target_file = "trusted/lean/Trusted/MirSemantics/Step.lean"
 target_module = "Trusted/MirSemantics/Step"
 description = "Drop through a dead reference local faults with .undefined"
 anchor = """
-          | .dead | .partialTuple _ => .error .undefined
+          | .dead | .partialTuple _ | .movedEnumDiscr _ => .error .undefined
           | .immediate optVal => .ok optVal
           | .indirect mplace => loadIndirectV2 mem (.ref .mut pt) mplace"""
 replacement = """
-          | .dead | .partialTuple _ => .error .unsupported
+          | .dead | .partialTuple _ | .movedEnumDiscr _ => .error .unsupported
           | .immediate optVal => .ok optVal
           | .indirect mplace => loadIndirectV2 mem (.ref .mut pt) mplace"""
 fixture_module = "StepRefutations"
@@ -4278,25 +4263,6 @@ theorem_name = "refute_step_v2_move_tuple_field_type"
 needs_wf_helper = false
 
 [[guards]]
-guard_id = "step_v2_move_option_heap_keeps_discriminant"
-target_file = "trusted/lean/Trusted/MirSemantics/Step.lean"
-target_module = "Trusted/MirSemantics/Step"
-description = "Moving out of an immediate heap-owning Option local leaves its discriminant intact for drop elaboration"
-anchor = """
-              if isMove then
-                if tyHasHeapHandleV2 baseTy then
-                  .ok (fty, some fv, locals, mem)
-"""
-replacement = """
-              if isMove then
-                if false then
-                  .ok (fty, some fv, locals, mem)
-"""
-fixture_module = "StepRefutations"
-theorem_name = "refute_step_v2_move_option_heap_keeps_discriminant"
-needs_wf_helper = false
-
-[[guards]]
 guard_id = "step_v2_drop_tuple_path"
 target_file = "trusted/lean/Trusted/MirSemantics/Step.lean"
 target_module = "Trusted/MirSemantics/Step"
@@ -4709,3 +4675,102 @@ replacement = "          false) ||"
 fixture_module = "StepRefutations"
 theorem_name = "refute_step_v2_ref_mut_niche_admitted"
 needs_wf_helper = true
+
+[[guards]]
+guard_id = "step_v2_moved_enum_discr_records_variant"
+target_file = "trusted/lean/Trusted/MirSemantics/Step.lean"
+target_module = "Trusted/MirSemantics/Step"
+description = "readPlaceV2 downcast move records .movedEnumDiscr vi instead of liveUninitSlot"
+anchor = """
+                let movedSlot : LocalSlot :=
+                  match place.projection with
+                  | [.downcast vi, .field _ _] => .movedEnumDiscr vi
+                  | _ => liveUninitSlot baseTy"""
+replacement = "                let movedSlot : LocalSlot := liveUninitSlot baseTy"
+fixture_module = "StepRefutations"
+theorem_name = "refute_step_v2_moved_enum_discr_records_variant"
+sanity_module = "PositiveSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_moved_enum_discr_whole_read_ub"
+target_file = "trusted/lean/Trusted/MirSemantics/Step.lean"
+target_module = "Trusted/MirSemantics/Step"
+description = "readPlaceV2 rejects whole-local reads of .movedEnumDiscr as UB"
+anchor = "        | .movedEnumDiscr _ => .error .undefined"
+replacement = "        | .movedEnumDiscr _ => .ok (baseTy, some .unit, locals, mem)"
+fixture_module = "StepRefutations"
+theorem_name = "refute_step_v2_moved_enum_discr_no_reread"
+sanity_module = "PositiveSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_moved_enum_discr_downcast_reread_ub"
+target_file = "trusted/lean/Trusted/MirSemantics/Step.lean"
+target_module = "Trusted/MirSemantics/Step"
+description = "readPlaceV2 rejects reading or moving a variant field out of a .movedEnumDiscr slot as UB"
+anchor = """
+          | .dead | .immediate none | .movedEnumDiscr _ => .error .undefined
+          | .partialTuple _ => .error .unsupported"""
+replacement = """
+          | .dead | .immediate none => .error .undefined
+          | .partialTuple _ | .movedEnumDiscr _ => .error .unsupported"""
+fixture_module = "StepRefutations"
+theorem_name = "refute_step_v2_moved_enum_discr_no_reread"
+sanity_module = "PositiveSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_moved_enum_discr_option_checks"
+target_file = "trusted/lean/Trusted/MirSemantics/Step.lean"
+target_module = "Trusted/MirSemantics/Step"
+description = "evalRvalueV2 .discriminant on .movedEnumDiscr checks Option dstTy and variant index bounds"
+anchor = """
+          if !MirTy.beq dstTy (.int .isize true) ||
+              !(Nat.beq vi 0 || Nat.beq vi 1) then"""
+replacement = "          if false then"
+fixture_module = "StepRefutations"
+theorem_name = "refute_step_v2_moved_enum_discr_checks"
+sanity_module = "PositiveSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_moved_enum_discr_adt_ty_check"
+target_file = "trusted/lean/Trusted/MirSemantics/Step.lean"
+target_module = "Trusted/MirSemantics/Step"
+description = "evalRvalueV2 .discriminant on .movedEnumDiscr checks payload-enum destination type"
+anchor = "          if MirTy.beq dstTy (.int l.discrWidth l.discrSigned) then"
+replacement = "          if true then"
+fixture_module = "StepRefutations"
+theorem_name = "refute_step_v2_moved_enum_discr_checks"
+sanity_module = "PositiveSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_moved_enum_discr_overwrite"
+target_file = "trusted/lean/Trusted/MirSemantics/Step.lean"
+target_module = "Trusted/MirSemantics/Step"
+description = "writePlaceDestV2 allows full overwrite of a .movedEnumDiscr slot"
+anchor = """
+      | some (.immediate _) | some (.partialTuple _) | some (.movedEnumDiscr _) =>
+        match setElem? locals localId (.immediate (some val)) with"""
+replacement = """
+      | some (.movedEnumDiscr _) => .error .unsupported
+      | some (.immediate _) | some (.partialTuple _) =>
+        match setElem? locals localId (.immediate (some val)) with"""
+fixture_module = "StepRefutations"
+theorem_name = "refute_step_v2_moved_enum_discr_overwrite"
+sanity_module = "PositiveSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_moved_enum_discr_dest_copy_span"
+target_file = "trusted/lean/Trusted/MirSemantics/Step.lean"
+target_module = "Trusted/MirSemantics/Step"
+description = "destCopySpanV2 maps an unprojected .movedEnumDiscr destination to an immediate-local span"
+anchor = "    | some (.immediate _) | some (.partialTuple _) | some (.movedEnumDiscr _) => some (.immPath lid [])"
+replacement = "    | some (.immediate _) | some (.partialTuple _) => some (.immPath lid [])"
+fixture_module = "StepRefutations"
+theorem_name = "refute_step_v2_moved_enum_discr_overwrite"
+sanity_module = "PositiveSanity"
+needs_wf_helper = false

@@ -1433,25 +1433,22 @@ noncomputable def recAllValsV2
     | .ok vis' => recAllValsV2 check vis' vs
 
 /-- Enter the heap buffer of a handle `(p, cap, len)` with element type `elem`
-(closed): when the buffer owns a non-zero byte span (`cap * size > 0`), its
-allocation must not have been entered before (`.undefined`); the buffer must
-pass `ownedHeapBufValidInMem`; and each of its first `len` elements must pass
-`heapRec` (the walk at one less fuel) when `elem` may own buffers in turn.
-Zero-capacity and zero-sized-element handles own no allocation and leave `vis`
-unchanged. -/
+(closed): whenever the handle carries provenance (`p.allocId = some aid`,
+including zero-capacity and zero-sized-element handles with provenance), its
+allocation must not have been entered before (`.undefined`) and is recorded in
+`vis`; dangling handles (`p.allocId = none`) leave `vis` unchanged. The buffer
+must pass `ownedHeapBufValidInMem`, and each of its first `len` elements must
+pass `heapRec` (the walk at one less fuel) when `elem` may own buffers in turn.
+-/
 noncomputable def recEnterBufV2 (m : MemoryState) (isMut : Bool)
     (heapRec : List AllocId → MirTy → Val → Except FaultKind (List AllocId))
     (vis : List AllocId) (elem : MirTy) (p : PtrVal) (cap len : UInt64) :
     Except FaultKind (List AllocId) :=
-  let ownsBytes : Bool :=
-    match layoutOfTyV2 elem with
-    | some lay => !Nat.beq (cap.toNat * lay.size) 0
-    | none => false
   let entered : Option (List AllocId) :=
-    match ownsBytes, p.allocId with
-    | true, some aid =>
+    match p.allocId with
+    | some aid =>
       if allocIdListContains aid vis then none else some (aid :: vis)
-    | _, _ => some vis
+    | none => some vis
   match entered with
   | none => .error .undefined
   | some vis' =>
@@ -1555,8 +1552,8 @@ noncomputable def recOwnedValidAtV2 (m : MemoryState) (isMut : Bool) :
 
 /-- Validate the heap buffers owned by a value `v` of type `ty`, starting from
 an initial list `vis` of already-visited allocations (such as `[aid]` for a
-reference whose pointee resides in allocation `aid`, so no positive-byte heap
-buffer owned by `v` may alias its own handle allocation). -/
+reference whose pointee resides in allocation `aid`, so no provenance-carrying
+heap buffer owned by `v` may alias its own handle allocation). -/
 noncomputable def recOwnedValidFromV2 (m : MemoryState) (isMut : Bool)
     (vis : List AllocId) (ty : MirTy) (v : Val) : Except FaultKind Unit :=
   match recOwnedValidAtV2 m isMut (m.allocations.length + 2) vis ty v with
@@ -1565,8 +1562,8 @@ noncomputable def recOwnedValidFromV2 (m : MemoryState) (isMut : Bool)
 
 /-- Validate the heap buffers owned by a value `v` of type `ty`, which may
 contain self-recursive structs: every reachable `Vec`/`Box` buffer is a
-valid owned buffer whose elements are valid in turn, and no positive-byte
-buffer is owned twice. -/
+valid owned buffer whose elements are valid in turn, and no provenance-carrying
+buffer allocation is owned twice. -/
 noncomputable def recOwnedValidV2 (m : MemoryState) (isMut : Bool)
     (ty : MirTy) (v : Val) : Except FaultKind Unit :=
   match recOwnedValidAtV2 m isMut (m.allocations.length + 2) [] ty v with
@@ -1577,8 +1574,8 @@ noncomputable def recOwnedValidV2 (m : MemoryState) (isMut : Bool)
 type `ty` (`isOwnedDataTyV2`): the buffer of every `Vec` and `Box` handle
 (`ownedHeapBufValidInMem`, mutable when `isMut = true`), and, through each
 buffer's decoded elements and each compound component, the buffers those own in
-turn, enforcing pairwise allocation-ID disjointness across all positive-byte
-buffers via `recOwnedValidV2`.
+turn, enforcing pairwise allocation-ID disjointness across all
+provenance-carrying buffers via `recOwnedValidV2`.
 
 The Reference requires a `Box` to point to a valid value and every `struct`,
 tuple, and array element to be valid
@@ -2080,9 +2077,10 @@ mutual
   the heap buffer of every top-level owned `Vec` or `Box` component
   (`ownedBufAccessSpans`). Heap buffers strictly nested inside owned values or
   reachable through reference arguments are collected separately from
-  `MemoryState` by `nestedOwnedAccessSpans` and combined by `valueAccessSpans`
-  so `ValidEntryArgsV2` enforces both handle/buffer and cross-argument
-  disjointness. -/
+  `MemoryState` by `nestedOwnedAccessSpans` and combined by `valueAccessSpans`;
+  `ownedTreeOkV2` in `ValidEntryArgsV2` additionally enforces the
+  allocation-level unique-ownership forest invariant (including zero-capacity
+  and zero-sized handles that carry provenance). -/
   noncomputable def refAccessSpans :
       MirTy → Val → List (Bool × AllocId × Nat × Nat)
     | .ref reqMut (.slice elem), .slicePtr p len =>
@@ -2191,7 +2189,10 @@ mutual
   /-- Walk one level of `(ty, v)` to collect strictly nested owned heap-buffer
   spans stored in `m`, as well as owned heap-buffer spans reachable through
   references (`&T`, `&mut T`, `&[T]`, `&mut [T]`) with mutability narrowed by
-  the reference's mutability (`isMut && Mutability.beq reqMut .mut`). -/
+  the reference's mutability (`isMut && Mutability.beq reqMut .mut`).
+  `ownedTreeOkV2` in `ValidEntryArgsV2` additionally enforces the
+  allocation-level unique-ownership forest invariant (including zero-capacity
+  and zero-sized handles that carry provenance). -/
   noncomputable def nestedOwnedWalkSpansV2 (m : MemoryState)
       (heapRec : Bool → MirTy → Val → List (Bool × AllocId × Nat × Nat))
       (inHeap isMut : Bool) (self : Option (Nat × MirTy)) :
@@ -2415,6 +2416,150 @@ noncomputable def spansPairwiseDisjoint :
     List (Bool × AllocId × Nat × Nat) → Bool
   | [] => true
   | a :: rest => spanDisjointWith a rest && spansPairwiseDisjoint rest
+
+/-! ## Ownership roots of entry arguments
+
+Safe Rust's `Box` and `Vec` own their heap buffers uniquely, so the buffers
+reachable from a function's arguments form a forest: no buffer is owned
+twice, no handle owns the storage it lives in, and nothing else reaches the
+subtree of a value held uniquely (by value or through `&mut`).
+`ValidEntryArgsV2` assumes this through `ownedTreeOkV2`. -/
+
+/-- An ownership root of an entry argument: whether it is held uniquely (by
+value or through `&mut`), the allocation its reference points into (`none` for
+a value held by value), and the heap buffers its owned data reaches, in walk
+order (pairwise distinct; see `ownedFootprintV2`). -/
+abbrev OwnedRootV2 := Bool × Option AllocId × List AllocId
+
+/-- The heap buffers that `v : ty` owns, as the recursive validity walk
+`recOwnedValidAtV2` enters them (mutable when `isMut`), after the buffers
+`vis`; `none` when the walk faults, including when it reaches a buffer
+twice. -/
+noncomputable def ownedFootprintV2 (m : MemoryState) (isMut : Bool)
+    (vis : List AllocId) (ty : MirTy) (v : Val) : Option (List AllocId) :=
+  match recOwnedValidAtV2 m isMut (m.allocations.length + 2) vis ty v with
+  | .ok fp => some fp
+  | .error _ => none
+
+mutual
+  /-- The ownership roots of `v : ty` in `m`: one by-value root for owned
+  data that holds a heap handle, and one root per reference, whose
+  footprint is that of its pointee (of every element, in one walk, for a
+  slice), read from `m`. A reference whose pointee holds no handle has an
+  empty footprint. `none` when a pointee cannot be read or its walk
+  faults. -/
+  noncomputable def ownedRootsV2 (m : MemoryState) (ty : MirTy) (v : Val) :
+      Option (List OwnedRootV2) :=
+    if tyHasHeapHandleV2 ty && isOwnedDataTyV2 ty then
+      match ownedFootprintV2 m true [] ty v with
+      | some fp => some [(true, none, fp)]
+      | none => none
+    else
+      match ty, v with
+      | .ref reqMut (.slice elem), .slicePtr p len =>
+        let isMut := Mutability.beq reqMut .mut
+        match layoutOfTyV2 elem, p.allocId with
+        | some lay, some aid =>
+          if !tyHasHeapHandleV2 elem then
+            some [(isMut, some aid, [])]
+          else
+            match findAllocation aid m.allocations with
+            | none => none
+            | some a =>
+              match decodeElemsV2 elem a.bytes lay.size p.offsetBytes.toNat
+                  len.toNat with
+              | .error _ => none
+              | .ok vs =>
+                match recAllValsV2 (fun vis' ev =>
+                    recOwnedValidAtV2 m isMut (m.allocations.length + 2)
+                      vis' elem ev) [] vs with
+                | .ok fp => some [(isMut, some aid, fp)]
+                | .error _ => none
+        | _, _ => some []
+      | .ref reqMut .str, .slicePtr p _ =>
+        match p.allocId with
+        | some aid => some [(Mutability.beq reqMut .mut, some aid, [])]
+        | none => some []
+      | .ref reqMut pt, .ptr p =>
+        let isMut := Mutability.beq reqMut .mut
+        match layoutOfTyV2 pt, p.allocId with
+        | some lay, some aid =>
+          if !tyHasHeapHandleV2 pt then
+            some [(isMut, some aid, [])]
+          else
+            match findAllocation aid m.allocations with
+            | none => none
+            | some a =>
+              let bytes := (a.bytes.drop p.offsetBytes.toNat).take lay.size
+              match decodeValV2 profileV2TargetEndian pt bytes with
+              | .ok (some pv) =>
+                match ownedFootprintV2 m isMut [] pt pv with
+                | some fp => some [(isMut, some aid, fp)]
+                | none => none
+              | _ => none
+        | _, _ => some []
+      | .option inner, .optionVal (some innerV) => ownedRootsV2 m inner innerV
+      | .tuple ts, .tuple vs => ownedRootsListV2 m ts vs
+      | .array elem _, .array vs => ownedRootsArrayV2 m elem vs
+      | .struct_ _ ts, .tuple vs => ownedRootsListV2 m ts vs
+      | .adtEnum _ vs, .adtVal i p =>
+        match getElem? vs i with
+        | some t => ownedRootsV2 m t p
+        | none => some []
+      | _, _ => some []
+
+  noncomputable def ownedRootsListV2 (m : MemoryState) :
+      List MirTy → List Val → Option (List OwnedRootV2)
+    | [], [] => some []
+    | t :: ts, v :: vs =>
+      match ownedRootsV2 m t v, ownedRootsListV2 m ts vs with
+      | some rs, some rest => some (rs ++ rest)
+      | _, _ => none
+    | _, _ => some []
+
+  noncomputable def ownedRootsArrayV2 (m : MemoryState) (elem : MirTy) :
+      List Val → Option (List OwnedRootV2)
+    | [] => some []
+    | v :: vs =>
+      match ownedRootsV2 m elem v, ownedRootsArrayV2 m elem vs with
+      | some rs, some rest => some (rs ++ rest)
+      | _, _ => none
+end
+
+/-- A root's footprint does not contain the allocation its reference points
+into: no handle owns the storage it lives in. -/
+noncomputable def ownedRootSelfOkV2 (r : OwnedRootV2) : Bool :=
+  match r.2.1 with
+  | some a => !allocIdListContains a r.2.2
+  | none => true
+
+/-- Two roots of which at least one is held uniquely reach disjoint buffers,
+and neither's footprint contains the allocation the other's reference points
+into. Two shared roots may reach the same buffers. -/
+noncomputable def ownedRootPairOkV2 (r o : OwnedRootV2) : Bool :=
+  if !(r.1 || o.1) then
+    true
+  else
+    r.2.2.all (fun a => !allocIdListContains a o.2.2) &&
+      (match o.2.1 with
+       | some a => !allocIdListContains a r.2.2
+       | none => true) &&
+      (match r.2.1 with
+       | some a => !allocIdListContains a o.2.2
+       | none => true)
+
+noncomputable def ownedRootsPairwiseOkV2 : List OwnedRootV2 → Bool
+  | [] => true
+  | r :: rest => rest.all (ownedRootPairOkV2 r) && ownedRootsPairwiseOkV2 rest
+
+/-- The heap buffers owned by the arguments `vs : tys` form a forest in `m`,
+as safe Rust's unique ownership guarantees (`ownedRootsV2`,
+`ownedRootSelfOkV2`, `ownedRootPairOkV2`). -/
+noncomputable def ownedTreeOkV2 (m : MemoryState) (tys : List MirTy)
+    (vs : List Val) : Bool :=
+  match ownedRootsListV2 m tys vs with
+  | none => false
+  | some roots => roots.all ownedRootSelfOkV2 && ownedRootsPairwiseOkV2 roots
 
 end Trusted.MirSemantics
 

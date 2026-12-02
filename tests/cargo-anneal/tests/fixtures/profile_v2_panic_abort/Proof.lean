@@ -262,7 +262,7 @@ private theorem initStateV2_body0_ok (q : Query)
         callerMem := q.callerMem
         mem := entryMemoryWithCaller q.callerMem
       } := by
-  let ⟨hMem, hArgs, hRefs, hDisj⟩ := hValid
+  let ⟨hMem, hArgs, hRefs, hDisj, _⟩ := hValid
   unfold initStateV2 entryProgForBody Captured.program Trusted.MirSemantics.getElem?
   dsimp only
   have hHdr1 : (!Nat.beq 64 64 || !Nat.beq 2 2) = false := rfl
@@ -1838,7 +1838,7 @@ private theorem initStateV2_body1_ok (q : Query)
           defId := 1, blockIdx := 0, stmtIdx := 0,
           locals := initLocalsLoop Captured.body_1 q.args 0 Captured.body_1.locals
         }], q.callerMem, entryMemoryWithCaller q.callerMem⟩ := by
-  let ⟨hMem, hArgs, hRefs, hDisj⟩ := hValid
+  let ⟨hMem, hArgs, hRefs, hDisj, _⟩ := hValid
   unfold initStateV2 entryProgForBody Captured.program Trusted.MirSemantics.getElem?
   dsimp only
   have hHdr1 : (!Nat.beq 64 64 || !Nat.beq 2 2) = false := rfl

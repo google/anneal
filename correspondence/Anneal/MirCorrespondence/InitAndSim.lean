@@ -1155,7 +1155,7 @@ private theorem evalTerminator_preserves_meta {body : Body} {bb : BasicBlock}
         rw [h0] at h
         cases sl with
         | dead => cases h
-        | partialTuple _ => cases h
+        | partialTuple _ | movedEnumDiscr _ => cases h
         | immediate o => cases o <;> cases h
         | indirect _ =>
           dsimp only at h
@@ -1333,7 +1333,7 @@ private theorem evalCallArg_slotsMatchTys {callerLocalsTys : List MirTy}
       | some sl =>
         cases sl with
         | indirect _ => rw [h_hm, h_gl] at h; cases h
-        | dead | immediate _ | partialTuple _ =>
+        | dead | immediate _ | partialTuple _ | movedEnumDiscr _ =>
           rw [h_hm, h_gl] at h
           simp only [Bool.true_and] at h
           rw [ite_eq_right (by decide)] at h
@@ -1389,7 +1389,7 @@ private theorem evalCallArg_slotsMatchTys {callerLocalsTys : List MirTy}
     | some sl =>
       cases sl with
       | indirect _ => rw [h_gl] at h; cases h
-      | dead | immediate _ | partialTuple _ =>
+      | dead | immediate _ | partialTuple _ | movedEnumDiscr _ =>
         rw [h_gl] at h
         dsimp only at h
         rw [ite_eq_right (by decide)] at h
@@ -1792,7 +1792,7 @@ private theorem evalCallTerminator_args_elim
         | none => .fault .unsupported
         | some .dead => .fault .undefined
         | some (.indirect _) => .fault .unsupported
-        | some (.partialTuple _) => .fault .unsupported
+        | some (.partialTuple _) | some (.movedEnumDiscr _) => .fault .unsupported
         | some (.immediate _) =>
           .step {
             frames := {
@@ -1818,7 +1818,7 @@ private theorem evalCallTerminator_args_elim
           | none => .fault .unsupported
           | some .dead => .fault .undefined
           | some (.indirect _) => .fault .unsupported
-          | some (.partialTuple _) => .fault .unsupported
+          | some (.partialTuple _) | some (.movedEnumDiscr _) => .fault .unsupported
           | some (.immediate _) =>
             .step {
               frames := {
@@ -1949,7 +1949,7 @@ private theorem evalCallTerminator_step_preserves_aux {rp : RefProg} {p : Progra
         cases dstSl with
         | dead => cases h_ec
         | indirect _ => cases h_ec
-        | partialTuple _ => cases h_ec
+        | partialTuple _ | movedEnumDiscr _ => cases h_ec
         | immediate _ =>
             injection h_ec with h_s'_eq
             subst h_s'_eq
@@ -2199,7 +2199,7 @@ private theorem evalCallTerminator_step_preserves_aux {rp : RefProg} {p : Progra
         cases dstSl with
         | dead => cases h_ec
         | indirect _ => cases h_ec
-        | partialTuple _ => cases h_ec
+        | partialTuple _ | movedEnumDiscr _ => cases h_ec
         | immediate _ =>
             injection h_ec with h_s'_eq
             subst h_s'_eq
@@ -2927,7 +2927,7 @@ private theorem evalNonRootReturn_step_preserves_aux {rp : RefProg} {p : Program
         rw [h_sl0] at h_ev
         cases sl with
         | dead => cases h_ev
-        | partialTuple _ => cases h_ev
+        | partialTuple _ | movedEnumDiscr _ => cases h_ev
         | immediate o =>
           cases o with
           | none => cases h_ev

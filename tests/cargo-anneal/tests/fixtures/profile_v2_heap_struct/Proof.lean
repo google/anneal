@@ -518,7 +518,7 @@ private theorem writePlaceV2_local_live {bodyLocals : List MirTy}
     | some s =>
       cases s with
       | dead => rw [hDst] at hWp; cases hWp
-      | immediate _ | indirect _ | partialTuple _ =>
+      | immediate _ | indirect _ | partialTuple _ | movedEnumDiscr _ =>
         exact ⟨_, rfl, by intro h; cases h⟩
 
 private theorem evalStepV2_coreCall {p : Program} {frame : FrameState}
@@ -558,7 +558,7 @@ private theorem evalStepV2_coreCall {p : Program} {frame : FrameState}
   rw [hSlot]
   cases slot with
   | dead => exact False.elim (hNeDead rfl)
-  | immediate _ | indirect _ | partialTuple _ =>
+  | immediate _ | indirect _ | partialTuple _ | movedEnumDiscr _ =>
     dsimp only; rw [hCall]; dsimp only; rw [hWp]; rfl
 
 private theorem evalStepV2_return_imm {p : Program} {frame : FrameState}
@@ -667,7 +667,7 @@ private theorem initStateV2_ok_of {p : Program} {body : Body} {q : Query}
   rcases hStatic' with
     ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨hPW, hMV⟩, _⟩, hEmpty⟩, hArgLt⟩, hStB⟩, hDisc⟩, hCast⟩,
       hAssert⟩, _⟩, _⟩, _⟩, hLocs⟩, _⟩
-  rcases hValid with ⟨hCM, hArgs, hRefs, hSpans⟩
+  rcases hValid with ⟨hCM, hArgs, hRefs, hSpans, _⟩
   unfold initStateV2
   rw [ib_false (!Nat.beq p.pointerWidthBits 64 ||
       !Nat.beq p.mirProfileVersion 2) (by rw [hPW, hMV]; rfl)]
@@ -734,7 +734,7 @@ private theorem entry_ref_inv {body : Body} {q : Query} {pt : MirTy}
     ∃ pv : PtrVal, q.args = [.ptr pv] ∧ pv.width = .isize ∧
       refValidInMem (entryMemoryWithCaller q.callerMem) .shared pt (.ptr pv) =
         .ok () := by
-  rcases hValid with ⟨_, hArgs, hRefs, _⟩
+  rcases hValid with ⟨_, hArgs, hRefs, _, _⟩
   have hArgs' : checkArgsMatchV2 q.args [.ref .shared pt] = true := by
     rw [← hParams]; exact hArgs
   have hRefs' : refsValidInMemList (entryMemoryWithCaller q.callerMem)
@@ -1183,11 +1183,7 @@ private theorem ovm_box {m : MemoryState} {vis : List AllocId} {bp : PtrVal}
   try dsimp only at h
   unfold recEnterBufV2 at h
   try dsimp only at h
-  rw [layoutOfTyV2_hash] at h
-  try dsimp only at h
   revert h
-  cases !Nat.beq (len.toNat * 32) 0 <;>
-  (try dsimp only) <;>
   cases bp.allocId with
   | none =>
     intro h

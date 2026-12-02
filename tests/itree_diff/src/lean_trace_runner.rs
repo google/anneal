@@ -1944,6 +1944,7 @@ def localSlotEq : LocalSlot → LocalSlot → Bool
   | .immediate a, .immediate b => optValEq a b
   | .indirect a, .indirect b => memPlaceEq a b
   | .partialTuple a, .partialTuple b => listAllEq optValEq a b
+  | .movedEnumDiscr a, .movedEnumDiscr b => Nat.beq a b
   | _, _ => false
 
 def optValMaskEq : Option Val → Option Val → Bool
@@ -1972,6 +1973,7 @@ def localMaskEq : LocalSlot → LocalSlot → Bool
   | .immediate none, .immediate none => true
   | .indirect _, .indirect _ => true
   | .partialTuple a, .partialTuple b => listAllEq optValMaskEq a b
+  | .movedEnumDiscr a, .movedEnumDiscr b => Nat.beq a b
   | _, _ => false
 
 def localsPreservedExcept (skipIdx : Option Nat) : Nat → List LocalSlot → List LocalSlot → Bool
@@ -2855,7 +2857,7 @@ partial def compositionalLoop (prog : Program) (extCallees : List String) (origF
                   finishJson "fault_undefined" "null"
                     "dead local write undefined: Trusted.MirSemantics.FaultKind.undefined"
                     origFuel bSlots sched localsOk allocsOk padOk viols eventsRev
-                | some (.indirect _) | some (.partialTuple _) =>
+                | some (.indirect _) | some (.partialTuple _) | some (.movedEnumDiscr _) =>
                   finishJson "fault_unsupported" "null" "unsupported call destination slot"
                     origFuel bSlots sched localsOk allocsOk padOk viols eventsRev
                 | some (.immediate _) =>

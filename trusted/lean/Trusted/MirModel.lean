@@ -273,12 +273,20 @@ and `Operand` (`compiler/rustc_const_eval/src/interpret/stack.rs` and
   fields were moved (Profile v2 only). `fields[i] = some v` is an initialized
   field and `none` an uninitialized one. The tuple cannot be read as a whole.
   Moves never leave every field `none`; they produce `immediate none`
-  instead. -/
+  instead.
+- `movedEnumDiscr variantIdx`: storage is live and holds an immediate `Option`
+  or payload enum whose active variant's payload was moved out through a
+  downcast (`move ((_k as V).f)`, Profile v2 only). Only `variantIdx` remains
+  readable by a subsequent `Rvalue.discriminant` (as `rustc`'s drop elaboration
+  emits to check whether another variant needs dropping); every payload field is
+  uninitialized and unowned, so any read, move, borrow, promotion, or drop of
+  the local faults, while a full overwrite re-initializes the slot. -/
 inductive LocalSlot where
   | dead
   | immediate (val : Option Val)
   | indirect (place : MemPlace)
   | partialTuple (fields : List (Option Val))
+  | movedEnumDiscr (variantIdx : Nat)
 
 /-- Demonic nondeterministic choice input for a single step. -/
 abbrev Choice := Nat

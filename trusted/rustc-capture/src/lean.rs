@@ -11,6 +11,7 @@
 //! constructors, so names never enter the emitted command or literal syntax.
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::fmt::Write as _;
 
 use crate::ir::{
@@ -142,20 +143,31 @@ fn list_chunk_lines<T>(values: &[T], indent: usize, render: impl Fn(&T) -> Strin
     }
 }
 
-/// The `MirTy.recAdt` types of one rendered module, each emitted once as a
-/// `def ty_<k> : Trusted.MirAst.MirTy` that the module's bodies name.
+/// The struct, enum, payload enum, and `MirTy.recAdt` types of one rendered
+/// module, each emitted once as an `abbrev ty_<k> : Trusted.MirAst.MirTy`
+/// that the module's bodies and other type definitions name.
 ///
-/// A recursive ADT's type carries its whole definition, so inlining it at every
-/// local, operand, and projection that mentions it multiplies its size by the
-/// number of uses. A crate-local enum nesting other recursive ADTs rendered to
-/// a 6.5 MB module whose largest body exceeded Lean's elaboration heartbeat
-/// limit. A `def` unfolds to its right-hand side, so naming a type changes
-/// nothing that `rfl`, `decide`, or kernel reduction can observe.
+/// A struct or recursive ADT's type carries its whole definition, so inlining
+/// it at every local, operand, and projection that mentions it multiplies its
+/// size by the number of uses. A crate-local enum nesting other recursive ADTs
+/// rendered to a 6.5 MB module whose largest body exceeded Lean's elaboration
+/// heartbeat limit, and Starnix eBPF's `visit` body, whose 10k locals repeat a
+/// few large structs, exceeded the compiler's heartbeat limit as one 61k-line
+/// `def`. An `abbrev` unfolds to its right-hand side, so naming a type changes
+/// nothing that `rfl`, `decide`, or kernel reduction can observe, and as a
+/// reducible definition it still matches the inline type in the `rw` and
+/// `simp` steps of proofs about the captured bodies.
+///
+/// Types are keyed by their rendered right-hand side. The types nested in a
+/// type are named before it, so its right-hand side mentions only their names
+/// and equal types render equal right-hand sides.
 #[derive(Default)]
 struct TyDefs {
-    /// Each hoisted type with its rendered right-hand side, in definition
-    /// order: the `recAdt` types nested in a type precede it.
-    defs: RefCell<Vec<(Ty, String)>>,
+    /// Each hoisted type's rendered right-hand side, in definition order: the
+    /// types nested in a type precede it.
+    defs: RefCell<Vec<String>>,
+    /// The index in `defs` of each right-hand side.
+    index: RefCell<HashMap<String, usize>>,
 }
 
 impl TyDefs {
@@ -163,32 +175,32 @@ impl TyDefs {
         format!("ty_{index}")
     }
 
-    /// The name of `t`'s definition, adding one with right-hand side `rhs()`
-    /// if `t` has none yet.
-    fn reference(&self, t: &Ty, rhs: impl FnOnce() -> String) -> String {
-        if let Some(index) = self.defs.borrow().iter().position(|(u, _)| u == t) {
+    /// The name of the definition with right-hand side `rhs`, adding one if
+    /// there is none yet.
+    fn intern(&self, rhs: String) -> String {
+        if let Some(&index) = self.index.borrow().get(&rhs) {
             return Self::name(index);
         }
-        // `rhs` adds the types nested in `t`, so no borrow is held across it.
-        let rhs = rhs();
         let mut defs = self.defs.borrow_mut();
-        defs.push((t.clone(), rhs));
-        Self::name(defs.len() - 1)
+        let index = defs.len();
+        defs.push(rhs.clone());
+        self.index.borrow_mut().insert(rhs, index);
+        Self::name(index)
     }
 
     fn render_defs(&self) -> String {
         let mut out = String::new();
-        for (index, (_, rhs)) in self.defs.borrow().iter().enumerate() {
+        for (index, rhs) in self.defs.borrow().iter().enumerate() {
             let name = Self::name(index);
-            let _ = writeln!(out, "def {name} : Trusted.MirAst.MirTy :=\n  {rhs}\n");
+            let _ = writeln!(out, "abbrev {name} : Trusted.MirAst.MirTy :=\n  {rhs}\n");
         }
         out
     }
 }
 
-/// Render `def body_<i>` for each of `bodies`, preceded by the `def ty_<k>`
-/// definitions they share ([`TyDefs`]), and return the text with the body
-/// definition names.
+/// Render `def body_<i>` for each of `bodies`, preceded by the `abbrev ty_<k>`
+/// type definitions they share ([`TyDefs`]), and return the text with the
+/// body definition names.
 fn body_defs(bodies: &[ir::Body]) -> (String, Vec<String>) {
     let tys = TyDefs::default();
     let mut body_text = String::new();
@@ -251,14 +263,15 @@ fn ty_at(tys: &TyDefs, t: &Ty, indent: usize) -> String {
         }
         Ty::Struct(sty) => {
             let layout = sty.layout();
-            format!(
+            let rhs = format!(
                 "(Trusted.MirAst.MirTy.struct_ (Trusted.MirAst.StructLayout.mk {} {} {} {}) {})",
                 layout.id(),
                 layout.size(),
                 layout.align_log2(),
                 list(layout.field_offsets(), usize::to_string),
-                list_pretty(sty.fields(), indent, |v, i| ty_at(tys, v, i))
-            )
+                list_pretty(sty.fields(), 2, |v, i| ty_at(tys, v, i))
+            );
+            tys.intern(rhs)
         }
         Ty::RangeTo { elem } => {
             format!("(Trusted.MirAst.MirTy.rangeTo {})", ty_at(tys, elem, indent))
@@ -270,11 +283,14 @@ fn ty_at(tys: &TyDefs, t: &Ty, indent: usize) -> String {
         Ty::Option { elem } => {
             format!("(Trusted.MirAst.MirTy.option {})", ty_at(tys, elem, indent))
         }
-        Ty::RecAdt { id, defn } => tys.reference(t, || {
-            format!("(Trusted.MirAst.MirTy.recAdt {id} {})", ty_at(tys, defn, 2))
-        }),
+        Ty::RecAdt { id, defn } => {
+            let rhs = format!("(Trusted.MirAst.MirTy.recAdt {id} {})", ty_at(tys, defn, 2));
+            tys.intern(rhs)
+        }
         Ty::RecSelf { id } => format!("(Trusted.MirAst.MirTy.recSelf {id})"),
         Ty::AdtEnum(aty) => {
+            // Rendered as the right-hand side of its own `def` (`TyDefs`).
+            let indent = 2;
             let l = aty.layout();
             let encoding = match l.encoding() {
                 ir::AdtTagEncoding::Single => "Trusted.MirAst.AdtTagEncoding.single".into(),
@@ -287,7 +303,7 @@ fn ty_at(tys: &TyDefs, t: &Ty, indent: usize) -> String {
             let field_pad = " ".repeat(indent + 2);
             let close_pad = " ".repeat(indent);
             let discriminants = list_chunk_lines(l.discriminants(), indent + 2, u128::to_string);
-            format!(
+            tys.intern(format!(
                 "(Trusted.MirAst.MirTy.adtEnum {{\n\
                  {field_pad}id := {},\n\
                  {field_pad}size := {},\n\
@@ -311,9 +327,11 @@ fn ty_at(tys: &TyDefs, t: &Ty, indent: usize) -> String {
                 l.tag().width.lean_name(),
                 l.tag().signed,
                 list_pretty(aty.variants(), indent, |v, i| ty_at(tys, v, i)),
-            )
+            ))
         }
         Ty::Enum(ety) => {
+            // Rendered as the right-hand side of its own `def` (`TyDefs`).
+            let indent = 2;
             let tag_repr = match ety.tag_repr() {
                 ir::EnumTagRepr::ZeroSized => "Trusted.MirAst.EnumTagRepr.zeroSized".into(),
                 ir::EnumTagRepr::Scalar(tag) => format!(
@@ -326,7 +344,7 @@ fn ty_at(tys: &TyDefs, t: &Ty, indent: usize) -> String {
             let field_pad = " ".repeat(indent + 2);
             let close_pad = " ".repeat(indent);
             let discriminants = list_chunk_lines(ety.discriminants(), indent + 2, u128::to_string);
-            format!(
+            tys.intern(format!(
                 "(Trusted.MirAst.MirTy.enum {{\n\
                  {field_pad}id := {},\n\
                  {field_pad}discrWidth := Trusted.MirAst.IntWidth.{},\n\
@@ -337,7 +355,7 @@ fn ty_at(tys: &TyDefs, t: &Ty, indent: usize) -> String {
                 ety.id(),
                 discr.width.lean_name(),
                 discr.signed,
-            )
+            ))
         }
     }
 }
@@ -1190,8 +1208,8 @@ const ENTRY_DEF_ID: u32 = 0;
 /// neither diagnostics nor census text can add commands through this renderer.
 ///
 /// Each body is emitted as its own `Captured.body_<i>` definition, after the
-/// `Captured.ty_<k>` definitions of the recursive ADT types it names
-/// ([`TyDefs`]), and `program.bodies` assembles more than
+/// `Captured.ty_<k>` definitions of the struct, enum, and recursive ADT types
+/// it names ([`TyDefs`]), and `program.bodies` assembles more than
 /// [`MAX_LIST_CHUNK_LEN`] bodies via
 /// `Captured.bodies_chunk_<k>` slices combined with a balanced
 /// `_root_.List.append` tree so elaboration recursion depth stays bounded on
@@ -1336,7 +1354,7 @@ mod tests {
 
     use super::{
         MAX_LIST_CHUNK_LEN, TyDefs, block_at, identity, list, list_pretty, render,
-        render_shard_module, ty_at,
+        render_shard_module,
     };
     use crate::ir::{
         Block, Body, ConstLit, EnumTagRepr, EnumTy, IntTy, IntWidth, Mutability, Operand, Place,
@@ -1451,12 +1469,13 @@ mod tests {
         assert_eq!(decode(&identity(&sixteen)), sixteen);
     }
 
-    /// Each distinct `recAdt` type is rendered once, as a `def ty_<k>` placed
-    /// after the `recAdt` types nested in it and before the bodies, and every
-    /// use names that definition. Its right-hand side is the type's full
-    /// rendering, so the bodies denote the same `MirTy` values as before.
+    /// Each distinct struct and `recAdt` type is rendered once, as an
+    /// `abbrev ty_<k>` placed after the types nested in it and before the
+    /// bodies, and every use names that definition. Its right-hand side names
+    /// the nested types, so the bodies denote the same `MirTy` values as
+    /// before.
     #[test]
-    fn render_hoists_each_recursive_adt_into_one_shared_definition() {
+    fn render_hoists_each_struct_and_recursive_adt_into_one_shared_definition() {
         let u64_ty = Ty::Int(IntTy { width: IntWidth::I64, signed: false });
         let back = |id| Ty::Box { pointee: Box::new(Ty::RecSelf { id }) };
         let node_defn = Ty::Struct(
@@ -1488,23 +1507,30 @@ mod tests {
             Program::try_new(Scope::Crate { excluded_traits: BTreeSet::new() }, vec![body])
                 .unwrap();
         let rendered = render(&program);
-        let node_rhs =
-            format!("(Trusted.MirAst.MirTy.recAdt 7 {})", ty_at(&TyDefs::default(), &node_defn, 2));
-        let ty_0 = format!("def ty_0 : Trusted.MirAst.MirTy :=\n  {node_rhs}\n\n");
-        let ty_1 = "def ty_1 : Trusted.MirAst.MirTy :=\n  (Trusted.MirAst.MirTy.recAdt 8 ";
+        // Each type is defined once, after the types it names: `node`'s
+        // struct, `node`, `outer`'s struct, then `outer`.
         let at = |needle: &str| rendered.find(needle).unwrap_or_else(|| panic!("{needle}"));
-        assert!(at(&ty_0) < at(ty_1), "{rendered}");
-        assert!(at(ty_1) < at("def body_0 "), "{rendered}");
+        let def = |k: usize| format!("abbrev ty_{k} : Trusted.MirAst.MirTy :=\n  ");
+        let rhs = |k: usize| {
+            let start = at(&def(k)) + def(k).len();
+            &rendered[start..start + rendered[start..].find("\n\n").unwrap()]
+        };
+        assert!(rhs(0).starts_with("(Trusted.MirAst.MirTy.struct_ (Trusted.MirAst.StructLayout.mk 7 "));
+        assert_eq!(rhs(1), "(Trusted.MirAst.MirTy.recAdt 7 ty_0)", "{rendered}");
+        assert!(rhs(2).starts_with("(Trusted.MirAst.MirTy.struct_ (Trusted.MirAst.StructLayout.mk 8 "));
+        assert!(rhs(2).contains("ty_1"), "{rendered}");
+        assert_eq!(rhs(3), "(Trusted.MirAst.MirTy.recAdt 8 ty_2)", "{rendered}");
+        assert!(!rendered.contains("abbrev ty_4 "), "{rendered}");
+        assert!(at(&def(3)) < at("def body_0 "), "{rendered}");
         for id in [7, 8] {
             let needle = format!("MirTy.recAdt {id} ");
             assert_eq!(rendered.matches(&needle).count(), 1, "{rendered}");
         }
-        // `outer`'s definition names `node`'s, and the locals name both.
-        let ty_1_rhs = &rendered[at(ty_1)..at("def body_0 ")];
-        assert_eq!(ty_1_rhs.matches("ty_0").count(), 1, "{rendered}");
+        // The locals name `node` twice and `outer` once.
         let body_0 = &rendered[at("def body_0 ")..];
-        assert_eq!(body_0.matches("ty_0").count(), 2, "{rendered}");
-        assert_eq!(body_0.matches("ty_1").count(), 1, "{rendered}");
+        assert_eq!(body_0.matches("ty_1").count(), 2, "{rendered}");
+        assert_eq!(body_0.matches("ty_3").count(), 1, "{rendered}");
+        assert_eq!(body_0.matches("ty_0").count() + body_0.matches("ty_2").count(), 0);
     }
 
     #[test]
@@ -1824,14 +1850,15 @@ mod tests {
         for expected in [
             "def body_0 : Trusted.MirAst.Body :=\n  {\n",
             "    argumentCount := 1,\n    isUnsafe := true,\n",
+            "abbrev ty_0 : Trusted.MirAst.MirTy :=\n  (Trusted.MirAst.MirTy.enum {\n",
+            "    id := 9,\n",
+            "    discriminants := [0, 1]\n",
+            "  })\n",
             "    locals := [\n",
-            "      (Trusted.MirAst.MirTy.enum {\n",
-            "        id := 9,\n",
-            "        discriminants := [0, 1]\n",
-            "      })\n",
+            "      ty_0\n    ],\n",
             "    basicBlocks := [\n",
             "      ({\n        statements := [\n",
-            "          (Trusted.MirAst.StatementKind.assign (Trusted.MirAst.Place.mk 2 []) (Trusted.MirAst.Rvalue.use (Trusted.MirAst.Operand.constant (Trusted.MirAst.ConstOperand.mk (Trusted.MirAst.MirTy.enum {\n            id := 9,\n            discrWidth := Trusted.MirAst.IntWidth.i32,\n            discrSigned := true,\n            tagRepr := (Trusted.MirAst.EnumTagRepr.scalar Trusted.MirAst.IntWidth.i8 true),\n            discriminants := [0, 1]\n          }) (Trusted.MirAst.ConstLit.scalar (BitVec.ofNat 128 0)))))),\n",
+            "          (Trusted.MirAst.StatementKind.assign (Trusted.MirAst.Place.mk 2 []) (Trusted.MirAst.Rvalue.use (Trusted.MirAst.Operand.constant (Trusted.MirAst.ConstOperand.mk ty_0 (Trusted.MirAst.ConstLit.scalar (BitVec.ofNat 128 0)))))),\n",
             "        terminator := (Trusted.MirAst.TerminatorKind.switchInt\n",
             "          (Trusted.MirAst.SwitchTargets.mk\n",
             "            [\n",

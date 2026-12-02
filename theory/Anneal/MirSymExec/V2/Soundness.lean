@@ -1981,7 +1981,7 @@ theorem symExecV2_identity_verified {p : Program} {defId : DefId} {body : Body}
     have hDisj :
         spansPairwiseDisjoint
           (valueAccessSpans (entryMemoryWithCaller q.callerMem) t v) = true := by
-      have h := hValid.2.2.2
+      have h := hValid.2.2.2.1
       rw [hParams, hArgs] at h
       change spansPairwiseDisjoint
         (if !(tyHasNestedHeapHandleV2 t || false) then

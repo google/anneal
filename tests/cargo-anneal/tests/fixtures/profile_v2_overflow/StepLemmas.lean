@@ -47,7 +47,7 @@ theorem initStateV2_ok {p : Program} {body : Body} {args : List Val}
       (initLocalsLoop body args 0 body.locals)) cm
       (entryMemoryForArgsV2 cm ((body.locals.drop 1).take body.argumentCount)
         args)) := by
-  let ⟨hCM, hArgs, hRefs, hDisj⟩ := hValid
+  let ⟨hCM, hArgs, hRefs, hDisj, _⟩ := hValid
   exact Anneal.MirWp.initStateV2_ok_of hPW hPV hCM hEntry hNonEmpty hArgLt
     hSto hDiscr hCast hAct hLocs hArgs hRefs hDisj hNotExt
 

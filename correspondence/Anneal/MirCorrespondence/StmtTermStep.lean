@@ -260,6 +260,8 @@ theorem deallocateLocal_eq_ok_of_slotsMatchTys {tys : List MirTy}
   | indirect _ => exact False.elim (SlotsMatchTys.not_indirect h_inv h_ty h_sl)
   | partialTuple _ =>
     exact False.elim (SlotsMatchTys.not_partialTuple h_inv h_ty h_sl)
+  | movedEnumDiscr _ =>
+    exact False.elim (SlotsMatchTys.not_movedEnumDiscr h_inv h_ty h_sl)
   | dead => rfl
   | immediate _ => rfl
 
@@ -404,6 +406,10 @@ theorem evalTerminator_step_inv {body : Body} {bb : BasicBlock}
           let ⟨_, h_ty⟩ := getElem?_some_of_length_eq
             (SlotsMatchTys.length_eq h_inv) h_sl
           exact False.elim (SlotsMatchTys.not_partialTuple h_inv h_ty h_sl)
+        | movedEnumDiscr _ =>
+          let ⟨_, h_ty⟩ := getElem?_some_of_length_eq
+            (SlotsMatchTys.length_eq h_inv) h_sl
+          exact False.elim (SlotsMatchTys.not_movedEnumDiscr h_inv h_ty h_sl)
     · cases h_step
   | unreachable | unwindResume | call _ _ _ _ _ | coreCall _ _ _ _ _
   | sysrootCall _ _ _ _ _ | unsupported | callNe _ _ _ _ _
@@ -535,6 +541,10 @@ theorem evalStep_step_inv {p : Program} {c : Choice} {s s' : State}
                 let ⟨_, h_ty⟩ := getElem?_some_of_length_eq
                   (SlotsMatchTys.length_eq h_inv) h0
                 exact False.elim (SlotsMatchTys.not_partialTuple h_inv h_ty h0)
+              | movedEnumDiscr _ =>
+                let ⟨_, h_ty⟩ := getElem?_some_of_length_eq
+                  (SlotsMatchTys.length_eq h_inv) h0
+                exact False.elim (SlotsMatchTys.not_movedEnumDiscr h_inv h_ty h0)
               | indirect _ =>
                 let ⟨_, h_ty⟩ := getElem?_some_of_length_eq
                   (SlotsMatchTys.length_eq h_inv) h0
@@ -844,7 +854,7 @@ private theorem deallocateLocal_slot_pure (rp : RefProg) (ty : MirTy)
   cases slot with
   | dead => rfl
   | immediate optVal => cases optVal <;> rfl
-  | indirect _ | partialTuple _ => exact False.elim h_sm
+  | indirect _ | partialTuple _ | movedEnumDiscr _ => exact False.elim h_sm
 
 private theorem storageLiveDyn_ref_eq (rp : RefProg)
     (ctx : SimFrameCtx) (rbody : RefBody) (body : Body)
@@ -934,6 +944,8 @@ private theorem storageLiveDyn_ref_eq (rp : RefProg)
     | indirect _ => exact False.elim (SlotsMatchTys.not_indirect h_inv h_ty h_sl)
     | partialTuple _ =>
       exact False.elim (SlotsMatchTys.not_partialTuple h_inv h_ty h_sl)
+    | movedEnumDiscr _ =>
+      exact False.elim (SlotsMatchTys.not_movedEnumDiscr h_inv h_ty h_sl)
 
 private theorem storageDead_ref_eq (rp : RefProg)
     (ctx : SimFrameCtx) (rbody : RefBody) (body : Body)
@@ -1007,6 +1019,8 @@ private theorem storageDead_ref_eq (rp : RefProg)
       | indirect _ => exact False.elim (SlotsMatchTys.not_indirect h_inv h_ty h_sl)
       | partialTuple _ =>
         exact False.elim (SlotsMatchTys.not_partialTuple h_inv h_ty h_sl)
+      | movedEnumDiscr _ =>
+        exact False.elim (SlotsMatchTys.not_movedEnumDiscr h_inv h_ty h_sl)
 
 private theorem step_evalStatement_ref_eq (rp : RefProg) (c : Choice)
     (ctx : SimFrameCtx) (rbody : RefBody) (body : Body) (f : FrameState)
@@ -1762,6 +1776,8 @@ private theorem returnFromCurrentFrame_ref_eq (rp : RefProg) (c : Choice)
       exact False.elim (SlotsMatchTys.not_indirect h_inv h_ret_ty h_sl₀)
     | partialTuple _ =>
       exact False.elim (SlotsMatchTys.not_partialTuple h_inv h_ret_ty h_sl₀)
+    | movedEnumDiscr _ =>
+      exact False.elim (SlotsMatchTys.not_movedEnumDiscr h_inv h_ret_ty h_sl₀)
     | dead =>
       have h_ev_t : evalTerminator body bb f amem cm ps lh = .fault .undefined := by
         dsimp only [evalTerminator]
@@ -3065,7 +3081,7 @@ private theorem assertConditionTypesValid_cond_bool {body : Body}
                         rw [h_pe, h_l] at h_bb_ok
                         dsimp only at h_bb_ok
                         exact (MirTy.eq_of_beq h_bb_ok) ▸ h_teq.symm
-                | partialTuple _ => cases h_eos
+                | partialTuple _ | movedEnumDiscr _ => cases h_eos
           | move p =>
             dsimp only [evalOperandToSlot] at h_eos
             cases h_l : MirSemantics.getElem? body.locals p.localId with
@@ -3121,7 +3137,7 @@ private theorem assertConditionTypesValid_cond_bool {body : Body}
                           rw [h_pe, h_l] at h_bb_ok
                           dsimp only at h_bb_ok
                           exact (MirTy.eq_of_beq h_bb_ok) ▸ h_teq.symm
-                | partialTuple _ => cases h_eos
+                | partialTuple _ | movedEnumDiscr _ => cases h_eos
           | constant c =>
             dsimp only [evalOperandToSlot] at h_eos
             cases h_ec : evalConstLit c.ty c.lit with
@@ -4054,6 +4070,8 @@ private theorem writePlace_ok_mem_eq_of_slotsMatchTys {tys : List MirTy}
       | indirect _ => exact False.elim (SlotsMatchTys.not_indirect h_inv h_ty h_sl)
       | partialTuple _ =>
         exact False.elim (SlotsMatchTys.not_partialTuple h_inv h_ty h_sl)
+      | movedEnumDiscr _ =>
+        exact False.elim (SlotsMatchTys.not_movedEnumDiscr h_inv h_ty h_sl)
       | immediate _ =>
         cases h_set : MirSemantics.setElem? slots dstId (.immediate (some v)) with
         | none => rw [h_set] at h_wp; cases h_wp
@@ -4231,6 +4249,8 @@ private theorem nonRootReturn_ref_eq (rp : RefProg) (p : Program) (c : Choice)
     cases sl0 with
     | partialTuple _ =>
       exact False.elim (SlotsMatchTys.not_partialTuple h_inv h_ret_ty h_sl0)
+    | movedEnumDiscr _ =>
+      exact False.elim (SlotsMatchTys.not_movedEnumDiscr h_inv h_ret_ty h_sl0)
     | indirect _ =>
       exact False.elim (SlotsMatchTys.not_indirect h_inv h_ret_ty h_sl0)
     | dead =>
@@ -5981,7 +6001,7 @@ private theorem evalCallArgOpt_preserves_slots_match {tys : List MirTy} {slots s
         | some sl =>
           rw [h_sl] at h_ok
           cases sl with
-          | dead | indirect _ | partialTuple _ => cases h_ok
+          | dead | indirect _ | partialTuple _ | movedEnumDiscr _ => cases h_ok
           | immediate ov =>
             dsimp only at h_ok
             cases h_beq : ty.beq paramTy with
@@ -6009,7 +6029,7 @@ private theorem evalCallArgOpt_preserves_slots_match {tys : List MirTy} {slots s
         | some sl =>
           rw [h_sl] at h_ok
           cases sl with
-          | dead | indirect _ | partialTuple _ => cases h_ok
+          | dead | indirect _ | partialTuple _ | movedEnumDiscr _ => cases h_ok
           | immediate ov =>
             dsimp only at h_ok
             cases h_beq : ty.beq paramTy with
@@ -6064,7 +6084,7 @@ private theorem evalCallArgOpt_vs_evalCallArg {tys : List MirTy} {slots : List L
     have h_sm := SlotsMatchTys.getElem? h_inv h_ty h_sl
     cases sl with
     | indirect _ => cases h_sm
-    | partialTuple _ => cases h_sm
+    | partialTuple _ | movedEnumDiscr _ => cases h_sm
     | dead =>
       have h_ib : (hasMove && false) = false := by cases hasMove <;> rfl
       simp [evalCallArgOpt, evalCallArg, evalOperandToSlot, h_pe, h_ty, h_sl, h_ib]
@@ -6079,7 +6099,7 @@ private theorem evalCallArgOpt_vs_evalCallArg {tys : List MirTy} {slots : List L
     have h_sm := SlotsMatchTys.getElem? h_inv h_ty h_sl
     cases sl with
     | indirect _ => cases h_sm
-    | partialTuple _ => cases h_sm
+    | partialTuple _ | movedEnumDiscr _ => cases h_sm
     | dead =>
       simp [evalCallArgOpt, evalCallArg, evalOperandToSlot, h_pe, h_ty, h_sl]
     | immediate optVal =>
@@ -6229,7 +6249,7 @@ private theorem evalCallArgOpt_dst_preserved {tys : List MirTy} {slots slots' : 
         | some sl =>
           rw [h_sl] at h_ok
           cases sl with
-          | dead | indirect _ | partialTuple _ => cases h_ok
+          | dead | indirect _ | partialTuple _ | movedEnumDiscr _ => cases h_ok
           | immediate ov =>
             dsimp only at h_ok
             cases h_beq : ty.beq paramTy <;> rw [h_beq] at h_ok
@@ -6256,7 +6276,7 @@ private theorem evalCallArgOpt_dst_preserved {tys : List MirTy} {slots slots' : 
         | some sl =>
           rw [h_sl] at h_ok
           cases sl with
-          | dead | indirect _ | partialTuple _ => cases h_ok
+          | dead | indirect _ | partialTuple _ | movedEnumDiscr _ => cases h_ok
           | immediate ov =>
             dsimp only at h_ok
             cases h_beq : ty.beq paramTy <;> rw [h_beq] at h_ok
@@ -6595,7 +6615,7 @@ private theorem evalFnCallArgumentAt_ref_eq (rp : RefProg) (c : Choice)
           dsimp only [toMiriPlace]; rw [h_rpe, h_rid]; rfl
         cases sl with
         | indirect _ => cases h_sm
-        | partialTuple _ => cases h_sm
+        | partialTuple _ | movedEnumDiscr _ => cases h_sm
         | dead =>
           rw [h_sl] at h_ev
           let ⟨err, st', h_err, h_fk⟩ := h_ev
@@ -6685,7 +6705,7 @@ private theorem evalFnCallArgumentAt_ref_eq (rp : RefProg) (c : Choice)
         rw [h_pe, h_ty, h_sl]
         cases sl with
         | indirect _ => cases h_sm
-        | partialTuple _ => cases h_sm
+        | partialTuple _ | movedEnumDiscr _ => cases h_sm
         | dead =>
           have h_c1 : (cacheTouch cache place.localId).length = bodyLocals.length := by
             rw [cacheTouch_length, h_c_len]
@@ -9405,7 +9425,7 @@ private theorem callTerminator_common_ref_eq (rp : RefProg) (c : Choice)
           | none => .fault .unsupported
           | some .dead => .fault .undefined
           | some (.indirect _) => .fault .unsupported
-          | some (.partialTuple _) => .fault .unsupported
+          | some (.partialTuple _) | some (.movedEnumDiscr _) => .fault .unsupported
           | some (.immediate _) =>
             .step {
               frames := {
@@ -9545,7 +9565,7 @@ private theorem callTerminator_common_ref_eq (rp : RefProg) (c : Choice)
       have h_ct_c' : cacheTouch cache' dst.localId = cache' := cacheTouch_eq_self_of_true h_dst_c'
       cases dstSlot with
       | indirect _ => cases h_dst_sm
-      | partialTuple _ => cases h_dst_sm
+      | partialTuple _ | movedEnumDiscr _ => cases h_dst_sm
       | dead =>
         have h_ifc := initFnCall_ref_eq rp c ctx rbody calleeRbody body calleeBody f.blockIdx f.stmtIdx
           callerLocals' cache' mem ctrl cm calleeFnTag dst dstTy target calleeAbi pairs none true
@@ -10377,7 +10397,7 @@ private theorem evalNonRootReturn_step_inv {p : Program} {body callerBody : Body
       rw [h_sl0] at h_ev
       cases sl with
       | dead => cases h_ev
-      | partialTuple _ => cases h_ev
+      | partialTuple _ | movedEnumDiscr _ => cases h_ev
       | immediate o =>
         cases o with
         | none => cases h_ev

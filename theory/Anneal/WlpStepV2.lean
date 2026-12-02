@@ -246,14 +246,16 @@ theorem WlpV2.coreCall {p : Program} {body : Body} {bb : BasicBlock}
       cases hDead :
           (match slot with
           | .dead => true
-          | .immediate _ | .indirect _ | .partialTuple _ => false) with
+          | .immediate _ | .indirect _ | .partialTuple _
+          | .movedEnumDiscr _ => false) with
       | true =>
         cases slot with
         | dead =>
           dsimp only
           rw [attachCallers_fault]
           exact True.intro
-        | immediate _ | indirect _ | partialTuple _ => cases hDead
+        | immediate _ | indirect _ | partialTuple _ | movedEnumDiscr _ =>
+          cases hDead
       | false =>
         refine Eq.mpr (congrArg (fun x =>
             match attachCallers callers x with
@@ -263,7 +265,8 @@ theorem WlpV2.coreCall {p : Program} {body : Body} {bb : BasicBlock}
           (by
             cases slot with
             | dead => cases hDead
-            | immediate _ | indirect _ | partialTuple _ => rfl)) ?_
+            | immediate _ | indirect _ | partialTuple _
+            | movedEnumDiscr _ => rfl)) ?_
         cases hC : execCoreCallOpWithMemOutcome r1.2.2 op r1.1 dstTy with
         | fault k =>
           dsimp only

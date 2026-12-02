@@ -4726,11 +4726,11 @@ impl Body {
                     check_place(local_tys, place, "operand", false, false, false)
                 }
                 // A move out of `(x as Some).0` on an immediate `Option` local
-                // or `(x as V).0` on a single-field variant of a
-                // non-heap-owning immediate payload-enum local is modeled on
-                // the immediate slot (`allowDowncastMove`), while multi-field
-                // variants, heap-owning payload enums, and address-taken
-                // locals stay refused here.
+                // or `(x as V).0` on a single-field variant of an immediate
+                // payload-enum local (including heap-owning and recursive
+                // enums) is modeled by recording `.movedEnumDiscr`
+                // (`allowDowncastMove`), while multi-field variants and
+                // address-taken locals stay refused here.
                 Operand::MovePlace { place }
                     if local_tys.get(place.local as usize).is_some_and(|t| {
                         match (t, place.projection.as_slice()) {
@@ -4747,12 +4747,22 @@ impl Body {
                                     PlaceElem::Downcast { variant_idx },
                                     PlaceElem::Field { index: 0, .. },
                                 ],
-                            ) => {
-                                !t.has_heap_handle_v2()
-                                    && aty
+                            ) => aty
+                                .variant(*variant_idx)
+                                .is_some_and(|v| v.fields().len() == 1),
+                            (
+                                Ty::RecAdt { defn, .. },
+                                [
+                                    PlaceElem::Downcast { variant_idx },
+                                    PlaceElem::Field { index: 0, .. },
+                                ],
+                            ) => matches!(
+                                &**defn,
+                                Ty::AdtEnum(aty)
+                                    if aty
                                         .variant(*variant_idx)
                                         .is_some_and(|v| v.fields().len() == 1)
-                            }
+                            ),
                             _ => false,
                         }
                     }) && !promoted_locals.contains(&place.local) =>

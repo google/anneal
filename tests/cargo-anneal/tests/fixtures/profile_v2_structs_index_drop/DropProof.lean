@@ -46,7 +46,7 @@ private theorem first_u8_correct (q : Query)
       BehaviorV2 (entryProgForBody Captured.program 0) q
         (TerminalOut.returned ⟨x, q.callerMem⟩)
     | _ => False := by
-  let ⟨hCM, hArgs, _, _⟩ := hValid
+  let ⟨hCM, hArgs, _, _, _⟩ := hValid
   cases hList : q.args with
   | nil => rw [hList] at hArgs; cases hArgs
   | cons v0 rest =>

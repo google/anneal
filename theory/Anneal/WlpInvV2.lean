@@ -420,6 +420,35 @@ theorem writePlaceDestV2_local_partial {l : List LocalSlot}
       cases h
       exact ⟨rfl, rfl, rfl⟩
 
+/-- A write to an unprojected moved-enum-discriminant local replaces the
+slot. -/
+theorem writePlaceDestV2_local_moved {l : List LocalSlot}
+    {m : MemoryState} {k : LocalId} {ty : MirTy} {v : Val}
+    {vi : Nat} {l2 : List LocalSlot} {m2 : MemoryState}
+    (hSlot : Trusted.MirSemantics.getElem? l k = some (.movedEnumDiscr vi))
+    (h : writePlaceDestV2 l m (.local k) ty v = .ok (l2, m2)) :
+    m2 = m ∧
+      Trusted.MirSemantics.setElem? l k (.immediate (some v)) = some l2 ∧
+      checkValV2 v ty = true := by
+  unfold writePlaceDestV2 at h
+  cases hC : checkValV2 v ty with
+  | false =>
+    rw [hC] at h
+    cases h
+  | true =>
+    rw [hC] at h
+    dsimp only at h
+    rw [hSlot] at h
+    dsimp only at h
+    cases hSet : Trusted.MirSemantics.setElem? l k (.immediate (some v)) with
+    | none =>
+      rw [hSet] at h
+      cases h
+    | some l' =>
+      rw [hSet] at h
+      cases h
+      exact ⟨rfl, rfl, rfl⟩
+
 /-- A write to an unprojected in-memory local stores to its place. -/
 theorem writePlaceDestV2_local_indirect {l : List LocalSlot}
     {m : MemoryState} {k : LocalId} {ty : MirTy} {v : Val} {mp : MemPlace}
@@ -1227,7 +1256,7 @@ private theorem placeAddrV2_deref_slot_ref {bl : List MirTy}
   | some slot =>
     cases slot with
     | dead => exact Function.comp False.elim eq_error_not_ok
-    | partialTuple _ => exact Function.comp False.elim eq_error_not_ok
+    | partialTuple _ | movedEnumDiscr _ => exact Function.comp False.elim eq_error_not_ok
     | immediate o =>
       dsimp only
       cases o with
@@ -1298,7 +1327,7 @@ private theorem placeAddrV2_deref_slot_raw {bl : List MirTy}
   | some slot =>
     cases slot with
     | dead => exact Function.comp False.elim eq_error_not_ok
-    | partialTuple _ => exact Function.comp False.elim eq_error_not_ok
+    | partialTuple _ | movedEnumDiscr _ => exact Function.comp False.elim eq_error_not_ok
     | immediate o =>
       dsimp only
       cases o with
@@ -1370,7 +1399,7 @@ private theorem placeAddrV2_deref_not_ref {bl : List MirTy} {l : List LocalSlot}
   | some slot =>
     cases slot with
     | dead => intro h; cases h
-    | immediate _ | indirect _ | partialTuple _ =>
+    | immediate _ | indirect _ | partialTuple _ | movedEnumDiscr _ =>
       cases bt with
       | ref m0 pt => exact absurd rfl (hNot m0 pt)
       | _ => exact Function.comp False.elim eq_error_not_ok
@@ -1392,7 +1421,7 @@ private theorem placeAddrV2_deref_not_raw {bl : List MirTy} {l : List LocalSlot}
   | some slot =>
     cases slot with
     | dead => intro h; cases h
-    | immediate _ | indirect _ | partialTuple _ =>
+    | immediate _ | indirect _ | partialTuple _ | movedEnumDiscr _ =>
       cases bt with
       | rawPtr m0 pt => exact absurd rfl (hNot m0 pt)
       | _ => exact Function.comp False.elim eq_error_not_ok
@@ -1659,7 +1688,7 @@ theorem readDerefSliceV2_frame {l : List LocalSlot} {m : MemoryState}
     dsimp only
     cases slot with
     | dead => intro h; cases h
-    | partialTuple _ => intro h; cases h
+    | partialTuple _ | movedEnumDiscr _ => intro h; cases h
     | immediate o' =>
       dsimp only
       cases o' with
@@ -1801,7 +1830,7 @@ theorem readDerefProjectedV2_frame {l : List LocalSlot} {m : MemoryState}
       dsimp only
       cases slot with
       | dead => exact Function.comp False.elim eq_error_not_ok
-      | partialTuple _ => exact Function.comp False.elim eq_error_not_ok
+      | partialTuple _ | movedEnumDiscr _ => exact Function.comp False.elim eq_error_not_ok
       | immediate o' =>
         dsimp only
         cases o' with
@@ -1892,7 +1921,7 @@ private theorem readPlaceV2_copy_nil_any {bl : List MirTy} {l : List LocalSlot}
     | some slot =>
       cases slot with
       | dead => intro h; cases h
-      | partialTuple _ => dsimp only; intro h; cases ite_err_ok h
+      | partialTuple _ | movedEnumDiscr _ => dsimp only; intro h; cases ite_err_ok h
       | immediate _ =>
         dsimp only; intro h; cases iteF_ok (ite_err_ok h); exact ⟨rfl, rfl⟩
       | indirect mp =>
@@ -2098,7 +2127,7 @@ private theorem readPlaceV2_deref1_bad_ty {bl : List MirTy}
   rw [hTy, hSlot]
   cases slot with
   | dead => exact Function.comp False.elim eq_error_not_ok
-  | immediate _ | indirect _ | partialTuple _ =>
+  | immediate _ | indirect _ | partialTuple _ | movedEnumDiscr _ =>
     dsimp only; intro h; have h := iteF_ok (iteF_ok h); revert h
     cases bt with
     | ref mu pt => exact absurd rfl (hNotRef mu pt)
@@ -2120,7 +2149,7 @@ private theorem readPlaceV2_copy_deref1_any {bl : List MirTy}
     | some slot =>
       cases slot with
       | dead => revert h; unfold readPlaceV2; dsimp only; rw [hTy, hSlot]; exact Function.comp False.elim eq_error_not_ok
-      | partialTuple _ =>
+      | partialTuple _ | movedEnumDiscr _ =>
         revert h; unfold readPlaceV2; dsimp only; rw [hTy, hSlot]; dsimp only
         intro h; have h := iteF_ok (iteF_ok h); revert h
         cases bt with
@@ -2161,7 +2190,7 @@ private theorem readPlaceV2_copy_derefN_any {bl : List MirTy}
     | some slot =>
       cases slot with
       | dead => intro h; cases h
-      | immediate _ | indirect _ | partialTuple _ =>
+      | immediate _ | indirect _ | partialTuple _ | movedEnumDiscr _ =>
         dsimp only
         intro h
         have h := iteT_ok (iteF_ok h)
@@ -2264,6 +2293,13 @@ private theorem readPlaceV2_copy_field_any {bl : List MirTy}
                 | none => exact Function.comp False.elim eq_error_not_ok
                 | some _ => dsimp only; intro h; exact ok_pair_frame (ite_err_ok h)
           | _ => exact Function.comp False.elim eq_error_not_ok
+      | movedEnumDiscr _ =>
+        dsimp only
+        intro h
+        have h := iteF_ok h
+        revert h
+        cases resolveIndexProjsV2 bl l m (.field idx fTy :: rest) <;>
+          (intro h; cases h)
 
 private theorem readPlaceV2_copy_constantIndex_any {bl : List MirTy}
     {l : List LocalSlot} {m : MemoryState} {k : LocalId}
@@ -2283,7 +2319,7 @@ private theorem readPlaceV2_copy_constantIndex_any {bl : List MirTy}
     | some slot =>
       cases slot with
       | dead => intro h; cases h
-      | partialTuple _ =>
+      | partialTuple _ | movedEnumDiscr _ =>
         dsimp only
         intro h
         have h := iteF_ok h
@@ -2333,7 +2369,7 @@ private theorem readPlaceV2_copy_downcast_any {bl : List MirTy}
     | some slot =>
       cases slot with
       | dead => intro h; cases h
-      | partialTuple _ =>
+      | partialTuple _ | movedEnumDiscr _ =>
         dsimp only
         intro h
         have h := iteF_ok h
@@ -2383,7 +2419,7 @@ private theorem readPlaceV2_copy_index_any {bl : List MirTy}
     | some slot =>
       cases slot with
       | dead => intro h; cases h
-      | partialTuple _ =>
+      | partialTuple _ | movedEnumDiscr _ =>
         dsimp only
         intro h
         have h := iteF_ok h

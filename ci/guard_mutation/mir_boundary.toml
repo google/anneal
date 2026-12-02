@@ -365,3 +365,14 @@ replacement = "  True ∧ ProgramVerified c.program c.specs"
 fixture_module = "BoundaryRefutations"
 theorem_name = "refute_boundary_unit_theorem_requires_unit_scope"
 needs_wf_helper = false
+
+[[guards]]
+guard_id = "boundary_v2_entry_owned_tree"
+target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
+target_module = "Trusted/MirSemantics/Boundary"
+description = "ValidEntryArgsV2 requires the owned buffers of the arguments to form a forest"
+anchor = "  ownedTreeOkV2 entryMem paramTys q.args = true"
+replacement = "  True"
+fixture_module = "BoundaryRefutations"
+theorem_name = "refute_boundary_v2_entry_owned_tree"
+sanity_module = "PositiveSanity"

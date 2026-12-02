@@ -506,6 +506,7 @@ definitionally. -/
   | .dead => none
   | .indirect _ => none
   | .partialTuple _ => none
+  | .movedEnumDiscr _ => none
 
 /-- Construct a symbolic field projection, simplifying directly when `sv` is a
 symbolic `.tuple` or `.structVal` (`0` `_sparseCasesOn`). -/

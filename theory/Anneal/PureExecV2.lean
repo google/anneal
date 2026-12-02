@@ -167,7 +167,7 @@ theorem readNil_cases {bl : List MirTy} {l : List LocalSlot}
     | some slot =>
       cases slot with
       | dead => intro h; cases h
-      | partialTuple fs =>
+      | partialTuple _ | movedEnumDiscr _ =>
         dsimp only
         cases isSupportedV2LocalTy bt <;> (intro h; cases h)
       | immediate o =>
@@ -412,6 +412,13 @@ theorem evalArgOperandsV2_pure {bl : List MirTy} :
 
 /-! ## Discriminants and Dereference Borrows -/
 
+private theorem ite_then_ok {α : Type} {b : Bool} {e : FaultKind}
+    {t : Except FaultKind α} {x : α}
+    (h : (if b = true then t else .error e) = .ok x) : t = .ok x := by
+  cases b with
+  | false => cases h
+  | true => exact h
+
 /-- `discriminant place` of any place leaves the locals and memory
 unchanged. -/
 theorem evalRvalueV2_discriminant_frame {bl : List MirTy}
@@ -441,12 +448,41 @@ theorem evalRvalueV2_discriminant_frame {bl : List MirTy}
           dsimp only
           rw [hS]
           cases Trusted.MirSemantics.getElem? bl k <;> (intro h; cases h)
-        | partialTuple fs =>
+        | partialTuple _ =>
           revert h
           unfold evalRvalueV2
           dsimp only
           rw [hS]
           cases Trusted.MirSemantics.getElem? bl k <;> (intro h; cases h)
+        | movedEnumDiscr variantIdx =>
+          revert h
+          unfold evalRvalueV2
+          dsimp only
+          rw [hS]
+          cases Trusted.MirSemantics.getElem? bl k with
+          | none => intro h; cases h
+          | some bt =>
+            cases bt with
+            | option _ =>
+              intro h; cases ite_err_ok h; exact ⟨rfl, rfl⟩
+            | adtEnum lay _ =>
+              intro h
+              have hOk := ite_then_ok h
+              cases hD : Trusted.MirSemantics.getElem? lay.discriminants
+                  variantIdx with
+              | none => rw [hD] at hOk; cases hOk
+              | some _ => rw [hD] at hOk; cases hOk; exact ⟨rfl, rfl⟩
+            | recAdt _ d =>
+              cases d with
+              | adtEnum lay _ =>
+                intro h
+                have hOk := ite_then_ok h
+                cases hD : Trusted.MirSemantics.getElem? lay.discriminants
+                    variantIdx with
+                | none => rw [hD] at hOk; cases hOk
+                | some _ => rw [hD] at hOk; cases hOk; exact ⟨rfl, rfl⟩
+              | _ => intro h; cases h
+            | _ => intro h; cases h
 
 /-- A successful `ref` returns `x` with the locals and memory unchanged. -/
 theorem refOk_inv {e : Except FaultKind Unit} {x v : Val}
@@ -483,7 +519,7 @@ theorem evalRvalueV2_ref_deref1 {bl : List MirTy} {l : List LocalSlot}
     | some slot =>
       cases slot with
       | dead => intro h; cases h
-      | partialTuple _ =>
+      | partialTuple _ | movedEnumDiscr _ =>
         cases bt with
         | ref _ _ => dsimp only; intro h; cases ite_err_ok (ite_err_ok h)
         | _ => intro h; cases h
@@ -987,6 +1023,9 @@ theorem writeLocal_pure {l : List LocalSlot} {m : MemoryState} {k : LocalId}
       exact ⟨a, noInd_setElem (notInd_imm _) hN b⟩
     | partialTuple fs =>
       let ⟨a, b, _⟩ := Anneal.WlpInvV2.writePlaceDestV2_local_partial hk h
+      exact ⟨a, noInd_setElem (notInd_imm _) hN b⟩
+    | movedEnumDiscr vi =>
+      let ⟨a, b, _⟩ := Anneal.WlpInvV2.writePlaceDestV2_local_moved hk h
       exact ⟨a, noInd_setElem (notInd_imm _) hN b⟩
 
 theorem notInd_of_get {l : List LocalSlot} {k : LocalId} {old : LocalSlot}
@@ -1675,7 +1714,7 @@ theorem ret_next {p : Program} {S : List Nat} {body : Body}
         cases slot with
         | indirect mp => exact absurd hz (hN 0 mp)
         | dead => exact True.intro
-        | partialTuple fs => exact True.intro
+        | partialTuple _ | movedEnumDiscr _ => exact True.intro
         | immediate o =>
           cases o with
           | none => exact True.intro
@@ -1904,7 +1943,7 @@ theorem root_ret {body : Body} {bb : BasicBlock} {f : FrameState}
         cases slot with
         | indirect mp => exact absurd hz (hN 0 mp)
         | dead => exact Or.inl ⟨_, rfl⟩
-        | partialTuple fs => exact Or.inl ⟨_, rfl⟩
+        | partialTuple _ | movedEnumDiscr _ => exact Or.inl ⟨_, rfl⟩
         | immediate o =>
           cases o with
           | none => exact Or.inl ⟨_, rfl⟩
@@ -1938,7 +1977,7 @@ theorem nonroot_ret {p : Program} {body : Body} {bb : BasicBlock}
         cases slot with
         | indirect mp => exact absurd hz (hN 0 mp)
         | dead => exact Or.inl ⟨_, rfl⟩
-        | partialTuple fs => exact Or.inl ⟨_, rfl⟩
+        | partialTuple _ | movedEnumDiscr _ => exact Or.inl ⟨_, rfl⟩
         | immediate o =>
           cases o with
           | none => exact Or.inl ⟨_, rfl⟩

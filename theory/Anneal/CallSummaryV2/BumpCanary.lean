@@ -501,7 +501,7 @@ theorem callBump_returns (n : Nat) (hn : n < Nat.pow 2 64) :
         out ∧ callBumpPost n out := by
   have hValid : ValidEntryArgsV2 callBumpBody
       { args := [usz n], callerMem := cm0 } := by
-    refine ⟨rfl, ?_, rfl, rfl⟩
+    refine ⟨rfl, ?_, rfl, rfl, rfl⟩
     change (checkValV2 (usz n) usizeTy && true) = true
     rw [checkValV2_usz hn]
     rfl

@@ -659,7 +659,7 @@ private theorem divUsize_init_ok (ps : PanicStrategy) {q : Query}
               .immediate (some (.scalar b)), .immediate none],
             none, none, none⟩],
           q.callerMem, entryMemoryWithCaller q.callerMem⟩ := by
-  let ⟨hCM, hArgs, _, _⟩ := hValid
+  let ⟨hCM, hArgs, _, _, _⟩ := hValid
   dsimp only [divUsizeBodyV2] at hArgs
   change checkArgsMatchV2 q.args [usizeTyV2, usizeTyV2] = true at hArgs
   cases hA0 : q.args with
@@ -1158,7 +1158,7 @@ theorem canary_safe_contract_v2_div_usize :
                .scalar ⟨.isize, false, BitVec.ofNat 128 0⟩]
       callerMem := ⟨[]⟩
     }
-    have hV0 : ValidEntryArgsV2 divUsizeBodyV2 q0 := ⟨rfl, rfl, rfl, rfl⟩
+    have hV0 : ValidEntryArgsV2 divUsizeBodyV2 q0 := ⟨rfl, rfl, rfl, rfl, rfl⟩
     let ⟨a, b, _, _, _, hBW, hBS, hBWf, hArgsEq, hCM, hInit0⟩ := divUsize_init_ok .abort hV0
     cases hArgsEq
     let ⟨s1, hStep0, hStep1⟩ := divUsize_abort_of_zero hCM hInit0 hBW hBS hBWf rfl
@@ -1179,7 +1179,7 @@ theorem canary_safe_contract_v2_div_usize :
                .scalar ⟨.isize, false, BitVec.ofNat 128 0⟩]
       callerMem := ⟨[]⟩
     }
-    have hV0 : ValidEntryArgsV2 divUsizeBodyV2 q0 := ⟨rfl, rfl, rfl, rfl⟩
+    have hV0 : ValidEntryArgsV2 divUsizeBodyV2 q0 := ⟨rfl, rfl, rfl, rfl, rfl⟩
     let ⟨a, b, _, _, _, hBW, hBS, hBWf, hArgsEq, hCM, hInit0⟩ := divUsize_init_ok .unwind hV0
     cases hArgsEq
     let ⟨s1, hStep0, hStep1⟩ := divUsize_abort_of_zero hCM hInit0 hBW hBS hBWf rfl

@@ -532,7 +532,7 @@ theorem canary_contained_rejects_unreachable :
     injection hGet with hEq
     subst hEq
     let q : Query := { args := [], callerMem := ⟨[]⟩ }
-    have hValid : ValidEntryArgsV2 bodyUnreach q := ⟨rfl, rfl, rfl, rfl⟩
+    have hValid : ValidEntryArgsV2 bodyUnreach q := ⟨rfl, rfl, rfl, rfl, rfl⟩
     have hWf := (hBody.2.2.2 [1] q hValid).1
     have hFault :
         ∃ s₀ : State,

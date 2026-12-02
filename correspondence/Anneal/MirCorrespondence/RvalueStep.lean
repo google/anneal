@@ -1446,6 +1446,8 @@ theorem operandMachine_evalPlaceToOp_eq (rp : RefProg) (c : Choice)
       | indirect _ => exact False.elim (SlotsMatchTys.not_indirect h_inv h_ty h_sl)
       | partialTuple _ =>
         exact False.elim (SlotsMatchTys.not_partialTuple h_inv h_ty h_sl)
+      | movedEnumDiscr _ =>
+        exact False.elim (SlotsMatchTys.not_movedEnumDiscr h_inv h_ty h_sl)
       | immediate optVal =>
         have h_lk : localKnownOk rp.types bodyLocals cache pl.localId
             (if (toMiriPlace rpl).projection.isEmpty then known else none) := by
@@ -1621,6 +1623,8 @@ theorem operandMachine_evalOperandAt_eq (rp : RefProg) (c : Choice)
           | indirect _ => exact False.elim (SlotsMatchTys.not_indirect h_inv h_ty h_sl)
           | partialTuple _ =>
             exact False.elim (SlotsMatchTys.not_partialTuple h_inv h_ty h_sl)
+          | movedEnumDiscr _ =>
+            exact False.elim (SlotsMatchTys.not_movedEnumDiscr h_inv h_ty h_sl)
           | immediate optVal =>
             cases h_pe : pl.projection.isEmpty with
             | false => rw [h_pe] at h_ev; exact h_ev
@@ -1672,6 +1676,8 @@ theorem operandMachine_evalOperandAt_eq (rp : RefProg) (c : Choice)
           | indirect _ => exact False.elim (SlotsMatchTys.not_indirect h_inv h_ty h_sl)
           | partialTuple _ =>
             exact False.elim (SlotsMatchTys.not_partialTuple h_inv h_ty h_sl)
+          | movedEnumDiscr _ =>
+            exact False.elim (SlotsMatchTys.not_movedEnumDiscr h_inv h_ty h_sl)
           | immediate optVal =>
             cases h_pe : pl.projection.isEmpty with
             | false =>
@@ -2054,7 +2060,7 @@ theorem evalOperandToSlot_res (rp : RefProg) {bodyLocals : List MirTy}
         rw [h_s] at h_es
         cases sl with
         | dead => cases h_es
-        | partialTuple _ => cases h_es
+        | partialTuple _ | movedEnumDiscr _ => cases h_es
         | immediate _ =>
           cases h_pe : pl.projection.isEmpty with
           | false => rw [h_pe] at h_es; cases h_es
@@ -2091,7 +2097,7 @@ theorem evalOperandToSlot_res (rp : RefProg) {bodyLocals : List MirTy}
         rw [h_s] at h_es
         cases sl with
         | dead => cases h_es
-        | partialTuple _ => cases h_es
+        | partialTuple _ | movedEnumDiscr _ => cases h_es
         | immediate _ =>
           cases h_pe : pl.projection.isEmpty with
           | false => rw [h_pe] at h_es; cases h_es
@@ -2179,7 +2185,7 @@ private theorem evalOperandToSlot_operandTy? {bodyLocals : List MirTy}
         rw [h_s] at h_es
         cases sl with
         | dead => cases h_es
-        | partialTuple _ => cases h_es
+        | partialTuple _ | movedEnumDiscr _ => cases h_es
         | immediate _ =>
           cases h_pe : pl.projection.isEmpty with
           | false => rw [h_pe] at h_es; cases h_es
@@ -2218,7 +2224,7 @@ private theorem evalOperandToSlot_operandTy? {bodyLocals : List MirTy}
         rw [h_s] at h_es
         cases sl with
         | dead => cases h_es
-        | partialTuple _ => cases h_es
+        | partialTuple _ | movedEnumDiscr _ => cases h_es
         | immediate _ =>
           cases h_pe : pl.projection.isEmpty with
           | false => rw [h_pe] at h_es; cases h_es
@@ -4727,6 +4733,8 @@ private theorem copyRuntimePlace_imm_to_local_gen (rp : RefProg) (c : Choice)
       exact False.elim (SlotsMatchTys.not_indirect h_inv h_dst_ty h_dst_sl)
     | partialTuple _ =>
       exact False.elim (SlotsMatchTys.not_partialTuple h_inv h_dst_ty h_dst_sl)
+    | movedEnumDiscr _ =>
+      exact False.elim (SlotsMatchTys.not_movedEnumDiscr h_inv h_dst_ty h_dst_sl)
     | immediate dstOpt =>
       let ⟨slots', h_set⟩ := mirSetElem?_some_of_lt slots dstId (.immediate optVal)
         (mirGetElem?_lt_of_some h_dst_sl)
@@ -4995,6 +5003,8 @@ private theorem assertAndWrite_local_eq (rp : RefProg) (c : Choice)
       exact False.elim (SlotsMatchTys.not_indirect h_inv h_dst_ty h_dst_sl)
     | partialTuple _ =>
       exact False.elim (SlotsMatchTys.not_partialTuple h_inv h_dst_ty h_dst_sl)
+    | movedEnumDiscr _ =>
+      exact False.elim (SlotsMatchTys.not_movedEnumDiscr h_inv h_dst_ty h_dst_sl)
     | immediate optVal =>
       let ⟨slots', h_set⟩ := mirSetElem?_some_of_lt slots dstId (.immediate (some v))
         (mirGetElem?_lt_of_some h_dst_sl)
@@ -6683,6 +6693,8 @@ theorem evalRvalueIntoPlace_ref_eq (rp : RefProg) (c : Choice)
                 exact False.elim (SlotsMatchTys.not_indirect h_inv h_sty h_ssl)
               | partialTuple _ =>
                 exact False.elim (SlotsMatchTys.not_partialTuple h_inv h_sty h_ssl)
+              | movedEnumDiscr _ =>
+                exact False.elim (SlotsMatchTys.not_movedEnumDiscr h_inv h_sty h_ssl)
               | immediate srcOpt =>
                 cases h_spe : src.projection.isEmpty with
                 | false =>

@@ -249,7 +249,7 @@ private theorem localsHaveIndirect_cons {sl : LocalSlot} {tl : List LocalSlot}
     localsHaveIndirect (sl :: tl) = localsHaveIndirect tl := by
   cases sl with
   | indirect mp => exact False.elim (h mp rfl)
-  | dead | immediate _ | partialTuple _ => rfl
+  | dead | immediate _ | partialTuple _ | movedEnumDiscr _ => rfl
 
 private theorem liveUninitSlot_not_indirect (ty : MirTy) (mp : MemPlace) :
     liveUninitSlot ty ≠ .indirect mp := by
@@ -305,7 +305,7 @@ private theorem localsHaveIndirect_setElem? {sl : LocalSlot}
     rw [localsHaveIndirect_cons hSl]
     cases x with
     | indirect _ => cases hLs
-    | dead | immediate _ | partialTuple _ => exact hLs
+    | dead | immediate _ | partialTuple _ | movedEnumDiscr _ => exact hLs
   | x :: tl, ls', i + 1, hLs, hSet => by
     dsimp only [Trusted.MirSemantics.setElem?] at hSet
     cases hTl : Trusted.MirSemantics.setElem? tl i sl with
@@ -314,7 +314,7 @@ private theorem localsHaveIndirect_setElem? {sl : LocalSlot}
       rw [hTl] at hSet; cases hSet
       cases x with
       | indirect _ => cases hLs
-      | dead | immediate _ | partialTuple _ =>
+      | dead | immediate _ | partialTuple _ | movedEnumDiscr _ =>
         exact @localsHaveIndirect_setElem? sl hSl tl tl' i hLs hTl
 
 private theorem getElem?_not_indirect :
@@ -330,7 +330,7 @@ private theorem getElem?_not_indirect :
   | x :: tl, i + 1, sl, hLs, hGet, mp => by
     cases x with
     | indirect _ => cases hLs
-    | dead | immediate _ | partialTuple _ =>
+    | dead | immediate _ | partialTuple _ | movedEnumDiscr _ =>
       rw [localsHaveIndirect_cons (fun _ h => by cases h)] at hLs
       exact getElem?_not_indirect hLs hGet mp
 
@@ -356,7 +356,7 @@ private theorem evalOperandToSlot_preserves_noIndirect {tys : List MirTy}
       | none => intro h; cases h
       | some sl =>
         cases sl with
-        | dead | partialTuple _ => intro h; cases h
+        | dead | partialTuple _ | movedEnumDiscr _ => intro h; cases h
         | indirect mp =>
           exact False.elim (getElem?_not_indirect hNoInd hS mp rfl)
         | immediate _ =>
@@ -374,7 +374,7 @@ private theorem evalOperandToSlot_preserves_noIndirect {tys : List MirTy}
       | none => intro h; cases h
       | some sl =>
         cases sl with
-        | dead | partialTuple _ => intro h; cases h
+        | dead | partialTuple _ | movedEnumDiscr _ => intro h; cases h
         | indirect mp =>
           exact False.elim (getElem?_not_indirect hNoInd hS mp rfl)
         | immediate _ =>
@@ -430,7 +430,7 @@ private theorem writePlace_preserves_noIndirect {ls ls' : List LocalSlot}
     | none => intro h; cases h
     | some sl =>
       cases sl with
-      | dead | partialTuple _ => intro h; cases h
+      | dead | partialTuple _ | movedEnumDiscr _ => intro h; cases h
       | indirect mp =>
         exact False.elim (getElem?_not_indirect hNoInd hG mp rfl)
       | immediate _ =>
@@ -553,7 +553,7 @@ private theorem evalRvalue_preserves_noIndirect {tys : List MirTy}
       | none => intro h; cases h
       | some sl =>
         cases sl with
-        | dead | partialTuple _ => intro h; cases h
+        | dead | partialTuple _ | movedEnumDiscr _ => intro h; cases h
         | indirect mp =>
           exact False.elim (getElem?_not_indirect hNoInd hG mp rfl)
         | immediate optV =>
@@ -659,7 +659,7 @@ private theorem evalStatement_step_shape {body : Body} {f : FrameState}
             cases old with
             | indirect mp =>
               exact False.elim (getElem?_not_indirect hNoInd hG mp rfl)
-            | dead | immediate _ | partialTuple _ => rfl
+            | dead | immediate _ | partialTuple _ | movedEnumDiscr _ => rfl
           dsimp only
           rw [hDealloc]
           intro h; cases h
@@ -684,7 +684,7 @@ private theorem evalStatement_step_shape {body : Body} {f : FrameState}
             cases old with
             | indirect mp =>
               exact False.elim (getElem?_not_indirect hNoInd hG mp rfl)
-            | dead | immediate _ | partialTuple _ => rfl
+            | dead | immediate _ | partialTuple _ | movedEnumDiscr _ => rfl
           dsimp only
           rw [hDealloc]
           intro h; cases h
@@ -777,7 +777,7 @@ private theorem evalCallArg_preserves_noIndirect {tys : List MirTy}
         cases hasMove with
         | true => intro h; cases h
         | false => exact hTail
-      | dead | immediate _ | partialTuple _ =>
+      | dead | immediate _ | partialTuple _ | movedEnumDiscr _ =>
         cases hasMove <;> exact hTail
   | move place =>
     unfold evalCallArg
@@ -787,7 +787,7 @@ private theorem evalCallArg_preserves_noIndirect {tys : List MirTy}
     | some sl =>
       cases sl with
       | indirect _ => intro h; cases h
-      | dead | immediate _ | partialTuple _ => exact hTail
+      | dead | immediate _ | partialTuple _ | movedEnumDiscr _ => exact hTail
 
 private theorem evalCallArgs_preserves_noIndirect {tys : List MirTy}
     {hasMove : Bool} :
@@ -993,7 +993,7 @@ private theorem evalCallTerminator_step_shape {callerBody : Body}
           | some sl =>
             rw [hDst] at hCall
             cases sl with
-            | dead | indirect _ | partialTuple _ => cases hCall
+            | dead | indirect _ | partialTuple _ | movedEnumDiscr _ => cases hCall
             | immediate _ =>
               cases hCall
               refine ⟨_, ls', rfl,
@@ -1064,7 +1064,7 @@ private theorem evalNonRootReturn_step_shape {p : Program} {calleeBody : Body}
     | some sl0 =>
       rw [h0] at hRet
       cases sl0 with
-      | dead | partialTuple _ => cases hRet
+      | dead | partialTuple _ | movedEnumDiscr _ => cases hRet
       | indirect mp =>
         exact False.elim (getElem?_not_indirect hNoCallee h0 mp rfl)
       | immediate optV =>
@@ -1270,7 +1270,7 @@ theorem evalStep_stackOnto_step {p : Program} {callee : DefId} {c : Choice}
                   | some sl0 =>
                     rw [h0] at hEv
                     cases sl0 with
-                    | dead | partialTuple _ => cases hEv
+                    | dead | partialTuple _ | movedEnumDiscr _ => cases hEv
                     | indirect mp =>
                       exact False.elim (getElem?_not_indirect hNoF h0 mp rfl)
                     | immediate ov => cases ov <;> cases hEv
@@ -1632,7 +1632,7 @@ private theorem evalNonRootReturn_ne_done {p : Program} {body : Body}
     | none => intro hEv; cases hEv
     | some sl0 =>
       cases sl0 with
-      | dead | partialTuple _ => intro hEv; cases hEv
+      | dead | partialTuple _ | movedEnumDiscr _ => intro hEv; cases hEv
       | indirect mp =>
         dsimp only
         cases Trusted.MirSemantics.getElem? body.locals 0 with
@@ -1805,7 +1805,7 @@ theorem evalStep_stackOnto_returned {p : Program} {callee : DefId} {c : Choice}
                   | some sl0 =>
                     rw [h0] at hEv
                     cases sl0 with
-                    | dead | partialTuple _ => cases hEv
+                    | dead | partialTuple _ | movedEnumDiscr _ => cases hEv
                     | indirect mp =>
                       exact False.elim (getElem?_not_indirect hNoF h0 mp rfl)
                     | immediate ov =>

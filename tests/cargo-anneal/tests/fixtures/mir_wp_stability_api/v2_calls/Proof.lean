@@ -998,7 +998,7 @@ private theorem eqRef_correct (q : Query)
   subst hv0Eq hv1Eq
   have hArgsEq : q.args = [.ptr pa, .ptr pb] := hC0
   have hRefs := hValid.2.2.1
-  have hDisj := hValid.2.2.2
+  have hDisj := hValid.2.2.2.1
   rw [hArgsEq] at hRefs hDisj
   let ⟨hRefA, hRf1⟩ := refsValid_cons_inv hRefs
   let ⟨hRefB, _⟩ := refsValid_cons_inv hRf1
@@ -1428,7 +1428,7 @@ private theorem eqDirect_correct (q : Query)
   subst hv0Eq hv1Eq
   have hArgsEq : q.args = [.ptr pa, .ptr pb] := hC0
   have hRefs := hValid.2.2.1
-  have hDisj := hValid.2.2.2
+  have hDisj := hValid.2.2.2.1
   rw [hArgsEq] at hRefs hDisj
   let ⟨hRefAB, hRf1⟩ := refsValid_cons_inv hRefs
   let ⟨hRefBB, _⟩ := refsValid_cons_inv hRf1
@@ -1763,10 +1763,6 @@ private theorem recOwnedValidV2_boxWrap_iff {m : MemoryState} {isMut : Bool}
   rw [ite_bool_false hUns]
   unfold recEnterBufV2
   dsimp only
-  rw [lay_wrap]
-  dsimp only
-  have hOwns : (!Nat.beq (UInt64.toNat 1 * 4) 0) = true := rfl
-  rw [hOwns]
   have hNoHeap : (!tyHasHeapHandleV2 wrapTy) = true := rfl
   cases hAid : p.allocId with
   | none =>
@@ -1802,10 +1798,6 @@ private theorem recOwnedValidFromV2_boxWrap_imp {m : MemoryState} {isMut : Bool}
   rw [ite_bool_false hUns] at h
   unfold recEnterBufV2 at h
   dsimp only at h
-  rw [lay_wrap] at h
-  dsimp only at h
-  have hOwns : (!Nat.beq (UInt64.toNat 1 * 4) 0) = true := rfl
-  rw [hOwns] at h
   cases hAid : p.allocId with
   | none =>
     rw [hAid] at h

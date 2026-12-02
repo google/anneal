@@ -64,7 +64,7 @@ theorem split_at_shared_correct (q : Query)
           ⟨.tuple [.slicePtr ptr lenL, .slicePtr pR lenR], q.callerMem⟩ ∧
         lenL.toNat + lenR.toNat = len.toNat)
     | _ => False := by
-  let ⟨hCM, hMatch, hRefs, _⟩ := hValid
+  let ⟨hCM, hMatch, hRefs, _, _⟩ := hValid
   have hMatch' :
       checkArgsMatchV2 q.args [.ref .shared (.slice (.int .i8 false)), .int .isize false] = true :=
     hMatch

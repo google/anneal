@@ -146,7 +146,7 @@ private theorem loadU32_correct (q : Query)
   have hCallerValid := hValid.1
   have hArgsMatch := hValid.2.1
   have hRefs := hValid.2.2.1
-  have hDisj := hValid.2.2.2
+  have hDisj := hValid.2.2.2.1
   cases q with
   | mk args cm =>
     dsimp only at hCallerValid hArgsMatch hRefs hDisj
@@ -265,7 +265,7 @@ private theorem storeU8_correct (q : Query)
   have hCallerValid := hValid.1
   have hArgsMatch := hValid.2.1
   have hRefs := hValid.2.2.1
-  have hDisj := hValid.2.2.2
+  have hDisj := hValid.2.2.2.1
   cases q with
   | mk args cm =>
     dsimp only at hCallerValid hArgsMatch hRefs hDisj

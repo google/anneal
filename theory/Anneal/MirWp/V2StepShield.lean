@@ -892,7 +892,7 @@ theorem evalTerminatorV2_coreCall_ok {body : Body} {bb : BasicBlock}
   rw [hSlot]
   cases slot with
   | dead => exact False.elim (hNeDead rfl)
-  | immediate _ | indirect _ | partialTuple _ =>
+  | immediate _ | indirect _ | partialTuple _ | movedEnumDiscr _ =>
     dsimp only
     rw [hCall]
     dsimp only
@@ -1020,7 +1020,7 @@ theorem evalStepV2_coreCall_panicked {p : Program} {body : Body} {bb : BasicBloc
   rw [hLive]
   cases slot with
   | dead => exact False.elim (hNeDead rfl)
-  | immediate _ | indirect _ | partialTuple _ =>
+  | immediate _ | indirect _ | partialTuple _ | movedEnumDiscr _ =>
     dsimp only
     rw [hPan]
     dsimp only
@@ -1049,7 +1049,7 @@ theorem evalStepV2_coreCall_panicAbort_ok {p : Program} {body : Body}
     (hSlot : Trusted.MirSemantics.getElem? f.locals dst.localId = some slot)
     (hNotDead : (match slot with
       | .immediate _ | .indirect _ => true
-      | .dead | .partialTuple _ => false) = true)
+      | .dead | .partialTuple _ | .movedEnumDiscr _ => false) = true)
     (hArgs : evalArgOperandsV2 body.locals f.locals m args =
       .ok (typedArgs, locals1, m1))
     (hVal : validatePanicAbortArgs m1 typedArgs = .ok ())
@@ -1069,7 +1069,7 @@ theorem evalStepV2_coreCall_panicAbort_ok {p : Program} {body : Body}
   rw [ite_bool_false (by rw [hEmp]; rfl), hDstTy, hSlot]
   cases slot with
   | dead => cases hNotDead
-  | partialTuple _ => cases hNotDead
+  | partialTuple _ | movedEnumDiscr _ => cases hNotDead
   | immediate _ | indirect _ =>
     dsimp only
     rw [hArgs]
@@ -1103,7 +1103,7 @@ theorem evalStepV2_coreCall_panicAbort_rodata_entry_ok {p : Program} {body : Bod
     (hSlot : Trusted.MirSemantics.getElem? f.locals dst.localId = some slot)
     (hNotDead : (match slot with
       | .immediate _ | .indirect _ => true
-      | .dead | .partialTuple _ => false) = true)
+      | .dead | .partialTuple _ | .movedEnumDiscr _ => false) = true)
     (hLocal : p.hasLocalPanicHandler = false)
     (hPs : p.panicStrategy = .abort)
     (hUw : (fun
@@ -1594,7 +1594,7 @@ private theorem evalCallViaV2_boxClone_core {p : Program}
     rw [hLive]
     cases slot with
     | dead => exact False.elim (hNeDead rfl)
-    | immediate _ | indirect _ | partialTuple _ =>
+    | immediate _ | indirect _ | partialTuple _ | movedEnumDiscr _ =>
       dsimp only
       rw [ite_bool_false (by
         change (!refsValidInMemList mem1 [.ref .shared (.box pt)] [.ptr selfPtr] ||

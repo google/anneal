@@ -724,7 +724,7 @@ theorem v2_unit_1arg_envelope_ok (idStr : String) (paramTy : MirTy)
     have hDisj :
         spansPairwiseDisjoint
           (valueAccessSpansList (entryMemoryWithCaller callerMem)
-            [paramTy] [v]) = true := hDom.2.2.2
+            [paramTy] [v]) = true := hDom.2.2.2.1
     have hInit :
         initStateV2 (entryProgForBody progV2 0)
           { args := [v], callerMem := callerMem } =
@@ -1317,7 +1317,7 @@ theorem framework_canary : FrameworkCanaryClaim := by
               subst hEq
               cases hMap
         · exact Or.inl ⟨rfl, Or.inl ⟨{ args := [], callerMem := ⟨[]⟩ },
-            ⟨rfl, rfl, rfl, rfl⟩,
+            ⟨rfl, rfl, rfl, rfl, rfl⟩,
             ⟨fun h => Bool.noConfusion h, True.intro⟩⟩⟩
       | tail _ hNil => cases hNil
     · intro defId body hGet
@@ -1346,7 +1346,7 @@ theorem framework_canary : FrameworkCanaryClaim := by
            mutability := .shared
            bytes := [.init 0]
            live := true }]⟩ },
-       ⟨rfl, rfl, rfl, rfl⟩⟩
+       ⟨rfl, rfl, rfl, rfl, rfl⟩⟩
   · refine v2_unit_1arg_envelope_ok "canary::v2_raw_ptr"
       (.rawPtr .shared u8Ty)
       (.unbridgedSemantics "mir_profile_v2" ::
@@ -1363,7 +1363,7 @@ theorem framework_canary : FrameworkCanaryClaim := by
           rw [eq_of_mem_singleton hTail]
           exact List.Mem.tail _ (List.Mem.tail _ (List.Mem.head _)))
       ⟨{ args := [.ptr ⟨none, 1, .isize⟩], callerMem := ⟨[]⟩ },
-       ⟨rfl, rfl, rfl, rfl⟩⟩
+       ⟨rfl, rfl, rfl, rfl, rfl⟩⟩
   · intro hEnv
     have ⟨defId, body, hGet, hSat⟩ := hEnv.2.2.2.1 _ (List.Mem.head _)
     cases defId with
@@ -1566,7 +1566,7 @@ theorem framework_canary : FrameworkCanaryClaim := by
     cases hNil
   · intro hReal
     have hStep :=
-      hReal { args := [], callerMem := ⟨[]⟩ } ⟨rfl, rfl, rfl, rfl⟩
+      hReal { args := [], callerMem := ⟨[]⟩ } ⟨rfl, rfl, rfl, rfl, rfl⟩
         ⟨fun h => Bool.noConfusion h, True.intro⟩
     cases hStep with
     | inl hTerm => exact Bool.noConfusion hTerm
@@ -1591,7 +1591,7 @@ theorem framework_canary : FrameworkCanaryClaim := by
         | inr hAbt => exact Bool.noConfusion hAbt.1
   · intro hReal
     have hStep :=
-      hReal { args := [], callerMem := ⟨[]⟩ } ⟨rfl, rfl, rfl, rfl⟩
+      hReal { args := [], callerMem := ⟨[]⟩ } ⟨rfl, rfl, rfl, rfl, rfl⟩
         ⟨fun h => Bool.noConfusion h, True.intro⟩
     cases hStep with
     | inl hTerm => exact Bool.noConfusion hTerm
@@ -1634,7 +1634,7 @@ theorem framework_canary : FrameworkCanaryClaim := by
         | inr hAbt => exact Bool.noConfusion hAbt.1
   · intro hReal
     have hStep :=
-      hReal { args := [], callerMem := ⟨[]⟩ } ⟨rfl, rfl, rfl, rfl⟩
+      hReal { args := [], callerMem := ⟨[]⟩ } ⟨rfl, rfl, rfl, rfl, rfl⟩
         ⟨fun h => Bool.noConfusion h, True.intro⟩
     cases hStep with
     | inl hTerm => exact Bool.noConfusion hTerm
@@ -1657,7 +1657,7 @@ theorem framework_canary : FrameworkCanaryClaim := by
         | inr hAbt => exact Bool.noConfusion hAbt.1
   · intro hReal
     have hStep :=
-      hReal { args := [], callerMem := ⟨[]⟩ } ⟨rfl, rfl, rfl, rfl⟩
+      hReal { args := [], callerMem := ⟨[]⟩ } ⟨rfl, rfl, rfl, rfl, rfl⟩
         ⟨fun h => Bool.noConfusion h, True.intro⟩
     cases hStep with
     | inl hTerm => exact Bool.noConfusion hTerm

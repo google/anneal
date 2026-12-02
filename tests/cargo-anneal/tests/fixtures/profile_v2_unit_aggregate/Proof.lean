@@ -46,7 +46,7 @@ private theorem body0_ok (q : Query)
     WellFormedV2 (entryProgForBody Captured.program 0) q ∧
     BehaviorV2 (entryProgForBody Captured.program 0) q
       (TerminalOut.returned ⟨.unit, q.callerMem⟩) := by
-  have ⟨hCM, hArgs, _, _⟩ := hValid
+  have ⟨hCM, hArgs, _, _, _⟩ := hValid
   cases hQ : q.args with
   | cons _ _ => rw [hQ] at hArgs; cases hArgs
   | nil =>
@@ -157,7 +157,7 @@ private theorem body1_ok (q : Query)
     WellFormedV2 (entryProgForBody Captured.program 1) q ∧
     BehaviorV2 (entryProgForBody Captured.program 1) q
       (TerminalOut.returned ⟨.unit, q.callerMem⟩) := by
-  have ⟨hCM, hArgs, hRefs, hDisj⟩ := hValid
+  have ⟨hCM, hArgs, hRefs, hDisj, _⟩ := hValid
   let ⟨v1, hQ, hArg1⟩ := checkArgsMatchV2_singleton_inv hArgs
   let ⟨pv, hV1, _⟩ := val_ptr_of_check_ref_unit hArg1
   subst hV1
@@ -225,7 +225,7 @@ private theorem body2_ok (q : Query)
       BehaviorV2 (entryProgForBody Captured.program 2) q
         (TerminalOut.returned ⟨.tuple [.scalar sv, .unit], q.callerMem⟩)
     | _ => False := by
-  have ⟨hCM, hArgs, _, _⟩ := hValid
+  have ⟨hCM, hArgs, _, _, _⟩ := hValid
   let ⟨v1, hQ, hArg1⟩ := checkArgsMatchV2_singleton_inv hArgs
   let ⟨sv, hV1, hCheckSv⟩ := val_u32_of_check hArg1
   subst hV1

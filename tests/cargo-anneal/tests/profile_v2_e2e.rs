@@ -198,6 +198,9 @@ impl VerifyOutcome {
             "including those of unsafe functions",
             "if it is a non-zero-sized mutable reference with provenance",
             "decode to a valid value of the pointee type",
+            "Vec/Box heap buffers owned by the arguments are assumed to form a tree",
+            "Rust's unique-ownership invariant",
+            "zero-capacity and zero-sized handles that carry provenance",
         ] {
             assert!(semantics.contains(needle), "{}: {needle:?} not in {semantics:?}", self.name);
         }
@@ -590,7 +593,7 @@ fn verifies_raw_pointer_load_and_store() {
         human_card.contains("! CAVEAT   : experimental Profile v2 MIR semantics:")
             && human_card.contains(
                 "results say nothing about calls that pass references to \
-                 uninitialized, invalid, or dangling memory"
+                 uninitialized, invalid, or dangling memory, or aliased owners"
             ),
         "default human card must disclose Profile v2 narrowing:\n{human_card}"
     );
@@ -1361,7 +1364,7 @@ private theorem body0_wf (q : Query)
   | mk args cm =>
     dsimp only at hSafe
     subst hSafe
-    let ⟨hMem, _, _, _⟩ := hValid
+    let ⟨hMem, _, _, _, _⟩ := hValid
     have hInit :
         initStateV2 (entryProgForBody Captured.program 0)
           ⟨[.scalar ⟨.i8, true, BitVec.ofNat 128 1⟩], cm⟩ =
@@ -1409,7 +1412,7 @@ private theorem body1_wf (q : Query)
   | mk args cm =>
     dsimp only at hSafe
     subst hSafe
-    let ⟨hMem, _, _, _⟩ := hValid
+    let ⟨hMem, _, _, _, _⟩ := hValid
     have hInit :
         initStateV2 (entryProgForBody Captured.program 1)
           ⟨[.scalar ⟨.i8, false, BitVec.ofNat 128 1⟩,
@@ -1715,7 +1718,7 @@ private theorem div_ok_wf (q : Query)
   | mk args cm =>
     dsimp only at hArgs
     subst hArgs
-    let ⟨hMem, _, _, _⟩ := hValid
+    let ⟨hMem, _, _, _, _⟩ := hValid
     have hInit :
         initStateV2 (entryProgForBody Captured.program 0)
           ⟨[.scalar ⟨.i64, false, BitVec.ofNat 128 7⟩,
@@ -2324,7 +2327,7 @@ namespace Proof
 open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp
 theorem verify : Expected.claim := by
   have _ : ValidEntryArgsV2 Captured.body_0 Spec.okQuery :=
-    ⟨rfl, rfl, rfl, rfl⟩
+    ⟨rfl, rfl, rfl, rfl, rfl⟩
   have hOk :=
     spec_and_behaviorV2_of_exec_eq
       (p := entryProgForBody Captured.program 0)
@@ -2841,7 +2844,7 @@ private theorem body0_safeContract :
     rfl body0_static_admitted (fun q hValid _ => ?_)
   cases q with
   | mk args cm =>
-    let ⟨hMem, hArgs, _, _⟩ := hValid
+    let ⟨hMem, hArgs, _, _, _⟩ := hValid
     let ⟨bits, hEq, hWf, hSv⟩ := checkArgs_u8 hArgs
     subst hEq
     let sv : ScalarVal := ⟨.i8, false, bits⟩
@@ -4922,6 +4925,63 @@ fn verifies_profile_v2_heap_field_structs_and_rejects_wrong_len() {
         .expect_proof_failed();
 }
 
+/// Verifies `Vec::deref` (`CoreCallOp.vecDeref`) of a `&Vec<E>` whose payload
+/// enum elements leave padding bytes (`enum E { A(u32), B(u16) }`) under
+/// `CrateTheoremV2`: `count` returns the `Vec`'s length for every valid
+/// argument, because a valid heap buffer of `E`s is a valid `&[E]` even when
+/// the padding of its elements is uninitialized. The negative case rejects a
+/// spec that claims `count` returns one more than the length.
+#[test]
+fn verifies_profile_v2_vec_of_padded_enum_deref_and_rejects_wrong_len() {
+    const VEC_ENUM_LIB: &str = include_str!("fixtures/profile_v2_vec_enum/lib.rs");
+    const VEC_ENUM_SPEC: &str = include_str!("fixtures/profile_v2_vec_enum/Spec.lean");
+    const VEC_ENUM_PROOF: &str = include_str!("fixtures/profile_v2_vec_enum/Proof.lean");
+
+    let dir = TempDir::new().unwrap();
+    let rust_dir = dir.path().join("rust");
+    let lean_dir = dir.path().join("lean");
+    fs::create_dir_all(&rust_dir).unwrap();
+    fs::create_dir_all(&lean_dir).unwrap();
+
+    fs::write(rust_dir.join("lib.rs"), VEC_ENUM_LIB).unwrap();
+    fs::write(lean_dir.join("Spec.lean"), VEC_ENUM_SPEC).unwrap();
+    fs::write(lean_dir.join("Proof.lean"), VEC_ENUM_PROOF).unwrap();
+    let mut request =
+        structs_request(&rust_dir, &lean_dir, "vec_enum_demo", json!({"kind": "crate"}));
+    request["compilation"]["panic"] = json!("abort");
+
+    let ok = run_request(dir.path(), "vec-enum-ok", &request);
+    ok.expect_ok("crate_verified");
+    ok.expect_profile_v2_assumptions();
+    let capture_json: Value = serde_json::from_slice(
+        &fs::read(dir.path().join("artifacts-vec-enum-ok/capture/capture.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(capture_json["program"]["mir_profile_version"], 2, "{capture_json}");
+    let identities: Vec<&str> = capture_json["program"]["bodies"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|b| b["identity"].as_str().unwrap())
+        .collect();
+    assert_eq!(identities, vec!["rust-path-v1::count"], "{capture_json}");
+    let captured_lean =
+        fs::read_to_string(dir.path().join("artifacts-vec-enum-ok/capture/Captured.lean")).unwrap();
+    for needle in [
+        "Trusted.MirAst.MirTy.adtEnum",
+        "Trusted.MirAst.CoreCallOp.vecDeref",
+        "Trusted.MirAst.CoreCallOp.sliceLen",
+    ] {
+        assert!(captured_lean.contains(needle), "missing {needle} in:\n{captured_lean}");
+    }
+
+    // Negative: `count` claimed to return one more than the `Vec`'s length.
+    let bad_len = VEC_ENUM_SPEC.replace("usizeVal len.toNat", "usizeVal (len.toNat + 1)");
+    assert_ne!(bad_len, VEC_ENUM_SPEC);
+    fs::write(lean_dir.join("Spec.lean"), bad_len).unwrap();
+    run_request(dir.path(), "vec-enum-wrong-len", &request).expect_proof_failed();
+}
+
 /// Verifies the verbatim Starnix eBPF `MemoryId::id(&self) -> u64` (`self.id`)
 /// under `UnitTheoremV2`. `MemoryId` is a self-recursive struct
 /// (`parent: Option<Box<MemoryId>>`), which capture models as `MirTy.recAdt`
@@ -5598,7 +5658,9 @@ fn verifies_profile_v2_fieldless_enum_and_rejects_wrong_variant() {
         fs::read_to_string(dir.path().join("artifacts-fieldless-enum-ok/capture/Captured.lean"))
             .unwrap();
     for needle in [
-        "Trusted.MirAst.Rvalue.aggregateAdtEnum (Trusted.MirAst.MirTy.enum",
+        // The enum type is named once (`abbrev ty_<k>`).
+        "Trusted.MirAst.Rvalue.aggregateAdtEnum ty_",
+        ": Trusted.MirAst.MirTy :=\n  (Trusted.MirAst.MirTy.enum {",
         "Trusted.MirAst.EnumTagRepr.zeroSized",
         "discriminants := [3, 7]",
     ] {
@@ -5647,11 +5709,11 @@ fn verifies_profile_v2_recursive_struct_aggregate_and_rejects_wrong_field() {
     let captured_lean =
         fs::read_to_string(dir.path().join("artifacts-rec-struct-ok/capture/Captured.lean"))
             .unwrap();
-    // The recursive type is rendered once, as `ty_0`, which the aggregate
-    // names.
+    // The recursive type is rendered once, as an `abbrev ty_<k>`, which the
+    // aggregate names.
     for needle in [
-        "def ty_0 : Trusted.MirAst.MirTy :=\n  (Trusted.MirAst.MirTy.recAdt",
-        "Trusted.MirAst.Rvalue.aggregateStruct ty_0",
+        ": Trusted.MirAst.MirTy :=\n  (Trusted.MirAst.MirTy.recAdt",
+        "Trusted.MirAst.Rvalue.aggregateStruct ty_",
         "Trusted.MirAst.MirTy.recSelf",
     ] {
         assert!(captured_lean.contains(needle), "missing {needle} in:\n{captured_lean}");
@@ -5685,4 +5747,77 @@ fn verifies_bundled_profile_v2_example() {
     let ok = run_request(dir.path(), "bundled-profile-v2", &request);
     ok.expect_ok("selected_unit_verified");
     ok.expect_profile_v2_assumptions();
+}
+
+/// Verifies Profile v2 drop-elaboration `Rvalue.discriminant` on an immediate
+/// `Option` or payload-enum local whose payload was already moved out via
+/// `move ((_k as V).0)` (`LocalSlot.movedEnumDiscr`): `opt_box_unwrap` moves
+/// `Box<u32>` out of `Option::Some` and then runs drop-elaboration
+/// `discriminant(_1)`, and `res_box_try` runs `?` (`Try::branch`) on
+/// `Result<Box<u32>, u8>`, moves the `Box<u32>` out of `ControlFlow::Continue`,
+/// and then runs drop-elaboration `discriminant(_4)`. The negative case rejects
+/// a spec claiming `opt_box_unwrap` returns `43`.
+#[test]
+fn verifies_profile_v2_moved_enum_discr_and_rejects_wrong_return() {
+    const MOVED_DISCR_LIB: &str =
+        include_str!("fixtures/profile_v2_moved_enum_discr/lib.rs");
+    const MOVED_DISCR_SPEC: &str =
+        include_str!("fixtures/profile_v2_moved_enum_discr/Spec.lean");
+    const MOVED_DISCR_PROOF: &str =
+        include_str!("fixtures/profile_v2_moved_enum_discr/Proof.lean");
+
+    let dir = TempDir::new().unwrap();
+    let rust_dir = dir.path().join("rust");
+    let lean_dir = dir.path().join("lean");
+    fs::create_dir_all(&rust_dir).unwrap();
+    fs::create_dir_all(&lean_dir).unwrap();
+
+    fs::write(rust_dir.join("lib.rs"), MOVED_DISCR_LIB).unwrap();
+    fs::write(lean_dir.join("Spec.lean"), MOVED_DISCR_SPEC).unwrap();
+    fs::write(lean_dir.join("Proof.lean"), MOVED_DISCR_PROOF).unwrap();
+    let mut request = structs_request(
+        &rust_dir,
+        &lean_dir,
+        "moved_enum_discr_demo",
+        json!({"kind": "crate"}),
+    );
+    request["compilation"]["panic"] = json!("abort");
+
+    let ok = run_request(dir.path(), "moved-enum-discr-ok", &request);
+    ok.expect_ok("crate_verified");
+    ok.expect_profile_v2_assumptions();
+    let capture_json: Value = serde_json::from_slice(
+        &fs::read(dir.path().join("artifacts-moved-enum-discr-ok/capture/capture.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(capture_json["program"]["mir_profile_version"], 2, "{capture_json}");
+    let identities: Vec<&str> = capture_json["program"]["bodies"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|b| b["identity"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        identities,
+        vec!["rust-path-v1::opt_box_unwrap", "rust-path-v1::res_box_try"],
+        "{capture_json}"
+    );
+    let captured_lean = fs::read_to_string(
+        dir.path().join("artifacts-moved-enum-discr-ok/capture/Captured.lean"),
+    )
+    .unwrap();
+    for needle in [
+        "Trusted.MirAst.CoreCallOp.boxNew",
+        "Trusted.MirAst.CoreCallOp.tryBranchResult",
+        "Trusted.MirAst.ProjectionElem.downcast",
+        "Trusted.MirAst.Rvalue.discriminant",
+    ] {
+        assert!(captured_lean.contains(needle), "missing {needle} in:\n{captured_lean}");
+    }
+
+    // Negative: claim `opt_box_unwrap` returns `43`.
+    let bad_spec = MOVED_DISCR_SPEC.replacen("BitVec.ofNat 128 42", "BitVec.ofNat 128 43", 1);
+    assert_ne!(bad_spec, MOVED_DISCR_SPEC);
+    fs::write(lean_dir.join("Spec.lean"), bad_spec).unwrap();
+    run_request(dir.path(), "moved-enum-discr-wrong-ret", &request).expect_proof_failed();
 }

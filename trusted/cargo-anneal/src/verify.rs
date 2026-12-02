@@ -981,15 +981,19 @@ const PROFILE_V2_SEMANTICS_ASSUMPTION: &str = "\
     struct chains) is assumed disjoint from its own reference handle \
     allocation (via refValidInMem/ptrValidInMemFromV2) and from every other \
     reference or owned-buffer argument span (enforced by \
-    ValidEntryArgsV2 via valueAccessSpans), and every heap buffer \
+    ValidEntryArgsV2 via valueAccessSpans), every heap buffer \
     reachable through a shared reference argument is assumed disjoint \
     from its own reference handle allocation and from every mutable \
     reference or owned-buffer argument span (while permitting safe \
-    shared aliasing), and \
+    shared aliasing), the Vec/Box heap buffers owned by the arguments \
+    are assumed to form a tree that no other argument reaches when held \
+    by value or through a mutable reference (Rust's unique-ownership \
+    invariant, applied also to zero-capacity and zero-sized handles \
+    that carry provenance), and \
     under panic=abort the caller memory that post-abort conditions see \
     omits heap buffers that the call allocated, so results say nothing \
     about calls that pass references to uninitialized, invalid, or \
-    dangling memory";
+    dangling memory, or aliased owners";
 
 /// Closed 6-element set of verification taint atoms (`taint_reasons`).
 ///
@@ -7090,9 +7094,12 @@ fn run_inner<Out: std::io::Write + Send, ErrOut: std::io::Write + Send>(
     // `ValidEntryArgsV2` quantifies only over entry queries whose reference
     // arguments satisfy `refsValidInMemList` (live, in-bounds, aligned, and
     // initialized pointees that decode to valid values) and are pairwise
-    // disjoint when mutable, for safe and `unsafe` functions alike. Rust's
-    // language validity invariant is weaker for references passed to an
-    // `unsafe fn`, so the receipt states this narrowing explicitly.
+    // disjoint when mutable, for safe and `unsafe` functions alike, and whose
+    // owned heap buffers form a forest (`ownedTreeOkV2`, the `Box`/`Vec`
+    // unique-ownership invariant). Rust's language validity invariant is
+    // weaker for references passed to an `unsafe fn`, and ownership is a
+    // library safety invariant, so the receipt states this narrowing
+    // explicitly.
     let semantics_assumption = if profile_v2 {
         PROFILE_V2_SEMANTICS_ASSUMPTION
     } else {
@@ -10846,7 +10853,7 @@ mod tests {
     }
 
     #[test]
-    fn profile_v2_receipt_assumption_states_ref_buffer_aliasing_honestly() {
+    fn profile_v2_receipt_assumption_states_owned_tree_invariant() {
         assert!(
             PROFILE_V2_SEMANTICS_ASSUMPTION.contains(
                 "assumed disjoint from its own reference handle allocation (via refValidInMem/ptrValidInMemFromV2) and from every other reference or owned-buffer argument span (enforced by ValidEntryArgsV2 via valueAccessSpans)"
@@ -10856,7 +10863,11 @@ mod tests {
         assert!(
             PROFILE_V2_SEMANTICS_ASSUMPTION.contains(
                 "reachable through a shared reference argument is assumed disjoint from its own reference handle allocation and from every mutable reference or owned-buffer argument span"
-            ),
+            )
+                && PROFILE_V2_SEMANTICS_ASSUMPTION.contains(
+                    "the Vec/Box heap buffers owned by the arguments are assumed to form a tree"
+                )
+                && PROFILE_V2_SEMANTICS_ASSUMPTION.contains("aliased owners"),
             "{PROFILE_V2_SEMANTICS_ASSUMPTION}"
         );
         assert!(

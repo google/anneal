@@ -1592,7 +1592,7 @@ private theorem lex2_setup_exact (outer inner : Nat)
     rw [checkValV2_u64Val outer, checkValV2_u64Val inner]
     rfl
   have hValid : ValidEntryArgsV2 bodyV2Lex2Loop q :=
-    ⟨rfl, hArgsVal, rfl, rfl⟩
+    ⟨rfl, hArgsVal, rfl, rfl, rfl⟩
   have hInit :=
     initStateV2_ok_of_admitted (p := progV2Lex2Loop) (q := q)
       (body := bodyV2Lex2Loop) rfl rfl hValid
@@ -2179,7 +2179,7 @@ theorem canary_v2_slice_scan_1byte_tight_bound :
       rw [refsValidInMem_of_refValid hRef1]
       rfl
     · unfold querySlice1 bodyV2SliceScan
-      rfl
+      exact ⟨rfl, rfl⟩
   have hPos := canary_v2_slice_scan_linear_bound querySlice1 (some 1) 0 1
     rfl hValid
   have hInitExp :=
@@ -2336,7 +2336,7 @@ theorem canary_v2_wrong_post_refutes_step_bound :
   have hValid : ValidEntryArgsV2 bodyV2SliceScan querySlice0 := by
     refine ⟨rfl, rfl, rfl, ?_⟩
     unfold querySlice0 bodyV2SliceScan
-    rfl
+    exact ⟨rfl, rfl⟩
   have hInitExp :=
     initStateV2_ok_of_admitted (p := progV2SliceScan) (q := querySlice0)
       (body := bodyV2SliceScan) rfl bodyV2SliceScan_admitted hValid
@@ -2405,7 +2405,7 @@ theorem canary_v2_panic_abort_noAbort_refutes_step_bound :
     stepV2_iff_evalStepV2.mpr rfl
   have hInitExp :=
     initStateV2_ok_of_admitted (p := progV2PanicAbort) (q := { args := [] })
-      (body := bodyV2PanicAbort) rfl rfl ⟨rfl, rfl, rfl, rfl⟩
+      (body := bodyV2PanicAbort) rfl rfl ⟨rfl, rfl, rfl, rfl, rfl⟩
   change initStateV2 progV2PanicAbort { args := [] } = .ok sAb at hInitExp
   refine ⟨⟨sAb, hInitExp, reachesDoneWithinV2_of_done hAbStep trivial⟩, ?_⟩
   intro bound contract hMask ⟨s0, hInit, hReach⟩

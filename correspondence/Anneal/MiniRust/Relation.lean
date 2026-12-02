@@ -2023,7 +2023,7 @@ def SlotRel (exact : Bool) (mem : MrMemory) (ty : MirTy)
     (slot : LocalSlot) (optPtr : Option ThinPtr) : Prop :=
   match slot with
   | .dead => optPtr = none
-  | .indirect _ | .partialTuple _ => False
+  | .indirect _ | .partialTuple _ | .movedEnumDiscr _ => False
   | .immediate optVal =>
     ∃ (ptr : ThinPtr) (id : AllocId) (data : List AbstractByte),
       optPtr = some ptr ∧

@@ -672,7 +672,7 @@ private theorem rust_u32_entryDom_witness (body : Body)
     ValidEntryArgsV2 body { args := [mkRustU32Val 10], callerMem := ⟨[]⟩ } := by
   unfold ValidEntryArgsV2
   rw [hArgCnt, hLocs]
-  refine ⟨rfl, ?_, rfl, rfl⟩
+  refine ⟨rfl, ?_, rfl, rfl, rfl⟩
   dsimp only [List.drop, List.take, checkArgsMatchV2, checkValV2, mkRustU32Val,
     rustU32Ty]
   have h10 : (BitVec.ofNat 128 10).toNat < intWidthModulus .i32 :=

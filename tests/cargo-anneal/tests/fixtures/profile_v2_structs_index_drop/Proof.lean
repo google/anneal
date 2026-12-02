@@ -326,7 +326,7 @@ private theorem make_pair_correct (q : Query)
       BehaviorV2 (entryProgForBody Captured.program 0) q
         (TerminalOut.returned ⟨.tuple [tag, value], q.callerMem⟩)
     | _ => False := by
-  let ⟨hCM, hArgs, hRefs, hDisj⟩ := hValid
+  let ⟨hCM, hArgs, hRefs, hDisj, _⟩ := hValid
   cases hList : q.args with
   | nil => rw [hList] at hArgs; cases hArgs
   | cons v0 rest =>
@@ -563,7 +563,7 @@ private theorem pair_tag_correct (q : Query)
           BehaviorV2 (entryProgForBody Captured.program 1) q
             (TerminalOut.returned ⟨v, q.callerMem⟩)
     | _ => False := by
-  let ⟨hCM, hArgs, hRefs, hDisj⟩ := hValid
+  let ⟨hCM, hArgs, hRefs, hDisj, _⟩ := hValid
   let hArgsOrig := hArgs
   let hRefsOrig := hRefs
   cases hList : q.args with
@@ -924,7 +924,7 @@ private theorem digest_byte_correct (q : Query)
           BehaviorV2 (entryProgForBody Captured.program 2) q
             (TerminalOut.returned ⟨v, q.callerMem⟩)
     | _ => False := by
-  let ⟨hCM, hArgs, hRefs, hDisj⟩ := hValid
+  let ⟨hCM, hArgs, hRefs, hDisj, _⟩ := hValid
   let hArgsOrig := hArgs
   let hRefsOrig := hRefs
   cases hList : q.args with
@@ -1649,7 +1649,7 @@ private theorem pb_digest_args_inv {body : Body} {q : Query}
       Trusted.MirSemantics.getElem? allocB.bytes (pb.offsetBytes.toNat + 1) = some (.init c1 r1) ∧
       Trusted.MirSemantics.getElem? allocB.bytes (pb.offsetBytes.toNat + 2) = some (.init c2 r2) ∧
       Trusted.MirSemantics.getElem? allocB.bytes (pb.offsetBytes.toNat + 3) = some (.init c3 r3) := by
-  let ⟨_, hArgs, hRefs, _⟩ := hValid
+  let ⟨_, hArgs, hRefs, _, _⟩ := hValid
   change checkArgsMatchV2 q.args ((body.locals.drop 1).take body.argumentCount) = true at hArgs
   change refsValidInMemList (entryMemoryWithCaller q.callerMem)
     ((body.locals.drop 1).take body.argumentCount) q.args = true at hRefs
@@ -1777,7 +1777,7 @@ private theorem digest_eq_correct (q : Query) (hValid : ValidEntryArgsV2 Capture
       p0, p1, p2, p3, r0, r1, r2, r3, hList, hV0, hV1, hRA, hRB,
       hPaId, hFindA, hLiveA, hInBA, hga0, hga1, hga2, hga3,
       hPbId, hFindB, hLiveB, hInBB, hgb0, hgb1, hgb2, hgb3⟩
-  let ⟨hCM, hArgs, hRefs, hDisj⟩ := hValid
+  let ⟨hCM, hArgs, hRefs, hDisj, _⟩ := hValid
   have hLoadA := pb_loadIndirect_arr_of hFindA hLiveA hInBA hga0 hga1 hga2 hga3
   have hLoadB := pb_loadIndirect_arr_of hFindB hLiveB hInBB hgb0 hgb1 hgb2 hgb3
   rcases pb_valEq_ok b0 b1 b2 b3 c0 c1 c2 c3 with ⟨res, hRes⟩
@@ -1936,7 +1936,7 @@ private theorem digests_differ_correct (q : Query) (hValid : ValidEntryArgsV2 Ca
       p0, p1, p2, p3, r0, r1, r2, r3, hList, hV0, hV1, hRA, hRB,
       hPaId, hFindA, hLiveA, hInBA, hga0, hga1, hga2, hga3,
       hPbId, hFindB, hLiveB, hInBB, hgb0, hgb1, hgb2, hgb3⟩
-  let ⟨hCM, hArgs, hRefs, hDisj⟩ := hValid
+  let ⟨hCM, hArgs, hRefs, hDisj, _⟩ := hValid
   have hLoadA := pb_loadIndirect_arr_of hFindA hLiveA hInBA hga0 hga1 hga2 hga3
   have hLoadB := pb_loadIndirect_arr_of hFindB hLiveB hInBB hgb0 hgb1 hgb2 hgb3
   rcases pb_valEq_ok b0 b1 b2 b3 c0 c1 c2 c3 with ⟨res, hRes⟩

@@ -1274,17 +1274,6 @@ fixture_module = "BytesRefutations"
 theorem_name = "refute_bytes_v2_rec_walk_inline_self"
 
 [[guards]]
-guard_id = "bytes_v2_rec_enter_owns_bytes"
-target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
-target_module = "Trusted/MirSemantics/Bytes"
-description = "recEnterBufV2 only records visited AllocIds when cap * size > 0"
-anchor = "    | some lay => !Nat.beq (cap.toNat * lay.size) 0"
-replacement = "    | some _ => true"
-fixture_module = "BytesRefutations"
-theorem_name = "refute_bytes_v2_rec_enter_owns_bytes"
-needs_wf_helper = false
-
-[[guards]]
 guard_id = "bytes_v2_owned_nested_alias"
 target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
 target_module = "Trusted/MirSemantics/Bytes"
@@ -1482,3 +1471,194 @@ replacement = """
 fixture_module = "BytesRefutations"
 theorem_name = "refute_bytes_v2_nested_spans_ref_mut_narrow"
 needs_wf_helper = false
+
+[[guards]]
+guard_id = "bytes_ref_slice_int_all_init"
+target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
+target_module = "Trusted/MirSemantics/Bytes"
+description = "refValidInMem requires every byte of a slice of integers initialized"
+anchor = """
+        | .int _ _ =>
+          match sliceFromRawPartsCheck m isMut lay.size lay.alignLog2
+              p len with"""
+replacement = """
+        | .int _ _ =>
+          match sliceRefRawCheck m isMut lay.size lay.alignLog2
+              p len with"""
+fixture_module = "BytesRefutations"
+theorem_name = "refute_bytes_ref_slice_int_all_init"
+sanity_module = "PositiveSanity"
+
+[[guards]]
+guard_id = "bytes_ref_slice_bool_decoded"
+target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
+target_module = "Trusted/MirSemantics/Bytes"
+description = "refValidInMem decodes slice elements: an uninitialized bool faults"
+anchor = """
+                  match validateSliceElemsV2 elem a.bytes lay.size
+                      p.offsetBytes.toNat len.toNat with"""
+replacement = "                  match (Except.ok () : Except FaultKind Unit) with"
+fixture_module = "BytesRefutations"
+theorem_name = "refute_bytes_ref_slice_bool_decoded"
+sanity_module = "PositiveSanity"
+
+[[guards]]
+guard_id = "bytes_ref_slice_char_decoded"
+target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
+target_module = "Trusted/MirSemantics/Bytes"
+description = "refValidInMem decodes slice elements: an uninitialized char byte faults"
+anchor = """
+                  match validateSliceElemsV2 elem a.bytes lay.size
+                      p.offsetBytes.toNat len.toNat with"""
+replacement = "                  match (Except.ok () : Except FaultKind Unit) with"
+fixture_module = "BytesRefutations"
+theorem_name = "refute_bytes_ref_slice_char_decoded"
+sanity_module = "PositiveSanity"
+
+[[guards]]
+guard_id = "bytes_ref_slice_enum_tag_decoded"
+target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
+target_module = "Trusted/MirSemantics/Bytes"
+description = "refValidInMem decodes slice elements: an uninitialized enum tag faults"
+anchor = """
+                  match validateSliceElemsV2 elem a.bytes lay.size
+                      p.offsetBytes.toNat len.toNat with"""
+replacement = "                  match (Except.ok () : Except FaultKind Unit) with"
+fixture_module = "BytesRefutations"
+theorem_name = "refute_bytes_ref_slice_enum_tag_decoded"
+sanity_module = "PositiveSanity"
+
+[[guards]]
+guard_id = "bytes_ref_slice_adt_tag_decoded"
+target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
+target_module = "Trusted/MirSemantics/Bytes"
+description = "refValidInMem decodes slice elements: an uninitialized payload-enum tag faults"
+anchor = """
+                  match validateSliceElemsV2 elem a.bytes lay.size
+                      p.offsetBytes.toNat len.toNat with"""
+replacement = "                  match (Except.ok () : Except FaultKind Unit) with"
+fixture_module = "BytesRefutations"
+theorem_name = "refute_bytes_ref_slice_adt_tag_decoded"
+sanity_module = "PositiveSanity"
+
+[[guards]]
+guard_id = "bytes_ref_slice_field_decoded"
+target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
+target_module = "Trusted/MirSemantics/Bytes"
+description = "refValidInMem decodes slice elements: an uninitialized struct field byte faults"
+anchor = """
+                  match validateSliceElemsV2 elem a.bytes lay.size
+                      p.offsetBytes.toNat len.toNat with"""
+replacement = "                  match (Except.ok () : Except FaultKind Unit) with"
+fixture_module = "BytesRefutations"
+theorem_name = "refute_bytes_ref_slice_field_decoded"
+sanity_module = "PositiveSanity"
+
+[[guards]]
+guard_id = "bytes_ref_slice_ref_elem_unsupported"
+target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
+target_module = "Trusted/MirSemantics/Bytes"
+description = "refValidInMem refuses slices of references (fail closed)"
+anchor = """
+    if !isSizedNoRefV2Ty elem && !isOwnedDataTyV2 elem then
+      .error .unsupported"""
+replacement = """
+    if false then
+      .error .unsupported"""
+fixture_module = "BytesRefutations"
+theorem_name = "refute_bytes_ref_slice_ref_elem_unsupported"
+sanity_module = "PositiveSanity"
+
+[[guards]]
+guard_id = "bytes_owned_tree_self"
+target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
+target_module = "Trusted/MirSemantics/Bytes"
+description = "A root footprint excludes the allocation its reference points into"
+anchor = """
+  match r.2.1 with
+  | some a => !allocIdListContains a r.2.2"""
+replacement = """
+  match r.2.1 with
+  | some _ => true"""
+fixture_module = "BytesRefutations"
+theorem_name = "refute_bytes_owned_tree_self"
+sanity_module = "PositiveSanity"
+
+[[guards]]
+guard_id = "bytes_owned_tree_pair_footprints"
+target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
+target_module = "Trusted/MirSemantics/Bytes"
+description = "A unique root reaches buffers disjoint from every other root"
+anchor = "    r.2.2.all (fun a => !allocIdListContains a o.2.2) &&"
+replacement = "    true &&"
+fixture_module = "BytesRefutations"
+theorem_name = "refute_bytes_owned_tree_pair_footprints"
+sanity_module = "PositiveSanity"
+
+[[guards]]
+guard_id = "bytes_owned_tree_by_value_root"
+target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
+target_module = "Trusted/MirSemantics/Bytes"
+description = "Owned data passed by value is an ownership root"
+anchor = "      | some fp => some [(true, none, fp)]"
+replacement = "      | some _ => some []"
+fixture_module = "BytesRefutations"
+theorem_name = "refute_bytes_owned_tree_by_value_root"
+sanity_module = "PositiveSanity"
+
+[[guards]]
+guard_id = "bytes_owned_tree_other_span"
+target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
+target_module = "Trusted/MirSemantics/Bytes"
+description = "A unique root does not reach the allocation another root points into"
+anchor = """
+      (match o.2.1 with
+       | some a => !allocIdListContains a r.2.2"""
+replacement = """
+      (match o.2.1 with
+       | some _ => true"""
+fixture_module = "BytesRefutations"
+theorem_name = "refute_bytes_owned_tree_other_span"
+sanity_module = "PositiveSanity"
+
+[[guards]]
+guard_id = "bytes_owned_tree_own_span"
+target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
+target_module = "Trusted/MirSemantics/Bytes"
+description = "No root reaches the allocation a unique reference points into"
+anchor = """
+      (match r.2.1 with
+       | some a => !allocIdListContains a o.2.2"""
+replacement = """
+      (match r.2.1 with
+       | some _ => true"""
+fixture_module = "BytesRefutations"
+theorem_name = "refute_bytes_owned_tree_own_span"
+sanity_module = "PositiveSanity"
+
+[[guards]]
+guard_id = "bytes_owned_tree_shared_pairs"
+target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
+target_module = "Trusted/MirSemantics/Bytes"
+description = "Two shared roots may reach the same buffers"
+anchor = "  if !(r.1 || o.1) then"
+replacement = "  if false then"
+fixture_module = "BytesRefutations"
+theorem_name = "refute_bytes_owned_tree_shared_pairs"
+sanity_module = "PositiveSanity"
+
+[[guards]]
+guard_id = "bytes_owned_tree_str_root"
+target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
+target_module = "Trusted/MirSemantics/Bytes"
+description = "ownedRootsV2 records the allocation id of &str entry arguments"
+anchor = """
+      | .ref reqMut .str, .slicePtr p _ =>
+        match p.allocId with
+        | some aid => some [(Mutability.beq reqMut .mut, some aid, [])]
+        | none => some []"""
+replacement = """
+      | .ref _ .str, .slicePtr _ _ => some []"""
+fixture_module = "BytesRefutations"
+theorem_name = "refute_bytes_owned_tree_str_root"
+sanity_module = "PositiveSanity"

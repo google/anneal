@@ -411,7 +411,7 @@ theorem storageDeadFrame_sim (exact : Bool) (bodyLocals : List MirTy)
             rw [hrmEq] at hrm1 hrmNone hrmOther hnd'
             dsimp only at hrm1 hrmNone hrmOther hnd'
             cases oldSlot with
-            | indirect _ | partialTuple _ => cases hsrOld
+            | indirect _ | partialTuple _ | movedEnumDiscr _ => cases hsrOld
             | dead =>
               dsimp only [SlotRel] at hsrOld
               have holdNone : oldPtr = none := Eq.trans hrm1 hsrOld
@@ -482,7 +482,7 @@ theorem storageDeadFrame_sim (exact : Bool) (bodyLocals : List MirTy)
                           have hsrI := hrel.2 i tyI slotI htyI hslotI
                           cases slotI with
                           | dead => exact hsrI
-                          | indirect _ | partialTuple _ => cases hsrI
+                          | indirect _ | partialTuple _ | movedEnumDiscr _ => cases hsrI
                           | immediate optVI =>
                             cases hsrI with
                             | intro ptrI hI1 => cases hI1 with | intro aidI hI2 => cases hI2 with
@@ -623,7 +623,7 @@ theorem storageLiveFrame_sim (exact : Bool) (bodyLocals : List MirTy)
                                               have hsrI := hrel1.2 i tyI slotI htyI hslotDead
                                               cases slotI with
                                               | dead => exact hsrI
-                                              | indirect _ | partialTuple _ => cases hsrI
+                                              | indirect _ | partialTuple _ | movedEnumDiscr _ => cases hsrI
                                               | immediate optVI =>
                                                 cases hsrI with
                                                 | intro ptrI hI1 => cases hI1 with | intro aidI hI2 => cases hI2 with
@@ -766,7 +766,7 @@ theorem writePlace_live_sim (exact : Bool) (bodyLocals : List MirTy)
                   have hsrI := hrel.2 i tyI slotI htyI hslotI
                   cases slotI with
                   | dead => exact hsrI
-                  | indirect _ | partialTuple _ => cases hsrI
+                  | indirect _ | partialTuple _ | movedEnumDiscr _ => cases hsrI
                   | immediate optVI =>
                     cases hsrI with
                     | intro ptrI hI1 => cases hI1 with | intro aidI hI2 => cases hI2 with
@@ -2240,7 +2240,7 @@ theorem evalStep_sim_core (exact : Bool) (p : Program) (s : State) (m : Machine)
                                     have hdeallocA : deallocateLocal s.mem oldSlot = .ok s.mem := by
                                       have hsr := hslots localId localTy oldSlot hlocTy' hold'
                                       cases oldSlot with
-                                      | dead => rfl | immediate _ => rfl | indirect _ | partialTuple _ => cases hsr
+                                      | dead => rfl | immediate _ => rfl | indirect _ | partialTuple _ | movedEnumDiscr _ => cases hsr
                                     rw [hdeallocA]; dsimp only
                                     rw [hmrStepEq]
                                     dsimp only [translateStmt, stepStatement]
@@ -2312,7 +2312,7 @@ theorem evalStep_sim_core (exact : Bool) (p : Program) (s : State) (m : Machine)
                                         have hdeallocA : deallocateLocal s.mem oldSlot = .ok s.mem := by
                                           have hsr := hslots localId localTy oldSlot hlocTy' hold'
                                           cases oldSlot with
-                                          | dead => rfl | immediate _ => rfl | indirect _ | partialTuple _ => cases hsr
+                                          | dead => rfl | immediate _ => rfl | indirect _ | partialTuple _ | movedEnumDiscr _ => cases hsr
                                         rw [hdeallocA]; dsimp only
                                         rw [hmrStepEq]
                                         dsimp only [translateStmt, stepStatement]
@@ -2382,7 +2382,7 @@ theorem evalStep_sim_core (exact : Bool) (p : Program) (s : State) (m : Machine)
                                 | intro hpresImm hevalVal =>
                                   have hsrDst := hslots dst.localId dstTy dstSlot hdstTy hdstSlot'
                                   cases dstSlot with
-                                  | indirect _ | partialTuple _ => cases hsrDst
+                                  | indirect _ | partialTuple _ | movedEnumDiscr _ => cases hsrDst
                                   | dead =>
                                     dsimp only [SlotRel] at hsrDst
                                     have hdstDead1 : Trusted.MirSemantics.getElem? locals1 dst.localId = some .dead := by
@@ -2394,7 +2394,7 @@ theorem evalStep_sim_core (exact : Bool) (p : Program) (s : State) (m : Machine)
                                         have hsr1 := hrel1.2 dst.localId dstTy sl1 hdstTy hsl1'
                                         cases sl1 with
                                         | dead => exact hsl1'
-                                        | indirect _ | partialTuple _ => cases hsr1
+                                        | indirect _ | partialTuple _ | movedEnumDiscr _ => cases hsr1
                                         | immediate _ =>
                                           cases hsr1 with
                                           | intro p hp => cases hp with | intro _ hp2 => cases hp2 with
@@ -3036,7 +3036,7 @@ theorem fullStep_sim (exact : Bool) (p : Program) (s : State) (m : Machine)
                               cases sl0 with
                               | dead => cases hev
                               | immediate ov => cases ov <;> cases hev
-                              | partialTuple _ => cases hev
+                              | partialTuple _ | movedEnumDiscr _ => cases hev
                               | indirect mp =>
                                 cases hty0 : Trusted.MirSemantics.getElem? body0.locals 0 with
                                 | none => rw [hty0] at hev; cases hev

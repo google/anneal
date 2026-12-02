@@ -1137,7 +1137,7 @@ theorem openEvalDetStep_noParam_congr (prog : OpenProgram)
                                   | none => rfl
                                   | some sl =>
                                       cases sl with
-                                      | dead | partialTuple _ | indirect _ => rfl
+                                      | dead | partialTuple _ | movedEnumDiscr _ | indirect _ => rfl
                                       | immediate opt =>
                                           cases opt with
                                           | none => rfl
@@ -1628,7 +1628,7 @@ theorem evalStep_single_preserves_defId (p : Program) (df : FrameState)
                       intro h
                       cases sl with
                       | dead => cases h
-                      | partialTuple _ => cases h
+                      | partialTuple _ | movedEnumDiscr _ => cases h
                       | immediate opt =>
                           cases opt with
                           | none => cases h
@@ -1707,7 +1707,7 @@ theorem evalOpenOperand_preserves_defId (prog : OpenProgram) (env : OpenExecEnv)
               intro h
               cases sl with
               | dead => cases h
-              | partialTuple _ => cases h
+              | partialTuple _ | movedEnumDiscr _ => cases h
               | indirect _ => cases h
               | immediate opt =>
                   revert h
@@ -1732,7 +1732,7 @@ theorem evalOpenOperand_preserves_defId (prog : OpenProgram) (env : OpenExecEnv)
               intro h
               cases sl with
               | dead => cases h
-              | partialTuple _ => cases h
+              | partialTuple _ | movedEnumDiscr _ => cases h
               | indirect _ => cases h
               | immediate opt =>
                   dsimp only at h
@@ -1839,7 +1839,7 @@ theorem writeOpenPlace_preserves_defId (prog : OpenProgram) (env : OpenExecEnv)
               | some sl =>
                   intro h
                   cases sl with
-                  | dead | partialTuple _ | indirect _ => cases h
+                  | dead | partialTuple _ | movedEnumDiscr _ | indirect _ => cases h
                   | immediate _ =>
                       revert h
                       cases hSet : setElem? frame.locals dst.localId
@@ -2293,7 +2293,7 @@ theorem openEvalDetStep_preserves_framesNoParam (prog : OpenProgram)
                           | some sl =>
                               intro hStep
                               cases sl with
-                              | dead | partialTuple _ | indirect _ => cases hStep
+                              | dead | partialTuple _ | movedEnumDiscr _ | indirect _ => cases hStep
                               | immediate opt =>
                                   cases opt with
                                   | none => cases hStep

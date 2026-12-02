@@ -325,7 +325,7 @@ private theorem canaryMirByte1Query_eq (b : UInt8) :
 private theorem validEntryArgsV2_canaryByte1 (b : UInt8) :
     ValidEntryArgsV2 canaryMirFirstByteBody (canaryMirByte1Query b) := by
   rw [canaryMirByte1Query_eq]
-  exact ⟨rfl, rfl, rfl, rfl⟩
+  exact ⟨rfl, rfl, rfl, rfl, rfl⟩
 
 /-- C11 `canaryCppFirstByteBody` returns `b` on `canaryCppByte1Query b` for
 every byte `b : UInt8`. -/
@@ -784,7 +784,7 @@ theorem canary_symBridge_cpp_to_mirV2_slice_first_byte :
   have hNvR : NonVacuousEntry MirProfileV2 canaryMirFirstByteBody
       canaryMirFirstByteContract.behaviorPre :=
     Or.inl ⟨canaryMirByte1Query (UInt8.ofNat 42),
-      ⟨rfl, rfl, rfl, rfl⟩,
+      ⟨rfl, rfl, rfl, rfl, rfl⟩,
       ⟨UInt8.ofNat 42, rfl⟩⟩
   exact ⟨hContract, hPart, hUbRef, hNvC, hNvR⟩
 
@@ -1063,7 +1063,7 @@ theorem canary_symBridge_mirSymExecV2_flag_select_changeSlice :
     have hValidR :
         ValidEntryArgsV2 canaryMirFlagSelectBody
           { args := [.bool false, .bool true], callerMem := ⟨[]⟩ } :=
-      ⟨rfl, rfl, rfl, rfl⟩
+      ⟨rfl, rfl, rfl, rfl, rfl⟩
     let ⟨fR, hExecR⟩ := canaryMirFlagSelect_exec_via_symExec hValidR rfl
     exact deltaWitnessRealized_of_cppTrace_and_mirExec
       ⟨⟨false, true, rfl⟩, fun _ h => by cases h⟩
@@ -1105,7 +1105,7 @@ theorem canary_symBridge_mirSymExecV2_flag_select_changeSlice :
             have hValidR :
                 ValidEntryArgsV2 canaryMirFlagSelectBody
                   { args := [.bool true, .bool x], callerMem := ⟨[]⟩ } :=
-              ⟨rfl, rfl, rfl, rfl⟩
+              ⟨rfl, rfl, rfl, rfl, rfl⟩
             let ⟨fR, hExecR⟩ := canaryMirFlagSelect_exec_via_symExec hValidR rfl
             exact execUbRefines_cpp_to_mirV2_on_defined hInit hReach hDone hExecR
               ⟨x, ⟨_, rfl⟩, ⟨_, rfl⟩⟩
@@ -1122,7 +1122,7 @@ theorem canary_symBridge_mirSymExecV2_flag_select_changeSlice :
         have hValidR :
             ValidEntryArgsV2 canaryMirFlagSelectBody
               { args := [.bool false, .bool x], callerMem := ⟨[]⟩ } :=
-          ⟨rfl, rfl, rfl, rfl⟩
+          ⟨rfl, rfl, rfl, rfl, rfl⟩
         let ⟨fR, hExecR⟩ := canaryMirFlagSelect_exec_via_symExec hValidR rfl
         let ⟨_, _, hNoDivR, _⟩ := spec_and_behaviorV2_of_exec_eq hExecR
         refine ⟨hValidR, trivial,
@@ -1146,7 +1146,7 @@ theorem canary_symBridge_mirSymExecV2_flag_select_changeSlice :
   have hNvR : NonVacuousEntry MirProfileV2 canaryMirFlagSelectBody
       canaryMirFlagSelectContract.behaviorPre :=
     Or.inl ⟨{ args := [.bool true, .bool true], callerMem := ⟨[]⟩ },
-      ⟨rfl, rfl, rfl, rfl⟩, trivial⟩
+      ⟨rfl, rfl, rfl, rfl, rfl⟩, trivial⟩
   exact ⟨hContract, hPart, hNvC, hNvR⟩
 
 /-! ### Canary 3: Rust-to-Rust `&[u8]` Slice Reborrow via `MirSymExec.V2` -/
@@ -1216,8 +1216,8 @@ theorem canary_symBridge_mirSymExecV2_slice_reborrow :
            .checkVal (.arg 0) sbMirU8SliceRef] .entry) :=
     rfl
   refine ⟨?_,
-    Or.inl ⟨canaryMirEmptySliceQuery, ⟨rfl, rfl, rfl, rfl⟩, trivial⟩,
-    Or.inl ⟨canaryMirEmptySliceQuery, ⟨rfl, rfl, rfl, rfl⟩, trivial⟩⟩
+    Or.inl ⟨canaryMirEmptySliceQuery, ⟨rfl, rfl, rfl, rfl, rfl⟩, trivial⟩,
+    Or.inl ⟨canaryMirEmptySliceQuery, ⟨rfl, rfl, rfl, rfl, rfl⟩, trivial⟩⟩
   intro q hValid
   have hMatch : checkArgsMatchV2 q.args [sbMirU8SliceRef] = true := hValid.2.1
   let ⟨v, hArgs, hChk⟩ := checkArgsMatchV2_singleton_inv hMatch
@@ -1244,7 +1244,7 @@ theorem canary_symBridge_mirSymExecV2_slice_reborrow :
       spansPairwiseDisjoint
         (valueAccessSpans (entryMemoryWithCaller q.callerMem)
           sbMirU8SliceRef v) = true := by
-    have h := hValid.2.2.2
+    have h := hValid.2.2.2.1
     rw [hArgs] at h
     change spansPairwiseDisjoint (refAccessSpans sbMirU8SliceRef v ++ []) = true at h
     rw [List.append_nil] at h

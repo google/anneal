@@ -842,7 +842,7 @@ private theorem passVecAndBox_correct (q : Query)
   have hCM := hValid.1
   have hMatch := hValid.2.1
   have hRefs := hValid.2.2.1
-  have hDisj := hValid.2.2.2
+  have hDisj := hValid.2.2.2.1
   let ⟨v0, r0, hC0, hv0, hR0⟩ := checkArgsMatchV2_cons_iff.mp hMatch
   let ⟨v1, r1, hC1, hv1, hR1⟩ := checkArgsMatchV2_cons_iff.mp hR0
   have hNil := checkArgsMatchV2_nil_iff.mp hR1

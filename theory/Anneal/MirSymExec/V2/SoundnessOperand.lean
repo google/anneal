@@ -810,14 +810,16 @@ theorem movedFieldSym?_concretize (args : List Val) (base : MemoryState)
         | .immediate v => v
         | .dead => none
         | .indirect _ => none
-        | .partialTuple _ => none) = none
+        | .partialTuple _ => none
+        | .movedEnumDiscr _ => none) = none
     | some sv =>
       ∃ v, sv.evalFrom args base = some v ∧
         (match liveUninitSlot elemTy with
           | .immediate v => v
           | .dead => none
           | .indirect _ => none
-          | .partialTuple _ => none) = some v := by
+          | .partialTuple _ => none
+          | .movedEnumDiscr _ => none) = some v := by
   unfold movedFieldSym?
   cases liveUninitSlot elemTy with
   | immediate optV =>
@@ -827,6 +829,7 @@ theorem movedFieldSym?_concretize (args : List Val) (base : MemoryState)
   | dead => rfl
   | indirect _ => rfl
   | partialTuple _ => rfl
+  | movedEnumDiscr _ => rfl
 
 /-! ## 3. Type & Aggregate Projection Soundness -/
 
@@ -2088,6 +2091,7 @@ theorem symEvalOperandWithTreesV2_sound {bodyLocals : List MirTy}
                                     | .dead => none
                                     | .indirect _ => none
                                     | .partialTuple _ => none
+                                    | .movedEnumDiscr _ => none
                                   let ⟨cfs', hSetCfs, hConcFs'⟩ :=
                                     concretizeOptSymValsV2From_setElem? hCF hSF
                                       (co := movedVal)
@@ -2136,6 +2140,9 @@ theorem symEvalOperandWithTreesV2_sound {bodyLocals : List MirTy}
                                   | indirect _ =>
                                     dsimp only [movedVal] at hSetCfs
                                     rw [hLU] at hSetCfs; rw [hSetCfs]; dsimp only; rw [hSetLs]
+                                  | movedEnumDiscr _ =>
+                                    dsimp only [movedVal] at hSetCfs
+                                    rw [hLU] at hSetCfs; rw [hSetCfs]; dsimp only; rw [hSetLs]
                       | val sv0 =>
                         dsimp only at hOp
                         let ⟨c, hSlC, hLsGet⟩ :=
@@ -2176,6 +2183,7 @@ theorem symEvalOperandWithTreesV2_sound {bodyLocals : List MirTy}
                               | .dead => none
                               | .indirect _ => none
                               | .partialTuple _ => none
+                              | .movedEnumDiscr _ => none
                             let ⟨cfs', hSetCfs, hConcFs'⟩ :=
                               concretizeOptSymValsV2From_setElem? hCF hSF
                                 (co := movedVal)
@@ -2221,6 +2229,9 @@ theorem symEvalOperandWithTreesV2_sound {bodyLocals : List MirTy}
                               dsimp only [movedVal] at hSetCfs
                               rw [hLU] at hSetCfs; rw [hSetCfs]; dsimp only; rw [hSetLs]
                             | indirect _ =>
+                              dsimp only [movedVal] at hSetCfs
+                              rw [hLU] at hSetCfs; rw [hSetCfs]; dsimp only; rw [hSetLs]
+                            | movedEnumDiscr _ =>
                               dsimp only [movedVal] at hSetCfs
                               rw [hLU] at hSetCfs; rw [hSetCfs]; dsimp only; rw [hSetLs]
                           cases hAs : asSymTuple? sv0 with

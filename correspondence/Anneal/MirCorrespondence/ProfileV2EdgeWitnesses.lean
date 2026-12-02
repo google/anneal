@@ -2707,11 +2707,11 @@ theorem profileV2_rodata_zeroSized_mutRef_and_slice_correspondence_spec :
   intro mutSliceU8 mutUnit usizeTy usizeZero bodyEmptyMutSlice bodyMutUnit
     progEmptyMutSlice progMutUnit cmRo qEmptySlice qNonEmptySlice qMutUnit
   have h_entry_slice : ValidEntryArgsV2 bodyEmptyMutSlice qEmptySlice :=
-    ⟨rfl, rfl, rfl, rfl⟩
+    ⟨rfl, rfl, rfl, rfl, rfl⟩
   have h_entry_nonempty : ¬ ValidEntryArgsV2 bodyEmptyMutSlice qNonEmptySlice :=
     fun h => Bool.noConfusion h.2.2.1
   have h_entry_unit : ValidEntryArgsV2 bodyMutUnit qMutUnit :=
-    ⟨rfl, rfl, rfl, rfl⟩
+    ⟨rfl, rfl, rfl, rfl, rfl⟩
   have h_slice_ok := Anneal.MirWp.spec_and_behaviorV2_of_exec_eq
     (p := progEmptyMutSlice) (q := qEmptySlice) (fuel := 3)
     (out := .returned ⟨usizeZero, cmRo⟩) rfl

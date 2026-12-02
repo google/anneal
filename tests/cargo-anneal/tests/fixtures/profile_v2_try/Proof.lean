@@ -366,7 +366,7 @@ private theorem initStateV2_ok_of {p : Program} {body : Body} {q : Query}
   rcases hStatic' with
     ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨hPW, hMV⟩, _⟩, hEmpty⟩, hArgLt⟩, hStB⟩, hDisc⟩, hCast⟩,
       hAssert⟩, _⟩, _⟩, _⟩, hLocs⟩, _⟩
-  rcases hValid with ⟨hCM, hArgs, hRefs, hSpans⟩
+  rcases hValid with ⟨hCM, hArgs, hRefs, hSpans, _⟩
   unfold initStateV2
   rw [ib_false (!Nat.beq p.pointerWidthBits 64 ||
       !Nat.beq p.mirProfileVersion 2) (by rw [hPW, hMV]; rfl)]
@@ -838,7 +838,7 @@ private theorem body0_ok (q : Query) (hValid : ValidEntryArgsV2 Captured.body_0 
     | _ => False := by
   have hInit := initStateV2_ok_of (p := entryProgForBody Captured.program 0)
     (body := Captured.body_0) rfl body0_static hValid
-  have ⟨hCM, hArgs, _, _⟩ := hValid
+  have ⟨hCM, hArgs, _, _, _⟩ := hValid
   let ⟨r, hQ, hr⟩ := checkArgs_one (t := resT) hArgs
   rw [hQ] at hInit
   rcases result_inv hr with ⟨sv, hr', hChk⟩ | ⟨sv, hr', hChk⟩ | hr'
@@ -954,7 +954,7 @@ private theorem body1_ok (q : Query) (hValid : ValidEntryArgsV2 Captured.body_1 
     | _ => False := by
   have hInit := initStateV2_ok_of (p := entryProgForBody Captured.program 1)
     (body := Captured.body_1) rfl body1_static hValid
-  have ⟨hCM, hArgs, _, _⟩ := hValid
+  have ⟨hCM, hArgs, _, _, _⟩ := hValid
   let ⟨o, hQ, ho⟩ := checkArgs_one (t := .option u32T) hArgs
   rw [hQ] at hInit
   rcases option_inv ho with ho' | ⟨sv, ho', hChk⟩

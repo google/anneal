@@ -440,7 +440,7 @@ noncomputable def writePlace (locals : List LocalSlot) (mem : MemoryState)
       match storeIndirect mem dstTy mplace val with
       | .ok mem' => .ok (locals, mem')
       | .error k => .error k
-    | some (.partialTuple _) => .error .unsupported
+    | some (.partialTuple _) | some (.movedEnumDiscr _) => .error .unsupported
 
 /-- Release the storage of the replaced local value `old`, matching
 `deallocate_local` in `compiler/rustc_const_eval/src/interpret/stack.rs`
@@ -965,8 +965,8 @@ noncomputable def evalTerminator (body : Body) (bb : BasicBlock)
       | some (.immediate (some retVal)) =>
         .done (.returned ⟨retVal, callerMem⟩)
       | some (.immediate none) | some .dead => .fault .undefined
-      -- Profile v1 never creates partially moved tuples.
-      | some (.partialTuple _) => .fault .unsupported
+      -- Profile v1 never creates partially moved tuples or moved-enum slots.
+      | some (.partialTuple _) | some (.movedEnumDiscr _) => .fault .unsupported
       | some (.indirect mplace) =>
         match getElem? body.locals 0 with
         | none => .fault .unsupported
@@ -1640,7 +1640,7 @@ noncomputable def readDerefSliceV2 (locals : List LocalSlot)
   | .slice elem =>
     let ptrRes : Except FaultKind (Option Val) :=
       match slot with
-      | .dead | .partialTuple _ => .error .undefined
+      | .dead | .partialTuple _ | .movedEnumDiscr _ => .error .undefined
       | .immediate optVal => .ok optVal
       | .indirect mplace => loadIndirectV2 mem (.rawPtr .shared pt) mplace
     match ptrRes with
@@ -1707,7 +1707,7 @@ noncomputable def readDerefProjectedV2 (locals : List LocalSlot)
     | some ptLay =>
       let ptrRes : Except FaultKind (Option Val) :=
         match slot with
-        | .dead | .partialTuple _ => .error .undefined
+        | .dead | .partialTuple _ | .movedEnumDiscr _ => .error .undefined
         | .immediate optVal => .ok optVal
         | .indirect mplace => loadIndirectV2 mem (.rawPtr .shared pt) mplace
       match ptrRes with
@@ -2004,6 +2004,7 @@ noncomputable def readPlaceV2 (bodyLocals : List MirTy) (locals : List LocalSlot
               | .error k => .error k
             else
               .ok (baseTy, optVal, locals, mem)
+        | .movedEnumDiscr _ => .error .undefined
     | .deref :: rest =>
       if isMove then
         .error .unsupported
@@ -2028,7 +2029,7 @@ noncomputable def readPlaceV2 (bodyLocals : List MirTy) (locals : List LocalSlot
             | some lay =>
               let ptrRes : Except FaultKind (Option Val) :=
                 match slot with
-                | .dead | .partialTuple _ => .error .undefined
+                | .dead | .partialTuple _ | .movedEnumDiscr _ => .error .undefined
                 | .immediate optVal => .ok optVal
                 | .indirect mplace => loadIndirectV2 mem baseTy mplace
               match ptrRes with
@@ -2084,7 +2085,7 @@ noncomputable def readPlaceV2 (bodyLocals : List MirTy) (locals : List LocalSlot
       if isMove then
         if !rest.isEmpty then
           match slot with
-          | .dead | .immediate none => .error .undefined
+          | .dead | .immediate none | .movedEnumDiscr _ => .error .undefined
           | _ =>
             match baseTy, tupleSlotFields? slot with
             | .tuple ts, some fs =>
@@ -2092,7 +2093,7 @@ noncomputable def readPlaceV2 (bodyLocals : List MirTy) (locals : List LocalSlot
             | _, _ => moveLocalPlaceV2 bodyLocals locals mem place
         else
           match slot with
-          | .dead | .immediate none => .error .undefined
+          | .dead | .immediate none | .movedEnumDiscr _ => .error .undefined
           | _ =>
             match baseTy, tupleSlotFields? slot with
             | .tuple ts, some fs =>
@@ -2123,7 +2124,7 @@ noncomputable def readPlaceV2 (bodyLocals : List MirTy) (locals : List LocalSlot
         | .error k => .error k
         | .ok projs =>
           match slot with
-          | .dead | .immediate none => .error .undefined
+          | .dead | .immediate none | .movedEnumDiscr _ => .error .undefined
           | .immediate (some v) =>
             match projectValFieldV2 baseTy v projs with
             | .error k => .error k
@@ -2153,20 +2154,21 @@ noncomputable def readPlaceV2 (bodyLocals : List MirTy) (locals : List LocalSlot
               | _ => .error .unsupported
     | .constantIndex _ _ _ :: _ | .downcast _ :: _ | .index _ :: _ =>
       -- Only an immediate `Option` local (`(x as Some).0`) or a single-field
-      -- variant of a non-heap-owning immediate payload enum (`(x as V).0`)
-      -- may be moved out of through a downcast: non-heap moves deinitialize
-      -- the whole local below, while a heap-owning `Option` local
-      -- (`Option<Vec<T>>`, `Option<Box<P>>`) is left in place so drop
-      -- elaboration's `discriminant(_x)` check on conditional partial moves
-      -- succeeds (matching `moveLocalPlaceV2` and `moveTuplePathV2`).
-      -- Multi-field variants, heap-owning payload enums, and in-memory locals
+      -- variant of an immediate payload enum (`(x as V).0`, including
+      -- heap-owning and recursive enums) may be moved out of through a
+      -- downcast: the move records `.movedEnumDiscr vi` so drop elaboration's
+      -- subsequent `Rvalue.discriminant` still observes variant `vi` while
+      -- keeping every payload field uninitialized and unowned. Multi-field
+      -- variants (whose sibling fields would be wiped) and in-memory locals
       -- stay refused.
       let allowDowncastMove :=
         match baseTy, place.projection, slot with
+        | .option _, [.downcast 1, .field 0 _], .movedEnumDiscr _ => true
         | .option _, [.downcast 1, .field 0 _], .immediate _ => true
-        | .adtEnum _ vs, [.downcast vidx, .field 0 _], .immediate _ =>
-          if tyHasHeapHandleV2 baseTy then false
-          else
+        | .adtEnum _ vs, [.downcast vidx, .field 0 _], .movedEnumDiscr _
+        | .adtEnum _ vs, [.downcast vidx, .field 0 _], .immediate _
+        | .recAdt _ (.adtEnum _ vs), [.downcast vidx, .field 0 _], .movedEnumDiscr _
+        | .recAdt _ (.adtEnum _ vs), [.downcast vidx, .field 0 _], .immediate _ =>
             match getElem? vs vidx with
             | some (.struct_ _ [_]) => true
             | _ => false
@@ -2178,19 +2180,20 @@ noncomputable def readPlaceV2 (bodyLocals : List MirTy) (locals : List LocalSlot
         | .error k => .error k
         | .ok projs =>
           match slot with
-          | .dead | .immediate none => .error .undefined
+          | .dead | .immediate none | .movedEnumDiscr _ => .error .undefined
           | .partialTuple _ => .error .unsupported
           | .immediate (some v) =>
             match projectValFieldV2 baseTy v projs with
             | .error k => .error k
             | .ok (fty, fv) =>
               if isMove then
-                if tyHasHeapHandleV2 baseTy then
-                  .ok (fty, some fv, locals, mem)
-                else
-                  match setElem? locals place.localId (liveUninitSlot baseTy) with
-                  | some locals1 => .ok (fty, some fv, locals1, mem)
-                  | none => .error .unsupported
+                let movedSlot : LocalSlot :=
+                  match place.projection with
+                  | [.downcast vi, .field _ _] => .movedEnumDiscr vi
+                  | _ => liveUninitSlot baseTy
+                match setElem? locals place.localId movedSlot with
+                | some locals1 => .ok (fty, some fv, locals1, mem)
+                | none => .error .unsupported
               else
                 .ok (fty, some fv, locals, mem)
           | .indirect mplace =>
@@ -2705,7 +2708,7 @@ noncomputable def placeAddrV2 (bodyLocals : List MirTy)
       | some (srcMut, pt) =>
         let ptrRes : Except FaultKind (Option Val) :=
           match slot with
-          | .dead | .partialTuple _ => .error .undefined
+          | .dead | .partialTuple _ | .movedEnumDiscr _ => .error .undefined
           | .immediate optVal => .ok optVal
           | .indirect mplace => loadIndirectV2 mem baseTy mplace
         match ptrRes with
@@ -2826,7 +2829,7 @@ noncomputable def evalRefRvalueV2 (bodyLocals : List MirTy)
         else
           let ptrRes : Except FaultKind (Option Val) :=
             match slot with
-            | .dead | .partialTuple _ => .error .undefined
+            | .dead | .partialTuple _ | .movedEnumDiscr _ => .error .undefined
             | .immediate optVal => .ok optVal
             | .indirect mplace => loadIndirectV2 mem baseTy mplace
           match ptrRes with
@@ -2908,7 +2911,7 @@ noncomputable def evalAddressOfRvalueV2 (bodyLocals : List MirTy)
         else
           let ptrRes : Except FaultKind (Option Val) :=
             match slot with
-            | .dead | .partialTuple _ => .error .undefined
+            | .dead | .partialTuple _ | .movedEnumDiscr _ => .error .undefined
             | .immediate optVal => .ok optVal
             | .indirect mplace => loadIndirectV2 mem baseTy mplace
           match ptrRes with
@@ -2976,7 +2979,7 @@ noncomputable def evalFakeAddressOfRvalueV2 (bodyLocals : List MirTy)
     | some baseTy, some slot =>
       let readSlot : Except FaultKind (Option Val) :=
         match slot with
-        | .dead | .partialTuple _ => .error .undefined
+        | .dead | .partialTuple _ | .movedEnumDiscr _ => .error .undefined
         | .immediate optVal => .ok optVal
         | .indirect mplace => loadIndirectV2 mem baseTy mplace
       match baseTy with
@@ -3391,6 +3394,60 @@ noncomputable def evalRvalueV2 (bodyLocals : List MirTy) (locals : List LocalSlo
           | .error k => .error k
           | .ok optVal => evalAdtDiscriminantOfVal l dstTy optVal locals mem
         | _ => .error .unsupported
+      | some srcTy, some (.movedEnumDiscr vi) =>
+        -- After `move ((_k as V).f)`, drop elaboration selects
+        -- `DropStyle::Open`
+        -- (`compiler/rustc_mir_transform/src/elaborate_drops.rs:187-192`,
+        -- `rust-lang/rust` `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`), which
+        -- dispatches through `open_drop_for_adt_contents` /
+        -- `open_drop_for_multivariant` to `adt_switch_block`
+        -- (`compiler/rustc_mir_transform/src/elaborate_drop.rs:829-831`,
+        -- `948-968`, same pin):
+        --
+        -- > // If there are multiple variants, then if something
+        -- > // is present within the enum the discriminant, tracked
+        -- > // by the rest path, must be initialized.
+        -- > ...
+        -- > let discr_rv = Rvalue::Discriminant(self.place);
+        -- > let switch_block = self.new_block_with_statements(
+        -- >     unwind,
+        -- >     vec![self.assign(discr, discr_rv)],
+        --
+        -- Reconciling with the UCG#188 fail-closed rationale on `readPlaceV2`
+        -- (`move` of a `.deref` place): a `.deref` move could change
+        -- caller-visible bytes observed by `extractCallerMemory`, so failing
+        -- closed avoids picking between deinitialization and copy semantics
+        -- across the caller boundary. Here `_k` is a non-address-taken
+        -- immediate local (never visible in `extractCallerMemory`), every
+        -- payload read, move, borrow, or drop still faults, and `rustc` itself
+        -- emits this `Rvalue::Discriminant` read even for niche-encoded enums
+        -- such as `Option<Box<T>>`, relying on the pinned compiler's current
+        -- Miri and codegen behavior ("Currently (both in Miri and codegen) it
+        -- has no effect at all unless it appears in an argument to `Call`",
+        -- `compiler/rustc_middle/src/mir/syntax.rs:1316-1318`, same pin). Any
+        -- future UCG#188 change that deinitialized moved niche bytes would
+        -- also require `rustc` to change `elaborate_drop.rs` and would be
+        -- re-audited when advancing the pinned toolchain SHA.
+        --
+        -- The moved payload is uninitialized and unreadable, while the variant
+        -- discriminant recorded in `.movedEnumDiscr vi` remains valid.
+        match srcTy with
+        | .option _ =>
+          if !MirTy.beq dstTy (.int .isize true) ||
+              !(Nat.beq vi 0 || Nat.beq vi 1) then
+            .error .unsupported
+          else
+            .ok (.scalar ⟨.isize, true, BitVec.ofNat 128 vi⟩, locals, mem)
+        | .adtEnum l _ | .recAdt _ (.adtEnum l _) =>
+          if MirTy.beq dstTy (.int l.discrWidth l.discrSigned) then
+            match getElem? l.discriminants vi with
+            | some d =>
+              .ok (.scalar ⟨l.discrWidth, l.discrSigned,
+                truncateBits l.discrWidth (BitVec.ofNat 128 d)⟩, locals, mem)
+            | none => .error .unsupported
+          else
+            .error .unsupported
+        | _ => .error .unsupported
       | _, _ => .error .unsupported
   | .ref reqMut place => evalRefRvalueV2 bodyLocals locals mem dstTy reqMut place
   | .addressOf reqMut place => evalAddressOfRvalueV2 bodyLocals locals mem dstTy reqMut place
@@ -3796,7 +3853,7 @@ noncomputable def resolvePlaceDestV2 (bodyLocals : List MirTy)
               | some lay =>
                 let ptrRes : Except FaultKind (Option Val) :=
                   match slot with
-                  | .dead | .partialTuple _ => .error .undefined
+                  | .dead | .partialTuple _ | .movedEnumDiscr _ => .error .undefined
                   | .immediate optVal => .ok optVal
                   | .indirect mplace => loadIndirectV2 mem ptrTy mplace
                 match ptrRes with
@@ -3820,7 +3877,7 @@ noncomputable def resolvePlaceDestV2 (bodyLocals : List MirTy)
                 | .slice elem =>
                   let ptrRes : Except FaultKind (Option Val) :=
                     match slot with
-                    | .dead | .partialTuple _ => .error .undefined
+                    | .dead | .partialTuple _ | .movedEnumDiscr _ => .error .undefined
                     | .immediate optVal => .ok optVal
                     | .indirect mplace => loadIndirectV2 mem ptrTy mplace
                   match ptrRes with
@@ -3848,7 +3905,7 @@ noncomputable def resolvePlaceDestV2 (bodyLocals : List MirTy)
                 else
                   let ptrRes : Except FaultKind (Option Val) :=
                     match slot with
-                    | .dead | .partialTuple _ => .error .undefined
+                    | .dead | .partialTuple _ | .movedEnumDiscr _ => .error .undefined
                     | .immediate optVal => .ok optVal
                     | .indirect mplace => loadIndirectV2 mem ptrTy mplace
                   match ptrRes with
@@ -3905,7 +3962,7 @@ noncomputable def writePlaceDestV2 (locals : List LocalSlot)
       match getElem? locals localId with
       | none => .error .unsupported
       | some .dead => .error .undefined
-      | some (.immediate _) | some (.partialTuple _) =>
+      | some (.immediate _) | some (.partialTuple _) | some (.movedEnumDiscr _) =>
         match setElem? locals localId (.immediate (some val)) with
         | some locals1 => .ok (locals1, mem)
         | none => .error .unsupported
@@ -3949,7 +4006,7 @@ noncomputable def writePlaceDestV2 (locals : List LocalSlot)
           match setElem? locals localId (.immediate (some updated)) with
           | some locals1 => .ok (locals1, mem)
           | none => .error .unsupported
-      | some (.immediate none) | some (.partialTuple _) => .error .unsupported
+      | some (.immediate none) | some (.partialTuple _) | some (.movedEnumDiscr _) => .error .unsupported
       | some (.indirect mplace) =>
         match projectMemoryLayoutV2 baseTy projs with
         | .error k => .error k
@@ -4249,7 +4306,7 @@ noncomputable def destCopySpanV2 (locals : List LocalSlot) (dest : PlaceDestV2)
     match getElem? locals lid with
     | some (.indirect mplace) =>
       (layoutOfTyV2 dstTy).map (fun lay => .memRange mplace.allocId mplace.offset lay.size)
-    | some (.immediate _) | some (.partialTuple _) => some (.immPath lid [])
+    | some (.immediate _) | some (.partialTuple _) | some (.movedEnumDiscr _) => some (.immPath lid [])
     | _ => none
   | .localProj lid baseTy projs =>
     match getElem? locals lid with
@@ -4258,7 +4315,7 @@ noncomputable def destCopySpanV2 (locals : List LocalSlot) (dest : PlaceDestV2)
       | .ok (_, subOff), some lay =>
         some (.memRange mplace.allocId (mplace.offset + subOff) lay.size)
       | _, _ => none
-    | some (.immediate _) | some (.partialTuple _) =>
+    | some (.immediate _) | some (.partialTuple _) | some (.movedEnumDiscr _) =>
       (normalizeImmProjPathV2 baseTy projs).map (.immPath lid ·)
     | _ => none
   | .indirectProj leafTy mplace subOff =>
@@ -4326,7 +4383,7 @@ noncomputable def srcPlaceCopySpanV2 (bodyLocals : List MirTy)
       | .indirect mplace =>
         (layoutOfTyV2 baseTy).map (fun lay =>
           .memRange mplace.allocId mplace.offset lay.size)
-      | .immediate _ | .partialTuple _ => some (.immPath place.localId [])
+      | .immediate _ | .partialTuple _ | .movedEnumDiscr _ => some (.immPath place.localId [])
       | .dead => none
     | .deref :: rest =>
       match baseTy with
@@ -4338,7 +4395,7 @@ noncomputable def srcPlaceCopySpanV2 (bodyLocals : List MirTy)
             match loadIndirectV2 mem baseTy mplace with
             | .ok optVal => optVal
             | .error _ => none
-          | .dead | .partialTuple _ => none
+          | .dead | .partialTuple _ | .movedEnumDiscr _ => none
         match ptrOpt with
         | some (.ptr pv) =>
           match pv.allocId with
@@ -4397,7 +4454,7 @@ noncomputable def srcPlaceCopySpanV2 (bodyLocals : List MirTy)
               (layoutOfTyV2 leafTy).map (fun lay =>
                 .memRange mplace.allocId (mplace.offset + subOff) lay.size)
             | .error _ => none
-        | .immediate _ | .partialTuple _ =>
+        | .immediate _ | .partialTuple _ | .movedEnumDiscr _ =>
           (normalizeImmProjPathV2 baseTy projs').map (.immPath place.localId ·)
         | .dead => none
   | _, _ => none
@@ -5452,7 +5509,7 @@ noncomputable def dropProjectedV2 (bodyLocals : List MirTy)
     | some (.ref .mut pt), some slot =>
       let ptrRes : Except FaultKind (Option Val) :=
         match slot with
-        | .dead | .partialTuple _ => .error .undefined
+        | .dead | .partialTuple _ | .movedEnumDiscr _ => .error .undefined
         | .immediate optVal => .ok optVal
         | .indirect mp => loadIndirectV2 mem (.ref .mut pt) mp
       match ptrRes with
@@ -5575,7 +5632,8 @@ noncomputable def evalTerminatorV2 (body : Body) (bb : BasicBlock)
         let retRes : Except FaultKind Val :=
           match getElem? frame.locals 0 with
           | some (.immediate (some v)) => .ok v
-          | some (.immediate none) | some .dead | some (.partialTuple _) => .error .undefined
+          | some (.immediate none) | some .dead | some (.partialTuple _)
+          | some (.movedEnumDiscr _) => .error .undefined
           | some (.indirect mplace) =>
             match loadIndirectV2 mem retTy mplace with
             | .ok (some v) => .ok v
@@ -5764,7 +5822,7 @@ noncomputable def evalTerminatorV2 (body : Body) (bb : BasicBlock)
         -- check the element or pointee type again.
         let ptrRes : Except FaultKind (Option Val) :=
           match slot with
-          | .dead | .partialTuple _ => .error .undefined
+          | .dead | .partialTuple _ | .movedEnumDiscr _ => .error .undefined
           | .immediate optVal => .ok optVal
           | .indirect mplace => loadIndirectV2 mem (.ref .mut pt) mplace
         match ptrRes with
@@ -6315,7 +6373,8 @@ noncomputable def evalReturnToCallerV2 (p : Program) (body : Body)
       let retRes : Except FaultKind Val :=
         match getElem? frame.locals 0 with
         | some (.immediate (some v)) => .ok v
-        | some (.immediate none) | some .dead | some (.partialTuple _) =>
+        | some (.immediate none) | some .dead | some (.partialTuple _)
+        | some (.movedEnumDiscr _) =>
           .error .undefined
         | some (.indirect mplace) =>
           match loadIndirectV2 mem retTy mplace with
@@ -6544,8 +6603,8 @@ noncomputable def evalCallTerminator (callerBody : Body) (bb : BasicBlock)
       | none => .fault .unsupported
       | some .dead => .fault .undefined
       | some (.indirect _) => .fault .unsupported
-      -- Profile v1 never creates partially moved tuples.
-      | some (.partialTuple _) => .fault .unsupported
+      -- Profile v1 never creates partially moved tuples or moved-enum slots.
+      | some (.partialTuple _) | some (.movedEnumDiscr _) => .fault .unsupported
       | some (.immediate _) =>
         let calleeLocals :=
           initLocalsLoop calleeBody argVals 0 calleeBody.locals
@@ -6618,7 +6677,7 @@ noncomputable def evalNonRootReturn (p : Program) (calleeBody : Body)
       | some (.immediate (some retVal)) => .ok retVal
       | some (.immediate none) | some .dead => .error .undefined
       -- Profile v1 never creates partially moved tuples.
-      | some (.partialTuple _) => .error .unsupported
+      | some (.partialTuple _) | some (.movedEnumDiscr _) => .error .unsupported
       | some (.indirect mplace) =>
         match getElem? calleeBody.locals 0 with
         | none => .error .unsupported

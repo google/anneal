@@ -257,7 +257,7 @@ private theorem body0_ok (q : Query)
     WellFormedV2 (entryProgForBody Captured.program 0) q ∧
     BehaviorV2 (entryProgForBody Captured.program 0) q
       (TerminalOut.returned ⟨rootVal, q.callerMem⟩) := by
-  have ⟨hCM, hArgs, _, _⟩ := hValid
+  have ⟨hCM, hArgs, _, _, _⟩ := hValid
   cases hQ : q.args with
   | cons _ _ => rw [hQ] at hArgs; cases hArgs
   | nil =>

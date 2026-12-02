@@ -3435,7 +3435,7 @@ private theorem deallocateLocal_nonIndirect (mem : MemoryState)
     deallocateLocal mem cs = .ok mem := by
   cases cs with
   | dead => rfl
-  | immediate _ | partialTuple _ => rfl
+  | immediate _ | partialTuple _ | movedEnumDiscr _ => rfl
   | indirect _ =>
     cases s with
     | dead => nomatch hDen

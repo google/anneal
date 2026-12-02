@@ -227,7 +227,7 @@ private theorem pack_le_rev_correct (q : Query)
         out = TerminalOut.returned
           ⟨.array [.scalar ⟨.i8, false, hi⟩, .scalar ⟨.i8, false, lo⟩], q.callerMem⟩
     | _ => False := by
-  let ⟨hCM, hArgs, hRefs, hDisj⟩ := hValid
+  let ⟨hCM, hArgs, hRefs, hDisj, _⟩ := hValid
   cases hList : q.args with
   | nil => rw [hList] at hArgs; cases hArgs
   | cons v0 rest =>
@@ -457,7 +457,7 @@ private theorem repeat_unsize_len_correct (q : Query)
     ∃ out : TerminalOut,
       BehaviorV2 (entryProgForBody Captured.program 1) q out ∧
       out = TerminalOut.returned ⟨.scalar ⟨.isize, false, BitVec.ofNat 128 3⟩, q.callerMem⟩ := by
-  let ⟨hCM, hArgs, hRefs, hDisj⟩ := hValid
+  let ⟨hCM, hArgs, hRefs, hDisj, _⟩ := hValid
   cases hList : q.args with
   | nil => rw [hList] at hArgs; cases hArgs
   | cons v0 rest =>
@@ -1373,7 +1373,7 @@ private theorem tag_eq_correct (q : Query)
           BehaviorV2 (entryProgForBody Captured.program 2) q out ∧
           out = TerminalOut.returned ⟨.bool (Nat.beq ba.toNat bb.toNat), q.callerMem⟩
     | _ => False := by
-  let ⟨hCM, hArgs, hRefs, hDisj⟩ := hValid
+  let ⟨hCM, hArgs, hRefs, hDisj, _⟩ := hValid
   let hArgsOrig := hArgs
   let hRefsOrig := hRefs
   cases hList : q.args with
@@ -1827,7 +1827,7 @@ private theorem matches_pattern_correct (q : Query)
                     Nat.beq b2.toNat 3 && Nat.beq b3.toNat 4),
              q.callerMem⟩
     | _ => False := by
-  let ⟨hCM, hArgs, hRefs, hDisj⟩ := hValid
+  let ⟨hCM, hArgs, hRefs, hDisj, _⟩ := hValid
   let hArgsOrig := hArgs
   let hRefsOrig := hRefs
   cases hList : q.args with

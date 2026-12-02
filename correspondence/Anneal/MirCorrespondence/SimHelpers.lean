@@ -963,6 +963,16 @@ theorem SlotsMatchTys.not_partialTuple {tys : List MirTy}
     (h_sl : MirSemantics.getElem? slots i = some (.partialTuple fields)) :
     False :=
   SlotsMatchTys.getElem? h h_ty h_sl
+
+/-- `SlotsMatchTys` excludes `.movedEnumDiscr` slots, which only Profile v2
+creates. -/
+theorem SlotsMatchTys.not_movedEnumDiscr {tys : List MirTy}
+    {slots : List LocalSlot} {i : Nat} {ty : MirTy} {vi : Nat}
+    (h : SlotsMatchTys tys slots)
+    (h_ty : MirSemantics.getElem? tys i = some ty)
+    (h_sl : MirSemantics.getElem? slots i = some (.movedEnumDiscr vi)) :
+    False :=
+  SlotsMatchTys.getElem? h h_ty h_sl
 /-- Well-typed frame locals hold no `.indirect` slot. -/
 theorem SlotsMatchTys.localsHaveIndirect_false {tys : List MirTy}
     {slots : List LocalSlot} (h : SlotsMatchTys tys slots) :
@@ -976,7 +986,7 @@ theorem SlotsMatchTys.localsHaveIndirect_false {tys : List MirTy}
     | indirect _ => exact False.elim h_hd
     | dead => exact ih
     | immediate _ => exact ih
-    | partialTuple _ => exact ih
+    | partialTuple _ | movedEnumDiscr _ => exact ih
 
 theorem evalOperandToSlot_slotsMatchTys {bodyLocals : List MirTy}
     {locals locals' : List LocalSlot} {mem mem' : MemoryState} {op : Operand}
@@ -1003,6 +1013,8 @@ theorem evalOperandToSlot_slotsMatchTys {bodyLocals : List MirTy}
           exact False.elim (SlotsMatchTys.not_indirect h_inv h_ty h_sl)
         | partialTuple _ =>
           exact False.elim (SlotsMatchTys.not_partialTuple h_inv h_ty h_sl)
+        | movedEnumDiscr _ =>
+          exact False.elim (SlotsMatchTys.not_movedEnumDiscr h_inv h_ty h_sl)
         | immediate opt =>
           cases h_emp : p.projection.isEmpty with
           | false => rw [h_emp] at h; cases h
@@ -1030,6 +1042,8 @@ theorem evalOperandToSlot_slotsMatchTys {bodyLocals : List MirTy}
           exact False.elim (SlotsMatchTys.not_indirect h_inv h_ty h_sl)
         | partialTuple _ =>
           exact False.elim (SlotsMatchTys.not_partialTuple h_inv h_ty h_sl)
+        | movedEnumDiscr _ =>
+          exact False.elim (SlotsMatchTys.not_movedEnumDiscr h_inv h_ty h_sl)
         | immediate opt =>
           cases h_emp : p.projection.isEmpty with
           | false => rw [h_emp] at h; cases h
@@ -1289,6 +1303,8 @@ theorem evalRvalue_slotsMatchTys {bodyLocals : List MirTy}
           exact False.elim (SlotsMatchTys.not_indirect h_inv h_ty h_sl)
         | partialTuple _ =>
           exact False.elim (SlotsMatchTys.not_partialTuple h_inv h_ty h_sl)
+        | movedEnumDiscr _ =>
+          exact False.elim (SlotsMatchTys.not_movedEnumDiscr h_inv h_ty h_sl)
         | immediate opt =>
           cases h_emp : place.projection.isEmpty with
           | false => rw [h_emp] at h; cases h
@@ -1335,6 +1351,8 @@ theorem writePlace_slotsMatchTys {bodyLocals : List MirTy}
         exact False.elim (SlotsMatchTys.not_indirect h_inv h_ty h_get)
       | partialTuple _ =>
         exact False.elim (SlotsMatchTys.not_partialTuple h_inv h_ty h_get)
+      | movedEnumDiscr _ =>
+        exact False.elim (SlotsMatchTys.not_movedEnumDiscr h_inv h_ty h_get)
       | immediate _ =>
         dsimp only at h
         cases h_set :

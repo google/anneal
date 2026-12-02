@@ -875,7 +875,7 @@ private theorem evalOpenOperand_sim (prog : OpenProgram) (env : OpenExecEnv)
           | some so =>
               intro hEval
               cases so with
-              | dead | partialTuple _ | indirect _ => cases hEval
+              | dead | partialTuple _ | movedEnumDiscr _ | indirect _ => cases hEval
               | immediate optVal =>
                   cases hEmp : p.projection.isEmpty with
                   | false => simp only [hEmp] at hEval; cases hEval
@@ -935,7 +935,7 @@ private theorem evalOpenOperand_sim (prog : OpenProgram) (env : OpenExecEnv)
           | some so =>
               intro hEval
               cases so with
-              | dead | partialTuple _ | indirect _ => cases hEval
+              | dead | partialTuple _ | movedEnumDiscr _ | indirect _ => cases hEval
               | immediate optVal =>
                   cases hEmp : p.projection.isEmpty with
                   | false => simp only [hEmp] at hEval; cases hEval
@@ -1170,7 +1170,7 @@ private theorem writePlace_sim (prog : OpenProgram) (env : OpenExecEnv)
           | some so =>
               intro hW
               cases so with
-              | dead | partialTuple _ | indirect _ => cases hW
+              | dead | partialTuple _ | movedEnumDiscr _ | indirect _ => cases hW
               | immediate _ =>
                   revert hW
                   cases hSetO : setElem? of_.locals dst.localId
@@ -1280,7 +1280,7 @@ private theorem deallocateLocal_empty {mem : MemoryState} {slot : LocalSlot}
     (hNotInd : ∀ mp, slot ≠ .indirect mp) :
     deallocateLocal mem slot = .ok mem := by
   cases slot with
-  | dead | partialTuple _ | immediate _ => rfl
+  | dead | partialTuple _ | movedEnumDiscr _ | immediate _ => rfl
   | indirect mp => exact False.elim (hNotInd mp rfl)
 
 private theorem slotRel_not_indirect {mty : MirTy} {sd so : LocalSlot}
@@ -1500,7 +1500,7 @@ private theorem openStep_term_sim (prog : OpenProgram)
               rw [hSO0] at hNoFault
               cases so0 with
               | dead => exact False.elim (hNoFault .undefined rfl)
-              | partialTuple _ =>
+              | partialTuple _ | movedEnumDiscr _ =>
                   cases hSlot0 with
                   | inl hC => cases hC.2
                   | inr hS1 =>

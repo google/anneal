@@ -1104,41 +1104,23 @@ theorem recEnterBufV2_shared_of_mut {m : MemoryState}
   unfold recEnterBufV2
   dsimp only at h
   dsimp only
-  cases hLay : layoutOfTyV2 elem with
+  cases hPid : p.allocId with
   | none =>
-    rw [hLay] at h
+    rw [hPid] at h
     dsimp only at h
     dsimp only
     exact hBody vis h
-  | some lay =>
-    rw [hLay] at h
+  | some aid =>
+    rw [hPid] at h
     dsimp only at h
     dsimp only
-    cases hNz : !Nat.beq (cap.toNat * lay.size) 0 with
-    | false =>
-      rw [hNz] at h
-      dsimp only at h
-      dsimp only
-      exact hBody vis h
+    cases hC : allocIdListContains aid vis with
     | true =>
-      rw [hNz] at h
-      cases hPid : p.allocId with
-      | none =>
-        rw [hPid] at h
-        dsimp only at h
-        dsimp only
-        exact hBody vis h
-      | some aid =>
-        rw [hPid] at h
-        dsimp only at h
-        dsimp only
-        cases hC : allocIdListContains aid vis with
-        | true =>
-          rw [hC] at h
-          cases h
-        | false =>
-          rw [hC] at h
-          exact hBody (aid :: vis) h
+      rw [hC] at h
+      cases h
+    | false =>
+      rw [hC] at h
+      exact hBody (aid :: vis) h
 
 mutual
   /-- Weaken a mutable `recOwnedWalkV2` to shared mode, given the same
@@ -1849,6 +1831,280 @@ theorem refsValidInMem_of_refValid {m : MemoryState} {reqMut : Mutability}
     refsValidInMem m (.ref reqMut pt) v = true := by
   unfold refsValidInMem
   rw [h]
+
+/-- `sliceElemsValidV2` over the `count * elemSize` bytes at `off` implies
+`validateSliceElemsV2` at `off`: both decode the same `count` elements. -/
+theorem validateSliceElemsV2_of_sliceElemsValidV2 {elem : MirTy}
+    {elemSize : Nat} (bs : List AllocByte) :
+    ∀ (count off : Nat),
+      sliceElemsValidV2 elem elemSize count
+          ((bs.drop off).take (count * elemSize)) = .ok () →
+      validateSliceElemsV2 elem bs elemSize off count = .ok ()
+  | 0, _, _ => rfl
+  | n + 1, off, h => by
+    have hMul : (n + 1) * elemSize = n * elemSize + elemSize := by
+      rw [Nat.add_mul, Nat.one_mul]
+    have hTake : ((bs.drop off).take ((n + 1) * elemSize)).take elemSize =
+        (bs.drop off).take elemSize :=
+      list_take_take_le _ _ _ (by rw [hMul]; exact Nat.le_add_left _ _)
+    have hDrop : ((bs.drop off).take ((n + 1) * elemSize)).drop elemSize =
+        (bs.drop (off + elemSize)).take (n * elemSize) := by
+      rw [list_take_drop, list_drop_drop, hMul, Nat.add_sub_cancel]
+    unfold sliceElemsValidV2 at h
+    first | dsimp only at h | refine ?_
+    rw [hTake, hDrop] at h
+    unfold validateSliceElemsV2
+    first | dsimp only | refine ?_
+    cases hD : decodeValV2 profileV2TargetEndian elem
+        ((bs.drop off).take elemSize) with
+    | error k => rw [hD] at h; cases h
+    | ok o =>
+      rw [hD] at h
+      cases o with
+      | none => cases h
+      | some _ =>
+        exact validateSliceElemsV2_of_sliceElemsValidV2 bs n (off + elemSize) h
+
+/-- A pointer valid for a zero-capacity buffer passes `sliceRefRawCheck` for
+a slice that spans no bytes. -/
+theorem sliceRefRawCheck_of_zeroCap {m : MemoryState} {isMut : Bool}
+    {elemSize alignLog2 : Nat} {p : PtrVal} {len : UInt64}
+    (hZ : len.toNat * elemSize = 0)
+    (h : zeroCapPtrValidInMem m alignLog2 p = .ok ()) :
+    ∃ o, sliceRefRawCheck m isMut elemSize alignLog2 p len = .ok o := by
+  revert h
+  unfold zeroCapPtrValidInMem sliceRefRawCheck
+  dsimp only
+  rw [hZ]
+  cases p.allocId with
+  | none =>
+    dsimp only
+    cases Nat.beq p.offsetBytes.toNat 0 <;>
+      cases Nat.beq (Nat.mod p.offsetBytes.toNat (Nat.pow 2 alignLog2)) 0 <;>
+      intro h <;> first | exact ⟨_, rfl⟩ | cases h
+  | some aid =>
+    dsimp only
+    cases findAllocation aid m.allocations with
+    | none => intro h; cases h
+    | some a =>
+      dsimp only
+      cases a.live <;> cases isInBounds a p.offsetBytes.toNat 0 <;>
+        cases isAligned a p.offsetBytes.toNat alignLog2 <;> cases isMut <;>
+        cases Mutability.beq a.mutability .mut <;>
+        intro h <;> first | exact ⟨_, rfl⟩ | cases h
+
+/-- A valid heap buffer of `len` elements of a sized, inhabited type `elem`
+that is not an integer is a valid slice reference of length `len`, also when
+the padding of its elements is uninitialized, provided that the elements' own
+heap buffers are valid (and do not alias the slice backing allocation) when
+`elem` owns any (`hHeap`). This is what `Vec::deref` (`evalVecDeref`) checks
+of a valid `Vec`; see `refValidInMem_slice_of_ownedValidInMem_vec`. -/
+theorem refValidInMem_slice_of_heapBufValidInMem {m : MemoryState}
+    {reqMut : Mutability} {elem : MirTy} {p : PtrVal} {cap len : UInt64}
+    (hAdm : (!isSizedNoRefV2Ty elem && !isOwnedDataTyV2 elem) = false)
+    (hNotInt : isIntMirTy elem = false)
+    (hInh : isInhabitedV2Ty elem = true)
+    (hHeap : tyHasHeapHandleV2 elem = true → ∀ aid a, p.allocId = some aid →
+      findAllocation aid m.allocations = some a → ∃ vs vis',
+      heapElemsOfV2 m elem p len.toNat = .ok vs ∧
+        recAllValsV2
+          (fun vis v =>
+            recOwnedValidAtV2 m (Mutability.beq reqMut .mut)
+              (m.allocations.length + 2) vis elem v)
+          [a.allocId] vs = .ok vis')
+    (h : heapBufValidInMem m (Mutability.beq reqMut .mut) elem p cap len =
+      .ok ()) :
+    refValidInMem m reqMut (.slice elem) (.slicePtr p len) = .ok () := by
+  cases hHB : tyHasHeapHandleV2 elem <;> (
+  unfold heapBufValidInMem at h
+  have ⟨_, h1⟩ := ite_err_eq_ok h
+  cases hLay : layoutOfTyV2 elem with
+  | none => rw [hLay] at h1; cases h1
+  | some lay =>
+    rw [hLay] at h1
+    dsimp only at h1
+    have ⟨hLe, h2⟩ := ite_err_eq_ok h1
+    have ⟨hCapB, h3⟩ := ite_err_eq_ok h2
+    have hCapLt : cap.toNat * lay.size < isizeMaxBytes := by
+      cases hb : Nat.blt (cap.toNat * lay.size) isizeMaxBytes with
+      | true => exact lt_of_blt_true hb
+      | false => rw [hb] at hCapB; cases hCapB
+    unfold refValidInMem
+    dsimp only
+    rw [ite_bool_false hAdm, hLay]
+    dsimp only
+    cases elem with
+    | int _ _ => cases hNotInt
+    | _ =>
+      first | dsimp only | refine ?_
+      rw [hInh, Bool.not_true, Bool.and_false, ite_bool_false rfl]
+      cases hZ : Nat.beq lay.size 0 with
+      | true =>
+        have hSz : lay.size = 0 := Nat.eq_of_beq_eq_true hZ
+        rw [hZ, ite_bool_true rfl] at h3
+        cases hZc : zeroCapPtrValidInMem m lay.alignLog2 p with
+        | error k => rw [hZc] at h3; cases h3
+        | ok u =>
+          cases u
+          have ⟨o, hR⟩ :=
+            sliceRefRawCheck_of_zeroCap (isMut := Mutability.beq reqMut .mut)
+              (len := len) (elemSize := lay.size)
+              (by rw [hSz, Nat.mul_zero]) hZc
+          rw [hR]
+          first | dsimp only | refine ?_
+          rw [Bool.or_true]
+          rfl
+      | false =>
+        rw [hZ] at hLe
+        have hLenCap : len.toNat ≤ cap.toNat := by
+          cases hb : Nat.ble len.toNat cap.toNat with
+          | true => exact Nat.le_of_ble_eq_true hb
+          | false => rw [hb] at hLe; cases hLe
+        have hLenLt : len.toNat * lay.size < isizeMaxBytes :=
+          Nat.lt_of_le_of_lt (Nat.mul_le_mul_right _ hLenCap) hCapLt
+        rw [hZ, ite_bool_false rfl] at h3
+        cases hC : Nat.beq cap.toNat 0 with
+        | true =>
+          have hCap0 : cap.toNat = 0 := Nat.eq_of_beq_eq_true hC
+          have hLen0 : len.toNat = 0 :=
+            Nat.eq_zero_of_le_zero (hCap0 ▸ hLenCap)
+          rw [hC, ite_bool_true rfl] at h3
+          have ⟨o, hR⟩ :=
+            sliceRefRawCheck_of_zeroCap (isMut := Mutability.beq reqMut .mut)
+              (len := len) (elemSize := lay.size)
+              (by rw [hLen0, Nat.zero_mul]) h3
+          rw [hR]
+          first | dsimp only | refine ?_
+          have hL : Nat.beq len.toNat 0 = true := by rw [hLen0]; rfl
+          rw [hL, Bool.true_or]
+          rfl
+        | false =>
+          rw [hC, ite_bool_false rfl] at h3
+          cases hAid : p.allocId with
+          | none => rw [hAid] at h3; cases h3
+          | some aid =>
+            rw [hAid] at h3
+            first | dsimp only at h3 | refine ?_
+            cases hFind : findAllocation aid m.allocations with
+            | none => rw [hFind] at h3; cases h3
+            | some a =>
+              rw [hFind] at h3
+              first | dsimp only at h3 | refine ?_
+              have ⟨hG, h4⟩ := ite_err_eq_ok h3
+              have ⟨hM, h5⟩ := ite_err_eq_ok h4
+              rw [hNotInt, ite_bool_false rfl] at h5
+              have hLive : a.live = true := by
+                cases hL : a.live with
+                | true => rfl
+                | false => rw [hL] at hG; cases hG
+              rw [hLive] at hG
+              have hInCap :
+                  isInBounds a p.offsetBytes.toNat (cap.toNat * lay.size) =
+                    true := by
+                cases hI : isInBounds a p.offsetBytes.toNat
+                    (cap.toNat * lay.size) with
+                | true => rfl
+                | false => rw [hI] at hG; cases hG
+              rw [hInCap] at hG
+              have hAl : isAligned a p.offsetBytes.toNat lay.alignLog2 =
+                  true := by
+                cases hA : isAligned a p.offsetBytes.toNat lay.alignLog2 with
+                | true => rfl
+                | false => rw [hA] at hG; cases hG
+              have hInLen :
+                  isInBounds a p.offsetBytes.toNat (len.toNat * lay.size) =
+                    true :=
+                Nat.ble_eq_true_of_le (Nat.le_trans
+                  (Nat.add_le_add_left (Nat.mul_le_mul_right _ hLenCap) _)
+                  (Nat.le_of_ble_eq_true hInCap))
+              have hMutSlice :
+                  (Mutability.beq reqMut .mut &&
+                    Nat.blt 0 (len.toNat * lay.size) &&
+                    !Mutability.beq a.mutability .mut) = false := by
+                cases hReq : Mutability.beq reqMut .mut with
+                | false => rfl
+                | true =>
+                  rw [hReq] at hM
+                  cases hAM : Mutability.beq a.mutability .mut with
+                  | true => cases Nat.blt 0 (len.toNat * lay.size) <;> rfl
+                  | false => rw [hAM] at hM; cases hM
+              have hRaw : sliceRefRawCheck m (Mutability.beq reqMut .mut)
+                  lay.size lay.alignLog2 p len = .ok (some a) := by
+                unfold sliceRefRawCheck
+                dsimp only
+                have hB : Nat.blt (len.toNat * lay.size) isizeMaxBytes =
+                    true := Nat.ble_eq_true_of_le hLenLt
+                rw [hB, hAid]
+                first | dsimp only | refine ?_
+                rw [hFind]
+                first | dsimp only | refine ?_
+                rw [hLive, hInLen, hAl, hMutSlice]
+                rfl
+              rw [hRaw]
+              first | dsimp only | refine ?_
+              cases hL0 : Nat.beq len.toNat 0 with
+              | true => rfl
+              | false =>
+                first | dsimp only | refine ?_
+                rw [validateSliceElemsV2_of_sliceElemsValidV2 a.bytes len.toNat
+                  p.offsetBytes.toNat h5]
+                first | dsimp only | refine ?_
+                rw [hHB]
+                first
+                  | rfl
+                  | (have ⟨vs, vis', hvs, hall⟩ := hHeap hHB aid a hAid hFind
+                     unfold heapElemsOfV2 at hvs
+                     rw [hLay] at hvs
+                     first | dsimp only at hvs | refine ?_
+                     rw [hAid] at hvs
+                     first | dsimp only at hvs | refine ?_
+                     rw [hFind] at hvs
+                     first | dsimp only at hvs | refine ?_
+                     first | dsimp only | refine ?_
+                     rw [hvs]
+                     first | dsimp only | refine ?_
+                     rw [hall]
+                     rfl))
+
+/-- A valid `Vec<elem>` of a sized, inhabited, non-integer, heap-free `elem`
+is a valid slice reference to its `len` elements, also when their padding is
+uninitialized. -/
+theorem refValidInMem_slice_of_ownedValidInMem_vec {m : MemoryState}
+    {reqMut : Mutability} {elem : MirTy} {p : PtrVal} {cap len : UInt64}
+    (hAdm : (!isSizedNoRefV2Ty elem && !isOwnedDataTyV2 elem) = false)
+    (hNotInt : isIntMirTy elem = false)
+    (hInh : isInhabitedV2Ty elem = true)
+    (hClosed : recResolveV2 none elem = some elem)
+    (hNoHeap : tyHasHeapHandleV2 elem = false)
+    (h : ownedValidInMem m (Mutability.beq reqMut .mut) (.vec elem)
+      (.vec p cap len) = .ok ()) :
+    refValidInMem m reqMut (.slice elem) (.slicePtr p len) = .ok () := by
+  unfold ownedValidInMem recOwnedValidV2 recOwnedValidAtV2 at h
+  dsimp only [recOwnedWalkV2] at h
+  rw [hClosed] at h
+  dsimp only at h
+  cases hCap : Nat.blt cap.toNat isizeMaxBytes with
+  | false => rw [hCap] at h; cases h
+  | true =>
+    rw [hCap, Bool.not_true, ite_bool_false rfl] at h
+    dsimp only [recEnterBufV2] at h
+    have hO : ownedHeapBufValidInMem m (Mutability.beq reqMut .mut) elem p cap
+        len = .ok () := by
+      cases hO : ownedHeapBufValidInMem m (Mutability.beq reqMut .mut) elem p
+          cap len with
+      | ok u => cases u; rfl
+      | error k =>
+        rw [hO] at h
+        cases hP : p.allocId <;> (rw [hP] at h; cases h)
+    have hB : heapBufValidInMem m (Mutability.beq reqMut .mut) elem p cap
+        len = .ok () := by
+      unfold ownedHeapBufValidInMem at hO
+      cases hHB : heapBufValidInMem m (Mutability.beq reqMut .mut) elem p cap
+          len with
+      | error k => rw [hHB] at hO; cases hO
+      | ok u => cases u; rfl
+    exact refValidInMem_slice_of_heapBufValidInMem hAdm hNotInt hInh
+      (fun hT => Bool.noConfusion (hNoHeap.symm.trans hT)) hB
 
 private theorem refAllocIds_ref_ptr (reqMut : Mutability) (pt : MirTy)
     (p : PtrVal) :
@@ -2871,7 +3127,7 @@ theorem validEntryArgsV2_slice_u8_inv {body : Body} {reqMut : Mutability}
       refValidInMem (entryMemoryWithCaller q.callerMem) reqMut
         (.slice (.int .i8 false)) (.slicePtr ⟨ptrAid, ptrOff, .isize⟩ len) =
         .ok () := by
-  let ⟨hCM, hMatch, hRefs, _⟩ := hValid
+  let ⟨hCM, hMatch, hRefs, _, _⟩ := hValid
   have hMatch' :
       checkArgsMatchV2 q.args
         [.ref reqMut (.slice (.int .i8 false))] = true := by
@@ -2964,26 +3220,15 @@ private theorem recEnterBufV2_allocations_eq {m1 m2 : MemoryState}
           exact recAllValsV2_congr (fun vs' v => hr vs' elem v) vis' vs
   unfold recEnterBufV2
   dsimp only
-  cases layoutOfTyV2 elem with
+  cases p.allocId with
   | none =>
     dsimp only
     exact hBody vis
-  | some lay =>
+  | some aid =>
     dsimp only
-    cases !Nat.beq (cap.toNat * lay.size) 0 with
-    | false =>
-      dsimp only
-      exact hBody vis
-    | true =>
-      cases p.allocId with
-      | none =>
-        dsimp only
-        exact hBody vis
-      | some aid =>
-        dsimp only
-        cases allocIdListContains aid vis with
-        | true => rfl
-        | false => exact hBody (aid :: vis)
+    cases allocIdListContains aid vis with
+    | true => rfl
+    | false => exact hBody (aid :: vis)
 
 mutual
   private theorem recOwnedWalkV2_allocations_eq {m1 m2 : MemoryState}
@@ -3854,7 +4099,7 @@ theorem initStateV2_ok_of_admitted {p : Program} {q : Query} {body : Body}
       entryMemoryForArgsV2 q.callerMem
         ((body.locals.drop 1).take body.argumentCount) q.args⟩ := by
   unfold BodyStaticAdmittedV2 at hAdm
-  let ⟨hCM, hArgs, hRefs, hDisj⟩ := hValid
+  let ⟨hCM, hArgs, hRefs, hDisj, _⟩ := hValid
   -- `&&` is left-associative in `BodyStaticAdmittedV2`.
   have r11 := bool_and_left hAdm
   have hLocs := bool_and_right r11
@@ -4092,7 +4337,7 @@ theorem writePlaceV2_local_live {bodyLocals : List MirTy}
       | some slot =>
         cases slot with
         | dead => rw [hSlot] at hWr; cases hWr
-        | immediate _ | indirect _ | partialTuple _ =>
+        | immediate _ | indirect _ | partialTuple _ | movedEnumDiscr _ =>
           exact ⟨_, rfl, by intro h; cases h⟩
 
 /-- Evaluate `CoreCallOp.sliceGetUncheckedRangeTo` on a `[u8]` slice. -/

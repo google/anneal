@@ -627,7 +627,7 @@ theorem count_spec (q : Query) (hValid : ValidEntryArgsV2 countBody q) :
 `count_spec` applies to it and `count` returns `3`. -/
 theorem count_validArgs_three :
     ValidEntryArgsV2 countBody { args := [usz 3], callerMem := ⟨[]⟩ } :=
-  ⟨rfl, rfl, rfl, rfl⟩
+  ⟨rfl, rfl, rfl, rfl, rfl⟩
 
 theorem count_returns_three :
     ∃ out, BehaviorV2 countProg { args := [usz 3], callerMem := ⟨[]⟩ } out ∧

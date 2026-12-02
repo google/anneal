@@ -2528,7 +2528,7 @@ theorem evalOperandToSlot_sim (exact : Bool) (bodyLocals : List MirTy)
             dsimp only [SlotRel] at hsr
             dsimp only [translateOperand, evalValue, evalPlace]
             rw [hmrLoc, hsr]; exact ⟨_, rfl⟩
-          | indirect _ | partialTuple _ => cases hsr
+          | indirect _ | partialTuple _ | movedEnumDiscr _ => cases hsr
           | immediate optVal =>
             dsimp only
             rw [hproj, if_not_true]
@@ -2588,7 +2588,7 @@ theorem evalOperandToSlot_sim (exact : Bool) (bodyLocals : List MirTy)
             dsimp only [SlotRel] at hsr
             dsimp only [translateOperand, evalValue, evalPlace]
             rw [hmrLoc, hsr]; exact ⟨_, rfl⟩
-          | indirect _ | partialTuple _ => cases hsr
+          | indirect _ | partialTuple _ | movedEnumDiscr _ => cases hsr
           | immediate optVal =>
             dsimp only
             rw [hproj, if_not_true]
@@ -3167,7 +3167,7 @@ theorem evalRvalue_sim (exact : Bool) (bodyLocals : List MirTy)
           | dead =>
             dsimp only [SlotRel] at hsr; intro _
             dsimp only [evalValue, evalPlace]; rw [hmrLoc, hsr]; exact ⟨_, rfl⟩
-          | indirect _ | partialTuple _ => cases hsr
+          | indirect _ | partialTuple _ | movedEnumDiscr _ => cases hsr
           | immediate optVal =>
             dsimp only
             rw [hproj, if_not_true]

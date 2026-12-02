@@ -807,7 +807,7 @@ private theorem entry_ref_inv {body : Body} {q : Query} {pt : MirTy}
     ∃ pv : PtrVal, q.args = [.ptr pv] ∧ pv.width = .isize ∧
       refValidInMem (entryMemoryWithCaller q.callerMem) .shared pt (.ptr pv) =
         .ok () := by
-  rcases hValid with ⟨_, hArgs, hRefs, _⟩
+  rcases hValid with ⟨_, hArgs, hRefs, _, _⟩
   have hArgs' : checkArgsMatchV2 q.args [.ref .shared pt] = true := by
     rw [← hParams]; exact hArgs
   have hRefs' : refsValidInMemList (entryMemoryWithCaller q.callerMem)
@@ -1268,7 +1268,6 @@ private theorem owned_boxW {m : MemoryState} {isMut : Bool} {p : PtrVal} :
   dsimp only
   rw [ib_false (isUnsizedTy wT) rfl]
   unfold recEnterBufV2
-  rw [show layoutOfTyV2 wT = some ⟨4, 2⟩ from rfl]
   dsimp only
   cases p with
   | mk aid off pw =>
@@ -1293,7 +1292,6 @@ private theorem ownedHeap_of_recOwnedValidFromV2_boxW {m : MemoryState}
   try dsimp only at h
   rw [ib_false (isUnsizedTy wT) rfl] at h
   unfold recEnterBufV2 at h
-  rw [show layoutOfTyV2 wT = some ⟨4, 2⟩ from rfl] at h
   try dsimp only at h
   cases p with
   | mk aid off pw =>
@@ -1304,7 +1302,6 @@ private theorem ownedHeap_of_recOwnedValidFromV2_boxW {m : MemoryState}
       | error k => rw [hO] at h; cases h
       | ok u => rfl
     | some a =>
-      rw [show (!(UInt64.toNat 1 * 4).beq 0) = true from rfl] at h
       try dsimp only at h
       cases hC : allocIdListContains a vis with
       | true => rw [hC] at h; cases h

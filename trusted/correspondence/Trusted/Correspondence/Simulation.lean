@@ -53,6 +53,7 @@ def SlotMatchesTy (ty : MirTy) : LocalSlot → Prop
   | .immediate (some v) => checkVal v ty = true
   | .indirect _ => False
   | .partialTuple _ => False
+  | .movedEnumDiscr _ => False
 
 /-- Pointwise well-typedness of a frame's local slots against `body.locals`. -/
 inductive SlotsMatchTys : List MirTy → List LocalSlot → Prop where

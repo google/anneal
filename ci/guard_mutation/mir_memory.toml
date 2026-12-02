@@ -871,3 +871,23 @@ fixture_module = "ProfileV2MemoryRefutations"
 theorem_name = "refute_mem_v2_slice_misaligned"
 sanity_module = "MemorySanity"
 needs_wf_helper = false
+
+[[guards]]
+guard_id = "mem_v2_slice_missing_alloc"
+target_file = "trusted/lean/Trusted/MirSemantics/Memory.lean"
+target_module = "Trusted/MirSemantics/Memory"
+description = "sliceRefRawCheck rejects a pointer to a missing allocation as UB"
+anchor = """
+      | none => .error .undefined
+      | some a =>
+        if !a.live || !isInBounds a p.offsetBytes.toNat totalBytes ||
+            !isAligned a p.offsetBytes.toNat elemAlignLog2 then"""
+replacement = """
+      | none => .ok none
+      | some a =>
+        if !a.live || !isInBounds a p.offsetBytes.toNat totalBytes ||
+            !isAligned a p.offsetBytes.toNat elemAlignLog2 then"""
+fixture_module = "MemoryRefutations"
+theorem_name = "refute_mem_v2_slice_missing_alloc"
+sanity_module = "MemorySanity"
+needs_wf_helper = false

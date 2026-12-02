@@ -1226,7 +1226,7 @@ private theorem evalCallTerminator_cases (callerBody : Body) (bb : BasicBlock)
            | none => StepResult.fault .unsupported
            | some .dead => StepResult.fault .undefined
            | some (.indirect _) => StepResult.fault .unsupported
-           | some (.partialTuple _) => StepResult.fault .unsupported
+           | some (.partialTuple _) | some (.movedEnumDiscr _) => StepResult.fault .unsupported
            | some (.immediate _) =>
              StepResult.step {
                frames := {
@@ -1255,7 +1255,7 @@ private theorem evalCallTerminator_cases (callerBody : Body) (bb : BasicBlock)
         cases slot with
         | dead => exact Or.inl ⟨.undefined, rfl⟩
         | indirect _ => exact Or.inl ⟨.unsupported, rfl⟩
-        | partialTuple _ => exact Or.inl ⟨.unsupported, rfl⟩
+        | partialTuple _ | movedEnumDiscr _ => exact Or.inl ⟨.unsupported, rfl⟩
         | immediate _ => exact Or.inr ⟨_, rfl, rfl⟩
 
 private theorem evalCallTerminator_never_done (callerBody : Body)
@@ -1380,7 +1380,7 @@ private theorem evalNonRootReturn_never_done (p : Program)
       (match Trusted.MirSemantics.getElem? callee.locals 0 with
        | some (.immediate (some retVal)) => .ok retVal
        | some (.immediate none) | some .dead => .error .undefined
-       | some (.partialTuple _) => .error .unsupported
+       | some (.partialTuple _) | some (.movedEnumDiscr _) => .error .unsupported
        | some (.indirect mplace) =>
          match Trusted.MirSemantics.getElem? calleeBody.locals 0 with
          | none => .error .unsupported
@@ -1610,7 +1610,7 @@ private theorem evalStep_single_done_cases (p : Program) (c : Choice)
                   | some sl0 =>
                     intro hUnw
                     cases sl0 with
-                    | dead | partialTuple _ => cases hUnw
+                    | dead | partialTuple _ | movedEnumDiscr _ => cases hUnw
                     | immediate ov =>
                       cases ov with
                       | none => cases hUnw
@@ -2023,7 +2023,7 @@ private theorem evalTerminator_single_frame {body : Body} {bb : BasicBlock}
         intro hTerm
         cases sl0 with
         | dead => cases hTerm
-        | partialTuple _ => cases hTerm
+        | partialTuple _ | movedEnumDiscr _ => cases hTerm
         | immediate ov =>
           cases ov with | none => cases hTerm | some _ => cases hTerm
         | indirect mp =>
@@ -2992,7 +2992,7 @@ private theorem evalStep_step_preserves_callerMem (b : Body) (fr : FrameState)
               | some sl0 =>
                 intro hStep
                 cases sl0 with
-                | dead | partialTuple _ => cases hStep
+                | dead | partialTuple _ | movedEnumDiscr _ => cases hStep
                 | immediate ov =>
                   cases ov with
                   | none => cases hStep

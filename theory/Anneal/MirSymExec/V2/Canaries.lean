@@ -207,7 +207,7 @@ theorem canary_reborrow_verified (q : Query)
     | error _ => rw [hR] at hRV; cases hRV
   have hDisj : spansPairwiseDisjoint
       (valueAccessSpans (entryMemoryWithCaller q.callerMem) refU8Ty v) = true := by
-    have h := hValid.2.2.2
+    have h := hValid.2.2.2.1
     rw [hArgs] at h
     change spansPairwiseDisjoint (refAccessSpans refU8Ty v ++ []) = true at h
     rw [List.append_nil] at h
