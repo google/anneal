@@ -216,6 +216,7 @@ forbid_names = {
 forbid_paths = {
     "docs/codex-review.md", "docs/review-policy-design.md",
     "docs/rustc-workarounds.md", "docs/trust-model.md",
+    "experimental/readme.md",
 }
 forbid_top_dirs = {"ci", "skills", "trusted"}
 forbid_build_exts = (

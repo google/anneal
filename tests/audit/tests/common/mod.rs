@@ -99,6 +99,14 @@ pub fn copy_excluded_workspace_manifests(checkout: &Path, dest_root: &Path) {
     let root_toml_src = checkout.join("Cargo.toml");
     let root_table = parse_toml_table(&root_toml_src);
     for excl in workspace_string_array(&root_table, "exclude", &root_toml_src, false) {
+        if excl == "experimental" {
+            // `experimental` is an incubator container directory rather than a
+            // Cargo package or workspace (it has no top-level Cargo.toml).
+            let exp_dir = dest_root.join(&excl);
+            fs::create_dir_all(&exp_dir)
+                .unwrap_or_else(|e| panic!("failed to create {}: {e}", exp_dir.display()));
+            continue;
+        }
         let excl_toml_rel = format!("{excl}/Cargo.toml");
         let excl_toml_src = checkout.join(&excl_toml_rel);
         copy_file(&excl_toml_src, &dest_root.join(&excl_toml_rel));

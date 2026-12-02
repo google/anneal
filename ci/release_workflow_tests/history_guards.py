@@ -152,3 +152,81 @@ class HistoryGuardCases:
                 text=True,
             )
             self.assertNotEqual(bad.returncode, 0)
+
+    def test_release_notes_excludes_experimental_by_default(self) -> None:
+        import importlib.util
+        import sys
+
+        rn_path = (
+            Path(__file__).resolve().parents[2] / ".github/release_notes.py"
+        )
+        spec = importlib.util.spec_from_file_location("release_notes", rn_path)
+        assert spec is not None and spec.loader is not None
+        rn = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = rn
+        try:
+            spec.loader.exec_module(rn)
+        finally:
+            sys.modules.pop(spec.name, None)
+
+        with tempfile.TemporaryDirectory(prefix="anneal-rn-exp-") as tmp:
+            repo = Path(tmp)
+            subprocess.run(
+                ["git", "init", "-q", "--initial-branch=main", str(repo)],
+                check=True,
+            )
+            env = {
+                **os.environ,
+                "GIT_AUTHOR_NAME": "T",
+                "GIT_AUTHOR_EMAIL": "t@e",
+                "GIT_COMMITTER_NAME": "T",
+                "GIT_COMMITTER_EMAIL": "t@e",
+            }
+            (repo / "anneal/src").mkdir(parents=True)
+            (repo / "anneal/src/lib.rs").write_text("pub fn a() {}\n", encoding="utf-8")
+            subprocess.run(["git", "add", "."], cwd=repo, check=True)
+            subprocess.run(
+                ["git", "commit", "-qm", "base"], cwd=repo, env=env, check=True
+            )
+            base_sha = subprocess.check_output(
+                ["git", "rev-parse", "HEAD"], cwd=repo, text=True
+            ).strip()
+
+            (repo / "experimental/demo").mkdir(parents=True)
+            (repo / "experimental/demo/x.rs").write_text("fn x() {}\n", encoding="utf-8")
+            (repo / "anneal/experimental/demo").mkdir(parents=True)
+            (repo / "anneal/experimental/demo/y.rs").write_text("fn y() {}\n", encoding="utf-8")
+            subprocess.run(["git", "add", "."], cwd=repo, check=True)
+            subprocess.run(
+                ["git", "commit", "-qm", "exp only"], cwd=repo, env=env, check=True
+            )
+
+            (repo / "anneal/src/lib.rs").write_text("pub fn b() {}\n", encoding="utf-8")
+            subprocess.run(["git", "add", "."], cwd=repo, check=True)
+            subprocess.run(
+                ["git", "commit", "-qm", "real change"], cwd=repo, env=env, check=True
+            )
+            tip_sha = subprocess.check_output(
+                ["git", "rev-parse", "HEAD"], cwd=repo, text=True
+            ).strip()
+
+            default_commits = rn.list_scoped_commits(repo, tip_sha, base_sha, (".",))
+            self.assertEqual([c.subject for c in default_commits], ["real change"])
+
+            # Trailing slash on `anneal/` or leading `./anneal` still excludes
+            # `anneal/experimental/`.
+            for path_arg in ("anneal/", "./anneal", "./anneal/"):
+                anneal_commits = rn.list_scoped_commits(
+                    repo, tip_sha, base_sha, (path_arg,)
+                )
+                self.assertEqual(
+                    [c.subject for c in anneal_commits],
+                    ["real change"],
+                    path_arg,
+                )
+
+            # Explicit `--path experimental/demo` includes experimental commits.
+            exp_commits = rn.list_scoped_commits(
+                repo, tip_sha, base_sha, ("experimental/demo",)
+            )
+            self.assertEqual([c.subject for c in exp_commits], ["exp only"])

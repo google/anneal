@@ -94,11 +94,16 @@ hashed in `trusted/root-manifest.sha256`: `Cargo.toml`, `Cargo.lock`,
    `lean-toolchain`, `.nix`, workflow, `.pre-commit-config.yaml`, or shell or
    Python script (except unexecuted SHA-256-pinned provenance files under
    `vendor/lean-miri/`); the CRR's `tools/` exception admits only excluded,
-   `build.rs`-free, `publish = false` crates, never scripts.
+   `build.rs`-free, `publish = false` crates, never scripts, and its top-level
+   `experimental/<slug>/` exception admits isolated `publish = false`,
+   `build.rs`/proc-macro-free crates and local scripts (such as `./ci.sh`) per
+   `experimental/README.md`.
 3. **Lean file placement and `theory/`/`correspondence/` purity:** Outside
    `trusted/`, `ci/`, `.github/`, and pinned root manifests, reject `.lean`
-   files outside `theory/`, `correspondence/`, `tools/`, and pinned
-   `vendor/lean-miri/` (audit `trusted/{lean,correspondence}/` under Pass 2).
+   files outside `theory/`, `correspondence/`, `tools/`, top-level
+   `experimental/<slug>/` (isolated per `experimental/README.md`, where `sorry`
+   is permitted), and pinned `vendor/lean-miri/` (audit
+   `trusted/{lean,correspondence}/` under Pass 2).
    For any change touching `vendor/lean-miri/` (which bypasses Phase 1
    syntactic preflight and belongs to the correspondence TCB), verify
    `LOCKED_MIRI_COMMIT`, `vendor_tree.manifest_sha256`,

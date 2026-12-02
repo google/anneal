@@ -525,8 +525,9 @@ fn validate_member_target(
     Ok(())
 }
 
-/// Four-zone monotonic trust lattice for Cargo workspace crates:
-/// `Trusted` (bottom) < `{Tests, Crates}` (incomparable) < `Tools` (top).
+/// Monotonic trust lattice for Cargo workspace crates:
+/// `Trusted` (bottom) < `{Tests, Crates}` (incomparable) < `Tools` (top),
+/// alongside the isolated `Experimental` incubator container.
 ///
 /// Permitted `path` dependency edges (`allows_path_dep`):
 /// - `Trusted -> Trusted`
@@ -535,8 +536,9 @@ fn validate_member_target(
 ///   never depend on `tests/` or `tools/`)
 /// - `Tools -> Trusted | Tests | Crates | Tools`
 ///
-/// Every other edge (`Trusted -> Tests/Crates/Tools`, `Tests -> Crates/Tools`,
-/// and `Crates -> Tests/Tools`) is rejected across every Cargo dependency table.
+/// Nothing outside `experimental/` may depend on `Experimental`, and every
+/// other edge (`Trusted -> Tests/Crates/Tools`, `Tests -> Crates/Tools`, and
+/// `Crates -> Tests/Tools`) is rejected across every Cargo dependency table.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum WorkspaceZone {
     /// Production TCB crates under `trusted/`.
@@ -547,6 +549,9 @@ enum WorkspaceZone {
     Crates,
     /// Excluded untrusted standalone tools under `tools/`.
     Tools,
+    /// Isolated incubator container (`experimental`) excluded from the root
+    /// Cargo workspace and never descended into by workspace validation.
+    Experimental,
 }
 
 impl WorkspaceZone {
@@ -555,7 +560,8 @@ impl WorkspaceZone {
             Self::Trusted => matches!(dst, Self::Trusted),
             Self::Tests => matches!(dst, Self::Trusted | Self::Tests),
             Self::Crates => matches!(dst, Self::Trusted | Self::Crates),
-            Self::Tools => true,
+            Self::Tools => !matches!(dst, Self::Experimental),
+            Self::Experimental => false,
         }
     }
 }
@@ -572,11 +578,15 @@ fn classify_member_zone(rel_path: &str) -> Result<WorkspaceZone, Failure> {
         Ok(WorkspaceZone::Crates)
     } else if rel_path.starts_with("tools/") {
         Ok(WorkspaceZone::Tools)
+    } else if rel_path == "experimental" {
+        Ok(WorkspaceZone::Experimental)
     } else {
         Err(Failure::new(
             1,
             "cargo-boundary",
-            format!("workspace member outside trusted/, tests/, crates/, or tools/: {rel_path}"),
+            format!(
+                "workspace member outside trusted/, tests/, crates/, tools/, or experimental: {rel_path}"
+            ),
         ))
     }
 }
@@ -636,9 +646,12 @@ fn validate_dep_table(
             Failure::new(1, phase, format!("{member} path dependency escapes checkout: {dep_path}"))
         })?;
         let rel_str = rel.to_string_lossy().replace('\\', "/");
-        // Enforce the four-zone monotonic lattice (`src_zone.allows_path_dep(dst_zone)`):
-        // disallowed cross-zone edges and targets outside `trusted/`, `tests/`,
-        // `crates/`, or `tools/` are rejected across all dependency tables.
+        // Enforce the zone lattice (`src_zone.allows_path_dep(dst_zone)`):
+        // disallowed cross-zone edges (including any edge into the isolated
+        // `Experimental` container; outbound edges from inside `experimental/`
+        // are rejected by `ci/check_experimental_isolation.py`) and targets
+        // outside `trusted/`, `tests/`, `crates/`, or `tools/` are rejected
+        // across all dependency tables.
         let dst_zone = classify_member_zone(&rel_str).map_err(|_| {
             Failure::new(
                 1,
@@ -1083,10 +1096,12 @@ fn scan_tools_tree(
 /// (non-trusted test/harness crates with `publish = false`). Crates under
 /// `crates/` (publishable/embeddable non-TCB libraries) and `tools/` (untrusted
 /// standalone tools with `publish = false`, where `proc-macro` targets are
-/// permitted) must be listed in `workspace.exclude` so they never build in the
-/// root workspace. Every `path` dependency must target a registered crate
-/// permitted by the four-zone monotonic lattice (`Trusted` < `{Tests, Crates}`
-/// < `Tools`). No member or excluded manifest may declare `[patch]` or
+/// permitted), along with the isolated `experimental` incubator container,
+/// must be listed in `workspace.exclude` so they never build in the root
+/// workspace. Every `path` dependency must target a registered crate permitted
+/// by the zone lattice (`Trusted` < `{Tests, Crates}` < `Tools`, with
+/// `Experimental` completely isolated). No member or excluded manifest may
+/// declare `[patch]` or
 /// `[replace]`. Excluded standalone `[workspace]` tools under `tools/` must
 /// pass the same `tools/` crate and `Cargo.lock` checks, and no unregistered
 /// `Cargo.toml` or `Cargo.lock` may exist under `crates/` or `tools/`. Each
@@ -1160,11 +1175,121 @@ fn check_cargo_boundary_with_manifest_presence(checkout: &Path) -> Result<bool, 
                 ),
             ));
         }
+        if src_zone == WorkspaceZone::Experimental {
+            return Err(Failure::new(
+                1,
+                phase,
+                format!(
+                    "experimental/ must be in workspace.exclude, not workspace.members: {member}"
+                ),
+            ));
+        }
         crate_entries.push((member.clone(), src_zone));
     }
     for excl in &root_manifest.workspace.exclude {
         let excl_zone = classify_member_zone(excl)?;
         let excl_root = checkout.join(excl);
+        if excl_zone == WorkspaceZone::Experimental {
+            // `experimental` is an isolated container entry: Cargo excludes
+            // all nested manifests by path prefix without per-experiment root
+            // edits. Reject any case-variant top-level directory, symlink/file
+            // container, or root-level manifest/override inside `experimental/`
+            // (case-insensitively for macOS/Windows filesystems). It is never
+            // entered into `member_set` so no crate outside `experimental/` can
+            // target it via a `path` dependency.
+            let root_entries = fs::read_dir(checkout).map_err(|e| {
+                Failure::new(2, phase, format!("cannot read checkout root: {e}"))
+            })?;
+            for entry in root_entries {
+                let entry = entry.map_err(|e| {
+                    Failure::new(2, phase, format!("cannot inspect checkout root entry: {e}"))
+                })?;
+                let raw_name = entry.file_name();
+                let name = raw_name.to_string_lossy();
+                if name.eq_ignore_ascii_case("experimental") && name != "experimental" {
+                    return Err(Failure::new(
+                        1,
+                        phase,
+                        format!("case-variant experimental/ directory is forbidden: {name}"),
+                    ));
+                }
+            }
+            match fs::symlink_metadata(&excl_root) {
+                Ok(meta) => {
+                    if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+                        return Err(Failure::new(
+                            1,
+                            phase,
+                            "experimental/ must be a regular directory, not a symlink or file",
+                        ));
+                    }
+                    let exp_entries = fs::read_dir(&excl_root).map_err(|e| {
+                        Failure::new(2, phase, format!("cannot read experimental/: {e}"))
+                    })?;
+                    for entry in exp_entries {
+                        let entry = entry.map_err(|e| {
+                            Failure::new(
+                                2,
+                                phase,
+                                format!("cannot inspect experimental/ entry: {e}"),
+                            )
+                        })?;
+                        let path = entry.path();
+                        let md = fs::symlink_metadata(&path).map_err(|e| {
+                            Failure::new(
+                                2,
+                                phase,
+                                format!("cannot inspect {}: {e}", path.display()),
+                            )
+                        })?;
+                        if md.file_type().is_symlink() {
+                            return Err(Failure::new(
+                                1,
+                                phase,
+                                format!(
+                                    "disallowed symlink under experimental/: {}",
+                                    path.display()
+                                ),
+                            ));
+                        }
+                        let lower = entry.file_name().to_string_lossy().to_ascii_lowercase();
+                        if lower == "cargo.toml" || lower == "cargo.lock" {
+                            return Err(Failure::new(
+                                1,
+                                phase,
+                                format!(
+                                    "experimental/ container must not contain experimental/{}",
+                                    entry.file_name().to_string_lossy()
+                                ),
+                            ));
+                        }
+                        if lower == ".cargo"
+                            || lower == ".gitmodules"
+                            || lower == "rust-toolchain"
+                            || lower.starts_with("rust-toolchain.")
+                        {
+                            return Err(Failure::new(
+                                1,
+                                phase,
+                                format!(
+                                    "forbidden Cargo/toolchain override under experimental/: {}",
+                                    entry.file_name().to_string_lossy()
+                                ),
+                            ));
+                        }
+                    }
+                }
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                Err(e) => {
+                    return Err(Failure::new(
+                        2,
+                        phase,
+                        format!("cannot inspect experimental/: {e}"),
+                    ));
+                }
+            }
+            continue;
+        }
         let excl_toml_path = excl_root.join("Cargo.toml");
         regular(&excl_toml_path, phase)?;
         let excl_text = fs::read_to_string(&excl_toml_path)
@@ -1407,5 +1532,25 @@ mod tests {
             "unexpected tools message: {err_tools}"
         );
         scan_tools_tree(&blocked_dir, &BTreeSet::new(), &BTreeSet::new()).unwrap();
+    }
+
+    #[test]
+    fn experimental_zone_disallows_all_cross_zone_path_deps() {
+        for src in [
+            WorkspaceZone::Trusted,
+            WorkspaceZone::Tests,
+            WorkspaceZone::Crates,
+            WorkspaceZone::Tools,
+            WorkspaceZone::Experimental,
+        ] {
+            assert!(
+                !src.allows_path_dep(WorkspaceZone::Experimental),
+                "{src:?} must not depend on Experimental"
+            );
+            assert!(
+                !WorkspaceZone::Experimental.allows_path_dep(src),
+                "Experimental must not depend on {src:?}"
+            );
+        }
     }
 }

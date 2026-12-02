@@ -613,6 +613,7 @@ CARRY_FORWARD_POLICY_PATHS = frozenset({
     "docs/rustc-workarounds.md", "docs/trust-model.md",
     "anneal/docs/codex-review.md", "anneal/docs/review-policy-design.md",
     "anneal/docs/rustc-workarounds.md", "anneal/docs/trust-model.md",
+    "experimental/README.md", "anneal/experimental/README.md",
     "ci/codex_review.py", "anneal/ci/codex_review.py",
     "META_PRINCIPLES.md", "PRINCIPLES.md", "THREAT_MODEL.md",
     "anneal/META_PRINCIPLES.md", "anneal/PRINCIPLES.md",

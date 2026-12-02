@@ -685,9 +685,14 @@ enforces a three-zone monotonic lattice: `tests/` suites may exercise
 inflating `trusted/`, production TCB crates under `trusted/` can never depend
 on `tests/` or `tools/`, and `tests/` crates can never depend on `tools/`.
 Excluded standalone tool workspaces and all `Cargo.toml` manifests under
-`tools/` undergo the same containment and `Cargo.lock` provenance checks, and
-each `Cargo.lock` may list without a `source` only the crates it resolves and
-their transitive `path` dependencies.
+`tools/` undergo the same containment and `Cargo.lock` provenance checks,
+publishable first-party libraries under `crates/` are listed in
+`workspace.exclude` and may depend only on `trusted/` and `crates/`, the
+`"experimental"` incubator container is listed in `workspace.exclude` and
+forbidden as a `path` dependency target from any workspace, test, tool, or
+library crate (with per-experiment isolation enforced by
+`ci/check_experimental_isolation.py`), and each `Cargo.lock` may list without a
+`source` only the crates it resolves and their transitive `path` dependencies.
 
 ### Syntactic source preflight (`"preflight"` & `"correspondence-preflight"`)
 

@@ -33,6 +33,7 @@
 /vendor/minirust/UPSTREAM_PIN.json @joshlf @jswrenn
 /tools/** @joshlf @jswrenn
 /crates/** @joshlf @jswrenn
+/experimental/README.md @joshlf @jswrenn
 **/*.spec-kernel.golden @joshlf @jswrenn
 **/*.spec-surface.golden.json @joshlf @jswrenn
 **/spec-surface.golden.json @joshlf @jswrenn

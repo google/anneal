@@ -526,9 +526,34 @@ def list_scoped_commits(
 ) -> tuple[CommitInfo, ...]:
     """List first-parent commits touching `paths` in chronological order."""
     rev_range = f"{prev_sha}..{target_sha}" if prev_sha else target_sha
-    pathspecs = (
-        [] if "." in paths else ["--", *(f":(literal){p}" for p in paths)]
+    # Exclude `experimental/` incubator commits from release notes unless a
+    # caller explicitly requests an experimental subtree via `--path`.
+    norm_paths = [re.sub(r"^(?:\./)+", "", p).rstrip("/") or "." for p in paths]
+    explicit_experimental = any(
+        p == "experimental"
+        or p.startswith("experimental/")
+        or p == "anneal/experimental"
+        or p.startswith("anneal/experimental/")
+        for p in norm_paths
     )
+    if "." in norm_paths:
+        pathspecs = (
+            []
+            if explicit_experimental
+            else [
+                "--",
+                ".",
+                ":(exclude,glob)experimental/**",
+                ":(exclude,glob)anneal/experimental/**",
+            ]
+        )
+    else:
+        excludes: list[str] = []
+        if not explicit_experimental:
+            for p in norm_paths:
+                if p == "anneal":
+                    excludes.append(":(exclude,glob)anneal/experimental/**")
+        pathspecs = ["--", *(f":(literal){p}" for p in paths), *excludes]
     out = _run_git(
         repo_root,
         [

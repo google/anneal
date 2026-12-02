@@ -332,6 +332,78 @@ class ReviewSurfaceCases:
         self.commit()
         self.assertEqual(self.surface(), [])
 
+    def test_experimental_size_expiry_and_graduation_anti_laundering(self):
+        import datetime
+        today = datetime.datetime.now(datetime.timezone.utc).date()
+        ok_exp = (today + datetime.timedelta(days=30)).isoformat()
+        far_exp = (today + datetime.timedelta(days=60)).isoformat()
+
+        self.write(
+            "experimental/demo/EXPERIMENT.toml",
+            '# Copyright 2026 The Fuchsia Authors\n'
+            '# Licensed under a BSD-style license <LICENSE-BSD>, Apache '
+            'License, Version 2.0 <LICENSE-APACHE or '
+            'https://www.apache.org/licenses/LICENSE-2.0>, or the MIT '
+            'license <LICENSE-MIT or https://opensource.org/licenses/MIT>, '
+            'at your option. This file may not be copied, modified, or '
+            'distributed except according to those terms.\n\n'
+            'owners = ["@joshlf"]\n'
+            'tracking_issue = "https://github.com/google/anneal/issues/1"\n'
+            f'expires_on = "{ok_exp}"\n'
+            'ci_command = ["./ci.sh"]\n',
+        )
+        self.commit()
+        report, meta = cph.check(cph.Git(self.repo), "base", "HEAD")
+        self.assertEqual(report.findings, [])
+        self.assertGreater(
+            meta["review_size"]["excluded"]["experimental"]["files"], 0
+        )
+
+        # Exceeding 45-day expiry fails closed.
+        self.write(
+            "experimental/demo/EXPERIMENT.toml",
+            '# Copyright 2026 The Fuchsia Authors\n'
+            '# Licensed under a BSD-style license <LICENSE-BSD>, Apache '
+            'License, Version 2.0 <LICENSE-APACHE or '
+            'https://www.apache.org/licenses/LICENSE-2.0>, or the MIT '
+            'license <LICENSE-MIT or https://opensource.org/licenses/MIT>, '
+            'at your option. This file may not be copied, modified, or '
+            'distributed except according to those terms.\n\n'
+            'owners = ["@joshlf"]\n'
+            'tracking_issue = "https://github.com/google/anneal/issues/1"\n'
+            f'expires_on = "{far_exp}"\n'
+            'ci_command = ["./ci.sh"]\n',
+        )
+        self.commit()
+        report, _ = cph.check(cph.Git(self.repo), "base", "HEAD")
+        self.assertTrue(
+            any(f.check == "experimental-expiry" for f in report.findings),
+            report.findings,
+        )
+
+        # Moving a file out of `experimental/` counts 100% of its lines as
+        # reviewable (anti-laundering).
+        self.write(
+            "experimental/demo/mod.rs",
+            "// Copyright 2026 The Fuchsia Authors\n"
+            "// Licensed under a BSD-style license <LICENSE-BSD>, Apache "
+            "License, Version 2.0 <LICENSE-APACHE or "
+            "https://www.apache.org/licenses/LICENSE-2.0>, or the MIT "
+            "license <LICENSE-MIT or https://opensource.org/licenses/MIT>, "
+            "at your option. This file may not be copied, modified, or "
+            "distributed except according to those terms.\n"
+            + "pub fn f() {}\n" * 20,
+        )
+        self.commit()
+        git(self.repo, "branch", "-f", "grad_base", "HEAD")
+        (self.repo / "theory").mkdir(exist_ok=True)
+        git(self.repo, "mv", "experimental/demo/mod.rs", "theory/mod.rs")
+        self.commit()
+        _, grad_meta = cph.check(cph.Git(self.repo), "grad_base", "HEAD")
+        self.assertGreaterEqual(
+            grad_meta["review_size"]["reviewable_lines"], 20
+        )
+
     def test_unstable_review_by_bounds_and_scoped_expiry(self):
         import datetime
         today = datetime.datetime.now(datetime.timezone.utc).date()
@@ -361,6 +433,7 @@ class ReviewSurfaceCases:
         report, _ = cph.check(cph.Git(self.repo), "base", "HEAD")
         self.assertEqual(report.findings, [])
 
+        # Setting `review_by` > 90 days out fails closed.
         self.write(
             "docs/unstable/mir_alloc.toml",
             toml_body + f'review_by = "{far_rev}"\n',
@@ -372,6 +445,7 @@ class ReviewSurfaceCases:
             report.findings,
         )
 
+        # Past `review_by` never blocks an unrelated PR.
         self.write(
             "docs/unstable/mir_alloc.toml",
             toml_body + f'review_by = "{past_rev}"\n',
@@ -383,6 +457,7 @@ class ReviewSurfaceCases:
         report_unrel, _ = cph.check(cph.Git(self.repo), "exp_base", "HEAD")
         self.assertEqual(report_unrel.findings, [])
 
+        # Touching the expired feature's Unstable module fails until renewed.
         self.write(
             "theory/Anneal/Unstable/mir_alloc/M.lean",
             HEADER_LEAN + "def y := 2\n",
@@ -698,3 +773,217 @@ class ReviewSurfaceCases:
                 for f in r_rs_esc.findings),
             r_rs_esc.findings,
         )
+
+    def test_experimental_expiry_bypasses_and_pure_deletion_exempt(self):
+        import datetime
+
+        today = datetime.datetime.now(datetime.timezone.utc).date()
+        ok_exp = (today + datetime.timedelta(days=20)).isoformat()
+        far_exp = (today + datetime.timedelta(days=120)).isoformat()
+        hdr = (
+            "# Copyright 2026 The Fuchsia Authors\n"
+            "# Licensed under a BSD-style license <LICENSE-BSD>, Apache "
+            "License, Version 2.0 <LICENSE-APACHE or "
+            "https://www.apache.org/licenses/LICENSE-2.0>, or the MIT "
+            "license <LICENSE-MIT or https://opensource.org/licenses/MIT>, "
+            "at your option. This file may not be copied, modified, or "
+            "distributed except according to those terms.\n\n"
+        )
+        base_exp_toml = (
+            hdr
+            + 'owners = ["@joshlf"]\n'
+            + 'tracking_issue = "https://github.com/google/anneal/issues/9"\n'
+            + 'ci_command = ["./ci.sh"]\n'
+        )
+        self.write(
+            "experimental/live/EXPERIMENT.toml",
+            base_exp_toml + f'expires_on = "{ok_exp}"\n',
+        )
+        self.write(
+            "docs/draft_exp.toml",
+            base_exp_toml + f'expires_on = "{far_exp}"\n',
+        )
+        for i in range(85):
+            self.write(f"experimental/old/f{i:03d}.txt", f"line {i}\n")
+        self.commit()
+        git(self.repo, "branch", "-f", "exp_base", "HEAD")
+
+        # 1. Renaming into `experimental/<slug>/EXPERIMENT.toml` cannot bypass
+        #    the 45-day cap.
+        (self.repo / "experimental/renamed").mkdir(parents=True, exist_ok=True)
+        git(
+            self.repo,
+            "mv",
+            "docs/draft_exp.toml",
+            "experimental/renamed/EXPERIMENT.toml",
+        )
+        self.commit()
+        r_ren, _ = cph.check(cph.Git(self.repo), "exp_base", "HEAD")
+        self.assertTrue(
+            any(
+                f.check == "experimental-expiry" and "exceeds" in f.message
+                for f in r_ren.findings
+            ),
+            r_ren.findings,
+        )
+        git(self.repo, "reset", "--hard", "exp_base")
+
+        # 2. TOML quoted-key Unicode escape cannot bypass `expires_on`.
+        self.write(
+            "experimental/live/EXPERIMENT.toml",
+            base_exp_toml + f'"\\u0065xpires_on" = "{far_exp}"\n',
+        )
+        self.commit()
+        r_esc, _ = cph.check(cph.Git(self.repo), "exp_base", "HEAD")
+        self.assertTrue(
+            any(
+                f.check == "experimental-expiry" and "exceeds" in f.message
+                for f in r_esc.findings
+            ),
+            r_esc.findings,
+        )
+        git(self.repo, "reset", "--hard", "exp_base")
+
+        # 3. Multiline string edit cannot bypass `expires_on`.
+        self.write(
+            "experimental/live/EXPERIMENT.toml",
+            base_exp_toml + f'expires_on = """\n{ok_exp}"""\n',
+        )
+        self.commit()
+        git(self.repo, "branch", "-f", "exp_ml_base", "HEAD")
+        self.write(
+            "experimental/live/EXPERIMENT.toml",
+            base_exp_toml + f'expires_on = """\n{far_exp}"""\n',
+        )
+        self.commit()
+        r_ml, _ = cph.check(cph.Git(self.repo), "exp_ml_base", "HEAD")
+        self.assertTrue(
+            any(
+                f.check == "experimental-expiry" and "exceeds" in f.message
+                for f in r_ml.findings
+            ),
+            r_ml.findings,
+        )
+        git(self.repo, "reset", "--hard", "exp_base")
+
+        # 4. Deleting `expires_on` or using non-YYYY-MM-DD formats fails.
+        self.write("experimental/live/EXPERIMENT.toml", base_exp_toml)
+        self.commit()
+        r_del, _ = cph.check(cph.Git(self.repo), "exp_base", "HEAD")
+        self.assertTrue(
+            any(
+                f.check == "experimental-expiry" and "valid ISO date" in f.message
+                for f in r_del.findings
+            ),
+            r_del.findings,
+        )
+        git(self.repo, "reset", "--hard", "exp_base")
+
+        for bad_fmt in ("20261215", "2026-W50-2"):
+            self.write(
+                "experimental/live/EXPERIMENT.toml",
+                base_exp_toml + f'expires_on = "{bad_fmt}"\n',
+            )
+            self.commit()
+            r_fmt, _ = cph.check(cph.Git(self.repo), "exp_base", "HEAD")
+            self.assertTrue(
+                any(
+                    f.check == "experimental-expiry"
+                    and "valid ISO date" in f.message
+                    for f in r_fmt.findings
+                ),
+                r_fmt.findings,
+            )
+            git(self.repo, "reset", "--hard", "exp_base")
+
+        # 5. Pure deletion of 85 files under `experimental/` passes size cap.
+        git(self.repo, "rm", "-rq", "experimental/old")
+        self.commit()
+        r_rm, _ = cph.check(cph.Git(self.repo), "exp_base", "HEAD")
+        self.assertEqual(
+            [f for f in r_rm.findings if f.check == "experimental-size"],
+            [],
+            r_rm.findings,
+        )
+        git(self.repo, "reset", "--hard", "exp_base")
+
+        # 6. Past `expires_on < today` fails `experimental-expiry` and is
+        #    non-waivable via `Skip-pr-hygiene:`.
+        past_exp = (today - datetime.timedelta(days=1)).isoformat()
+        self.write(
+            "experimental/live/EXPERIMENT.toml",
+            base_exp_toml + f'expires_on = "{past_exp}"\n',
+        )
+        self.commit(
+            "past expiry\n\n"
+            "Skip-pr-hygiene: experimental-expiry -- attempt bypass\n"
+        )
+        r_past, _ = cph.check(cph.Git(self.repo), "exp_base", "HEAD")
+        self.assertTrue(
+            any(
+                f.check == "experimental-expiry" and "in the past" in f.message
+                for f in r_past.findings
+            ),
+            r_past.findings,
+        )
+        self.assertTrue(
+            any(
+                f.check == "skip-pr-hygiene"
+                and "experimental-expiry" in f.message
+                for f in r_past.findings
+            ),
+            r_past.findings,
+        )
+        git(self.repo, "reset", "--hard", "exp_base")
+
+        # 7. Adding >80 files under `experimental/` fails `experimental-size`
+        #    and is non-waivable via `Skip-pr-hygiene:`.
+        for i in range(81):
+            self.write(f"experimental/big/f{i:03d}.txt", f"{hdr}line {i}\n")
+        self.commit(
+            "add 81 experimental files\n\n"
+            "Skip-pr-hygiene: experimental-size -- attempt file cap bypass\n"
+        )
+        r_big, _ = cph.check(cph.Git(self.repo), "exp_base", "HEAD")
+        self.assertTrue(
+            any(f.check == "experimental-size" for f in r_big.findings),
+            r_big.findings,
+        )
+        self.assertTrue(
+            any(
+                f.check == "skip-pr-hygiene"
+                and "experimental-size" in f.message
+                for f in r_big.findings
+            ),
+            r_big.findings,
+        )
+        git(self.repo, "reset", "--hard", "exp_base")
+
+        # 8. Adding >5,000 lines under `experimental/` fails
+        #    `experimental-size` and is non-waivable via `Skip-pr-hygiene:`.
+        self.write(
+            "experimental/huge/big.txt",
+            hdr + "".join(f"line {i}\n" for i in range(5001)),
+        )
+        self.commit(
+            "add 5001 experimental lines\n\n"
+            "Skip-pr-hygiene: experimental-size -- attempt line cap bypass\n"
+        )
+        r_lines, _ = cph.check(cph.Git(self.repo), "exp_base", "HEAD")
+        self.assertTrue(
+            any(
+                f.check == "experimental-size" and "5000-line" in f.message
+                for f in r_lines.findings
+            ),
+            r_lines.findings,
+        )
+        self.assertTrue(
+            any(
+                f.check == "skip-pr-hygiene"
+                and "experimental-size" in f.message
+                for f in r_lines.findings
+            ),
+            r_lines.findings,
+        )
+        self.assertNotIn("experimental-size", cph.WAIVABLE_CHECKS)
+        self.assertNotIn("experimental-expiry", cph.WAIVABLE_CHECKS)

@@ -35,7 +35,8 @@ never proves defect absence or substitutes for CI or merge gates.
   archives, governing docs (`META_PRINCIPLES.md`, `PRINCIPLES.md`,
   `THREAT_MODEL.md`, `docs/trust-model.md`), policy files (`AGENTS.md`,
   `CLAUDE.md`, `.gemini/styleguide.md`, `skills/`, `docs/codex-review.md`,
-  `docs/review-policy-design.md`, `docs/rustc-workarounds.md`), and editor or
+  `docs/review-policy-design.md`, `docs/rustc-workarounds.md`,
+  `experimental/README.md`), and editor or
   agent configs. Every PR's Review Receipt comment (or branch-only handoff) must
   include a `Human review surface` block listing every changed surface and
   intentional policy relaxation (or `none`), completed before marking ready for
@@ -97,12 +98,18 @@ never proves defect absence or substitutes for CI or merge gates.
     `build.rs`, proc-macro, `Makefile`, `GNUmakefile`, `Justfile`, `lakefile*`,
     `lean-toolchain`, `.nix`, workflow, `.pre-commit-config.yaml`, shell/Python
     script (except unexecuted pinned `vendor/lean-miri/` provenance files), or
-    `.lean` file outside `theory/`, `correspondence/`, `tests/`, `tools/`, and
-    pinned `vendor/lean-miri/`. In `tests/`, allow only `publish = false`,
-    build-script/proc-macro-free test crates with one-way `tests/` ->
-    `trusted/` deps. In `tools/`, allow only `publish = false`, `build.rs`-free
-    crates in workspaces excluded from the root workspace (`proc-macro`
-    allowed), with no `trusted/` or `tests/` -> `tools/` deps.
+    `.lean` file outside `theory/`, `correspondence/`, `tests/`, `tools/`,
+    top-level `experimental/<slug>/`, and pinned `vendor/lean-miri/`. In
+    `tests/`, allow only `publish = false`, build-script/proc-macro-free test
+    crates with one-way `tests/` -> `trusted/` deps. In `tools/`, allow only
+    `publish = false`, `build.rs`-free crates in workspaces excluded from the
+    root workspace (`proc-macro` allowed), with no `trusted/` or `tests/` ->
+    `tools/` deps. In top-level `experimental/<slug>/` (isolated per
+    `experimental/README.md`), allow `publish = false`,
+    `build.rs`/proc-macro-free Cargo crates, local scripts (such as `./ci.sh`),
+    and `.lean` files (with task markers and `sorry` permitted; no inbound or
+    sideways deps, symlinks, `lakefile*`, `lean-toolchain`, `.cargo`,
+    `rust-toolchain*`, or `AGENTS*.md`).
   - *`theory/`/`correspondence/` purity and `TrustedBoundary.lean` exclusions:*
     Use only pure declarations and tactics admitted by `TrustedBoundary.lean`'s
     allowlists (`trusted/{lean,correspondence}/` stay tactic-free). Reject

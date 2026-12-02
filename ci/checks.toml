@@ -401,6 +401,7 @@ runner = "ubuntu-24.04"
 inputs = [
   { kind = "glob", include = [
     ".github/**",
+    ".config/**",
     "ci/**",
     "Cargo.toml",
     "Cargo.lock",
@@ -410,6 +411,8 @@ inputs = [
     "tests/**",
     "theory/**",
     "correspondence/**",
+    "crates/**",
+    "tools/**",
     "tools/cargo-anneal/**",
     "tools/anneal-corpus-scan/canonical_taxonomy_v1.json",
     "tools/anneal-spec/lower/src/**",
@@ -423,8 +426,12 @@ inputs = [
     ".agents/**",
     ".gemini/**",
     "*.md",
-  ], exclude = ["target/**", "**/__pycache__/**"] },
+  ], exclude = ["target/**", "tools/*/target/**", "crates/*/target/**", "**/__pycache__/**"] },
   { kind = "glob", include = [
+    "experimental",
+    "experimental/**",
+    "[eE][xX][pP][eE][rR][iI][mM][eE][nN][tT][aA][lL]",
+    "[eE][xX][pP][eE][rR][iI][mM][eE][nN][tT][aA][lL]/**",
     "vendor/minirust/**",
     ".cargo", ".cargo/**", ".gitmodules", "rust-toolchain", "rust-toolchain.toml",
   ] },
@@ -509,6 +516,10 @@ inputs = [
     "crates/*/target/**",
   ] },
   { kind = "glob", include = [
+    "experimental",
+    "experimental/**",
+    "[eE][xX][pP][eE][rR][iI][mM][eE][nN][tT][aA][lL]",
+    "[eE][xX][pP][eE][rR][iI][mM][eE][nN][tT][aA][lL]/**",
     ".cargo",
     ".cargo/**",
     ".gitmodules",
@@ -559,6 +570,10 @@ inputs = [
     "crates/*/target/**",
   ] },
   { kind = "glob", include = [
+    "experimental",
+    "experimental/**",
+    "[eE][xX][pP][eE][rR][iI][mM][eE][nN][tT][aA][lL]",
+    "[eE][xX][pP][eE][rR][iI][mM][eE][nN][tT][aA][lL]/**",
     ".cargo",
     ".cargo/**",
     ".gitmodules",

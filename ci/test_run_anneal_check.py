@@ -192,6 +192,13 @@ class OmnibusPackWiringTests(unittest.TestCase):
             ),
             "ci-tests must invoke check_cartridges_lock.py",
         )
+        self.assertTrue(
+            any(
+                line.strip() == '"$PY_BIN" -I -B ./ci/check_experimental_isolation.py'
+                for line in ci_tests_mode.splitlines()
+            ),
+            "ci-tests must invoke check_experimental_isolation.py",
+        )
         self.assertIn("--test cli --test inspect", clippy_mode)
         self.assertIn("--lib --target wasm32-unknown-unknown", clippy_mode)
 

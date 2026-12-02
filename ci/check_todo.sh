@@ -13,20 +13,36 @@ set -euo pipefail
 # Resolve explicit relative path arguments against the caller's working
 # directory before switching to the `anneal/` root.
 caller_pwd=$(pwd -P)
+raw_args=("$@")
+had_explicit_args=0
+if [ "${#raw_args[@]}" -gt 0 ]; then
+  had_explicit_args=1
+fi
+
+cd "$(dirname "$0")/.."
+anneal_root=$(pwd -P)
+
 resolved_paths=()
-for arg in "$@"; do
+for arg in "${raw_args[@]}"; do
   if [ -z "$arg" ]; then
     echo "Error: path argument must not be empty" >&2
     exit 1
   fi
   if [[ "$arg" == /* ]]; then
-    resolved_paths+=("$arg")
+    cand="$arg"
   else
-    resolved_paths+=("$caller_pwd/$arg")
+    cand="$caller_pwd/$arg"
+  fi
+  if [ -e "$cand" ]; then
+    norm_cand=$(python3 -I -B -c 'import os, sys; print(os.path.normpath(sys.argv[1]))' "$cand")
+    if [[ "$norm_cand" == "$anneal_root/experimental" ]] || [[ "$norm_cand" == "$anneal_root/experimental/"* ]]; then
+      continue
+    fi
+    resolved_paths+=("$norm_cand")
+  else
+    resolved_paths+=("$cand")
   fi
 done
-
-cd "$(dirname "$0")/.."
 
 # This allows us to leave XODO comments in this file and have them still be
 # picked up by this script without having the script itself trigger false
@@ -135,20 +151,26 @@ append_output() {
   fi
 }
 
-if [ "${#resolved_paths[@]}" -gt 0 ]; then
-  wt_matches=$(run_search_allow_nomatch rg --no-heading -H -n -w --glob '!**/vendor/**' "$PATTERN" -- "${resolved_paths[@]}")
-  append_output "$wt_matches"
+if [ "$had_explicit_args" -eq 1 ]; then
+  if [ "${#resolved_paths[@]}" -gt 0 ]; then
+    wt_matches=$(run_search_allow_nomatch rg --no-heading -H -n -w --glob '!**/vendor/**' --glob '!experimental/**' --glob "!${anneal_root}/experimental/**" "$PATTERN" -- "${resolved_paths[@]}")
+    append_output "$wt_matches"
+  fi
 elif [ -z "$commits" ] || [ "$worktree_dirty" -eq 1 ]; then
-  wt_matches=$(run_search_allow_nomatch rg --no-heading -H -n -w --glob '!**/vendor/**' "$PATTERN" -- .)
+  wt_matches=$(run_search_allow_nomatch rg --no-heading -H -n -w --glob '!**/vendor/**' --glob '!experimental/**' "$PATTERN" -- .)
   append_output "$wt_matches"
 fi
 
 for commit in $commits; do
   short_commit=$(git rev-parse --short=12 "$commit")
-  if [ "${#resolved_paths[@]}" -gt 0 ]; then
-    tree_matches=$(run_search_allow_nomatch git grep -I -n -w -E "$PATTERN" "$short_commit" -- "${resolved_paths[@]}" ':(exclude,glob)**/vendor/**')
+  if [ "$had_explicit_args" -eq 1 ]; then
+    if [ "${#resolved_paths[@]}" -gt 0 ]; then
+      tree_matches=$(run_search_allow_nomatch git grep -I -n -w -E "$PATTERN" "$short_commit" -- "${resolved_paths[@]}" ':(exclude,glob)**/vendor/**' ':(exclude,glob)experimental/**')
+    else
+      tree_matches=""
+    fi
   else
-    tree_matches=$(run_search_allow_nomatch git grep -I -n -w -E "$PATTERN" "$short_commit" -- ':(exclude,glob)**/vendor/**')
+    tree_matches=$(run_search_allow_nomatch git grep -I -n -w -E "$PATTERN" "$short_commit" -- ':(exclude,glob)**/vendor/**' ':(exclude,glob)experimental/**')
   fi
   if [ -n "$tree_matches" ]; then
     while IFS= read -r m; do

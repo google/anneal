@@ -44,6 +44,9 @@ tree at `--head`:
 - `unstable-review-date`: 90-day `review_by` horizon on newly set or updated
   `docs/unstable/<id>.toml` entries and diff-scoped blocking of expired
   unstable features.
+- `experimental-size`, `experimental-expiry`: 80-file / 5,000-line cap (pure
+  deletions exempt) and 45-day `expires_on` bound on
+  `experimental/<slug>/EXPERIMENT.toml`. Non-waivable.
 - `pr-body`, `pr-title` (`--pr-body-file`, `--pr-title`): a single-commit PR's
   description and title match its commit message.
 - `receipt` (`--receipt-file`): a Review Receipt has a `Human review surface`
@@ -209,6 +212,7 @@ HRS_ANNEAL_FILES = {
     "META_PRINCIPLES.md", "PRINCIPLES.md", "THREAT_MODEL.md",
     "docs/trust-model.md", "docs/codex-review.md",
     "docs/review-policy-design.md", "docs/rustc-workarounds.md",
+    "experimental/README.md",
     "theory/bundle-manifest.json",
 }
 # Zerocopy root paths that Anneal audits as part of its boundary, including
@@ -259,8 +263,14 @@ FIXTURE_NEVER_SEGMENT_RE = re.compile(
 FIXTURE_CORPORA_RE = re.compile(
     r"^tests/corpora/scalar_specs/[^/]+/Proof\.lean$")
 FIXTURE_ZEROCOPY_RE = re.compile(r"^zerocopy/proofs/[^/]+/[^/]+\.lean$")
-SIZE_CATEGORIES = ("generated", "lock", "vendor", "fixture", "binary")
+SIZE_CATEGORIES = (
+    "generated", "lock", "vendor", "fixture", "experimental", "binary",
+)
+EXPERIMENTAL_MAX_FILES = 80
+EXPERIMENTAL_MAX_LINES = 5000
+EXPERIMENTAL_MAX_EXPIRY_DAYS = 45
 UNSTABLE_MAX_REVIEW_DAYS = 90
+_EXP_TOML_RE = re.compile(r"^experimental/[^/]+/EXPERIMENT\.toml$")
 _UNSTABLE_TOML_RE = re.compile(r"^docs/unstable/([a-z][a-z0-9_]*)\.toml$")
 _ISO_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _UNSTABLE_DIR_PREFIXES = (
@@ -2093,6 +2103,8 @@ def size_exclusion(path: str) -> str | None:
         return "lock"
     if path.startswith(EXCLUDED_PREFIXES):
         return "vendor"
+    if path.startswith("experimental/") and path != "experimental/README.md":
+        return "experimental"
     if (path.startswith(FIXTURE_ROOTS)
             and ".." not in Path(path).parts and "\\" not in path
             and not FIXTURE_NEVER_SEGMENT_RE.search(path)
@@ -2881,10 +2893,14 @@ def load_commits(git: Git, merge_base: str, head: str) -> list[Commit]:
     return commits
 
 
-def _is_unstable_graduation_move(f: ChangedFile) -> bool:
-    """True when `f` moves a file out of an `Unstable/` directory."""
+def _is_graduation_move(f: ChangedFile) -> bool:
+    """True when `f` moves a file out of `experimental/` or `Unstable/`."""
     if f.status != "R" or f.old_path is None:
         return False
+    if f.old_path.startswith("experimental/") and not f.path.startswith(
+        "experimental/"
+    ):
+        return True
     for prefix in _UNSTABLE_DIR_PREFIXES:
         if f.old_path.startswith(prefix) and not f.path.startswith(prefix):
             return True
@@ -3052,6 +3068,111 @@ def unstable_review_date_findings(
     return out
 
 
+def _parse_experiment_toml(
+    content: str,
+) -> tuple[str | None, datetime.date | None]:
+    """Parse `experimental/<slug>/EXPERIMENT.toml` and extract `expires_on`."""
+    try:
+        data = tomllib.loads(content)
+    except tomllib.TOMLDecodeError as e:
+        return str(e), None
+    raw = data.get("expires_on")
+    exp_date: datetime.date | None = None
+    if isinstance(raw, datetime.date) and not isinstance(
+        raw, datetime.datetime
+    ):
+        exp_date = raw
+    elif isinstance(raw, str) and _ISO_DATE_RE.fullmatch(raw):
+        try:
+            exp_date = datetime.date.fromisoformat(raw)
+        except ValueError:
+            exp_date = None
+    return None, exp_date
+
+
+def experimental_pr_findings(
+    git: Git,
+    merge_base: str,
+    head: str,
+    files: dict[str, ChangedFile],
+    numstat: list[tuple[str, int | None]],
+    today: datetime.date,
+) -> list[Finding]:
+    """Enforce experimental PR size caps and dated `expires_on` bounds."""
+    out: list[Finding] = []
+    exp_files = 0
+    exp_lines = 0
+    for path, changed in numstat:
+        if not path.startswith("experimental/"):
+            continue
+        cf = files.get(path)
+        if cf is not None and cf.status == "D":
+            # Pure deletions (cleanup or graduation) never trip size caps.
+            continue
+        exp_files += 1
+        exp_lines += changed or 0
+    if exp_files > EXPERIMENTAL_MAX_FILES:
+        out.append(Finding(
+            "experimental-size",
+            f"{exp_files} changed files under `experimental/` exceed the "
+            f"{EXPERIMENTAL_MAX_FILES}-file cap",
+        ))
+    if exp_lines > EXPERIMENTAL_MAX_LINES:
+        out.append(Finding(
+            "experimental-size",
+            f"{exp_lines} changed lines under `experimental/` exceed the "
+            f"{EXPERIMENTAL_MAX_LINES}-line cap",
+        ))
+
+    max_expiry = today + datetime.timedelta(days=EXPERIMENTAL_MAX_EXPIRY_DAYS)
+    for f in files.values():
+        if f.status == "D" or not _EXP_TOML_RE.fullmatch(f.path):
+            continue
+        content = git.blob_text(head, f.path)
+        if content is None:
+            continue
+        toml_err, exp_date = _parse_experiment_toml(content)
+        if toml_err is not None:
+            out.append(Finding(
+                "experimental-expiry", f"invalid TOML: {toml_err}", f.path,
+            ))
+            continue
+        if exp_date is None:
+            out.append(Finding(
+                "experimental-expiry",
+                "`expires_on` must be a valid ISO date (YYYY-MM-DD)",
+                f.path,
+            ))
+            continue
+        if f.status == "M":
+            base_content = git.blob_text(merge_base, f.path)
+            if base_content is None:
+                expiry_changed = True
+            else:
+                base_err, base_date = _parse_experiment_toml(base_content)
+                expiry_changed = base_err is not None or base_date != exp_date
+        else:
+            expiry_changed = True
+        if not expiry_changed:
+            continue
+        if exp_date < today:
+            out.append(Finding(
+                "experimental-expiry",
+                f"`expires_on` ({exp_date.isoformat()}) is in the past "
+                f"(today is {today.isoformat()})",
+                f.path,
+            ))
+        elif exp_date > max_expiry:
+            out.append(Finding(
+                "experimental-expiry",
+                f"`expires_on` ({exp_date.isoformat()}) exceeds the "
+                f"{EXPERIMENTAL_MAX_EXPIRY_DAYS}-day maximum "
+                f"({max_expiry.isoformat()})",
+                f.path,
+            ))
+    return out
+
+
 def check(
     git: Git, base: str | None, head_ref: str, *,
     pr_body: str | None = None, pr_title: str | None = None,
@@ -3082,7 +3203,7 @@ def check(
     if not merge_base:
         raise GitError("--base and --head share no merge base")
     meta.update(target_base=target_base, merge_base=merge_base)
-    # Commit dates are author-controlled, so bound header years and review
+    # Commit dates are author-controlled, so bound header years and expiry
     # windows by the checker's own UTC clock.
     today = datetime.datetime.now(datetime.timezone.utc).date()
     max_year = today.year
@@ -3135,7 +3256,7 @@ def check(
     for f in scoped:
         if f.status == "D":
             continue
-        graduated_move = _is_unstable_graduation_move(f)
+        graduated_move = _is_graduation_move(f)
         needs_content = (
             Path(f.path).suffix in HEADER_EXTS
             or f.path.startswith(TRUSTED_CITATION_PREFIXES)
@@ -3217,12 +3338,14 @@ def check(
     )
     meta["human_review_surface"] = hrs
     raw_numstat = diff_numstat(git, merge_base, head)
+    # Anti-laundering: moving a file out of `experimental/` or `Unstable/`
+    # counts 100% of its lines as reviewable additions rather than a rename.
     adjusted_numstat: list[tuple[str, int | None]] = []
     for path, changed_lines in raw_numstat:
         cf = files.get(path)
         if (
             cf is not None
-            and _is_unstable_graduation_move(cf)
+            and _is_graduation_move(cf)
             and changed_lines is not None
         ):
             blob = git.blob_text(head, path)
@@ -3232,6 +3355,9 @@ def check(
                     blob_lines = blob_lines[:-1]
                 changed_lines = max(changed_lines, len(blob_lines))
         adjusted_numstat.append((path, changed_lines))
+    report.findings += experimental_pr_findings(
+        git, merge_base, head, files, adjusted_numstat, today,
+    )
     report.findings += unstable_review_date_findings(
         git, merge_base, head, files, today)
     size = review_size(adjusted_numstat)

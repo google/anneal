@@ -97,6 +97,7 @@ class SizeExclusionTests(unittest.TestCase):
                 "fixture",
             "tests/corpora/scalar_specs/c/Proof.lean": "fixture",
             "zerocopy/proofs/01_unit/Proof.lean": "fixture",
+            "experimental" + "/demo/lib.rs": "experimental",
         }
         for path, want in cases.items():
             with self.subTest(path=path):
@@ -107,6 +108,7 @@ class SizeExclusionTests(unittest.TestCase):
             "ci/check_pr_hygiene.py",
             "theory/Anneal/Core/Proof.lean",
             "Cargo.toml",
+            "experimental/README.md",
             # Specs, expectations, and trusted or CI segments stay in scope.
             "tests/cargo-anneal/tests/fixtures/a/Spec.lean",
             "tests/cargo-anneal/tests/fixtures/a/SpecProof.lean",
@@ -159,6 +161,7 @@ class ReviewSizeTests(unittest.TestCase):
                 "lock": {"lines": 5000, "files": 1},
                 "vendor": {"lines": 0, "files": 0},
                 "fixture": {"lines": 3000, "files": 1},
+                "experimental": {"lines": 0, "files": 0},
                 "binary": {"lines": 0, "files": 1},
             },
             "over_budget": False,

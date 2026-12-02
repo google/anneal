@@ -45,10 +45,10 @@ preserve [`META_PRINCIPLES.md`](META_PRINCIPLES.md),
   `LICENSE-*` files.
 <!-- TODO-check-disable -->
 - **`TODO` markers:** Leave no `TODO` markers unless intending to block merge;
-  [`./ci/check_todo.sh`](ci/check_todo.sh) rejects `TODO` across the tree and
-  `origin/main..HEAD` commits. Use `FIXME` for non-blocking follow-ups. Any
-  exempted `TODO` in source or docs must cite an issue (`TODO(#123):`); commit
-  messages must contain none.
+  [`./ci/check_todo.sh`](ci/check_todo.sh) rejects `TODO` across the tree
+  (except top-level `experimental/` prototypes) and `origin/main..HEAD` commits.
+  Use `FIXME` for non-blocking follow-ups. Any exempted `TODO` in source or docs
+  must cite an issue (`TODO(#123):`); commit messages must contain none.
 <!-- TODO-check-enable -->
 - **`rustc` workarounds:** When working around a limitation of the upstream Rust
   toolchain (`rustc`, `rustdoc`, `cargo`, or the standard library) that upstream
@@ -119,7 +119,8 @@ never proves defect absence or substitutes for CI or merge gates.
   archives, governing docs (`META_PRINCIPLES.md`, `PRINCIPLES.md`,
   `THREAT_MODEL.md`, `docs/trust-model.md`), policy files (`AGENTS.md`,
   `CLAUDE.md`, `.gemini/styleguide.md`, `skills/`, `docs/codex-review.md`,
-  `docs/review-policy-design.md`, `docs/rustc-workarounds.md`), and editor or
+  `docs/review-policy-design.md`, `docs/rustc-workarounds.md`,
+  `experimental/README.md`), and editor or
   agent configs. Every PR's Review Receipt comment (or branch-only handoff) must
   include a `Human review surface` block listing every changed surface and
   intentional policy relaxation (or `none`), completed before marking ready for
@@ -181,12 +182,18 @@ never proves defect absence or substitutes for CI or merge gates.
     `build.rs`, proc-macro, `Makefile`, `GNUmakefile`, `Justfile`, `lakefile*`,
     `lean-toolchain`, `.nix`, workflow, `.pre-commit-config.yaml`, shell/Python
     script (except unexecuted pinned `vendor/lean-miri/` provenance files), or
-    `.lean` file outside `theory/`, `correspondence/`, `tests/`, `tools/`, and
-    pinned `vendor/lean-miri/`. In `tests/`, allow only `publish = false`,
-    build-script/proc-macro-free test crates with one-way `tests/` ->
-    `trusted/` deps. In `tools/`, allow only `publish = false`, `build.rs`-free
-    crates in workspaces excluded from the root workspace (`proc-macro`
-    allowed), with no `trusted/` or `tests/` -> `tools/` deps.
+    `.lean` file outside `theory/`, `correspondence/`, `tests/`, `tools/`,
+    top-level `experimental/<slug>/`, and pinned `vendor/lean-miri/`. In
+    `tests/`, allow only `publish = false`, build-script/proc-macro-free test
+    crates with one-way `tests/` -> `trusted/` deps. In `tools/`, allow only
+    `publish = false`, `build.rs`-free crates in workspaces excluded from the
+    root workspace (`proc-macro` allowed), with no `trusted/` or `tests/` ->
+    `tools/` deps. In top-level `experimental/<slug>/` (isolated per
+    `experimental/README.md`), allow `publish = false`,
+    `build.rs`/proc-macro-free Cargo crates, local scripts (such as `./ci.sh`),
+    and `.lean` files (with task markers and `sorry` permitted; no inbound or
+    sideways deps, symlinks, `lakefile*`, `lean-toolchain`, `.cargo`,
+    `rust-toolchain*`, or `AGENTS*.md`).
   - *`theory/`/`correspondence/` purity and `TrustedBoundary.lean` exclusions:*
     Use only pure declarations and tactics admitted by `TrustedBoundary.lean`'s
     allowlists (`trusted/{lean,correspondence}/` stay tactic-free). Reject
@@ -426,3 +433,8 @@ Before changing `trusted/`, `theory/`, `correspondence/`, `vendor/`, or
 dependencies, or before broad research, read the architecture, `trusted/`
 commenting and dependency, and reference-corpus sections of
 [`skills/README.md`](skills/README.md#architecture-and-trust-boundary).
+
+Public prototypes belong in `experimental/<slug>/` (see
+[`experimental/README.md`](experimental/README.md)); put experiment guidance
+in each slug's `README.md` and never add `AGENTS.md` or `AGENTS.override.md`
+under `experimental/`.

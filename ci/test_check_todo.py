@@ -238,6 +238,111 @@ class CheckTodoTests(unittest.TestCase):
             self.assertNotEqual(res.returncode, 0, res.stdout)
             self.assertIn("outside repository", res.stderr)
 
+    def test_experimental_subtree_is_excluded_while_commits_stay_checked(self):
+        with tempfile.TemporaryDirectory(prefix="anneal-todo-exp-") as tmp:
+            root, anneal, script = self.make_repo(tmp)
+            run_git(root, "checkout", "-qb", "feature")
+            exp_file = anneal / "experimental/demo/lib.rs"
+            exp_file.parent.mkdir(parents=True)
+            exp_file.write_text(
+                f"// {MARKER}: allowed inside experimental incubator\n",
+                encoding="utf-8",
+            )
+
+            res_dirty = self.run_check(script, cwd=anneal)
+            self.assertEqual(
+                res_dirty.returncode,
+                0,
+                res_dirty.stdout + res_dirty.stderr,
+            )
+            res_explicit = self.run_check(
+                script, "experimental/demo/lib.rs", cwd=anneal
+            )
+            self.assertEqual(
+                res_explicit.returncode,
+                0,
+                res_explicit.stdout + res_explicit.stderr,
+            )
+            res_dot_exp = self.run_check(
+                script, "./experimental/demo/lib.rs", cwd=anneal
+            )
+            self.assertEqual(
+                res_dot_exp.returncode,
+                0,
+                res_dot_exp.stdout + res_dot_exp.stderr,
+            )
+
+            run_git(root, "add", "anneal/experimental/demo/lib.rs")
+            run_git(root, "commit", "-qm", "Add experimental prototype")
+            res_clean = self.run_check(script, cwd=anneal)
+            self.assertEqual(
+                res_clean.returncode,
+                0,
+                res_clean.stdout + res_clean.stderr,
+            )
+
+            # Commit messages still forbid the marker even for experiment PRs.
+            exp_file.write_text("// updated\n", encoding="utf-8")
+            run_git(root, "add", "anneal/experimental/demo/lib.rs")
+            run_git(root, "commit", "-qm", f"{MARKER}: bad experiment commit")
+            res_msg = self.run_check(script, cwd=anneal)
+            self.assertEqual(
+                res_msg.returncode,
+                1,
+                res_msg.stdout + res_msg.stderr,
+            )
+            self.assertIn("COMMIT_MESSAGE(", res_msg.stderr)
+
+            # Nested `experimental/` under TCB/theory is NOT exempt (only
+            # top-level `experimental/**` is excluded).
+            run_git(root, "reset", "--hard", "HEAD~1")
+            nested = anneal / "trusted/experimental/bad.rs"
+            nested.parent.mkdir(parents=True)
+            nested.write_text(
+                f"// {MARKER}: must be caught under trusted/\n",
+                encoding="utf-8",
+            )
+            res_nested_dirty = self.run_check(script, cwd=anneal)
+            self.assertEqual(
+                res_nested_dirty.returncode,
+                1,
+                res_nested_dirty.stdout + res_nested_dirty.stderr,
+            )
+            self.assertIn("trusted/experimental/bad.rs", res_nested_dirty.stderr)
+
+            # Relative traversal through `experimental/..` or from inside an
+            # experiment directory must NOT bypass scanning outside it.
+            res_traverse = self.run_check(
+                script,
+                "experimental/../trusted/experimental/bad.rs",
+                cwd=anneal,
+            )
+            self.assertEqual(
+                res_traverse.returncode,
+                1,
+                res_traverse.stdout + res_traverse.stderr,
+            )
+            res_from_exp = self.run_check(
+                script,
+                "../../trusted/experimental/bad.rs",
+                cwd=anneal / "experimental/demo",
+            )
+            self.assertEqual(
+                res_from_exp.returncode,
+                1,
+                res_from_exp.stdout + res_from_exp.stderr,
+            )
+
+            run_git(root, "add", "anneal/trusted/experimental/bad.rs")
+            run_git(root, "commit", "-qm", "Add nested trusted experimental file")
+            res_nested_clean = self.run_check(script, cwd=anneal)
+            self.assertEqual(
+                res_nested_clean.returncode,
+                1,
+                res_nested_clean.stdout + res_nested_clean.stderr,
+            )
+            self.assertIn("trusted/experimental/bad.rs", res_nested_clean.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

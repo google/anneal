@@ -37,7 +37,7 @@ fn rejects_cargo_workspace_members_and_path_deps_outside_trusted() {
     let err_member = fix.check_expected(Some(1), Some("cargo-boundary"), Some(false)).unwrap_err();
     assert!(
         err_member.message.contains(
-            "workspace member outside trusted/, tests/, crates/, or tools/: misc/untrusted-helper"
+            "workspace member outside trusted/, tests/, crates/, tools/, or experimental: misc/untrusted-helper"
         ),
         "unexpected error: {err_member}"
     );
@@ -583,10 +583,10 @@ members = [
     // Case 12: Unclean member paths (bare `trusted`, `tests`, trailing `/`,
     // or non-compliant `workspace.exclude` crates) are rejected.
     for (bad_member, expected_diag) in [
-        ("trusted", "outside trusted/, tests/, crates/, or tools/: trusted"),
-        ("tests", "outside trusted/, tests/, crates/, or tools/: tests"),
-        ("crates", "outside trusted/, tests/, crates/, or tools/: crates"),
-        ("tools", "outside trusted/, tests/, crates/, or tools/: tools"),
+        ("trusted", "outside trusted/, tests/, crates/, tools/, or experimental: trusted"),
+        ("tests", "outside trusted/, tests/, crates/, tools/, or experimental: tests"),
+        ("crates", "outside trusted/, tests/, crates/, tools/, or experimental: crates"),
+        ("tools", "outside trusted/, tests/, crates/, tools/, or experimental: tools"),
         ("trusted/", "unclean member path: trusted/"),
         ("tests/../trusted/audit", "unclean member path: tests/../trusted/audit"),
     ] {
@@ -1251,6 +1251,118 @@ fn enforces_four_zone_crates_cargo_boundary() {
     ws.write_work_file("crates", b"not a directory\n").unwrap();
     assert_cargo_boundary_rejects(ws.work_dir(), "crates/ must be a regular directory");
     fs::remove_file(ws.work_dir().join("crates")).unwrap();
+
+    // `experimental` container entry is accepted in `workspace.exclude` whether
+    // `experimental/` is absent, empty, or holds nested experiment manifests,
+    // without descending into them.
+    write_base(&mut ws, "", "exclude = [\"experimental\"]\n");
+    check_cargo_boundary(ws.work_dir()).unwrap();
+    ws.write_work_file(
+        "experimental/demo/Cargo.toml",
+        b"[package]\nname = \"exp-demo\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    )
+    .unwrap();
+    check_cargo_boundary(ws.work_dir()).unwrap();
+
+    // Per-experiment entries under `experimental/<slug>` and root
+    // `experimental/Cargo.toml` are rejected.
+    write_base(&mut ws, "", "exclude = [\"experimental/demo\"]\n");
+    assert_cargo_boundary_rejects(
+        ws.work_dir(),
+        "workspace member outside trusted/, tests/, crates/, tools/, or experimental: experimental/demo",
+    );
+    write_base(&mut ws, "", "exclude = [\"experimental\"]\n");
+    ws.write_work_file(
+        "experimental/Cargo.toml",
+        b"[package]\nname = \"exp-root\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    )
+    .unwrap();
+    assert_cargo_boundary_rejects(
+        ws.work_dir(),
+        "experimental/ container must not contain experimental/Cargo.toml",
+    );
+    fs::remove_file(ws.work_dir().join("experimental/Cargo.toml")).unwrap();
+
+    // `experimental` in `workspace.members` fails closed.
+    write_base(&mut ws, "\"experimental\",\n", "");
+    assert_cargo_boundary_rejects(
+        ws.work_dir(),
+        "experimental/ must be in workspace.exclude, not workspace.members: experimental",
+    );
+
+    // No crate outside `experimental/` may path-depend on an experiment.
+    write_base(&mut ws, "", "exclude = [\"experimental\", \"tools/helper\"]\n");
+    ws.write_work_file(
+        "tools/helper/Cargo.toml",
+        b"[package]\nname = \"tools-helper\"\nversion = \"0.1.0\"\nedition = \"2024\"\npublish = false\n[dependencies]\nexp-demo = { path = \"../../experimental/demo\" }\n",
+    )
+    .unwrap();
+    ws.write_work_file(
+        "tools/helper/Cargo.lock",
+        b"version = 4\n[[package]]\nname = \"tools-helper\"\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+    assert_cargo_boundary_rejects(
+        ws.work_dir(),
+        "path dependency points outside trusted/, tests/, crates/, or tools/: experimental/demo",
+    );
+    fs::remove_dir_all(ws.work_dir().join("tools")).unwrap();
+
+    // `experimental` must not be a symlink or regular file, nor carry
+    // case-variant root manifests, case-variant container directories,
+    // direct child symlinks, or Cargo/toolchain overrides.
+    write_base(&mut ws, "", "exclude = [\"experimental\"]\n");
+    for variant in ["cargo.toml", "CARGO.TOML", "Cargo.lock"] {
+        let rel = format!("experimental/{variant}");
+        ws.write_work_file(&rel, b"[package]\nname = \"bad\"\nversion = \"0.1.0\"\n").unwrap();
+        assert_cargo_boundary_rejects(
+            ws.work_dir(),
+            &format!("experimental/ container must not contain {rel}"),
+        );
+        fs::remove_file(ws.work_dir().join(&rel)).unwrap();
+    }
+    let sym_target = ws.root_dir().join("exp-sym-target");
+    fs::write(&sym_target, b"x\n").unwrap();
+    let exp_child_link = ws.work_dir().join("experimental/bad-link");
+    symlink(&sym_target, &exp_child_link).unwrap();
+    assert_cargo_boundary_rejects(
+        ws.work_dir(),
+        "disallowed symlink under experimental/",
+    );
+    fs::remove_file(&exp_child_link).unwrap();
+
+    for override_entry in [".cargo", ".gitmodules", "rust-toolchain", "Rust-Toolchain.toml"] {
+        let rel = format!("experimental/{override_entry}");
+        ws.write_work_file(&rel, b"# forbidden\n").unwrap();
+        assert_cargo_boundary_rejects(
+            ws.work_dir(),
+            &format!("forbidden Cargo/toolchain override under experimental/: {override_entry}"),
+        );
+        fs::remove_file(ws.work_dir().join(&rel)).unwrap();
+    }
+    fs::create_dir_all(ws.work_dir().join("Experimental")).unwrap();
+    assert_cargo_boundary_rejects(
+        ws.work_dir(),
+        "case-variant experimental/ directory is forbidden: Experimental",
+    );
+    fs::remove_dir_all(ws.work_dir().join("Experimental")).unwrap();
+
+    fs::remove_dir_all(ws.work_dir().join("experimental")).unwrap();
+    ws.write_work_file("experimental", b"not a dir\n").unwrap();
+    assert_cargo_boundary_rejects(
+        ws.work_dir(),
+        "experimental/ must be a regular directory, not a symlink or file",
+    );
+    fs::remove_file(ws.work_dir().join("experimental")).unwrap();
+
+    let hidden_exp = ws.root_dir().join("hidden-exp");
+    fs::create_dir_all(&hidden_exp).unwrap();
+    symlink(&hidden_exp, ws.work_dir().join("experimental")).unwrap();
+    assert_cargo_boundary_rejects(
+        ws.work_dir(),
+        "experimental/ must be a regular directory, not a symlink or file",
+    );
+    fs::remove_file(ws.work_dir().join("experimental")).unwrap();
 
     ws.stage().unwrap().finish(Ok(())).unwrap();
 }

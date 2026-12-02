@@ -730,6 +730,10 @@ class CiCoreWorkflowCases:
             "anneal-cargo-boundary must include root cargo_workspace inputs",
         )
         root_override_globs = (
+            "experimental",
+            "experimental/**",
+            "[eE][xX][pP][eE][rR][iI][mM][eE][nN][tT][aA][lL]",
+            "[eE][xX][pP][eE][rR][iI][mM][eE][nN][tT][aA][lL]/**",
             ".cargo",
             ".cargo/**",
             ".gitmodules",
@@ -816,9 +820,28 @@ class CiCoreWorkflowCases:
                 expected_excludes,
                 f"{check_name} must not broaden target excludes past base depth",
             )
-        # Verify case-variant root overrides match via fnmatch-equivalent
-        # globbing on both checks.
+        # Verify case-variant root overrides and multi-segment experimental
+        # paths match via segment-aware POSIX globbing (Python 3.11+).
         import fnmatch
+
+        def _posix_glob_match(path_str: str, pat_str: str) -> bool:
+            p_parts = [s for s in path_str.split("/") if s]
+            g_parts = [s for s in pat_str.split("/") if s]
+
+            def _rec(pi: int, gi: int) -> bool:
+                if gi == len(g_parts):
+                    return pi == len(p_parts)
+                if g_parts[gi] == "**":
+                    return _rec(pi, gi + 1) or (
+                        pi < len(p_parts) and _rec(pi + 1, gi)
+                    )
+                if pi == len(p_parts):
+                    return False
+                return fnmatch.fnmatchcase(p_parts[pi], g_parts[gi]) and _rec(
+                    pi + 1, gi + 1
+                )
+
+            return _rec(0, 0)
 
         for check_name, pats in (
             ("anneal-cargo-boundary", cb_includes),
@@ -830,15 +853,14 @@ class CiCoreWorkflowCases:
                 "Rust-Toolchain.toml",
                 "RUST-TOOLCHAIN",
                 ".GITMODULES",
+                "Experimental/Cargo.toml",
+                "Experimental/demo/Cargo.toml",
+                "experimental/.cargo/config.toml",
             ):
-                matched = any(
-                    fnmatch.fnmatchcase(variant, pat.replace("/**", "/*"))
-                    or fnmatch.fnmatchcase(variant, pat)
-                    for pat in pats
-                )
+                matched = any(_posix_glob_match(variant, pat) for pat in pats)
                 self.assertTrue(
                     matched,
-                    f"{check_name} inputs must match case-variant root override {variant!r}",
+                    f"{check_name} inputs must match override/case-variant {variant!r}",
                 )
 
     def test_pr_workflow_cancels_superseded_runs_while_trusted_does_not(self):

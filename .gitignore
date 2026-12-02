@@ -16,3 +16,4 @@ target/
 **/*.ilean
 **/*.ir
 **/*.ir.sig
+experimental/*/.build/
