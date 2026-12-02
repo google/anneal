@@ -939,6 +939,62 @@ class VerifyZerocopyTests(unittest.TestCase):
                 expected_axioms=[],
             )
 
+        # Constructive `{propext, Quot.sound}` ceiling accepts `Quot.sound`
+        # (alone or alongside `propext`) under both the default ceiling and an
+        # explicit per-unit allowlist, while still enforcing per-unit narrowing
+        # and rejecting `expected_axioms` that exceed `ALLOWED_AXIOMS`.
+        for qs_axioms in (["Quot.sound"], ["propext", "Quot.sound"]):
+            qs_receipt = make_receipt(audit={"axioms": qs_axioms})
+            self.assertEqual(
+                verify_zerocopy.validate_receipt(
+                    "01_unit",
+                    0,
+                    json.dumps(qs_receipt),
+                    "",
+                    ["util::macros::__unsafe"],
+                    expected_compilation=DEFAULT_CONFIG,
+                    expected_instantiations=[],
+                    expected_spec_decl="Spec.specs",
+                    expected_proof_thm="Proof.verify",
+                )["status"],
+                "selected_unit_verified",
+            )
+            self.assertEqual(
+                verify_zerocopy.validate_receipt(
+                    "01_unit",
+                    0,
+                    json.dumps(qs_receipt),
+                    "",
+                    ["util::macros::__unsafe"],
+                    expected_compilation=DEFAULT_CONFIG,
+                    expected_instantiations=[],
+                    expected_spec_decl="Spec.specs",
+                    expected_proof_thm="Proof.verify",
+                    expected_axioms=["propext", "Quot.sound"],
+                )["status"],
+                "selected_unit_verified",
+            )
+
+        with self.assertRaisesRegex(RuntimeError, "disallowed audit\\.axioms"):
+            verify_zerocopy.validate_receipt(
+                "01_unit",
+                0,
+                json.dumps(make_receipt(audit={"axioms": ["propext", "Quot.sound"]})),
+                "",
+                ["util::macros::__unsafe"],
+                expected_axioms=["propext"],
+            )
+
+        with self.assertRaisesRegex(RuntimeError, "invalid expected_axioms"):
+            verify_zerocopy.validate_receipt(
+                "01_unit",
+                0,
+                json.dumps(good),
+                "",
+                ["util::macros::__unsafe"],
+                expected_axioms=["propext", "Quot.sound", "Classical.choice"],
+            )
+
         empty_digest = make_receipt(request_sha256="")
         empty_digest["audit"]["bindings"]["requestSha256"] = ""
         missing_digest = make_receipt()
@@ -962,6 +1018,29 @@ class VerifyZerocopyTests(unittest.TestCase):
                 "axioms",
                 make_receipt(
                     audit={"axioms": ["propext", "Classical.choice"]}
+                ),
+                "axioms",
+            ),
+            (
+                "axioms_quot_and_choice",
+                make_receipt(
+                    audit={
+                        "axioms": ["propext", "Quot.sound", "Classical.choice"]
+                    }
+                ),
+                "axioms",
+            ),
+            (
+                "axioms_unapproved_custom",
+                make_receipt(
+                    audit={"axioms": ["propext", "Quot.sound", "Custom.axiom"]}
+                ),
+                "axioms",
+            ),
+            (
+                "axioms_compiler_reflection",
+                make_receipt(
+                    audit={"axioms": ["Quot.sound", "Lean.ofReduceBool"]}
                 ),
                 "axioms",
             ),

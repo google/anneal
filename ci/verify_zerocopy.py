@@ -30,7 +30,10 @@ import anneal_ci_lib  # noqa: E402
 
 
 VALID_SANDBOXES = anneal_ci_lib.VALID_SANDBOXES
-ALLOWED_AXIOMS = frozenset({"propext"})
+# Constructive axiom ceiling for zerocopy proofs: admits `propext` and
+# `Quot.sound` (so tactics such as `omega`/`bv_omega` remain usable) while
+# keeping `Classical.choice`, compiler-reflection, and custom axioms rejected.
+ALLOWED_AXIOMS = frozenset({"propext", "Quot.sound"})
 UNIT_THEOREM_V1 = "Trusted.MirSemantics.UnitTheorem"
 # Profile v2 units are checked against `UnitTheoremV2`, whose semantics Pass 2
 # does not relate to `lean-miri`. Their receipts must mark correspondence

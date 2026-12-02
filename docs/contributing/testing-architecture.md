@@ -976,10 +976,11 @@ theorem's own `#print axioms` cone uses only `[propext]`, Anneal separates
      declaration prefix to its exact maximal direct-cone axiom subset:
      - **`["propext"]` or `[]` (strictly constructive / kernel-computable):**
        `Anneal.PureLift.*`, `Anneal.CnfOrd.*`, `Anneal.LinearArith.*`,
-       `Anneal.BitTrieLrat.*`, `Anneal.PTree.*`, `Anneal.SpineForce.*`, and
-       `zerocopy` scalar/layout proofs.
+       `Anneal.BitTrieLrat.*`, `Anneal.PTree.*`, and `Anneal.SpineForce.*`.
      - **`["propext", "Quot.sound"]`:** Modules using quotient constructions
-       without classical choice.
+       without classical choice, and `zerocopy` proof units gated by
+       `ci/verify_zerocopy.py` (`ALLOWED_AXIOMS = {"propext", "Quot.sound"}`,
+       keeping `Classical.choice` and custom axioms rejected).
      - **`["propext", "Quot.sound", "Classical.choice"]`:** Explicitly opted-in
        classical helper modules (`Anneal.ClassicalEm` and consumers).
    - Verified automatically during Pass-1 repository audit (`anneal-audit`) so
