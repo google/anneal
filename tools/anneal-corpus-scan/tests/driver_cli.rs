@@ -1,0 +1,238 @@
+// Copyright 2026 The Fuchsia Authors
+//
+// Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+// <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+// license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+// This file may not be copied, modified, or distributed except according to
+// those terms.
+
+use std::{
+    env, fs,
+    path::{Path, PathBuf},
+    process::Command,
+};
+
+use anneal_corpus_scan::{CrateScanReport as Rep, MacroOrigin, SCAN_SCHEMA};
+
+const DRV: &str = env!("CARGO_BIN_EXE_anneal-corpus-scan-driver");
+const AMB: &str = "crate_gate_ambient_builtin_macros_and_exported_macros";
+const EXT: &str = "crate_gate_external_deps_proc_macro";
+const LANG: &str = "crate_gate_crate_local_lang_items";
+const UNIMPL: &str = "mir_body_walk_unimplemented";
+const LIB: &str = "--crate-type=lib";
+
+struct Ctx(PathBuf, String, String);
+impl Drop for Ctx {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+impl Ctx {
+    fn new(tag: &str) -> Self {
+        let p = env::temp_dir().join(format!("anneal-drv-{tag}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&p);
+        fs::create_dir_all(p.join("src")).unwrap();
+        let rc = env::var("RUSTC").unwrap_or_else(|_| "rustc".into());
+        let sr = Command::new(&rc).args(["--print", "sysroot"]).output().unwrap();
+        Self(p, rc, format!("--sysroot={}", String::from_utf8(sr.stdout).unwrap().trim()))
+    }
+    fn exec(&self, exe: &str, out: &Path, st: bool, ex: &[&str], ev: &[(&str, &str)]) -> i32 {
+        let mut c = Command::new(exe);
+        c.current_dir(&self.0).env("CARGO_MANIFEST_DIR", &self.0);
+        c.env("ANNEAL_CORPUS_SCAN_OUT", out).env("ANNEAL_CORPUS_SCAN_RUSTC", &self.1);
+        c.env("ANNEAL_CORPUS_SCAN_STOP", if st { "1" } else { "0" });
+        for &(k, v) in ev {
+            c.env(k, v);
+        }
+        c.args(ex).output().unwrap().status.code().unwrap_or(1)
+    }
+    fn rustc(&self, exe: &str, out: &Path, a: &[&str]) -> i32 {
+        let od = self.0.to_str().unwrap();
+        self.exec(exe, out, true, &[a, &["--edition=2024", &self.2, "--out-dir", od]].concat(), &[])
+    }
+    fn run(&self, o: &Path, st: bool, p: &str, n: &str, x: &[&str], e: &[(&str, &str)]) -> i32 {
+        let od = self.0.to_str().unwrap();
+        let b = [p, "--crate-name", n, "--edition=2024", &self.2, "--out-dir", od];
+        self.exec(DRV, o, st, &[&b[..], x].concat(), e)
+    }
+    fn scan(&self, s: &str, st: bool, x: &[&str], e: &[(&str, &str)]) -> (Option<Rep>, i32) {
+        let out = self.0.join("report.json");
+        let _ = fs::remove_file(&out);
+        fs::write(self.0.join("src/lib.rs"), s).unwrap();
+        let rc = self.run(&out, st, "src/lib.rs", "sample", x, e);
+        (fs::read_to_string(&out).ok().map(|s| serde_json::from_str(&s).unwrap()), rc)
+    }
+    fn lib(&self, src: &str, ex: &[&str]) -> Rep {
+        self.scan(src, true, &[&[LIB], ex].concat(), &[]).0.unwrap()
+    }
+}
+
+fn has(v: &[String], s: &str) -> bool {
+    v.iter().any(|b| b == s)
+}
+fn ub(r: &Rep, s: &str) -> bool {
+    has(&r.unit_level_blockers, s)
+}
+fn cb(r: &Rep, s: &str) -> bool {
+    has(&r.crate_level_blockers, s)
+}
+fn read_rep(p: &Path) -> Rep {
+    serde_json::from_str(&fs::read_to_string(p).unwrap()).unwrap()
+}
+fn bad(r: &Rep, rc: i32) {
+    assert!(rc != 0 && r.rustc_exit_code != 0 && r.post_write_compiler_error);
+    assert_eq!(r.transitive_admitted_loc, 0);
+}
+fn ok_closed(r: &Rep) {
+    assert!(!r.post_write_compiler_error && r.scanned_loc > 0 && !r.functions.is_empty());
+    assert_eq!((r.direct_admitted_loc, r.transitive_admitted_loc), (0, 0));
+    assert!(r.functions.iter().all(|f| {
+        !f.direct_admissible && !f.transitive_admissible && has(&f.direct_blockers, UNIMPL)
+    }));
+}
+fn libcore(rc: &str) -> String {
+    let o = Command::new(rc).args(["--print=target-libdir"]).output().unwrap();
+    let d = fs::read_dir(String::from_utf8(o.stdout).unwrap().trim()).unwrap();
+    let p = d.flatten().map(|e| e.path()).find(|p| {
+        p.file_name().is_some_and(|n| {
+            n.to_string_lossy().starts_with("libcore-") && n.to_string_lossy().ends_with(".rmeta")
+        })
+    });
+    p.unwrap().display().to_string()
+}
+
+#[test]
+fn driver_unit_macro_gates_and_post_write_error() {
+    let x = Ctx::new("unit");
+    let c = x.lib("pub fn add(a: u32, b: u32) -> u32 { a + b }\n", &[]);
+    ok_closed(&c);
+    assert_eq!(c.schema, SCAN_SCHEMA);
+    assert!(c.unit_level_blockers.is_empty() && c.functions[0].direct_blockers == [UNIMPL]);
+    let unw = x.lib("pub union U{a:u8,b:u8}pub static S:u32=1;unsafe extern \"C\"{fn ext()->u32;}\npub fn fl(x:f64)->f64{x+1.0}pub unsafe fn op(p:*const u8,u:U)->u32{unsafe{core::arch::asm!(\"\");*p as u32+u.a as u32+S+ext()}}\n", &[]);
+    ok_closed(&unw);
+    let g = x.lib("pub static S:u32=1;\npub unsafe trait M{}\npub fn f()->u32{line!()+S}", &[]);
+    assert!(cb(&g, "item_statics_and_static_mut") && cb(&g, "item_unsafe_trait_or_impl"));
+    assert!(ub(&g, AMB) && g.unsafe_trait_or_impl_decls == 1 && g.transitive_admitted_loc == 0);
+    let e = x.lib("macro_rules! w{($e:expr)=>{let _x=$e;}}\n#[macro_export] macro_rules! m{()=>{}}\npub fn g(a:u32)->u32{w!(a+1);a}\n", &[]);
+    let f = e.functions.iter().find(|f| f.def_path.ends_with("g")).unwrap();
+    assert!(cb(&e, AMB) && e.unit_level_blockers.is_empty());
+    assert!(f.macro_origin == MacroOrigin::DirectSource && !f.unique_source_lines.is_empty());
+    let p = x.lib("macro_rules! pm{($x:expr)=>{$x}}\npub fn g(a:u32)->u32{pm!(a)}", &[]);
+    ok_closed(&p);
+    assert!(p.crate_level_blockers.is_empty() && p.unit_level_blockers.is_empty());
+    let sym = x.lib("pub trait T{unsafe extern \"C\" fn f(&self);}\n#[unsafe(no_mangle)] pub fn nm()->u32{1}\n#[unsafe(export_name=\"e\")] pub fn ex()->u32{2}\n", &[]);
+    let ffi = "item_extern_ffi_and_non_rust_abi";
+    assert!(cb(&sym, "item_unsafe_trait_or_impl") && cb(&sym, ffi));
+    assert!(sym.unsafe_trait_or_impl_decls == 1 && !sym.functions.is_empty());
+    assert!(sym.functions.iter().all(|f| has(&f.direct_blockers, ffi)));
+    let nbt = x.lib("#![no_builtins]\npub trait T { fn m(&self); }\n", &[]);
+    assert!(cb(&nbt, "crate_gate_codegen_attrs"));
+    let bin = x.scan("fn main() {}\n", true, &[], &[]).0.unwrap();
+    ok_closed(&bin);
+    assert!(bin.unit_level_blockers.is_empty());
+    let bb = x.scan("fn broken(\n", true, &[], &[]).0.unwrap();
+    assert_eq!((&*bin.crate_type, &*bin.edition, &*bb.crate_type), ("bin", "2024", "bin"));
+    let nd = "const _: () = assert!(!cfg!(debug_assertions));\npub fn ok() -> u32 { 1 }\n";
+    let dbg = &[LIB, "-Cdebug-assertions=yes"];
+    assert!(matches!(x.scan(nd, true, dbg, &[]), (Some(_), 0)));
+    assert_ne!(x.scan(nd, true, dbg, &[("ANNEAL_CORPUS_SCAN_NO_PINNED_FLAGS", "1")]).1, 0);
+    let (resp, rsp_out) = (x.0.join("flags.rsp"), x.0.join("rsp.json"));
+    fs::write(&resp, "--cfg=miri=\"1\"\n--extern=x=/no.rlib\n").unwrap();
+    fs::write(x.0.join("src/lib.rs"), "pub fn a() -> u32 { 0 }\n").unwrap();
+    let ra = format!("@{}", resp.display());
+    assert_eq!(x.rustc(DRV, &rsp_out, &[&ra, "src/lib.rs", "--crate-name=sample", LIB]), 0);
+    let mf = read_rep(&rsp_out);
+    assert!(ub(&mf, "crate_gate_cfg_miri") && ub(&mf, EXT));
+    let df = x.lib("pub fn h() -> u32 { 7 }\n", &["--crate-type=dylib"]);
+    assert!(df.crate_type == "rlib,dylib" && ub(&df, EXT));
+    let st_f = x.lib("#![allow(stable_features)]#![feature(associated_consts)]pub fn f(){}", &[]);
+    let un_f = x.lib("#![feature(box_patterns)]\npub fn f() -> u32 { 1 }\n", &[]);
+    let fg = "crate_gate_feature_flags";
+    ok_closed(&st_f);
+    assert!(!ub(&st_f, fg) && ub(&un_f, fg));
+    let pw = "fn mf<T>() { const { panic!(\"p\"); } }\npub fn e() { mf::<u8>(); }\n";
+    for fl in [&[LIB][..], &[LIB, "-Ztreat-err-as-bug=1"][..]] {
+        let (rep, rc) = x.scan(pw, false, fl, &[]);
+        bad(&rep.unwrap(), rc);
+    }
+    let st = x.0.join("stale.json");
+    fs::write(x.0.join("src/lib.rs"), "pub fn ok() -> u32 { 1 }\n").unwrap();
+    assert_eq!(x.run(&st, true, "src/lib.rs", "sample", &[LIB], &[]), 0);
+    ok_closed(&read_rep(&st));
+    fs::write(x.0.join("src/lib.rs"), "pub fn broken(\n").unwrap();
+    let brc = x.run(&st, true, "src/lib.rs", "sample", &[LIB], &[]);
+    bad(&read_rep(&st), brc);
+}
+
+#[test]
+fn external_crates_and_gate_regressions() {
+    let x = Ctx::new("ext");
+    let (d_rs, l_rs, m_rs, pm_rs) = ("src/dep.rs", "src/pkg.rs", "src/main.rs", "src/w.rs");
+    let w = |f: &str, s: &str| fs::write(x.0.join(f), s).unwrap();
+    w(d_rs, "pub fn val() -> u32 { 7 }\n");
+    w(l_rs, "#[derive(Clone, Copy)] pub struct S(pub u8);\n#[test] fn t() {}\n");
+    w(m_rs, "#[test] fn t() {}\nfn main() {}\n");
+    const PM: &str = "extern crate proc_macro;\nuse proc_macro::{Delimiter, Group, Span, TokenStream, TokenTree};\nfn ms(s: &str) -> TokenStream { s.parse::<TokenStream>().unwrap().into_iter().map(|mut t| { t.set_span(Span::mixed_site()); t }).collect() }\n#[proc_macro] pub fn wrap(ts: TokenStream) -> TokenStream { let mut b = ms(\"let _s = 1;\"); b.extend(ts); let mut g = TokenTree::Group(Group::new(Delimiter::Brace, b)); g.set_span(Span::mixed_site()); [ms(\"pub fn m_a() -> u32\"), TokenStream::from(g), ms(\"pub fn m_b() -> u32 { 2 }\")].into_iter().flatten().collect() }\n";
+    w(pm_rs, PM);
+    let (od, no) = (x.0.to_str().unwrap(), x.0.join("none.json"));
+    assert_eq!(x.rustc(&x.1, &no, &[d_rs, "--crate-name=dep", LIB]), 0);
+    assert_eq!(x.rustc(&x.1, &no, &[pm_rs, "--crate-name=pm_wrap", "--crate-type=proc-macro"]), 0);
+    let wr = x.lib("extern crate pm_wrap;\npm_wrap::wrap!(\n    42\n);\n", &["-L", od]);
+    let f_ma = wr.functions.iter().find(|f| f.def_path.ends_with("m_a")).unwrap();
+    let ls = &f_ma.unique_source_lines;
+    assert!(ls.contains(&("src/lib.rs".into(), 3)) && !ls.iter().any(|l| l.1 == 2));
+    let ext = format!("alloc={}", x.0.join("libdep.rlib").display());
+    let np = format!("noprelude:core={}", libcore(&x.1));
+    assert!(ub(&x.lib("extern crate dep;\npub fn f() -> u32 { dep::val() }\n", &["-L", od]), EXT));
+    assert!(ub(&x.lib("pub fn f() -> u32 { 1 }\n", &["--extern", &ext]), EXT));
+    assert!(ub(&x.lib("extern crate proc_macro;\npub fn f() -> u32 { 1 }\n", &[]), EXT));
+    let np_r =
+        x.lib("#![no_std]\npub fn f() -> u32 { 1 }\n", &["-Zunstable-options", "--extern", &np]);
+    ok_closed(&np_r);
+    assert!(!ub(&np_r, EXT));
+    for s in [
+        "#[global_allocator] static A: std::alloc::System = std::alloc::System; pub fn ok()->u32{1}",
+        "#![feature(alloc_error_handler)]#![no_std]#[alloc_error_handler] fn o(_:core::alloc::Layout)->!{loop{}} pub fn ok()->u32{1}",
+    ] {
+        let r = x.lib(s, &[]);
+        assert!(
+            !r.post_write_compiler_error
+                && !r.functions[0].transitive_admissible
+                && ub(&r, LANG)
+                && cb(&r, LANG)
+        );
+    }
+    let drv = x.lib("#[derive(Clone, Copy)] pub struct S(pub u8);\n#[inline(always)] pub fn ok(x: S) -> u8 { x.0 }\n", &[]);
+    let ok_f = drv.functions.iter().find(|f| f.def_path == "ok" || f.def_path.ends_with("::ok"));
+    assert!(drv.unsafe_trait_or_impl_decls == 0 && drv.crate_level_blockers.is_empty());
+    assert_eq!(ok_f.unwrap().direct_blockers, [UNIMPL]);
+    let gd = x.0.join("g");
+    fs::create_dir_all(&gd).unwrap();
+    fs::write(gd.join("g.rs"), "pub fn gen_fn() -> u32 { 42 }\n").unwrap();
+    let ev = &[("OUT_DIR", gd.to_str().unwrap())];
+    let og = x.scan("include!(concat!(env!(\"OUT_DIR\"),\"/g.rs\"));", true, &[LIB], ev).0.unwrap();
+    let eod = x.scan("pub fn ok() -> u32 { 1 }\n", true, &[LIB], &[("OUT_DIR", "")]).0.unwrap();
+    assert!(og.out_dir_generated_loc > 0 && eod.scanned_loc > 0 && eod.out_dir_generated_loc == 0);
+    let wr_p = x.0.join("wrap.json");
+    assert_eq!(x.rustc(DRV, &wr_p, &[&x.1, l_rs, "--crate-name=wrap", LIB]), 0);
+    ok_closed(&read_rep(&wr_p));
+    let nb = x.lib("#![no_builtins]\npub fn f() -> u32 { 1 }\n", &[]);
+    assert!(has(&nb.functions[0].direct_blockers, "crate_gate_codegen_attrs"));
+    let ph = "#![no_std]\n#[panic_handler]\nfn p(_: &core::panic::PanicInfo) -> ! { loop {} }\nfn main() {}\n";
+    let bph = x.scan(ph, true, &["--crate-type=bin", "-Cpanic=abort"], &[]).0.unwrap();
+    let lph = x.lib(ph, &["-Cpanic=abort"]);
+    ok_closed(&bph);
+    assert!(cb(&bph, LANG) && !ub(&bph, LANG) && ub(&lph, LANG));
+    let oj = x.0.join("out_json");
+    for (p, fl) in [(l_rs, LIB), (m_rs, "--crate-type=bin"), (l_rs, "--test"), (m_rs, "--test")] {
+        assert_eq!(x.run(&oj, true, p, "pkg", &[fl], &[]), 0);
+    }
+    assert_eq!(fs::read_dir(&oj).unwrap().count(), 4);
+    let em: &[&str] = &[LIB, "--emit=metadata"];
+    assert_eq!(x.exec(DRV, &no, true, &[&x.1, "--crate-name=sample", "--version"], &[]), 0);
+    let bs = &[&x.1, d_rs, "--crate-name=build_script_build", LIB, "--emit=metadata"];
+    assert_eq!(x.rustc(DRV, &no, bs), 0);
+    let (sk, rc) =
+        x.scan("pub fn ok() -> u32 { 1 }\n", true, em, &[("ANNEAL_CORPUS_SCAN_CRATES", "other")]);
+    assert!(rc == 0 && sk.is_none() && !no.exists());
+}

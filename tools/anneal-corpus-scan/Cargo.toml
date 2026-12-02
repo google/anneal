@@ -16,3 +16,16 @@ publish = false
 [dependencies]
 serde = { version = "1.0", default-features = false, features = ["alloc", "derive"] }
 serde_json = { version = "1.0", default-features = false, features = ["alloc"] }
+
+[features]
+rustc-driver = []
+
+[[bin]]
+name = "anneal-corpus-scan-driver"
+path = "src/bin/driver/main.rs"
+required-features = ["rustc-driver"]
+
+[[test]]
+name = "driver_cli"
+path = "tests/driver_cli.rs"
+required-features = ["rustc-driver"]

@@ -76,3 +76,37 @@ Whenever a PR adds or removes a variant in the gated capture IR enums or Lean
 MIR AST inductives, or shifts cited line numbers past EOF in `trusted/` or
 `docs/`, update [`canonical_taxonomy_v1.json`](canonical_taxonomy_v1.json) and
 run `python3 -I -B ./ci/check_taxonomy_lockstep.py`.
+
+## Running the `rustc` scanner driver
+
+The `anneal-corpus-scan-driver` binary links `rustc_private` compiler
+internals and therefore builds only under the opt-in `rustc-driver` feature
+with the pinned nightly toolchain (`rustc_toolchain_channel` in
+`ci/miri_oracle_pin.json`; automated CI coverage for `--features rustc-driver`
+lands in the follow-up parity CI check PR):
+
+```bash
+cargo +nightly-2026-05-31 test --locked --offline \
+  --manifest-path tools/anneal-corpus-scan/Cargo.toml --features rustc-driver
+```
+
+Invoke the built binary directly against `rustc` arguments or as
+`RUSTC_WRAPPER` in Cargo. This skeleton enforces crate/signature gates and
+attaches `mir_body_walk_unimplemented` to every function so reports fail closed
+with zero admitted lines until body walking lands (reports from this revision
+are not admission or Pareto measurements). Unless
+`ANNEAL_CORPUS_SCAN_NO_PINNED_FLAGS=1` is set, target crate invocations append
+`-Copt-level=0`, `-Cdebug-assertions=no`, `-Coverflow-checks=no`,
+`-Zmir-preserve-ub`, and `-Zmir-opt-level=0`.
+
+- **`ANNEAL_CORPUS_SCAN_OUT`**: output JSON file path or directory (directory
+  mode writes `<crate>.<crate_type>[.test]-<hash>.json` keyed by compilation
+  unit flags so parallel `lib`, `bin`, and `--test` targets never overwrite
+  each other).
+- **`ANNEAL_CORPUS_SCAN_CRATES`**: optional comma-separated crate allowlist;
+  when unset, `build_script_build` is skipped and other crates are scanned.
+- **`ANNEAL_CORPUS_SCAN_STOP`**: set to `1` to stop compilation after
+  `after_analysis` (the report is written after `run_compiler` returns).
+- **`ANNEAL_CORPUS_SCAN_RUSTC`** / **`ANNEAL_SYSROOT`**: fallback `rustc`
+  binary for direct pass-through (`RUSTC_WRAPPER` uses Cargo's `argv[1]`) and
+  fallback sysroot path.
