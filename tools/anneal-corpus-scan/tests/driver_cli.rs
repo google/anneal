@@ -301,3 +301,207 @@ fn ctfe_audit_gates_ambient_location_fn_ptrs_and_static_reads() {
         assert!(has(&r.unit_level_blockers, CTFE_B) && r.transitive_admitted_loc == 0);
     }
 }
+
+#[test]
+fn ty_classifier_gates_types_generics_promoted_box_and_closures() {
+    let src = r#"
+use core::cell::Cell;
+use core::cmp::Ordering;
+use core::fmt::Debug;
+use core::mem::MaybeUninit;
+use core::ops::{Range, RangeFull, RangeInclusive};
+
+pub struct Node { v: usize, next: Option<Box<Node>> }
+#[repr(C, packed)] pub struct Packed(u8, u32);
+pub struct WithDrop(u8);
+impl Drop for WithDrop { fn drop(&mut self) {} }
+pub struct WithCell(Cell<u8>);
+pub struct WithRef<'a>(&'a u8);
+pub struct MutA(Box<MutB>);
+pub struct MutB(Box<MutA>);
+#[repr(u8)] #[derive(Copy, Clone)] pub enum Tag { A = 0, B = 1 }
+#[repr(u8, align(16))] pub enum Over { A = 0, B = 1 }
+pub enum Zero {}
+
+pub fn ok_lt<'a>(x: &'a u8) -> (&'a u8, Option<bool>, Range<usize>, Ordering, Tag) {
+    let r = *x; let y = &r; let yy = &y; let _ = **yy;
+    (x, Some(true), 0..1, Ordering::Equal, Tag::A)
+}
+pub fn ok_box_deref(b: Box<u32>) -> u32 { let r = &*b; *r }
+pub fn ok_slice_str_len(s: &[u8], t: &str, u: &mut [u32]) -> usize { usize::from(matches!(u, [])) + s.len() + t.len() }
+pub fn ok_rec_node(n: Option<Box<Node>>) -> usize {
+    if let Some(b) = n { let r = &*b; r.v + usize::from(r.next.is_some()) } else { 0 }
+}
+pub fn ok_vec_opt_ref(v: Vec<u8>, o: Option<&u8>) -> usize {
+    if let Some(r) = o { v.len() + usize::from(*r) } else { v.len() }
+}
+pub fn bad_vec_ptr(v: Vec<u8>, p: *const u8) -> (usize, *const u8) { (v.len(), p) }
+pub struct D14(f64);
+macro_rules! nest { ($a:ident, $b:ident) => { pub struct $a($b); }; }
+nest!(D13, D14); nest!(D12, D13); nest!(D11, D12); nest!(D10, D11); nest!(D9, D10); nest!(D8, D9);
+nest!(D7, D8); nest!(D6, D7); nest!(D5, D6); nest!(D4, D5); nest!(D3, D4); nest!(D2, D3); nest!(D1, D2);
+pub fn bad_deep_float(x: &D1) -> &D1 { x }
+type B2<T> = Box<Box<T>>; type B4<T> = B2<B2<T>>;
+pub fn bad_deep_box_ptr(x: B4<B4<Box<*const u8>>>) -> usize { core::mem::size_of_val(&x) }
+
+pub fn bad_float(x: f64) -> f64 { x }
+pub fn bad_union(x: MaybeUninit<u8>) -> MaybeUninit<u8> { x }
+pub fn bad_over_enum(e: Over) -> Over { e }
+pub fn bad_zero_enum(e: Zero) -> ! { match e {} }
+pub fn bad_opt_opt(x: Option<Option<u8>>) -> Option<Option<u8>> { x }
+pub fn bad_opt_ref_ref<'a>(x: Option<&'a &'a u8>) -> Option<&'a &'a u8> { x }
+pub fn bad_mut_str(s: &mut str) -> usize { s.len() }
+pub fn bad_raw_str(p: *const str) -> *const str { p }
+pub fn bad_u32_range(r: Range<u32>) -> Range<u32> { r }
+pub fn bad_full_range(r: RangeFull) -> RangeFull { r }
+pub fn bad_inc_range(r: RangeInclusive<usize>) -> RangeInclusive<usize> { r }
+pub fn bad_packed(p: Packed) -> Packed { p } pub fn bad_drop(d: WithDrop) -> WithDrop { d }
+pub fn bad_cell(c: WithCell) -> WithCell { c } pub fn bad_ref_field<'a>(r: WithRef<'a>) -> WithRef<'a> { r }
+pub fn bad_mut_rec(a: MutA) -> MutA { a } pub fn bad_mixed(r: &u8, p: *const u8) -> (*const u8, u8) { (p, *r) }
+pub fn bad_nested_ref<'a>(x: &'a mut &'a u8) -> u8 { **x } pub fn bad_sig_nested_ref<'a>(y: &'a &'a u8) -> u8 { **y }
+pub fn bad_ret_nested_ref() -> &'static &'static u8 { const R: &u8 = &1; &R }
+pub fn bad_sig_tuple_nested_ref<'a>(t: (u8, &'a &'a u8)) -> u8 { **t.1 }
+pub fn bad_arr_ref<'a>(x: [&'a u8; 1]) -> &'a u8 { x[0] } pub fn bad_raw_box(p: *const Box<u8>) -> *const Box<u8> { p }
+pub fn bad_box_box_deref(b: Box<Box<u8>>) -> u8 { **b } pub fn bad_box_vec_deref(b: Box<Vec<u8>>) -> usize { b.len() }
+pub struct Pair(u8, u8);
+pub fn bad_slice_pair_pat(s: &mut [Pair]) -> bool { matches!(s, []) }
+pub fn bad_slice_arr_pat(s: &mut [[u8; 4]]) -> bool { matches!(s, []) }
+pub fn bad_slice_box_pat(s: &mut [Box<u8>]) -> bool { matches!(s, []) }
+pub struct Huge([u8; 1 << 60], [u8; 1 << 60]); pub fn bad_huge_struct(x: &Huge) -> &Huge { x }
+pub fn bad_ref_raw_float(x: &*const f64) -> &*const f64 { x }
+pub fn bad_ref_raw_dyn(x: &*const dyn Debug) -> &*const dyn Debug { x }
+pub fn bad_generic<T>(x: T) -> T { x } pub fn bad_lt_bound<'a: 'b, 'b>(x: &'a u8) -> &'b u8 { x }
+pub fn bad_closure(x: u8) -> u8 { let f = |y: u8| y + 1; f(x) }
+pub fn bad_dyn(d: &dyn Debug) -> &dyn Debug { d }
+pub async fn bad_async() -> u32 { 1 }
+#[repr(u8)] pub enum DropEnum { A = 0, B = 1 }
+impl Drop for DropEnum { fn drop(&mut self) {} }
+pub struct WrapDropEnum(DropEnum);
+pub fn bad_drop_enum(e: DropEnum) -> DropEnum { e }
+pub fn bad_wrap_drop_enum(w: WrapDropEnum) -> WrapDropEnum { w }
+pub fn bad_eq_str(s: &str, t: &str) -> bool { s == t }
+pub fn bad_ref_ref_str<'a>(s: &'a &'a str) -> usize { s.len() }
+pub fn bad_ref_ref_mut_str<'a>(s: &'a &'a mut str) -> usize { s.len() }
+pub fn bad_ref_ref_slice<'a>(s: &'a &'a [u8]) -> usize { s.len() }
+pub fn bad_ref_ref_float_slice<'a>(s: &'a &'a [f64]) -> usize { s.len() }
+pub fn bad_ref_ref_raw_dyn_slice<'a>(s: &'a &'a [*const dyn Debug]) -> usize { s.len() }
+"#;
+    let x = Ctx::new("ty");
+    let (rep, rc) = x.scan(src, true, &["--crate-type=lib"], &[]);
+    assert_eq!(rc, 0);
+    let rep = rep.unwrap();
+    let blk_of = |name: &str| {
+        &rep.functions
+            .iter()
+            .find(|f| f.def_path == name || f.def_path.ends_with(&format!("::{name}")))
+            .unwrap_or_else(|| panic!("missing fn {name}"))
+            .direct_blockers
+    };
+    for ok in ["ok_lt", "ok_box_deref", "ok_slice_str_len", "ok_rec_node", "ok_vec_opt_ref"] {
+        assert_eq!(blk_of(ok), &[UNIMPL.to_string()], "{ok}: {:?}", blk_of(ok));
+    }
+    for (b, ns) in [
+        (
+            "ty_floats",
+            &["bad_float", "bad_deep_float", "bad_ref_raw_float", "bad_ref_ref_float_slice"][..],
+        ),
+        ("ty_union", &["bad_union"]),
+        (
+            "ty_enum_with_payload_or_uninhabited_or_overaligned",
+            &[
+                "bad_over_enum",
+                "bad_zero_enum",
+                "bad_opt_opt",
+                "bad_drop_enum",
+                "bad_wrap_drop_enum",
+            ],
+        ),
+        (
+            "ty_mut_str_bare_str_nonusize_range",
+            &[
+                "bad_mut_str",
+                "bad_raw_str",
+                "bad_u32_range",
+                "bad_full_range",
+                "bad_inc_range",
+                "bad_ref_ref_mut_str",
+            ],
+        ),
+        (
+            "ty_struct_packed_simd_unsafecell_ref_fields_drop",
+            &[
+                "bad_packed",
+                "bad_drop",
+                "bad_cell",
+                "bad_ref_field",
+                "bad_mut_rec",
+                "bad_slice_pair_pat",
+                "bad_huge_struct",
+            ],
+        ),
+        (
+            "ty_nested_refs_ptrs_mixed_body",
+            &[
+                "bad_vec_ptr",
+                "bad_deep_box_ptr",
+                "bad_opt_ref_ref",
+                "bad_mixed",
+                "bad_nested_ref",
+                "bad_sig_nested_ref",
+                "bad_ret_nested_ref",
+                "bad_sig_tuple_nested_ref",
+                "bad_arr_ref",
+                "bad_raw_box",
+                "bad_box_box_deref",
+                "bad_box_vec_deref",
+                "bad_slice_arr_pat",
+                "bad_slice_box_pat",
+                "bad_ref_raw_float",
+                "bad_ref_raw_dyn",
+                "bad_eq_str",
+                "bad_ref_ref_str",
+                "bad_ref_ref_mut_str",
+                "bad_ref_ref_slice",
+                "bad_ref_ref_float_slice",
+                "bad_ref_ref_raw_dyn_slice",
+            ],
+        ),
+        ("ty_param_const_generic", &["bad_generic", "bad_lt_bound"]),
+        ("ty_closure_or_fnptr", &["bad_closure"]),
+        ("ty_dyn_trait_object", &["bad_dyn", "bad_ref_raw_dyn", "bad_ref_ref_raw_dyn_slice"]),
+        ("trait_objects_and_vtables", &["bad_dyn", "bad_ref_raw_dyn", "bad_ref_ref_raw_dyn_slice"]),
+    ] {
+        for n in ns {
+            assert!(has(blk_of(n), b), "{n} missing {b}: {:?}", blk_of(n));
+        }
+    }
+    for n in [
+        "bad_eq_str",
+        "bad_ref_ref_str",
+        "bad_ref_ref_slice",
+        "bad_ref_ref_float_slice",
+        "bad_ref_ref_raw_dyn_slice",
+    ] {
+        assert!(
+            !has(blk_of(n), "ty_mut_str_bare_str_nonusize_range"),
+            "{n} unexpectedly had B_STR: {:?}",
+            blk_of(n)
+        );
+    }
+    let fm = "pub fn f(u: &mut [u32], i: usize, v: Vec<u8>) -> usize { u[i] = 1; v.len() }\n\
+              pub fn g(b: Box<u32>, s: &u8) -> u32 { let r = &*b; let _ = *s; *r } pub fn h(b: Box<u32>) { let _ = *b; }\n";
+    for fn_r in &x.lib(fm, &[]).functions {
+        assert!(!has(&fn_r.direct_blockers, "ty_nested_refs_ptrs_mixed_body"), "{fn_r:?}");
+    }
+    for (p, b, no) in [
+        ("bad_closure::{closure#0}", "ty_closure_or_fnptr", "ty_param_const_generic"),
+        ("bad_async::{closure#0}", "std_async_futures_pin_waker", "ty_closure_or_fnptr"),
+    ] {
+        let f = rep.functions.iter().find(|f| f.def_path.contains(p)).unwrap();
+        assert!(
+            has(&f.direct_blockers, b)
+                && !has(&f.direct_blockers, no)
+                && !has(&f.direct_blockers, "ty_param_const_generic")
+        );
+    }
+}

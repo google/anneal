@@ -1,0 +1,614 @@
+// Copyright 2026 The Fuchsia Authors
+//
+// Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+// <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+// license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+// This file may not be copied, modified, or distributed except according to
+// those terms.
+
+//! MIR local/type classification and box-deref / ptr-metadata exemption passes
+//! for `anneal-corpus-scan-driver`.
+
+use std::collections::BTreeSet;
+
+use anneal_corpus_scan::RawFunctionInput;
+use rustc_abi::{Primitive, TagEncoding, Variants};
+use rustc_hir::LangItem;
+use rustc_middle::{
+    mir,
+    ty::{self, Ty, TyCtxt, TypeVisitableExt, TypingEnv},
+};
+use rustc_span::def_id::DefId;
+
+use crate::{blk, ctfe};
+
+pub(super) struct ExemptPtrLocals {
+    pub promoted_box: BTreeSet<mir::Local>,
+    pub fake_meta: BTreeSet<mir::Local>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TyCtx {
+    Local,
+    Ref { shared: bool },
+    RawPtr,
+    SliceElem { raw: bool },
+    Owned,
+    Data,
+}
+
+fn is_global_alloc<'tcx>(tcx: TyCtxt<'tcx>, args: ty::GenericArgsRef<'tcx>, idx: usize) -> bool {
+    match args.get(idx).and_then(|a| a.as_type()) {
+        None => true,
+        Some(t) => matches!(
+            *t.kind(),
+            ty::Adt(a, al) if al.is_empty()
+                && ctfe::core_or_alloc_def_path(tcx, a.did()).as_deref() == Some("alloc::alloc::Global")
+        ),
+    }
+}
+
+pub(super) fn is_box_ty<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> Option<Ty<'tcx>> {
+    let ty::Adt(adt, args) = *t.kind() else { return None };
+    let ok = tcx.is_lang_item(adt.did(), LangItem::OwnedBox)
+        && ctfe::core_or_alloc_def_path(tcx, adt.did()).as_deref() == Some("alloc::boxed::Box")
+        && matches!(args.len(), 1 | 2)
+        && is_global_alloc(tcx, args, 1);
+    ok.then(|| args[0].as_type()).flatten()
+}
+
+pub(super) fn is_vec_ty<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> Option<Ty<'tcx>> {
+    let ty::Adt(adt, args) = *t.kind() else { return None };
+    let ok = ctfe::core_or_alloc_def_path(tcx, adt.did()).as_deref() == Some("alloc::vec::Vec")
+        && matches!(args.len(), 1 | 2)
+        && is_global_alloc(tcx, args, 1);
+    ok.then(|| args[0].as_type()).flatten()
+}
+
+pub(super) fn is_core_opt(tcx: TyCtxt<'_>, did: DefId) -> bool {
+    !did.is_local()
+        && Some(did.krate) == ctfe::sysroot_core_crate(tcx)
+        && tcx.is_lang_item(did, LangItem::Option)
+}
+
+pub(super) fn is_core_range(tcx: TyCtxt<'_>, did: DefId) -> bool {
+    !did.is_local()
+        && Some(did.krate) == ctfe::sysroot_core_crate(tcx)
+        && (tcx.is_lang_item(did, LangItem::Range)
+            || tcx.is_lang_item(did, LangItem::RangeTo)
+            || tcx.is_lang_item(did, LangItem::RangeFrom))
+}
+
+fn is_box_deref_transmute<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    body: &mir::Body<'tcx>,
+    op: &mir::Operand<'tcx>,
+    to_ty: Ty<'tcx>,
+) -> bool {
+    // RUSTC-WORKAROUND(#4367): recover `&*b` from ElaborateBoxDerefs transmute.
+    let ty::RawPtr(pointee, mir::Mutability::Not) = *to_ty.kind() else { return false };
+    let (mir::Operand::Copy(p) | mir::Operand::Move(p)) = op else { return false };
+    let proj = p.projection;
+    if proj.len() < 2 {
+        return false;
+    }
+    let (mir::ProjectionElem::Field(f0, u_ty), mir::ProjectionElem::Field(f1, n_ty)) =
+        (proj[proj.len() - 2], proj[proj.len() - 1])
+    else {
+        return false;
+    };
+    let is_un = matches!(*u_ty.kind(), ty::Adt(a, _) if matches!(ctfe::core_or_alloc_def_path(tcx, a.did()).as_deref(), Some("core::ptr::Unique" | "core::ptr::unique::Unique")));
+    let is_nn = matches!(*n_ty.kind(), ty::Adt(a, _) if matches!(ctfe::core_or_alloc_def_path(tcx, a.did()).as_deref(), Some("core::ptr::NonNull" | "core::ptr::non_null::NonNull")));
+    if f0.as_usize() != 0 || f1.as_usize() != 0 || !is_un || !is_nn {
+        return false;
+    }
+    let mut pt = mir::PlaceTy::from_ty(body.local_decls[p.local].ty);
+    for e in &proj[..proj.len() - 2] {
+        if !matches!(e, mir::ProjectionElem::Deref | mir::ProjectionElem::Field(..)) {
+            return false;
+        }
+        pt = pt.projection_ty(tcx, *e);
+    }
+    is_box_ty(tcx, pt.ty) == Some(pointee)
+}
+
+fn op_only_shared_deref_reads(op: &mir::Operand<'_>, lid: mir::Local) -> bool {
+    match op {
+        mir::Operand::Copy(p) => {
+            p.local != lid || matches!(p.projection.as_slice(), [mir::ProjectionElem::Deref])
+        }
+        mir::Operand::Move(p) => p.local != lid,
+        _ => true,
+    }
+}
+
+fn check_single_use_raw_ptr<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    body: &mir::Body<'tcx>,
+    lid: mir::Local,
+    pointee: Ty<'tcx>,
+    fake_meta: bool,
+) -> bool {
+    use mir::{
+        Operand as O, ProjectionElem as PE, Rvalue as R, StatementKind as S, TerminatorKind as T,
+    };
+    let mut saw_def = false;
+    for bb in body.basic_blocks.iter() {
+        for st in &bb.statements {
+            match &st.kind {
+                S::Assign(bx) if bx.0.local == lid && bx.0.projection.is_empty() => {
+                    let ok = if fake_meta {
+                        matches!(&bx.1, R::RawPtr(mir::RawPtrKind::FakeForPtrMetadata, s) if s.local != lid && matches!(s.projection.as_slice(), [PE::Deref]) && matches!(*body.local_decls[s.local].ty.kind(), ty::Ref(_, p, _) | ty::RawPtr(p, _) if p == pointee))
+                    } else {
+                        matches!(&bx.1, R::Cast(mir::CastKind::Transmute, op, tt) if *tt == body.local_decls[lid].ty && op.place().is_none_or(|p| p.local != lid) && is_box_deref_transmute(tcx, body, op, *tt))
+                    };
+                    if !ok {
+                        return false;
+                    }
+                    saw_def = true;
+                }
+                S::Assign(bx) if bx.0.local == lid => return false,
+                S::Assign(bx) if fake_meta => {
+                    let pm = matches!(&bx.1, R::UnaryOp(mir::UnOp::PtrMetadata, O::Copy(p) | O::Move(p)) if p.local == lid && p.projection.is_empty());
+                    if !pm && rvalue_mentions_local(&bx.1, lid) {
+                        return false;
+                    }
+                }
+                S::Assign(bx) if !rvalue_ok_for_promoted_box(&bx.1, lid) => return false,
+                S::Assign(_)
+                | S::StorageLive(_)
+                | S::StorageDead(_)
+                | S::Coverage(_)
+                | S::ConstEvalCounter
+                | S::Nop => {}
+                S::PlaceMention(p)
+                    if p.local != lid
+                        || (!fake_meta
+                            && (p.projection.is_empty()
+                                || matches!(p.projection.as_slice(), [PE::Deref]))) => {}
+                _ => return false,
+            }
+        }
+        if let Some(t) = &bb.terminator {
+            let t_ok = if fake_meta {
+                !terminator_mentions_local(&t.kind, lid)
+            } else {
+                match &t.kind {
+                    T::SwitchInt { discr, .. } => op_only_shared_deref_reads(discr, lid),
+                    T::Assert { cond, .. } => op_only_shared_deref_reads(cond, lid),
+                    T::Call { func, args, destination, .. } => {
+                        destination.local != lid
+                            && op_only_shared_deref_reads(func, lid)
+                            && args.iter().all(|a| op_only_shared_deref_reads(&a.node, lid))
+                    }
+                    T::Drop { place, .. } => place.local != lid,
+                    T::Goto { .. }
+                    | T::Return
+                    | T::Unreachable
+                    | T::UnwindResume
+                    | T::UnwindTerminate(_)
+                    | T::CoroutineDrop => true,
+                    _ => !terminator_mentions_local(&t.kind, lid),
+                }
+            };
+            if !t_ok {
+                return false;
+            }
+        }
+    }
+    saw_def
+}
+
+fn op_local(o: &mir::Operand<'_>, lid: mir::Local) -> bool {
+    o.place().is_some_and(|p| p.local == lid)
+}
+
+fn rvalue_mentions_local(rv: &mir::Rvalue<'_>, lid: mir::Local) -> bool {
+    use mir::Rvalue as R;
+    match rv {
+        R::Use(o, _) | R::Repeat(o, _) | R::Cast(_, o, _) | R::UnaryOp(_, o) => op_local(o, lid),
+        R::BinaryOp(_, ops) => op_local(&ops.0, lid) || op_local(&ops.1, lid),
+        R::Aggregate(_, ops) => ops.iter().any(|o| op_local(o, lid)),
+        R::Ref(_, _, p) | R::RawPtr(_, p) | R::Discriminant(p) | R::CopyForDeref(p) => {
+            p.local == lid
+        }
+        _ => true,
+    }
+}
+
+fn terminator_mentions_local(kind: &mir::TerminatorKind<'_>, lid: mir::Local) -> bool {
+    use mir::TerminatorKind as T;
+    match kind {
+        T::Goto { .. }
+        | T::Return
+        | T::Unreachable
+        | T::UnwindResume
+        | T::UnwindTerminate(_)
+        | T::CoroutineDrop => false,
+        T::SwitchInt { discr, .. } => op_local(discr, lid),
+        T::Assert { cond, .. } => op_local(cond, lid),
+        T::Call { func, args, destination, .. } => {
+            destination.local == lid
+                || op_local(func, lid)
+                || args.iter().any(|a| op_local(&a.node, lid))
+        }
+        T::Drop { place, .. } => place.local == lid,
+        _ => true,
+    }
+}
+
+fn rvalue_ok_for_promoted_box(rv: &mir::Rvalue<'_>, lid: mir::Local) -> bool {
+    use mir::Rvalue as R;
+    match rv {
+        R::UnaryOp(mir::UnOp::PtrMetadata, op) => {
+            op.place().is_some_and(|p| p.local == lid && p.projection.is_empty())
+                || op_only_shared_deref_reads(op, lid)
+        }
+        R::Ref(_, bk, p) => {
+            p.local != lid
+                || (matches!(bk, mir::BorrowKind::Shared)
+                    && matches!(p.projection.as_slice(), [mir::ProjectionElem::Deref]))
+        }
+        R::RawPtr(_, p) | R::Discriminant(p) | R::CopyForDeref(p) => p.local != lid,
+        R::Use(o, _) | R::Repeat(o, _) | R::Cast(_, o, _) | R::UnaryOp(_, o) => {
+            op_only_shared_deref_reads(o, lid)
+        }
+        R::BinaryOp(_, ops) => {
+            op_only_shared_deref_reads(&ops.0, lid) && op_only_shared_deref_reads(&ops.1, lid)
+        }
+        R::Aggregate(_, ops) => ops.iter().all(|o| op_only_shared_deref_reads(o, lid)),
+        R::ThreadLocalRef(_) => true,
+        _ => false,
+    }
+}
+
+pub(super) fn collect_exempt_ptr_locals<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    body: &mir::Body<'tcx>,
+) -> ExemptPtrLocals {
+    let (mut promoted_box, mut fake_meta) = (BTreeSet::new(), BTreeSet::new());
+    for lid in body.local_decls.indices().skip(body.arg_count + 1) {
+        if let ty::RawPtr(pt, mir::Mutability::Not) = *body.local_decls[lid].ty.kind() {
+            if is_box_ty(tcx, pt).is_none()
+                && is_vec_ty(tcx, pt).is_none()
+                && check_single_use_raw_ptr(tcx, body, lid, pt, false)
+            {
+                promoted_box.insert(lid);
+            } else if check_single_use_raw_ptr(tcx, body, lid, pt, true) {
+                fake_meta.insert(lid);
+            }
+        }
+    }
+    ExemptPtrLocals { promoted_box, fake_meta }
+}
+
+fn enum_layout_ok<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>, variants_len: usize) -> bool {
+    let Ok(layout) = tcx.layout_of(TypingEnv::fully_monomorphized().as_query_input(t)) else {
+        return false;
+    };
+    match &layout.variants {
+        Variants::Single { index } => {
+            index.as_usize() == 0
+                && layout.size.bytes() == 0
+                && layout.align.abi.bytes() == 1
+                && variants_len == 1
+        }
+        Variants::Multiple { tag, tag_encoding: TagEncoding::Direct, tag_field, .. }
+            if tag_field.as_usize() == 0 =>
+        {
+            matches!(
+                tag.primitive(),
+                Primitive::Int(i, _)
+                    if layout.size.bytes() == i.size().bytes()
+                        && layout.align.abi.bytes() == layout.size.bytes()
+            )
+        }
+        _ => false,
+    }
+}
+
+fn is_scalar_opt_payload(t: Ty<'_>) -> bool {
+    matches!(t.kind(), ty::Bool | ty::Int(_) | ty::Uint(_))
+        || matches!(t.kind(), ty::Tuple(ts) if ts.is_empty())
+}
+
+const B_MIXED: &str = "ty_nested_refs_ptrs_mixed_body";
+const B_STRUCT: &str = "ty_struct_packed_simd_unsafecell_ref_fields_drop";
+const B_ENUM: &str = "ty_enum_with_payload_or_uninhabited_or_overaligned";
+const B_STR: &str = "ty_mut_str_bare_str_nonusize_range";
+
+/// Approximates `trusted/rustc-capture`'s type and layout admission gates
+/// (`is_supported_v2_local`, `is_owned_data`, `is_sized_no_ref`,
+/// `is_supported_v2_data`, `is_option_payload_supported_v2`,
+/// `has_ref_v2`/`has_raw_ptr_v2`, `struct_ty`, and `enum_tag_repr`), erring on
+/// the conservative side so unsupported MIR types are never miscounted as
+/// admitted.
+struct TyClassifier<'a, 'tcx> {
+    tcx: TyCtxt<'tcx>,
+    rec: &'a mut RawFunctionInput,
+    visiting: Vec<DefId>,
+    has_ref: bool,
+    has_raw_ptr: bool,
+    is_sig: bool,
+}
+
+impl<'tcx> TyClassifier<'_, 'tcx> {
+    fn check(&mut self, t: Ty<'tcx>, ctx: TyCtx, in_handle: bool, depth: u32) {
+        if depth > 256 {
+            return blk(self.rec, B_MIXED);
+        }
+        let next = depth + 1;
+        match *t.kind() {
+            ty::Bool | ty::Char | ty::Int(_) | ty::Uint(_) | ty::Never => {}
+            ty::Float(_) => blk(self.rec, "ty_floats"),
+            ty::Str => {
+                if ctx != (TyCtx::Ref { shared: true }) {
+                    blk(self.rec, B_STR);
+                }
+            }
+            ty::Slice(e) => match ctx {
+                TyCtx::Ref { .. } => self.check(e, TyCtx::SliceElem { raw: false }, false, next),
+                TyCtx::RawPtr => self.check(e, TyCtx::SliceElem { raw: true }, false, next),
+                _ => blk(self.rec, B_STR),
+            },
+            ty::Array(e, len) => {
+                if len.has_param() || len.has_aliases() {
+                    blk(self.rec, "ty_param_const_generic");
+                }
+                if ctx == (TyCtx::SliceElem { raw: true }) {
+                    blk(self.rec, B_MIXED);
+                }
+                self.check(e, TyCtx::Data, false, next);
+            }
+            ty::Tuple(ts) if ts.is_empty() => {}
+            ty::Tuple(ts) => {
+                if ctx != TyCtx::Local {
+                    let o = matches!(ctx, TyCtx::Owned | TyCtx::Data);
+                    blk(self.rec, if o { B_STRUCT } else { B_MIXED });
+                }
+                for e in ts.iter() {
+                    self.check(e, ctx, false, next);
+                }
+            }
+            ty::Ref(_, pt, m) => {
+                self.has_ref = true;
+                if ctx != TyCtx::Local {
+                    blk(self.rec, B_MIXED);
+                    self.check(pt, TyCtx::Ref { shared: m.is_not() }, false, next);
+                    return;
+                }
+                match *pt.kind() {
+                    ty::Str if m.is_mut() => blk(self.rec, B_STR),
+                    ty::Str => {}
+                    ty::Slice(e) => self.check(e, TyCtx::SliceElem { raw: false }, false, next),
+                    ty::Ref(_, ipt, im) => {
+                        let ok = !self.is_sig
+                            && m.is_not()
+                            && im.is_not()
+                            && matches!(*ipt.kind(), ty::Int(_) | ty::Uint(_));
+                        if !ok {
+                            blk(self.rec, B_MIXED);
+                        }
+                        self.check(ipt, TyCtx::Ref { shared: im.is_not() }, false, next);
+                    }
+                    _ => self.check(pt, TyCtx::Ref { shared: m.is_not() }, false, next),
+                }
+            }
+            ty::RawPtr(pt, _) => {
+                self.has_raw_ptr = true;
+                if ctx != TyCtx::Local {
+                    blk(self.rec, B_MIXED);
+                }
+                match *pt.kind() {
+                    ty::Str => blk(self.rec, B_STR),
+                    ty::Slice(e) => self.check(e, TyCtx::SliceElem { raw: true }, false, next),
+                    ty::Ref(..) | ty::RawPtr(..) => {
+                        blk(self.rec, B_MIXED);
+                        self.check(pt, TyCtx::RawPtr, false, next);
+                    }
+                    _ => self.check(pt, TyCtx::RawPtr, false, next),
+                }
+            }
+            ty::Adt(adt, args) => self.check_adt(t, adt, args, ctx, in_handle, next),
+            ty::FnDef(..) | ty::FnPtr(..) | ty::Closure(..) | ty::CoroutineClosure(..) => {
+                blk(self.rec, "ty_closure_or_fnptr");
+            }
+            ty::Coroutine(..) | ty::CoroutineWitness(..) => blk(self.rec, "ty_coroutine_witness"),
+            ty::Foreign(_) => blk(self.rec, "ty_foreign_extern_type"),
+            ty::Dynamic(..) => {
+                blk(self.rec, "ty_dyn_trait_object");
+                blk(self.rec, "trait_objects_and_vtables");
+            }
+            _ => blk(self.rec, "ty_param_const_generic"),
+        }
+    }
+
+    fn check_adt(
+        &mut self,
+        t: Ty<'tcx>,
+        adt: ty::AdtDef<'tcx>,
+        args: ty::GenericArgsRef<'tcx>,
+        ctx: TyCtx,
+        in_handle: bool,
+        next: u32,
+    ) {
+        if args.iter().any(|a| a.as_region().is_none() && (a.has_param() || a.has_aliases())) {
+            blk(self.rec, "ty_param_const_generic");
+        }
+        if adt.is_union() {
+            blk(self.rec, "ty_union");
+            return;
+        }
+        let handle_ctx = matches!(
+            ctx,
+            TyCtx::Local | TyCtx::Owned | TyCtx::Ref { .. } | TyCtx::SliceElem { raw: false }
+        );
+        if let Some(inner) = is_box_ty(self.tcx, t) {
+            self.has_ref = true;
+            if !handle_ctx {
+                blk(self.rec, B_MIXED);
+            }
+            match *inner.kind() {
+                ty::Slice(e) => self.check(e, TyCtx::Owned, false, next),
+                ty::Str => blk(self.rec, B_STR),
+                _ => self.check(inner, TyCtx::Owned, true, next),
+            }
+            return;
+        }
+        if let Some(inner) = is_vec_ty(self.tcx, t) {
+            self.has_ref = true;
+            if !handle_ctx {
+                blk(self.rec, B_MIXED);
+            }
+            self.check(inner, TyCtx::Owned, true, next);
+            return;
+        }
+        if args.len() == 1 && adt.is_enum() && is_core_opt(self.tcx, adt.did()) {
+            if let Some(inner) = args[0].as_type() {
+                let is_h =
+                    is_box_ty(self.tcx, inner).is_some() || is_vec_ty(self.tcx, inner).is_some();
+                if !is_h {
+                    let ok = match ctx {
+                        TyCtx::Local => match *inner.kind() {
+                            ty::Ref(_, ipt, _) => !matches!(ipt.kind(), ty::Ref(..)),
+                            ty::RawPtr(..) => true,
+                            _ => is_scalar_opt_payload(inner),
+                        },
+                        TyCtx::Ref { .. } | TyCtx::RawPtr | TyCtx::SliceElem { .. } => {
+                            is_scalar_opt_payload(inner)
+                        }
+                        TyCtx::Owned | TyCtx::Data => false,
+                    };
+                    if !ok {
+                        let ref_in = matches!(inner.kind(), ty::Ref(..)) && ctx == TyCtx::Local;
+                        blk(self.rec, if ref_in { B_MIXED } else { B_ENUM });
+                    }
+                }
+                self.check(inner, ctx, false, next);
+            }
+            return;
+        }
+        if args.len() == 1 && adt.is_struct() && is_core_range(self.tcx, adt.did()) {
+            if ctx != TyCtx::Local {
+                let o = matches!(ctx, TyCtx::Owned | TyCtx::Data);
+                blk(self.rec, if o { B_STRUCT } else { B_MIXED });
+            }
+            if !args[0].as_type().is_some_and(|x| matches!(x.kind(), ty::Uint(ty::UintTy::Usize))) {
+                blk(self.rec, B_STR);
+            }
+            return;
+        }
+        if matches!(
+            ctfe::core_or_alloc_def_path(self.tcx, adt.did()).as_deref(),
+            Some(
+                "core::ops::range::RangeFull"
+                    | "core::ops::range::RangeInclusive"
+                    | "core::ops::range::RangeToInclusive"
+            )
+        ) {
+            blk(self.rec, B_STR);
+            return;
+        }
+        if !adt.did().is_local()
+            && Some(adt.did().krate) == ctfe::sysroot_core_crate(self.tcx)
+            && args.is_empty()
+            && self.tcx.is_lang_item(adt.did(), LangItem::OrderingEnum)
+        {
+            return;
+        }
+        if !adt.did().is_local() {
+            blk(self.rec, if adt.is_enum() { B_ENUM } else { B_STRUCT });
+            return;
+        }
+        if adt.is_enum() {
+            if !args.is_empty()
+                || adt.variants().is_empty()
+                || adt.variants().iter().any(|v| !v.fields.is_empty())
+                || adt.has_dtor(self.tcx)
+                || !enum_layout_ok(self.tcx, t, adt.variants().len())
+            {
+                blk(self.rec, B_ENUM);
+            }
+            return;
+        }
+        if ctx == (TyCtx::SliceElem { raw: true }) || !args.is_empty() {
+            blk(self.rec, B_STRUCT);
+            return;
+        }
+        if in_handle && self.visiting.last() == Some(&adt.did()) {
+            return;
+        }
+        if self.visiting.contains(&adt.did()) {
+            blk(self.rec, B_STRUCT);
+            return;
+        }
+        let mono = TypingEnv::fully_monomorphized();
+        let r = adt.repr();
+        if r.packed()
+            || r.simd()
+            || r.scalable()
+            || adt.has_dtor(self.tcx)
+            || t.has_unsafe_fields()
+            || !t.is_freeze(self.tcx, mono)
+            || !self.tcx.layout_of(mono.as_query_input(t)).is_ok_and(|l| !l.is_uninhabited())
+        {
+            blk(self.rec, B_STRUCT);
+        }
+        let fctx =
+            if matches!(ctx, TyCtx::Data | TyCtx::RawPtr) { TyCtx::Data } else { TyCtx::Owned };
+        self.visiting.push(adt.did());
+        for f in adt.all_fields() {
+            let raw = f.ty(self.tcx, args);
+            let fty = self
+                .tcx
+                .try_normalize_erasing_regions(mono, raw)
+                .unwrap_or_else(|_| raw.skip_norm_wip());
+            if fty.walk().any(|a| {
+                a.as_type().is_some_and(|i| matches!(i.kind(), ty::Ref(..) | ty::RawPtr(..)))
+            }) {
+                blk(self.rec, B_STRUCT);
+            }
+            self.check(fty, fctx, false, next);
+        }
+        self.visiting.pop();
+    }
+}
+
+pub(super) fn classify_body<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    body: &mir::Body<'tcx>,
+    rec: &mut RawFunctionInput,
+) -> ExemptPtrLocals {
+    let exempt = collect_exempt_ptr_locals(tcx, body);
+    let mut cls = TyClassifier {
+        tcx,
+        rec,
+        visiting: Vec::new(),
+        has_ref: false,
+        has_raw_ptr: false,
+        is_sig: false,
+    };
+    for (lid, decl) in body.local_decls.iter_enumerated() {
+        cls.visiting.clear();
+        cls.is_sig = lid.as_usize() <= body.arg_count;
+        if exempt.promoted_box.contains(&lid) {
+            cls.has_ref = true;
+            if let ty::RawPtr(pt, _) = *decl.ty.kind() {
+                cls.check(pt, TyCtx::Ref { shared: true }, false, 1);
+            }
+        } else {
+            let prev_raw = cls.has_raw_ptr;
+            cls.check(decl.ty, TyCtx::Local, false, 0);
+            if exempt.fake_meta.contains(&lid) {
+                cls.has_raw_ptr = prev_raw;
+            }
+        }
+    }
+    if cls.has_ref && cls.has_raw_ptr {
+        blk(cls.rec, B_MIXED);
+    }
+    if body.coroutine.is_some() {
+        blk(cls.rec, "std_async_futures_pin_waker");
+    }
+    exempt
+}

@@ -20,6 +20,7 @@ extern crate rustc_middle;
 extern crate rustc_session;
 extern crate rustc_span;
 
+mod classify;
 mod ctfe;
 
 use std::{
@@ -47,7 +48,7 @@ use rustc_interface::interface;
 use rustc_middle::{
     middle::codegen_fn_attrs::{CodegenFnAttrFlags as CF, SanitizerFnAttrs},
     mir::{self, MirPhase, RuntimePhase},
-    ty::{FnSig, TyCtxt},
+    ty::{self, FnSig, TyCtxt},
 };
 use rustc_session::config::{CrateType, ExternEntry, ExternLocation};
 use rustc_span::{DUMMY_SP, FileName, Span, def_id::LOCAL_CRATE, hygiene::*, sym};
@@ -149,7 +150,7 @@ impl SpanCtx {
     }
 }
 
-fn blk(rec: &mut RawFunctionInput, id: &str) {
+pub(crate) fn blk(rec: &mut RawFunctionInput, id: &str) {
     debug_assert!(!COMPOSITE_PARENTS.contains(&id));
     rec.direct_blockers.insert(id.into());
 }
@@ -432,6 +433,7 @@ impl rustc_driver::Callbacks for DriverCallbacks {
                     {
                         blk(r, TAINT_BLK);
                     }
+                    let _ = classify::classify_body(tcx, b, r);
                     b.basic_blocks.iter().for_each(|bb| {
                         bb.statements.iter().for_each(|s| ctx.add(tcx, r, s.source_info.span));
                         bb.terminator.iter().for_each(|t| ctx.add(tcx, r, t.source_info.span));
@@ -456,6 +458,19 @@ impl rustc_driver::Callbacks for DriverCallbacks {
             }
             let gr = if fn_like { did } else { tcx.typeck_root_def_id(did) };
             rec.is_generic = tcx.generics_of(gr).requires_monomorphization(tcx);
+            let mut cur = Some(gr);
+            while let Some(gd) = cur {
+                let g = tcx.generics_of(gd);
+                if g.own_params.iter().any(|p| !matches!(p.kind, ty::GenericParamDefKind::Lifetime))
+                    || !tcx.predicates_of(gd).predicates.is_empty()
+                {
+                    blk(&mut rec, "ty_param_const_generic");
+                }
+                cur = g.parent;
+            }
+            if matches!(k, DefKind::Closure) && !tcx.is_coroutine(did) {
+                blk(&mut rec, "ty_closure_or_fnptr");
+            }
             self.raw_fns.push(rec);
         }
         if tcx.sess.opts.incremental.is_some()

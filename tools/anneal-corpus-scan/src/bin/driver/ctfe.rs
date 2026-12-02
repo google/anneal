@@ -114,7 +114,7 @@ fn with_state<R>(f: impl FnOnce(&mut CtfeState) -> R) -> R {
     f(STATE.lock().expect("CTFE mutex poisoned").get_or_insert_with(CtfeState::default))
 }
 
-fn sysroot_core_crate(tcx: TyCtxt<'_>) -> Option<CrateNum> {
+pub(super) fn sysroot_core_crate(tcx: TyCtxt<'_>) -> Option<CrateNum> {
     let sized = tcx.lang_items().get(rustc_hir::LangItem::Sized)?;
     (!sized.is_local() && tcx.crate_name(sized.krate) == sym::core).then_some(sized.krate)
 }
@@ -122,6 +122,18 @@ fn sysroot_core_crate(tcx: TyCtxt<'_>) -> Option<CrateNum> {
 fn core_def_path(tcx: TyCtxt<'_>, def: DefId) -> Option<String> {
     if def.is_local() || Some(def.krate) != sysroot_core_crate(tcx) {
         return None;
+    }
+    Some(rustc_middle::ty::print::with_no_trimmed_paths!(
+        rustc_middle::ty::print::with_no_visible_paths!(tcx.def_path_str(def))
+    ))
+}
+
+pub(super) fn core_or_alloc_def_path(tcx: TyCtxt<'_>, def: DefId) -> Option<String> {
+    if def.is_local() {
+        return None;
+    }
+    if tcx.crate_name(def.krate).as_str() != "alloc" {
+        return core_def_path(tcx, def);
     }
     Some(rustc_middle::ty::print::with_no_trimmed_paths!(
         rustc_middle::ty::print::with_no_visible_paths!(tcx.def_path_str(def))
