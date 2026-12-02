@@ -374,7 +374,7 @@ theorem positive_enum_v2_owned_data_admitted :
     isSupportedV2LocalTy (.option (.box .bool)) = true :=
   ⟨rfl, rfl, rfl, rfl, rfl⟩
 
-/-! ### Self-recursive structs (`recTyWfV2`, `recTysCoherentV2`) -/
+/-! ### Self-recursive structs (`recTyWfV2`, `recTysAdmittedV2`) -/
 
 /-- Layout of `struct Tree { v: u64, kids: Vec<Tree> }` (layout id `7`). -/
 noncomputable def recTreeLayout : StructLayout :=
@@ -427,7 +427,7 @@ theorem refute_enum_v2_rec_adt_head :
 /-- Guard `enum_v2_rec_coherent_defs`: two binders with the same id must have
 the same definition. -/
 theorem refute_enum_v2_rec_coherent_defs :
-    recTysCoherentV2
+    recTysAdmittedV2
         [.recAdt 7 recTreeDefn,
           .ref .shared (.recAdt 7 (.struct_ recTreeLayout
             [.int .i32 false, .vec (.recSelf 7)]))] = false :=
@@ -436,10 +436,147 @@ theorem refute_enum_v2_rec_coherent_defs :
 /-- Guard `enum_v2_rec_coherent_struct_id`: no plain struct may reuse a
 binder's layout id. -/
 theorem refute_enum_v2_rec_coherent_struct_id :
-    recTysCoherentV2
+    recTysAdmittedV2
         [.recAdt 7 recTreeDefn,
           .struct_ recTreeLayout [.int .i64 false, .int .i64 false]] = false :=
   rfl
+
+/-- Guard `enum_v2_rec_coherent_binder_plain`: a plain struct seen before a
+binder with its layout id also makes the binders incoherent. -/
+theorem refute_enum_v2_rec_coherent_binder_plain :
+    recTysAdmittedV2
+        [.struct_ recTreeLayout [.int .i64 false, .int .i64 false],
+          .recAdt 7 recTreeDefn] = false :=
+  rfl
+
+/-- Guard `enum_nat_trie_find_odd`: odd and even binder ids are looked up in
+different subtries, so two different definitions of the odd id `7`, and of
+the even id `8`, are found to conflict, while the distinct ids `7` and `8`
+do not. -/
+theorem refute_enum_nat_trie_find_odd :
+    recTysAdmittedV2
+        [.recAdt 7 recTreeDefn,
+          .recAdt 7 (.struct_ recTreeLayout
+            [.int .i32 false, .vec (.recSelf 7)])] = false ∧
+    recTysAdmittedV2
+        [.recAdt 8 (.struct_ recOtherLayout [.box (.recSelf 8)]),
+          .recAdt 8 (.struct_ recOtherLayout [.vec (.recSelf 8)])] = false ∧
+    recTysAdmittedV2
+        [.recAdt 7 recTreeDefn,
+          .recAdt 8 (.struct_ recOtherLayout [.box (.recSelf 8)])] = true :=
+  ⟨rfl, rfl, rfl⟩
+
+/-- Guard `enum_nat_trie_fuel_fail_closed`: a binder id of more than 64 bits
+fails closed, so binders with such an id are never accepted, even well-formed
+coherent ones. -/
+theorem refute_enum_nat_trie_fuel_fail_closed :
+    recTysAdmittedV2
+        [.recAdt 18446744073709551623
+          (.struct_ { recTreeLayout with id := 18446744073709551623 }
+            [.int .i64 false, .vec (.recSelf 18446744073709551623)])] =
+      false :=
+  rfl
+
+/-- Guard `enum_v2_rec_admit_self_inline`: program admission rejects a
+`.recSelf` outside a `Box`/`Vec` pointee, inside a binder or at top level
+outside any binder. -/
+theorem refute_enum_v2_rec_admit_self_inline :
+    recTysAdmittedV2
+        [.recAdt 7 (.struct_ recTreeLayout
+          [.int .i64 false, .option (.recSelf 7)])] = false ∧
+    recTysAdmittedV2 [.recSelf 7] = false :=
+  ⟨rfl, rfl⟩
+
+/-- Guard `enum_v2_rec_admit_self_scope`: program admission requires a back
+edge to name the innermost binder, so a mutually recursive pair and a
+back edge outside any binder are refused. -/
+theorem refute_enum_v2_rec_admit_self_scope :
+    recTysAdmittedV2
+        [.recAdt 7 (.struct_ recTreeLayout
+          [.int .i64 false,
+            .box (.recAdt 8 (.struct_ recOtherLayout
+              [.box (.recSelf 7)]))])] = false ∧
+    recTysAdmittedV2 [.box (.recSelf 7)] = false :=
+  ⟨rfl, rfl⟩
+
+/-- Guard `enum_v2_rec_admit_head`: program admission requires a binder's
+definition to be the struct whose layout id is the binder's id. -/
+theorem refute_enum_v2_rec_admit_head :
+    recTysAdmittedV2
+        [.recAdt 7 (.struct_ recOtherLayout [.box (.recSelf 7)])] = false :=
+  rfl
+
+/-- Guard `enum_v2_rec_admit_first_walk`: the definition of a binder is
+walked when its id is first bound, so a back edge in it that names another
+binder is refused, including when the binder appears again later. -/
+theorem refute_enum_v2_rec_admit_first_walk :
+    recTysAdmittedV2
+        [.recAdt 7 (.struct_ recTreeLayout
+          [.int .i64 false, .vec (.recSelf 8)])] = false ∧
+    recTysAdmittedV2
+        [.recAdt 7 (.struct_ recTreeLayout
+          [.int .i64 false, .vec (.recSelf 8)]),
+          .recAdt 7 (.struct_ recTreeLayout
+          [.int .i64 false, .vec (.recSelf 8)])] = false :=
+  ⟨rfl, rfl⟩
+
+/-- A payload enum `enum E { A(u8), B(Box<..>) }` with layout id `5` whose
+`B` field has type `b`. -/
+noncomputable def recPlainEnum (b : MirTy) : MirTy :=
+  .adtEnum ⟨5, 16, 3, .isize, true, [0, 1], 0, .i8, false, 0, 1, .direct⟩
+    [.struct_ ⟨51, 16, 3, [1]⟩ [.int .i8 false],
+     .struct_ ⟨52, 16, 3, [8]⟩ [.box b]]
+
+/-- Guard `enum_v2_rec_admit_plain_repeat_struct`: a plain struct whose
+layout id was already seen is still walked, so an unbound back edge in its
+fields is refused. -/
+theorem refute_enum_v2_rec_admit_plain_repeat_struct :
+    recTysAdmittedV2
+        [.struct_ recOtherLayout [.int .i64 false],
+          .struct_ recOtherLayout [.box (.recSelf 7)]] = false :=
+  rfl
+
+/-- Guard `enum_v2_rec_admit_plain_repeat_enum`: likewise for a plain
+payload enum whose layout id was already seen. -/
+theorem refute_enum_v2_rec_admit_plain_repeat_enum :
+    recTysAdmittedV2
+        [recPlainEnum (.int .i8 false), recPlainEnum (.recSelf 7)] = false :=
+  rfl
+
+/-- A binder that rebinds the id of an enclosing binder, which `recTyWfV2`
+rejects, is also refused by program admission: its definition is a proper
+part of the enclosing binder's, so the two binders are incoherent. -/
+theorem refute_enum_v2_rec_admit_rebind :
+    recTysAdmittedV2
+        [.recAdt 7 (.struct_ recTreeLayout
+          [.int .i64 false,
+            .vec (.recAdt 7 (.struct_ recTreeLayout
+              [.int .i64 false, .vec (.recSelf 7)]))])] = false :=
+  rfl
+
+/-- Anti-overreach canary for program admission: a recursive struct, its use
+behind a reference and a `Box`, a closed recursive struct nested in another
+one and then used on its own, and an `Option<Box<Self>>` back edge are all
+admitted, as are repeated plain structs and payload enums. -/
+theorem positive_enum_v2_rec_admitted :
+    recTysAdmittedV2
+        [.recAdt 7 recTreeDefn,
+          .ref .shared (.box (.recAdt 7 recTreeDefn))] = true ∧
+    recTysAdmittedV2
+        [.recAdt 8 (.struct_ { recOtherLayout with size := 40 }
+          [.recAdt 7 recTreeDefn, .box (.recSelf 8)]),
+          .recAdt 7 recTreeDefn,
+          .vec (.recAdt 8 (.struct_ { recOtherLayout with size := 40 }
+          [.recAdt 7 recTreeDefn, .box (.recSelf 8)]))] = true ∧
+    recTysAdmittedV2
+        [.recAdt 8 (.struct_ recOtherLayout
+          [.option (.box (.recSelf 8))])] = true ∧
+    recTysAdmittedV2
+        [.struct_ recOtherLayout [.int .i64 false],
+          .struct_ recOtherLayout [.int .i64 false],
+          recPlainEnum (.int .i8 false),
+          recPlainEnum (.int .i8 false)] = true :=
+  ⟨rfl, rfl, rfl, rfl⟩
 
 /-- Anti-overreach canary: a well-formed recursive struct, its use behind a
 reference and a `Box`, a closed recursive struct nested in another one, and
@@ -453,7 +590,7 @@ theorem positive_enum_v2_rec_wf :
     recTyWfV2 none
         (.recAdt 8 (.struct_ { recOtherLayout with size := 40 }
           [.recAdt 7 recTreeDefn, .box (.recSelf 8)])) = true ∧
-    recTysCoherentV2
+    recTysAdmittedV2
         [.recAdt 7 recTreeDefn, .ref .shared (.recAdt 7 recTreeDefn)] = true :=
   ⟨rfl, rfl, rfl, rfl, rfl⟩
 
@@ -494,5 +631,14 @@ theorem refute_enum_ref_nested_heap_handle :
     tyHasNestedHeapHandleV2 (.ref .mut (.int .i8 false)) = false ∧
     tyHasNestedHeapHandleV2 (.ref .shared (.slice (.int .i8 false))) = false :=
   ⟨rfl, rfl, rfl, rfl, rfl⟩
+
+/-- Guard `enum_v2_vec_cap_valid`: a `Vec` whose capacity is above
+`isize::MAX` is not a valid value. -/
+theorem refute_enum_v2_vec_cap_valid :
+    checkValV2 (.vec ⟨some 1, 0, .isize⟩ (UInt64.ofNat 9223372036854775808) 0)
+        (.vec (.int .i8 false)) = false ∧
+    checkValV2 (.vec ⟨some 1, 0, .isize⟩ (UInt64.ofNat 9223372036854775807) 0)
+        (.vec (.int .i8 false)) = true :=
+  ⟨rfl, rfl⟩
 
 end GuardMutation

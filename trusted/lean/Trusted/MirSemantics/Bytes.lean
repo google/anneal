@@ -742,13 +742,11 @@ mutual
       -- A `Vec` handle has `rustc`'s word order (`encodeVecHandleV2`).
       -- Profile v2 admits no raw pointer to a `Vec` or `Box`
       -- (`isSupportedV2LocalTy`), so no program reads these bytes at
-      -- another type. Refuse capacities `>= 2^63`, matching
-      -- `RawVecInner.cap : UsizeNoHighBit` and `decodeVecHandleV2`.
+      -- another type. Capacities `>= 2^63` are already refused above by
+      -- `checkValV2`, matching `RawVecInner.cap : UsizeNoHighBit` and
+      -- `decodeVecHandleV2`.
       | .vec _, .vec p cap len =>
-        if !Nat.blt cap.toNat isizeMaxBytes then
-          .error .unsupported
-        else
-          .ok (encodeVecHandleV2 endian p cap len)
+        .ok (encodeVecHandleV2 endian p cap len)
       | .box pt, .boxPtr p none =>
         if isUnsizedTy pt then
           .error .unsupported

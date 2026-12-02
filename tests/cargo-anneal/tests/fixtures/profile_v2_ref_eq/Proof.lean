@@ -1678,7 +1678,7 @@ private theorem digest_eq_correct (q : Query) (hValid : ValidEntryArgsV2 Capture
         List.append, Trusted.MirSemantics.getElem?]
       rw [ite_bool_true]; rotate_left; decide
       dsimp only [evalTerminatorV2, Trusted.MirSemantics.getElem?]
-      rw [ite_bool_false]; rotate_left; decide
+      rw [ite_bool_false]; rotate_left; rfl
       dsimp only [evalArgOperandsV2, evalOperandToSlotV2]
       rw [readPlaceV2_move_local (by rfl) (by rfl) (by decide) (by rfl)]
       dsimp only [evalArgOperandsV2, evalOperandToSlotV2]
@@ -2345,7 +2345,7 @@ private theorem digests_same_correct (q : Query)
         List.append, Trusted.MirSemantics.getElem?]
       rw [ite_bool_true]; rotate_left; decide
       dsimp only [evalTerminatorV2, Trusted.MirSemantics.getElem?]
-      rw [ite_bool_false]; rotate_left; decide
+      rw [ite_bool_false]; rotate_left; rfl
       dsimp only [evalArgOperandsV2, evalOperandToSlotV2]
       rw [readPlaceV2_move_local (by rfl) (by rfl) (by decide) (by rfl)]
       dsimp only [evalArgOperandsV2, evalOperandToSlotV2]

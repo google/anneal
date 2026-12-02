@@ -1794,6 +1794,9 @@ theorem termE {tg : LocalId → TagV2} {W : PtrVal → Prop}
                 | some t =>
                   intro hOk
                   exact vecPush_core hE hL hM hOk
+    | memReplace _ | optionTake _ =>
+      cases dst with
+      | mk k projs => cases projs <;> cases tgt <;> (intro hOk; cases hOk)
     | _ =>
       cases dst with
       | mk k projs =>

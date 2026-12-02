@@ -563,11 +563,11 @@ private theorem encodeValV2_vec_u8 (aid : AllocId) (cap len : UInt64)
   have hZ : encodeUInt profileV2TargetEndian 8 (UInt64.toNat 0) =
       [0, 0, 0, 0, 0, 0, 0, 0] := rfl
   have hChk : checkValV2 (.vec ⟨some aid, 0, .isize⟩ cap len)
-      (.vec (.int .i8 false)) = true := rfl
+      (.vec (.int .i8 false)) = true := by
+    show (IntWidth.beq .isize .isize && Nat.blt cap.toNat (Nat.pow 2 63)) = true
+    exact hCapLt
   delta encodeValV2; dsimp only; delta encodeValV2._f; dsimp only
   rw [hChk]; try dsimp only
-  rw [ite_bool_false (!Nat.blt cap.toNat isizeMaxBytes)
-    (by rw [hCapLt]; rfl)]
   dsimp only [encodeVecHandleV2]
   rw [hZ]; rfl
 
@@ -1052,7 +1052,9 @@ private theorem evalStepV2_coreCall {p : Program} {frame : FrameState}
     (hCall :
       execCoreCallOpWithMem mem op typedArgs dstTy = .ok (resVal, mem2))
     (hWp : writePlaceV2 body.locals locals1 mem2 dst dstTy resVal =
-      .ok (locals2, mem3)) :
+      .ok (locals2, mem3))
+    (hAdm : coreCallOperandsAdmittedV2 frame.locals op args dst = true :=
+      by rfl) :
     evalStepV2 p ⟨[frame], cm, mem⟩ =
       .step ⟨[
         { frame with
@@ -1060,7 +1062,10 @@ private theorem evalStepV2_coreCall {p : Program} {frame : FrameState}
       := by
   rw [evalStepV2_term rfl hB hBB hEnd (by rw [hTerm])]
   unfold evalTerminatorV2; rw [hTerm]; dsimp only
-  rw [ite_bool_false (!dst.projection.isEmpty) (by rw [hNoProj]; rfl)]
+  rw [ite_bool_false
+    (!dst.projection.isEmpty ||
+      !coreCallOperandsAdmittedV2 frame.locals op args dst)
+    (by rw [hNoProj, hAdm]; rfl)]
   have hCall' : execCoreCallOpWithMemOutcome mem op typedArgs dstTy =
       .ok resVal mem2 := coreOutcome_eq_ok hCall
   rw [hTy]; dsimp only; rw [hArgs]; dsimp only

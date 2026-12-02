@@ -344,7 +344,8 @@ theorem execMemReplace_preserves_other_allocs {m m' : MemoryState}
       findAllocation otherId m.allocations ∧
     m'.nextAllocId = m.nextAllocId := by
   unfold execMemReplace at hOk
-  cases hGuard : (!isSizedNoRefV2Ty ty || !checkValV2 srcVal ty) with
+  cases hGuard : (!(isSizedNoRefV2Ty ty || isOwnedDataTyV2 ty) ||
+      !checkValV2 srcVal ty) with
   | true => rw [hGuard] at hOk; cases hOk
   | false =>
     rw [hGuard] at hOk
@@ -352,44 +353,57 @@ theorem execMemReplace_preserves_other_allocs {m m' : MemoryState}
     | false => rw [hRefs] at hOk; cases hOk
     | true =>
       rw [hRefs] at hOk
-      cases hLay : layoutOfTyV2 ty with
-      | none => rw [hLay] at hOk; cases hOk
-      | some lay =>
-        rw [hLay, hAlloc] at hOk
+      cases hOld : refValidInMem m .mut ty (.ptr p) with
+      | error k => rw [hOld] at hOk; cases hOk
+      | ok u =>
+        cases u
+        rw [hOld] at hOk
         dsimp only at hOk
-        cases hFind : findAllocation aid m.allocations with
-        | none => rw [hFind] at hOk; cases hOk
-        | some a =>
-          rw [hFind] at hOk
+        cases hLay : layoutOfTyV2 ty with
+        | none => rw [hLay] at hOk; cases hOk
+        | some lay =>
+          rw [hLay, hAlloc] at hOk
           dsimp only at hOk
-          cases hMut : (!a.live || (Nat.blt 0 lay.size &&
-              !Mutability.beq a.mutability .mut)) with
-          | true => rw [hMut] at hOk; cases hOk
-          | false =>
-            rw [hMut] at hOk
-            cases hLoad : loadIndirectV2 m ty ⟨aid, p.offsetBytes.toNat⟩ with
-            | error k => rw [hLoad] at hOk; cases hOk
-            | ok optOld =>
-              rw [hLoad] at hOk
-              cases optOld with
-              | none => cases hOk
-              | some loaded =>
-                let place := MemPlace.mk aid p.offsetBytes.toNat
-                cases hStore : storeIndirectV2 m ty place srcVal with
-                | error k => rw [hStore] at hOk; cases hOk
-                | ok m1 =>
-                  rw [hStore] at hOk
-                  injection hOk with hPair
-                  have hMemEq : m1 = m' := congrArg Prod.snd hPair
-                  rw [← hMemEq]
-                  unfold storeIndirectV2 at hStore
-                  rw [hLay] at hStore
-                  dsimp only at hStore
-                  cases hEnc : encodeValV2 profileV2TargetEndian ty srcVal with
-                  | error k => rw [hEnc] at hStore; cases hStore
-                  | ok encBytes =>
-                    rw [hEnc] at hStore
-                    exact writeBytes_preserves_other_allocations hNe hStore
+          cases hFind : findAllocation aid m.allocations with
+          | none => rw [hFind] at hOk; cases hOk
+          | some a =>
+            rw [hFind] at hOk
+            dsimp only at hOk
+            cases hMut : (!a.live || (Nat.blt 0 lay.size &&
+                !Mutability.beq a.mutability .mut)) with
+            | true => rw [hMut] at hOk; cases hOk
+            | false =>
+              rw [hMut] at hOk
+              cases hLoad : loadIndirectV2 m ty ⟨aid, p.offsetBytes.toNat⟩ with
+              | error k => rw [hLoad] at hOk; cases hOk
+              | ok optOld =>
+                rw [hLoad] at hOk
+                cases optOld with
+                | none => cases hOk
+                | some loaded =>
+                  dsimp only at hOk
+                  cases hDisj : !spansPairwiseDisjoint
+                      (valueAccessSpansList m [.ref .mut ty, ty]
+                        [.ptr p, srcVal]) with
+                  | true => rw [hDisj] at hOk; cases hOk
+                  | false =>
+                    rw [hDisj] at hOk
+                    let place := MemPlace.mk aid p.offsetBytes.toNat
+                    cases hStore : storeIndirectV2 m ty place srcVal with
+                    | error k => rw [hStore] at hOk; cases hOk
+                    | ok m1 =>
+                      rw [hStore] at hOk
+                      injection hOk with hPair
+                      have hMemEq : m1 = m' := congrArg Prod.snd hPair
+                      rw [← hMemEq]
+                      unfold storeIndirectV2 at hStore
+                      rw [hLay] at hStore
+                      dsimp only at hStore
+                      cases hEnc : encodeValV2 profileV2TargetEndian ty srcVal with
+                      | error k => rw [hEnc] at hStore; cases hStore
+                      | ok encBytes =>
+                        rw [hEnc] at hStore
+                        exact writeBytes_preserves_other_allocations hNe hStore
 
 /-- `checked_add` agrees with `truncateScalarWithHostOverflow` overflow
 detection. -/
@@ -615,7 +629,9 @@ theorem canary_memReplace_roundtrip :
     intLayout findAllocation
     loadIndirectV2 storeIndirectV2 readBytes writeBytes encodeValV2
     decodeValV2 encodeVal decodeVal replaceAllocation isInBounds isAligned
-    canaryU8Val
+    spansPairwiseDisjoint spanDisjointWith spanDisjoint valueAccessSpansList
+    tyListHasNestedHeapHandleV2 tyHasNestedHeapHandleV2 refAccessSpansList
+    refAccessSpans ownedHandleAccessSpans canaryU8Val
   exact ⟨rfl, rfl⟩
 
 /-- Canary 8: `core::cmp::min` tie returns `self` (`lSv`) and `core::cmp::max`

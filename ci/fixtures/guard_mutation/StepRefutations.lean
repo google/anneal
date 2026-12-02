@@ -6306,8 +6306,8 @@ theorem refute_step_v2_adt_enum_consts :
 /-- Guard `enum_rec_keys_plain_adt_enum`: a plain payload enum reusing the
 layout id of a recursive binder makes the binders incoherent. -/
 theorem refute_enum_rec_keys_plain_adt_enum :
-    recTysCoherentV2 [srTy] = true ∧
-    recTysCoherentV2 [srTy,
+    recTysAdmittedV2 [srTy] = true ∧
+    recTysAdmittedV2 [srTy,
       .adtEnum ⟨5, 16, 3, .isize, true, [0, 1], 0, .i8, false, 0, 1, .direct⟩
         [.struct_ ⟨51, 16, 3, [1]⟩ [.int .i8 false],
          .struct_ ⟨52, 16, 3, [8]⟩ [.box (.int .i8 false)]]] = false :=
@@ -7950,5 +7950,474 @@ theorem refute_step_v2_move_option_heap_keeps_discriminant :
        | .error k => Except.error k
      | .error k => Except.error k) = Except.error .undefined :=
   ⟨rfl, rfl⟩
+
+
+/-! ### `mem::replace` and `Option::take` of owned data -/
+
+/-- The owned `Vec<u8>` type. -/
+noncomputable def mrVecTy : MirTy := .vec u8Ty
+
+/-- Allocation 1 holds a `Box<u8>` handle whose buffer, allocation 99, does
+not exist; allocation 2 is a valid `u8` buffer. -/
+noncomputable def mrDanglingBoxMem : MemoryState := {
+  allocations := [
+    { allocId := 1, alignLog2 := 3, mutability := .mut,
+      bytes :=
+        match encodeValV2 profileV2TargetEndian (.box u8Ty)
+            (.boxPtr ⟨some 99, 0, .isize⟩ none) with
+        | .ok bs => bs
+        | .error _ => [] },
+    { allocId := 2, alignLog2 := 0, mutability := .mut,
+      bytes := [.init 7 none] }]
+  nextAllocId := 3
+}
+
+/-- Guard `core_mem_replace_old_valid`: `mem::replace` validates `*dest`
+before overwriting it, so replacing a `Box<u8>` whose buffer dangles is
+`.undefined` instead of returning the dangling handle as the old value. -/
+theorem refute_core_mem_replace_old_valid :
+    execMemReplace mrDanglingBoxMem (.box u8Ty) ⟨some 1, 0, .isize⟩
+        (.boxPtr ⟨some 2, 0, .isize⟩ none) = .error .undefined :=
+  rfl
+
+/-- Guard `core_mem_replace_ty`: `mem::replace` of a reference type is
+`.unsupported` before its source is validated, so a dangling `&u8` source
+does not turn the refusal into `.undefined`. -/
+theorem refute_core_mem_replace_ty :
+    execMemReplace MemoryState.empty (.ref .shared u8Ty) ⟨some 9, 0, .isize⟩
+        (.ptr ⟨some 9, 0, .isize⟩) = .error .unsupported :=
+  rfl
+
+/-- Owned pair `(Box<u8>, Box<u8>)` layout used by
+`refute_core_mem_replace_spans_disjoint`. -/
+noncomputable def mrPairBoxTy : MirTy :=
+  .struct_ ⟨9, 16, 3, [0, 8]⟩ [.box u8Ty, .box u8Ty]
+
+/-- Recursive node `{ tag: u64, next: Option<Box<Self>> }` (id `7`) used to
+detect `*dest` vs `src` buffer overlap in `mem::replace`. -/
+noncomputable def mrRecNodeDefn : MirTy :=
+  .struct_ ⟨7, 16, 3, [0, 8]⟩ [.int .i64 false, .option (.box (.recSelf 7))]
+
+/-- Closed recursive type of `mrRecNodeDefn`. -/
+noncomputable def mrRecNodeTy : MirTy := .recAdt 7 mrRecNodeDefn
+
+/-- Allocation 1 holds a valid `(Box<u8>, Box<u8>)` owning buffers 3 and 4;
+allocations 2, 3, and 4 are live mutable `u8` buffers. -/
+noncomputable def mrPairDisjointMem : MemoryState := {
+  allocations := [
+    { allocId := 1, alignLog2 := 3, mutability := .mut,
+      bytes :=
+        match encodeValV2 profileV2TargetEndian mrPairBoxTy
+            (.tuple [.boxPtr ⟨some 3, 0, .isize⟩ none,
+              .boxPtr ⟨some 4, 0, .isize⟩ none]) with
+        | .ok bs => bs
+        | .error _ => [] },
+    { allocId := 2, alignLog2 := 0, mutability := .mut,
+      bytes := [.init 7 none] },
+    { allocId := 3, alignLog2 := 0, mutability := .mut,
+      bytes := [.init 8 none] },
+    { allocId := 4, alignLog2 := 0, mutability := .mut,
+      bytes := [.init 9 none] }]
+  nextAllocId := 5
+}
+
+/-- Allocation 1 holds a leaf `mrRecNodeTy` (`next = None`). -/
+noncomputable def mrRecNodeLeafMem : MemoryState := {
+  allocations := [
+    { allocId := 1, alignLog2 := 3, mutability := .mut,
+      bytes :=
+        match encodeValV2 profileV2TargetEndian mrRecNodeDefn
+            (.tuple [.scalar ⟨.i64, false, 1⟩, .optionVal none]) with
+        | .ok bs => bs
+        | .error _ => [] }]
+  nextAllocId := 2
+}
+
+/-- Allocation 1 holds `Box<u8>` pointing to live buffer 2; allocation 3 is an
+independent live `u8` buffer. -/
+noncomputable def mrBoxValidMem : MemoryState := {
+  allocations := [
+    { allocId := 1, alignLog2 := 3, mutability := .mut,
+      bytes :=
+        match encodeValV2 profileV2TargetEndian (.box u8Ty)
+            (.boxPtr ⟨some 2, 0, .isize⟩ none) with
+        | .ok bs => bs
+        | .error _ => [] },
+    { allocId := 2, alignLog2 := 0, mutability := .mut,
+      bytes := [.init 7 none] },
+    { allocId := 3, alignLog2 := 0, mutability := .mut,
+      bytes := [.init 8 none] }]
+  nextAllocId := 4
+}
+
+/-- Guard `core_mem_replace_spans_disjoint`: `mem::replace` faults
+`.undefined` when (1) `src` has cross-field heap aliasing, (2) `*dest`
+overlaps a heap buffer owned by `src` (which would form a cycle), or (3) the
+old value in `*dest` shares a heap buffer with `src`; disjoint `Box<u8>`
+replacement still succeeds. -/
+theorem refute_core_mem_replace_spans_disjoint :
+    execMemReplace mrPairDisjointMem mrPairBoxTy ⟨some 1, 0, .isize⟩
+        (.tuple [.boxPtr ⟨some 2, 0, .isize⟩ none,
+          .boxPtr ⟨some 2, 0, .isize⟩ none]) = .error .undefined ∧
+    execMemReplace mrRecNodeLeafMem mrRecNodeTy ⟨some 1, 0, .isize⟩
+        (.tuple [.scalar ⟨.i64, false, 2⟩,
+          .optionVal (some (.boxPtr ⟨some 1, 0, .isize⟩ none))]) =
+      .error .undefined ∧
+    execMemReplace mrBoxValidMem (.box u8Ty) ⟨some 1, 0, .isize⟩
+        (.boxPtr ⟨some 2, 0, .isize⟩ none) = .error .undefined ∧
+    (execMemReplace mrBoxValidMem (.box u8Ty) ⟨some 1, 0, .isize⟩
+        (.boxPtr ⟨some 3, 0, .isize⟩ none)).isOk = true :=
+  ⟨rfl, rfl, rfl, rfl⟩
+
+/-- Body `_0 = mem::replace::<Vec<u8>>(move _1, src)` with `_1 : &mut Vec<u8>`
+and `_2 : Vec<u8>`. -/
+noncomputable def mrVecBody (term : TerminatorKind) : Body := {
+  argumentCount := 0
+  locals := [mrVecTy, .ref .mut mrVecTy, mrVecTy]
+  basicBlocks := [{ statements := [], terminator := term }]
+}
+
+/-- Step a `.coreCall` terminator of `mrVecBody` in a frame with `locals`. -/
+noncomputable def mrStep (term : TerminatorKind) (locals : List LocalSlot) :
+    StepResult State TerminalOut :=
+  evalTerminatorV2 (mrVecBody term) { statements := [], terminator := term }
+    { defId := 0, blockIdx := 0, stmtIdx := 0, locals := locals }
+    MemoryState.empty { allocations := [] }
+
+/-- `_0 = mem::replace::<Vec<u8>>(move _1, src) -> dst`. -/
+noncomputable def mrVecTerm (src : Operand) (dst : LocalId) : TerminatorKind :=
+  .coreCall (.memReplace mrVecTy) [.move ⟨1, []⟩, src] ⟨dst, []⟩ (some 0)
+    .unreachable
+
+/-- Three uninitialized immediate locals. -/
+noncomputable def mrUninit : List LocalSlot :=
+  [.immediate none, .immediate none, .immediate none]
+
+/-- Guards `core_mem_replace_owned_src_move` and
+`step_v2_core_call_operands_admitted`: `mem::replace` of a `Vec<u8>` with a
+copied source is `.unsupported` before any operand is read, while the same
+call with a moved source reads the uninitialized operands (`.undefined`). -/
+theorem refute_core_mem_replace_owned_src_move :
+    mrStep (mrVecTerm (.copy ⟨2, []⟩) 0) mrUninit = .fault .unsupported ∧
+    mrStep (mrVecTerm (.move ⟨2, []⟩) 0) mrUninit = .fault .undefined :=
+  ⟨rfl, rfl⟩
+
+/-- Guard `core_mem_replace_dst_disjoint`: a destination that is also a moved
+operand of `mem::replace` is `.unsupported`. -/
+theorem refute_core_mem_replace_dst_disjoint :
+    mrStep (mrVecTerm (.move ⟨2, []⟩) 2) mrUninit = .fault .unsupported :=
+  rfl
+
+/-- Guard `core_mem_replace_dst_not_indirect`: a `mem::replace` destination
+that lives in memory, where `*dest` may point, is `.unsupported`. -/
+theorem refute_core_mem_replace_dst_not_indirect :
+    mrStep (mrVecTerm (.move ⟨2, []⟩) 0)
+        [.indirect ⟨5, 0⟩, .immediate none, .immediate none] =
+      .fault .unsupported :=
+  rfl
+
+/-- Guard `core_option_take_dst_admitted`: an `Option::take` destination that
+lives in memory is `.unsupported`. -/
+theorem refute_core_option_take_dst_admitted :
+    let term : TerminatorKind :=
+      .coreCall (.optionTake u8Ty) [.move ⟨1, []⟩] ⟨0, []⟩ (some 0)
+        .unreachable
+    let body : Body := {
+      argumentCount := 0
+      locals := [.option u8Ty, .ref .mut (.option u8Ty)]
+      basicBlocks := [{ statements := [], terminator := term }]
+    }
+    evalTerminatorV2 body { statements := [], terminator := term }
+        { defId := 0, blockIdx := 0, stmtIdx := 0,
+          locals := [.indirect ⟨5, 0⟩, .immediate none] }
+        MemoryState.empty { allocations := [] } = .fault .unsupported :=
+  rfl
+
+/-! ### `PartialOrd`'s provided `lt`, `le`, `gt`, and `ge` -/
+
+/-- `Option<Ordering>` as `rustc` lays it out: a payload enum whose `None` is
+the niche value 2 of `Ordering`'s `i8` tag. -/
+noncomputable def poOptOrdTy : MirTy :=
+  .adtEnum ⟨20, 1, 0, .isize, true, [0, 1], 0, .i8, true, 254, 1,
+      .niche 1 0 0 254⟩
+    [.struct_ ⟨21, 1, 0, []⟩ [], .struct_ ⟨22, 1, 0, [0]⟩ [.ordering]]
+
+/-- `Option<bool>`, a payload enum of the same `Option` shape as
+`poOptOrdTy` whose payload is not an `Ordering`. -/
+noncomputable def poOptBoolTy : MirTy :=
+  .adtEnum ⟨23, 1, 0, .isize, true, [0, 1], 0, .i8, false, 0, 2,
+      .niche 1 0 0 2⟩
+    [.struct_ ⟨24, 1, 0, []⟩ [], .struct_ ⟨25, 1, 0, [0]⟩ [.bool]]
+
+/-- Profile v2 program comparing two `&bool` locals with the provided
+`PartialOrd::ge` (`TerminatorKind.callVia`):
+- block 0 calls `ge` with `partial_cmp` body 1, returning `Option<Ordering>`;
+- block 1 calls it with body 2, returning `bool`;
+- block 2 calls it with one argument and body 3, taking one `&bool`;
+- block 3 calls it with body 1 into the `Option<Ordering>` local `_3`;
+- block 4 calls it with body 4, returning `Option<bool>`;
+- block 6 calls it with body 5, passing two non-reference `bool` arguments;
+- block 7 calls it with body 6, passing mismatched shared references `&bool`
+  and `&u8`. -/
+noncomputable def progCallViaPartialOrdV2 : Program :=
+  let call (callee : DefId) (args : List Operand) (dst : LocalId) :
+      TerminatorKind :=
+    .callVia (.partialOrd true true) callee args ⟨dst, []⟩ (some 5) .continue_
+  let both : List Operand := [.copy ⟨1, []⟩, .copy ⟨2, []⟩]
+  let cmpBody (ret : MirTy) (params : List MirTy) : Body := {
+    argumentCount := params.length
+    locals := ret :: params
+    basicBlocks := [{ statements := [], terminator := .return_ }]
+    identity := "guard_mutation::call_via_partial_ord_partial_cmp"
+  }
+  { scope := .unit
+    pointerWidthBits := 64
+    mirProfileVersion := 2
+    bodies := [{
+      argumentCount := 0
+      locals := [.bool, .ref .shared .bool, .ref .shared .bool, poOptOrdTy,
+        .bool, .ref .shared (.int .i8 false)]
+      basicBlocks := [
+        { statements := [], terminator := call 1 both 0 },
+        { statements := [], terminator := call 2 both 0 },
+        { statements := [], terminator := call 3 [.copy ⟨0, []⟩] 0 },
+        { statements := [], terminator := call 1 both 3 },
+        { statements := [], terminator := call 4 both 0 },
+        { statements := [], terminator := .return_ },
+        { statements := [], terminator := call 5 [.copy ⟨4, []⟩, .copy ⟨4, []⟩] 0 },
+        { statements := [], terminator := call 6 [.copy ⟨1, []⟩, .copy ⟨5, []⟩] 0 }]
+      identity := "guard_mutation::call_via_partial_ord_main"
+    },
+    cmpBody poOptOrdTy [.ref .shared .bool, .ref .shared .bool],
+    cmpBody .bool [.ref .shared .bool, .ref .shared .bool],
+    cmpBody poOptOrdTy [.ref .shared .bool],
+    cmpBody poOptBoolTy [.ref .shared .bool, .ref .shared .bool],
+    cmpBody poOptOrdTy [.bool, .bool],
+    cmpBody poOptOrdTy [.ref .shared .bool, .ref .shared (.int .i8 false)]] }
+
+/-- The `progCallViaPartialOrdV2` caller frame at block `blk`, with `_1`, `_2`,
+and `_5` pointing at the `bool`/`u8` byte in allocation 1 of `nestedBoolMem`
+and `_4` holding `true`. -/
+noncomputable def callViaPartialOrdCaller (blk : Nat) : FrameState := {
+  defId := 0
+  blockIdx := blk
+  stmtIdx := 0
+  locals := [.immediate none,
+    .immediate (some (.ptr ⟨some 1, 0, .isize⟩)),
+    .immediate (some (.ptr ⟨some 1, 0, .isize⟩)),
+    .immediate none,
+    .immediate (some (.bool true)),
+    .immediate (some (.ptr ⟨some 1, 0, .isize⟩))]
+}
+
+/-- The state stepping block `blk` of `progCallViaPartialOrdV2`. -/
+noncomputable def callViaPartialOrdS0 (blk : Nat) : State := {
+  frames := [callViaPartialOrdCaller blk]
+  mem := nestedBoolMem
+}
+
+/-- Positive canary: the provided `ge` enters `partial_cmp` (body 1) with
+its two `&bool` arguments unchanged. -/
+theorem canary_step_v2_call_via_partial_ord_enter :
+    (match evalStepV2 progCallViaPartialOrdV2 (callViaPartialOrdS0 0) with
+     | .step s₁ =>
+       match s₁.frames with
+       | { defId := 1,
+           locals := [_, .immediate (some (.ptr ⟨some 1, _, _⟩)),
+             .immediate (some (.ptr ⟨some 1, _, _⟩))], .. } :: _ => True
+       | _ => False
+     | _ => False) :=
+  trivial
+
+/-- Guard `step_v2_call_via_partial_ord_ret_ty`: a `partial_cmp` callee that
+returns `bool` rather than `Option<Ordering>` is `.unsupported`. -/
+theorem refute_step_v2_call_via_partial_ord_ret_ty :
+    (match evalStepV2 progCallViaPartialOrdV2 (callViaPartialOrdS0 1) with
+     | .fault .unsupported => True
+     | _ => False) :=
+  trivial
+
+/-- Guard `step_v2_call_via_partial_ord_arg_count`: the provided method
+takes two arguments, so a call with one is `.unsupported`, even to a callee
+taking one. -/
+theorem refute_step_v2_call_via_partial_ord_arg_count :
+    (match evalStepV2 progCallViaPartialOrdV2 (callViaPartialOrdS0 2) with
+     | .fault .unsupported => True
+     | _ => False) :=
+  trivial
+
+/-- Guard `step_v2_call_via_partial_ord_dst_ty`: the provided method returns
+`bool`, so a destination of another type is `.unsupported`. -/
+theorem refute_step_v2_call_via_partial_ord_dst_ty :
+    (match evalStepV2 progCallViaPartialOrdV2 (callViaPartialOrdS0 3) with
+     | .fault .unsupported => True
+     | _ => False) :=
+  trivial
+
+/-- Guard `step_v2_option_ordering_ty`: a callee returning a payload enum
+other than `Option<Ordering>` (`Option<bool>`) is `.unsupported`. -/
+theorem refute_step_v2_option_ordering_ty :
+    (match evalStepV2 progCallViaPartialOrdV2 (callViaPartialOrdS0 4) with
+     | .fault .unsupported => True
+     | _ => False) :=
+  trivial
+
+/-- Guard `step_v2_call_via_partial_ord_shared_refs`: `CallVia.partialOrd`
+requires two shared-reference arguments, so non-reference `bool` arguments
+fault `.unsupported` even when the callee expects them. -/
+theorem refute_step_v2_call_via_partial_ord_shared_refs :
+    (match evalStepV2 progCallViaPartialOrdV2 (callViaPartialOrdS0 6) with
+     | .fault .unsupported => True
+     | _ => False) :=
+  trivial
+
+/-- Guard `step_v2_call_via_partial_ord_arg_ty_match`: `CallVia.partialOrd`
+requires its two shared-reference arguments to share the same pointee type, so
+`&bool` vs `&u8` faults `.unsupported`. -/
+theorem refute_step_v2_call_via_partial_ord_arg_ty_match :
+    (match evalStepV2 progCallViaPartialOrdV2 (callViaPartialOrdS0 7) with
+     | .fault .unsupported => True
+     | _ => False) :=
+  trivial
+
+/-- An `Option<Ordering>` value: `Some(o)` or `None`. -/
+noncomputable def poOrd : Option OrderingVal → Val
+  | some o => .adtVal 1 (.tuple [.ordering o])
+  | none => .adtVal 0 (.tuple [])
+
+/-- Guards `step_v2_partial_ord_result_*`: `lt`, `le`, `gt`, and `ge` map
+`None` to `false` and `Some(o)` to `o.is_lt()`, `o.is_le()`, `o.is_gt()`, or
+`o.is_ge()`, and any other value is `.unsupported`. -/
+theorem refute_step_v2_partial_ord_result :
+    partialOrdResultV2 true true (poOrd none) = .ok (.bool false) ∧
+    partialOrdResultV2 false false (poOrd (some .less)) = .ok (.bool true) ∧
+    partialOrdResultV2 true false (poOrd (some .less)) = .ok (.bool false) ∧
+    partialOrdResultV2 false true (poOrd (some .equal)) = .ok (.bool true) ∧
+    partialOrdResultV2 false false (poOrd (some .equal)) =
+      .ok (.bool false) ∧
+    partialOrdResultV2 true false (poOrd (some .greater)) =
+      .ok (.bool true) ∧
+    partialOrdResultV2 false true (poOrd (some .greater)) =
+      .ok (.bool false) ∧
+    partialOrdResultV2 true true (.bool true) = .error .unsupported :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+/-- Guard `step_v2_call_via_partial_ord_return`: when `partial_cmp` (body 1)
+returns `Some(Greater)` to the provided `ge` at block 0, the caller's `bool`
+destination receives `true`. -/
+theorem refute_step_v2_call_via_partial_ord_return :
+    (match evalStepV2 progCallViaPartialOrdV2 {
+        frames := [{
+          defId := 1
+          blockIdx := 0
+          stmtIdx := 0
+          locals := [.immediate (some (poOrd (some .greater))),
+            .immediate (some (.ptr ⟨some 1, 0, .isize⟩)),
+            .immediate (some (.ptr ⟨some 1, 0, .isize⟩))]
+          retDst? := some ⟨0, []⟩
+          retTarget? := some 5
+        }, callViaPartialOrdCaller 0]
+        mem := nestedBoolMem } with
+     | .step s₁ =>
+       match s₁.frames with
+       | [{ blockIdx := 5, locals := .immediate (some (.bool true)) :: _,
+            .. }] => True
+       | _ => False
+     | _ => False) :=
+  trivial
+
+/-! ### Mutable borrows of a niche enum's untagged variant -/
+
+/-- `enum O { None, Some(Option<u8>, u8) }` with tag valid range
+`0 ..= validEnd`: the untagged `Some`'s first field, a niche-free
+`Option<u8>` at 0, holds `O`'s `u8` tag (`0` or `1`), and `None` is the niche
+`start`; its second field, a `u8` at 2, lies outside the tag. -/
+noncomputable def nfTy (start validEnd : Nat) : MirTy :=
+  .adtEnum ⟨6, 3, 0, .isize, true, [0, 1], 0, .i8, false, 0, validEnd,
+    .niche 1 0 0 start⟩
+    [.struct_ ⟨61, 3, 0, []⟩ [],
+     .struct_ ⟨62, 3, 0, [0, 2]⟩ [.option (.int .i8 false), .int .i8 false]]
+
+/-- `Option<u8>`. -/
+noncomputable def nfOptU8 : MirTy := .option (.int .i8 false)
+
+/-- `struct W { v: Vec<u8> }`. -/
+noncomputable def nfVecW : MirTy :=
+  .struct_ ⟨73, 24, 3, [0]⟩ [.vec (.int .i8 false)]
+
+/-- `Option<W>` as `rustc` lays it out: `None` is the niche `u64::MAX` of
+the capacity word at 0, whose valid range is `0 ..= isize::MAX`. -/
+noncomputable def nfVecTy : MirTy :=
+  .adtEnum ⟨7, 24, 3, .isize, true, [0, 1], 0, .i64, false,
+    18446744073709551615, 9223372036854775807,
+    .niche 1 0 0 18446744073709551615⟩
+    [.struct_ ⟨71, 24, 3, []⟩ [], .struct_ ⟨72, 24, 3, [0]⟩ [nfVecW]]
+
+/-- A struct of size 3 whose one `u8` field is at 1, leaving byte 0 as
+padding. -/
+noncomputable def nfPadS : MirTy := .struct_ ⟨83, 3, 0, [1]⟩ [.int .i8 false]
+
+/-- `Option<P>` for `P = nfPadS`, with `O`'s tag at 0, in `P`'s padding. -/
+noncomputable def nfPadTy : MirTy :=
+  .adtEnum ⟨8, 3, 0, .isize, true, [0, 1], 0, .i8, false, 0, 2,
+    .niche 1 0 0 2⟩
+    [.struct_ ⟨81, 3, 0, []⟩ [], .struct_ ⟨82, 3, 0, [0]⟩ [nfPadS]]
+
+/-- Guards `step_v2_ref_mut_niche_untagged_only`,
+`step_v2_ref_mut_niche_field_ty`, `step_v2_ref_mut_niche_off_tag`,
+`step_v2_ref_mut_niche_ranges`, `step_v2_ref_mut_niche_option_tag`,
+`step_v2_ref_mut_niche_vec_cap`, `step_v2_ref_mut_niche_padding`, and
+`step_v2_ref_mut_niche_valid_range`: a field of a niche enum's untagged
+variant may be borrowed mutably when it lies outside the tag, or when every
+value its valid values leave at the tag decodes as that variant (the tag of
+a niche-free `Option<u8>`, a `Vec`'s capacity). A tagged variant's field, a
+field at the wrong type, a field whose values reach the niche or leave the
+tag's valid range, and a tag in a field's padding are refused. -/
+theorem refute_step_v2_ref_mut_niche_field :
+    adtNicheFieldUntaggedV2 (nfTy 2 2) 1 0 nfOptU8 = true ∧
+    adtNicheFieldUntaggedV2 (nfTy 2 2) 1 1 (.int .i8 false) = true ∧
+    adtNicheFieldUntaggedV2 nfVecTy 1 0 nfVecW = true ∧
+    adtNicheFieldUntaggedV2 seNicheTy 1 0 (.int .i32 false) = false ∧
+    adtNicheFieldUntaggedV2 (nfTy 2 2) 1 1 nfOptU8 = false ∧
+    adtNicheFieldUntaggedV2 (nfTy 1 2) 1 0 nfOptU8 = false ∧
+    adtNicheFieldUntaggedV2 (nfTy 2 0) 1 0 nfOptU8 = false ∧
+    adtNicheFieldUntaggedV2 nfPadTy 1 0 nfPadS = false :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+/-- `O::Some(Some(5), 7)`. -/
+noncomputable def nfVal : Val :=
+  .adtVal 1 (.tuple [.optionVal (some (srU8 5)), srU8 7])
+
+/-- Allocation 1 holds `O::Some(Some(5), 7)` and allocation 2 `O::None`. -/
+noncomputable def nfMem : MemoryState := {
+  allocations := [
+    dcAlloc 1 0 (nfTy 2 2) nfVal,
+    dcAlloc 2 0 (nfTy 2 2) (.adtVal 0 (.tuple []))]
+  nextAllocId := 3
+}
+
+/-- The local types `[isize, O, &mut O]`. -/
+noncomputable def nfTys : List MirTy :=
+  [.int .isize true, nfTy 2 2, .ref .mut (nfTy 2 2)]
+
+/-- Locals whose `_2 : &mut O` points at allocation `aid`. -/
+noncomputable def nfLocals (aid : AllocId) : List LocalSlot :=
+  [.immediate none, .immediate none,
+   .immediate (some (.ptr ⟨some aid, 0, .isize⟩))]
+
+/-- Guard `step_v2_ref_mut_niche_admitted`: `&mut (*_2 as Some).0`, whose
+`Option<u8>` holds `O`'s tag, and `&mut (*_2 as Some).1` are the addresses
+of the fields when `*_2` holds `Some`, and `&mut (*_2 as Some).0` is
+`.undefined` when `*_2` holds `None`. -/
+theorem refute_step_v2_ref_mut_niche_admitted :
+    evalRefRvalueV2 nfTys (nfLocals 1) nfMem (.ref .mut nfOptU8) .mut
+        ⟨2, [.deref, .downcast 1, .field 0 nfOptU8]⟩ =
+      .ok (.ptr ⟨some 1, 0, .isize⟩, nfLocals 1, nfMem) ∧
+    evalRefRvalueV2 nfTys (nfLocals 1) nfMem (.ref .mut (.int .i8 false)) .mut
+        ⟨2, [.deref, .downcast 1, .field 1 (.int .i8 false)]⟩ =
+      .ok (.ptr ⟨some 1, 2, .isize⟩, nfLocals 1, nfMem) ∧
+    evalRefRvalueV2 nfTys (nfLocals 2) nfMem (.ref .mut nfOptU8) .mut
+        ⟨2, [.deref, .downcast 1, .field 0 nfOptU8]⟩ = .error .undefined :=
+  ⟨rfl, rfl, rfl⟩
 
 end GuardMutation

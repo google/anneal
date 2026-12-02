@@ -872,7 +872,9 @@ theorem evalTerminatorV2_coreCall_ok {body : Body} {bb : BasicBlock}
     (hCall : execCoreCallOpWithMemOutcome m1 op typedArgs dstTy =
       .ok resVal m2)
     (hWr : writePlaceV2 body.locals locals1 m2 dst dstTy resVal =
-      .ok (locals2, m3)) :
+      .ok (locals2, m3))
+    (hAdm : coreCallOperandsAdmittedV2 f.locals op args dst = true :=
+      by rfl) :
     evalTerminatorV2 body bb f m cm ps hLocal oc =
       .step (stateV2 { f with
         blockIdx := target
@@ -881,7 +883,7 @@ theorem evalTerminatorV2_coreCall_ok {body : Body} {bb : BasicBlock}
   unfold evalTerminatorV2
   rw [hTerm]
   dsimp only
-  rw [ite_bool_false (by rw [hEmp]; rfl)]
+  rw [ite_bool_false (by rw [hEmp, hAdm]; rfl)]
   rw [hDstTy]
   dsimp only
   rw [hArgs]
@@ -918,7 +920,9 @@ theorem evalStepV2_coreCall_ok {p : Program} {body : Body} {bb : BasicBlock}
     (hCall : execCoreCallOpWithMemOutcome m1 op typedArgs dstTy =
       .ok resVal m2)
     (hWr : writePlaceV2 body.locals locals1 m2 dst dstTy resVal =
-      .ok (locals2, m3)) :
+      .ok (locals2, m3))
+    (hAdm : coreCallOperandsAdmittedV2 f.locals op args dst = true :=
+      by rfl) :
     evalStepV2 p (stackStateV2 (f :: callers) cm m) =
       .step (stackStateV2 ({ f with
         blockIdx := target
@@ -929,7 +933,7 @@ theorem evalStepV2_coreCall_ok {p : Program} {body : Body} {bb : BasicBlock}
   rw [hBody]; dsimp only; rw [hBB]; dsimp only; rw [hStmt]; dsimp only
   rw [ite_bool_true hLen, hTerm]
   dsimp only
-  rw [evalTerminatorV2_coreCall_ok hTerm hEmp hDstTy hArgs hCall hWr]
+  rw [evalTerminatorV2_coreCall_ok hTerm hEmp hDstTy hArgs hCall hWr hAdm]
   cases callers with
   | nil => rfl
   | cons _ _ => rfl
@@ -959,6 +963,8 @@ theorem evalStepV2_coreCall_contract_ok {p : Program} {body : Body} {bb : BasicB
     (hWr : writePlaceV2 body.locals locals1 m2 dst dstTy resVal =
       .ok (locals2, m3))
     (hAllocNone : execAllocCoreCallOutcome m1 op typedArgs dstTy = none :=
+      by rfl)
+    (hAdm : coreCallOperandsAdmittedV2 f.locals op args dst = true :=
       by rfl) :
     evalStepV2 p (stackStateV2 (f :: callers) cm m) =
       .step (stackStateV2 ({ f with
@@ -967,6 +973,7 @@ theorem evalStepV2_coreCall_contract_ok {p : Program} {body : Body} {bb : BasicB
         locals := locals2 } :: callers) cm m3) :=
   evalStepV2_coreCall_ok hBody hBB hStmt hLen hTerm hEmp hDstTy hArgs
     (by unfold execCoreCallOpWithMemOutcome; rw [hAllocNone]; exact hCall) hWr
+    hAdm
 
 /-- A `.coreCall` step whose outcome is `.panicked` aborts cleanly with
 caller memory when `panicStrategy = .abort` and no local panic handler exists.
@@ -995,7 +1002,9 @@ theorem evalStepV2_coreCall_panicked {p : Program} {body : Body} {bb : BasicBloc
     (hPs : p.panicStrategy = .abort)
     (hUw : (fun
       | .cleanup _ => false
-      | .continue_ | .unreachable | .terminate => true) uw = true) :
+      | .continue_ | .unreachable | .terminate => true) uw = true)
+    (hAdm : coreCallOperandsAdmittedV2 f.locals op args dst = true :=
+      by rfl) :
     evalStepV2 p (stackStateV2 (f :: callers) cm m) =
       .done (.aborted (extractCallerMemory cm m1)) := by
   unfold evalStepV2
@@ -1004,7 +1013,7 @@ theorem evalStepV2_coreCall_panicked {p : Program} {body : Body} {bb : BasicBloc
   rw [ite_bool_true hLen]
   unfold evalTerminatorV2
   rw [hTerm]; dsimp only
-  rw [ite_bool_false (by rw [hEmp]; rfl), hDstTy]
+  rw [ite_bool_false (by rw [hEmp, hAdm]; rfl), hDstTy]
   dsimp only
   rw [hArgs]
   dsimp only

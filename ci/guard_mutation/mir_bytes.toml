@@ -6,6 +6,7 @@
 # This file may not be copied, modified, or distributed except according to
 # those terms.
 # MIR semantics guards for Trusted/MirSemantics/Bytes.
+
 [[guards]]
 guard_id = "bytes_adt_single_index"
 target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
@@ -700,20 +701,6 @@ replacement = """
               .ok none"""
 fixture_module = "BytesRefutations"
 theorem_name = "refute_bytes_option_box_null_decode_refused"
-
-[[guards]]
-guard_id = "bytes_option_vec_niche_cap_refused"
-target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
-target_module = "Trusted/MirSemantics/Bytes"
-description = "encodeValV2 refuses Vec and Option<Vec<T>>::Some with capacity >= 2^63"
-anchor = """
-      | .vec _, .vec p cap len =>
-        if !Nat.blt cap.toNat isizeMaxBytes then"""
-replacement = """
-      | .vec _, .vec p cap len =>
-        if false then"""
-fixture_module = "BytesRefutations"
-theorem_name = "refute_bytes_option_vec_niche_cap_refused"
 
 [[guards]]
 guard_id = "bytes_vec_decode_high_bit_cap"

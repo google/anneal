@@ -221,7 +221,13 @@ theorem WlpV2.coreCall {p : Program} {body : Body} {bb : BasicBlock}
   unfold evalTerminatorV2
   rw [hTerm]
   dsimp only
-  rw [ite_bool_false (b := !dst.projection.isEmpty) (by rw [hProj]; rfl),
+  cases hAdm : coreCallOperandsAdmittedV2 frame.locals op args dst
+  · rw [hProj, show ((!true || !false) = true) from rfl, ite_bool_true rfl,
+      attachCallers_fault]
+    exact True.intro
+  rw [ite_bool_false
+    (b := !dst.projection.isEmpty || !true)
+    (by rw [hProj]; rfl),
     hDstTy]
   dsimp only
   cases hA : evalArgOperandsV2 body.locals frame.locals m args with

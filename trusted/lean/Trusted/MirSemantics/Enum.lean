@@ -990,61 +990,164 @@ mutual
     | t :: ts => recTyWfV2 scope t && recTyWfListV2 scope ts
 end
 
-mutual
-  /-- The `(id, defn)` pairs of every `.recAdt` binder occurring in a type,
-  together with the layout ids of the `.struct_` and `.adtEnum` types that do
-  not head a binder's definition. -/
-  noncomputable def recAdtKeysV2 : MirTy → List (Nat × MirTy) × List Nat
-    | .recAdt j defn =>
-      match defn with
-      | .struct_ _ fs | .adtEnum _ fs =>
-        let r := recAdtKeysListV2 fs
-        ((j, defn) :: r.1, r.2)
-      | d =>
-        let r := recAdtKeysV2 d
-        ((j, defn) :: r.1, r.2)
-    | .struct_ l fs =>
-      let r := recAdtKeysListV2 fs
-      (r.1, l.id :: r.2)
-    | .adtEnum l vs =>
-      let r := recAdtKeysListV2 vs
-      (r.1, l.id :: r.2)
-    | .tuple fs => recAdtKeysListV2 fs
-    | .ref _ p | .rawPtr _ p | .slice p | .array p _ | .vec p | .box p
-    | .rangeTo p | .rangeFrom p | .range p | .option p => recAdtKeysV2 p
-    | _ => ([], [])
+/-- A binary trie of values keyed by natural numbers, least significant bit
+first: `node v zero one` holds the value `v` of key `0` and the subtries of
+the even keys `2k` (as `k`) and the odd keys `2k + 1` (as `k`). -/
+inductive NatTrieV2 (α : Type) where
+  | leaf : NatTrieV2 α
+  | node : Option α → NatTrieV2 α → NatTrieV2 α → NatTrieV2 α
 
-  noncomputable def recAdtKeysListV2 :
-      List MirTy → List (Nat × MirTy) × List Nat
-    | [] => ([], [])
-    | t :: ts =>
-      let a := recAdtKeysV2 t
-      let b := recAdtKeysListV2 ts
-      (a.1 ++ b.1, a.2 ++ b.2)
+/-- The value at the root of `t`. -/
+noncomputable def NatTrieV2.root {α : Type} : NatTrieV2 α → Option α
+  | .leaf => none
+  | .node v _ _ => v
+
+/-- The subtrie of the even keys of `t`. -/
+noncomputable def NatTrieV2.zero {α : Type} : NatTrieV2 α → NatTrieV2 α
+  | .leaf => .leaf
+  | .node _ z _ => z
+
+/-- The subtrie of the odd keys of `t`. -/
+noncomputable def NatTrieV2.one {α : Type} : NatTrieV2 α → NatTrieV2 α
+  | .leaf => .leaf
+  | .node _ _ o => o
+
+/-- The value of key `k` in `t`, looking at most `fuel` bits deep: a key of
+more than `fuel` bits is never found. -/
+noncomputable def NatTrieV2.find? {α : Type} :
+    Nat → NatTrieV2 α → Nat → Option α
+  | 0, t, k => if Nat.beq k 0 then t.root else none
+  | fuel + 1, t, k =>
+    if Nat.beq k 0 then t.root
+    else if Nat.beq (Nat.mod k 2) 0 then
+      NatTrieV2.find? fuel t.zero (Nat.div k 2)
+    else NatTrieV2.find? fuel t.one (Nat.div k 2)
+
+/-- `t` with key `k` bound to `a`, or `none` when `k` has more than `fuel`
+bits. -/
+noncomputable def NatTrieV2.insert? {α : Type} :
+    Nat → NatTrieV2 α → Nat → α → Option (NatTrieV2 α)
+  | 0, t, k, a =>
+    if Nat.beq k 0 then some (.node (some a) t.zero t.one) else none
+  | fuel + 1, t, k, a =>
+    if Nat.beq k 0 then some (.node (some a) t.zero t.one)
+    else if Nat.beq (Nat.mod k 2) 0 then
+      match NatTrieV2.insert? fuel t.zero (Nat.div k 2) a with
+      | some z => some (.node t.root z t.one)
+      | none => none
+    else
+      match NatTrieV2.insert? fuel t.one (Nat.div k 2) a with
+      | some o => some (.node t.root t.zero o)
+      | none => none
+
+/-- Key width of the recursive-binder tries: layout ids are below `2^64`, and
+a larger one fails closed. -/
+noncomputable def recKeyFuelV2 : Nat := 64
+
+mutual
+  /-- Walk `ty` for `recTysAdmittedV2`, where `scope` is the id of the
+  innermost enclosing `.recAdt` binder (`none` at top level). Return `none`
+  when `ty` is not well formed (`recTyWfV2 scope ty`), when a binder id is
+  bound to two different definitions (`MirTy.beq`), or when a binder id is
+  also a plain layout id; otherwise extend `defs` (the definition of each
+  binder id seen so far) and `plain` (the layout ids of the `.struct_` and
+  `.adtEnum` types seen so far that do not head a binder's definition).
+
+  A binder's head (`recAdtHeadOkV2`) and definition are checked only when
+  its id is first bound, in the binder's own scope `some j`, which does not
+  depend on where the binder occurs. A later binder with an equal definition
+  is not walked again: it is well formed for the same reason, and its
+  binders and plain ids are already in the state. A plain id already in
+  `plain` is not inserted again, which keeps kernel evaluation of the walk
+  from rebuilding the trie at every occurrence of a struct. A binder that
+  rebinds the enclosing id `j` (rejected by `recTyWfV2`) is a proper part of
+  the definition first bound to `j`, which is being walked, so its
+  definition differs from that one and the binder is rejected as
+  incoherent. -/
+  noncomputable def recAdmitWalkV2 (scope : Option Nat) :
+      MirTy → NatTrieV2 MirTy × NatTrieV2 Unit →
+        Option (NatTrieV2 MirTy × NatTrieV2 Unit)
+    | .recSelf _, _ => none
+    | .box (.recSelf j), st | .vec (.recSelf j), st =>
+      if recScopeIs scope j then some st else none
+    | .recAdt j defn, (defs, plain) =>
+      match plain.find? recKeyFuelV2 j with
+      | some _ => none
+      | none =>
+        match defs.find? recKeyFuelV2 j with
+        | some d0 => if MirTy.beq d0 defn then some (defs, plain) else none
+        | none =>
+          match defs.insert? recKeyFuelV2 j defn with
+          | none => none
+          | some defs' =>
+            if recAdtHeadOkV2 j defn then
+              match defn with
+              | .struct_ _ fs | .adtEnum _ fs =>
+                recAdmitWalkListV2 (some j) fs (defs', plain)
+              | _ => none
+            else none
+    | .struct_ l fs, (defs, plain) =>
+      match defs.find? recKeyFuelV2 l.id with
+      | some _ => none
+      | none =>
+        match plain.find? recKeyFuelV2 l.id with
+        | some _ => recAdmitWalkListV2 scope fs (defs, plain)
+        | none =>
+          match plain.insert? recKeyFuelV2 l.id () with
+          | none => none
+          | some plain' => recAdmitWalkListV2 scope fs (defs, plain')
+    | .adtEnum l vs, (defs, plain) =>
+      match defs.find? recKeyFuelV2 l.id with
+      | some _ => none
+      | none =>
+        match plain.find? recKeyFuelV2 l.id with
+        | some _ => recAdmitWalkListV2 scope vs (defs, plain)
+        | none =>
+          match plain.insert? recKeyFuelV2 l.id () with
+          | none => none
+          | some plain' => recAdmitWalkListV2 scope vs (defs, plain')
+    | .tuple fs, st => recAdmitWalkListV2 scope fs st
+    | .ref _ p, st | .rawPtr _ p, st | .slice p, st | .array p _, st
+    | .vec p, st | .box p, st | .rangeTo p, st | .rangeFrom p, st
+    | .range p, st | .option p, st => recAdmitWalkV2 scope p st
+    | .bool, st | .int _ _, st | .unit, st | .never, st | .char, st
+    | .str, st | .ordering, st | .enum _, st | .unsupported, st => some st
+
+  noncomputable def recAdmitWalkListV2 (scope : Option Nat) :
+      List MirTy → NatTrieV2 MirTy × NatTrieV2 Unit →
+        Option (NatTrieV2 MirTy × NatTrieV2 Unit)
+    | [], st => some st
+    | t :: ts, st =>
+      match recAdmitWalkV2 scope t st with
+      | none => none
+      | some st' => recAdmitWalkListV2 scope ts st'
 end
 
-/-- Return `true` when the recursive binders in `tys` are coherent: all
-binders with the same id have syntactically equal definitions (`MirTy.beq`),
-and no plain `.struct_` or `.adtEnum` reuses a binder's layout id. Then a
-binder's id determines its type, so syntactic type equality never disagrees
-with the nominal identity that `rustc` gave the struct or enum. -/
-noncomputable def recTysCoherentV2 (tys : List MirTy) : Bool :=
-  let keys := recAdtKeysListV2 tys
-  keys.1.all (fun a =>
-    keys.1.all (fun b => !Nat.beq a.1 b.1 || MirTy.beq a.2 b.2) &&
-      keys.2.all (fun i => !Nat.beq a.1 i))
+/-- Return `true` when every type in `tys` is well formed (`recTyWfV2 none`)
+and the recursive binders in `tys` are coherent: all binders with the same
+id have syntactically equal definitions (`MirTy.beq`), and no plain
+`.struct_` or `.adtEnum` reuses a binder's layout id. Then a binder's id
+determines its type, so syntactic type equality never disagrees with the
+nominal identity that `rustc` gave the struct or enum.
+
+`recAdmitWalkV2` compares each binder with the first one of its id and
+walks each distinct definition once, so the check is linear in the size of
+`tys` with repeated definitions counted once. -/
+noncomputable def recTysAdmittedV2 (tys : List MirTy) : Bool :=
+  match recAdmitWalkListV2 none tys (.leaf, .leaf) with
+  | some _ => true
+  | none => false
 
 /-- The local types of all bodies in `bodies`, in order. -/
 noncomputable def bodiesLocalTysV2 : List Body → List MirTy
   | [] => []
   | b :: bs => b.locals ++ bodiesLocalTysV2 bs
 
-/-- Static admission of the self-recursive types of program `p`: every local
-type of every body is well-formed (`recTyWfV2 none`) and the binders across
-all bodies are coherent (`recTysCoherentV2`). -/
+/-- Static admission of the self-recursive types of program `p`: the local
+types of all bodies are well formed and their binders are coherent
+(`recTysAdmittedV2`). -/
 noncomputable def programRecTysAdmittedV2 (p : Program) : Bool :=
-  let tys := bodiesLocalTysV2 p.bodies
-  tys.all (recTyWfV2 none) && recTysCoherentV2 tys
+  recTysAdmittedV2 (bodiesLocalTysV2 p.bodies)
 
 /-- Validate uniform element types across a list of values (used for `[T; N]`
 array element checking without requiring `mutual` recursion). -/
@@ -1070,7 +1173,13 @@ mutual
     | .slicePtr p _, .rawPtr _ (.slice _) => IntWidth.beq p.width .isize
     | .slicePtr p _, .ref _ (.slice _) => IntWidth.beq p.width .isize
     | .slicePtr p _, .ref .shared .str => IntWidth.beq p.width .isize
-    | .vec p _ _, .vec _ => IntWidth.beq p.width .isize
+    -- A `Vec`'s capacity is `alloc`'s `Cap`, `UsizeNoHighBit`, whose
+    -- values are "usize is 0..=HALF_USIZE", that is, at most `isize::MAX`
+    -- (`library/alloc/src/raw_vec/mod.rs:39`,
+    -- `library/core/src/num/niche_types.rs:113,128`, `rust-lang/rust`
+    -- `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`).
+    | .vec p cap _, .vec _ =>
+      IntWidth.beq p.width .isize && Nat.blt cap.toNat (Nat.pow 2 63)
     | .boxPtr p none, .box pt => !isUnsizedTy pt && IntWidth.beq p.width .isize
     | .boxPtr p (some _), .box (.slice _) => IntWidth.beq p.width .isize
     | .rangeTo _, .rangeTo (.int .isize false) => true

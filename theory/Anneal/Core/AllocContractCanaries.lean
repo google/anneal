@@ -2533,10 +2533,9 @@ theorem canary_zst_vec_cap_bound_and_option_encode {m : MemoryState}
       | isize =>
         refine ⟨rfl, ?_⟩
         unfold encodeValV2
-        dsimp only [checkValV2]
         unfold encodeValV2
-        dsimp only [checkValV2]
-        rw [hCap]
+        have hCap' : Nat.blt cap.toNat (Nat.pow 2 63) = true := hCap
+        simp only [checkValV2, hCap']
         rfl
       | i8 | i16 | i32 | i64 | i128 =>
         unfold recEnterBufV2 ownedHeapBufValidInMem heapBufValidInMem at hValid

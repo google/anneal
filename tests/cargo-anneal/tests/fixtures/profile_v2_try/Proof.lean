@@ -651,7 +651,9 @@ private theorem step_coreCall {p : Program} {frame : FrameState}
     (hChk : checkValV2 v dstTy = true)
     (hGet : Trusted.MirSemantics.getElem? locals1 dst = some (.immediate oldOpt))
     (hSet : Trusted.MirSemantics.setElem? locals1 dst
-      (.immediate (some v)) = some locals2) :
+      (.immediate (some v)) = some locals2)
+    (hAdm : coreCallOperandsAdmittedV2 frame.locals op args ⟨dst, []⟩ = true :=
+      by rfl) :
     evalStepV2 p ⟨[frame], cm, mem⟩ =
       .step ⟨[{ frame with blockIdx := target, stmtIdx := 0, locals := locals2 }],
         cm, mem1'⟩ := by
@@ -659,7 +661,9 @@ private theorem step_coreCall {p : Program} {frame : FrameState}
     unfold execCoreCallOpWithMemOutcome; rw [hNon]; exact hCall
   rw [evalStepV2_term rfl hB hBB hEnd (by rw [hTerm])]
   unfold evalTerminatorV2; rw [hTerm]; dsimp only
-  rw [ib_false ([] : List ProjectionElem).isEmpty.not (rfl)]
+  rw [ib_false (([] : List ProjectionElem).isEmpty.not ||
+      !coreCallOperandsAdmittedV2 frame.locals op args ⟨dst, []⟩)
+    (by rw [hAdm]; rfl)]
   rw [hTy]; dsimp only; rw [hArgs]; dsimp only
   rw [hGet]; dsimp only
   rw [hCall']; dsimp only

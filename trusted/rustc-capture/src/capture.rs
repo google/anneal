@@ -901,6 +901,14 @@ fn check_const_hir_safety(
     Ok(())
 }
 
+/// The most distinct instances of generic crate-local functions that capture
+/// reaches through calls (transitive instantiation) before failing closed.
+const MAX_CALLED_INSTANCES: usize = 512;
+
+/// The deepest chain of calls of generic crate-local functions, each
+/// instantiated by its caller, that capture follows before failing closed.
+const MAX_INSTANTIATION_DEPTH: u32 = 32;
+
 /// Resolved `--exclude-trait` state for `--scope crate` capture.
 ///
 /// Holds both the resolved sysroot `core` trait `DefId`s and the full local
@@ -1732,10 +1740,18 @@ impl ExclusionIndex {
     /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/mir/mod.rs#L273-L285
     /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_mir_transform/src/lib.rs#L802-L805
     /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_mir_transform/src/mentioned_items.rs#L35-L120
+    ///
+    /// For an `instance` of a generic `def`, each mentioned item is first
+    /// instantiated with the instance's arguments, as `rustc`'s
+    /// monomorphization collector does with `mentioned_items`, so the checks
+    /// see the concrete types the instance runs with.
+    /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_monomorphize/src/collector.rs#L1355-L1362
+    /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_monomorphize/src/collector.rs#L691-L702
     fn check_mentioned_items<'tcx>(
         &self,
         tcx: TyCtxt<'tcx>,
         def: LocalDefId,
+        instance: Option<ty::Instance<'tcx>>,
         typing_env: TypingEnv<'tcx>,
     ) -> extract::Result<()> {
         if self.excluded_traits.is_empty() {
@@ -1745,25 +1761,52 @@ impl ExclusionIndex {
         let Some(mentioned) = opt_body.mentioned_items.as_deref() else {
             return Err("MIR mentioned_items unavailable for exclusion disjointness check".into());
         };
+        let concrete = |t: ty::Ty<'tcx>| -> extract::Result<ty::Ty<'tcx>> {
+            match instance {
+                None => Ok(t),
+                Some(instance) => instance
+                    .try_instantiate_mir_and_normalize_erasing_regions(
+                        tcx,
+                        typing_env,
+                        ty::EarlyBinder::bind(t),
+                    )
+                    .map_err(|_| {
+                        format!(
+                            "failed to instantiate MIR mentioned item `{t}` for `{}`",
+                            tcx.def_path_str_with_args(instance.def_id(), instance.args)
+                        )
+                    }),
+            }
+        };
         for item in mentioned {
             match item.node {
                 mir::MentionedItem::Fn(fn_ty) => {
-                    self.check_fn_ty(tcx, typing_env, fn_ty, "MIR mentioned_items::Fn")?;
+                    self.check_fn_ty(tcx, typing_env, concrete(fn_ty)?, "MIR mentioned_items::Fn")?;
                 }
                 mir::MentionedItem::Drop(drop_ty) => {
-                    self.check_drop_ty(tcx, typing_env, drop_ty, "MIR mentioned_items::Drop")?;
+                    self.check_drop_ty(
+                        tcx,
+                        typing_env,
+                        concrete(drop_ty)?,
+                        "MIR mentioned_items::Drop",
+                    )?;
                 }
                 mir::MentionedItem::UnsizeCast { source_ty, target_ty } => {
                     self.check_unsize_cast(
                         tcx,
                         typing_env,
-                        source_ty,
-                        target_ty,
+                        concrete(source_ty)?,
+                        concrete(target_ty)?,
                         "MIR mentioned_items::UnsizeCast",
                     )?;
                 }
                 mir::MentionedItem::Closure(closure_ty) => {
-                    self.check_fn_ty(tcx, typing_env, closure_ty, "MIR mentioned_items::Closure")?;
+                    self.check_fn_ty(
+                        tcx,
+                        typing_env,
+                        concrete(closure_ty)?,
+                        "MIR mentioned_items::Closure",
+                    )?;
                 }
             }
         }
@@ -4746,11 +4789,22 @@ fn collect(
         features: FeaturePolicy<'a>,
         allow_foreign_exports: bool,
         exclusion_index: &'a ExclusionIndex,
+        stub_index: &'a StubIndex,
         crate_facts: &'a tripwires::CrateFacts<'a>,
-        raw_bodies: Vec<(LocalDefId, String, extract::ExtractedBody)>,
+        raw_bodies: Vec<(LocalDefId, String, extract::ExtractedBody<'tcx>)>,
+        /// The instance of each entry of `raw_bodies` that is an
+        /// instantiation of a generic function, whose definition's MIR is
+        /// polymorphic in the instance's arguments.
+        raw_instances: Vec<Option<ty::Instance<'tcx>>>,
         body_indices: BTreeMap<u32, usize>,
+        /// The body index of each captured instance of a generic function.
+        instance_indices: HashMap<ty::Instance<'tcx>, usize>,
         seen_instances: HashSet<ty::Instance<'tcx>>,
+        visited_called_instances: HashSet<ty::Instance<'tcx>>,
         callee_queue: VecDeque<LocalDefId>,
+        /// Instances of generic functions called by captured bodies, with
+        /// their instantiation depth, still to capture.
+        instance_queue: VecDeque<(ty::Instance<'tcx>, u32)>,
         selected: Vec<ir::SelectedBody>,
         unsupported: Vec<ir::Unsupported>,
     }
@@ -4813,7 +4867,7 @@ fn collect(
                     for &next_callee in extracted.local_callees() {
                         self.callee_queue.push_back(next_callee);
                     }
-                    self.raw_bodies.push((target, path, extracted));
+                    self.push_raw_body(target, path, extracted, 0, None);
                 }
                 Err(reason) => self.unsupported.push(ir::Unsupported { def_id: key, path, reason }),
             }
@@ -4833,10 +4887,140 @@ fn collect(
                 Ok(extracted) => {
                     let body_index = self.raw_bodies.len();
                     self.body_indices.insert(key, body_index);
-                    self.raw_bodies.push((target, path, extracted));
+                    self.push_raw_body(target, path, extracted, 0, None);
                 }
                 Err(reason) => self.unsupported.push(ir::Unsupported { def_id: key, path, reason }),
             }
+        }
+
+        /// Capture `instance`, a monomorphic instance of a generic crate-local
+        /// function that a captured body calls, at instantiation depth
+        /// `depth`, unless it was already captured.
+        ///
+        /// It is captured exactly as an explicit `--instantiate` request is
+        /// ([`mono::instantiate_resolved`],
+        /// [`extract::extract_instantiated_body`]).
+        /// It must not be excluded by `--exclude-trait`, and its body must be
+        /// disjoint from the excluded items, as for a non-generic callee.
+        /// `rustc`'s recursion limit rejects unbounded polymorphic recursion
+        /// (`f::<T>` calling `f::<Option<T>>`), but capture bounds its own
+        /// work independently: the number of distinct instances and the
+        /// instantiation depth are bounded, and exceeding either fails closed.
+        fn capture_called_instance(
+            &mut self,
+            tcx: TyCtxt<'tcx>,
+            instance: ty::Instance<'tcx>,
+            depth: u32,
+            collisions: &mut CallableCollisionIndex,
+            seen_instance_paths: &mut BTreeSet<String>,
+        ) -> Result<(), Failure> {
+            if self.instance_indices.contains_key(&instance)
+                || !self.visited_called_instances.insert(instance)
+            {
+                return Ok(());
+            }
+            let path = extract::instance_path(tcx, instance);
+            let Some(resolved_local) = instance.def_id().as_local() else {
+                self.unsupported.push(ir::Unsupported {
+                    def_id: 0,
+                    path: path.clone(),
+                    reason: format!("instance `{path}` resolves outside the local crate"),
+                });
+                return Ok(());
+            };
+            let key = resolved_local.local_def_index.as_u32();
+            let refuse = |reason: String| ir::Unsupported { def_id: key, path: path.clone(), reason };
+            if depth > MAX_INSTANTIATION_DEPTH {
+                self.unsupported.push(refuse(format!(
+                    "instantiation depth exceeds {MAX_INSTANTIATION_DEPTH}"
+                )));
+                return Ok(());
+            }
+            if self.instance_indices.len() >= MAX_CALLED_INSTANCES {
+                self.unsupported.push(refuse(format!(
+                    "more than {MAX_CALLED_INSTANCES} generic-function instances"
+                )));
+                return Ok(());
+            }
+            collisions.record_and_mark_instance(tcx, resolved_local, &path);
+            collisions.check()?;
+            collisions.check_shadowed_external_crates(tcx)?;
+            if self.seen_instances.insert(instance) && !seen_instance_paths.insert(path.clone()) {
+                return Err(Failure::unsupported(format!(
+                    "canonical path collision: distinct monomorphic instances share \
+                     canonical path `{path}`"
+                )));
+            }
+            if let Some((ext, shadowed)) =
+                extract::find_shadowed_local_def_in_args(tcx, instance.args)
+            {
+                return Err(Failure::unsupported(format!(
+                    "external crate shadowing: instantiation `{path}` references \
+                     crate-local `{shadowed}` shadowing external crate `{ext}`"
+                )));
+            }
+            if let Some(tr) = self.exclusion_index.excluded_for_local(resolved_local) {
+                self.unsupported.push(refuse(format!(
+                    "instance of an excluded item (excluded by `{}`)",
+                    tr.as_str()
+                )));
+                return Ok(());
+            }
+            if self.stub_index.is_stubbed(resolved_local) {
+                self.unsupported.push(refuse(
+                    "calls to generic or instantiated stubbed items are unsupported".into(),
+                ));
+                return Ok(());
+            }
+            let extracted = mono::instantiate_resolved(tcx, instance).and_then(|resolved| {
+                let observed = OBSERVED_HOOK
+                    .lock()
+                    .map_err(|_| "capture hook mutex poisoned".to_string())?
+                    .contains(&key);
+                if !observed {
+                    return Err("compiler did not provide Runtime(PostCleanup) MIR".into());
+                }
+                tripwires::check_mir_body(self.crate_facts, &path, &resolved.body)?;
+                self.exclusion_index.check_body_disjoint(
+                    tcx,
+                    TypingEnv::fully_monomorphized(),
+                    &resolved.body,
+                )?;
+                extract::extract_instantiated_body(
+                    tcx,
+                    &resolved,
+                    self.features,
+                    self.allow_foreign_exports,
+                )
+            });
+            match extracted {
+                Ok(extracted) => {
+                    self.instance_indices.insert(instance, self.raw_bodies.len());
+                    for &next_callee in extracted.local_callees() {
+                        self.callee_queue.push_back(next_callee);
+                    }
+                    self.push_raw_body(resolved_local, path, extracted, depth, Some(instance));
+                }
+                Err(reason) => self.unsupported.push(refuse(reason)),
+            }
+            Ok(())
+        }
+
+        /// Record an extracted body at instantiation depth `depth` and queue
+        /// the generic-function instances it calls one level deeper.
+        fn push_raw_body(
+            &mut self,
+            def: LocalDefId,
+            path: String,
+            extracted: extract::ExtractedBody<'tcx>,
+            depth: u32,
+            instance: Option<ty::Instance<'tcx>>,
+        ) {
+            for &called in extracted.instances() {
+                self.instance_queue.push_back((called, depth + 1));
+            }
+            self.raw_bodies.push((def, path, extracted));
+            self.raw_instances.push(instance);
         }
     }
 
@@ -4844,11 +5028,16 @@ fn collect(
         features: feature_policy,
         allow_foreign_exports: args.allow_foreign_exports,
         exclusion_index: &exclusion_index,
+        stub_index: &stub_index,
         crate_facts: &crate_facts,
         raw_bodies: Vec::new(),
+        raw_instances: Vec::new(),
         body_indices: BTreeMap::new(),
+        instance_indices: HashMap::new(),
         seen_instances: HashSet::new(),
+        visited_called_instances: HashSet::new(),
         callee_queue: VecDeque::new(),
+        instance_queue: VecDeque::new(),
         selected: Vec::new(),
         unsupported,
     };
@@ -4917,15 +5106,22 @@ fn collect(
                     match extracted {
                         Ok(extracted) => {
                             let body_index = state.raw_bodies.len();
-                            // `LocalCall` admits only non-generic callees
-                            // and `resolve` keys them by definition, so a
-                            // non-generic instantiation is the same body a
-                            // queued call would reach. Register it so a
-                            // call (or self-recursion) reuses this index
-                            // instead of extracting a duplicate identity.
-                            if tcx.generics_of(resolved.resolved_local).count() == 0 {
+                            // `LocalCall` admits only callees without
+                            // non-lifetime generics or bounds
+                            // (`is_uninstantiated_callable`) and `resolve`
+                            // keys them by definition, so such an
+                            // instantiation is the same body a queued call
+                            // would reach. Register it so a call (or
+                            // self-recursion) reuses this index instead of
+                            // extracting a duplicate identity.
+                            if extract::is_uninstantiated_callable(
+                                tcx,
+                                resolved.resolved_local.to_def_id(),
+                            ) {
                                 visited_callees.insert(key);
                                 state.body_indices.insert(key, body_index);
+                            } else {
+                                state.instance_indices.insert(resolved.instance, body_index);
                             }
                             state.selected.push(ir::SelectedBody {
                                 def_id: key,
@@ -4935,7 +5131,13 @@ fn collect(
                             for &next_callee in extracted.local_callees() {
                                 state.callee_queue.push_back(next_callee);
                             }
-                            state.raw_bodies.push((resolved.resolved_local, inst_path, extracted));
+                            state.push_raw_body(
+                                resolved.resolved_local,
+                                inst_path,
+                                extracted,
+                                0,
+                                Some(resolved.instance),
+                            );
                         }
                         Err(reason) => state.unsupported.push(ir::Unsupported {
                             def_id: key,
@@ -4952,49 +5154,66 @@ fn collect(
             }
         }
     }
-    while let Some(callee) = state.callee_queue.pop_front() {
-        let key = callee.local_def_index.as_u32();
-        if !visited_callees.insert(key) {
-            continue;
+    loop {
+        while let Some(callee) = state.callee_queue.pop_front() {
+            let key = callee.local_def_index.as_u32();
+            if !visited_callees.insert(key) {
+                continue;
+            }
+            let kind = tcx.def_kind(callee);
+            let path = extract::canonical_def_path(tcx, callee);
+            collisions.record_and_mark_callee(tcx, callee);
+            if let Some(tr) = exclusion_index.excluded_for_local(callee) {
+                state.unsupported.push(ir::Unsupported {
+                    def_id: key,
+                    path,
+                    reason: format!(
+                        "callee-queue hit on excluded item (excluded by `{}`)",
+                        tr.as_str()
+                    ),
+                });
+                continue;
+            }
+            if stub_index.is_stubbed(callee) {
+                state.record_stub_body(tcx, callee, path);
+                continue;
+            }
+            if !callable(kind) || !body_owners.contains(&key) {
+                state.unsupported.push(ir::Unsupported {
+                    def_id: key,
+                    path,
+                    reason: format!(
+                        "called local item of kind {kind:?} lacks an extractable callable MIR body"
+                    ),
+                });
+                continue;
+            }
+            state.record_local_body(tcx, callee, path, false)?;
         }
-        let kind = tcx.def_kind(callee);
-        let path = extract::canonical_def_path(tcx, callee);
-        collisions.record_and_mark_callee(tcx, callee);
-        if let Some(tr) = exclusion_index.excluded_for_local(callee) {
-            state.unsupported.push(ir::Unsupported {
-                def_id: key,
-                path,
-                reason: format!(
-                    "callee-queue hit on excluded item (excluded by `{}`)",
-                    tr.as_str()
-                ),
-            });
-            continue;
-        }
-        if stub_index.is_stubbed(callee) {
-            state.record_stub_body(tcx, callee, path);
-            continue;
-        }
-        if !callable(kind) || !body_owners.contains(&key) {
-            state.unsupported.push(ir::Unsupported {
-                def_id: key,
-                path,
-                reason: format!(
-                    "called local item of kind {kind:?} lacks an extractable callable MIR body"
-                ),
-            });
-            continue;
-        }
-        state.record_local_body(tcx, callee, path, false)?;
+        // Capture the next instance of a generic function that a captured body
+        // calls (transitive instantiation), then drain the callees it adds.
+        let Some((instance, depth)) = state.instance_queue.pop_front() else {
+            break;
+        };
+        state.capture_called_instance(
+            tcx,
+            instance,
+            depth,
+            &mut collisions,
+            &mut seen_instance_paths,
+        )?;
     }
     if !exclusion_index.is_empty() {
-        for (def, path, extracted) in &state.raw_bodies {
+        for ((def, path, extracted), instance) in
+            state.raw_bodies.iter().zip(&state.raw_instances)
+        {
             if extracted.is_external() {
                 continue;
             }
             if let Err(reason) = exclusion_index.check_mentioned_items(
                 tcx,
                 *def,
+                *instance,
                 TypingEnv::fully_monomorphized(),
             ) {
                 state.unsupported.push(ir::Unsupported {
@@ -5018,13 +5237,27 @@ fn collect(
     let mut bodies = Vec::with_capacity(state.raw_bodies.len());
     let mut extracted_ffi_exports = Vec::new();
     for (def, path, extracted) in state.raw_bodies {
-        let (body, ffi_export) = extracted.resolve(&body_indices).map_err(|reason| {
-            Failure::unsupported_items(vec![ir::Unsupported {
-                def_id: def.local_def_index.as_u32(),
-                path,
-                reason,
-            }])
-        })?;
+        let instance_indices = extracted
+            .instances()
+            .iter()
+            .map(|instance| {
+                state.instance_indices.get(instance).copied().ok_or_else(|| {
+                    format!(
+                        "resolved body index missing for instance callee `{}`",
+                        extract::instance_path(tcx, *instance)
+                    )
+                })
+            })
+            .collect::<Result<Vec<_>, String>>();
+        let (body, ffi_export) = instance_indices
+            .and_then(|indices| extracted.resolve(&body_indices, &indices))
+            .map_err(|reason| {
+                Failure::unsupported_items(vec![ir::Unsupported {
+                    def_id: def.local_def_index.as_u32(),
+                    path,
+                    reason,
+                }])
+            })?;
         bodies.push(body);
         if let Some(export) = ffi_export {
             extracted_ffi_exports.push(export);

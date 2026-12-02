@@ -1255,7 +1255,9 @@ theorem evalStepV2_coreCall {p : Program} {body : Body} {bb : BasicBlock}
   unfold evalTerminatorV2
   rw [hTerm]
   dsimp only
-  rw [iteF (!dst.projection.isEmpty) (by rw [hNoProj]; rfl), hTy]
+  rw [iteF (!dst.projection.isEmpty ||
+      !coreCallOperandsAdmittedV2 l op args dst)
+      (by rw [hNoProj, hOp]; rfl), hTy]
   dsimp only
   rw [hArgs]
   dsimp only
@@ -1857,7 +1859,13 @@ theorem fs_x7 (n : Nat) (hcap : cap < isizeMaxBytes) :
       6 8 (xLocals n (iv (vecOut bid cap n)) (vInd cm) (iv (usz n)))) := by
   refine evalStepV2_assign_local
     (l1 := xLocals n un (vInd cm) (iv (usz n)))
-    fillBody_get rfl rfl rfl ?_ (writePlaceDestV2_immediate_ok rfl rfl rfl)
+    fillBody_get rfl rfl rfl ?_ (writePlaceDestV2_immediate_ok
+      (by
+        have hCap : (IntWidth.beq .isize .isize &&
+            Nat.blt (UInt64.ofNat cap).toNat isizeMaxBytes) = true := by
+          rw [toNat_cap hcap]
+          exact blt_true_of_lt hcap
+        exact hCap) rfl rfl)
   unfold evalRvalueV2
   dsimp only
   have hR : readPlaceV2 fillBody.locals (xLocals n un (vInd cm) (iv (usz n)))

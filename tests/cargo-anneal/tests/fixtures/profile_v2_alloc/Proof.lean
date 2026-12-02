@@ -670,6 +670,13 @@ private theorem readPtrProv_init8 (aid : AllocId)
   dsimp only [readPtrProv?, provMatch]
   simp only [Nat.beq_refl, ite_true]
 
+private theorem uint64_toNat_ofNat_of_lt {n : Nat} (h : n < 2 ^ 64) :
+    (UInt64.ofNat n).toNat = n := by
+  change (BitVec.ofNat 64 n).toNat = n
+  rw [BitVec.toNat_ofNat]; exact Nat.mod_eq_of_lt h
+
+private theorem isize_lt_u64 : isizeMaxBytes < Nat.pow 2 64 := by decide
+
 private theorem encodeValV2_vec_u8 (aid : AllocId) (cap len : UInt64)
     (hCapLt : Nat.blt cap.toNat isizeMaxBytes = true := by decide) :
     encodeValV2 profileV2TargetEndian (.vec (.int .i8 false))
@@ -680,11 +687,11 @@ private theorem encodeValV2_vec_u8 (aid : AllocId) (cap len : UInt64)
   have hZ : encodeUInt profileV2TargetEndian 8 (UInt64.toNat 0) =
       [0, 0, 0, 0, 0, 0, 0, 0] := rfl
   have hChk : checkValV2 (.vec ⟨some aid, 0, .isize⟩ cap len)
-      (.vec (.int .i8 false)) = true := rfl
+      (.vec (.int .i8 false)) = true := by
+    show (IntWidth.beq .isize .isize && Nat.blt cap.toNat (Nat.pow 2 63)) = true
+    exact hCapLt
   delta encodeValV2; dsimp only; delta encodeValV2._f; dsimp only
   rw [hChk]; try dsimp only
-  rw [ite_bool_false (!Nat.blt cap.toNat isizeMaxBytes)
-    (by rw [hCapLt]; rfl)]
   dsimp only [encodeVecHandleV2]
   rw [hZ]; rfl
 
@@ -696,11 +703,11 @@ private theorem encodeValV2_vec_dangling (off cap len : UInt64)
         (encodeUInt .little 8 off.toNat).map (fun b => .init b none) ++
         (encodeUInt .little 8 len.toNat).map (fun b => .init b none)) := by
   have hChk : checkValV2 (.vec ⟨none, off, .isize⟩ cap len)
-      (.vec (.int .i8 false)) = true := rfl
+      (.vec (.int .i8 false)) = true := by
+    show (IntWidth.beq .isize .isize && Nat.blt cap.toNat (Nat.pow 2 63)) = true
+    exact hCapLt
   delta encodeValV2; dsimp only; delta encodeValV2._f; dsimp only
   rw [hChk]; try dsimp only
-  rw [ite_bool_false (!Nat.blt cap.toNat isizeMaxBytes)
-    (by rw [hCapLt]; rfl)]
   rfl
 
 private theorem encodeValV2_box_slice_u8 (aid : AllocId) (len : UInt64) :
@@ -1557,7 +1564,9 @@ private theorem evalStepV2_coreCall {p : Program} {frame : FrameState}
     (hCall :
       execCoreCallOpWithMem mem op typedArgs dstTy = .ok (resVal, mem2))
     (hWp : writePlaceV2 body.locals locals1 mem2 dst dstTy resVal =
-      .ok (locals2, mem3)) :
+      .ok (locals2, mem3))
+    (hAdm : coreCallOperandsAdmittedV2 frame.locals op args dst = true :=
+      by rfl) :
     evalStepV2 p ⟨[frame], cm, mem⟩ =
       .step ⟨[
         { frame with
@@ -1565,7 +1574,10 @@ private theorem evalStepV2_coreCall {p : Program} {frame : FrameState}
       := by
   rw [evalStepV2_term rfl hB hBB hEnd (by rw [hTerm])]
   unfold evalTerminatorV2; rw [hTerm]; dsimp only
-  rw [ite_bool_false (!dst.projection.isEmpty) (by rw [hNoProj]; rfl)]
+  rw [ite_bool_false
+    (!dst.projection.isEmpty ||
+      !coreCallOperandsAdmittedV2 frame.locals op args dst)
+    (by rw [hNoProj, hAdm]; rfl)]
   have hCall' : execCoreCallOpWithMemOutcome mem op typedArgs dstTy =
       .ok resVal mem2 := coreOutcome_eq_ok hCall
   rw [hTy]; dsimp only; rw [hArgs]; dsimp only
@@ -6992,8 +7004,12 @@ private theorem body2_ok (q : Query)
               some (CoreCallOutcome.ok (Val.vec ⟨none, 1, .isize⟩
                 (UInt64.ofNat capSv.bits.toNat) 0) m0)
             rw [hCap0]; rfl
-          have hChkVec : checkValV2 resVec (.vec (.int .i8 false)) = true :=
-            rfl
+          have hChkVec : checkValV2 resVec (.vec (.int .i8 false)) = true := by
+            show (IntWidth.beq IntWidth.isize IntWidth.isize &&
+              Nat.blt (UInt64.ofNat capSv.bits.toNat).toNat (Nat.pow 2 63)) =
+                true
+            rw [uint64_toNat_ofNat_of_lt (Nat.lt_trans hCapBits isize_lt_u64)]
+            exact Nat.ble_eq.mpr hCapBits
           have hStepCall : evalStepV2 (entryProgForBody Captured.program 2)
               ⟨[⟨2, 0, 2,
                 [.immediate none, .immediate (some (.scalar capSv)),
@@ -7065,8 +7081,12 @@ private theorem body2_ok (q : Query)
               (by rw [Nat.blt_eq.mpr hCapBits]; rfl)]
             rw [ite_bool_false (Nat.beq n 0) hZero]
             rfl
-          have hChkVec : checkValV2 resVec (.vec (.int .i8 false)) = true :=
-            rfl
+          have hChkVec : checkValV2 resVec (.vec (.int .i8 false)) = true := by
+            show (IntWidth.beq IntWidth.isize IntWidth.isize &&
+              Nat.blt (UInt64.ofNat capSv.bits.toNat).toNat (Nat.pow 2 63)) =
+                true
+            rw [uint64_toNat_ofNat_of_lt (Nat.lt_trans hCapBits isize_lt_u64)]
+            exact Nat.ble_eq.mpr hCapBits
           have hStepCall : evalStepV2 (entryProgForBody Captured.program 2)
               ⟨[⟨2, 0, 2,
                 [.immediate none, .immediate (some (.scalar capSv)),
@@ -7998,11 +8018,6 @@ private theorem uint64_toNat_lt (c : UInt64) : c.toNat < 256 ^ 8 := by
   cases c with
   | ofBitVec bv => exact bv.isLt
 
-private theorem uint64_toNat_ofNat_of_lt {n : Nat} (h : n < 2 ^ 64) :
-    (UInt64.ofNat n).toNat = n := by
-  change (BitVec.ofNat 64 n).toNat = n
-  rw [BitVec.toNat_ofNat]; exact Nat.mod_eq_of_lt h
-
 private theorem decode_le8 (c : UInt64) :
     UInt64.ofNat (decodeUInt profileV2TargetEndian
       (encodeUInt .little 8 c.toNat)) = c := by
@@ -8605,8 +8620,6 @@ private theorem nat_max_lt {a b n : Nat} (ha : a < n) (hb : b < n) :
   have h := Nat.max_le.mpr ⟨ha, hb⟩
   rw [Nat.succ_max_succ] at h
   exact h
-
-private theorem isize_lt_u64 : isizeMaxBytes < Nat.pow 2 64 := by decide
 
 private theorem uint64_eq_of_toNat_eq {a b : UInt64}
     (h : a.toNat = b.toNat) : a = b := by

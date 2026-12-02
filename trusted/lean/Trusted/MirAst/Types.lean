@@ -442,8 +442,8 @@ Constructor correspondence:
   layout of `defn` is finite: a `Box<Self>` field is one thin pointer whatever
   `Self` is. Every occurrence of the struct is the same closed term, so
   syntactic equality (`MirTy.beq`) is type equality.
-  `Trusted.MirSemantics.recTyWfV2` and `recTysCoherentV2` check these
-  conditions at body admission; mutually recursive types are refused.
+  `Trusted.MirSemantics.recTysAdmittedV2` checks these conditions at body
+  admission; mutually recursive types are refused.
 - `.recSelf id` is the recursive occurrence of the enclosing `.recAdt id _`;
   `Trusted.MirSemantics.unfoldRecV2` replaces it by that closed term.
 - `.adtEnum layout variants` corresponds to an enum `TyKind::Adt(def, args)`

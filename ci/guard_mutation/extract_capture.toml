@@ -6,6 +6,7 @@
 # This file may not be copied, modified, or distributed except according to
 # those terms.
 # rustc-capture extraction guards (extract_capture).
+
 [[guards]]
 guard_id = "extract_profile_require_mir_preserve_ub"
 target_file = "trusted/rustc-capture/src/capture.rs"
@@ -523,3 +524,596 @@ const F: usize = file!().len();
 pub fn selected(x: usize) -> usize { x.wrapping_add(F) }
 """
 expected_baseline_diagnostic = "macro is unsupported during capture"
+
+[[guards]]
+guard_id = "capture_instance_depth_bound"
+target_file = "trusted/rustc-capture/src/capture.rs"
+mode = "capture"
+description = "capture_called_instance bounds the depth of chained calls of generic functions, each instantiated by its caller"
+anchor = "            if depth > MAX_INSTANTIATION_DEPTH {"
+replacement = "            if false {"
+negative_source = """
+fn a0<T: Copy>(x: T) -> T { a1(x) }
+fn a1<T: Copy>(x: T) -> T { a2(x) }
+fn a2<T: Copy>(x: T) -> T { a3(x) }
+fn a3<T: Copy>(x: T) -> T { a4(x) }
+fn a4<T: Copy>(x: T) -> T { a5(x) }
+fn a5<T: Copy>(x: T) -> T { a6(x) }
+fn a6<T: Copy>(x: T) -> T { a7(x) }
+fn a7<T: Copy>(x: T) -> T { a8(x) }
+fn a8<T: Copy>(x: T) -> T { a9(x) }
+fn a9<T: Copy>(x: T) -> T { a10(x) }
+fn a10<T: Copy>(x: T) -> T { a11(x) }
+fn a11<T: Copy>(x: T) -> T { a12(x) }
+fn a12<T: Copy>(x: T) -> T { a13(x) }
+fn a13<T: Copy>(x: T) -> T { a14(x) }
+fn a14<T: Copy>(x: T) -> T { a15(x) }
+fn a15<T: Copy>(x: T) -> T { a16(x) }
+fn a16<T: Copy>(x: T) -> T { a17(x) }
+fn a17<T: Copy>(x: T) -> T { a18(x) }
+fn a18<T: Copy>(x: T) -> T { a19(x) }
+fn a19<T: Copy>(x: T) -> T { a20(x) }
+fn a20<T: Copy>(x: T) -> T { a21(x) }
+fn a21<T: Copy>(x: T) -> T { a22(x) }
+fn a22<T: Copy>(x: T) -> T { a23(x) }
+fn a23<T: Copy>(x: T) -> T { a24(x) }
+fn a24<T: Copy>(x: T) -> T { a25(x) }
+fn a25<T: Copy>(x: T) -> T { a26(x) }
+fn a26<T: Copy>(x: T) -> T { a27(x) }
+fn a27<T: Copy>(x: T) -> T { a28(x) }
+fn a28<T: Copy>(x: T) -> T { a29(x) }
+fn a29<T: Copy>(x: T) -> T { a30(x) }
+fn a30<T: Copy>(x: T) -> T { a31(x) }
+fn a31<T: Copy>(x: T) -> T { a32(x) }
+fn a32<T: Copy>(x: T) -> T { a33(x) }
+fn a33<T: Copy>(x: T) -> T { a34(x) }
+fn a34<T: Copy>(x: T) -> T { x }
+pub fn selected(x: u8) -> u8 { a0(x) }
+"""
+expected_baseline_diagnostic = "instantiation depth exceeds 32"
+
+[[guards]]
+guard_id = "capture_instance_count_bound"
+target_file = "trusted/rustc-capture/src/capture.rs"
+mode = "capture"
+description = "capture_called_instance bounds the number of distinct generic-function instances"
+anchor = "            if self.instance_indices.len() >= MAX_CALLED_INSTANCES {"
+replacement = "            if false {"
+negative_source = """
+fn id<const N: usize>() -> usize { N }
+pub fn selected() -> usize {
+    let mut s = 0;
+    s ^= id::<0>();
+    s ^= id::<1>();
+    s ^= id::<2>();
+    s ^= id::<3>();
+    s ^= id::<4>();
+    s ^= id::<5>();
+    s ^= id::<6>();
+    s ^= id::<7>();
+    s ^= id::<8>();
+    s ^= id::<9>();
+    s ^= id::<10>();
+    s ^= id::<11>();
+    s ^= id::<12>();
+    s ^= id::<13>();
+    s ^= id::<14>();
+    s ^= id::<15>();
+    s ^= id::<16>();
+    s ^= id::<17>();
+    s ^= id::<18>();
+    s ^= id::<19>();
+    s ^= id::<20>();
+    s ^= id::<21>();
+    s ^= id::<22>();
+    s ^= id::<23>();
+    s ^= id::<24>();
+    s ^= id::<25>();
+    s ^= id::<26>();
+    s ^= id::<27>();
+    s ^= id::<28>();
+    s ^= id::<29>();
+    s ^= id::<30>();
+    s ^= id::<31>();
+    s ^= id::<32>();
+    s ^= id::<33>();
+    s ^= id::<34>();
+    s ^= id::<35>();
+    s ^= id::<36>();
+    s ^= id::<37>();
+    s ^= id::<38>();
+    s ^= id::<39>();
+    s ^= id::<40>();
+    s ^= id::<41>();
+    s ^= id::<42>();
+    s ^= id::<43>();
+    s ^= id::<44>();
+    s ^= id::<45>();
+    s ^= id::<46>();
+    s ^= id::<47>();
+    s ^= id::<48>();
+    s ^= id::<49>();
+    s ^= id::<50>();
+    s ^= id::<51>();
+    s ^= id::<52>();
+    s ^= id::<53>();
+    s ^= id::<54>();
+    s ^= id::<55>();
+    s ^= id::<56>();
+    s ^= id::<57>();
+    s ^= id::<58>();
+    s ^= id::<59>();
+    s ^= id::<60>();
+    s ^= id::<61>();
+    s ^= id::<62>();
+    s ^= id::<63>();
+    s ^= id::<64>();
+    s ^= id::<65>();
+    s ^= id::<66>();
+    s ^= id::<67>();
+    s ^= id::<68>();
+    s ^= id::<69>();
+    s ^= id::<70>();
+    s ^= id::<71>();
+    s ^= id::<72>();
+    s ^= id::<73>();
+    s ^= id::<74>();
+    s ^= id::<75>();
+    s ^= id::<76>();
+    s ^= id::<77>();
+    s ^= id::<78>();
+    s ^= id::<79>();
+    s ^= id::<80>();
+    s ^= id::<81>();
+    s ^= id::<82>();
+    s ^= id::<83>();
+    s ^= id::<84>();
+    s ^= id::<85>();
+    s ^= id::<86>();
+    s ^= id::<87>();
+    s ^= id::<88>();
+    s ^= id::<89>();
+    s ^= id::<90>();
+    s ^= id::<91>();
+    s ^= id::<92>();
+    s ^= id::<93>();
+    s ^= id::<94>();
+    s ^= id::<95>();
+    s ^= id::<96>();
+    s ^= id::<97>();
+    s ^= id::<98>();
+    s ^= id::<99>();
+    s ^= id::<100>();
+    s ^= id::<101>();
+    s ^= id::<102>();
+    s ^= id::<103>();
+    s ^= id::<104>();
+    s ^= id::<105>();
+    s ^= id::<106>();
+    s ^= id::<107>();
+    s ^= id::<108>();
+    s ^= id::<109>();
+    s ^= id::<110>();
+    s ^= id::<111>();
+    s ^= id::<112>();
+    s ^= id::<113>();
+    s ^= id::<114>();
+    s ^= id::<115>();
+    s ^= id::<116>();
+    s ^= id::<117>();
+    s ^= id::<118>();
+    s ^= id::<119>();
+    s ^= id::<120>();
+    s ^= id::<121>();
+    s ^= id::<122>();
+    s ^= id::<123>();
+    s ^= id::<124>();
+    s ^= id::<125>();
+    s ^= id::<126>();
+    s ^= id::<127>();
+    s ^= id::<128>();
+    s ^= id::<129>();
+    s ^= id::<130>();
+    s ^= id::<131>();
+    s ^= id::<132>();
+    s ^= id::<133>();
+    s ^= id::<134>();
+    s ^= id::<135>();
+    s ^= id::<136>();
+    s ^= id::<137>();
+    s ^= id::<138>();
+    s ^= id::<139>();
+    s ^= id::<140>();
+    s ^= id::<141>();
+    s ^= id::<142>();
+    s ^= id::<143>();
+    s ^= id::<144>();
+    s ^= id::<145>();
+    s ^= id::<146>();
+    s ^= id::<147>();
+    s ^= id::<148>();
+    s ^= id::<149>();
+    s ^= id::<150>();
+    s ^= id::<151>();
+    s ^= id::<152>();
+    s ^= id::<153>();
+    s ^= id::<154>();
+    s ^= id::<155>();
+    s ^= id::<156>();
+    s ^= id::<157>();
+    s ^= id::<158>();
+    s ^= id::<159>();
+    s ^= id::<160>();
+    s ^= id::<161>();
+    s ^= id::<162>();
+    s ^= id::<163>();
+    s ^= id::<164>();
+    s ^= id::<165>();
+    s ^= id::<166>();
+    s ^= id::<167>();
+    s ^= id::<168>();
+    s ^= id::<169>();
+    s ^= id::<170>();
+    s ^= id::<171>();
+    s ^= id::<172>();
+    s ^= id::<173>();
+    s ^= id::<174>();
+    s ^= id::<175>();
+    s ^= id::<176>();
+    s ^= id::<177>();
+    s ^= id::<178>();
+    s ^= id::<179>();
+    s ^= id::<180>();
+    s ^= id::<181>();
+    s ^= id::<182>();
+    s ^= id::<183>();
+    s ^= id::<184>();
+    s ^= id::<185>();
+    s ^= id::<186>();
+    s ^= id::<187>();
+    s ^= id::<188>();
+    s ^= id::<189>();
+    s ^= id::<190>();
+    s ^= id::<191>();
+    s ^= id::<192>();
+    s ^= id::<193>();
+    s ^= id::<194>();
+    s ^= id::<195>();
+    s ^= id::<196>();
+    s ^= id::<197>();
+    s ^= id::<198>();
+    s ^= id::<199>();
+    s ^= id::<200>();
+    s ^= id::<201>();
+    s ^= id::<202>();
+    s ^= id::<203>();
+    s ^= id::<204>();
+    s ^= id::<205>();
+    s ^= id::<206>();
+    s ^= id::<207>();
+    s ^= id::<208>();
+    s ^= id::<209>();
+    s ^= id::<210>();
+    s ^= id::<211>();
+    s ^= id::<212>();
+    s ^= id::<213>();
+    s ^= id::<214>();
+    s ^= id::<215>();
+    s ^= id::<216>();
+    s ^= id::<217>();
+    s ^= id::<218>();
+    s ^= id::<219>();
+    s ^= id::<220>();
+    s ^= id::<221>();
+    s ^= id::<222>();
+    s ^= id::<223>();
+    s ^= id::<224>();
+    s ^= id::<225>();
+    s ^= id::<226>();
+    s ^= id::<227>();
+    s ^= id::<228>();
+    s ^= id::<229>();
+    s ^= id::<230>();
+    s ^= id::<231>();
+    s ^= id::<232>();
+    s ^= id::<233>();
+    s ^= id::<234>();
+    s ^= id::<235>();
+    s ^= id::<236>();
+    s ^= id::<237>();
+    s ^= id::<238>();
+    s ^= id::<239>();
+    s ^= id::<240>();
+    s ^= id::<241>();
+    s ^= id::<242>();
+    s ^= id::<243>();
+    s ^= id::<244>();
+    s ^= id::<245>();
+    s ^= id::<246>();
+    s ^= id::<247>();
+    s ^= id::<248>();
+    s ^= id::<249>();
+    s ^= id::<250>();
+    s ^= id::<251>();
+    s ^= id::<252>();
+    s ^= id::<253>();
+    s ^= id::<254>();
+    s ^= id::<255>();
+    s ^= id::<256>();
+    s ^= id::<257>();
+    s ^= id::<258>();
+    s ^= id::<259>();
+    s ^= id::<260>();
+    s ^= id::<261>();
+    s ^= id::<262>();
+    s ^= id::<263>();
+    s ^= id::<264>();
+    s ^= id::<265>();
+    s ^= id::<266>();
+    s ^= id::<267>();
+    s ^= id::<268>();
+    s ^= id::<269>();
+    s ^= id::<270>();
+    s ^= id::<271>();
+    s ^= id::<272>();
+    s ^= id::<273>();
+    s ^= id::<274>();
+    s ^= id::<275>();
+    s ^= id::<276>();
+    s ^= id::<277>();
+    s ^= id::<278>();
+    s ^= id::<279>();
+    s ^= id::<280>();
+    s ^= id::<281>();
+    s ^= id::<282>();
+    s ^= id::<283>();
+    s ^= id::<284>();
+    s ^= id::<285>();
+    s ^= id::<286>();
+    s ^= id::<287>();
+    s ^= id::<288>();
+    s ^= id::<289>();
+    s ^= id::<290>();
+    s ^= id::<291>();
+    s ^= id::<292>();
+    s ^= id::<293>();
+    s ^= id::<294>();
+    s ^= id::<295>();
+    s ^= id::<296>();
+    s ^= id::<297>();
+    s ^= id::<298>();
+    s ^= id::<299>();
+    s ^= id::<300>();
+    s ^= id::<301>();
+    s ^= id::<302>();
+    s ^= id::<303>();
+    s ^= id::<304>();
+    s ^= id::<305>();
+    s ^= id::<306>();
+    s ^= id::<307>();
+    s ^= id::<308>();
+    s ^= id::<309>();
+    s ^= id::<310>();
+    s ^= id::<311>();
+    s ^= id::<312>();
+    s ^= id::<313>();
+    s ^= id::<314>();
+    s ^= id::<315>();
+    s ^= id::<316>();
+    s ^= id::<317>();
+    s ^= id::<318>();
+    s ^= id::<319>();
+    s ^= id::<320>();
+    s ^= id::<321>();
+    s ^= id::<322>();
+    s ^= id::<323>();
+    s ^= id::<324>();
+    s ^= id::<325>();
+    s ^= id::<326>();
+    s ^= id::<327>();
+    s ^= id::<328>();
+    s ^= id::<329>();
+    s ^= id::<330>();
+    s ^= id::<331>();
+    s ^= id::<332>();
+    s ^= id::<333>();
+    s ^= id::<334>();
+    s ^= id::<335>();
+    s ^= id::<336>();
+    s ^= id::<337>();
+    s ^= id::<338>();
+    s ^= id::<339>();
+    s ^= id::<340>();
+    s ^= id::<341>();
+    s ^= id::<342>();
+    s ^= id::<343>();
+    s ^= id::<344>();
+    s ^= id::<345>();
+    s ^= id::<346>();
+    s ^= id::<347>();
+    s ^= id::<348>();
+    s ^= id::<349>();
+    s ^= id::<350>();
+    s ^= id::<351>();
+    s ^= id::<352>();
+    s ^= id::<353>();
+    s ^= id::<354>();
+    s ^= id::<355>();
+    s ^= id::<356>();
+    s ^= id::<357>();
+    s ^= id::<358>();
+    s ^= id::<359>();
+    s ^= id::<360>();
+    s ^= id::<361>();
+    s ^= id::<362>();
+    s ^= id::<363>();
+    s ^= id::<364>();
+    s ^= id::<365>();
+    s ^= id::<366>();
+    s ^= id::<367>();
+    s ^= id::<368>();
+    s ^= id::<369>();
+    s ^= id::<370>();
+    s ^= id::<371>();
+    s ^= id::<372>();
+    s ^= id::<373>();
+    s ^= id::<374>();
+    s ^= id::<375>();
+    s ^= id::<376>();
+    s ^= id::<377>();
+    s ^= id::<378>();
+    s ^= id::<379>();
+    s ^= id::<380>();
+    s ^= id::<381>();
+    s ^= id::<382>();
+    s ^= id::<383>();
+    s ^= id::<384>();
+    s ^= id::<385>();
+    s ^= id::<386>();
+    s ^= id::<387>();
+    s ^= id::<388>();
+    s ^= id::<389>();
+    s ^= id::<390>();
+    s ^= id::<391>();
+    s ^= id::<392>();
+    s ^= id::<393>();
+    s ^= id::<394>();
+    s ^= id::<395>();
+    s ^= id::<396>();
+    s ^= id::<397>();
+    s ^= id::<398>();
+    s ^= id::<399>();
+    s ^= id::<400>();
+    s ^= id::<401>();
+    s ^= id::<402>();
+    s ^= id::<403>();
+    s ^= id::<404>();
+    s ^= id::<405>();
+    s ^= id::<406>();
+    s ^= id::<407>();
+    s ^= id::<408>();
+    s ^= id::<409>();
+    s ^= id::<410>();
+    s ^= id::<411>();
+    s ^= id::<412>();
+    s ^= id::<413>();
+    s ^= id::<414>();
+    s ^= id::<415>();
+    s ^= id::<416>();
+    s ^= id::<417>();
+    s ^= id::<418>();
+    s ^= id::<419>();
+    s ^= id::<420>();
+    s ^= id::<421>();
+    s ^= id::<422>();
+    s ^= id::<423>();
+    s ^= id::<424>();
+    s ^= id::<425>();
+    s ^= id::<426>();
+    s ^= id::<427>();
+    s ^= id::<428>();
+    s ^= id::<429>();
+    s ^= id::<430>();
+    s ^= id::<431>();
+    s ^= id::<432>();
+    s ^= id::<433>();
+    s ^= id::<434>();
+    s ^= id::<435>();
+    s ^= id::<436>();
+    s ^= id::<437>();
+    s ^= id::<438>();
+    s ^= id::<439>();
+    s ^= id::<440>();
+    s ^= id::<441>();
+    s ^= id::<442>();
+    s ^= id::<443>();
+    s ^= id::<444>();
+    s ^= id::<445>();
+    s ^= id::<446>();
+    s ^= id::<447>();
+    s ^= id::<448>();
+    s ^= id::<449>();
+    s ^= id::<450>();
+    s ^= id::<451>();
+    s ^= id::<452>();
+    s ^= id::<453>();
+    s ^= id::<454>();
+    s ^= id::<455>();
+    s ^= id::<456>();
+    s ^= id::<457>();
+    s ^= id::<458>();
+    s ^= id::<459>();
+    s ^= id::<460>();
+    s ^= id::<461>();
+    s ^= id::<462>();
+    s ^= id::<463>();
+    s ^= id::<464>();
+    s ^= id::<465>();
+    s ^= id::<466>();
+    s ^= id::<467>();
+    s ^= id::<468>();
+    s ^= id::<469>();
+    s ^= id::<470>();
+    s ^= id::<471>();
+    s ^= id::<472>();
+    s ^= id::<473>();
+    s ^= id::<474>();
+    s ^= id::<475>();
+    s ^= id::<476>();
+    s ^= id::<477>();
+    s ^= id::<478>();
+    s ^= id::<479>();
+    s ^= id::<480>();
+    s ^= id::<481>();
+    s ^= id::<482>();
+    s ^= id::<483>();
+    s ^= id::<484>();
+    s ^= id::<485>();
+    s ^= id::<486>();
+    s ^= id::<487>();
+    s ^= id::<488>();
+    s ^= id::<489>();
+    s ^= id::<490>();
+    s ^= id::<491>();
+    s ^= id::<492>();
+    s ^= id::<493>();
+    s ^= id::<494>();
+    s ^= id::<495>();
+    s ^= id::<496>();
+    s ^= id::<497>();
+    s ^= id::<498>();
+    s ^= id::<499>();
+    s ^= id::<500>();
+    s ^= id::<501>();
+    s ^= id::<502>();
+    s ^= id::<503>();
+    s ^= id::<504>();
+    s ^= id::<505>();
+    s ^= id::<506>();
+    s ^= id::<507>();
+    s ^= id::<508>();
+    s ^= id::<509>();
+    s ^= id::<510>();
+    s ^= id::<511>();
+    s ^= id::<512>();
+    s
+}
+"""
+expected_baseline_diagnostic = "more than 512 generic-function instances"
+
+[[guards]]
+guard_id = "capture_called_instance_rejects_stubbed_item"
+target_file = "trusted/rustc-capture/src/capture.rs"
+mode = "capture"
+description = "capture_called_instance refuses calls to generic or predicated items marked #[anneal::assume_stub] or --assume-stub"
+anchor = "            if self.stub_index.is_stubbed(resolved_local) {"
+replacement = "            if false {"
+negative_source = """
+#![feature(register_tool)]
+#![register_tool(anneal)]
+#[anneal::assume_stub(reason = "generic stub")]
+fn stub_id<T: Copy>(x: T) -> T { x }
+pub fn selected(x: u32) -> u32 { stub_id(x) }
+"""
+expected_baseline_diagnostic = "calls to generic or instantiated stubbed items are unsupported"
+allow_unstable_features = ["register_tool"]

@@ -95,7 +95,7 @@
     },
     {
       "path": "theory/Anneal/EffectGenV2.lean",
-      "sha256": "5180153d9b5e80b7ce4fd37d3babbb89f5036a7fb430ad16845aea347602df65"
+      "sha256": "e935f48f8f22671b6b4248ed186c18fab6e4d10fc1ee96108feead7e95a1086c"
     },
     {
       "path": "theory/Anneal/ElfAArch64.lean",
@@ -243,7 +243,7 @@
     },
     {
       "path": "theory/Anneal/MirWp/V2Memory.lean",
-      "sha256": "a2bf3158010a3b5b9e6cab7bbef237d251d052592184b7ebcb1a40d89802f53f"
+      "sha256": "e875cafb0a633a596e6ff01d4599f419d3e3a0c00f17f3dacce62900f0b73bbc"
     },
     {
       "path": "theory/Anneal/MirWp/V2ReturnMem.lean",
@@ -251,7 +251,7 @@
     },
     {
       "path": "theory/Anneal/MirWp/V2StepShield.lean",
-      "sha256": "5b426d9d146b76d65a0bb94a3a9005191e736e7350733f3e77255df2a47735d5"
+      "sha256": "873d51294d4c49f27e5cd2096c8174bbbb6234d3466c82ef48c5994e524bb2c8"
     },
     {
       "path": "theory/Anneal/NatBitwise.lean",
@@ -323,7 +323,7 @@
     },
     {
       "path": "theory/Anneal/VecFrameV2.lean",
-      "sha256": "db0c0e3c039d4e9103797264a3b1cad6e53841cf072f4d7594a6a9bb900ef7f2"
+      "sha256": "bbf6733517067678fd93ce6b5d0c41142ef6838cc7354b53c113e5e4c9762597"
     },
     {
       "path": "theory/Anneal/WlpInvV2.lean",
@@ -331,7 +331,7 @@
     },
     {
       "path": "theory/Anneal/WlpStepV2.lean",
-      "sha256": "c051bf4a88b4395ed895090cc7b91d56f35a0fdad94ebff4e128880d426f10af"
+      "sha256": "93492493b4df471133ab0e13e322f37ea398b589206867d937ac35eaf543593b"
     },
     {
       "path": "theory/Anneal/Wp.lean",

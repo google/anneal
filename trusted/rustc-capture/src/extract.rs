@@ -2993,6 +2993,7 @@ fn promote_box_as_ref(
             }
             let term_ok = match terminator {
                 RawTerminator::LocalCall { args, dst, .. }
+                | RawTerminator::InstanceCall { args, dst, .. }
                 | RawTerminator::LocalCallNe { args, dst, .. }
                 | RawTerminator::LocalCallVia { args, dst, .. } => {
                     *dst != lid && args.iter().all(|a| operand_only_shared_deref_reads(a, lid))
@@ -3994,6 +3995,16 @@ pub(crate) enum RawTerminator {
         target: Option<u32>,
         unwind: ir::UnwindAction,
     },
+    /// A call of a monomorphic instance of a generic crate-local function,
+    /// the body's `slot`-th entry of [`ExtractedBody::instances`], which
+    /// capture extracts as its own body (transitive instantiation).
+    InstanceCall {
+        slot: usize,
+        args: Vec<ir::Operand>,
+        dst: u32,
+        target: Option<u32>,
+        unwind: ir::UnwindAction,
+    },
     /// The provided `PartialEq::ne`, executed as a call to the crate-local
     /// `eq` item `eq_callee` ([`default_partial_eq_ne`]).
     LocalCallNe {
@@ -4016,7 +4027,7 @@ pub(crate) enum RawTerminator {
 }
 
 #[derive(Clone, Debug)]
-pub(crate) struct ExtractedBody {
+pub(crate) struct ExtractedBody<'tcx> {
     arg_count: usize,
     is_unsafe: bool,
     local_tys: Vec<ir::Ty>,
@@ -4025,11 +4036,14 @@ pub(crate) struct ExtractedBody {
     is_external: bool,
     abi: ir::AbiKind,
     local_callees: Vec<LocalDefId>,
+    /// The distinct generic-function instances this body calls, indexed by
+    /// [`RawTerminator::InstanceCall::slot`].
+    instances: Vec<ty::Instance<'tcx>>,
     callees: BTreeSet<String>,
     ffi_export: Option<crate::ffi_exports::ExtractedFfiExport>,
 }
 
-impl ExtractedBody {
+impl<'tcx> ExtractedBody<'tcx> {
     pub(crate) fn is_external(&self) -> bool {
         self.is_external
     }
@@ -4038,9 +4052,18 @@ impl ExtractedBody {
         &self.local_callees
     }
 
+    pub(crate) fn instances(&self) -> &[ty::Instance<'tcx>] {
+        &self.instances
+    }
+
+    /// Resolve calls to body indices: a [`RawTerminator::LocalCall`] (and its
+    /// `Ne`/`Via` forms) through `body_indices`, keyed by definition, and a
+    /// [`RawTerminator::InstanceCall`] through `instance_indices`, the body
+    /// index of each entry of [`Self::instances`].
     pub(crate) fn resolve(
         self,
         body_indices: &BTreeMap<u32, usize>,
+        instance_indices: &[usize],
     ) -> Result<(ir::Body, Option<crate::ffi_exports::ExtractedFfiExport>)> {
         if self.is_external {
             if !self.blocks.is_empty() {
@@ -4070,6 +4093,24 @@ impl ExtractedBody {
                         let key = callee.local_def_index.as_u32();
                         let body_index = *body_indices.get(&key).ok_or_else(|| {
                             format!("resolved body index missing for local callee {callee:?}")
+                        })?;
+                        ir::Terminator::Call {
+                            callee: body_index,
+                            args,
+                            dst,
+                            target,
+                            unwind,
+                        }
+                    }
+                    RawTerminator::InstanceCall {
+                        slot,
+                        args,
+                        dst,
+                        target,
+                        unwind,
+                    } => {
+                        let body_index = *instance_indices.get(slot).ok_or_else(|| {
+                            format!("resolved body index missing for instance callee {slot}")
                         })?;
                         ir::Terminator::Call {
                             callee: body_index,
@@ -5292,6 +5333,7 @@ fn terminator<'tcx>(
     typing_env: TypingEnv<'tcx>,
     body: &mir::Body<'tcx>,
     term: &mir::TerminatorKind<'tcx>,
+    instances: &mut Vec<ty::Instance<'tcx>>,
 ) -> Result<RawTerminator> {
     let local_decls = &body.local_decls;
     Ok(match term {
@@ -5404,18 +5446,38 @@ fn terminator<'tcx>(
             if let Some(callee) =
                 local_trait_impl_callee(tcx, typing_env, callee_did, generic_args)?
             {
-                RawTerminator::LocalCall {
-                    callee,
-                    args,
-                    dst: local(destination)?,
-                    target: Some(target_bb.as_u32()),
-                    unwind: unwind_action(*unwind, "call")?,
+                match callee {
+                    LocalCallTarget::Def(callee) => RawTerminator::LocalCall {
+                        callee,
+                        args,
+                        dst: local(destination)?,
+                        target: Some(target_bb.as_u32()),
+                        unwind: unwind_action(*unwind, "call")?,
+                    },
+                    LocalCallTarget::Instance(instance) => RawTerminator::InstanceCall {
+                        slot: instance_slot(instances, instance),
+                        args,
+                        dst: local(destination)?,
+                        target: Some(target_bb.as_u32()),
+                        unwind: unwind_action(*unwind, "call")?,
+                    },
                 }
             } else if let Some(eq_callee) =
                 default_partial_eq_ne(tcx, typing_env, callee_did, generic_args)?
             {
                 RawTerminator::LocalCallNe {
                     eq_callee,
+                    args,
+                    dst: local(destination)?,
+                    target: Some(target_bb.as_u32()),
+                    unwind: unwind_action(*unwind, "call")?,
+                }
+            } else if let Some((callee, greater, or_equal)) =
+                default_partial_ord(tcx, typing_env, callee_did, generic_args)?
+            {
+                RawTerminator::LocalCallVia {
+                    via: ir::CallVia::PartialOrd { greater, or_equal },
+                    callee,
                     args,
                     dst: local(destination)?,
                     target: Some(target_bb.as_u32()),
@@ -5491,10 +5553,15 @@ fn terminator<'tcx>(
                 let Some(local_callee) = callee_did.as_local() else {
                     return Err(format!("calls to external function `{path}` are unsupported"));
                 };
-                if !generic_args.is_empty() || tcx.generics_of(callee_did).count() != 0 {
-                    return Err(format!(
-                        "calls to generic or monomorphized functions (`{path}`) are unsupported"
-                    ));
+                if !is_uninstantiated_callable(tcx, callee_did) {
+                    let instance = generic_call_instance(tcx, callee_did, generic_args, &path)?;
+                    return Ok(RawTerminator::InstanceCall {
+                        slot: instance_slot(instances, instance),
+                        args,
+                        dst: local(destination)?,
+                        target: Some(target_bb.as_u32()),
+                        unwind: unwind_action(*unwind, "call")?,
+                    });
                 }
                 if ctfe::def_requires_caller_location(tcx, callee_did) {
                     return Err(format!(
@@ -5686,7 +5753,7 @@ fn local_trait_impl_callee<'tcx>(
     typing_env: TypingEnv<'tcx>,
     def_id: DefId,
     fn_args: ty::GenericArgsRef<'tcx>,
-) -> Result<Option<LocalDefId>> {
+) -> Result<Option<LocalCallTarget<'tcx>>> {
     let resolved = match ty::Instance::try_resolve(tcx, typing_env, def_id, fn_args) {
         Ok(Some(ty::Instance { def: ty::InstanceKind::Item(resolved), .. }))
             if resolved != def_id =>
@@ -5699,19 +5766,98 @@ fn local_trait_impl_callee<'tcx>(
         return Ok(None);
     };
     let path = item_identity(tcx, resolved);
-    if !matches!(tcx.def_kind(resolved), DefKind::AssocFn)
-        || tcx.generics_of(resolved).count() != 0
-    {
+    if !matches!(tcx.def_kind(resolved), DefKind::AssocFn) {
         return Err(format!(
             "calls to generic or monomorphized functions (`{path}`) are unsupported"
         ));
+    }
+    // A generic impl item (a generic method, or one of a generic impl) runs
+    // as the monomorphic instance the call resolves to.
+    if !is_uninstantiated_callable(tcx, resolved) {
+        let instance = generic_call_instance(tcx, def_id, fn_args, &path)?;
+        return Ok(Some(LocalCallTarget::Instance(instance)));
     }
     if tcx.codegen_fn_attrs(resolved).flags.contains(CodegenFnAttrFlags::TRACK_CALLER) {
         return Err(format!(
             "intra-crate calls to #[track_caller] function `{path}` are unsupported"
         ));
     }
-    Ok(Some(local))
+    Ok(Some(LocalCallTarget::Def(local)))
+}
+
+/// Whether the crate-local callable `def` is captured as its own definition,
+/// without instantiation, as `body_inner` does for a body with no instance:
+/// every generic parameter of `def` and its parents is a lifetime, and none of
+/// them has predicates. Lifetimes select no runtime value or layout, so every
+/// instantiation of such a definition captures to the same body, and a call
+/// to it is a [`RawTerminator::LocalCall`] keyed by the definition rather
+/// than an instance with its own (equal) identity.
+pub(crate) fn is_uninstantiated_callable(tcx: TyCtxt<'_>, def: DefId) -> bool {
+    let mut cur = Some(def);
+    while let Some(did) = cur {
+        let gens = tcx.generics_of(did);
+        if gens
+            .own_params
+            .iter()
+            .any(|param| !matches!(param.kind, ty::GenericParamDefKind::Lifetime))
+            || !tcx.predicates_of(did).predicates.is_empty()
+        {
+            return false;
+        }
+        cur = gens.parent;
+    }
+    true
+}
+
+/// The crate-local callee of a [`RawTerminator::LocalCall`] (a definition
+/// without generics, captured as itself) or [`RawTerminator::InstanceCall`]
+/// (a monomorphic instance of a generic function).
+pub(crate) enum LocalCallTarget<'tcx> {
+    Def(LocalDefId),
+    Instance(ty::Instance<'tcx>),
+}
+
+/// Resolve a call of the generic crate-local function `callee` with the
+/// generic arguments `args` of an already monomorphic body to the instance it
+/// runs ([`crate::mono::resolve_concrete_instance`]), which capture then
+/// extracts as its own body. The resolved item must satisfy the other
+/// restrictions on an intra-crate callee: no `#[track_caller]`.
+///
+/// `rustc`'s monomorphization collector resolves a direct call the same way,
+/// from the callee's `ty::FnDef(def_id, args)`: `ty::Instance::expect_resolve`
+/// with `ty::TypingEnv::fully_monomorphized()`, `def_id`, and `args`
+/// (`visit_fn_use`).
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_monomorphize/src/collector.rs#L951-L959
+fn generic_call_instance<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    callee: DefId,
+    args: ty::GenericArgsRef<'tcx>,
+    path: &str,
+) -> Result<ty::Instance<'tcx>> {
+    let instance = crate::mono::resolve_concrete_instance(tcx, callee, args, path)
+        .map_err(|reason| format!("call to generic function `{path}`: {reason}"))?;
+    let resolved = instance.def_id();
+    if tcx.codegen_fn_attrs(resolved).flags.contains(CodegenFnAttrFlags::TRACK_CALLER) {
+        return Err(format!(
+            "intra-crate calls to #[track_caller] function `{}` are unsupported",
+            instance_path(tcx, instance)
+        ));
+    }
+    Ok(instance)
+}
+
+/// The slot of `instance` in `instances`, appending it when new.
+fn instance_slot<'tcx>(
+    instances: &mut Vec<ty::Instance<'tcx>>,
+    instance: ty::Instance<'tcx>,
+) -> usize {
+    match instances.iter().position(|seen| *seen == instance) {
+        Some(slot) => slot,
+        None => {
+            instances.push(instance);
+            instances.len() - 1
+        }
+    }
 }
 
 /// Recognize `<Box<T> as Clone>::clone`, for the global allocator and a
@@ -6951,6 +7097,323 @@ pub(crate) fn alpha_normalized_def_paths(
     (canon, visible)
 }
 
+/// Recognize `PartialOrd`'s provided `lt`, `le`, `gt`, or `ge` on a
+/// crate-local admitted enum, struct, payload enum, or self-recursive type
+/// `A` (`Self = Rhs = A`) whose `PartialOrd` impl does not override the
+/// method, returning that impl's `partial_cmp` item and the method's
+/// `(greater, or_equal)` ([`ir::CallVia::PartialOrd`]).
+///
+/// The provided bodies are
+/// `self.partial_cmp(other).is_some_and(Ordering::is_*)`, so the call
+/// executes the impl's `partial_cmp` and maps its result to a `bool`, which
+/// `Trusted.MirAst.CallVia.partialOrd` models. As for
+/// [`default_partial_eq_ne`], both the provided method (to its own body) and
+/// `partial_cmp` (to a crate-local function item) must resolve, and
+/// `partial_cmp` must satisfy the restrictions on an intra-crate
+/// [`RawTerminator::LocalCall`] callee: no generics and no `#[track_caller]`.
+/// A call that resolves to an overriding crate-local method is captured as an
+/// ordinary call by [`local_trait_impl_callee`] instead.
+/// [`verify_provided_partial_ord_mir`] checks the provided body.
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/cmp.rs#L1410-L1466
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/ty/instance.rs#L471-L476
+fn default_partial_ord<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    typing_env: TypingEnv<'tcx>,
+    def_id: DefId,
+    fn_args: ty::GenericArgsRef<'tcx>,
+) -> Result<Option<(LocalDefId, bool, bool)>> {
+    let (greater, or_equal, cmp_op) = match core_def_path(tcx, def_id).as_deref() {
+        Some("core::cmp::PartialOrd::lt") => (false, false, mir::BinOp::Lt),
+        Some("core::cmp::PartialOrd::le") => (false, true, mir::BinOp::Le),
+        Some("core::cmp::PartialOrd::gt") => (true, false, mir::BinOp::Gt),
+        Some("core::cmp::PartialOrd::ge") => (true, true, mir::BinOp::Ge),
+        _ => return Ok(None),
+    };
+    let (Some(self_raw), Some(rhs_raw)) =
+        (fn_args.first().and_then(|a| a.as_type()), fn_args.get(1).and_then(|a| a.as_type()))
+    else {
+        return Ok(None);
+    };
+    let ty::Adt(adt, _) = *self_raw.kind() else {
+        return Ok(None);
+    };
+    if !adt.did().is_local() {
+        return Ok(None);
+    }
+    let context = format!("PartialOrd comparison on {self_raw:?}");
+    if self_raw != rhs_raw
+        || !matches!(
+            ty(tcx, self_raw)?,
+            ir::Ty::Enum(_) | ir::Ty::Struct(_) | ir::Ty::AdtEnum(_) | ir::Ty::RecAdt { .. }
+        )
+    {
+        return Err(format!("PartialOrd between {self_raw:?} and {rhs_raw:?} is unsupported"));
+    }
+    // The call must execute the provided method itself, not an override.
+    if !matches!(
+        ty::Instance::try_resolve(tcx, typing_env, def_id, fn_args),
+        Ok(Some(ty::Instance { def: ty::InstanceKind::Item(resolved), .. })) if resolved == def_id
+    ) {
+        return Err(format!("{context} does not resolve to its default body"));
+    }
+    let cmp_did = tcx
+        .associated_item_def_ids(tcx.parent(def_id))
+        .iter()
+        .copied()
+        .find(|did| tcx.item_name(*did) == rustc_span::sym::partial_cmp)
+        .filter(|did| {
+            core_def_path(tcx, *did).as_deref() == Some("core::cmp::PartialOrd::partial_cmp")
+        })
+        .ok_or("core::cmp::PartialOrd::partial_cmp is missing")?;
+    verify_provided_partial_ord_mir(tcx, typing_env, def_id, fn_args, cmp_did, cmp_op, &context)?;
+    let resolved = match ty::Instance::try_resolve(tcx, typing_env, cmp_did, fn_args) {
+        Ok(Some(ty::Instance { def: ty::InstanceKind::Item(resolved), .. })) => resolved,
+        _ => return Err(format!("{context}: partial_cmp does not resolve to an item")),
+    };
+    let Some(local) = resolved.as_local() else {
+        return Err(format!("{context}: partial_cmp is not a crate-local function"));
+    };
+    if !matches!(tcx.def_kind(resolved), DefKind::AssocFn) || tcx.generics_of(resolved).count() != 0
+    {
+        return Err(format!("{context}: partial_cmp is generic or not a method"));
+    }
+    if tcx.codegen_fn_attrs(resolved).flags.contains(CodegenFnAttrFlags::TRACK_CALLER) {
+        return Err(format!("{context}: partial_cmp is #[track_caller]"));
+    }
+    Ok(Some((local, greater, or_equal)))
+}
+
+/// Verify that sysroot `core`'s `instance_mir` of `PartialOrd`'s provided
+/// `method_did` (one of `lt`, `le`, `gt`, `ge`) is
+/// `self.partial_cmp(other).is_some_and(Ordering::is_*)` with
+/// `Option::is_some_and` and `Ordering::is_*` inlined, as the pinned `core`
+/// ships it (`library/core/src/cmp.rs:481-540,1410-1466`,
+/// `library/core/src/option.rs:658-663`, `rust-lang/rust`
+/// `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`):
+///
+/// ```text
+/// bb0: r = <Self as PartialOrd<Rhs>>::partial_cmp(_1, _2) -> bb1
+/// bb1: d = discriminant(r); switchInt(d) -> [0: none, 1: some, otherwise: bb3]
+/// none: _0 = const false; goto -> ret
+/// some: x = ((r as Some).0); y = discriminant(x); _0 = cmp_op(y, const 0_i8);
+///       goto -> ret
+/// bb3: unreachable
+/// ret: return
+/// ```
+///
+/// `partial_cmp` must be `cmp_did` with the generic arguments `fn_args`.
+fn verify_provided_partial_ord_mir<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    typing_env: TypingEnv<'tcx>,
+    method_did: DefId,
+    fn_args: ty::GenericArgsRef<'tcx>,
+    cmp_did: DefId,
+    cmp_op: mir::BinOp,
+    context: &str,
+) -> Result<()> {
+    let body = tcx.instance_mir(ty::InstanceKind::Item(method_did));
+    if body.arg_count != 2
+        || body.tainted_by_errors.is_some()
+        || body.coroutine.is_some()
+        || body.spread_arg.is_some()
+        || body.basic_blocks.len() != 6
+    {
+        return Err(format!("{context}: unexpected provided PartialOrd MIR shape"));
+    }
+    let shape_err = |what: &str| format!("{context}: provided PartialOrd MIR {what}");
+    let block = |bb: mir::BasicBlock| -> Result<&mir::BasicBlockData<'tcx>> {
+        let data = &body.basic_blocks[bb];
+        if data.is_cleanup {
+            return Err(shape_err("has a cleanup block"));
+        }
+        Ok(data)
+    };
+    // The statements of a block other than `Nop` and storage markers of
+    // temporaries.
+    let effects = |data: &'tcx mir::BasicBlockData<'tcx>| -> Vec<&'tcx mir::StatementKind<'tcx>> {
+        data.statements
+            .iter()
+            .map(|stmt| &stmt.kind)
+            .filter(|kind| !is_sysroot_pure_noop_stmt(kind))
+            .collect()
+    };
+    let terminator =
+        |data: &'tcx mir::BasicBlockData<'tcx>| -> Result<&'tcx mir::TerminatorKind<'tcx>> {
+            data.terminator
+                .as_ref()
+                .map(|t| &t.kind)
+                .ok_or_else(|| shape_err("lacks a terminator"))
+        };
+    let temp = |place: &mir::Place<'_>| -> Option<mir::Local> {
+        (place.projection.is_empty() && place.local.as_u32() > 2).then_some(place.local)
+    };
+    let reads_temp = |op: &mir::Operand<'_>, local: mir::Local| match op {
+        mir::Operand::Copy(place) | mir::Operand::Move(place) => temp(place) == Some(local),
+        mir::Operand::Constant(_) | mir::Operand::RuntimeChecks(_) => false,
+    };
+    let is_const = |op: &mir::Operand<'tcx>, expected: ty::Ty<'tcx>, bits: u128| match op {
+        mir::Operand::Constant(c) => match c.const_ {
+            mir::Const::Val(value, cty) => {
+                cty == expected
+                    && value.try_to_scalar_int().is_some_and(|s| s.to_bits_unchecked() == bits)
+            }
+            _ => false,
+        },
+        mir::Operand::Copy(_) | mir::Operand::Move(_) | mir::Operand::RuntimeChecks(_) => false,
+    };
+
+    // bb0: `r = <Self as PartialOrd<Rhs>>::partial_cmp(_1, _2) -> b1`.
+    let entry = block(mir::START_BLOCK)?;
+    if !effects(entry).is_empty() {
+        return Err(shape_err("computes before calling partial_cmp"));
+    }
+    let mir::TerminatorKind::Call {
+        func,
+        args,
+        destination,
+        target: Some(b1),
+        unwind,
+        call_source,
+        ..
+    } = terminator(entry)?
+    else {
+        return Err(shape_err("does not start with a returning call"));
+    };
+    check_call_source(*call_source)?;
+    if matches!(unwind, mir::UnwindAction::Cleanup(_)) {
+        return Err(shape_err("has a cleanup unwind"));
+    }
+    let Some(r) = temp(destination) else {
+        return Err(shape_err("calls partial_cmp into an unexpected place"));
+    };
+    if args.len() != 2
+        || !is_arg_local_operand(&args[0].node, 1)
+        || !is_arg_local_operand(&args[1].node, 2)
+    {
+        return Err(shape_err("calls partial_cmp with unexpected arguments"));
+    }
+    let mir::Operand::Constant(const_op) = func else {
+        return Err(shape_err("calls indirectly"));
+    };
+    let ty::FnDef(callee, poly_args) = *const_op.const_.ty().kind() else {
+        return Err(shape_err("calls a non-FnDef"));
+    };
+    let call_args = tcx
+        .try_normalize_erasing_regions(
+            typing_env,
+            ty::EarlyBinder::bind(poly_args).instantiate(tcx, fn_args),
+        )
+        .map_err(|_| shape_err("has partial_cmp arguments that do not normalize"))?;
+    if callee != cmp_did || call_args != fn_args {
+        return Err(shape_err("calls something other than partial_cmp(self, other)"));
+    }
+
+    // b1: `d = discriminant(r); switchInt(d) -> [0: none, 1: some, otherwise]`.
+    let switch = block(*b1)?;
+    let [mir::StatementKind::Assign(assign)] = effects(switch)[..] else {
+        return Err(shape_err("does not read the Option discriminant once"));
+    };
+    let (d_place, rv) = &**assign;
+    let (Some(d), mir::Rvalue::Discriminant(r_place)) = (temp(d_place), rv) else {
+        return Err(shape_err("does not read the Option discriminant"));
+    };
+    if temp(r_place) != Some(r) {
+        return Err(shape_err("reads another discriminant"));
+    }
+    let mir::TerminatorKind::SwitchInt { discr, targets } = terminator(switch)? else {
+        return Err(shape_err("does not switch on the Option discriminant"));
+    };
+    let arms: Vec<(u128, mir::BasicBlock)> = targets.iter().collect();
+    let [(0, none_bb), (1, some_bb)] = arms[..] else {
+        return Err(shape_err("switches on unexpected values"));
+    };
+    if !reads_temp(discr, d) {
+        return Err(shape_err("switches on another value"));
+    }
+
+    // otherwise: `unreachable`.
+    let other = block(targets.otherwise())?;
+    if !effects(other).is_empty()
+        || !matches!(terminator(other)?, mir::TerminatorKind::Unreachable)
+    {
+        return Err(shape_err("has a reachable otherwise arm"));
+    }
+
+    // none: `_0 = const false; goto -> ret`.
+    let none = block(none_bb)?;
+    let [mir::StatementKind::Assign(assign)] = effects(none)[..] else {
+        return Err(shape_err("None arm does not assign once"));
+    };
+    let (dst, rv) = &**assign;
+    let mir::Rvalue::Use(value, _) = rv else {
+        return Err(shape_err("None arm does not assign a constant"));
+    };
+    if dst.local != mir::RETURN_PLACE
+        || !dst.projection.is_empty()
+        || !is_const(value, tcx.types.bool, 0)
+    {
+        return Err(shape_err("None arm does not return false"));
+    }
+    let mir::TerminatorKind::Goto { target: ret_bb } = terminator(none)? else {
+        return Err(shape_err("None arm does not continue"));
+    };
+
+    // some: `x = ((r as Some).0); y = discriminant(x); _0 = cmp_op(y, 0_i8)`.
+    let some = block(some_bb)?;
+    let [
+        mir::StatementKind::Assign(read_some),
+        mir::StatementKind::Assign(read_discr),
+        mir::StatementKind::Assign(compare),
+    ] = effects(some)[..]
+    else {
+        return Err(shape_err("Some arm has an unexpected shape"));
+    };
+    let (x_place, rv) = &**read_some;
+    let (Some(x), mir::Rvalue::Use(mir::Operand::Copy(payload) | mir::Operand::Move(payload), _)) =
+        (temp(x_place), rv)
+    else {
+        return Err(shape_err("Some arm does not read the payload"));
+    };
+    let is_some_payload = payload.local == r
+        && matches!(
+            payload.projection.as_slice(),
+            [mir::ProjectionElem::Downcast(_, variant), mir::ProjectionElem::Field(field, _)]
+                if variant.as_u32() == 1 && field.as_u32() == 0
+        );
+    if !is_some_payload {
+        return Err(shape_err("Some arm reads another place"));
+    }
+    let (y_place, rv) = &**read_discr;
+    let (Some(y), mir::Rvalue::Discriminant(x_read)) = (temp(y_place), rv) else {
+        return Err(shape_err("Some arm does not read the Ordering discriminant"));
+    };
+    if temp(x_read) != Some(x) {
+        return Err(shape_err("Some arm reads another discriminant"));
+    }
+    let (dst, rv) = &**compare;
+    let mir::Rvalue::BinaryOp(op, operands) = rv else {
+        return Err(shape_err("Some arm does not compare"));
+    };
+    if dst.local != mir::RETURN_PLACE
+        || !dst.projection.is_empty()
+        || *op != cmp_op
+        || !reads_temp(&operands.0, y)
+        || !is_const(&operands.1, tcx.types.i8, 0)
+    {
+        return Err(shape_err("Some arm does not compare the Ordering with zero"));
+    }
+    if !matches!(terminator(some)?, mir::TerminatorKind::Goto { target } if *target == *ret_bb) {
+        return Err(shape_err("Some arm does not join the None arm"));
+    }
+
+    // ret: `return`.
+    let ret = block(*ret_bb)?;
+    if !effects(ret).is_empty() || !matches!(terminator(ret)?, mir::TerminatorKind::Return) {
+        return Err(shape_err("does not return"));
+    }
+    Ok(())
+}
+
 /// Bind an item to an owned, versioned source identity for this compiler.
 ///
 /// The pinned compiler calls `def_path_str` a string "suitable for user
@@ -7463,7 +7926,7 @@ pub(crate) fn extract_stub_body<'tcx>(
     tcx: TyCtxt<'tcx>,
     def: LocalDefId,
     features: crate::capture::FeaturePolicy<'_>,
-) -> Result<ExtractedBody> {
+) -> Result<ExtractedBody<'tcx>> {
     if let Some(intrinsic) = tcx.intrinsic(def) {
         return Err(format!(
             "intrinsic `{}` is unsupported: intrinsics cannot be stubbed",
@@ -7541,10 +8004,11 @@ pub(crate) fn extract_stub_body<'tcx>(
         is_external: true,
         abi: ir::AbiKind::Rust,
         local_callees: Vec::new(),
+        instances: Vec::new(),
         callees: BTreeSet::new(),
         ffi_export: None,
     };
-    let _ = extracted.clone().resolve(&BTreeMap::new())?;
+    let _ = extracted.clone().resolve(&BTreeMap::new(), &[])?;
     Ok(extracted)
 }
 
@@ -7557,7 +8021,7 @@ pub(crate) fn extract_body<'tcx>(
     body: &mir::Body<'tcx>,
     features: crate::capture::FeaturePolicy<'_>,
     allow_foreign_exports: bool,
-) -> Result<ExtractedBody> {
+) -> Result<ExtractedBody<'tcx>> {
     body_inner(
         tcx,
         def,
@@ -7575,7 +8039,7 @@ pub(crate) fn extract_instantiated_body<'tcx>(
     resolved: &crate::mono::ResolvedMonoBody<'tcx>,
     features: crate::capture::FeaturePolicy<'_>,
     allow_foreign_exports: bool,
-) -> Result<ExtractedBody> {
+) -> Result<ExtractedBody<'tcx>> {
     body_inner(
         tcx,
         resolved.resolved_local,
@@ -7595,7 +8059,7 @@ fn body_inner<'tcx>(
     typing_env: TypingEnv<'tcx>,
     features: crate::capture::FeaturePolicy<'_>,
     allow_foreign_exports: bool,
-) -> Result<ExtractedBody> {
+) -> Result<ExtractedBody<'tcx>> {
     // Refuse intrinsics before reading the body: calls to an intrinsic need
     // not execute its fallback body. Once `#![feature(intrinsics)]` is
     // enabled, `intrinsic_raw` "Determines whether an item is an intrinsic"
@@ -7856,6 +8320,7 @@ fn body_inner<'tcx>(
     let mut callees = BTreeSet::new();
     // RUSTC-WORKAROUND(#4367): `Box` deref temporaries are promoted after
     // lowering, so only the unpromotable locals are checked here.
+    let mut instances = Vec::new();
     let unpromotable_tys: Vec<ir::Ty> = local_tys
         .iter()
         .enumerate()
@@ -7886,7 +8351,7 @@ fn body_inner<'tcx>(
             // construction"; a provided body without one is malformed.
             // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/mir/mod.rs#L1327-L1335
             let term = block.terminator.as_ref().ok_or("missing terminator")?;
-            let terminator = terminator(tcx, typing_env, body, &term.kind)
+            let terminator = terminator(tcx, typing_env, body, &term.kind, &mut instances)
                 .map_err(|error| format!("{id:?} terminator: {error}"))?;
             if let RawTerminator::LocalCall { callee, .. }
             | RawTerminator::LocalCallNe {
@@ -7943,6 +8408,12 @@ fn body_inner<'tcx>(
     } else {
         None
     };
+    // A generic callee is recorded under its instance identity
+    // (`collect_local_callee_identities`), the identity its captured body
+    // gets, so sharding sees the edge.
+    for &instance in &instances {
+        callees.insert(instance_identity(tcx, instance));
+    }
     let extracted = ExtractedBody {
         arg_count: body.arg_count,
         is_unsafe: signature.safety().is_unsafe(),
@@ -7952,6 +8423,7 @@ fn body_inner<'tcx>(
         is_external: false,
         abi,
         local_callees,
+        instances,
         callees,
         ffi_export,
     };
@@ -7962,7 +8434,8 @@ fn body_inner<'tcx>(
     for callee in &extracted.local_callees {
         dummy_indices.insert(callee.local_def_index.as_u32(), 0);
     }
-    let _ = extracted.clone().resolve(&dummy_indices)?;
+    let dummy_instance_indices = vec![0; extracted.instances.len()];
+    let _ = extracted.clone().resolve(&dummy_indices, &dummy_instance_indices)?;
     Ok(extracted)
 }
 

@@ -996,6 +996,9 @@ fn terminator_at(tys: &TyDefs, term: &Terminator, indent: usize) -> String {
                 crate::ir::CallVia::BoxClone { pointee } => {
                     format!("(Trusted.MirAst.CallVia.boxClone {})", ty_at(tys, pointee, indent + 2))
                 }
+                crate::ir::CallVia::PartialOrd { greater, or_equal } => {
+                    format!("(Trusted.MirAst.CallVia.partialOrd {greater} {or_equal})")
+                }
             };
             format!(
                 "(Trusted.MirAst.TerminatorKind.callVia\n\

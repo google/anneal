@@ -6,6 +6,7 @@
 # This file may not be copied, modified, or distributed except according to
 # those terms.
 # MIR semantics guards for Trusted/MirSemantics/CoreContracts.
+
 [[guards]]
 guard_id = "core_try_branch_result_err_breaks"
 target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
@@ -406,13 +407,13 @@ target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
 target_module = "Trusted/MirSemantics/CoreContracts"
 description = "execMemReplace accepts a zero-sized pointee in a .shared .rodata allocation (Nat.blt 0 lay.size)"
 anchor = """
-          if !a.live || (Nat.blt 0 lay.size &&
-              !Mutability.beq a.mutability .mut) then
-            .error .undefined"""
+            if !a.live || (Nat.blt 0 lay.size &&
+                !Mutability.beq a.mutability .mut) then
+              .error .undefined"""
 replacement = """
-          if !a.live || (true &&
-              !Mutability.beq a.mutability .mut) then
-            .error .undefined"""
+            if !a.live || (true &&
+                !Mutability.beq a.mutability .mut) then
+              .error .undefined"""
 fixture_module = "StepRefutations"
 theorem_name = "refute_core_contracts_mem_replace_readonly_zst"
 needs_wf_helper = false
@@ -857,3 +858,50 @@ replacement = """
 fixture_module = "StepRefutations"
 theorem_name = "refute_core_scalar_clone_invalid_bytes"
 needs_wf_helper = false
+
+[[guards]]
+guard_id = "core_mem_replace_old_valid"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "`mem::replace` validates `*dest`, including the heap buffers its old value owns, before overwriting it"
+anchor = """
+    match refValidInMem m .mut ty (.ptr p) with
+"""
+replacement = """
+    match (Except.ok () : Except FaultKind Unit) with
+"""
+fixture_module = "StepRefutations"
+theorem_name = "refute_core_mem_replace_old_valid"
+needs_wf_helper = true
+
+[[guards]]
+guard_id = "core_mem_replace_ty"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "`mem::replace` admits only plain sized data or owned data, refusing references"
+anchor = """
+  if !(isSizedNoRefV2Ty ty || isOwnedDataTyV2 ty) || !checkValV2 srcVal ty then
+"""
+replacement = """
+  if false || !checkValV2 srcVal ty then
+"""
+fixture_module = "StepRefutations"
+theorem_name = "refute_core_mem_replace_ty"
+needs_wf_helper = true
+
+[[guards]]
+guard_id = "core_mem_replace_spans_disjoint"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "`mem::replace` requires `*dest`, `src`, and the replaced old value to own pairwise disjoint heap buffers"
+anchor = """
+                if !spansPairwiseDisjoint
+                    (valueAccessSpansList m [.ref .mut ty, ty]
+                      [.ptr p, srcVal]) then
+                  .error .undefined"""
+replacement = """
+                if false then
+                  .error .undefined"""
+fixture_module = "StepRefutations"
+theorem_name = "refute_core_mem_replace_spans_disjoint"
+needs_wf_helper = true

@@ -2514,20 +2514,26 @@ theorem checkValV2_slicePtr_iff {v : Val} {reqMut : Mutability}
 theorem checkValV2_vec_iff {v : Val} {elem : MirTy} :
     checkValV2 v (.vec elem) = true ↔
       ∃ p : PtrVal, ∃ cap len : UInt64,
-        v = .vec p cap len ∧ p.width = .isize := by
+        v = .vec p cap len ∧ p.width = .isize ∧ cap.toNat < Nat.pow 2 63 := by
   constructor
   · intro h
     cases v with
     | vec p cap len =>
-      exact ⟨p, cap, len, rfl, IntWidth.beq_iff.mp h⟩
+      change (IntWidth.beq p.width .isize &&
+        Nat.blt cap.toNat (Nat.pow 2 63)) = true at h
+      exact ⟨p, cap, len, rfl, IntWidth.beq_iff.mp (bool_and_left h),
+        lt_of_blt_true (bool_and_right h)⟩
     | scalar _ | bool _ | char _ | ordering _ | unit | enumVal _ _ | ptr _
     | slicePtr _ _ | rangeTo _ | rangeFrom _ | tuple _ | array _
     | bytes _ | range _ _ | adtVal _ _ => cases h
     | boxPtr _ o => cases o <;> cases h
     | optionVal o => cases o <;> cases h
-  · intro ⟨p, cap, len, hv, hW⟩
+  · intro ⟨p, cap, len, hv, hW, hCap⟩
     subst hv
-    exact IntWidth.beq_iff.mpr hW
+    change (IntWidth.beq p.width .isize &&
+      Nat.blt cap.toNat (Nat.pow 2 63)) = true
+    rw [IntWidth.beq_iff.mpr hW, blt_true_of_lt hCap]
+    rfl
 
 /-- Exact characterization of `checkValV2` at `Box<pt>`, covering both sized
 pointees and boxed slices `Box<[elem]>`. -/

@@ -6,6 +6,7 @@
 # This file may not be copied, modified, or distributed except according to
 # those terms.
 # rustc-capture extraction guards (extract_ir).
+
 [[guards]]
 guard_id = "extract_ir_reject_overflow_pair_pointee"
 target_file = "trusted/rustc-capture/src/ir.rs"
@@ -119,12 +120,12 @@ description = "Body::try_new refuses a mutable borrow or write through a payload
 anchor = """
                             if require_mut_deref
                                 || role == "assignment"
-                                || (role == "ref_mut" && !direct_ref_mut)
+                                || (role == "ref_mut" && !direct_ref_mut && !niche_ref_mut)
                             {"""
 replacement = "                            if false {"
 negative_source = """
-pub enum N { A(bool, u8), B }
-pub fn selected(n: &mut N) { if let N::A(_, x) = n { *x = 1; } }
+pub enum N { A(char, u8), B }
+pub fn selected(n: &mut N) { if let N::A(c, _) = n { *c = 'a'; } }
 """
 expected_baseline_diagnostic = "mutable borrow through a downcast"
 
@@ -136,8 +137,8 @@ description = "Body::try_new admits a mutable borrow through a payload enum down
 anchor = "                                && matches!(aty.layout.encoding, AdtTagEncoding::Direct);"
 replacement = "                                && true;"
 negative_source = """
-pub enum N { A(bool, u8), B }
-pub fn selected(n: &mut N) { if let N::A(_, x) = n { *x = 1; } }
+pub enum N { A(char, u8), B }
+pub fn selected(n: &mut N) { if let N::A(c, _) = n { *c = 'a'; } }
 """
 expected_baseline_diagnostic = "mutable borrow through a downcast"
 
@@ -226,3 +227,16 @@ negative_source = """
 pub fn selected() -> u8 { let _x: f64; 0 }
 """
 expected_baseline_diagnostic = "unsupported type: f64"
+
+[[guards]]
+guard_id = "capture_adt_mut_downcast_niche_untagged"
+target_file = "trusted/rustc-capture/src/ir.rs"
+mode = "capture"
+description = "Body::try_new admits a mutable borrow through a niche enum downcast only for a field no valid store moves into the niche"
+anchor = "                                        niche_field_untagged(&aty, *variant_idx, *index, ty)"
+replacement = "                                        true"
+negative_source = """
+pub enum N { A(char, u8), B }
+pub fn selected(n: &mut N) { if let N::A(c, _) = n { *c = 'a'; } }
+"""
+expected_baseline_diagnostic = "mutable borrow through a downcast"

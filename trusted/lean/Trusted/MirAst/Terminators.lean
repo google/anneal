@@ -321,10 +321,34 @@ sysroot function is identified at capture time, and capture checks its
 
   It takes `args = [self]` with `self : &Box<T>` and calls `callee`, the
   crate-local `T::clone`, with `&**self`, between allocating the box and
-  writing the result into it. -/
+  writing the result into it.
+- `.partialOrd greater orEqual` is `PartialOrd`'s provided `lt` (`false`,
+  `false`), `le` (`false`, `true`), `gt` (`true`, `false`), or `ge`
+  (`true`, `true`) for `Self = Rhs = A` with a crate-local `A`
+  (`library/core/src/cmp.rs:1410-1412,1428-1430,1446-1448,1464-1466`, same
+  pin):
+
+  > "fn ge(&self, other: &Rhs) -> bool {
+  >     self.partial_cmp(other).is_some_and(Ordering::is_ge)
+  > }"
+
+  and likewise with `is_lt`, `is_le`, and `is_gt`, which compare the
+  `Ordering`'s discriminant (`Less = -1`, `Equal = 0`, `Greater = 1`,
+  `cmp.rs:408-414`) with zero (`cmp.rs:481-483,500-502,519-521,538-540`):
+
+  > "pub const fn is_ge(self) -> bool {
+  >     self.as_raw() >= 0
+  > }"
+
+  It takes `args = [a, b]` with `a b : &A` and calls `callee`, the
+  crate-local `A::partial_cmp`, with them unchanged. A `None` result gives
+  `false` (`Option::is_some_and`, `library/core/src/option.rs:658-663`), and
+  `Some(o)` gives `greater` for `Greater`, `orEqual` for `Equal`, and
+  `!greater` for `Less`. -/
 inductive CallVia where
   | refPartialEq (negate : Bool)
   | boxClone (pointee : MirTy)
+  | partialOrd (greater : Bool) (orEqual : Bool)
 
 /-- A MIR basic-block terminator (`rustc_middle::mir::TerminatorKind` in
 `compiler/rustc_middle/src/mir/syntax.rs`, `rust-lang/rust`

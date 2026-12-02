@@ -685,6 +685,11 @@ materialized:
   in `Box::clone`'s frame. `T` is owned data with no references, so nothing
   `T::clone` can reach points to the destination, and it cannot observe the
   difference.
+- `.partialOrd` (`PartialOrd`'s provided `lt`, `le`, `gt`, and `ge` on a
+  crate-local `A`) passes the two `&A` arguments unchanged to `A`'s
+  `partial_cmp` and, on return, maps its `Option<Ordering>` to the `bool`
+  that `is_some_and(Ordering::is_*)` computes. Capture checks the provided
+  body as `core` ships it, with `is_some_and` and `is_*` inlined.
 
 ### Concurrency
 

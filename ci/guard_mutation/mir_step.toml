@@ -6,6 +6,7 @@
 # This file may not be copied, modified, or distributed except according to
 # those terms.
 # MIR semantics guards for Trusted/MirSemantics/Step.
+
 [[guards]]
 guard_id = "step_copy_dead_local"
 target_file = "trusted/lean/Trusted/MirSemantics/Step.lean"
@@ -2350,10 +2351,16 @@ guard_id = "step_v2_ref_mut_downcast_nested"
 target_file = "trusted/lean/Trusted/MirSemantics/Step.lean"
 target_module = "Trusted/MirSemantics/Step"
 description = "a &mut through a downcast checks the downcasts inside the field"
-anchor = "      !adtDirectFieldOffTagV2 ty vi fi fTy || projsDowncastMutUnsafeV2 fTy rest"
-replacement = "      !adtDirectFieldOffTagV2 ty vi fi fTy"
+anchor = """
+      !(adtDirectFieldOffTagV2 ty vi fi fTy ||
+          adtNicheFieldUntaggedV2 ty vi fi fTy) ||
+        projsDowncastMutUnsafeV2 fTy rest"""
+replacement = """
+      !(adtDirectFieldOffTagV2 ty vi fi fTy ||
+          adtNicheFieldUntaggedV2 ty vi fi fTy)"""
 fixture_module = "StepRefutations"
 theorem_name = "refute_step_v2_ref_mut_downcast"
+needs_wf_helper = true
 
 [[guards]]
 guard_id = "step_v2_adt_rec_downcast"
@@ -4326,3 +4333,383 @@ replacement = """
 fixture_module = "StepRefutations"
 theorem_name = "refute_step_v2_hazard_indirect_variant_path"
 needs_wf_helper = false
+
+[[guards]]
+guard_id = "core_mem_replace_owned_src_move"
+target_file = "trusted/lean/Trusted/MirSemantics/Step.lean"
+target_module = "Trusted/MirSemantics/Step"
+description = "`mem::replace` of a type owning heap buffers requires a moved or constant source operand"
+anchor = """
+       | [_, .move _] | [_, .constant _] => true
+       | _ => !tyHasHeapHandleV2 ty)
+"""
+replacement = """
+       | [_, .move _] | [_, .constant _] => true
+       | _ => true)
+"""
+fixture_module = "StepRefutations"
+theorem_name = "refute_core_mem_replace_owned_src_move"
+needs_wf_helper = true
+
+[[guards]]
+guard_id = "core_mem_replace_dst_disjoint"
+target_file = "trusted/lean/Trusted/MirSemantics/Step.lean"
+target_module = "Trusted/MirSemantics/Step"
+description = "`mem::replace` moved operands and destination are pairwise distinct locals"
+anchor = """
+    moveDefinitelyDisjoint args dst &&
+      !localIsIndirectV2 locals dst.localId &&
+"""
+replacement = """
+    true &&
+      !localIsIndirectV2 locals dst.localId &&
+"""
+fixture_module = "StepRefutations"
+theorem_name = "refute_core_mem_replace_dst_disjoint"
+needs_wf_helper = true
+
+[[guards]]
+guard_id = "core_mem_replace_dst_not_indirect"
+target_file = "trusted/lean/Trusted/MirSemantics/Step.lean"
+target_module = "Trusted/MirSemantics/Step"
+description = "`mem::replace` refuses a destination local that lives in memory, where `*dest` may point"
+anchor = """
+      !localIsIndirectV2 locals dst.localId &&
+"""
+replacement = """
+      true &&
+"""
+fixture_module = "StepRefutations"
+theorem_name = "refute_core_mem_replace_dst_not_indirect"
+needs_wf_helper = true
+
+[[guards]]
+guard_id = "core_option_take_dst_admitted"
+target_file = "trusted/lean/Trusted/MirSemantics/Step.lean"
+target_module = "Trusted/MirSemantics/Step"
+description = "`Option::take` refuses an aliased or in-memory destination local"
+anchor = """
+    moveDefinitelyDisjoint args dst && !localIsIndirectV2 locals dst.localId
+"""
+replacement = """
+    true
+"""
+fixture_module = "StepRefutations"
+theorem_name = "refute_core_option_take_dst_admitted"
+needs_wf_helper = true
+
+[[guards]]
+guard_id = "step_v2_core_call_operands_admitted"
+target_file = "trusted/lean/Trusted/MirSemantics/Step.lean"
+target_module = "Trusted/MirSemantics/Step"
+description = "a returning `.coreCall` checks its operands with `coreCallOperandsAdmittedV2`"
+anchor = """
+        !coreCallOperandsAdmittedV2 frame.locals op args dst then
+"""
+replacement = """
+        false then
+"""
+fixture_module = "StepRefutations"
+theorem_name = "refute_core_mem_replace_owned_src_move"
+needs_wf_helper = true
+
+[[guards]]
+guard_id = "step_v2_call_via_partial_ord_ret_ty"
+target_file = "trusted/lean/Trusted/MirSemantics/Step.lean"
+target_module = "Trusted/MirSemantics/Step"
+description = "evalCallViaV2 requires a CallVia.partialOrd callee to return Option<Ordering>"
+anchor = """
+              if !isOptionOrderingTyV2 retTy || !MirTy.beq dstTy .bool ||
+"""
+replacement = """
+              if false || !MirTy.beq dstTy .bool ||
+"""
+fixture_module = "StepRefutations"
+theorem_name = "refute_step_v2_call_via_partial_ord_ret_ty"
+needs_wf_helper = true
+
+[[guards]]
+guard_id = "step_v2_call_via_partial_ord_dst_ty"
+target_file = "trusted/lean/Trusted/MirSemantics/Step.lean"
+target_module = "Trusted/MirSemantics/Step"
+description = "evalCallViaV2 requires a CallVia.partialOrd destination of type bool"
+anchor = """
+              if !isOptionOrderingTyV2 retTy || !MirTy.beq dstTy .bool ||
+"""
+replacement = """
+              if !isOptionOrderingTyV2 retTy || false ||
+"""
+fixture_module = "StepRefutations"
+theorem_name = "refute_step_v2_call_via_partial_ord_dst_ty"
+needs_wf_helper = true
+
+[[guards]]
+guard_id = "step_v2_call_via_partial_ord_arg_count"
+target_file = "trusted/lean/Trusted/MirSemantics/Step.lean"
+target_module = "Trusted/MirSemantics/Step"
+description = "evalCallViaV2 requires two arguments for CallVia.partialOrd"
+anchor = """
+              if !isOptionOrderingTyV2 retTy || !MirTy.beq dstTy .bool ||
+                  !Nat.beq args.length 2 then
+"""
+replacement = """
+              if !isOptionOrderingTyV2 retTy || !MirTy.beq dstTy .bool ||
+                  false then
+"""
+fixture_module = "StepRefutations"
+theorem_name = "refute_step_v2_call_via_partial_ord_arg_count"
+needs_wf_helper = true
+
+[[guards]]
+guard_id = "step_v2_call_via_partial_ord_shared_refs"
+target_file = "trusted/lean/Trusted/MirSemantics/Step.lean"
+target_module = "Trusted/MirSemantics/Step"
+description = "evalCallViaV2 requires CallVia.partialOrd arguments to be shared references"
+anchor = """
+                    match typedArgs with
+                    | [(.ref .shared ty1, _), (.ref .shared ty2, _)] =>
+"""
+replacement = """
+                    match typedArgs with
+                    | [(ty1, _), (ty2, _)] =>
+"""
+fixture_module = "StepRefutations"
+theorem_name = "refute_step_v2_call_via_partial_ord_shared_refs"
+needs_wf_helper = true
+
+[[guards]]
+guard_id = "step_v2_call_via_partial_ord_arg_ty_match"
+target_file = "trusted/lean/Trusted/MirSemantics/Step.lean"
+target_module = "Trusted/MirSemantics/Step"
+description = "evalCallViaV2 requires CallVia.partialOrd shared-reference arguments to have identical pointee types"
+anchor = """
+                      if !MirTy.beq ty1 ty2 then
+                        .fault .unsupported
+                      else
+                        enterCalleeV2 frame callers callerMem callee calleeBody
+                          typedArgs locals1 mem1 dst target
+"""
+replacement = """
+                      if false then
+                        .fault .unsupported
+                      else
+                        enterCalleeV2 frame callers callerMem callee calleeBody
+                          typedArgs locals1 mem1 dst target
+"""
+fixture_module = "StepRefutations"
+theorem_name = "refute_step_v2_call_via_partial_ord_arg_ty_match"
+needs_wf_helper = true
+
+[[guards]]
+guard_id = "step_v2_option_ordering_ty"
+target_file = "trusted/lean/Trusted/MirSemantics/Step.lean"
+target_module = "Trusted/MirSemantics/Step"
+description = "isOptionOrderingTyV2 requires the Option<Ordering> variant shape"
+anchor = """
+  | .adtEnum _ vs => adtOptionShapeV2 .ordering vs
+"""
+replacement = """
+  | .adtEnum _ _ => true
+"""
+fixture_module = "StepRefutations"
+theorem_name = "refute_step_v2_option_ordering_ty"
+needs_wf_helper = true
+
+[[guards]]
+guard_id = "step_v2_partial_ord_result_none"
+target_file = "trusted/lean/Trusted/MirSemantics/Step.lean"
+target_module = "Trusted/MirSemantics/Step"
+description = "partialOrdResultV2 maps None to false"
+anchor = """
+  | .adtVal 0 (.tuple []) => .ok (.bool false)
+"""
+replacement = """
+  | .adtVal 0 (.tuple []) => .ok (.bool true)
+"""
+fixture_module = "StepRefutations"
+theorem_name = "refute_step_v2_partial_ord_result"
+needs_wf_helper = true
+
+[[guards]]
+guard_id = "step_v2_partial_ord_result_less"
+target_file = "trusted/lean/Trusted/MirSemantics/Step.lean"
+target_module = "Trusted/MirSemantics/Step"
+description = "partialOrdResultV2 maps Some(Less) to !greater"
+anchor = """
+  | .adtVal 1 (.tuple [.ordering .less]) => .ok (.bool !greater)
+"""
+replacement = """
+  | .adtVal 1 (.tuple [.ordering .less]) => .ok (.bool greater)
+"""
+fixture_module = "StepRefutations"
+theorem_name = "refute_step_v2_partial_ord_result"
+needs_wf_helper = true
+
+[[guards]]
+guard_id = "step_v2_partial_ord_result_equal"
+target_file = "trusted/lean/Trusted/MirSemantics/Step.lean"
+target_module = "Trusted/MirSemantics/Step"
+description = "partialOrdResultV2 maps Some(Equal) to orEqual"
+anchor = """
+  | .adtVal 1 (.tuple [.ordering .equal]) => .ok (.bool orEqual)
+"""
+replacement = """
+  | .adtVal 1 (.tuple [.ordering .equal]) => .ok (.bool !orEqual)
+"""
+fixture_module = "StepRefutations"
+theorem_name = "refute_step_v2_partial_ord_result"
+needs_wf_helper = true
+
+[[guards]]
+guard_id = "step_v2_partial_ord_result_greater"
+target_file = "trusted/lean/Trusted/MirSemantics/Step.lean"
+target_module = "Trusted/MirSemantics/Step"
+description = "partialOrdResultV2 maps Some(Greater) to greater"
+anchor = """
+  | .adtVal 1 (.tuple [.ordering .greater]) => .ok (.bool greater)
+"""
+replacement = """
+  | .adtVal 1 (.tuple [.ordering .greater]) => .ok (.bool !greater)
+"""
+fixture_module = "StepRefutations"
+theorem_name = "refute_step_v2_partial_ord_result"
+needs_wf_helper = true
+
+[[guards]]
+guard_id = "step_v2_partial_ord_result_other"
+target_file = "trusted/lean/Trusted/MirSemantics/Step.lean"
+target_module = "Trusted/MirSemantics/Step"
+description = "partialOrdResultV2 refuses a value that is not an Option<Ordering>"
+anchor = """
+  | .adtVal 1 (.tuple [.ordering .greater]) => .ok (.bool greater)
+  | _ => .error .unsupported
+"""
+replacement = """
+  | .adtVal 1 (.tuple [.ordering .greater]) => .ok (.bool greater)
+  | _ => .ok (.bool false)
+"""
+fixture_module = "StepRefutations"
+theorem_name = "refute_step_v2_partial_ord_result"
+needs_wf_helper = true
+
+[[guards]]
+guard_id = "step_v2_call_via_partial_ord_return"
+target_file = "trusted/lean/Trusted/MirSemantics/Step.lean"
+target_module = "Trusted/MirSemantics/Step"
+description = "evalReturnToCallerV2 maps the partial_cmp result of a CallVia.partialOrd call to a bool"
+anchor = """
+                      partialOrdResultV2 greater orEqual v
+"""
+replacement = """
+                      .ok v
+"""
+fixture_module = "StepRefutations"
+theorem_name = "refute_step_v2_call_via_partial_ord_return"
+needs_wf_helper = true
+
+[[guards]]
+guard_id = "step_v2_ref_mut_niche_untagged_only"
+target_file = "trusted/lean/Trusted/MirSemantics/Step.lean"
+target_module = "Trusted/MirSemantics/Step"
+description = "adtNicheFieldUntaggedV2 admits only the untagged variant of a niche enum"
+anchor = "      if !Nat.beq vi u || !MirTy.beq ty' fTy || Nat.blt last first then"
+replacement = "      if !MirTy.beq ty' fTy || Nat.blt last first then"
+fixture_module = "StepRefutations"
+theorem_name = "refute_step_v2_ref_mut_niche_field"
+needs_wf_helper = true
+
+[[guards]]
+guard_id = "step_v2_ref_mut_niche_field_ty"
+target_file = "trusted/lean/Trusted/MirSemantics/Step.lean"
+target_module = "Trusted/MirSemantics/Step"
+description = "adtNicheFieldUntaggedV2 requires the field's recorded type"
+anchor = "      if !Nat.beq vi u || !MirTy.beq ty' fTy || Nat.blt last first then"
+replacement = "      if !Nat.beq vi u || Nat.blt last first then"
+fixture_module = "StepRefutations"
+theorem_name = "refute_step_v2_ref_mut_niche_field"
+needs_wf_helper = true
+
+[[guards]]
+guard_id = "step_v2_ref_mut_niche_off_tag"
+target_file = "trusted/lean/Trusted/MirSemantics/Step.lean"
+target_module = "Trusted/MirSemantics/Step"
+description = "adtNicheFieldUntaggedV2 admits a field outside the tag"
+anchor = """
+          if natSpanDisjointWith (off, lay.size) [tag] then
+            true"""
+replacement = """
+          if natSpanDisjointWith (off, lay.size) [tag] then
+            false"""
+fixture_module = "StepRefutations"
+theorem_name = "refute_step_v2_ref_mut_niche_field"
+needs_wf_helper = true
+
+[[guards]]
+guard_id = "step_v2_ref_mut_niche_ranges"
+target_file = "trusted/lean/Trusted/MirSemantics/Step.lean"
+target_module = "Trusted/MirSemantics/Step"
+description = "adtNicheFieldUntaggedV2 requires the field's tag values to decode as the untagged variant"
+anchor = "            | some rs => nicheRangesUntaggedV2 l first last start rs"
+replacement = "            | some _ => true"
+fixture_module = "StepRefutations"
+theorem_name = "refute_step_v2_ref_mut_niche_field"
+needs_wf_helper = true
+
+[[guards]]
+guard_id = "step_v2_ref_mut_niche_option_tag"
+target_file = "trusted/lean/Trusted/MirSemantics/Step.lean"
+target_module = "Trusted/MirSemantics/Step"
+description = "nicheScalarRangesV2 gives a niche-free Option<int> tag the values 0 and 1"
+anchor = "          some [(0, 1)]"
+replacement = "          some [(0, 2)]"
+fixture_module = "StepRefutations"
+theorem_name = "refute_step_v2_ref_mut_niche_field"
+needs_wf_helper = true
+
+[[guards]]
+guard_id = "step_v2_ref_mut_niche_vec_cap"
+target_file = "trusted/lean/Trusted/MirSemantics/Step.lean"
+target_module = "Trusted/MirSemantics/Step"
+description = "nicheScalarRangesV2 bounds a Vec's capacity word by isize::MAX"
+anchor = "        some [(0, Nat.pow 2 63 - 1)]"
+replacement = "        some [(0, Nat.pow 2 64 - 1)]"
+fixture_module = "StepRefutations"
+theorem_name = "refute_step_v2_ref_mut_niche_field"
+needs_wf_helper = true
+
+[[guards]]
+guard_id = "step_v2_ref_mut_niche_padding"
+target_file = "trusted/lean/Trusted/MirSemantics/Step.lean"
+target_module = "Trusted/MirSemantics/Step"
+description = "nicheFieldRangesV2 refuses a tag in a struct's padding"
+anchor = """
+        else none
+    | _, _, _, _ => none"""
+replacement = """
+        else none
+    | _, _, _, _ => some []"""
+fixture_module = "StepRefutations"
+theorem_name = "refute_step_v2_ref_mut_niche_field"
+needs_wf_helper = true
+
+[[guards]]
+guard_id = "step_v2_ref_mut_niche_valid_range"
+target_file = "trusted/lean/Trusted/MirSemantics/Step.lean"
+target_module = "Trusted/MirSemantics/Step"
+description = "nicheRangesUntaggedV2 requires the tag values to be in the tag's valid range"
+anchor = "      Nat.ble (v + (hi - lo)) (adtNicheRelV2 m l.tagValidStart l.tagValidEnd) &&"
+replacement = "      true &&"
+fixture_module = "StepRefutations"
+theorem_name = "refute_step_v2_ref_mut_niche_field"
+needs_wf_helper = true
+
+[[guards]]
+guard_id = "step_v2_ref_mut_niche_admitted"
+target_file = "trusted/lean/Trusted/MirSemantics/Step.lean"
+target_module = "Trusted/MirSemantics/Step"
+description = "projsDowncastMutUnsafeV2 admits a mutable borrow of a niche enum's untagged field that keeps its variant"
+anchor = "          adtNicheFieldUntaggedV2 ty vi fi fTy) ||"
+replacement = "          false) ||"
+fixture_module = "StepRefutations"
+theorem_name = "refute_step_v2_ref_mut_niche_admitted"
+needs_wf_helper = true

@@ -6,6 +6,7 @@
 # This file may not be copied, modified, or distributed except according to
 # those terms.
 # MIR semantics guards for Trusted/MirSemantics/Enum.
+
 [[guards]]
 guard_id = "enum_v2_ref_enum_fields"
 target_file = "trusted/lean/Trusted/MirSemantics/Enum.lean"
@@ -478,15 +479,13 @@ needs_wf_helper = false
 guard_id = "enum_rec_keys_plain_adt_enum"
 target_file = "trusted/lean/Trusted/MirSemantics/Enum.lean"
 target_module = "Trusted/MirSemantics/Enum"
-description = "recAdtKeysV2 records a plain payload enum's layout id, so recTysCoherentV2 rejects one reusing a binder id"
+description = "recAdmitWalkV2 checks a plain payload enum's layout id, so recTysAdmittedV2 rejects one reusing a binder id"
 anchor = """
-    | .adtEnum l vs =>
-      let r := recAdtKeysListV2 vs
-      (r.1, l.id :: r.2)"""
+    | .adtEnum l vs, (defs, plain) =>
+      match defs.find? recKeyFuelV2 l.id with"""
 replacement = """
-    | .adtEnum l vs =>
-      let r := recAdtKeysListV2 vs
-      (r.1, r.2)"""
+    | .adtEnum l vs, (defs, plain) =>
+      match (none : Option MirTy) with"""
 fixture_module = "StepRefutations"
 theorem_name = "refute_enum_rec_keys_plain_adt_enum"
 needs_wf_helper = false
@@ -549,18 +548,142 @@ theorem_name = "refute_enum_v2_rec_adt_head"
 guard_id = "enum_v2_rec_coherent_defs"
 target_file = "trusted/lean/Trusted/MirSemantics/Enum.lean"
 target_module = "Trusted/MirSemantics/Enum"
-description = "recTysCoherentV2 requires binders with one id to share a definition"
-anchor = "    keys.1.all (fun b => !Nat.beq a.1 b.1 || MirTy.beq a.2 b.2) &&"
-replacement = "    keys.1.all (fun _ => true) &&"
+description = "recTysAdmittedV2 requires binders with one id to share a definition"
+anchor = "        | some d0 => if MirTy.beq d0 defn then some (defs, plain) else none"
+replacement = "        | some d0 => some (defs, plain)"
 fixture_module = "EnumRefutations"
 theorem_name = "refute_enum_v2_rec_coherent_defs"
+needs_wf_helper = true
 
 [[guards]]
 guard_id = "enum_v2_rec_coherent_struct_id"
 target_file = "trusted/lean/Trusted/MirSemantics/Enum.lean"
 target_module = "Trusted/MirSemantics/Enum"
-description = "recTysCoherentV2 rejects a plain struct reusing a binder layout id"
-anchor = "      keys.2.all (fun i => !Nat.beq a.1 i))"
-replacement = "      keys.2.all (fun _ => true))"
+description = "recTysAdmittedV2 rejects a plain struct reusing a binder layout id"
+anchor = """
+    | .struct_ l fs, (defs, plain) =>
+      match defs.find? recKeyFuelV2 l.id with"""
+replacement = """
+    | .struct_ l fs, (defs, plain) =>
+      match (none : Option MirTy) with"""
 fixture_module = "EnumRefutations"
 theorem_name = "refute_enum_v2_rec_coherent_struct_id"
+needs_wf_helper = true
+
+[[guards]]
+guard_id = "enum_v2_rec_coherent_binder_plain"
+target_file = "trusted/lean/Trusted/MirSemantics/Enum.lean"
+target_module = "Trusted/MirSemantics/Enum"
+description = "recTysAdmittedV2 rejects a binder reusing an earlier plain layout id"
+anchor = """
+      match plain.find? recKeyFuelV2 j with
+      | some _ => none"""
+replacement = """
+      match (none : Option Unit) with
+      | some _ => none"""
+fixture_module = "EnumRefutations"
+theorem_name = "refute_enum_v2_rec_coherent_binder_plain"
+needs_wf_helper = true
+
+[[guards]]
+guard_id = "enum_nat_trie_find_odd"
+target_file = "trusted/lean/Trusted/MirSemantics/Enum.lean"
+target_module = "Trusted/MirSemantics/Enum"
+description = "NatTrieV2.find? looks up an odd key in the odd subtrie"
+anchor = "    else NatTrieV2.find? fuel t.one (Nat.div k 2)"
+replacement = "    else NatTrieV2.find? fuel t.zero (Nat.div k 2)"
+fixture_module = "EnumRefutations"
+theorem_name = "refute_enum_nat_trie_find_odd"
+needs_wf_helper = true
+
+[[guards]]
+guard_id = "enum_nat_trie_fuel_fail_closed"
+target_file = "trusted/lean/Trusted/MirSemantics/Enum.lean"
+target_module = "Trusted/MirSemantics/Enum"
+description = "NatTrieV2.insert? fails closed on a key wider than its fuel"
+anchor = """
+  | 0, t, k, a =>
+    if Nat.beq k 0 then some (.node (some a) t.zero t.one) else none"""
+replacement = """
+  | 0, t, k, a =>
+    if Nat.beq k 0 then some (.node (some a) t.zero t.one) else some t"""
+fixture_module = "EnumRefutations"
+theorem_name = "refute_enum_nat_trie_fuel_fail_closed"
+needs_wf_helper = true
+
+[[guards]]
+guard_id = "enum_v2_rec_admit_self_inline"
+target_file = "trusted/lean/Trusted/MirSemantics/Enum.lean"
+target_module = "Trusted/MirSemantics/Enum"
+description = "recAdmitWalkV2 rejects a recursive occurrence outside a Box or Vec pointee"
+anchor = "    | .recSelf _, _ => none"
+replacement = "    | .recSelf _, st => some st"
+fixture_module = "EnumRefutations"
+theorem_name = "refute_enum_v2_rec_admit_self_inline"
+needs_wf_helper = true
+
+[[guards]]
+guard_id = "enum_v2_rec_admit_self_scope"
+target_file = "trusted/lean/Trusted/MirSemantics/Enum.lean"
+target_module = "Trusted/MirSemantics/Enum"
+description = "recAdmitWalkV2 requires a back edge to name the innermost binder"
+anchor = "      if recScopeIs scope j then some st else none"
+replacement = "      some st"
+fixture_module = "EnumRefutations"
+theorem_name = "refute_enum_v2_rec_admit_self_scope"
+needs_wf_helper = true
+
+[[guards]]
+guard_id = "enum_v2_rec_admit_head"
+target_file = "trusted/lean/Trusted/MirSemantics/Enum.lean"
+target_module = "Trusted/MirSemantics/Enum"
+description = "recAdmitWalkV2 requires a binder to define the struct with its layout id"
+anchor = "            if recAdtHeadOkV2 j defn then"
+replacement = "            if true then"
+fixture_module = "EnumRefutations"
+theorem_name = "refute_enum_v2_rec_admit_head"
+needs_wf_helper = true
+
+[[guards]]
+guard_id = "enum_v2_rec_admit_first_walk"
+target_file = "trusted/lean/Trusted/MirSemantics/Enum.lean"
+target_module = "Trusted/MirSemantics/Enum"
+description = "recAdmitWalkV2 checks a binder's definition when its id is first bound"
+anchor = "                recAdmitWalkListV2 (some j) fs (defs', plain)"
+replacement = "                some (defs', plain)"
+fixture_module = "EnumRefutations"
+theorem_name = "refute_enum_v2_rec_admit_first_walk"
+needs_wf_helper = true
+
+[[guards]]
+guard_id = "enum_v2_rec_admit_plain_repeat_struct"
+target_file = "trusted/lean/Trusted/MirSemantics/Enum.lean"
+target_module = "Trusted/MirSemantics/Enum"
+description = "recAdmitWalkV2 walks a plain struct whose layout id was already seen"
+anchor = "        | some _ => recAdmitWalkListV2 scope fs (defs, plain)"
+replacement = "        | some _ => some (defs, plain)"
+fixture_module = "EnumRefutations"
+theorem_name = "refute_enum_v2_rec_admit_plain_repeat_struct"
+needs_wf_helper = true
+
+[[guards]]
+guard_id = "enum_v2_rec_admit_plain_repeat_enum"
+target_file = "trusted/lean/Trusted/MirSemantics/Enum.lean"
+target_module = "Trusted/MirSemantics/Enum"
+description = "recAdmitWalkV2 walks a plain payload enum whose layout id was already seen"
+anchor = "        | some _ => recAdmitWalkListV2 scope vs (defs, plain)"
+replacement = "        | some _ => some (defs, plain)"
+fixture_module = "EnumRefutations"
+theorem_name = "refute_enum_v2_rec_admit_plain_repeat_enum"
+needs_wf_helper = true
+
+[[guards]]
+guard_id = "enum_v2_vec_cap_valid"
+target_file = "trusted/lean/Trusted/MirSemantics/Enum.lean"
+target_module = "Trusted/MirSemantics/Enum"
+description = "checkValV2 bounds a Vec's capacity by isize::MAX"
+anchor = "      IntWidth.beq p.width .isize && Nat.blt cap.toNat (Nat.pow 2 63)"
+replacement = "      IntWidth.beq p.width .isize"
+fixture_module = "EnumRefutations"
+theorem_name = "refute_enum_v2_vec_cap_valid"
+needs_wf_helper = true

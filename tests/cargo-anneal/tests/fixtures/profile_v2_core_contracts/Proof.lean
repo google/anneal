@@ -720,6 +720,8 @@ private theorem evalStepV2_coreCall_ok {p : Program} {body : Body}
     (hWr : writePlaceV2 body.locals locals1 mem1' dst dstTy resVal =
       .ok (locals2, mem2))
     (hNon : execAllocCoreCallOutcome mem1 op typedArgs dstTy = none :=
+      by rfl)
+    (hAdm : coreCallOperandsAdmittedV2 frame.locals op args dst = true :=
       by rfl) :
     evalStepV2 p ⟨[frame], cm, mem⟩ =
       .step ⟨[⟨frame.defId, target, 0, locals2, frame.sysrootOp?, frame.retDst?, frame.retTarget?⟩], cm, mem2⟩ := by
@@ -733,7 +735,7 @@ private theorem evalStepV2_coreCall_ok {p : Program} {body : Body}
   rw [ite_bool_true hLen]
   unfold evalTerminatorV2
   rw [hTerm]; dsimp only
-  rw [ite_bool_false (by rw [hEmp]; rfl)]
+  rw [ite_bool_false (by rw [hEmp, hAdm]; rfl)]
   rw [hDstTy]; dsimp only; rw [hArgs]; dsimp only
   let ⟨slot, hSlot, hNeDead⟩ := writePlaceV2_local_live hEmp hWr
   rw [hSlot]
@@ -2841,6 +2843,7 @@ private theorem execMemReplace_u64_ok (m : MemoryState) (p : PtrVal)
       truncateBits .i64 oldBits = oldBits := by
   have hNChk : checkValV2 (.scalar ⟨.i64, false, nBits⟩) (.int .i64 false) =
       true := checkVal_int_eq hNTr
+  have hValid0 := hValid
   unfold refValidInMem at hValid
   dsimp only at hValid
   rw [ite_bool_false (b := !isSupportedV2PointeeTy (.int .i64 false) &&
@@ -2934,10 +2937,20 @@ private theorem execMemReplace_u64_ok (m : MemoryState) (p : PtrVal)
               have hRefsOk : (!refsValidInMem m (.int .i64 false)
                   (.scalar ⟨.i64, false, nBits⟩)) = false := by
                 dsimp only [refsValidInMem]; rfl
-              rw [ite_bool_eq_false hRefsOk, layoutOfTyV2_u64]; dsimp only
+              rw [ite_bool_eq_false hRefsOk, hValid0, layoutOfTyV2_u64]
+              dsimp only
               rw [hAid]; dsimp only; rw [hFind]; dsimp only
               rw [ite_bool_false (by rw [hLive, hMutEq]; rfl)]
-              rw [hLoad]; dsimp only; rw [hSt]
+              have hDisjOk : (!spansPairwiseDisjoint
+                  (valueAccessSpansList m
+                    [.ref .mut (.int .i64 false), .int .i64 false]
+                    [.ptr p, .scalar ⟨.i64, false, nBits⟩])) = false := by
+                dsimp only [valueAccessSpansList, tyListHasNestedHeapHandleV2,
+                  tyHasNestedHeapHandleV2, refAccessSpansList, refAccessSpans,
+                  ownedHandleAccessSpans]
+                rw [hAid, layoutOfTyV2_u64]; rfl
+              rw [hLoad]; dsimp only
+              rw [ite_bool_false hDisjOk, hSt]
 
 private theorem slice_and_replace_correct (q : Query)
     (hValid : ValidEntryArgsV2 Captured.body_3 q) :
@@ -3181,6 +3194,7 @@ private theorem option_ops_of_valid (m : MemoryState) (p : PtrVal)
         .ok (optBits.map (fun b => .scalar ⟨.i64, false, b⟩)) ∧
       ∃ m1, execMemReplace m (.option (.int .i64 false)) p (.optionVal none) =
         .ok (.optionVal (optBits.map (fun b => .scalar ⟨.i64, false, b⟩)), m1) := by
+  have hValid0 := hValid
   unfold refValidInMem at hValid
   dsimp only at hValid
   rw [ite_bool_false (b := !isSupportedV2PointeeTy (.option (.int .i64 false)) &&
@@ -3278,10 +3292,23 @@ private theorem option_ops_of_valid (m : MemoryState) (p : PtrVal)
               have hRefsOk : (!refsValidInMem m (.option (.int .i64 false))
                   (.optionVal none)) = false := by
                 dsimp only [refsValidInMem]; rfl
-              rw [ite_bool_eq_false hRefsOk, layoutOfTyV2_opt_u64]; dsimp only
+              rw [ite_bool_eq_false hRefsOk, hValid0, layoutOfTyV2_opt_u64]
+              dsimp only
               rw [hAid]; dsimp only; rw [hFind]; dsimp only
               rw [ite_bool_false (by rw [hLive, hMutEq]; rfl)]
-              rw [hLoad]; dsimp only; rw [hSt]
+              have hDisjOk : (!spansPairwiseDisjoint
+                  (valueAccessSpansList m
+                    [.ref .mut (.option (.int .i64 false)),
+                      .option (.int .i64 false)]
+                    [.ptr p, .optionVal none])) =
+                  false := by
+                dsimp only [valueAccessSpansList, tyListHasNestedHeapHandleV2,
+                  tyHasNestedHeapHandleV2, refAccessSpansList, refAccessSpans,
+                  ownedHandleAccessSpans]
+                rw [hAid, layoutOfTyV2_opt_u64]
+                cases optBits <;> rfl
+              rw [hLoad]; dsimp only
+              rw [ite_bool_false hDisjOk, hSt]
 
 private theorem take_option_correct (q : Query)
     (hValid : ValidEntryArgsV2 Captured.body_4 q) :

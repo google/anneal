@@ -780,6 +780,66 @@ CAPTURE_REC_STRUCT_DEFENSE_IN_DEPTH_EXEMPTIONS: dict[str, str] = {
 # `trusted/rustc-capture/src/` that no Rust source can reach, so they have no
 # `EXTRACT_GUARDS` entry.
 CAPTURE_DEFENSE_IN_DEPTH_EXEMPTIONS: dict[str, str] = {
+    "capture_partial_ord_provided_shape": (
+        "extract.rs verify_provided_partial_ord_mir() checks the sysroot "
+        "`instance_mir` of `PartialOrd`'s provided `lt`/`le`/`gt`/`ge`. The "
+        "authenticated sysroot fixes that MIR, so no Rust source can change "
+        "it; the check guards against a toolchain whose `core` differs."
+    ),
+    "capture_partial_ord_provided_not_override": (
+        "extract.rs default_partial_ord() requires the call to resolve to "
+        "the provided method itself. An override is a crate-local item that "
+        "local_trait_impl_callee() captures as an ordinary call first, so no "
+        "Rust source reaches the refusal."
+    ),
+    "capture_partial_ord_operand_types": (
+        "extract.rs default_partial_ord() and ir.rs CallVia::PartialOrd "
+        "validation each refuse a comparison whose operands are not two "
+        "`&A` of one admitted crate-local type, so either backs the other. "
+        "typed_capture's cross_type case exercises them."
+    ),
+    "capture_instance_predicates_wf": (
+        "mono.rs resolve_concrete_instance() re-checks argument well-formedness "
+        "and every predicate of the callee and of a different resolved impl "
+        "item for a call of a generic function from a monomorphic body. "
+        "rustc's type checker already proved those predicates for the call "
+        "site, and monomorphizing the caller substitutes concrete types for "
+        "which they hold, so no Rust source reaches the refusal."
+    ),
+    "capture_instance_excluded": (
+        "capture.rs capture_called_instance() refusal of an instance of an "
+        "--exclude-trait item is defense-in-depth behind check_body_disjoint() "
+        "on the calling body, which refuses every Call terminator that reaches "
+        "an excluded item, and behind check_mentioned_items()."
+    ),
+    "capture_instance_body_disjoint": (
+        "capture.rs capture_called_instance() runs check_body_disjoint() on "
+        "the instantiated callee body behind check_body_disjoint() on the "
+        "calling body and check_mentioned_items(..., instance) on the "
+        "instantiated callee (which resolves concrete type-generic mentioned "
+        "items for the call's arguments). Only associated constants not "
+        "recorded in MIR mentioned_items on a generic callee could bypass "
+        "those outer checks; promote to CAPTURE_GUARDS if a negative test "
+        "constructs an excluded associated-constant reach via a generic callee."
+    ),
+    "capture_mem_replace_owned_src_move": (
+        "ir.rs CoreCall validation refuses a `mem::replace` of a type owning "
+        "heap buffers whose source is neither `Operand::Move` nor "
+        "`Operand::Constant` (i.e. `Operand::Copy`). rustc emits "
+        "`Operand::Copy` only for `Copy` types, none of which owns a "
+        "`Vec`/`Box`, so no Rust source reaches the refusal. The caplib test "
+        "profile_v2_validators_and_gating_reject_malformed_ir exercises it, "
+        "and the Lean guard core_mem_replace_owned_src_move is cataloged."
+    ),
+    "capture_mem_replace_dst_disjoint": (
+        "ir.rs CoreCall validation runs check_move_disjoint on `mem::replace` "
+        "and `Option::take`. rustc never names one local twice among a call's "
+        "moved operands and destination, so no Rust source reaches the "
+        "refusal. The caplib test "
+        "profile_v2_validators_and_gating_reject_malformed_ir exercises it, "
+        "and the Lean guards core_mem_replace_dst_disjoint and "
+        "core_option_take_dst_admitted are cataloged."
+    ),
     "capture_nested_mut_ref_copy_site": (
         "extract.rs check_nested_mut_ref_copies() refusals of a copy of `*g` "
         "(g: `& &mut T`) other than `_k = copy (*g)` into a fresh non-argument "

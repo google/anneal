@@ -539,7 +539,9 @@ private theorem evalStepV2_coreCall {p : Program} {frame : FrameState}
     (hCall :
       execCoreCallOpWithMemOutcome mem op typedArgs dstTy = .ok resVal mem2)
     (hWp : writePlaceV2 body.locals locals1 mem2 dst dstTy resVal =
-      .ok (locals2, mem3)) :
+      .ok (locals2, mem3))
+    (hAdm : coreCallOperandsAdmittedV2 frame.locals op args dst = true :=
+      by rfl) :
     evalStepV2 p ⟨[frame], cm, mem⟩ =
       .step ⟨[
         { frame with
@@ -547,7 +549,10 @@ private theorem evalStepV2_coreCall {p : Program} {frame : FrameState}
       := by
   rw [evalStepV2_term rfl hB hBB hEnd (by rw [hTerm])]
   unfold evalTerminatorV2; rw [hTerm]; dsimp only
-  rw [ib_false (!dst.projection.isEmpty) (by rw [hNoProj]; rfl)]
+  rw [ib_false
+    (!dst.projection.isEmpty ||
+      !coreCallOperandsAdmittedV2 frame.locals op args dst)
+    (by rw [hNoProj, hAdm]; rfl)]
   rw [hTy]; dsimp only; rw [hArgs]; dsimp only
   let ⟨slot, hSlot, hNeDead⟩ := writePlaceV2_local_live hNoProj hWp
   rw [hSlot]

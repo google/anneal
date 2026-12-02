@@ -847,7 +847,7 @@ private theorem passVecAndBox_correct (q : Query)
   let ⟨v1, r1, hC1, hv1, hR1⟩ := checkArgsMatchV2_cons_iff.mp hR0
   have hNil := checkArgsMatchV2_nil_iff.mp hR1
   subst hNil hC1
-  let ⟨pv, cap, len, hv0Eq, hWpv⟩ := checkValV2_vec_iff.mp hv0
+  let ⟨pv, cap, len, hv0Eq, hWpv, _⟩ := checkValV2_vec_iff.mp hv0
   let ⟨pb, hv1Eq, hWpb⟩ := (checkValV2_boxPtr_iff rfl).mp hv1
   subst hv0Eq hv1Eq
   have hArgsEq : q.args = [.vec pv cap len, .boxPtr pb none] := hC0

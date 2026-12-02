@@ -3564,58 +3564,63 @@ theorem evalTerminatorV2_return_enforces_callerMem_validity_and_disjoint_spans
       | false => rw [h_emp] at h_t; cases h_t
       | true =>
         rw [h_emp] at h_t
-        cases h_dt : MirSemantics.getElem? body.locals dst.localId with
-        | none => rw [h_dt] at h_t; dsimp only at h_t; cases h_t
-        | some dstTy =>
-          rw [h_dt] at h_t
-          dsimp only at h_t
-          cases h_args : evalArgOperandsV2 body.locals frame.locals m args with
-          | error k => rw [h_args] at h_t; dsimp only at h_t; cases h_t
-          | ok res =>
-            cases res with | mk typedArgs res =>
-            cases res with | mk locals1 mem1 =>
-            rw [h_args] at h_t
+        cases h_adm : coreCallOperandsAdmittedV2 frame.locals op args dst with
+        | false => rw [h_adm] at h_t; cases h_t
+        | true =>
+          rw [h_adm] at h_t
+          cases h_dt : MirSemantics.getElem? body.locals dst.localId with
+          | none => rw [h_dt] at h_t; dsimp only at h_t; cases h_t
+          | some dstTy =>
+            rw [h_dt] at h_t
             dsimp only at h_t
-            have h_live :
-                (match execCoreCallOpWithMemOutcome mem1 op typedArgs dstTy with
-                 | .fault k => MirSemantics.StepResult.fault k
-                 | .panicked =>
-                   evalCorePanicAbort .unwind unwind
-                     (extractCallerMemory callerMem mem1) true
-                 | .ok resVal mem2 =>
-                   match writePlaceV2 body.locals locals1 mem2 dst dstTy
-                       resVal with
-                   | .error k => .fault k
-                   | .ok (locals2, mem3) =>
-                     jumpToBlock { frame with locals := locals2 } mem3
-                       callerMem target) ≠
-                .done (.returned rv) := by
-              intro h_eq
-              cases h_op :
-                  execCoreCallOpWithMemOutcome mem1 op typedArgs dstTy with
-              | fault k => rw [h_op] at h_eq; dsimp only at h_eq; cases h_eq
-              | panicked =>
-                rw [h_op] at h_eq
-                dsimp only [evalCorePanicAbort] at h_eq
-                cases h_eq
-              | ok resVal mem2 =>
-                rw [h_op] at h_eq; dsimp only at h_eq
-                cases h_wp :
-                    writePlaceV2 body.locals locals1 mem2 dst dstTy resVal with
-                | error k => rw [h_wp] at h_eq; dsimp only at h_eq; cases h_eq
-                | ok res2 =>
-                  cases res2 with | mk locals2 mem3 =>
-                  rw [h_wp] at h_eq; cases h_eq
-            cases h_dst : MirSemantics.getElem? locals1 dst.localId with
-            | none => rw [h_dst] at h_t; dsimp only at h_t; cases h_t
-            | some slot =>
-              rw [h_dst] at h_t
-              cases slot with
-              | dead => dsimp only at h_t; cases h_t
-              | immediate _ | indirect _ | partialTuple _ =>
-                dsimp only at h_t
-                exact False.elim (h_live h_t)
-  | unwindResume | call _ _ _ _ _ | unsupported | callNe _ _ _ _ _ | callVia _ _ _ _ _ _ =>
+            cases h_args : evalArgOperandsV2 body.locals frame.locals m args with
+            | error k => rw [h_args] at h_t; dsimp only at h_t; cases h_t
+            | ok res =>
+              cases res with | mk typedArgs res =>
+              cases res with | mk locals1 mem1 =>
+              rw [h_args] at h_t
+              dsimp only at h_t
+              have h_live :
+                  (match execCoreCallOpWithMemOutcome mem1 op typedArgs dstTy with
+                   | .fault k => MirSemantics.StepResult.fault k
+                   | .panicked =>
+                     evalCorePanicAbort .unwind unwind
+                       (extractCallerMemory callerMem mem1) true
+                   | .ok resVal mem2 =>
+                     match writePlaceV2 body.locals locals1 mem2 dst dstTy
+                         resVal with
+                     | .error k => .fault k
+                     | .ok (locals2, mem3) =>
+                       jumpToBlock { frame with locals := locals2 } mem3
+                         callerMem target) ≠
+                  .done (.returned rv) := by
+                intro h_eq
+                cases h_op :
+                    execCoreCallOpWithMemOutcome mem1 op typedArgs dstTy with
+                | fault k => rw [h_op] at h_eq; dsimp only at h_eq; cases h_eq
+                | panicked =>
+                  rw [h_op] at h_eq
+                  dsimp only [evalCorePanicAbort] at h_eq
+                  cases h_eq
+                | ok resVal mem2 =>
+                  rw [h_op] at h_eq; dsimp only at h_eq
+                  cases h_wp :
+                      writePlaceV2 body.locals locals1 mem2 dst dstTy resVal with
+                  | error k => rw [h_wp] at h_eq; dsimp only at h_eq; cases h_eq
+                  | ok res2 =>
+                    cases res2 with | mk locals2 mem3 =>
+                    rw [h_wp] at h_eq; cases h_eq
+              cases h_dst : MirSemantics.getElem? locals1 dst.localId with
+              | none => rw [h_dst] at h_t; dsimp only at h_t; cases h_t
+              | some slot =>
+                rw [h_dst] at h_t
+                cases slot with
+                | dead => dsimp only at h_t; cases h_t
+                | immediate _ | indirect _ | partialTuple _ =>
+                  dsimp only at h_t
+                  exact False.elim (h_live h_t)
+  | unwindResume | call _ _ _ _ _ | unsupported | callNe _ _ _ _ _
+  | callVia _ _ _ _ _ _ =>
     rw [h_term] at h_t; cases h_t
   | drop place target _ =>
     rw [h_term] at h_t

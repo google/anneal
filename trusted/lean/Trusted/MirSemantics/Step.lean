@@ -2476,8 +2476,9 @@ niche, without the check `adtFinishEncodeV2` makes when a whole enum value is
 written. So `Rvalue.addressOf` refuses a mutable raw borrow through such a
 downcast (`.unsupported`), as `rustc-capture` does (`ir.rs` `check_place`,
 which also refuses writes), and `Rvalue.ref` refuses a mutable borrow except
-of a field outside the tag (`projsDowncastMutUnsafeV2`). Writes through a
-downcast place are already refused: `resolvePlaceDestV2` has no downcast. -/
+of a field through which no valid store changes the variant
+(`projsDowncastMutUnsafeV2`). Writes through a downcast place are already
+refused: `resolvePlaceDestV2` has no downcast. -/
 noncomputable def projsDowncastNonOptionV2 : MirTy → List ProjectionElem → Bool
   | _, [] => false
   | ty, .downcast _ :: rest =>
@@ -2528,20 +2529,127 @@ noncomputable def adtDirectFieldOffTagV2 (ty : MirTy) (vi fi : Nat)
     | _, _, _ => false
   | _, _ => false
 
+mutual
+  /-- The values that the `w` bytes at offset `off` of the encoding
+  (`encodeValV2`) of any valid value of type `ty` can hold, read as an
+  unsigned integer, as closed ranges `(lo, hi)`, or `none` when those bytes
+  are not one whole scalar of a kind modeled here (failing closed):
+  - `.bool`: its one byte is `0` or `1`;
+  - `.option (.int _ _)`: its `TagEncoding::Direct` tag of `2^alignLog2`
+    bytes at offset `0` is `0` (`None`) or `1` (`Some`);
+  - `.vec _`: its capacity word at `vecCapOffsetV2` is at most `isize::MAX`
+    (`checkValV2`);
+  - `.struct_ l fs`: the bytes of the field that contains the whole span; a
+    span in padding, or across a field boundary, is `none`.
+  Each of these bytes is initialized and carries no provenance. -/
+  noncomputable def nicheScalarRangesV2 :
+      MirTy → Nat → Nat → Option (List (Nat × Nat))
+    | .bool, off, w =>
+      if Nat.beq off 0 && Nat.beq w 1 then some [(0, 1)] else none
+    | .option (.int iw sg), off, w =>
+      match layoutOfTyV2 (.int iw sg) with
+      | some lay =>
+        if Nat.beq off 0 && Nat.beq w (Nat.pow 2 lay.alignLog2) then
+          some [(0, 1)]
+        else none
+      | none => none
+    | .vec _, off, w =>
+      if Nat.beq off vecCapOffsetV2 && Nat.beq w 8 then
+        some [(0, Nat.pow 2 63 - 1)]
+      else none
+    | .struct_ l fs, off, w => nicheFieldRangesV2 l.fieldOffsets fs off w
+    | _, _, _ => none
+
+  /-- `nicheScalarRangesV2` of the field among `fs` (at the offsets `os`)
+  whose bytes contain the span `(off, w)`. -/
+  noncomputable def nicheFieldRangesV2 :
+      List Nat → List MirTy → Nat → Nat → Option (List (Nat × Nat))
+    | o :: os, f :: fs, off, w =>
+      match layoutOfTyV2 f with
+      | none => none
+      | some lay =>
+        if Nat.ble o off && Nat.ble (off + w) (o + lay.size) then
+          nicheScalarRangesV2 f (off - o) w
+        else if Nat.ble (off + w) o || Nat.ble (o + lay.size) off then
+          nicheFieldRangesV2 os fs off w
+        else none
+    | _, _, _, _ => none
+end
+
+/-- Return `true` when every value in the ranges `rs`, as the tag of a
+payload enum with layout `l` and encoding `.niche _ first last start`,
+decodes as the untagged variant (`adtDecodeVariantV2`): it is outside the
+niche values `start + k` for `k <= last - first` and inside the tag's valid
+range from `l.tagValidStart` to `l.tagValidEnd`, both wrapping modulo
+`2^bitWidth` of the tag. A range `(lo, hi)` with `lo` at niche-relative
+value `n` holds exactly the relative values `n ..= n + (hi - lo)`. -/
+noncomputable def nicheRangesUntaggedV2 (l : AdtEnumLayout)
+    (first last start : Nat) : List (Nat × Nat) → Bool
+  | [] => true
+  | (lo, hi) :: rs =>
+    let m := Nat.pow 2 l.tagWidth.bitWidth
+    let n := adtNicheRelV2 m start lo
+    let v := adtNicheRelV2 m l.tagValidStart lo
+    Nat.ble lo hi && Nat.blt hi m && Nat.blt start m &&
+      Nat.blt l.tagValidStart m && Nat.blt l.tagValidEnd m &&
+      Nat.blt (last - first) n && Nat.blt (n + (hi - lo)) m &&
+      Nat.ble (v + (hi - lo)) (adtNicheRelV2 m l.tagValidStart l.tagValidEnd) &&
+      nicheRangesUntaggedV2 l first last start rs
+
+/-- Return `true` when field `fi` (of type `fTy`) of the untagged variant
+`vi` of the `.niche`-encoded payload enum `ty` may be borrowed mutably: no
+store of a valid `fTy` through the reference can change which variant the
+enum holds. The untagged variant has no tag of its own; its payload's bytes
+at the tag are what make it decode as that variant (`adtFinishEncodeV2`).
+So either the field's byte span is disjoint from the tag's (`adtTagSpanV2`),
+or it contains the whole tag, and every value the tag bytes of a valid
+`fTy` can hold (`nicheScalarRangesV2`) decodes as the untagged variant
+(`nicheRangesUntaggedV2`). Any other case, including a tag in the field's
+padding, is refused. -/
+noncomputable def adtNicheFieldUntaggedV2 (ty : MirTy) (vi fi : Nat)
+    (fTy : MirTy) : Bool :=
+  match adtEnumLayoutV2 ty, adtVariantPayloadV2 ty vi with
+  | some l, some (.struct_ sl fs) =>
+    match l.encoding, getElem? sl.fieldOffsets fi, getElem? fs fi with
+    | .niche u first last start, some off, some ty' =>
+      if !Nat.beq vi u || !MirTy.beq ty' fTy || Nat.blt last first then
+        false
+      else
+        match layoutOfTyV2 fTy with
+        | none => false
+        | some lay =>
+          let tag := adtTagSpanV2 l
+          if natSpanDisjointWith (off, lay.size) [tag] then
+            true
+          else if Nat.ble off tag.1 &&
+              Nat.ble (tag.1 + tag.2) (off + lay.size) then
+            match nicheScalarRangesV2 fTy (tag.1 - off) tag.2 with
+            | some rs => nicheRangesUntaggedV2 l first last start rs
+            | none => false
+          else
+            false
+    | _, _, _ => false
+  | _, _ => false
+
 /-- Return `true` when a mutable reference to the place with projections
 `projs` from a base of type `ty` could change which variant some payload
 enum holds: as `projsDowncastNonOptionV2`, except that the field of a
-payload enum variant that lies outside the tag (`adtDirectFieldOffTagV2`)
-is admitted. `projectMemoryPlaceV2` resolves such a field only when the
-enum holds variant `vi` (`.undefined` otherwise), and the reference spans
-exactly the field's bytes, so a store through it leaves the tag alone. -/
+payload enum variant that lies outside the tag (`adtDirectFieldOffTagV2`),
+or a field of a niche enum's untagged variant that no valid store can move
+into the niche (`adtNicheFieldUntaggedV2`), is admitted.
+`projectMemoryPlaceV2` resolves such a field only when the enum holds
+variant `vi` (`.undefined` otherwise), and the reference spans exactly the
+field's bytes, so a store through it either leaves the tag alone or writes
+tag bytes that still decode as `vi`. -/
 noncomputable def projsDowncastMutUnsafeV2 : MirTy → List ProjectionElem → Bool
   | _, [] => false
   | ty, .downcast vi :: .field fi fTy :: rest =>
     match ty with
     | .option _ => projsDowncastMutUnsafeV2 fTy rest
     | _ =>
-      !adtDirectFieldOffTagV2 ty vi fi fTy || projsDowncastMutUnsafeV2 fTy rest
+      !(adtDirectFieldOffTagV2 ty vi fi fTy ||
+          adtNicheFieldUntaggedV2 ty vi fi fTy) ||
+        projsDowncastMutUnsafeV2 fTy rest
   | ty, .downcast _ :: rest =>
     match ty with
     | .option _ => projsDowncastMutUnsafeV2 ty rest
@@ -5022,6 +5130,39 @@ noncomputable def execCoreCallOp (m : MemoryState) (op : CoreCallOp)
           | .error k => .error k
   | _, _ => .error .unsupported
 
+/-- Whether local `localId` of `locals` is an `.indirect` stack allocation. -/
+noncomputable def localIsIndirectV2 (locals : List LocalSlot)
+    (localId : LocalId) : Bool :=
+  match getElem? locals localId with
+  | some (.indirect _) => true
+  | _ => false
+
+/-- Operand admission for a `.coreCall`, checked by `evalTerminatorV2` before
+the operands are evaluated. Only the operations that overwrite `*dest` and
+return the old value (`.memReplace`, `.optionTake`, `execMemReplace`) are
+restricted:
+- The moved operands and the destination must be pairwise distinct
+  unprojected locals (`moveDefinitelyDisjoint`), as for `evalCallV2`.
+- The destination local must not live in memory (`localIsIndirectV2`). Only
+  a local in memory can overlap `*dest`, and Profile v2 does not model a
+  result write that overlaps the write through `dest` (`.unsupported`).
+- A `.memReplace` whose type owns heap buffers (`tyHasHeapHandleV2`) must
+  move its source (`Operand.move`) or pass a constant (`Operand.constant`,
+  whose active variant is already restricted to heap-free owned data). A copy
+  would give each buffer two owners. -/
+noncomputable def coreCallOperandsAdmittedV2 (locals : List LocalSlot)
+    (op : CoreCallOp) (args : List Operand) (dst : Place) : Bool :=
+  match op with
+  | .memReplace ty =>
+    moveDefinitelyDisjoint args dst &&
+      !localIsIndirectV2 locals dst.localId &&
+      (match args with
+       | [_, .move _] | [_, .constant _] => true
+       | _ => !tyHasHeapHandleV2 ty)
+  | .optionTake _ =>
+    moveDefinitelyDisjoint args dst && !localIsIndirectV2 locals dst.localId
+  | _ => true
+
 /-- Execute any `CoreCallOp` in Profile v2, threading updated `MemoryState`
 for memory-mutating core contracts (`CoreContracts`) while delegating
 slice, raw-pointer, integer byte-conversion, equality, and `size_of`
@@ -5379,14 +5520,15 @@ checks without `overflowChecks`, crates with a crate-local `#[panic_handler]`,
 cleanup unwinds, and `--panic unwind` stay `.fault .unsupported`.
 
 A returning `.coreCall op args dst (some target) unwind` validates that `dst`
-is unprojected, typed in `body.locals`, and live in `locals1` after evaluating
-`args` (`none => .fault .unsupported`, `some .dead => .fault .undefined`,
-matching `evalCallV2`, so a dead destination faults UB rather than aborting
-cleanly). When `execCoreCallOpWithMemOutcome` reports `.panicked` (a safe
-unconditional `core`/`alloc` contract panic, such as an out-of-bounds slice or
-array range or `Vec` index, `split_at` past length, `Option::unwrap` on `None`,
-or `Vec` capacity overflow), it delegates to `evalCorePanicAbort` carrying
-`extractCallerMemory callerMem mem1`.
+is unprojected, its operands are admitted by `coreCallOperandsAdmittedV2`
+(`.fault .unsupported` otherwise), and `dst` is typed in `body.locals` and live
+in `locals1` after evaluating `args` (`none => .fault .unsupported`,
+`some .dead => .fault .undefined`, matching `evalCallV2`, so a dead destination
+faults UB rather than aborting cleanly). When `execCoreCallOpWithMemOutcome`
+reports `.panicked` (a safe unconditional `core`/`alloc` contract panic, such
+as an out-of-bounds slice or array range or `Vec` index, `split_at` past
+length, `Option::unwrap` on `None`, or `Vec` capacity overflow), it delegates
+to `evalCorePanicAbort` carrying `extractCallerMemory callerMem mem1`.
 
 Diverging `.coreCall .panicAbort args dst none unwind` validates `dst`
 (`MirTy.never` with a live local slot in `frame.locals`), evaluates `args` via
@@ -5479,7 +5621,8 @@ noncomputable def evalTerminatorV2 (body : Body) (bb : BasicBlock)
             overflowChecks
       | _ => .fault .unsupported
   | .coreCall op args dst (some target) unwind =>
-    if !dst.projection.isEmpty then
+    if !dst.projection.isEmpty ||
+        !coreCallOperandsAdmittedV2 frame.locals op args dst then
       .fault .unsupported
     else
       match getElem? body.locals dst.localId with
@@ -5717,13 +5860,6 @@ noncomputable def attachCallers (callers : List FrameState)
     | .done out => .done out
     | .fault k => .fault k
 
-/-- Whether local `localId` of `locals` is an `.indirect` stack allocation. -/
-noncomputable def localIsIndirectV2 (locals : List LocalSlot)
-    (localId : LocalId) : Bool :=
-  match getElem? locals localId with
-  | some (.indirect _) => true
-  | _ => false
-
 /-- Whether a Profile v2 call would pass an argument that already lives in
 memory, mirroring Profile v1's `evalCallArg`: a `move` of an `.indirect`
 local (which upstream passes in place, `FnArg::InPlace`), or a `copy` of an
@@ -5898,6 +6034,26 @@ noncomputable def enterCalleeV2 (frame : FrameState)
       mem := mem1
     }
 
+/-- `ty` is `Option<Ordering>`, the return type of `PartialOrd::partial_cmp`,
+which `rustc` lays out as a payload enum (`adtOptionShapeV2`). -/
+noncomputable def isOptionOrderingTyV2 : MirTy → Bool
+  | .adtEnum _ vs => adtOptionShapeV2 .ordering vs
+  | _ => false
+
+/-- The `bool` that `PartialOrd`'s provided `lt`, `le`, `gt`, or `ge`
+(`CallVia.partialOrd greater orEqual`) returns for the `Option<Ordering>`
+`partial_cmp` returned, as `self.partial_cmp(other).is_some_and(Ordering::is_*)`
+computes it: `None` (variant 0) gives `false`, and `Some(o)` (variant 1)
+gives `!greater` for `Less`, `orEqual` for `Equal`, and `greater` for
+`Greater`. Any other value is `.unsupported`. -/
+noncomputable def partialOrdResultV2 (greater orEqual : Bool) :
+    Val → Except FaultKind Val
+  | .adtVal 0 (.tuple []) => .ok (.bool false)
+  | .adtVal 1 (.tuple [.ordering .less]) => .ok (.bool !greater)
+  | .adtVal 1 (.tuple [.ordering .equal]) => .ok (.bool orEqual)
+  | .adtVal 1 (.tuple [.ordering .greater]) => .ok (.bool greater)
+  | _ => .error .unsupported
+
 /-- Evaluate `TerminatorKind.callVia via callee args dst target unwind` in
 Profile v2: a call of a sysroot function whose body only prepares the
 arguments of one call to the captured body `p.bodies[callee]` (`CallVia`),
@@ -5930,7 +6086,14 @@ must be live.
   (`storeBoxCloneResultV2`). `rustc` would hold it in `Box::clone`'s frame
   instead, and write it to `dst` on return; since `pointee` is owned data,
   the callee cannot reach `dst` through its argument, so it cannot tell the
-  difference. -/
+  difference.
+- `.partialOrd _ _`: there are two arguments, the callee returns
+  `Option<Ordering>` (`isOptionOrderingTyV2`), and `dst` is a `bool`. The
+  provided method passes its `&A` arguments unchanged to `partial_cmp`, so
+  the callee is entered with them (`enterCalleeV2`, which checks them as the
+  provided method's own frame entry would). `evalReturnToCallerV2` maps the
+  result to a `bool` (`partialOrdResultV2`). The provided method's frame has
+  no other effect, so it is not materialized. -/
 noncomputable def evalCallViaV2 (p : Program) (body : Body) (frame : FrameState)
     (callers : List FrameState) (mem : MemoryState) (callerMem : CallerMemory)
     (via : CallVia) (callee : DefId) (args : List Operand) (dst : Place)
@@ -6025,6 +6188,26 @@ noncomputable def evalCallViaV2 (p : Program) (body : Body) (frame : FrameState)
                                   [(.ref .shared pointee, .ptr b.ptr)]
                                   locals2 mem3 dst target
                       | _ => .fault .unsupported
+            | .partialOrd _ _ =>
+              if !isOptionOrderingTyV2 retTy || !MirTy.beq dstTy .bool ||
+                  !Nat.beq args.length 2 then
+                .fault .unsupported
+              else
+                match evalArgOperandsV2 body.locals frame.locals mem args with
+                | .error k => .fault k
+                | .ok (typedArgs, locals1, mem1) =>
+                  match getElem? locals1 dst.localId with
+                  | none => .fault .unsupported
+                  | some .dead => .fault .undefined
+                  | some _ =>
+                    match typedArgs with
+                    | [(.ref .shared ty1, _), (.ref .shared ty2, _)] =>
+                      if !MirTy.beq ty1 ty2 then
+                        .fault .unsupported
+                      else
+                        enterCalleeV2 frame callers callerMem callee calleeBody
+                          typedArgs locals1 mem1 dst target
+                    | _ => .fault .unsupported
       | _, _ => .fault .unsupported
 
 /-- Deallocate the stack allocations of a popped frame's locals
@@ -6105,9 +6288,11 @@ popped frame faults with `.undefined`). The value is written to the return
 place `frame.retDst?` that `evalCallV2` recorded, and the caller continues at
 `frame.retTarget?`. The caller frame is still at its call terminator, which
 decides how the value is stored: a `.callNe` negates it, a
-`.callVia (.refPartialEq negate)` negates it when `negate` is set, and a
-`.callVia (.boxClone _)` writes it into the heap buffer of the pending box
-held in the return place (`storeBoxCloneResultV2`). -/
+`.callVia (.refPartialEq negate)` negates it when `negate` is set, a
+`.callVia (.partialOrd greater orEqual)` maps the `Option<Ordering>` to a
+`bool` (`partialOrdResultV2`), and a `.callVia (.boxClone _)` writes it into
+the heap buffer of the pending box held in the return place
+(`storeBoxCloneResultV2`). -/
 noncomputable def evalReturnToCallerV2 (p : Program) (body : Body)
     (bb : BasicBlock) (frame caller : FrameState) (rest : List FrameState)
     (mem : MemoryState) (callerMem : CallerMemory) :
@@ -6158,6 +6343,8 @@ noncomputable def evalReturnToCallerV2 (p : Program) (body : Body)
                     | .callNe _ _ _ _ _, .bool b => .ok (.bool !b)
                     | .callVia (.refPartialEq negate) _ _ _ _ _, .bool b =>
                       .ok (.bool (if negate then !b else b))
+                    | .callVia (.partialOrd greater orEqual) _ _ _ _ _, v =>
+                      partialOrdResultV2 greater orEqual v
                     | _, _ => .error .unsupported
                   match resRes, getElem? callerBody.locals dst.localId with
                   | .error k, _ => .fault k

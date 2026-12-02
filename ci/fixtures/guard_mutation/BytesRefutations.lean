@@ -370,22 +370,6 @@ theorem refute_bytes_option_box_null_decode_refused :
      | _ => False) :=
   trivial
 
-/-- Guard `bytes_option_vec_niche_cap_refused`: encoding a `Vec` (or
-`Option<Vec<T>>::Some`) whose capacity is `>= 2^63` (`isizeMaxBytes`) is
-refused with `.unsupported`. -/
-theorem refute_bytes_option_vec_niche_cap_refused :
-    (match encodeValV2 profileV2TargetEndian (.option (.vec .bool))
-        (.optionVal (some (.vec ⟨some 1, 0, .isize⟩
-          (UInt64.ofNat (Nat.pow 2 63)) 0))) with
-     | .error .unsupported => True
-     | _ => False) ∧
-    (match encodeValV2 profileV2TargetEndian (.option (.vec .unit))
-        (.optionVal (some (.vec ⟨none, 1, .isize⟩
-          (UInt64.ofNat (Nat.pow 2 63 + 1)) 0))) with
-     | .error .unsupported => True
-     | _ => False) :=
-  ⟨trivial, trivial⟩
-
 /-- A padded struct `{ a: u8, b: u16 }` (`b` at offset 2, so byte 1 is
 padding). -/
 def paddedElemTy : MirTy :=

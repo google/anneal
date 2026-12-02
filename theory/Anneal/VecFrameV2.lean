@@ -1017,7 +1017,12 @@ theorem encodeValV2_vec (elem : MirTy) (p : PtrVal) (c l : UInt64) :
     encodeValV2 profileV2TargetEndian (.vec elem) (.vec p c l) =
       if !IntWidth.beq p.width .isize then .error .unsupported
       else if !Nat.blt c.toNat isizeMaxBytes then .error .unsupported
-      else .ok (encodeVecHandleV2 .little p c l) := rfl
+      else .ok (encodeVecHandleV2 .little p c l) := by
+  change
+    (if !(IntWidth.beq p.width .isize && Nat.blt c.toNat isizeMaxBytes) then
+      Except.error FaultKind.unsupported
+    else Except.ok (encodeVecHandleV2 .little p c l)) = _
+  cases IntWidth.beq p.width .isize <;> cases Nat.blt c.toNat isizeMaxBytes <;> rfl
 
 theorem decodeValV2_vec (elem : MirTy) (bs : List AllocByte) :
     decodeValV2 profileV2TargetEndian (.vec elem) bs =

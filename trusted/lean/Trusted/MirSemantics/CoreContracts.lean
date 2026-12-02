@@ -390,44 +390,64 @@ matching `library/core/src/mem/mod.rs:916,930-932` (`rust-lang/rust`
 
 > "let result = crate::intrinsics::read_via_copy(dest);
 > crate::intrinsics::write_via_move(dest, src);
-> result" -/
+> result"
+
+`ty` is plain sized data (`isSizedNoRefV2Ty`) or owned data
+(`isOwnedDataTyV2`), such as a payload enum or an `Option` that owns
+`Vec`/`Box` buffers; references and raw pointers inside `ty` stay
+`.unsupported`. Before the overwrite, `*dest` must hold a valid `ty` at a
+mutable place (`refValidInMem`), so the returned old value and every heap
+buffer it owns are valid (`.undefined` otherwise), and all active spans of
+`*dest` (including any owned buffers inside the replaced old value via
+`nestedOwnedRefSpansV2`) and `src` (`valueAccessSpansList` over
+`[.ref .mut ty, ty]`) must be pairwise disjoint so `mem::replace` cannot
+alias buffers across `*dest`, `src`, and the returned old value. The caller,
+`evalTerminatorV2`, checks the operands (`coreCallOperandsAdmittedV2`). -/
 noncomputable def execMemReplace (m : MemoryState) (ty : MirTy) (p : PtrVal)
     (srcVal : Val) : Except FaultKind (Val × MemoryState) :=
-  if !isSizedNoRefV2Ty ty || !checkValV2 srcVal ty then
+  if !(isSizedNoRefV2Ty ty || isOwnedDataTyV2 ty) || !checkValV2 srcVal ty then
     .error .unsupported
   else if !refsValidInMem m ty srcVal then
     .error .undefined
   else
-    match layoutOfTyV2 ty with
-    | none => .error .unsupported
-    | some lay =>
-      match p.allocId with
-      | none =>
-        if Nat.beq p.offsetBytes.toNat 0 || Nat.blt 0 lay.size ||
-            !Nat.beq (Nat.mod p.offsetBytes.toNat
-              (Nat.pow 2 lay.alignLog2)) 0 then
-          .error .undefined
-        else
-          match decodeValV2 profileV2TargetEndian ty [] with
-          | .ok (some oldVal) => .ok (oldVal, m)
-          | .ok none => .error .undefined
-          | .error k => .error k
-      | some aid =>
-        match findAllocation aid m.allocations with
-        | none => .error .undefined
-        | some a =>
-          if !a.live || (Nat.blt 0 lay.size &&
-              !Mutability.beq a.mutability .mut) then
+    match refValidInMem m .mut ty (.ptr p) with
+    | .error k => .error k
+    | .ok () =>
+      match layoutOfTyV2 ty with
+      | none => .error .unsupported
+      | some lay =>
+        match p.allocId with
+        | none =>
+          if Nat.beq p.offsetBytes.toNat 0 || Nat.blt 0 lay.size ||
+              !Nat.beq (Nat.mod p.offsetBytes.toNat
+                (Nat.pow 2 lay.alignLog2)) 0 then
             .error .undefined
           else
-            let place : MemPlace := ⟨aid, p.offsetBytes.toNat⟩
-            match loadIndirectV2 m ty place with
-            | .error k => .error k
+            match decodeValV2 profileV2TargetEndian ty [] with
+            | .ok (some oldVal) => .ok (oldVal, m)
             | .ok none => .error .undefined
-            | .ok (some oldVal) =>
-              match storeIndirectV2 m ty place srcVal with
+            | .error k => .error k
+        | some aid =>
+          match findAllocation aid m.allocations with
+          | none => .error .undefined
+          | some a =>
+            if !a.live || (Nat.blt 0 lay.size &&
+                !Mutability.beq a.mutability .mut) then
+              .error .undefined
+            else
+              let place : MemPlace := ⟨aid, p.offsetBytes.toNat⟩
+              match loadIndirectV2 m ty place with
               | .error k => .error k
-              | .ok m1 => .ok (oldVal, m1)
+              | .ok none => .error .undefined
+              | .ok (some oldVal) =>
+                if !spansPairwiseDisjoint
+                    (valueAccessSpansList m [.ref .mut ty, ty]
+                      [.ptr p, srcVal]) then
+                  .error .undefined
+                else
+                  match storeIndirectV2 m ty place srcVal with
+                  | .error k => .error k
+                  | .ok m1 => .ok (oldVal, m1)
 
 /-- Validate and read `&Option<inner>` from memory via pointer `p`
 (`library/core/src/option.rs:597-606`, `rust-lang/rust`

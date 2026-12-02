@@ -2828,12 +2828,6 @@ fn unsupported_calls_fail_closed() {
             "unsupported",
         ),
         (
-            "generic_local_call",
-            b"fn id<T>(x: T) -> T { x }\n\
-              pub fn selected(x: u16) -> u16 { id(x) }\n",
-            "generic",
-        ),
-        (
             "external_non_whitelisted_core_call",
             b"pub fn selected(x: u16) -> u16 { x.swap_bytes() }\n",
             "unsupported core call",
@@ -5514,9 +5508,10 @@ fn crate_named_core_cannot_spoof_trusted_core_items() {
         pub fn selected(x: u64) -> Option<u64> { Option(x) }\n";
     // Local free functions under `pub mod core` compile without E0034 under
     // `--crate-name=core` and print as `core::cmp::min` / `core::mem::replace`.
-    // They resolve to crate-local callees, so capture routes them as
-    // intra-crate calls (refused as generic) and never consults the trusted
-    // `core_def_path` tables.
+    // They resolve to crate-local callees rather than the trusted
+    // `core_def_path` tables (`CoreCallOp`), so capture routes them as
+    // intra-crate generic calls where the external-crate shadowing gate refuses
+    // both before capturing any body or emitting `CoreCallOp`.
     let free_fn_spoof = b"\
         pub mod core {\n\
             pub mod cmp {\n\
@@ -5542,12 +5537,8 @@ fn crate_named_core_cannot_spoof_trusted_core_items() {
         ("local struct Range", &range_spoof[..], "unsupported type"),
         ("local enum Option", &option_enum_spoof[..], "unsupported type"),
         ("local struct Option", &option_struct_spoof[..], "unsupported type"),
-        ("local core::cmp::min call", &free_fn_spoof[..], "calls to generic or monomorphized"),
-        (
-            "local core::mem::replace call",
-            &mem_replace_spoof[..],
-            "calls to generic or monomorphized",
-        ),
+        ("local core::cmp::min call", &free_fn_spoof[..], "external crate shadowing"),
+        ("local core::mem::replace call", &mem_replace_spoof[..], "external crate shadowing"),
     ] {
         let fixture = Capture::new(source);
         let output = fixture.command_with("core", true).arg("--select=selected").output().unwrap();
@@ -5642,7 +5633,8 @@ fn crate_named_core_cannot_spoof_trusted_core_items() {
     // allowlist refuses `#![feature(no_core, lang_items, rustc_attrs)]` on
     // normal crates, and even under `--stdlib-crate=core` (where those
     // features are pinned), `s.len()` and `x.checked_add(1)` cannot spoof core
-    // contracts and fall through to unsupported type/call refusals.
+    // contracts: they run the crate's own bodies and fall through to
+    // unsupported type or profile refusals.
     let no_core_spoof = b"\
         #![feature(no_core, lang_items, rustc_attrs)]\n\
         #![no_core]\n\
@@ -5693,7 +5685,9 @@ fn crate_named_core_cannot_spoof_trusted_core_items() {
         "no_core stdlib spoof",
         &stdlib_fixture,
         &stdlib_output,
-        "calls to generic or monomorphized functions (`core::slice::<impl [T]>::len`) are unsupported",
+        // `s.len()` reaches the crate's own `<[T]>::len::<u8>` instance,
+        // never the trusted slice contract, and that body is not Profile v1.
+        "--stdlib-crate admits only Profile v1 bodies",
     );
     let stdlib_checked_fixture = Capture::new(no_core_spoof);
     let stdlib_checked_output = stdlib_checked_fixture
@@ -7849,6 +7843,157 @@ fn profile_v2_captures_reference_partial_eq_forwarded_to_local_impls() {
     }
 }
 
+/// `a < b`, `a <= b`, `a > b`, and `a >= b` on a crate-local `A` whose
+/// `PartialOrd` impl provides only `partial_cmp` call `PartialOrd`'s provided
+/// `lt`, `le`, `gt`, and `ge`, whose bodies are
+/// `self.partial_cmp(other).is_some_and(Ordering::is_*)`. Capture keeps each
+/// call, with its `move` arguments, as a `call_via` (`partial_ord`) naming
+/// `A::partial_cmp`. A method that the impl overrides stays an ordinary call.
+#[test]
+fn profile_v2_captures_provided_partial_ord_comparisons() {
+    let src = b"\
+        use core::cmp::Ordering;\n\
+        pub struct K { pub a: u64, pub b: u8 }\n\
+        impl PartialEq for K {\n\
+            fn eq(&self, o: &K) -> bool { self.a == o.a && self.b == o.b }\n\
+        }\n\
+        impl PartialOrd for K {\n\
+            fn partial_cmp(&self, o: &K) -> Option<Ordering> {\n\
+                if self.b != o.b { None }\n\
+                else if self.a < o.a { Some(Ordering::Less) }\n\
+                else if self.a == o.a { Some(Ordering::Equal) }\n\
+                else { Some(Ordering::Greater) }\n\
+            }\n\
+        }\n\
+        pub struct Overrides(pub u8);\n\
+        impl PartialEq for Overrides {\n\
+            fn eq(&self, o: &Self) -> bool { self.0 == o.0 }\n\
+        }\n\
+        impl PartialOrd for Overrides {\n\
+            fn partial_cmp(&self, o: &Self) -> Option<Ordering> {\n\
+                if self.0 < o.0 { Some(Ordering::Less) } else { Some(Ordering::Greater) }\n\
+            }\n\
+            fn ge(&self, o: &Self) -> bool { self.0 >= o.0 }\n\
+        }\n\
+        pub struct Pair { pub x: K, pub y: K }\n\
+        pub fn lt(a: &K, b: &K) -> bool { *a < *b }\n\
+        pub fn le(a: &K, b: &K) -> bool { *a <= *b }\n\
+        pub fn gt(a: &K, b: &K) -> bool { *a > *b }\n\
+        pub fn ge(a: &K, b: &K) -> bool { *a >= *b }\n\
+        pub fn fields_ge(p: &Pair) -> bool { p.x >= p.y }\n\
+        pub fn overridden(a: &Overrides, b: &Overrides) -> bool { *a >= *b }\n";
+    let cap = Capture::new(src);
+    let out = cap.command().arg("--scope=crate").output().unwrap();
+    assert!(
+        out.status.success(),
+        "provided PartialOrd capture should succeed:\n{}\n{}",
+        stdout(&out),
+        stderr(&out)
+    );
+    let manifest = cap.manifest();
+    assert_eq!(manifest["program"]["mir_profile_version"], 2, "{manifest}");
+    let bodies = manifest["program"]["bodies"].as_array().unwrap();
+    let index_of = |identity: &str| {
+        bodies
+            .iter()
+            .position(|body| body["identity"] == identity)
+            .unwrap_or_else(|| panic!("missing body {identity} in {manifest}"))
+    };
+    let k_cmp = index_of("rust-path-v1::<K as core::cmp::PartialOrd>::partial_cmp");
+    let overrides_ge = index_of("rust-path-v1::<Overrides as core::cmp::PartialOrd>::ge");
+    let calls = |caller: &str| -> Vec<Value> {
+        let body = &bodies[index_of(caller)];
+        body["blocks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|block| block["terminator"].clone())
+            .filter(|t| t["kind"].as_str().is_some_and(|k| k.starts_with("call")))
+            .collect()
+    };
+    for (caller, greater, or_equal) in [
+        ("rust-path-v1::lt", false, false),
+        ("rust-path-v1::le", false, true),
+        ("rust-path-v1::gt", true, false),
+        ("rust-path-v1::ge", true, true),
+        ("rust-path-v1::fields_ge", true, true),
+    ] {
+        let calls = calls(caller);
+        assert_eq!(calls.len(), 1, "{caller}: {calls:?}");
+        assert_eq!(calls[0]["kind"], "call_via", "{caller}: {calls:?}");
+        assert_eq!(
+            calls[0]["via"],
+            serde_json::json!({ "kind": "partial_ord", "greater": greater, "or_equal": or_equal }),
+            "{caller}: {calls:?}"
+        );
+        assert_eq!(calls[0]["callee"], k_cmp, "{caller}: {calls:?}");
+    }
+    // An overriding `ge` runs as itself.
+    let calls = calls("rust-path-v1::overridden");
+    assert_eq!(calls.len(), 1, "{calls:?}");
+    assert_eq!(calls[0]["kind"], "call", "{calls:?}");
+    assert_eq!(calls[0]["callee"], overrides_ge, "{calls:?}");
+    let lean = std::fs::read_to_string(cap.output.join("Captured.lean")).unwrap();
+    for needle in [
+        "(Trusted.MirAst.CallVia.partialOrd false false)",
+        "(Trusted.MirAst.CallVia.partialOrd false true)",
+        "(Trusted.MirAst.CallVia.partialOrd true false)",
+        "(Trusted.MirAst.CallVia.partialOrd true true)",
+    ] {
+        assert!(lean.contains(needle), "missing {needle}:\n{lean}");
+    }
+
+    // Comparing references goes through `core`'s forwarding
+    // `impl PartialOrd<&B> for &A`, which is not modeled; a comparison
+    // against another type and a `#[track_caller]` `partial_cmp` are refused.
+    let refused: &[(&str, &[u8], &str)] = &[
+        (
+            "forwarded_refs",
+            b"use core::cmp::Ordering;\n\
+              pub struct A(pub u8);\n\
+              impl PartialEq for A { fn eq(&self, o: &A) -> bool { self.0 == o.0 } }\n\
+              impl PartialOrd for A {\n\
+                  fn partial_cmp(&self, o: &A) -> Option<Ordering> { self.0.partial_cmp(&o.0) }\n\
+              }\n\
+              pub fn selected(a: &A, b: &A) -> bool { a >= b }\n",
+            "PartialOrd<&B> for &A>::ge",
+        ),
+        (
+            "cross_type",
+            b"use core::cmp::Ordering;\n\
+              pub struct A(pub u8);\n\
+              pub struct B(pub u8);\n\
+              impl PartialEq<B> for A { fn eq(&self, o: &B) -> bool { self.0 == o.0 } }\n\
+              impl PartialOrd<B> for A {\n\
+                  fn partial_cmp(&self, o: &B) -> Option<Ordering> { None }\n\
+              }\n\
+              pub fn selected(a: &A, b: &B) -> bool { *a >= *b }\n",
+            "PartialOrd between",
+        ),
+        (
+            "track_caller",
+            b"use core::cmp::Ordering;\n\
+              pub struct A(pub u8);\n\
+              impl PartialEq for A { fn eq(&self, o: &A) -> bool { self.0 == o.0 } }\n\
+              impl PartialOrd for A {\n\
+                  #[track_caller]\n\
+                  fn partial_cmp(&self, o: &A) -> Option<Ordering> { None }\n\
+              }\n\
+              pub fn selected(a: &A, b: &A) -> bool { *a >= *b }\n",
+            "partial_cmp is #[track_caller]",
+        ),
+    ];
+    for (name, source, expected) in refused {
+        let fixture = Capture::new(source);
+        let output = fixture.selected_command().output().unwrap();
+        assert_eq!(output.status.code(), Some(1), "{name}: {output:?}");
+        let failure = status(&output);
+        assert_eq!(failure["status"], "unsupported", "{name}: {failure}");
+        assert!(failure.to_string().contains(expected), "{name}: {failure}");
+        fixture.assert_no_capture_artifacts();
+    }
+}
+
 /// A crate with more than 20 bodies is sharded, which renumbers its bodies
 /// callee-first. The `callVia` of `x == y` on `&Tag` must still name
 /// `<Tag as PartialEq>::eq` afterwards, not whatever body takes its old slot
@@ -8048,11 +8193,6 @@ fn profile_v2_refuses_unsupported_structs_and_calls() {
             "raw-pointer-field",
             "pub struct P(pub *const u8);\npub fn selected(p: P) -> usize { p.0 as usize }\n",
             "outside the Profile v2 data fragment",
-        ),
-        (
-            "generic-callee",
-            "fn id<T>(x: T) -> T { x }\npub fn selected(x: u8) -> u8 { id(x) }\n",
-            "calls to generic or monomorphized functions",
         ),
     ] {
         let fixture = Capture::new(source.as_bytes());
@@ -9016,6 +9156,70 @@ fn profile_v2_captures_payload_enums() {
     assert!(lean.contains("AdtTagEncoding.niche 1 0 0 65535"), "{lean}");
 }
 
+/// `core::mem::replace(&mut x, None)` on payload-enum `Option`s, some owning
+/// `Vec` buffers and some heap-free, captures as `CoreCallOp.memReplace`
+/// (`Trusted.MirSemantics.execMemReplace`), as a verifier's worklist does.
+#[test]
+fn profile_v2_captures_mem_replace_of_owned_payload_enums() {
+    let fixture = Capture::new(
+        b"pub struct Ctx { pub regs: Vec<u64>, pub pc: usize }\n\
+          pub struct Log { pub pc: usize, pub op: u8, pub ev: u32 }\n\
+          pub enum Ev { A(u16), B, C(u32) }\n\
+          pub struct Slot {\n\
+              pub ctx: Option<Ctx>,\n\
+              pub log: Option<Log>,\n\
+              pub pending: Option<(usize, u8, Ev)>,\n\
+          }\n\
+          pub enum WorkCtx { Empty, Active(Ctx) }\n\
+          pub fn take_ctx(s: &mut Slot) -> Option<Ctx> {\n\
+              core::mem::replace(&mut s.ctx, None)\n\
+          }\n\
+          pub fn take_log(s: &mut Slot) -> usize {\n\
+              match core::mem::replace(&mut s.log, None) { Some(l) => l.pc, None => 0 }\n\
+          }\n\
+          pub fn take_pending(s: &mut Slot) -> usize {\n\
+              match core::mem::replace(&mut s.pending, None) { Some((pc, _, _)) => pc, None => 0 }\n\
+          }\n\
+          pub fn take_entry(v: &mut Vec<Option<Ctx>>, i: usize) -> Option<Ctx> {\n\
+              core::mem::replace(&mut v[i], None)\n\
+          }\n",
+    );
+    let out = fixture.command().arg("--scope=crate").arg("--panic=abort").output().unwrap();
+    assert!(out.status.success(), "{}\n{}", stdout(&out), stderr(&out));
+    let manifest = fixture.manifest();
+    let bodies = manifest["program"]["bodies"].as_array().unwrap();
+    for name in ["take_ctx", "take_log", "take_pending", "take_entry"] {
+        let body = bodies
+            .iter()
+            .find(|b| b["identity"].as_str().unwrap().ends_with(name))
+            .unwrap_or_else(|| panic!("missing {name}: {manifest}"));
+        let b = body.to_string();
+        assert!(b.contains("mem_replace"), "{name}: {b}");
+    }
+    let lean = std::fs::read_to_string(fixture.output.join("Captured.lean")).unwrap();
+    assert!(lean.contains("CoreCallOp.memReplace"), "{lean}");
+
+    // A named constant of a heap-owning payload enum in a heap-free active
+    // variant (`Operand::Constant`) is also admitted as the `mem::replace`
+    // source under `--select`.
+    let const_fixture = Capture::new(
+        b"pub struct Ctx { pub regs: Vec<u64>, pub pc: usize }\n\
+          pub enum WorkCtx { Empty, Active(Ctx) }\n\
+          pub const EMPTY_CTX: WorkCtx = WorkCtx::Empty;\n\
+          pub fn clear_work_ctx(w: &mut WorkCtx) -> WorkCtx {\n\
+              core::mem::replace(w, EMPTY_CTX)\n\
+          }\n",
+    );
+    let const_out = const_fixture
+        .command()
+        .args(["--select", "clear_work_ctx", "--panic=abort"])
+        .output()
+        .unwrap();
+    assert!(const_out.status.success(), "{}\n{}", stdout(&const_out), stderr(&const_out));
+    let const_manifest = const_fixture.manifest();
+    assert!(const_manifest["program"]["bodies"][0].to_string().contains("mem_replace"), "{const_manifest}");
+}
+
 /// A payload enum that reaches itself through a direct `Box<Self>` field
 /// (the shape of a verifier's `enum Type { .., NullOr { inner: Box<Type> } }`)
 /// is the closed `MirTy.recAdt` binder over its `adtEnum` definition, with
@@ -9061,6 +9265,166 @@ fn profile_v2_captures_recursive_payload_enums_and_enum_drop() {
     }
 }
 
+/// A call from a captured body to a generic crate-local function with
+/// concrete arguments is captured as a call to that monomorphic instance,
+/// transitively: each distinct instance is its own body with an identity that
+/// names its arguments, and a trait's provided generic method runs as the
+/// instance the call resolves to.
+#[test]
+fn profile_v2_captures_called_generic_instances() {
+    let fixture = Capture::new(
+        b"fn helper<T: Copy>(x: T) -> T { x }\n\
+          fn twice<T: Copy>(x: T) -> (T, T) { (helper(x), helper(x)) }\n\
+          pub trait V<C> {\n\
+              fn op(&mut self, c: &mut C) -> u32;\n\
+              fn visit(&mut self, c: &mut C) -> u32 { self.op(c) + 1 }\n\
+          }\n\
+          pub struct S { pub x: u32 }\n\
+          pub struct Ctx { pub y: u32 }\n\
+          impl V<Ctx> for S { fn op(&mut self, c: &mut Ctx) -> u32 { self.x + c.y } }\n\
+          pub fn selected(a: u32, b: u8) -> u32 { twice(a).0 + helper(b) as u32 }\n\
+          pub fn run(s: &mut S, c: &mut Ctx) -> u32 { s.visit(c) }\n",
+    );
+    // Crate scope still refuses the generic functions themselves, which have
+    // no single instantiation to verify, so select the non-generic roots.
+    let out = fixture
+        .command()
+        .args(["--select=selected", "--select=run", "--panic=abort"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}\n{}", stdout(&out), stderr(&out));
+    let manifest = fixture.manifest();
+    let identities: Vec<&str> = manifest["program"]["bodies"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|b| b["identity"].as_str().unwrap())
+        .collect();
+    for expected in [
+        "rust-path-v1::helper::<u32>",
+        "rust-path-v1::helper::<u8>",
+        "rust-path-v1::twice::<u32>",
+        "rust-path-v1::<S as V<Ctx>>::visit",
+    ] {
+        assert_eq!(
+            identities.iter().filter(|id| **id == expected).count(),
+            1,
+            "{expected}: {identities:?}"
+        );
+    }
+    // Generic functions themselves are never bodies.
+    assert!(!identities.contains(&"rust-path-v1::helper"), "{identities:?}");
+}
+
+/// A callee whose only generic parameters are lifetimes, without bounds, is
+/// captured once as its own definition, as crate scope selects it: a call to
+/// it is not a separate instance with the same identity, and a method of an
+/// `impl<'a>` block is not split into a second `'static` body.
+#[test]
+fn profile_v2_captures_lifetime_only_callees_by_definition() {
+    for args in [vec!["--scope=crate"], vec!["--select=caller", "--select=zero", "--select=via"]] {
+        let fixture = Capture::new(
+            b"pub fn zero<'a>() -> u32 { 0 }\n\
+              pub fn caller() -> u32 { zero() }\n\
+              pub struct S { pub x: u32 }\n\
+              pub trait View { fn get(self) -> u32; }\n\
+              impl<'a> View for &'a S { fn get(self) -> u32 { self.x } }\n\
+              pub fn via(s: &S) -> u32 { s.get() }\n",
+        );
+        let out = fixture.command().args(&args).arg("--panic=abort").output().unwrap();
+        assert!(out.status.success(), "{args:?}\n{}\n{}", stdout(&out), stderr(&out));
+        let manifest = fixture.manifest();
+        let identities: Vec<&str> = manifest["program"]["bodies"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|b| b["identity"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            identities.iter().filter(|id| **id == "rust-path-v1::zero").count(),
+            1,
+            "{args:?}: {identities:?}"
+        );
+        let gets: Vec<&&str> = identities.iter().filter(|id| id.ends_with("::get")).collect();
+        assert_eq!(gets.len(), 1, "{args:?}: {identities:?}");
+        assert!(!gets[0].contains("'static"), "{args:?}: {identities:?}");
+    }
+}
+
+/// Calls of generic functions fail closed past the instantiation bounds and
+/// for a `#[track_caller]` generic callee.
+#[test]
+fn profile_v2_refuses_unbounded_or_track_caller_generic_instances() {
+    let mut deep = String::new();
+    for i in 0..34 {
+        let _ = writeln!(deep, "fn a{i}<T: Copy>(x: T) -> T {{ a{}(x) }}", i + 1);
+    }
+    deep.push_str("fn a34<T: Copy>(x: T) -> T { x }\npub fn selected(x: u8) -> u8 { a0(x) }\n");
+    let mut many = String::from("fn id<const N: usize>() -> usize { N }\npub fn selected() -> usize {\n");
+    many.push_str("    let mut s = 0;\n");
+    for i in 0..513 {
+        let _ = writeln!(many, "    s ^= id::<{i}>();");
+    }
+    many.push_str("    s\n}\n");
+    for (name, source, needle) in [
+        ("depth", deep, "instantiation depth exceeds 32"),
+        ("count", many, "more than 512 generic-function instances"),
+        (
+            "track-caller",
+            "#[track_caller]\nfn g<T: Copy>(x: T) -> T { x }\n\
+             pub fn selected(a: u32) -> u32 { g(a) }\n"
+                .to_string(),
+            "#[track_caller] function `g::<u32>`",
+        ),
+    ] {
+        let fixture = Capture::new(source.as_bytes());
+        let out = fixture.selected_command().output().unwrap();
+        assert_eq!(out.status.code(), Some(1), "{name}: {out:?}");
+        let failure = status(&out);
+        assert!(failure.to_string().contains(needle), "{name}: {failure}");
+        fixture.assert_no_capture_artifacts();
+    }
+}
+
+/// Sharding sees a call of a generic function as an edge to the instance's
+/// body, so a caller and the instance it calls land in callee-first order
+/// across shards.
+#[test]
+fn sharding_orders_generic_instance_callees_first() {
+    let fixture = Capture::new(
+        b"fn helper<T: Copy>(x: T) -> T { x }\n\
+          pub fn top(a: u64) -> u64 { helper(a) + mid(a) }\n\
+          pub fn mid(a: u64) -> u64 { helper(a as u8) as u64 }\n",
+    );
+    let output = fixture
+        .command()
+        .args(["--select=top", "--shard-min-bodies=2", "--shard-max-bodies=2"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}\n{}", stdout(&output), stderr(&output));
+    let shards_manifest: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(fixture.output.join("capture_shards.json")).unwrap(),
+    )
+    .unwrap();
+    let shards = shards_manifest["shards"].as_array().unwrap();
+    assert!(shards.len() >= 2, "{shards_manifest}");
+    let shard_of = |suffix: &str| {
+        shards
+            .iter()
+            .position(|s| {
+                s["identities"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|v| v.as_str().unwrap().ends_with(suffix))
+            })
+            .unwrap_or_else(|| panic!("missing {suffix}: {shards_manifest}"))
+    };
+    assert!(shard_of("::helper::<u64>") <= shard_of("::top"), "{shards_manifest}");
+    assert!(shard_of("::helper::<u8>") <= shard_of("::mid"), "{shards_manifest}");
+    assert!(shard_of("::mid") <= shard_of("::top"), "{shards_manifest}");
+}
+
 /// A mutable borrow of a field of a `Direct` payload enum's variant, as an
 /// `if let` or a `match` on `&mut` takes, is captured: every variant's fields
 /// lie outside the tag, so a store through the borrow cannot change the
@@ -9082,20 +9446,46 @@ fn profile_v2_admits_mut_borrows_of_direct_enum_fields() {
     );
 }
 
+/// A mutable borrow of a field of a niche enum's untagged variant is
+/// captured when no valid store through it can change the variant: a field
+/// outside the tag, a `bool` holding the tag, a struct whose niche-free
+/// `Option<u8>` holds it, and a struct whose `Vec`'s capacity holds it.
+#[test]
+fn profile_v2_captures_mut_borrows_of_niche_untagged_variants() {
+    let source = b"pub struct P { pub t: Option<u8>, pub x: u8 }\n\
+          pub struct W { pub v: Vec<u8> }\n\
+          pub enum N { A(bool, u8), B }\n\
+          pub fn off_tag(n: &mut N) { if let N::A(_, x) = n { *x = 1; } }\n\
+          pub fn bool_tag(n: &mut N) { if let N::A(b, _) = n { *b = true; } }\n\
+          pub fn option_tag(o: &mut Option<P>) { if let Some(p) = o { p.x = 1; } }\n\
+          pub fn vec_cap(o: &mut Option<W>) -> usize {\n\
+              if let Some(w) = o { w.v.len() } else { 0 }\n\
+          }\n";
+    for root in ["off_tag", "bool_tag", "option_tag", "vec_cap"] {
+        let fixture = Capture::new(source);
+        let out = fixture
+            .command()
+            .args([format!("--select={root}").as_str(), "--panic=abort"])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{root}: {}\n{}", stdout(&out), stderr(&out));
+    }
+}
+
 /// What payload-enum capture refuses: a mutable borrow through a variant
-/// downcast of a niche enum, whose payload may overlap the niche (a `Direct`
+/// downcast of a niche enum whose field a valid store could move into the
+/// niche (a `char`, whose valid range the model does not track; a `Direct`
 /// enum's fields lie outside its tag, so `Result<u32, u16>` is borrowed
 /// mutably), a write through a downcast, recursion other than through a
-/// direct `Box<Self>` or
-/// `Vec<Self>` field, mutual recursion with a struct, and a reference in a
-/// variant.
+/// direct `Box<Self>` or `Vec<Self>` field, mutual recursion with a struct,
+/// and a reference in a variant.
 #[test]
 fn profile_v2_refuses_unmodeled_payload_enums() {
     for (name, source, needle) in [
         (
             "mut-borrow-niche",
-            &b"pub enum N { A(bool, u8), B }\n\
-               pub fn bump(n: &mut N) { if let N::A(_, x) = n { *x = 1; } }\n"[..],
+            &b"pub enum N { A(char, u8), B }\n\
+               pub fn bump(n: &mut N) { if let N::A(c, _) = n { *c = 'a'; } }\n"[..],
             "mutable borrow through a downcast",
         ),
         (
@@ -10285,6 +10675,34 @@ fn exclude_trait_refuses_nonlocal_callee_predicates_and_promoted_mir() {
         "trait bound",
     );
     assert!(status(&out).to_string().contains("core::fmt::Display"), "{out:?}");
+
+    // Non-local trait method (`ToString::to_string`) whose own predicates
+    // only require `E: ToString`, but which resolves through the blanket
+    // `impl<T: Display + ?Sized> ToString for T`, fails closed on the
+    // resolved impl's `Display` bound.
+    let nonlocal_blanket = Capture::new(
+        b"pub enum E { A }\n\
+          impl core::fmt::Display for E {\n\
+              fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {\n\
+                  f.write_str(\"e\")\n\
+              }\n\
+          }\n\
+          pub const C: u64 = { let _ = <E as std::string::ToString>::to_string; 42 };\n\
+          pub fn zero() -> u64 { C }\n",
+    );
+    let out = nonlocal_blanket
+        .command()
+        .args(["--scope=crate", "--exclude-trait=core::fmt::Display"])
+        .output()
+        .unwrap();
+    assert_refused(
+        "non-local ToString blanket impl Display bound",
+        &nonlocal_blanket,
+        &out,
+        "trait bound",
+    );
+    assert!(status(&out).to_string().contains("core::fmt::Display"), "{out:?}");
+
 
     // Promoted constant body referencing an excluded impl item fails closed
     // via `tcx.promoted_mir`.
@@ -17782,4 +18200,122 @@ fn profile_v2_refuses_uninhabited_recursive_spoofed_and_const_ranges() {
         let failure = status(&out);
         assert!(failure.to_string().contains(needle), "{name}: {failure}");
     }
+}
+
+#[test]
+fn selected_call_to_generic_assume_stub_is_refused() {
+    let attr_src = br#"#![feature(register_tool)]
+#![register_tool(anneal)]
+#[anneal::assume_stub(reason = "generic stub")]
+fn stub_id<T: Copy>(x: T) -> T {
+    x
+}
+pub fn caller(x: u32) -> u32 {
+    stub_id(x)
+}
+"#;
+    let attr_fix = Capture::new(attr_src);
+    let attr_out = attr_fix
+        .command()
+        .args(["--select=caller", "--allow-unstable-feature=register_tool"])
+        .output()
+        .expect("refuse call to generic #[anneal::assume_stub]");
+    assert_ne!(
+        attr_out.status.code(),
+        Some(0),
+        "expected call to generic #[anneal::assume_stub] to fail closed:\n{}\n{}",
+        stdout(&attr_out),
+        stderr(&attr_out),
+    );
+    let attr_env = status(&attr_out);
+    assert_eq!(attr_env["status"], "unsupported", "{attr_env}");
+    assert!(
+        attr_env.to_string().contains("calls to generic or instantiated stubbed items are unsupported"),
+        "expected generic stub refusal diagnostic: {attr_env}",
+    );
+    attr_fix.assert_no_capture_artifacts();
+
+    let cli_src = br#"
+fn stub_id<T: Copy>(x: T) -> T {
+    x
+}
+pub fn caller(x: u32) -> u32 {
+    stub_id(x)
+}
+"#;
+    let cli_fix = Capture::new(cli_src);
+    let cli_out = cli_fix
+        .command()
+        .args(["--select=caller", "--assume-stub=stub_id"])
+        .output()
+        .expect("refuse call to generic --assume-stub");
+    assert_ne!(
+        cli_out.status.code(),
+        Some(0),
+        "expected call to generic --assume-stub to fail closed:\n{}\n{}",
+        stdout(&cli_out),
+        stderr(&cli_out),
+    );
+    let cli_env = status(&cli_out);
+    assert_eq!(cli_env["status"], "unsupported", "{cli_env}");
+    assert!(
+        cli_env.to_string().contains("calls to generic or instantiated stubbed items are unsupported"),
+        "expected generic stub refusal diagnostic: {cli_env}",
+    );
+    cli_fix.assert_no_capture_artifacts();
+}
+
+#[test]
+fn selected_call_to_generic_callee_shadowing_external_crate_is_refused() {
+    let callee_src = br#"
+pub mod core {
+    pub fn id<T: Copy>(x: T) -> T {
+        x
+    }
+}
+pub fn caller(x: u32) -> u32 {
+    crate::core::id(x)
+}
+"#;
+    let callee_fix = Capture::new(callee_src);
+    let callee_out = callee_fix.command().args(["--select", "caller"]).output().unwrap();
+    assert!(
+        !callee_out.status.success(),
+        "expected refusal for generic callee under shadowed `mod core`: {}",
+        String::from_utf8_lossy(&callee_out.stderr),
+    );
+    let callee_env = status(&callee_out);
+    assert_eq!(callee_env["status"], "unsupported", "{callee_env}");
+    assert!(
+        callee_env.to_string().contains("external crate shadowing"),
+        "expected external crate shadowing refusal for generic callee: {callee_env}",
+    );
+    callee_fix.assert_no_capture_artifacts();
+
+    let arg_src = br#"
+pub mod core {
+    #[derive(Clone, Copy)]
+    pub struct LocalTag(pub u32);
+}
+fn id<T: Copy>(x: T) -> T {
+    x
+}
+pub fn caller(x: crate::core::LocalTag) -> crate::core::LocalTag {
+    id(x)
+}
+"#;
+    let arg_fix = Capture::new(arg_src);
+    let arg_out = arg_fix.command().args(["--select", "caller"]).output().unwrap();
+    assert!(
+        !arg_out.status.success(),
+        "expected refusal for generic call with type arg under shadowed `mod core`: {}",
+        String::from_utf8_lossy(&arg_out.stderr),
+    );
+    let arg_env = status(&arg_out);
+    assert_eq!(arg_env["status"], "unsupported", "{arg_env}");
+    assert!(
+        arg_env.to_string().contains("external crate shadowing"),
+        "expected external crate shadowing refusal for generic type arg: {arg_env}",
+    );
+    arg_fix.assert_no_capture_artifacts();
 }

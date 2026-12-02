@@ -1783,46 +1783,87 @@ impl Ty {
         }
     }
 
-    /// Collect the `(id, defn)` of every [`Self::RecAdt`] binder in this type,
-    /// and the layout ids of the structs that do not head a binder's
-    /// definition, mirroring `Trusted.MirSemantics.recAdtKeysV2`.
-    fn collect_rec_keys<'a>(&'a self, binders: &mut Vec<(u32, &'a Ty)>, plain: &mut Vec<u32>) {
+    /// Walk this type for [`check_rec_tys`], mirroring
+    /// `Trusted.MirSemantics.recAdmitWalkV2`: `scope` is the id of the
+    /// innermost enclosing [`Self::RecAdt`]. Fail when this type is not
+    /// well-formed ([`Self::rec_ty_wf`]), when a binder id has two different
+    /// definitions, or when a binder id is also a plain layout id; otherwise
+    /// record the definition of each binder id in `defs` and the layout ids
+    /// of the structs and payload enums that do not head a binder's
+    /// definition in `plain`. A binder's head and definition are checked only
+    /// when its id is first recorded, in the binder's own scope; a binder
+    /// whose id already has an equal definition is not walked again. A binder
+    /// that rebinds the enclosing id is part of the definition being walked
+    /// for that id, so it differs from it and fails as incoherent.
+    fn walk_rec_admit<'a>(
+        &'a self,
+        scope: Option<u32>,
+        defs: &mut BTreeMap<u32, &'a Ty>,
+        plain: &mut BTreeSet<u32>,
+    ) -> Result<(), String> {
+        let ill_formed = || Err(format!("ill-formed recursive type {self:?}"));
         match self {
+            Self::RecSelf { .. } => ill_formed(),
+            Self::Box { pointee: inner } | Self::Vec { elem: inner }
+                if matches!(&**inner, Self::RecSelf { .. }) =>
+            {
+                if matches!(&**inner, Self::RecSelf { id } if scope == Some(*id)) {
+                    Ok(())
+                } else {
+                    ill_formed()
+                }
+            }
             Self::RecAdt { id, defn } => {
-                binders.push((*id, defn));
+                if plain.contains(id) {
+                    return Err(format!(
+                        "recursive type id {id} is reused by a plain struct or payload enum"
+                    ));
+                }
+                if let Some(first) = defs.get(id) {
+                    if **first != **defn {
+                        return Err(format!("recursive type {id} has two different definitions"));
+                    }
+                    return Ok(());
+                }
+                defs.insert(*id, defn);
                 match &**defn {
-                    Self::Struct(sty) => {
+                    Self::Struct(sty) if sty.layout().id() == *id => {
                         for field in sty.fields() {
-                            field.collect_rec_keys(binders, plain);
+                            field.walk_rec_admit(Some(*id), defs, plain)?;
                         }
+                        Ok(())
                     }
-                    Self::AdtEnum(aty) => {
+                    Self::AdtEnum(aty) if aty.layout().id() == *id => {
                         for variant in aty.variants() {
-                            variant.collect_rec_keys(binders, plain);
+                            variant.walk_rec_admit(Some(*id), defs, plain)?;
                         }
+                        Ok(())
                     }
-                    other => other.collect_rec_keys(binders, plain),
+                    _ => ill_formed(),
                 }
             }
             Self::Struct(sty) => {
-                plain.push(sty.layout().id());
+                Self::record_plain_id(sty.layout().id(), defs, plain)?;
                 for field in sty.fields() {
-                    field.collect_rec_keys(binders, plain);
+                    field.walk_rec_admit(scope, defs, plain)?;
                 }
+                Ok(())
             }
             Self::Tuple { fields } => {
                 for field in fields {
-                    field.collect_rec_keys(binders, plain);
+                    field.walk_rec_admit(scope, defs, plain)?;
                 }
+                Ok(())
             }
             Self::AdtEnum(aty) => {
-                plain.push(aty.layout().id());
+                Self::record_plain_id(aty.layout().id(), defs, plain)?;
                 for variant in aty.variants() {
-                    variant.collect_rec_keys(binders, plain);
+                    variant.walk_rec_admit(scope, defs, plain)?;
                 }
+                Ok(())
             }
             Self::Ref { pointee, .. } | Self::RawPtr { pointee, .. } | Self::Box { pointee } => {
-                pointee.collect_rec_keys(binders, plain);
+                pointee.walk_rec_admit(scope, defs, plain)
             }
             Self::Slice { elem }
             | Self::Array { elem, .. }
@@ -1830,9 +1871,8 @@ impl Ty {
             | Self::RangeTo { elem }
             | Self::RangeFrom { elem }
             | Self::Range { elem }
-            | Self::Option { elem } => elem.collect_rec_keys(binders, plain),
-            Self::RecSelf { .. }
-            | Self::Bool
+            | Self::Option { elem } => elem.walk_rec_admit(scope, defs, plain),
+            Self::Bool
             | Self::Char
             | Self::Str
             | Self::Ordering
@@ -1840,8 +1880,24 @@ impl Ty {
             | Self::Never
             | Self::Int(_)
             | Self::Enum(_)
-            | Self::OverflowPair(_) => {}
+            | Self::OverflowPair(_) => Ok(()),
         }
+    }
+
+    /// Record the plain layout id `id` for [`Self::walk_rec_admit`],
+    /// failing when a binder already uses it.
+    fn record_plain_id(
+        id: u32,
+        defs: &BTreeMap<u32, &Ty>,
+        plain: &mut BTreeSet<u32>,
+    ) -> Result<(), String> {
+        if defs.contains_key(&id) {
+            return Err(format!(
+                "recursive type id {id} is reused by a plain struct or payload enum"
+            ));
+        }
+        plain.insert(id);
+        Ok(())
     }
 
     /// Record every nominal [`StructLayout::id`] embedded in this type.
@@ -2022,29 +2078,143 @@ fn admit_place_mention(is_sized: bool) -> Result<(), String> {
     Ok(())
 }
 
+/// The byte size that `Trusted.MirSemantics.layoutOfTyV2` gives each type
+/// [`niche_scalar_ranges`] walks through, or `None` for any other type (so the
+/// walk refuses where the Lean one might not).
+fn niche_walk_size(ty: &Ty) -> Option<usize> {
+    match ty {
+        Ty::Bool => Some(1),
+        Ty::Int(ity) => Some(ity.width.bits() as usize / 8),
+        Ty::Struct(sty) => Some(sty.layout().size()),
+        Ty::AdtEnum(aty) => Some(aty.layout().size()),
+        Ty::Vec { .. } => Some(24),
+        // A niche-free `Option<int>`: a tag as wide as the integer, then it.
+        Ty::Option { elem } => match &**elem {
+            Ty::Int(ity) => Some(2 * (ity.width.bits() as usize / 8)),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// The values the `w` bytes at offset `off` of any valid value of `ty` can
+/// hold, as closed ranges, mirroring
+/// `Trusted.MirSemantics.nicheScalarRangesV2`: a `bool`'s byte, the tag of a
+/// niche-free `Option<int>`, a `Vec`'s capacity word (at most `isize::MAX`,
+/// at offset `0` in the model's word order, [`check_vec_layout`]), or those
+/// of the struct field that contains the span. `None` otherwise.
+fn niche_scalar_ranges(ty: &Ty, off: usize, w: usize) -> Option<Vec<(u128, u128)>> {
+    match ty {
+        Ty::Bool => (off == 0 && w == 1).then(|| vec![(0, 1)]),
+        Ty::Option { elem } if matches!(&**elem, Ty::Int(_)) => {
+            let tag = niche_walk_size(elem)?;
+            (off == 0 && w == tag).then(|| vec![(0, 1)])
+        }
+        Ty::Vec { .. } => (off == 0 && w == 8).then(|| vec![(0, (1u128 << 63) - 1)]),
+        Ty::Struct(sty) => {
+            for (&o, field) in sty.layout().field_offsets().iter().zip(sty.fields()) {
+                let size = niche_walk_size(field)?;
+                if o <= off && off + w <= o + size {
+                    return niche_scalar_ranges(field, off - o, w);
+                }
+                if !(off + w <= o || o + size <= off) {
+                    return None;
+                }
+            }
+            None
+        }
+        _ => None,
+    }
+}
+
+/// Whether every value in `ranges`, as the tag of the niche enum `layout`
+/// with niche variants `first..=last` starting at tag `start`, decodes as
+/// the untagged variant: outside the niche values and inside the tag's valid
+/// range, both wrapping (`Trusted.MirSemantics.nicheRangesUntaggedV2`).
+fn niche_ranges_untagged(
+    layout: &AdtEnumLayout,
+    first: u32,
+    last: u32,
+    start: u128,
+    ranges: &[(u128, u128)],
+) -> bool {
+    let bits = layout.tag.width.bits();
+    if bits >= 128 || last < first {
+        return false;
+    }
+    let m = 1u128 << bits;
+    let (valid_start, valid_end) = layout.tag_valid_range();
+    let rel = |base: u128, x: u128| if base <= x { x - base } else { x + m - base };
+    ranges.iter().all(|&(lo, hi)| {
+        lo <= hi
+            && hi < m
+            && start < m
+            && valid_start < m
+            && valid_end < m
+            && u128::from(last - first) < rel(start, lo)
+            && rel(start, lo) + (hi - lo) < m
+            && rel(valid_start, lo) + (hi - lo) <= rel(valid_start, valid_end)
+    })
+}
+
+/// Whether field `fi` of variant `vi` of the payload enum `aty`, of type
+/// `field_ty`, may be borrowed mutably although the enum is niche-encoded,
+/// mirroring `Trusted.MirSemantics.adtNicheFieldUntaggedV2`: `vi` is the
+/// untagged variant, and the field either lies outside the tag or contains
+/// all of it with every value a valid `field_ty` can leave there decoding as
+/// that variant.
+fn niche_field_untagged(aty: &AdtEnumTy, vi: usize, fi: usize, field_ty: &Ty) -> bool {
+    let layout = aty.layout();
+    let AdtTagEncoding::Niche {
+        untagged,
+        first,
+        last,
+        start,
+    } = layout.encoding
+    else {
+        return false;
+    };
+    if vi != untagged as usize {
+        return false;
+    }
+    let Some(payload) = aty.variant(vi) else {
+        return false;
+    };
+    let (Some(&off), Some(field)) =
+        (payload.layout().field_offsets().get(fi), payload.fields().get(fi))
+    else {
+        return false;
+    };
+    if field != field_ty {
+        return false;
+    }
+    let Some(size) = niche_walk_size(field_ty) else {
+        return false;
+    };
+    let (tag_off, tag_w) = layout.tag_span();
+    if size == 0 || tag_w == 0 || off + size <= tag_off || tag_off + tag_w <= off {
+        return true;
+    }
+    off <= tag_off
+        && tag_off + tag_w <= off + size
+        && niche_scalar_ranges(field_ty, tag_off - off, tag_w)
+            .is_some_and(|ranges| niche_ranges_untagged(layout, first, last, start, &ranges))
+}
+
 /// Check the self-recursive struct and payload enum types in `tys`, mirroring
 /// `Trusted.MirSemantics.programRecTysAdmittedV2`: every type is well-formed
 /// ([`Ty::rec_ty_wf`]), all binders with the same id have the same
 /// definition, and no plain struct or payload enum reuses a binder's layout
 /// id.
 pub fn check_rec_tys<'a>(tys: impl IntoIterator<Item = &'a Ty>) -> Result<(), String> {
-    let mut binders = Vec::new();
-    let mut plain = Vec::new();
+    // Each binder is compared with the first one of its id and each distinct
+    // definition is walked once, so this is near-linear in the total size of
+    // `tys` with repeated definitions counted once; checking every binder
+    // occurrence separately does not finish on Starnix eBPF's verifier.
+    let mut defs = BTreeMap::new();
+    let mut plain = BTreeSet::new();
     for ty in tys {
-        if !ty.rec_ty_wf(None) {
-            return Err(format!("ill-formed recursive type {ty:?}"));
-        }
-        ty.collect_rec_keys(&mut binders, &mut plain);
-    }
-    for (id, defn) in &binders {
-        if binders.iter().any(|(other, d)| other == id && d != defn) {
-            return Err(format!("recursive type {id} has two different definitions"));
-        }
-        if plain.contains(id) {
-            return Err(format!(
-                "recursive type id {id} is reused by a plain struct or payload enum"
-            ));
-        }
+        ty.walk_rec_admit(None, &mut defs, &mut plain)?;
     }
     Ok(())
 }
@@ -3050,6 +3220,12 @@ pub enum CallVia {
     /// `TrivialClone`, calling `T::clone` with `&**self` between allocating
     /// the box and writing the result into it.
     BoxClone { pointee: Ty },
+    /// `PartialOrd`'s provided `lt` (`greater = false`, `or_equal = false`),
+    /// `le` (`false`, `true`), `gt` (`true`, `false`), or `ge` (`true`, `true`)
+    /// for `Self = Rhs = A` with a crate-local `A`, calling `A::partial_cmp`
+    /// with the two arguments unchanged and mapping its `Option<Ordering>` to
+    /// a `bool`.
+    PartialOrd { greater: bool, or_equal: bool },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -3187,6 +3363,22 @@ fn check_call_via_callee(
             {
                 return Err(format!(
                     "reference PartialEq call of {} with {derefed:?} disagrees with its \
+                     signature",
+                    callee_body.identity
+                ));
+            }
+        }
+        // `A::partial_cmp(&A, &A) -> Option<Ordering>`, called with the two
+        // `&A` arguments unchanged.
+        CallVia::PartialOrd { .. } => {
+            let arg_tys: Vec<Option<Ty>> = args.iter().map(arg_ty).collect();
+            let params: Vec<Option<Ty>> = params.cloned().map(Some).collect();
+            if arg_tys != params
+                || callee_body.local_tys[0].adt_option_payload() != Some(&Ty::Ordering)
+                || local_tys.get(dst as usize) != Some(&Ty::Bool)
+            {
+                return Err(format!(
+                    "PartialOrd comparison call of {} with {arg_tys:?} disagrees with its \
                      signature",
                     callee_body.identity
                 ));
@@ -4291,7 +4483,9 @@ impl Body {
                         // enum without `adtFinishEncodeV2`'s check, so both
                         // are refused, except a mutable borrow of a field of
                         // a `Direct` enum, whose every variant's fields lie
-                        // outside the tag
+                        // outside the tag, or of a field of a niche enum's
+                        // untagged variant through which no valid store can
+                        // change the variant ([`niche_field_untagged`])
                         // (`Trusted.MirSemantics.projsDowncastMutUnsafeV2`).
                         // A recursive payload enum's variants are those of
                         // its one-step unfolding
@@ -4299,9 +4493,16 @@ impl Body {
                         if let Some(aty) = cur.as_adt_enum() {
                             let direct_ref_mut = role == "ref_mut"
                                 && matches!(aty.layout.encoding, AdtTagEncoding::Direct);
+                            let niche_ref_mut = role == "ref_mut"
+                                && match place.projection.get(step + 1) {
+                                    Some(PlaceElem::Field { index, ty }) => {
+                                        niche_field_untagged(&aty, *variant_idx, *index, ty)
+                                    }
+                                    _ => false,
+                                };
                             if require_mut_deref
                                 || role == "assignment"
-                                || (role == "ref_mut" && !direct_ref_mut)
+                                || (role == "ref_mut" && !direct_ref_mut && !niche_ref_mut)
                             {
                                 return Err(format!(
                                     "a write or mutable borrow through a downcast of {cur:?} is \
@@ -5434,13 +5635,18 @@ impl Body {
                         ) if *l_ty == Ty::Int(*ity)
                             && *r_ty == Ty::Int(*ity)
                             && dst_ty == Ty::Int(*ity) => {}
+                        // `mem::replace` of plain sized data or of owned
+                        // data, such as a payload enum or an `Option` that
+                        // owns `Vec`/`Box` buffers
+                        // (`Trusted.MirSemantics.execMemReplace`); its
+                        // operands are checked below.
                         (
                             CoreCallOp::MemReplace { ty },
                             [Ty::Ref {
                                 mutability: Mutability::Mut,
                                 pointee,
                             }, src_ty],
-                        ) if ty.is_sized_no_ref()
+                        ) if (ty.is_sized_no_ref() || ty.is_owned_data())
                             && **pointee == *ty
                             && *src_ty == *ty
                             && dst_ty == *ty => {}
@@ -5713,6 +5919,33 @@ impl Body {
                             ));
                         }
                     }
+                    // `mem::replace` and `Option::take` overwrite `*dest` and
+                    // return the old value, mirroring
+                    // `Trusted.MirSemantics.coreCallOperandsAdmittedV2`. The
+                    // moved operands and the destination must be distinct
+                    // unprojected locals, and a value that owns heap buffers
+                    // must be moved in or passed as a heap-free constant, never
+                    // copied, so no buffer gets two owners. Note that Lean's
+                    // `coreCallOperandsAdmittedV2` additionally requires the
+                    // destination local not to be indirect at runtime.
+                    match op {
+                        CoreCallOp::MemReplace { ty } => {
+                            check_move_disjoint(args, dst.local)?;
+                            if ty.has_heap_handle_v2()
+                                && !matches!(
+                                    args.get(1),
+                                    Some(Operand::Move { .. } | Operand::Constant { .. })
+                                )
+                            {
+                                return Err(format!(
+                                    "mem::replace of {ty:?}, which owns heap buffers, \
+                                     requires a moved or constant source operand"
+                                ));
+                            }
+                        }
+                        CoreCallOp::OptionTake { .. } => check_move_disjoint(args, dst.local)?,
+                        _ => {}
+                    }
                     let is_diverging_panic = matches!(op, CoreCallOp::PanicAbort);
                     match (is_diverging_panic, target) {
                         (true, None) => {}
@@ -5817,6 +6050,38 @@ impl Body {
                             if !comparable || *dst_ty != Ty::Bool || target.is_none() {
                                 return Err(format!(
                                     "invalid reference PartialEq call {arg_tys:?} -> {dst_ty:?}"
+                                ));
+                            }
+                        }
+                        // `PartialOrd::{lt, le, gt, ge}` compares two `&A`
+                        // of one admitted crate-local type and returns
+                        // `bool`.
+                        CallVia::PartialOrd { .. } => {
+                            let comparable = match arg_tys.as_slice() {
+                                [
+                                    Ty::Ref {
+                                        mutability: Mutability::Shared,
+                                        pointee: l,
+                                    },
+                                    Ty::Ref {
+                                        mutability: Mutability::Shared,
+                                        pointee: r,
+                                    },
+                                ] => {
+                                    l == r
+                                        && matches!(
+                                            **l,
+                                            Ty::Enum(_)
+                                                | Ty::Struct(_)
+                                                | Ty::AdtEnum(_)
+                                                | Ty::RecAdt { .. }
+                                        )
+                                }
+                                _ => false,
+                            };
+                            if !comparable || *dst_ty != Ty::Bool || target.is_none() {
+                                return Err(format!(
+                                    "invalid PartialOrd comparison call {arg_tys:?} -> {dst_ty:?}"
                                 ));
                             }
                         }
@@ -6386,7 +6651,7 @@ impl Body {
                 }
                 Terminator::CallVia { via, args, .. } => {
                     match via {
-                        CallVia::RefPartialEq { .. } => {}
+                        CallVia::RefPartialEq { .. } | CallVia::PartialOrd { .. } => {}
                         CallVia::BoxClone { pointee } => f(pointee),
                     }
                     for a in args {
@@ -6939,7 +7204,7 @@ mod tests {
         assert!(check_vec_layout(24, 2, 0, 8, 16, [8; 3]).is_err());
     }
 
-    /// Mirrors of `recAdtHeadOkV2`, `adtVariantsV2`, and `recAdtKeysV2` on
+    /// Mirrors of `recAdtHeadOkV2`, `adtVariantsV2`, and `recAdmitWalkV2` on
     /// `enum T { Leaf(u8), Node(Box<T>) }`.
     #[test]
     fn recursive_payload_enum_mirrors_lean() {
@@ -11167,6 +11432,53 @@ mod tests {
             "{mem_replace_bad_src}"
         );
 
+        // CoreCallOp::MemReplace of a `Vec<u8>`, which owns a heap buffer:
+        // the source must be moved, and the moved operands and destination
+        // must be distinct locals.
+        let vec_u8 = Ty::Vec {
+            elem: Box::new(u8_ty.clone()),
+        };
+        let mut_ref_vec = Ty::Ref {
+            mutability: Mutability::Mut,
+            pointee: Box::new(vec_u8.clone()),
+        };
+        let mem_replace_vec = |args: Vec<Operand>, dst: u32| {
+            Body::try_new(
+                2,
+                false,
+                vec![vec_u8.clone(), mut_ref_vec.clone(), vec_u8.clone()],
+                vec![
+                    Block {
+                        statements: vec![],
+                        terminator: Terminator::CoreCall {
+                            op: CoreCallOp::MemReplace { ty: vec_u8.clone() },
+                            args,
+                            dst: Place {
+                                local: dst,
+                                projection: vec![],
+                            },
+                            target: Some(1),
+                            unwind: UnwindAction::Unreachable,
+                        },
+                    },
+                    Block {
+                        statements: vec![],
+                        terminator: Terminator::Ret,
+                    },
+                ],
+                "rust-path-v1::mem_replace_vec".into(),
+            )
+        };
+        mem_replace_vec(vec![Operand::Move { local: 1 }, Operand::Move { local: 2 }], 0).unwrap();
+        let copied =
+            mem_replace_vec(vec![Operand::Move { local: 1 }, Operand::Copy { local: 2 }], 0)
+                .unwrap_err();
+        assert!(copied.contains("requires a moved or constant source operand"), "{copied}");
+        let aliased =
+            mem_replace_vec(vec![Operand::Move { local: 1 }, Operand::Move { local: 2 }], 2)
+                .unwrap_err();
+        assert!(aliased.contains("aliases a Move operand"), "{aliased}");
+
         // Program::try_new admits intra-crate `Call`s and `core::num`
         // `SysrootCall`s in a Profile v2 program.
         let v1_callee = Body::try_new(
@@ -12916,7 +13228,7 @@ mod tests {
     fn check_rec_tys_refuses_ill_formed_or_incoherent_recursion() {
         let u64_ty = Ty::Int(IntTy { width: IntWidth::I64, signed: false });
         let back = |id| Ty::Box { pointee: Box::new(Ty::RecSelf { id }) };
-        let cases: [(&str, Vec<Ty>, &str); 7] = [
+        let cases: [(&str, Vec<Ty>, &str); 9] = [
             (
                 "inline back edge",
                 vec![Ty::RecAdt {
@@ -12955,7 +13267,7 @@ mod tests {
                         vec![Ty::Box { pointee: Box::new(rec_node(vec![0, 8])) }],
                     )),
                 }],
-                "ill-formed",
+                "two different definitions",
             ),
             (
                 "head mismatch",
@@ -12969,14 +13281,231 @@ mod tests {
             ),
             (
                 "plain struct reuses the id",
-                vec![rec_node(vec![0, 8]), raw_struct(7, 8, vec![0], vec![u64_ty])],
+                vec![rec_node(vec![0, 8]), raw_struct(7, 8, vec![0], vec![u64_ty.clone()])],
                 "reused by a plain struct",
+            ),
+            (
+                "binder reuses an earlier plain id",
+                vec![raw_struct(7, 8, vec![0], vec![u64_ty]), rec_node(vec![0, 8])],
+                "reused by a plain struct",
+            ),
+            (
+                "conflicting definition nested under a repeated binder",
+                vec![
+                    Ty::Box { pointee: Box::new(rec_node(vec![0, 8])) },
+                    Ty::Ref {
+                        mutability: Mutability::Shared,
+                        pointee: Box::new(rec_node(vec![0, 8])),
+                    },
+                    rec_node(vec![8, 0]),
+                ],
+                "two different definitions",
             ),
         ];
         for (name, tys, needle) in cases {
             let err = check_rec_tys(tys.iter()).expect_err(name);
             assert!(err.contains(needle), "{name}: {err}");
         }
+    }
+
+    /// The binder walk in `check_rec_tys` decides admission exactly as the
+    /// checks it replaced: every type is well-formed (`Ty::rec_ty_wf`), every
+    /// binder occurrence of an id has the same definition, and no plain
+    /// struct or payload enum reuses a binder id. Both are run on every
+    /// ordered triple drawn from a pool of coherent, conflicting, nested,
+    /// plain, and ill-formed types.
+    #[test]
+    fn check_rec_tys_walk_matches_wf_and_pairwise_coherence() {
+        fn keys<'a>(ty: &'a Ty, binders: &mut Vec<(u32, &'a Ty)>, plain: &mut Vec<u32>) {
+            match ty {
+                Ty::RecAdt { id, defn } => {
+                    binders.push((*id, defn));
+                    match &**defn {
+                        Ty::Struct(sty) => sty.fields().iter().for_each(|f| keys(f, binders, plain)),
+                        Ty::AdtEnum(aty) => {
+                            aty.variants().iter().for_each(|v| keys(v, binders, plain))
+                        }
+                        other => keys(other, binders, plain),
+                    }
+                }
+                Ty::Struct(sty) => {
+                    plain.push(sty.layout().id());
+                    sty.fields().iter().for_each(|f| keys(f, binders, plain));
+                }
+                Ty::AdtEnum(aty) => {
+                    plain.push(aty.layout().id());
+                    aty.variants().iter().for_each(|v| keys(v, binders, plain));
+                }
+                Ty::Ref { pointee, .. } | Ty::Box { pointee } => keys(pointee, binders, plain),
+                Ty::Option { elem } | Ty::Vec { elem } => keys(elem, binders, plain),
+                _ => {}
+            }
+        }
+        fn pairwise(tys: &[&Ty]) -> bool {
+            let (mut binders, mut plain) = (Vec::new(), Vec::new());
+            tys.iter().for_each(|t| keys(t, &mut binders, &mut plain));
+            binders.iter().all(|(i, d)| {
+                binders.iter().all(|(j, e)| i != j || d == e) && !plain.contains(i)
+            })
+        }
+        let u64_ty = Ty::Int(IntTy { width: IntWidth::I64, signed: false });
+        // `enum E { A(u8), B(Box<E>) }` with layout id 5, its payload structs
+        // having layout ids `a` and `a + 1`; `B`'s field is `back`.
+        let adt = |a: u32, back: Ty| {
+            let u8_ty = Ty::Int(IntTy { width: IntWidth::I8, signed: false });
+            Ty::AdtEnum(Box::new(
+                AdtEnumTy::try_new(
+                    5,
+                    true,
+                    16,
+                    3,
+                    IntTy { width: IntWidth::Isize, signed: true },
+                    vec![0, 1],
+                    0,
+                    IntTy { width: IntWidth::I8, signed: false },
+                    (0, 1),
+                    AdtTagEncoding::Direct,
+                    vec![
+                        Ty::Struct(StructTy::try_new(a, 16, 3, vec![1], vec![u8_ty]).unwrap()),
+                        Ty::Struct(StructTy::try_new(a + 1, 16, 3, vec![8], vec![back]).unwrap()),
+                    ],
+                )
+                .unwrap(),
+            ))
+        };
+        let back5 = || Ty::Box { pointee: Box::new(Ty::RecSelf { id: 5 }) };
+        let node = rec_node(vec![0, 8]);
+        let swapped = rec_node(vec![8, 0]);
+        let other = Ty::RecAdt {
+            id: 8,
+            defn: Box::new(raw_struct(
+                8,
+                24,
+                vec![0, 16],
+                vec![node.clone(), Ty::Box { pointee: Box::new(Ty::RecSelf { id: 8 }) }],
+            )),
+        };
+        let other_swapped = Ty::RecAdt {
+            id: 8,
+            defn: Box::new(raw_struct(
+                8,
+                24,
+                vec![0, 16],
+                vec![swapped.clone(), Ty::Box { pointee: Box::new(Ty::RecSelf { id: 8 }) }],
+            )),
+        };
+        let pool = [
+            node.clone(),
+            swapped,
+            other,
+            other_swapped,
+            Ty::Box { pointee: Box::new(node.clone()) },
+            raw_struct(7, 8, vec![0], vec![u64_ty.clone()]),
+            raw_struct(8, 8, vec![0], vec![u64_ty.clone()]),
+            raw_struct(9, 16, vec![0, 8], vec![u64_ty, Ty::Vec { elem: Box::new(node.clone()) }]),
+            // Rebinds id 7 inside its own definition.
+            Ty::RecAdt {
+                id: 7,
+                defn: Box::new(raw_struct(
+                    7,
+                    8,
+                    vec![0],
+                    vec![Ty::Box { pointee: Box::new(node.clone()) }],
+                )),
+            },
+            // Head mismatch: binder 7 defines the struct with layout id 9.
+            Ty::RecAdt {
+                id: 7,
+                defn: Box::new(raw_struct(9, 8, vec![0], vec![Ty::Box {
+                    pointee: Box::new(Ty::RecSelf { id: 7 }),
+                }])),
+            },
+            // A back edge naming another binder, nested under a binder.
+            Ty::RecAdt {
+                id: 9,
+                defn: Box::new(raw_struct(9, 8, vec![0], vec![Ty::Vec {
+                    elem: Box::new(Ty::RecSelf { id: 8 }),
+                }])),
+            },
+            Ty::Vec { elem: Box::new(Ty::RecSelf { id: 7 }) },
+            // A recursive payload enum, a conflicting definition of it, and a
+            // plain payload enum reusing its layout id.
+            Ty::RecAdt { id: 5, defn: Box::new(adt(61, back5())) },
+            Ty::Box { pointee: Box::new(Ty::RecAdt { id: 5, defn: Box::new(adt(63, back5())) }) },
+            adt(65, Ty::Box { pointee: Box::new(Ty::Unit) }),
+        ];
+        for a in &pool {
+            for b in &pool {
+                for c in &pool {
+                    let tys = [a, b, c];
+                    assert_eq!(
+                        check_rec_tys(tys).is_ok(),
+                        tys.iter().all(|t| t.rec_ty_wf(None)) && pairwise(&tys),
+                        "{a:?}\n{b:?}\n{c:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// `niche_field_untagged` mirrors
+    /// `Trusted.MirSemantics.adtNicheFieldUntaggedV2` on the cases of
+    /// `refute_step_v2_ref_mut_niche_field`.
+    #[test]
+    fn niche_field_untagged_mirrors_lean() {
+        let u8_ty = Ty::Int(IntTy { width: IntWidth::I8, signed: false });
+        let opt_u8 = Ty::Option { elem: Box::new(u8_ty.clone()) };
+        let niche = |id: u32, size: usize, align: u32, tag: IntWidth, valid: (u128, u128),
+                     start: u128, payload: StructTy| {
+            AdtEnumTy::try_new(
+                id,
+                true,
+                size,
+                align,
+                IntTy { width: IntWidth::Isize, signed: true },
+                vec![0, 1],
+                0,
+                IntTy { width: tag, signed: false },
+                valid,
+                AdtTagEncoding::Niche { untagged: 1, first: 0, last: 0, start },
+                vec![
+                    Ty::Struct(StructTy::try_new(id * 10 + 1, size, align, vec![], vec![]).unwrap()),
+                    Ty::Struct(payload),
+                ],
+            )
+            .unwrap()
+        };
+        // `enum O { None, Some(Option<u8>, u8) }`, niche `start`.
+        let o = |start: u128, valid_end: u128| {
+            niche(6, 3, 0, IntWidth::I8, (0, valid_end), start,
+                StructTy::try_new(62, 3, 0, vec![0, 2], vec![opt_u8.clone(), u8_ty.clone()])
+                    .unwrap())
+        };
+        assert!(niche_field_untagged(&o(2, 2), 1, 0, &opt_u8));
+        assert!(niche_field_untagged(&o(2, 2), 1, 1, &u8_ty));
+        assert!(!niche_field_untagged(&o(2, 2), 1, 1, &opt_u8));
+        assert!(!niche_field_untagged(&o(1, 2), 1, 0, &opt_u8));
+        assert!(!niche_field_untagged(&o(2, 0), 1, 0, &opt_u8));
+        // The tagged variant `None` has no fields.
+        assert!(!niche_field_untagged(&o(2, 2), 0, 0, &u8_ty));
+        // `Option<W>` for `struct W { v: Vec<u8> }`: `None` is the capacity
+        // niche `u64::MAX`.
+        let w = Ty::Struct(
+            StructTy::try_new(73, 24, 3, vec![0], vec![Ty::Vec { elem: Box::new(u8_ty.clone()) }])
+                .unwrap(),
+        );
+        let vec_opt = niche(7, 24, 3, IntWidth::I64, (u64::MAX as u128, i64::MAX as u128),
+            u64::MAX as u128, StructTy::try_new(72, 24, 3, vec![0], vec![w.clone()]).unwrap());
+        assert!(niche_field_untagged(&vec_opt, 1, 0, &w));
+        // A tag in the padding of the field's struct.
+        let pad = Ty::Struct(StructTy::try_new(83, 3, 0, vec![1], vec![u8_ty.clone()]).unwrap());
+        let pad_opt = niche(8, 3, 0, IntWidth::I8, (0, 2), 2,
+            StructTy::try_new(82, 3, 0, vec![0], vec![pad.clone()]).unwrap());
+        assert!(!niche_field_untagged(&pad_opt, 1, 0, &pad));
+        // A `char` (an unmodeled valid range) holding the tag.
+        let ch = niche(9, 4, 2, IntWidth::I32, (0, 0x110000), 0x110000,
+            StructTy::try_new(92, 4, 2, vec![0], vec![Ty::Char]).unwrap());
+        assert!(!niche_field_untagged(&ch, 1, 0, &Ty::Char));
     }
 
     /// `struct Pair { a: u8, b: u32 }` with `rustc`'s reordered layout
@@ -14410,6 +14939,74 @@ mod tests {
         // The arguments must be `&&A` and the destination `bool`.
         assert!(caller(Ty::Bool, pair_ref.clone(), false).is_err());
         assert!(caller(u8_ty(), pair_ref_ref, false).is_err());
+    }
+
+    #[test]
+    fn call_via_partial_ord_is_typed_against_its_callee() {
+        // `PartialOrd::ge(move _3, move _4)` with `_3, _4: &Pair`, executed as
+        // `<Pair as PartialOrd>::partial_cmp(_3, _4)`.
+        let pair_ref = Ty::Ref { mutability: Mutability::Shared, pointee: Box::new(pair_ty()) };
+        // `Option<Ordering>`, whose `None` is the niche value 2 of the `i8`
+        // tag of `Ordering`.
+        let opt_ord = Ty::AdtEnum(Box::new(
+            AdtEnumTy::try_new(
+                90,
+                false,
+                1,
+                0,
+                IntTy { width: IntWidth::Isize, signed: true },
+                vec![0, 1],
+                0,
+                IntTy { width: IntWidth::I8, signed: true },
+                (254, 1),
+                AdtTagEncoding::Niche { untagged: 1, first: 0, last: 0, start: 254 },
+                vec![
+                    Ty::Struct(StructTy::try_new(91, 1, 0, vec![], vec![]).unwrap()),
+                    Ty::Struct(StructTy::try_new(92, 1, 0, vec![0], vec![Ty::Ordering]).unwrap()),
+                ],
+            )
+            .unwrap(),
+        ));
+        let partial_cmp = |ret: Ty| {
+            single_block_body(
+                2,
+                vec![ret, pair_ref.clone(), pair_ref.clone()],
+                vec![],
+                Terminator::Ret,
+                "rust-path-v1::<Pair as PartialOrd>::partial_cmp",
+            )
+            .unwrap()
+        };
+        let caller = |dst_ty: Ty, arg_ty: Ty| {
+            single_block_body(
+                2,
+                vec![dst_ty, pair_ref.clone(), pair_ref.clone(), arg_ty.clone(), arg_ty],
+                vec![],
+                Terminator::CallVia {
+                    via: CallVia::PartialOrd { greater: true, or_equal: true },
+                    callee: 1,
+                    args: vec![Operand::Move { local: 3 }, Operand::Move { local: 4 }],
+                    dst: 0,
+                    target: Some(1),
+                    unwind: UnwindAction::Continue,
+                },
+                "rust-path-v1::ge",
+            )
+        };
+        let scope = || Scope::Crate { excluded_traits: BTreeSet::new() };
+        let body = caller(Ty::Bool, pair_ref.clone()).unwrap();
+        assert!(body.uses_profile_v2());
+        let program = Program::try_new(scope(), vec![body, partial_cmp(opt_ord.clone())]).unwrap();
+        let rendered = crate::lean::render(&program);
+        assert!(rendered.contains("(Trusted.MirAst.CallVia.partialOrd true true)"), "{rendered}");
+        // The callee must return `Option<Ordering>`.
+        let body = caller(Ty::Bool, pair_ref.clone()).unwrap();
+        assert!(Program::try_new(scope(), vec![body, partial_cmp(Ty::Bool)]).is_err());
+        // The arguments must be `&A` and the destination `bool`.
+        let pair_ref_ref =
+            Ty::Ref { mutability: Mutability::Shared, pointee: Box::new(pair_ref.clone()) };
+        assert!(caller(Ty::Bool, pair_ref_ref).is_err());
+        assert!(caller(u8_ty(), pair_ref.clone()).is_err());
     }
 
     #[test]

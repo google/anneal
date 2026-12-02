@@ -1327,8 +1327,36 @@ pub(crate) fn instantiate_body<'tcx>(
     let target_local = resolve_callable_def_id(tcx, path)?;
     let target_def = target_local.to_def_id();
     let typing_env = ty::TypingEnv::fully_monomorphized();
-
     let args = build_generic_args(tcx, typing_env, target_def, &parsed_args, 0)?;
+    let instance = resolve_concrete_instance(tcx, target_def, args, path)?;
+    instantiate_resolved(tcx, instance)
+}
+
+/// Resolve the instance that a call of the crate-local callable `target_def`
+/// with the concrete arguments `args` runs, as `rustc`'s monomorphization
+/// does (`Instance::try_resolve` under `TypingEnv::fully_monomorphized`),
+/// checking argument well-formedness and every predicate of `target_def` and
+/// of a different resolved impl item first.
+///
+/// Used both for explicit `--instantiate` requests and for calls that an
+/// already monomorphic body makes to a generic crate-local function
+/// (transitive instantiation). Call-site arguments come from a body whose
+/// regions are erased, so erased regions are taken as `'static`, the region
+/// explicit requests use.
+pub(crate) fn resolve_concrete_instance<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    target_def: DefId,
+    args: GenericArgsRef<'tcx>,
+    path: &str,
+) -> Result<Instance<'tcx>, String> {
+    let typing_env = ty::TypingEnv::fully_monomorphized();
+    if args.has_non_region_param() || args.has_non_region_infer() || args.references_error() {
+        return Err(format!(
+            "generic arguments of `{}` are not concrete",
+            tcx.def_path_str_with_args(target_def, args)
+        ));
+    }
+    let args = replace_erased_regions_with_static(tcx, args);
 
     // Check both concrete argument well-formedness and every `where`, trait,
     // and region/outlives predicate on `target_def` before resolving. Without
@@ -1356,12 +1384,12 @@ pub(crate) fn instantiate_body<'tcx>(
             instance.def
         ));
     };
-    let Some(resolved_local) = resolved_def.as_local() else {
+    if resolved_def.as_local().is_none() {
         return Err(format!(
             "concrete instance `{}` resolves outside the local crate",
             crate::extract::canonical_def_path_with_args(tcx, resolved_def, instance.args)
         ));
-    };
+    }
     if !matches!(tcx.def_kind(resolved_def), DefKind::Fn | DefKind::AssocFn) {
         return Err(format!(
             "concrete instance `{}` is not a callable function definition",
@@ -1388,7 +1416,25 @@ pub(crate) fn instantiate_body<'tcx>(
             crate::extract::canonical_def_path_with_args(tcx, resolved_def, instance.args)
         ));
     }
+    Ok(instance)
+}
 
+/// Instantiate and normalize the `Runtime(PostCleanup)` MIR body of an
+/// instance that [`resolve_concrete_instance`] returned.
+pub(crate) fn instantiate_resolved<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    instance: Instance<'tcx>,
+) -> Result<ResolvedMonoBody<'tcx>, String> {
+    let typing_env = ty::TypingEnv::fully_monomorphized();
+    let InstanceKind::Item(resolved_def) = instance.def else {
+        return Err(format!("unsupported non-item monomorphic instance kind {:?}", instance.def));
+    };
+    let Some(resolved_local) = resolved_def.as_local() else {
+        return Err(format!(
+            "concrete instance `{}` resolves outside the local crate",
+            tcx.def_path_str_with_args(resolved_def, instance.args)
+        ));
+    };
     let raw_steal = tcx.mir_drops_elaborated_and_const_checked(resolved_local);
     if raw_steal.is_stolen() {
         return Err(format!(

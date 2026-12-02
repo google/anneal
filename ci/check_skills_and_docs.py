@@ -98,7 +98,7 @@ LEGACY_DOCS_STALE_ANNEAL: dict[str, tuple[str, ...]] = {
         "373e4b5649e8889b", "39b7637defc50690", "4c61b6cc3ff6d59e",
         "52e187c4bfc6c02e", "57aedb07f9e975aa", "61480606c2fb0b84",
         "61480606c2fb0b84", "69e2b7063e42d743", "6c4ad7ce606c8ec7",
-        "6db84ae462f01e9b", "72beac860ae1eb6e", "72beac860ae1eb6e",
+        "6db84ae462f01e9b",
         "7462c01baaa943ba", "752603930706adc1", "7604b6452fa4c76a",
         "78d29978e620e5e8", "78d29978e620e5e8", "78d29978e620e5e8",
         "7aced930672489ea", "7d127a931f3fbb2b", "8b0d674020ae9a1f",

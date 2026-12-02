@@ -6,6 +6,7 @@
 # This file may not be copied, modified, or distributed except according to
 # those terms.
 # rustc-capture extraction guards (extract_extract).
+
 [[guards]]
 guard_id = "extract_reject_fn_alignment"
 target_file = "trusted/rustc-capture/src/extract.rs"
@@ -336,10 +337,9 @@ replacement = """
             let Some(target_bb) = target.as_ref().filter(|_| false) else {
                 if admit_core_panicking_abort(tcx)"""
 negative_source = """
-fn helper<T>(x: T) -> T { x }
-pub fn selected(x: u32) -> u32 { helper(x) }
+pub fn selected(x: u16) -> u16 { x.swap_bytes() }
 """
-expected_baseline_diagnostic = "calls to generic or monomorphized functions"
+expected_baseline_diagnostic = "unsupported core call"
 
 [[guards]]
 guard_id = "extract_reject_terminator_inline_asm"
@@ -673,3 +673,44 @@ pub struct S { pub a: u64, pub b: u64 }
 pub fn selected(m: &mut S) -> u64 { let x = &m; let v: S = **x; v.a }
 """
 expected_baseline_diagnostic = "copied out of a `& &mut T` may only be reborrowed"
+
+[[guards]]
+guard_id = "capture_instance_track_caller"
+target_file = "trusted/rustc-capture/src/extract.rs"
+mode = "capture"
+description = "generic_call_instance refuses a #[track_caller] generic callee, like an intra-crate call"
+anchor = """
+    let resolved = instance.def_id();
+    if tcx.codegen_fn_attrs(resolved).flags.contains(CodegenFnAttrFlags::TRACK_CALLER) {"""
+replacement = """
+    let resolved = instance.def_id();
+    if false {"""
+negative_source = """
+#[track_caller]
+fn g<T: Copy>(x: T) -> T { x }
+pub fn selected(a: u32) -> u32 { g(a) }
+"""
+expected_baseline_diagnostic = "#[track_caller] function `g::<u32>`"
+
+[[guards]]
+guard_id = "capture_partial_ord_track_caller"
+target_file = "trusted/rustc-capture/src/extract.rs"
+mode = "capture"
+description = "a provided PartialOrd comparison refuses a #[track_caller] partial_cmp, which the model would call without its caller location"
+anchor = """
+    if tcx.codegen_fn_attrs(resolved).flags.contains(CodegenFnAttrFlags::TRACK_CALLER) {
+        return Err(format!("{context}: partial_cmp is #[track_caller]"));"""
+replacement = """
+    if false {
+        return Err(format!("{context}: partial_cmp is #[track_caller]"));"""
+negative_source = """
+use core::cmp::Ordering;
+pub struct A(pub u8);
+impl PartialEq for A { fn eq(&self, o: &A) -> bool { self.0 == o.0 } }
+impl PartialOrd for A {
+    #[track_caller]
+    fn partial_cmp(&self, o: &A) -> Option<Ordering> { None }
+}
+pub fn selected(a: &A, b: &A) -> bool { *a >= *b }
+"""
+expected_baseline_diagnostic = "partial_cmp is #[track_caller]"
