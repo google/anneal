@@ -1,0 +1,26 @@
+# Copyright 2026 The Fuchsia Authors
+#
+# Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+# <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+# license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+# This file may not be copied, modified, or distributed except according to
+# those terms.
+
+# Standalone, non-required fast checks promoted from recurring mechanical review
+# findings. Total workflow target: <= 60 s at p50. Any check whose measured
+# runtime consistently exceeds its budget graduates to ci/checks.toml instead.
+
+[suite]
+total_budget_sec = 60
+
+[[checks]]
+id = "ci-manifest-and-workflow-hygiene"
+description = "Validate ci/checks.toml structure, workflow permissions and SHA pinning, and theory/bundle-manifest.json integrity"
+command = ["python3", "-I", "-B", "ci/check_fast_manifest_hygiene.py"]
+budget_sec = 10
+
+[[checks]]
+id = "docs-and-agents-path-sync"
+description = "Validate relative Markdown links across tracked *.md files outside vendor/ and experimental/"
+command = ["python3", "-I", "-B", "ci/check_fast_docs_path_sync.py"]
+budget_sec = 10

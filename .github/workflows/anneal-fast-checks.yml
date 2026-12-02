@@ -1,0 +1,47 @@
+# Copyright 2026 The Fuchsia Authors
+#
+# Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+# <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+# license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+# This file may not be copied, modified, or distributed except according to
+# those terms.
+
+# Standalone, non-required fast-check workflow running checks promoted from
+# recurring mechanical review findings (`ci/fast_checks.toml`). Follows the
+# Anneal PR Hygiene security posture (`permissions: {}`, job-level
+# `contents: read`, stripped Actions cache and artifact credentials) and does
+# not alter `ci-core`, required checks, or the merge queue.
+
+name: Anneal Fast Checks
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  fast-checks:
+    runs-on: ubuntu-latest
+    name: Fast checks
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    env:
+      ACTIONS_CACHE_URL: ''
+      ACTIONS_RESULTS_URL: ''
+      ACTIONS_RUNTIME_TOKEN: ''
+      ACTIONS_RUNTIME_URL: ''
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+      - name: Run standalone fast checks
+        run: |
+          set -euo pipefail
+          python3 -I -B ci/run_fast_checks.py
