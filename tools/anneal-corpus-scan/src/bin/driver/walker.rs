@@ -11,12 +11,12 @@
 use std::collections::BTreeSet;
 
 use anneal_corpus_scan::{RawFunctionInput, UnsafeOpClass as UnsafeCls};
-use rustc_abi::Size;
+use rustc_abi::{BackendRepr, Endian, FieldsShape, Size, Variants};
 use rustc_hir::{LangItem, def_id::DefId};
 use rustc_middle::{
     mir::{
         self,
-        interpret::{GlobalAlloc, Scalar},
+        interpret::{AllocRange, GlobalAlloc, Scalar},
         visit::Visitor as _,
     },
     ty::{self, Mutability, Ty, TyCtxt, TypeVisitableExt, TypingEnv},
@@ -43,6 +43,90 @@ fn is_ordering_enum(tcx: TyCtxt<'_>, adt: ty::AdtDef<'_>, args: ty::GenericArgsR
         && Some(adt.did().krate) == ctfe::sysroot_core_crate(tcx)
         && args.is_empty()
         && tcx.is_lang_item(adt.did(), LangItem::OrderingEnum)
+}
+
+fn is_const_plain_data<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    t: Ty<'tcx>,
+    visiting: &mut Vec<DefId>,
+    depth: u32,
+) -> bool {
+    if depth > MAX_WALK_DEPTH {
+        return false;
+    }
+    let mono = TypingEnv::fully_monomorphized();
+    match *t.kind() {
+        ty::Bool | ty::Char | ty::Int(_) | ty::Uint(_) => true,
+        ty::Tuple(ts) => ts.is_empty(),
+        ty::Array(e, len) => {
+            len.try_to_target_usize(tcx).is_some_and(|n| usize::try_from(n).is_ok())
+                && is_const_plain_data(tcx, e, visiting, depth + 1)
+                && tcx
+                    .layout_of(mono.as_query_input(t))
+                    .is_ok_and(|l| !l.is_unsized() && usize::try_from(l.size.bytes()).is_ok())
+        }
+        ty::Adt(adt, args) if is_ordering_enum(tcx, adt, args) => true,
+        ty::Adt(adt, args) if adt.did().is_local() && args.is_empty() => {
+            if adt.has_dtor(tcx) || visiting.contains(&adt.did()) {
+                return false;
+            }
+            if adt.is_enum() {
+                return !adt.variants().is_empty()
+                    && adt.variants().iter().all(|v| v.fields.is_empty())
+                    && classify::enum_layout_ok(tcx, t, adt.variants().len());
+            }
+            let repr = adt.repr();
+            if !adt.is_struct()
+                || repr.packed()
+                || repr.simd()
+                || repr.scalable()
+                || t.has_unsafe_fields()
+                || !t.is_freeze(tcx, mono)
+            {
+                return false;
+            }
+            let Ok(layout) = tcx.layout_of(mono.as_query_input(t)) else {
+                return false;
+            };
+            let variant = adt.non_enum_variant();
+            if layout.is_uninhabited()
+                || layout.is_unsized()
+                || usize::try_from(layout.size.bytes()).is_err()
+                || !matches!(layout.variants, Variants::Single { index } if index.as_usize() == 0)
+                || !matches!(
+                    &layout.fields,
+                    FieldsShape::Arbitrary { offsets, .. } if offsets.len() == variant.fields.len()
+                )
+            {
+                return false;
+            }
+            visiting.push(adt.did());
+            let ok = adt.all_fields().all(|f| {
+                let Ok(ft) = tcx.try_normalize_erasing_regions(mono, f.ty(tcx, args)) else {
+                    return false;
+                };
+                is_const_plain_data(tcx, ft, visiting, depth + 1)
+            });
+            visiting.pop();
+            ok
+        }
+        _ => false,
+    }
+}
+
+fn const_ty_supported<'tcx>(tcx: TyCtxt<'tcx>, raw_ty: Ty<'tcx>) -> bool {
+    let mut visiting = Vec::new();
+    match *raw_ty.kind() {
+        ty::Bool | ty::Char | ty::Int(_) | ty::Uint(_) => true,
+        ty::Tuple(ts) => ts.is_empty(),
+        ty::Array(..) | ty::Adt(..) => is_const_plain_data(tcx, raw_ty, &mut visiting, 0),
+        ty::Ref(_, pt, m) | ty::RawPtr(pt, m) if m.is_not() => match *pt.kind() {
+            ty::Str => matches!(raw_ty.kind(), ty::Ref(..)),
+            ty::Slice(e) => matches!(e.kind(), ty::Int(_) | ty::Uint(_)),
+            _ => is_const_plain_data(tcx, pt, &mut visiting, 0),
+        },
+        _ => false,
+    }
 }
 
 // Unified drop-glue predicate returning `Some(needs_drop_v2)` iff supported.
@@ -312,6 +396,246 @@ impl<'a, 'tcx> BodyWalker<'a, 'tcx> {
         }
     }
 
+    fn record_static_mut_alloc(&mut self, aid: mir::interpret::AllocId, sp: Span) {
+        let mut seen = BTreeSet::new();
+        let mut stack = vec![aid];
+        while let Some(cur) = stack.pop() {
+            if !seen.insert(cur) {
+                continue;
+            }
+            match self.tcx.try_get_global_alloc(cur) {
+                Some(GlobalAlloc::Static(d))
+                    if self.tcx.is_mutable_static(d) || self.tcx.is_foreign_item(d) =>
+                {
+                    self.uop(UnsafeCls::StaticMutThreadLocal, "item_statics_and_static_mut", sp);
+                    break;
+                }
+                Some(GlobalAlloc::Memory(ca)) => {
+                    for prov in ca.inner().provenance().ptrs().values() {
+                        stack.push(prov.alloc_id());
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn rodata_range_prov_free(
+        &self,
+        ca: mir::interpret::ConstAllocation<'tcx>,
+        offset: Size,
+        len: u64,
+        require_le: bool,
+    ) -> bool {
+        if require_le && self.tcx.data_layout.endian != Endian::Little {
+            return false;
+        }
+        let inner = ca.inner();
+        let Some(end) = offset.bytes().checked_add(len) else {
+            return false;
+        };
+        if inner.mutability != Mutability::Not || end > inner.size().bytes() {
+            return false;
+        }
+        let range = AllocRange { start: offset, size: Size::from_bytes(len) };
+        inner.provenance().range_empty(range, &self.tcx)
+    }
+
+    fn decode_scalar_const_bits(
+        &self,
+        l: rustc_abi::TyAndLayout<'tcx, Ty<'tcx>>,
+        cv: mir::ConstValue,
+    ) -> Option<u128> {
+        let bits = l.size.bits();
+        if bits == 0 || !bits.is_multiple_of(8) || bits > 128 {
+            return None;
+        }
+        match cv {
+            mir::ConstValue::Scalar(Scalar::Int(si)) => {
+                (si.size() == l.size).then(|| si.to_bits_unchecked())
+            }
+            mir::ConstValue::Indirect { alloc_id, offset } => {
+                if l.is_unsized()
+                    || !matches!(
+                        l.backend_repr,
+                        BackendRepr::Scalar(rustc_abi::Scalar::Initialized { .. })
+                    )
+                {
+                    return None;
+                }
+                let Some(GlobalAlloc::Memory(ca)) = self.tcx.try_get_global_alloc(alloc_id) else {
+                    return None;
+                };
+                if !self.rodata_range_prov_free(ca, offset, l.size.bytes(), true) {
+                    return None;
+                }
+                let range = AllocRange { start: offset, size: l.size };
+                let Ok(Scalar::Int(si)) = ca.inner().read_scalar(&self.tcx, range, false) else {
+                    return None;
+                };
+                (si.size() == l.size).then(|| si.to_bits_unchecked())
+            }
+            _ => None,
+        }
+    }
+
+    fn decode_rodata_bytes_ok(
+        &self,
+        l: rustc_abi::TyAndLayout<'tcx, Ty<'tcx>>,
+        allow_zero_sized: bool,
+        cv: mir::ConstValue,
+    ) -> bool {
+        if l.is_unsized() || usize::try_from(l.size.bytes()).is_err() {
+            return false;
+        }
+        match cv {
+            mir::ConstValue::ZeroSized => allow_zero_sized && l.size == Size::ZERO,
+            mir::ConstValue::Scalar(Scalar::Int(si)) => {
+                self.tcx.data_layout.endian == Endian::Little && si.size() == l.size
+            }
+            mir::ConstValue::Indirect { alloc_id, offset } => {
+                let Some(GlobalAlloc::Memory(ca)) = self.tcx.try_get_global_alloc(alloc_id) else {
+                    return false;
+                };
+                usize::try_from(offset.bytes()).is_ok()
+                    && self.rodata_range_prov_free(ca, offset, l.size.bytes(), true)
+            }
+            _ => false,
+        }
+    }
+
+    fn decode_rodata_ref_ok(&self, raw_ty: Ty<'tcx>, cv: mir::ConstValue) -> bool {
+        let pt = raw_ty.builtin_deref(true).unwrap_or(raw_ty);
+        match cv {
+            mir::ConstValue::Slice { alloc_id, meta } => {
+                let Ok(n) = usize::try_from(meta) else {
+                    return false;
+                };
+                let Some(GlobalAlloc::Memory(ca)) = self.tcx.try_get_global_alloc(alloc_id) else {
+                    return false;
+                };
+                let inner = ca.inner();
+                if !self.rodata_range_prov_free(ca, Size::ZERO, inner.size().bytes(), true) {
+                    return false;
+                }
+                match *pt.kind() {
+                    ty::Str if matches!(raw_ty.kind(), ty::Ref(..)) => {
+                        let max_bytes = 1usize << 63;
+                        inner.len() < max_bytes
+                            && inner.align.bytes().trailing_zeros() <= 29
+                            && n < max_bytes
+                            && n <= inner.len()
+                            && (0..n).all(|i| inner.init_mask().get(Size::from_bytes(i)))
+                            && std::str::from_utf8(
+                                inner.inspect_with_uninit_and_ptr_outside_interpreter(0..n),
+                            )
+                            .is_ok()
+                    }
+                    ty::Slice(e) => self.layout(e).is_some_and(|l| {
+                        !l.is_unsized()
+                            && usize::try_from(l.size.bytes())
+                                .ok()
+                                .and_then(|esz| n.checked_mul(esz))
+                                .is_some_and(|sb| sb <= inner.len())
+                            && inner.align.bytes() >= l.align.abi.bytes()
+                    }),
+                    _ => false,
+                }
+            }
+            mir::ConstValue::Scalar(Scalar::Ptr(p, _)) => {
+                let (prov, off) = p.prov_and_relative_offset();
+                let Ok(off_bytes) = usize::try_from(off.bytes()) else {
+                    return false;
+                };
+                let Some(GlobalAlloc::Memory(ca)) = self.tcx.try_get_global_alloc(prov.alloc_id())
+                else {
+                    return false;
+                };
+                let inner = ca.inner();
+                if !self.rodata_range_prov_free(ca, Size::ZERO, inner.size().bytes(), true) {
+                    return false;
+                }
+                self.layout(pt).is_some_and(|l| {
+                    let ab = l.align.abi.bytes();
+                    !l.is_unsized()
+                        && ab > 0
+                        && usize::try_from(l.size.bytes())
+                            .ok()
+                            .and_then(|sz| off_bytes.checked_add(sz))
+                            .is_some_and(|end| end <= inner.len())
+                        && inner.align.bytes() >= ab
+                        && off.bytes().is_multiple_of(ab)
+                })
+            }
+            mir::ConstValue::Scalar(Scalar::Int(si)) => {
+                if si.size().bytes() != 8 {
+                    return false;
+                }
+                let addr = si.to_bits_unchecked();
+                if addr == 0 {
+                    return false;
+                }
+                match *pt.kind() {
+                    ty::Str => matches!(raw_ty.kind(), ty::Ref(..)),
+                    ty::Slice(e) => self.layout(e).is_some_and(|l| {
+                        let ab = l.align.abi.bytes();
+                        !l.is_unsized() && ab > 0 && addr.is_multiple_of(u128::from(ab))
+                    }),
+                    _ => self.layout(pt).is_some_and(|l| {
+                        let ab = l.align.abi.bytes();
+                        !l.is_unsized()
+                            && l.size == Size::ZERO
+                            && ab > 0
+                            && addr.is_multiple_of(u128::from(ab))
+                    }),
+                }
+            }
+            _ => false,
+        }
+    }
+
+    fn const_val_ok(&self, raw_ty: Ty<'tcx>, cv: mir::ConstValue) -> bool {
+        match *raw_ty.kind() {
+            ty::Tuple(ts) if ts.is_empty() => matches!(cv, mir::ConstValue::ZeroSized),
+            ty::Bool | ty::Char | ty::Int(_) | ty::Uint(_) => {
+                let Some(l) = self.layout(raw_ty) else { return false };
+                let Some(bits) = self.decode_scalar_const_bits(l, cv) else {
+                    return false;
+                };
+                match *raw_ty.kind() {
+                    ty::Bool => bits <= 1,
+                    ty::Char => u32::try_from(bits).ok().and_then(char::from_u32).is_some(),
+                    _ => true,
+                }
+            }
+            ty::Array(..) => {
+                self.layout(raw_ty).is_some_and(|l| self.decode_rodata_bytes_ok(l, true, cv))
+            }
+            ty::Adt(adt, args) if is_ordering_enum(self.tcx, adt, args) => {
+                let Some(l) = self.layout(raw_ty) else { return false };
+                self.decode_scalar_const_bits(l, cv).is_some_and(|b| matches!(b, 0 | 1 | 0xff))
+            }
+            ty::Adt(adt, _) if adt.is_enum() => {
+                let Some(l) = self.layout(raw_ty) else { return false };
+                if l.size == Size::ZERO {
+                    matches!(cv, mir::ConstValue::ZeroSized)
+                } else {
+                    self.decode_scalar_const_bits(l, cv).is_some()
+                }
+            }
+            ty::Adt(adt, _) if adt.is_struct() => {
+                let Some(l) = self.layout(raw_ty) else { return false };
+                if l.size == Size::ZERO {
+                    matches!(cv, mir::ConstValue::ZeroSized)
+                } else {
+                    self.decode_rodata_bytes_ok(l, false, cv)
+                }
+            }
+            ty::Ref(..) | ty::RawPtr(..) => self.decode_rodata_ref_ok(raw_ty, cv),
+            _ => false,
+        }
+    }
+
     fn operand(&mut self, op: &mir::Operand<'tcx>, sp: Span) {
         let c = match op {
             mir::Operand::Copy(p) => return self.place(p, sp, Role::Read),
@@ -336,37 +660,22 @@ impl<'a, 'tcx> BodyWalker<'a, 'tcx> {
                 _ => return self.blk(PROV_B),
             },
         };
-        if let mir::ConstValue::Scalar(Scalar::Ptr(p, _)) = cv
-            && let Some(GlobalAlloc::Static(d)) =
-                self.tcx.try_get_global_alloc(p.provenance.alloc_id())
-            && (self.tcx.is_mutable_static(d) || self.tcx.is_foreign_item(d))
-        {
-            self.uop(UnsafeCls::StaticMutThreadLocal, "item_statics_and_static_mut", sp);
+        match cv {
+            mir::ConstValue::Scalar(Scalar::Ptr(p, _)) => {
+                self.record_static_mut_alloc(p.prov_and_relative_offset().0.alloc_id(), sp);
+            }
+            mir::ConstValue::Indirect { alloc_id, .. }
+            | mir::ConstValue::Slice { alloc_id, .. } => {
+                self.record_static_mut_alloc(alloc_id, sp);
+            }
+            mir::ConstValue::ZeroSized | mir::ConstValue::Scalar(Scalar::Int(_)) => {}
         }
         if matches!(raw_ty.kind(), ty::Float(_)) {
             self.blk("ty_floats");
         }
-        let ok = match (raw_ty.kind(), cv) {
-            (
-                ty::Bool | ty::Char | ty::Int(_) | ty::Uint(_) | ty::Float(_),
-                mir::ConstValue::Scalar(Scalar::Int(_)),
-            ) => true,
-            (ty::Tuple(ts), mir::ConstValue::ZeroSized) => ts.is_empty(),
-            (
-                ty::Adt(a, al),
-                mir::ConstValue::Scalar(Scalar::Int(_)) | mir::ConstValue::ZeroSized,
-            ) => {
-                is_ordering_enum(self.tcx, *a, al)
-                    || (a.did().is_local()
-                        && a.is_enum()
-                        && al.is_empty()
-                        && !a.has_dtor(self.tcx)
-                        && !a.variants().is_empty()
-                        && a.variants().iter().all(|v| v.fields.is_empty()))
-            }
-            _ => false,
-        };
-        if !ok {
+        let float_lit =
+            matches!((raw_ty.kind(), cv), (ty::Float(_), mir::ConstValue::Scalar(Scalar::Int(_))));
+        if !float_lit && (!const_ty_supported(self.tcx, raw_ty) || !self.const_val_ok(raw_ty, cv)) {
             self.blk(PROV_B);
         }
     }
