@@ -43,9 +43,14 @@ extension of `Anneal.ElfX86` covering:
    `vmovd`/`vmovq` (GPR↔XMM), and register-to-register `vmovdqa`/`vmovdqu`/
    `vmovq`.
 2. **Conditional branches & scalar loop/offset instructions:**
-   `jccRel` (`0x70..0x7F` rel8 + `0x0F 0x80..0x8F` rel32), `cmovcc`,
-   8/16/32/64-bit `cmp`/`test`/`alu` (`0x80`, `0x81`, `0x84`, `0x00..0x3D`,
-   `0xA8..0xA9`), `inc`/`dec`, `neg`/`not`, shift-by-1/`cl`/`imm8`,
+   `jccRel` (`0x70..0x7F` rel8 and `0x0F 0x80..0x8F` rel32 except `0x75` /
+   `0x0F 0x85`, which base `PrefixDecode.decodeOne` decodes as `.jneRel`),
+   `cmovcc`, 8-bit and accumulator `cmp`/`test`/`alu` (`0x80`, `0x84`,
+   `0x00..0x3D`, `0xA8..0xA9`, `0xF6 /0`), 16/32/64-bit `test r/m, imm`
+   (`0xF7 /0`; `0x81` is decoded in base `PrefixDecode.decodeOne`),
+   `inc`/`dec`, 8-bit `not` (`0xF6 /2`), and 8/16/32/64-bit `neg` (`0xF6 /3`,
+   `0xF7 /3`; 16/32/64-bit `not` `0xF7 /2` is decoded in base
+   `PrefixDecode.decodeOne`), shift-by-1/`cl`/`imm8`,
    `mov r8/r/m8`, `mov r/m, imm`, `movzx`, `movsx`, while keeping
    sign-extending `movsxd` (`REX.W + 0x63`) explicitly distinct from
    zero-extending `mov r32, r/m32` (`0x8B`).
@@ -655,7 +660,8 @@ register-writing 32-bit ALU `r32, [mem]` (excluding read-only `cmp`/`test`),
     let o2 := opc2.toNat
     if pfx.hasLock || pfx.hasRepConflict || !RepPrefix.beq pfx.rep .none then
       none
-    else if Nat.ble 0x80 o2 && Nat.ble o2 0x8F then
+    -- `0x0F 0x85` (`jne`) is decoded by base `PrefixDecode.decodeOne`.
+    else if Nat.ble 0x80 o2 && Nat.ble o2 0x8F && !Nat.beq o2 0x85 then
       if pfx.has66 || pfx.segOverride.isSome || pfx.has67 then none
       else match condCodeOfNat (o2 - 0x80), rest2 with
         | some cc, b0 :: b1 :: b2 :: b3 :: _ =>
@@ -695,24 +701,6 @@ register-writing 32-bit ALU `r32, [mem]` (excluding read-only `cmp`/`test`),
           | some s => some (.movsx sz .s16 dstG s, len2)
           | none => none
         else none
-
-/-- Sign-extend an unsigned 16-bit integer to `Int`. -/
-@[expose] def sext16 (n : Nat) : Int :=
-  if Nat.blt n 32768 then Int.ofNat n
-  else Int.ofNat n - Int.ofNat 65536
-
-/-- Read a `d32` immediate (`2` bytes if `.s16`, `4` bytes if `.s32`/`.s64`). -/
-@[expose] def readImmD32 (sz : OpSize) (bs : List UInt8) :
-    Option (Int × Nat) :=
-  match sz with
-  | .s16 =>
-    match bs with
-    | b0 :: b1 :: _ => some (sext16 (le16Nat b0 b1), 2)
-    | _ => none
-  | .s32 | .s64 =>
-    match bs with
-    | b0 :: b1 :: b2 :: b3 :: _ => some (sext32 (le32Nat b0 b1 b2 b3), 4)
-    | _ => none
 
 /-- Decode extended single instruction prior to the 15-byte `#GP(0)` cap. -/
 @[expose] def decodeOneWordSimdRaw (cfg : DecodeConfig)
@@ -777,7 +765,8 @@ register-writing 32-bit ALU `r32, [mem]` (excluding read-only `cmp`/`test`),
           let sz := opSizeOf pfx
           let hasRex := pfx.rex.isSome
           let noSegA32 := pfx.segOverride.isNone && !pfx.has67
-          if Nat.ble 0x70 o && Nat.ble o 0x7F then
+          -- `0x75` (`jne`) is decoded by base `PrefixDecode.decodeOne`.
+          if Nat.ble 0x70 o && Nat.ble o 0x7F && !Nat.beq o 0x75 then
             if pfx.hasLock || pfx.has66 || !noSegA32 then none
             else match condCodeOfNat (o - 0x70), afterOpc with
               | some cc, d8 :: _ => some (.jccRel cc (sext8 d8), pfx.count + 2)
@@ -875,22 +864,7 @@ register-writing 32-bit ALU `r32, [mem]` (excluding read-only `cmp`/`test`),
                         some (.aluRmImm8 false aop d (sext8 immB), lenImm)
                       | none => none
                   | _, _ => none
-              else if Nat.beq o 0x81 then
-                match gpAluOfExt reg3, readImmD32 sz postMrm with
-                | some aop, some (imm, ilen) =>
-                  let lenImm := len1 + ilen
-                  if pfx.hasLock then
-                    if GpAluOp.beq aop .cmp then none
-                    else match resolveMemAddr cfg relocs
-                        (insnPos + lenImm) rm with
-                      | some m =>
-                        some (.aluRmImm32 sz true aop (.mem m) imm, lenImm)
-                      | none => none
-                  else match resolveGpOpnd cfg relocs (insnPos + lenImm) rm with
-                    | some d =>
-                      some (.aluRmImm32 sz false aop d imm, lenImm)
-                    | none => none
-                | _, _ => none
+              -- `0x81` (`/0..7`) is decoded by base `PrefixDecode.decodeOne`.
               else if Nat.beq o 0xC6 && Nat.beq reg3 0 then
                 if pfx.hasLock || pfx.has66 then none
                 else match postMrm with
@@ -957,6 +931,9 @@ register-writing 32-bit ALU `r32, [mem]` (excluding read-only `cmp`/`test`),
                     | some d => some (.negNot isNeg .s8 false d, len1)
                     | none => none
                 else none
+              -- `0xF7 /2` (`not`), `/6` (`div`), `/7` (`idiv`) are decoded
+              -- by base `PrefixDecode.decodeOne`; handle `/0` (`test`) and
+              -- `/3` (`neg`) here.
               else if Nat.beq o 0xF7 then
                 if Nat.beq reg3 0 then
                   if pfx.hasLock then none
@@ -968,15 +945,14 @@ register-writing 32-bit ALU `r32, [mem]` (excluding read-only `cmp`/`test`),
                         some (.aluRmImm32 sz false .test d imm, lenImm)
                       | none => none
                     | none => none
-                else if Nat.beq reg3 2 || Nat.beq reg3 3 then
-                  let isNeg := Nat.beq reg3 3
+                else if Nat.beq reg3 3 then
                   let ssz := ScalarOpSize.ofOpSize sz
                   if pfx.hasLock then
                     match resolveMemAddr cfg relocs (insnPos + len1) rm with
-                    | some m => some (.negNot isNeg ssz true (.mem m), len1)
+                    | some m => some (.negNot true ssz true (.mem m), len1)
                     | none => none
                   else match resolveGpOpnd cfg relocs (insnPos + len1) rm with
-                    | some d => some (.negNot isNeg ssz false d, len1)
+                    | some d => some (.negNot true ssz false d, len1)
                     | none => none
                 else none
               else if Nat.beq o 0xD0 || Nat.beq o 0xD1 ||

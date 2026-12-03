@@ -46,13 +46,13 @@ library over `Anneal.ElfX86.DecodedInsn` and `Anneal.ElfX86.WordSimd`:
    little-endian 1/2/4/8-byte memory accesses.
 3. **Operational step semantics (`lowerScalar`, `stepScalar`, `evalSeq`,
    `evalSteps`):** Covers `mov`, `add`/`sub`/`adc`/`sbb`/`xor`/`and`/`or`/
-   `cmp`/`test`, `shl`/`shr`/`sar`, `inc`/`dec`, `neg`/`not`, `bswap`, `setcc`,
-   `cmovcc`, `movzx`, `movsx`, `movsxd`, `cdq`/`cqo`, `lea`, `jmp`/`jcc`,
-   `nop`, `endbr64`, and leaf-function `ret` (which advances `rsp += 8` and
-   sets `halted := true` without dereferencing `[rsp]` or jumping to the
-   caller's return address). Fails closed (`none`) outside the scalar subset,
-   on non-architectural memory-to-memory operands, and on reads of poisoned
-   undefined flags.
+   `cmp`/`test`, `shl`/`shr`/`sar`, `rol`/`ror`, `inc`/`dec`, `neg`/`not`,
+   `bswap`, `setcc`, `cmovcc`, `movzx`, `movsx`, `movsxd`, `cdq`/`cqo`, `lea`,
+   `jmp`/`jcc`, `nop`, `endbr64`, and leaf-function `ret` (which advances
+   `rsp += 8` and sets `halted := true` without dereferencing `[rsp]` or
+   jumping to the caller's return address). Fails closed (`none`) outside the
+   scalar subset, on non-architectural memory-to-memory operands, and on reads
+   of poisoned undefined flags.
 4. **Footprint observers & reusable frame/composition theorems:**
    - Observers: `writeFootprint`, `readFootprint`, `disjointRegions`,
      `disjointFootprint`, `memAgreeOnFootprint`, and `scalarInsnWritesGprs`.
@@ -254,6 +254,57 @@ leaves `OF` undefined whenever `c ≠ 1`, and leaves `CF` undefined whenever
       ⟨Nat.ble w c, false, true, false, false, !Nat.beq c 1⟩
     (res, ⟨cf, parityLowByte res, false, Nat.beq res 0, signBitOf sz res, of⟩,
      undef)
+
+/-- Fixed-width left bit rotation (`ROL`), masked per Intel SDM (`cnt % 64`
+for 64-bit, `cnt % 32` for 8/16/32-bit, reduced mod operand bit width). -/
+@[expose] def rolSz (sz : ScalarOpSize) (v cnt : Nat) : Nat :=
+  let w := bitWidthOf sz
+  let r := Nat.mod (maskShiftCount sz cnt) w
+  let a := maskOf sz v
+  if Nat.beq r 0 then a
+  else Nat.mod (a * pow2 r) (modOf sz) + Nat.div a (pow2 (w - r))
+
+/-- Fixed-width right bit rotation (`ROR`), masked per Intel SDM (`cnt % 64`
+for 64-bit, `cnt % 32` for 8/16/32-bit, reduced mod operand bit width). -/
+@[expose] def rorSz (sz : ScalarOpSize) (v cnt : Nat) : Nat :=
+  let w := bitWidthOf sz
+  let r := Nat.mod (maskShiftCount sz cnt) w
+  let a := maskOf sz v
+  if Nat.beq r 0 then a
+  else Nat.div a (pow2 r) + Nat.mod a (pow2 r) * pow2 (w - r)
+
+/-- Evaluate scalar rotates (`rol`/`ror`), returning
+`(result, flags, undefFlags)` with Intel SDM / AMD64 flag tracking:
+masked count `0` preserves `old` and `oldUndef`; nonzero count preserves
+`PF`/`AF`/`ZF`/`SF` (and their `undef` bits), defines `CF` when
+`c % bitWidth ≠ 0` (conservatively poisoning `CF` and `OF` when `c > 0` and
+`c % bitWidth = 0`, such as 16-bit rotate by 16), defines `OF` only when
+`c = 1`, and poisons `OF` for `c > 1`. -/
+@[expose] def evalRotate (sz : ScalarOpSize) (op : GpRotateOp) (lhs cnt : Nat)
+    (old : RFlags) (oldUndef : FlagMask) : Nat × RFlags × FlagMask :=
+  let c := maskShiftCount sz cnt
+  let a := maskOf sz lhs
+  let w := bitWidthOf sz
+  if Nat.beq c 0 then (a, old, oldUndef)
+  else if Nat.beq (Nat.mod c w) 0 then
+    (a, { old with of := false },
+     { oldUndef with cf := true, of := true })
+  else
+    let res := match op with
+      | .rol => rolSz sz a cnt
+      | .ror => rorSz sz a cnt
+    let cf := match op with
+      | .rol => Nat.beq (Nat.mod res 2) 1
+      | .ror => signBitOf sz res
+    let of := if Nat.beq c 1 then
+      match op with
+      | .rol => signBitOf sz res != cf
+      | .ror =>
+        signBitOf sz res !=
+          Nat.beq (Nat.mod (Nat.div res (pow2 (w - 2))) 2) 1
+      else false
+    (res, { old with cf := cf, of := of },
+     { oldUndef with cf := false, of := !Nat.beq c 1 })
 
 /-! ## 2. Extended Scalar AST & Total Decoder (`0` `._unsafe_rec`) -/
 
@@ -522,7 +573,7 @@ inductive ScalarSrc where
   | opnd (o : GpOpnd)
   | imm (v : Nat)
 
-/-- Canonical 14-constructor scalar operation IR shared by `stepScalar`,
+/-- Canonical 15-constructor scalar operation IR shared by `stepScalar`,
 `writeFootprint`, `readFootprint`, and frame proofs. -/
 inductive ScalarOp where
   | lea (sz : ScalarOpSize) (dst : Gpr) (m : MemAddr)
@@ -533,6 +584,8 @@ inductive ScalarOp where
   | incDec (isDec : Bool) (sz : ScalarOpSize) (dst : GpOpnd)
   | negNot (isNeg : Bool) (sz : ScalarOpSize) (dst : GpOpnd)
   | shift (sz : ScalarOpSize) (op : GpShiftOp) (dst : GpOpnd)
+      (cnt : Option Nat)
+  | rotate (sz : ScalarOpSize) (op : GpRotateOp) (dst : GpOpnd)
       (cnt : Option Nat)
   | cmov (cc : CondCode) (sz : ScalarOpSize) (dst : Gpr) (src : GpOpnd)
   | bswap (is64 : Bool) (dst : Gpr)
@@ -569,8 +622,15 @@ operands, and unmodeled instructions. -/
     some (.alu ssz op dst (.imm (intToModSz ssz imm)))
   | .ws (.base (.shiftRmImm sz op dst cnt)) =>
     some (.shift (ScalarOpSize.ofOpSize sz) op dst (some cnt))
+  | .ws (.base (.rotateRmImm sz op dst cnt)) =>
+    some (.rotate (ScalarOpSize.ofOpSize sz) op dst (some cnt))
+  | .ws (.base (.rotateRmCl sz op dst)) =>
+    some (.rotate (ScalarOpSize.ofOpSize sz) op dst none)
+  | .ws (.base (.notRm sz _ dst)) =>
+    some (.negNot false (ScalarOpSize.ofOpSize sz) dst)
   | .ws (.base .nop) | .ws (.base .endbr64) => some .nop
   | .ws (.base (.jmpRel disp)) => some (.branch none disp)
+  | .ws (.base (.jneRel disp)) => some (.branch (some .ne) disp)
   | .ws (.base .ret) => some .ret
   | .ws (.jccRel cc disp) => some (.branch (some cc) disp)
   | .ws (.cmovcc cc sz dst src) =>
@@ -767,6 +827,15 @@ without dereferencing `[rsp]` or transferring control to the caller. -/
       let p := evalShift sz sop lhs cnt st.flags st.undefFlags
       writeGpOpnd { st with flags := p.2.1, undefFlags := p.2.2,
                             rip := nextRip } sz dst p.1
+  | .rotate sz rop dst cntOpt =>
+    match readGpOpnd st sz dst with
+    | none => none
+    | some lhs =>
+      let cnt := match cntOpt with
+        | some c => c | none => readRegSz .s8 st.regs .rcx
+      let p := evalRotate sz rop lhs cnt st.flags st.undefFlags
+      writeGpOpnd { st with flags := p.2.1, undefFlags := p.2.2,
+                            rip := nextRip } sz dst p.1
   | .cmov cc sz dst src =>
     match evalCond? cc st.flags st.undefFlags, readGpOpnd st sz src with
     | some cond, some srcVal =>
@@ -858,7 +927,8 @@ once `st.halted = true` (`0` `._unsafe_rec`). -/
     | none => none
   match op with
   | .mov sz (.mem m) _ | .incDec _ sz (.mem m)
-  | .negNot _ sz (.mem m) | .shift sz _ (.mem m) _ => mk m sz
+  | .negNot _ sz (.mem m) | .shift sz _ (.mem m) _
+  | .rotate sz _ (.mem m) _ => mk m sz
   | .alu sz aop (.mem m) _ =>
     match aop with | .cmp | .test => none | _ => mk m sz
   | .setcc _ (.mem m) => mk m .s8
@@ -880,7 +950,7 @@ once `st.halted = true` (`0` `._unsafe_rec`). -/
   match op with
   | .mov sz _ (.opnd (.mem m)) | .cmov _ sz _ (.mem m)
   | .incDec _ sz (.mem m) | .negNot _ sz (.mem m)
-  | .shift sz _ (.mem m) _ => mk m sz
+  | .shift sz _ (.mem m) _ | .rotate sz _ (.mem m) _ => mk m sz
   | .ext _ _ ssz _ (.mem m) => mk m ssz
   | .alu sz _ (.mem m) _ => mk m sz
   | .alu sz _ (.reg _) (.opnd (.mem m))
@@ -898,10 +968,10 @@ once `st.halted = true` (`0` `._unsafe_rec`). -/
   match op with
   | .lea _ dst _ | .ext _ _ _ dst _ | .cmov _ _ dst _ | .bswap _ dst => [dst]
   | .mov _ (.reg g) _ | .incDec _ _ (.reg g) | .negNot _ _ (.reg g)
-  | .shift _ _ (.reg g) _ | .setcc _ (.reg g) => [g]
+  | .shift _ _ (.reg g) _ | .rotate _ _ (.reg g) _ | .setcc _ (.reg g) => [g]
   | .mov _ (.highByte h) _ | .incDec _ _ (.highByte h)
   | .negNot _ _ (.highByte h) | .shift _ _ (.highByte h) _
-  | .setcc _ (.highByte h) => [h.parentGpr]
+  | .rotate _ _ (.highByte h) _ | .setcc _ (.highByte h) => [h.parentGpr]
   | .alu _ aop (.reg g) _ =>
     match aop with | .cmp | .test => [] | _ => [g]
   | .alu _ aop (.highByte h) _ =>
@@ -1501,6 +1571,17 @@ theorem stepScalar_mem_frame (st st' : ScalarState) (ins : ScalarInsn)
             st' sz dst _ r hStep (fun m addr hDst hA => by
               subst hDst; dsimp only at hDisj; rw [hA] at hDisj; exact hDisj)
             a ha
+      | rotate sz rop dst cntOpt =>
+        dsimp only at hStep hDisj
+        cases hR : readGpOpnd st sz dst with
+        | none => rw [hR] at hStep; nomatch hStep
+        | some _ =>
+          rw [hR] at hStep
+          exact writeGpOpnd_mem_frame
+            { st with flags := _, undefFlags := _, rip := st.rip + len }
+            st' sz dst _ r hStep (fun m addr hDst hA => by
+              subst hDst; dsimp only at hDisj; rw [hA] at hDisj; exact hDisj)
+            a ha
       | cmov cc sz dst src =>
         dsimp only at hStep
         cases hC : evalCond? cc st.flags st.undefFlags with
@@ -2048,6 +2129,33 @@ private theorem stepOp_readFootprint_core (st st1' : ScalarState)
             | some addr =>
               rw [hA] at hFp; injection hFp with hW; subst hW
               exact h2.2.2.2.2.2.2 m addr rfl hA a ha
+  | rotate sz rop dst cntOpt =>
+    dsimp only at hStep hAgree
+    have hRG : readGpOpnd { st with mem := mem2 } sz dst =
+        readGpOpnd st sz dst :=
+      readGpOpnd_mem_congr st mem2 sz dst (fun m addr hDst hA a ha => by
+        subst hDst; dsimp only at hAgree; rw [hA] at hAgree; exact hAgree a ha)
+    cases hR : readGpOpnd st sz dst with
+    | none => rw [hR] at hStep; nomatch hStep
+    | some _ =>
+      rw [hR] at hStep
+      cases writeGpOpnd_mem_congr
+          { st with flags := _, undefFlags := _, rip := st.rip + len }
+          st1' mem2 sz dst _ hStep with
+      | intro st2' h2 =>
+        refine ⟨st2', ?_, h2.2.1, h2.2.2.1, h2.2.2.2.1, h2.2.2.2.2.1,
+          h2.2.2.2.2.2.1, ?_⟩
+        · dsimp only; rw [hRG, hR]; exact h2.1
+        · intro w hFp a ha
+          cases dst with
+          | reg _ | highByte _ => nomatch hFp
+          | mem m =>
+            dsimp only at hFp
+            cases hA : evalMemAddr st.regs m with
+            | none => rw [hA] at hFp; nomatch hFp
+            | some addr =>
+              rw [hA] at hFp; injection hFp with hW; subst hW
+              exact h2.2.2.2.2.2.2 m addr rfl hA a ha
   | cmov cc sz dst src =>
     dsimp only at hStep hAgree
     have hRG : readGpOpnd { st with mem := mem2 } sz src =
@@ -2370,6 +2478,19 @@ theorem stepScalar_reg_preserved (st st' : ScalarState) (ins : ScalarInsn)
                fun h hDst => by
                  subst hDst; exact beq_false_of_listAny_singleton hNoWrite⟩
       | shift sz sop dst cntOpt =>
+        dsimp only at hStep hNoWrite
+        cases hR : readGpOpnd st sz dst with
+        | none => rw [hR] at hStep; nomatch hStep
+        | some _ =>
+          rw [hR] at hStep
+          exact writeGpOpnd_reg_preserved
+            { st with flags := _, undefFlags := _, rip := st.rip + len }
+            st' sz dst _ r hStep
+            ⟨fun g hDst => by
+               subst hDst; exact beq_false_of_listAny_singleton hNoWrite,
+             fun h hDst => by
+               subst hDst; exact beq_false_of_listAny_singleton hNoWrite⟩
+      | rotate sz rop dst cntOpt =>
         dsimp only at hStep hNoWrite
         cases hR : readGpOpnd st sz dst with
         | none => rw [hR] at hStep; nomatch hStep

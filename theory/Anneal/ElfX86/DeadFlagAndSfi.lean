@@ -177,6 +177,28 @@ leaves `CF`/`AF`/`OF` undefined; `1` defines `OF`). -/
      ⟨true, true, false, true, true, false⟩,
      ⟨false, false, true, false, false, true⟩⟩
 
+/-- Exact Intel SDM / AMD64 rotate-count status-flag effect (`cnt % 64` for
+64-bit, `cnt % 32` for 16/32-bit; `0` preserves all flags; nonzero preserves
+`PF`/`AF`/`ZF`/`SF`, defines `CF` unless 16-bit count `16` where vendor
+behavior diverges, and defines `OF` only for count `1`). -/
+@[expose] def rotateFlagEffect (sz : OpSize) (cnt : Nat) : InsnFlagEffect :=
+  let maskedCnt :=
+    if OpSize.beq sz .s64 then Nat.mod cnt 64 else Nat.mod cnt 32
+  if Nat.beq maskedCnt 0 then
+    ⟨FlagMask.dead, FlagMask.dead, FlagMask.dead⟩
+  else if OpSize.beq sz .s16 && Nat.beq maskedCnt 16 then
+    ⟨FlagMask.dead,
+     FlagMask.dead,
+     ⟨true, false, false, false, false, true⟩⟩
+  else if Nat.beq maskedCnt 1 then
+    ⟨FlagMask.dead,
+     ⟨true, false, false, false, false, true⟩,
+     FlagMask.dead⟩
+  else
+    ⟨FlagMask.dead,
+     ⟨true, false, false, false, false, false⟩,
+     ⟨false, false, false, false, false, true⟩⟩
+
 /-- Architectural status-flag summary for `DecodedInsn`. Matches every
 `DecodedInsn` constructor explicitly with NO wildcard fallback so any future
 constructor must be classified here (`syscall`/`sysenter`/`intImm`/`int3`/`ud2`
@@ -207,6 +229,12 @@ under the System V ABI). -/
   | .aluRegRm _ op _ _ => aluFlagEffect op
   | .aluRmImm _ _ op _ _ => aluFlagEffect op
   | .shiftRmImm sz _ _ cnt => shiftFlagEffect sz cnt
+  | .rotateRmImm sz _ _ cnt => rotateFlagEffect sz cnt
+  | .rotateRmCl _ _ _ =>
+    -- Rotate by CL may be 0 (preserves CF/OF), 1 (defines CF/OF), or > 1
+    -- (undefines OF); PF/AF/ZF/SF are always preserved.
+    ⟨FlagMask.dead, FlagMask.dead, ⟨true, false, false, false, false, true⟩⟩
+  | .notRm _ _ _ => ⟨FlagMask.dead, FlagMask.dead, FlagMask.dead⟩
   | .imulRegRm _ _ _ =>
     -- Intel SDM: IMUL defines CF and OF; PF, AF, ZF, SF are undefined.
     ⟨FlagMask.dead,
@@ -246,6 +274,9 @@ under the System V ABI). -/
   | .int3 => ⟨FlagMask.all, FlagMask.dead, FlagMask.all⟩
   | .ud2 => ⟨FlagMask.all, FlagMask.dead, FlagMask.all⟩
   | .jmpRel _ => ⟨FlagMask.dead, FlagMask.dead, FlagMask.dead⟩
+  | .jneRel _ =>
+    -- Intel SDM: JNE reads ZF only and affects no status flags.
+    ⟨⟨false, false, false, true, false, false⟩, FlagMask.dead, FlagMask.dead⟩
   | .callRel _ => ⟨FlagMask.dead, FlagMask.dead, FlagMask.all⟩
   | .jmpInd _ => ⟨FlagMask.dead, FlagMask.dead, FlagMask.dead⟩
   | .callInd _ => ⟨FlagMask.dead, FlagMask.dead, FlagMask.all⟩
@@ -548,7 +579,7 @@ control-flow instruction. -/
 @[expose] def insnIsForbiddenControlOrTrap (ins : DecodedInsn) : Bool :=
   match ins with
   | .syscall | .sysenter | .intImm _ | .int3 | .ud2
-  | .jmpRel _ | .callRel _ | .jmpInd _ | .callInd _ => true
+  | .jmpRel _ | .jneRel _ | .callRel _ | .jmpInd _ | .callInd _ => true
   | _ => false
 
 /-- All GPR destinations written by `ins`, including implicit architectural
@@ -609,6 +640,21 @@ ensuring any new `DecodedInsn` constructor must be classified here. -/
     | .reg g => [g]
     | .highByte h => [h.parentGpr]
     | .mem _ => []
+  | .rotateRmImm _ _ dst _ =>
+    match dst with
+    | .reg g => [g]
+    | .highByte h => [h.parentGpr]
+    | .mem _ => []
+  | .rotateRmCl _ _ dst =>
+    match dst with
+    | .reg g => [g]
+    | .highByte h => [h.parentGpr]
+    | .mem _ => []
+  | .notRm _ _ dst =>
+    match dst with
+    | .reg g => [g]
+    | .highByte h => [h.parentGpr]
+    | .mem _ => []
   | .imulRegRm _ dst _ => [dst]
   | .bsf _ dst _ => [dst]
   | .tzcnt _ dst _ => [dst]
@@ -627,6 +673,7 @@ ensuring any new `DecodedInsn` constructor must be classified here. -/
   | .int3 => [.rsp]
   | .ud2 => []
   | .jmpRel _ => []
+  | .jneRel _ => []
   | .callRel _ => [.rsp]
   | .jmpInd _ => []
   | .callInd _ => [.rsp]
@@ -646,6 +693,9 @@ pure loads, `lea`, `cmp`, and `test`). -/
     | .cmp | .test => none
     | _ => some m
   | .shiftRmImm _ _ (.mem m) _ => some m
+  | .rotateRmImm _ _ (.mem m) _ => some m
+  | .rotateRmCl _ _ (.mem m) => some m
+  | .notRm _ _ (.mem m) => some m
   | _ => none
 
 /-- True iff `ins` carries an `FS:`/`GS:` segment override on any memory
@@ -694,6 +744,9 @@ address (`AH`/`CH`/`DH`/`BH` reside in `rax`/`rcx`/`rdx`/`rbx`, never
     dst.isStackOrFramePtr || gpOpndTouchesStackOrFrame src
   | .aluRmImm _ _ _ dst _ => gpOpndTouchesStackOrFrame dst
   | .shiftRmImm _ _ dst _ => gpOpndTouchesStackOrFrame dst
+  | .rotateRmImm _ _ dst _ => gpOpndTouchesStackOrFrame dst
+  | .rotateRmCl _ _ dst => gpOpndTouchesStackOrFrame dst
+  | .notRm _ _ dst => gpOpndTouchesStackOrFrame dst
   | .imulRegRm _ dst src =>
     dst.isStackOrFramePtr || gpOpndTouchesStackOrFrame src
   | .bsf _ dst src => dst.isStackOrFramePtr || gpOpndTouchesStackOrFrame src

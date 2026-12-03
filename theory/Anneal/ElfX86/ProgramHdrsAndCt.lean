@@ -35,17 +35,22 @@ executable-mapping defaults), fail-closed rejection of `PT_INTERP`,
 `PT_DYNAMIC`, `PT_SHLIB`, `PT_TLS`, `PT_NULL`, and unmodeled segments,
 CFG-confined decoded zero-`syscall`/`sysenter`/`int` gating (banning indirect
 `jmp`/`call`, banning `push`/`pop` and `rsp`/`rbp` operands via
-`insnTampersReturnStack`, confining every `jmpRel`/`callRel` target VA and
-every `callRel` fallthrough `nextRIP` to decoded instruction boundaries inside
-executable segments, requiring every executable segment to end in `.ret` or
-`.jmpRel`, and aligning `e_entry` to a decoded boundary), and conservative
-`DOITM` opcode checking.
+`insnTampersReturnStack`, confining every `jmpRel`/`jneRel`/`callRel` target VA
+and every `callRel` fallthrough `nextRIP` to decoded instruction boundaries
+inside executable segments, requiring every executable segment to end in `.ret`
+or `.jmpRel`, and aligning `e_entry` to a decoded boundary), and conservative
+opcode-level `DOITM` latency checking.
 
 Assumptions & current scope: `.ret` relies on caller entry return-slot validity
 and non-aliasing between non-stack memory stores (e.g. `[rdi]`/`[rip+disp]`)
 and the active call stack, plus non-writable static RX mappings; real static
 binaries with `int3` padding, `push`/`pop` prologues, or `PT_NULL` headers
 currently fail closed (positive image coverage is synthetic).
+`insnIsDoitmConstantTime` checks opcode-level latency only (rejecting
+variable-latency `div`/`idiv`/`bsf`/`tzcnt`/`popcnt`/`lzcnt` and
+syscalls/traps) and accepts direct conditional branches (`jneRel`) whose
+targets pass CFG confinement; ruling out secret-dependent control flow or
+secret-dependent memory addresses requires a separate information-flow layer.
 -/
 
 /-! ## 1. ELF64 Program-Header Constants & Data Structures -/
@@ -465,11 +470,14 @@ so `F3` bit-counting instructions decode explicitly and can be rejected by
   | .syscall | .sysenter | .intImm _ | .int3 | .ud2 => true
   | _ => false
 
-/-- Wildcard-free constant-time (`DOITM`) opcode classification. Rejects
+/-- Wildcard-free opcode-level constant-time (`DOITM`) classification. Rejects
 variable-latency integer division (`div`/`idiv`), bit-scan/population-count
 (`bsf`/`tzcnt`/`popcnt`/`lzcnt`), and syscalls/traps (`syscall`/`sysenter`/
 `int`/`int3`/`ud2`); any unmodeled opcode (`VGATHER*`/`VSCATTER*`/`VPERMB`/
-x87/FP) fails closed at `decodeStream`. -/
+x87/FP) fails closed at `decodeStream`. This gate checks opcode-level latency
+only (mirroring `Anneal.ElfAArch64.insnIsFeatDitConstantTime`): it admits
+CFG-confined direct branches including `jneRel`, and does not rule out
+secret-dependent branching or memory indexing on its own. -/
 @[expose] def insnIsDoitmConstantTime (ins : DecodedInsn) : Bool :=
   match ins with
   | .vbin _ _ _ _ _ => true
@@ -494,6 +502,9 @@ x87/FP) fails closed at `decodeStream`. -/
   | .aluRegRm _ _ _ _ => true
   | .aluRmImm _ _ _ _ _ => true
   | .shiftRmImm _ _ _ _ => true
+  | .rotateRmImm _ _ _ _ => true
+  | .rotateRmCl _ _ _ => true
+  | .notRm _ _ _ => true
   | .imulRegRm _ _ _ => true
   | .xchgAx _ _ => true
   | .pushReg _ _ => true
@@ -502,6 +513,7 @@ x87/FP) fails closed at `decodeStream`. -/
   | .nop => true
   | .ret => true
   | .jmpRel _ => true
+  | .jneRel _ => true
   | .callRel _ => true
   | .jmpInd _ => true
   | .callInd _ => true
@@ -559,7 +571,7 @@ which post-link image CFG confinement rejects fail-closed. -/
 /-- True iff `ins` is a direct PC-relative branch or call. -/
 @[expose] def insnIsDirectBranch (ins : DecodedInsn) : Bool :=
   match ins with
-  | .jmpRel _ | .callRel _ => true
+  | .jmpRel _ | .jneRel _ | .callRel _ => true
   | _ => false
 
 /-- True iff `ins` is a direct PC-relative call (`.callRel`). -/
@@ -576,12 +588,13 @@ which post-link image CFG confinement rejects fail-closed. -/
   | _ => insnTouchesStackOrFrame ins
 
 /-- Compute non-wrapping 64-bit target virtual address for a direct
-`jmpRel`/`callRel` at `(segVa + off)` of byte length `len` (`nextRIP + disp`),
-returning `none` on underflow/overflow or non-branch instructions. -/
+`jmpRel`/`jneRel`/`callRel` at `(segVa + off)` of byte length `len`
+(`nextRIP + disp`), returning `none` on underflow/overflow or non-branch
+instructions. -/
 @[expose] def directBranchTargetVa? (segVa off len : Nat)
     (ins : DecodedInsn) : Option Nat :=
   match ins with
-  | .jmpRel disp | .callRel disp =>
+  | .jmpRel disp | .jneRel disp | .callRel disp =>
     match Int.add (Int.ofNat (segVa + off + len)) disp with
     | Int.ofNat n => if Nat.blt n u64AddressLimit then some n else none
     | Int.negSucc _ => none

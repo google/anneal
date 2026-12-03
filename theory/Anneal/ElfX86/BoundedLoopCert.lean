@@ -372,6 +372,7 @@ validated by CFG boundary checks). -/
     Option Int :=
   match ins with
   | .base (.jmpRel disp) => some (Int.ofNat (off + len) + disp)
+  | .base (.jneRel disp) => some (Int.ofNat (off + len) + disp)
   | .jccRel _ disp => some (Int.ofNat (off + len) + disp)
   | _ => none
 

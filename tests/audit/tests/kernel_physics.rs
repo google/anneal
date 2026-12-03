@@ -95,7 +95,11 @@ const ALLOWED_QUOT_SOUND_ENTRIES: &[(&str, &str)] = &[
 /// - `503 -> 508`: the `.array` and two-level `&&T` arms of `refAccessSpans`
 ///   and `refsValidInMem` in `V2Memory` (+5, verified by
 ///   `kernel_physics_census.lean`).
-const MAX_SPARSE_CASES_ON: usize = 508;
+/// - `508 -> 514`: the four new `Anneal.ElfX86.DecodedInsn` constructors
+///   (`rotateRmImm`, `rotateRmCl`, `notRm`, `jneRel`) adding diagonal arms in
+///   `DecodedInsn.beq` (+4) and bundled `ElfX86` observer match splitters (+2,
+///   verified by `kernel_physics_census.lean`).
+const MAX_SPARSE_CASES_ON: usize = 514;
 
 fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().parent().unwrap().to_path_buf()

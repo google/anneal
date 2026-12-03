@@ -145,6 +145,11 @@ axioms) variable-length x86-64 instruction decoder over `List UInt8` and
 @[expose] def le64Nat (b0 b1 b2 b3 b4 b5 b6 b7 : UInt8) : Nat :=
   le32Nat b0 b1 b2 b3 + 4294967296 * le32Nat b4 b5 b6 b7
 
+/-- Sign-extend a 16-bit unsigned value to `Int`. -/
+@[expose] def sext16 (n : Nat) : Int :=
+  if Nat.blt n 32768 then Int.ofNat n
+  else Int.ofNat n - Int.ofNat 65536
+
 /-- Sign-extend a 32-bit unsigned value to `Int`. -/
 @[expose] def sext32 (n : Nat) : Int :=
   if Nat.blt n 2147483648 then Int.ofNat n
@@ -207,6 +212,19 @@ inductive OpSize where
   | .s16 => 2
   | .s32 => 4
   | .s64 => 8
+
+/-- Read a `d32` immediate (`2` bytes if `.s16`, `4` bytes if `.s32`/`.s64`). -/
+@[expose] def readImmD32 (sz : OpSize) (bs : List UInt8) :
+    Option (Int × Nat) :=
+  match sz with
+  | .s16 =>
+    match bs with
+    | b0 :: b1 :: _ => some (sext16 (le16Nat b0 b1), 2)
+    | _ => none
+  | .s32 | .s64 =>
+    match bs with
+    | b0 :: b1 :: b2 :: b3 :: _ => some (sext32 (le32Nat b0 b1 b2 b3), 4)
+    | _ => none
 
 /-- The 16 architectural x86-64 general-purpose registers. -/
 inductive Gpr where
@@ -552,6 +570,16 @@ inductive GpShiftOp where
   | .sar, .sar => true
   | _, _ => false
 
+/-- Scalar GP rotate operations (`ROL`, `ROR`). -/
+inductive GpRotateOp where
+  | rol | ror
+
+@[expose] def GpRotateOp.beq (a b : GpRotateOp) : Bool :=
+  match a, b with
+  | .rol, .rol => true
+  | .ror, .ror => true
+  | _, _ => false
+
 /-- Decoded x86-64 instruction AST spanning AVX/AVX2 DSP kernels, scalar GP
 ALU/stack/prefix instructions, CET `endbr64`, and explicit trap/control-flow
 markers for SFI rejection. -/
@@ -580,6 +608,9 @@ inductive DecodedInsn where
   | aluRmImm (sz : OpSize) (locked : Bool) (op : GpAluOp)
       (dst : GpOpnd) (imm : Int)
   | shiftRmImm (sz : OpSize) (op : GpShiftOp) (dst : GpOpnd) (cnt : Nat)
+  | rotateRmImm (sz : OpSize) (op : GpRotateOp) (dst : GpOpnd) (cnt : Nat)
+  | rotateRmCl (sz : OpSize) (op : GpRotateOp) (dst : GpOpnd)
+  | notRm (sz : OpSize) (locked : Bool) (dst : GpOpnd)
   | imulRegRm (sz : OpSize) (dst : Gpr) (src : GpOpnd)
   | bsf (sz : OpSize) (dst : Gpr) (src : GpOpnd)
   | tzcnt (sz : OpSize) (dst : Gpr) (src : GpOpnd)
@@ -598,6 +629,7 @@ inductive DecodedInsn where
   | int3
   | ud2
   | jmpRel (disp : Int)
+  | jneRel (disp : Int)
   | callRel (disp : Int)
   | jmpInd (target : GpOpnd)
   | callInd (target : GpOpnd)
@@ -651,6 +683,13 @@ inductive DecodedInsn where
     GpOpnd.beq d1 d2 && intBeq i1 i2
   | .shiftRmImm z1 o1 d1 c1, .shiftRmImm z2 o2 d2 c2 =>
     OpSize.beq z1 z2 && GpShiftOp.beq o1 o2 && GpOpnd.beq d1 d2 && Nat.beq c1 c2
+  | .rotateRmImm z1 o1 d1 c1, .rotateRmImm z2 o2 d2 c2 =>
+    OpSize.beq z1 z2 && GpRotateOp.beq o1 o2 &&
+    GpOpnd.beq d1 d2 && Nat.beq c1 c2
+  | .rotateRmCl z1 o1 d1, .rotateRmCl z2 o2 d2 =>
+    OpSize.beq z1 z2 && GpRotateOp.beq o1 o2 && GpOpnd.beq d1 d2
+  | .notRm z1 lk1 d1, .notRm z2 lk2 d2 =>
+    OpSize.beq z1 z2 && (lk1 == lk2) && GpOpnd.beq d1 d2
   | .imulRegRm z1 d1 s1, .imulRegRm z2 d2 s2 =>
     OpSize.beq z1 z2 && Gpr.beq d1 d2 && GpOpnd.beq s1 s2
   | .bsf z1 d1 s1, .bsf z2 d2 s2 =>
@@ -675,6 +714,7 @@ inductive DecodedInsn where
   | .int3, .int3 => true
   | .ud2, .ud2 => true
   | .jmpRel d1, .jmpRel d2 => intBeq d1 d2
+  | .jneRel d1, .jneRel d2 => intBeq d1 d2
   | .callRel d1, .callRel d2 => intBeq d1 d2
   | .jmpInd t1, .jmpInd t2 => GpOpnd.beq t1 t2
   | .callInd t1, .callInd t2 => GpOpnd.beq t1 t2
@@ -709,6 +749,9 @@ inductive DecodedInsn where
   | .aluRegRm sz _ _ (.mem m) => some (m, sz.byteWidth)
   | .aluRmImm sz _ _ (.mem m) _ => some (m, sz.byteWidth)
   | .shiftRmImm sz _ (.mem m) _ => some (m, sz.byteWidth)
+  | .rotateRmImm sz _ (.mem m) _ => some (m, sz.byteWidth)
+  | .rotateRmCl sz _ (.mem m) => some (m, sz.byteWidth)
+  | .notRm sz _ (.mem m) => some (m, sz.byteWidth)
   | .imulRegRm sz _ (.mem m) => some (m, sz.byteWidth)
   | .bsf sz _ (.mem m) => some (m, sz.byteWidth)
   | .tzcnt sz _ (.mem m) => some (m, sz.byteWidth)
@@ -1123,6 +1166,13 @@ prefix legality on every opcode, requiring `isCanonicalSingleF3` on
       if RepPrefix.beq pfx.rep .none && pfx.segOverride.isNone && !pfx.has67
       then some (.ud2, pfx.count + 2)
       else none
+    else if Nat.beq o2 0x85 then
+      if !RepPrefix.beq pfx.rep .none || pfx.has66 ||
+         pfx.segOverride.isSome || pfx.has67 then none
+      else match rest2 with
+        | b0 :: b1 :: b2 :: b3 :: _ =>
+          some (.jneRel (sext32 (le32Nat b0 b1 b2 b3)), pfx.count + 6)
+        | _ => none
     else
       let rBit := rexR pfx.rex
       let xBit := rexX pfx.rex
@@ -1283,6 +1333,11 @@ to avoid a branch-predictor penalty on older AMD cores, and emitted by x86inc
               | b0 :: b1 :: b2 :: b3 :: _ =>
                 some (.movImm .s32 dst (le32Nat b0 b1 b2 b3), pfx.count + 5)
               | _ => none
+        else if Nat.beq o 0x75 then
+          if pfx.hasLock || pfx.has66 || !noSegA32 then none
+          else match afterOpc with
+            | d8 :: _ => some (.jneRel (sext8 d8), pfx.count + 2)
+            | [] => none
         else if Nat.beq o 0xEB then
           if pfx.hasLock || pfx.has66 || !noSegA32 then none
           else match afterOpc with
@@ -1353,6 +1408,22 @@ to avoid a branch-predictor penalty on older AMD cores, and emitted by x86inc
                   match resolveGpOpnd cfg relocs (insnPos + len1) rm with
                   | some s => some (.aluRegRm sz aop regG s, len1)
                   | none => none
+            else if Nat.beq o 0x81 then
+              match gpAluOfExt reg3, readImmD32 sz postMrm with
+              | some aop, some (imm, ilen) =>
+                let lenImm := len1 + ilen
+                if pfx.hasLock then
+                  if GpAluOp.beq aop .cmp then none
+                  else match resolveMemAddr cfg relocs
+                      (insnPos + lenImm) rm with
+                    | some m =>
+                      some (.aluRmImm sz true aop (.mem m) imm, lenImm)
+                    | none => none
+                else match resolveGpOpnd cfg relocs (insnPos + lenImm) rm with
+                  | some d =>
+                    some (.aluRmImm sz false aop d imm, lenImm)
+                  | none => none
+              | _, _ => none
             else if Nat.beq o 0x83 then
               match gpAluOfExt reg3, postMrm with
               | some aop, immB :: _ =>
@@ -1374,17 +1445,38 @@ to avoid a branch-predictor penalty on older AMD cores, and emitted by x86inc
               else match postMrm with
                 | immB :: _ =>
                   let lenImm := len1 + 1
-                  let sop? : Option GpShiftOp :=
-                    if Nat.beq reg3 4 then some .shl
-                    else if Nat.beq reg3 5 then some .shr
-                    else if Nat.beq reg3 7 then some .sar
-                    else none
-                  match sop?,
-                      resolveGpOpnd cfg relocs (insnPos + lenImm) rm with
-                  | some sop, some d =>
-                    some (.shiftRmImm sz sop d immB.toNat, lenImm)
-                  | _, _ => none
+                  if Nat.beq reg3 0 || Nat.beq reg3 1 then
+                    let rop : GpRotateOp :=
+                      if Nat.beq reg3 0 then .rol else .ror
+                    match resolveGpOpnd cfg relocs (insnPos + lenImm) rm with
+                    | some d =>
+                      some (.rotateRmImm sz rop d immB.toNat, lenImm)
+                    | none => none
+                  else
+                    let sop? : Option GpShiftOp :=
+                      if Nat.beq reg3 4 then some .shl
+                      else if Nat.beq reg3 5 then some .shr
+                      else if Nat.beq reg3 7 then some .sar
+                      else none
+                    match sop?,
+                        resolveGpOpnd cfg relocs (insnPos + lenImm) rm with
+                    | some sop, some d =>
+                      some (.shiftRmImm sz sop d immB.toNat, lenImm)
+                    | _, _ => none
                 | [] => none
+            else if Nat.beq o 0xD1 || Nat.beq o 0xD3 then
+              if pfx.hasLock then none
+              else if Nat.beq reg3 0 || Nat.beq reg3 1 then
+                let rop : GpRotateOp :=
+                  if Nat.beq reg3 0 then .rol else .ror
+                match resolveGpOpnd cfg relocs (insnPos + len1) rm with
+                | some d =>
+                  if Nat.beq o 0xD1 then
+                    some (.rotateRmImm sz rop d 1, len1)
+                  else
+                    some (.rotateRmCl sz rop d, len1)
+                | none => none
+              else none
             else if Nat.beq o 0xF6 then
               if pfx.hasLock || pfx.has66 || rexW pfx.rex then none
               else if Nat.beq reg3 6 || Nat.beq reg3 7 then
@@ -1395,12 +1487,21 @@ to avoid a branch-predictor penalty on older AMD cores, and emitted by x86inc
                 | none => none
               else none
             else if Nat.beq o 0xF7 then
-              if pfx.hasLock then none
+              if Nat.beq reg3 2 then
+                if pfx.hasLock then
+                  match resolveMemAddr cfg relocs (insnPos + len1) rm with
+                  | some m => some (.notRm sz true (.mem m), len1)
+                  | none => none
+                else match resolveGpOpnd cfg relocs (insnPos + len1) rm with
+                  | some d => some (.notRm sz false d, len1)
+                  | none => none
               else if Nat.beq reg3 6 || Nat.beq reg3 7 then
-                let isSigned := Nat.beq reg3 7
-                match resolveGpOpnd cfg relocs (insnPos + len1) rm with
-                | some s => some (.div isSigned false sz s, len1)
-                | none => none
+                if pfx.hasLock then none
+                else
+                  let isSigned := Nat.beq reg3 7
+                  match resolveGpOpnd cfg relocs (insnPos + len1) rm with
+                  | some s => some (.div isSigned false sz s, len1)
+                  | none => none
               else none
             else if Nat.beq o 0xFF then
               if pfx.hasLock || pfx.has66 then none

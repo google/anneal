@@ -111,15 +111,15 @@
     },
     {
       "path": "theory/Anneal/ElfX86/DeadFlagAndSfi.lean",
-      "sha256": "816dea7981ac060ec2515e772106e8e0e6ccbc6792758c77dbec493b03aff52c"
+      "sha256": "6f13076144986831796f7dc3ee2d084b976002b18a70de3873f4818414b64ffd"
     },
     {
       "path": "theory/Anneal/ElfX86/PrefixDecode.lean",
-      "sha256": "8908ee192c7476b2d424d58f1ef4051d8f1a6bd9a8134ee7bbed15ddf15de3cb"
+      "sha256": "57b3e433d9b9c6995a9b979e101c7a8d67ac31076a8e744a2f9885e97429bbdf"
     },
     {
       "path": "theory/Anneal/ElfX86/ProgramHdrsAndCt.lean",
-      "sha256": "6cfacb2eae70a8b6e6d62c9ce5c3087153011b47c9391c74124004142b8f22a6"
+      "sha256": "f331722eeda9787423ef698cba52b988a183b35ff4279983522983fa6f36dc6a"
     },
     {
       "path": "theory/Anneal/ElfX86/RelocAndElf.lean",

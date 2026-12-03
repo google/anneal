@@ -79,6 +79,10 @@ external disassemblers (`llvm-objdump` and GNU `objdump`).
   match op with
   | .shl => "shl" | .shr => "shr" | .sar => "sar"
 
+@[expose] def x86GpRotateMnemonic (op : Anneal.ElfX86.GpRotateOp) : String :=
+  match op with
+  | .rol => "rol" | .ror => "ror"
+
 @[expose] def x86JccMnemonic (cc : Anneal.ElfX86.CondCode) : String :=
   match cc with
   | .o => "jo"   | .no => "jno" | .b => "jb"   | .ae => "jae"
@@ -177,6 +181,9 @@ external disassemblers (`llvm-objdump` and GNU `objdump`).
   | .aluRegRm _ op _ _ => (x86GpAluMnemonic op, "")
   | .aluRmImm _ locked op _ _ => (x86GpAluMnemonic op, lockTag locked)
   | .shiftRmImm _ op _ _ => (x86GpShiftMnemonic op, "")
+  | .rotateRmImm _ op _ _ => (x86GpRotateMnemonic op, "")
+  | .rotateRmCl _ op _ => (x86GpRotateMnemonic op, "")
+  | .notRm _ locked _ => ("not", lockTag locked)
   | .imulRegRm _ _ _ => ("imul", "")
   | .bsf _ _ _ => ("bsf", "")
   | .tzcnt _ _ _ => ("tzcnt", "")
@@ -195,6 +202,7 @@ external disassemblers (`llvm-objdump` and GNU `objdump`).
   | .int3 => ("int3", "")
   | .ud2 => ("ud2", "")
   | .jmpRel _ => ("jmp", "")
+  | .jneRel _ => ("jne", "")
   | .callRel _ => ("call", "")
   | .jmpInd _ => ("jmp", "")
   | .callInd _ => ("call", "")

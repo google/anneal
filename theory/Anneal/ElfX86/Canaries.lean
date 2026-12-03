@@ -15,6 +15,7 @@ public import Init.Data.Nat.Div.Basic
 public import Init.Data.List.Basic
 public import Init.SimpLemmas
 public import Anneal.ElfX86
+public import Anneal.ElfX86.ScalarEval
 
 public section
 namespace Anneal.ElfX86.Canaries
@@ -2009,6 +2010,376 @@ theorem canary_div_idiv_r8_high_byte_vs_rex :
       false :=
   ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl,
    rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+/-! ## 9. Scalar Loop & Rotate Ops (`jne`/`nopl`/`not`/`rol`/`ror`/`sub`) -/
+
+/-- Positive decode canaries for scalar `jne` (short `0x75` and near
+`0x0F 0x85`), multi-byte `nopl` (`0x0F 0x1F /0`), `not` (`0xF7 /2`), `rol`
+(`0xC1 /0`, `0xD1 /0`, `0xD3 /0`), `ror` (`0xC1 /1`, `0xD1 /1`, `0xD3 /1`), and
+`sub`/`add` imm32/imm16 (`0x81 /0..7`), including `R_X86_64_PC32` RIP-relative
+displacement accounting. -/
+theorem canary_six_scalar_ops_decode_positive :
+    -- `jne` short (`0x75 rel8`) and near (`0x0F 0x85 rel32`)
+    decodeOne canaryRelocCfg [] 0 [0x75, 0xBC] =
+      some (.jneRel (Int.negSucc 67), 2) ∧
+    decodeOne canaryRelocCfg [] 0 [0x75, 0x0E] =
+      some (.jneRel 14, 2) ∧
+    decodeOne canaryRelocCfg [] 0 [0x3E, 0x75, 0x04] =
+      some (.jneRel 4, 3) ∧
+    decodeOne canaryRelocCfg [] 0 [0x0F, 0x85, 0x6E, 0xFF, 0xFF, 0xFF] =
+      some (.jneRel (Int.negSucc 145), 6) ∧
+    decodeOne canaryRelocCfg [] 0 [0x0F, 0x85, 0x00, 0x01, 0x00, 0x00] =
+      some (.jneRel 256, 6) ∧
+    -- `nopl`/`nopw` (`0x0F 0x1F /0`) multi-byte ModRM/SIB/disp forms
+    decodeOne canaryRelocCfg [] 0 [0x0F, 0x1F, 0x00] = some (.nop, 3) ∧
+    decodeOne canaryRelocCfg [] 0 [0x0F, 0x1F, 0x40, 0x00] = some (.nop, 4) ∧
+    decodeOne canaryRelocCfg [] 0 [0x0F, 0x1F, 0x44, 0x00, 0x00] =
+      some (.nop, 5) ∧
+    decodeOne canaryRelocCfg [] 0 [0x66, 0x0F, 0x1F, 0x44, 0x00, 0x00] =
+      some (.nop, 6) ∧
+    decodeOne canaryRelocCfg [] 0
+      [0x0F, 0x1F, 0x80, 0x00, 0x00, 0x00, 0x00] = some (.nop, 7) ∧
+    decodeOne canaryRelocCfg [] 0
+      [0x0F, 0x1F, 0x84, 0x00, 0x00, 0x00, 0x00, 0x00] = some (.nop, 8) ∧
+    decodeOne canaryRelocCfg [] 0
+      [0x66, 0x0F, 0x1F, 0x84, 0x00, 0x00, 0x00, 0x00, 0x00] = some (.nop, 9) ∧
+    decodeOne canaryRelocCfg [] 0 [0x0F, 0x1F, 0xC0] = some (.nop, 3) ∧
+    decodeOne canaryRelocCfg [] 0 [0x48, 0x0F, 0x1F, 0x40, 0x00] =
+      some (.nop, 5) ∧
+    -- `not` (`0xF7 /2`, 16/32/64-bit, reg/mem, optional `LOCK` on mem)
+    decodeOne canaryRelocCfg [] 0 [0xF7, 0xD2] =
+      some (.notRm .s32 false (.reg .rdx), 2) ∧
+    decodeOne canaryRelocCfg [] 0 [0x48, 0xF7, 0xD0] =
+      some (.notRm .s64 false (.reg .rax), 3) ∧
+    decodeOne canaryRelocCfg [] 0 [0x41, 0xF7, 0xD7] =
+      some (.notRm .s32 false (.reg .r15), 3) ∧
+    decodeOne canaryRelocCfg [] 0 [0x66, 0xF7, 0xD0] =
+      some (.notRm .s16 false (.reg .rax), 3) ∧
+    decodeOne canaryRelocCfg [] 0 [0xF0, 0xF7, 0x17] =
+      some (.notRm .s32 true
+        (.mem (.gpr none false (some .rdi) none 0)), 3) ∧
+    -- `rol` (`0xC1 /0 imm8`, `0xD1 /0`, `0xD3 /0`)
+    decodeOne canaryRelocCfg [] 0 [0x41, 0xC1, 0xC2, 0x0E] =
+      some (.rotateRmImm .s32 .rol (.reg .r10) 14, 4) ∧
+    decodeOne canaryRelocCfg [] 0 [0x48, 0xC1, 0xC0, 0x05] =
+      some (.rotateRmImm .s64 .rol (.reg .rax) 5, 4) ∧
+    decodeOne canaryRelocCfg [] 0 [0xD1, 0xC0] =
+      some (.rotateRmImm .s32 .rol (.reg .rax) 1, 2) ∧
+    decodeOne canaryRelocCfg [] 0 [0x48, 0xD1, 0x07] =
+      some (.rotateRmImm .s64 .rol
+        (.mem (.gpr none false (some .rdi) none 0)) 1, 3) ∧
+    decodeOne canaryRelocCfg [] 0 [0xD3, 0xC0] =
+      some (.rotateRmCl .s32 .rol (.reg .rax), 2) ∧
+    decodeOne canaryRelocCfg [] 0 [0x48, 0xD3, 0xC7] =
+      some (.rotateRmCl .s64 .rol (.reg .rdi), 3) ∧
+    -- `ror` (`0xC1 /1 imm8`, `0xD1 /1`, `0xD3 /1`)
+    decodeOne canaryRelocCfg [] 0 [0xC1, 0xC8, 0x07] =
+      some (.rotateRmImm .s32 .ror (.reg .rax) 7, 3) ∧
+    decodeOne canaryRelocCfg [] 0 [0x41, 0xC1, 0xCF, 0x0D] =
+      some (.rotateRmImm .s32 .ror (.reg .r15) 13, 4) ∧
+    decodeOne canaryRelocCfg [] 0 [0x48, 0xC1, 0xC8, 0x13] =
+      some (.rotateRmImm .s64 .ror (.reg .rax) 19, 4) ∧
+    decodeOne canaryRelocCfg [] 0 [0xD1, 0xC8] =
+      some (.rotateRmImm .s32 .ror (.reg .rax) 1, 2) ∧
+    decodeOne canaryRelocCfg [] 0 [0x48, 0xD3, 0xCF] =
+      some (.rotateRmCl .s64 .ror (.reg .rdi), 3) ∧
+    decodeOne canaryRelocCfg [] 0 [0x66, 0xD1, 0xC8] =
+      some (.rotateRmImm .s16 .ror (.reg .rax) 1, 3) ∧
+    -- `sub` / `add` imm32/imm16 (`0x81 /5`, `0x81 /0`) + RIP-rel relocation
+    decodeOne canaryRelocCfg [] 0
+      [0x48, 0x81, 0xEC, 0xA8, 0x00, 0x00, 0x00] =
+      some (.aluRmImm .s64 false .sub (.reg .rsp) 168, 7) ∧
+    decodeOne canaryRelocCfg [] 0
+      [0x48, 0x81, 0xE8, 0x00, 0x00, 0x00, 0x80] =
+      some (.aluRmImm .s64 false .sub (.reg .rax)
+        (Int.negSucc 2147483647), 7) ∧
+    decodeOne canaryRelocCfg [] 0 [0x81, 0xE8, 0x78, 0x56, 0x34, 0x12] =
+      some (.aluRmImm .s32 false .sub (.reg .rax) 0x12345678, 6) ∧
+    decodeOne canaryRelocCfg [] 0 [0x66, 0x81, 0xE8, 0x34, 0x12] =
+      some (.aluRmImm .s16 false .sub (.reg .rax) 0x1234, 5) ∧
+    decodeOne canaryRelocCfg [] 0
+      [0xF0, 0x81, 0x2F, 0x01, 0x00, 0x00, 0x00] =
+      some (.aluRmImm .s32 true .sub
+        (.mem (.gpr none false (some .rdi) none 0)) 1, 7) ∧
+    decodeOne canaryRelocCfg [] 0
+      [0x48, 0x81, 0xC4, 0xA8, 0x00, 0x00, 0x00] =
+      some (.aluRmImm .s64 false .add (.reg .rsp) 168, 7) ∧
+    decodeOne canaryRelocCfg [⟨2, 0, Int.negSucc 7⟩] 0
+      [0x81, 0x2D, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00] =
+      some (.aluRmImm .s32 false .sub
+        (.mem (.ripRel none false (some 0) (some 2) 0)) 1, 10) ∧
+    decodeOne canaryRelocCfg [⟨2, 0, Int.negSucc 4⟩] 0
+      [0xC1, 0x0D, 0x00, 0x00, 0x00, 0x00, 0x03] =
+      some (.rotateRmImm .s32 .ror
+        (.mem (.ripRel none false (some 0) (some 2) 0)) 3, 7) ∧
+    -- `decodeOneWordSimd` base precedence for `jne`, `not`, `0x81`, `rol`/`ror`
+    decodeOneWordSimd canaryRelocCfg [] 0 [0x75, 0x0E] =
+      some (.base (.jneRel 14), 2) ∧
+    decodeOneWordSimd canaryRelocCfg [] 0
+      [0x0F, 0x85, 0x00, 0x01, 0x00, 0x00] =
+      some (.base (.jneRel 256), 6) ∧
+    decodeOneWordSimd canaryRelocCfg [] 0 [0xF7, 0xD2] =
+      some (.base (.notRm .s32 false (.reg .rdx)), 2) ∧
+    decodeOneWordSimd canaryRelocCfg [] 0
+      [0x48, 0x81, 0xEC, 0xA8, 0x00, 0x00, 0x00] =
+      some (.base (.aluRmImm .s64 false .sub (.reg .rsp) 168), 7) ∧
+    decodeOneWordSimd canaryRelocCfg [] 0 [0x41, 0xC1, 0xC2, 0x0E] =
+      some (.base (.rotateRmImm .s32 .rol (.reg .r10) 14), 4) ∧
+    decodeOneWordSimd canaryRelocCfg [] 0 [0x48, 0xD3, 0xCF] =
+      some (.base (.rotateRmCl .s64 .ror (.reg .rdi)), 3) :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl,
+   rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl,
+   rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl,
+   rfl, rfl, rfl⟩
+
+/-- Negative fail-closed decode regressions for `jne`, `nopl`, `not`, `rol`,
+`ror`, and `sub` imm32 (illegal `0x66`/`LOCK`/`FS:`/`0x67`/`REP` prefixes,
+unmodeled `/1` `0F 1F` and `/2`/`/3` `RCL`/`RCR`, truncated streams, and
+un-relocated RIP-relative operands), plus explicit preservation of fail-closed
+`.syscall` (`0F 05`) decoding and rejection. -/
+theorem canary_six_scalar_ops_decode_negative :
+    -- Illegal prefixes & truncation on `jne`
+    decodeOne canaryRelocCfg [] 0 [0x66, 0x75, 0x04] = none ∧
+    decodeOne canaryRelocCfg [] 0 [0x66, 0x0F, 0x85, 0x04, 0x00, 0x00, 0x00] =
+      none ∧
+    decodeOne canaryRelocCfg [] 0 [0xF0, 0x75, 0x04] = none ∧
+    decodeOne canaryRelocCfg [] 0 [0x64, 0x75, 0x04] = none ∧
+    decodeOne canaryRelocCfg [] 0 [0x67, 0x75, 0x04] = none ∧
+    decodeOne canaryRelocCfg [] 0 [0xF3, 0x0F, 0x85, 0x04, 0x00, 0x00, 0x00] =
+      none ∧
+    decodeOne canaryRelocCfg [] 0 [0x75] = none ∧
+    decodeOne canaryRelocCfg [] 0 [0x0F, 0x85, 0x01, 0x02] = none ∧
+    -- Illegal `0F 1F` extensions, prefixes, & truncation
+    decodeOne canaryRelocCfg [] 0 [0x0F, 0x1F, 0x08] = none ∧
+    decodeOne canaryRelocCfg [] 0 [0xF0, 0x0F, 0x1F, 0x00] = none ∧
+    decodeOne canaryRelocCfg [] 0 [0x64, 0x0F, 0x1F, 0x00] = none ∧
+    decodeOne canaryRelocCfg [] 0 [0x67, 0x0F, 0x1F, 0x00] = none ∧
+    decodeOne canaryRelocCfg [] 0 [0xF3, 0x0F, 0x1F, 0x00] = none ∧
+    decodeOne canaryRelocCfg [] 0
+      [0x0F, 0x1F, 0x84, 0x00, 0x00, 0x00, 0x00] = none ∧
+    -- Illegal `LOCK`/`REP`/un-relocated RIP on `not`
+    decodeOne canaryRelocCfg [] 0 [0xF0, 0xF7, 0xD0] = none ∧
+    decodeOne canaryRelocCfg [] 0 [0xF3, 0xF7, 0xD0] = none ∧
+    decodeOne canaryRelocCfg [] 0 [0x48, 0xF7, 0x15, 0x00, 0x00, 0x00, 0x00] =
+      none ∧
+    -- Illegal `LOCK`, unmodeled `RCL`/`RCR` (`/2`, `/3`), & truncation on rot
+    decodeOne canaryRelocCfg [] 0 [0xF0, 0xC1, 0xC0, 0x01] = none ∧
+    decodeOne canaryRelocCfg [] 0 [0xF0, 0xD1, 0xC0] = none ∧
+    decodeOne canaryRelocCfg [] 0 [0xF0, 0xD3, 0xC0] = none ∧
+    decodeOne canaryRelocCfg [] 0 [0xC1, 0xD0, 0x01] = none ∧
+    decodeOne canaryRelocCfg [] 0 [0xC1, 0xD8, 0x01] = none ∧
+    decodeOne canaryRelocCfg [] 0 [0xD1, 0xD0] = none ∧
+    decodeOne canaryRelocCfg [] 0 [0xD3, 0xD8] = none ∧
+    decodeOne canaryRelocCfg [] 0 [0xC1, 0xC0] = none ∧
+    -- Illegal `LOCK` on reg/`cmp`, truncation, & un-relocated RIP on `0x81`
+    decodeOne canaryRelocCfg [] 0
+      [0xF0, 0x81, 0xE8, 0x01, 0x00, 0x00, 0x00] = none ∧
+    decodeOne canaryRelocCfg [] 0
+      [0xF0, 0x81, 0x3F, 0x01, 0x00, 0x00, 0x00] = none ∧
+    decodeOne canaryRelocCfg [] 0 [0x48, 0x81, 0xEC, 0xA8, 0x00] = none ∧
+    decodeOne canaryRelocCfg [] 0
+      [0x81, 0x2D, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00] = none ∧
+    -- `.syscall` (`0F 05`) fail-closed decoding and rejection preserved intact
+    decodeOne canaryRelocCfg [] 0 [0x0F, 0x05] = some (.syscall, 2) ∧
+    checkStraightLineAbiSfiArgStores [.syscall, .ret] = false ∧
+    insnIsDoitmConstantTime .syscall = false :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl,
+   rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl,
+   rfl, rfl, rfl, rfl⟩
+
+/-- `DeadFlagAndSfi`, `ProgramHdrsAndCt`, and ELF64 image confinement canaries
+for `jne`, `nopl`, `not`, `rol`, `ror`, and `sub` imm32. -/
+theorem canary_six_scalar_ops_sfi_flags_and_ct :
+    let cfMask : FlagMask := ⟨true, false, false, false, false, false⟩
+    let ofMask : FlagMask := ⟨false, false, false, false, false, true⟩
+    let goodLeaf : List DecodedInsn :=
+      [ .notRm .s32 false (.reg .rax),
+        .rotateRmImm .s32 .rol (.reg .rax) 7,
+        .rotateRmImm .s32 .ror (.reg .rax) 3,
+        .rotateRmCl .s32 .rol (.reg .rax),
+        .aluRmImm .s32 false .sub (.reg .rax) 0x1000,
+        .nop,
+        .ret ]
+    let loopPayload : List UInt8 :=
+      [ 0x81, 0xE8, 0x00, 0x01, 0x00, 0x00,
+        0xF7, 0xD2,
+        0xC1, 0xC2, 0x07,
+        0xC1, 0xCA, 0x03,
+        0x0F, 0x1F, 0x84, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x75, 0xE8,
+        0xC3 ]
+    let badMidJnePayload : List UInt8 :=
+      [ 0x81, 0xE8, 0x00, 0x01, 0x00, 0x00,
+        0x75, 0xF9,
+        0xC3 ]
+    let badTailJnePayload : List UInt8 :=
+      [ 0x81, 0xE8, 0x00, 0x01, 0x00, 0x00,
+        0x75, 0xF8 ]
+    -- Backward flag liveness: `not` and `rol`/`ror` preserve `ZF` for `jne`,
+    -- `rol 1` defines `CF`/`OF`, `rol 2` undefines `OF`, `rol ax, 16` and
+    -- `rol cl` conservatively undefine `CF`/`OF`.
+    backwardLiveFlags FlagMask.dead
+      [ .aluRmImm .s32 false .sub (.reg .rax) 0x100,
+        .notRm .s32 false (.reg .rdx),
+        .rotateRmImm .s32 .rol (.reg .rdx) 7,
+        .rotateRmCl .s32 .ror (.reg .rdx),
+        .jneRel (Int.negSucc 7) ] = some FlagMask.dead ∧
+    backwardLiveFlags ofMask
+      [ .rotateRmImm .s32 .rol (.reg .rax) 1 ] = some FlagMask.dead ∧
+    backwardLiveFlags ofMask
+      [ .rotateRmImm .s32 .rol (.reg .rax) 2 ] = none ∧
+    backwardLiveFlags cfMask
+      [ .rotateRmImm .s16 .rol (.reg .rax) 16 ] = none ∧
+    backwardLiveFlags cfMask
+      [ .rotateRmCl .s32 .rol (.reg .rax) ] = none ∧
+    -- Straight-line SFI positive & negative rejections
+    checkStraightLineAbiSfiArgStores goodLeaf = true ∧
+    checkStraightLineAbiSfiArgStores [.jneRel (Int.negSucc 3), .ret] = false ∧
+    checkStraightLineAbiSfiArgStores
+      [.notRm .s64 false (.reg .rbx), .ret] = false ∧
+    checkStraightLineAbiSfiArgStores
+      [.rotateRmImm .s64 .rol (.reg .rdi) 1, .ret] = false ∧
+    checkStraightLineAbiSfiArgStores
+      [.aluRmImm .s64 false .sub (.reg .rsp) 168, .ret] = false ∧
+    checkStraightLineAbiSfiArgStores
+      [.rotateRmCl .s32 .ror (.mem (.gpr none false (some .rax) none 0)),
+       .ret] = false ∧
+    -- DOITM constant-time & direct-branch classification
+    insnIsDoitmConstantTime (.jneRel (Int.negSucc 3)) = true ∧
+    insnIsDoitmConstantTime .nop = true ∧
+    insnIsDoitmConstantTime (.notRm .s32 false (.reg .rdx)) = true ∧
+    insnIsDoitmConstantTime (.rotateRmImm .s32 .rol (.reg .rax) 7) = true ∧
+    insnIsDoitmConstantTime (.rotateRmCl .s64 .ror (.reg .rax)) = true ∧
+    insnIsDoitmConstantTime
+      (.aluRmImm .s64 false .sub (.reg .rax) 0x100) = true ∧
+    insnIsDirectBranch (.jneRel (Int.negSucc 3)) = true ∧
+    insnIsUncondTerm (.jneRel (Int.negSucc 3)) = false ∧
+    directBranchTargetVa? 0x401000 0x10 2 (.jneRel (Int.negSucc 3)) =
+      some 0x40100E ∧
+    -- ELF64 image gate accepts bounded `jne` loop, rejects mid-insn & falloff
+    (checkElf64ImageZeroSyscallAndDoitm doitmImageDecodeCfg
+      (mkSynImgElf64 etDyn 0 0 (pfR + pfX) pageSize4k 0 (pfR + pfW) 0 0 0
+        loopPayload)).isSome = true ∧
+    (checkElf64ImageZeroSyscallAndDoitm doitmImageDecodeCfg
+      (mkSynImgElf64 etDyn 0 0 (pfR + pfX) pageSize4k 0 (pfR + pfW) 0 0 0
+        badMidJnePayload)).isNone = true ∧
+    (checkElf64ImageZeroSyscallAndDoitm doitmImageDecodeCfg
+      (mkSynImgElf64 etDyn 0 0 (pfR + pfX) pageSize4k 0 (pfR + pfW) 0 0 0
+        badTailJnePayload)).isNone = true :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl,
+   rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+/-- End-to-end `ScalarEval` operational canaries for `rol`, `ror`, `not`, `sub`
+imm32 (32-bit and sign-extended 64-bit), `nopl`, and `jne` (including exact
+`CF`/`OF` updates, `ZF` preservation across `not`/`rol`/`ror`/`nopl`,
+fail-closed reads of poisoned `OF`/`CF`/`ZF`, and a decoded multi-iteration
+loop). -/
+theorem canary_six_scalar_ops_scalar_eval :
+    let zeroMem : ByteMem := fun _ => 0
+    let mkSt (rax rcx rdx : UInt64) (zf : Bool := false)
+        (undef : FlagMask := FlagMask.dead) : ScalarState :=
+      { regs := fun r => match r with
+          | .rax => rax | .rcx => rcx | .rdx => rdx | _ => 0
+        flags := ⟨false, false, false, zf, false, false⟩
+        undefFlags := undef
+        rip := 0
+        mem := zeroMem
+        halted := false }
+    -- 1. `rol eax, 4` (`C1 C0 04`) on `0x12345678` -> `0x23456781`, `CF=true`,
+    --    `OF` poisoned (`undefFlags.of = true`), `ZF` preserved (`true`).
+    let stRol4 := stepScalar (mkSt 0x12345678 0 0 true)
+      (.ws (.base (.rotateRmImm .s32 .rol (.reg .rax) 4))) 3
+    -- 2. `ror eax, 4` (`C1 C8 04`) on `0x12345678` -> `0x81234567`, `CF=true`,
+    --    `OF` poisoned, `ZF` preserved (`true`).
+    let stRor4 := stepScalar (mkSt 0x12345678 0 0 true)
+      (.ws (.base (.rotateRmImm .s32 .ror (.reg .rax) 4))) 3
+    -- 3. `ror eax, 1` (`D1 C8`) on `0x00000001` -> `0x80000000` (`CF=true`,
+    --    `OF=true`) vs. `0x80000001` -> `0xC0000000` (`CF=true`, `OF=false`).
+    let stRor1a := stepScalar (mkSt 0x00000001 0 0 false)
+      (.ws (.base (.rotateRmImm .s32 .ror (.reg .rax) 1))) 2
+    let stRor1b := stepScalar (mkSt 0x80000001 0 0 false)
+      (.ws (.base (.rotateRmImm .s32 .ror (.reg .rax) 1))) 2
+    -- 4. `rol rax, cl` (`48 D3 C0`) with `cl = 1` on `0x8000000000000001` ->
+    --    `0x0000000000000003`, `CF=true`, `OF=true` (`0 != 1`).
+    let stRolCl := stepScalar (mkSt 0x8000000000000001 1 0 false)
+      (.ws (.base (.rotateRmCl .s64 .rol (.reg .rax)))) 3
+    -- 5. `rol ax, 16` (`66 C1 C0 10`) preserves value/`ZF`, poisons `CF`/`OF`.
+    let stRol16 := stepScalar (mkSt 0x00001234 0 0 true)
+      (.ws (.base (.rotateRmImm .s16 .rol (.reg .rax) 16))) 4
+    -- 6. `not edx` (`F7 D2`) zero-extends 32-bit complement & preserves `ZF`.
+    let stNot32 := stepScalar (mkSt 0 0 0xFFFFFFFF0000000F true)
+      (.ws (.base (.notRm .s32 false (.reg .rdx)))) 2
+    -- 7. `sub rax, -2147483648` (`48 81 E8 00 00 00 80`) sign-extends imm32.
+    let stSub64 := stepScalar (mkSt 0 0 0 false)
+      (.ws (.base (.aluRmImm .s64 false .sub (.reg .rax)
+        (Int.negSucc 2147483647)))) 7
+    -- 8. Fail-closed reads of poisoned `OF` (`rol eax, 4; seto al`), poisoned
+    --    `CF` (`rol ax, 16; setb al`), and poisoned `ZF` (on `jne`).
+    let poisonedOfStep := match stRol4 with
+      | some s => stepScalar s (.setcc .o (.reg .rax)) 3
+      | none => some (mkSt 0 0 0)
+    let poisonedCfStep := match stRol16 with
+      | some s => stepScalar s (.setcc .b (.reg .rax)) 3
+      | none => some (mkSt 0 0 0)
+    let poisonedZfStep := stepScalar
+      (mkSt 0 0 0 false ⟨false, false, false, true, false, false⟩)
+      (.ws (.base (.jneRel 4))) 2
+    -- 9. Decoded 2-iteration loop exercising all 6 mnemonics end to end:
+    --    `0: sub eax, 0x100` (6B); `6: rol edx, 4` (3B); `9: ror edx, 3` (3B);
+    --    `12: not edx` (2B); `14: nopl 0(%rax,%rax,1)` (8B);
+    --    `22: jne -24` (2B, target 0); `24: ret` (1B).
+    --    Initial `eax = 0x200`, `edx = 1`:
+    --      iter 1: `eax = 0x100` (ZF=0), `edx = 0xFFFFFFFD`, taken -> 0
+    --      iter 2: `eax = 0` (ZF=1), `edx = 0x00000004`, not taken -> ret
+    let loopBytes : List UInt8 :=
+      [ 0x81, 0xE8, 0x00, 0x01, 0x00, 0x00,
+        0xC1, 0xC2, 0x04,
+        0xC1, 0xCA, 0x03,
+        0xF7, 0xD2,
+        0x0F, 0x1F, 0x84, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x75, 0xE8,
+        0xC3 ]
+    let loopOut := match decodeStreamScalar canaryNoRelocCfg [] loopBytes with
+      | some prog => evalSteps prog 16 (mkSt 0x200 0 1)
+      | none => none
+    (match stRol4 with
+     | some s => (s.regs .rax).toNat == 0x23456781 && s.flags.cf &&
+                 s.flags.zf && !s.undefFlags.cf && s.undefFlags.of
+     | none => false) = true ∧
+    (match stRor4 with
+     | some s => (s.regs .rax).toNat == 0x81234567 && s.flags.cf &&
+                 s.flags.zf && !s.undefFlags.cf && s.undefFlags.of
+     | none => false) = true ∧
+    (match stRor1a with
+     | some s => (s.regs .rax).toNat == 0x80000000 && s.flags.cf &&
+                 s.flags.of && !s.undefFlags.of
+     | none => false) = true ∧
+    (match stRor1b with
+     | some s => (s.regs .rax).toNat == 0xC0000000 && s.flags.cf &&
+                 !s.flags.of && !s.undefFlags.of
+     | none => false) = true ∧
+    (match stRolCl with
+     | some s => (s.regs .rax).toNat == 0x3 && s.flags.cf &&
+                 s.flags.of && !s.undefFlags.of
+     | none => false) = true ∧
+    (match stRol16 with
+     | some s => (s.regs .rax).toNat == 0x1234 && s.flags.zf &&
+                 s.undefFlags.cf && s.undefFlags.of && !s.undefFlags.zf
+     | none => false) = true ∧
+    (match stNot32 with
+     | some s => (s.regs .rdx).toNat == 0xFFFFFFF0 && s.flags.zf
+     | none => false) = true ∧
+    (match stSub64 with
+     | some s => (s.regs .rax).toNat == 0x80000000
+     | none => false) = true ∧
+    poisonedOfStep.isNone = true ∧
+    poisonedCfStep.isNone = true ∧
+    poisonedZfStep.isNone = true ∧
+    (match loopOut with
+     | some s => s.halted && (s.regs .rax).toNat == 0 &&
+                 (s.regs .rdx).toNat == 4 && s.rip == 25
+     | none => false) = true :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 end Anneal.ElfX86.Canaries
 end
