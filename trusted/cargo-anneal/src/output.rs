@@ -641,6 +641,12 @@ impl<Out: Write, Err: Write> OutputSession<Out, Err> {
                 self.active_line_phase = Some((prev_label, prev_step, started));
                 return;
             }
+            if next_step.is_some_and(|step| step < prev_step) {
+                // Backward phase transition (e.g. `[6/6]` replay failure
+                // falling back to `[5/6]` re-elaboration): omit `... ok`
+                // for the failed phase.
+                return;
+            }
             let line = if self.redact_timing {
                 format!("{prev_label} ... ok\n")
             } else {
@@ -1100,7 +1106,7 @@ pub fn render_fast_check_card(
     );
     let _ = writeln!(
         out,
-        "  Elaborated : {} target module(s) (kernel replay skipped)",
+        "  Elaborated : {} target module(s) (kernel replay skipped) [elaboration kernel TC enabled]",
         input.module_count
     );
     let _ = writeln!(
@@ -2053,6 +2059,33 @@ mod tests {
         assert!(
             stderr_str.ends_with("\r\x1b[2K"),
             "transient line must clear before final stdout: {stderr_str:?}"
+        );
+    }
+
+    #[test]
+    fn line_log_backward_phase_transition_omits_ok_for_failed_phase() {
+        let pipe_style = StreamStyle { is_tty: false, ansi_color: false, width: 80 };
+        let mut session = OutputSession::with_writers(
+            Vec::<u8>::new(),
+            Vec::<u8>::new(),
+            pipe_style,
+            pipe_style,
+            false,
+            true,
+            ProgressMode::LineLog,
+            true,
+        );
+        session.report_phase(VerifyPhase::Elaborate { done: 1, total: 1, cached: 0 });
+        session.report_phase(VerifyPhase::Audit);
+        session.report_phase(VerifyPhase::Elaborate { done: 0, total: 1, cached: 0 });
+        session.report_phase(VerifyPhase::Elaborate { done: 1, total: 1, cached: 0 });
+        session.report_phase(VerifyPhase::Audit);
+        session.finish_phases(true);
+        let stderr_str = String::from_utf8(session.stderr).unwrap();
+        let audit_ok_count = stderr_str.matches("[6/6] Auditing kernel replay").count();
+        assert_eq!(
+            audit_ok_count, 1,
+            "failed [6/6] must not print `... ok` before retry:\n{stderr_str}"
         );
     }
 

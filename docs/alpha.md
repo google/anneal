@@ -638,13 +638,19 @@ switches passing status to `tainted_crate_verified` or
 
 For inner-loop proof iteration, `--fast-check` runs capture, toolchain
 admission, specification preflight, and full Lean elaboration while skipping
-stage `[6/6]` kernel replay and target auditing. Because replay is skipped,
-`--fast-check` prints `TAINTED` / `UNVERIFIED_DEV_ONLY`, exits with code `3`
-(never `0`), forces unverified dev output (never Receipt v3 JSON), and fails
-closed if combined with `--receipt-out`, `--timing-sidecar-out`, `--batch`,
-`--artifacts`, `--overwrite-artifacts`, `--export-lean-lib`,
-`--paranoid-quorum`, or `--format json`. Re-run without `--fast-check` to emit
-a verification receipt.
+stage `[6/6]` kernel replay and target auditing. Because stage `[6/6]` replay
+is skipped, `--fast-check` keeps elaboration-time Lean kernel typechecking
+(`-Ddebug.skipKernelTC=false`) enabled on authored proofs so kernel-level
+errors (such as failing `decide +kernel` or `rfl` proofs) still surface during
+iteration; consequently, stage `[5/6]` elaboration alone can be slightly slower
+than full `verify`'s stage `[5/6]` (which defers authored-proof kernel checking
+to stage `[6/6]` replay), while total wall-clock time drops by skipping stage
+`[6/6]`. Because replay is skipped, `--fast-check` prints `TAINTED` /
+`UNVERIFIED_DEV_ONLY`, exits with code `3` (never `0`), forces unverified dev
+output (never Receipt v3 JSON), and fails closed if combined with
+`--receipt-out`, `--timing-sidecar-out`, `--batch`, `--artifacts`,
+`--overwrite-artifacts`, `--export-lean-lib`, `--paranoid-quorum`, or
+`--format json`. Re-run without `--fast-check` to emit a verification receipt.
 
 ## Batch verification and timing sidecars
 

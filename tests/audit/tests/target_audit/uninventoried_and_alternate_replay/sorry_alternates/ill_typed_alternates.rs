@@ -348,3 +348,95 @@ fn target_audit_recheck_fallback_preserves_proof_failed_on_bad_decide() {
         "expected completeness replay to reject partial-def bogus theorem, got: {opaque_err}"
     );
 }
+
+#[test]
+fn target_audit_in_place_fallback_reuses_admission_preflight_and_non_proof_oleans() {
+    use cargo_anneal::TargetProgress;
+
+    // 1. Failing `decide +kernel` proof under `skipKernelTC=true`: fallback
+    //    retries in-place with `allow_skip_kernel_tc = false`, fires
+    //    `Toolchain` and `SpecPreflight` strictly ONCE, avoids recompiling
+    //    non-`Proof` modules (`Expected` stays cached), resets
+    //    `last_proof_skipped_kernel_tc`, and surfaces incumbent `compile-Proof`
+    //    policy rejection (`code == 1`).
+    let f_bad_decide = Fixture::new(
+        "prelude\nimport Expected\nimport Init.Data.BitVec.Lemmas\n\
+         theorem Proof.badDecide : (1 = 2) := by decide +kernel\n\
+         theorem Proof.verify : Expected.claim := And.intro rfl BitVec.and_self\n",
+    );
+    let mut bad_checker = f_bad_decide.cargo_checker();
+    let mut events_bad = Vec::new();
+    let err = bad_checker
+        .run_target_with_progress_and_skip_kernel_tc_fallback(&f_bad_decide.request, true, |ev| {
+            events_bad.push(ev);
+        })
+        .unwrap_err();
+    assert_eq!(err.code, 1, "{err}");
+    assert_eq!(err.phase, "compile-Proof", "{err}");
+    assert_eq!(
+        events_bad.iter().filter(|e| matches!(e, TargetProgress::Toolchain)).count(),
+        1,
+        "fallback must reuse admitted toolchain instead of re-running admission: {events_bad:?}"
+    );
+    assert_eq!(
+        events_bad.iter().filter(|e| matches!(e, TargetProgress::SpecPreflight { .. })).count(),
+        1,
+        "fallback must reuse spec-preflight instead of re-running preflight: {events_bad:?}"
+    );
+    let elab_starts: Vec<(usize, usize, usize)> = events_bad
+        .iter()
+        .filter_map(|e| match *e {
+            TargetProgress::Elaborate { done, total, cached } if done == cached => {
+                Some((done, total, cached))
+            }
+            _ => None,
+        })
+        .collect();
+    assert!(
+        elab_starts.iter().any(|&(done, total, cached)| done > 0 && done == cached && done < total),
+        "retry Elaborate must start with reused non-Proof modules already counted: {elab_starts:?}"
+    );
+    let export_dir = tempfile::tempdir().unwrap();
+    assert!(
+        bad_checker.export_target_oleans_gated(export_dir.path(), false).unwrap(),
+        "non-Proof artifacts must remain exportable on compile-Proof failure"
+    );
+
+    // 2. Backtracking tactic recovery (`first | ... | ...`): under
+    //    `skipKernelTC=true`, branch 1 elaborates `decide +kernel` and fails in
+    //    `"target-audit"`; in-place fallback re-elaborates ONLY `Proof` with
+    //    `-Ddebug.skipKernelTC=false`, backtracks to branch 2, passes
+    //    `"target-audit"`, emits `Toolchain`/`SpecPreflight` ONCE, and allows
+    //    `export_target_oleans`.
+    let f_backtrack = Fixture::new(
+        "prelude\nimport Expected\nimport Init.Data.BitVec.Lemmas\n\
+         theorem Proof.verify : Expected.claim := by\n  \
+           first\n  \
+           | have h : 1 = 2 := by decide +kernel\n    \
+             cases h\n  \
+           | exact And.intro rfl BitVec.and_self\n",
+    );
+    let mut bt_checker = f_backtrack.cargo_checker();
+    let mut events_bt = Vec::new();
+    let bt_report = bt_checker
+        .run_target_with_progress_and_skip_kernel_tc_fallback(&f_backtrack.request, true, |ev| {
+            events_bt.push(ev);
+        })
+        .unwrap();
+    assert_eq!(bt_report["exactType"], true);
+    assert_eq!(
+        events_bt.iter().filter(|e| matches!(e, TargetProgress::Toolchain)).count(),
+        1,
+        "{events_bt:?}"
+    );
+    assert_eq!(
+        events_bt.iter().filter(|e| matches!(e, TargetProgress::SpecPreflight { .. })).count(),
+        1,
+        "{events_bt:?}"
+    );
+    let bt_export_dir = tempfile::tempdir().unwrap();
+    assert!(
+        bt_checker.export_target_oleans(bt_export_dir.path()).unwrap(),
+        "after fallback re-elaboration with skipKernelTC=false, export_target_oleans must succeed"
+    );
+}

@@ -496,7 +496,7 @@ fn write_setup_json_to_path(
     Ok(())
 }
 
-fn should_skip_elaboration_kernel_tc(
+pub(crate) fn should_skip_elaboration_kernel_tc(
     module: &str,
     compiled_roles: &BTreeMap<String, TargetRole>,
     generated_modules: &BTreeSet<String>,
@@ -2114,6 +2114,210 @@ impl Checker {
         self.subprocess_count.store(0, Ordering::Relaxed);
         self.telemetry = CheckerTelemetry::default();
         Ok(())
+    }
+
+    /// Compute the upward-closed set of target modules in `order` that were
+    /// eligible for `-Ddebug.skipKernelTC=true` elaboration (authored
+    /// non-bundled, non-generated `TargetRole::Proof` modules on pinned runs)
+    /// plus any transitive dependents in `imports`.
+    pub(crate) fn invalidated_skip_kernel_tc_modules(
+        &self,
+        order: &[String],
+        imports: &BTreeMap<String, Vec<ImportEdge>>,
+    ) -> Result<BTreeSet<String>, Failure> {
+        let unpinned = self.admitted()?.unpinned;
+        let mut invalidated: BTreeSet<String> = order
+            .iter()
+            .filter(|module| {
+                should_skip_elaboration_kernel_tc(
+                    module,
+                    &self.compiled_roles,
+                    &self.generated_modules,
+                    true,
+                    unpinned,
+                    true,
+                )
+            })
+            .cloned()
+            .collect();
+        let mut changed = true;
+        while changed {
+            changed = false;
+            for module in order {
+                if invalidated.contains(module) {
+                    continue;
+                }
+                let depends_on_invalidated = imports
+                    .get(module)
+                    .is_some_and(|edges| edges.iter().any(|e| invalidated.contains(&e.module)));
+                if depends_on_invalidated {
+                    invalidated.insert(module.clone());
+                    changed = true;
+                }
+            }
+        }
+        Ok(invalidated)
+    }
+
+    /// Prepare an in-place `allow_skip_kernel_tc = false` fallback re-check on
+    /// the current stage without discarding the admitted toolchain, staged
+    /// sources, `"spec-preflight"` cache, or already-compiled non-invalidated
+    /// `.olean*` artifacts.
+    ///
+    /// Computes the upward-closed set of modules to recompile (every module in
+    /// `invalidated_skip_kernel_tc_modules`, every module not completely
+    /// committed in `admitted.artifacts`/`admitted.graph`/`olean_ledger`, and
+    /// all transitive dependents), purges every artifact for that set from
+    /// `stage/<lib_subdir>`, `olean_ledger`, `admitted.artifacts`, and
+    /// `admitted.graph`, verifies fail-closed that zero purged artifacts
+    /// remain, and ONLY THEN resets `last_proof_skipped_kernel_tc = false`.
+    ///
+    /// Returns the topological subset of `order` that must be compiled with
+    /// `-Ddebug.skipKernelTC=false`.
+    pub(crate) fn prepare_in_place_skip_kernel_tc_recheck(
+        &mut self,
+        order: &[String],
+        imports: &BTreeMap<String, Vec<ImportEdge>>,
+        lib_subdir: &str,
+    ) -> Result<Vec<String>, Failure> {
+        let invalidated = self.invalidated_skip_kernel_tc_modules(order, imports)?;
+        let mut recompile_set = invalidated;
+        {
+            let adm = self.admitted()?;
+            for module in order {
+                if recompile_set.contains(module) {
+                    continue;
+                }
+                let reusable = adm.artifacts.get(module).is_some_and(|arts| {
+                    adm.graph.contains_key(module)
+                        && !arts.olean_parts.is_empty()
+                        && arts
+                            .olean_parts
+                            .iter()
+                            .all(|p| self.olean_ledger.contains_key(Path::new(p)))
+                });
+                if !reusable {
+                    recompile_set.insert(module.clone());
+                }
+            }
+        }
+        let mut changed = true;
+        while changed {
+            changed = false;
+            for module in order {
+                if recompile_set.contains(module) {
+                    continue;
+                }
+                let depends_on_recompile = imports
+                    .get(module)
+                    .is_some_and(|edges| edges.iter().any(|e| recompile_set.contains(&e.module)));
+                if depends_on_recompile {
+                    recompile_set.insert(module.clone());
+                    changed = true;
+                }
+            }
+        }
+
+        let lib_dir = self.stage.join(lib_subdir);
+        let mut paths_to_remove: BTreeSet<PathBuf> = BTreeSet::new();
+        {
+            let adm = self.admitted_mut()?;
+            for module in &recompile_set {
+                if let Some(arts) = adm.artifacts.remove(module) {
+                    for p in arts.olean_parts.into_iter().chain(arts.ir_parts) {
+                        paths_to_remove.insert(PathBuf::from(p));
+                    }
+                }
+                adm.graph.remove(module);
+                let rel_stem = module.replace('.', "/");
+                for suffix in OLEAN_PARTS {
+                    paths_to_remove.insert(lib_dir.join(format!("{rel_stem}.{suffix}")));
+                }
+            }
+        }
+        for ledger_path in self.olean_ledger.keys() {
+            if let Ok(rel) = ledger_path.strip_prefix(&lib_dir)
+                && let Some(mod_name) = olean_rel_path_to_module_name(rel)
+                && recompile_set.contains(&mod_name)
+            {
+                paths_to_remove.insert(ledger_path.clone());
+            }
+        }
+
+        for path in &paths_to_remove {
+            match fs::symlink_metadata(path) {
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                Ok(_) => {
+                    fs::remove_file(path).map_err(|e| {
+                        Failure::operational(
+                            "recheck-purge",
+                            format!("cannot remove stale artifact {}: {e}", path.display()),
+                        )
+                    })?;
+                }
+                Err(e) => {
+                    return Err(Failure::operational(
+                        "recheck-purge",
+                        format!("cannot inspect stale artifact {}: {e}", path.display()),
+                    ));
+                }
+            }
+            self.olean_ledger.remove(path);
+        }
+
+        // Fail-closed post-purge verification: zero purged artifacts may
+        // survive in `admitted`, `olean_ledger`, or `stage/<lib_subdir>`.
+        {
+            let adm = self.admitted()?;
+            for module in &recompile_set {
+                if adm.artifacts.contains_key(module) || adm.graph.contains_key(module) {
+                    return Err(Failure::operational(
+                        "recheck-purge",
+                        format!("stale admitted state remained for invalidated module {module}"),
+                    ));
+                }
+                let rel_stem = module.replace('.', "/");
+                for suffix in OLEAN_PARTS {
+                    let candidate = lib_dir.join(format!("{rel_stem}.{suffix}"));
+                    match fs::symlink_metadata(&candidate) {
+                        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                        Ok(_) => {
+                            return Err(Failure::operational(
+                                "recheck-purge",
+                                format!(
+                                    "stale artifact survived recheck purge: {}",
+                                    candidate.display()
+                                ),
+                            ));
+                        }
+                        Err(e) => {
+                            return Err(Failure::operational(
+                                "recheck-purge",
+                                format!("cannot verify purge of {}: {e}", candidate.display()),
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+        for ledger_path in self.olean_ledger.keys() {
+            if let Ok(rel) = ledger_path.strip_prefix(&lib_dir)
+                && let Some(mod_name) = olean_rel_path_to_module_name(rel)
+                && recompile_set.contains(&mod_name)
+            {
+                return Err(Failure::operational(
+                    "recheck-purge",
+                    format!("stale ledger entry survived recheck purge: {}", ledger_path.display()),
+                ));
+            }
+        }
+
+        // Only clear `last_proof_skipped_kernel_tc` once every invalidated
+        // artifact has been purged and verified absent.
+        self.last_proof_skipped_kernel_tc = false;
+        let remaining_order: Vec<String> =
+            order.iter().filter(|m| recompile_set.contains(*m)).cloned().collect();
+        Ok(remaining_order)
     }
 
     /// Stage `TrustedBoundary.lean` inside `control/` (`0o500`, file `0o444`,
@@ -8546,5 +8750,162 @@ exit 1
         });
         let unique: BTreeSet<PathBuf> = run_dirs.iter().cloned().collect();
         assert_eq!(unique.len(), 8, "concurrent prepare_run_dirs collided: {run_dirs:?}");
+    }
+
+    #[test]
+    fn in_place_skip_kernel_tc_recheck_purges_only_invalidated_proof_closure_and_fails_closed() {
+        let checkout = tempfile::tempdir().unwrap();
+        let mut checker = shell_checker(checkout.path());
+        checker.admitted = Some(AdmittedToolchain {
+            inspector: checkout.path().join("TrustedBoundary.lean"),
+            inspector_sha256: "0".repeat(64),
+            spec_preflight: None,
+            spec_preflight_sha256: None,
+            lean_sha256: "0".repeat(64),
+            version: "Lean 4.35".to_string(),
+            prefix: checkout.path().to_path_buf(),
+            axioms: Vec::new(),
+            foundation_graph: BTreeMap::new(),
+            graph: BTreeMap::new(),
+            artifacts: BTreeMap::new(),
+            library_lock: None,
+            library_modules: BTreeSet::new(),
+            unpinned: false,
+            sysroot_package_roots: BTreeSet::new(),
+            unpinned_records: BTreeMap::new(),
+            lean_binary_sha256: None,
+            exec_lean: checkout.path().join("lean"),
+            expected_lean_sha: None,
+            sysroot_manifest_sha256: None,
+            inspector_olean: None,
+            runtime_libs_verified: false,
+            spec_preflight_olean: None,
+            ndjson_tools: None,
+        });
+        checker.compiled_roles = BTreeMap::from([
+            ("Trusted.MirAst".to_owned(), TargetRole::Model),
+            ("Anneal.MirWp".to_owned(), TargetRole::Proof),
+            ("Captured".to_owned(), TargetRole::Capture),
+            ("Spec".to_owned(), TargetRole::Specification),
+            ("Expected".to_owned(), TargetRole::Expected),
+            ("Proof.IdTree".to_owned(), TargetRole::Proof),
+            ("Proof.Helper".to_owned(), TargetRole::Proof),
+            ("Proof.DependentGen".to_owned(), TargetRole::Proof),
+            ("Proof".to_owned(), TargetRole::Proof),
+            ("Proof.Uncompiled".to_owned(), TargetRole::Proof),
+        ]);
+        checker.generated_modules =
+            BTreeSet::from(["Proof.IdTree".to_owned(), "Proof.DependentGen".to_owned()]);
+        checker.last_proof_skipped_kernel_tc = true;
+
+        let edge = |m: &str| ImportEdge {
+            module: m.to_owned(),
+            import_all: false,
+            is_exported: false,
+            is_meta: false,
+        };
+        let order = vec![
+            "Trusted.MirAst".to_owned(),
+            "Anneal.MirWp".to_owned(),
+            "Captured".to_owned(),
+            "Spec".to_owned(),
+            "Expected".to_owned(),
+            "Proof.IdTree".to_owned(),
+            "Proof.Helper".to_owned(),
+            "Proof.DependentGen".to_owned(),
+            "Proof".to_owned(),
+            "Proof.Uncompiled".to_owned(),
+        ];
+        let imports = BTreeMap::from([
+            ("Trusted.MirAst".to_owned(), vec![]),
+            ("Anneal.MirWp".to_owned(), vec![edge("Trusted.MirAst")]),
+            ("Captured".to_owned(), vec![edge("Trusted.MirAst")]),
+            ("Spec".to_owned(), vec![edge("Trusted.MirAst")]),
+            ("Expected".to_owned(), vec![edge("Captured"), edge("Spec")]),
+            ("Proof.IdTree".to_owned(), vec![edge("Expected")]),
+            ("Proof.Helper".to_owned(), vec![edge("Anneal.MirWp"), edge("Expected")]),
+            // Generated module importing an invalidated authored proof module
+            // must also be invalidated via upward closure.
+            ("Proof.DependentGen".to_owned(), vec![edge("Proof.Helper")]),
+            ("Proof".to_owned(), vec![edge("Proof.Helper"), edge("Proof.IdTree")]),
+            ("Proof.Uncompiled".to_owned(), vec![edge("Proof")]),
+        ]);
+
+        let lib_dir = checker.stage.join("lib");
+        fs::create_dir_all(lib_dir.join("Trusted")).unwrap();
+        fs::create_dir_all(lib_dir.join("Anneal")).unwrap();
+        fs::create_dir_all(lib_dir.join("Proof")).unwrap();
+        for module in &order {
+            if module == "Proof.Uncompiled" {
+                continue;
+            }
+            let rel_stem = module.replace('.', "/");
+            let mut parts = Vec::new();
+            for suffix in OLEAN_PARTS {
+                let path = lib_dir.join(format!("{rel_stem}.{suffix}"));
+                fs::write(&path, format!("{module}:{suffix}")).unwrap();
+                let sha = sha256_file(&path, "test").unwrap();
+                checker.olean_ledger.insert(path.clone(), sha);
+                parts.push(path.to_string_lossy().into_owned());
+            }
+            let adm = checker.admitted_mut().unwrap();
+            adm.artifacts.insert(
+                module.clone(),
+                ModuleArtifacts { olean_parts: parts, ir_parts: Vec::new() },
+            );
+            adm.graph.insert(module.clone(), imports[module].clone());
+        }
+
+        let remaining =
+            checker.prepare_in_place_skip_kernel_tc_recheck(&order, &imports, "lib").unwrap();
+        assert_eq!(
+            remaining,
+            vec![
+                "Proof.Helper".to_owned(),
+                "Proof.DependentGen".to_owned(),
+                "Proof".to_owned(),
+                "Proof.Uncompiled".to_owned(),
+            ]
+        );
+        assert!(
+            !checker.last_proof_skipped_kernel_tc,
+            "flag must reset after verified purge of invalidated artifacts"
+        );
+        // Non-invalidated Model/Capture/Spec/Expected/Anneal/IdTree stay
+        // admitted, ledgered, and present on disk.
+        for kept in
+            ["Trusted.MirAst", "Anneal.MirWp", "Captured", "Spec", "Expected", "Proof.IdTree"]
+        {
+            assert!(checker.admitted().unwrap().artifacts.contains_key(kept), "missing {kept}");
+            assert!(checker.admitted().unwrap().graph.contains_key(kept), "missing graph {kept}");
+            for suffix in OLEAN_PARTS {
+                let p = lib_dir.join(format!("{}.{suffix}", kept.replace('.', "/")));
+                assert!(p.is_file(), "kept artifact deleted: {}", p.display());
+                assert!(checker.olean_ledger.contains_key(&p), "ledger removed for {kept}");
+            }
+        }
+        // Invalidated modules must have zero surviving files, admitted records,
+        // or ledger entries.
+        for purged in ["Proof.Helper", "Proof.DependentGen", "Proof"] {
+            assert!(!checker.admitted().unwrap().artifacts.contains_key(purged));
+            assert!(!checker.admitted().unwrap().graph.contains_key(purged));
+            for suffix in OLEAN_PARTS {
+                let p = lib_dir.join(format!("{}.{suffix}", purged.replace('.', "/")));
+                assert!(!p.exists(), "purged artifact survived: {}", p.display());
+                assert!(!checker.olean_ledger.contains_key(&p));
+            }
+        }
+
+        // Fail-closed negative control: if an invalidated artifact path is an
+        // unremovable directory obstruction, purge must fail and leave
+        // `last_proof_skipped_kernel_tc = true`.
+        checker.last_proof_skipped_kernel_tc = true;
+        let obstructed = lib_dir.join("Proof.olean");
+        fs::create_dir_all(obstructed.join("nested")).unwrap();
+        let err =
+            checker.prepare_in_place_skip_kernel_tc_recheck(&order, &imports, "lib").unwrap_err();
+        assert_eq!(err.code, 2, "{err}");
+        assert_eq!(err.phase, "recheck-purge", "{err}");
+        assert!(checker.last_proof_skipped_kernel_tc, "flag must stay latched when purge fails");
     }
 }

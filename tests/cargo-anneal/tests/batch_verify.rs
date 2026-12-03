@@ -462,3 +462,70 @@ fn batch_e_analog_one_bad_unit_among_twenty() {
         }
     }
 }
+
+#[test]
+fn failing_decide_fallback_runs_toolchain_and_preflight_once() {
+    let tmp = TempDir::new().unwrap();
+    let broken_proof =
+        format!("{SCALAR_PROOF}\ntheorem Proof.broken_decide : (1 = 2) := by decide +kernel\n");
+    let req_path = stage_scalar_unit(&tmp.path().join("bad_decide"), Some(&broken_proof));
+    let receipt_out = tmp.path().join("receipt.json");
+    let sidecar_out = tmp.path().join("sidecar.json");
+
+    let tools = tools();
+    let cache = shared_cache();
+    let cli = tools.cli.as_deref().expect("resolved cargo-anneal binary");
+    let capture = tools.capture.as_deref().expect("resolved anneal-rustc-capture binary");
+
+    let out = Command::new(cli)
+        .current_dir(req_path.parent().unwrap())
+        .env("HOME", cache.home_dir())
+        .env("XDG_CACHE_HOME", cache.xdg_cache_home())
+        .arg("--verbose")
+        .arg("verify")
+        .arg("--capture")
+        .arg(capture)
+        .arg("--sysroot")
+        .arg(&tools.sysroot)
+        .arg("--lean")
+        .arg(&tools.lean)
+        .arg("--request")
+        .arg(&req_path)
+        .arg("--receipt-out")
+        .arg(&receipt_out)
+        .arg("--timing-sidecar-out")
+        .arg(&sidecar_out)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stdout.contains("proof_failed"), "{stdout}");
+    assert!(stdout.contains("decide") || stdout.contains("1 = 2"), "{stdout}");
+    assert_eq!(
+        stderr.matches("[3/6] Admitting Lean toolchain and locks").count(),
+        1,
+        "toolchain admission must run exactly once on fallback:\n{stderr}"
+    );
+    assert_eq!(
+        stderr.matches("[4/6] Checking specification preflight").count(),
+        1,
+        "spec preflight must run exactly once on fallback:\n{stderr}"
+    );
+    assert_eq!(
+        stderr.matches("[5/6] Elaborating Lean modules").count(),
+        1,
+        "attempt 1 must finish [5/6] and enter [6/6] before fallback:\n{stderr}"
+    );
+    assert_eq!(
+        stderr.matches("[6/6] Auditing kernel replay").count(),
+        0,
+        "failed [6/6] before fallback must not print `... ok`:\n{stderr}"
+    );
+    let sidecar: Value = serde_json::from_slice(&fs::read(&sidecar_out).unwrap()).unwrap();
+    assert_eq!(sidecar["status"], json!("proof_failed"));
+    assert!(
+        sidecar["subprocess_count"].as_u64().unwrap_or(0) >= 6,
+        "expected combined subprocess count in sidecar: {sidecar}"
+    );
+}

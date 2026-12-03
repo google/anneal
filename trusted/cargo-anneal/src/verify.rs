@@ -6496,48 +6496,19 @@ fn run_inner<Out: std::io::Write + Send, ErrOut: std::io::Write + Send>(
     } else {
         // Keep `-Ddebug.skipKernelTC=false` when exporting `.olean*` artifacts
         // via `--export-lean-lib` so `cargo-anneal` never skips elaboration
-        // kernel checking on exported proof modules.
-        let res = checker.run_target_with_progress_and_options(
+        // kernel checking on exported proof modules. Otherwise enable
+        // `-Ddebug.skipKernelTC=true` on authored `Proof` modules with an
+        // in-place `allow_skip_kernel_tc = false` fallback on deferred kernel
+        // replay or authored-proof `compile-*` rejections so genuine proof
+        // errors surface with incumbent `compile-*` `proof_failed` (exit 1)
+        // diagnostics and backtracking tactics match
+        // `-Ddebug.skipKernelTC=false` without repeating toolchain admission,
+        // `SpecPreflight`, or non-`Proof` module compilation.
+        let res = checker.run_target_with_progress_and_skip_kernel_tc_fallback(
             &audit_request,
             !args.export_lean_lib,
             &mut map_progress,
         );
-        // When `-Ddebug.skipKernelTC=true` alters elaboration or defers a
-        // proof-author kernel error out of `compile-*` (for example a failing
-        // `decide +kernel`/`rfl` proof rejected by `"target-audit"` replay, or
-        // a backtracking tactic like `try decide +kernel; simp` or
-        // `first | decide +kernel | <alt>` that fails during `compile-*` or
-        // commits to a failing branch when kernel checking is deferred), re-run
-        // once through the full `allow_skip_kernel_tc = false` incumbent
-        // pipeline so genuine proof failures surface with incumbent `compile-*`
-        // `proof_failed` (exit 1) diagnostics and backtracking proofs succeed
-        // identically to `-Ddebug.skipKernelTC=false`.
-        let res = match res {
-            Err(err)
-                if should_recheck_skip_kernel_tc_failure(
-                    args.export_lean_lib,
-                    checker.last_proof_skipped_kernel_tc,
-                    &err,
-                ) =>
-            {
-                let first_attempt_subprocesses = checker.telemetry_snapshot().subprocess_count;
-                let retry = checker.run_target_with_progress_and_options(
-                    &audit_request,
-                    false,
-                    &mut map_progress,
-                );
-                // `reset_stage()` clears `checker.subprocess_count` only when
-                // it succeeds (not when it fails in phase `"snapshot"`), so
-                // fold the first attempt's count in only if `reset_stage()`
-                // completed.
-                if !matches!(&retry, Err(e) if e.phase == "snapshot") {
-                    timing_state.driver_subprocesses =
-                        timing_state.driver_subprocesses.saturating_add(first_attempt_subprocesses);
-                }
-                retry
-            }
-            other => other,
-        };
         timing_state.proof_and_audit_ms = proof_start.elapsed().as_millis();
         timing_state.checker_telemetry = checker.telemetry_snapshot();
         let sandbox_label = checker.active_sandbox().map(ActiveSandbox::as_str);
@@ -7429,18 +7400,17 @@ fn verification_stage() -> std::io::Result<tempfile::TempDir> {
     builder.tempdir_in(parent)
 }
 
+#[cfg(test)]
 fn should_recheck_skip_kernel_tc_failure(
     export_lean_lib: bool,
     last_proof_skipped_kernel_tc: bool,
     err: &crate::Failure,
 ) -> bool {
-    if export_lean_lib || !last_proof_skipped_kernel_tc {
-        return false;
-    }
-    (err.code == 2
-        && err.phase == "target-audit"
-        && err.message.contains("kernel replay rejected "))
-        || (err.code == 1 && err.phase.starts_with("compile-"))
+    crate::target::should_recheck_skip_kernel_tc_failure(
+        export_lean_lib,
+        last_proof_skipped_kernel_tc,
+        err,
+    )
 }
 
 fn classify_target_audit_error(

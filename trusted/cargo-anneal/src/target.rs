@@ -189,12 +189,35 @@ pub struct TargetAuditRequest {
     pub bindings: TargetBindings,
 }
 
-struct ElaboratedTarget {
+struct PreparedTarget {
     filtered_request: TargetAuditRequest,
     roles: BTreeMap<String, TargetRole>,
+    imports: BTreeMap<String, Vec<ImportEdge>>,
     is_module: BTreeMap<String, bool>,
     order: Vec<String>,
     staged: BTreeMap<String, PathBuf>,
+}
+
+/// Return whether a failure from a pinned `allow_skip_kernel_tc = true` target
+/// verification run warrants an `allow_skip_kernel_tc = false` fallback pass.
+///
+/// Matches `"target-audit"` code-2 kernel replay rejections (e.g. a failing
+/// `decide +kernel` or `rfl` proof whose kernel error was deferred out of
+/// `compile-*`) and `compile-*` code-1 policy rejections (e.g. a backtracking
+/// tactic like `first | decide +kernel | <alt>` or `try decide +kernel; simp`
+/// that committed to a failing branch when kernel checking was skipped).
+pub(crate) fn should_recheck_skip_kernel_tc_failure(
+    export_lean_lib: bool,
+    last_proof_skipped_kernel_tc: bool,
+    err: &Failure,
+) -> bool {
+    if export_lean_lib || !last_proof_skipped_kernel_tc {
+        return false;
+    }
+    (err.code == 2
+        && err.phase == "target-audit"
+        && err.message.contains("kernel replay rejected "))
+        || (err.code == 1 && err.phase.starts_with("compile-"))
 }
 
 /// Synchronous progress milestone emitted by
@@ -1950,9 +1973,11 @@ impl Checker {
     /// Keeps elaboration-time kernel checking enabled
     /// (`allow_skip_kernel_tc = false`) so callers may export authored
     /// `Proof.olean*` artifacts via [`Checker::export_target_oleans`]
-    /// afterwards. Use [`Checker::run_target_with_progress_and_options`] with
+    /// afterwards. Use [`Checker::run_target_with_progress_and_options`] or
+    /// [`Checker::run_target_with_progress_and_skip_kernel_tc_fallback`] with
     /// `allow_skip_kernel_tc = true` when authored `Proof.olean*` artifacts
-    /// will not be exported (as `cargo anneal verify` does when
+    /// will not be exported (as `cargo anneal verify` does via
+    /// [`Checker::run_target_with_progress_and_skip_kernel_tc_fallback`] when
     /// `--export-lean-lib` is not set).
     ///
     /// `Toolchain`, `SpecPreflight`, and `Audit` callbacks run on the calling
@@ -1985,7 +2010,95 @@ impl Checker {
     ) -> Result<Json, Failure> {
         let elaborated =
             self.prepare_and_elaborate_target(request, allow_skip_kernel_tc, &mut on_progress)?;
-        self.audit_elaborated_target(request, elaborated, &mut on_progress)
+        self.audit_elaborated_target(request, &elaborated, &mut on_progress)
+    }
+
+    /// Like [`Checker::run_target_with_progress_and_options`], but when
+    /// `allow_skip_kernel_tc` is `true` and a pinned run fails with either a
+    /// `"target-audit"` code-2 kernel replay rejection or a `compile-*` code-1
+    /// rejection on an invalidated authored-proof module after at least one
+    /// authored `Proof` module compiled with `-Ddebug.skipKernelTC=true`, retry
+    /// once in-place with `allow_skip_kernel_tc = false`.
+    ///
+    /// The in-place retry reuses the already-admitted toolchain, staged
+    /// sources, `"spec-preflight"` results, and compiled non-`Proof` `.olean*`
+    /// artifacts, purging all authored `Proof` modules (plus any transitive
+    /// dependents or uncommitted modules) before re-elaborating them with
+    /// `-Ddebug.skipKernelTC=false` and auditing if re-elaboration succeeds.
+    #[doc(hidden)]
+    pub fn run_target_with_progress_and_skip_kernel_tc_fallback(
+        &mut self,
+        request: &TargetAuditRequest,
+        allow_skip_kernel_tc: bool,
+        mut on_progress: impl FnMut(TargetProgress) + Send,
+    ) -> Result<Json, Failure> {
+        let prepared = self.prepare_target(request, &mut on_progress)?;
+        let first_attempt = self
+            .elaborate_prepared_target(
+                &prepared,
+                &prepared.order,
+                0,
+                allow_skip_kernel_tc,
+                &mut on_progress,
+            )
+            .and_then(|()| self.audit_elaborated_target(request, &prepared, &mut on_progress));
+        let Err(first_err) = first_attempt else {
+            return first_attempt;
+        };
+        if !allow_skip_kernel_tc
+            || !should_recheck_skip_kernel_tc_failure(
+                false,
+                self.last_proof_skipped_kernel_tc,
+                &first_err,
+            )
+        {
+            return Err(first_err);
+        }
+        let invalidated =
+            self.invalidated_skip_kernel_tc_modules(&prepared.order, &prepared.imports)?;
+        // A `compile-<M>` failure on a non-invalidated module (`Model`,
+        // `Capture`, `Specification`, `Expected`, bundled `Anneal.*`, or
+        // generated `Proof.IdTree`) compiled with `-Ddebug.skipKernelTC=false`
+        // against zero `skipKernelTC=true` imports, so retrying cannot alter
+        // the outcome.
+        if first_err.code == 1
+            && let Some(failed_mod) = first_err.phase.strip_prefix("compile-")
+            && !invalidated.contains(failed_mod)
+        {
+            return Err(first_err);
+        }
+        let remaining_order = self.prepare_in_place_skip_kernel_tc_recheck(
+            &prepared.order,
+            &prepared.imports,
+            "lib",
+        )?;
+        let reused_count = prepared.order.len().saturating_sub(remaining_order.len());
+        // Re-verify the artifact ledger for staged sources, inspector, and all
+        // retained non-invalidated `.olean*` artifacts before re-elaborating.
+        let ledger_sources: Vec<(PathBuf, &str)> = prepared
+            .filtered_request
+            .modules
+            .iter()
+            .map(|m| (prepared.staged[&m.module].clone(), m.expected_sha256.as_str()))
+            .collect();
+        self.verify_artifact_ledger(&ledger_sources)?;
+        self.elaborate_prepared_target(
+            &prepared,
+            &remaining_order,
+            reused_count,
+            false,
+            &mut on_progress,
+        )?;
+        let first_export_ms = self.telemetry.target_export_ms;
+        let first_audit_ms = self.telemetry.target_audit_ms;
+        self.telemetry.target_export_ms = 0;
+        self.telemetry.target_audit_ms = 0;
+        let audit_res = self.audit_elaborated_target(request, &prepared, &mut on_progress);
+        self.telemetry.target_export_ms =
+            first_export_ms.saturating_add(self.telemetry.target_export_ms);
+        self.telemetry.target_audit_ms =
+            first_audit_ms.saturating_add(self.telemetry.target_audit_ms);
+        audit_res
     }
 
     /// Dev-only inner-loop check (`--fast-check`): run `[3/6]`..`[5/6]`
@@ -2016,7 +2129,23 @@ impl Checker {
         request: &TargetAuditRequest,
         allow_skip_kernel_tc: bool,
         on_progress: &mut (impl FnMut(TargetProgress) + Send),
-    ) -> Result<ElaboratedTarget, Failure> {
+    ) -> Result<PreparedTarget, Failure> {
+        let prepared = self.prepare_target(request, on_progress)?;
+        self.elaborate_prepared_target(
+            &prepared,
+            &prepared.order,
+            0,
+            allow_skip_kernel_tc,
+            on_progress,
+        )?;
+        Ok(prepared)
+    }
+
+    fn prepare_target(
+        &mut self,
+        request: &TargetAuditRequest,
+        on_progress: &mut (impl FnMut(TargetProgress) + Send),
+    ) -> Result<PreparedTarget, Failure> {
         self.reset_stage()?;
         on_progress(TargetProgress::Toolchain);
         self.tool_admission()?;
@@ -2244,34 +2373,50 @@ impl Checker {
         // Compilation consumes authenticated private copies and explicit
         // imported artifacts across the verified module DAG inside `ExecSeal`.
         self.compiled_roles = roles.clone();
-        on_progress(TargetProgress::Elaborate { done: 0, total: order.len(), cached: 0 });
+        Ok(PreparedTarget { filtered_request, roles, imports, is_module, order, staged })
+    }
+
+    fn elaborate_prepared_target(
+        &mut self,
+        prepared: &PreparedTarget,
+        modules_to_compile: &[String],
+        reused_count: usize,
+        allow_skip_kernel_tc: bool,
+        on_progress: &mut (impl FnMut(TargetProgress) + Send),
+    ) -> Result<(), Failure> {
+        let total = prepared.order.len();
+        on_progress(TargetProgress::Elaborate { done: reused_count, total, cached: reused_count });
         let t_elab = Instant::now();
         let elab_res = self.compile_lean_modules_parallel_with_progress(
-            &order,
-            &staged,
-            &imports,
-            &is_module,
+            modules_to_compile,
+            &prepared.staged,
+            &prepared.imports,
+            &prepared.is_module,
             "lib",
             false,
             true,
             allow_skip_kernel_tc,
             default_compile_workers(4),
-            |done, total, cached| {
-                on_progress(TargetProgress::Elaborate { done, total, cached });
+            |done, _sub_total, cached| {
+                on_progress(TargetProgress::Elaborate {
+                    done: reused_count + done,
+                    total,
+                    cached: reused_count + cached,
+                });
             },
         );
-        self.telemetry.elaborate_ms = t_elab.elapsed().as_millis() as u64;
-        elab_res?;
-        Ok(ElaboratedTarget { filtered_request, roles, is_module, order, staged })
+        self.telemetry.elaborate_ms =
+            self.telemetry.elaborate_ms.saturating_add(t_elab.elapsed().as_millis() as u64);
+        elab_res
     }
 
     fn audit_elaborated_target(
         &mut self,
         request: &TargetAuditRequest,
-        elaborated: ElaboratedTarget,
+        elaborated: &PreparedTarget,
         on_progress: &mut (impl FnMut(TargetProgress) + Send),
     ) -> Result<Json, Failure> {
-        let ElaboratedTarget { filtered_request, roles, is_module, staged, .. } = elaborated;
+        let PreparedTarget { filtered_request, roles, is_module, staged, .. } = elaborated;
         // Re-hash `stage/control/TrustedBoundary.lean`,
         // `stage/control/TrustedBoundary.olean`, every staged source snapshot
         // in `stage/ro/`, and every Door-1-promoted `.olean` in `stage/lib/`
@@ -2304,19 +2449,15 @@ impl Checker {
             let (replay, precomputed_target_consts) = if self.admitted()?.unpinned {
                 (None, None)
             } else {
-                let mut r = self.inspect_target_with_modes_inner(
-                    &filtered_request,
-                    &is_module,
-                    true,
-                    true,
-                )?;
+                let mut r =
+                    self.inspect_target_with_modes_inner(filtered_request, is_module, true, true)?;
                 let tc = r.as_object_mut().and_then(|o| o.remove("targetConsts"));
                 (Some(r), tc)
             };
             let mut report = self.audit_target_ndjson(
-                &filtered_request,
-                &roles,
-                &is_module,
+                filtered_request,
+                roles,
+                is_module,
                 precomputed_target_consts.as_ref(),
             )?;
             if let Some(replay) = replay {
@@ -2355,7 +2496,7 @@ impl Checker {
                      nanoda_bin, con-ron, con-leche, and lean4lean",
                 ));
             }
-            self.inspect_target_with_modes_inner(&filtered_request, &is_module, true, false)?
+            self.inspect_target_with_modes_inner(filtered_request, is_module, true, false)?
         };
         let mut provenance = Vec::new();
         for module in &filtered_request.modules {
