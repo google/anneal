@@ -116,6 +116,10 @@ apply_bundle_env() {
   done <<< "$output"
 }
 
+run_pass2_canaries_check() {
+  /usr/bin/python3 -I -B ./ci/check_pass2_canaries.py --repo-root . "$@"
+}
+
 # Build CLI arguments for `ci/check_mir_differential.py`. Inside `ci-core`
 # `anneal-ws-test` (which strips `GITHUB_*`, omits `.git`, and uploads no
 # workflow artifacts), this enforces the Stage-1 differential oracle gate using
@@ -488,6 +492,8 @@ case "$MODE" in
     fi
     "$PY_BIN" -I -B ./ci/check_minirust_pin.py \
       --repo-root . --check-lean --check-anchors
+    "$PY_BIN" -I -B ./ci/check_pass2_canaries.py \
+      --repo-root . --check-static
     "$PY_BIN" -I -B ./ci/check_taxonomy_lockstep.py
     "$PY_BIN" -I -B ./ci/check_phase0_tripwires.py --mode tree
     "$PY_BIN" -I -B ./ci/check_unstable_registry.py
@@ -576,19 +582,25 @@ case "$MODE" in
     apply_bundle_env --root "$LEAN_STAGE" --lean-only
     MIRI_CACHE="${ANNEAL_CI_MIRI_CACHE_DIR:-/ci-cache/miri}"
     AUDIT_CACHE_ARGS=()
+    CANARY_CACHE_ARGS=()
     if [[ -d "$MIRI_CACHE" && -w "$MIRI_CACHE" ]]; then
       AUDIT_CACHE_ARGS=(--miri-cache-dir "$MIRI_CACHE")
+      CANARY_CACHE_ARGS=(--miri-cache-dir "$MIRI_CACHE")
     elif [[ -d "$MIRI_CACHE" ]]; then
       SCRATCH_MIRI_CACHE="${SCRATCH_ROOT}/miri-cache"
       rm -rf "$SCRATCH_MIRI_CACHE"
       cp -a "$MIRI_CACHE" "$SCRATCH_MIRI_CACHE"
       chmod -R u+w "$SCRATCH_MIRI_CACHE"
       AUDIT_CACHE_ARGS=(--miri-cache-dir "$SCRATCH_MIRI_CACHE")
+      CANARY_CACHE_ARGS=(--miri-cache-dir "$SCRATCH_MIRI_CACHE")
     fi
     cargo "${HASH_OPT_ARGS[@]}" run --locked --offline -p anneal-audit -- \
       --lean "$ANNEAL_TEST_INSTALL_ROOT/lean/bin/lean" \
       --require-correspondence \
       "${AUDIT_CACHE_ARGS[@]}"
+    run_pass2_canaries_check \
+      --lean "$ANNEAL_TEST_INSTALL_ROOT/lean/bin/lean" \
+      "${CANARY_CACHE_ARGS[@]}"
     ;;
 
   guard-mutation)

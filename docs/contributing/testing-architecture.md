@@ -147,7 +147,7 @@ anneal/
 │   │   ├── Cargo.toml
 │   │   └── src/{lib,main,capture,ctfe,driver,extract,identity,ir,lean,mono,publication,shard,tripwires}.rs
 │   ├── lean/                              # Trusted.lean + Trusted/ MIR AST, model, & semantics (19 files)
-│   └── correspondence/                    # Trusted/Correspondence* Pass-2 simulation adapter (7 files)
+│   └── correspondence/                    # Trusted/Correspondence* Pass-2 simulation adapter (6 files)
 ├── theory/                            # Pass-1 untrusted proof libraries (Anneal.*, bundle-manifest.json)
 ├── correspondence/                    # Pass-2 untrusted simulation proofs (MirCorrespondence.*, MiniRust.*)
 └── tests/                             # Zone::Tests ( rank = 1 ) — Fenced Non-TCB Verification Suites
@@ -1183,7 +1183,7 @@ blast radii remain documented below for durable architectural rationale.
   edges across `Anneal.{MirWp,PureLift,Core,ByteRun,ByteSubLens}` and
   `Anneal.{CallStackUnwind,CnfOrd,F2Simd,MirTotal,OverflowCastJoin,RefFrame}`,
   `anneal/theory/Anneal/MirWp/Canaries.lean`,
-  `anneal/correspondence/Anneal/MirCorrespondence/Canaries.lean`,
+  `anneal/ci/fixtures/canaries/Pass2CanaryProofs.lean`,
   `anneal/theory/Anneal.lean`, `anneal/theory/bundle-manifest.json` (removing
   `theory/Anneal/MirWp/Canaries.lean`; `bundled_theory.json` is now generated
   into `$OUT_DIR/bundled_theory.json` at build time rather than checked in),

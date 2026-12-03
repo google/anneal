@@ -1053,25 +1053,26 @@ or `vendor/lean-miri/` are present), `anneal-audit` executes Pass 2
    `Miri.Interpreter.ExecutionMachine` cone (`verifyMiriExecutionMachineCone`)
    and correspondence dependency cone (`closureCorr`) for purity (rejecting any
    reachable `unsafe`, `isPartial`, `.vendorMiri` `opaque`, or unapproved
-   axiom), verifies all 38 correspondence, choice-coupled, wiring,
-   `AllowedStep` soundness, byte-codec (`BytesCodecMatchesMiriClaim`, pinning
-   `Trusted.MirSemantics.{encodeVal,decodeVal}` against `lean-miri`'s
-   `Allocation` scalar accesses), and canary (`D6`–`D17`) claims
-   (`verifyCorrespondenceClaims`, enforcing universe monomorphism on every
-   claim and proof and a mechanically checked non-empty required-constants list
-   on every claim), and runs `verifyRefEvaluatorIndependence` (39 required live
-   `ExecutionMachine` `Miri.*` primitives on `[evalRefStep, initRefState]`
-   without relying on `RefAllowedStep`, `ExecutionMachine.AllowedStep` checked
-   separately on `RefAllowedStep`, fail-closed transitive module-level import
-   isolation and modular placement checking on every isolated
-   `Trusted.Correspondence.*` evaluator submodule rejecting any disallowed
-   `Trusted` import—such as `Trusted`, `Trusted.MirSemantics*`,
-   `Trusted.Correspondence`, `Trusted.Correspondence.Simulation`,
-   `Trusted.Correspondence.CanaryFixtures`, or sibling `Trusted.*` modules—and
+   axiom), verifies all 24 correspondence, choice-coupled, wiring,
+   `AllowedStep` soundness, and byte-codec (`BytesCodecMatchesMiriClaim`,
+   pinning `Trusted.MirSemantics.{encodeVal,decodeVal}` against `lean-miri`'s
+   `Allocation` scalar accesses) claims (`verifyCorrespondenceClaims`, enforcing
+   universe monomorphism on every claim and proof and a mechanically checked
+   non-empty required-constants list on every claim), and runs
+   `verifyRefEvaluatorIndependence` (39 required live `ExecutionMachine`
+   `Miri.*` primitives on `[evalRefStep, initRefState]` without relying on
+   `RefAllowedStep`, `ExecutionMachine.AllowedStep` checked separately on
+   `RefAllowedStep`, fail-closed transitive module-level import isolation and
+   modular placement checking on every isolated `Trusted.Correspondence.*`
+   evaluator submodule rejecting any disallowed `Trusted` import—such as
+   `Trusted`, `Trusted.MirSemantics*`, `Trusted.Correspondence`,
+   `Trusted.Correspondence.Simulation`, or sibling `Trusted.*` modules—and
    closed module-origin isolation restricting `Trusted` dependencies in both
    cones to `Trusted.MirAst*`, `Trusted.MirModel`, and
    `Trusted.Correspondence*`, with human review of `trusted/correspondence/`
-   and `Trusted.MirModel` remaining the semantic boundary).
+   and `Trusted.MirModel` remaining the semantic boundary). The `D6`–`D17`
+   Pass 2 canary claims and proofs live outside `trusted/` in
+   `ci/fixtures/canaries/` (`ci/check_pass2_canaries.py`).
 
 ### Pass 2 governance and remaining correspondence controls (`trusted/correspondence/` and `correspondence/`)
 

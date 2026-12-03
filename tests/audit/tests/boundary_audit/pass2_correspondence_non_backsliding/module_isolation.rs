@@ -89,4 +89,30 @@ pub(super) fn module_isolation_and_placement(harness: &mut CorrespondenceHarness
         "correspondence-audit",
         "modular correspondence layout requires reference evaluator symbol Trusted.Correspondence.evalRefStep to be defined in an isolated evaluator module, found Trusted.Correspondence",
     );
+
+    // 2f. Removed `CanaryFixtures` submodule is no longer exempt in
+    // `isRefEvalSubmodule`: a synthetic `Trusted.Correspondence.CanaryFixtures`
+    // module importing `Trusted.MirSemantics` fails evaluator import isolation.
+    harness.compile_trusted(
+        &["Trusted.MirSemantics"],
+        "Trusted.Correspondence.CanaryFixtures",
+        "prelude\nimport Init.Core\nimport Trusted.MirSemantics\n\
+         namespace Trusted.Correspondence\ndef legacyCanaryMarker : Nat := 0\nend Trusted.Correspondence\n",
+    );
+    let legacy_canary_req = CorrAuditRequestBuilder::empty(harness.search_paths.clone())
+        .with_trusted_vetted("Trusted")
+        .with_trusted_candidate("Trusted.MirModel")
+        .with_trusted_candidate("Trusted.MirHelper")
+        .with_trusted_candidate("Trusted.MirSemantics")
+        .with_trusted_candidate("Trusted.MirSemantics.SubHelper")
+        .with_corr_trusted_candidate("Trusted.Correspondence.CanaryFixtures")
+        .with_corr_trusted_candidate("Trusted.Correspondence")
+        .with_corr_theory("Anneal.MirCorrespondenceProof")
+        .with_vendor_miri("Miri.FakeStubs")
+        .build();
+    assert_policy_rejection(
+        harness.run_audit(legacy_canary_req),
+        "correspondence-audit",
+        "reference evaluator module Trusted.Correspondence.CanaryFixtures illegally imports disallowed module Trusted.MirSemantics",
+    );
 }

@@ -92,8 +92,8 @@ pub enum InspectorRequest {
     /// authenticated sysroot base on every run (cold compile and cache hit
     /// alike), kernel-replays all correspondence declarations onto that
     /// replayed vendor kernel environment, and verifies 36-root constant-cone
-    /// purity, all 38 correspondence, choice-coupled, wiring, `AllowedStep`
-    /// soundness, byte-codec, and canary claims, and
+    /// purity, all 24 correspondence, choice-coupled, wiring, `AllowedStep`
+    /// soundness, and byte-codec claims, and
     /// reference-evaluator independence (reaching all 39 live
     /// `ExecutionMachine` `Miri.*` primitives from
     /// `[evalRefStep, initRefState]` without relying on `RefAllowedStep`,

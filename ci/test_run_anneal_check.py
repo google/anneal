@@ -199,6 +199,7 @@ class OmnibusPackWiringTests(unittest.TestCase):
             ),
             "ci-tests must invoke check_experimental_isolation.py",
         )
+        self.assertIn("./ci/check_pass2_canaries.py", ci_tests_mode)
         self.assertIn("--test cli --test inspect", clippy_mode)
         self.assertIn("--lib --target wasm32-unknown-unknown", clippy_mode)
 
@@ -1898,6 +1899,7 @@ class HostAwareWorkerScalingTests(unittest.TestCase):
                     "HASH_OPT_ARGS=()\n"
                     "verify_bwrap_sandbox() { :; }\n"
                     "apply_bundle_env() { export ANNEAL_TEST_INSTALL_ROOT=/fake; }\n"
+                    "run_pass2_canaries_check() { :; }\n"
                     f"{adapted}\n"
                 )
                 subprocess.run(

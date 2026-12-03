@@ -94,7 +94,6 @@ pub const CORRESPONDENCE_ADAPTER_DIR: &str = "trusted/correspondence";
 /// Lists the repository-relative Pass 2 trusted correspondence adapter sources.
 pub const CORRESPONDENCE_ADAPTER_PATHS: &[&str] = &[
     "trusted/correspondence/Trusted/Correspondence.lean",
-    "trusted/correspondence/Trusted/Correspondence/CanaryFixtures.lean",
     "trusted/correspondence/Trusted/Correspondence/Codec.lean",
     "trusted/correspondence/Trusted/Correspondence/Config.lean",
     "trusted/correspondence/Trusted/Correspondence/Eval.lean",
@@ -116,7 +115,6 @@ pub const CORRESPONDENCE_PROOF_PATHS: &[&str] = &[
     "correspondence/Anneal/MiniRust/Translate.lean",
     "correspondence/Anneal/MiniRustProof.lean",
     "correspondence/Anneal/MirCorrespondence/ByteCodec.lean",
-    "correspondence/Anneal/MirCorrespondence/Canaries.lean",
     "correspondence/Anneal/MirCorrespondence/Codec.lean",
     "correspondence/Anneal/MirCorrespondence/CopyReturnPair.lean",
     "correspondence/Anneal/MirCorrespondence/CopyReturnScalar.lean",
@@ -160,7 +158,6 @@ pub const PROVENANCE_SOURCES: &[&str] = &[
     UPSTREAM_PIN_PATH,
     MINIRUST_UPSTREAM_PIN_PATH,
     "trusted/correspondence/Trusted/Correspondence.lean",
-    "trusted/correspondence/Trusted/Correspondence/CanaryFixtures.lean",
     "trusted/correspondence/Trusted/Correspondence/Codec.lean",
     "trusted/correspondence/Trusted/Correspondence/Config.lean",
     "trusted/correspondence/Trusted/Correspondence/Eval.lean",
@@ -177,7 +174,6 @@ pub const PROVENANCE_SOURCES: &[&str] = &[
     "correspondence/Anneal/MiniRust/Translate.lean",
     "correspondence/Anneal/MiniRustProof.lean",
     "correspondence/Anneal/MirCorrespondence/ByteCodec.lean",
-    "correspondence/Anneal/MirCorrespondence/Canaries.lean",
     "correspondence/Anneal/MirCorrespondence/Codec.lean",
     "correspondence/Anneal/MirCorrespondence/CopyReturnPair.lean",
     "correspondence/Anneal/MirCorrespondence/CopyReturnScalar.lean",

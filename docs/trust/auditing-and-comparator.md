@@ -347,8 +347,10 @@ dedicated negative refutation fixtures outside `anneal/trusted/`):
    `Layout.lean`, `Memory.lean`, `Bytes.lean`, `State.lean`, `Step.lean`,
    `Boundary.lean`, and `Contract.lean`, `655` guards; the twelfth file,
    `CanaryFixtures.lean`, is explicitly excluded as fixture/helper data
-   verified directly by Pass 1 `Trusted.MirSemantics` canaries and Pass 2
-   `Trusted.Correspondence`) alongside auditor header-import (`audit_headers`,
+   verified directly by Pass 1 `Trusted.MirSemantics` canaries—Pass 2
+   `lean-miri` correspondence canaries live outside `trusted/` in
+   `ci/fixtures/canaries/`, verified by `ci/check_pass2_canaries.py`)
+   alongside auditor header-import (`audit_headers`,
    `12` guards across `TrustedBoundary.lean` and `SpecPreflight.lean`) and
    boundary (`audit_boundary`, `67` `"spec-preflight"`, `"target-audit"`, and
    Pass-1 `"audit"` guards) checks in `TrustedBoundary.lean` (`734` Lean guards

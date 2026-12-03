@@ -430,6 +430,7 @@ class CiCoreWorkflowCases:
             bin_dir = tmp_path / "bin"
             bin_dir.mkdir()
             recorded = tmp_path / "cargo_args.txt"
+            recorded_canaries = tmp_path / "canary_args.txt"
             seen_env = tmp_path / "ambient_env.txt"
             stub_cargo = bin_dir / "cargo"
             stub_cargo.write_text(
@@ -443,7 +444,7 @@ class CiCoreWorkflowCases:
 
             # Execute the real `audit)` cache-selection logic with
             # `SCRATCH_ROOT` bound directly and stubbed
-            # `verify_bwrap_sandbox`/`apply_bundle_env`.
+            # `verify_bwrap_sandbox`/`apply_bundle_env`/`run_pass2_canaries_check`.
             adapted_body = audit_body.replace(
                 "cp -rL /opt/anneal-nix/lean-toolchain",
                 "mkdir -p",
@@ -458,11 +459,13 @@ class CiCoreWorkflowCases:
                 "HASH_OPT_ARGS=(--config 'profile.dev.package.sha2.opt-level=3')\n"
                 "verify_bwrap_sandbox() { :; }\n"
                 "apply_bundle_env() { export ANNEAL_TEST_INSTALL_ROOT=/fake/install; }\n"
+                f"run_pass2_canaries_check() {{ printf '%s\\n' \"$@\" > '{recorded_canaries}'; }}\n"
                 f"{adapted_body}\n"
             )
 
             def run_audit_probe(cache_path: Path):
                 recorded.unlink(missing_ok=True)
+                recorded_canaries.unlink(missing_ok=True)
                 seen_env.unlink(missing_ok=True)
                 env = os.environ.copy()
                 env["PATH"] = f"{bin_dir}:{env.get('PATH', '')}"
@@ -477,11 +480,14 @@ class CiCoreWorkflowCases:
                 )
                 self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
                 self.assertEqual(seen_env.read_text(), "UNSET")
-                return recorded.read_text().splitlines()
+                return (
+                    recorded.read_text().splitlines(),
+                    recorded_canaries.read_text().splitlines(),
+                )
 
             # 1. Absent cache -> cold build without --miri-cache-dir, while
             # passing the locked offline auditor flags and correspondence gate.
-            cold_args = run_audit_probe(tmp_path / "missing-cache")
+            cold_args, cold_canary_args = run_audit_probe(tmp_path / "missing-cache")
             self.assertIn("--locked", cold_args)
             self.assertIn("--offline", cold_args)
             self.assertIn("anneal-audit", cold_args)
@@ -489,13 +495,26 @@ class CiCoreWorkflowCases:
             self.assertIn("/fake/install/lean/bin/lean", cold_args)
             self.assertIn("--require-correspondence", cold_args)
             self.assertNotIn("--miri-cache-dir", cold_args)
+            self.assertEqual(
+                cold_canary_args,
+                ["--lean", "/fake/install/lean/bin/lean"],
+            )
 
             # 2. Writable cache -> passes --miri-cache-dir directly.
             rw_cache = tmp_path / "rw-cache"
             rw_cache.mkdir()
-            rw_args = run_audit_probe(rw_cache)
+            rw_args, rw_canary_args = run_audit_probe(rw_cache)
             self.assertIn("--miri-cache-dir", rw_args)
             self.assertIn(str(rw_cache), rw_args)
+            self.assertEqual(
+                rw_canary_args,
+                [
+                    "--lean",
+                    "/fake/install/lean/bin/lean",
+                    "--miri-cache-dir",
+                    str(rw_cache),
+                ],
+            )
 
             # 3. Read-only cache -> copies to scratch and passes scratch dir.
             ro_cache = tmp_path / "ro-cache"
@@ -503,12 +522,21 @@ class CiCoreWorkflowCases:
             (ro_cache / "marker.olean").write_text("olean")
             ro_cache.chmod(0o555)
             try:
-                ro_args = run_audit_probe(ro_cache)
+                ro_args, ro_canary_args = run_audit_probe(ro_cache)
             finally:
                 ro_cache.chmod(0o755)
             if os.geteuid() != 0:
                 self.assertIn("--miri-cache-dir", ro_args)
                 self.assertIn(str(scratch_miri), ro_args)
+                self.assertEqual(
+                    ro_canary_args,
+                    [
+                        "--lean",
+                        "/fake/install/lean/bin/lean",
+                        "--miri-cache-dir",
+                        str(scratch_miri),
+                    ],
+                )
                 self.assertTrue((scratch_miri / "marker.olean").is_file())
 
         # Exercise `prepare_omnibus_payload`'s cache-directory handling
@@ -810,6 +838,24 @@ class CiCoreWorkflowCases:
                 includes,
                 f"anneal-audit must include {required!r}",
             )
+        for required in (
+            "ci/check_pass2_canaries.py",
+            "ci/fixtures/canaries/**",
+        ):
+            self.assertIn(
+                required,
+                includes,
+                f"anneal-audit must include {required!r}",
+            )
+        for non_canary_cid in ("anneal-ws-meta", "anneal-ws-test"):
+            non_canary_includes = {
+                pat
+                for entry in checks_by_id[non_canary_cid].get("inputs", [])
+                if entry.get("kind") == "glob"
+                for pat in entry.get("include", [])
+            }
+            self.assertNotIn("ci/check_pass2_canaries.py", non_canary_includes)
+            self.assertNotIn("ci/fixtures/canaries/**", non_canary_includes)
         self.assertNotIn("crates/**", includes)
         self.assertNotIn("tools/**", includes)
         expected_excludes = {

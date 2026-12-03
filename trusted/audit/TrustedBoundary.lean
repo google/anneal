@@ -173,8 +173,9 @@ across ten JSON IPC modes (`run` and `main`):
   `correspondence/`) directly on top of that replayed vendor kernel
   environment, checks that the 36-root `Miri.Interpreter.ExecutionMachine` cone
   and correspondence cone are free of `unsafe`, `partial`, `.vendorMiri`
-  `opaque`, and unapproved axioms, and verifies all 38 Pass 2 correspondence,
-  wiring, and canary claims plus reference-evaluator independence checks.
+  `opaque`, and unapproved axioms, and verifies all 24 Pass 2 correspondence,
+  wiring, `AllowedStep` soundness, and byte-codec claims plus
+  reference-evaluator independence checks.
 - **`"target-export"` (isolated structural proof-artifact exporter):**
   Runs in a dedicated sandboxed child process with no write access to the
   verdict output of `"target-audit"`. It imports the compiled target artifacts
@@ -6300,17 +6301,13 @@ def requireCorrClaimProof (env : Environment)
   requireClaimProof env corrLocals `Trusted.Correspondence
     `Anneal.MirCorrespondenceProof claimName none proofName reqConsts
 
-/-- Verify that all 38 Pass 2 correspondence, choice-coupled, wiring,
-`AllowedStep` soundness, byte-codec, and canary (`D6`–`D17`) claims—covering
-aggregate and choice-coupled correspondence and fault equivalence,
-`ExecutionMachine.step` / `OperandMachine.evalOperand` /
-`LocalAccess.evalOperand` `deinitMovedPlace` wiring, `RefStep` soundness for
-`RefAllowedStep`, codec round-trip, constructor preservation, uniqueness,
-simulation, `Trusted.MirSemantics` byte encoding against `lean-miri`
-`Allocation` scalar accesses, and canaries (including `char` comparison,
-`BinOp.cmp`, and `char` `switchInt` in `D14`, `CastKind.intToInt` in `D15`,
-`BinOp.*WithOverflow` pairs in `D16`, and intra-crate `.call` + pinned
-`core::num` `.sysrootCall` in `D17`)—are present in
+/-- Verify that all 24 Pass 2 correspondence, choice-coupled, wiring,
+`AllowedStep` soundness, and byte-codec claims—covering aggregate and
+choice-coupled correspondence and fault equivalence, `ExecutionMachine.step` /
+`OperandMachine.evalOperand` / `LocalAccess.evalOperand` `deinitMovedPlace`
+wiring, `RefStep` soundness for `RefAllowedStep`, codec round-trip, constructor
+preservation, uniqueness, simulation, and `Trusted.MirSemantics` byte encoding
+against `lean-miri` `Allocation` scalar accesses—are present in
 `Trusted.Correspondence`, reference their required semantic definitions (so
 replacing any claim with `True` fails CI), and are proved with exact claim-type
 equality in `Anneal.MirCorrespondenceProof`. -/
@@ -6448,87 +6445,6 @@ def verifyCorrespondenceClaims (env : Environment)
         [`Trusted.MirSemantics.Diverges,
           `Trusted.Correspondence.RefDiverges,
           `Trusted.Correspondence.encodeProg]),
-      (`Trusted.Correspondence.CanaryD6UseAfterMoveUbClaim,
-        `Anneal.MirCorrespondenceProof.canary_D6_use_after_move_ub,
-        [`Trusted.Correspondence.progUseAfterMoveD6,
-          `Trusted.MirSemantics.ReachesResult,
-          `Trusted.MirSemantics.WellFormed,
-          `Trusted.Correspondence.RefReachesOutcome,
-          `Trusted.Correspondence.encodeProg]),
-      (`Trusted.Correspondence.CanaryD7aBinopCopyThenMoveOkClaim,
-        `Anneal.MirCorrespondenceProof.canary_D7a_binop_copy_then_move_ok,
-        [`Trusted.Correspondence.progBinOpCopyThenMoveD7a,
-          `Trusted.MirSemantics.WellFormed,
-          `Trusted.MirSemantics.Behavior,
-          `Trusted.Correspondence.RefWellFormed,
-          `Trusted.Correspondence.RefBehavior,
-          `Trusted.Correspondence.encodeProg]),
-      (`Trusted.Correspondence.CanaryD7bBinopMoveThenCopyUbClaim,
-        `Anneal.MirCorrespondenceProof.canary_D7b_binop_move_then_copy_ub,
-        [`Trusted.Correspondence.progBinOpMoveThenCopyD7b,
-          `Trusted.MirSemantics.ReachesResult,
-          `Trusted.MirSemantics.WellFormed,
-          `Trusted.Correspondence.RefReachesOutcome,
-          `Trusted.Correspondence.encodeProg]),
-      (`Trusted.Correspondence.CanaryD7cBinopMoveThenMoveUbClaim,
-        `Anneal.MirCorrespondenceProof.canary_D7c_binop_move_then_move_ub,
-        [`Trusted.Correspondence.progBinOpMoveThenMoveD7c,
-          `Trusted.MirSemantics.ReachesResult,
-          `Trusted.MirSemantics.WellFormed,
-          `Trusted.Correspondence.RefReachesOutcome,
-          `Trusted.Correspondence.encodeProg]),
-      (`Trusted.Correspondence.CanaryD8SelfMoveOkClaim,
-        `Anneal.MirCorrespondenceProof.canary_D8_self_move_ok,
-        [`Trusted.Correspondence.progSelfMoveD8,
-          `Trusted.MirSemantics.WellFormed,
-          `Trusted.MirSemantics.Behavior,
-          `Trusted.Correspondence.RefWellFormed,
-          `Trusted.Correspondence.RefBehavior,
-          `Trusted.Correspondence.encodeProg]),
-      (`Trusted.Correspondence.CanaryD9MoveUnitZstOkClaim,
-        `Anneal.MirCorrespondenceProof.canary_D9_move_unit_zst_ok,
-        [`Trusted.Correspondence.progMoveUnitZstD9,
-          `Trusted.MirSemantics.WellFormed,
-          `Trusted.MirSemantics.Behavior,
-          `Trusted.Correspondence.RefWellFormed,
-          `Trusted.Correspondence.RefBehavior,
-          `Trusted.Correspondence.encodeProg]),
-      (`Trusted.Correspondence.CanaryD10AddUncheckedOverflowUbClaim,
-        `Anneal.MirCorrespondenceProof.canary_D10_add_unchecked_overflow_ub,
-        [`Trusted.MirSemantics.progAddUncheckedU32,
-          `Trusted.MirSemantics.progAddU32,
-          `Trusted.MirSemantics.ReachesResult,
-          `Trusted.MirSemantics.WellFormed,
-          `Trusted.Correspondence.RefReachesOutcome,
-          `Trusted.MirSemantics.Behavior,
-          `Trusted.Correspondence.RefBehavior,
-          `Trusted.Correspondence.encodeProg]),
-      (`Trusted.Correspondence.CanaryD11EnumDiscriminantAndConstOkClaim,
-       `Anneal.MirCorrespondenceProof.canary_D11_enum_discriminant_and_const_ok,
-       [`Trusted.MirSemantics.progEnumExplicitReprU8,
-         `Trusted.MirSemantics.progEnumSignedTagIsize,
-         `Trusted.MirSemantics.WellFormed,
-         `Trusted.MirSemantics.Behavior,
-         `Trusted.Correspondence.RefWellFormed,
-         `Trusted.Correspondence.RefBehavior,
-         `Trusted.Correspondence.encodeProg]),
-      (`Trusted.Correspondence.CanaryD12ZstEnumMoveAndDiscrOkClaim,
-       `Anneal.MirCorrespondenceProof.canary_D12_zst_enum_move_and_discr_ok,
-       [`Trusted.MirSemantics.progZstSingleEnumImplicitRet,
-         `Trusted.MirSemantics.progZstSingleEnumMoveAndDiscr,
-         `Trusted.MirSemantics.WellFormed,
-         `Trusted.MirSemantics.Behavior,
-         `Trusted.Correspondence.RefWellFormed,
-         `Trusted.Correspondence.RefBehavior,
-         `Trusted.Correspondence.encodeProg]),
-      (`Trusted.Correspondence.CanaryD13EnumInvalidTagAndUninitUbClaim,
-       `Anneal.MirCorrespondenceProof.canary_D13_enum_invalid_tag_and_uninit_ub,
-       [`Trusted.MirSemantics.progEnumInvalidTagConstUb,
-         `Trusted.MirSemantics.progEnumUninitDiscrUb,
-         `Trusted.MirSemantics.ReachesResult,
-         `Trusted.MirSemantics.WellFormed,
-         `Trusted.Correspondence.RefReachesOutcome,
-         `Trusted.Correspondence.encodeProg]),
       (`Trusted.Correspondence.RefStepSoundForAllowedStepClaim,
        `Anneal.MirCorrespondenceProof.refStep_sound_for_allowedStep_holds,
        [`Trusted.Correspondence.RefStep,
@@ -6542,74 +6458,7 @@ def verifyCorrespondenceClaims (env : Environment)
          `Miri.Memory.Allocation.writeScalar,
          `Miri.Memory.Allocation.getBytesUnchecked,
          `Miri.Memory.Allocation.readScalar,
-         `Miri.Memory.Allocation.writeUninit]),
-      (`Trusted.Correspondence.CanaryD14CharCmpAndSwitchOkClaim,
-       `Anneal.MirCorrespondenceProof.canary_D14_char_cmp_and_switch_ok,
-       [`Trusted.MirSemantics.mkBinOpProg,
-         `Trusted.MirAst.BinOp.cmp,
-         `Trusted.MirAst.MirTy.char,
-         `Trusted.MirSemantics.mkCmpDiscriminantProg,
-         `Trusted.MirSemantics.progCharSwitch,
-         `Trusted.MirSemantics.WellFormed,
-         `Trusted.MirSemantics.Behavior,
-         `Trusted.Correspondence.RefWellFormed,
-         `Trusted.Correspondence.RefBehavior,
-         `Trusted.Correspondence.encodeProg]),
-      (`Trusted.Correspondence.CanaryD15IntToIntCastClaim,
-       `Anneal.MirCorrespondenceProof.canary_D15_int_to_int_cast,
-       [`Trusted.MirSemantics.mkIntToIntCastProg,
-         `Trusted.MirAst.MirTy.char,
-         `Trusted.MirSemantics.WellFormed,
-         `Trusted.MirSemantics.Behavior,
-         `Trusted.MirSemantics.ReachesResult,
-         `Trusted.Correspondence.RefWellFormed,
-         `Trusted.Correspondence.RefBehavior,
-         `Trusted.Correspondence.RefReachesOutcome,
-         `Trusted.Correspondence.encodeProg]),
-      (`Trusted.Correspondence.CanaryD16WithOverflowOkClaim,
-       `Anneal.MirCorrespondenceProof.canary_D16_with_overflow_ok,
-       [`Trusted.MirSemantics.mkBinOpProg,
-         `Trusted.MirSemantics.overflowPairTy,
-         `Trusted.MirAst.BinOp.addWithOverflow,
-         `Trusted.MirAst.BinOp.subWithOverflow,
-         `Trusted.MirSemantics.WellFormed,
-         `Trusted.MirSemantics.Behavior,
-         `Trusted.Correspondence.RefWellFormed,
-         `Trusted.Correspondence.RefBehavior,
-         `Trusted.Correspondence.encodeProg]),
-      (`Trusted.Correspondence.CanaryD17CallAndSysrootCallClaim,
-       `Anneal.MirCorrespondenceProof.canary_D17_call_and_sysroot_call,
-       [`Trusted.Correspondence.progDirectCallD17,
-         `Trusted.Correspondence.progSysrootUncheckedAddOkD17,
-         `Trusted.Correspondence.progSysrootUncheckedAddUbD17,
-         `Trusted.Correspondence.queryU16_19,
-         `Trusted.MirSemantics.queryEmpty,
-         `Trusted.MirSemantics.scalarNatVal,
-         `Trusted.MirSemantics.WellFormed,
-         `Trusted.MirSemantics.Behavior,
-         `Trusted.MirSemantics.ReachesResult,
-         `Trusted.Correspondence.RefWellFormed,
-         `Trusted.Correspondence.RefBehavior,
-         `Trusted.Correspondence.RefReachesOutcome,
-         `Trusted.Correspondence.encodeProg]),
-      (`Trusted.Correspondence.CanaryD17AssertPanicAbortClaim,
-       `Anneal.MirCorrespondenceProof.canary_D17_assert_panic_abort,
-       [`Trusted.Correspondence.mkAssertProg,
-         `Trusted.MirAst.PanicStrategy.abort,
-         `Trusted.MirAst.PanicStrategy.unwind,
-         `Trusted.MirAst.AssertKind.divByZero,
-         `Trusted.MirAst.AssertKind.boundsCheck,
-         `Trusted.MirAst.AssertKind.misalignedPtrDeref,
-         `Trusted.MirAst.UnwindAction.continue_,
-         `Trusted.MirAst.UnwindAction.cleanup,
-         `Trusted.MirSemantics.TerminalOut.aborted,
-         `Trusted.MirSemantics.WellFormed,
-         `Trusted.MirSemantics.Behavior,
-         `Trusted.MirSemantics.ReachesResult,
-         `Trusted.Correspondence.RefWellFormed,
-         `Trusted.Correspondence.RefBehavior,
-         `Trusted.Correspondence.RefReachesOutcome,
-         `Trusted.Correspondence.encodeProg])] do
+         `Miri.Memory.Allocation.writeUninit])] do
     requireCorrClaimProof env corrLocals claimName proofName reqConsts
 
 /-- Return `true` when `modName` is an allowlisted `Trusted` module permitted in
@@ -6626,21 +6475,20 @@ def isAllowedRefTrustedModule (modName : Name) : Bool :=
 /-- Return `true` when `modName` is a `Trusted.Correspondence.*` submodule
 belonging to the isolated reference-evaluator layer (every
 `Trusted.Correspondence.*` module other than the umbrella
-`Trusted.Correspondence` and the bridge/canary modules
-`Trusted.Correspondence.{Simulation,CanaryFixtures}`). -/
+`Trusted.Correspondence` and the bridge module
+`Trusted.Correspondence.Simulation`). -/
 def isRefEvalSubmodule (modName : Name) : Bool :=
   (`Trusted.Correspondence).isPrefixOf modName &&
   modName != `Trusted.Correspondence &&
-  modName != `Trusted.Correspondence.Simulation &&
-  modName != `Trusted.Correspondence.CanaryFixtures
+  modName != `Trusted.Correspondence.Simulation
 
 /-- Return `true` when `modName` is an allowlisted `Trusted` module permitted in
 the transitive import closure of the isolated `M_ref` evaluator submodules:
 `Trusted.MirAst*`, `Trusted.MirModel`, or an isolated `Trusted.Correspondence.*`
 evaluator submodule itself. Every other `Trusted` module—including `Trusted`,
 `Trusted.MirSemantics*`, `Trusted.Correspondence`,
-`Trusted.Correspondence.Simulation`, `Trusted.Correspondence.CanaryFixtures`,
-and any sibling `Trusted.*` module—is excluded fail-closed. -/
+`Trusted.Correspondence.Simulation`, and any sibling `Trusted.*` module—is
+excluded fail-closed. -/
 def isAllowedRefEvalImportTrustedModule (modName : Name) : Bool :=
   (`Trusted.MirAst).isPrefixOf modName ||
   modName == `Trusted.MirModel ||
@@ -6654,16 +6502,16 @@ separately reaches `Miri.Interpreter.ExecutionMachine.AllowedStep`, that every
 isolated `Trusted.Correspondence.*` evaluator submodule never directly or
 transitively imports any disallowed `Trusted` module (including `Trusted`,
 `Trusted.MirSemantics*`, `Trusted.Correspondence`,
-`Trusted.Correspondence.Simulation`, `Trusted.Correspondence.CanaryFixtures`, or
-sibling `Trusted.*` modules), that in a modular correspondence layout
-`evalRefStep`, `initRefState`, and `RefAllowedStep` are all defined inside those
-isolated evaluator submodules, and that both the evaluator cone and the
-`RefAllowedStep` cone reference only allowlisted `Trusted` modules
-(`Trusted.MirAst*`, `Trusted.MirModel`, and `Trusted.Correspondence*`)—never
-`Trusted.MirSemantics`, `Trusted.MirSemantics.*`, or any other `Trusted` module.
-This enforces closed module-origin isolation across the full `M_anneal`
-operational-rule cone rather than a manually curated symbol denylist; human
-review of `trusted/correspondence/` and `Trusted.MirModel` remains the semantic
+`Trusted.Correspondence.Simulation`, or sibling `Trusted.*` modules), that in
+a modular correspondence layout `evalRefStep`, `initRefState`, and
+`RefAllowedStep` are all defined inside those isolated evaluator submodules,
+and that both the evaluator cone and the `RefAllowedStep` cone reference only
+allowlisted `Trusted` modules (`Trusted.MirAst*`, `Trusted.MirModel`, and
+`Trusted.Correspondence*`)—never `Trusted.MirSemantics`,
+`Trusted.MirSemantics.*`, or any other `Trusted` module. This enforces closed
+module-origin isolation across the full `M_anneal` operational-rule cone rather
+than a manually curated symbol denylist; human review of
+`trusted/correspondence/` and `Trusted.MirModel` remains the semantic
 boundary. -/
 def verifyRefEvaluatorIndependence (env : Environment)
     (roles : Std.HashMap Name CorrOrigin) (corrModSet : NameSet)
@@ -6997,10 +6845,9 @@ def replayCorrAndVendor (sysrootStr : String)
   return (miriReplayed, corrReplayed)
 
 /-- Verify the 36-root `Miri.Interpreter.ExecutionMachine` cone and—when
-Pass 2 correspondence modules are present—all 38 correspondence, choice-coupled,
-wiring, `AllowedStep` soundness, byte-codec, and canary claims,
-reference-evaluator independence, and the correspondence dependency cone in a
-dedicated scope. -/
+Pass 2 correspondence modules are present—all 24 correspondence, choice-coupled,
+wiring, `AllowedStep` soundness, and byte-codec claims, reference-evaluator
+independence, and the correspondence dependency cone in a dedicated scope. -/
 def verifyCorrConesAndClaims
     (foundation allTrusted allTheory vendorMiri : Array Name)
     (roles : Std.HashMap Name CorrOrigin)

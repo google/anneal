@@ -14,7 +14,6 @@ pub struct ProofsSpec {
     pub corr_choices: String,
     pub fault_choices: String,
     pub wiring: String,
-    pub d6: String,
     pub ref_step_allowed: String,
     pub bytes_codec: String,
 }
@@ -25,7 +24,6 @@ impl ProofsSpec {
             corr_choices: "⟨True.intro, True.intro, True.intro, True.intro, True.intro, True.intro, True.intro, True.intro, Eq.refl _⟩".to_string(),
             fault_choices: "⟨True.intro, True.intro, Eq.refl _⟩".to_string(),
             wiring: "⟨Eq.refl _, Eq.refl _, Eq.refl _, Eq.refl _, Eq.refl _, Eq.refl _⟩".to_string(),
-            d6: "⟨Eq.refl _, True.intro, True.intro, True.intro⟩".to_string(),
             ref_step_allowed: "⟨True.intro, Eq.refl _⟩".to_string(),
             bytes_codec: "⟨Eq.refl _, Eq.refl _, Eq.refl _, Eq.refl _⟩".to_string(),
         }
@@ -63,35 +61,6 @@ impl ProofsSpec {
              theorem behavior_of_refBehavior : BehaviorOfRefBehaviorClaim := ⟨True.intro, True.intro, Eq.refl _⟩\n\
              theorem behavior_iff_refBehavior : BehaviorIffRefBehaviorClaim := ⟨True.intro, True.intro, Eq.refl _⟩\n\
              theorem diverges_iff_refDiverges : DivergesIffRefDivergesClaim := ⟨True.intro, True.intro, Eq.refl _⟩\n\
-             theorem canary_D6_use_after_move_ub : CanaryD6UseAfterMoveUbClaim := {d6}\n\
-             theorem canary_D7a_binop_copy_then_move_ok : CanaryD7aBinopCopyThenMoveOkClaim :=\n\
-               ⟨Eq.refl _, True.intro, True.intro, True.intro, True.intro⟩\n\
-             theorem canary_D7b_binop_move_then_copy_ub : CanaryD7bBinopMoveThenCopyUbClaim :=\n\
-               ⟨Eq.refl _, True.intro, True.intro, True.intro⟩\n\
-             theorem canary_D7c_binop_move_then_move_ub : CanaryD7cBinopMoveThenMoveUbClaim :=\n\
-               ⟨Eq.refl _, True.intro, True.intro, True.intro⟩\n\
-             theorem canary_D8_self_move_ok : CanaryD8SelfMoveOkClaim :=\n\
-               ⟨Eq.refl _, True.intro, True.intro, True.intro, True.intro⟩\n\
-             theorem canary_D9_move_unit_zst_ok : CanaryD9MoveUnitZstOkClaim :=\n\
-               ⟨Eq.refl _, True.intro, True.intro, True.intro, True.intro⟩\n\
-             theorem canary_D10_add_unchecked_overflow_ub : CanaryD10AddUncheckedOverflowUbClaim :=\n\
-               ⟨Eq.refl _, Eq.refl _, True.intro, True.intro, True.intro, True.intro, True.intro⟩\n\
-             theorem canary_D11_enum_discriminant_and_const_ok : CanaryD11EnumDiscriminantAndConstOkClaim :=\n\
-               ⟨Eq.refl _, Eq.refl _, True.intro, True.intro, True.intro, True.intro⟩\n\
-             theorem canary_D12_zst_enum_move_and_discr_ok : CanaryD12ZstEnumMoveAndDiscrOkClaim :=\n\
-               ⟨Eq.refl _, Eq.refl _, True.intro, True.intro, True.intro, True.intro⟩\n\
-             theorem canary_D13_enum_invalid_tag_and_uninit_ub : CanaryD13EnumInvalidTagAndUninitUbClaim :=\n\
-               ⟨Eq.refl _, Eq.refl _, True.intro, True.intro, True.intro⟩\n\
-             theorem canary_D14_char_cmp_and_switch_ok : CanaryD14CharCmpAndSwitchOkClaim :=\n\
-               ⟨Eq.refl _, Eq.refl _, Eq.refl _, True.intro, True.intro, True.intro, True.intro⟩\n\
-             theorem canary_D15_int_to_int_cast : CanaryD15IntToIntCastClaim :=\n\
-               ⟨Eq.refl _, Eq.refl _, True.intro, True.intro, True.intro, True.intro, True.intro, True.intro⟩\n\
-             theorem canary_D16_with_overflow_ok : CanaryD16WithOverflowOkClaim :=\n\
-               ⟨Eq.refl _, Eq.refl _, Eq.refl _, True.intro, True.intro, True.intro, True.intro⟩\n\
-             theorem canary_D17_call_and_sysroot_call : CanaryD17CallAndSysrootCallClaim :=\n\
-               ⟨Eq.refl _, Eq.refl _, Eq.refl _, Eq.refl _, True.intro, True.intro, True.intro, True.intro, True.intro, True.intro⟩\n\
-             theorem canary_D17_assert_panic_abort : CanaryD17AssertPanicAbortClaim :=\n\
-               ⟨Eq.refl _, Eq.refl _, Eq.refl _, Eq.refl _, Eq.refl _, Eq.refl _, True.intro, True.intro, True.intro, True.intro, True.intro, True.intro, Eq.refl _⟩\n\
              theorem refStep_sound_for_allowedStep_holds : RefStepSoundForAllowedStepClaim :=\n\
                {ref_step_allowed}\n\
              theorem bytes_codec_matches_miri : BytesCodecMatchesMiriClaim :=\n\
@@ -100,7 +69,6 @@ impl ProofsSpec {
             corr_choices = self.corr_choices,
             fault_choices = self.fault_choices,
             wiring = self.wiring,
-            d6 = self.d6,
             ref_step_allowed = self.ref_step_allowed,
             bytes_codec = self.bytes_codec,
         )

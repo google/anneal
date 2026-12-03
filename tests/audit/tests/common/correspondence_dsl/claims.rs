@@ -8,10 +8,12 @@
 
 //! The `Trusted.Correspondence` claims spec and canonical claim bodies.
 
-mod canary_defs;
-
-use self::canary_defs::{CANARY_D7_TO_D10_DEFS, CANARY_D14_TO_D17_DEFS};
-pub use self::canary_defs::{VALID_BYTES_CODEC_DEF, VALID_D11_DEF, VALID_D12_DEF, VALID_D13_DEF};
+/// Canonical `BytesCodecMatchesMiriClaim` body for substring replacement tests.
+pub const VALID_BYTES_CODEC_DEF: &str = "def BytesCodecMatchesMiriClaim : Prop :=\n\
+               Trusted.MirSemantics.encodeVal = Trusted.MirSemantics.decodeVal ∧\n\
+               Trusted.MirSemantics.profileTargetEndian = Miri.Memory.Allocation.writeScalar ∧\n\
+               Miri.Memory.Allocation.getBytesUnchecked = Miri.Memory.Allocation.readScalar ∧\n\
+               Miri.Memory.Allocation.writeUninit = Miri.Memory.Allocation.writeUninit\n";
 
 /// Declarative spec for `Trusted.Correspondence`.
 #[derive(Clone, Debug)]
@@ -22,7 +24,6 @@ pub struct ClaimsSpec {
     pub corr_choices: Option<String>,
     pub fault_choices: Option<String>,
     pub wiring: Option<String>,
-    pub d6: Option<String>,
     pub ref_step_allowed: Option<String>,
     pub replacements: Vec<(String, String)>,
 }
@@ -36,7 +37,6 @@ impl ClaimsSpec {
             corr_choices: None,
             fault_choices: None,
             wiring: None,
-            d6: None,
             ref_step_allowed: None,
             replacements: Vec::new(),
         }
@@ -82,10 +82,6 @@ impl ClaimsSpec {
              Miri.Interpreter.MachineHooks.takeLastPendingMoveDeinit = Miri.Interpreter.MachineHooks.recordPendingMoveDeinit ∧\n\
              Miri.Interpreter.FnArg.copyFnArg = Miri.Interpreter.Call.deinitInPlaceArg",
         );
-        let d6_def = self.d6.as_deref().unwrap_or(
-            "progUseAfterMoveD6 = encodeProg ∧ Trusted.MirSemantics.ReachesResult ∧\n\
-             Trusted.MirSemantics.WellFormed ∧ RefReachesOutcome",
-        );
         let ref_step_allowed_def = self
             .ref_step_allowed
             .as_deref()
@@ -116,17 +112,6 @@ impl ClaimsSpec {
              def RefReachesOutcome : Prop := True\n\
              def faultToRefOutcome : Nat := 0\n\
              def refReadReturnVal : Nat := 0\n\
-             def progUseAfterMoveD6 : Nat := 0\n\
-             def progBinOpCopyThenMoveD7a : Nat := 0\n\
-             def progBinOpMoveThenCopyD7b : Nat := 0\n\
-             def progBinOpMoveThenMoveD7c : Nat := 0\n\
-             def progSelfMoveD8 : Nat := 0\n\
-             def progMoveUnitZstD9 : Nat := 0\n\
-             def progDirectCallD17 : Nat := 0\n\
-             def progSysrootUncheckedAddOkD17 : Nat := 0\n\
-             def progSysrootUncheckedAddUbD17 : Nat := 0\n\
-             def queryU16_19 : Nat := 0\n\
-             def mkAssertProg : Nat := 0\n\
              def transitiveSubHelper : Nat := Trusted.MirSemantics.subEvalHelper\n\
              def initRefState : Nat := {init_ref_state}\n\
              def evalRefStep : Nat := {eval_ref_step}\n\
@@ -170,12 +155,6 @@ impl ClaimsSpec {
                Trusted.MirSemantics.Behavior ∧ RefBehavior ∧ encodeProg = encodeProg\n\
              def DivergesIffRefDivergesClaim : Prop :=\n\
                Trusted.MirSemantics.Diverges ∧ RefDiverges ∧ encodeProg = encodeProg\n\
-             def CanaryD6UseAfterMoveUbClaim : Prop := {d6_def}\n\
-             {CANARY_D7_TO_D10_DEFS}\
-             {VALID_D11_DEF}\
-             {VALID_D12_DEF}\
-             {VALID_D13_DEF}\
-             {CANARY_D14_TO_D17_DEFS}\
              def RefStepSoundForAllowedStepClaim : Prop := {ref_step_allowed_def}\n\
              {VALID_BYTES_CODEC_DEF}\
              end Trusted.Correspondence\n",

@@ -19,7 +19,6 @@ import Anneal.MirCorrespondence.MemRoundTrip
 import Anneal.MirCorrespondence.RvalueStep
 import Anneal.MirCorrespondence.StmtTermStep
 import Anneal.MirCorrespondence.InitAndSim
-import Anneal.MirCorrespondence.Canaries
 import Anneal.MirCorrespondence.LayoutAndAlign
 import Anneal.MirCorrespondence.MiriMemoryBridge
 import Anneal.MirCorrespondence.RefinementBundles
@@ -40,11 +39,11 @@ open Anneal.MirCorrespondence
 /-!
 # MIR Correspondence Proof Hub (`Anneal.MirCorrespondenceProof`)
 
-Thin Pass 2 entry module forwarding all 38 locked Profile v1 correspondence,
-wiring, codec, simulation, byte-codec, and non-vacuity canary (`D6`–`D17`)
-theorems, together with unlocked, untrusted-origin Profile v2
-(`evalStepV2` / `CallerMemory`) correspondence evidence under
-`Anneal.MirCorrespondence.*`: domain-relativized safety refinement
+Thin Pass 2 entry module forwarding all 24 locked Profile v1 correspondence,
+wiring, codec, simulation, and byte-codec theorems, together with unlocked,
+untrusted-origin Profile v2 (`evalStepV2` / `CallerMemory`) correspondence
+evidence under `Anneal.MirCorrespondence.*`: domain-relativized safety
+refinement
 (`SafetyRefinementV2On`, supporting `SatisfiesPostV2`–`UnitTheoremV2`
 transfers), bidirectional fault-equivalence (`BiFaultEquivV2On`),
 conservative-edge separations (`Edge 1`–`Edge 3`), seven canary
@@ -148,50 +147,6 @@ theorem behavior_iff_refBehavior : BehaviorIffRefBehaviorClaim :=
 theorem diverges_iff_refDiverges : DivergesIffRefDivergesClaim :=
   diverges_iff_refDiverges_base
 
-theorem canary_D6_use_after_move_ub : CanaryD6UseAfterMoveUbClaim :=
-  canary_D6_use_after_move_ub_base
-
-theorem canary_D7a_binop_copy_then_move_ok : CanaryD7aBinopCopyThenMoveOkClaim :=
-  canary_D7a_binop_copy_then_move_ok_base
-
-theorem canary_D7b_binop_move_then_copy_ub : CanaryD7bBinopMoveThenCopyUbClaim :=
-  canary_D7b_binop_move_then_copy_ub_base
-
-theorem canary_D7c_binop_move_then_move_ub : CanaryD7cBinopMoveThenMoveUbClaim :=
-  canary_D7c_binop_move_then_move_ub_base
-
-theorem canary_D8_self_move_ok : CanaryD8SelfMoveOkClaim :=
-  canary_D8_self_move_ok_base
-
-theorem canary_D9_move_unit_zst_ok : CanaryD9MoveUnitZstOkClaim :=
-  canary_D9_move_unit_zst_ok_base
-
-theorem canary_D10_add_unchecked_overflow_ub : CanaryD10AddUncheckedOverflowUbClaim :=
-  canary_D10_add_unchecked_overflow_ub_base
-
-theorem canary_D11_enum_discriminant_and_const_ok : CanaryD11EnumDiscriminantAndConstOkClaim :=
-  canary_D11_enum_discriminant_and_const_ok_base
-
-theorem canary_D12_zst_enum_move_and_discr_ok : CanaryD12ZstEnumMoveAndDiscrOkClaim :=
-  canary_D12_zst_enum_move_and_discr_ok_base
-
-theorem canary_D13_enum_invalid_tag_and_uninit_ub : CanaryD13EnumInvalidTagAndUninitUbClaim :=
-  canary_D13_enum_invalid_tag_and_uninit_ub_base
-
-theorem canary_D14_char_cmp_and_switch_ok : CanaryD14CharCmpAndSwitchOkClaim :=
-  canary_D14_char_cmp_and_switch_ok_base
-
-theorem canary_D15_int_to_int_cast : CanaryD15IntToIntCastClaim :=
-  canary_D15_int_to_int_cast_base
-
-theorem canary_D16_with_overflow_ok : CanaryD16WithOverflowOkClaim :=
-  canary_D16_with_overflow_ok_base
-
-theorem canary_D17_call_and_sysroot_call : CanaryD17CallAndSysrootCallClaim :=
-  canary_D17_call_and_sysroot_call_base
-
-theorem canary_D17_assert_panic_abort : CanaryD17AssertPanicAbortClaim :=
-  canary_D17_assert_panic_abort_base
 theorem refStep_sound_for_allowedStep_holds : RefStepSoundForAllowedStepClaim :=
   refStep_sound_for_allowedStep_base
 

@@ -123,9 +123,8 @@ vendor/minirust/                Vendored MiniRust operational specification
                                 locked in `ci/check_minirust_pin.py`)
 
 trusted/correspondence/Trusted/ Correspondence TCB specification (Pass 2)
-  Correspondence.lean           Hub + locked *Claim constants (38 claims:
-  Correspondence/               Codec, State, Config, Eval, Simulation,
-                                CanaryFixtures;
+  Correspondence.lean           Hub + locked *Claim constants (24 claims:
+  Correspondence/               Codec, State, Config, Eval, Simulation;
                                 -- anneal-trust-tier: candidate:mir_semantics)
 
 correspondence/Anneal/          Untrusted correspondence proof (Pass 2)
@@ -139,13 +138,13 @@ correspondence/Anneal/          Untrusted correspondence proof (Pass 2)
                                 EnumEquiv, MemAlloc, ValidateLocal, ByteCodec,
                                 LayoutAndAlign, MiriMemoryBridge, RetPlace,
                                 CopyReturnScalar, CopyReturnPair, MemRoundTrip,
-                                RvalueStep, StmtTermStep, InitAndSim, Canaries,
+                                RvalueStep, StmtTermStep, InitAndSim,
                                 RefinementBundles, ProfileV2RefMachine,
                                 ProfileV2Correspondence, ProfileV2Witnesses,
                                 ProfileV2EdgeWitnesses, ProfileV2Canaries,
                                 ProfileV2PosCanaries, ProfileV2PosCanariesC1,
                                 ProfileV2C3AndBundles)
-  MirCorrespondenceProof.lean   Public re-exports of the 38 locked Pass-2
+  MirCorrespondenceProof.lean   Public re-exports of the 24 locked Pass-2
                                 witnesses plus unlocked, untrusted-origin
                                 Profile v2 domain/canary/regression evidence
 
@@ -382,11 +381,10 @@ Placing `Trusted.Correspondence*`, `Anneal.MirCorrespondence.*`, and
      Enforces fail-closed transitive module-level import isolation on every
      isolated `Trusted.Correspondence.*` evaluator submodule (every
      `Trusted.Correspondence.*` module outside the umbrella
-     `Trusted.Correspondence` and `{Simulation,CanaryFixtures}`)—rejecting any
-     direct or transitive import of a disallowed `Trusted` module (including
+     `Trusted.Correspondence` and `Trusted.Correspondence.Simulation`)—rejecting
+     any direct or transitive import of a disallowed `Trusted` module (including
      `Trusted`, `Trusted.MirSemantics*`, `Trusted.Correspondence`,
-     `Trusted.Correspondence.Simulation`,
-     `Trusted.Correspondence.CanaryFixtures`, or sibling `Trusted.*`
+     `Trusted.Correspondence.Simulation`, or sibling `Trusted.*`
      modules)—and requires `evalRefStep`, `initRefState`, and `RefAllowedStep`
      to reside inside those isolated submodules in a modular layout. It then
      computes the transitive constant cone of
@@ -433,24 +431,25 @@ Placing `Trusted.Correspondence*`, `Anneal.MirCorrespondence.*`, and
      all of `Miri/Input/`—is reachable), and that the only reachable axioms
      belong to `{propext, Classical.choice, Quot.sound}`. Within
      `verifyCorrConesAndClaims`, `verifyCorrespondenceClaims` enforces
-     Statement-Origin Separation by locking all 38 `(claim, proof)` pairs in
+     Statement-Origin Separation by locking all 24 `(claim, proof)` pairs in
      `Anneal.MirCorrespondenceProof` against the exact `Prop` constants defined
-     in `Trusted.Correspondence` (whose referenced program, query, and
-     expected-outcome fixture definitions likewise live on `Trusted.*`, with
-     only the proofs in untrusted `correspondence/`): `CorrespondenceClaim`
-     (`correspondence_claim_holds`, re-exporting `anneal_corresponds_to_miri`),
-     `FaultEquivalenceClaim` (`fault_equivalence_claim_holds`, re-exporting
+     in `Trusted.Correspondence` (whose referenced definitions likewise live on
+     `Trusted.*`, with only the proofs in untrusted `correspondence/`):
+     `CorrespondenceClaim` (`correspondence_claim_holds`, re-exporting
+     `anneal_corresponds_to_miri`), `FaultEquivalenceClaim`
+     (`fault_equivalence_claim_holds`, re-exporting
      `reachesResult_fault_iff_refReachesOutcome`),
      `CorrespondenceAtChoicesClaim` (`correspondence_at_choices_claim_holds`),
      `FaultEquivalenceAtChoicesClaim`
-     (`fault_equivalence_at_choices_claim_holds`),
-     `MiriMoveDeinitWiringClaim` (`miri_move_deinit_wiring_claim_holds`), the 6
+     (`fault_equivalence_at_choices_claim_holds`), `MiriMoveDeinitWiringClaim`
+     (`miri_move_deinit_wiring_claim_holds`),
+     `RefStepSoundForAllowedStepClaim`, `BytesCodecMatchesMiriClaim`, the 6
      codec claims (`DecodeProgEncodeProgClaim` through
-     `EncodeStmtAssignIffClaim`), the 11 uniqueness and simulation claims
+     `EncodeStmtAssignIffClaim`), and the 11 uniqueness and simulation claims
      (`StateUniqueOfSimulationInvClaim` through `DivergesIffRefDivergesClaim`),
-     and the 12 `D6`–`D17` canary claims (`CanaryD6UseAfterMoveUbClaim` through
-     `CanaryD17CallAndSysrootCallClaim`), plus non-empty required
-     constant cones on every claim.
+     plus non-empty required constant cones on every claim. The 15 Pass 2
+     `D6`–`D17` canary claims and proofs live outside `trusted/` under
+     `ci/fixtures/canaries/` (`ci/check_pass2_canaries.py`).
    - **Pass 2 negative audit tests:** `tests/audit/tests/boundary_audit.rs`
      (and unit tests in `trusted/audit/src/lib.rs`) must exercise fail-closed
      rejection (policy exit code `1`) for: `UPSTREAM_PIN.json` tampering,
@@ -606,10 +605,10 @@ together with every later change to those definitions:
 | | Reference predicates (`RefWellFormed`, |
 | | `RefBehavior`, `RefDiverges`, `RefReachesOutcome`, |
 | | `*AtChoices`, `faultToRefOutcome`), `SimulationInv` |
-| | Locked `*Claim` constants (38 locked Pass 2 |
+| | Locked `*Claim` constants (24 locked Pass 2 |
 | | claims: aggregate & choice-coupled top-level, |
 | | wiring, `AllowedStep` soundness, codec, |
-| | byte codec, simulation, and `CanaryD6–D17`) |
+| | byte codec, and simulation) |
 | `vendor/lean-miri/` | Pinned 160-module `ExecutionMachine` slice and |
 | | 13-file consumer patch (`UPSTREAM_PIN.json`: |
 | | 10-file `deinitMovedPlace` + 3-file memory |
@@ -646,12 +645,13 @@ together with every later change to those definitions:
   `RefReachesAtChoices`, `RefValidPrefixAtChoices`,
   `RefReachesOutcomeAtChoices`, `RefBehaviorAtChoices`,
   `RefDivergesAtChoices`, `faultToRefOutcome`, and `SimulationInv`); and the
-  locked `*Claim` propositions (38 locked Pass 2 claims: `CorrespondenceClaim`,
+  locked `*Claim` propositions (24 locked Pass 2 claims: `CorrespondenceClaim`,
   `FaultEquivalenceClaim`, `CorrespondenceAtChoicesClaim`,
   `FaultEquivalenceAtChoicesClaim`, `MiriMoveDeinitWiringClaim`,
   `RefStepSoundForAllowedStepClaim`, `BytesCodecMatchesMiriClaim`, the 6 codec
-  claims, the 11 uniqueness and simulation claims, and
-  `CanaryD6*Claim`–`CanaryD17*Claim`).
+  claims, and the 11 uniqueness and simulation claims). The 15 Pass 2
+  `CanaryD6*Claim`–`CanaryD17*Claim` differential canaries and witnesses live in
+  `ci/fixtures/canaries/`.
 - **`vendor/lean-miri/`:** `Trusted.Correspondence` drives `evalRefStep`
   directly through `Miri.Interpreter.ExecutionMachine.step`, reaching all 39
   required live `ExecutionMachine` primitives (`ExecutionMachine.{step,
@@ -2171,10 +2171,9 @@ fault equivalence (`FaultEquivalenceAtChoicesClaim`), and the vendored
 `OperandMachine.evalOperand` and `LocalAccess.evalOperand`, `MachineHooks`, and
 `Call.deinitInPlaceArg`). All five top-level claims (together with
 `RefStepSoundForAllowedStepClaim`, `BytesCodecMatchesMiriClaim`, the 6 codec
-claims, 11 uniqueness and simulation claims, and 12 `D6`–`D17` canary claims—38
-locked Pass 2 claims in total) are proved with zero `sorry` in
-`Anneal.MirCorrespondenceProof` and enforced by `TrustedBoundary.lean`
-(`verifyCorrespondenceClaims`).
+claims, and 11 uniqueness and simulation claims—24 locked Pass 2 claims in
+total) are proved with zero `sorry` in `Anneal.MirCorrespondenceProof` and
+enforced by `TrustedBoundary.lean` (`verifyCorrespondenceClaims`).
 
 ```lean
 def CorrespondenceClaim : Prop :=
@@ -2663,7 +2662,9 @@ $M_{\text{anneal}}$ directly:
   safety precondition among several, and gives an identity with no entry a
   trivial one, and `contractEntryRbLookup .empty` returns `none`.
 
-The Pass 2 canaries in `Anneal.MirCorrespondenceProof` check both models:
+The Pass 2 canaries in `ci/fixtures/canaries/Pass2CanaryProofs.lean`
+(`Anneal.Pass2Canaries`, verified by `ci/check_pass2_canaries.py`) check both
+models:
 
 - **`canary_D6_use_after_move_ub`:** `_2 = move _1; _0 = copy _1; return`
   reaches `.fault .undefined` and `.ub` in $M_{\text{ref}}$.
@@ -2709,11 +2710,11 @@ The Pass 2 canaries in `Anneal.MirCorrespondenceProof` check both models:
 
 ### 5.5 Unlocked Profile v2 Refinement, Conservative Edges, and Canaries
 
-Beyond Profile v1's 38 locked claims, Pass 2 kernel-replays unlocked,
+Beyond Profile v1's 24 locked claims, Pass 2 kernel-replays unlocked,
 untrusted-origin domain-relativized Profile v2 correspondence evidence
 (`mirProfileVersion = 2`, `evalStepV2`, and byte-level `CallerMemory`) across
 verified canary, conservative-edge, and regression domains inside eight
-correspondence modules (`37` files in `correspondence_proofs`, zero additions
+correspondence modules (`36` files in `correspondence_proofs`, zero additions
 to `trusted/lean/` or `trusted/correspondence/`). Because
 `ProfileV2RefMachine`, all Profile v2 claim definitions, domain predicates,
 fixtures, and theorem types live in unlocked `correspondence/` rather than

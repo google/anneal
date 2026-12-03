@@ -134,7 +134,8 @@ SEMANTICS_MODULES: tuple[str, ...] = (
 # `Trusted/MirSemantics/*.lean` modules intentionally omitted from mutation
 # coverage because they contain concrete canary programs/claims rather than
 # guard branches (`CanaryFixtures.lean` is checked directly by Pass 1
-# `Trusted.MirSemantics` canary proofs and Pass 2 `Trusted.Correspondence`).
+# `Trusted.MirSemantics` canary proofs; Pass 2 correspondence canaries live in
+# `ci/fixtures/canaries/`).
 NON_GUARD_SEMANTICS_MODULES: tuple[str, ...] = (
     "Trusted/MirSemantics/CanaryFixtures",
 )

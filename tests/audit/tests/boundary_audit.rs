@@ -36,8 +36,7 @@ use common::{
     HEADER, TempFixture, compile_forged_module, copy_cargo_workspace, copy_dir_all,
     correspondence_dsl::{
         ClaimsSpec, CorrAuditRequestBuilder, CorrespondenceHarness, ProofsSpec,
-        REQUIRED_MIRI_PRIMITIVES, VALID_BYTES_CODEC_DEF, VALID_D11_DEF, VALID_D12_DEF,
-        VALID_D13_DEF, assert_policy_rejection,
+        REQUIRED_MIRI_PRIMITIVES, VALID_BYTES_CODEC_DEF, assert_policy_rejection,
     },
     repo_root, run_lean_script,
 };

@@ -12,10 +12,9 @@ use super::*;
 
 /// Verifies Pass 2 non-backsliding enforcement (`--require-correspondence`):
 /// missing correspondence directories, `verifyCorrespondenceClaims` across all
-/// 38 required claims (including `CorrespondenceAtChoicesClaim`,
+/// 24 required claims (including `CorrespondenceAtChoicesClaim`,
 /// `FaultEquivalenceAtChoicesClaim`, `OperandMachine.evalOperand` wiring,
-/// `RefStepSoundForAllowedStepClaim`, `BytesCodecMatchesMiriClaim`, and the
-/// `D14`–`D17` `char`/`cmp`, cast, overflow, and call canaries), and
+/// `RefStepSoundForAllowedStepClaim`, and `BytesCodecMatchesMiriClaim`), and
 /// `verifyRefEvaluatorIndependence`
 /// (all 39 required live `ExecutionMachine` Miri primitives on
 /// `[evalRefStep, initRefState]` unmasked by `RefAllowedStep`,
@@ -38,7 +37,7 @@ fn enforces_correspondence_non_backsliding() {
     );
 
     // 2. Pass 2 (`InspectorRequest::CorrespondenceAudit`) enforces
-    // `verifyCorrespondenceClaims` (required constant references across all 38
+    // `verifyCorrespondenceClaims` (required constant references across all 24
     // claims and exact claim-type proof checking) and
     // `verifyRefEvaluatorIndependence` (39 live `ExecutionMachine` Miri
     // primitives on `[evalRefStep, initRefState]` without `RefAllowedStep`

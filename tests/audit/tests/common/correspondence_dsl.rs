@@ -8,7 +8,7 @@
 
 //! Declarative Lean Pass 2 correspondence harness and request builders.
 //!
-//! Replaces repeated inline synthetic Miri stub modules, 38-claim/proof blocks,
+//! Replaces repeated inline synthetic Miri stub modules, 24-claim/proof blocks,
 //! and verbose [`InspectorRequest::CorrespondenceAudit`] literals across
 //! `anneal-audit-tests`.
 

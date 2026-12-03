@@ -740,9 +740,10 @@ four outcome cases:
    in both Profile v1 and Profile v2 (`evalTerminatorV2` carries
    `extractCallerMemory callerMem mem1`, preserving pre-abort caller-memory
    mutations); Pass 2 `lean-miri` correspondence
-   (`CanaryD17AssertPanicAbortClaim`) covers Profile v1 with empty
-   `callerMem`, and `ProfileV2RefMachine` likewise models non-optional safe
-   panics (via `refPanicLangItem`) and `--overflow-checks` optional overflow
+   (`CanaryD17AssertPanicAbortClaim` in `ci/fixtures/canaries/`) covers Profile
+   v1 with empty `callerMem`, and `ProfileV2RefMachine` likewise models
+   non-optional safe panics (via `refPanicLangItem`) and `--overflow-checks`
+   optional overflow
    panics under `--panic abort` without a crate-local `#[panic_handler]`
    (extracting post-mutation `CallerMemory` into `TerminalOut.aborted`); a
    universal Profile v2 simulation theorem over arbitrary `Assert` programs is

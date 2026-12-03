@@ -6,15 +6,9 @@
 // This file may not be copied, modified, or distributed except according to
 // those terms.
 
-//! Weakened correspondence, choice, wiring, canary, and codec claims
-//! fail closed.
+//! Weakened correspondence, choice, wiring, and codec claims fail closed.
 
 use super::*;
-
-#[path = "claims/d11_to_d13_canaries.rs"]
-mod d11_to_d13_canaries;
-#[path = "claims/d14_to_d17_canaries.rs"]
-mod d14_to_d17_canaries;
 
 pub(super) fn weakened_claims_fail_closed(harness: &mut CorrespondenceHarness) -> ProofsSpec {
     // 2a. Weakened `CorrespondenceClaim` (drops `WellFormed`).
@@ -38,8 +32,7 @@ pub(super) fn weakened_claims_fail_closed(harness: &mut CorrespondenceHarness) -
         "claim Trusted.Correspondence.CorrespondenceClaim body must reference Trusted.MirSemantics.WellFormed",
     );
 
-    // 2a-ii. Weakened choices, wiring, canary, and codec claims fail closed.
-    let valid_claims_text = ClaimsSpec::valid().render();
+    // 2a-ii. Weakened choices, wiring, and codec claims fail closed.
     let valid_proofs = ProofsSpec::valid();
     let claim_weakenings: Vec<(ClaimsSpec, ProofsSpec, &str)> = vec![
         (
@@ -71,11 +64,6 @@ pub(super) fn weakened_claims_fail_closed(harness: &mut CorrespondenceHarness) -
             "claim Trusted.Correspondence.MiriMoveDeinitWiringClaim body must reference Miri.Interpreter.OperandMachine.evalOperand",
         ),
         (
-            ClaimsSpec { d6: Some("True".to_string()), ..ClaimsSpec::valid() },
-            ProofsSpec { d6: "True.intro".to_string(), ..valid_proofs.clone() },
-            "claim Trusted.Correspondence.CanaryD6UseAfterMoveUbClaim body must reference Trusted.Correspondence.progUseAfterMoveD6",
-        ),
-        (
             ClaimsSpec { ref_step_allowed: Some("True".to_string()), ..ClaimsSpec::valid() },
             ProofsSpec { ref_step_allowed: "True.intro".to_string(), ..valid_proofs.clone() },
             "claim Trusted.Correspondence.RefStepSoundForAllowedStepClaim body must reference Trusted.Correspondence.RefStep",
@@ -95,11 +83,5 @@ pub(super) fn weakened_claims_fail_closed(harness: &mut CorrespondenceHarness) -
         harness.assert_default_rejected(expected);
     }
 
-    d11_to_d13_canaries::weakened_d11_to_d13_fail_closed(
-        harness,
-        &valid_claims_text,
-        &valid_proofs,
-    );
-    d14_to_d17_canaries::weakened_d14_to_d17_fail_closed(harness, &valid_proofs);
     valid_proofs
 }

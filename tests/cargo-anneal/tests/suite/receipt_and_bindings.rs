@@ -164,7 +164,7 @@ fn check_provenance_and_toolchain(ok: &anneal_testkit::VerifySuccessReceipt) {
         cargo_anneal::LOCKED_SYSROOT_FOUNDATION_MANIFEST_SHA256
     );
     assert_eq!(prov["upstream_pin_sha256"].as_str().unwrap().len(), 64);
-    assert_eq!(prov["correspondence_adapters"].as_object().unwrap().len(), 7);
+    assert_eq!(prov["correspondence_adapters"].as_object().unwrap().len(), 6);
     assert_eq!(
         prov["correspondence_adapters"]["trusted/correspondence/Trusted/Correspondence.lean"]
             .as_str()
@@ -183,7 +183,7 @@ fn check_provenance_and_toolchain(ok: &anneal_testkit::VerifySuccessReceipt) {
         assert!(digest.bytes().all(|b| b.is_ascii_hexdigit()), "{sha_field}");
     }
     assert_eq!(minirust["files"].as_object().unwrap().len(), 30);
-    assert_eq!(prov["correspondence_proofs"].as_object().unwrap().len(), 37);
+    assert_eq!(prov["correspondence_proofs"].as_object().unwrap().len(), 36);
     for proof_key in [
         "correspondence/Anneal/MiniRustProof.lean",
         "correspondence/Anneal/MirCorrespondence/InitAndSim.lean",

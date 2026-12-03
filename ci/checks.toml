@@ -614,6 +614,8 @@ inputs = [
     "tools/**/build.rs",
     "ci/run_anneal_check.sh",
     "ci/check_bundle_tree.py",
+    "ci/check_pass2_canaries.py",
+    "ci/fixtures/canaries/**",
   ], exclude = [
     "target/**",
     "tools/*/target/**",

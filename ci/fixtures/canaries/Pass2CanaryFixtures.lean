@@ -6,7 +6,6 @@
 -- This file may not be copied, modified, or distributed except according to
 -- those terms.
 
--- anneal-trust-tier: candidate:mir_semantics
 prelude
 import Init.NotationExtra
 import Init.Data.BitVec.BasicAux
@@ -14,15 +13,16 @@ import Trusted.MirAst
 import Trusted.MirModel
 import Trusted.MirSemantics
 
-namespace Trusted.Correspondence
+namespace Anneal.Pass2Canaries
 
 open Trusted.MirAst Trusted.MirSemantics
 
 /-!
-# Correspondence Canary Fixtures (`Trusted.Correspondence.CanaryFixtures`)
+# Pass 2 Correspondence Canary Fixtures (`Pass2CanaryFixtures`)
 
-Concrete programs and queries (`D6`–`D9`) referenced by the locked Pass 2
-correspondence canary claims in `Trusted.Correspondence`.
+Concrete programs and queries (`D6`–`D9`, `D17`) referenced by the Pass 2
+correspondence canary claims in `Pass2CanaryClaims` (evacuated out of
+`trusted/correspondence/` into CI fixtures).
 
 `D6`–`D9` are self-consistency canaries of Anneal's deliberately stricter
 move-deinitialization rule (`deinitMovedPlace := true` in `refExecutionConfig`,
@@ -281,4 +281,4 @@ noncomputable def mkAssertProg (ps : PanicStrategy) (unwind : UnwindAction)
     ]
   }]
 
-end Trusted.Correspondence
+end Anneal.Pass2Canaries
