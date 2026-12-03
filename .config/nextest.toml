@@ -41,7 +41,7 @@ threads-required = 4
 slow-timeout = { period = "90s", terminate-after = 4 }
 
 [[profile.default.overrides]]
-filter = 'binary(boundary_audit) | binary(target_audit) | binary(profile_v2_e2e) | test(/verifies_scalar_spec_corpus|selected_unit_normalization_and_boundary_rejections|rustc_mode_symlinks_replay_export_lean_lib_and_unpinned_taint|spec_envelope|live_lean_compiles_and_blocks_hostile_eval_in_tier1_and_tier2|trusted_boundary_headers_rejects_forbidden_import_and_unmapped_source|live_demand_driven_|unpinned_admission_tests/)'
+filter = 'binary(boundary_audit) | binary(target_audit) | test(/verifies_scalar_spec_corpus|selected_unit_normalization_and_boundary_rejections|rustc_mode_symlinks_replay_export_lean_lib_and_unpinned_taint|spec_envelope|live_lean_compiles_and_blocks_hostile_eval_in_tier1_and_tier2|trusted_boundary_headers_rejects_forbidden_import_and_unmapped_source|live_demand_driven_|unpinned_admission_tests/)'
 threads-required = 2
 slow-timeout = { period = "60s", terminate-after = 4 }
 
@@ -60,8 +60,12 @@ filter = 'binary(kernel_physics)'
 threads-required = 4
 slow-timeout = { period = "120s", terminate-after = 4 }
 
+# `profile_v2_e2e` runs many real `cargo anneal verify` passes (verbatim
+# `zerocopy` captures, pointer cases, and fail-closed negatives) and has
+# exceeded 240s in the merge queue on contended runners, so it shares the
+# 360s budget.
 [[profile.default.overrides]]
-filter = 'binary(itree_differential) | binary(profile_v2_canaries) | binary(target_session)'
+filter = 'binary(itree_differential) | binary(profile_v2_canaries) | binary(profile_v2_e2e) | binary(target_session)'
 threads-required = 2
 slow-timeout = { period = "90s", terminate-after = 4 }
 
