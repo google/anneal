@@ -97,7 +97,9 @@ pub enum Outcome {
     Returned(TerminalOut),
     /// Process abort with the caller-visible memory at that point
     /// (`Trusted.MirSemantics.TerminalOut.aborted`), from a Profile v2
-    /// `CoreCallOp::PanicAbort` under `-Cpanic=abort`.
+    /// `CoreCallOp::PanicAbort`, failing safe `Terminator::Assert`, or
+    /// panicking `CoreCallOp` (such as `Option::unwrap` on `None`) under
+    /// `-Cpanic=abort`.
     Aborted {
         caller_mem: CallerMemory,
     },
@@ -1525,7 +1527,7 @@ impl MachineState {
                     Err(err) => StepOutcome::Fault(err),
                 }
             }
-            Terminator::Assert { cond, expected, msg, target, unwind: _ } => {
+            Terminator::Assert { cond, expected, msg, target, unwind } => {
                 let mut next_locals = self.frames[0].locals.clone();
                 let mut next_moved = self.moved_locals_per_frame[0].clone();
                 let mut next_move_bytes = self.move_deinit_bytes.clone();
@@ -1557,20 +1559,17 @@ impl MachineState {
                     self.frames[0].stmt_idx = 0;
                     StepOutcome::Stepped { summary: format!("assert_ok(->bb{target})") }
                 } else {
-                    match msg {
-                        AssertKind::MisalignedPtrDeref | AssertKind::NullPtrDeref => {
-                            StepOutcome::Fault(FaultDetail::undefined_classified(
-                                UbClass::CheckPtrAssertOnly,
-                                format!("pointer UB-check assert failed ({msg:?})"),
-                            ))
-                        }
-                        other => StepOutcome::Fault(FaultDetail::unsupported(format!(
-                            "panicking Assert ({other:?}) is unsupported in Profile v2"
-                        ))),
-                    }
+                    eval_assert_failure(
+                        *msg,
+                        program.panic,
+                        *unwind,
+                        program.has_local_panic_handler,
+                        program.overflow_checks,
+                        next_mem.extract_caller_memory(&self.caller_mem),
+                    )
                 }
             }
-            Terminator::CoreCall { op, args, dst, target: Some(target), unwind: _ } => {
+            Terminator::CoreCall { op, args, dst, target: Some(target), unwind } => {
                 if !dst.projection.is_empty() {
                     return StepOutcome::Fault(FaultDetail::unsupported(
                         "CoreCall destination must be an unprojected local",
@@ -1598,9 +1597,32 @@ impl MachineState {
                     Ok(v) => v,
                     Err(err) => return StepOutcome::Fault(err),
                 };
+                match next_locals.get(dst.local as usize) {
+                    None => {
+                        return StepOutcome::Fault(FaultDetail::unsupported(
+                            "CoreCall destination local out of bounds",
+                        ));
+                    }
+                    Some(LocalSlot::Dead) => {
+                        return StepOutcome::Fault(FaultDetail::undefined_classified(
+                            UbClass::DeadLocalAccess,
+                            "write to dead destination local",
+                        ));
+                    }
+                    Some(_) => {}
+                }
                 let res_val =
                     match exec_core_call_op(&next_mem, op, &typed_args, dst_ty, config.endian) {
-                        Ok(v) => v,
+                        Ok(CoreCallValue::Returned(v)) => v,
+                        Ok(CoreCallValue::Panicked(reason)) => {
+                            return eval_core_panic_abort_with_reason(
+                                program.panic,
+                                *unwind,
+                                program.has_local_panic_handler,
+                                next_mem.extract_caller_memory(&self.caller_mem),
+                                reason,
+                            );
+                        }
                         Err(err) => return StepOutcome::Fault(err),
                     };
                 let dest = match resolve_place_dest_v2(
@@ -2756,15 +2778,387 @@ fn write_place_v1(
 enum PlaceDestV2 {
     Local(u32),
     Deref { pointee: Ty, lay: LayoutData, pv: PtrVal },
+    DerefProjected { pt_lay: LayoutData, leaf_ty: Ty, sub_off: u64, pv: PtrVal },
+    DerefSlice { leaf_ty: Ty, alloc_id: u64, offset: u64 },
+}
+
+/// Bounds-checked index offset for `ProjectionElem::ConstantIndex`, matching
+/// `Trusted.MirSemantics.constantIndexOffset` (`Step.lean:1159-1173`).
+fn constant_index_offset(
+    len: u64,
+    offset: u64,
+    min_length: u64,
+    from_end: bool,
+) -> Result<u64, FaultDetail> {
+    if len < min_length {
+        return Err(FaultDetail::undefined_classified(
+            UbClass::OutOfBoundsMemoryAccess,
+            "constant index min_length exceeds length",
+        ));
+    }
+    if from_end {
+        if offset == 0 || offset > len {
+            Err(FaultDetail::undefined_classified(
+                UbClass::OutOfBoundsMemoryAccess,
+                "constant index from_end out of bounds",
+            ))
+        } else {
+            Ok(len - offset)
+        }
+    } else if offset >= len {
+        Err(FaultDetail::undefined_classified(
+            UbClass::OutOfBoundsMemoryAccess,
+            "constant index out of bounds",
+        ))
+    } else {
+        Ok(offset)
+    }
+}
+
+/// Read the `usize` index local of `ProjectionElem::Index`, matching
+/// `Trusted.MirSemantics.readIndexLocalV2` (`Step.lean:1528-1545`).
+fn read_index_local_v2(
+    body_locals: &[Ty],
+    locals: &[LocalSlot],
+    moved: MoveView<'_>,
+    mem: &MemoryState,
+    local_id: u32,
+    endian: TargetEndian,
+) -> Result<u64, FaultDetail> {
+    let idx = local_id as usize;
+    let (Some(ty), Some(slot)) = (body_locals.get(idx), locals.get(idx)) else {
+        return Err(FaultDetail::unsupported("Index projection local out of bounds"));
+    };
+    if !ty.is_usize() {
+        return Err(FaultDetail::unsupported("Index projection local must have type usize"));
+    }
+    match slot {
+        LocalSlot::Dead => Err(FaultDetail::undefined_classified(
+            UbClass::DeadLocalAccess,
+            "Index projection local is storage-dead",
+        )),
+        LocalSlot::PartialTuple { .. } => Err(FaultDetail::undefined_classified(
+            UbClass::MoveDeinitLocalRead,
+            "Index projection local is partially moved",
+        )),
+        LocalSlot::Immediate { val: None } => Err(FaultDetail::undefined_classified(
+            moved.uninit_local(local_id),
+            "Index projection local is uninitialized",
+        )),
+        LocalSlot::Immediate { val: Some(Val::Scalar(sv)) }
+            if sv.width == IntWidth::Isize && !sv.signed =>
+        {
+            Ok(sv.truncated_bits() as u64)
+        }
+        LocalSlot::Indirect { place } => match load_indirect(mem, endian, ty, *place, true)? {
+            Some(Val::Scalar(sv)) if sv.width == IntWidth::Isize && !sv.signed => {
+                Ok(sv.truncated_bits() as u64)
+            }
+            None => Err(FaultDetail::undefined_classified(
+                moved.uninit_indirect_local(local_id, *place, ty, true),
+                "Index projection indirect local is uninitialized",
+            )),
+            Some(_) => Err(FaultDetail::unsupported("Index projection local does not hold usize")),
+        },
+        _ => Err(FaultDetail::unsupported("Index projection local does not hold usize")),
+    }
+}
+
+/// Replace every `ProjectionElem::Index { local }` with the equivalent
+/// `ConstantIndex { offset: i, min_length: i + 1, from_end: false }`, matching
+/// `Trusted.MirSemantics.resolveIndexProjsV2` (`Step.lean:1565-1589`).
+fn resolve_index_projs_v2(
+    body_locals: &[Ty],
+    locals: &[LocalSlot],
+    moved: MoveView<'_>,
+    mem: &MemoryState,
+    projs: &[ProjectionElem],
+    endian: TargetEndian,
+) -> Result<Vec<ProjectionElem>, FaultDetail> {
+    let mut out = Vec::with_capacity(projs.len());
+    for elem in projs {
+        match elem {
+            ProjectionElem::Index { local } => {
+                let i = read_index_local_v2(body_locals, locals, moved, mem, *local, endian)?;
+                let Some(min_length) = i.checked_add(1) else {
+                    return Err(FaultDetail::undefined_classified(
+                        UbClass::OutOfBoundsMemoryAccess,
+                        "slice/array index usize::MAX out of bounds",
+                    ));
+                };
+                out.push(ProjectionElem::ConstantIndex { offset: i, min_length, from_end: false });
+            }
+            other => out.push(other.clone()),
+        }
+    }
+    Ok(out)
+}
+
+/// Step a static `Ty` along `Field`, `ConstantIndex`, and `Index` projections,
+/// matching `Trusted.MirSemantics.stepProjectedTyV2` (`Step.lean:1457-1485`).
+fn step_projected_ty_v2(ty: &Ty, projs: &[ProjectionElem]) -> Option<Ty> {
+    let mut cur = ty.clone();
+    for elem in projs {
+        match elem {
+            ProjectionElem::Field { field_idx, ty: f_ty } => {
+                if let Some(ts) = tuple_field_tys(&cur) {
+                    let elem_ty = ts.get(*field_idx as usize)?;
+                    if !elem_ty.structural_eq(f_ty) {
+                        return None;
+                    }
+                    cur = elem_ty.clone();
+                } else if (matches!(
+                    &cur,
+                    Ty::RangeTo { elem } | Ty::RangeFrom { elem } if elem.is_usize()
+                ) && *field_idx == 0
+                    || matches!(&cur, Ty::Range { elem } if elem.is_usize())
+                        && (*field_idx == 0 || *field_idx == 1))
+                    && f_ty.is_usize()
+                {
+                    cur = Ty::Int(IntTy { width: IntWidth::Isize, signed: false });
+                } else {
+                    return None;
+                }
+            }
+            ProjectionElem::ConstantIndex { .. } | ProjectionElem::Index { .. } => {
+                let Ty::Array { elem, .. } = cur else {
+                    return None;
+                };
+                cur = *elem;
+            }
+            _ => return None,
+        }
+    }
+    Some(cur)
+}
+
+/// Step the static `Ty` of an unsized slice pointee `[T]` along a leading
+/// element projection and trailing projections, matching
+/// `Trusted.MirSemantics.sliceProjectedTyV2` (`Step.lean:1490-1494`).
+fn slice_projected_ty_v2(ty: &Ty, projs: &[ProjectionElem]) -> Option<Ty> {
+    let Ty::Slice { elem } = ty else {
+        return None;
+    };
+    match projs {
+        [ProjectionElem::Index { .. } | ProjectionElem::ConstantIndex { .. }, rest @ ..] => {
+            step_projected_ty_v2(elem, rest)
+        }
+        _ => None,
+    }
+}
+
+/// Project a memory-backed `Ty` along `Field` and `ConstantIndex` projections,
+/// matching `Trusted.MirSemantics.projectMemoryLayoutV2`
+/// (`Step.lean:1316-1370`).
+fn project_memory_layout_v2(
+    base_ty: &Ty,
+    projs: &[ProjectionElem],
+) -> Result<(Ty, u64), FaultDetail> {
+    let mut cur_ty = base_ty.clone();
+    let mut off = 0u64;
+    for elem in projs {
+        match elem {
+            ProjectionElem::Field { field_idx, ty: f_ty } => {
+                if let Some(ity) = cur_ty.as_overflow_pair() {
+                    match *field_idx {
+                        0 => {
+                            let expected = Ty::Int(ity);
+                            if !expected.structural_eq(f_ty) {
+                                return Err(FaultDetail::unsupported(
+                                    "unsupported chained projection after Deref in Profile v2",
+                                ));
+                            }
+                            cur_ty = expected;
+                        }
+                        1 => {
+                            if *f_ty != Ty::Bool {
+                                return Err(FaultDetail::unsupported(
+                                    "unsupported chained projection after Deref in Profile v2",
+                                ));
+                            }
+                            off = off.checked_add(int_layout(ity.width).size).ok_or_else(|| {
+                                FaultDetail::undefined_classified(
+                                    UbClass::OutOfBoundsMemoryAccess,
+                                    "projected field byte offset overflow",
+                                )
+                            })?;
+                            cur_ty = Ty::Bool;
+                        }
+                        _ => {
+                            return Err(FaultDetail::unsupported(
+                                "unsupported chained projection after Deref in Profile v2",
+                            ));
+                        }
+                    }
+                } else if matches!(
+                    &cur_ty,
+                    Ty::RangeTo { elem } | Ty::RangeFrom { elem } if elem.is_usize()
+                ) && *field_idx == 0
+                    && f_ty.is_usize()
+                {
+                    cur_ty = Ty::Int(IntTy { width: IntWidth::Isize, signed: false });
+                } else {
+                    return Err(FaultDetail::unsupported(
+                        "unsupported chained projection after Deref in Profile v2",
+                    ));
+                }
+            }
+            ProjectionElem::ConstantIndex { offset, min_length, from_end } => {
+                let Ty::Array { elem, len } = &cur_ty else {
+                    return Err(FaultDetail::unsupported(
+                        "unsupported chained projection after Deref in Profile v2",
+                    ));
+                };
+                let Some(elem_lay) = layout_of_array_elem_v2(elem) else {
+                    return Err(FaultDetail::unsupported("array element has no Profile v2 layout"));
+                };
+                let idx = constant_index_offset(*len, *offset, *min_length, *from_end)?;
+                let delta = idx.checked_mul(elem_lay.size).ok_or_else(|| {
+                    FaultDetail::undefined_classified(
+                        UbClass::OutOfBoundsMemoryAccess,
+                        "array element byte offset overflow",
+                    )
+                })?;
+                off = off.checked_add(delta).ok_or_else(|| {
+                    FaultDetail::undefined_classified(
+                        UbClass::OutOfBoundsMemoryAccess,
+                        "array element byte offset overflow",
+                    )
+                })?;
+                cur_ty = (**elem).clone();
+            }
+            _ => {
+                return Err(FaultDetail::unsupported(
+                    "unsupported chained projection after Deref in Profile v2",
+                ));
+            }
+        }
+    }
+    Ok((cur_ty, off))
+}
+
+/// Resolve the element place `(*p)[i].rest` of a slice `[elem]` addressed by
+/// `(ptr, len)` after `resolve_index_projs_v2`, matching
+/// `Trusted.MirSemantics.sliceElemAddrV2` (`Step.lean:1599-1624`).
+fn slice_elem_addr_v2(
+    mem: &MemoryState,
+    elem_ty: &Ty,
+    ptr: PtrVal,
+    len: u64,
+    rest: &[ProjectionElem],
+) -> Result<(Ty, u64, u64), FaultDetail> {
+    let [ProjectionElem::ConstantIndex { offset, min_length, from_end }, tail @ ..] = rest else {
+        return Err(FaultDetail::unsupported(
+            "unsupported chained projection after Deref in Profile v2",
+        ));
+    };
+    let Some(elem_lay) = layout_of_array_elem_v2(elem_ty) else {
+        return Err(FaultDetail::unsupported("slice element has no Profile v2 layout"));
+    };
+    let idx = constant_index_offset(len, *offset, *min_length, *from_end)?;
+    let (leaf_ty, sub_off) = project_memory_layout_v2(elem_ty, tail)?;
+    let Some(aid) = ptr.alloc_id else {
+        return Err(FaultDetail::unsupported(
+            "provenance-free slice element projection unsupported",
+        ));
+    };
+    let Some(alloc) = mem.find(aid) else {
+        return Err(FaultDetail::undefined_classified(
+            UbClass::DanglingOrUnknownAllocAccess,
+            "slice element projection on unknown allocation",
+        ));
+    };
+    let elem_delta = idx.checked_mul(elem_lay.size).ok_or_else(|| {
+        FaultDetail::undefined_classified(
+            UbClass::OutOfBoundsMemoryAccess,
+            "slice element byte offset overflow",
+        )
+    })?;
+    let elem_off = ptr.offset_bytes.checked_add(elem_delta).ok_or_else(|| {
+        FaultDetail::undefined_classified(
+            UbClass::OutOfBoundsMemoryAccess,
+            "slice element byte offset overflow",
+        )
+    })?;
+    if !alloc.live {
+        return Err(FaultDetail::undefined_classified(
+            UbClass::DanglingOrUnknownAllocAccess,
+            "slice element projection on dangling allocation",
+        ));
+    }
+    if !MemoryState::is_in_bounds(alloc, elem_off, elem_lay.size) {
+        return Err(FaultDetail::undefined_classified(
+            UbClass::OutOfBoundsMemoryAccess,
+            "slice element projection out of allocation bounds",
+        ));
+    }
+    if !MemoryState::is_aligned(alloc, elem_off, elem_lay.align_log2) {
+        let class = if elem_lay.align_log2 > alloc.align_log2 {
+            UbClass::SymbolicAllocAlignment
+        } else {
+            UbClass::MisalignedMemoryAccess
+        };
+        return Err(FaultDetail::undefined_classified(
+            class,
+            "misaligned slice element projection",
+        ));
+    }
+    let leaf_off = elem_off.checked_add(sub_off).ok_or_else(|| {
+        FaultDetail::undefined_classified(
+            UbClass::OutOfBoundsMemoryAccess,
+            "slice element leaf offset overflow",
+        )
+    })?;
+    Ok((leaf_ty, aid, leaf_off))
+}
+
+fn read_ptr_slot_v2(
+    base_ty: &Ty,
+    local: u32,
+    slot: &LocalSlot,
+    moved: MoveView<'_>,
+    mem: &MemoryState,
+    endian: TargetEndian,
+    context: &str,
+) -> Result<Val, FaultDetail> {
+    match slot {
+        LocalSlot::Dead => Err(FaultDetail::undefined_classified(
+            UbClass::DeadLocalAccess,
+            format!("{context} pointer local is storage-dead"),
+        )),
+        LocalSlot::PartialTuple { .. } => Err(FaultDetail::undefined_classified(
+            UbClass::MoveDeinitLocalRead,
+            format!("{context} pointer local is partially moved"),
+        )),
+        LocalSlot::Immediate { val } => val.clone().ok_or_else(|| {
+            FaultDetail::undefined_classified(
+                moved.uninit_local(local),
+                format!("{context} pointer local is uninitialized"),
+            )
+        }),
+        LocalSlot::Indirect { place } => load_indirect(mem, endian, base_ty, *place, true)?
+            .ok_or_else(|| {
+                FaultDetail::undefined_classified(
+                    moved.uninit_indirect_local(local, *place, base_ty, true),
+                    format!("{context} pointer local is uninitialized"),
+                )
+            }),
+    }
 }
 
 fn place_static_ty_v2(body_locals: &[Ty], local: u32, projection: &[ProjectionElem]) -> Option<Ty> {
     let base = body_locals.get(local as usize)?;
     match projection {
         [] => Some(base.clone()),
-        [ProjectionElem::Deref] => match base {
-            Ty::Ref { pointee, .. } | Ty::RawPtr { pointee, .. } if !pointee.is_unsized() => {
-                Some((**pointee).clone())
+        [ProjectionElem::Deref, rest @ ..] => match base {
+            Ty::Ref { pointee, .. } | Ty::RawPtr { pointee, .. } => {
+                if rest.is_empty() {
+                    (!pointee.is_unsized()).then(|| (**pointee).clone())
+                } else if pointee.is_unsized() {
+                    slice_projected_ty_v2(pointee, rest)
+                } else {
+                    step_projected_ty_v2(pointee, rest)
+                }
             }
             _ => None,
         },
@@ -2820,31 +3214,83 @@ fn resolve_place_dest_v2(
             let Some(lay) = layout_of_ty(pointee, true) else {
                 return Err(FaultDetail::unsupported("deref destination pointee has no layout"));
             };
-            let ptr_val = match slot {
-                LocalSlot::Dead => unreachable!("checked above"),
-                LocalSlot::PartialTuple { .. } => {
-                    return Err(FaultDetail::undefined_classified(
-                        UbClass::MoveDeinitLocalRead,
-                        "deref destination pointer local is partially moved",
-                    ));
-                }
-                LocalSlot::Immediate { val } => val.clone().ok_or_else(|| {
-                    FaultDetail::undefined_classified(
-                        moved.uninit_local(local),
-                        "deref destination pointer local is uninitialized",
-                    )
-                })?,
-                LocalSlot::Indirect { place } => load_indirect(mem, endian, ptr_ty, *place, true)?
-                    .ok_or_else(|| {
-                        FaultDetail::undefined_classified(
-                            moved.uninit_indirect_local(local, *place, ptr_ty, true),
-                            "deref destination pointer local is uninitialized",
-                        )
-                    })?,
-            };
+            let ptr_val =
+                read_ptr_slot_v2(ptr_ty, local, slot, moved, mem, endian, "deref destination")?;
             match ptr_val {
                 Val::Ptr(pv) => Ok(PlaceDestV2::Deref { pointee: pointee.clone(), lay, pv }),
                 _ => Err(FaultDetail::unsupported("deref destination slot does not hold thin ptr")),
+            }
+        }
+        [ProjectionElem::Deref, rest @ ..] => {
+            let (Some(ptr_ty), Some(slot)) =
+                (body_locals.get(local as usize), locals.get(local as usize))
+            else {
+                return Err(FaultDetail::unsupported("deref destination local out of bounds"));
+            };
+            if matches!(slot, LocalSlot::Dead) {
+                return Err(FaultDetail::undefined_classified(
+                    UbClass::DeadLocalAccess,
+                    "deref destination pointer local is storage-dead",
+                ));
+            }
+            let (ptr_mut, pointee) = match ptr_ty {
+                Ty::Ref { mutability, pointee } | Ty::RawPtr { mutability, pointee } => {
+                    (*mutability, pointee.as_ref())
+                }
+                _ => {
+                    return Err(FaultDetail::unsupported(
+                        "deref destination requires pointer or reference local",
+                    ));
+                }
+            };
+            let resolved_rest =
+                resolve_index_projs_v2(body_locals, locals, moved, mem, rest, endian)?;
+            if ptr_mut != Mutability::Mut {
+                return Err(FaultDetail::undefined(
+                    "store through shared reference or *const pointer",
+                ));
+            }
+            if pointee.is_unsized() {
+                let Ty::Slice { elem } = pointee else {
+                    return Err(FaultDetail::unsupported(
+                        "unsupported chained projection after Deref in Profile v2",
+                    ));
+                };
+                let ptr_val =
+                    read_ptr_slot_v2(ptr_ty, local, slot, moved, mem, endian, "deref destination")?;
+                let Val::SlicePtr { ptr, len } = ptr_val else {
+                    return Err(FaultDetail::unsupported(
+                        "deref slice destination slot does not hold slice pointer",
+                    ));
+                };
+                let (leaf_ty, alloc_id, offset) =
+                    slice_elem_addr_v2(mem, elem, ptr, len, &resolved_rest)?;
+                if !leaf_ty.structural_eq(dst_ty) {
+                    return Err(FaultDetail::unsupported(
+                        "deref slice destination leaf type mismatch",
+                    ));
+                }
+                Ok(PlaceDestV2::DerefSlice { leaf_ty, alloc_id, offset })
+            } else {
+                let Some(pt_lay) = layout_of_array_elem_v2(pointee) else {
+                    return Err(FaultDetail::unsupported(
+                        "deref destination pointee has no layout",
+                    ));
+                };
+                let (leaf_ty, sub_off) = project_memory_layout_v2(pointee, &resolved_rest)?;
+                if !leaf_ty.structural_eq(dst_ty) {
+                    return Err(FaultDetail::unsupported(
+                        "deref projected destination leaf type mismatch",
+                    ));
+                }
+                let ptr_val =
+                    read_ptr_slot_v2(ptr_ty, local, slot, moved, mem, endian, "deref destination")?;
+                let Val::Ptr(pv) = ptr_val else {
+                    return Err(FaultDetail::unsupported(
+                        "deref destination slot does not hold thin ptr",
+                    ));
+                };
+                Ok(PlaceDestV2::DerefProjected { pt_lay, leaf_ty, sub_off, pv })
             }
         }
         _ => {
@@ -2958,6 +3404,108 @@ fn write_place_dest_v2(
                 )
             }
         },
+        PlaceDestV2::DerefProjected { pt_lay, leaf_ty, sub_off, pv } => match pv.alloc_id {
+            None => {
+                if pv.offset_bytes == 0 {
+                    let class = if pt_lay.size == 0 {
+                        UbClass::ZstNullRawPtrDeref
+                    } else {
+                        UbClass::NullOrNoProvPtrAccess
+                    };
+                    return Err(FaultDetail::undefined_classified(
+                        class,
+                        "projected write through null pointer",
+                    ));
+                }
+                if pt_lay.size > 0 {
+                    return Err(FaultDetail::undefined_classified(
+                        UbClass::NullOrNoProvPtrAccess,
+                        "projected write through provenance-free pointer",
+                    ));
+                }
+                if !offset_is_aligned(pv.offset_bytes, pt_lay.align_log2) {
+                    return Err(FaultDetail::undefined_classified(
+                        UbClass::MisalignedMemoryAccess,
+                        "misaligned projected write through provenance-free pointer",
+                    ));
+                }
+                let encoded = encode_val(endian, leaf_ty, &val, true)?;
+                if encoded.is_empty() {
+                    Ok(())
+                } else {
+                    Err(FaultDetail::unsupported("zero-sized pointee encoded non-empty bytes"))
+                }
+            }
+            Some(aid) => {
+                let Some(alloc) = mem.find(aid) else {
+                    return Err(FaultDetail::undefined_classified(
+                        UbClass::DanglingOrUnknownAllocAccess,
+                        "projected write through pointer to unknown allocation",
+                    ));
+                };
+                if !alloc.live {
+                    return Err(FaultDetail::undefined_classified(
+                        UbClass::DanglingOrUnknownAllocAccess,
+                        "projected write through dangling pointer",
+                    ));
+                }
+                if !MemoryState::is_in_bounds(alloc, pv.offset_bytes, pt_lay.size) {
+                    return Err(FaultDetail::undefined_classified(
+                        UbClass::OutOfBoundsMemoryAccess,
+                        "projected write base pointer out of allocation bounds",
+                    ));
+                }
+                if !MemoryState::is_aligned(alloc, pv.offset_bytes, pt_lay.align_log2) {
+                    let class = if pt_lay.align_log2 > alloc.align_log2 {
+                        UbClass::SymbolicAllocAlignment
+                    } else {
+                        UbClass::MisalignedMemoryAccess
+                    };
+                    return Err(FaultDetail::undefined_classified(
+                        class,
+                        "misaligned projected write base pointer",
+                    ));
+                }
+                let leaf_off = pv.offset_bytes.checked_add(*sub_off).ok_or_else(|| {
+                    FaultDetail::undefined_classified(
+                        UbClass::OutOfBoundsMemoryAccess,
+                        "projected write leaf offset overflow",
+                    )
+                })?;
+                store_indirect_tracked(
+                    mem,
+                    moved,
+                    endian,
+                    leaf_ty,
+                    MemPlace { alloc_id: aid, offset: leaf_off },
+                    &val,
+                    true,
+                )
+            }
+        },
+        PlaceDestV2::DerefSlice { leaf_ty, alloc_id, offset } => {
+            let Some(alloc) = mem.find(*alloc_id) else {
+                return Err(FaultDetail::undefined_classified(
+                    UbClass::DanglingOrUnknownAllocAccess,
+                    "slice element write to unknown allocation",
+                ));
+            };
+            if !alloc.live {
+                return Err(FaultDetail::undefined_classified(
+                    UbClass::DanglingOrUnknownAllocAccess,
+                    "slice element write to dangling allocation",
+                ));
+            }
+            store_indirect_tracked(
+                mem,
+                moved,
+                endian,
+                leaf_ty,
+                MemPlace { alloc_id: *alloc_id, offset: *offset },
+                &val,
+                true,
+            )
+        }
     }
 }
 
@@ -2977,7 +3525,7 @@ enum TupleCopyPayloadV2 {
     Memory,
 }
 
-fn layout_of_array_elem_v2(ty: &Ty) -> Option<LayoutData> {
+pub(crate) fn layout_of_array_elem_v2(ty: &Ty) -> Option<LayoutData> {
     match ty {
         Ty::Array { elem, len } => {
             let elem_lay = layout_of_array_elem_v2(elem)?;
@@ -3425,6 +3973,19 @@ fn dest_copy_span_v2(
         PlaceDestV2::Deref { lay, pv, .. } => pv.alloc_id.map(|alloc_id| {
             CopyPlaceSpanV2::MemRange { alloc_id, offset: pv.offset_bytes, size: lay.size }
         }),
+        PlaceDestV2::DerefProjected { leaf_ty, sub_off, pv, .. } => {
+            let alloc_id = pv.alloc_id?;
+            let lay = layout_of_ty(leaf_ty, true)?;
+            Some(CopyPlaceSpanV2::MemRange {
+                alloc_id,
+                offset: pv.offset_bytes.checked_add(*sub_off)?,
+                size: lay.size,
+            })
+        }
+        PlaceDestV2::DerefSlice { leaf_ty, alloc_id, offset } => {
+            let lay = layout_of_ty(leaf_ty, true)?;
+            Some(CopyPlaceSpanV2::MemRange { alloc_id: *alloc_id, offset: *offset, size: lay.size })
+        }
     }
 }
 
@@ -3496,9 +4057,9 @@ fn src_place_copy_span_v2(
                 }
                 LocalSlot::Dead | LocalSlot::PartialTuple { .. } => return None,
             };
-            let Val::Ptr(pv) = ptr_val else { return None };
-            let alloc_id = pv.alloc_id?;
             if rest.is_empty() {
+                let Val::Ptr(pv) = ptr_val else { return None };
+                let alloc_id = pv.alloc_id?;
                 let lay = layout_of_ty(pointee, true)?;
                 Some(CopyPlaceSpanV2::MemRange {
                     alloc_id,
@@ -3506,13 +4067,31 @@ fn src_place_copy_span_v2(
                     size: lay.size,
                 })
             } else {
-                let (leaf_ty, sub_off) = project_memory_field_layout_v2(pointee, rest)?;
-                let lay = layout_of_ty(&leaf_ty, true)?;
-                Some(CopyPlaceSpanV2::MemRange {
-                    alloc_id,
-                    offset: pv.offset_bytes.checked_add(sub_off)?,
-                    size: lay.size,
-                })
+                let empty_locals = BTreeSet::new();
+                let empty_bytes = BTreeSet::new();
+                let empty_moved = MoveView { locals: &empty_locals, bytes: &empty_bytes };
+                let resolved_rest =
+                    resolve_index_projs_v2(body_locals, locals, empty_moved, mem, rest, endian)
+                        .ok()?;
+                if pointee.is_unsized() {
+                    let Ty::Slice { elem } = pointee else { return None };
+                    let Val::SlicePtr { ptr, len } = ptr_val else { return None };
+                    let (leaf_ty, alloc_id, offset) =
+                        slice_elem_addr_v2(mem, elem, ptr, len, &resolved_rest).ok()?;
+                    let lay = layout_of_ty(&leaf_ty, true)?;
+                    Some(CopyPlaceSpanV2::MemRange { alloc_id, offset, size: lay.size })
+                } else {
+                    let Val::Ptr(pv) = ptr_val else { return None };
+                    let alloc_id = pv.alloc_id?;
+                    let (leaf_ty, sub_off) =
+                        project_memory_layout_v2(pointee, &resolved_rest).ok()?;
+                    let lay = layout_of_ty(&leaf_ty, true)?;
+                    Some(CopyPlaceSpanV2::MemRange {
+                        alloc_id,
+                        offset: pv.offset_bytes.checked_add(sub_off)?,
+                        size: lay.size,
+                    })
+                }
             }
         }
         projs => match slot {
@@ -4056,9 +4635,175 @@ fn read_place_v2(
                 }
             }
         }
-        [ProjectionElem::Deref, ..] => Err(FaultDetail::unsupported(
-            "chained projection after Deref unsupported in Profile v2",
-        )),
+        [ProjectionElem::Deref, rest @ ..] => {
+            if is_move {
+                return Err(FaultDetail::unsupported(
+                    "Move through Deref is unsupported in Profile v2",
+                ));
+            }
+            let (is_ref, pointee) = match base_ty {
+                Ty::Ref { pointee, .. } => (true, pointee.as_ref()),
+                Ty::RawPtr { pointee, .. } => (false, pointee.as_ref()),
+                _ => {
+                    return Err(FaultDetail::unsupported(
+                        "deref requires reference or raw pointer local",
+                    ));
+                }
+            };
+            let resolved_rest =
+                resolve_index_projs_v2(body_locals, locals, moved.as_view(), mem, rest, endian)?;
+            let ptr_val = read_ptr_slot_v2(
+                base_ty,
+                local,
+                &slot,
+                moved.as_view(),
+                mem,
+                endian,
+                "deref operand",
+            )?;
+            if pointee.is_unsized() {
+                let Ty::Slice { elem } = pointee else {
+                    return Err(FaultDetail::unsupported(
+                        "unsupported chained projection after Deref in Profile v2",
+                    ));
+                };
+                let Val::SlicePtr { ptr, len } = ptr_val else {
+                    return Err(FaultDetail::unsupported(
+                        "deref slice operand local does not hold slice pointer",
+                    ));
+                };
+                let (leaf_ty, aid, off) = slice_elem_addr_v2(mem, elem, ptr, len, &resolved_rest)?;
+                let Some(leaf_lay) = layout_of_ty(&leaf_ty, true) else {
+                    return Err(FaultDetail::unsupported(
+                        "projected slice leaf has no Profile v2 layout",
+                    ));
+                };
+                let mp = MemPlace { alloc_id: aid, offset: off };
+                let slot_val = match load_indirect(mem, endian, &leaf_ty, mp, true)? {
+                    Some(v) => ReadSlotVal::Init(v),
+                    None => ReadSlotVal::Uninit(moved.as_view().uninit_deref(mp, leaf_lay.size)),
+                };
+                Ok((leaf_ty, slot_val))
+            } else {
+                let Some(pt_lay) = layout_of_array_elem_v2(pointee) else {
+                    return Err(FaultDetail::unsupported("deref pointee has no Profile v2 layout"));
+                };
+                let Val::Ptr(pv) = ptr_val else {
+                    return Err(FaultDetail::unsupported(
+                        "deref operand local does not hold thin pointer",
+                    ));
+                };
+                let (leaf_ty, sub_off) = project_memory_layout_v2(pointee, &resolved_rest)?;
+                let Some(leaf_lay) = layout_of_ty(&leaf_ty, true) else {
+                    return Err(FaultDetail::unsupported(
+                        "projected deref leaf has no Profile v2 layout",
+                    ));
+                };
+                match pv.alloc_id {
+                    None => {
+                        let Some(addr) = pv.offset_bytes.checked_add(sub_off) else {
+                            return Err(FaultDetail::undefined_classified(
+                                UbClass::OutOfBoundsMemoryAccess,
+                                "projected deref address overflow",
+                            ));
+                        };
+                        if !offset_is_aligned(pv.offset_bytes, pt_lay.align_log2) {
+                            return Err(FaultDetail::undefined_classified(
+                                UbClass::MisalignedMemoryAccess,
+                                "misaligned projected deref of provenance-free pointer",
+                            ));
+                        }
+                        if is_ref && (pv.offset_bytes == 0 || pt_lay.size > 0) {
+                            return Err(FaultDetail::undefined_classified(
+                                UbClass::NullOrNoProvPtrAccess,
+                                "projected deref of invalid provenance-free reference",
+                            ));
+                        }
+                        if sub_off > 0 || addr == 0 || leaf_lay.size > 0 {
+                            let class = if addr == 0 && leaf_lay.size == 0 {
+                                UbClass::ZstNullRawPtrDeref
+                            } else {
+                                UbClass::NullOrNoProvPtrAccess
+                            };
+                            return Err(FaultDetail::undefined_classified(
+                                class,
+                                "projected deref of provenance-free pointer",
+                            ));
+                        }
+                        let slot_val = match crate::memory::decode_val(endian, &leaf_ty, &[], true)?
+                        {
+                            Some(v) => ReadSlotVal::Init(v),
+                            None => ReadSlotVal::Uninit(UbClass::UninitMemoryRead),
+                        };
+                        Ok((leaf_ty, slot_val))
+                    }
+                    Some(aid) => {
+                        let Some(alloc) = mem.find(aid) else {
+                            return Err(FaultDetail::undefined_classified(
+                                UbClass::DanglingOrUnknownAllocAccess,
+                                "projected deref of unknown allocation",
+                            ));
+                        };
+                        if !MemoryState::is_aligned(alloc, pv.offset_bytes, pt_lay.align_log2) {
+                            let class = if pt_lay.align_log2 > alloc.align_log2 {
+                                UbClass::SymbolicAllocAlignment
+                            } else {
+                                UbClass::MisalignedMemoryAccess
+                            };
+                            return Err(FaultDetail::undefined_classified(
+                                class,
+                                "misaligned base pointer in projected deref",
+                            ));
+                        }
+                        if is_ref {
+                            if !alloc.live {
+                                return Err(FaultDetail::undefined_classified(
+                                    UbClass::DanglingOrUnknownAllocAccess,
+                                    "projected deref of dangling reference",
+                                ));
+                            }
+                            if !MemoryState::is_in_bounds(alloc, pv.offset_bytes, pt_lay.size) {
+                                return Err(FaultDetail::undefined_classified(
+                                    UbClass::OutOfBoundsMemoryAccess,
+                                    "projected deref base reference out of bounds",
+                                ));
+                            }
+                        } else {
+                            if (leaf_lay.size > 0 || sub_off > 0) && !alloc.live {
+                                return Err(FaultDetail::undefined_classified(
+                                    UbClass::DanglingOrUnknownAllocAccess,
+                                    "projected deref of dangling raw pointer",
+                                ));
+                            }
+                            if sub_off > 0
+                                && sub_off.checked_add(leaf_lay.size).is_none_or(|span| {
+                                    !MemoryState::is_in_bounds(alloc, pv.offset_bytes, span)
+                                })
+                            {
+                                return Err(FaultDetail::undefined_classified(
+                                    UbClass::OutOfBoundsMemoryAccess,
+                                    "projected raw pointer offset out of bounds",
+                                ));
+                            }
+                        }
+                        let leaf_off = pv.offset_bytes.checked_add(sub_off).ok_or_else(|| {
+                            FaultDetail::undefined_classified(
+                                UbClass::OutOfBoundsMemoryAccess,
+                                "projected deref leaf offset overflow",
+                            )
+                        })?;
+                        let mp = MemPlace { alloc_id: aid, offset: leaf_off };
+                        let slot_val = match load_indirect(mem, endian, &leaf_ty, mp, true)? {
+                            Some(v) => ReadSlotVal::Init(v),
+                            None => {
+                                ReadSlotVal::Uninit(moved.as_view().uninit_deref(mp, leaf_lay.size))
+                            }
+                        };
+                        Ok((leaf_ty, slot_val))
+                    }
+                }
+            }
+        }
         [ProjectionElem::Field { field_idx, ty: f_ty }, rest @ ..] => {
             if is_move {
                 if !rest.is_empty() {
@@ -4273,29 +5018,100 @@ fn validate_panic_abort_args(
     Ok(())
 }
 
-/// Abort rule for diverging `core::panicking::{panic, panic_nounwind}`,
-/// matching `Trusted.MirSemantics.evalCorePanicAbort`: abort only under
-/// `-Cpanic=abort` without a crate-local `#[panic_handler]` and a non-cleanup
-/// unwind action; otherwise fail closed.
+/// Abort rule for diverging `core::panicking::{panic, panic_nounwind}` and safe
+/// unconditional `core` contract panics, matching
+/// `Trusted.MirSemantics.evalCorePanicAbort`: abort only under `-Cpanic=abort`
+/// without a crate-local `#[panic_handler]` and a non-cleanup unwind action;
+/// otherwise fail closed.
 fn eval_core_panic_abort(
     panic: PanicStrategy,
     unwind: UnwindAction,
     has_local_panic_handler: bool,
     caller_mem: CallerMemory,
 ) -> StepOutcome {
+    eval_core_panic_abort_with_reason(
+        panic,
+        unwind,
+        has_local_panic_handler,
+        caller_mem,
+        "panicAbort",
+    )
+}
+
+fn eval_core_panic_abort_with_reason(
+    panic: PanicStrategy,
+    unwind: UnwindAction,
+    has_local_panic_handler: bool,
+    caller_mem: CallerMemory,
+    context: &str,
+) -> StepOutcome {
     if has_local_panic_handler {
-        return StepOutcome::Fault(FaultDetail::unsupported(
-            "panicAbort with a crate-local #[panic_handler] is unsupported",
-        ));
+        return StepOutcome::Fault(FaultDetail::unsupported(format!(
+            "{context} with a crate-local #[panic_handler] is unsupported"
+        )));
     }
     match (panic, unwind) {
         (
             PanicStrategy::Abort,
             UnwindAction::Continue | UnwindAction::Unreachable | UnwindAction::Terminate,
         ) => StepOutcome::Aborted { caller_mem },
-        _ => StepOutcome::Fault(FaultDetail::unsupported(
-            "panicAbort requires -Cpanic=abort and a non-cleanup unwind action",
-        )),
+        _ => StepOutcome::Fault(FaultDetail::unsupported(format!(
+            "{context} requires -Cpanic=abort and a non-cleanup unwind action"
+        ))),
+    }
+}
+
+/// Failure rule for `Terminator::Assert`, matching
+/// `Trusted.MirSemantics.evalAssertFailure`: pointer UB checks fault
+/// `Undefined`, non-optional safe panics abort under `-Cpanic=abort` without a
+/// crate-local `#[panic_handler]` or cleanup unwind, and optional overflow
+/// checks additionally require `overflow_checks = true`.
+fn eval_assert_failure(
+    msg: AssertKind,
+    panic: PanicStrategy,
+    unwind: UnwindAction,
+    has_local_panic_handler: bool,
+    overflow_checks: bool,
+    caller_mem: CallerMemory,
+) -> StepOutcome {
+    match msg {
+        AssertKind::MisalignedPtrDeref | AssertKind::NullPtrDeref => {
+            StepOutcome::Fault(FaultDetail::undefined_classified(
+                UbClass::CheckPtrAssertOnly,
+                format!("pointer UB-check assert failed ({msg:?})"),
+            ))
+        }
+        AssertKind::BoundsCheck
+        | AssertKind::Overflow { op: BinOp::Div | BinOp::Rem }
+        | AssertKind::DivByZero
+        | AssertKind::RemByZero => eval_core_panic_abort_with_reason(
+            panic,
+            unwind,
+            has_local_panic_handler,
+            caller_mem,
+            &format!("panicking Assert ({msg:?})"),
+        ),
+        AssertKind::Overflow {
+            op: BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Shl | BinOp::Shr,
+        }
+        | AssertKind::OverflowNeg => {
+            if !overflow_checks {
+                StepOutcome::Fault(FaultDetail::unsupported(format!(
+                    "optional overflow Assert ({msg:?}) requires overflow_checks=true"
+                )))
+            } else {
+                eval_core_panic_abort_with_reason(
+                    panic,
+                    unwind,
+                    has_local_panic_handler,
+                    caller_mem,
+                    &format!("panicking Assert ({msg:?})"),
+                )
+            }
+        }
+        other => StepOutcome::Fault(FaultDetail::unsupported(format!(
+            "panicking Assert ({other:?}) is unsupported in Profile v2"
+        ))),
     }
 }
 
@@ -4456,6 +5272,104 @@ fn eval_ref_rvalue_v2(
             ref_valid_in_mem(mem, endian, req_mut, pointee, &v)?;
             Ok(v)
         }
+        [ProjectionElem::Deref, rest @ ..] => {
+            let idx = place.local as usize;
+            let (Some(base_ty), Some(slot)) = (body_locals.get(idx), locals.get(idx)) else {
+                return Err(FaultDetail::unsupported("reborrow local out of bounds"));
+            };
+            if matches!(slot, LocalSlot::Dead) {
+                return Err(FaultDetail::undefined_classified(
+                    UbClass::DeadLocalAccess,
+                    "reborrowing dead reference local",
+                ));
+            }
+            let Ty::Ref { mutability: src_mut, pointee } = base_ty else {
+                return Err(FaultDetail::unsupported(
+                    "Profile v2 Ref(&*x) only supports reborrowing reference locals",
+                ));
+            };
+            if *src_mut == Mutability::Shared && req_mut == Mutability::Mut {
+                return Err(FaultDetail::undefined("mutable reborrow through shared reference"));
+            }
+            let resolved_rest =
+                resolve_index_projs_v2(body_locals, locals, moved.as_view(), mem, rest, endian)?;
+            let ptr_val =
+                read_ptr_slot_v2(base_ty, place.local, slot, moved.as_view(), mem, endian, "Ref")?;
+            let (leaf_ty, aid, off) = if pointee.is_unsized() {
+                let Ty::Slice { elem } = pointee.as_ref() else {
+                    return Err(FaultDetail::unsupported(
+                        "unsupported Ref place projection in Profile v2",
+                    ));
+                };
+                let Val::SlicePtr { ptr, len } = ptr_val else {
+                    return Err(FaultDetail::unsupported(
+                        "Ref slice reborrow local does not hold slice pointer",
+                    ));
+                };
+                slice_elem_addr_v2(mem, elem, ptr, len, &resolved_rest)?
+            } else {
+                let Some(pt_lay) = layout_of_array_elem_v2(pointee) else {
+                    return Err(FaultDetail::unsupported("Ref pointee has no Profile v2 layout"));
+                };
+                let (leaf_ty, sub_off) = project_memory_layout_v2(pointee, &resolved_rest)?;
+                let Val::Ptr(pv) = ptr_val else {
+                    return Err(FaultDetail::unsupported(
+                        "Ref reborrow local does not hold thin pointer",
+                    ));
+                };
+                let Some(aid) = pv.alloc_id else {
+                    return Err(FaultDetail::unsupported(
+                        "Ref through provenance-free pointer is unsupported",
+                    ));
+                };
+                let Some(alloc) = mem.find(aid) else {
+                    return Err(FaultDetail::undefined_classified(
+                        UbClass::DanglingOrUnknownAllocAccess,
+                        "Ref through pointer to unknown allocation",
+                    ));
+                };
+                if !alloc.live {
+                    return Err(FaultDetail::undefined_classified(
+                        UbClass::DanglingOrUnknownAllocAccess,
+                        "Ref through dangling pointer",
+                    ));
+                }
+                if !MemoryState::is_in_bounds(alloc, pv.offset_bytes, pt_lay.size) {
+                    return Err(FaultDetail::undefined_classified(
+                        UbClass::OutOfBoundsMemoryAccess,
+                        "Ref base pointer out of allocation bounds",
+                    ));
+                }
+                if !MemoryState::is_aligned(alloc, pv.offset_bytes, pt_lay.align_log2) {
+                    let class = if pt_lay.align_log2 > alloc.align_log2 {
+                        UbClass::SymbolicAllocAlignment
+                    } else {
+                        UbClass::MisalignedMemoryAccess
+                    };
+                    return Err(FaultDetail::undefined_classified(
+                        class,
+                        "misaligned base pointer in Ref projection",
+                    ));
+                }
+                let off = pv.offset_bytes.checked_add(sub_off).ok_or_else(|| {
+                    FaultDetail::undefined_classified(
+                        UbClass::OutOfBoundsMemoryAccess,
+                        "Ref leaf offset overflow",
+                    )
+                })?;
+                (leaf_ty, aid, off)
+            };
+            let expected = Ty::Ref { mutability: req_mut, pointee: Box::new(leaf_ty.clone()) };
+            if !dst_ty.structural_eq(&expected) {
+                return Err(FaultDetail::unsupported(
+                    "reborrow destination type disagrees with projected reference pointee",
+                ));
+            }
+            let rv =
+                Val::Ptr(PtrVal { alloc_id: Some(aid), offset_bytes: off, width: IntWidth::Isize });
+            ref_valid_in_mem(mem, endian, req_mut, &leaf_ty, &rv)?;
+            Ok(rv)
+        }
         _ => Err(FaultDetail::unsupported("unsupported Ref place projection in Profile v2")),
     }
 }
@@ -4533,6 +5447,110 @@ fn eval_address_of_rvalue_v2(
                     })
                 }
             }
+        }
+        [ProjectionElem::Deref, rest @ ..] => {
+            let idx = place.local as usize;
+            let (Some(base_ty), Some(slot)) = (body_locals.get(idx), locals.get(idx)) else {
+                return Err(FaultDetail::unsupported("AddressOf local out of bounds"));
+            };
+            if matches!(slot, LocalSlot::Dead) {
+                return Err(FaultDetail::undefined_classified(
+                    UbClass::DeadLocalAccess,
+                    "AddressOf on dead raw pointer local",
+                ));
+            }
+            let Ty::RawPtr { mutability: src_mut, pointee } = base_ty else {
+                return Err(FaultDetail::unsupported(
+                    "Profile v2 AddressOf(&raw *p) only supports raw pointer locals",
+                ));
+            };
+            if *src_mut == Mutability::Shared && req_mut == Mutability::Mut {
+                return Err(FaultDetail::undefined("mutable raw reborrow through *const pointer"));
+            }
+            let resolved_rest =
+                resolve_index_projs_v2(body_locals, locals, moved.as_view(), mem, rest, endian)?;
+            let ptr_val = read_ptr_slot_v2(
+                base_ty,
+                place.local,
+                slot,
+                moved.as_view(),
+                mem,
+                endian,
+                "AddressOf",
+            )?;
+            let (leaf_ty, aid, off) = if pointee.is_unsized() {
+                let Ty::Slice { elem } = pointee.as_ref() else {
+                    return Err(FaultDetail::unsupported(
+                        "unsupported AddressOf place projection in Profile v2",
+                    ));
+                };
+                let Val::SlicePtr { ptr, len } = ptr_val else {
+                    return Err(FaultDetail::unsupported(
+                        "AddressOf slice reborrow local does not hold slice pointer",
+                    ));
+                };
+                slice_elem_addr_v2(mem, elem, ptr, len, &resolved_rest)?
+            } else {
+                let Some(pt_lay) = layout_of_array_elem_v2(pointee) else {
+                    return Err(FaultDetail::unsupported(
+                        "AddressOf pointee has no Profile v2 layout",
+                    ));
+                };
+                let (leaf_ty, sub_off) = project_memory_layout_v2(pointee, &resolved_rest)?;
+                let Val::Ptr(pv) = ptr_val else {
+                    return Err(FaultDetail::unsupported(
+                        "AddressOf local does not hold thin pointer",
+                    ));
+                };
+                let Some(aid) = pv.alloc_id else {
+                    return Err(FaultDetail::unsupported(
+                        "AddressOf through provenance-free pointer is unsupported",
+                    ));
+                };
+                let Some(alloc) = mem.find(aid) else {
+                    return Err(FaultDetail::undefined_classified(
+                        UbClass::DanglingOrUnknownAllocAccess,
+                        "AddressOf through pointer to unknown allocation",
+                    ));
+                };
+                if !alloc.live {
+                    return Err(FaultDetail::undefined_classified(
+                        UbClass::DanglingOrUnknownAllocAccess,
+                        "AddressOf through dangling pointer",
+                    ));
+                }
+                if !MemoryState::is_in_bounds(alloc, pv.offset_bytes, pt_lay.size) {
+                    return Err(FaultDetail::undefined_classified(
+                        UbClass::OutOfBoundsMemoryAccess,
+                        "AddressOf base pointer out of allocation bounds",
+                    ));
+                }
+                if !MemoryState::is_aligned(alloc, pv.offset_bytes, pt_lay.align_log2) {
+                    let class = if pt_lay.align_log2 > alloc.align_log2 {
+                        UbClass::SymbolicAllocAlignment
+                    } else {
+                        UbClass::MisalignedMemoryAccess
+                    };
+                    return Err(FaultDetail::undefined_classified(
+                        class,
+                        "misaligned base pointer in AddressOf projection",
+                    ));
+                }
+                let off = pv.offset_bytes.checked_add(sub_off).ok_or_else(|| {
+                    FaultDetail::undefined_classified(
+                        UbClass::OutOfBoundsMemoryAccess,
+                        "AddressOf leaf offset overflow",
+                    )
+                })?;
+                (leaf_ty, aid, off)
+            };
+            let expected = Ty::RawPtr { mutability: req_mut, pointee: Box::new(leaf_ty) };
+            if !dst_ty.structural_eq(&expected) {
+                return Err(FaultDetail::unsupported(
+                    "AddressOf destination type disagrees with projected raw pointer pointee",
+                ));
+            }
+            Ok(Val::Ptr(PtrVal { alloc_id: Some(aid), offset_bytes: off, width: IntWidth::Isize }))
         }
         _ => Err(FaultDetail::unsupported("unsupported AddressOf place projection in Profile v2")),
     }
@@ -4980,13 +5998,20 @@ fn eval_rvalue_v2(
     }
 }
 
+/// Non-fault outcome of a returning `CoreCallOp` in Profile v2, matching
+/// `Trusted.MirSemantics.CoreCallOutcome` (`.ok` vs `.panicked`).
+enum CoreCallValue {
+    Returned(Val),
+    Panicked(&'static str),
+}
+
 fn exec_core_call_op(
     mem: &MemoryState,
     op: &CoreCallOp,
     args: &[(Ty, Val)],
     dst_ty: &Ty,
     endian: TargetEndian,
-) -> Result<Val, FaultDetail> {
+) -> Result<CoreCallValue, FaultDetail> {
     match (op, args) {
         (
             CoreCallOp::SliceLen,
@@ -4998,7 +6023,7 @@ fn exec_core_call_op(
             }
             ref_valid_in_mem(mem, endian, *mutability, pointee, val)
                 .map_err(downgrade_conservative_ref_check)?;
-            Ok(Val::usize_val(*len))
+            Ok(CoreCallValue::Returned(Val::usize_val(*len)))
         }
         (
             CoreCallOp::SliceGetUncheckedRangeTo,
@@ -5029,7 +6054,7 @@ fn exec_core_call_op(
                 ));
             }
             ref_valid_in_mem(mem, endian, *in_mut, pointee, val)?;
-            slice_get_unchecked_check(mem, *ptr, *len, 0, *end_off, 1)
+            slice_get_unchecked_check(mem, *ptr, *len, 0, *end_off, 1).map(CoreCallValue::Returned)
         }
         (
             CoreCallOp::SliceGetUncheckedRangeFrom,
@@ -5061,6 +6086,7 @@ fn exec_core_call_op(
             }
             ref_valid_in_mem(mem, endian, *in_mut, pointee, val)?;
             slice_get_unchecked_check(mem, *ptr, *len, *start_off, *len, 1)
+                .map(CoreCallValue::Returned)
         }
         (
             CoreCallOp::PtrAdd { mutability, pointee },
@@ -5084,7 +6110,8 @@ fn exec_core_call_op(
                 return Err(FaultDetail::unsupported("PtrAdd pointee has no Profile v2 layout"));
             };
             let count = count_sv.truncated_bits() as u64;
-            ptr_add_in_mem(mem, lay.size, *p, count).map(Val::Ptr)
+            ptr_add_in_mem(mem, lay.size, *p, count)
+                .map(|ptr| CoreCallValue::Returned(Val::Ptr(ptr)))
         }
         (CoreCallOp::UsizeUncheckedSub, [(l_ty, Val::Scalar(l_sv)), (r_ty, Val::Scalar(r_sv))])
             if l_ty.is_usize() && r_ty.is_usize() =>
@@ -5102,7 +6129,7 @@ fn exec_core_call_op(
                     "usize::unchecked_sub underflow",
                 ))
             } else {
-                Ok(Val::usize_val(l - r))
+                Ok(CoreCallValue::Returned(Val::usize_val(l - r)))
             }
         }
         (
@@ -5125,9 +6152,9 @@ fn exec_core_call_op(
             };
             match eval_bin_op(op, l_val, r_val)? {
                 Val::Tuple(pair) => match pair.as_slice() {
-                    [_, Val::Bool(true)] => Ok(Val::OptionVal(None)),
+                    [_, Val::Bool(true)] => Ok(CoreCallValue::Returned(Val::OptionVal(None))),
                     [res @ Val::Scalar(_), Val::Bool(false)] => {
-                        Ok(Val::OptionVal(Some(Box::new(res.clone()))))
+                        Ok(CoreCallValue::Returned(Val::OptionVal(Some(Box::new(res.clone())))))
                     }
                     _ => Err(FaultDetail::unsupported("malformed overflow pair")),
                 },
@@ -5141,10 +6168,11 @@ fn exec_core_call_op(
             match opt {
                 Some(v) => {
                     refs_valid_in_mem(mem, endian, inner, v)?;
-                    Ok((**v).clone())
+                    Ok(CoreCallValue::Returned((**v).clone()))
                 }
-                // `corePanicTrap` is `.unsupported`: panics are not modeled.
-                None => Err(FaultDetail::unsupported("Option::unwrap on None panics")),
+                // `Trusted.MirSemantics.CoreContracts`: `Option::unwrap` on
+                // `None` reports `.panicked` for `evalCorePanicAbort`.
+                None => Ok(CoreCallValue::Panicked("Option::unwrap on None")),
             }
         }
         _ => Err(FaultDetail::unsupported("invalid CoreCallOp arguments or signature")),
@@ -5580,5 +6608,246 @@ mod overlapping_copy_class_tests {
             )
             .is_ok()
         );
+    }
+
+    #[test]
+    fn deref_field_projection_matches_lean_memory_layout() {
+        let usize_ty = Ty::Int(IntTy { width: IntWidth::Isize, signed: false });
+        let u32_ty = Ty::Int(IntTy { width: IntWidth::I32, signed: false });
+        let ovf_u32 = Ty::OverflowPair(IntTy { width: IntWidth::I32, signed: false });
+        let range_to = Ty::RangeTo { elem: Box::new(usize_ty.clone()) };
+        let range = Ty::Range { elem: Box::new(usize_ty.clone()) };
+
+        // `project_memory_layout_v2` matches Lean `projectMemoryLayoutV2`:
+        // `OverflowPair` fields 0/1 and `RangeTo` field 0 succeed, while
+        // `Range` fails closed as `Unsupported`.
+        assert_eq!(
+            project_memory_layout_v2(
+                &ovf_u32,
+                &[ProjectionElem::Field { field_idx: 0, ty: u32_ty.clone() }],
+            ),
+            Ok((u32_ty.clone(), 0))
+        );
+        assert_eq!(
+            project_memory_layout_v2(
+                &ovf_u32,
+                &[ProjectionElem::Field { field_idx: 1, ty: Ty::Bool }],
+            ),
+            Ok((Ty::Bool, 4))
+        );
+        assert_eq!(
+            project_memory_layout_v2(
+                &range_to,
+                &[ProjectionElem::Field { field_idx: 0, ty: usize_ty.clone() }],
+            ),
+            Ok((usize_ty.clone(), 0))
+        );
+        assert!(matches!(
+            project_memory_layout_v2(
+                &range,
+                &[ProjectionElem::Field { field_idx: 0, ty: usize_ty.clone() }],
+            ),
+            Err(f) if f.kind == FaultKind::Unsupported
+        ));
+
+        // Direct `read_place_v2` on `(*p).1` (`OverflowPair` overflow flag).
+        let mut bytes: Vec<AllocByte> = 7u32
+            .to_le_bytes()
+            .into_iter()
+            .map(|byte| AllocByte::Init { byte, prov: None })
+            .collect();
+        bytes.push(AllocByte::Init { byte: 1, prov: None });
+        bytes.extend([AllocByte::Uninit; 3]);
+        let mut mem = MemoryState {
+            next_alloc_id: 2,
+            allocations: vec![Allocation {
+                alloc_id: 1,
+                align_log2: 2,
+                mutability: Mutability::Mut,
+                bytes,
+                live: true,
+            }],
+        };
+        let body_locals =
+            vec![Ty::Bool, Ty::Ref { mutability: Mutability::Shared, pointee: Box::new(ovf_u32) }];
+        let mut locals = vec![
+            LocalSlot::Immediate { val: None },
+            LocalSlot::Immediate {
+                val: Some(Val::Ptr(PtrVal {
+                    alloc_id: Some(1),
+                    offset_bytes: 0,
+                    width: IntWidth::Isize,
+                })),
+            },
+        ];
+        let mut moved_locals = BTreeSet::new();
+        let mut moved_bytes = BTreeSet::new();
+        let mut moved = MoveTracker { locals: &mut moved_locals, bytes: &mut moved_bytes };
+        let (ty, val) = read_place_v2(
+            &body_locals,
+            &mut locals,
+            &mut moved,
+            &mut mem,
+            false,
+            1,
+            &[ProjectionElem::Deref, ProjectionElem::Field { field_idx: 1, ty: Ty::Bool }],
+            TargetEndian::Little,
+        )
+        .unwrap();
+        assert_eq!(ty, Ty::Bool);
+        assert!(matches!(val, ReadSlotVal::Init(Val::Bool(true))));
+    }
+
+    #[test]
+    fn chained_deref_ref_leaf_matches_lean_without_eager_ref_check() {
+        // `readDerefProjectedV2` and `readDerefSliceV2` (`Step.lean:1629-1798`)
+        // return `loadIndirectV2`'s result directly without running
+        // `refsValidInMem` on a projected reference leaf.
+        let u8_ty = Ty::Int(IntTy { width: IntWidth::I8, signed: false });
+        let ref_u8 = Ty::Ref { mutability: Mutability::Shared, pointee: Box::new(u8_ty) };
+        let dangling_ptr = PtrVal { alloc_id: Some(99), offset_bytes: 0, width: IntWidth::Isize };
+        let dangling_bytes =
+            encode_val(TargetEndian::Little, &ref_u8, &Val::Ptr(dangling_ptr), true).unwrap();
+
+        let arr_ty = Ty::Array { elem: Box::new(ref_u8.clone()), len: 1 };
+        let slice_ty = Ty::Slice { elem: Box::new(ref_u8.clone()) };
+        let mut mem = MemoryState {
+            next_alloc_id: 3,
+            allocations: vec![Allocation {
+                alloc_id: 1,
+                align_log2: 3,
+                mutability: Mutability::Shared,
+                bytes: dangling_bytes,
+                live: true,
+            }],
+        };
+        let body_locals = vec![
+            ref_u8.clone(),
+            Ty::Ref { mutability: Mutability::Shared, pointee: Box::new(arr_ty) },
+            Ty::Ref { mutability: Mutability::Shared, pointee: Box::new(slice_ty) },
+        ];
+        let mut locals = vec![
+            LocalSlot::Immediate { val: None },
+            LocalSlot::Immediate {
+                val: Some(Val::Ptr(PtrVal {
+                    alloc_id: Some(1),
+                    offset_bytes: 0,
+                    width: IntWidth::Isize,
+                })),
+            },
+            LocalSlot::Immediate {
+                val: Some(Val::SlicePtr {
+                    ptr: PtrVal { alloc_id: Some(1), offset_bytes: 0, width: IntWidth::Isize },
+                    len: 1,
+                }),
+            },
+        ];
+        let mut moved_locals = BTreeSet::new();
+        let mut moved_bytes = BTreeSet::new();
+        let mut moved = MoveTracker { locals: &mut moved_locals, bytes: &mut moved_bytes };
+        let proj = [
+            ProjectionElem::Deref,
+            ProjectionElem::ConstantIndex { offset: 0, min_length: 1, from_end: false },
+        ];
+        for local_id in [1u32, 2u32] {
+            let (ty, val) = read_place_v2(
+                &body_locals,
+                &mut locals,
+                &mut moved,
+                &mut mem,
+                false,
+                local_id,
+                &proj,
+                TargetEndian::Little,
+            )
+            .expect("chained Deref read of dangling Ref leaf must not eagerly fault UB");
+            assert_eq!(ty, ref_u8);
+            assert!(matches!(val, ReadSlotVal::Init(Val::Ptr(p)) if p == dangling_ptr));
+        }
+    }
+
+    #[test]
+    fn slice_of_array_chained_deref_read_and_write_matches_lean() {
+        // `sliceElemAddrV2` uses array-aware `layoutOfTyV2`, so chained
+        // `(*s)[i][j]` reads and writes on `&mut [[u8; 4]]` succeed.
+        let u8_ty = Ty::Int(IntTy { width: IntWidth::I8, signed: false });
+        let usize_ty = Ty::Int(IntTy { width: IntWidth::Isize, signed: false });
+        let arr4_ty = Ty::Array { elem: Box::new(u8_ty.clone()), len: 4 };
+        let slice_arr4_ty = Ty::Slice { elem: Box::new(arr4_ty) };
+        let mut mem = MemoryState {
+            next_alloc_id: 2,
+            allocations: vec![Allocation {
+                alloc_id: 1,
+                align_log2: 0,
+                mutability: Mutability::Mut,
+                bytes: (10u8..18u8).map(|byte| AllocByte::Init { byte, prov: None }).collect(),
+                live: true,
+            }],
+        };
+        let body_locals = vec![
+            u8_ty.clone(),
+            Ty::Ref { mutability: Mutability::Mut, pointee: Box::new(slice_arr4_ty) },
+            usize_ty.clone(),
+            usize_ty,
+        ];
+        let mut locals = vec![
+            LocalSlot::Immediate { val: None },
+            LocalSlot::Immediate {
+                val: Some(Val::SlicePtr {
+                    ptr: PtrVal { alloc_id: Some(1), offset_bytes: 0, width: IntWidth::Isize },
+                    len: 2,
+                }),
+            },
+            LocalSlot::Immediate {
+                val: Some(Val::Scalar(ScalarVal::new(IntWidth::Isize, false, 1))),
+            },
+            LocalSlot::Immediate {
+                val: Some(Val::Scalar(ScalarVal::new(IntWidth::Isize, false, 2))),
+            },
+        ];
+        let mut moved_locals = BTreeSet::new();
+        let mut moved_bytes = BTreeSet::new();
+        let mut moved = MoveTracker { locals: &mut moved_locals, bytes: &mut moved_bytes };
+        let proj = [
+            ProjectionElem::Deref,
+            ProjectionElem::Index { local: 2 },
+            ProjectionElem::Index { local: 3 },
+        ];
+        let (ty, val) = read_place_v2(
+            &body_locals,
+            &mut locals,
+            &mut moved,
+            &mut mem,
+            false,
+            1,
+            &proj,
+            TargetEndian::Little,
+        )
+        .expect("reading (*s)[1][2] on &mut [[u8; 4]] must succeed");
+        assert_eq!(ty, u8_ty);
+        assert!(matches!(val, ReadSlotVal::Init(Val::Scalar(sv)) if sv.truncated_bits() == 16));
+
+        let dest = resolve_place_dest_v2(
+            &body_locals,
+            &locals,
+            moved.as_view(),
+            &mem,
+            1,
+            &proj,
+            &u8_ty,
+            TargetEndian::Little,
+        )
+        .expect("resolving (*s)[1][2] write dest on &mut [[u8; 4]] must succeed");
+        write_place_dest_v2(
+            &mut locals,
+            &mut moved,
+            &mut mem,
+            &dest,
+            &u8_ty,
+            Val::Scalar(ScalarVal::new(IntWidth::I8, false, 0xAB)),
+            TargetEndian::Little,
+        )
+        .expect("writing (*s)[1][2] on &mut [[u8; 4]] must succeed");
+        assert_eq!(mem.allocations[0].bytes[6], AllocByte::Init { byte: 0xAB, prov: None });
     }
 }

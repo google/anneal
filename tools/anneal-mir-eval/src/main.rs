@@ -16,10 +16,10 @@ use std::{env, fs, process::ExitCode};
 
 use anneal_mir_eval::{
     AllocByte, Allocation, CallerMemory, CaptureInput, Counterexample, EnumTy, EvalConfig,
-    FaultKind, IntTy, IntWidth, Mutability, OrderingVal, Outcome, ProbeConfig, ProbeReport,
-    Program, PtrVal, Query, ScalarVal, TargetEndian, TerminalOut, Ty, Val,
-    eval_body_with_caller_mem, int_layout, probe_body_with_policy, trace_location,
-    validate_program_config,
+    FaultKind, FindPanicReport, IntTy, IntWidth, Mutability, OrderingVal, Outcome, PanicStrategy,
+    ProbeConfig, ProbeReport, Program, PtrVal, Query, ScalarVal, TargetEndian, TerminalOut, Ty,
+    Val, eval_body_with_caller_mem, find_panic_body_with_policy, int_layout,
+    probe_body_with_policy, trace_location, validate_program_config,
 };
 
 fn usage() -> &'static str {
@@ -28,11 +28,15 @@ fn usage() -> &'static str {
   anneal-mir-eval eval <capture.json> [--body <idx|identity>]
                        [--arg <val>... | --query <query.json>]
                        [--fuel <n>] [--endian big|little]
-                       [--strict-v1 | --profile-v2] [--trace] [--json]
+                       [--strict-v1 | --profile-v2]
+                       [--panic abort|unwind] [--overflow-checks]
+                       [--trace] [--json]
   anneal-mir-eval probe <capture.json> [--body <idx|identity> | --all]
                         [--cases <n>] [--fuel <n>] [--seed <n>]
                         [--endian big|little] [--strict-v1 | --profile-v2]
-                        [--include-unsafe] [--json]"
+                        [--panic abort|unwind] [--overflow-checks]
+                        [--find-panic] [--include-unsafe] [--json]
+  anneal-mir-eval --find-panic <capture.json> [probe flags...]"
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -482,6 +486,14 @@ fn parse_endian(raw: &str) -> Result<TargetEndian, String> {
         .ok_or_else(|| format!("expected 'big' or 'little' for --endian, got '{raw}'"))
 }
 
+fn parse_panic_strategy(raw: &str) -> Result<PanicStrategy, String> {
+    match raw {
+        "abort" => Ok(PanicStrategy::Abort),
+        "unwind" => Ok(PanicStrategy::Unwind),
+        _ => Err(format!("expected 'abort' or 'unwind' for --panic, got '{raw}'")),
+    }
+}
+
 fn cmd_eval(args: &[String]) -> Result<ExitCode, String> {
     let mut path: Option<String> = None;
     let mut body_sel: Option<String> = None;
@@ -490,6 +502,8 @@ fn cmd_eval(args: &[String]) -> Result<ExitCode, String> {
     let mut fuel = 100_000usize;
     let mut endian_override: Option<TargetEndian> = None;
     let mut profile_override = ProfileOverride::Auto;
+    let mut panic_override: Option<PanicStrategy> = None;
+    let mut overflow_checks_override = false;
     let mut show_trace = false;
     let mut json_out = false;
 
@@ -518,6 +532,11 @@ fn cmd_eval(args: &[String]) -> Result<ExitCode, String> {
                 }
                 profile_override = ProfileOverride::ProfileV2;
             }
+            "--panic" => {
+                panic_override =
+                    Some(parse_panic_strategy(next_flag_val(args, &mut i, "--panic")?)?)
+            }
+            "--overflow-checks" => overflow_checks_override = true,
             "--trace" => show_trace = true,
             "--json" => json_out = true,
             flag if flag.starts_with('-') => return Err(format!("unknown flag '{flag}'")),
@@ -531,7 +550,13 @@ fn cmd_eval(args: &[String]) -> Result<ExitCode, String> {
         return Err("cannot combine --query with --arg".into());
     }
     let path = path.ok_or_else(|| "missing <capture.json> argument".to_string())?;
-    let LoadedCapture { program, manifest_endian, from_manifest } = load_capture(&path)?;
+    let LoadedCapture { mut program, manifest_endian, from_manifest } = load_capture(&path)?;
+    if let Some(strategy) = panic_override {
+        program.panic = strategy;
+    }
+    if overflow_checks_override {
+        program.overflow_checks = true;
+    }
     let body_id = resolve_body_id(&program, from_manifest, body_sel.as_deref())?;
     let body = &program.bodies[body_id];
     let param_tys = body.param_tys().unwrap_or(&[]);
@@ -638,13 +663,80 @@ fn print_probe_site(label: &str, cex: &Counterexample, suffix: &str) {
     println!("  {label} args=({}){mem}{site}{suffix}", args.join(", "));
 }
 
-fn cmd_probe(args: &[String]) -> Result<ExitCode, String> {
+fn print_probe_report_text(r: &ProbeReport) {
+    if r.skipped_unsafe {
+        println!(
+            "[{}] {}: skipped_unsafe=true (pass --include-unsafe to probe preconditions manually)",
+            r.body_id, r.identity
+        );
+        return;
+    }
+    println!(
+        "[{}] {}: cases={} ok={} unwound={} aborted={} ub={} (replayable={}, model_only_unreplayed={}) unsupported={} oom_fuel={} uninhabited={} unsupported_param_shape={}",
+        r.body_id,
+        r.identity,
+        r.cases_run,
+        r.returned_count,
+        r.unwound_count,
+        r.aborted_count,
+        r.undefined_count,
+        r.replayable_ub_count,
+        r.model_only_unreplayed_ub_count,
+        r.unsupported_count,
+        r.out_of_fuel_count,
+        r.uninhabited_params,
+        r.unsupported_param_shape
+    );
+    if let Some(cex) = &r.first_undefined {
+        let (ub_tag, reason) = match &cex.trace.outcome {
+            Outcome::Fault(f) => {
+                let ub = f.ub_class.map_or_else(String::new, |c| {
+                    let s = serde_json::to_string(&c).unwrap_or_else(|_| format!("{c:?}"));
+                    format!(", ub_class={}", s.trim_matches('"'))
+                });
+                (ub, f.reason.as_str())
+            }
+            _ => (String::new(), ""),
+        };
+        let class = cex
+            .witness_class
+            .map(|c| c.to_string())
+            .unwrap_or_else(|| "model_only_unreplayed".into());
+        print_probe_site(
+            &format!("COUNTEREXAMPLE [class={class}{ub_tag}]"),
+            cex,
+            &format!(" -> {reason}"),
+        );
+        if let Some(note) = &cex.witness_note {
+            println!("    note: {note}");
+        }
+    }
+    for (lbl, opt) in [
+        ("UNWOUND", &r.first_unwound),
+        ("ABORTED", &r.first_aborted),
+        ("OUT_OF_FUEL", &r.first_out_of_fuel),
+        ("UNSUPPORTED", &r.first_unsupported),
+    ] {
+        if let Some(cex) = opt {
+            let sfx = match (&cex.trace.outcome, lbl) {
+                (Outcome::Fault(f), "UNSUPPORTED") => format!(" -> {}", f.reason),
+                _ => String::new(),
+            };
+            print_probe_site(lbl, cex, &sfx);
+        }
+    }
+}
+
+fn cmd_probe(args: &[String], default_find_panic: bool) -> Result<ExitCode, String> {
     let mut path: Option<String> = None;
     let mut body_sel: Option<String> = None;
     let mut all_bodies = false;
     let mut probe = ProbeConfig::default();
     let mut endian_override: Option<TargetEndian> = None;
     let mut profile_override = ProfileOverride::Auto;
+    let mut panic_override: Option<PanicStrategy> = None;
+    let mut overflow_checks_override = false;
+    let mut find_panic = default_find_panic;
     let mut include_unsafe = false;
     let mut json_out = false;
 
@@ -683,6 +775,12 @@ fn cmd_probe(args: &[String]) -> Result<ExitCode, String> {
                 }
                 profile_override = ProfileOverride::ProfileV2;
             }
+            "--panic" => {
+                panic_override =
+                    Some(parse_panic_strategy(next_flag_val(args, &mut i, "--panic")?)?)
+            }
+            "--overflow-checks" => overflow_checks_override = true,
+            "--find-panic" => find_panic = true,
             "--include-unsafe" => include_unsafe = true,
             "--json" => json_out = true,
             flag if flag.starts_with('-') => return Err(format!("unknown flag '{flag}'")),
@@ -696,7 +794,13 @@ fn cmd_probe(args: &[String]) -> Result<ExitCode, String> {
         return Err("cannot combine --all with --body".to_string());
     }
     let path = path.ok_or_else(|| "missing <capture.json> argument".to_string())?;
-    let LoadedCapture { program, manifest_endian, from_manifest } = load_capture(&path)?;
+    let LoadedCapture { mut program, manifest_endian, from_manifest } = load_capture(&path)?;
+    if let Some(strategy) = panic_override {
+        program.panic = strategy;
+    }
+    if overflow_checks_override {
+        program.overflow_checks = true;
+    }
     let config = match build_config(&program, endian_override, manifest_endian, profile_override) {
         Ok(cfg) => cfg,
         Err(fault) => {
@@ -715,6 +819,46 @@ fn cmd_probe(args: &[String]) -> Result<ExitCode, String> {
         vec![resolve_body_id(&program, from_manifest, body_sel.as_deref())?]
     };
 
+    if find_panic {
+        let reports: Vec<FindPanicReport> = body_ids
+            .into_iter()
+            .map(|id| find_panic_body_with_policy(&program, id, &probe, &config, !include_unsafe))
+            .collect();
+        let any_ub = reports.iter().any(|r| r.report.undefined_count > 0);
+        let any_aborted = reports.iter().any(|r| r.panic_counterexample.is_some());
+        let any_incomplete = reports.iter().any(|r| {
+            r.report.unsupported_count > 0
+                || r.report.out_of_fuel_count > 0
+                || r.report.unsupported_param_shape
+        });
+
+        if json_out {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&reports)
+                    .map_err(|e| format!("failed to serialize find-panic reports: {e}"))?
+            );
+        } else {
+            for fp in &reports {
+                print_probe_report_text(&fp.report);
+                if let Some(pcex) = &fp.panic_counterexample {
+                    print_probe_site("PANIC_COUNTEREXAMPLE (minimized)", &pcex.counterexample, "");
+                    println!("{}", pcex.reproducer_rust);
+                }
+            }
+        }
+
+        return Ok(if any_ub {
+            ExitCode::from(2)
+        } else if any_aborted {
+            ExitCode::from(4)
+        } else if any_incomplete {
+            ExitCode::from(3)
+        } else {
+            ExitCode::SUCCESS
+        });
+    }
+
     let reports: Vec<ProbeReport> = body_ids
         .into_iter()
         .map(|id| probe_body_with_policy(&program, id, &probe, &config, !include_unsafe))
@@ -732,67 +876,7 @@ fn cmd_probe(args: &[String]) -> Result<ExitCode, String> {
         );
     } else {
         for r in &reports {
-            if r.skipped_unsafe {
-                println!(
-                    "[{}] {}: skipped_unsafe=true (pass --include-unsafe to probe preconditions manually)",
-                    r.body_id, r.identity
-                );
-                continue;
-            }
-            println!(
-                "[{}] {}: cases={} ok={} unwound={} aborted={} ub={} (replayable={}, model_only_unreplayed={}) unsupported={} oom_fuel={} uninhabited={} unsupported_param_shape={}",
-                r.body_id,
-                r.identity,
-                r.cases_run,
-                r.returned_count,
-                r.unwound_count,
-                r.aborted_count,
-                r.undefined_count,
-                r.replayable_ub_count,
-                r.model_only_unreplayed_ub_count,
-                r.unsupported_count,
-                r.out_of_fuel_count,
-                r.uninhabited_params,
-                r.unsupported_param_shape
-            );
-            if let Some(cex) = &r.first_undefined {
-                let (ub_tag, reason) = match &cex.trace.outcome {
-                    Outcome::Fault(f) => {
-                        let ub = f.ub_class.map_or_else(String::new, |c| {
-                            let s = serde_json::to_string(&c).unwrap_or_else(|_| format!("{c:?}"));
-                            format!(", ub_class={}", s.trim_matches('"'))
-                        });
-                        (ub, f.reason.as_str())
-                    }
-                    _ => (String::new(), ""),
-                };
-                let class = cex
-                    .witness_class
-                    .map(|c| c.to_string())
-                    .unwrap_or_else(|| "model_only_unreplayed".into());
-                print_probe_site(
-                    &format!("COUNTEREXAMPLE [class={class}{ub_tag}]"),
-                    cex,
-                    &format!(" -> {reason}"),
-                );
-                if let Some(note) = &cex.witness_note {
-                    println!("    note: {note}");
-                }
-            }
-            for (lbl, opt) in [
-                ("UNWOUND", &r.first_unwound),
-                ("ABORTED", &r.first_aborted),
-                ("OUT_OF_FUEL", &r.first_out_of_fuel),
-                ("UNSUPPORTED", &r.first_unsupported),
-            ] {
-                if let Some(cex) = opt {
-                    let sfx = match (&cex.trace.outcome, lbl) {
-                        (Outcome::Fault(f), "UNSUPPORTED") => format!(" -> {}", f.reason),
-                        _ => String::new(),
-                    };
-                    print_probe_site(lbl, cex, &sfx);
-                }
-            }
+            print_probe_report_text(r);
         }
     }
 
@@ -814,7 +898,8 @@ fn main() -> ExitCode {
     let res = match args[0].as_str() {
         "list" => cmd_list(&args[1..]),
         "eval" => cmd_eval(&args[1..]),
-        "probe" => cmd_probe(&args[1..]),
+        "probe" => cmd_probe(&args[1..], false),
+        "--find-panic" => cmd_probe(&args[1..], true),
         other => Err(format!("unknown subcommand '{other}'\n\n{}", usage())),
     };
     match res {

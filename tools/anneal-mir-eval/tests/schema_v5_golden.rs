@@ -191,10 +191,10 @@ fn schema_v5_golden_round_trips_and_evaluates() {
         ptr_trace.outcome
     );
 
-    // `slice_byte` captures `[Deref, Index { local }]`, which decodes cleanly
-    // in Schema v5 and fails closed as `Unsupported` at the chained-Deref
-    // projection guard during evaluation. Single-element `ProjectionElem::Index`
-    // refusal is tested separately below.
+    // `slice_byte` captures `[Deref, Index { local }]`, which now resolves
+    // through chained `Deref + Index` and returns the indexed byte `7u8`.
+    // Single-element `ProjectionElem::Index` refusal is tested separately
+    // below.
     let slice_idx = program
         .bodies
         .iter()
@@ -224,11 +224,10 @@ fn schema_v5_golden_round_trips_and_evaluates() {
     assert!(
         matches!(
             slice_trace.outcome,
-            Outcome::Fault(ref fault)
-                if fault.kind == FaultKind::Unsupported
-                    && fault.reason.contains("projection")
+            Outcome::Returned(TerminalOut::Returned { ret: Val::Scalar(sv), .. })
+                if sv.width == IntWidth::I8 && !sv.signed && sv.bits == 7
         ),
-        "expected Unsupported projection fault for slice_byte, got {:?}",
+        "expected Returned(7u8) for slice_byte, got {:?}",
         slice_trace.outcome
     );
 }

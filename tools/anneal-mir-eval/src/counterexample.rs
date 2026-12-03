@@ -370,11 +370,38 @@ fn boundary_values_for_int(ity: IntTy) -> Vec<Val> {
         .collect()
 }
 
+/// Protocol-boundary byte-slice lengths emphasized during boundary enumeration
+/// and length-stratified sampling (empty, minimal, IPv4 short/exact/options,
+/// IPv6, and max IPv4/TCP header lengths).
+pub const PROTOCOL_BOUNDARY_SLICE_LENS: &[usize] = &[0, 1, 19, 20, 24, 40, 60];
+
 fn sample_slice_bytes(elem_size: usize, elem_count: usize) -> Vec<AllocByte> {
     let total = elem_size * elem_count;
     (0..total)
         .map(|i| AllocByte::Init { byte: ((i * 37 + 0x11) & 0xff) as u8, prov: None })
         .collect()
+}
+
+/// Sample a length-stratified slice element count (`0..=128` for byte slices
+/// with heavy protocol-boundary weights on `0, 1, 19, 20, 24, 40, 60`, and
+/// `0..=32` for wider integer slices).
+fn sample_stratified_slice_len(rng: &mut SplitMix64, elem_size: usize) -> usize {
+    let bucket = rng.next_u64() % 100;
+    if elem_size == 1 {
+        if bucket < 40 {
+            PROTOCOL_BOUNDARY_SLICE_LENS[rng.choose_index(PROTOCOL_BOUNDARY_SLICE_LENS.len())]
+        } else if bucket < 60 {
+            (rng.next_u64() % 19) as usize
+        } else if bucket < 85 {
+            19 + (rng.next_u64() % 46) as usize
+        } else {
+            65 + (rng.next_u64() % 64) as usize
+        }
+    } else if bucket < 50 {
+        (rng.next_u64() % 9) as usize
+    } else {
+        9 + (rng.next_u64() % 24) as usize
+    }
 }
 
 fn boundary_candidates_for_ref(
@@ -444,6 +471,29 @@ fn boundary_candidates_for_ref(
                     live: true,
                 }],
             });
+            // 5. Protocol-boundary byte-slice lengths (`19, 20, 24, 40, 60`,
+            //    and `64`).
+            if elem_size == 1 {
+                for count in [19usize, 20, 24, 40, 60, 64] {
+                    out.push(ArgCandidate {
+                        val: Val::SlicePtr {
+                            ptr: PtrVal {
+                                alloc_id: Some(1),
+                                offset_bytes: 0,
+                                width: IntWidth::Isize,
+                            },
+                            len: count as u64,
+                        },
+                        allocs: vec![Allocation {
+                            alloc_id: 1,
+                            align_log2: lay.align_log2,
+                            mutability,
+                            bytes: sample_slice_bytes(elem_size, count),
+                            live: true,
+                        }],
+                    });
+                }
+            }
             Some(out)
         }
         Ty::Str => {
@@ -868,21 +918,30 @@ fn random_candidate_for_ty(
             Some(ArgCandidate::pure(Val::EnumVal { ty: ety.clone(), variant: idx }))
         }
         Ty::RangeTo { elem } if enable_profile_v2 && elem.is_usize() => {
-            Some(ArgCandidate::pure(Val::RangeTo(rng.next_u64() % 16)))
+            Some(ArgCandidate::pure(Val::RangeTo(rng.next_u64() % 72)))
         }
         Ty::RangeFrom { elem } if enable_profile_v2 && elem.is_usize() => {
-            Some(ArgCandidate::pure(Val::RangeFrom(rng.next_u64() % 16)))
+            Some(ArgCandidate::pure(Val::RangeFrom(rng.next_u64() % 72)))
         }
         Ty::Ref { mutability, pointee } if enable_profile_v2 && is_supported_v2_local_ty(ty) => {
             if let Ty::Slice { elem } = pointee.as_ref()
                 && let Ty::Int(ity) = elem.as_ref()
             {
                 let lay = int_layout(ity.width);
-                let count = (rng.next_u64() % 9) as usize;
-                let total = (lay.size as usize) * count;
-                let bytes: Vec<AllocByte> = (0..total)
-                    .map(|_| AllocByte::Init { byte: (rng.next_u64() & 0xff) as u8, prov: None })
-                    .collect();
+                let elem_size = lay.size as usize;
+                let count = sample_stratified_slice_len(rng, elem_size);
+                let total = elem_size * count;
+                let pattern = rng.next_u64() % 8;
+                let bytes: Vec<AllocByte> = match pattern {
+                    0 => vec![AllocByte::Init { byte: 0x00, prov: None }; total],
+                    1 => vec![AllocByte::Init { byte: 0xff, prov: None }; total],
+                    _ => (0..total)
+                        .map(|_| AllocByte::Init {
+                            byte: (rng.next_u64() & 0xff) as u8,
+                            prov: None,
+                        })
+                        .collect(),
+                };
                 return Some(ArgCandidate {
                     val: Val::SlicePtr {
                         ptr: PtrVal { alloc_id: Some(1), offset_bytes: 0, width: IntWidth::Isize },

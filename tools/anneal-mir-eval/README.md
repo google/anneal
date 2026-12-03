@@ -35,9 +35,16 @@ CI ergonomics:
      including `CallerMemory`, thin and wide slice pointers, `PtrMetadata`,
      `BinOp::Offset`, `CastKind::{PtrToPtr,IntToPtr}`, `Rvalue::{UseRetag,Ref,
      AddressOf,AggregateRangeTo,AggregateRangeFrom}`, `CoreCallOp`, `Assert`
-     (`MisalignedPtrDeref`/`NullPtrDeref` -> `Undefined`, other panicking
-     asserts -> `Unsupported`), single-level `PartialTuple` moves, and
-     allocation-checked zero-sized memory reads/writes.
+     (`MisalignedPtrDeref`/`NullPtrDeref` -> `Undefined`; safe panicking
+     asserts (`BoundsCheck`, `DivByZero`, `RemByZero`, `Overflow(Div|Rem)`,
+     plus `Overflow(Add|Sub|Mul|Shl|Shr)` and `OverflowNeg` when
+     `overflow_checks` is enabled) match `evalAssertFailure` and end in
+     `Outcome::Aborted` under `-Cpanic=abort` without a crate-local
+     `#[panic_handler]` on a non-cleanup unwind action, and `Unsupported`
+     otherwise), chained `Deref` + `Index`/`ConstantIndex`/`Field` place
+     projections (reads, writes, `Ref`, `AddressOf`, and copy-hazard spans),
+     single-level `PartialTuple` moves, and allocation-checked zero-sized
+     memory reads/writes.
    - Shared `&str` (`Ty::Str`) matches `refValidInMem`, `PtrMetadata`, and the
      `&str` arm of `evalRodataRefConstV2`; initialized non-UTF-8 bytes fail
      closed with `Unsupported`, checked with `core::str::from_utf8`. Diverging
@@ -50,20 +57,25 @@ CI ergonomics:
      or a raw pointer, per `isOptionPayloadSupportedV2`) match
      `Rvalue::AggregateOption`, `Discriminant` (an `isize` variant index),
      the `.downcast 1` then `.field 0` payload copy (`Undefined` on `None`),
-     and the `NumChecked{Add,Sub,Mul}` and `OptionUnwrap` core calls
-     (`Unsupported` on `None`, as `corePanicTrap`). `Option` values stay
-     immediate: the evaluator gives them no memory layout, so taking a
-     reference to one, and `OptionIsSome`/`OptionIsNone`/`OptionTake` through
-     a reference, fail closed with `Unsupported`.
+     and the `NumChecked{Add,Sub,Mul}` and `OptionUnwrap` core calls. On
+     `None`, `OptionUnwrap` checks destination liveness first (`Undefined` on
+     a dead destination) and otherwise matches `evalCorePanicAbort`
+     (`Outcome::Aborted` under `-Cpanic=abort` without a crate-local
+     `#[panic_handler]` on a non-cleanup unwind action; `Unsupported`
+     otherwise). `Option` values stay immediate: the evaluator gives them no
+     memory layout, so taking a reference to one, and
+     `OptionIsSome`/`OptionIsNone`/`OptionTake` through a reference, fail
+     closed with `Unsupported`.
    - Captured constructs that the evaluator does not model yet (array
-     aggregates and repeats, `Range` values and `AggregateRange`,
-     `ConstantIndex` projections, `Unsize` casts, read-only data constants
-     other than `&str`, and the `IntToLeBytes`, `ArrayEq`, `SliceIndexRange`,
-     `SliceIndexRangeFrom`, `SliceIsEmpty`, `SliceSplitAt`, `NumIsMultipleOf`,
-     `NumSaturatingAdd`, `NumWrappingShl`, `NumWrappingShr`,
-     `NumLeadingZeros`, `NumOverflowing{Add,Sub}`, `Cmp{Min,Max}`,
-     `MemReplace`, `OptionIsSome`, `OptionIsNone`, and `OptionTake` core
-     calls) still parse, and evaluating them fails closed with `Unsupported`.
+     aggregates and repeats, `Range` values and `AggregateRange`, non-`Deref`
+     `Index`/`ConstantIndex` projections, `Unsize` casts, read-only data
+     constants other than `&str`, and the `IntToLeBytes`, `ArrayEq`,
+     `SliceIndexRange`, `SliceIndexRangeFrom`, `SliceIsEmpty`, `SliceSplitAt`,
+     `NumIsMultipleOf`, `NumSaturatingAdd`, `NumWrappingShl`,
+     `NumWrappingShr`, `NumLeadingZeros`, `NumOverflowing{Add,Sub}`,
+     `Cmp{Min,Max}`, `MemReplace`, `OptionIsSome`, `OptionIsNone`, and
+     `OptionTake` core calls) still parse, and evaluating them fails closed
+     with `Unsupported`.
    - Every `Undefined` counterexample is explicitly classified as either
      `replayable_miri_ub` (concrete Rust/Miri UB) or `model_only_unreplayed`
      (documented conservative `Trusted.MirSemantics` over-approximation or
@@ -88,13 +100,32 @@ cargo run --manifest-path tools/anneal-mir-eval/Cargo.toml -- \
 # Evaluate a specific body with concrete arguments (or --query <query.json>)
 cargo run --manifest-path tools/anneal-mir-eval/Cargo.toml -- \
   eval path/to/capture.json --body 0 --arg "[10,20,30,40]" --arg 2 \
-  [--endian big|little] [--strict-v1 | --profile-v2] [--trace]
+  [--endian big|little] [--strict-v1 | --profile-v2] \
+  [--panic abort|unwind] [--overflow-checks] [--trace]
 
 # Probe bodies for concrete undefined behavior counterexamples
 cargo run --manifest-path tools/anneal-mir-eval/Cargo.toml -- \
   probe path/to/capture.json --all --cases 256 \
-  [--endian big|little] [--strict-v1 | --profile-v2] [--include-unsafe]
+  [--endian big|little] [--strict-v1 | --profile-v2] \
+  [--panic abort|unwind] [--overflow-checks] \
+  [--find-panic] [--include-unsafe] [--json]
+
+# Shorthand for panic-counterexample synthesis (`probe --find-panic`)
+cargo run --manifest-path tools/anneal-mir-eval/Cargo.toml -- \
+  --find-panic path/to/capture.json [--body <idx|identity> | --all] \
+  [--panic abort|unwind] [--overflow-checks] [--json]
 ```
+
+All `probe` runs (with or without `--find-panic`) use length-stratified
+byte-slice sampling (`0..=128` bytes with protocol-boundary weights at
+`0, 1, 19, 20, 24, 40, 60`, boundary candidates at lengths
+`19, 20, 24, 40, 60, 64`, and `0..72` bounds for `RangeTo`/`RangeFrom`).
+Passing `--find-panic` (either on `probe` or via the top-level shorthand)
+additionally minimizes any discovered `.aborted` witness and emits a Rust
+`#[test]` reproducer snippet. With `--json`, `--find-panic` serializes
+`Vec<FindPanicReport>` (each entry carrying `report: ProbeReport` and optional
+`panic_counterexample` (`PanicCounterexample`) with `body_id`, `identity`,
+`counterexample`, and `reproducer_rust`).
 
 For `Option<T>` parameters, non-byte-slice references, raw pointers, or
 explicit caller memory (where `--arg` is unsupported), pass `--query
@@ -167,10 +198,13 @@ Exit codes for `eval` and `probe`:
 - `2`: Modeled Rust Undefined Behavior (`FaultKind::Undefined`) encountered.
 - `3`: `eval` or `probe` hit `FaultKind::Unsupported`, `Outcome::OutOfFuel`, or
   an unsupported parameter shape.
-- `4`: `eval` only: `Outcome::Aborted`, from a Profile v2
-  `CoreCallOp::PanicAbort` under `-Cpanic=abort` without a crate-local
-  `#[panic_handler]`. `probe` counts aborts (`aborted=`) without changing its
-  exit code.
+- `4`: `eval` hit `Outcome::Aborted` (from `CoreCallOp::PanicAbort`, a failing
+  safe `Terminator::Assert`, or `CoreCallOp::OptionUnwrap(None)` under
+  `-Cpanic=abort` without a crate-local `#[panic_handler]`), or
+  `probe --find-panic` / `--find-panic` discovered a panic counterexample
+  (precedence in `--find-panic` mode: `2` UB > `4` panic counterexample > `3`
+  incomplete > `0`). Plain `probe` (without `--find-panic`) counts aborts
+  (`aborted=`) without changing its exit code.
 
 ## Miri Witness-Replay Gate
 

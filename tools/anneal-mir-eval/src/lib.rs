@@ -31,11 +31,12 @@ pub mod eval;
 pub mod ir;
 pub mod memory;
 pub mod ops;
+pub mod panic_repro;
 pub mod value;
 
 pub use counterexample::{
-    Counterexample, ProbeConfig, ProbeReport, TraceLocation, probe_body, probe_body_with_policy,
-    trace_location,
+    Counterexample, PROTOCOL_BOUNDARY_SLICE_LENS, ProbeConfig, ProbeReport, TraceLocation,
+    probe_body, probe_body_with_policy, trace_location,
 };
 pub use eval::{
     CallReturnTarget, EvalConfig, EvalProfile, FrameState, LocalSlot, MachineState, Outcome, Query,
@@ -60,6 +61,10 @@ pub use memory::{
     str_slice_utf8_in_mem, valid_caller_memory,
 };
 pub use ops::{eval_bin_op, eval_int_to_int_cast, eval_un_op};
+pub use panic_repro::{
+    FindPanicReport, PanicCounterexample, find_panic_body, find_panic_body_with_policy,
+    format_rust_panic_reproducer, minimize_panic_counterexample,
+};
 pub use value::{
     AllocByte, FaultDetail, FaultKind, OrderingVal, PtrVal, ScalarVal, UbClass, Val, WitnessClass,
     check_args_match, check_val, enum_admitted, is_int_like_ty, is_primitive_readable_ty,
