@@ -88,7 +88,8 @@ installed bundle), then apply structural representation shifts:
 - MIR WP, step cores, symbolic execution, and envelope soundness:
   `Anneal.MirWp`, `Anneal.MirWp.Core`, `Anneal.MirWp.Execution`,
   `Anneal.MirWp.Reflection`, `Anneal.MirWp.Scalars`, `Anneal.MirWp.V2Memory`,
-  `Anneal.MirWp.V2StepShield`, `Anneal.Wp`, `Anneal.Scalar`,
+  `Anneal.MirWp.V2ReturnMem`, `Anneal.MirWp.V2StepShield`, `Anneal.Wp`,
+  `Anneal.Scalar`,
   `Anneal.MirTotal.Ops`, `Anneal.MirTotal.StepCore`, `Anneal.MirSymExec`,
   `Anneal.MirSymExec.Bits`, `Anneal.MirSymExecCall`, `Anneal.Framework`,
   `Anneal.Framework.Link`, `Anneal.Framework.StepWp`, `Anneal.CppEquiv`,
@@ -155,6 +156,16 @@ and `--max-nodes` search budget.
   have hLoc := initLocalsLoop_eq_entryLocals hValid (by decide) myTail_eq
   exact safe_of_entryLocals hLoc hSafeFromEntryLocals -- placeholder proof
   ```
+- **`prelude` infix operators and `module` imports:** Under `prelude`,
+  typeclass instances for `Nat` arithmetic and equality live in
+  `Init.Prelude`, whereas infix `%`, `/`, and `==` syntax requires
+  `Init.Notation` in the import closure (every `Trusted.*` module pulls it in,
+  while standalone `prelude` modules importing only `Init.Prelude` fail syntax
+  parsing with `expected token`). Use `Nat.mod a b`, `Nat.div a b`, and
+  `Nat.beq a b` (or import `Init.Notation` outside `Trusted.*`), use
+  `public import` in `module` files for declarations needed in public
+  signatures, and run `cargo anneal skill --example --profile v2` for a runnable
+  Profile v2 `SpecsV2` + `UnitTheoremV2` template.
 - **Beware `zetaHave` & dead-branch `Decidable` traps:** Do not leave unused
   `have` bindings carrying large concrete expressions in scope across `rfl` /
   `decide` / `dsimp`, and do not reduce `if h : P then ... else ...` on

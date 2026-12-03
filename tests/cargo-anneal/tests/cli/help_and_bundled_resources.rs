@@ -159,6 +159,47 @@ fn bundled_example_matches_the_verified_fixture() {
                 ),
             ],
         );
+
+        let v1 = command(route, project.path())
+            .args(["skill", "--example", "--profile", "v1"])
+            .output()
+            .unwrap_or_else(|error| panic!("launch {route:?}: {error}"));
+        let v1_stdout = String::from_utf8(v1.stdout).expect("UTF-8 --profile v1 example");
+        assert_eq!(v1_stdout, stdout, "{route:?} --profile v1 mismatch");
+
+        let v2 = command(route, project.path())
+            .args(["skill", "--example", "--profile", "v2"])
+            .output()
+            .unwrap_or_else(|error| panic!("launch {route:?}: {error}"));
+        assert_result(&v2, 0, "cargo anneal verify --request request.json", "");
+        assert!(v2.stderr.is_empty(), "{v2:?}");
+        let v2_stdout = String::from_utf8(v2.stdout).expect("UTF-8 profile_v2 example");
+        let v2_sections: Vec<_> = v2_stdout.trim_end().split("\n\n## ").skip(1).collect();
+        assert_eq!(
+            v2_sections,
+            [
+                concat!(
+                    "`lib.rs`\n\n```rust\n",
+                    include_str!("../../../../trusted/cargo-anneal/assets/profile_v2/lib.rs"),
+                    "```",
+                ),
+                concat!(
+                    "`request.json`\n\n```json\n",
+                    include_str!("../../../../trusted/cargo-anneal/assets/profile_v2/request.json"),
+                    "```",
+                ),
+                concat!(
+                    "`Spec.lean`\n\n```lean\n",
+                    include_str!("../../../../trusted/cargo-anneal/assets/profile_v2/Spec.lean"),
+                    "```",
+                ),
+                concat!(
+                    "`Proof.lean`\n\n```lean\n",
+                    include_str!("../../../../trusted/cargo-anneal/assets/profile_v2/Proof.lean"),
+                    "```",
+                ),
+            ],
+        );
     }
 }
 
@@ -213,6 +254,7 @@ fn help_subcommands_version_and_skill_routing_work() {
         for (sub, n1, n2) in [
             ("init", "\n      --standalone", "--profile <PROFILE>"),
             ("skill", "--example", "proof-scaling"),
+            ("skill", "--profile <PROFILE>", "--example"),
             ("verify", "--max-inspector-output-bytes", "--child-timeout-secs"),
             ("inspect", "--max-receipt-bytes", "\n      --diff <BASE> <HEAD>"),
             ("shard-plan", "--write <PATH>", "--check <PATH>"),
@@ -250,6 +292,7 @@ fn malformed_arguments_emit_distinguishing_diagnostics() {
         ),
         ("skill --example cargo-anneal", "'--example' cannot be used with '[TOPIC]'"),
         ("skill --example list", "'--example' cannot be used with '[TOPIC]'"),
+        ("skill --profile v2", "the following required arguments were not provided"),
         ("skill --unknown", "unexpected argument '--unknown'"),
         ("-q -v skill", "'--quiet' cannot be used with '--verbose'"),
         ("--color bogus skill", "invalid value 'bogus' for '--color <WHEN>'"),

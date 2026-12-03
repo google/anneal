@@ -5500,3 +5500,26 @@ fn verifies_profile_v2_recursive_struct_aggregate_and_rejects_wrong_field() {
     fs::write(lean_dir.join("Spec.lean"), bad_spec).unwrap();
     run_request(dir.path(), "rec-struct-id-8", &request).expect_proof_failed();
 }
+
+/// Verifies the bundled `cargo anneal skill --example --profile v2` assets
+/// (`assets/profile_v2/*`) end-to-end through `cargo-anneal verify`.
+#[test]
+fn verifies_bundled_profile_v2_example() {
+    const BUNDLED_LIB: &str =
+        include_str!("../../../trusted/cargo-anneal/assets/profile_v2/lib.rs");
+    const BUNDLED_REQ: &str =
+        include_str!("../../../trusted/cargo-anneal/assets/profile_v2/request.json");
+    const BUNDLED_SPEC: &str =
+        include_str!("../../../trusted/cargo-anneal/assets/profile_v2/Spec.lean");
+    const BUNDLED_PROOF: &str =
+        include_str!("../../../trusted/cargo-anneal/assets/profile_v2/Proof.lean");
+
+    let dir = TempDir::new().unwrap();
+    fs::write(dir.path().join("lib.rs"), BUNDLED_LIB).unwrap();
+    fs::write(dir.path().join("Spec.lean"), BUNDLED_SPEC).unwrap();
+    fs::write(dir.path().join("Proof.lean"), BUNDLED_PROOF).unwrap();
+    let request: Value = serde_json::from_str(BUNDLED_REQ).unwrap();
+    let ok = run_request(dir.path(), "bundled-profile-v2", &request);
+    ok.expect_ok("selected_unit_verified");
+    ok.expect_profile_v2_assumptions();
+}

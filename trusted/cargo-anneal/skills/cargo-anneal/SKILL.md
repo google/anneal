@@ -133,9 +133,10 @@ Run `cargo anneal init` inside a Cargo package to scaffold `proof/Spec.lean`
 and `proof/Proof.lean` (note: package-mode `init` intentionally emits `exact ?_`
 placeholders in `Proof.lean` that you must prove before `verify` exits `0`; use
 `cargo anneal init --standalone` for a complete, immediately passing 4-file
-`zero()` example, or `cargo anneal skill --example` to print it). Pass
-`--profile v2` (default `v1`; not with `--standalone`) for a `SpecsV2`
-starter when capture emits MIR Profile v2. Save standalone
+`zero()` example, or `cargo anneal skill --example [--profile v2]` to print a
+complete runnable `v1` or `v2` example). On `init`, pass `--profile v2`
+(default `v1`; not with `--standalone`) for a `SpecsV2` starter when capture
+emits MIR Profile v2. Save standalone
 files in a temporary directory to test your environment; it proves termination
 and a zero return for a safe no-argument function in the captured MIR model.
 

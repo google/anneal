@@ -101,6 +101,9 @@ enum Command {
         /// Print a complete Rust, request, and Lean example.
         #[arg(long, conflicts_with = "topic")]
         example: bool,
+        /// MIR profile for `--example` (v2: references, raw pointers, slices).
+        #[arg(long, value_enum, requires = "example", conflicts_with = "topic")]
+        profile: Option<init::InitProfile>,
     },
     /// Capture a configured compilation and check its authored source proof.
     #[command(after_help = "Run `cargo anneal skill` to print the bundled agent skill.")]
@@ -128,7 +131,7 @@ enum SkillTopic {
 
 /// Lists each bundled skill topic with its contents.
 ///
-/// The companion skills are checked-in copies of `anneal/skills/*/SKILL.md`
+/// The companion skills are checked-in copies of `skills/*/SKILL.md`
 /// so that a packaged `.crate` builds without files outside the package; a
 /// unit test keeps the copies byte-identical in repository checkouts.
 const SKILLS: &[(SkillTopic, &str, &str)] = &[
@@ -150,9 +153,16 @@ const SKILLS: &[(SkillTopic, &str, &str)] = &[
     ),
 ];
 
-fn skill_output(topic: Option<SkillTopic>, example: bool) -> String {
+fn skill_output(
+    topic: Option<SkillTopic>,
+    example: bool,
+    profile: Option<init::InitProfile>,
+) -> String {
     if example {
-        return scalar_example();
+        return match profile.unwrap_or(init::InitProfile::V1) {
+            init::InitProfile::V1 => scalar_example(),
+            init::InitProfile::V2 => profile_v2_example(),
+        };
     }
     match topic.unwrap_or(SkillTopic::CargoAnneal) {
         SkillTopic::List => {
@@ -241,6 +251,22 @@ fn scalar_example() -> String {
     )
 }
 
+fn profile_v2_example() -> String {
+    format!(
+        "# Verify an `unsafe` pointer load (`load_u32`) under MIR Profile v2\n\n\
+         Save these four files together in a scratch directory. Run \
+         `cargo anneal verify --request request.json` there after toolchain setup.\n\n\
+         ## `lib.rs`\n\n```rust\n{rust}```\n\n\
+         ## `request.json`\n\n```json\n{request}```\n\n\
+         ## `Spec.lean`\n\n```lean\n{spec}```\n\n\
+         ## `Proof.lean`\n\n```lean\n{proof}```\n",
+        rust = include_str!("../assets/profile_v2/lib.rs"),
+        request = include_str!("../assets/profile_v2/request.json"),
+        spec = include_str!("../assets/profile_v2/Spec.lean"),
+        proof = include_str!("../assets/profile_v2/Proof.lean"),
+    )
+}
+
 #[cfg(feature = "setup")]
 fn dispatch(
     cli: Cli,
@@ -270,9 +296,12 @@ fn dispatch(
         Some(Command::Init(args)) => init::run(args)
             .map(|output| Action::Print { output, color, quiet, verbose })
             .map_err(|error| Failure::Operation { error, color }),
-        Some(Command::Skill { topic, example }) => {
-            Ok(Action::Print { output: skill_output(topic, example), color, quiet, verbose })
-        }
+        Some(Command::Skill { topic, example, profile }) => Ok(Action::Print {
+            output: skill_output(topic, example, profile),
+            color,
+            quiet,
+            verbose,
+        }),
         Some(Command::Verify(args)) => Ok(Action::Verify { args, color, quiet, verbose }),
         Some(Command::Inspect(args)) => Ok(Action::Inspect { args, color, quiet, verbose }),
         Some(Command::ShardPlan(args)) => Ok(Action::ShardPlan(args)),
@@ -295,9 +324,12 @@ fn dispatch(cli: Cli) -> Result<Action, Failure> {
         Some(Command::Init(args)) => init::run(args)
             .map(|output| Action::Print { output, color, quiet, verbose })
             .map_err(|error| Failure::Operation { error, color }),
-        Some(Command::Skill { topic, example }) => {
-            Ok(Action::Print { output: skill_output(topic, example), color, quiet, verbose })
-        }
+        Some(Command::Skill { topic, example, profile }) => Ok(Action::Print {
+            output: skill_output(topic, example, profile),
+            color,
+            quiet,
+            verbose,
+        }),
         Some(Command::Verify(args)) => Ok(Action::Verify { args, color, quiet, verbose }),
         Some(Command::Inspect(args)) => Ok(Action::Inspect { args, color, quiet, verbose }),
         Some(Command::ShardPlan(args)) => Ok(Action::ShardPlan(args)),
@@ -849,6 +881,10 @@ mod tests {
         assert_eq!(print(&[]), cargo_anneal);
         assert_eq!(print(&["cargo-anneal"]), cargo_anneal);
         assert_eq!(print(&["--example"]), scalar_example());
+        assert_eq!(print(&["--example", "--profile", "v1"]), scalar_example());
+        let v2 = print(&["--example", "--profile", "v2"]);
+        assert_eq!(v2, profile_v2_example());
+        assert!(v2.contains("load_u32") && v2.contains("SpecsV2"), "{v2}");
         assert_eq!(
             print(&["spec-authoring"]),
             include_str!("../assets/skills/spec-authoring/SKILL.md")
@@ -875,7 +911,13 @@ mod tests {
             "{list}"
         );
 
-        for bad in [&["unknown"][..], &["list", "--example"], &["spec-authoring", "--example"]] {
+        for bad in [
+            &["unknown"][..],
+            &["list", "--example"],
+            &["spec-authoring", "--example"],
+            &["--profile", "v2"],
+            &["list", "--profile", "v2"],
+        ] {
             let Err(Failure::Arguments(error)) =
                 run_without_install(args(&[&["cargo-anneal", "skill"], bad].concat()))
             else {
@@ -899,7 +941,7 @@ mod tests {
             assert!(
                 canonical == *contents,
                 "trusted/cargo-anneal/assets/skills/{name}/SKILL.md is stale; copy \
-                 anneal/skills/{name}/SKILL.md over it"
+                 skills/{name}/SKILL.md over it"
             );
         }
     }
