@@ -8,8 +8,8 @@
 
 //! Zero-dependency trusted core primitives for standalone verification
 //! binaries: strict duplicate-free RFC 8259 JSON parsing and canonical
-//! serialization, and final-component symlink-rejecting bounded regular-file
-//! reading.
+//! serialization, and final-component symlink-rejecting regular-file reading
+//! (`O_NOFOLLOW | O_NONBLOCK`).
 //!
 //! Documented exception in `skills/README.md` ("Dependencies in `trusted/`")
 //! and `docs/trust-model.md` Section 3: this crate intentionally takes zero
@@ -22,7 +22,13 @@
 
 #![forbid(unsafe_code)]
 
-use std::{collections::BTreeMap, fmt::Write as _, fs, io::Read as _, path::Path};
+use std::{
+    collections::BTreeMap,
+    fmt::Write as _,
+    fs,
+    io::{self, Read as _},
+    path::Path,
+};
 
 const MAX_PREALLOC_BYTES: u64 = 1024 * 1024;
 const MAX_JSON_DEPTH: usize = 128;
@@ -40,7 +46,7 @@ const MAX_JSON_DEPTH: usize = 128;
 /// - `macos`: XNU `bsd/sys/fcntl.h` (`O_NOFOLLOW = 0x0100`,
 ///   `O_NONBLOCK = 0x0004`).
 #[cfg(unix)]
-fn unix_open_flags() -> i32 {
+pub const fn unix_nofollow_nonblock_flags() -> i32 {
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     const FLAGS: i32 = 0x20000 | 0x800; // O_NOFOLLOW | O_NONBLOCK
     #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
@@ -59,23 +65,48 @@ fn unix_open_flags() -> i32 {
     FLAGS
 }
 
-/// Read a bounded regular file, rejecting final-component symlinks via
-/// `symlink_metadata` and `O_NOFOLLOW` on verified Unix targets
-/// (`linux/{x86_64,aarch64}` and `macos`; unverified Unix targets fail
-/// compilation), preventing FIFO open blocks via `O_NONBLOCK`, and verifying
-/// `is_file` and size limits on the open handle.
+/// Windows `FILE_ATTRIBUTE_REPARSE_POINT` (`winnt.h`), set on symlinks and
+/// junctions.
+#[cfg(windows)]
+const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0000_0400;
+
+/// Windows `FILE_FLAG_OPEN_REPARSE_POINT` (`WinBase.h`), opening a reparse
+/// point itself rather than following it.
+#[cfg(windows)]
+const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+
+/// Open a regular file for reading, rejecting final-component symlinks via
+/// `symlink_metadata` plus `O_NOFOLLOW | O_NONBLOCK` on verified Unix targets
+/// (`linux/{x86_64,aarch64}` and `macos`) or `FILE_FLAG_OPEN_REPARSE_POINT` on
+/// Windows (unverified targets fail compilation), verifying `is_file` on the
+/// opened handle, and checking pre/post-open file identity (`(dev, ino)` on
+/// Unix; non-reparse attributes, timestamps, and size on Windows).
 ///
-/// Note: `symlink_metadata` and `O_NOFOLLOW` apply only to the final path
-/// component and follow symlinks in intermediate ancestor directories; callers
-/// requiring ancestor-component symlink rejection must validate parent
-/// directory components separately.
-pub fn read_regular_bounded(path: &Path, max_bytes: u64) -> Result<Vec<u8>, String> {
-    let meta =
+/// Note: `symlink_metadata`, `O_NOFOLLOW`, and `FILE_FLAG_OPEN_REPARSE_POINT`
+/// apply only to the final path component and follow symlinks in intermediate
+/// ancestor directories; callers requiring ancestor-component symlink
+/// rejection must validate parent directory components separately.
+pub fn open_regular_nofollow_nonblock(path: &Path) -> Result<fs::File, String> {
+    let pre_meta =
         fs::symlink_metadata(path).map_err(|e| format!("cannot stat {}: {e}", path.display()))?;
-    if meta.file_type().is_symlink() {
+    open_regular_after_lstat(path, &pre_meta).map(|(file, _)| file)
+}
+
+fn open_regular_after_lstat(
+    path: &Path,
+    pre_meta: &fs::Metadata,
+) -> Result<(fs::File, fs::Metadata), String> {
+    if pre_meta.file_type().is_symlink() {
         return Err(format!("refusing symlink input: {}", path.display()));
     }
-    if !meta.file_type().is_file() {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt as _;
+        if (pre_meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
+            return Err(format!("refusing reparse-point input: {}", path.display()));
+        }
+    }
+    if !pre_meta.file_type().is_file() {
         return Err(format!("expected regular file: {}", path.display()));
     }
 
@@ -84,13 +115,52 @@ pub fn read_regular_bounded(path: &Path, max_bytes: u64) -> Result<Vec<u8>, Stri
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt as _;
-        opts.custom_flags(unix_open_flags());
+        opts.custom_flags(unix_nofollow_nonblock_flags());
     }
-    let mut file = opts.open(path).map_err(|e| format!("cannot open {}: {e}", path.display()))?;
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        opts.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    #[cfg(not(any(unix, windows)))]
+    compile_error!(
+        "anneal-core-verified requires verified symlink-rejecting open flags for this target"
+    );
+
+    let file = opts.open(path).map_err(|e| format!("cannot open {}: {e}", path.display()))?;
     let meta = file.metadata().map_err(|e| format!("cannot fstat {}: {e}", path.display()))?;
     if !meta.is_file() {
         return Err(format!("expected regular file: {}", path.display()));
     }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        if (pre_meta.dev(), pre_meta.ino()) != (meta.dev(), meta.ino()) {
+            return Err(format!("file {} changed between stat and open", path.display()));
+        }
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt as _;
+        let same_non_reparse = (pre_meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) == 0
+            && (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) == 0
+            && pre_meta.file_attributes() == meta.file_attributes()
+            && pre_meta.creation_time() == meta.creation_time()
+            && pre_meta.last_write_time() == meta.last_write_time()
+            && pre_meta.file_size() == meta.file_size();
+        if !same_non_reparse {
+            return Err(format!("file {} changed between stat and open", path.display()));
+        }
+    }
+    Ok((file, meta))
+}
+
+fn read_open_regular_bounded(
+    mut file: fs::File,
+    meta: &fs::Metadata,
+    path: &Path,
+    max_bytes: u64,
+) -> Result<Vec<u8>, String> {
     if meta.len() > max_bytes {
         return Err(format!("file {} exceeds {max_bytes}-byte limit", path.display()));
     }
@@ -104,6 +174,43 @@ pub fn read_regular_bounded(path: &Path, max_bytes: u64) -> Result<Vec<u8>, Stri
         return Err(format!("file {} exceeds {max_bytes}-byte limit", path.display()));
     }
     Ok(buf)
+}
+
+/// Read a bounded regular file using the same final-component symlink-rejecting
+/// open and pre/post-open file-identity checks as
+/// [`open_regular_nofollow_nonblock`] (`O_NOFOLLOW | O_NONBLOCK` on verified
+/// Unix targets, `FILE_FLAG_OPEN_REPARSE_POINT` and non-reparse identity checks
+/// on Windows, compile-time failure on unverified targets), enforcing
+/// `max_bytes` on both file metadata and bytes read.
+///
+/// Note: `symlink_metadata`, `O_NOFOLLOW`, and `FILE_FLAG_OPEN_REPARSE_POINT`
+/// apply only to the final path component and follow symlinks in intermediate
+/// ancestor directories; callers requiring ancestor-component symlink
+/// rejection must validate parent directory components separately.
+pub fn read_regular_bounded(path: &Path, max_bytes: u64) -> Result<Vec<u8>, String> {
+    let pre_meta =
+        fs::symlink_metadata(path).map_err(|e| format!("cannot stat {}: {e}", path.display()))?;
+    let (file, meta) = open_regular_after_lstat(path, &pre_meta)?;
+    read_open_regular_bounded(file, &meta, path, max_bytes)
+}
+
+/// Read a bounded regular file if it exists, returning `Ok(None)` strictly
+/// when `symlink_metadata` reports [`io::ErrorKind::NotFound`].
+///
+/// Symlinks (including dangling symlinks), directories, FIFOs, oversized
+/// files, and permission or I/O errors fail closed identically to
+/// [`read_regular_bounded`].
+pub fn read_regular_bounded_optional(
+    path: &Path,
+    max_bytes: u64,
+) -> Result<Option<Vec<u8>>, String> {
+    let pre_meta = match fs::symlink_metadata(path) {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("cannot stat {}: {e}", path.display())),
+    };
+    let (file, meta) = open_regular_after_lstat(path, &pre_meta)?;
+    read_open_regular_bounded(file, &meta, path, max_bytes).map(Some)
 }
 
 /// Strict JSON DOM with deterministic sorted object keys, integers covering
@@ -527,15 +634,85 @@ mod tests {
 
         let regular = dir.join("input.json");
         fs::write(&regular, b"12345").unwrap();
+        let other_regular = dir.join("other.json");
+        fs::write(&other_regular, b"1234567").unwrap();
+        let regular_meta = fs::symlink_metadata(&regular).unwrap();
+
         assert_eq!(read_regular_bounded(&regular, 5).unwrap(), b"12345");
+        assert_eq!(read_regular_bounded_optional(&regular, 5).unwrap(), Some(b"12345".to_vec()));
+        assert_eq!(read_regular_bounded_optional(&dir.join("missing.json"), 16).unwrap(), None);
         assert!(read_regular_bounded(&regular, 4).unwrap_err().contains("limit"));
+        assert!(read_regular_bounded_optional(&regular, 4).unwrap_err().contains("limit"));
         assert!(read_regular_bounded(&dir, 1024).unwrap_err().contains("regular file"));
+        assert!(open_regular_nofollow_nonblock(&regular).is_ok());
+
+        // Exercise post-lstat file-identity check against a swapped file.
+        assert!(
+            open_regular_after_lstat(&other_regular, &regular_meta)
+                .unwrap_err()
+                .contains("changed between stat and open")
+        );
 
         #[cfg(unix)]
         {
+            use std::os::unix::fs::OpenOptionsExt as _;
+
             let link = dir.join("link.json");
             std::os::unix::fs::symlink(&regular, &link).unwrap();
             assert!(read_regular_bounded(&link, 16).unwrap_err().contains("symlink"));
+            assert!(open_regular_nofollow_nonblock(&link).unwrap_err().contains("symlink"));
+            assert!(read_regular_bounded_optional(&link, 16).unwrap_err().contains("symlink"));
+
+            // Directly exercise `unix_nofollow_nonblock_flags()` against the
+            // host kernel so `O_NOFOLLOW` is not masked by `symlink_metadata`.
+            #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+            const ELOOP: i32 = 40;
+            #[cfg(target_os = "macos")]
+            const ELOOP: i32 = 62;
+            let link_open_err = fs::OpenOptions::new()
+                .read(true)
+                .custom_flags(unix_nofollow_nonblock_flags())
+                .open(&link)
+                .expect_err("O_NOFOLLOW must reject symlink at open(2)");
+            assert_eq!(link_open_err.raw_os_error(), Some(ELOOP));
+
+            // Exercise `open_regular_after_lstat` directly against a swapped
+            // symlink so `O_NOFOLLOW` wiring inside the helper is verified.
+            assert!(
+                open_regular_after_lstat(&link, &regular_meta).unwrap_err().contains("cannot open")
+            );
+
+            // A dangling symlink must fail closed, not return `Ok(None)`.
+            let dangling = dir.join("dangling.json");
+            std::os::unix::fs::symlink(dir.join("does-not-exist"), &dangling).unwrap();
+            assert!(read_regular_bounded_optional(&dangling, 16).unwrap_err().contains("symlink"));
+
+            let fifo = dir.join("input.fifo");
+            let status =
+                std::process::Command::new("mkfifo").arg(&fifo).status().expect("spawn mkfifo");
+            assert!(status.success(), "mkfifo failed: {status}");
+
+            // Directly exercise `O_NONBLOCK` against the host kernel so
+            // opening a reader-only FIFO returns immediately (`!is_file`).
+            let fifo_file = fs::OpenOptions::new()
+                .read(true)
+                .custom_flags(unix_nofollow_nonblock_flags())
+                .open(&fifo)
+                .expect("O_NONBLOCK must open FIFO without blocking");
+            assert!(!fifo_file.metadata().unwrap().is_file());
+            drop(fifo_file);
+
+            // Exercise `open_regular_after_lstat` directly against a swapped
+            // FIFO so `O_NONBLOCK` and post-open `!is_file()` are verified.
+            assert!(
+                open_regular_after_lstat(&fifo, &regular_meta)
+                    .unwrap_err()
+                    .contains("expected regular file")
+            );
+
+            assert!(open_regular_nofollow_nonblock(&fifo).unwrap_err().contains("regular file"));
+            assert!(read_regular_bounded(&fifo, 16).unwrap_err().contains("regular file"));
+            assert!(read_regular_bounded_optional(&fifo, 16).unwrap_err().contains("regular file"));
         }
 
         let _ = fs::remove_dir_all(&dir);
