@@ -639,8 +639,10 @@ fn admit_safe_impl(tcx: TyCtxt<'_>, def: LocalDefId, of_trait: bool) -> extract:
 
 /// Check that a non-generic `Const`/`AssocConst` type contains only pure
 /// immutable value data (scalars, `Ordering`, tuples, arrays, local plain
-/// structs, or local/`core::result::Result` enums without `Drop`, `UnsafeCell`,
-/// unsafe fields, heap handles, or unmodeled representations/attributes).
+/// structs, non-`usize` pure-value `core::ops::{Range, RangeTo, RangeFrom}<I>`
+/// lowered to synthetic structs, or local/`core::result::Result` enums without
+/// `Drop`, `UnsafeCell`, unsafe fields, heap handles, or unmodeled
+/// representations/attributes).
 fn const_ty_is_pure_value<'tcx>(
     tcx: TyCtxt<'tcx>,
     ty: ty::Ty<'tcx>,
@@ -700,10 +702,11 @@ fn const_ty_is_pure_value<'tcx>(
             }
             extract::ty(tcx, ty).map(|_| ())
         }
-        ty::Adt(adt, args) if adt.did().is_local() && adt.is_struct() && args.is_empty() => {
-            let Some(local_def) = adt.did().as_local() else {
-                return Err(format!("{context}: non-local struct constant type {ty:?}"));
-            };
+        ty::Adt(adt, args)
+            if adt.is_struct()
+                && ((adt.did().is_local() && args.is_empty())
+                    || (args.len() == 1 && extract::is_core_range(tcx, adt.did()))) =>
+        {
             if adt.has_dtor(tcx) {
                 return Err(format!("{context}: Drop struct constant type {ty:?} is unsupported"));
             }
@@ -716,10 +719,12 @@ fn const_ty_is_pure_value<'tcx>(
             if repr.simd() || repr.scalable() || repr.packed() {
                 return Err(format!("{context}: unmodeled repr on struct constant type {ty:?}"));
             }
-            // Reject any `#[rustc_*]` or unmodeled attribute on the struct
-            // (allowing benign attributes plus `#[repr(..)]`, whose fields are
-            // checked above).
-            check_non_callable_attrs(tcx, local_def, ExtraAttr::Repr, context)?;
+            // Reject any `#[rustc_*]` or unmodeled attribute on crate-local
+            // structs (allowing benign attributes plus `#[repr(..)]`, whose
+            // fields are checked above).
+            if let Some(local_def) = adt.did().as_local() {
+                check_non_callable_attrs(tcx, local_def, ExtraAttr::Repr, context)?;
+            }
             let typing_env = TypingEnv::fully_monomorphized();
             for field in &adt.non_enum_variant().fields {
                 let field_ty = field.ty(tcx, args);
@@ -735,6 +740,15 @@ fn const_ty_is_pure_value<'tcx>(
                     ));
                 }
                 const_ty_is_pure_value(tcx, normalized, context)?;
+            }
+            if !adt.did().is_local() {
+                // Only non-`usize` ranges lowered to layout-verified synthetic
+                // structs are admitted as constants; `Range<usize>` stays on
+                // `MirTy.range*` and fails closed.
+                match extract::ty(tcx, ty)? {
+                    ir::Ty::Struct(_) => {}
+                    _ => return Err(format!("{context}: unsupported constant type {ty:?}")),
+                }
             }
             Ok(())
         }
@@ -5011,15 +5025,16 @@ fn collect(
     check_admitted_nominal_collisions(tcx, "struct", &struct_ids, &admitted_struct_ids)?;
     collisions.check()?;
     collisions.check_shadowed_external_crates(tcx)?;
-    // Tuples lowered to structs are keyed by their model layout, not by a
-    // definition; refuse a key they share with each other or with any local
-    // struct or enum definition.
-    let mut tuple_structs = Vec::new();
+    // Synthetic structs (tuples and monomorphized sysroot structs such as
+    // non-`usize` ranges lowered to structs) are not crate-local definitions;
+    // refuse any key they share with another distinct synthetic struct or with
+    // any local struct or enum definition.
+    let mut synthetic_structs = Vec::new();
     for body in &bodies {
-        body.collect_tuple_structs(&mut tuple_structs);
+        body.collect_synthetic_structs(&mut synthetic_structs);
     }
-    ir::check_tuple_struct_ids(
-        &tuple_structs,
+    ir::check_synthetic_struct_ids(
+        &synthetic_structs,
         &struct_ids.keys().copied().collect(),
         &enum_ids.keys().copied().collect(),
     )

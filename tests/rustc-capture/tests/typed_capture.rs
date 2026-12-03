@@ -17431,3 +17431,355 @@ impl NestedOwnerMarker for core::num::Wrapping<u8> {
          {nested_vis_manifest}"
     );
 }
+
+/// Non-`usize` owned-data `core::ops::{Range, RangeTo, RangeFrom}<I>` lower to
+/// `tcx.layout_of`-verified synthetic `MirTy.struct_` values (keyed by
+/// canonical defining paths, so `std::ops::Range<u64>` and
+/// `core::ops::Range<u64>` share one layout id and `RangeTo<u64>` vs
+/// `RangeFrom<u64>` stay distinct), while `Range`/`RangeTo`/`RangeFrom<usize>`
+/// stay on `MirTy.{range,rangeTo,rangeFrom}` so existing `SliceIndex`
+/// contracts remain unchanged.
+#[test]
+fn profile_v2_lowers_non_usize_owned_ranges_to_layout_structs() {
+    let src = br#"
+        use core::ops::{Range, RangeFrom, RangeTo};
+        pub use core::ops::Range as AliasedRange;
+
+        #[derive(Clone, Copy)]
+        pub struct LocalOffset {
+            pub page: u32,
+            pub byte: u16,
+        }
+
+        const CONST_RANGE_U64: Range<u64> = 1..5;
+        const CONST_RANGE_TO_U64: RangeTo<u64> = ..9;
+        const CONST_RANGE_UNIT: Range<()> = ()..();
+
+        pub fn make_and_read_u64(a: u64, b: u64) -> u64 {
+            let r: Range<u64> = a..b;
+            r.end.wrapping_sub(r.start)
+        }
+
+        pub fn via_std_and_alias(r: std::ops::Range<u64>, s: AliasedRange<u64>) -> u64 {
+            r.start.wrapping_add(s.end)
+        }
+
+        pub fn mutate_range(r: &mut Range<u64>, delta: u64) -> u64 {
+            r.start = r.start.wrapping_add(delta);
+            r.end.wrapping_sub(r.start)
+        }
+
+        pub fn range_to_and_from_u64(a: u64, b: u64) -> u64 {
+            let rt: RangeTo<u64> = ..b;
+            let rf: RangeFrom<u64> = a..;
+            rt.end.wrapping_sub(rf.start)
+        }
+
+        pub fn small_and_signed_ranges(a: u32, b: u8, c: i64, d: isize) -> i64 {
+            let r32: Range<u32> = 0..a;
+            let r8: Range<u8> = 0..b;
+            let ri64: Range<i64> = c..10;
+            let risize: Range<isize> = d..10;
+            ri64.start
+                .wrapping_add(r32.end as i64)
+                .wrapping_add(r8.end as i64)
+                .wrapping_add(risize.start as i64)
+        }
+
+        pub fn zst_ranges() -> (Range<()>, RangeTo<()>, RangeFrom<()>) {
+            (CONST_RANGE_UNIT, ..(), ()..)
+        }
+
+        pub fn nested_and_containers(
+            opt: Option<Range<u64>>,
+            res: Result<Range<u64>, u32>,
+            nested: Range<Range<u64>>,
+            local: Range<LocalOffset>,
+            pair: (Range<u64>, u8),
+        ) -> u64 {
+            let from_opt = match opt {
+                Some(r) => r.start,
+                None => 0,
+            };
+            let from_res = match res {
+                Ok(r) => r.end,
+                Err(code) => code as u64,
+            };
+            let from_nested = nested.start.start.wrapping_add(nested.end.end);
+            let from_local = local.end.page as u64;
+            let from_pair = pair.0.start.wrapping_add(pair.1 as u64);
+            let from_consts = CONST_RANGE_U64.start.wrapping_add(CONST_RANGE_TO_U64.end);
+            let size_u64 = core::mem::size_of::<Range<u64>>() as u64;
+            from_opt
+                .wrapping_add(from_res)
+                .wrapping_add(from_nested)
+                .wrapping_add(from_local)
+                .wrapping_add(from_pair)
+                .wrapping_add(from_consts)
+                .wrapping_add(size_u64)
+        }
+
+        // `usize` ranges remain on `MirTy.{range,rangeTo,rangeFrom}` so slice
+        // indexing contracts stay untouched.
+        pub fn usize_slice_ranges<'a>(s: &'a [u8], a: usize, b: usize) -> (&'a [u8], &'a [u8], &'a [u8]) {
+            let sub = &s[a..b];
+            let tail = &s[a..];
+            let head = unsafe { s.get_unchecked(..b) };
+            (sub, tail, head)
+        }
+    "#;
+    let fixture = Capture::new(src);
+    let out = fixture.command().arg("--scope=crate").output().unwrap();
+    assert!(out.status.success(), "{}\n{}", stdout(&out), stderr(&out));
+
+    // Heap-owning containers (`Vec<Range<u64>>`, `Box<Range<u64>>`, and
+    // `Range<Box<u64>>` with drop glue) also capture under `--panic=abort`.
+    let heap_src = br#"
+        use core::ops::Range;
+
+        pub fn vec_and_box_ranges(v: Vec<Range<u64>>, b: Box<Range<u64>>) -> u64 {
+            let r: &Range<u64> = &*b;
+            (v.len() as u64).wrapping_add(r.end)
+        }
+
+        pub fn heap_range_drop(a: u64, b: u64) -> u64 {
+            let r: Range<Box<u64>> = Box::new(a)..Box::new(b);
+            (*r.start).wrapping_add(*r.end)
+        }
+    "#;
+    let heap_fixture = Capture::new(heap_src);
+    let heap_out =
+        heap_fixture.command().args(["--scope=crate", "--panic=abort"]).output().unwrap();
+    assert!(heap_out.status.success(), "{}\n{}", stdout(&heap_out), stderr(&heap_out));
+    let heap_manifest = heap_fixture.manifest();
+    let mut heap_structs = Vec::new();
+    collect_structs(&heap_manifest, &mut heap_structs);
+    assert!(
+        heap_structs.iter().any(|s| {
+            s["fields"]
+                .as_array()
+                .is_some_and(|f| f.len() == 2 && f[0]["kind"] == "box" && f[1]["kind"] == "box")
+        }),
+        "expected synthetic Range<Box<u64>> struct: {heap_manifest}"
+    );
+
+    let manifest = fixture.manifest();
+    let mut structs = Vec::new();
+    collect_structs(&manifest, &mut structs);
+
+    let canonical_id = |key: &str| -> u64 {
+        let digest = Sha256::digest(key.as_bytes());
+        u64::from(u32::from_be_bytes([digest[0], digest[1], digest[2], digest[3]]))
+    };
+    let expected_range_u64_id = canonical_id("anneal:adt:v1:core::ops::range::Range<u64>");
+    let expected_range_to_u64_id = canonical_id("anneal:adt:v1:core::ops::range::RangeTo<u64>");
+    let expected_range_from_u64_id = canonical_id("anneal:adt:v1:core::ops::range::RangeFrom<u64>");
+    assert_ne!(expected_range_to_u64_id, expected_range_from_u64_id);
+
+    // Every occurrence of `Range<u64>` (whether via `core::ops::Range`,
+    // `std::ops::Range`, `AliasedRange`, `Option`, `Vec`, `Box`, or `Result`)
+    // carries the canonical defining-path id and `rustc`'s 16-byte layout.
+    let range_u64_structs: Vec<&Value> = structs
+        .iter()
+        .filter(|s| s["layout"]["id"].as_u64() == Some(expected_range_u64_id))
+        .collect();
+    assert!(!range_u64_structs.is_empty(), "{manifest}");
+    for s in &range_u64_structs {
+        assert_eq!(*s, range_u64_structs[0], "Range<u64> struct must be canonical");
+        assert_eq!(s["layout"]["size"], 16, "{s}");
+        assert_eq!(s["layout"]["align_log2"], 3, "{s}");
+        assert_eq!(s["layout"]["field_offsets"], serde_json::json!([0, 8]), "{s}");
+        assert_eq!(s["fields"].as_array().unwrap().len(), 2, "{s}");
+    }
+
+    // `RangeTo<u64>` and `RangeFrom<u64>` share an 8-byte layout but keep
+    // distinct canonical ids.
+    for (label, id) in
+        [("RangeTo<u64>", expected_range_to_u64_id), ("RangeFrom<u64>", expected_range_from_u64_id)]
+    {
+        let found = structs
+            .iter()
+            .find(|s| s["layout"]["id"].as_u64() == Some(id))
+            .unwrap_or_else(|| panic!("missing synthetic struct for {label}: {manifest}"));
+        assert_eq!(found["layout"]["size"], 8, "{label}: {found}");
+        assert_eq!(found["layout"]["align_log2"], 3, "{label}: {found}");
+        assert_eq!(found["layout"]["field_offsets"], serde_json::json!([0]), "{label}: {found}");
+    }
+
+    // `Range<u32>` has size 8, align 4, offsets [0, 4]; `Range<()>` is ZST.
+    let range_u32_id = canonical_id("anneal:adt:v1:core::ops::range::Range<u32>");
+    let range_u32 = structs
+        .iter()
+        .find(|s| s["layout"]["id"].as_u64() == Some(range_u32_id))
+        .unwrap_or_else(|| panic!("missing Range<u32>: {manifest}"));
+    assert_eq!(range_u32["layout"]["size"], 8, "{range_u32}");
+    assert_eq!(range_u32["layout"]["align_log2"], 2, "{range_u32}");
+    assert_eq!(range_u32["layout"]["field_offsets"], serde_json::json!([0, 4]), "{range_u32}");
+
+    let range_unit_id = canonical_id("anneal:adt:v1:core::ops::range::Range<()>");
+    let range_unit = structs
+        .iter()
+        .find(|s| s["layout"]["id"].as_u64() == Some(range_unit_id))
+        .unwrap_or_else(|| panic!("missing Range<()>: {manifest}"));
+    assert_eq!(range_unit["layout"]["size"], 0, "{range_unit}");
+    assert_eq!(range_unit["layout"]["align_log2"], 0, "{range_unit}");
+    assert_eq!(range_unit["layout"]["field_offsets"], serde_json::json!([0, 0]), "{range_unit}");
+
+    // `Range<usize>` / `RangeTo<usize>` / `RangeFrom<usize>` must NOT be
+    // lowered to `MirTy.struct_`; they stay on
+    // `MirTy.{range,rangeTo,rangeFrom}`.
+    for usize_key in [
+        "anneal:adt:v1:core::ops::range::Range<usize>",
+        "anneal:adt:v1:core::ops::range::RangeTo<usize>",
+        "anneal:adt:v1:core::ops::range::RangeFrom<usize>",
+    ] {
+        let forbidden_id = canonical_id(usize_key);
+        assert!(
+            !structs.iter().any(|s| s["layout"]["id"].as_u64() == Some(forbidden_id)),
+            "usize range `{usize_key}` must stay on MirTy.range*, not MirTy.struct_"
+        );
+    }
+
+    let lean = std::fs::read_to_string(fixture.output.join("Captured.lean")).unwrap();
+    assert!(
+        lean.contains(&format!("StructLayout.mk {expected_range_u64_id} 16 3 [0, 8]")),
+        "{lean}"
+    );
+    assert!(lean.contains("Trusted.MirAst.Rvalue.aggregateStruct"), "{lean}");
+    assert!(lean.contains("Trusted.MirAst.MirTy.range "), "{lean}");
+    assert!(lean.contains("Trusted.MirAst.MirTy.rangeFrom "), "{lean}");
+    assert!(lean.contains("Trusted.MirAst.MirTy.rangeTo "), "{lean}");
+    assert!(lean.contains("Trusted.MirAst.Rvalue.aggregateRange "), "{lean}");
+    assert!(lean.contains("Trusted.MirAst.Rvalue.aggregateRangeFrom "), "{lean}");
+    assert!(lean.contains("Trusted.MirAst.Rvalue.aggregateRangeTo "), "{lean}");
+}
+
+/// Non-owned-data range index types (references, raw pointers, layout-less
+/// primitive tuples, and `usize` ranges) must fail closed.
+#[test]
+fn profile_v2_refuses_non_owned_range_index_types() {
+    for (name, source, needle) in [
+        (
+            "range-shared-ref",
+            &b"pub fn selected<'a>(r: core::ops::Range<&'a u64>) -> u64 { *r.start }\n"[..],
+            "unsupported range index type",
+        ),
+        (
+            "range-to-shared-ref",
+            &b"pub fn selected<'a>(r: core::ops::RangeTo<&'a u64>) -> u64 { *r.end }\n"[..],
+            "unsupported range index type",
+        ),
+        (
+            "range-from-shared-ref",
+            &b"pub fn selected<'a>(r: core::ops::RangeFrom<&'a u64>) -> u64 { *r.start }\n"[..],
+            "unsupported range index type",
+        ),
+        (
+            "range-mut-ref",
+            &b"pub fn selected<'a>(r: core::ops::Range<&'a mut u64>) -> u64 { *r.start }\n"[..],
+            "unsupported range index type",
+        ),
+        (
+            "range-raw-ptr",
+            &b"pub fn selected(r: core::ops::Range<*const u64>) -> *const u64 { r.start }\n"[..],
+            "unsupported range index type",
+        ),
+        (
+            "range-option-ref",
+            &b"pub fn selected<'a>(r: core::ops::Range<Option<&'a u64>>) -> bool { r.start.is_some() }\n"[..],
+            "unsupported range index type",
+        ),
+        (
+            "range-primitive-tuple",
+            &b"pub fn selected(r: core::ops::Range<(u8, u16)>) -> u8 { r.start.0 }\n"[..],
+            "unsupported range index type",
+        ),
+        (
+            "range-of-usize-range",
+            &b"pub fn selected(r: core::ops::Range<core::ops::Range<usize>>) -> usize { r.start.start }\n"[..],
+            "unsupported range index type",
+        ),
+        (
+            "range-of-usize-range-from",
+            &b"pub fn selected(r: core::ops::Range<core::ops::RangeFrom<usize>>) -> usize { r.start.start }\n"[..],
+            "unsupported range index type",
+        ),
+    ] {
+        let fixture = Capture::new(source);
+        let out = fixture.selected_command().output().unwrap();
+        assert_eq!(out.status.code(), Some(1), "{name}: {out:?}");
+        let failure = status(&out);
+        assert!(failure.to_string().contains(needle), "{name}: {failure}");
+    }
+}
+
+/// Interior-mutable or uninhabited range index types, open recursive back
+/// edges inside synthetic range structs, `RangeInclusive`, local spoof
+/// structs, and non-struct / heap-owning range `const` items must fail closed.
+#[test]
+fn profile_v2_refuses_uninhabited_recursive_spoofed_and_const_ranges() {
+    for (name, source, needle) in [
+        (
+            "range-cell-not-freeze",
+            &b"pub fn selected(r: core::ops::Range<core::cell::Cell<u64>>) -> u64 { r.start.get() }\n"[..],
+            "unsupported type",
+        ),
+        (
+            "range-infallible-uninhabited",
+            &b"pub fn selected(r: core::ops::Range<core::convert::Infallible>) { match r.start {} }\n"[..],
+            "uninhabited structs are unsupported",
+        ),
+        (
+            "range-open-recursive-back-edge",
+            &b"pub struct Node { pub next: Option<Box<Node>>, pub r: core::ops::Range<Box<Node>> }\n\
+               pub fn selected(n: &Node) -> bool { n.next.is_some() }\n"[..],
+            "recursive occurrence inside synthetic struct",
+        ),
+        (
+            "range-inclusive-u64",
+            &b"pub fn selected(r: core::ops::RangeInclusive<u64>) -> u64 { *r.start() }\n"[..],
+            "unsupported type",
+        ),
+        (
+            "local-spoof-range-u64",
+            &b"pub mod core {\n\
+                   pub mod ops {\n\
+                       pub mod range {\n\
+                           pub struct Range<T> { pub start: T, pub end: T }\n\
+                       }\n\
+                   }\n\
+               }\n\
+               pub fn selected(r: crate::core::ops::range::Range<u64>) -> u64 { r.start }\n"[..],
+            "unsupported type",
+        ),
+    ] {
+        let fixture = Capture::new(source);
+        let out = fixture.selected_command().output().unwrap();
+        assert_eq!(out.status.code(), Some(1), "{name}: {out:?}");
+        let failure = status(&out);
+        assert!(failure.to_string().contains(needle), "{name}: {failure}");
+    }
+
+    // Crate-scope `const` items of `Range<usize>` (kept on `MirTy.range`) and
+    // heap-owning `Range<Vec<u8>>` must remain refused.
+    for (name, source, needle) in [
+        (
+            "const-range-usize",
+            &b"const R: core::ops::Range<usize> = 0..1;\n\
+               pub fn selected() -> usize { R.end }\n"[..],
+            "unsupported constant type",
+        ),
+        (
+            "const-range-vec",
+            &b"const R: core::ops::Range<Vec<u8>> = Vec::new()..Vec::new();\n\
+               pub fn selected() -> usize { R.start.len() }\n"[..],
+            "unsupported constant type",
+        ),
+    ] {
+        let fixture = Capture::new(source);
+        let out = fixture.command().arg("--scope=crate").output().unwrap();
+        assert_eq!(out.status.code(), Some(1), "{name}: {out:?}");
+        let failure = status(&out);
+        assert!(failure.to_string().contains(needle), "{name}: {failure}");
+    }
+}

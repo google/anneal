@@ -505,39 +505,47 @@ fn ty_in<'tcx>(
         // `core::ops::range::RangeTo<Idx>` (`#[lang = "RangeTo"]`, one field
         // `pub end: Idx`), `RangeFrom<Idx>` (`#[lang = "RangeFrom"]`, one
         // field `pub start: Idx`), and `Range<Idx>` (`#[lang = "Range"]`, two
-        // fields `pub start: Idx, pub end: Idx`) map to
-        // `MirTy.{rangeTo,rangeFrom,range}` only for `Idx = usize`. They are
+        // fields `pub start: Idx, pub end: Idx`) keep
+        // `MirTy.{rangeTo,rangeFrom,range}` for `Idx = usize` so existing
+        // `SliceIndex` contracts stay unchanged. For every other owned-data
+        // index type with a Profile v2 layout (`Idx != usize`, such as `u64`,
+        // `u32`, `i64`, etc.), lower to a `tcx.layout_of`-verified synthetic
+        // `MirTy.struct_` (`StructTy::try_new_synthetic`) so `#[repr(Rust)]`
+        // field offsets come directly from `rustc` without extending Ring-0
+        // Lean AST/semantics. Non-owned-data or layout-less index types (such
+        // as `&u64`, `*const u64`, or `(u8, u16)`) fail closed. They are
         // identified by lang item within the authenticated sysroot `core`
         // crate ([`core_range`]), never by printed path, so a look-alike local
         // struct or enum cannot acquire these range types.
         // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/ops/range.rs#L77-L89
         // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/ops/range.rs#L192-L201
         // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/ops/range.rs#L276-L285
-        ty::Adt(adt, args) if args.len() == 1 && adt.is_struct() && core_range(tcx, adt.did()).is_some() => {
+        ty::Adt(adt, args)
+            if args.len() == 1 && adt.is_struct() && core_range(tcx, adt.did()).is_some() =>
+        {
             let range = core_range(tcx, adt.did()).expect("checked above");
             let Some(arg_ty) = args[0].as_type() else {
                 return Err(format!("unsupported core ADT argument: {t:?}"));
             };
             let elem = ty_in(tcx, arg_ty, visiting)?;
-            if elem
-                != ir::Ty::Int(IntTy {
-                    width: IntWidth::Isize,
-                    signed: false,
-                })
-            {
+            if elem == ir::Ty::Int(IntTy { width: IntWidth::Isize, signed: false }) {
+                return match range {
+                    CoreRange::To => Ok(ir::Ty::RangeTo { elem: Box::new(elem) }),
+                    CoreRange::From => Ok(ir::Ty::RangeFrom { elem: Box::new(elem) }),
+                    CoreRange::Range => Ok(ir::Ty::Range { elem: Box::new(elem) }),
+                };
+            }
+            if !elem.is_owned_data() || elem.v2_layout().is_none() {
                 return Err(format!("unsupported range index type in {t:?}"));
             }
-            match range {
-                CoreRange::To => Ok(ir::Ty::RangeTo {
-                    elem: Box::new(elem),
-                }),
-                CoreRange::From => Ok(ir::Ty::RangeFrom {
-                    elem: Box::new(elem),
-                }),
-                CoreRange::Range => Ok(ir::Ty::Range {
-                    elem: Box::new(elem),
-                }),
-            }
+            struct_ty_with_args(
+                tcx,
+                t,
+                adt,
+                args,
+                StructIdentity::Synthetic(std_adt_key(t)),
+                visiting,
+            )
         }
         // `core::option::Option<T>` (`#[lang = "Option"]`, variants `None` = 0
         // and `Some(T)` = 1) maps to `MirTy.option` when `T` is sized, pinned
@@ -831,15 +839,27 @@ fn tuple_ty<'tcx>(tcx: TyCtxt<'tcx>, t: ty::Ty<'tcx>, fields: Vec<ir::Ty>) -> Re
     Ok(ir::Ty::Struct(sty))
 }
 
+/// Canonical pre-hash identity key for a monomorphic sysroot ADT instantiation
+/// (`Result<T, E>`, an `Option<T>` without a `MirTy.option` layout,
+/// `ControlFlow<B, C>`, or a non-`usize` `Range`/`RangeTo`/`RangeFrom<I>`
+/// lowered to a synthetic struct), using defining paths
+/// (`with_no_trimmed_paths` and `with_no_visible_paths`) so visible re-exports
+/// (such as `std::ops::Range` vs `core::ops::range::Range`) cannot alter the
+/// key.
+fn std_adt_key(t: ty::Ty<'_>) -> String {
+    let printed = rustc_middle::ty::print::with_no_trimmed_paths!(
+        rustc_middle::ty::print::with_no_visible_paths!(format!("{t:?}"))
+    );
+    format!("anneal:adt:v1:{printed}")
+}
+
 /// Key a sysroot payload enum instantiation (`Result<T, E>`, or an
 /// `Option<T>` without a `MirTy.option` layout) for `AdtEnumLayout.id` by its
-/// printed monomorphic type, with the `anneal:adt:v1:` prefix. Such a type is
-/// not a crate-local definition, so no nominal collision check applies;
-/// `MirTy.beq` compares its whole layout and variants.
+/// canonical monomorphic type ([`std_adt_key`]). Such a type is not a
+/// crate-local definition, so no nominal collision check applies; `MirTy.beq`
+/// compares its whole layout and variants.
 fn std_adt_id(t: ty::Ty<'_>) -> u32 {
-    let printed = rustc_middle::ty::print::with_no_trimmed_paths!(format!("{t:?}"));
-    let digest = Sha256::digest(format!("anneal:adt:v1:{printed}"));
-    u32::from_be_bytes([digest[0], digest[1], digest[2], digest[3]])
+    ir::synthetic_struct_id(&std_adt_key(t))
 }
 
 /// Key the payload struct of variant `vidx` of the payload enum `id`. It is
@@ -1182,23 +1202,54 @@ fn handle_pointee_ty<'tcx>(
     ty_in(tcx, t, visiting)
 }
 
-/// Translate a crate-local non-generic struct type, taking its size,
-/// alignment, and per-field offsets from `rustc`'s layout rather than from
-/// declaration order: `FieldsShape::Arbitrary` stores "Offsets for the first
-/// byte of each field, ordered to match the source definition order. This
-/// vector does not go in increasing order."
-/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_abi/src/lib.rs#L1663-L1667
-///
-/// Admission refuses structs whose values carry behavior or invariants the
-/// model lacks: a `Drop` impl, unsafe fields, interior mutability (`!Freeze`),
-/// `packed`, `simd`, or `scalable` representations, uninhabited layouts, and
-/// any field outside the reference- and pointer-free Profile v2 data fragment
-/// (checked by [`ir::StructTy::try_new`]). Each field's model layout must
-/// agree with `rustc`'s layout of the field type.
+/// Identity source for a lowered [`ir::StructTy`]: either a crate-local
+/// nominal struct keyed by [`struct_id`], or a synthetic non-local struct
+/// keyed by its canonical pre-hash string
+/// ([`ir::StructTy::try_new_synthetic`]).
+enum StructIdentity {
+    Local(u32),
+    Synthetic(String),
+}
+
+/// Translate a crate-local non-generic struct type via [`struct_ty_with_args`].
 fn struct_ty<'tcx>(
     tcx: TyCtxt<'tcx>,
     t: ty::Ty<'tcx>,
     adt: ty::AdtDef<'tcx>,
+    visiting: &mut Vec<RecVisit>,
+) -> Result<ir::Ty> {
+    struct_ty_with_args(
+        tcx,
+        t,
+        adt,
+        ty::List::empty(),
+        StructIdentity::Local(struct_id(tcx, adt.did())),
+        visiting,
+    )
+}
+
+/// Translate a monomorphic struct type (either a crate-local non-generic
+/// struct or an admitted monomorphized sysroot struct such as non-`usize`
+/// `core::ops::{Range, RangeTo, RangeFrom}<I>`), taking its size, alignment,
+/// and per-field offsets from `rustc`'s layout rather than from declaration
+/// order: `FieldsShape::Arbitrary` stores "Offsets for the first byte of each
+/// field, ordered to match the source definition order. This vector does not
+/// go in increasing order."
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_abi/src/lib.rs#L1663-L1667
+///
+/// Admission refuses structs whose values carry behavior or invariants the
+/// model lacks: a `Drop` impl, unsafe fields, interior mutability (`!Freeze`),
+/// `packed`, `simd`, or `scalable` representations, uninhabited layouts, open
+/// recursive back edges inside synthetic structs, and any field outside the
+/// reference- and pointer-free Profile v2 data fragment (checked by
+/// [`ir::StructTy::try_new`]). Each field's model layout must agree with
+/// `rustc`'s layout of the field type.
+fn struct_ty_with_args<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    t: ty::Ty<'tcx>,
+    adt: ty::AdtDef<'tcx>,
+    args: ty::GenericArgsRef<'tcx>,
+    identity: StructIdentity,
     visiting: &mut Vec<RecVisit>,
 ) -> Result<ir::Ty> {
     let typing_env = TypingEnv::fully_monomorphized();
@@ -1230,11 +1281,12 @@ fn struct_ty<'tcx>(
     if offsets.len() != variant.fields.len() {
         return Err(format!("struct layout field count disagrees with {t:?}"));
     }
+    let is_synthetic = matches!(identity, StructIdentity::Synthetic(_));
     let mut fields = Vec::with_capacity(offsets.len());
     let mut field_offsets = Vec::with_capacity(offsets.len());
     for (index, field) in variant.fields.iter_enumerated() {
         let field_raw = tcx
-            .try_normalize_erasing_regions(typing_env, field.ty(tcx, ty::List::empty()))
+            .try_normalize_erasing_regions(typing_env, field.ty(tcx, args))
             .map_err(|_| format!("unnormalizable field {index:?} in {t:?}"))?;
         // `walk` visits "`self` and any types reachable from `self`" but
         // "does not descend into the fields of structs", so this refuses a
@@ -1252,6 +1304,14 @@ fn struct_ty<'tcx>(
             ));
         }
         let field_ty = ty_in(tcx, field_raw, visiting)?;
+        // A back edge inside a synthetic struct (just like inside a tuple
+        // lowered to a struct) would produce open `RecSelf` fields inside the
+        // recursive definition that disagree with its closed fields elsewhere.
+        if is_synthetic && !field_ty.rec_ty_wf(None) {
+            return Err(format!(
+                "a recursive occurrence inside synthetic struct {t:?} is unsupported"
+            ));
+        }
         let (field_size, field_align_log2) = field_ty
             .v2_layout()
             .ok_or_else(|| format!("struct field {index:?} in {t:?} lacks layout"))?;
@@ -1273,9 +1333,15 @@ fn struct_ty<'tcx>(
     let size = usize::try_from(layout.size.bytes())
         .map_err(|_| format!("struct size overflows usize in {t:?}"))?;
     let align_log2 = layout.align.abi.bytes().trailing_zeros();
-    let sty =
-        ir::StructTy::try_new(struct_id(tcx, adt.did()), size, align_log2, field_offsets, fields)
-            .map_err(|reason| format!("{reason}: {t:?}"))?;
+    let sty = match identity {
+        StructIdentity::Local(id) => {
+            ir::StructTy::try_new(id, size, align_log2, field_offsets, fields)
+        }
+        StructIdentity::Synthetic(key) => {
+            ir::StructTy::try_new_synthetic(key, size, align_log2, field_offsets, fields)
+        }
+    }
+    .map_err(|reason| format!("{reason}: {t:?}"))?;
     Ok(ir::Ty::Struct(sty))
 }
 
@@ -2069,13 +2135,16 @@ fn rvalue<'tcx>(
         // `ir::Rvalue::AggregateStruct` of that struct. For
         // `AggregateKind::Adt(def, variant, ..)`, "The second field is the
         // variant index. It's equal to 0 for struct and union expressions."
-        // Only the sysroot `core::ops::range::{RangeTo, RangeFrom}` lang-item
-        // structs are admitted (see [`core_range`]), requiring
-        // `VariantIdx::ZERO` and exactly one operand (their single
-        // `end`/`start` field); the active-field slot is for unions and must
-        // be `None`.
+        // Among non-local structs, only sysroot
+        // `core::ops::range::{RangeTo, RangeFrom, Range}` lang-item structs are
+        // admitted (see [`core_range`]), requiring `VariantIdx::ZERO` and the
+        // matching field count (`1` for `RangeTo`/`RangeFrom`, `2` for
+        // `Range`): `usize` ranges lower to `ir::Rvalue::AggregateRange*` while
+        // non-`usize` owned-data ranges lower to `ir::Rvalue::AggregateStruct`;
+        // the active-field slot is for unions and must be `None`.
         // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/mir/syntax.rs#L1445-L1453
         // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/mir/syntax.rs#L1546-L1556
+        // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/ops/range.rs#L77-L89
         // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/ops/range.rs#L192-L201
         // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/ops/range.rs#L276-L285
         mir::Rvalue::Aggregate(agg_kind, ops) => match &**agg_kind {
@@ -2162,32 +2231,37 @@ fn rvalue<'tcx>(
                 let Some(arg_ty) = substs[0].as_type() else {
                     return Err(format!("unsupported ADT aggregate: {value:?}"));
                 };
-                let elem_ty = ty(tcx, arg_ty)?;
                 if let Some(range) = core_range(tcx, *adt_did) {
-                    if *variant != rustc_abi::VariantIdx::ZERO {
+                    if *variant != rustc_abi::VariantIdx::ZERO || !tcx.adt_def(*adt_did).is_struct()
+                    {
                         return Err(format!("unsupported ADT aggregate: {value:?}"));
                     }
-                    match (range, ops.len()) {
-                        (CoreRange::To, 1) => {
+                    let range_raw = ty::Ty::new_adt(tcx, tcx.adt_def(*adt_did), substs);
+                    match (ty(tcx, range_raw)?, range, ops.len()) {
+                        (ir::Ty::RangeTo { elem }, CoreRange::To, 1) => {
                             let op =
                                 operand(tcx, typing_env, &ops[rustc_abi::FieldIdx::from_u32(0)])?;
-                            ir::Rvalue::AggregateRangeTo { elem_ty, end: op }
+                            ir::Rvalue::AggregateRangeTo { elem_ty: *elem, end: op }
                         }
-                        (CoreRange::From, 1) => {
+                        (ir::Ty::RangeFrom { elem }, CoreRange::From, 1) => {
                             let op =
                                 operand(tcx, typing_env, &ops[rustc_abi::FieldIdx::from_u32(0)])?;
-                            ir::Rvalue::AggregateRangeFrom { elem_ty, start: op }
+                            ir::Rvalue::AggregateRangeFrom { elem_ty: *elem, start: op }
                         }
-                        (CoreRange::Range, 2) => {
+                        (ir::Ty::Range { elem }, CoreRange::Range, 2) => {
                             let start =
                                 operand(tcx, typing_env, &ops[rustc_abi::FieldIdx::from_u32(0)])?;
                             let end =
                                 operand(tcx, typing_env, &ops[rustc_abi::FieldIdx::from_u32(1)])?;
-                            ir::Rvalue::AggregateRange {
-                                elem_ty,
-                                start,
-                                end,
+                            ir::Rvalue::AggregateRange { elem_ty: *elem, start, end }
+                        }
+                        (struct_ir @ ir::Ty::Struct(_), CoreRange::To | CoreRange::From, 1)
+                        | (struct_ir @ ir::Ty::Struct(_), CoreRange::Range, 2) => {
+                            let mut fields = Vec::with_capacity(ops.len());
+                            for op in ops.iter() {
+                                fields.push(operand(tcx, typing_env, op)?);
                             }
+                            ir::Rvalue::AggregateStruct { ty: struct_ir, fields }
                         }
                         _ => return Err(format!("unsupported ADT aggregate: {value:?}")),
                     }
@@ -2202,6 +2276,7 @@ fn rvalue<'tcx>(
                     let enum_raw = ty::Ty::new_adt(tcx, tcx.adt_def(*adt_did), substs);
                     adt_enum_aggregate(tcx, typing_env, enum_raw, *variant, &ops.raw)?
                 } else if is_core_option(tcx, *adt_did) {
+                    let elem_ty = ty(tcx, arg_ty)?;
                     match (variant.as_usize(), ops.len()) {
                         (0, 0) => ir::Rvalue::AggregateOption {
                             variant_idx: 0,
@@ -3000,6 +3075,14 @@ fn core_range(tcx: TyCtxt<'_>, def: DefId) -> Option<CoreRange> {
     } else {
         None
     }
+}
+
+/// Return `true` when `def` is sysroot
+/// `core::ops::range::{RangeTo, RangeFrom, Range}`
+/// (`LangItem::{RangeTo, RangeFrom, Range}`), pinned to the authenticated
+/// sysroot `core` crate ([`core_range`]).
+pub(crate) fn is_core_range(tcx: TyCtxt<'_>, def: DefId) -> bool {
+    core_range(tcx, def).is_some()
 }
 
 /// Return `true` when `def` is sysroot `core::option::Option`

@@ -262,7 +262,7 @@ impl StructLayout {
     }
 }
 
-/// Validated crate-local struct type matching `Trusted.MirAst.MirTy.struct_`.
+/// Validated struct type matching `Trusted.MirAst.MirTy.struct_`.
 ///
 /// Private fields guarantee that every `StructTy` satisfies the checks in
 /// [`StructTy::try_new`], which mirror `layoutOfArrayV2` and
@@ -275,11 +275,16 @@ pub struct StructTy {
     layout: StructLayout,
     #[serde(serialize_with = "serialize_ty_slice")]
     fields: Vec<Ty>,
-    /// Whether this is a tuple lowered to a struct so that it has a memory
-    /// layout ([`StructTy::try_new_tuple`]), rather than a crate-local struct
-    /// definition. The model sees an ordinary `.struct_` either way.
+    /// Canonical pre-hash identity key for a synthetic (non-local) struct
+    /// (`Some(...)`) — such as a tuple lowered to a struct
+    /// ([`StructTy::try_new_tuple`]) or a monomorphized sysroot struct
+    /// ([`StructTy::try_new_synthetic`]) — or `None` for a crate-local nominal
+    /// struct definition. The model sees an ordinary `.struct_` either way;
+    /// retaining the pre-hash key lets [`check_synthetic_struct_ids`] reject
+    /// 32-bit digest collisions even between distinct synthetic structs that
+    /// share a layout and field list.
     #[serde(skip)]
-    tuple: bool,
+    synthetic: Option<String>,
 }
 
 impl StructTy {
@@ -366,30 +371,54 @@ impl StructTy {
                 occupied.push((offset, end));
             }
         }
-        Ok(Self { layout: StructLayout { id, size, align_log2, field_offsets }, fields, tuple: false })
+        Ok(Self {
+            layout: StructLayout { id, size, align_log2, field_offsets },
+            fields,
+            synthetic: None,
+        })
+    }
+
+    /// A synthetic (non-local) struct lowered to `MirTy.struct_`, keyed by the
+    /// canonical pre-hash identity string `key` (via [`synthetic_struct_id`]).
+    /// Such a struct is not a crate-local nominal definition, so the
+    /// crate-local struct collision check skips it ([`Ty::collect_struct_ids`])
+    /// and [`check_synthetic_struct_ids`] checks it instead.
+    pub fn try_new_synthetic(
+        key: String,
+        size: usize,
+        align_log2: u32,
+        field_offsets: Vec<usize>,
+        fields: Vec<Ty>,
+    ) -> Result<Self, String> {
+        if key.is_empty() {
+            return Err("synthetic struct key must be non-empty".into());
+        }
+        let id = synthetic_struct_id(&key);
+        let sty = Self::try_new(id, size, align_log2, field_offsets, fields)?;
+        Ok(Self { synthetic: Some(key), ..sty })
     }
 
     /// A tuple lowered to a struct: `fields` in source order (so `.k`
     /// projections and drop order are unchanged) at `rustc`'s field offsets,
-    /// keyed by [`tuple_struct_id`], which depends only on the layout and
+    /// keyed by [`tuple_struct_key`], which depends only on the layout and
     /// the translated field types as capture serializes them. Such a struct
-    /// is not nominal, so the crate-local struct collision check skips it
-    /// ([`Ty::collect_struct_ids`]) and [`check_tuple_struct_ids`] checks it
-    /// instead.
+    /// is synthetic, so the crate-local struct collision check skips it
+    /// ([`Ty::collect_struct_ids`]) and [`check_synthetic_struct_ids`] checks
+    /// it instead.
     pub fn try_new_tuple(
         size: usize,
         align_log2: u32,
         field_offsets: Vec<usize>,
         fields: Vec<Ty>,
     ) -> Result<Self, String> {
-        let id = tuple_struct_id(size, align_log2, &field_offsets, &fields)?;
-        let sty = Self::try_new(id, size, align_log2, field_offsets, fields)?;
-        Ok(Self { tuple: true, ..sty })
+        let key = tuple_struct_key(size, align_log2, &field_offsets, &fields)?;
+        Self::try_new_synthetic(key, size, align_log2, field_offsets, fields)
     }
 
-    /// Whether this is a tuple lowered to a struct.
-    pub fn is_tuple(&self) -> bool {
-        self.tuple
+    /// Whether this is a synthetic (non-local) struct (such as a tuple or
+    /// monomorphized sysroot struct lowered to `MirTy.struct_`).
+    pub fn is_synthetic(&self) -> bool {
+        self.synthetic.is_some()
     }
 
     pub fn layout(&self) -> &StructLayout {
@@ -401,41 +430,58 @@ impl StructTy {
     }
 }
 
-/// Key a tuple lowered to a struct by the canonical encoding of the layout
-/// and translated field types as capture serializes them (including fields
-/// the Lean term omits, such as an enum's `local` flag), with the
-/// `anneal:tuple:v1:` prefix, so the same tuple type always gets the same
-/// key and two tuples share a key only if their encodings are equal (or the
-/// truncated digests collide, which [`check_tuple_struct_ids`] refuses).
-pub fn tuple_struct_id(
+/// Derive a 32-bit layout id from a canonical pre-hash key string.
+pub fn synthetic_struct_id(key: &str) -> u32 {
+    let digest = Sha256::digest(key);
+    u32::from_be_bytes([digest[0], digest[1], digest[2], digest[3]])
+}
+
+/// Canonical pre-hash key for a tuple lowered to a struct: the JSON encoding
+/// of the layout and translated field types as capture serializes them
+/// (including fields the Lean term omits, such as an enum's `local` flag),
+/// with the `anneal:tuple:v1:` prefix, so the same tuple type always gets the
+/// same key and two tuples share a key only if their encodings are equal (or
+/// the truncated digests collide, which [`check_synthetic_struct_ids`]
+/// refuses).
+fn tuple_struct_key(
     size: usize,
     align_log2: u32,
     field_offsets: &[usize],
     fields: &[Ty],
-) -> Result<u32, String> {
+) -> Result<String, String> {
     let encoded = serde_json::to_string(&(size, align_log2, field_offsets, fields))
         .map_err(|err| format!("cannot encode tuple layout: {err}"))?;
-    let digest = Sha256::digest(format!("anneal:tuple:v1:{encoded}"));
-    Ok(u32::from_be_bytes([digest[0], digest[1], digest[2], digest[3]]))
+    Ok(format!("anneal:tuple:v1:{encoded}"))
 }
 
-/// Refuse a key shared by two different tuple structs, or by a tuple struct
-/// and a crate-local struct or enum definition, so every struct key that
-/// enters the program still names one type.
-pub fn check_tuple_struct_ids<'a>(
-    tuples: impl IntoIterator<Item = &'a StructTy>,
+/// Refuse a key shared by two different synthetic structs (whether tuples or
+/// monomorphized sysroot structs), or by a synthetic struct and a crate-local
+/// struct or enum definition, so every struct key that enters the program still
+/// names one type.
+pub fn check_synthetic_struct_ids<'a>(
+    synthetics: impl IntoIterator<Item = &'a StructTy>,
     local_struct_ids: &BTreeSet<u32>,
     local_enum_ids: &BTreeSet<u32>,
 ) -> Result<(), String> {
     let mut seen: BTreeMap<u32, &StructTy> = BTreeMap::new();
-    for sty in tuples {
+    for sty in synthetics {
         let id = sty.layout().id();
+        if !sty.is_synthetic() {
+            return Err(format!(
+                "non-synthetic struct passed to synthetic identity check: id {id}"
+            ));
+        }
         if local_struct_ids.contains(&id) || local_enum_ids.contains(&id) {
-            return Err(format!("tuple identity collision: a tuple and a local definition share id {id}"));
+            return Err(format!(
+                "synthetic struct identity collision: a synthetic struct and a local definition \
+                 share id {id}"
+            ));
         }
         match seen.get(&id) {
             Some(prev) if *prev != sty => {
-                return Err(format!("tuple identity collision: two tuple types share id {id}"));
+                return Err(format!(
+                    "synthetic struct identity collision: two synthetic struct types share id {id}"
+                ));
             }
             _ => {
                 seen.insert(id, sty);
@@ -1702,7 +1748,7 @@ impl Ty {
             Self::Struct(sty) => Self::Struct(StructTy {
                 layout: sty.layout.clone(),
                 fields: sty.fields.iter().map(|t| t.subst_rec_self(id, r)).collect(),
-                tuple: sty.tuple,
+                synthetic: sty.synthetic.clone(),
             }),
             Self::AdtEnum(aty) => Self::AdtEnum(Box::new(AdtEnumTy {
                 layout: aty.layout.clone(),
@@ -1802,18 +1848,18 @@ impl Ty {
     pub fn collect_struct_ids(&self, out: &mut BTreeSet<u32>) {
         self.for_each_nested(&mut |ty| {
             if let Self::Struct(sty) = ty
-                && !sty.is_tuple()
+                && !sty.is_synthetic()
             {
                 out.insert(sty.layout().id());
             }
         });
     }
 
-    /// Collect every tuple lowered to a struct in this type.
-    pub fn collect_tuple_structs(&self, out: &mut Vec<StructTy>) {
+    /// Collect every synthetic (non-local) struct embedded in this type.
+    pub fn collect_synthetic_structs(&self, out: &mut Vec<StructTy>) {
         self.for_each_nested(&mut |ty| {
             if let Self::Struct(sty) = ty
-                && sty.is_tuple()
+                && sty.is_synthetic()
             {
                 out.push(sty.clone());
             }
@@ -6076,9 +6122,9 @@ impl Body {
         self.for_each_ty(&mut |ty| ty.collect_struct_ids(out));
     }
 
-    /// Collect every tuple lowered to a struct in this body.
-    pub fn collect_tuple_structs(&self, out: &mut Vec<StructTy>) {
-        self.for_each_ty(&mut |ty| ty.collect_tuple_structs(out));
+    /// Collect every synthetic (non-local) struct in this body.
+    pub fn collect_synthetic_structs(&self, out: &mut Vec<StructTy>) {
+        self.for_each_ty(&mut |ty| ty.collect_synthetic_structs(out));
     }
 
     /// Visit every type written in this body: local types, projection field
@@ -12527,7 +12573,7 @@ mod tests {
         Ty::Struct(StructTy {
             layout: StructLayout { id, size, align_log2: 3, field_offsets },
             fields,
-            tuple: false,
+            synthetic: None,
         })
     }
 
@@ -12586,11 +12632,14 @@ mod tests {
         assert_eq!(dead_local_ty(1, 1, false, bad()), bad());
     }
 
-    /// A tuple lowered to a struct is keyed by its model layout, so the same
-    /// layout always gets the same key; the key check refuses one shared by
-    /// two different tuples, or by a tuple and a local struct or enum.
+    /// Synthetic structs (tuples and monomorphized sysroot structs lowered to
+    /// `MirTy.struct_`) are keyed by canonical identity strings, skipped by
+    /// nominal `collect_struct_ids`, and checked by
+    /// `check_synthetic_struct_ids` against crate-local struct/enum ids and
+    /// against one another (including distinct synthetic types sharing a
+    /// layout and field list).
     #[test]
-    fn tuple_structs_are_keyed_by_layout_and_checked_for_collisions() {
+    fn synthetic_structs_are_keyed_and_checked_for_collisions() {
         let u64_ty = Ty::Int(IntTy { width: IntWidth::I64, signed: false });
         let u8_ty = Ty::Int(IntTy { width: IntWidth::I8, signed: false });
         let vec_u8 = Ty::Vec { elem: Box::new(u8_ty.clone()) };
@@ -12598,26 +12647,117 @@ mod tests {
             .unwrap();
         let a2 = StructTy::try_new_tuple(32, 3, vec![24, 0], vec![u64_ty.clone(), vec_u8.clone()])
             .unwrap();
-        assert!(a.is_tuple());
+        assert!(a.is_synthetic());
         assert_eq!(a, a2);
         let b = StructTy::try_new_tuple(32, 3, vec![0, 8], vec![u64_ty.clone(), vec_u8.clone()])
             .unwrap();
         assert_ne!(a.layout().id(), b.layout().id());
+        let range_u64 = StructTy::try_new_synthetic(
+            "anneal:adt:v1:core::ops::range::Range<u64>".into(),
+            16,
+            3,
+            vec![0, 8],
+            vec![u64_ty.clone(), u64_ty.clone()],
+        )
+        .unwrap();
+        let range_to_u64 = StructTy::try_new_synthetic(
+            "anneal:adt:v1:core::ops::range::RangeTo<u64>".into(),
+            8,
+            3,
+            vec![0],
+            vec![u64_ty.clone()],
+        )
+        .unwrap();
+        let range_from_u64 = StructTy::try_new_synthetic(
+            "anneal:adt:v1:core::ops::range::RangeFrom<u64>".into(),
+            8,
+            3,
+            vec![0],
+            vec![u64_ty.clone()],
+        )
+        .unwrap();
+        assert!(range_u64.is_synthetic());
+        assert_ne!(range_to_u64.layout().id(), range_from_u64.layout().id());
+        assert!(
+            StructTy::try_new_synthetic(String::new(), 8, 3, vec![0], vec![u64_ty.clone()])
+                .unwrap_err()
+                .contains("non-empty")
+        );
         let none = BTreeSet::new();
-        assert_eq!(check_tuple_struct_ids([&a, &a2, &b], &none, &none), Ok(()));
-        // A crate-local struct does not count as a tuple, and vice versa.
+        assert_eq!(
+            check_synthetic_struct_ids(
+                [&a, &a2, &b, &range_u64, &range_to_u64, &range_from_u64],
+                &none,
+                &none,
+            ),
+            Ok(())
+        );
+        // Synthetic structs are skipped by nominal `collect_struct_ids` and
+        // collected by `collect_synthetic_structs`.
         let mut ids = BTreeSet::new();
+        let mut synthetics = Vec::new();
         Ty::Struct(a.clone()).collect_struct_ids(&mut ids);
+        Ty::Struct(range_u64.clone()).collect_struct_ids(&mut ids);
         assert!(ids.is_empty());
-        // Injected collisions fail closed in both directions.
+        Ty::Struct(a.clone()).collect_synthetic_structs(&mut synthetics);
+        Ty::Struct(range_u64.clone()).collect_synthetic_structs(&mut synthetics);
+        assert_eq!(synthetics, vec![a.clone(), range_u64.clone()]);
+        // Injected collisions fail closed against local structs and enums.
         let id = a.layout().id();
         let clash = BTreeSet::from([id]);
-        assert!(check_tuple_struct_ids([&a], &clash, &none).unwrap_err().contains("collision"));
-        assert!(check_tuple_struct_ids([&a], &none, &clash).unwrap_err().contains("collision"));
-        let forged = StructTy { tuple: true, ..StructTy::try_new(id, 8, 3, vec![0], vec![u64_ty]).unwrap() };
-        assert!(check_tuple_struct_ids([&a, &forged], &none, &none)
-            .unwrap_err()
-            .contains("two tuple types"));
+        assert!(check_synthetic_struct_ids([&a], &clash, &none).unwrap_err().contains("collision"));
+        assert!(check_synthetic_struct_ids([&a], &none, &clash).unwrap_err().contains("collision"));
+        let range_clash = BTreeSet::from([range_u64.layout().id()]);
+        assert!(
+            check_synthetic_struct_ids([&range_u64], &range_clash, &none)
+                .unwrap_err()
+                .contains("collision")
+        );
+        assert!(
+            check_synthetic_struct_ids([&range_u64], &none, &range_clash)
+                .unwrap_err()
+                .contains("collision")
+        );
+        // Distinct synthetic structs with different layouts sharing an id fail.
+        let forged_diff_layout = StructTy {
+            synthetic: Some("anneal:adt:v1:forged".into()),
+            ..StructTy::try_new(id, 8, 3, vec![0], vec![u64_ty.clone()]).unwrap()
+        };
+        assert!(
+            check_synthetic_struct_ids([&a, &forged_diff_layout], &none, &none)
+                .unwrap_err()
+                .contains("two synthetic struct types")
+        );
+        // Distinct synthetic structs with identical layout & fields (such as
+        // `RangeTo<u64>` vs `RangeFrom<u64>`, or a 1-tuple vs a range) sharing
+        // a 32-bit id still fail closed via their pre-hash keys.
+        let forged_same_layout = StructTy {
+            synthetic: Some("anneal:adt:v1:core::ops::range::RangeFrom<u64>".into()),
+            ..StructTy::try_new(range_to_u64.layout().id(), 8, 3, vec![0], vec![u64_ty.clone()])
+                .unwrap()
+        };
+        assert!(
+            check_synthetic_struct_ids([&range_to_u64, &forged_same_layout], &none, &none)
+                .unwrap_err()
+                .contains("two synthetic struct types")
+        );
+        let tuple_vec = StructTy::try_new_tuple(24, 3, vec![0], vec![vec_u8.clone()]).unwrap();
+        let forged_tuple_vs_range = StructTy {
+            synthetic: Some("anneal:adt:v1:core::ops::range::RangeTo<alloc::vec::Vec<u8>>".into()),
+            ..StructTy::try_new(tuple_vec.layout().id(), 24, 3, vec![0], vec![vec_u8]).unwrap()
+        };
+        assert!(
+            check_synthetic_struct_ids([&tuple_vec, &forged_tuple_vs_range], &none, &none)
+                .unwrap_err()
+                .contains("two synthetic struct types")
+        );
+        // Passing a nominal (non-synthetic) struct fails closed.
+        let nominal = StructTy::try_new(12345, 8, 3, vec![0], vec![u64_ty]).unwrap();
+        assert!(
+            check_synthetic_struct_ids([&nominal], &none, &none)
+                .unwrap_err()
+                .contains("non-synthetic struct")
+        );
     }
 
     #[test]
