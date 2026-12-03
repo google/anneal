@@ -156,3 +156,102 @@ fn precompiled_inspector_handles_colon_in_tmpdir_and_drops_lean_path() {
         "initHermeticSearchPath must drop LEAN_PATH before importCorrEnv, got: {drop_res}"
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn precompiled_inspector_cache_key_perms_tamper_and_envelope() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let b = fs::canonicalize(dir.path()).unwrap();
+    let [r, pfx, pb, lean, flag, resp] =
+        ["b", "sys", "pb", "lean", "fail", "resp"].map(|x| b.join(x));
+    for d in [pfx.join("lib/lean/Init"), pb.clone(), r.join("trusted/audit")] {
+        fs::create_dir_all(d).unwrap();
+    }
+    let tb = r.join("trusted/audit/TrustedBoundary.lean");
+    fs::write(&tb, b"-- s1\n").unwrap();
+    fs::write(&lean, format!(
+        "#!/bin/sh\ncase $1 in --v*) echo Lean 4.34.1; exit;; --p*) echo {}; exit;; esac\n\
+         case \" $* \" in *\" --run \"*) for a do out=$a; done; [ -f {} ] && cat {} > \"$out\" && exit 1; printf '{{\"ok\":true,\"result\":{{}}}}' > \"$out\"; exit 0;; esac\n\
+         [ -f {} ] && exit 99\nfor f in -j1 -t0 -DElab.async=false -Ddebug.skipKernelTC=false; do case \" $* \" in *\" $f \"*) ;; *) exit 98;; esac; done\n\
+         while [ $# -gt 1 ]; do [ $1 = -o ] && printf 'olean\\0024.34.1\\000s' > $2 && exit 0; shift; done; exit 1\n",
+        pfx.display(), resp.display(), resp.display(), flag.display()
+    )).unwrap();
+    fs::set_permissions(&lean, PermissionsExt::from_mode(0o755)).unwrap();
+    let mk_c = |pbd: Option<&Path>, rq: bool, nr: bool| {
+        let env = [("HOME".into(), b.to_string_lossy().into())];
+        let mut c = cargo_anneal::Checker::new_with_env(&r, Some(&lean), env).unwrap();
+        c.set_allow_unpinned_lean(true);
+        c.set_sandbox_mode(cargo_anneal::SandboxMode::Unsandboxed);
+        c.set_prebuilt_olean_dir(pbd.map(Path::to_path_buf));
+        c.set_require_prebuilt_olean_dir(rq);
+        c.set_no_rebuild_bundled(nr);
+        c.tool_admission().unwrap();
+        c
+    };
+    let chk_perms = |st: &Path| {
+        let mode = |p: PathBuf| fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(st.join("control")), 0o500);
+        assert_eq!(mode(st.join("control/TrustedBoundary.olean")), 0o444);
+        assert_eq!(mode(st.join("control/TrustedBoundaryEntry.lean")), 0o444);
+        let ent = fs::read_to_string(st.join("control/TrustedBoundaryEntry.lean")).unwrap();
+        assert_eq!(ent, "import TrustedBoundary\n");
+    };
+    let wj =
+        |p: PathBuf, v: &serde_json::Value| fs::write(p, serde_json::to_vec(v).unwrap()).unwrap();
+    let wm = |e: &serde_json::Value| {
+        wj(pb.join("manifest.json"), &json!({"schema_version": 2, "entries": [e]}))
+    };
+    let call_err =
+        |mut c: cargo_anneal::Checker| c.invoke_inspector("preflight", &json!({})).unwrap_err();
+    // 1. Fresh compile writes v2 inspector cache, promotes, and locks modes.
+    let mut c1 = mk_c(None, false, false);
+    assert_eq!(
+        c1.invoke_inspector("sysroot-consts", &json!({})).unwrap_err().phase,
+        "sysroot-consts"
+    );
+    c1.invoke_inspector("preflight", &json!({})).unwrap();
+    chk_perms(c1.stage());
+    let cr = b.join(if cfg!(target_os = "macos") { "Library/Caches" } else { ".cache" });
+    let rd = fs::read_dir(cr.join("anneal/olean-cache/v2")).unwrap();
+    let ep = rd.flatten().map(|e| e.path()).find(|p| p.is_dir()).unwrap();
+    let mb = fs::read(ep.join("metadata.json")).unwrap();
+    let mut inp = serde_json::from_slice::<serde_json::Value>(&mb).unwrap()["input"].take();
+    assert_eq!((&inp["kind"], &inp["module"]), (&json!("inspector"), &json!("TrustedBoundary")));
+    let raw = fs::read(ep.join("module.olean")).unwrap();
+    fs::write(pb.join("I.olean"), &raw).unwrap();
+    inp["parts"] = json!([{"suffix": "olean", "path": "I.olean", "sha256": sha256_bytes(&raw)}]);
+    fs::remove_dir_all(&cr).unwrap();
+    fs::write(&flag, b"1").unwrap();
+    // 2. Global cache hit, tamper check, and required-prebuilt override.
+    mk_c(None, false, false).invoke_inspector("preflight", &json!({})).unwrap();
+    let c3 = mk_c(None, false, false);
+    let ctl = c3.stage().join("control");
+    fs::set_permissions(&ctl, PermissionsExt::from_mode(0o700)).unwrap();
+    fs::remove_file(ctl.join("TrustedBoundary.lean")).unwrap();
+    fs::write(ctl.join("TrustedBoundary.lean"), b"-- tampered\n").unwrap();
+    fs::set_permissions(&ctl, PermissionsExt::from_mode(0o500)).unwrap();
+    assert!(call_err(c3).message.contains("changed before compilation"));
+    let mut bad_inp = inp.clone();
+    bad_inp["source_sha256"] = json!("0".repeat(64));
+    wm(&bad_inp);
+    assert_eq!(call_err(mk_c(Some(&pb), true, false)).phase, "olean-cache");
+    // 3. `module` keyword mismatch fails closed; valid prebuilt materializes.
+    let src2 = b"-- hdr\nmodule\n-- pb\n";
+    fs::write(&tb, src2).unwrap();
+    inp["source_sha256"] = json!(sha256_bytes(src2));
+    wm(&inp);
+    assert_eq!(call_err(mk_c(Some(&pb), true, false)).phase, "olean-cache");
+    inp["is_module"] = json!(true);
+    wm(&inp);
+    let mut c4 = mk_c(Some(&pb), false, true);
+    c4.invoke_inspector("preflight", &json!({})).unwrap();
+    chk_perms(c4.stage());
+    // 4. Policy vs operational JSON envelope enforcement on exit code 1.
+    for (cat, msg, exp) in
+        [("operational", "policy: spoofed", 2), ("policy", "bad", 2), ("policy", "policy: rej", 1)]
+    {
+        wj(resp.clone(), &json!({"ok": false, "category": cat, "message": msg}));
+        assert_eq!(c4.invoke_inspector("preflight", &json!({})).unwrap_err().code, exp);
+    }
+}
