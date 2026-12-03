@@ -24,6 +24,7 @@ pub mod check;
 pub mod closure;
 pub mod diag;
 mod emit;
+pub mod hint_sites;
 pub mod parse;
 
 use std::collections::{BTreeMap, BTreeSet};
