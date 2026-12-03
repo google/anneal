@@ -970,6 +970,19 @@ private theorem bool_match_ite_err_ok {α : Type} {isRef b : Bool}
   | true => exact id
   | false => exact ite_err_ok
 
+private theorem eq_error_not_ok {α : Type} {k : FaultKind} {r : α} :
+    (Except.error k : Except FaultKind α) ≠ .ok r := fun h => by cases h
+
+private theorem fault_not_ok {k : FaultKind} {v : Val} {m' : MemoryState} :
+    CoreCallOutcome.fault k ≠ .ok v m' := fun h => by cases h
+
+private theorem ok_pair_frame {t1 t2 : MirTy} {o1 o2 : Option Val}
+    {l l1 : List LocalSlot} {m m1 : MemoryState}
+    (h : (Except.ok (t1, o1, l, m) :
+      Except FaultKind (MirTy × Option Val × List LocalSlot × MemoryState)) =
+      .ok (t2, o2, l1, m1)) :
+    l1 = l ∧ m1 = m := by cases h; exact ⟨rfl, rfl⟩
+
 /-- Promoting a local already in memory changes nothing. -/
 theorem promoteLocalToMemory_indirect {bl : List MirTy}
     {l : List LocalSlot} {m : MemoryState} {k : LocalId} {mp : MemPlace}
@@ -1110,7 +1123,279 @@ theorem evalRvalueV2_ref_deref_imm {bl : List MirTy} {l : List LocalSlot}
       cases refValidInMem m rm pt x with
       | error e => intro h2; cases h2
       | ok u => intro h2; cases h2; exact ⟨rfl, rfl, rfl⟩
-    | _ => intro h; cases h
+    | _ => exact Function.comp False.elim eq_error_not_ok
+
+private theorem placeAddrV2_sliceElem_frame {l : List LocalSlot}
+    {m : MemoryState} {elem : MirTy} {srcMut : Mutability} {p : PtrVal}
+    {len : UInt64} {rest : List ProjectionElem} {t : MirTy} {mu : Mutability}
+    {q : PtrVal} {l1 : List LocalSlot} {m1 : MemoryState}
+    (h : ((match sliceElemAddrV2 m elem p len.toNat rest with
+      | .error k => .error k
+      | .ok (leafTy, aid, off) =>
+        .ok (leafTy, srcMut, ⟨some aid, UInt64.ofNat off, .isize⟩, l, m)) :
+      Except FaultKind (MirTy × Mutability × PtrVal × List LocalSlot × MemoryState)) =
+      .ok (t, mu, q, l1, m1)) :
+    l1 = l ∧ m1 = m := by
+  revert h
+  cases sliceElemAddrV2 m elem p len.toNat rest with
+  | error _ => intro h; cases h
+  | ok r =>
+    cases r with
+    | mk _ r2 => cases r2 with | mk _ _ => dsimp only; intro h; cases h; exact ⟨rfl, rfl⟩
+
+private theorem placeAddrV2_ptr_err_frame {l : List LocalSlot}
+    {m : MemoryState} {pt : MirTy} {ptLay : LayoutData} {srcMut : Mutability}
+    {p : PtrVal} {rest : List ProjectionElem} {k : FaultKind}
+    {t : MirTy} {mu : Mutability} {q : PtrVal} {l1 : List LocalSlot}
+    {m1 : MemoryState}
+    (h : ((match p.allocId with
+      | none => .error k
+      | some aid =>
+        match projectMemoryPlaceV2 m aid p.offsetBytes.toNat pt [] rest with
+        | .error k' => .error k'
+        | .ok (leafTy, off) =>
+          match findAllocation aid m.allocations with
+          | none => .error .undefined
+          | some a =>
+            if !a.live || !isInBounds a p.offsetBytes.toNat ptLay.size ||
+                !isAligned a p.offsetBytes.toNat ptLay.alignLog2 then
+              .error .undefined
+            else
+              .ok (leafTy, srcMut, ⟨some aid, UInt64.ofNat off, .isize⟩,
+                l, m)) :
+      Except FaultKind (MirTy × Mutability × PtrVal × List LocalSlot × MemoryState)) =
+      .ok (t, mu, q, l1, m1)) :
+    l1 = l ∧ m1 = m := by
+  revert h
+  cases p.allocId with
+  | none => intro h; cases h
+  | some aid =>
+    dsimp only
+    cases projectMemoryPlaceV2 m aid p.offsetBytes.toNat pt [] rest with
+    | error _ => intro h; cases h
+    | ok r =>
+      cases r with
+      | mk _ _ =>
+        dsimp only
+        cases findAllocation aid m.allocations with
+        | none => intro h; cases h
+        | some _ => dsimp only; intro h; cases ite_err_ok h; exact ⟨rfl, rfl⟩
+
+private theorem placeAddrV2_ptr_ok_frame {l : List LocalSlot}
+    {m : MemoryState} {ptLay : LayoutData} {srcMut : Mutability}
+    {p : PtrVal} {leafTy : MirTy} {subOff : Nat}
+    {t : MirTy} {mu : Mutability} {q : PtrVal} {l1 : List LocalSlot}
+    {m1 : MemoryState}
+    (h : ((match p.allocId with
+      | none => .error .unsupported
+      | some aid =>
+        match findAllocation aid m.allocations with
+        | none => .error .undefined
+        | some a =>
+          if !a.live || !isInBounds a p.offsetBytes.toNat ptLay.size ||
+              !isAligned a p.offsetBytes.toNat ptLay.alignLog2 then
+            .error .undefined
+          else
+            .ok (leafTy, srcMut,
+              ⟨some aid, UInt64.ofNat (p.offsetBytes.toNat + subOff), .isize⟩,
+              l, m)) :
+      Except FaultKind (MirTy × Mutability × PtrVal × List LocalSlot × MemoryState)) =
+      .ok (t, mu, q, l1, m1)) :
+    l1 = l ∧ m1 = m := by
+  revert h
+  cases p.allocId with
+  | none => intro h; cases h
+  | some aid =>
+    dsimp only
+    cases findAllocation aid m.allocations with
+    | none => intro h; cases h
+    | some _ => dsimp only; intro h; cases ite_err_ok h; exact ⟨rfl, rfl⟩
+
+private theorem placeAddrV2_deref_slot_ref {bl : List MirTy}
+    {l : List LocalSlot} {m : MemoryState} {k : LocalId} {srcMut : Mutability}
+    {pt : MirTy} {rest : List ProjectionElem} {t : MirTy} {mu : Mutability}
+    {q : PtrVal} {l1 : List LocalSlot} {m1 : MemoryState}
+    (hTy : Trusted.MirSemantics.getElem? bl k = some (.ref srcMut pt))
+    (h : placeAddrV2 bl l m true k (.deref :: rest) =
+      .ok (t, mu, q, l1, m1)) :
+    l1 = l ∧ m1 = m := by
+  revert h
+  unfold placeAddrV2
+  rw [hTy]
+  cases Trusted.MirSemantics.getElem? l k with
+  | none => exact Function.comp False.elim eq_error_not_ok
+  | some slot =>
+    cases slot with
+    | dead => exact Function.comp False.elim eq_error_not_ok
+    | partialTuple _ => exact Function.comp False.elim eq_error_not_ok
+    | immediate o =>
+      dsimp only
+      cases o with
+      | none => exact Function.comp False.elim eq_error_not_ok
+      | some w =>
+        cases w with
+        | slicePtr p len =>
+          dsimp only
+          cases pt with
+          | slice elem => dsimp only; exact placeAddrV2_sliceElem_frame
+          | _ => exact Function.comp False.elim eq_error_not_ok
+        | ptr p =>
+          dsimp only
+          intro h
+          have h := ite_err_ok h
+          revert h
+          cases layoutOfTyV2 pt with
+          | none => exact Function.comp False.elim eq_error_not_ok
+          | some ptLay =>
+            cases projectMemoryLayoutV2 pt rest with
+            | error _ => dsimp only; exact placeAddrV2_ptr_err_frame (ptLay := ptLay)
+            | ok r =>
+              cases r with
+              | mk _ _ => dsimp only; exact placeAddrV2_ptr_ok_frame (ptLay := ptLay)
+        | _ => exact Function.comp False.elim eq_error_not_ok
+    | indirect mp =>
+      dsimp only
+      cases loadIndirectV2 m (.ref srcMut pt) mp with
+      | error _ => exact Function.comp False.elim eq_error_not_ok
+      | ok o =>
+        cases o with
+        | none => exact Function.comp False.elim eq_error_not_ok
+        | some w =>
+          cases w with
+          | slicePtr p len =>
+            dsimp only
+            cases pt with
+            | slice elem => dsimp only; exact placeAddrV2_sliceElem_frame
+            | _ => exact Function.comp False.elim eq_error_not_ok
+          | ptr p =>
+            dsimp only
+            intro h
+            have h := ite_err_ok h
+            revert h
+            cases layoutOfTyV2 pt with
+            | none => exact Function.comp False.elim eq_error_not_ok
+            | some ptLay =>
+              cases projectMemoryLayoutV2 pt rest with
+              | error _ => dsimp only; exact placeAddrV2_ptr_err_frame (ptLay := ptLay)
+              | ok r =>
+                cases r with
+                | mk _ _ => dsimp only; exact placeAddrV2_ptr_ok_frame (ptLay := ptLay)
+          | _ => exact Function.comp False.elim eq_error_not_ok
+
+private theorem placeAddrV2_deref_slot_raw {bl : List MirTy}
+    {l : List LocalSlot} {m : MemoryState} {k : LocalId} {srcMut : Mutability}
+    {pt : MirTy} {rest : List ProjectionElem} {t : MirTy} {mu : Mutability}
+    {q : PtrVal} {l1 : List LocalSlot} {m1 : MemoryState}
+    (hTy : Trusted.MirSemantics.getElem? bl k = some (.rawPtr srcMut pt))
+    (h : placeAddrV2 bl l m false k (.deref :: rest) =
+      .ok (t, mu, q, l1, m1)) :
+    l1 = l ∧ m1 = m := by
+  revert h
+  unfold placeAddrV2
+  rw [hTy]
+  cases Trusted.MirSemantics.getElem? l k with
+  | none => exact Function.comp False.elim eq_error_not_ok
+  | some slot =>
+    cases slot with
+    | dead => exact Function.comp False.elim eq_error_not_ok
+    | partialTuple _ => exact Function.comp False.elim eq_error_not_ok
+    | immediate o =>
+      dsimp only
+      cases o with
+      | none => exact Function.comp False.elim eq_error_not_ok
+      | some w =>
+        cases w with
+        | slicePtr p len =>
+          dsimp only
+          cases pt with
+          | slice elem => dsimp only; exact placeAddrV2_sliceElem_frame
+          | _ => exact Function.comp False.elim eq_error_not_ok
+        | ptr p =>
+          dsimp only
+          intro h
+          have h := ite_err_ok h
+          revert h
+          cases layoutOfTyV2 pt with
+          | none => exact Function.comp False.elim eq_error_not_ok
+          | some ptLay =>
+            cases projectMemoryLayoutV2 pt rest with
+            | error _ => dsimp only; exact placeAddrV2_ptr_err_frame (ptLay := ptLay)
+            | ok r =>
+              cases r with
+              | mk _ _ => dsimp only; exact placeAddrV2_ptr_ok_frame (ptLay := ptLay)
+        | _ => exact Function.comp False.elim eq_error_not_ok
+    | indirect mp =>
+      dsimp only
+      cases loadIndirectV2 m (.rawPtr srcMut pt) mp with
+      | error _ => exact Function.comp False.elim eq_error_not_ok
+      | ok o =>
+        cases o with
+        | none => exact Function.comp False.elim eq_error_not_ok
+        | some w =>
+          cases w with
+          | slicePtr p len =>
+            dsimp only
+            cases pt with
+            | slice elem => dsimp only; exact placeAddrV2_sliceElem_frame
+            | _ => exact Function.comp False.elim eq_error_not_ok
+          | ptr p =>
+            dsimp only
+            intro h
+            have h := ite_err_ok h
+            revert h
+            cases layoutOfTyV2 pt with
+            | none => exact Function.comp False.elim eq_error_not_ok
+            | some ptLay =>
+              cases projectMemoryLayoutV2 pt rest with
+              | error _ => dsimp only; exact placeAddrV2_ptr_err_frame (ptLay := ptLay)
+              | ok r =>
+                cases r with
+                | mk _ _ => dsimp only; exact placeAddrV2_ptr_ok_frame (ptLay := ptLay)
+          | _ => exact Function.comp False.elim eq_error_not_ok
+
+private theorem placeAddrV2_deref_not_ref {bl : List MirTy} {l : List LocalSlot}
+    {m : MemoryState} {k : LocalId} {bt : MirTy}
+    {rest : List ProjectionElem} {t : MirTy} {mu : Mutability}
+    {q : PtrVal} {l1 : List LocalSlot} {m1 : MemoryState}
+    (hTy : Trusted.MirSemantics.getElem? bl k = some bt)
+    (hNot : ∀ m0 pt, bt ≠ .ref m0 pt)
+    (h : placeAddrV2 bl l m true k (.deref :: rest) =
+      .ok (t, mu, q, l1, m1)) :
+    l1 = l ∧ m1 = m := by
+  revert h
+  unfold placeAddrV2
+  rw [hTy]
+  cases Trusted.MirSemantics.getElem? l k with
+  | none => intro h; cases h
+  | some slot =>
+    cases slot with
+    | dead => intro h; cases h
+    | immediate _ | indirect _ | partialTuple _ =>
+      cases bt with
+      | ref m0 pt => exact absurd rfl (hNot m0 pt)
+      | _ => exact Function.comp False.elim eq_error_not_ok
+
+private theorem placeAddrV2_deref_not_raw {bl : List MirTy} {l : List LocalSlot}
+    {m : MemoryState} {k : LocalId} {bt : MirTy}
+    {rest : List ProjectionElem} {t : MirTy} {mu : Mutability}
+    {q : PtrVal} {l1 : List LocalSlot} {m1 : MemoryState}
+    (hTy : Trusted.MirSemantics.getElem? bl k = some bt)
+    (hNot : ∀ m0 pt, bt ≠ .rawPtr m0 pt)
+    (h : placeAddrV2 bl l m false k (.deref :: rest) =
+      .ok (t, mu, q, l1, m1)) :
+    l1 = l ∧ m1 = m := by
+  revert h
+  unfold placeAddrV2
+  rw [hTy]
+  cases Trusted.MirSemantics.getElem? l k with
+  | none => intro h; cases h
+  | some slot =>
+    cases slot with
+    | dead => intro h; cases h
+    | immediate _ | indirect _ | partialTuple _ =>
+      cases bt with
+      | rawPtr m0 pt => exact absurd rfl (hNot m0 pt)
+      | _ => exact Function.comp False.elim eq_error_not_ok
 
 /-- The address of a place through a dereference never promotes a local:
 every successful `placeAddrV2` of a `.deref`-headed projection returns the
@@ -1122,330 +1407,20 @@ theorem placeAddrV2_deref_frame {bl : List MirTy} {l : List LocalSlot}
     (h : placeAddrV2 bl l m vr k (.deref :: rest) =
       .ok (t, mu, q, l1, m1)) :
     l1 = l ∧ m1 = m := by
-  revert h
-  unfold placeAddrV2
-  dsimp only
-  cases Trusted.MirSemantics.getElem? bl k with
-  | none => (intro h; (cases h) <;> exact ⟨rfl, rfl⟩)
+  cases hTy : Trusted.MirSemantics.getElem? bl k with
+  | none =>
+    revert h; unfold placeAddrV2; rw [hTy]
+    cases Trusted.MirSemantics.getElem? l k <;> (intro h; cases h)
   | some bt =>
-    cases Trusted.MirSemantics.getElem? l k with
-    | none => (intro h; (cases h) <;> exact ⟨rfl, rfl⟩)
-    | some slot =>
-      cases slot with
-      | dead => (intro h; (cases h) <;> exact ⟨rfl, rfl⟩)
-      | partialTuple fs =>
-        dsimp only
-        cases vr <;> cases bt <;> (intro h; (cases h) <;> exact ⟨rfl, rfl⟩)
-      | immediate o =>
-        dsimp only
-        cases vr with
-        | true =>
-          cases bt with
-          | ref mu pt =>
-            dsimp only
-            cases o with
-            | none => (intro h; (cases h) <;> exact ⟨rfl, rfl⟩)
-            | some w =>
-              cases w with
-              | slicePtr p len =>
-                dsimp only
-                cases pt with
-                | slice elem =>
-                  dsimp only
-                  cases sliceElemAddrV2 m elem p len.toNat rest with
-                  | error e => (intro h; (cases h) <;> exact ⟨rfl, rfl⟩)
-                  | ok r =>
-                    dsimp only
-                    cases r with
-                    | mk lt r2 =>
-                      dsimp only
-                      cases r2 with
-                      | mk aid off => (intro h; (cases h) <;> exact ⟨rfl, rfl⟩)
-                | _ => (intro h; (cases h) <;> exact ⟨rfl, rfl⟩)
-              | ptr p =>
-                dsimp only
-                cases isUnsizedTy pt with
-                | true => (intro h; (cases h) <;> exact ⟨rfl, rfl⟩)
-                | false =>
-                  cases layoutOfTyV2 pt with
-                  | none => (intro h; (cases h) <;> exact ⟨rfl, rfl⟩)
-                  | some ptLay =>
-                    cases projectMemoryLayoutV2 pt rest with
-                    | error e =>
-                      dsimp only
-                      cases p.allocId with
-                      | none => (intro h; (cases h) <;> exact ⟨rfl, rfl⟩)
-                      | some aid =>
-                        dsimp only
-                        cases projectMemoryPlaceV2 m aid p.offsetBytes.toNat
-                            pt [] rest with
-                        | error e' => (intro h; (cases h) <;> exact ⟨rfl, rfl⟩)
-                        | ok r =>
-                          dsimp only
-                          cases r with
-                          | mk lt off =>
-                            dsimp only
-                            cases findAllocation aid m.allocations with
-                            | none => (intro h; (cases h) <;> exact ⟨rfl, rfl⟩)
-                            | some a =>
-                              dsimp only
-                              intro h
-                              have h2 := ite_err_ok (ite_err_ok h)
-                              cases h2
-                              exact ⟨rfl, rfl⟩
-                    | ok r =>
-                      dsimp only
-                      cases r with
-                      | mk lt off =>
-                        dsimp only
-                        cases p.allocId with
-                        | none => (intro h; (cases h) <;> exact ⟨rfl, rfl⟩)
-                        | some aid =>
-                          dsimp only
-                          cases findAllocation aid m.allocations with
-                          | none => (intro h; (cases h) <;> exact ⟨rfl, rfl⟩)
-                          | some a =>
-                            dsimp only
-                            intro h
-                            have h2 := ite_err_ok (ite_err_ok h)
-                            cases h2
-                            exact ⟨rfl, rfl⟩
-              | _ => (intro h; (cases h) <;> exact ⟨rfl, rfl⟩)
-          | _ => (intro h; (cases h) <;> exact ⟨rfl, rfl⟩)
-        | false =>
-          cases bt with
-          | rawPtr mu pt =>
-            dsimp only
-            cases o with
-            | none => (intro h; (cases h) <;> exact ⟨rfl, rfl⟩)
-            | some w =>
-              cases w with
-              | slicePtr p len =>
-                dsimp only
-                cases pt with
-                | slice elem =>
-                  dsimp only
-                  cases sliceElemAddrV2 m elem p len.toNat rest with
-                  | error e => (intro h; (cases h) <;> exact ⟨rfl, rfl⟩)
-                  | ok r =>
-                    dsimp only
-                    cases r with
-                    | mk lt r2 =>
-                      dsimp only
-                      cases r2 with
-                      | mk aid off => (intro h; (cases h) <;> exact ⟨rfl, rfl⟩)
-                | _ => (intro h; (cases h) <;> exact ⟨rfl, rfl⟩)
-              | ptr p =>
-                dsimp only
-                cases isUnsizedTy pt with
-                | true => (intro h; (cases h) <;> exact ⟨rfl, rfl⟩)
-                | false =>
-                  cases layoutOfTyV2 pt with
-                  | none => (intro h; (cases h) <;> exact ⟨rfl, rfl⟩)
-                  | some ptLay =>
-                    cases projectMemoryLayoutV2 pt rest with
-                    | error e =>
-                      dsimp only
-                      cases p.allocId with
-                      | none => (intro h; (cases h) <;> exact ⟨rfl, rfl⟩)
-                      | some aid =>
-                        dsimp only
-                        cases projectMemoryPlaceV2 m aid p.offsetBytes.toNat
-                            pt [] rest with
-                        | error e' => (intro h; (cases h) <;> exact ⟨rfl, rfl⟩)
-                        | ok r =>
-                          dsimp only
-                          cases r with
-                          | mk lt off =>
-                            dsimp only
-                            cases findAllocation aid m.allocations with
-                            | none => (intro h; (cases h) <;> exact ⟨rfl, rfl⟩)
-                            | some a =>
-                              dsimp only
-                              intro h
-                              have h2 := ite_err_ok (ite_err_ok h)
-                              cases h2
-                              exact ⟨rfl, rfl⟩
-                    | ok r =>
-                      dsimp only
-                      cases r with
-                      | mk lt off =>
-                        dsimp only
-                        cases p.allocId with
-                        | none => (intro h; (cases h) <;> exact ⟨rfl, rfl⟩)
-                        | some aid =>
-                          dsimp only
-                          cases findAllocation aid m.allocations with
-                          | none => (intro h; (cases h) <;> exact ⟨rfl, rfl⟩)
-                          | some a =>
-                            dsimp only
-                            intro h
-                            have h2 := ite_err_ok (ite_err_ok h)
-                            cases h2
-                            exact ⟨rfl, rfl⟩
-              | _ => (intro h; (cases h) <;> exact ⟨rfl, rfl⟩)
-          | _ => (intro h; (cases h) <;> exact ⟨rfl, rfl⟩)
-      | indirect mp =>
-        dsimp only
-        cases vr with
-        | true =>
-          cases bt with
-          | ref mu pt =>
-            dsimp only
-            cases loadIndirectV2 m (MirTy.ref mu pt) mp with
-            | error e => (intro h; (cases h) <;> exact ⟨rfl, rfl⟩)
-            | ok o =>
-              cases o with
-              | none => (intro h; (cases h) <;> exact ⟨rfl, rfl⟩)
-              | some w =>
-                cases w with
-                | slicePtr p len =>
-                  dsimp only
-                  cases pt with
-                  | slice elem =>
-                    dsimp only
-                    cases sliceElemAddrV2 m elem p len.toNat rest with
-                    | error e => (intro h; (cases h) <;> exact ⟨rfl, rfl⟩)
-                    | ok r =>
-                      dsimp only
-                      cases r with
-                      | mk lt r2 =>
-                        dsimp only
-                        cases r2 with
-                        | mk aid off =>
-                          intro h; (cases h) <;> exact ⟨rfl, rfl⟩
-                  | _ => (intro h; (cases h) <;> exact ⟨rfl, rfl⟩)
-                | ptr p =>
-                  dsimp only
-                  cases isUnsizedTy pt with
-                  | true => (intro h; (cases h) <;> exact ⟨rfl, rfl⟩)
-                  | false =>
-                    cases layoutOfTyV2 pt with
-                    | none => (intro h; (cases h) <;> exact ⟨rfl, rfl⟩)
-                    | some ptLay =>
-                      cases projectMemoryLayoutV2 pt rest with
-                      | error e =>
-                        dsimp only
-                        cases p.allocId with
-                        | none => (intro h; (cases h) <;> exact ⟨rfl, rfl⟩)
-                        | some aid =>
-                          dsimp only
-                          cases projectMemoryPlaceV2 m aid p.offsetBytes.toNat
-                              pt [] rest with
-                          | error e' =>
-                            intro h; (cases h) <;> exact ⟨rfl, rfl⟩
-                          | ok r =>
-                            dsimp only
-                            cases r with
-                            | mk lt off =>
-                              dsimp only
-                              cases findAllocation aid m.allocations with
-                              | none =>
-                                intro h; (cases h) <;> exact ⟨rfl, rfl⟩
-                              | some a =>
-                                dsimp only
-                                intro h
-                                have h2 := ite_err_ok (ite_err_ok h)
-                                cases h2
-                                exact ⟨rfl, rfl⟩
-                      | ok r =>
-                        dsimp only
-                        cases r with
-                        | mk lt off =>
-                          dsimp only
-                          cases p.allocId with
-                          | none => (intro h; (cases h) <;> exact ⟨rfl, rfl⟩)
-                          | some aid =>
-                            dsimp only
-                            cases findAllocation aid m.allocations with
-                            | none => (intro h; (cases h) <;> exact ⟨rfl, rfl⟩)
-                            | some a =>
-                              dsimp only
-                              intro h
-                              have h2 := ite_err_ok (ite_err_ok h)
-                              cases h2
-                              exact ⟨rfl, rfl⟩
-                | _ => (intro h; (cases h) <;> exact ⟨rfl, rfl⟩)
-          | _ => (intro h; (cases h) <;> exact ⟨rfl, rfl⟩)
-        | false =>
-          cases bt with
-          | rawPtr mu pt =>
-            dsimp only
-            cases loadIndirectV2 m (MirTy.rawPtr mu pt) mp with
-            | error e => (intro h; (cases h) <;> exact ⟨rfl, rfl⟩)
-            | ok o =>
-              cases o with
-              | none => (intro h; (cases h) <;> exact ⟨rfl, rfl⟩)
-              | some w =>
-                cases w with
-                | slicePtr p len =>
-                  dsimp only
-                  cases pt with
-                  | slice elem =>
-                    dsimp only
-                    cases sliceElemAddrV2 m elem p len.toNat rest with
-                    | error e => (intro h; (cases h) <;> exact ⟨rfl, rfl⟩)
-                    | ok r =>
-                      dsimp only
-                      cases r with
-                      | mk lt r2 =>
-                        dsimp only
-                        cases r2 with
-                        | mk aid off =>
-                          intro h; (cases h) <;> exact ⟨rfl, rfl⟩
-                  | _ => (intro h; (cases h) <;> exact ⟨rfl, rfl⟩)
-                | ptr p =>
-                  dsimp only
-                  cases isUnsizedTy pt with
-                  | true => (intro h; (cases h) <;> exact ⟨rfl, rfl⟩)
-                  | false =>
-                    cases layoutOfTyV2 pt with
-                    | none => (intro h; (cases h) <;> exact ⟨rfl, rfl⟩)
-                    | some ptLay =>
-                      cases projectMemoryLayoutV2 pt rest with
-                      | error e =>
-                        dsimp only
-                        cases p.allocId with
-                        | none => (intro h; (cases h) <;> exact ⟨rfl, rfl⟩)
-                        | some aid =>
-                          dsimp only
-                          cases projectMemoryPlaceV2 m aid p.offsetBytes.toNat
-                              pt [] rest with
-                          | error e' =>
-                            intro h; (cases h) <;> exact ⟨rfl, rfl⟩
-                          | ok r =>
-                            dsimp only
-                            cases r with
-                            | mk lt off =>
-                              dsimp only
-                              cases findAllocation aid m.allocations with
-                              | none =>
-                                intro h; (cases h) <;> exact ⟨rfl, rfl⟩
-                              | some a =>
-                                dsimp only
-                                intro h
-                                have h2 := ite_err_ok (ite_err_ok h)
-                                cases h2
-                                exact ⟨rfl, rfl⟩
-                      | ok r =>
-                        dsimp only
-                        cases r with
-                        | mk lt off =>
-                          dsimp only
-                          cases p.allocId with
-                          | none => (intro h; (cases h) <;> exact ⟨rfl, rfl⟩)
-                          | some aid =>
-                            dsimp only
-                            cases findAllocation aid m.allocations with
-                            | none => (intro h; (cases h) <;> exact ⟨rfl, rfl⟩)
-                            | some a =>
-                              dsimp only
-                              intro h
-                              have h2 := ite_err_ok (ite_err_ok h)
-                              cases h2
-                              exact ⟨rfl, rfl⟩
-                | _ => (intro h; (cases h) <;> exact ⟨rfl, rfl⟩)
-          | _ => (intro h; (cases h) <;> exact ⟨rfl, rfl⟩)
+    cases vr with
+    | true =>
+      cases bt with
+      | ref _ _ => exact placeAddrV2_deref_slot_ref hTy h
+      | _ => exact placeAddrV2_deref_not_ref hTy (fun _ _ hc => by cases hc) h
+    | false =>
+      cases bt with
+      | rawPtr _ _ => exact placeAddrV2_deref_slot_raw hTy h
+      | _ => exact placeAddrV2_deref_not_raw hTy (fun _ _ hc => by cases hc) h
 
 
 /-- Resolving the index projections of a `.deref`-headed projection keeps the
@@ -1644,6 +1619,32 @@ theorem iteT_ok {α : Type} {x y r : α}
 theorem iteF_ok {α : Type} {x y r : α}
     (h : (if false = true then x else y) = r) : y = r := h
 
+private theorem readDerefSliceV2_slicePtr_frame {l : List LocalSlot}
+    {m : MemoryState} {elem : MirTy} {p : PtrVal} {len : UInt64}
+    {rest : List ProjectionElem} {t : MirTy} {o : Option Val}
+    {l1 : List LocalSlot} {m1 : MemoryState}
+    (h : ((match sliceElemAddrV2 m elem p len.toNat rest with
+      | .error k => .error k
+      | .ok (leafTy, aid, off) =>
+        match loadIndirectV2 m leafTy ⟨aid, off⟩ with
+        | .error k => .error k
+        | .ok optVal => .ok (leafTy, optVal, l, m)) :
+      Except FaultKind (MirTy × Option Val × List LocalSlot × MemoryState)) =
+      .ok (t, o, l1, m1)) :
+    l1 = l ∧ m1 = m := by
+  revert h
+  cases sliceElemAddrV2 m elem p len.toNat rest with
+  | error _ => intro h; cases h
+  | ok r =>
+    cases r with
+    | mk lt r2 =>
+      cases r2 with
+      | mk aid off =>
+        dsimp only
+        cases loadIndirectV2 m lt ⟨aid, off⟩ with
+        | error _ => intro h; cases h
+        | ok _ => intro h; cases h; exact ⟨rfl, rfl⟩
+
 /-- A successful slice-element read through a pointer leaves the locals and
 memory unchanged. -/
 theorem readDerefSliceV2_frame {l : List LocalSlot} {m : MemoryState}
@@ -1657,94 +1658,126 @@ theorem readDerefSliceV2_frame {l : List LocalSlot} {m : MemoryState}
   | slice elem =>
     dsimp only
     cases slot with
-    | dead =>
-      intro h
-      repeat (have h := ite_err_ok h)
-      (cases h) <;> exact ⟨rfl, rfl⟩
-    | partialTuple fs =>
-      intro h
-      repeat (have h := ite_err_ok h)
-      (cases h) <;> exact ⟨rfl, rfl⟩
+    | dead => intro h; cases h
+    | partialTuple _ => intro h; cases h
     | immediate o' =>
       dsimp only
       cases o' with
-      | none =>
-        intro h
-        repeat (have h := ite_err_ok h)
-        (cases h) <;> exact ⟨rfl, rfl⟩
+      | none => intro h; cases h
       | some w =>
         cases w with
-        | slicePtr p len =>
-          dsimp only
-          cases sliceElemAddrV2 m elem p len.toNat rest with
-          | error e =>
-            intro h
-            repeat (have h := ite_err_ok h)
-            (cases h) <;> exact ⟨rfl, rfl⟩
-          | ok r =>
-            cases r with
-            | mk lt r2 =>
-              cases r2 with
-              | mk aid off =>
-                dsimp only
-                cases loadIndirectV2 m lt ⟨aid, off⟩ with
-                | error e =>
-                  intro h
-                  repeat (have h := ite_err_ok h)
-                  (cases h) <;> exact ⟨rfl, rfl⟩
-                | ok o2 =>
-                  intro h
-                  repeat (have h := ite_err_ok h)
-                  (cases h) <;> exact ⟨rfl, rfl⟩
-        | _ =>
-          intro h
-          repeat (have h := ite_err_ok h)
-          (cases h) <;> exact ⟨rfl, rfl⟩
+        | slicePtr p len => dsimp only; exact readDerefSliceV2_slicePtr_frame
+        | _ => exact Function.comp False.elim eq_error_not_ok
     | indirect mp =>
       dsimp only
       cases loadIndirectV2 m (.rawPtr .shared (.slice elem)) mp with
-      | error e =>
-        intro h
-        repeat (have h := ite_err_ok h)
-        (cases h) <;> exact ⟨rfl, rfl⟩
+      | error _ => intro h; cases h
       | ok o' =>
         cases o' with
-        | none =>
-          intro h
-          repeat (have h := ite_err_ok h)
-          (cases h) <;> exact ⟨rfl, rfl⟩
+        | none => intro h; cases h
         | some w =>
           cases w with
-          | slicePtr p len =>
-            dsimp only
-            cases sliceElemAddrV2 m elem p len.toNat rest with
-            | error e =>
-              intro h
-              repeat (have h := ite_err_ok h)
-              (cases h) <;> exact ⟨rfl, rfl⟩
-            | ok r =>
-              cases r with
-              | mk lt r2 =>
-                cases r2 with
-                | mk aid off =>
-                  dsimp only
-                  cases loadIndirectV2 m lt ⟨aid, off⟩ with
-                  | error e =>
-                    intro h
-                    repeat (have h := ite_err_ok h)
-                    (cases h) <;> exact ⟨rfl, rfl⟩
-                  | ok o2 =>
-                    intro h
-                    repeat (have h := ite_err_ok h)
-                    (cases h) <;> exact ⟨rfl, rfl⟩
-          | _ =>
-            intro h
-            repeat (have h := ite_err_ok h)
-            (cases h) <;> exact ⟨rfl, rfl⟩
-  | _ =>
-    intro h
-    repeat (have h := ite_err_ok h)
-    (cases h) <;> exact ⟨rfl, rfl⟩
+          | slicePtr p len => dsimp only; exact readDerefSliceV2_slicePtr_frame
+          | _ => exact Function.comp False.elim eq_error_not_ok
+  | _ => exact Function.comp False.elim eq_error_not_ok
+
+private theorem readDerefProjectedV2_load_frame {l : List LocalSlot}
+    {m : MemoryState} {leafTy : MirTy} {mp : MemPlace}
+    {t : MirTy} {o : Option Val} {l1 : List LocalSlot} {m1 : MemoryState}
+    (h : ((match loadIndirectV2 m leafTy mp with
+      | .error k => .error k
+      | .ok optVal => .ok (leafTy, optVal, l, m)) :
+      Except FaultKind (MirTy × Option Val × List LocalSlot × MemoryState)) =
+      .ok (t, o, l1, m1)) :
+    l1 = l ∧ m1 = m := by
+  revert h
+  cases loadIndirectV2 m leafTy mp with
+  | error _ => intro h; cases h
+  | ok _ => intro h; cases h; exact ⟨rfl, rfl⟩
+
+private theorem readDerefProjectedV2_decode_frame {l : List LocalSlot}
+    {m : MemoryState} {leafTy : MirTy} {t : MirTy} {o : Option Val}
+    {l1 : List LocalSlot} {m1 : MemoryState}
+    (h : ((match decodeValV2 profileV2TargetEndian leafTy [] with
+      | .error k => .error k
+      | .ok optVal => .ok (leafTy, optVal, l, m)) :
+      Except FaultKind (MirTy × Option Val × List LocalSlot × MemoryState)) =
+      .ok (t, o, l1, m1)) :
+    l1 = l ∧ m1 = m := by
+  revert h
+  cases decodeValV2 profileV2TargetEndian leafTy [] with
+  | error _ => intro h; cases h
+  | ok _ => intro h; cases h; exact ⟨rfl, rfl⟩
+
+private theorem readDerefProjectedV2_ok_frame {l : List LocalSlot}
+    {m : MemoryState} {isRef : Bool} {ptLay : LayoutData} {pv : PtrVal}
+    {leafTy : MirTy} {subOff : Nat} {t : MirTy} {o : Option Val}
+    {l1 : List LocalSlot} {m1 : MemoryState}
+    (h : ((match layoutOfTyV2 leafTy with
+      | none => .error .unsupported
+      | some leafLay =>
+        match pv.allocId with
+        | none =>
+          let addr := pv.offsetBytes.toNat + subOff
+          let badBaseAlign :=
+            !Nat.beq (Nat.mod pv.offsetBytes.toNat (Nat.pow 2 ptLay.alignLog2)) 0
+          let badRefBase :=
+            isRef && (Nat.beq pv.offsetBytes.toNat 0 || Nat.blt 0 ptLay.size)
+          let badProjOffset := Nat.blt 0 subOff
+          let badLeaf :=
+            !Nat.blt addr (Nat.pow 2 64) || Nat.beq addr 0 || Nat.blt 0 leafLay.size
+          if badBaseAlign || badRefBase || badProjOffset || badLeaf then
+            .error .undefined
+          else
+            match decodeValV2 profileV2TargetEndian leafTy [] with
+            | .error k => .error k
+            | .ok optVal => .ok (leafTy, optVal, l, m)
+        | some aid =>
+          match findAllocation aid m.allocations with
+          | none => .error .undefined
+          | some a =>
+            if !isAligned a pv.offsetBytes.toNat ptLay.alignLog2 ||
+                (isRef && (!a.live || !isInBounds a pv.offsetBytes.toNat ptLay.size)) ||
+                (!isRef && Nat.blt 0 leafLay.size && !a.live) ||
+                !Nat.blt (pv.offsetBytes.toNat + subOff) (Nat.pow 2 64) then
+              .error .undefined
+            else
+              match isRef with
+              | true =>
+                match loadIndirectV2 m leafTy ⟨aid, pv.offsetBytes.toNat + subOff⟩ with
+                | .error k => .error k
+                | .ok optVal => .ok (leafTy, optVal, l, m)
+              | false =>
+                if (Nat.blt 0 subOff && !a.live) ||
+                    (Nat.blt 0 subOff &&
+                      !isInBounds a pv.offsetBytes.toNat (subOff + leafLay.size)) then
+                  .error .undefined
+                else
+                  match loadIndirectV2 m leafTy ⟨aid, pv.offsetBytes.toNat + subOff⟩ with
+                  | .error k => .error k
+                  | .ok optVal => .ok (leafTy, optVal, l, m)) :
+      Except FaultKind (MirTy × Option Val × List LocalSlot × MemoryState)) =
+      .ok (t, o, l1, m1)) :
+    l1 = l ∧ m1 = m := by
+  revert h
+  cases layoutOfTyV2 leafTy with
+  | none => intro h; cases h
+  | some leafLay =>
+    dsimp only
+    cases pv.allocId with
+    | none =>
+      dsimp only
+      intro h
+      exact readDerefProjectedV2_decode_frame (ite_err_ok h)
+    | some aid =>
+      dsimp only
+      cases findAllocation aid m.allocations with
+      | none => intro h; cases h
+      | some _ =>
+        dsimp only
+        intro h
+        exact readDerefProjectedV2_load_frame
+          (bool_match_ite_err_ok (ite_err_ok h))
 
 /-- A successful read through a dereferenced projected place leaves the
 locals and memory unchanged. -/
@@ -1757,236 +1790,630 @@ theorem readDerefProjectedV2_frame {l : List LocalSlot} {m : MemoryState}
   revert h
   unfold readDerefProjectedV2
   cases isUnsizedTy pt with
-  | true => intro h; exact readDerefSliceV2_frame h
+  | true => intro h; exact readDerefSliceV2_frame (iteT_ok h)
   | false =>
+    intro h
+    have h := iteF_ok h
+    revert h
     cases layoutOfTyV2 pt with
-    | none =>
-      intro h
-      repeat (have h := ite_err_ok h)
-      (cases h) <;> exact ⟨rfl, rfl⟩
+    | none => exact Function.comp False.elim eq_error_not_ok
     | some ptLay =>
       dsimp only
       cases slot with
-      | dead =>
-        intro h
-        repeat (have h := ite_err_ok h)
-        (cases h) <;> exact ⟨rfl, rfl⟩
-      | partialTuple fs =>
-        intro h
-        repeat (have h := ite_err_ok h)
-        (cases h) <;> exact ⟨rfl, rfl⟩
+      | dead => exact Function.comp False.elim eq_error_not_ok
+      | partialTuple _ => exact Function.comp False.elim eq_error_not_ok
       | immediate o' =>
         dsimp only
         cases o' with
-        | none =>
-          intro h
-          repeat (have h := ite_err_ok h)
-          (cases h) <;> exact ⟨rfl, rfl⟩
+        | none => exact Function.comp False.elim eq_error_not_ok
         | some w =>
           cases w with
           | ptr pv =>
             dsimp only
             cases projectMemoryLayoutV2 pt rest with
-            | error e =>
+            | error _ =>
               dsimp only
               cases pv.allocId with
-              | none =>
-                intro h
-                repeat (have h := ite_err_ok h)
-                (cases h) <;> exact ⟨rfl, rfl⟩
+              | none => exact Function.comp False.elim eq_error_not_ok
               | some aid =>
                 dsimp only
-                cases projectMemoryPlaceV2 m aid pv.offsetBytes.toNat pt []
-                    rest with
-                | error e' =>
-                  intro h
-                  repeat (have h := ite_err_ok h)
-                  (cases h) <;> exact ⟨rfl, rfl⟩
+                cases projectMemoryPlaceV2 m aid pv.offsetBytes.toNat pt [] rest with
+                | error _ => exact Function.comp False.elim eq_error_not_ok
                 | ok r =>
                   cases r with
                   | mk lt off =>
                     dsimp only
                     cases layoutOfTyV2 lt with
-                    | none =>
-                      intro h
-                      repeat (have h := ite_err_ok h)
-                      (cases h) <;> exact ⟨rfl, rfl⟩
-                    | some leafLay =>
+                    | none => exact Function.comp False.elim eq_error_not_ok
+                    | some _ =>
                       cases findAllocation aid m.allocations with
-                      | none =>
-                        intro h
-                        repeat (have h := ite_err_ok h)
-                        (cases h) <;> exact ⟨rfl, rfl⟩
-                      | some a =>
+                      | none => exact Function.comp False.elim eq_error_not_ok
+                      | some _ =>
                         dsimp only
-                        cases loadIndirectV2 m lt ⟨aid, off⟩ with
-                        | error e2 =>
-                          intro h
-                          repeat (have h := ite_err_ok h)
-                          have h := bool_match_ite_err_ok h
-                          (cases h) <;> exact ⟨rfl, rfl⟩
-                        | ok o2 =>
-                          intro h
-                          repeat (have h := ite_err_ok h)
-                          have h := bool_match_ite_err_ok h
-                          (cases h) <;> exact ⟨rfl, rfl⟩
+                        intro h
+                        exact readDerefProjectedV2_load_frame
+                          (bool_match_ite_err_ok (ite_err_ok h))
             | ok r =>
               cases r with
-              | mk lt subOff =>
-                dsimp only
-                cases layoutOfTyV2 lt with
-                | none =>
-                  intro h
-                  repeat (have h := ite_err_ok h)
-                  (cases h) <;> exact ⟨rfl, rfl⟩
-                | some leafLay =>
-                  dsimp only
-                  cases pv.allocId with
-                  | none =>
-                    dsimp only
-                    cases decodeValV2 profileV2TargetEndian lt [] with
-                    | error e2 =>
-                      intro h
-                      repeat (have h := ite_err_ok h)
-                      (cases h) <;> exact ⟨rfl, rfl⟩
-                    | ok o2 =>
-                      intro h
-                      repeat (have h := ite_err_ok h)
-                      (cases h) <;> exact ⟨rfl, rfl⟩
-                  | some aid =>
-                    dsimp only
-                    cases findAllocation aid m.allocations with
-                    | none =>
-                      intro h
-                      repeat (have h := ite_err_ok h)
-                      (cases h) <;> exact ⟨rfl, rfl⟩
-                    | some a =>
-                      dsimp only
-                      cases loadIndirectV2 m lt
-                          ⟨aid, pv.offsetBytes.toNat + subOff⟩ with
-                      | error e2 =>
-                        intro h
-                        repeat (have h := ite_err_ok h)
-                        have h := bool_match_ite_err_ok h
-                        (cases h) <;> exact ⟨rfl, rfl⟩
-                      | ok o2 =>
-                        intro h
-                        repeat (have h := ite_err_ok h)
-                        have h := bool_match_ite_err_ok h
-                        (cases h) <;> exact ⟨rfl, rfl⟩
-          | _ =>
-            intro h
-            repeat (have h := ite_err_ok h)
-            (cases h) <;> exact ⟨rfl, rfl⟩
+              | mk _ _ => dsimp only; exact readDerefProjectedV2_ok_frame (ptLay := ptLay)
+          | _ => exact Function.comp False.elim eq_error_not_ok
       | indirect mp =>
         dsimp only
         cases loadIndirectV2 m (.rawPtr .shared pt) mp with
-        | error e =>
-          intro h
-          repeat (have h := ite_err_ok h)
-          (cases h) <;> exact ⟨rfl, rfl⟩
+        | error _ => exact Function.comp False.elim eq_error_not_ok
         | ok o' =>
           cases o' with
-          | none =>
-            intro h
-            repeat (have h := ite_err_ok h)
-            (cases h) <;> exact ⟨rfl, rfl⟩
+          | none => exact Function.comp False.elim eq_error_not_ok
           | some w =>
             cases w with
             | ptr pv =>
               dsimp only
               cases projectMemoryLayoutV2 pt rest with
-              | error e =>
+              | error _ =>
                 dsimp only
                 cases pv.allocId with
-                | none =>
-                  intro h
-                  repeat (have h := ite_err_ok h)
-                  (cases h) <;> exact ⟨rfl, rfl⟩
+                | none => exact Function.comp False.elim eq_error_not_ok
                 | some aid =>
                   dsimp only
-                  cases projectMemoryPlaceV2 m aid pv.offsetBytes.toNat pt []
-                      rest with
-                  | error e' =>
-                    intro h
-                    repeat (have h := ite_err_ok h)
-                    (cases h) <;> exact ⟨rfl, rfl⟩
+                  cases projectMemoryPlaceV2 m aid pv.offsetBytes.toNat pt [] rest with
+                  | error _ => exact Function.comp False.elim eq_error_not_ok
                   | ok r =>
                     cases r with
                     | mk lt off =>
                       dsimp only
                       cases layoutOfTyV2 lt with
-                      | none =>
-                        intro h
-                        repeat (have h := ite_err_ok h)
-                        (cases h) <;> exact ⟨rfl, rfl⟩
-                      | some leafLay =>
+                      | none => exact Function.comp False.elim eq_error_not_ok
+                      | some _ =>
                         cases findAllocation aid m.allocations with
-                        | none =>
-                          intro h
-                          repeat (have h := ite_err_ok h)
-                          (cases h) <;> exact ⟨rfl, rfl⟩
-                        | some a =>
+                        | none => exact Function.comp False.elim eq_error_not_ok
+                        | some _ =>
                           dsimp only
-                          cases loadIndirectV2 m lt ⟨aid, off⟩ with
-                          | error e2 =>
-                            intro h
-                            repeat (have h := ite_err_ok h)
-                            have h := bool_match_ite_err_ok h
-                            (cases h) <;> exact ⟨rfl, rfl⟩
-                          | ok o2 =>
-                            intro h
-                            repeat (have h := ite_err_ok h)
-                            have h := bool_match_ite_err_ok h
-                            (cases h) <;> exact ⟨rfl, rfl⟩
+                          intro h
+                          exact readDerefProjectedV2_load_frame
+                            (bool_match_ite_err_ok (ite_err_ok h))
               | ok r =>
                 cases r with
-                | mk lt subOff =>
-                  dsimp only
-                  cases layoutOfTyV2 lt with
-                  | none =>
-                    intro h
-                    repeat (have h := ite_err_ok h)
-                    (cases h) <;> exact ⟨rfl, rfl⟩
-                  | some leafLay =>
-                    dsimp only
-                    cases pv.allocId with
-                    | none =>
-                      dsimp only
-                      cases decodeValV2 profileV2TargetEndian lt [] with
-                      | error e2 =>
-                        intro h
-                        repeat (have h := ite_err_ok h)
-                        (cases h) <;> exact ⟨rfl, rfl⟩
-                      | ok o2 =>
-                        intro h
-                        repeat (have h := ite_err_ok h)
-                        (cases h) <;> exact ⟨rfl, rfl⟩
-                    | some aid =>
-                      dsimp only
-                      cases findAllocation aid m.allocations with
-                      | none =>
-                        intro h
-                        repeat (have h := ite_err_ok h)
-                        (cases h) <;> exact ⟨rfl, rfl⟩
-                      | some a =>
-                        dsimp only
-                        cases loadIndirectV2 m lt
-                            ⟨aid, pv.offsetBytes.toNat + subOff⟩ with
-                        | error e2 =>
-                          intro h
-                          repeat (have h := ite_err_ok h)
-                          have h := bool_match_ite_err_ok h
-                          (cases h) <;> exact ⟨rfl, rfl⟩
-                        | ok o2 =>
-                          intro h
-                          repeat (have h := ite_err_ok h)
-                          have h := bool_match_ite_err_ok h
-                          (cases h) <;> exact ⟨rfl, rfl⟩
-            | _ =>
-              intro h
-              repeat (have h := ite_err_ok h)
-              (cases h) <;> exact ⟨rfl, rfl⟩
+                | mk _ _ => dsimp only; exact readDerefProjectedV2_ok_frame (ptLay := ptLay)
+            | _ => exact Function.comp False.elim eq_error_not_ok
+
+private theorem readPlaceV2_copy_nil_any {bl : List MirTy} {l : List LocalSlot}
+    {m : MemoryState} {k : LocalId} {t : MirTy} {o : Option Val}
+    {l1 : List LocalSlot} {m1 : MemoryState}
+    (h : readPlaceV2 bl l m false ⟨k, []⟩ = .ok (t, o, l1, m1)) :
+    l1 = l ∧ m1 = m := by
+  revert h
+  unfold readPlaceV2
+  dsimp only
+  cases Trusted.MirSemantics.getElem? bl k with
+  | none => intro h; cases h
+  | some bt =>
+    cases Trusted.MirSemantics.getElem? l k with
+    | none => intro h; cases h
+    | some slot =>
+      cases slot with
+      | dead => intro h; cases h
+      | partialTuple _ => dsimp only; intro h; cases ite_err_ok h
+      | immediate _ =>
+        dsimp only; intro h; cases iteF_ok (ite_err_ok h); exact ⟨rfl, rfl⟩
+      | indirect mp =>
+        dsimp only
+        intro h
+        have h := ite_err_ok h
+        revert h
+        cases loadIndirectV2 m bt mp with
+        | error _ => intro h; cases h
+        | ok _ => dsimp only; intro h; cases iteF_ok h; exact ⟨rfl, rfl⟩
+
+private theorem readPlaceV2_deref1_ref_imm {bl : List MirTy}
+    {l : List LocalSlot} {m : MemoryState} {k : LocalId} {mu : Mutability}
+    {pt : MirTy} {o' : Option Val} {t : MirTy} {o : Option Val}
+    {l1 : List LocalSlot} {m1 : MemoryState}
+    (hTy : Trusted.MirSemantics.getElem? bl k = some (.ref mu pt))
+    (hSlot : Trusted.MirSemantics.getElem? l k = some (.immediate o'))
+    (h : readPlaceV2 bl l m false ⟨k, [.deref]⟩ = .ok (t, o, l1, m1)) :
+    l1 = l ∧ m1 = m := by
+  revert h
+  unfold readPlaceV2
+  dsimp only
+  rw [hTy, hSlot]
+  dsimp only
+  intro h
+  have h := ite_err_ok (iteF_ok (iteF_ok h))
+  revert h
+  cases layoutOfTyV2 pt with
+  | none => exact Function.comp False.elim eq_error_not_ok
+  | some lay =>
+    dsimp only
+    cases o' with
+    | none => exact Function.comp False.elim eq_error_not_ok
+    | some w =>
+      cases w with
+      | ptr pv =>
+        dsimp only
+        cases pv.allocId with
+        | none =>
+          dsimp only; intro h; exact readDerefProjectedV2_decode_frame (ite_err_ok h)
+        | some aid =>
+          dsimp only
+          cases loadIndirectV2 m pt ⟨aid, pv.offsetBytes.toNat⟩ with
+          | error _ => exact Function.comp False.elim eq_error_not_ok
+          | ok optVal =>
+            dsimp only
+            cases pt with
+            | ref _ _ =>
+              cases optVal with
+              | none => exact ok_pair_frame
+              | some _ => dsimp only; intro h; exact ok_pair_frame (ite_err_ok h)
+            | _ => exact ok_pair_frame
+      | _ => exact Function.comp False.elim eq_error_not_ok
+
+private theorem readPlaceV2_deref1_ref_ind {bl : List MirTy}
+    {l : List LocalSlot} {m : MemoryState} {k : LocalId} {mu : Mutability}
+    {pt : MirTy} {mp : MemPlace} {t : MirTy} {o : Option Val}
+    {l1 : List LocalSlot} {m1 : MemoryState}
+    (hTy : Trusted.MirSemantics.getElem? bl k = some (.ref mu pt))
+    (hSlot : Trusted.MirSemantics.getElem? l k = some (.indirect mp))
+    (h : readPlaceV2 bl l m false ⟨k, [.deref]⟩ = .ok (t, o, l1, m1)) :
+    l1 = l ∧ m1 = m := by
+  revert h
+  unfold readPlaceV2
+  dsimp only
+  rw [hTy, hSlot]
+  dsimp only
+  intro h
+  have h := ite_err_ok (iteF_ok (iteF_ok h))
+  revert h
+  cases layoutOfTyV2 pt with
+  | none => exact Function.comp False.elim eq_error_not_ok
+  | some lay =>
+    dsimp only
+    cases loadIndirectV2 m (.ref mu pt) mp with
+    | error _ => exact Function.comp False.elim eq_error_not_ok
+    | ok o' =>
+      cases o' with
+      | none => exact Function.comp False.elim eq_error_not_ok
+      | some w =>
+        cases w with
+        | ptr pv =>
+          dsimp only
+          cases pv.allocId with
+          | none =>
+            dsimp only; intro h; exact readDerefProjectedV2_decode_frame (ite_err_ok h)
+          | some aid =>
+            dsimp only
+            cases loadIndirectV2 m pt ⟨aid, pv.offsetBytes.toNat⟩ with
+            | error _ => exact Function.comp False.elim eq_error_not_ok
+            | ok optVal =>
+              dsimp only
+              cases pt with
+              | ref _ _ =>
+                cases optVal with
+                | none => exact ok_pair_frame
+                | some _ => dsimp only; intro h; exact ok_pair_frame (ite_err_ok h)
+              | _ => exact ok_pair_frame
+        | _ => exact Function.comp False.elim eq_error_not_ok
+
+private theorem readPlaceV2_deref1_raw_imm {bl : List MirTy}
+    {l : List LocalSlot} {m : MemoryState} {k : LocalId} {mu : Mutability}
+    {pt : MirTy} {o' : Option Val} {t : MirTy} {o : Option Val}
+    {l1 : List LocalSlot} {m1 : MemoryState}
+    (hTy : Trusted.MirSemantics.getElem? bl k = some (.rawPtr mu pt))
+    (hSlot : Trusted.MirSemantics.getElem? l k = some (.immediate o'))
+    (h : readPlaceV2 bl l m false ⟨k, [.deref]⟩ = .ok (t, o, l1, m1)) :
+    l1 = l ∧ m1 = m := by
+  revert h
+  unfold readPlaceV2
+  dsimp only
+  rw [hTy, hSlot]
+  dsimp only
+  intro h
+  have h := ite_err_ok (iteF_ok (iteF_ok h))
+  revert h
+  cases layoutOfTyV2 pt with
+  | none => exact Function.comp False.elim eq_error_not_ok
+  | some lay =>
+    dsimp only
+    cases o' with
+    | none => exact Function.comp False.elim eq_error_not_ok
+    | some w =>
+      cases w with
+      | ptr pv =>
+        dsimp only
+        cases pv.allocId with
+        | none =>
+          dsimp only; intro h; exact readDerefProjectedV2_decode_frame (ite_err_ok h)
+        | some aid =>
+          dsimp only
+          cases loadIndirectV2 m pt ⟨aid, pv.offsetBytes.toNat⟩ with
+          | error _ => exact Function.comp False.elim eq_error_not_ok
+          | ok optVal =>
+            dsimp only
+            cases pt with
+            | ref _ _ =>
+              cases optVal with
+              | none => exact ok_pair_frame
+              | some _ => dsimp only; intro h; exact ok_pair_frame (ite_err_ok h)
+            | _ => exact ok_pair_frame
+      | _ => exact Function.comp False.elim eq_error_not_ok
+
+private theorem readPlaceV2_deref1_raw_ind {bl : List MirTy}
+    {l : List LocalSlot} {m : MemoryState} {k : LocalId} {mu : Mutability}
+    {pt : MirTy} {mp : MemPlace} {t : MirTy} {o : Option Val}
+    {l1 : List LocalSlot} {m1 : MemoryState}
+    (hTy : Trusted.MirSemantics.getElem? bl k = some (.rawPtr mu pt))
+    (hSlot : Trusted.MirSemantics.getElem? l k = some (.indirect mp))
+    (h : readPlaceV2 bl l m false ⟨k, [.deref]⟩ = .ok (t, o, l1, m1)) :
+    l1 = l ∧ m1 = m := by
+  revert h
+  unfold readPlaceV2
+  dsimp only
+  rw [hTy, hSlot]
+  dsimp only
+  intro h
+  have h := ite_err_ok (iteF_ok (iteF_ok h))
+  revert h
+  cases layoutOfTyV2 pt with
+  | none => exact Function.comp False.elim eq_error_not_ok
+  | some lay =>
+    dsimp only
+    cases loadIndirectV2 m (.rawPtr mu pt) mp with
+    | error _ => exact Function.comp False.elim eq_error_not_ok
+    | ok o' =>
+      cases o' with
+      | none => exact Function.comp False.elim eq_error_not_ok
+      | some w =>
+        cases w with
+        | ptr pv =>
+          dsimp only
+          cases pv.allocId with
+          | none =>
+            dsimp only; intro h; exact readDerefProjectedV2_decode_frame (ite_err_ok h)
+          | some aid =>
+            dsimp only
+            cases loadIndirectV2 m pt ⟨aid, pv.offsetBytes.toNat⟩ with
+            | error _ => exact Function.comp False.elim eq_error_not_ok
+            | ok optVal =>
+              dsimp only
+              cases pt with
+              | ref _ _ =>
+                cases optVal with
+                | none => exact ok_pair_frame
+                | some _ => dsimp only; intro h; exact ok_pair_frame (ite_err_ok h)
+              | _ => exact ok_pair_frame
+        | _ => exact Function.comp False.elim eq_error_not_ok
+
+private theorem readPlaceV2_deref1_bad_ty {bl : List MirTy}
+    {l : List LocalSlot} {m : MemoryState} {k : LocalId} {bt : MirTy}
+    {slot : LocalSlot} {t : MirTy} {o : Option Val}
+    {l1 : List LocalSlot} {m1 : MemoryState}
+    (hTy : Trusted.MirSemantics.getElem? bl k = some bt)
+    (hSlot : Trusted.MirSemantics.getElem? l k = some slot)
+    (hNotRef : ∀ mu pt, bt ≠ .ref mu pt)
+    (hNotRaw : ∀ mu pt, bt ≠ .rawPtr mu pt)
+    (h : readPlaceV2 bl l m false ⟨k, [.deref]⟩ = .ok (t, o, l1, m1)) :
+    l1 = l ∧ m1 = m := by
+  revert h
+  unfold readPlaceV2
+  dsimp only
+  rw [hTy, hSlot]
+  cases slot with
+  | dead => exact Function.comp False.elim eq_error_not_ok
+  | immediate _ | indirect _ | partialTuple _ =>
+    dsimp only; intro h; have h := iteF_ok (iteF_ok h); revert h
+    cases bt with
+    | ref mu pt => exact absurd rfl (hNotRef mu pt)
+    | rawPtr mu pt => exact absurd rfl (hNotRaw mu pt)
+    | _ => exact Function.comp False.elim eq_error_not_ok
+
+private theorem readPlaceV2_copy_deref1_any {bl : List MirTy}
+    {l : List LocalSlot} {m : MemoryState} {k : LocalId} {t : MirTy}
+    {o : Option Val} {l1 : List LocalSlot} {m1 : MemoryState}
+    (h : readPlaceV2 bl l m false ⟨k, [.deref]⟩ = .ok (t, o, l1, m1)) :
+    l1 = l ∧ m1 = m := by
+  cases hTy : Trusted.MirSemantics.getElem? bl k with
+  | none =>
+    revert h; unfold readPlaceV2; dsimp only; rw [hTy]
+    cases Trusted.MirSemantics.getElem? l k <;> exact Function.comp False.elim eq_error_not_ok
+  | some bt =>
+    cases hSlot : Trusted.MirSemantics.getElem? l k with
+    | none => revert h; unfold readPlaceV2; dsimp only; rw [hTy, hSlot]; exact Function.comp False.elim eq_error_not_ok
+    | some slot =>
+      cases slot with
+      | dead => revert h; unfold readPlaceV2; dsimp only; rw [hTy, hSlot]; exact Function.comp False.elim eq_error_not_ok
+      | partialTuple _ =>
+        revert h; unfold readPlaceV2; dsimp only; rw [hTy, hSlot]; dsimp only
+        intro h; have h := iteF_ok (iteF_ok h); revert h
+        cases bt with
+        | ref _ pt | rawPtr _ pt =>
+          dsimp only; intro h; have h := ite_err_ok h; revert h
+          cases layoutOfTyV2 pt <;> exact Function.comp False.elim eq_error_not_ok
+        | _ => exact Function.comp False.elim eq_error_not_ok
+      | immediate _ =>
+        cases bt with
+        | ref _ _ => exact readPlaceV2_deref1_ref_imm hTy hSlot h
+        | rawPtr _ _ => exact readPlaceV2_deref1_raw_imm hTy hSlot h
+        | _ =>
+          exact readPlaceV2_deref1_bad_ty hTy hSlot
+            (fun _ _ hc => by cases hc) (fun _ _ hc => by cases hc) h
+      | indirect _ =>
+        cases bt with
+        | ref _ _ => exact readPlaceV2_deref1_ref_ind hTy hSlot h
+        | rawPtr _ _ => exact readPlaceV2_deref1_raw_ind hTy hSlot h
+        | _ =>
+          exact readPlaceV2_deref1_bad_ty hTy hSlot
+            (fun _ _ hc => by cases hc) (fun _ _ hc => by cases hc) h
+
+private theorem readPlaceV2_copy_derefN_any {bl : List MirTy}
+    {l : List LocalSlot} {m : MemoryState} {k : LocalId}
+    {p2 : ProjectionElem} {rest2 : List ProjectionElem} {t : MirTy}
+    {o : Option Val} {l1 : List LocalSlot} {m1 : MemoryState}
+    (h : readPlaceV2 bl l m false ⟨k, .deref :: p2 :: rest2⟩ =
+      .ok (t, o, l1, m1)) :
+    l1 = l ∧ m1 = m := by
+  revert h
+  unfold readPlaceV2
+  dsimp only
+  cases Trusted.MirSemantics.getElem? bl k with
+  | none => intro h; cases h
+  | some bt =>
+    cases Trusted.MirSemantics.getElem? l k with
+    | none => intro h; cases h
+    | some slot =>
+      cases slot with
+      | dead => intro h; cases h
+      | immediate _ | indirect _ | partialTuple _ =>
+        dsimp only
+        intro h
+        have h := iteT_ok (iteF_ok h)
+        revert h
+        cases resolveIndexProjsV2 bl l m (p2 :: rest2) with
+        | error _ => intro h; cases h
+        | ok _ =>
+          dsimp only
+          cases bt with
+          | ref _ _ => exact readDerefProjectedV2_frame
+          | rawPtr _ _ => exact readDerefProjectedV2_frame
+          | _ => exact Function.comp False.elim eq_error_not_ok
+
+private theorem readPlaceV2_copy_ind_mp_frame {l : List LocalSlot}
+    {m : MemoryState} {bt : MirTy} {mp : MemPlace}
+    {ps : List ProjectionElem} {t : MirTy} {o : Option Val}
+    {l1 : List LocalSlot} {m1 : MemoryState}
+    (h : ((match projectMemoryPlaceV2 m mp.allocId mp.offset bt [] ps with
+      | .error k => .error k
+      | .ok (leafTy, off) =>
+        match loadIndirectV2 m leafTy ⟨mp.allocId, off⟩ with
+        | .error k => .error k
+        | .ok optVal => .ok (leafTy, optVal, l, m)) :
+      Except FaultKind (MirTy × Option Val × List LocalSlot × MemoryState)) =
+      .ok (t, o, l1, m1)) :
+    l1 = l ∧ m1 = m := by
+  revert h
+  cases projectMemoryPlaceV2 m mp.allocId mp.offset bt [] ps with
+  | error _ => intro h; cases h
+  | ok r =>
+    cases r with
+    | mk lt off =>
+      dsimp only
+      exact readDerefProjectedV2_load_frame
+
+private theorem readPlaceV2_copy_field_any {bl : List MirTy}
+    {l : List LocalSlot} {m : MemoryState} {k : LocalId}
+    {idx : Nat} {fTy : MirTy} {rest : List ProjectionElem}
+    {t : MirTy} {o : Option Val} {l1 : List LocalSlot} {m1 : MemoryState}
+    (h : readPlaceV2 bl l m false ⟨k, .field idx fTy :: rest⟩ =
+      .ok (t, o, l1, m1)) :
+    l1 = l ∧ m1 = m := by
+  revert h
+  unfold readPlaceV2
+  dsimp only
+  cases Trusted.MirSemantics.getElem? bl k with
+  | none => intro h; cases h
+  | some bt =>
+    cases Trusted.MirSemantics.getElem? l k with
+    | none => intro h; cases h
+    | some slot =>
+      cases slot with
+      | dead => intro h; cases h
+      | immediate o' =>
+        dsimp only
+        intro h
+        have h := iteF_ok h
+        revert h
+        cases resolveIndexProjsV2 bl l m (.field idx fTy :: rest) with
+        | error _ => intro h; cases h
+        | ok ps =>
+          dsimp only
+          cases o' with
+          | none => intro h; cases h
+          | some v =>
+            dsimp only
+            cases projectValFieldV2 bt v ps with
+            | error _ => intro h; cases h
+            | ok r => cases r with | mk _ _ => dsimp only; intro h; cases h; exact ⟨rfl, rfl⟩
+      | indirect mp =>
+        dsimp only
+        intro h
+        have h := iteF_ok h
+        revert h
+        cases resolveIndexProjsV2 bl l m (.field idx fTy :: rest) with
+        | error _ => intro h; cases h
+        | ok ps => dsimp only; exact readPlaceV2_copy_ind_mp_frame
+      | partialTuple fs =>
+        dsimp only
+        intro h
+        have h := iteF_ok h
+        revert h
+        cases resolveIndexProjsV2 bl l m (.field idx fTy :: rest) with
+        | error _ => exact Function.comp False.elim eq_error_not_ok
+        | ok _ =>
+          dsimp only
+          intro h
+          have h := ite_err_ok h
+          revert h
+          cases bt with
+          | tuple ts =>
+            dsimp only
+            cases Trusted.MirSemantics.getElem? ts idx with
+            | none => exact Function.comp False.elim eq_error_not_ok
+            | some _ =>
+              cases Trusted.MirSemantics.getElem? fs idx with
+              | none => exact Function.comp False.elim eq_error_not_ok
+              | some oe =>
+                cases oe with
+                | none => exact Function.comp False.elim eq_error_not_ok
+                | some _ => dsimp only; intro h; exact ok_pair_frame (ite_err_ok h)
+          | _ => exact Function.comp False.elim eq_error_not_ok
+
+private theorem readPlaceV2_copy_constantIndex_any {bl : List MirTy}
+    {l : List LocalSlot} {m : MemoryState} {k : LocalId}
+    {a b : Nat} {c : Bool} {rest : List ProjectionElem}
+    {t : MirTy} {o : Option Val} {l1 : List LocalSlot} {m1 : MemoryState}
+    (h : readPlaceV2 bl l m false ⟨k, .constantIndex a b c :: rest⟩ =
+      .ok (t, o, l1, m1)) :
+    l1 = l ∧ m1 = m := by
+  revert h
+  unfold readPlaceV2
+  dsimp only
+  cases Trusted.MirSemantics.getElem? bl k with
+  | none => intro h; cases h
+  | some bt =>
+    cases Trusted.MirSemantics.getElem? l k with
+    | none => intro h; cases h
+    | some slot =>
+      cases slot with
+      | dead => intro h; cases h
+      | partialTuple _ =>
+        dsimp only
+        intro h
+        have h := iteF_ok h
+        revert h
+        cases resolveIndexProjsV2 bl l m (.constantIndex a b c :: rest) <;>
+          (intro h; cases h)
+      | immediate o' =>
+        dsimp only
+        intro h
+        have h := iteF_ok h
+        revert h
+        cases resolveIndexProjsV2 bl l m (.constantIndex a b c :: rest) with
+        | error _ => intro h; cases h
+        | ok ps =>
+          dsimp only
+          cases o' with
+          | none => intro h; cases h
+          | some v =>
+            dsimp only
+            cases projectValFieldV2 bt v ps with
+            | error _ => intro h; cases h
+            | ok r => cases r with | mk _ _ => dsimp only; intro h; cases iteF_ok h; exact ⟨rfl, rfl⟩
+      | indirect mp =>
+        dsimp only
+        intro h
+        have h := iteF_ok h
+        revert h
+        cases resolveIndexProjsV2 bl l m (.constantIndex a b c :: rest) with
+        | error _ => intro h; cases h
+        | ok ps => dsimp only; exact readPlaceV2_copy_ind_mp_frame
+
+private theorem readPlaceV2_copy_downcast_any {bl : List MirTy}
+    {l : List LocalSlot} {m : MemoryState} {k : LocalId}
+    {d : Nat} {rest : List ProjectionElem}
+    {t : MirTy} {o : Option Val} {l1 : List LocalSlot} {m1 : MemoryState}
+    (h : readPlaceV2 bl l m false ⟨k, .downcast d :: rest⟩ =
+      .ok (t, o, l1, m1)) :
+    l1 = l ∧ m1 = m := by
+  revert h
+  unfold readPlaceV2
+  dsimp only
+  cases Trusted.MirSemantics.getElem? bl k with
+  | none => intro h; cases h
+  | some bt =>
+    cases Trusted.MirSemantics.getElem? l k with
+    | none => intro h; cases h
+    | some slot =>
+      cases slot with
+      | dead => intro h; cases h
+      | partialTuple _ =>
+        dsimp only
+        intro h
+        have h := iteF_ok h
+        revert h
+        cases resolveIndexProjsV2 bl l m (.downcast d :: rest) <;>
+          (intro h; cases h)
+      | immediate o' =>
+        dsimp only
+        intro h
+        have h := iteF_ok h
+        revert h
+        cases resolveIndexProjsV2 bl l m (.downcast d :: rest) with
+        | error _ => intro h; cases h
+        | ok ps =>
+          dsimp only
+          cases o' with
+          | none => intro h; cases h
+          | some v =>
+            dsimp only
+            cases projectValFieldV2 bt v ps with
+            | error _ => intro h; cases h
+            | ok r => cases r with | mk _ _ => dsimp only; intro h; cases iteF_ok h; exact ⟨rfl, rfl⟩
+      | indirect mp =>
+        dsimp only
+        intro h
+        have h := iteF_ok h
+        revert h
+        cases resolveIndexProjsV2 bl l m (.downcast d :: rest) with
+        | error _ => intro h; cases h
+        | ok ps => dsimp only; exact readPlaceV2_copy_ind_mp_frame
+
+private theorem readPlaceV2_copy_index_any {bl : List MirTy}
+    {l : List LocalSlot} {m : MemoryState} {k : LocalId}
+    {d : LocalId} {rest : List ProjectionElem}
+    {t : MirTy} {o : Option Val} {l1 : List LocalSlot} {m1 : MemoryState}
+    (h : readPlaceV2 bl l m false ⟨k, .index d :: rest⟩ =
+      .ok (t, o, l1, m1)) :
+    l1 = l ∧ m1 = m := by
+  revert h
+  unfold readPlaceV2
+  dsimp only
+  cases Trusted.MirSemantics.getElem? bl k with
+  | none => intro h; cases h
+  | some bt =>
+    cases Trusted.MirSemantics.getElem? l k with
+    | none => intro h; cases h
+    | some slot =>
+      cases slot with
+      | dead => intro h; cases h
+      | partialTuple _ =>
+        dsimp only
+        intro h
+        have h := iteF_ok h
+        revert h
+        cases resolveIndexProjsV2 bl l m (.index d :: rest) <;>
+          (intro h; cases h)
+      | immediate o' =>
+        dsimp only
+        intro h
+        have h := iteF_ok h
+        revert h
+        cases resolveIndexProjsV2 bl l m (.index d :: rest) with
+        | error _ => intro h; cases h
+        | ok ps =>
+          dsimp only
+          cases o' with
+          | none => intro h; cases h
+          | some v =>
+            dsimp only
+            cases projectValFieldV2 bt v ps with
+            | error _ => intro h; cases h
+            | ok r => cases r with | mk _ _ => dsimp only; intro h; cases iteF_ok h; exact ⟨rfl, rfl⟩
+      | indirect mp =>
+        dsimp only
+        intro h
+        have h := iteF_ok h
+        revert h
+        cases resolveIndexProjsV2 bl l m (.index d :: rest) with
+        | error _ => intro h; cases h
+        | ok ps => dsimp only; exact readPlaceV2_copy_ind_mp_frame
 
 /-- `readPlaceV2_copy_frame` for the projection `[]` of an
 `immediate` slot. -/
@@ -1997,38 +2424,7 @@ theorem readPlaceV2_copy_frame_nil_imm {bl : List MirTy}
     (hSlot : Trusted.MirSemantics.getElem? l k = some (.immediate o'))
     (h : readPlaceV2 bl l m false ⟨k, []⟩ = .ok (t, o, l1, m1)) :
     l1 = l ∧ m1 = m := by
-  revert h
-  unfold readPlaceV2
-  dsimp only
-  rw [hSlot]
-  cases Trusted.MirSemantics.getElem? bl k with
-  | none =>
-    intro h
-    repeat
-      first
-        | have h := iteT_ok h
-        | have h := iteF_ok h
-        | have h := ite_err_ok h
-    (cases h) <;> exact ⟨rfl, rfl⟩
-  | some bt =>
-    repeat dsimp only
-    cases isSupportedV2LocalTy bt with
-    | false =>
-      intro h
-      repeat
-        first
-          | have h := iteT_ok h
-          | have h := iteF_ok h
-          | have h := ite_err_ok h
-      (cases h) <;> exact ⟨rfl, rfl⟩
-    | true =>
-      intro h
-      repeat
-        first
-          | have h := iteT_ok h
-          | have h := iteF_ok h
-          | have h := ite_err_ok h
-      (cases h) <;> exact ⟨rfl, rfl⟩
+  have _ := hSlot; exact readPlaceV2_copy_nil_any h
 
 /-- `readPlaceV2_copy_frame` for the projection `[]` of an
 `indirect` slot. -/
@@ -2039,49 +2435,7 @@ theorem readPlaceV2_copy_frame_nil_ind {bl : List MirTy}
     (hSlot : Trusted.MirSemantics.getElem? l k = some (.indirect mp))
     (h : readPlaceV2 bl l m false ⟨k, []⟩ = .ok (t, o, l1, m1)) :
     l1 = l ∧ m1 = m := by
-  revert h
-  unfold readPlaceV2
-  dsimp only
-  rw [hSlot]
-  cases Trusted.MirSemantics.getElem? bl k with
-  | none =>
-    intro h
-    repeat
-      first
-        | have h := iteT_ok h
-        | have h := iteF_ok h
-        | have h := ite_err_ok h
-    (cases h) <;> exact ⟨rfl, rfl⟩
-  | some bt =>
-    repeat dsimp only
-    cases isSupportedV2LocalTy bt with
-    | false =>
-      intro h
-      repeat
-        first
-          | have h := iteT_ok h
-          | have h := iteF_ok h
-          | have h := ite_err_ok h
-      (cases h) <;> exact ⟨rfl, rfl⟩
-    | true =>
-      repeat dsimp only
-      cases loadIndirectV2 m bt mp with
-      | error e =>
-        intro h
-        repeat
-          first
-            | have h := iteT_ok h
-            | have h := iteF_ok h
-            | have h := ite_err_ok h
-        (cases h) <;> exact ⟨rfl, rfl⟩
-      | ok o2 =>
-        intro h
-        repeat
-          first
-            | have h := iteT_ok h
-            | have h := iteF_ok h
-            | have h := ite_err_ok h
-        (cases h) <;> exact ⟨rfl, rfl⟩
+  have _ := hSlot; exact readPlaceV2_copy_nil_any h
 
 /-- `readPlaceV2_copy_frame` for the projection `[]` of a
 `partialTuple` slot. -/
@@ -2092,38 +2446,7 @@ theorem readPlaceV2_copy_frame_nil_pt {bl : List MirTy}
     (hSlot : Trusted.MirSemantics.getElem? l k = some (.partialTuple fs))
     (h : readPlaceV2 bl l m false ⟨k, []⟩ = .ok (t, o, l1, m1)) :
     l1 = l ∧ m1 = m := by
-  revert h
-  unfold readPlaceV2
-  dsimp only
-  rw [hSlot]
-  cases Trusted.MirSemantics.getElem? bl k with
-  | none =>
-    intro h
-    repeat
-      first
-        | have h := iteT_ok h
-        | have h := iteF_ok h
-        | have h := ite_err_ok h
-    (cases h) <;> exact ⟨rfl, rfl⟩
-  | some bt =>
-    repeat dsimp only
-    cases isSupportedV2LocalTy bt with
-    | false =>
-      intro h
-      repeat
-        first
-          | have h := iteT_ok h
-          | have h := iteF_ok h
-          | have h := ite_err_ok h
-      (cases h) <;> exact ⟨rfl, rfl⟩
-    | true =>
-      intro h
-      repeat
-        first
-          | have h := iteT_ok h
-          | have h := iteF_ok h
-          | have h := ite_err_ok h
-      (cases h) <;> exact ⟨rfl, rfl⟩
+  have _ := hSlot; exact readPlaceV2_copy_nil_any h
 
 /-- `readPlaceV2_copy_frame` for the projection `[.deref]` of an
 `immediate` slot. -/
@@ -2134,268 +2457,7 @@ theorem readPlaceV2_copy_frame_deref1_imm {bl : List MirTy}
     (hSlot : Trusted.MirSemantics.getElem? l k = some (.immediate o'))
     (h : readPlaceV2 bl l m false ⟨k, [.deref]⟩ = .ok (t, o, l1, m1)) :
     l1 = l ∧ m1 = m := by
-  revert h
-  unfold readPlaceV2
-  dsimp only
-  rw [hSlot]
-  cases Trusted.MirSemantics.getElem? bl k with
-  | none =>
-    intro h
-    repeat
-      first
-        | have h := iteT_ok h
-        | have h := iteF_ok h
-        | have h := ite_err_ok h
-    (cases h) <;> exact ⟨rfl, rfl⟩
-  | some bt =>
-    repeat dsimp only
-    cases bt with
-    | ref mu pt =>
-      repeat dsimp only
-      cases isUnsizedTy pt with
-      | true =>
-        intro h
-        repeat
-          first
-            | have h := iteT_ok h
-            | have h := iteF_ok h
-            | have h := ite_err_ok h
-        (cases h) <;> exact ⟨rfl, rfl⟩
-      | false =>
-        repeat dsimp only
-        cases layoutOfTyV2 pt with
-        | none =>
-          intro h
-          repeat
-            first
-              | have h := iteT_ok h
-              | have h := iteF_ok h
-              | have h := ite_err_ok h
-          (cases h) <;> exact ⟨rfl, rfl⟩
-        | some lay =>
-          repeat dsimp only
-          repeat dsimp only
-          cases o' with
-          | none =>
-            intro h
-            repeat
-              first
-                | have h := iteT_ok h
-                | have h := iteF_ok h
-                | have h := ite_err_ok h
-            (cases h) <;> exact ⟨rfl, rfl⟩
-          | some w =>
-            repeat dsimp only
-            cases w with
-            | ptr pv =>
-              repeat dsimp only
-              repeat dsimp only
-              cases pv.allocId with
-              | none =>
-                repeat dsimp only
-                repeat dsimp only
-                cases decodeValV2 profileV2TargetEndian pt [] with
-                | error e =>
-                  intro h
-                  repeat
-                    first
-                      | have h := iteT_ok h
-                      | have h := iteF_ok h
-                      | have h := ite_err_ok h
-                  (cases h) <;> exact ⟨rfl, rfl⟩
-                | ok o3 =>
-                  intro h
-                  repeat
-                    first
-                      | have h := iteT_ok h
-                      | have h := iteF_ok h
-                      | have h := ite_err_ok h
-                  (cases h) <;> exact ⟨rfl, rfl⟩
-              | some aid =>
-                repeat dsimp only
-                repeat dsimp only
-                cases loadIndirectV2 m pt ⟨aid, pv.offsetBytes.toNat⟩ with
-                | error e =>
-                  intro h
-                  repeat
-                    first
-                      | have h := iteT_ok h
-                      | have h := iteF_ok h
-                      | have h := ite_err_ok h
-                  (cases h) <;> exact ⟨rfl, rfl⟩
-                | ok o3 =>
-                  repeat dsimp only
-                  cases o3 with
-                  | none =>
-                    repeat dsimp only
-                    cases pt with
-                    | ref mu2 pt2 =>
-                      repeat dsimp only
-                      cases mu2 <;> (intro h; (cases h) <;>
-                        exact ⟨rfl, rfl⟩)
-                    | _ =>
-                      intro h
-                      repeat
-                        first
-                          | have h := iteT_ok h
-                          | have h := iteF_ok h
-                          | have h := ite_err_ok h
-                      (cases h) <;> exact ⟨rfl, rfl⟩
-                  | some v3 =>
-                    repeat dsimp only
-                    cases pt with
-                    | ref mu2 pt2 =>
-                      repeat dsimp only
-                      cases mu2 <;> (intro h
-                                     repeat
-                                       first
-                                         | have h := iteT_ok h
-                                         | have h := iteF_ok h
-                                         | have h := ite_err_ok h
-                                     (cases h) <;> exact ⟨rfl, rfl⟩)
-                    | _ =>
-                      intro h
-                      repeat
-                        first
-                          | have h := iteT_ok h
-                          | have h := iteF_ok h
-                          | have h := ite_err_ok h
-                      (cases h) <;> exact ⟨rfl, rfl⟩
-            | _ =>
-              intro h
-              repeat
-                first
-                  | have h := iteT_ok h
-                  | have h := iteF_ok h
-                  | have h := ite_err_ok h
-              (cases h) <;> exact ⟨rfl, rfl⟩
-    | rawPtr mu pt =>
-      repeat dsimp only
-      cases isUnsizedTy pt with
-      | true =>
-        intro h
-        repeat
-          first
-            | have h := iteT_ok h
-            | have h := iteF_ok h
-            | have h := ite_err_ok h
-        (cases h) <;> exact ⟨rfl, rfl⟩
-      | false =>
-        repeat dsimp only
-        cases layoutOfTyV2 pt with
-        | none =>
-          intro h
-          repeat
-            first
-              | have h := iteT_ok h
-              | have h := iteF_ok h
-              | have h := ite_err_ok h
-          (cases h) <;> exact ⟨rfl, rfl⟩
-        | some lay =>
-          repeat dsimp only
-          repeat dsimp only
-          cases o' with
-          | none =>
-            intro h
-            repeat
-              first
-                | have h := iteT_ok h
-                | have h := iteF_ok h
-                | have h := ite_err_ok h
-            (cases h) <;> exact ⟨rfl, rfl⟩
-          | some w =>
-            repeat dsimp only
-            cases w with
-            | ptr pv =>
-              repeat dsimp only
-              repeat dsimp only
-              cases pv.allocId with
-              | none =>
-                repeat dsimp only
-                repeat dsimp only
-                cases decodeValV2 profileV2TargetEndian pt [] with
-                | error e =>
-                  intro h
-                  repeat
-                    first
-                      | have h := iteT_ok h
-                      | have h := iteF_ok h
-                      | have h := ite_err_ok h
-                  (cases h) <;> exact ⟨rfl, rfl⟩
-                | ok o3 =>
-                  intro h
-                  repeat
-                    first
-                      | have h := iteT_ok h
-                      | have h := iteF_ok h
-                      | have h := ite_err_ok h
-                  (cases h) <;> exact ⟨rfl, rfl⟩
-              | some aid =>
-                repeat dsimp only
-                repeat dsimp only
-                cases loadIndirectV2 m pt ⟨aid, pv.offsetBytes.toNat⟩ with
-                | error e =>
-                  intro h
-                  repeat
-                    first
-                      | have h := iteT_ok h
-                      | have h := iteF_ok h
-                      | have h := ite_err_ok h
-                  (cases h) <;> exact ⟨rfl, rfl⟩
-                | ok o3 =>
-                  repeat dsimp only
-                  cases o3 with
-                  | none =>
-                    repeat dsimp only
-                    cases pt with
-                    | ref mu2 pt2 =>
-                      repeat dsimp only
-                      cases mu2 <;> (intro h; (cases h) <;>
-                        exact ⟨rfl, rfl⟩)
-                    | _ =>
-                      intro h
-                      repeat
-                        first
-                          | have h := iteT_ok h
-                          | have h := iteF_ok h
-                          | have h := ite_err_ok h
-                      (cases h) <;> exact ⟨rfl, rfl⟩
-                  | some v3 =>
-                    repeat dsimp only
-                    cases pt with
-                    | ref mu2 pt2 =>
-                      repeat dsimp only
-                      cases mu2 <;> (intro h
-                                     repeat
-                                       first
-                                         | have h := iteT_ok h
-                                         | have h := iteF_ok h
-                                         | have h := ite_err_ok h
-                                     (cases h) <;> exact ⟨rfl, rfl⟩)
-                    | _ =>
-                      intro h
-                      repeat
-                        first
-                          | have h := iteT_ok h
-                          | have h := iteF_ok h
-                          | have h := ite_err_ok h
-                      (cases h) <;> exact ⟨rfl, rfl⟩
-            | _ =>
-              intro h
-              repeat
-                first
-                  | have h := iteT_ok h
-                  | have h := iteF_ok h
-                  | have h := ite_err_ok h
-              (cases h) <;> exact ⟨rfl, rfl⟩
-    | _ =>
-      intro h
-      repeat
-        first
-          | have h := iteT_ok h
-          | have h := iteF_ok h
-          | have h := ite_err_ok h
-      (cases h) <;> exact ⟨rfl, rfl⟩
+  have _ := hSlot; exact readPlaceV2_copy_deref1_any h
 
 /-- `readPlaceV2_copy_frame` for the projection `[.deref]` of an
 `indirect` slot. -/
@@ -2406,290 +2468,7 @@ theorem readPlaceV2_copy_frame_deref1_ind {bl : List MirTy}
     (hSlot : Trusted.MirSemantics.getElem? l k = some (.indirect mp))
     (h : readPlaceV2 bl l m false ⟨k, [.deref]⟩ = .ok (t, o, l1, m1)) :
     l1 = l ∧ m1 = m := by
-  revert h
-  unfold readPlaceV2
-  dsimp only
-  rw [hSlot]
-  cases Trusted.MirSemantics.getElem? bl k with
-  | none =>
-    intro h
-    repeat
-      first
-        | have h := iteT_ok h
-        | have h := iteF_ok h
-        | have h := ite_err_ok h
-    (cases h) <;> exact ⟨rfl, rfl⟩
-  | some bt =>
-    repeat dsimp only
-    cases bt with
-    | ref mu pt =>
-      repeat dsimp only
-      cases isUnsizedTy pt with
-      | true =>
-        intro h
-        repeat
-          first
-            | have h := iteT_ok h
-            | have h := iteF_ok h
-            | have h := ite_err_ok h
-        (cases h) <;> exact ⟨rfl, rfl⟩
-      | false =>
-        repeat dsimp only
-        cases layoutOfTyV2 pt with
-        | none =>
-          intro h
-          repeat
-            first
-              | have h := iteT_ok h
-              | have h := iteF_ok h
-              | have h := ite_err_ok h
-          (cases h) <;> exact ⟨rfl, rfl⟩
-        | some lay =>
-          repeat dsimp only
-          repeat dsimp only
-          cases loadIndirectV2 m (MirTy.ref mu pt) mp with
-          | error e =>
-            intro h
-            repeat
-              first
-                | have h := iteT_ok h
-                | have h := iteF_ok h
-                | have h := ite_err_ok h
-            (cases h) <;> exact ⟨rfl, rfl⟩
-          | ok o2 =>
-            repeat dsimp only
-            cases o2 with
-            | none =>
-              intro h
-              repeat
-                first
-                  | have h := iteT_ok h
-                  | have h := iteF_ok h
-                  | have h := ite_err_ok h
-              (cases h) <;> exact ⟨rfl, rfl⟩
-            | some w =>
-              repeat dsimp only
-              cases w with
-              | ptr pv =>
-                repeat dsimp only
-                repeat dsimp only
-                cases pv.allocId with
-                | none =>
-                  repeat dsimp only
-                  repeat dsimp only
-                  cases decodeValV2 profileV2TargetEndian pt [] with
-                  | error e =>
-                    intro h
-                    repeat
-                      first
-                        | have h := iteT_ok h
-                        | have h := iteF_ok h
-                        | have h := ite_err_ok h
-                    (cases h) <;> exact ⟨rfl, rfl⟩
-                  | ok o3 =>
-                    intro h
-                    repeat
-                      first
-                        | have h := iteT_ok h
-                        | have h := iteF_ok h
-                        | have h := ite_err_ok h
-                    (cases h) <;> exact ⟨rfl, rfl⟩
-                | some aid =>
-                  repeat dsimp only
-                  repeat dsimp only
-                  cases loadIndirectV2 m pt ⟨aid, pv.offsetBytes.toNat⟩ with
-                  | error e =>
-                    intro h
-                    repeat
-                      first
-                        | have h := iteT_ok h
-                        | have h := iteF_ok h
-                        | have h := ite_err_ok h
-                    (cases h) <;> exact ⟨rfl, rfl⟩
-                  | ok o3 =>
-                    repeat dsimp only
-                    cases o3 with
-                    | none =>
-                      repeat dsimp only
-                      cases pt with
-                      | ref mu2 pt2 =>
-                        repeat dsimp only
-                        cases mu2 <;> (intro h; (cases h) <;>
-                          exact ⟨rfl, rfl⟩)
-                      | _ =>
-                        intro h
-                        repeat
-                          first
-                            | have h := iteT_ok h
-                            | have h := iteF_ok h
-                            | have h := ite_err_ok h
-                        (cases h) <;> exact ⟨rfl, rfl⟩
-                    | some v3 =>
-                      repeat dsimp only
-                      cases pt with
-                      | ref mu2 pt2 =>
-                        repeat dsimp only
-                        cases mu2 <;> (intro h
-                                       repeat
-                                         first
-                                           | have h := iteT_ok h
-                                           | have h := iteF_ok h
-                                           | have h := ite_err_ok h
-                                       (cases h) <;> exact ⟨rfl, rfl⟩)
-                      | _ =>
-                        intro h
-                        repeat
-                          first
-                            | have h := iteT_ok h
-                            | have h := iteF_ok h
-                            | have h := ite_err_ok h
-                        (cases h) <;> exact ⟨rfl, rfl⟩
-              | _ =>
-                intro h
-                repeat
-                  first
-                    | have h := iteT_ok h
-                    | have h := iteF_ok h
-                    | have h := ite_err_ok h
-                (cases h) <;> exact ⟨rfl, rfl⟩
-    | rawPtr mu pt =>
-      repeat dsimp only
-      cases isUnsizedTy pt with
-      | true =>
-        intro h
-        repeat
-          first
-            | have h := iteT_ok h
-            | have h := iteF_ok h
-            | have h := ite_err_ok h
-        (cases h) <;> exact ⟨rfl, rfl⟩
-      | false =>
-        repeat dsimp only
-        cases layoutOfTyV2 pt with
-        | none =>
-          intro h
-          repeat
-            first
-              | have h := iteT_ok h
-              | have h := iteF_ok h
-              | have h := ite_err_ok h
-          (cases h) <;> exact ⟨rfl, rfl⟩
-        | some lay =>
-          repeat dsimp only
-          repeat dsimp only
-          cases loadIndirectV2 m (MirTy.rawPtr mu pt) mp with
-          | error e =>
-            intro h
-            repeat
-              first
-                | have h := iteT_ok h
-                | have h := iteF_ok h
-                | have h := ite_err_ok h
-            (cases h) <;> exact ⟨rfl, rfl⟩
-          | ok o2 =>
-            repeat dsimp only
-            cases o2 with
-            | none =>
-              intro h
-              repeat
-                first
-                  | have h := iteT_ok h
-                  | have h := iteF_ok h
-                  | have h := ite_err_ok h
-              (cases h) <;> exact ⟨rfl, rfl⟩
-            | some w =>
-              repeat dsimp only
-              cases w with
-              | ptr pv =>
-                repeat dsimp only
-                repeat dsimp only
-                cases pv.allocId with
-                | none =>
-                  repeat dsimp only
-                  repeat dsimp only
-                  cases decodeValV2 profileV2TargetEndian pt [] with
-                  | error e =>
-                    intro h
-                    repeat
-                      first
-                        | have h := iteT_ok h
-                        | have h := iteF_ok h
-                        | have h := ite_err_ok h
-                    (cases h) <;> exact ⟨rfl, rfl⟩
-                  | ok o3 =>
-                    intro h
-                    repeat
-                      first
-                        | have h := iteT_ok h
-                        | have h := iteF_ok h
-                        | have h := ite_err_ok h
-                    (cases h) <;> exact ⟨rfl, rfl⟩
-                | some aid =>
-                  repeat dsimp only
-                  repeat dsimp only
-                  cases loadIndirectV2 m pt ⟨aid, pv.offsetBytes.toNat⟩ with
-                  | error e =>
-                    intro h
-                    repeat
-                      first
-                        | have h := iteT_ok h
-                        | have h := iteF_ok h
-                        | have h := ite_err_ok h
-                    (cases h) <;> exact ⟨rfl, rfl⟩
-                  | ok o3 =>
-                    repeat dsimp only
-                    cases o3 with
-                    | none =>
-                      repeat dsimp only
-                      cases pt with
-                      | ref mu2 pt2 =>
-                        repeat dsimp only
-                        cases mu2 <;> (intro h; (cases h) <;>
-                          exact ⟨rfl, rfl⟩)
-                      | _ =>
-                        intro h
-                        repeat
-                          first
-                            | have h := iteT_ok h
-                            | have h := iteF_ok h
-                            | have h := ite_err_ok h
-                        (cases h) <;> exact ⟨rfl, rfl⟩
-                    | some v3 =>
-                      repeat dsimp only
-                      cases pt with
-                      | ref mu2 pt2 =>
-                        repeat dsimp only
-                        cases mu2 <;> (intro h
-                                       repeat
-                                         first
-                                           | have h := iteT_ok h
-                                           | have h := iteF_ok h
-                                           | have h := ite_err_ok h
-                                       (cases h) <;> exact ⟨rfl, rfl⟩)
-                      | _ =>
-                        intro h
-                        repeat
-                          first
-                            | have h := iteT_ok h
-                            | have h := iteF_ok h
-                            | have h := ite_err_ok h
-                        (cases h) <;> exact ⟨rfl, rfl⟩
-              | _ =>
-                intro h
-                repeat
-                  first
-                    | have h := iteT_ok h
-                    | have h := iteF_ok h
-                    | have h := ite_err_ok h
-                (cases h) <;> exact ⟨rfl, rfl⟩
-    | _ =>
-      intro h
-      repeat
-        first
-          | have h := iteT_ok h
-          | have h := iteF_ok h
-          | have h := ite_err_ok h
-      (cases h) <;> exact ⟨rfl, rfl⟩
+  have _ := hSlot; exact readPlaceV2_copy_deref1_any h
 
 /-- `readPlaceV2_copy_frame` for the projection `[.deref]` of a
 `partialTuple` slot. -/
@@ -2700,94 +2479,7 @@ theorem readPlaceV2_copy_frame_deref1_pt {bl : List MirTy}
     (hSlot : Trusted.MirSemantics.getElem? l k = some (.partialTuple fs))
     (h : readPlaceV2 bl l m false ⟨k, [.deref]⟩ = .ok (t, o, l1, m1)) :
     l1 = l ∧ m1 = m := by
-  revert h
-  unfold readPlaceV2
-  dsimp only
-  rw [hSlot]
-  cases Trusted.MirSemantics.getElem? bl k with
-  | none =>
-    intro h
-    repeat
-      first
-        | have h := iteT_ok h
-        | have h := iteF_ok h
-        | have h := ite_err_ok h
-    (cases h) <;> exact ⟨rfl, rfl⟩
-  | some bt =>
-    repeat dsimp only
-    cases bt with
-    | ref mu pt =>
-      repeat dsimp only
-      cases isUnsizedTy pt with
-      | true =>
-        intro h
-        repeat
-          first
-            | have h := iteT_ok h
-            | have h := iteF_ok h
-            | have h := ite_err_ok h
-        (cases h) <;> exact ⟨rfl, rfl⟩
-      | false =>
-        repeat dsimp only
-        cases layoutOfTyV2 pt with
-        | none =>
-          intro h
-          repeat
-            first
-              | have h := iteT_ok h
-              | have h := iteF_ok h
-              | have h := ite_err_ok h
-          (cases h) <;> exact ⟨rfl, rfl⟩
-        | some lay =>
-          repeat dsimp only
-          repeat dsimp only
-          intro h
-          repeat
-            first
-              | have h := iteT_ok h
-              | have h := iteF_ok h
-              | have h := ite_err_ok h
-          (cases h) <;> exact ⟨rfl, rfl⟩
-    | rawPtr mu pt =>
-      repeat dsimp only
-      cases isUnsizedTy pt with
-      | true =>
-        intro h
-        repeat
-          first
-            | have h := iteT_ok h
-            | have h := iteF_ok h
-            | have h := ite_err_ok h
-        (cases h) <;> exact ⟨rfl, rfl⟩
-      | false =>
-        repeat dsimp only
-        cases layoutOfTyV2 pt with
-        | none =>
-          intro h
-          repeat
-            first
-              | have h := iteT_ok h
-              | have h := iteF_ok h
-              | have h := ite_err_ok h
-          (cases h) <;> exact ⟨rfl, rfl⟩
-        | some lay =>
-          repeat dsimp only
-          repeat dsimp only
-          intro h
-          repeat
-            first
-              | have h := iteT_ok h
-              | have h := iteF_ok h
-              | have h := ite_err_ok h
-          (cases h) <;> exact ⟨rfl, rfl⟩
-    | _ =>
-      intro h
-      repeat
-        first
-          | have h := iteT_ok h
-          | have h := iteF_ok h
-          | have h := ite_err_ok h
-      (cases h) <;> exact ⟨rfl, rfl⟩
+  have _ := hSlot; exact readPlaceV2_copy_deref1_any h
 
 /-- `readPlaceV2_copy_frame` for the projection `.deref :: p2 :: rest2` of an
 `immediate` slot. -/
@@ -2799,49 +2491,7 @@ theorem readPlaceV2_copy_frame_derefN_imm {bl : List MirTy}
     (h : readPlaceV2 bl l m false ⟨k, .deref :: p2 :: rest2⟩ =
       .ok (t, o, l1, m1)) :
     l1 = l ∧ m1 = m := by
-  revert h
-  unfold readPlaceV2
-  dsimp only
-  rw [hSlot]
-  cases Trusted.MirSemantics.getElem? bl k with
-  | none =>
-    intro h
-    repeat
-      first
-        | have h := iteT_ok h
-        | have h := iteF_ok h
-        | have h := ite_err_ok h
-    (cases h) <;> exact ⟨rfl, rfl⟩
-  | some bt =>
-    repeat dsimp only
-    cases resolveIndexProjsV2 bl l m (p2 :: rest2) with
-    | error e =>
-      intro h
-      repeat
-        first
-          | have h := iteT_ok h
-          | have h := iteF_ok h
-          | have h := ite_err_ok h
-      (cases h) <;> exact ⟨rfl, rfl⟩
-    | ok rs =>
-      repeat dsimp only
-      cases bt with
-      | ref mu pt =>
-        repeat dsimp only
-        intro h
-        exact readDerefProjectedV2_frame (iteT_ok (iteF_ok h))
-      | rawPtr mu pt =>
-        repeat dsimp only
-        intro h
-        exact readDerefProjectedV2_frame (iteT_ok (iteF_ok h))
-      | _ =>
-        intro h
-        repeat
-          first
-            | have h := iteT_ok h
-            | have h := iteF_ok h
-            | have h := ite_err_ok h
-        (cases h) <;> exact ⟨rfl, rfl⟩
+  have _ := hSlot; exact readPlaceV2_copy_derefN_any h
 
 /-- `readPlaceV2_copy_frame` for the projection `.deref :: p2 :: rest2` of an
 `indirect` slot. -/
@@ -2853,49 +2503,7 @@ theorem readPlaceV2_copy_frame_derefN_ind {bl : List MirTy}
     (h : readPlaceV2 bl l m false ⟨k, .deref :: p2 :: rest2⟩ =
       .ok (t, o, l1, m1)) :
     l1 = l ∧ m1 = m := by
-  revert h
-  unfold readPlaceV2
-  dsimp only
-  rw [hSlot]
-  cases Trusted.MirSemantics.getElem? bl k with
-  | none =>
-    intro h
-    repeat
-      first
-        | have h := iteT_ok h
-        | have h := iteF_ok h
-        | have h := ite_err_ok h
-    (cases h) <;> exact ⟨rfl, rfl⟩
-  | some bt =>
-    repeat dsimp only
-    cases resolveIndexProjsV2 bl l m (p2 :: rest2) with
-    | error e =>
-      intro h
-      repeat
-        first
-          | have h := iteT_ok h
-          | have h := iteF_ok h
-          | have h := ite_err_ok h
-      (cases h) <;> exact ⟨rfl, rfl⟩
-    | ok rs =>
-      repeat dsimp only
-      cases bt with
-      | ref mu pt =>
-        repeat dsimp only
-        intro h
-        exact readDerefProjectedV2_frame (iteT_ok (iteF_ok h))
-      | rawPtr mu pt =>
-        repeat dsimp only
-        intro h
-        exact readDerefProjectedV2_frame (iteT_ok (iteF_ok h))
-      | _ =>
-        intro h
-        repeat
-          first
-            | have h := iteT_ok h
-            | have h := iteF_ok h
-            | have h := ite_err_ok h
-        (cases h) <;> exact ⟨rfl, rfl⟩
+  have _ := hSlot; exact readPlaceV2_copy_derefN_any h
 
 /-- `readPlaceV2_copy_frame` for the projection `.deref :: p2 :: rest2` of a
 `partialTuple` slot. -/
@@ -2907,49 +2515,7 @@ theorem readPlaceV2_copy_frame_derefN_pt {bl : List MirTy}
     (h : readPlaceV2 bl l m false ⟨k, .deref :: p2 :: rest2⟩ =
       .ok (t, o, l1, m1)) :
     l1 = l ∧ m1 = m := by
-  revert h
-  unfold readPlaceV2
-  dsimp only
-  rw [hSlot]
-  cases Trusted.MirSemantics.getElem? bl k with
-  | none =>
-    intro h
-    repeat
-      first
-        | have h := iteT_ok h
-        | have h := iteF_ok h
-        | have h := ite_err_ok h
-    (cases h) <;> exact ⟨rfl, rfl⟩
-  | some bt =>
-    repeat dsimp only
-    cases resolveIndexProjsV2 bl l m (p2 :: rest2) with
-    | error e =>
-      intro h
-      repeat
-        first
-          | have h := iteT_ok h
-          | have h := iteF_ok h
-          | have h := ite_err_ok h
-      (cases h) <;> exact ⟨rfl, rfl⟩
-    | ok rs =>
-      repeat dsimp only
-      cases bt with
-      | ref mu pt =>
-        repeat dsimp only
-        intro h
-        exact readDerefProjectedV2_frame (iteT_ok (iteF_ok h))
-      | rawPtr mu pt =>
-        repeat dsimp only
-        intro h
-        exact readDerefProjectedV2_frame (iteT_ok (iteF_ok h))
-      | _ =>
-        intro h
-        repeat
-          first
-            | have h := iteT_ok h
-            | have h := iteF_ok h
-            | have h := ite_err_ok h
-        (cases h) <;> exact ⟨rfl, rfl⟩
+  have _ := hSlot; exact readPlaceV2_copy_derefN_any h
 
 /-- `readPlaceV2_copy_frame` for the projection `.field idx fTy :: rest` of an
 `immediate` slot. -/
@@ -2961,63 +2527,7 @@ theorem readPlaceV2_copy_frame_field_imm {bl : List MirTy}
     (h : readPlaceV2 bl l m false ⟨k, .field idx fTy :: rest⟩ =
       .ok (t, o, l1, m1)) :
     l1 = l ∧ m1 = m := by
-  revert h
-  unfold readPlaceV2
-  dsimp only
-  rw [hSlot]
-  cases Trusted.MirSemantics.getElem? bl k with
-  | none =>
-    intro h
-    repeat
-      first
-        | have h := iteT_ok h
-        | have h := iteF_ok h
-        | have h := ite_err_ok h
-    (cases h) <;> exact ⟨rfl, rfl⟩
-  | some bt =>
-    repeat dsimp only
-    repeat dsimp only
-    cases resolveIndexProjsV2 bl l m (.field idx fTy :: rest) with
-    | error e =>
-      intro h
-      repeat
-        first
-          | have h := iteT_ok h
-          | have h := iteF_ok h
-          | have h := ite_err_ok h
-      (cases h) <;> exact ⟨rfl, rfl⟩
-    | ok ps =>
-      repeat dsimp only
-      repeat dsimp only
-      cases o' with
-      | none =>
-        intro h
-        repeat
-          first
-            | have h := iteT_ok h
-            | have h := iteF_ok h
-            | have h := ite_err_ok h
-        (cases h) <;> exact ⟨rfl, rfl⟩
-      | some v0 =>
-        repeat dsimp only
-        repeat dsimp only
-        cases projectValFieldV2 bt v0 ps with
-        | error e =>
-          intro h
-          repeat
-            first
-              | have h := iteT_ok h
-              | have h := iteF_ok h
-              | have h := ite_err_ok h
-          (cases h) <;> exact ⟨rfl, rfl⟩
-        | ok r =>
-          intro h
-          repeat
-            first
-              | have h := iteT_ok h
-              | have h := iteF_ok h
-              | have h := ite_err_ok h
-          (cases h) <;> exact ⟨rfl, rfl⟩
+  have _ := hSlot; exact readPlaceV2_copy_field_any h
 
 /-- `readPlaceV2_copy_frame` for the projection `.field idx fTy :: rest` of an
 `indirect` slot. -/
@@ -3029,66 +2539,7 @@ theorem readPlaceV2_copy_frame_field_ind {bl : List MirTy}
     (h : readPlaceV2 bl l m false ⟨k, .field idx fTy :: rest⟩ =
       .ok (t, o, l1, m1)) :
     l1 = l ∧ m1 = m := by
-  revert h
-  unfold readPlaceV2
-  dsimp only
-  rw [hSlot]
-  cases Trusted.MirSemantics.getElem? bl k with
-  | none =>
-    intro h
-    repeat
-      first
-        | have h := iteT_ok h
-        | have h := iteF_ok h
-        | have h := ite_err_ok h
-    (cases h) <;> exact ⟨rfl, rfl⟩
-  | some bt =>
-    repeat dsimp only
-    repeat dsimp only
-    cases resolveIndexProjsV2 bl l m (.field idx fTy :: rest) with
-    | error e =>
-      intro h
-      repeat
-        first
-          | have h := iteT_ok h
-          | have h := iteF_ok h
-          | have h := ite_err_ok h
-      (cases h) <;> exact ⟨rfl, rfl⟩
-    | ok ps =>
-      repeat dsimp only
-      repeat dsimp only
-      cases projectMemoryPlaceV2 m mp.allocId mp.offset bt [] ps with
-      | error e =>
-        intro h
-        repeat
-          first
-            | have h := iteT_ok h
-            | have h := iteF_ok h
-            | have h := ite_err_ok h
-        (cases h) <;> exact ⟨rfl, rfl⟩
-      | ok r =>
-        repeat dsimp only
-        cases r with
-        | mk lt so =>
-          repeat dsimp only
-          repeat dsimp only
-          cases loadIndirectV2 m lt ⟨mp.allocId, so⟩ with
-          | error e =>
-            intro h
-            repeat
-              first
-                | have h := iteT_ok h
-                | have h := iteF_ok h
-                | have h := ite_err_ok h
-            (cases h) <;> exact ⟨rfl, rfl⟩
-          | ok o2 =>
-            intro h
-            repeat
-              first
-                | have h := iteT_ok h
-                | have h := iteF_ok h
-                | have h := ite_err_ok h
-            (cases h) <;> exact ⟨rfl, rfl⟩
+  have _ := hSlot; exact readPlaceV2_copy_field_any h
 
 /-- `readPlaceV2_copy_frame` for the projection `.field idx fTy :: rest` of a
 `partialTuple` slot. -/
@@ -3101,97 +2552,7 @@ theorem readPlaceV2_copy_frame_field_pt {bl : List MirTy}
     (h : readPlaceV2 bl l m false ⟨k, .field idx fTy :: rest⟩ =
       .ok (t, o, l1, m1)) :
     l1 = l ∧ m1 = m := by
-  revert h
-  unfold readPlaceV2
-  dsimp only
-  rw [hSlot]
-  cases Trusted.MirSemantics.getElem? bl k with
-  | none =>
-    intro h
-    repeat
-      first
-        | have h := iteT_ok h
-        | have h := iteF_ok h
-        | have h := ite_err_ok h
-    (cases h) <;> exact ⟨rfl, rfl⟩
-  | some bt =>
-    repeat dsimp only
-    repeat dsimp only
-    cases resolveIndexProjsV2 bl l m (.field idx fTy :: rest) with
-    | error e =>
-      intro h
-      repeat
-        first
-          | have h := iteT_ok h
-          | have h := iteF_ok h
-          | have h := ite_err_ok h
-      (cases h) <;> exact ⟨rfl, rfl⟩
-    | ok ps =>
-      repeat dsimp only
-      repeat dsimp only
-      cases rest with
-      | cons a b =>
-        intro h
-        repeat
-          first
-            | have h := iteT_ok h
-            | have h := iteF_ok h
-            | have h := ite_err_ok h
-        (cases h) <;> exact ⟨rfl, rfl⟩
-      | nil =>
-        repeat dsimp only
-        repeat dsimp only
-        cases bt with
-        | tuple ts =>
-          repeat dsimp only
-          repeat dsimp only
-          cases Trusted.MirSemantics.getElem? ts idx with
-          | none =>
-            intro h
-            repeat
-              first
-                | have h := iteT_ok h
-                | have h := iteF_ok h
-                | have h := ite_err_ok h
-            (cases h) <;> exact ⟨rfl, rfl⟩
-          | some et =>
-            repeat dsimp only
-            cases Trusted.MirSemantics.getElem? fs idx with
-            | none =>
-              intro h
-              repeat
-                first
-                  | have h := iteT_ok h
-                  | have h := iteF_ok h
-                  | have h := ite_err_ok h
-              (cases h) <;> exact ⟨rfl, rfl⟩
-            | some oe =>
-              repeat dsimp only
-              cases oe with
-              | none =>
-                intro h
-                repeat
-                  first
-                    | have h := iteT_ok h
-                    | have h := iteF_ok h
-                    | have h := ite_err_ok h
-                (cases h) <;> exact ⟨rfl, rfl⟩
-              | some ev =>
-                intro h
-                repeat
-                  first
-                    | have h := iteT_ok h
-                    | have h := iteF_ok h
-                    | have h := ite_err_ok h
-                (cases h) <;> exact ⟨rfl, rfl⟩
-        | _ =>
-          intro h
-          repeat
-            first
-              | have h := iteT_ok h
-              | have h := iteF_ok h
-              | have h := ite_err_ok h
-          (cases h) <;> exact ⟨rfl, rfl⟩
+  have _ := hSlot; exact readPlaceV2_copy_field_any h
 
 /-- `readPlaceV2_copy_frame` for the projection
 `.constantIndex a b c :: rest` of an
@@ -3204,63 +2565,7 @@ theorem readPlaceV2_copy_frame_constantIndex_imm {bl : List MirTy}
     (h : readPlaceV2 bl l m false ⟨k, .constantIndex a b c :: rest⟩ =
       .ok (t, o, l1, m1)) :
     l1 = l ∧ m1 = m := by
-  revert h
-  unfold readPlaceV2
-  dsimp only
-  rw [hSlot]
-  cases Trusted.MirSemantics.getElem? bl k with
-  | none =>
-    intro h
-    repeat
-      first
-        | have h := iteT_ok h
-        | have h := iteF_ok h
-        | have h := ite_err_ok h
-    (cases h) <;> exact ⟨rfl, rfl⟩
-  | some bt =>
-    repeat dsimp only
-    repeat dsimp only
-    cases resolveIndexProjsV2 bl l m ((.constantIndex a b c) :: rest) with
-    | error e =>
-      intro h
-      repeat
-        first
-          | have h := iteT_ok h
-          | have h := iteF_ok h
-          | have h := ite_err_ok h
-      (cases h) <;> exact ⟨rfl, rfl⟩
-    | ok ps =>
-      repeat dsimp only
-      repeat dsimp only
-      cases o' with
-      | none =>
-        intro h
-        repeat
-          first
-            | have h := iteT_ok h
-            | have h := iteF_ok h
-            | have h := ite_err_ok h
-        (cases h) <;> exact ⟨rfl, rfl⟩
-      | some v0 =>
-        repeat dsimp only
-        repeat dsimp only
-        cases projectValFieldV2 bt v0 ps with
-        | error e =>
-          intro h
-          repeat
-            first
-              | have h := iteT_ok h
-              | have h := iteF_ok h
-              | have h := ite_err_ok h
-          (cases h) <;> exact ⟨rfl, rfl⟩
-        | ok r =>
-          intro h
-          repeat
-            first
-              | have h := iteT_ok h
-              | have h := iteF_ok h
-              | have h := ite_err_ok h
-          (cases h) <;> exact ⟨rfl, rfl⟩
+  have _ := hSlot; exact readPlaceV2_copy_constantIndex_any h
 
 /-- `readPlaceV2_copy_frame` for the projection
 `.constantIndex a b c :: rest` of an
@@ -3273,66 +2578,7 @@ theorem readPlaceV2_copy_frame_constantIndex_ind {bl : List MirTy}
     (h : readPlaceV2 bl l m false ⟨k, .constantIndex a b c :: rest⟩ =
       .ok (t, o, l1, m1)) :
     l1 = l ∧ m1 = m := by
-  revert h
-  unfold readPlaceV2
-  dsimp only
-  rw [hSlot]
-  cases Trusted.MirSemantics.getElem? bl k with
-  | none =>
-    intro h
-    repeat
-      first
-        | have h := iteT_ok h
-        | have h := iteF_ok h
-        | have h := ite_err_ok h
-    (cases h) <;> exact ⟨rfl, rfl⟩
-  | some bt =>
-    repeat dsimp only
-    repeat dsimp only
-    cases resolveIndexProjsV2 bl l m ((.constantIndex a b c) :: rest) with
-    | error e =>
-      intro h
-      repeat
-        first
-          | have h := iteT_ok h
-          | have h := iteF_ok h
-          | have h := ite_err_ok h
-      (cases h) <;> exact ⟨rfl, rfl⟩
-    | ok ps =>
-      repeat dsimp only
-      repeat dsimp only
-      cases projectMemoryPlaceV2 m mp.allocId mp.offset bt [] ps with
-      | error e =>
-        intro h
-        repeat
-          first
-            | have h := iteT_ok h
-            | have h := iteF_ok h
-            | have h := ite_err_ok h
-        (cases h) <;> exact ⟨rfl, rfl⟩
-      | ok r =>
-        repeat dsimp only
-        cases r with
-        | mk lt so =>
-          repeat dsimp only
-          repeat dsimp only
-          cases loadIndirectV2 m lt ⟨mp.allocId, so⟩ with
-          | error e =>
-            intro h
-            repeat
-              first
-                | have h := iteT_ok h
-                | have h := iteF_ok h
-                | have h := ite_err_ok h
-            (cases h) <;> exact ⟨rfl, rfl⟩
-          | ok o2 =>
-            intro h
-            repeat
-              first
-                | have h := iteT_ok h
-                | have h := iteF_ok h
-                | have h := ite_err_ok h
-            (cases h) <;> exact ⟨rfl, rfl⟩
+  have _ := hSlot; exact readPlaceV2_copy_constantIndex_any h
 
 /-- `readPlaceV2_copy_frame` for the projection
 `.constantIndex a b c :: rest` of a
@@ -3345,41 +2591,7 @@ theorem readPlaceV2_copy_frame_constantIndex_pt {bl : List MirTy}
     (h : readPlaceV2 bl l m false ⟨k, .constantIndex a b c :: rest⟩ =
       .ok (t, o, l1, m1)) :
     l1 = l ∧ m1 = m := by
-  revert h
-  unfold readPlaceV2
-  dsimp only
-  rw [hSlot]
-  cases Trusted.MirSemantics.getElem? bl k with
-  | none =>
-    intro h
-    repeat
-      first
-        | have h := iteT_ok h
-        | have h := iteF_ok h
-        | have h := ite_err_ok h
-    (cases h) <;> exact ⟨rfl, rfl⟩
-  | some bt =>
-    repeat dsimp only
-    repeat dsimp only
-    cases resolveIndexProjsV2 bl l m ((.constantIndex a b c) :: rest) with
-    | error e =>
-      intro h
-      repeat
-        first
-          | have h := iteT_ok h
-          | have h := iteF_ok h
-          | have h := ite_err_ok h
-      (cases h) <;> exact ⟨rfl, rfl⟩
-    | ok ps =>
-      repeat dsimp only
-      repeat dsimp only
-      intro h
-      repeat
-        first
-          | have h := iteT_ok h
-          | have h := iteF_ok h
-          | have h := ite_err_ok h
-      (cases h) <;> exact ⟨rfl, rfl⟩
+  have _ := hSlot; exact readPlaceV2_copy_constantIndex_any h
 
 /-- `readPlaceV2_copy_frame` for the projection `.downcast d :: rest` of an
 `immediate` slot. -/
@@ -3391,63 +2603,7 @@ theorem readPlaceV2_copy_frame_downcast_imm {bl : List MirTy}
     (h : readPlaceV2 bl l m false ⟨k, .downcast d :: rest⟩ =
       .ok (t, o, l1, m1)) :
     l1 = l ∧ m1 = m := by
-  revert h
-  unfold readPlaceV2
-  dsimp only
-  rw [hSlot]
-  cases Trusted.MirSemantics.getElem? bl k with
-  | none =>
-    intro h
-    repeat
-      first
-        | have h := iteT_ok h
-        | have h := iteF_ok h
-        | have h := ite_err_ok h
-    (cases h) <;> exact ⟨rfl, rfl⟩
-  | some bt =>
-    repeat dsimp only
-    repeat dsimp only
-    cases resolveIndexProjsV2 bl l m ((.downcast d) :: rest) with
-    | error e =>
-      intro h
-      repeat
-        first
-          | have h := iteT_ok h
-          | have h := iteF_ok h
-          | have h := ite_err_ok h
-      (cases h) <;> exact ⟨rfl, rfl⟩
-    | ok ps =>
-      repeat dsimp only
-      repeat dsimp only
-      cases o' with
-      | none =>
-        intro h
-        repeat
-          first
-            | have h := iteT_ok h
-            | have h := iteF_ok h
-            | have h := ite_err_ok h
-        (cases h) <;> exact ⟨rfl, rfl⟩
-      | some v0 =>
-        repeat dsimp only
-        repeat dsimp only
-        cases projectValFieldV2 bt v0 ps with
-        | error e =>
-          intro h
-          repeat
-            first
-              | have h := iteT_ok h
-              | have h := iteF_ok h
-              | have h := ite_err_ok h
-          (cases h) <;> exact ⟨rfl, rfl⟩
-        | ok r =>
-          intro h
-          repeat
-            first
-              | have h := iteT_ok h
-              | have h := iteF_ok h
-              | have h := ite_err_ok h
-          (cases h) <;> exact ⟨rfl, rfl⟩
+  have _ := hSlot; exact readPlaceV2_copy_downcast_any h
 
 /-- `readPlaceV2_copy_frame` for the projection `.downcast d :: rest` of an
 `indirect` slot. -/
@@ -3459,66 +2615,7 @@ theorem readPlaceV2_copy_frame_downcast_ind {bl : List MirTy}
     (h : readPlaceV2 bl l m false ⟨k, .downcast d :: rest⟩ =
       .ok (t, o, l1, m1)) :
     l1 = l ∧ m1 = m := by
-  revert h
-  unfold readPlaceV2
-  dsimp only
-  rw [hSlot]
-  cases Trusted.MirSemantics.getElem? bl k with
-  | none =>
-    intro h
-    repeat
-      first
-        | have h := iteT_ok h
-        | have h := iteF_ok h
-        | have h := ite_err_ok h
-    (cases h) <;> exact ⟨rfl, rfl⟩
-  | some bt =>
-    repeat dsimp only
-    repeat dsimp only
-    cases resolveIndexProjsV2 bl l m ((.downcast d) :: rest) with
-    | error e =>
-      intro h
-      repeat
-        first
-          | have h := iteT_ok h
-          | have h := iteF_ok h
-          | have h := ite_err_ok h
-      (cases h) <;> exact ⟨rfl, rfl⟩
-    | ok ps =>
-      repeat dsimp only
-      repeat dsimp only
-      cases projectMemoryPlaceV2 m mp.allocId mp.offset bt [] ps with
-      | error e =>
-        intro h
-        repeat
-          first
-            | have h := iteT_ok h
-            | have h := iteF_ok h
-            | have h := ite_err_ok h
-        (cases h) <;> exact ⟨rfl, rfl⟩
-      | ok r =>
-        repeat dsimp only
-        cases r with
-        | mk lt so =>
-          repeat dsimp only
-          repeat dsimp only
-          cases loadIndirectV2 m lt ⟨mp.allocId, so⟩ with
-          | error e =>
-            intro h
-            repeat
-              first
-                | have h := iteT_ok h
-                | have h := iteF_ok h
-                | have h := ite_err_ok h
-            (cases h) <;> exact ⟨rfl, rfl⟩
-          | ok o2 =>
-            intro h
-            repeat
-              first
-                | have h := iteT_ok h
-                | have h := iteF_ok h
-                | have h := ite_err_ok h
-            (cases h) <;> exact ⟨rfl, rfl⟩
+  have _ := hSlot; exact readPlaceV2_copy_downcast_any h
 
 /-- `readPlaceV2_copy_frame` for the projection `.downcast d :: rest` of a
 `partialTuple` slot. -/
@@ -3530,41 +2627,7 @@ theorem readPlaceV2_copy_frame_downcast_pt {bl : List MirTy}
     (h : readPlaceV2 bl l m false ⟨k, .downcast d :: rest⟩ =
       .ok (t, o, l1, m1)) :
     l1 = l ∧ m1 = m := by
-  revert h
-  unfold readPlaceV2
-  dsimp only
-  rw [hSlot]
-  cases Trusted.MirSemantics.getElem? bl k with
-  | none =>
-    intro h
-    repeat
-      first
-        | have h := iteT_ok h
-        | have h := iteF_ok h
-        | have h := ite_err_ok h
-    (cases h) <;> exact ⟨rfl, rfl⟩
-  | some bt =>
-    repeat dsimp only
-    repeat dsimp only
-    cases resolveIndexProjsV2 bl l m ((.downcast d) :: rest) with
-    | error e =>
-      intro h
-      repeat
-        first
-          | have h := iteT_ok h
-          | have h := iteF_ok h
-          | have h := ite_err_ok h
-      (cases h) <;> exact ⟨rfl, rfl⟩
-    | ok ps =>
-      repeat dsimp only
-      repeat dsimp only
-      intro h
-      repeat
-        first
-          | have h := iteT_ok h
-          | have h := iteF_ok h
-          | have h := ite_err_ok h
-      (cases h) <;> exact ⟨rfl, rfl⟩
+  have _ := hSlot; exact readPlaceV2_copy_downcast_any h
 
 /-- `readPlaceV2_copy_frame` for the projection `.index d :: rest` of an
 `immediate` slot. -/
@@ -3575,63 +2638,7 @@ theorem readPlaceV2_copy_frame_index_imm {bl : List MirTy}
     (hSlot : Trusted.MirSemantics.getElem? l k = some (.immediate o'))
     (h : readPlaceV2 bl l m false ⟨k, .index d :: rest⟩ = .ok (t, o, l1, m1)) :
     l1 = l ∧ m1 = m := by
-  revert h
-  unfold readPlaceV2
-  dsimp only
-  rw [hSlot]
-  cases Trusted.MirSemantics.getElem? bl k with
-  | none =>
-    intro h
-    repeat
-      first
-        | have h := iteT_ok h
-        | have h := iteF_ok h
-        | have h := ite_err_ok h
-    (cases h) <;> exact ⟨rfl, rfl⟩
-  | some bt =>
-    repeat dsimp only
-    repeat dsimp only
-    cases resolveIndexProjsV2 bl l m ((.index d) :: rest) with
-    | error e =>
-      intro h
-      repeat
-        first
-          | have h := iteT_ok h
-          | have h := iteF_ok h
-          | have h := ite_err_ok h
-      (cases h) <;> exact ⟨rfl, rfl⟩
-    | ok ps =>
-      repeat dsimp only
-      repeat dsimp only
-      cases o' with
-      | none =>
-        intro h
-        repeat
-          first
-            | have h := iteT_ok h
-            | have h := iteF_ok h
-            | have h := ite_err_ok h
-        (cases h) <;> exact ⟨rfl, rfl⟩
-      | some v0 =>
-        repeat dsimp only
-        repeat dsimp only
-        cases projectValFieldV2 bt v0 ps with
-        | error e =>
-          intro h
-          repeat
-            first
-              | have h := iteT_ok h
-              | have h := iteF_ok h
-              | have h := ite_err_ok h
-          (cases h) <;> exact ⟨rfl, rfl⟩
-        | ok r =>
-          intro h
-          repeat
-            first
-              | have h := iteT_ok h
-              | have h := iteF_ok h
-              | have h := ite_err_ok h
-          (cases h) <;> exact ⟨rfl, rfl⟩
+  have _ := hSlot; exact readPlaceV2_copy_index_any h
 
 /-- `readPlaceV2_copy_frame` for the projection `.index d :: rest` of an
 `indirect` slot. -/
@@ -3642,66 +2649,7 @@ theorem readPlaceV2_copy_frame_index_ind {bl : List MirTy}
     (hSlot : Trusted.MirSemantics.getElem? l k = some (.indirect mp))
     (h : readPlaceV2 bl l m false ⟨k, .index d :: rest⟩ = .ok (t, o, l1, m1)) :
     l1 = l ∧ m1 = m := by
-  revert h
-  unfold readPlaceV2
-  dsimp only
-  rw [hSlot]
-  cases Trusted.MirSemantics.getElem? bl k with
-  | none =>
-    intro h
-    repeat
-      first
-        | have h := iteT_ok h
-        | have h := iteF_ok h
-        | have h := ite_err_ok h
-    (cases h) <;> exact ⟨rfl, rfl⟩
-  | some bt =>
-    repeat dsimp only
-    repeat dsimp only
-    cases resolveIndexProjsV2 bl l m ((.index d) :: rest) with
-    | error e =>
-      intro h
-      repeat
-        first
-          | have h := iteT_ok h
-          | have h := iteF_ok h
-          | have h := ite_err_ok h
-      (cases h) <;> exact ⟨rfl, rfl⟩
-    | ok ps =>
-      repeat dsimp only
-      repeat dsimp only
-      cases projectMemoryPlaceV2 m mp.allocId mp.offset bt [] ps with
-      | error e =>
-        intro h
-        repeat
-          first
-            | have h := iteT_ok h
-            | have h := iteF_ok h
-            | have h := ite_err_ok h
-        (cases h) <;> exact ⟨rfl, rfl⟩
-      | ok r =>
-        repeat dsimp only
-        cases r with
-        | mk lt so =>
-          repeat dsimp only
-          repeat dsimp only
-          cases loadIndirectV2 m lt ⟨mp.allocId, so⟩ with
-          | error e =>
-            intro h
-            repeat
-              first
-                | have h := iteT_ok h
-                | have h := iteF_ok h
-                | have h := ite_err_ok h
-            (cases h) <;> exact ⟨rfl, rfl⟩
-          | ok o2 =>
-            intro h
-            repeat
-              first
-                | have h := iteT_ok h
-                | have h := iteF_ok h
-                | have h := ite_err_ok h
-            (cases h) <;> exact ⟨rfl, rfl⟩
+  have _ := hSlot; exact readPlaceV2_copy_index_any h
 
 /-- `readPlaceV2_copy_frame` for the projection `.index d :: rest` of a
 `partialTuple` slot. -/
@@ -3712,41 +2660,7 @@ theorem readPlaceV2_copy_frame_index_pt {bl : List MirTy}
     (hSlot : Trusted.MirSemantics.getElem? l k = some (.partialTuple fs))
     (h : readPlaceV2 bl l m false ⟨k, .index d :: rest⟩ = .ok (t, o, l1, m1)) :
     l1 = l ∧ m1 = m := by
-  revert h
-  unfold readPlaceV2
-  dsimp only
-  rw [hSlot]
-  cases Trusted.MirSemantics.getElem? bl k with
-  | none =>
-    intro h
-    repeat
-      first
-        | have h := iteT_ok h
-        | have h := iteF_ok h
-        | have h := ite_err_ok h
-    (cases h) <;> exact ⟨rfl, rfl⟩
-  | some bt =>
-    repeat dsimp only
-    repeat dsimp only
-    cases resolveIndexProjsV2 bl l m ((.index d) :: rest) with
-    | error e =>
-      intro h
-      repeat
-        first
-          | have h := iteT_ok h
-          | have h := iteF_ok h
-          | have h := ite_err_ok h
-      (cases h) <;> exact ⟨rfl, rfl⟩
-    | ok ps =>
-      repeat dsimp only
-      repeat dsimp only
-      intro h
-      repeat
-        first
-          | have h := iteT_ok h
-          | have h := iteF_ok h
-          | have h := ite_err_ok h
-      (cases h) <;> exact ⟨rfl, rfl⟩
+  have _ := hSlot; exact readPlaceV2_copy_index_any h
 
 /-- A successful non-moving read of any place leaves the locals and memory
 unchanged. -/
@@ -3757,99 +2671,28 @@ theorem readPlaceV2_copy_frame {bl : List MirTy} {l : List LocalSlot}
     l1 = l ∧ m1 = m := by
   cases place with
   | mk k projs =>
-    cases hS : Trusted.MirSemantics.getElem? l k with
-    | none =>
-      revert h
-      unfold readPlaceV2
-      repeat dsimp only
-      rw [hS]
-      cases Trusted.MirSemantics.getElem? bl k <;> (intro h; cases h)
-    | some slot =>
-      cases slot with
-      | dead =>
+    cases projs with
+    | nil => exact readPlaceV2_copy_nil_any h
+    | cons p rest =>
+      cases p with
+      | deref =>
+        cases rest with
+        | nil => exact readPlaceV2_copy_deref1_any h
+        | cons _ _ => exact readPlaceV2_copy_derefN_any h
+      | field _ _ => exact readPlaceV2_copy_field_any h
+      | constantIndex _ _ _ => exact readPlaceV2_copy_constantIndex_any h
+      | downcast _ => exact readPlaceV2_copy_downcast_any h
+      | index _ => exact readPlaceV2_copy_index_any h
+      | unsupported =>
         revert h
         unfold readPlaceV2
-        repeat dsimp only
-        rw [hS]
-        cases Trusted.MirSemantics.getElem? bl k <;> (intro h; cases h)
-      | immediate o' =>
-        cases projs with
-        | nil =>
-          exact readPlaceV2_copy_frame_nil_imm hS h
-        | cons p rest =>
-          cases p with
-          | deref =>
-            cases rest with
-            | nil =>
-              exact readPlaceV2_copy_frame_deref1_imm hS h
-            | cons p2 rest2 =>
-              exact readPlaceV2_copy_frame_derefN_imm hS h
-          | field idx fTy =>
-            exact readPlaceV2_copy_frame_field_imm hS h
-          | constantIndex a b c =>
-            exact readPlaceV2_copy_frame_constantIndex_imm hS h
-          | downcast d =>
-            exact readPlaceV2_copy_frame_downcast_imm hS h
-          | index d =>
-            exact readPlaceV2_copy_frame_index_imm hS h
-          | unsupported =>
-            revert h
-            unfold readPlaceV2
-            repeat dsimp only
-            rw [hS]
-            cases Trusted.MirSemantics.getElem? bl k <;> (intro h; cases h)
-      | indirect mp =>
-        cases projs with
-        | nil =>
-          exact readPlaceV2_copy_frame_nil_ind hS h
-        | cons p rest =>
-          cases p with
-          | deref =>
-            cases rest with
-            | nil =>
-              exact readPlaceV2_copy_frame_deref1_ind hS h
-            | cons p2 rest2 =>
-              exact readPlaceV2_copy_frame_derefN_ind hS h
-          | field idx fTy =>
-            exact readPlaceV2_copy_frame_field_ind hS h
-          | constantIndex a b c =>
-            exact readPlaceV2_copy_frame_constantIndex_ind hS h
-          | downcast d =>
-            exact readPlaceV2_copy_frame_downcast_ind hS h
-          | index d =>
-            exact readPlaceV2_copy_frame_index_ind hS h
-          | unsupported =>
-            revert h
-            unfold readPlaceV2
-            repeat dsimp only
-            rw [hS]
-            cases Trusted.MirSemantics.getElem? bl k <;> (intro h; cases h)
-      | partialTuple fs =>
-        cases projs with
-        | nil =>
-          exact readPlaceV2_copy_frame_nil_pt hS h
-        | cons p rest =>
-          cases p with
-          | deref =>
-            cases rest with
-            | nil =>
-              exact readPlaceV2_copy_frame_deref1_pt hS h
-            | cons p2 rest2 =>
-              exact readPlaceV2_copy_frame_derefN_pt hS h
-          | field idx fTy =>
-            exact readPlaceV2_copy_frame_field_pt hS h
-          | constantIndex a b c =>
-            exact readPlaceV2_copy_frame_constantIndex_pt hS h
-          | downcast d =>
-            exact readPlaceV2_copy_frame_downcast_pt hS h
-          | index d =>
-            exact readPlaceV2_copy_frame_index_pt hS h
-          | unsupported =>
-            revert h
-            unfold readPlaceV2
-            repeat dsimp only
-            rw [hS]
-            cases Trusted.MirSemantics.getElem? bl k <;> (intro h; cases h)
+        dsimp only
+        cases Trusted.MirSemantics.getElem? bl k with
+        | none => intro h; cases h
+        | some _ =>
+          cases Trusted.MirSemantics.getElem? l k with
+          | none => intro h; cases h
+          | some slot => cases slot <;> (intro h; cases h)
 
 /-! ## Discriminants -/
 
@@ -3939,7 +2782,7 @@ theorem evalOrderingDiscriminantOfVal_frame {o : Option Val}
   | some w =>
     cases w with
     | ordering ord => intro h; cases h; exact ⟨rfl, rfl⟩
-    | _ => intro h; cases h
+    | _ => exact Function.comp False.elim eq_error_not_ok
 
 /-- The discriminant of a payload enum value: the declared discriminant of
 the held variant, with the locals and memory unchanged. -/
@@ -3965,7 +2808,7 @@ theorem evalAdtDiscriminantOfVal_inv {lay : AdtEnumLayout} {ty : MirTy}
       cases hD : Trusted.MirSemantics.getElem? lay.discriminants i with
       | none => intro h; cases h
       | some d => intro h; cases h; exact ⟨rfl, rfl, i, p, d, rfl, hD, rfl⟩
-    | _ => intro h; cases h
+    | _ => exact Function.comp False.elim eq_error_not_ok
 
 /-- The discriminant of a payload enum value leaves the locals and memory
 unchanged. -/
@@ -3991,7 +2834,7 @@ theorem evalOptionDiscriminantOfVal_frame {o : Option Val}
   | some w =>
     cases w with
     | optionVal ov => cases ov <;> (intro h; cases h; exact ⟨rfl, rfl⟩)
-    | _ => intro h; cases h
+    | _ => exact Function.comp False.elim eq_error_not_ok
 
 /-- `discriminant _k` of an unprojected immediate local leaves the locals
 and memory unchanged. -/
@@ -4005,29 +2848,22 @@ theorem evalRvalueV2_discriminant_imm {bl : List MirTy} {l : List LocalSlot}
   unfold evalRvalueV2
   dsimp only
   rw [hSlot]
+  intro h
+  have h := iteF_ok h
+  revert h
   cases Trusted.MirSemantics.getElem? bl k with
   | none => intro h; cases h
   | some st =>
     cases st with
-    | enum ety =>
-      intro h
-      exact evalDiscriminantOfVal_frame (ite_err_ok (iteF_ok h))
-    | ordering =>
-      intro h
-      exact evalOrderingDiscriminantOfVal_frame (ite_err_ok (iteF_ok h))
-    | option inner =>
-      intro h
-      exact evalOptionDiscriminantOfVal_frame (ite_err_ok (iteF_ok h))
-    | adtEnum lay vs =>
-      intro h
-      exact evalAdtDiscriminantOfVal_frame (iteF_ok h)
-    | recAdt id d =>
+    | enum _ => intro h; exact evalDiscriminantOfVal_frame (ite_err_ok h)
+    | ordering => intro h; exact evalOrderingDiscriminantOfVal_frame (ite_err_ok h)
+    | option _ => intro h; exact evalOptionDiscriminantOfVal_frame (ite_err_ok h)
+    | adtEnum _ _ => intro h; exact evalAdtDiscriminantOfVal_frame h
+    | recAdt _ d =>
       cases d with
-      | adtEnum lay vs =>
-        intro h
-        exact evalAdtDiscriminantOfVal_frame (iteF_ok h)
-      | _ => intro h; cases h
-    | _ => intro h; cases h
+      | adtEnum _ _ => intro h; exact evalAdtDiscriminantOfVal_frame h
+      | _ => exact Function.comp False.elim eq_error_not_ok
+    | _ => exact Function.comp False.elim eq_error_not_ok
 
 /-- `discriminant _k` of an immediate payload enum local holding variant `i`:
 the declared discriminant of variant `i`, with the locals and memory
@@ -4068,43 +2904,47 @@ theorem evalRvalueV2_discriminant_indirect {bl : List MirTy}
   unfold evalRvalueV2
   dsimp only
   rw [hSlot]
+  intro h
+  have h := iteF_ok h
+  revert h
   cases Trusted.MirSemantics.getElem? bl k with
-  | none => intro h; cases h
+  | none => exact Function.comp False.elim eq_error_not_ok
   | some st =>
     dsimp only
-    cases loadIndirectV2 m st mp with
-    | error e =>
-      cases st with
-      | recAdt id d =>
-        cases d <;> (intro h; have h := iteF_ok h
-                     (repeat (have h := ite_err_ok h))
-                     cases h)
-      | _ =>
-        intro h
-        have h := iteF_ok h
-        repeat (have h := ite_err_ok h)
-        cases h
-    | ok o =>
-      cases st with
-      | enum ety =>
-        intro h
-        exact evalDiscriminantOfVal_frame (ite_err_ok (iteF_ok h))
-      | ordering =>
-        intro h
-        exact evalOrderingDiscriminantOfVal_frame (ite_err_ok (iteF_ok h))
-      | option inner =>
-        intro h
-        exact evalOptionDiscriminantOfVal_frame (ite_err_ok (iteF_ok h))
+    cases st with
+    | enum ety =>
+      intro h
+      have h := ite_err_ok h
+      revert h
+      cases loadIndirectV2 m (.enum ety) mp with
+      | error _ => exact Function.comp False.elim eq_error_not_ok
+      | ok _ => exact evalDiscriminantOfVal_frame
+    | ordering =>
+      intro h
+      have h := ite_err_ok h
+      revert h
+      cases loadIndirectV2 m .ordering mp with
+      | error _ => exact Function.comp False.elim eq_error_not_ok
+      | ok _ => exact evalOrderingDiscriminantOfVal_frame
+    | option inner =>
+      intro h
+      have h := ite_err_ok h
+      revert h
+      cases loadIndirectV2 m (.option inner) mp with
+      | error _ => exact Function.comp False.elim eq_error_not_ok
+      | ok _ => exact evalOptionDiscriminantOfVal_frame
+    | adtEnum lay vs =>
+      cases loadIndirectV2 m (.adtEnum lay vs) mp with
+      | error _ => exact Function.comp False.elim eq_error_not_ok
+      | ok _ => exact evalAdtDiscriminantOfVal_frame
+    | recAdt id d =>
+      cases d with
       | adtEnum lay vs =>
-        intro h
-        exact evalAdtDiscriminantOfVal_frame (iteF_ok h)
-      | recAdt id d =>
-        cases d with
-        | adtEnum lay vs =>
-          intro h
-          exact evalAdtDiscriminantOfVal_frame (iteF_ok h)
-        | _ => intro h; cases h
-      | _ => intro h; cases h
+        cases loadIndirectV2 m (.recAdt id (.adtEnum lay vs)) mp with
+        | error _ => exact Function.comp False.elim eq_error_not_ok
+        | ok _ => exact evalAdtDiscriminantOfVal_frame
+      | _ => exact Function.comp False.elim eq_error_not_ok
+    | _ => exact Function.comp False.elim eq_error_not_ok
 
 /-- `discriminant place` of a projected place, such as `(*_2).f3`, leaves
 the locals and memory unchanged. -/
@@ -4118,8 +2958,11 @@ theorem evalRvalueV2_discriminant_proj {bl : List MirTy}
   unfold evalRvalueV2
   dsimp only
   rw [hNe]
+  intro h
+  have h := iteT_ok h
+  revert h
   cases hR : readPlaceV2 bl l m false place with
-  | error e => intro h; have h := iteT_ok h; cases h
+  | error _ => intro h; cases h
   | ok r =>
     cases r with
     | mk st r2 =>
@@ -4130,26 +2973,15 @@ theorem evalRvalueV2_discriminant_proj {bl : List MirTy}
           let ⟨hla, hma⟩ := readPlaceV2_copy_frame hR
           subst hla hma
           cases st with
-          | enum ety =>
-            intro h
-            exact evalDiscriminantOfVal_frame (ite_err_ok (iteT_ok h))
-          | ordering =>
-            intro h
-            exact evalOrderingDiscriminantOfVal_frame
-              (ite_err_ok (iteT_ok h))
-          | option inner =>
-            intro h
-            exact evalOptionDiscriminantOfVal_frame (ite_err_ok (iteT_ok h))
-          | adtEnum lay vs =>
-            intro h
-            exact evalAdtDiscriminantOfVal_frame (iteT_ok h)
-          | recAdt id d =>
+          | enum _ => intro h; exact evalDiscriminantOfVal_frame (ite_err_ok h)
+          | ordering => intro h; exact evalOrderingDiscriminantOfVal_frame (ite_err_ok h)
+          | option _ => intro h; exact evalOptionDiscriminantOfVal_frame (ite_err_ok h)
+          | adtEnum _ _ => intro h; exact evalAdtDiscriminantOfVal_frame h
+          | recAdt _ d =>
             cases d with
-            | adtEnum lay vs =>
-              intro h
-              exact evalAdtDiscriminantOfVal_frame (iteT_ok h)
-            | _ => intro h; cases h
-          | _ => intro h; cases h
+            | adtEnum _ _ => intro h; exact evalAdtDiscriminantOfVal_frame h
+            | _ => exact Function.comp False.elim eq_error_not_ok
+          | _ => exact Function.comp False.elim eq_error_not_ok
 
 /-! ## Projected Copies -/
 
@@ -4203,7 +3035,7 @@ theorem evalRvalueV2_aggregateAdtEnum_inv {bl : List MirTy}
             have h3 := ite_err_ok h2
             cases h3
             exact ⟨ta, rfl, rfl⟩
-    | _ => intro h; cases h
+    | _ => exact Function.comp False.elim eq_error_not_ok
 
 /-- A payload enum aggregate whose fields are copies and moves of
 unprojected immediate locals. -/
@@ -4354,36 +3186,31 @@ theorem execCoreCallOpWithMem_vecLen {m : MemoryState}
   revert h
   unfold execCoreCallOpWithMemOutcome execAllocCoreCallOutcome
     execAllocCoreCallInfallible
+  dsimp only
   cases ta with
-  | nil => intro h; cases h
+  | nil => exact Function.comp False.elim fault_not_ok
   | cons a rest =>
     cases a with
     | mk aty av =>
       cases aty with
-      | ref mu pt =>
+      | ref _ pt =>
         cases pt with
         | vec elem =>
           cases av with
           | ptr p =>
             cases rest with
-            | cons b rest2 => intro h; cases h
+            | cons _ _ => exact Function.comp False.elim fault_not_ok
             | nil =>
               dsimp only
               cases MirTy.beq ty (.int .isize false) with
-              | false => intro h; cases h
+              | false => exact Function.comp False.elim fault_not_ok
               | true =>
                 cases hV : evalVecLen m elem p with
-                | error e => intro h; cases h
-                | ok w => intro h; cases h; exact ⟨rfl, evalVecLen_inv hV⟩
-          | _ =>
-            first
-              | intro h; cases h
-              | cases rest <;> (intro h; cases h)
-        | _ =>
-          first
-            | intro h; cases h
-            | cases rest <;> (intro h; cases h)
-      | _ => (first | (intro h; cases h) | (cases rest <;> (intro h; cases h)))
+                | error _ => exact Function.comp False.elim fault_not_ok
+                | ok _ => intro h; cases h; exact ⟨rfl, evalVecLen_inv hV⟩
+          | _ => exact Function.comp False.elim fault_not_ok
+        | _ => exact Function.comp False.elim fault_not_ok
+      | _ => exact Function.comp False.elim fault_not_ok
 
 /-- `vecDeref` leaves memory unchanged and returns a slice pointer. -/
 theorem execCoreCallOpWithMem_vecDeref {m : MemoryState}
@@ -4393,36 +3220,31 @@ theorem execCoreCallOpWithMem_vecDeref {m : MemoryState}
   revert h
   unfold execCoreCallOpWithMemOutcome execAllocCoreCallOutcome
     execAllocCoreCallInfallible
+  dsimp only
   cases ta with
-  | nil => intro h; cases h
+  | nil => exact Function.comp False.elim fault_not_ok
   | cons a rest =>
     cases a with
     | mk aty av =>
       cases aty with
-      | ref mu pt =>
+      | ref _ pt =>
         cases pt with
         | vec elem =>
           cases av with
           | ptr p =>
             cases rest with
-            | cons b rest2 => intro h; cases h
+            | cons _ _ => exact Function.comp False.elim fault_not_ok
             | nil =>
               dsimp only
               cases MirTy.beq ty (.ref .shared (.slice elem)) with
-              | false => intro h; cases h
+              | false => exact Function.comp False.elim fault_not_ok
               | true =>
                 cases hV : evalVecDeref m .shared elem p with
-                | error e => intro h; cases h
-                | ok w => intro h; cases h; exact ⟨rfl, evalVecDeref_inv hV⟩
-          | _ =>
-            first
-              | intro h; cases h
-              | cases rest <;> (intro h; cases h)
-        | _ =>
-          first
-            | intro h; cases h
-            | cases rest <;> (intro h; cases h)
-      | _ => (first | (intro h; cases h) | (cases rest <;> (intro h; cases h)))
+                | error _ => exact Function.comp False.elim fault_not_ok
+                | ok _ => intro h; cases h; exact ⟨rfl, evalVecDeref_inv hV⟩
+          | _ => exact Function.comp False.elim fault_not_ok
+        | _ => exact Function.comp False.elim fault_not_ok
+      | _ => exact Function.comp False.elim fault_not_ok
 
 /-- `vecIndex` leaves memory unchanged and returns a thin pointer. -/
 theorem execCoreCallOpWithMem_vecIndex {m : MemoryState}
@@ -4431,73 +3253,45 @@ theorem execCoreCallOpWithMem_vecIndex {m : MemoryState}
     m' = m ∧ ∃ q, v = .ptr q := by
   revert h
   unfold execCoreCallOpWithMemOutcome execAllocCoreCallOutcome
+  dsimp only
   cases ta with
-  | nil => intro h; cases h
+  | nil => exact Function.comp False.elim fault_not_ok
   | cons a rest =>
     cases a with
     | mk aty av =>
-      cases rest with
-      | nil =>
-        cases aty with
-        | ref mu pt =>
-          cases pt with
-          | vec elem => cases av <;> (intro h; cases h)
-          | _ => intro h; cases h
-        | _ => intro h; cases h
-      | cons b rest2 =>
-        cases b with
-        | mk bty bv =>
-          cases aty with
-          | ref mu pt =>
-            cases pt with
-            | vec elem =>
-              cases av with
-              | ptr p =>
+      cases aty with
+      | ref _ pt =>
+        cases pt with
+        | vec elem =>
+          cases av with
+          | ptr _ =>
+            cases rest with
+            | nil => exact Function.comp False.elim fault_not_ok
+            | cons b rest2 =>
+              cases b with
+              | mk bty bv =>
                 cases bty with
                 | int w s =>
                   cases w with
                   | isize =>
                     cases s with
-                    | true =>
-                      first
-                        | intro h; cases h
-                        | cases rest2 <;> (intro h; cases h)
+                    | true => exact Function.comp False.elim fault_not_ok
                     | false =>
                       cases bv with
-                      | scalar sv =>
+                      | scalar _ =>
                         cases rest2 with
-                        | cons c rest3 => intro h; cases h
+                        | cons _ _ => exact Function.comp False.elim fault_not_ok
                         | nil =>
                           dsimp only
                           cases MirTy.beq ty (.ref .shared elem) with
-                          | false => intro h; cases h
-                          | true =>
-                            intro h
-                            exact evalVecIndex_inv h
-                      | _ =>
-                        first
-                          | intro h; cases h
-                          | cases rest2 <;> (intro h; cases h)
-                  | _ =>
-                    first
-                      | intro h; cases h
-                      | cases rest2 <;> (intro h; cases h)
-                | _ =>
-                  first
-                    | intro h; cases h
-                    | cases rest2 <;> (intro h; cases h)
-              | _ =>
-                first
-                  | intro h; cases h
-                  | cases rest2 <;> (intro h; cases h)
-            | _ =>
-              first
-                | intro h; cases h
-                | cases rest2 <;> (intro h; cases h)
-          | _ =>
-            first
-              | intro h; cases h
-              | cases rest2 <;> (intro h; cases h)
+                          | false => exact Function.comp False.elim fault_not_ok
+                          | true => exact evalVecIndex_inv
+                      | _ => exact Function.comp False.elim fault_not_ok
+                  | _ => exact Function.comp False.elim fault_not_ok
+                | _ => exact Function.comp False.elim fault_not_ok
+          | _ => exact Function.comp False.elim fault_not_ok
+        | _ => exact Function.comp False.elim fault_not_ok
+      | _ => exact Function.comp False.elim fault_not_ok
 
 /-- `optionIsNone` leaves memory unchanged and returns a `bool`. -/
 theorem execCoreCallOpWithMem_optionIsNone {m : MemoryState}
@@ -4514,53 +3308,45 @@ theorem execCoreCallOpWithMem_optionIsNone {m : MemoryState}
   have h := ofExcept_ok h
   revert h
   unfold execCoreContractOpInfallible
+  dsimp only
   cases ta with
-  | nil => intro h; cases h
+  | nil => exact Function.comp False.elim eq_error_not_ok
   | cons a rest =>
     cases a with
     | mk aty av =>
       cases aty with
       | ref mu pt =>
         cases pt with
-        | option ii =>
+        | option _ =>
           cases av with
           | ptr p =>
             cases rest with
-            | cons b rest2 => intro h; cases h
+            | cons _ _ => exact Function.comp False.elim eq_error_not_ok
             | nil =>
               dsimp only
               intro h
               have h := ite_err_ok h
               revert h
               cases loadOptionRefV2 m mu inner p with
-              | error e => intro h; cases h
-              | ok ov => intro h; cases h; exact ⟨rfl, _, rfl⟩
-          | _ =>
-            first
-              | intro h; cases h
-              | cases rest <;> (intro h; cases h)
+              | error _ => exact Function.comp False.elim eq_error_not_ok
+              | ok _ => intro h; cases h; exact ⟨rfl, _, rfl⟩
+          | _ => exact Function.comp False.elim eq_error_not_ok
         | adtEnum lay vs =>
           cases av with
           | ptr p =>
             cases rest with
-            | cons b rest2 => intro h; cases h
+            | cons _ _ => exact Function.comp False.elim eq_error_not_ok
             | nil =>
               dsimp only
               intro h
               have h := ite_err_ok h
               revert h
               cases loadAdtRefVariantV2 m mu (.adtEnum lay vs) p with
-              | error e => intro h; cases h
-              | ok i => intro h; cases h; exact ⟨rfl, _, rfl⟩
-          | _ =>
-            first
-              | intro h; cases h
-              | cases rest <;> (intro h; cases h)
-        | _ =>
-          first
-            | intro h; cases h
-            | cases rest <;> (intro h; cases h)
-      | _ => (first | (intro h; cases h) | (cases rest <;> (intro h; cases h)))
+              | error _ => exact Function.comp False.elim eq_error_not_ok
+              | ok _ => intro h; cases h; exact ⟨rfl, _, rfl⟩
+          | _ => exact Function.comp False.elim eq_error_not_ok
+        | _ => exact Function.comp False.elim eq_error_not_ok
+      | _ => exact Function.comp False.elim eq_error_not_ok
 
 /-! ## Drops and Place Mentions -/
 

@@ -254,6 +254,19 @@ theorem list_eq_nil_of_isEmpty {α : Type} :
   | [], _ => rfl
   | _ :: _, h => by cases h
 
+private theorem evalConstLit_ok4 {ty ty' t : MirTy} {lit : ConstLit}
+    {l l1 : List LocalSlot} {m m1 : MemoryState} {ov : Option Val}
+    (h : ((match evalConstLit ty lit with
+      | .ok v => .ok (ty', some v, l, m)
+      | .error k => .error k) :
+      Except FaultKind (MirTy × Option Val × List LocalSlot × MemoryState)) =
+      .ok (t, ov, l1, m1)) :
+    l1 = l ∧ m1 = m := by
+  revert h
+  cases evalConstLit ty lit with
+  | error _ => intro h; cases h
+  | ok _ => intro h; exact ok4_inv h
+
 /-- A scalar, zero-sized or rodata-bytes constant keeps the locals and
 memory. -/
 theorem constKeep {bl : List MirTy} {l : List LocalSlot} {m : MemoryState}
@@ -267,9 +280,7 @@ theorem constKeep {bl : List MirTy} {l : List LocalSlot} {m : MemoryState}
   | scalar bits =>
     rw [hL] at h
     dsimp only at h
-    cases hE : evalConstLit c.ty (.scalar bits) with
-    | error k => rw [hE] at h; nomatch h
-    | ok v => rw [hE] at h; exact ok4_inv h
+    exact evalConstLit_ok4 h
   | zeroSized =>
     rw [hL] at h
     dsimp only at h
@@ -278,40 +289,40 @@ theorem constKeep {bl : List MirTy} {l : List LocalSlot} {m : MemoryState}
       rw [hT] at h
       dsimp only at h
       cases hD : decodeValV2 profileV2TargetEndian (.struct_ sl fs) [] with
-      | error k => rw [hD] at h; nomatch h
+      | error _ => rw [hD] at h; nomatch h
       | ok od =>
         rw [hD] at h
         cases od with
         | none => nomatch h
-        | some v => exact ok4_inv h
+        | some _ => exact ok4_inv h
     | adtEnum al vs =>
       rw [hT] at h
       dsimp only at h
       cases hD : decodeValV2 profileV2TargetEndian (.adtEnum al vs) [] with
-      | error k => rw [hD] at h; nomatch h
+      | error _ => rw [hD] at h; nomatch h
       | ok od =>
         rw [hD] at h
         cases od with
         | none => nomatch h
-        | some v => exact ok4_inv h
+        | some _ => exact ok4_inv h
     | _ =>
       rw [hT] at h
       dsimp only at h
       cases hE : evalConstLit _ ConstLit.zeroSized with
-      | error k => rw [hE] at h; nomatch h
-      | ok v => rw [hE] at h; exact ok4_inv h
+      | error _ => rw [hE] at h; nomatch h
+      | ok _ => rw [hE] at h; exact ok4_inv h
   | rodataBytes bytes =>
     rw [hL] at h
     dsimp only at h
     have h2 := ite_err_ok h
     cases hD : decodeValV2 profileV2TargetEndian c.ty
         (bytes.map rodataByteToAllocByte) with
-    | error k => rw [hD] at h2; nomatch h2
+    | error _ => rw [hD] at h2; nomatch h2
     | ok od =>
       rw [hD] at h2
       cases od with
       | none => nomatch h2
-      | some v => exact ok4_inv h2
+      | some _ => exact ok4_inv h2
   | _ =>
     unfold OpOkV2 at hOk
     dsimp only at hOk
@@ -472,47 +483,38 @@ theorem evalRvalueV2_ref_deref1 {bl : List MirTy} {l : List LocalSlot}
     | some slot =>
       cases slot with
       | dead => intro h; cases h
-      | partialTuple fs =>
+      | partialTuple _ =>
         cases bt with
-        | ref srcMut pt =>
-          dsimp only
-          cases MirTy.beq ty (.ref rm pt) <;> cases srcMut <;>
-            cases rm <;> (intro h; cases h)
+        | ref _ _ => dsimp only; intro h; cases ite_err_ok (ite_err_ok h)
         | _ => intro h; cases h
       | immediate ov =>
         cases bt with
-        | ref srcMut pt =>
+        | ref _ _ =>
           dsimp only
+          intro h
+          have h := ite_err_ok (ite_err_ok h)
           cases ov with
-          | none =>
-            cases MirTy.beq ty (.ref rm pt) <;> cases srcMut <;>
-              cases rm <;> (intro h; cases h)
+          | none => cases h
           | some x =>
-            cases MirTy.beq ty (.ref rm pt) <;> cases srcMut <;>
-              cases rm <;> (intro h; first
-                | cases h
-                | (let ⟨a, b, c⟩ := refOk_inv h
-                   exact ⟨b, c, Or.inl ⟨x, rfl, a⟩⟩))
+            let ⟨a, b, c⟩ := refOk_inv h
+            exact ⟨b, c, Or.inl ⟨x, rfl, a⟩⟩
         | _ => intro h; cases h
       | indirect mp =>
         cases bt with
         | ref srcMut pt =>
           dsimp only
+          intro h
+          have h := ite_err_ok (ite_err_ok h)
+          revert h
           cases loadIndirectV2 m (.ref srcMut pt) mp with
-          | error e =>
-            cases MirTy.beq ty (.ref rm pt) <;> cases srcMut <;>
-              cases rm <;> (intro h; cases h)
+          | error _ => intro h; cases h
           | ok o =>
             cases o with
-            | none =>
-              cases MirTy.beq ty (.ref rm pt) <;> cases srcMut <;>
-                cases rm <;> (intro h; cases h)
-            | some x =>
-              cases MirTy.beq ty (.ref rm pt) <;> cases srcMut <;>
-                cases rm <;> (intro h; first
-                  | cases h
-                  | (let ⟨_, b, c⟩ := refOk_inv h
-                     exact ⟨b, c, Or.inr ⟨mp, rfl⟩⟩))
+            | none => intro h; cases h
+            | some _ =>
+              intro h
+              let ⟨_, b, c⟩ := refOk_inv h
+              exact ⟨b, c, Or.inr ⟨mp, rfl⟩⟩
         | _ => intro h; cases h
 
 /-- `ref rm (*_k).rest` keeps the locals and memory. -/
@@ -577,7 +579,7 @@ theorem evalRvalueV2_cast_inv {bl : List MirTy} {l : List LocalSlot}
     unfold evalRvalueV2
     dsimp only
     cases evalOperandToSlotV2 bl l m o with
-    | error e => intro h; cases h
+    | error _ => intro h; cases h
     | ok r =>
       cases r with
       | mk t r2 =>
@@ -586,19 +588,22 @@ theorem evalRvalueV2_cast_inv {bl : List MirTy} {l : List LocalSlot}
           cases r3 with
           | mk la ma =>
             dsimp only
-            cases isIntLikeTy t <;> cases MirTy.beq ty cty <;>
-              cases ov with
-              | none => intro h; cases h
-              | some w =>
-                dsimp only
-                cases evalIntToIntCast w cty <;>
-                  (intro h; (cases h) <;> exact ⟨_, _, rfl⟩)
+            intro h
+            have h := ite_err_ok h
+            revert h
+            cases ov with
+            | none => intro h; cases h
+            | some w =>
+              dsimp only
+              cases evalIntToIntCast w cty with
+              | error _ => intro h; cases h
+              | ok _ => intro h; cases h; exact ⟨_, _, rfl⟩
   | inr e =>
     subst e
     unfold evalRvalueV2
     dsimp only
     cases evalOperandToSlotV2 bl l m o with
-    | error e => intro h; cases h
+    | error _ => intro h; cases h
     | ok r =>
       cases r with
       | mk t r2 =>
@@ -610,8 +615,9 @@ theorem evalRvalueV2_cast_inv {bl : List MirTy} {l : List LocalSlot}
             | none => intro h; cases h
             | some w =>
               dsimp only
-              cases evalCastKindV2 ma ty t w cty <;>
-                (intro h; (cases h) <;> exact ⟨_, _, rfl⟩)
+              cases evalCastKindV2 ma ty t w cty with
+              | error _ => intro h; cases h
+              | ok _ => intro h; cases h; exact ⟨_, _, rfl⟩
 
 /-- The field evaluation of a struct aggregate whose layout is resolved. -/
 theorem structArgs_tail {bl : List MirTy} {l : List LocalSlot}
@@ -696,6 +702,16 @@ theorem evalRvalueV2_aggregateTuple_inv {bl : List MirTy}
             (intro h; (cases h) <;> exact Or.inr ⟨ta, rfl⟩)
   | _ => intro h; cases h
 
+private theorem eq_error_not_ok {α : Type} {k : FaultKind} {r : α} :
+    (Except.error k : Except FaultKind α) ≠ .ok r := fun h => by cases h
+
+private theorem ok_val_frame {v1 v2 : Val} {l l1 : List LocalSlot}
+    {m m1 : MemoryState}
+    (h : (Except.ok (v1, l, m) :
+      Except FaultKind (Val × List LocalSlot × MemoryState)) =
+      .ok (v2, l1, m1)) :
+    l1 = l ∧ m1 = m := by cases h; exact ⟨rfl, rfl⟩
+
 /-- `ptrMetadata o` changes the locals and memory exactly as evaluating
 `o` does. -/
 theorem ptrMeta_keep {bl : List MirTy} {l : List LocalSlot}
@@ -708,7 +724,7 @@ theorem ptrMeta_keep {bl : List MirTy} {l : List LocalSlot}
   unfold evalRvalueV2
   dsimp only
   cases hE : evalOperandToSlotV2 bl l m o with
-  | error e => intro h; cases h
+  | error _ => exact Function.comp False.elim eq_error_not_ok
   | ok r =>
     cases r with
     | mk t r2 =>
@@ -717,25 +733,59 @@ theorem ptrMeta_keep {bl : List MirTy} {l : List LocalSlot}
         cases r3 with
         | mk la ma =>
           cases ov with
-          | none => intro h; cases h
+          | none => exact Function.comp False.elim eq_error_not_ok
           | some w =>
             dsimp only
-            cases t with
-            | ref mu pt =>
-              cases mu <;> cases pt <;> cases w <;> (intro h; first
-                | ((cases h) <;> exact ⟨_, _, rfl⟩)
-                | (let ⟨_, a, b⟩ := refOk_inv (ite_err_ok h)
-                   subst a
-                   subst b
-                   exact ⟨_, _, rfl⟩)
-                | (have h2 := ite_err_ok h
-                   (cases h2) <;> exact ⟨_, _, rfl⟩))
-            | rawPtr mu pt =>
-              cases pt <;> cases w <;> (intro h; first
-                | ((cases h) <;> exact ⟨_, _, rfl⟩)
-                | (have h2 := ite_err_ok h
-                   (cases h2) <;> exact ⟨_, _, rfl⟩))
-            | _ => intro h; cases h
+            intro h
+            have hKeep : l1 = la ∧ m1 = ma := by
+              revert h
+              cases t with
+              | ref mu pt =>
+                cases pt with
+                | slice _ =>
+                  cases w with
+                  | slicePtr _ _ =>
+                    dsimp only; intro h
+                    let ⟨_, a, b⟩ := refOk_inv (ite_err_ok h); exact ⟨a, b⟩
+                  | ptr _ => intro h; exact False.elim (eq_error_not_ok (ite_err_ok h))
+                  | _ => exact Function.comp False.elim eq_error_not_ok
+                | str =>
+                  cases mu with
+                  | shared =>
+                    cases w with
+                    | slicePtr _ _ =>
+                      dsimp only; intro h
+                      let ⟨_, a, b⟩ := refOk_inv (ite_err_ok h); exact ⟨a, b⟩
+                    | ptr _ => intro h; exact False.elim (eq_error_not_ok (ite_err_ok h))
+                    | _ => exact Function.comp False.elim eq_error_not_ok
+                  | _ =>
+                    cases w with
+                    | ptr _ => intro h; exact False.elim (eq_error_not_ok (ite_err_ok h))
+                    | _ => exact Function.comp False.elim eq_error_not_ok
+                | _ =>
+                  cases w with
+                  | ptr p =>
+                    dsimp only; intro h
+                    have h := ite_err_ok h
+                    revert h
+                    cases refValidInMem ma mu _ (.ptr p) with
+                    | error _ => exact Function.comp False.elim eq_error_not_ok
+                    | ok u => cases u; exact ok_val_frame
+                  | _ => exact Function.comp False.elim eq_error_not_ok
+              | rawPtr _ pt =>
+                cases pt with
+                | slice _ =>
+                  cases w with
+                  | slicePtr _ _ => dsimp only; intro h; exact ok_val_frame (ite_err_ok h)
+                  | ptr _ => dsimp only; intro h; exact ok_val_frame (ite_err_ok h)
+                  | _ => exact Function.comp False.elim eq_error_not_ok
+                | _ =>
+                  cases w with
+                  | ptr _ => dsimp only; intro h; exact ok_val_frame (ite_err_ok h)
+                  | _ => exact Function.comp False.elim eq_error_not_ok
+              | _ => exact Function.comp False.elim eq_error_not_ok
+            rw [hKeep.1, hKeep.2]
+            exact ⟨_, _, rfl⟩
 
 /-! ## Rvalues -/
 
@@ -946,103 +996,122 @@ theorem notInd_of_get {l : List LocalSlot} {k : LocalId} {old : LocalSlot}
   rw [hc] at h
   exact hN k mp h
 
+private theorem stmt_local_storageLive {body : Body} {f : FrameState}
+    {m : MemoryState} {cm : CallerMemory} {k : LocalId}
+    (hN : NoIndV2 f.locals) :
+    LocalNextV2 f cm m (evalStatementV2 body f m cm (.storageLive k)) := by
+  unfold evalStatementV2
+  dsimp only
+  cases Trusted.MirSemantics.getElem? body.locals k with
+  | none =>
+    cases Trusted.MirSemantics.getElem? f.locals k <;> exact True.intro
+  | some ty =>
+    cases hO : Trusted.MirSemantics.getElem? f.locals k with
+    | none => exact True.intro
+    | some old =>
+      dsimp only
+      cases hSet : Trusted.MirSemantics.setElem? f.locals k
+          (liveUninitSlot ty) with
+      | none => exact True.intro
+      | some l1 =>
+        dsimp only
+        cases hD : deallocateLocal m old with
+        | error _ => exact True.intro
+        | ok m1 =>
+          exact ⟨Anneal.WlpInvV2.deallocateLocal_ok_of_not_indirect
+              (notInd_of_get hN hO) hD, rfl, _, rfl, SameFrV2.refl f,
+            noInd_setElem (notInd_liveUninit ty) hN hSet⟩
+
+private theorem stmt_local_storageDead {body : Body} {f : FrameState}
+    {m : MemoryState} {cm : CallerMemory} {k : LocalId}
+    (hN : NoIndV2 f.locals) :
+    LocalNextV2 f cm m (evalStatementV2 body f m cm (.storageDead k)) := by
+  unfold evalStatementV2
+  dsimp only
+  cases Nat.beq k 0 with
+  | true => exact True.intro
+  | false =>
+    cases hO : Trusted.MirSemantics.getElem? f.locals k with
+    | none => exact True.intro
+    | some old =>
+      dsimp only
+      cases hSet : Trusted.MirSemantics.setElem? f.locals k .dead with
+      | none => exact True.intro
+      | some l1 =>
+        dsimp only
+        cases hD : deallocateLocal m old with
+        | error _ => exact True.intro
+        | ok m1 =>
+          exact ⟨Anneal.WlpInvV2.deallocateLocal_ok_of_not_indirect
+              (notInd_of_get hN hO) hD, rfl, _, rfl, SameFrV2.refl f,
+            noInd_setElem notInd_dead hN hSet⟩
+
+private theorem stmt_local_assign {body : Body} {f : FrameState}
+    {m : MemoryState} {cm : CallerMemory} {k : LocalId} {rv : Rvalue}
+    (hN : NoIndV2 f.locals) (hOk : RvOkV2 rv = true) :
+    LocalNextV2 f cm m (evalStatementV2 body f m cm (.assign ⟨k, []⟩ rv)) := by
+  unfold evalStatementV2
+  dsimp only
+  cases placeStaticTyV2 body.locals ⟨k, []⟩ with
+  | none => exact True.intro
+  | some ty =>
+    dsimp only
+    rw [show resolvePlaceDestV2 body.locals f.locals m ⟨k, []⟩ ty =
+      .ok (.local k) from rfl]
+    dsimp only
+    cases hR : evalRvalueV2 body.locals f.locals m ty rv with
+    | error _ => exact True.intro
+    | ok r =>
+      cases r with
+      | mk v r2 =>
+        cases r2 with
+        | mk l1 m1 =>
+          have hP := evalRvalueV2_pure hN hOk hR
+          dsimp only
+          cases hW : writePlaceDestV2 l1 m1 (.local k) ty v with
+          | error _ => exact True.intro
+          | ok r3 =>
+            cases r3 with
+            | mk l2 m2 =>
+              dsimp only
+              cases checkAssignCopyHazardV2 body.locals f.locals m
+                  (.local k) ty rv with
+              | error _ => exact True.intro
+              | ok _ =>
+                have hQ := writeLocal_pure hP.2 hW
+                exact ⟨hQ.1.trans hP.1, rfl, _, rfl, SameFrV2.refl f, hQ.2⟩
+
+private theorem stmt_local_placeMention {body : Body} {f : FrameState}
+    {m : MemoryState} {cm : CallerMemory} {pl : Place}
+    (hN : NoIndV2 f.locals) :
+    LocalNextV2 f cm m (evalStatementV2 body f m cm (.placeMention pl)) := by
+  unfold evalStatementV2
+  dsimp only
+  cases readPlaceV2 body.locals f.locals m false pl with
+  | error _ => exact True.intro
+  | ok r =>
+    cases r with
+    | mk t _ =>
+      dsimp only
+      cases placeMentionZstDerefV2 pl t with
+      | true => exact True.intro
+      | false => exact ⟨rfl, rfl, _, rfl, SameFrV2.refl f, hN⟩
+
 theorem stmt_local {body : Body} {f : FrameState} {m : MemoryState}
     {cm : CallerMemory} {stmt : StatementKind} (hN : NoIndV2 f.locals)
     (hOk : StmtOkV2 stmt = true) :
     LocalNextV2 f cm m (evalStatementV2 body f m cm stmt) := by
   cases stmt with
   | nop => exact ⟨rfl, rfl, _, rfl, SameFrV2.refl f, hN⟩
-  | storageLive k =>
-    unfold evalStatementV2
-    dsimp only
-    cases Trusted.MirSemantics.getElem? body.locals k with
-    | none =>
-      cases Trusted.MirSemantics.getElem? f.locals k <;> exact True.intro
-    | some ty =>
-      cases hO : Trusted.MirSemantics.getElem? f.locals k with
-      | none => exact True.intro
-      | some old =>
-        dsimp only
-        cases hSet : Trusted.MirSemantics.setElem? f.locals k
-            (liveUninitSlot ty) with
-        | none => exact True.intro
-        | some l1 =>
-          dsimp only
-          cases hD : deallocateLocal m old with
-          | error e => exact True.intro
-          | ok m1 =>
-            exact ⟨Anneal.WlpInvV2.deallocateLocal_ok_of_not_indirect
-                (notInd_of_get hN hO) hD, rfl, _, rfl, SameFrV2.refl f,
-              noInd_setElem (notInd_liveUninit ty) hN hSet⟩
-  | storageDead k =>
-    unfold evalStatementV2
-    dsimp only
-    cases Nat.beq k 0 with
-    | true => exact True.intro
-    | false =>
-      cases hO : Trusted.MirSemantics.getElem? f.locals k with
-      | none => exact True.intro
-      | some old =>
-        dsimp only
-        cases hSet : Trusted.MirSemantics.setElem? f.locals k .dead with
-        | none => exact True.intro
-        | some l1 =>
-          dsimp only
-          cases hD : deallocateLocal m old with
-          | error e => exact True.intro
-          | ok m1 =>
-            exact ⟨Anneal.WlpInvV2.deallocateLocal_ok_of_not_indirect
-                (notInd_of_get hN hO) hD, rfl, _, rfl, SameFrV2.refl f,
-              noInd_setElem notInd_dead hN hSet⟩
+  | storageLive k => exact stmt_local_storageLive hN
+  | storageDead k => exact stmt_local_storageDead hN
   | assign dst rv =>
     cases dst with
     | mk k projs =>
       cases projs with
-      | cons p ps => cases hOk
-      | nil =>
-        unfold evalStatementV2
-        dsimp only
-        cases placeStaticTyV2 body.locals ⟨k, []⟩ with
-        | none => exact True.intro
-        | some ty =>
-          dsimp only
-          rw [show resolvePlaceDestV2 body.locals f.locals m ⟨k, []⟩ ty =
-            .ok (.local k) from rfl]
-          dsimp only
-          cases hR : evalRvalueV2 body.locals f.locals m ty rv with
-          | error e => exact True.intro
-          | ok r =>
-            cases r with
-            | mk v r2 =>
-              cases r2 with
-              | mk l1 m1 =>
-                have hP := evalRvalueV2_pure hN hOk hR
-                dsimp only
-                cases hW : writePlaceDestV2 l1 m1 (.local k) ty v with
-                | error e => exact True.intro
-                | ok r3 =>
-                  cases r3 with
-                  | mk l2 m2 =>
-                    dsimp only
-                    cases checkAssignCopyHazardV2 body.locals f.locals m
-                        (.local k) ty rv with
-                    | error _ => exact True.intro
-                    | ok _ =>
-                      have hQ := writeLocal_pure hP.2 hW
-                      exact ⟨hQ.1.trans hP.1, rfl, _, rfl, SameFrV2.refl f,
-                        hQ.2⟩
-  | placeMention pl =>
-    unfold evalStatementV2
-    dsimp only
-    cases readPlaceV2 body.locals f.locals m false pl with
-    | error e => exact True.intro
-    | ok r =>
-      cases r with
-      | mk t r2 =>
-        dsimp only
-        cases placeMentionZstDerefV2 pl t with
-        | true => exact True.intro
-        | false => exact ⟨rfl, rfl, _, rfl, SameFrV2.refl f, hN⟩
+      | cons _ _ => cases hOk
+      | nil => exact stmt_local_assign hN hOk
+  | placeMention pl => exact stmt_local_placeMention hN
   | _ => cases hOk
 
 /-! ## Frame-Local Terminators -/
@@ -1101,182 +1170,218 @@ theorem targ_local {f : FrameState} {cm : CallerMemory} {m : MemoryState}
   | error k => exact True.intro
   | ok t => exact hK t
 
+private theorem term_local_switchInt {body : Body} {bb : BasicBlock}
+    {f : FrameState} {m : MemoryState} {cm : CallerMemory}
+    {ps : PanicStrategy} {hp oc : Bool} {o : Operand} {tg : SwitchTargets}
+    (hTerm : bb.terminator = .switchInt o tg) (hN : NoIndV2 f.locals)
+    (hOk : OpOkV2 o = true) :
+    LocalNextV2 f cm m (evalTerminatorV2 body bb f m cm ps hp oc) := by
+  unfold evalTerminatorV2
+  rw [hTerm]
+  dsimp only
+  cases hE : evalPrimitiveOperandV2 body.locals f.locals m o with
+  | error _ => exact True.intro
+  | ok r =>
+    cases r with
+    | mk v r2 =>
+      cases r2 with
+      | mk la ma =>
+        have hP := evalPrimitiveOperandV2_pure hN hOk hE
+        exact targ_local (fun _ => jump_local hP.1 (SameFrV2.refl f) hP.2)
+
+private theorem term_local_assert {body : Body} {bb : BasicBlock}
+    {f : FrameState} {m : MemoryState} {cm : CallerMemory}
+    {ps : PanicStrategy} {hp oc : Bool} {o : Operand} {ex : Bool}
+    {msg : AssertKind} {t : BasicBlockId} {u : UnwindAction}
+    (hTerm : bb.terminator = .assert o ex msg t u) (hN : NoIndV2 f.locals)
+    (hOk : OpOkV2 o = true) :
+    LocalNextV2 f cm m (evalTerminatorV2 body bb f m cm ps hp oc) := by
+  unfold evalTerminatorV2
+  rw [hTerm]
+  dsimp only
+  cases hE : evalPrimitiveOperandV2 body.locals f.locals m o with
+  | error _ => exact True.intro
+  | ok r =>
+    cases r with
+    | mk v r2 =>
+      cases r2 with
+      | mk la ma =>
+        have hP := evalPrimitiveOperandV2_pure hN hOk hE
+        cases v with
+        | bool b =>
+          dsimp only
+          cases b == ex with
+          | true => exact jump_local hP.1 (SameFrV2.refl f) hP.2
+          | false =>
+            cases evalAssertFailure_cases msg ps u
+                (extractCallerMemory cm ma) hp oc with
+            | inl hA => rw [hA]; exact ⟨_, rfl⟩
+            | inr hF =>
+              let ⟨_, hk⟩ := hF
+              rw [hk]
+              exact True.intro
+        | _ => exact True.intro
+
+private theorem term_local_coreCall_sliceLen {body : Body} {bb : BasicBlock}
+    {f : FrameState} {m : MemoryState} {cm : CallerMemory}
+    {ps : PanicStrategy} {hp oc : Bool} {args : List Operand}
+    {k : LocalId} {t : BasicBlockId} {u : UnwindAction}
+    (hTerm : bb.terminator = .coreCall .sliceLen args ⟨k, []⟩ (some t) u)
+    (hN : NoIndV2 f.locals) (hOk : args.all OpOkV2 = true) :
+    LocalNextV2 f cm m (evalTerminatorV2 body bb f m cm ps hp oc) := by
+  unfold evalTerminatorV2
+  rw [hTerm]
+  dsimp only
+  cases Trusted.MirSemantics.getElem? body.locals k with
+  | none => exact True.intro
+  | some ty =>
+    dsimp only
+    cases hE : evalArgOperandsV2 body.locals f.locals m args with
+    | error _ => exact True.intro
+    | ok r =>
+      cases r with
+      | mk ta r2 =>
+        cases r2 with
+        | mk la ma =>
+          have hP := evalArgOperandsV2_pure hN hOk hE
+          dsimp only
+          cases Trusted.MirSemantics.getElem? la k with
+          | none => exact True.intro
+          | some slot =>
+            cases slot with
+            | dead => exact True.intro
+            | _ =>
+              dsimp only
+              cases hC : execCoreCallOpWithMemOutcome ma .sliceLen ta ty with
+              | fault _ => exact True.intro
+              | panicked =>
+                cases corePanic_cases ps u (extractCallerMemory cm ma) hp with
+                | inl hA => rw [hA]; exact ⟨_, rfl⟩
+                | inr hF =>
+                  let ⟨_, hfk⟩ := hF
+                  rw [hfk]
+                  exact True.intro
+              | ok v mb =>
+                have hmb := sliceLen_mem hC
+                dsimp only
+                cases hW : writePlaceV2 body.locals la mb ⟨k, []⟩ ty v with
+                | error _ => exact True.intro
+                | ok r4 =>
+                  cases r4 with
+                  | mk lc mc =>
+                    have hQ := writeLocal_pure hP.2 hW
+                    exact jump_local
+                      (hQ.1.trans (hmb.trans hP.1))
+                      (SameFrV2.refl f) hQ.2
+
+private theorem term_local_panicAbort_args {body : Body} {f : FrameState}
+    {m : MemoryState} {cm : CallerMemory} {ps : PanicStrategy} {hp : Bool}
+    {args : List Operand} {u : UnwindAction} :
+    LocalNextV2 f cm m
+      (match evalArgOperandsV2 body.locals f.locals m args with
+        | .error k => .fault k
+        | .ok (typedArgs, _, mem1) =>
+          match validatePanicAbortArgs mem1 typedArgs with
+          | .error k => .fault k
+          | .ok () =>
+            evalCorePanicAbort ps u (extractCallerMemory cm mem1) hp) := by
+  cases evalArgOperandsV2 body.locals f.locals m args with
+  | error _ => exact True.intro
+  | ok r =>
+    cases r with
+    | mk ta r2 =>
+      cases r2 with
+      | mk _ ma =>
+        dsimp only
+        cases validatePanicAbortArgs ma ta with
+        | error _ => exact True.intro
+        | ok _ =>
+          cases corePanic_cases ps u (extractCallerMemory cm ma) hp with
+          | inl hA => rw [hA]; exact ⟨_, rfl⟩
+          | inr hF =>
+            let ⟨_, hk⟩ := hF
+            rw [hk]
+            exact True.intro
+
+private theorem term_local_coreCall_panicAbort {body : Body} {bb : BasicBlock}
+    {f : FrameState} {m : MemoryState} {cm : CallerMemory}
+    {ps : PanicStrategy} {hp oc : Bool} {args : List Operand}
+    {dst : Place} {u : UnwindAction}
+    (hTerm : bb.terminator = .coreCall .panicAbort args dst none u) :
+    LocalNextV2 f cm m (evalTerminatorV2 body bb f m cm ps hp oc) := by
+  unfold evalTerminatorV2
+  rw [hTerm]
+  dsimp only
+  cases !dst.projection.isEmpty with
+  | true => exact True.intro
+  | false =>
+    cases Trusted.MirSemantics.getElem? body.locals dst.localId with
+    | none => exact True.intro
+    | some ty =>
+      cases ty with
+      | never =>
+        cases Trusted.MirSemantics.getElem? f.locals dst.localId with
+        | none => exact True.intro
+        | some slot =>
+          cases slot with
+          | immediate _ => exact term_local_panicAbort_args
+          | indirect _ => exact term_local_panicAbort_args
+          | _ => exact True.intro
+      | _ => exact True.intro
+
+private theorem term_local_coreCall {S : List Nat} {body : Body}
+    {bb : BasicBlock} {f : FrameState} {m : MemoryState} {cm : CallerMemory}
+    {ps : PanicStrategy} {hp oc : Bool} {op : CoreCallOp}
+    {args : List Operand} {dst : Place} {tgt : Option BasicBlockId}
+    {u : UnwindAction}
+    (hTerm : bb.terminator = .coreCall op args dst tgt u)
+    (hN : NoIndV2 f.locals)
+    (hOk : TermOkV2 S (.coreCall op args dst tgt u) = true) :
+    LocalNextV2 f cm m (evalTerminatorV2 body bb f m cm ps hp oc) := by
+  cases op with
+  | panicAbort =>
+    cases tgt with
+    | none => exact term_local_coreCall_panicAbort hTerm
+    | some _ => cases dst with | mk _ projs => cases projs <;> cases hOk
+  | sliceLen =>
+    cases tgt with
+    | none => cases dst with | mk _ projs => cases projs <;> cases hOk
+    | some _ =>
+      cases dst with
+      | mk _ projs =>
+        cases projs with
+        | nil => exact term_local_coreCall_sliceLen hTerm hN hOk
+        | cons _ _ => cases hOk
+  | _ => exact False.elim (Bool.noConfusion hOk)
+
 theorem term_local {S : List Nat} {body : Body} {bb : BasicBlock}
     {f : FrameState} {m : MemoryState} {cm : CallerMemory}
     {ps : PanicStrategy} {hp oc : Bool} (hN : NoIndV2 f.locals)
     (hOk : TermOkV2 S bb.terminator = true)
     (hLoc : isFrameLocalTerminatorV2 bb.terminator = true) :
     LocalNextV2 f cm m (evalTerminatorV2 body bb f m cm ps hp oc) := by
-  unfold evalTerminatorV2
-  revert hOk hLoc
-  cases bb.terminator with
+  cases hT : bb.terminator with
   | goto t =>
-    intro _ _
+    unfold evalTerminatorV2
+    rw [hT]
     exact jump_local rfl (SameFrV2.refl f) hN
   | switchInt o tg =>
-    intro hOk _
-    dsimp only
-    cases hE : evalPrimitiveOperandV2 body.locals f.locals m o with
-    | error e => exact True.intro
-    | ok r =>
-      cases r with
-      | mk v r2 =>
-        cases r2 with
-        | mk la ma =>
-          have hP := evalPrimitiveOperandV2_pure hN hOk hE
-          exact targ_local (fun _ => jump_local hP.1 (SameFrV2.refl f) hP.2)
+    rw [hT] at hOk
+    exact term_local_switchInt hT hN hOk
   | assert o ex msg t u =>
-    intro hOk _
-    dsimp only
-    cases hE : evalPrimitiveOperandV2 body.locals f.locals m o with
-    | error e => exact True.intro
-    | ok r =>
-      cases r with
-      | mk v r2 =>
-        cases r2 with
-        | mk la ma =>
-          have hP := evalPrimitiveOperandV2_pure hN hOk hE
-          cases v with
-          | bool b =>
-            dsimp only
-            cases b == ex with
-            | true => exact jump_local hP.1 (SameFrV2.refl f) hP.2
-            | false =>
-              cases evalAssertFailure_cases msg ps u
-                  (extractCallerMemory cm ma) hp oc with
-              | inl hA => rw [hA]; exact ⟨_, rfl⟩
-              | inr hF =>
-                let ⟨k, hk⟩ := hF
-                rw [hk]
-                exact True.intro
-          | _ => exact True.intro
-  | unreachable => intro _ _; exact True.intro
+    rw [hT] at hOk
+    exact term_local_assert hT hN hOk
+  | unreachable =>
+    unfold evalTerminatorV2
+    rw [hT]
+    exact True.intro
   | coreCall op args dst tgt u =>
-    cases op with
-    | sliceLen =>
-      cases dst with
-      | mk k projs =>
-        cases projs with
-        | cons p ps' => intro hOk; cases tgt <;> cases hOk
-        | nil =>
-          cases tgt with
-          | none => intro hOk; cases hOk
-          | some t =>
-            intro hOk _
-            dsimp only
-            cases Trusted.MirSemantics.getElem? body.locals k with
-            | none => exact True.intro
-            | some ty =>
-              dsimp only
-              cases hE : evalArgOperandsV2 body.locals f.locals m args with
-              | error e => exact True.intro
-              | ok r =>
-                cases r with
-                | mk ta r2 =>
-                  cases r2 with
-                  | mk la ma =>
-                    have hP := evalArgOperandsV2_pure hN hOk hE
-                    dsimp only
-                    cases Trusted.MirSemantics.getElem? la k with
-                    | none => exact True.intro
-                    | some slot =>
-                      cases slot with
-                      | dead => exact True.intro
-                      | _ =>
-                        dsimp only
-                        cases hC : execCoreCallOpWithMemOutcome ma .sliceLen
-                            ta ty with
-                        | fault e => exact True.intro
-                        | panicked =>
-                          cases corePanic_cases ps u
-                              (extractCallerMemory cm ma) hp with
-                          | inl hA => rw [hA]; exact ⟨_, rfl⟩
-                          | inr hF =>
-                            let ⟨fk, hfk⟩ := hF
-                            rw [hfk]
-                            exact True.intro
-                        | ok v mb =>
-                          have hmb := sliceLen_mem hC
-                          dsimp only
-                          cases hW : writePlaceV2 body.locals la mb ⟨k, []⟩
-                              ty v with
-                          | error e => exact True.intro
-                          | ok r4 =>
-                            cases r4 with
-                            | mk lc mc =>
-                              have hQ := writeLocal_pure hP.2 hW
-                              exact jump_local
-                                (hQ.1.trans (hmb.trans hP.1))
-                                (SameFrV2.refl f) hQ.2
-    | panicAbort =>
-      cases tgt with
-      | some t => intro hOk; cases dst with
-        | mk k projs => cases projs <;> cases hOk
-      | none =>
-        intro _ _
-        dsimp only
-        cases !dst.projection.isEmpty with
-        | true => exact True.intro
-        | false =>
-          cases Trusted.MirSemantics.getElem? body.locals dst.localId with
-          | none => exact True.intro
-          | some ty =>
-            cases ty with
-            | never =>
-              cases Trusted.MirSemantics.getElem? f.locals dst.localId with
-              | none => exact True.intro
-              | some slot =>
-                cases slot with
-                | immediate _ =>
-                  dsimp only
-                  cases evalArgOperandsV2 body.locals f.locals m args with
-                  | error _ => exact True.intro
-                  | ok r =>
-                    cases r with
-                    | mk ta r2 =>
-                      cases r2 with
-                      | mk _ ma =>
-                        dsimp only
-                        cases validatePanicAbortArgs ma ta with
-                        | error _ => exact True.intro
-                        | ok _ =>
-                          cases corePanic_cases ps u
-                              (extractCallerMemory cm ma) hp with
-                          | inl hA => rw [hA]; exact ⟨_, rfl⟩
-                          | inr hF =>
-                            let ⟨k, hk⟩ := hF
-                            rw [hk]
-                            exact True.intro
-                | indirect _ =>
-                  dsimp only
-                  cases evalArgOperandsV2 body.locals f.locals m args with
-                  | error _ => exact True.intro
-                  | ok r =>
-                    cases r with
-                    | mk ta r2 =>
-                      cases r2 with
-                      | mk _ ma =>
-                        dsimp only
-                        cases validatePanicAbortArgs ma ta with
-                        | error _ => exact True.intro
-                        | ok _ =>
-                          cases corePanic_cases ps u
-                              (extractCallerMemory cm ma) hp with
-                          | inl hA => rw [hA]; exact ⟨_, rfl⟩
-                          | inr hF =>
-                            let ⟨k, hk⟩ := hF
-                            rw [hk]
-                            exact True.intro
-                | _ => exact True.intro
-            | _ => exact True.intro
-    | _ =>
-      intro hOk
-      cases dst with
-      | mk k projs => cases projs <;> cases tgt <;> cases hOk
-  | call k args dst tgt u => intro _ hLoc; cases hLoc
-  | callNe k args dst tgt u => intro _ hLoc; cases hLoc
-  | return_ => intro _ hLoc; cases hLoc
-  | _ => intro hOk; cases hOk
+    rw [hT] at hOk
+    exact term_local_coreCall hT hN hOk
+  | call _ _ _ _ _ => rw [hT] at hLoc; cases hLoc
+  | callNe _ _ _ _ _ => rw [hT] at hLoc; cases hLoc
+  | return_ => rw [hT] at hLoc; cases hLoc
+  | _ => rw [hT] at hOk; cases hOk
 
 /-! ## Frames and Calls -/
 
@@ -1456,19 +1561,26 @@ theorem call_next {p : Program} {S : List Nat} {body : Body}
                               | _ =>
                                 dsimp only
                                 cases typedArgsMatchV2 ta
-                                    ((cb.locals.drop 1).take cb.argumentCount) <;>
+                                    ((cb.locals.drop 1).take cb.argumentCount) with
+                                | false => exact True.intro
+                                | true =>
                                   cases checkArgsMatchV2 (argValues ta)
-                                    ((cb.locals.drop 1).take cb.argumentCount) <;>
-                                  cases refsValidInMemList ma
-                                    ((cb.locals.drop 1).take cb.argumentCount)
-                                    (argValues ta) <;>
-                                  cases spansPairwiseDisjoint (valueAccessSpansList ma
-                                    ((cb.locals.drop 1).take cb.argumentCount)
-                                    (argValues ta)) <;>
-                                  first
-                                    | exact True.intro
-                                    | exact ⟨hP.1, rfl, Or.inr ⟨_, _, rfl, hG,
-                                        SameFrV2.refl f, hP.2⟩⟩
+                                      ((cb.locals.drop 1).take cb.argumentCount) with
+                                  | false => exact True.intro
+                                  | true =>
+                                    cases refsValidInMemList ma
+                                        ((cb.locals.drop 1).take cb.argumentCount)
+                                        (argValues ta) with
+                                    | false => exact True.intro
+                                    | true =>
+                                      cases spansPairwiseDisjoint
+                                          (valueAccessSpansList ma
+                                            ((cb.locals.drop 1).take cb.argumentCount)
+                                            (argValues ta)) with
+                                      | false => exact True.intro
+                                      | true =>
+                                        exact ⟨hP.1, rfl, Or.inr ⟨_, _, rfl, hG,
+                                          SameFrV2.refl f, hP.2⟩⟩
 
 /-! ## Returns and Single Steps -/
 
@@ -2102,11 +2214,15 @@ theorem calleeAtReturn_mono {p : Program} {callee : DefId} {dst : Place}
     {R R' : Val → MemoryState → Prop} {s : State}
     (hR : ∀ r m, R r m → R' r m)
     (h : CalleeAtReturnV2 p callee dst t stack cm R s) :
-    CalleeAtReturnV2 p callee dst t stack cm R' s := by
-  let ⟨frame, body, bb, retTy, r, h1, h2, h3, h4, h5, h6, h7, h8, h9,
-    h10, h11, h12, h13, hD⟩ := h
-  exact ⟨frame, body, bb, retTy, r, h1, h2, h3, h4, h5, h6, h7, h8, h9,
-    h10, h11, h12, h13, fun memD a b c => hR r memD (hD memD a b c)⟩
+    CalleeAtReturnV2 p callee dst t stack cm R' s :=
+  h.elim fun frame h => h.elim fun body h => h.elim fun bb h =>
+    h.elim fun retTy h => h.elim fun r h =>
+      ⟨frame, body, bb, retTy, r, h.1, h.2.1, h.2.2.1, h.2.2.2.1,
+        h.2.2.2.2.1, h.2.2.2.2.2.1, h.2.2.2.2.2.2.1, h.2.2.2.2.2.2.2.1,
+        h.2.2.2.2.2.2.2.2.1, h.2.2.2.2.2.2.2.2.2.1,
+        h.2.2.2.2.2.2.2.2.2.2.1, h.2.2.2.2.2.2.2.2.2.2.2.1,
+        h.2.2.2.2.2.2.2.2.2.2.2.2.1,
+        fun memD a b c => hR r memD (h.2.2.2.2.2.2.2.2.2.2.2.2.2 memD a b c)⟩
 
 /-- `CalleeReturnsV2` implies the dealloc-universal checkpoint
 `CalleeAtReturnV2`. -/
@@ -2114,16 +2230,19 @@ theorem calleeReturns_at {p : Program} {callee : DefId} {dst : Place}
     {t : BasicBlockId} {stack : List FrameState} {cm : CallerMemory}
     {R : Val → MemoryState → Prop} {s : State}
     (h : CalleeReturnsV2 p callee dst t stack cm R s) :
-    CalleeAtReturnV2 p callee dst t stack cm R s := by
-  let ⟨frame, body, bb, retTy, r, memD, h1, h2, h3, h4, h5, h6, h7, h8, h9,
-    h10, h11, h12, h13, hD, _, _, hR⟩ := h
-  refine ⟨frame, body, bb, retTy, r, h1, h2, h3, h4, h5, h6, h7, h8, h9,
-    h10, h11, h12, h13, ?_⟩
-  intro memD' hD' _ _
-  rw [hD] at hD'
-  injection hD' with hE
-  subst hE
-  exact hR
+    CalleeAtReturnV2 p callee dst t stack cm R s :=
+  h.elim fun frame h => h.elim fun body h => h.elim fun bb h =>
+    h.elim fun retTy h => h.elim fun r h => h.elim fun memD h =>
+      ⟨frame, body, bb, retTy, r, h.1, h.2.1, h.2.2.1, h.2.2.2.1,
+        h.2.2.2.2.1, h.2.2.2.2.2.1, h.2.2.2.2.2.2.1, h.2.2.2.2.2.2.2.1,
+        h.2.2.2.2.2.2.2.2.1, h.2.2.2.2.2.2.2.2.2.1,
+        h.2.2.2.2.2.2.2.2.2.2.1, h.2.2.2.2.2.2.2.2.2.2.2.1,
+        h.2.2.2.2.2.2.2.2.2.2.2.2.1,
+        fun memD' hD' _ _ => by
+          rw [h.2.2.2.2.2.2.2.2.2.2.2.2.2.1] at hD'
+          injection hD' with hE
+          subst hE
+          exact h.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2⟩
 
 /-- `pureCall_summary` at the checkpoint `CalleeAtReturnV2`. -/
 theorem pureCall_summaryAt {p : Program} {S : List Nat} {callee : DefId}
