@@ -190,3 +190,18 @@ disposable copy via a non-timeout exit-`1` run (for example, temporarily
 stubbing the slow proof with `sorry` without `--allow-sorry-in-proof`, or
 lowering `maxHeartbeats`), then run `diagnose` against the original timed-out
 `Proof.lean`, `--receipt`, and `--timing-sidecar`.
+
+When `--artifacts <dir>` is passed to `diagnose`, `anneal-lsp` also reads
+`<dir>/capture/capture.json`, `<dir>/capture/capture_shards.json`, and sibling
+`Spec.lean` declarations (outside the trusted computing base) to populate
+`rust_attribution` (`scope`, `attribution_via`, `span_map_status`,
+`body_indices`, `items`, `spec_refs`, and `dependent_theorems`) and the
+`Rust Scope :` section of the text summary. If an optional, forward-looking
+`<dir>/capture/capture_spans_v1.json` sidecar matching `capture.json`'s
+SHA-256 (`capture_sha256` plus a `bodies` object or list of
+`{canonical_item_path, fn_span, blocks}` records, with
+`{stmts, stmt_count?, terminator}` per block) is present, localized statements
+and terminators resolve to Rust source spans (using `capture.json` block
+statement counts or `stmt_count` when
+`stmtIdx == bb.statements.length`); otherwise `span_map_status` reports
+`"missing"` cleanly (`cargo-anneal` does not yet emit `capture_spans_v1.json`).
