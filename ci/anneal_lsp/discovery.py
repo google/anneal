@@ -145,7 +145,7 @@ class WorkspaceContext:
             return (
                 "No prebuilt Anneal `.olean`s found (`share/anneal/prebuilt` or "
                 "`ANNEAL_LSP_LEAN_PATH`). Run `cargo anneal setup` or `python3 -I -B "
-                f"anneal/ci/prebuild_bundled_oleans.py --lean-bin {lb} --output-dir <dir>` "
+                f"ci/prebuild_bundled_oleans.py --lean-bin {lb} --output-dir <dir>` "
                 "(then set `ANNEAL_LSP_LEAN_PATH=<dir>/lib`)."
             )
         return None

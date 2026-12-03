@@ -6,7 +6,7 @@
 # This file may not be copied, modified, or distributed except according to
 # those terms.
 
-"""Unit and live-Lean integration tests for `anneal/ci/anneal-lsp`."""
+"""Unit and live-Lean integration tests for `ci/anneal-lsp`."""
 
 from __future__ import annotations
 
@@ -749,6 +749,37 @@ class DiscoveryAndProtocolTests(unittest.TestCase):
             (lk_w / "lake-manifest.json").write_text('{"version": 7}\n', encoding="utf-8")
             fp3 = discover_workspace(lk_w / "Demo.lean").fingerprint()
             self.assertNotEqual(fp2, fp3)
+
+    def test_missing_prebuilt_hint_uses_standalone_ci_path(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            fake_lean = root / "install/lean/bin/lean"
+            fake_lean.parent.mkdir(parents=True)
+            (root / "install/lean/lib/lean").mkdir(parents=True)
+            fake_lean.write_text("#!/bin/sh\n", encoding="utf-8")
+            fake_lean.chmod(0o755)
+            lean_env = _scrubbed_env({"ANNEAL_LEAN": str(fake_lean)})
+
+            for label, rel_prefix in (("standalone", Path()), ("nested", Path("anneal"))):
+                repo = root / label
+                (repo / rel_prefix / "trusted/lean").mkdir(parents=True)
+                (repo / rel_prefix / "trusted/lean/Trusted.lean").write_text("", encoding="utf-8")
+                mod = repo / rel_prefix / "theory/Mod.lean"
+                mod.parent.mkdir(parents=True)
+                mod.write_text("def k := 1\n", encoding="utf-8")
+                with mock.patch.dict(os.environ, lean_env, clear=True):
+                    ctx = discover_workspace(mod)
+                self.assertEqual(ctx.mode, "lean_dir")
+                self.assertTrue(ctx.needs_anneal_prebuilt)
+                hint = ctx.missing_artifacts_hint()
+                self.assertIsNotNone(hint)
+                assert hint is not None
+                self.assertIn("ci/prebuild_bundled_oleans.py", hint)
+                self.assertNotIn("anneal/ci/prebuild_bundled_oleans.py", hint)
+                self.assertIn(
+                    f"python3 -I -B ci/prebuild_bundled_oleans.py --lean-bin {fake_lean.resolve()}",
+                    hint,
+                )
 
     def test_sandbox_socket_and_hung_close_guards(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
