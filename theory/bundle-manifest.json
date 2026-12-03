@@ -34,6 +34,14 @@
       "sha256": "101e10211324ef455c79722c9901717945ba373770d01aa4c095ef413de7856d"
     },
     {
+      "path": "theory/Anneal/Auto.lean",
+      "sha256": "d8fc56c508512c46b994cca3f25a035d79ae81d9f862077cad6ce98aa07127ca"
+    },
+    {
+      "path": "theory/Anneal/Auto/LinCert.lean",
+      "sha256": "ad0e918e7168f6f31eac6c9b955c4767578bb0d29463139042d30b4246f1eaeb"
+    },
+    {
       "path": "theory/Anneal/Backend.lean",
       "sha256": "9927b32bed75ea32c014d195623ae6d673e635db83582cf987cdf65f3a24fb4f"
     },
@@ -59,7 +67,7 @@
     },
     {
       "path": "theory/Anneal/BitVec.lean",
-      "sha256": "de645a815d777027058d732b8bdfdea0acabcb75c408f633bfa158f83fc9d2c0"
+      "sha256": "11d43649a88ca87e37764099eb2526d5255ab49180d3518a0f1e780af4cf9984"
     },
     {
       "path": "theory/Anneal/BitVecArith.lean",

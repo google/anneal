@@ -27,15 +27,16 @@ Kernel-checked, width-parametric bit-vector algebra built strictly on Anneal's
 51-module `foundation-lock.json` foundation (no `bv_decide`, no `omega`, no
 `Std.*`, and no `Init.Data.BitVec.Lemmas`).
 
-Every core operation in `Anneal.BitVec` (`allOnes`, `getLsbD`, `and`, `or`,
-`xor`, `not`, `shl`, `ushr`, `setWidth`, `mul`, `udiv`) is definitionally equal
-(`rfl`) to its counterpart in `Init.Data.BitVec.Basic`, so downstream target
-proofs that import `Init.Data.BitVec.Basic` can apply these lemmas directly to
-standard `&&&`, `|||`, `^^^`, `~~~`, `<<<`, `>>>`, `0#w`, `*`, and `/` goals
-without casts or competing typeclass instances.
+Every core operation in `Anneal.BitVec` (`allOnes`, `getLsbD`, `getMsbD`,
+`and`, `or`, `xor`, `not`, `shl`, `ushr`, `setWidth`, `mul`, `udiv`) is
+definitionally equal (`rfl`) to its counterpart in `Init.Data.BitVec.Basic`, so
+downstream target proofs that import `Init.Data.BitVec.Basic` can apply these
+lemmas directly to standard `&&&`, `|||`, `^^^`, `~~~`, `<<<`, `>>>`, `0#w`,
+`*`, and `/` goals without casts or competing typeclass instances.
 
-1. **Bitwise & `testBit`/`getLsbD` Extensionality Core:** arbitrary-width
-   bit-extensionality, bit characterizations, and Boolean-algebra identities.
+1. **Bitwise & `testBit`/`getLsbD`/`getMsbD` Extensionality Core:**
+   arbitrary-width bit-extensionality, bit characterizations, and Boolean
+   identities.
 2. **Disjoint Bitfield Packing & Injectivity:** `disjoint_or_injective`,
    `lowMask`, and `aligned_or_bounded_injective`.
 3. **Masked-Bit / Tnum Relational Algebra:** `MaskEq` equivalence, monotonicity,
@@ -640,6 +641,11 @@ definitionally equal to `BitVec.getLsbD x i`. -/
 @[expose] def getLsbD {w : Nat} (x : BitVec w) (i : Nat) : Bool :=
   x.toNat.testBit i
 
+/-- Return the `i`-th most significant bit of `x` (or `false` for `i ≥ w`),
+definitionally equal to `BitVec.getMsbD x i`. -/
+@[expose] def getMsbD {w : Nat} (x : BitVec w) (i : Nat) : Bool :=
+  decide (i < w) && getLsbD x (w - 1 - i)
+
 /-- Bitwise AND of two `w`-bit bitvectors, definitionally equal to `x &&& y`. -/
 @[expose] def and {w : Nat} (x y : BitVec w) : BitVec w :=
   BitVec.ofNatLT (Nat.land x.toNat y.toNat) (nat_land_lt_two_pow x.isLt y.isLt)
@@ -886,6 +892,140 @@ theorem getLsbD_not_of_lt {w : Nat} (a : BitVec w) {i : Nat} (hi : i < w) :
   unfold getLsbD
   rw [toNat_setWidth]
   exact nat_testBit_mod_two_pow a.toNat v i
+
+private theorem nat_sub_one_sub_lt {w i : Nat} (hi : i < w) :
+    w - 1 - i < w := by
+  have hw : 0 < w := Nat.lt_of_le_of_lt (Nat.zero_le i) hi
+  exact Nat.lt_of_le_of_lt (Nat.sub_le (w - 1) i) (Nat.sub_lt hw Nat.one_pos)
+
+private theorem nat_sub_sub_cancel_of_lt {w j : Nat} (hj : j < w) :
+    w - 1 - (w - 1 - j) = j := by
+  have hle : j ≤ w - 1 := Nat.le_sub_one_of_lt hj
+  have h1 : (w - 1 - j) + j = w - 1 := Nat.sub_add_cancel hle
+  have h2 := congrArg (fun z => z - (w - 1 - j)) h1
+  rw [Nat.add_comm (w - 1 - j) j, Nat.add_sub_cancel] at h2
+  exact h2.symm
+
+/-- Definitional bridge from `getMsbD` to `getLsbD`. -/
+theorem getMsbD_eq_getLsbD {w : Nat} (x : BitVec w) (i : Nat) :
+    getMsbD x i = (decide (i < w) && getLsbD x (w - 1 - i)) :=
+  rfl
+
+/-- `getMsbD` at an in-bounds index `i < w` equals `getLsbD x (w - 1 - i)`. -/
+theorem getMsbD_of_lt {w : Nat} (x : BitVec w) {i : Nat} (hi : i < w) :
+    getMsbD x i = getLsbD x (w - 1 - i) := by
+  unfold getMsbD
+  rw [decide_eq_true hi, Bool.true_and]
+
+/-- Any MSB index `i ≥ w` of a `w`-bit bitvector is `false`. -/
+theorem getMsbD_ge {w : Nat} (x : BitVec w) {i : Nat} (hi : w ≤ i) :
+    getMsbD x i = false := by
+  unfold getMsbD
+  rw [decide_eq_false (Nat.not_lt_of_ge hi), Bool.false_and]
+
+/-- Bitwise extensionality for `BitVec w` via `getMsbD`. -/
+theorem eq_of_getMsbD_eq {w : Nat} {a b : BitVec w}
+    (h : ∀ i, i < w → getMsbD a i = getMsbD b i) : a = b := by
+  apply eq_of_getLsbD_eq
+  intro j hj
+  have hi : w - 1 - j < w := nat_sub_one_sub_lt hj
+  have hm := h (w - 1 - j) hi
+  rw [getMsbD_of_lt a hi, getMsbD_of_lt b hi, nat_sub_sub_cancel_of_lt hj] at hm
+  exact hm
+
+/-- `getMsbD` of `BitVec.ofNat w n`. -/
+@[simp] theorem getMsbD_ofNat (w n i : Nat) :
+    getMsbD (BitVec.ofNat w n) i = (decide (i < w) && n.testBit (w - 1 - i)) := by
+  unfold getMsbD
+  cases Nat.lt_or_ge i w with
+  | inl hi =>
+    rw [decide_eq_true hi, Bool.true_and, getLsbD_ofNat,
+      decide_eq_true (nat_sub_one_sub_lt hi), Bool.true_and]
+  | inr hge =>
+    rw [decide_eq_false (Nat.not_lt_of_ge hge), Bool.false_and, Bool.false_and]
+
+/-- `getMsbD` of `0#w`. -/
+@[simp] theorem getMsbD_zero (w i : Nat) :
+    getMsbD (BitVec.ofNat w 0) i = false := by
+  unfold getMsbD
+  rw [getLsbD_zero, Bool.and_false]
+
+/-- `getMsbD` of `allOnes w`. -/
+@[simp] theorem getMsbD_allOnes (w i : Nat) :
+    getMsbD (allOnes w) i = decide (i < w) := by
+  unfold getMsbD
+  cases Nat.lt_or_ge i w with
+  | inl hi =>
+    rw [decide_eq_true hi, Bool.true_and, getLsbD_allOnes,
+      decide_eq_true (nat_sub_one_sub_lt hi)]
+  | inr hge =>
+    rw [decide_eq_false (Nat.not_lt_of_ge hge), Bool.false_and]
+
+/-- `getMsbD` of `and a b`. -/
+@[simp] theorem getMsbD_and {w : Nat} (a b : BitVec w) (i : Nat) :
+    getMsbD (and a b) i = (getMsbD a i && getMsbD b i) := by
+  unfold getMsbD
+  rw [getLsbD_and]
+  cases decide (i < w) <;> rfl
+
+/-- `getMsbD` of `or a b`. -/
+@[simp] theorem getMsbD_or {w : Nat} (a b : BitVec w) (i : Nat) :
+    getMsbD (or a b) i = (getMsbD a i || getMsbD b i) := by
+  unfold getMsbD
+  rw [getLsbD_or]
+  cases decide (i < w) <;> rfl
+
+/-- `getMsbD` of `xor a b`. -/
+@[simp] theorem getMsbD_xor {w : Nat} (a b : BitVec w) (i : Nat) :
+    getMsbD (xor a b) i = (getMsbD a i != getMsbD b i) := by
+  unfold getMsbD
+  rw [getLsbD_xor]
+  cases decide (i < w) <;> rfl
+
+/-- `getMsbD` of `not a`. -/
+@[simp] theorem getMsbD_not {w : Nat} (a : BitVec w) (i : Nat) :
+    getMsbD (not a) i = (decide (i < w) && !getMsbD a i) := by
+  unfold getMsbD
+  cases Nat.lt_or_ge i w with
+  | inl hi =>
+    rw [decide_eq_true hi, Bool.true_and, Bool.true_and, Bool.true_and,
+      getLsbD_not_of_lt a (nat_sub_one_sub_lt hi)]
+  | inr hge =>
+    rw [decide_eq_false (Nat.not_lt_of_ge hge), Bool.false_and, Bool.false_and]
+
+/-- `getMsbD` of `not a` at an in-bounds index `i < w`. -/
+theorem getMsbD_not_of_lt {w : Nat} (a : BitVec w) {i : Nat} (hi : i < w) :
+    getMsbD (not a) i = !getMsbD a i := by
+  rw [getMsbD_not, decide_eq_true hi, Bool.true_and]
+
+/-- `getMsbD` of `shl a k`. -/
+@[simp] theorem getMsbD_shl {w : Nat} (a : BitVec w) (k i : Nat) :
+    getMsbD (shl a k) i =
+      (decide (i < w) && (decide (k ≤ w - 1 - i) && getLsbD a (w - 1 - i - k))) := by
+  unfold getMsbD
+  cases Nat.lt_or_ge i w with
+  | inl hi =>
+    rw [decide_eq_true hi, Bool.true_and, Bool.true_and, getLsbD_shl,
+      decide_eq_true (nat_sub_one_sub_lt hi), Bool.true_and]
+  | inr hge =>
+    rw [decide_eq_false (Nat.not_lt_of_ge hge), Bool.false_and, Bool.false_and]
+
+/-- `getMsbD` of `ushr a k`. -/
+@[simp] theorem getMsbD_ushr {w : Nat} (a : BitVec w) (k i : Nat) :
+    getMsbD (ushr a k) i = (decide (i < w) && getLsbD a (w - 1 - i + k)) := by
+  unfold getMsbD
+  rw [getLsbD_ushr]
+
+/-- `getMsbD` of `setWidth v a`. -/
+@[simp] theorem getMsbD_setWidth {w : Nat} (v : Nat) (a : BitVec w) (i : Nat) :
+    getMsbD (setWidth v a) i = (decide (i < v) && getLsbD a (v - 1 - i)) := by
+  unfold getMsbD
+  cases Nat.lt_or_ge i v with
+  | inl hi =>
+    rw [decide_eq_true hi, Bool.true_and, Bool.true_and, getLsbD_setWidth,
+      decide_eq_true (nat_sub_one_sub_lt hi), Bool.true_and]
+  | inr hge =>
+    rw [decide_eq_false (Nat.not_lt_of_ge hge), Bool.false_and, Bool.false_and]
 
 /-- `testBit` characterization of `0#w`. -/
 theorem testBit_zero (w i : Nat) :

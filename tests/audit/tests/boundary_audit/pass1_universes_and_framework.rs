@@ -1327,3 +1327,141 @@ fn rejects_unlisted_and_wrong_arity_envelope_canonical_roots() {
     assert_eq!(err_ctor.code, 2, "{err_ctor}");
     assert!(err_ctor.message.contains("canonical root type check"), "{err_ctor}");
 }
+
+/// Verifies that bundled `Anneal.Auto`, `Anneal.Auto.LinCert`, updated
+/// `Anneal.BitVec` (`getMsbD`), and non-bundled `Anneal.Auto.Canaries` pass
+/// Pass-1 `"preflight"`, parallel compilation, and full Lean kernel replay
+/// onto `foundation-lock.json` under strictly `{propext}` (zero `Quot.sound`,
+/// zero `Classical.choice`, zero `partial`/`._unsafe_rec`), and that
+/// `theory/bundle-manifest.json` registers `Auto.lean` and `Auto/LinCert.lean`
+/// while excluding `Auto/Canaries.lean`.
+#[test]
+fn anneal_auto_lincert_pass1_replay_and_propext_only() {
+    let checkout = repo_root();
+    let (_, manifest) =
+        bundle::load_theory_bundle_manifest(&checkout).expect("load theory/bundle-manifest.json");
+    let manifest_paths: BTreeSet<String> =
+        manifest.modules.iter().map(|m| m.path.clone()).collect();
+    assert!(
+        manifest_paths.contains("theory/Anneal/Auto.lean"),
+        "bundle-manifest.json must bundle theory/Anneal/Auto.lean"
+    );
+    assert!(
+        manifest_paths.contains("theory/Anneal/Auto/LinCert.lean"),
+        "bundle-manifest.json must bundle theory/Anneal/Auto/LinCert.lean"
+    );
+    assert!(
+        !manifest_paths.contains("theory/Anneal/Auto/Canaries.lean"),
+        "bundle-manifest.json must exclude theory/Anneal/Auto/Canaries.lean"
+    );
+
+    let fix = TempFixture::new(Some(HEADER));
+    // Copy the full `trusted/lean/` tree so Pass-1 `"audit"` enforces every
+    // required `Trusted.*` module (including `Trusted.MirSemantics`).
+    let dst_trusted = fix.root.join("trusted/lean");
+    fs::remove_dir_all(&dst_trusted).unwrap();
+    copy_dir_all(&checkout.join("trusted/lean"), &dst_trusted).unwrap();
+    // Copy the import closure of `Anneal.Auto.Canaries` plus the `Anneal.MirWp`
+    // modules required unconditionally by `TrustedBoundary.lean`'s Pass-1
+    // `"audit"` whenever `Trusted.MirSemantics` is present (omitting them
+    // fails with `policy:missing required theory module Anneal.MirWp`).
+    let theory_files = [
+        "theory/Anneal/NatBitwise.lean",
+        "theory/Anneal/InitLemmas.lean",
+        "theory/Anneal/LinearArith.lean",
+        "theory/Anneal/Framework/StepWp.lean",
+        "theory/Anneal/BitVec.lean",
+        "theory/Anneal/PureLift/BvLin.lean",
+        "theory/Anneal/BitTrieLrat.lean",
+        "theory/Anneal/MirWp/Core.lean",
+        "theory/Anneal/MirWp/Execution.lean",
+        "theory/Anneal/MirWp/Reflection.lean",
+        "theory/Anneal/MirWp/Scalars.lean",
+        "theory/Anneal/MirWp/V2Memory.lean",
+        "theory/Anneal/MirWp.lean",
+        "theory/Anneal/MirWp/Canaries.lean",
+        "theory/Anneal/Auto/LinCert.lean",
+        "theory/Anneal/Auto.lean",
+        "theory/Anneal/Auto/Canaries.lean",
+    ];
+    for rel in theory_files {
+        let dst = fix.root.join(rel);
+        fs::create_dir_all(dst.parent().unwrap()).unwrap();
+        fs::copy(checkout.join(rel), dst).unwrap();
+    }
+
+    let mut checker = Checker::new(&fix.root, None).unwrap();
+    checker.set_require_mir_wp(false);
+    let report = checker.run().unwrap();
+    assert_eq!(report["replay"], json!(true), "{report}");
+    let graph_obj = report["graph"].as_object().unwrap();
+    for mod_name in [
+        "Anneal.Auto.LinCert",
+        "Anneal.Auto",
+        "Anneal.Auto.Canaries",
+        "Anneal.BitVec",
+    ] {
+        assert!(
+            graph_obj.contains_key(mod_name),
+            "expected audited module {mod_name} in Pass-1 graph"
+        );
+    }
+
+    let check_script = checker.stage().join("CheckAutoPropextAndNoUnsafeRec.lean");
+    let lib_dir = checker.stage().join("lib");
+    let theory_lib_dir = checker.stage().join("theory-lib");
+    let lincert_olean = theory_lib_dir.join("Anneal/Auto/LinCert.olean");
+    let auto_olean = theory_lib_dir.join("Anneal/Auto.olean");
+    let canaries_olean = theory_lib_dir.join("Anneal/Auto/Canaries.olean");
+    let bitvec_olean = theory_lib_dir.join("Anneal/BitVec.olean");
+    run_lean_script(
+        &mut checker,
+        "check-auto-propext-and-no-unsafe-rec",
+        &check_script,
+        &format!(
+            r#"import Lean
+open Lean in
+def main : IO Unit := do
+  let sysroot := (← IO.appDir).parent.get!
+  initSearchPath sysroot [{:?}, {:?}]
+  unsafe enableInitializersExecution
+  let env ← importModules #[{{ module := `Anneal.Auto.Canaries }}] {{}}
+    (trustLevel := 0) (loadExts := true) (level := .private)
+  let targetMods : Array Name :=
+    #[`Anneal.Auto.LinCert, `Anneal.Auto, `Anneal.Auto.Canaries, `Anneal.BitVec]
+  let mut targetModIdxs : Array ModuleIdx := #[]
+  for modName in targetMods do
+    match env.getModuleIdx? modName with
+    | some idx => targetModIdxs := targetModIdxs.push idx
+    | none => throw (IO.userError s!"missing imported module: {{modName}}")
+  for oleanPath in [{:?}, {:?}, {:?}, {:?}] do
+    let (data, _) ← readModuleData (System.FilePath.mk oleanPath)
+    if data.constants.isEmpty then
+      throw (IO.userError s!"empty constant list in {{oleanPath}}")
+    for ci in data.constants do
+      if ci.isPartial || ci.name.toString.endsWith "._unsafe_rec" then
+        throw (IO.userError s!"unexpected partial/_unsafe_rec constant: {{ci.name}}")
+    for n in data.extraConstNames do
+      if n.toString.endsWith "._unsafe_rec" then
+        throw (IO.userError s!"unexpected extra _unsafe_rec constant: {{n}}")
+  let mut checkedCount : Nat := 0
+  for (n, ci) in env.constants.map₁.toList do
+    match env.getModuleIdxFor? n with
+    | some idx =>
+      if targetModIdxs.contains idx then
+        checkedCount := checkedCount + 1
+        if ci.isPartial || n.toString.endsWith "._unsafe_rec" then
+          throw (IO.userError s!"unexpected partial/_unsafe_rec constant in env: {{n}}")
+        let (axs, _) ← (Lean.collectAxioms n : CoreM (Array Name)).toIO
+          {{ fileName := "check", fileMap := default }} {{ env := env }}
+        for ax in axs do
+          if ax != `propext then
+            throw (IO.userError s!"disallowed axiom {{ax}} in {{n}}")
+    | none => pure ()
+  if checkedCount == 0 then
+    throw (IO.userError "checked zero constants across target modules")
+"#,
+            theory_lib_dir, lib_dir, lincert_olean, auto_olean, canaries_olean, bitvec_olean
+        ),
+    );
+}
