@@ -94,10 +94,12 @@ cargo +nightly-2026-05-31 test --locked --offline \
 ```
 
 Invoke the built binary directly against `rustc` arguments or as
-`RUSTC_WRAPPER` in Cargo. This skeleton enforces crate/signature gates and
-attaches `mir_body_walk_unimplemented` to every function so reports fail closed
-with zero admitted lines until body walking lands (reports from this revision
-are not admission or Pareto measurements). Set `LD_LIBRARY_PATH` to include the
+`RUSTC_WRAPPER` in Cargo. Call-target admission gates land in a follow-up PR,
+so any function containing a `Call` terminator carries
+`call_target_walk_unimplemented` and fails closed with zero admitted lines
+until call-target classification lands (standalone reports from this revision
+are not full Pareto or call-graph admission measurements). Set `LD_LIBRARY_PATH`
+to include the
 pinned nightly toolchain's `lib/` directory and run Cargo on that same pinned
 nightly. Unless `ANNEAL_CORPUS_SCAN_NO_PINNED_FLAGS=1` is set, target crate
 invocations strip `-Cincremental` (so disk-cached incremental queries cannot

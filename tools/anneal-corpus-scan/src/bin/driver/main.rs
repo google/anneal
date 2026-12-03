@@ -22,6 +22,7 @@ extern crate rustc_span;
 
 mod classify;
 mod ctfe;
+mod walker;
 
 use std::{
     cell::RefCell,
@@ -37,8 +38,8 @@ use std::{
 };
 
 use anneal_corpus_scan::{
-    COMPOSITE_PARENTS, MacroOrigin, RawFunctionInput, ScanMetadata, TaxonomyRegistry,
-    finalize_crate_report,
+    COMPOSITE_PARENTS, MacroOrigin, RawFunctionInput, RawUnsafeOp, ScanMetadata, TaxonomyRegistry,
+    UnsafeOpClass, finalize_crate_report,
 };
 use rustc_abi::ExternAbi;
 use rustc_ast::expand::allocator::AllocatorKind;
@@ -56,11 +57,10 @@ use rustc_span::{DUMMY_SP, FileName, Span, def_id::LOCAL_CRATE, hygiene::*, sym}
 const PIN_STR: &str = "-Copt-level=0 -Cdebug-assertions=no -Coverflow-checks=no -Zmir-preserve-ub -Zmir-opt-level=0 -Zthreads=1";
 const TAINT_BLK: &str = "crate_tainted_errors_and_mir_phase";
 const FFI_BLK: &str = "item_extern_ffi_and_non_rust_abi";
-const UNIMPL_BLK: &str = "mir_body_walk_unimplemented";
 static TMP_SEQ: AtomicUsize = AtomicUsize::new(0);
 type Lines = std::collections::BTreeSet<(String, u32)>;
 
-struct SpanCtx {
+pub(crate) struct SpanCtx {
     root: PathBuf,
     odir: Option<PathBuf>,
     canon: RefCell<HashMap<PathBuf, PathBuf>>,
@@ -131,7 +131,7 @@ impl SpanCtx {
         cs
     }
 
-    fn add(&self, tcx: TyCtxt<'_>, rec: &mut RawFunctionInput, sp: Span) {
+    pub(crate) fn add(&self, tcx: TyCtxt<'_>, rec: &mut RawFunctionInput, sp: Span) {
         if sp.is_dummy() {
             return;
         }
@@ -158,6 +158,14 @@ pub(crate) fn blk(rec: &mut RawFunctionInput, id: &str) {
 fn add_unit(m: &mut ScanMetadata, id: &str) {
     m.crate_level_blockers.insert(id.into());
     m.unit_level_blockers.insert(id.into());
+}
+
+pub(crate) fn uop(rec: &mut RawFunctionInput, class: UnsafeOpClass, id: &str, sp: Span) {
+    rec.unsafe_ops.push(RawUnsafeOp {
+        op_class_id: class,
+        construct_id: id.into(),
+        origin: origin_of(sp),
+    });
 }
 
 // Matches `capture.rs#check_no_ambient_builtin_macros`.
@@ -419,8 +427,6 @@ impl rustc_driver::Callbacks for DriverCallbacks {
                 is_macro_generated: dsp.from_expansion(),
                 ..Default::default()
             };
-            // Fail closed until MIR statement/type/callee walking lands.
-            blk(&mut rec, UNIMPL_BLK);
             ctx.add(tcx, &mut rec, dsp);
             if catch_unwind(AssertUnwindSafe(|| {
                 let st = tcx.mir_drops_elaborated_and_const_checked(def);
@@ -433,11 +439,8 @@ impl rustc_driver::Callbacks for DriverCallbacks {
                     {
                         blk(r, TAINT_BLK);
                     }
-                    let _ = classify::classify_body(tcx, b, r);
-                    b.basic_blocks.iter().for_each(|bb| {
-                        bb.statements.iter().for_each(|s| ctx.add(tcx, r, s.source_info.span));
-                        bb.terminator.iter().for_each(|t| ctx.add(tcx, r, t.source_info.span));
-                    });
+                    let exempt = classify::classify_body(tcx, b, r);
+                    walker::walk_body(tcx, def, b, r, &ctx, &exempt);
                 };
                 if st.is_stolen() {
                     blk(&mut rec, TAINT_BLK);
