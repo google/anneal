@@ -22,6 +22,7 @@
 //! Optionally exports a Pass-1 Lean 4 structural parity module pairing
 //! `Trusted.CppAst.CppRecordDef` with `Anneal.RepAlgebra.Geometry`.
 
+pub mod c_asserts;
 pub mod check;
 pub mod cpp_bundle;
 pub mod lean_emit;
@@ -30,11 +31,16 @@ pub mod report;
 pub mod rust_desc;
 
 #[cfg(test)]
+mod export_tests;
+#[cfg(test)]
 mod tests;
 
 use std::collections::BTreeMap;
 
-pub use check::{check_ffi, CheckOutcome, MatchedRecord};
+pub use c_asserts::emit_c_asserts;
+pub use check::{
+    check_ffi, CheckOutcome, MatchedEnum, MatchedExport, MatchedRecord, VerifiedTargetPolicy,
+};
 pub use cpp_bundle::{parse_cpp_bundle, CppBundle};
 pub use lean_emit::emit_lean_parity;
 pub use print_type_sizes::{
@@ -43,9 +49,9 @@ pub use print_type_sizes::{
 };
 pub use report::{
     CheckReport, Diagnostic, DiagnosticCategory, DiagnosticCode, PaddingKind, PaddingRegionReport,
-    PaddingResolution, ParseError,
+    PaddingResolution, ParseError, Warning, WarningCode,
 };
-pub use rust_desc::{parse_rust_descriptor_json, RustFfiDescriptor};
+pub use rust_desc::{parse_rust_descriptor_json, FfiDirection, RustFfiDescriptor};
 
 /// High-level verification entry point combining a `RawCppBundle` JSON string
 /// with an optional Rust FFI JSON descriptor and optional
@@ -98,6 +104,8 @@ pub fn verify_ffi_inputs(
         outcome.report.diagnostics.extend(cross_diags);
         outcome.report.ok = false;
         outcome.matched_records.clear();
+        outcome.matched_enums.clear();
+        outcome.matched_exports.clear();
     }
     Ok(outcome)
 }

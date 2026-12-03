@@ -372,7 +372,7 @@ fn render_cpp_ty(ty: &CppType) -> Result<String, ParseError> {
     Ok(match ty {
         CppType::Void => "CppTy.void".to_owned(),
         CppType::Bool => "CppTy.bool".to_owned(),
-        CppType::Int { bits, signed, is_char_like } => {
+        CppType::Int { bits, signed, is_char_like, .. } => {
             let w = match bits {
                 8 => "CppIntWidth.w8",
                 16 => "CppIntWidth.w16",

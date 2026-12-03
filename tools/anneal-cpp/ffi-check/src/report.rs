@@ -79,7 +79,10 @@ pub enum DiagnosticCode {
     EnumWidthMismatch,
     EnumSignednessMismatch,
     EnumValidityUnverified,
+    EnumTypeMismatch,
+    EnumDiscriminantMismatch,
     PointerMutOrNullMismatch,
+    ConstConsistencyViolation,
     ArrayLenMismatch,
     UnsupportedType,
     MissingCppFunction,
@@ -87,6 +90,8 @@ pub enum DiagnosticCode {
     CxxMethodAsExternC,
     CallingConvMismatch,
     VariadicMismatch,
+    UnprototypedDeclaration,
+    ExportDefinedInCpp,
     ParamCountMismatch,
     AbiPassingMismatch,
     ExtendSignMismatch,
@@ -97,6 +102,27 @@ pub enum DiagnosticCode {
     NonTriviallyCopyableByValue,
     CxxBasesUnsupported,
     PrintTypeSizesMismatch,
+}
+
+/// Stable machine-readable non-fatal warning identifier.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum WarningCode {
+    /// An exported Rust function takes a parameter with extra validity
+    /// invariants (`bool`, field-less `enum`, or non-null reference/pointer)
+    /// that C callers must uphold.
+    ExportValidityObligation,
+}
+
+/// One non-fatal FFI disclosure warning (does not fail ABI parity checks).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Warning {
+    pub code: WarningCode,
+    pub subject: String,
+    pub message: String,
+    /// Explicit non-omission caveat noting that non-flagged parameters still
+    /// carry baseline byte-initialization validity obligations.
+    pub baseline_validity_caveat: String,
 }
 
 /// One fail-closed FFI violation.
@@ -147,6 +173,8 @@ pub struct CheckReport {
     pub functions_checked: usize,
     pub padding_regions: Vec<PaddingRegionReport>,
     pub diagnostics: Vec<Diagnostic>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<Warning>,
 }
 
 impl CheckReport {
@@ -192,6 +220,11 @@ impl CheckReport {
             let _ =
                 writeln!(out, "error[{}] ({:?}) {}: {}", idx + 1, d.code, d.subject, d.message,);
             let _ = writeln!(out, "  fix: {}", d.remediation);
+        }
+        for (idx, w) in self.warnings.iter().enumerate() {
+            let _ =
+                writeln!(out, "warning[{}] ({:?}) {}: {}", idx + 1, w.code, w.subject, w.message);
+            let _ = writeln!(out, "  note: {}", w.baseline_validity_caveat);
         }
         out
     }

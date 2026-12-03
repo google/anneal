@@ -8,13 +8,14 @@
 
 use std::{collections::BTreeMap, process::ExitCode};
 
-use anneal_ffi_check::{emit_lean_parity, verify_ffi_inputs};
+use anneal_ffi_check::{emit_c_asserts, emit_lean_parity, verify_ffi_inputs};
 
 const USAGE: &str = "\
 usage: anneal-ffi-check --cpp-bundle BUNDLE.json \\
          [--rust-ffi RUST_FFI.json] [--rust-type-sizes SIZES.txt] \\
          [--map RUST=CPP]... [--format human|json] \\
-         [--emit-lean OUT.lean|-] [--lean-namespace NS]
+         [--emit-lean OUT.lean|-] [--lean-namespace NS] \\
+         [--emit-c-asserts OUT.h|-]
 
 Checks C/C++ <-> Rust FFI layout, padding, scalar/enum, ABI passing,
 calling-convention, and unwind-safety parity.
@@ -41,6 +42,7 @@ where
     let mut format = OutputFormat::Human;
     let mut emit_lean_path: Option<String> = None;
     let mut lean_namespace = "Anneal.FfiParity".to_owned();
+    let mut emit_c_asserts_path: Option<String> = None;
 
     while let Some(arg) = args.next() {
         let mut next_val = |flag: &str| match args.next() {
@@ -78,6 +80,9 @@ where
             }),
             "--emit-lean" => next_val("--emit-lean").map(|v| emit_lean_path = Some(v)),
             "--lean-namespace" => next_val("--lean-namespace").map(|v| lean_namespace = v),
+            "--emit-c-asserts" => {
+                next_val("--emit-c-asserts").map(|v| emit_c_asserts_path = Some(v))
+            }
             "-h" | "--help" => {
                 println!("{USAGE}");
                 return ExitCode::SUCCESS;
@@ -97,6 +102,14 @@ where
     if rust_ffi_path.is_none() && rust_type_sizes_path.is_none() {
         eprintln!(
             "anneal-ffi-check: provide --rust-ffi and/or --rust-type-sizes\n\
+             {USAGE}"
+        );
+        return ExitCode::from(1);
+    }
+
+    if emit_lean_path.as_deref() == Some("-") && emit_c_asserts_path.as_deref() == Some("-") {
+        eprintln!(
+            "anneal-ffi-check: cannot write both --emit-lean and --emit-c-asserts to stdout\n\
              {USAGE}"
         );
         return ExitCode::from(1);
@@ -143,10 +156,11 @@ where
         }
     };
 
-    let lean_to_stdout = emit_lean_path.as_deref() == Some("-");
+    let artifact_to_stdout =
+        emit_lean_path.as_deref() == Some("-") || emit_c_asserts_path.as_deref() == Some("-");
     match format {
         OutputFormat::Human => {
-            if lean_to_stdout {
+            if artifact_to_stdout {
                 eprint!("{}", outcome.report.format_human());
             } else {
                 print!("{}", outcome.report.format_human());
@@ -154,7 +168,7 @@ where
         }
         OutputFormat::Json => match outcome.report.to_json_pretty() {
             Ok(json) => {
-                if lean_to_stdout {
+                if artifact_to_stdout {
                     eprintln!("{json}");
                 } else {
                     println!("{json}");
@@ -187,6 +201,22 @@ where
             print!("{lean}");
         } else if let Err(e) = std::fs::write(&lean_out, &lean) {
             eprintln!("anneal-ffi-check: cannot write {lean_out}: {e}");
+            return ExitCode::from(1);
+        }
+    }
+
+    if let Some(c_out) = emit_c_asserts_path {
+        let hdr = match emit_c_asserts(&outcome) {
+            Ok(h) => h,
+            Err(e) => {
+                eprintln!("anneal-ffi-check: cannot emit C asserts: {e}");
+                return ExitCode::from(1);
+            }
+        };
+        if c_out == "-" {
+            print!("{hdr}");
+        } else if let Err(e) = std::fs::write(&c_out, &hdr) {
+            eprintln!("anneal-ffi-check: cannot write {c_out}: {e}");
             return ExitCode::from(1);
         }
     }
@@ -300,6 +330,7 @@ mod cli_tests {
             }"#,
         );
         let lean_out = write_temp("parity.lean", "");
+        let c_asserts_out = write_temp("asserts.h", "");
 
         let ok_code = run_cli(
             [
@@ -311,6 +342,8 @@ mod cli_tests {
                 "json",
                 "--emit-lean",
                 lean_out.0.to_str().unwrap(),
+                "--emit-c-asserts",
+                c_asserts_out.0.to_str().unwrap(),
             ]
             .into_iter()
             .map(str::to_owned),
@@ -318,6 +351,26 @@ mod cli_tests {
         assert_eq!(ok_code, ExitCode::SUCCESS);
         let lean_text = std::fs::read_to_string(&lean_out.0).unwrap();
         assert!(lean_text.contains("theorem Point_layout_parity"));
+        let c_asserts_text = std::fs::read_to_string(&c_asserts_out.0).unwrap();
+        assert!(c_asserts_text.contains("sizeof(struct Point) == 8"));
+        assert!(c_asserts_text.contains("ANNEAL_ALIGNOF(struct Point) == 4"));
+
+        // Reject writing both --emit-lean and --emit-c-asserts to stdout.
+        let both_stdout = run_cli(
+            [
+                "--cpp-bundle",
+                cpp.0.to_str().unwrap(),
+                "--rust-ffi",
+                rust_ok.0.to_str().unwrap(),
+                "--emit-lean",
+                "-",
+                "--emit-c-asserts",
+                "-",
+            ]
+            .into_iter()
+            .map(str::to_owned),
+        );
+        assert_eq!(both_stdout, ExitCode::from(1));
 
         let bad_code = run_cli(
             ["--cpp-bundle", cpp.0.to_str().unwrap(), "--rust-ffi", rust_bad.0.to_str().unwrap()]

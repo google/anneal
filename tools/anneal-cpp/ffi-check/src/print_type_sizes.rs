@@ -738,17 +738,28 @@ pub fn cross_check_print_type_sizes_with_bundle(
                 continue;
             }
         };
-        if ts.kind != TypeSizeKind::Enum {
+        let expected_kind =
+            if en.is_transparent_wrapper { TypeSizeKind::Struct } else { TypeSizeKind::Enum };
+        if ts.kind != expected_kind {
             diags.push(Diagnostic {
                 code: DiagnosticCode::PrintTypeSizesMismatch,
                 category: DiagnosticCategory::CrossCheck,
                 subject: subject.clone(),
                 message: format!(
                     "descriptor enum `{}` has rustc print-type-sizes kind \
-                     {:?} (expected Enum)",
-                    en.rust_name, ts.kind
+                     {:?} (expected {:?})",
+                    en.rust_name, ts.kind, expected_kind
                 ),
-                remediation: "verify the Rust type is an enum".to_owned(),
+                remediation: if en.is_transparent_wrapper {
+                    "verify the Rust type is a `#[repr(transparent)]` struct \
+                     wrapper (or set `is_transparent_wrapper: false` for a \
+                     closed Rust `enum`)"
+                } else {
+                    "verify the Rust type is an enum (or set \
+                     `is_transparent_wrapper: true` for a `#[repr(transparent)]` \
+                     `c_enum` wrapper)"
+                }
+                .to_owned(),
             });
         }
         if !is_supported_int_bits(en.repr_bits) {
@@ -768,9 +779,13 @@ pub fn cross_check_print_type_sizes_with_bundle(
             continue;
         }
         let expected_bytes = en.repr_bits / 8;
-        if ts.size_bytes != expected_bytes
-            || ts.discriminant_bytes.is_some_and(|d| d != expected_bytes)
-        {
+        let bad_size_or_disc = if en.is_transparent_wrapper {
+            ts.size_bytes != expected_bytes || ts.discriminant_bytes.is_some()
+        } else {
+            ts.size_bytes != expected_bytes
+                || ts.discriminant_bytes.is_some_and(|d| d != expected_bytes)
+        };
+        if bad_size_or_disc {
             diags.push(Diagnostic {
                 code: DiagnosticCode::PrintTypeSizesMismatch,
                 category: DiagnosticCategory::CrossCheck,
@@ -786,7 +801,110 @@ pub fn cross_check_print_type_sizes_with_bundle(
             });
         }
     }
+
+    // Defense in depth: also cross-check any `RustType::CEnum` referenced in
+    // record fields or function signatures that was omitted from `desc.enums`,
+    // so a closed Rust `enum` mislabeled as `c_enum` cannot bypass the `Struct`
+    // kind check in `--rust-type-sizes`.
+    let covered_enums: BTreeSet<&str> = desc.enums.iter().map(|e| e.rust_name.as_str()).collect();
+    let mut c_enum_refs: BTreeMap<&str, u64> = BTreeMap::new();
+    for rec in &desc.records {
+        for field in &rec.fields {
+            if let Some(ty) = &field.ty {
+                collect_c_enum_refs(ty, &mut c_enum_refs);
+            }
+        }
+    }
+    for func in &desc.functions {
+        collect_c_enum_refs(&func.return_ty, &mut c_enum_refs);
+        for p in &func.params {
+            collect_c_enum_refs(&p.ty, &mut c_enum_refs);
+        }
+    }
+    for (name, bits) in c_enum_refs {
+        if covered_enums.contains(name) {
+            continue;
+        }
+        let subject = format!("c_enum:{name}");
+        let ts = match lookup_type_size_record(ts_records, name) {
+            LookupResult::Found(ts) => ts,
+            LookupResult::Missing => {
+                diags.push(Diagnostic {
+                    code: DiagnosticCode::PrintTypeSizesMismatch,
+                    category: DiagnosticCategory::CrossCheck,
+                    subject,
+                    message: format!(
+                        "referenced `c_enum` `{name}` is missing from rustc \
+                         print-type-sizes output"
+                    ),
+                    remediation: "ensure the transparent `c_enum` wrapper \
+                                  appears in `rustc -Z print-type-sizes` output"
+                        .to_owned(),
+                });
+                continue;
+            }
+            LookupResult::Ambiguous(names) => {
+                diags.push(Diagnostic {
+                    code: DiagnosticCode::PrintTypeSizesMismatch,
+                    category: DiagnosticCategory::CrossCheck,
+                    subject,
+                    message: format!(
+                        "referenced `c_enum` `{name}` ambiguously matches: {}",
+                        names.join(", ")
+                    ),
+                    remediation: "use the fully qualified Rust type path".to_owned(),
+                });
+                continue;
+            }
+        };
+        if ts.kind != TypeSizeKind::Struct {
+            diags.push(Diagnostic {
+                code: DiagnosticCode::PrintTypeSizesMismatch,
+                category: DiagnosticCategory::CrossCheck,
+                subject: subject.clone(),
+                message: format!(
+                    "referenced `c_enum` `{name}` has rustc print-type-sizes \
+                     kind {:?} (expected Struct; closed Rust enums cannot be \
+                     labeled `c_enum`)",
+                    ts.kind
+                ),
+                remediation: "use a `#[repr(transparent)]` struct wrapper for \
+                              `c_enum` or declare it as `kind: \"enum\"`"
+                    .to_owned(),
+            });
+        }
+        if is_supported_int_bits(bits) {
+            let expected_bytes = bits / 8;
+            if ts.size_bytes != expected_bytes || ts.discriminant_bytes.is_some() {
+                diags.push(Diagnostic {
+                    code: DiagnosticCode::PrintTypeSizesMismatch,
+                    category: DiagnosticCategory::CrossCheck,
+                    subject,
+                    message: format!(
+                        "referenced `c_enum` `{name}` width ({bits} bits) \
+                         disagrees with rustc print-type-sizes (size={}, \
+                         discriminant={:?})",
+                        ts.size_bytes, ts.discriminant_bytes
+                    ),
+                    remediation: "match `c_enum` width to the transparent \
+                                  struct wrapper size"
+                        .to_owned(),
+                });
+            }
+        }
+    }
     diags
+}
+
+fn collect_c_enum_refs<'a>(ty: &'a RustType, out: &mut BTreeMap<&'a str, u64>) {
+    match ty {
+        RustType::CEnum { name, bits, .. } => {
+            out.entry(name.as_str()).or_insert(*bits);
+        }
+        RustType::Ptr { pointee, .. } => collect_c_enum_refs(pointee, out),
+        RustType::Array { elem, .. } => collect_c_enum_refs(elem, out),
+        _ => {}
+    }
 }
 
 fn rust_type_size_bytes<'a>(
@@ -798,7 +916,7 @@ fn rust_type_size_bytes<'a>(
     match ty {
         RustType::Void => Some(0),
         RustType::Bool | RustType::CChar => Some(1),
-        RustType::Int { bits, .. } | RustType::Enum { bits, .. } => {
+        RustType::Int { bits, .. } | RustType::Enum { bits, .. } | RustType::CEnum { bits, .. } => {
             is_supported_int_bits(*bits).then_some(bits / 8)
         }
         RustType::CLong | RustType::CULong => {

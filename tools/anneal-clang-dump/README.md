@@ -19,14 +19,19 @@ translation unit and writes a deterministic `RawCppBundle` (schema v1) JSON
 document for [`anneal-lower-cpp`](../anneal-cpp/lower-cpp/README.md):
 
 ```text
-anneal-clang-dump [--entry=<fn>]... [--externalize-callee=<fn>]... \
-  [--output=<bundle.json>] <file.c> -- <compiler flags>
+anneal-clang-dump [--entry=<fn>]... [--decl-roots] \
+  [--externalize-callee=<fn>]... [--output=<bundle.json>] <file.c> -- <compiler flags>
 ```
 
 - **Reachability pruning.** Starting from the `--entry` roots (or every
   definition in the main file when none is given), it follows direct calls
   breadth-first. Callees defined in the TU are emitted with bodies; others are
   emitted as declarations (`"body_stmt": null`).
+- **Declaration-root mode (`--decl-roots`).** Allows `--entry` roots (or all
+  main-file declarations when `--entry` is omitted) to be declaration-only
+  functions without bodies in the TU, for extracting C/C++ header prototypes
+  and layouts for Rust `extern "C"` export checks. Also emits complete enums
+  defined in the main file in top-level `enums[]`.
 - **Externalized callees.** Each `--externalize-callee` name (unqualified,
   qualified, or mangled) is emitted as a declaration even if the TU defines
   it (`"is_externalized": true`), and its body is never traversed, so neither
@@ -79,8 +84,8 @@ the LLVM `support` and `core` components.
 
 ## Schema extensions beyond the v1 contract
 
-The extractor emits these additive fields and node kinds, all consumed by
-`anneal-lower-cpp`:
+The extractor emits these additive fields and node kinds, consumed by
+`anneal-lower-cpp` and `anneal-ffi-check`:
 
 - Expression nodes: `global_ref` (`symbol`, `name`, `has_external_linkage`)
   for objects with static storage duration; `cast_kind: "ptr_to_bool"`;
@@ -102,18 +107,31 @@ The extractor emits these additive fields and node kinds, all consumed by
   some full-expressions with compound literals) has no run-time meaning and is
   dropped.
 - Language policy, records, parameters, declarations, and unnamed objects:
-  `lang_policy.little_endian`, `fields[].is_const`, `params[].is_const`,
-  `decl_stmt.is_const`, `compound_literal.is_const`,
+  `lang_policy.little_endian`, `lang_policy.c_long_bits`, `fields[].is_const`,
+  `params[].is_const`, `decl_stmt.is_const`, `compound_literal.is_const`,
   `materialize_temporary.is_const`, `bind_temporary.is_const`,
   `construct.is_const`, and `init_list.is_const` (plus `"is_const": true` on
   other `const`-qualified expressions), reflecting `const`-qualified objects
   and members, including arrays of `const` elements, plus `true` on the
   implicit `this` parameter slot.
-- Records: `is_packed` and `may_alias`. Volatile-qualified types are emitted
-  as `unsupported` so that every volatile access fails closed.
-- Functions: `is_variadic`. ABI passing kinds `extend_int` (`bits`,
-  `sign_ext`), `ignore`, `indirect` (`byval`), `direct_other`, and `other`, in
-  addition to `direct_int` and `direct_ptr`.
+- Records: `is_packed`, `may_alias`, `is_anonymous_typedef` (when declared
+  as `typedef struct { ... } Name;` without a struct/union tag), and
+  `qualified_name` (in C++ mode). Volatile-qualified types are emitted as
+  `unsupported` so that every volatile access fails closed.
+- Enums and integer types: top-level `enums[]` (`id`, `name`, optional
+  `qualified_name` in C++ mode, optional `is_anonymous_typedef`, `bits`,
+  `signed`, optional `underlying_is_bool` for C++ `bool`-backed enums,
+  `is_fixed`, `is_scoped`, and `enumerators[]` with `name` and base-10
+  `value_str`), plus additive `enum_id`/`enum_name` and canonical `c_spelling`
+  (for example, `long`, `long long`, `signed char`) on `int` type nodes so
+  downstream consumers stay schema-v1 compatible while distinguishing declared
+  enums and exact C integer spellings. C++ `bool`-backed enums lower as
+  `unsupported` in type positions so they never conflate with unrestricted
+  integers.
+- Functions: `is_variadic` and `has_prototype` (`false` for unprototyped C
+  `FunctionNoProtoType` declarations such as `int f()`). ABI passing kinds
+  `extend_int` (`bits`, `sign_ext`), `ignore`, `indirect` (`byval`),
+  `direct_other`, and `other`, in addition to `direct_int` and `direct_ptr`.
 
 ## C++ (Rung 1) extensions
 

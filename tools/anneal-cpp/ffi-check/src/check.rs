@@ -12,24 +12,61 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::{
-    cpp_bundle::{AbiPassing, CppBundle, CppFunction, CppMethodKind, CppRecord, CppType},
+    cpp_bundle::{AbiPassing, CppBundle, CppEnum, CppFunction, CppMethodKind, CppRecord, CppType},
     report::{
         CheckReport, Diagnostic, DiagnosticCategory, DiagnosticCode, PaddingKind,
-        PaddingRegionReport, PaddingResolution,
+        PaddingRegionReport, PaddingResolution, Warning, WarningCode,
     },
     rust_desc::{
-        RustAbi, RustEnum, RustFfiDescriptor, RustField, RustFunction, RustRecord, RustType,
+        FfiDirection, RustAbi, RustEnum, RustFfiDescriptor, RustField, RustFunction, RustRecord,
+        RustType,
     },
 };
 
+const BASELINE_VALIDITY_CAVEAT: &str = "Non-flagged parameters (integers, raw pointers, and \
+    #[repr(C)] aggregates composed solely of them, unlike MaybeUninit<T>) are NOT \
+    validity-free: C callers must still ensure all non-padding bytes are initialized.";
+
 /// Result of verifying a `CppBundle` against a `RustFfiDescriptor`, together
-/// with clean verified record pairs for optional Lean parity emission.
+/// with clean verified record, enum, and export pairs for optional Lean parity
+/// and C assertion-header emission.
 #[derive(Debug, Clone)]
 pub struct CheckOutcome {
     pub report: CheckReport,
     /// Only records that passed every layout, type, and padding check with
     /// zero diagnostics are included here.
     pub matched_records: Vec<MatchedRecord>,
+    /// Verified C/C++ enums (from top-level `enums[]` checks or referenced in
+    /// verified export signatures), deduplicated in deterministic order.
+    pub matched_enums: Vec<MatchedEnum>,
+    /// Verified `direction == Export` function pairs.
+    pub matched_exports: Vec<MatchedExport>,
+    /// Verified target policy summary for C assertion-header emission.
+    pub target_policy: VerifiedTargetPolicy,
+    /// Record id -> C/C++ tag spelling metadata (including opaque pointees).
+    pub(crate) record_tags: BTreeMap<String, CppTagMeta>,
+    /// Enum id or name -> C/C++ enum tag spelling metadata.
+    pub(crate) enum_tags: BTreeMap<String, CppTagMeta>,
+}
+
+/// Verified target policy facts for C assertion-header emission.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VerifiedTargetPolicy {
+    pub target_triple: String,
+    pub is_cplusplus: bool,
+    pub pointer_width_bits: u64,
+    pub char_is_signed: bool,
+    pub c_long_bits: Option<u64>,
+}
+
+/// C/C++ type spelling metadata retained for `--emit-c-asserts`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CppTagMeta {
+    pub name: String,
+    pub qualified_name: Option<String>,
+    pub is_union: bool,
+    pub is_anonymous_typedef: bool,
+    pub is_scoped: bool,
 }
 
 /// Verified C/C++ and Rust record pair.
@@ -37,6 +74,28 @@ pub struct CheckOutcome {
 pub struct MatchedRecord {
     pub rust: RustRecord,
     pub cpp: CppRecord,
+}
+
+/// Verified C/C++ enum entry for C assertion-header emission.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MatchedEnum {
+    pub cpp: CppEnum,
+}
+
+/// Verified C/C++ declaration and Rust export pair.
+#[derive(Debug, Clone)]
+pub struct MatchedExport {
+    pub rust: RustFunction,
+    pub cpp: CppFunction,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TypeRole {
+    Field,
+    ImportParam,
+    ImportReturn,
+    ExportParam,
+    ExportReturn,
 }
 
 /// Runs all FFI layout, padding, scalar/enum, calling-convention, ABI passing,
@@ -92,8 +151,12 @@ struct Checker<'a> {
     cpp_fns_by_sym: BTreeMap<&'a str, Option<&'a CppFunction>>,
     enums_checked: usize,
     matched_records: Vec<MatchedRecord>,
+    matched_enums: Vec<MatchedEnum>,
+    seen_matched_enum_keys: BTreeSet<String>,
+    matched_exports: Vec<MatchedExport>,
     padding_regions: Vec<PaddingRegionReport>,
     diagnostics: Vec<Diagnostic>,
+    warnings: Vec<Warning>,
 }
 
 impl<'a> Checker<'a> {
@@ -119,8 +182,19 @@ impl<'a> Checker<'a> {
             cpp_fns_by_sym,
             enums_checked: 0,
             matched_records: Vec::new(),
+            matched_enums: Vec::new(),
+            seen_matched_enum_keys: BTreeSet::new(),
+            matched_exports: Vec::new(),
             padding_regions: Vec::new(),
             diagnostics: Vec::new(),
+            warnings: Vec::new(),
+        }
+    }
+
+    fn record_matched_enum(&mut self, ce: &CppEnum) {
+        let key = ce.id.clone().unwrap_or_else(|| ce.name.clone());
+        if self.seen_matched_enum_keys.insert(key) {
+            self.matched_enums.push(MatchedEnum { cpp: ce.clone() });
         }
     }
 
@@ -130,7 +204,58 @@ impl<'a> Checker<'a> {
 
     fn finish(self) -> CheckOutcome {
         let ok = self.diagnostics.is_empty();
-        let matched_records = if ok { self.matched_records } else { Vec::new() };
+        let effective_c_long = self
+            .bundle
+            .lang_policy
+            .c_long_bits
+            .or(self.rust.c_long_bits)
+            .or_else(|| inferred_target_c_long_bits(&self.bundle.target_triple));
+        let target_policy = VerifiedTargetPolicy {
+            target_triple: self.bundle.target_triple.clone(),
+            is_cplusplus: self.bundle.lang_policy.is_cplusplus,
+            pointer_width_bits: self.bundle.lang_policy.pointer_width_bits,
+            char_is_signed: self.bundle.lang_policy.char_is_signed,
+            c_long_bits: effective_c_long,
+        };
+        let (matched_records, matched_enums, matched_exports) = if ok {
+            (self.matched_records, self.matched_enums, self.matched_exports)
+        } else {
+            (Vec::new(), Vec::new(), Vec::new())
+        };
+        let mut record_tags = BTreeMap::new();
+        let mut enum_tags = BTreeMap::new();
+        if ok {
+            for r in &self.bundle.records {
+                record_tags.insert(
+                    r.id.clone(),
+                    CppTagMeta {
+                        name: r.name.clone(),
+                        qualified_name: r.qualified_name.clone(),
+                        is_union: r.is_union,
+                        is_anonymous_typedef: r.is_anonymous_typedef,
+                        is_scoped: false,
+                    },
+                );
+            }
+            for e in &self.bundle.enums {
+                let meta = CppTagMeta {
+                    name: e.name.clone(),
+                    qualified_name: e.qualified_name.clone(),
+                    is_union: false,
+                    is_anonymous_typedef: e.is_anonymous_typedef,
+                    is_scoped: e.is_scoped.unwrap_or(false),
+                };
+                if let Some(id) = &e.id {
+                    enum_tags.insert(id.clone(), meta.clone());
+                }
+                if let Some(qname) = &e.qualified_name {
+                    enum_tags.insert(qname.clone(), meta.clone());
+                }
+                enum_tags.entry(format!("enum {}", e.name)).or_insert_with(|| meta.clone());
+                enum_tags.entry(format!("enum.{}", e.name)).or_insert_with(|| meta.clone());
+                enum_tags.entry(e.name.clone()).or_insert(meta);
+            }
+        }
         let report = CheckReport {
             schema_version: 1,
             ok,
@@ -140,8 +265,31 @@ impl<'a> Checker<'a> {
             functions_checked: self.rust.functions.len(),
             padding_regions: self.padding_regions,
             diagnostics: self.diagnostics,
+            warnings: self.warnings,
         };
-        CheckOutcome { report, matched_records }
+        CheckOutcome {
+            report,
+            matched_records,
+            matched_enums,
+            matched_exports,
+            target_policy,
+            record_tags,
+            enum_tags,
+        }
+    }
+
+    fn push_warning(
+        &mut self,
+        code: WarningCode,
+        subject: impl Into<String>,
+        message: impl Into<String>,
+    ) {
+        self.warnings.push(Warning {
+            code,
+            subject: subject.into(),
+            message: message.into(),
+            baseline_validity_caveat: BASELINE_VALIDITY_CAVEAT.to_owned(),
+        });
     }
 
     fn push(
@@ -295,6 +443,40 @@ impl<'a> Checker<'a> {
             Some(_) => {}
         }
 
+        if let Some(cpp_long) = self.bundle.lang_policy.c_long_bits {
+            if !is_supported_c_long_bits(cpp_long) {
+                self.push(
+                    DiagnosticCode::CLongWidthMismatch,
+                    DiagnosticCategory::ScalarAndEnum,
+                    "target.c_long",
+                    format!(
+                        "C/C++ lang_policy.c_long_bits ({cpp_long}) is \
+                         unsupported (expected 32 or 64)"
+                    ),
+                    "use a standard 32-bit (ILP32/LLP64) or 64-bit (LP64) C \
+                     long width",
+                );
+            } else if let Some(expected_long) =
+                inferred_target_c_long_bits(&self.bundle.target_triple)
+            {
+                if cpp_long != expected_long {
+                    self.push(
+                        DiagnosticCode::CLongWidthMismatch,
+                        DiagnosticCategory::ScalarAndEnum,
+                        "target.c_long",
+                        format!(
+                            "C/C++ lang_policy.c_long_bits ({cpp_long}) \
+                             disagrees with target triple `{}` (expected \
+                             {expected_long})",
+                            self.bundle.target_triple
+                        ),
+                        "match `lang_policy.c_long_bits` to the target data \
+                         model",
+                    );
+                }
+            }
+        }
+
         if let Some(rust_long) = self.rust.c_long_bits {
             if !is_supported_c_long_bits(rust_long) {
                 self.push(
@@ -307,18 +489,20 @@ impl<'a> Checker<'a> {
                     ),
                     "set `c_long_bits` to 32 (ILP32/LLP64) or 64 (LP64)",
                 );
-            } else if let Some(expected_long) =
-                inferred_target_c_long_bits(&self.bundle.target_triple)
+            } else if let Some(cpp_long) = self
+                .bundle
+                .lang_policy
+                .c_long_bits
+                .or_else(|| inferred_target_c_long_bits(&self.bundle.target_triple))
             {
-                if rust_long != expected_long {
+                if rust_long != cpp_long {
                     self.push(
                         DiagnosticCode::CLongWidthMismatch,
                         DiagnosticCategory::ScalarAndEnum,
                         "target.c_long",
                         format!(
                             "Rust c_long_bits ({rust_long}) != C/C++ target \
-                             data-model c_long width ({expected_long}) for \
-                             `{}`",
+                             data-model c_long width ({cpp_long}) for `{}`",
                             self.bundle.target_triple
                         ),
                         "use `core::ffi::c_long` for the exact target \
@@ -702,7 +886,7 @@ impl<'a> Checker<'a> {
                 }
             }
             match &rf.ty {
-                Some(rty) => self.check_type_parity(rty, &cf.ty, &fsub),
+                Some(rty) => self.check_type_parity(rty, &cf.ty, &fsub, TypeRole::Field),
                 None => self.push(
                     DiagnosticCode::MissingAbiField,
                     DiagnosticCategory::ScalarAndEnum,
@@ -1320,13 +1504,136 @@ impl<'a> Checker<'a> {
     // ---------------------------------------------------------------------
 
     fn check_enums(&mut self) {
+        let mut seen_rust_names = BTreeSet::new();
         for en in &self.rust.enums {
+            if !seen_rust_names.insert(en.rust_name.as_str()) {
+                self.push(
+                    DiagnosticCode::EnumTypeMismatch,
+                    DiagnosticCategory::ScalarAndEnum,
+                    format!("enum:{}", en.rust_name),
+                    format!(
+                        "duplicate `rust_ffi.enums` entry for Rust enum `{}` \
+                         (one Rust type cannot map to multiple C/C++ enums)",
+                        en.rust_name
+                    ),
+                    "keep a single unique entry per `rust_name` in \
+                     `rust_ffi.enums`",
+                );
+            }
             self.check_single_enum(en);
+        }
+    }
+
+    fn cpp_enum_matches_key(ce: &CppEnum, key: &str) -> bool {
+        ce.id.as_deref() == Some(key)
+            || ce.qualified_name.as_deref() == Some(key)
+            || ce.name == key
+            || format!("enum {}", ce.name) == key
+            || format!("enum.{}", ce.name) == key
+    }
+
+    fn resolve_cpp_enum_by_type_tag(
+        &mut self,
+        enum_id: Option<&str>,
+        enum_name: Option<&str>,
+        subject: &str,
+    ) -> Option<&'a CppEnum> {
+        if let Some(eid) = enum_id {
+            let exact: Vec<&CppEnum> =
+                self.bundle.enums.iter().filter(|ce| ce.id.as_deref() == Some(eid)).collect();
+            return match exact.as_slice() {
+                [only] => Some(*only),
+                [] => {
+                    self.push(
+                        DiagnosticCode::MissingAbiField,
+                        DiagnosticCategory::ScalarAndEnum,
+                        subject,
+                        format!(
+                            "C/C++ enum id `{eid}` referenced by signature is \
+                             missing from `RawCppBundle.enums`"
+                        ),
+                        "re-extract a consistent `RawCppBundle` so every \
+                         referenced enum id exists in `RawCppBundle.enums`",
+                    );
+                    None
+                }
+                _ => {
+                    self.push(
+                        DiagnosticCode::AmbiguousCppRecord,
+                        DiagnosticCategory::ScalarAndEnum,
+                        subject,
+                        format!(
+                            "C/C++ enum id `{eid}` matches multiple entries in \
+                             `RawCppBundle.enums`"
+                        ),
+                        "deduplicate conflicting enum ids in `RawCppBundle.enums`",
+                    );
+                    None
+                }
+            };
+        }
+        let lookup = enum_name?;
+        let matches: Vec<&CppEnum> =
+            self.bundle.enums.iter().filter(|ce| Self::cpp_enum_matches_key(ce, lookup)).collect();
+        match matches.as_slice() {
+            [only] => Some(*only),
+            [] => {
+                self.push(
+                    DiagnosticCode::MissingAbiField,
+                    DiagnosticCategory::ScalarAndEnum,
+                    subject,
+                    format!(
+                        "C/C++ enum `{lookup}` referenced by signature is \
+                         missing from `RawCppBundle.enums`"
+                    ),
+                    "re-extract with `anneal-clang-dump` so every referenced \
+                     enum appears in `RawCppBundle.enums`",
+                );
+                None
+            }
+            _ => {
+                self.push(
+                    DiagnosticCode::AmbiguousCppRecord,
+                    DiagnosticCategory::ScalarAndEnum,
+                    subject,
+                    format!(
+                        "C/C++ enum `{lookup}` matches multiple entries in \
+                         `RawCppBundle.enums`"
+                    ),
+                    "disambiguate conflicting enum names in `RawCppBundle.enums`",
+                );
+                None
+            }
+        }
+    }
+
+    fn rust_enum_matches_cpp(&self, rust_enum_name: &str, ce: &CppEnum) -> bool {
+        let matching_entries: Vec<&RustEnum> =
+            self.rust.enums.iter().filter(|e| e.rust_name == rust_enum_name).collect();
+        match matching_entries.as_slice() {
+            [only] => Self::cpp_enum_matches_key(ce, &only.cpp_name),
+            [] => {
+                // Without an explicit `rust_ffi.enums` mapping, require an
+                // unambiguous match across `RawCppBundle.enums` so colliding
+                // short names across C++ namespaces (e.g. `a::Mode` vs
+                // `b::Mode`) fail closed.
+                if !Self::cpp_enum_matches_key(ce, rust_enum_name) {
+                    return false;
+                }
+                self.bundle
+                    .enums
+                    .iter()
+                    .filter(|e| Self::cpp_enum_matches_key(e, rust_enum_name))
+                    .count()
+                    == 1
+            }
+            _ => false,
         }
     }
 
     fn check_single_enum(&mut self, en: &RustEnum) {
         let subject = format!("enum:{}<->{}", en.rust_name, en.cpp_name);
+        let diag_start = self.diagnostics.len();
         if !is_supported_int_bits(en.repr_bits) {
             self.push(
                 DiagnosticCode::EnumWidthMismatch,
@@ -1345,7 +1652,7 @@ impl<'a> Checker<'a> {
             .bundle
             .enums
             .iter()
-            .filter(|ce| ce.name == en.cpp_name || format!("enum {}", ce.name) == en.cpp_name)
+            .filter(|ce| Self::cpp_enum_matches_key(ce, &en.cpp_name))
             .collect();
         let cpp_enum = match matches.as_slice() {
             [only] => *only,
@@ -1381,6 +1688,21 @@ impl<'a> Checker<'a> {
             }
         };
         self.enums_checked += 1;
+        if cpp_enum.underlying_is_bool {
+            self.push(
+                DiagnosticCode::BoolU8Conflation,
+                DiagnosticCategory::ScalarAndEnum,
+                &subject,
+                format!(
+                    "C/C++ enum `{}` has `bool` underlying type (valid values \
+                     restricted to {{0, 1}}); cannot bind as an integer-backed \
+                     FFI enum",
+                    cpp_enum.name
+                ),
+                "use a fixed-width integer underlying type (`uint8_t`/`int32_t`) \
+                 for C++ enums crossing FFI, or pass `bool` directly",
+            );
+        }
         if !is_supported_int_bits(cpp_enum.bits) {
             self.push(
                 DiagnosticCode::UnsupportedType,
@@ -1458,9 +1780,58 @@ impl<'a> Checker<'a> {
                 );
             }
         }
+        if let Some(rust_discs) = &en.discriminants {
+            match &cpp_enum.enumerators {
+                None => self.push(
+                    DiagnosticCode::MissingAbiField,
+                    DiagnosticCategory::ScalarAndEnum,
+                    &subject,
+                    format!(
+                        "C/C++ enum `{}` in RawCppBundle omits `enumerators`; \
+                         cannot verify Rust discriminant parity",
+                        cpp_enum.name
+                    ),
+                    "re-extract with `anneal-clang-dump` so `enums[].enumerators` \
+                     is populated",
+                ),
+                Some(cpp_enumerators) => {
+                    let normalize = |vals: &[String]| -> BTreeSet<String> {
+                        vals.iter()
+                            .map(|s| {
+                                s.trim()
+                                    .parse::<i128>()
+                                    .map(|n| n.to_string())
+                                    .unwrap_or_else(|_| s.trim().to_owned())
+                            })
+                            .collect()
+                    };
+                    let rust_set = normalize(rust_discs);
+                    let cpp_vals: Vec<String> =
+                        cpp_enumerators.iter().map(|e| e.value_str.clone()).collect();
+                    let cpp_set = normalize(&cpp_vals);
+                    if rust_set != cpp_set {
+                        self.push(
+                            DiagnosticCode::EnumDiscriminantMismatch,
+                            DiagnosticCategory::ScalarAndEnum,
+                            &subject,
+                            format!(
+                                "enum discriminant set mismatch: Rust {:?} vs \
+                                 C/C++ {:?}",
+                                rust_set, cpp_set
+                            ),
+                            "align the Rust enum discriminants with the C/C++ \
+                             enumerator values",
+                        );
+                    }
+                }
+            }
+        }
+        if self.diagnostics.len() == diag_start {
+            self.record_matched_enum(cpp_enum);
+        }
     }
 
-    fn check_type_parity(&mut self, rty: &RustType, cty: &CppType, subject: &str) {
+    fn check_type_parity(&mut self, rty: &RustType, cty: &CppType, subject: &str, role: TypeRole) {
         match (rty, cty) {
             (RustType::Void, CppType::Void) => {}
             (RustType::Bool, CppType::Bool) => {}
@@ -1485,8 +1856,24 @@ impl<'a> Checker<'a> {
                     "bind C99 `_Bool` / C++ `bool` to Rust `bool`",
                 );
             }
-            (RustType::CChar, CppType::Int { bits, signed, is_char_like }) => {
-                if *bits != 8 || !is_char_like {
+            (
+                RustType::CChar,
+                CppType::Int { bits, signed, is_char_like, enum_id, enum_name, .. },
+            ) => {
+                if let Some(elabel) = enum_name.as_deref().or(enum_id.as_deref()) {
+                    self.push(
+                        DiagnosticCode::EnumTypeMismatch,
+                        DiagnosticCategory::ScalarAndEnum,
+                        subject,
+                        format!(
+                            "Rust `c_char` bound to C/C++ enum `{elabel}` \
+                             (enum-vs-integer drift breaks CFI type identity \
+                             and `-fshort-enums` parity)"
+                        ),
+                        "bind C/C++ enums with `c_enum`/`enum` or declare the \
+                         C/C++ parameter as `char`",
+                    );
+                } else if *bits != 8 || !is_char_like {
                     self.push(
                         DiagnosticCode::FieldTypeMismatch,
                         DiagnosticCategory::ScalarAndEnum,
@@ -1513,7 +1900,24 @@ impl<'a> Checker<'a> {
                     }
                 }
             }
-            (RustType::CLong | RustType::CULong, CppType::Int { bits, signed, .. }) => {
+            (
+                RustType::CLong | RustType::CULong,
+                CppType::Int { bits, signed, enum_id, enum_name, .. },
+            ) => {
+                if let Some(elabel) = enum_name.as_deref().or(enum_id.as_deref()) {
+                    self.push(
+                        DiagnosticCode::EnumTypeMismatch,
+                        DiagnosticCategory::ScalarAndEnum,
+                        subject,
+                        format!(
+                            "Rust `c_long`/`c_ulong` bound to C/C++ enum \
+                             `{elabel}` (enum-vs-integer drift breaks CFI \
+                             type identity and `-fshort-enums` parity)"
+                        ),
+                        "bind C/C++ enums explicitly with `c_enum`/`enum` or \
+                         use `long`/`unsigned long` on the C/C++ side",
+                    );
+                }
                 let rust_signed = matches!(rty, RustType::CLong);
                 if !is_supported_int_bits(*bits) {
                     self.push(
@@ -1577,7 +1981,37 @@ impl<'a> Checker<'a> {
                     );
                 }
             }
-            (RustType::Int { bits: rb, signed: rs }, CppType::Int { bits: cb, signed: cs, .. }) => {
+            (
+                RustType::Int { bits: rb, signed: rs },
+                CppType::Int { bits: cb, signed: cs, enum_id, enum_name, c_spelling, .. },
+            ) => {
+                if matches!(c_spelling.as_deref(), Some("bool" | "_Bool")) {
+                    self.push(
+                        DiagnosticCode::BoolU8Conflation,
+                        DiagnosticCategory::ScalarAndEnum,
+                        subject,
+                        "C/C++ `bool`-backed type cannot bind to Rust integer \
+                         (values outside {0, 1} cause C++ UB)",
+                        "use a fixed-width integer underlying type on the C/C++ \
+                         side or bind `bool` directly",
+                    );
+                }
+                if let Some(elabel) = enum_name.as_deref().or(enum_id.as_deref()) {
+                    self.push(
+                        DiagnosticCode::EnumTypeMismatch,
+                        DiagnosticCategory::ScalarAndEnum,
+                        subject,
+                        format!(
+                            "Rust plain integer ({rb}-bit signed={rs}) bound \
+                             to C/C++ enum `{elabel}` (C11 compatibility hides \
+                             enum-vs-integer drift, which breaks CFI type \
+                             identity and `-fshort-enums` ABI parity)"
+                        ),
+                        "bind C/C++ enums explicitly via `c_enum` (transparent \
+                         integer wrapper) or `enum`, or change the C/C++ \
+                         declaration to a fixed-width integer",
+                    );
+                }
                 if !is_supported_int_bits(*rb) {
                     self.push(
                         DiagnosticCode::UnsupportedType,
@@ -1630,9 +2064,25 @@ impl<'a> Checker<'a> {
                 }
             }
             (
-                RustType::Enum { name, bits: rb, signed: rs },
-                CppType::Int { bits: cb, signed: cs, .. },
+                RustType::Enum { name, bits: rb, signed: rs }
+                | RustType::CEnum { name, bits: rb, signed: rs },
+                CppType::Int { bits: cb, signed: cs, enum_id, enum_name, c_spelling, .. },
             ) => {
+                let is_closed_rust_enum = matches!(rty, RustType::Enum { .. });
+                if matches!(c_spelling.as_deref(), Some("bool" | "_Bool")) {
+                    self.push(
+                        DiagnosticCode::BoolU8Conflation,
+                        DiagnosticCategory::ScalarAndEnum,
+                        subject,
+                        format!(
+                            "C/C++ `bool`-backed enum `{name}` cannot bind as \
+                             an integer-backed Rust enum/`c_enum` (values \
+                             outside {{0, 1}} cause C++ UB)"
+                        ),
+                        "use a fixed-width integer underlying type (`uint8_t`) \
+                         for C++ enums crossing FFI, or pass `bool` directly",
+                    );
+                }
                 if !is_supported_int_bits(*rb) {
                     self.push(
                         DiagnosticCode::UnsupportedType,
@@ -1684,24 +2134,292 @@ impl<'a> Checker<'a> {
                         format!("match signedness of `#[repr]` on `{name}` to C/C++"),
                     );
                 }
-                // `RawCppBundle` lowers C/C++ enums to plain integers without
-                // enumerator sets, so binding a Rust `enum` with restricted
-                // discriminants directly to a C/C++ integer risks immediate UB
-                // on any out-of-range value from C/C++.
-                self.push(
-                    DiagnosticCode::EnumValidityUnverified,
-                    DiagnosticCategory::ScalarAndEnum,
-                    subject,
-                    format!(
-                        "Rust enum `{name}` bound directly to unrestricted \
-                         C/C++ integer (`RawCppBundle` omits C/C++ enumerator \
-                         sets; unlisted values cause immediate Rust UB)"
-                    ),
-                    format!(
-                        "pass the underlying {cb}-bit integer across FFI and \
-                         convert into `{name}` via `TryFrom` in Rust"
-                    ),
-                );
+                if enum_id.is_none() && enum_name.is_none() {
+                    if is_closed_rust_enum {
+                        // `RawCppBundle` carries no enum tag here: the C side
+                        // declared a plain integer rather than an enum, so
+                        // binding a Rust `enum` risks both enum-vs-integer
+                        // drift and immediate UB on out-of-range values.
+                        self.push(
+                            DiagnosticCode::EnumValidityUnverified,
+                            DiagnosticCategory::ScalarAndEnum,
+                            subject,
+                            format!(
+                                "Rust enum `{name}` bound directly to \
+                                 unrestricted C/C++ integer (not a declared \
+                                 C/C++ enum; unlisted values cause immediate \
+                                 Rust UB)"
+                            ),
+                            format!(
+                                "pass the underlying {cb}-bit integer across \
+                                 FFI and convert into `{name}` via `TryFrom` \
+                                 in Rust"
+                            ),
+                        );
+                    } else {
+                        self.push(
+                            DiagnosticCode::EnumTypeMismatch,
+                            DiagnosticCategory::ScalarAndEnum,
+                            subject,
+                            format!(
+                                "Rust `c_enum` `{name}` bound to plain C/C++ \
+                                 integer rather than a declared C/C++ enum"
+                            ),
+                            "declare the C/C++ parameter as the matching \
+                             `enum` or use a fixed-width integer on the Rust \
+                             side",
+                        );
+                    }
+                } else {
+                    let diag_before = self.diagnostics.len();
+                    let resolved_ce = self.resolve_cpp_enum_by_type_tag(
+                        enum_id.as_deref(),
+                        enum_name.as_deref(),
+                        subject,
+                    );
+                    if let Some(ce) = resolved_ce {
+                        let name_matched = self.rust_enum_matches_cpp(name, ce);
+                        if !name_matched {
+                            self.push(
+                                DiagnosticCode::EnumTypeMismatch,
+                                DiagnosticCategory::ScalarAndEnum,
+                                subject,
+                                format!(
+                                    "Rust enum `{name}` bound to different \
+                                     C/C++ enum `{}` (CFI type-identity drift)",
+                                    ce.name
+                                ),
+                                "align the Rust enum name or `rust_ffi.enums` \
+                                 mapping with the C/C++ enum declaration",
+                            );
+                        }
+                        if ce.underlying_is_bool {
+                            self.push(
+                                DiagnosticCode::BoolU8Conflation,
+                                DiagnosticCategory::ScalarAndEnum,
+                                subject,
+                                format!(
+                                    "C/C++ enum `{}` has `bool` underlying type \
+                                     (valid values restricted to {{0, 1}}); \
+                                     cannot bind as an integer-backed FFI enum",
+                                    ce.name
+                                ),
+                                "use a fixed-width integer underlying type \
+                                 (`uint8_t`) for C++ enums crossing FFI, or \
+                                 pass `bool` directly",
+                            );
+                        }
+                        if ce.bits != *cb {
+                            self.push(
+                                DiagnosticCode::EnumWidthMismatch,
+                                DiagnosticCategory::ScalarAndEnum,
+                                subject,
+                                format!(
+                                    "C/C++ signature integer width ({cb}) != \
+                                     `RawCppBundle.enums` width ({}) for `{}`",
+                                    ce.bits, ce.name
+                                ),
+                                "re-extract a consistent `RawCppBundle`",
+                            );
+                        }
+                        if ce.signed != *cs {
+                            self.push(
+                                DiagnosticCode::EnumSignednessMismatch,
+                                DiagnosticCategory::ScalarAndEnum,
+                                subject,
+                                format!(
+                                    "C/C++ signature signedness ({cs}) != \
+                                     `RawCppBundle.enums` signedness ({}) for \
+                                     `{}`",
+                                    ce.signed, ce.name
+                                ),
+                                "re-extract a consistent `RawCppBundle`",
+                            );
+                        }
+                        if name_matched {
+                            let matching_rust_enums: Vec<&RustEnum> = self
+                                .rust
+                                .enums
+                                .iter()
+                                .filter(|e| {
+                                    e.rust_name == *name
+                                        && Self::cpp_enum_matches_key(ce, &e.cpp_name)
+                                })
+                                .collect();
+                            if !is_closed_rust_enum && matching_rust_enums.is_empty() {
+                                self.push(
+                                    DiagnosticCode::MissingAbiField,
+                                    DiagnosticCategory::ScalarAndEnum,
+                                    subject,
+                                    format!(
+                                        "transparent `c_enum` `{name}` bound \
+                                         to C/C++ enum `{}` requires a unique \
+                                         `rust_ffi.enums` entry with \
+                                         `is_transparent_wrapper: true` so \
+                                         `--rust-type-sizes` can verify it is \
+                                         a `Struct` wrapper rather than a \
+                                         closed Rust `enum`",
+                                        ce.name
+                                    ),
+                                    format!(
+                                        "add `{name}` to `rust_ffi.enums` with \
+                                         `cpp_name: \"{}\"` and \
+                                         `is_transparent_wrapper: true`",
+                                        ce.id.as_deref().unwrap_or(&ce.name)
+                                    ),
+                                );
+                            }
+                            if let [only] = matching_rust_enums.as_slice() {
+                                if is_closed_rust_enum && only.is_transparent_wrapper {
+                                    self.push(
+                                        DiagnosticCode::EnumTypeMismatch,
+                                        DiagnosticCategory::ScalarAndEnum,
+                                        subject,
+                                        format!(
+                                            "closed Rust enum `{name}` cannot \
+                                             bind through an \
+                                             `is_transparent_wrapper: true` \
+                                             entry in `rust_ffi.enums`"
+                                        ),
+                                        "use `kind: \"c_enum\"` for a \
+                                         transparent wrapper or set \
+                                         `is_transparent_wrapper: false` for a \
+                                         closed Rust `enum`",
+                                    );
+                                } else if !is_closed_rust_enum && !only.is_transparent_wrapper {
+                                    self.push(
+                                        DiagnosticCode::EnumTypeMismatch,
+                                        DiagnosticCategory::ScalarAndEnum,
+                                        subject,
+                                        format!(
+                                            "transparent `c_enum` `{name}` \
+                                             cannot bind through a closed-enum \
+                                             entry in `rust_ffi.enums`"
+                                        ),
+                                        "set `is_transparent_wrapper: true` on \
+                                         the `rust_ffi.enums` entry for a \
+                                         transparent `c_enum` wrapper",
+                                    );
+                                }
+                            }
+                            if is_closed_rust_enum
+                                && matches!(
+                                    role,
+                                    TypeRole::ExportParam
+                                        | TypeRole::ImportParam
+                                        | TypeRole::ExportReturn
+                                )
+                            {
+                                match matching_rust_enums.as_slice() {
+                                    [only]
+                                        if !only.is_transparent_wrapper
+                                            && only.discriminants.is_some() =>
+                                    {
+                                        if ce.enumerators.is_none() {
+                                            self.push(
+                                                DiagnosticCode::MissingAbiField,
+                                                DiagnosticCategory::ScalarAndEnum,
+                                                subject,
+                                                format!(
+                                                    "C/C++ enum `{}` in \
+                                                     `RawCppBundle` omits \
+                                                     `enumerators`; cannot \
+                                                     verify closed Rust enum \
+                                                     `{name}` discriminant \
+                                                     parity",
+                                                    ce.name
+                                                ),
+                                                "re-extract with \
+                                                 `anneal-clang-dump` so \
+                                                 `enums[].enumerators` is \
+                                                 populated",
+                                            );
+                                        }
+                                    }
+                                    [only] if only.is_transparent_wrapper => {
+                                        // Already diagnosed with
+                                        // `EnumTypeMismatch` above.
+                                    }
+                                    _ => {
+                                        self.push(
+                                            DiagnosticCode::MissingAbiField,
+                                            DiagnosticCategory::ScalarAndEnum,
+                                            subject,
+                                            format!(
+                                                "closed Rust enum `{name}` \
+                                                 bound to C/C++ enum `{}` \
+                                                 requires a unique \
+                                                 `rust_ffi.enums` entry with \
+                                                 explicit `discriminants` to \
+                                                 verify discriminant parity",
+                                                ce.name
+                                            ),
+                                            format!(
+                                                "add `{name}` to \
+                                                 `rust_ffi.enums` with \
+                                                 `discriminants` matching `{}` \
+                                                 or switch to a transparent \
+                                                 `c_enum` wrapper",
+                                                ce.name
+                                            ),
+                                        );
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if is_closed_rust_enum {
+                        match role {
+                            TypeRole::ExportReturn | TypeRole::ImportParam => {
+                                // Rust produces the enum value, so Rust's own
+                                // type system guarantees a valid discriminant.
+                            }
+                            TypeRole::ExportParam => {
+                                // Top-level by-value export parameters follow
+                                // the warn-and-disclose caller-contract policy
+                                // (disclosing the C-caller discriminant duty
+                                // with an explicit baseline-validity caveat),
+                                // whereas struct fields, pointees, and C-side
+                                // import returns remain fail-closed below.
+                                self.push_warning(
+                                    WarningCode::ExportValidityObligation,
+                                    subject,
+                                    format!(
+                                        "export parameter has Rust enum type \
+                                         `{name}`: C `enum` typing does not \
+                                         discharge discriminant validity; C \
+                                         callers must pass only a declared \
+                                         discriminant or behavior is immediate \
+                                         Rust UB"
+                                    ),
+                                );
+                            }
+                            TypeRole::ImportReturn | TypeRole::Field => {
+                                self.push(
+                                    DiagnosticCode::EnumValidityUnverified,
+                                    DiagnosticCategory::ScalarAndEnum,
+                                    subject,
+                                    format!(
+                                        "Rust enum `{name}` bound to C/C++ \
+                                         enum in a C-produced position (C \
+                                         values outside declared discriminants \
+                                         cause immediate Rust UB)"
+                                    ),
+                                    format!(
+                                        "use a transparent `c_enum` wrapper \
+                                         for `{name}` and convert via \
+                                         `TryFrom` in Rust"
+                                    ),
+                                );
+                            }
+                        }
+                    }
+                    if let Some(ce) = resolved_ce {
+                        if self.diagnostics.len() == diag_before {
+                            self.record_matched_enum(ce);
+                        }
+                    }
+                }
             }
             (
                 RustType::Ptr { pointee: rp, is_const: rc, non_null },
@@ -1748,7 +2466,7 @@ impl<'a> Checker<'a> {
                     RustType::Opaque { name } => {
                         self.check_opaque_pointee_parity(name, cp, true, &psub);
                     }
-                    _ => self.check_type_parity(rp, cp, &psub),
+                    _ => self.check_type_parity(rp, cp, &psub, TypeRole::Field),
                 }
             }
             (
@@ -1796,7 +2514,7 @@ impl<'a> Checker<'a> {
                     RustType::Opaque { name } => {
                         self.check_opaque_pointee_parity(name, cp, false, &psub);
                     }
-                    _ => self.check_type_parity(rp, cp, &psub),
+                    _ => self.check_type_parity(rp, cp, &psub, TypeRole::Field),
                 }
             }
             (RustType::Array { elem: re, len: rl }, CppType::Array { elem: ce, len: cl }) => {
@@ -1809,7 +2527,7 @@ impl<'a> Checker<'a> {
                         "match array element counts across FFI",
                     );
                 }
-                self.check_type_parity(re, ce, &format!("{subject}[]"));
+                self.check_type_parity(re, ce, &format!("{subject}[]"), TypeRole::Field);
             }
             (RustType::Record { name }, CppType::Record { id }) => {
                 // Every record referenced by type (by value or behind a
@@ -2017,10 +2735,14 @@ impl<'a> Checker<'a> {
     fn check_functions(&mut self) {
         for rfn in &self.rust.functions {
             let subject = format!("fn:{}<->{}", rfn.rust_name, rfn.cpp_symbol);
+            let diag_start = self.diagnostics.len();
             let Some(cfn) = self.resolve_cpp_function(&rfn.cpp_symbol, &subject) else {
                 continue;
             };
             self.check_single_function(rfn, cfn, &subject);
+            if rfn.direction == FfiDirection::Export && self.diagnostics.len() == diag_start {
+                self.matched_exports.push(MatchedExport { rust: rfn.clone(), cpp: cfn.clone() });
+            }
         }
     }
 
@@ -2109,53 +2831,151 @@ impl<'a> Checker<'a> {
             );
         }
 
-        // 4b. Unwind-ABI boundary (`exceptions_enabled` and transitive in-TU
-        // call-graph attestation vs `extern "C"`).
-        match &rfn.abi {
-            RustAbi::C => {
-                if self.bundle.lang_policy.exceptions_enabled {
-                    self.push(
-                        DiagnosticCode::UnwindAbiMismatch,
-                        DiagnosticCategory::UnwindAndObjectModel,
-                        subject,
-                        "C/C++ TU has `exceptions_enabled == true`, but Rust \
-                         binding uses `extern \"C\"` (unwinding across \
-                         `extern \"C\"` is UB)",
-                        "compile C++ with `-fno-exceptions` or bind the \
-                         function as `extern \"C-unwind\"` in Rust",
-                    );
-                } else if !cfn.is_definition {
-                    self.push(
-                        DiagnosticCode::UnwindAbiMismatch,
-                        DiagnosticCategory::UnwindAndObjectModel,
-                        subject,
-                        format!(
-                            "C/C++ function `{}` is only a declaration \
-                             (`is_definition == false`); the defining TU may \
-                             be compiled with exceptions enabled and unwind \
-                             across Rust `extern \"C\"` (UB)",
-                            cfn.symbol
-                        ),
-                        "dump the defining C/C++ translation unit compiled \
-                         with `-fno-exceptions`, or bind the function as \
-                         `extern \"C-unwind\"` in Rust",
-                    );
-                } else {
-                    self.check_extern_c_unwind_closure(cfn, subject);
-                }
-            }
-            RustAbi::CUnwind => {}
-            RustAbi::Other(other) => {
+        // 4a-proto. Fail closed on unprototyped C declarations
+        // (`FunctionNoProtoType`, e.g. `int f();`), which omit parameter type
+        // lists and allow silent C11 signature drift.
+        match cfn.has_prototype {
+            Some(false) => {
                 self.push(
-                    DiagnosticCode::CallingConvMismatch,
+                    DiagnosticCode::UnprototypedDeclaration,
                     DiagnosticCategory::CallingConvention,
                     subject,
                     format!(
-                        "unsupported Rust FFI ABI `extern \"{other}\"` \
-                         (expected `C` or `C-unwind`)"
+                        "C function `{}` has an unprototyped declaration \
+                         (`FunctionNoProtoType`, e.g. `int f()`): parameter \
+                         types are unspecified and cannot verify FFI parity",
+                        cfn.symbol
                     ),
-                    "use `extern \"C\"` or `extern \"C-unwind\"`",
+                    "give the C declaration a strict prototype (use `(void)` \
+                     for zero parameters) and compile with \
+                     `-Werror=strict-prototypes`",
                 );
+            }
+            None if rfn.direction == FfiDirection::Export
+                && !self.bundle.lang_policy.is_cplusplus =>
+            {
+                self.push(
+                    DiagnosticCode::MissingAbiField,
+                    DiagnosticCategory::CallingConvention,
+                    subject,
+                    format!(
+                        "C export declaration `{}` omits `has_prototype` in \
+                         RawCppBundle; cannot rule out unprototyped \
+                         `FunctionNoProtoType`",
+                        cfn.symbol
+                    ),
+                    "re-extract the C header with `anneal-clang-dump \
+                     --decl-roots` so `has_prototype` is attested",
+                );
+            }
+            _ => {}
+        }
+
+        // 4b. Direction-aware unwind-ABI and definition/declaration checks.
+        match rfn.direction {
+            FfiDirection::Import => match &rfn.abi {
+                RustAbi::C => {
+                    if self.bundle.lang_policy.exceptions_enabled {
+                        self.push(
+                            DiagnosticCode::UnwindAbiMismatch,
+                            DiagnosticCategory::UnwindAndObjectModel,
+                            subject,
+                            "C/C++ TU has `exceptions_enabled == true`, but \
+                             Rust binding uses `extern \"C\"` (unwinding \
+                             across `extern \"C\"` is UB)",
+                            "compile C++ with `-fno-exceptions` or bind the \
+                             function as `extern \"C-unwind\"` in Rust",
+                        );
+                    } else if !cfn.is_definition {
+                        self.push(
+                            DiagnosticCode::UnwindAbiMismatch,
+                            DiagnosticCategory::UnwindAndObjectModel,
+                            subject,
+                            format!(
+                                "C/C++ function `{}` is only a declaration \
+                                 (`is_definition == false`); the defining TU \
+                                 may be compiled with exceptions enabled and \
+                                 unwind across Rust `extern \"C\"` (UB)",
+                                cfn.symbol
+                            ),
+                            "dump the defining C/C++ translation unit \
+                             compiled with `-fno-exceptions`, or bind the \
+                             function as `extern \"C-unwind\"` in Rust",
+                        );
+                    } else {
+                        self.check_extern_c_unwind_closure(cfn, subject);
+                    }
+                }
+                RustAbi::CUnwind => {}
+                RustAbi::Other(other) => {
+                    self.push(
+                        DiagnosticCode::CallingConvMismatch,
+                        DiagnosticCategory::CallingConvention,
+                        subject,
+                        format!(
+                            "unsupported Rust FFI ABI `extern \"{other}\"` \
+                             (expected `C` or `C-unwind`)"
+                        ),
+                        "use `extern \"C\"` or `extern \"C-unwind\"`",
+                    );
+                }
+            },
+            FfiDirection::Export => {
+                if cfn.is_definition {
+                    self.push(
+                        DiagnosticCode::ExportDefinedInCpp,
+                        DiagnosticCategory::CallingConvention,
+                        subject,
+                        format!(
+                            "Rust export `{}` matched a C/C++ definition \
+                             (`is_definition == true`) instead of a header \
+                             declaration; defining the symbol on both sides \
+                             causes duplicate-symbol/ODR conflicts",
+                            cfn.symbol
+                        ),
+                        "extract the C/C++ header declaration with \
+                         `anneal-clang-dump --decl-roots` (or switch \
+                         `direction` to `import` if C/C++ defines the symbol)",
+                    );
+                }
+                // Reversed unwind check for export direction:
+                // - `extern "C"`: rustc guarantees abort-on-unwind at the ABI
+                //   boundary, so nothing is required of C's `-fexceptions`
+                //   flag or call graph.
+                // - `extern "C-unwind"`: refused fail-closed (C callers cannot
+                //   catch Rust unwinds and unwinding exports are not admitted).
+                match &rfn.abi {
+                    RustAbi::C => {}
+                    RustAbi::CUnwind => {
+                        self.push(
+                            DiagnosticCode::UnwindAbiMismatch,
+                            DiagnosticCategory::UnwindAndObjectModel,
+                            subject,
+                            format!(
+                                "Rust export `{}` uses `extern \"C-unwind\"`, \
+                                 which is refused: C callers cannot catch \
+                                 Rust unwinds and unwinding exports are not \
+                                 admitted",
+                                rfn.rust_name
+                            ),
+                            "export the function as non-unwinding \
+                             `extern \"C\"`",
+                        );
+                    }
+                    RustAbi::Other(other) => {
+                        self.push(
+                            DiagnosticCode::CallingConvMismatch,
+                            DiagnosticCategory::CallingConvention,
+                            subject,
+                            format!(
+                                "unsupported Rust export ABI \
+                                 `extern \"{other}\"` (expected `C`)"
+                            ),
+                            "use non-unwinding `extern \"C\"` for exported \
+                             functions",
+                        );
+                    }
+                }
             }
         }
 
@@ -2170,7 +2990,20 @@ impl<'a> Checker<'a> {
                  convention",
             );
         }
-        if rfn.is_variadic != cfn.is_variadic {
+        if rfn.direction == FfiDirection::Export && (rfn.is_variadic || cfn.is_variadic) {
+            self.push(
+                DiagnosticCode::VariadicMismatch,
+                DiagnosticCategory::CallingConvention,
+                subject,
+                format!(
+                    "C-variadic Rust export `{}` is not admitted \
+                     (Rust is_variadic={}, C/C++ is_variadic={})",
+                    rfn.rust_name, rfn.is_variadic, cfn.is_variadic
+                ),
+                "replace C-variadic export signatures with fixed-arity \
+                 parameters",
+            );
+        } else if rfn.is_variadic != cfn.is_variadic {
             self.push(
                 DiagnosticCode::VariadicMismatch,
                 DiagnosticCategory::CallingConvention,
@@ -2184,7 +3017,8 @@ impl<'a> Checker<'a> {
             );
         }
 
-        // 4d. Parameter count & signature type parity + by-value C++ checks.
+        // 4d. Parameter count & signature type parity + by-value C++ checks +
+        // const-consistency vs `safety_pre` + export validity disclosures.
         if rfn.params.len() != cfn.params.len() {
             self.push(
                 DiagnosticCode::ParamCountMismatch,
@@ -2200,13 +3034,79 @@ impl<'a> Checker<'a> {
             );
         }
 
-        self.check_type_parity(&rfn.return_ty, &cfn.return_ty, &format!("{subject}.return"));
+        let (ret_role, param_role) = match rfn.direction {
+            FfiDirection::Import => (TypeRole::ImportReturn, TypeRole::ImportParam),
+            FfiDirection::Export => (TypeRole::ExportReturn, TypeRole::ExportParam),
+        };
+        self.check_type_parity(
+            &rfn.return_ty,
+            &cfn.return_ty,
+            &format!("{subject}.return"),
+            ret_role,
+        );
         self.check_by_value_cpp_type(&cfn.return_ty, &format!("{subject}.return"));
 
         for (idx, (rp, cp)) in rfn.params.iter().zip(cfn.params.iter()).enumerate() {
             let psub = format!("{subject}.param[{idx}:{}]", rp.name);
-            self.check_type_parity(&rp.ty, &cp.ty, &psub);
+            self.check_type_parity(&rp.ty, &cp.ty, &psub, param_role);
             self.check_by_value_cpp_type(&cp.ty, &psub);
+            if rp.safety_pre_requires_write {
+                match (&rp.ty, &cp.ty) {
+                    (_, CppType::Ptr { is_const: true, .. })
+                    | (_, CppType::Ref { is_const: true, .. }) => {
+                        self.push(
+                            DiagnosticCode::ConstConsistencyViolation,
+                            DiagnosticCategory::UnwindAndObjectModel,
+                            &psub,
+                            format!(
+                                "parameter `{}` is declared `const` in the \
+                                 C/C++ prototype, but Rust `safety_pre` \
+                                 requires writability (C callers may pass \
+                                 read-only memory)",
+                                rp.name
+                            ),
+                            "remove `const` from the C/C++ pointer/reference \
+                             parameter or strengthen `safety_pre` not to \
+                             require writes through it",
+                        );
+                    }
+                    (RustType::Ptr { is_const: true, .. }, _) => {
+                        self.push(
+                            DiagnosticCode::ConstConsistencyViolation,
+                            DiagnosticCategory::UnwindAndObjectModel,
+                            &psub,
+                            format!(
+                                "parameter `{}` has immutable Rust type \
+                                 `*const`/`&T`, but `safety_pre` requires \
+                                 writability",
+                                rp.name
+                            ),
+                            "declare the Rust parameter as `*mut T` (and \
+                             non-`const` in C/C++) or remove the write \
+                             requirement from `safety_pre`",
+                        );
+                    }
+                    (RustType::Ptr { .. }, CppType::Ptr { .. } | CppType::Ref { .. }) => {}
+                    _ => {
+                        self.push(
+                            DiagnosticCode::ConstConsistencyViolation,
+                            DiagnosticCategory::UnwindAndObjectModel,
+                            &psub,
+                            format!(
+                                "`safety_pre_requires_write` is set on \
+                                 non-pointer parameter `{}`",
+                                rp.name
+                            ),
+                            "set `safety_pre_requires_write` only on pointer \
+                             or reference parameters",
+                        );
+                    }
+                }
+            }
+            if rfn.direction == FfiDirection::Export {
+                let mut visited = BTreeSet::new();
+                self.warn_export_param_validity(&rp.ty, &psub, &rp.name, &mut visited);
+            }
             if cp.dtor_symbol.is_some() {
                 self.push(
                     DiagnosticCode::NonTrivialDtorByValue,
@@ -2225,6 +3125,85 @@ impl<'a> Checker<'a> {
 
         // 4e. `abi_witness` return & parameter passing parity.
         self.check_abi_witness(rfn, cfn, subject);
+    }
+
+    /// Recursively walks a by-value export parameter type (`bool`, non-null
+    /// pointer/reference, arrays, and `#[repr(C)]` record fields) to emit
+    /// `ExportValidityObligation` warnings for every extra-validity-bearing
+    /// subobject. Top-level closed `RustType::Enum` export parameters are
+    /// warned in `check_type_parity`; closed `RustType::Enum` inside struct
+    /// fields or pointees fails closed with `EnumValidityUnverified`.
+    fn warn_export_param_validity(
+        &mut self,
+        rty: &RustType,
+        subject: &str,
+        label: &str,
+        visited: &mut BTreeSet<String>,
+    ) {
+        match rty {
+            RustType::Bool => {
+                self.push_warning(
+                    WarningCode::ExportValidityObligation,
+                    subject,
+                    format!(
+                        "export value `{label}` has Rust type `bool`: C \
+                         callers must pass a valid byte in {{0, 1}} (C `_Bool` \
+                         discharges absent type punning)"
+                    ),
+                );
+            }
+            RustType::Ptr { pointee, non_null: true, is_const } => {
+                let kind_desc =
+                    if *is_const { "`&T` / `NonNull<T>`" } else { "`&mut T` / `NonNull<T>`" };
+                self.push_warning(
+                    WarningCode::ExportValidityObligation,
+                    subject,
+                    format!(
+                        "export value `{label}` has non-null Rust type \
+                         {kind_desc}: C callers must pass a non-null, aligned, \
+                         dereferenceable, initialized pointer to a valid value \
+                         of its pointee type (and exclusively aliased for \
+                         `&mut T`)"
+                    ),
+                );
+                self.warn_export_param_validity(
+                    pointee,
+                    &format!("*{subject}"),
+                    &format!("*{label}"),
+                    visited,
+                );
+            }
+            RustType::Array { elem, .. } => {
+                self.warn_export_param_validity(
+                    elem,
+                    &format!("{subject}[]"),
+                    &format!("{label}[]"),
+                    visited,
+                );
+            }
+            RustType::Record { name } => {
+                if let Some(rrec) = self.resolve_rust_record(name) {
+                    if !visited.insert(rrec.rust_name.clone()) {
+                        return;
+                    }
+                    for field in &rrec.fields {
+                        if field.is_padding {
+                            continue;
+                        }
+                        if let Some(fty) = &field.ty {
+                            self.warn_export_param_validity(
+                                fty,
+                                &format!("{subject}.{}", field.name),
+                                &format!("{label}.{}", field.name),
+                                visited,
+                            );
+                        }
+                    }
+                    visited.remove(rrec.rust_name.as_str());
+                }
+            }
+            _ => {}
+        }
     }
 
     /// Walks all reachable callees from `root` inside `RawCppBundle.functions`
@@ -2591,7 +3570,9 @@ impl<'a> Checker<'a> {
                     );
                 }
             }
-            RustType::Int { bits, signed } | RustType::Enum { bits, signed, .. } => {
+            RustType::Int { bits, signed }
+            | RustType::Enum { bits, signed, .. }
+            | RustType::CEnum { bits, signed, .. } => {
                 self.check_int_passing(*bits, *signed, cpp_pass, subject);
             }
             RustType::CChar => {

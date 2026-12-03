@@ -30,7 +30,18 @@ pub struct ByteRange {
     pub end_byte: u64,
 }
 
-/// Rust FFI ABI string from `extern "..."` blocks.
+/// Direction of an FFI function boundary.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum FfiDirection {
+    /// Rust imports and calls a C/C++ definition (`extern "C" { fn f(...); }`).
+    #[default]
+    Import,
+    /// Rust exports a definition called by C/C++
+    /// (`#[no_mangle] pub extern "C" fn f(...)`).
+    Export,
+}
+
+/// Rust FFI ABI string from `extern "..."` blocks or exported functions.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RustAbi {
     /// `extern "C"` (undefined behavior if a C++ exception unwinds across it).
@@ -66,8 +77,11 @@ pub enum RustType {
     CULong,
     /// Fixed-width integer (`u8`..`u128`, `i8`..`i128`).
     Int { bits: u64, signed: bool },
-    /// `#[repr(uN/iN)]` C-like enum with fixed underlying integer layout.
+    /// `#[repr(uN/iN)]` C-like Rust enum with restricted discriminants.
     Enum { name: String, bits: u64, signed: bool },
+    /// Transparent integer wrapper (`#[repr(transparent)]`) bound to a named
+    /// C/C++ enum without restricted Rust discriminant UB.
+    CEnum { name: String, bits: u64, signed: bool },
     /// Raw pointer (`*const T` / `*mut T`) or non-null pointer (`NonNull<T>` /
     /// `&T` / `&mut T`).
     Ptr { pointee: Box<RustType>, is_const: bool, non_null: bool },
@@ -114,9 +128,10 @@ pub struct RustRecord {
     pub unread_padding_ranges: Vec<ByteRange>,
 }
 
-/// Standalone Rust `#[repr(int)]` enum parity check resolved against an
-/// attested `RawCppBundle.enums` entry (fails closed if absent from the C/C++
-/// bundle).
+/// Standalone Rust `#[repr(int)]` enum (or `#[repr(transparent)]` `c_enum`
+/// wrapper when `is_transparent_wrapper: true`) parity check resolved against
+/// an attested `RawCppBundle.enums` entry (fails closed if absent from the
+/// C/C++ bundle).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RustEnum {
     pub rust_name: String,
@@ -125,6 +140,12 @@ pub struct RustEnum {
     pub repr_signed: bool,
     pub cpp_bits: Option<u64>,
     pub cpp_signed: Option<bool>,
+    /// True when this entry describes a `#[repr(transparent)]` `c_enum` struct
+    /// wrapper rather than a closed Rust `#[repr(int)] enum`.
+    pub is_transparent_wrapper: bool,
+    /// Optional list of declared Rust discriminant values (base-10 strings)
+    /// checked for exact set parity against `RawCppBundle.enums[].enumerators`.
+    pub discriminants: Option<Vec<String>>,
 }
 
 /// Optional explicit Rust-side ABI passing witness (for cross-checking against
@@ -135,18 +156,24 @@ pub struct RustAbiWitness {
     pub param_passing: Vec<AbiPassing>,
 }
 
-/// One parameter of a Rust `extern` function binding.
+/// One parameter of a Rust `extern` function binding or export.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RustParam {
     pub name: String,
     pub ty: RustType,
+    /// True when the Rust export's `safety_pre` assumes caller memory behind
+    /// this pointer/reference parameter is writable (rejected if the C/C++
+    /// prototype declares the parameter `const`).
+    pub safety_pre_requires_write: bool,
 }
 
-/// Rust `extern` function declaration bound to a C/C++ symbol.
+/// Rust `extern` function declaration (import) or definition (export) bound to
+/// a C/C++ symbol.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RustFunction {
     pub rust_name: String,
     pub cpp_symbol: String,
+    pub direction: FfiDirection,
     pub abi: RustAbi,
     pub is_variadic: bool,
     pub return_ty: RustType,
@@ -338,6 +365,29 @@ fn parse_rust_enum(v: &Value) -> Result<RustEnum, ParseError> {
     let o = as_obj(v, "rust enum")?;
     let rust_name = req_str(o, "rust_name", "rust enum")?;
     let ctx = format!("rust enum `{rust_name}`");
+    let discriminants = match opt_field(o, "discriminants") {
+        None => None,
+        Some(dv) => {
+            let arr = dv.as_array().ok_or_else(|| {
+                ParseError::Schema(format!("{ctx}: `discriminants` must be an array"))
+            })?;
+            let mut vals = Vec::with_capacity(arr.len());
+            for item in arr {
+                if let Some(s) = item.as_str() {
+                    vals.push(s.to_owned());
+                } else if let Some(n) = item.as_i64() {
+                    vals.push(n.to_string());
+                } else if let Some(n) = item.as_u64() {
+                    vals.push(n.to_string());
+                } else {
+                    return Err(ParseError::Schema(format!(
+                        "{ctx}: each entry in `discriminants` must be an integer or base-10 string"
+                    )));
+                }
+            }
+            Some(vals)
+        }
+    };
     Ok(RustEnum {
         rust_name,
         cpp_name: req_str(o, "cpp_name", &ctx)?,
@@ -345,6 +395,8 @@ fn parse_rust_enum(v: &Value) -> Result<RustEnum, ParseError> {
         repr_signed: req_bool(o, "repr_signed", &ctx)?,
         cpp_bits: opt_u64(o, "cpp_bits", &ctx)?,
         cpp_signed: opt_bool(o, "cpp_signed", &ctx)?,
+        is_transparent_wrapper: opt_bool(o, "is_transparent_wrapper", &ctx)?.unwrap_or(false),
+        discriminants,
     })
 }
 
@@ -353,6 +405,15 @@ fn parse_rust_function(v: &Value) -> Result<RustFunction, ParseError> {
     let rust_name = req_str(o, "rust_name", "rust function")?;
     let ctx = format!("rust function `{rust_name}`");
     let cpp_symbol = opt_str(o, "cpp_symbol", &ctx)?.unwrap_or_else(|| rust_name.clone());
+    let direction = match opt_str(o, "direction", &ctx)?.as_deref() {
+        None | Some("import") => FfiDirection::Import,
+        Some("export") => FfiDirection::Export,
+        Some(other) => {
+            return Err(ParseError::Schema(format!(
+                "{ctx}: unknown direction `{other}` (expected `import` or `export`)"
+            )));
+        }
+    };
     let abi_str = req_str(o, "abi", &ctx)?;
     let abi = match abi_str.as_str() {
         "C" => RustAbi::C,
@@ -365,9 +426,13 @@ fn parse_rust_function(v: &Value) -> Result<RustFunction, ParseError> {
     for p in req_arr(o, "params", &ctx)? {
         let po = as_obj(p, &ctx)?;
         let pname = req_str(po, "name", &ctx)?;
+        let pctx = format!("{ctx}.param `{pname}`");
+        let safety_pre_requires_write =
+            opt_bool(po, "safety_pre_requires_write", &pctx)?.unwrap_or(false);
         params.push(RustParam {
-            ty: parse_rust_type(req_field(po, "ty", &ctx)?, &format!("{ctx}.param `{pname}`"))?,
+            ty: parse_rust_type(req_field(po, "ty", &ctx)?, &pctx)?,
             name: pname,
+            safety_pre_requires_write,
         });
     }
     let abi_witness = match opt_field(o, "abi_witness") {
@@ -389,7 +454,16 @@ fn parse_rust_function(v: &Value) -> Result<RustFunction, ParseError> {
         }
     };
 
-    Ok(RustFunction { rust_name, cpp_symbol, abi, is_variadic, return_ty, params, abi_witness })
+    Ok(RustFunction {
+        rust_name,
+        cpp_symbol,
+        direction,
+        abi,
+        is_variadic,
+        return_ty,
+        params,
+        abi_witness,
+    })
 }
 
 fn parse_rust_type(v: &Value, ctx: &str) -> Result<RustType, ParseError> {
@@ -406,6 +480,11 @@ fn parse_rust_type(v: &Value, ctx: &str) -> Result<RustType, ParseError> {
             signed: req_bool(o, "signed", ctx)?,
         }),
         "enum" => Ok(RustType::Enum {
+            name: req_str(o, "name", ctx)?,
+            bits: req_u64(o, "bits", ctx)?,
+            signed: req_bool(o, "signed", ctx)?,
+        }),
+        "c_enum" => Ok(RustType::CEnum {
             name: req_str(o, "name", ctx)?,
             bits: req_u64(o, "bits", ctx)?,
             signed: req_bool(o, "signed", ctx)?,

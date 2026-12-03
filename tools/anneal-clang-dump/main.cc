@@ -94,8 +94,15 @@ llvm::cl::OptionCategory DumpCategory("anneal-clang-dump options");
 llvm::cl::list<std::string> EntryOpt(
     "entry",
     llvm::cl::desc("Root function (unmangled or mangled name). May be given "
-                   "more than once. Defaults to every main-file definition."),
+                   "more than once. Defaults to every main-file definition "
+                   "(or every main-file declaration with --decl-roots)."),
     llvm::cl::cat(DumpCategory));
+
+llvm::cl::opt<bool> DeclRootsOpt(
+    "decl-roots",
+    llvm::cl::desc("Allow declaration-only root functions (without requiring "
+                   "bodies in this TU), for header/export ABI extraction."),
+    llvm::cl::init(false), llvm::cl::cat(DumpCategory));
 
 llvm::cl::list<std::string> ExternalizeOpt(
     "externalize-callee",
@@ -139,9 +146,11 @@ class BundleBuilder {
 
   json::Value build(const std::vector<std::string> &Entries,
                     const std::vector<std::string> &Externalize,
-                    std::string &Error) {
+                    bool AllowDeclRoots, std::string &Error) {
     std::vector<const clang::FunctionDecl *> Roots;
-    if (!collectRoots(Entries, Externalize, Roots, Error)) return nullptr;
+    if (!collectRoots(Entries, Externalize, AllowDeclRoots, Roots, Error)) {
+      return nullptr;
+    }
 
     // Breadth-first reachability over direct calls. Discovery order is a pure
     // function of the source and the root order, so output is deterministic.
@@ -164,12 +173,22 @@ class BundleBuilder {
       Records.push_back(recordJson(RecordOrder[I]));
     }
 
+    // In declaration-root mode, also include complete enums defined in the
+    // main file so standalone header enums are attested even if no root
+    // signature names them directly.
+    if (AllowDeclRoots) collectMainFileEnums();
+    json::Array Enums;
+    for (const clang::EnumDecl *ED : EnumOrder) {
+      Enums.push_back(enumJson(ED));
+    }
+
     json::Object Bundle;
     Bundle["schema_version"] = kSchemaVersion;
     Bundle["tu_main_file"] = mainFileBasename();
     Bundle["target_triple"] = Ctx.getTargetInfo().getTriple().str();
     Bundle["lang_policy"] = langPolicyJson();
     Bundle["records"] = std::move(Records);
+    Bundle["enums"] = std::move(Enums);
     Bundle["functions"] = std::move(Functions);
     return json::Value(std::move(Bundle));
   }
@@ -198,11 +217,12 @@ class BundleBuilder {
   }
 
   // Canonical representative: the definition if this TU has one, else the
-  // first declaration.
+  // most recent redeclaration (which carries merged prototype and `__asm__`
+  // attributes across C/C++ redeclarations).
   static const clang::FunctionDecl *canonicalFn(const clang::FunctionDecl *FD) {
     const clang::FunctionDecl *Def = nullptr;
     if (FD->hasBody(Def) && Def != nullptr) return Def;
-    return FD->getFirstDecl();
+    return FD->getMostRecentDecl();
   }
 
   // Collects every non-dependent function in the TU, including methods,
@@ -230,6 +250,7 @@ class BundleBuilder {
 
   bool collectRoots(const std::vector<std::string> &Entries,
                     const std::vector<std::string> &Externalize,
+                    bool AllowDeclRoots,
                     std::vector<const clang::FunctionDecl *> &Roots,
                     std::string &Error) {
     const clang::SourceManager &SM = Ctx.getSourceManager();
@@ -268,22 +289,28 @@ class BundleBuilder {
     };
     if (Entries.empty()) {
       for (const clang::FunctionDecl *FD : All) {
-        if (FD->doesThisDeclarationHaveABody() && !FD->isImplicit() &&
-            SM.isInMainFile(SM.getExpansionLoc(FD->getLocation()))) {
+        if (FD->isImplicit() ||
+            !SM.isInMainFile(SM.getExpansionLoc(FD->getLocation()))) {
+          continue;
+        }
+        if (AllowDeclRoots || FD->doesThisDeclarationHaveABody()) {
           AddRoot(canonicalFn(FD));
         }
       }
       if (Roots.empty()) {
-        Error = "no function definitions found in the main file";
+        Error = AllowDeclRoots
+                    ? "no function declarations found in the main file"
+                    : "no function definitions found in the main file";
         return false;
       }
       return rootsNotExternalized(Roots, Error);
     }
     for (const std::string &E : Entries) {
       // In C++ one name can denote several specializations of a template;
-      // every specialization with a body becomes a separate root.
+      // every specialization with a body (or any declaration in
+      // `--decl-roots` mode) becomes a separate root.
       bool AnyMatch = false;
-      bool AnyBody = false;
+      bool AnyAdmitted = false;
       for (const clang::FunctionDecl *FD : All) {
         if (FD->getNameAsString() != E && symbolOf(FD) != E &&
             !(Cxx && FD->getQualifiedNameAsString() == E)) {
@@ -291,8 +318,8 @@ class BundleBuilder {
         }
         AnyMatch = true;
         const clang::FunctionDecl *Found = canonicalFn(FD);
-        if (!Found->hasBody()) continue;
-        AnyBody = true;
+        if (!AllowDeclRoots && !Found->hasBody()) continue;
+        AnyAdmitted = true;
         AddRoot(Found);
         if (!Cxx) break;
       }
@@ -300,7 +327,7 @@ class BundleBuilder {
         Error = "entry function not found: " + E;
         return false;
       }
-      if (!AnyBody) {
+      if (!AnyAdmitted) {
         Error = "entry function has no definition in this TU: " + E;
         return false;
       }
@@ -349,6 +376,7 @@ class BundleBuilder {
     P["lang_standard"] = std::move(LangStd);
     P["pointer_width_bits"] = static_cast<int64_t>(
         Ctx.getTargetInfo().getPointerWidth(clang::LangAS::Default));
+    P["c_long_bits"] = static_cast<int64_t>(Ctx.getTargetInfo().getLongWidth());
     P["little_endian"] = Ctx.getTargetInfo().isLittleEndian();
     P["char_is_signed"] = static_cast<bool>(LO.CharIsSigned);
     P["strict_aliasing"] = !CGO.RelaxedAliasing;
@@ -391,7 +419,7 @@ class BundleBuilder {
       Name = RD->getName().str();
     } else if (const clang::TypedefNameDecl *TD =
                    RD->getTypedefNameForAnonDecl()) {
-      Name = TD->getName().str();
+      Name = Cxx ? TD->getQualifiedNameAsString() : TD->getName().str();
     } else {
       Name = "anon." + std::to_string(AnonCounter++);
     }
@@ -406,6 +434,106 @@ class BundleBuilder {
     RecordIds[RD] = Unique;
     RecordOrder.push_back(RD);
     return Unique;
+  }
+
+  std::string enumShortName(const clang::EnumDecl *ED) const {
+    if (!ED->getName().empty()) return ED->getName().str();
+    if (const clang::TypedefNameDecl *TD = ED->getTypedefNameForAnonDecl()) {
+      return TD->getName().str();
+    }
+    return std::string();
+  }
+
+  std::string enumIdOf(const clang::EnumDecl *ED) {
+    ED = ED->getDefinition() != nullptr
+             ? llvm::cast<clang::EnumDecl>(ED->getDefinition())
+             : llvm::cast<clang::EnumDecl>(ED->getFirstDecl());
+    auto It = EnumIds.find(ED);
+    if (It != EnumIds.end()) return It->second;
+    std::string Name;
+    if (Cxx && !ED->getName().empty()) {
+      llvm::raw_string_ostream OS(Name);
+      ED->getNameForDiagnostic(OS, Ctx.getPrintingPolicy(), /*Qualified=*/true);
+      OS.flush();
+    } else if (!ED->getName().empty()) {
+      Name = ED->getName().str();
+    } else if (const clang::TypedefNameDecl *TD =
+                   ED->getTypedefNameForAnonDecl()) {
+      Name = Cxx ? TD->getQualifiedNameAsString() : TD->getName().str();
+    } else {
+      Name = "anon." + std::to_string(AnonEnumCounter++);
+    }
+    std::string Id = "enum." + Name;
+    std::string Unique = Id;
+    for (unsigned N = 1; UsedEnumIds.count(Unique) != 0; ++N) {
+      Unique = Id + "." + std::to_string(N);
+    }
+    UsedEnumIds.insert(Unique);
+    EnumIds[ED] = Unique;
+    EnumOrder.push_back(ED);
+    return Unique;
+  }
+
+  class EnumCollector : public clang::RecursiveASTVisitor<EnumCollector> {
+   public:
+    std::vector<const clang::EnumDecl *> Enums;
+    bool VisitEnumDecl(clang::EnumDecl *ED) {
+      if (!ED->isDependentContext() && !ED->isImplicit()) {
+        if (const clang::EnumDecl *Def = ED->getDefinition()) {
+          Enums.push_back(Def);
+        }
+      }
+      return true;
+    }
+  };
+
+  void collectMainFileEnums() {
+    const clang::SourceManager &SM = Ctx.getSourceManager();
+    EnumCollector C;
+    C.TraverseDecl(Ctx.getTranslationUnitDecl());
+    for (const clang::EnumDecl *ED : C.Enums) {
+      if (SM.isInMainFile(SM.getExpansionLoc(ED->getLocation()))) {
+        (void)enumIdOf(ED);
+      }
+    }
+  }
+
+  json::Value enumJson(const clang::EnumDecl *ED) {
+    const auto *Def = llvm::cast<clang::EnumDecl>(ED->getDefinition());
+    clang::QualType Underlying = Ctx.getCanonicalType(Def->getIntegerType());
+    json::Object O;
+    O["id"] = EnumIds[ED];
+    O["name"] = enumShortName(Def);
+    if (Cxx) {
+      if (!Def->getName().empty()) {
+        std::string QName;
+        llvm::raw_string_ostream QOS(QName);
+        Def->getNameForDiagnostic(QOS, Ctx.getPrintingPolicy(),
+                                  /*Qualified=*/true);
+        QOS.flush();
+        O["qualified_name"] = std::move(QName);
+      } else if (const clang::TypedefNameDecl *TD =
+                     Def->getTypedefNameForAnonDecl()) {
+        O["qualified_name"] = TD->getQualifiedNameAsString();
+      }
+    }
+    if (Def->getName().empty() && Def->getTypedefNameForAnonDecl() != nullptr) {
+      O["is_anonymous_typedef"] = true;
+    }
+    O["bits"] = static_cast<int64_t>(Ctx.getTypeSize(Underlying));
+    O["signed"] = Underlying->isSignedIntegerType();
+    if (Underlying->isBooleanType()) O["underlying_is_bool"] = true;
+    O["is_fixed"] = Def->isFixed();
+    O["is_scoped"] = Def->isScoped();
+    json::Array Enumerators;
+    for (const clang::EnumConstantDecl *EC : Def->enumerators()) {
+      json::Object EO;
+      EO["name"] = EC->getName().str();
+      EO["value_str"] = llvm::toString(EC->getInitVal(), 10);
+      Enumerators.push_back(std::move(EO));
+    }
+    O["enumerators"] = std::move(Enumerators);
+    return json::Value(std::move(O));
   }
 
   json::Value unsupportedType(clang::QualType QT) {
@@ -438,7 +566,7 @@ class BundleBuilder {
       json::Object O;
       O["kind"] = "ref";
       O["pointee"] = typeJson(Pointee);
-      O["is_const"] = Pointee.isConstQualified();
+      O["is_const"] = Ctx.getBaseElementType(Pointee).isConstQualified();
       O["is_rvalue"] = llvm::isa<clang::RValueReferenceType>(RefT);
       O["may_alias"] = typeHasMayAlias(Pointee);
       return json::Value(std::move(O));
@@ -446,7 +574,17 @@ class BundleBuilder {
     if (const auto *ET = llvm::dyn_cast<clang::EnumType>(T)) {
       const clang::EnumDecl *ED = ET->getDecl()->getDefinition();
       if (ED == nullptr) return unsupportedType(QT);
-      return intTypeJson(ED->getIntegerType(), /*AllowCharLike=*/false);
+      clang::QualType Underlying = ED->getIntegerType();
+      if (Underlying.isNull() || Underlying->isBooleanType()) {
+        return unsupportedType(QT);
+      }
+      json::Value V = intTypeJson(Underlying, /*AllowCharLike=*/false);
+      if (auto *Obj = V.getAsObject()) {
+        (*Obj)["enum_id"] = enumIdOf(ED);
+        std::string ShortName = enumShortName(ED);
+        if (!ShortName.empty()) (*Obj)["enum_name"] = std::move(ShortName);
+      }
+      return V;
     }
     if (const auto *BT = llvm::dyn_cast<clang::BuiltinType>(T)) {
       if (BT->isVoidType()) {
@@ -479,7 +617,7 @@ class BundleBuilder {
       json::Object O;
       O["kind"] = "ptr";
       O["pointee"] = typeJson(Pointee);
-      O["is_const"] = Pointee.isConstQualified();
+      O["is_const"] = Ctx.getBaseElementType(Pointee).isConstQualified();
       O["is_restrict"] = Canon.isRestrictQualified();
       O["may_alias"] = typeHasMayAlias(Pointee);
       return json::Value(std::move(O));
@@ -503,12 +641,13 @@ class BundleBuilder {
   }
 
   json::Value intTypeJson(clang::QualType QT, bool AllowCharLike) {
-    clang::QualType Canon = Ctx.getCanonicalType(QT);
+    clang::QualType Canon = Ctx.getCanonicalType(QT).getUnqualifiedType();
     json::Object O;
     O["kind"] = "int";
     O["bits"] = static_cast<int64_t>(Ctx.getTypeSize(Canon));
     O["signed"] = Canon->isSignedIntegerType();
     O["is_char_like"] = AllowCharLike && Canon->isCharType();
+    O["c_spelling"] = Canon.getAsString(Ctx.getPrintingPolicy());
     return json::Value(std::move(O));
   }
 
@@ -828,6 +967,22 @@ class BundleBuilder {
                            ? Def->getTypedefNameForAnonDecl()->getName().str()
                            : std::string())
                     : Def->getName().str();
+    if (Cxx) {
+      if (!Def->getName().empty()) {
+        std::string QName;
+        llvm::raw_string_ostream QOS(QName);
+        Def->getNameForDiagnostic(QOS, Ctx.getPrintingPolicy(),
+                                  /*Qualified=*/true);
+        QOS.flush();
+        O["qualified_name"] = std::move(QName);
+      } else if (const clang::TypedefNameDecl *TD =
+                     Def->getTypedefNameForAnonDecl()) {
+        O["qualified_name"] = TD->getQualifiedNameAsString();
+      }
+    }
+    if (Def->getName().empty() && Def->getTypedefNameForAnonDecl() != nullptr) {
+      O["is_anonymous_typedef"] = true;
+    }
     O["is_union"] = Def->isUnion();
     O["size_bytes"] = static_cast<int64_t>(L.getSize().getQuantity());
     O["align_bytes"] = static_cast<int64_t>(L.getAlignment().getQuantity());
@@ -945,7 +1100,36 @@ class BundleBuilder {
     return json::Value(std::move(O));
   }
 
+  static bool hasIncompleteAbiType(const clang::FunctionDecl *FD) {
+    clang::QualType Ret = FD->getReturnType();
+    if (!Ret.isNull() && !Ret->isVoidType() && Ret->isIncompleteType()) {
+      return true;
+    }
+    for (const clang::ParmVarDecl *P : FD->parameters()) {
+      clang::QualType PT = P->getType();
+      if (!PT.isNull() && PT->isIncompleteType()) return true;
+    }
+    clang::CanQualType FT = FD->getType()->getCanonicalTypeUnqualified();
+    if (auto Proto = FT.getAs<clang::FunctionProtoType>()) {
+      for (clang::QualType PT : Proto.getTypePtr()->getParamTypes()) {
+        if (!PT.isNull() && PT->isIncompleteType()) return true;
+      }
+    }
+    if (const auto *MD = llvm::dyn_cast<clang::CXXMethodDecl>(FD)) {
+      if (MD->isInstance() && (MD->getParent() == nullptr ||
+                               !MD->getParent()->isCompleteDefinition())) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   json::Value abiWitnessJson(const clang::FunctionDecl *FD) {
+    if (hasIncompleteAbiType(FD)) {
+      json::Object O;
+      O["cc"] = "unknown";
+      return json::Value(std::move(O));
+    }
     clang::CanQualType FT = FD->getType()->getCanonicalTypeUnqualified();
     const clang::CodeGen::CGFunctionInfo *FI = nullptr;
     const auto *MD = llvm::dyn_cast<clang::CXXMethodDecl>(FD);
@@ -1009,6 +1193,10 @@ class BundleBuilder {
     O["is_definition"] = HasBody;
     if (IsExternalized) O["is_externalized"] = true;
     O["is_variadic"] = FD->isVariadic();
+    clang::CanQualType CanonFnTy = FD->getType()->getCanonicalTypeUnqualified();
+    O["has_prototype"] =
+        CanonFnTy.getAs<clang::FunctionProtoType>() != nullptr &&
+        CanonFnTy.getAs<clang::FunctionNoProtoType>() == nullptr;
     O["return_ty"] = typeJson(FD->getReturnType());
     json::Array Params;
     if (HasThis) {
@@ -2010,6 +2198,11 @@ class BundleBuilder {
   std::vector<const clang::RecordDecl *> RecordOrder;
   unsigned AnonCounter = 0;
 
+  std::map<const clang::EnumDecl *, std::string> EnumIds;
+  std::set<std::string> UsedEnumIds;
+  std::vector<const clang::EnumDecl *> EnumOrder;
+  unsigned AnonEnumCounter = 0;
+
   std::map<const clang::VarDecl *, uint32_t> VarIds;
   std::map<const clang::VarDecl *, uint32_t> ParamIdx;
   uint32_t NextVarId = 0;
@@ -2031,7 +2224,7 @@ class DumpConsumer : public clang::ASTConsumer {
     std::string Error;
     std::vector<std::string> Entries(EntryOpt.begin(), EntryOpt.end());
     std::vector<std::string> Externalize(ExternalizeOpt.begin(), ExternalizeOpt.end());
-    json::Value Bundle = B.build(Entries, Externalize, Error);
+    json::Value Bundle = B.build(Entries, Externalize, DeclRootsOpt, Error);
     if (!Error.empty()) {
       llvm::errs() << "anneal-clang-dump: " << Error << "\n";
       Status = 1;
@@ -2091,8 +2284,8 @@ int main(int argc, const char **argv) {
       argc, argv, DumpCategory, llvm::cl::Required,
       "anneal-clang-dump: emit a RawCppBundle (schema v1) for one C11 or "
       "C++20 (-fno-exceptions) TU.\n"
-      "Usage: anneal-clang-dump [--entry=<fn>]... [--externalize-callee=<fn>]... "
-      "[--output=<path>] <file> -- <compiler flags>\n");
+      "Usage: anneal-clang-dump [--entry=<fn>]... [--decl-roots] "
+      "[--externalize-callee=<fn>]... [--output=<path>] <file> -- <compiler flags>\n");
   if (!Parser) {
     llvm::errs() << llvm::toString(Parser.takeError());
     return 1;
