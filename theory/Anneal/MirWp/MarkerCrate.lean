@@ -495,6 +495,238 @@ theorem unitMarkerAt_of_allCanonicalUnitMarkers {p : Program} {ids : List String
     unitMarkerMemAt_of_allCanonicalUnitMarkers hPtr hProf hPs hAll defId identity hGet
   exact ⟨b, hBody, hId, hSafe, hArgc, hTot⟩
 
+/-! ## Part 4: String-Free Shape-Split Shard-Tree Combinators -/
+
+/-- Congruence helper for flattening `stringAppend` trees built over
+`String.ofList` leaves without `simp` or kernel `stringBeq` reduction. -/
+theorem stringAppend_congr_ofList {a b : String} {csa csb csab : List Char}
+    (ha : a = String.ofList csa) (hb : b = String.ofList csb)
+    (hcat : csa ++ csb = csab) :
+    stringAppend a b = String.ofList csab := by
+  rw [ha, hb, ← hcat]
+  exact stringAppend_ofList csa csb
+
+/-- Reflexivity of `Trusted.MirSemantics.stringBeq` without evaluating UTF-8
+byte arrays by `rfl`. -/
+theorem stringBeq_refl (s : String) : stringBeq s s = true := by
+  cases s with
+  | ofByteArray ba _ =>
+    exact Anneal.InitLemmas.list_beq_refl ba.data.toList
+
+private theorem toByteArray_loop_nonempty :
+    ∀ (xs : List UInt8) (ba : ByteArray),
+      (xs ≠ [] ∨ ba.data.toList ≠ []) →
+      (List.toByteArray.loop xs ba).data.toList ≠ []
+  | [], ba, h => by
+    cases h with
+    | inl h1 => exact False.elim (h1 rfl)
+    | inr h2 => exact h2
+  | b :: bs, ba, _ => by
+    apply toByteArray_loop_nonempty bs (ba.push b)
+    right
+    unfold ByteArray.push Array.push
+    dsimp only
+    cases ba.data.toList with
+    | nil => intro h; nomatch h
+    | cons _ _ => intro h; nomatch h
+
+private theorem ite_ne_nil {α : Type} {p : Prop} [h : Decidable p]
+    {a b : List α} (ha : a ≠ []) (hb : b ≠ []) :
+    (if p then a else b) ≠ [] := by
+  cases h with
+  | isTrue _ => exact ha
+  | isFalse _ => exact hb
+
+private theorem utf8EncodeChar_ne_nil (c : Char) :
+    String.utf8EncodeChar c ≠ [] :=
+  ite_ne_nil (fun h => by nomatch h)
+    (ite_ne_nil (fun h => by nomatch h)
+      (ite_ne_nil (fun h => by nomatch h) (fun h => by nomatch h)))
+
+private theorem flatMap_utf8EncodeChar_cons_ne_nil (c : Char) (cs : List Char) :
+    (c :: cs).flatMap String.utf8EncodeChar ≠ [] := by
+  change String.utf8EncodeChar c ++ cs.flatMap String.utf8EncodeChar ≠ []
+  intro h
+  cases hxs : String.utf8EncodeChar c with
+  | nil => exact utf8EncodeChar_ne_nil c hxs
+  | cons _ _ =>
+    rw [hxs, List.cons_append] at h
+    nomatch h
+
+/-- Any non-empty character list encodes to a non-empty `String` without
+evaluating `List.toByteArray.loop` in kernel WHNF. -/
+theorem not_stringIsEmpty_ofList (c : Char) (cs : List Char) :
+    (!stringIsEmpty (String.ofList (c :: cs))) = true := by
+  unfold stringIsEmpty
+  cases h : (String.ofList (c :: cs)).toByteArray.data.toList with
+  | nil =>
+    have hne := toByteArray_loop_nonempty
+      ((c :: cs).flatMap String.utf8EncodeChar) ByteArray.empty
+      (Or.inl (flatMap_utf8EncodeChar_cons_ne_nil c cs))
+    change (List.toByteArray.loop
+      ((c :: cs).flatMap String.utf8EncodeChar) ByteArray.empty).data.toList ≠ [] at hne
+    exact False.elim (hne h)
+  | cons _ _ => rfl
+
+/-- Structural shape predicate for a canonical zero-arg unit marker body,
+decoupled from string identity checks so leaf shards reduce via `rfl` without
+evaluating `stringBeq` or `stringIsEmpty`. -/
+@[expose] def isCanonicalUnitMarkerShape (body : Body)
+    (expectedUnsafe : Bool := false) : Bool :=
+  Nat.beq body.argumentCount 0 && (body.isUnsafe == expectedUnsafe) &&
+  isSingleton isUnitTy body.locals &&
+  isSingleton isCanonicalUnitMarkerBlock body.basicBlocks &&
+  (!body.isExternal)
+
+/-- Reconstruct `isCanonicalUnitMarkerBody` from a string-free shape check,
+a structural non-emptiness proof, and an identity equality. -/
+theorem isCanonicalUnitMarkerBody_of_shape_eq {body : Body} {identity : String}
+    {expectedUnsafe : Bool}
+    (hShape : isCanonicalUnitMarkerShape body expectedUnsafe = true)
+    (hNonEmpty : (!stringIsEmpty identity) = true)
+    (hId : body.identity = identity) :
+    isCanonicalUnitMarkerBody body identity expectedUnsafe = true := by
+  unfold isCanonicalUnitMarkerShape at hShape
+  unfold isCanonicalUnitMarkerBody
+  have ⟨h0, hNotExt⟩ := bool_and_split hShape
+  have ⟨h1, hBB⟩ := bool_and_split h0
+  have ⟨h2, hLoc⟩ := bool_and_split h1
+  have ⟨hArgc, hUns⟩ := bool_and_split h2
+  rw [hArgc, hUns, hNonEmpty, hId, stringBeq_refl identity, hLoc, hBB, hNotExt]
+  rfl
+
+/-- Check that every body in `bodies` has the canonical safe unit-marker
+shape without inspecting identities. -/
+@[expose] def allCanonicalUnitMarkerShapes (bodies : List Body) : Bool :=
+  bodies.foldr (fun b ih => isCanonicalUnitMarkerShape b false && ih) true
+
+/-- `allCanonicalUnitMarkerShapes` distributes over `List.append` for
+shard-tree folding. -/
+theorem allCanonicalUnitMarkerShapes_append :
+    ∀ {bs₁ bs₂ : List Body},
+      allCanonicalUnitMarkerShapes bs₁ = true →
+      allCanonicalUnitMarkerShapes bs₂ = true →
+      allCanonicalUnitMarkerShapes (bs₁ ++ bs₂) = true
+  | [], _, _, h2 => h2
+  | b :: bs₁, bs₂, h1, h2 => by
+    have ⟨hb, hRest⟩ := bool_and_split h1
+    change (isCanonicalUnitMarkerShape b false &&
+      allCanonicalUnitMarkerShapes (bs₁ ++ bs₂)) = true
+    rw [hb, allCanonicalUnitMarkerShapes_append (bs₁ := bs₁) hRest h2]
+    rfl
+
+/-- Check that each body in `bodies` matches the canonical zero-arg unit shape
+and corresponding `expectedUnsafe` flag without inspecting identities. -/
+@[expose] def allCanonicalZeroArgShapes (bodies : List Body)
+    (expectedUnsafes : List Bool) : Bool :=
+  bodies.foldr
+    (fun b ih flags =>
+      match flags with
+      | [] => false
+      | u :: rest => isCanonicalUnitMarkerShape b u && ih rest)
+    (fun flags => match flags with | [] => true | _ :: _ => false)
+    expectedUnsafes
+
+/-- `allCanonicalZeroArgShapes` distributes over `List.append` for shard-tree
+folding. -/
+theorem allCanonicalZeroArgShapes_append :
+    ∀ {bs₁ bs₂ : List Body} {us₁ us₂ : List Bool},
+      allCanonicalZeroArgShapes bs₁ us₁ = true →
+      allCanonicalZeroArgShapes bs₂ us₂ = true →
+      allCanonicalZeroArgShapes (bs₁ ++ bs₂) (us₁ ++ us₂) = true
+  | [], _, [], _, _, h2 => h2
+  | [], _, _ :: _, _, h1, _ => by nomatch h1
+  | _ :: _, _, [], _, h1, _ => by nomatch h1
+  | b :: bs₁, bs₂, u :: us₁, us₂, h1, h2 => by
+    have ⟨hb, hRest⟩ := bool_and_split h1
+    change (isCanonicalUnitMarkerShape b u &&
+      allCanonicalZeroArgShapes (bs₁ ++ bs₂) (us₁ ++ us₂)) = true
+    rw [hb, allCanonicalZeroArgShapes_append (bs₁ := bs₁) (us₁ := us₁) hRest h2]
+    rfl
+
+/-- Structural non-emptiness predicate for a list of identity strings,
+composable along binary `++` shard trees without `stringIsEmpty` `rfl`. -/
+@[expose] noncomputable def allNonEmptyIds (ids : List String) : Prop :=
+  ids.foldr (fun s ih => (!stringIsEmpty s) = true ∧ ih) True
+
+theorem allNonEmptyIds_nil : allNonEmptyIds [] := True.intro
+
+theorem allNonEmptyIds_cons {s : String} {xs : List String}
+    (hs : (!stringIsEmpty s) = true) (hxs : allNonEmptyIds xs) :
+    allNonEmptyIds (s :: xs) := ⟨hs, hxs⟩
+
+/-- `allNonEmptyIds` distributes over `List.append` for shard-tree folding. -/
+theorem allNonEmptyIds_append :
+    ∀ {xs ys : List String},
+      allNonEmptyIds xs → allNonEmptyIds ys → allNonEmptyIds (xs ++ ys)
+  | [], _, _, h2 => h2
+  | _ :: xs, _, h1, h2 => ⟨h1.1, allNonEmptyIds_append (xs := xs) h1.2 h2⟩
+
+/-- Shard-tree congruence for `List.map` over `List.append`, allowing
+`bs.map Body.identity = ids` to fold along a binary `++` tree without
+flattening the full list in kernel WHNF. -/
+theorem list_map_append_congr {α β : Type} {f : α → β} :
+    ∀ {xs₁ xs₂ : List α} {ys₁ ys₂ : List β},
+      xs₁.map f = ys₁ → xs₂.map f = ys₂ → (xs₁ ++ xs₂).map f = ys₁ ++ ys₂
+  | [], _, _, _, h₁, h₂ => by subst h₁; exact h₂
+  | x :: xs₁, _, _, _, h₁, h₂ => by
+    subst h₁
+    exact congrArg (List.cons (f x)) (list_map_append_congr (xs₁ := xs₁) rfl h₂)
+
+/-- Reconstruct `allCanonicalZeroArgBodies` from string-free shape checks,
+an identity map equality, and structural non-emptiness. -/
+theorem allCanonicalZeroArgBodies_of_shapes :
+    ∀ {bs : List Body} {es : List (String × Bool)},
+      allCanonicalZeroArgShapes bs (es.map Prod.snd) = true →
+      bs.map Body.identity = es.map Prod.fst →
+      allNonEmptyIds (es.map Prod.fst) →
+      allCanonicalZeroArgBodies bs es = true
+  | [], [], _, _, _ => rfl
+  | [], _ :: _, hShape, _, _ => by nomatch hShape
+  | _ :: _, [], hShape, _, _ => by nomatch hShape
+  | b :: bs, (id, u) :: es, hShape, hIds, hNonEmpty => by
+    have ⟨hbShape, hRestShape⟩ := bool_and_split hShape
+    injection hIds with hId hRestIds
+    have hb := isCanonicalUnitMarkerBody_of_shape_eq hbShape hNonEmpty.1 hId
+    change (isCanonicalUnitMarkerBody b id u &&
+      allCanonicalZeroArgBodies bs es) = true
+    rw [hb, allCanonicalZeroArgBodies_of_shapes hRestShape hRestIds hNonEmpty.2]
+    rfl
+
+/-- Reconstruct `allCanonicalUnitMarkers` from string-free safe unit-marker
+shape checks, an identity map equality, and structural non-emptiness. -/
+theorem allCanonicalUnitMarkers_of_shapes :
+    ∀ {bs : List Body} {ids : List String},
+      allCanonicalUnitMarkerShapes bs = true →
+      bs.map Body.identity = ids →
+      allNonEmptyIds ids →
+      allCanonicalUnitMarkers bs ids = true
+  | [], [], _, _, _ => rfl
+  | [], _ :: _, _, hIds, _ => by nomatch hIds
+  | _ :: _, [], _, hIds, _ => by nomatch hIds
+  | b :: bs, id :: ids, hShape, hIds, hNonEmpty => by
+    have ⟨hbShape, hRestShape⟩ := bool_and_split hShape
+    injection hIds with hId hRestIds
+    have hb := isCanonicalUnitMarkerBody_of_shape_eq hbShape hNonEmpty.1 hId
+    change (isCanonicalUnitMarkerBody b id false &&
+      allCanonicalUnitMarkers bs ids) = true
+    rw [hb, allCanonicalUnitMarkers_of_shapes hRestShape hRestIds hNonEmpty.2]
+    rfl
+
+/-- Constant-time proof that a `cons` list has positive length
+(`Nat.blt 0 (x :: xs).length = true`), avoiding `O(N)` kernel length
+evaluation on large captured body lists. -/
+theorem nat_blt_zero_cons {α : Type} (x : α) (xs : List α) :
+    Nat.blt 0 (x :: xs).length = true := rfl
+
+/-- Lift `Nat.blt 0 xs.length = true` through `List.append` in `O(1)` per
+tree level for binary `++` shard trees. -/
+theorem nat_blt_zero_append_left {α : Type} :
+    ∀ {xs ys : List α},
+      Nat.blt 0 xs.length = true → Nat.blt 0 (xs ++ ys).length = true
+  | [], _, h => by nomatch h
+  | x :: xs, ys, _ => nat_blt_zero_cons x (xs ++ ys)
+
 end Anneal.MirWp.MarkerCrate
 
 end
