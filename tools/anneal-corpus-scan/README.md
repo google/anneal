@@ -78,15 +78,24 @@ MIR AST inductives, or shifts cited line numbers past EOF in `trusted/` or
 run `python3 -I -B ./ci/check_taxonomy_lockstep.py`. When adding or removing a
 `CoreCallOp`, also classify it in `ci/stdlib_intrinsics.toml` (as `implemented`
 or under `[[excluded]]`, flipping a `planned` entry to `implemented` when it
-lands) and run `python3 -I -B ./ci/gen_stdlib_intrinsics.py --check`.
+lands) and run `python3 -I -B ./ci/gen_stdlib_intrinsics.py --check`. When
+changing the `status` or `capture_lean_mismatch` of any anchor construct listed
+in `EXPECTED_ANCHORS` in
+[`ci/check_corpus_scan_parity.py`](../../ci/check_corpus_scan_parity.py) (or
+changing the semantics checked by its `CorpusParity` theorems), update
+`ci/check_corpus_scan_parity.py` in lockstep and run
+`python3 -I -B ./ci/check_corpus_scan_parity.py --mode lean-semantic`.
 
 ## Running the `rustc` scanner driver
 
 The `anneal-corpus-scan-driver` binary links `rustc_private` compiler
 internals and therefore builds only under the opt-in `rustc-driver` feature
 with the pinned nightly toolchain (`rustc_toolchain_channel` in
-`ci/miri_oracle_pin.json`; automated CI coverage for `--features rustc-driver`
-lands in the follow-up parity CI check PR):
+`ci/miri_oracle_pin.json`). In CI, `ci-tests` runs only
+`python3 -I -B ./ci/check_corpus_scan_parity.py --mode lean-semantic` (without
+a nightly Rust compiler); `--features rustc-driver` tests and full end-to-end
+parity (`python3 -I -B ./ci/check_corpus_scan_parity.py --mode full`) must be
+run locally with the pinned nightly toolchain:
 
 ```bash
 cargo +nightly-2026-05-31 test --locked --offline \
