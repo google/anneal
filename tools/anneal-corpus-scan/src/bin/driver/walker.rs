@@ -25,7 +25,7 @@ use rustc_span::{Span, def_id::LocalDefId};
 
 use crate::{SpanCtx, blk, classify, ctfe, uop};
 
-const MAX_WALK_DEPTH: u32 = 256;
+pub(super) const MAX_WALK_DEPTH: u32 = 256;
 const PROV_B: &str = "operand_const_static_fn_vtable_typeid_prov";
 const PLACE_B: &str = "proj_subslice_opaquecast_subtype_unwrap_binder";
 
@@ -38,14 +38,18 @@ enum Role {
     Addr,
 }
 
-fn is_ordering_enum(tcx: TyCtxt<'_>, adt: ty::AdtDef<'_>, args: ty::GenericArgsRef<'_>) -> bool {
+pub(super) fn is_ordering_enum(
+    tcx: TyCtxt<'_>,
+    adt: ty::AdtDef<'_>,
+    args: ty::GenericArgsRef<'_>,
+) -> bool {
     !adt.did().is_local()
         && Some(adt.did().krate) == ctfe::sysroot_core_crate(tcx)
         && args.is_empty()
         && tcx.is_lang_item(adt.did(), LangItem::OrderingEnum)
 }
 
-fn is_const_plain_data<'tcx>(
+pub(super) fn is_const_plain_data<'tcx>(
     tcx: TyCtxt<'tcx>,
     t: Ty<'tcx>,
     visiting: &mut Vec<DefId>,
@@ -908,8 +912,7 @@ impl<'a, 'tcx> BodyWalker<'a, 'tcx> {
                 if matches!(call_source, mir::CallSource::Use) {
                     self.blk("term_call_source_use");
                 }
-                // Fail closed until call-target classification lands.
-                self.blk("call_target_walk_unimplemented");
+                crate::calls::walk_call(self.tcx, self.body, self.tenv, self.rec, term);
             }
             TK::Drop { place, unwind, drop, async_fut, .. } => {
                 self.place(place, sp, Role::Write);
