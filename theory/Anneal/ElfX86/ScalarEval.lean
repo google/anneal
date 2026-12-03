@@ -46,13 +46,15 @@ library over `Anneal.ElfX86.DecodedInsn` and `Anneal.ElfX86.WordSimd`:
    little-endian 1/2/4/8-byte memory accesses.
 3. **Operational step semantics (`lowerScalar`, `stepScalar`, `evalSeq`,
    `evalSteps`):** Covers `mov`, `add`/`sub`/`adc`/`sbb`/`xor`/`and`/`or`/
-   `cmp`/`test`, `shl`/`shr`/`sar`, `rol`/`ror`, `inc`/`dec`, `neg`/`not`,
-   `bswap`, `setcc`, `cmovcc`, `movzx`, `movsx`, `movsxd`, `cdq`/`cqo`, `lea`,
-   `jmp`/`jcc`, `nop`, `endbr64`, and leaf-function `ret` (which advances
-   `rsp += 8` and sets `halted := true` without dereferencing `[rsp]` or
-   jumping to the caller's return address). Fails closed (`none`) outside the
-   scalar subset, on non-architectural memory-to-memory operands, and on reads
-   of poisoned undefined flags.
+   `cmp`/`test`, `imul` (2- and 3-operand signed), `shl`/`shr`/`sar`,
+   `rol`/`ror`, `inc`/`dec`, `neg`/`not`, `bswap`, `setcc`, `cmovcc`,
+   `movzx`, `movsx`, `movsxd`, `cdq`/`cqo`, `lea`, `leave` (`RSP ← RBP`,
+   `RBP ← pop()` with 8-byte alignment and frame bounds), `jmp`/`jcc`, `nop`,
+   `endbr64`, and leaf-function `ret` (which advances `rsp += 8` and sets
+   `halted := true` without dereferencing `[rsp]` or jumping to the caller's
+   return address). Fails closed (`none`) outside the scalar subset, on
+   non-architectural memory-to-memory operands, and on reads of poisoned
+   undefined flags.
 4. **Footprint observers & reusable frame/composition theorems:**
    - Observers: `writeFootprint`, `readFootprint`, `disjointRegions`,
      `disjointFootprint`, `memAgreeOnFootprint`, and `scalarInsnWritesGprs`.
@@ -305,6 +307,26 @@ masked count `0` preserves `old` and `oldUndef`; nonzero count preserves
       else false
     (res, { old with cf := cf, of := of },
      { oldUndef with cf := false, of := !Nat.beq c 1 })
+
+/-- Signed two's-complement interpretation of `x mod 2^w` at width `sz`. -/
+@[expose] def signedOfMod (sz : ScalarOpSize) (x : Nat) : Int :=
+  let m := modOf sz
+  let xm := Nat.mod x m
+  if Nat.blt xm (pow2 (bitWidthOf sz - 1)) then Int.ofNat xm
+  else Int.ofNat xm - Int.ofNat m
+
+/-- Evaluate 2- or 3-operand signed scalar multiply (`IMUL`), returning
+`(result, flags, undefFlags)`. Sets
+`CF := OF := (signed_a * signed_b ≠ signed_res)` and marks
+`PF`/`AF`/`ZF`/`SF` architecturally undefined. -/
+@[expose] def evalImul (sz : ScalarOpSize) (lhs rhs : Nat) :
+    Nat × RFlags × FlagMask :=
+  let m := modOf sz
+  let res := Nat.mod (maskOf sz lhs * maskOf sz rhs) m
+  let prod : Int := signedOfMod sz lhs * signedOfMod sz rhs
+  let ov := !intBeq prod (signedOfMod sz res)
+  (res, ⟨ov, false, false, false, false, ov⟩,
+   ⟨false, true, true, true, true, false⟩)
 
 /-! ## 2. Extended Scalar AST & Total Decoder (`0` `._unsafe_rec`) -/
 
@@ -573,7 +595,7 @@ inductive ScalarSrc where
   | opnd (o : GpOpnd)
   | imm (v : Nat)
 
-/-- Canonical 15-constructor scalar operation IR shared by `stepScalar`,
+/-- Canonical 17-constructor scalar operation IR shared by `stepScalar`,
 `writeFootprint`, `readFootprint`, and frame proofs. -/
 inductive ScalarOp where
   | lea (sz : ScalarOpSize) (dst : Gpr) (m : MemAddr)
@@ -581,6 +603,7 @@ inductive ScalarOp where
   | ext (isSigned : Bool) (dstSz srcSz : ScalarOpSize) (dst : Gpr)
       (src : GpOpnd)
   | alu (sz : ScalarOpSize) (op : GpAluOp) (dst : GpOpnd) (rhs : ScalarSrc)
+  | imul (sz : ScalarOpSize) (dst : Gpr) (lhs rhs : ScalarSrc)
   | incDec (isDec : Bool) (sz : ScalarOpSize) (dst : GpOpnd)
   | negNot (isNeg : Bool) (sz : ScalarOpSize) (dst : GpOpnd)
   | shift (sz : ScalarOpSize) (op : GpShiftOp) (dst : GpOpnd)
@@ -593,6 +616,7 @@ inductive ScalarOp where
   | cdqCqo (is64 : Bool)
   | branch (cc : Option CondCode) (disp : Int)
   | nop
+  | leave
   | ret
 
 /-- True iff `op` is a memory operand. -/
@@ -622,15 +646,25 @@ operands, and unmodeled instructions. -/
     some (.alu ssz op dst (.imm (intToModSz ssz imm)))
   | .ws (.base (.shiftRmImm sz op dst cnt)) =>
     some (.shift (ScalarOpSize.ofOpSize sz) op dst (some cnt))
+  | .ws (.base (.shiftRmCl sz op dst)) =>
+    some (.shift (ScalarOpSize.ofOpSize sz) op dst none)
   | .ws (.base (.rotateRmImm sz op dst cnt)) =>
     some (.rotate (ScalarOpSize.ofOpSize sz) op dst (some cnt))
   | .ws (.base (.rotateRmCl sz op dst)) =>
     some (.rotate (ScalarOpSize.ofOpSize sz) op dst none)
   | .ws (.base (.notRm sz _ dst)) =>
     some (.negNot false (ScalarOpSize.ofOpSize sz) dst)
+  | .ws (.base (.negRm sz _ dst)) =>
+    some (.negNot true (ScalarOpSize.ofOpSize sz) dst)
+  | .ws (.base (.imulRegRm sz dst src)) =>
+    some (.imul (ScalarOpSize.ofOpSize sz) dst (.opnd (.reg dst)) (.opnd src))
+  | .ws (.base (.imulRegRmImm sz dst src imm)) =>
+    let ssz := ScalarOpSize.ofOpSize sz
+    some (.imul ssz dst (.opnd src) (.imm (intToModSz ssz imm)))
   | .ws (.base .nop) | .ws (.base .endbr64) => some .nop
   | .ws (.base (.jmpRel disp)) => some (.branch none disp)
   | .ws (.base (.jneRel disp)) => some (.branch (some .ne) disp)
+  | .ws (.base .leave) => some .leave
   | .ws (.base .ret) => some .ret
   | .ws (.jccRel cc disp) => some (.branch (some cc) disp)
   | .ws (.cmovcc cc sz dst src) =>
@@ -753,6 +787,13 @@ or `none` if `adc`/`sbb` reads a poisoned `CF`. -/
   | .xor =>
     let r := bitXorSz sz lhs rhs; some (r, logicFlags sz r, logicUndefMask, true)
 
+/-- True iff both `a` and `b` are memory operands (non-architectural two-memory
+sources on x86-64). -/
+@[expose] def isTwoMemSrcs (a b : ScalarSrc) : Bool :=
+  match a, b with
+  | .opnd (.mem _), .opnd (.mem _) => true
+  | _, _ => false
+
 /-- True iff `dst` and `src` are both memory operands (non-architectural on
 x86-64). -/
 @[expose] def isMemToMem (dst : GpOpnd) (src : ScalarSrc) : Bool :=
@@ -796,6 +837,17 @@ without dereferencing `[rsp]` or transferring control to the caller. -/
           let st1 := { st with flags := fl', undefFlags := undef',
                                rip := nextRip }
           if wb then writeGpOpnd st1 sz dst res else some st1
+      | _, _ => none
+  | .imul sz dst lhsSrc rhsSrc =>
+    if isTwoMemSrcs lhsSrc rhsSrc then none
+    else match readScalarSrc st sz lhsSrc, readScalarSrc st sz rhsSrc with
+      | some lhs, some rhs =>
+        let p := evalImul sz lhs rhs
+        some { st with
+          regs := writeRegSz sz st.regs dst p.1
+          flags := p.2.1
+          undefFlags := p.2.2
+          rip := nextRip }
       | _, _ => none
   | .incDec isDec sz dst =>
     match readGpOpnd st sz dst with
@@ -871,6 +923,17 @@ without dereferencing `[rsp]` or transferring control to the caller. -/
         | some t => some { st with rip := t }
       | some false => some { st with rip := nextRip }
   | .nop => some { st with rip := nextRip }
+  | .leave =>
+    let rbpVal := st.regs .rbp
+    let rspVal := st.regs .rsp
+    if Nat.beq (Nat.mod rbpVal.toNat 8) 0 &&
+       Nat.ble 8 rbpVal.toNat &&
+       Nat.ble rspVal.toNat rbpVal.toNat then
+      let savedRbp := memRead st.mem rbpVal .s64
+      let regs1 := writeReg64 st.regs .rbp (UInt64.ofNat (u64Mod savedRbp))
+      let regs2 := writeReg64 regs1 .rsp (addrAdd rbpVal 8)
+      some { st with regs := regs2, rip := nextRip }
+    else none
   | .ret =>
     some { st with
       regs := writeReg64 st.regs .rsp (addrAdd (st.regs .rsp) 8)
@@ -955,6 +1018,9 @@ once `st.halted = true` (`0` `._unsafe_rec`). -/
   | .alu sz _ (.mem m) _ => mk m sz
   | .alu sz _ (.reg _) (.opnd (.mem m))
   | .alu sz _ (.highByte _) (.opnd (.mem m)) => mk m sz
+  | .imul sz _ (.opnd (.mem m)) _ => mk m sz
+  | .imul sz _ _ (.opnd (.mem m)) => mk m sz
+  | .leave => some ⟨st.regs .rbp, 8⟩
   | _ => none
 
 /-- Optional memory read footprint `(base, width)` of `ins` in state `st`. -/
@@ -966,7 +1032,8 @@ once `st.halted = true` (`0` `._unsafe_rec`). -/
 
 @[expose] def opWritesGprs (op : ScalarOp) : List Gpr :=
   match op with
-  | .lea _ dst _ | .ext _ _ _ dst _ | .cmov _ _ dst _ | .bswap _ dst => [dst]
+  | .lea _ dst _ | .ext _ _ _ dst _ | .cmov _ _ dst _ | .bswap _ dst
+  | .imul _ dst _ _ => [dst]
   | .mov _ (.reg g) _ | .incDec _ _ (.reg g) | .negNot _ _ (.reg g)
   | .shift _ _ (.reg g) _ | .rotate _ _ (.reg g) _ | .setcc _ (.reg g) => [g]
   | .mov _ (.highByte h) _ | .incDec _ _ (.highByte h)
@@ -977,6 +1044,7 @@ once `st.halted = true` (`0` `._unsafe_rec`). -/
   | .alu _ aop (.highByte h) _ =>
     match aop with | .cmp | .test => [] | _ => [h.parentGpr]
   | .cdqCqo _ => [.rdx]
+  | .leave => [.rbp, .rsp]
   | .ret => [.rsp]
   | _ => []
 
@@ -1529,6 +1597,20 @@ theorem stepScalar_mem_frame (st st' : ScalarState) (ins : ScalarInsn)
                     st' sz dst _ r hStep (fun m addr hDst hA => by
                       subst hDst; dsimp only at hDisj; rw [hA] at hDisj; exact hDisj)
                     a ha
+      | imul sz dst lhsSrc rhsSrc =>
+        dsimp only at hStep
+        cases hM2M : isTwoMemSrcs lhsSrc rhsSrc with
+        | true => rw [wsIteTrue hM2M] at hStep; nomatch hStep
+        | false =>
+          rw [wsIteFalse hM2M] at hStep
+          cases hL : readScalarSrc st sz lhsSrc with
+          | none => rw [hL] at hStep; nomatch hStep
+          | some _ =>
+            rw [hL] at hStep
+            cases hR : readScalarSrc st sz rhsSrc with
+            | none => rw [hR] at hStep; nomatch hStep
+            | some _ =>
+              rw [hR] at hStep; injection hStep with hEq; subst hEq; rfl
       | incDec isDec sz dst =>
         dsimp only at hStep hDisj
         cases hR : readGpOpnd st sz dst with
@@ -1628,6 +1710,14 @@ theorem stepScalar_mem_frame (st st' : ScalarState) (ins : ScalarInsn)
                 rw [hT] at hStep; injection hStep with hEq; subst hEq; rfl
       | nop | ret =>
         dsimp only at hStep; injection hStep with hEq; subst hEq; rfl
+      | leave =>
+        dsimp only at hStep
+        cases hOk : (Nat.beq (Nat.mod (st.regs .rbp).toNat 8) 0 &&
+            Nat.ble 8 (st.regs .rbp).toNat &&
+            Nat.ble (st.regs .rsp).toNat (st.regs .rbp).toNat) with
+        | false => rw [wsIteFalse hOk] at hStep; nomatch hStep
+        | true =>
+          rw [wsIteTrue hOk] at hStep; injection hStep with hEq; subst hEq; rfl
 
 /-- Step-level `memRead` frame corollary: reading a region disjoint from
 `writeFootprint st ins` returns the exact pre-step value (`[propext]`). -/
@@ -2027,6 +2117,39 @@ private theorem stepOp_readFootprint_core (st st1' : ScalarState)
                     | some addr =>
                       rw [hA] at hFp; injection hFp with hW; subst hW
                       exact h2.2.2.2.2.2.2 m addr rfl hA a ha
+  | imul sz dst lhsSrc rhsSrc =>
+    dsimp only at hStep hAgree
+    cases hM2M : isTwoMemSrcs lhsSrc rhsSrc with
+    | true => rw [wsIteTrue hM2M] at hStep; nomatch hStep
+    | false =>
+      rw [wsIteFalse hM2M] at hStep
+      have hRL : readScalarSrc { st with mem := mem2 } sz lhsSrc =
+          readScalarSrc st sz lhsSrc :=
+        readScalarSrc_mem_congr st mem2 sz lhsSrc (fun m addr hSrc hA a ha => by
+          subst hSrc; dsimp only at hAgree; rw [hA] at hAgree; exact hAgree a ha)
+      have hRR : readScalarSrc { st with mem := mem2 } sz rhsSrc =
+          readScalarSrc st sz rhsSrc :=
+        readScalarSrc_mem_congr st mem2 sz rhsSrc (fun m addr hSrc hA a ha => by
+          subst hSrc
+          cases lhsSrc with
+          | imm _ => dsimp only at hAgree; rw [hA] at hAgree; exact hAgree a ha
+          | opnd o =>
+            cases o with
+            | mem _ => nomatch hM2M
+            | reg _ | highByte _ =>
+              dsimp only at hAgree; rw [hA] at hAgree; exact hAgree a ha)
+      cases hL : readScalarSrc st sz lhsSrc with
+      | none => rw [hL] at hStep; nomatch hStep
+      | some _ =>
+        rw [hL] at hStep
+        cases hR : readScalarSrc st sz rhsSrc with
+        | none => rw [hR] at hStep; nomatch hStep
+        | some _ =>
+          rw [hR] at hStep; injection hStep with hEq
+          refine ⟨{ st1' with mem := mem2 }, ?_, rfl, rfl, rfl, rfl, rfl,
+            fun _ hW => nomatch hW⟩
+          · subst hEq; dsimp only
+            rw [wsIteFalse hM2M, hRL, hRR, hL, hR]
   | incDec isDec sz dst =>
     dsimp only at hStep hAgree
     have hRG : readGpOpnd { st with mem := mem2 } sz dst =
@@ -2236,6 +2359,22 @@ private theorem stepOp_readFootprint_core (st st1' : ScalarState)
   | nop | ret =>
     dsimp only at hStep; injection hStep with hEq; subst hEq
     exact ⟨_, rfl, rfl, rfl, rfl, rfl, rfl, fun _ hW => nomatch hW⟩
+  | leave =>
+    dsimp only at hStep hAgree
+    cases hOk : (Nat.beq (Nat.mod (st.regs .rbp).toNat 8) 0 &&
+        Nat.ble 8 (st.regs .rbp).toNat &&
+        Nat.ble (st.regs .rsp).toNat (st.regs .rbp).toNat) with
+    | false => rw [wsIteFalse hOk] at hStep; nomatch hStep
+    | true =>
+      rw [wsIteTrue hOk] at hStep; injection hStep with hEq
+      have hMemEq : memRead mem2 (st.regs .rbp) .s64 =
+          memRead st.mem (st.regs .rbp) .s64 :=
+        memRead_congr mem2 st.mem (st.regs .rbp) .s64
+          (fun a ha => (hAgree a ha).symm)
+      refine ⟨{ st1' with mem := mem2 }, ?_, rfl, rfl, rfl, rfl, rfl,
+        fun _ hW => nomatch hW⟩
+      · subst hEq; dsimp only
+        rw [hMemEq]; exact wsIteTrue rfl
 
 /-- Soundness of `readFootprint`: if `mem2` agrees with `st.mem` on every byte
 in `readFootprint st ins`, then `stepScalar` produces identical registers,
@@ -2349,6 +2488,17 @@ private theorem beq_false_of_listAny_singleton {g r : Gpr}
   | false => rfl
   | true => rw [hb] at h; nomatch h
 
+private theorem beq_false_of_listAny_pair {g1 g2 r : Gpr}
+    (h : listAny (fun x => Gpr.beq x r) [g1, g2] = false) :
+    Gpr.beq g1 r = false ∧ Gpr.beq g2 r = false := by
+  dsimp only [listAny, List.foldr] at h
+  cases h1 : Gpr.beq g1 r with
+  | true => rw [h1] at h; nomatch h
+  | false =>
+    cases h2 : Gpr.beq g2 r with
+    | true => rw [h1, h2] at h; nomatch h
+    | false => exact ⟨rfl, rfl⟩
+
 /-- Single-step register preservation: if `scalarInsnWritesGpr ins r = false`,
 `stepScalar` preserves `st.regs r` (`[propext]`). -/
 theorem stepScalar_reg_preserved (st st' : ScalarState) (ins : ScalarInsn)
@@ -2440,6 +2590,22 @@ theorem stepScalar_reg_preserved (st st' : ScalarState) (ins : ScalarInsn)
                        subst hDst; exact beq_false_of_listAny_singleton hNoWrite,
                      fun h hDst => by
                        subst hDst; exact beq_false_of_listAny_singleton hNoWrite⟩
+      | imul sz dst lhsSrc rhsSrc =>
+        dsimp only at hStep hNoWrite
+        cases hM2M : isTwoMemSrcs lhsSrc rhsSrc with
+        | true => rw [wsIteTrue hM2M] at hStep; nomatch hStep
+        | false =>
+          rw [wsIteFalse hM2M] at hStep
+          cases hL : readScalarSrc st sz lhsSrc with
+          | none => rw [hL] at hStep; nomatch hStep
+          | some _ =>
+            rw [hL] at hStep
+            cases hR : readScalarSrc st sz rhsSrc with
+            | none => rw [hR] at hStep; nomatch hStep
+            | some _ =>
+              rw [hR] at hStep; injection hStep with hEq; subst hEq
+              exact writeRegSz_other _ st.regs dst r _
+                (beq_false_of_listAny_singleton hNoWrite)
       | incDec isDec sz dst =>
         dsimp only at hStep hNoWrite
         cases hR : readGpOpnd st sz dst with
@@ -2560,6 +2726,16 @@ theorem stepScalar_reg_preserved (st st' : ScalarState) (ins : ScalarInsn)
                 rw [hT] at hStep; injection hStep with hEq; subst hEq; rfl
       | nop =>
         dsimp only at hStep; injection hStep with hEq; subst hEq; rfl
+      | leave =>
+        dsimp only at hStep hNoWrite
+        cases hOk : (Nat.beq (Nat.mod (st.regs .rbp).toNat 8) 0 &&
+            Nat.ble 8 (st.regs .rbp).toNat &&
+            Nat.ble (st.regs .rsp).toNat (st.regs .rbp).toNat) with
+        | false => rw [wsIteFalse hOk] at hStep; nomatch hStep
+        | true =>
+          rw [wsIteTrue hOk] at hStep; injection hStep with hEq; subst hEq
+          have hNe := beq_false_of_listAny_pair hNoWrite
+          dsimp only [writeReg64]; rw [hNe.2, hNe.1]; rfl
       | ret =>
         dsimp only at hStep hNoWrite
         injection hStep with hEq; subst hEq

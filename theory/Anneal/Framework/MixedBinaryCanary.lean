@@ -1588,11 +1588,12 @@ fail-closed on any unmodeled opcode. -/
   | .vpshufd _ _ _ _
   | .vpblendd _ _ _ _ _ | .vzeroupper | .movsxd _ _ | .movRegRm _ _ _
   | .movRmReg _ _ _ | .movImm _ _ _ | .aluRmReg _ _ _ _ _ | .aluRegRm _ _ _ _
-  | .aluRmImm _ _ _ _ _ | .shiftRmImm _ _ _ _ | .rotateRmImm _ _ _ _
-  | .rotateRmCl _ _ _ | .notRm _ _ _ | .imulRegRm _ _ _
+  | .aluRmImm _ _ _ _ _ | .shiftRmImm _ _ _ _ | .shiftRmCl _ _ _
+  | .rotateRmImm _ _ _ _ | .rotateRmCl _ _ _ | .notRm _ _ _
+  | .negRm _ _ _ | .imulRegRm _ _ _ | .imulRegRmImm _ _ _ _
   | .bsf _ _ _ | .tzcnt _ _ _ | .popcnt _ _ _ | .lzcnt _ _ _
   | .div _ _ _ _ | .xchgAx _ _ | .pushReg _ _ | .popReg _ _
-  | .syscall | .sysenter | .intImm _ | .int3 | .ud2
+  | .leave | .syscall | .sysenter | .intImm _ | .int3 | .ud2
   | .jmpRel _ | .jneRel _ | .callRel _ | .jmpInd _ | .callInd _ =>
     none
 

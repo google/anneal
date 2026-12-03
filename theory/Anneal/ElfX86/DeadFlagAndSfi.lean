@@ -229,14 +229,24 @@ under the System V ABI). -/
   | .aluRegRm _ op _ _ => aluFlagEffect op
   | .aluRmImm _ _ op _ _ => aluFlagEffect op
   | .shiftRmImm sz _ _ cnt => shiftFlagEffect sz cnt
+  | .shiftRmCl _ _ _ =>
+    -- Variable CL shift may be 0 (preserves all flags) or >= 1 (writes
+    -- CF/PF/ZF/SF and may undefine AF/OF/CF).
+    ⟨FlagMask.dead, FlagMask.dead, FlagMask.all⟩
   | .rotateRmImm sz _ _ cnt => rotateFlagEffect sz cnt
   | .rotateRmCl _ _ _ =>
     -- Rotate by CL may be 0 (preserves CF/OF), 1 (defines CF/OF), or > 1
     -- (undefines OF); PF/AF/ZF/SF are always preserved.
     ⟨FlagMask.dead, FlagMask.dead, ⟨true, false, false, false, false, true⟩⟩
   | .notRm _ _ _ => ⟨FlagMask.dead, FlagMask.dead, FlagMask.dead⟩
+  | .negRm _ _ _ => ⟨FlagMask.dead, FlagMask.all, FlagMask.dead⟩
   | .imulRegRm _ _ _ =>
     -- Intel SDM: IMUL defines CF and OF; PF, AF, ZF, SF are undefined.
+    ⟨FlagMask.dead,
+     ⟨true, false, false, false, false, true⟩,
+     ⟨false, true, true, true, true, false⟩⟩
+  | .imulRegRmImm _ _ _ _ =>
+    -- Intel SDM: 3-op IMUL defines CF and OF; PF, AF, ZF, SF are undefined.
     ⟨FlagMask.dead,
      ⟨true, false, false, false, false, true⟩,
      ⟨false, true, true, true, true, false⟩⟩
@@ -268,6 +278,7 @@ under the System V ABI). -/
   | .endbr64 => ⟨FlagMask.dead, FlagMask.dead, FlagMask.dead⟩
   | .nop => ⟨FlagMask.dead, FlagMask.dead, FlagMask.dead⟩
   | .ret => ⟨FlagMask.dead, FlagMask.dead, FlagMask.dead⟩
+  | .leave => ⟨FlagMask.dead, FlagMask.dead, FlagMask.dead⟩
   | .syscall => ⟨FlagMask.all, FlagMask.dead, FlagMask.all⟩
   | .sysenter => ⟨FlagMask.all, FlagMask.dead, FlagMask.all⟩
   | .intImm _ => ⟨FlagMask.all, FlagMask.dead, FlagMask.all⟩
@@ -585,9 +596,10 @@ control-flow instruction. -/
 /-- All GPR destinations written by `ins`, including implicit architectural
 writes (`xchgAx` writes `[.rax, dst]`; `syscall` clobbers `[.rcx, .r11]`;
 `pushReg`, `callRel`, `callInd`, `ret`, `sysenter`, `intImm`, and `int3`
-modify `[.rsp]`; `popReg dst` writes `[dst, .rsp]`; excludes pure
-`cmp`/`test`). The wildcard-free `match` itself is the compile-time guard
-ensuring any new `DecodedInsn` constructor must be classified here. -/
+modify `[.rsp]`; `popReg dst` writes `[dst, .rsp]`; `leave` writes
+`[.rbp, .rsp]`; excludes pure `cmp`/`test`). The wildcard-free `match` itself is
+the compile-time guard ensuring any new `DecodedInsn` constructor must be
+classified here. -/
 @[expose] def insnWritesGprs (ins : DecodedInsn) : List Gpr :=
   match ins with
   | .vbin _ _ _ _ _ => []
@@ -640,6 +652,11 @@ ensuring any new `DecodedInsn` constructor must be classified here. -/
     | .reg g => [g]
     | .highByte h => [h.parentGpr]
     | .mem _ => []
+  | .shiftRmCl _ _ dst =>
+    match dst with
+    | .reg g => [g]
+    | .highByte h => [h.parentGpr]
+    | .mem _ => []
   | .rotateRmImm _ _ dst _ =>
     match dst with
     | .reg g => [g]
@@ -655,7 +672,13 @@ ensuring any new `DecodedInsn` constructor must be classified here. -/
     | .reg g => [g]
     | .highByte h => [h.parentGpr]
     | .mem _ => []
+  | .negRm _ _ dst =>
+    match dst with
+    | .reg g => [g]
+    | .highByte h => [h.parentGpr]
+    | .mem _ => []
   | .imulRegRm _ dst _ => [dst]
+  | .imulRegRmImm _ dst _ _ => [dst]
   | .bsf _ dst _ => [dst]
   | .tzcnt _ dst _ => [dst]
   | .popcnt _ dst _ => [dst]
@@ -667,6 +690,7 @@ ensuring any new `DecodedInsn` constructor must be classified here. -/
   | .endbr64 => []
   | .nop => []
   | .ret => [.rsp]
+  | .leave => [.rbp, .rsp]
   | .syscall => [.rcx, .r11]
   | .sysenter => [.rsp]
   | .intImm _ => [.rsp]
@@ -693,9 +717,11 @@ pure loads, `lea`, `cmp`, and `test`). -/
     | .cmp | .test => none
     | _ => some m
   | .shiftRmImm _ _ (.mem m) _ => some m
+  | .shiftRmCl _ _ (.mem m) => some m
   | .rotateRmImm _ _ (.mem m) _ => some m
   | .rotateRmCl _ _ (.mem m) => some m
   | .notRm _ _ (.mem m) => some m
+  | .negRm _ _ (.mem m) => some m
   | _ => none
 
 /-- True iff `ins` carries an `FS:`/`GS:` segment override on any memory
@@ -725,7 +751,7 @@ address (`AH`/`CH`/`DH`/`BH` reside in `rax`/`rcx`/`rdx`/`rbx`, never
 (`push`/`pop`/`call`/any `rsp` or `rbp` operand, including `[rbp+disp]`). -/
 @[expose] def insnTouchesStackOrFrame (ins : DecodedInsn) : Bool :=
   match ins with
-  | .pushReg _ _ | .popReg _ _ | .callRel _ | .callInd _ => true
+  | .pushReg _ _ | .popReg _ _ | .callRel _ | .callInd _ | .leave => true
   | .vbin _ _ _ _ (.mem m) | .vload _ _ _ m | .vmovhps _ _ m
   | .vstore _ _ m _ | .vpmovzxwd _ _ (.mem m) | .vperm2i128 _ _ (.mem m) _
   | .vinserti128 _ _ (.mem m) _ | .vpermq _ (.mem m) _
@@ -744,10 +770,14 @@ address (`AH`/`CH`/`DH`/`BH` reside in `rax`/`rcx`/`rdx`/`rbx`, never
     dst.isStackOrFramePtr || gpOpndTouchesStackOrFrame src
   | .aluRmImm _ _ _ dst _ => gpOpndTouchesStackOrFrame dst
   | .shiftRmImm _ _ dst _ => gpOpndTouchesStackOrFrame dst
+  | .shiftRmCl _ _ dst => gpOpndTouchesStackOrFrame dst
   | .rotateRmImm _ _ dst _ => gpOpndTouchesStackOrFrame dst
   | .rotateRmCl _ _ dst => gpOpndTouchesStackOrFrame dst
   | .notRm _ _ dst => gpOpndTouchesStackOrFrame dst
+  | .negRm _ _ dst => gpOpndTouchesStackOrFrame dst
   | .imulRegRm _ dst src =>
+    dst.isStackOrFramePtr || gpOpndTouchesStackOrFrame src
+  | .imulRegRmImm _ dst src _ =>
     dst.isStackOrFramePtr || gpOpndTouchesStackOrFrame src
   | .bsf _ dst src => dst.isStackOrFramePtr || gpOpndTouchesStackOrFrame src
   | .tzcnt _ dst src => dst.isStackOrFramePtr || gpOpndTouchesStackOrFrame src

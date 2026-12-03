@@ -102,11 +102,19 @@ pub fn default_adversarial_corpus() -> Vec<CaseSpec> {
             expectation: CaseExpectation::FullMatch,
         },
         CaseSpec {
-            id: "x86_imul_imm8_0x6b_gap".to_string(),
-            description: "0x6B imul r32, r/m32, imm8 fail-closed DECODE_NONE gap".to_string(),
+            id: "x86_imul_imm8_0x6b".to_string(),
+            description: "0x6B imul r32, r/m32, imm8 full oracle parity".to_string(),
             arch: Arch::X86_64,
             x86_lane: X86DecoderLane::WordSimd,
             bytes: vec![0x6B, 0xC0, 0x02],
+            expectation: CaseExpectation::FullMatch,
+        },
+        CaseSpec {
+            id: "x86_lock_imul_6b".to_string(),
+            description: "LOCK 0x6B imul fails closed as DECODE_NONE".to_string(),
+            arch: Arch::X86_64,
+            x86_lane: X86DecoderLane::WordSimd,
+            bytes: vec![0xF0, 0x6B, 0xC0, 0x02],
             expectation: CaseExpectation::ExpectedDecodeNone,
         },
         CaseSpec {

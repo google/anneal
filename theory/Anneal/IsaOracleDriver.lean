@@ -181,10 +181,13 @@ external disassemblers (`llvm-objdump` and GNU `objdump`).
   | .aluRegRm _ op _ _ => (x86GpAluMnemonic op, "")
   | .aluRmImm _ locked op _ _ => (x86GpAluMnemonic op, lockTag locked)
   | .shiftRmImm _ op _ _ => (x86GpShiftMnemonic op, "")
+  | .shiftRmCl _ op _ => (x86GpShiftMnemonic op, "")
   | .rotateRmImm _ op _ _ => (x86GpRotateMnemonic op, "")
   | .rotateRmCl _ op _ => (x86GpRotateMnemonic op, "")
   | .notRm _ locked _ => ("not", lockTag locked)
+  | .negRm _ locked _ => ("neg", lockTag locked)
   | .imulRegRm _ _ _ => ("imul", "")
+  | .imulRegRmImm _ _ _ _ => ("imul", "")
   | .bsf _ _ _ => ("bsf", "")
   | .tzcnt _ _ _ => ("tzcnt", "")
   | .popcnt _ _ _ => ("popcnt", "")
@@ -196,6 +199,7 @@ external disassemblers (`llvm-objdump` and GNU `objdump`).
   | .endbr64 => ("endbr64", "")
   | .nop => ("nop", "")
   | .ret => ("ret", "")
+  | .leave => ("leave", "")
   | .syscall => ("syscall", "")
   | .sysenter => ("sysenter", "")
   | .intImm _ => ("int", "")
@@ -494,8 +498,9 @@ theorem evalQuery_deterministic (q : OracleQuery) (r1 r2 : OracleResult)
 
 /-- Self-canaries verifying adversarial x86-64 and AArch64 driver outputs:
 `41 90` (`xchg`), `>15 B` (`decodeNone`), `LOCK` on register (`decodeNone`),
-VEX `L=0/1` `vpaddw`, `movsxd`, `0x6B` `imul imm8` (`decodeNone`), AArch64
-`ldp` overlap (`decodeNone`), and `x31` `SP` vs `XZR` disambiguation. -/
+VEX `L=0/1` `vpaddw`, `movsxd`, `0x6B` `imul imm8` (`imul` vs `LOCK imul`
+`decodeNone`), `0xF7 /3` (`neg`), `0xD3 /4` (`shl`), `0xC9` (`leave`),
+AArch64 `ldp` overlap (`decodeNone`), and `x31` `SP` vs `XZR` disambiguation. -/
 theorem canary_driver_adversarial_sequences :
     (evalQuery {
       id := "x86_41_90", lane := .x86WordSimdOne, pos := 0,
@@ -536,7 +541,31 @@ theorem canary_driver_adversarial_sequences :
       id := "x86_imul_6b", lane := .x86WordSimdOne, pos := 0,
       requireReloc := false, bmi1 := false, popcnt := false, lzcnt := false,
       bytes := [0x6B, 0xC0, 0x02]
+    }).status = .ok [{ offset := 0, len := 3, mnemonic := "imul",
+                       detail := "" }] ∧
+    (evalQuery {
+      id := "x86_lock_imul_6b", lane := .x86WordSimdOne, pos := 0,
+      requireReloc := false, bmi1 := false, popcnt := false, lzcnt := false,
+      bytes := [0xF0, 0x6B, 0xC0, 0x02]
     }).status = .decodeNone ∧
+    (evalQuery {
+      id := "x86_neg_rsi", lane := .x86WordSimdOne, pos := 0,
+      requireReloc := false, bmi1 := false, popcnt := false, lzcnt := false,
+      bytes := [0x48, 0xF7, 0xDE]
+    }).status = .ok [{ offset := 0, len := 3, mnemonic := "neg",
+                       detail := "" }] ∧
+    (evalQuery {
+      id := "x86_shl_cl", lane := .x86WordSimdOne, pos := 0,
+      requireReloc := false, bmi1 := false, popcnt := false, lzcnt := false,
+      bytes := [0x48, 0xD3, 0xE7]
+    }).status = .ok [{ offset := 0, len := 3, mnemonic := "shl",
+                       detail := "" }] ∧
+    (evalQuery {
+      id := "x86_leave", lane := .x86WordSimdOne, pos := 0,
+      requireReloc := false, bmi1 := false, popcnt := false, lzcnt := false,
+      bytes := [0xC9]
+    }).status = .ok [{ offset := 0, len := 1, mnemonic := "leave",
+                       detail := "" }] ∧
     (evalQuery {
       id := "a64_ldp_overlap", lane := .aarch64One, pos := 0,
       requireReloc := false, bmi1 := false, popcnt := false, lzcnt := false,
@@ -572,7 +601,8 @@ theorem canary_driver_adversarial_sequences :
       bytes := [0x1F, 0x00, 0x01, 0xEA]
     }).status = .ok [{ offset := 0, len := 4, mnemonic := "ands",
                        detail := "rd=zr" }] :=
-  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl,
+   rfl, rfl, rfl, rfl⟩
 
 end Anneal.IsaOracleDriver
 end

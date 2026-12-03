@@ -1279,8 +1279,8 @@ Disassembly of section .text:
 
     #[test]
     fn adversarial_verdicts_x86_and_aarch64() {
-        // 1. `41 90` (`xchg`), VEX L=0/1 (`vpaddw`), `movsxd`, and `0x6B`
-        // `imul` gap.
+        // 1. `41 90` (`xchg`), VEX L=0/1 (`vpaddw`), `movsxd`, and VEX `0x3B`
+        // `vpminud` gap.
         let disasm_x86 = vec![
             DisasmInsn {
                 offset: 0,
@@ -1316,9 +1316,9 @@ Disassembly of section .text:
             },
             DisasmInsn {
                 offset: 13,
-                bytes: vec![0x6b, 0xc0, 0x02],
-                mnemonic: "imul".to_string(),
-                operands: "eax, eax, 0x2".to_string(),
+                bytes: vec![0xc4, 0xe2, 0x6d, 0x3b, 0xcb],
+                mnemonic: "vpminud".to_string(),
+                operands: "ymm1, ymm2, ymm3".to_string(),
                 locked: false,
                 is_bad: false,
             },
@@ -2400,7 +2400,8 @@ ORACLE|case2|OK 0:4:vpaddw/vex=256
         assert!(cases.iter().any(|c| c.id == "x86_vpmaxuw_and_vpbroadcastd"));
         assert!(cases.iter().any(|c| c.id == "x86_vpminud_0x3b_gap"));
         assert!(cases.iter().any(|c| c.id == "x86_movsxd_and_mov32"));
-        assert!(cases.iter().any(|c| c.id == "x86_imul_imm8_0x6b_gap"));
+        assert!(cases.iter().any(|c| c.id == "x86_imul_imm8_0x6b"));
+        assert!(cases.iter().any(|c| c.id == "x86_lock_imul_6b"));
         assert!(cases.iter().any(|c| c.id == "a64_ldp_overlap_unpred"));
         assert!(cases.iter().any(|c| c.id == "a64_x31_sp_vs_xzr"));
     }

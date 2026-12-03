@@ -99,7 +99,13 @@ const ALLOWED_QUOT_SOUND_ENTRIES: &[(&str, &str)] = &[
 ///   (`rotateRmImm`, `rotateRmCl`, `notRm`, `jneRel`) adding diagonal arms in
 ///   `DecodedInsn.beq` (+4) and bundled `ElfX86` observer match splitters (+2,
 ///   verified by `kernel_physics_census.lean`).
-const MAX_SPARSE_CASES_ON: usize = 514;
+/// - `514 -> 457`: replacing the diagonal sparse match in
+///   `Anneal.ElfX86.DecodedInsn.beq` with canonical key projection
+///   (`DecodedInsn.toKey`) and index equality on `OpSize`/`VShiftOp`/
+///   `GpShiftOp`/`GpRotateOp` removes 57 `_sparseCasesOn` splitters net
+///   across `Anneal.ElfX86` even while adding `shiftRmCl`, `negRm`,
+///   `imulRegRmImm`, and `leave` (verified by `kernel_physics_census.lean`).
+const MAX_SPARSE_CASES_ON: usize = 457;
 
 fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().parent().unwrap().to_path_buf()

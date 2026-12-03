@@ -199,12 +199,14 @@ inductive OpSize where
   | s32
   | s64
 
+@[expose] def opSizeToNat (sz : OpSize) : Nat :=
+  match sz with
+  | .s16 => 0
+  | .s32 => 1
+  | .s64 => 2
+
 @[expose] def OpSize.beq (a b : OpSize) : Bool :=
-  match a, b with
-  | .s16, .s16 => true
-  | .s32, .s32 => true
-  | .s64, .s64 => true
-  | _, _ => false
+  Nat.beq (opSizeToNat a) (opSizeToNat b)
 
 /-- Byte width of a scalar `OpSize`. -/
 @[expose] def OpSize.byteWidth (sz : OpSize) : Nat :=
@@ -511,12 +513,14 @@ inductive VBinOp where
 inductive VShiftOp where
   | psrad | psrld | pslld
 
+@[expose] def vshiftToNat (op : VShiftOp) : Nat :=
+  match op with
+  | .psrad => 0
+  | .psrld => 1
+  | .pslld => 2
+
 @[expose] def VShiftOp.beq (a b : VShiftOp) : Bool :=
-  match a, b with
-  | .psrad, .psrad => true
-  | .psrld, .psrld => true
-  | .pslld, .pslld => true
-  | _, _ => false
+  Nat.beq (vshiftToNat a) (vshiftToNat b)
 
 /-- Vector memory load forms. -/
 inductive VLoadKind where
@@ -563,22 +567,33 @@ inductive GpAluOp where
 inductive GpShiftOp where
   | shl | shr | sar
 
+@[expose] def gpShiftToNat (op : GpShiftOp) : Nat :=
+  match op with
+  | .shl => 0
+  | .shr => 1
+  | .sar => 2
+
 @[expose] def GpShiftOp.beq (a b : GpShiftOp) : Bool :=
-  match a, b with
-  | .shl, .shl => true
-  | .shr, .shr => true
-  | .sar, .sar => true
-  | _, _ => false
+  Nat.beq (gpShiftToNat a) (gpShiftToNat b)
+
+@[expose] def gpShiftOfExt (ext : Nat) : Option GpShiftOp :=
+  match ext with
+  | 4 => some .shl
+  | 5 => some .shr
+  | 7 => some .sar
+  | _ => none
 
 /-- Scalar GP rotate operations (`ROL`, `ROR`). -/
 inductive GpRotateOp where
   | rol | ror
 
+@[expose] def gpRotateToNat (op : GpRotateOp) : Nat :=
+  match op with
+  | .rol => 0
+  | .ror => 1
+
 @[expose] def GpRotateOp.beq (a b : GpRotateOp) : Bool :=
-  match a, b with
-  | .rol, .rol => true
-  | .ror, .ror => true
-  | _, _ => false
+  Nat.beq (gpRotateToNat a) (gpRotateToNat b)
 
 /-- Decoded x86-64 instruction AST spanning AVX/AVX2 DSP kernels, scalar GP
 ALU/stack/prefix instructions, CET `endbr64`, and explicit trap/control-flow
@@ -608,10 +623,13 @@ inductive DecodedInsn where
   | aluRmImm (sz : OpSize) (locked : Bool) (op : GpAluOp)
       (dst : GpOpnd) (imm : Int)
   | shiftRmImm (sz : OpSize) (op : GpShiftOp) (dst : GpOpnd) (cnt : Nat)
+  | shiftRmCl (sz : OpSize) (op : GpShiftOp) (dst : GpOpnd)
   | rotateRmImm (sz : OpSize) (op : GpRotateOp) (dst : GpOpnd) (cnt : Nat)
   | rotateRmCl (sz : OpSize) (op : GpRotateOp) (dst : GpOpnd)
   | notRm (sz : OpSize) (locked : Bool) (dst : GpOpnd)
+  | negRm (sz : OpSize) (locked : Bool) (dst : GpOpnd)
   | imulRegRm (sz : OpSize) (dst : Gpr) (src : GpOpnd)
+  | imulRegRmImm (sz : OpSize) (dst : Gpr) (src : GpOpnd) (imm : Int)
   | bsf (sz : OpSize) (dst : Gpr) (src : GpOpnd)
   | tzcnt (sz : OpSize) (dst : Gpr) (src : GpOpnd)
   | popcnt (sz : OpSize) (dst : Gpr) (src : GpOpnd)
@@ -623,6 +641,7 @@ inductive DecodedInsn where
   | endbr64
   | nop
   | ret
+  | leave
   | syscall
   | sysenter
   | intImm (vec : Nat)
@@ -634,91 +653,134 @@ inductive DecodedInsn where
   | jmpInd (target : GpOpnd)
   | callInd (target : GpOpnd)
 
+/-- Linear canonical key for structural `DecodedInsn` equality avoiding
+quadratic sparse-match splitters. -/
+structure DecodedInsnKey where
+  tag : Nat
+  n0 : Nat := 0
+  n1 : Nat := 0
+  n2 : Nat := 0
+  n3 : Nat := 0
+  b0 : Bool := false
+  b1 : Bool := false
+  iv : Int := 0
+  go : Option GpOpnd := none
+  vo : Option VecOpnd := none
+  ma : Option MemAddr := none
+
+@[expose] def DecodedInsn.toKey (ins : DecodedInsn) : DecodedInsnKey :=
+  match ins with
+  | .vbin op is256 dst src1 src2 =>
+    { tag := 0, n0 := vbinToNat op, n1 := dst, n2 := src1,
+      b0 := is256, vo := some src2 }
+  | .vshift op is256 dst src imm =>
+    { tag := 1, n0 := vshiftToNat op, n1 := dst, n2 := src, n3 := imm,
+      b0 := is256 }
+  | .vload k aligned dst m =>
+    { tag := 2, n0 := vloadToNat k, n1 := dst, b0 := aligned, ma := some m }
+  | .vmovhps dst src1 m =>
+    { tag := 3, n0 := dst, n1 := src1, ma := some m }
+  | .vstore k aligned m src =>
+    { tag := 4, n0 := vstoreToNat k, n1 := src, b0 := aligned, ma := some m }
+  | .vpmovzxwd is256 dst src =>
+    { tag := 5, n0 := dst, b0 := is256, vo := some src }
+  | .vperm2i128 dst src1 src2 imm =>
+    { tag := 6, n0 := dst, n1 := src1, n2 := imm, vo := some src2 }
+  | .vinserti128 dst src1 src2 imm =>
+    { tag := 7, n0 := dst, n1 := src1, n2 := imm, vo := some src2 }
+  | .vextracti128 dst src imm =>
+    { tag := 8, n0 := dst, n1 := src, n2 := imm }
+  | .vpermq dst src imm =>
+    { tag := 9, n0 := dst, n1 := imm, vo := some src }
+  | .vpshufd is256 dst src imm =>
+    { tag := 10, n0 := dst, n1 := imm, b0 := is256, vo := some src }
+  | .vpblendd is256 dst src1 src2 imm =>
+    { tag := 11, n0 := dst, n1 := src1, n2 := imm, b0 := is256, vo := some src2 }
+  | .vzeroupper => { tag := 12 }
+  | .lea sz dst m =>
+    { tag := 13, n0 := opSizeToNat sz, n1 := gprToNat dst, ma := some m }
+  | .movsxd dst src => { tag := 14, n0 := gprToNat dst, go := some src }
+  | .movRegRm sz dst src =>
+    { tag := 15, n0 := opSizeToNat sz, n1 := gprToNat dst, go := some src }
+  | .movRmReg sz dst src =>
+    { tag := 16, n0 := opSizeToNat sz, n1 := gprToNat src, go := some dst }
+  | .movImm sz dst imm =>
+    { tag := 17, n0 := opSizeToNat sz, n1 := gprToNat dst, n2 := imm }
+  | .aluRmReg sz lk op dst src =>
+    { tag := 18, n0 := opSizeToNat sz, n1 := gpAluToNat op,
+      n2 := gprToNat src, b0 := lk, go := some dst }
+  | .aluRegRm sz op dst src =>
+    { tag := 19, n0 := opSizeToNat sz, n1 := gpAluToNat op,
+      n2 := gprToNat dst, go := some src }
+  | .aluRmImm sz lk op dst imm =>
+    { tag := 20, n0 := opSizeToNat sz, n1 := gpAluToNat op,
+      b0 := lk, iv := imm, go := some dst }
+  | .shiftRmImm sz op dst cnt =>
+    { tag := 21, n0 := opSizeToNat sz, n1 := gpShiftToNat op, n2 := cnt,
+      go := some dst }
+  | .shiftRmCl sz op dst =>
+    { tag := 22, n0 := opSizeToNat sz, n1 := gpShiftToNat op, go := some dst }
+  | .rotateRmImm sz op dst cnt =>
+    { tag := 23, n0 := opSizeToNat sz, n1 := gpRotateToNat op, n2 := cnt,
+      go := some dst }
+  | .rotateRmCl sz op dst =>
+    { tag := 24, n0 := opSizeToNat sz, n1 := gpRotateToNat op, go := some dst }
+  | .notRm sz lk dst =>
+    { tag := 25, n0 := opSizeToNat sz, b0 := lk, go := some dst }
+  | .negRm sz lk dst =>
+    { tag := 26, n0 := opSizeToNat sz, b0 := lk, go := some dst }
+  | .imulRegRm sz dst src =>
+    { tag := 27, n0 := opSizeToNat sz, n1 := gprToNat dst, go := some src }
+  | .imulRegRmImm sz dst src imm =>
+    { tag := 28, n0 := opSizeToNat sz, n1 := gprToNat dst, iv := imm,
+      go := some src }
+  | .bsf sz dst src =>
+    { tag := 29, n0 := opSizeToNat sz, n1 := gprToNat dst, go := some src }
+  | .tzcnt sz dst src =>
+    { tag := 30, n0 := opSizeToNat sz, n1 := gprToNat dst, go := some src }
+  | .popcnt sz dst src =>
+    { tag := 31, n0 := opSizeToNat sz, n1 := gprToNat dst, go := some src }
+  | .lzcnt sz dst src =>
+    { tag := 32, n0 := opSizeToNat sz, n1 := gprToNat dst, go := some src }
+  | .div isSigned isByte sz src =>
+    { tag := 33, n0 := opSizeToNat sz, b0 := isSigned, b1 := isByte,
+      go := some src }
+  | .xchgAx sz dst =>
+    { tag := 34, n0 := opSizeToNat sz, n1 := gprToNat dst }
+  | .pushReg sz src =>
+    { tag := 35, n0 := opSizeToNat sz, n1 := gprToNat src }
+  | .popReg sz dst =>
+    { tag := 36, n0 := opSizeToNat sz, n1 := gprToNat dst }
+  | .endbr64 => { tag := 37 }
+  | .nop => { tag := 38 }
+  | .ret => { tag := 39 }
+  | .leave => { tag := 40 }
+  | .syscall => { tag := 41 }
+  | .sysenter => { tag := 42 }
+  | .intImm vec => { tag := 43, n0 := vec }
+  | .int3 => { tag := 44 }
+  | .ud2 => { tag := 45 }
+  | .jmpRel disp => { tag := 46, iv := disp }
+  | .jneRel disp => { tag := 47, iv := disp }
+  | .callRel disp => { tag := 48, iv := disp }
+  | .jmpInd tgt => { tag := 49, go := some tgt }
+  | .callInd tgt => { tag := 50, go := some tgt }
+
+@[expose] def DecodedInsnKey.beq (a b : DecodedInsnKey) : Bool :=
+  Nat.beq a.tag b.tag &&
+  Nat.beq a.n0 b.n0 &&
+  Nat.beq a.n1 b.n1 &&
+  Nat.beq a.n2 b.n2 &&
+  Nat.beq a.n3 b.n3 &&
+  (a.b0 == b.b0) &&
+  (a.b1 == b.b1) &&
+  intBeq a.iv b.iv &&
+  optBeq GpOpnd.beq a.go b.go &&
+  optBeq VecOpnd.beq a.vo b.vo &&
+  optBeq MemAddr.beq a.ma b.ma
+
 @[expose] def DecodedInsn.beq (a b : DecodedInsn) : Bool :=
-  match a, b with
-  | .vbin o1 l1 d1 s1 x1, .vbin o2 l2 d2 s2 x2 =>
-    VBinOp.beq o1 o2 && (l1 == l2) && Nat.beq d1 d2 &&
-    Nat.beq s1 s2 && VecOpnd.beq x1 x2
-  | .vshift o1 l1 d1 s1 i1, .vshift o2 l2 d2 s2 i2 =>
-    VShiftOp.beq o1 o2 && (l1 == l2) && Nat.beq d1 d2 &&
-    Nat.beq s1 s2 && Nat.beq i1 i2
-  | .vload k1 a1 d1 m1, .vload k2 a2 d2 m2 =>
-    VLoadKind.beq k1 k2 && (a1 == a2) && Nat.beq d1 d2 && MemAddr.beq m1 m2
-  | .vmovhps d1 s1 m1, .vmovhps d2 s2 m2 =>
-    Nat.beq d1 d2 && Nat.beq s1 s2 && MemAddr.beq m1 m2
-  | .vstore k1 a1 m1 s1, .vstore k2 a2 m2 s2 =>
-    VStoreKind.beq k1 k2 && (a1 == a2) && MemAddr.beq m1 m2 && Nat.beq s1 s2
-  | .vpmovzxwd l1 d1 x1, .vpmovzxwd l2 d2 x2 =>
-    (l1 == l2) && Nat.beq d1 d2 && VecOpnd.beq x1 x2
-  | .vperm2i128 d1 s1 x1 i1, .vperm2i128 d2 s2 x2 i2 =>
-    Nat.beq d1 d2 && Nat.beq s1 s2 && VecOpnd.beq x1 x2 && Nat.beq i1 i2
-  | .vinserti128 d1 s1 x1 i1, .vinserti128 d2 s2 x2 i2 =>
-    Nat.beq d1 d2 && Nat.beq s1 s2 && VecOpnd.beq x1 x2 && Nat.beq i1 i2
-  | .vextracti128 d1 s1 i1, .vextracti128 d2 s2 i2 =>
-    Nat.beq d1 d2 && Nat.beq s1 s2 && Nat.beq i1 i2
-  | .vpermq d1 x1 i1, .vpermq d2 x2 i2 =>
-    Nat.beq d1 d2 && VecOpnd.beq x1 x2 && Nat.beq i1 i2
-  | .vpshufd l1 d1 x1 i1, .vpshufd l2 d2 x2 i2 =>
-    (l1 == l2) && Nat.beq d1 d2 && VecOpnd.beq x1 x2 && Nat.beq i1 i2
-  | .vpblendd l1 d1 s1 x1 i1, .vpblendd l2 d2 s2 x2 i2 =>
-    (l1 == l2) && Nat.beq d1 d2 && Nat.beq s1 s2 &&
-    VecOpnd.beq x1 x2 && Nat.beq i1 i2
-  | .vzeroupper, .vzeroupper => true
-  | .lea z1 d1 m1, .lea z2 d2 m2 =>
-    OpSize.beq z1 z2 && Gpr.beq d1 d2 && MemAddr.beq m1 m2
-  | .movsxd d1 s1, .movsxd d2 s2 => Gpr.beq d1 d2 && GpOpnd.beq s1 s2
-  | .movRegRm z1 d1 s1, .movRegRm z2 d2 s2 =>
-    OpSize.beq z1 z2 && Gpr.beq d1 d2 && GpOpnd.beq s1 s2
-  | .movRmReg z1 d1 s1, .movRmReg z2 d2 s2 =>
-    OpSize.beq z1 z2 && GpOpnd.beq d1 d2 && Gpr.beq s1 s2
-  | .movImm z1 d1 i1, .movImm z2 d2 i2 =>
-    OpSize.beq z1 z2 && Gpr.beq d1 d2 && Nat.beq i1 i2
-  | .aluRmReg z1 lk1 o1 d1 s1, .aluRmReg z2 lk2 o2 d2 s2 =>
-    OpSize.beq z1 z2 && (lk1 == lk2) && GpAluOp.beq o1 o2 &&
-    GpOpnd.beq d1 d2 && Gpr.beq s1 s2
-  | .aluRegRm z1 o1 d1 s1, .aluRegRm z2 o2 d2 s2 =>
-    OpSize.beq z1 z2 && GpAluOp.beq o1 o2 && Gpr.beq d1 d2 && GpOpnd.beq s1 s2
-  | .aluRmImm z1 lk1 o1 d1 i1, .aluRmImm z2 lk2 o2 d2 i2 =>
-    OpSize.beq z1 z2 && (lk1 == lk2) && GpAluOp.beq o1 o2 &&
-    GpOpnd.beq d1 d2 && intBeq i1 i2
-  | .shiftRmImm z1 o1 d1 c1, .shiftRmImm z2 o2 d2 c2 =>
-    OpSize.beq z1 z2 && GpShiftOp.beq o1 o2 && GpOpnd.beq d1 d2 && Nat.beq c1 c2
-  | .rotateRmImm z1 o1 d1 c1, .rotateRmImm z2 o2 d2 c2 =>
-    OpSize.beq z1 z2 && GpRotateOp.beq o1 o2 &&
-    GpOpnd.beq d1 d2 && Nat.beq c1 c2
-  | .rotateRmCl z1 o1 d1, .rotateRmCl z2 o2 d2 =>
-    OpSize.beq z1 z2 && GpRotateOp.beq o1 o2 && GpOpnd.beq d1 d2
-  | .notRm z1 lk1 d1, .notRm z2 lk2 d2 =>
-    OpSize.beq z1 z2 && (lk1 == lk2) && GpOpnd.beq d1 d2
-  | .imulRegRm z1 d1 s1, .imulRegRm z2 d2 s2 =>
-    OpSize.beq z1 z2 && Gpr.beq d1 d2 && GpOpnd.beq s1 s2
-  | .bsf z1 d1 s1, .bsf z2 d2 s2 =>
-    OpSize.beq z1 z2 && Gpr.beq d1 d2 && GpOpnd.beq s1 s2
-  | .tzcnt z1 d1 s1, .tzcnt z2 d2 s2 =>
-    OpSize.beq z1 z2 && Gpr.beq d1 d2 && GpOpnd.beq s1 s2
-  | .popcnt z1 d1 s1, .popcnt z2 d2 s2 =>
-    OpSize.beq z1 z2 && Gpr.beq d1 d2 && GpOpnd.beq s1 s2
-  | .lzcnt z1 d1 s1, .lzcnt z2 d2 s2 =>
-    OpSize.beq z1 z2 && Gpr.beq d1 d2 && GpOpnd.beq s1 s2
-  | .div sg1 b1 z1 s1, .div sg2 b2 z2 s2 =>
-    (sg1 == sg2) && (b1 == b2) && OpSize.beq z1 z2 && GpOpnd.beq s1 s2
-  | .xchgAx z1 d1, .xchgAx z2 d2 => OpSize.beq z1 z2 && Gpr.beq d1 d2
-  | .pushReg z1 s1, .pushReg z2 s2 => OpSize.beq z1 z2 && Gpr.beq s1 s2
-  | .popReg z1 d1, .popReg z2 d2 => OpSize.beq z1 z2 && Gpr.beq d1 d2
-  | .endbr64, .endbr64 => true
-  | .nop, .nop => true
-  | .ret, .ret => true
-  | .syscall, .syscall => true
-  | .sysenter, .sysenter => true
-  | .intImm v1, .intImm v2 => Nat.beq v1 v2
-  | .int3, .int3 => true
-  | .ud2, .ud2 => true
-  | .jmpRel d1, .jmpRel d2 => intBeq d1 d2
-  | .jneRel d1, .jneRel d2 => intBeq d1 d2
-  | .callRel d1, .callRel d2 => intBeq d1 d2
-  | .jmpInd t1, .jmpInd t2 => GpOpnd.beq t1 t2
-  | .callInd t1, .callInd t2 => GpOpnd.beq t1 t2
-  | _, _ => false
+  DecodedInsnKey.beq a.toKey b.toKey
 
 /-- Optional memory operand and exact byte access width of `ins`. -/
 @[expose] def insnMemOperandWithSize? (ins : DecodedInsn) :
@@ -749,10 +811,13 @@ inductive DecodedInsn where
   | .aluRegRm sz _ _ (.mem m) => some (m, sz.byteWidth)
   | .aluRmImm sz _ _ (.mem m) _ => some (m, sz.byteWidth)
   | .shiftRmImm sz _ (.mem m) _ => some (m, sz.byteWidth)
+  | .shiftRmCl sz _ (.mem m) => some (m, sz.byteWidth)
   | .rotateRmImm sz _ (.mem m) _ => some (m, sz.byteWidth)
   | .rotateRmCl sz _ (.mem m) => some (m, sz.byteWidth)
   | .notRm sz _ (.mem m) => some (m, sz.byteWidth)
+  | .negRm sz _ (.mem m) => some (m, sz.byteWidth)
   | .imulRegRm sz _ (.mem m) => some (m, sz.byteWidth)
+  | .imulRegRmImm sz _ (.mem m) _ => some (m, sz.byteWidth)
   | .bsf sz _ (.mem m) => some (m, sz.byteWidth)
   | .tzcnt sz _ (.mem m) => some (m, sz.byteWidth)
   | .popcnt sz _ (.mem m) => some (m, sz.byteWidth)
@@ -917,6 +982,17 @@ addressing fail-closed. -/
     match resolveMemAddr cfg relocs insnEnd rm with
     | some m => some (.mem m)
     | none => none
+
+/-- Resolve a GP operand allowing `LOCK` only on memory operands (`#UD` when
+`hasLock = true` on a register operand). -/
+@[expose] def resolveGpOrLockedMem (cfg : DecodeConfig)
+    (relocs : List PcRelReloc) (hasLock : Bool) (insnEnd : Nat)
+    (rm : RawRm) : Option GpOpnd :=
+  if hasLock then
+    match resolveMemAddr cfg relocs insnEnd rm with
+    | some m => some (.mem m)
+    | none => none
+  else resolveGpOpnd cfg relocs insnEnd rm
 
 /-- Resolve an 8-bit GP register or memory operand (`r/m8`). When no active
 `REX` prefix precedes the opcode (`hasActiveRex = false`), `ModR/M.rm`
@@ -1295,6 +1371,9 @@ to avoid a branch-predictor penalty on older AMD cores, and emitted by x86inc
           if pfx.hasLock || !noSegA32 then none
           else if bBit then some (.xchgAx sz (gprOfNat 8), pfx.count + 1)
           else some (.nop, pfx.count + 1)
+        else if Nat.beq o 0xC9 then
+          if pfx.hasLock || pfx.has66 || !noSegA32 then none
+          else some (.leave, pfx.count + 1)
         else if Nat.beq o 0xCC then
           if pfx.hasLock || !noSegA32 then none
           else some (.int3, pfx.count + 1)
@@ -1388,17 +1467,33 @@ to avoid a branch-predictor penalty on older AMD cores, and emitted by x86inc
               else match resolveGpOpnd cfg relocs (insnPos + len1) rm with
                 | some d => some (.aluRmReg sz false .test d regG, len1)
                 | none => none
+            else if Nat.beq o 0x69 then
+              if pfx.hasLock then none
+              else match readImmD32 sz postMrm with
+                | some (imm, ilen) =>
+                  let lenImm := len1 + ilen
+                  match resolveGpOpnd cfg relocs (insnPos + lenImm) rm with
+                  | some s => some (.imulRegRmImm sz regG s imm, lenImm)
+                  | none => none
+                | none => none
+            else if Nat.beq o 0x6B then
+              if pfx.hasLock then none
+              else match postMrm with
+                | immB :: _ =>
+                  let lenImm := len1 + 1
+                  match resolveGpOpnd cfg relocs (insnPos + lenImm) rm with
+                  | some s =>
+                    some (.imulRegRmImm sz regG s (sext8 immB), lenImm)
+                  | none => none
+                | [] => none
             else if Nat.beq (Nat.mod o 8) 1 && Nat.blt o 0x40 then
               match gpAluOfExt (Nat.div o 8) with
               | none => none
               | some aop =>
-                if pfx.hasLock then
-                  if GpAluOp.beq aop .cmp then none
-                  else match resolveMemAddr cfg relocs (insnPos + len1) rm with
-                    | some m => some (.aluRmReg sz true aop (.mem m) regG, len1)
-                    | none => none
-                else match resolveGpOpnd cfg relocs (insnPos + len1) rm with
-                  | some d => some (.aluRmReg sz false aop d regG, len1)
+                if pfx.hasLock && GpAluOp.beq aop .cmp then none
+                else match resolveGpOrLockedMem cfg relocs pfx.hasLock
+                    (insnPos + len1) rm with
+                  | some d => some (.aluRmReg sz pfx.hasLock aop d regG, len1)
                   | none => none
             else if Nat.beq (Nat.mod o 8) 3 && Nat.blt o 0x40 then
               if pfx.hasLock then none
@@ -1412,32 +1507,21 @@ to avoid a branch-predictor penalty on older AMD cores, and emitted by x86inc
               match gpAluOfExt reg3, readImmD32 sz postMrm with
               | some aop, some (imm, ilen) =>
                 let lenImm := len1 + ilen
-                if pfx.hasLock then
-                  if GpAluOp.beq aop .cmp then none
-                  else match resolveMemAddr cfg relocs
-                      (insnPos + lenImm) rm with
-                    | some m =>
-                      some (.aluRmImm sz true aop (.mem m) imm, lenImm)
-                    | none => none
-                else match resolveGpOpnd cfg relocs (insnPos + lenImm) rm with
-                  | some d =>
-                    some (.aluRmImm sz false aop d imm, lenImm)
+                if pfx.hasLock && GpAluOp.beq aop .cmp then none
+                else match resolveGpOrLockedMem cfg relocs pfx.hasLock
+                    (insnPos + lenImm) rm with
+                  | some d => some (.aluRmImm sz pfx.hasLock aop d imm, lenImm)
                   | none => none
               | _, _ => none
             else if Nat.beq o 0x83 then
               match gpAluOfExt reg3, postMrm with
               | some aop, immB :: _ =>
                 let lenImm := len1 + 1
-                if pfx.hasLock then
-                  if GpAluOp.beq aop .cmp then none
-                  else match resolveMemAddr cfg relocs
-                      (insnPos + lenImm) rm with
-                    | some m =>
-                      some (.aluRmImm sz true aop (.mem m) (sext8 immB), lenImm)
-                    | none => none
-                else match resolveGpOpnd cfg relocs (insnPos + lenImm) rm with
+                if pfx.hasLock && GpAluOp.beq aop .cmp then none
+                else match resolveGpOrLockedMem cfg relocs pfx.hasLock
+                    (insnPos + lenImm) rm with
                   | some d =>
-                    some (.aluRmImm sz false aop d (sext8 immB), lenImm)
+                    some (.aluRmImm sz pfx.hasLock aop d (sext8 immB), lenImm)
                   | none => none
               | _, _ => none
             else if Nat.beq o 0xC1 then
@@ -1453,12 +1537,7 @@ to avoid a branch-predictor penalty on older AMD cores, and emitted by x86inc
                       some (.rotateRmImm sz rop d immB.toNat, lenImm)
                     | none => none
                   else
-                    let sop? : Option GpShiftOp :=
-                      if Nat.beq reg3 4 then some .shl
-                      else if Nat.beq reg3 5 then some .shr
-                      else if Nat.beq reg3 7 then some .sar
-                      else none
-                    match sop?,
+                    match gpShiftOfExt reg3,
                         resolveGpOpnd cfg relocs (insnPos + lenImm) rm with
                     | some sop, some d =>
                       some (.shiftRmImm sz sop d immB.toNat, lenImm)
@@ -1476,6 +1555,11 @@ to avoid a branch-predictor penalty on older AMD cores, and emitted by x86inc
                   else
                     some (.rotateRmCl sz rop d, len1)
                 | none => none
+              else if Nat.beq o 0xD3 then
+                match gpShiftOfExt reg3,
+                    resolveGpOpnd cfg relocs (insnPos + len1) rm with
+                | some sop, some d => some (.shiftRmCl sz sop d, len1)
+                | _, _ => none
               else none
             else if Nat.beq o 0xF6 then
               if pfx.hasLock || pfx.has66 || rexW pfx.rex then none
@@ -1487,14 +1571,13 @@ to avoid a branch-predictor penalty on older AMD cores, and emitted by x86inc
                 | none => none
               else none
             else if Nat.beq o 0xF7 then
-              if Nat.beq reg3 2 then
-                if pfx.hasLock then
-                  match resolveMemAddr cfg relocs (insnPos + len1) rm with
-                  | some m => some (.notRm sz true (.mem m), len1)
-                  | none => none
-                else match resolveGpOpnd cfg relocs (insnPos + len1) rm with
-                  | some d => some (.notRm sz false d, len1)
-                  | none => none
+              if Nat.beq reg3 2 || Nat.beq reg3 3 then
+                match resolveGpOrLockedMem cfg relocs pfx.hasLock
+                    (insnPos + len1) rm with
+                | some d =>
+                  if Nat.beq reg3 2 then some (.notRm sz pfx.hasLock d, len1)
+                  else some (.negRm sz pfx.hasLock d, len1)
+                | none => none
               else if Nat.beq reg3 6 || Nat.beq reg3 7 then
                 if pfx.hasLock then none
                 else

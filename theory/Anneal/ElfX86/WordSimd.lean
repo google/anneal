@@ -425,6 +425,7 @@ register-writing 32-bit ALU `r32, [mem]` (excluding read-only `cmp`/`test`),
     | .cmp | .test => false
     | _ => true
   | .base (.imulRegRm .s32 _ (.mem _)) => true
+  | .base (.imulRegRmImm .s32 _ (.mem _) _) => true
   | .base (.bsf .s32 _ (.mem _)) => true
   | .base (.tzcnt .s32 _ (.mem _)) => true
   | .base (.popcnt .s32 _ (.mem _)) => true
@@ -931,9 +932,8 @@ register-writing 32-bit ALU `r32, [mem]` (excluding read-only `cmp`/`test`),
                     | some d => some (.negNot isNeg .s8 false d, len1)
                     | none => none
                 else none
-              -- `0xF7 /2` (`not`), `/6` (`div`), `/7` (`idiv`) are decoded
-              -- by base `PrefixDecode.decodeOne`; handle `/0` (`test`) and
-              -- `/3` (`neg`) here.
+              -- Base `PrefixDecode.decodeOne` owns `0xF7 /2`, `/3`, `/6`,
+              -- `/7`; handle `0xF7 /0` (`test`) here.
               else if Nat.beq o 0xF7 then
                 if Nat.beq reg3 0 then
                   if pfx.hasLock then none
@@ -945,22 +945,15 @@ register-writing 32-bit ALU `r32, [mem]` (excluding read-only `cmp`/`test`),
                         some (.aluRmImm32 sz false .test d imm, lenImm)
                       | none => none
                     | none => none
-                else if Nat.beq reg3 3 then
-                  let ssz := ScalarOpSize.ofOpSize sz
-                  if pfx.hasLock then
-                    match resolveMemAddr cfg relocs (insnPos + len1) rm with
-                    | some m => some (.negNot true ssz true (.mem m), len1)
-                    | none => none
-                  else match resolveGpOpnd cfg relocs (insnPos + len1) rm with
-                    | some d => some (.negNot true ssz false d, len1)
-                    | none => none
                 else none
+              -- `0xD3` (`/0`, `/1`, `/4`, `/5`, `/7`) is decoded by base
+              -- `PrefixDecode.decodeOne`; handle `0xD0`/`0xD1`/`0xD2` here.
               else if Nat.beq o 0xD0 || Nat.beq o 0xD1 ||
-                      Nat.beq o 0xD2 || Nat.beq o 0xD3 then
+                      Nat.beq o 0xD2 then
                 if pfx.hasLock then none
                 else
                   let isByte := Nat.beq o 0xD0 || Nat.beq o 0xD2
-                  let isCl := Nat.beq o 0xD2 || Nat.beq o 0xD3
+                  let isCl := Nat.beq o 0xD2
                   if isByte && pfx.has66 then none
                   else
                     let sop? : Option GpShiftOp :=

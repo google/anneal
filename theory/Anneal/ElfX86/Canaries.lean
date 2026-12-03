@@ -2381,5 +2381,382 @@ theorem canary_six_scalar_ops_scalar_eval :
      | none => false) = true :=
   ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
+/-! ## 10. Scalar `neg`, 2/3-op `imul`, `cl` Shifts, and `leave` -/
+
+/-- Positive decode and `decodeOneWordSimd` base-precedence canaries for
+`0xF7 /3` (`neg`), `0x69` (`imul` imm16/32), `0x6B` (`imul` imm8),
+`0xD3 /4,/5,/7` (`shl`/`shr`/`sar cl`), and `0xC9` (`leave`), plus VEX
+`0x69`/`0x6B` non-collision and `R_X86_64_PC32` RIP displacement tracking. -/
+theorem canary_neg_imul_cl_shift_leave_decode_positive :
+    -- `neg` (`0xF7 /3`: 64/32/16-bit, reg/mem, `LOCK` on mem, RIP relocation)
+    decodeOne canaryRelocCfg [] 0 [0x48, 0xF7, 0xDE] =
+      some (.negRm .s64 false (.reg .rsi), 3) ∧
+    decodeOne canaryRelocCfg [] 0 [0xF7, 0xD8] =
+      some (.negRm .s32 false (.reg .rax), 2) ∧
+    decodeOne canaryRelocCfg [] 0 [0x66, 0xF7, 0xD8] =
+      some (.negRm .s16 false (.reg .rax), 3) ∧
+    decodeOne canaryRelocCfg [] 0 [0x49, 0xF7, 0xD8] =
+      some (.negRm .s64 false (.reg .r8), 3) ∧
+    decodeOne canaryRelocCfg [] 0 [0xF0, 0xF7, 0x1F] =
+      some (.negRm .s32 true
+        (.mem (.gpr none false (some .rdi) none 0)), 3) ∧
+    decodeOne canaryRelocCfg [⟨2, 0, Int.negSucc 3⟩] 0
+      [0xF7, 0x1D, 0x00, 0x00, 0x00, 0x00] =
+      some (.negRm .s32 false
+        (.mem (.ripRel none false (some 0) (some 2) 0)), 6) ∧
+    -- `imul imm8` (`0x6B /r imm8`, 64/32/16-bit, signed imm8, mem, RIP)
+    decodeOne canaryRelocCfg [] 0 [0x48, 0x6B, 0xFF, 0x03] =
+      some (.imulRegRmImm .s64 .rdi (.reg .rdi) 3, 4) ∧
+    decodeOne canaryRelocCfg [] 0 [0x6B, 0xC6, 0xFF] =
+      some (.imulRegRmImm .s32 .rax (.reg .rsi) (Int.negSucc 0), 3) ∧
+    decodeOne canaryRelocCfg [] 0 [0x66, 0x6B, 0xC7, 0x7F] =
+      some (.imulRegRmImm .s16 .rax (.reg .rdi) 127, 4) ∧
+    decodeOne canaryRelocCfg [] 0 [0x4C, 0x6B, 0x06, 0xFE] =
+      some (.imulRegRmImm .s64 .r8
+        (.mem (.gpr none false (some .rsi) none 0)) (Int.negSucc 1), 4) ∧
+    decodeOne canaryRelocCfg [⟨3, 0, Int.negSucc 4⟩] 0
+      [0x48, 0x6B, 0x05, 0x00, 0x00, 0x00, 0x00, 0x03] =
+      some (.imulRegRmImm .s64 .rax
+        (.mem (.ripRel none false (some 0) (some 3) 0)) 3, 8) ∧
+    -- `imul imm16/32` (`0x69 /r imm`, 64/32/16-bit, signed imm, RIP)
+    decodeOne canaryRelocCfg [] 0
+      [0x48, 0x69, 0xC7, 0x78, 0x56, 0x34, 0x12] =
+      some (.imulRegRmImm .s64 .rax (.reg .rdi) 0x12345678, 7) ∧
+    decodeOne canaryRelocCfg [] 0
+      [0x48, 0x69, 0xC7, 0x00, 0x00, 0x00, 0x80] =
+      some (.imulRegRmImm .s64 .rax (.reg .rdi)
+        (Int.negSucc 2147483647), 7) ∧
+    decodeOne canaryRelocCfg [] 0
+      [0x69, 0xC7, 0x78, 0x56, 0x34, 0x12] =
+      some (.imulRegRmImm .s32 .rax (.reg .rdi) 0x12345678, 6) ∧
+    decodeOne canaryRelocCfg [] 0 [0x66, 0x69, 0xC7, 0x34, 0x12] =
+      some (.imulRegRmImm .s16 .rax (.reg .rdi) 0x1234, 5) ∧
+    decodeOne canaryRelocCfg [] 0 [0x66, 0x69, 0xC7, 0x00, 0x80] =
+      some (.imulRegRmImm .s16 .rax (.reg .rdi) (Int.negSucc 32767), 5) ∧
+    decodeOne canaryRelocCfg [⟨3, 0, Int.negSucc 7⟩] 0
+      [0x48, 0x69, 0x05, 0x00, 0x00, 0x00, 0x00, 0x05, 0x00, 0x00, 0x00] =
+      some (.imulRegRmImm .s64 .rax
+        (.mem (.ripRel none false (some 0) (some 3) 0)) 5, 11) ∧
+    -- `shl`/`shr`/`sar r/m16/32/64, cl` (`0xD3 /4,/5,/7`)
+    decodeOne canaryRelocCfg [] 0 [0xD3, 0xE0] =
+      some (.shiftRmCl .s32 .shl (.reg .rax), 2) ∧
+    decodeOne canaryRelocCfg [] 0 [0x48, 0xD3, 0xE7] =
+      some (.shiftRmCl .s64 .shl (.reg .rdi), 3) ∧
+    decodeOne canaryRelocCfg [] 0 [0x49, 0xD3, 0xE8] =
+      some (.shiftRmCl .s64 .shr (.reg .r8), 3) ∧
+    decodeOne canaryRelocCfg [] 0 [0x66, 0xD3, 0xFF] =
+      some (.shiftRmCl .s16 .sar (.reg .rdi), 3) ∧
+    decodeOne canaryRelocCfg [] 0 [0x48, 0xD3, 0x3E] =
+      some (.shiftRmCl .s64 .sar
+        (.mem (.gpr none false (some .rsi) none 0)), 3) ∧
+    -- `leave` (`0xC9` and `REX` `48 C9`)
+    decodeOne canaryRelocCfg [] 0 [0xC9] = some (.leave, 1) ∧
+    decodeOne canaryRelocCfg [] 0 [0x48, 0xC9] = some (.leave, 2) ∧
+    -- `decodeOneWordSimd` base precedence & VEX `0x6B` non-collision
+    decodeOneWordSimd canaryRelocCfg [] 0 [0x48, 0xF7, 0xDE] =
+      some (.base (.negRm .s64 false (.reg .rsi)), 3) ∧
+    decodeOneWordSimd canaryRelocCfg [] 0 [0x48, 0x6B, 0xFF, 0x03] =
+      some (.base (.imulRegRmImm .s64 .rdi (.reg .rdi) 3), 4) ∧
+    decodeOneWordSimd canaryRelocCfg [] 0
+      [0x48, 0x69, 0xC7, 0x05, 0x00, 0x00, 0x00] =
+      some (.base (.imulRegRmImm .s64 .rax (.reg .rdi) 5), 7) ∧
+    decodeOneWordSimd canaryRelocCfg [] 0 [0x48, 0xD3, 0xE7] =
+      some (.base (.shiftRmCl .s64 .shl (.reg .rdi)), 3) ∧
+    decodeOneWordSimd canaryRelocCfg [] 0 [0xC9] =
+      some (.base .leave, 1) ∧
+    decodeOne canaryRelocCfg [] 0 [0xC5, 0xED, 0x6B, 0xCB] =
+      some (.vbin .packssdw true 1 2 (.reg 3), 4) := by
+  exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl,
+         rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl,
+         rfl, rfl, rfl, rfl⟩
+
+/-- Negative fail-closed decode regressions for `neg`, `imul` imm16/32/8,
+`0xD3` shifts, and `leave` (`LOCK`, `F2`/`F3`, `0x66`/`FS:`/`GS:`/`0x67`,
+unmodeled extensions, truncation, and un-relocated RIP operands). -/
+theorem canary_neg_imul_cl_shift_leave_decode_negative :
+    -- `neg`: `LOCK` on reg, `REP`, un-relocated RIP
+    decodeOne canaryRelocCfg [] 0 [0xF0, 0xF7, 0xD8] = none ∧
+    decodeOne canaryRelocCfg [] 0 [0xF3, 0xF7, 0xD8] = none ∧
+    decodeOne canaryRelocCfg [] 0
+      [0x48, 0xF7, 0x1D, 0x00, 0x00, 0x00, 0x00] = none ∧
+    -- `imul imm`: `LOCK`, `F2`/`F3`, truncation, un-relocated RIP
+    decodeOne canaryRelocCfg [] 0
+      [0xF0, 0x69, 0xC7, 0x01, 0x00, 0x00, 0x00] = none ∧
+    decodeOne canaryRelocCfg [] 0 [0xF0, 0x6B, 0xFF, 0x03] = none ∧
+    decodeOne canaryRelocCfg [] 0 [0xF2, 0x6B, 0xFF, 0x03] = none ∧
+    decodeOne canaryRelocCfg [] 0 [0xF3, 0x6B, 0xFF, 0x03] = none ∧
+    decodeOne canaryRelocCfg [] 0
+      [0xF2, 0x69, 0xC7, 0x01, 0x00, 0x00, 0x00] = none ∧
+    decodeOne canaryRelocCfg [] 0
+      [0xF3, 0x69, 0xC7, 0x01, 0x00, 0x00, 0x00] = none ∧
+    decodeOne canaryRelocCfg [] 0 [0x69, 0xC7, 0x01, 0x00] = none ∧
+    decodeOne canaryRelocCfg [] 0 [0x66, 0x69, 0xC7, 0x01] = none ∧
+    decodeOne canaryRelocCfg [] 0 [0x6B, 0xFF] = none ∧
+    decodeOne canaryRelocCfg [] 0
+      [0x48, 0x6B, 0x05, 0x00, 0x00, 0x00, 0x00, 0x03] = none ∧
+    -- `0xD3`: `LOCK` and unmodeled extensions `/2` (`rcl`) and `/6` (`sal`)
+    decodeOne canaryRelocCfg [] 0 [0xF0, 0xD3, 0xE0] = none ∧
+    decodeOne canaryRelocCfg [] 0 [0xD3, 0xD0] = none ∧
+    decodeOne canaryRelocCfg [] 0 [0xD3, 0xF0] = none ∧
+    -- `leave`: `LOCK`, `0x66`, `FS:`, `GS:`, `0x67`, `F2`/`F3`
+    decodeOne canaryRelocCfg [] 0 [0xF0, 0xC9] = none ∧
+    decodeOne canaryRelocCfg [] 0 [0x66, 0xC9] = none ∧
+    decodeOne canaryRelocCfg [] 0 [0x64, 0xC9] = none ∧
+    decodeOne canaryRelocCfg [] 0 [0x65, 0xC9] = none ∧
+    decodeOne canaryRelocCfg [] 0 [0x67, 0xC9] = none ∧
+    decodeOne canaryRelocCfg [] 0 [0xF2, 0xC9] = none ∧
+    decodeOne canaryRelocCfg [] 0 [0xF3, 0xC9] = none :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl,
+   rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+/-- `DeadFlagAndSfi`, `ProgramHdrsAndCt`, and ELF64 image confinement canaries
+for `neg`, `imul` imm, `shl`/`shr`/`sar cl`, and `leave`. -/
+theorem canary_neg_imul_cl_shift_leave_sfi_flags_and_ct :
+    let cfMask : FlagMask := ⟨true, false, false, false, false, false⟩
+    let zfMask : FlagMask := ⟨false, false, false, true, false, false⟩
+    let sfMask : FlagMask := ⟨false, false, false, false, true, false⟩
+    let ofMask : FlagMask := ⟨false, false, false, false, false, true⟩
+    let goodLeaf : List DecodedInsn :=
+      [ .negRm .s64 false (.reg .rdx),
+        .imulRegRmImm .s64 .rax (.reg .rdi) 3,
+        .shiftRmCl .s32 .shl (.reg .rax),
+        .ret ]
+    let goodElfPayload : List UInt8 :=
+      [ 0x48, 0xF7, 0xDE,
+        0x48, 0x6B, 0xFF, 0x03,
+        0x48, 0x69, 0xC0, 0x05, 0x00, 0x00, 0x00,
+        0xD3, 0xE0,
+        0xC3 ]
+    let badLeaveElfPayload : List UInt8 :=
+      [ 0x48, 0x89, 0xC0,
+        0xC9,
+        0xC3 ]
+    -- Backward flag liveness
+    backwardLiveFlags cfMask [.negRm .s64 false (.reg .rsi)] =
+      some FlagMask.dead ∧
+    backwardLiveFlags ofMask [.negRm .s64 false (.reg .rsi)] =
+      some FlagMask.dead ∧
+    backwardLiveFlags cfMask
+      [.imulRegRmImm .s64 .rdi (.reg .rdi) 3] = some FlagMask.dead ∧
+    backwardLiveFlags ofMask
+      [.imulRegRmImm .s64 .rdi (.reg .rdi) 3] = some FlagMask.dead ∧
+    backwardLiveFlags zfMask
+      [.imulRegRmImm .s64 .rdi (.reg .rdi) 3] = none ∧
+    backwardLiveFlags sfMask
+      [.imulRegRmImm .s64 .rdi (.reg .rdi) 3] = none ∧
+    backwardLiveFlags FlagMask.dead
+      [.shiftRmCl .s64 .shl (.reg .rdi)] = some FlagMask.dead ∧
+    backwardLiveFlags zfMask [.shiftRmCl .s64 .shl (.reg .rdi)] = none ∧
+    backwardLiveFlags cfMask [.shiftRmCl .s64 .shl (.reg .rdi)] = none ∧
+    backwardLiveFlags zfMask [.leave] = some zfMask ∧
+    -- Straight-line SFI
+    checkStraightLineAbiSfiArgStores goodLeaf = true ∧
+    checkStraightLineAbiSfiFixedBases [.rdi]
+      [.negRm .s64 false (.reg .rsi), .ret] = true ∧
+    checkStraightLineAbiSfiArgStores
+      [.negRm .s64 false (.reg .rsi), .ret] = false ∧
+    checkStraightLineAbiSfiArgStores
+      [.imulRegRmImm .s64 .rdi (.reg .rdi) 3, .ret] = false ∧
+    checkStraightLineAbiSfiArgStores [.leave, .ret] = false ∧
+    checkStraightLineAbiSfiStoreBaseNamesOnly [.rdi] [.leave, .ret] = false ∧
+    insnTouchesStackOrFrame .leave = true ∧
+    insnTampersReturnStack .leave = true ∧
+    insnWritesGprs .leave = [.rbp, .rsp] ∧
+    -- DOITM constant-time classification
+    insnIsDoitmConstantTime (.negRm .s64 false (.reg .rsi)) = true ∧
+    insnIsDoitmConstantTime (.imulRegRmImm .s64 .rdi (.reg .rdi) 3) = true ∧
+    insnIsDoitmConstantTime (.shiftRmCl .s64 .shl (.reg .rdi)) = true ∧
+    insnIsDoitmConstantTime .leave = true ∧
+    -- ELF64 image gate accepts `neg`/`imul`/`shl cl`, rejects `leave`
+    (checkElf64ImageZeroSyscallAndDoitm doitmImageDecodeCfg
+      (mkSynImgElf64 etDyn 0 0 (pfR + pfX) pageSize4k 0 (pfR + pfW) 0 0 0
+        goodElfPayload)).isSome = true ∧
+    (checkElf64ImageZeroSyscallAndDoitm doitmImageDecodeCfg
+      (mkSynImgElf64 etDyn 0 0 (pfR + pfX) pageSize4k 0 (pfR + pfW) 0 0 0
+        badLeaveElfPayload)).isNone = true :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl,
+   rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+/-- End-to-end `ScalarEval` operational canaries for `neg` (`48 F7 DE`),
+2-op/3-op `imul` (`48 6B FF 03`, `0x69`, `0x0F 0xAF`) including `CF`/`OF` and
+poisoned-flag rejection, `0xD3` `CL`-count shifts (`CL=0`, `& 0x3f`, `& 0x1f`,
+`sar`, 16-bit `CF`/`OF` poisoning), and `leave` frame teardown and invariants.
+-/
+theorem canary_neg_imul_cl_shift_leave_scalar_eval :
+    let zeroMem : ByteMem := fun _ => 0
+    let mkSt (rax rcx rdx rsi rdi rsp rbp : UInt64)
+        (zf : Bool := false) (cf : Bool := false)
+        (mem : ByteMem := zeroMem) : ScalarState :=
+      { regs := fun r => match r with
+          | .rax => rax | .rcx => rcx | .rdx => rdx | .rsi => rsi
+          | .rdi => rdi | .rsp => rsp | .rbp => rbp | _ => 0
+        flags := ⟨cf, false, false, zf, false, false⟩
+        undefFlags := FlagMask.dead
+        rip := 0
+        mem := mem
+        halted := false }
+    let leaveMem := memWrite zeroMem 0x1020 .s64 0x2000
+    -- 1. `neg` (`48 F7 DE` neg %rsi): 0 -> 0 (CF=0, OF=0, ZF=1),
+    --    5 -> -5 (CF=1, OF=0), INT64_MIN -> INT64_MIN (CF=1, OF=1).
+    let stNeg0 := stepScalar (mkSt 0 0 0 0 0 0 0)
+      (.ws (.base (.negRm .s64 false (.reg .rsi)))) 3
+    let stNeg5 := stepScalar (mkSt 0 0 0 5 0 0 0)
+      (.ws (.base (.negRm .s64 false (.reg .rsi)))) 3
+    let stNegMin := stepScalar (mkSt 0 0 0 0x8000000000000000 0 0 0)
+      (.ws (.base (.negRm .s64 false (.reg .rsi)))) 3
+    -- 2. `imul`: 3-op `48 6B FF 03` (`-7 * 3 = -21`, no overflow, ZF/SF undef);
+    --    3-op `0x69` 64-bit overflow (`INT64_MIN * 2` -> 0, CF=1, OF=1);
+    --    2-op `0x0F 0xAF` (`imul eax, edi`); poisoned `ZF` after `imul` fails.
+    let stImulOk := stepScalar (mkSt 0 0 0 0 (UInt64.ofNat (pow2 64 - 7)) 0 0)
+      (.ws (.base (.imulRegRmImm .s64 .rdi (.reg .rdi) 3))) 4
+    let stImulOv := stepScalar (mkSt 0 0 0 0 0x8000000000000000 0 0)
+      (.ws (.base (.imulRegRmImm .s64 .rax (.reg .rdi) 2))) 7
+    let stImul32Ov := stepScalar (mkSt 0 0 0 0 0x80000000 0 0)
+      (.ws (.base (.imulRegRmImm .s32 .rax (.reg .rdi) (Int.negSucc 0)))) 3
+    let stImul2Op := stepScalar (mkSt 0x100000006 0 0 0 7 0 0)
+      (.ws (.base (.imulRegRm .s32 .rax (.reg .rdi)))) 3
+    let poisonedZfAfterImul := match stImulOk with
+      | some s => stepScalar s (.setcc .e (.reg .rax)) 3
+      | none => some (mkSt 0 0 0 0 0 0 0)
+    -- 3. `0xD3` CL-shifts: `CL=0` preserves `ZF`/`CF`, `CL=0x41` masks to 1
+    --    (defines `OF`), 32-bit `sar` (`CL=0x24`) masks to 4, 16-bit
+    --    `shl` (`CL=16`) poisons `CF`/`OF`.
+    let stShlCl0 := stepScalar (mkSt 1 0 0 0 0 0 0 true true)
+      (.ws (.base (.shiftRmCl .s64 .shl (.reg .rax)))) 3
+    let stShlCl65 := stepScalar (mkSt 0x8000000000000001 0x41 0 0 0 0 0)
+      (.ws (.base (.shiftRmCl .s64 .shl (.reg .rax)))) 3
+    let stSarCl36 := stepScalar (mkSt 0x180000000 0x24 0 0 0 0 0)
+      (.ws (.base (.shiftRmCl .s32 .sar (.reg .rax)))) 2
+    let stShl16Cl16 := stepScalar (mkSt 1 16 0 0 0 0 0)
+      (.ws (.base (.shiftRmCl .s16 .shl (.reg .rax)))) 3
+    -- 4. `leave`: valid frame pops RBP and restores RSP with 0 flag changes;
+    --    misaligned, null, and inverted-frame states fail closed.
+    let stLeaveOk := stepScalar (mkSt 0 0 0 0 0 0x1000 0x1020 true true leaveMem)
+      (.ws (.base .leave)) 1
+    let stLeaveUnaligned := stepScalar
+      (mkSt 0 0 0 0 0 0x1000 0x1024 false false leaveMem)
+      (.ws (.base .leave)) 1
+    let stLeaveNull := stepScalar (mkSt 0 0 0 0 0 0 0 false false leaveMem)
+      (.ws (.base .leave)) 1
+    let stLeaveInverted := stepScalar
+      (mkSt 0 0 0 0 0 0x1028 0x1020 false false leaveMem)
+      (.ws (.base .leave)) 1
+    -- 5. Decoded stream: `neg %rsi; imulq $3, %rdi, %rdi; shlq %cl, %rax; ret`
+    let comboBytes : List UInt8 :=
+      [ 0x48, 0xF7, 0xDE,
+        0x48, 0x6B, 0xFF, 0x03,
+        0x48, 0xD3, 0xE0,
+        0xC3 ]
+    let comboOut := match decodeStreamScalar canaryNoRelocCfg [] comboBytes with
+      | some prog => evalSteps prog 8 (mkSt 5 2 0 10 7 0x1000 0)
+      | none => none
+    (match stNeg0 with
+     | some s => (s.regs .rsi).toNat == 0 && !s.flags.cf && !s.flags.of && s.flags.zf
+     | none => false) = true ∧
+    (match stNeg5 with
+     | some s => (s.regs .rsi).toNat == pow2 64 - 5 && s.flags.cf &&
+                 !s.flags.of && s.flags.sf
+     | none => false) = true ∧
+    (match stNegMin with
+     | some s => (s.regs .rsi).toNat == 0x8000000000000000 && s.flags.cf &&
+                 s.flags.of && s.flags.sf
+     | none => false) = true ∧
+    (match stImulOk with
+     | some s => (s.regs .rdi).toNat == pow2 64 - 21 && !s.flags.cf &&
+                 !s.flags.of && s.undefFlags.zf && s.undefFlags.sf &&
+                 s.undefFlags.pf && s.undefFlags.af
+     | none => false) = true ∧
+    (match stImulOv with
+     | some s => (s.regs .rax).toNat == 0 && s.flags.cf && s.flags.of &&
+                 s.undefFlags.pf && s.undefFlags.af &&
+                 s.undefFlags.zf && s.undefFlags.sf
+     | none => false) = true ∧
+    (match stImul32Ov with
+     | some s => (s.regs .rax).toNat == 0x80000000 && s.flags.cf && s.flags.of
+     | none => false) = true ∧
+    (match stImul2Op with
+     | some s => (s.regs .rax).toNat == 42 && !s.flags.cf && !s.flags.of
+     | none => false) = true ∧
+    poisonedZfAfterImul.isNone = true ∧
+    (match stShlCl0 with
+     | some s => (s.regs .rax).toNat == 1 && s.flags.zf && s.flags.cf &&
+                 !s.undefFlags.af
+     | none => false) = true ∧
+    (match stShlCl65 with
+     | some s => (s.regs .rax).toNat == 2 && s.flags.cf && s.flags.of &&
+                 !s.undefFlags.of
+     | none => false) = true ∧
+    (match stSarCl36 with
+     | some s => (s.regs .rax).toNat == 0xF8000000 && !s.flags.cf &&
+                 s.undefFlags.of
+     | none => false) = true ∧
+    (match stShl16Cl16 with
+     | some s => (s.regs .rax).toNat == 0 && s.undefFlags.cf && s.undefFlags.of
+     | none => false) = true ∧
+    (match stLeaveOk with
+     | some s => (s.regs .rbp).toNat == 0x2000 &&
+                 (s.regs .rsp).toNat == 0x1028 &&
+                 s.flags.zf && s.flags.cf && s.rip == 1
+     | none => false) = true ∧
+    stLeaveUnaligned.isNone = true ∧
+    stLeaveNull.isNone = true ∧
+    stLeaveInverted.isNone = true ∧
+    scalarInsnWritesGprs (.ws (.base .leave)) = [.rbp, .rsp] ∧
+    (match comboOut with
+     | some s => s.halted && (s.regs .rsi).toNat == pow2 64 - 10 &&
+                 (s.regs .rdi).toNat == 21 && (s.regs .rax).toNat == 20 &&
+                 (s.regs .rsp).toNat == 0x1008 && s.rip == 11
+     | none => false) = true := by
+  exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl,
+         rfl, rfl, rfl, rfl, rfl⟩
+
+/-- End-to-end `ET_REL` ELF64 `decodeFuncFromElf?` canary combining
+`neg %rsi`, `imulq $3, %rdi, %rdi`, RIP-relative `imulq $5, [rip], %rax`
+(`R_X86_64_PC32` targeting `.rodata` with 8-byte access), `shlq %cl, %rax`,
+and `ret`, plus a negative 4-byte `.rodata` bounds rejection for the 8-byte
+operand read. -/
+theorem canary_neg_imul_cl_shift_leave_elf64_decode_and_reloc :
+    let code : List UInt8 :=
+      [ 0x48, 0xF7, 0xDE,
+        0x48, 0x6B, 0xFF, 0x03,
+        0x48, 0x69, 0x05, 0x00, 0x00, 0x00, 0x00, 0x05, 0x00, 0x00, 0x00,
+        0x48, 0xD3, 0xE0,
+        0xC3 ]
+    let mkElf (roSize : Nat) : List UInt8 :=
+      let symBytes := encZeroSym ++ encSym 0 stbLocal 0 2 0 roSize
+      let relaBytes := encRela 10 1 rX86_64_PC32 (Int.negSucc 7)
+      -- Offsets: hdr=0..63, strtab=64, code=65..86, sym=87..134,
+      -- rela=135..158, shOff=159 (6 shdrs).
+      let hdr :=
+        [0x7F, 0x45, 0x4C, 0x46, 2, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+         1, 0, 62, 0, 1, 0, 0, 0] ++
+        (encZero8 ++ (encZero8 ++ (encU64 159 ++
+        [0, 0, 0, 0, 64, 0, 0, 0, 0, 0, 64, 0, 6, 0, 1, 0])))
+      let shdrs :=
+        encNullShdr ++
+        (encShdr 0 shtStrtab 0 64 1 0 0 0 ++
+        (encShdr 0 shtProgbits shfAlloc 0 roSize 0 0 0 ++
+        (encShdr 0 shtProgbits (shfAlloc + shfExecInstr) 65 22 0 0 0 ++
+        (encShdr 0 shtSymtab 0 87 48 1 2 24 ++
+        encShdr 0 shtRela 0 135 24 4 3 24))))
+      hdr ++ ([0] ++ (code ++ (symBytes ++ (relaBytes ++ shdrs))))
+    let goodElf := mkElf 32
+    let shortRodataElf := mkElf 4
+    let decoded := decodeFuncFromElf? canaryRelocCfg goodElf 3 0 22
+    decoded = some
+      [ (0, 3, .negRm .s64 false (.reg .rsi)),
+        (3, 4, .imulRegRmImm .s64 .rdi (.reg .rdi) 3),
+        (7, 11, .imulRegRmImm .s64 .rax
+          (.mem (.ripRel none false (some 2) (some 10) 0)) 5),
+        (18, 3, .shiftRmCl .s64 .shl (.reg .rax)),
+        (21, 1, .ret) ] ∧
+    (match decoded with
+     | some tr =>
+       checkStraightLineAbiSfiFixedBases [.rbx] (tr.map (fun e => e.2.2)) =
+         true
+     | none => false) ∧
+    decodeFuncFromElf? canaryRelocCfg shortRodataElf 3 0 22 = none :=
+  ⟨rfl, rfl, rfl⟩
+
 end Anneal.ElfX86.Canaries
 end

@@ -1262,7 +1262,7 @@ theorem canary_word_simd_isa_decode :
         [0x0F, 0x84, 0xDA, 0x00, 0x00, 0x00] =
       some (.jccRel .e (Int.ofNat 0xDA), 6) ∧
     decodeOneWordSimd canaryWordCfg [] 0 [0x49, 0xF7, 0xD8] =
-      some (.negNot true .s64 false (.reg .r8), 3) ∧
+      some (.base (.negRm .s64 false (.reg .r8)), 3) ∧
     decodeOneWordSimd canaryWordCfg [] 0 [0x49, 0x0F, 0xB6, 0x40, 0x01] =
       some (.movzx .s64 .s8 .rax
         (.mem (.gpr none false (some .r8) none 1)), 5) ∧
