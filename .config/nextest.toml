@@ -60,7 +60,7 @@ threads-required = 4
 slow-timeout = { period = "60s", terminate-after = 4 }
 
 [[profile.default.overrides]]
-filter = 'binary(itree_differential) | binary(profile_v2_canaries)'
+filter = 'binary(itree_differential) | binary(profile_v2_canaries) | binary(target_session)'
 threads-required = 2
 slow-timeout = { period = "90s", terminate-after = 4 }
 

@@ -105,7 +105,9 @@ pub use stage::{Checker, source_starts_with_module_keyword};
 #[doc(hidden)]
 pub use sys_util::{SafeFs, SysSanitizer, TempFileGuard};
 #[doc(hidden)]
-pub use target::TargetProgress;
+pub use target::{
+    ModuleAdmission, PrefixOrigin, PreparedSessionObligation, TargetProgress, is_prefix_module,
+};
 pub use target::{TargetAuditRequest, TargetBindings, TargetModule, TargetRole};
 #[doc(hidden)]
 pub use toolchain::{

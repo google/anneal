@@ -25,6 +25,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::{
+    ModuleArtifacts,
     core::inspect::schema::{
         SpecEnvelopeSummary, SpecUserDecl, canonical_root_is_envelope,
         validate_spec_envelope_metadata,
@@ -37,7 +38,9 @@ use crate::{
         validate_ndjson_verdict, verify_ndjson_structure,
     },
     sandbox::{create_dir_mode, set_mode},
-    stage::{Checker, SpecPreflightCache},
+    stage::{
+        Checker, SessionObligationStageGuard, SpecPreflightCache, is_admitted_sysroot_artifact_path,
+    },
     toolchain::{
         AdmittedToolchain, Failure, ImportEdge, Json, PreflightResult, TOOLCHAIN,
         collect_pinned_sysroot_module_artifacts, compute_unpinned_foundation_closure,
@@ -218,6 +221,49 @@ fn target_name_valid(name: &str) -> bool {
     !name.is_empty() && name.split('.').all(is_lean_ident)
 }
 
+/// Per-module admission mode (seam S1), orthogonal to [`TargetRole`].
+///
+/// Phase 1 admits only [`ModuleAdmission::Replayed`];
+/// [`ModuleAdmission::Sealed`] is reserved for sealed-prefix admission and
+/// fails closed in `TrustedBoundary.lean`.
+#[doc(hidden)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ModuleAdmission {
+    #[default]
+    Replayed,
+    Sealed,
+}
+
+/// Module origin classifier input for [`is_prefix_module`] (seam S2),
+/// mirroring `TrustedBoundary.TargetOrigin`.
+#[doc(hidden)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PrefixOrigin {
+    Foundation,
+    Library,
+    Source(TargetRole),
+}
+
+/// Shared prefix classifier (seam S2), mirroring
+/// `TrustedBoundary.isPrefixModule`.
+///
+/// Returns `true` iff `(origin, module)` belongs to the session-shared
+/// replayable prefix: checked `.library` modules, bundled `Trusted.*`
+/// `TargetRole::Model` modules, or bundled `Anneal.*` `TargetRole::Proof`
+/// modules.
+#[doc(hidden)]
+pub fn is_prefix_module(origin: PrefixOrigin, module: &str) -> bool {
+    match origin {
+        PrefixOrigin::Library => true,
+        PrefixOrigin::Source(TargetRole::Model) => {
+            module == "Trusted" || module.starts_with("Trusted.")
+        }
+        PrefixOrigin::Source(TargetRole::Proof) => is_bundled_theory_module(module),
+        PrefixOrigin::Foundation | PrefixOrigin::Source(_) => false,
+    }
+}
+
 /// Return whether `module` belongs to the bundled `Anneal` theory namespace
 /// (`Anneal` or `Anneal.*`), which authored proof modules are forbidden from
 /// naming via `reserved_proof_module`.
@@ -293,6 +339,7 @@ struct InspectorTargetModule<'a> {
     expected_sha256: &'a str,
     role: TargetRole,
     is_module: bool,
+    admission: ModuleAdmission,
 }
 
 impl<'a> InspectorTargetAuditRequest<'a> {
@@ -313,6 +360,7 @@ impl<'a> InspectorTargetAuditRequest<'a> {
                 expected_sha256: &module.expected_sha256,
                 role: module.role,
                 is_module,
+                admission: ModuleAdmission::Replayed,
             });
         }
         Ok(Self {
@@ -1046,6 +1094,632 @@ impl Checker {
         serde_json::to_value(&report).map_err(|e| {
             Failure::operational("target-audit", format!("cannot encode validated report: {e}"))
         })
+    }
+
+    /// Elaborate `request`, verify the artifact ledger, run `"target-export"`
+    /// in its isolated child process, and snapshot all non-proof artifacts and
+    /// metadata into a [`PreparedSessionObligation`] suitable for
+    /// [`Self::inspect_target_session`].
+    #[doc(hidden)]
+    pub fn prepare_target_session_obligation(
+        &mut self,
+        obligation_id: impl Into<String>,
+        request: &TargetAuditRequest,
+    ) -> Result<PreparedSessionObligation, Failure> {
+        let elaborated = self.prepare_and_elaborate_target(request, false, &mut |_| {})?;
+        let ledger_sources: Vec<(PathBuf, &str)> = elaborated
+            .filtered_request
+            .modules
+            .iter()
+            .map(|m| (elaborated.staged[&m.module].clone(), m.expected_sha256.as_str()))
+            .collect();
+        self.verify_artifact_ledger(&ledger_sources)?;
+        self.prepare_compiled_session_obligation(
+            obligation_id,
+            &elaborated.filtered_request,
+            &elaborated.is_module,
+        )
+    }
+
+    /// Internal helper that snapshots an already-elaborated,
+    /// ledger-verified checker's non-proof artifacts and `"target-export"`
+    /// stream into a [`PreparedSessionObligation`]. Records SHA-256 pins for
+    /// every non-sysroot artifact part and the proof export so
+    /// [`Self::inspect_target_session`] re-hashes copied bytes before invoking
+    /// `"target-session"`.
+    fn prepare_compiled_session_obligation(
+        &mut self,
+        obligation_id: impl Into<String>,
+        request: &TargetAuditRequest,
+        is_modules: &BTreeMap<String, bool>,
+    ) -> Result<PreparedSessionObligation, Failure> {
+        let proof_modules: BTreeSet<&str> = request
+            .modules
+            .iter()
+            .filter(|m| m.role == TargetRole::Proof)
+            .map(|m| m.module.as_str())
+            .collect();
+        let inspector_target =
+            InspectorTargetAuditRequest::from_request_and_modes(request, is_modules)?;
+        let proof_export = self.run_target_export(&inspector_target)?;
+        let export_run_id = self.next_counter();
+        let proof_export_host =
+            self.stage.join(format!("session-proof-export-{export_run_id:03}.json"));
+        let export_bytes = serde_json::to_vec(&proof_export).map_err(|e| {
+            Failure::operational("target-session", format!("cannot serialize proof export: {e}"))
+        })?;
+        fs::write(&proof_export_host, export_bytes).map_err(|e| {
+            Failure::operational(
+                "target-session",
+                format!("cannot write {}: {e}", proof_export_host.display()),
+            )
+        })?;
+        set_mode(&proof_export_host, 0o444)?;
+        let proof_export_sha256 = sha256_file(&proof_export_host, "target-session")?;
+
+        let req_spec_digests: BTreeMap<String, String> = request
+            .modules
+            .iter()
+            .filter(|m| m.role == TargetRole::Specification)
+            .map(|m| (m.module.clone(), m.expected_sha256.clone()))
+            .collect();
+        let (spec_preflight_mods, spec_preflight_decls) = match &self.spec_preflight_cache {
+            Some(cache) if cache.spec_digests == req_spec_digests => {
+                (Some(cache.checked_specs.clone()), Some(cache.user_declarations.clone()))
+            }
+            // Deliberately fail closed without re-running `spec-preflight` on
+            // a cache miss (unlike `inspect_target_with_modes_inner`, which
+            // re-stages and re-runs preflight) so stale caches never pass
+            // mismatched `specPreflightDecls` into the test-only session hook.
+            _ => (Some(Vec::new()), Some(Vec::new())),
+        };
+
+        let adm = self.admitted()?;
+        let sysroot_prefix = adm.prefix.clone();
+        let sysroot_unpinned = adm.unpinned;
+        let foundation_mods: BTreeSet<String> =
+            adm.foundation_modules().into_iter().map(str::to_owned).collect();
+        let non_proof_artifacts: BTreeMap<String, ModuleArtifacts> = adm
+            .artifacts
+            .iter()
+            .filter(|(k, _)| !proof_modules.contains(k.as_str()))
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        let libraries: Vec<String> = adm.library_modules.iter().cloned().collect();
+        let ob_lib_set: BTreeSet<&str> = libraries.iter().map(String::as_str).collect();
+        let mut artifact_sha256 = BTreeMap::new();
+        for (mod_name, parts) in &non_proof_artifacts {
+            let is_ob_sysroot_mod =
+                foundation_mods.contains(mod_name) || ob_lib_set.contains(mod_name.as_str());
+            for p_str in parts.olean_parts.iter().chain(parts.ir_parts.iter()) {
+                let path = PathBuf::from(p_str);
+                if !(is_ob_sysroot_mod
+                    && is_admitted_sysroot_artifact_path(
+                        &sysroot_prefix,
+                        sysroot_unpinned,
+                        &foundation_mods,
+                        mod_name,
+                        &path,
+                    ))
+                {
+                    let digest = sha256_file(&path, "target-session")?;
+                    artifact_sha256.insert(path, digest);
+                }
+            }
+        }
+        let graph = adm.graph.clone();
+        let axioms = adm.axioms.clone();
+
+        Ok(PreparedSessionObligation {
+            obligation_id: obligation_id.into(),
+            request: request.clone(),
+            is_modules: is_modules.clone(),
+            non_proof_artifacts,
+            libraries,
+            graph,
+            axioms,
+            proof_export_path: proof_export_host,
+            spec_preflight_mods,
+            spec_preflight_decls,
+            self_check: false,
+            module_admissions: BTreeMap::new(),
+            stage_lib_dir: self.stage.join("lib"),
+            sysroot_prefix,
+            sysroot_unpinned,
+            foundation_mods,
+            proof_export_sha256,
+            artifact_sha256,
+        })
+    }
+
+    /// Return the RSS-bounded maximum obligation count permitted in one
+    /// `"target-session"` invocation under the active Lean memory cap.
+    ///
+    /// Derived conservatively from measured `"target-session"` peak RSS
+    /// (~1066 MiB base plus ~152 MiB marginal per obligation because imported
+    /// module regions remain live without `freeRegions`).
+    #[doc(hidden)]
+    pub fn max_session_obligations(&self, self_check: bool) -> usize {
+        const SESSION_BASE_RSS_MIB: u32 = 1280;
+        const SESSION_MARGINAL_RSS_MIB: u32 = 192;
+        let mem_cap_mb = self.effective_lean_memory_limit_mb(Some("target-session"));
+        let per_ob_mb =
+            if self_check { SESSION_MARGINAL_RSS_MIB * 2 } else { SESSION_MARGINAL_RSS_MIB };
+        (mem_cap_mb.saturating_sub(SESSION_BASE_RSS_MIB) / per_ob_mb).max(1) as usize
+    }
+
+    /// Invoke `"target-session"` in `TrustedBoundary.lean` over `obligations`,
+    /// enforcing the RSS-bounded obligation cap, staging and re-hashing each
+    /// obligation's non-proof `.olean`s under `in/ob<k>/lib` without ever
+    /// mounting any `Proof` `.olean` into the verdict process, validating
+    /// strict 1:1 obligation correspondence, and running
+    /// `validate_target_audit_report` on every accepted obligation.
+    #[doc(hidden)]
+    pub fn inspect_target_session(
+        &mut self,
+        obligations: &[PreparedSessionObligation],
+        self_check: bool,
+    ) -> Result<Json, Failure> {
+        if self.admitted().is_err() {
+            self.tool_admission()?;
+        }
+        let requested_libs: BTreeSet<String> = {
+            let adm = self.admitted()?;
+            let mut libs = BTreeSet::new();
+            for ob in obligations {
+                for lib in &ob.libraries {
+                    let allowed = !crate::toolchain::is_forbidden_transitive_library(lib)
+                        && if adm.unpinned {
+                            crate::toolchain::is_allowed_unpinned_sysroot_module(lib)
+                        } else {
+                            crate::toolchain::is_allowed_pinned_library_module(lib)
+                        };
+                    if !allowed {
+                        return Err(Failure::policy(
+                            "target-session",
+                            format!(
+                                "obligation {} unadmitted library module {lib}",
+                                ob.obligation_id
+                            ),
+                        ));
+                    }
+                    libs.insert(lib.clone());
+                }
+            }
+            libs
+        };
+        if self.admitted()?.unpinned {
+            let needs_unpinned_admission = {
+                let adm = self.admitted()?;
+                adm.foundation_graph.is_empty()
+                    || requested_libs.iter().any(|m| {
+                        !adm.foundation_graph.contains_key(m) && !adm.library_modules.contains(m)
+                    })
+            };
+            if needs_unpinned_admission {
+                let mut all_libs: BTreeSet<String> =
+                    self.admitted()?.library_modules.iter().cloned().collect();
+                all_libs.extend(requested_libs.iter().cloned());
+                self.admit_unpinned_sysroot(all_libs)?;
+            }
+        } else if !requested_libs.is_empty() {
+            self.admit_libraries(requested_libs.iter().cloned())?;
+        }
+        let any_self_check = self_check || obligations.iter().any(|ob| ob.self_check);
+        let max_obs = self.max_session_obligations(any_self_check);
+        if obligations.len() > max_obs {
+            let mem_cap_mb = self.effective_lean_memory_limit_mb(Some("target-session"));
+            return Err(Failure::policy(
+                "target-session",
+                format!(
+                    "target-session obligation count {} exceeds RSS-bounded cap {} \
+                     for -M{} MiB",
+                    obligations.len(),
+                    max_obs,
+                    mem_cap_mb
+                ),
+            ));
+        }
+        let ob_stage_guards: Vec<SessionObligationStageGuard> = obligations
+            .iter()
+            .map(|ob| SessionObligationStageGuard {
+                stage_lib_dir: ob.stage_lib_dir.clone(),
+                proof_export_sha256: ob.proof_export_sha256.clone(),
+                artifact_sha256: ob.artifact_sha256.clone(),
+            })
+            .collect();
+        let session_req = {
+            let adm = self.admitted()?;
+            let foundation_mods = adm.foundation_modules();
+            let foundation_set: BTreeSet<&str> = foundation_mods.iter().copied().collect();
+            let foundation_owned: BTreeSet<String> =
+                foundation_mods.iter().map(|s| (*s).to_owned()).collect();
+            let foundation_arts: Vec<Json> = adm
+                .artifacts
+                .iter()
+                .filter(|(k, _)| foundation_set.contains(k.as_str()))
+                .map(|(k, parts)| json!([k, parts.to_wire()]))
+                .collect();
+
+            let mut ob_jsons = Vec::with_capacity(obligations.len());
+            for ob in obligations {
+                let proof_modules: BTreeSet<&str> = ob
+                    .request
+                    .modules
+                    .iter()
+                    .filter(|m| m.role == TargetRole::Proof)
+                    .map(|m| m.module.as_str())
+                    .collect();
+                let non_proof_target_mods: BTreeSet<&str> = ob
+                    .request
+                    .modules
+                    .iter()
+                    .filter(|m| m.role != TargetRole::Proof)
+                    .map(|m| m.module.as_str())
+                    .collect();
+                let all_target_mods: BTreeSet<&str> =
+                    ob.request.modules.iter().map(|m| m.module.as_str()).collect();
+                let mut ob_lib_set = BTreeSet::new();
+                for lib in &ob.libraries {
+                    if !adm.library_modules.contains(lib) {
+                        return Err(Failure::policy(
+                            "target-session",
+                            format!(
+                                "obligation {} unadmitted library module {lib}",
+                                ob.obligation_id
+                            ),
+                        ));
+                    }
+                    ob_lib_set.insert(lib.as_str());
+                }
+                if ob.axioms != adm.axioms {
+                    return Err(Failure::policy(
+                        "target-session",
+                        format!("obligation {} axiom allowlist mismatch", ob.obligation_id),
+                    ));
+                }
+                for (mod_name, parts) in &ob.non_proof_artifacts {
+                    if proof_modules.contains(mod_name.as_str()) {
+                        return Err(Failure::policy(
+                            "target-session",
+                            format!(
+                                "proof module artifact {mod_name} must not be passed to target-session"
+                            ),
+                        ));
+                    }
+                    let is_foundation = foundation_set.contains(mod_name.as_str());
+                    let is_library = ob_lib_set.contains(mod_name.as_str());
+                    if is_foundation || is_library {
+                        let role_label = if is_foundation { "foundation" } else { "library" };
+                        let paths_admitted = parts
+                            .olean_parts
+                            .iter()
+                            .chain(parts.ir_parts.iter())
+                            .all(|p| {
+                                is_admitted_sysroot_artifact_path(
+                                    &adm.prefix,
+                                    adm.unpinned,
+                                    &foundation_owned,
+                                    mod_name,
+                                    Path::new(p),
+                                )
+                            });
+                        if !paths_admitted
+                            || adm.artifacts.get(mod_name).is_none_or(|expected| {
+                                expected.olean_parts != parts.olean_parts
+                                    || expected.ir_parts != parts.ir_parts
+                            })
+                        {
+                            return Err(Failure::policy(
+                                "target-session",
+                                format!(
+                                    "obligation {} {role_label} artifact mismatch for {mod_name}",
+                                    ob.obligation_id
+                                ),
+                            ));
+                        }
+                    } else if !non_proof_target_mods.contains(mod_name.as_str()) {
+                        return Err(Failure::policy(
+                            "target-session",
+                            format!(
+                                "obligation {} unexpected non-target artifact {mod_name}",
+                                ob.obligation_id
+                            ),
+                        ));
+                    }
+                }
+                for lib in &ob_lib_set {
+                    if !ob.non_proof_artifacts.contains_key(*lib) {
+                        return Err(Failure::policy(
+                            "target-session",
+                            format!(
+                                "obligation {} missing admitted library artifact for {lib}",
+                                ob.obligation_id
+                            ),
+                        ));
+                    }
+                }
+                for (mod_name, edges) in &ob.graph {
+                    if foundation_set.contains(mod_name.as_str())
+                        || ob_lib_set.contains(mod_name.as_str())
+                    {
+                        if adm.graph.get(mod_name).is_none_or(|expected| expected != edges) {
+                            return Err(Failure::policy(
+                                "target-session",
+                                format!(
+                                    "obligation {} admitted graph mismatch for {mod_name}",
+                                    ob.obligation_id
+                                ),
+                            ));
+                        }
+                    } else if !all_target_mods.contains(mod_name.as_str()) {
+                        return Err(Failure::policy(
+                            "target-session",
+                            format!(
+                                "obligation {} unexpected graph module {mod_name}",
+                                ob.obligation_id
+                            ),
+                        ));
+                    }
+                }
+                let non_proof_arts: Vec<Json> = ob
+                    .non_proof_artifacts
+                    .iter()
+                    .map(|(k, parts)| json!([k, parts.to_wire()]))
+                    .collect();
+                let mut inspector_target =
+                    InspectorTargetAuditRequest::from_request_and_modes(
+                        &ob.request,
+                        &ob.is_modules,
+                    )?;
+                for m in &mut inspector_target.modules {
+                    if let Some(&adm_override) = ob.module_admissions.get(m.module) {
+                        m.admission = adm_override;
+                    }
+                }
+                let mut ob_map = serde_json::Map::new();
+                ob_map.insert("obligationId".into(), json!(ob.obligation_id));
+                ob_map.insert("artifacts".into(), Json::Array(non_proof_arts));
+                ob_map.insert("libraries".into(), json!(ob.libraries));
+                ob_map.insert("graph".into(), json!(ob.graph));
+                ob_map.insert("axioms".into(), json!(&adm.axioms));
+                ob_map.insert(
+                    "proofExportPath".into(),
+                    json!(ob.proof_export_path.to_string_lossy()),
+                );
+                ob_map.insert(
+                    "target".into(),
+                    serde_json::to_value(&inspector_target).map_err(|e| {
+                        Failure::operational(
+                            "target-session",
+                            format!("cannot encode target: {e}"),
+                        )
+                    })?,
+                );
+                if ob.self_check {
+                    ob_map.insert("selfCheck".into(), json!(true));
+                }
+                if let Some(mods) = &ob.spec_preflight_mods {
+                    ob_map.insert("specPreflightMods".into(), json!(mods));
+                }
+                if let Some(decls) = &ob.spec_preflight_decls {
+                    ob_map.insert("specPreflightDecls".into(), json!(decls));
+                }
+                ob_jsons.push(Json::Object(ob_map));
+            }
+
+            json!({
+                "mode": "target-session",
+                "sysroot": adm.prefix.to_string_lossy(),
+                "foundation": foundation_mods,
+                "artifacts": foundation_arts,
+                "axioms": &adm.axioms,
+                "selfCheck": self_check,
+                "obligations": ob_jsons,
+            })
+        };
+        let response: TargetSessionResponse =
+            self.invoke_target_session_typed(&session_req, &ob_stage_guards)?;
+        validate_target_session_response(&response, obligations)?;
+        serde_json::to_value(&response).map_err(|e| {
+            Failure::operational(
+                "target-session",
+                format!("cannot encode validated session response: {e}"),
+            )
+        })
+    }
+}
+
+/// Strict typed schema for one per-obligation entry in `"target-session"`.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct TargetSessionObligationResult {
+    obligation_id: String,
+    status: String,
+    ok: bool,
+    isolated: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    report: Option<TargetAuditReport>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    phase: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    category: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    message: Option<String>,
+}
+
+/// Strict typed schema for the `"result"` payload emitted by
+/// `"target-session"`.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct TargetSessionResponse {
+    obligations: Vec<TargetSessionObligationResult>,
+    prefix_cache_size: u64,
+}
+
+/// Validate strict 1:1 obligation correspondence (count, order,
+/// `obligationId`, status flags) and run [`validate_target_audit_report`] on
+/// every accepted obligation in `response`.
+fn validate_target_session_response(
+    response: &TargetSessionResponse,
+    obligations: &[PreparedSessionObligation],
+) -> Result<(), Failure> {
+    if response.obligations.len() != obligations.len() {
+        return Err(Failure::operational(
+            "target-session",
+            format!(
+                "target-session obligation count mismatch: expected {}, got {}",
+                obligations.len(),
+                response.obligations.len()
+            ),
+        ));
+    }
+    for (idx, (entry, ob)) in response.obligations.iter().zip(obligations.iter()).enumerate() {
+        if entry.obligation_id != ob.obligation_id {
+            return Err(Failure::operational(
+                "target-session",
+                format!(
+                    "target-session obligationId mismatch at index {idx}: expected {}, got {}",
+                    ob.obligation_id, entry.obligation_id
+                ),
+            ));
+        }
+        match entry.status.as_str() {
+            "ok" => {
+                if !entry.ok
+                    || entry.isolated
+                    || entry.reason.is_some()
+                    || entry.phase.is_some()
+                    || entry.category.is_some()
+                    || entry.message.is_some()
+                {
+                    return Err(Failure::operational(
+                        "target-session",
+                        format!("inconsistent ok session entry for {}", ob.obligation_id),
+                    ));
+                }
+                let Some(report) = &entry.report else {
+                    return Err(Failure::operational(
+                        "target-session",
+                        format!("missing report on ok session entry for {}", ob.obligation_id),
+                    ));
+                };
+                if report.target_consts.is_some() {
+                    return Err(Failure::operational(
+                        "target-session",
+                        format!(
+                            "target-session returned unexpected targetConsts inventory for {}",
+                            ob.obligation_id
+                        ),
+                    ));
+                }
+                validate_target_audit_report(report, &ob.request, &ob.graph)?;
+            }
+            "isolated" => {
+                if entry.ok
+                    || !entry.isolated
+                    || entry.report.is_some()
+                    || !entry.reason.as_deref().is_some_and(|r| !r.is_empty())
+                    || entry.phase.is_some()
+                    || entry.category.is_some()
+                    || entry.message.is_some()
+                {
+                    return Err(Failure::operational(
+                        "target-session",
+                        format!("inconsistent isolated session entry for {}", ob.obligation_id),
+                    ));
+                }
+            }
+            "rejected" => {
+                if entry.ok
+                    || entry.isolated
+                    || entry.report.is_some()
+                    || entry.reason.is_some()
+                    || entry.phase.as_deref() != Some("target-audit")
+                    || !matches!(entry.category.as_deref(), Some("policy" | "operational"))
+                    || !entry.message.as_deref().is_some_and(|m| !m.is_empty())
+                {
+                    return Err(Failure::operational(
+                        "target-session",
+                        format!("inconsistent rejected session entry for {}", ob.obligation_id),
+                    ));
+                }
+            }
+            other => {
+                return Err(Failure::operational(
+                    "target-session",
+                    format!("unknown session status {other} for {}", ob.obligation_id),
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Prepared obligation metadata referencing the preparing [`Checker`]'s live
+/// staging directory for [`Checker::inspect_target_session`].
+///
+/// Holds only non-proof artifact paths (confined to `stage_lib_dir` and pinned
+/// by SHA-256), the `"target-export"` JSON stream path (pinned by SHA-256),
+/// specification preflight metadata, admitted graph, and target request;
+/// `Proof` `.olean` paths are never included. Callers must keep the preparing
+/// [`Checker`] alive and un-reset until [`Checker::inspect_target_session`]
+/// finishes.
+#[doc(hidden)]
+#[derive(Debug, Clone)]
+pub struct PreparedSessionObligation {
+    pub obligation_id: String,
+    pub request: TargetAuditRequest,
+    pub is_modules: BTreeMap<String, bool>,
+    pub non_proof_artifacts: BTreeMap<String, ModuleArtifacts>,
+    pub libraries: Vec<String>,
+    pub graph: BTreeMap<String, Vec<ImportEdge>>,
+    pub axioms: Vec<(String, String)>,
+    pub proof_export_path: PathBuf,
+    pub spec_preflight_mods: Option<Vec<String>>,
+    pub spec_preflight_decls: Option<Vec<Json>>,
+    pub self_check: bool,
+    pub module_admissions: BTreeMap<String, ModuleAdmission>,
+    pub(crate) stage_lib_dir: PathBuf,
+    pub(crate) sysroot_prefix: PathBuf,
+    pub(crate) sysroot_unpinned: bool,
+    pub(crate) foundation_mods: BTreeSet<String>,
+    pub(crate) proof_export_sha256: String,
+    pub(crate) artifact_sha256: BTreeMap<PathBuf, String>,
+}
+
+impl PreparedSessionObligation {
+    /// Recompute SHA-256 digest pins for tests that deliberately replace
+    /// `proof_export_path` or inject synthetic non-proof `.olean` artifacts
+    /// inside `stage_lib_dir`.
+    #[doc(hidden)]
+    pub fn refresh_test_digests(&mut self) -> Result<(), Failure> {
+        self.proof_export_sha256 = sha256_file(&self.proof_export_path, "target-session")?;
+        let ob_lib_set: BTreeSet<&str> = self.libraries.iter().map(String::as_str).collect();
+        let mut digests = BTreeMap::new();
+        for (mod_name, parts) in &self.non_proof_artifacts {
+            let is_ob_sysroot_mod = self.foundation_mods.contains(mod_name)
+                || ob_lib_set.contains(mod_name.as_str());
+            for p_str in parts.olean_parts.iter().chain(parts.ir_parts.iter()) {
+                let path = PathBuf::from(p_str);
+                if !(is_ob_sysroot_mod
+                    && is_admitted_sysroot_artifact_path(
+                        &self.sysroot_prefix,
+                        self.sysroot_unpinned,
+                        &self.foundation_mods,
+                        mod_name,
+                        &path,
+                    ))
+                {
+                    let digest = sha256_file(&path, "target-session")?;
+                    digests.insert(path, digest);
+                }
+            }
+        }
+        self.artifact_sha256 = digests;
+        Ok(())
     }
 }
 

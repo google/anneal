@@ -120,6 +120,57 @@ pub(crate) struct SpecPreflightCache {
     pub(crate) user_declarations: Vec<Json>,
 }
 
+/// Per-obligation stage confinement and SHA-256 digest pins enforced when
+/// staging `"target-session"` non-sysroot artifacts and proof exports.
+#[derive(Debug, Clone)]
+pub(crate) struct SessionObligationStageGuard {
+    pub(crate) stage_lib_dir: PathBuf,
+    pub(crate) proof_export_sha256: String,
+    pub(crate) artifact_sha256: BTreeMap<PathBuf, String>,
+}
+
+/// Return `true` iff `host_path` is an admitted sysroot artifact strictly at
+/// `<sysroot_prefix>/lib/lean/<mod_path>.<ext>` (clean relative path with zero
+/// `..` segments, module-stem bound, and permitted as either a foundation
+/// module in `foundation_mods` or an allowed sysroot library module).
+pub(crate) fn is_admitted_sysroot_artifact_path(
+    sysroot_prefix: &Path,
+    unpinned: bool,
+    foundation_mods: &BTreeSet<String>,
+    mod_name: &str,
+    host_path: &Path,
+) -> bool {
+    let mod_parts: Vec<&str> = mod_name.split('.').collect();
+    if mod_parts.is_empty()
+        || mod_parts.iter().any(|seg| {
+            seg.is_empty() || *seg == "." || *seg == ".." || seg.contains(['/', '\\', '\0'])
+        })
+    {
+        return false;
+    }
+    let allowed_mod = foundation_mods.contains(mod_name)
+        || (!crate::toolchain::is_forbidden_transitive_library(mod_name)
+            && if unpinned {
+                crate::toolchain::is_allowed_unpinned_sysroot_module(mod_name)
+            } else {
+                crate::toolchain::is_allowed_pinned_library_module(mod_name)
+            });
+    if !allowed_mod {
+        return false;
+    }
+    let Ok(rel) = host_path.strip_prefix(sysroot_prefix) else {
+        return false;
+    };
+    let Some(rel_str) = rel.to_str() else {
+        return false;
+    };
+    if !crate::is_clean_relative_path(rel_str) {
+        return false;
+    }
+    let expected_stem = mod_parts.join("/");
+    PARTS.iter().any(|ext| rel_str == format!("lib/lean/{expected_stem}.{ext}"))
+}
+
 /// Digest binding a process-cache entry to the admitted sysroot's content:
 /// the pinned foundation manifest digest when one was verified, and
 /// otherwise the Lean binary digest together with every admitted unpinned
@@ -1611,15 +1662,16 @@ impl Checker {
     /// - Correspondence modes (`correspondence-preflight`,
     ///   `correspondence-audit`) default to 8192 MiB.
     /// - Full-repository Pass 1 `audit` (which replays all `Trusted.*` and
-    ///   `Anneal.*` modules in one `TrustedBoundary` process) and unpinned
-    ///   `resolve-imports` default to 4096 MiB.
+    ///   `Anneal.*` modules in one `TrustedBoundary` process), multi-obligation
+    ///   `target-session` (which retains imported module regions across
+    ///   obligations), and unpinned `resolve-imports` default to 4096 MiB.
     /// - Compilation (`None`) and `target-audit` default to 4096 MiB whenever
     ///   the admitted library closure contains any `Std` module, and 2048 MiB
     ///   for `Init`-only runs.
     pub fn default_lean_memory_limit_mb(&self, mode: Option<&str>) -> u32 {
         if matches!(mode, Some("correspondence-preflight" | "correspondence-audit")) {
             8192
-        } else if mode == Some("audit")
+        } else if matches!(mode, Some("audit" | "target-session"))
             || (mode == Some("resolve-imports") && self.allow_unpinned_lean)
             || self.admitted.as_ref().is_some_and(|adm| {
                 adm.library_modules.iter().any(|m| m == "Std" || m.starts_with("Std."))
@@ -4041,6 +4093,26 @@ impl Checker {
         mode: &str,
         req: &Json,
     ) -> Result<T, Failure> {
+        self.invoke_inspector_typed_inner(mode, req, None)
+    }
+
+    /// Per-obligation staging confinement and SHA-256 digest pins enforced when
+    /// copying non-sysroot artifacts and proof exports into `in/ob<k>/` for
+    /// `"target-session"`.
+    pub(crate) fn invoke_target_session_typed<T: serde::de::DeserializeOwned>(
+        &mut self,
+        req: &Json,
+        ob_stage_guards: &[SessionObligationStageGuard],
+    ) -> Result<T, Failure> {
+        self.invoke_inspector_typed_inner("target-session", req, Some(ob_stage_guards))
+    }
+
+    fn invoke_inspector_typed_inner<T: serde::de::DeserializeOwned>(
+        &mut self,
+        mode: &str,
+        req: &Json,
+        session_stage_guards: Option<&[SessionObligationStageGuard]>,
+    ) -> Result<T, Failure> {
         let use_spec_preflight = self.uses_spec_preflight(mode)?;
         if self.sandbox_mode == SandboxMode::Unsandboxed && matches!(mode, "preflight" | "audit") {
             let text = self.invoke_inspector_direct_text(mode, req, use_spec_preflight)?;
@@ -4069,11 +4141,11 @@ impl Checker {
         }];
         // Mount `stage/lib` (which holds compiled `Proof` `.olean`s) ONLY into
         // the isolated `"target-export"` child process, NEVER into the
-        // verdict-producing `"target-audit"` process or the `"target-consts"`
-        // module index. For those two modes, only explicitly listed non-proof
-        // target `.olean`s are staged into `in_dir/lib` below so authored
-        // `Proof` `.olean` bytes are physically absent from their mount
-        // namespace and Landlock ruleset.
+        // verdict-producing `"target-audit"` / `"target-session"` processes or
+        // the `"target-consts"` module index. For those modes, only explicitly
+        // listed non-proof target `.olean`s are staged into `in_dir/lib` (or
+        // `in/ob<k>/lib`) below so authored `Proof` `.olean` bytes are
+        // physically absent from their mount namespace and Landlock ruleset.
         let stage_lib_dir = self.stage.join("lib");
         if mode == "target-export" {
             create_dir_mode(&stage_lib_dir, 0o700)?;
@@ -4184,6 +4256,237 @@ impl Checker {
                 // after all files have been copied into `in_dir/lib`.
                 for d in staged_nonproof_dirs.into_iter().rev() {
                     set_mode(&d, 0o500)?;
+                }
+            }
+            if mode == "target-session"
+                && let Some(obligations) = obj.get_mut("obligations").and_then(Json::as_array_mut)
+            {
+                let Some(ob_stage_guards) = session_stage_guards else {
+                    return Err(Failure::policy(
+                        mode,
+                        "target-session requires explicit per-obligation stage confinement",
+                    ));
+                };
+                if ob_stage_guards.len() != obligations.len() {
+                    return Err(Failure::policy(
+                        mode,
+                        "target-session stage confinement count differs from obligations",
+                    ));
+                }
+                let (sysroot_prefix, sysroot_unpinned, foundation_mods_set) = {
+                    let adm = self.admitted()?;
+                    let fset: BTreeSet<String> =
+                        adm.foundation_modules().into_iter().map(str::to_owned).collect();
+                    (adm.prefix.clone(), adm.unpinned, fset)
+                };
+                for (ob_idx, ob_val) in obligations.iter_mut().enumerate() {
+                    let Some(ob_obj) = ob_val.as_object_mut() else {
+                        continue;
+                    };
+                    let ob_libraries: BTreeSet<String> = ob_obj
+                        .get("libraries")
+                        .and_then(Json::as_array)
+                        .map(|arr| {
+                            arr.iter().filter_map(Json::as_str).map(str::to_owned).collect()
+                        })
+                        .unwrap_or_default();
+                    let guard = &ob_stage_guards[ob_idx];
+                    let ob_stage_lib = &guard.stage_lib_dir;
+                    let ob_stage_root = ob_stage_lib.parent().ok_or_else(|| {
+                        Failure::policy(mode, "invalid obligation stage/lib directory")
+                    })?;
+                    let ob_dir = in_dir.join(format!("ob{ob_idx}"));
+                    create_dir_mode(&ob_dir, 0o700)?;
+                    if let Some(export_path) =
+                        ob_obj.get("proofExportPath").and_then(Json::as_str)
+                    {
+                        let host_export = Path::new(export_path);
+                        let rel_export = host_export.strip_prefix(ob_stage_root).map_err(|_| {
+                            Failure::policy(
+                                mode,
+                                format!(
+                                    "session proof export escapes obligation stage: {}",
+                                    host_export.display()
+                                ),
+                            )
+                        })?;
+                        let rel_export_str = rel_export.to_str().ok_or_else(|| {
+                            Failure::policy(
+                                mode,
+                                format!(
+                                    "non-UTF-8 session proof export path: {}",
+                                    host_export.display()
+                                ),
+                            )
+                        })?;
+                        if !crate::is_clean_relative_path(rel_export_str) {
+                            return Err(Failure::policy(
+                                mode,
+                                format!(
+                                    "invalid session proof export path: {}",
+                                    host_export.display()
+                                ),
+                            ));
+                        }
+                        let copy_dest = ob_dir.join("proof-export.json");
+                        copy_readonly_file(host_export, &copy_dest, mode)?;
+                        let actual_export_sha = sha256_file(&copy_dest, mode)?;
+                        if !actual_export_sha.eq_ignore_ascii_case(&guard.proof_export_sha256) {
+                            return Err(Failure::policy(
+                                mode,
+                                format!(
+                                    "session proof export digest changed before staging: {}",
+                                    host_export.display()
+                                ),
+                            ));
+                        }
+                        ob_obj.insert(
+                            "proofExportPath".to_string(),
+                            Json::String(mapper.map_str(&copy_dest)?),
+                        );
+                    }
+                    if let Some(ob_arts) =
+                        ob_obj.get_mut("artifacts").and_then(Json::as_array_mut)
+                    {
+                        let ob_lib_dir = ob_dir.join("lib");
+                        let mut staged_ob_dirs = BTreeSet::new();
+                        for entry in ob_arts.iter_mut() {
+                            if let Some(pair) = entry.as_array_mut()
+                                && pair.len() == 2
+                                && let Some(mod_name) = pair[0].as_str().map(str::to_owned)
+                                && let Some(groups) = pair[1].as_array_mut()
+                            {
+                                let mod_parts: Vec<&str> = mod_name.split('.').collect();
+                                if mod_parts.is_empty()
+                                    || mod_parts.iter().any(|seg| {
+                                        seg.is_empty()
+                                            || *seg == "."
+                                            || *seg == ".."
+                                            || seg.contains(['/', '\\', '\0'])
+                                    })
+                                {
+                                    return Err(Failure::policy(
+                                        mode,
+                                        format!("invalid session artifact module name {mod_name}"),
+                                    ));
+                                }
+                                let expected_stem = mod_parts.join("/");
+                                for group in groups.iter_mut() {
+                                    if let Some(paths) = group.as_array_mut() {
+                                        for p in paths.iter_mut() {
+                                            if let Some(s) = p.as_str() {
+                                                let host_path = Path::new(s);
+                                                let is_ob_sysroot_mod =
+                                                    foundation_mods_set.contains(&mod_name)
+                                                        || ob_libraries.contains(&mod_name);
+                                                if is_ob_sysroot_mod {
+                                                    if !is_admitted_sysroot_artifact_path(
+                                                        &sysroot_prefix,
+                                                        sysroot_unpinned,
+                                                        &foundation_mods_set,
+                                                        &mod_name,
+                                                        host_path,
+                                                    ) {
+                                                        return Err(Failure::policy(
+                                                            mode,
+                                                            format!(
+                                                                "session sysroot artifact \
+                                                                 {mod_name} is not an admitted \
+                                                                 sysroot path: {}",
+                                                                host_path.display()
+                                                            ),
+                                                        ));
+                                                    }
+                                                    *p = Json::String(mapper.map_str(host_path)?);
+                                                } else {
+                                                    let rel = host_path
+                                                        .strip_prefix(ob_stage_lib)
+                                                        .map_err(|_| {
+                                                            Failure::policy(
+                                                                mode,
+                                                                format!(
+                                                                    "session artifact escapes \
+                                                                     obligation stage/lib: {}",
+                                                                    host_path.display()
+                                                                ),
+                                                            )
+                                                        })?;
+                                                    let rel_str = rel.to_str().ok_or_else(|| {
+                                                        Failure::policy(
+                                                            mode,
+                                                            format!(
+                                                                "non-UTF-8 session artifact \
+                                                                 path: {}",
+                                                                host_path.display()
+                                                            ),
+                                                        )
+                                                    })?;
+                                                    let valid_part =
+                                                        crate::is_clean_relative_path(rel_str)
+                                                            && PARTS.iter().any(|ext| {
+                                                                rel_str
+                                                                    == format!(
+                                                                        "{expected_stem}.{ext}"
+                                                                    )
+                                                            });
+                                                    if !valid_part {
+                                                        return Err(Failure::policy(
+                                                            mode,
+                                                            format!(
+                                                                "session artifact path {rel_str} \
+                                                                 does not match module {mod_name}"
+                                                            ),
+                                                        ));
+                                                    }
+                                                    let expected_sha = guard
+                                                        .artifact_sha256
+                                                        .get(host_path)
+                                                        .ok_or_else(|| {
+                                                            Failure::policy(
+                                                                mode,
+                                                                format!(
+                                                                    "missing session artifact \
+                                                                     digest pin for {}",
+                                                                    host_path.display()
+                                                                ),
+                                                            )
+                                                        })?;
+                                                    let dest = ob_lib_dir.join(rel);
+                                                    copy_readonly_file(host_path, &dest, mode)?;
+                                                    let actual_sha = sha256_file(&dest, mode)?;
+                                                    if !actual_sha
+                                                        .eq_ignore_ascii_case(expected_sha)
+                                                    {
+                                                        return Err(Failure::policy(
+                                                            mode,
+                                                            format!(
+                                                                "session artifact digest changed \
+                                                                 before staging: {}",
+                                                                host_path.display()
+                                                            ),
+                                                        ));
+                                                    }
+                                                    let mut dir = dest.parent();
+                                                    while let Some(d) = dir {
+                                                        if !d.starts_with(&ob_lib_dir) {
+                                                            break;
+                                                        }
+                                                        staged_ob_dirs.insert(d.to_path_buf());
+                                                        dir = d.parent();
+                                                    }
+                                                    *p = Json::String(mapper.map_str(&dest)?);
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        for d in staged_ob_dirs.into_iter().rev() {
+                            set_mode(&d, 0o500)?;
+                        }
+                    }
+                    set_mode(&ob_dir, 0o500)?;
                 }
             }
         }

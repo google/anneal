@@ -55,7 +55,7 @@ then also require the comparator to accept.
 Pinned to Lean 4.35.0, commit
 `leanprover/lean4@eb6cafb7290e8bd5f2937522d8d804f58f02bafc`. `anneal-audit`
 (`trusted/audit/`) and pinned `cargo-anneal verify` invoke this file
-across ten JSON IPC modes (`run` and `main`):
+across eleven JSON IPC modes (`run` and `main`):
 
 - **`"headers"` (target import discovery before elaboration):**
   Parses only module headers via `Parser.parseHeader`, reporting each module's
@@ -206,6 +206,16 @@ across ten JSON IPC modes (`run` and `main`):
   for a module, with `loadExts := false` and without `ofOLeanEntry`. The
   repository `"audit"` and `"correspondence-audit"` passes apply all nine checks
   to `.repo` modules.
+- **`"target-session"` (multi-obligation target verification):**
+  Runs multiple `"target-audit"` obligations inside one Lean process sharing a
+  single imported `foundation` base (`PrefixEnv.baseModData` / `baseKenv`) and
+  a monotone `PrefixEnv` cache of kernel-replayed prefix declarations
+  (`.library`, `Trusted.*` models, and bundled `Anneal.*` theory modules). Every
+  obligation still runs all incumbent role-graph, DAG, inventory,
+  compiler-override, cached-metadata, alternate-proof, canonical-root, and
+  reach-scoped lint checks, isolates on strict foundation/prefix mismatch or
+  suffix-vs-prefix homonyms, and replays suffix declarations onto a fresh
+  per-obligation branch without ever calling `freeRegions`.
 
 ## Module origin partitions and authority relations
 
@@ -496,6 +506,67 @@ def TargetOrigin.edgeViolation? (cName : Name) (src : TargetOrigin)
 `dst`. -/
 def TargetOrigin.allows (src dst : TargetOrigin) : Bool :=
   (src.edgeViolation? .anonymous .anonymous dst).isNone
+
+/-- Per-module admission mode (seam S1), orthogonal to `TargetOrigin` and
+`TargetRole`. Phase 1 admits only `.replayed`; `.sealed` fails closed until
+sealed-prefix admission lands. -/
+inductive ModuleAdmission where
+  | replayed
+  | sealed
+  deriving BEq, DecidableEq
+
+/-- Parse the closed admission vocabulary shared with the Rust runner. -/
+def ModuleAdmission.parse? : String → Option ModuleAdmission
+  | "replayed" => some .replayed
+  | "sealed" => some .sealed
+  | _ => none
+
+/-- Session-shared replayable prefix kernel environment (seam S3).
+`kenv` grows monotonically as obligations replay new prefix constants while
+`shapes` caches their verified shapes. Suffix constants are always replayed
+onto a fresh per-obligation branch of `kenv` and are never accumulated here. -/
+structure PrefixEnv where
+  baseKenv : Kernel.Environment
+  baseModData : Std.HashMap Name ModuleData
+  kenv : Kernel.Environment
+  shapes : Std.HashMap Name ConstantInfo
+
+/-- Initialize an empty `PrefixEnv` rooted at `base`. -/
+def PrefixEnv.ofBase (base : Environment) : PrefixEnv :=
+  let k := base.toKernelEnv
+  let mods := Id.run do
+    let mut acc : Std.HashMap Name ModuleData := {}
+    for m in base.header.modules, d in base.header.moduleData do
+      acc := acc.insert m.module d
+    return acc
+  { baseKenv := k, baseModData := mods, kenv := k, shapes := {} }
+
+/-- State threaded across obligations inside `"target-session"`.
+Never invokes `freeRegions` because cached `ConstantInfo` entries in
+`prefixEnv?` may point into imported module regions across obligations. -/
+structure SessionState where
+  foundation : Array Name
+  prefixEnv? : Option PrefixEnv := none
+
+/-- Structured per-obligation verdict returned by `targetAuditObligation`. -/
+inductive ObligationOutcome where
+  | ok (report : Json)
+  | isolated (reason : String)
+  | rejected (phase category message : String)
+
+/-- Predicate deciding whether constant `n` belongs to an obligation's exact
+single-obligation `checkedEnv` domain (`foundation` ∪ `reached`), hiding extra
+prefix constants cached in a session's shared `prefixKenv` from other
+obligations. -/
+def inReachScope (baseKenv : Kernel.Environment) (reached : NameSet)
+    (n : Name) : Bool :=
+  reached.contains n || (baseKenv.find? n).isSome
+
+/-- Reach-scoped lookup in `env.checked`: returns `none` when `n` lies outside
+the current obligation's `inScope` domain. -/
+def findInScope? (env : Environment) (inScope : Name → Bool)
+    (n : Name) : Option ConstantInfo :=
+  if inScope n then env.checked.get.find? n else none
 
 /-! ## JSON IPC and environment-loading helpers -/
 
@@ -1125,6 +1196,18 @@ def isValidSourceIdent (id : Name) : Bool :=
 (`Trusted` or `Trusted.*`). -/
 def isTrustedModuleName (moduleName : Name) : Bool :=
   moduleName == `Trusted || moduleName.getRoot == `Trusted
+
+/-- Shared prefix classifier (seam S2): returns `true` iff `(role, modName)`
+belongs to the session-shared replayable prefix (checked `.library` modules,
+bundled `Trusted.*` `.source .model` modules, or bundled `Anneal.*`
+`.source .proof` modules). Foundation modules reside in the session base
+environment and are not replayed. -/
+def isPrefixModule (role : TargetOrigin) (modName : Name) : Bool :=
+  match role with
+  | .library => true
+  | .source .model => isTrustedModuleName modName
+  | .source .proof => isAnnealModuleName modName
+  | .foundation | .source _ => false
 
 /-- Determine the `SourceRole` of `moduleName` from its name and the
 `-- anneal-trust-tier: <tier>` directive in `text`. Every `Trusted` module must
@@ -3574,6 +3657,59 @@ def sameConstantShape (a b : ConstantInfo) : Bool :=
       | .type, .type | .ctor, .ctor | .lift, .lift | .ind, .ind => true
       | _, _ => false
     | _, _ => true
+
+/-- Strict structural equality for `ConstantInfo` comparing all `Expr` fields
+with `Expr.equal` (preserving binder names and `BinderInfo`, unlike `Expr.eqv`
+/ `BEq Expr`). Used by `"target-session"` `PrefixEnv` caching and foundation
+consistency checks so binder-sensitive lints (`constParamSkipMask`) and
+structure-field lookups (`findCtorFieldIdx?`) match isolated `"target-audit"`
+exactly. -/
+def sameStrictConstantShape (a b : ConstantInfo) : Bool :=
+  let sameOptExpr : Option Expr → Option Expr → Bool
+    | some e1, some e2 => e1.equal e2
+    | none, none => true
+    | _, _ => false
+  let kindAndFlags :=
+    a.name == b.name && kind a == kind b &&
+    a.isUnsafe == b.isUnsafe && a.isPartial == b.isPartial &&
+    a.levelParams == b.levelParams && a.type.equal b.type &&
+    sameOptExpr (a.value? true) (b.value? true) && a.all == b.all
+  if !kindAndFlags then
+    false
+  else
+    match a, b with
+    | .defnInfo da, .defnInfo db =>
+      da.hints == db.hints
+    | .inductInfo ia, .inductInfo ib =>
+      ia.numParams == ib.numParams && ia.numIndices == ib.numIndices &&
+      ia.ctors == ib.ctors && ia.numNested == ib.numNested &&
+      ia.isRec == ib.isRec && ia.isReflexive == ib.isReflexive
+    | .ctorInfo ca, .ctorInfo cb =>
+      ca.induct == cb.induct && ca.cidx == cb.cidx &&
+      ca.numParams == cb.numParams && ca.numFields == cb.numFields
+    | .recInfo ra, .recInfo rb =>
+      ra.all == rb.all &&
+      ra.numParams == rb.numParams && ra.numIndices == rb.numIndices &&
+      ra.numMotives == rb.numMotives && ra.numMinors == rb.numMinors &&
+      ra.k == rb.k &&
+      ra.rules.length == rb.rules.length &&
+      (ra.rules.zip rb.rules).all fun (r1, r2) =>
+        r1.ctor == r2.ctor && r1.nfields == r2.nfields &&
+        r1.rhs.equal r2.rhs
+    | .quotInfo qa, .quotInfo qb =>
+      match qa.kind, qb.kind with
+      | .type, .type | .ctor, .ctor | .lift, .lift | .ind, .ind => true
+      | _, _ => false
+    | _, _ => true
+
+/-- Strict realized-theorem header equality using `Expr.equal` so binder names
+and `BinderInfo` match in addition to theorem identity and `all`. -/
+def sameStrictRealizedThmHeader (a b : ConstantInfo) : Bool :=
+  match a, b with
+  | .thmInfo ta, .thmInfo tb =>
+    a.name == b.name && a.type.equal b.type &&
+    a.levelParams == b.levelParams && ta.all == tb.all
+  | _, _ => false
 
 /-- Verify that a companion `.olean` / `.olean.server` constant `compCi` matches
 its `.olean.private` counterpart `privCi`: either full structural equality of a
@@ -8630,11 +8766,13 @@ closed if a `Trusted.MirAst.Program` value does not reduce to an 8-argument
 `Trusted.MirAst.Program.mk` application and returning
 `(summaries, truncReason?)`. -/
 def extractCapturedBodies (env : Environment) (subjectName : Name)
-    (maxBodies : Nat := 256) :
+    (maxBodies : Nat := 256) (inScope : Name → Bool := fun _ => true) :
     IO (Array CapturedBodySummary × Option String) := do
-  let some subjectInfo := env.checked.get.find? subjectName | return (#[], none)
+  let some subjectInfo := findInScope? env inScope subjectName
+    | return (#[], none)
   let progTy := mkConst `Trusted.MirAst.Program
-  let isMirProg := match Kernel.isDefEq env {} subjectInfo.type progTy with
+  let isMirProg := inScope `Trusted.MirAst.Program &&
+    match Kernel.isDefEq env {} subjectInfo.type progTy with
     | .ok b => b
     | .error _ => false
   if !isMirProg then
@@ -9062,19 +9200,21 @@ def peelListElemTy? (env : Environment) (argsTy : Expr) : Option Expr :=
 
 /-- Peel domain types from either `Trusted.MirSemantics.Specs` or
 `Trusted.MirSemantics.SpecsV2` in `env` when `specTy` is definitionally equal
-to one of them. -/
-def mirSpecShape? (env : Environment) (specTy : Expr) :
+to one of them within `inScope`. -/
+def mirSpecShape? (env : Environment) (specTy : Expr)
+    (inScope : Name → Bool := fun _ => true) :
     Option MirSpecShape := do
   let isType (constName : Name) : Bool :=
-    match Kernel.isDefEq env {} specTy (mkConst constName) with
-    | .ok b => b
-    | .error _ => false
+    inScope constName &&
+      match Kernel.isDefEq env {} specTy (mkConst constName) with
+      | .ok b => b
+      | .error _ => false
   if isType `Trusted.MirSemantics.Specs then
-    let safetyInfo ← env.checked.get.find? `Trusted.MirSemantics.Specs.safety
+    let safetyInfo ← findInScope? env inScope `Trusted.MirSemantics.Specs.safety
     let .forallE _ _ (.forallE _ idTy (.forallE _ argsTy _ _) _) _ :=
       safetyInfo.type | none
     let valTy ← peelListElemTy? env argsTy
-    let propInfo ← env.checked.get.find? `Trusted.MirSemantics.Specs.property
+    let propInfo ← findInScope? env inScope `Trusted.MirSemantics.Specs.property
     let .forallE _ _ (.forallE _ progTy _ _) _ := propInfo.type | none
     some {
       specLabel := "Specs"
@@ -9087,14 +9227,16 @@ def mirSpecShape? (env : Environment) (specTy : Expr) :
       progTy
     }
   else if isType `Trusted.MirSemantics.SpecsV2 then
-    let safetyInfo ← env.checked.get.find? `Trusted.MirSemantics.SpecsV2.safety
+    let safetyInfo ←
+      findInScope? env inScope `Trusted.MirSemantics.SpecsV2.safety
     let .forallE _ _ (.forallE _ idTy (.forallE _ queryTy _ _) _) _ :=
       safetyInfo.type | none
-    let queryMkInfo ← env.checked.get.find? `Trusted.MirSemantics.Query.mk
+    let queryMkInfo ← findInScope? env inScope `Trusted.MirSemantics.Query.mk
     let .forallE _ argsTy (.forallE _ callerMemTy _ _) _ :=
       queryMkInfo.type | none
     let valTy ← peelListElemTy? env argsTy
-    let propInfo ← env.checked.get.find? `Trusted.MirSemantics.SpecsV2.property
+    let propInfo ←
+      findInScope? env inScope `Trusted.MirSemantics.SpecsV2.property
     let .forallE _ _ (.forallE _ progTy _ _) _ := propInfo.type | none
     some {
       specLabel := "SpecsV2"
@@ -9112,13 +9254,14 @@ def mirSpecShape? (env : Environment) (specTy : Expr) :
 /-- Run advisory anti-vacuity specification linting over the replayed target
 environment, returning sorted deduplicated [`SpecLintWarning`]s. -/
 def inspectSpecVacuity (env : Environment) (allMatchers : NameSet)
-    (authoredSpecDefs : Array Name) (subjectName specName : Name) :
+    (authoredSpecDefs : Array Name) (subjectName specName : Name)
+    (inScope : Name → Bool := fun _ => true) :
     IO (Array SpecLintWarning) := do
   let mut warnings : Array SpecLintWarning := #[]
   -- 1. Syntactic unused user-named bindings across AST-authored `def`/`abbrev`
   --    declarations from `"spec-preflight"` (`userDeclarations`).
   for n in authoredSpecDefs do
-    if let some ci := env.checked.get.find? n then
+    if let some ci := findInScope? env inScope n then
       if ci matches .defnInfo _ then
         if let some val := ci.value? true then
           let unused :=
@@ -9133,8 +9276,8 @@ def inspectSpecVacuity (env : Environment) (allMatchers : NameSet)
                 s!"unused argument binding(s) in `{declStr}`: {listStr}"
             }
   -- 2. Semantic `Specs` / `SpecsV2` checks (skipping mock test shapes).
-  let specShape? := match env.checked.get.find? specName with
-    | some specInfo => mirSpecShape? env specInfo.type
+  let specShape? := match findInScope? env inScope specName with
+    | some specInfo => mirSpecShape? env specInfo.type inScope
     | none => none
   if let some shape := specShape? then
     let specDeclStr := (privateToUserName specName).toString
@@ -9158,7 +9301,8 @@ def inspectSpecVacuity (env : Environment) (allMatchers : NameSet)
     else
       -- 2b. Per-unsafe-body `safety` satisfiability check (catches typos
       --     or wrong argument arities on unsafe bodies).
-      let (bodies, truncReason?) ← extractCapturedBodies env subjectName
+      let (bodies, truncReason?) ←
+        extractCapturedBodies env subjectName (inScope := inScope)
       let maxCheckedArgs : Nat := 32
       if let some reason := truncReason? then
         warnings := warnings.push {
@@ -9238,8 +9382,9 @@ def inspectSpecVacuity (env : Environment) (allMatchers : NameSet)
       }
   else
     let envSpecTy := mkConst `Trusted.Framework.MirEnvelopeSpec
-    let isEnvelopeSpec := match env.checked.get.find? specName with
+    let isEnvelopeSpec := match findInScope? env inScope specName with
       | some specInfo =>
+        inScope `Trusted.Framework.MirEnvelopeSpec &&
         match Kernel.isDefEq env {} specInfo.type envSpecTy with
         | .ok b => b
         | .error _ => false
@@ -9270,8 +9415,10 @@ def inspectSpecVacuity (env : Environment) (allMatchers : NameSet)
       let mut capturedBodiesCache? :
           Option (Array CapturedBodySummary × Option String) := none
       let mut cur := entriesProj
-      let mut done := false
-      let mut truncReason? : Option String := none
+      let mut done := !inScope `Trusted.Framework.MirEnvelopeSpec.entries
+      let mut truncReason? : Option String :=
+        if inScope `Trusted.Framework.MirEnvelopeSpec.entries then none
+        else some "unreducible MirEnvelopeSpec.entries list"
       for idx in [0:maxEntries] do
         if done then
           pure ()
@@ -9323,7 +9470,9 @@ def inspectSpecVacuity (env : Environment) (allMatchers : NameSet)
                     let (bodies, bodyTrunc?) ← match capturedBodiesCache? with
                       | some cached => pure cached
                       | none =>
-                        let res ← extractCapturedBodies env subjectName
+                        let res ←
+                          extractCapturedBodies env subjectName
+                            (inScope := inScope)
                         capturedBodiesCache? := some res
                         pure res
                     if let some bReason := bodyTrunc? then
@@ -9355,7 +9504,8 @@ def inspectSpecVacuity (env : Environment) (allMatchers : NameSet)
                       (mkConst `Trusted.MirSemantics.Query.mk)
                       argsListExpr (.fvar memFVar)
                     let bodySafety := mkApp safetyPreFn queryExpr
-                    if isTrivialFalseProp env lctxQuery 100 16 bodySafety then
+                    if inScope `Trusted.MirSemantics.Query.mk &&
+                        isTrivialFalseProp env lctxQuery 100 16 bodySafety then
                       warnings := warnings.push {
                         code := "unsatisfiable_safety"
                         declaration := specDeclStr
@@ -9403,7 +9553,8 @@ definitions without elaborator suffix heuristics or `Expr`-spine walking. -/
 def resolveAuthoredSpecDefs (j : Json) (checkedEnv originEnv : Environment)
     (arts : NameMap ImportArtifacts) (specMods : NameSet)
     (expectedIsMod : Std.HashMap Name Bool) (specAllConsts : List Name)
-    (expectedReached : NameSet) (specName : Name) : IO (Array Name) := do
+    (expectedReached : NameSet) (specName : Name)
+    (inScope : Name → Bool := fun _ => true) : IO (Array Name) := do
   -- `cargo-anneal` (`target.rs`) unconditionally passes both
   -- `specPreflightMods` and `specPreflightDecls` (sending `[]` when
   -- `spec-preflight` fails so the `specMods` check below fails closed).
@@ -9497,7 +9648,7 @@ def resolveAuthoredSpecDefs (j : Json) (checkedEnv originEnv : Environment)
           else
             fail s!"missing specification declaration {userN} in {modN}"
       for c in cands do
-        unless (checkedEnv.checked.get.find? c).isSome do
+        unless (findInScope? checkedEnv inScope c).isSome do
           fail s!"unreplayed specification declaration {c}"
         if (rawKind == "def" || rawKind == "abbrev") &&
             !instNames.contains c &&
@@ -9557,7 +9708,8 @@ instances against `checkedEnv`. -/
 def extractSpecUserDecls (env originEnv : Environment)
     (arts : NameMap ImportArtifacts) (allMatchers : NameSet)
     (specMods : NameSet) (expectedIsMod : Std.HashMap Name Bool)
-    (specAllConsts : List Name) (preflightDecls : Array Json) :
+    (specAllConsts : List Name) (preflightDecls : Array Json)
+    (inScope : Name → Bool := fun _ => true) :
     IO (Array Json) := do
   let specConstSet : NameSet := .ofList specAllConsts
   let mut privMap : Std.HashMap (Name × Name) (Array Name) := {}
@@ -9669,7 +9821,7 @@ def extractSpecUserDecls (env originEnv : Environment)
           else
             fail s!"missing specification declaration {userN} in {modN}"
       for resolved in cands do
-        unless (env.checked.get.find? resolved).isSome do
+        unless (findInScope? env inScope resolved).isSome do
           fail s!"unreplayed specification declaration {resolved}"
         namedDecls := namedDecls.insert resolved
         let kindStr :=
@@ -9687,7 +9839,7 @@ def extractSpecUserDecls (env originEnv : Environment)
         | .str _ "_sizeOf_inst" => true
         | _ => false
       if !isSizeOfInst && !projFns.contains gn &&
-          (env.checked.get.find? gn).isSome then
+          (findInScope? env inScope gn).isSome then
         let modN ← origin originEnv gn
         if specMods.contains modN then
           let key := (modN.toString, gn.toString)
@@ -9713,7 +9865,7 @@ def extractSpecUserDecls (env originEnv : Environment)
         | .str _ seg => seg.startsWith "inst"
         | _ => false
       if isInstLeaf then
-        let targetTy? : Option Expr := match env.checked.get.find? n with
+        let targetTy? : Option Expr := match findInScope? env inScope n with
           | some (.defnInfo dv) => some dv.type
           | some (.thmInfo tv) => some tv.type
           | _ => none
@@ -9743,7 +9895,7 @@ def extractSpecUserDecls (env originEnv : Environment)
           for cand in cands do
             if specConstSet.contains cand then
               if (← origin originEnv cand) == modN then
-                if let some ci := env.checked.get.find? cand then
+                if let some ci := findInScope? env inScope cand then
                   let kindOpt? : Option String := match ci with
                     | .defnInfo _ => some "def"
                     | .thmInfo _ => some "theorem"
@@ -9886,10 +10038,13 @@ private def decodeDisclosedGapTag (env : Environment) (e : Expr) :
 
 /-- Extract structured [`SpecEnvelopeSummary`] JSON for a `MirEnvelopeSpec`
 declaration in `env`. -/
-def extractSpecEnvelopeSummary (env : Environment) (specName : Name) :
+def extractSpecEnvelopeSummary (env : Environment) (specName : Name)
+    (inScope : Name → Bool := fun _ => true) :
     IO Json := do
-  let specInfo ← lookupConst env specName "specification"
-  let isEnvSpec := match Kernel.isDefEq env {} specInfo.type
+  let some specInfo := findInScope? env inScope specName
+    | fail s!"missing specification {specName}"
+  let isEnvSpec := inScope `Trusted.Framework.MirEnvelopeSpec &&
+    match Kernel.isDefEq env {} specInfo.type
       (mkConst `Trusted.Framework.MirEnvelopeSpec) with
     | .ok b => b
     | .error _ => false
@@ -9897,9 +10052,13 @@ def extractSpecEnvelopeSummary (env : Environment) (specName : Name) :
     fail ("envelope root expects Trusted.Framework.MirEnvelopeSpec " ++
       s!"for {specName}")
   let specConst := mkConst specName
-  let entryExprs ← extractListElems env
-    (mkApp (mkConst `Trusted.Framework.MirEnvelopeSpec.entries) specConst)
-    "MirEnvelopeSpec.entries"
+  let extractFieldList (projName : Name) (label : String) : IO (Array Expr) := do
+    unless inScope projName do
+      fail s!"non-literal list in {label}: {projName}"
+    extractListElems env (mkApp (mkConst projName) specConst) label
+  let entryExprs ←
+    extractFieldList `Trusted.Framework.MirEnvelopeSpec.entries
+      "MirEnvelopeSpec.entries"
   let mut entriesJson : Array Json := #[]
   for entryExpr in entryExprs do
     let identity ← reqSpecString env "MirVerifiedEntry.identity"
@@ -9927,35 +10086,35 @@ def extractSpecEnvelopeSummary (env : Environment) (specName : Name) :
       ("no_abort", Json.bool noAbort),
       ("require_inhabited", Json.bool reqInhab)
     ]
-  let stubExprs ← extractListElems env
-    (mkApp (mkConst `Trusted.Framework.MirEnvelopeSpec.stubs) specConst)
-    "MirEnvelopeSpec.stubs"
+  let stubExprs ←
+    extractFieldList `Trusted.Framework.MirEnvelopeSpec.stubs
+      "MirEnvelopeSpec.stubs"
   let mut stubsJson : Array Json := #[]
   for stubExpr in stubExprs do
     let identity ← reqSpecString env "MirAssumedStub.identity"
       (.proj `Trusted.Framework.AssumedStub 0 stubExpr)
     stubsJson := stubsJson.push (Json.str identity)
-  let refExprs ← extractListElems env
-    (mkApp (mkConst `Trusted.Framework.MirEnvelopeSpec.refutations) specConst)
-    "MirEnvelopeSpec.refutations"
+  let refExprs ←
+    extractFieldList `Trusted.Framework.MirEnvelopeSpec.refutations
+      "MirEnvelopeSpec.refutations"
   let mut refsJson : Array Json := #[]
   for refExpr in refExprs do
     let identity ← reqSpecString env "MirRefutationEntry.identity"
       (.proj `Trusted.Framework.RefutationEntry 0 refExpr)
     refsJson := refsJson.push (Json.str identity)
-  let shapeExprs ← extractListElems env
-    (mkApp (mkConst `Trusted.Framework.MirEnvelopeSpec.claimShapes) specConst)
-    "MirEnvelopeSpec.claimShapes"
+  let shapeExprs ←
+    extractFieldList `Trusted.Framework.MirEnvelopeSpec.claimShapes
+      "MirEnvelopeSpec.claimShapes"
   let shapesJson ← shapeExprs.mapM fun e =>
     return Json.str (← decodeClaimShapeTag env e)
-  let gapExprs ← extractListElems env
-    (mkApp (mkConst `Trusted.Framework.MirEnvelopeSpec.gaps) specConst)
-    "MirEnvelopeSpec.gaps"
+  let gapExprs ←
+    extractFieldList `Trusted.Framework.MirEnvelopeSpec.gaps
+      "MirEnvelopeSpec.gaps"
   let gapsJson ← gapExprs.mapM fun e =>
     return Json.str (← decodeDisclosedGapTag env e)
-  let lawExprs ← extractListElems env
-    (mkApp (mkConst `Trusted.Framework.MirEnvelopeSpec.laws) specConst)
-    "MirEnvelopeSpec.laws"
+  let lawExprs ←
+    extractFieldList `Trusted.Framework.MirEnvelopeSpec.laws
+      "MirEnvelopeSpec.laws"
   let mut lawHeadsJson : Array Json := #[]
   for lawExpr in lawExprs do
     let norm := unfoldNonTrustedHead env lawExpr
@@ -9970,15 +10129,18 @@ def extractSpecEnvelopeSummary (env : Environment) (specName : Name) :
       ("head", Json.str headStr),
       ("target_const", Json.str targetStr)
     ]
-  let pFVar : FVarId := { name := `_anneal_envelope_prog }
-  let lctxProg := ({} : LocalContext)
-    |>.mkLocalDecl pFVar `p (mkConst `Trusted.MirAst.Program) .default .default
-  let sbApplied := kernelWhnfSafe env lctxProg <|
-    mkApp (mkApp (mkConst `Trusted.Framework.MirEnvelopeSpec.stepBounds)
-      specConst) (.fvar pFVar)
   let hasStepBounds :=
-    !(sbApplied.getAppFn.constName? == some ``List.nil &&
-      sbApplied.getAppArgs.size == 1)
+    if !inScope `Trusted.Framework.MirEnvelopeSpec.stepBounds then
+      true
+    else
+      let pFVar : FVarId := { name := `_anneal_envelope_prog }
+      let lctxProg := ({} : LocalContext)
+        |>.mkLocalDecl pFVar `p (mkConst `Trusted.MirAst.Program) .default .default
+      let sbApplied := kernelWhnfSafe env lctxProg <|
+        mkApp (mkApp (mkConst `Trusted.Framework.MirEnvelopeSpec.stepBounds)
+          specConst) (.fvar pFVar)
+      !(sbApplied.getAppFn.constName? == some ``List.nil &&
+        sbApplied.getAppArgs.size == 1)
   return Json.mkObj [
     ("entries", .arr entriesJson),
     ("stubs", .arr stubsJson),
@@ -10009,16 +10171,17 @@ def extractTargetAuditEnvelopeFields (j : Json)
     (checkedEnv env : Environment) (arts : NameMap ImportArtifacts)
     (allMatchers specMods : NameSet) (expectedIsMod : Std.HashMap Name Bool)
     (specAllConsts : List Name)
-    (subjectName specName : Name) : IO (List (String × Json)) := do
+    (subjectName specName : Name)
+    (inScope : Name → Bool := fun _ => true) : IO (List (String × Json)) := do
   let preflightDecls ← match j.getObjVal? "specPreflightDecls" with
     | .ok val => IO.ofExcept (fromJson? (α := Array Json) val)
     | .error _ =>
       fail "missing specPreflightDecls in target-audit request"
   let userDecls ← extractSpecUserDecls checkedEnv env arts allMatchers specMods
-    expectedIsMod specAllConsts preflightDecls
-  let envSummary ← extractSpecEnvelopeSummary checkedEnv specName
+    expectedIsMod specAllConsts preflightDecls inScope
+  let envSummary ← extractSpecEnvelopeSummary checkedEnv specName inScope
   let profileExpr? : Option Expr :=
-    match checkedEnv.checked.get.find? `Trusted.MirAst.Program.mk with
+    match findInScope? checkedEnv inScope `Trusted.MirAst.Program.mk with
     | some (.ctorInfo cv) =>
       (findCtorFieldIdx? `mirProfileVersion cv.numParams 64 cv.type 0).bind
         fun idx =>
@@ -10040,7 +10203,108 @@ def extractTargetAuditEnvelopeFields (j : Json)
   ]
 
 
-/-- Execute Phase 4 (`"target-audit"`) on compiled target artifacts.
+/-- Replay `replayMap` and `alternateProofs` for one obligation.
+
+When `useSessionCache` is `false`, replays all of `replayMap` onto a fresh
+foundation base (incumbent `"target-audit"` path). When `useSessionCache` is
+`true`, partitions `replayMap` into a downward-closed prefix batch
+(`isPrefixModule`) and a per-obligation suffix batch, checks cached prefix
+shapes with `sameStrictConstantShape` (isolating on mismatch), extends
+`PrefixEnv` monotonically with uncached prefix constants, isolates
+suffix-vs-prefix homonyms, and replays suffix constants onto a fresh
+per-obligation branch of `prefixKenv` (never accumulating suffix constants into
+`PrefixEnv`). -/
+private def replayTargetObligation (sess : SessionState) (j : Json)
+    (useSessionCache : Bool)
+    (replayMap : Std.HashMap Name ConstantInfo)
+    (replayOrigin : Std.HashMap Name (Name × TargetOrigin))
+    (replayEdges : Std.HashMap Name NameSet)
+    (alternateProofs : Array ConstantInfo) :
+    IO (Sum String (Kernel.Environment × Kernel.Environment × SessionState)) := do
+  if !useSessionCache then
+    let baseKenv ← match sess.prefixEnv? with
+      | some p => pure p.baseKenv
+      | none => pure (← importEnv j sess.foundation).toKernelEnv
+    let replayed ← replayOntoBase (Environment.ofKernelEnv baseKenv) replayMap
+      alternateProofs "kernel replay rejected target dependency"
+    return .inr (baseKenv, replayed, sess)
+  let penv ← match sess.prefixEnv? with
+    | some p => pure p
+    | none =>
+      let base ← importEnv j sess.foundation
+      pure (PrefixEnv.ofBase base)
+  let mut suffixSet : NameSet := {}
+  let mut revDeps : Std.HashMap Name (Array Name) := {}
+  let mut worklist : List Name := []
+  for (n, _) in replayMap do
+    let (origMod, role) := replayOrigin.getD n (.anonymous, .source .proof)
+    if !isPrefixModule role origMod then
+      suffixSet := suffixSet.insert n
+      worklist := n :: worklist
+    for dep in replayEdges.getD n {} do
+      if replayMap.contains dep then
+        revDeps := revDeps.insert dep ((revDeps.getD dep #[]).push n)
+  while !worklist.isEmpty do
+    let cur :: rest := worklist | break
+    worklist := rest
+    for parent in revDeps.getD cur #[] do
+      if !suffixSet.contains parent then
+        suffixSet := suffixSet.insert parent
+        worklist := parent :: worklist
+  let mut uncachedPrefixMap : Std.HashMap Name ConstantInfo := {}
+  let mut suffixMap : Std.HashMap Name ConstantInfo := {}
+  let mut newImplicitRecs : Array (Name × ConstantInfo) := #[]
+  let mut cachedPrefixChecks : Array ConstantInfo := #[]
+  for (n, ci) in replayMap do
+    if suffixSet.contains n then
+      if (penv.baseKenv.find? n).isNone && (penv.kenv.find? n).isSome then
+        return .inl
+          s!"suffix declaration {n} collides with cached session prefix"
+      suffixMap := suffixMap.insert n ci
+    else
+      match penv.shapes.get? n with
+      | some cachedCi =>
+        unless sameStrictConstantShape cachedCi ci do
+          return .inl s!"prefix constant shape mismatch for {n}"
+        cachedPrefixChecks := cachedPrefixChecks.push ci
+      | none =>
+        match penv.kenv.find? n with
+        | some kenvCi =>
+          if ci matches .recInfo _ && (penv.baseKenv.find? n).isNone &&
+              sameStrictConstantShape kenvCi ci then
+            newImplicitRecs := newImplicitRecs.push (n, kenvCi)
+            cachedPrefixChecks := cachedPrefixChecks.push ci
+          else
+            return .inl
+              s!"prefix constant conflict in session environment for {n}"
+        | none =>
+          uncachedPrefixMap := uncachedPrefixMap.insert n ci
+  unless cachedPrefixChecks.isEmpty do
+    validateConstantsCachedMetadata cachedPrefixChecks
+  let nextPrefixKenv ←
+    if uncachedPrefixMap.isEmpty then
+      pure penv.kenv
+    else
+      replayKernelEnv penv.kenv uncachedPrefixMap
+        "kernel replay rejected target dependency"
+  let mut nextShapes := penv.shapes
+  for (n, ci) in uncachedPrefixMap do
+    nextShapes := nextShapes.insert n ci
+  for (n, ci) in newImplicitRecs do
+    nextShapes := nextShapes.insert n ci
+  let nextPenv : PrefixEnv :=
+    { penv with kenv := nextPrefixKenv, shapes := nextShapes }
+  let obligationKenv ←
+    if suffixMap.isEmpty then
+      pure nextPrefixKenv
+    else
+      replayKernelEnv nextPrefixKenv suffixMap
+        "kernel replay rejected target dependency"
+  checkAlternateProofs obligationKenv alternateProofs
+  return .inr (penv.baseKenv, obligationKenv,
+    { sess with prefixEnv? := some nextPenv })
+
+/-- Execute Phase 4 target verification for one obligation against `sess`.
 
 Target auditing never opens or maps any untrusted authored `Proof` `.olean` in
 the verdict-producing process: only trusted/preflighted non-proof modules
@@ -10052,14 +10316,19 @@ sorted `BTreeMap` order `cargo-anneal` sends to standalone `SpecPreflight`
 regardless of request order), while every `Proof` module is reconstructed fresh
 from the pure structural JSON stream emitted by the isolated `"target-export"`
 process. Every reached declaration then undergoes raw-`UInt64` cached-metadata
-validation and fresh kernel replay onto `foundation-lock.json`.
+validation and fresh kernel replay onto `foundation-lock.json` (or onto the
+session's verified monotone `PrefixEnv` when `useSessionCache := true`).
 
-When the request sets `"includeTargetConsts": true`, `"target-audit"` also
+When the request sets `"includeTargetConsts": true`, the obligation report also
 emits `"targetConsts"` with the exact entry shape and validation checks of
 `SpecPreflight.collectTargetConsts` from the already-loaded non-proof
 environment and compiler-override maps, allowing pinned comparator runs to
 reuse that inventory without spawning a second `SpecPreflight` process. -/
-def targetAudit (j : Json) (foundation : Array Name) : IO Json := do
+def targetAuditObligation (sess : SessionState) (j : Json)
+    (useSessionCache : Bool := false)
+    (defaultAxioms? : Option (Array (String × String)) := none) :
+    IO (ObligationOutcome × SessionState) := do
+  let foundation := sess.foundation
   let target ← field (α := Json) j "target"
   let libraries ← names j "libraries"
   for lib in libraries do
@@ -10089,6 +10358,15 @@ def targetAudit (j : Json) (foundation : Array Name) : IO Json := do
     let some role := TargetRole.parse? rawRole
       | fail s!"unknown target role {rawRole}"
     let expectedIsModule ← field (α := Bool) item "isModule"
+    let admission ← match item.getObjVal? "admission" with
+      | .error _ => pure ModuleAdmission.replayed
+      | .ok val =>
+        let rawAdm ← IO.ofExcept (fromJson? (α := String) val)
+        match ModuleAdmission.parse? rawAdm with
+        | some a => pure a
+        | none => fail s!"unknown target admission {rawAdm}"
+    if admission == .sealed then
+      fail s!"sealed module admission is not supported for {m}"
     roles ← insertRole roles m (.source role) "overlapping target module"
     expectedIsMod := expectedIsMod.insert m expectedIsModule
     if role == .proof then
@@ -10269,12 +10547,37 @@ def targetAudit (j : Json) (foundation : Array Name) : IO Json := do
       Array (Option TargetRole × ConstantInfo × ConstantInfo) := #[]
   let mut pendingLibraryThms : Array ConstantInfo := #[]
   let mut storedRoleMap : Std.HashMap Name TargetOrigin := {}
+  let mut storedOriginMap : Std.HashMap Name (Name × TargetOrigin) := {}
+  let mut foundationModCount : Nat := 0
   for m in env.header.modules, data in env.header.moduleData do
     let some role := roles.get? m.module
       | fail s!"foreign target module {m.module}"
     if let .foundation := role then
+      foundationModCount := foundationModCount + 1
       verifyModuleHeaderInventory m.module data "target foundation inventory"
         "target declaration"
+      if useSessionCache then
+        if let some penv := sess.prefixEnv? then
+          match penv.baseModData.get? m.module with
+          | some baseData =>
+            let sameImports :=
+              data.imports.size == baseData.imports.size &&
+              (data.imports.zip baseData.imports).all fun (a, b) =>
+                a.module == b.module && a.importAll == b.importAll &&
+                a.isExported == b.isExported && a.isMeta == b.isMeta
+            if data.isModule != baseData.isModule || !sameImports ||
+                data.constNames != baseData.constNames ||
+                data.constants.size != baseData.constants.size ||
+                data.extraConstNames != baseData.extraConstNames then
+              return (.isolated
+                s!"foundation module inventory mismatch for {m.module}", sess)
+            for ci in data.constants, baseModCi in baseData.constants do
+              unless sameStrictConstantShape baseModCi ci do
+                return (.isolated
+                  s!"foundation constant shape mismatch for {ci.name}", sess)
+          | none =>
+            return (.isolated
+              s!"foundation module {m.module} absent from session base", sess)
       let modConsts : NameSet := .ofList data.constNames.toList
       for ci in data.constants do
         let (_, origRole) ← constProvenance env roles ci.name
@@ -10283,6 +10586,8 @@ def targetAudit (j : Json) (foundation : Array Name) : IO Json := do
         let stored ← lookupConst env ci.name "target dependency"
         if sameConstantShape stored ci then
           storedRoleMap := storedRoleMap.insert ci.name .foundation
+          if sameStrictConstantShape stored ci then
+            storedOriginMap := storedOriginMap.insert ci.name (m.module, .foundation)
           if ci matches .thmInfo _ then
             -- Track `.foundation` theorems matching `stored`; if a later
             -- `.library` or `.source` module exports a byte-identical copy,
@@ -10294,6 +10599,17 @@ def targetAudit (j : Json) (foundation : Array Name) : IO Json := do
             fail s!"stored target declaration differs {ci.name}"
           pendingSourceAlternates :=
             pendingSourceAlternates.push (none, stored, ci)
+        if useSessionCache then
+          if let some penv := sess.prefixEnv? then
+            match penv.baseKenv.find? ci.name with
+            | some baseCi =>
+              unless sameStrictConstantShape baseCi stored ||
+                  sameStrictRealizedThmHeader baseCi stored do
+                return (.isolated
+                  s!"foundation constant shape mismatch for {ci.name}", sess)
+            | none =>
+              return (.isolated
+                s!"foundation constant {ci.name} absent from session base", sess)
       for n in data.extraConstNames do
         let (_, origRole) ← constProvenance env roles n
         unless origRole == .foundation do
@@ -10313,6 +10629,8 @@ def targetAudit (j : Json) (foundation : Array Name) : IO Json := do
         if let some stored := env.checked.get.find? ci.name then
           if sameConstantShape stored ci then
             storedRoleMap := storedRoleMap.insert ci.name .library
+            if sameStrictConstantShape stored ci then
+              storedOriginMap := storedOriginMap.insert ci.name (m.module, .library)
             if ci matches .thmInfo _ then
               pendingLibraryThms := pendingLibraryThms.push ci
     if let .source targetRole := role then
@@ -10353,6 +10671,9 @@ def targetAudit (j : Json) (foundation : Array Name) : IO Json := do
         let stored ← lookupConst env ci.name "target dependency"
         if sameConstantShape stored ci then
           storedRoleMap := storedRoleMap.insert ci.name (.source targetRole)
+          if sameStrictConstantShape stored ci then
+            storedOriginMap :=
+              storedOriginMap.insert ci.name (m.module, .source targetRole)
         if actualOrig == m.module then
           if sourceInventory.contains ci.name then
             fail s!"duplicate target declaration {ci.name}"
@@ -10384,6 +10705,12 @@ def targetAudit (j : Json) (foundation : Array Name) : IO Json := do
       for n in data.extraConstNames do
         let _ ← origin env n
         checkExtraConstNoCheckedCollision env modConsts n
+  if useSessionCache then
+    if let some penv := sess.prefixEnv? then
+      if foundationModCount != penv.baseModData.size then
+        return (.isolated
+          s!"foundation module count mismatch ({foundationModCount} vs {penv.baseModData.size})",
+          sess)
   for (firstRole?, stored, ci) in pendingFirstOriginThms do
     let expectedOrigin : TargetOrigin := match firstRole? with
       | some firstRole => .source firstRole
@@ -10519,7 +10846,10 @@ def targetAudit (j : Json) (foundation : Array Name) : IO Json := do
     (mkApp2 (mkConst crateCtor) (mkConst subjectName) (mkConst specName))
   -- The request cannot widen the logical foundation by listing more axioms.
   -- Checked libraries contribute replayed declarations, not new assumptions.
-  let axiomPolicy ← field (α := Array (String × String)) j "axioms"
+  let axiomPolicy ← match j.getObjVal? "axioms", defaultAxioms? with
+    | .ok val, _ => IO.ofExcept (fromJson? (α := Array (String × String)) val)
+    | .error _, some defAx => pure defAx
+    | .error _, none => field (α := Array (String × String)) j "axioms"
   unless axiomPolicy == #[("Classical.choice", "Init.Prelude"),
       ("Quot.sound", "Init.Prelude"), ("propext", "Init.Core")] do
     fail "target axiom policy differs from the original foundation"
@@ -10686,6 +11016,8 @@ def targetAudit (j : Json) (foundation : Array Name) : IO Json := do
   -- and undergo replay, but editing them must not redefine the reviewed claim.
   let (_, expectedReached) ← closure lookup provenance axiomPolicy claimRoots
   let mut replayMap : Std.HashMap Name ConstantInfo := {}
+  let mut replayOrigin : Std.HashMap Name (Name × TargetOrigin) := {}
+  let mut replayEdges : Std.HashMap Name NameSet := {}
   let mut modelRoots : List Name := []
   let mut specRoots : List Name := []
   for n in reached do
@@ -10723,6 +11055,22 @@ def targetAudit (j : Json) (foundation : Array Name) : IO Json := do
         if let some msg := storedRole.edgeViolation? n dep depRole then
           fail msg
       replayMap := replayMap.insert n ci
+      let effectiveOrigin :=
+        if (proofConsts.get? n).isSome then
+          (origMod, role)
+        else
+          match storedOriginMap.get? n with
+          | some (storedMod, storedOrig) =>
+            if storedMod == origMod && storedOrig == role then
+              (origMod, role)
+            else
+              -- Stored constant was overwritten by a different module or role;
+              -- classify as suffix so it replays fresh and never mutates
+              -- `PrefixEnv`.
+              (.anonymous, .source .proof)
+          | none => (.anonymous, .source .proof)
+      replayOrigin := replayOrigin.insert n effectiveOrigin
+      replayEdges := replayEdges.insert n deps
     if expectedReached.contains n then
       match role with
       | .source .model => modelRoots := n :: modelRoots
@@ -10737,11 +11085,25 @@ def targetAudit (j : Json) (foundation : Array Name) : IO Json := do
         "referenced logically")
     unless replayMap.contains parent do
       fail s!"paired _unsafe_rec parent {parent} missing from replay"
-  -- Rebuild from the original foundation before comparing the root, so neither
-  -- the proof nor its specification is validated using unchecked target data.
-  let base ← importEnv j foundation
-  let replayed ← replayOntoBase base replayMap alternateProofs
-    "kernel replay rejected target dependency"
+  -- Rebuild from the original foundation (or the session's verified monotone
+  -- `PrefixEnv` with a fresh suffix branch) before comparing the root, so
+  -- neither the proof nor its specification is validated using unchecked
+  -- target data.
+  let (reachBaseKenv, replayed, nextSess) ←
+    match ← replayTargetObligation sess j useSessionCache replayMap
+        replayOrigin replayEdges alternateProofs with
+    | .inl isoReason => return (.isolated isoReason, sess)
+    | .inr res => pure res
+  let inReplayedScope := inReachScope reachBaseKenv reached
+  -- Declarations belonging to `ob`'s own replayed environment: `foundation ∪
+  -- reached` plus any kernel-generated recursor implicitly added when
+  -- replaying `ob`'s own suffix inductives (present in `replayed` but absent
+  -- from `nextSess.prefixEnv?.kenv`).
+  let inOwnReplayed (n : Name) : Bool :=
+    inReplayedScope n ||
+      match nextSess.prefixEnv? with
+      | some p => (p.kenv.find? n).isNone && (replayed.find? n).isSome
+      | none => (replayed.find? n).isSome
   -- Authored `Proof` modules may be elaborated with `debug.skipKernelTC=true`,
   -- so unreached authored declarations are not guaranteed to have been checked
   -- by Lean's kernel during compilation. First reject any non-`unsafe`
@@ -10756,6 +11118,10 @@ def targetAudit (j : Json) (foundation : Array Name) : IO Json := do
   -- Skip only unreached authored declarations whose transitive closures touch
   -- a non-replayable constant (`unsafe`, `partial`, or `quot`); foundation
   -- axioms such as `sorryAx` remain in `replayed` and are replayed normally.
+  -- In `"target-session"`, any unreached authored declaration or transitive
+  -- dependency outside `inOwnReplayed` that collides with a cached `PrefixEnv`
+  -- constant isolates on shape mismatch, validates raw-`UInt64` metadata on
+  -- hit, and still traverses `declarationEdges ci` transitively.
   let mut unreachedAuthoredQueue : List Name := []
   for pm in proofExport.modules do
     if !isAnnealModuleName pm.moduleName then
@@ -10773,23 +11139,58 @@ def targetAudit (j : Json) (foundation : Array Name) : IO Json := do
                 (s!"kernel replay rejected unreached authored proof " ++
                   s!"declaration {ci.name}: safe declaration references " ++
                   s!"partial declaration {dep}")
-        if !replayMap.contains ci.name && (replayed.find? ci.name).isNone &&
+        if !replayMap.contains ci.name &&
             !ci.isUnsafe && !ci.isPartial && !(ci matches .quotInfo _) then
-          unreachedAuthoredQueue := ci.name :: unreachedAuthoredQueue
+          if (replayed.find? ci.name).isSome then
+            if useSessionCache && !inOwnReplayed ci.name then
+              return (.isolated
+                (s!"unreached authored declaration {ci.name} collides with " ++
+                  "cached session prefix"),
+                sess)
+          else
+            unreachedAuthoredQueue := ci.name :: unreachedAuthoredQueue
   if !unreachedAuthoredQueue.isEmpty then
     let mut extraReplayMap : Std.HashMap Name ConstantInfo := {}
+    let mut extraCachedChecks : Array ConstantInfo := #[]
+    let mut verifiedCached : NameSet := {}
     for root in unreachedAuthoredQueue do
       if extraReplayMap.contains root || (replayed.find? root).isSome then
         continue
       let mut candMap : Std.HashMap Name ConstantInfo := {}
       let mut candSeen : NameSet := {}
+      let mut candCached : Array ConstantInfo := #[]
       let mut queue : List Name := [root]
       let mut replayable := true
       while !queue.isEmpty && replayable do
         let n :: rest := queue | break
         queue := rest
         if candSeen.contains n || extraReplayMap.contains n ||
-            (replayed.find? n).isSome then
+            verifiedCached.contains n then
+          continue
+        if let some cachedCi := replayed.find? n then
+          if useSessionCache && !inOwnReplayed n then
+            candSeen := candSeen.insert n
+            let ci ← lookup n
+            let (_, role) ← provenance n
+            match role with
+            | .foundation => pure ()
+            | .library | .source _ =>
+              if ci.isUnsafe || ci.isPartial || (ci matches .quotInfo _) then
+                replayable := false
+              else
+                unless sameStrictConstantShape cachedCi ci do
+                  return (.isolated
+                    (s!"unreached authored dependency {n} collides with " ++
+                      "cached session prefix"),
+                    sess)
+                candCached := candCached.push ci
+                let deps ← declarationEdges ci
+                for dep in deps do
+                  if !candSeen.contains dep && !extraReplayMap.contains dep &&
+                      !verifiedCached.contains dep then
+                    if (replayed.find? dep).isNone ||
+                        (useSessionCache && !inOwnReplayed dep) then
+                      queue := dep :: queue
           continue
         candSeen := candSeen.insert n
         let ci ← lookup n
@@ -10804,11 +11205,18 @@ def targetAudit (j : Json) (foundation : Array Name) : IO Json := do
             let deps ← declarationEdges ci
             for dep in deps do
               if !candSeen.contains dep && !extraReplayMap.contains dep &&
-                  (replayed.find? dep).isNone then
-                queue := dep :: queue
+                  !verifiedCached.contains dep then
+                if (replayed.find? dep).isNone ||
+                    (useSessionCache && !inOwnReplayed dep) then
+                  queue := dep :: queue
       if replayable then
         for (k, v) in candMap do
           extraReplayMap := extraReplayMap.insert k v
+        for ci in candCached do
+          extraCachedChecks := extraCachedChecks.push ci
+          verifiedCached := verifiedCached.insert ci.name
+    unless extraCachedChecks.isEmpty do
+      validateConstantsCachedMetadata extraCachedChecks
     if !extraReplayMap.isEmpty then
       discard <| replayKernelEnv replayed extraReplayMap
         "kernel replay rejected unreached authored proof declaration"
@@ -10982,11 +11390,12 @@ def targetAudit (j : Json) (foundation : Array Name) : IO Json := do
     nodes.toArray.qsort Name.lt |>.mapM fun n => do
       return Json.mkObj [("name", toJson n),
         ("module", toJson (← originOf n))]
+  let inScope := inReachScope reachBaseKenv reached
   let authoredSpecDefs ← resolveAuthoredSpecDefs j checkedEnv env arts specMods
-    expectedIsMod specAllConsts expectedReached specName
+    expectedIsMod specAllConsts expectedReached specName inScope
   let specWarnings :=
     (← inspectSpecVacuity checkedEnv allMatchers authoredSpecDefs subjectName
-      specName).map SpecLintWarning.toJson
+      specName inScope).map SpecLintWarning.toJson
   let baseFields := [("theorem", toJson theoremName),
     ("canonicalRoot", toJson canonicalRoot), ("subject", toJson subjectName),
     ("specification", toJson specName), ("graph", combinedGraph),
@@ -11001,14 +11410,138 @@ def targetAudit (j : Json) (foundation : Array Name) : IO Json := do
     ("specWarnings", .arr specWarnings)]
   let envFields ← if isEnvelopeRoot then
       extractTargetAuditEnvelopeFields j checkedEnv env arts allMatchers
-        specMods expectedIsMod specAllConsts subjectName specName
+        specMods expectedIsMod specAllConsts subjectName specName inScope
     else
       pure []
   let targetConstsField := if includeTargetConsts then
       [("targetConsts", .arr targetConstEntries)]
     else
       []
-  return Json.mkObj (baseFields ++ envFields ++ targetConstsField)
+  return (.ok (Json.mkObj (baseFields ++ envFields ++ targetConstsField)),
+    nextSess)
+
+/-- Execute Phase 4 (`"target-audit"`) as a single-obligation session with
+empty initial `SessionState` and zero cross-obligation caching. -/
+def targetAudit (j : Json) (foundation : Array Name) : IO Json := do
+  let (outcome, _) ← targetAuditObligation { foundation } j false none
+  match outcome with
+  | .ok report => return report
+  | .isolated reason =>
+    throw <| IO.userError s!"unexpected isolation in target-audit: {reason}"
+  | .rejected _ _ msg => throw <| IO.userError msg
+
+/-- Serialize one [`ObligationOutcome`] in the `"target-session"` wire format.
+-/
+private def renderSessionObligationResult (obligationId : String)
+    (outcome : ObligationOutcome) : Json :=
+  match outcome with
+  | .ok report =>
+    Json.mkObj [
+      ("obligationId", toJson obligationId),
+      ("status", toJson "ok"),
+      ("ok", toJson true),
+      ("isolated", toJson false),
+      ("report", report)
+    ]
+  | .isolated reason =>
+    Json.mkObj [
+      ("obligationId", toJson obligationId),
+      ("status", toJson "isolated"),
+      ("ok", toJson false),
+      ("isolated", toJson true),
+      ("reason", toJson reason)
+    ]
+  | .rejected phase category message =>
+    Json.mkObj [
+      ("obligationId", toJson obligationId),
+      ("status", toJson "rejected"),
+      ("ok", toJson false),
+      ("isolated", toJson false),
+      ("phase", toJson phase),
+      ("category", toJson category),
+      ("message", toJson message)
+    ]
+
+/-- Execute multi-obligation `"target-session"` verification sharing a single
+`foundation` import and a monotone `PrefixEnv` cache across obligations.
+
+Every obligation still runs all incumbent role-graph, DAG, inventory,
+compiler-override, alternate-proof, canonical-root, and reach-scoped lint
+checks. Suffix declarations are always replayed onto a fresh per-obligation
+branch of `PrefixEnv.kenv` and never accumulated across obligations. Failures
+and prefix/homonym isolations are caught per obligation so a single bad
+obligation never aborts or poisons neighboring obligations. -/
+def targetSession (j : Json) (foundation : Array Name) : IO Json := do
+  let obligations ← field (α := Array Json) j "obligations"
+  let defaultAxioms? ← match j.getObjVal? "axioms" with
+    | .ok val =>
+      pure (some (← IO.ofExcept (fromJson? (α := Array (String × String)) val)))
+    | .error _ => pure none
+  let sessionSelfCheck ← match j.getObjVal? "selfCheck" with
+    | .ok val => IO.ofExcept (fromJson? (α := Bool) val)
+    | .error _ => pure false
+  let initialPrefixEnv? ← match j.getObjVal? "artifacts" with
+    | .ok _ =>
+      let base ← importEnv j foundation
+      pure (some (PrefixEnv.ofBase base))
+    | .error _ =>
+      pure none
+  let mut sess : SessionState := { foundation, prefixEnv? := initialPrefixEnv? }
+  let mut results : Array Json := #[]
+  for idx in [:obligations.size] do
+    let ob := obligations[idx]!
+    let obId ← match ob.getObjVal? "obligationId" with
+      | .ok val => IO.ofExcept (fromJson? (α := String) val)
+      | .error _ => pure s!"ob{idx}"
+    let obSelfCheck ← match ob.getObjVal? "selfCheck" with
+      | .ok val => pure (sessionSelfCheck || (← IO.ofExcept (fromJson? (α := Bool) val)))
+      | .error _ => pure sessionSelfCheck
+    let (outcome, nextSess) ←
+      try
+        targetAuditObligation sess ob true defaultAxioms?
+      catch err =>
+        let msg := err.toString
+        let cat := if msg.startsWith "policy:" then "policy" else "operational"
+        pure (.rejected "target-audit" cat msg, sess)
+    if outcome matches .ok _ then
+      sess := nextSess
+    if obSelfCheck then
+      let freshOutcome ←
+        try
+          let (o, _) ←
+            targetAuditObligation { foundation } ob false defaultAxioms?
+          pure o
+        catch err =>
+          let msg := err.toString
+          let cat := if msg.startsWith "policy:" then "policy" else "operational"
+          pure (.rejected "target-audit" cat msg)
+      match outcome, freshOutcome with
+      | .ok sessReport, .ok freshReport =>
+        unless sessReport.compress == freshReport.compress do
+          throw <| IO.userError
+            s!"selfCheck mismatch for {obId}: session report differs from isolated target-audit"
+      | .ok _, .rejected _ _ fMsg =>
+        throw <| IO.userError
+          s!"selfCheck mismatch for {obId}: session accepted but isolated rejected ({fMsg})"
+      | .rejected _ sCat sMsg, .rejected _ fCat fMsg =>
+        unless sCat == fCat && sMsg == fMsg do
+          throw <| IO.userError
+            s!"selfCheck mismatch for {obId}: session rejected ({sCat}: {sMsg}) vs isolated ({fCat}: {fMsg})"
+      | .rejected _ _ sMsg, .ok _ =>
+        throw <| IO.userError
+          s!"selfCheck mismatch for {obId}: session rejected ({sMsg}) but isolated accepted"
+      | .isolated _, _ => pure ()
+      | _, .isolated reason =>
+        throw <| IO.userError
+          s!"selfCheck internal error for {obId}: unexpected isolated outcome ({reason})"
+    results := results.push (renderSessionObligationResult obId outcome)
+  let cacheSize := match sess.prefixEnv? with
+    | some penv => penv.shapes.size
+    | none => 0
+  return Json.mkObj [
+    ("obligations", .arr results),
+    ("prefixCacheSize", toJson cacheSize)
+  ]
 
 /-- Dispatch a repository or target inspection request. -/
 def run (j : Json) : IO Json := do
@@ -11083,6 +11616,10 @@ def run (j : Json) : IO Json := do
     let foundation ← names j "foundation"
     initHermeticSearchPath sysrootStr
     targetAudit j foundation
+  | "target-session" =>
+    let foundation ← names j "foundation"
+    initHermeticSearchPath sysrootStr
+    targetSession j foundation
   | "correspondence-audit" =>
     let foundation ← names j "foundation"
     let spRaw ← field (α := Array String) j "searchPath"

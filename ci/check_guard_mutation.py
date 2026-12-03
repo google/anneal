@@ -12319,6 +12319,7 @@ VALID_TARGET_BOUNDARY_FIXTURE_IDS: frozenset[str] = frozenset(
         "target_source_root_trusted_const",
         "target_proof_root_trusted_const",
         "target_nested_private_reserved_const",
+        "target_sealed_admission",
     }
 )
 
@@ -13345,6 +13346,21 @@ AUDIT_BOUNDARY_GUARDS: tuple[AuditBoundaryGuard, ...] = (
             "      (stripLeadingRootPrefix (privateToUserName (stripLeadingRootPrefix ci.name))).getRoot"
         ),
         fixture_id="target_nested_private_reserved_const",
+    ),
+    AuditBoundaryGuard(
+        guard_id="target_audit_reject_sealed_admission",
+        target_file="trusted/audit/TrustedBoundary.lean",
+        mode="target-audit",
+        description=(
+            "targetAuditObligation fails closed on sealed module admission "
+            "before sealed-prefix verification is enabled"
+        ),
+        anchor=(
+            "    if admission == .sealed then\n"
+            '      fail s!"sealed module admission is not supported for {m}"'
+        ),
+        replacement='    if false then\n      fail ""',
+        fixture_id="target_sealed_admission",
     ),
     AuditBoundaryGuard(
         guard_id="audit_repo_reject_root_trusted_const",
@@ -15837,6 +15853,11 @@ def _build_boundary_fixtures(
             proof_o=proof_ok_olean,
         ),
     }
+
+    # Case: target_sealed_admission (module requests `"admission": "sealed"`)
+    sealed_req = json.loads(json.dumps(target_reqs["target_sanity"]))
+    sealed_req["target"]["modules"][0]["admission"] = "sealed"
+    target_reqs["target_sealed_admission"] = sealed_req
 
     # Case: target_expected_true (`Expected.claim := True` while Proof proves
     # canonical claim)
