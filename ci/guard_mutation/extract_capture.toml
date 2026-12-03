@@ -1,0 +1,525 @@
+# Copyright 2026 The Fuchsia Authors
+#
+# Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+# <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+# license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+# This file may not be copied, modified, or distributed except according to
+# those terms.
+# rustc-capture extraction guards (extract_capture).
+[[guards]]
+guard_id = "extract_profile_require_mir_preserve_ub"
+target_file = "trusted/rustc-capture/src/capture.rs"
+mode = "unit"
+description = "validate_profile_options requires -Zmir-preserve-ub"
+anchor = """
+    if !opts.unstable_opts.mir_preserve_ub {
+        return Err("-Zmir-preserve-ub must be enabled during capture".into());
+    }"""
+replacement = """
+    if false {
+        return Err("-Zmir-preserve-ub must be enabled during capture".into());
+    }"""
+unit_test_name = "capture::tests::compiler_options_gate_requires_mir_preserve_ub_and_matching_crate_type_and_panic"
+
+[[guards]]
+guard_id = "extract_profile_require_mir_opt_level_zero"
+target_file = "trusted/rustc-capture/src/capture.rs"
+mode = "unit"
+description = "validate_profile_options requires -Zmir-opt-level=0"
+anchor = "    if opts.unstable_opts.mir_opt_level != Some(0) {"
+replacement = "    if false {"
+unit_test_name = "capture::tests::compiler_options_gate_enforces_opt_level_debug_assertions_and_overflow_checks"
+
+[[guards]]
+guard_id = "extract_profile_require_overflow_checks_no"
+target_file = "trusted/rustc-capture/src/capture.rs"
+mode = "unit"
+description = "validate_profile_options enforces -Coverflow-checks matching expected_overflow_checks"
+anchor = "    if opts.cg.overflow_checks != Some(expected_overflow_checks) {"
+replacement = "    if false {"
+unit_test_name = "capture::tests::compiler_options_gate_enforces_opt_level_debug_assertions_and_overflow_checks"
+
+[[guards]]
+guard_id = "extract_profile_require_debug_assertions_no"
+target_file = "trusted/rustc-capture/src/capture.rs"
+mode = "unit"
+description = "validate_profile_options requires -Cdebug-assertions=no"
+anchor = """
+    if opts.debug_assertions {
+        return Err("-Cdebug-assertions=no is required during capture".into());
+    }"""
+replacement = """
+    if false {
+        return Err("-Cdebug-assertions=no is required during capture".into());
+    }"""
+unit_test_name = "capture::tests::compiler_options_gate_enforces_opt_level_debug_assertions_and_overflow_checks"
+
+[[guards]]
+guard_id = "extract_profile_require_64bit_pointers"
+target_file = "trusted/rustc-capture/src/capture.rs"
+mode = "unit"
+description = "checked_target_profile requires 64-bit pointer width"
+anchor = """
+    match endian {
+        Endian::Little if pointer_bits == 64 => Ok((pointer_bits, "little")),
+        Endian::Little | Endian::Big => {
+            Err(Failure::unsupported("only 64-bit little-endian targets are modeled"))
+        }
+    }"""
+replacement = """
+    match endian {
+        Endian::Little => Ok((pointer_bits, "little")),
+        Endian::Big => {
+            Err(Failure::unsupported("only 64-bit little-endian targets are modeled"))
+        }
+    }"""
+unit_test_name = "capture::tests::target_profile_gate_requires_64_bit_little_endian"
+
+[[guards]]
+guard_id = "extract_profile_require_little_endian"
+target_file = "trusted/rustc-capture/src/capture.rs"
+mode = "unit"
+description = "checked_target_profile requires little-endian target"
+anchor = """
+    match endian {
+        Endian::Little if pointer_bits == 64 => Ok((pointer_bits, "little")),
+        Endian::Little | Endian::Big => {
+            Err(Failure::unsupported("only 64-bit little-endian targets are modeled"))
+        }
+    }"""
+replacement = """
+    match endian {
+        Endian::Little | Endian::Big if pointer_bits == 64 => Ok((pointer_bits, "little")),
+        Endian::Little | Endian::Big => {
+            Err(Failure::unsupported("only 64-bit little-endian targets are modeled"))
+        }
+    }"""
+unit_test_name = "capture::tests::target_profile_gate_requires_64_bit_little_endian"
+
+[[guards]]
+guard_id = "extract_reject_enum_id_collision"
+target_file = "trusted/rustc-capture/src/capture.rs"
+mode = "capture"
+description = "check_admitted_enum_collisions rejects duplicate local enum keys"
+anchor = """
+        if defs.len() > 1 {
+            return Err(Failure::unsupported(format!(
+                "{kind} identity collision: {} and {} share id {id}",
+                tcx.def_path_str(defs[0]),
+                tcx.def_path_str(defs[1]),
+            )));
+        }"""
+replacement = "        let _ = (tcx, defs);"
+negative_source = """
+pub fn outer() {
+    {
+        pub enum E { A, B }
+        pub fn selected(x: E) -> u8 {
+            match x { E::A => 0, E::B => 1 }
+        }
+    }
+    { enum E { C, D } }
+}
+"""
+select_root = "outer::selected"
+expected_baseline_diagnostic = "enum identity collision"
+
+[[guards]]
+guard_id = "extract_reject_cfg_attr_rustc_private"
+target_file = "trusted/rustc-capture/src/capture.rs"
+mode = "capture"
+description = "validate_crate_root_meta recurses into #![cfg_attr] items"
+anchor = """
+    if last_ident == Some(sym::cfg_attr)
+        && let Some(items) = meta.meta_item_list()
+    {
+        for item in items.iter().skip(1) {
+            if let MetaItemInner::MetaItem(nested) = item {
+                validate_crate_root_meta(nested, expected, false)?;
+            }
+        }
+    }"""
+replacement = "    let _ = (last_ident, meta);"
+negative_source = """
+#![cfg_attr(any(), feature(rustc_private))]
+pub fn selected(x: u64) -> u64 { x }
+"""
+expected_baseline_diagnostic = "#![feature(rustc_private)]"
+
+[[guards]]
+guard_id = "extract_reject_rustc_private_feature"
+target_file = "trusted/rustc-capture/src/capture.rs"
+mode = "capture"
+description = "validate_crate_root_meta rejects feature(rustc_private) even behind inactive cfg_attr"
+anchor = """
+            if item.has_name(sym::rustc_private) {
+                return Err("#![feature(rustc_private)] is unsupported during capture".into());
+            }"""
+replacement = "            let _ = item;"
+negative_source = """
+#![cfg_attr(any(), feature(rustc_private))]
+pub fn selected(x: u64) -> u64 { x }
+"""
+expected_baseline_diagnostic = "#![feature(rustc_private)]"
+
+[[guards]]
+guard_id = "extract_crate_reject_unsafe_trait"
+target_file = "trusted/rustc-capture/src/capture.rs"
+mode = "capture"
+description = "admit_safe_trait rejects unsafe trait declarations in crate scope"
+anchor = """
+    if *safety != hir::Safety::Safe {
+        return Err("whole-crate obligation is unsupported: Trait (unsafe trait)".into());
+    }"""
+replacement = "    let _ = safety;"
+negative_source = """
+pub unsafe trait Bad { fn f(); }
+pub fn ok() -> u8 { 0 }
+"""
+capture_scope = "crate"
+expected_baseline_diagnostic = "Trait (unsafe trait)"
+
+[[guards]]
+guard_id = "extract_crate_reject_unsafe_impl"
+target_file = "trusted/rustc-capture/src/capture.rs"
+mode = "capture"
+description = "admit_safe_impl rejects user unsafe impl blocks in crate scope"
+anchor = """
+            if !is_builtin_trivial_clone {
+                return Err(
+                    "whole-crate obligation is unsupported: Impl { of_trait: true } (unsafe impl)"
+                        .into(),
+                );
+            }"""
+replacement = "            let _ = is_builtin_trivial_clone;"
+negative_source = """
+pub enum E { A }
+unsafe impl Send for E {}
+pub fn ok() -> u8 { 0 }
+"""
+capture_scope = "crate"
+expected_baseline_diagnostic = "Impl { of_trait: true } (unsafe impl)"
+
+[[guards]]
+guard_id = "extract_crate_reject_unsafe_const"
+target_file = "trusted/rustc-capture/src/capture.rs"
+mode = "capture"
+description = "admit_const_item rejects unsafe blocks in const items"
+anchor = "    check_const_hir_safety(tcx, def, false, &context)?;"
+replacement = "    let _ = check_const_hir_safety(tcx, def, false, &context);"
+negative_source = """
+pub const X: u8 = unsafe { 1 };
+pub fn ok() -> u8 { X }
+"""
+capture_scope = "crate"
+expected_baseline_diagnostic = "unsafe blocks are unsupported in constants"
+
+[[guards]]
+guard_id = "capture_exclude_trait_reachability"
+target_file = "trusted/rustc-capture/src/capture.rs"
+mode = "capture"
+description = "ExclusionIndex::check_body_disjoint refuses verified bodies or constants referencing excluded trait impl items"
+anchor = """
+    fn check_body_disjoint<'tcx>(
+        &self,
+        tcx: TyCtxt<'tcx>,
+        typing_env: TypingEnv<'tcx>,
+        body: &mir::Body<'tcx>,
+    ) -> extract::Result<()> {
+        if self.excluded_traits.is_empty() {
+            return Ok(());
+        }"""
+replacement = """
+    fn check_body_disjoint<'tcx>(
+        &self,
+        tcx: TyCtxt<'tcx>,
+        typing_env: TypingEnv<'tcx>,
+        body: &mir::Body<'tcx>,
+    ) -> extract::Result<()> {
+        if true || self.excluded_traits.is_empty() {
+            return Ok(());
+        }"""
+negative_source = """
+#[derive(Debug)]
+pub enum E { A }
+pub const C: u64 = { let _ = <E as core::fmt::Debug>::fmt; 42 };
+pub fn zero() -> u64 { C }
+"""
+capture_scope = "crate"
+expected_baseline_diagnostic = "references excluded item"
+exclude_traits = ["core::fmt::Debug"]
+
+[[guards]]
+guard_id = "capture_exclude_trait_nested_def"
+target_file = "trusted/rustc-capture/src/capture.rs"
+mode = "capture"
+description = "find_excluded_ancestor keeps unexcludable nested items (e.g. #[no_mangle] fns) out of the exclusion set"
+anchor = """
+        if is_unexcludable_nested_def(tcx, id, tcx.def_kind(id)) {
+            return None;
+        }"""
+replacement = """
+        if false && is_unexcludable_nested_def(tcx, id, tcx.def_kind(id)) {
+            return None;
+        }"""
+negative_source = """
+pub enum S { A }
+impl core::fmt::Display for S {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        #[unsafe(no_mangle)]
+        pub fn smuggled() -> u64 { 0 }
+        f.write_str("s")
+    }
+}
+pub fn zero() -> u64 { 0 }
+"""
+capture_scope = "crate"
+expected_baseline_diagnostic = "NO_MANGLE"
+exclude_traits = ["core::fmt::Display"]
+
+[[guards]]
+guard_id = "capture_exclude_trait_nested_impl_descendant"
+target_file = "trusted/rustc-capture/src/capture.rs"
+mode = "capture"
+description = "find_excluded_ancestor short-circuits on unexcludable ancestor impls so their descendant methods stay in the required census"
+anchor = """
+        if is_unexcludable_nested_def(tcx, id, tcx.def_kind(id)) {
+            return None;
+        }"""
+replacement = """
+        if id == def && is_unexcludable_nested_def(tcx, id, tcx.def_kind(id)) {
+            return None;
+        }"""
+negative_source = """
+pub enum S { A }
+pub enum K { B }
+impl core::fmt::Display for S {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        impl K {
+            pub fn evil() -> f64 { 1.0 }
+        }
+        f.write_str("s")
+    }
+}
+pub fn zero() -> u64 { 0 }
+"""
+capture_scope = "crate"
+expected_baseline_diagnostic = "unsupported type: f64"
+exclude_traits = ["core::fmt::Display"]
+
+[[guards]]
+guard_id = "capture_exclude_trait_impl_header"
+target_file = "trusted/rustc-capture/src/capture.rs"
+mode = "capture"
+description = "build_exclusion_index requires excluded trait impls to pass admit_safe_impl (refusing negative/unsafe/default/const impls)"
+anchor = """
+        if let Some(&tr) = excluded_traits.get(&trait_did)
+            && admit_safe_impl(tcx, def, true).is_ok()
+        {
+            excluded_impls.insert(def, tr);
+        }"""
+replacement = """
+        if let Some(&tr) = excluded_traits.get(&trait_did)
+            && (true || admit_safe_impl(tcx, def, true).is_ok())
+        {
+            excluded_impls.insert(def, tr);
+        }"""
+negative_source = """
+#![feature(negative_impls)]
+pub enum S { A }
+impl !core::fmt::Display for S {}
+pub fn zero() -> u64 { 0 }
+"""
+capture_scope = "crate"
+expected_baseline_diagnostic = "negative polarity"
+allow_unstable_features = ["negative_impls"]
+exclude_traits = ["core::fmt::Display"]
+
+[[guards]]
+guard_id = "capture_exclude_trait_supertrait_dyn"
+target_file = "trusted/rustc-capture/src/capture.rs"
+mode = "capture"
+description = "check_trait_or_supertraits elaborates supertraits so dyn subtraits of excluded traits fail closed"
+anchor = """
+        for super_ref in rustc_trait_selection::traits::supertraits(
+            tcx,
+            ty::Binder::dummy(ty::TraitRef::identity(tcx, principal_did)),
+        ) {"""
+replacement = """
+        for super_ref in rustc_trait_selection::traits::supertraits(
+            tcx,
+            ty::Binder::dummy(ty::TraitRef::identity(tcx, principal_did)),
+        ).take(0) {"""
+negative_source = """
+#[derive(Debug)]
+pub enum E { A }
+pub trait SubDebug: core::fmt::Debug {}
+impl SubDebug for E {}
+pub const C: u64 = { let _: Option<&dyn SubDebug> = None; 42 };
+pub fn zero() -> u64 { C }
+"""
+capture_scope = "crate"
+expected_baseline_diagnostic = "whose supertrait"
+exclude_traits = ["core::fmt::Debug"]
+
+[[guards]]
+guard_id = "capture_exclude_trait_nonlocal_predicates"
+target_file = "trusted/rustc-capture/src/capture.rs"
+mode = "capture"
+description = "check_fn_ty elaborates instantiated predicates_of for non-local FnDefs to reject external callees with excluded-trait bounds"
+anchor = """
+                if !def_id.is_local() {
+                    self.check_nonlocal_predicates(tcx, def_id, args, context)?;"""
+replacement = """
+                if false && !def_id.is_local() {
+                    self.check_nonlocal_predicates(tcx, def_id, args, context)?;"""
+negative_source = """
+#[derive(Debug)]
+pub enum E { A }
+pub const C: u64 = { let _ = core::fmt::DebugSet::entries::<E, Option<E>>; 42 };
+pub fn zero() -> u64 { C }
+"""
+capture_scope = "crate"
+expected_baseline_diagnostic = "trait bound"
+exclude_traits = ["core::fmt::Debug"]
+
+[[guards]]
+guard_id = "capture_exclude_trait_resolved_instance_predicates"
+target_file = "trusted/rustc-capture/src/capture.rs"
+mode = "capture"
+description = "check_fn_ty elaborates predicates_of for the non-local item a trait method resolves to, so blanket impls bounded on excluded traits fail closed"
+anchor = """
+                            if let ty::InstanceKind::Item(item_did) = instance.def
+                                && item_did != def_id"""
+replacement = """
+                            if false && let ty::InstanceKind::Item(item_did) = instance.def
+                                && item_did != def_id"""
+negative_source = """
+pub enum E { A }
+impl core::fmt::Display for E {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("e")
+    }
+}
+pub const C: u64 = { let _ = <E as std::string::ToString>::to_string; 42 };
+pub fn zero() -> u64 { C }
+"""
+capture_scope = "crate"
+expected_baseline_diagnostic = "trait bound"
+exclude_traits = ["core::fmt::Display"]
+
+[[guards]]
+guard_id = "capture_exclude_trait_user_unsafe_block"
+target_file = "trusted/rustc-capture/src/capture.rs"
+mode = "capture"
+description = "is_unexcludable_nested_def keeps items whose bodies contain user-written unsafe blocks out of the exclusion set"
+anchor = "        if matches!(b.rules, hir::BlockCheckMode::UnsafeBlock(hir::UnsafeSource::UserProvided)) {"
+replacement = "        if false && matches!(b.rules, hir::BlockCheckMode::UnsafeBlock(hir::UnsafeSource::UserProvided)) {"
+negative_source = """
+pub enum S { A }
+impl core::fmt::Debug for S {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        let _ = unsafe { core::mem::transmute::<u8, i8>(1) };
+        f.write_str("s")
+    }
+}
+pub fn zero() -> u64 { 0 }
+"""
+capture_scope = "crate"
+expected_baseline_diagnostic = "std::fmt::Error"
+exclude_traits = ["core::fmt::Debug"]
+
+[[guards]]
+guard_id = "capture_exclude_trait_inline_asm"
+target_file = "trusted/rustc-capture/src/capture.rs"
+mode = "capture"
+description = "is_unexcludable_nested_def keeps items whose bodies contain inline assembly (including naked_asm!) out of the exclusion set"
+anchor = "        if matches!(ex.kind, hir::ExprKind::InlineAsm(_)) {"
+replacement = "        if false && matches!(ex.kind, hir::ExprKind::InlineAsm(_)) {"
+negative_source = """
+pub enum S { A }
+impl core::fmt::Display for S {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        #[unsafe(naked)]
+        extern "C" fn tramp() { core::arch::naked_asm!("ret") }
+        f.write_str("s")
+    }
+}
+pub fn zero() -> u64 { 0 }
+"""
+capture_scope = "crate"
+expected_baseline_diagnostic = "only non-variadic Rust ABI functions are admitted"
+exclude_traits = ["core::fmt::Display"]
+
+[[guards]]
+guard_id = "capture_exclude_trait_unsafe_fn"
+target_file = "trusted/rustc-capture/src/capture.rs"
+mode = "capture"
+description = "is_unexcludable_nested_def keeps unsafe fns, which need no unsafe block for unsafe operations, out of the exclusion set"
+anchor = """
+                || tcx.fn_sig(def).instantiate_identity().skip_binder().safety().is_unsafe()
+"""
+replacement = """
+                || false
+"""
+negative_source = """
+pub enum S { A }
+impl core::fmt::Display for S {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        #[allow(dead_code)]
+        unsafe fn poke() -> f64 { 1.0 }
+        f.write_str("s")
+    }
+}
+pub fn zero() -> u64 { 0 }
+"""
+capture_scope = "crate"
+expected_baseline_diagnostic = "unsupported type: f64"
+exclude_traits = ["core::fmt::Display"]
+
+[[guards]]
+guard_id = "capture_exclude_trait_promoted_mir"
+target_file = "trusted/rustc-capture/src/capture.rs"
+mode = "capture"
+description = "check_mir_const inspects tcx.promoted_mir(uv.def)[promoted] so promoted constants referencing excluded items fail closed"
+anchor = """
+                if let Some(promoted) = uv.promoted
+                    && seen_promoted.insert((uv.def, promoted))
+                {"""
+replacement = """
+                if false && let Some(promoted) = uv.promoted
+                    && seen_promoted.insert((uv.def, promoted))
+                {"""
+negative_source = """
+#[derive(Debug)]
+pub enum E { A }
+pub const C: u64 = {
+    let _r: &'static fn(&E, &mut core::fmt::Formatter<'_>) -> core::fmt::Result =
+        &(<E as core::fmt::Debug>::fmt
+            as fn(&E, &mut core::fmt::Formatter<'_>) -> core::fmt::Result);
+    42
+};
+pub fn zero() -> u64 { C }
+"""
+capture_scope = "crate"
+expected_baseline_diagnostic = "promoted"
+exclude_traits = ["core::fmt::Debug"]
+
+[[guards]]
+guard_id = "capture_reject_ambient_location_macros"
+target_file = "trusted/rustc-capture/src/capture.rs"
+mode = "capture"
+description = "check_no_ambient_builtin_macros rejects file!/line!/column!/module_path!"
+anchor = """
+        if let Some(name) = builtin
+            && matches!(name, sym::file | sym::line | sym::column | sym::module_path)
+        {"""
+replacement = """
+        if let Some(name) = builtin
+            && false
+        {"""
+negative_source = """
+const F: usize = file!().len();
+pub fn selected(x: usize) -> usize { x.wrapping_add(F) }
+"""
+expected_baseline_diagnostic = "macro is unsupported during capture"

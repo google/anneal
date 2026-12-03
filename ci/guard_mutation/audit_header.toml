@@ -1,0 +1,143 @@
+# Copyright 2026 The Fuchsia Authors
+#
+# Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+# <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+# license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+# This file may not be copied, modified, or distributed except according to
+# those terms.
+# Audit header guards for TrustedBoundary and SpecPreflight.
+[[guards]]
+guard_id = "audit_header_reject_lean_import"
+target_file = "trusted/audit/TrustedBoundary.lean"
+description = "isForbiddenPureImport rejects `import Lean` in target headers"
+anchor = """
+  let r := m.getRoot
+  r == `Lean || r == `Lake ||"""
+replacement = """
+  let r := m.getRoot
+  false || r == `Lake ||"""
+negative_source = """
+import Lean
+"""
+
+[[guards]]
+guard_id = "audit_header_reject_lake_import"
+target_file = "trusted/audit/TrustedBoundary.lean"
+description = "isForbiddenPureImport rejects `import Lake` in target headers"
+anchor = """
+  let r := m.getRoot
+  r == `Lean || r == `Lake ||"""
+replacement = """
+  let r := m.getRoot
+  r == `Lean || false ||"""
+negative_source = """
+import Lake
+"""
+
+[[guards]]
+guard_id = "audit_header_reject_init_system_import"
+target_file = "trusted/audit/TrustedBoundary.lean"
+description = "isForbiddenPureImport rejects `import Init.System.IO` in target headers"
+anchor = "    m == `Init.System || (`Init.System).isPrefixOf m ||"
+replacement = "    false ||"
+negative_source = """
+import Init.System.IO
+"""
+
+[[guards]]
+guard_id = "audit_header_reject_std_uv_import"
+target_file = "trusted/audit/TrustedBoundary.lean"
+description = "isForbiddenPureImport rejects `import Std.Internal.UV` in target headers"
+anchor = "    m == `Std.Internal.UV || (`Std.Internal.UV).isPrefixOf m"
+replacement = "    false"
+negative_source = """
+import Std.Internal.UV
+"""
+
+[[guards]]
+guard_id = "audit_header_reject_std_async_import"
+target_file = "trusted/audit/TrustedBoundary.lean"
+description = "isForbiddenPureImport rejects `import Std.Async.DNS` in target headers"
+anchor = "    m == `Std.Async || (`Std.Async).isPrefixOf m ||"
+replacement = "    false ||"
+negative_source = """
+import Std.Async.DNS
+"""
+
+[[guards]]
+guard_id = "audit_header_reject_init_meta_import"
+target_file = "trusted/audit/TrustedBoundary.lean"
+description = "isForbiddenPureImport rejects `import Init.Meta.Defs` in target headers"
+anchor = "    m == `Init.Meta || (`Init.Meta).isPrefixOf m ||"
+replacement = "    false ||"
+negative_source = """
+import Init.Meta.Defs
+"""
+
+[[guards]]
+guard_id = "spec_preflight_reject_lean_import"
+target_file = "trusted/audit/SpecPreflight.lean"
+description = "SpecPreflight isForbiddenPureImport rejects `import Lean` in target headers"
+anchor = """
+  let r := m.getRoot
+  r == `Lean || r == `Lake ||"""
+replacement = """
+  let r := m.getRoot
+  false || r == `Lake ||"""
+negative_source = """
+import Lean
+"""
+
+[[guards]]
+guard_id = "spec_preflight_reject_lake_import"
+target_file = "trusted/audit/SpecPreflight.lean"
+description = "SpecPreflight isForbiddenPureImport rejects `import Lake` in target headers"
+anchor = """
+  let r := m.getRoot
+  r == `Lean || r == `Lake ||"""
+replacement = """
+  let r := m.getRoot
+  r == `Lean || false ||"""
+negative_source = """
+import Lake
+"""
+
+[[guards]]
+guard_id = "spec_preflight_reject_init_system_import"
+target_file = "trusted/audit/SpecPreflight.lean"
+description = "SpecPreflight isForbiddenPureImport rejects `import Init.System.IO` in target headers"
+anchor = "    m == `Init.System || (`Init.System).isPrefixOf m ||"
+replacement = "    false ||"
+negative_source = """
+import Init.System.IO
+"""
+
+[[guards]]
+guard_id = "spec_preflight_reject_std_uv_import"
+target_file = "trusted/audit/SpecPreflight.lean"
+description = "SpecPreflight isForbiddenPureImport rejects `import Std.Internal.UV` in target headers"
+anchor = "    m == `Std.Internal.UV || (`Std.Internal.UV).isPrefixOf m"
+replacement = "    false"
+negative_source = """
+import Std.Internal.UV
+"""
+
+[[guards]]
+guard_id = "spec_preflight_reject_std_async_import"
+target_file = "trusted/audit/SpecPreflight.lean"
+description = "SpecPreflight isForbiddenPureImport rejects `import Std.Async.DNS` in target headers"
+anchor = "    m == `Std.Async || (`Std.Async).isPrefixOf m ||"
+replacement = "    false ||"
+negative_source = """
+import Std.Async.DNS
+"""
+
+[[guards]]
+guard_id = "spec_preflight_reject_init_meta_import"
+target_file = "trusted/audit/SpecPreflight.lean"
+description = "SpecPreflight isForbiddenPureImport rejects `import Init.Meta.Defs` in target headers"
+anchor = "    m == `Init.Meta || (`Init.Meta).isPrefixOf m ||"
+replacement = "    false ||"
+negative_source = """
+import Init.Meta.Defs
+"""

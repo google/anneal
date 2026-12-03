@@ -1,0 +1,771 @@
+# Copyright 2026 The Fuchsia Authors
+#
+# Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+# <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+# license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+# This file may not be copied, modified, or distributed except according to
+# those terms.
+# MIR semantics guards for Trusted/MirSemantics/State.
+[[guards]]
+guard_id = "state_init_pointer_width_64"
+target_file = "trusted/lean/Trusted/MirSemantics/State.lean"
+target_module = "Trusted/MirSemantics/State"
+description = "initState rejects non-64-bit pointerWidthBits"
+anchor = "  if !Nat.beq p.pointerWidthBits 64 || !Nat.beq p.mirProfileVersion 1 then"
+replacement = "  if false || !Nat.beq p.mirProfileVersion 1 then"
+fixture_module = "StateRefutations"
+theorem_name = "refute_state_init_pointer_width_64"
+
+[[guards]]
+guard_id = "state_init_mir_profile_v1"
+target_file = "trusted/lean/Trusted/MirSemantics/State.lean"
+target_module = "Trusted/MirSemantics/State"
+description = "initState rejects non-v1 mirProfileVersion"
+anchor = "  if !Nat.beq p.pointerWidthBits 64 || !Nat.beq p.mirProfileVersion 1 then"
+replacement = "  if !Nat.beq p.pointerWidthBits 64 || false then"
+fixture_module = "StateRefutations"
+theorem_name = "refute_state_init_mir_profile_v1"
+
+[[guards]]
+guard_id = "state_init_empty_caller_mem"
+target_file = "trusted/lean/Trusted/MirSemantics/State.lean"
+target_module = "Trusted/MirSemantics/State"
+description = "initState rejects non-empty callerMem"
+anchor = """
+  else if !q.callerMem.allocations.isEmpty then
+    .error .unsupported"""
+replacement = """
+  else if false then
+    .error .unsupported"""
+fixture_module = "StateRefutations"
+theorem_name = "refute_state_init_empty_caller_mem"
+
+[[guards]]
+guard_id = "state_init_nonempty_blocks"
+target_file = "trusted/lean/Trusted/MirSemantics/State.lean"
+target_module = "Trusted/MirSemantics/State"
+description = "initState rejects empty basicBlocks list"
+anchor = """
+    | some body =>
+      if body.isExternal || body.basicBlocks.isEmpty then
+        .error .unsupported
+      else if !Nat.blt body.argumentCount body.locals.length then
+        .error .unsupported
+      else if !storageAnnotationsInBounds body then
+        .error .unsupported
+      else if !discriminantTypesValid body then
+        .error .unsupported
+      else if !castTypesValid body then
+        .error .unsupported
+      else if !assertConditionTypesValid body then
+        .error .unsupported
+      else if !body.locals.all isSupportedScalarOrUnitTy then
+        .error .unsupported"""
+replacement = """
+    | some body =>
+      if body.isExternal || false then
+        .error .unsupported
+      else if !Nat.blt body.argumentCount body.locals.length then
+        .error .unsupported
+      else if !storageAnnotationsInBounds body then
+        .error .unsupported
+      else if !discriminantTypesValid body then
+        .error .unsupported
+      else if !castTypesValid body then
+        .error .unsupported
+      else if !assertConditionTypesValid body then
+        .error .unsupported
+      else if !body.locals.all isSupportedScalarOrUnitTy then
+        .error .unsupported"""
+fixture_module = "StateRefutations"
+theorem_name = "refute_state_init_nonempty_blocks"
+
+[[guards]]
+guard_id = "state_init_arg_count_lt_locals"
+target_file = "trusted/lean/Trusted/MirSemantics/State.lean"
+target_module = "Trusted/MirSemantics/State"
+description = "initState requires argumentCount < locals.length"
+anchor = """
+    | some body =>
+      if body.isExternal || body.basicBlocks.isEmpty then
+        .error .unsupported
+      else if !Nat.blt body.argumentCount body.locals.length then
+        .error .unsupported
+      else if !storageAnnotationsInBounds body then
+        .error .unsupported
+      else if !discriminantTypesValid body then
+        .error .unsupported
+      else if !castTypesValid body then
+        .error .unsupported
+      else if !assertConditionTypesValid body then
+        .error .unsupported
+      else if !body.locals.all isSupportedScalarOrUnitTy then
+        .error .unsupported"""
+replacement = """
+    | some body =>
+      if body.isExternal || body.basicBlocks.isEmpty then
+        .error .unsupported
+      else if false then
+        .error .unsupported
+      else if !storageAnnotationsInBounds body then
+        .error .unsupported
+      else if !discriminantTypesValid body then
+        .error .unsupported
+      else if !castTypesValid body then
+        .error .unsupported
+      else if !assertConditionTypesValid body then
+        .error .unsupported
+      else if !body.locals.all isSupportedScalarOrUnitTy then
+        .error .unsupported"""
+fixture_module = "StateRefutations"
+theorem_name = "refute_state_init_arg_count_lt_locals"
+
+[[guards]]
+guard_id = "state_init_storage_annotations_in_bounds"
+target_file = "trusted/lean/Trusted/MirSemantics/State.lean"
+target_module = "Trusted/MirSemantics/State"
+description = "initState enforces storageAnnotationsInBounds"
+anchor = """
+    | some body =>
+      if body.isExternal || body.basicBlocks.isEmpty then
+        .error .unsupported
+      else if !Nat.blt body.argumentCount body.locals.length then
+        .error .unsupported
+      else if !storageAnnotationsInBounds body then
+        .error .unsupported
+      else if !discriminantTypesValid body then
+        .error .unsupported
+      else if !castTypesValid body then
+        .error .unsupported
+      else if !assertConditionTypesValid body then
+        .error .unsupported
+      else if !body.locals.all isSupportedScalarOrUnitTy then
+        .error .unsupported"""
+replacement = """
+    | some body =>
+      if body.isExternal || body.basicBlocks.isEmpty then
+        .error .unsupported
+      else if !Nat.blt body.argumentCount body.locals.length then
+        .error .unsupported
+      else if false then
+        .error .unsupported
+      else if !discriminantTypesValid body then
+        .error .unsupported
+      else if !castTypesValid body then
+        .error .unsupported
+      else if !assertConditionTypesValid body then
+        .error .unsupported
+      else if !body.locals.all isSupportedScalarOrUnitTy then
+        .error .unsupported"""
+fixture_module = "StateRefutations"
+theorem_name = "refute_state_init_storage_annotations_in_bounds"
+
+[[guards]]
+guard_id = "state_storage_oob_marker_check"
+target_file = "trusted/lean/Trusted/MirSemantics/State.lean"
+target_module = "Trusted/MirSemantics/State"
+description = "storageAnnotationsInBounds checks StorageLive/Dead < numLocals"
+anchor = "      | .storageLive id | .storageDead id => Nat.blt id numLocals"
+replacement = "      | .storageLive _ | .storageDead _ => true"
+fixture_module = "StateRefutations"
+theorem_name = "refute_state_storage_oob_marker_check"
+
+[[guards]]
+guard_id = "state_init_discriminant_types_valid"
+target_file = "trusted/lean/Trusted/MirSemantics/State.lean"
+target_module = "Trusted/MirSemantics/State"
+description = "initState enforces discriminantTypesValid"
+anchor = """
+    | some body =>
+      if body.isExternal || body.basicBlocks.isEmpty then
+        .error .unsupported
+      else if !Nat.blt body.argumentCount body.locals.length then
+        .error .unsupported
+      else if !storageAnnotationsInBounds body then
+        .error .unsupported
+      else if !discriminantTypesValid body then
+        .error .unsupported
+      else if !castTypesValid body then
+        .error .unsupported
+      else if !assertConditionTypesValid body then
+        .error .unsupported
+      else if !body.locals.all isSupportedScalarOrUnitTy then
+        .error .unsupported"""
+replacement = """
+    | some body =>
+      if body.isExternal || body.basicBlocks.isEmpty then
+        .error .unsupported
+      else if !Nat.blt body.argumentCount body.locals.length then
+        .error .unsupported
+      else if !storageAnnotationsInBounds body then
+        .error .unsupported
+      else if false then
+        .error .unsupported
+      else if !castTypesValid body then
+        .error .unsupported
+      else if !assertConditionTypesValid body then
+        .error .unsupported
+      else if !body.locals.all isSupportedScalarOrUnitTy then
+        .error .unsupported"""
+fixture_module = "StateRefutations"
+theorem_name = "refute_state_init_discriminant_types_valid"
+
+[[guards]]
+guard_id = "state_discr_ordering_type_check"
+target_file = "trusted/lean/Trusted/MirSemantics/State.lean"
+target_module = "Trusted/MirSemantics/State"
+description = "discriminantTypesValid enforces i8 destination for Ordering"
+anchor = """
+              | .ordering =>
+                match getElem? body.locals dst.localId with
+                | some dstTy => MirTy.beq dstTy (.int .i8 true)"""
+replacement = """
+              | .ordering =>
+                match getElem? body.locals dst.localId with
+                | some _ => true"""
+fixture_module = "StateRefutations"
+theorem_name = "refute_state_discr_ordering_type_check"
+
+[[guards]]
+guard_id = "state_init_cast_types_valid"
+target_file = "trusted/lean/Trusted/MirSemantics/State.lean"
+target_module = "Trusted/MirSemantics/State"
+description = "initState enforces castTypesValid"
+anchor = """
+    | some body =>
+      if body.isExternal || body.basicBlocks.isEmpty then
+        .error .unsupported
+      else if !Nat.blt body.argumentCount body.locals.length then
+        .error .unsupported
+      else if !storageAnnotationsInBounds body then
+        .error .unsupported
+      else if !discriminantTypesValid body then
+        .error .unsupported
+      else if !castTypesValid body then
+        .error .unsupported
+      else if !assertConditionTypesValid body then
+        .error .unsupported
+      else if !body.locals.all isSupportedScalarOrUnitTy then
+        .error .unsupported"""
+replacement = """
+    | some body =>
+      if body.isExternal || body.basicBlocks.isEmpty then
+        .error .unsupported
+      else if !Nat.blt body.argumentCount body.locals.length then
+        .error .unsupported
+      else if !storageAnnotationsInBounds body then
+        .error .unsupported
+      else if !discriminantTypesValid body then
+        .error .unsupported
+      else if false then
+        .error .unsupported
+      else if !assertConditionTypesValid body then
+        .error .unsupported
+      else if !body.locals.all isSupportedScalarOrUnitTy then
+        .error .unsupported"""
+fixture_module = "StateRefutations"
+theorem_name = "refute_state_init_cast_types_valid"
+
+[[guards]]
+guard_id = "state_init_supported_local_types"
+target_file = "trusted/lean/Trusted/MirSemantics/State.lean"
+target_module = "Trusted/MirSemantics/State"
+description = "initState requires all local types to be supported"
+anchor = """
+      else if !body.locals.all isSupportedScalarOrUnitTy then
+        .error .unsupported"""
+replacement = """
+      else if false then
+        .error .unsupported"""
+fixture_module = "StateRefutations"
+theorem_name = "refute_state_init_supported_local_types"
+
+[[guards]]
+guard_id = "state_init_args_match_param_tys"
+target_file = "trusted/lean/Trusted/MirSemantics/State.lean"
+target_module = "Trusted/MirSemantics/State"
+description = "initState enforces checkArgsMatch on query arguments"
+anchor = """
+        if !checkArgsMatch q.args paramTys then
+          .error .unsupported"""
+replacement = """
+        if false then
+          .error .unsupported"""
+fixture_module = "StateRefutations"
+theorem_name = "refute_state_init_args_match_param_tys"
+
+[[guards]]
+guard_id = "state_init_annotated_local_starts_dead"
+target_file = "trusted/lean/Trusted/MirSemantics/State.lean"
+target_module = "Trusted/MirSemantics/State"
+description = "initLocalsLoop initializes storage-annotated locals as .dead"
+anchor = """
+        else if hasStorageAnnotation body idx then
+          .dead"""
+replacement = """
+        else if false then
+          .dead"""
+fixture_module = "StateRefutations"
+theorem_name = "refute_state_init_annotated_local_starts_dead"
+
+[[guards]]
+guard_id = "state_sysroot_unchecked_add_ub"
+target_file = "trusted/lean/Trusted/MirSemantics/State.lean"
+target_module = "Trusted/MirSemantics/State"
+description = "sysrootNumBinOp maps .uncheckedAdd to .addUnchecked (not wrapping .add)"
+anchor = """
+noncomputable def sysrootNumBinOp : SysrootNumKind → BinOp
+  | .uncheckedAdd => .addUnchecked"""
+replacement = """
+noncomputable def sysrootNumBinOp : SysrootNumKind → BinOp
+  | .uncheckedAdd => .add"""
+fixture_module = "StepRefutations"
+theorem_name = "refute_state_sysroot_unchecked_add_ub"
+
+[[guards]]
+guard_id = "state_sysroot_unchecked_sub_ub"
+target_file = "trusted/lean/Trusted/MirSemantics/State.lean"
+target_module = "Trusted/MirSemantics/State"
+description = "sysrootNumBinOp maps .uncheckedSub to .subUnchecked (not wrapping .sub)"
+anchor = "  | .uncheckedSub => .subUnchecked"
+replacement = "  | .uncheckedSub => .sub"
+fixture_module = "StepRefutations"
+theorem_name = "refute_state_sysroot_unchecked_sub_ub"
+
+[[guards]]
+guard_id = "state_sysroot_unchecked_mul_ub"
+target_file = "trusted/lean/Trusted/MirSemantics/State.lean"
+target_module = "Trusted/MirSemantics/State"
+description = "sysrootNumBinOp maps .uncheckedMul to .mulUnchecked (not wrapping .mul)"
+anchor = "  | .uncheckedMul => .mulUnchecked"
+replacement = "  | .uncheckedMul => .mul"
+fixture_module = "StepRefutations"
+theorem_name = "refute_state_sysroot_unchecked_mul_ub"
+
+[[guards]]
+guard_id = "state_calls_admitted_unsafe_callee"
+target_file = "trusted/lean/Trusted/MirSemantics/State.lean"
+target_module = "Trusted/MirSemantics/State"
+description = "callsAdmitted rejects intra-crate .call targets that are unsafe fns"
+anchor = """
+      | some calleeBody =>
+        !calleeBody.isExternal &&
+          !calleeBody.isUnsafe &&
+          callTargetAdmitted body bb calleeBody args dst target unwind"""
+replacement = """
+      | some calleeBody =>
+        !calleeBody.isExternal &&
+          callTargetAdmitted body bb calleeBody args dst target unwind"""
+fixture_module = "StepRefutations"
+theorem_name = "refute_state_calls_admitted_unsafe_callee"
+
+[[guards]]
+guard_id = "state_v2_init_uses_entry_memory_for_args"
+target_file = "trusted/lean/Trusted/MirSemantics/State.lean"
+target_module = "Trusted/MirSemantics/State"
+description = "initStateV2 uses entryMemoryForArgsV2 so callee stack allocations cannot reuse dangling raw-pointer argument AllocIds"
+anchor = "          let entryMem := entryMemoryForArgsV2 q.callerMem paramTys q.args"
+replacement = "          let entryMem := entryMemoryWithCaller q.callerMem"
+fixture_module = "StepRefutations"
+theorem_name = "refute_state_v2_init_uses_entry_memory_for_args"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "state_adt_has_ref"
+target_file = "trusted/lean/Trusted/MirSemantics/State.lean"
+target_module = "Trusted/MirSemantics/State"
+description = "tyHasRefV2 looks into payload enum variants"
+anchor = """
+    | .struct_ _ fs | .adtEnum _ fs => tyListHasRefV2 fs
+"""
+replacement = """
+    | .struct_ _ fs => tyListHasRefV2 fs
+    | .adtEnum _ _ => false
+"""
+fixture_module = "BytesRefutations"
+theorem_name = "refute_state_adt_ref_and_drop"
+
+[[guards]]
+guard_id = "state_v2_vec_counts_as_ref"
+target_file = "trusted/lean/Trusted/MirSemantics/State.lean"
+target_module = "Trusted/MirSemantics/State"
+description = "tyHasRefV2 counts a Vec as a reference for the no-mix rule"
+anchor = """
+    | .vec _ => true
+"""
+replacement = """
+    | .vec elem => tyHasRefV2 elem
+"""
+fixture_module = "StepRefutations"
+theorem_name = "refute_state_v2_vec_counts_as_ref"
+
+[[guards]]
+guard_id = "state_v2_init_invalid_entry_ref"
+target_file = "trusted/lean/Trusted/MirSemantics/State.lean"
+target_module = "Trusted/MirSemantics/State"
+description = "initStateV2 rejects invalid entry reference arguments as UB"
+anchor = """
+          if !refsValidInMemList entryMem paramTys q.args ||
+              !spansPairwiseDisjoint
+                (valueAccessSpansList entryMem paramTys q.args) then
+            .error .undefined"""
+replacement = """
+          if false ||
+              !spansPairwiseDisjoint
+                (valueAccessSpansList entryMem paramTys q.args) then
+            .error .undefined"""
+fixture_module = "ProfileV2Refutations"
+theorem_name = "refute_state_v2_init_invalid_entry_ref"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "state_v2_init_aliased_entry_refs"
+target_file = "trusted/lean/Trusted/MirSemantics/State.lean"
+target_module = "Trusted/MirSemantics/State"
+description = "initStateV2 rejects overlapping mutable entry references as UB"
+anchor = """
+          if !refsValidInMemList entryMem paramTys q.args ||
+              !spansPairwiseDisjoint
+                (valueAccessSpansList entryMem paramTys q.args) then
+            .error .undefined"""
+replacement = """
+          if !refsValidInMemList entryMem paramTys q.args ||
+              false then
+            .error .undefined"""
+fixture_module = "ProfileV2Refutations"
+theorem_name = "refute_state_v2_init_aliased_entry_refs"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "boundary_v2_fake_ptr_metadata_forbids_arg_or_ret"
+target_file = "trusted/lean/Trusted/MirSemantics/State.lean"
+target_module = "Trusted/MirSemantics/State"
+description = "isFakePtrMetadataLocalV2 rejects return place _0 and caller parameters"
+anchor = """
+noncomputable def isFakePtrMetadataLocalV2 (body : Body)
+    (lid : LocalId) : Bool :=
+  Nat.blt body.argumentCount lid &&"""
+replacement = """
+noncomputable def isFakePtrMetadataLocalV2 (body : Body)
+    (lid : LocalId) : Bool :=
+  true &&"""
+fixture_module = "BoundaryRefutations"
+theorem_name = "refute_boundary_v2_fake_ptr_metadata_forbids_arg_or_ret"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "boundary_v2_fake_ptr_metadata_requires_fake_assign"
+target_file = "trusted/lean/Trusted/MirSemantics/State.lean"
+target_module = "Trusted/MirSemantics/State"
+description = "isFakePtrMetadataLocalV2 requires at least one .fakeAddressOf assignment"
+anchor = """
+      body.basicBlocks.any (fun bb =>
+        bb.statements.any (stmtAssignsFakeAddressOfToV2 lid)) &&"""
+replacement = "      true &&"
+fixture_module = "BoundaryRefutations"
+theorem_name = "refute_boundary_v2_fake_ptr_metadata_requires_fake_assign"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "boundary_v2_fake_ptr_metadata_forbids_non_metadata_use"
+target_file = "trusted/lean/Trusted/MirSemantics/State.lean"
+target_module = "Trusted/MirSemantics/State"
+description = "stmtRespectsFakePtrMetadataLocalV2 rejects non-PtrMetadata reads or dereferences of fake metadata locals"
+anchor = """
+    else if rvalueMentionsLocalV2 lid rv then
+      match rv with"""
+replacement = """
+    else if false then
+      match rv with"""
+fixture_module = "BoundaryRefutations"
+theorem_name = "refute_boundary_v2_fake_ptr_metadata_forbids_non_metadata_use"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "boundary_v2_fake_ptr_metadata_forbids_self_assign"
+target_file = "trusted/lean/Trusted/MirSemantics/State.lean"
+target_module = "Trusted/MirSemantics/State"
+description = "fakeAddressOfTypesMatchV2 rejects self-referential .fakeAddressOf (*_lid) assignments"
+anchor = """
+noncomputable def fakeAddressOfTypesMatchV2 (locals : List MirTy)
+    (dstId : LocalId) (src : Place) : Bool :=
+  !Nat.beq src.localId dstId &&"""
+replacement = """
+noncomputable def fakeAddressOfTypesMatchV2 (locals : List MirTy)
+    (dstId : LocalId) (src : Place) : Bool :=
+  true &&"""
+fixture_module = "BoundaryRefutations"
+theorem_name = "refute_boundary_v2_fake_ptr_metadata_forbids_self_assign"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "boundary_v2_fake_ptr_metadata_forbids_overflow_pair"
+target_file = "trusted/lean/Trusted/MirSemantics/State.lean"
+target_module = "Trusted/MirSemantics/State"
+description = "fakeAddressOfTypesMatchV2 rejects overflow-pair pointee types"
+anchor = "        !isOverflowPairTy pt && MirTy.beq dstTy (.rawPtr .shared pt)"
+replacement = "        true && MirTy.beq dstTy (.rawPtr .shared pt)"
+fixture_module = "BoundaryRefutations"
+theorem_name = "refute_boundary_v2_fake_ptr_metadata_forbids_overflow_pair"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "boundary_v2_fake_ptr_metadata_requires_matching_pointee"
+target_file = "trusted/lean/Trusted/MirSemantics/State.lean"
+target_module = "Trusted/MirSemantics/State"
+description = "fakeAddressOfTypesMatchV2 requires destination *const T pointee to match base pointee"
+anchor = "        !isOverflowPairTy pt && MirTy.beq dstTy (.rawPtr .shared pt)"
+replacement = "        !isOverflowPairTy pt && true"
+fixture_module = "BoundaryRefutations"
+theorem_name = "refute_boundary_v2_fake_ptr_metadata_requires_matching_pointee"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "boundary_v2_fake_ptr_metadata_forbids_projected_dst"
+target_file = "trusted/lean/Trusted/MirSemantics/State.lean"
+target_module = "Trusted/MirSemantics/State"
+description = "stmtRespectsFakePtrMetadataLocalV2 rejects projected assignments through a fake-metadata local"
+anchor = """
+    if placeMentionsLocalV2 lid dst then
+      dst.projection.isEmpty &&
+        match rv with"""
+replacement = """
+    if placeMentionsLocalV2 lid dst then
+      true &&
+        match rv with"""
+fixture_module = "BoundaryRefutations"
+theorem_name = "refute_boundary_v2_fake_ptr_metadata_forbids_projected_dst"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "boundary_v2_fake_ptr_metadata_forbids_projected_ptr_meta_operand"
+target_file = "trusted/lean/Trusted/MirSemantics/State.lean"
+target_module = "Trusted/MirSemantics/State"
+description = "stmtRespectsFakePtrMetadataLocalV2 requires .ptrMetadata operands on fake-metadata locals to have empty projections"
+anchor = "        | .copy p | .move p => Nat.beq p.localId lid && p.projection.isEmpty"
+replacement = "        | .copy p | .move p => Nat.beq p.localId lid && true"
+fixture_module = "BoundaryRefutations"
+theorem_name = "refute_boundary_v2_fake_ptr_metadata_forbids_projected_ptr_meta_operand"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "boundary_v2_fake_ptr_metadata_forbids_terminator_use"
+target_file = "trusted/lean/Trusted/MirSemantics/State.lean"
+target_module = "Trusted/MirSemantics/State"
+description = "isFakePtrMetadataLocalV2 rejects fake-metadata locals mentioned by any terminator (e.g. coreCall args or dst)"
+anchor = """
+          bb.statements.all
+            (stmtRespectsFakePtrMetadataLocalV2 body.locals lid) &&
+            !terminatorMentionsLocalV2 lid bb.terminator)"""
+replacement = """
+          bb.statements.all
+            (stmtRespectsFakePtrMetadataLocalV2 body.locals lid) &&
+            true)"""
+fixture_module = "BoundaryRefutations"
+theorem_name = "refute_boundary_v2_fake_ptr_metadata_forbids_terminator_use"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "boundary_v2_fake_ptr_metadata_adt_enum_operand"
+target_file = "trusted/lean/Trusted/MirSemantics/State.lean"
+target_module = "Trusted/MirSemantics/State"
+description = "rvalueMentionsLocalV2 sees a fake metadata local read by a payload enum aggregate operand"
+anchor = """
+  | .aggregateTuple ops | .aggregateArray _ ops | .aggregateStruct _ ops
+  | .aggregateAdtEnum _ _ ops =>
+    operandListMentionsLocalV2 lid ops
+  | .unsupported => false"""
+replacement = """
+  | .aggregateTuple ops | .aggregateArray _ ops | .aggregateStruct _ ops =>
+    operandListMentionsLocalV2 lid ops
+  | .aggregateAdtEnum _ _ _ | .unsupported => false"""
+fixture_module = "BoundaryRefutations"
+theorem_name = "refute_boundary_v2_fake_ptr_metadata_adt_enum_operand"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "boundary_v2_fake_ptr_metadata_forbids_place_mention"
+target_file = "trusted/lean/Trusted/MirSemantics/State.lean"
+target_module = "Trusted/MirSemantics/State"
+description = "stmtRespectsFakePtrMetadataLocalV2 rejects a PlaceMention of a fake metadata local"
+anchor = """
+  | .placeMention p => !placeMentionsLocalV2 lid p
+"""
+replacement = """
+  | .placeMention _ => true
+"""
+fixture_module = "BoundaryRefutations"
+theorem_name = "refute_boundary_v2_fake_ptr_metadata_forbids_place_mention"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "boundary_static_admitted_pointer_width"
+target_file = "trusted/lean/Trusted/MirSemantics/State.lean"
+target_module = "Trusted/MirSemantics/State"
+description = "singleBodyStaticAdmitted enforces 64-bit pointerWidthBits"
+anchor = """
+noncomputable def singleBodyStaticAdmitted (p : Program) (body : Body) : Bool :=
+  Nat.beq p.pointerWidthBits 64 &&"""
+replacement = """
+noncomputable def singleBodyStaticAdmitted (p : Program) (body : Body) : Bool :=
+  true &&"""
+fixture_module = "BoundaryRefutations"
+theorem_name = "refute_boundary_static_admitted_pointer_width"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "boundary_static_admitted_profile_v1"
+target_file = "trusted/lean/Trusted/MirSemantics/State.lean"
+target_module = "Trusted/MirSemantics/State"
+description = "singleBodyStaticAdmitted enforces mirProfileVersion = 1"
+anchor = "    Nat.beq p.mirProfileVersion 1 &&"
+replacement = "    true &&"
+fixture_module = "BoundaryRefutations"
+theorem_name = "refute_boundary_static_admitted_profile_v1"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "boundary_static_admitted_nonempty_identity"
+target_file = "trusted/lean/Trusted/MirSemantics/State.lean"
+target_module = "Trusted/MirSemantics/State"
+description = "singleBodyStaticAdmitted requires non-empty body.identity"
+anchor = """
+    Nat.beq p.mirProfileVersion 1 &&
+    !stringIsEmpty body.identity &&"""
+replacement = """
+    Nat.beq p.mirProfileVersion 1 &&
+    true &&"""
+fixture_module = "BoundaryRefutations"
+theorem_name = "refute_boundary_static_admitted_nonempty_identity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "boundary_static_admitted_nonempty_blocks"
+target_file = "trusted/lean/Trusted/MirSemantics/State.lean"
+target_module = "Trusted/MirSemantics/State"
+description = "singleBodyStaticAdmitted requires non-empty basicBlocks"
+anchor = """
+    Nat.beq p.mirProfileVersion 1 &&
+    !stringIsEmpty body.identity &&
+    !body.isExternal &&
+    !body.basicBlocks.isEmpty &&"""
+replacement = """
+    Nat.beq p.mirProfileVersion 1 &&
+    !stringIsEmpty body.identity &&
+    !body.isExternal &&
+    true &&"""
+fixture_module = "BoundaryRefutations"
+theorem_name = "refute_boundary_static_admitted_nonempty_blocks"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "boundary_static_admitted_arg_count_bound"
+target_file = "trusted/lean/Trusted/MirSemantics/State.lean"
+target_module = "Trusted/MirSemantics/State"
+description = "singleBodyStaticAdmitted requires argumentCount < locals.length"
+anchor = """
+    Nat.beq p.mirProfileVersion 1 &&
+    !stringIsEmpty body.identity &&
+    !body.isExternal &&
+    !body.basicBlocks.isEmpty &&
+    Nat.blt body.argumentCount body.locals.length &&"""
+replacement = """
+    Nat.beq p.mirProfileVersion 1 &&
+    !stringIsEmpty body.identity &&
+    !body.isExternal &&
+    !body.basicBlocks.isEmpty &&
+    true &&"""
+fixture_module = "BoundaryRefutations"
+theorem_name = "refute_boundary_static_admitted_arg_count_bound"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "single_body_v1_rejects_external_stub"
+target_file = "trusted/lean/Trusted/MirSemantics/State.lean"
+target_module = "Trusted/MirSemantics/State"
+description = "singleBodyStaticAdmitted rejects isExternal = true bodies"
+anchor = """
+    Nat.beq p.mirProfileVersion 1 &&
+    !stringIsEmpty body.identity &&
+    !body.isExternal &&
+    !body.basicBlocks.isEmpty &&"""
+replacement = """
+    Nat.beq p.mirProfileVersion 1 &&
+    !stringIsEmpty body.identity &&
+    true &&
+    !body.basicBlocks.isEmpty &&"""
+fixture_module = "BoundaryRefutations"
+theorem_name = "refute_single_body_v1_rejects_external_stub"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "boundary_static_admitted_storage_bounds"
+target_file = "trusted/lean/Trusted/MirSemantics/State.lean"
+target_module = "Trusted/MirSemantics/State"
+description = "singleBodyStaticAdmitted enforces storageAnnotationsInBounds"
+anchor = """
+    storageAnnotationsInBounds body &&
+    discriminantTypesValid body &&
+    castTypesValid body &&
+    assertConditionTypesValid body &&
+    body.locals.all isSupportedScalarOrUnitTy &&"""
+replacement = """
+    true &&
+    discriminantTypesValid body &&
+    castTypesValid body &&
+    assertConditionTypesValid body &&
+    body.locals.all isSupportedScalarOrUnitTy &&"""
+fixture_module = "BoundaryRefutations"
+theorem_name = "refute_boundary_static_admitted_storage_bounds"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "boundary_static_admitted_discr_types"
+target_file = "trusted/lean/Trusted/MirSemantics/State.lean"
+target_module = "Trusted/MirSemantics/State"
+description = "singleBodyStaticAdmitted enforces discriminantTypesValid"
+anchor = """
+    discriminantTypesValid body &&
+    castTypesValid body &&
+    assertConditionTypesValid body &&
+    body.locals.all isSupportedScalarOrUnitTy &&"""
+replacement = """
+    true &&
+    castTypesValid body &&
+    assertConditionTypesValid body &&
+    body.locals.all isSupportedScalarOrUnitTy &&"""
+fixture_module = "BoundaryRefutations"
+theorem_name = "refute_boundary_static_admitted_discr_types"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "boundary_static_admitted_cast_types"
+target_file = "trusted/lean/Trusted/MirSemantics/State.lean"
+target_module = "Trusted/MirSemantics/State"
+description = "singleBodyStaticAdmitted enforces castTypesValid"
+anchor = """
+    castTypesValid body &&
+    assertConditionTypesValid body &&
+    body.locals.all isSupportedScalarOrUnitTy &&"""
+replacement = """
+    true &&
+    assertConditionTypesValid body &&
+    body.locals.all isSupportedScalarOrUnitTy &&"""
+fixture_module = "BoundaryRefutations"
+theorem_name = "refute_boundary_static_admitted_cast_types"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "boundary_static_admitted_local_types"
+target_file = "trusted/lean/Trusted/MirSemantics/State.lean"
+target_module = "Trusted/MirSemantics/State"
+description = "singleBodyStaticAdmitted enforces supported local types"
+anchor = """
+    body.locals.all isSupportedScalarOrUnitTy &&
+    callsAdmitted p body"""
+replacement = """
+    true &&
+    callsAdmitted p body"""
+fixture_module = "BoundaryRefutations"
+theorem_name = "refute_boundary_static_admitted_local_types"
+needs_wf_helper = false

@@ -1,0 +1,55 @@
+# Copyright 2026 The Fuchsia Authors
+#
+# Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+# <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+# license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+# This file may not be copied, modified, or distributed except according to
+# those terms.
+# rustc-capture extraction guards (extract_misc).
+[[guards]]
+guard_id = "extract_shard_call_ne_terminator_edges"
+target_file = "trusted/rustc-capture/src/shard.rs"
+mode = "unit"
+description = "maybe_shard_manifest adds Call/CallNe terminator edges to the shard call graph"
+anchor = "            out.insert(callee_body.identity().to_owned());"
+replacement = "            let _ = callee_body;"
+unit_test_name = "shard::tests::sharding_follows_call_ne_edges_missing_from_callees"
+
+[[guards]]
+guard_id = "extract_mono_verify_predicates_and_wf"
+target_file = "trusted/rustc-capture/src/mono.rs"
+mode = "capture"
+description = "mono::instantiate_body enforces trait and WF predicates"
+anchor = "    verify_predicates_and_wf(tcx, typing_env, target_def, args, \"target\")?;"
+replacement = "    let _ = verify_predicates_and_wf(tcx, typing_env, target_def, args, \"target\");"
+negative_source = """
+pub fn f<T: ?Sized>() -> u64 { 0 }
+"""
+capture_scope = "instantiate"
+instantiate_json = "{\"path\":\"f\",\"args\":[\"[[u8]]\"]}"
+expected_baseline_diagnostic = "trait or well-formedness predicates unsatisfied"
+
+[[guards]]
+guard_id = "capture_exclude_trait_select_scope"
+target_file = "trusted/rustc-capture/src/lib.rs"
+mode = "capture"
+description = "Args::resolved_scope refuses --exclude-trait when combined with --select or --instantiate"
+anchor = """
+        if !self.exclude_trait.is_empty() {
+            return Err(Failure::unsupported(
+                "--exclude-trait is valid only with --scope crate; \\
+                 cannot be combined with --select or --instantiate",
+            ));
+        }"""
+replacement = """
+        if false && !self.exclude_trait.is_empty() {
+            return Err(Failure::unsupported(
+                "--exclude-trait is valid only with --scope crate; \\
+                 cannot be combined with --select or --instantiate",
+            ));
+        }"""
+negative_source = """
+pub fn selected() -> u64 { 0 }
+"""
+expected_baseline_diagnostic = "--exclude-trait is valid only with --scope crate"
+exclude_traits = ["core::fmt::Debug"]

@@ -1,0 +1,859 @@
+# Copyright 2026 The Fuchsia Authors
+#
+# Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+# <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+# license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+# This file may not be copied, modified, or distributed except according to
+# those terms.
+# MIR semantics guards for Trusted/MirSemantics/CoreContracts.
+[[guards]]
+guard_id = "core_try_branch_result_err_breaks"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "`Result::branch` maps `Err(e)` to `Break(Err(e))`"
+anchor = "          .ok (.adtVal 1 (.tuple [.adtVal 1 (.tuple [e])]), m)"
+replacement = "          .ok (.adtVal 0 (.tuple [e]), m)"
+fixture_module = "StepRefutations"
+theorem_name = "refute_core_try_branch_result"
+
+[[guards]]
+guard_id = "core_try_branch_result_src_shape"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "`Result::branch` checks the source `Result` shape"
+anchor = """
+    if !adtResultShapeV2 ok err vs ||
+        !adtControlFlowV2 ok (adtResultResidualV2 err) dstTy then"""
+replacement = """
+    if false ||
+        !adtControlFlowV2 ok (adtResultResidualV2 err) dstTy then"""
+fixture_module = "StepRefutations"
+theorem_name = "refute_core_try_branch_result"
+
+[[guards]]
+guard_id = "core_try_branch_result_dst"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "`Result::branch` checks the destination `ControlFlow`"
+anchor = "        !adtControlFlowV2 ok (adtResultResidualV2 err) dstTy then"
+replacement = "        false then"
+fixture_module = "StepRefutations"
+theorem_name = "refute_core_try_branch_result"
+
+[[guards]]
+guard_id = "core_adt_result_shape_ok"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "a `Result` shape compares the `Ok` field type"
+anchor = "  | [.struct_ _ [o], .struct_ _ [e]] => MirTy.beq o ok && MirTy.beq e err"
+replacement = "  | [.struct_ _ [_], .struct_ _ [e]] => MirTy.beq e err"
+fixture_module = "StepRefutations"
+theorem_name = "refute_core_try_branch_result"
+
+[[guards]]
+guard_id = "core_adt_result_shape_err"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "a `Result` shape compares the `Err` field type"
+anchor = "  | [.struct_ _ [o], .struct_ _ [e]] => MirTy.beq o ok && MirTy.beq e err"
+replacement = "  | [.struct_ _ [o], .struct_ _ [_]] => MirTy.beq o ok"
+fixture_module = "StepRefutations"
+theorem_name = "refute_core_try_branch_result"
+
+[[guards]]
+guard_id = "core_adt_control_flow_continue"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "a `ControlFlow` shape compares the `Continue` type"
+anchor = "    MirTy.beq c cont && isResidual b"
+replacement = "    isResidual b"
+fixture_module = "StepRefutations"
+theorem_name = "refute_core_try_branch_result"
+
+[[guards]]
+guard_id = "core_adt_control_flow_break"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "a `ControlFlow` shape checks the `Break` residual"
+anchor = "    MirTy.beq c cont && isResidual b"
+replacement = "    MirTy.beq c cont"
+fixture_module = "StepRefutations"
+theorem_name = "refute_core_try_branch_result"
+
+[[guards]]
+guard_id = "core_try_branch_option_none_breaks"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "`Option::branch` maps `None` to `Break(None)`"
+anchor = "      | none => .ok (.adtVal 1 (.tuple [.adtVal 0 (.tuple [])]), m)"
+replacement = "      | none => .ok (.adtVal 0 (.tuple []), m)"
+fixture_module = "StepRefutations"
+theorem_name = "refute_core_try_branch_option"
+
+[[guards]]
+guard_id = "core_try_branch_option_inner"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "`Option::branch` checks the source `Option` type"
+anchor = """
+    if !MirTy.beq inner inInner ||
+        !adtControlFlowV2 inner adtOptionResidualV2 dstTy then"""
+replacement = """
+    if false ||
+        !adtControlFlowV2 inner adtOptionResidualV2 dstTy then"""
+fixture_module = "StepRefutations"
+theorem_name = "refute_core_try_branch_option"
+
+[[guards]]
+guard_id = "core_try_branch_option_dst"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "`Option::branch` checks the destination `ControlFlow`"
+anchor = """
+    if !MirTy.beq inner inInner ||
+        !adtControlFlowV2 inner adtOptionResidualV2 dstTy then"""
+replacement = """
+    if !MirTy.beq inner inInner ||
+        false then"""
+fixture_module = "StepRefutations"
+theorem_name = "refute_core_try_branch_option"
+
+[[guards]]
+guard_id = "core_try_branch_option_adt_some_continues"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "payload-enum `Option::branch` maps `Some(v)` to `Continue(v)`"
+anchor = """
+      | 1, .tuple [v] =>
+        if !tryPayloadValidV2 m inner v then
+          .error .undefined
+        else
+          .ok (.adtVal 0 (.tuple [v]), m)"""
+replacement = """
+      | 1, .tuple [v] =>
+        if !tryPayloadValidV2 m inner v then
+          .error .undefined
+        else
+          .ok (.adtVal 1 (.tuple [v]), m)"""
+fixture_module = "StepRefutations"
+theorem_name = "refute_core_try_branch_option"
+
+[[guards]]
+guard_id = "core_try_branch_option_adt_shape"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "payload-enum `Option::branch` checks the source shape"
+anchor = """
+    if !adtOptionShapeV2 inner vs ||
+        !adtControlFlowV2 inner adtOptionResidualV2 dstTy then"""
+replacement = """
+    if false ||
+        !adtControlFlowV2 inner adtOptionResidualV2 dstTy then"""
+fixture_module = "StepRefutations"
+theorem_name = "refute_core_try_branch_option"
+
+[[guards]]
+guard_id = "core_try_branch_option_adt_dst"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "payload-enum `Option::branch` checks the destination"
+anchor = """
+    if !adtOptionShapeV2 inner vs ||
+        !adtControlFlowV2 inner adtOptionResidualV2 dstTy then"""
+replacement = """
+    if !adtOptionShapeV2 inner vs ||
+        false then"""
+fixture_module = "StepRefutations"
+theorem_name = "refute_core_try_branch_option"
+
+[[guards]]
+guard_id = "core_adt_option_residual"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "`Option<Infallible>` residual holds `!` in `Some`"
+anchor = "  | .adtEnum _ vs => adtOptionShapeV2 .never vs"
+replacement = "  | .adtEnum _ _ => true"
+fixture_module = "StepRefutations"
+theorem_name = "refute_core_try_branch_option"
+
+[[guards]]
+guard_id = "core_from_residual_result_identity"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "`Result::from_residual` requires the identity `From`"
+anchor = "    if !adtResultResidualV2 err resTy then"
+replacement = "    if false then"
+fixture_module = "StepRefutations"
+theorem_name = "refute_core_from_residual_result"
+
+[[guards]]
+guard_id = "core_from_residual_result_dst"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "`Result::from_residual` checks the destination `Result`"
+anchor = """
+        if !adtResultShapeV2 ok err vs then
+          .error .unsupported"""
+replacement = """
+        if false then
+          .error .unsupported"""
+fixture_module = "StepRefutations"
+theorem_name = "refute_core_from_residual_result"
+
+[[guards]]
+guard_id = "core_try_payload_refs_valid"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "`tryPayloadValidV2` validates payload references/handles in memory"
+anchor = "  refsValidInMem m ty v && spansPairwiseDisjoint (valueAccessSpans m ty v)"
+replacement = "  spansPairwiseDisjoint (valueAccessSpans m ty v)"
+fixture_module = "StepRefutations"
+theorem_name = "refute_core_try_payload_valid"
+
+[[guards]]
+guard_id = "core_try_payload_spans_disjoint"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "`tryPayloadValidV2` checks pairwise disjointness of payload access spans"
+anchor = "  refsValidInMem m ty v && spansPairwiseDisjoint (valueAccessSpans m ty v)"
+replacement = "  refsValidInMem m ty v"
+fixture_module = "StepRefutations"
+theorem_name = "refute_core_try_payload_valid"
+
+[[guards]]
+guard_id = "core_try_branch_result_ok_valid"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "`Result::branch` validates `Ok` payload at call boundary"
+anchor = """
+      | 0, .tuple [v] =>
+        if !tryPayloadValidV2 m ok v then"""
+replacement = """
+      | 0, .tuple [v] =>
+        if false then"""
+fixture_module = "StepRefutations"
+theorem_name = "refute_core_try_payload_valid"
+
+[[guards]]
+guard_id = "core_try_branch_result_err_valid"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "`Result::branch` validates `Err` payload at call boundary"
+anchor = """
+      | 1, .tuple [e] =>
+        if !tryPayloadValidV2 m err e then"""
+replacement = """
+      | 1, .tuple [e] =>
+        if false then"""
+fixture_module = "StepRefutations"
+theorem_name = "refute_core_try_payload_valid"
+
+[[guards]]
+guard_id = "core_try_branch_option_valid"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "`Option::branch` validates `.option` `Some` payload at call boundary"
+anchor = """
+      | some v =>
+        if !tryPayloadValidV2 m inner v then"""
+replacement = """
+      | some v =>
+        if false then"""
+fixture_module = "StepRefutations"
+theorem_name = "refute_core_try_payload_valid"
+
+[[guards]]
+guard_id = "core_try_branch_option_adt_valid"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "`Option::branch` validates payload-enum `Some` payload at call boundary"
+anchor = """
+      | 1, .tuple [v] =>
+        if !tryPayloadValidV2 m inner v then"""
+replacement = """
+      | 1, .tuple [v] =>
+        if false then"""
+fixture_module = "StepRefutations"
+theorem_name = "refute_core_try_payload_valid"
+
+[[guards]]
+guard_id = "core_from_residual_result_valid"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "`Result::from_residual` validates `Err` payload at call boundary"
+anchor = "        else if !tryPayloadValidV2 m err e then"
+replacement = "        else if false then"
+fixture_module = "StepRefutations"
+theorem_name = "refute_core_try_payload_valid"
+
+[[guards]]
+guard_id = "core_from_residual_option_residual"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "`Option::from_residual` checks the residual type"
+anchor = "    if !adtOptionResidualV2 resTy then"
+replacement = "    if false then"
+fixture_module = "StepRefutations"
+theorem_name = "refute_core_from_residual_option"
+
+[[guards]]
+guard_id = "core_from_residual_option_dst"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "`Option::from_residual` checks the destination `Option`"
+anchor = "        if MirTy.beq dInner inner then .ok (.optionVal none, m)"
+replacement = "        if true then .ok (.optionVal none, m)"
+fixture_module = "StepRefutations"
+theorem_name = "refute_core_from_residual_option"
+
+[[guards]]
+guard_id = "core_from_residual_option_adt_dst"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "`Option::from_residual` checks a payload-enum destination"
+anchor = "        if adtOptionShapeV2 inner vs then .ok (.adtVal 0 (.tuple []), m)"
+replacement = "        if true then .ok (.adtVal 0 (.tuple []), m)"
+fixture_module = "StepRefutations"
+theorem_name = "refute_core_from_residual_option"
+
+[[guards]]
+guard_id = "core_contracts_slice_subslice_in_mut"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "execSliceSubsliceOutcome validates the input slice reference at its own mutability"
+anchor = """
+    match refValidInMem m inMut (.slice elem) (.slicePtr p len) with
+    | .error k => .fault k
+    | .ok () =>
+      if !Nat.ble startOff endOff || !Nat.ble endOff len.toNat then"""
+replacement = """
+    match refValidInMem m reqMut (.slice elem) (.slicePtr p len) with
+    | .error k => .fault k
+    | .ok () =>
+      if !Nat.ble startOff endOff || !Nat.ble endOff len.toNat then"""
+fixture_module = "StepRefutations"
+theorem_name = "refute_core_contracts_slice_subslice_in_mut"
+
+[[guards]]
+guard_id = "core_contracts_slice_split_at_in_mut"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "execSliceSplitAtOutcome validates the input slice reference at its own mutability"
+anchor = """
+    match refValidInMem m inMut (.slice elem) (.slicePtr p len) with
+    | .error k => .fault k
+    | .ok () =>
+      if !Nat.ble mid len.toNat then"""
+replacement = """
+    match refValidInMem m reqMut (.slice elem) (.slicePtr p len) with
+    | .error k => .fault k
+    | .ok () =>
+      if !Nat.ble mid len.toNat then"""
+fixture_module = "StepRefutations"
+theorem_name = "refute_core_contracts_slice_split_at_in_mut"
+
+[[guards]]
+guard_id = "core_contracts_i128_host_overflow"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "truncateScalarWithHostOverflow detects 128-bit mathematical overflow via intHostOverflow before BitVec 128 carrier truncation"
+anchor = """
+  match truncateScalar w s value with
+  | .error k => .error k
+  | .ok (sv, truncOvf) => .ok (sv, intHostOverflow s value || truncOvf)"""
+replacement = """
+  match truncateScalar w s value with
+  | .error k => .error k
+  | .ok (sv, truncOvf) => .ok (sv, truncOvf)"""
+fixture_module = "StepRefutations"
+theorem_name = "refute_core_contracts_i128_host_overflow"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "core_adt_option_shape"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "adtOptionShapeV2 requires the Option<inner> variant shape"
+anchor = "  | [.struct_ _ [], .struct_ _ [t]] => MirTy.beq t inner"
+replacement = "  | [.struct_ _ [], .struct_ _ [_]] => true"
+fixture_module = "StepRefutations"
+theorem_name = "refute_core_adt_option_shape"
+
+[[guards]]
+guard_id = "core_contracts_option_unwrap_refs_valid"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "execCoreContractOpOutcome .optionUnwrap validates unwrapped Option<&T> reference payloads via refsValidInMem"
+anchor = """
+      | some v =>
+        if !refsValidInMem m inner v then
+          .fault .undefined
+        else
+          .ok v m"""
+replacement = """
+      | some v =>
+        if false then
+          .fault .undefined
+        else
+          .ok v m"""
+fixture_module = "StepRefutations"
+theorem_name = "refute_core_contracts_option_unwrap_refs_valid"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "core_contracts_mem_replace_readonly_zst"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "execMemReplace accepts a zero-sized pointee in a .shared .rodata allocation (Nat.blt 0 lay.size)"
+anchor = """
+          if !a.live || (Nat.blt 0 lay.size &&
+              !Mutability.beq a.mutability .mut) then
+            .error .undefined"""
+replacement = """
+          if !a.live || (true &&
+              !Mutability.beq a.mutability .mut) then
+            .error .undefined"""
+fixture_module = "StepRefutations"
+theorem_name = "refute_core_contracts_mem_replace_readonly_zst"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "core_contracts_next_power_of_two_overflow_trap"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "execNextPowerOfTwo traps via corePanicTrap when self exceeds 2^(BITS - 1)"
+anchor = """
+  if Nat.blt (Nat.pow 2 (w.bitWidth - 1)) bits then
+    .error corePanicTrap"""
+replacement = """
+  if false then
+    .error corePanicTrap"""
+fixture_module = "StepRefutations"
+theorem_name = "refute_core_contracts_next_power_of_two_overflow_trap"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "core_contracts_next_multiple_of_div_zero_trap"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "execNextMultipleOf traps via corePanicTrap when rhs is 0"
+anchor = """
+  if Nat.beq r 0 then
+    .error corePanicTrap"""
+replacement = """
+  if false then
+    .error corePanicTrap"""
+fixture_module = "StepRefutations"
+theorem_name = "refute_core_contracts_next_multiple_of_div_zero_trap"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "core_contracts_next_multiple_of_overflow_trap"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "execNextMultipleOf traps via corePanicTrap when the rounded result overflows w.bitWidth"
+anchor = """
+    if Nat.ble (Nat.pow 2 w.bitWidth) res then
+      .error corePanicTrap"""
+replacement = """
+    if false then
+      .error corePanicTrap"""
+fixture_module = "StepRefutations"
+theorem_name = "refute_core_contracts_next_multiple_of_overflow_trap"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "core_contracts_next_power_of_two_unsigned_only"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "execCoreContractOpOutcome rejects signed operands on .numNextPowerOfTwo as .unsupported"
+anchor = """
+  | .numNextPowerOfTwo w s, [(.int lw ls, .scalar lSv)] =>
+    if s || ls || !IntWidth.beq w lw || !MirTy.beq dstTy (.int w false) then"""
+replacement = """
+  | .numNextPowerOfTwo w s, [(.int lw ls, .scalar lSv)] =>
+    if false || !IntWidth.beq w lw || !MirTy.beq dstTy (.int w false) then"""
+fixture_module = "StepRefutations"
+theorem_name = "refute_core_contracts_next_power_of_two_unsigned_only"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "core_contracts_next_multiple_of_unsigned_only"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "execCoreContractOpOutcome rejects signed operands on .numNextMultipleOf as .unsupported"
+anchor = """
+  | .numNextMultipleOf w s,
+      [(.int lw ls, .scalar lSv), (.int rw rs, .scalar rSv)] =>
+    if s || ls || rs || !IntWidth.beq w lw || !IntWidth.beq w rw ||"""
+replacement = """
+  | .numNextMultipleOf w s,
+      [(.int lw ls, .scalar lSv), (.int rw rs, .scalar rSv)] =>
+    if false || !IntWidth.beq w lw || !IntWidth.beq w rw ||"""
+fixture_module = "StepRefutations"
+theorem_name = "refute_core_contracts_next_multiple_of_unsigned_only"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "core_contracts_cmp_min_tie_break"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "Ord::min returns self (lSv) when both operands decode equal"
+anchor = "    else if decide (decodeScalar lSv ≤ decodeScalar rSv) then"
+replacement = "    else if decide (decodeScalar lSv < decodeScalar rSv) then"
+fixture_module = "StepRefutations"
+theorem_name = "refute_core_contracts_cmp_min_tie_break"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "core_contracts_cmp_max_tie_break"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "Ord::max returns other (rSv) when both operands decode equal"
+anchor = "    else if decide (decodeScalar rSv < decodeScalar lSv) then"
+replacement = "    else if decide (decodeScalar rSv ≤ decodeScalar lSv) then"
+fixture_module = "StepRefutations"
+theorem_name = "refute_core_contracts_cmp_max_tie_break"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "core_contracts_div_ceil_div_zero_trap"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "execCoreContractOpOutcome .numDivCeil traps via corePanicTrap when rhs = 0"
+anchor = """
+      if Nat.beq r 0 then
+        .error corePanicTrap
+      else
+        let d := Nat.div l r"""
+replacement = """
+      if false then
+        .error corePanicTrap
+      else
+        let d := Nat.div l r"""
+fixture_module = "StepRefutations"
+theorem_name = "refute_core_contracts_div_ceil_div_zero_trap"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "core_contracts_div_ceil_unsigned_only"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "execCoreContractOpOutcome rejects signed operands on .numDivCeil as .unsupported"
+anchor = """
+  | .numDivCeil w s,
+      [(.int lw ls, .scalar lSv), (.int rw rs, .scalar rSv)] =>
+    if s || ls || rs || !IntWidth.beq w lw || !IntWidth.beq w rw ||"""
+replacement = """
+  | .numDivCeil w s,
+      [(.int lw ls, .scalar lSv), (.int rw rs, .scalar rSv)] =>
+    if false || !IntWidth.beq w lw || !IntWidth.beq w rw ||"""
+fixture_module = "StepRefutations"
+theorem_name = "refute_core_contracts_div_ceil_unsigned_only"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "core_contracts_checked_shl_oob_none"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "execCoreContractOpOutcome .numCheckedShl returns None when rhs >= BITS"
+anchor = """
+      let amt := (truncateBits .i32 rSv.bits).toNat
+      if !Nat.blt amt w.bitWidth then
+        .ok (.optionVal none, m)"""
+replacement = """
+      let amt := (truncateBits .i32 rSv.bits).toNat
+      if false then
+        .ok (.optionVal none, m)"""
+fixture_module = "StepRefutations"
+theorem_name = "refute_core_contracts_checked_shl_oob_none"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "core_contracts_leading_zeros_bit_test"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "leadingZerosFrom stops at the most-significant set bit for u32 and u64 leading_zeros"
+anchor = "    if Nat.beq (Nat.land (Nat.shiftRight bits n) 1) 1 then 0"
+replacement = "    if false then 0"
+fixture_module = "StepRefutations"
+theorem_name = "refute_core_contracts_leading_zeros_u32_u64"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "core_contracts_leading_zeros_width"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "numLeadingZeros scans w.bitWidth bits (64 for u64 vs 32 for u32)"
+anchor = "      let count := leadingZerosFrom bits w.bitWidth"
+replacement = "      let count := leadingZerosFrom bits 32"
+fixture_module = "StepRefutations"
+theorem_name = "refute_core_contracts_leading_zeros_u32_u64"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "core_contracts_count_ones_bit_count"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "countOnesFrom accumulates each set bit across w.bitWidth"
+anchor = "  | n + 1 => Nat.land bits 1 + countOnesFrom (Nat.shiftRight bits 1) n"
+replacement = "  | n + 1 => countOnesFrom (Nat.shiftRight bits 1) n"
+fixture_module = "StepRefutations"
+theorem_name = "refute_core_contracts_count_ones"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "core_contracts_trailing_zeros_bit_test"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "trailingZerosFrom stops at the least-significant set bit"
+anchor = "    if Nat.beq (Nat.land bits 1) 1 then 0"
+replacement = "    if false then 0"
+fixture_module = "StepRefutations"
+theorem_name = "refute_core_contracts_trailing_zeros"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "core_contracts_is_multiple_of_zero_rhs"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "numIsMultipleOf returns (self == 0) when rhs = 0 instead of returning false unconditionally"
+anchor = "      if Nat.beq r 0 then .ok (.bool (Nat.beq l 0), m)"
+replacement = "      if Nat.beq r 0 then .ok (.bool false, m)"
+fixture_module = "StepRefutations"
+theorem_name = "refute_core_contracts_is_multiple_of_zero_rhs"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "core_contracts_is_multiple_of_unsigned_only"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "execCoreContractOpOutcome .numIsMultipleOf rejects signed integers as .unsupported"
+anchor = """
+  | .numIsMultipleOf w s,
+      [(.int lw ls, .scalar lSv), (.int rw rs, .scalar rSv)] =>
+    if s || ls || rs || !IntWidth.beq w lw || !IntWidth.beq w rw ||"""
+replacement = """
+  | .numIsMultipleOf w s,
+      [(.int lw ls, .scalar lSv), (.int rw rs, .scalar rSv)] =>
+    if false || !IntWidth.beq w lw || !IntWidth.beq w rw ||"""
+fixture_module = "StepRefutations"
+theorem_name = "refute_core_contracts_is_multiple_of_unsigned_only"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "core_contracts_split_at_mut_bounds_panic"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "execSliceSplitAtOutcome returns .panicked when mid > len instead of constructing out-of-bounds subslices"
+anchor = """
+      if !Nat.ble mid len.toNat then
+        .panicked"""
+replacement = """
+      if false then
+        .panicked"""
+fixture_module = "StepRefutations"
+theorem_name = "refute_core_contracts_split_at_mut_bounds_panic"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "core_contracts_split_at_mut_no_shared_upgrade"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "execSliceSplitAtOutcome rejects upgrading a shared &[T] input slice into (&mut [T], &mut [T])"
+anchor = """
+  else if Mutability.beq inMut .shared && Mutability.beq reqMut .mut then
+    .fault .undefined
+  else
+    match refValidInMem m inMut (.slice elem) (.slicePtr p len) with
+    | .error k => .fault k
+    | .ok () =>
+      if !Nat.ble mid len.toNat then"""
+replacement = """
+  else if false then
+    .fault .undefined
+  else
+    match refValidInMem m inMut (.slice elem) (.slicePtr p len) with
+    | .error k => .fault k
+    | .ok () =>
+      if !Nat.ble mid len.toNat then"""
+fixture_module = "StepRefutations"
+theorem_name = "refute_core_contracts_split_at_mut_no_shared_upgrade"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "core_contracts_split_at_mut_suffix_offset_disjoint"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "execSliceSplitAtOutcome advances the suffix pointer by mid elements so the prefix and suffix &mut spans are disjoint"
+anchor = "          match ptrAddInMem m lay.size p mid with"
+replacement = "          match ptrAddInMem m lay.size p 0 with"
+fixture_module = "StepRefutations"
+theorem_name = "refute_core_contracts_split_at_mut_suffix_offset_disjoint"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "core_contracts_split_at_mut_suffix_len_union"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "execSliceSplitAtOutcome sets suffix length to len - mid so the union of prefix and suffix equals the input span"
+anchor = "            let suffixVal := Val.slicePtr p' (UInt64.ofNat (len.toNat - mid))"
+replacement = "            let suffixVal := Val.slicePtr p' len"
+fixture_module = "StepRefutations"
+theorem_name = "refute_core_contracts_split_at_mut_suffix_len_union"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "core_contracts_array_subslice_len_u64_bound"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "execArraySubsliceOutcome rejects array lengths >= 2^64 before converting len to UInt64"
+anchor = """
+noncomputable def execArraySubsliceOutcome (m : MemoryState)
+    (reqMut inMut : Mutability) (elem : MirTy) (len : Nat) (p : PtrVal)
+    (startOff endOff : Nat) : CoreCallOutcome :=
+  if !Nat.blt len (Nat.pow 2 64) then"""
+replacement = """
+noncomputable def execArraySubsliceOutcome (m : MemoryState)
+    (reqMut inMut : Mutability) (elem : MirTy) (len : Nat) (p : PtrVal)
+    (startOff endOff : Nat) : CoreCallOutcome :=
+  if false then"""
+fixture_module = "StepRefutations"
+theorem_name = "refute_core_contracts_array_subslice_len_u64_bound"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "core_contracts_subslice_oob_panics"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "execSliceSubsliceOutcome reports an out-of-bounds range as a panic, not a fault"
+anchor = """
+      if !Nat.ble startOff endOff || !Nat.ble endOff len.toNat then
+        .panicked"""
+replacement = """
+      if !Nat.ble startOff endOff || !Nat.ble endOff len.toNat then
+        .fault .unsupported"""
+fixture_module = "StepRefutations"
+theorem_name = "refute_core_contracts_subslice_oob_panics"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "core_contracts_split_at_oob_panics"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "execSliceSplitAtOutcome reports mid > len as a panic, not a fault"
+anchor = """
+      if !Nat.ble mid len.toNat then
+        .panicked"""
+replacement = """
+      if !Nat.ble mid len.toNat then
+        .fault .unsupported"""
+fixture_module = "StepRefutations"
+theorem_name = "refute_core_contracts_split_at_oob_panics"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "core_contracts_option_unwrap_none_panics"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "execCoreContractOpOutcome reports Option::unwrap on None as a panic, not a fault"
+anchor = "      | none => .panicked"
+replacement = "      | none => .fault .unsupported"
+fixture_module = "StepRefutations"
+theorem_name = "refute_core_contracts_option_unwrap_none_panics"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "core_contracts_default_val_dst_type"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "CoreCallOp.defaultVal checks destination type matches op type"
+anchor = """
+  | .defaultVal (.int w s), [] =>
+    if !MirTy.beq dstTy (.int w s) then
+      .error .unsupported"""
+replacement = """
+  | .defaultVal (.int w s), [] =>
+    if false then
+      .error .unsupported"""
+fixture_module = "StepRefutations"
+theorem_name = "refute_core_contracts_default_val_dst_type"
+
+[[guards]]
+guard_id = "core_contracts_ref_int_partial_eq_second_arg"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "CoreCallOp.refIntPartialEq validates and reads the second &&int arg"
+anchor = """
+      match loadRefIntV2 m w s p1, loadRefIntV2 m w s p2 with
+      | .error k, _ => .error k
+      | _, .error k => .error k"""
+replacement = """
+      match loadRefIntV2 m w s p1, loadRefIntV2 m w s p1 with
+      | .error k, _ => .error k
+      | _, .error k => .error k"""
+fixture_module = "StepRefutations"
+theorem_name = "refute_core_contracts_ref_int_partial_eq_second_arg"
+
+[[guards]]
+guard_id = "core_contracts_unit_partial_eq_validates_refs"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "CoreCallOp.unitPartialEq validates both &() references"
+anchor = """
+      match refValidInMem m m1 .unit (.ptr p1),
+          refValidInMem m m2 .unit (.ptr p2) with"""
+replacement = """
+      match (.ok () : Except FaultKind Unit),
+          refValidInMem m m2 .unit (.ptr p2) with"""
+fixture_module = "StepRefutations"
+theorem_name = "refute_core_contracts_unit_partial_eq_validates_refs"
+
+[[guards]]
+guard_id = "core_scalar_clone_prim_only"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "`CoreCallOp.scalarClone` restricts `ty` to primitive Copy scalars"
+anchor = """
+    if !isPrim || !MirTy.beq ty pt || !MirTy.beq dstTy ty then
+      .error .unsupported"""
+replacement = """
+    if false || !MirTy.beq ty pt || !MirTy.beq dstTy ty then
+      .error .unsupported"""
+fixture_module = "StepRefutations"
+theorem_name = "refute_core_scalar_clone_prim_only"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "core_scalar_clone_ty_match"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "`CoreCallOp.scalarClone` checks receiver pointee and destination match `ty`"
+anchor = """
+    if !isPrim || !MirTy.beq ty pt || !MirTy.beq dstTy ty then
+      .error .unsupported"""
+replacement = """
+    if !isPrim then
+      .error .unsupported"""
+fixture_module = "StepRefutations"
+theorem_name = "refute_core_scalar_clone_ty_match"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "core_scalar_clone_invalid_bytes"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "`CoreCallOp.scalarClone` faults `.undefined` when `loadIndirectV2` returns `none`"
+anchor = """
+        match loadIndirectV2 m ty ⟨aid, p.offsetBytes.toNat⟩ with
+        | .error k => .error k
+        | .ok (some v) => .ok (v, m)
+        | .ok none => .error .undefined"""
+replacement = """
+        match loadIndirectV2 m ty ⟨aid, p.offsetBytes.toNat⟩ with
+        | .error k => .error k
+        | .ok (some v) => .ok (v, m)
+        | .ok none => .ok (.bool false, m)"""
+fixture_module = "StepRefutations"
+theorem_name = "refute_core_scalar_clone_invalid_bytes"
+needs_wf_helper = false

@@ -126,5 +126,5 @@ path_prefix = "theory/Anneal/Framework/"
 reason = "Proves Lean linking and canary theorems over Trusted.Framework.AssumedStub rather than parsing JSON envelopes"
 
 [[exemptions]]
-path_prefix = "ci/check_guard_mutation.py"
-reason = "Embedded negative-test source fixture string for guard-mutation harness; not a runtime assume_stub consumer"
+path_prefix = "ci/guard_mutation/"
+reason = "Embedded negative-test source fixture string in TOML guard-mutation shards; not a runtime assume_stub consumer"

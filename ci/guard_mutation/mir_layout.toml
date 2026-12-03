@@ -1,0 +1,329 @@
+# Copyright 2026 The Fuchsia Authors
+#
+# Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+# <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+# license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+# This file may not be copied, modified, or distributed except according to
+# those terms.
+# MIR semantics guards for Trusted/MirSemantics/Layout.
+[[guards]]
+guard_id = "layout_adt_single_other_uninhabited"
+target_file = "trusted/lean/Trusted/MirSemantics/Layout.lean"
+target_module = "Trusted/MirSemantics/Layout"
+description = "an untagged payload enum's other variants are uninhabited"
+anchor = "        (!adtSingleOtherVariantV2 l i || fieldsHaveNeverV2 fs) &&"
+replacement = "        true &&"
+fixture_module = "LayoutRefutations"
+theorem_name = "refute_layout_adt_single_other_uninhabited"
+sanity_module = "LayoutSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "layout_adt_single_head_index"
+target_file = "trusted/lean/Trusted/MirSemantics/Layout.lean"
+target_module = "Trusted/MirSemantics/Layout"
+description = "an untagged payload enum names one of its variants"
+anchor = "      Nat.blt l.tagValidStart n && Nat.beq l.tagValidStart l.tagValidEnd"
+replacement = "      true"
+fixture_module = "LayoutRefutations"
+theorem_name = "refute_layout_adt_single_head_index"
+sanity_module = "LayoutSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "layout_unadmitted_enum_none"
+target_file = "trusted/lean/Trusted/MirSemantics/Layout.lean"
+target_module = "Trusted/MirSemantics/Layout"
+description = "layoutOfTy returns none for unadmitted fieldless enums"
+anchor = """
+  | .enum ety =>
+    if !enumAdmitted ety then
+      none"""
+replacement = """
+  | .enum ety =>
+    if false then
+      none"""
+fixture_module = "LayoutRefutations"
+theorem_name = "refute_layout_unadmitted_enum_none"
+sanity_module = "LayoutSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "layout_unsupported_ty_none"
+target_file = "trusted/lean/Trusted/MirSemantics/Layout.lean"
+target_module = "Trusted/MirSemantics/Layout"
+description = "layoutOfTy returns none for unsupported types"
+anchor = """
+  | .tuple [.int w _, .bool] => some (overflowPairLayout w)
+  | _ => none"""
+replacement = """
+  | .tuple [.int w _, .bool] => some (overflowPairLayout w)
+  | _ => some ⟨0, 0⟩"""
+fixture_module = "LayoutRefutations"
+theorem_name = "refute_layout_unsupported_ty_none"
+sanity_module = "LayoutSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "layout_int_i16_align"
+target_file = "trusted/lean/Trusted/MirSemantics/Layout.lean"
+target_module = "Trusted/MirSemantics/Layout"
+description = "intLayout 2-byte alignment for i16/u16 (function-level; unobs. in v1)"
+anchor = "  | .i16 => ⟨2, 1⟩"
+replacement = "  | .i16 => ⟨2, 0⟩"
+fixture_module = "LayoutRefutations"
+theorem_name = "refute_layout_int_i16_align"
+sanity_module = "LayoutSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "layout_int_i32_align"
+target_file = "trusted/lean/Trusted/MirSemantics/Layout.lean"
+target_module = "Trusted/MirSemantics/Layout"
+description = "intLayout 4-byte alignment for i32/u32 (function-level; unobs. in v1)"
+anchor = "  | .i32 => ⟨4, 2⟩"
+replacement = "  | .i32 => ⟨4, 0⟩"
+fixture_module = "LayoutRefutations"
+theorem_name = "refute_layout_int_i32_align"
+sanity_module = "LayoutSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "layout_int_i64_isize_align"
+target_file = "trusted/lean/Trusted/MirSemantics/Layout.lean"
+target_module = "Trusted/MirSemantics/Layout"
+description = "intLayout 8-byte alignment for i64/isize (function-level; unobs. in v1)"
+anchor = "  | .i64 | .isize => ⟨8, 3⟩"
+replacement = "  | .i64 | .isize => ⟨8, 0⟩"
+fixture_module = "LayoutRefutations"
+theorem_name = "refute_layout_int_i64_isize_align"
+sanity_module = "LayoutSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "layout_int_i128_align"
+target_file = "trusted/lean/Trusted/MirSemantics/Layout.lean"
+target_module = "Trusted/MirSemantics/Layout"
+description = "intLayout 16-byte alignment for i128/u128 (function-level; unobs. in v1)"
+anchor = "  | .i128 => ⟨16, 4⟩"
+replacement = "  | .i128 => ⟨16, 0⟩"
+fixture_module = "LayoutRefutations"
+theorem_name = "refute_layout_int_i128_align"
+sanity_module = "LayoutSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "layout_char_align"
+target_file = "trusted/lean/Trusted/MirSemantics/Layout.lean"
+target_module = "Trusted/MirSemantics/Layout"
+description = "layoutOfTy 4-byte alignment for char (function-level; unobs. in v1)"
+anchor = "  | .char => some ⟨4, 2⟩"
+replacement = "  | .char => some ⟨4, 0⟩"
+fixture_module = "LayoutRefutations"
+theorem_name = "refute_layout_char_align"
+sanity_module = "LayoutSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "layout_overflow_pair_align"
+target_file = "trusted/lean/Trusted/MirSemantics/Layout.lean"
+target_module = "Trusted/MirSemantics/Layout"
+description = "overflowPairLayout ABI alignment (function-level; unobs. in v1)"
+anchor = """
+noncomputable def overflowPairLayout (w : IntWidth) : LayoutData :=
+  ⟨2 * (intLayout w).size, (intLayout w).alignLog2⟩"""
+replacement = """
+noncomputable def overflowPairLayout (w : IntWidth) : LayoutData :=
+  ⟨2 * (intLayout w).size, 0⟩"""
+fixture_module = "LayoutRefutations"
+theorem_name = "refute_layout_overflow_pair_align"
+sanity_module = "LayoutSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "layout_v2_option_int_field"
+target_file = "trusted/lean/Trusted/MirSemantics/Layout.lean"
+target_module = "Trusted/MirSemantics/Layout"
+description = "layoutOfArrayV2 gives an Option<int> field its Option layout"
+anchor = """
+    | .option (.int w s) =>
+      match layoutOfTy (.int w s) with"""
+replacement = """
+    | .option (.int w s) =>
+      match (none : Option LayoutData) with"""
+fixture_module = "LayoutRefutations"
+theorem_name = "refute_layout_v2_option_plain_field"
+sanity_module = "LayoutSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "layout_v2_option_bool_field"
+target_file = "trusted/lean/Trusted/MirSemantics/Layout.lean"
+target_module = "Trusted/MirSemantics/Layout"
+description = "layoutOfArrayV2 gives Option<bool> and Option<()> fields a layout"
+anchor = """
+    | .option .bool | .option .unit => some ⟨1, 0⟩
+    | .option (.int w s) =>"""
+replacement = """
+    | .option .bool | .option .unit => none
+    | .option (.int w s) =>"""
+fixture_module = "LayoutRefutations"
+theorem_name = "refute_layout_v2_option_plain_field"
+sanity_module = "LayoutSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "layout_adt_tag_overlap"
+target_file = "trusted/lean/Trusted/MirSemantics/Layout.lean"
+target_module = "Trusted/MirSemantics/Layout"
+description = "adtVariantWfV2 keeps a tagged variant's fields off the tag"
+anchor = """
+            (!adtVariantTaggedV2 l i ||
+              natSpanDisjointWith (adtTagSpanV2 l) spans)"""
+replacement = "            true"
+fixture_module = "LayoutRefutations"
+theorem_name = "refute_layout_adt_tag_overlap"
+sanity_module = "LayoutSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "layout_adt_direct_roundtrip"
+target_file = "trusted/lean/Trusted/MirSemantics/Layout.lean"
+target_module = "Trusted/MirSemantics/Layout"
+description = "adtEnumHeadWfV2 requires direct discriminants to round-trip through the tag"
+anchor = """
+      tagFits && ds.all (fun d =>
+        let dBits := BitVec.ofNat 128 d
+        tagBitsToDiscrBits l.tagWidth l.tagSigned l.discrWidth
+          (truncateBits l.tagWidth dBits) == dBits)"""
+replacement = "      tagFits"
+fixture_module = "LayoutRefutations"
+theorem_name = "refute_layout_adt_direct_roundtrip"
+sanity_module = "LayoutSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "layout_adt_niche_discriminants"
+target_file = "trusted/lean/Trusted/MirSemantics/Layout.lean"
+target_module = "Trusted/MirSemantics/Layout"
+description = "adtEnumHeadWfV2 requires a niche enum's discriminants to be its variant indices"
+anchor = "        natListBeq ds (natRangeFrom 0 n)"
+replacement = "        true"
+fixture_module = "LayoutRefutations"
+theorem_name = "refute_layout_adt_niche_discriminants"
+sanity_module = "LayoutSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "layout_adt_tag_in_bounds"
+target_file = "trusted/lean/Trusted/MirSemantics/Layout.lean"
+target_module = "Trusted/MirSemantics/Layout"
+description = "adtEnumHeadWfV2 requires the tag to lie inside the enum"
+anchor = "    Nat.ble (l.tagOffset + l.tagWidth.byteSize) l.size &&"
+replacement = "    true &&"
+fixture_module = "LayoutRefutations"
+theorem_name = "refute_layout_adt_tag_in_bounds"
+sanity_module = "LayoutSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "layout_v2_struct_overlap"
+target_file = "trusted/lean/Trusted/MirSemantics/Layout.lean"
+target_module = "Trusted/MirSemantics/Layout"
+description = "layoutOfArrayV2 rejects struct layouts with overlapping fields"
+anchor = """
+            Nat.beq (Nat.mod l.size (Nat.pow 2 l.alignLog2)) 0 &&
+            natSpansPairwiseDisjoint spans then"""
+replacement = """
+            Nat.beq (Nat.mod l.size (Nat.pow 2 l.alignLog2)) 0 &&
+            true then"""
+fixture_module = "LayoutRefutations"
+theorem_name = "refute_layout_v2_struct_overlap"
+sanity_module = "LayoutSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "layout_v2_struct_misaligned"
+target_file = "trusted/lean/Trusted/MirSemantics/Layout.lean"
+target_module = "Trusted/MirSemantics/Layout"
+description = "structFieldSpansV2 rejects misaligned struct field offsets"
+anchor = """
+        if Nat.ble (off + lay.size) size && Nat.ble lay.alignLog2 alignLog2 &&
+            Nat.beq (Nat.mod off (Nat.pow 2 lay.alignLog2)) 0 then"""
+replacement = """
+        if Nat.ble (off + lay.size) size && Nat.ble lay.alignLog2 alignLog2 &&
+            true then"""
+fixture_module = "LayoutRefutations"
+theorem_name = "refute_layout_v2_struct_misaligned"
+sanity_module = "LayoutSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "layout_v2_struct_align_max"
+target_file = "trusted/lean/Trusted/MirSemantics/Layout.lean"
+target_module = "Trusted/MirSemantics/Layout"
+description = "layoutOfArrayV2 rejects struct layouts with alignLog2 > 29 (Align::MAX)"
+anchor = """
+        if Nat.blt l.size structSizeBound &&
+            Nat.ble l.alignLog2 29 &&
+            Nat.beq (Nat.mod l.size (Nat.pow 2 l.alignLog2)) 0 &&"""
+replacement = """
+        if Nat.blt l.size structSizeBound &&
+            true &&
+            Nat.beq (Nat.mod l.size (Nat.pow 2 l.alignLog2)) 0 &&"""
+fixture_module = "LayoutRefutations"
+theorem_name = "refute_layout_v2_struct_align_max"
+sanity_module = "LayoutSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "layout_adt_align_max"
+target_file = "trusted/lean/Trusted/MirSemantics/Layout.lean"
+target_module = "Trusted/MirSemantics/Layout"
+description = "adtEnumHeadWfV2 rejects payload enum layouts with alignLog2 > 29 (Align::MAX)"
+anchor = """
+    Nat.blt l.size structSizeBound &&
+    Nat.ble l.alignLog2 29 &&
+    Nat.beq (Nat.mod l.size (Nat.pow 2 l.alignLog2)) 0 &&"""
+replacement = """
+    Nat.blt l.size structSizeBound &&
+    true &&
+    Nat.beq (Nat.mod l.size (Nat.pow 2 l.alignLog2)) 0 &&"""
+fixture_module = "LayoutRefutations"
+theorem_name = "refute_layout_adt_align_max"
+sanity_module = "LayoutSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "layout_v2_rec_self_none"
+target_file = "trusted/lean/Trusted/MirSemantics/Layout.lean"
+target_module = "Trusted/MirSemantics/Layout"
+description = "layoutOfTyV2 gives an inline recursive occurrence no layout"
+anchor = """
+    | .recSelf _ => none
+    | _ => layoutOfPtrOrRangeV2 ty"""
+replacement = """
+    | .recSelf _ => some ⟨8, 3⟩
+    | _ => layoutOfPtrOrRangeV2 ty"""
+fixture_module = "LayoutRefutations"
+theorem_name = "refute_layout_v2_rec_self_none"
+sanity_module = "LayoutSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "layout_v2_rec_self_field_none"
+target_file = "trusted/lean/Trusted/MirSemantics/Layout.lean"
+target_module = "Trusted/MirSemantics/Layout"
+description = "layoutOfArrayV2 gives an inline recursive field no layout"
+anchor = """
+    | .recAdt _ defn => layoutOfArrayV2 defn
+    | .recSelf _ => none
+    | .adtEnum l vs =>"""
+replacement = """
+    | .recAdt _ defn => layoutOfArrayV2 defn
+    | .recSelf _ => some ⟨8, 3⟩
+    | .adtEnum l vs =>"""
+fixture_module = "LayoutRefutations"
+theorem_name = "refute_layout_v2_rec_self_field_none"
+sanity_module = "LayoutSanity"
+needs_wf_helper = false

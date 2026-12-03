@@ -1,0 +1,264 @@
+# Copyright 2026 The Fuchsia Authors
+#
+# Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+# <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+# license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+# This file may not be copied, modified, or distributed except according to
+# those terms.
+# MIR semantics guards for Trusted/MirSemantics/Ops.
+[[guards]]
+guard_id = "ops_shift_unchecked_overflow"
+target_file = "trusted/lean/Trusted/MirSemantics/Ops.lean"
+target_module = "Trusted/MirSemantics/Ops"
+description = "Unchecked shift amount < 0 or >= bitWidth faults UB"
+anchor = """
+    if overflow && op.isUnchecked then
+      .error .undefined"""
+replacement = """
+    if false then
+      .error .undefined"""
+fixture_module = "OpsRefutations"
+theorem_name = "refute_ops_shift_unchecked_overflow"
+
+[[guards]]
+guard_id = "ops_div_rem_by_zero"
+target_file = "trusted/lean/Trusted/MirSemantics/Ops.lean"
+target_module = "Trusted/MirSemantics/Ops"
+description = "Integer division and remainder by zero fault UB"
+anchor = """
+  if isDivOrRem && r == 0 then
+    .error .undefined"""
+replacement = """
+  if false then
+    .error .undefined"""
+fixture_module = "OpsRefutations"
+theorem_name = "refute_ops_div_rem_by_zero"
+
+[[guards]]
+guard_id = "ops_signed_div_rem_min_neg1"
+target_file = "trusted/lean/Trusted/MirSemantics/Ops.lean"
+target_module = "Trusted/MirSemantics/Ops"
+description = "Signed INT_MIN / -1 and INT_MIN % -1 fault UB"
+anchor = """
+  else if s && isDivOrRem && (l == signedMinInt w && r == Neg.neg 1) then
+    .error .undefined"""
+replacement = """
+  else if false then
+    .error .undefined"""
+fixture_module = "OpsRefutations"
+theorem_name = "refute_ops_signed_div_rem_min_neg1"
+
+[[guards]]
+guard_id = "ops_arith_unchecked_overflow"
+target_file = "trusted/lean/Trusted/MirSemantics/Ops.lean"
+target_module = "Trusted/MirSemantics/Ops"
+description = "Unchecked integer add/sub/mul overflow faults UB"
+anchor = """
+        if (hostOverflow || lossy) && op.isUnchecked then
+          .error .undefined"""
+replacement = """
+        if false then
+          .error .undefined"""
+fixture_module = "OpsRefutations"
+theorem_name = "refute_ops_arith_unchecked_overflow"
+
+[[guards]]
+guard_id = "ops_scalar_wf_width_check"
+target_file = "trusted/lean/Trusted/MirSemantics/Ops.lean"
+target_module = "Trusted/MirSemantics/Ops"
+description = "ScalarVal.wf enforces bits fit within width"
+anchor = """
+noncomputable def wf (v : ScalarVal) : Bool :=
+  truncateBits v.width v.bits == v.bits"""
+replacement = """
+noncomputable def wf (_v : ScalarVal) : Bool :=
+  true"""
+fixture_module = "OpsRefutations"
+theorem_name = "refute_ops_scalar_wf_width_check"
+
+[[guards]]
+guard_id = "ops_arith_host_overflow_signed"
+target_file = "trusted/lean/Trusted/MirSemantics/Ops.lean"
+target_module = "Trusted/MirSemantics/Ops"
+description = "128-bit signed hostOverflow detects i128 unchecked overflow"
+anchor = """
+        if s then
+          decide (result < Neg.neg (HPow.hPow (2 : Int) 127)) ||
+            decide (result ≥ HPow.hPow (2 : Int) 127)"""
+replacement = """
+        if s then
+          false"""
+fixture_module = "OpsRefutations"
+theorem_name = "refute_ops_arith_host_overflow_signed"
+
+[[guards]]
+guard_id = "ops_arith_host_overflow_unsigned"
+target_file = "trusted/lean/Trusted/MirSemantics/Ops.lean"
+target_module = "Trusted/MirSemantics/Ops"
+description = "128-bit unsigned hostOverflow detects u128 unchecked overflow"
+anchor = """
+        else
+          decide (result < 0) || decide (result ≥ HPow.hPow (2 : Int) 128)"""
+replacement = """
+        else
+          false"""
+fixture_module = "OpsRefutations"
+theorem_name = "refute_ops_arith_host_overflow_unsigned"
+
+[[guards]]
+guard_id = "ops_arith_with_overflow_flag"
+target_file = "trusted/lean/Trusted/MirSemantics/Ops.lean"
+target_module = "Trusted/MirSemantics/Ops"
+description = "WithOverflow arithmetic returns accurate overflow boolean"
+anchor = """
+        else if op.isOverflowing then
+          .ok (.tuple [.scalar val, .bool (hostOverflow || lossy)])"""
+replacement = """
+        else if op.isOverflowing then
+          .ok (.tuple [.scalar val, .bool false])"""
+fixture_module = "OpsRefutations"
+theorem_name = "refute_ops_arith_with_overflow_flag"
+
+[[guards]]
+guard_id = "ops_binop_scalar_type_mismatch"
+target_file = "trusted/lean/Trusted/MirSemantics/Ops.lean"
+target_module = "Trusted/MirSemantics/Ops"
+description = "Non-shift scalar BinOp rejects mismatched width/signedness"
+anchor = """
+    else if !(IntWidth.beq l.width r.width && (l.signed == r.signed)) then
+      .error .unsupported"""
+replacement = """
+    else if false then
+      .error .unsupported"""
+fixture_module = "OpsRefutations"
+theorem_name = "refute_ops_binop_scalar_type_mismatch"
+
+[[guards]]
+guard_id = "ops_binop_scalar_unsupported_op"
+target_file = "trusted/lean/Trusted/MirSemantics/Ops.lean"
+target_module = "Trusted/MirSemantics/Ops"
+description = "Scalar evalBinOp rejects unsupported operators like offset"
+anchor = """
+      | .addWithOverflow | .subWithOverflow | .mulWithOverflow =>
+        evalArithOp op w s lInt rInt
+      | _ => .error .unsupported"""
+replacement = """
+      | .addWithOverflow | .subWithOverflow | .mulWithOverflow =>
+        evalArithOp op w s lInt rInt
+      | _ => .ok (.scalar l)"""
+fixture_module = "OpsRefutations"
+theorem_name = "refute_ops_binop_scalar_unsupported_op"
+
+[[guards]]
+guard_id = "ops_binop_bool_unsupported_op"
+target_file = "trusted/lean/Trusted/MirSemantics/Ops.lean"
+target_module = "Trusted/MirSemantics/Ops"
+description = "Bool evalBinOp rejects unsupported operators like add"
+anchor = """
+    | .bitXor => .ok (.bool (bne l r))
+    | _ => .error .unsupported"""
+replacement = """
+    | .bitXor => .ok (.bool (bne l r))
+    | _ => .ok (.bool l)"""
+fixture_module = "OpsRefutations"
+theorem_name = "refute_ops_binop_bool_unsupported_op"
+
+[[guards]]
+guard_id = "ops_binop_char_unsupported_op"
+target_file = "trusted/lean/Trusted/MirSemantics/Ops.lean"
+target_module = "Trusted/MirSemantics/Ops"
+description = "Char evalBinOp rejects non-comparison operators like add"
+anchor = """
+    | .cmp => .ok (.ordering (cmpOrderingOfInt lInt rInt))
+    | _ => .error .unsupported"""
+replacement = """
+    | .cmp => .ok (.ordering (cmpOrderingOfInt lInt rInt))
+    | _ => .ok (.bool false)"""
+fixture_module = "OpsRefutations"
+theorem_name = "refute_ops_binop_char_unsupported_op"
+
+[[guards]]
+guard_id = "ops_binop_mixed_operand_types"
+target_file = "trusted/lean/Trusted/MirSemantics/Ops.lean"
+target_module = "Trusted/MirSemantics/Ops"
+description = "evalBinOp catch-all rejects mixed operand types (u32, bool)"
+anchor = """
+    | _ => .error .unsupported
+  | _, _ => .error .unsupported
+
+/-- The `u128` intermediate"""
+replacement = """
+    | _ => .error .unsupported
+  | _, _ => .ok (.bool false)
+
+/-- The `u128` intermediate"""
+fixture_module = "OpsRefutations"
+theorem_name = "refute_ops_binop_mixed_operand_types"
+
+[[guards]]
+guard_id = "ops_cast_int_to_char_above_u8"
+target_file = "trusted/lean/Trusted/MirSemantics/Ops.lean"
+target_module = "Trusted/MirSemantics/Ops"
+description = "evalIntToIntCast to char rejects values > 255"
+anchor = """
+    | .char =>
+      if Nat.ble bits 255 then
+        .ok (.char (Char.ofNat bits))
+      else
+        .error .unsupported"""
+replacement = """
+    | .char =>
+      if true then
+        .ok (.char (Char.ofNat bits))
+      else
+        .error .unsupported"""
+fixture_module = "OpsRefutations"
+theorem_name = "refute_ops_cast_int_to_char_above_u8"
+
+[[guards]]
+guard_id = "ops_cast_unsupported_target"
+target_file = "trusted/lean/Trusted/MirSemantics/Ops.lean"
+target_module = "Trusted/MirSemantics/Ops"
+description = "evalIntToIntCast rejects non-int non-char target types"
+anchor = """
+      else
+        .error .unsupported
+    | _ => .error .unsupported"""
+replacement = """
+      else
+        .error .unsupported
+    | _ => .ok (.bool false)"""
+fixture_module = "OpsRefutations"
+theorem_name = "refute_ops_cast_unsupported_target"
+
+[[guards]]
+guard_id = "ops_unop_neg_unsigned"
+target_file = "trusted/lean/Trusted/MirSemantics/Ops.lean"
+target_module = "Trusted/MirSemantics/Ops"
+description = "UnOp.neg rejects unsigned integer scalars"
+anchor = """
+  | .neg, .scalar sv =>
+    let integer := decodeScalar sv
+    if sv.signed then"""
+replacement = """
+  | .neg, .scalar sv =>
+    let integer := decodeScalar sv
+    if true then"""
+fixture_module = "OpsRefutations"
+theorem_name = "refute_ops_unop_neg_unsigned"
+
+[[guards]]
+guard_id = "ops_unop_unsupported_combo"
+target_file = "trusted/lean/Trusted/MirSemantics/Ops.lean"
+target_module = "Trusted/MirSemantics/Ops"
+description = "evalUnOp rejects unsupported op/value combinations"
+anchor = """
+    else
+      .error .unsupported
+  | _, _ => .error .unsupported"""
+replacement = """
+    else
+      .error .unsupported
+  | _, _ => .ok (.bool false)"""
+fixture_module = "OpsRefutations"
+theorem_name = "refute_ops_unop_unsupported_combo"

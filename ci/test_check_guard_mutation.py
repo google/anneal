@@ -16,6 +16,7 @@ verify the `ci-core` check wiring in `ci/checks.toml` and
 `anneal/ci/run_anneal_check.sh`.
 """
 
+from dataclasses import asdict
 import hashlib
 import io
 import json
@@ -793,11 +794,24 @@ class GuardMutationUnitTests(unittest.TestCase):
         }
         for required_pat in (
             "ci/check_guard_mutation.py",
+            "ci/guard_mutation/**",
             "ci/fixtures/guard_mutation/**",
             "trusted/lean/**",
             "trusted/audit/TrustedBoundary.lean",
         ):
             self.assertIn(required_pat, gm_includes)
+        for ci_chk_id in ("anneal-ci-tests", "anneal-structure-lint"):
+            self.assertIn(ci_chk_id, checks_by_id)
+            ci_includes = {
+                pat
+                for sel in checks_by_id[ci_chk_id].get("inputs", [])
+                for pat in sel.get("include", [])
+            }
+            self.assertTrue(
+                "ci/**" in ci_includes
+                or "ci/guard_mutation/**" in ci_includes,
+                f"{ci_chk_id} must cover ci/guard_mutation/** inputs",
+            )
 
         runner_src = (CI_DIR / "run_anneal_check.sh").read_text(encoding="utf-8")
         gm_match = re.search(
@@ -4947,6 +4961,240 @@ class GuardMutationShardTests(unittest.TestCase):
             "0/6",
         ])
         self.assertEqual(rc, 2)
+
+    def test_guard_shard_loader_rejects_unexpected_files_and_symlinks(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="anneal-gmut-shards-") as tmp:
+            tmp_path = Path(tmp)
+            d = tmp_path / "guard_mutation"
+            d.mkdir()
+            for req in (
+                "mir_ops.toml",
+                "extract_capture.toml",
+                "audit_header.toml",
+                "audit_boundary.toml",
+            ):
+                (d / req).write_text("[[guards]]\n", encoding="utf-8")
+            self.assertEqual(check_guard_mutation._validate_guard_shards_dir(d), [])
+
+            (d / "stray.txt").write_text("x\n", encoding="utf-8")
+            errs = check_guard_mutation._validate_guard_shards_dir(d)
+            self.assertTrue(any("unexpected non-TOML" in e for e in errs), errs)
+            (d / "stray.txt").unlink()
+
+            for bad_name in ("unknown.toml", "mir_.toml", "extract_.toml"):
+                (d / bad_name).write_text("[[guards]]\n", encoding="utf-8")
+                errs = check_guard_mutation._validate_guard_shards_dir(d)
+                self.assertTrue(
+                    any("unexpected shard filename" in e for e in errs),
+                    (bad_name, errs),
+                )
+                (d / bad_name).unlink()
+
+            (d / "mir_link.toml").symlink_to(d / "mir_ops.toml")
+            errs = check_guard_mutation._validate_guard_shards_dir(d)
+            self.assertTrue(any("non-symlink" in e for e in errs), errs)
+            (d / "mir_link.toml").unlink()
+
+            (d / "subdir").mkdir()
+            errs = check_guard_mutation._validate_guard_shards_dir(d)
+            self.assertTrue(any("regular non-symlink file" in e for e in errs), errs)
+            (d / "subdir").rmdir()
+
+            for req, err_substr in (
+                ("audit_header.toml", "missing required guard shard"),
+                ("audit_boundary.toml", "missing required guard shard"),
+                ("mir_ops.toml", "missing mir_*.toml"),
+                ("extract_capture.toml", "missing extract_*.toml"),
+            ):
+                saved = (d / req).read_text(encoding="utf-8")
+                (d / req).unlink()
+                errs = check_guard_mutation._validate_guard_shards_dir(d)
+                self.assertTrue(any(err_substr in e for e in errs), (req, errs))
+                (d / req).write_text(saved, encoding="utf-8")
+
+            link_dir = tmp_path / "guard_mutation_link"
+            link_dir.symlink_to(d)
+            errs = check_guard_mutation._validate_guard_shards_dir(link_dir)
+            self.assertTrue(any("missing or symlink" in e for e in errs), errs)
+
+    def test_guard_shard_loader_asdict_bijection_and_schema_validation(self) -> None:
+        reloaded = check_guard_mutation._load_guard_catalog(
+            check_guard_mutation.GUARD_SHARDS_DIR
+        )
+        live_suites = (
+            check_guard_mutation.MIR_SEMANTICS_GUARDS,
+            check_guard_mutation.AUDIT_HEADER_GUARDS,
+            check_guard_mutation.AUDIT_BOUNDARY_GUARDS,
+            check_guard_mutation.EXTRACT_GUARDS,
+        )
+        for rel_seq, live_seq in zip(reloaded, live_suites):
+            self.assertEqual(
+                [asdict(g) for g in rel_seq],
+                [asdict(g) for g in live_seq],
+            )
+        self.assertGreaterEqual(sum(len(s) for s in live_suites), 861)
+
+        with tempfile.TemporaryDirectory(prefix="anneal-gmut-schema-") as tmp:
+            d = Path(tmp) / "guard_mutation"
+            d.mkdir()
+            (d / "mir_ops.toml").write_text(
+                '[[guards]]\n'
+                'guard_id = "mir_a"\n'
+                'target_file = "trusted/lean/Trusted/MirSemantics/Ops.lean"\n'
+                'target_module = "Trusted/MirSemantics/Ops"\n'
+                'description = "d"\n'
+                'anchor = "a\\nb"\n'
+                'replacement = "c"\n'
+                'fixture_module = "OpsRefutations"\n'
+                'theorem_name = "refute_mir_a"\n'
+                'needs_wf_helper = false\n',
+                encoding="utf-8",
+            )
+            (d / "audit_header.toml").write_text(
+                '[[guards]]\n'
+                'guard_id = "hdr_a"\n'
+                'target_file = "trusted/audit/TrustedBoundary.lean"\n'
+                'description = "d"\n'
+                'anchor = "a"\n'
+                'replacement = "b"\n'
+                'negative_source = "import Lean\\n"\n',
+                encoding="utf-8",
+            )
+            (d / "audit_boundary.toml").write_text(
+                '[[guards]]\n'
+                'guard_id = "bnd_a"\n'
+                'target_file = "trusted/audit/TrustedBoundary.lean"\n'
+                'mode = "spec-preflight"\n'
+                'description = "d"\n'
+                'anchor = "a"\n'
+                'replacement = "b"\n'
+                'fixture_id = "spec_auto_implicit"\n',
+                encoding="utf-8",
+            )
+            (d / "extract_capture.toml").write_text(
+                '[[guards]]\n'
+                'guard_id = "ext_a"\n'
+                'target_file = "trusted/rustc-capture/src/capture.rs"\n'
+                'mode = "capture"\n'
+                'description = "d"\n'
+                'anchor = "a"\n'
+                'replacement = "b"\n'
+                'negative_source = "pub fn selected() {}"\n'
+                'allow_downstream_fallback = true\n'
+                'allow_unstable_features = ["fn_align"]\n'
+                'exclude_traits = ["core::fmt::Debug"]\n',
+                encoding="utf-8",
+            )
+            mir_g, hdr_g, bnd_g, ext_g = check_guard_mutation._load_guard_catalog(d)
+            self.assertEqual(
+                [asdict(g) for g in mir_g],
+                [asdict(check_guard_mutation.MirSemanticsGuard(
+                    guard_id="mir_a",
+                    target_file="trusted/lean/Trusted/MirSemantics/Ops.lean",
+                    target_module="Trusted/MirSemantics/Ops",
+                    description="d",
+                    anchor="a\nb",
+                    replacement="c",
+                    fixture_module="OpsRefutations",
+                    theorem_name="refute_mir_a",
+                    needs_wf_helper=False,
+                ))],
+            )
+            self.assertEqual(
+                [asdict(g) for g in ext_g],
+                [asdict(check_guard_mutation.ExtractGuard(
+                    guard_id="ext_a",
+                    target_file="trusted/rustc-capture/src/capture.rs",
+                    mode="capture",
+                    description="d",
+                    anchor="a",
+                    replacement="b",
+                    negative_source="pub fn selected() {}",
+                    allow_downstream_fallback=True,
+                    allow_unstable_features=("fn_align",),
+                    exclude_traits=("core::fmt::Debug",),
+                ))],
+            )
+            self.assertEqual(len(hdr_g), 1)
+            self.assertEqual(len(bnd_g), 1)
+
+            bad_shard = d / "mir_bad.toml"
+            valid_mir = (d / "mir_ops.toml").read_text(encoding="utf-8")
+            for bad_body, msg_re in (
+                ("[broken", "failed to load TOML"),
+                ('other = 1\n' + valid_mir, "non-empty \\[\\[guards\\]\\]"),
+                ('guards = []\n', "non-empty \\[\\[guards\\]\\]"),
+                ('guards = ["not-a-table"]\n', "non-table entry"),
+                (valid_mir + 'bogus_key = "x"\n', "unexpected key"),
+                (valid_mir.replace('theorem_name = "refute_mir_a"\n', ""), "missing required key"),
+                (valid_mir.replace('needs_wf_helper = false', 'needs_wf_helper = "false"'), "must be bool"),
+                (valid_mir.replace('needs_wf_helper = false', 'needs_wf_helper = 0'), "must be bool"),
+                (valid_mir.replace('description = "d"', 'description = 42'), "must be str"),
+                (valid_mir.replace('guard_id = "mir_a"', 'guard_id = "   "'), "blank guard_id"),
+                (valid_mir + "\n" + valid_mir, "duplicate guard_id"),
+            ):
+                bad_shard.write_text(bad_body, encoding="utf-8")
+                with self.subTest(msg_re=msg_re):
+                    with self.assertRaisesRegex(ValueError, msg_re):
+                        check_guard_mutation._load_shard_file(
+                            bad_shard, check_guard_mutation.MirSemanticsGuard
+                        )
+            bad_shard.unlink()
+
+            bad_ext = d / "extract_bad.toml"
+            valid_ext = (d / "extract_capture.toml").read_text(encoding="utf-8")
+            for bad_body, msg_re in (
+                (valid_ext.replace('["fn_align"]', '"fn_align"'), "must be list\\[str\\]"),
+                (valid_ext.replace('["fn_align"]', '[123]'), "must be list\\[str\\]"),
+            ):
+                bad_ext.write_text(bad_body, encoding="utf-8")
+                with self.subTest(msg_re=msg_re):
+                    with self.assertRaisesRegex(ValueError, msg_re):
+                        check_guard_mutation._load_shard_file(
+                            bad_ext,
+                            check_guard_mutation.ExtractGuard,
+                            tuple_fields=("allow_unstable_features", "exclude_traits"),
+                        )
+            bad_ext.unlink()
+
+            # Reject duplicate guard_id across sibling shards and across suites.
+            (d / "mir_step.toml").write_text(valid_mir, encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "duplicate guard_id 'mir_a' across mir_\\* shards"):
+                check_guard_mutation._load_guard_catalog(d)
+            (d / "mir_step.toml").unlink()
+
+            (d / "extract_extra.toml").write_text(
+                valid_ext.replace('guard_id = "ext_a"', 'guard_id = "mir_a"'),
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(ValueError, "duplicate guard_id 'mir_a' across guard suites"):
+                check_guard_mutation._load_guard_catalog(d)
+            (d / "extract_extra.toml").unlink()
+
+            # Reject symlinked shard file directly in _load_shard_file.
+            sym = d / "mir_sym.toml"
+            sym.symlink_to(d / "mir_ops.toml")
+            with self.assertRaisesRegex(ValueError, "regular non-symlink file"):
+                check_guard_mutation._load_shard_file(
+                    sym, check_guard_mutation.MirSemanticsGuard
+                )
+            sym.unlink()
+
+            # validate_catalog_invariants must also validate TOML/schema under
+            # a distinct --anneal-root/ci/guard_mutation directory.
+            custom_root = Path(tmp) / "custom_root"
+            custom_shards = custom_root / "ci" / "guard_mutation"
+            shutil.copytree(d, custom_shards)
+            (custom_shards / "mir_ops.toml").write_text(
+                "[broken\n", encoding="utf-8"
+            )
+            inv_errors = check_guard_mutation.validate_catalog_invariants(
+                custom_root, lean_only=True
+            )
+            self.assertTrue(
+                any("failed to load TOML" in e for e in inv_errors),
+                inv_errors,
+            )
 
 
 if __name__ == "__main__":

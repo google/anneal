@@ -1,0 +1,623 @@
+# Copyright 2026 The Fuchsia Authors
+#
+# Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+# <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+# license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+# This file may not be copied, modified, or distributed except according to
+# those terms.
+# rustc-capture extraction guards (extract_extract).
+[[guards]]
+guard_id = "extract_reject_fn_alignment"
+target_file = "trusted/rustc-capture/src/extract.rs"
+mode = "capture"
+description = "codegen_attrs rejects #[rustc_align] function alignment"
+anchor = """
+    if let Some(align) = alignment {
+        return Err(format!("function alignment {align:?} is unsupported"));
+    }"""
+replacement = "    let _ = alignment;"
+negative_source = """
+#![feature(fn_align)]
+#[rustc_align(64)]
+pub fn selected(x: u64) -> u64 { x }
+"""
+expected_baseline_diagnostic = "function alignment"
+allow_unstable_features = ["fn_align"]
+
+[[guards]]
+guard_id = "extract_reject_target_feature"
+target_file = "trusted/rustc-capture/src/extract.rs"
+mode = "capture"
+description = "codegen_attrs rejects #[target_feature] entry obligations"
+anchor = """
+    if !is_stub && (!target_features.is_empty() || *safe_target_features) {
+        return Err("target-feature entry obligations are unsupported".into());
+    }"""
+replacement = "    let _ = (target_features, safe_target_features);"
+negative_source = """
+#[cfg(not(target_arch = "x86_64"))]
+compile_error!(
+    "extract_reject_target_feature fixture requires x86_64"
+);
+#[cfg_attr(target_arch = "x86_64", target_feature(enable = "avx2"))]
+pub fn selected(x: u64) -> u64 { x }
+"""
+expected_baseline_diagnostic = "target-feature entry obligations are unsupported"
+
+[[guards]]
+guard_id = "extract_reject_linkage_attr"
+target_file = "trusted/rustc-capture/src/extract.rs"
+mode = "capture"
+description = "codegen_attrs rejects #[linkage] attributes"
+anchor = """
+    if let Some(linkage) = linkage.or(*import_linkage) {
+        return Err(format!(
+            "linkage attribute {linkage:?} is unsupported: calls need not execute the captured body"
+        ));
+    }"""
+replacement = "    let _ = (linkage, import_linkage);"
+negative_source = """
+#![feature(linkage)]
+#[linkage = "weak"]
+pub fn selected(x: u64) -> u64 { x }
+"""
+expected_baseline_diagnostic = "linkage attribute"
+allow_unstable_features = ["linkage"]
+
+[[guards]]
+guard_id = "extract_reject_export_name"
+target_file = "trusted/rustc-capture/src/extract.rs"
+mode = "capture"
+description = "codegen_attrs rejects #[unsafe(export_name)] symbols"
+anchor = """
+    if let Some(name) = symbol_name {
+        return Err(format!(
+            "exported symbol name `{name}` is unsupported: symbol obligations are unmodeled"
+        ));
+    }"""
+replacement = "    let _ = symbol_name;"
+negative_source = """
+#[unsafe(export_name = "anneal_custom_sym")]
+pub fn selected(x: u64) -> u64 { x }
+"""
+expected_baseline_diagnostic = "exported symbol name"
+
+[[guards]]
+guard_id = "extract_reject_link_section"
+target_file = "trusted/rustc-capture/src/extract.rs"
+mode = "capture"
+description = "codegen_attrs rejects #[unsafe(link_section)] attributes"
+anchor = """
+    if let Some(section) = link_section {
+        return Err(format!(
+            "link section `{section}` is unsupported: section obligations are unmodeled"
+        ));
+    }"""
+replacement = "    let _ = link_section;"
+negative_source = """
+#[unsafe(link_section = ".text.anneal_mut")]
+pub fn selected(x: u64) -> u64 { x }
+"""
+expected_baseline_diagnostic = "link section"
+
+[[guards]]
+guard_id = "extract_reject_no_mangle_flag"
+target_file = "trusted/rustc-capture/src/extract.rs"
+mode = "capture"
+description = "codegen_attrs rejects unmodeled flags such as NO_MANGLE"
+anchor = """
+    let unmodeled = flags.difference(allowed_flags);
+    if !unmodeled.is_empty() {
+        return Err(format!(
+            "codegen attribute flags {unmodeled:?} are unsupported"
+        ));
+    }"""
+replacement = "    let _ = (flags, allowed_flags);"
+negative_source = """
+#[unsafe(no_mangle)]
+pub fn selected(x: u64) -> u64 { x }
+"""
+expected_baseline_diagnostic = "codegen attribute flags"
+
+[[guards]]
+guard_id = "extract_reject_force_inline"
+target_file = "trusted/rustc-capture/src/extract.rs"
+mode = "capture"
+description = "codegen_attrs rejects #[rustc_force_inline]"
+anchor = """
+        InlineAttr::Force { .. } => {
+            return Err("forced inlining is unsupported".into());
+        }"""
+replacement = "        InlineAttr::Force { .. } => {}"
+negative_source = """
+#![feature(no_core, lang_items, rustc_attrs)]
+#![allow(internal_features)]
+#![no_core]
+#[lang = "pointee_sized"] pub trait PointeeSized {}
+#[lang = "meta_sized"] pub trait MetaSized: PointeeSized {}
+#[lang = "sized"] pub trait Sized: MetaSized {}
+#[lang = "copy"] pub trait Copy {}
+impl Copy for u64 {}
+#[rustc_force_inline]
+pub fn selected(x: u64) -> u64 { x }
+"""
+expected_baseline_diagnostic = "forced inlining is unsupported"
+stdlib_crate = "core"
+
+[[guards]]
+guard_id = "extract_reject_sanitizer_override"
+target_file = "trusted/rustc-capture/src/extract.rs"
+mode = "capture"
+description = "codegen_attrs rejects #[sanitize(...)] overrides"
+anchor = """
+    if *sanitizers != SanitizerFnAttrs::default() {
+        return Err(format!("sanitizer settings {sanitizers:?} are unsupported"));
+    }"""
+replacement = "    let _ = sanitizers;"
+negative_source = """
+#![feature(sanitize)]
+#[sanitize(address = "off")]
+pub fn selected(x: u64) -> u64 { x }
+"""
+expected_baseline_diagnostic = "sanitizer settings"
+allow_unstable_features = ["sanitize"]
+
+[[guards]]
+guard_id = "extract_reject_patchable_function_entry"
+target_file = "trusted/rustc-capture/src/extract.rs"
+mode = "capture"
+description = "codegen_attrs rejects #[patchable_function_entry] nops"
+anchor = """
+    if patchable_function_entry.is_some() {
+        return Err("patchable function entries are unsupported".into());
+    }"""
+replacement = "    let _ = patchable_function_entry;"
+negative_source = """
+#![feature(patchable_function_entry)]
+#[patchable_function_entry(prefix_nops = 1, entry_nops = 1)]
+pub fn selected(x: u64) -> u64 { x }
+"""
+expected_baseline_diagnostic = "patchable function entries are unsupported"
+allow_unstable_features = ["patchable_function_entry"]
+
+[[guards]]
+guard_id = "extract_rodata_reject_big_endian"
+target_file = "trusted/rustc-capture/src/extract.rs"
+mode = "unit"
+description = "read_rodata_scalar_from_alloc rejects non-little-endian layouts"
+anchor = """
+    width: u32,
+) -> Result<u128> {
+    if cx.data_layout().endian != Endian::Little {
+        return Err("non-little-endian global allocation constants are unsupported".into());
+    }"""
+replacement = """
+    width: u32,
+) -> Result<u128> {
+    let _ = cx.data_layout().endian;"""
+unit_test_name = "extract::tests::rodata_global_alloc_reader_enforces_immutability_init_bounds_endian_and_no_provenance"
+
+[[guards]]
+guard_id = "extract_rodata_reject_mutable_alloc"
+target_file = "trusted/rustc-capture/src/extract.rs"
+mode = "unit"
+description = "read_rodata_scalar_from_alloc rejects mutable allocations"
+anchor = """
+    if alloc.mutability != Mutability::Not {
+        return Err("mutable global allocations are unsupported in constants".into());
+    }
+    let byte_len = u64::from(width / 8);"""
+replacement = """
+    let _ = alloc.mutability;
+    let byte_len = u64::from(width / 8);"""
+unit_test_name = "extract::tests::rodata_global_alloc_reader_enforces_immutability_init_bounds_endian_and_no_provenance"
+
+[[guards]]
+guard_id = "extract_rodata_reject_oob_range"
+target_file = "trusted/rustc-capture/src/extract.rs"
+mode = "unit"
+description = "read_rodata_scalar_from_alloc rejects out-of-bounds ranges"
+anchor = """
+    if end > alloc.size().bytes() {
+        return Err(format!(
+            "global allocation constant range [{}..{end}) exceeds allocation size {}",
+            offset.bytes(),
+            alloc.size().bytes()
+        ));
+    }"""
+replacement = "    let _ = end;"
+unit_test_name = "extract::tests::rodata_global_alloc_reader_enforces_immutability_init_bounds_endian_and_no_provenance"
+
+[[guards]]
+guard_id = "extract_rodata_reject_provenance"
+target_file = "trusted/rustc-capture/src/extract.rs"
+mode = "unit"
+description = "read_rodata_scalar_from_alloc rejects provenance-bearing ranges"
+anchor = """
+    if !alloc.provenance().range_empty(range, cx) {
+        return Err("provenance-bearing global allocation constants are unsupported".into());
+    }
+    let scalar = alloc"""
+replacement = """
+    let _ = alloc.provenance().range_empty(range, cx);
+    let scalar = alloc"""
+unit_test_name = "extract::tests::rodata_global_alloc_reader_enforces_immutability_init_bounds_endian_and_no_provenance"
+
+[[guards]]
+guard_id = "extract_reject_cleanup_block"
+target_file = "trusted/rustc-capture/src/extract.rs"
+mode = "capture"
+description = "body_inner cleanup-block refusal (diagnostic-precedence pin)"
+anchor = """
+    if let Some((id, _)) = body
+        .basic_blocks
+        .iter_enumerated()
+        .find(|(_, block)| block.is_cleanup)
+    {
+        return Err(format!("cleanup block {id:?} is unsupported"));
+    }"""
+replacement = "    let _ = &body.basic_blocks;"
+negative_source = """
+pub struct Guard;
+impl Drop for Guard {
+    fn drop(&mut self) {}
+}
+pub fn callee() {}
+pub fn selected() {
+    let _guard = Guard;
+    callee();
+}
+"""
+expected_baseline_diagnostic = "cleanup block bb"
+expected_fallback_diagnostic = "structs with a Drop impl are unsupported: Guard"
+allow_downstream_fallback = true
+
+[[guards]]
+guard_id = "extract_reject_statement_intrinsic_assume"
+target_file = "trusted/rustc-capture/src/extract.rs"
+mode = "capture"
+description = "statement() default-deny refuses StatementKind::Intrinsic(Assume)"
+anchor = "        other => return Err(format!(\"unsupported statement: {other:?}\")),"
+replacement = """
+        mir::StatementKind::Intrinsic(_) => ir::Statement::Nop,
+        other => return Err(format!("unsupported statement: {other:?}")),"""
+negative_source = """
+#![feature(no_core, lang_items, intrinsics)]
+#![allow(internal_features)]
+#![no_core]
+#[lang = "pointee_sized"] pub trait PointeeSized {}
+#[lang = "meta_sized"] pub trait MetaSized: PointeeSized {}
+#[lang = "sized"] pub trait Sized: MetaSized {}
+#[lang = "copy"] pub trait Copy {}
+impl Copy for bool {}
+#[rustc_intrinsic]
+pub unsafe fn assume(b: bool);
+pub unsafe fn selected(b: bool) -> u8 {
+    unsafe { assume(b) };
+    0
+}
+"""
+expected_baseline_diagnostic = "unsupported statement"
+stdlib_crate = "core"
+
+[[guards]]
+guard_id = "extract_reject_call_source_use"
+target_file = "trusted/rustc-capture/src/extract.rs"
+mode = "unit"
+description = "check_call_source rejects CallSource::Use terminators"
+anchor = """
+        mir::CallSource::Use => Err(
+            "CallSource::Use call terminators are unsupported: post-capture \\
+             optimize_use_clone may rewrite Clone::clone to a bitwise copy \\
+             for Copy types, diverging from captured MIR"
+                .into(),
+        ),"""
+replacement = "        mir::CallSource::Use => Ok(()),"
+unit_test_name = "extract::tests::call_source_use_fails_closed_while_other_call_sources_pass_guard"
+
+[[guards]]
+guard_id = "extract_reject_returning_call"
+target_file = "trusted/rustc-capture/src/extract.rs"
+mode = "capture"
+description = "terminator() validates returning Call terminators instead of short-circuiting them to Unsupported"
+anchor = """
+            let Some(target_bb) = target else {
+                if admit_core_panicking_abort(tcx)"""
+replacement = """
+            let Some(target_bb) = target.as_ref().filter(|_| false) else {
+                if admit_core_panicking_abort(tcx)"""
+negative_source = """
+fn helper<T>(x: T) -> T { x }
+pub fn selected(x: u32) -> u32 { helper(x) }
+"""
+expected_baseline_diagnostic = "calls to generic or monomorphized functions"
+
+[[guards]]
+guard_id = "extract_reject_terminator_inline_asm"
+target_file = "trusted/rustc-capture/src/extract.rs"
+mode = "capture"
+description = "terminator() default-deny refuses TerminatorKind::InlineAsm"
+anchor = "        other => return Err(format!(\"unsupported terminator: {other:?}\")),"
+replacement = """
+        mir::TerminatorKind::InlineAsm { targets, .. } => RawTerminator::Resolved(ir::Terminator::Goto {
+            block: targets[0].as_u32(),
+        }),
+        other => return Err(format!("unsupported terminator: {other:?}")),"""
+negative_source = """
+pub unsafe fn selected() {
+    unsafe { core::arch::asm!("nop", options(nomem, nostack)) };
+}
+"""
+expected_baseline_diagnostic = "unsupported terminator"
+
+[[guards]]
+guard_id = "extract_reject_unchecked_binop"
+target_file = "trusted/rustc-capture/src/extract.rs"
+mode = "capture"
+description = "bin_op() rejects unchecked shift operators (ShlUnchecked)"
+anchor = "        other => return Err(format!(\"unsupported binary operator: {other:?}\")),"
+replacement = """
+        mir::BinOp::ShlUnchecked => ir::BinOp::Shl,
+        other => return Err(format!("unsupported binary operator: {other:?}")),"""
+negative_source = """
+#![feature(no_core, lang_items, intrinsics)]
+#![allow(internal_features)]
+#![no_core]
+#[lang = "pointee_sized"] pub trait PointeeSized {}
+#[lang = "meta_sized"] pub trait MetaSized: PointeeSized {}
+#[lang = "sized"] pub trait Sized: MetaSized {}
+#[lang = "copy"] pub trait Copy {}
+impl Copy for u32 {}
+#[rustc_intrinsic]
+pub unsafe fn unchecked_shl<T: Copy, U: Copy>(x: T, y: U) -> T;
+pub unsafe fn selected(a: u32, b: u32) -> u32 {
+    unsafe { unchecked_shl(a, b) }
+}
+"""
+expected_baseline_diagnostic = "unsupported binary operator: ShlUnchecked"
+stdlib_crate = "core"
+
+[[guards]]
+guard_id = "extract_reject_transmute_cast"
+target_file = "trusted/rustc-capture/src/extract.rs"
+mode = "capture"
+description = "cast_kind() rejects CastKind::Transmute"
+anchor = """
+        | mir::CastKind::Transmute
+        | mir::CastKind::Subtype => Err(format!("unsupported cast kind: {kind:?}")),"""
+replacement = """
+        | mir::CastKind::Subtype => Err(format!("unsupported cast kind: {kind:?}")),
+        mir::CastKind::Transmute => Ok(ir::CastKind::IntToInt),"""
+negative_source = """
+pub fn selected(x: u32) -> i32 {
+    unsafe { core::mem::transmute(x) }
+}
+"""
+expected_baseline_diagnostic = "unsupported cast kind: Transmute"
+
+[[guards]]
+guard_id = "extract_reject_expose_provenance_cast"
+target_file = "trusted/rustc-capture/src/extract.rs"
+mode = "unit"
+description = "cast_kind() rejects CastKind::PointerExposeProvenance"
+anchor = """
+        mir::CastKind::PointerExposeProvenance
+        | mir::CastKind::PointerCoercion(..)"""
+replacement = """
+        mir::CastKind::PointerExposeProvenance => Ok(ir::CastKind::IntToInt),
+        mir::CastKind::PointerCoercion(..)"""
+unit_test_name = "extract::tests::operator_and_cast_extractors_admit_modeled_variants_and_refuse_others"
+
+[[guards]]
+guard_id = "extract_reject_intrinsic_fallback"
+target_file = "trusted/rustc-capture/src/extract.rs"
+mode = "capture"
+description = "body_inner rejects #[rustc_intrinsic] fallback bodies"
+anchor = """
+    if let Some(intrinsic) = tcx.intrinsic(def) {
+        return Err(format!(
+            "intrinsic `{}` is unsupported: calls need not execute its fallback body",
+            intrinsic.name
+        ));
+    }"""
+replacement = "    let _ = tcx.intrinsic(def);"
+negative_source = """
+#![feature(no_core, lang_items, intrinsics)]
+#![allow(internal_features)]
+#![no_core]
+#[lang = "pointee_sized"] pub trait PointeeSized {}
+#[lang = "meta_sized"] pub trait MetaSized: PointeeSized {}
+#[lang = "sized"] pub trait Sized: MetaSized {}
+#[rustc_intrinsic]
+pub unsafe fn unreachable() -> ! {
+    loop {}
+}
+"""
+select_root = "unreachable"
+expected_baseline_diagnostic = "intrinsic `unreachable` is unsupported"
+stdlib_crate = "core"
+
+[[guards]]
+guard_id = "extract_reject_uninstantiated_generic_fn"
+target_file = "trusted/rustc-capture/src/extract.rs"
+mode = "capture"
+description = "body_inner type-generic refusal (diagnostic-precedence pin ahead of predicates_of PointeeSized check)"
+anchor = """
+                    if !matches!(param.kind, ty::GenericParamDefKind::Lifetime) {
+                        return Err(
+                            "generic functions require quantified instantiation obligations".into(),
+                        );
+                    }"""
+replacement = "                    let _ = &param.kind;"
+negative_source = """
+pub fn selected<T: ?Sized>(x: u64) -> u64 { x }
+"""
+expected_baseline_diagnostic = "generic functions require quantified"
+expected_fallback_diagnostic = "functions with generic or lifetime bounds are unsupported"
+allow_downstream_fallback = true
+
+[[guards]]
+guard_id = "extract_reject_non_rust_abi"
+target_file = "trusted/rustc-capture/src/extract.rs"
+mode = "capture"
+description = "body_inner rejects non-Rust ABI functions (extern \"C\")"
+anchor = """
+    if signature.abi() != ExternAbi::Rust || signature.c_variadic() {
+        return Err("only non-variadic Rust ABI functions are admitted".into());
+    }"""
+replacement = """
+    if signature.c_variadic() {
+        return Err("only non-variadic Rust ABI functions are admitted".into());
+    }"""
+negative_source = """
+pub extern "C" fn selected(x: u64) -> u64 { x }
+"""
+expected_baseline_diagnostic = "only non-variadic Rust ABI functions are admitted"
+
+[[guards]]
+guard_id = "extract_eval_required_consts"
+target_file = "trusted/rustc-capture/src/extract.rs"
+mode = "capture"
+description = "body_inner evaluates required_consts (diagnostic-precedence pin)"
+anchor = "    eval_required_consts(tcx, typing_env, body)?;"
+replacement = "    let _ = (tcx, typing_env, body);"
+negative_source = """
+pub fn pme<T>() -> usize {
+    if false {
+        let _ = const { assert!(core::mem::size_of::<T>() > 0); 0f32 };
+    }
+    2
+}
+"""
+capture_scope = "instantiate"
+instantiate_json = "{\"path\":\"pme\",\"args\":[\"()\"]}"
+expected_baseline_status = "compiler_failed"
+expected_baseline_diagnostic = "E0080"
+expected_fallback_diagnostic = "unsupported type:"
+allow_downstream_fallback = true
+
+[[guards]]
+guard_id = "capture_rec_mutual_refused"
+target_file = "trusted/rustc-capture/src/extract.rs"
+mode = "capture"
+description = "handle_pointee_ty refuses a Box/Vec back edge to a struct other than the innermost one being translated (mutual recursion)"
+anchor = "        if pos + 1 != visiting.len() {"
+replacement = "        if false && pos + 1 != visiting.len() {"
+negative_source = """
+pub struct A { pub b: Option<Box<B>>, pub v: u8 }
+pub struct B { pub a: Option<Box<A>>, pub v: u8 }
+pub fn selected(a: &A) -> u8 { a.v }
+"""
+expected_baseline_diagnostic = "mutually recursive struct types are unsupported"
+
+[[guards]]
+guard_id = "extract_stub_reject_c_abi"
+target_file = "trusted/rustc-capture/src/extract.rs"
+mode = "capture"
+description = "extract_stub_body rejects non-Rust ABI (including extern \"C\") until Trusted.MirAst.Body records per-body ABIs"
+anchor = "    if signature.c_variadic() || signature.abi() != ExternAbi::Rust {"
+replacement = """
+    if signature.c_variadic()
+        || !matches!(signature.abi(), ExternAbi::Rust | ExternAbi::C { unwind: false })
+    {"""
+negative_source = """
+#![feature(register_tool)]
+#![register_tool(anneal)]
+unsafe extern "C" {
+    #[anneal::assume_stub(reason = "external C fn")]
+    pub fn c_helper(x: u32) -> u32;
+}
+pub fn portable(x: u32) -> u32 { x }
+"""
+capture_scope = "crate"
+expected_baseline_diagnostic = "Rust ABI"
+allow_unstable_features = ["register_tool"]
+
+[[guards]]
+guard_id = "capture_ref_forwarded_eq_track_caller"
+target_file = "trusted/rustc-capture/src/extract.rs"
+mode = "capture"
+description = "a reference comparison forwards only to a crate-local method without #[track_caller], like an intra-crate call"
+anchor = """
+    if tcx.codegen_fn_attrs(resolved).flags.contains(CodegenFnAttrFlags::TRACK_CALLER) {
+        return Err(format!("{context}: forwarded call is #[track_caller]"));"""
+replacement = """
+    if false {
+        return Err(format!("{context}: forwarded call is #[track_caller]"));"""
+negative_source = """
+pub struct A(pub u8);
+impl PartialEq for A {
+    #[track_caller]
+    fn eq(&self, o: &Self) -> bool { self.0 == o.0 }
+}
+pub fn selected(a: &A, b: &A) -> bool { a == b }
+"""
+expected_baseline_diagnostic = "forwarded call is #[track_caller]"
+
+[[guards]]
+guard_id = "capture_local_box_clone_track_caller"
+target_file = "trusted/rustc-capture/src/extract.rs"
+mode = "capture"
+description = "Box<T>::clone calls T::clone only when it is a crate-local method without #[track_caller], like an intra-crate call"
+anchor = """
+    if tcx.codegen_fn_attrs(resolved).flags.contains(CodegenFnAttrFlags::TRACK_CALLER) {
+        return Err(format!("{context}: `{pointee:?}::clone` is #[track_caller]"));"""
+replacement = """
+    if false {
+        return Err(format!("{context}: `{pointee:?}::clone` is #[track_caller]"));"""
+negative_source = """
+pub struct W(pub u32);
+impl Clone for W {
+    #[track_caller]
+    fn clone(&self) -> W { W(self.0) }
+}
+pub fn selected(b: &Box<W>) -> Box<W> { b.clone() }
+"""
+expected_baseline_diagnostic = "`W::clone` is #[track_caller]"
+panic_strategy = "abort"
+
+[[guards]]
+guard_id = "capture_nested_mut_ref_copy_read_only"
+target_file = "trusted/rustc-capture/src/extract.rs"
+mode = "capture"
+description = "a `&mut T` copied out of a `& &mut T` may only be reborrowed shared or read, so no write can go through it"
+anchor = """
+                _ => false,
+            };
+            if !allowed && self.error.is_none() {"""
+replacement = """
+                _ => true,
+            };
+            if !allowed && self.error.is_none() {"""
+negative_source = """
+pub fn selected(m: &mut u8) -> u8 { let x = &m; let _ = **x; 0 }
+"""
+expected_baseline_diagnostic = "copied out of a `& &mut T` may only be reborrowed"
+
+[[guards]]
+guard_id = "capture_nested_mut_ref_fence_enforced"
+target_file = "trusted/rustc-capture/src/extract.rs"
+mode = "capture"
+description = "check_nested_mut_ref_copies refuses every use of a `&mut T` copied out of a `& &mut T` outside its allowlist; disabling the refusal would also let a write through the copy pass, which the borrow checker keeps out of Rust source, so a refused read kills it"
+anchor = "            if !allowed && self.error.is_none() {"
+replacement = "            if false && self.error.is_none() {"
+negative_source = """
+#[derive(Clone, Copy)]
+pub struct S { pub a: u64, pub b: u64 }
+pub fn selected(m: &mut S) -> u64 { let x = &m; let v: S = **x; v.a }
+"""
+expected_baseline_diagnostic = "copied out of a `& &mut T` may only be reborrowed"
+
+[[guards]]
+guard_id = "capture_nested_mut_ref_scalar_copy"
+target_file = "trusted/rustc-capture/src/extract.rs"
+mode = "capture"
+description = "a `&mut T` copied out of a `& &mut T` is read whole only when T is a bool, char, or integer"
+anchor = "                            || self.scalar_copies.contains(&place.local))"
+replacement = "                            || true)"
+negative_source = """
+#[derive(Clone, Copy)]
+pub struct S { pub a: u64, pub b: u64 }
+pub fn selected(m: &mut S) -> u64 { let x = &m; let v: S = **x; v.a }
+"""
+expected_baseline_diagnostic = "copied out of a `& &mut T` may only be reborrowed"

@@ -1,0 +1,910 @@
+# Copyright 2026 The Fuchsia Authors
+#
+# Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+# <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+# license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+# This file may not be copied, modified, or distributed except according to
+# those terms.
+# Audit boundary guards for spec-preflight, target-audit, and audit.
+[[guards]]
+guard_id = "spec_preflight_reject_auto_implicit"
+target_file = "trusted/audit/TrustedBoundary.lean"
+mode = "spec-preflight"
+description = "validateSpecSetOption rejects `set_option autoImplicit true`"
+anchor = """
+  else
+    fail s!"unsupported option {optName} in specification\""""
+replacement = """
+  else
+    pure ()"""
+fixture_id = "spec_auto_implicit"
+
+[[guards]]
+guard_id = "spec_preflight_reject_bang_ident"
+target_file = "trusted/audit/TrustedBoundary.lean"
+mode = "spec-preflight"
+description = "inspectSpecSyntax rejects bang helpers like `List.head!`"
+anchor = "if hasForbiddenSpecIdentComponent cand || hasBangComponent cand then"
+replacement = "if hasForbiddenSpecIdentComponent cand then"
+fixture_id = "spec_bang_ident"
+
+[[guards]]
+guard_id = "spec_preflight_reject_dbg_trace"
+target_file = "trusted/audit/TrustedBoundary.lean"
+mode = "spec-preflight"
+description = "inspectSpecSyntax rejects `dbgTrace` identifier references"
+anchor = """
+if forbiddenSpecIdentifiers.contains cand then
+        fail s!"disallowed identifier {val} in specification\""""
+replacement = """
+if false then
+        fail s!"disallowed identifier {val} in specification\""""
+fixture_id = "spec_dbg_trace"
+
+[[guards]]
+guard_id = "spec_preflight_reject_uv_open"
+target_file = "trusted/audit/TrustedBoundary.lean"
+mode = "spec-preflight"
+description = "rejectForbiddenSpecNamespace blocks `open Std.Internal.UV`"
+anchor = """
+def rejectForbiddenSpecNamespace (how : String) (ns : Name) : IO Unit := do
+  if isForbiddenPureNamespace ns (banLeanRoot := true) then"""
+replacement = """
+def rejectForbiddenSpecNamespace (how : String) (ns : Name) : IO Unit := do
+  if false then"""
+fixture_id = "spec_uv_open"
+
+[[guards]]
+guard_id = "target_audit_reject_expected_mismatch"
+target_file = "trusted/audit/TrustedBoundary.lean"
+mode = "target-audit"
+description = "targetAudit enforces Expected isDefEq canonical root"
+anchor = """
+  requireKernelEquality "compiled Expected comparison"
+    "compiled Expected body differs from the canonical root"
+    (Kernel.isDefEq checkedEnv {} expectedBody canonical)"""
+replacement = "  pure ()"
+fixture_id = "target_expected_true"
+
+[[guards]]
+guard_id = "target_audit_reject_theorem_type"
+target_file = "trusted/audit/TrustedBoundary.lean"
+mode = "target-audit"
+description = "targetAudit enforces proof theorem type isDefEq canonical root"
+anchor = """
+  requireKernelEquality "target theorem type comparison"
+    "target theorem type differs from Expected"
+    (Kernel.isDefEq checkedEnv {} theoremInfo.type canonical)"""
+replacement = "  pure ()"
+fixture_id = "target_bad_theorem_type"
+
+[[guards]]
+guard_id = "target_audit_reject_proof_sorry"
+target_file = "trusted/audit/TrustedBoundary.lean"
+mode = "target-audit"
+description = "runTargetClosurePhase blocks sorryAx in Proof without allowSorry"
+anchor = """
+if !inPhase1 && allowSorryInProof &&
+            role == .source .proof && !phase1Closure.contains n then"""
+replacement = """
+if !inPhase1 &&
+            role == .source .proof && !phase1Closure.contains n then"""
+fixture_id = "target_proof_sorry"
+
+[[guards]]
+guard_id = "target_audit_reject_compiler_override"
+target_file = "trusted/audit/TrustedBoundary.lean"
+mode = "target-audit"
+description = "targetAudit rejects @[implemented_by] on logical dependencies"
+anchor = """
+if sourceOverrides.implementedBy.contains n ||
+        sourceOverrides.externDecls.contains n then"""
+replacement = "if sourceOverrides.externDecls.contains n then"
+fixture_id = "target_impl_by"
+
+[[guards]]
+guard_id = "target_audit_reject_transitive_spec_dbg"
+target_file = "trusted/audit/TrustedBoundary.lean"
+mode = "target-audit"
+description = "targetAudit enforces transitive spec ban over Model helpers"
+anchor = """
+if isForbiddenSpecTransitiveConst n then
+      fail s!"specification transitively references disallowed constant {n}\""""
+replacement = """
+if false then
+      fail s!"specification transitively references disallowed constant {n}\""""
+fixture_id = "target_spec_transitive_dbg"
+
+[[guards]]
+guard_id = "target_audit_reject_dup_library"
+target_file = "trusted/audit/TrustedBoundary.lean"
+mode = "target-audit"
+description = "verifyModuleHeaderInventory rejects intra-module duplicates"
+anchor = """
+    if modSeen.contains ci.name then
+      fail s!"duplicate {dupLabel} {ci.name}\""""
+replacement = """
+    if false then
+      fail s!"duplicate {dupLabel} {ci.name}\""""
+fixture_id = "target_dup_library"
+
+[[guards]]
+guard_id = "target_audit_reject_unsafe_rec_type_mismatch"
+target_file = "trusted/audit/TrustedBoundary.lean"
+mode = "target-audit"
+description = "pairedSpecUnsafeRecParent? checks _unsafe_rec type and levelParams"
+anchor = """
+def sameUnsafeRecHeader (unsafeCi parentCi : ConstantInfo) : Bool :=
+  unsafeCi.type == parentCi.type &&
+    unsafeCi.levelParams == parentCi.levelParams"""
+replacement = """
+def sameUnsafeRecHeader (unsafeCi parentCi : ConstantInfo) : Bool :=
+  true"""
+fixture_id = "target_unsafe_rec_type_mismatch"
+
+[[guards]]
+guard_id = "target_audit_reject_foundation_propext_hijack"
+target_file = "trusted/audit/TrustedBoundary.lean"
+mode = "target-audit"
+description = "targetAudit foundation loop rejects subsumed propext theorem"
+anchor = """
+        if !sameConstantShape stored ci then
+          unless sameRealizedThmHeader stored ci do
+            fail s!"stored target declaration differs {ci.name}"
+          pendingSourceAlternates :=
+            pendingSourceAlternates.push (none, stored, ci)"""
+replacement = "        let _ := (stored, ci)"
+fixture_id = "target_foundation_propext_hijack"
+
+[[guards]]
+guard_id = "spec_preflight_reject_default_or_ofNonempty"
+target_file = "trusted/audit/TrustedBoundary.lean"
+mode = "spec-preflight"
+description = "forbiddenSpecTermKinds rejects `default_or_ofNonempty% unsafe`"
+anchor = """
+  `Lean.Parser.Term.throwNamedErrorAtMacro,
+  `Lean.Parser.Term.defaultOrOfNonempty,"""
+replacement = "  `Lean.Parser.Term.throwNamedErrorAtMacro,"
+fixture_id = "spec_default_or_ofNonempty"
+
+[[guards]]
+guard_id = "spec_preflight_reject_value_of"
+target_file = "trusted/audit/TrustedBoundary.lean"
+mode = "spec-preflight"
+description = "forbiddenSpecTermKinds rejects `value_of%`"
+anchor = """
+  `Lean.Parser.Term.defaultOrOfNonempty,
+  `Lean.Parser.Term.valueOf,"""
+replacement = "  `Lean.Parser.Term.defaultOrOfNonempty,"
+fixture_id = "spec_value_of"
+
+[[guards]]
+guard_id = "spec_preflight_reject_open_only_uv"
+target_file = "trusted/audit/TrustedBoundary.lean"
+mode = "spec-preflight"
+description = "validateSpecOpenDecl openOnly checks dotted `Std.Internal (UV.Loop.alive)`"
+anchor = """
+      for itemId in itemIds do
+        checkSpecQualifiedItem "open" ns itemId
+        ods := OpenDecl.explicit itemId (ns ++ itemId) :: ods"""
+replacement = """
+      for itemId in itemIds do
+        ods := OpenDecl.explicit itemId (ns ++ itemId) :: ods"""
+fixture_id = "spec_uv_open_only"
+
+[[guards]]
+guard_id = "spec_preflight_reject_open_renaming_uv"
+target_file = "trusted/audit/TrustedBoundary.lean"
+mode = "spec-preflight"
+description = "validateSpecOpenDecl openRenaming checks `UV.Loop.alive -> uvAlive`"
+anchor = """
+      for (fromId, toId) in pairs do
+        checkSpecQualifiedItem "open" ns fromId
+        if parserEnv.isNamespace ns then
+          ods := OpenDecl.explicit toId (ns ++ fromId) :: ods
+          added := true
+    if !added then
+      let stripped := nsId.replacePrefix rootNamespace .anonymous
+      if pairs.isEmpty then
+        rejectForbiddenSpecNamespace "open" stripped
+      for (fromId, toId) in pairs do
+        checkSpecQualifiedItem "open" stripped fromId
+        ods := OpenDecl.explicit toId (stripped ++ fromId) :: ods"""
+replacement = """
+      for (fromId, toId) in pairs do
+        if parserEnv.isNamespace ns then
+          ods := OpenDecl.explicit toId (ns ++ fromId) :: ods
+          added := true
+    if !added then
+      let stripped := nsId.replacePrefix rootNamespace .anonymous
+      if pairs.isEmpty then
+        rejectForbiddenSpecNamespace "open" stripped
+      for (fromId, toId) in pairs do
+        ods := OpenDecl.explicit toId (stripped ++ fromId) :: ods"""
+fixture_id = "spec_uv_open_renaming"
+
+[[guards]]
+guard_id = "spec_preflight_reject_export_uv"
+target_file = "trusted/audit/TrustedBoundary.lean"
+mode = "spec-preflight"
+description = "validateSpecExport checks `export Std.Internal (UV.Loop.alive)`"
+anchor = """
+    for itemId in itemIds do
+      checkSpecQualifiedItem "export" ns itemId"""
+replacement = """
+    for _ in itemIds do
+      pure ()"""
+fixture_id = "spec_uv_export"
+
+[[guards]]
+guard_id = "spec_preflight_reject_reserved_expected_ns"
+target_file = "trusted/audit/TrustedBoundary.lean"
+mode = "spec-preflight"
+description = "forbiddenSpecDeclRootNamespaces reserves `Expected` and `Captured`"
+anchor = "    `Trusted, `Anneal, `Proof, `Expected, `Captured,"
+replacement = "    `Trusted, `Anneal, `Proof, `Captured,"
+fixture_id = "spec_reserved_expected_ns"
+
+[[guards]]
+guard_id = "spec_preflight_reject_reserved_tb_ns"
+target_file = "trusted/audit/TrustedBoundary.lean"
+mode = "spec-preflight"
+description = "forbiddenSpecDeclRootNamespaces reserves `SpecPreflight` and `TrustedBoundary`"
+anchor = "    `SpecPreflight, `TrustedBoundary, `Init, `Std,"
+replacement = "    `Init, `Std,"
+fixture_id = "spec_reserved_tb_ns"
+
+[[guards]]
+guard_id = "spec_preflight_reject_transitive_std_async"
+target_file = "trusted/audit/TrustedBoundary.lean"
+mode = "spec-preflight"
+description = "preflightSpecs rejects transitive `Std.Async.*` library admission"
+anchor = """
+  for lib in libraries do
+    if isForbiddenTransitiveLibrary lib then
+      fail s!"disallowed transitive sysroot import {lib} in specification\""""
+replacement = """
+  for _ in libraries do
+    pure ()"""
+fixture_id = "spec_transitive_std_async"
+
+[[guards]]
+guard_id = "target_audit_reject_transitive_std_async"
+target_file = "trusted/audit/TrustedBoundary.lean"
+mode = "target-audit"
+description = "targetAudit rejects transitive `Std.Async.*` library admission"
+anchor = """
+  for lib in libraries do
+    if isForbiddenTransitiveLibrary lib then
+      fail s!"disallowed transitive sysroot import {lib} in target\""""
+replacement = """
+  for _ in libraries do
+    pure ()"""
+fixture_id = "target_transitive_std_async"
+
+[[guards]]
+guard_id = "target_audit_reject_reserved_captured_in_spec"
+target_file = "trusted/audit/TrustedBoundary.lean"
+mode = "target-audit"
+description = "isReservedTargetRootForbidden rejects `Captured.*` outside capture role"
+anchor = """
+    if userRoot == `Captured then
+      targetRole != .capture &&
+        !isRealizedOrCompilerHelper env allMatchers isCaptureConst ci
+          allowUnimportedProofSparse"""
+replacement = """
+    if userRoot == `Captured then
+      false"""
+fixture_id = "target_reserved_captured_in_spec"
+
+[[guards]]
+guard_id = "target_audit_reject_reserved_proof_in_spec"
+target_file = "trusted/audit/TrustedBoundary.lean"
+mode = "target-audit"
+description = "isReservedTargetRootForbidden rejects `Proof.*` outside authored proof role"
+anchor = """
+    else if userRoot == `Proof then
+      targetRole != .proof || isAnnealModuleName modName"""
+replacement = """
+    else if userRoot == `Proof then
+      false"""
+fixture_id = "target_reserved_proof_in_spec"
+
+[[guards]]
+guard_id = "target_audit_reject_reserved_anneal_in_authored"
+target_file = "trusted/audit/TrustedBoundary.lean"
+mode = "target-audit"
+description = "isReservedTargetRootForbidden rejects `Anneal.*` outside bundled theory modules, including unreferenced homonyms in authored proofs"
+anchor = """
+    else if userRoot == `Anneal then
+      -- `Anneal.*` belongs to bundled theory (`TargetRole::Proof` modules"""
+replacement = """
+    else if userRoot == `Anneal then
+      false &&
+      -- `Anneal.*` belongs to bundled theory (`TargetRole::Proof` modules"""
+fixture_id = "target_reserved_anneal_in_proof"
+
+[[guards]]
+guard_id = "target_audit_reject_anneal_helper_unknown_parent"
+target_file = "trusted/audit/TrustedBoundary.lean"
+mode = "target-audit"
+description = "isBundledTheoryHelper exempts helper-shaped `Anneal.*` theorems only when their parent is an imported public bundled theory declaration"
+anchor = """
+  | .thmInfo _, .str parent suffix =>
+    (isBundledDef parent && isBundledTheoryDefHelperSuffix suffix) ||
+      (isBundledCongrParent parent && isBundledTheoryCongrHelperSuffix suffix)"""
+replacement = """
+  | .thmInfo _, .str parent suffix =>
+    ((parent == parent) && isBundledTheoryDefHelperSuffix suffix) ||
+      ((parent == parent) && isBundledTheoryCongrHelperSuffix suffix)"""
+fixture_id = "target_anneal_helper_unknown_parent"
+
+[[guards]]
+guard_id = "target_audit_reject_reserved_tb_in_spec"
+target_file = "trusted/audit/TrustedBoundary.lean"
+mode = "target-audit"
+description = "reservedKernelRoots blocks `SpecPreflight` and `TrustedBoundary` in compiled target oleans"
+anchor = """
+   `Nonempty, `Ordering, `Rat, `Except, `EStateM, `StateM,
+   `Expected, `Captured, `Proof, `IncorrectnessCheck, `IncorrectnessExpected,
+   `SpecPreflight, `TrustedBoundary]"""
+replacement = """
+   `Nonempty, `Ordering, `Rat, `Except, `EStateM, `StateM,
+   `Expected, `Captured, `Proof, `IncorrectnessCheck, `IncorrectnessExpected]"""
+fixture_id = "target_reserved_tb_in_spec"
+
+[[guards]]
+guard_id = "target_audit_reject_spec_alias_opaque"
+target_file = "trusted/audit/TrustedBoundary.lean"
+mode = "target-audit"
+description = "targetAudit aliasExtension scan rejects exported `opaque` alias in Spec"
+anchor = """
+              if targetCi matches .opaqueInfo _ &&
+                  !(targetOriginRole == .foundation &&
+                    allowedSystemPlatformDecls.contains targetName) then"""
+replacement = "              if false then"
+fixture_id = "target_spec_alias_opaque"
+
+[[guards]]
+guard_id = "target_audit_reject_spec_alias_extern"
+target_file = "trusted/audit/TrustedBoundary.lean"
+mode = "target-audit"
+description = "targetAudit aliasExtension scan rejects exported `@[extern]` alias in Spec"
+anchor = """
+                if targetOv.externDecls.contains targetName ||
+                    targetOv.implementedBy.contains targetName then"""
+replacement = """
+                if false ||
+                    targetOv.implementedBy.contains targetName then"""
+fixture_id = "target_spec_alias_extern"
+
+[[guards]]
+guard_id = "target_audit_reject_spec_alias_impl_by"
+target_file = "trusted/audit/TrustedBoundary.lean"
+mode = "target-audit"
+description = "targetAudit aliasExtension scan rejects exported `@[implemented_by]` alias in Spec"
+anchor = """
+                if targetOv.externDecls.contains targetName ||
+                    targetOv.implementedBy.contains targetName then"""
+replacement = """
+                if targetOv.externDecls.contains targetName ||
+                    false then"""
+fixture_id = "target_spec_alias_impl_by"
+
+[[guards]]
+guard_id = "target_audit_reject_spec_alias_unsafe"
+target_file = "trusted/audit/TrustedBoundary.lean"
+mode = "target-audit"
+description = "targetAudit aliasExtension scan rejects exported `unsafe` declaration"
+anchor = "            if targetCi.isUnsafe then"
+replacement = "            if false then"
+fixture_id = "target_spec_alias_unsafe"
+
+[[guards]]
+guard_id = "target_audit_reject_spec_alias_partial"
+target_file = "trusted/audit/TrustedBoundary.lean"
+mode = "target-audit"
+description = "targetAudit aliasExtension scan rejects exported `partial` declaration in Spec"
+anchor = "              if targetCi.isPartial then"
+replacement = "              if false then"
+fixture_id = "target_spec_alias_partial"
+
+[[guards]]
+guard_id = "target_audit_reject_spec_alias_axiom"
+target_file = "trusted/audit/TrustedBoundary.lean"
+mode = "target-audit"
+description = "targetAudit aliasExtension scan rejects exported unapproved axiom in Spec"
+anchor = """
+              if targetCi matches .axiomInfo _ &&
+                  !axiomPolicy.contains
+                    (targetName.toString, targetOrig.toString) then"""
+replacement = "              if false then"
+fixture_id = "target_spec_alias_axiom"
+
+[[guards]]
+guard_id = "target_audit_reject_spec_autoparam_ref"
+target_file = "trusted/audit/TrustedBoundary.lean"
+mode = "target-audit"
+description = "targetAudit Phase 1 rejects direct `autoParam` references in Spec"
+anchor = "        if isLeanSyntaxConst dep || isPanicSpecConst dep || isAutoParamConst dep then"
+replacement = "        if isLeanSyntaxConst dep || isPanicSpecConst dep then"
+fixture_id = "target_spec_autoparam_ref"
+
+[[guards]]
+guard_id = "target_audit_reject_spec_alias_forbidden"
+target_file = "trusted/audit/TrustedBoundary.lean"
+mode = "target-audit"
+description = "targetAudit aliasExtension scan rejects exported panic/disallowed alias in Spec"
+anchor = """
+              if isForbiddenSpecTransitiveConst targetName ||
+                  isLeanSyntaxConst targetName ||
+                  isPanicSpecConst targetName ||
+                  isAutoParamConst targetName then"""
+replacement = """
+              if isForbiddenSpecTransitiveConst targetName ||
+                  isLeanSyntaxConst targetName ||
+                  false ||
+                  isAutoParamConst targetName then"""
+fixture_id = "target_spec_alias_forbidden"
+
+[[guards]]
+guard_id = "target_audit_reject_cap_alias_trusted_root"
+target_file = "trusted/audit/TrustedBoundary.lean"
+mode = "target-audit"
+description = "targetAudit aliasExtension scan rejects `Trusted`-root alias outside Model"
+anchor = """
+            if targetRole != TargetRole.model && aliasRoot == `Trusted then
+              fail (s!"non-model target module {m.module} cannot export " ++
+                s!"alias {aliasName} in Trusted namespace")"""
+replacement = """
+            if false then
+              fail (s!"non-model target module {m.module} cannot export " ++
+                s!"alias {aliasName} in Trusted namespace")"""
+fixture_id = "target_cap_alias_trusted_root"
+
+[[guards]]
+guard_id = "target_audit_reject_cap_alias_reserved_root"
+target_file = "trusted/audit/TrustedBoundary.lean"
+mode = "target-audit"
+description = "targetAudit aliasExtension scan rejects reserved-root alias outside owning role"
+anchor = """
+            if badAliasReserved then
+              fail (s!"target module {m.module} cannot export alias " ++
+                s!"{aliasName} in reserved kernel namespace {aliasRoot}")"""
+replacement = """
+            if false then
+              fail (s!"target module {m.module} cannot export alias " ++
+                s!"{aliasName} in reserved kernel namespace {aliasRoot}")"""
+fixture_id = "target_cap_alias_reserved_root"
+
+[[guards]]
+guard_id = "target_audit_reject_cap_alias_anneal_root"
+target_file = "trusted/audit/TrustedBoundary.lean"
+mode = "target-audit"
+description = "targetAudit aliasExtension scan rejects `Anneal`-root alias outside bundled theory modules"
+anchor = """
+              else if aliasRoot == `Anneal then
+                targetRole != TargetRole.proof || !isAnnealModuleName m.module"""
+replacement = """
+              else if aliasRoot == `Anneal then
+                false"""
+fixture_id = "target_cap_alias_anneal_root"
+
+[[guards]]
+guard_id = "audit_repo_reject_non_auto_syntax"
+target_file = "trusted/audit/TrustedBoundary.lean"
+mode = "audit"
+description = "validateRepoAutoParamAndMeta rejects non-`_auto_<N>` `Lean.Syntax` constants"
+anchor = """
+        unless isAutoParamAuxName ci.name do
+          fail s!"disallowed Lean.Syntax declaration {ci.name} in {m.module}\""""
+replacement = "        let _ := ci.name"
+fixture_id = "audit_non_auto_syntax"
+
+[[guards]]
+guard_id = "audit_repo_reject_non_literal_auto_syntax"
+target_file = "trusted/audit/TrustedBoundary.lean"
+mode = "audit"
+description = "validateRepoAutoParamAndMeta rejects obfuscated non-literal `_auto_<N>` bodies"
+anchor = """
+        let some stx := decodePureAutoSyntax? val
+          | fail (s!"disallowed non-literal autoParam tactic {ci.name} in " ++
+              s!"{m.module}")
+        inspectSyntax allowedTheorySyntaxKinds stx (requirePrelude := false)
+          (currNs := effMod) (openDecls := []) (checkPureRefs := true)
+        inspectDecodedAutoPreresolved stx"""
+replacement = "        let _ := (val, effMod)"
+fixture_id = "audit_obf_auto_syntax"
+
+[[guards]]
+guard_id = "audit_repo_reject_bad_tactic_auto_syntax"
+target_file = "trusted/audit/TrustedBoundary.lean"
+mode = "audit"
+description = "validateRepoAutoParamAndMeta runs inspectSyntax on decoded `_auto_<N>` tactics"
+anchor = """
+        inspectSyntax allowedTheorySyntaxKinds stx (requirePrelude := false)
+          (currNs := effMod) (openDecls := []) (checkPureRefs := true)
+        inspectDecodedAutoPreresolved stx"""
+replacement = "        let _ := (stx, effMod)"
+fixture_id = "audit_bad_tactic_auto_syntax"
+
+[[guards]]
+guard_id = "audit_repo_reject_preresolved_auto_syntax"
+target_file = "trusted/audit/TrustedBoundary.lean"
+mode = "audit"
+description = "validateRepoAutoParamAndMeta runs inspectDecodedAutoPreresolved on `_auto_<N>` tactics"
+anchor = "        inspectDecodedAutoPreresolved stx"
+replacement = "        pure ()"
+fixture_id = "audit_preresolved_auto_syntax"
+
+[[guards]]
+guard_id = "audit_repo_reject_private_preresolved_auto_syntax"
+target_file = "trusted/audit/TrustedBoundary.lean"
+mode = "audit"
+description = "inspectDecodedAutoPreresolved normalizes private-mangled names before namespace checks"
+anchor = "        let u := stripRootAndPrivatePrefixes c0"
+replacement = "        let u := stripLeadingRootPrefix c0"
+fixture_id = "audit_private_preresolved_auto_syntax"
+
+[[guards]]
+guard_id = "audit_repo_reject_private_mod_preresolved_auto_syntax"
+target_file = "trusted/audit/TrustedBoundary.lean"
+mode = "audit"
+description = "inspectDecodedAutoPreresolved rejects private-mangled names from forbidden modules"
+anchor = "        if hasEmbeddedRootOrScope || privModForbidden ||"
+replacement = "        if hasEmbeddedRootOrScope ||"
+fixture_id = "audit_private_mod_preresolved_auto_syntax"
+
+[[guards]]
+guard_id = "audit_repo_reject_multi_root_preresolved_auto_syntax"
+target_file = "trusted/audit/TrustedBoundary.lean"
+mode = "audit"
+description = "inspectDecodedAutoPreresolved strips arbitrary leading `_root_` prefixes and rejects embedded `_root_`"
+anchor = """
+        let c0 := stripLeadingRootPrefix cand
+        let hasEmbeddedRootOrScope :=
+          c0.isAnonymous || c0.hasMacroScopes ||
+            c0.components.any (· == rootNamespace)"""
+replacement = """
+        let c0 := cand.replacePrefix rootNamespace .anonymous
+        let hasEmbeddedRootOrScope := c0.isAnonymous || c0.hasMacroScopes"""
+fixture_id = "audit_multi_root_preresolved_auto_syntax"
+
+[[guards]]
+guard_id = "audit_repo_reject_lean_root_const"
+target_file = "trusted/audit/TrustedBoundary.lean"
+mode = "audit"
+description = "isForbiddenRepoMetaConst rejects root `Lean.*` constants via banLeanRoot := true"
+anchor = """
+      u == `Init.Meta || (`Init.Meta).isPrefixOf u ||
+      isForbiddenPureNamespace u (banLeanRoot := true)"""
+replacement = """
+      u == `Init.Meta || (`Init.Meta).isPrefixOf u ||
+      isForbiddenPureNamespace u (banLeanRoot := false)"""
+fixture_id = "audit_lean_root_const"
+
+[[guards]]
+guard_id = "audit_repo_reject_disallowed_autoparam_tactic"
+target_file = "trusted/audit/TrustedBoundary.lean"
+mode = "audit"
+description = "checkRepoExprAutoAndMeta rejects autoParam applications referencing unvalidated tactics"
+anchor = """
+      unless validatedAutos.contains tacName ||
+          (isAutoParamAuxName tacName && isFoundationAuto tacName) do"""
+replacement = "      if false then"
+fixture_id = "audit_disallowed_autoparam_tactic"
+
+[[guards]]
+guard_id = "spec_preflight_reject_export_reserved_alias"
+target_file = "trusted/audit/TrustedBoundary.lean"
+mode = "spec-preflight"
+description = "validateSpecExport rejects `export` creating aliases in reserved/forbidden namespaces"
+anchor = """
+  for itemId in itemIds do
+    validateSpecAliasTarget "export" (currNs ++ itemId)"""
+replacement = "  let _ := (currNs, itemIds)"
+fixture_id = "spec_export_reserved_alias"
+
+[[guards]]
+guard_id = "spec_preflight_reject_open_renaming_reserved_alias"
+target_file = "trusted/audit/TrustedBoundary.lean"
+mode = "spec-preflight"
+description = "validateSpecOpenDecl openRenaming rejects reserved/forbidden `toId` aliases"
+anchor = "      validateSpecAliasTarget \"open renaming\" toId"
+replacement = "      let _ := toId"
+fixture_id = "spec_open_renaming_reserved_alias"
+
+[[guards]]
+guard_id = "audit_repo_reject_trusted_alias"
+target_file = "trusted/audit/TrustedBoundary.lean"
+mode = "audit"
+description = "validateRepoAliases rejects `Trusted.*` aliases exported by non-Trusted modules"
+anchor = """
+      if !isTrusted && aliasRoot == `Trusted then
+        fail (s!"non-Trusted module {m} cannot export alias {aliasName} " ++
+          "in Trusted namespace")"""
+replacement = """
+      if false then
+        pure ()"""
+fixture_id = "audit_export_trusted_alias"
+
+[[guards]]
+guard_id = "audit_repo_reject_reserved_alias"
+target_file = "trusted/audit/TrustedBoundary.lean"
+mode = "audit"
+description = "validateRepoAliases rejects reserved-kernel-root aliases"
+anchor = """
+      if kernelAcceleratedNames.contains aliasUser ||
+          reservedKernelRoots.contains aliasRoot ||
+          reservedRepoTargetDeclRoots.contains aliasRoot then
+        fail (s!"repository module {m} cannot export alias {aliasName} " ++
+          s!"in reserved kernel namespace {aliasRoot}")"""
+replacement = """
+      if false then
+        pure ()"""
+fixture_id = "audit_export_reserved_alias"
+
+[[guards]]
+guard_id = "audit_repo_reject_forbidden_alias"
+target_file = "trusted/audit/TrustedBoundary.lean"
+mode = "audit"
+description = "validateRepoAliases rejects forbidden pure identifier/namespace aliases"
+anchor = """
+      if forbiddenPureIdentifiers.contains aliasUser ||
+          isForbiddenRepoPanicRef aliasUser ||
+          aliasUser == `autoParam || aliasUser == `optParam ||
+          isForbiddenPureNamespace aliasUser (banLeanRoot := true) then
+        fail s!"disallowed export alias {aliasName} in {m}\""""
+replacement = """
+      if false then
+        pure ()"""
+fixture_id = "audit_export_forbidden_alias"
+
+[[guards]]
+guard_id = "audit_repo_reject_target_decl_root"
+target_file = "trusted/audit/TrustedBoundary.lean"
+mode = "audit"
+description = "validateRepoConstant rejects target specification/refutation root declarations in repository modules"
+anchor = """
+  if kernelAcceleratedNames.contains userName ||
+      reservedRepoTargetDeclRoots.contains userRoot ||"""
+replacement = """
+  if kernelAcceleratedNames.contains userName ||
+      false ||"""
+fixture_id = "audit_target_decl_root"
+
+[[guards]]
+guard_id = "audit_repo_reject_panic_const"
+target_file = "trusted/audit/TrustedBoundary.lean"
+mode = "audit"
+description = "isForbiddenRepoMetaConst rejects runtime panic references in compiled repository declarations"
+anchor = "      forbiddenPureIdentifiers.contains u || isForbiddenRepoPanicRef u ||"
+replacement = "      forbiddenPureIdentifiers.contains u || false ||"
+fixture_id = "audit_panic_const"
+
+[[guards]]
+guard_id = "audit_repo_reject_panic_preresolved_auto"
+target_file = "trusted/audit/TrustedBoundary.lean"
+mode = "audit"
+description = "inspectDecodedAutoPreresolved rejects runtime panic and bang preresolutions in `_auto_<N>` tactics"
+anchor = """
+            forbiddenPureIdentifiers.contains u ||
+            isForbiddenRepoPanicRef u ||"""
+replacement = """
+            forbiddenPureIdentifiers.contains u ||
+            false ||"""
+fixture_id = "audit_panic_preresolved_auto_syntax"
+
+[[guards]]
+guard_id = "audit_repo_reject_panic_alias"
+target_file = "trusted/audit/TrustedBoundary.lean"
+mode = "audit"
+description = "validateRepoAliases rejects runtime panic and bang export aliases in repository modules"
+anchor = """
+      if forbiddenPureIdentifiers.contains aliasUser ||
+          isForbiddenRepoPanicRef aliasUser ||"""
+replacement = """
+      if forbiddenPureIdentifiers.contains aliasUser ||
+          false ||"""
+fixture_id = "audit_export_panic_alias"
+
+[[guards]]
+guard_id = "audit_repo_reject_ptr_const"
+target_file = "trusted/audit/TrustedBoundary.lean"
+mode = "audit"
+description = "forbiddenPureIdentifiers blocks Init.Util pointer-identity primitives in compiled repository declarations"
+anchor = "  `withPtrAddr, `withPtrEq, `withPtrEqDecEq,"
+replacement = "  `withPtrAddr, `withPtrEqDecEq,"
+fixture_id = "audit_ptr_const"
+
+[[guards]]
+guard_id = "audit_repo_reject_alias_role_edge"
+target_file = "trusted/audit/TrustedBoundary.lean"
+mode = "audit"
+description = "validateRepoAliases enforces role-edge authority on exported targets"
+anchor = """
+      if let some msg :=
+          edgeViolation? aliasName modRole targetName targetOrig targetRole then
+        fail msg"""
+replacement = "      let _ := (modRole, targetOrig, targetRole)"
+fixture_id = "audit_export_role_edge"
+
+[[guards]]
+guard_id = "audit_repo_reject_alias_meta_target"
+target_file = "trusted/audit/TrustedBoundary.lean"
+mode = "audit"
+description = "validateRepoAliases rejects forbidden metaprogramming/effectful targets"
+anchor = """
+      if isForbiddenRepoMetaConst env targetName then
+        fail s!"disallowed export target {targetName} in {m}\""""
+replacement = """
+      if false then
+        pure ()"""
+fixture_id = "audit_export_meta_target"
+
+[[guards]]
+guard_id = "audit_repo_reject_alias_opaque_target"
+target_file = "trusted/audit/TrustedBoundary.lean"
+mode = "audit"
+description = "validateRepoAliases rejects `opaque` export targets outside Trusted"
+anchor = """
+      if !isTrusted && (targetCi matches .opaqueInfo _) then
+        fail (s!"opaque export target {targetName} in {m} is not allowed " ++
+          "outside Trusted")"""
+replacement = """
+      if false then
+        pure ()"""
+fixture_id = "audit_export_opaque_target"
+
+[[guards]]
+guard_id = "audit_repo_reject_alias_unsafe_target"
+target_file = "trusted/audit/TrustedBoundary.lean"
+mode = "audit"
+description = "validateRepoAliases rejects unsafe/partial/unapproved-axiom export targets"
+anchor = """
+      if targetCi.isUnsafe || targetCi.isPartial ||
+          (targetCi.isAxiom && !approvedAxiom) then
+        fail (s!"disallowed unsafe/partial/axiom export target {targetName} " ++
+          s!"in {m}")"""
+replacement = "      let _ := approvedAxiom"
+fixture_id = "audit_export_unsafe_target"
+
+[[guards]]
+guard_id = "target_audit_reject_companion_extra_const"
+target_file = "trusted/audit/TrustedBoundary.lean"
+mode = "target-audit"
+description = "validateCompanionOleanParts rejects companion `.olean` constants absent from `.olean.private`"
+anchor = """
+      unless privConsts.contains ci.name do
+        fail (s!"{ctxPrefix}companion constant {ci.name} missing from " ++
+          s!"private inventory of {m}")"""
+replacement = """
+      if false then
+        pure ()"""
+fixture_id = "target_companion_extra_const"
+
+[[guards]]
+guard_id = "target_audit_reject_companion_imports_mismatch"
+target_file = "trusted/audit/TrustedBoundary.lean"
+mode = "target-audit"
+description = "validateCompanionOleanParts rejects companion `.olean` parts whose imports differ from `.olean.private`"
+anchor = """
+    unless partData.imports == privData.imports do
+      fail s!"mismatched {ctxPrefix}companion imports in {m}\""""
+replacement = "    let _ := privData.imports"
+fixture_id = "target_companion_imports_mismatch"
+
+[[guards]]
+guard_id = "target_audit_reject_companion_const_mismatch"
+target_file = "trusted/audit/TrustedBoundary.lean"
+mode = "target-audit"
+description = "validateCompanionOleanParts rejects companion `.olean` constants inconsistent with `.olean.private`"
+anchor = """
+      if let some privCi := privConsts.get? ci.name then
+        unless isValidCompanionConstant privData.isModule privCi ci do
+          fail (s!"mismatched {ctxPrefix}companion constant {ci.name} " ++
+            s!"in {m}")"""
+replacement = "      let _ := privData.isModule"
+fixture_id = "target_companion_const_mismatch"
+
+[[guards]]
+guard_id = "target_audit_reject_root_prefixed_alias"
+target_file = "trusted/audit/TrustedBoundary.lean"
+mode = "target-audit"
+description = "targetAudit normalizes `_root_`-prefixed alias keys before root checks"
+anchor = """
+            let aliasUser := stripRootAndPrivatePrefixes aliasName
+            if aliasUser.hasMacroScopes ||
+                hasMalformedRootOrPrivate aliasUser then
+              fail s!"invalid export alias {aliasName} in {m.module}\""""
+replacement = "            let aliasUser := privateToUserName aliasName"
+fixture_id = "target_root_prefixed_alias"
+
+[[guards]]
+guard_id = "target_audit_reject_spec_bad_alias_name"
+target_file = "trusted/audit/TrustedBoundary.lean"
+mode = "target-audit"
+description = "targetAudit rejects specification export aliases violating isForbiddenSpecAliasUser"
+anchor = """
+            if targetRole == TargetRole.specification &&
+                isForbiddenSpecAliasUser aliasUser then
+              fail (s!"specification module {m.module} cannot export alias " ++
+                s!"{aliasName}")"""
+replacement = """
+            if false then
+              pure ()"""
+fixture_id = "target_spec_bad_alias_name"
+
+[[guards]]
+guard_id = "target_audit_reject_alias_role_edge"
+target_file = "trusted/audit/TrustedBoundary.lean"
+mode = "target-audit"
+description = "targetAudit enforces role-edge authority on exported target aliases"
+anchor = """
+            if let some msg := TargetOrigin.edgeViolation? aliasName
+                (.source targetRole) targetName targetOriginRole then
+              fail msg"""
+replacement = "            let _ := targetOriginRole"
+fixture_id = "target_alias_role_edge"
+
+[[guards]]
+guard_id = "target_audit_reject_source_root_trusted_const"
+target_file = "trusted/audit/TrustedBoundary.lean"
+mode = "target-audit"
+description = "targetAudit source loop normalizes `_root_`/`_private` prefixes before `Trusted` root check"
+anchor = """
+        let sourceUser := stripRootAndPrivatePrefixes ci.name
+        if hasMalformedRootOrPrivate sourceUser then
+          fail s!"invalid target constant identifier {ci.name} in {m.module}"
+        let userRoot := sourceUser.getRoot"""
+replacement = "        let userRoot := (privateToUserName ci.name).getRoot"
+fixture_id = "target_source_root_trusted_const"
+
+[[guards]]
+guard_id = "target_audit_reject_proof_root_trusted_const"
+target_file = "trusted/audit/TrustedBoundary.lean"
+mode = "target-audit"
+description = "targetAudit proof-export loop normalizes `_root_`/`_private` prefixes before `Trusted` root check"
+anchor = """
+      let proofUser := stripRootAndPrivatePrefixes ci.name
+      if hasMalformedRootOrPrivate proofUser then
+        fail s!"invalid target constant identifier {ci.name} in {pm.moduleName}"
+      let userRoot := proofUser.getRoot"""
+replacement = "      let userRoot := (privateToUserName ci.name).getRoot"
+fixture_id = "target_proof_root_trusted_const"
+
+[[guards]]
+guard_id = "target_audit_reject_nested_private_reserved_const"
+target_file = "trusted/audit/TrustedBoundary.lean"
+mode = "target-audit"
+description = "isReservedTargetRootForbidden strips interleaved `_private`/`_root_` prefixes to a fixpoint"
+anchor = "    let userRoot := (stripRootAndPrivatePrefixes ci.name).getRoot"
+replacement = """
+    let userRoot :=
+      (stripLeadingRootPrefix (privateToUserName (stripLeadingRootPrefix ci.name))).getRoot"""
+fixture_id = "target_nested_private_reserved_const"
+
+[[guards]]
+guard_id = "target_audit_reject_sealed_admission"
+target_file = "trusted/audit/TrustedBoundary.lean"
+mode = "target-audit"
+description = "targetAuditObligation fails closed on sealed module admission before sealed-prefix verification is enabled"
+anchor = """
+    if admission == .sealed then
+      fail s!"sealed module admission is not supported for {m}\""""
+replacement = """
+    if false then
+      fail "\""""
+fixture_id = "target_sealed_admission"
+
+[[guards]]
+guard_id = "audit_repo_reject_root_trusted_const"
+target_file = "trusted/audit/TrustedBoundary.lean"
+mode = "audit"
+description = "validateRepoConstant normalizes `_root_`/`_private` prefixes before `Trusted`/reserved root checks"
+anchor = """
+  let userName := stripRootAndPrivatePrefixes ci.name
+  if hasMalformedRootOrPrivate userName then
+    fail s!"invalid constant identifier {ci.name} in {m}\""""
+replacement = "  let userName := privateToUserName ci.name"
+fixture_id = "audit_root_trusted_const"

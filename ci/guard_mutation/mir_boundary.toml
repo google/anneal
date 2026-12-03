@@ -1,0 +1,367 @@
+# Copyright 2026 The Fuchsia Authors
+#
+# Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+# <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+# license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+# This file may not be copied, modified, or distributed except according to
+# those terms.
+# MIR semantics guards for Trusted/MirSemantics/Boundary.
+[[guards]]
+guard_id = "boundary_wellformed_forbids_faults"
+target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
+target_module = "Trusted/MirSemantics/Boundary"
+description = "WellFormed forbids reachable faults"
+anchor = "  (∀ k : FaultKind, ¬ ReachesResult p q (.fault k))"
+replacement = "  True"
+fixture_module = "BoundaryRefutations"
+theorem_name = "refute_boundary_wellformed_forbids_faults"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "boundary_safe_fn_ignores_safety_pre"
+target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
+target_module = "Trusted/MirSemantics/Boundary"
+description = "BodyVerified ignores safetyPre for safe functions"
+anchor = "    (body.isUnsafe = true → safetyPre args) →"
+replacement = "    safetyPre args →"
+fixture_module = "BoundaryRefutations"
+theorem_name = "refute_boundary_safe_fn_ignores_safety_pre"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "boundary_body_static_admitted"
+target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
+target_module = "Trusted/MirSemantics/Boundary"
+description = "BodyVerified requires BodyStaticAdmitted unconditionally"
+anchor = "  BodyStaticAdmitted p body = true ∧"
+replacement = "  True ∧"
+fixture_module = "BoundaryRefutations"
+theorem_name = "refute_boundary_body_static_admitted"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "boundary_v2_wellformed_forbids_faults"
+target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
+target_module = "Trusted/MirSemantics/Boundary"
+description = "WellFormedV2 forbids reachable faults"
+anchor = "  (∀ k : FaultKind, ¬ ReachesResultV2 p q (.fault k))"
+replacement = "  True"
+fixture_module = "BoundaryRefutations"
+theorem_name = "refute_boundary_v2_wellformed_forbids_faults"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "boundary_v2_safe_fn_ignores_safety_pre"
+target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
+target_module = "Trusted/MirSemantics/Boundary"
+description = "BodyVerifiedV2 ignores safetyPre for safe functions"
+anchor = "    (body.isUnsafe = true → safetyPre q) →"
+replacement = "    safetyPre q →"
+fixture_module = "BoundaryRefutations"
+theorem_name = "refute_boundary_v2_safe_fn_ignores_safety_pre"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "boundary_v2_body_static_admitted"
+target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
+target_module = "Trusted/MirSemantics/Boundary"
+description = "BodyVerifiedV2 requires BodyStaticAdmittedV2 unconditionally"
+anchor = """
+  BodyStaticAdmittedV2 p body = true ∧
+  ∀ q : Query,
+    ValidEntryArgsV2 body q →
+    (body.isUnsafe = true → safetyPre q) →"""
+replacement = """
+  True ∧
+  ∀ q : Query,
+    ValidEntryArgsV2 body q →
+    (body.isUnsafe = true → safetyPre q) →"""
+fixture_module = "BoundaryRefutations"
+theorem_name = "refute_boundary_v2_body_static_admitted"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "boundary_v2_rejects_mixed_refs_and_raw_ptrs"
+target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
+target_module = "Trusted/MirSemantics/Boundary"
+description = "BodyStaticAdmittedV2 rejects bodies mixing refs and raw pointers"
+anchor = """
+    assertConditionTypesValid body &&
+    !bodyMixesRefsAndRawPtrsV2 body &&"""
+replacement = """
+    assertConditionTypesValid body &&
+    true &&"""
+fixture_module = "BoundaryRefutations"
+theorem_name = "refute_boundary_v2_rejects_mixed_refs_and_raw_ptrs"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "boundary_v2_effect_mask_allow_abort_default"
+target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
+target_module = "Trusted/MirSemantics/Boundary"
+description = "EffectMaskV2 defaults allowAbort to false"
+anchor = """
+structure EffectMaskV2 where
+  allowAbort : Bool := false"""
+replacement = """
+structure EffectMaskV2 where
+  allowAbort : Bool := true"""
+fixture_module = "BoundaryRefutations"
+theorem_name = "refute_boundary_v2_effect_mask_allow_abort_default"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "boundary_v2_safe_contract_allow_abort_default"
+target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
+target_module = "Trusted/MirSemantics/Boundary"
+description = "SafeContractV2 defaults effects.allowAbort to false"
+anchor = """
+  behaviorPre : Query → Prop := fun _ => True
+  effects : EffectMaskV2 := { allowAbort := false }"""
+replacement = """
+  behaviorPre : Query → Prop := fun _ => True
+  effects : EffectMaskV2 := { allowAbort := true }"""
+fixture_module = "BoundaryRefutations"
+theorem_name = "refute_boundary_v2_safe_contract_allow_abort_default"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "boundary_v2_safe_contract_post_abort_default"
+target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
+target_module = "Trusted/MirSemantics/Boundary"
+description = "SafeContractV2 defaults postAbort to False"
+anchor = """
+  postReturn : Query → Out → Prop := fun _ _ => True
+  postAbort : Query → CallerMemory → Prop := fun _ _ => False"""
+replacement = """
+  postReturn : Query → Out → Prop := fun _ _ => True
+  postAbort : Query → CallerMemory → Prop := fun _ _ => True"""
+fixture_module = "BoundaryRefutations"
+theorem_name = "refute_boundary_v2_safe_contract_post_abort_default"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "boundary_v2_body_fake_address_of_valid"
+target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
+target_module = "Trusted/MirSemantics/Boundary"
+description = "BodyStaticAdmittedV2 requires bodyFakeAddressOfValidV2 even on raw-pointer-only bodies"
+anchor = """
+    !bodyMixesRefsAndRawPtrsV2 body &&
+    bodyFakeAddressOfValidV2 body &&"""
+replacement = """
+    !bodyMixesRefsAndRawPtrsV2 body &&
+    true &&"""
+fixture_module = "BoundaryRefutations"
+theorem_name = "refute_boundary_v2_body_fake_address_of_valid"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "boundary_v2_rejects_nested_ref_signature"
+target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
+target_module = "Trusted/MirSemantics/Boundary"
+description = "BodyStaticAdmittedV2 rejects bodies with &&int in signatures"
+anchor = """
+    bodyFakeAddressOfValidV2 body &&
+    !bodyHasNestedRefSignatureV2 body &&"""
+replacement = """
+    bodyFakeAddressOfValidV2 body &&
+    true &&"""
+fixture_module = "BoundaryRefutations"
+theorem_name = "refute_boundary_v2_rejects_nested_ref_signature"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "boundary_v2_rec_tys_admitted"
+target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
+target_module = "Trusted/MirSemantics/Boundary"
+description = "BodyStaticAdmittedV2 rejects incoherent recursive struct types"
+anchor = """
+    bodyFakeAddressOfValidV2 body &&
+    !bodyHasNestedRefSignatureV2 body &&
+    body.locals.all isSupportedV2LocalTy &&
+    programRecTysAdmittedV2 p"""
+replacement = """
+    bodyFakeAddressOfValidV2 body &&
+    !bodyHasNestedRefSignatureV2 body &&
+    body.locals.all isSupportedV2LocalTy &&
+    true"""
+fixture_module = "BoundaryRefutations"
+theorem_name = "refute_boundary_v2_rec_tys_admitted"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "boundary_satisfies_post_requires_wf"
+target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
+target_module = "Trusted/MirSemantics/Boundary"
+description = "SatisfiesPost requires WellFormed p q"
+anchor = "  WellFormed p q ∧ ∀ out : TerminalOut, Behavior p q out → post out"
+replacement = "  True ∧ ∀ out : TerminalOut, Behavior p q out → post out"
+fixture_module = "BoundaryRefutations"
+theorem_name = "refute_boundary_satisfies_post_requires_wf"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "boundary_satisfies_post_enforces_post"
+target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
+target_module = "Trusted/MirSemantics/Boundary"
+description = "SatisfiesPost enforces post on every terminal output"
+anchor = "  WellFormed p q ∧ ∀ out : TerminalOut, Behavior p q out → post out"
+replacement = "  WellFormed p q ∧ True"
+fixture_module = "BoundaryRefutations"
+theorem_name = "refute_boundary_satisfies_post_enforces_post"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "boundary_v2_rejects_external_stub"
+target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
+target_module = "Trusted/MirSemantics/Boundary"
+description = "BodyStaticAdmittedV2 rejects isExternal = true bodies"
+anchor = """
+    Nat.beq p.mirProfileVersion 2 &&
+    !stringIsEmpty body.identity &&
+    !(body.isExternal || body.basicBlocks.isEmpty) &&"""
+replacement = """
+    Nat.beq p.mirProfileVersion 2 &&
+    !stringIsEmpty body.identity &&
+    !body.basicBlocks.isEmpty &&"""
+fixture_module = "BoundaryRefutations"
+theorem_name = "refute_boundary_v2_rejects_external_stub"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "stub_boundary_v2_rejects_nonempty_blocks"
+target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
+target_module = "Trusted/MirSemantics/Boundary"
+description = "StubBodyStaticAdmittedV2 requires empty basicBlocks"
+anchor = """
+    body.isExternal &&
+    body.basicBlocks.isEmpty &&
+    Nat.beq body.locals.length (body.argumentCount + 1) &&"""
+replacement = """
+    body.isExternal &&
+    true &&
+    Nat.beq body.locals.length (body.argumentCount + 1) &&"""
+fixture_module = "BoundaryRefutations"
+theorem_name = "refute_stub_boundary_v2_rejects_nonempty_blocks"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "stub_boundary_v2_rejects_extra_locals"
+target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
+target_module = "Trusted/MirSemantics/Boundary"
+description = "StubBodyStaticAdmittedV2 requires signature-only locals"
+anchor = """
+    body.isExternal &&
+    body.basicBlocks.isEmpty &&
+    Nat.beq body.locals.length (body.argumentCount + 1) &&"""
+replacement = """
+    body.isExternal &&
+    body.basicBlocks.isEmpty &&
+    true &&"""
+fixture_module = "BoundaryRefutations"
+theorem_name = "refute_stub_boundary_v2_rejects_extra_locals"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "boundary_body_verified_binds_body"
+target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
+target_module = "Trusted/MirSemantics/Boundary"
+description = "BodyVerified binds body to p.bodies[defId]"
+anchor = """
+noncomputable def BodyVerified (p : Program) (defId : DefId) (body : Body)
+    (safetyPre : List Val → Prop) : Prop :=
+  getElem? p.bodies defId = some body ∧"""
+replacement = """
+noncomputable def BodyVerified (p : Program) (defId : DefId) (body : Body)
+    (safetyPre : List Val → Prop) : Prop :=
+  True ∧"""
+fixture_module = "BoundaryRefutations"
+theorem_name = "refute_boundary_body_verified_binds_body"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "boundary_program_verified_entry_in_bounds"
+target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
+target_module = "Trusted/MirSemantics/Boundary"
+description = "ProgramVerified enforces entryDefId < bodies.length"
+anchor = """
+  Nat.beq p.mirProfileVersion 1 = true ∧
+  !p.bodies.isEmpty = true ∧
+  Nat.blt p.entryDefId p.bodies.length = true ∧"""
+replacement = """
+  Nat.beq p.mirProfileVersion 1 = true ∧
+  !p.bodies.isEmpty = true ∧
+  True ∧"""
+fixture_module = "BoundaryRefutations"
+theorem_name = "refute_boundary_program_verified_entry_in_bounds"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "boundary_program_verified_unique_identities"
+target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
+target_module = "Trusted/MirSemantics/Boundary"
+description = "ProgramVerified enforces bodiesHaveUniqueIdentities"
+anchor = """
+  Nat.beq p.mirProfileVersion 1 = true ∧
+  !p.bodies.isEmpty = true ∧
+  Nat.blt p.entryDefId p.bodies.length = true ∧
+  bodiesHaveUniqueIdentities p.bodies = true ∧"""
+replacement = """
+  Nat.beq p.mirProfileVersion 1 = true ∧
+  !p.bodies.isEmpty = true ∧
+  Nat.blt p.entryDefId p.bodies.length = true ∧
+  True ∧"""
+fixture_module = "BoundaryRefutations"
+theorem_name = "refute_boundary_program_verified_unique_identities"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "boundary_program_verified_checks_all_bodies"
+target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
+target_module = "Trusted/MirSemantics/Boundary"
+description = "ProgramVerified requires BodyVerified on every body"
+anchor = """
+  (∀ (defId : DefId) (body : Body),
+    getElem? p.bodies defId = some body →
+    BodyVerified p defId body (specs.safety body.identity)) ∧"""
+replacement = "  True ∧"
+fixture_module = "BoundaryRefutations"
+theorem_name = "refute_boundary_program_verified_checks_all_bodies"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "boundary_program_verified_checks_property"
+target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
+target_module = "Trusted/MirSemantics/Boundary"
+description = "ProgramVerified enforces specs.property p"
+anchor = """
+    BodyVerified p defId body (specs.safety body.identity)) ∧
+  specs.property p"""
+replacement = """
+    BodyVerified p defId body (specs.safety body.identity)) ∧
+  True"""
+fixture_module = "BoundaryRefutations"
+theorem_name = "refute_boundary_program_verified_checks_property"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "boundary_crate_theorem_requires_crate_scope"
+target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
+target_module = "Trusted/MirSemantics/Boundary"
+description = "CrateTheorem enforces c.program.scope = .crate"
+anchor = "  c.program.scope = .crate ∧ ProgramVerified c.program c.specs"
+replacement = "  True ∧ ProgramVerified c.program c.specs"
+fixture_module = "BoundaryRefutations"
+theorem_name = "refute_boundary_crate_theorem_requires_crate_scope"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "boundary_unit_theorem_requires_unit_scope"
+target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
+target_module = "Trusted/MirSemantics/Boundary"
+description = "UnitTheorem enforces c.program.scope = .unit"
+anchor = "  c.program.scope = .unit ∧ ProgramVerified c.program c.specs"
+replacement = "  True ∧ ProgramVerified c.program c.specs"
+fixture_module = "BoundaryRefutations"
+theorem_name = "refute_boundary_unit_theorem_requires_unit_scope"
+needs_wf_helper = false

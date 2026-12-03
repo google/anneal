@@ -1,0 +1,552 @@
+# Copyright 2026 The Fuchsia Authors
+#
+# Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+# <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+# license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+# This file may not be copied, modified, or distributed except according to
+# those terms.
+# MIR semantics guards for Trusted/MirSemantics/Enum.
+[[guards]]
+guard_id = "enum_v2_ref_enum_fields"
+target_file = "trusted/lean/Trusted/MirSemantics/Enum.lean"
+target_module = "Trusted/MirSemantics/Enum"
+description = "a payload enum with reference fields has only shared references and heap-free owned data as fields"
+anchor = "  | ty => isOwnedDataTyV2 ty && !tyHasHeapHandleV2 ty"
+replacement = "  | _ => true"
+fixture_module = "BytesRefutations"
+theorem_name = "refute_enum_v2_ref_enum_fields"
+
+[[guards]]
+guard_id = "enum_v2_nested_ref_outer_shared"
+target_file = "trusted/lean/Trusted/MirSemantics/Enum.lean"
+target_module = "Trusted/MirSemantics/Enum"
+description = "a two-level reference local has a shared outer reference"
+anchor = "    | .ref .shared (.ref _ pt) => isNestedRefInnerPointeeV2 pt"
+replacement = "    | .ref _ (.ref _ pt) => isNestedRefInnerPointeeV2 pt"
+fixture_module = "EnumRefutations"
+theorem_name = "refute_enum_v2_nested_ref_outer_shared"
+
+[[guards]]
+guard_id = "enum_v2_nested_ref_arm_pointee"
+target_file = "trusted/lean/Trusted/MirSemantics/Enum.lean"
+target_module = "Trusted/MirSemantics/Enum"
+description = "a two-level reference local, `&&T` or `& &mut T`, has an admitted inner pointee"
+anchor = "    | .ref .shared (.ref _ pt) => isNestedRefInnerPointeeV2 pt"
+replacement = "    | .ref .shared (.ref _ pt) => true"
+fixture_module = "EnumRefutations"
+theorem_name = "refute_enum_v2_nested_ref_arm_pointee"
+
+[[guards]]
+guard_id = "enum_v2_nested_ref_inner_pointee"
+target_file = "trusted/lean/Trusted/MirSemantics/Enum.lean"
+target_module = "Trusted/MirSemantics/Enum"
+description = "a two-level reference local's inner pointee is sized and not a reference or raw pointer"
+anchor = "  | .slice _ | .ref _ _ | .rawPtr _ _ => false"
+replacement = "  | .slice _ | .ref _ _ | .rawPtr _ _ => true"
+fixture_module = "EnumRefutations"
+theorem_name = "refute_enum_v2_nested_ref_inner_pointee"
+
+[[guards]]
+guard_id = "enum_char_above_unicode_max"
+target_file = "trusted/lean/Trusted/MirSemantics/Enum.lean"
+target_module = "Trusted/MirSemantics/Enum"
+description = "char scalar value > 0x10FFFF faults UB"
+anchor = """
+noncomputable def isUnicodeScalar (n : Nat) : Bool :=
+  Nat.ble n 0x10ffff && !(Nat.ble 0xd800 n && Nat.ble n 0xdfff)"""
+replacement = """
+noncomputable def isUnicodeScalar (n : Nat) : Bool :=
+  !(Nat.ble 0xd800 n && Nat.ble n 0xdfff)"""
+fixture_module = "EnumRefutations"
+theorem_name = "refute_enum_char_above_unicode_max"
+
+[[guards]]
+guard_id = "enum_char_surrogate_gap"
+target_file = "trusted/lean/Trusted/MirSemantics/Enum.lean"
+target_module = "Trusted/MirSemantics/Enum"
+description = "char surrogate code point in [0xD800, 0xDFFF] faults UB"
+anchor = """
+noncomputable def isUnicodeScalar (n : Nat) : Bool :=
+  Nat.ble n 0x10ffff && !(Nat.ble 0xd800 n && Nat.ble n 0xdfff)"""
+replacement = """
+noncomputable def isUnicodeScalar (n : Nat) : Bool :=
+  Nat.ble n 0x10ffff"""
+fixture_module = "EnumRefutations"
+theorem_name = "refute_enum_char_surrogate_gap"
+
+[[guards]]
+guard_id = "enum_identity_empty_rejected"
+target_file = "trusted/lean/Trusted/MirSemantics/Enum.lean"
+target_module = "Trusted/MirSemantics/Enum"
+description = "identityKey? rejects empty body identity"
+anchor = """
+noncomputable def identityKey? (identity : String) : Option IdentityKey :=
+  match identity.toByteArray.data.toList with
+  | [] => none
+  | bs => some ⟨byteListTag 1 0 bs, bs⟩"""
+replacement = """
+noncomputable def identityKey? (identity : String) : Option IdentityKey :=
+  match identity.toByteArray.data.toList with
+  | [] => some ⟨0, []⟩
+  | bs => some ⟨byteListTag 1 0 bs, bs⟩"""
+fixture_module = "EnumRefutations"
+theorem_name = "refute_enum_identity_empty_rejected"
+
+[[guards]]
+guard_id = "enum_identity_duplicate_rejected"
+target_file = "trusted/lean/Trusted/MirSemantics/Enum.lean"
+target_module = "Trusted/MirSemantics/Enum"
+description = "identityRbInsertAux rejects duplicate body identities"
+anchor = """
+    | .eq => none
+    | .gt =>"""
+replacement = """
+    | .eq => some (.node c l x xv r)
+    | .gt =>"""
+fixture_module = "EnumRefutations"
+theorem_name = "refute_enum_identity_duplicate_rejected"
+
+[[guards]]
+guard_id = "enum_admitted_nonempty"
+target_file = "trusted/lean/Trusted/MirSemantics/Enum.lean"
+target_module = "Trusted/MirSemantics/Enum"
+description = "enumAdmitted rejects 0-variant enums"
+anchor = """
+noncomputable def enumAdmitted (ety : EnumTy) : Bool :=
+  !ety.discriminants.isEmpty &&"""
+replacement = """
+noncomputable def enumAdmitted (ety : EnumTy) : Bool :=
+  true &&"""
+fixture_module = "EnumRefutations"
+theorem_name = "refute_enum_admitted_nonempty"
+
+[[guards]]
+guard_id = "enum_admitted_variant_count_bound"
+target_file = "trusted/lean/Trusted/MirSemantics/Enum.lean"
+target_module = "Trusted/MirSemantics/Enum"
+description = "enumAdmitted enforces variant count < 2^32"
+anchor = "    Nat.blt ety.discriminants.length (Nat.pow 2 32) &&"
+replacement = "    true &&"
+fixture_module = "EnumRefutations"
+theorem_name = "refute_enum_admitted_variant_count_bound"
+
+[[guards]]
+guard_id = "enum_admitted_discr_fits_width"
+target_file = "trusted/lean/Trusted/MirSemantics/Enum.lean"
+target_module = "Trusted/MirSemantics/Enum"
+description = "enumAdmitted requires every discriminant fits discrWidth"
+anchor = """
+    ety.discriminants.all
+      (fun d => Nat.blt d (Nat.pow 2 ety.discrWidth.bitWidth)) &&"""
+replacement = "    true &&"
+fixture_module = "EnumRefutations"
+theorem_name = "refute_enum_admitted_discr_fits_width"
+
+[[guards]]
+guard_id = "enum_admitted_discr_distinct"
+target_file = "trusted/lean/Trusted/MirSemantics/Enum.lean"
+target_module = "Trusted/MirSemantics/Enum"
+description = "enumAdmitted requires pairwise-distinct discriminants"
+anchor = "    natListPairwiseNe ety.discriminants &&"
+replacement = "    true &&"
+fixture_module = "EnumRefutations"
+theorem_name = "refute_enum_admitted_discr_distinct"
+
+[[guards]]
+guard_id = "enum_admitted_zst_single_variant"
+target_file = "trusted/lean/Trusted/MirSemantics/Enum.lean"
+target_module = "Trusted/MirSemantics/Enum"
+description = "enumAdmitted requires .zeroSized enum to have 1 variant"
+anchor = "    | .zeroSized => Nat.beq ety.discriminants.length 1"
+replacement = "    | .zeroSized => true"
+fixture_module = "EnumRefutations"
+theorem_name = "refute_enum_admitted_zst_single_variant"
+
+[[guards]]
+guard_id = "enum_admitted_scalar_tag_lossless"
+target_file = "trusted/lean/Trusted/MirSemantics/Enum.lean"
+target_module = "Trusted/MirSemantics/Enum"
+description = "enumAdmitted requires scalar tag roundtrip to be lossless"
+anchor = """
+    | .scalar tagW tagS =>
+      ety.discriminants.all (fun d =>
+        let dBits := BitVec.ofNat 128 d
+        tagBitsToDiscrBits tagW tagS ety.discrWidth
+          (truncateBits tagW dBits) == dBits)"""
+replacement = "    | .scalar _ _ => true"
+fixture_module = "EnumRefutations"
+theorem_name = "refute_enum_admitted_scalar_tag_lossless"
+
+[[guards]]
+guard_id = "enum_ordering_invalid_tag_none"
+target_file = "trusted/lean/Trusted/MirSemantics/Enum.lean"
+target_module = "Trusted/MirSemantics/Enum"
+description = "orderingOfTagBits returns none for tags outside {-1,0,1}"
+anchor = """
+  else if Nat.beq bits 1 then
+    some .greater
+  else
+    none"""
+replacement = """
+  else if Nat.beq bits 1 then
+    some .greater
+  else
+    some .equal"""
+fixture_module = "EnumRefutations"
+theorem_name = "refute_enum_ordering_invalid_tag_none"
+
+[[guards]]
+guard_id = "enum_val_ty_enum_variant_in_bounds"
+target_file = "trusted/lean/Trusted/MirSemantics/Enum.lean"
+target_module = "Trusted/MirSemantics/Enum"
+description = "Val.ty? requires enumVal variant index < discriminants.length"
+anchor = "    if enumAdmitted ety && Nat.blt v ety.discriminants.length then"
+replacement = "    if enumAdmitted ety && true then"
+fixture_module = "EnumRefutations"
+theorem_name = "refute_enum_val_ty_enum_variant_in_bounds"
+
+[[guards]]
+guard_id = "enum_val_ty_overflow_pair_wf"
+target_file = "trusted/lean/Trusted/MirSemantics/Enum.lean"
+target_module = "Trusted/MirSemantics/Enum"
+description = "Val.ty? enforces sv.wf on overflow-pair tuple scalars"
+anchor = """
+  | .tuple [.scalar sv, .bool _] =>
+    if sv.wf then some (.tuple [.int sv.width sv.signed, .bool]) else none"""
+replacement = """
+  | .tuple [.scalar sv, .bool _] =>
+    some (.tuple [.int sv.width sv.signed, .bool])"""
+fixture_module = "EnumRefutations"
+theorem_name = "refute_enum_val_ty_overflow_pair_wf"
+
+[[guards]]
+guard_id = "enum_check_args_length_mismatch"
+target_file = "trusted/lean/Trusted/MirSemantics/Enum.lean"
+target_module = "Trusted/MirSemantics/Enum"
+description = "checkArgsMatch rejects argument-count mismatches"
+anchor = """
+  | v :: vs, ty :: tys => checkVal v ty && checkArgsMatch vs tys
+  | _, _ => false"""
+replacement = """
+  | v :: vs, ty :: tys => checkVal v ty && checkArgsMatch vs tys
+  | _, _ => true"""
+fixture_module = "EnumRefutations"
+theorem_name = "refute_enum_check_args_length_mismatch"
+
+[[guards]]
+guard_id = "enum_supported_ty_reject_non_overflow_tuple"
+target_file = "trusted/lean/Trusted/MirSemantics/Enum.lean"
+target_module = "Trusted/MirSemantics/Enum"
+description = "isSupportedScalarOrUnitTy rejects non-overflow-pair tuples"
+anchor = """
+  | .enum ety => enumAdmitted ety
+  | .tuple fs => isOverflowPairTy (.tuple fs)"""
+replacement = """
+  | .enum ety => enumAdmitted ety
+  | .tuple _ => true"""
+fixture_module = "EnumRefutations"
+theorem_name = "refute_enum_supported_ty_reject_non_overflow_tuple"
+
+[[guards]]
+guard_id = "enum_supported_ty_reject_ref_ptr"
+target_file = "trusted/lean/Trusted/MirSemantics/Enum.lean"
+target_module = "Trusted/MirSemantics/Enum"
+description = "isSupportedScalarOrUnitTy rejects ref/rawPtr/unsupported"
+anchor = """
+  | .enum ety => enumAdmitted ety
+  | .tuple fs => isOverflowPairTy (.tuple fs)
+  | _ => false"""
+replacement = """
+  | .enum ety => enumAdmitted ety
+  | .tuple fs => isOverflowPairTy (.tuple fs)
+  | _ => true"""
+fixture_module = "EnumRefutations"
+theorem_name = "refute_enum_supported_ty_reject_ref_ptr"
+
+[[guards]]
+guard_id = "enum_live_uninit_scalar_enum_uninit"
+target_file = "trusted/lean/Trusted/MirSemantics/Enum.lean"
+target_module = "Trusted/MirSemantics/Enum"
+description = "liveUninitSlot starts scalar-tagged enums uninitialized"
+anchor = """
+  | .enum ety =>
+    if isZstEnumTy ety then .immediate (some (.enumVal ety 0))
+    else .immediate none"""
+replacement = """
+  | .enum ety =>
+    .immediate (some (.enumVal ety 0))"""
+fixture_module = "EnumRefutations"
+theorem_name = "refute_enum_live_uninit_scalar_enum_uninit"
+
+[[guards]]
+guard_id = "enum_v2_overflow_pair_pointee"
+target_file = "trusted/lean/Trusted/MirSemantics/Enum.lean"
+target_module = "Trusted/MirSemantics/Enum"
+description = "isSupportedV2DataTy rejects overflow pairs as pointees or array elements"
+anchor = """
+  noncomputable def isSupportedV2DataTy : MirTy → Bool
+    | .array elem _ => isSupportedV2DataTy elem
+    | .struct_ _ fs => isSupportedV2DataTyList fs
+    | ty => !isOverflowPairTy ty && isSupportedScalarOrUnitTy ty"""
+replacement = """
+  noncomputable def isSupportedV2DataTy : MirTy → Bool
+    | .array elem _ => isSupportedV2DataTy elem
+    | .struct_ _ fs => isSupportedV2DataTyList fs
+    | ty => true && isSupportedScalarOrUnitTy ty"""
+fixture_module = "EnumRefutations"
+theorem_name = "refute_enum_v2_overflow_pair_pointee"
+
+[[guards]]
+guard_id = "enum_v2_sized_no_ref_tuple_pointee"
+target_file = "trusted/lean/Trusted/MirSemantics/Enum.lean"
+target_module = "Trusted/MirSemantics/Enum"
+description = "isSizedNoRefV2Ty and isSupportedV2LocalTy reject pointers to tuples and overflow pairs"
+anchor = """
+  | .tuple _ | .array _ _ | .vec _ | .box _ | .ref _ _ | .rawPtr _ _ | .slice _
+"""
+replacement = """
+  | .tuple _ => true
+  | .array _ _ | .vec _ | .box _ | .ref _ _ | .rawPtr _ _ | .slice _
+"""
+fixture_module = "EnumRefutations"
+theorem_name = "refute_enum_v2_overflow_pair_pointee"
+
+[[guards]]
+guard_id = "enum_v2_overflow_pair_vec_elem"
+target_file = "trusted/lean/Trusted/MirSemantics/Enum.lean"
+target_module = "Trusted/MirSemantics/Enum"
+description = "isSupportedV2LocalTy rejects Vec of overflow pairs"
+anchor = "    | .vec elem => isOwnedDataTyV2 elem"
+replacement = "    | .vec elem => true"
+fixture_module = "EnumRefutations"
+theorem_name = "refute_enum_v2_overflow_pair_vec_elem"
+
+[[guards]]
+guard_id = "enum_v2_overflow_pair_box_pointee"
+target_file = "trusted/lean/Trusted/MirSemantics/Enum.lean"
+target_module = "Trusted/MirSemantics/Enum"
+description = "isSupportedV2LocalTy rejects Box of an overflow pair"
+anchor = "    | .box pt => isOwnedDataTyV2 pt"
+replacement = "    | .box pt => true"
+fixture_module = "EnumRefutations"
+theorem_name = "refute_enum_v2_overflow_pair_box_pointee"
+
+[[guards]]
+guard_id = "enum_v2_overflow_pair_slice_elem"
+target_file = "trusted/lean/Trusted/MirSemantics/Enum.lean"
+target_module = "Trusted/MirSemantics/Enum"
+description = "isSupportedV2LocalTy rejects reference slices of overflow pairs"
+anchor = "    | .ref _ (.slice elem) => isSizedNoRefV2Ty elem || isOwnedDataTyV2 elem"
+replacement = "    | .ref _ (.slice elem) => true"
+fixture_module = "EnumRefutations"
+theorem_name = "refute_enum_v2_overflow_pair_slice_elem"
+
+[[guards]]
+guard_id = "enum_v2_overflow_pair_raw_slice_elem"
+target_file = "trusted/lean/Trusted/MirSemantics/Enum.lean"
+target_module = "Trusted/MirSemantics/Enum"
+description = "isSupportedV2LocalTy rejects raw-pointer slices of overflow pairs"
+anchor = "    | .rawPtr _ (.slice elem) => isSizedNoRefV2Ty elem"
+replacement = "    | .rawPtr _ (.slice elem) => true"
+fixture_module = "EnumRefutations"
+theorem_name = "refute_enum_v2_overflow_pair_slice_elem"
+
+[[guards]]
+guard_id = "enum_v2_owned_struct_fields"
+target_file = "trusted/lean/Trusted/MirSemantics/Enum.lean"
+target_module = "Trusted/MirSemantics/Enum"
+description = "isOwnedDataTyV2 requires every struct field to be owned data"
+anchor = "    | .struct_ _ fs => isOwnedDataTyListV2 fs"
+replacement = "    | .struct_ _ fs => true"
+fixture_module = "EnumRefutations"
+theorem_name = "refute_enum_v2_owned_struct_fields"
+
+[[guards]]
+guard_id = "enum_v2_owned_option_handle_only"
+target_file = "trusted/lean/Trusted/MirSemantics/Enum.lean"
+target_module = "Trusted/MirSemantics/Enum"
+description = "isOwnedDataTyV2 admits Option only of a Vec or Box handle or of plain sized data"
+anchor = """
+    | .option inner =>
+      isHeapHandleTyV2 inner && isOwnedDataTyV2 inner ||
+        isSizedNoRefV2Ty (.option inner)"""
+replacement = """
+    | .option inner =>
+      isOwnedDataTyV2 inner"""
+fixture_module = "EnumRefutations"
+theorem_name = "refute_enum_v2_owned_option_handle_only"
+
+[[guards]]
+guard_id = "enum_v2_raw_ptr_owned_pointee_refused"
+target_file = "trusted/lean/Trusted/MirSemantics/Enum.lean"
+target_module = "Trusted/MirSemantics/Enum"
+description = "isSupportedV2LocalTy refuses raw pointers to owned handle data"
+anchor = "    | .rawPtr _ pt => isSupportedV2PointeeTy pt"
+replacement = "    | .rawPtr _ pt => isSupportedV2PointeeTy pt || isOwnedDataTyV2 pt"
+fixture_module = "EnumRefutations"
+theorem_name = "refute_enum_v2_raw_ptr_owned_pointee_refused"
+
+[[guards]]
+guard_id = "enum_adt_check_val"
+target_file = "trusted/lean/Trusted/MirSemantics/Enum.lean"
+target_module = "Trusted/MirSemantics/Enum"
+description = "checkValV2 checks an adtVal against its variant's payload"
+anchor = "    | .adtVal i p, .adtEnum _ vs => checkValV2Nth p i vs"
+replacement = "    | .adtVal _ _, .adtEnum _ _ => true"
+fixture_module = "BytesRefutations"
+theorem_name = "refute_enum_adt_check_val"
+
+[[guards]]
+guard_id = "enum_adt_owned_data"
+target_file = "trusted/lean/Trusted/MirSemantics/Enum.lean"
+target_module = "Trusted/MirSemantics/Enum"
+description = "isOwnedDataTyV2 admits a payload enum only when every variant is owned data"
+anchor = "    | .adtEnum _ vs => isOwnedDataTyListV2 vs"
+replacement = "    | .adtEnum _ _ => true"
+fixture_module = "BytesRefutations"
+theorem_name = "refute_enum_adt_owned_data"
+
+[[guards]]
+guard_id = "enum_adt_inhabited"
+target_file = "trusted/lean/Trusted/MirSemantics/Enum.lean"
+target_module = "Trusted/MirSemantics/Enum"
+description = "isInhabitedV2Ty admits a payload enum only when some variant is inhabited"
+anchor = """
+    | .adtEnum _ vs => isInhabitedV2TyAny vs
+"""
+replacement = """
+    | .adtEnum _ _ => true
+"""
+fixture_module = "BytesRefutations"
+theorem_name = "refute_enum_adt_inhabited"
+
+[[guards]]
+guard_id = "enum_adt_nested_heap_handle"
+target_file = "trusted/lean/Trusted/MirSemantics/Enum.lean"
+target_module = "Trusted/MirSemantics/Enum"
+description = "tyHasNestedHeapHandleV2 recurses into .adtEnum variants"
+anchor = """
+    | .tuple fs | .struct_ _ fs | .adtEnum _ fs =>
+      tyListHasNestedHeapHandleV2 fs"""
+replacement = """
+    | .tuple fs | .struct_ _ fs =>
+      tyListHasNestedHeapHandleV2 fs"""
+fixture_module = "EnumRefutations"
+theorem_name = "refute_enum_adt_nested_heap_handle"
+
+[[guards]]
+guard_id = "enum_rec_adt_head_enum_id"
+target_file = "trusted/lean/Trusted/MirSemantics/Enum.lean"
+target_module = "Trusted/MirSemantics/Enum"
+description = "recAdtHeadOkV2 requires a recursive payload enum's layout id to be its binder id"
+anchor = "  | .adtEnum l _ => Nat.beq l.id id"
+replacement = "  | .adtEnum _ _ => true"
+fixture_module = "StepRefutations"
+theorem_name = "refute_enum_rec_adt_head_enum_id"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "enum_adt_variants_rec_unfold"
+target_file = "trusted/lean/Trusted/MirSemantics/Enum.lean"
+target_module = "Trusted/MirSemantics/Enum"
+description = "adtVariantsV2 gives a recursive payload enum the variants of its unfolding, whose back edges are the closed binder"
+anchor = """
+    match unfoldRecV2 id defn with
+    | .adtEnum _ vs => some vs"""
+replacement = """
+    match defn with
+    | .adtEnum _ vs => some vs"""
+fixture_module = "StepRefutations"
+theorem_name = "refute_enum_adt_variants_rec_unfold"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "enum_rec_keys_plain_adt_enum"
+target_file = "trusted/lean/Trusted/MirSemantics/Enum.lean"
+target_module = "Trusted/MirSemantics/Enum"
+description = "recAdtKeysV2 records a plain payload enum's layout id, so recTysCoherentV2 rejects one reusing a binder id"
+anchor = """
+    | .adtEnum l vs =>
+      let r := recAdtKeysListV2 vs
+      (r.1, l.id :: r.2)"""
+replacement = """
+    | .adtEnum l vs =>
+      let r := recAdtKeysListV2 vs
+      (r.1, r.2)"""
+fixture_module = "StepRefutations"
+theorem_name = "refute_enum_rec_keys_plain_adt_enum"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "enum_v2_option_nested_ref_rejected"
+target_file = "trusted/lean/Trusted/MirSemantics/Enum.lean"
+target_module = "Trusted/MirSemantics/Enum"
+description = "isOptionPayloadSupportedV2 rejects nested &&T payloads"
+anchor = "  | .ref _ (.ref _ _) => false"
+replacement = "  | .ref _ (.ref _ _) => true"
+fixture_module = "EnumRefutations"
+theorem_name = "refute_enum_v2_option_nested_ref_rejected"
+
+[[guards]]
+guard_id = "enum_v2_rec_self_inline"
+target_file = "trusted/lean/Trusted/MirSemantics/Enum.lean"
+target_module = "Trusted/MirSemantics/Enum"
+description = "recTyWfV2 rejects a recursive occurrence outside a Box or Vec pointee"
+anchor = """
+    | .recSelf _ => false
+    | .box (.recSelf j) | .vec (.recSelf j) =>"""
+replacement = """
+    | .recSelf _ => true
+    | .box (.recSelf j) | .vec (.recSelf j) =>"""
+fixture_module = "EnumRefutations"
+theorem_name = "refute_enum_v2_rec_self_inline"
+
+[[guards]]
+guard_id = "enum_v2_rec_self_scope"
+target_file = "trusted/lean/Trusted/MirSemantics/Enum.lean"
+target_module = "Trusted/MirSemantics/Enum"
+description = "recTyWfV2 requires a back edge to name the innermost binder"
+anchor = "    | .box (.recSelf j) | .vec (.recSelf j) => recScopeIs scope j"
+replacement = "    | .box (.recSelf j) | .vec (.recSelf j) => true"
+fixture_module = "EnumRefutations"
+theorem_name = "refute_enum_v2_rec_self_scope"
+
+[[guards]]
+guard_id = "enum_v2_rec_adt_no_rebind"
+target_file = "trusted/lean/Trusted/MirSemantics/Enum.lean"
+target_module = "Trusted/MirSemantics/Enum"
+description = "recTyWfV2 rejects a binder that rebinds an enclosing id"
+anchor = "      !recScopeIs scope j && recAdtHeadOkV2 j defn && recTyWfV2 (some j) defn"
+replacement = "      true && recAdtHeadOkV2 j defn && recTyWfV2 (some j) defn"
+fixture_module = "EnumRefutations"
+theorem_name = "refute_enum_v2_rec_adt_no_rebind"
+
+[[guards]]
+guard_id = "enum_v2_rec_adt_head"
+target_file = "trusted/lean/Trusted/MirSemantics/Enum.lean"
+target_module = "Trusted/MirSemantics/Enum"
+description = "recTyWfV2 requires a binder to define the struct with its layout id"
+anchor = "      !recScopeIs scope j && recAdtHeadOkV2 j defn && recTyWfV2 (some j) defn"
+replacement = "      !recScopeIs scope j && true && recTyWfV2 (some j) defn"
+fixture_module = "EnumRefutations"
+theorem_name = "refute_enum_v2_rec_adt_head"
+
+[[guards]]
+guard_id = "enum_v2_rec_coherent_defs"
+target_file = "trusted/lean/Trusted/MirSemantics/Enum.lean"
+target_module = "Trusted/MirSemantics/Enum"
+description = "recTysCoherentV2 requires binders with one id to share a definition"
+anchor = "    keys.1.all (fun b => !Nat.beq a.1 b.1 || MirTy.beq a.2 b.2) &&"
+replacement = "    keys.1.all (fun _ => true) &&"
+fixture_module = "EnumRefutations"
+theorem_name = "refute_enum_v2_rec_coherent_defs"
+
+[[guards]]
+guard_id = "enum_v2_rec_coherent_struct_id"
+target_file = "trusted/lean/Trusted/MirSemantics/Enum.lean"
+target_module = "Trusted/MirSemantics/Enum"
+description = "recTysCoherentV2 rejects a plain struct reusing a binder layout id"
+anchor = "      keys.2.all (fun i => !Nat.beq a.1 i))"
+replacement = "      keys.2.all (fun _ => true))"
+fixture_module = "EnumRefutations"
+theorem_name = "refute_enum_v2_rec_coherent_struct_id"

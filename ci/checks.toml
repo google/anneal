@@ -654,6 +654,7 @@ inputs = [
     "trusted/root-manifest.sha256",
     "ci/run_anneal_check.sh",
     "ci/check_guard_mutation.py",
+    "ci/guard_mutation/**",
     "ci/fixtures/guard_mutation/**",
     "trusted/lean/**",
     "trusted/audit/SpecPreflight.lean",

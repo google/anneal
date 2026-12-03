@@ -1,0 +1,873 @@
+# Copyright 2026 The Fuchsia Authors
+#
+# Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+# <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+# license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+# This file may not be copied, modified, or distributed except according to
+# those terms.
+# MIR semantics guards for Trusted/MirSemantics/Memory.
+[[guards]]
+guard_id = "mem_dealloc_nonzero_offset"
+target_file = "trusted/lean/Trusted/MirSemantics/Memory.lean"
+target_module = "Trusted/MirSemantics/Memory"
+description = "deallocateStack rejects non-zero pointer offset as UB"
+anchor = """
+noncomputable def deallocateStack (m : MemoryState) (place : MemPlace) :
+    Except FaultKind MemoryState :=
+  if !Nat.beq place.offset 0 then
+    .error .undefined"""
+replacement = """
+noncomputable def deallocateStack (m : MemoryState) (place : MemPlace) :
+    Except FaultKind MemoryState :=
+  if false then
+    .error .undefined"""
+fixture_module = "MemoryRefutations"
+theorem_name = "refute_mem_dealloc_nonzero_offset"
+sanity_module = "MemorySanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "mem_dealloc_missing_alloc"
+target_file = "trusted/lean/Trusted/MirSemantics/Memory.lean"
+target_module = "Trusted/MirSemantics/Memory"
+description = "deallocateStack rejects missing allocation id as UB"
+anchor = """
+    match findAllocation place.allocId m.allocations with
+    | none => .error .undefined
+    | some a =>
+      if !a.live then
+        .error .undefined"""
+replacement = """
+    match findAllocation place.allocId m.allocations with
+    | none => .ok m
+    | some a =>
+      if !a.live then
+        .error .undefined"""
+fixture_module = "MemoryRefutations"
+theorem_name = "refute_mem_dealloc_missing_alloc"
+sanity_module = "MemorySanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "mem_dealloc_use_after_free"
+target_file = "trusted/lean/Trusted/MirSemantics/Memory.lean"
+target_module = "Trusted/MirSemantics/Memory"
+description = "deallocateStack rejects double-free on dead allocation as UB"
+anchor = """
+      if !a.live then
+        .error .undefined
+      else
+        match a.mutability with
+        | .shared => .error .undefined"""
+replacement = """
+      if false then
+        .error .undefined
+      else
+        match a.mutability with
+        | .shared => .error .undefined"""
+fixture_module = "MemoryRefutations"
+theorem_name = "refute_mem_dealloc_use_after_free"
+sanity_module = "MemorySanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "mem_dealloc_immutable"
+target_file = "trusted/lean/Trusted/MirSemantics/Memory.lean"
+target_module = "Trusted/MirSemantics/Memory"
+description = "deallocateStack rejects immutable (.shared) allocation as UB"
+anchor = """
+        match a.mutability with
+        | .shared => .error .undefined
+        | .mut =>
+          .ok { m with
+            allocations :=
+              replaceAllocation { a with live := false } m.allocations }"""
+replacement = """
+        match a.mutability with
+        | .shared => .ok m
+        | .mut =>
+          .ok { m with
+            allocations :=
+              replaceAllocation { a with live := false } m.allocations }"""
+fixture_module = "MemoryRefutations"
+theorem_name = "refute_mem_dealloc_immutable"
+sanity_module = "MemorySanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "mem_read_missing_alloc"
+target_file = "trusted/lean/Trusted/MirSemantics/Memory.lean"
+target_module = "Trusted/MirSemantics/Memory"
+description = "readBytes rejects missing allocation id as UB"
+anchor = """
+  match findAllocation place.allocId m.allocations with
+  | none => .error .undefined
+  | some a =>
+    if Nat.beq size 0 then"""
+replacement = """
+  match findAllocation place.allocId m.allocations with
+  | none => .ok []
+  | some a =>
+    if Nat.beq size 0 then"""
+fixture_module = "MemoryRefutations"
+theorem_name = "refute_mem_read_missing_alloc"
+sanity_module = "MemorySanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "mem_read_use_after_free"
+target_file = "trusted/lean/Trusted/MirSemantics/Memory.lean"
+target_module = "Trusted/MirSemantics/Memory"
+description = "readBytes rejects reading from deallocated allocation as UB"
+anchor = """
+    else if !a.live || !isInBounds a place.offset size ||
+        !isAligned a place.offset alignLog2 then
+      .error .undefined
+    else
+      .ok ((a.bytes.drop place.offset).take size)"""
+replacement = """
+    else if false || !isInBounds a place.offset size ||
+        !isAligned a place.offset alignLog2 then
+      .error .undefined
+    else
+      .ok ((a.bytes.drop place.offset).take size)"""
+fixture_module = "MemoryRefutations"
+theorem_name = "refute_mem_read_use_after_free"
+sanity_module = "MemorySanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "mem_read_out_of_bounds"
+target_file = "trusted/lean/Trusted/MirSemantics/Memory.lean"
+target_module = "Trusted/MirSemantics/Memory"
+description = "readBytes rejects out-of-bounds read as UB"
+anchor = """
+    else if !a.live || !isInBounds a place.offset size ||
+        !isAligned a place.offset alignLog2 then
+      .error .undefined
+    else
+      .ok ((a.bytes.drop place.offset).take size)"""
+replacement = """
+    else if !a.live || false ||
+        !isAligned a place.offset alignLog2 then
+      .error .undefined
+    else
+      .ok ((a.bytes.drop place.offset).take size)"""
+fixture_module = "MemoryRefutations"
+theorem_name = "refute_mem_read_out_of_bounds"
+sanity_module = "MemorySanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "mem_read_misaligned"
+target_file = "trusted/lean/Trusted/MirSemantics/Memory.lean"
+target_module = "Trusted/MirSemantics/Memory"
+description = "readBytes rejects misaligned access as UB"
+anchor = """
+    else if !a.live || !isInBounds a place.offset size ||
+        !isAligned a place.offset alignLog2 then
+      .error .undefined
+    else
+      .ok ((a.bytes.drop place.offset).take size)"""
+replacement = """
+    else if !a.live || !isInBounds a place.offset size ||
+        false then
+      .error .undefined
+    else
+      .ok ((a.bytes.drop place.offset).take size)"""
+fixture_module = "MemoryRefutations"
+theorem_name = "refute_mem_read_misaligned"
+sanity_module = "MemorySanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "mem_read_zst_misaligned"
+target_file = "trusted/lean/Trusted/MirSemantics/Memory.lean"
+target_module = "Trusted/MirSemantics/Memory"
+description = "readBytes rejects misaligned zero-size read as UB"
+anchor = """
+    if Nat.beq size 0 then
+      if !isAligned a place.offset alignLog2 then
+        .error .undefined
+      else
+        .ok []"""
+replacement = """
+    if Nat.beq size 0 then
+      if false then
+        .error .undefined
+      else
+        .ok []"""
+fixture_module = "MemoryRefutations"
+theorem_name = "refute_mem_read_zst_misaligned"
+sanity_module = "MemorySanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "mem_write_missing_alloc"
+target_file = "trusted/lean/Trusted/MirSemantics/Memory.lean"
+target_module = "Trusted/MirSemantics/Memory"
+description = "writeBytes rejects missing allocation id as UB"
+anchor = """
+  match findAllocation place.allocId m.allocations with
+  | none => .error .undefined
+  | some a =>
+    if Nat.beq bytes.length 0 then"""
+replacement = """
+  match findAllocation place.allocId m.allocations with
+  | none => .ok m
+  | some a =>
+    if Nat.beq bytes.length 0 then"""
+fixture_module = "MemoryRefutations"
+theorem_name = "refute_mem_write_missing_alloc"
+sanity_module = "MemorySanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "mem_write_use_after_free"
+target_file = "trusted/lean/Trusted/MirSemantics/Memory.lean"
+target_module = "Trusted/MirSemantics/Memory"
+description = "writeBytes rejects writing to deallocated allocation as UB"
+anchor = """
+    else if !a.live || !isInBounds a place.offset bytes.length ||
+        !isAligned a place.offset alignLog2 then"""
+replacement = """
+    else if false || !isInBounds a place.offset bytes.length ||
+        !isAligned a place.offset alignLog2 then"""
+fixture_module = "MemoryRefutations"
+theorem_name = "refute_mem_write_use_after_free"
+sanity_module = "MemorySanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "mem_write_out_of_bounds"
+target_file = "trusted/lean/Trusted/MirSemantics/Memory.lean"
+target_module = "Trusted/MirSemantics/Memory"
+description = "writeBytes rejects out-of-bounds write as UB"
+anchor = """
+    else if !a.live || !isInBounds a place.offset bytes.length ||
+        !isAligned a place.offset alignLog2 then"""
+replacement = """
+    else if !a.live || false ||
+        !isAligned a place.offset alignLog2 then"""
+fixture_module = "MemoryRefutations"
+theorem_name = "refute_mem_write_out_of_bounds"
+sanity_module = "MemorySanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "mem_write_misaligned"
+target_file = "trusted/lean/Trusted/MirSemantics/Memory.lean"
+target_module = "Trusted/MirSemantics/Memory"
+description = "writeBytes rejects misaligned write as UB"
+anchor = """
+    else if !a.live || !isInBounds a place.offset bytes.length ||
+        !isAligned a place.offset alignLog2 then"""
+replacement = """
+    else if !a.live || !isInBounds a place.offset bytes.length ||
+        false then"""
+fixture_module = "MemoryRefutations"
+theorem_name = "refute_mem_write_misaligned"
+sanity_module = "MemorySanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "mem_write_readonly"
+target_file = "trusted/lean/Trusted/MirSemantics/Memory.lean"
+target_module = "Trusted/MirSemantics/Memory"
+description = "writeBytes rejects writing to .shared allocation as UB"
+anchor = """
+      match a.mutability with
+      | .shared => .error .undefined
+      | .mut =>
+        let bytes' :="""
+replacement = """
+      match a.mutability with
+      | .shared => .ok m
+      | .mut =>
+        let bytes' :="""
+fixture_module = "MemoryRefutations"
+theorem_name = "refute_mem_write_readonly"
+sanity_module = "MemorySanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "mem_write_zst_misaligned"
+target_file = "trusted/lean/Trusted/MirSemantics/Memory.lean"
+target_module = "Trusted/MirSemantics/Memory"
+description = "writeBytes rejects misaligned empty write as UB"
+anchor = """
+    if Nat.beq bytes.length 0 then
+      if !isAligned a place.offset alignLog2 then
+        .error .undefined
+      else
+        .ok m"""
+replacement = """
+    if Nat.beq bytes.length 0 then
+      if false then
+        .error .undefined
+      else
+        .ok m"""
+fixture_module = "MemoryRefutations"
+theorem_name = "refute_mem_write_zst_misaligned"
+sanity_module = "MemorySanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "mem_read_zst_alloc_align"
+target_file = "trusted/lean/Trusted/MirSemantics/Memory.lean"
+target_module = "Trusted/MirSemantics/Memory"
+description = "readBytes rejects zero-size read above the allocation alignment as UB"
+anchor = """
+    if Nat.beq size 0 then
+      if !isAligned a place.offset alignLog2 then
+        .error .undefined
+      else
+        .ok []"""
+replacement = """
+    if Nat.beq size 0 then
+      if false then
+        .error .undefined
+      else
+        .ok []"""
+fixture_module = "MemoryRefutations"
+theorem_name = "refute_mem_read_zst_alloc_align"
+sanity_module = "MemorySanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "mem_read_zst_dead_misaligned"
+target_file = "trusted/lean/Trusted/MirSemantics/Memory.lean"
+target_module = "Trusted/MirSemantics/Memory"
+description = "readBytes rejects misaligned zero-size read of a dead allocation as UB"
+anchor = """
+    if Nat.beq size 0 then
+      if !isAligned a place.offset alignLog2 then
+        .error .undefined
+      else
+        .ok []"""
+replacement = """
+    if Nat.beq size 0 then
+      if false then
+        .error .undefined
+      else
+        .ok []"""
+fixture_module = "MemoryRefutations"
+theorem_name = "refute_mem_read_zst_dead_misaligned"
+sanity_module = "MemorySanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "mem_uninit_zst_misaligned"
+target_file = "trusted/lean/Trusted/MirSemantics/Memory.lean"
+target_module = "Trusted/MirSemantics/Memory"
+description = "writeUninit rejects misaligned zero-size write as UB"
+anchor = """
+    if Nat.beq bytes.length 0 then
+      if !isAligned a place.offset alignLog2 then
+        .error .undefined
+      else
+        .ok m"""
+replacement = """
+    if Nat.beq bytes.length 0 then
+      if false then
+        .error .undefined
+      else
+        .ok m"""
+fixture_module = "MemoryRefutations"
+theorem_name = "refute_mem_uninit_zst_misaligned"
+sanity_module = "MemorySanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "mem_zst_missing_alloc"
+target_file = "trusted/lean/Trusted/MirSemantics/Memory.lean"
+target_module = "Trusted/MirSemantics/Memory"
+description = "readBytes rejects zero-size read of a missing allocation id as UB"
+anchor = """
+  match findAllocation place.allocId m.allocations with
+  | none => .error .undefined
+  | some a =>
+    if Nat.beq size 0 then"""
+replacement = """
+  match findAllocation place.allocId m.allocations with
+  | none => .ok []
+  | some a =>
+    if Nat.beq size 0 then"""
+fixture_module = "MemoryRefutations"
+theorem_name = "refute_mem_zst_missing_alloc"
+sanity_module = "MemorySanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "mem_align_alloc_align_check"
+target_file = "trusted/lean/Trusted/MirSemantics/Memory.lean"
+target_module = "Trusted/MirSemantics/Memory"
+description = "isAligned requires allocation alignment >= access alignment"
+anchor = """
+noncomputable def isAligned (a : Allocation) (offset alignLog2 : Nat) : Bool :=
+  Nat.ble alignLog2 a.alignLog2 &&
+    Nat.beq (Nat.mod offset (Nat.pow 2 alignLog2)) 0"""
+replacement = """
+noncomputable def isAligned (a : Allocation) (offset alignLog2 : Nat) : Bool :=
+  true &&
+    Nat.beq (Nat.mod offset (Nat.pow 2 alignLog2)) 0"""
+fixture_module = "MemoryRefutations"
+theorem_name = "refute_mem_align_alloc_align_check"
+sanity_module = "MemorySanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "mem_align_offset_mod_check"
+target_file = "trusted/lean/Trusted/MirSemantics/Memory.lean"
+target_module = "Trusted/MirSemantics/Memory"
+description = "isAligned requires offset % 2^alignLog2 == 0"
+anchor = """
+noncomputable def isAligned (a : Allocation) (offset alignLog2 : Nat) : Bool :=
+  Nat.ble alignLog2 a.alignLog2 &&
+    Nat.beq (Nat.mod offset (Nat.pow 2 alignLog2)) 0"""
+replacement = """
+noncomputable def isAligned (a : Allocation) (offset alignLog2 : Nat) : Bool :=
+  Nat.ble alignLog2 a.alignLog2 &&
+    true"""
+fixture_module = "MemoryRefutations"
+theorem_name = "refute_mem_align_offset_mod_check"
+sanity_module = "MemorySanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "mem_reserve_alloc_id_monotonic"
+target_file = "trusted/lean/Trusted/MirSemantics/Memory.lean"
+target_module = "Trusted/MirSemantics/Memory"
+description = "reserveAllocId increments nextAllocId so ids never alias"
+anchor = "  ({ m with nextAllocId := m.nextAllocId + 1 }, m.nextAllocId)"
+replacement = "  ({ m with nextAllocId := m.nextAllocId }, m.nextAllocId)"
+fixture_module = "MemoryRefutations"
+theorem_name = "refute_mem_reserve_alloc_id_monotonic"
+sanity_module = "MemorySanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "mem_alloc_initializes_uninit"
+target_file = "trusted/lean/Trusted/MirSemantics/Memory.lean"
+target_module = "Trusted/MirSemantics/Memory"
+description = "allocateStack fills fresh allocations with .uninit bytes"
+anchor = "    bytes := List.replicate layout.size .uninit"
+replacement = "    bytes := List.replicate layout.size (.init 0 none)"
+fixture_module = "MemoryRefutations"
+theorem_name = "refute_mem_alloc_initializes_uninit"
+sanity_module = "MemorySanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "mem_dealloc_marks_dead"
+target_file = "trusted/lean/Trusted/MirSemantics/Memory.lean"
+target_module = "Trusted/MirSemantics/Memory"
+description = "deallocateStack sets live := false on the freed allocation"
+anchor = "              replaceAllocation { a with live := false } m.allocations }"
+replacement = "              replaceAllocation a m.allocations }"
+fixture_module = "MemoryRefutations"
+theorem_name = "refute_mem_dealloc_marks_dead"
+sanity_module = "MemorySanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "mem_in_bounds_includes_size"
+target_file = "trusted/lean/Trusted/MirSemantics/Memory.lean"
+target_module = "Trusted/MirSemantics/Memory"
+description = "isInBounds checks offset + size <= bytes.length"
+anchor = """
+noncomputable def isInBounds (a : Allocation) (offset size : Nat) : Bool :=
+  Nat.ble (offset + size) a.bytes.length"""
+replacement = """
+noncomputable def isInBounds (a : Allocation) (offset _size : Nat) : Bool :=
+  Nat.ble offset a.bytes.length"""
+fixture_module = "MemoryRefutations"
+theorem_name = "refute_mem_in_bounds_includes_size"
+sanity_module = "MemorySanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "mem_write_uninit_marks_uninit"
+target_file = "trusted/lean/Trusted/MirSemantics/Memory.lean"
+target_module = "Trusted/MirSemantics/Memory"
+description = "writeUninit writes .uninit bytes rather than zero bytes"
+anchor = "  writeBytes m place alignLog2 (List.replicate size .uninit)"
+replacement = "  writeBytes m place alignLog2 (List.replicate size (.init 0 none))"
+fixture_module = "MemoryRefutations"
+theorem_name = "refute_mem_write_uninit_marks_uninit"
+sanity_module = "MemorySanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "mem_v2_ptr_add_null_nonzero"
+target_file = "trusted/lean/Trusted/MirSemantics/Memory.lean"
+target_module = "Trusted/MirSemantics/Memory"
+description = "ptrAddInMem rejects nonzero offset on provenance-free (null) pointer as UB"
+anchor = """
+    | none =>
+      if Nat.beq delta 0 then
+        .ok p
+      else
+        .error .undefined"""
+replacement = """
+    | none =>
+      if true then
+        .ok p
+      else
+        .error .undefined"""
+fixture_module = "MemoryRefutations"
+theorem_name = "refute_mem_v2_ptr_add_null_nonzero"
+sanity_module = "MemorySanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "mem_v2_ptr_add_oob"
+target_file = "trusted/lean/Trusted/MirSemantics/Memory.lean"
+target_module = "Trusted/MirSemantics/Memory"
+description = "ptrAddInMem rejects offset past end of allocation as UB"
+anchor = """
+      | some a =>
+        if !a.live || !Nat.ble (p.offsetBytes.toNat + delta) a.bytes.length then
+          .error .undefined"""
+replacement = """
+      | some a =>
+        if !a.live || false then
+          .error .undefined"""
+fixture_module = "MemoryRefutations"
+theorem_name = "refute_mem_v2_ptr_add_oob"
+sanity_module = "MemorySanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "mem_v2_slice_null"
+target_file = "trusted/lean/Trusted/MirSemantics/Memory.lean"
+target_module = "Trusted/MirSemantics/Memory"
+description = "sliceRefRawCheck and sliceFromRawPartsCheck reject null pointer even for zero-length slices as UB"
+anchor = """
+    | none =>
+      if Nat.beq p.offsetBytes.toNat 0 || Nat.blt 0 totalBytes then
+        .error .undefined"""
+replacement = """
+    | none =>
+      if false || Nat.blt 0 totalBytes then
+        .error .undefined"""
+fixture_module = "MemoryRefutations"
+theorem_name = "refute_mem_v2_slice_null"
+sanity_module = "MemorySanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "mem_v2_slice_readonly"
+target_file = "trusted/lean/Trusted/MirSemantics/Memory.lean"
+target_module = "Trusted/MirSemantics/Memory"
+description = "sliceRefRawCheck and sliceFromRawPartsCheck reject non-empty mutable slice over .shared allocation as UB"
+anchor = """
+        else if isMut && Nat.blt 0 totalBytes &&
+            !Mutability.beq a.mutability .mut then
+          .error .undefined"""
+replacement = """
+        else if false then
+          .error .undefined"""
+fixture_module = "MemoryRefutations"
+theorem_name = "refute_mem_v2_slice_readonly"
+sanity_module = "MemorySanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "mem_v2_slice_readonly_zero_len"
+target_file = "trusted/lean/Trusted/MirSemantics/Memory.lean"
+target_module = "Trusted/MirSemantics/Memory"
+description = "sliceRefRawCheck and sliceFromRawPartsCheck accept zero-byte mutable slice over .shared .rodata allocation"
+anchor = """
+        else if isMut && Nat.blt 0 totalBytes &&
+            !Mutability.beq a.mutability .mut then
+          .error .undefined"""
+replacement = """
+        else if isMut && true &&
+            !Mutability.beq a.mutability .mut then
+          .error .undefined"""
+fixture_module = "MemoryRefutations"
+theorem_name = "refute_mem_v2_slice_readonly_zero_len"
+sanity_module = "MemorySanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "mem_v2_slice_uninit"
+target_file = "trusted/lean/Trusted/MirSemantics/Memory.lean"
+target_module = "Trusted/MirSemantics/Memory"
+description = "sliceFromRawPartsCheck rejects uninitialized bytes in slice span as UB"
+anchor = """
+  | .ok (some a) =>
+    if !isSliceAllInit ((a.bytes.drop p.offsetBytes.toNat).take totalBytes) then
+      .error .undefined
+    else
+      .ok (.slicePtr p len)"""
+replacement = """
+  | .ok (some _) =>
+    if false then
+      .error .undefined
+    else
+      .ok (.slicePtr p len)"""
+fixture_module = "MemoryRefutations"
+theorem_name = "refute_mem_v2_slice_uninit"
+sanity_module = "MemorySanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "mem_v2_slice_get_unchecked_oob"
+target_file = "trusted/lean/Trusted/MirSemantics/Memory.lean"
+target_module = "Trusted/MirSemantics/Memory"
+description = "sliceGetUncheckedCheck rejects endOff > len out-of-bounds subslice as UB"
+anchor = """
+    (len startOff endOff : Nat) (elemSize : Nat := 1) : Except FaultKind Val :=
+  if !Nat.ble startOff endOff || !Nat.ble endOff len then
+    .error .undefined"""
+replacement = """
+    (len startOff endOff : Nat) (elemSize : Nat := 1) : Except FaultKind Val :=
+  if !Nat.ble startOff endOff || false then
+    .error .undefined"""
+fixture_module = "MemoryRefutations"
+theorem_name = "refute_mem_v2_slice_get_unchecked_oob"
+sanity_module = "MemorySanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "mem_v2_entry_byte_prov_fresh"
+target_file = "trusted/lean/Trusted/MirSemantics/Memory.lean"
+target_module = "Trusted/MirSemantics/Memory"
+description = "entryMemoryWithCaller advances nextAllocId past provenance AllocIds stored inside caller allocation bytes"
+anchor = """
+noncomputable def entryMemoryWithCaller (cm : CallerMemory) : MemoryState :=
+  { nextAllocId := Nat.max entryMemory.nextAllocId (maxAllocAndProvId cm.allocations + 1)"""
+replacement = """
+noncomputable def entryMemoryWithCaller (cm : CallerMemory) : MemoryState :=
+  { nextAllocId := Nat.max entryMemory.nextAllocId (maxAllocId cm.allocations + 1)"""
+fixture_module = "MemoryRefutations"
+theorem_name = "refute_mem_v2_entry_byte_prov_fresh"
+sanity_module = "MemorySanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "mem_v2_entry_raw_ptr_arg_fresh"
+target_file = "trusted/lean/Trusted/MirSemantics/Memory.lean"
+target_module = "Trusted/MirSemantics/Memory"
+description = "entryMemoryForArgsV2 advances nextAllocId past provenance AllocIds carried in raw-pointer parameters"
+anchor = """
+  let base := entryMemoryWithCaller cm
+  if !tyListHasRawPtrV2 paramTys then
+    base"""
+replacement = """
+  let base := entryMemoryWithCaller cm
+  if true then
+    base"""
+fixture_module = "MemoryRefutations"
+theorem_name = "refute_mem_v2_entry_raw_ptr_arg_fresh"
+sanity_module = "MemorySanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "mem_v2_entry_option_raw_ptr_ty"
+target_file = "trusted/lean/Trusted/MirSemantics/Memory.lean"
+target_module = "Trusted/MirSemantics/Memory"
+description = "tyHasRawPtrV2 recurses through Option so Option<*const T> parameters advance the entry nextAllocId"
+anchor = """
+    | .option e | .rangeTo e | .rangeFrom e | .range e => tyHasRawPtrV2 e
+"""
+replacement = """
+    | .option _ => false
+    | .rangeTo e | .rangeFrom e | .range e => tyHasRawPtrV2 e
+"""
+fixture_module = "MemoryRefutations"
+theorem_name = "refute_mem_v2_entry_option_raw_ptr_ty"
+sanity_module = "MemorySanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "mem_v2_entry_option_raw_ptr_val"
+target_file = "trusted/lean/Trusted/MirSemantics/Memory.lean"
+target_module = "Trusted/MirSemantics/Memory"
+description = "maxValPtrAllocId counts provenance AllocIds inside Some payloads"
+anchor = """
+    | .optionVal (some v) => maxValPtrAllocId v
+"""
+replacement = """
+    | .optionVal (some _) => 0
+"""
+fixture_module = "MemoryRefutations"
+theorem_name = "refute_mem_v2_entry_option_raw_ptr_val"
+sanity_module = "MemorySanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "mem_v2_slice_get_unchecked_elem_size"
+target_file = "trusted/lean/Trusted/MirSemantics/Memory.lean"
+target_module = "Trusted/MirSemantics/Memory"
+description = "sliceGetUncheckedCheck scales startOff by elemSize in ptrAddInMem"
+anchor = "    match ptrAddInMem m elemSize p startOff with"
+replacement = "    match ptrAddInMem m 1 p startOff with"
+fixture_module = "MemoryRefutations"
+theorem_name = "refute_mem_v2_slice_get_unchecked_elem_size"
+sanity_module = "MemorySanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "mem_v2_adt_raw_ptr_ty"
+target_file = "trusted/lean/Trusted/MirSemantics/Memory.lean"
+target_module = "Trusted/MirSemantics/Memory"
+description = "tyHasRawPtrV2 looks into payload enum variants"
+anchor = """
+    | .struct_ _ fs | .adtEnum _ fs => tyListHasRawPtrV2 fs
+"""
+replacement = """
+    | .struct_ _ fs => tyListHasRawPtrV2 fs
+    | .adtEnum _ _ => false
+"""
+fixture_module = "MemoryRefutations"
+theorem_name = "refute_mem_v2_adt_raw_ptr_ty"
+sanity_module = "MemorySanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "mem_v2_entry_adt_raw_ptr_val"
+target_file = "trusted/lean/Trusted/MirSemantics/Memory.lean"
+target_module = "Trusted/MirSemantics/Memory"
+description = "maxValPtrAllocId counts provenance AllocIds inside payload enum variants"
+anchor = """
+    | .adtVal _ payload => maxValPtrAllocId payload
+"""
+replacement = """
+    | .adtVal _ _ => 0
+"""
+fixture_module = "MemoryRefutations"
+theorem_name = "refute_mem_v2_entry_adt_raw_ptr_val"
+sanity_module = "MemorySanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "mem_v2_slice_get_unchecked_inverted"
+target_file = "trusted/lean/Trusted/MirSemantics/Memory.lean"
+target_module = "Trusted/MirSemantics/Memory"
+description = "sliceGetUncheckedCheck rejects inverted range startOff > endOff as UB rather than saturating subtraction"
+anchor = """
+    (len startOff endOff : Nat) (elemSize : Nat := 1) : Except FaultKind Val :=
+  if !Nat.ble startOff endOff || !Nat.ble endOff len then
+    .error .undefined"""
+replacement = """
+    (len startOff endOff : Nat) (elemSize : Nat := 1) : Except FaultKind Val :=
+  if false || !Nat.ble endOff len then
+    .error .undefined"""
+fixture_module = "ProfileV2MemoryRefutations"
+theorem_name = "refute_mem_v2_slice_get_unchecked_inverted"
+sanity_module = "MemorySanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "mem_v2_ptr_add_dead_alloc"
+target_file = "trusted/lean/Trusted/MirSemantics/Memory.lean"
+target_module = "Trusted/MirSemantics/Memory"
+description = "ptrAddInMem rejects offset on a deallocated allocation as UB"
+anchor = """
+      | some a =>
+        if !a.live || !Nat.ble (p.offsetBytes.toNat + delta) a.bytes.length then
+          .error .undefined"""
+replacement = """
+      | some a =>
+        if false || !Nat.ble (p.offsetBytes.toNat + delta) a.bytes.length then
+          .error .undefined"""
+fixture_module = "ProfileV2MemoryRefutations"
+theorem_name = "refute_mem_v2_ptr_add_dead_alloc"
+sanity_module = "MemorySanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "mem_v2_slice_no_prov_nonempty"
+target_file = "trusted/lean/Trusted/MirSemantics/Memory.lean"
+target_module = "Trusted/MirSemantics/Memory"
+description = "sliceFromRawPartsCheck rejects non-empty slice backed by a provenance-free pointer as UB"
+anchor = """
+    | none =>
+      if Nat.beq p.offsetBytes.toNat 0 || Nat.blt 0 totalBytes then
+        .error .undefined"""
+replacement = """
+    | none =>
+      if Nat.beq p.offsetBytes.toNat 0 || false then
+        .error .undefined"""
+fixture_module = "ProfileV2MemoryRefutations"
+theorem_name = "refute_mem_v2_slice_no_prov_nonempty"
+sanity_module = "MemorySanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "mem_v2_slice_no_prov_misaligned"
+target_file = "trusted/lean/Trusted/MirSemantics/Memory.lean"
+target_module = "Trusted/MirSemantics/Memory"
+description = "sliceFromRawPartsCheck rejects misaligned zero-length slice backed by a provenance-free pointer as UB"
+anchor = """
+      else if !Nat.beq
+          (Nat.mod p.offsetBytes.toNat (Nat.pow 2 elemAlignLog2)) 0 then
+        .error .undefined
+      else
+        .ok none"""
+replacement = """
+      else if false then
+        .error .undefined
+      else
+        .ok none"""
+fixture_module = "ProfileV2MemoryRefutations"
+theorem_name = "refute_mem_v2_slice_no_prov_misaligned"
+sanity_module = "MemorySanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "mem_v2_slice_dead_alloc"
+target_file = "trusted/lean/Trusted/MirSemantics/Memory.lean"
+target_module = "Trusted/MirSemantics/Memory"
+description = "sliceFromRawPartsCheck rejects a slice into a deallocated allocation as UB"
+anchor = """
+        if !a.live || !isInBounds a p.offsetBytes.toNat totalBytes ||
+            !isAligned a p.offsetBytes.toNat elemAlignLog2 then
+          .error .undefined"""
+replacement = """
+        if false || !isInBounds a p.offsetBytes.toNat totalBytes ||
+            !isAligned a p.offsetBytes.toNat elemAlignLog2 then
+          .error .undefined"""
+fixture_module = "ProfileV2MemoryRefutations"
+theorem_name = "refute_mem_v2_slice_dead_alloc"
+sanity_module = "MemorySanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "mem_v2_slice_oob"
+target_file = "trusted/lean/Trusted/MirSemantics/Memory.lean"
+target_module = "Trusted/MirSemantics/Memory"
+description = "sliceFromRawPartsCheck rejects out-of-bounds slice length as UB instead of allowing List.take truncation"
+anchor = """
+        if !a.live || !isInBounds a p.offsetBytes.toNat totalBytes ||
+            !isAligned a p.offsetBytes.toNat elemAlignLog2 then
+          .error .undefined"""
+replacement = """
+        if !a.live || false ||
+            !isAligned a p.offsetBytes.toNat elemAlignLog2 then
+          .error .undefined"""
+fixture_module = "ProfileV2MemoryRefutations"
+theorem_name = "refute_mem_v2_slice_oob"
+sanity_module = "MemorySanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "mem_v2_slice_misaligned"
+target_file = "trusted/lean/Trusted/MirSemantics/Memory.lean"
+target_module = "Trusted/MirSemantics/Memory"
+description = "sliceFromRawPartsCheck rejects misaligned provenance-bearing slice as UB"
+anchor = """
+        if !a.live || !isInBounds a p.offsetBytes.toNat totalBytes ||
+            !isAligned a p.offsetBytes.toNat elemAlignLog2 then
+          .error .undefined"""
+replacement = """
+        if !a.live || !isInBounds a p.offsetBytes.toNat totalBytes ||
+            false then
+          .error .undefined"""
+fixture_module = "ProfileV2MemoryRefutations"
+theorem_name = "refute_mem_v2_slice_misaligned"
+sanity_module = "MemorySanity"
+needs_wf_helper = false

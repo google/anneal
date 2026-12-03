@@ -1,0 +1,352 @@
+# Copyright 2026 The Fuchsia Authors
+#
+# Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+# <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+# license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+# This file may not be copied, modified, or distributed except according to
+# those terms.
+# MIR semantics guards for Trusted/MirSemantics/Contract.
+[[guards]]
+guard_id = "contract_effective_safety_pre_unsafe_gate"
+target_file = "trusted/lean/Trusted/MirSemantics/Contract.lean"
+target_module = "Trusted/MirSemantics/Contract"
+description = "effectiveSafetyPre ignores safetyPre on safe functions"
+anchor = """
+noncomputable def FnContract.effectiveSafetyPre (c : FnContract)
+    (isUnsafe : Bool) (q : Query) : Prop :=
+  isUnsafe = true → c.safetyPre q"""
+replacement = """
+noncomputable def FnContract.effectiveSafetyPre (c : FnContract)
+    (isUnsafe : Bool) (q : Query) : Prop :=
+  c.safetyPre q"""
+fixture_module = "ContractRefutations"
+theorem_name = "refute_contract_effective_safety_pre_unsafe_gate"
+sanity_module = "ContractSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "contract_effective_behavior_pre_safety"
+target_file = "trusted/lean/Trusted/MirSemantics/Contract.lean"
+target_module = "Trusted/MirSemantics/Contract"
+description = "effectiveBehaviorPre includes effectiveSafetyPre"
+anchor = """
+noncomputable def FnContract.effectiveBehaviorPre (c : FnContract)
+    (isUnsafe : Bool) (q : Query) : Prop :=
+  c.effectiveSafetyPre isUnsafe q ∧ c.behaviorPre q"""
+replacement = """
+noncomputable def FnContract.effectiveBehaviorPre (c : FnContract)
+    (isUnsafe : Bool) (q : Query) : Prop :=
+  True ∧ c.behaviorPre q"""
+fixture_module = "ContractRefutations"
+theorem_name = "refute_contract_effective_behavior_pre_safety"
+sanity_module = "ContractSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "contract_effective_behavior_pre_behavior"
+target_file = "trusted/lean/Trusted/MirSemantics/Contract.lean"
+target_module = "Trusted/MirSemantics/Contract"
+description = "effectiveBehaviorPre includes behaviorPre"
+anchor = """
+noncomputable def FnContract.effectiveBehaviorPre (c : FnContract)
+    (isUnsafe : Bool) (q : Query) : Prop :=
+  c.effectiveSafetyPre isUnsafe q ∧ c.behaviorPre q"""
+replacement = """
+noncomputable def FnContract.effectiveBehaviorPre (c : FnContract)
+    (isUnsafe : Bool) (q : Query) : Prop :=
+  c.effectiveSafetyPre isUnsafe q ∧ True"""
+fixture_module = "ContractRefutations"
+theorem_name = "refute_contract_effective_behavior_pre_behavior"
+sanity_module = "ContractSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "contract_safety_arg_pre_checks_pre"
+target_file = "trusted/lean/Trusted/MirSemantics/Contract.lean"
+target_module = "Trusted/MirSemantics/Contract"
+description = "FnContract.safetyArgPre enforces c.safetyPre"
+anchor = """
+noncomputable def FnContract.safetyArgPre (c : FnContract) : List Val → Prop :=
+  fun args => c.safetyPre { args := args }"""
+replacement = """
+noncomputable def FnContract.safetyArgPre (c : FnContract) : List Val → Prop :=
+  fun _ => True"""
+fixture_module = "ContractRefutations"
+theorem_name = "refute_contract_safety_arg_pre_checks_pre"
+sanity_module = "ContractSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "contract_body_satisfied_binds_body"
+target_file = "trusted/lean/Trusted/MirSemantics/Contract.lean"
+target_module = "Trusted/MirSemantics/Contract"
+description = "BodyContractSatisfied binds body to p.bodies[defId]"
+anchor = """
+noncomputable def BodyContractSatisfied (p : Program) (defId : DefId)
+    (body : Body) (c : FnContract) : Prop :=
+  getElem? p.bodies defId = some body ∧"""
+replacement = """
+noncomputable def BodyContractSatisfied (p : Program) (defId : DefId)
+    (body : Body) (c : FnContract) : Prop :=
+  True ∧"""
+fixture_module = "ContractRefutations"
+theorem_name = "refute_contract_body_satisfied_binds_body"
+sanity_module = "ContractSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "contract_body_satisfied_static_admitted"
+target_file = "trusted/lean/Trusted/MirSemantics/Contract.lean"
+target_module = "Trusted/MirSemantics/Contract"
+description = "BodyContractSatisfied requires BodyStaticAdmitted unconditionally"
+anchor = """
+  getElem? p.bodies defId = some body ∧
+  BodyStaticAdmitted p body = true ∧"""
+replacement = """
+  getElem? p.bodies defId = some body ∧
+  True ∧"""
+fixture_module = "ContractRefutations"
+theorem_name = "refute_contract_body_satisfied_static_admitted"
+sanity_module = "ContractSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "contract_body_satisfied_enforces_safety_wf"
+target_file = "trusted/lean/Trusted/MirSemantics/Contract.lean"
+target_module = "Trusted/MirSemantics/Contract"
+description = "BodyContractSatisfied requires WellFormed under effectiveSafetyPre"
+anchor = "    (c.effectiveSafetyPre body.isUnsafe q → WellFormed ep q) ∧"
+replacement = "    (c.effectiveSafetyPre body.isUnsafe q → True) ∧"
+fixture_module = "ContractRefutations"
+theorem_name = "refute_contract_body_satisfied_enforces_safety_wf"
+sanity_module = "ContractSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "contract_body_satisfied_post_return"
+target_file = "trusted/lean/Trusted/MirSemantics/Contract.lean"
+target_module = "Trusted/MirSemantics/Contract"
+description = "BodyContractSatisfied enforces postReturn on normal return"
+anchor = "        | .returned retOut => c.postReturn q retOut"
+replacement = "        | .returned _ => True"
+fixture_module = "ContractRefutations"
+theorem_name = "refute_contract_body_satisfied_post_return"
+sanity_module = "ContractSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "contract_body_satisfied_forbids_abort"
+target_file = "trusted/lean/Trusted/MirSemantics/Contract.lean"
+target_module = "Trusted/MirSemantics/Contract"
+description = "BodyContractSatisfied forbids .aborted outcomes"
+anchor = "        | .aborted _ => False) ∧"
+replacement = "        | .aborted _ => True) ∧"
+fixture_module = "ContractRefutations"
+theorem_name = "refute_contract_body_satisfied_forbids_abort"
+sanity_module = "ContractSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "contract_body_satisfied_terminates"
+target_file = "trusted/lean/Trusted/MirSemantics/Contract.lean"
+target_module = "Trusted/MirSemantics/Contract"
+description = "BodyContractSatisfied forbids Diverges when terminates = true"
+anchor = "      (c.effects.terminates = true → ¬ Diverges ep q))"
+replacement = "      (c.effects.terminates = true → True))"
+fixture_module = "ContractRefutations"
+theorem_name = "refute_contract_body_satisfied_terminates"
+sanity_module = "ContractSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "contract_sig_matches_is_unsafe"
+target_file = "trusted/lean/Trusted/MirSemantics/Contract.lean"
+target_module = "Trusted/MirSemantics/Contract"
+description = "bodyMatchesContractSignature checks body.isUnsafe == sig.isUnsafe"
+anchor = "  (body.isUnsafe == sig.isUnsafe) &&"
+replacement = "  true &&"
+fixture_module = "ContractRefutations"
+theorem_name = "refute_contract_sig_matches_is_unsafe"
+sanity_module = "ContractSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "contract_sig_matches_arg_count"
+target_file = "trusted/lean/Trusted/MirSemantics/Contract.lean"
+target_module = "Trusted/MirSemantics/Contract"
+description = "bodyMatchesContractSignature checks argumentCount == sig.params.length"
+anchor = "    Nat.beq body.argumentCount sig.params.length &&"
+replacement = "    true &&"
+fixture_module = "ContractRefutations"
+theorem_name = "refute_contract_sig_matches_arg_count"
+sanity_module = "ContractSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "contract_sig_matches_params"
+target_file = "trusted/lean/Trusted/MirSemantics/Contract.lean"
+target_module = "Trusted/MirSemantics/Contract"
+description = "bodyMatchesContractSignature checks parameter MirTy list equality"
+anchor = "    MirTy.beqList ((body.locals.drop 1).take body.argumentCount) sig.params &&"
+replacement = "    true &&"
+fixture_module = "ContractRefutations"
+theorem_name = "refute_contract_sig_matches_params"
+sanity_module = "ContractSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "contract_sig_matches_ret"
+target_file = "trusted/lean/Trusted/MirSemantics/Contract.lean"
+target_module = "Trusted/MirSemantics/Contract"
+description = "bodyMatchesContractSignature checks return local MirTy equality"
+anchor = """
+    match body.locals with
+    | retTy :: _ => MirTy.beq retTy sig.ret
+    | [] => false"""
+replacement = """
+    match body.locals with
+    | _ :: _ => true
+    | [] => false"""
+fixture_module = "ContractRefutations"
+theorem_name = "refute_contract_sig_matches_ret"
+sanity_module = "ContractSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "contract_sig_rejects_empty_locals"
+target_file = "trusted/lean/Trusted/MirSemantics/Contract.lean"
+target_module = "Trusted/MirSemantics/Contract"
+description = "bodyMatchesContractSignature rejects empty body.locals"
+anchor = """
+    match body.locals with
+    | retTy :: _ => MirTy.beq retTy sig.ret
+    | [] => false"""
+replacement = """
+    match body.locals with
+    | retTy :: _ => MirTy.beq retTy sig.ret
+    | [] => true"""
+fixture_module = "ContractRefutations"
+theorem_name = "refute_contract_sig_rejects_empty_locals"
+sanity_module = "ContractSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "contract_entry_matches_identity"
+target_file = "trusted/lean/Trusted/MirSemantics/Contract.lean"
+target_module = "Trusted/MirSemantics/Contract"
+description = "bodySatisfiesContractEntry requires body.identity == e.identity"
+anchor = "    stringBeq body.identity e.identity = true ∧"
+replacement = "    True ∧"
+fixture_module = "ContractRefutations"
+theorem_name = "refute_contract_entry_matches_identity"
+sanity_module = "ContractSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "contract_entry_checks_signature"
+target_file = "trusted/lean/Trusted/MirSemantics/Contract.lean"
+target_module = "Trusted/MirSemantics/Contract"
+description = "bodySatisfiesContractEntry checks e.signature when present"
+anchor = """
+    (match e.signature with
+     | none => True
+     | some sig => bodyMatchesContractSignature body sig = true) ∧"""
+replacement = "    True ∧"
+fixture_module = "ContractRefutations"
+theorem_name = "refute_contract_entry_checks_signature"
+sanity_module = "ContractSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "contract_entry_require_inhabited"
+target_file = "trusted/lean/Trusted/MirSemantics/Contract.lean"
+target_module = "Trusted/MirSemantics/Contract"
+description = "bodySatisfiesContractEntry requires ContractPreInhabited when requireInhabited = true"
+anchor = "    (e.requireInhabited = true → ContractPreInhabited body e.contract)"
+replacement = "    True"
+fixture_module = "ContractRefutations"
+theorem_name = "refute_contract_entry_require_inhabited"
+sanity_module = "ContractSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "contract_entries_satisfied_head"
+target_file = "trusted/lean/Trusted/MirSemantics/Contract.lean"
+target_module = "Trusted/MirSemantics/Contract"
+description = "ContractEntriesSatisfied checks the head ContractEntry"
+anchor = """
+  | e :: rest =>
+    bodySatisfiesContractEntry p e ∧ ContractEntriesSatisfied p rest"""
+replacement = """
+  | _ :: rest =>
+    True ∧ ContractEntriesSatisfied p rest"""
+fixture_module = "ContractRefutations"
+theorem_name = "refute_contract_entries_satisfied_head"
+sanity_module = "ContractSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "contract_entries_satisfied_tail"
+target_file = "trusted/lean/Trusted/MirSemantics/Contract.lean"
+target_module = "Trusted/MirSemantics/Contract"
+description = "ContractEntriesSatisfied recurses over remaining entries"
+anchor = """
+  | e :: rest =>
+    bodySatisfiesContractEntry p e ∧ ContractEntriesSatisfied p rest"""
+replacement = """
+  | e :: _ =>
+    bodySatisfiesContractEntry p e ∧ True"""
+fixture_module = "ContractRefutations"
+theorem_name = "refute_contract_entries_satisfied_tail"
+sanity_module = "ContractSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "contract_specs_rejects_bad_identities"
+target_file = "trusted/lean/Trusted/MirSemantics/Contract.lean"
+target_module = "Trusted/MirSemantics/Contract"
+description = "ContractSpecs fails closed on empty or duplicate identities"
+anchor = """
+      property := fun p =>
+        (false = true) ∧ ContractEntriesSatisfied p entries }"""
+replacement = """
+      property := fun p =>
+        (true = true) ∧ ContractEntriesSatisfied p entries }"""
+fixture_module = "ContractRefutations"
+theorem_name = "refute_contract_specs_rejects_bad_identities"
+sanity_module = "ContractSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "contract_specs_safety_dispatch"
+target_file = "trusted/lean/Trusted/MirSemantics/Contract.lean"
+target_module = "Trusted/MirSemantics/Contract"
+description = "ContractSpecs.safety enforces the matched entry's safetyArgPre"
+anchor = """
+        match contractEntryRbLookup tree id with
+        | some e => e.contract.safetyArgPre args
+        | none => True"""
+replacement = """
+        match contractEntryRbLookup tree id with
+        | some _ => True
+        | none => True"""
+fixture_module = "ContractRefutations"
+theorem_name = "refute_contract_specs_safety_dispatch"
+sanity_module = "ContractSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "contract_specs_checks_entries"
+target_file = "trusted/lean/Trusted/MirSemantics/Contract.lean"
+target_module = "Trusted/MirSemantics/Contract"
+description = "ContractSpecs.property enforces ContractEntriesSatisfied"
+anchor = """
+      property := fun p =>
+        (true = true) ∧ ContractEntriesSatisfied p entries }"""
+replacement = """
+      property := fun _ =>
+        (true = true) ∧ True }"""
+fixture_module = "ContractRefutations"
+theorem_name = "refute_contract_specs_checks_entries"
+sanity_module = "ContractSanity"
+needs_wf_helper = false
