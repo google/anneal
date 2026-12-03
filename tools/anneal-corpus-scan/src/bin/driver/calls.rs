@@ -1,0 +1,806 @@
+// Copyright 2026 The Fuchsia Authors
+//
+// Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+// <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+// license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+// This file may not be copied, modified, or distributed except according to
+// those terms.
+
+//! Call-target, intra-crate call-graph, and `core`/`alloc` contract walker for
+//! `anneal-corpus-scan-driver`.
+
+use anneal_corpus_scan::UnsafeOpClass as UnsafeCls;
+use rustc_abi::ExternAbi;
+use rustc_hir::{LangItem, def::DefKind, def_id::DefId};
+use rustc_middle::{
+    middle::codegen_fn_attrs::CodegenFnAttrFlags,
+    mir,
+    ty::{self, Mutability, Ty, TyCtxt, TypeVisitableExt, TypingEnv},
+};
+use rustc_span::{Span, def_id::LocalDefId, sym};
+use rustc_target::spec::PanicStrategy;
+use rustc_trait_selection::infer::{InferCtxtExt as _, TyCtxtInferExt as _};
+
+use crate::{
+    blk, classify, ctfe, has_unmodeled_codegen_attrs, uop,
+    walker::{self, MAX_WALK_DEPTH, is_ordering_enum},
+};
+
+fn is_range_usize(tcx: TyCtxt<'_>, t: Ty<'_>, include_to: bool) -> bool {
+    let ty::Adt(adt, args) = *t.kind() else { return false };
+    let core_rng = !adt.did().is_local()
+        && Some(adt.did().krate) == ctfe::sysroot_core_crate(tcx)
+        && args.len() == 1
+        && (tcx.is_lang_item(adt.did(), LangItem::Range)
+            || tcx.is_lang_item(adt.did(), LangItem::RangeFrom)
+            || (include_to && tcx.is_lang_item(adt.did(), LangItem::RangeTo)));
+    core_rng && args[0].as_type().is_some_and(|x| matches!(x.kind(), ty::Uint(ty::UintTy::Usize)))
+}
+
+fn is_array_eq_elem<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>, depth: u32) -> bool {
+    if depth > MAX_WALK_DEPTH {
+        return false;
+    }
+    match *t.kind() {
+        ty::Bool | ty::Char | ty::Int(_) | ty::Uint(_) => true,
+        ty::Tuple(ts) => ts.is_empty(),
+        ty::Array(e, len) => {
+            len.try_to_target_usize(tcx).is_some_and(|n| usize::try_from(n).is_ok())
+                && is_array_eq_elem(tcx, e, depth + 1)
+        }
+        ty::Adt(adt, args) => is_ordering_enum(tcx, adt, args),
+        _ => false,
+    }
+}
+
+fn is_opt_scalar(t: Ty<'_>) -> bool {
+    matches!(t.kind(), ty::Bool | ty::Int(_) | ty::Uint(_))
+        || matches!(t.kind(), ty::Tuple(ts) if ts.is_empty())
+}
+
+// Matches `ir::Ty::is_sized_no_ref` (scalars, `()`, `!`, fieldless enums, and
+// `Option<scalar|bool|()>` — excluding structs, arrays, handles, refs, ptrs).
+fn is_sized_no_ref<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>, depth: u32) -> bool {
+    if depth > MAX_WALK_DEPTH {
+        return false;
+    }
+    match *t.kind() {
+        ty::Bool | ty::Char | ty::Int(_) | ty::Uint(_) | ty::Never => true,
+        ty::Tuple(ts) => ts.is_empty(),
+        ty::Adt(adt, args) if is_ordering_enum(tcx, adt, args) => true,
+        ty::Adt(adt, args) if adt.did().is_local() && args.is_empty() && adt.is_enum() => {
+            !adt.has_dtor(tcx)
+                && !adt.variants().is_empty()
+                && adt.variants().iter().all(|v| v.fields.is_empty())
+                && classify::enum_layout_ok(tcx, t, adt.variants().len())
+        }
+        ty::Adt(adt, args) if args.len() == 1 && classify::is_core_opt(tcx, adt.did()) => {
+            args[0].as_type().is_some_and(is_opt_scalar)
+        }
+        _ => false,
+    }
+}
+
+fn has_trivial_clone<'tcx>(tcx: TyCtxt<'tcx>, args: ty::GenericArgsRef<'tcx>) -> bool {
+    let Some(elem) = args.first().and_then(|a| a.as_type()) else { return false };
+    let Some(tc) = tcx.lang_items().get(LangItem::TrivialClone) else { return false };
+    let (infcx, env) = tcx.infer_ctxt().build_with_typing_env(TypingEnv::fully_monomorphized());
+    infcx.type_implements_trait(tc, [elem], env).must_apply_modulo_regions()
+}
+
+fn size_of_arg_ok<'tcx>(tcx: TyCtxt<'tcx>, tenv: TypingEnv<'tcx>, t: Ty<'tcx>) -> bool {
+    if t.has_param() || t.has_aliases() || classify::has_ty_blockers(tcx, t) {
+        return false;
+    }
+    if !tcx
+        .layout_of(tenv.as_query_input(t))
+        .is_ok_and(|l| !l.is_unsized() && usize::try_from(l.size.bytes()).is_ok())
+    {
+        return false;
+    }
+    match *t.kind() {
+        ty::Tuple(ts) => ts.is_empty(),
+        ty::Adt(adt, args) if classify::is_core_range(tcx, adt.did()) => {
+            !tcx.is_lang_item(adt.did(), LangItem::Range)
+                && args.len() == 1
+                && args[0]
+                    .as_type()
+                    .is_some_and(|x| matches!(x.kind(), ty::Uint(ty::UintTy::Usize)))
+        }
+        ty::Adt(adt, args) if args.len() == 1 && classify::is_core_opt(tcx, adt.did()) => {
+            args[0].as_type().is_some_and(|i| {
+                is_opt_scalar(i)
+                    || classify::is_box_ty(tcx, i).is_some()
+                    || classify::is_vec_ty(tcx, i).is_some()
+            })
+        }
+        _ => true,
+    }
+}
+
+fn has_heap_handle<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>, visiting: &mut Vec<DefId>) -> bool {
+    match *t.kind() {
+        ty::Array(e, _) => has_heap_handle(tcx, e, visiting),
+        ty::Tuple(ts) => ts.iter().any(|e| has_heap_handle(tcx, e, visiting)),
+        ty::Adt(adt, args) => {
+            if classify::is_box_ty(tcx, t).is_some() || classify::is_vec_ty(tcx, t).is_some() {
+                return true;
+            }
+            if args.len() == 1 && adt.is_enum() && classify::is_core_opt(tcx, adt.did()) {
+                return args[0].as_type().is_some_and(|e| has_heap_handle(tcx, e, visiting));
+            }
+            if !adt.did().is_local() || !args.is_empty() || visiting.contains(&adt.did()) {
+                return false;
+            }
+            let mono = TypingEnv::fully_monomorphized();
+            visiting.push(adt.did());
+            let any = adt.all_fields().any(|f| {
+                let raw = f.ty(tcx, args);
+                let ft = tcx
+                    .try_normalize_erasing_regions(mono, raw)
+                    .unwrap_or_else(|_| raw.skip_norm_wip());
+                has_heap_handle(tcx, ft, visiting)
+            });
+            visiting.pop();
+            any
+        }
+        _ => false,
+    }
+}
+
+fn size_of_val_elem_ok<'tcx>(tcx: TyCtxt<'tcx>, tenv: TypingEnv<'tcx>, t: Ty<'tcx>) -> bool {
+    !classify::has_ty_blockers(tcx, t)
+        && tcx
+            .layout_of(tenv.as_query_input(t))
+            .is_ok_and(|l| !l.is_unsized() && usize::try_from(l.size.bytes()).is_ok())
+        && (is_sized_no_ref(tcx, t, 0)
+            || walker::owned_data_info(tcx, tenv, t, &mut Vec::new(), 0).0)
+}
+
+fn size_of_val_arg_ok<'tcx>(tcx: TyCtxt<'tcx>, tenv: TypingEnv<'tcx>, t: Ty<'tcx>) -> bool {
+    if t.has_param() || t.has_aliases() {
+        return false;
+    }
+    match *t.kind() {
+        ty::Str => true,
+        ty::Slice(elem) => size_of_val_elem_ok(tcx, tenv, elem),
+        _ => size_of_val_elem_ok(tcx, tenv, t),
+    }
+}
+
+fn core_num_op(
+    tcx: TyCtxt<'_>,
+    path: &str,
+    gargs: ty::GenericArgsRef<'_>,
+) -> Option<(&'static str, bool)> {
+    let (tn, m) = path.strip_prefix("core::num::<impl ")?.split_once(">::")?;
+    let (usz, signed) = match tn {
+        "u8" | "u16" | "u32" | "u64" | "u128" => (false, false),
+        "usize" => (true, false),
+        "i8" | "i16" | "i32" | "i64" | "i128" | "isize" => (false, true),
+        _ => return None,
+    };
+    let no_ub =
+        !tcx.sess.ub_checks() && !tcx.sess.overflow_checks() && !tcx.sess.opts.debug_assertions;
+    // `term_call_sysroot_core_num` has `unsafe_class: none`, while
+    // `usize::unchecked_sub` emits `RawPtrDeref` under
+    // `term_call_core_scalar_cmp_mem_option`.
+    match m {
+        "is_multiple_of" | "next_multiple_of" | "div_ceil" | "next_power_of_two" if !signed => {
+            Some(("term_call_core_scalar_cmp_mem_option", false))
+        }
+        "checked_add" | "checked_mul" | "checked_sub" | "checked_shl" | "saturating_add"
+        | "wrapping_shl" | "wrapping_shr" | "leading_zeros" | "count_ones" | "trailing_zeros"
+        | "overflowing_add" | "overflowing_sub" | "overflowing_mul" | "to_le_bytes"
+        | "from_le_bytes" | "to_be_bytes" | "from_be_bytes" | "to_ne_bytes" | "from_ne_bytes" => {
+            Some(("term_call_core_scalar_cmp_mem_option", false))
+        }
+        "unchecked_sub" if usz => Some(("term_call_core_scalar_cmp_mem_option", true)),
+        "unchecked_add" | "unchecked_sub" | "unchecked_mul" if no_ub && gargs.is_empty() => {
+            Some(("term_call_sysroot_core_num", false))
+        }
+        "wrapping_add" | "wrapping_sub" | "wrapping_mul" if gargs.is_empty() => {
+            Some(("term_call_sysroot_core_num", false))
+        }
+        _ => None,
+    }
+}
+
+fn core_call_supported<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    tenv: TypingEnv<'tcx>,
+    body: &mir::Body<'tcx>,
+    args: &[rustc_span::Spanned<mir::Operand<'tcx>>],
+    def: DefId,
+    gargs: ty::GenericArgsRef<'tcx>,
+) -> Option<(&'static str, bool)> {
+    if gargs.iter().any(|a| a.as_region().is_none() && (a.has_param() || a.has_aliases())) {
+        return None;
+    }
+    let path = ctfe::core_or_alloc_def_path(tcx, def)?;
+    if let Some(res) = core_num_op(tcx, &path, gargs) {
+        return Some(res);
+    }
+    let ta = |i: usize| gargs.get(i).and_then(|a| a.as_type());
+    let is_usz = |t: Ty<'_>| matches!(t.kind(), ty::Uint(ty::UintTy::Usize));
+    let slice_len_elem_ok = |e: Ty<'tcx>| {
+        !classify::has_ty_blockers(
+            tcx,
+            Ty::new_imm_ref(tcx, tcx.lifetimes.re_erased, Ty::new_slice(tcx, e)),
+        )
+    };
+    const SC: &str = "term_call_core_scalar_cmp_mem_option";
+    const SL: &str = "term_call_core_slice_ops";
+    const AB: &str = "term_call_alloc_vec_box";
+    match path.as_str() {
+        "core::slice::<impl [T]>::len" => slice_len_elem_ok(ta(0)?).then_some((SL, false)),
+        "core::slice::<impl [T]>::is_empty"
+        | "core::slice::<impl [T]>::split_at"
+        | "core::slice::<impl [T]>::split_at_mut" => {
+            is_sized_no_ref(tcx, ta(0)?, 0).then_some((SL, false))
+        }
+        "core::slice::<impl [T]>::get_unchecked" => {
+            let (e, i) = (ta(0)?, ta(1)?);
+            let recv_shared = matches!(
+                args.first().map(|a| a.node.ty(&body.local_decls, tcx).kind()),
+                Some(ty::Ref(_, _, Mutability::Not))
+            );
+            let elem_ok = if is_usz(i) {
+                is_sized_no_ref(tcx, e, 0)
+            } else {
+                is_range_usize(tcx, i, true) && matches!(e.kind(), ty::Int(_) | ty::Uint(_))
+            };
+            (recv_shared && elem_ok).then_some((SL, true))
+        }
+        "core::ops::index::Index::index" | "core::ops::index::IndexMut::index_mut" => {
+            let st = ta(0)?;
+            let self_ok = match *st.kind() {
+                ty::Slice(e) => is_sized_no_ref(tcx, e, 0),
+                ty::Array(e, _) => {
+                    is_sized_no_ref(tcx, e, 0)
+                        && walker::is_const_plain_data(tcx, st, &mut Vec::new(), 0)
+                        && tcx
+                            .layout_of(tenv.as_query_input(st))
+                            .is_ok_and(|l| !l.is_unsized() && l.size.bytes() <= isize::MAX as u64)
+                }
+                _ => false,
+            };
+            (self_ok && is_range_usize(tcx, ta(1)?, false)).then_some((SL, false))
+        }
+        "core::cmp::min" | "core::cmp::max" => {
+            matches!(ta(0)?.kind(), ty::Int(_) | ty::Uint(_)).then_some((SC, false))
+        }
+        "core::mem::size_of" => size_of_arg_ok(tcx, tenv, ta(0)?).then_some((SC, false)),
+        "core::mem::zeroed" => {
+            let t = ta(0)?;
+            (size_of_arg_ok(tcx, tenv, t) && !has_heap_handle(tcx, t, &mut Vec::new()))
+                .then_some((SC, true))
+        }
+        "core::mem::size_of_val" => size_of_val_arg_ok(tcx, tenv, ta(0)?).then_some((SC, false)),
+        "core::str::<impl str>::as_bytes" => gargs.is_empty().then_some((SC, false)),
+        "core::mem::replace" => {
+            let ty = ta(0)?;
+            (is_sized_no_ref(tcx, ty, 0)
+                || walker::owned_data_info(tcx, tenv, ty, &mut Vec::new(), 0).0)
+                .then_some((SC, false))
+        }
+        "<core::result::Result<T, E> as core::ops::try_trait::Try>::branch" => {
+            (ta(0).is_some() && ta(1).is_some()).then_some((SC, false))
+        }
+        "<core::option::Option<T> as core::ops::try_trait::Try>::branch"
+        | "<core::option::Option<T> as core::ops::try_trait::FromResidual<\
+           core::option::Option<core::convert::Infallible>>>::from_residual" => {
+            ta(0).is_some().then_some((SC, false))
+        }
+        "<core::result::Result<T, F> as core::ops::try_trait::FromResidual<\
+         core::result::Result<core::convert::Infallible, E>>>::from_residual" => {
+            (ta(0).is_some() && ta(1).is_some() && ta(1) == ta(2)).then_some((SC, false))
+        }
+        "core::option::Option::<T>::is_some"
+        | "core::option::Option::<T>::is_none"
+        | "core::option::Option::<T>::take" => is_opt_scalar(ta(0)?).then_some((SC, false)),
+        "core::option::Option::<T>::unwrap" => {
+            let _ = ta(0)?;
+            Some((SC, false))
+        }
+        "core::ptr::const_ptr::<impl *const T>::add" | "core::ptr::mut_ptr::<impl *mut T>::add" => {
+            let pt = ta(0)?;
+            let sized = tcx.layout_of(tenv.as_query_input(pt)).is_ok_and(|l| !l.is_unsized());
+            (sized && !classify::has_ty_blockers(tcx, Ty::new_imm_ptr(tcx, pt)))
+                .then_some((SC, true))
+        }
+        "core::ptr::const_ptr::<impl *const T>::cast"
+        | "core::ptr::mut_ptr::<impl *mut T>::cast" => {
+            let mutab = if path.contains("mut_ptr") { Mutability::Mut } else { Mutability::Not };
+            let (src, dst) = (ta(0)?, ta(1)?);
+            let src_ok = matches!(*src.kind(), ty::Slice(_))
+                || tcx.layout_of(tenv.as_query_input(src)).is_ok_and(|l| !l.is_unsized());
+            let dst_ok = tcx.layout_of(tenv.as_query_input(dst)).is_ok_and(|l| !l.is_unsized());
+            (src_ok
+                && dst_ok
+                && !classify::has_ty_blockers(tcx, Ty::new_ptr(tcx, src, mutab))
+                && !classify::has_ty_blockers(tcx, Ty::new_ptr(tcx, dst, mutab)))
+            .then_some((SC, false))
+        }
+        "core::cmp::PartialEq::eq" => match (ta(0)?.kind(), ta(1)?.kind()) {
+            (ty::Array(e, len), ty::Array(..))
+                if ta(0) == ta(1)
+                    && len.try_to_target_usize(tcx).is_some_and(|n| usize::try_from(n).is_ok())
+                    && is_array_eq_elem(tcx, *e, 0) =>
+            {
+                Some((SC, false))
+            }
+            _ => None,
+        },
+        "core::cmp::PartialEq::ne" => {
+            let s = ta(0)?;
+            (s == ta(1).unwrap_or(s) && is_array_eq_elem(tcx, s, 0)).then_some((SC, false))
+        }
+        "core::clone::impls::<impl core::clone::Clone for bool>::clone"
+        | "core::clone::impls::<impl core::clone::Clone for char>::clone"
+        | "core::clone::impls::<impl core::clone::Clone for i8>::clone"
+        | "core::clone::impls::<impl core::clone::Clone for i16>::clone"
+        | "core::clone::impls::<impl core::clone::Clone for i32>::clone"
+        | "core::clone::impls::<impl core::clone::Clone for i64>::clone"
+        | "core::clone::impls::<impl core::clone::Clone for i128>::clone"
+        | "core::clone::impls::<impl core::clone::Clone for isize>::clone"
+        | "core::clone::impls::<impl core::clone::Clone for u8>::clone"
+        | "core::clone::impls::<impl core::clone::Clone for u16>::clone"
+        | "core::clone::impls::<impl core::clone::Clone for u32>::clone"
+        | "core::clone::impls::<impl core::clone::Clone for u64>::clone"
+        | "core::clone::impls::<impl core::clone::Clone for u128>::clone"
+        | "core::clone::impls::<impl core::clone::Clone for usize>::clone" => Some((SC, false)),
+        "core::clone::Clone::clone"
+            if ta(0).is_some_and(|t| {
+                matches!(t.kind(), ty::Bool | ty::Char | ty::Int(_) | ty::Uint(_))
+            }) =>
+        {
+            Some((SC, false))
+        }
+        "alloc::vec::Vec::<T>::new"
+        | "alloc::vec::Vec::<T>::with_capacity"
+        | "alloc::boxed::Box::<T>::new" => Some((AB, false)),
+        _ if matches!(
+            path.as_str(),
+            "alloc::vec::Vec::<T, A>::len"
+                | "alloc::vec::Vec::<T>::len"
+                | "alloc::vec::Vec::<T, A>::push"
+                | "alloc::vec::Vec::<T>::push"
+                | "alloc::vec::Vec::<T, A>::reserve"
+                | "alloc::vec::Vec::<T>::reserve"
+                | "<alloc::boxed::Box<[T], A> as core::convert::From<alloc::vec::Vec<T, A>>>::from"
+                | "alloc::vec::<impl core::convert::From<alloc::vec::Vec<T, A>> \
+                   for alloc::boxed::Box<[T], A>>::from"
+        ) || ((path.starts_with("<alloc::vec::Vec<T, A> as core::ops::")
+            || path.starts_with("<alloc::boxed::Box<T, A> as core::ops::"))
+            && (path.ends_with("Deref>::deref") || path.ends_with("DerefMut>::deref_mut"))) =>
+        {
+            classify::is_global_alloc(tcx, gargs, 1).then_some((AB, false))
+        }
+        "alloc::vec::Vec::<T, A>::resize"
+        | "alloc::vec::Vec::<T>::resize"
+        | "alloc::vec::Vec::<T, A>::extend_from_slice"
+        | "alloc::vec::Vec::<T>::extend_from_slice"
+        | "<alloc::boxed::Box<T, A> as core::clone::Clone>::clone"
+        | "<alloc::boxed::Box<[T], A> as core::clone::Clone>::clone" => {
+            (classify::is_global_alloc(tcx, gargs, 1) && has_trivial_clone(tcx, gargs))
+                .then_some((AB, false))
+        }
+        _ if (path.starts_with("<alloc::vec::Vec<T, A> as core::ops::index::Index")
+            || path.starts_with("<alloc::vec::Vec<T, A> as core::ops::Index"))
+            && (path.ends_with("::index") || path.ends_with("::index_mut")) =>
+        {
+            (ta(1).is_some_and(is_usz) && classify::is_global_alloc(tcx, gargs, 2))
+                .then_some((AB, false))
+        }
+        _ => None,
+    }
+}
+
+fn sysroot_special_call<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    tenv: TypingEnv<'tcx>,
+    did: DefId,
+    gargs: ty::GenericArgsRef<'tcx>,
+) -> bool {
+    let Some(core) = ctfe::sysroot_core_crate(tcx) else { return false };
+    let Ok(Some(inst)) = ty::Instance::try_resolve(tcx, tenv, did, gargs) else {
+        return false;
+    };
+    let ty::InstanceKind::Item(imp) = inst.def else { return false };
+    if imp.is_local() || imp.krate != core {
+        return false;
+    }
+    let is_it = |sym| {
+        tcx.get_diagnostic_item(sym).is_some_and(|d| {
+            d == did || tcx.opt_associated_item(did).and_then(|i| i.trait_item_def_id()) == Some(d)
+        })
+    };
+    if is_it(sym::cmp_partialeq_eq) || is_it(sym::cmp_partialeq_ne) {
+        let Some(s) = gargs.first().and_then(|a| a.as_type()) else { return false };
+        let r = gargs.get(1).and_then(|a| a.as_type()).unwrap_or(s);
+        return s == r
+            && match *s.kind() {
+                ty::Tuple(ts) => ts.is_empty(),
+                ty::Ref(_, t, Mutability::Not) => matches!(t.kind(), ty::Int(_) | ty::Uint(_)),
+                _ => false,
+            };
+    }
+    is_it(sym::default_fn)
+        && inst.args.is_empty()
+        && matches!(
+            tcx.fn_sig(imp).instantiate_identity().skip_binder().output().kind(),
+            ty::Int(_) | ty::Uint(_) | ty::Bool
+        )
+}
+
+fn default_local_cmp_callee<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    tenv: TypingEnv<'tcx>,
+    did: DefId,
+    gargs: ty::GenericArgsRef<'tcx>,
+    resolved: Option<ty::Instance<'tcx>>,
+) -> Option<LocalDefId> {
+    if Some(did.krate) != ctfe::sysroot_core_crate(tcx) {
+        return None;
+    }
+    let (target_sym, target_path) = match ctfe::core_or_alloc_def_path(tcx, did).as_deref() {
+        Some("core::cmp::PartialEq::ne") => (sym::eq, "core::cmp::PartialEq::eq"),
+        Some(
+            "core::cmp::PartialOrd::lt"
+            | "core::cmp::PartialOrd::le"
+            | "core::cmp::PartialOrd::gt"
+            | "core::cmp::PartialOrd::ge",
+        ) => (sym::partial_cmp, "core::cmp::PartialOrd::partial_cmp"),
+        _ => return None,
+    };
+    let (s, r) = (gargs.first()?.as_type()?, gargs.get(1)?.as_type()?);
+    let ty::Adt(adt, args) = *s.kind() else { return None };
+    if s != r
+        || !adt.did().is_local()
+        || !args.is_empty()
+        || (!adt.is_enum() && !adt.is_struct())
+        || classify::has_ty_blockers(tcx, s)
+    {
+        return None;
+    }
+    if !matches!(resolved, Some(ty::Instance { def: ty::InstanceKind::Item(rd), .. }) if rd == did)
+    {
+        return None;
+    }
+    let target_did = tcx.associated_item_def_ids(tcx.parent(did)).iter().copied().find(|d| {
+        tcx.item_name(*d) == target_sym
+            && ctfe::core_or_alloc_def_path(tcx, *d).as_deref() == Some(target_path)
+    })?;
+    let inst = ty::Instance::try_resolve(tcx, tenv, target_did, gargs).ok().flatten()?;
+    let ty::InstanceKind::Item(imp) = inst.def else { return None };
+    imp.as_local()
+}
+
+fn ref_forwarded_local_partial_eq<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    tenv: TypingEnv<'tcx>,
+    did: DefId,
+    gargs: ty::GenericArgsRef<'tcx>,
+    resolved: Option<ty::Instance<'tcx>>,
+) -> Option<LocalDefId> {
+    let core = ctfe::sysroot_core_crate(tcx)?;
+    if did.krate != core {
+        return None;
+    }
+    let is_ne = match ctfe::core_or_alloc_def_path(tcx, did).as_deref() {
+        Some("core::cmp::PartialEq::eq") => false,
+        Some("core::cmp::PartialEq::ne") => true,
+        _ => return None,
+    };
+    let (s, r) = (gargs.first()?.as_type()?, gargs.get(1)?.as_type()?);
+    let (ty::Ref(_, pt, Mutability::Not), ty::Ref(_, rpt, Mutability::Not)) =
+        (*s.kind(), *r.kind())
+    else {
+        return None;
+    };
+    let ty::Adt(adt, args) = *pt.kind() else { return None };
+    if pt != rpt
+        || !adt.did().is_local()
+        || !args.is_empty()
+        || (!adt.is_enum() && !adt.is_struct())
+        || classify::has_ty_blockers(tcx, pt)
+    {
+        return None;
+    }
+    let Some(ty::Instance { def: ty::InstanceKind::Item(impl_did), .. }) = resolved else {
+        return None;
+    };
+    if impl_did.is_local() || impl_did.krate != core {
+        return None;
+    }
+    let inner_args = tcx.mk_args(&[pt.into(), pt.into()]);
+    let inner_inst = ty::Instance::try_resolve(tcx, tenv, did, inner_args).ok().flatten()?;
+    let ty::InstanceKind::Item(inner_did) = inner_inst.def else { return None };
+    if is_ne && inner_did == did {
+        return default_local_cmp_callee(tcx, tenv, did, inner_args, Some(inner_inst));
+    }
+    inner_did.as_local()
+}
+
+fn local_box_clone<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    tenv: TypingEnv<'tcx>,
+    did: DefId,
+    gargs: ty::GenericArgsRef<'tcx>,
+    resolved: Option<ty::Instance<'tcx>>,
+) -> Option<LocalDefId> {
+    if Some(did.krate) != ctfe::sysroot_core_crate(tcx)
+        || ctfe::core_or_alloc_def_path(tcx, did).as_deref() != Some("core::clone::Clone::clone")
+    {
+        return None;
+    }
+    let self_ty = gargs.first()?.as_type()?;
+    let pointee = classify::is_box_ty(tcx, self_ty)?;
+    let ty::Adt(pa, _) = *pointee.kind() else { return None };
+    if !pa.did().is_local()
+        || classify::has_ty_blockers(tcx, pointee)
+        || has_trivial_clone(tcx, tcx.mk_args(&[pointee.into()]))
+    {
+        return None;
+    }
+    let Some(ty::Instance { def: ty::InstanceKind::Item(impl_did), args: impl_args }) = resolved
+    else {
+        return None;
+    };
+    if ctfe::core_or_alloc_def_path(tcx, impl_did).as_deref()
+        != Some("<alloc::boxed::Box<T, A> as core::clone::Clone>::clone")
+        || !classify::is_global_alloc(tcx, impl_args, 1)
+    {
+        return None;
+    }
+    let clone_args = tcx.mk_args(&[pointee.into()]);
+    let clone_inst = ty::Instance::try_resolve(tcx, tenv, did, clone_args).ok().flatten()?;
+    let ty::InstanceKind::Item(clone_did) = clone_inst.def else { return None };
+    clone_did.as_local()
+}
+
+fn record_local_callee<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    rec: &mut anneal_corpus_scan::RawFunctionInput,
+    eff: DefId,
+    strict_empty_args: bool,
+    check_args: ty::GenericArgsRef<'tcx>,
+    dest_projected: bool,
+    sp: Span,
+) {
+    rec.callees.insert(eff.as_local().expect("local callee").local_def_index.as_u32());
+    if dest_projected {
+        blk(rec, "proj_subslice_opaquecast_subtype_unwrap_binder");
+    }
+    if matches!(tcx.def_kind(eff), DefKind::Closure) {
+        return blk(rec, "term_call_closure_or_fnptr");
+    }
+    if tcx.fn_sig(eff).instantiate_identity().skip_binder().safety().is_unsafe() {
+        blk(rec, "term_call_intra_unsafe_fn_callee");
+        uop(rec, UnsafeCls::FfiExternUnsafeFn, "term_call_intra_unsafe_fn_callee", sp);
+    }
+    if tcx.generics_of(eff).count() != 0 || (strict_empty_args && !check_args.is_empty()) {
+        blk(rec, "term_call_generic_callee");
+    }
+    if tcx.def_kind(eff).has_codegen_attrs() {
+        if tcx.codegen_fn_attrs(eff).flags.contains(CodegenFnAttrFlags::TRACK_CALLER) {
+            blk(rec, "term_call_track_caller");
+        }
+        if has_unmodeled_codegen_attrs(tcx, eff) {
+            blk(rec, "crate_gate_codegen_attrs");
+        }
+    }
+}
+
+pub(super) fn walk_call<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    body: &mir::Body<'tcx>,
+    tenv: TypingEnv<'tcx>,
+    rec: &mut anneal_corpus_scan::RawFunctionInput,
+    term: &mir::Terminator<'tcx>,
+) {
+    let mir::TerminatorKind::Call { func, args, destination: dest, target, .. } = &term.kind else {
+        return;
+    };
+    let sp = term.source_info.span;
+    let mir::Operand::Constant(co) = func else {
+        return blk(rec, "term_call_closure_or_fnptr");
+    };
+    let zst = matches!(co.const_, mir::Const::Val(mir::ConstValue::ZeroSized, _));
+    let ty::FnDef(did, gargs) = *co.const_.ty().kind() else {
+        return blk(rec, "term_call_closure_or_fnptr");
+    };
+    if !zst {
+        return blk(rec, "term_call_closure_or_fnptr");
+    }
+    let sig0 = tcx.fn_sig(did).instantiate_identity().skip_binder();
+    let is_ffi = |d: DefId| {
+        tcx.is_foreign_item(d)
+            || !matches!(
+                tcx.fn_sig(d).instantiate_identity().skip_binder().abi(),
+                ExternAbi::Rust | ExternAbi::RustCall | ExternAbi::RustCold
+            )
+    };
+    if target.is_none() {
+        let core_p = (Some(did.krate) == ctfe::sysroot_core_crate(tcx) && !did.is_local())
+            .then(|| ctfe::core_or_alloc_def_path(tcx, did))
+            .flatten();
+        let abort_ok = tcx.sess.panic_strategy() == PanicStrategy::Abort
+            && !tcx.lang_items().iter().any(|(li, d)| d.is_local() && li == LangItem::PanicImpl);
+        let panic_ok = abort_ok
+            && matches!(
+                core_p.as_deref(),
+                Some("core::panicking::panic" | "core::panicking::panic_nounwind")
+            )
+            && gargs.is_empty()
+            && args.len() == 1
+            && dest.projection.is_empty()
+            && body.local_decls[dest.local].ty.is_never()
+            && matches!(args[0].node.ty(&body.local_decls, tcx).kind(), ty::Ref(_, t, Mutability::Not) if t.is_str());
+        if !panic_ok {
+            blk(rec, "term_call_diverging_other_unsupported");
+            if is_ffi(did) {
+                uop(rec, UnsafeCls::FfiExternUnsafeFn, "term_call_extern_ffi", sp);
+            } else if sig0.safety().is_unsafe() {
+                uop(rec, UnsafeCls::FfiExternUnsafeFn, "term_call_diverging_other_unsupported", sp);
+            }
+        }
+        return;
+    }
+    if is_ffi(did) {
+        blk(rec, "term_call_extern_ffi");
+        uop(rec, UnsafeCls::FfiExternUnsafeFn, "term_call_extern_ffi", sp);
+        return;
+    }
+    let is_trait = tcx.trait_of_assoc(did).is_some();
+    let resolved = (!gargs.has_param() && !gargs.has_aliases())
+        .then(|| ty::Instance::try_resolve(tcx, tenv, did, gargs).ok().flatten())
+        .flatten();
+    let eff = match resolved {
+        Some(inst) => match inst.def {
+            ty::InstanceKind::Item(d) => d,
+            ty::InstanceKind::Virtual(..) => {
+                blk(rec, "term_call_dyn_trait");
+                return blk(rec, "trait_objects_and_vtables");
+            }
+            ty::InstanceKind::ClosureOnceShim { .. }
+            | ty::InstanceKind::FnPtrShim(..)
+            | ty::InstanceKind::FnPtrAddrShim(..) => return blk(rec, "term_call_closure_or_fnptr"),
+            _ => inst.def_id(),
+        },
+        None => did,
+    };
+    let dest_proj = !dest.projection.is_empty();
+    if eff.is_local() {
+        if is_trait && resolved.is_none() {
+            if dest_proj {
+                blk(rec, "proj_subslice_opaquecast_subtype_unwrap_binder");
+            }
+            if sig0.safety().is_unsafe() {
+                blk(rec, "term_call_intra_unsafe_fn_callee");
+                uop(rec, UnsafeCls::FfiExternUnsafeFn, "term_call_intra_unsafe_fn_callee", sp);
+            }
+            return blk(rec, "term_call_generic_callee");
+        }
+        let local_trait = is_trait && eff != did;
+        let check_args = if local_trait { resolved.map_or(gargs, |i| i.args) } else { gargs };
+        return record_local_callee(tcx, rec, eff, !local_trait, check_args, dest_proj, sp);
+    }
+    if let Some(cmp_local) = default_local_cmp_callee(tcx, tenv, did, gargs, resolved)
+        .or_else(|| ref_forwarded_local_partial_eq(tcx, tenv, did, gargs, resolved))
+    {
+        return record_local_callee(
+            tcx,
+            rec,
+            cmp_local.to_def_id(),
+            false,
+            ty::List::empty(),
+            dest_proj,
+            sp,
+        );
+    }
+    if let Some(clone_local) = local_box_clone(tcx, tenv, did, gargs, resolved) {
+        return record_local_callee(
+            tcx,
+            rec,
+            clone_local.to_def_id(),
+            false,
+            ty::List::empty(),
+            dest_proj,
+            sp,
+        );
+    }
+    let trait_level = ctfe::core_or_alloc_def_path(tcx, did).as_deref()
+        == Some("core::cmp::PartialEq::ne")
+        || matches!(
+            ctfe::core_or_alloc_def_path(tcx, did).as_deref(),
+            Some(
+                "core::ops::index::Index::index"
+                    | "core::ops::index::IndexMut::index_mut"
+                    | "core::cmp::PartialEq::eq"
+            )
+        ) && gargs
+            .first()
+            .and_then(|a| a.as_type())
+            .is_some_and(|t| matches!(t.kind(), ty::Slice(_) | ty::Array(..)));
+    let (core_did, core_args) = if !trait_level
+        && is_trait
+        && ctfe::core_or_alloc_def_path(tcx, did).is_some()
+        && let Some(inst) = resolved
+    {
+        (inst.def_id(), inst.args)
+    } else {
+        (did, gargs)
+    };
+    if sysroot_special_call(tcx, tenv, did, gargs) {
+        if dest_proj {
+            blk(rec, "proj_subslice_opaquecast_subtype_unwrap_binder");
+        }
+        return;
+    }
+    if let Some((cid, uns)) = core_call_supported(tcx, tenv, body, args, core_did, core_args) {
+        if dest_proj {
+            blk(rec, "proj_subslice_opaquecast_subtype_unwrap_binder");
+        }
+        if uns {
+            uop(rec, UnsafeCls::RawPtrDeref, cid, sp);
+        }
+        return;
+    }
+    let np = |d| {
+        rustc_middle::ty::print::with_no_trimmed_paths!(
+            rustc_middle::ty::print::with_no_visible_paths!(tcx.def_path_str(d))
+        )
+    };
+    let (ep, pp) = (np(eff), np(did));
+    let ret_uop = |rec: &mut _, cls, id| {
+        blk(rec, id);
+        if sig0.safety().is_unsafe() {
+            uop(rec, cls, id, sp);
+        }
+    };
+    if ep.starts_with("core::sync::atomic")
+        || ep.starts_with("std::thread")
+        || ep.starts_with("std::sync")
+    {
+        return ret_uop(rec, UnsafeCls::FfiExternUnsafeFn, "std_atomics_and_threads");
+    }
+    if ep.starts_with("core::arch::")
+        || ep.starts_with("core::core_arch::")
+        || ep.contains("::simd::")
+    {
+        blk(rec, "std_simd_intrinsics_and_portable_simd");
+        return uop(rec, UnsafeCls::FfiExternUnsafeFn, "std_simd_intrinsics_and_portable_simd", sp);
+    }
+    if ep.starts_with("core::intrinsics::transmute") || ep == "core::mem::transmute" {
+        blk(rec, "cast_transmute_and_box_as_raw_ptr");
+        return uop(rec, UnsafeCls::TransmutePtrIntCast, "cast_transmute_and_box_as_raw_ptr", sp);
+    }
+    if matches!(
+        ctfe::core_or_alloc_def_path(tcx, eff).as_deref(),
+        Some(
+            "core::slice::raw::from_raw_parts"
+                | "core::slice::raw::from_raw_parts_mut"
+                | "core::slice::<impl [T]>::as_ptr"
+                | "core::slice::<impl [T]>::as_mut_ptr"
+        )
+    ) {
+        return ret_uop(rec, UnsafeCls::RawPtrDeref, "core_slice_as_ptr_from_raw_parts");
+    }
+    if ep.starts_with("core::ptr::") || pp.starts_with("core::ptr::") {
+        return ret_uop(rec, UnsafeCls::RawPtrDeref, "core_ptr_ops_unmodeled");
+    }
+    if sig0.safety().is_unsafe() {
+        uop(rec, UnsafeCls::FfiExternUnsafeFn, "term_call_external_crate", sp);
+    }
+    if tcx.def_kind(eff).has_codegen_attrs()
+        && tcx.codegen_fn_attrs(eff).flags.contains(CodegenFnAttrFlags::TRACK_CALLER)
+    {
+        blk(rec, "term_call_track_caller");
+    }
+    if gargs.has_param() {
+        blk(rec, "term_call_generic_callee");
+    }
+    blk(rec, "term_call_external_crate");
+}

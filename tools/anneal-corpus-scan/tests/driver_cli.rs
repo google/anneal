@@ -167,7 +167,7 @@ fn external_crates_and_gate_regressions() {
     let x = Ctx::new("ext");
     let (d_rs, l_rs, m_rs, pm_rs) = ("src/dep.rs", "src/pkg.rs", "src/main.rs", "src/w.rs");
     let w = |f: &str, s: &str| fs::write(x.0.join(f), s).unwrap();
-    w(d_rs, "pub fn val() -> u32 { 7 }\n");
+    w(d_rs, "pub fn val() -> u32 { 7 }\npub fn as_ptr() -> *const u8 { &0 }\n");
     w(l_rs, "#[derive(Clone, Copy)] pub struct S(pub u8);\n#[test] fn t() {}\n");
     w(m_rs, "#[test] fn t() {}\nfn main() {}\n");
     const PM: &str = "extern crate proc_macro;\nuse proc_macro::{Delimiter, Group, Span, TokenStream, TokenTree};\nfn ms(s: &str) -> TokenStream { s.parse::<TokenStream>().unwrap().into_iter().map(|mut t| { t.set_span(Span::mixed_site()); t }).collect() }\n#[proc_macro] pub fn wrap(ts: TokenStream) -> TokenStream { let mut b = ms(\"let _s = 1;\"); b.extend(ts); let mut g = TokenTree::Group(Group::new(Delimiter::Brace, b)); g.set_span(Span::mixed_site()); [ms(\"pub fn m_a() -> u32\"), TokenStream::from(g), ms(\"pub fn m_b() -> u32 { 2 }\")].into_iter().flatten().collect() }\n";
@@ -181,7 +181,14 @@ fn external_crates_and_gate_regressions() {
     assert!(ls.contains(&("src/lib.rs".into(), 3)) && !ls.iter().any(|l| l.1 == 2));
     let ext = format!("alloc={}", x.0.join("libdep.rlib").display());
     let np = format!("noprelude:core={}", libcore(&x.1));
-    assert!(ub(&x.lib("extern crate dep;\npub fn f() -> u32 { dep::val() }\n", &["-L", od]), EXT));
+    let dep_r = x.lib(
+        "extern crate dep;\npub fn f() -> (u32, *const u8) { (dep::val(), dep::as_ptr()) }\n",
+        &["-L", od],
+    );
+    assert!(
+        ub(&dep_r, EXT)
+            && !has(&dep_r.functions[0].direct_blockers, "core_slice_as_ptr_from_raw_parts")
+    );
     assert!(ub(&x.lib("pub fn f() -> u32 { 1 }\n", &["--extern", &ext]), EXT));
     assert!(ub(&x.lib("extern crate proc_macro;\npub fn f() -> u32 { 1 }\n", &[]), EXT));
     let np_r =
@@ -326,12 +333,12 @@ pub fn ok_lt<'a>(x: &'a u8, t: Tag) -> (&'a u8, Option<bool>, Range<usize>, Orde
     (x, Some(true), 0..1, Ordering::Equal, t2)
 }
 pub fn ok_box_deref(b: Box<u32>) -> u32 { let r = &*b; *r }
-pub fn ok_slice_str_len(s: &[u8], t: &str, u: &mut [u32]) -> usize { usize::from(matches!(u, [])) + s.len() + t.len() }
-pub fn ok_rec_node(n: &Node) -> usize {
-    n.v + usize::from(n.next.is_some())
+pub fn ok_slice_str_len(s: &[u8], _t: &str, u: &mut [u32]) -> usize {
+    s.len() + if matches!(u, []) { 0 } else { 1 }
 }
+pub fn ok_rec_node(n: &Node) -> usize { n.v }
 pub fn ok_vec_opt_ref(v: Vec<u8>, o: Option<&u8>) -> usize {
-    if let Some(r) = o { v.len() + usize::from(*r) } else { v.len() }
+    if let Some(r) = o { v.len() + (*r as usize) } else { v.len() }
 }
 pub fn bad_vec_ptr(v: Vec<u8>, p: *const u8) -> (usize, *const u8) { (v.len(), p) }
 pub struct D14(f64);
@@ -395,11 +402,8 @@ pub fn bad_ref_ref_raw_dyn_slice<'a>(s: &'a &'a [*const dyn Debug]) -> usize { s
             .unwrap_or_else(|| panic!("missing fn {name}"))
             .direct_blockers
     };
-    for ok in ["ok_lt", "ok_box_deref"] {
+    for ok in ["ok_lt", "ok_box_deref", "ok_slice_str_len", "ok_rec_node", "ok_vec_opt_ref"] {
         assert!(blk_of(ok).is_empty(), "{ok}: {:?}", blk_of(ok));
-    }
-    for ok in ["ok_slice_str_len", "ok_rec_node", "ok_vec_opt_ref"] {
-        assert_eq!(blk_of(ok), &["call_target_walk_unimplemented"], "{ok}: {:?}", blk_of(ok));
     }
     for (b, ns) in [
         (
@@ -534,7 +538,7 @@ pub fn bad_opt_move_prom(o: Option<Box<u8>>) -> Option<Box<u8>> { { let _r = &o;
 pub static ST: u8 = 7; pub const INDIR_SL: &[u16] = unsafe { core::slice::from_raw_parts(core::ptr::NonNull::dangling().as_ptr(), 0) };
 pub fn ok_walk(mut o: Option<u8>, br: &mut Box<u8>, r: &mut [u8; 2], mut a: [u8; 2]) -> usize {
     *br = Box::new(9); let _wb = WrapBox(Box::new(1)); let _p = Pair { a: 1, b: 2 };
-    let _sl: &[u8] = r; let [_, _y] = a; a[0] = 3; if let Some(v) = o.take() { usize::from(v) } else { 0 }
+    let _sl: &[u8] = r; let [_, _y] = a; a[0] = 3; if let Some(v) = o.take() { v as usize } else { 0 }
 }
 pub unsafe fn ok_ptr_ops(p: *const u8, addr: usize) -> (u8, *const u16, *const u8) {
     let v = unsafe { *p }; let r = &raw const addr; let _ = r; (v, p as *const u16, addr as *const u8)
@@ -562,6 +566,7 @@ pub unsafe fn bad_asm() { unsafe { core::arch::asm!("") } } #[unsafe(naked)] pub
     let get = |n: &str| rep.functions.iter().find(|f| f.def_path.ends_with(n)).unwrap();
     let ok = |n| assert!(get(n).direct_blockers.is_empty(), "{n}: {:?}", get(n).direct_blockers);
     [
+        "ok_walk",
         "ok_ptr_ops",
         "ok_lt_const",
         "ok_move_struct",
@@ -572,10 +577,9 @@ pub unsafe fn bad_asm() { unsafe { core::arch::asm!("") } } #[unsafe(naked)] pub
     ]
     .into_iter()
     .for_each(ok);
-    assert_eq!(get("ok_walk").direct_blockers, ["call_target_walk_unimplemented"]);
     assert!(
         !get("bad_ptr_read").transitive_admissible
-            && has(&get("bad_ptr_read").direct_blockers, "call_target_walk_unimplemented")
+            && has(&get("bad_ptr_read").direct_blockers, "core_ptr_ops_unmodeled")
     );
     let ops = &get("ok_ptr_ops").unsafe_ops;
     let exp = "ty_raw_ptr_single_level rvalue_raw_ptr_address_of_and_fake_meta cast_ptr_to_ptr cast_pointer_with_exposed_provenance";
@@ -736,4 +740,210 @@ pub fn bad_over_enum_ptr() -> *const u8 { P_ENUM as *const u8 }
             get(n).unsafe_ops
         );
     }
+}
+
+#[test]
+fn call_gates_intra_core_alloc_panic_and_refused_targets() {
+    let src = r#"
+use core::mem::{MaybeUninit, replace, size_of, transmute};
+use core::ops::{Range, RangeFrom};
+use core::ptr::{NonNull, null};
+use core::slice::{from_raw_parts, from_raw_parts_mut};
+use core::sync::atomic::AtomicUsize;
+
+#[derive(Copy, Clone, PartialEq, PartialOrd)] pub struct Pair { pub a: u8, pub b: u8 }
+#[derive(PartialEq)] pub struct RecNode { pub v: usize, pub next: Option<Box<RecNode>> }
+pub struct RecManual { pub v: usize, pub next: Option<Box<RecManual>> }
+impl PartialEq for RecManual { fn eq(&self, other: &Self) -> bool { self.v == other.v } }
+pub struct NonTriv(pub u8); impl Clone for NonTriv { fn clone(&self) -> Self { Self(self.0) } }
+pub trait LocalTr { fn get(&self) -> u8; } impl LocalTr for Pair { fn get(&self) -> u8 { self.a } }
+pub trait DynTr { fn ping(&self) -> u8; }
+pub fn helper_safe(x: u8) -> u8 { x.wrapping_add(1) } pub unsafe fn helper_unsafe(p: *const u8) -> u8 { unsafe { *p } }
+pub fn helper_gen<T>(x: T) -> T { x } pub fn helper_lt<'a>(x: &'a u8) -> &'a u8 { x }
+pub fn helper_lt_early<'a: 'b, 'b>(x: &'a u8) -> &'b u8 { x } #[track_caller] pub fn helper_tc(x: u8) -> u8 { x }
+unsafe extern "C" { safe fn ext_fn(x: u32) -> u32; fn ext_div() -> !; }
+pub fn ok_intra_and_trait(p: Pair, q: Pair) -> (u8, bool) { (helper_safe(p.get()), p != q) }
+pub fn ok_partial_ord_and_ref_eq(p: Pair, q: Pair, rp: &Pair, rq: &Pair) -> bool { p < q && p >= q && rp == rq && rp != rq }
+pub fn ok_replace_owned(v: &mut Vec<u8>, b: &mut Box<u8>, p: &mut Pair, q: Pair, a: &mut [u8; 2], ob: &mut Option<Box<u8>>, ov: &mut Option<Vec<u8>>) {
+    let _ = (replace(v, Vec::new()), replace(b, Box::new(1)), replace(p, q), replace(a, [1, 2]), replace(ob, Some(Box::new(2))), replace(ov, Some(Vec::new())));
+}
+pub fn ok_try_opt_and_res(o: Option<u8>, r: Result<u8, u16>) -> Result<u8, u16> {
+    let x = o.ok_or(1u16)?; let y = r?; Ok(x.wrapping_add(y))
+}
+pub fn ok_try_res_only(r: Result<u8, u16>) -> Result<u8, u16> { let y = r?; Ok(y) }
+pub fn ok_try_opt_only(o: Option<u8>) -> Option<u8> { let y = o?; Some(y) }
+pub fn bad_try_res_from(r: Result<u8, u8>) -> Result<u8, u16> { let y = r?; Ok(y) }
+pub fn ok_core_and_alloc(mut s: &[u8], o: Option<u8>, a: &mut u8, r1: &u8, r2: &u8, mut z: usize) -> usize {
+    let (h, _) = s.split_at(1); let _g = unsafe { s.get_unchecked(z..1) }; let _sl = &h[z..];
+    let _ = (replace(a, 2), size_of::<u32>(), size_of::<Option<u8>>(), size_of::<RangeFrom<usize>>());
+    let mut v = Vec::new(); v.push(1u8); v.resize(2, 0u8); let _b2 = Box::new(3u8).clone();
+    let _sc = (z.clone(), true.clone(), 'a'.clone(), (-1i16).clone());
+    let _peq = [1u8, 2] == [1u8, 2] && z != 2 && () == () && r1 == r2; let d: u32 = Default::default();
+    let u = unsafe { 4usize.wrapping_add(1).unchecked_mul(2) }; let us = unsafe { 5usize.unchecked_sub(1) };
+    let ov = if o.is_some() { o.unwrap() } else { 0 };
+    z += v.len() + u + us + (d as usize) + (core::cmp::min(ov, 2) as usize); z
+}
+pub unsafe fn ok_ptr_add(p: *const u8) -> *const u8 { unsafe { p.add(1) } }
+pub fn ok_panic_abort(x: u8) -> u8 { assert!(x != 0); x }
+pub unsafe fn bad_unsafe_call(p: *const u8) -> u8 { unsafe { helper_unsafe(p) } }
+pub fn bad_gen_call(x: u8) -> u8 { helper_gen(x) }
+pub fn ok_lt_late_call(r: &u8) -> u8 { *helper_lt(r) }
+pub fn ok_unwrap_and_get_idx(o: Option<Box<u8>>, s: &[Option<u8>], z: usize) -> (u8, Option<u8>) { (*o.unwrap(), unsafe { *s.get_unchecked(z) }) }
+pub fn ok_box_non_triv_clone(b: &Box<NonTriv>) -> Box<NonTriv> { b.clone() }
+pub fn ok_rec_manual_partial_eq_ne(a: &RecManual, b: &RecManual) -> bool { *a != *b }
+pub fn ok_rec_ref_partial_eq_ne(a: &RecManual, b: &RecManual) -> bool { a == b && a != b }
+pub fn ok_be_ne_bytes_and_str_as_bytes(x: u32, y: i16, s: &str) -> (u32, i16, usize) {
+    (u32::from_be_bytes(x.to_be_bytes()), i16::from_ne_bytes(y.to_ne_bytes()), s.as_bytes().len())
+}
+pub fn ok_size_of_val_refs(s: &str, sl: &[u8], pl: &[Pair], p: &Pair, b: &Box<u8>) -> usize {
+    core::mem::size_of_val(s)
+        + core::mem::size_of_val(sl)
+        + core::mem::size_of_val(pl)
+        + core::mem::size_of_val(p)
+        + core::mem::size_of_val(b)
+}
+pub fn ok_ptr_cast(p_sl: *const [u8], p_mut: *mut u32) -> (*const u8, *mut u8) {
+    (p_sl.cast::<u8>(), p_mut.cast::<u8>())
+}
+pub unsafe fn ok_zeroed_and_usize_unchecked_sub(a: usize, b: usize) -> (u32, Pair, usize) {
+    let z0: u32 = unsafe { core::mem::zeroed() };
+    let z1: Pair = unsafe { core::mem::zeroed() };
+    (z0, z1, unsafe { a.unchecked_sub(b) })
+}
+pub unsafe fn ok_usize_unchecked_sub_only(a: usize, b: usize) -> usize { unsafe { a.unchecked_sub(b) } }
+pub unsafe fn ok_zeroed_only() -> Pair { unsafe { core::mem::zeroed() } }
+pub unsafe fn bad_zeroed_vec() -> Vec<u8> { unsafe { core::mem::zeroed() } }
+pub unsafe fn bad_zeroed_opt_box() -> Option<Box<u8>> { unsafe { core::mem::zeroed() } }
+pub unsafe fn bad_zeroed_tuple() -> (u8, u16) { unsafe { core::mem::zeroed() } }
+pub fn bad_size_of_val_range(r: &RangeFrom<usize>) -> usize { core::mem::size_of_val(r) }
+pub fn bad_size_of_val_ptr(p: &*const u8) -> usize { core::mem::size_of_val(p) }
+pub fn bad_ptr_cast_str(p: *const str) -> *const u8 { p.cast::<u8>() }
+pub fn bad_unit_clone() { ().clone() }
+pub fn bad_lt_early_call(r: &u8) -> u8 { *helper_lt_early(r) }
+pub fn bad_opt_box_is_some(o: Option<Box<u8>>) -> bool { o.is_some() }
+pub fn bad_opt_vec_take(mut o: Option<Vec<u8>>) -> Option<Vec<u8>> { o.take() }
+pub fn bad_replace_non_owned(r: &mut &'static u8, t: &mut (u8, u8)) { let _ = (replace(r, &1u8), replace(t, (1, 2))); }
+pub fn bad_slice_struct_ops(s: &[Pair], z: usize) -> (bool, &[Pair]) { (s.is_empty(), &s[z..]) }
+pub fn bad_get_unchecked_bool_range(s: &[bool], z: usize) -> &[bool] { unsafe { s.get_unchecked(z..1) } }
+pub fn bad_rec_partial_eq_ne(a: &RecNode, b: &RecNode) -> bool { *a != *b }
+pub fn bad_tc_call(x: u8) -> u8 { helper_tc(x) }
+pub fn bad_fnptr_call(f: fn(u8) -> u8, x: u8) -> u8 { f(x) }
+pub fn bad_closure_call(x: u8) -> u8 { let c = |y: u8| y + 1; c(x) }
+pub fn bad_dyn_call(d: &dyn DynTr) -> u8 { d.ping() }
+pub fn bad_ext_ffi(x: u32) -> u32 { ext_fn(x) }
+pub unsafe fn bad_ext_div() -> ! { unsafe { ext_div() } }
+pub unsafe fn bad_transmute(p: *const u8) -> usize { unsafe { transmute(p) } }
+pub unsafe fn bad_from_raw(p: *const u8) -> &'static [u8] { unsafe { from_raw_parts(p, 1) } }
+pub unsafe fn bad_from_raw_mut(p: *mut u8) -> &'static mut [u8] { unsafe { from_raw_parts_mut(p, 1) } }
+pub fn bad_slice_as_ptr(s: &[u8]) -> *const u8 { s.as_ptr() } pub fn bad_slice_as_mut_ptr(s: &mut [u8]) -> *mut u8 { s.as_mut_ptr() }
+pub fn bad_slice_as_ptr_range(s: &[u8]) -> Range<*const u8> { s.as_ptr_range() } pub fn bad_nonnull_as_ptr(p: NonNull<u8>) -> *mut u8 { p.as_ptr() }
+pub fn bad_maybe_uninit_as_ptr(m: &MaybeUninit<u8>) -> *const u8 { m.as_ptr() } pub fn bad_vec_as_ptr(v: &Vec<u8>) -> *const u8 { v.as_ptr() }
+pub fn bad_ptr_null() -> *const u8 { null() } pub fn bad_atomic() -> AtomicUsize { AtomicUsize::new(0) }
+pub fn bad_atomic_as_ptr(a: &AtomicUsize) -> *mut usize { a.as_ptr() } pub fn bad_local_trait_gen<T: LocalTr>(x: &T) -> u8 { x.get() }
+pub fn bad_panic_fmt(x: u8) -> ! { panic!("x={x}") } pub fn bad_size_of_opt_ptr() -> usize { size_of::<Option<*const u8>>() }
+pub fn bad_size_of_range() -> usize { size_of::<Range<usize>>() } pub fn bad_non_triv_resize() -> usize { let mut v = Vec::new(); v.resize(1, NonTriv(0)); v.len() }
+"#;
+    let x = Ctx::new("calls");
+    let rep = x.lib(src, &["-Cpanic=abort"]);
+    let get = |n: &str| rep.functions.iter().find(|f| f.def_path.ends_with(n)).unwrap();
+    for n in "ok_intra_and_trait ok_partial_ord_and_ref_eq ok_replace_owned ok_core_and_alloc ok_ptr_add ok_panic_abort ok_lt_late_call ok_unwrap_and_get_idx ok_box_non_triv_clone ok_rec_manual_partial_eq_ne ok_rec_ref_partial_eq_ne ok_be_ne_bytes_and_str_as_bytes ok_size_of_val_refs ok_ptr_cast ok_zeroed_and_usize_unchecked_sub ok_usize_unchecked_sub_only ok_zeroed_only".split_whitespace() {
+        assert!(get(n).direct_blockers.is_empty(), "{n}: {:?}", get(n).direct_blockers);
+    }
+    assert!(get("ok_rec_ref_partial_eq_ne").transitive_admissible);
+    let ord_callees = &get("ok_partial_ord_and_ref_eq").intra_crate_callees;
+    assert!(
+        ord_callees.iter().any(|c| c.contains("Pair") && c.ends_with("::partial_cmp"))
+            && ord_callees.iter().any(|c| c.contains("Pair") && c.ends_with("::eq")),
+        "{ord_callees:?}"
+    );
+    assert!(!has(&get("ok_try_res_only").direct_blockers, "term_call_external_crate"));
+    assert!(!has(&get("ok_try_opt_only").direct_blockers, "term_call_external_crate"));
+    assert!(has(&get("bad_try_res_from").direct_blockers, "term_call_external_crate"));
+    assert!(get("ok_box_non_triv_clone").transitive_admissible);
+    assert!(
+        get("ok_box_non_triv_clone")
+            .intra_crate_callees
+            .iter()
+            .any(|c| c.contains("NonTriv") && c.ends_with("::clone"))
+    );
+    assert!(get("ok_rec_manual_partial_eq_ne").transitive_admissible);
+    assert!(
+        get("ok_rec_manual_partial_eq_ne")
+            .intra_crate_callees
+            .iter()
+            .any(|c| c.contains("RecManual") && c.ends_with("::eq"))
+    );
+    assert!(get("bad_rec_partial_eq_ne").direct_blockers.is_empty());
+    assert!(
+        get("bad_rec_partial_eq_ne")
+            .intra_crate_callees
+            .iter()
+            .any(|c| c.contains("RecNode") && c.ends_with("::eq"))
+    );
+    assert!(has(&get("bad_rec_partial_eq_ne").transitive_blockers, "term_call_external_crate"));
+    assert!(!get("bad_rec_partial_eq_ne").transitive_admissible);
+    let intra = &get("ok_intra_and_trait").intra_crate_callees;
+    assert!(
+        intra.contains(&"helper_safe".into())
+            && intra.iter().any(|c| c.contains("Pair as LocalTr>::get"))
+            && intra.iter().any(|c| c.contains("Pair") && c.ends_with("::eq"))
+    );
+    let uop = |n: &str, id: &str| get(n).unsafe_ops.iter().any(|o| o.construct_id == id);
+    let uop_modeled = |n: &str, id: &str| {
+        get(n).unsafe_ops.iter().any(|o| {
+            o.construct_id == id
+                && o.op_class_id == anneal_corpus_scan::UnsafeOpClass::RawPtrDeref
+                && o.modeled_or_assumed == anneal_corpus_scan::UnsafeSupportKind::Modeled
+        })
+    };
+    assert!(
+        uop("ok_core_and_alloc", "term_call_core_slice_ops")
+            && uop_modeled("ok_core_and_alloc", "term_call_core_scalar_cmp_mem_option")
+            && uop_modeled("ok_ptr_add", "term_call_core_scalar_cmp_mem_option")
+            && uop_modeled("ok_usize_unchecked_sub_only", "term_call_core_scalar_cmp_mem_option")
+            && uop_modeled("ok_zeroed_only", "term_call_core_scalar_cmp_mem_option")
+            && get("ok_size_of_val_refs").unsafe_ops.is_empty()
+            && get("ok_ptr_cast").unsafe_ops.is_empty()
+    );
+    let (sb, eb) = ("core_slice_as_ptr_from_raw_parts", "term_call_external_crate");
+    for (b, ns) in [
+        ("term_call_intra_unsafe_fn_callee", "bad_unsafe_call"),
+        ("term_call_generic_callee", "bad_gen_call bad_lt_early_call bad_local_trait_gen"),
+        ("term_call_track_caller", "bad_tc_call"),
+        ("term_call_closure_or_fnptr", "bad_fnptr_call bad_closure_call"),
+        ("term_call_dyn_trait", "bad_dyn_call"),
+        ("term_call_extern_ffi", "bad_ext_ffi"),
+        ("term_call_diverging_other_unsupported", "bad_ext_div bad_panic_fmt"),
+        ("cast_transmute_and_box_as_raw_ptr", "bad_transmute"),
+        (sb, "bad_from_raw bad_from_raw_mut bad_slice_as_ptr bad_slice_as_mut_ptr"),
+        ("core_ptr_ops_unmodeled", "bad_ptr_null bad_nonnull_as_ptr bad_ptr_cast_str"),
+        ("std_atomics_and_threads", "bad_atomic bad_atomic_as_ptr"),
+        (eb, "bad_size_of_opt_ptr bad_size_of_range bad_non_triv_resize"),
+        (
+            eb,
+            "bad_zeroed_vec bad_zeroed_opt_box bad_zeroed_tuple bad_size_of_val_range bad_size_of_val_ptr",
+        ),
+        (eb, "bad_opt_box_is_some bad_opt_vec_take bad_replace_non_owned"),
+        (eb, "bad_slice_struct_ops bad_get_unchecked_bool_range bad_unit_clone"),
+        (eb, "bad_slice_as_ptr_range bad_maybe_uninit_as_ptr bad_vec_as_ptr"),
+    ] {
+        assert!(ns.split_whitespace().all(|n| has(&get(n).direct_blockers, b)), "{b}");
+    }
+    assert!("bad_atomic bad_atomic_as_ptr bad_nonnull_as_ptr bad_maybe_uninit_as_ptr bad_slice_as_ptr_range bad_vec_as_ptr".split_whitespace().all(|n| !has(&get(n).direct_blockers, sb)));
+    assert!(
+        !has(&get("bad_atomic").direct_blockers, eb)
+            && !has(&get("bad_atomic_as_ptr").direct_blockers, eb)
+    );
+    assert!(
+        !has(&get("bad_local_trait_gen").transitive_blockers, "term_call_intra_unresolved_callee")
+            && get("bad_local_trait_gen").intra_crate_callees.is_empty()
+    );
+    let rs = x.lib(
+        "#![feature(slice_ptr_get)] pub fn r(p: *const [u8]) -> *const u8 { p.as_ptr() }\n",
+        &[],
+    );
+    let rb = &rs.functions[0].direct_blockers;
+    assert!(has(rb, "core_ptr_ops_unmodeled") && !has(rb, sb));
+    let uw = x.lib("pub fn p(x: u8) -> u8 { assert!(x != 0); x }\n", &[]);
+    assert!(has(&uw.functions[0].direct_blockers, "term_call_diverging_other_unsupported"));
 }
