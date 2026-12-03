@@ -67,6 +67,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "anneal-mir-ir"
+version = "0.1.0"
+dependencies = [
+ "anneal-core-verified",
+]
+
+[[package]]
 name = "anneal-rustc-capture"
 version = "0.1.0"
 dependencies = [

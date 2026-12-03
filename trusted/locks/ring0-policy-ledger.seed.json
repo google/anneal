@@ -1,0 +1,27 @@
+{
+  "schema_version": 1,
+  "published_at_utc": "2026-12-03T00:00:00Z",
+  "admitted_ring0_sources": [],
+  "admitted_seed_kernel_lock_history": [],
+  "admitted_toolchains": [
+    {
+      "language": "rust",
+      "commit": "f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1",
+      "channel_release": "nightly-2026-05-31",
+      "downstream_omega_diff_sha256": null,
+      "epoch_id": "epoch-2026-05",
+      "supported_cpp_policies": null,
+      "admitted_sysroot_digests": [],
+      "source_built_recipe_sha256s": []
+    }
+  ],
+  "extractor_conformance": [],
+  "backend_conformance": [],
+  "revocations": {
+    "compiler_commits": [],
+    "compiler_sysroots": [],
+    "cartridge_decl_maps": [],
+    "stage_source_roots": [],
+    "stage_binaries": []
+  }
+}

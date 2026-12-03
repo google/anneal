@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "reference_lean_id": "v4.35.0",
+  "polarized_bridge_rustc_commit": "f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1",
+  "cartridges": [
+    {
+      "id": "Trusted",
+      "namespace_prefix": "Trusted",
+      "stability": "vetted",
+      "parents": [],
+      "stage_l_required": true,
+      "required_semantic_epoch": 1,
+      "decl_map_sha256": null
+    }
+  ]
+}

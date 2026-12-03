@@ -22,6 +22,7 @@ members = [
     "trusted/audit",
     "trusted/cargo-anneal",
     "trusted/core-verified",
+    "trusted/mir-ir",
     "trusted/rustc-capture",
     "tests/testkit",
     "tests/audit",
@@ -37,4 +38,5 @@ exclude = [
     "tools/anneal-mir-eval",
     "tools/anneal-scaffold",
     "tools/anneal-spec",
+    "tools/anneal-stage-elab",
 ]

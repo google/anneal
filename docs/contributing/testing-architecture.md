@@ -140,6 +140,11 @@ anneal/
 │   ├── core-verified/                 # package = "anneal-core-verified" (zero external Cargo deps)
 │   │   ├── Cargo.toml
 │   │   └── src/lib.rs                 # Strict RFC 8259 JSON parser/serializer and bounded file reader
+│   ├── mir-ir/                        # package = "anneal-mir-ir" (zero external deps, zero serde)
+│   │   ├── Cargo.toml
+│   │   └── src/{lib,raw,ast}.rs       # Five-table RawMirBundle (`raw`) and MirAst (`ast`) types
+│   ├── locks/                         # Content-addressed verdict-binding lock files & verdict-locks.sha256
+│   ├── toolchain-epoch-lock.json      # Lean-free reference toolchain epoch lock
 │   ├── anneal-tcb-verify/             # package = "anneal-tcb-verify" (depends only on core-verified)
 │   │   ├── Cargo.toml
 │   │   └── src/{lib,main}.rs          # Standalone `lock-seal` and `check-unstable-channel` verifier

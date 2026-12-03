@@ -31,6 +31,11 @@ case "$FMT_DOMAIN" in
       tools/anneal-spec/Cargo.toml; do
       cargo +"$NIGHTLY" fmt --manifest-path "$manifest" --all --check >&2
     done
+    # `tools/anneal-stage-elab` depends by path on `trusted/core-verified`, so
+    # invoke `rustfmt` directly to stay within the `fmt-tools` input closure
+    # without traversing into the root workspace.
+    rustfmt +"$NIGHTLY" --edition 2024 --config-path rustfmt.toml --check \
+      tools/anneal-stage-elab/src/*.rs >&2
     ;;
   exocrate)
     cargo +"$NIGHTLY" fmt --manifest-path crates/exocrate/Cargo.toml --check >&2

@@ -1,0 +1,21 @@
+{
+  "schema_version": 1,
+  "omega_partition": "in",
+  "required_capture_opts": {
+    "opt_level": 0,
+    "mir_opt_level": 0,
+    "mir_preserve_ub": true
+  },
+  "overflow_checks_policy": "explicit_checked_or_wrapping_mir",
+  "ub_checks_policy": "preserved_in_mir",
+  "panic_strategies": [
+    "abort",
+    "unwind"
+  ],
+  "admitted_target_triples": [
+    "x86_64-unknown-linux-gnu",
+    "aarch64-unknown-linux-gnu",
+    "x86_64-apple-darwin",
+    "aarch64-apple-darwin"
+  ]
+}

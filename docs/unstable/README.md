@@ -27,12 +27,15 @@ capabilities that are not yet ready for default verification.
   audit gating (`observed_anneal_unstable_features[]` and
   `--allow-anneal-unstable=<id>`, with `--allow-unmodeled-rust-feature` as the
   primary flag for unmodeled target Rust `#![feature(...)]` gates) are also
-  active. No `trusted/locks/cartridges.lock.json` file or active unstable
-  features exist on `main` yet.
-- **Planned follow-up PRs (as the first unstable feature registers):** Stage-O /
-  Stage-L emission of `observed_anneal_unstable_features[]`, verdict-binding
-  `trusted/locks/cartridges.lock.json` pinning, and opt-in
-  `Anneal.Unstable.<id>` proof libraries.
+  active. `trusted/locks/cartridges.lock.json` is staged with the single vetted
+  monolithic `Trusted` cartridge (checked by `ci/check_cartridges_lock.py` and
+  `ci/check_verdict_locks.py`), and no active unstable features exist on
+  `main` yet.
+- **Planned follow-up PRs (as runtime verdict binding and the first unstable
+  feature register):** Stage-O / Stage-L emission of
+  `observed_anneal_unstable_features[]`, runtime verdict-binding of
+  `trusted/locks/cartridges.lock.json`, and opt-in `Anneal.Unstable.<id>`
+  proof libraries.
 
 ## Verdict-binding facts vs. governance metadata
 

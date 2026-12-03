@@ -1,0 +1,12 @@
+{
+  "schema_version": 1,
+  "default_normal_allowlist": [],
+  "admitted_operator_features": [
+    "register_tool"
+  ],
+  "hard_banned_features": [
+    "ergonomic_clones",
+    "rustc_private"
+  ],
+  "admitted_history": []
+}

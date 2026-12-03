@@ -473,6 +473,8 @@ case "$MODE" in
     /usr/bin/python3 -I -B ci/check_experimental_isolation.py
     /usr/bin/python3 -I -B ci/check_unstable_registry.py
     /usr/bin/python3 -I -B ci/check_cartridges_lock.py
+    sha256sum --check --strict trusted/locks/verdict-locks.sha256
+    /usr/bin/python3 -I -B ci/check_verdict_locks.py
     ;;
 
   ci-tests)
@@ -492,6 +494,7 @@ case "$MODE" in
     "$PY_BIN" -I -B ./ci/check_phase0_tripwires.py --mode tree
     "$PY_BIN" -I -B ./ci/check_unstable_registry.py
     "$PY_BIN" -I -B ./ci/check_cartridges_lock.py
+    "$PY_BIN" -I -B ./ci/check_verdict_locks.py
     "$PY_BIN" -I -B ./ci/check_experimental_isolation.py
     "$PY_BIN" -I -B -m unittest discover -s ci -p 'test_*.py' -v
     site_out="$(mktemp -d "${TMPDIR:-/tmp}/anneal-site.XXXXXX")"
@@ -608,14 +611,16 @@ case "$MODE" in
     ;;
 
   ws-meta)
-    # `ws-meta` runs only `regenerate_bundle --check`, `--no-default-features`
-    # lib/bin/cli/inspect tests, and `--workspace --doc`, none of which read
-    # `ANNEAL_CAPTURE` or prebuilt `.olean`s. Stage only the Lean toolchain
-    # (for `default_lean_path()` / `ANNEAL_LEAN` unit tests) and point Cargo /
-    # rustdoc at `/opt/anneal-nix/rust-toolchain` directly rather than building
-    # `anneal-rustc-capture` and `prebuild_bundled_oleans.py` an extra time;
-    # all `ws-test` shards and `installed-smoke` exercise the trimmed omnibus
-    # layout.
+    # `ws-meta` runs `regenerate_bundle --check`, `--no-default-features`
+    # lib/bin/cli/inspect tests, `--workspace --doc`, Ring-0 crate tests,
+    # `tools/anneal-stage-elab` tests (using the staged Lean binary), and
+    # bare-`rustc` zero-dependency checks; none read `ANNEAL_CAPTURE` or
+    # prebuilt `.olean`s. Stage only the Lean toolchain (for
+    # `default_lean_path()`, `ANNEAL_LEAN`, and `anneal-stage-elab` tests) and
+    # point Cargo / rustdoc at `/opt/anneal-nix/rust-toolchain` directly rather
+    # than building `anneal-rustc-capture` and `prebuild_bundled_oleans.py` an
+    # extra time; all `ws-test` shards and `installed-smoke` exercise the
+    # trimmed omnibus layout.
     verify_bwrap_sandbox
     INSTALL_CACHE="${SCRATCH_ROOT}/anneal-ws-meta-toolchain"
     INSTALL_ROOT="$INSTALL_CACHE/anneal/toolchain/extracted"
@@ -646,9 +651,16 @@ case "$MODE" in
     cargo test --workspace --locked --offline \
       "${FULL_OPT_ARGS[@]}" \
       --doc
+    cargo test --locked --offline \
+      -p anneal-core-verified -p anneal-mir-ir -p anneal-tcb-verify \
+      --all-targets
+    ANNEAL_REQUIRE_LEAN=1 cargo test --locked --offline \
+      --manifest-path tools/anneal-stage-elab/Cargo.toml \
+      --all-targets
     # Mechanically enforce the Ring-0 zero-external-crate contract by compiling
-    # `core-verified` and `anneal-tcb-verify` directly with `rustc` (no `-L`
-    # crates.io dependencies) and exercising the standalone verifier binary.
+    # `core-verified`, `mir-ir` (all four feature combinations),
+    # `anneal-stage-elab`, and `anneal-tcb-verify` directly with `rustc` (no
+    # `-L` crates.io dependencies) and exercising the standalone binaries.
     STANDALONE_VERIFY_DIR="${SCRATCH_ROOT}/anneal-tcb-verify-standalone"
     rm -rf "$STANDALONE_VERIFY_DIR"
     mkdir -p "$STANDALONE_VERIFY_DIR"
@@ -657,6 +669,41 @@ case "$MODE" in
       --crate-name anneal_core_verified -D warnings \
       trusted/core-verified/src/lib.rs \
       -o "$STANDALONE_VERIFY_DIR/libanneal_core_verified.rlib"
+    "$STANDALONE_RUSTC" --edition 2024 --crate-type lib \
+      --crate-name anneal_mir_ir -D warnings \
+      --extern "anneal_core_verified=$STANDALONE_VERIFY_DIR/libanneal_core_verified.rlib" \
+      trusted/mir-ir/src/lib.rs \
+      -o "$STANDALONE_VERIFY_DIR/libanneal_mir_ir_none.rlib"
+    "$STANDALONE_RUSTC" --edition 2024 --crate-type lib \
+      --crate-name anneal_mir_ir -D warnings \
+      --cfg 'feature="raw"' \
+      --extern "anneal_core_verified=$STANDALONE_VERIFY_DIR/libanneal_core_verified.rlib" \
+      trusted/mir-ir/src/lib.rs \
+      -o "$STANDALONE_VERIFY_DIR/libanneal_mir_ir_raw.rlib"
+    "$STANDALONE_RUSTC" --edition 2024 --crate-type lib \
+      --crate-name anneal_mir_ir -D warnings \
+      --cfg 'feature="ast"' \
+      --extern "anneal_core_verified=$STANDALONE_VERIFY_DIR/libanneal_core_verified.rlib" \
+      trusted/mir-ir/src/lib.rs \
+      -o "$STANDALONE_VERIFY_DIR/libanneal_mir_ir_ast.rlib"
+    "$STANDALONE_RUSTC" --edition 2024 --crate-type lib \
+      --crate-name anneal_mir_ir -D warnings \
+      --cfg 'feature="raw"' --cfg 'feature="ast"' \
+      --extern "anneal_core_verified=$STANDALONE_VERIFY_DIR/libanneal_core_verified.rlib" \
+      trusted/mir-ir/src/lib.rs \
+      -o "$STANDALONE_VERIFY_DIR/libanneal_mir_ir.rlib"
+    "$STANDALONE_RUSTC" --edition 2024 --crate-type lib \
+      --crate-name anneal_stage_elab -D warnings \
+      --extern "anneal_core_verified=$STANDALONE_VERIFY_DIR/libanneal_core_verified.rlib" \
+      tools/anneal-stage-elab/src/lib.rs \
+      -o "$STANDALONE_VERIFY_DIR/libanneal_stage_elab.rlib"
+    "$STANDALONE_RUSTC" --edition 2024 --crate-type bin \
+      --crate-name anneal_stage_elab -D warnings \
+      --extern "anneal_core_verified=$STANDALONE_VERIFY_DIR/libanneal_core_verified.rlib" \
+      --extern "anneal_stage_elab=$STANDALONE_VERIFY_DIR/libanneal_stage_elab.rlib" \
+      tools/anneal-stage-elab/src/main.rs \
+      -o "$STANDALONE_VERIFY_DIR/anneal-stage-elab"
+    "$STANDALONE_VERIFY_DIR/anneal-stage-elab" --help >/dev/null
     "$STANDALONE_RUSTC" --edition 2024 --crate-type lib \
       --crate-name anneal_tcb_verify -D warnings \
       --extern "anneal_core_verified=$STANDALONE_VERIFY_DIR/libanneal_core_verified.rlib" \

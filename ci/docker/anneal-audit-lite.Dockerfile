@@ -82,6 +82,7 @@ COPY trusted/anneal-tcb-verify/Cargo.toml /tmp/anneal-cargo-seed/trusted/anneal-
 COPY trusted/audit/Cargo.toml /tmp/anneal-cargo-seed/trusted/audit/Cargo.toml
 COPY trusted/cargo-anneal/Cargo.toml /tmp/anneal-cargo-seed/trusted/cargo-anneal/Cargo.toml
 COPY trusted/core-verified/Cargo.toml /tmp/anneal-cargo-seed/trusted/core-verified/Cargo.toml
+COPY trusted/mir-ir/Cargo.toml /tmp/anneal-cargo-seed/trusted/mir-ir/Cargo.toml
 COPY trusted/rustc-capture/Cargo.toml /tmp/anneal-cargo-seed/trusted/rustc-capture/Cargo.toml
 COPY tests/testkit/Cargo.toml /tmp/anneal-cargo-seed/tests/testkit/Cargo.toml
 COPY tests/audit/Cargo.toml /tmp/anneal-cargo-seed/tests/audit/Cargo.toml
@@ -96,6 +97,7 @@ RUN mkdir -p /opt/anneal-cargo-vendor /tmp/vendor-cargo-home \
       /tmp/anneal-cargo-seed/trusted/cargo-anneal/examples \
       /tmp/anneal-cargo-seed/trusted/cargo-anneal/src \
       /tmp/anneal-cargo-seed/trusted/core-verified/src \
+      /tmp/anneal-cargo-seed/trusted/mir-ir/src \
       /tmp/anneal-cargo-seed/trusted/rustc-capture/src \
       /tmp/anneal-cargo-seed/tests/testkit/src \
       /tmp/anneal-cargo-seed/tests/audit/src/bin \
@@ -111,6 +113,7 @@ RUN mkdir -p /opt/anneal-cargo-vendor /tmp/vendor-cargo-home \
       /tmp/anneal-cargo-seed/trusted/cargo-anneal/src/lib.rs \
       /tmp/anneal-cargo-seed/trusted/cargo-anneal/src/main.rs \
       /tmp/anneal-cargo-seed/trusted/core-verified/src/lib.rs \
+      /tmp/anneal-cargo-seed/trusted/mir-ir/src/lib.rs \
       /tmp/anneal-cargo-seed/trusted/rustc-capture/src/lib.rs \
       /tmp/anneal-cargo-seed/trusted/rustc-capture/src/main.rs \
       /tmp/anneal-cargo-seed/tests/testkit/src/lib.rs \
