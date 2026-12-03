@@ -38,6 +38,132 @@ use tempfile::TempDir;
 
 const SCALAR_SPEC: &str = include_str!("../../../trusted/cargo-anneal/assets/scalar/Spec.lean");
 const SCALAR_PROOF: &str = include_str!("../../../trusted/cargo-anneal/assets/scalar/Proof.lean");
+const SYNTHETIC_META: &str = r#"{"meta":{"exporter":{"name":"lean4export","version":"3.1.0"},"format":{"version":"3.1.0"},"lean":{"githash":"0000000000000000000000000000000000000000","version":"4.35.0"}}}"#;
+
+fn build_init_ndjson(omit_primitive: Option<&str>) -> String {
+    let mut init_lines = vec![
+        SYNTHETIC_META.to_owned(),
+        r#"{"ie":0,"sort":0}"#.to_owned(),
+        r#"{"il":1,"succ":0}"#.to_owned(),
+        r#"{"ie":1,"sort":1}"#.to_owned(),
+    ];
+    let mut next_in = 1u64;
+    let mut name_ids = std::collections::HashMap::<String, u64>::new();
+    let mut intern = |dotted: &str, lines: &mut Vec<String>| -> u64 {
+        let mut cur = 0u64;
+        let mut pref = String::new();
+        for seg in dotted.split('.') {
+            if !pref.is_empty() {
+                pref.push('.');
+            }
+            pref.push_str(seg);
+            if let Some(&id) = name_ids.get(&pref) {
+                cur = id;
+            } else {
+                let id = next_in;
+                next_in += 1;
+                lines.push(format!(r#"{{"in":{id},"str":{{"pre":{cur},"str":"{seg}"}}}}"#));
+                name_ids.insert(pref.clone(), id);
+                cur = id;
+            }
+        }
+        cur
+    };
+    for prim in PINNED_INIT_PRIMITIVES {
+        if omit_primitive == Some(prim) {
+            continue;
+        }
+        let nid = intern(prim, &mut init_lines);
+        let line = match prim {
+            "Quot" => {
+                format!(r#"{{"quot":{{"kind":"type","levelParams":[],"name":{nid},"type":1}}}}"#)
+            }
+            "Quot.mk" => {
+                format!(r#"{{"quot":{{"kind":"ctor","levelParams":[],"name":{nid},"type":1}}}}"#)
+            }
+            "Quot.lift" => {
+                format!(r#"{{"quot":{{"kind":"lift","levelParams":[],"name":{nid},"type":1}}}}"#)
+            }
+            "Quot.ind" => {
+                format!(r#"{{"quot":{{"kind":"ind","levelParams":[],"name":{nid},"type":1}}}}"#)
+            }
+            _ => format!(
+                r#"{{"def":{{"all":[{nid}],"hints":"abbrev","levelParams":[],"name":{nid},"safety":"safe","type":1,"value":0}}}}"#
+            ),
+        };
+        init_lines.push(line);
+    }
+    for ax in STANDARD_PERMITTED_AXIOMS {
+        let nid = intern(ax, &mut init_lines);
+        init_lines.push(format!(
+            r#"{{"axiom":{{"isUnsafe":false,"levelParams":[],"name":{nid},"type":0}}}}"#
+        ));
+    }
+    for decl in PINNED_SYSTEM_PLATFORM_DECLS {
+        let nid = intern(decl, &mut init_lines);
+        if decl == "System.Platform.getNumBits" {
+            init_lines.push(format!(
+                r#"{{"opaque":{{"all":[{nid}],"isUnsafe":false,"levelParams":[],"name":{nid},"type":1,"value":0}}}}"#
+            ));
+        } else {
+            init_lines.push(format!(
+                r#"{{"def":{{"all":[{nid}],"hints":"abbrev","levelParams":[],"name":{nid},"safety":"safe","type":1,"value":0}}}}"#
+            ));
+        }
+    }
+    init_lines.join("\n") + "\n"
+}
+
+fn build_expected_ndjson_lines(tamper_claim: bool) -> Vec<String> {
+    let claim_value_expr = if tamper_claim { 10 } else { 17 };
+    vec![
+        SYNTHETIC_META.to_owned(),
+        r#"{"in":10,"str":{"pre":0,"str":"Trusted"}}"#.to_owned(),
+        r#"{"in":11,"str":{"pre":10,"str":"MirSemantics"}}"#.to_owned(),
+        r#"{"in":12,"str":{"pre":11,"str":"UnitTheorem"}}"#.to_owned(),
+        r#"{"in":13,"str":{"pre":11,"str":"Crate"}}"#.to_owned(),
+        r#"{"in":14,"str":{"pre":13,"str":"mk"}}"#.to_owned(),
+        r#"{"in":15,"str":{"pre":0,"str":"Captured"}}"#.to_owned(),
+        r#"{"in":16,"str":{"pre":15,"str":"program"}}"#.to_owned(),
+        r#"{"in":17,"str":{"pre":0,"str":"Spec"}}"#.to_owned(),
+        r#"{"in":18,"str":{"pre":17,"str":"specs"}}"#.to_owned(),
+        r#"{"in":19,"str":{"pre":0,"str":"Expected"}}"#.to_owned(),
+        r#"{"in":20,"str":{"pre":19,"str":"claim"}}"#.to_owned(),
+        r#"{"ie":10,"sort":0}"#.to_owned(),
+        r#"{"ie":11,"const":{"name":12,"us":[]}}"#.to_owned(),
+        r#"{"ie":12,"const":{"name":14,"us":[]}}"#.to_owned(),
+        r#"{"ie":13,"const":{"name":16,"us":[]}}"#.to_owned(),
+        r#"{"ie":14,"const":{"name":18,"us":[]}}"#.to_owned(),
+        r#"{"ie":15,"app":{"arg":13,"fn":12}}"#.to_owned(),
+        r#"{"ie":16,"app":{"arg":14,"fn":15}}"#.to_owned(),
+        r#"{"ie":17,"app":{"arg":16,"fn":11}}"#.to_owned(),
+        r#"{"def":{"all":[12],"hints":"abbrev","levelParams":[],"name":12,"safety":"safe","type":10,"value":10}}"#.to_owned(),
+        r#"{"def":{"all":[14],"hints":"abbrev","levelParams":[],"name":14,"safety":"safe","type":10,"value":10}}"#.to_owned(),
+        r#"{"def":{"all":[16],"hints":"abbrev","levelParams":[],"name":16,"safety":"safe","type":10,"value":10}}"#.to_owned(),
+        r#"{"def":{"all":[18],"hints":"abbrev","levelParams":[],"name":18,"safety":"safe","type":10,"value":10}}"#.to_owned(),
+        format!(
+            r#"{{"def":{{"all":[20],"hints":"abbrev","levelParams":[],"name":20,"safety":"safe","type":10,"value":{claim_value_expr}}}}}"#
+        ),
+    ]
+}
+
+fn build_expected_ndjson(tamper_claim: bool) -> String {
+    build_expected_ndjson_lines(tamper_claim).join("\n") + "\n"
+}
+
+/// Clean sysroot re-export pinning `sorryAx` as a standard `Init.Prelude`
+/// axiom, matching production `plan_sysroot_pin_export` behavior when
+/// `sorryAx` appears in `proof_full.ndjson`.
+fn build_sysroot_pins_with_sorry() -> String {
+    [
+        SYNTHETIC_META,
+        r#"{"ie":0,"sort":0}"#,
+        r#"{"in":1,"str":{"pre":0,"str":"sorryAx"}}"#,
+        r#"{"axiom":{"isUnsafe":false,"levelParams":[],"name":1,"type":0}}"#,
+    ]
+    .join("\n")
+        + "\n"
+}
 
 fn repo_root() -> PathBuf {
     ToolchainEnv::repo_root_from_manifest(Path::new(env!("CARGO_MANIFEST_DIR")))
@@ -329,6 +455,8 @@ fn new_pinned_v435_checker(lean: &Path) -> Option<Checker> {
 
 #[path = "ndjson_comparator_e2e/scalar_and_adversarial_proofs.rs"]
 mod scalar_and_adversarial_proofs;
+#[path = "ndjson_comparator_e2e/stream_completeness_and_unreached_sorry.rs"]
+mod stream_completeness_and_unreached_sorry;
 #[cfg(unix)]
 #[path = "ndjson_comparator_e2e/synthetic_comparator.rs"]
 mod synthetic_comparator;

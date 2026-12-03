@@ -13,8 +13,6 @@ use super::*;
 use std::os::unix::fs::PermissionsExt;
 use std::process::Command;
 
-const SYNTHETIC_META: &str = r#"{"meta":{"exporter":{"name":"lean4export","version":"3.1.0"},"format":{"version":"3.1.0"},"lean":{"githash":"0000000000000000000000000000000000000000","version":"4.35.0"}}}"#;
-
 /// Shared Python 3 NDJSON stream validator embedded in the inspecting
 /// `nanoda_bin` and `con-ron` stubs. Rejects malformed JSON, duplicate
 /// object keys, missing/wrong metadata, dangling table references,
@@ -305,7 +303,7 @@ sys.exit(forced_exit)
 "#;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum StubBehavior {
+pub(super) enum StubBehavior {
     Accept,
     Fail { exit_code: i32, diagnostic: &'static str },
     PanicAtExitZero { diagnostic: &'static str },
@@ -328,13 +326,17 @@ impl StubBehavior {
 }
 
 #[derive(Clone, Debug)]
-struct SyntheticHarnessConfig {
-    omit_init_primitive: Option<&'static str>,
-    tamper_expected_claim_in_expected: bool,
-    tamper_expected_claim_in_proof: bool,
-    inject_custom_axiom_in_proof: Option<&'static str>,
-    nanoda_behavior: StubBehavior,
-    con_ron_behavior: StubBehavior,
+pub(super) struct SyntheticHarnessConfig {
+    pub(super) omit_init_primitive: Option<&'static str>,
+    pub(super) tamper_expected_claim_in_expected: bool,
+    pub(super) tamper_expected_claim_in_proof: bool,
+    pub(super) inject_custom_axiom_in_proof: Option<&'static str>,
+    pub(super) proof_ndjson_override: Option<String>,
+    pub(super) include_sorry_ax_sysroot_pin: bool,
+    pub(super) allow_sorry_in_proof: bool,
+    pub(super) permissive_kernel_stubs: bool,
+    pub(super) nanoda_behavior: StubBehavior,
+    pub(super) con_ron_behavior: StubBehavior,
 }
 
 impl Default for SyntheticHarnessConfig {
@@ -344,129 +346,24 @@ impl Default for SyntheticHarnessConfig {
             tamper_expected_claim_in_expected: false,
             tamper_expected_claim_in_proof: false,
             inject_custom_axiom_in_proof: None,
+            proof_ndjson_override: None,
+            include_sorry_ax_sysroot_pin: false,
+            allow_sorry_in_proof: false,
+            permissive_kernel_stubs: false,
             nanoda_behavior: StubBehavior::Accept,
             con_ron_behavior: StubBehavior::Accept,
         }
     }
 }
 
-struct SyntheticComparatorHarness {
+pub(super) struct SyntheticComparatorHarness {
     tmp: TempDir,
     lean_bin: PathBuf,
     nanoda_bin: PathBuf,
     con_ron_bin: PathBuf,
     fixtures_dir: PathBuf,
     invocation_log: PathBuf,
-    request: TargetAuditRequest,
-}
-
-fn build_init_ndjson(omit_primitive: Option<&str>) -> String {
-    let mut init_lines = vec![
-        SYNTHETIC_META.to_owned(),
-        r#"{"ie":0,"sort":0}"#.to_owned(),
-        r#"{"il":1,"succ":0}"#.to_owned(),
-        r#"{"ie":1,"sort":1}"#.to_owned(),
-    ];
-    let mut next_in = 1u64;
-    let mut name_ids = std::collections::HashMap::<String, u64>::new();
-    let mut intern = |dotted: &str, lines: &mut Vec<String>| -> u64 {
-        let mut cur = 0u64;
-        let mut pref = String::new();
-        for seg in dotted.split('.') {
-            if !pref.is_empty() {
-                pref.push('.');
-            }
-            pref.push_str(seg);
-            if let Some(&id) = name_ids.get(&pref) {
-                cur = id;
-            } else {
-                let id = next_in;
-                next_in += 1;
-                lines.push(format!(r#"{{"in":{id},"str":{{"pre":{cur},"str":"{seg}"}}}}"#));
-                name_ids.insert(pref.clone(), id);
-                cur = id;
-            }
-        }
-        cur
-    };
-    for prim in PINNED_INIT_PRIMITIVES {
-        if omit_primitive == Some(prim) {
-            continue;
-        }
-        let nid = intern(prim, &mut init_lines);
-        let line = match prim {
-            "Quot" => {
-                format!(r#"{{"quot":{{"kind":"type","levelParams":[],"name":{nid},"type":1}}}}"#)
-            }
-            "Quot.mk" => {
-                format!(r#"{{"quot":{{"kind":"ctor","levelParams":[],"name":{nid},"type":1}}}}"#)
-            }
-            "Quot.lift" => {
-                format!(r#"{{"quot":{{"kind":"lift","levelParams":[],"name":{nid},"type":1}}}}"#)
-            }
-            "Quot.ind" => {
-                format!(r#"{{"quot":{{"kind":"ind","levelParams":[],"name":{nid},"type":1}}}}"#)
-            }
-            _ => format!(
-                r#"{{"def":{{"all":[{nid}],"hints":"abbrev","levelParams":[],"name":{nid},"safety":"safe","type":1,"value":0}}}}"#
-            ),
-        };
-        init_lines.push(line);
-    }
-    for ax in STANDARD_PERMITTED_AXIOMS {
-        let nid = intern(ax, &mut init_lines);
-        init_lines.push(format!(
-            r#"{{"axiom":{{"isUnsafe":false,"levelParams":[],"name":{nid},"type":0}}}}"#
-        ));
-    }
-    for decl in PINNED_SYSTEM_PLATFORM_DECLS {
-        let nid = intern(decl, &mut init_lines);
-        if decl == "System.Platform.getNumBits" {
-            init_lines.push(format!(
-                r#"{{"opaque":{{"all":[{nid}],"isUnsafe":false,"levelParams":[],"name":{nid},"type":1,"value":0}}}}"#
-            ));
-        } else {
-            init_lines.push(format!(
-                r#"{{"def":{{"all":[{nid}],"hints":"abbrev","levelParams":[],"name":{nid},"safety":"safe","type":1,"value":0}}}}"#
-            ));
-        }
-    }
-    init_lines.join("\n") + "\n"
-}
-
-fn build_expected_ndjson(tamper_claim: bool) -> String {
-    let claim_value_expr = if tamper_claim { 10 } else { 17 };
-    [
-        SYNTHETIC_META.to_owned(),
-        r#"{"in":10,"str":{"pre":0,"str":"Trusted"}}"#.to_owned(),
-        r#"{"in":11,"str":{"pre":10,"str":"MirSemantics"}}"#.to_owned(),
-        r#"{"in":12,"str":{"pre":11,"str":"UnitTheorem"}}"#.to_owned(),
-        r#"{"in":13,"str":{"pre":11,"str":"Crate"}}"#.to_owned(),
-        r#"{"in":14,"str":{"pre":13,"str":"mk"}}"#.to_owned(),
-        r#"{"in":15,"str":{"pre":0,"str":"Captured"}}"#.to_owned(),
-        r#"{"in":16,"str":{"pre":15,"str":"program"}}"#.to_owned(),
-        r#"{"in":17,"str":{"pre":0,"str":"Spec"}}"#.to_owned(),
-        r#"{"in":18,"str":{"pre":17,"str":"specs"}}"#.to_owned(),
-        r#"{"in":19,"str":{"pre":0,"str":"Expected"}}"#.to_owned(),
-        r#"{"in":20,"str":{"pre":19,"str":"claim"}}"#.to_owned(),
-        r#"{"ie":10,"sort":0}"#.to_owned(),
-        r#"{"ie":11,"const":{"name":12,"us":[]}}"#.to_owned(),
-        r#"{"ie":12,"const":{"name":14,"us":[]}}"#.to_owned(),
-        r#"{"ie":13,"const":{"name":16,"us":[]}}"#.to_owned(),
-        r#"{"ie":14,"const":{"name":18,"us":[]}}"#.to_owned(),
-        r#"{"ie":15,"app":{"arg":13,"fn":12}}"#.to_owned(),
-        r#"{"ie":16,"app":{"arg":14,"fn":15}}"#.to_owned(),
-        r#"{"ie":17,"app":{"arg":16,"fn":11}}"#.to_owned(),
-        r#"{"def":{"all":[12],"hints":"abbrev","levelParams":[],"name":12,"safety":"safe","type":10,"value":10}}"#.to_owned(),
-        r#"{"def":{"all":[14],"hints":"abbrev","levelParams":[],"name":14,"safety":"safe","type":10,"value":10}}"#.to_owned(),
-        r#"{"def":{"all":[16],"hints":"abbrev","levelParams":[],"name":16,"safety":"safe","type":10,"value":10}}"#.to_owned(),
-        r#"{"def":{"all":[18],"hints":"abbrev","levelParams":[],"name":18,"safety":"safe","type":10,"value":10}}"#.to_owned(),
-        format!(
-            r#"{{"def":{{"all":[20],"hints":"abbrev","levelParams":[],"name":20,"safety":"safe","type":10,"value":{claim_value_expr}}}}}"#
-        ),
-    ]
-    .join("\n")
-        + "\n"
+    pub(super) request: TargetAuditRequest,
 }
 
 fn build_proof_ndjson(tamper_claim: bool, custom_axiom: Option<&str>) -> String {
@@ -504,7 +401,7 @@ fn render_inspecting_stub(body: &str, log_path: &Path, behavior: StubBehavior) -
 }
 
 impl SyntheticComparatorHarness {
-    fn new(cfg: SyntheticHarnessConfig) -> Self {
+    pub(super) fn new(cfg: SyntheticHarnessConfig) -> Self {
         let tmp = TempDir::new().unwrap();
         let sysroot = tmp.path().join("sysroot");
         let bin_dir = sysroot.join("bin");
@@ -525,19 +422,28 @@ impl SyntheticComparatorHarness {
             build_init_ndjson(cfg.omit_init_primitive),
         )
         .unwrap();
+        if cfg.include_sorry_ax_sysroot_pin {
+            fs::write(fixtures_dir.join("pins_sorry.ndjson"), build_sysroot_pins_with_sorry())
+                .unwrap();
+        }
         fs::write(
             fixtures_dir.join("expected.ndjson"),
             build_expected_ndjson(cfg.tamper_expected_claim_in_expected),
         )
         .unwrap();
-        fs::write(
-            fixtures_dir.join("proof.ndjson"),
+        let proof_ndjson = cfg.proof_ndjson_override.unwrap_or_else(|| {
             build_proof_ndjson(
                 cfg.tamper_expected_claim_in_proof,
                 cfg.inject_custom_axiom_in_proof,
-            ),
-        )
-        .unwrap();
+            )
+        });
+        fs::write(fixtures_dir.join("proof.ndjson"), proof_ndjson).unwrap();
+
+        let sysroot_consts_entries = if cfg.include_sorry_ax_sysroot_pin {
+            r#"["Init.Core", ["Classical.choice", "Quot.sound", "propext"]], ["Init.Prelude", ["sorryAx"]]"#
+        } else {
+            r#"["Init.Core", ["Classical.choice", "Quot.sound", "propext"]]"#
+        };
 
         let lean_bin = bin_dir.join("lean");
         let lean_script = format!(
@@ -570,7 +476,7 @@ if "--run" in args:
     elif mode == "spec-preflight":
         res = {{"checked": [m for m, _ in req["sources"]], "userDeclarations": []}}
     elif mode == "sysroot-consts":
-        res = {{"sysrootConsts": [["Init.Core", ["Classical.choice", "Quot.sound", "propext"]]]}}
+        res = {{"sysrootConsts": [{sysroot_consts_entries}]}}
     elif mode == "target-consts":
         listing = {{
             "Trusted.MirSemantics": ["Trusted.MirSemantics.Crate.mk", "Trusted.MirSemantics.UnitTheorem"],
@@ -589,7 +495,8 @@ if "-o" in args:
     sys.exit(0)
 sys.exit(0)
 "#,
-            sysroot = sysroot.to_string_lossy()
+            sysroot = sysroot.to_string_lossy(),
+            sysroot_consts_entries = sysroot_consts_entries
         );
         fs::write(&lean_bin, lean_script).unwrap();
         fs::set_permissions(&lean_bin, fs::Permissions::from_mode(0o755)).unwrap();
@@ -606,6 +513,8 @@ if "Proof.verify" in args:
     sys.stdout.write((fixtures / "proof.ndjson").read_text())
 elif "Expected.claim" in args:
     sys.stdout.write((fixtures / "expected.ndjson").read_text())
+elif "sorryAx" in args:
+    sys.stdout.write((fixtures / "pins_sorry.ndjson").read_text())
 elif args and args[0] == "Init":
     sys.stdout.write((fixtures / "init.ndjson").read_text())
 else:
@@ -618,19 +527,27 @@ else:
 
         let invocation_log = tmp.path().join("stub_invocations.jsonl");
         let nanoda_bin = bin_dir.join("nanoda_bin");
-        fs::write(
-            &nanoda_bin,
-            render_inspecting_stub(NANODA_STUB_BODY, &invocation_log, cfg.nanoda_behavior),
-        )
-        .unwrap();
-        fs::set_permissions(&nanoda_bin, fs::Permissions::from_mode(0o755)).unwrap();
-
         let con_ron_bin = bin_dir.join("con-ron");
-        fs::write(
-            &con_ron_bin,
-            render_inspecting_stub(CON_RON_STUB_BODY, &invocation_log, cfg.con_ron_behavior),
-        )
-        .unwrap();
+        if cfg.permissive_kernel_stubs {
+            // Worst-case permissive stubs exit 0 regardless of stream content,
+            // proving that `Checker::run_target` rejects invalid streams
+            // structurally without relying on a kernel rejection.
+            let stub = "#!/usr/bin/env python3\nimport sys\nsys.exit(0)\n";
+            fs::write(&nanoda_bin, stub).unwrap();
+            fs::write(&con_ron_bin, stub).unwrap();
+        } else {
+            fs::write(
+                &nanoda_bin,
+                render_inspecting_stub(NANODA_STUB_BODY, &invocation_log, cfg.nanoda_behavior),
+            )
+            .unwrap();
+            fs::write(
+                &con_ron_bin,
+                render_inspecting_stub(CON_RON_STUB_BODY, &invocation_log, cfg.con_ron_behavior),
+            )
+            .unwrap();
+        }
+        fs::set_permissions(&nanoda_bin, fs::Permissions::from_mode(0o755)).unwrap();
         fs::set_permissions(&con_ron_bin, fs::Permissions::from_mode(0o755)).unwrap();
 
         let target_dir = tmp.path().join("target");
@@ -665,7 +582,7 @@ else:
             canonical_root: "Trusted.MirSemantics.UnitTheorem".to_owned(),
             subject_declaration: "Captured.program".to_owned(),
             specification_declaration: "Spec.specs".to_owned(),
-            allow_sorry_in_proof: false,
+            allow_sorry_in_proof: cfg.allow_sorry_in_proof,
             bindings: TargetBindings {
                 request_sha256: zero_hash.clone(),
                 capture_sha256: zero_hash.clone(),
@@ -685,7 +602,7 @@ else:
         }
     }
 
-    fn checker(&self) -> Checker {
+    pub(super) fn checker(&self) -> Checker {
         let mut checker =
             Checker::new(&repo_root(), Some(&self.lean_bin)).expect("create checker");
         checker.set_allow_unpinned_lean(true);

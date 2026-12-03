@@ -236,9 +236,10 @@ verifier backed by independent stock Lean `v4.35.0+` kernels.
      `unsafe`/`partial` declarations and zero non-sysroot `opaque` declarations
      (permitting pinned sysroot `System.Platform.getNumBits`), and that its
      axioms are a subset of `{Classical.choice, Quot.sound, propext}`
-     (admitting `sorryAx` only on proof-only edges when
-     `--allow-sorry-in-proof` is passed, which unconditionally taints Receipt
-     v3).
+     (admitting `sorryAx` only on proof-only edges reached from `Proof.verify`
+     when `--allow-sorry-in-proof` is passed, which unconditionally taints
+     Receipt v3, and rejecting any unreached `sorryAx` declaration in
+     `proof_full.ndjson` even when `--allow-sorry-in-proof` is enabled).
   4. **Quotient primitive post-check:** Confirms `Quot`, `Quot.mk`,
      `Quot.lift`, and `Quot.ind` match the pinned kernel-synthesized primitive
      definitions and rejects any foreign `.quotInfo` declaration.
@@ -261,6 +262,27 @@ verifier backed by independent stock Lean `v4.35.0+` kernels.
      specification closures listing exactly the reached declarations with
      their defining modules, so `cargo anneal verify` applies its bundled-model
      trust-tier and `candidate:*` checks unchanged.
+
+> [!IMPORTANT]
+> **Standalone-kernel boundary invariant:** Standalone `con-ron --verified`
+> and `nanoda_bin` (as well as `--paranoid-quorum` peers `con-leche` and
+> `lean4lean --import`) validate only the declarations present in an NDJSON
+> stream—never target-theorem presence (`Proof.verify : Expected.claim`),
+> `expected_cone` identity, or stream completeness at EOF. A
+> dependency-closed truncated prefix of a well-typed export omitting
+> `Proof.verify` (whose axioms stay within each kernel's permitted set) is
+> accepted with exit `0` by those standalone kernels. In addition, no
+> standalone kernel distinguishes reached from unreached `sorryAx`:
+> `con-ron --verified` declines `sorryAx` outright (running whenever
+> `sorry_used` is false and skipped when `Proof.verify` reaches `sorryAx`
+> under `--allow-sorry-in-proof`), whereas `nanoda_bin` under
+> `--allow-sorry-in-proof` permits `sorryAx` stream-wide; the
+> reachability-based rejection of an unreached `sorryAx` (keeping `axioms`,
+> `sorryDeclarations`, and kernel coverage consistent) is performed only by
+> `verify_ndjson_structure`. Standalone kernel exit codes must therefore
+> **never** be trusted without `verify_ndjson_structure` validating the exact
+> SHA-256-pinned `proof_full.ndjson` bytes supplied to every kernel (enforced
+> in production by `copy_verified_kernel_input`).
 
 For mega-crates whose exported proof cones exceed single-process budgets, an
 optional action **`5d` (`AnnealLinkShardNdjson`)** runs `5a`/`5b`/`5c` per
