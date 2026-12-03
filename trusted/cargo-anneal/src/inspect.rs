@@ -184,13 +184,15 @@ pub struct InspectArgs {
     /// Exit `1` unless `taint_reasons` is empty.
     #[arg(long, conflicts_with = "diff")]
     pub require_untainted: bool,
-    /// Exit `1` unless whole-crate verification scope was used.
+    /// Exit `1` unless whole-crate verification scope was used without
+    /// `scope.excluded_traits`.
     #[arg(long, conflicts_with = "diff")]
     pub require_crate_scope: bool,
     /// Exit `1` unless elaboration ran under OS sandbox containment.
     #[arg(long, conflicts_with = "diff")]
     pub require_containment: bool,
-    /// Exit `1` unless at least `N` replay kernels passed.
+    /// Exit `1` unless at least `N` replay kernels passed (`N >= 2` requires
+    /// `audit.auditMode == "ndjson_comparator"` with recorded kernel digests).
     #[arg(long, value_name = "N", conflicts_with = "diff")]
     pub require_kernel_replay: Option<u64>,
     /// Comma-separated axiom names permitted in `audit.axioms`.

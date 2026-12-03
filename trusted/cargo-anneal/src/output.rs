@@ -375,9 +375,11 @@ pub enum AssuranceBadge {
     Tainted,
     /// Untainted pass carrying advisory anti-vacuity `spec_warnings`.
     Warn,
-    /// Untainted, zero-warning pass covering `SelectedUnit` scope only.
+    /// Untainted, zero-warning pass covering partial scope (`SelectedUnit`,
+    /// whole-crate `--exclude-trait`, or partial whole-crate coverage).
     Scoped,
-    /// Untainted, zero-warning, whole-crate (`scope.kind == "crate"`) pass.
+    /// Untainted, zero-warning, complete whole-crate (`scope.kind == "crate"`,
+    /// zero unverified required items, no excluded traits) pass.
     Ok,
 }
 
@@ -873,10 +875,13 @@ const BASELINE_STAGE0_ASSUMPTIONS: &[&str] = &[
 /// `audit.sorryDeclarations` array, `audit.axioms` drawn strictly from
 /// `{Classical.choice, Quot.sound, propext}`, an empty `spec_warnings` array,
 /// a well-typed `assumptions` string array, a well-typed `census` array with
-/// zero unverified required items, `status == "crate_verified"`, and
-/// `scope.kind == "crate"`.
+/// zero unverified required items and no `excluded_by` entries,
+/// `status == "crate_verified"`, `scope.kind == "crate"`, and omitted
+/// `scope.excluded_traits` and `excluded_items`.
 pub fn classify_success_badge(receipt: &Value) -> AssuranceBadge {
     const ALLOWED_AXIOMS: &[&str] = &["Classical.choice", "Quot.sound", "propext"];
+    const ALLOWED_EXCLUDED_TRAITS: &[&str] =
+        &["core::error::Error", "core::fmt::Debug", "core::fmt::Display"];
 
     let Some(obj) = receipt.as_object() else {
         return AssuranceBadge::Tainted;
@@ -888,6 +893,35 @@ pub fn classify_success_badge(receipt: &Value) -> AssuranceBadge {
     );
     let status = obj.get("status").and_then(Value::as_str);
     let status_clean = matches!(status, Some("crate_verified" | "selected_unit_verified"));
+    let Some(scope_obj) = obj.get("scope").and_then(Value::as_object) else {
+        return AssuranceBadge::Tainted;
+    };
+    let scope_kind = scope_obj.get("kind").and_then(Value::as_str);
+    let scope_kind_valid = matches!(scope_kind, Some("crate" | "selected_unit"));
+    let (excluded_traits_valid, excluded_traits): (bool, Vec<&str>) =
+        match scope_obj.get("excluded_traits") {
+            None => (true, Vec::new()),
+            Some(Value::Array(arr)) if !arr.is_empty() => {
+                let mut traits = Vec::with_capacity(arr.len());
+                let mut ok = true;
+                let mut prev: Option<&str> = None;
+                for v in arr {
+                    if let Some(s) = v.as_str()
+                        && ALLOWED_EXCLUDED_TRAITS.contains(&s)
+                        && prev.is_none_or(|p| p < s)
+                    {
+                        traits.push(s);
+                        prev = Some(s);
+                    } else {
+                        ok = false;
+                        break;
+                    }
+                }
+                (ok, traits)
+            }
+            Some(_) => (false, Vec::new()),
+        };
+    let has_excluded_traits = !excluded_traits.is_empty();
     let taint_reasons_clean = obj
         .get("taint_reasons")
         .and_then(Value::as_array)
@@ -913,15 +947,48 @@ pub fn classify_success_badge(receipt: &Value) -> AssuranceBadge {
         .get("assumptions")
         .and_then(Value::as_array)
         .is_some_and(|entries| entries.iter().all(Value::is_string));
+    let mut expected_excluded_items: Vec<&Value> = Vec::new();
     let census_valid = obj.get("census").and_then(Value::as_array).is_some_and(|entries| {
         entries.iter().all(|entry| {
             entry.as_object().is_some_and(|item| {
-                item.get("has_body").is_some_and(Value::is_boolean)
-                    && item.get("selected").is_some_and(Value::is_boolean)
-                    && item.get("required").is_some_and(Value::is_boolean)
+                let Some(_) = item.get("has_body").and_then(Value::as_bool) else {
+                    return false;
+                };
+                let Some(selected) = item.get("selected").and_then(Value::as_bool) else {
+                    return false;
+                };
+                let Some(required) = item.get("required").and_then(Value::as_bool) else {
+                    return false;
+                };
+                match item.get("excluded_by") {
+                    None | Some(Value::Null) => true,
+                    Some(Value::String(tr)) => {
+                        let path_ok = item
+                            .get("path")
+                            .and_then(Value::as_str)
+                            .is_some_and(|p| !p.trim().is_empty());
+                        let valid_excl =
+                            path_ok && !selected && excluded_traits.contains(&tr.as_str());
+                        if valid_excl && required {
+                            expected_excluded_items.push(entry);
+                        }
+                        valid_excl
+                    }
+                    Some(_) => false,
+                }
             })
         })
     });
+    let excluded_items_valid = match (has_excluded_traits, obj.get("excluded_items")) {
+        (false, None) => true,
+        (true, Some(Value::Array(arr))) => {
+            arr.len() == expected_excluded_items.len()
+                && arr.iter().zip(expected_excluded_items.iter()).all(|(a, b)| a == *b)
+        }
+        _ => false,
+    };
+    let exclusions_consistent =
+        !has_excluded_traits || (scope_kind == Some("crate") && status == Some("crate_verified"));
     let Some(warnings) = obj.get("spec_warnings").and_then(Value::as_array) else {
         return AssuranceBadge::Tainted;
     };
@@ -929,6 +996,10 @@ pub fn classify_success_badge(receipt: &Value) -> AssuranceBadge {
     if !schema_ok
         || !sandbox_contained
         || !status_clean
+        || !scope_kind_valid
+        || !excluded_traits_valid
+        || !excluded_items_valid
+        || !exclusions_consistent
         || !taint_reasons_clean
         || !top_sorry_clean
         || !audit_clean
@@ -942,8 +1013,9 @@ pub fn classify_success_badge(receipt: &Value) -> AssuranceBadge {
     }
     let cov = CensusCoverage::from_receipt(receipt);
     let is_crate_verified = status == Some("crate_verified")
-        && obj.get("scope").and_then(|s| s.get("kind")).and_then(Value::as_str) == Some("crate")
-        && cov.unverified_required_total == 0;
+        && scope_kind == Some("crate")
+        && cov.unverified_required_total == 0
+        && !has_excluded_traits;
     if is_crate_verified { AssuranceBadge::Ok } else { AssuranceBadge::Scoped }
 }
 
@@ -1104,6 +1176,24 @@ pub fn render_success_card(receipt: &Value, opts: CardRenderOptions<'_>) -> Stri
     };
 
     let is_crate_scope = receipt["scope"]["kind"].as_str() == Some("crate");
+    let is_crate_headline = is_crate_scope && receipt["status"].as_str() == Some("crate_verified");
+    let excluded_traits: Vec<SanitizedInline> = receipt["scope"]["excluded_traits"]
+        .as_array()
+        .map(|arr| arr.iter().filter_map(Value::as_str).map(SanitizedInline::new).collect())
+        .unwrap_or_default();
+    let excluded_items: Vec<(SanitizedInline, Option<SanitizedInline>)> = receipt["excluded_items"]
+        .as_array()
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|item| {
+                    let path = item["path"].as_str()?;
+                    let by = item["excluded_by"].as_str().map(SanitizedInline::new);
+                    Some((SanitizedInline::new(path), by))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let has_exclusions = !excluded_traits.is_empty() || !excluded_items.is_empty();
     let warnings = receipt["spec_warnings"].as_array().cloned().unwrap_or_default();
     let taints: Vec<SanitizedInline> = receipt["taint_reasons"]
         .as_array()
@@ -1118,7 +1208,7 @@ pub fn render_success_card(receipt: &Value, opts: CardRenderOptions<'_>) -> Stri
             opts.ansi_color,
         ),
         AssuranceBadge::Warn => {
-            let scope_short = if is_crate_scope {
+            let scope_short = if is_crate_headline {
                 if cov.unverified_required_total > 0 {
                     format!(
                         "crate: {}/{} required crate bodies; {} UNVERIFIED",
@@ -1149,14 +1239,38 @@ pub fn render_success_card(receipt: &Value, opts: CardRenderOptions<'_>) -> Stri
                 opts.ansi_color,
             )
         }
-        AssuranceBadge::Scoped => style_span(
-            &format!(
-                "VERIFIED (SELECTED UNIT ONLY -- {}/{} required crate bodies; {} required items UNVERIFIED){exp_suffix}",
-                cov.selected_required_bodies, cov.required_bodies, cov.unverified_required_total
-            ),
-            BOLD_SGR,
-            opts.ansi_color,
-        ),
+        AssuranceBadge::Scoped => {
+            let scoped_msg = if is_crate_headline && has_exclusions {
+                if cov.unverified_required_total > 0 || !excluded_items.is_empty() {
+                    format!(
+                        "CRATE VERIFIED WITH EXCLUDED TRAITS ({}/{} required crate bodies; {} required items UNVERIFIED){exp_suffix}",
+                        cov.selected_required_bodies,
+                        cov.required_bodies,
+                        cov.unverified_required_total
+                    )
+                } else {
+                    format!(
+                        "CRATE VERIFIED WITH EXCLUDED TRAITS ({}/{} required crate bodies; 0 excluded items){exp_suffix}",
+                        cov.selected_required_bodies, cov.required_bodies
+                    )
+                }
+            } else if is_crate_headline {
+                format!(
+                    "CRATE VERIFIED (PARTIAL COVERAGE -- {}/{} required crate bodies; {} required items UNVERIFIED){exp_suffix}",
+                    cov.selected_required_bodies,
+                    cov.required_bodies,
+                    cov.unverified_required_total
+                )
+            } else {
+                format!(
+                    "VERIFIED (SELECTED UNIT ONLY -- {}/{} required crate bodies; {} required items UNVERIFIED){exp_suffix}",
+                    cov.selected_required_bodies,
+                    cov.required_bodies,
+                    cov.unverified_required_total
+                )
+            };
+            style_span(&scoped_msg, BOLD_SGR, opts.ansi_color)
+        }
         AssuranceBadge::Ok => style_span(
             &format!(
                 "CRATE VERIFIED ({}/{} required crate bodies){exp_suffix}",
@@ -1273,11 +1387,21 @@ pub fn render_success_card(receipt: &Value, opts: CardRenderOptions<'_>) -> Stri
     }
 
     if opts.quiet {
-        if !is_crate_scope {
+        if !is_crate_scope || cov.unverified_required_total > 0 {
             let _ = writeln!(
                 out,
                 "  Selected   : {} callable body/bodies verified ({} required item(s) unverified)",
                 cov.verified_bodies, cov.unverified_required_total
+            );
+        }
+        if has_exclusions {
+            let trait_strs: Vec<&str> =
+                excluded_traits.iter().map(SanitizedInline::as_str).collect();
+            let _ = writeln!(
+                out,
+                "  Excluded   : {} required item(s) excluded via --exclude-trait [{}]",
+                excluded_items.len(),
+                trait_strs.join(", ")
             );
         }
         if badge == AssuranceBadge::Tainted {
@@ -1314,23 +1438,57 @@ pub fn render_success_card(receipt: &Value, opts: CardRenderOptions<'_>) -> Stri
         );
     }
 
-    // Selected-unit coverage row
-    if !is_crate_scope {
+    // Selected-unit / partial-crate coverage row
+    if !is_crate_scope || cov.unverified_required_total > 0 {
         let body_word = if cov.verified_bodies == 1 { "body" } else { "bodies" };
         let _ = writeln!(
             out,
-            "  Selected   : {} callable {body_word} verified ({} required bodies + {} required owners unverified):",
-            cov.verified_bodies, cov.unverified_required_bodies, cov.unverified_required_owners
+            "  Selected   : {} callable {body_word} verified ({} required bodies + {} required owners unverified){}",
+            cov.verified_bodies,
+            cov.unverified_required_bodies,
+            cov.unverified_required_owners,
+            if !is_crate_scope { ":" } else { "" }
         );
-        let cap = if opts.verbose { cov.selected_paths.len() } else { MAX_INLINE_SELECTED };
-        for path in cov.selected_paths.iter().take(cap) {
-            let _ = writeln!(out, "               - {path}");
+        if !is_crate_scope {
+            let cap = if opts.verbose { cov.selected_paths.len() } else { MAX_INLINE_SELECTED };
+            for path in cov.selected_paths.iter().take(cap) {
+                let _ = writeln!(out, "               - {path}");
+            }
+            if cov.selected_paths.len() > cap {
+                let _ = writeln!(
+                    out,
+                    "               ... (+{} more; pass --verbose to list all)",
+                    cov.selected_paths.len() - cap
+                );
+            }
         }
-        if cov.selected_paths.len() > cap {
+    }
+
+    if has_exclusions {
+        let trait_strs: Vec<&str> = excluded_traits.iter().map(SanitizedInline::as_str).collect();
+        let _ = writeln!(
+            out,
+            "  Excluded   : {} required item(s) excluded via --exclude-trait [{}]{}",
+            excluded_items.len(),
+            trait_strs.join(", "),
+            if excluded_items.is_empty() { "" } else { ":" }
+        );
+        let cap = if opts.verbose { excluded_items.len() } else { MAX_INLINE_SELECTED };
+        for (path, by) in excluded_items.iter().take(cap) {
+            match by {
+                Some(tr) => {
+                    let _ = writeln!(out, "               - {path} (excluded_by: {tr})");
+                }
+                None => {
+                    let _ = writeln!(out, "               - {path}");
+                }
+            }
+        }
+        if excluded_items.len() > cap {
             let _ = writeln!(
                 out,
                 "               ... (+{} more; pass --verbose to list all)",
-                cov.selected_paths.len() - cap
+                excluded_items.len() - cap
             );
         }
     }
@@ -2373,6 +2531,9 @@ mod tests {
             sample_success_receipt(json!({"kind": "crate"}), json!([]), json!([]));
         wrong_status["status"] = json!("selected_unit_verified");
         assert_eq!(classify_success_badge(&wrong_status), AssuranceBadge::Scoped);
+        let wrong_status_card = render_success_card(&wrong_status, plain_opts);
+        assert!(wrong_status_card.contains("VERIFIED (SELECTED UNIT ONLY"), "{wrong_status_card}");
+        assert!(!wrong_status_card.contains("CRATE VERIFIED"), "{wrong_status_card}");
 
         // Crate-scoped receipt with an unselected required census item never
         // claims `[OK]` or `2/2`.
@@ -2413,6 +2574,223 @@ mod tests {
             let mut rec = sample_success_receipt(json!({"kind": "crate"}), json!([]), json!([]));
             rec["audit"]["canonicalRoot"] = json!(root);
             assert!(!is_profile_v2_receipt(&rec), "expected is_profile_v2=false for {root}");
+        }
+    }
+
+    #[test]
+    fn renders_excluded_trait_crate_cards_accurately_across_badges_and_quiet() {
+        let plain_opts = CardRenderOptions {
+            ansi_color: false,
+            quiet: false,
+            verbose: false,
+            receipt_out_path: None,
+        };
+        let quiet_opts = CardRenderOptions { quiet: true, ..plain_opts };
+
+        let excl_item = json!({
+            "def_id": 2,
+            "path": "<E as core::fmt::Debug>::fmt",
+            "kind": "AssocFn",
+            "has_body": true,
+            "selected": false,
+            "required": true,
+            "excluded_by": "core::fmt::Debug"
+        });
+        let mut rec = sample_success_receipt(
+            json!({"kind": "crate", "excluded_traits": ["core::fmt::Debug"]}),
+            json!([]),
+            json!([]),
+        );
+        rec["census"] = json!([
+            {
+                "def_id": 1,
+                "path": "zero",
+                "kind": "Fn",
+                "has_body": true,
+                "selected": true,
+                "required": true
+            },
+            excl_item
+        ]);
+        rec["excluded_items"] = json!([rec["census"][1]]);
+        rec["assumptions"].as_array_mut().unwrap().push(json!(
+            "trait impls excluded via --exclude-trait (core::fmt::Debug) are unverified"
+        ));
+
+        // 1. Clean excluded-trait crate classifies as [SCOPED] with dedicated
+        //    headline and explicit excluded-item breakdown (never "SELECTED
+        //    UNIT ONLY").
+        assert_eq!(classify_success_badge(&rec), AssuranceBadge::Scoped);
+        let card = render_success_card(&rec, plain_opts);
+        assert!(card.contains("[SCOPED] CRATE VERIFIED WITH EXCLUDED TRAITS"), "{card}");
+        assert!(card.contains("1/2 required crate bodies; 1 required items UNVERIFIED"), "{card}");
+        assert!(!card.contains("SELECTED UNIT ONLY"), "{card}");
+        assert!(card.contains("1 required bodies + 0 required owners unverified"), "{card}");
+        assert!(
+            card.contains(
+                "Excluded   : 1 required item(s) excluded via --exclude-trait [core::fmt::Debug]:"
+            ),
+            "{card}"
+        );
+        assert!(
+            card.contains("<E as core::fmt::Debug>::fmt (excluded_by: core::fmt::Debug)"),
+            "{card}"
+        );
+
+        // 2. `--quiet` retains unverified and excluded summary rows.
+        let quiet_card = render_success_card(&rec, quiet_opts);
+        assert!(quiet_card.contains("1 required item(s) unverified"), "{quiet_card}");
+        assert!(
+            quiet_card.contains(
+                "Excluded   : 1 required item(s) excluded via --exclude-trait [core::fmt::Debug]"
+            ),
+            "{quiet_card}"
+        );
+
+        // 3. With spec warnings, `[WARN]` surfaces both unverified counts and
+        //    excluded items.
+        let mut warn_rec = rec.clone();
+        warn_rec["spec_warnings"] = json!([{
+            "code": "unused_spec_binding",
+            "declaration": "Spec.helper",
+            "message": "unused"
+        }]);
+        assert_eq!(classify_success_badge(&warn_rec), AssuranceBadge::Warn);
+        let warn_card = render_success_card(&warn_rec, plain_opts);
+        assert!(warn_card.contains("[WARN] VERIFIED WITH SPEC WARNINGS (crate: 1/2 required crate bodies; 1 UNVERIFIED;"), "{warn_card}");
+        assert!(warn_card.contains("<E as core::fmt::Debug>::fmt"), "{warn_card}");
+
+        // 4. Crate with `--exclude-trait` and 0 matching items still renders as
+        //    `[SCOPED] CRATE VERIFIED WITH EXCLUDED TRAITS` rather than `[OK]`.
+        let mut zero_excl = sample_success_receipt(
+            json!({"kind": "crate", "excluded_traits": ["core::fmt::Debug"]}),
+            json!([]),
+            json!([]),
+        );
+        zero_excl["excluded_items"] = json!([]);
+        assert_eq!(classify_success_badge(&zero_excl), AssuranceBadge::Scoped);
+        let zero_card = render_success_card(&zero_excl, plain_opts);
+        assert!(zero_card.contains("[SCOPED] CRATE VERIFIED WITH EXCLUDED TRAITS"), "{zero_card}");
+        assert!(zero_card.contains("0 excluded items"), "{zero_card}");
+
+        // 5. Malformed, stripped, or internally inconsistent exclusion
+        //    metadata always fails closed to `[TAINTED]` rather than `[OK]` or
+        //    `[SCOPED]`.
+        for mutate in [
+            Box::new(|r: &mut Value| {
+                r["scope"]["excluded_traits"] = json!("core::fmt::Debug");
+            }) as Box<dyn Fn(&mut Value)>,
+            Box::new(|r: &mut Value| {
+                r["scope"]["excluded_traits"] = json!({"trait": "core::fmt::Debug"});
+            }),
+            Box::new(|r: &mut Value| {
+                r["scope"]["excluded_traits"] = json!([]);
+            }),
+            Box::new(|r: &mut Value| {
+                r["scope"]["excluded_traits"] = Value::Null;
+            }),
+            Box::new(|r: &mut Value| {
+                r["scope"]["excluded_traits"] = json!([123]);
+            }),
+            Box::new(|r: &mut Value| {
+                r["scope"]["excluded_traits"] = json!(["   "]);
+            }),
+            Box::new(|r: &mut Value| {
+                r["scope"]["excluded_traits"] = json!(["core::clone::Clone"]);
+                r["excluded_items"] = json!([]);
+            }),
+            Box::new(|r: &mut Value| {
+                r["scope"]["excluded_traits"] = json!(["core::fmt::Display", "core::fmt::Debug"]);
+                r["excluded_items"] = json!([]);
+            }),
+            Box::new(|r: &mut Value| {
+                r["scope"]["excluded_traits"] = json!(["core::fmt::Debug", "core::fmt::Debug"]);
+                r["excluded_items"] = json!([]);
+            }),
+            Box::new(|r: &mut Value| {
+                r["scope"]["excluded_traits"] = json!(["core::fmt::Debug"]);
+                // Missing top-level `excluded_items`.
+            }),
+            Box::new(|r: &mut Value| {
+                r["scope"]["excluded_traits"] = json!(["core::fmt::Debug"]);
+                r["excluded_items"] = Value::Null;
+            }),
+            Box::new(|r: &mut Value| {
+                r["excluded_items"] = json!([]);
+            }),
+            Box::new(|r: &mut Value| {
+                r["excluded_items"] = Value::Null;
+            }),
+            Box::new(|r: &mut Value| {
+                r["excluded_items"] = json!("not-an-array");
+            }),
+            Box::new(|r: &mut Value| {
+                r["scope"]["excluded_traits"] = json!(["core::fmt::Debug"]);
+                r["excluded_items"] = json!(["not-an-object"]);
+            }),
+            Box::new(|r: &mut Value| {
+                r["scope"]["excluded_traits"] = json!(["core::fmt::Debug"]);
+                r["excluded_items"] = json!([{"excluded_by": "core::fmt::Debug"}]);
+            }),
+            Box::new(|r: &mut Value| {
+                r["scope"]["excluded_traits"] = json!(["core::fmt::Debug"]);
+                r["excluded_items"] = json!([{"path": "  ", "excluded_by": "core::fmt::Debug"}]);
+            }),
+            Box::new(|r: &mut Value| {
+                r["scope"]["excluded_traits"] = json!(["core::fmt::Debug"]);
+                r["excluded_items"] = json!([{"path": "foo::bar", "excluded_by": 99}]);
+            }),
+            Box::new(|r: &mut Value| {
+                r["scope"]["excluded_traits"] = json!(["core::fmt::Debug"]);
+                r["excluded_items"] = json!([{
+                    "path": "<E as core::fmt::Debug>::fmt",
+                    "excluded_by": "core::fmt::Debug"
+                }]);
+                // Contradicts `census` where all required items are selected.
+            }),
+            Box::new(|r: &mut Value| {
+                r["excluded_items"] = json!([{
+                    "path": "<E as core::fmt::Debug>::fmt",
+                    "excluded_by": "core::fmt::Debug"
+                }]);
+            }),
+            Box::new(|r: &mut Value| {
+                r["census"][0]["excluded_by"] = json!("core::fmt::Debug");
+                // `selected: true` + `excluded_by` without
+                // `scope.excluded_traits`.
+            }),
+            Box::new(|r: &mut Value| {
+                r["census"][0]["excluded_by"] = json!(123);
+            }),
+            Box::new(|r: &mut Value| {
+                r["scope"]["excluded_traits"] = json!(["core::fmt::Debug"]);
+                r["census"][0]["excluded_by"] = json!("core::fmt::Debug");
+                r["excluded_items"] = json!([r["census"][0].clone()]);
+                // `selected: true` paired with `excluded_by`.
+            }),
+            Box::new(|r: &mut Value| {
+                r["status"] = json!("selected_unit_verified");
+                r["scope"] = json!({
+                    "kind": "selected_unit",
+                    "roots": ["zero"],
+                    "excluded_traits": ["core::fmt::Debug"]
+                });
+                r["excluded_items"] = json!([]);
+            }),
+            Box::new(|r: &mut Value| {
+                r["status"] = json!("selected_unit_verified");
+                r["scope"]["excluded_traits"] = json!(["core::fmt::Debug"]);
+                r["excluded_items"] = json!([]);
+            }),
+        ] {
+            let mut malformed =
+                sample_success_receipt(json!({"kind": "crate"}), json!([]), json!([]));
+            mutate(&mut malformed);
+            assert_eq!(
+                classify_success_badge(&malformed),
+                AssuranceBadge::Tainted,
+                "malformed/inconsistent exclusion receipt must fail closed: {malformed}"
+            );
         }
     }
 }

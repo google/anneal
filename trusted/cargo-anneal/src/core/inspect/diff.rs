@@ -190,6 +190,71 @@ pub fn diff_receipts(
             }
         }
 
+        let b_excl_traits: BTreeSet<&str> =
+            b.scope_excluded_traits.iter().map(String::as_str).collect();
+        let h_excl_traits: BTreeSet<&str> =
+            h.scope_excluded_traits.iter().map(String::as_str).collect();
+        if b_excl_traits != h_excl_traits {
+            let added = h_excl_traits.difference(&b_excl_traits).next().is_some();
+            push(
+                &mut changes,
+                if added { DiffTier::TierA } else { DiffTier::TierB },
+                "scope.excluded_traits",
+                if b.scope_excluded_traits.is_empty() {
+                    "<none>".to_owned()
+                } else {
+                    b.scope_excluded_traits.join(",")
+                },
+                if h.scope_excluded_traits.is_empty() {
+                    "<none>".to_owned()
+                } else {
+                    h.scope_excluded_traits.join(",")
+                },
+                if added {
+                    "new excluded trait(s) introduced in head"
+                } else {
+                    "excluded trait(s) retired in head"
+                },
+            );
+        }
+
+        let b_excl_items: BTreeSet<(&str, &str)> = b
+            .excluded_items
+            .as_deref()
+            .unwrap_or(&[])
+            .iter()
+            .map(|c| (c.path.as_str(), c.excluded_by.as_deref().unwrap_or("")))
+            .collect();
+        let h_excl_items: BTreeSet<(&str, &str)> = h
+            .excluded_items
+            .as_deref()
+            .unwrap_or(&[])
+            .iter()
+            .map(|c| (c.path.as_str(), c.excluded_by.as_deref().unwrap_or("")))
+            .collect();
+        if b_excl_items != h_excl_items {
+            let added = h_excl_items.difference(&b_excl_items).next().is_some();
+            let fmt_excl = |set: &BTreeSet<(&str, &str)>| -> String {
+                if set.is_empty() {
+                    "<none>".to_owned()
+                } else {
+                    set.iter().map(|(p, t)| format!("{p}:{t}")).collect::<Vec<_>>().join(",")
+                }
+            };
+            push(
+                &mut changes,
+                if added { DiffTier::TierA } else { DiffTier::TierB },
+                "excluded_items",
+                fmt_excl(&b_excl_items),
+                fmt_excl(&h_excl_items),
+                if added {
+                    "new excluded required item(s) introduced in head"
+                } else {
+                    "excluded required item(s) retired in head"
+                },
+            );
+        }
+
         if b.experimental != h.experimental {
             let newly_experimental = !b.experimental && h.experimental;
             push(
@@ -543,8 +608,9 @@ pub fn diff_receipts(
 
         if b.audit_mode != h.audit_mode {
             let mode_rank = |m: Option<&str>| match m {
-                Some("paranoid") => 2u8,
-                Some("strict" | "ndjson_comparator") => 1,
+                Some("ndjson_comparator") => 3u8,
+                Some("paranoid") => 2,
+                Some("strict") => 1,
                 _ => 0,
             };
             let regressed = mode_rank(h.audit_mode.as_deref()) < mode_rank(b.audit_mode.as_deref());
@@ -772,8 +838,8 @@ pub fn diff_receipts(
             );
         }
         if b.shards != h.shards {
-            let fmt_shards = |sh: Option<&crate::core::inspect::schema::ReceiptShardsManifest>| {
-                match sh {
+            let fmt_shards =
+                |sh: Option<&crate::core::inspect::schema::ReceiptShardsManifest>| match sh {
                     None => "<none>".to_owned(),
                     Some(m) => format!(
                         "{} shard(s), {} body(s), {} SCC(s) ({} cyclic), id_tree={}",
@@ -783,8 +849,7 @@ pub fn diff_receipts(
                         m.cyclic_sccs,
                         m.id_tree_sha256
                     ),
-                }
-            };
+                };
             push(
                 &mut changes,
                 DiffTier::TierC,
@@ -1142,6 +1207,139 @@ pub fn diff_receipts(
                 b.stdlib_crate.as_deref().unwrap_or("<none>").to_owned(),
                 h.stdlib_crate.as_deref().unwrap_or("<none>").to_owned(),
                 "target stdlib crate configuration changed",
+            );
+        }
+        if b.mir_preserve_ub != h.mir_preserve_ub {
+            push(
+                &mut changes,
+                if !h.mir_preserve_ub { DiffTier::TierA } else { DiffTier::TierB },
+                "configuration.mir_preserve_ub",
+                b.mir_preserve_ub.to_string(),
+                h.mir_preserve_ub.to_string(),
+                if !h.mir_preserve_ub {
+                    "MIR UB-preservation disabled in head"
+                } else {
+                    "MIR UB-preservation enabled in head"
+                },
+            );
+        }
+        if b.opt_level != h.opt_level {
+            push(
+                &mut changes,
+                if h.opt_level != 0 { DiffTier::TierA } else { DiffTier::TierB },
+                "configuration.opt_level",
+                b.opt_level.to_string(),
+                h.opt_level.to_string(),
+                if h.opt_level != 0 {
+                    "non-zero opt_level in head"
+                } else {
+                    "opt_level restored to 0 in head"
+                },
+            );
+        }
+        if b.debug_assertions != h.debug_assertions {
+            push(
+                &mut changes,
+                if h.debug_assertions { DiffTier::TierA } else { DiffTier::TierB },
+                "configuration.debug_assertions",
+                b.debug_assertions.to_string(),
+                h.debug_assertions.to_string(),
+                if h.debug_assertions {
+                    "debug_assertions enabled in head"
+                } else {
+                    "debug_assertions disabled in head"
+                },
+            );
+        }
+        let cfg_tier = if require_unchanged_specs { DiffTier::TierA } else { DiffTier::TierB };
+        for (field, bv, hv, note) in [
+            ("configuration.crate_name", &b.crate_name, &h.crate_name, "crate name changed"),
+            ("configuration.crate_root", &b.crate_root, &h.crate_root, "crate root path changed"),
+            ("configuration.crate_type", &b.crate_type, &h.crate_type, "crate type changed"),
+            ("configuration.panic", &b.panic, &h.panic, "panic strategy changed"),
+            ("configuration.edition", &b.edition, &h.edition, "Rust edition changed"),
+            ("configuration.target", &b.target, &h.target, "compilation target triple changed"),
+            ("configuration.endian", &b.endian, &h.endian, "target endianness changed"),
+        ] {
+            if bv != hv {
+                push(&mut changes, cfg_tier, field, bv.clone(), hv.clone(), note);
+            }
+        }
+        if b.overflow_checks != h.overflow_checks {
+            push(
+                &mut changes,
+                cfg_tier,
+                "configuration.overflow_checks",
+                b.overflow_checks.to_string(),
+                h.overflow_checks.to_string(),
+                "overflow_checks compilation flag changed",
+            );
+        }
+        if b.pointer_bits != h.pointer_bits {
+            push(
+                &mut changes,
+                cfg_tier,
+                "configuration.pointer_bits",
+                b.pointer_bits.to_string(),
+                h.pointer_bits.to_string(),
+                "target pointer width changed",
+            );
+        }
+        let b_cfg: BTreeSet<&str> = b.cfg.iter().map(String::as_str).collect();
+        let h_cfg: BTreeSet<&str> = h.cfg.iter().map(String::as_str).collect();
+        if b_cfg != h_cfg {
+            let fmt_set = |set: &BTreeSet<&str>| -> String {
+                if set.is_empty() {
+                    "<none>".to_owned()
+                } else {
+                    set.iter().copied().collect::<Vec<_>>().join(",")
+                }
+            };
+            push(
+                &mut changes,
+                cfg_tier,
+                "configuration.cfg",
+                fmt_set(&b_cfg),
+                fmt_set(&h_cfg),
+                "compilation --cfg flags changed",
+            );
+        }
+        if b.env != h.env {
+            let fmt_env = |m: &BTreeMap<String, String>| -> String {
+                if m.is_empty() {
+                    "<none>".to_owned()
+                } else {
+                    m.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join(",")
+                }
+            };
+            push(
+                &mut changes,
+                cfg_tier,
+                "configuration.env",
+                fmt_env(&b.env),
+                fmt_env(&h.env),
+                "compilation environment variables changed",
+            );
+        }
+        let b_decl_src: BTreeSet<&str> =
+            b.declared_source_files.iter().map(String::as_str).collect();
+        let h_decl_src: BTreeSet<&str> =
+            h.declared_source_files.iter().map(String::as_str).collect();
+        if b_decl_src != h_decl_src {
+            let fmt_set = |set: &BTreeSet<&str>| -> String {
+                if set.is_empty() {
+                    "<none>".to_owned()
+                } else {
+                    set.iter().copied().collect::<Vec<_>>().join(",")
+                }
+            };
+            push(
+                &mut changes,
+                cfg_tier,
+                "configuration.declared_source_files",
+                fmt_set(&b_decl_src),
+                fmt_set(&h_decl_src),
+                "declared source file list changed",
             );
         }
         if b.replayed_declarations != h.replayed_declarations {
@@ -2996,12 +3194,140 @@ mod tests {
             parse_and_validate_receipt(&serde_json::to_vec(&perm_b_json).unwrap()).unwrap();
         let perm_diff = diff_receipts(&perm_a, &perm_b, false);
         assert!(
-            !perm_diff
-                .changes
-                .iter()
-                .any(|c| c.field == "observed_anneal_unstable_features"),
+            !perm_diff.changes.iter().any(|c| c.field == "observed_anneal_unstable_features"),
             "{:?}",
             perm_diff.changes
         );
+    }
+
+    #[test]
+    fn diffs_configuration_fields_excluded_traits_and_comparator_downgrades() {
+        let parse = |v: &serde_json::Value| {
+            parse_and_validate_receipt(&serde_json::to_vec(v).unwrap()).unwrap()
+        };
+        let base_json = sample_success_json();
+        let base = parse(&base_json);
+
+        // Compilation configuration changes surface as Tier B by default and
+        // Tier A under `--require-unchanged-specs`.
+        let mut cfg_head_json = base_json.clone();
+        cfg_head_json["configuration"]["cfg"] = json!(["feature=\"stub\""]);
+        cfg_head_json["configuration"]["env"] = json!({"TARGET_MODE": "stub"});
+        cfg_head_json["configuration"]["overflow_checks"] = json!(false);
+        cfg_head_json["configuration"]["panic"] = json!("abort");
+        cfg_head_json["configuration"]["edition"] = json!("2021");
+        cfg_head_json["configuration"]["target"] = json!("aarch64-unknown-linux-gnu");
+        cfg_head_json["configuration"]["crate_type"] = json!("bin");
+        cfg_head_json["configuration"]["crate_name"] = json!("scalar_alt");
+        cfg_head_json["configuration"]["crate_root"] = json!("src/main.rs");
+        cfg_head_json["configuration"]["declared_source_files"] = json!(["src/main.rs"]);
+        let cfg_head = parse(&cfg_head_json);
+        let cfg_diff_b = diff_receipts(&base, &cfg_head, false);
+        assert!(!cfg_diff_b.has_regressions, "{:?}", cfg_diff_b.changes);
+        let cfg_diff_a = diff_receipts(&base, &cfg_head, true);
+        assert!(cfg_diff_a.has_regressions, "{:?}", cfg_diff_a.changes);
+        for field in [
+            "configuration.cfg",
+            "configuration.env",
+            "configuration.overflow_checks",
+            "configuration.panic",
+            "configuration.edition",
+            "configuration.target",
+            "configuration.crate_type",
+            "configuration.crate_name",
+            "configuration.crate_root",
+            "configuration.declared_source_files",
+        ] {
+            assert!(
+                cfg_diff_b.changes.iter().any(|c| c.field == field && c.tier == DiffTier::TierB),
+                "expected Tier B for `{field}`: {:?}",
+                cfg_diff_b.changes
+            );
+            assert!(
+                cfg_diff_a.changes.iter().any(|c| c.field == field && c.tier == DiffTier::TierA),
+                "expected Tier A under --require-unchanged-specs for `{field}`: {:?}",
+                cfg_diff_a.changes
+            );
+        }
+
+        // Disabling `mir_preserve_ub`, raising `opt_level`, or enabling
+        // `debug_assertions` is always Tier A.
+        let mut ub_head_json = base_json.clone();
+        ub_head_json["configuration"]["mir_preserve_ub"] = json!(false);
+        ub_head_json["configuration"]["opt_level"] = json!(2);
+        ub_head_json["configuration"]["debug_assertions"] = json!(true);
+        let ub_diff = diff_receipts(&base, &parse(&ub_head_json), false);
+        assert!(ub_diff.has_regressions);
+        for field in [
+            "configuration.mir_preserve_ub",
+            "configuration.opt_level",
+            "configuration.debug_assertions",
+        ] {
+            assert!(
+                ub_diff.changes.iter().any(|c| c.field == field && c.tier == DiffTier::TierA),
+                "expected Tier A for `{field}`: {:?}",
+                ub_diff.changes
+            );
+        }
+
+        // Replacing `ndjson_comparator` (with recorded kernel digests) with
+        // digest-less `paranoid` must be flagged as a Tier A regression.
+        let mut ndjson_base_json = sample_ndjson_success_json();
+        ndjson_base_json["spec_warnings"] = json!([]);
+        ndjson_base_json["audit"]["specWarnings"] = json!([]);
+        ndjson_base_json["audit"]["checkedAlternateProofs"] = json!(0);
+        ndjson_base_json["audit"]["kernelsPassed"] = json!(["con-ron"]);
+        let mut paranoid_head_json = base_json.clone();
+        paranoid_head_json["audit"]["auditMode"] = json!("paranoid");
+        paranoid_head_json["audit"]["kernelsPassed"] = json!(["con-ron", "nanoda"]);
+        paranoid_head_json["audit"]["paranoidQuorum"] = json!(true);
+        let mode_diff =
+            diff_receipts(&parse(&ndjson_base_json), &parse(&paranoid_head_json), false);
+        assert!(mode_diff.has_regressions, "{:?}", mode_diff.changes);
+        assert!(
+            mode_diff
+                .changes
+                .iter()
+                .any(|c| c.field == "audit.auditMode" && c.tier == DiffTier::TierA),
+            "{:?}",
+            mode_diff.changes
+        );
+
+        // Adding excluded traits/items is Tier A; retiring them is Tier B.
+        let mut excl_json = base_json.clone();
+        excl_json["scope"]["excluded_traits"] = json!(["core::fmt::Debug"]);
+        let excl_item = json!({
+            "def_id": 2,
+            "path": "<E as core::fmt::Debug>::fmt",
+            "kind": "AssocFn",
+            "has_body": true,
+            "selected": false,
+            "required": true,
+            "excluded_by": "core::fmt::Debug"
+        });
+        excl_json["census"].as_array_mut().unwrap().push(excl_item.clone());
+        excl_json["excluded_items"] = json!([excl_item]);
+        excl_json["assumptions"].as_array_mut().unwrap().push(json!(
+            "trait impls excluded via --exclude-trait (core::fmt::Debug) are unverified"
+        ));
+        let excl = parse(&excl_json);
+        let added_excl = diff_receipts(&base, &excl, false);
+        assert!(added_excl.has_regressions, "{:?}", added_excl.changes);
+        for field in ["scope.excluded_traits", "excluded_items"] {
+            assert!(
+                added_excl.changes.iter().any(|c| c.field == field && c.tier == DiffTier::TierA),
+                "expected Tier A for `{field}`: {:?}",
+                added_excl.changes
+            );
+        }
+        let retired_excl = diff_receipts(&excl, &base, false);
+        assert!(!retired_excl.has_regressions, "{:?}", retired_excl.changes);
+        for field in ["scope.excluded_traits", "excluded_items"] {
+            assert!(
+                retired_excl.changes.iter().any(|c| c.field == field && c.tier == DiffTier::TierB),
+                "expected Tier B for `{field}`: {:?}",
+                retired_excl.changes
+            );
+        }
     }
 }

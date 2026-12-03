@@ -23,6 +23,10 @@ pub enum TaintAxis {
     },
 }
 
+fn is_zero(n: &usize) -> bool {
+    *n == 0
+}
+
 /// Axis 2: Verified subject scope.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -33,6 +37,13 @@ pub enum ScopeAxis {
         selected_bodies: usize,
         /// Total compiler census items recorded during capture.
         census_items: usize,
+        /// Sorted list of traits excluded via `--exclude-trait`, if any.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        excluded_traits: Vec<String>,
+        /// Count of required compiler census items excluded via
+        /// `--exclude-trait`.
+        #[serde(default, skip_serializing_if = "is_zero")]
+        excluded_items: usize,
     },
     /// Scoped verification targeting explicit selected roots (`selected_unit`).
     SelectedUnits {

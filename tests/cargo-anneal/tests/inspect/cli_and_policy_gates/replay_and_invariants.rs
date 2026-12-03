@@ -101,7 +101,11 @@ pub(super) fn envelope_replay_and_model_relation(tmp: &Path) {
         run_inspect(&[dup_k_path.to_str().unwrap(), "--require-kernel-replay", "1"], None)
             .status
             .code(),
-        Some(0)
+        Some(1)
+    );
+    assert_eq!(
+        run_inspect(&[dup_k_path.to_str().unwrap(), "--passive"], None).status.code(),
+        Some(1)
     );
 }
 
@@ -260,4 +264,261 @@ fn strict_json_caps_escaped_pointers_and_diff_gates() {
     fs::write(&tp, serde_json::to_vec(&head).unwrap()).unwrap();
     let nr = run_inspect(&["--diff", bs, tp.to_str().unwrap(), "--no-regressions"], None);
     assert_eq!(nr.status.code(), Some(1), "{nr:?}");
+}
+
+#[test]
+fn cli_enforces_configuration_replay_excluded_traits_sources_and_structural_fields() {
+    let tmp = tempfile::tempdir().unwrap();
+    let d = tmp.path();
+    let (base, ..) = sample_receipt_bundle(&d.join("art"));
+    let base_path = d.join("base.json");
+    fs::write(&base_path, serde_json::to_vec(&base).unwrap()).unwrap();
+    let bs = base_path.to_str().unwrap();
+
+    // 1. Spoofed `mir_preserve_ub: false` and smuggled `cfg` fail under
+    //    `--unknown-fields=deny`.
+    let mut bad_ub = base.clone();
+    bad_ub["configuration"]["mir_preserve_ub"] = json!(false);
+    chk(d, "bad_ub.json", &bad_ub, &["--unknown-fields", "deny"], 1, "mir_preserve_ub");
+
+    let mut smuggled_cfg = base.clone();
+    smuggled_cfg["configuration"]["cfg"] = json!({"smuggled": true});
+    chk(
+        d,
+        "smuggled_cfg.json",
+        &smuggled_cfg,
+        &["--unknown-fields", "deny"],
+        2,
+        "/configuration/cfg",
+    );
+
+    // 2. `--cfg` and `env` compilation changes fail `--diff` with
+    //    `--no-regressions` and `--require-unchanged-specs`.
+    let mut cfg_head = base.clone();
+    cfg_head["configuration"]["cfg"] = json!(["feature=\"stub\""]);
+    cfg_head["configuration"]["env"] = json!({"MODE": "stub"});
+    let cfg_head_path = d.join("cfg_head.json");
+    fs::write(&cfg_head_path, serde_json::to_vec(&cfg_head).unwrap()).unwrap();
+    let cfg_diff = run_inspect(
+        &[
+            "--diff",
+            bs,
+            cfg_head_path.to_str().unwrap(),
+            "--no-regressions",
+            "--require-unchanged-specs",
+            "--format",
+            "json",
+        ],
+        None,
+    );
+    assert_eq!(cfg_diff.status.code(), Some(1), "{cfg_diff:?}");
+    let cfg_diff_json: Value = serde_json::from_slice(&cfg_diff.stdout).unwrap();
+    assert_eq!(cfg_diff_json["has_regressions"], json!(true));
+    for field in ["configuration.cfg", "configuration.env"] {
+        assert!(
+            cfg_diff_json["changes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|c| c["field"] == field && c["tier"] == "tier_a"),
+            "missing Tier A `{field}`: {cfg_diff_json}"
+        );
+    }
+
+    // 3. Spoofed `auditMode: "paranoid"` with fabricated kernels fails
+    //    `--require-kernel-replay 4`, and replacing `ndjson_comparator`
+    //    (with recorded kernel digests) with digest-less `paranoid` fails
+    //    `--diff --no-regressions`.
+    let mut spoof_para = base.clone();
+    spoof_para["audit"]["auditMode"] = json!("paranoid");
+    spoof_para["audit"]["kernelsPassed"] = json!(["fake1", "fake2", "fake3", "fake4"]);
+    spoof_para["audit"]["kernelsSkipped"] = json!(["fake1"]);
+    spoof_para["audit"]["paranoidQuorum"] = json!(true);
+    chk(
+        d,
+        "spoof_para.json",
+        &spoof_para,
+        &["--unknown-fields", "deny", "--require-kernel-replay", "4"],
+        1,
+        "unknown audit kernel",
+    );
+
+    let mut ndjson_base = base.clone();
+    let h = json!("a".repeat(64));
+    let na = ndjson_base["audit"].as_object_mut().unwrap();
+    na.insert("auditMode".into(), json!("ndjson_comparator"));
+    na.insert("expectedConeDeclarations".into(), json!(5));
+    na.insert("pinnedPrimitivesCount".into(), json!(39));
+    na.insert("sysrootPinnedDeclarations".into(), json!(10));
+    na.insert("paranoidQuorum".into(), json!(false));
+    na.insert("kernelsPassed".into(), json!(["con-ron"]));
+    na.insert("specWarnings".into(), json!([]));
+    for k in [
+        "expectedConeSha256",
+        "proofNdjsonSha256",
+        "initPrimitivesSha256",
+        "sysrootPinsSha256",
+        "leanexportSha256",
+        "nanodaBinSha256",
+        "conRonSha256",
+    ] {
+        na.insert(k.into(), h.clone());
+    }
+    let tm = "initPrimitives,targetConsts,sysrootPins,exportExpected,exportProof,rustCompare,\
+              nanoda,conRon,paranoidQuorum,total"
+        .split(',')
+        .map(|k| (k.into(), json!(1)))
+        .collect();
+    na.insert("timingMs".into(), Value::Object(tm));
+    let ndjson_path = d.join("ndjson_base.json");
+    fs::write(&ndjson_path, serde_json::to_vec(&ndjson_base).unwrap()).unwrap();
+
+    let mut digestless_para = base.clone();
+    digestless_para["audit"]["auditMode"] = json!("paranoid");
+    digestless_para["audit"]["kernelsPassed"] = json!(["con-ron", "nanoda"]);
+    digestless_para["audit"]["paranoidQuorum"] = json!(true);
+    let para_path = d.join("digestless_para.json");
+    fs::write(&para_path, serde_json::to_vec(&digestless_para).unwrap()).unwrap();
+    let mode_diff = run_inspect(
+        &[
+            "--diff",
+            ndjson_path.to_str().unwrap(),
+            para_path.to_str().unwrap(),
+            "--unknown-fields",
+            "deny",
+            "--no-regressions",
+        ],
+        None,
+    );
+    assert_eq!(mode_diff.status.code(), Some(1), "{mode_diff:?}");
+    assert!(
+        String::from_utf8_lossy(&mode_diff.stdout).contains("audit.auditMode"),
+        "{mode_diff:?}"
+    );
+
+    // 4. Valid `--exclude-trait core::fmt::Debug` receipt passes default
+    //    `inspect --unknown-fields=deny`, surfaces exclusions in profile JSON,
+    //    and fails `--require-crate-scope`.
+    let mut excl = base.clone();
+    excl["scope"]["excluded_traits"] = json!(["core::fmt::Debug"]);
+    let excl_item = json!({
+        "def_id": 2,
+        "path": "<E as core::fmt::Debug>::fmt",
+        "kind": "AssocFn",
+        "has_body": true,
+        "selected": false,
+        "required": true,
+        "excluded_by": "core::fmt::Debug"
+    });
+    excl["census"].as_array_mut().unwrap().push(excl_item.clone());
+    excl["excluded_items"] = json!([excl_item]);
+    excl["assumptions"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("trait impls excluded via --exclude-trait (core::fmt::Debug) are unverified"));
+    let excl_out = chk(
+        d,
+        "excl.json",
+        &excl,
+        &["--unknown-fields", "deny", "--format", "json"],
+        0,
+        "core::fmt::Debug",
+    );
+    let excl_json: Value = serde_json::from_slice(&excl_out.stdout).unwrap();
+    assert_eq!(excl_json["profile"]["scope"]["excluded_traits"], json!(["core::fmt::Debug"]));
+    assert_eq!(excl_json["profile"]["scope"]["excluded_items"], json!(1));
+    chk(d, "excl_gate.json", &excl, &["--require-crate-scope"], 1, "excludes trait(s)");
+
+    // Explicit `null` for `scope.excluded_traits` (crate or selected_unit) or
+    // `excluded_items` fails operationally (exit 2).
+    let mut null_excl_traits = base.clone();
+    null_excl_traits["scope"]["excluded_traits"] = Value::Null;
+    chk(
+        d,
+        "null_excl_traits.json",
+        &null_excl_traits,
+        &["--unknown-fields", "deny"],
+        2,
+        "/scope/excluded_traits",
+    );
+    let mut null_unit_excl = base.clone();
+    null_unit_excl["status"] = json!("selected_unit_verified");
+    null_unit_excl["scope"] =
+        json!({"kind": "selected_unit", "roots": ["demo::zero"], "excluded_traits": Value::Null});
+    null_unit_excl["audit"]["canonicalRoot"] = json!("Trusted.MirSemantics.UnitTheorem");
+    chk(
+        d,
+        "null_unit_excl.json",
+        &null_unit_excl,
+        &["--unknown-fields", "deny"],
+        2,
+        "/scope/excluded_traits",
+    );
+    let mut null_excl_items = base.clone();
+    null_excl_items["excluded_items"] = Value::Null;
+    chk(
+        d,
+        "null_excl_items.json",
+        &null_excl_items,
+        &["--unknown-fields", "deny"],
+        2,
+        "/excluded_items",
+    );
+    let mut null_paranoid_quorum = base.clone();
+    null_paranoid_quorum["audit"]["paranoidQuorum"] = Value::Null;
+    chk(
+        d,
+        "null_paranoid_quorum.json",
+        &null_paranoid_quorum,
+        &["--unknown-fields", "deny"],
+        2,
+        "/audit/paranoidQuorum",
+    );
+
+    // 5. Omitted or empty `audit.sources` fails invariant checks (exit 1), and
+    //    explicit `"audit.sources": null` fails operationally (exit 2).
+    let mut omitted_sources = base.clone();
+    omitted_sources["audit"].as_object_mut().unwrap().remove("sources");
+    chk(
+        d,
+        "omitted_sources.json",
+        &omitted_sources,
+        &["--unknown-fields", "deny"],
+        1,
+        "`audit.sources` is missing",
+    );
+    let mut empty_sources = base.clone();
+    empty_sources["audit"]["sources"] = json!([]);
+    chk(
+        d,
+        "empty_sources.json",
+        &empty_sources,
+        &["--unknown-fields", "deny"],
+        1,
+        "contains no `specification` module",
+    );
+    let mut null_sources = base.clone();
+    null_sources["audit"]["sources"] = Value::Null;
+    chk(d, "null_sources.json", &null_sources, &["--unknown-fields", "deny"], 2, "/audit/sources");
+
+    // 6. Smuggled keys inside `audit.graph` or `audit.moduleIdentities` fail
+    //    under `--unknown-fields=deny`.
+    let mut smuggled_graph = base;
+    smuggled_graph["audit"]["graph"] = json!({
+        "Captured": [{
+            "module": "Init.Prelude",
+            "importAll": false,
+            "isExported": true,
+            "isMeta": false,
+            "smuggled": true
+        }]
+    });
+    chk(
+        d,
+        "smuggled_graph.json",
+        &smuggled_graph,
+        &["--unknown-fields", "deny"],
+        2,
+        "/audit/graph/Captured/0/smuggled",
+    );
 }

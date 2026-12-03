@@ -466,6 +466,9 @@ fn assurance_qualification_tags(receipt: &ParsedReceipt) -> Vec<String> {
         if !s.correspondence_applicable {
             tags.push("correspondence=inapplicable".to_owned());
         }
+        if !s.scope_excluded_traits.is_empty() {
+            tags.push("scope=excluded_traits".to_owned());
+        }
     }
     tags
 }
@@ -703,8 +706,23 @@ fn render_human(
         // so `census_items` is not a count of bodies and must not be rendered
         // as the denominator of a body ratio.
         let scope_str = match &env.profile.scope {
-            ScopeAxis::WholeCrate { selected_bodies, census_items } => {
-                format!("crate ({selected_bodies} selected body(s), {census_items} census item(s))")
+            ScopeAxis::WholeCrate {
+                selected_bodies,
+                census_items,
+                excluded_traits,
+                excluded_items,
+            } => {
+                if excluded_traits.is_empty() && *excluded_items == 0 {
+                    format!(
+                        "crate ({selected_bodies} selected body(s), {census_items} census item(s))"
+                    )
+                } else {
+                    format!(
+                        "crate ({selected_bodies} selected body(s), {census_items} census item(s), \
+                         excluded_traits=[{}], {excluded_items} excluded item(s))",
+                        sanitize_inline_string(&excluded_traits.join(", "))
+                    )
+                }
             }
             ScopeAxis::SelectedUnits { roots, instantiations, selected_bodies, census_items } => {
                 format!(
@@ -950,11 +968,7 @@ fn render_ledger(
                     .map(|e| sanitize_inline_string(&format!("{}:{}", e.id, e.source.as_str())))
                     .collect();
                 let _ = writeln!(out, "stability_channel={}", s.stability_channel().as_str());
-                let _ = writeln!(
-                    out,
-                    "observed_anneal_unstable_features={}",
-                    entries.join(",")
-                );
+                let _ = writeln!(out, "observed_anneal_unstable_features={}", entries.join(","));
             }
             if let Some(pa) = &s.permitted_axioms {
                 let _ = writeln!(out, "permitted_axioms={}", sanitize_inline_string(&pa.join(",")));
@@ -1028,6 +1042,18 @@ fn render_ledger(
                 let _ = writeln!(out, "crate.stdlib_crate={}", SanitizedInline(sc));
             }
             let _ = writeln!(out, "scope.kind={}", SanitizedInline(&s.scope_kind));
+            if !s.scope_excluded_traits.is_empty() {
+                let _ = writeln!(
+                    out,
+                    "scope.excluded_traits={}",
+                    sanitize_inline_string(&s.scope_excluded_traits.join(","))
+                );
+                let _ = writeln!(
+                    out,
+                    "counts.excluded_items={}",
+                    s.excluded_items.as_ref().map_or(0, Vec::len)
+                );
+            }
             let _ =
                 writeln!(out, "elaboration_sandbox={}", SanitizedInline(&s.elaboration_sandbox));
             let _ = writeln!(out, "audit.theorem={}", SanitizedInline(&s.theorem));
@@ -1191,6 +1217,14 @@ fn render_markdown(
             s.selected.len(),
             s.census.len()
         );
+        if !s.scope_excluded_traits.is_empty() {
+            let _ = writeln!(
+                out,
+                "| Excluded Traits | {} ({} excluded item(s)) |",
+                format_gfm_code_cell(&s.scope_excluded_traits.join(", ")),
+                s.excluded_items.as_ref().map_or(0, Vec::len)
+            );
+        }
         let _ = writeln!(out, "| Containment | {} |", format_gfm_code_cell(&s.elaboration_sandbox));
         let _ = writeln!(
             out,
@@ -1206,10 +1240,8 @@ fn render_markdown(
         if !s.observed_anneal_unstable_features.is_empty() {
             let sorted: BTreeSet<&crate::core::unstable::ObservedUnstableFeature> =
                 s.observed_anneal_unstable_features.iter().collect();
-            let entries: Vec<String> = sorted
-                .into_iter()
-                .map(|e| format!("{}:{}", e.id, e.source.as_str()))
-                .collect();
+            let entries: Vec<String> =
+                sorted.into_iter().map(|e| format!("{}:{}", e.id, e.source.as_str())).collect();
             let _ = writeln!(
                 out,
                 "| Stability Channel | {} ({}) |",
@@ -1872,7 +1904,9 @@ mod tests {
 
         let human = render_inspection(&env, None, &[], &RenderOptions::default());
         assert!(
-            human.contains("  stability_channel: unstable (mir_alloc:cartridge, spec_models:dependency)\n"),
+            human.contains(
+                "  stability_channel: unstable (mir_alloc:cartridge, spec_models:dependency)\n"
+            ),
             "{human}"
         );
 

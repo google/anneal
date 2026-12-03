@@ -70,6 +70,16 @@ const ALLOWED_CLAIM_KINDS: &[&str] = &["exact_refines", "sound_refines", "pure_s
 const ALLOWED_PROVENANCE_TAINTS: &[&str] =
     &["assumed_seams_present", "choice_total_false", "vendor_upstream_patches_present"];
 const ALLOWED_PROVENANCE_SCOPES: &[&str] = &["full_gate", "partial_gate"];
+const ALLOWED_CRATE_TYPES: &[&str] = &["lib", "bin"];
+const ALLOWED_PANIC_STRATEGIES: &[&str] = &["unwind", "abort"];
+const ALLOWED_ENDIANS: &[&str] = &["little", "big"];
+const ALLOWED_AUDIT_MODES: &[&str] = &["ndjson_comparator", "strict", "paranoid"];
+const ALLOWED_NDJSON_KERNELS: &[&str] = &["nanoda_bin", "con-ron", "con-leche", "lean4lean"];
+const ALLOWED_LEGACY_AUDIT_KERNELS: &[&str] =
+    &["lean4", "nanoda", "nanoda_bin", "con-ron", "con-leche", "lean4lean"];
+const ALLOWED_EXCLUDED_TRAITS: &[&str] =
+    &["core::error::Error", "core::fmt::Debug", "core::fmt::Display"];
+const EXCLUDED_TRAIT_ASSUMPTION_PREFIX: &str = "trait impls excluded via --exclude-trait";
 /// Exact `correspondence_provenance.reason` that `cargo anneal verify` records
 /// for a pinned Profile v1 run. Pass 2 provenance is no longer compiled into
 /// `cargo-anneal`, so the receipt binds no Pass 2 artifacts and instead points
@@ -104,7 +114,7 @@ pub struct PolicyRequirements {
     /// Fail unless `taint_reasons` is empty (enabled by [`Default`]; disabled
     /// by [`PolicyRequirements::passive`]).
     pub require_untainted: bool,
-    /// Fail unless `scope.kind == "crate"`.
+    /// Fail unless `scope.kind == "crate"` without `scope.excluded_traits`.
     pub require_crate_scope: bool,
     /// Fail unless `elaboration_sandbox != "none"`.
     pub require_containment: bool,
@@ -426,6 +436,8 @@ pub struct ReceiptCensusItem {
     pub required: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub assumed_stub_reason: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub excluded_by: Option<String>,
 }
 
 /// Typed phase timings (`timing_ms`).
@@ -540,11 +552,25 @@ pub struct SuccessReceipt {
     pub scope_kind: String,
     pub scope_roots: Vec<String>,
     pub scope_instantiations: Vec<ScopeInstantiation>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub scope_excluded_traits: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub excluded_items: Option<Vec<ReceiptCensusItem>>,
+    pub crate_root: String,
     pub crate_name: String,
     pub crate_type: String,
     pub panic: String,
     pub edition: String,
     pub target: String,
+    pub cfg: Vec<String>,
+    pub env: BTreeMap<String, String>,
+    pub opt_level: u64,
+    pub debug_assertions: bool,
+    pub overflow_checks: bool,
+    pub mir_preserve_ub: bool,
+    pub pointer_bits: u64,
+    pub endian: String,
+    pub declared_source_files: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stdlib_crate: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -786,11 +812,19 @@ impl ReceiptEnvelope {
                         record.incomplete_observed.join(", ")
                     ));
                 }
-                if policy.require_crate_scope && s.scope_kind != "crate" {
-                    failures.push(format!(
-                        "receipt scope is `{}`, expected whole-crate scope `crate`",
-                        s.scope_kind
-                    ));
+                if policy.require_crate_scope {
+                    if s.scope_kind != "crate" {
+                        failures.push(format!(
+                            "receipt scope is `{}`, expected whole-crate scope `crate`",
+                            s.scope_kind
+                        ));
+                    } else if !s.scope_excluded_traits.is_empty() {
+                        failures.push(format!(
+                            "receipt scope `crate` excludes trait(s) ({}), failing \
+                             --require-crate-scope",
+                            s.scope_excluded_traits.join(", ")
+                        ));
+                    }
                 }
                 if policy.require_containment && s.elaboration_sandbox == "none" {
                     failures.push(
@@ -800,25 +834,36 @@ impl ReceiptEnvelope {
                 }
                 // Under `--check` (default), require at least one passing
                 // replay kernel even without `--require-kernel-replay`.
+                // Requiring 2+ kernels demands `ndjson_comparator` audit
+                // metadata with recorded kernel digests.
                 let min_k = policy.require_kernel_replay.unwrap_or(0).max(u64::from(policy.check));
                 if min_k > 0 {
-                    let count = if s.is_multi_kernel() {
-                        let unique: BTreeSet<&str> = s
-                            .kernels_passed
-                            .iter()
-                            .map(|k| k.trim())
-                            .filter(|k| !k.is_empty())
-                            .collect();
-                        unique.len() as u64
-                    } else if s.replay {
-                        1
-                    } else {
-                        0
-                    };
-                    if count < min_k {
+                    let is_ndjson_comparator = s.audit_mode.as_deref() == Some("ndjson_comparator");
+                    if min_k >= 2 && !is_ndjson_comparator {
                         failures.push(format!(
-                            "receipt verified {count} replay kernel(s), below required {min_k}"
+                            "--require-kernel-replay {min_k} requires `ndjson_comparator` audit \
+                             evidence with recorded kernel digests (got auditMode `{}`)",
+                            s.audit_mode.as_deref().unwrap_or("<none>")
                         ));
+                    } else {
+                        let count = if s.is_multi_kernel() {
+                            let unique: BTreeSet<&str> = s
+                                .kernels_passed
+                                .iter()
+                                .map(|k| k.trim())
+                                .filter(|k| !k.is_empty())
+                                .collect();
+                            unique.len() as u64
+                        } else if s.replay {
+                            1
+                        } else {
+                            0
+                        };
+                        if count < min_k {
+                            failures.push(format!(
+                                "receipt verified {count} replay kernel(s), below required {min_k}"
+                            ));
+                        }
                     }
                 }
                 if let Some(allowed) = &policy.allowed_axioms {
@@ -1132,17 +1177,46 @@ fn parse_success_receipt(
     let scope_obj = root.req_obj("scope")?;
     let mut scope = ObjectCursor::nested("/scope", scope_obj);
     let scope_kind = scope.req_str("kind")?.to_owned();
-    let (scope_roots, scope_instantiations) = match scope_kind.as_str() {
+    let (scope_roots, scope_instantiations, scope_excluded_traits) = match scope_kind.as_str() {
         "crate" => {
             if !status.ends_with("crate_verified") {
                 violations.push(format!("scope.kind `crate` contradicts status `{status}`"));
             }
-            (Vec::new(), Vec::new())
+            let excluded_traits = match scope.get("excluded_traits") {
+                None => Vec::new(),
+                Some(Value::Array(arr)) => {
+                    let list = parse_str_list(arr, "/scope/excluded_traits")?;
+                    if list.is_empty() {
+                        violations.push(
+                            "`/scope/excluded_traits` must be omitted rather than empty".into(),
+                        );
+                    }
+                    validate_sorted_subset(
+                        "/scope/excluded_traits",
+                        &list,
+                        ALLOWED_EXCLUDED_TRAITS,
+                        violations,
+                    );
+                    list
+                }
+                Some(_) => return Err("field `/scope/excluded_traits` must be an array".into()),
+            };
+            (Vec::new(), Vec::new(), excluded_traits)
         }
         "selected_unit" => {
             if !status.ends_with("selected_unit_verified") {
                 violations
                     .push(format!("scope.kind `selected_unit` contradicts status `{status}`"));
+            }
+            match scope.get("excluded_traits") {
+                None => {}
+                Some(Value::Array(_)) => {
+                    violations.push(
+                        "`scope.excluded_traits` is only valid for `scope.kind == \"crate\"`"
+                            .into(),
+                    );
+                }
+                Some(_) => return Err("field `/scope/excluded_traits` must be an array".into()),
             }
             let roots = scope.req_str_array("roots")?;
             let instantiations = match scope.opt_array("instantiations")? {
@@ -1154,7 +1228,7 @@ fn parse_success_receipt(
                     "selected_unit scope must list at least one root or instantiation".into(),
                 );
             }
-            (roots, instantiations)
+            (roots, instantiations, Vec::new())
         }
         other => {
             return Err(format!("unrecognized scope.kind `{other}`"));
@@ -1168,16 +1242,90 @@ fn parse_success_receipt(
     scope.collect_unrecognized(unknown);
 
     let selected = parse_selected(root.req_array("selected")?, unknown)?;
-    let census = parse_census(root.req_array("census")?, unknown)?;
+    let census = parse_census_entries(root.req_array("census")?, "/census", "census", unknown)?;
+    let excluded_items = match root.get("excluded_items") {
+        None => None,
+        Some(Value::Array(arr)) => {
+            Some(parse_census_entries(arr, "/excluded_items", "excluded_items", unknown)?)
+        }
+        Some(_) => return Err("field `/excluded_items` must be an array".into()),
+    };
     let sources = parse_sources(root.req_array("sources")?, unknown, violations)?;
 
     let cfg_obj = root.req_obj("configuration")?;
     let mut cfg = ObjectCursor::nested("/configuration", cfg_obj);
+    let crate_root = cfg.req_str("crate_root")?.to_owned();
+    check_trimmed_nonempty("/configuration", "crate_root", &crate_root, violations);
     let crate_name = cfg.req_str("crate_name")?.to_owned();
+    check_trimmed_nonempty("/configuration", "crate_name", &crate_name, violations);
     let crate_type = cfg.req_str("crate_type")?.to_owned();
+    if !ALLOWED_CRATE_TYPES.contains(&crate_type.as_str()) {
+        violations.push(format!(
+            "unknown configuration.crate_type `{crate_type}` (expected `lib` or `bin`)"
+        ));
+    }
     let panic = cfg.req_str("panic")?.to_owned();
+    if !ALLOWED_PANIC_STRATEGIES.contains(&panic.as_str()) {
+        violations
+            .push(format!("unknown configuration.panic `{panic}` (expected `unwind` or `abort`)"));
+    }
     let edition = cfg.req_str("edition")?.to_owned();
+    check_trimmed_nonempty("/configuration", "edition", &edition, violations);
     let target = cfg.req_str("target")?.to_owned();
+    check_trimmed_nonempty("/configuration", "target", &target, violations);
+    let cfg_flags = cfg.req_str_array("cfg")?;
+    for (i, flag) in cfg_flags.iter().enumerate() {
+        if flag.trim().is_empty() {
+            violations.push(format!("field `/configuration/cfg/{i}` must be a non-empty string"));
+        }
+    }
+    let env_obj = cfg.req_obj("env")?;
+    let mut env_map = BTreeMap::new();
+    for (k, val) in env_obj {
+        let escaped = escape_json_pointer_token(k);
+        if k.is_empty() {
+            violations.push("configuration.env key must be non-empty".into());
+        }
+        let s = val
+            .as_str()
+            .ok_or_else(|| format!("field `/configuration/env/{escaped}` must be a string"))?;
+        env_map.insert(k.clone(), s.to_owned());
+    }
+    let opt_level = cfg.req_u64("opt_level")?;
+    if opt_level != 0 {
+        violations.push(format!("configuration.opt_level must be 0, got {opt_level}"));
+    }
+    let debug_assertions = cfg.req_bool("debug_assertions")?;
+    if debug_assertions {
+        violations.push("configuration.debug_assertions must be false".into());
+    }
+    let overflow_checks = cfg.req_bool("overflow_checks")?;
+    let mir_preserve_ub = cfg.req_bool("mir_preserve_ub")?;
+    if !mir_preserve_ub {
+        violations.push("configuration.mir_preserve_ub must be true".into());
+    }
+    let pointer_bits = cfg.req_u64("pointer_bits")?;
+    if !matches!(pointer_bits, 16 | 32 | 64) {
+        violations.push(format!(
+            "configuration.pointer_bits must be one of 16, 32, or 64, got {pointer_bits}"
+        ));
+    }
+    let endian = cfg.req_str("endian")?.to_owned();
+    if !ALLOWED_ENDIANS.contains(&endian.as_str()) {
+        violations
+            .push(format!("unknown configuration.endian `{endian}` (expected `little` or `big`)"));
+    }
+    let declared_source_files = cfg.req_str_array("declared_source_files")?;
+    if declared_source_files.is_empty() {
+        violations.push("configuration.declared_source_files must be non-empty".into());
+    }
+    for (i, rel) in declared_source_files.iter().enumerate() {
+        if rel.trim().is_empty() || rel.trim() != rel {
+            violations.push(format!(
+                "field `/configuration/declared_source_files/{i}` must be trimmed and non-empty"
+            ));
+        }
+    }
     let stdlib_crate = cfg.opt_str("stdlib_crate")?.map(str::to_owned);
     if let Some(ref sc) = stdlib_crate {
         check_trimmed_nonempty("/configuration", "stdlib_crate", sc, violations);
@@ -1203,20 +1351,6 @@ fn parse_success_receipt(
         "/configuration/assumed_stubs",
         violations,
     )?;
-    for known_cfg_key in [
-        "crate_root",
-        "cfg",
-        "env",
-        "opt_level",
-        "debug_assertions",
-        "overflow_checks",
-        "mir_preserve_ub",
-        "pointer_bits",
-        "endian",
-        "declared_source_files",
-    ] {
-        cfg.mark_visited(known_cfg_key);
-    }
     cfg.collect_unrecognized(unknown);
 
     let timing_obj = root.req_obj("timing_ms")?;
@@ -1282,6 +1416,14 @@ fn parse_success_receipt(
         &assumptions,
         violations,
     );
+    check_excluded_traits_envelope(
+        &scope_excluded_traits,
+        excluded_items.as_deref(),
+        &census,
+        &selected,
+        &assumptions,
+        violations,
+    );
     // `--stdlib-crate` conflicts with `--allow-unstable-feature` and keeps its
     // pinned feature list, so it records neither feature disclosure.
     if stdlib_crate.is_some()
@@ -1339,7 +1481,8 @@ fn parse_success_receipt(
     let subject = audit.req_str("subject")?.to_owned();
     let specification = audit.req_str("specification")?.to_owned();
     let expected = audit.req_str("expected")?.to_owned();
-    let _graph = audit.req_obj("graph")?;
+    let graph_obj = audit.req_obj("graph")?;
+    parse_audit_graph(graph_obj, unknown, violations)?;
     let axioms = audit.req_str_array("axioms")?;
     let sorry_declarations = audit.req_str_array("sorryDeclarations")?;
     let replay = audit.req_bool("replay")?;
@@ -1539,22 +1682,34 @@ fn parse_success_receipt(
         violations.push("top-level unpinned_lean differs from audit.unpinnedLean".into());
     }
 
-    let audit_mode = audit.opt_str("auditMode")?.map(str::to_owned);
+    let audit_mode = match audit.get("auditMode") {
+        None => None,
+        Some(Value::String(s)) => Some(s.clone()),
+        Some(_) => return Err("field `/audit/auditMode` must be a string".into()),
+    };
     if let Some(mode) = &audit_mode {
         check_trimmed_nonempty("/audit", "auditMode", mode, violations);
+        if !ALLOWED_AUDIT_MODES.contains(&mode.as_str()) {
+            violations.push(format!(
+                "unknown audit.auditMode `{mode}` (expected one of: {})",
+                ALLOWED_AUDIT_MODES.join(", ")
+            ));
+        }
     }
-    let (has_kernels_passed, kernels_passed) = match audit.opt_array("kernelsPassed")? {
-        Some(arr) => (true, parse_str_list(arr, "/audit/kernelsPassed")?),
+    let (has_kernels_passed, kernels_passed) = match audit.get("kernelsPassed") {
         None => (false, Vec::new()),
+        Some(Value::Array(arr)) => (true, parse_str_list(arr, "/audit/kernelsPassed")?),
+        Some(_) => return Err("field `/audit/kernelsPassed` must be an array".into()),
     };
     for (i, k) in kernels_passed.iter().enumerate() {
         if k.trim().is_empty() {
             violations.push(format!("field `/audit/kernelsPassed/{i}` must be a non-empty string"));
         }
     }
-    let (has_kernels_skipped, kernels_skipped) = match audit.opt_array("kernelsSkipped")? {
-        Some(arr) => (true, parse_skipped_kernels(arr, unknown, violations)?),
+    let (has_kernels_skipped, kernels_skipped) = match audit.get("kernelsSkipped") {
         None => (false, Vec::new()),
+        Some(Value::Array(arr)) => (true, parse_skipped_kernels(arr, unknown, violations)?),
+        Some(_) => return Err("field `/audit/kernelsSkipped` must be an array".into()),
     };
     for (i, k) in kernels_skipped.iter().enumerate() {
         if k.trim().is_empty() {
@@ -1563,7 +1718,7 @@ fn parse_success_receipt(
         }
     }
     let paranoid_quorum = match audit.get("paranoidQuorum") {
-        None | Some(Value::Null) => None,
+        None => None,
         Some(Value::Bool(b)) => Some(*b),
         Some(_) => return Err("field `/audit/paranoidQuorum` must be a boolean".into()),
     };
@@ -1597,27 +1752,32 @@ fn parse_success_receipt(
     if audit_spec_warnings != spec_warnings {
         violations.push("top-level `spec_warnings` differs from `audit.specWarnings`".into());
     }
-    let audit_sources = match audit.opt_array("sources")? {
-        Some(arr) => parse_audit_sources(arr, unknown, violations)?,
-        None => Vec::new(),
+    let audit_sources = match audit.get("sources") {
+        None => {
+            violations.push(
+                "`audit.sources` is missing; required to verify `specification_manifest_sha256` \
+                 and module source provenance"
+                    .into(),
+            );
+            Vec::new()
+        }
+        Some(Value::Array(arr)) => parse_audit_sources(arr, unknown, violations)?,
+        Some(_) => return Err("field `/audit/sources` must be an array".into()),
     };
-    if !audit_sources.is_empty() {
-        let spec_entries: Vec<(&str, &str)> = audit_sources
-            .iter()
-            .filter(|e| e.role == "specification")
-            .map(|e| (e.module.as_str(), e.source_sha256.as_str()))
-            .collect();
-        if spec_entries.is_empty() {
-            violations
-                .push("`audit.sources` is present but contains no `specification` module".into());
-        } else if let Ok(encoded_specs) = serde_json::to_vec_pretty(&spec_entries) {
-            let expected_manifest = sha256_bytes(&encoded_specs);
-            if !expected_manifest.eq_ignore_ascii_case(&specification_manifest_sha256) {
-                violations.push(format!(
-                    "`specification_manifest_sha256` ({specification_manifest_sha256}) does \
-                     not match `audit.sources` specification hashes ({expected_manifest})"
-                ));
-            }
+    let spec_entries: Vec<(&str, &str)> = audit_sources
+        .iter()
+        .filter(|e| e.role == "specification")
+        .map(|e| (e.module.as_str(), e.source_sha256.as_str()))
+        .collect();
+    if spec_entries.is_empty() {
+        violations.push("`audit.sources` contains no `specification` module".into());
+    } else if let Ok(encoded_specs) = serde_json::to_vec_pretty(&spec_entries) {
+        let expected_manifest = sha256_bytes(&encoded_specs);
+        if !expected_manifest.eq_ignore_ascii_case(&specification_manifest_sha256) {
+            violations.push(format!(
+                "`specification_manifest_sha256` ({specification_manifest_sha256}) does \
+                 not match `audit.sources` specification hashes ({expected_manifest})"
+            ));
         }
     }
     if ndjson_comparator {
@@ -1629,6 +1789,18 @@ fn parse_success_receipt(
             require_nanoda: !has_replay_evidence,
         };
         parse_ndjson_comparator_audit(&mut audit, &kernels, unknown, violations)?;
+    } else if has_kernels_passed
+        || has_kernels_skipped
+        || audit_mode.is_some()
+        || paranoid_quorum.is_some()
+    {
+        validate_non_ndjson_kernel_metadata(
+            audit_mode.as_deref(),
+            &kernels_passed,
+            &kernels_skipped,
+            paranoid_quorum,
+            violations,
+        );
     }
     let specification_user_decls = match audit.opt_array("specificationUserDecls")? {
         Some(arr) => Some(
@@ -1675,8 +1847,19 @@ fn parse_success_receipt(
              `specificationUserDecls` or `specificationEnvelope`"
         ));
     }
-    for extra in ["moduleIdentities", "toolchain"] {
-        audit.mark_visited(extra);
+    match audit.get("moduleIdentities") {
+        None => {}
+        Some(Value::Object(identities_obj)) => {
+            parse_audit_module_identities(identities_obj, has_unpinned_taint, unknown, violations)?;
+        }
+        Some(_) => return Err("field `/audit/moduleIdentities` must be an object".into()),
+    }
+    match audit.get("toolchain") {
+        None => {}
+        Some(Value::String(tc)) => {
+            check_trimmed_nonempty("/audit", "toolchain", tc, violations);
+        }
+        Some(_) => return Err("field `/audit/toolchain` must be a string".into()),
     }
     audit.collect_unrecognized(unknown);
 
@@ -1718,49 +1901,45 @@ fn parse_success_receipt(
                 ));
             }
         }
-        if !audit_sources.is_empty() {
-            match audit_sources.iter().find(|e| e.module == "Proof.IdTree") {
-                None => {
-                    violations
-                        .push("sharded receipt `audit.sources` is missing `Proof.IdTree`".into());
+        match audit_sources.iter().find(|e| e.module == "Proof.IdTree") {
+            None => {
+                violations.push("sharded receipt `audit.sources` is missing `Proof.IdTree`".into());
+            }
+            Some(entry) => {
+                if entry.role != "proof" {
+                    violations.push(format!(
+                        "`audit.sources` entry `Proof.IdTree` has role `{}` (expected `proof`)",
+                        entry.role
+                    ));
                 }
-                Some(entry) => {
-                    if entry.role != "proof" {
-                        violations.push(format!(
-                            "`audit.sources` entry `Proof.IdTree` has role `{}` \
-                             (expected `proof`)",
-                            entry.role
-                        ));
-                    }
-                    if !entry.source_sha256.eq_ignore_ascii_case(&sh.id_tree_sha256) {
-                        violations.push(format!(
-                            "`audit.sources` `Proof.IdTree` sha256 ({}) differs from \
-                             `shards.id_tree_sha256` ({})",
-                            entry.source_sha256, sh.id_tree_sha256
-                        ));
-                    }
+                if !entry.source_sha256.eq_ignore_ascii_case(&sh.id_tree_sha256) {
+                    violations.push(format!(
+                        "`audit.sources` `Proof.IdTree` sha256 ({}) differs from \
+                         `shards.id_tree_sha256` ({})",
+                        entry.source_sha256, sh.id_tree_sha256
+                    ));
                 }
             }
-            for shard_entry in &sh.shards {
-                match audit_sources.iter().find(|e| e.module == shard_entry.capture_module) {
-                    None => violations.push(format!(
-                        "sharded receipt `audit.sources` is missing `{}`",
-                        shard_entry.capture_module
-                    )),
-                    Some(entry) => {
-                        if entry.role != "capture" {
-                            violations.push(format!(
-                                "`audit.sources` entry `{}` has role `{}` (expected `capture`)",
-                                entry.module, entry.role
-                            ));
-                        }
-                        if !entry.source_sha256.eq_ignore_ascii_case(&shard_entry.capture_sha256) {
-                            violations.push(format!(
-                                "`audit.sources` `{}` sha256 ({}) differs from \
-                                 `shards` capture_sha256 ({})",
-                                entry.module, entry.source_sha256, shard_entry.capture_sha256
-                            ));
-                        }
+        }
+        for shard_entry in &sh.shards {
+            match audit_sources.iter().find(|e| e.module == shard_entry.capture_module) {
+                None => violations.push(format!(
+                    "sharded receipt `audit.sources` is missing `{}`",
+                    shard_entry.capture_module
+                )),
+                Some(entry) => {
+                    if entry.role != "capture" {
+                        violations.push(format!(
+                            "`audit.sources` entry `{}` has role `{}` (expected `capture`)",
+                            entry.module, entry.role
+                        ));
+                    }
+                    if !entry.source_sha256.eq_ignore_ascii_case(&shard_entry.capture_sha256) {
+                        violations.push(format!(
+                            "`audit.sources` `{}` sha256 ({}) differs from \
+                             `shards` capture_sha256 ({})",
+                            entry.module, entry.source_sha256, shard_entry.capture_sha256
+                        ));
                     }
                 }
             }
@@ -1810,11 +1989,23 @@ fn parse_success_receipt(
         scope_kind,
         scope_roots,
         scope_instantiations,
+        scope_excluded_traits,
+        excluded_items,
+        crate_root,
         crate_name,
         crate_type,
         panic,
         edition,
         target,
+        cfg: cfg_flags,
+        env: env_map,
+        opt_level,
+        debug_assertions,
+        overflow_checks,
+        mir_preserve_ub,
+        pointer_bits,
+        endian,
+        declared_source_files,
         stdlib_crate,
         assumed_stubs: cfg_assumed_stubs,
         selected,
@@ -2013,26 +2204,8 @@ fn parse_provenance(
 
             validate_claim_kind_relation(&ck, &rel, violations);
 
-            let mut patched_by_id = std::collections::BTreeMap::new();
             let pf_arr = prov.req_array("patched_files")?;
-            for (i, entry) in pf_arr.iter().enumerate() {
-                let obj = entry.as_object().ok_or_else(|| {
-                    format!("correspondence_provenance.patched_files[{i}] must be a JSON object")
-                })?;
-                let ptr = format!("/correspondence_provenance/patched_files/{i}");
-                let mut pc = ObjectCursor::nested(&ptr, obj);
-                let path = pc.req_str("path")?.to_owned();
-                check_trimmed_nonempty(&ptr, "path", &path, violations);
-                let _upstream_sha = req_sha256(&mut pc, "upstream_sha256", violations)?;
-                let patched_sha = req_sha256(&mut pc, "patched_sha256", violations)?;
-                pc.collect_unrecognized(unknown);
-                let shim_id = format!("lean-miri:{path}");
-                if patched_by_id.insert(shim_id, patched_sha).is_some() {
-                    violations.push(format!(
-                        "duplicate correspondence_provenance.patched_files path `{path}`"
-                    ));
-                }
-            }
+            let patched_by_id = parse_patched_files(pf_arr, unknown, violations)?;
 
             let shims_by_id: std::collections::BTreeMap<&str, &TcbShimEntry> =
                 shims.iter().map(|s| (s.id.as_str(), s)).collect();
@@ -2102,18 +2275,42 @@ fn parse_provenance(
 
             (Some(ck), Some(pa), Some(rel), Some(shims), tr, Some(qual))
         } else {
+            match prov.get("patched_files") {
+                None => {}
+                Some(Value::Array(pf_arr)) => {
+                    let _ = parse_patched_files(pf_arr, unknown, violations)?;
+                }
+                Some(_) => {
+                    return Err(
+                        "field `/correspondence_provenance/patched_files` must be an array".into(),
+                    );
+                }
+            }
             (None, None, None, None, Vec::new(), None)
         };
         let mr_obj = prov.req_obj("minirust_upstream")?;
         parse_minirust_upstream(mr_obj, unknown, violations)?;
-        for known in [
-            "patched_files",
-            "correspondence_adapters",
-            "correspondence_proofs",
-            "trusted_lean",
-            "note",
-        ] {
-            prov.mark_visited(known);
+        for map_key in ["correspondence_adapters", "correspondence_proofs", "trusted_lean"] {
+            match prov.get(map_key) {
+                None => {}
+                Some(Value::Object(map_obj)) => {
+                    parse_provenance_digest_map(map_key, map_obj, violations)?;
+                }
+                Some(_) => {
+                    return Err(format!(
+                        "field `/correspondence_provenance/{map_key}` must be an object"
+                    ));
+                }
+            }
+        }
+        match prov.get("note") {
+            None => {}
+            Some(Value::String(note)) => {
+                check_trimmed_nonempty("/correspondence_provenance", "note", note, violations);
+            }
+            Some(_) => {
+                return Err("field `/correspondence_provenance/note` must be a string".into());
+            }
         }
         prov.collect_unrecognized(unknown);
         Ok(ProvenanceSummary {
@@ -2136,6 +2333,201 @@ fn parse_provenance(
             digest,
             residual_digest,
         })
+    }
+}
+
+fn parse_patched_files(
+    pf_arr: &[Value],
+    unknown: &mut Vec<String>,
+    violations: &mut Vec<String>,
+) -> Result<BTreeMap<String, String>, String> {
+    let mut patched_by_id = BTreeMap::new();
+    for (i, entry) in pf_arr.iter().enumerate() {
+        let obj = entry.as_object().ok_or_else(|| {
+            format!("correspondence_provenance.patched_files[{i}] must be a JSON object")
+        })?;
+        let ptr = format!("/correspondence_provenance/patched_files/{i}");
+        let mut pc = ObjectCursor::nested(&ptr, obj);
+        let path = pc.req_str("path")?.to_owned();
+        check_trimmed_nonempty(&ptr, "path", &path, violations);
+        let _upstream_sha = req_sha256(&mut pc, "upstream_sha256", violations)?;
+        let patched_sha = req_sha256(&mut pc, "patched_sha256", violations)?;
+        pc.collect_unrecognized(unknown);
+        let shim_id = format!("lean-miri:{path}");
+        if patched_by_id.insert(shim_id, patched_sha).is_some() {
+            violations
+                .push(format!("duplicate correspondence_provenance.patched_files path `{path}`"));
+        }
+    }
+    Ok(patched_by_id)
+}
+
+fn parse_provenance_digest_map(
+    key: &str,
+    map_obj: &Map<String, Value>,
+    violations: &mut Vec<String>,
+) -> Result<(), String> {
+    let prefix = format!("/correspondence_provenance/{key}");
+    for (rel, val) in map_obj {
+        let escaped = escape_json_pointer_token(rel);
+        if rel.trim().is_empty() || rel.trim() != rel {
+            violations.push(format!(
+                "correspondence_provenance.{key} key `{rel}` must be trimmed and non-empty"
+            ));
+        }
+        let hex =
+            val.as_str().ok_or_else(|| format!("field `{prefix}/{escaped}` must be a string"))?;
+        if !is_sha256_hex(hex) {
+            violations.push(format!(
+                "field `{prefix}/{escaped}` must be a 64-character SHA-256 hex digest, got `{hex}`"
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn is_valid_lean_module_name(module: &str) -> bool {
+    !module.is_empty() && module.split('.').all(crate::core::identifiers::is_lean_ident)
+}
+
+fn parse_audit_graph(
+    graph_obj: &Map<String, Value>,
+    unknown: &mut Vec<String>,
+    violations: &mut Vec<String>,
+) -> Result<(), String> {
+    for (module, val) in graph_obj {
+        let escaped = escape_json_pointer_token(module);
+        if !is_valid_lean_module_name(module) {
+            violations.push(format!("audit.graph key `{module}` is not a valid module"));
+        }
+        let edges = val
+            .as_array()
+            .ok_or_else(|| format!("field `/audit/graph/{escaped}` must be an array"))?;
+        for (i, edge) in edges.iter().enumerate() {
+            let edge_obj = edge.as_object().ok_or_else(|| {
+                format!("field `/audit/graph/{escaped}/{i}` must be a JSON object")
+            })?;
+            let ptr = format!("/audit/graph/{escaped}/{i}");
+            let mut ec = ObjectCursor::nested(&ptr, edge_obj);
+            let imp_mod = ec.req_str("module")?;
+            if !is_valid_lean_module_name(imp_mod) {
+                violations.push(format!(
+                    "audit.graph.{module}[{i}].module `{imp_mod}` is not a valid module"
+                ));
+            }
+            let _import_all = ec.req_bool("importAll")?;
+            let _is_exported = ec.req_bool("isExported")?;
+            let _is_meta = ec.req_bool("isMeta")?;
+            ec.collect_unrecognized(unknown);
+        }
+    }
+    Ok(())
+}
+
+fn parse_audit_module_identities(
+    identities_obj: &Map<String, Value>,
+    has_unpinned_taint: bool,
+    unknown: &mut Vec<String>,
+    violations: &mut Vec<String>,
+) -> Result<(), String> {
+    for (module, val) in identities_obj {
+        let escaped = escape_json_pointer_token(module);
+        if !is_valid_lean_module_name(module) {
+            violations.push(format!("audit.moduleIdentities key `{module}` is not a valid module"));
+        }
+        let mod_obj = val.as_object().ok_or_else(|| {
+            format!("field `/audit/moduleIdentities/{escaped}` must be a JSON object")
+        })?;
+        let ptr = format!("/audit/moduleIdentities/{escaped}");
+        let mut mc = ObjectCursor::nested(&ptr, mod_obj);
+        match mc.get("sourceSha256") {
+            None => return Err(format!("missing required field `{ptr}/sourceSha256`")),
+            Some(Value::Null) => {
+                if !has_unpinned_taint {
+                    violations.push(format!(
+                        "`{ptr}/sourceSha256` is null without `unpinned_lean` taint"
+                    ));
+                }
+            }
+            Some(Value::String(hex)) => {
+                if !is_sha256_hex(hex) {
+                    violations.push(format!(
+                        "field `{ptr}/sourceSha256` must be a 64-character SHA-256 hex digest, \
+                         got `{hex}`"
+                    ));
+                }
+            }
+            Some(_) => {
+                return Err(format!("field `{ptr}/sourceSha256` must be a string or null"));
+            }
+        }
+        let artifacts = mc.req_array("artifacts")?;
+        for (j, art) in artifacts.iter().enumerate() {
+            let art_obj = art
+                .as_object()
+                .ok_or_else(|| format!("field `{ptr}/artifacts/{j}` must be a JSON object"))?;
+            let art_ptr = format!("{ptr}/artifacts/{j}");
+            let mut ac = ObjectCursor::nested(&art_ptr, art_obj);
+            let part = ac.req_str("part")?;
+            check_trimmed_nonempty(&art_ptr, "part", part, violations);
+            let _sha = req_sha256(&mut ac, "sha256", violations)?;
+            ac.collect_unrecognized(unknown);
+        }
+        mc.collect_unrecognized(unknown);
+    }
+    Ok(())
+}
+
+fn canonical_legacy_kernel_id(name: &str) -> &str {
+    match name {
+        "nanoda_bin" => "nanoda",
+        other => other,
+    }
+}
+
+fn validate_non_ndjson_kernel_metadata(
+    audit_mode: Option<&str>,
+    kernels_passed: &[String],
+    kernels_skipped: &[String],
+    paranoid_quorum: Option<bool>,
+    violations: &mut Vec<String>,
+) {
+    let mut seen: BTreeSet<&str> = BTreeSet::new();
+    for k in kernels_passed.iter().chain(kernels_skipped) {
+        if k.trim().is_empty() {
+            continue;
+        }
+        if !ALLOWED_LEGACY_AUDIT_KERNELS.contains(&k.as_str()) {
+            violations.push(format!("unknown audit kernel `{k}`"));
+        }
+        if !seen.insert(canonical_legacy_kernel_id(k.as_str())) {
+            violations.push(format!("kernel `{k}` is recorded more than once"));
+        }
+    }
+    match audit_mode {
+        Some("paranoid") if paranoid_quorum != Some(true) => {
+            violations
+                .push("audit.auditMode `paranoid` requires `audit.paranoidQuorum == true`".into());
+        }
+        Some("strict") if paranoid_quorum == Some(true) => {
+            violations
+                .push("audit.auditMode `strict` contradicts `audit.paranoidQuorum == true`".into());
+        }
+        _ => {}
+    }
+    if paranoid_quorum == Some(true) {
+        let valid_passed = kernels_passed
+            .iter()
+            .filter(|k| ALLOWED_LEGACY_AUDIT_KERNELS.contains(&k.as_str()))
+            .map(|k| canonical_legacy_kernel_id(k.as_str()))
+            .collect::<BTreeSet<_>>()
+            .len();
+        if valid_passed < 2 {
+            violations.push(
+                "`audit.paranoidQuorum == true` requires at least 2 distinct passing kernels"
+                    .into(),
+            );
+        }
     }
 }
 
@@ -2260,21 +2652,29 @@ fn parse_selected(
         .collect()
 }
 
-fn parse_census(
+fn parse_census_entries(
     arr: &[Value],
+    ptr_prefix: &str,
+    label: &str,
     unknown: &mut Vec<String>,
 ) -> Result<Vec<ReceiptCensusItem>, String> {
     arr.iter()
         .enumerate()
         .map(|(i, val)| {
             let obj =
-                val.as_object().ok_or_else(|| format!("census[{i}] must be a JSON object"))?;
-            let mut c = ObjectCursor::nested(format!("/census/{i}"), obj);
+                val.as_object().ok_or_else(|| format!("{label}[{i}] must be a JSON object"))?;
+            let mut c = ObjectCursor::nested(format!("{ptr_prefix}/{i}"), obj);
             let assumed_stub_reason = c.opt_str("assumed_stub_reason")?.map(str::to_owned);
             if let Some(ref reason) = assumed_stub_reason
                 && reason.trim().is_empty()
             {
-                return Err(format!("/census/{i}/assumed_stub_reason must not be blank"));
+                return Err(format!("{ptr_prefix}/{i}/assumed_stub_reason must not be blank"));
+            }
+            let excluded_by = c.opt_str("excluded_by")?.map(str::to_owned);
+            if let Some(ref trait_name) = excluded_by
+                && trait_name.trim().is_empty()
+            {
+                return Err(format!("{ptr_prefix}/{i}/excluded_by must not be blank"));
             }
             let item = ReceiptCensusItem {
                 def_id: c.req_u64("def_id")?,
@@ -2284,6 +2684,7 @@ fn parse_census(
                 selected: c.req_bool("selected")?,
                 required: c.req_bool("required")?,
                 assumed_stub_reason,
+                excluded_by,
             };
             c.collect_unrecognized(unknown);
             Ok(item)
@@ -2327,11 +2728,7 @@ fn parse_audit_sources(
                 .ok_or_else(|| format!("audit.sources[{i}] must be a JSON object"))?;
             let mut c = ObjectCursor::nested(format!("/audit/sources/{i}"), obj);
             let module = c.req_str("module")?.to_owned();
-            let valid_ident = !module.is_empty()
-                && module.split('.').all(|seg| {
-                    !seg.is_empty() && seg.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
-                });
-            if !valid_ident {
+            if !is_valid_lean_module_name(&module) {
                 violations
                     .push(format!("audit.sources[{i}].module `{module}` is not a valid module"));
             } else if !seen_modules.insert(module.clone()) {
@@ -2583,6 +2980,86 @@ fn check_assumed_stubs_envelope(
     }
 }
 
+/// Cross-check `/scope/excluded_traits`, `/excluded_items`,
+/// `/census[*].excluded_by`, `/census[*].selected`, `/selected`, and the
+/// `--exclude-trait` disclosure in `/assumptions`.
+fn check_excluded_traits_envelope(
+    scope_excluded_traits: &[String],
+    excluded_items: Option<&[ReceiptCensusItem]>,
+    census: &[ReceiptCensusItem],
+    selected: &[ReceiptSelectedBody],
+    assumptions: &[String],
+    violations: &mut Vec<String>,
+) {
+    if scope_excluded_traits.is_empty() && excluded_items.is_some() {
+        violations.push(
+            "top-level `excluded_items` is present without non-empty `scope.excluded_traits`"
+                .into(),
+        );
+    } else if !scope_excluded_traits.is_empty() && excluded_items.is_none() {
+        violations
+            .push("non-empty `scope.excluded_traits` requires top-level `excluded_items`".into());
+    }
+
+    let mut excluded_def_ids = BTreeSet::new();
+    let mut expected_excluded_items = Vec::new();
+    for item in census {
+        if let Some(ref tr) = item.excluded_by {
+            excluded_def_ids.insert(item.def_id);
+            if !scope_excluded_traits.iter().any(|allowed| allowed == tr) {
+                violations.push(format!(
+                    "census item `{}` has `excluded_by` trait `{tr}` not listed in \
+                     `scope.excluded_traits`",
+                    item.path
+                ));
+            }
+            if item.selected {
+                violations.push(format!(
+                    "census item `{}` has `excluded_by` but `selected: true`",
+                    item.path
+                ));
+            }
+            if item.required {
+                expected_excluded_items.push(item);
+            }
+        }
+    }
+    for sel in selected {
+        if excluded_def_ids.contains(&sel.def_id) {
+            violations.push(format!(
+                "selected body `{}` (def_id {}) is marked as excluded in census",
+                sel.path, sel.def_id
+            ));
+        }
+    }
+    if let Some(top_items) = excluded_items {
+        let matches = top_items.len() == expected_excluded_items.len()
+            && top_items.iter().zip(expected_excluded_items.iter()).all(|(a, b)| a == *b);
+        if !matches {
+            violations.push(
+                "top-level `excluded_items` disagrees with required excluded `census` items".into(),
+            );
+        }
+    }
+    if !scope_excluded_traits.is_empty() {
+        let expected_prefix = format!(
+            "{EXCLUDED_TRAIT_ASSUMPTION_PREFIX} ({}) are ",
+            scope_excluded_traits.join(", ")
+        );
+        if !assumptions.iter().any(|a| a.starts_with(&expected_prefix)) {
+            violations.push(
+                "`scope.excluded_traits` is non-empty but `assumptions` lacks matching \
+                 `--exclude-trait` disclosure"
+                    .into(),
+            );
+        }
+    } else if assumptions.iter().any(|a| a.starts_with(EXCLUDED_TRAIT_ASSUMPTION_PREFIX)) {
+        violations.push(
+            "`assumptions` discloses excluded traits while `scope.excluded_traits` is empty".into(),
+        );
+    }
+}
+
 /// Parse `audit.kernelsSkipped`: each entry names a skipped kernel, either as
 /// a string or, as the NDJSON comparator records it, as `{kernel, reason}`
 /// with a non-empty reason.
@@ -2700,7 +3177,7 @@ fn parse_ndjson_comparator_audit(
 
     let passed = |k: &str| kernels.passed.iter().any(|p| p == k);
     for (i, k) in kernels.passed.iter().chain(kernels.skipped).enumerate() {
-        if !["nanoda_bin", "con-ron", "con-leche", "lean4lean"].contains(&k.as_str()) {
+        if !ALLOWED_NDJSON_KERNELS.contains(&k.as_str()) {
             violations.push(format!("unknown NDJSON comparator kernel `{k}`"));
         }
         if kernels.passed.iter().chain(kernels.skipped).take(i).any(|p| p == k) {
@@ -3372,6 +3849,8 @@ fn build_profile(receipt: &ParsedReceipt) -> AssuranceProfile {
                 ScopeAxis::WholeCrate {
                     selected_bodies: s.selected.len(),
                     census_items: s.census.len(),
+                    excluded_traits: s.scope_excluded_traits.clone(),
+                    excluded_items: s.excluded_items.as_ref().map_or(0, Vec::len),
                 }
             } else {
                 ScopeAxis::SelectedUnits {
@@ -3418,6 +3897,8 @@ pub(crate) mod tests {
 
     pub fn sample_success_json() -> Value {
         let h = "a".repeat(64);
+        let spec_manifest_sha =
+            sha256_bytes(&serde_json::to_vec_pretty(&[("Spec", h.as_str())]).unwrap());
         json!({
             "schema_version": 3,
             "status": "crate_verified",
@@ -3433,7 +3914,7 @@ pub(crate) mod tests {
                 "unhashed": ["Rust compiler and sysroot"]
             },
             "model_manifest_sha256": h,
-            "specification_manifest_sha256": h,
+            "specification_manifest_sha256": spec_manifest_sha,
             "correspondence_provenance": {
                 "schema_version": 1,
                 "upstream_repository": "https://github.com/proofs-rs/lean-miri",
@@ -3455,8 +3936,8 @@ pub(crate) mod tests {
                         "spec/mem/basic.md": h
                     }
                 },
-                "correspondence_adapters": [],
-                "correspondence_proofs": [],
+                "correspondence_adapters": {},
+                "correspondence_proofs": {},
                 "trusted_lean": {},
                 "note": "pass2"
             },
@@ -3481,9 +3962,9 @@ pub(crate) mod tests {
                 "cfg": [],
                 "env": {},
                 "opt_level": 0,
-                "debug_assertions": true,
+                "debug_assertions": false,
                 "overflow_checks": true,
-                "mir_preserve_ub": false,
+                "mir_preserve_ub": true,
                 "pointer_bits": 64,
                 "endian": "little",
                 "declared_source_files": ["lib.rs"]
@@ -3508,10 +3989,10 @@ pub(crate) mod tests {
                     "requestSha256": h,
                     "captureSha256": h,
                     "modelManifestSha256": h,
-                    "specificationManifestSha256": h
+                    "specificationManifestSha256": spec_manifest_sha
                 },
+                "sources": [{ "module": "Spec", "role": "specification", "sourceSha256": h }],
                 "moduleIdentities": {},
-                "sources": [],
                 "toolchain": "leanprover/lean4:v4.34.1"
             },
             "timing_ms": { "capture": 12, "proof_and_audit": 34, "total": 46 },
@@ -4471,10 +4952,7 @@ pub(crate) mod tests {
                 edit(&|a| a["expectedConeDeclarations"] = json!(0)),
             ),
             ("lacks a passing `con-ron`", edit(&|a| a["kernelsPassed"] = json!(["nanoda_bin"]))),
-            (
-                "lacks a passing `nanoda_bin`",
-                edit(&|a| a["kernelsPassed"] = json!(["con-ron"])),
-            ),
+            ("lacks a passing `nanoda_bin`", edit(&|a| a["kernelsPassed"] = json!(["con-ron"]))),
             (
                 "lacks a passing `nanoda_bin`",
                 edit(&|a| {
@@ -4653,13 +5131,32 @@ pub(crate) mod tests {
         assert_eq!(blank_env.invariant_violations.len(), 2, "{:?}", blank_env.invariant_violations);
         assert!(!blank_env.evaluate_policy(&req_2).is_empty());
 
-        // Trimmed duplicates count once, while single-kernel replay counts 1.
+        // Untrimmed / duplicate kernel names are envelope violations, while
+        // single-kernel replay counts 1.
         let mut dup_k = sample_success_json();
         dup_k["audit"]["kernelsPassed"] = json!(["lean4", " lean4 "]);
         let dup_env = parse_and_validate_receipt(&serde_json::to_vec(&dup_k).unwrap()).unwrap();
-        assert!(dup_env.invariant_violations.is_empty(), "{:?}", dup_env.invariant_violations);
-        assert!(dup_env.evaluate_policy(&req_1).is_empty());
+        assert!(
+            dup_env.invariant_violations.iter().any(|v| v.contains("unknown audit kernel")),
+            "{:?}",
+            dup_env.invariant_violations
+        );
+        assert!(!dup_env.evaluate_policy(&req_1).is_empty());
         assert!(!dup_env.evaluate_policy(&req_2).is_empty());
+
+        let mut exact_dup_k = sample_success_json();
+        exact_dup_k["audit"]["kernelsPassed"] = json!(["lean4", "lean4"]);
+        let exact_dup_env =
+            parse_and_validate_receipt(&serde_json::to_vec(&exact_dup_k).unwrap()).unwrap();
+        assert!(
+            exact_dup_env
+                .invariant_violations
+                .iter()
+                .any(|v| v.contains("recorded more than once")),
+            "{:?}",
+            exact_dup_env.invariant_violations
+        );
+        assert!(!exact_dup_env.evaluate_policy(&req_1).is_empty());
 
         let single_env =
             parse_and_validate_receipt(&serde_json::to_vec(&sample_success_json()).unwrap())
@@ -5356,10 +5853,7 @@ pub(crate) mod tests {
         assert_eq!(success.assumed_stubs, vec!["demo::ext_leaf".to_owned()]);
         assert_eq!(success.census.len(), 2);
         assert_eq!(success.census[0].assumed_stub_reason, None);
-        assert_eq!(
-            success.census[1].assumed_stub_reason.as_deref(),
-            Some("inline asm leaf")
-        );
+        assert_eq!(success.census[1].assumed_stub_reason.as_deref(), Some("inline asm leaf"));
 
         let mut selected_stub = with_stub.clone();
         selected_stub["census"][1]["selected"] = json!(true);
@@ -5496,10 +5990,7 @@ pub(crate) mod tests {
         let fail_env =
             parse_and_validate_receipt(&serde_json::to_vec(&fail_json).unwrap()).unwrap();
         let fail_gate = fail_env.evaluate_policy(&partial_passive);
-        assert!(
-            fail_gate.iter().any(|f| f.contains("did not succeed")),
-            "{fail_gate:?}"
-        );
+        assert!(fail_gate.iter().any(|f| f.contains("did not succeed")), "{fail_gate:?}");
     }
 
     #[test]
@@ -5526,16 +6017,14 @@ pub(crate) mod tests {
             env.invariant_violations
         );
         assert!(
-            env.invariant_violations
-                .iter()
-                .any(|v| v.contains("duplicate observed unstable feature (spec_models, dependency)")),
+            env.invariant_violations.iter().any(
+                |v| v.contains("duplicate observed unstable feature (spec_models, dependency)")
+            ),
             "{:?}",
             env.invariant_violations
         );
         assert!(
-            env.invariant_violations
-                .iter()
-                .any(|v| v.contains("strictly sorted by (id, source)")),
+            env.invariant_violations.iter().any(|v| v.contains("strictly sorted by (id, source)")),
             "{:?}",
             env.invariant_violations
         );
@@ -5570,9 +6059,602 @@ pub(crate) mod tests {
         let mut non_obj = sample_success_json();
         non_obj["observed_anneal_unstable_features"] = json!(["not_an_object"]);
         let err = parse_and_validate_receipt(&serde_json::to_vec(&non_obj).unwrap()).unwrap_err();
+        assert!(format!("{err:?}").contains("must be an object with `id` and `source`"), "{err:?}");
+    }
+
+    #[test]
+    fn validates_all_configuration_fields_strictly() {
+        let mut ok = sample_success_json();
+        ok["configuration"]["crate_type"] = json!("bin");
+        ok["configuration"]["panic"] = json!("abort");
+        ok["configuration"]["cfg"] = json!(["feature=\"alpha\"", "unix"]);
+        ok["configuration"]["env"] = json!({ "FOO": "bar", "EMPTY_OK": "" });
+        ok["configuration"]["overflow_checks"] = json!(false);
+        ok["configuration"]["declared_source_files"] = json!(["lib.rs", "util.rs"]);
+        let env = parse_json(&ok);
+        assert!(env.invariant_violations.is_empty(), "{:?}", env.invariant_violations);
+        assert!(env.unrecognized_fields.is_empty(), "{:?}", env.unrecognized_fields);
+        let ParsedReceipt::Success(s) = &env.receipt else { panic!("expected success") };
+        assert_eq!(s.crate_root, "lib.rs");
+        assert_eq!(s.crate_type, "bin");
+        assert_eq!(s.panic, "abort");
+        assert_eq!(s.cfg, vec!["feature=\"alpha\"", "unix"]);
+        assert_eq!(s.env.get("FOO").map(String::as_str), Some("bar"));
+        assert_eq!(s.env.get("EMPTY_OK").map(String::as_str), Some(""));
+        assert!(!s.overflow_checks);
+        assert!(s.mir_preserve_ub);
+        assert!(!s.debug_assertions);
+        assert_eq!(s.opt_level, 0);
+        assert_eq!(s.pointer_bits, 64);
+        assert_eq!(s.endian, "little");
+        assert_eq!(s.declared_source_files, vec!["lib.rs", "util.rs"]);
+
+        // Semantic invariant violations on configuration fields.
+        type CfgBadCase = (&'static str, fn(&mut Value), &'static str);
+        let bad_cases: [CfgBadCase; 14] = [
+            ("mir_preserve_ub", |c| c["mir_preserve_ub"] = json!(false), "mir_preserve_ub"),
+            ("debug_assertions", |c| c["debug_assertions"] = json!(true), "debug_assertions"),
+            ("opt_level", |c| c["opt_level"] = json!(3), "opt_level"),
+            ("crate_type", |c| c["crate_type"] = json!("rlib"), "crate_type"),
+            ("panic", |c| c["panic"] = json!("bogus"), "configuration.panic"),
+            ("pointer_bits", |c| c["pointer_bits"] = json!(128), "pointer_bits"),
+            ("endian", |c| c["endian"] = json!("mixed"), "configuration.endian"),
+            ("crate_name", |c| c["crate_name"] = json!("  "), "crate_name"),
+            ("crate_root", |c| c["crate_root"] = json!(" lib.rs "), "crate_root"),
+            ("edition", |c| c["edition"] = json!(""), "edition"),
+            ("target", |c| c["target"] = json!(" x86_64 "), "target"),
+            ("cfg_blank", |c| c["cfg"] = json!(["   "]), "/configuration/cfg/0"),
+            (
+                "declared_source_files_empty",
+                |c| c["declared_source_files"] = json!([]),
+                "declared_source_files must be non-empty",
+            ),
+            (
+                "declared_source_files_untrimmed",
+                |c| c["declared_source_files"] = json!([" lib.rs "]),
+                "/configuration/declared_source_files/0",
+            ),
+        ];
+        for (label, mutate, needle) in bad_cases {
+            let mut r = sample_success_json();
+            mutate(&mut r["configuration"]);
+            let env = parse_json(&r);
+            assert!(
+                env.invariant_violations.iter().any(|v| v.contains(needle)),
+                "{label}: expected `{needle}` in {:?}",
+                env.invariant_violations
+            );
+        }
+
+        // Wrong types or smuggled subtrees fail operationally.
+        for (label, mutate) in [
+            (
+                "cfg_object",
+                (|c: &mut Value| c["cfg"] = json!({"smuggled": true})) as fn(&mut Value),
+            ),
+            ("overflow_str", |c| c["overflow_checks"] = json!("invalid")),
+            ("env_int", |c| c["env"] = json!({"K": 42})),
+            ("missing_mir_preserve_ub", |c| {
+                c.as_object_mut().unwrap().remove("mir_preserve_ub");
+            }),
+        ] {
+            let mut r = sample_success_json();
+            mutate(&mut r["configuration"]);
+            assert!(
+                parse_and_validate_receipt(&serde_json::to_vec(&r).unwrap()).is_err(),
+                "{label}: expected operational error"
+            );
+        }
+    }
+
+    #[test]
+    fn enforces_audit_mode_allowlist_kernel_names_and_replay_authentication() {
+        // Unknown auditMode is rejected as an invariant violation.
+        let mut bad_mode = sample_success_json();
+        bad_mode["audit"]["auditMode"] = json!("custom_unverified");
+        bad_mode["audit"]["kernelsPassed"] = json!(["lean4"]);
+        let env = parse_json(&bad_mode);
         assert!(
-            format!("{err:?}").contains("must be an object with `id` and `source`"),
-            "{err:?}"
+            env.invariant_violations.iter().any(|v| v.contains("unknown audit.auditMode")),
+            "{:?}",
+            env.invariant_violations
         );
+
+        // Fabricated kernel names and pass/skip overlap are rejected outside
+        // `ndjson_comparator`.
+        let mut fake_k = sample_success_json();
+        fake_k["audit"]["auditMode"] = json!("paranoid");
+        fake_k["audit"]["kernelsPassed"] = json!(["fake_1", "fake_2", "fake_3", "fake_4"]);
+        fake_k["audit"]["kernelsSkipped"] = json!(["fake_1"]);
+        fake_k["audit"]["paranoidQuorum"] = json!(true);
+        let env = parse_json(&fake_k);
+        assert!(
+            env.invariant_violations.iter().any(|v| v.contains("unknown audit kernel")),
+            "{:?}",
+            env.invariant_violations
+        );
+        assert!(
+            env.invariant_violations.iter().any(|v| v.contains("recorded more than once")),
+            "{:?}",
+            env.invariant_violations
+        );
+        let req_4 =
+            PolicyRequirements { require_kernel_replay: Some(4), ..PolicyRequirements::default() };
+        assert!(!env.evaluate_policy(&req_4).is_empty());
+
+        // `paranoidQuorum` contradictions fail closed outside comparator mode.
+        let mut bad_strict = sample_success_json();
+        bad_strict["audit"]["auditMode"] = json!("strict");
+        bad_strict["audit"]["kernelsPassed"] = json!(["lean4", "nanoda"]);
+        bad_strict["audit"]["paranoidQuorum"] = json!(true);
+        assert!(
+            parse_json(&bad_strict)
+                .invariant_violations
+                .iter()
+                .any(|v| v.contains("contradicts `audit.paranoidQuorum == true`"))
+        );
+
+        let mut bad_para = sample_success_json();
+        bad_para["audit"]["auditMode"] = json!("paranoid");
+        bad_para["audit"]["kernelsPassed"] = json!(["lean4"]);
+        bad_para["audit"]["paranoidQuorum"] = json!(true);
+        assert!(
+            parse_json(&bad_para)
+                .invariant_violations
+                .iter()
+                .any(|v| v.contains("at least 2 distinct passing kernels"))
+        );
+
+        // `nanoda` and `nanoda_bin` alias the same kernel and must neither
+        // both appear nor satisfy `paranoidQuorum` alone.
+        let mut dup_nanoda = sample_success_json();
+        dup_nanoda["audit"]["auditMode"] = json!("paranoid");
+        dup_nanoda["audit"]["kernelsPassed"] = json!(["nanoda", "nanoda_bin"]);
+        dup_nanoda["audit"]["paranoidQuorum"] = json!(true);
+        let dup_env = parse_json(&dup_nanoda);
+        assert!(
+            dup_env.invariant_violations.iter().any(|v| v.contains("recorded more than once")),
+            "{:?}",
+            dup_env.invariant_violations
+        );
+        assert!(
+            dup_env
+                .invariant_violations
+                .iter()
+                .any(|v| v.contains("at least 2 distinct passing kernels")),
+            "{:?}",
+            dup_env.invariant_violations
+        );
+
+        // Even a structurally valid digest-less `paranoid` receipt with 2
+        // known kernels cannot satisfy `--require-kernel-replay >= 2`.
+        let mut legacy_para = sample_success_json();
+        legacy_para["audit"]["auditMode"] = json!("paranoid");
+        legacy_para["audit"]["kernelsPassed"] = json!(["lean4", "nanoda"]);
+        legacy_para["audit"]["paranoidQuorum"] = json!(true);
+        let legacy_env = parse_json(&legacy_para);
+        assert!(
+            legacy_env.invariant_violations.is_empty(),
+            "{:?}",
+            legacy_env.invariant_violations
+        );
+        let req_2 =
+            PolicyRequirements { require_kernel_replay: Some(2), ..PolicyRequirements::default() };
+        let fails = legacy_env.evaluate_policy(&req_2);
+        assert!(
+            fails
+                .iter()
+                .any(|f| f
+                    .contains("`ndjson_comparator` audit evidence with recorded kernel digests")),
+            "{fails:?}"
+        );
+
+        // An `ndjson_comparator` receipt with recorded kernel digests satisfies
+        // `--require-kernel-replay 2`.
+        let ndjson_env = parse_json(&sample_ndjson_success_json());
+        assert!(ndjson_env.evaluate_policy(&req_2).is_empty());
+    }
+
+    #[test]
+    fn validates_excluded_traits_profile_and_policy_gates() {
+        let mut r = sample_success_json();
+        r["scope"]["excluded_traits"] = json!(["core::fmt::Debug"]);
+        let excl_req = json!({
+            "def_id": 2,
+            "path": "<E as core::fmt::Debug>::fmt",
+            "kind": "AssocFn",
+            "has_body": true,
+            "selected": false,
+            "required": true,
+            "excluded_by": "core::fmt::Debug"
+        });
+        let excl_nonreq = json!({
+            "def_id": 3,
+            "path": "<E as core::fmt::Debug>::fmt::'_",
+            "kind": "LifetimeParam",
+            "has_body": false,
+            "selected": false,
+            "required": false,
+            "excluded_by": "core::fmt::Debug"
+        });
+        r["census"].as_array_mut().unwrap().push(excl_req.clone());
+        r["census"].as_array_mut().unwrap().push(excl_nonreq);
+        r["excluded_items"] = json!([excl_req]);
+        r["assumptions"].as_array_mut().unwrap().push(json!(
+            "trait impls excluded via --exclude-trait (core::fmt::Debug) are unverified and were \
+             proven unreachable from all verified bodies by rustc-capture"
+        ));
+
+        let env = parse_json(&r);
+        assert!(env.invariant_violations.is_empty(), "{:?}", env.invariant_violations);
+        assert!(env.unrecognized_fields.is_empty(), "{:?}", env.unrecognized_fields);
+        let deny =
+            PolicyRequirements { unknown_fields: UnknownFieldsPolicy::Deny, ..Default::default() };
+        assert!(env.evaluate_policy(&deny).is_empty(), "{:?}", env.evaluate_policy(&deny));
+        assert_eq!(
+            env.profile.scope,
+            ScopeAxis::WholeCrate {
+                selected_bodies: 1,
+                census_items: 3,
+                excluded_traits: vec!["core::fmt::Debug".into()],
+                excluded_items: 1,
+            }
+        );
+
+        // `--require-crate-scope` rejects crates with excluded traits.
+        let crate_policy =
+            PolicyRequirements { require_crate_scope: true, ..PolicyRequirements::default() };
+        let scope_fails = env.evaluate_policy(&crate_policy);
+        assert!(scope_fails.iter().any(|f| f.contains("excludes trait(s)")), "{scope_fails:?}");
+
+        // A `--exclude-trait` receipt with zero matching items (empty
+        // `excluded_items: []`) is valid.
+        let mut zero_excl = sample_success_json();
+        zero_excl["scope"]["excluded_traits"] = json!(["core::fmt::Debug"]);
+        zero_excl["excluded_items"] = json!([]);
+        zero_excl["assumptions"].as_array_mut().unwrap().push(json!(
+            "trait impls excluded via --exclude-trait (core::fmt::Debug) are unverified"
+        ));
+        let zero_env = parse_json(&zero_excl);
+        assert!(zero_env.invariant_violations.is_empty(), "{:?}", zero_env.invariant_violations);
+        assert!(zero_env.unrecognized_fields.is_empty(), "{:?}", zero_env.unrecognized_fields);
+
+        // Negative controls for excluded traits/items invariants.
+        let mut disallowed = r.clone();
+        disallowed["scope"]["excluded_traits"] = json!(["core::clone::Clone"]);
+        assert!(
+            parse_json(&disallowed)
+                .invariant_violations
+                .iter()
+                .any(|v| v.contains("unexpected entry `core::clone::Clone`"))
+        );
+
+        let mut on_unit = sample_success_json();
+        on_unit["status"] = json!("selected_unit_verified");
+        on_unit["scope"] = json!({
+            "kind": "selected_unit",
+            "roots": ["scalar::zero"],
+            "excluded_traits": ["core::fmt::Debug"]
+        });
+        on_unit["audit"]["canonicalRoot"] = json!("Trusted.MirSemantics.UnitTheorem");
+        assert!(
+            parse_json(&on_unit)
+                .invariant_violations
+                .iter()
+                .any(|v| v.contains("only valid for `scope.kind == \"crate\"`"))
+        );
+
+        let mut missing_top = r.clone();
+        missing_top.as_object_mut().unwrap().remove("excluded_items");
+        assert!(
+            parse_json(&missing_top)
+                .invariant_violations
+                .iter()
+                .any(|v| v.contains("requires top-level `excluded_items`"))
+        );
+
+        let mut selected_excl = r.clone();
+        selected_excl["census"][1]["selected"] = json!(true);
+        assert!(
+            parse_json(&selected_excl)
+                .invariant_violations
+                .iter()
+                .any(|v| v.contains("has `excluded_by` but `selected: true`"))
+        );
+
+        let mut mismatched_top = r.clone();
+        mismatched_top["excluded_items"] = json!([]);
+        assert!(
+            parse_json(&mismatched_top)
+                .invariant_violations
+                .iter()
+                .any(|v| v.contains("disagrees with required excluded `census` items"))
+        );
+
+        let mut missing_assump = r.clone();
+        missing_assump["assumptions"].as_array_mut().unwrap().pop();
+        assert!(
+            parse_json(&missing_assump)
+                .invariant_violations
+                .iter()
+                .any(|v| v.contains("lacks matching `--exclude-trait` disclosure"))
+        );
+    }
+
+    #[test]
+    fn explicit_empty_audit_sources_triggers_manifest_and_shard_cross_checks() {
+        let mut unsharded = sample_success_json();
+        unsharded["audit"]["sources"] = json!([]);
+        let env = parse_json(&unsharded);
+        assert!(
+            env.invariant_violations
+                .iter()
+                .any(|v| v.contains("contains no `specification` module")),
+            "{:?}",
+            env.invariant_violations
+        );
+
+        let mut sharded = sample_sharded_success_json();
+        sharded["audit"]["sources"] = json!([]);
+        let sh_env = parse_json(&sharded);
+        for needle in [
+            "contains no `specification` module",
+            "missing `Proof.IdTree`",
+            "missing `Captured.Shard_000`",
+        ] {
+            assert!(
+                sh_env.invariant_violations.iter().any(|v| v.contains(needle)),
+                "expected `{needle}` in {:?}",
+                sh_env.invariant_violations
+            );
+        }
+
+        // Omitting `audit.sources` completely must also fail manifest and
+        // sharded source cross-checks rather than bypassing them.
+        let mut omitted_unsharded = sample_success_json();
+        omitted_unsharded["audit"].as_object_mut().unwrap().remove("sources");
+        let om_env = parse_json(&omitted_unsharded);
+        for needle in ["`audit.sources` is missing", "contains no `specification` module"] {
+            assert!(
+                om_env.invariant_violations.iter().any(|v| v.contains(needle)),
+                "expected `{needle}` in {:?}",
+                om_env.invariant_violations
+            );
+        }
+
+        let mut omitted_sharded = sample_sharded_success_json();
+        omitted_sharded["audit"].as_object_mut().unwrap().remove("sources");
+        let om_sh_env = parse_json(&omitted_sharded);
+        for needle in [
+            "`audit.sources` is missing",
+            "contains no `specification` module",
+            "missing `Proof.IdTree`",
+            "missing `Captured.Shard_000`",
+        ] {
+            assert!(
+                om_sh_env.invariant_violations.iter().any(|v| v.contains(needle)),
+                "expected `{needle}` in {:?}",
+                om_sh_env.invariant_violations
+            );
+        }
+
+        // Explicit `"sources": null` must fail operationally rather than
+        // disabling manifest and sharded source cross-checks.
+        let mut null_sources = sample_sharded_success_json();
+        null_sources["audit"]["sources"] = Value::Null;
+        let err =
+            parse_and_validate_receipt(&serde_json::to_vec(&null_sources).unwrap()).unwrap_err();
+        assert_eq!(err.exit_code(), 2);
+        assert!(format!("{err:?}").contains("/audit/sources"), "{err:?}");
+    }
+
+    #[test]
+    fn validates_audit_graph_module_identities_toolchain_and_provenance_fields() {
+        let h = "a".repeat(64);
+        let mut valid = sample_success_json();
+        valid["audit"]["graph"] = json!({
+            "Init.Prelude": [],
+            "Captured": [{
+                "module": "Init.Prelude",
+                "importAll": false,
+                "isExported": true,
+                "isMeta": false
+            }]
+        });
+        valid["audit"]["moduleIdentities"] = json!({
+            "Captured": {
+                "sourceSha256": h,
+                "artifacts": [{ "part": "Captured.olean", "sha256": h }]
+            }
+        });
+        valid["correspondence_provenance"]["patched_files"] = json!([{
+            "path": "Miri/Step.lean",
+            "upstream_sha256": h,
+            "patched_sha256": "b".repeat(64)
+        }]);
+        valid["correspondence_provenance"]["correspondence_adapters"] =
+            json!({ "trusted/correspondence/A.lean": h });
+        valid["correspondence_provenance"]["correspondence_proofs"] =
+            json!({ "correspondence/B.lean": h });
+        valid["correspondence_provenance"]["trusted_lean"] =
+            json!({ "trusted/lean/Trusted/MirAst.lean": h });
+        let ok_env = parse_json(&valid);
+        assert!(ok_env.invariant_violations.is_empty(), "{:?}", ok_env.invariant_violations);
+        assert!(ok_env.unrecognized_fields.is_empty(), "{:?}", ok_env.unrecognized_fields);
+
+        // Unknown keys inside `audit.graph`, `audit.moduleIdentities`, and
+        // v1 `correspondence_provenance.patched_files` are surfaced.
+        let mut smuggled = valid.clone();
+        smuggled["audit"]["graph"]["Captured"][0]["extra_edge"] = json!(1);
+        smuggled["audit"]["moduleIdentities"]["Captured"]["extra_mod"] = json!(2);
+        smuggled["audit"]["moduleIdentities"]["Captured"]["artifacts"][0]["extra_art"] = json!(3);
+        smuggled["correspondence_provenance"]["patched_files"][0]["extra_pf"] = json!(4);
+        let sm_env = parse_json(&smuggled);
+        for ptr in [
+            "/audit/graph/Captured/0/extra_edge",
+            "/audit/moduleIdentities/Captured/extra_mod",
+            "/audit/moduleIdentities/Captured/artifacts/0/extra_art",
+            "/correspondence_provenance/patched_files/0/extra_pf",
+        ] {
+            assert!(
+                sm_env.unrecognized_fields.contains(&ptr.to_owned()),
+                "missing `{ptr}` in {:?}",
+                sm_env.unrecognized_fields
+            );
+        }
+
+        // Malformed values trigger invariant violations or operational errors.
+        let mut bad_vals = valid.clone();
+        bad_vals["audit"]["graph"]["1Bad"] = json!([]);
+        bad_vals["audit"]["toolchain"] = json!("   ");
+        bad_vals["audit"]["moduleIdentities"]["Captured"]["sourceSha256"] = json!("bad");
+        bad_vals["correspondence_provenance"]["trusted_lean"]["bad.lean"] = json!("not-hex");
+        bad_vals["correspondence_provenance"]["note"] = json!("  ");
+        let bv_env = parse_json(&bad_vals);
+        for needle in [
+            "audit.graph key `1Bad` is not a valid module",
+            "/audit.toolchain",
+            "/audit/moduleIdentities/Captured/sourceSha256",
+            "/correspondence_provenance/trusted_lean/bad.lean",
+            "/correspondence_provenance.note",
+        ] {
+            assert!(
+                bv_env.invariant_violations.iter().any(|v| v.contains(needle)),
+                "expected `{needle}` in {:?}",
+                bv_env.invariant_violations
+            );
+        }
+
+        // `sourceSha256: null` is valid for sysroot modules under
+        // `--allow-unpinned-lean` taint, but flagged as an invariant violation
+        // on pinned receipts.
+        let mut unpinned_null_src = valid.clone();
+        unpinned_null_src["status"] = json!("tainted_crate_verified");
+        unpinned_null_src["taint_reasons"] = json!(["unpinned_lean"]);
+        unpinned_null_src["toolchain_identity"]["sha256_locked"] = json!([]);
+        unpinned_null_src["correspondence_provenance"] =
+            json!({ "applicable": false, "reason": "unpinned Lean" });
+        unpinned_null_src["unpinned_lean"] = json!({
+            "expected_toolchain": "leanprover/lean4:v4.35.0",
+            "observed_version": "Lean (version 4.35.0)",
+            "lean_binary_sha256": h,
+            "foundation_modules": ["Init.Core"],
+            "sysroot_modules_sha256": "b".repeat(64),
+            "admitted_sysroot_module_count": 1
+        });
+        unpinned_null_src["audit"]["unpinnedLean"] = json!({
+            "expectedToolchain": "leanprover/lean4:v4.35.0",
+            "observedVersion": "Lean (version 4.35.0)",
+            "leanBinarySha256": h,
+            "foundationModules": ["Init.Core"],
+            "sysrootModulesSha256": "b".repeat(64),
+            "admittedSysrootModuleCount": 1
+        });
+        unpinned_null_src["audit"]["moduleIdentities"]["Init.Core"] = json!({
+            "sourceSha256": Value::Null,
+            "artifacts": [{ "part": "Init/Core.olean", "sha256": h }]
+        });
+        let unpinned_env = parse_json(&unpinned_null_src);
+        assert!(
+            unpinned_env.invariant_violations.is_empty(),
+            "{:?}",
+            unpinned_env.invariant_violations
+        );
+        assert!(
+            unpinned_env.unrecognized_fields.is_empty(),
+            "{:?}",
+            unpinned_env.unrecognized_fields
+        );
+
+        let mut pinned_null_src = valid.clone();
+        pinned_null_src["audit"]["moduleIdentities"]["Captured"]["sourceSha256"] = Value::Null;
+        let pinned_null_env = parse_json(&pinned_null_src);
+        assert!(
+            pinned_null_env
+                .invariant_violations
+                .iter()
+                .any(|v| v.contains("is null without `unpinned_lean` taint")),
+            "{:?}",
+            pinned_null_env.invariant_violations
+        );
+
+        for (label, mutate) in [
+            (
+                "graph_non_array",
+                (|r: &mut Value| r["audit"]["graph"]["Init.Prelude"] = json!({"bad": 1}))
+                    as fn(&mut Value),
+            ),
+            ("toolchain_int", |r| r["audit"]["toolchain"] = json!(42)),
+            ("adapters_array", |r| {
+                r["correspondence_provenance"]["correspondence_adapters"] = json!([]);
+            }),
+            ("module_id_non_obj", |r| {
+                r["audit"]["moduleIdentities"]["Captured"] = json!("bad");
+            }),
+            ("module_id_missing_source_sha", |r| {
+                r["audit"]["moduleIdentities"]["Captured"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("sourceSha256");
+            }),
+            ("module_id_int_source_sha", |r| {
+                r["audit"]["moduleIdentities"]["Captured"]["sourceSha256"] = json!(42);
+            }),
+            ("crate_excluded_traits_null", |r| {
+                r["scope"]["excluded_traits"] = Value::Null;
+            }),
+            ("selected_unit_excluded_traits_null", |r| {
+                r["status"] = json!("selected_unit_verified");
+                r["scope"] = json!({
+                    "kind": "selected_unit",
+                    "roots": ["scalar::zero"],
+                    "excluded_traits": Value::Null
+                });
+                r["audit"]["canonicalRoot"] = json!("Trusted.MirSemantics.UnitTheorem");
+            }),
+            ("excluded_items_null", |r| {
+                r["excluded_items"] = Value::Null;
+            }),
+            ("audit_mode_null", |r| {
+                r["audit"]["auditMode"] = Value::Null;
+            }),
+            ("kernels_passed_null", |r| {
+                r["audit"]["kernelsPassed"] = Value::Null;
+            }),
+            ("kernels_skipped_null", |r| {
+                r["audit"]["kernelsSkipped"] = Value::Null;
+            }),
+            ("paranoid_quorum_null", |r| {
+                r["audit"]["paranoidQuorum"] = Value::Null;
+            }),
+            ("module_identities_null", |r| {
+                r["audit"]["moduleIdentities"] = Value::Null;
+            }),
+            ("toolchain_null", |r| {
+                r["audit"]["toolchain"] = Value::Null;
+            }),
+            ("patched_files_null", |r| {
+                r["correspondence_provenance"]["patched_files"] = Value::Null;
+            }),
+            ("adapters_null", |r| {
+                r["correspondence_provenance"]["correspondence_adapters"] = Value::Null;
+            }),
+            ("proofs_null", |r| {
+                r["correspondence_provenance"]["correspondence_proofs"] = Value::Null;
+            }),
+            ("trusted_lean_null", |r| {
+                r["correspondence_provenance"]["trusted_lean"] = Value::Null;
+            }),
+            ("note_null", |r| {
+                r["correspondence_provenance"]["note"] = Value::Null;
+            }),
+        ] {
+            let mut r = valid.clone();
+            mutate(&mut r);
+            assert!(
+                parse_and_validate_receipt(&serde_json::to_vec(&r).unwrap()).is_err(),
+                "{label}: expected operational error"
+            );
+        }
     }
 }
