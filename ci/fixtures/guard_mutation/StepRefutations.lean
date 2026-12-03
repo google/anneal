@@ -1158,6 +1158,157 @@ theorem refute_step_v2_read_deref_proj_no_prov_misaligned :
      | _ => False) :=
   trivial
 
+/-- `#[repr(C)] struct S1 { x: u64, z: () }` (`size = 8`, `z` at offset `8`). -/
+private noncomputable def zstTrailingS1Ty : MirTy :=
+  .struct_ ⟨201, 8, 3, [0, 8]⟩ [.int .i64 false, .unit]
+
+/-- `#[repr(C)] struct S2 { x: u64, y: u64, z: () }` (`size = 16`, `z` at
+offset `16`). -/
+private noncomputable def zstTrailingS2Ty : MirTy :=
+  .struct_ ⟨202, 16, 3, [0, 8, 16]⟩ [.int .i64 false, .int .i64 false, .unit]
+
+/-- `#[repr(C)] struct S0 { z: (), x: u64 }` (`size = 8`, `z` at offset `0`). -/
+private noncomputable def zstLeadingS0Ty : MirTy :=
+  .struct_ ⟨203, 8, 3, [0, 0]⟩ [.unit, .int .i64 false]
+
+/-- `enum SingleZst { A(()) }` (1-variant zero-sized payload enum). -/
+private noncomputable def zstSingleEnumTy : MirTy :=
+  .adtEnum ⟨204, 0, 0, .isize, true, [0], 0, .i8, false, 0, 0, .single⟩
+    [.struct_ ⟨205, 0, 0, [0]⟩ [.unit]]
+
+/-- `#[repr(C)] struct SE1 { x: u64, e: SingleZst }` (`e` at offset `8`). -/
+private noncomputable def zstTrailingEnumSE1Ty : MirTy :=
+  .struct_ ⟨206, 8, 3, [0, 8]⟩ [.int .i64 false, zstSingleEnumTy]
+
+/-- `#[repr(C)] struct SE2 { x: u64, y: u64, e: SingleZst }` (`e` at offset
+`16`). -/
+private noncomputable def zstTrailingEnumSE2Ty : MirTy :=
+  .struct_ ⟨207, 16, 3, [0, 8, 16]⟩
+    [.int .i64 false, .int .i64 false, zstSingleEnumTy]
+
+/-- `#[repr(C)] struct SE0 { e: SingleZst, x: u64 }` (`e` at offset `0`). -/
+private noncomputable def zstLeadingEnumSE0Ty : MirTy :=
+  .struct_ ⟨208, 8, 3, [0, 0]⟩ [zstSingleEnumTy, .int .i64 false]
+
+/-- 8-byte aligned allocation `1` with liveness `live`. -/
+private noncomputable def zstTestMem (live : Bool) : MemoryState :=
+  { allocations := [{
+      allocId := 1
+      alignLog2 := 3
+      mutability := .shared
+      bytes := [
+        .init 0 none, .init 0 none, .init 0 none, .init 0 none,
+        .init 0 none, .init 0 none, .init 0 none, .init 0 none
+      ]
+      live := live
+    }], nextAllocId := 2 }
+
+/-- Guard `step_v2_read_deref_proj_no_prov_nonzero_zst`: reading a trailing
+zero-sized field `(*p).z` (`subOff = 8`) through a provenance-free aligned
+raw pointer (`8usize as *const S1`) faults with `.undefined`, while reading a
+zero-offset zero-sized field `(*p).z` (`subOff = 0`) still succeeds. -/
+theorem refute_step_v2_read_deref_proj_no_prov_nonzero_zst :
+    let locals : List LocalSlot :=
+      [.immediate none, .immediate (some (.ptr ⟨none, 8, .isize⟩))]
+    readPlaceV2 [.unit, .rawPtr .shared zstTrailingS1Ty] locals
+        MemoryState.empty false
+        { localId := 1, projection := [.deref, .field 1 .unit] } =
+      .error .undefined ∧
+    readPlaceV2 [.unit, .rawPtr .shared zstLeadingS0Ty] locals
+        MemoryState.empty false
+        { localId := 1, projection := [.deref, .field 0 .unit] } =
+      .ok (.unit, some .unit, locals, MemoryState.empty) :=
+  ⟨rfl, rfl⟩
+
+/-- Guard `step_v2_read_deref_proj_dangling_nonzero_zst`: reading a trailing
+zero-sized field `(*p).z` (`subOff = 8`) through a dangling raw pointer after
+`StorageDead` faults with `.undefined`, while the same read on a live
+allocation and a zero-offset zero-sized read (`subOff = 0`) on the dangling
+allocation both succeed. -/
+theorem refute_step_v2_read_deref_proj_dangling_nonzero_zst :
+    let locals : List LocalSlot :=
+      [.immediate none, .immediate (some (.ptr ⟨some 1, 0, .isize⟩))]
+    let deadMem := zstTestMem false
+    let liveMem := zstTestMem true
+    readPlaceV2 [.unit, .rawPtr .shared zstTrailingS1Ty] locals
+        deadMem false
+        { localId := 1, projection := [.deref, .field 1 .unit] } =
+      .error .undefined ∧
+    readPlaceV2 [.unit, .rawPtr .shared zstTrailingS1Ty] locals
+        liveMem false
+        { localId := 1, projection := [.deref, .field 1 .unit] } =
+      .ok (.unit, some .unit, locals, liveMem) ∧
+    readPlaceV2 [.unit, .rawPtr .shared zstLeadingS0Ty] locals
+        deadMem false
+        { localId := 1, projection := [.deref, .field 0 .unit] } =
+      .ok (.unit, some .unit, locals, deadMem) :=
+  ⟨rfl, rfl, rfl⟩
+
+/-- Guard `step_v2_read_deref_proj_oob_nonzero_zst`: reading a trailing
+zero-sized field `(*p).z` (`subOff = 16`) through an out-of-bounds raw pointer
+pointing at an 8-byte live allocation (`(&raw const a_u64) as *const S2`)
+faults with `.undefined`, while an in-bounds `subOff = 8` read succeeds. -/
+theorem refute_step_v2_read_deref_proj_oob_nonzero_zst :
+    let locals : List LocalSlot :=
+      [.immediate none, .immediate (some (.ptr ⟨some 1, 0, .isize⟩))]
+    let liveMem := zstTestMem true
+    readPlaceV2 [.unit, .rawPtr .shared zstTrailingS2Ty] locals
+        liveMem false
+        { localId := 1, projection := [.deref, .field 2 .unit] } =
+      .error .undefined ∧
+    readPlaceV2 [.unit, .rawPtr .shared zstTrailingS1Ty] locals
+        liveMem false
+        { localId := 1, projection := [.deref, .field 1 .unit] } =
+      .ok (.unit, some .unit, locals, liveMem) :=
+  ⟨rfl, rfl⟩
+
+/-- Guard `step_v2_read_deref_proj_downcast_dangling_nonzero_zst`: downcasting
+and reading a trailing zero-sized 1-variant enum field `((*p).e as A).0`
+(`subOff = 8`) through a dangling raw pointer faults with `.undefined`, while
+the same read on a live allocation and a zero-offset downcast (`subOff = 0`)
+on the dangling allocation succeed. -/
+theorem refute_step_v2_read_deref_proj_downcast_dangling_nonzero_zst :
+    let locals : List LocalSlot :=
+      [.immediate none, .immediate (some (.ptr ⟨some 1, 0, .isize⟩))]
+    let deadMem := zstTestMem false
+    let liveMem := zstTestMem true
+    readPlaceV2 [.unit, .rawPtr .shared zstTrailingEnumSE1Ty] locals
+        deadMem false
+        { localId := 1,
+          projection := [.deref, .field 1 zstSingleEnumTy, .downcast 0, .field 0 .unit] } =
+      .error .undefined ∧
+    readPlaceV2 [.unit, .rawPtr .shared zstTrailingEnumSE1Ty] locals
+        liveMem false
+        { localId := 1,
+          projection := [.deref, .field 1 zstSingleEnumTy, .downcast 0, .field 0 .unit] } =
+      .ok (.unit, some .unit, locals, liveMem) ∧
+    readPlaceV2 [.unit, .rawPtr .shared zstLeadingEnumSE0Ty] locals
+        deadMem false
+        { localId := 1,
+          projection := [.deref, .field 0 zstSingleEnumTy, .downcast 0, .field 0 .unit] } =
+      .ok (.unit, some .unit, locals, deadMem) :=
+  ⟨rfl, rfl, rfl⟩
+
+/-- Guard `step_v2_read_deref_proj_downcast_oob_nonzero_zst`: downcasting and
+reading a trailing zero-sized 1-variant enum field `((*p).e as A).0`
+(`subOff = 16 > 8`) through an out-of-bounds raw pointer faults with
+`.undefined`, while an in-bounds `subOff = 8` downcast read succeeds. -/
+theorem refute_step_v2_read_deref_proj_downcast_oob_nonzero_zst :
+    let locals : List LocalSlot :=
+      [.immediate none, .immediate (some (.ptr ⟨some 1, 0, .isize⟩))]
+    let liveMem := zstTestMem true
+    readPlaceV2 [.unit, .rawPtr .shared zstTrailingEnumSE2Ty] locals
+        liveMem false
+        { localId := 1,
+          projection := [.deref, .field 2 zstSingleEnumTy, .downcast 0, .field 0 .unit] } =
+      .error .undefined ∧
+    readPlaceV2 [.unit, .rawPtr .shared zstTrailingEnumSE1Ty] locals
+        liveMem false
+        { localId := 1,
+          projection := [.deref, .field 1 zstSingleEnumTy, .downcast 0, .field 0 .unit] } =
+      .ok (.unit, some .unit, locals, liveMem) :=
+  ⟨rfl, rfl⟩
+
 /-- Guard `step_v2_unsize_shared_to_mut`: `CastKind.unsize` rejects widening a
 shared `&[T; N]` into `&mut [T]` as `.undefined` even on a `.mut`
 allocation. -/
@@ -6089,13 +6240,16 @@ theorem refute_step_v2_place_mention_dangling :
       .fault .undefined :=
   ⟨rfl, rfl⟩
 
-/-- Guard `step_v2_place_mention_zst_deref`: `PlaceMention((*_1).1)` of the
-zero-sized field at offset 1 of a dead allocation is refused, though the
-zero-sized read itself checks neither bounds nor liveness. -/
+/-- Guard `step_v2_place_mention_zst_deref`: `PlaceMention((*_1).1)` of a
+zero-sized field behind a deref on a live in-bounds allocation is refused with
+`.unsupported` by `placeMentionZstDerefV2`, while the same mention on a dead
+allocation faults with `.undefined` in `readDerefProjectedV2`. -/
 theorem refute_step_v2_place_mention_zst :
+    evalStatementV2 (pmBody pmZstTy) (pmFrame pmPtr) (pmMem true) {}
+        (.placeMention ⟨1, [.deref, .field 1 .unit]⟩) = .fault .unsupported ∧
     evalStatementV2 (pmBody pmZstTy) (pmFrame pmPtr) (pmMem false) {}
-        (.placeMention ⟨1, [.deref, .field 1 .unit]⟩) = .fault .unsupported :=
-  rfl
+        (.placeMention ⟨1, [.deref, .field 1 .unit]⟩) = .fault .undefined :=
+  ⟨rfl, rfl⟩
 
 /-- Guard `step_v2_place_mention_zst_only`: `PlaceMention((*_1).1)` of a
 `u8` field of a live allocation steps past the statement and leaves the

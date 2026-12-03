@@ -323,14 +323,14 @@ dedicated negative refutation fixtures outside `anneal/trusted/`):
    across all eleven guard-bearing `Trusted/MirSemantics/` modules
    (`CoreContracts.lean`, `AllocContracts.lean`, `Ops.lean`, `Enum.lean`,
    `Layout.lean`, `Memory.lean`, `Bytes.lean`, `State.lean`, `Step.lean`,
-   `Boundary.lean`, and `Contract.lean`, `650` guards; the twelfth file,
+   `Boundary.lean`, and `Contract.lean`, `655` guards; the twelfth file,
    `CanaryFixtures.lean`, is explicitly excluded as fixture/helper data
    verified directly by Pass 1 `Trusted.MirSemantics` canaries and Pass 2
    `Trusted.Correspondence`) alongside auditor header-import (`audit_headers`,
    `12` guards across `TrustedBoundary.lean` and `SpecPreflight.lean`) and
    boundary (`audit_boundary`, `67` `"spec-preflight"`, `"target-audit"`, and
-   Pass-1 `"audit"` guards) checks in `TrustedBoundary.lean` (`729` Lean guards
-   in total), plus `extract_guards` (`85` `rustc-capture` guards; `814` total
+   Pass-1 `"audit"` guards) checks in `TrustedBoundary.lean` (`734` Lean guards
+   in total), plus `extract_guards` (`85` `rustc-capture` guards; `819` total
    cataloged guards). Each catalog entry pins a unique source anchor and its
    exact guard-weakening mutation.
 2. **Isolated single-guard mutation:** Copies the relevant files into an
@@ -353,7 +353,7 @@ dedicated negative refutation fixtures outside `anneal/trusted/`):
 
 - **What it guarantees:** Every executed guard in the catalog is live and
   actively exercised by a negative refutation, negative auditor or capture
-  witness, negative unit test, or labeled diagnostic-precedence pin (`729` Lean
+  witness, negative unit test, or labeled diagnostic-precedence pin (`734` Lean
   guards enforced in GitHub Actions PR CI today; `85` `extract_guards` verified
   under pinned `rustc-dev` and pending `workspace-tests` workflow wiring).
 - **What it does not guarantee:** It cannot detect bugs in unmodeled Rust

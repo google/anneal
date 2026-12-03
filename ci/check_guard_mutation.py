@@ -4806,6 +4806,82 @@ MIR_SEMANTICS_GUARDS: tuple[MirSemanticsGuard, ...] = (
         needs_wf_helper=False,
     ),
     MirSemanticsGuard(
+        guard_id="step_v2_read_deref_proj_no_prov_nonzero_zst",
+        target_file="trusted/lean/Trusted/MirSemantics/Step.lean",
+        target_module="Trusted/MirSemantics/Step",
+        description=(
+            "readDerefProjectedV2 rejects non-zero projection offsets on "
+            "provenance-free raw pointers even for zero-sized leaf fields"
+        ),
+        anchor="              let badProjOffset := Nat.blt 0 subOff",
+        replacement="              let badProjOffset := false",
+        fixture_module="StepRefutations",
+        theorem_name="refute_step_v2_read_deref_proj_no_prov_nonzero_zst",
+        needs_wf_helper=False,
+    ),
+    MirSemanticsGuard(
+        guard_id="step_v2_read_deref_proj_dangling_nonzero_zst",
+        target_file="trusted/lean/Trusted/MirSemantics/Step.lean",
+        target_module="Trusted/MirSemantics/Step",
+        description=(
+            "readDerefProjectedV2 rejects non-zero projection offsets on "
+            "dangling raw pointers even for zero-sized leaf fields"
+        ),
+        anchor="                    if (Nat.blt 0 subOff && !a.live) ||",
+        replacement="                    if false ||",
+        fixture_module="StepRefutations",
+        theorem_name="refute_step_v2_read_deref_proj_dangling_nonzero_zst",
+        needs_wf_helper=False,
+    ),
+    MirSemanticsGuard(
+        guard_id="step_v2_read_deref_proj_oob_nonzero_zst",
+        target_file="trusted/lean/Trusted/MirSemantics/Step.lean",
+        target_module="Trusted/MirSemantics/Step",
+        description=(
+            "readDerefProjectedV2 rejects out-of-bounds non-zero projection "
+            "offsets on raw pointers even for zero-sized leaf fields"
+        ),
+        anchor=(
+            "                        (Nat.blt 0 subOff &&\n"
+            "                          !isInBounds a pv.offsetBytes.toNat (subOff + leafLay.size)) then"
+        ),
+        replacement="                        false then",
+        fixture_module="StepRefutations",
+        theorem_name="refute_step_v2_read_deref_proj_oob_nonzero_zst",
+        needs_wf_helper=False,
+    ),
+    MirSemanticsGuard(
+        guard_id="step_v2_read_deref_proj_downcast_dangling_nonzero_zst",
+        target_file="trusted/lean/Trusted/MirSemantics/Step.lean",
+        target_module="Trusted/MirSemantics/Step",
+        description=(
+            "readDerefProjectedV2 downcast arm rejects non-zero projection "
+            "offsets on dangling raw pointers even for zero-sized leaf fields"
+        ),
+        anchor="                    if (Nat.blt pv.offsetBytes.toNat off && !a.live) ||",
+        replacement="                    if false ||",
+        fixture_module="StepRefutations",
+        theorem_name="refute_step_v2_read_deref_proj_downcast_dangling_nonzero_zst",
+        needs_wf_helper=False,
+    ),
+    MirSemanticsGuard(
+        guard_id="step_v2_read_deref_proj_downcast_oob_nonzero_zst",
+        target_file="trusted/lean/Trusted/MirSemantics/Step.lean",
+        target_module="Trusted/MirSemantics/Step",
+        description=(
+            "readDerefProjectedV2 downcast arm rejects out-of-bounds non-zero "
+            "projection offsets on raw pointers even for zero-sized leaf fields"
+        ),
+        anchor=(
+            "                        (Nat.blt pv.offsetBytes.toNat off &&\n"
+            "                          !isInBounds a off leafLay.size) then"
+        ),
+        replacement="                        false then",
+        fixture_module="StepRefutations",
+        theorem_name="refute_step_v2_read_deref_proj_downcast_oob_nonzero_zst",
+        needs_wf_helper=False,
+    ),
+    MirSemanticsGuard(
         guard_id="step_v2_unsize_shared_to_mut",
         target_file="trusted/lean/Trusted/MirSemantics/Step.lean",
         target_module="Trusted/MirSemantics/Step",
@@ -6842,8 +6918,8 @@ MIR_SEMANTICS_GUARDS: tuple[MirSemanticsGuard, ...] = (
         target_file="trusted/lean/Trusted/MirSemantics/Step.lean",
         target_module="Trusted/MirSemantics/Step",
         description=(
-            "evalStatementV2 refuses a PlaceMention of a zero-sized leaf behind "
-            "a deref, whose read checks no bounds"
+            "evalStatementV2 conservatively refuses a PlaceMention of a "
+            "zero-sized leaf behind a deref"
         ),
         anchor="      if placeMentionZstDerefV2 place ty then",
         replacement="      if false then",

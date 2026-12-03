@@ -1655,7 +1655,40 @@ noncomputable def readDerefSliceV2 (locals : List LocalSlot)
 `(*p)[i].rest` (`readDerefSliceV2`). Both references (`isRef = true`) and raw
 pointers (`isRef = false`) require base-pointer alignment to `pt`; references
 additionally require the whole enclosing pointee `pt` to be live and in bounds,
-while raw pointers check liveness/bounds on the projected leaf access. -/
+while raw pointers check liveness/bounds on the projected leaf access and, for
+any non-zero projection offset, require live provenance with the offset and
+leaf span in bounds even when the leaf is zero-sized.
+
+In `rustc_const_eval` (`rust-lang/rust`
+`f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`), `project_field`
+(`compiler/rustc_const_eval/src/interpret/projection.rs:200`) offsets the place
+with `OffsetMode::Inbounds`:
+
+> "base.offset_with_meta(offset, OffsetMode::Inbounds, meta, field_layout,
+> self)"
+
+`MemPlace::offset_with_meta_`
+(`compiler/rustc_const_eval/src/interpret/place.rs:88-91`) dispatches
+`OffsetMode::Inbounds` to `ptr_offset_inbounds`:
+
+> "let ptr = match mode {
+>     OffsetMode::Inbounds => {
+>         ecx.ptr_offset_inbounds(self.ptr, offset.bytes().try_into().unwrap())?
+>     }"
+
+and `ptr_offset_inbounds`
+(`compiler/rustc_const_eval/src/interpret/intrinsics.rs:1034-1039`) checks
+provenance, liveness, and bounds via `check_ptr_access_signed`:
+
+> "// The offset must be in bounds starting from `ptr`.
+> self.check_ptr_access_signed(
+>     ptr,
+>     offset_bytes,
+>     CheckInAllocMsg::InboundsPointerArithmetic,
+> )?;"
+
+which delegates to `check_and_deref_ptr` (quoted on `readBytes`), skipping
+provenance, liveness, and bounds checks only when `offset_bytes == 0`. -/
 noncomputable def readDerefProjectedV2 (locals : List LocalSlot)
     (mem : MemoryState) (isRef : Bool) (pt : MirTy) (slot : LocalSlot)
     (rest : List ProjectionElem) :
@@ -1696,9 +1729,23 @@ noncomputable def readDerefProjectedV2 (locals : List LocalSlot)
                     !Nat.blt off (Nat.pow 2 64) then
                   .error .undefined
                 else
-                  match loadIndirectV2 mem leafTy ⟨aid, off⟩ with
-                  | .error k => .error k
-                  | .ok optVal => .ok (leafTy, optVal, locals, mem)
+                  -- References already checked whole-pointee liveness and
+                  -- bounds above; for raw pointers, non-zero projection
+                  -- offsets require live in-bounds provenance even for ZSTs.
+                  match isRef with
+                  | true =>
+                    match loadIndirectV2 mem leafTy ⟨aid, off⟩ with
+                    | .error k => .error k
+                    | .ok optVal => .ok (leafTy, optVal, locals, mem)
+                  | false =>
+                    if (Nat.blt pv.offsetBytes.toNat off && !a.live) ||
+                        (Nat.blt pv.offsetBytes.toNat off &&
+                          !isInBounds a off leafLay.size) then
+                      .error .undefined
+                    else
+                      match loadIndirectV2 mem leafTy ⟨aid, off⟩ with
+                      | .error k => .error k
+                      | .ok optVal => .ok (leafTy, optVal, locals, mem)
         | .ok (leafTy, subOff) =>
           match layoutOfTyV2 leafTy with
           | none => .error .unsupported
@@ -1712,9 +1759,10 @@ noncomputable def readDerefProjectedV2 (locals : List LocalSlot)
                 !Nat.beq (Nat.mod pv.offsetBytes.toNat (Nat.pow 2 ptLay.alignLog2)) 0
               let badRefBase :=
                 isRef && (Nat.beq pv.offsetBytes.toNat 0 || Nat.blt 0 ptLay.size)
+              let badProjOffset := Nat.blt 0 subOff
               let badLeaf :=
                 !Nat.blt addr (Nat.pow 2 64) || Nat.beq addr 0 || Nat.blt 0 leafLay.size
-              if badBaseAlign || badRefBase || badLeaf then
+              if badBaseAlign || badRefBase || badProjOffset || badLeaf then
                 .error .undefined
               else
                 match decodeValV2 profileV2TargetEndian leafTy [] with
@@ -1730,9 +1778,23 @@ noncomputable def readDerefProjectedV2 (locals : List LocalSlot)
                     !Nat.blt (pv.offsetBytes.toNat + subOff) (Nat.pow 2 64) then
                   .error .undefined
                 else
-                  match loadIndirectV2 mem leafTy ⟨aid, pv.offsetBytes.toNat + subOff⟩ with
-                  | .error k => .error k
-                  | .ok optVal => .ok (leafTy, optVal, locals, mem)
+                  -- References already checked whole-pointee liveness and
+                  -- bounds above; for raw pointers, non-zero projection
+                  -- offsets require live in-bounds provenance even for ZSTs.
+                  match isRef with
+                  | true =>
+                    match loadIndirectV2 mem leafTy ⟨aid, pv.offsetBytes.toNat + subOff⟩ with
+                    | .error k => .error k
+                    | .ok optVal => .ok (leafTy, optVal, locals, mem)
+                  | false =>
+                    if (Nat.blt 0 subOff && !a.live) ||
+                        (Nat.blt 0 subOff &&
+                          !isInBounds a pv.offsetBytes.toNat (subOff + leafLay.size)) then
+                      .error .undefined
+                    else
+                      match loadIndirectV2 mem leafTy ⟨aid, pv.offsetBytes.toNat + subOff⟩ with
+                      | .error k => .error k
+                      | .ok optVal => .ok (leafTy, optVal, locals, mem)
       | .ok (some _) => .error .unsupported
 
 /-- Per-field initialization of a tuple held directly in a local slot:
@@ -4308,11 +4370,11 @@ noncomputable def checkAssignCopyHazardV2 (bodyLocals : List MirTy)
 
 /-- Whether a `PlaceMention` of `place`, whose leaf type `readPlaceV2` found
 to be `ty`, is refused because the leaf is zero-sized (or has no layout) and
-`place` goes through a deref. A zero-sized read checks no bounds
-(`readBytes`), and a raw-pointer one checks no liveness
-(`readDerefProjectedV2`), so the read alone could accept a place whose
-field offset is out of bounds, which `eval_place` rejects (see
-`evalStatementV2`). -/
+`place` goes through a deref. Non-zero raw-pointer projection offsets already
+fault with `.undefined` in `readDerefProjectedV2` without live in-bounds
+provenance; zero-offset zero-sized reads check neither bounds nor liveness
+(`readBytes`), so refusing zero-sized leaves behind a deref here remains a
+conservative fail-closed rule (see `evalStatementV2`). -/
 noncomputable def placeMentionZstDerefV2 (place : Place) (ty : MirTy) :
     Bool :=
   match place.projection with
@@ -4356,11 +4418,10 @@ out-of-bounds index) is also a fault here, and the model may fault where
 Miri does not. That is conservative for proving the absence of undefined
 behavior.
 
-The one exception is a zero-sized leaf behind a deref: `readPlaceV2`
-checks neither bounds nor, for a raw pointer, liveness for a zero-sized
-access, but `project_field` still requires the field offset to be in
-bounds. Such a mention faults with `.unsupported`
-(`placeMentionZstDerefV2`). -/
+Zero-sized leaves behind a deref are conservatively refused with `.unsupported`
+(`placeMentionZstDerefV2`): `readDerefProjectedV2` faults with `.undefined` on
+any non-zero raw-pointer projection offset without live in-bounds provenance,
+while zero-offset zero-sized reads check neither bounds nor liveness. -/
 noncomputable def evalStatementV2 (body : Body) (frame : FrameState)
     (mem : MemoryState) (callerMem : CallerMemory) (stmt : StatementKind) :
     StepResult State TerminalOut :=
