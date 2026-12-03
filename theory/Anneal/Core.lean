@@ -15,6 +15,7 @@ public import Anneal.Core.SpecRealizability
 public import Anneal.Core.AlignMath
 public import Anneal.Core.BitValidity
 public import Anneal.Core.FixedByteCodec
+public import Anneal.Core.ReprCStructCodec
 public import Anneal.Core.PtrTypestate
 public import Anneal.Core.BitVecMirBridge
 public import Anneal.Core.BitVecMirBridgeExt
