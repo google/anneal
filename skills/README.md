@@ -9,11 +9,12 @@ those terms. -->
 # Agent skills for Anneal
 
 This directory holds the pure-Markdown policy skills specific to the Anneal
-verifier. Shared repository-owned skills and vendored `joshlf/skills` packages
-live in [`../../skills/`](https://github.com/google/zerocopy/blob/main/skills/README.md), the `cargo-anneal` CLI skill
-lives in
+verifier. Shared skills and vendored `joshlf/skills` packages live in
+[`google/zerocopy`'s
+`skills/`](https://github.com/google/zerocopy/blob/main/skills/README.md),
+the `cargo-anneal` CLI skill lives in
 [`../trusted/cargo-anneal/skills/cargo-anneal/SKILL.md`](../trusted/cargo-anneal/skills/cargo-anneal/SKILL.md),
-and [`../.agents/skills.json`](../.agents/skills.json) exposes all three skill
+and [`../.agents/skills.json`](../.agents/skills.json) exposes both local skill
 directories for discovery. See [`../AGENTS.md`](../AGENTS.md) for standing
 rules and the [task routing table](#task-routing) below.
 
@@ -28,8 +29,10 @@ rules and the [task routing table](#task-routing) below.
 Anneal's Pass 1 containment applies across all skill roots (see
 [`../AGENTS.md`](../AGENTS.md#code-review-rules)). Provenance and SHA-256
 digests for vendored `joshlf/skills` packages are recorded in
-[`../../skills/README.md`](https://github.com/google/zerocopy/blob/main/skills/README.md) and
-[`../../skills/vendor-lock.json`](https://github.com/google/zerocopy/blob/main/skills/vendor-lock.json).
+[`google/zerocopy`'s
+`skills/README.md`](https://github.com/google/zerocopy/blob/main/skills/README.md)
+and [`google/zerocopy`'s
+`skills/vendor-lock.json`](https://github.com/google/zerocopy/blob/main/skills/vendor-lock.json).
 
 `cargo anneal skill spec-authoring` and `cargo anneal skill proof-scaling`
 print copies of these two skills bundled in
