@@ -134,9 +134,9 @@ and a zero return for a safe no-argument function in the captured MIR model.
    and `source_files` (including `crate_root`) inside clean relative paths
    under `source_root`. Only when verifying `library/core` itself, set
    `"stdlib_crate": "core"` (`verify rustc --stdlib-crate core`) with
-   `crate_name` `core`, selected roots, and every staged `library/` file
-   `core` reads; this admits `core`'s own language items, and the receipt's
-   `configuration` records it.
+   `--allow-stdlib-crate` (taints receipt), `crate_name` `core`, selected roots,
+   and every staged `library/` file `core` reads; this admits `core`'s own
+   language items, and the receipt's `configuration` records it.
 2. Write the contract in `specification` modules (defaults `Spec.specs`,
    `Specs.safety`, `Specs.property`) and proofs in `proof` modules
    (`Proof.verify`).
@@ -246,10 +246,11 @@ copy Door-1-verified `.olean` files to `<dir>/lean-lib/`, omitting `proof`
 Taint Law across `--allow-unpinned-lean` (records `unpinned_lean`),
 `--allow-unsandboxed-elaboration` (`"elaboration_sandbox": "none"`),
 `--allow-sorry-in-proof` (records `sorry_declarations` in `proof` modules
-only), and `--allow-unstable-feature <NAME>` (records `unstable_features`):
-each flag prints `TAINTED` on stderr and appends `unpinned_lean`,
-`unsandboxed_elaboration`, `sorry_in_proof`, or `unmodeled_unstable_features`
-to `taint_reasons`.
+only), `--allow-unstable-feature <NAME>` (records `unstable_features`), and
+`--allow-stdlib-crate`: each flag prints `TAINTED` on stderr and appends
+`unpinned_lean`, `unsandboxed_elaboration`, `sorry_in_proof`,
+`unmodeled_unstable_features`, or `unauthenticated_stdlib_crate` to
+`taint_reasons`.
 For fast inner-loop proof iteration, `--fast-check` runs capture, toolchain
 admission, specification preflight, and Lean elaboration while skipping `[6/6]`
 kernel replay and target audit: it surfaces taint `fast_check_dev_mode` and

@@ -67,17 +67,62 @@ const PINNED_RUSTC_COMMIT: &str = "f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1";
 const RECEIPT_SCHEMA_VERSION: u32 = 3;
 const FAST_CHECK_EXIT_CODE: u8 = 3;
 
-/// Closed 5-element set of verification taint atoms (`taint_reasons`).
+// FIXME: Interim honest receipt disclosure pending handle/buffer and
+// cross-argument disjointness enforcement for buffers behind references in
+// `ValidEntryArgsV2` (`Trusted/MirSemantics/Bytes.lean`).
+const PROFILE_V2_SEMANTICS_ASSUMPTION: &str = "\
+    experimental Profile v2 MIR semantics: caller memory, single-level \
+    references and raw pointers, little-endian byte order, and no \
+    aliasing model (Stacked or Tree Borrows); bodies mixing reference \
+    and non-fake raw-pointer locals are refused, reference validity and \
+    mutable-reference disjointness are checked at entry and return, \
+    raw-pointer arguments are assumed to carry provenance that \
+    permits the accesses made through them, and Vec/Box heap \
+    allocation is assumed never to fail (out-of-memory is not \
+    modeled); every reference argument, including those of unsafe \
+    functions, is assumed to be non-null and aligned, to lie in bounds \
+    of a live allocation whenever it carries provenance (even for \
+    zero-sized and empty pointees), to point into a mutable allocation \
+    if it is a non-zero-sized mutable reference with provenance, to \
+    point to initialized bytes that decode to a valid value of the \
+    pointee type (a Rust validity rule the Rust Reference calls \
+    debated), and to be disjoint from every other mutable reference \
+    argument; every Vec or Box argument, owned or behind a reference, \
+    is assumed to satisfy its library invariant (a non-empty buffer \
+    starts at offset 0 of a live allocation with exactly the buffer's \
+    layout, len is at most cap for non-zero-sized elements and Vec \
+    capacity is at most isize::MAX, the first len elements are \
+    initialized and valid, a Box pointee is initialized and valid, and \
+    an empty or zero-sized buffer pointer is aligned and, if it carries \
+    provenance, points into a live allocation), every heap buffer owned \
+    by a by-value argument is assumed disjoint from every other \
+    reference or owned-buffer argument span (enforced at entry), \
+    whereas heap buffers reachable through a reference argument \
+    (including nested Vec/Box buffers and self-recursive struct \
+    chains) are not yet excluded from aliasing their own handle or \
+    another argument by \
+    ValidEntryArgsV2 (so self-aliasing and cross-aliasing caller states \
+    remain quantified over at entry rather than assumed disjoint), and \
+    under panic=abort the caller memory that post-abort conditions see \
+    omits heap buffers that the call allocated, so results say nothing \
+    about calls that pass references to uninitialized, invalid, or \
+    dangling memory";
+
+/// Closed 6-element set of verification taint atoms (`taint_reasons`).
 ///
-/// `SorryInProof`, `UnmodeledUnstableFeatures`, `UnpinnedLean`, and
-/// `UnsandboxedElaboration` project onto Receipt Schema v3 (`taint_reasons`)
-/// in lexicographical wire-spelling order; `FastCheckDevMode` (`--fast-check`)
-/// applies only to dev-only output cards and exits `3` without emitting a
-/// receipt. Variant declaration order must match lexicographical `as_str()`.
+/// `SorryInProof`, `UnauthenticatedStdlibCrate`, `UnmodeledUnstableFeatures`,
+/// `UnpinnedLean`, and `UnsandboxedElaboration` project onto Receipt Schema v3
+/// (`taint_reasons`) in lexicographical wire-spelling order; `FastCheckDevMode`
+/// (`--fast-check`) applies only to dev-only output cards and exits `3` without
+/// emitting a receipt. Variant declaration order must match lexicographical
+/// `as_str()`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum VerificationTaint {
     FastCheckDevMode,
     SorryInProof,
+    // FIXME: Interim taint atom for `--allow-stdlib-crate` pending pinned
+    // sysroot `library/core` source-hash authentication in capture.
+    UnauthenticatedStdlibCrate,
     UnmodeledUnstableFeatures,
     UnpinnedLean,
     UnsandboxedElaboration,
@@ -88,6 +133,9 @@ impl VerificationTaint {
         match self {
             Self::FastCheckDevMode => "fast_check_dev_mode",
             Self::SorryInProof => "sorry_in_proof",
+            Self::UnauthenticatedStdlibCrate => {
+                crate::core::inspect::schema::UNAUTHENTICATED_STDLIB_CRATE_TAINT
+            }
             Self::UnmodeledUnstableFeatures => "unmodeled_unstable_features",
             Self::UnpinnedLean => "unpinned_lean",
             Self::UnsandboxedElaboration => "unsandboxed_elaboration",
@@ -103,6 +151,10 @@ impl VerificationTaint {
             Self::SorryInProof => {
                 "WARNING: allowing `sorry` in proof modules (--allow-sorry-in-proof); \
                  verification result is TAINTED"
+            }
+            Self::UnauthenticatedStdlibCrate => {
+                "WARNING: allowing unauthenticated stdlib crate capture \
+                 (--allow-stdlib-crate); verification result is TAINTED"
             }
             Self::UnmodeledUnstableFeatures => {
                 "WARNING: allowing unstable rustc features whose semantics Anneal \
@@ -131,6 +183,9 @@ fn active_taints(args: &VerifyArgs) -> BTreeSet<VerificationTaint> {
     }
     if args.allow_sorry_in_proof {
         taints.insert(VerificationTaint::SorryInProof);
+    }
+    if args.allow_stdlib_crate {
+        taints.insert(VerificationTaint::UnauthenticatedStdlibCrate);
     }
     if !args.allow_unstable_feature.is_empty() {
         taints.insert(VerificationTaint::UnmodeledUnstableFeatures);
@@ -422,6 +477,15 @@ pub struct VerifyArgs {
         value_parser = parse_unstable_feature_arg
     )]
     allow_unstable_feature: Vec<String>,
+    // FIXME: Interim operator opt-in taint gate for `compilation.stdlib_crate`
+    // and `verify rustc --stdlib-crate` pending pinned sysroot `library/core`
+    // source-hash authentication in capture.
+    /// Allow unauthenticated standard-library crate capture (`stdlib_crate` in
+    /// `--request` JSON or `--stdlib-crate` on `verify rustc`, which relaxes
+    /// feature, `#[lang]`, CTFE-seeding, and object-emission gates without
+    /// authenticating sysroot sources; taints receipt).
+    #[arg(long, global = true)]
+    allow_stdlib_crate: bool,
     /// Explicit Lean memory limit in MiB (`-M<MB>`; `resolve-imports` enforces
     /// a 4096 MiB floor).
     #[arg(
@@ -696,6 +760,14 @@ pub struct ShardPlanArgs {
     )]
     #[cfg_attr(feature = "setup", arg(long))]
     sysroot: Option<PathBuf>,
+    // FIXME: Interim operator opt-in gate for `compilation.stdlib_crate` in
+    // `--request` JSON pending pinned sysroot `library/core` source-hash
+    // authentication in capture.
+    /// Allow unauthenticated standard-library crate capture (`stdlib_crate` in
+    /// `--request` JSON, which relaxes feature, `#[lang]`, CTFE-seeding, and
+    /// object-emission gates without authenticating sysroot sources).
+    #[arg(long)]
+    allow_stdlib_crate: bool,
     /// Sharding budget configuration for Tarjan SCC partitioning.
     #[command(flatten)]
     shard: ShardArgs,
@@ -943,6 +1015,16 @@ impl VerifyArgs {
                     "--allow-unstable-feature cannot be used with --stdlib-crate",
                 ));
             }
+            // FIXME: Interim operator opt-in gate for `--stdlib-crate` pending
+            // pinned sysroot `library/core` source-hash authentication.
+            if rustc.stdlib_crate.is_some() && !self.allow_stdlib_crate {
+                return Err(cmd.error(
+                    ErrorKind::MissingRequiredArgument,
+                    "`--stdlib-crate` requires explicit `--allow-stdlib-crate` \
+                     (taints receipt because stdlib crate sources are not \
+                     authenticated against the pinned sysroot)",
+                ));
+            }
             if rustc.crate_name.is_empty() {
                 return Err(cmd.error(ErrorKind::InvalidValue, "--crate-name must not be empty"));
             }
@@ -986,6 +1068,15 @@ impl VerifyArgs {
                     return Err(cmd.error(ErrorKind::InvalidValue, msg));
                 }
             }
+        }
+
+        // FIXME: Interim conflict check matching `--stdlib-crate` while
+        // `--allow-stdlib-crate` acts as the operator opt-in taint gate.
+        if self.allow_stdlib_crate && !self.allow_unstable_feature.is_empty() {
+            return Err(cmd.error(
+                ErrorKind::ArgumentConflict,
+                "--allow-unstable-feature cannot be used with --allow-stdlib-crate",
+            ));
         }
 
         // In clap 4, `conflicts_with_all` on `global = true` args validates
@@ -4702,6 +4793,18 @@ fn run<Out: std::io::Write + Send, ErrOut: std::io::Write + Send>(
             "--allow-unstable-feature cannot be used with a stdlib_crate request",
         ));
     }
+    // FIXME: Interim operator opt-in gate for `compilation.stdlib_crate` in
+    // `--request` JSON pending pinned sysroot `library/core` source-hash
+    // authentication in `check_stdlib_capability`.
+    if request.compilation.stdlib_crate.is_some() && !args.allow_stdlib_crate {
+        return Err(error(
+            "unsupported",
+            "request",
+            "compilation.stdlib_crate requires explicit operator opt-in via \
+             --allow-stdlib-crate (taints receipt because stdlib crate sources \
+             are not authenticated against the pinned sysroot)",
+        ));
+    }
     if request.compilation.stdlib_crate.is_some()
         && !matches!(request.scope, Scope::SelectedUnit { .. })
     {
@@ -5404,41 +5507,12 @@ fn run<Out: std::io::Write + Send, ErrOut: std::io::Write + Send>(
     // disjoint when mutable, for safe and `unsafe` functions alike. Rust's
     // language validity invariant is weaker for references passed to an
     // `unsafe fn`, so the receipt states this narrowing explicitly.
+    //
+    // FIXME: Interim honest receipt disclosure pending handle/buffer and
+    // cross-argument disjointness enforcement for buffers behind references
+    // in `ValidEntryArgsV2` (`Trusted/MirSemantics/Bytes.lean`).
     let semantics_assumption = if profile_v2 {
-        "experimental Profile v2 MIR semantics: caller memory, single-level \
-         references and raw pointers, little-endian byte order, and no \
-         aliasing model (Stacked or Tree Borrows); bodies mixing reference \
-         and non-fake raw-pointer locals are refused, reference validity and \
-         mutable-reference disjointness are checked at entry and return, \
-         raw-pointer arguments are assumed to carry provenance that \
-         permits the accesses made through them, and Vec/Box heap \
-         allocation is assumed never to fail (out-of-memory is not \
-         modeled); every reference argument, including those of unsafe \
-         functions, is assumed to be non-null and aligned, to lie in bounds \
-         of a live allocation whenever it carries provenance (even for \
-         zero-sized and empty pointees), to point into a mutable allocation \
-         if it is a non-zero-sized mutable reference with provenance, to \
-         point to \
-         initialized bytes that decode to a valid value of the pointee type \
-         (a Rust validity rule the Rust Reference calls debated), and to be \
-         disjoint from every other mutable reference argument; every Vec or \
-         Box argument, owned or behind a reference, is assumed to satisfy \
-         its library invariant (a non-empty buffer starts at offset 0 of a \
-         live allocation with exactly the buffer's layout, len is at most \
-         cap for non-zero-sized elements and Vec capacity is at most \
-         isize::MAX, the first len elements are initialized and valid, a Box \
-         pointee is initialized and valid, and an empty or zero-sized buffer \
-         pointer is aligned and, if it carries provenance, points into a \
-         live allocation), every heap buffer owned by a by-value argument or \
-         reachable through a reference argument (including nested Vec/Box \
-         buffers and self-recursive struct chains) is assumed disjoint from \
-         its handle and from every other argument (uniqueness is enforced at \
-         entry for by-value owned buffers and is not checked for buffers \
-         behind references), and under panic=abort \
-         the caller \
-         memory that post-abort conditions see omits heap buffers that the \
-         call allocated, so results say nothing about calls that pass \
-         references to uninitialized, invalid, or dangling memory"
+        PROFILE_V2_SEMANTICS_ASSUMPTION
     } else {
         "experimental pointer-free MIR semantics"
     };
@@ -5453,6 +5527,12 @@ fn run<Out: std::io::Write + Send, ErrOut: std::io::Write + Send>(
     assumptions.push("intact compiler and verification environment".to_owned());
     if !allowed_features.is_empty() {
         assumptions.push(crate::core::inspect::schema::UNSTABLE_FEATURES_ASSUMPTION.to_owned());
+    }
+    // FIXME: Interim receipt assumption for `--allow-stdlib-crate` pending
+    // pinned sysroot `library/core` source-hash authentication in capture.
+    if request.compilation.stdlib_crate.is_some() {
+        assumptions
+            .push(crate::core::inspect::schema::UNAUTHENTICATED_STDLIB_CRATE_ASSUMPTION.to_owned());
     }
     if request.compilation.panic == PanicStrategy::Abort
         && !manifest.program.has_local_panic_handler
@@ -7029,6 +7109,18 @@ fn run_shard_plan(args: &ShardPlanArgs, work: &Path) -> Result<ShardPlan> {
     };
     if compilation.source_files.is_empty() {
         return Err(error("unsupported", "request", "empty compilation source list"));
+    }
+    // FIXME: Interim operator opt-in gate for `compilation.stdlib_crate` in
+    // `--request` JSON pending pinned sysroot `library/core` source-hash
+    // authentication in `check_stdlib_capability`.
+    if compilation.stdlib_crate.is_some() && !args.allow_stdlib_crate {
+        return Err(error(
+            "unsupported",
+            "request",
+            "compilation.stdlib_crate requires explicit operator opt-in via \
+             --allow-stdlib-crate (stdlib crate sources are not authenticated \
+             against the pinned sysroot)",
+        ));
     }
     if compilation.stdlib_crate.is_some() && !matches!(scope, Scope::SelectedUnit { .. }) {
         return Err(error(
@@ -8734,9 +8826,10 @@ mod tests {
     }
 
     #[test]
-    fn taint_monoid_projects_all_sixteen_flag_subsets_canonically() {
+    fn taint_monoid_projects_all_thirty_two_flag_subsets_canonically() {
         let all = [
             VerificationTaint::SorryInProof,
+            VerificationTaint::UnauthenticatedStdlibCrate,
             VerificationTaint::UnmodeledUnstableFeatures,
             VerificationTaint::UnpinnedLean,
             VerificationTaint::UnsandboxedElaboration,
@@ -8771,6 +8864,7 @@ mod tests {
             allow_sorry_in_proof: false,
             paranoid_quorum: false,
             allow_unstable_feature: Vec::new(),
+            allow_stdlib_crate: false,
             lean_memory_mb: None,
             max_inspector_output_bytes: crate::sandbox::DEFAULT_MAX_INSPECTOR_RESULT_BYTES,
             child_timeout_secs: crate::sandbox::DEFAULT_CHILD_TIMEOUT.as_secs(),
@@ -8792,86 +8886,115 @@ mod tests {
         };
 
         for (sorry, unstable) in [(false, false), (false, true), (true, false), (true, true)] {
-            for unpinned in [false, true] {
-                for unsandboxed in [false, true] {
-                    let args = VerifyArgs {
-                        format: VerifyFormat::Human,
-                        receipt_out: None,
-                        allow_sorry_in_proof: sorry,
-                        allow_unstable_feature: if unstable {
-                            vec!["doc_cfg".to_owned()]
-                        } else {
-                            Vec::new()
-                        },
-                        allow_unpinned_lean: unpinned,
-                        allow_unsandboxed_elaboration: unsandboxed,
-                        request: base.request.clone(),
-                        manifest_path: None,
-                        proof_dir: None,
-                        panic: None,
-                        overflow_checks: false,
-                        select: Vec::new(),
-                        instantiate: Vec::new(),
-                        exclude_trait: Vec::new(),
-                        assume_stub: Vec::new(),
-                        features: Vec::new(),
-                        all_features: false,
-                        no_default_features: false,
-                        capture: None,
-                        lean: None,
-                        sysroot: None,
-                        artifacts: None,
-                        export_lean_lib: false,
-                        paranoid_quorum: false,
-                        overwrite_artifacts: false,
-                        lean_memory_mb: None,
-                        max_inspector_output_bytes:
-                            crate::sandbox::DEFAULT_MAX_INSPECTOR_RESULT_BYTES,
-                        child_timeout_secs: crate::sandbox::DEFAULT_CHILD_TIMEOUT.as_secs(),
-                        no_cache: false,
-                        no_rebuild_bundled: false,
-                        olean_cache_dir: None,
-                        prebuilt_dir: None,
-                        shard: ShardArgs::default(),
-                        verify_shard_plan: None,
-                        fast_check: false,
-                        command: None,
-                    };
-                    let taints = active_taints(&args);
-                    let reasons = taint_reason_strings(&taints);
-                    let mut expected = Vec::new();
-                    if sorry {
-                        expected.push("sorry_in_proof");
-                    }
-                    if unstable {
-                        expected.push("unmodeled_unstable_features");
-                    }
-                    if unpinned {
-                        expected.push("unpinned_lean");
-                    }
-                    if unsandboxed {
-                        expected.push("unsandboxed_elaboration");
-                    }
-                    assert_eq!(reasons, expected);
-                    let tainted = !taints.is_empty();
-                    assert_eq!(
-                        crate_scope.verified_status(tainted),
-                        if tainted { "tainted_crate_verified" } else { "crate_verified" }
-                    );
-                    assert_eq!(
-                        unit_scope.verified_status(tainted),
-                        if tainted {
-                            "tainted_selected_unit_verified"
-                        } else {
-                            "selected_unit_verified"
+            for stdlib in [false, true] {
+                for unpinned in [false, true] {
+                    for unsandboxed in [false, true] {
+                        let args = VerifyArgs {
+                            format: VerifyFormat::Human,
+                            receipt_out: None,
+                            allow_sorry_in_proof: sorry,
+                            allow_unstable_feature: if unstable {
+                                vec!["doc_cfg".to_owned()]
+                            } else {
+                                Vec::new()
+                            },
+                            allow_stdlib_crate: stdlib,
+                            allow_unpinned_lean: unpinned,
+                            allow_unsandboxed_elaboration: unsandboxed,
+                            request: base.request.clone(),
+                            manifest_path: None,
+                            proof_dir: None,
+                            panic: None,
+                            overflow_checks: false,
+                            select: Vec::new(),
+                            instantiate: Vec::new(),
+                            exclude_trait: Vec::new(),
+                            assume_stub: Vec::new(),
+                            features: Vec::new(),
+                            all_features: false,
+                            no_default_features: false,
+                            capture: None,
+                            lean: None,
+                            sysroot: None,
+                            artifacts: None,
+                            export_lean_lib: false,
+                            paranoid_quorum: false,
+                            overwrite_artifacts: false,
+                            lean_memory_mb: None,
+                            max_inspector_output_bytes:
+                                crate::sandbox::DEFAULT_MAX_INSPECTOR_RESULT_BYTES,
+                            child_timeout_secs: crate::sandbox::DEFAULT_CHILD_TIMEOUT.as_secs(),
+                            no_cache: false,
+                            no_rebuild_bundled: false,
+                            olean_cache_dir: None,
+                            prebuilt_dir: None,
+                            shard: ShardArgs::default(),
+                            verify_shard_plan: None,
+                            fast_check: false,
+                            command: None,
+                        };
+                        let taints = active_taints(&args);
+                        let reasons = taint_reason_strings(&taints);
+                        let mut expected = Vec::new();
+                        if sorry {
+                            expected.push("sorry_in_proof");
                         }
-                    );
+                        if stdlib {
+                            expected.push("unauthenticated_stdlib_crate");
+                        }
+                        if unstable {
+                            expected.push("unmodeled_unstable_features");
+                        }
+                        if unpinned {
+                            expected.push("unpinned_lean");
+                        }
+                        if unsandboxed {
+                            expected.push("unsandboxed_elaboration");
+                        }
+                        assert_eq!(reasons, expected);
+                        let tainted = !taints.is_empty();
+                        assert_eq!(
+                            crate_scope.verified_status(tainted),
+                            if tainted { "tainted_crate_verified" } else { "crate_verified" }
+                        );
+                        assert_eq!(
+                            unit_scope.verified_status(tainted),
+                            if tainted {
+                                "tainted_selected_unit_verified"
+                            } else {
+                                "selected_unit_verified"
+                            }
+                        );
+                    }
                 }
             }
         }
 
         let fast = VerifyArgs { fast_check: true, ..base };
         assert_eq!(taint_reason_strings(&active_taints(&fast)), vec!["fast_check_dev_mode"]);
+    }
+
+    #[test]
+    fn profile_v2_receipt_assumption_states_ref_buffer_aliasing_honestly() {
+        assert!(
+            PROFILE_V2_SEMANTICS_ASSUMPTION.contains(
+                "assumed disjoint from every other reference or owned-buffer argument span"
+            ),
+            "{PROFILE_V2_SEMANTICS_ASSUMPTION}"
+        );
+        assert!(
+            PROFILE_V2_SEMANTICS_ASSUMPTION.contains("not yet excluded from aliasing"),
+            "{PROFILE_V2_SEMANTICS_ASSUMPTION}"
+        );
+        assert!(
+            PROFILE_V2_SEMANTICS_ASSUMPTION
+                .contains("remain quantified over at entry rather than assumed disjoint"),
+            "{PROFILE_V2_SEMANTICS_ASSUMPTION}"
+        );
+        assert!(
+            !PROFILE_V2_SEMANTICS_ASSUMPTION.contains("is assumed disjoint from its handle"),
+            "{PROFILE_V2_SEMANTICS_ASSUMPTION}"
+        );
     }
 
     #[test]
@@ -9406,6 +9529,7 @@ mod tests {
             allow_sorry_in_proof: false,
             paranoid_quorum: false,
             allow_unstable_feature: Vec::new(),
+            allow_stdlib_crate: false,
             lean_memory_mb: None,
             max_inspector_output_bytes: crate::sandbox::DEFAULT_MAX_INSPECTOR_RESULT_BYTES,
             child_timeout_secs: crate::sandbox::DEFAULT_CHILD_TIMEOUT.as_secs(),
@@ -9463,6 +9587,7 @@ mod tests {
                 allow_sorry_in_proof: false,
                 paranoid_quorum: false,
                 allow_unstable_feature: Vec::new(),
+                allow_stdlib_crate: false,
                 lean_memory_mb: None,
                 max_inspector_output_bytes: crate::sandbox::DEFAULT_MAX_INSPECTOR_RESULT_BYTES,
                 child_timeout_secs: crate::sandbox::DEFAULT_CHILD_TIMEOUT.as_secs(),
@@ -10875,6 +11000,7 @@ mod tests {
             allow_unsandboxed_elaboration: false,
             allow_sorry_in_proof: false,
             allow_unstable_feature: Vec::new(),
+            allow_stdlib_crate: false,
             allow_unpinned_lean: false,
             paranoid_quorum: false,
             shard: ShardArgs::default(),

@@ -128,13 +128,22 @@ pub(super) fn checks_three_tier_diff(
         assert!(!s.contains('\u{3164}'));
     }
 
-    // `configuration.stdlib_crate` ("core") passes `--unknown-fields deny`.
+    // `configuration.stdlib_crate` ("core") with its required taint and
+    // assumption passes `--passive --unknown-fields deny`.
     let mut stdlib_core = clean.clone();
+    stdlib_core["status"] = json!("tainted_crate_verified");
+    stdlib_core["taint_reasons"] = json!(["unauthenticated_stdlib_crate"]);
     stdlib_core["configuration"]["stdlib_crate"] = json!("core");
+    stdlib_core["assumptions"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!(cargo_anneal::core::inspect::schema::UNAUTHENTICATED_STDLIB_CRATE_ASSUMPTION));
     let stdlib_core_path = tmp.path().join("stdlib_core.json");
     fs::write(&stdlib_core_path, serde_json::to_vec(&stdlib_core).unwrap()).unwrap();
-    let stdlib_ok =
-        run_inspect(&[stdlib_core_path.to_str().unwrap(), "--unknown-fields", "deny"], None);
+    let stdlib_ok = run_inspect(
+        &[stdlib_core_path.to_str().unwrap(), "--passive", "--unknown-fields", "deny"],
+        None,
+    );
     assert_eq!(
         stdlib_ok.status.code(),
         Some(0),

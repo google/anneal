@@ -2053,8 +2053,11 @@ mutual
   spans for every reference component inside `(ty, v)`, and the mutable span of
   the heap buffer of every owned `Vec` or `Box` component
   (`ownedBufAccessSpans`). The buffer behind a reference to a `Vec` or `Box`
-  handle is not included; receipts state its disjointness from that handle and
-  from every other argument as an assumption. -/
+  handle is not yet included here, so `ValidEntryArgsV2` does not exclude
+  self-aliasing or cross-argument aliasing for such buffers (caller states where
+  they alias remain quantified over rather than assumed disjoint, and receipts
+  disclose this explicitly; FIXME: enforce handle/buffer and cross-argument
+  disjointness for buffers behind references in `ValidEntryArgsV2`). -/
   noncomputable def refAccessSpans :
       MirTy → Val → List (Bool × AllocId × Nat × Nat)
     | .ref reqMut (.slice elem), .slicePtr p len =>
@@ -2115,8 +2118,11 @@ noncomputable def nestedOwnedEnterBufSpansV2 (m : MemoryState)
 
 mutual
   /-- Walk one level of `(ty, v)` to collect strictly nested owned heap-buffer
-  spans stored in `m`. References are never traversed (their pointee buffers
-  remain covered by the disclosed Profile v2 entry assumption). -/
+  spans stored in `m`. References are never traversed, so `ValidEntryArgsV2`
+  does not exclude aliasing for buffers behind them (such caller states remain
+  quantified over at entry rather than assumed disjoint, and receipts disclose
+  this explicitly; FIXME: enforce handle/buffer and cross-argument disjointness
+  for buffers behind references in `ValidEntryArgsV2`). -/
   noncomputable def nestedOwnedWalkSpansV2 (m : MemoryState)
       (heapRec : MirTy → Val → List (Bool × AllocId × Nat × Nat))
       (inHeap : Bool) (self : Option (Nat × MirTy)) :

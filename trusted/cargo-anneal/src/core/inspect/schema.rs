@@ -33,8 +33,16 @@ use crate::core::{
 
 const EXPECTED_RECEIPT_SCHEMA_VERSION: u64 = 3;
 const EXPECTED_CAPTURE_SHARDS_SCHEMA_VERSION: u64 = 1;
-const ALLOWED_TAINT_ATOMS: &[&str] =
-    &["sorry_in_proof", "unmodeled_unstable_features", "unpinned_lean", "unsandboxed_elaboration"];
+// FIXME: `"unauthenticated_stdlib_crate"` is an interim taint atom gating
+// `--allow-stdlib-crate` until capture authenticates `library/core` sources
+// against a pinned sysroot hash manifest.
+const ALLOWED_TAINT_ATOMS: &[&str] = &[
+    "sorry_in_proof",
+    "unauthenticated_stdlib_crate",
+    "unmodeled_unstable_features",
+    "unpinned_lean",
+    "unsandboxed_elaboration",
+];
 /// Taint atom inserted by `cargo anneal verify --allow-unstable-feature`.
 pub const UNSTABLE_FEATURES_TAINT: &str = "unmodeled_unstable_features";
 /// Static assumption `cargo anneal verify` records under
@@ -43,6 +51,17 @@ pub const UNSTABLE_FEATURES_TAINT: &str = "unmodeled_unstable_features";
 pub const UNSTABLE_FEATURES_ASSUMPTION: &str = "unmodeled unstable rustc features allowed by \
     operator (see unstable_features); non-interference with captured MIR semantics is \
     unverified";
+// FIXME: Interim taint atom and static assumption for `--allow-stdlib-crate`
+// until capture authenticates `library/core` sources against a pinned sysroot
+// hash manifest.
+/// Taint atom inserted by `cargo anneal verify --allow-stdlib-crate`.
+pub const UNAUTHENTICATED_STDLIB_CRATE_TAINT: &str = "unauthenticated_stdlib_crate";
+/// Static assumption `cargo anneal verify` records when
+/// `configuration.stdlib_crate` is active under `--allow-stdlib-crate`.
+pub const UNAUTHENTICATED_STDLIB_CRATE_ASSUMPTION: &str = "--allow-stdlib-crate admits the \
+    pinned stdlib feature allowlist, crate-local #[lang] items, reduced whole-crate CTFE \
+    seeding, and metadata-only capture without authenticating that the crate sources match \
+    the pinned Rust sysroot";
 const ALLOWED_SANDBOXES: &[&str] = &["linux_bwrap", "linux_landlock_seccomp", "none"];
 const ALLOWED_FAILURE_REASONS: &[&str] = &["heartbeat_limit_exceeded", "recursion_depth_exceeded"];
 const ALLOWED_FOUNDATION_AXIOMS: &[&str] = &["Classical.choice", "Quot.sound", "propext"];
@@ -1290,6 +1309,24 @@ fn parse_success_receipt(
         violations.push(
             "configuration.stdlib_crate excludes unstable_features and \
              stabilized_features_present"
+                .into(),
+        );
+    }
+    // FIXME: Interim cross-check requiring `configuration.stdlib_crate`
+    // receipts to carry `unauthenticated_stdlib_crate` taint and its
+    // assumption pending pinned sysroot source-hash authentication.
+    let has_stdlib_taint = taint_reasons.iter().any(|t| t == UNAUTHENTICATED_STDLIB_CRATE_TAINT);
+    let has_stdlib_assumption =
+        assumptions.iter().any(|a| a == UNAUTHENTICATED_STDLIB_CRATE_ASSUMPTION);
+    if stdlib_crate.is_some() && !has_stdlib_taint {
+        violations.push(
+            "configuration.stdlib_crate requires `unauthenticated_stdlib_crate` in taint_reasons"
+                .into(),
+        );
+    }
+    if stdlib_crate.is_some() != has_stdlib_assumption {
+        violations.push(
+            "configuration.stdlib_crate must match the unauthenticated-stdlib-crate assumption"
                 .into(),
         );
     }
@@ -3715,7 +3752,13 @@ pub(crate) mod tests {
             (
                 "stdlib crate with unstable features",
                 Box::new(|r| {
+                    r["taint_reasons"] =
+                        json!([UNAUTHENTICATED_STDLIB_CRATE_TAINT, UNSTABLE_FEATURES_TAINT]);
                     r["configuration"]["stdlib_crate"] = json!("core");
+                    r["assumptions"]
+                        .as_array_mut()
+                        .unwrap()
+                        .push(json!(UNAUTHENTICATED_STDLIB_CRATE_ASSUMPTION));
                 }),
             ),
             (
@@ -3770,9 +3813,24 @@ pub(crate) mod tests {
             json!(["faithful pinned compiler capture", UNSTABLE_FEATURES_ASSUMPTION]);
         assert!(!parse_json(&receipt).invariant_violations.is_empty());
         let mut receipt = sample_success_json();
+        receipt["status"] = json!("tainted_crate_verified");
+        receipt["taint_reasons"] = json!([UNAUTHENTICATED_STDLIB_CRATE_TAINT]);
         receipt["configuration"]["stdlib_crate"] = json!("core");
         receipt["configuration"]["stabilized_features_present"] = json!(["doc_alias"]);
-        assert!(!parse_json(&receipt).invariant_violations.is_empty());
+        receipt["assumptions"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!(UNAUTHENTICATED_STDLIB_CRATE_ASSUMPTION));
+        let stdlib_stabilized = parse_json(&receipt);
+        assert_eq!(
+            stdlib_stabilized.invariant_violations,
+            vec![
+                "configuration.stdlib_crate excludes unstable_features and \
+                 stabilized_features_present"
+            ],
+            "{:?}",
+            stdlib_stabilized.invariant_violations
+        );
     }
 
     #[test]
@@ -4025,7 +4083,13 @@ pub(crate) mod tests {
     #[test]
     fn recognizes_stdlib_crate_and_enforces_sorry_and_assumed_seam_cross_checks() {
         let mut core = sample_success_json();
+        core["status"] = json!("tainted_crate_verified");
+        core["taint_reasons"] = json!([UNAUTHENTICATED_STDLIB_CRATE_TAINT]);
         core["configuration"]["stdlib_crate"] = json!("core");
+        core["assumptions"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!(UNAUTHENTICATED_STDLIB_CRATE_ASSUMPTION));
         let core_env = parse_and_validate_receipt(&serde_json::to_vec(&core).unwrap()).unwrap();
         assert!(core_env.unrecognized_fields.is_empty(), "{:?}", core_env.unrecognized_fields);
         assert!(core_env.invariant_violations.is_empty(), "{:?}", core_env.invariant_violations);
@@ -4034,12 +4098,40 @@ pub(crate) mod tests {
         };
         assert_eq!(s.stdlib_crate.as_deref(), Some("core"));
 
+        let mut untainted_core = sample_success_json();
+        untainted_core["configuration"]["stdlib_crate"] = json!("core");
+        let untainted_env =
+            parse_and_validate_receipt(&serde_json::to_vec(&untainted_core).unwrap()).unwrap();
+        assert!(
+            untainted_env
+                .invariant_violations
+                .iter()
+                .any(|v| v.contains("requires `unauthenticated_stdlib_crate`")),
+            "{:?}",
+            untainted_env.invariant_violations
+        );
+        assert!(
+            untainted_env
+                .invariant_violations
+                .iter()
+                .any(|v| v.contains("unauthenticated-stdlib-crate assumption")),
+            "{:?}",
+            untainted_env.invariant_violations
+        );
+
         let mut blank_stdlib = sample_success_json();
+        blank_stdlib["status"] = json!("tainted_crate_verified");
+        blank_stdlib["taint_reasons"] = json!([UNAUTHENTICATED_STDLIB_CRATE_TAINT]);
         blank_stdlib["configuration"]["stdlib_crate"] = json!(" ");
+        blank_stdlib["assumptions"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!(UNAUTHENTICATED_STDLIB_CRATE_ASSUMPTION));
         let blank_env =
             parse_and_validate_receipt(&serde_json::to_vec(&blank_stdlib).unwrap()).unwrap();
-        assert!(
-            blank_env.invariant_violations.iter().any(|v| v.contains("stdlib_crate")),
+        assert_eq!(
+            blank_env.invariant_violations,
+            vec!["/configuration.stdlib_crate must be trimmed and non-empty"],
             "{:?}",
             blank_env.invariant_violations
         );

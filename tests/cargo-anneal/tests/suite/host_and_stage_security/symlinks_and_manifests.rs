@@ -140,7 +140,15 @@ fn rejects_invalid_request_schemas_envs_idents_and_rust_paths() {
     bad("schema_version", json!(2), "request", "unsupported or empty compilation request");
     bad("compilation.env", json!({"": "1"}), "request", "must not be empty");
     bad("compilation.env", json!({"A=B": "1"}), "request", "must not contain '='");
-    bad("compilation.stdlib_crate", json!("core"), "request", "requires selected scope");
+    bad("compilation.stdlib_crate", json!("core"), "request", "--allow-stdlib-crate");
+    let mut stdlib_whole = base_req.clone();
+    stdlib_whole["compilation"]["stdlib_crate"] = json!("core");
+    let stdlib_whole_path = write_json_file(&work.join("stdlib-whole.json"), &stdlib_whole);
+    let r_whole = run_verify_strs(
+        &staged,
+        &["--allow-stdlib-crate", "--request", stdlib_whole_path.to_str().unwrap()],
+    );
+    expect_failed(&r_whole, 1, "unsupported", Some("request"), "requires selected scope");
     bad("proof.specification", json!("Spec.bad-id"), "request", "invalid Lean declaration");
     bad("proof.theorem", json!("Proof.bad-id"), "request", "invalid Lean declaration");
     bad("proof.specification", json!("SpecOnly"), "request", "qualified Lean declaration");

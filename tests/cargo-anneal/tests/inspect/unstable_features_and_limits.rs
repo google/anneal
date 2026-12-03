@@ -254,3 +254,98 @@ fn unstable_features_diff_tracks_allowed_observed_and_incomplete_changes() {
         "unstable_features.incomplete_observed",
     );
 }
+
+#[test]
+fn inspect_recognizes_unauthenticated_stdlib_crate_taint_atom() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (clean, ..) = sample_receipt_bundle(&tmp.path().join("artifacts"));
+    let mut stdlib_tainted = clean.clone();
+    stdlib_tainted["status"] = json!("tainted_selected_unit_verified");
+    stdlib_tainted["taint_reasons"] = json!(["unauthenticated_stdlib_crate"]);
+    stdlib_tainted["scope"] = json!({
+        "kind": "selected_unit",
+        "roots": ["demo::id"],
+        "instantiations": []
+    });
+    stdlib_tainted["audit"]["canonicalRoot"] = json!("Trusted.MirSemantics.UnitTheorem");
+    stdlib_tainted["configuration"]["stdlib_crate"] = json!("core");
+    stdlib_tainted["assumptions"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!(cargo_anneal::core::inspect::schema::UNAUTHENTICATED_STDLIB_CRATE_ASSUMPTION));
+    let p = tmp.path().join("stdlib_tainted.json");
+    wr(&p, &stdlib_tainted);
+    let ps = p.to_str().unwrap();
+
+    // Passive inspection accepts the receipt with zero invariant violations.
+    let passive =
+        run_inspect(&[ps, "--passive", "--unknown-fields", "deny", "--format", "json"], None);
+    assert_eq!(
+        passive.status.code(),
+        Some(0),
+        "stdout={}\nstderr={}",
+        String::from_utf8_lossy(&passive.stdout),
+        String::from_utf8_lossy(&passive.stderr)
+    );
+    let parsed: serde_json::Value = serde_json::from_slice(&passive.stdout).unwrap();
+    assert_eq!(parsed["invariant_violations"], json!([]), "{parsed}");
+    assert_eq!(
+        parsed["receipt"]["taint_reasons"],
+        json!(["unauthenticated_stdlib_crate"]),
+        "{parsed}"
+    );
+
+    // Default policy check rejects the tainted receipt cleanly as tainted.
+    chk_out(
+        &[ps, "--format", "json"],
+        None,
+        1,
+        "receipt is tainted (unauthenticated_stdlib_crate)",
+    );
+    // `--allowed-unstable-features` must not admit
+    // `unauthenticated_stdlib_crate`.
+    chk_out(
+        &[ps, "--allowed-unstable-features", "doc_cfg", "--format", "json"],
+        None,
+        1,
+        "receipt is tainted (unauthenticated_stdlib_crate)",
+    );
+
+    // Negative controls: untainted `stdlib_crate` receipts, missing assumption,
+    // and stray assumption without `stdlib_crate` all fail envelope checks.
+    let mut untainted_stdlib = clean.clone();
+    untainted_stdlib["configuration"]["stdlib_crate"] = json!("core");
+    let untainted_p = tmp.path().join("untainted_stdlib.json");
+    wr(&untainted_p, &untainted_stdlib);
+    chk_out(
+        &[untainted_p.to_str().unwrap(), "--passive", "--format", "json"],
+        None,
+        1,
+        "requires `unauthenticated_stdlib_crate` in taint_reasons",
+    );
+
+    let mut missing_assumption = stdlib_tainted.clone();
+    missing_assumption["assumptions"] = clean["assumptions"].clone();
+    let missing_p = tmp.path().join("missing_stdlib_assumption.json");
+    wr(&missing_p, &missing_assumption);
+    chk_out(
+        &[missing_p.to_str().unwrap(), "--passive", "--format", "json"],
+        None,
+        1,
+        "unauthenticated-stdlib-crate assumption",
+    );
+
+    let mut stray_assumption = clean.clone();
+    stray_assumption["assumptions"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!(cargo_anneal::core::inspect::schema::UNAUTHENTICATED_STDLIB_CRATE_ASSUMPTION));
+    let stray_p = tmp.path().join("stray_stdlib_assumption.json");
+    wr(&stray_p, &stray_assumption);
+    chk_out(
+        &[stray_p.to_str().unwrap(), "--passive", "--format", "json"],
+        None,
+        1,
+        "unauthenticated-stdlib-crate assumption",
+    );
+}

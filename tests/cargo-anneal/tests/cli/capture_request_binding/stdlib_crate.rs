@@ -79,6 +79,11 @@ fn verify_passes_stdlib_crate_flag_and_rejects_mismatched_capture_capability() {
             sysroot.to_str().unwrap(),
             "--lean",
             fake_lean.to_str().unwrap(),
+        ];
+        if request_capability {
+            args.push("--allow-stdlib-crate");
+        }
+        args.extend([
             "rustc",
             "lib.rs",
             "--crate-name",
@@ -89,15 +94,25 @@ fn verify_passes_stdlib_crate_flag_and_rejects_mismatched_capture_capability() {
             "Spec=Spec.lean",
             "--proof-file",
             "Proof=Proof.lean",
-        ];
+        ]);
         if request_capability {
             args.extend(["--stdlib-crate", "core"]);
         }
         let output = command(Route::Direct, project.path()).args(&args).output().unwrap();
-        assert_result(&output, 2, "", "");
+        let expected_stderr = if request_capability { "--allow-stdlib-crate" } else { "" };
+        assert_result(&output, 2, "", expected_stderr);
         let receipt: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
         assert_eq!(receipt["status"], "tool_failed", "{receipt}");
         assert_eq!(receipt["phase"], "capture", "{receipt}");
+        assert_eq!(
+            receipt["taint_reasons"],
+            if request_capability {
+                serde_json::json!(["unauthenticated_stdlib_crate"])
+            } else {
+                serde_json::json!([])
+            },
+            "{receipt}"
+        );
         assert!(
             receipt["detail"]
                 .as_str()
@@ -166,6 +181,7 @@ fn verify_rejects_whole_crate_stdlib_crate_as_unsupported() {
         "verify",
         "--format",
         "json",
+        "--allow-stdlib-crate",
         "--capture",
         fake_capture.to_str().unwrap(),
         "--sysroot",
@@ -179,6 +195,7 @@ fn verify_rejects_whole_crate_stdlib_crate_as_unsupported() {
         "verify",
         "--format",
         "json",
+        "--allow-stdlib-crate",
         "--capture",
         fake_capture.to_str().unwrap(),
         "--sysroot",
@@ -198,10 +215,15 @@ fn verify_rejects_whole_crate_stdlib_crate_as_unsupported() {
     ];
     for args in [&request_args[..], &rustc_args[..]] {
         let output = command(Route::Direct, project.path()).args(args).output().unwrap();
-        assert_result(&output, 1, "", "");
+        assert_result(&output, 1, "", "--allow-stdlib-crate");
         let receipt: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
         assert_eq!(receipt["status"], "unsupported", "{receipt}");
         assert_eq!(receipt["phase"], "request", "{receipt}");
+        assert_eq!(
+            receipt["taint_reasons"],
+            serde_json::json!(["unauthenticated_stdlib_crate"]),
+            "{receipt}"
+        );
         assert!(
             receipt["detail"]
                 .as_str()
@@ -211,4 +233,272 @@ fn verify_rejects_whole_crate_stdlib_crate_as_unsupported() {
         );
         assert!(!capture_invoked.exists(), "capture should not be invoked for {args:?}");
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn verify_rejects_stdlib_crate_without_allow_flag() {
+    use std::{fs, os::unix::fs::PermissionsExt};
+
+    let project = tempfile::tempdir().unwrap();
+    fs::write(project.path().join("lib.rs"), b"pub fn f() -> u64 { 0 }\n").unwrap();
+    fs::write(project.path().join("Spec.lean"), b"").unwrap();
+    fs::write(project.path().join("Proof.lean"), b"").unwrap();
+    let sysroot = project.path().join("sysroot");
+    fs::create_dir_all(&sysroot).unwrap();
+    let fake_lean = project.path().join("fake-lean");
+    fs::write(&fake_lean, b"#!/bin/sh\nexit 0\n").unwrap();
+    fs::set_permissions(&fake_lean, fs::Permissions::from_mode(0o755)).unwrap();
+    let capture_invoked = project.path().join("capture_invoked");
+    let fake_capture = project.path().join("fake-capture");
+    let capture_script = format!("#!/bin/sh\n: > {:?}\nexit 99\n", capture_invoked.display());
+    fs::write(&fake_capture, capture_script).unwrap();
+    fs::set_permissions(&fake_capture, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let request_path = project.path().join("request.json");
+    fs::write(
+        &request_path,
+        r#"{
+  "schema_version": 1,
+  "compilation": {
+    "source_root": ".",
+    "crate_root": "lib.rs",
+    "crate_name": "core",
+    "source_files": ["lib.rs"],
+    "stdlib_crate": "core"
+  },
+  "scope": {"kind": "selected_unit", "roots": ["f"]},
+  "proof": {
+    "source_root": ".",
+    "specification": "Spec.specs",
+    "theorem": "Proof.verify",
+    "sources": [
+      {"module": "Spec", "path": "Spec.lean", "role": "specification"},
+      {"module": "Proof", "path": "Proof.lean", "role": "proof"}
+    ]
+  }
+}
+"#,
+    )
+    .unwrap();
+
+    // Negative control 1: `--request` JSON with `compilation.stdlib_crate`
+    // fails closed unless `--allow-stdlib-crate` is passed on the CLI.
+    let req_out = command(Route::Direct, project.path())
+        .args([
+            "verify",
+            "--format",
+            "json",
+            "--capture",
+            fake_capture.to_str().unwrap(),
+            "--sysroot",
+            sysroot.to_str().unwrap(),
+            "--lean",
+            fake_lean.to_str().unwrap(),
+            "--request",
+            request_path.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert_result(&req_out, 1, "", "");
+    let receipt: serde_json::Value = serde_json::from_slice(&req_out.stdout).unwrap();
+    assert_eq!(receipt["status"], "unsupported", "{receipt}");
+    assert_eq!(receipt["phase"], "request", "{receipt}");
+    assert_eq!(receipt["taint_reasons"], serde_json::json!([]), "{receipt}");
+    assert!(receipt["detail"].as_str().unwrap_or("").contains("--allow-stdlib-crate"), "{receipt}");
+    assert!(!capture_invoked.exists(), "capture must not run without --allow-stdlib-crate");
+
+    // Negative control 2: `verify rustc --stdlib-crate core` without
+    // `--allow-stdlib-crate` fails at argument validation (exit 2).
+    let rustc_out = command(Route::Direct, project.path())
+        .args([
+            "verify",
+            "--format",
+            "json",
+            "--capture",
+            fake_capture.to_str().unwrap(),
+            "--sysroot",
+            sysroot.to_str().unwrap(),
+            "--lean",
+            fake_lean.to_str().unwrap(),
+            "rustc",
+            "lib.rs",
+            "--crate-name",
+            "core",
+            "--stdlib-crate",
+            "core",
+            "--select",
+            "f",
+            "--spec-file",
+            "Spec=Spec.lean",
+            "--proof-file",
+            "Proof=Proof.lean",
+        ])
+        .output()
+        .unwrap();
+    assert_result(&rustc_out, 2, "", "--allow-stdlib-crate");
+    assert!(rustc_out.stdout.is_empty(), "{rustc_out:?}");
+    assert!(!capture_invoked.exists(), "capture must not run without --allow-stdlib-crate");
+
+    // Negative control 3: `--allow-stdlib-crate` conflicts with
+    // `--allow-unstable-feature` at argument validation (exit 2).
+    let conflict_out = command(Route::Direct, project.path())
+        .args([
+            "verify",
+            "--format",
+            "json",
+            "--allow-stdlib-crate",
+            "--allow-unstable-feature",
+            "doc_cfg",
+            "--capture",
+            fake_capture.to_str().unwrap(),
+            "--sysroot",
+            sysroot.to_str().unwrap(),
+            "--lean",
+            fake_lean.to_str().unwrap(),
+            "--request",
+            request_path.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert_result(&conflict_out, 2, "", "--allow-stdlib-crate");
+    assert!(conflict_out.stdout.is_empty(), "{conflict_out:?}");
+
+    // Positive control: adding `--allow-stdlib-crate` admits the `--request`
+    // JSON `compilation.stdlib_crate`, invokes capture, and taints the receipt.
+    let allowed_out = command(Route::Direct, project.path())
+        .args([
+            "verify",
+            "--format",
+            "json",
+            "--allow-stdlib-crate",
+            "--capture",
+            fake_capture.to_str().unwrap(),
+            "--sysroot",
+            sysroot.to_str().unwrap(),
+            "--lean",
+            fake_lean.to_str().unwrap(),
+            "--request",
+            request_path.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert_result(&allowed_out, 2, "", "--allow-stdlib-crate");
+    assert!(capture_invoked.exists(), "capture must run when --allow-stdlib-crate is supplied");
+    let allowed_receipt: serde_json::Value = serde_json::from_slice(&allowed_out.stdout).unwrap();
+    assert_eq!(allowed_receipt["phase"], "capture", "{allowed_receipt}");
+    assert_eq!(
+        allowed_receipt["taint_reasons"],
+        serde_json::json!(["unauthenticated_stdlib_crate"]),
+        "{allowed_receipt}"
+    );
+}
+
+#[test]
+fn verify_allow_stdlib_crate_taints_early_failure_and_quiet_human_card() {
+    let project = tempfile::tempdir().unwrap();
+    let req = project.path().join("bad.json");
+    std::fs::write(&req, b"not JSON\n").unwrap();
+
+    let mut json_cmd = command(Route::Direct, project.path());
+    json_cmd.args(["verify", "--format", "json", "--allow-stdlib-crate", "--request"]).arg(&req);
+    #[cfg(not(feature = "setup"))]
+    json_cmd.args(["--capture", "cap", "--sysroot", "sys", "--lean", "lean"]);
+    let json_out = json_cmd.output().unwrap();
+    assert_result(&json_out, 1, "", "TAINTED");
+    let receipt: serde_json::Value = serde_json::from_slice(&json_out.stdout).unwrap();
+    assert_eq!(
+        receipt["taint_reasons"],
+        serde_json::json!(["unauthenticated_stdlib_crate"]),
+        "{receipt}"
+    );
+
+    let mut quiet_cmd = command(Route::Direct, project.path());
+    quiet_cmd
+        .args(["-q", "verify", "--format", "human", "--allow-stdlib-crate", "--request"])
+        .arg(&req);
+    #[cfg(not(feature = "setup"))]
+    quiet_cmd.args(["--capture", "cap", "--sysroot", "sys", "--lean", "lean"]);
+    let quiet_out = quiet_cmd.output().unwrap();
+    assert_result(&quiet_out, 1, "[TAINTED RUN: unauthenticated_stdlib_crate]", "TAINTED");
+    let stdout = String::from_utf8_lossy(&quiet_out.stdout);
+    assert!(
+        stdout.contains("! TAINT    : unauthenticated_stdlib_crate (--allow-stdlib-crate)"),
+        "{stdout}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn shard_plan_rejects_stdlib_crate_without_allow_flag() {
+    use std::{fs, os::unix::fs::PermissionsExt};
+
+    let project = tempfile::tempdir().unwrap();
+    fs::write(project.path().join("lib.rs"), b"pub fn f() -> u64 { 0 }\n").unwrap();
+    let sysroot = project.path().join("sysroot");
+    fs::create_dir_all(&sysroot).unwrap();
+    let capture_invoked = project.path().join("capture_invoked");
+    let fake_capture = project.path().join("fake-capture");
+    let capture_script = format!("#!/bin/sh\n: > {:?}\nexit 99\n", capture_invoked.display());
+    fs::write(&fake_capture, capture_script).unwrap();
+    fs::set_permissions(&fake_capture, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let request_path = project.path().join("request.json");
+    fs::write(
+        &request_path,
+        r#"{
+  "schema_version": 1,
+  "compilation": {
+    "source_root": ".",
+    "crate_root": "lib.rs",
+    "crate_name": "core",
+    "source_files": ["lib.rs"],
+    "stdlib_crate": "core"
+  },
+  "scope": {"kind": "selected_unit", "roots": ["f"]},
+  "proof": {
+    "source_root": ".",
+    "specification": "Spec.specs",
+    "theorem": "Proof.verify",
+    "sources": []
+  }
+}
+"#,
+    )
+    .unwrap();
+
+    // Negative control: `shard-plan --request` with `compilation.stdlib_crate`
+    // fails closed unless `--allow-stdlib-crate` is passed on the CLI.
+    let denied = command(Route::Direct, project.path())
+        .args([
+            "shard-plan",
+            "--capture",
+            fake_capture.to_str().unwrap(),
+            "--sysroot",
+            sysroot.to_str().unwrap(),
+            "--request",
+            request_path.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert_result(&denied, 1, "", "--allow-stdlib-crate");
+    assert!(!capture_invoked.exists(), "capture must not run without --allow-stdlib-crate");
+
+    // Positive control: adding `--allow-stdlib-crate` admits the request and
+    // proceeds to invoke capture.
+    let allowed = command(Route::Direct, project.path())
+        .args([
+            "shard-plan",
+            "--allow-stdlib-crate",
+            "--capture",
+            fake_capture.to_str().unwrap(),
+            "--sysroot",
+            sysroot.to_str().unwrap(),
+            "--request",
+            request_path.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert_result(&allowed, 2, "", "shard-plan failed (capture)");
+    assert!(capture_invoked.exists(), "capture must run when --allow-stdlib-crate is supplied");
 }

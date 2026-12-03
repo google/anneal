@@ -966,6 +966,9 @@ fn taint_flag_hint(reason: &str) -> &'static str {
     match reason {
         "fast_check_dev_mode" => "--fast-check",
         "sorry_in_proof" => "--allow-sorry-in-proof",
+        // FIXME: Interim taint flag hint pending pinned sysroot `library/core`
+        // source-hash authentication in capture.
+        "unauthenticated_stdlib_crate" => "--allow-stdlib-crate",
         "unmodeled_unstable_features" => "--allow-unstable-feature",
         "unpinned_lean" => "--allow-unpinned-lean",
         "unsandboxed_elaboration" => "--allow-unsandboxed-elaboration",

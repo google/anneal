@@ -652,9 +652,12 @@ applies symmetric transitive library bans in `"sysroot-consts"` and
 ## 5. `TaintMonoid` and Receipt Schema v3
 
 Receipt Schema v3 (`RECEIPT_SCHEMA_VERSION = 3`, a breaking bump from v2)
-replaces ad-hoc taint booleans with an exact 3-element sorted
-`BTreeSet<VerificationTaint>`: `{SorryInProof, UnpinnedLean,
-UnsandboxedElaboration}`.
+replaces ad-hoc taint booleans with a closed 6-element sorted
+`BTreeSet<VerificationTaint>`: `{FastCheckDevMode, SorryInProof,
+UnauthenticatedStdlibCrate, UnmodeledUnstableFeatures, UnpinnedLean,
+UnsandboxedElaboration}` (`FastCheckDevMode` applies only to dev-only output
+cards and exits `3` without emitting a receipt; the remaining five project onto
+`taint_reasons` in lexicographical order).
 
 ### Uniform Flag-Driven Taint Law
 
@@ -665,9 +668,11 @@ first clean run instead of sitting dormant until a `sorry` lands:
 
 | CLI relaxation flag | Unconditional `taint_reasons` entry | Additional Receipt v3 projection |
 | :--- | :--- | :--- |
+| `--allow-sorry-in-proof` | `"sorry_in_proof"` | Emits `"sorry_declarations"` array on success (possibly `[]`; omitted when flag is absent). |
+| `--allow-stdlib-crate` | `"unauthenticated_stdlib_crate"` | Interim opt-in taint gate required for `stdlib_crate` capture (`FIXME`: pending pinned sysroot `library/core` source-hash authentication); records a static receipt assumption when `configuration.stdlib_crate` is set. |
+| `--allow-unstable-feature <NAME>` | `"unmodeled_unstable_features"` | Emits `"unstable_features"` object (`allowed`, `observed`, `incomplete_observed`) and a static receipt assumption; conflicts with `--allow-stdlib-crate` / `--stdlib-crate`. |
 | `--allow-unpinned-lean` | `"unpinned_lean"` | Emits `"unpinned_lean"` metadata object on success; drops Lean SHA-256 lock claims; marks correspondence provenance inapplicable. |
 | `--allow-unsandboxed-elaboration` | `"unsandboxed_elaboration"` | Sets `SandboxMode::Unsandboxed` → `"elaboration_sandbox": "none"`; retains `"hostile Lean elaborator effects"` in `"deferred"`. |
-| `--allow-sorry-in-proof` | `"sorry_in_proof"` | Emits `"sorry_declarations"` array on success (possibly `[]`; omitted when flag is absent). |
 
 ### Schema v3 field invariants
 

@@ -244,13 +244,14 @@ fn stdlib_scope_and_captured_unstable_feature_invariants_fail_closed() {
     let req = d.join("req.json");
     fs::write(&req, r#"{"schema_version":1,"compilation":{"source_root":".","crate_root":"lib.rs","crate_name":"core","source_files":["lib.rs"],"stdlib_crate":"core"},"scope":{"kind":"crate"},"proof":{"source_root":".","sources":[]}}"#).unwrap();
     let mut c0 = command(Route::Direct, d);
-    c0.args(["verify", "--format", "json", "--request"]).arg(&req);
+    c0.args(["verify", "--format", "json", "--allow-stdlib-crate", "--request"]).arg(&req);
     #[cfg(not(feature = "setup"))]
     c0.args(["--capture", "cap", "--sysroot", "sys", "--lean", "lean"]);
     let o0 = c0.output().unwrap();
-    assert_result(&o0, 1, "", "");
+    assert_result(&o0, 1, "", "--allow-stdlib-crate");
     let r0: serde_json::Value = serde_json::from_slice(&o0.stdout).unwrap();
     assert_eq!((&r0["status"], &r0["phase"]), (&"unsupported".into(), &"request".into()));
+    assert_eq!(r0["taint_reasons"], serde_json::json!(["unauthenticated_stdlib_crate"]), "{r0}");
     assert!(r0["detail"].as_str().unwrap().contains("selected scope"), "{r0}");
 
     let (sys, lean, cap, ef) = (d.join("sys"), d.join("lean"), d.join("cap"), d.join("extra.json"));
