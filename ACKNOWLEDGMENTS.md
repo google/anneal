@@ -135,6 +135,10 @@ exhaustive.
   evaluators draw on Shay Gueron and Michael E. Kounavis's [carryless
   polynomial multiplication and reduction][clmul-gcm] and Wojciech Muła, Nathan
   Kurz, and Daniel Lemire's [split-nibble SIMD table lookups][mula-simd].
+- Chris Fallin and the Bytecode Alliance [`regalloc2`][regalloc2] contributors'
+  forward symbolic register-allocation checker and `Ion` allocator design
+  informed Anneal's checked register-allocation theory
+  (`Anneal.Backend.RegAlloc`).
 
 ## Sandboxing and Isolation
 
@@ -218,3 +222,4 @@ and bundled static assets, see
 [starnix-ebpf]: https://fuchsia.googlesource.com/fuchsia/+/823a15538f191b9dbd9ebafaa6ba23220b87d2e1/src/starnix/lib/ebpf/core/src
 [code-verification]: https://github.com/google-deepmind/code-verification
 [refinedc]: https://doi.org/10.1145/3453483.3454036
+[regalloc2]: https://github.com/bytecodealliance/regalloc2
