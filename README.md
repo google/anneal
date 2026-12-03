@@ -179,8 +179,11 @@ components—read **[How Anneal Earns Your Trust][how-anneal-earns-trust]**.
 ## Trying the alpha and documentation map
 
 You can find installation commands, local toolchain setup, and `cargo anneal`
-CLI usage alongside CI-tested workflows in the [alpha guide][alpha-guide].
-Anneal's verification core also supports
+CLI usage alongside CI-tested workflows in the [alpha guide][alpha-guide]. For
+machine-readable capabilities, peer-tool comparisons, common traps, and public
+roadmap horizons, see the [LLM documentation index][llms-index],
+[peer comparisons][comparisons-guide], [FAQ][faq-guide], and
+[public roadmap][roadmap-guide]. Anneal's verification core also supports
 [out-of-tree specification and proof modules][extensibility-quickstart] so
 downstream projects can add custom models and witness checkers without
 expanding the trusted computing base.
@@ -211,16 +214,23 @@ skills.
 | **[Project Principles][principles]** | Anneal's mission, conditional correctness promise, and design priorities. |
 | **[Threat Model][threat-model]** | Adversarial assumptions, bounded two-surface human review, and explicit assumptions vs. total defenses. |
 | **[Alpha Guide][alpha-guide]** | Supported vs. refused Rust constructs (Profile v1 and experimental Profile v2), installation, CLI usage, and receipt inspection. |
+| **[Comparisons with Peer Tools][comparisons-guide]** | Objective engineering trade-offs across Anneal, Miri, Kani, Verus, Creusot, Aeneas, and Flux. |
+| **[FAQ & Common Traps][faq-guide]** | Trust boundaries, fail-closed refusals, Lean 4 proof traps, exit codes, and CI integration. |
+| **[Public Roadmap][roadmap-guide]** | Horizon-badged shipped, experimental opt-in, and target architecture milestones. |
 | **[Out-of-Tree Extensibility][extensibility-quickstart]** | Adding project-specific specification models, witness checkers, and rewrite rules outside `trusted/`. |
 | **[Contributor & Architecture Docs][developing-anneal]** | Building from source, repository layout, CI checks, and deep architecture references. |
 
 [alpha-guide]: https://github.com/google/anneal/blob/main/docs/alpha.md
+[comparisons-guide]: https://github.com/google/anneal/blob/main/docs/guide/comparisons.md
 [developing-anneal]: https://github.com/google/anneal/blob/main/docs/README.md
 [extensibility-quickstart]: https://github.com/google/anneal/blob/main/docs/extensibility-quickstart.md
+[faq-guide]: https://github.com/google/anneal/blob/main/docs/guide/faq.md
 [gh-skill]: https://cli.github.com/manual/gh_skill_install
 [how-anneal-earns-trust]: https://github.com/google/anneal/blob/main/docs/how-anneal-earns-trust.md
+[llms-index]: https://anneal.rs/llms.txt
 [principles]: https://github.com/google/anneal/blob/main/PRINCIPLES.md
 [proof-scaling-skill]: https://github.com/google/anneal/blob/main/skills/proof-scaling/SKILL.md
+[roadmap-guide]: https://github.com/google/anneal/blob/main/docs/roadmap.md
 [skills-index]: https://github.com/google/anneal/blob/main/skills/README.md
 [spec-authoring-skill]: https://github.com/google/anneal/blob/main/skills/spec-authoring/SKILL.md
 [threat-model]: https://github.com/google/anneal/blob/main/THREAT_MODEL.md

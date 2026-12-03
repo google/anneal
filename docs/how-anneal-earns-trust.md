@@ -151,6 +151,11 @@ self-consistency as a substitute for external grounding.
   Three-stage MIR pipeline and correspondence proof design.
 - [`docs/alpha.md`](alpha.md) — Exact Profile v1 / Profile v2 supported vs.
   refused tables, CLI usage, and taint flags.
+- [`docs/guide/comparisons.md`](guide/comparisons.md),
+  [`docs/guide/faq.md`](guide/faq.md), [`docs/roadmap.md`](roadmap.md), and
+  [`https://anneal.rs/llms.txt`](https://anneal.rs/llms.txt) — Peer-tool
+  comparisons, common adoption traps, maturity horizons, and machine-readable
+  capabilities.
 
 [^1]: Proof libraries under `theory/` and user proof modules are still free to
   define concise intermediate abstractions—for example, a pure functional model
