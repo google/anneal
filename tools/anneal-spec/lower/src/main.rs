@@ -20,7 +20,7 @@ use anneal_spec_lower::{
 };
 
 const USAGE: &str = "\
-usage: anneal-spec-lower [--src-root DIR] [SELECTION] [--format v1|v2-module]
+usage: anneal-spec-lower [--src-root DIR] [SELECTION] [--format v1|v2-module|v2-specs]
                          [--crate-slug S] [--scope unit|crate]
                          [--capture-json FILE] (--out-dir DIR | --check DIR) FILE...
        anneal-spec-lower [--src-root DIR] --list-targets FILE...
@@ -44,6 +44,12 @@ to one specification unit. Every item in FILE... is checked, selected or not.
                     Write Specs/S/C.lean (namespace `Specs.S.C`), a Lean
                     module that records no Rust source positions, plus
                     spec-surface.golden.json. Needs --crate-slug S and --claim C.
+  --format v2-specs Write Spec.lean (namespace `Spec`) targeting Profile v2
+                    `SpecsV2` and `SafeContractV2` (`EffectMaskV2.noAbort` vs.
+                    `allowAbort := true`, signature pinning, direct `DefId`
+                    binding when `--capture-json` is given, and explicit
+                    non-vacuity checks), plus spec_span_map.json (no
+                    MirEnvelopeSpec spec-surface.golden.json).
   --crate-slug S    The crate component of the v2-module namespace.
   --scope unit|crate
                     Verification scope recorded in `MirEnvelopeSpec.gaps`
@@ -125,6 +131,7 @@ fn run() -> Result<ExitCode, String> {
                 opts.format = match value("--format")?.as_str() {
                     "v1" => Format::V1,
                     "v2-module" => Format::V2Module,
+                    "v2-specs" => Format::V2Specs,
                     f => return Err(format!("unknown format `{f}`\n\n{USAGE}")),
                 }
             }

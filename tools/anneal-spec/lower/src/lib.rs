@@ -84,6 +84,11 @@ pub enum Format {
     /// Rust source positions, so edits elsewhere in the Rust file leave it
     /// unchanged.
     V2Module,
+    /// `Spec.lean` in namespace `Spec` targeting Profile v2 `SpecsV2` and
+    /// `SafeContractV2` (`EffectMaskV2.noAbort` vs. `allowAbort := true`,
+    /// signature pinning, direct `DefId` index binding when `capture` is given,
+    /// and explicit non-vacuity checks), plus `spec_span_map.json`.
+    V2Specs,
 }
 
 /// Which items to lower and how to write them.
@@ -99,9 +104,13 @@ pub struct Options {
     /// Verification scope recorded in `MirEnvelopeSpec.gaps` (defaults to
     /// [`Scope::Unit`]; must match `capture.scope` when `capture` is `Some`).
     pub scope: Scope,
-    /// Optional `capture.json` summary used to synthesize default UB-freedom
-    /// entries for unannotated safe callees and reject unannotated `unsafe`
-    /// callees.
+    /// Optional `capture.json` summary used to resolve each specified item
+    /// against captured `rust-path-v1::...` body identities (failing closed on
+    /// unmatched or duplicate identities), bind resolved items directly by
+    /// `DefId`, synthesize default UB-freedom entries for unannotated safe
+    /// callees, reject unannotated `unsafe` callees, and—under
+    /// [`Format::V2Specs`]—pin signatures/`isUnsafe` and reject `is_external`
+    /// stubs.
     pub capture: Option<CapturedProgramSummary>,
 }
 
@@ -124,6 +133,13 @@ impl Options {
                     cap.mir_profile_version
                 ));
             }
+            if self.format == Format::V2Specs && cap.mir_profile_version != 2 {
+                return Err(format!(
+                    "`--format v2-specs` requires a Profile v2 capture (`mir_profile_version` 2), \
+                     got {}",
+                    cap.mir_profile_version
+                ));
+            }
             if cap.scope != self.scope {
                 return Err(format!(
                     "`Options::scope` ({:?}) conflicts with capture JSON scope ({:?})",
@@ -132,10 +148,10 @@ impl Options {
             }
         }
         match self.format {
-            Format::V1 if self.crate_slug.is_some() => {
+            Format::V1 | Format::V2Specs if self.crate_slug.is_some() => {
                 Err("`--crate-slug` needs `--format v2-module`".into())
             }
-            Format::V1 => {
+            Format::V1 | Format::V2Specs => {
                 let ns = check::SPEC_NAMESPACE.to_string();
                 Ok((ns.clone(), ns))
             }
@@ -207,16 +223,210 @@ pub fn list_targets(sources: &[Source]) -> Result<Vec<TargetInfo>, Vec<LowerErro
 
 type ResolvedCapturedBodies<'a> = Vec<(&'a CapturedBodySummary, &'a CapturedSignature)>;
 
-fn resolve_unannotated_callees<'a>(
+struct CaptureResolution<'a> {
+    scope: Scope,
+    /// Resolved 0-based `DefId` in `Captured.program.bodies`, parallel to
+    /// `fns`.
+    resolved_def_ids: Vec<Option<usize>>,
+    safe_callees: ResolvedCapturedBodies<'a>,
+    external_stubs: ResolvedCapturedBodies<'a>,
+}
+
+fn format_unmatched_identity_help(
+    spec_path: &str,
+    bodies_by_id: &BTreeMap<&str, &CapturedBodySummary>,
+) -> String {
+    if let Some(stripped) = spec_path.strip_prefix("crate::") {
+        let candidate = format!("rust-path-v1::{stripped}");
+        if bodies_by_id.contains_key(candidate.as_str()) {
+            return format!(
+                "captured bodies use `rust-path-v1::<path>` without a leading `crate::`; \
+                 did you mean `target = \"{stripped}\"`?"
+            );
+        }
+    }
+    let leaf = spec_path.rsplit("::").next().unwrap_or(spec_path);
+    let suffix_matches: Vec<&str> = bodies_by_id
+        .keys()
+        .filter_map(|id| {
+            let short = id.strip_prefix("rust-path-v1::").unwrap_or(id);
+            (short == leaf || short.ends_with(&format!("::{leaf}"))).then_some(short)
+        })
+        .take(3)
+        .collect();
+    if !suffix_matches.is_empty() {
+        let listed = suffix_matches.iter().map(|s| format!("`{s}`")).collect::<Vec<_>>().join(", ");
+        return format!(
+            "captured bodies with matching item name: {listed} \
+             (use `target = \"<path>\"` without the `rust-path-v1::` scheme)"
+        );
+    }
+    if bodies_by_id.is_empty() {
+        return "capture manifest contains 0 bodies".into();
+    }
+    let sample: Vec<&str> = bodies_by_id.keys().copied().take(5).collect();
+    let suffix = if bodies_by_id.len() > sample.len() {
+        format!(" (and {} more)", bodies_by_id.len() - sample.len())
+    } else {
+        String::new()
+    };
+    format!(
+        "available captured identities: {}{suffix}",
+        sample.iter().map(|s| format!("`{s}`")).collect::<Vec<_>>().join(", ")
+    )
+}
+
+fn validate_format_clauses(
+    fns: &[(&ast::SpecFn, check::LoweredFn)],
+    opts: &Options,
+) -> Result<(), Vec<LowerError>> {
+    if opts.format != Format::V2Specs {
+        return Ok(());
+    }
+    let mut errors = Vec::new();
+    for (f, l) in fns {
+        if let Some(span) = l.may_unwind_span {
+            errors.push(LowerError {
+                file: f.file,
+                diag: Diagnostic::new(
+                    "E_ANNEAL_UNSUPPORTED_CLAUSE",
+                    span,
+                    "`may_unwind` is not supported by `--format v2-specs`",
+                )
+                .help(
+                    "Profile v2 `SafeContractV2` models `--panic abort`; use `may_panic` to \
+                     permit `.aborted` outcomes",
+                ),
+            });
+        }
+    }
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(errors)
+    }
+}
+
+fn resolve_capture_bodies<'a>(
     fns: &[(&ast::SpecFn, check::LoweredFn)],
     opts: &'a Options,
-) -> Result<(Scope, ResolvedCapturedBodies<'a>, ResolvedCapturedBodies<'a>), Vec<LowerError>> {
+) -> Result<CaptureResolution<'a>, Vec<LowerError>> {
+    validate_format_clauses(fns, opts)?;
     let Some(cap) = &opts.capture else {
-        return Ok((opts.scope, Vec::new(), Vec::new()));
+        return Ok(CaptureResolution {
+            scope: opts.scope,
+            resolved_def_ids: vec![None; fns.len()],
+            safe_callees: Vec::new(),
+            external_stubs: Vec::new(),
+        });
     };
-    let annotated_ids: BTreeSet<String> =
-        fns.iter().map(|(f, _)| format!("rust-path-v1::{}", f.path)).collect();
+
     let mut errors = Vec::new();
+    let mut bodies_by_id: BTreeMap<&str, &CapturedBodySummary> = BTreeMap::new();
+    for body in &cap.bodies {
+        if bodies_by_id.insert(body.identity.as_str(), body).is_some() {
+            errors.push(LowerError {
+                file: 0,
+                diag: Diagnostic::new(
+                    "E_ANNEAL_DUPLICATE_CAPTURE_IDENTITY",
+                    Span::call_site(),
+                    format!(
+                        "capture manifest contains duplicate body identity `{}`",
+                        body.identity
+                    ),
+                )
+                .help("every body in `Captured.program.bodies` must have a unique identity"),
+            });
+        }
+    }
+
+    let mut resolved_def_ids = Vec::with_capacity(fns.len());
+    let mut annotated_ids = BTreeSet::new();
+    for (f, _) in fns {
+        let full_id = format!("rust-path-v1::{}", f.path);
+        match bodies_by_id.get(full_id.as_str()) {
+            None => {
+                let help = format_unmatched_identity_help(&f.path, &bodies_by_id);
+                errors.push(LowerError {
+                    file: f.file,
+                    diag: Diagnostic::new(
+                        "E_ANNEAL_UNMATCHED_SPEC_IDENTITY",
+                        f.sig_span,
+                        format!(
+                            "specification target `{full_id}` matched 0 bodies in capture \
+                             manifest; an unmatched identity would make the specification vacuous"
+                        ),
+                    )
+                    .help(help),
+                });
+                resolved_def_ids.push(None);
+            }
+            Some(body) => {
+                annotated_ids.insert(full_id);
+                if opts.format == Format::V2Specs && !body.is_external {
+                    if body.is_unsafe != f.is_unsafe {
+                        errors.push(LowerError {
+                            file: f.file,
+                            diag: Diagnostic::new(
+                                "E_ANNEAL_SIGNATURE_MISMATCH",
+                                f.sig_span,
+                                format!(
+                                    "specification for `{}` declares `is_unsafe = {}`, but \
+                                     captured body has `is_unsafe = {}`",
+                                    f.path, f.is_unsafe, body.is_unsafe
+                                ),
+                            )
+                            .help("match the captured function's `unsafe` qualifier"),
+                        });
+                    }
+                    let expected_params: Vec<String> =
+                        f.params.iter().map(|p| emit::mir_ty(p.ty)).collect();
+                    let expected_ret = emit::mir_ty(f.ret);
+                    match &body.signature {
+                        Ok(sig)
+                            if sig.params_lean != expected_params
+                                || sig.ret_lean != expected_ret =>
+                        {
+                            errors.push(LowerError {
+                                file: f.file,
+                                diag: Diagnostic::new(
+                                    "E_ANNEAL_SIGNATURE_MISMATCH",
+                                    f.sig_span,
+                                    format!(
+                                        "specification signature for `{}` (params `[{}]`, ret \
+                                         `{expected_ret}`) does not match captured body \
+                                         (params `[{}]`, ret `{}`)",
+                                        f.path,
+                                        expected_params.join(", "),
+                                        sig.params_lean.join(", "),
+                                        sig.ret_lean
+                                    ),
+                                )
+                                .help(
+                                    "align parameter types and return type with the captured \
+                                     function signature",
+                                ),
+                            });
+                        }
+                        Ok(_) => {}
+                        Err(msg) => {
+                            errors.push(LowerError {
+                                file: f.file,
+                                diag: Diagnostic::new(
+                                    "E_ANNEAL_UNSUPPORTED_CAPTURE_TYPE",
+                                    f.sig_span,
+                                    msg.clone(),
+                                ),
+                            });
+                        }
+                    }
+                }
+                resolved_def_ids.push(if body.is_external { None } else { Some(body.def_id) });
+            }
+        }
+    }
+
+    let need_envelope_callees = opts.format != Format::V2Specs;
     let mut safe_callees = Vec::new();
     let mut external_stubs = Vec::new();
     for body in &cap.bodies {
@@ -240,16 +450,36 @@ fn resolve_unannotated_callees<'a>(
                 });
                 continue;
             }
-            match &body.signature {
-                Ok(sig) => external_stubs.push((body, sig)),
-                Err(msg) => errors.push(LowerError {
+            if opts.format == Format::V2Specs {
+                errors.push(LowerError {
                     file: 0,
                     diag: Diagnostic::new(
-                        "E_ANNEAL_UNSUPPORTED_CAPTURE_TYPE",
+                        "E_ANNEAL_UNSUPPORTED_EXTERNAL_STUB",
                         Span::call_site(),
-                        msg.clone(),
+                        format!(
+                            "captured external stub `{short}` is not supported by `--format \
+                             v2-specs` (`ProgramVerifiedV2` requires non-external bodies)"
+                        ),
+                    )
+                    .help(
+                        "use `--format v1` or `--format v2-module` (`MirEnvelopeSpec`) for \
+                         captures with assumed external stubs",
                     ),
-                }),
+                });
+                continue;
+            }
+            if need_envelope_callees {
+                match &body.signature {
+                    Ok(sig) => external_stubs.push((body, sig)),
+                    Err(msg) => errors.push(LowerError {
+                        file: 0,
+                        diag: Diagnostic::new(
+                            "E_ANNEAL_UNSUPPORTED_CAPTURE_TYPE",
+                            Span::call_site(),
+                            msg.clone(),
+                        ),
+                    }),
+                }
             }
             continue;
         }
@@ -273,7 +503,7 @@ fn resolve_unannotated_callees<'a>(
                      entry",
                 ),
             });
-        } else {
+        } else if need_envelope_callees {
             match &body.signature {
                 Ok(sig) => safe_callees.push((body, sig)),
                 Err(msg) => errors.push(LowerError {
@@ -290,7 +520,7 @@ fn resolve_unannotated_callees<'a>(
     if !errors.is_empty() {
         return Err(errors);
     }
-    Ok((cap.scope, safe_callees, external_stubs))
+    Ok(CaptureResolution { scope: cap.scope, resolved_def_ids, safe_callees, external_stubs })
 }
 
 /// Parses, checks, and lowers the items of `sources` that `opts` selects.
@@ -327,15 +557,17 @@ pub fn lower_with(sources: &[Source], opts: &Options) -> Result<Lowered, Vec<Low
         let helpers: Vec<_> =
             a.helper_bodies.iter().map(|(i, b)| (&a.helpers[*i], b.clone())).collect();
         let fns: Vec<_> = a.fns.iter().zip(a.lowered_fns).collect();
-        let (eff_scope, safe_callees, external_stubs) = resolve_unannotated_callees(&fns, opts)?;
+        let res = resolve_capture_bodies(&fns, opts)?;
         return Ok(emit::emit(
             sources,
             &helpers,
             &fns,
-            &safe_callees,
-            &external_stubs,
+            &res.resolved_def_ids,
+            &res.safe_callees,
+            &res.external_stubs,
             opts.capture.as_ref(),
-            eff_scope,
+            opts.format,
+            res.scope,
             &a.runtime,
             &namespace,
             &lean_module,
@@ -395,16 +627,17 @@ pub fn lower_with(sources: &[Source], opts: &Options) -> Result<Lowered, Vec<Low
     if !errors.is_empty() {
         return Err(errors);
     }
-    let (eff_scope, safe_callees, external_stubs) =
-        resolve_unannotated_callees(&lowered_fns, opts)?;
+    let res = resolve_capture_bodies(&lowered_fns, opts)?;
     Ok(emit::emit(
         sources,
         &helper_bodies,
         &lowered_fns,
-        &safe_callees,
-        &external_stubs,
+        &res.resolved_def_ids,
+        &res.safe_callees,
+        &res.external_stubs,
         opts.capture.as_ref(),
-        eff_scope,
+        opts.format,
+        res.scope,
         &runtime,
         &namespace,
         &lean_module,

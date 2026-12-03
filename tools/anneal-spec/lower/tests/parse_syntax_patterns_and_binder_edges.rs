@@ -103,7 +103,9 @@ fn parse_signature_clause_trait_and_helper_guards() {
         (
             "#[spec(no_abort)] fn f();",
             "E_ANNEAL_UNSUPPORTED_CLAUSE",
-            "`no_abort` is not supported: every contract already rules out aborting",
+            "`no_abort` is not supported: aborting is already ruled out in \
+             `v1`/`v2-module` and by default in `v2-specs` (use `no_panic` \
+             or omit it)",
         ),
         (
             "#[spec(total)] fn f() -> Self;",

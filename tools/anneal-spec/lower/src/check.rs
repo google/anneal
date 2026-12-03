@@ -3558,6 +3558,12 @@ pub struct LoweredFn {
     pub uses_max_steps_q: bool,
     pub terminates: bool,
     pub no_unwind: bool,
+    /// Whether `may_panic` explicitly permits `.aborted` outcomes in Profile v2
+    /// `SafeContractV2` (`{ allowAbort := true }` vs `EffectMaskV2.noAbort`).
+    pub allow_abort: bool,
+    /// Span of `may_unwind`, if present, so Profile v2 `SafeContractV2`
+    /// (`--panic abort` only) can reject it fail-closed.
+    pub may_unwind_span: Option<Span>,
 }
 
 fn conj(parts: &[String]) -> Option<String> {
@@ -3603,6 +3609,8 @@ pub fn lower_fn(
     let mut safety_only = Vec::new();
     let mut ensures = Vec::new();
     let (mut terminates, mut no_unwind) = (DEFAULT_TERMINATES, DEFAULT_NO_UNWIND);
+    let mut allow_abort = false;
+    let mut may_unwind_span: Option<Span> = None;
     let mut terminates_claim: Option<&'static str> = None;
     let mut may_diverge_span: Option<Span> = None;
     let mut no_unwind_claim: Option<&'static str> = None;
@@ -3667,10 +3675,12 @@ pub fn lower_fn(
                 }
                 Effect::MayUnwind => {
                     no_unwind = false;
+                    may_unwind_span.get_or_insert(c.span);
                     may_unwind_claim.get_or_insert(("may_unwind", c.span));
                 }
                 Effect::MayPanic => {
                     no_unwind = false;
+                    allow_abort = true;
                     may_unwind_claim.get_or_insert(("may_panic", c.span));
                 }
             },
@@ -3860,6 +3870,8 @@ pub fn lower_fn(
         uses_max_steps_q: steps_uses.q.get(),
         terminates,
         no_unwind,
+        allow_abort,
+        may_unwind_span,
     })
 }
 

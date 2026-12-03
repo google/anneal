@@ -91,8 +91,17 @@ reach. `--list-targets` prints every specified item, its claim, file, and kind
 `--format v2-module --crate-slug S --claim C` writes the selection as the Lean
 module `OUT/Specs/S/C.lean` in namespace `Specs.S.C` (spelled
 `Specs.«S».«C»`), with no span map: it records no Rust source positions, so
-edits elsewhere in the Rust file leave it unchanged. The default `--format v1`
-writes `Spec.lean` (namespace `Spec`) and `spec_span_map.json`.
+edits elsewhere in the Rust file leave it unchanged. `--format v2-specs`
+writes `Spec.lean` and `spec_span_map.json` (without a `MirEnvelopeSpec`
+`spec-surface.golden.json`) targeting Profile v2 `SpecsV2` and
+`SafeContractV2` (`EffectMaskV2.noAbort` by default or
+`{ allowAbort := true }` under `may_panic`, `postReturn` from `ensures`,
+`¬ DivergesV2` / `max_steps` bounds, signature/`isUnsafe` pinning, direct
+`DefId` binding when `--capture-json` resolves each item, and explicit
+non-vacuity checks). The default `--format v1` writes `Spec.lean`
+(namespace `Spec`), `spec_span_map.json`, and `spec-surface.golden.json`.
+When `--capture-json` is given, every specified item must match a captured
+`rust-path-v1::...` body identity or lowering fails closed.
 
 ## Clauses (profile v1)
 
@@ -101,7 +110,7 @@ writes `Spec.lean` (namespace `Spec`) and `spec_span_map.json`.
 | `requires(P)` | Behavioral precondition. On an `unsafe fn` it is also the caller's safety obligation. On a safe `fn` it can never excuse undefined behavior. |
 | `safety_requires(P)` | Caller safety obligation of an `unsafe fn` that does not restrict the behavioral domain. Rejected on safe functions. |
 | `ensures(\|ret\| Q)` | Postcondition on normal return. |
-| `terminates`, `may_diverge`, `may_unwind`, `may_panic`, `no_unwind`, `no_panic`, `total` | Effect mask. Total normal return (`terminates := true`, `noUnwind := true`) is the default; `may_diverge` permits divergence (`terminates := false`) while keeping `noUnwind := true`, and `may_unwind` / `may_panic` permit unwinding (`noUnwind := false`). Positive synonyms (`total`, `terminates`, `no_unwind`, `no_panic`) are idempotent. Contradicting `may_diverge` with `terminates`/`total` or `may_unwind`/`may_panic` with `no_unwind`/`no_panic`/`total` is rejected. Bare specs on `-> !` without a precondition or effect opt-out are rejected. `no_abort` is rejected because every contract already rules out aborting. |
+| `terminates`, `may_diverge`, `may_unwind`, `may_panic`, `no_unwind`, `no_panic`, `total` | Effect mask. Under `--format v1` / `v2-module`, total normal return (`terminates := true`, `noUnwind := true`) is the default, `may_diverge` permits divergence (`terminates := false`) while keeping `noUnwind := true`, `may_unwind` / `may_panic` permit unwinding (`noUnwind := false`), and every contract rules out aborting. Under `--format v2-specs` (Profile v2 `SafeContractV2`, which models `--panic abort`), aborting is ruled out by default (`effects := EffectMaskV2.noAbort`, `postAbort := fun _ _ => False`), `may_panic` permits unconstrained aborts (`effects := { allowAbort := true }`, `postAbort := fun _ _ => True`), and `may_unwind` is rejected. Positive synonyms (`total`, `terminates`, `no_unwind`, `no_panic`) are idempotent. Contradicting `may_diverge` with `terminates`/`total` or `may_unwind`/`may_panic` with `no_unwind`/`no_panic`/`total` is rejected. Bare specs on `-> !` without a precondition or effect opt-out are rejected. `no_abort` is rejected because aborting is already ruled out in `v1` / `v2-module` and by default in `v2-specs` (use `no_panic` or omit it). |
 | `max_steps = E` | Upper bound (`Nat`) on deterministic MIR `Step` transitions over unsigned entry arguments (an algorithmic step budget, not physical wall-clock time or hardware cycles). Implies `terminates`, rejects `may_diverge`, and rejects signed values, unary `-`, and subtraction `-` so bounds never silently clamp below zero. |
 | `target = "path"` | Overrides the derived item path, in both attachment forms. Required on inherent `impl` methods. Only characters of a Rust item path are accepted. |
 | `claim = "C"` | Puts the item in verification claim `C`, which `--claim C` selects. `C` is 1 to 64 ASCII letters, digits, and `_`, starting with a letter, and not an Anneal module root, a reserved Lean name, or a name such as `panic` that specifications may not use. Without it, an item is alone in the claim derived from its path: `::` becomes `__`, `<T as Tr>` becomes `impl_Tr_for_T` (`impl_Tr_for_unit` for `()`), any other character becomes `_`, and a `c_` prefix is added if the result does not start with a letter. A derived claim may not coincide with another item's claim (`<usize as PointerMetadata>::from_elem_count` is in `impl_PointerMetadata_for_usize__from_elem_count`). |
@@ -486,6 +495,8 @@ UTF-8 source and columns count Unicode scalar values.
 | `E_ANNEAL_UNSUPPORTED_IMPORT` | `use anneal::*`, `use anneal::{..}`, or renaming the crate |
 | `E_ANNEAL_INVALID_TARGET` / `E_ANNEAL_INVALID_CLAIM` / `E_ANNEAL_RESERVED_HELPER_NAME` / `E_ANNEAL_RESERVED_PARAM_NAME` | unsafe-to-emit names |
 | `E_ANNEAL_UNKNOWN_TARGET` / `E_ANNEAL_EMPTY_CLAIM` / `E_ANNEAL_INVALID_OPTIONS` | a `--target` that no item specifies or that is outside `--claim`, a `--claim` with no items, or inconsistent options |
+| `E_ANNEAL_UNMATCHED_SPEC_IDENTITY` / `E_ANNEAL_DUPLICATE_CAPTURE_IDENTITY` | a specified item whose `rust-path-v1::...` identity matches 0 captured bodies in `--capture-json`, or duplicate body identities in `--capture-json` |
+| `E_ANNEAL_SIGNATURE_MISMATCH` / `E_ANNEAL_UNSUPPORTED_EXTERNAL_STUB` | in `--format v2-specs` with `--capture-json`, a signature/`isUnsafe` mismatch against a captured body, or an `is_external` stub in the capture manifest |
 | `E_ANNEAL_TARGET_REQUIRED` / `E_ANNEAL_VACUOUS_OK_REASON` / `E_ANNEAL_EMPTY_UNIT` / `E_ANNEAL_SPEC_ARITY` / `E_ANNEAL_SPEC_SYNTAX` | malformed input |
 
 ## Generated output

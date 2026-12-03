@@ -1249,7 +1249,9 @@ pub fn parse_clauses(stream: TokenStream, span: Span) -> Result<Vec<SpannedClaus
             ("no_abort", _) => Err(Diagnostic::new(
                 "E_ANNEAL_UNSUPPORTED_CLAUSE",
                 name_span,
-                "`no_abort` is not supported: every contract already rules out aborting",
+                "`no_abort` is not supported: aborting is already ruled out in \
+                 `v1`/`v2-module` and by default in `v2-specs` (use `no_panic` \
+                 or omit it)",
             )),
             ("target", [eq, Tok::Lit(lit, lspan)]) if eq.is_op("=") => {
                 match syn::Lit::new(lit.clone()) {

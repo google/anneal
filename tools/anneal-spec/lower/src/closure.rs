@@ -35,6 +35,8 @@ pub struct CapturedSignature {
 /// callees.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CapturedBodySummary {
+    /// Zero-based `DefId` index of this body in `Captured.program.bodies`.
+    pub def_id: usize,
     /// Full `rust-path-v1::...` identity string from `capture.json` (or
     /// normalized with `rust-path-v1::` when unprefixed).
     pub identity: String,
@@ -322,6 +324,7 @@ pub fn parse_capture_json(text: &str) -> Result<CapturedProgramSummary, String> 
         let blocks = body.get("blocks").and_then(Value::as_array).map(Vec::as_slice);
         let has_raw_ptr_local = body_has_raw_ptr_local_v2(arg_count, local_tys, blocks);
         bodies.push(CapturedBodySummary {
+            def_id: idx,
             identity,
             is_unsafe,
             is_external,

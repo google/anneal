@@ -1,0 +1,731 @@
+// Copyright 2026 The Fuchsia Authors
+//
+// Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+// <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+// license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+// This file may not be copied, modified, or distributed except according to
+// those terms.
+
+//! Tests for Profile v2 `SafeContractV2` / `EffectMaskV2.noAbort` lowering
+//! (`Format::V2Specs`) and fail-closed `capture.json` identity resolution and
+//! non-vacuity checks.
+
+#![forbid(unsafe_code)]
+
+use std::{
+    fs,
+    path::PathBuf,
+    process::Command,
+    sync::atomic::{AtomicU64, Ordering},
+};
+
+use anneal_spec_lower::{
+    closure::parse_capture_json, lower_with, CapturedProgramSummary, Format, Lowered, Options,
+    Scope, Source,
+};
+use serde_json::{json, Value};
+
+fn src(text: &str) -> [Source; 1] {
+    [Source { label: "spec.rs".into(), text: text.into(), module: Vec::new() }]
+}
+
+fn lower_v2(text: &str, capture: Option<CapturedProgramSummary>) -> Lowered {
+    let sources = src(text);
+    let scope = capture.as_ref().map_or(Scope::Unit, |c| c.scope);
+    let opts = Options { format: Format::V2Specs, scope, capture, ..Options::default() };
+    lower_with(&sources, &opts)
+        .unwrap_or_else(|errs| panic!("expected Ok, got:\n{}", errs[0].render(&sources)))
+}
+
+fn expect_v2_err(
+    text: &str,
+    format: Format,
+    capture: Option<CapturedProgramSummary>,
+    code: &str,
+) -> String {
+    let sources = src(text);
+    let scope = capture.as_ref().map_or(Scope::Unit, |c| c.scope);
+    let opts = Options { format, scope, capture, ..Options::default() };
+    match lower_with(&sources, &opts) {
+        Ok(l) => panic!("expected {code}, but lowering succeeded:\n{}", l.spec_lean),
+        Err(errs) => {
+            let found = errs.iter().find(|e| e.diag.code == code);
+            found
+                .unwrap_or_else(|| {
+                    let codes: Vec<_> = errs.iter().map(|e| e.diag.code).collect();
+                    panic!("expected {code}, got {codes:?}:\n{}", errs[0].render(&sources))
+                })
+                .render(&sources)
+        }
+    }
+}
+
+fn cap_v2(bodies: Value) -> CapturedProgramSummary {
+    let doc = json!({
+        "program": {
+            "scope": "unit",
+            "mir_profile_version": 2,
+            "bodies": bodies,
+        }
+    })
+    .to_string();
+    parse_capture_json(&doc).expect("valid Profile v2 capture JSON")
+}
+
+fn u32_ty() -> Value {
+    json!({"kind": "int", "width": "i32", "signed": false})
+}
+
+fn usize_ty() -> Value {
+    json!({"kind": "int", "width": "isize", "signed": false})
+}
+
+fn has_all(hay: &str, needles: &[&str]) {
+    for n in needles {
+        assert!(hay.contains(n), "missing expected fragment:\n{n}\nin:\n{hay}");
+    }
+}
+
+fn assert_doc_comments_fit_80_cols(lean: &str) {
+    let mut in_doc = false;
+    for line in lean.lines() {
+        in_doc |= line.starts_with("/--");
+        if in_doc {
+            assert!(line.chars().count() <= 80, "doc comment exceeds 80 columns: {line}");
+        }
+        in_doc &= !line.ends_with("-/");
+    }
+}
+
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn new(tag: &str) -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let id = NEXT.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir()
+            .join(format!("anneal-spec-v2-specs-{tag}-{}-{id}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("create scratch dir");
+        Self(dir)
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+#[test]
+fn no_panic_total_and_may_diverge_lower_to_safe_contract_v2_no_abort() {
+    let l = lower_v2(
+        "anneal::external_spec! {
+            #[anneal::spec(no_panic, requires(b != 0u32), ensures(|ret| math(ret) == math(a / b)))]
+            fn div_exact(a: u32, b: u32) -> u32;
+        }",
+        None,
+    );
+    has_all(
+        &l.spec_lean,
+        &[
+            "\nprelude\nimport Trusted.MirSemantics\n",
+            "open Trusted.MirAst Trusted.MirSemantics\n",
+            "def fn0_id : String :=\n  \"rust-path-v1::div_exact\"",
+            "noncomputable def fn0_pre (_q__anneal : Query) : Prop :=",
+            "noncomputable def fn0_post (_q__anneal : Query) (_out__anneal : Out) : Prop :=\n  \
+             let _ret__anneal : Val := _out__anneal.ret\n",
+            "noncomputable def fn0_contract : SafeContractV2 := {\n  \
+             behaviorPre := fn0_pre\n  \
+             effects := EffectMaskV2.noAbort\n  \
+             postReturn := fn0_post\n  \
+             postAbort := fun _ _ => False\n}",
+            "noncomputable def fn0_nonVacuous (_body__anneal : Body) : Prop :=\n  \
+             ∃ _q__anneal : Query,\n    \
+             ValidEntryArgsV2 _body__anneal _q__anneal ∧\n    \
+             fn0_contract.behaviorPre _q__anneal",
+            "noncomputable def bodyMatchesSpecSigV2",
+            "bodyMatchesSpecSigV2 _body__anneal false [.int .i32 false, .int .i32 false] (.int \
+             .i32 false)",
+            "BodySatisfiesSafeContractV2 _p__anneal _defId__anneal _body__anneal fn0_contract",
+            "¬ DivergesV2 (entryProgForBody _p__anneal _defId__anneal) _q__anneal",
+            "fn0_nonVacuous _body__anneal",
+            "noncomputable def specs : SpecsV2 := {\n  safety := fun _ _ => True\n  property := \
+             property\n}",
+        ],
+    );
+    assert!(!l.spec_lean.contains("Trusted.Framework"), "{}", l.spec_lean);
+    assert!(!l.spec_lean.contains(":= by"), "{}", l.spec_lean);
+    assert!(l.spec_closure.is_empty());
+    assert_eq!(l.outputs().len(), 2);
+    assert_doc_comments_fit_80_cols(&l.spec_lean);
+
+    // `total` lowers identically to `no_panic` (noAbort + ¬ DivergesV2).
+    let l_total = lower_v2(
+        "anneal::external_spec! {
+            #[anneal::spec(total, requires(b != 0u32), ensures(|ret| math(ret) == math(a / b)))]
+            fn div_exact(a: u32, b: u32) -> u32;
+        }",
+        None,
+    );
+    assert_eq!(l.spec_lean, l_total.spec_lean);
+
+    // `may_diverge` keeps `EffectMaskV2.noAbort` and `postAbort := False`
+    // while omitting `¬ DivergesV2`, and omits unused `let _ret__anneal` when
+    // `ensures` does not bind the return value.
+    let l_div = lower_v2(
+        "anneal::external_spec! {
+            #[anneal::spec(may_diverge, no_panic, ensures(|_| true))]
+            fn loop_no_panic(x: u32) -> u32;
+        }",
+        None,
+    );
+    has_all(
+        &l_div.spec_lean,
+        &[
+            "effects := EffectMaskV2.noAbort",
+            "postAbort := fun _ _ => False",
+            "noncomputable def fn0_post (_q__anneal : Query) (_out__anneal : Out) : Prop :=\n  \
+             True",
+        ],
+    );
+    assert!(!l_div.spec_lean.contains("DivergesV2"), "{}", l_div.spec_lean);
+    assert!(!l_div.spec_lean.contains("let _ret__anneal"), "{}", l_div.spec_lean);
+    assert!(l_div.spec_closure.is_empty());
+}
+
+#[test]
+fn may_panic_lowers_to_allow_abort_true_and_rejects_conflicts_and_may_unwind() {
+    let l = lower_v2(
+        "anneal::external_spec! {
+            #[anneal::spec(may_panic, ensures(|ret| ret == x))]
+            fn checked_unwrap(x: u32) -> u32;
+        }",
+        None,
+    );
+    has_all(
+        &l.spec_lean,
+        &[
+            "effects := { allowAbort := true }",
+            "postAbort := fun _ _ => True",
+            "postReturn := fn0_post",
+        ],
+    );
+    assert!(!l.spec_lean.contains("EffectMaskV2.noAbort"), "{}", l.spec_lean);
+    assert!(l.spec_closure.is_empty());
+
+    // `may_panic` on `-> !` is admitted with `allowAbort := true`.
+    let l_never = lower_v2(
+        "anneal::external_spec! {
+            #[anneal::spec(may_panic)]
+            fn abort_sink() -> !;
+        }",
+        None,
+    );
+    has_all(
+        &l_never.spec_lean,
+        &["effects := { allowAbort := true }", "postAbort := fun _ _ => True"],
+    );
+
+    // Conflicting `no_panic`/`total` with `may_panic` fails closed.
+    expect_v2_err(
+        "anneal::external_spec! { #[anneal::spec(no_panic, may_panic)] fn f(); }",
+        Format::V2Specs,
+        None,
+        "E_ANNEAL_CONFLICTING_EFFECTS",
+    );
+    expect_v2_err(
+        "anneal::external_spec! { #[anneal::spec(total, may_panic)] fn f(); }",
+        Format::V2Specs,
+        None,
+        "E_ANNEAL_CONFLICTING_EFFECTS",
+    );
+
+    // `may_unwind` fails closed in `Format::V2Specs` because `SafeContractV2`
+    // models `--panic abort` (`| .unwound _ => False`).
+    let msg = expect_v2_err(
+        "anneal::external_spec! { #[anneal::spec(may_unwind)] fn f(); }",
+        Format::V2Specs,
+        None,
+        "E_ANNEAL_UNSUPPORTED_CLAUSE",
+    );
+    assert!(msg.contains("may_panic"), "{msg}");
+}
+
+#[test]
+fn max_steps_in_v2_specs_emits_body_satisfies_safe_step_bound_v2() {
+    let cap = cap_v2(json!([
+        {
+            "identity": "rust-path-v1::parse_hdr",
+            "is_unsafe": false,
+            "arg_count": 1,
+            "local_tys": [usize_ty(), usize_ty()]
+        }
+    ]));
+    let l = lower_v2(
+        "anneal::external_spec! {
+            #[anneal::spec(no_panic, max_steps = 4 * len + 12, ensures(|r| r <= len))]
+            fn parse_hdr(len: usize) -> usize;
+        }",
+        Some(cap),
+    );
+    has_all(
+        &l.spec_lean,
+        &[
+            "noncomputable def reachesDoneWithin",
+            "StepV2 _p__anneal _s__anneal (.done _out__anneal)",
+            "noncomputable def bodySatisfiesSafeStepBoundV2",
+            "def fn0_defId : DefId :=\n  0",
+            "noncomputable def fn0_max_steps (_q__anneal : Query) : Nat :=",
+            "effects := EffectMaskV2.noAbort",
+            "bodySatisfiesSafeStepBoundV2 _p__anneal fn0_defId _body__anneal fn0_contract \
+             fn0_max_steps",
+        ],
+    );
+    assert!(!l.spec_lean.contains("DivergesV2"), "{}", l.spec_lean);
+    assert_doc_comments_fit_80_cols(&l.spec_lean);
+    assert!(l.spec_closure.is_empty());
+
+    expect_v2_err(
+        "anneal::external_spec! { #[anneal::spec(may_diverge, max_steps = 4)] fn f(); }",
+        Format::V2Specs,
+        None,
+        "E_ANNEAL_CONFLICTING_EFFECTS",
+    );
+}
+
+#[test]
+fn mismatched_capture_identity_fails_closed_with_actionable_diagnostics() {
+    let cap = cap_v2(json!([
+        {
+            "identity": "rust-path-v1::foo",
+            "is_unsafe": false,
+            "arg_count": 1,
+            "local_tys": [u32_ty(), u32_ty()]
+        }
+    ]));
+
+    // Identity-prefix mismatch: `"crate::foo"` vs `"rust-path-v1::foo"` fails
+    // closed in BOTH `Format::V2Specs` and `Format::V1` with a `crate::` hint.
+    let spec_crate_prefix = "anneal::external_spec! {
+        #[anneal::spec(target = \"crate::foo\", no_panic)]
+        fn foo(x: u32) -> u32;
+    }";
+    for fmt in [Format::V2Specs, Format::V1] {
+        let msg = expect_v2_err(
+            spec_crate_prefix,
+            fmt,
+            Some(cap.clone()),
+            "E_ANNEAL_UNMATCHED_SPEC_IDENTITY",
+        );
+        has_all(
+            &msg,
+            &[
+                "rust-path-v1::crate::foo",
+                "matched 0 bodies in capture manifest",
+                "target = \"foo\"",
+            ],
+        );
+    }
+
+    // Wrong module prefix hints matching leaf `foo`.
+    let spec_wrong_mod = "anneal::external_spec! {
+        mod wrong_mod {
+            #[anneal::spec(no_panic)]
+            fn foo(x: u32) -> u32;
+        }
+    }";
+    let msg = expect_v2_err(
+        spec_wrong_mod,
+        Format::V2Specs,
+        Some(cap.clone()),
+        "E_ANNEAL_UNMATCHED_SPEC_IDENTITY",
+    );
+    has_all(&msg, &["rust-path-v1::wrong_mod::foo", "`foo`"]);
+
+    // Completely unrelated target lists available captured identities.
+    let spec_missing = "anneal::external_spec! {
+        #[anneal::spec(no_panic)]
+        fn nonexistent(x: u32) -> u32;
+    }";
+    let msg =
+        expect_v2_err(spec_missing, Format::V2Specs, Some(cap), "E_ANNEAL_UNMATCHED_SPEC_IDENTITY");
+    has_all(&msg, &["rust-path-v1::nonexistent", "rust-path-v1::foo"]);
+
+    // Duplicate captured body identities fail closed.
+    let dup_cap = cap_v2(json!([
+        {
+            "identity": "rust-path-v1::foo",
+            "is_unsafe": false,
+            "arg_count": 0,
+            "local_tys": [{"kind": "unit"}]
+        },
+        {
+            "identity": "rust-path-v1::foo",
+            "is_unsafe": false,
+            "arg_count": 0,
+            "local_tys": [{"kind": "unit"}]
+        }
+    ]));
+    expect_v2_err(
+        "anneal::external_spec! { #[anneal::spec(no_panic)] fn foo(); }",
+        Format::V2Specs,
+        Some(dup_cap),
+        "E_ANNEAL_DUPLICATE_CAPTURE_IDENTITY",
+    );
+
+    // Profile v1 capture is rejected by `Format::V2Specs`.
+    let cap_v1 = parse_capture_json(
+        &json!({
+            "program": {
+                "scope": "unit",
+                "mir_profile_version": 1,
+                "bodies": [{
+                    "identity": "rust-path-v1::foo",
+                    "is_unsafe": false,
+                    "arg_count": 0,
+                    "local_tys": [{"kind": "unit"}]
+                }]
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    expect_v2_err(
+        "anneal::external_spec! { #[anneal::spec(no_panic)] fn foo(); }",
+        Format::V2Specs,
+        Some(cap_v1),
+        "E_ANNEAL_INVALID_OPTIONS",
+    );
+}
+
+#[test]
+fn matched_capture_binds_exact_def_id_directly_with_non_vacuity_and_waiver() {
+    let cap = cap_v2(json!([
+        {
+            "identity": "rust-path-v1::unannotated_helper",
+            "is_unsafe": false,
+            "arg_count": 0,
+            "local_tys": [{"kind": "future_unlowered_ty"}]
+        },
+        {
+            "identity": "rust-path-v1::parse_ipv4",
+            "is_unsafe": false,
+            "arg_count": 1,
+            "local_tys": [usize_ty(), usize_ty()]
+        },
+        {
+            "identity": "rust-path-v1::panic_helper",
+            "is_unsafe": false,
+            "arg_count": 1,
+            "local_tys": [u32_ty(), u32_ty()]
+        },
+        {
+            "identity": "rust-path-v1::dead_branch",
+            "is_unsafe": false,
+            "arg_count": 0,
+            "local_tys": [{"kind": "unit"}]
+        }
+    ]));
+
+    // Sorted order by path:
+    //   fn0 = dead_branch  -> defId 3 (vacuous_ok)
+    //   fn1 = panic_helper -> defId 2 (may_panic)
+    //   fn2 = parse_ipv4   -> defId 1 (no_panic)
+    let l = lower_v2(
+        "anneal::external_spec! {
+            #[anneal::spec(no_panic, requires(len >= 20usize), ensures(|ret| ret <= len))]
+            fn parse_ipv4(len: usize) -> usize;
+
+            #[anneal::spec(may_panic, may_diverge)]
+            fn panic_helper(x: u32) -> u32;
+
+            #[anneal::vacuous_ok(reason = \"unreachable debug guard\")]
+            #[anneal::spec(no_panic, requires(false))]
+            fn dead_branch();
+        }",
+        Some(cap),
+    );
+
+    has_all(
+        &l.spec_lean,
+        &[
+            "def fn0_id : String :=\n  \"rust-path-v1::dead_branch\"",
+            "def fn0_defId : DefId :=\n  3",
+            "-- vacuous_ok: unreachable debug guard",
+            "match Trusted.MirSemantics.getElem? _p__anneal.bodies fn0_defId with\n  \
+             | none => False\n  | some _body__anneal =>\n    _body__anneal.identity = fn0_id ∧\n    \
+             bodyMatchesSpecSigV2 _body__anneal false [] (.unit) ∧\n    \
+             BodySatisfiesSafeContractV2 _p__anneal fn0_defId _body__anneal fn0_contract",
+            "def fn1_id : String :=\n  \"rust-path-v1::panic_helper\"",
+            "def fn1_defId : DefId :=\n  2",
+            "noncomputable def fn1_contract : SafeContractV2 := {\n  \
+             behaviorPre := fun _ => True\n  \
+             effects := { allowAbort := true }\n  \
+             postReturn := fun _ _ => True\n  \
+             postAbort := fun _ _ => True\n}",
+            "match Trusted.MirSemantics.getElem? _p__anneal.bodies fn1_defId with",
+            "fn1_nonVacuous _body__anneal",
+            "def fn2_id : String :=\n  \"rust-path-v1::parse_ipv4\"",
+            "def fn2_defId : DefId :=\n  1",
+            "noncomputable def fn2_contract : SafeContractV2 := {\n  \
+             behaviorPre := fn2_pre\n  \
+             effects := EffectMaskV2.noAbort\n  \
+             postReturn := fn2_post\n  \
+             postAbort := fun _ _ => False\n}",
+            "match Trusted.MirSemantics.getElem? _p__anneal.bodies fn2_defId with",
+            "fn2_nonVacuous _body__anneal",
+            "fn0_obligation _p__anneal ∧\n  fn1_obligation _p__anneal ∧\n  \
+             fn2_obligation _p__anneal",
+        ],
+    );
+    // Direct DefId binding must NOT emit an unindexed existential over DefId.
+    assert!(!l.spec_lean.contains("∃ (_defId__anneal : DefId)"), "{}", l.spec_lean);
+    // `dead_branch` waived inhabitation so `fn0_nonVacuous` is omitted.
+    assert!(!l.spec_lean.contains("fn0_nonVacuous"), "{}", l.spec_lean);
+    assert!(l.spec_closure.is_empty());
+    assert_eq!(l.outputs().len(), 2);
+    assert_doc_comments_fit_80_cols(&l.spec_lean);
+
+    // Unannotated `unsafe` body in capture still fails closed in `V2Specs`.
+    let unsafe_cap = cap_v2(json!([
+        {
+            "identity": "rust-path-v1::ok_fn",
+            "is_unsafe": false,
+            "arg_count": 0,
+            "local_tys": [{"kind": "unit"}]
+        },
+        {
+            "identity": "rust-path-v1::unannotated_unsafe",
+            "is_unsafe": true,
+            "arg_count": 0,
+            "local_tys": [{"kind": "unit"}]
+        }
+    ]));
+    expect_v2_err(
+        "anneal::external_spec! { #[anneal::spec(no_panic)] fn ok_fn(); }",
+        Format::V2Specs,
+        Some(unsafe_cap),
+        "E_ANNEAL_UNANNOTATED_UNSAFE_CALLEE",
+    );
+}
+
+#[test]
+fn unsafe_fns_emit_nested_safety_dispatch_and_effective_behavior_pre() {
+    let cap = cap_v2(json!([
+        {
+            "identity": "rust-path-v1::a_unsafe",
+            "is_unsafe": true,
+            "arg_count": 1,
+            "local_tys": [u32_ty(), u32_ty()]
+        },
+        {
+            "identity": "rust-path-v1::b_unsafe",
+            "is_unsafe": true,
+            "arg_count": 1,
+            "local_tys": [u32_ty(), u32_ty()]
+        }
+    ]));
+    let l = lower_v2(
+        "anneal::external_spec! {
+            #[anneal::spec(no_panic, safety_requires(x > 0u32), requires(x < 100u32))]
+            unsafe fn a_unsafe(x: u32) -> u32;
+
+            #[anneal::spec(may_panic, safety_requires(y != 0u32))]
+            unsafe fn b_unsafe(y: u32) -> u32;
+        }",
+        Some(cap),
+    );
+    has_all(
+        &l.spec_lean,
+        &[
+            "behaviorPre := fn0_safety",
+            "behaviorPre := fn1_safety",
+            "noncomputable def safety (_id__anneal : String) (_q__anneal : Query) : Prop :=\n  \
+             (match stringBeq _id__anneal fn0_id with\n  \
+             | true => fn0_safety _q__anneal\n  \
+             | false => (match stringBeq _id__anneal fn1_id with\n    \
+             | true => fn1_safety _q__anneal\n    \
+             | false => True))",
+            "safety := safety",
+        ],
+    );
+    // `unsafe fn` folds `requires` into `fn{k}_safety`, so no dead `fn{k}_pre`
+    // declaration should be emitted.
+    assert!(!l.spec_lean.contains("fn0_pre"), "{}", l.spec_lean);
+    assert!(!l.spec_lean.contains("fn1_pre"), "{}", l.spec_lean);
+    assert_doc_comments_fit_80_cols(&l.spec_lean);
+}
+
+#[test]
+fn v2_specs_rejects_signature_mismatches_and_external_stubs_fail_closed() {
+    let cap = cap_v2(json!([
+        {
+            "identity": "rust-path-v1::foo",
+            "is_unsafe": false,
+            "arg_count": 1,
+            "local_tys": [u32_ty(), u32_ty()]
+        }
+    ]));
+
+    // Marking a safe captured body as `unsafe fn` (e.g. to attach
+    // `safety_requires`) must fail closed.
+    let msg = expect_v2_err(
+        "anneal::external_spec! {
+            #[anneal::spec(no_panic, safety_requires(x > 0u32))]
+            unsafe fn foo(x: u32) -> u32;
+        }",
+        Format::V2Specs,
+        Some(cap.clone()),
+        "E_ANNEAL_SIGNATURE_MISMATCH",
+    );
+    has_all(&msg, &["is_unsafe = true", "is_unsafe = false"]);
+
+    // Wrong parameter signedness/width or arity must fail closed.
+    let msg = expect_v2_err(
+        "anneal::external_spec! {
+            #[anneal::spec(no_panic)]
+            fn foo(x: i32) -> u32;
+        }",
+        Format::V2Specs,
+        Some(cap.clone()),
+        "E_ANNEAL_SIGNATURE_MISMATCH",
+    );
+    has_all(&msg, &[".int .i32 true", ".int .i32 false"]);
+
+    let msg = expect_v2_err(
+        "anneal::external_spec! {
+            #[anneal::spec(no_panic)]
+            fn foo(x: u32, y: u32) -> u32;
+        }",
+        Format::V2Specs,
+        Some(cap),
+        "E_ANNEAL_SIGNATURE_MISMATCH",
+    );
+    has_all(&msg, &["does not match captured body"]);
+
+    // Unannotated `is_external: true` stubs must fail closed under `V2Specs`
+    // because `ProgramVerifiedV2` requires `!body.isExternal`.
+    let stub_cap = cap_v2(json!([
+        {
+            "identity": "rust-path-v1::entry",
+            "is_unsafe": false,
+            "arg_count": 0,
+            "local_tys": [{"kind": "unit"}]
+        },
+        {
+            "identity": "rust-path-v1::asm_stub",
+            "is_unsafe": true,
+            "is_external": true,
+            "arg_count": 0,
+            "local_tys": [{"kind": "unit"}]
+        }
+    ]));
+    let msg = expect_v2_err(
+        "anneal::external_spec! { #[anneal::spec(no_panic)] fn entry(); }",
+        Format::V2Specs,
+        Some(stub_cap),
+        "E_ANNEAL_UNSUPPORTED_EXTERNAL_STUB",
+    );
+    has_all(&msg, &["asm_stub", "--format v1", "--format v2-module"]);
+}
+
+#[test]
+fn cli_v2_specs_out_dir_check_and_unmatched_capture_exit_1() {
+    let dir = Scratch::new("cli");
+    let spec_path = dir.0.join("spec.rs");
+    let cap_ok_path = dir.0.join("capture_ok.json");
+    let cap_bad_path = dir.0.join("capture_bad.json");
+    let out_dir = dir.0.join("out");
+
+    fs::write(
+        &spec_path,
+        "anneal::external_spec! {\n\
+            #[anneal::spec(no_panic, ensures(|r| r == x))]\n\
+            fn id_u32(x: u32) -> u32;\n\
+         }\n",
+    )
+    .unwrap();
+    fs::write(
+        &cap_ok_path,
+        json!({
+            "program": {
+                "scope": "unit",
+                "mir_profile_version": 2,
+                "bodies": [
+                    {
+                        "identity": "rust-path-v1::helper",
+                        "is_unsafe": false,
+                        "arg_count": 0,
+                        "local_tys": [{"kind": "unit"}]
+                    },
+                    {
+                        "identity": "rust-path-v1::id_u32",
+                        "is_unsafe": false,
+                        "arg_count": 1,
+                        "local_tys": [u32_ty(), u32_ty()]
+                    }
+                ]
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    fs::write(
+        &cap_bad_path,
+        json!({
+            "program": {
+                "scope": "unit",
+                "mir_profile_version": 2,
+                "bodies": [{
+                    "identity": "rust-path-v1::other_fn",
+                    "is_unsafe": false,
+                    "arg_count": 0,
+                    "local_tys": [{"kind": "unit"}]
+                }]
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let bin = env!("CARGO_BIN_EXE_anneal-spec-lower");
+    let write_out = Command::new(bin)
+        .args(["--format", "v2-specs", "--capture-json"])
+        .arg(&cap_ok_path)
+        .arg("--out-dir")
+        .arg(&out_dir)
+        .arg(&spec_path)
+        .output()
+        .expect("run anneal-spec-lower --out-dir");
+    assert!(write_out.status.success(), "stderr:\n{}", String::from_utf8_lossy(&write_out.stderr));
+    let generated = fs::read_to_string(out_dir.join("Spec.lean")).unwrap();
+    has_all(
+        &generated,
+        &["def fn0_defId : DefId :=\n  1", "effects := EffectMaskV2.noAbort", "SpecsV2"],
+    );
+    assert!(out_dir.join("spec_span_map.json").is_file());
+    assert!(!out_dir.join("spec-surface.golden.json").exists());
+
+    let check_out = Command::new(bin)
+        .args(["--format", "v2-specs", "--capture-json"])
+        .arg(&cap_ok_path)
+        .arg("--check")
+        .arg(&out_dir)
+        .arg(&spec_path)
+        .output()
+        .expect("run anneal-spec-lower --check");
+    assert!(check_out.status.success(), "stderr:\n{}", String::from_utf8_lossy(&check_out.stderr));
+
+    let bad_out = Command::new(bin)
+        .args(["--format", "v2-specs", "--capture-json"])
+        .arg(&cap_bad_path)
+        .arg("--out-dir")
+        .arg(dir.0.join("out_bad"))
+        .arg(&spec_path)
+        .output()
+        .expect("run anneal-spec-lower with unmatched capture");
+    assert_eq!(bad_out.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&bad_out.stderr);
+    assert!(stderr.contains("E_ANNEAL_UNMATCHED_SPEC_IDENTITY"), "{stderr}");
+}
