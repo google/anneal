@@ -122,11 +122,18 @@ pub struct Args {
     /// An existing destination is refused.
     #[arg(long)]
     out_dir: PathBuf,
-    // Capture these callable roots without claiming coverage of other items.
+    // Capture these callable roots (by canonical defining path, or an
+    // unambiguous untrimmed visible re-export path) without claiming coverage
+    // of other items. Fails closed on selectors prefixed by any loaded
+    // external crate name (`tcx.crates(())`) or colliding across distinct
+    // local callables.
     #[arg(long, action = clap::ArgAction::Append, conflicts_with = "scope")]
     select: Vec<String>,
     /// Capture concrete generic instantiations as JSON
-    /// (`{"path":...,"args":[...]}`).
+    /// (`{"path":...,"args":[...]}`), naming the target callable by its
+    /// canonical defining path (or an unambiguous untrimmed visible re-export
+    /// path). Fails closed on selectors prefixed by any loaded external crate
+    /// name (`tcx.crates(())`) or colliding across distinct local callables.
     #[arg(
         long,
         action = clap::ArgAction::Append,
@@ -144,9 +151,12 @@ pub struct Args {
     #[arg(long, action = clap::ArgAction::Append, value_name = "TRAIT")]
     exclude_trait: Vec<String>,
     /// Stub a local function, associated function, or `ForeignMod` `extern`
-    /// function by its `def_path_str`, capturing only its signature
+    /// function by its canonical defining path (or an unambiguous untrimmed
+    /// visible re-export path), capturing only its signature
     /// (`isExternal := true`, `basicBlocks := []`) without translating its
-    /// body. Fails closed if any named path matches zero stubbable items.
+    /// body. Fails closed if any named path matches zero stubbable items,
+    /// shadows any loaded external crate prefix (`tcx.crates(())`), or
+    /// collides across distinct local callables.
     #[arg(long, action = clap::ArgAction::Append, value_name = "DEF_PATH")]
     assume_stub: Vec<String>,
     #[arg(long, action = clap::ArgAction::Append)]

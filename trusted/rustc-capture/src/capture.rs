@@ -1798,7 +1798,7 @@ fn admit_const_item(
     if ctfe_mir.tainted_by_errors.is_some() {
         return Err(format!("{context}: constant MIR tainted by compiler errors"));
     }
-    let def_path = tcx.def_path_str(def);
+    let def_path = extract::canonical_def_path(tcx, def);
     tripwires::check_mir_body(crate_facts, &def_path, ctfe_mir)?;
     exclusion_index
         .check_body_disjoint(tcx, TypingEnv::fully_monomorphized(), ctfe_mir)
@@ -1845,7 +1845,7 @@ fn admit_anon_const(
     if ctfe_mir.tainted_by_errors.is_some() {
         return Err(format!("{context}: MIR tainted by compiler errors"));
     }
-    let def_path = tcx.def_path_str(def);
+    let def_path = extract::canonical_def_path(tcx, def);
     tripwires::check_mir_body(crate_facts, &def_path, ctfe_mir)?;
     exclusion_index
         .check_body_disjoint(tcx, TypingEnv::fully_monomorphized(), ctfe_mir)
@@ -2064,6 +2064,7 @@ fn is_stubbable_item(tcx: TyCtxt<'_>, def: LocalDefId, kind: DefKind, has_body: 
 #[derive(Default)]
 struct StubIndex {
     reasons: HashMap<LocalDefId, String>,
+    matched_paths: HashMap<LocalDefId, String>,
 }
 
 impl StubIndex {
@@ -2075,12 +2076,46 @@ impl StubIndex {
         self.reasons.get(&def).map(String::as_str)
     }
 
-    /// Return all stubbed item canonical paths (sorted and deduplicated),
-    /// covering both `--assume-stub` CLI arguments and
+    fn explicit_cli_path(&self, def: LocalDefId) -> Option<&str> {
+        self.matched_paths.get(&def).map(String::as_str)
+    }
+
+    /// Return the path recorded in `configuration.assumed_stubs` and
+    /// `manifest.census` for a stubbed item: the exact matched CLI
+    /// `--assume-stub` selector (preserving unambiguous untrimmed visible-path
+    /// parity with `cargo-anneal` and `anneal-spec-obligations`), the untrimmed
+    /// visible path when an attribute-only `AssocFn` stub shares an `Impl` or
+    /// `Trait` owner in `visible_owners`, or `extract::canonical_def_path`.
+    fn emitted_path_with_visible_owners(
+        &self,
+        tcx: TyCtxt<'_>,
+        def: LocalDefId,
+        visible_owners: &HashSet<LocalDefId>,
+    ) -> String {
+        if let Some(matched) = self.matched_paths.get(&def) {
+            return matched.clone();
+        }
+        if matches!(tcx.def_kind(def), DefKind::AssocFn)
+            && tcx.opt_local_parent(def).is_some_and(|p| visible_owners.contains(&p))
+        {
+            return extract::untrimmed_visible_def_path(tcx, def);
+        }
+        extract::canonical_def_path(tcx, def)
+    }
+
+    /// Return all stubbed item paths (sorted and deduplicated), covering both
+    /// `--assume-stub` CLI arguments and
     /// `#[anneal::assume_stub(reason = "...")]` attributes.
-    fn sorted_paths(&self, tcx: TyCtxt<'_>) -> Vec<String> {
-        let paths: BTreeSet<String> =
-            self.reasons.keys().map(|&def| tcx.def_path_str(def)).collect();
+    fn sorted_paths_with_visible_owners(
+        &self,
+        tcx: TyCtxt<'_>,
+        visible_owners: &HashSet<LocalDefId>,
+    ) -> Vec<String> {
+        let paths: BTreeSet<String> = self
+            .reasons
+            .keys()
+            .map(|&def| self.emitted_path_with_visible_owners(tcx, def, visible_owners))
+            .collect();
         paths.into_iter().collect()
     }
 
@@ -2143,13 +2178,32 @@ fn build_stub_index(
     cli_stubs: &BTreeSet<String>,
     exclusion_index: &ExclusionIndex,
 ) -> Result<StubIndex, Failure> {
+    for stub in cli_stubs {
+        if let Some(ext) = extract::shadowed_external_crate_prefix(tcx, stub) {
+            return Err(Failure::unsupported(format!(
+                "--assume-stub path `{stub}` is ambiguous: leading segment `{ext}` names an \
+                 external crate"
+            )));
+        }
+    }
     let mut index = StubIndex::default();
     let mut matched_cli = BTreeSet::new();
     let mut cli_ineligible: BTreeMap<String, Vec<(u32, DefKind)>> = BTreeMap::new();
+    let mut collisions = CallableCollisionIndex::default();
+    for stub in cli_stubs {
+        collisions.mark_selector_checked(stub);
+    }
     let mut errors = Vec::new();
     for def in tcx.iter_local_def_id() {
         let kind = tcx.def_kind(def);
-        let path = tcx.def_path_str(def);
+        if kind == (DefKind::Impl { of_trait: true }) {
+            collisions.record_trait_impl(tcx, def);
+        }
+        let canon = extract::canonical_def_path(tcx, def);
+        let visible = extract::untrimmed_visible_def_path(tcx, def);
+        if callable(kind) {
+            collisions.record_def_with_paths(tcx, def, &canon, &visible);
+        }
         let has_body = body_owners.contains(&def.local_def_index.as_u32());
         let eligible = is_stubbable_item(tcx, def, kind, has_body);
         let attr_reason = match parse_assume_stub_attr(tcx, def) {
@@ -2157,45 +2211,62 @@ fn build_stub_index(
             Err(reason) => {
                 errors.push(ir::Unsupported {
                     def_id: def.local_def_index.as_u32(),
-                    path,
+                    path: canon,
                     reason,
                 });
                 continue;
             }
         };
-        let cli_matched = cli_stubs.contains(&path) && !matches!(kind, DefKind::Field);
-        if attr_reason.is_none() && !cli_matched {
+        let matched_canon = cli_stubs.contains(&canon) && !matches!(kind, DefKind::Field);
+        let matched_visible =
+            visible != canon && cli_stubs.contains(&visible) && !matches!(kind, DefKind::Field);
+        if matched_canon && matched_visible {
+            return Err(Failure::unsupported(format!(
+                "duplicate --assume-stub selector: `{canon}` and `{visible}` name the same \
+                 definition"
+            )));
+        }
+        let cli_matched_path = if matched_canon {
+            Some(canon.as_str())
+        } else if matched_visible {
+            Some(visible.as_str())
+        } else {
+            None
+        };
+        if attr_reason.is_none() && cli_matched_path.is_none() {
             continue;
         }
         if !eligible {
             if attr_reason.is_some() {
                 errors.push(ir::Unsupported {
                     def_id: def.local_def_index.as_u32(),
-                    path,
+                    path: canon,
                     reason: format!(
                         "#[anneal::assume_stub] is supported only on `Fn`, `AssocFn` \
                          (with a body), and `ForeignMod` `extern` function items, not {kind:?}"
                     ),
                 });
-            } else {
+            } else if let Some(matched_path) = cli_matched_path {
                 // Defer CLI mismatch errors until after the full local scan so
                 // a type- or module-namespace sibling (`struct`, `enum`, `mod`)
-                // sharing `tcx.def_path_str` with a value-namespace `fn` does
+                // sharing a canonical path with a value-namespace `fn` does
                 // not block stubbing the function.
                 cli_ineligible
-                    .entry(path)
+                    .entry(matched_path.to_owned())
                     .or_default()
                     .push((def.local_def_index.as_u32(), kind));
             }
             continue;
         }
-        if cli_matched {
-            matched_cli.insert(path.clone());
+        if let Some(matched_path) = cli_matched_path {
+            matched_cli.insert(matched_path.to_owned());
+            index.matched_paths.insert(def, matched_path.to_owned());
         }
+        collisions.mark_def_checked_with_paths(tcx, def, &canon, &visible, true);
         if let Some(tr) = exclusion_index.excluded_for_local(def) {
             errors.push(ir::Unsupported {
                 def_id: def.local_def_index.as_u32(),
-                path,
+                path: canon,
                 reason: format!(
                     "item cannot be both stubbed and excluded by --exclude-trait `{}`",
                     tr.as_str()
@@ -2206,6 +2277,8 @@ fn build_stub_index(
         let reason = attr_reason.unwrap_or_else(|| "--assume-stub".to_owned());
         index.reasons.insert(def, reason);
     }
+    collisions.check()?;
+    collisions.check_shadowed_external_crates(tcx)?;
     for (path, entries) in cli_ineligible {
         if matched_cli.contains(&path) {
             continue;
@@ -2268,7 +2341,7 @@ fn whole_crate_item(
                 if tcx.def_kind(child) != DefKind::Fn {
                     return Err(format!(
                         "ForeignMod item `{}` of kind {:?} is unsupported",
-                        tcx.def_path_str(child),
+                        extract::canonical_def_path(tcx, child),
                         tcx.def_kind(child)
                     ));
                 }
@@ -2276,7 +2349,7 @@ fn whole_crate_item(
                     return Err(format!(
                         "unstubbed ForeignMod extern function `{}` is unsupported \
                          (use #[anneal::assume_stub(reason = \"...\")] or --assume-stub)",
-                        tcx.def_path_str(child)
+                        extract::canonical_def_path(tcx, child)
                     ));
                 }
             }
@@ -3486,6 +3559,248 @@ fn check_admitted_nominal_collisions(
     Ok(())
 }
 
+/// Return all implemented trait `DefId`s for local trait `impl` blocks
+/// enclosing `def` at any ancestor depth (covering both direct `AssocFn`
+/// methods and nested `DefKind::Fn` helpers defined inside impl methods).
+fn enclosing_impl_traits(tcx: TyCtxt<'_>, def: LocalDefId) -> Vec<DefId> {
+    let mut traits = Vec::new();
+    let mut cur = Some(def);
+    while let Some(anc) = cur {
+        if tcx.def_kind(anc) == (DefKind::Impl { of_trait: true }) {
+            let trait_did =
+                tcx.impl_trait_header(anc).trait_ref.instantiate_identity().skip_norm_wip().def_id;
+            traits.push(trait_did);
+        }
+        cur = tcx.opt_local_parent(anc);
+    }
+    traits
+}
+
+/// Fail closed whenever any checked canonical path maps to more than one
+/// distinct local callable definition (`DefKind::Fn` or `DefKind::AssocFn`).
+// FIXME: Interim band-aid guarding against canonical path-printing collisions
+// (for example, crate-local modules shadowing an external sysroot trait path
+// once visible-reexport aliasing is disabled, or alpha-renamed generic and
+// lifetime impl parameters) until capture migrates to crate-qualified
+// structural `DefId` identities.
+fn check_callable_path_collisions(
+    all_callable_paths: &BTreeMap<String, BTreeSet<u32>>,
+    checked_paths: &BTreeSet<String>,
+) -> Result<(), Failure> {
+    for path in checked_paths {
+        if let Some(defs) = all_callable_paths.get(path)
+            && defs.len() > 1
+        {
+            let ids: Vec<u32> = defs.iter().copied().collect();
+            return Err(Failure::unsupported(format!(
+                "canonical path collision: distinct local callable definitions {ids:?} share \
+                 canonical path `{path}`"
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Fail closed whenever any checked trait-impl callable implements a trait
+/// whose canonical path collides with a distinct trait implemented elsewhere
+/// in the crate (for example `::core::cmp::PartialEq` vs local
+/// `crate::core::cmp::PartialEq`, even when one impl is generic and the other
+/// is concrete).
+// FIXME: Interim band-aid guarding against distinct traits sharing a canonical
+// path across generic and concrete local impls until capture migrates to
+// crate-qualified structural `DefId` identities.
+fn check_trait_path_collisions(
+    all_trait_paths: &BTreeMap<String, BTreeSet<(u32, u32)>>,
+    checked_trait_paths: &BTreeSet<String>,
+) -> Result<(), Failure> {
+    for path in checked_trait_paths {
+        if let Some(traits) = all_trait_paths.get(path)
+            && traits.len() > 1
+        {
+            return Err(Failure::unsupported(format!(
+                "canonical path collision: distinct traits share canonical path `{path}`"
+            )));
+        }
+    }
+    Ok(())
+}
+
+#[derive(Default)]
+struct CallableCollisionIndex {
+    callable_paths: BTreeMap<String, BTreeSet<u32>>,
+    alpha_callable_paths: BTreeMap<String, BTreeSet<u32>>,
+    impl_trait_paths: BTreeMap<String, BTreeSet<(u32, u32)>>,
+    checked_paths: BTreeSet<String>,
+    checked_alpha_paths: BTreeSet<String>,
+    checked_trait_paths: BTreeSet<String>,
+    checked_explicit_defs: BTreeMap<u32, LocalDefId>,
+    checked_impl_header_defs: BTreeMap<u32, LocalDefId>,
+}
+
+impl CallableCollisionIndex {
+    fn mark_selector_checked(&mut self, selector: &str) {
+        self.checked_paths.insert(selector.to_owned());
+    }
+
+    fn record_trait_did(&mut self, tcx: TyCtxt<'_>, trait_did: DefId) {
+        let key = (trait_did.krate.as_u32(), trait_did.index.as_u32());
+        let canon = extract::canonical_def_path(tcx, trait_did);
+        let visible = extract::untrimmed_visible_def_path(tcx, trait_did);
+        self.impl_trait_paths.entry(canon.clone()).or_default().insert(key);
+        if visible != canon {
+            self.impl_trait_paths.entry(visible).or_default().insert(key);
+        }
+    }
+
+    fn record_trait_impl(&mut self, tcx: TyCtxt<'_>, impl_def: LocalDefId) {
+        if tcx.def_kind(impl_def) == (DefKind::Impl { of_trait: true }) {
+            let trait_did = tcx
+                .impl_trait_header(impl_def)
+                .trait_ref
+                .instantiate_identity()
+                .skip_norm_wip()
+                .def_id;
+            self.record_trait_did(tcx, trait_did);
+        }
+    }
+
+    fn record_def_with_paths(
+        &mut self,
+        tcx: TyCtxt<'_>,
+        def: LocalDefId,
+        canon: &str,
+        visible: &str,
+    ) {
+        let key = def.local_def_index.as_u32();
+        self.callable_paths.entry(canon.to_owned()).or_default().insert(key);
+        if visible != canon {
+            self.callable_paths.entry(visible.to_owned()).or_default().insert(key);
+        }
+        let (alpha_canon, alpha_visible) = extract::alpha_normalized_def_paths(tcx, def);
+        self.alpha_callable_paths.entry(alpha_canon.clone()).or_default().insert(key);
+        if alpha_visible != alpha_canon {
+            self.alpha_callable_paths.entry(alpha_visible).or_default().insert(key);
+        }
+        for trait_did in enclosing_impl_traits(tcx, def) {
+            self.record_trait_did(tcx, trait_did);
+        }
+    }
+
+    fn mark_def_checked_with_paths(
+        &mut self,
+        tcx: TyCtxt<'_>,
+        def: LocalDefId,
+        canon: &str,
+        visible: &str,
+        is_explicit_target: bool,
+    ) {
+        self.checked_paths.insert(canon.to_owned());
+        if visible != canon {
+            self.checked_paths.insert(visible.to_owned());
+        }
+        let (alpha_canon, alpha_visible) = extract::alpha_normalized_def_paths(tcx, def);
+        self.checked_alpha_paths.insert(alpha_canon.clone());
+        if alpha_visible != alpha_canon {
+            self.checked_alpha_paths.insert(alpha_visible);
+        }
+        for trait_did in enclosing_impl_traits(tcx, def) {
+            let trait_canon = extract::canonical_def_path(tcx, trait_did);
+            let trait_visible = extract::untrimmed_visible_def_path(tcx, trait_did);
+            self.checked_trait_paths.insert(trait_canon.clone());
+            if trait_visible != trait_canon {
+                self.checked_trait_paths.insert(trait_visible);
+            }
+        }
+        let key = def.local_def_index.as_u32();
+        if is_explicit_target {
+            self.checked_explicit_defs.insert(key, def);
+        }
+        self.checked_impl_header_defs.insert(key, def);
+    }
+
+    fn mark_impl_checked(&mut self, tcx: TyCtxt<'_>, impl_def: LocalDefId) {
+        if let DefKind::Impl { of_trait } = tcx.def_kind(impl_def) {
+            if of_trait {
+                let trait_did = tcx
+                    .impl_trait_header(impl_def)
+                    .trait_ref
+                    .instantiate_identity()
+                    .skip_norm_wip()
+                    .def_id;
+                let trait_canon = extract::canonical_def_path(tcx, trait_did);
+                let trait_visible = extract::untrimmed_visible_def_path(tcx, trait_did);
+                self.checked_trait_paths.insert(trait_canon.clone());
+                if trait_visible != trait_canon {
+                    self.checked_trait_paths.insert(trait_visible);
+                }
+            }
+            self.checked_impl_header_defs.insert(impl_def.local_def_index.as_u32(), impl_def);
+        }
+    }
+
+    fn record_and_mark_callee(&mut self, tcx: TyCtxt<'_>, def: LocalDefId) {
+        let canon = extract::canonical_def_path(tcx, def);
+        let visible = extract::untrimmed_visible_def_path(tcx, def);
+        let kind = tcx.def_kind(def);
+        if callable(kind) {
+            self.record_def_with_paths(tcx, def, &canon, &visible);
+        }
+        self.mark_def_checked_with_paths(tcx, def, &canon, &visible, true);
+    }
+
+    fn record_and_mark_instance(&mut self, tcx: TyCtxt<'_>, def: LocalDefId, inst_path: &str) {
+        let canon = extract::canonical_def_path(tcx, def);
+        let visible = extract::untrimmed_visible_def_path(tcx, def);
+        if callable(tcx.def_kind(def)) {
+            self.record_def_with_paths(tcx, def, &canon, &visible);
+        }
+        self.mark_def_checked_with_paths(tcx, def, &canon, &visible, true);
+        let key = def.local_def_index.as_u32();
+        self.callable_paths.entry(inst_path.to_owned()).or_default().insert(key);
+        self.checked_paths.insert(inst_path.to_owned());
+        // Match concrete and lifetime-erased local impls (`impl_fn::...`) and
+        // same-owner callables against the monomorphized `inst_path`, without
+        // collapsing trait declarations with blanket impls.
+        let owner_tag = extract::alpha_callable_owner_tag(tcx, def);
+        let own_key = format!("{owner_tag}::{inst_path}");
+        self.alpha_callable_paths.entry(own_key.clone()).or_default().insert(key);
+        self.checked_alpha_paths.insert(own_key);
+        if inst_path.starts_with('<') && owner_tag != "impl_fn" {
+            let impl_key = format!("impl_fn::{inst_path}");
+            self.alpha_callable_paths.entry(impl_key.clone()).or_default().insert(key);
+            self.checked_alpha_paths.insert(impl_key);
+        }
+    }
+
+    fn check(&self) -> Result<(), Failure> {
+        check_callable_path_collisions(&self.callable_paths, &self.checked_paths)?;
+        check_callable_path_collisions(&self.alpha_callable_paths, &self.checked_alpha_paths)?;
+        check_trait_path_collisions(&self.impl_trait_paths, &self.checked_trait_paths)
+    }
+
+    fn check_shadowed_external_crates(&self, tcx: TyCtxt<'_>) -> Result<(), Failure> {
+        for &def in self.checked_explicit_defs.values() {
+            if let Some(ext) = extract::local_def_shadowed_external_crate(tcx, def) {
+                return Err(Failure::unsupported(format!(
+                    "external crate shadowing: local callable `{}` resides under crate-local \
+                     item or module `{ext}` shadowing an external crate",
+                    extract::canonical_def_path(tcx, def)
+                )));
+            }
+        }
+        for &def in self.checked_impl_header_defs.values() {
+            if let Some((ext, shadowed)) = extract::find_shadowed_impl_header_component(tcx, def) {
+                return Err(Failure::unsupported(format!(
+                    "external crate shadowing: impl item `{}` references crate-local \
+                     `{shadowed}` shadowing external crate `{ext}`",
+                    extract::canonical_def_path(tcx, def)
+                )));
+            }
+        }
+        Ok(())
+    }
+}
+
 struct CheckedProfileConfig {
     opt_level: u8,
     debug_assertions: bool,
@@ -4107,9 +4422,101 @@ fn collect(
     let mut admitted_enum_ids = BTreeSet::new();
     let mut struct_ids: BTreeMap<u32, Vec<LocalDefId>> = BTreeMap::new();
     let mut admitted_struct_ids = BTreeSet::new();
+    // FIXME: Interim band-aid tracking canonical, untrimmed visible,
+    // alpha-normalized, and trait-impl paths across all local callables so
+    // shadowed or ambiguous paths fail closed until capture migrates to
+    // crate-qualified structural `DefId` identities.
+    let mut collisions = CallableCollisionIndex::default();
+    let mut inst_paths: BTreeSet<&str> = BTreeSet::new();
+    if let ir::Scope::SelectedUnit { roots, instantiations } = scope {
+        for root in roots {
+            if let Some(ext) = extract::shadowed_external_crate_prefix(tcx, root) {
+                return Err(Failure::unsupported(format!(
+                    "selected root `{root}` is ambiguous: leading segment `{ext}` names an \
+                     external crate"
+                )));
+            }
+            collisions.mark_selector_checked(root);
+        }
+        for inst in instantiations {
+            inst_paths.insert(inst.path.as_str());
+        }
+    }
+    // FIXME: Interim band-aid keeping `DefKind::TyParam` / `ConstParam` and
+    // sibling `AssocFn` census owner paths synchronized with any explicit
+    // untrimmed visible re-export selector (via `--select`, `--assume-stub`,
+    // or `--instantiate`) so downstream receipt validation never loses generic-
+    // owner tracking until capture migrates to structural `DefId` identities.
+    let mut visible_param_owners: HashSet<LocalDefId> = HashSet::new();
+    let mut canon_param_owners: HashSet<LocalDefId> = HashSet::new();
     for def in tcx.iter_local_def_id() {
-        let path = tcx.def_path_str(def);
         let kind = tcx.def_kind(def);
+        if !callable(kind) {
+            continue;
+        }
+        let canon = extract::canonical_def_path(tcx, def);
+        let visible = extract::untrimmed_visible_def_path(tcx, def);
+        if visible == canon {
+            continue;
+        }
+        let stub_cli = stub_index.explicit_cli_path(def);
+        let (uses_visible, uses_canon) = match scope {
+            ir::Scope::Crate { .. } => {
+                (stub_cli == Some(visible.as_str()), stub_cli == Some(canon.as_str()))
+            }
+            ir::Scope::SelectedUnit { roots, .. } => {
+                let vis = roots.contains(&visible)
+                    || stub_cli == Some(visible.as_str())
+                    || inst_paths.contains(visible.as_str());
+                let can = roots.contains(&canon)
+                    || stub_cli == Some(canon.as_str())
+                    || inst_paths.contains(canon.as_str());
+                (vis, can)
+            }
+        };
+        if uses_visible && uses_canon {
+            // Defer to the main loop's per-definition duplicate/conflict
+            // diagnostic (`duplicate root selector`, etc.).
+            continue;
+        }
+        if uses_visible {
+            visible_param_owners.insert(def);
+            if let Some(parent) = tcx.opt_local_parent(def)
+                && matches!(tcx.def_kind(parent), DefKind::Impl { .. } | DefKind::Trait)
+            {
+                visible_param_owners.insert(parent);
+            }
+        }
+        if uses_canon {
+            canon_param_owners.insert(def);
+            if let Some(parent) = tcx.opt_local_parent(def)
+                && matches!(tcx.def_kind(parent), DefKind::Impl { .. } | DefKind::Trait)
+            {
+                canon_param_owners.insert(parent);
+            }
+        }
+    }
+    for owner in tcx.iter_local_def_id() {
+        if visible_param_owners.contains(&owner)
+            && canon_param_owners.contains(&owner)
+            && matches!(tcx.def_kind(owner), DefKind::Impl { .. } | DefKind::Trait)
+        {
+            return Err(Failure::unsupported(format!(
+                "conflicting canonical and visible selectors on the same owner `{}`",
+                extract::canonical_def_path(tcx, owner)
+            )));
+        }
+    }
+    for def in tcx.iter_local_def_id() {
+        let canon = extract::canonical_def_path(tcx, def);
+        let visible = extract::untrimmed_visible_def_path(tcx, def);
+        let kind = tcx.def_kind(def);
+        if kind == (DefKind::Impl { of_trait: true }) {
+            collisions.record_trait_impl(tcx, def);
+        }
+        if callable(kind) {
+            collisions.record_def_with_paths(tcx, def, &canon, &visible);
+        }
         let enum_key = if matches!(kind, DefKind::Enum) {
             let id = extract::enum_id(tcx, def.to_def_id());
             enum_ids.entry(id).or_default().push(def);
@@ -4129,22 +4536,111 @@ fn collect(
         let excluded_by = exclusion_index.excluded_for_local(def);
         let is_stubbed = stub_index.is_stubbed(def);
         let is_stub_child = stub_index.is_body_internal_child(tcx, def, kind);
+        let is_visible_assoc_sibling = matches!(kind, DefKind::AssocFn)
+            && visible != canon
+            && tcx.opt_local_parent(def).is_some_and(|p| visible_param_owners.contains(&p));
+        let is_visible_param = matches!(kind, DefKind::TyParam | DefKind::ConstParam)
+            && visible != canon
+            && tcx.opt_local_parent(def).is_some_and(|p| {
+                visible_param_owners.contains(&p)
+                    || (matches!(tcx.def_kind(p), DefKind::AssocFn)
+                        && tcx
+                            .opt_local_parent(p)
+                            .is_some_and(|gp| visible_param_owners.contains(&gp)))
+            });
         // Selected-unit claims cover only the requested callable bodies. Keep
         // every other item visible in the census without pretending to verify
         // it. Whole-crate mode instead requires admission of every required
         // item outside the `--exclude-trait` exclusion set, so an unsupported
         // owner cannot disappear with its body.
-        let selected = match scope {
-            ir::Scope::Crate { .. } => is_required && excluded_by.is_none(),
+        let (selected, emitted_path) = match scope {
+            ir::Scope::Crate { .. } => {
+                let path = if is_stubbed {
+                    stub_index.emitted_path_with_visible_owners(tcx, def, &visible_param_owners)
+                } else if is_visible_param || is_visible_assoc_sibling {
+                    visible.clone()
+                } else {
+                    canon.clone()
+                };
+                (is_required && excluded_by.is_none(), path)
+            }
             ir::Scope::SelectedUnit { roots, .. } => {
                 // A struct field shares its path with a same-named method
                 // (`MemoryId::id` names both), and a field is never a
                 // callable root, so it never matches a selection.
-                let matched = roots.contains(&path) && !matches!(kind, DefKind::Field);
-                if matched {
-                    found.insert(path.clone());
+                let matched_canon = roots.contains(&canon) && !matches!(kind, DefKind::Field);
+                let matched_visible =
+                    visible != canon && roots.contains(&visible) && !matches!(kind, DefKind::Field);
+                if matched_canon && matched_visible {
+                    return Err(Failure::unsupported(format!(
+                        "duplicate root selector: `{canon}` and `{visible}` name the same \
+                         definition"
+                    )));
                 }
-                matched
+                if matched_canon {
+                    if visible != canon && inst_paths.contains(visible.as_str()) {
+                        return Err(Failure::unsupported(format!(
+                            "conflicting canonical and visible selectors: `{canon}` and \
+                             `{visible}` name the same definition"
+                        )));
+                    }
+                    found.insert(canon.clone());
+                    (true, canon.clone())
+                } else if matched_visible {
+                    if inst_paths.contains(canon.as_str()) {
+                        return Err(Failure::unsupported(format!(
+                            "conflicting canonical and visible selectors: `{canon}` and \
+                             `{visible}` name the same definition"
+                        )));
+                    }
+                    found.insert(visible.clone());
+                    (true, visible.clone())
+                } else if is_stubbed {
+                    if visible != canon {
+                        let stub_cli = stub_index.explicit_cli_path(def);
+                        if (stub_cli == Some(canon.as_str()) && inst_paths.contains(visible.as_str()))
+                            || (stub_cli == Some(visible.as_str())
+                                && inst_paths.contains(canon.as_str()))
+                        {
+                            return Err(Failure::unsupported(format!(
+                                "conflicting canonical and visible selectors: `{canon}` and \
+                                 `{visible}` name the same definition"
+                            )));
+                        }
+                    }
+                    (
+                        false,
+                        stub_index.emitted_path_with_visible_owners(
+                            tcx,
+                            def,
+                            &visible_param_owners,
+                        ),
+                    )
+                } else if callable(kind)
+                    && visible != canon
+                    && inst_paths.contains(visible.as_str())
+                {
+                    if inst_paths.contains(canon.as_str()) {
+                        return Err(Failure::unsupported(format!(
+                            "duplicate instantiation target selector: `{canon}` and `{visible}` \
+                             name the same definition"
+                        )));
+                    }
+                    // FIXME: Interim band-aid preserving visible-reexport
+                    // `census[].path` parity with `scope.instantiations` so
+                    // downstream receipt validation binds legacy selectors
+                    // until selectors migrate to structural `DefId`s.
+                    (false, visible.clone())
+                } else if is_visible_param || is_visible_assoc_sibling {
+                    // FIXME: Interim band-aid keeping owning `TyParam`/
+                    // `ConstParam` and sibling `AssocFn` census paths aligned
+                    // with an explicit visible-reexport selector on the same
+                    // `Impl` or `Trait` until selectors migrate to structural
+                    // `DefId`s.
+                    (false, visible.clone())
+                } else {
+                    (false, canon.clone())
+                }
             }
         };
         // Stubbed items and their skipped body-internal children are not
@@ -4155,7 +4651,7 @@ fn collect(
         let census_selected = selected && !is_stubbed && !is_stub_child;
         census.push(ir::CensusItem {
             def_id: def.local_def_index.as_u32(),
-            path: path.clone(),
+            path: emitted_path.clone(),
             kind: format!("{kind:?}"),
             has_body,
             selected: census_selected,
@@ -4184,8 +4680,14 @@ fn collect(
             }
         };
         match admission {
-            Ok(()) if (callable(kind) && has_body) || is_stubbed => selected_defs.push(def),
+            Ok(()) if (callable(kind) && has_body) || is_stubbed => {
+                collisions.mark_def_checked_with_paths(tcx, def, &canon, &visible, true);
+                selected_defs.push((def, emitted_path));
+            }
             Ok(()) => {
+                if matches!(kind, DefKind::Impl { .. }) {
+                    collisions.mark_impl_checked(tcx, def);
+                }
                 if let Some(id) = enum_key {
                     admitted_enum_ids.insert(id);
                 }
@@ -4195,10 +4697,14 @@ fn collect(
             }
             Err(reason) => unsupported.push(ir::Unsupported {
                 def_id: def.local_def_index.as_u32(),
-                path,
+                path: emitted_path,
                 reason,
             }),
         }
+    }
+    collisions.check()?;
+    if matches!(scope, ir::Scope::SelectedUnit { .. }) {
+        collisions.check_shadowed_external_crates(tcx)?;
     }
     if let ir::Scope::SelectedUnit { roots, .. } = scope
         && &found != roots
@@ -4251,7 +4757,9 @@ fn collect(
                 Err("Runtime(PostCleanup) MIR was already stolen before capture".into())
             } else {
                 let body_ref = steal.borrow();
-                if let Err(reason) = tripwires::check_mir_body(self.crate_facts, &path, &body_ref)
+                let canon_path = extract::canonical_def_path(tcx, target);
+                if let Err(reason) =
+                    tripwires::check_mir_body(self.crate_facts, &canon_path, &body_ref)
                 {
                     Err(reason)
                 } else if let Err(reason) = self.exclusion_index.check_body_disjoint(
@@ -4318,15 +4826,15 @@ fn collect(
         unsupported,
     };
     let mut visited_callees: BTreeSet<u32> = BTreeSet::new();
-    for def in selected_defs {
+    for (def, path) in selected_defs {
         visited_callees.insert(def.local_def_index.as_u32());
-        let path = tcx.def_path_str(def);
         if stub_index.is_stubbed(def) {
             state.record_stub_body(tcx, def, path);
         } else {
             state.record_local_body(tcx, def, path, true)?;
         }
     }
+    let mut seen_instance_paths: BTreeSet<String> = BTreeSet::new();
     if let ir::Scope::SelectedUnit { instantiations, .. } = scope {
         for inst in instantiations {
             match mono::instantiate_body(tcx, &inst.path, &inst.args) {
@@ -4336,6 +4844,23 @@ fn collect(
                     }
                     let inst_path = extract::instance_path(tcx, resolved.instance);
                     let key = resolved.resolved_local.local_def_index.as_u32();
+                    collisions.record_and_mark_instance(tcx, resolved.resolved_local, &inst_path);
+                    collisions.check()?;
+                    collisions.check_shadowed_external_crates(tcx)?;
+                    if !seen_instance_paths.insert(inst_path.clone()) {
+                        return Err(Failure::unsupported(format!(
+                            "canonical path collision: distinct monomorphic instances share \
+                             canonical path `{inst_path}`"
+                        )));
+                    }
+                    if let Some((ext, shadowed)) =
+                        extract::find_shadowed_local_def_in_args(tcx, resolved.instance.args)
+                    {
+                        return Err(Failure::unsupported(format!(
+                            "external crate shadowing: instantiation `{inst_path}` references \
+                             crate-local `{shadowed}` shadowing external crate `{ext}`"
+                        )));
+                    }
                     if stub_index.is_stubbed(resolved.resolved_local) {
                         state.unsupported.push(ir::Unsupported {
                             def_id: key,
@@ -4401,7 +4926,8 @@ fn collect(
             continue;
         }
         let kind = tcx.def_kind(callee);
-        let path = tcx.def_path_str(callee);
+        let path = extract::canonical_def_path(tcx, callee);
+        collisions.record_and_mark_callee(tcx, callee);
         if let Some(tr) = exclusion_index.excluded_for_local(callee) {
             state.unsupported.push(ir::Unsupported {
                 def_id: key,
@@ -4483,6 +5009,8 @@ fn collect(
     }
     check_admitted_nominal_collisions(tcx, "enum", &enum_ids, &admitted_enum_ids)?;
     check_admitted_nominal_collisions(tcx, "struct", &struct_ids, &admitted_struct_ids)?;
+    collisions.check()?;
+    collisions.check_shadowed_external_crates(tcx)?;
     // Tuples lowered to structs are keyed by their model layout, not by a
     // definition; refuse a key they share with each other or with any local
     // struct or enum definition.
@@ -4637,7 +5165,7 @@ fn collect(
             observed_unstable_features: observed_features.manifest_unstable,
             incomplete_observed_unstable_features: observed_features.manifest_incomplete,
             stabilized_features_present: observed_features.manifest_stabilized,
-            assumed_stubs: stub_index.sorted_paths(tcx),
+            assumed_stubs: stub_index.sorted_paths_with_visible_owners(tcx, &visible_param_owners),
         },
         source_files,
         census,
@@ -6177,5 +6705,72 @@ mod tests {
         let benign = hir::Attribute::Parsed(AttributeKind::Cold);
         assert!(!is_forbidden_allocator_hir_attr(&benign, true));
         assert!(!is_forbidden_allocator_hir_attr(&benign, false));
+    }
+
+    #[test]
+    fn callable_path_collision_check_refuses_distinct_defs_and_allows_unreferenced_collisions() {
+        let mut all_paths: BTreeMap<String, BTreeSet<u32>> = BTreeMap::new();
+        all_paths.insert("clean_fn".to_owned(), BTreeSet::from([1]));
+        all_paths.insert("_::macro_helper".to_owned(), BTreeSet::from([2, 3]));
+        all_paths.insert("<Foo as core::cmp::PartialEq>::eq".to_owned(), BTreeSet::from([4, 5]));
+        all_paths.insert("tri_dup".to_owned(), BTreeSet::from([6, 7, 8]));
+
+        // Positive control: unique checked path passes even when unrelated
+        // local callables elsewhere in the crate collide.
+        assert!(
+            check_callable_path_collisions(&all_paths, &BTreeSet::from(["clean_fn".to_owned()]))
+                .is_ok()
+        );
+        // Unknown checked path is not a collision (reported separately as not
+        // found).
+        assert!(
+            check_callable_path_collisions(&all_paths, &BTreeSet::from(["missing".to_owned()]))
+                .is_ok()
+        );
+
+        // Negative controls: two-way and three-way colliding checked paths fail
+        // closed.
+        let err = check_callable_path_collisions(
+            &all_paths,
+            &BTreeSet::from(["<Foo as core::cmp::PartialEq>::eq".to_owned()]),
+        )
+        .expect_err("two distinct local defs sharing a canonical path must fail closed");
+        let val = serde_json::to_value(&err).unwrap();
+        assert_eq!(val["status"], "unsupported", "{val}");
+        let msg = val.to_string();
+        assert!(msg.contains("canonical path collision"), "{msg}");
+        assert!(msg.contains("[4, 5]"), "{msg}");
+        assert!(msg.contains("<Foo as core::cmp::PartialEq>::eq"), "{msg}");
+
+        let tri_err =
+            check_callable_path_collisions(&all_paths, &BTreeSet::from(["tri_dup".to_owned()]))
+                .expect_err("three distinct local defs sharing a canonical path must fail closed");
+        let tri_val = serde_json::to_value(&tri_err).unwrap();
+        assert_eq!(tri_val["status"], "unsupported", "{tri_val}");
+        let tri_msg = tri_val.to_string();
+        assert!(tri_msg.contains("canonical path collision"), "{tri_msg}");
+        assert!(tri_msg.contains("[6, 7, 8]"), "{tri_msg}");
+
+        // Distinct trait DefIds sharing a canonical path fail closed only when
+        // checked.
+        let mut trait_paths: BTreeMap<String, BTreeSet<(u32, u32)>> = BTreeMap::new();
+        trait_paths.insert("MyTrait".to_owned(), BTreeSet::from([(0, 10)]));
+        trait_paths
+            .insert("core::cmp::PartialEq".to_owned(), BTreeSet::from([(0, 20), (1, 30)]));
+        assert!(
+            check_trait_path_collisions(&trait_paths, &BTreeSet::from(["MyTrait".to_owned()]))
+                .is_ok()
+        );
+        let trait_err = check_trait_path_collisions(
+            &trait_paths,
+            &BTreeSet::from(["core::cmp::PartialEq".to_owned()]),
+        )
+        .expect_err("distinct traits sharing a canonical path must fail closed");
+        let trait_val = serde_json::to_value(&trait_err).unwrap();
+        assert_eq!(trait_val["status"], "unsupported", "{trait_val}");
+        assert!(
+            trait_val.to_string().contains("distinct traits share canonical path"),
+            "{trait_val}"
+        );
     }
 }

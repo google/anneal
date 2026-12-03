@@ -468,12 +468,25 @@ fn parse_mono_arg(input: &str) -> Result<MonoArgAst, String> {
     Ok(arg)
 }
 
+// FIXME: Interim band-aid routing callable resolution through
+// `extract::canonical_def_path` (with unambiguous untrimmed visible-path
+// compatibility and an external-crate leading-segment guard) until capture
+// migrates to crate-qualified structural `DefId` identities.
 pub(crate) fn resolve_callable_def_id(tcx: TyCtxt<'_>, path: &str) -> Result<LocalDefId, String> {
+    if let Some(ext) = crate::extract::shadowed_external_crate_prefix(tcx, path) {
+        return Err(format!(
+            "selected generic function `{path}` is ambiguous: leading segment `{ext}` names an \
+             external crate"
+        ));
+    }
     let mut matches = Vec::new();
     for local_def in tcx.hir_crate_items(()).definitions() {
         let def_id = local_def.to_def_id();
         let kind = tcx.def_kind(def_id);
-        if matches!(kind, DefKind::Fn | DefKind::AssocFn) && tcx.def_path_str(def_id) == path {
+        if matches!(kind, DefKind::Fn | DefKind::AssocFn)
+            && (crate::extract::canonical_def_path(tcx, def_id) == path
+                || crate::extract::untrimmed_visible_def_path(tcx, def_id) == path)
+        {
             matches.push(local_def);
         }
     }
@@ -567,7 +580,7 @@ fn lookup_module_child_defs<'tcx>(
             return Err(format!(
                 "cannot read glob ambiguities of external module `{}` while resolving type path \
                  `{display_path}`: the crate store is not `rustc_metadata`'s",
-                tcx.def_path_str(mod_did)
+                crate::extract::canonical_def_path(tcx, mod_did)
             ));
         };
         let is_ambiguous =
@@ -634,11 +647,16 @@ fn walk_module_path<'tcx>(
     Ok(None)
 }
 
-/// Find the local ADT or type alias that `TyCtxt::def_path_str` prints as
-/// `rest`, failing closed when it prints several definitions that way.
+/// Find the local ADT or type alias that `extract::canonical_def_path` (or,
+/// unambiguously, `extract::untrimmed_visible_def_path`) prints as `rest`,
+/// failing closed when several definitions match.
 ///
 /// This spelling reaches local definitions that no module path reaches, such
 /// as a type declared inside a function or inside a `const _` item.
+// FIXME: Interim band-aid routing local type spelling through
+// `extract::canonical_def_path` (with unambiguous untrimmed visible-path
+// compatibility) until capture migrates to crate-qualified structural `DefId`
+// identities.
 fn local_def_spelled<'tcx>(
     tcx: TyCtxt<'tcx>,
     rest: &[String],
@@ -650,7 +668,10 @@ fn local_def_spelled<'tcx>(
         let kind = tcx.def_kind(did);
         let is_type =
             matches!(kind, DefKind::Struct | DefKind::Enum | DefKind::Union | DefKind::TyAlias);
-        (is_type && tcx.def_path_str(did) == target).then_some((kind, did))
+        (is_type
+            && (crate::extract::canonical_def_path(tcx, did) == target
+                || crate::extract::untrimmed_visible_def_path(tcx, did) == target))
+        .then_some((kind, did))
     });
     match (matches.next(), matches.next()) {
         (None, _) => Ok(None),
@@ -681,7 +702,7 @@ fn local_def_spelled<'tcx>(
 /// A leading `_` is not an identifier and names no crate.
 ///
 /// A reading resolves through module children, or failing that as the
-/// `def_path_str` spelling of a local definition (`local_def_spelled`). A path
+/// canonical path spelling of a local definition (`local_def_spelled`). A path
 /// that also reads as an external crate's is never taken as such a spelling.
 fn resolve_adt_or_alias_def<'tcx>(
     tcx: TyCtxt<'tcx>,
@@ -938,7 +959,7 @@ fn lower_ty<'tcx>(
                     tcx.type_of(did).instantiate(tcx, g_args)
                 };
                 normalize_use_site_ty(tcx, typing_env, lowered, "type alias", || {
-                    tcx.def_path_str_with_args(did, g_args)
+                    crate::extract::canonical_def_path_with_args(tcx, did, g_args)
                 })?
             } else {
                 Ty::new_adt(tcx, tcx.adt_def(did), g_args)
@@ -962,13 +983,13 @@ fn build_generic_args<'tcx>(
         if param.index as usize != idx {
             return Err(format!(
                 "unexpected generic parameter indexing on `{}`",
-                tcx.def_path_str(def_id)
+                crate::extract::canonical_def_path(tcx, def_id)
             ));
         }
         if param.kind.is_synthetic() {
             return Err(format!(
                 "synthetic `impl Trait` generic parameters on `{}` are unsupported",
-                tcx.def_path_str(def_id)
+                crate::extract::canonical_def_path(tcx, def_id)
             ));
         }
     }
@@ -982,7 +1003,7 @@ fn build_generic_args<'tcx>(
     } else {
         return Err(format!(
             "`{}` expects {} generic arguments (or {} type/const arguments), got {}",
-            tcx.def_path_str(def_id),
+            crate::extract::canonical_def_path(tcx, def_id),
             params.len(),
             ty_const_count,
             raw_args.len()
@@ -1001,7 +1022,7 @@ fn build_generic_args<'tcx>(
                             return Err(format!(
                                 "lifetime parameter `{}` on `{}` expects `'static` or `'_`, got {other:?}",
                                 param.name,
-                                tcx.def_path_str(def_id)
+                                crate::extract::canonical_def_path(tcx, def_id)
                             ));
                         }
                         None => return Err("missing lifetime generic argument".into()),
@@ -1015,7 +1036,7 @@ fn build_generic_args<'tcx>(
                     return Err(format!(
                         "type parameter `{}` on `{}` expects a type, got {raw:?}",
                         param.name,
-                        tcx.def_path_str(def_id)
+                        crate::extract::canonical_def_path(tcx, def_id)
                     ));
                 };
                 let concrete_ty = lower_ty(tcx, typing_env, ty_ast, depth + 1)?;
@@ -1028,7 +1049,7 @@ fn build_generic_args<'tcx>(
                     return Err(format!(
                         "const parameter `{}` on `{}` references a later generic parameter",
                         param.name,
-                        tcx.def_path_str(def_id)
+                        crate::extract::canonical_def_path(tcx, def_id)
                     ));
                 }
                 let prefix_args = tcx.mk_args(&built);
@@ -1037,7 +1058,7 @@ fn build_generic_args<'tcx>(
                     typing_env,
                     raw_const_ty.instantiate(tcx, prefix_args),
                     "const parameter type",
-                    || format!("{}::{}", tcx.def_path_str(def_id), param.name),
+                    || format!("{}::{}", crate::extract::canonical_def_path(tcx, def_id), param.name),
                 )?;
                 let concrete_const = lower_const_arg(tcx, typing_env, const_ty, raw)?;
                 built.push(concrete_const.into());
@@ -1253,7 +1274,7 @@ fn verify_predicates_and_wf<'tcx>(
     label: &str,
 ) -> Result<(), String> {
     require_static_regions(tcx, &args, || {
-        format!("{label} arguments for `{}`", tcx.def_path_str(def_id))
+        format!("{label} arguments for `{}`", crate::extract::canonical_def_path(tcx, def_id))
     })?;
     let (infcx, param_env) = tcx.infer_ctxt().build_with_typing_env(typing_env);
     let ocx = ObligationCtxt::new(&infcx);
@@ -1273,7 +1294,7 @@ fn verify_predicates_and_wf<'tcx>(
         ocx.register_obligation(Obligation::new(tcx, cause, param_env, normalized));
     }
     check_registered_obligations(ocx, param_env, label, || {
-        tcx.def_path_str_with_args(def_id, args)
+        crate::extract::canonical_def_path_with_args(tcx, def_id, args)
     })
 }
 
@@ -1319,13 +1340,13 @@ pub(crate) fn instantiate_body<'tcx>(
         .map_err(|_| {
             format!(
                 "instance resolution reported compiler errors for `{}`",
-                tcx.def_path_str_with_args(target_def, args)
+                crate::extract::canonical_def_path_with_args(tcx, target_def, args)
             )
         })?
         .ok_or_else(|| {
             format!(
                 "cannot resolve concrete instance for `{}`",
-                tcx.def_path_str_with_args(target_def, args)
+                crate::extract::canonical_def_path_with_args(tcx, target_def, args)
             )
         })?;
 
@@ -1338,13 +1359,13 @@ pub(crate) fn instantiate_body<'tcx>(
     let Some(resolved_local) = resolved_def.as_local() else {
         return Err(format!(
             "concrete instance `{}` resolves outside the local crate",
-            tcx.def_path_str_with_args(resolved_def, instance.args)
+            crate::extract::canonical_def_path_with_args(tcx, resolved_def, instance.args)
         ));
     };
     if !matches!(tcx.def_kind(resolved_def), DefKind::Fn | DefKind::AssocFn) {
         return Err(format!(
             "concrete instance `{}` is not a callable function definition",
-            tcx.def_path_str_with_args(resolved_def, instance.args)
+            crate::extract::canonical_def_path_with_args(tcx, resolved_def, instance.args)
         ));
     }
     // When `try_resolve` dispatches a trait method to a concrete impl item,
@@ -1358,13 +1379,13 @@ pub(crate) fn instantiate_body<'tcx>(
     if tcx.intrinsic(resolved_def).is_some() {
         return Err(format!(
             "intrinsic `{}` is unsupported: calls need not execute its fallback body",
-            tcx.def_path_str(resolved_def)
+            crate::extract::canonical_def_path(tcx, resolved_def)
         ));
     }
     if !tcx.is_mir_available(resolved_def) {
         return Err(format!(
             "MIR is unavailable for `{}`",
-            tcx.def_path_str_with_args(resolved_def, instance.args)
+            crate::extract::canonical_def_path_with_args(tcx, resolved_def, instance.args)
         ));
     }
 
@@ -1372,7 +1393,7 @@ pub(crate) fn instantiate_body<'tcx>(
     if raw_steal.is_stolen() {
         return Err(format!(
             "Runtime(PostCleanup) MIR for `{}` was already stolen before monomorphization",
-            tcx.def_path_str_with_args(resolved_def, instance.args)
+            crate::extract::canonical_def_path_with_args(tcx, resolved_def, instance.args)
         ));
     }
     let raw_body = raw_steal.borrow();
@@ -1385,7 +1406,7 @@ pub(crate) fn instantiate_body<'tcx>(
         .map_err(|_| {
             format!(
                 "failed to instantiate and normalize MIR body for `{}`",
-                tcx.def_path_str_with_args(resolved_def, instance.args)
+                crate::extract::canonical_def_path_with_args(tcx, resolved_def, instance.args)
             )
         })?;
     if inst_body.has_non_region_param()
@@ -1394,7 +1415,7 @@ pub(crate) fn instantiate_body<'tcx>(
     {
         return Err(format!(
             "monomorphized MIR body for `{}` still contains uninstantiated generics or errors",
-            tcx.def_path_str_with_args(resolved_def, instance.args)
+            crate::extract::canonical_def_path_with_args(tcx, resolved_def, instance.args)
         ));
     }
 

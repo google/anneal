@@ -87,15 +87,14 @@ pub(crate) fn split_callable_owner(path: &str) -> Option<(&str, &str)> {
 /// the monomorphic census definition `census_path` itself (as opposed to a
 /// type- or const-instantiated generic instance).
 ///
-/// `anneal-rustc-capture` prints `census[].path` via `tcx.def_path_str(def)`
-/// and `selected[].path` for `scope.instantiations` entries via
-/// `with_no_trimmed_paths!` and `with_no_visible_paths!`. On a non-generic or
-/// lifetime-only function, `with_no_visible_paths!` may expand re-exported
-/// module paths inside `<impl ...>` / `<... as ...>` (such as
-/// `core::num::NonZero<u8>` to `core::num::nonzero::NonZero<u8>` or
-/// `core::ops::Deref` to `core::ops::deref::Deref`), expand standard-library
-/// prelude types, and erase or render `'static`/`'_` regions (such as
-/// `f::<'_>`), while preserving every concrete type, trait, and const literal
+/// `anneal-rustc-capture` prints `census[].path` and `selected[].path` via
+/// `extract::canonical_def_path` / `extract::instance_path` (with
+/// `with_no_trimmed_paths!` and `with_no_visible_paths!`), except when a
+/// selected-unit root, `--assume-stub`, or `--instantiate` target matches an
+/// unambiguous untrimmed visible re-export path (preserving selector parity for
+/// legacy requests). On a non-generic or lifetime-only function,
+/// `instance_path` can still differ from `census[].path` by expanding visible
+/// re-exports or erasing/rendering `'static`/`'_` regions (such as `f::<'_>`),
 /// without substituting any generic type or const parameter.
 pub(crate) fn same_monomorphic_def(census_path: &str, selected_path: &str) -> bool {
     let Some(cen_segs) = parse_callable_segments(census_path) else {

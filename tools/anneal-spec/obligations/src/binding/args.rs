@@ -138,11 +138,21 @@ fn monomorphic_adt_paths_compatible(cp: &[String], sp: &[String], has_args: bool
     if cp.len() >= 2 && sp.len() >= 2 {
         return cp[0] == sp[0] || (is_stdlib_root(&cp[0]) && is_stdlib_root(&sp[0]));
     }
-    // `tcx.def_path_str` trims standard-library prelude types (`Option<T>`,
-    // `Result<T, E>`, `Box<T>`, `Vec<T>`, `String`), while
-    // `with_no_trimmed_paths!` expands them under `core`/`alloc`/`std`. Crate-
-    // local submodule types (`x::T`) are never trimmed to bare `T` by
-    // `def_path_str`, so bare type parameters (`T`) never collide with `x::T`.
+    // Current `anneal-rustc-capture` prints `census[].path` and
+    // `selected[].path` via `extract::canonical_def_path` /
+    // `extract::instance_path` (with `with_no_trimmed_paths!` and
+    // `with_no_visible_paths!`), retaining the untrimmed visible path only on
+    // `selected[].path`/`census[].path` for legacy selected roots (and
+    // whole-crate siblings of visible-stubbed impls), on
+    // `configuration.assumed_stubs`/`census[].path` for legacy
+    // `--assume-stub` selectors, and on `census[].path` for legacy
+    // `--instantiate` targets and their owning `Impl`/`Trait` siblings and
+    // `TyParam`/`ConstParam` entries. Keep tolerance for historical manifests
+    // where bare `tcx.def_path_str` trimmed standard-library prelude types
+    // (`Option<T>`, `Result<T, E>`, `Box<T>`, `Vec<T>`, `String`) while
+    // `with_no_trimmed_paths!` expanded them under `core`/`alloc`/`std`;
+    // crate-local submodule types (`x::T`) are never trimmed to bare `T`, so
+    // bare type parameters (`T`) never collide with `x::T`.
     cp.len() == 1
         && sp.len() >= 2
         && is_stdlib_root(&sp[0])
