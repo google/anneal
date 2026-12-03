@@ -490,3 +490,6 @@ fn quiet_suppresses_non_tty_setup_note_while_keeping_taint_caveats() {
         .unwrap();
     assert_result(&quiet_taint, 1, "! TAINT    : unsandboxed_elaboration", "TAINTED");
 }
+#[cfg(all(unix, feature = "setup"))]
+#[path = "setup_and_tool_discovery/lease_lock_and_prune_edges.rs"]
+mod lease_lock_and_prune_edges;
