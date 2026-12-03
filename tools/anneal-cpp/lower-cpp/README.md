@@ -110,12 +110,15 @@ validation, rather than trusting excluded-tool output directly.
   element by element in order; the SSENF gate rejects initializer lists whose
   elements conflict, so the order is unobservable. Omitted members and
   trailing elements are value-initialized, which zeroes their padding too
-  (C11 6.7.9p10, p21). When the whole object has no padding bits and no
-  explicit initializer can read the target before initialization, it is
-  zero-filled first (`CppStmt.zeroInit`) and only explicit initializers are
-  stored; self-referential or potentially aliased initializers evaluate in
+  (C11 6.7.9p10, p21). When the whole object has no padding bits, no explicit
+  initializer can read the target before initialization, and no initializer
+  invokes a non-zeroing constructor that could leave subobjects indeterminate,
+  it is zero-filled first (`CppStmt.zeroInit`) for partial initializers and for
+  dense explicit bit-field records (so bit-field writes merge into initialized
+  storage), and then each explicit initializer is stored; self-referential,
+  potentially aliased, or non-zeroing-constructor initializers evaluate in
   order without upfront zeroing so uninitialized-read UB is preserved (failing
-  closed on padded or bit-field partial initializers).
+  closed on padded or bit-field partial initializers when aliased).
 - A function-local `static` that is const-qualified, contains no `mutable`
   subobjects, has no non-trivial destructor, is constant-initialized, is never
   modified in the body, and whose address never escapes is hoisted to a local
@@ -124,10 +127,13 @@ validation, rather than trusting excluded-tool output directly.
   static object. Other static locals stay unsupported.
 - Implicit conversions from the Clang AST are kept as `intCast`, `intToBool`,
   `boolToInt`, and `ptrCast`. `E++` and `++E` promote narrower integer types
-  and narrow bit-fields (using the bit-field width, C11 6.3.1.1p2) to `int` or
-  `unsigned int` and convert back, as C11 6.5.2.4 requires. Assignments and
-  pre-increments/decrements to bit-fields used as values yield the truncated
-  bit-field value.
+  and narrow bit-fields to `int` or `unsigned int` and convert back (`C11
+  6.3.1.1p2`, `6.5.2.4`; `C++20 [conv.prom]p5`). In C11 mode, `++`/`--` on a
+  bit-field whose declared type is wider than 32 bits and whose bit-width is
+  `<= 32` (implementation-defined under C11 6.7.2.1p5, where GCC and Clang
+  CodeGen disagree on `int` promotion) fails closed with
+  `UnsupportedConstruct`. Assignments and pre-increments/decrements to
+  bit-fields used as values yield the truncated bit-field value.
 - Values that a later sequenced effect could change (`x++`, `++x` and
   assignments used as values, call results, `&&`/`||`/`?:` results) are
   stored in fresh temporaries.

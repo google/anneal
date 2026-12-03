@@ -767,3 +767,189 @@ extern \"C\" {
         "expected CONST_CONSISTENCY_VIOLATION in:\n{bad_stdout}"
     );
 }
+
+fn contains_unsupported_stmt(v: &Value) -> bool {
+    match v {
+        Value::Object(m) => {
+            if m.get("kind").and_then(Value::as_str) == Some("unsupported_stmt") {
+                return true;
+            }
+            m.values().any(contains_unsupported_stmt)
+        }
+        Value::Array(a) => a.iter().any(contains_unsupported_stmt),
+        _ => false,
+    }
+}
+
+#[test]
+fn attributed_stmt_allowlist_and_assume_rejection() {
+    let Some(bin) = find_clang_dump() else {
+        return;
+    };
+    let tmp = TempDirGuard::new("attr_stmt");
+
+    // 1) C++20: `[[assume(...)]]` and `[[clang::assume(...)]]` (including when
+    //    paired with an inert attribute) and other non-inert statement
+    //    attributes must emit `unsupported_stmt`, while `[[likely]]`,
+    //    `[[unlikely]]`, and `[[fallthrough]]` unwrap cleanly.
+    let cxx_src = tmp.path().join("attrs.cc");
+    std::fs::write(
+        &cxx_src,
+        "\
+int with_std_assume(int x) {
+  [[assume(x != 0)]];
+  return x;
+}
+
+int with_clang_assume(int x) {
+  [[clang::assume(false)]];
+  return x;
+}
+
+int with_mixed_likely_and_assume(int x) {
+  if (x > 0) [[likely, assume(x != 0)]];
+  return x;
+}
+
+int helper(int x) { return x + 1; }
+
+int with_clang_nomerge(int x) {
+  [[clang::nomerge]] return helper(x);
+}
+
+int with_inert_attrs(int x) {
+  switch (x) {
+    case 0:
+      [[fallthrough]];
+    case 1:
+      if (x == 1) [[likely]] {
+        return 10;
+      } else [[unlikely]] {
+        return 20;
+      }
+    default:
+      return 30;
+  }
+}
+",
+    )
+    .unwrap();
+    let cxx_out = run_dump(
+        &bin,
+        &cxx_src,
+        &[],
+        &["-std=c++20", "-fno-exceptions", "--target=x86_64-unknown-linux-gnu"],
+    );
+    let cxx_bundle = parse_json(&cxx_out);
+    let cxx_fns = by_key(cxx_bundle["functions"].as_array().unwrap(), "unmangled_name");
+
+    for rejected in [
+        "with_std_assume",
+        "with_clang_assume",
+        "with_mixed_likely_and_assume",
+        "with_clang_nomerge",
+    ] {
+        assert!(
+            contains_unsupported_stmt(&cxx_fns[rejected]["body_stmt"]),
+            "{rejected} must emit unsupported_stmt, got: {}",
+            cxx_fns[rejected]["body_stmt"]
+        );
+    }
+    assert!(
+        !contains_unsupported_stmt(&cxx_fns["with_inert_attrs"]["body_stmt"]),
+        "[[likely]]/[[unlikely]]/[[fallthrough]] must unwrap cleanly, got: {}",
+        cxx_fns["with_inert_attrs"]["body_stmt"]
+    );
+
+    // 2) C11: statement attributes (such as GNU `__attribute__((fallthrough))`)
+    //    must continue to fail closed as `unsupported_stmt`.
+    let c_src = tmp.path().join("c_attrs.c");
+    std::fs::write(
+        &c_src,
+        "\
+int c_fallthrough(int x) {
+  switch (x) {
+    case 0:
+      __attribute__((fallthrough));
+    case 1:
+      return 1;
+    default:
+      return 0;
+  }
+}
+",
+    )
+    .unwrap();
+    let c_out = run_dump(&bin, &c_src, &[], &["-std=c11", "--target=x86_64-unknown-linux-gnu"]);
+    let c_bundle = parse_json(&c_out);
+    let c_fns = by_key(c_bundle["functions"].as_array().unwrap(), "symbol");
+    assert!(
+        contains_unsupported_stmt(&c_fns["c_fallthrough"]["body_stmt"]),
+        "C mode AttributedStmt must fail closed, got: {}",
+        c_fns["c_fallthrough"]["body_stmt"]
+    );
+}
+
+#[test]
+fn const_int_array_pointer_and_ref_preserve_is_const() {
+    let Some(bin) = find_clang_dump() else {
+        return;
+    };
+    let tmp = TempDirGuard::new("const_int_arr");
+
+    // C11: `const int (*p)[4]` preserves `is_const: true`; mutable control and
+    // top-level const pointer to mutable array preserve `is_const: false` on
+    // the pointee pointer type.
+    let c_src = tmp.path().join("const_int_arr.h");
+    std::fs::write(
+        &c_src,
+        "\
+void take_const_arr(const int (*p)[4]);
+void take_mut_arr(int (*p)[4]);
+void take_const_ptr_to_mut_arr(int (* const p)[4]);
+void take_const_2d_arr(const int (*p)[2][4]);
+",
+    )
+    .unwrap();
+    let c_out = run_dump(
+        &bin,
+        &c_src,
+        &["--decl-roots"],
+        &["-std=c11", "--target=x86_64-unknown-linux-gnu"],
+    );
+    let c_bundle = parse_json(&c_out);
+    let c_fns = by_key(c_bundle["functions"].as_array().unwrap(), "symbol");
+
+    assert!(c_fns["take_const_arr"]["params"][0]["ty"]["is_const"].as_bool().unwrap());
+    assert!(c_fns["take_const_2d_arr"]["params"][0]["ty"]["is_const"].as_bool().unwrap());
+    assert!(!c_fns["take_mut_arr"]["params"][0]["ty"]["is_const"].as_bool().unwrap());
+    assert!(!c_fns["take_const_ptr_to_mut_arr"]["params"][0]["ty"]["is_const"].as_bool().unwrap());
+    assert!(c_fns["take_const_ptr_to_mut_arr"]["params"][0]["is_const"].as_bool().unwrap());
+
+    // C++20: both `const int (*p)[4]` and `const int (&r)[4]` preserve
+    // `is_const: true`.
+    let cxx_src = tmp.path().join("const_int_arr.cc");
+    std::fs::write(
+        &cxx_src,
+        "\
+extern \"C\" {
+  void cxx_const_arr_ptr(const int (*p)[4]);
+  void cxx_const_arr_ref(const int (&r)[4]);
+  void cxx_mut_arr_ref(int (&r)[4]);
+}
+",
+    )
+    .unwrap();
+    let cxx_out = run_dump(
+        &bin,
+        &cxx_src,
+        &["--decl-roots"],
+        &["-std=c++20", "-fno-exceptions", "--target=x86_64-unknown-linux-gnu"],
+    );
+    let cxx_bundle = parse_json(&cxx_out);
+    let cxx_fns = by_key(cxx_bundle["functions"].as_array().unwrap(), "symbol");
+
+    assert!(cxx_fns["cxx_const_arr_ptr"]["params"][0]["ty"]["is_const"].as_bool().unwrap());
+    assert!(cxx_fns["cxx_const_arr_ref"]["params"][0]["ty"]["is_const"].as_bool().unwrap());
+    assert!(!cxx_fns["cxx_mut_arr_ref"]["params"][0]["ty"]["is_const"].as_bool().unwrap());
+}

@@ -657,4 +657,81 @@ mod tests {
             LegOutcome::Returned { value: CppScalarValue::bool_val(false) }
         );
     }
+
+    #[test]
+    fn ub_fault_signal_classification_is_portable() {
+        use crate::compiler_leg::{fault_signals, is_ub_fault_signal};
+
+        #[cfg(any(
+            target_os = "linux",
+            target_os = "android",
+            target_os = "macos",
+            target_os = "ios",
+            target_os = "freebsd",
+            target_os = "openbsd",
+            target_os = "netbsd",
+            target_os = "dragonfly",
+            target_os = "solaris",
+            target_os = "illumos",
+            target_os = "aix",
+            target_os = "hurd",
+        ))]
+        assert_eq!(fault_signals::ALL.len(), 5);
+
+        for &(name, sig) in &fault_signals::ALL {
+            assert!(is_ub_fault_signal(sig), "{name} ({sig}) must classify as a UB fault signal");
+            assert!(
+                matches!(
+                    classify_exit(None, Some(sig), "", ""),
+                    LegOutcome::UndefinedBehavior { .. }
+                ),
+                "{name} ({sig}) must classify exit as UndefinedBehavior"
+            );
+        }
+
+        // Non-crash / infrastructure signals must never classify as UB without
+        // an explicit sanitizer diagnostic.
+        let non_crash_sigs = [0, -1, 1, 2, 6, 9, 15, 24];
+        for sig in non_crash_sigs {
+            assert!(!is_ub_fault_signal(sig), "signal {sig} must not classify as UB fault");
+            assert!(
+                matches!(classify_exit(None, Some(sig), "", ""), LegOutcome::ToolError { .. }),
+                "signal {sig} must classify exit as ToolError"
+            );
+        }
+
+        // Verify ABI-specific `SIGBUS` numbering doesn't collide with non-UB
+        // signals on the opposite Unix family.
+        #[cfg(all(
+            any(target_os = "linux", target_os = "android"),
+            not(any(
+                target_arch = "mips",
+                target_arch = "mips32r6",
+                target_arch = "mips64",
+                target_arch = "mips64r6",
+                target_arch = "sparc",
+                target_arch = "sparc64",
+            ))
+        ))]
+        {
+            assert_eq!(fault_signals::SIGBUS, 7);
+            // Signal 10 is SIGUSR1 on x86_64/aarch64 Linux, not SIGBUS.
+            assert!(!is_ub_fault_signal(10));
+            assert!(matches!(classify_exit(None, Some(10), "", ""), LegOutcome::ToolError { .. }));
+        }
+        #[cfg(any(
+            target_os = "macos",
+            target_os = "ios",
+            target_os = "freebsd",
+            target_os = "openbsd",
+            target_os = "netbsd",
+            target_os = "dragonfly",
+        ))]
+        {
+            assert_eq!(fault_signals::SIGBUS, 10);
+            // Signal 7 is SIGEMT on Darwin/BSD, not SIGBUS.
+            assert!(!is_ub_fault_signal(7));
+            assert!(matches!(classify_exit(None, Some(7), "", ""), LegOutcome::ToolError { .. }));
+        }
+    }
 }

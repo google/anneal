@@ -1585,10 +1585,32 @@ class BundleBuilder {
       }
       case clang::Stmt::NullStmtClass:
         return kindOnly("null_stmt");
-      case clang::Stmt::AttributedStmtClass:
-        // `[[likely]]`, `[[fallthrough]]`, ...: no run-time meaning.
-        if (Cxx) return stmtJson(llvm::cast<clang::AttributedStmt>(S)->getSubStmt());
-        return unsupportedStmt(S);
+      case clang::Stmt::AttributedStmtClass: {
+        // Only unwrap runtime-inert C++ statement attributes; fail closed on
+        // `[[assume(...)]]` / `[[clang::assume(...)]]` and any other unmodeled
+        // attribute, as well as in C mode.
+        if (!Cxx) return unsupportedStmt(S);
+        const auto *AS = llvm::cast<clang::AttributedStmt>(S);
+        const auto Attrs = AS->getAttrs();
+        if (Attrs.empty()) {
+          return unsupportedStmt(S, "empty attributed statement");
+        }
+        for (const clang::Attr *A : Attrs) {
+          if (A == nullptr ||
+              !llvm::isa<clang::LikelyAttr, clang::UnlikelyAttr,
+                         clang::FallThroughAttr>(A)) {
+            std::string Why = "unsupported statement attribute";
+            if (A != nullptr) {
+              if (const char *Sp = A->getSpelling(); Sp != nullptr && *Sp != '\0') {
+                Why += ": ";
+                Why += Sp;
+              }
+            }
+            return unsupportedStmt(S, Why);
+          }
+        }
+        return stmtJson(AS->getSubStmt());
+      }
       default:
         return unsupportedStmt(S);
     }

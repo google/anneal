@@ -162,7 +162,11 @@ output is unchanged.
 - **Statements.** `decl_stmt` carries `is_ref`, `is_nrvo`, and `dtor_symbol`
   (the non-trivial destructor run at scope exit). `if constexpr` is resolved to
   its taken branch (preserving a braceless branch's implicit block scope), and
-  attributes on statements are dropped. `return` carries `nrvo_var_id`.
+  only runtime-inert C++ statement attributes (`[[likely]]`, `[[unlikely]]`,
+  `[[fallthrough]]`) are unwrapped; all other statement attributes (including
+  `[[assume(...)]]` and `[[clang::assume(...)]]`), empty attributed statements,
+  and all C-mode statement attributes fail closed as `unsupported_stmt`.
+  `return` carries `nrvo_var_id`.
 - **Expressions.** `cxx_this`, `nullptr_lit`, `implicit_value_init`,
   `expr_with_cleanups`, `materialize_temporary` (`lifetime_extended`,
   `dtor_symbol`), `bind_temporary` (`dtor_symbol`), `construct` (constructor

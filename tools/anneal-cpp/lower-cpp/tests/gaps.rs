@@ -3721,3 +3721,648 @@ fn const_record_call_in_loop_uses_non_const_call_slot_and_scoped_const_object() 
         "expected materialized const temporary for mk().a in loop_temp"
     );
 }
+
+#[test]
+fn cxx_trivial_assign_pins_aliasing_target_before_store() {
+    use anneal_lower_cpp::ir::Proj;
+    // Models `struct Node { Node* self; int v; };` with:
+    //   `Node a = { &a, 1 }; Node other = { &other, 99 }; Node b = { &other, 2 };`
+    //   `return ((*a.self) = b).v;`
+    // Pinning `a.self` into a temporary BEFORE `Stmt::Assign` ensures the
+    // returned lvalue still designates `a` (`a.v == 2`), not `other` (`99`),
+    // even though the copy overwrote `a.self` with `&other`.
+    let node_ty = serde_json::json!({"kind": "record", "id": "struct.Node"});
+    let node_ptr_ty = serde_json::json!({
+        "kind": "ptr",
+        "pointee": node_ty,
+        "is_const": false,
+        "is_restrict": false,
+        "may_alias": false
+    });
+    let var = |id: u32| {
+        serde_json::json!({
+            "kind": "var_ref",
+            "ty": node_ty,
+            "value_category": "lvalue",
+            "var_id": id,
+            "is_param": false,
+            "param_idx": null,
+            "is_ref_binding": false
+        })
+    };
+    let addr_of = |e: serde_json::Value| {
+        serde_json::json!({
+            "kind": "unary_op",
+            "op": "addr_of",
+            "ty": node_ptr_ty,
+            "value_category": "prvalue",
+            "sub": e
+        })
+    };
+    let init_node = |ptr_expr: serde_json::Value, v: i64| {
+        serde_json::json!({
+            "kind": "init_list",
+            "ty": node_ty,
+            "value_category": "prvalue",
+            "inits": [ptr_expr, int_lit(v)]
+        })
+    };
+    let a_self_deref = serde_json::json!({
+        "kind": "unary_op",
+        "op": "deref",
+        "ty": node_ty,
+        "value_category": "lvalue",
+        "sub": {
+            "kind": "cast",
+            "cast_kind": "lvalue_to_rvalue",
+            "ty": node_ptr_ty,
+            "value_category": "prvalue",
+            "sub": {
+                "kind": "member",
+                "ty": node_ptr_ty,
+                "value_category": "lvalue",
+                "base": var(0),
+                "is_arrow": false,
+                "field_name": "self",
+                "record_id": "struct.Node",
+                "field_idx": 0
+            }
+        }
+    });
+    let triv_assign = serde_json::json!({
+        "kind": "call",
+        "ty": node_ty,
+        "value_category": "lvalue",
+        "callee_symbol": "_ZN4NodeaSERKS_",
+        "is_indirect": false,
+        "implicit_object": a_self_deref,
+        "implicit_object_is_ptr": false,
+        "args": [var(2)],
+        "param_is_ref": [true],
+        "returns_ref": true,
+        "trivial_assign": true
+    });
+    let read_assigned_v = serde_json::json!({
+        "kind": "cast",
+        "cast_kind": "lvalue_to_rvalue",
+        "ty": i32_ty(),
+        "value_category": "prvalue",
+        "sub": {
+            "kind": "member",
+            "ty": i32_ty(),
+            "value_category": "lvalue",
+            "base": triv_assign,
+            "is_arrow": false,
+            "field_name": "v",
+            "record_id": "struct.Node",
+            "field_idx": 1
+        }
+    });
+    let bundle = cxx20_bundle(
+        serde_json::json!([{
+            "id": "struct.Node",
+            "is_union": false,
+            "size_bytes": 16,
+            "align_bytes": 8,
+            "is_trivially_copyable": true,
+            "fields": [
+                {"name": "self", "offset_bits": 0, "bit_width": null, "ty": node_ptr_ty},
+                {"name": "v", "offset_bits": 64, "bit_width": null, "ty": i32_ty()}
+            ]
+        }]),
+        serde_json::json!([{
+            "symbol": "_Z12alias_assignv",
+            "unmangled_name": "alias_assign",
+            "is_definition": true,
+            "return_ty": i32_ty(),
+            "params": [],
+            "abi_witness": {
+                "cc": "c",
+                "param_passing": [],
+                "return_passing": {"kind": "direct_int", "bits": 32}
+            },
+            "body_stmt": {
+                "kind": "compound",
+                "stmts": [
+                    {"kind": "decl_stmt", "var_id": 0, "name": "a", "ty": node_ty, "init": init_node(addr_of(var(0)), 1)},
+                    {"kind": "decl_stmt", "var_id": 1, "name": "other", "ty": node_ty, "init": init_node(addr_of(var(1)), 99)},
+                    {"kind": "decl_stmt", "var_id": 2, "name": "b", "ty": node_ty, "init": init_node(addr_of(var(1)), 2)},
+                    {"kind": "return", "expr": read_assigned_v}
+                ]
+            }
+        }]),
+    );
+    let p = lower_bundle_json(&bundle, &Options::default()).expect("alias_assign must lower");
+    let b = body(&p, "_Z12alias_assignv");
+    let a_loc = local(b, "a");
+    let b_loc = local(b, "b");
+    let stmts_vec: Vec<_> = stmts(b).collect();
+
+    // Locate the pinned pointer temporary `tmp = a.self`.
+    let (pin_pos, pin_tmp) = stmts_vec
+        .iter()
+        .enumerate()
+        .find_map(|(i, st)| match st {
+            Stmt::Assign(dst, _, Expr::ReadPlace(src, _))
+                if dst.projs.is_empty()
+                    && src.base == a_loc
+                    && matches!(src.projs.as_slice(), [Proj::Field(r, 0, _)] if r == "struct.Node") =>
+            {
+                Some((i, dst.base))
+            }
+            _ => None,
+        })
+        .expect("a.self must be pinned into a temporary before trivial assignment");
+
+    // The struct copy must target `(*pin_tmp) = b` (NOT `(*a.self) = b`) and
+    // run AFTER the pin.
+    let copy_pos = stmts_vec
+        .iter()
+        .position(|st| {
+            matches!(st, Stmt::Assign(dst, Ty::Record(r), Expr::ReadPlace(src, _))
+                if r == "struct.Node"
+                    && dst.base == pin_tmp
+                    && matches!(dst.projs.as_slice(), [Proj::Deref])
+                    && src.base == b_loc
+                    && src.projs.is_empty())
+        })
+        .expect("trivial copy must store through pinned temporary");
+    assert!(pin_pos < copy_pos, "pin must precede copy: {stmts_vec:?}");
+
+    // Taking the address of the assigned object after the copy must use
+    // `(*pin_tmp)`, never re-reading `a.self`.
+    let addr_pos = stmts_vec
+        .iter()
+        .position(|st| {
+            matches!(st, Stmt::Assign(_, _, Expr::AddrOf(pl, _))
+                if pl.base == pin_tmp && matches!(pl.projs.as_slice(), [Proj::Deref]))
+        })
+        .expect("returned reference must address pinned temporary");
+    assert!(copy_pos < addr_pos, "AddrOf must follow copy: {stmts_vec:?}");
+}
+
+#[test]
+fn dense_explicit_bitfield_init_list_emits_zero_init_before_writes() {
+    use anneal_lower_cpp::ir::Proj;
+    // Dense struct of two 16-bit unsigned bit-fields initialized explicitly
+    // (`struct BF s = {1, 2};` — no `ImplicitValueInit`). Backing storage must
+    // be zero-initialized before bit-field writes so bit-field merges never
+    // read uninitialized bytes. By contrast, a dense non-bitfield struct
+    // (`struct Pair p = {1, 2};`) does not emit a redundant whole-object
+    // `ZeroInit`, and a self-referential aliased bit-field init
+    // (`struct BF q = {q.a, 2};`) must not emit a whole-object `ZeroInit` that
+    // would mask the uninitialized self-read.
+    let bf_ty = serde_json::json!({"kind": "record", "id": "struct.BF"});
+    let pair_ty = serde_json::json!({"kind": "record", "id": "struct.Pair"});
+    let u32_lit = |v: u64| {
+        serde_json::json!({
+            "kind": "int_lit",
+            "ty": u32_ty(),
+            "value_category": "prvalue",
+            "value_str": v.to_string(),
+            "bits": 32,
+            "signed": false
+        })
+    };
+    let q_var = serde_json::json!({
+        "kind": "var_ref",
+        "ty": bf_ty,
+        "value_category": "lvalue",
+        "var_id": 2,
+        "is_param": false,
+        "param_idx": null
+    });
+    let q_a_read = serde_json::json!({
+        "kind": "cast",
+        "cast_kind": "lvalue_to_rvalue",
+        "ty": u32_ty(),
+        "value_category": "prvalue",
+        "sub": {
+            "kind": "member",
+            "ty": u32_ty(),
+            "value_category": "lvalue",
+            "base": q_var,
+            "is_arrow": false,
+            "field_name": "a",
+            "record_id": "struct.BF",
+            "field_idx": 0,
+            "is_bitfield": true,
+            "bit_offset": 0,
+            "bit_width": 16,
+            "field_is_signed": false
+        }
+    });
+    let bundle = c11_bundle(
+        serde_json::json!([
+            {
+                "id": "struct.BF",
+                "is_union": false,
+                "size_bytes": 4,
+                "align_bytes": 4,
+                "fields": [
+                    {"name": "a", "offset_bits": 0, "bit_width": 16, "ty": u32_ty()},
+                    {"name": "b", "offset_bits": 16, "bit_width": 16, "ty": u32_ty()}
+                ]
+            },
+            {
+                "id": "struct.Pair",
+                "is_union": false,
+                "size_bytes": 8,
+                "align_bytes": 4,
+                "fields": [
+                    {"name": "x", "offset_bits": 0, "bit_width": null, "ty": i32_ty()},
+                    {"name": "y", "offset_bits": 32, "bit_width": null, "ty": i32_ty()}
+                ]
+            }
+        ]),
+        serde_json::json!([{
+            "symbol": "bf_init",
+            "unmangled_name": "bf_init",
+            "is_definition": true,
+            "return_ty": i32_ty(),
+            "params": [],
+            "abi_witness": {
+                "cc": "c",
+                "param_passing": [],
+                "return_passing": {"kind": "direct_int", "bits": 32}
+            },
+            "body_stmt": {
+                "kind": "compound",
+                "stmts": [
+                    {
+                        "kind": "decl_stmt",
+                        "var_id": 0,
+                        "name": "s",
+                        "ty": bf_ty,
+                        "init": {
+                            "kind": "init_list",
+                            "ty": bf_ty,
+                            "value_category": "prvalue",
+                            "inits": [u32_lit(1), u32_lit(2)]
+                        }
+                    },
+                    {
+                        "kind": "decl_stmt",
+                        "var_id": 1,
+                        "name": "p",
+                        "ty": pair_ty,
+                        "init": {
+                            "kind": "init_list",
+                            "ty": pair_ty,
+                            "value_category": "prvalue",
+                            "inits": [int_lit(1), int_lit(2)]
+                        }
+                    },
+                    {
+                        "kind": "decl_stmt",
+                        "var_id": 2,
+                        "name": "q",
+                        "ty": bf_ty,
+                        "init": {
+                            "kind": "init_list",
+                            "ty": bf_ty,
+                            "value_category": "prvalue",
+                            "inits": [q_a_read, u32_lit(2)]
+                        }
+                    },
+                    {"kind": "return", "expr": int_lit(0)}
+                ]
+            }
+        }]),
+    );
+    let prog = lower_bundle_json(&bundle, &Options::default()).expect("bf_init must lower");
+    let b = body(&prog, "bf_init");
+    let s_loc = local(b, "s");
+    let p_loc = local(b, "p");
+    let q_loc = local(b, "q");
+    let stmts_vec: Vec<_> = stmts(b).collect();
+
+    // `s` (dense explicit bit-field aggregate) MUST emit `ZeroInit(s)` before
+    // both bit-field stores.
+    let s_zero_pos = stmts_vec
+        .iter()
+        .position(|st| matches!(st, Stmt::ZeroInit(pl, Ty::Record(r)) if pl.base == s_loc && pl.projs.is_empty() && r == "struct.BF"))
+        .expect("dense explicit bit-field init must emit ZeroInit(s)");
+    let s_first_bf_pos = stmts_vec
+        .iter()
+        .position(|st| {
+            matches!(st, Stmt::Assign(pl, _, _)
+                if pl.base == s_loc && matches!(pl.projs.last(), Some(Proj::Bitfield(..))))
+        })
+        .expect("bit-field write to s");
+    assert!(
+        s_zero_pos < s_first_bf_pos,
+        "ZeroInit(s) must precede bit-field writes: {stmts_vec:?}"
+    );
+
+    // `p` (dense non-bitfield explicit aggregate) must NOT emit `ZeroInit(p)`.
+    assert!(
+        !stmts_vec.iter().any(|st| matches!(st, Stmt::ZeroInit(pl, _) if pl.base == p_loc)),
+        "dense explicit non-bitfield struct should not emit redundant ZeroInit: {stmts_vec:?}"
+    );
+
+    // `q` (self-referential aliased bit-field init) must NOT emit whole-object
+    // `ZeroInit(q)`.
+    assert!(
+        !stmts_vec.iter().any(|st| matches!(st, Stmt::ZeroInit(pl, _) if pl.base == q_loc)),
+        "aliased bit-field init must not mask uninit self-read with ZeroInit: {stmts_vec:?}"
+    );
+}
+
+#[test]
+fn dense_bitfield_init_list_skips_whole_zero_init_with_non_zeroing_ctor_member() {
+    // `struct Inner { int x; Inner() {} };`
+    // `struct Outer { unsigned a : 16; unsigned b : 16; Inner inner; };`
+    // `Outer o{1, 2, {}};`
+    // Even though `Outer` is dense and has bit-fields, `Inner()` has
+    // `zero_init: false` and leaves `Inner::x` indeterminate; emitting a
+    // whole-object `ZeroInit(o)` would falsely initialize `o.inner.x` to 0
+    // and mask uninitialized-read UB.
+    let inner_ty = serde_json::json!({"kind": "record", "id": "struct.Inner"});
+    let outer_ty = serde_json::json!({"kind": "record", "id": "struct.Outer"});
+    let inner_ptr_ty = serde_json::json!({
+        "kind": "ptr",
+        "pointee": inner_ty,
+        "is_const": false,
+        "is_restrict": false,
+        "may_alias": false
+    });
+    let u32_lit = |v: u64| {
+        serde_json::json!({
+            "kind": "int_lit",
+            "ty": u32_ty(),
+            "value_category": "prvalue",
+            "value_str": v.to_string(),
+            "bits": 32,
+            "signed": false
+        })
+    };
+    let bundle = cxx20_bundle(
+        serde_json::json!([
+            {
+                "id": "struct.Inner",
+                "is_union": false,
+                "size_bytes": 4,
+                "align_bytes": 4,
+                "is_trivially_copyable": true,
+                "fields": [
+                    {"name": "x", "offset_bits": 0, "bit_width": null, "ty": i32_ty()}
+                ]
+            },
+            {
+                "id": "struct.Outer",
+                "is_union": false,
+                "size_bytes": 8,
+                "align_bytes": 4,
+                "is_trivially_copyable": true,
+                "fields": [
+                    {"name": "a", "offset_bits": 0, "bit_width": 16, "ty": u32_ty()},
+                    {"name": "b", "offset_bits": 16, "bit_width": 16, "ty": u32_ty()},
+                    {"name": "inner", "offset_bits": 32, "bit_width": null, "ty": inner_ty}
+                ]
+            }
+        ]),
+        serde_json::json!([
+            {
+                "symbol": "_ZN5InnerC1Ev",
+                "unmangled_name": "Inner",
+                "is_definition": true,
+                "method_kind": "ctor",
+                "this_record_id": "struct.Inner",
+                "return_ty": {"kind": "void"},
+                "params": [{"name": "this", "ty": inner_ptr_ty, "is_this": true, "is_const": true}],
+                "abi_witness": {
+                    "cc": "c",
+                    "param_passing": [{"kind": "direct_ptr"}],
+                    "return_passing": {"kind": "ignore"}
+                },
+                "ctor_inits": [],
+                "body_stmt": {"kind": "compound", "stmts": []}
+            },
+            {
+                "symbol": "_Z14make_outer_bfv",
+                "unmangled_name": "make_outer_bf",
+                "is_definition": true,
+                "return_ty": i32_ty(),
+                "params": [],
+                "abi_witness": {
+                    "cc": "c",
+                    "param_passing": [],
+                    "return_passing": {"kind": "direct_int", "bits": 32}
+                },
+                "body_stmt": {
+                    "kind": "compound",
+                    "stmts": [
+                        {
+                            "kind": "decl_stmt",
+                            "var_id": 0,
+                            "name": "o",
+                            "ty": outer_ty,
+                            "init": {
+                                "kind": "init_list",
+                                "ty": outer_ty,
+                                "value_category": "prvalue",
+                                "inits": [
+                                    u32_lit(1),
+                                    u32_lit(2),
+                                    {
+                                        "kind": "construct",
+                                        "ty": inner_ty,
+                                        "value_category": "prvalue",
+                                        "ctor_symbol": "_ZN5InnerC1Ev",
+                                        "record_id": "struct.Inner",
+                                        "is_trivial": false,
+                                        "is_copy_or_move": false,
+                                        "is_default": true,
+                                        "zero_init": false,
+                                        "is_elidable": false,
+                                        "is_array_construct": false,
+                                        "construction_kind": "complete",
+                                        "param_is_ref": [],
+                                        "args": []
+                                    }
+                                ]
+                            }
+                        },
+                        {"kind": "return", "expr": int_lit(0)}
+                    ]
+                }
+            }
+        ]),
+    );
+    let prog = lower_bundle_json(&bundle, &Options::default()).expect("make_outer_bf must lower");
+    let b = body(&prog, "_Z14make_outer_bfv");
+    let o_loc = local(b, "o");
+    let stmts_vec: Vec<_> = stmts(b).collect();
+    assert!(
+        !stmts_vec.iter().any(|st| matches!(st, Stmt::ZeroInit(pl, _) if pl.base == o_loc)),
+        "dense bit-field record with non-zeroing ctor member must not emit ZeroInit(o): {stmts_vec:?}"
+    );
+}
+
+#[test]
+fn c11_wide_narrow_bitfield_incdec_fails_closed_while_cxx_promotes() {
+    let i64_ty =
+        serde_json::json!({"kind": "int", "bits": 64, "signed": true, "is_char_like": false});
+    let u64_ty =
+        serde_json::json!({"kind": "int", "bits": 64, "signed": false, "is_char_like": false});
+    let bf_rec = serde_json::json!({
+        "id": "struct.WideBF",
+        "is_union": false,
+        "size_bytes": 24,
+        "align_bytes": 8,
+        "fields": [
+            {"name": "s32", "offset_bits": 0, "bit_width": 32, "ty": i64_ty},
+            {"name": "u31", "offset_bits": 64, "bit_width": 31, "ty": u64_ty},
+            {"name": "s33", "offset_bits": 128, "bit_width": 33, "ty": i64_ty}
+        ]
+    });
+    let s_ptr_ty = serde_json::json!({
+        "kind": "ptr",
+        "pointee": {"kind": "record", "id": "struct.WideBF"},
+        "is_const": false,
+        "is_restrict": false,
+        "may_alias": false
+    });
+    let s_ref = serde_json::json!({
+        "kind": "cast",
+        "cast_kind": "lvalue_to_rvalue",
+        "ty": s_ptr_ty,
+        "value_category": "prvalue",
+        "sub": {
+            "kind": "var_ref",
+            "ty": s_ptr_ty,
+            "value_category": "lvalue",
+            "var_id": 0,
+            "is_param": true,
+            "param_idx": 0
+        }
+    });
+    let bf_member =
+        |name: &str, idx: u32, off: u64, width: u64, signed: bool, ty: &serde_json::Value| {
+            serde_json::json!({
+                "kind": "member",
+                "ty": ty,
+                "value_category": "lvalue",
+                "base": s_ref,
+                "is_arrow": true,
+                "field_name": name,
+                "record_id": "struct.WideBF",
+                "field_idx": idx,
+                "is_bitfield": true,
+                "bit_offset": off,
+                "bit_width": width,
+                "field_is_signed": signed
+            })
+        };
+    let make_fn =
+        |sym: &str, op: &str, member: serde_json::Value, ty: &serde_json::Value, lval: bool| {
+            serde_json::json!({
+                "symbol": sym,
+                "unmangled_name": sym,
+                "is_definition": true,
+                "return_ty": {"kind": "void"},
+                "params": [{"name": "s", "ty": s_ptr_ty}],
+                "abi_witness": {
+                    "cc": "c",
+                    "param_passing": [{"kind": "direct_ptr"}],
+                    "return_passing": {"kind": "ignore"}
+                },
+                "body_stmt": {
+                    "kind": "compound",
+                    "stmts": [{
+                        "kind": "expr_stmt",
+                        "expr": {
+                            "kind": "unary_op",
+                            "op": op,
+                            "ty": ty,
+                            "value_category": if lval { "lvalue" } else { "prvalue" },
+                            "sub": member
+                        }
+                    }]
+                }
+            })
+        };
+
+    // C11: `int64_t s32 : 32; s->s32++` and `uint64_t u31 : 31; s->u31++` must
+    // fail closed as `UnsupportedConstruct` (C11 6.7.2.1p5 leaves >32-bit
+    // bit-field types implementation-defined, and GCC and Clang CodeGen
+    // disagree on `int` promotion vs 64-bit arithmetic).
+    for (sym, member, ty) in [
+        ("c_inc_s32", bf_member("s32", 0, 0, 32, true, &i64_ty), &i64_ty),
+        ("c_inc_u31", bf_member("u31", 1, 64, 31, false, &u64_ty), &u64_ty),
+    ] {
+        let c_bundle = c11_bundle(
+            serde_json::json!([bf_rec]),
+            serde_json::json!([make_fn(sym, "post_inc", member, ty, false)]),
+        );
+        assert_unsupported(
+            lower_bundle_json(&c_bundle, &Options::default()),
+            "C11 increment/decrement of",
+        );
+    }
+
+    // C11: a >32-bit bit-field with width > 32 (`int64_t s33 : 33`) has no
+    // `int`/`unsigned int` promotion ambiguity and still lowers in `Ty::I64`.
+    let c_s33_bundle = c11_bundle(
+        serde_json::json!([bf_rec]),
+        serde_json::json!([make_fn(
+            "c_inc_s33",
+            "post_inc",
+            bf_member("s33", 2, 128, 33, true, &i64_ty),
+            &i64_ty,
+            false
+        )]),
+    );
+    let c_s33_prog =
+        lower_bundle_json(&c_s33_bundle, &Options::default()).expect("c11 i64:33 must lower");
+    let c_s33 = body(&c_s33_prog, "c_inc_s33");
+    assert!(
+        exprs(c_s33).iter().any(|e| matches!(e, Expr::Binary(BinOp::Add, Ty::I64, ..))),
+        "C11 int64_t:33++ must compute in Ty::I64: {c_s33:?}"
+    );
+
+    // C++20: [conv.prom]p5 promotes `int64_t s32 : 32` to `Ty::I32` (both
+    // post-increment and pre-increment lvalue), while `int64_t s33 : 33` stays
+    // `Ty::I64`.
+    let cxx_bundle = cxx20_bundle(
+        serde_json::json!([bf_rec]),
+        serde_json::json!([
+            make_fn(
+                "cxx_post_s32",
+                "post_inc",
+                bf_member("s32", 0, 0, 32, true, &i64_ty),
+                &i64_ty,
+                false
+            ),
+            make_fn(
+                "cxx_pre_s32",
+                "pre_inc",
+                bf_member("s32", 0, 0, 32, true, &i64_ty),
+                &i64_ty,
+                true
+            ),
+            make_fn(
+                "cxx_post_s33",
+                "post_inc",
+                bf_member("s33", 2, 128, 33, true, &i64_ty),
+                &i64_ty,
+                false
+            )
+        ]),
+    );
+    let cxx_prog =
+        lower_bundle_json(&cxx_bundle, &Options::default()).expect("cxx20 wide bf must lower");
+    for sym in ["cxx_post_s32", "cxx_pre_s32"] {
+        let b = body(&cxx_prog, sym);
+        assert!(
+            exprs(b).iter().any(|e| matches!(e, Expr::Binary(BinOp::Add, Ty::I32, ..))),
+            "C++20 int64_t:32 increment ({sym}) must promote to Ty::I32: {b:?}"
+        );
+    }
+    let cxx_s33 = body(&cxx_prog, "cxx_post_s33");
+    assert!(
+        exprs(cxx_s33).iter().any(|e| matches!(e, Expr::Binary(BinOp::Add, Ty::I64, ..))),
+        "C++20 int64_t:33 increment must remain Ty::I64: {cxx_s33:?}"
+    );
+}

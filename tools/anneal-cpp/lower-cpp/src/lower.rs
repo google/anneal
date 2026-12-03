@@ -1478,6 +1478,49 @@ impl<'s, 'a> FnLower<'s, 'a> {
         false
     }
 
+    /// True if `init_into` for `e` may leave some subobject bytes unwritten
+    /// (indeterminate), so a surrounding whole-object `Stmt::ZeroInit` would
+    /// mask uninitialized-read UB.
+    fn init_may_leave_uninit(e: &RawExpr) -> bool {
+        match &e.kind {
+            RawExprKind::Paren { sub }
+            | RawExprKind::ExprWithCleanups { sub }
+            | RawExprKind::BindTemporary { sub, .. }
+            | RawExprKind::Cast { kind: CastKind::Noop | CastKind::ConstructorConversion, sub } => {
+                Self::init_may_leave_uninit(sub)
+            }
+            RawExprKind::CompoundLiteral { init, is_file_scope: false, .. } => {
+                Self::init_may_leave_uninit(init)
+            }
+            RawExprKind::Binary { op: BinaryOp::Comma, rhs, .. } => {
+                Self::init_may_leave_uninit(rhs)
+            }
+            RawExprKind::Conditional { then_expr, else_expr, .. } => {
+                Self::init_may_leave_uninit(then_expr) || Self::init_may_leave_uninit(else_expr)
+            }
+            RawExprKind::InitList { inits, array_filler, .. } => {
+                inits.iter().any(Self::init_may_leave_uninit)
+                    || array_filler.as_deref().is_some_and(Self::init_may_leave_uninit)
+            }
+            RawExprKind::Construct {
+                is_trivial,
+                is_copy_or_move,
+                is_default,
+                args,
+                zero_init,
+                ..
+            } => {
+                // Trivial non-default copy/move overwrites all destination
+                // bytes via `Stmt::Assign`, and `zero_init` emits its own
+                // `ZeroInit`. Any other constructor (user-provided or trivial
+                // default-init) may leave subobjects indeterminate.
+                !(*zero_init
+                    || (*is_trivial && !*is_default && *is_copy_or_move && args.len() == 1))
+            }
+            _ => false,
+        }
+    }
+
     fn init_list_into(&mut self, place: Place, ty: &Ty, e: &RawExpr) -> Result<()> {
         let RawExprKind::InitList { inits, is_transparent, has_union_field, array_filler } =
             &e.kind
@@ -1516,17 +1559,19 @@ impl<'s, 'a> FnLower<'s, 'a> {
             ));
         }
         let any_implicit = inits.iter().any(|i| matches!(i.kind, RawExprKind::ImplicitValueInit));
+        let has_bitfield = rec.fields.iter().any(|f| f.bit_width.is_some());
+        let may_leave_uninit = inits.iter().any(Self::init_may_leave_uninit);
         let aliased = self.can_aliased_read_occur(&place, inits);
         let is_dense = self.dense_bits(ty) == Some(rec.size_bytes * 8);
         if any_implicit && aliased {
             if !is_dense {
                 return unsupported("self-referential partial initializer on padded record");
             }
-            if rec.fields.iter().any(|f| f.bit_width.is_some()) {
+            if has_bitfield {
                 return unsupported("self-referential partial initializer on bit-field record");
             }
         }
-        let dense = any_implicit && !aliased && is_dense;
+        let dense = !aliased && !may_leave_uninit && is_dense && (any_implicit || has_bitfield);
         if dense {
             self.emit(Stmt::ZeroInit(place.clone(), ty.clone()));
         }
@@ -1579,10 +1624,12 @@ impl<'s, 'a> FnLower<'s, 'a> {
             None if fill => return malformed("short array initializer list without a filler"),
             _ => {}
         }
-        // Without padding or potential self-reads, zero-filling first and then
-        // storing each explicit element is the required initialization.
+        // Without padding, non-zeroing constructors, or potential self-reads,
+        // zero-filling first and then storing each explicit element is the
+        // required initialization.
         let aliased = self.can_aliased_read_occur(&place, inits);
-        let dense = fill && !aliased && self.dense_bits(ty).is_some();
+        let may_leave_uninit = inits.iter().any(Self::init_may_leave_uninit);
+        let dense = fill && !aliased && !may_leave_uninit && self.dense_bits(ty).is_some();
         if dense {
             self.emit(Stmt::ZeroInit(place.clone(), ty.clone()));
         }
@@ -2698,6 +2745,7 @@ impl<'s, 'a> FnLower<'s, 'a> {
     }
 
     fn incdec_step(
+        cxx: bool,
         is_inc: bool,
         pty: &Ty,
         bf_proj: Option<(u64, bool)>,
@@ -2707,6 +2755,21 @@ impl<'s, 'a> FnLower<'s, 'a> {
             Ty::Int(w, s, c) => {
                 let bop = if is_inc { BinOp::Add } else { BinOp::Sub };
                 let prom_ty = match bf_proj {
+                    // C11 6.7.2.1p5 leaves bit-field types wider than `int`
+                    // implementation-defined, and GCC (`-std=c11`) and Clang
+                    // CodeGen disagree on whether `++`/`--` on a >32-bit
+                    // declared bit-field of width <= 32 promotes to
+                    // `int`/`unsigned int` (causing signed-overflow UB at
+                    // `INT32_MAX` under GCC) or computes in the declared
+                    // width. Fail closed rather than under-approximating GCC
+                    // UB or contradicting `+= 1`.
+                    Some((bf_w, _)) if !cxx && w.bits() > 32 && bf_w <= 32 => {
+                        return unsupported(format!(
+                            "C11 increment/decrement of {bf_w}-bit bit-field \
+                             with {}-bit declared type",
+                            w.bits()
+                        ));
+                    }
                     Some((bf_w, bf_signed)) => {
                         if bf_w < 32 || (bf_w == 32 && bf_signed) {
                             Some(Ty::I32)
@@ -2720,9 +2783,9 @@ impl<'s, 'a> FnLower<'s, 'a> {
                     None => None,
                 };
                 if let Some(prom) = prom_ty {
-                    // C11 6.3.1.1p2, 6.5.2.4p2 / 6.5.3.1p2: `E++` is
-                    // `E += 1`, computed after integer promotion (using
-                    // the bit-field width when `E` is a bit-field).
+                    // C11 6.3.1.1p2, 6.5.2.4p2 / 6.5.3.1p2, C++20
+                    // [conv.prom]p5: `E++` is `E += 1`, computed after integer
+                    // promotion (using the bit-field width when applicable).
                     let (pw, ps, pc) = prom.int_parts().expect("integer promotion type");
                     let sum = Expr::Binary(
                         bop,
@@ -2764,8 +2827,13 @@ impl<'s, 'a> FnLower<'s, 'a> {
             _ => None,
         };
         if !want_value {
-            let new =
-                Self::incdec_step(is_inc, &pty, bf_proj, Expr::ReadPlace(p.clone(), pty.clone()))?;
+            let new = Self::incdec_step(
+                self.shared.cxx,
+                is_inc,
+                &pty,
+                bf_proj,
+                Expr::ReadPlace(p.clone(), pty.clone()),
+            )?;
             self.emit(Stmt::Assign(p, pty, new));
             return Ok(None);
         }
@@ -2773,6 +2841,7 @@ impl<'s, 'a> FnLower<'s, 'a> {
             let p = self.pin_place(p)?;
             let t = self.materialize(pty.clone(), Expr::ReadPlace(p.clone(), pty.clone()));
             let new = Self::incdec_step(
+                self.shared.cxx,
                 is_inc,
                 &pty,
                 bf_proj,
@@ -2782,8 +2851,13 @@ impl<'s, 'a> FnLower<'s, 'a> {
             Ok(Some(Expr::ReadPlace(Place::local(t), pty)))
         } else {
             let p = if bf_proj.is_some() { self.pin_place(p)? } else { p };
-            let new =
-                Self::incdec_step(is_inc, &pty, bf_proj, Expr::ReadPlace(p.clone(), pty.clone()))?;
+            let new = Self::incdec_step(
+                self.shared.cxx,
+                is_inc,
+                &pty,
+                bf_proj,
+                Expr::ReadPlace(p.clone(), pty.clone()),
+            )?;
             Ok(self.store(p, pty, new, true))
         }
     }
@@ -2798,8 +2872,13 @@ impl<'s, 'a> FnLower<'s, 'a> {
             Some(&Proj::Bitfield(_, _, _, bf_w, bf_signed)) => Some((bf_w, bf_signed)),
             _ => None,
         };
-        let new =
-            Self::incdec_step(is_inc, &pty, bf_proj, Expr::ReadPlace(p.clone(), pty.clone()))?;
+        let new = Self::incdec_step(
+            self.shared.cxx,
+            is_inc,
+            &pty,
+            bf_proj,
+            Expr::ReadPlace(p.clone(), pty.clone()),
+        )?;
         self.emit(Stmt::Assign(p.clone(), pty.clone(), new));
         Ok((p, pty))
     }
@@ -2858,12 +2937,15 @@ impl<'s, 'a> FnLower<'s, 'a> {
         }
         if *trivial_assign {
             // A trivial copy/move assignment operator copies the object
-            // representation.
+            // representation. Pin the destination place first so overwriting a
+            // pointer traversed to reach it (e.g., `((*a.self) = b).v`) cannot
+            // retarget the returned reference.
             let obj = match (implicit_object, args.as_slice()) {
                 (Some(o), [_]) if !*implicit_object_is_ptr => o,
                 _ => return malformed(format!("trivial assignment `{sym}` without an object")),
             };
             let (op, oty) = self.place(obj)?;
+            let op = self.pin_place(op)?;
             let (sp, sty) = self.place(&args[0])?;
             expect_same("trivial assignment", &sty, &oty)?;
             self.emit(Stmt::Assign(op.clone(), oty.clone(), Expr::ReadPlace(sp, sty)));

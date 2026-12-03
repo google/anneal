@@ -148,13 +148,95 @@ pub fn classify_run_output(output: &Output) -> LegOutcome {
     classify_exit(output.status.code(), signal, &stdout, &stderr)
 }
 
+/// Target-appropriate POSIX hardware-fault signal numbers that directly witness
+/// C/C++ UB traps without relying on `SIGABRT` (which sanitizer startup
+/// failures can also raise under `ASAN_OPTIONS=abort_on_error=1`) or external
+/// kills (`SIGKILL`/`SIGTERM`).
+///
+/// Kept dependency-free so `tools/anneal-cpp` avoids adding external crates.
+/// Unrecognized targets fail closed (`is_ub_fault_signal` returns `false`)
+/// rather than assuming Linux signal numbers that can collide with non-UB
+/// signals on other Unix ABIs (for example, signal 7 is `SIGBUS` on Linux
+/// x86_64/aarch64 but `SIGEMT` on Darwin/BSD, while signal 10 is `SIGBUS` on
+/// Darwin/BSD/Solaris/Linux-MIPS/SPARC but `SIGUSR1` on Linux x86_64/aarch64).
+#[cfg(any(
+    target_os = "linux",
+    target_os = "android",
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "freebsd",
+    target_os = "openbsd",
+    target_os = "netbsd",
+    target_os = "dragonfly",
+    target_os = "solaris",
+    target_os = "illumos",
+    target_os = "aix",
+    target_os = "hurd",
+))]
+pub(crate) mod fault_signals {
+    pub(crate) const SIGILL: i32 = 4;
+    pub(crate) const SIGTRAP: i32 = 5;
+    pub(crate) const SIGFPE: i32 = 8;
+    pub(crate) const SIGSEGV: i32 = 11;
+
+    #[cfg(all(
+        any(target_os = "linux", target_os = "android"),
+        not(any(
+            target_arch = "mips",
+            target_arch = "mips32r6",
+            target_arch = "mips64",
+            target_arch = "mips64r6",
+            target_arch = "sparc",
+            target_arch = "sparc64",
+        ))
+    ))]
+    pub(crate) const SIGBUS: i32 = 7;
+
+    #[cfg(not(all(
+        any(target_os = "linux", target_os = "android"),
+        not(any(
+            target_arch = "mips",
+            target_arch = "mips32r6",
+            target_arch = "mips64",
+            target_arch = "mips64r6",
+            target_arch = "sparc",
+            target_arch = "sparc64",
+        ))
+    )))]
+    pub(crate) const SIGBUS: i32 = 10;
+
+    pub(crate) const ALL: [(&str, i32); 5] = [
+        ("SIGILL", SIGILL),
+        ("SIGTRAP", SIGTRAP),
+        ("SIGBUS", SIGBUS),
+        ("SIGFPE", SIGFPE),
+        ("SIGSEGV", SIGSEGV),
+    ];
+}
+
+#[cfg(not(any(
+    target_os = "linux",
+    target_os = "android",
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "freebsd",
+    target_os = "openbsd",
+    target_os = "netbsd",
+    target_os = "dragonfly",
+    target_os = "solaris",
+    target_os = "illumos",
+    target_os = "aix",
+    target_os = "hurd",
+)))]
+pub(crate) mod fault_signals {
+    pub(crate) const ALL: [(&str, i32); 0] = [];
+}
+
 /// Hardware fault signals that directly witness C/C++ UB traps without relying
 /// on `SIGABRT` (which sanitizer startup failures can also raise under
 /// `ASAN_OPTIONS=abort_on_error=1`) or external kills (`SIGKILL`/`SIGTERM`).
-fn is_ub_fault_signal(sig: i32) -> bool {
-    // POSIX x86_64/Linux signal numbers:
-    // 4=SIGILL, 5=SIGTRAP, 7=SIGBUS, 8=SIGFPE, 11=SIGSEGV.
-    matches!(sig, 4 | 5 | 7 | 8 | 11)
+pub(crate) fn is_ub_fault_signal(sig: i32) -> bool {
+    fault_signals::ALL.iter().any(|&(_, s)| s == sig)
 }
 
 /// Detect sanitizer initialization, shadow-memory, or internal-check failures
