@@ -1,0 +1,178 @@
+# Copyright 2026 The Fuchsia Authors
+#
+# Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+# <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+# license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+# This file may not be copied, modified, or distributed except according to
+# those terms.
+
+name: Anneal verifier defect
+description: >-
+  Report a confirmed non-security, non-embargoed Anneal defect with an executed
+  minimal reproducer.
+title: "[anneal][defect]: "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **STOP — Security & Upstream Embargo Split:**
+        - **Anneal security vulnerability, sandbox containment/escape, or
+          unvetted soundness, audit-bypass, or correspondence hole:** report
+          privately at https://g.co/vulnz (see
+          https://github.com/google/anneal/security/policy); if unsure whether
+          an Anneal defect is embargoed or security-relevant, report privately
+          first. Do **not** open a public GitHub issue with an unvetted
+          proof-acceptance or verification-bypass exploit (note that `.olean`
+          cache-root integrity is operator-managed per `THREAT_MODEL.md`).
+        - **Upstream `rustc` or LLVM compiler bug (reproducible without
+          Anneal):** report unvetted soundness (miscompilation) or
+          security-relevant unfixed compiler bugs privately to
+          https://www.rust-lang.org/policies/security or
+          https://llvm.org/docs/Security.html (if unsure, report privately
+          first); file only vetted non-soundness, non-security compiler bugs on
+          the public `rust-lang/rust` or LLVM issue trackers (not this repo).
+        - **Upstream Lean 4 kernel or elaborator bug (reproducible without
+          Anneal):** report unvetted soundness- or security-relevant bugs
+          privately to `security@lean-fro.org` (see
+          https://lean-lang.org/fro/contact/), and file only vetted
+          non-soundness, non-security bugs on `leanprover/lean4` public issues
+          (not this repo).
+        - Before filing, verify the issue is not already disclosed in Receipt v3
+          (`assumptions`, `taint_reasons`, `deferred`, `excluded_items`,
+          `correspondence_provenance`) and is not a defect in your own Rust
+          crate, FFI wrapper, build flags, or `Spec.lean`.
+
+  - type: dropdown
+    id: defect_class
+    attributes:
+      label: Defect class
+      description: >-
+        Select the confirmed non-embargoed Anneal defect class (route all
+        security, sandbox-containment, and unvetted soundness, audit-bypass, or
+        correspondence holes privately to https://g.co/vulnz first; if unsure,
+        report privately first).
+      options:
+        - "Soundness or correspondence hole (maintainer-vetted for public tracking)"
+        - "Capture or MIR translation bug"
+        - "Non-security receipt or taint reporting bug"
+        - "Operational crash, ICE, or false refusal"
+        - "Bundled skill misguidance"
+    validations:
+      required: true
+
+  - type: input
+    id: version_and_target
+    attributes:
+      label: cargo-anneal version and target triple
+      placeholder: "cargo-anneal 0.2.0-alpha.15 / x86_64-unknown-linux-gnu"
+    validations:
+      required: true
+
+  - type: textarea
+    id: mre
+    attributes:
+      label: Minimal standalone reproducer or skill citation (sanitized)
+      description: >-
+        Include minimal synthetic Rust (<= 50 LOC where feasible), `Spec.lean`,
+        `request.json`, and proof sources referenced by `request.json` (such as
+        `Proof.lean`, required for maintainer-vetted soundness/correspondence
+        and receipt/taint reports). For bundled skill misguidance without a
+        Rust/Lean reproducer, cite the exact `cargo anneal skill <topic>`
+        section and mismatch. Strip proprietary code, secrets, and internal
+        identifiers.
+      placeholder: |
+        ```rust
+        // lib.rs
+        ```
+        ```lean
+        -- Spec.lean
+        ```
+        ```lean
+        -- Proof.lean
+        ```
+        ```json
+        // request.json
+        ```
+    validations:
+      required: true
+
+  - type: textarea
+    id: executed_output
+    attributes:
+      label: Exact commands, exit codes, and executed output
+      description: >-
+        For maintainer-vetted soundness or correspondence holes, include both
+        (i) executed Miri (`cargo +nightly miri test` or `cargo +nightly miri
+        run`) or a Rust Reference refutation on a `Spec.lean`-admitted input
+        (nightly `-Z ub-checks=yes` is supplementary only), and (ii) a fresh
+        `cargo anneal verify --request request.json --artifacts <dir>
+        --receipt-out <path>` run exiting `0`, followed by
+        `cargo anneal inspect --verify-artifacts <dir> <path>` to confirm
+        retained artifact digests.
+      placeholder: |
+        Command: ...
+        Exit code: ...
+        Output: ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: receipt_excerpt
+    attributes:
+      label: Receipt v3 JSON excerpt (when emitted)
+      description: >-
+        Required whenever `cargo anneal verify` emits a Receipt v3 JSON
+        (optional for receiptless crashes/ICEs or bundled skill issues). On
+        success, include `status`, `configuration`, `taint_reasons`,
+        `elaboration_sandbox`, `deferred`, `excluded_items` (when present),
+        `assumptions`, `correspondence_provenance`, and `capture_sha256`. On
+        failure refusal, include `status`, `phase`, `detail`, `taint_reasons`,
+        and `reason`, `hint`, and `elaboration_sandbox` (when present).
+      render: json
+    validations:
+      required: false
+
+  - type: textarea
+    id: expected_vs_observed
+    attributes:
+      label: Expected vs. observed behavior
+      description: >-
+        State expected Rust Reference / Miri behavior versus observed Anneal
+        behavior, citing exact `Trusted.*` or `Captured.lean` lines where
+        applicable.
+    validations:
+      required: true
+
+  - type: textarea
+    id: audit_summary
+    attributes:
+      label: Audit summary and AI authorship disclosure
+      description: >-
+        Summarize how the defect was found. If drafted with an AI agent,
+        include one visible AI authorship disclosure.
+    validations:
+      required: false
+
+  - type: checkboxes
+    id: preflight_checks
+    attributes:
+      label: Pre-submission checks
+      options:
+        - label: >-
+            I executed the minimal reproducer (or verified the cited bundled
+            skill section) above and confirmed this is not disclosed in Receipt
+            v3 and not a user-crate or `Spec.lean` bug.
+          required: true
+        - label: >-
+            This is neither an Anneal security/sandbox vulnerability nor an
+            unvetted Anneal soundness, audit-bypass, or correspondence hole
+            (route privately to https://g.co/vulnz; if unsure, report privately
+            first), nor an upstream `rustc`, LLVM, or Lean 4 bug (route
+            unvetted soundness or security-relevant compiler/kernel bugs
+            privately to Rust, LLVM, or Lean 4 security; file only vetted
+            non-soundness, non-security bugs on those upstream trackers).
+          required: true
+        - label: >-
+            The report and reproducer contain no proprietary code, credentials,
+            or internal-only identifiers.
+          required: true
