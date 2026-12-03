@@ -103,7 +103,7 @@ integration, publication, and stack locking or rebasing.
   every relaxation justification is sound. Any omission, mischaracterization, or
   unsound relaxation blocks merge or ready-for-review. For edits to governing
   docs, skills, review rules, or `AGENTS.md`, judge against the base rules (e.g.
-  via `git show <target_base>:anneal/AGENTS.md`) for conflicts, missing routing,
+  via `git show <target_base>:AGENTS.md`) for conflicts, missing routing,
   unintended authority expansion, or weakened checks.
 - **Documentation review:**
   <!-- docs-reviewer -->

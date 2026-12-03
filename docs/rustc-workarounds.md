@@ -193,7 +193,7 @@ Every PR that changes `COMPILER_COMMIT` (`trusted/rustc-capture/src/ir.rs`),
 (`flake.nix`) runs these steps, and reviewers check them under
 [`trust-review`](../skills/trust-review/SKILL.md#4-provenance-locks-manifests-and-packaged-bundles):
 
-1. **Inventory:** From `anneal/`, run
+1. **Inventory:** From the repository root, run
    `python3 -B ci/audit_rustc_workarounds.py --bump`, which prints every
    in-repo anchor grouped by issue as the step 4 table, and list every open
    sub-issue of the umbrella.

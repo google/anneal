@@ -7,7 +7,7 @@
 # This file may not be copied, modified, or distributed except according to
 # those terms.
 
-"""Fast deterministic check validating relative Markdown links across docs."""
+"""Fast check validating relative Markdown links and post-split path hygiene."""
 
 from __future__ import annotations
 
@@ -377,11 +377,110 @@ def check_docs_links(repo_root: Path) -> list[str]:
     return errors
 
 
+# Exempted from automated post-split `anneal/` path checks:
+# - docs/codex-review.md: intentionally contrasts pre-split monorepo and
+#   standalone repository layouts for automated path classification.
+# - docs/contributing/perf-tracking.md and
+#   docs/contributing/testing-architecture.md: live contributor architecture
+#   specs with extensive pre-split references deferred to dedicated PRs.
+# - docs/review-policy-design.md & docs/two-phase-bug-management.md: policy and
+#   bug-workflow documents with remaining legacy references deferred to focused
+#   follow-up PRs.
+_STALE_PATH_SKIP_DOCS = frozenset({
+    "docs/codex-review.md",
+    "docs/contributing/perf-tracking.md",
+    "docs/contributing/testing-architecture.md",
+    "docs/review-policy-design.md",
+    "docs/two-phase-bug-management.md",
+})
+_STALE_PATH_CI_FILES = (
+    "ci/anneal-lean-run",
+    "ci/check_mir_differential.py",
+    "ci/lean_run_tests/platform_fallbacks.py",
+    "ci/pr_preflight.py",
+)
+_BARE_ANNEAL_DIR_RE = re.compile(r"(?<![\w.-])(?:\.\.?/)*anneal/(?![\w./*-])")
+_GENERAL_STALE_ANNEAL_RE = re.compile(
+    r"(?<![\w.-])(?:\.\.?/)*anneal/"
+    r"(?!(?:records\.jsonl|proof-units\.json|semantics-detail\.jsonl|toolchain)(?![\w.-]))"
+    r"[\w.*-]+/?"
+)
+_UNSLASHED_MAIN_ZC_ANNEAL_RE = re.compile(
+    r"https://github\.com/google/zerocopy/(?:blob|tree)/main/anneal(?![\w./*-])"
+)
+_REMOVEPREFIX_ANNEAL_RE = re.compile(r'\.removeprefix\(\s*["\']anneal/["\']\s*\)')
+_BOX_ANNEAL_PREFIX_RE = re.compile(r"[├└]── $")
+_PINNED_ZC_ANNEAL_URL_RE = re.compile(
+    r"https://github\.com/google/zerocopy/(?:blob|tree)/(?:anneal-v[^/\s`)\"']+|[0-9a-f]{7,40})/$"
+)
+
+
+def _is_sanctioned_anneal_span(rel: str, line: str, start: int, end: int, kind: str) -> bool:
+    prefix = line[:start]
+    if prefix.endswith((
+        "share/",
+        ".cache/",
+        "$XDG_CACHE_HOME/",
+        "${XDG_CACHE_HOME}/",
+        "$XDG_CONFIG_HOME/",
+        "${XDG_CONFIG_HOME}/",
+        "github.com/google/",
+        "google.github.io/",
+    )):
+        return True
+    tok_start = max((line.rfind(ch, 0, start) for ch in " \t(`\x27\"[|"), default=-1) + 1
+    if _PINNED_ZC_ANNEAL_URL_RE.match(line[tok_start:start].lstrip("<")):
+        return True
+    if rel == "skills/source-control/SKILL.md":
+        for rm in _REMOVEPREFIX_ANNEAL_RE.finditer(line):
+            if rm.start() <= start and end <= rm.end():
+                return True
+    if rel == "docs/workspace-composition.md" and kind == "stale-bare-dir" and _BOX_ANNEAL_PREFIX_RE.search(prefix):
+        return True
+    return False
+
+
+def check_post_split_stale_paths(repo_root: Path) -> list[str]:
+    """Flag stale pre-split `anneal/` paths across cleaned docs, skills, and CI hints."""
+    errors: list[str] = []
+    targets: list[Path] = []
+    for doc in _collect_doc_files(repo_root):
+        rel = doc.relative_to(repo_root).as_posix()
+        if rel.startswith(("docs/", "skills/")) and rel not in _STALE_PATH_SKIP_DOCS:
+            targets.append(doc)
+    for rel in _STALE_PATH_CI_FILES:
+        p = repo_root / rel
+        if p.is_file() and not p.is_symlink():
+            targets.append(p)
+
+    for path in sorted(set(targets)):
+        rel = path.relative_to(repo_root).as_posix()
+        for line_no, line in enumerate(path.read_text(encoding="utf-8", errors="ignore").splitlines(), 1):
+            seen_starts: set[int] = set()
+            for kind, rx in (
+                ("stale-prefix", _GENERAL_STALE_ANNEAL_RE),
+                ("stale-bare-dir", _BARE_ANNEAL_DIR_RE),
+                ("stale-bare-dir", _UNSLASHED_MAIN_ZC_ANNEAL_RE),
+            ):
+                for m in rx.finditer(line):
+                    if m.start() in seen_starts:
+                        continue
+                    if _is_sanctioned_anneal_span(rel, line, m.start(), m.end(), kind):
+                        seen_starts.add(m.start())
+                        continue
+                    seen_starts.add(m.start())
+                    errors.append(
+                        f"{rel}:{line_no}:{m.start() + 1}: [{kind}] stale pre-split path `{m.group(0)}`"
+                    )
+    return errors
+
+
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description="Fast relative Markdown link checker")
+    ap = argparse.ArgumentParser(description="Fast relative Markdown link and post-split path checker")
     ap.add_argument("--repo-root", default=str(REPO_ROOT))
     args = ap.parse_args(argv)
-    errs = check_docs_links(Path(args.repo_root).resolve())
+    root = Path(args.repo_root).resolve()
+    errs = check_docs_links(root) + check_post_split_stale_paths(root)
     if errs:
         for e in errs:
             print(f"ERROR: {e}", file=sys.stderr)

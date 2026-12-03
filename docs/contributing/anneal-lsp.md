@@ -15,7 +15,7 @@ server.
 ## Why It Exists
 
 Anneal verification units (`request.json`) and library trees under
-`anneal/theory/` omit `lakefile.toml` and `.lake/` directories. Standard
+`theory/` omit `lakefile.toml` and `.lake/` directories. Standard
 `lake serve` editor sessions therefore fail to resolve imports such as
 `Expected`, `Captured`, `Trusted.*`, and `Anneal.*`.
 
@@ -33,7 +33,7 @@ when both sit in the same directory):
    `--ro-bind` read-only (pass `--no-sandbox` for initial `.lake/` creation
    or dependency updates).
 3. **Standalone Lean directories** fall back to the `.git` root (or file parent
-   directory), adding in-tree `anneal/` subdirs (`theory`, `trusted/lean`,
+   directory), adding in-tree subdirs (`theory`, `trusted/lean`,
    `correspondence`, `trusted/audit`) and any installed bundle's
    `share/anneal/prebuilt` (`/lib`) paths (guiding users to `cargo anneal setup`
    or `ci/prebuild_bundled_oleans.py` when prebuilt `.olean`s are absent).

@@ -313,6 +313,75 @@ class TestFastChecks(unittest.TestCase):
             self.assertTrue(any("missing4.md" in e for e in errs), errs)
             self.assertTrue(any("missing5.md" in e for e in errs), errs)
 
+    def test_stale_post_split_anneal_paths_and_sanctioned_exemptions(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            (root / "docs").mkdir(parents=True)
+            (root / "skills" / "source-control").mkdir(parents=True)
+            (root / "ci").mkdir(parents=True)
+            (root / "theory").mkdir(parents=True)
+
+            # Live cleaned surfaces reject stale monorepo paths and bare
+            # `anneal/` directories, including slash-preceded unpinned links.
+            (root / "docs" / "guide.md").write_text(
+                "Run from `anneal/` or inspect `anneal/theory/bundle-manifest.json` or `anneal/**`.\n"
+                "Catch `https://github.com/google/zerocopy/blob/main/anneal/docs/alpha.md`, "
+                "`https://github.com/google/zerocopy/tree/main/anneal`, and `zerocopy/anneal/trusted/`.\n"
+                "Allow installed `share/anneal/theory/bundle-manifest.json`, "
+                "`~/.cache/anneal/x`, `${XDG_CACHE_HOME}/anneal/`, `$XDG_CACHE_HOME/anneal/`, "
+                "`https://google.github.io/anneal/`, `https://github.com/google/anneal/issues/1`, "
+                "`https://github.com/google/zerocopy/blob/anneal-v0.2.0/anneal/docs/alpha.md`, and "
+                "`https://github.com/google/zerocopy/tree/ec75fb464cda7b18581faa83a6a82d0dfdf422d9/anneal/v1`.\n"
+                "Also allow `anneal/records.jsonl` benchmark artifacts.\n",
+                encoding="utf-8",
+            )
+            (root / "docs" / "workspace-composition.md").write_text(
+                "├── anneal/\n"
+                "├── anneal/docs/\n",
+                encoding="utf-8",
+            )
+            (root / "skills" / "source-control" / "SKILL.md").write_text(
+                'Strip `.removeprefix("anneal/")` cleanly, never `anneal/AGENTS.md`.\n',
+                encoding="utf-8",
+            )
+            (root / "ci" / "anneal-lean-run").write_text(
+                "# see `anneal/skills/proof-scaling/SKILL.md`\n",
+                encoding="utf-8",
+            )
+
+            errs = docs_chk.check_post_split_stale_paths(root)
+            self.assertEqual(len(errs), 9, errs)
+            self.assertEqual(sum(1 for e in errs if "`anneal/**`" in e), 1, errs)
+            self.assertTrue(any("docs/guide.md:1:" in e and "stale-bare-dir" in e for e in errs), errs)
+            self.assertTrue(any("docs/guide.md:1:" in e and "anneal/theory/" in e for e in errs), errs)
+            self.assertTrue(any("docs/guide.md:1:" in e and "anneal/**" in e for e in errs), errs)
+            self.assertTrue(any("docs/guide.md:2:" in e and "anneal/docs/" in e for e in errs), errs)
+            self.assertTrue(any("docs/guide.md:2:" in e and "tree/main/anneal`" in e for e in errs), errs)
+            self.assertTrue(any("docs/guide.md:2:" in e and "anneal/trusted/" in e for e in errs), errs)
+            self.assertTrue(any("docs/workspace-composition.md:2:" in e and "anneal/docs/" in e for e in errs), errs)
+            self.assertTrue(any("skills/source-control/SKILL.md:1:" in e and "anneal/AGENTS.md" in e for e in errs), errs)
+            self.assertTrue(any("ci/anneal-lean-run:1:" in e and "anneal/skills/" in e for e in errs), errs)
+            self.assertFalse(
+                any(
+                    tok in e
+                    for e in errs
+                    for tok in (
+                        "share/anneal",
+                        ".cache/anneal",
+                        "$XDG_CACHE_HOME",
+                        "XDG_CACHE_HOME",
+                        "google.github.io/anneal",
+                        "google/anneal/issues",
+                        "anneal-v0.2.0",
+                        "ec75fb464cda7b18581faa83a6a82d0dfdf422d9",
+                        "records.jsonl",
+                        "removeprefix",
+                        "workspace-composition.md:1:",
+                    )
+                ),
+                errs,
+            )
+
     def test_runner_handles_non_utf8_sys_executable_and_grandchild_timeout(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = pathlib.Path(td)

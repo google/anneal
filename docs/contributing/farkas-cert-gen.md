@@ -19,7 +19,7 @@ Use `Anneal.LinearArith` together with `ci/farkas_cert_gen.py` when:
 1. A lemma depends on **multi-variable linear `Nat`/`Int` inequalities**
    (bounds chaining, slice-offset arithmetic, or alignment/parity cuts like
    `2 * i <= 2 * n + 1` and `2 * n + 1 <= 2 * i`).
-2. `omega` is **disallowed** (such as inside Pass-1 `anneal/theory/` modules
+2. `omega` is **disallowed** (such as inside Pass-1 `theory/` modules
    or `prelude` + `Init.*`-only target proofs) or kernel tactic reduction
    stalls on algebraic case splits.
 
@@ -64,7 +64,7 @@ constant.
 
 ## How to Use
 
-1. From `anneal/`, run `ci/farkas_cert_gen.py` (hoist
+1. From the repository root, run `ci/farkas_cert_gen.py` (hoist
    `import Anneal.LinearArith` and `open Anneal.LinearArith` to file top in
    your Lean module):
 
@@ -78,6 +78,6 @@ python3 ci/farkas_cert_gen.py \
 ```
 
 2. Paste the emitted `NatCutGoal`/`IntCutGoal`, `List CutStep`, and `theorem`
-   into your `Proof.lean` (or `anneal/theory/` module). Lean's kernel verifies
+   into your `Proof.lean` (or `theory/` module). Lean's kernel verifies
    the certificate via `rfl` inside `checkNatCutGoal_sound` or
    `checkIntCutGoal_sound` (wrap `1 <= 0` contradictions with `nomatch`).

@@ -3103,7 +3103,7 @@ def run_bounded_command(
                                 "  Remediation: Inspect slow goals interactively "
                                 "in Lean 4 LSP and apply the proof-scaling "
                                 "patterns in "
-                                "`anneal/skills/proof-scaling/SKILL.md` "
+                                "`skills/proof-scaling/SKILL.md` "
                                 "(`@[irreducible]` barriers, `Anneal.SpineForce`, "
                                 "`Anneal.PTree`).\n"
                             )
@@ -3533,7 +3533,7 @@ def run_bounded_command(
                             "could thrash host swap.\n"
                             "  Remediation: Apply the algebraic "
                             "representation shifts and kernel reduction "
-                            "controls in `anneal/skills/proof-scaling/SKILL.md` "
+                            "controls in `skills/proof-scaling/SKILL.md` "
                             "(`@[irreducible]` barriers, `Anneal.SpineForce`, "
                             "`Anneal.PTree`).\n"
                         )
@@ -3558,7 +3558,7 @@ def run_bounded_command(
                             f"{cg_snap}"
                             "  Remediation: If caused by memory exhaustion, "
                             "apply the proof-scaling patterns in "
-                            "`anneal/skills/proof-scaling/SKILL.md` "
+                            "`skills/proof-scaling/SKILL.md` "
                             "(`@[irreducible]` barriers, `Anneal.SpineForce`, "
                             "`Anneal.PTree`).\n"
                         )
@@ -3581,7 +3581,7 @@ def run_bounded_command(
                             f"{cg_snap}"
                             "  Remediation: Inspect proof memory usage and "
                             "apply the proof-scaling patterns in "
-                            "`anneal/skills/proof-scaling/SKILL.md` "
+                            "`skills/proof-scaling/SKILL.md` "
                             "(`@[irreducible]` barriers, `Anneal.SpineForce`, "
                             "`Anneal.PTree`).\n"
                         )

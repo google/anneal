@@ -12,10 +12,10 @@ those terms. -->
 >
 > **Shipped today (Stage 0 alpha,
 > [`#32`](https://github.com/google/anneal/issues/32)):**
-> Core `anneal/` has zero dependency on Aeneas or Mathlib and verifies small
+> Core Anneal has zero dependency on Aeneas or Mathlib and verifies small
 > scalar Rust crates on Lean `v4.35.0` (see [alpha guide](../alpha.md)).
 >
-> **Planned architecture described here:** `anneal/interop/aeneas-bridge/` is
+> **Planned architecture described here:** `interop/aeneas-bridge/` is
 > an opt-in, zero-TCB interoperability package sequenced after Lean toolchain
 > alignment ([`#30`](https://github.com/google/anneal/issues/30)) and
 > MIR Profile v2+ slice, borrow, endianness, and abort support
@@ -37,10 +37,10 @@ rather than an `axiom`, nothing links the hand-written Lean `def` to the real
 Rust implementation: a missing bounds check, wrong byte order, or `unsafe` UB
 in the Rust leaf silently invalidates the Aeneas caller proof.
 
-`anneal/interop/aeneas-bridge/` closes this correspondence gap inside Lean 4
+`interop/aeneas-bridge/` closes this correspondence gap inside Lean 4
 with **zero additions to Anneal's Trusted Computing Base** (`0` LOC added to
-`anneal/trusted/lean/`, `anneal/trusted/audit/`, or
-`anneal/trusted/rustc-capture/`) and **zero custom Lean axioms**:
+`trusted/lean/`, `trusted/audit/`, or
+`trusted/rustc-capture/`) and **zero custom Lean axioms**:
 
 1. **Constructive `FunsExternal.lean`:** Author the external leaf as a
    constructive pure Lean `def leaf_fn : α -> Aeneas.Std.Result β` with its
@@ -56,14 +56,14 @@ with **zero additions to Anneal's Trusted Computing Base** (`0` LOC added to
    `con-ron`, `lake check --paranoid`) strictly within
    `{propext, Classical.choice, Quot.sound}`.
 
-### Opt-in package layout (`anneal/interop/aeneas-bridge/`)
+### Opt-in package layout (`interop/aeneas-bridge/`)
 
-Core `anneal/` never depends on Aeneas or `mathlib4`. The bridge lives in an
+Core Anneal never depends on Aeneas or `mathlib4`. The bridge lives in an
 isolated opt-in Lake package excluded from default `cargo anneal` builds and
 validated in a dedicated optional CI job:
 
 ```text
-anneal/interop/aeneas-bridge/
+interop/aeneas-bridge/
 ├── lean-toolchain               # Shared pinned Lean version (matching Aeneas)
 ├── lakefile.toml                # Requires anneal_trusted and aeneas
 ├── AnnealAeneasBridge.lean      # Root module barrel (`module`, `public import`)
@@ -198,7 +198,7 @@ and preserves the surrounding frame.
 ## 4. MIR Profile and toolchain prerequisites
 
 Core Anneal currently operates on the Stage 0 scalar MIR profile (`v4.35.0`).
-Executing real Rust leaves through `anneal/interop/aeneas-bridge/` requires
+Executing real Rust leaves through `interop/aeneas-bridge/` requires
 four upstream prerequisites:
 
 1. **Parameterized target endianness (`Program.targetEndian`):** MIR Profile v1

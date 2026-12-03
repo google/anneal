@@ -338,8 +338,8 @@ bounds check, skips move deinitialization, or disables a forbidden-import ban,
 become provable.
 
 To catch silent guard erosion automatically in CI, Anneal's defense-in-depth
-methodology introduces **`anneal/ci/check_guard_mutation.py`** (alongside
-dedicated negative refutation fixtures outside `anneal/trusted/`):
+methodology introduces **`ci/check_guard_mutation.py`** (alongside
+dedicated negative refutation fixtures outside `trusted/`):
 
 1. **Explicit guard catalog:** Enumerates individual UB and admission guards
    across all eleven guard-bearing `Trusted/MirSemantics/` modules

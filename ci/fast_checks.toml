@@ -21,6 +21,6 @@ budget_sec = 10
 
 [[checks]]
 id = "docs-and-agents-path-sync"
-description = "Validate relative Markdown links across tracked *.md files outside vendor/ and experimental/"
+description = "Validate relative Markdown links and post-split path hygiene across tracked docs, skills, and checked CI hints"
 command = ["python3", "-I", "-B", "ci/check_fast_docs_path_sync.py"]
 budget_sec = 10

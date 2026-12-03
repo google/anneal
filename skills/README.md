@@ -47,7 +47,7 @@ differ.
 
 Use this table with the
 [`Required skills`](../AGENTS.md#required-skills) rules. Paths in code
-spans below are relative to `anneal/`.
+spans below are relative to the repository root.
 
 | Activity | Required skills |
 | :--- | :--- |

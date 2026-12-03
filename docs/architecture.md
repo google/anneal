@@ -527,7 +527,7 @@ mechanism that Pass 2 applies to `correspondence/`.
 
 ## Repository layout
 
-The MIR-based workspace is rooted at [`anneal/`](../). See the developer
+The Anneal workspace is rooted at the [repository root](../). See the developer
 guide for the [historical workspaces](README.md#historical-workspaces).
 
 The layout below shows where trust-boundary components, proof theory, and
@@ -535,7 +535,7 @@ correspondence checks live. Entries marked `[planned]` show future
 subdivisions for language-agnostic machinery and Rust-specific semantics.
 
 ```text
-anneal/
+.
 ├── trusted/                        # Human-audited Trusted Computing Base (TCB)
 │   ├── root-manifest.sha256        # SHA-256 pins for workspace & Nix manifests
 │   ├── rustc-capture/              # Stage 1: rustc_driver scaffold

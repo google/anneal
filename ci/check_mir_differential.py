@@ -11915,7 +11915,7 @@ def main(argv: list[str] | None = None) -> int:
         "--anneal-root",
         type=Path,
         default=_default_anneal_root(),
-        help="Path to the anneal/ workspace root.",
+        help="Path to the Anneal repository root.",
     )
     parser.add_argument("--manifest", type=Path, help="Override differential manifest.")
     parser.add_argument(

@@ -16,7 +16,7 @@ issues, public-sink leaks, and open-PR file overlaps before pushing (intended
 for local developer use; not a CI workflow gate; never checks out or executes
 candidate code):
 
-1. Deterministic PR hygiene (`anneal/ci/check_pr_hygiene.py`), default-on
+1. Deterministic PR hygiene (`ci/check_pr_hygiene.py`), default-on
    `@google.com` author/committer email check (`--no-cla-email-check` to opt
    out for external forks), and per-commit public-repository leak scanning
    across every linear commit message, per-commit added diff lines (merge

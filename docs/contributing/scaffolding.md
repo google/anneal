@@ -120,7 +120,7 @@ vendored `rust-src` sources. Because `.#omnibus-archive` omits `miri`,
 paths from `.#rust-toolchain` into `$install_root/rust` (and validate via
 `ci/check_bundle_tree.py` with `--cache-root "$scaffold_root/cache"`,
 `--discover-single`, and `--require-miri`) before running
-`cargo test --workspace` from `anneal/`:
+`cargo test --workspace` from the repository root:
 
 ```bash
 nix build .#rust-toolchain --max-jobs 1 --cores 4 \
@@ -190,7 +190,8 @@ caller-supplied `ANNEAL_TEST_SOURCE_REVISION` label (record `+worktree` and
 retain `git diff` when uncommitted edits exist; this label does not attest
 artifact provenance), and **either** `ANNEAL_TEST_ARCHIVE` (extracts a fresh
 test-owned installation per run) **or** `ANNEAL_TEST_INSTALL_ROOT` (reuses an
-existing installation without exercising archive installation). From `anneal/`:
+existing installation without exercising archive installation). From the
+repository root:
 
 ```bash
 source_revision="$(git rev-parse HEAD)"
@@ -300,7 +301,7 @@ aside any partial `installation/` directory inside `<copy>` before retrying.
 
 ## Check packaging and static checks
 
-Check `cargo-anneal` crate packaging and task markers from `anneal/`:
+Check `cargo-anneal` crate packaging and task markers from the repository root:
 
 ```bash
 cargo run --locked -p cargo-anneal --example regenerate_bundle -- --root . --stage-package

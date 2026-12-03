@@ -24,7 +24,7 @@ those terms. -->
 > `Trusted.MirSemantics.Contract` (`EffectMask`, `FnContract`,
 > `ContractSignature`, `BodyContractSatisfied`, `ContractPreInhabited`,
 > `ContractEntry`, `ContractSpecs`, `scalarAsInt`); the standalone Rust-syntax
-> lowering (`anneal/tools/anneal-spec`); and `autoImplicit false` /
+> lowering (`tools/anneal-spec`); and `autoImplicit false` /
 > `relaxedAutoImplicit false` for specification modules, enforced by both
 > `"spec-preflight"` and Lean compilation.
 >

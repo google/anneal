@@ -379,8 +379,8 @@ universal Git-tracked lockfile. Anneal separates manifests into three layers:
 
 | Layer | Path | Tracked in Git? | Role |
 | :--- | :--- | :---: | :--- |
-| **Layer 1: Cargo theory bundle** | [`anneal/theory/bundle-manifest.json`](../../theory/bundle-manifest.json) | Yes (shipped) | Sorted SHA-256 opt-in source list embedded as pure JSON into self-contained `cargo-anneal` ([`#4111`](https://github.com/google/zerocopy/pull/4111)). |
-| **Layer 2: Portable module DAG** | `anneal/theory/theory-dag.json` (target) | Yes | ABI-free source and import DAG over `Trusted.*` and `Anneal.*` modules, projected into build definitions for Bazel, Soong, GN, Buck2, and other systems without build-time `lake`. |
+| **Layer 1: Cargo theory bundle** | [`theory/bundle-manifest.json`](../../theory/bundle-manifest.json) | Yes (shipped) | Sorted SHA-256 opt-in source list embedded as pure JSON into self-contained `cargo-anneal` ([`#4111`](https://github.com/google/zerocopy/pull/4111)). |
+| **Layer 2: Portable module DAG** | `theory/theory-dag.json` (target) | Yes | ABI-free source and import DAG over `Trusted.*` and `Anneal.*` modules, projected into build definitions for Bazel, Soong, GN, Buck2, and other systems without build-time `lake`. |
 | **Layer 3: Per-ABI compiled lock** | `theory-artifacts.<abi>.lock.json` (target, optional) | No (release/cache) | Maps compiled `.olean*` / `.ir*` digests and `init_primitives_cone.ndjson` digests for a specific `(lean_version, build_flags, host_arch)` tuple. |
 
 ### Lean `v4.35.0` pin and compatibility window

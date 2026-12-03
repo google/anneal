@@ -9,8 +9,8 @@ those terms. -->
 # Out-of-Tree Modules (`verify rustc`) and `ExtGateKit`
 
 Downstream Rust crates can supply project-specific specification models and
-external witness checkers outside `anneal/` via `--spec-file` and `--proof-file`
-without editing `anneal/trusted/` or `anneal/theory/bundle-manifest.json`, and
+external witness checkers outside Anneal via `--spec-file` and `--proof-file`
+without editing `trusted/` or `theory/bundle-manifest.json`, and
 both in-tree and out-of-tree proof authors can build reusable gates and dialect
 rule packs with
 [`Anneal.Hybrid.ExtGateKit`](../theory/Anneal/Hybrid/ExtGateKit.lean).

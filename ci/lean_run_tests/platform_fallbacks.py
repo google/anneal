@@ -111,7 +111,7 @@ class TestCrossPlatformAndNonSystemdFallback(unittest.TestCase):
             rc_oom = alr.main(["--mode", "file", "--no-slot-lock", "--", "sh", "-c", "exit 137"])
         self.assertEqual(rc_oom, 137)
         oom_err = err_buf.getvalue()
-        self.assertIn("anneal/skills/proof-scaling/SKILL.md", oom_err)
+        self.assertIn("`skills/proof-scaling/SKILL.md`", oom_err)
         self.assertIn("no cgroup MemoryMax was active", oom_err)
 
     def test_non_systemd_probe_omits_hard_ram_cap_and_warns_on_memory_max(self) -> None:
