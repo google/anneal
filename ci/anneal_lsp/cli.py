@@ -32,7 +32,13 @@ import time
 from typing import Any
 
 from .client import caller_homes
-from .discovery import discover_workspace, find_lean_binary, validate_no_symlink_target
+from .diagnose import diagnose_progress
+from .discovery import (
+    discover_workspace,
+    find_lean_binary,
+    find_lean_binary_optional,
+    validate_no_symlink_target,
+)
 from .proof_health import format_health_report, scan_path
 from .workspace import WorkspacePool
 
@@ -653,6 +659,14 @@ def build_parser() -> argparse.ArgumentParser:
     hl.add_argument("--advisories", action="store_true", default=False)
     hl.add_argument("--strict", action="store_true", default=False)
     sub.add_parser("restart", parents=[common]).add_argument("root", nargs="?", default="all")
+    dg = sub.add_parser("diagnose", parents=[common])
+    dg.add_argument("file", nargs="?", default=None)
+    dg.add_argument("--receipt", default=None)
+    dg.add_argument("--timing-sidecar", default=None)
+    dg.add_argument("--budget", type=float, default=0.0)
+    dg.add_argument("--stall-window", type=float, default=0.0)
+    dg.add_argument("--range-stall-age", type=float, default=0.0)
+    dg.add_argument("--memory-mb", type=int, default=None)
     sub.add_parser("mcp", parents=[common])
     sub.add_parser("daemon", parents=[common]).add_argument("--socket", default=None)
     sub.add_parser("stop-daemon", parents=[common]).add_argument("--socket", default=None)
@@ -702,6 +716,80 @@ def main(argv: list[str] | None = None) -> int:
                 for k, v in asdict(ctx).items()
             }
             print(json.dumps(ser, indent=2))
+            return 0
+        if ns.cmd == "diagnose":
+            homes = caller_homes()
+            ch_lex = Path(os.path.abspath(str(homes[0].expanduser()))) if homes else None
+            art_raw = (
+                _abs_lex(ns.artifacts)
+                if ns.artifacts
+                else os.environ.get("ANNEAL_LSP_ARTIFACTS", "").strip() or None
+            )
+            art_valid = (
+                validate_no_symlink_target(art_raw, home=ch_lex, kind="artifacts")
+                if art_raw
+                else None
+            )
+            hint_path: Path | None = None
+            if ns.file:
+                hint_path = validate_no_symlink_target(
+                    ns.file, home=ch_lex, kind="Lean target"
+                )
+                if hint_path.suffix != ".lean":
+                    raise ValueError(
+                        f"Expected a `.lean` target file, got `{hint_path}`."
+                    )
+            elif art_valid is not None:
+                hint_path = art_valid / "authored" / "Proof.lean"
+            raw_lp = list(ns.lean_path)
+            for var in ("ANNEAL_LSP_LEAN_PATH", "LEAN_PATH"):
+                if ev := os.environ.get(var, "").strip():
+                    raw_lp.extend(
+                        x.strip() for x in ev.split(os.pathsep) if x.strip()
+                    )
+            lean_paths = [
+                validate_no_symlink_target(
+                    _abs_lex(p), home=ch_lex, kind="LEAN_PATH entry"
+                )
+                for p in raw_lp
+            ]
+            raw_src = os.environ.get("LEAN_SRC_PATH", "").strip()
+            lean_src_paths = [
+                validate_no_symlink_target(
+                    _abs_lex(p), home=ch_lex, kind="LEAN_SRC_PATH entry"
+                )
+                for p in raw_src.split(os.pathsep)
+                if p.strip()
+            ]
+            if ns.memory_mb is not None:
+                mem_mb = max(256, int(ns.memory_mb))
+            elif (
+                (rm := os.environ.get("ANNEAL_LSP_MEMORY_MB", "").strip()).isascii()
+                and rm.isdigit()
+            ):
+                mem_mb = max(256, int(rm))
+            else:
+                mem_mb = 4096
+            exp_lean, exp_lake = find_lean_binary_optional(
+                start=hint_path, use_env=True, home=ch_lex
+            )
+            res = diagnose_progress(
+                file=hint_path,
+                artifacts_dir=art_valid,
+                receipt=ns.receipt,
+                timing_sidecar=ns.timing_sidecar,
+                explicit_lean=exp_lean,
+                explicit_lake=exp_lake,
+                extra_lean_path=lean_paths,
+                extra_lean_src_path=lean_src_paths,
+                caller_home=ch_lex,
+                budget=ns.budget,
+                stall_window=ns.stall_window,
+                range_stall_age=ns.range_stall_age,
+                memory_mb=mem_mb,
+                sandbox=sandbox,
+            )
+            print(json.dumps(res, indent=2) if ns.json else res.get("text", ""))
             return 0
         raw = {k: v for k, v in vars(ns).items()
                if k not in ("cmd", "json", "direct", "no_sandbox", "artifacts") and v is not None}
