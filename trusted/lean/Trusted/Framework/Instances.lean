@@ -48,26 +48,9 @@ Connects `Trusted.Framework.ExecutionModel` and `FnContract` directly to
    WHNF overhead.
 -/
 
-/-- Function calling-convention ABI tag, corresponding to the admitted
-`ExternAbi::Rust` variant in `compiler/rustc_abi/src/extern_abi.rs` lines
-20-32 (`rust-lang/rust` commit `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`):
-
-```rust
-pub enum ExternAbi {
-    ...
-    /// that's us!
-    Rust,
-```
-
-Only `rust` (`ExternAbi::Rust`, `extern "Rust"`) is admitted by
-`anneal-rustc-capture`; foreign ABI constructors will be added once
-`Trusted.MirAst.Body` records per-body ABIs. -/
-inductive AbiKind where
-  | rust
-
-/-- Structural equality on `AbiKind` without `Decidable` synthesis. -/
-def AbiKind.beq : AbiKind → AbiKind → Bool
-  | .rust, .rust => true
+-- Re-export `Trusted.MirAst.AbiKind` under `Trusted.Framework` for callers
+-- importing only `Trusted.Framework.Instances`.
+export Trusted.MirAst (AbiKind)
 
 /-- Mandatory MIR signature pinned on every contract, stub, and refutation
 entry, checking `isUnsafe`, calling convention `abi`, parameter types
@@ -78,14 +61,12 @@ structure MirSignature where
   params   : List MirTy
   ret      : MirTy
 
-/-- Validate a captured `Body` against `sig`. Until `Trusted.MirAst.Body`
-records per-body foreign ABIs (`anneal-rustc-capture` rejects
-`abi != ExternAbi::Rust` at extraction time), only `AbiKind.rust` matches
-admitted captured bodies. -/
+/-- Validate a captured `Body` against `sig`, comparing `body.abi` against
+`sig.abi` in addition to `isUnsafe`, parameter types, and return type. -/
 noncomputable def bodyMatchesMirSignature (body : Body)
     (sig : MirSignature) : Bool :=
   (body.isUnsafe == sig.isUnsafe) &&
-    AbiKind.beq .rust sig.abi &&
+    AbiKind.beq body.abi sig.abi &&
     Nat.beq body.argumentCount sig.params.length &&
     MirTy.beqList ((body.locals.drop 1).take body.argumentCount) sig.params &&
     match body.locals with

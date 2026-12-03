@@ -2802,22 +2802,48 @@ pub enum AssertKind {
     NullPtrDeref,
 }
 
+/// Reason a MIR `UnwindAction::Terminate` edge aborts execution, matching
+/// `rustc_middle::mir::UnwindTerminateReason` in
+/// `compiler/rustc_middle/src/mir/syntax.rs` (`rust-lang/rust` commit
+/// `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UnwindTerminateReason {
+    Abi,
+    InCleanup,
+}
+
 /// Unwind action of a captured `Assert` or returning call, matching the
-/// non-cleanup constructors of `Trusted.MirAst.UnwindAction` 1:1.
+/// non-cleanup constructors of `Trusted.MirAst.UnwindAction` 1:1 while
+/// preserving rustc's `UnwindTerminateReason` in the capture IR/JSON.
 ///
 /// Upstream `UnwindAction::Continue` is "No action is to be taken. Continue
 /// unwinding.", `Unreachable` "Triggers undefined behavior if unwind
 /// happens.", and `Terminate(UnwindTerminateReason)` "Terminates the
-/// execution if unwind happens." The terminate reason is not recorded
-/// because the Lean AST has no reason field. `Cleanup(BasicBlock)` is refused
-/// at capture time and has no variant here.
+/// execution if unwind happens." `Cleanup(BasicBlock)` is refused at capture
+/// time and has no variant here.
 /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/mir/syntax.rs#L1027-L1055
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum UnwindAction {
     Continue,
     Unreachable,
-    Terminate,
+    Terminate { reason: UnwindTerminateReason },
+}
+
+impl Serialize for UnwindAction {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+        match self {
+            Self::Continue => serializer.serialize_str("continue"),
+            Self::Unreachable => serializer.serialize_str("unreachable"),
+            Self::Terminate { reason } => {
+                let mut map = serializer.serialize_map(Some(2))?;
+                map.serialize_entry("kind", "terminate")?;
+                map.serialize_entry("reason", reason)?;
+                map.end()
+            }
+        }
+    }
 }
 
 impl UnwindAction {
@@ -2826,7 +2852,37 @@ impl UnwindAction {
         match self {
             Self::Continue => "continue_",
             Self::Unreachable => "unreachable",
-            Self::Terminate => "terminate",
+            Self::Terminate { .. } => "terminate",
+        }
+    }
+}
+
+/// Function calling-convention ABI tag matching `Trusted.MirAst.AbiKind`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum AbiKind {
+    #[default]
+    Rust,
+    C {
+        unwind: bool,
+    },
+    System {
+        unwind: bool,
+    },
+}
+
+impl AbiKind {
+    pub const fn is_rust(&self) -> bool {
+        matches!(self, Self::Rust)
+    }
+
+    pub const fn lean_expr(self) -> &'static str {
+        match self {
+            Self::Rust => "Trusted.MirAst.AbiKind.rust",
+            Self::C { unwind: false } => "(Trusted.MirAst.AbiKind.c false)",
+            Self::C { unwind: true } => "(Trusted.MirAst.AbiKind.c true)",
+            Self::System { unwind: false } => "(Trusted.MirAst.AbiKind.system false)",
+            Self::System { unwind: true } => "(Trusted.MirAst.AbiKind.system true)",
         }
     }
 }
@@ -3928,6 +3984,12 @@ pub struct Body {
     /// v5 captures keep their exact serialized bytes.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     is_external: bool,
+    /// Calling convention of this body (`Trusted.MirAst.Body.abi`). Omitted
+    /// from `capture.json` when `AbiKind::Rust` so existing Schema v5 captures
+    /// keep their exact serialized bytes; emitted explicitly in `Captured.lean`
+    /// on every body.
+    #[serde(default, skip_serializing_if = "AbiKind::is_rust")]
+    abi: AbiKind,
     /// Intra-crate static `ty::FnDef` callee identities extracted from MIR
     /// assign-rvalue operands and call/branch/assert terminators for Tarjan SCC
     /// `.olean` sharding. Omitted from `capture.json` and projected into
@@ -3974,6 +4036,7 @@ impl Body {
             blocks: Vec::new(),
             identity,
             is_external: true,
+            abi: AbiKind::Rust,
             callees: BTreeSet::new(),
         })
     }
@@ -3985,16 +4048,18 @@ impl Body {
         blocks: Vec<Block>,
         identity: String,
     ) -> Result<Self, String> {
-        Self::try_new_with_callees(
+        Self::try_new_with_callees_and_abi(
             arg_count,
             is_unsafe,
             local_tys,
             blocks,
             identity,
             BTreeSet::new(),
+            AbiKind::Rust,
         )
     }
 
+    #[cfg(test)]
     pub fn try_new_with_callees(
         arg_count: usize,
         is_unsafe: bool,
@@ -4002,6 +4067,26 @@ impl Body {
         blocks: Vec<Block>,
         identity: String,
         callees: BTreeSet<String>,
+    ) -> Result<Self, String> {
+        Self::try_new_with_callees_and_abi(
+            arg_count,
+            is_unsafe,
+            local_tys,
+            blocks,
+            identity,
+            callees,
+            AbiKind::Rust,
+        )
+    }
+
+    pub fn try_new_with_callees_and_abi(
+        arg_count: usize,
+        is_unsafe: bool,
+        local_tys: Vec<Ty>,
+        blocks: Vec<Block>,
+        identity: String,
+        callees: BTreeSet<String>,
+        abi: AbiKind,
     ) -> Result<Self, String> {
         if identity.is_empty() {
             return Err("captured function identity must not be empty".into());
@@ -5904,6 +5989,7 @@ impl Body {
             blocks,
             identity,
             is_external: false,
+            abi,
             callees,
         })
     }
@@ -5918,6 +6004,10 @@ impl Body {
 
     pub fn is_external(&self) -> bool {
         self.is_external
+    }
+
+    pub const fn abi(&self) -> AbiKind {
+        self.abi
     }
 
     pub fn local_tys(&self) -> &[Ty] {
@@ -6631,6 +6721,12 @@ pub struct Configuration {
     /// Omitted when empty so default captures keep their exact manifest bytes.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub assumed_stubs: Vec<String>,
+    /// True only when `--allow-foreign-exports` was explicitly passed to
+    /// `anneal-rustc-capture` to admit non-variadic, non-unwinding foreign-ABI
+    /// export definitions and emit `ffi_exports.json`. Omitted when false so
+    /// default Rust-only captures keep their exact manifest bytes.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub allow_foreign_exports: bool,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -13188,7 +13284,7 @@ mod tests {
                     args: vec![Operand::Copy { local: 1 }, Operand::Copy { local: 2 }],
                     dst: 0,
                     target: Some(1),
-                    unwind: UnwindAction::Terminate,
+                    unwind: UnwindAction::Terminate { reason: UnwindTerminateReason::Abi },
                 },
                 "rust-path-v1::differ",
             )

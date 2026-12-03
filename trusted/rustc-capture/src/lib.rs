@@ -34,6 +34,7 @@ mod capture;
 mod ctfe;
 mod driver;
 mod extract;
+mod ffi_exports;
 mod identity;
 mod ir;
 mod lean;
@@ -235,6 +236,12 @@ pub struct Args {
         conflicts_with = "stdlib_crate"
     )]
     allow_unstable_feature: Vec<String>,
+    /// Admit non-variadic, non-unwinding `extern "C"` (and Linux
+    /// `extern "system"`) export definitions and emit `ffi_exports.json`.
+    /// Callers must pass this opt-in explicitly only when they consume
+    /// `ffi_exports.json` and enforce foreign-entry contract obligations.
+    #[arg(long, conflicts_with = "stdlib_crate")]
+    allow_foreign_exports: bool,
 }
 
 fn parse_nonzero_usize(raw: &str) -> Result<usize, String> {
@@ -605,7 +612,8 @@ fn run(mut args: Args) -> Result<serde_json::Value, Failure> {
     shard_config.validate().map_err(Failure::tool)?;
     let verify_shard_plan =
         resolve_verify_shard_plan(args.verify_shard_plan.take(), &mut resolver)?;
-    let mut manifest = capture::run(&args, &declared_env, &sysroot, &verified)?;
+    let capture::CaptureArtifacts { mut manifest, ffi_exports } =
+        capture::run(&args, &declared_env, &sysroot, &verified)?;
     let prepared_shards =
         shard::maybe_shard_manifest(&mut manifest, shard_config).map_err(Failure::tool)?;
     if let Some(ref plan_path) = verify_shard_plan {
@@ -621,21 +629,31 @@ fn run(mut args: Args) -> Result<serde_json::Value, Failure> {
     }
     let json =
         serde_json::to_vec_pretty(&manifest).map_err(|error| Failure::tool(error.to_string()))?;
+    let ffi_exports_bytes = match &ffi_exports {
+        Some(exports) => Some(
+            serde_json::to_vec_pretty(exports).map_err(|error| Failure::tool(error.to_string()))?,
+        ),
+        None => None,
+    };
+    let ffi_export_count = ffi_exports.as_ref().map_or(0, |m| m.exports.len());
     let (destination, shard_count) = match prepared_shards {
         None => {
             let lean = lean::render(&manifest.program);
-            let destination = publication.publish(&json, lean.as_bytes()).map_err(Failure::io)?;
+            let destination = publication
+                .publish_with_options(&json, lean.as_bytes(), None, ffi_exports_bytes.as_deref())
+                .map_err(Failure::io)?;
             (destination, 0usize)
         }
         Some(prepared) => {
             let destination = publication
-                .publish_with_shards(
+                .publish_with_options(
                     &json,
                     prepared.root_lean.as_bytes(),
                     Some(publication::ShardedPublication {
                         shards_json: &prepared.manifest_json,
                         shard_sources: &prepared.shard_sources,
                     }),
+                    ffi_exports_bytes.as_deref(),
                 )
                 .map_err(Failure::io)?;
             (destination, prepared.manifest.total_shards)
@@ -649,6 +667,14 @@ fn run(mut args: Args) -> Result<serde_json::Value, Failure> {
         "census_count": manifest.census.len(),
         "source_count": manifest.source_files.len(),
     });
+    if ffi_export_count > 0 {
+        let obj = response.as_object_mut().expect("object literal");
+        obj.insert(
+            "ffi_exports".to_owned(),
+            serde_json::json!(destination.join("ffi_exports.json")),
+        );
+        obj.insert("ffi_export_count".to_owned(), serde_json::json!(ffi_export_count));
+    }
     if shard_count > 0 {
         let obj = response.as_object_mut().expect("object literal");
         obj.insert(

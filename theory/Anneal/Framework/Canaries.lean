@@ -1869,6 +1869,35 @@ theorem canary_v2_external_stub_requires_uninspected_stub_body_gap :
     cases h2 with
     | tail _ h3 => cases h3
 
+/-- Canary: `AbiKind.beq` and `bodyMatchesMirSignature` faithfully distinguish
+`rust`, `c false`, `c true`, `system false`, and `system true` ABIs, accepting
+matching foreign-ABI signatures and rejecting mismatched ABI kinds or unwind
+flags. -/
+theorem canary_foreign_abi_metadata :
+    let cBody : Body := {
+      argumentCount := 1
+      locals := [u32Ty, u32Ty]
+      basicBlocks := [{
+        statements := [.assign { localId := 0 } (.use (.copy { localId := 1 }))]
+        terminator := .return_
+      }]
+      isUnsafe := false
+      identity := "canary::extern_c_id"
+      abi := .c false
+    }
+    let sysBody : Body := { cBody with identity := "canary::extern_sys_id", abi := .system false }
+    AbiKind.beq (.c false) (.c false) = true ∧
+    AbiKind.beq (.c false) (.c true) = false ∧
+    AbiKind.beq (.c false) .rust = false ∧
+    AbiKind.beq (.system false) (.system false) = true ∧
+    AbiKind.beq (.system false) (.c false) = false ∧
+    bodyMatchesMirSignature cBody { isUnsafe := false, abi := .c false, params := [u32Ty], ret := u32Ty } = true ∧
+    bodyMatchesMirSignature cBody { isUnsafe := false, abi := .rust, params := [u32Ty], ret := u32Ty } = false ∧
+    bodyMatchesMirSignature cBody { isUnsafe := false, abi := .c true, params := [u32Ty], ret := u32Ty } = false ∧
+    bodyMatchesMirSignature sysBody { isUnsafe := false, abi := .system false, params := [u32Ty], ret := u32Ty } = true ∧
+    bodyMatchesMirSignature sysBody { isUnsafe := false, abi := .c false, params := [u32Ty], ret := u32Ty } = false :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+
 end Anneal.Framework.Canaries
 
 end

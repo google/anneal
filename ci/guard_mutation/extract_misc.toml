@@ -53,3 +53,29 @@ pub fn selected() -> u64 { 0 }
 """
 expected_baseline_diagnostic = "--exclude-trait is valid only with --scope crate"
 exclude_traits = ["core::fmt::Debug"]
+
+[[guards]]
+guard_id = "extract_reject_reserved_foreign_export_symbol"
+target_file = "trusted/rustc-capture/src/ffi_exports.rs"
+mode = "capture"
+description = "check_foreign_export_symbol_name rejects reserved foreign export symbols"
+anchor = '''
+    let is_c_reserved_prefix = bytes.starts_with(b"__")
+        || (bytes[0] == b'_' && bytes.get(1).is_some_and(u8::is_ascii_uppercase));
+    if is_c_reserved_prefix
+        || name.starts_with("rust_")
+        || RESERVED_EXPORT_SYMBOL_NAMES.contains(&name)
+    {
+        return Err(format!(
+            "exported symbol name `{name}` is reserved: defining implementation-reserved (`__` / \
+             `_[A-Z]`), `rust_*`, or compiler-builtin/startup/libc symbols would interpose calls \
+             from verified bodies"
+        ));
+    }'''
+replacement = "    let _ = RESERVED_EXPORT_SYMBOL_NAMES;"
+negative_source = """
+#[unsafe(export_name = "memcpy")]
+pub extern "C" fn selected(x: u64) -> u64 { x }
+"""
+allow_foreign_exports = true
+expected_baseline_diagnostic = "exported symbol name `memcpy` is reserved"

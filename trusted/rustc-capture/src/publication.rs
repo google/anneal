@@ -91,19 +91,24 @@ impl Publication {
         self.staging.path().join("capture")
     }
 
+    #[cfg(test)]
     pub(crate) fn publish(self, json: &[u8], lean: &[u8]) -> io::Result<PathBuf> {
-        self.publish_with_shards(json, lean, None)
+        self.publish_with_options(json, lean, None, None)
     }
 
-    pub(crate) fn publish_with_shards(
+    pub(crate) fn publish_with_options(
         mut self,
         json: &[u8],
         lean: &[u8],
         sharded: Option<ShardedPublication<'_>>,
+        ffi_exports_json: Option<&[u8]>,
     ) -> io::Result<PathBuf> {
         let art = self.artifact_dir();
         fs::write(art.join("capture.json"), json)?;
         fs::write(art.join("Captured.lean"), lean)?;
+        if let Some(ffi_exports) = ffi_exports_json {
+            fs::write(art.join("ffi_exports.json"), ffi_exports)?;
+        }
         if let Some(sharded) = sharded {
             fs::write(art.join("capture_shards.json"), sharded.shards_json)?;
             let captured_subdir = art.join("Captured");

@@ -1106,6 +1106,7 @@ mod tests {
                 incomplete_observed_unstable_features: Vec::new(),
                 stabilized_features_present: Vec::new(),
                 assumed_stubs: Vec::new(),
+                allow_foreign_exports: false,
             },
             source_files: Vec::new(),
             census: Vec::new(),

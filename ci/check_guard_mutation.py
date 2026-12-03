@@ -320,6 +320,7 @@ class ExtractGuard:
     expected_baseline_diagnostic: str = ""
     expected_fallback_diagnostic: str = ""
     allow_downstream_fallback: bool = False
+    allow_foreign_exports: bool = False
     allow_unstable_features: tuple[str, ...] = ()
     stdlib_crate: str = ""
     panic_strategy: str = ""
@@ -3996,6 +3997,7 @@ def _run_extract_capture(
     select_root: str,
     instantiate_json: str,
     allow_unstable_features: tuple[str, ...] = (),
+    allow_foreign_exports: bool = False,
     stdlib_crate: str = "",
     panic_strategy: str = "",
     exclude_traits: tuple[str, ...] = (),
@@ -4031,6 +4033,8 @@ def _run_extract_capture(
     ]
     if stdlib_crate:
         cmd.extend(["--stdlib-crate", stdlib_crate])
+    if allow_foreign_exports:
+        cmd.append("--allow-foreign-exports")
     if panic_strategy:
         cmd.extend(["--panic", panic_strategy])
     for feat in allow_unstable_features:
@@ -4464,6 +4468,7 @@ def _check_one_extract_guard(
             select_root=guard.select_root,
             instantiate_json=guard.instantiate_json,
             allow_unstable_features=guard.allow_unstable_features,
+            allow_foreign_exports=guard.allow_foreign_exports,
             stdlib_crate=guard.stdlib_crate,
             panic_strategy=guard.panic_strategy,
             exclude_traits=guard.exclude_traits,
@@ -5076,6 +5081,11 @@ def validate_catalog_invariants(
                     f"{guard.guard_id}: stdlib_crate and allow_unstable_features "
                     "are mutually exclusive"
                 )
+            if guard.stdlib_crate and guard.allow_foreign_exports:
+                errors.append(
+                    f"{guard.guard_id}: stdlib_crate and allow_foreign_exports "
+                    "are mutually exclusive"
+                )
             if guard.allow_unstable_features and (
                 guard.allow_unstable_features
                 != tuple(sorted(set(guard.allow_unstable_features)))
@@ -5676,6 +5686,7 @@ def run_guard_mutation_suite(
                             select_root=guard.select_root,
                             instantiate_json=guard.instantiate_json,
                             allow_unstable_features=guard.allow_unstable_features,
+                            allow_foreign_exports=guard.allow_foreign_exports,
                             stdlib_crate=guard.stdlib_crate,
             panic_strategy=guard.panic_strategy,
                             exclude_traits=guard.exclude_traits,

@@ -57,7 +57,8 @@ private def isZeroBody (b : Body) : Bool :=
         cleanup := false }]
     , isUnsafe := false
     , identity := _
-    , isExternal := false } => k == BitVec.ofNat 128 0
+    , isExternal := false
+    , abi := .rust } => k == BitVec.ofNat 128 0
   | _ => false
 
 private noncomputable def allZeroBodiesAdm (p : Program) (bs : List Body) : Bool :=
@@ -95,7 +96,8 @@ private theorem zeroBody_runs (ident : String) :
       , basicBlocks := expectedBlocks
       , isUnsafe := false
       , identity := ident
-      , isExternal := false }
+      , isExternal := false
+      , abi := .rust }
       2 [] (.scalar ⟨.i64, false, BitVec.ofNat 128 0⟩) := rfl
 
 private theorem zeroBody_verified {defId : DefId} {body : Body}

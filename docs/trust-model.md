@@ -332,9 +332,9 @@ without wrapping inner small-step execution rules:
   `isExternal = true`), while `MirProfileV2` wires
   `bodyIsExternal := Body.isExternal` and `bodyAdmitted := MirBodyAdmittedV2`
   so external stubs emitted by `anneal-rustc-capture` (`--assume-stub` or
-  `#[anneal::assume_stub(reason = "...")]`, restricted to non-variadic
-  `extern "Rust"` signatures until `Trusted.MirAst.Body` records per-body ABIs,
-  carrying `isExternal := true` and `basicBlocks := []`, omitted from
+  `#[anneal::assume_stub(reason = "...")]`, restricted by policy to
+  non-variadic `extern "Rust"` signatures while foreign-ABI stubs remain
+  unmodeled, carrying `isExternal := true` and `basicBlocks := []`, omitted from
   `manifest.selected`, and recorded in `configuration.assumed_stubs` plus
   receipt-level `"unverified"` assumptions) are admitted solely as `AssumedStub`
   entries requiring both `DisclosedGap.assumedExternalCallee` and
@@ -703,6 +703,47 @@ caller-provided memory. The experimental [Profile
 v2](alpha.md#experimental-mir-profile-v2-borrowed-slices-and-raw-pointers) can:
 its functions take reference and raw-pointer arguments into caller memory
 (`callerMem`), so the assumption applies to every Profile v2 result.
+
+### Opt-in foreign-ABI export capture (`--allow-foreign-exports`)
+
+By default, `anneal-rustc-capture` admits only non-variadic `extern "Rust"`
+definitions and refuses all foreign-ABI definitions fail-closed
+(`cargo anneal verify` keeps this default until receipt-side foreign-entry
+contract enforcement lands). Passing the explicit `--allow-foreign-exports`
+flag to `anneal-rustc-capture` (which conflicts with `--stdlib-crate` and is
+recorded as `configuration.allow_foreign_exports: true` in `capture.json`)
+admits non-variadic, non-unwinding `extern "C"` and Linux `extern "system"`
+definitions while keeping unwinding foreign ABIs (`extern "C-unwind"`),
+variadic functions, foreign-ABI stubs, `#[target_feature]`, `#[link_section]`,
+and `#[track_caller]` refused:
+
+- **Ring-0 ABI metadata (`Trusted.MirAst.Body`):** `Body.abi : AbiKind` records
+  `.rust`, `.c`, or `.system` metadata and is checked against the signature by
+  `Trusted.Framework.bodyMatchesMirSignature`, without altering `Step.lean` or
+  `Boundary.lean`.
+- **Export ABI manifest (`capture/ffi_exports.json`):** Whenever an opt-in
+  capture admits at least one foreign-ABI definition, `anneal-rustc-capture`
+  emits `ffi_exports.json` from the same verifying `rustc` invocation (omitted
+  on Rust-only captures). The manifest records target metadata (`target`,
+  `pointer_bits`, and `c_char_signed` queried from authenticated sysroot
+  `core::ffi::c_char`), per-export `rust_identity`, `symbol`, `symbol_binding`,
+  `abi`, parameter/return types with HIR C alias tags, `fn_abi_of_instance`
+  pass modes, layout-backed parameter validity classifications
+  (`baseline_initialized` vs `extra_validity`), `records` / `enums` `layout_of`
+  tables, a per-export `signature_sha256` digest binding target metadata,
+  `symbol_binding`, parameters/return, and referenced record/enum layouts, and
+  explicit `ambient_obligations`.
+- **Residual symbol-binding non-interposition (`ambient.symbol_binding`):**
+  Capture admits `#[no_mangle]` and `#[export_name]` only on non-generic
+  foreign-ABI definitions with unique, plain ASCII C-identifier names
+  (`[A-Za-z_][A-Za-z0-9_]*`), rejecting C11 §7.1.3 implementation-reserved
+  prefixes (`__*`, `_[A-Z]*`), `rust_*`, and a defense-in-depth subset of
+  compiler-builtin, startup, libm, and libc/POSIX symbol names. Because no
+  static denylist can enumerate every symbol resolved in an arbitrary final
+  link unit, every emitted `ffi_exports.json` records a residual
+  `ambient.symbol_binding` obligation requiring callers/linkers to ensure
+  exported symbols bind uniquely and do not interpose symbols called by
+  verified code, compiler builtins, C runtime startup, or libc/std.
 
 ## 2. Repository CI boundary enforcement (`anneal-audit`)
 

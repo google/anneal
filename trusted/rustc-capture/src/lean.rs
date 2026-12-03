@@ -1111,13 +1111,15 @@ fn body_record(tys: &TyDefs, body: &ir::Body, indent: usize, basic_blocks: &str)
          {field_pad}locals := {},\n\
          {field_pad}basicBlocks := {basic_blocks},\n\
          {field_pad}identity := {},\n\
-         {field_pad}isExternal := {}\n\
+         {field_pad}isExternal := {},\n\
+         {field_pad}abi := {}\n\
          {close_pad}}}",
         body.arg_count(),
         body.is_unsafe(),
         list_pretty(body.local_tys(), field_col, |v, i| ty_at(tys, v, i)),
         identity_at(body.identity(), field_col),
         body.is_external(),
+        body.abi().lean_expr(),
     )
 }
 

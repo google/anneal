@@ -2441,6 +2441,11 @@ fn whole_crate_item(
     }
 }
 
+pub(crate) struct CaptureArtifacts {
+    pub(crate) manifest: ir::Manifest,
+    pub(crate) ffi_exports: Option<crate::ffi_exports::FfiExportsManifest>,
+}
+
 struct Callbacks<'a> {
     args: &'a Args,
     declared_env: &'a BTreeMap<String, String>,
@@ -2448,7 +2453,7 @@ struct Callbacks<'a> {
     verified_compiler: &'a identity::VerifiedCompiler,
     scope: &'a ir::Scope,
     reads: Arc<Mutex<Reads>>,
-    result: Option<Result<ir::Manifest, Failure>>,
+    result: Option<Result<CaptureArtifacts, Failure>>,
 }
 
 impl rustc_driver::Callbacks for Callbacks<'_> {
@@ -4308,7 +4313,7 @@ fn collect(
     verified_compiler: &identity::VerifiedCompiler,
     scope: &ir::Scope,
     reads: &Arc<Mutex<Reads>>,
-) -> Result<ir::Manifest, Failure> {
+) -> Result<CaptureArtifacts, Failure> {
     // `has_errors` "excludes delayed bugs". `run_compiler` flushes those after
     // the callbacks return and panics if any exist without an emitted error;
     // `catch_fatal_errors` resumes that non-fatal unwind, so `run_capture`
@@ -4739,6 +4744,7 @@ fn collect(
     // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/queries.rs#L638-L641
     struct LocalCaptureState<'a, 'tcx> {
         features: FeaturePolicy<'a>,
+        allow_foreign_exports: bool,
         exclusion_index: &'a ExclusionIndex,
         crate_facts: &'a tripwires::CrateFacts<'a>,
         raw_bodies: Vec<(LocalDefId, String, extract::ExtractedBody)>,
@@ -4783,7 +4789,13 @@ fn collect(
                 ) {
                     Err(reason)
                 } else {
-                    extract::extract_body(tcx, target, &body_ref, self.features)
+                    extract::extract_body(
+                        tcx,
+                        target,
+                        &body_ref,
+                        self.features,
+                        self.allow_foreign_exports,
+                    )
                 }
             };
             match result {
@@ -4830,6 +4842,7 @@ fn collect(
 
     let mut state = LocalCaptureState {
         features: feature_policy,
+        allow_foreign_exports: args.allow_foreign_exports,
         exclusion_index: &exclusion_index,
         crate_facts: &crate_facts,
         raw_bodies: Vec::new(),
@@ -4894,7 +4907,12 @@ fn collect(
                     {
                         Err(reason)
                     } else {
-                        extract::extract_instantiated_body(tcx, &resolved, feature_policy)
+                        extract::extract_instantiated_body(
+                            tcx,
+                            &resolved,
+                            feature_policy,
+                            args.allow_foreign_exports,
+                        )
                     };
                     match extracted {
                         Ok(extracted) => {
@@ -4997,19 +5015,21 @@ fn collect(
     let body_indices = state.body_indices;
     let selected = state.selected;
     let unsupported = state.unsupported;
-    let bodies = state
-        .raw_bodies
-        .into_iter()
-        .map(|(def, path, extracted)| {
-            extracted.resolve(&body_indices).map_err(|reason| {
-                Failure::unsupported_items(vec![ir::Unsupported {
-                    def_id: def.local_def_index.as_u32(),
-                    path,
-                    reason,
-                }])
-            })
-        })
-        .collect::<Result<Vec<_>, Failure>>()?;
+    let mut bodies = Vec::with_capacity(state.raw_bodies.len());
+    let mut extracted_ffi_exports = Vec::new();
+    for (def, path, extracted) in state.raw_bodies {
+        let (body, ffi_export) = extracted.resolve(&body_indices).map_err(|reason| {
+            Failure::unsupported_items(vec![ir::Unsupported {
+                def_id: def.local_def_index.as_u32(),
+                path,
+                reason,
+            }])
+        })?;
+        bodies.push(body);
+        if let Some(export) = ffi_export {
+            extracted_ffi_exports.push(export);
+        }
+    }
     // Belt-and-suspenders guard complementing `DefKind::ForeignMod`: refuse
     // any crate carrying native-library link directives in crate metadata
     // (such as item-less `#[link(name = ...)]` blocks or `-l` flags), since
@@ -5150,43 +5170,57 @@ fn collect(
              overflow checks or Assert terminators",
         ));
     }
-    Ok(ir::Manifest {
-        schema_version: ir::SCHEMA_VERSION,
-        compiler: ir::Compiler {
-            commit: ir::COMPILER_COMMIT,
-            version: ir::COMPILER_VERSION,
-            sysroot,
-            rustc_sha256: verified_compiler.rustc_sha256.clone(),
-            driver: verified_compiler.driver.clone(),
+    let ffi_exports = crate::ffi_exports::assemble_manifest(
+        tcx,
+        &args.target,
+        profile.pointer_bits,
+        extracted_ffi_exports,
+    )
+    .map_err(Failure::unsupported)?;
+    Ok(CaptureArtifacts {
+        manifest: ir::Manifest {
+            schema_version: ir::SCHEMA_VERSION,
+            compiler: ir::Compiler {
+                commit: ir::COMPILER_COMMIT,
+                version: ir::COMPILER_VERSION,
+                sysroot,
+                rustc_sha256: verified_compiler.rustc_sha256.clone(),
+                driver: verified_compiler.driver.clone(),
+            },
+            configuration: ir::Configuration {
+                crate_root,
+                crate_name: args.crate_name.clone(),
+                crate_type: requested_crate_type,
+                panic: requested_panic,
+                edition: args.edition.clone(),
+                target: args.target.clone(),
+                cfg: args.cfg.clone(),
+                env: declared_env.clone(),
+                opt_level: profile.opt_level,
+                debug_assertions: profile.debug_assertions,
+                overflow_checks: profile.overflow_checks,
+                mir_preserve_ub: profile.mir_preserve_ub,
+                pointer_bits: profile.pointer_bits,
+                endian: profile.endian,
+                declared_source_files,
+                stdlib_crate,
+                allowed_unstable_features: args.allow_unstable_feature.clone(),
+                observed_unstable_features: observed_features.manifest_unstable,
+                incomplete_observed_unstable_features: observed_features.manifest_incomplete,
+                stabilized_features_present: observed_features.manifest_stabilized,
+                assumed_stubs: stub_index.sorted_paths_with_visible_owners(
+                    tcx,
+                    &visible_param_owners,
+                ),
+                allow_foreign_exports: args.allow_foreign_exports,
+            },
+            source_files,
+            census,
+            selected,
+            unsupported,
+            program,
         },
-        configuration: ir::Configuration {
-            crate_root,
-            crate_name: args.crate_name.clone(),
-            crate_type: requested_crate_type,
-            panic: requested_panic,
-            edition: args.edition.clone(),
-            target: args.target.clone(),
-            cfg: args.cfg.clone(),
-            env: declared_env.clone(),
-            opt_level: profile.opt_level,
-            debug_assertions: profile.debug_assertions,
-            overflow_checks: profile.overflow_checks,
-            mir_preserve_ub: profile.mir_preserve_ub,
-            pointer_bits: profile.pointer_bits,
-            endian: profile.endian,
-            declared_source_files,
-            stdlib_crate,
-            allowed_unstable_features: args.allow_unstable_feature.clone(),
-            observed_unstable_features: observed_features.manifest_unstable,
-            incomplete_observed_unstable_features: observed_features.manifest_incomplete,
-            stabilized_features_present: observed_features.manifest_stabilized,
-            assumed_stubs: stub_index.sorted_paths_with_visible_owners(tcx, &visible_param_owners),
-        },
-        source_files,
-        census,
-        selected,
-        unsupported,
-        program,
+        ffi_exports,
     })
 }
 
@@ -5229,7 +5263,7 @@ pub(crate) fn run(
     declared_env: &BTreeMap<String, String>,
     verified_sysroot: &Path,
     verified_compiler: &identity::VerifiedCompiler,
-) -> Result<ir::Manifest, Failure> {
+) -> Result<CaptureArtifacts, Failure> {
     let scope = args.resolved_scope()?;
     CAPTURE_STARTED
         .set(())
@@ -5354,19 +5388,21 @@ pub(crate) fn run(
     if compiler_result.is_err() {
         return Err(Failure::compiler("rustc rejected the compilation; see stderr diagnostics"));
     }
-    let manifest = callbacks
+    let artifacts = callbacks
         .result
         .unwrap_or_else(|| Err(Failure::compiler("rustc did not reach after_analysis")))?;
     // Continuing after analysis must not leave later compiler reads out of
     // the source binding. Reject a changed read set rather than completing
     // an earlier snapshot with inputs that its compiler census never checked.
     let final_source_files = manifest_source_files(&reads, args.source_root.as_deref())?;
-    if manifest.source_files.len() != final_source_files.len()
-        || !manifest.source_files.iter().zip(&final_source_files).all(|(captured, final_read)| {
-            captured.path == final_read.path
-                && captured.sha256 == final_read.sha256
-                && captured.read_kind == final_read.read_kind
-        })
+    if artifacts.manifest.source_files.len() != final_source_files.len()
+        || !artifacts.manifest.source_files.iter().zip(&final_source_files).all(
+            |(captured, final_read)| {
+                captured.path == final_read.path
+                    && captured.sha256 == final_read.sha256
+                    && captured.read_kind == final_read.read_kind
+            },
+        )
     {
         return Err(Failure::unsupported("compiler inputs changed after the analysis snapshot"));
     }
@@ -5374,7 +5410,7 @@ pub(crate) fn run(
     ctfe::finalize_and_check(args.stdlib_crate.map(Into::into))?;
     let _ =
         verify_session_sysroot(verified_sysroot, verified_sysroot, verified_compiler.sysroot_id)?;
-    Ok(manifest)
+    Ok(artifacts)
 }
 
 fn compiler_path(path: &Path) -> Result<&str, Failure> {

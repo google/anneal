@@ -8643,7 +8643,7 @@ def extractCapturedBodies (env : Environment) (subjectName : Name)
       let bFn := bodyExpr.getAppFn
       let bArgs := bodyExpr.getAppArgs
       if bFn.constName? == some `Trusted.MirAst.Body.mk &&
-          bArgs.size == 6 then
+          bArgs.size == 7 then
         match extractNatLit? env {} bArgs[0]!,
             extractBoolLit? env {} bArgs[3]! with
         | some argCount, some isUnsafe =>

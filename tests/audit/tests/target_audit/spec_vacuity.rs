@@ -340,7 +340,8 @@ fn inspect_spec_vacuity_checks_bitvec_lt_and_truncation() {
            basicBlocks : List Nat\n  \
            isUnsafe : Bool\n  \
            identity : String\n  \
-           isExternal : Bool\n\
+           isExternal : Bool\n  \
+           abi : Nat\n\
          structure Program where\n  \
            bodies : List Body\n  \
            pointerWidthBits : Nat\n  \
@@ -353,7 +354,7 @@ fn inspect_spec_vacuity_checks_bitvec_lt_and_truncation() {
          def app : List Body → List Body → List Body\n  \
            | [], ys => ys\n  \
            | x :: xs, ys => x :: app xs ys\n\
-         def sampleBody : Body := ⟨0, [], [], true, \"fn\", false⟩\n\
+         def sampleBody : Body := ⟨0, [], [], true, \"fn\", false, 0⟩\n\
          def b1 : List Body := [sampleBody]\n\
          def b2 : List Body := app b1 b1\n\
          def b4 : List Body := app b2 b2\n\
@@ -439,7 +440,8 @@ fn inspect_spec_vacuity_checks_bitvec_lt_and_truncation() {
            basicBlocks : List Nat\n  \
            isUnsafe : Bool\n  \
            identity : String\n  \
-           isExternal : Bool\n\
+           isExternal : Bool\n  \
+           abi : Nat\n\
          structure Program where\n  \
            bodies : List Body\n  \
            pointerWidthBits : Nat\n  \
@@ -467,7 +469,7 @@ fn inspect_spec_vacuity_checks_bitvec_lt_and_truncation() {
         TargetRole::Capture,
         "prelude\nimport Model\n\
          def Captured.program : Trusted.MirAst.Program :=\n  \
-           ⟨[⟨0, [], [], true, \"\", false⟩, ⟨33, [], [], true, \"\", false⟩], 64, 1, 0, \"\", false, 0, false⟩\n",
+           ⟨[⟨0, [], [], true, \"\", false, 0⟩, ⟨33, [], [], true, \"\", false, 0⟩], 64, 1, 0, \"\", false, 0, false⟩\n",
     );
     f_empty_id.set(
         "Spec",
@@ -518,7 +520,8 @@ fn inspect_spec_vacuity_checks_bitvec_lt_and_truncation() {
            basicBlocks : List Nat\n  \
            isUnsafe : Bool\n  \
            identity : String\n  \
-           isExternal : Bool\n\
+           isExternal : Bool\n  \
+           abi : Nat\n\
          structure Program where\n  \
            bodies : List Body\n  \
            pointerWidthBits : Nat\n  \
@@ -553,7 +556,7 @@ fn inspect_spec_vacuity_checks_bitvec_lt_and_truncation() {
         TargetRole::Capture,
         "prelude\nimport Model\n\
          def Captured.program : Trusted.MirAst.Program :=\n  \
-           ⟨[⟨33, [], [], true, \"wide_v2_fn\", false⟩], 64, 2, 0, \"\", false, 0, false⟩\n",
+           ⟨[⟨33, [], [], true, \"wide_v2_fn\", false, 0⟩], 64, 2, 0, \"\", false, 0, false⟩\n",
     );
     f_v2_trunc.set(
         "Spec",

@@ -3768,18 +3768,23 @@ fn core_call_op<'tcx>(
 /// happens.", and `Cleanup(BasicBlock)` names "Cleanups to be done."
 /// `-Cpanic=abort` bodies carry `Unreachable`, and bodies that cannot unwind
 /// through their ABI carry `Terminate(Abi)`. Each is preserved rather than
-/// normalized to `Continue`. The `UnwindTerminateReason` (`Abi` or
-/// `InCleanup`, "The reason we are terminating the process during
-/// unwinding") is dropped because `Trusted.MirAst.UnwindAction.terminate`
-/// has no reason field; both reasons terminate execution. `Cleanup` stays
-/// refused: cleanup blocks are refused separately and have no Profile v2
+/// normalized to `Continue`, and `UnwindTerminateReason` (`Abi` vs
+/// `InCleanup`) is preserved in the capture IR/JSON while
+/// `Trusted.MirAst.UnwindAction.terminate` has no reason field. `Cleanup`
+/// stays refused: cleanup blocks are refused separately and have no Profile v2
 /// interpretation.
 /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/mir/syntax.rs#L1027-L1055
 fn unwind_action(unwind: mir::UnwindAction, what: &str) -> Result<ir::UnwindAction> {
     match unwind {
         mir::UnwindAction::Continue => Ok(ir::UnwindAction::Continue),
         mir::UnwindAction::Unreachable => Ok(ir::UnwindAction::Unreachable),
-        mir::UnwindAction::Terminate(_reason) => Ok(ir::UnwindAction::Terminate),
+        mir::UnwindAction::Terminate(reason) => {
+            let reason = match reason {
+                mir::UnwindTerminateReason::Abi => ir::UnwindTerminateReason::Abi,
+                mir::UnwindTerminateReason::InCleanup => ir::UnwindTerminateReason::InCleanup,
+            };
+            Ok(ir::UnwindAction::Terminate { reason })
+        }
         mir::UnwindAction::Cleanup(_) => Err(format!("cleanup unwinds on {what} are unsupported")),
     }
 }
@@ -4018,8 +4023,10 @@ pub(crate) struct ExtractedBody {
     blocks: Vec<(Vec<ir::Statement>, RawTerminator)>,
     identity: String,
     is_external: bool,
+    abi: ir::AbiKind,
     local_callees: Vec<LocalDefId>,
     callees: BTreeSet<String>,
+    ffi_export: Option<crate::ffi_exports::ExtractedFfiExport>,
 }
 
 impl ExtractedBody {
@@ -4031,7 +4038,10 @@ impl ExtractedBody {
         &self.local_callees
     }
 
-    pub(crate) fn resolve(self, body_indices: &BTreeMap<u32, usize>) -> Result<ir::Body> {
+    pub(crate) fn resolve(
+        self,
+        body_indices: &BTreeMap<u32, usize>,
+    ) -> Result<(ir::Body, Option<crate::ffi_exports::ExtractedFfiExport>)> {
         if self.is_external {
             if !self.blocks.is_empty() {
                 return Err("external stub body must not contain basic blocks".into());
@@ -4041,7 +4051,8 @@ impl ExtractedBody {
                 self.is_unsafe,
                 self.local_tys,
                 self.identity,
-            );
+            )
+            .map(|body| (body, None));
         }
         let blocks = self
             .blocks
@@ -4115,14 +4126,16 @@ impl ExtractedBody {
                 })
             })
             .collect::<Result<Vec<_>>>()?;
-        ir::Body::try_new_with_callees(
+        let body = ir::Body::try_new_with_callees_and_abi(
             self.arg_count,
             self.is_unsafe,
             self.local_tys,
             blocks,
             self.identity,
             self.callees,
-        )
+            self.abi,
+        )?;
+        Ok((body, self.ffi_export))
     }
 }
 
@@ -7250,7 +7263,7 @@ pub(crate) fn codegen_attrs(tcx: TyCtxt<'_>, def: LocalDefId) -> Result<()> {
 }
 
 fn codegen_attrs_for_def(tcx: TyCtxt<'_>, def: DefId, allow_track_caller: bool) -> Result<()> {
-    codegen_attrs_for_def_with_options(tcx, def, allow_track_caller, false)
+    codegen_attrs_for_def_with_options(tcx, def, allow_track_caller, false, false)
 }
 
 fn codegen_attrs_for_def_with_options(
@@ -7258,6 +7271,7 @@ fn codegen_attrs_for_def_with_options(
     def: DefId,
     allow_track_caller: bool,
     is_stub: bool,
+    allow_foreign_export_symbol: bool,
 ) -> Result<()> {
     let CodegenFnAttrs {
         flags,
@@ -7334,9 +7348,12 @@ fn codegen_attrs_for_def_with_options(
     // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/middle/codegen_fn_attrs.rs#L92-L94
     // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_codegen_ssa/src/codegen_attrs.rs#L518-L523
     if let Some(name) = symbol_name {
-        return Err(format!(
-            "exported symbol name `{name}` is unsupported: symbol obligations are unmodeled"
-        ));
+        if !(allow_foreign_export_symbol && !is_stub && !tcx.is_foreign_item(def)) {
+            return Err(format!(
+                "exported symbol name `{name}` is unsupported: symbol obligations are unmodeled"
+            ));
+        }
+        crate::ffi_exports::check_foreign_export_symbol_name(name.as_str())?;
     }
     if let Some(section) = link_section {
         return Err(format!(
@@ -7347,9 +7364,11 @@ fn codegen_attrs_for_def_with_options(
         return Err("foreign-item symbol aliases are unsupported".into());
     }
     // Refuse every flag outside [`ADMITTED_CODEGEN_FLAGS`]. The others carry
-    // obligations or behavior the model lacks: `NO_MANGLE`,
-    // `RUSTC_STD_INTERNAL_SYMBOL` (a "weird symbol" with "slightly different
-    // linkage, visibility, and reachability rules"), and
+    // obligations or behavior the model lacks: `NO_MANGLE` (admitted only on
+    // non-unwinding foreign-ABI export definitions, where the link symbol is
+    // recorded in `ffi_exports.json` and `symbol_binding` stays an ambient
+    // contract clause), `RUSTC_STD_INTERNAL_SYMBOL` (a "weird symbol" with
+    // "slightly different linkage, visibility, and reachability rules"), and
     // `EXTERNALLY_IMPLEMENTABLE_ITEM` bind symbols; `NEVER_UNWIND` asserts
     // that the "function will never unwind"; the allocator flags make claims
     // such as "the pointer returned from this function is never null";
@@ -7366,11 +7385,17 @@ fn codegen_attrs_for_def_with_options(
     // Foreign function declarations (`extern "C" { fn ...; }`) inherently carry
     // `FOREIGN_ITEM | NO_MANGLE` from rustc. Admit those two flags only for
     // explicitly stubbed foreign declarations; non-foreign `#[no_mangle]`
-    // definitions stay refused.
+    // definitions are admitted only for foreign-ABI exports.
     if is_stub && tcx.is_foreign_item(def) {
         allowed_flags = allowed_flags
             .union(CodegenFnAttrFlags::FOREIGN_ITEM)
             .union(CodegenFnAttrFlags::NO_MANGLE);
+    } else if allow_foreign_export_symbol && !is_stub && !tcx.is_foreign_item(def) {
+        if flags.contains(CodegenFnAttrFlags::NO_MANGLE) {
+            let name = tcx.item_name(def);
+            crate::ffi_exports::check_foreign_export_symbol_name(name.as_str())?;
+        }
+        allowed_flags = allowed_flags.union(CodegenFnAttrFlags::NO_MANGLE);
     }
     let unmodeled = flags.difference(allowed_flags);
     if !unmodeled.is_empty() {
@@ -7431,10 +7456,9 @@ fn codegen_attrs_for_def_with_options(
 /// function item.
 ///
 /// Fails closed on intrinsics, non-lifetime generics or predicates, variadic or
-/// non-Rust ABIs (admitting only non-variadic `extern "Rust"` until
-/// `Trusted.MirAst.Body` records per-body ABIs), unmodeled codegen attributes
-/// (admitting `#[target_feature]`), and any parameter or return type outside
-/// the modeled Profile v2 fragment.
+/// non-Rust ABIs (admitting only non-variadic `extern "Rust"` stubs by policy),
+/// unmodeled codegen attributes (admitting `#[target_feature]`), and any
+/// parameter or return type outside the modeled Profile v2 fragment.
 pub(crate) fn extract_stub_body<'tcx>(
     tcx: TyCtxt<'tcx>,
     def: LocalDefId,
@@ -7494,13 +7518,12 @@ pub(crate) fn extract_stub_body<'tcx>(
     if signature.c_variadic() || signature.abi() != ExternAbi::Rust {
         return Err(format!(
             "stubbed function ABI {:?} (c_variadic={}) is unsupported: \
-             only non-variadic Rust ABI is admitted until Trusted.MirAst.Body \
-             records per-body ABIs",
+             only non-variadic Rust ABI stubs are currently admitted",
             signature.abi(),
             signature.c_variadic()
         ));
     }
-    codegen_attrs_for_def_with_options(tcx, def.to_def_id(), false, true)?;
+    codegen_attrs_for_def_with_options(tcx, def.to_def_id(), false, true, false)?;
     let ret_ty = ty(tcx, signature.output())?;
     let mut local_tys = Vec::with_capacity(1 + signature.inputs().len());
     local_tys.push(ret_ty);
@@ -7516,8 +7539,10 @@ pub(crate) fn extract_stub_body<'tcx>(
         blocks: Vec::new(),
         identity,
         is_external: true,
+        abi: ir::AbiKind::Rust,
         local_callees: Vec::new(),
         callees: BTreeSet::new(),
+        ffi_export: None,
     };
     let _ = extracted.clone().resolve(&BTreeMap::new())?;
     Ok(extracted)
@@ -7531,8 +7556,17 @@ pub(crate) fn extract_body<'tcx>(
     def: LocalDefId,
     body: &mir::Body<'tcx>,
     features: crate::capture::FeaturePolicy<'_>,
+    allow_foreign_exports: bool,
 ) -> Result<ExtractedBody> {
-    body_inner(tcx, def, None, body, TypingEnv::fully_monomorphized(), features)
+    body_inner(
+        tcx,
+        def,
+        None,
+        body,
+        TypingEnv::fully_monomorphized(),
+        features,
+        allow_foreign_exports,
+    )
 }
 
 /// Translate an explicitly monomorphized body validated by [`crate::mono`].
@@ -7540,6 +7574,7 @@ pub(crate) fn extract_instantiated_body<'tcx>(
     tcx: TyCtxt<'tcx>,
     resolved: &crate::mono::ResolvedMonoBody<'tcx>,
     features: crate::capture::FeaturePolicy<'_>,
+    allow_foreign_exports: bool,
 ) -> Result<ExtractedBody> {
     body_inner(
         tcx,
@@ -7548,6 +7583,7 @@ pub(crate) fn extract_instantiated_body<'tcx>(
         &resolved.body,
         resolved.typing_env,
         features,
+        allow_foreign_exports,
     )
 }
 
@@ -7558,6 +7594,7 @@ fn body_inner<'tcx>(
     body: &mir::Body<'tcx>,
     typing_env: TypingEnv<'tcx>,
     features: crate::capture::FeaturePolicy<'_>,
+    allow_foreign_exports: bool,
 ) -> Result<ExtractedBody> {
     // Refuse intrinsics before reading the body: calls to an intrinsic need
     // not execute its fallback body. Once `#![feature(intrinsics)]` is
@@ -7674,46 +7711,70 @@ fn body_inner<'tcx>(
                 cur_gen = gens.parent;
             }
             // With non-lifetime generics and bounds refused, the identity
-            // instantiation is the only one. `skip_binder` "is only valid when
-            // you are either extracting data that does not reference any
-            // generic arguments": the ABI, C-variadic, and safety flags read
-            // below live in `fn_sig_kind`, separately from the argument and
-            // return types that late-bound regions can reference.
-            // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_type_ir/src/unnormalized.rs#L96-L100
-            // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_type_ir/src/binder.rs#L164-L170
-            // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_type_ir/src/ty_kind.rs#L899-L904
-            (
-                tcx.fn_sig(def).instantiate_identity().skip_binder(),
-                item_identity(tcx, def.to_def_id()),
-            )
+            // instantiation is the only one. Normalize projections and
+            // instantiate late-bound regions with `ReErased` so signature types
+            // forwarded to `ffi_exports::extract_export` never retain
+            // unnormalized aliases or escaping `ReBound` regions.
+            let bound_sig = tcx.fn_sig(def).instantiate_identity();
+            let normalized_sig = tcx
+                .try_normalize_erasing_regions(typing_env, bound_sig)
+                .map_err(|_| "failed to normalize function signature".to_owned())?;
+            let sig = tcx.instantiate_bound_regions_with_erased(normalized_sig);
+            (sig, item_identity(tcx, def.to_def_id()))
         }
         Some(inst) => {
             let bound_sig = tcx.fn_sig(def).instantiate(tcx, inst.args);
             let normalized_sig = tcx
                 .try_normalize_erasing_regions(typing_env, bound_sig)
                 .map_err(|_| "failed to normalize instantiated function signature".to_owned())?;
-            let sig = normalized_sig.skip_binder();
+            let sig = tcx.instantiate_bound_regions_with_erased(normalized_sig);
             if sig.has_non_region_param() || sig.has_non_region_infer() || sig.references_error() {
                 return Err("instantiated function signature remains generic or erroneous".into());
             }
             (sig, instance_identity(tcx, inst))
         }
     };
-    // The model has ordinary Rust arguments and no foreign/variadic calling
-    // convention or hardware-feature entry conditions. Do not infer those
-    // missing preconditions merely because the body happens to use scalars.
+    // Admit non-variadic `extern "Rust"`, `extern "C"` (`unwind: false`), and
+    // Linux `extern "system"` (`unwind: false`, identical to `extern "C"` on
+    // Linux). Keep C-variadic functions, every `unwind: true` ABI, and all
+    // other calling conventions refused fail-closed.
     // `abi` returns the ABI "including the unwind flag", `c_variadic` answers
     // "Do the function arguments end with a C-style variadic argument?", and
     // `ExternAbi::Rust` is the native Rust ABI ("that's us!").
     // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_type_ir/src/ty_kind.rs#L871-L890
     // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_type_ir/src/ty_kind.rs#L929-L935
     // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_abi/src/extern_abi.rs#L31-L32
-    if signature.abi() != ExternAbi::Rust || signature.c_variadic() {
-        return Err("only non-variadic Rust ABI functions are admitted".into());
+    // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_target/src/spec/abi_map.rs#L108-L117
+    if !allow_foreign_exports {
+        if signature.abi() != ExternAbi::Rust || signature.c_variadic() {
+            return Err("only non-variadic Rust ABI functions are admitted".into());
+        }
+    } else if signature.c_variadic() {
+        return Err("C-variadic functions are unsupported".into());
     }
+    let abi = match signature.abi() {
+        ExternAbi::Rust => ir::AbiKind::Rust,
+        ExternAbi::C { unwind: false } => ir::AbiKind::C { unwind: false },
+        ExternAbi::System { unwind: false }
+            if tcx.sess.target.os == rustc_target::spec::Os::Linux =>
+        {
+            ir::AbiKind::System { unwind: false }
+        }
+        other => {
+            return Err(format!(
+                "ABI {other:?} is unsupported: only non-variadic Rust and \
+                 non-unwinding `extern \"C\"` / `extern \"system\"` (Linux) \
+                 functions are admitted"
+            ));
+        }
+    };
     // Codegen attributes can make calls execute another definition or add
     // entry and link-time obligations that the signature does not record.
-    codegen_attrs_for_def(tcx, def.to_def_id(), true)?;
+    // Foreign-ABI export definitions additionally admit `#[no_mangle]` and
+    // `#[export_name = ...]` (recorded in `ffi_exports.json`), while refusing
+    // `#[track_caller]` (whose implicit caller-location ABI parameter C callers
+    // do not supply) and keeping every other codegen attribute refused.
+    codegen_attrs_for_def_with_options(tcx, def.to_def_id(), abi.is_rust(), false, !abi.is_rust())?;
     // A cleanup block "lies on an unwind path", and "Unwind blocks must only
     // branch to other unwind blocks." Such blocks need an unwinding
     // interpretation even when their ordinary edges are unreachable, and the
@@ -7727,6 +7788,12 @@ fn body_inner<'tcx>(
         .iter_enumerated()
         .find(|(_, block)| block.is_cleanup)
     {
+        if !abi.is_rust() {
+            return Err(format!(
+                "cleanup block {id:?} is unsupported: export has a local with drop glue; \
+                 `Drop::drop` may unwind, so rustc emits cleanup blocks"
+            ));
+        }
         return Err(format!("cleanup block {id:?} is unsupported"));
     }
     // Preserve all compiler locals and blocks, including unused locals and
@@ -7861,10 +7928,21 @@ fn body_inner<'tcx>(
     // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_hir/src/hir.rs#L4610-L4621
     //
     // The model uses this bit to decide whether reviewed caller requirements
-    // apply. `codegen_attrs_for_def` above excludes target-feature entry points
-    // and unsafe symbol and section attributes, whose obligations this bit does
-    // not record; pointer-free syntax alone does not authorize treating an
+    // apply. `codegen_attrs_for_def_with_options` above excludes
+    // `#[target_feature]` and section attributes on all definitions, and
+    // excludes unsafe symbol attributes on Rust-ABI definitions; for opt-in
+    // foreign-ABI definitions (`--allow-foreign-exports`), non-reserved
+    // `#[no_mangle]`/`#[export_name]` bindings are recorded in
+    // `ffi_exports.json` alongside the residual `ambient.symbol_binding`
+    // obligation. Pointer-free syntax alone does not authorize treating an
     // unsafe declaration as an unrestricted safe entry point.
+    let ffi_export = if !abi.is_rust() {
+        Some(crate::ffi_exports::extract_export(
+            tcx, def, instance, signature, &identity, abi, typing_env,
+        )?)
+    } else {
+        None
+    };
     let extracted = ExtractedBody {
         arg_count: body.arg_count,
         is_unsafe: signature.safety().is_unsafe(),
@@ -7872,8 +7950,10 @@ fn body_inner<'tcx>(
         blocks,
         identity,
         is_external: false,
+        abi,
         local_callees,
         callees,
+        ffi_export,
     };
     // Run single-body structural and type validation immediately so an
     // unsupported body reports its diagnostic even before cross-body
@@ -8278,13 +8358,19 @@ mod tests {
             unwind_action(mir::UnwindAction::Unreachable, "call").unwrap(),
             ir::UnwindAction::Unreachable
         );
-        for reason in [
-            mir::UnwindTerminateReason::Abi,
-            mir::UnwindTerminateReason::InCleanup,
+        for (reason, expected) in [
+            (
+                mir::UnwindTerminateReason::Abi,
+                ir::UnwindAction::Terminate { reason: ir::UnwindTerminateReason::Abi },
+            ),
+            (
+                mir::UnwindTerminateReason::InCleanup,
+                ir::UnwindAction::Terminate { reason: ir::UnwindTerminateReason::InCleanup },
+            ),
         ] {
             assert_eq!(
                 unwind_action(mir::UnwindAction::Terminate(reason), "assert").unwrap(),
-                ir::UnwindAction::Terminate
+                expected
             );
         }
         let err = unwind_action(mir::UnwindAction::Cleanup(mir::START_BLOCK), "assert")

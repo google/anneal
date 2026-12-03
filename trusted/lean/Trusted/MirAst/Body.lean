@@ -27,6 +27,50 @@ Control-flow blocks, function bodies, verification scope, and program containers
 for captured `Runtime(PostCleanup)` MIR.
 -/
 
+/-- Function calling-convention ABI tag, corresponding to the admitted
+`rustc_abi::ExternAbi` variants in `compiler/rustc_abi/src/extern_abi.rs`
+(lines 20-32 of `rust-lang/rust` commit
+`f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`):
+
+```rust
+pub enum ExternAbi {
+    /* universal */
+    /// presumed C ABI for the platform
+    C {
+        unwind: bool,
+    },
+    /// ABI of the "system" interface, e.g. the Win32 API, always "aliasing"
+    System {
+        unwind: bool,
+    },
+
+    /// that's us!
+    Rust,
+    ...
+}
+```
+
+- `.rust`: `ExternAbi::Rust` (`extern "Rust"`).
+- `.c unwind`: `ExternAbi::C { unwind }` (`extern "C"` when `unwind = false`,
+  `extern "C-unwind"` when `unwind = true`).
+- `.system unwind`: `ExternAbi::System { unwind }` (`extern "system"` when
+  `unwind = false`, `extern "system-unwind"` when `unwind = true`), admitted
+  only on targets where it matches `.c`.
+
+This tag is pure boundary metadata: MIR transition semantics never branch on
+`Body.abi`. -/
+inductive AbiKind where
+  | rust
+  | c (unwind : Bool)
+  | system (unwind : Bool)
+
+/-- Structural equality on `AbiKind` without `Decidable` synthesis. -/
+noncomputable def AbiKind.beq : AbiKind → AbiKind → Bool
+  | .rust, .rust => true
+  | .c u1, .c u2 => u1 == u2
+  | .system u1, .system u2 => u1 == u2
+  | _, _ => false
+
 /-- A MIR basic block (`rustc_middle::mir::BasicBlockData` in
 `compiler/rustc_middle/src/mir/mod.rs`, `rust-lang/rust`
 `8144389c895da997dbdecaa635e41d6a50be6ffd`):
@@ -108,6 +152,12 @@ Local slot layout (`compiler/rustc_middle/src/mir/mod.rs`):
   stubbed code may introduce unmodeled effects without any call edge from
   verified code (such as load-time `.init_array` constructors or linker-level
   `.globl` symbol definitions).
+- `abi` records the function's calling convention (`AbiKind`). Single-body unit
+  test fixtures default `abi := .rust`; MIR producers (such as
+  `anneal-rustc-capture`) MUST emit `abi` explicitly on every body. `Body.abi`
+  is metadata checked by `Trusted.Framework.bodyMatchesMirSignature` and
+  preserved for downstream foreign-entry consumers; it is never consulted by
+  small-step MIR evaluation.
 -/
 structure Body where
   argumentCount : Nat
@@ -116,6 +166,7 @@ structure Body where
   isUnsafe : Bool := false
   identity : String := ""
   isExternal : Bool := false
+  abi : AbiKind := .rust
 
 /-- Total, kernel-reducible UTF-8 string concatenation used by
 `anneal-rustc-capture` to balance long function identities into `<= 16`-char
@@ -246,7 +297,7 @@ fields—`pointerWidthBits` (from the compiled target's data layout),
 `mirProfileVersion` (from the capture profile contract), `scope`, `entryDefId`,
 `overflowChecks` (from the compiler session), `panicStrategy`,
 `hasLocalPanicHandler`, `Body.isUnsafe`, `Body.identity`, `Body.isExternal`,
-`BasicBlock.cleanup` (from `BasicBlockData::is_cleanup`), and
+`Body.abi`, `BasicBlock.cleanup` (from `BasicBlockData::is_cleanup`), and
 `Place.projection` (from `Place::projection`). Likewise, when `scope = .crate`,
 completeness of `bodies` (ensuring every executable body and reachable callee
 in the crate is included, apart from the `--exclude-trait` impls described on

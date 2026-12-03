@@ -68,12 +68,15 @@ allow_unstable_features = ["linkage"]
 guard_id = "extract_reject_export_name"
 target_file = "trusted/rustc-capture/src/extract.rs"
 mode = "capture"
-description = "codegen_attrs rejects #[unsafe(export_name)] symbols"
+description = "codegen_attrs rejects #[unsafe(export_name)] on Rust-ABI defs"
 anchor = """
     if let Some(name) = symbol_name {
-        return Err(format!(
-            "exported symbol name `{name}` is unsupported: symbol obligations are unmodeled"
-        ));
+        if !(allow_foreign_export_symbol && !is_stub && !tcx.is_foreign_item(def)) {
+            return Err(format!(
+                "exported symbol name `{name}` is unsupported: symbol obligations are unmodeled"
+            ));
+        }
+        crate::ffi_exports::check_foreign_export_symbol_name(name.as_str())?;
     }"""
 replacement = "    let _ = symbol_name;"
 negative_source = """
@@ -248,14 +251,20 @@ guard_id = "extract_reject_cleanup_block"
 target_file = "trusted/rustc-capture/src/extract.rs"
 mode = "capture"
 description = "body_inner cleanup-block refusal (diagnostic-precedence pin)"
-anchor = """
+anchor = '''
     if let Some((id, _)) = body
         .basic_blocks
         .iter_enumerated()
         .find(|(_, block)| block.is_cleanup)
     {
+        if !abi.is_rust() {
+            return Err(format!(
+                "cleanup block {id:?} is unsupported: export has a local with drop glue; \
+                 `Drop::drop` may unwind, so rustc emits cleanup blocks"
+            ));
+        }
         return Err(format!("cleanup block {id:?} is unsupported"));
-    }"""
+    }'''
 replacement = "    let _ = &body.basic_blocks;"
 negative_source = """
 pub struct Guard;
@@ -460,15 +469,58 @@ allow_downstream_fallback = true
 guard_id = "extract_reject_non_rust_abi"
 target_file = "trusted/rustc-capture/src/extract.rs"
 mode = "capture"
-description = "body_inner rejects non-Rust ABI functions (extern \"C\")"
-anchor = """
-    if signature.abi() != ExternAbi::Rust || signature.c_variadic() {
-        return Err("only non-variadic Rust ABI functions are admitted".into());
-    }"""
-replacement = """
-    if signature.c_variadic() {
-        return Err("only non-variadic Rust ABI functions are admitted".into());
-    }"""
+description = "body_inner rejects unwinding/unadmitted foreign ABI functions (extern \"C-unwind\")"
+anchor = '''
+    let abi = match signature.abi() {
+        ExternAbi::Rust => ir::AbiKind::Rust,
+        ExternAbi::C { unwind: false } => ir::AbiKind::C { unwind: false },
+        ExternAbi::System { unwind: false }
+            if tcx.sess.target.os == rustc_target::spec::Os::Linux =>
+        {
+            ir::AbiKind::System { unwind: false }
+        }
+        other => {
+            return Err(format!(
+                "ABI {other:?} is unsupported: only non-variadic Rust and \
+                 non-unwinding `extern \"C\"` / `extern \"system\"` (Linux) \
+                 functions are admitted"
+            ));
+        }
+    };'''
+replacement = '''
+    let abi = match signature.abi() {
+        ExternAbi::Rust => ir::AbiKind::Rust,
+        ExternAbi::C { unwind: false } => ir::AbiKind::C { unwind: false },
+        ExternAbi::System { unwind: false }
+            if tcx.sess.target.os == rustc_target::spec::Os::Linux =>
+        {
+            ir::AbiKind::System { unwind: false }
+        }
+        _ => ir::AbiKind::Rust,
+    };'''
+negative_source = """
+pub extern "C-unwind" fn selected(x: u64) -> u64 { x }
+"""
+allow_foreign_exports = true
+expected_baseline_diagnostic = "is unsupported: only non-variadic Rust and non-unwinding"
+
+[[guards]]
+guard_id = "extract_reject_foreign_abi_without_opt_in"
+target_file = "trusted/rustc-capture/src/extract.rs"
+mode = "capture"
+description = "body_inner refuses extern \"C\" exports when --allow-foreign-exports is omitted"
+anchor = '''
+    if !allow_foreign_exports {
+        if signature.abi() != ExternAbi::Rust || signature.c_variadic() {
+            return Err("only non-variadic Rust ABI functions are admitted".into());
+        }
+    }'''
+replacement = '''
+    if false {
+        if signature.abi() != ExternAbi::Rust || signature.c_variadic() {
+            return Err("only non-variadic Rust ABI functions are admitted".into());
+        }
+    }'''
 negative_source = """
 pub extern "C" fn selected(x: u64) -> u64 { x }
 """
@@ -514,7 +566,7 @@ expected_baseline_diagnostic = "mutually recursive struct types are unsupported"
 guard_id = "extract_stub_reject_c_abi"
 target_file = "trusted/rustc-capture/src/extract.rs"
 mode = "capture"
-description = "extract_stub_body rejects non-Rust ABI (including extern \"C\") until Trusted.MirAst.Body records per-body ABIs"
+description = "extract_stub_body rejects non-Rust ABI (including extern \"C\") while foreign-ABI stubs remain unmodeled"
 anchor = "    if signature.c_variadic() || signature.abi() != ExternAbi::Rust {"
 replacement = """
     if signature.c_variadic()

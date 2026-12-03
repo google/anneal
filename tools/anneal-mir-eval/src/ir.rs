@@ -796,10 +796,11 @@ impl Statement {
 
 /// Unwind action on panicking or calling terminators.
 ///
-/// Schema v5 encodes non-cleanup actions as bare snake_case strings
-/// (`"continue"`, `"unreachable"`, `"terminate"`). Deserialization also
-/// accepts tagged object encodings (`{"kind": "..."}`) including
-/// `{"kind": "cleanup", "block": n}` for fail-closed refusal testing.
+/// Schema v5 encodes `continue` and `unreachable` as bare snake_case strings,
+/// and `terminate` as tagged `{"kind": "terminate", "reason": ...}` with
+/// `"abi"` or `"in_cleanup"` (bare `"terminate"` is also accepted on
+/// deserialization, as is `{"kind": "cleanup", "block": n}` for fail-closed
+/// refusal testing).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum UnwindAction {
     Continue,
@@ -852,6 +853,7 @@ impl<'de> Deserialize<'de> for UnwindAction {
             fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<UnwindAction, A::Error> {
                 let mut kind: Option<String> = None;
                 let mut block: Option<u32> = None;
+                let mut reason: Option<String> = None;
                 while let Some(key) = map.next_key::<String>()? {
                     match key.as_str() {
                         "kind" => {
@@ -866,25 +868,34 @@ impl<'de> Deserialize<'de> for UnwindAction {
                             }
                             block = Some(map.next_value()?);
                         }
+                        "reason" => {
+                            if reason.is_some() {
+                                return Err(de::Error::duplicate_field("reason"));
+                            }
+                            reason = Some(map.next_value()?);
+                        }
                         other => {
-                            return Err(de::Error::unknown_field(other, &["kind", "block"]));
+                            return Err(de::Error::unknown_field(
+                                other,
+                                &["kind", "block", "reason"],
+                            ));
                         }
                     }
                 }
                 let kind = kind.ok_or_else(|| de::Error::missing_field("kind"))?;
                 match kind.as_str() {
                     "continue" => {
-                        if block.is_some() {
+                        if block.is_some() || reason.is_some() {
                             return Err(de::Error::custom(
-                                "unexpected field \"block\" for continue unwind action",
+                                "unexpected field for continue unwind action",
                             ));
                         }
                         Ok(UnwindAction::Continue)
                     }
                     "unreachable" => {
-                        if block.is_some() {
+                        if block.is_some() || reason.is_some() {
                             return Err(de::Error::custom(
-                                "unexpected field \"block\" for unreachable unwind action",
+                                "unexpected field for unreachable unwind action",
                             ));
                         }
                         Ok(UnwindAction::Unreachable)
@@ -895,9 +906,19 @@ impl<'de> Deserialize<'de> for UnwindAction {
                                 "unexpected field \"block\" for terminate unwind action",
                             ));
                         }
+                        if let Some(ref r) = reason
+                            && !matches!(r.as_str(), "abi" | "in_cleanup")
+                        {
+                            return Err(de::Error::unknown_variant(r, &["abi", "in_cleanup"]));
+                        }
                         Ok(UnwindAction::Terminate)
                     }
                     "cleanup" => {
+                        if reason.is_some() {
+                            return Err(de::Error::custom(
+                                "unexpected field \"reason\" for cleanup unwind action",
+                            ));
+                        }
                         let block = block.ok_or_else(|| de::Error::missing_field("block"))?;
                         Ok(UnwindAction::Cleanup { block })
                     }
@@ -1411,6 +1432,32 @@ impl CaptureInput {
         match self {
             Self::Manifest(m) => Some(m),
             Self::Program(_) => None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod unwind_action_tests {
+    use super::UnwindAction;
+
+    #[test]
+    fn unwind_action_accepts_terminate_with_reason_and_rejects_bad_combinations() {
+        for raw in [
+            r#""terminate""#,
+            r#"{"kind":"terminate"}"#,
+            r#"{"kind":"terminate","reason":"abi"}"#,
+            r#"{"kind":"terminate","reason":"in_cleanup"}"#,
+        ] {
+            let parsed: UnwindAction = serde_json::from_str(raw).expect(raw);
+            assert_eq!(parsed, UnwindAction::Terminate, "{raw}");
+        }
+        for bad in [
+            r#"{"kind":"terminate","reason":"unknown"}"#,
+            r#"{"kind":"continue","reason":"abi"}"#,
+            r#"{"kind":"unreachable","reason":"abi"}"#,
+            r#"{"kind":"cleanup","block":0,"reason":"in_cleanup"}"#,
+        ] {
+            assert!(serde_json::from_str::<UnwindAction>(bad).is_err(), "expected error for {bad}");
         }
     }
 }
