@@ -627,3 +627,113 @@ pub unsafe fn bad_asm() { unsafe { core::arch::asm!("") } } #[unsafe(naked)] pub
         assert!(has(&f(n).direct_blockers, b));
     }
 }
+
+#[test]
+fn rodata_const_walker_gates_structs_slices_str_zst_and_provenance() {
+    let src = r#"
+pub struct Pair { pub a: u8, pub b: u16 }
+pub struct Big(pub [u8; 20]);
+#[repr(C)] pub struct PadProv { pub a: u8, pub b: u128 }
+#[repr(C)] struct SrcProv { x: u64, p: &'static u8, y: u128 }
+#[repr(C)] pub struct WithPtr { pub p: &'static u8, pub val: u8 }
+#[repr(align(4))] pub struct Aligned4(pub [u8; 4]);
+#[repr(align(4))] pub struct Aligned8(pub [u8; 8]);
+#[repr(packed)] pub struct Packed { pub a: u8, pub b: u16 }
+#[repr(u8, align(4))] pub enum OverEnum { A = 1, B = 2 }
+pub enum ZstEnum { One }
+pub static mut ST_MUT: u8 = 1;
+pub const ARR_BYTES: [u8; 4] = [1, 2, 3, 4];
+pub const ARR8: [u8; 8] = [1; 8];
+pub const AL4: Aligned4 = Aligned4([1, 2, 3, 4]);
+pub const AL8: Aligned8 = Aligned8([1; 8]);
+pub const OK_REF_U32: &'static u32 = &42u32;
+pub const DANGLING_ZST: *const () = core::ptr::NonNull::<()>::dangling().as_ptr();
+pub const BAD_ALLOC_ALIGN: *const u32 = &ARR8 as *const [u8; 8] as *const u32;
+pub const BAD_OFF_ALIGN: *const u16 = unsafe { (&AL8.0 as *const u8).add(1) as *const u16 };
+pub const BAD_OOB_PTR: *const u32 = unsafe { (&AL4.0 as *const u8).add(4) as *const u32 };
+pub const BAD_RAW_SLICE: *const [u32] =
+    core::ptr::slice_from_raw_parts((&ARR_BYTES as *const u8) as *const u32, 1);
+pub const BAD_INDIR_SLICE: &[u8] =
+    unsafe { core::slice::from_raw_parts((&ARR_BYTES as *const u8).add(1), 3) };
+pub const BAD_DANGLING_INT: *const u32 = 4 as *const u32;
+#[allow(invalid_from_utf8_unchecked)]
+pub const BAD_UTF8: &str = unsafe { core::str::from_utf8_unchecked(&[0xff, 0xfe]) };
+pub const BAD_PROV_ARR: [PadProv; 1] =
+    [unsafe { core::mem::transmute(SrcProv { x: 0, p: &ARR_BYTES[0], y: 0 }) }];
+pub const MIXED_VAL_REF: &u8 = &const { WithPtr { p: &ARR_BYTES[0], val: 7 } }.val;
+pub const P_PACKED: *const Packed = &const { Packed { a: 1, b: 2 } };
+pub const P_ENUM: *const OverEnum = &const { OverEnum::A };
+pub const WRAP_ST_MUT: Option<*mut u8> = Some(&raw mut ST_MUT);
+pub const NESTED_ST_MUT: &&Option<*mut u8> = &&Some(&raw mut ST_MUT);
+
+pub fn ok_rodata() -> (
+    &'static str,
+    &'static [u8],
+    &'static (),
+    &'static u32,
+    Pair,
+    Big,
+    [u8; 2],
+    ZstEnum,
+) {
+    (
+        "hi",
+        &[1u8, 2u8],
+        &(),
+        OK_REF_U32,
+        const { Pair { a: 1, b: 2 } },
+        const { Big([7; 20]) },
+        const { [3u8, 4u8] },
+        const { ZstEnum::One },
+    )
+}
+pub fn ok_dangling_zst() -> *const () { DANGLING_ZST }
+pub unsafe fn bad_mut_static() -> *mut u8 { &raw mut ST_MUT }
+pub fn bad_wrapped_mut_static() -> Option<*mut u8> { WRAP_ST_MUT }
+pub fn bad_nested_wrapped_mut_static() -> &'static &'static Option<*mut u8> { NESTED_ST_MUT }
+pub fn bad_alloc_align() -> *const u32 { BAD_ALLOC_ALIGN }
+pub fn bad_off_align() -> *const u16 { BAD_OFF_ALIGN }
+pub fn bad_oob_ptr() -> *const u32 { BAD_OOB_PTR }
+pub fn bad_raw_slice() -> *const [u32] { BAD_RAW_SLICE }
+pub fn bad_indir_slice() -> &'static [u8] { BAD_INDIR_SLICE }
+pub fn bad_dangling_int() -> *const u32 { BAD_DANGLING_INT }
+pub fn bad_utf8(x: &str) -> bool { matches!(x, BAD_UTF8) }
+pub fn bad_indir_utf8() -> &'static str { BAD_UTF8 }
+pub fn bad_prov_arr() -> [PadProv; 1] { BAD_PROV_ARR }
+pub fn bad_prov_offset() -> &'static u8 { MIXED_VAL_REF }
+pub fn bad_packed_ptr() -> *const u8 { P_PACKED as *const u8 }
+pub fn bad_over_enum_ptr() -> *const u8 { P_ENUM as *const u8 }
+"#;
+    let rep = Ctx::new("rodata").lib(src, &["-Cpanic=abort"]);
+    let get = |n: &str| rep.functions.iter().find(|f| f.def_path.ends_with(n)).unwrap();
+    for n in ["ok_rodata", "ok_dangling_zst"] {
+        assert!(get(n).direct_blockers.is_empty(), "{n}: {:?}", get(n).direct_blockers);
+    }
+    const B: &str = "operand_const_static_fn_vtable_typeid_prov";
+    for n in [
+        "bad_mut_static",
+        "bad_wrapped_mut_static",
+        "bad_nested_wrapped_mut_static",
+        "bad_alloc_align",
+        "bad_off_align",
+        "bad_oob_ptr",
+        "bad_raw_slice",
+        "bad_indir_slice",
+        "bad_dangling_int",
+        "bad_utf8",
+        "bad_indir_utf8",
+        "bad_prov_arr",
+        "bad_prov_offset",
+        "bad_packed_ptr",
+        "bad_over_enum_ptr",
+    ] {
+        assert!(has(&get(n).direct_blockers, B), "{n}: {:?}", get(n).direct_blockers);
+    }
+    for n in ["bad_mut_static", "bad_wrapped_mut_static", "bad_nested_wrapped_mut_static"] {
+        assert!(
+            get(n).unsafe_ops.iter().any(|o| o.construct_id == "item_statics_and_static_mut"),
+            "{n}: {:?}",
+            get(n).unsafe_ops
+        );
+    }
+}
