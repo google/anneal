@@ -734,23 +734,32 @@ four outcome cases:
    effects, and caller-visible memory effects); as in Case 2, the reverse
    direction follows automatically whenever reverse totality holds across all
    valid executions. Constructs capable of abnormal process termination without
-   returning from or unwinding out of the entry frame: under opt-in
-   `--panic abort` (when the crate defines no crate-local `#[panic_handler]`),
-   failed non-optional safe `Terminator::Assert`s map to `TerminalOut.aborted`
-   in both Profile v1 and Profile v2 (`evalTerminatorV2` carries
-   `extractCallerMemory callerMem mem1`, preserving pre-abort caller-memory
-   mutations); Pass 2 `lean-miri` correspondence
-   (`CanaryD17AssertPanicAbortClaim` in `ci/fixtures/canaries/`) covers Profile
-   v1 with empty `callerMem`, and `ProfileV2RefMachine` likewise models
-   non-optional safe panics (via `refPanicLangItem`) and `--overflow-checks`
-   optional overflow
-   panics under `--panic abort` without a crate-local `#[panic_handler]`
-   (extracting post-mutation `CallerMemory` into `TerminalOut.aborted`); a
-   universal Profile v2 simulation theorem over arbitrary `Assert` programs is
-   not yet implemented. Crates with a crate-local
-   `#[panic_handler]`, `UnwindAction::Terminate` in general, optional overflow
-   checks elided under `-Coverflow-checks=no`, and abort intrinsics remain
-   unmodeled or fail closed as `FaultKind.unsupported` (covered by Case 1).
+   returning from or unwinding out of the entry frame: in Profile v1, failing
+   `Terminator::Assert`s fail closed as `FaultKind.unsupported` in both
+   $M_{\text{anneal}}$ and $M_{\text{ref}}$ (whose `PurePanicHooks` adapter
+   forbids `.undefinedBehavior`, `.termination`, or `.stack _` injection in
+   `langItem`, verified by `PurePanicHooksNoInjectionClaim` in
+   `Trusted.Correspondence` and `CanaryD17AssertPanicAbortClaim` in
+   `ci/fixtures/canaries/`, including non-UB negative controls for
+   `MisalignedPointerDereference` and `NullPointerDereference`). In unbridged
+   Profile v2 (`evalTerminatorV2`), under opt-in `--panic abort` (when the
+   crate defines no crate-local `#[panic_handler]`), failed non-optional safe
+   `Terminator::Assert`s and `--overflow-checks` optional overflow checks map
+   to `TerminalOut.aborted` carrying `extractCallerMemory callerMem mem1`
+   (preserving pre-abort caller-memory mutations), while
+   `MisalignedPointerDereference` and `NullPointerDereference` fail closed as
+   `FaultKind.unsupported` (never UB), and `ProfileV2RefMachine` likewise uses
+   `PurePanicHooks` to fail closed as `.blocked` until panic lang-item shims
+   are genuinely modeled; `MirProfileV2` discloses
+   `DisclosedGap.panicRuntimeAbstraction "mir_profile_v2"` (while `MirProfileV1`
+   fails closed as `.fault .unsupported` on every failing `.assert` and carries
+   no `panicRuntimeAbstraction` gap), and `EnvelopeTheorem` gates
+   `terminates = true` on `noAbort = true` whenever
+   `DisclosedGap.panicRuntimeAbstraction` is disclosed in `gaps`. Crates with a
+   crate-local `#[panic_handler]`,
+   `UnwindAction::Terminate` in general, optional overflow checks elided under
+   `-Coverflow-checks=no`, and abort intrinsics remain unmodeled or fail closed
+   as `FaultKind.unsupported` (covered by Case 1).
 4. **Diverging executions (paired $M_{\text{ref}} \to M_{\text{anneal}}$;
    bidirectional whenever reverse totality holds):** For every choice-coupled
    pair of valid executions, whenever the $M_{\text{ref}}$ execution

@@ -100,7 +100,8 @@ theorem eraseDischargedStubGap_not_mem (sym : String)
     | selectedUnitScope
     | rawLegacySpec
     | unverifiedDownstream _
-    | targetProfileScope _ =>
+    | targetProfileScope _
+    | panicRuntimeAbstraction _ =>
       unfold eraseDischargedStubGap at hMem
       cases hMem with
       | tail _ hTail => exact ih hTail
@@ -134,7 +135,8 @@ theorem eraseDischargedStubGap_preserves_other (sym : String)
       | selectedUnitScope
       | rawLegacySpec
       | unverifiedDownstream _
-      | targetProfileScope _ =>
+      | targetProfileScope _
+      | panicRuntimeAbstraction _ =>
         unfold eraseDischargedStubGap
         exact List.Mem.head _
     | tail _ hTail =>
@@ -153,7 +155,8 @@ theorem eraseDischargedStubGap_preserves_other (sym : String)
       | selectedUnitScope
       | rawLegacySpec
       | unverifiedDownstream _
-      | targetProfileScope _ =>
+      | targetProfileScope _
+      | panicRuntimeAbstraction _ =>
         unfold eraseDischargedStubGap
         exact List.Mem.tail _ hRec
 

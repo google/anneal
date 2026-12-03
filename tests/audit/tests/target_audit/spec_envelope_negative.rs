@@ -42,7 +42,7 @@ def specs : MirEnvelopeSpec := {
   claimShapes := [.forallSafety, .termination]
   gaps := .unbridgedSemantics \"mir_profile_v2\" ::
           .callerMemoryThreadIsolation \"mir_profile_v2\" ::
-          defaultMirDownstreamGaps
+          mirProfileV2ModelGaps
   laws := [userLawProp]
 }
 end Spec
@@ -79,7 +79,7 @@ def specs : MirEnvelopeSpec := {
   claimShapes := [.forallSafety, .termination]
   gaps := .unbridgedSemantics \"mir_profile_v2\" ::
           .callerMemoryThreadIsolation \"mir_profile_v2\" ::
-          defaultMirDownstreamGaps
+          mirProfileV2ModelGaps
   laws := [userLawProp]
 }
 end Spec
@@ -138,7 +138,7 @@ def specs : MirEnvelopeSpec := {
   claimShapes := [.forallSafety, .termination]
   gaps := .unbridgedSemantics \"mir_profile_v2\" ::
           .callerMemoryThreadIsolation \"mir_profile_v2\" ::
-          defaultMirDownstreamGaps
+          mirProfileV2ModelGaps
   laws := [(1 : Nat) = 2]
 }
 end Spec
@@ -174,7 +174,7 @@ def specs : MirEnvelopeSpec := {
   gaps := .selectedUnitScope ::
           .unbridgedSemantics \"mir_profile_v2\" ::
           .callerMemoryThreadIsolation \"mir_profile_v2\" ::
-          defaultMirDownstreamGaps
+          mirProfileV2ModelGaps
   laws := [False]
 }
 end Spec
@@ -212,7 +212,7 @@ def specs : MirEnvelopeSpec := {
   gaps := .assumedExternalCallee \"demo::zero\" ::
           .unbridgedSemantics \"mir_profile_v2\" ::
           .callerMemoryThreadIsolation \"mir_profile_v2\" ::
-          defaultMirDownstreamGaps
+          mirProfileV2ModelGaps
   laws := [userLawProp]
 }
 end Spec
@@ -261,7 +261,7 @@ def specs : MirEnvelopeSpec := {
   claimShapes := [.existsWitness]
   gaps := .unbridgedSemantics \"mir_profile_v2\" ::
           .callerMemoryThreadIsolation \"mir_profile_v2\" ::
-          defaultMirDownstreamGaps
+          mirProfileV2ModelGaps
   laws := []
 }
 end Spec
@@ -310,7 +310,7 @@ open Trusted.MirAst Trusted.MirSemantics Trusted.Framework
 def specs : MirEnvelopeSpec := {
   entries := []
   claimShapes := []
-  gaps := defaultMirDownstreamGaps
+  gaps := mirProfileV2ModelGaps
   laws := []
 }
 end Spec
@@ -404,7 +404,7 @@ def specs : MirEnvelopeSpec := {
   claimShapes := [.forallSafety, .termination]
   gaps := .unbridgedSemantics \"mir_profile_v2\" ::
           .callerMemoryThreadIsolation \"mir_profile_v2\" ::
-          defaultMirDownstreamGaps
+          mirProfileV2ModelGaps
   laws := [userLawProp]
   stepBounds := fun _ => [True]
 }

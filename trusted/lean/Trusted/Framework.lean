@@ -105,6 +105,7 @@ inductive DisclosedGap where
   | rawLegacySpec
   | unverifiedDownstream        (stage : String)
   | targetProfileScope          (scopeId : String)
+  | panicRuntimeAbstraction     (profileId : String)
 
 /-- Profile-parametric operational or denotational model plugging directly into
 concrete semantics without wrapping inner step transitions. -/
@@ -215,6 +216,15 @@ structure RefutationEntry (Sig Query : Type) where
   sig        : Sig
   safetyPre  : Query → Prop
   witnessPre : Query → Prop := fun _ => True
+
+/-- Return `true` iff `gaps` discloses `DisclosedGap.panicRuntimeAbstraction`.
+Marked `noncomputable` so Lean emits no partial `._unsafe_rec` helper while
+preserving definitional reduction on concrete gap lists. -/
+@[reducible] noncomputable def hasPanicRuntimeAbstractionGap :
+    List DisclosedGap → Bool
+  | [] => false
+  | .panicRuntimeAbstraction _ :: _ => true
+  | _ :: rest => hasPanicRuntimeAbstractionGap rest
 
 /-- First-order pairwise-distinct non-empty identity predicate preventing
 duplicate or overlapping item declarations across `entries`, `stubs`, and
@@ -409,7 +419,12 @@ rather than letting specification or proof modules choose an arbitrary model.
     (∀ e, e ∈ entries →
       ClaimShape.forallSafety ∈ claimShapes ∧
       (e.contract.effects.terminates = true →
-        ClaimShape.termination ∈ claimShapes)) ∧
+        match hasPanicRuntimeAbstractionGap gaps with
+        | true =>
+          ClaimShape.termination ∈ claimShapes ∧
+          e.contract.effects.noAbort = true
+        | false =>
+          ClaimShape.termination ∈ claimShapes)) ∧
     NoDupStrings allDeclaredIds ∧
     (∀ e, e ∈ entries →
       ∃ (defId : Nat) (body : Body),

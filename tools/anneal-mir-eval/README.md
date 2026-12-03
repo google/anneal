@@ -35,7 +35,7 @@ CI ergonomics:
      including `CallerMemory`, thin and wide slice pointers, `PtrMetadata`,
      `BinOp::Offset`, `CastKind::{PtrToPtr,IntToPtr}`, `Rvalue::{UseRetag,Ref,
      AddressOf,AggregateRangeTo,AggregateRangeFrom}`, `CoreCallOp`, `Assert`
-     (`MisalignedPtrDeref`/`NullPtrDeref` -> `Undefined`; safe panicking
+     (`MisalignedPtrDeref`/`NullPtrDeref` -> `Unsupported`; safe panicking
      asserts (`BoundsCheck`, `DivByZero`, `RemByZero`, `Overflow(Div|Rem)`,
      plus `Overflow(Add|Sub|Mul|Shl|Shr)` and `OverflowNeg` when
      `overflow_checks` is enabled) match `evalAssertFailure` and end in

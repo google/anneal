@@ -775,7 +775,7 @@ def specs : MirEnvelopeSpec := {
   gaps := .unbridgedSemantics \"mir_profile_v2\" ::
           .callerMemoryThreadIsolation \"mir_profile_v2\" ::
           .waivedInhabitation \"rust-path-v1::vacuous_fn\" ::
-          defaultMirDownstreamGaps
+          mirProfileV2ModelGaps
   laws := []
 }
 end Spec
@@ -867,6 +867,7 @@ end Proof
                 "unbridgedSemantics(mir_profile_v2)",
                 "callerMemoryThreadIsolation(mir_profile_v2)",
                 "waivedInhabitation(rust-path-v1::vacuous_fn)",
+                "panicRuntimeAbstraction(mir_profile_v2)",
                 "unverifiedDownstream(rustc_mir_opt)",
                 "unverifiedDownstream(llvm_codegen)",
                 "unverifiedDownstream(linker)",
@@ -921,7 +922,7 @@ def specs : MirEnvelopeSpec := {
   claimShapes := [.existsWitness]
   gaps := .unbridgedSemantics \"mir_profile_v2\" ::
           .callerMemoryThreadIsolation \"mir_profile_v2\" ::
-          defaultMirDownstreamGaps
+          mirProfileV2ModelGaps
   laws := []
 }
 end Spec
@@ -941,6 +942,7 @@ end Spec
             "gaps": [
                 "unbridgedSemantics(mir_profile_v2)",
                 "callerMemoryThreadIsolation(mir_profile_v2)",
+                "panicRuntimeAbstraction(mir_profile_v2)",
                 "unverifiedDownstream(rustc_mir_opt)",
                 "unverifiedDownstream(llvm_codegen)",
                 "unverifiedDownstream(linker)",

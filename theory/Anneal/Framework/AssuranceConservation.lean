@@ -2151,7 +2151,7 @@ theorem extAssumption_eq_of_beq {a b : ExtAssumption}
   dsimp only at hKind hId hSha
   rw [hKind, hId, hSha]
 
-/-- Exhaustive 10-arm classifier distinguishing Ring-0 scope/profile disclosures
+/-- Exhaustive 11-arm classifier distinguishing Ring-0 scope/profile disclosures
 (`false`) from undischarged boundary assumptions (`.assumedExternalCallee`,
 `.waivedInhabitation`) that block `.coreVerified` (`true`). -/
 @[expose] def isBoundaryGap : DisclosedGap → Bool
@@ -2165,6 +2165,7 @@ theorem extAssumption_eq_of_beq {a b : ExtAssumption}
   | .rawLegacySpec                 => false
   | .unverifiedDownstream _        => false
   | .targetProfileScope _          => false
+  | .panicRuntimeAbstraction _     => false
 
 /-- Return `true` iff `gaps` contains at least one `isBoundaryGap` entry
 (`List.foldr`, `0` `._unsafe_rec`). -/
@@ -2527,7 +2528,8 @@ private theorem eraseDischargedStubGap_not_mem_local (sym : String) :
     | selectedUnitScope
     | rawLegacySpec
     | unverifiedDownstream _
-    | targetProfileScope _ =>
+    | targetProfileScope _
+    | panicRuntimeAbstraction _ =>
       dsimp only [eraseDischargedStubGap] at hMem
       cases hMem with
       | tail _ hTl =>
@@ -2558,7 +2560,8 @@ private theorem eraseDischargedStubGap_preserves_other_local (sym : String)
       | selectedUnitScope
       | rawLegacySpec
       | unverifiedDownstream _
-      | targetProfileScope _ =>
+      | targetProfileScope _
+      | panicRuntimeAbstraction _ =>
         dsimp only [eraseDischargedStubGap]
         exact List.Mem.head _
     | tail _ hTl =>
@@ -2578,7 +2581,8 @@ private theorem eraseDischargedStubGap_preserves_other_local (sym : String)
       | selectedUnitScope
       | rawLegacySpec
       | unverifiedDownstream _
-      | targetProfileScope _ =>
+      | targetProfileScope _
+      | panicRuntimeAbstraction _ =>
         dsimp only [eraseDischargedStubGap]
         exact List.Mem.tail _ hRec
 
@@ -2970,7 +2974,8 @@ private theorem eraseDischargedStubGap_sub (sym : String) (g : DisclosedGap) :
     | selectedUnitScope
     | rawLegacySpec
     | unverifiedDownstream _
-    | targetProfileScope _ =>
+    | targetProfileScope _
+    | panicRuntimeAbstraction _ =>
       dsimp only [eraseDischargedStubGap] at h
       cases h with
       | head _ => exact List.Mem.head _

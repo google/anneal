@@ -1392,43 +1392,6 @@ private theorem evalNonRootReturn_never_done (p : Program)
        | none => .error .unsupported)
       hDone
 
-private theorem evalAssertFailure_unwind_fault (msg : AssertKind)
-    (unwind : UnwindAction) (cm : CallerMemory) (lh : Bool) :
-    ∃ k, evalAssertFailure msg .unwind unwind cm lh = .fault k := by
-  unfold evalAssertFailure
-  cases msg with
-  | overflow op => cases op <;> cases lh <;> exact ⟨.unsupported, rfl⟩
-  | overflowNeg => exact ⟨.unsupported, rfl⟩
-  | divByZero => cases lh <;> exact ⟨.unsupported, rfl⟩
-  | remByZero => cases lh <;> exact ⟨.unsupported, rfl⟩
-  | boundsCheck => cases lh <;> exact ⟨.unsupported, rfl⟩
-  | misalignedPtrDeref => exact ⟨.undefined, rfl⟩
-  | nullPtrDeref => exact ⟨.undefined, rfl⟩
-  | unsupported => exact ⟨.unsupported, rfl⟩
-
-private theorem evalAssertFailure_done_cases (msg : AssertKind)
-    (strat : PanicStrategy) (unwind : UnwindAction) (cm : CallerMemory)
-    (lh : Bool) (out : TerminalOut)
-    (hDone : evalAssertFailure msg strat unwind cm lh = .done out) :
-    strat = .abort ∧ ∃ cm', out = .aborted cm' := by
-  cases strat with
-  | unwind =>
-    let ⟨_, hFault⟩ := evalAssertFailure_unwind_fault msg unwind cm lh
-    rw [hFault] at hDone
-    cases hDone
-  | abort =>
-    -- Split first and let `cases hDone` reduce each concrete
-    -- `evalAssertFailure` application, rather than unfolding its whole body
-    -- into every case.
-    refine ⟨rfl, ?_⟩
-    cases msg with
-    | overflow op =>
-      cases op <;> cases lh <;> cases unwind <;> cases hDone <;> exact ⟨cm, rfl⟩
-    | boundsCheck | divByZero | remByZero =>
-      cases lh <;> cases unwind <;> cases hDone <;> exact ⟨cm, rfl⟩
-    | overflowNeg | misalignedPtrDeref | nullPtrDeref | unsupported =>
-      cases lh <;> cases hDone
-
 private theorem evalStep_single_done_cases (p : Program) (c : Choice)
     (s : State) (fr : FrameState) (hFrames : s.frames = [fr])
     (out : TerminalOut) (hUnw : evalStep p c s = .done out) :
@@ -1561,7 +1524,7 @@ private theorem evalStep_single_done_cases (p : Program) (c : Choice)
                 unfold evalTerminator at hUnw
                 rw [hTerm] at hUnw
                 cases hUnw
-              | assert cond expected msg target unwind =>
+              | assert cond expected _ _ _ =>
                 intro hUnw; unfold evalTerminator at hUnw
                 rw [hTerm] at hUnw
                 dsimp only [attachCallers] at hUnw
@@ -1583,9 +1546,7 @@ private theorem evalStep_single_done_cases (p : Program) (c : Choice)
                       cases hUnw
                     | false =>
                       rw [ite_bool_false hEq] at hUnw
-                      exact .inr (evalAssertFailure_done_cases msg
-                        p.panicStrategy unwind s.callerMem
-                        p.hasLocalPanicHandler out hUnw)
+                      cases hUnw
                   | scalar _ | optionVal _ | range _ _
                   | boxPtr _ _ | vec _ _ _ =>
                     intro hUnw; cases hUnw
@@ -2020,7 +1981,7 @@ private theorem evalTerminator_single_frame {body : Body} {bb : BasicBlock}
   revert hTerm
   cases hKind : bb.terminator with
   | goto _ => intro hTerm; unfold jumpToBlock at hTerm; cases hTerm; rfl
-  | assert cond expected msg target unwind =>
+  | assert cond expected _ _ _ =>
     intro hTerm; dsimp only at hTerm
     revert hTerm
     cases hCond : evalPrimitiveOperand body.locals fr.locals mem cond with
@@ -2039,9 +2000,6 @@ private theorem evalTerminator_single_frame {body : Body} {bb : BasicBlock}
           rfl
         | false =>
           rw [ite_bool_false hEq] at hTerm
-          let ⟨_, hFault⟩ :=
-            evalAssertFailure_unwind_fault msg unwind cm true
-          rw [hFault] at hTerm
           cases hTerm
       | scalar _ | ptr _ | char _ | ordering _ | unit | enumVal _ _ | tuple _
       | bytes _ | array _ | slicePtr _ _ | rangeTo _ | rangeFrom _
@@ -2340,7 +2298,7 @@ theorem wpFrameOutcome_of_mirWpState (callerLens : ByteSubLens)
                 | switchInt _ _ => intro hNoCallBb; exact hEval
                 | return_ => intro hNoCallBb; exact hEval
                 | unreachable => intro hNoCallBb; exact hEval
-                | assert cond expected msg target unwind =>
+                | assert cond expected _ _ _ =>
                   intro hNoCallBb; unfold evalStep at hEval
                   rw [hFr] at hEval; dsimp only at hEval
                   rw [hSomeB] at hEval; dsimp only at hEval
@@ -2379,11 +2337,6 @@ theorem wpFrameOutcome_of_mirWpState (callerLens : ByteSubLens)
                         exact hEval
                       | false =>
                         rw [ite_bool_false hEq] at hEval
-                        dsimp only [Anneal.MirWp.bodyProg] at hEval
-                        let ⟨_, hFault⟩ :=
-                          evalAssertFailure_unwind_fault msg unwind s.callerMem
-                            true
-                        rw [hFault] at hEval
                         exact False.elim hEval
                     | scalar _ | optionVal _ | range _ _ | boxPtr _ _
                     | vec _ _ _ =>
@@ -2949,7 +2902,7 @@ private theorem evalStep_step_preserves_callerMem (b : Body) (fr : FrameState)
             unfold evalTerminator at hStep
             rw [hTerm] at hStep
             cases hStep
-          | assert cond expected msg target unwind =>
+          | assert cond expected _ _ _ =>
             intro hStep; unfold evalTerminator at hStep
             rw [hTerm] at hStep
             dsimp only [attachCallers] at hStep
@@ -2973,10 +2926,6 @@ private theorem evalStep_step_preserves_callerMem (b : Body) (fr : FrameState)
                   rfl
                 | false =>
                   rw [ite_bool_false hEq] at hStep
-                  dsimp only [Anneal.MirWp.bodyProg] at hStep
-                  let ⟨_, hFault⟩ :=
-                    evalAssertFailure_unwind_fault msg unwind cm true
-                  rw [hFault] at hStep
                   cases hStep
               | scalar _ | optionVal _ | range _ _ | boxPtr _ _
               | vec _ _ _ =>

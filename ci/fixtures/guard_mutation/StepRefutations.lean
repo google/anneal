@@ -1778,19 +1778,19 @@ noncomputable def progAssertNullDerefV2 : Program := {
 }
 
 /-- Guard `step_assert_ptr_deref_undefined`: `.nullPtrDeref` and
-`.misalignedPtrDeref` assertions always fault with `.undefined`, even under
-`--panic abort` with no crate-local panic handler. -/
+`.misalignedPtrDeref` assertions fail closed with `.unsupported` (never
+`.undefined`), even under `--panic abort` with no crate-local panic handler. -/
 theorem refute_step_assert_ptr_deref_undefined :
     evalAssertFailure .nullPtrDeref .abort .unreachable
-        queryEmpty.callerMem false = .fault .undefined ∧
+        queryEmpty.callerMem false = .fault .unsupported ∧
       evalAssertFailure .misalignedPtrDeref .abort .unreachable
-          queryEmpty.callerMem false = .fault .undefined ∧
-      ReachesResultV2 progAssertNullDerefV2 queryEmpty (.fault .undefined) ∧
+          queryEmpty.callerMem false = .fault .unsupported ∧
+      ReachesResultV2 progAssertNullDerefV2 queryEmpty (.fault .unsupported) ∧
       ¬ WellFormedV2 progAssertNullDerefV2 queryEmpty := by
   have hReach :
-      ReachesResultV2 progAssertNullDerefV2 queryEmpty (.fault .undefined) :=
+      ReachesResultV2 progAssertNullDerefV2 queryEmpty (.fault .unsupported) :=
     ⟨_, ReachesV2.refl _, ⟨0, rfl, rfl⟩⟩
-  exact ⟨rfl, rfl, hReach, fun hWf => hWf.2 .undefined hReach⟩
+  exact ⟨rfl, rfl, hReach, fun hWf => hWf.2 .unsupported hReach⟩
 
 /-- Two-block Profile v1 program executing `TerminatorKind.assert`
 on `_1 : bool` with `expected = true`, `msg = .divByZero`, and target

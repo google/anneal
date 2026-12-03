@@ -2233,12 +2233,6 @@ def describeUndefinedStepFault (prog : Program) (frame : FrameState) (mem : Memo
         match bb.terminator with
         | .unreachable =>
           "entering unreachable code: Trusted.MirSemantics.FaultKind.undefined"
-        | .assert condOp _ .misalignedPtrDeref _ _
-        | .assert condOp _ .nullPtrDeref _ _ =>
-          if operandReadyInFrame body.locals frame.locals mem condOp then
-            "pointer dereference undefined: Trusted.MirSemantics.FaultKind.undefined"
-          else
-            "uninitialized or invalid value undefined: Trusted.MirSemantics.FaultKind.undefined"
         | .coreCall coreOp argOps dstPlace targetOpt _ =>
           if targetOpt.isSome
               && isDeadSlotOpt (compGetElem? frame.locals dstPlace.localId) then
@@ -3009,7 +3003,7 @@ partial def compositionalLoop (prog : Program) (extCallees : List String) (origF
                   compositionalLoop prog extCallees origFuel bSlots corruptCallerOnReturn fuel
                     (nextEntry :: rest) memAfter callerMem sched localsOk allocsOk padOk viols eventsRev
                 else
-                  finishJson "fault_undefined" "null" "assert pointer dereference undefined" origFuel bSlots sched localsOk allocsOk padOk viols eventsRev
+                  finishJson "fault_unsupported" "null" "assert pointer dereference unsupported" origFuel bSlots sched localsOk allocsOk padOk viols eventsRev
               | .overflow _ | .overflowNeg | .divByZero | .remByZero | .boundsCheck =>
                 if b == expected then
                   let nextEntry : StackEntry := {

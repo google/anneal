@@ -831,7 +831,7 @@ private theorem evalTerminator_meta_same (m : FrameMeta) (body : Body)
       m.applyRes (evalTerminator body bb f mem cm ps hl) := by
   cases hT : bb.terminator with
   | return_ => exact absurd hT hNotRet
-  | assert cond expected msg target unwind =>
+  | assert cond expected _ _ _ =>
     dsimp only [evalTerminator]
     rw [hT]
     dsimp only [FrameMeta.apply]
@@ -850,15 +850,7 @@ private theorem evalTerminator_meta_same (m : FrameMeta) (body : Body)
             | true => rfl
             | false =>
               dsimp only [if_false_eq]
-              unfold evalAssertFailure
-              cases msg with
-              | misalignedPtrDeref | nullPtrDeref | unsupported => rfl
-              | boundsCheck | divByZero | remByZero =>
-                cases hl <;> cases ps <;> cases unwind <;> rfl
-              | overflowNeg =>
-                rfl
-              | overflow op =>
-                cases op <;> cases hl <;> cases ps <;> cases unwind <;> rfl
+              rfl
           | ptr _ | slicePtr _ _ | scalar _ | char _ | ordering _ | unit
           | enumVal _ _ | adtVal _ _ | tuple _ | array _ | bytes _ | rangeTo _
           | rangeFrom _ | optionVal _ | range _ _ | boxPtr _ _ | vec _ _ _ =>
@@ -925,7 +917,7 @@ private theorem evalTerminator_step_shape {body : Body} {bb : BasicBlock}
             cases targets.branches with
             | nil => intro hTerm; cases hTerm; exact ⟨_, rfl, rfl, rfl, hNo1⟩
             | cons _ _ => intro hTerm; cases hTerm
-  | assert cond expected msg target unwind =>
+  | assert cond expected _ _ _ =>
     dsimp only
     cases hP : evalPrimitiveOperand body.locals f.locals entryMemory cond with
     | error _ => intro hTerm; cases hTerm
@@ -948,16 +940,7 @@ private theorem evalTerminator_step_shape {body : Body} {bb : BasicBlock}
               exact ⟨_, rfl, rfl, rfl, hNo1⟩
             | false =>
               rw [if_false_eq]
-              unfold evalAssertFailure
-              cases msg with
-              | misalignedPtrDeref | nullPtrDeref | unsupported
-              | overflowNeg => intro hTerm; cases hTerm
-              | boundsCheck | divByZero | remByZero =>
-                cases hl <;> cases ps <;> cases unwind <;>
-                  (intro hTerm; cases hTerm)
-              | overflow op =>
-                cases op <;> cases hl <;> cases ps <;> cases unwind <;>
-                  (intro hTerm; cases hTerm)
+              intro hTerm; cases hTerm
           | ptr _ | slicePtr _ _ | scalar _ | char _ | ordering _ | unit
           | enumVal _ _ | adtVal _ _ | tuple _ | array _ | bytes _ | rangeTo _
           | rangeFrom _ | optionVal _ | range _ _ | boxPtr _ _ | vec _ _ _ =>
@@ -1580,7 +1563,7 @@ private theorem evalTerminator_ne_returned {body : Body} {bb : BasicBlock}
           | optionVal _ | range _ _ | boxPtr _ _ | vec _ _ _ =>
             dsimp only
             cases targets.branches <;> (intro hC; cases hC)
-  | assert cond expected msg target unwind =>
+  | assert cond expected _ _ _ =>
     dsimp only
     cases evalPrimitiveOperand body.locals f.locals entryMemory cond with
     | error _ => intro hC; cases hC
@@ -1597,16 +1580,7 @@ private theorem evalTerminator_ne_returned {body : Body} {bb : BasicBlock}
             | true => rw [if_true_eq]; intro hC; cases hC
             | false =>
               rw [if_false_eq]
-              unfold evalAssertFailure
-              cases msg with
-              | misalignedPtrDeref | nullPtrDeref | unsupported
-              | overflowNeg => intro hC; cases hC
-              | boundsCheck | divByZero | remByZero =>
-                cases hl <;> cases ps <;> cases unwind <;>
-                  (intro hC; cases hC)
-              | overflow op =>
-                cases op <;> cases hl <;> cases ps <;> cases unwind <;>
-                  (intro hC; cases hC)
+              intro hC; cases hC
           | ptr _ | slicePtr _ _ | scalar _ | char _ | ordering _
           | unit | enumVal _ _ | adtVal _ _ | tuple _ | array _ | bytes _
           | rangeTo _ | rangeFrom _ | optionVal _ | range _ _

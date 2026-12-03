@@ -102,15 +102,24 @@ specifications to decode MIR scalar operands and return values as mathematical
 `Int`s without width or sign loss. -/
 noncomputable abbrev scalarAsInt : ScalarVal → Int := decodeScalar
 
+/-- Per-terminal-outcome obligation enforced by `BodyContractSatisfied`:
+every normal return satisfies `postReturn`, every unwind requires
+`effects.noUnwind = false ∧ postUnwind`, and `.aborted` outcomes are
+unconditionally forbidden (`EffectMask` has no abort bit). -/
+@[reducible] noncomputable def contractTerminalOutSatisfied (c : FnContract) (q : Query) :
+    TerminalOut → Prop
+  | .returned retOut => c.postReturn q retOut
+  | .unwound uwMem =>
+    c.effects.noUnwind = false ∧ c.postUnwind q uwMem
+  | .aborted _ => False
+
 /-- Contract satisfaction judgment for body `body` at index `defId` in `p`:
 1. `body` matches `p.bodies[defId]` and is statically admitted;
 2. On all valid entry arguments satisfying `effectiveSafetyPre`, execution is
    `WellFormed` (UB- and fault-free); and
-3. Whenever `effectiveBehaviorPre` also holds, every normal return satisfies
-   `postReturn`, every unwind requires `effects.noUnwind = false ∧ postUnwind`,
-   no execution aborts (`EffectMask` has no abort bit yet, so a contract never
-   permits `--panic abort` termination), and `effects.terminates = true`
-   forbids `Diverges`. -/
+3. Whenever `effectiveBehaviorPre` also holds, every terminal outcome satisfies
+   `contractTerminalOutSatisfied` and `effects.terminates = true` forbids
+   `Diverges`. -/
 noncomputable def BodyContractSatisfied (p : Program) (defId : DefId)
     (body : Body) (c : FnContract) : Prop :=
   getElem? p.bodies defId = some body ∧
@@ -122,11 +131,7 @@ noncomputable def BodyContractSatisfied (p : Program) (defId : DefId)
     (c.effectiveSafetyPre body.isUnsafe q → WellFormed ep q) ∧
     (c.effectiveBehaviorPre body.isUnsafe q →
       (∀ out : TerminalOut, Behavior ep q out →
-        match out with
-        | .returned retOut => c.postReturn q retOut
-        | .unwound uwMem =>
-          c.effects.noUnwind = false ∧ c.postUnwind q uwMem
-        | .aborted _ => False) ∧
+        contractTerminalOutSatisfied c q out) ∧
       (c.effects.terminates = true → ¬ Diverges ep q))
 
 /-- Non-vacuity witness obligation asserting that a function's combined entry

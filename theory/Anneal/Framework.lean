@@ -138,13 +138,61 @@ theorem commonValid_of_envelopeTheorem {Prog Body Sig Query Ret Mem : Type}
   | legacy _ _ _ _ _ _ => exact h.1
 
 /-- Every model-wide gap required by `(envelopeModel env).modelGaps` (such as
-`defaultMirDownstreamGaps` for `MirProfileV1` and `MirProfileV2`) must appear
-in `envelopeGaps env`. -/
+`defaultMirDownstreamGaps` for `MirProfileV1`, and `mirProfileV2ModelGaps`
+which prepends `DisclosedGap.panicRuntimeAbstraction "mir_profile_v2"` to
+`defaultMirDownstreamGaps` for `MirProfileV2`) must appear in
+`envelopeGaps env`. -/
 theorem modelGaps_of_envelopeTheorem {Prog Body Sig Query Ret Mem : Type}
     (env : VerificationEnvelope Prog Body Sig Query Ret Mem)
     (hThm : EnvelopeTheorem env) :
     ∀ g, g ∈ (envelopeModel env).modelGaps → g ∈ envelopeGaps env :=
   (commonValid_of_envelopeTheorem hThm).2.2.2.2.2.2.2
+
+/-- Membership of any `DisclosedGap.panicRuntimeAbstraction` entry forces
+`hasPanicRuntimeAbstractionGap gaps = true`. -/
+theorem hasPanicRuntimeAbstractionGap_of_mem {pid : String} :
+    ∀ {gaps : List DisclosedGap},
+      DisclosedGap.panicRuntimeAbstraction pid ∈ gaps →
+      hasPanicRuntimeAbstractionGap gaps = true
+  | [], h => nomatch h
+  | .panicRuntimeAbstraction _ :: _, _ => rfl
+  | .unbridgedSemantics _ :: rest, .tail _ h
+  | .callerRawPtrAliasing _ :: rest, .tail _ h
+  | .callerMemoryThreadIsolation _ :: rest, .tail _ h
+  | .configuredReferenceScope _ :: rest, .tail _ h
+  | .assumedExternalCallee _ :: rest, .tail _ h
+  | .waivedInhabitation _ :: rest, .tail _ h
+  | .selectedUnitScope :: rest, .tail _ h
+  | .rawLegacySpec :: rest, .tail _ h
+  | .unverifiedDownstream _ :: rest, .tail _ h
+  | .targetProfileScope _ :: rest, .tail _ h =>
+      hasPanicRuntimeAbstractionGap_of_mem (gaps := rest) h
+
+/-- Whenever a structured `EnvelopeTheorem` discloses
+`DisclosedGap.panicRuntimeAbstraction pid`, any verified entry claiming
+`terminates = true` must also enforce `noAbort = true`. -/
+theorem noAbort_of_envelopeTheorem_terminates
+    {Prog Body Sig Query Ret Mem : Type}
+    {M : ExecutionModel Prog Body Sig Query Ret Mem}
+    {prog : Prog}
+    {entries : List (VerifiedEntry Sig Query Ret Mem)}
+    {stubs : List (AssumedStub Sig Query Ret Mem)}
+    {refs : List (RefutationEntry Sig Query)}
+    {claimShapes : List ClaimShape}
+    {gaps : List DisclosedGap}
+    {e : VerifiedEntry Sig Query Ret Mem}
+    {pid : String}
+    (hThm : EnvelopeTheorem
+      (mkEnvelope M prog entries stubs refs claimShapes gaps))
+    (hGap : DisclosedGap.panicRuntimeAbstraction pid ∈ gaps)
+    (hMem : e ∈ entries)
+    (hTerm : e.contract.effects.terminates = true) :
+    e.contract.effects.noAbort = true := by
+  have hEntry := (hThm.2.1 e hMem).2 hTerm
+  have hFlag : hasPanicRuntimeAbstractionGap gaps = true :=
+    hasPanicRuntimeAbstractionGap_of_mem hGap
+  rw [hFlag] at hEntry
+  exact hEntry.2
 
 /-- Any model with no external declarations (`∀ b, M.bodyIsExternal b = false`,
 including `MirProfileV1` and `MirProfileV2`) forbids non-empty `stubs` in a
@@ -629,7 +677,7 @@ theorem programVerifiedV2_iff_legacyEnvelope (p : Program) (specs : SpecsV2)
     (gaps : List DisclosedGap)
     (hScope : mirProgramIsPartialScope p = true → .selectedUnitScope ∈ gaps)
     (hUnbridged : DisclosedGap.unbridgedSemantics "mir_profile_v2" ∈ gaps)
-    (hDownstream : ∀ g, g ∈ defaultMirDownstreamGaps → g ∈ gaps)
+    (hModelGaps : ∀ g, g ∈ mirProfileV2ModelGaps → g ∈ gaps)
     (hBodyGaps :
       ∀ defId body,
         Trusted.MirSemantics.getElem? p.bodies defId = some body →
@@ -698,7 +746,7 @@ theorem programVerifiedV2_iff_legacyEnvelope (p : Program) (specs : SpecsV2)
                dsimp only [MirProfileV2, mkMirExecutionModel, MirBodyAdmittedV2]
                rw [hNotExtOf defId body hGet]
                exact (hBodies defId body hGet).2.1),
-             hUniq, hScope, ⟨rfl, hUnbridged⟩, ?_, hDownstream⟩,
+             hUniq, hScope, ⟨rfl, hUnbridged⟩, ?_, hModelGaps⟩,
             hRaw, List.Mem.head _, ?_, hProp⟩
     · intro cs hMem
       cases hMem with

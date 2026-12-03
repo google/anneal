@@ -39,11 +39,11 @@ open Anneal.MirCorrespondence
 /-!
 # MIR Correspondence Proof Hub (`Anneal.MirCorrespondenceProof`)
 
-Thin Pass 2 entry module forwarding all 24 locked Profile v1 correspondence,
-wiring, codec, simulation, and byte-codec theorems, together with unlocked,
-untrusted-origin Profile v2 (`evalStepV2` / `CallerMemory`) correspondence
-evidence under `Anneal.MirCorrespondence.*`: domain-relativized safety
-refinement
+Thin Pass 2 entry module forwarding all 25 locked Profile v1 correspondence,
+wiring, codec, simulation, byte-codec, and `PurePanicHooks` theorems, together
+with unlocked, untrusted-origin Profile v2 (`evalStepV2` / `CallerMemory`)
+correspondence evidence under `Anneal.MirCorrespondence.*`: domain-relativized
+safety refinement
 (`SafetyRefinementV2On`, supporting `SatisfiesPostV2`–`UnitTheoremV2`
 transfers), bidirectional fault-equivalence (`BiFaultEquivV2On`),
 conservative-edge separations (`Edge 1`–`Edge 3`), seven canary
@@ -147,6 +147,15 @@ theorem behavior_iff_refBehavior : BehaviorIffRefBehaviorClaim :=
 theorem diverges_iff_refDiverges : DivergesIffRefDivergesClaim :=
   diverges_iff_refDiverges_base
 
+/-- Type-enforced negative control for `PurePanicHooks`
+(`PurePanicHooksNoInjectionClaim`). -/
+theorem purePanicHooks_no_injection : PurePanicHooksNoInjectionClaim :=
+  ⟨fun h c item st =>
+     PurePanicHooks.toMiriHooks_langItem_never_ub_or_termination h c item st,
+   fun _ _ _ _ => rfl⟩
+
+/-- `RefStep` soundness for `RefAllowedStep`
+(`RefStepSoundForAllowedStepClaim`). -/
 theorem refStep_sound_for_allowedStep_holds : RefStepSoundForAllowedStepClaim :=
   refStep_sound_for_allowedStep_base
 
@@ -402,8 +411,10 @@ theorem profileV2_partialProvenance_and_fragments_spec :
   profileV2_partial_provenance_and_fragments_spec
 
 /-- Unlocked Profile v2 regression witness: `--panic abort` safe assertions and
-`--overflow-checks` overflow panics preserve `.aborted callerMem` mutations,
-while disabled optional overflow checks and unsupported panics reject. -/
+`--overflow-checks` overflow panics preserve `.aborted callerMem` mutations in
+`evalStepV2`, while `ProfileV2RefMachine` (`PurePanicHooks`) fails closed to
+`.blocked` on all unmodeled panic lang-item shims without fabricating
+`.termination (.abort ...)` or `.ub`. -/
 theorem profileV2_panicAbort_preserves_callerMem :
     let pBc := progV2AbortMut .boundsCheck false
     let pOvOn := progV2AbortMut (.overflow .add) true
@@ -412,17 +423,15 @@ theorem profileV2_panicAbort_preserves_callerMem :
     (WellFormedV2 pBc queryV2AbortMut ∧
       BehaviorV2 pBc queryV2AbortMut (.aborted callerMemV2AbortPost) ∧
       ¬ DivergesV2 pBc queryV2AbortMut ∧
-      RefWellFormedV2 (encodeProg pBc) queryV2AbortMut ∧
-      RefBehaviorV2 (encodeProg pBc) queryV2AbortMut
-        (.aborted callerMemV2AbortPost) ∧
-      ¬ RefDivergesV2 (encodeProg pBc) queryV2AbortMut) ∧
+      (∃ ms, RefReachesOutcomeV2 (encodeProg pBc) queryV2AbortMut ms
+        .blocked) ∧
+      ¬ RefWellFormedV2 (encodeProg pBc) queryV2AbortMut) ∧
     (WellFormedV2 pOvOn queryV2AbortMut ∧
       BehaviorV2 pOvOn queryV2AbortMut (.aborted callerMemV2AbortPost) ∧
       ¬ DivergesV2 pOvOn queryV2AbortMut ∧
-      RefWellFormedV2 (encodeProg pOvOn) queryV2AbortMut ∧
-      RefBehaviorV2 (encodeProg pOvOn) queryV2AbortMut
-        (.aborted callerMemV2AbortPost) ∧
-      ¬ RefDivergesV2 (encodeProg pOvOn) queryV2AbortMut) ∧
+      (∃ ms, RefReachesOutcomeV2 (encodeProg pOvOn) queryV2AbortMut ms
+        .blocked) ∧
+      ¬ RefWellFormedV2 (encodeProg pOvOn) queryV2AbortMut) ∧
     (ReachesResultV2 pOvOff queryV2AbortMut (.fault .unsupported) ∧
       ¬ WellFormedV2 pOvOff queryV2AbortMut ∧
       (∃ ms, RefReachesOutcomeV2 (encodeProg pOvOff) queryV2AbortMut ms

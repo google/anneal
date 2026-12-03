@@ -7031,27 +7031,35 @@ fn run_inner<Out: std::io::Write + Send, ErrOut: std::io::Write + Send>(
     if request.compilation.panic == PanicStrategy::Abort
         && !manifest.program.has_local_panic_handler
     {
-        // With `--overflow-checks`, `evalAssertFailure` also aborts on failed
-        // optional overflow checks, so the receipt must say so.
-        assumptions.push(if request.compilation.overflow_checks {
-            "--panic abort models failed non-optional safe assertions, admitted \
-             core::panicking calls, safe panics of admitted core/alloc contracts, \
-             and, under --overflow-checks, failed overflow checks as .aborted, \
-             meaning control entered the panic runtime and never returns to the caller; \
-             panic hooks and handlers (including downstream #![no_std] binary \
-             #[panic_handler]s) are unverified and may abort or diverge, and only \
-             caller-memory effects before the panic are modeled; a build that elides \
-             the overflow checks wraps instead of aborting"
-                .to_owned()
+        if profile_v2 {
+            // With `--overflow-checks`, `evalAssertFailure` also aborts on
+            // failed optional overflow checks, so the receipt must say so.
+            assumptions.push(if request.compilation.overflow_checks {
+                "--panic abort models failed non-optional safe assertions, admitted \
+                 core::panicking calls, safe panics of admitted core/alloc contracts, \
+                 and, under --overflow-checks, failed overflow checks as .aborted, \
+                 meaning control entered the panic runtime and never returns to the caller; \
+                 panic hooks and handlers (including downstream #![no_std] binary \
+                 #[panic_handler]s) are unverified and may abort or diverge, and only \
+                 caller-memory effects before the panic are modeled; a build that elides \
+                 the overflow checks wraps instead of aborting"
+                    .to_owned()
+            } else {
+                "--panic abort models failed non-optional safe assertions, admitted \
+                 core::panicking calls, and safe panics of admitted core/alloc contracts \
+                 as .aborted, meaning control entered the panic runtime and never \
+                 returns to the caller; panic hooks and handlers (including downstream \
+                 #![no_std] binary #[panic_handler]s) are unverified and may abort or \
+                 diverge, and only caller-memory effects before the panic are modeled"
+                    .to_owned()
+            });
         } else {
-            "--panic abort models failed non-optional safe assertions, admitted \
-             core::panicking calls, and safe panics of admitted core/alloc contracts \
-             as .aborted, meaning control entered the panic runtime and never \
-             returns to the caller; panic hooks and handlers (including downstream \
-             #![no_std] binary #[panic_handler]s) are unverified and may abort or \
-             diverge, and only caller-memory effects before the panic are modeled"
-                .to_owned()
-        });
+            assumptions.push(
+                "--panic abort is enabled in compilation, while Profile v1 fails closed \
+                 as .unsupported on all failing assertions and never models .aborted"
+                    .to_owned(),
+            );
+        }
     }
     if let Scope::Crate { excluded_traits, .. } = &request.scope
         && !excluded_traits.is_empty()

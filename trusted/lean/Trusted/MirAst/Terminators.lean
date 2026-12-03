@@ -66,13 +66,16 @@ Constructor correspondence: `.continue_`, `.unreachable`, and `.terminate`
 correspond 1:1 to `Continue`, `Unreachable`, and `Terminate(_)`. Capture drops
 the `UnwindTerminateReason`, which only selects the panic message. Capture
 refuses `Cleanup(_)` on `Assert` and `Call` terminators, so `.cleanup` never
-reaches $M_{\text{anneal}}$ from capture. Neither profile ever unwinds:
-non-optional failed `Assert`s, failed optional overflow `Assert`s when
-`overflowChecks = true`, diverging `core::panicking::*` calls, and safe panics
-of admitted `core`/`alloc` contracts (`execCoreCallOpWithMemOutcome` returning
-`.panicked`) step to `.done (.aborted _)` only under `--panic abort` without a
-crate-local `#[panic_handler]` and with a non-cleanup unwind action; every other
-panic path faults with `.unsupported` or `.undefined`. -/
+reaches $M_{\text{anneal}}$ from capture. Neither profile ever unwinds: Profile
+v1 fails closed as `.fault .unsupported` on every failing `Assert` terminator;
+under Profile v2, eligible non-optional failed `Assert`s, failed optional
+overflow `Assert`s when `overflowChecks = true`, diverging `core::panicking::*`
+calls, and safe panics of admitted `core`/`alloc` contracts
+(`execCoreCallOpWithMemOutcome` returning `.panicked`) step to
+`.done (.aborted _)` only under `--panic abort` without a crate-local
+`#[panic_handler]` and with a non-cleanup unwind action. Every other panic path
+(including `AssertKind.misalignedPtrDeref` and `AssertKind.nullPtrDeref`, which
+are defined nounwind panics) faults with `.unsupported` (never `.undefined`). -/
 inductive UnwindAction where
   | continue_
   | unreachable

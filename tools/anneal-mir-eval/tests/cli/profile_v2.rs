@@ -165,18 +165,24 @@ fn cli_profile_v2_assert_ub_vs_unsupported_and_strict_v1_rejection() {
         Command::new(bin_path()).args(["eval", p, "--body", "demo::bounds"]).output().unwrap();
     assert_eq!(bounds.status.code(), Some(3), "{}", String::from_utf8_lossy(&bounds.stdout));
 
-    // Profile v2 `Assert(NullPtrDeref)` faults `exit 2` (`Undefined`) with
-    // `model_only_unreplayed` witness class.
+    // Profile v2 `Assert(NullPtrDeref)` fails closed with `exit 3`
+    // (`Unsupported`), never `Undefined`: pointer-dereference asserts are
+    // defined nounwind panics, not direct language UB.
     let null_chk =
         Command::new(bin_path()).args(["eval", p, "--body", "demo::null_chk"]).output().unwrap();
-    assert_eq!(null_chk.status.code(), Some(2), "{}", String::from_utf8_lossy(&null_chk.stdout));
+    assert_eq!(null_chk.status.code(), Some(3), "{}", String::from_utf8_lossy(&null_chk.stdout));
     let null_out = String::from_utf8_lossy(&null_chk.stdout);
-    assert!(null_out.contains("model_only_unreplayed"), "{null_out}");
+    assert!(null_out.contains("FAULT unsupported:"), "{null_out}");
 
     let probe_null =
         Command::new(bin_path()).args(["probe", p, "--body", "demo::null_chk"]).output().unwrap();
-    assert_eq!(probe_null.status.code(), Some(2));
+    assert_eq!(
+        probe_null.status.code(),
+        Some(3),
+        "{}",
+        String::from_utf8_lossy(&probe_null.stdout)
+    );
     let probe_out = String::from_utf8_lossy(&probe_null.stdout);
-    assert!(probe_out.contains("(replayable=0, model_only_unreplayed=1)"), "{probe_out}");
-    assert!(probe_out.contains("class=model_only_unreplayed"), "{probe_out}");
+    assert!(probe_out.contains("ub=0 (replayable=0, model_only_unreplayed=0)"), "{probe_out}");
+    assert!(probe_out.contains("unsupported=1"), "{probe_out}");
 }

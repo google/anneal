@@ -5062,9 +5062,10 @@ fn eval_core_panic_abort_with_reason(
 }
 
 /// Failure rule for `Terminator::Assert`, matching
-/// `Trusted.MirSemantics.evalAssertFailure`: pointer UB checks fault
-/// `Undefined`, non-optional safe panics abort under `-Cpanic=abort` without a
-/// crate-local `#[panic_handler]` or cleanup unwind, and optional overflow
+/// `Trusted.MirSemantics.evalAssertFailure`: pointer-dereference check asserts
+/// (`MisalignedPtrDeref`, `NullPtrDeref`) fail closed as `Unsupported` (never
+/// `Undefined`), non-optional safe panics abort under `-Cpanic=abort` without
+/// a crate-local `#[panic_handler]` or cleanup unwind, and optional overflow
 /// checks additionally require `overflow_checks = true`.
 fn eval_assert_failure(
     msg: AssertKind,
@@ -5076,10 +5077,9 @@ fn eval_assert_failure(
 ) -> StepOutcome {
     match msg {
         AssertKind::MisalignedPtrDeref | AssertKind::NullPtrDeref => {
-            StepOutcome::Fault(FaultDetail::undefined_classified(
-                UbClass::CheckPtrAssertOnly,
-                format!("pointer UB-check assert failed ({msg:?})"),
-            ))
+            StepOutcome::Fault(FaultDetail::unsupported(format!(
+                "pointer-dereference assert panic ({msg:?}) is unsupported in Profile v2"
+            )))
         }
         AssertKind::BoundsCheck
         | AssertKind::Overflow { op: BinOp::Div | BinOp::Rem }

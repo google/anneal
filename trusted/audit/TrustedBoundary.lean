@@ -173,8 +173,8 @@ across eleven JSON IPC modes (`run` and `main`):
   `correspondence/`) directly on top of that replayed vendor kernel
   environment, checks that the 36-root `Miri.Interpreter.ExecutionMachine` cone
   and correspondence cone are free of `unsafe`, `partial`, `.vendorMiri`
-  `opaque`, and unapproved axioms, and verifies all 24 Pass 2 correspondence,
-  wiring, `AllowedStep` soundness, and byte-codec claims plus
+  `opaque`, and unapproved axioms, and verifies all 25 Pass 2 correspondence,
+  wiring, `AllowedStep` soundness, byte-codec, and `PurePanicHooks` claims plus
   reference-evaluator independence checks.
 - **`"target-export"` (isolated structural proof-artifact exporter):**
   Runs in a dedicated sandboxed child process with no write access to the
@@ -6468,14 +6468,15 @@ def requireCorrClaimProof (env : Environment)
   requireClaimProof env corrLocals `Trusted.Correspondence
     `Anneal.MirCorrespondenceProof claimName none proofName reqConsts
 
-/-- Verify that all 24 Pass 2 correspondence, choice-coupled, wiring,
-`AllowedStep` soundness, and byte-codec claims—covering aggregate and
-choice-coupled correspondence and fault equivalence, `ExecutionMachine.step` /
-`OperandMachine.evalOperand` / `LocalAccess.evalOperand` `deinitMovedPlace`
-wiring, `RefStep` soundness for `RefAllowedStep`, codec round-trip, constructor
-preservation, uniqueness, simulation, and `Trusted.MirSemantics` byte encoding
-against `lean-miri` `Allocation` scalar accesses—are present in
-`Trusted.Correspondence`, reference their required semantic definitions (so
+/-- Verify that all 25 Pass 2 correspondence, choice-coupled, wiring,
+`AllowedStep` soundness, byte-codec, and `PurePanicHooks` claims—covering
+aggregate and choice-coupled correspondence and fault equivalence,
+`ExecutionMachine.step` / `OperandMachine.evalOperand` /
+`LocalAccess.evalOperand` `deinitMovedPlace` wiring, `RefStep` soundness for
+`RefAllowedStep`, codec round-trip, constructor preservation, uniqueness,
+simulation, `Trusted.MirSemantics` byte encoding against `lean-miri`
+`Allocation` scalar accesses, and `PurePanicHooksNoInjectionClaim`—are present
+in `Trusted.Correspondence`, reference their required semantic definitions (so
 replacing any claim with `True` fails CI), and are proved with exact claim-type
 equality in `Anneal.MirCorrespondenceProof`. -/
 def verifyCorrespondenceClaims (env : Environment)
@@ -6625,7 +6626,17 @@ def verifyCorrespondenceClaims (env : Environment)
          `Miri.Memory.Allocation.writeScalar,
          `Miri.Memory.Allocation.getBytesUnchecked,
          `Miri.Memory.Allocation.readScalar,
-         `Miri.Memory.Allocation.writeUninit])] do
+         `Miri.Memory.Allocation.writeUninit]),
+      (`Trusted.Correspondence.PurePanicHooksNoInjectionClaim,
+       `Anneal.MirCorrespondenceProof.purePanicHooks_no_injection,
+       [`Trusted.Correspondence.PurePanicHooks,
+         `Trusted.Correspondence.PurePanicHooks.ofLangItem,
+         `Trusted.Correspondence.PurePanicHooks.toMiriHooks,
+         `Trusted.Correspondence.PanicLookupError.unsupported,
+         `Miri.Interpreter.Panic.Hooks.langItem,
+         `Miri.Interpreter.StepError.unsupported,
+         `Miri.Interpreter.StepError.undefinedBehavior,
+         `Miri.Interpreter.StepError.termination])] do
     requireCorrClaimProof env corrLocals claimName proofName reqConsts
 
 /-- Return `true` when `modName` is an allowlisted `Trusted` module permitted in
@@ -6664,21 +6675,31 @@ def isAllowedRefEvalImportTrustedModule (modName : Name) : Bool :=
 /-- Verify that the reference machine `M_ref`
 (`Trusted.Correspondence.evalRefStep` and `Trusted.Correspondence.initRefState`)
 reaches all 39 required live `vendor/lean-miri` `ExecutionMachine` primitives
-without relying on `RefAllowedStep`, that `Trusted.Correspondence.RefAllowedStep`
-separately reaches `Miri.Interpreter.ExecutionMachine.AllowedStep`, that every
-isolated `Trusted.Correspondence.*` evaluator submodule never directly or
-transitively imports any disallowed `Trusted` module (including `Trusted`,
+plus `PurePanicHooks.toMiriHooks` and `refPurePanicHooks` without relying on
+`RefAllowedStep`, that `Trusted.Correspondence.RefAllowedStep` separately
+reaches `Miri.Interpreter.ExecutionMachine.AllowedStep`, that every isolated
+`Trusted.Correspondence.*` evaluator submodule never directly or transitively
+imports any disallowed `Trusted` module (including `Trusted`,
 `Trusted.MirSemantics*`, `Trusted.Correspondence`,
 `Trusted.Correspondence.Simulation`, or sibling `Trusted.*` modules), that in
-a modular correspondence layout `evalRefStep`, `initRefState`, and
-`RefAllowedStep` are all defined inside those isolated evaluator submodules,
-and that both the evaluator cone and the `RefAllowedStep` cone reference only
-allowlisted `Trusted` modules (`Trusted.MirAst*`, `Trusted.MirModel`, and
-`Trusted.Correspondence*`)—never `Trusted.MirSemantics`,
-`Trusted.MirSemantics.*`, or any other `Trusted` module. This enforces closed
-module-origin isolation across the full `M_anneal` operational-rule cone rather
-than a manually curated symbol denylist; human review of
-`trusted/correspondence/` and `Trusted.MirModel` remains the semantic
+a modular correspondence layout `evalRefStep`, `initRefState`,
+`RefAllowedStep`, `PurePanicHooks.toMiriHooks`, and `refPurePanicHooks` are all
+defined inside those isolated evaluator submodules, that `PurePanicHooks` is an
+inductive type with non-empty constructors, that `Panic.Hooks.mk` and
+`Unwind.Hooks.mk` are constructed only by `PurePanicHooks.toMiriHooks` (and
+allowlisted vendored pass-through wrappers), that `PurePanicHooks.ofLangItem`
+and `PurePanicHooks` constructors are isolated, that `StepError.termination`
+and `StackError.localExpectedLive` appear only in `evalRefStep` (and its
+compiler-generated matcher auxiliaries), that the transitive `.repo` cone of
+`[PurePanicHooks.toMiriHooks, refPurePanicHooks]` never references
+`StepError.undefinedBehavior`, `StepError.termination`, `StepError.stack`, or
+`StackError.localExpectedLive`, and that both the evaluator cone and the
+`RefAllowedStep` cone reference only allowlisted `Trusted` modules
+(`Trusted.MirAst*`, `Trusted.MirModel`, and `Trusted.Correspondence*`)—never
+`Trusted.MirSemantics`, `Trusted.MirSemantics.*`, or any other `Trusted`
+module. This enforces closed module-origin isolation across the full `M_anneal`
+operational-rule cone rather than a manually curated symbol denylist; human
+review of `trusted/correspondence/` and `Trusted.MirModel` remains the semantic
 boundary. -/
 def verifyRefEvaluatorIndependence (env : Environment)
     (roles : Std.HashMap Name CorrOrigin) (corrModSet : NameSet)
@@ -6716,7 +6737,9 @@ def verifyRefEvaluatorIndependence (env : Environment)
     for sym in [
         `Trusted.Correspondence.evalRefStep,
         `Trusted.Correspondence.initRefState,
-        `Trusted.Correspondence.RefAllowedStep] do
+        `Trusted.Correspondence.RefAllowedStep,
+        `Trusted.Correspondence.PurePanicHooks.toMiriHooks,
+        `Trusted.Correspondence.refPurePanicHooks] do
       let (orig, _) ← constProvenance env roles sym
       unless isRefEvalSubmodule orig do
         fail (s!"modular correspondence layout requires reference evaluator " ++
@@ -6768,6 +6791,12 @@ def verifyRefEvaluatorIndependence (env : Environment)
     unless refCone.contains reqMiri do
       fail (s!"reference evaluator cone is missing required Miri " ++
         s!"primitive {reqMiri}")
+  unless refCone.contains `Trusted.Correspondence.PurePanicHooks.toMiriHooks do
+    fail ("reference evaluator cone is missing required panic-hook adapter " ++
+      "Trusted.Correspondence.PurePanicHooks.toMiriHooks")
+  unless refCone.contains `Trusted.Correspondence.refPurePanicHooks do
+    fail ("reference evaluator cone is missing required panic-hook instance " ++
+      "Trusted.Correspondence.refPurePanicHooks")
   let (_, allowedStepCone) ← closureCorr env roles axiomPolicy
     [`Trusted.Correspondence.RefAllowedStep]
   unless allowedStepCone.contains `Miri.Interpreter.ExecutionMachine.AllowedStep do
@@ -6776,6 +6805,28 @@ def verifyRefEvaluatorIndependence (env : Environment)
   let mut combinedCone := refCone
   for n in allowedStepCone.toArray do
     combinedCone := combinedCone.insert n
+  let purePanicCtors : List Name ←
+    match env.find? `Trusted.Correspondence.PurePanicHooks with
+    | some (.inductInfo ii) =>
+      if ii.ctors.isEmpty then
+        fail ("Trusted.Correspondence.PurePanicHooks must be an inductive " ++
+          "type with at least one constructor")
+      else
+        pure ii.ctors
+    | _ =>
+      fail ("Trusted.Correspondence.PurePanicHooks must be an inductive " ++
+        "type (structure), not a definition or alias")
+  let allowedVendorPanicHooks : List Name :=
+    [ `Miri.Interpreter.ExecutionMachine.stepHooks,
+      `Miri.Interpreter.FunctionCalls.bindUnwind ]
+  let (evalRefStepOrig, _) ← constProvenance env roles
+    `Trusted.Correspondence.evalRefStep
+  let isEvalRefStepAuxName (n : Name) : Bool :=
+    match n with
+    | .str `Trusted.Correspondence.evalRefStep suffix =>
+      isDigitsAfterPrefix "match_" suffix ||
+      isDigitsAfterPrefix "_sparseCasesOn_" suffix
+    | _ => false
   let sortedRefCone := combinedCone.toArray.qsort Name.lt
   for cName in sortedRefCone do
     let (orig, role) ← constProvenance env roles cName
@@ -6784,6 +6835,147 @@ def verifyRefEvaluatorIndependence (env : Environment)
       unless isAllowedRefTrustedModule orig do
         fail (s!"reference evaluator cone illegally references disallowed " ++
           s!"Trusted declaration {cName} (defined in {orig})")
+    | _ => pure ()
+    match role with
+    | .repo _ =>
+      let ci ← lookupConst env cName "reference evaluator declaration"
+      let deps ← declarationEdges ci
+      if cName != `Trusted.Correspondence.PurePanicHooks.toMiriHooks &&
+          deps.contains `Miri.Interpreter.Panic.Hooks.mk then
+        fail (s!"reference evaluator declaration {cName} illegally constructs " ++
+          "Miri.Interpreter.Panic.Hooks.mk outside " ++
+          "Trusted.Correspondence.PurePanicHooks.toMiriHooks")
+      if cName != `Trusted.Correspondence.PurePanicHooks.toMiriHooks &&
+          deps.contains `Miri.Interpreter.Unwind.Hooks.mk then
+        fail (s!"reference evaluator declaration {cName} illegally constructs " ++
+          "Miri.Interpreter.Unwind.Hooks.mk outside " ++
+          "Trusted.Correspondence.PurePanicHooks.toMiriHooks")
+      if cName != `Trusted.Correspondence.refPurePanicHooks &&
+          cName != `Trusted.Correspondence.PurePanicHooks.ofLangItem &&
+          deps.contains `Trusted.Correspondence.PurePanicHooks.ofLangItem then
+        fail (s!"reference evaluator declaration {cName} illegally calls " ++
+          "Trusted.Correspondence.PurePanicHooks.ofLangItem outside " ++
+          "Trusted.Correspondence.refPurePanicHooks")
+      if cName != `Trusted.Correspondence.PurePanicHooks.ofLangItem then
+        match ci with
+        | .defnInfo _ | .thmInfo _ | .opaqueInfo _ =>
+          for ctor in purePanicCtors do
+            if deps.contains ctor then
+              fail (s!"reference evaluator declaration {cName} illegally " ++
+                s!"constructs {ctor} outside " ++
+                "Trusted.Correspondence.PurePanicHooks.ofLangItem")
+        | _ => pure ()
+      if isEvalRefStepAuxName cName && orig != evalRefStepOrig then
+        fail (s!"evalRefStep matcher auxiliary {cName} must be defined in the " ++
+          s!"same module as Trusted.Correspondence.evalRefStep " ++
+          s!"({evalRefStepOrig}), found {orig}")
+      let isEvalRefStepDecl : Bool :=
+        cName == `Trusted.Correspondence.evalRefStep ||
+          (isEvalRefStepAuxName cName && orig == evalRefStepOrig)
+      if !isEvalRefStepDecl then
+        for dep in deps do
+          if isEvalRefStepAuxName dep then
+            fail (s!"reference evaluator declaration {cName} illegally calls " ++
+              s!"evalRefStep matcher auxiliary {dep} outside " ++
+              "Trusted.Correspondence.evalRefStep")
+      if !isEvalRefStepDecl &&
+          deps.contains `Miri.Interpreter.StepError.termination then
+        fail (s!"reference evaluator declaration {cName} illegally references " ++
+          "Miri.Interpreter.StepError.termination outside " ++
+          "Trusted.Correspondence.evalRefStep")
+      if !isEvalRefStepDecl &&
+          deps.contains `Miri.Interpreter.StackError.localExpectedLive then
+        fail (s!"reference evaluator declaration {cName} illegally references " ++
+          "Miri.Interpreter.StackError.localExpectedLive outside " ++
+          "Trusted.Correspondence.evalRefStep")
+    | .vendorMiri =>
+      if cName != `Miri.Interpreter.Panic.Hooks.mk &&
+          cName != `Miri.Interpreter.Unwind.Hooks.mk then
+        let ci ← lookupConst env cName "vendored Miri reference evaluator declaration"
+        match ci with
+        | .defnInfo _ =>
+          let deps ← declarationEdges ci
+          if !allowedVendorPanicHooks.contains cName &&
+              (deps.contains `Miri.Interpreter.Panic.Hooks.mk ||
+               deps.contains `Miri.Interpreter.Unwind.Hooks.mk) then
+            fail (s!"reference evaluator cone illegally reaches vendored Miri " ++
+              s!"panic/unwind hook constructor in {cName}")
+        | _ => pure ()
+    | _ => pure ()
+  let whnfStrict (lctx : LocalContext) (e : Expr) (what : String) : IO Expr :=
+    match Kernel.whnf env lctx e with
+    | .ok r => pure r
+    | .error _ => fail s!"kernel WHNF failed while checking {what}"
+  let refPanicCi ← lookupConst env `Trusted.Correspondence.refPurePanicHooks
+    "reference evaluator panic-hook instance"
+  let refPanicTy ← whnfStrict {} refPanicCi.type
+    "Trusted.Correspondence.refPurePanicHooks type"
+  if refPanicTy.isForall then
+    fail ("Trusted.Correspondence.refPurePanicHooks must be a closed nullary " ++
+      "PurePanicHooks value (cannot take callback or function parameters)")
+  if refPanicTy.getAppFn.constName? != some `Trusted.Correspondence.PurePanicHooks then
+    fail ("Trusted.Correspondence.refPurePanicHooks must have WHNF type " ++
+      "headed by Trusted.Correspondence.PurePanicHooks")
+  let toMiriCi ← lookupConst env `Trusted.Correspondence.PurePanicHooks.toMiriHooks
+    "panic-hook adapter"
+  let mut curTy := toMiriCi.type
+  let mut lctx : LocalContext := {}
+  let mut binderIdx : Nat := 0
+  let mut purePanicArgs : Nat := 0
+  let mut fuel : Nat := 64
+  while fuel > 0 do
+    fuel := fuel - 1
+    let tyWhnf ← whnfStrict lctx curTy
+      "Trusted.Correspondence.PurePanicHooks.toMiriHooks type"
+    match tyWhnf with
+    | .forallE bName bDom bBody bInfo =>
+      let domWhnf ← whnfStrict lctx bDom
+        s!"Trusted.Correspondence.PurePanicHooks.toMiriHooks binder {bName}"
+      match domWhnf with
+      | .sort _ => pure ()
+      | _ =>
+        if domWhnf.getAppFn.constName? == some `Trusted.Correspondence.PurePanicHooks then
+          purePanicArgs := purePanicArgs + 1
+          if purePanicArgs > 1 then
+            fail ("Trusted.Correspondence.PurePanicHooks.toMiriHooks may take " ++
+              "at most one Trusted.Correspondence.PurePanicHooks parameter")
+        else
+          fail ("Trusted.Correspondence.PurePanicHooks.toMiriHooks binder " ++
+            s!"{bName} has disallowed domain (only Sort _ or " ++
+            "Trusted.Correspondence.PurePanicHooks parameters are permitted)")
+      let fv : FVarId := { name := Name.num `_anneal_panic_binder binderIdx }
+      binderIdx := binderIdx + 1
+      lctx := lctx.mkLocalDecl fv bName bDom bInfo
+      curTy := bBody.instantiate1 (.fvar fv)
+    | _ =>
+      break
+  let tailWhnf ← whnfStrict lctx curTy
+    "Trusted.Correspondence.PurePanicHooks.toMiriHooks return type"
+  if tailWhnf.isForall then
+    fail ("Trusted.Correspondence.PurePanicHooks.toMiriHooks exceeded " ++
+      "maximum binder inspection depth")
+  if tailWhnf.getAppFn.constName? != some `Miri.Interpreter.Panic.Hooks then
+    fail ("Trusted.Correspondence.PurePanicHooks.toMiriHooks must have WHNF " ++
+      "return type headed by Miri.Interpreter.Panic.Hooks")
+  let (_, panicAdapterCone) ← closureCorr env roles axiomPolicy
+    [ `Trusted.Correspondence.PurePanicHooks.toMiriHooks,
+      `Trusted.Correspondence.refPurePanicHooks ]
+  for pName in panicAdapterCone.toArray.qsort Name.lt do
+    let (_, pRole) ← constProvenance env roles pName
+    match pRole with
+    | .repo _ =>
+      let ci ← lookupConst env pName "panic-hook adapter declaration"
+      let deps ← declarationEdges ci
+      if deps.contains `Miri.Interpreter.StepError.undefinedBehavior ||
+          deps.contains `Miri.Interpreter.StepError.termination ||
+          deps.contains `Miri.Interpreter.StepError.stack ||
+          deps.contains `Miri.Interpreter.StackError.localExpectedLive then
+        let via :=
+          if pName == `Trusted.Correspondence.PurePanicHooks.toMiriHooks then ""
+          else s!" (via {pName})"
+        fail (s!"Trusted.Correspondence.PurePanicHooks.toMiriHooks illegally " ++
+          s!"references StepError.undefinedBehavior, StepError.termination, " ++
+          s!"StepError.stack, or StackError.localExpectedLive{via}")
     | _ => pure ()
 
 /-- Execute Pass 2 compile-environment syntactic preflight
@@ -7012,9 +7204,10 @@ def replayCorrAndVendor (sysrootStr : String)
   return (miriReplayed, corrReplayed)
 
 /-- Verify the 36-root `Miri.Interpreter.ExecutionMachine` cone and—when
-Pass 2 correspondence modules are present—all 24 correspondence, choice-coupled,
-wiring, `AllowedStep` soundness, and byte-codec claims, reference-evaluator
-independence, and the correspondence dependency cone in a dedicated scope. -/
+Pass 2 correspondence modules are present—all 25 correspondence, choice-coupled,
+wiring, `AllowedStep` soundness, byte-codec, and `PurePanicHooks` claims,
+reference-evaluator independence, and the correspondence dependency cone in a
+dedicated scope. -/
 def verifyCorrConesAndClaims
     (foundation allTrusted allTheory vendorMiri : Array Name)
     (roles : Std.HashMap Name CorrOrigin)
@@ -9921,6 +10114,9 @@ private def decodeDisclosedGapTag (env : Environment) (e : Expr) :
   | some `Trusted.Framework.DisclosedGap.targetProfileScope, 1 =>
     let msg ← reqSpecString env "DisclosedGap" args[0]!
     return s!"targetProfileScope({msg})"
+  | some `Trusted.Framework.DisclosedGap.panicRuntimeAbstraction, 1 =>
+    let msg ← reqSpecString env "DisclosedGap" args[0]!
+    return s!"panicRuntimeAbstraction({msg})"
   | _, _ => fail s!"unexpected DisclosedGap constructor: {fn}"
 
 /-- Extract structured [`SpecEnvelopeSummary`] JSON for a `MirEnvelopeSpec`

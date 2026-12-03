@@ -350,10 +350,17 @@ theorem verify : Expected.claim := by
     | head => exact ⟨rfl, absurd_mem_nil⟩
     | tail _ h2 =>
       cases h2 with
-      | head => exact ⟨rfl, absurd_mem_nil⟩
+      | head =>
+        exact ⟨rfl, fun g hg => by
+          rw [eq_of_mem_singleton hg]
+          exact List.Mem.tail _ (List.Mem.tail _ (List.Mem.head _))⟩
       | tail _ hNil => cases hNil
-  · intro _ _
-    exact ⟨List.Mem.head _, fun _ => List.Mem.tail _ (List.Mem.head _)⟩
+  · intro e hMem
+    cases hMem with
+    | head =>
+      exact ⟨List.Mem.head _,
+        fun _ => ⟨List.Mem.tail _ (List.Mem.head _), rfl⟩⟩
+    | tail _ hNil => cases hNil
   · exact ⟨ne_string_of_len_beq_false rfl, absurd_mem_nil, True.intro⟩
   · intro e hMem
     cases hMem with
@@ -540,10 +547,17 @@ theorem verify : Expected.claim := by
     | head => exact ⟨rfl, absurd_mem_nil⟩
     | tail _ h2 =>
       cases h2 with
-      | head => exact ⟨rfl, absurd_mem_nil⟩
+      | head =>
+        exact ⟨rfl, fun g hg => by
+          rw [eq_of_mem_singleton hg]
+          exact List.Mem.tail _ (List.Mem.tail _ (List.Mem.tail _ (List.Mem.head _)))⟩
       | tail _ hNil => cases hNil
-  · intro _ _
-    exact ⟨List.Mem.head _, fun _ => List.Mem.tail _ (List.Mem.head _)⟩
+  · intro e hMem
+    cases hMem with
+    | head =>
+      exact ⟨List.Mem.head _,
+        fun _ => ⟨List.Mem.tail _ (List.Mem.head _), rfl⟩⟩
+    | tail _ hNil => cases hNil
   · exact ⟨ne_string_of_len_beq_false rfl, absurd_mem_nil, True.intro⟩
   · intro e hMem
     cases hMem with
@@ -748,7 +762,7 @@ def specs : MirEnvelopeSpec := {
   claimShapes := [.forallSafety, .termination]
   gaps := .unbridgedSemantics \"mir_profile_v2\" ::
           .callerMemoryThreadIsolation \"mir_profile_v2\" ::
-          defaultMirDownstreamGaps
+          mirProfileV2ModelGaps
   laws := []
 }
 end Spec
@@ -783,15 +797,20 @@ def specs : MirEnvelopeSpec := {
           .unbridgedSemantics \"mir_profile_v2\" ::
           .callerMemoryThreadIsolation \"mir_profile_v2\" ::
           .targetProfileScope \"excluded:avr-none\" ::
-          defaultMirDownstreamGaps
+          mirProfileV2ModelGaps
   laws := []
 }
 end Spec
 ";
-    let target_scope_proof = unit_envelope_proof("True.intro", "True.intro").replace(
-        "List.Mem.tail _ (List.Mem.tail _ (List.Mem.tail _ hg))",
-        "List.Mem.tail _ (List.Mem.tail _ (List.Mem.tail _ (List.Mem.tail _ hg)))",
-    );
+    let target_scope_proof = unit_envelope_proof("True.intro", "True.intro")
+        .replace(
+            "List.Mem.tail _ (List.Mem.tail _ (List.Mem.tail _ hg))",
+            "List.Mem.tail _ (List.Mem.tail _ (List.Mem.tail _ (List.Mem.tail _ hg)))",
+        )
+        .replace(
+            "List.Mem.tail _ (List.Mem.tail _ (List.Mem.tail _ (List.Mem.head _)))",
+            "List.Mem.tail _ (List.Mem.tail _ (List.Mem.tail _ (List.Mem.tail _ (List.Mem.head _))))",
+        );
     let rep_v2_unit = EnvelopeAuditCase::new(
         "Trusted.Framework.UnitMirEnvelopeTheorem",
         ".unit",
@@ -1185,7 +1204,7 @@ def specs : MirEnvelopeSpec := {
           .callerMemoryThreadIsolation \"mir_profile_v2\" ::
           .unverifiedDownstream \"uninspected_stub_body\" ::
           .assumedExternalCallee \"demo::ext_leaf\" ::
-          defaultMirDownstreamGaps
+          mirProfileV2ModelGaps
   laws := []
 }
 end Spec
@@ -1231,10 +1250,17 @@ theorem verify : Expected.claim := by
     | head => exact ⟨rfl, absurd_mem_nil⟩
     | tail _ h2 =>
       cases h2 with
-      | head => exact ⟨rfl, absurd_mem_nil⟩
+      | head =>
+        exact ⟨rfl, fun g hg => by
+          rw [eq_of_mem_singleton hg]
+          exact List.Mem.tail _ (List.Mem.tail _ (List.Mem.tail _ (List.Mem.tail _ (List.Mem.head _))))⟩
       | tail _ hNil => cases hNil
-  · intro _ _
-    exact ⟨List.Mem.head _, fun _ => List.Mem.tail _ (List.Mem.head _)⟩
+  · intro e hMem
+    cases hMem with
+    | head =>
+      exact ⟨List.Mem.head _,
+        fun _ => ⟨List.Mem.tail _ (List.Mem.head _), rfl⟩⟩
+    | tail _ hNil => cases hNil
   · refine ⟨ne_string_of_len_beq_false rfl, ?_,
         ne_string_of_len_beq_false rfl, absurd_mem_nil, True.intro⟩
     intro t ht
@@ -1455,7 +1481,7 @@ def specs : MirEnvelopeSpec := {
   gaps := .unbridgedSemantics \"mir_profile_v2\" ::
           .callerMemoryThreadIsolation \"mir_profile_v2\" ::
           .assumedExternalCallee \"demo::ext_leaf\" ::
-          defaultMirDownstreamGaps
+          mirProfileV2ModelGaps
   laws := []
 }
 end Spec
@@ -1501,10 +1527,17 @@ theorem verify : Expected.claim := by
     | head => exact ⟨rfl, absurd_mem_nil⟩
     | tail _ h2 =>
       cases h2 with
-      | head => exact ⟨rfl, absurd_mem_nil⟩
+      | head =>
+        exact ⟨rfl, fun g hg => by
+          rw [eq_of_mem_singleton hg]
+          exact List.Mem.tail _ (List.Mem.tail _ (List.Mem.tail _ (List.Mem.head _)))⟩
       | tail _ hNil => cases hNil
-  · intro _ _
-    exact ⟨List.Mem.head _, fun _ => List.Mem.tail _ (List.Mem.head _)⟩
+  · intro e hMem
+    cases hMem with
+    | head =>
+      exact ⟨List.Mem.head _,
+        fun _ => ⟨List.Mem.tail _ (List.Mem.head _), rfl⟩⟩
+    | tail _ hNil => cases hNil
   · refine ⟨ne_string_of_len_beq_false rfl, ?_,
         ne_string_of_len_beq_false rfl, absurd_mem_nil, True.intro⟩
     intro t ht

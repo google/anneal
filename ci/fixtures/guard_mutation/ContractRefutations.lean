@@ -96,32 +96,6 @@ noncomputable def contractBadNeverProg : Program := {
   bodies := [contractBadNeverBody]
 }
 
-/-- Aborting safe zero-argument body under `--panic abort` without a local panic
-handler: fails `.assert (const false) == true` and terminates as
-`.aborted ⟨[]⟩`. -/
-noncomputable def contractAbortBody : Body := {
-  argumentCount := 0
-  locals := [.unit]
-  basicBlocks := [{
-    statements := []
-    terminator := .assert (.constant ⟨.bool, .scalar (BitVec.ofNat 128 0)⟩)
-      true .boundsCheck 0 .unreachable
-  }]
-  isUnsafe := false
-  identity := "guard_mutation::contract_abort"
-}
-
-/-- Program wrapping `contractAbortBody` with `panicStrategy := .abort` and
-`hasLocalPanicHandler := false`. -/
-noncomputable def contractAbortProg : Program := {
-  scope := .unit
-  pointerWidthBits := 64
-  mirProfileVersion := 1
-  panicStrategy := .abort
-  hasLocalPanicHandler := false
-  bodies := [contractAbortBody]
-}
-
 /-- Minimal diverging single-block body (`bb0: goto bb0`). -/
 noncomputable def contractLoopBody : Body := {
   argumentCount := 0
@@ -289,15 +263,14 @@ theorem refute_contract_body_satisfied_post_return :
         (.returned ⟨.unit, ⟨[]⟩⟩) (behavior_of_execDone (fuel := 1) rfl)
     Val.noConfusion hRet
 
-/-- Guard `contract_body_satisfied_forbids_abort`: `BodyContractSatisfied`
-forbids `.aborted` outcomes (even under `--panic abort`). -/
+/-- Guard `contract_body_satisfied_forbids_abort`:
+`contractTerminalOutSatisfied` (and hence `BodyContractSatisfied`) forbids
+`.aborted` outcomes. -/
 theorem refute_contract_body_satisfied_forbids_abort :
-    ¬ BodyContractSatisfied contractAbortProg 0 contractAbortBody {
+    ¬ contractTerminalOutSatisfied {
       effects := EffectMask.partialAnyExit
-    } :=
-  fun hSat =>
-    (hSat.2.2 [] rfl).2 ⟨fun _ => trivial, trivial⟩ |>.1
-      (.aborted ⟨[]⟩) (behavior_of_execDone (fuel := 1) rfl)
+    } queryEmpty (.aborted ⟨[]⟩) :=
+  fun h => h
 
 /-- Guard `contract_body_satisfied_terminates`: `BodyContractSatisfied` forbids
 divergence when `effects.terminates = true`. -/

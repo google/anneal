@@ -226,7 +226,7 @@ fn profile_v2_capture_stubs_unannotated_callees_and_gaps() {
          .callerMemoryThreadIsolation \"mir_profile_v2\" :: \
          .callerRawPtrAliasing \"mir_profile_v2\" :: \
          .unverifiedDownstream \"uninspected_stub_body\" :: \
-         .assumedExternalCallee stub0_id :: defaultMirDownstreamGaps",
+         .assumedExternalCallee stub0_id :: mirProfileV2ModelGaps",
         ],
     );
 
@@ -245,6 +245,7 @@ fn profile_v2_capture_stubs_unannotated_callees_and_gaps() {
         "callerMemoryThreadIsolation(mir_profile_v2)",
         "callerRawPtrAliasing(mir_profile_v2)",
         "assumedExternalCallee(rust-path-v1::ext_stub)",
+        "panicRuntimeAbstraction(mir_profile_v2)",
         "unverifiedDownstream(uninspected_stub_body)",
     ] {
         assert!(gaps.contains(&json!(tag)), "missing gap tag {tag}");

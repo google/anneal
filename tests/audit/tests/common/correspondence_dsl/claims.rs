@@ -15,6 +15,15 @@ pub const VALID_BYTES_CODEC_DEF: &str = "def BytesCodecMatchesMiriClaim : Prop :
                Miri.Memory.Allocation.getBytesUnchecked = Miri.Memory.Allocation.readScalar ∧\n\
                Miri.Memory.Allocation.writeUninit = Miri.Memory.Allocation.writeUninit\n";
 
+/// Canonical `PurePanicHooksNoInjectionClaim` body for replacement tests.
+pub const VALID_PURE_PANIC_HOOKS_DEF: &str = "def PurePanicHooksNoInjectionClaim : Prop :=\n\
+               PurePanicHooks = PurePanicHooks ∧\n\
+               PurePanicHooks.ofLangItem = PurePanicHooks.ofLangItem ∧\n\
+               PurePanicHooks.toMiriHooks = PurePanicHooks.toMiriHooks ∧\n\
+               Miri.Interpreter.Panic.Hooks.langItem = Miri.Interpreter.Panic.Hooks.langItem ∧\n\
+               PanicLookupError.unsupported = Miri.Interpreter.StepError.unsupported ∧\n\
+               Miri.Interpreter.StepError.undefinedBehavior = Miri.Interpreter.StepError.termination\n";
+
 /// Declarative spec for `Trusted.Correspondence`.
 #[derive(Clone, Debug)]
 pub struct ClaimsSpec {
@@ -112,6 +121,13 @@ impl ClaimsSpec {
              def RefReachesOutcome : Prop := True\n\
              def faultToRefOutcome : Nat := 0\n\
              def refReadReturnVal : Nat := 0\n\
+             def PanicLookupError.unsupported : Nat := 0\n\
+             structure PurePanicHooks where\n  \
+               private mk ::\n  \
+               dummy : Nat\n\
+             def PurePanicHooks.ofLangItem : PurePanicHooks := PurePanicHooks.mk 0\n\
+             def PurePanicHooks.toMiriHooks : Miri.Interpreter.Panic.Hooks := let _ := Miri.Interpreter.Unwind.Hooks.mk; Miri.Interpreter.Panic.Hooks.mk 0\n\
+             def refPurePanicHooks : PurePanicHooks := PurePanicHooks.ofLangItem\n\
              def transitiveSubHelper : Nat := Trusted.MirSemantics.subEvalHelper\n\
              def initRefState : Nat := {init_ref_state}\n\
              def evalRefStep : Nat := {eval_ref_step}\n\
@@ -157,6 +173,7 @@ impl ClaimsSpec {
                Trusted.MirSemantics.Diverges ∧ RefDiverges ∧ encodeProg = encodeProg\n\
              def RefStepSoundForAllowedStepClaim : Prop := {ref_step_allowed_def}\n\
              {VALID_BYTES_CODEC_DEF}\
+             {VALID_PURE_PANIC_HOOKS_DEF}\
              end Trusted.Correspondence\n",
             init_ref_state = self.init_ref_state,
             eval_ref_step = self.eval_ref_step,

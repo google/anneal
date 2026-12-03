@@ -123,7 +123,7 @@ vendor/minirust/                Vendored MiniRust operational specification
                                 locked in `ci/check_minirust_pin.py`)
 
 trusted/correspondence/Trusted/ Correspondence TCB specification (Pass 2)
-  Correspondence.lean           Hub + locked *Claim constants (24 claims:
+  Correspondence.lean           Hub + locked *Claim constants (25 claims:
   Correspondence/               Codec, State, Config, Eval, Simulation;
                                 -- anneal-trust-tier: candidate:mir_semantics)
 
@@ -144,7 +144,7 @@ correspondence/Anneal/          Untrusted correspondence proof (Pass 2)
                                 ProfileV2EdgeWitnesses, ProfileV2Canaries,
                                 ProfileV2PosCanaries, ProfileV2PosCanariesC1,
                                 ProfileV2C3AndBundles)
-  MirCorrespondenceProof.lean   Public re-exports of the 24 locked Pass-2
+  MirCorrespondenceProof.lean   Public re-exports of the 25 locked Pass-2
                                 witnesses plus unlocked, untrusted-origin
                                 Profile v2 domain/canary/regression evidence
 
@@ -385,22 +385,32 @@ Placing `Trusted.Correspondence*`, `Anneal.MirCorrespondence.*`, and
      any direct or transitive import of a disallowed `Trusted` module (including
      `Trusted`, `Trusted.MirSemantics*`, `Trusted.Correspondence`,
      `Trusted.Correspondence.Simulation`, or sibling `Trusted.*`
-     modules)—and requires `evalRefStep`, `initRefState`, and `RefAllowedStep`
-     to reside inside those isolated submodules in a modular layout. It then
-     computes the transitive constant cone of
-     `[Trusted.Correspondence.evalRefStep,
-     Trusted.Correspondence.initRefState]` via `closureCorr`, requiring all 39
+     modules)—and requires `evalRefStep`, `initRefState`, `RefAllowedStep`,
+     `PurePanicHooks.toMiriHooks`, and `refPurePanicHooks` to reside inside
+     those isolated submodules in a modular layout. It then computes the
+     transitive constant cone of `Trusted.Correspondence.evalRefStep` and
+     `Trusted.Correspondence.initRefState` via `closureCorr`, requiring all 39
      live `ExecutionMachine` `Miri.Interpreter.*` / `Miri.Memory.ScalarInt.*`
-     primitives listed in Section 1.3 to be reachable directly from the live
-     evaluator (never masked by `RefAllowedStep`), separately requires
+     primitives listed in Section 1.3 plus `PurePanicHooks.toMiriHooks` and
+     `refPurePanicHooks` to be reachable directly from the live evaluator
+     (never masked by `RefAllowedStep`), separately requires
      `Miri.Interpreter.ExecutionMachine.AllowedStep` in the cone of
-     `Trusted.Correspondence.RefAllowedStep`, and restricts every
-     `.repo (.trusted _)` dependency across both cones to `Trusted.MirAst*`,
-     `Trusted.MirModel`, or `Trusted.Correspondence*` (so
-     `Trusted.MirSemantics`, `Trusted.MirSemantics.*`, and any other sibling
-     `Trusted.*` module are rejected fail-closed; human review of
-     `trusted/correspondence/` and `Trusted.MirModel` remains the semantic
-     boundary).
+     `Trusted.Correspondence.RefAllowedStep`, enforces structural panic-hook
+     isolation (requiring `PurePanicHooks` to be an inductive type with
+     non-empty constructors, restricting `Panic.Hooks.mk` and
+     `Unwind.Hooks.mk` to `PurePanicHooks.toMiriHooks` and allowlisted
+     vendored pass-through wrappers, restricting `PurePanicHooks.ofLangItem`
+     and `PurePanicHooks` constructors, banning `StepError.termination` and
+     `StackError.localExpectedLive` outside `evalRefStep`, and banning
+     `StepError.undefinedBehavior`, `StepError.termination`,
+     `StepError.stack`, and `StackError.localExpectedLive` across the
+     transitive `.repo` cone of `PurePanicHooks.toMiriHooks` and
+     `refPurePanicHooks`), and restricts every `.repo (.trusted _)` dependency
+     across both cones to `Trusted.MirAst*`, `Trusted.MirModel`, or
+     `Trusted.Correspondence*` (so `Trusted.MirSemantics`,
+     `Trusted.MirSemantics.*`, and any other sibling `Trusted.*` module are
+     rejected fail-closed; human review of `trusted/correspondence/` and
+     `Trusted.MirModel` remains the semantic boundary).
    - **Constant-cone purity, statement-origin verification, and kernel replay:**
      `TrustedBoundary.lean` (`auditCorrespondence`, run under `-M8192`) splits
      Pass 2 inspection across `collectCorrEnv`, `replayCorrAndVendor`, and
@@ -431,7 +441,7 @@ Placing `Trusted.Correspondence*`, `Anneal.MirCorrespondence.*`, and
      all of `Miri/Input/`—is reachable), and that the only reachable axioms
      belong to `{propext, Classical.choice, Quot.sound}`. Within
      `verifyCorrConesAndClaims`, `verifyCorrespondenceClaims` enforces
-     Statement-Origin Separation by locking all 24 `(claim, proof)` pairs in
+     Statement-Origin Separation by locking all 25 `(claim, proof)` pairs in
      `Anneal.MirCorrespondenceProof` against the exact `Prop` constants defined
      in `Trusted.Correspondence` (whose referenced definitions likewise live on
      `Trusted.*`, with only the proofs in untrusted `correspondence/`):
@@ -443,7 +453,8 @@ Placing `Trusted.Correspondence*`, `Anneal.MirCorrespondence.*`, and
      `FaultEquivalenceAtChoicesClaim`
      (`fault_equivalence_at_choices_claim_holds`), `MiriMoveDeinitWiringClaim`
      (`miri_move_deinit_wiring_claim_holds`),
-     `RefStepSoundForAllowedStepClaim`, `BytesCodecMatchesMiriClaim`, the 6
+     `RefStepSoundForAllowedStepClaim`, `BytesCodecMatchesMiriClaim`,
+     `PurePanicHooksNoInjectionClaim` (`purePanicHooks_no_injection`), the 6
      codec claims (`DecodeProgEncodeProgClaim` through
      `EncodeStmtAssignIffClaim`), and the 11 uniqueness and simulation claims
      (`StateUniqueOfSimulationInvClaim` through `DivergesIffRefDivergesClaim`),
@@ -605,10 +616,10 @@ together with every later change to those definitions:
 | | Reference predicates (`RefWellFormed`, |
 | | `RefBehavior`, `RefDiverges`, `RefReachesOutcome`, |
 | | `*AtChoices`, `faultToRefOutcome`), `SimulationInv` |
-| | Locked `*Claim` constants (24 locked Pass 2 |
+| | Locked `*Claim` constants (25 locked Pass 2 |
 | | claims: aggregate & choice-coupled top-level, |
 | | wiring, `AllowedStep` soundness, codec, |
-| | byte codec, and simulation) |
+| | byte codec, `PurePanicHooks`, and simulation) |
 | `vendor/lean-miri/` | Pinned 160-module `ExecutionMachine` slice and |
 | | 13-file consumer patch (`UPSTREAM_PIN.json`: |
 | | 10-file `deinitMovedPlace` + 3-file memory |
@@ -645,13 +656,13 @@ together with every later change to those definitions:
   `RefReachesAtChoices`, `RefValidPrefixAtChoices`,
   `RefReachesOutcomeAtChoices`, `RefBehaviorAtChoices`,
   `RefDivergesAtChoices`, `faultToRefOutcome`, and `SimulationInv`); and the
-  locked `*Claim` propositions (24 locked Pass 2 claims: `CorrespondenceClaim`,
+  locked `*Claim` propositions (25 locked Pass 2 claims: `CorrespondenceClaim`,
   `FaultEquivalenceClaim`, `CorrespondenceAtChoicesClaim`,
   `FaultEquivalenceAtChoicesClaim`, `MiriMoveDeinitWiringClaim`,
-  `RefStepSoundForAllowedStepClaim`, `BytesCodecMatchesMiriClaim`, the 6 codec
-  claims, and the 11 uniqueness and simulation claims). The 15 Pass 2
-  `CanaryD6*Claim`–`CanaryD17*Claim` differential canaries and witnesses live in
-  `ci/fixtures/canaries/`.
+  `RefStepSoundForAllowedStepClaim`, `BytesCodecMatchesMiriClaim`,
+  `PurePanicHooksNoInjectionClaim`, the 6 codec claims, and the 11 uniqueness
+  and simulation claims). The 15 Pass 2 `CanaryD6*Claim`–`CanaryD17*Claim`
+  differential canaries and witnesses live in `ci/fixtures/canaries/`.
 - **`vendor/lean-miri/`:** `Trusted.Correspondence` drives `evalRefStep`
   directly through `Miri.Interpreter.ExecutionMachine.step`, reaching all 39
   required live `ExecutionMachine` primitives (`ExecutionMachine.{step,
@@ -2170,10 +2181,11 @@ fault equivalence (`FaultEquivalenceAtChoicesClaim`), and the vendored
 `ExecutionMachine.{withValidation,operandHooks}`, both live
 `OperandMachine.evalOperand` and `LocalAccess.evalOperand`, `MachineHooks`, and
 `Call.deinitInPlaceArg`). All five top-level claims (together with
-`RefStepSoundForAllowedStepClaim`, `BytesCodecMatchesMiriClaim`, the 6 codec
-claims, and 11 uniqueness and simulation claims—24 locked Pass 2 claims in
-total) are proved with zero `sorry` in `Anneal.MirCorrespondenceProof` and
-enforced by `TrustedBoundary.lean` (`verifyCorrespondenceClaims`).
+`RefStepSoundForAllowedStepClaim`, `BytesCodecMatchesMiriClaim`,
+`PurePanicHooksNoInjectionClaim`, the 6 codec claims, and 11 uniqueness and
+simulation claims—25 locked Pass 2 claims in total) are proved with zero `sorry`
+in `Anneal.MirCorrespondenceProof` and enforced by `TrustedBoundary.lean`
+(`verifyCorrespondenceClaims`).
 
 ```lean
 def CorrespondenceClaim : Prop :=
@@ -2710,7 +2722,7 @@ models:
 
 ### 5.5 Unlocked Profile v2 Refinement, Conservative Edges, and Canaries
 
-Beyond Profile v1's 24 locked claims, Pass 2 kernel-replays unlocked,
+Beyond Profile v1's 25 locked claims, Pass 2 kernel-replays unlocked,
 untrusted-origin domain-relativized Profile v2 correspondence evidence
 (`mirProfileVersion = 2`, `evalStepV2`, and byte-level `CallerMemory`) across
 verified canary, conservative-edge, and regression domains inside eight
@@ -2750,10 +2762,10 @@ correspondence, and per-crate Profile v2 verification receipts still mark
   dispatch on `refAsEnumTy?` under entry `refDiscriminantTypesValid`),
   `ValidityVisitor.validatePlace` (`validationRecursive := true` with
   `borrowTracker = none`), `CallMachine.cleanup` stack deallocation,
-  `refPanicLangItemV2` (reusing `refPanicLangItem`, mapping optional overflow
-  lang items to `PanicDivZero` iff `rp.overflowChecks = true`, and
-  `.termination (.abort ...)` -> `.returned (.aborted ...)` caller-memory
-  extraction for safe and `--overflow-checks` aborts), and
+  `refPurePanicHooksV2` (routing panic lang-item lookup through the pure
+  `PurePanicHooks` adapter so all unmodeled panic lang-item shims fail closed as
+  `.unsupported` / `.blocked` without injecting `.undefinedBehavior` or
+  `.termination`), and
   `ForeignItems.emulate` dispatch (`checkArgumentCompat := true` with explicit
   hook checks in each handler) for `CoreCallOp` (`sliceLen`,
   `sliceGetUncheckedRangeTo`/`RangeFrom`, `usizeUncheckedSub`, `ptrAdd` with
@@ -2814,15 +2826,16 @@ correspondence, and per-crate Profile v2 verification receipts still mark
   in `ExecutionMachine.step`), `V2_C5` (read-only caller memory store in
   `ExecutionMachine.step`), `V2_C6` (stack-reference escape via
   `refsStayInCallerMem` in `evalStepV2`, and `CallMachine.cleanup` stack
-  deallocation + `refReadReturnValV2` rejection in `ProfileV2RefMachine`),
-  `profileV2_panicAbort_preserves_callerMem` (post-mutation `CallerMemory`
-  preservation across safe and `--overflow-checks` aborts vs fail-closed
-  `.unsupported`/`.blocked` rejection), and
+  deallocation + `refReadReturnValV2` rejection in `ProfileV2RefMachine`), and
   `profileV2_entryRefAndProvIsolation_spec` (entry dangling `&()`/`0`-len
   `&[u8]` rejection before `retPlace` creation, raw/stack-escape store `.ub`
   vs `ExecutionScalar` `.unsupported`/`.blocked` on missing-allocation
   `BinOp.offset`, and caller/argument provenance freshness across `retId` and
-  `nextAllocId`), exposing the unlocked evidence exports through
+  `nextAllocId`), alongside `profileV2_panicAbort_preserves_callerMem`
+  (verifying `.aborted` post-mutation `CallerMemory` preservation across safe
+  and `--overflow-checks` aborts in `evalStepV2` while `ProfileV2RefMachine`
+  under `PurePanicHooks` fails closed as `.blocked` / `¬ RefWellFormedV2`),
+  exposing the unlocked evidence exports through
   `Anneal.MirCorrespondenceProof`.
 
 ---

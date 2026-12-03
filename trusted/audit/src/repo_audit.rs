@@ -92,14 +92,18 @@ pub enum InspectorRequest {
     /// authenticated sysroot base on every run (cold compile and cache hit
     /// alike), kernel-replays all correspondence declarations onto that
     /// replayed vendor kernel environment, and verifies 36-root constant-cone
-    /// purity, all 24 correspondence, choice-coupled, wiring, `AllowedStep`
-    /// soundness, and byte-codec claims, and
+    /// purity, all 25 correspondence, choice-coupled, wiring, `AllowedStep`
+    /// soundness, byte-codec, and `PurePanicHooks` claims, and
     /// reference-evaluator independence (reaching all 39 live
-    /// `ExecutionMachine` `Miri.*` primitives from
-    /// `[evalRefStep, initRefState]` without relying on `RefAllowedStep`,
-    /// checking `AllowedStep` separately on `RefAllowedStep`, requiring
-    /// isolated submodule placement and zero direct/transitive disallowed
-    /// `Trusted` imports in `Trusted.Correspondence.*` evaluator submodules,
+    /// `ExecutionMachine` `Miri.*` primitives plus `PurePanicHooks.toMiriHooks`
+    /// and `refPurePanicHooks` from `[evalRefStep, initRefState]` without
+    /// relying on `RefAllowedStep`, checking `AllowedStep` separately on
+    /// `RefAllowedStep`, requiring isolated submodule placement and zero
+    /// direct/transitive disallowed `Trusted` imports in
+    /// `Trusted.Correspondence.*` evaluator submodules, isolating
+    /// `Panic.Hooks.mk` / `Unwind.Hooks.mk` / `PurePanicHooks` construction and
+    /// banning `StepError.{undefinedBehavior,termination,stack}` and
+    /// `StackError.localExpectedLive` in the panic-hook adapter cone,
     /// and restricting `Trusted` dependencies across both cones to
     /// `Trusted.MirAst*`, `Trusted.MirModel`, and `Trusted.Correspondence*`,
     /// with human review of `trusted/correspondence/` and `Trusted.MirModel`

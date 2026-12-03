@@ -65,6 +65,8 @@ impl ProofsSpec {
                {ref_step_allowed}\n\
              theorem bytes_codec_matches_miri : BytesCodecMatchesMiriClaim :=\n\
                {bytes_codec}\n\
+             theorem purePanicHooks_no_injection : PurePanicHooksNoInjectionClaim :=\n\
+               ⟨Eq.refl _, Eq.refl _, Eq.refl _, Eq.refl _, Eq.refl _, Eq.refl _⟩\n\
              end Anneal.MirCorrespondenceProof\n",
             corr_choices = self.corr_choices,
             fault_choices = self.fault_choices,

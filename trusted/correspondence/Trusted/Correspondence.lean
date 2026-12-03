@@ -71,7 +71,7 @@ This module defines five components:
    `8144389c895da997dbdecaa635e41d6a50be6ffd`) with opt-in runtime move
    deinitialization (`deinitMovedPlace := true`) and shallow validation
    (`ValidityMemory.bind` -> `ValidityVisitor.validatePlace`).
-4. **Top-level correspondence claims (24 locked Pass 2 claims):** States both
+4. **Top-level correspondence claims (25 locked Pass 2 claims):** States both
    aggregate (`CorrespondenceClaim`, `FaultEquivalenceClaim`) and
    choice-coupled (`CorrespondenceAtChoicesClaim`,
    `FaultEquivalenceAtChoicesClaim`) correspondence and fault equivalence,
@@ -80,8 +80,10 @@ This module defines five components:
    `MiriMoveDeinitWiringClaim` (covering both `OperandMachine.evalOperand` and
    `LocalAccess.evalOperand`), `BytesCodecMatchesMiriClaim` (pinning
    $M_{\text{anneal}}$'s byte codec against `lean-miri`'s `Allocation`
-   scalar accesses), the 6 codec claims, and the 11 simulation/uniqueness
-   claims.
+   scalar accesses), `PurePanicHooksNoInjectionClaim` (proving `PurePanicHooks`
+   preserves machine state and restricts `langItem` errors solely to
+   `StepError.unsupported`), the 6 codec claims, and the 11
+   simulation/uniqueness claims.
 5. **Fail-closed target, profile, and stack shape:** `initRefState` rejects
    non-64-bit targets, non-v1 MIR profiles, non-empty `callerMem`, out-of-bounds
    storage markers, ill-typed `Discriminant` and `Cast` destinations, and
@@ -399,6 +401,35 @@ def BehaviorIffRefBehaviorClaim : Prop :=
 def DivergesIffRefDivergesClaim : Prop :=
   ∀ (p : Program) (q : Query),
     Diverges p q ↔ RefDiverges (encodeProg p) q
+
+/-- Trusted claim pinning that `PurePanicHooks.toMiriHooks` preserves machine
+state, restricts every `langItem` error strictly to `StepError.unsupported msg`
+(ruling out `StepError.undefinedBehavior`, `StepError.termination`, and
+`StepError.stack _`), and lifts `PanicLookupError.unsupported msg` solely to
+`.error (.unsupported msg) st`. -/
+def PurePanicHooksNoInjectionClaim : Prop :=
+  (∀ (h : PurePanicHooks Unit RefUser Choice Unit) (c : Choice)
+    (item : Miri.Interpreter.Panic.LangItem)
+    (st : Miri.Interpreter.MachineHooks.State Unit RefUser),
+    (∀ val st',
+      h.toMiriHooks.langItem c item st = .ok val st' → st' = st) ∧
+    (∀ err st',
+      h.toMiriHooks.langItem c item st = .error err st' →
+        st' = st ∧ ∃ msg, err = .unsupported msg) ∧
+    (∀ msg st',
+      h.toMiriHooks.langItem c item st ≠ .error (.undefinedBehavior msg) st') ∧
+    (∀ term st',
+      h.toMiriHooks.langItem c item st ≠ .error (.termination term) st')) ∧
+  (∀ (msg : String) (c : Choice)
+    (item : Miri.Interpreter.Panic.LangItem)
+    (st : Miri.Interpreter.MachineHooks.State Unit RefUser),
+    (PurePanicHooks.ofLangItem (K := Unit) (User := RefUser) (C := Choice)
+      (Other := Unit)
+      (fun _ _ s => .error (.unsupported "") s)
+      (fun _ _ => .error (PanicLookupError.unsupported msg))
+      (fun _ _ s => .error (.unsupported "") s)).toMiriHooks.langItem c item st =
+      .error (.unsupported msg) st)
+
 
 /-- Trusted claim for
 `Anneal.MirCorrespondenceProof.refStep_sound_for_allowedStep_holds`: every

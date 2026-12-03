@@ -1072,47 +1072,6 @@ private theorem abort_init_and_step0 (msg : AssertKind) (oc : Bool) :
     rw [List.map_cons, List.map_nil, h_one]
   exact ⟨h_init, h_step0, h_cm⟩
 
-private theorem abort_ref_aborted (msg : AssertKind) (oc : Bool)
-    (h_term : ∀ rawRet,
-      let rp := abortRpCanon msg oc
-      let mMid := abortMidState msg rawRet
-      let block := toMiriBasicBlockV2 abortTypes
-        (@GetElem.getElem _ Nat _ _ _ (abortRbody msg).basicBlocks 0
-          (Nat.zero_lt_succ 0))
-      (Miri.Interpreter.ExecutionMachine.stepHooks
-        (refExecutionConfigV2 rp) refLimitsV2).terminator 0
-        block.terminator mMid =
-        (mMid, .error (.termination (.abort "panic abort")))) :
-    RefWellFormedV2 (abortRp msg oc) queryV2AbortMut ∧
-    RefBehaviorV2 (abortRp msg oc) queryV2AbortMut
-      (.aborted callerMemV2AbortPost) ∧
-    (∀ out', RefBehaviorV2 (abortRp msg oc) queryV2AbortMut out' →
-      out' = .aborted callerMemV2AbortPost) ∧
-    ¬ RefDivergesV2 (abortRp msg oc) queryV2AbortMut := by
-  rw [abortRp_eq msg oc]
-  let ⟨rawRet, h_init, h_step0, h_cm⟩ := abort_init_and_step0 msg oc
-  let rp := abortRpCanon msg oc
-  let m1 := abortState msg 1 (abortLive2 rawRet)
-  let mMid := abortMidState msg rawRet
-  let block := toMiriBasicBlockV2 abortTypes
-    (@GetElem.getElem _ Nat _ _ _ (abortRbody msg).basicBlocks 0
-      (Nat.zero_lt_succ 0))
-  have h_bt := beforeTerminator_initCtrl_v2 rp m1 rfl rfl
-  have h_step1 := abortStep1_of_term rp m1 mMid mMid (abortFrame msg 1) block
-    (.termination (.abort "panic abort")) rfl rfl rfl rfl rfl h_bt
-    (h_term rawRet) rfl
-  exact ref_ok_of_coreExec (fuel := 2) h_init (by
-    rw [refCoreExecV2_step_ok_v2 h_step0 rfl]
-    change (match evalRefCoreV2 rp .unit abortRetPlace m1 with
-      | .running _ => False
-      | .returned out => out = .aborted callerMemV2AbortPost
-      | .ub | .blocked => False)
-    dsimp only [evalRefCoreV2]
-    rw [h_step1]
-    dsimp only
-    rw [show mMid.machine.user.callerMem = callerMemV2AbortPre from rfl,
-      show mMid.machine.memory = abortMem (abortLive2 rawRet) from rfl, h_cm])
-
 private theorem abort_ref_blocked (msg : AssertKind) (oc : Bool)
     (errMsg : String)
     (h_term : ∀ rawRet,
@@ -1159,11 +1118,13 @@ private theorem abort_ref_blocked (msg : AssertKind) (oc : Bool)
     exact ⟨rs1, RefReachesV2.tail (RefReachesV2.refl rs0) h_s0, h_s1⟩
   exact ⟨⟨2, h_blk⟩, fun h_rwf => (h_rwf 2).2.2 h_blk⟩
 
-/-- Regression witness: Profile v2 preserves panic-abort `.aborted callerMem`
-outcomes (including prior caller-memory writes) for non-optional safe panics
-and `--overflow-checks` overflow panics, while failing closed to
-`.unsupported` / `.blocked` when `--overflow-checks` is disabled or on
-unsupported `AssertKind`s. -/
+/-- Regression witness: Profile v2 `evalStepV2` preserves panic-abort
+`.aborted callerMem` outcomes (including prior caller-memory writes) for
+non-optional safe panics and `--overflow-checks` overflow panics, while failing
+closed to `.unsupported` when `--overflow-checks` is disabled or on unsupported
+`AssertKind`s; meanwhile `ProfileV2RefMachine` (`PurePanicHooks`) fails closed
+to `.blocked` on all unmodeled panic lang-item shims without fabricating
+`.termination (.abort ...)` or `.ub`. -/
 theorem profileV2_panic_abort_preserves_callerMem :
     let pBc := progV2AbortMut .boundsCheck false
     let pOvOn := progV2AbortMut (.overflow .add) true
@@ -1172,17 +1133,15 @@ theorem profileV2_panic_abort_preserves_callerMem :
     (WellFormedV2 pBc queryV2AbortMut ∧
       BehaviorV2 pBc queryV2AbortMut (.aborted callerMemV2AbortPost) ∧
       ¬ DivergesV2 pBc queryV2AbortMut ∧
-      RefWellFormedV2 (encodeProg pBc) queryV2AbortMut ∧
-      RefBehaviorV2 (encodeProg pBc) queryV2AbortMut
-        (.aborted callerMemV2AbortPost) ∧
-      ¬ RefDivergesV2 (encodeProg pBc) queryV2AbortMut) ∧
+      (∃ ms, RefReachesOutcomeV2 (encodeProg pBc) queryV2AbortMut ms
+        .blocked) ∧
+      ¬ RefWellFormedV2 (encodeProg pBc) queryV2AbortMut) ∧
     (WellFormedV2 pOvOn queryV2AbortMut ∧
       BehaviorV2 pOvOn queryV2AbortMut (.aborted callerMemV2AbortPost) ∧
       ¬ DivergesV2 pOvOn queryV2AbortMut ∧
-      RefWellFormedV2 (encodeProg pOvOn) queryV2AbortMut ∧
-      RefBehaviorV2 (encodeProg pOvOn) queryV2AbortMut
-        (.aborted callerMemV2AbortPost) ∧
-      ¬ RefDivergesV2 (encodeProg pOvOn) queryV2AbortMut) ∧
+      (∃ ms, RefReachesOutcomeV2 (encodeProg pOvOn) queryV2AbortMut ms
+        .blocked) ∧
+      ¬ RefWellFormedV2 (encodeProg pOvOn) queryV2AbortMut) ∧
     (ReachesResultV2 pOvOff queryV2AbortMut (.fault .unsupported) ∧
       ¬ WellFormedV2 pOvOff queryV2AbortMut ∧
       (∃ ms, RefReachesOutcomeV2 (encodeProg pOvOff) queryV2AbortMut ms
@@ -1238,20 +1197,20 @@ theorem profileV2_panic_abort_preserves_callerMem :
         exact ⟨h_reach, fun h_wf => h_wf.2 .unsupported h_reach⟩
   refine ⟨?_, ?_, ?_, ?_⟩
   · have h_m := h_ab .boundsCheck false rfl
-    let ⟨h_rwf, h_rbeh, _, h_rnd⟩ :=
-      abort_ref_aborted .boundsCheck false (fun _ => rfl)
-    exact ⟨h_m.1, h_m.2.1, h_m.2.2, h_rwf, h_rbeh, h_rnd⟩
+    let ⟨h_rblk, h_nrwf⟩ := abort_ref_blocked .boundsCheck false
+      "panic language item shims unmodeled" (fun _ => rfl)
+    exact ⟨h_m.1, h_m.2.1, h_m.2.2, h_rblk, h_nrwf⟩
   · have h_m := h_ab (.overflow .add) true rfl
-    let ⟨h_rwf, h_rbeh, _, h_rnd⟩ :=
-      abort_ref_aborted (.overflow .add) true (fun _ => rfl)
-    exact ⟨h_m.1, h_m.2.1, h_m.2.2, h_rwf, h_rbeh, h_rnd⟩
+    let ⟨h_rblk, h_nrwf⟩ := abort_ref_blocked (.overflow .add) true
+      "panic language item shims unmodeled" (fun _ => rfl)
+    exact ⟨h_m.1, h_m.2.1, h_m.2.2, h_rblk, h_nrwf⟩
   · have h_m := h_blk_m (.overflow .add) false rfl
     let ⟨h_rblk, h_nrwf⟩ := abort_ref_blocked (.overflow .add) false
-      "optional overflow check unsupported" (fun _ => rfl)
+      "panic language item shims unmodeled" (fun _ => rfl)
     exact ⟨h_m.1, h_m.2, h_rblk, h_nrwf⟩
   · have h_m := h_blk_m .unsupported false rfl
     let ⟨h_rblk, h_nrwf⟩ := abort_ref_blocked .unsupported false
-      "unsupported panic language item" (fun _ => rfl)
+      "panic language item shims unmodeled" (fun _ => rfl)
     exact ⟨h_m.1, h_m.2, h_rblk, h_nrwf⟩
 
 private theorem reserveAllocId_findGlobal?_v2 (mem0 mem1 : RefMiriMem)

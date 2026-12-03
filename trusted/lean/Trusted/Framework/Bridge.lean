@@ -124,13 +124,14 @@ whenever any body contains a non-fake raw-pointer local, checked via
 verification. -/
 @[reducible] noncomputable def legacyCrateGapsV2 (p : Program) :
     List DisclosedGap :=
-  profileV2ProgramGaps p ++ legacyCrateGaps
+  profileV2ProgramGaps p ++ (.rawLegacySpec :: mirProfileV2ModelGaps)
 
 /-- Default disclosed gaps for a legacy Profile v2 selected-unit `CrateV2`
 verification. -/
 @[reducible] noncomputable def legacyUnitGapsV2 (p : Program) :
     List DisclosedGap :=
-  profileV2ProgramGaps p ++ legacyUnitGaps
+  profileV2ProgramGaps p ++
+    (.selectedUnitScope :: .rawLegacySpec :: mirProfileV2ModelGaps)
 
 /-- Wrap a Profile v2 whole-crate `CrateV2` into a
 `MirVerificationEnvelope`. -/

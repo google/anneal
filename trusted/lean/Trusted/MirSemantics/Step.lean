@@ -764,8 +764,13 @@ elision (`compiler/rustc_codegen_ssa/src/mir/block.rs`, lines 714-716), and
 > }"
 > (`compiler/rustc_const_eval/src/interpret/step.rs`)
 
-Memory/alignment UB panics (`misalignedPtrDeref`, `nullPtrDeref`) always fault
-`.undefined`. Non-optional safe panics (`boundsCheck`, `overflow .div`,
+In `rustc` / Miri (`Miri.Interpreter.Panic.assertPanic`), failing
+`MisalignedPointerDereference` and `NullPointerDereference` assertions invoke
+defined non-unwinding panic lang items rather than triggering UB directly.
+While panic lang-item shims remain unmodeled, `misalignedPtrDeref` and
+`nullPtrDeref` fail closed as `.fault .unsupported` (never `.fault .undefined`)
+so existential UB refutations (`existsWitness`) cannot certify UB on defined
+nounwind panics. Non-optional safe panics (`boundsCheck`, `overflow .div`,
 `overflow .rem`, `divByZero`, `remByZero`) terminate cleanly with
 `.aborted callerMem` iff `hasLocalPanicHandler = false`,
 `panicStrategy = .abort`, and `unwind ≠ .cleanup _`. When a crate defines a
@@ -786,7 +791,7 @@ noncomputable def evalAssertFailure (msg : AssertKind)
     (overflowChecks : Bool := false) :
     StepResult State TerminalOut :=
   match msg with
-  | .misalignedPtrDeref | .nullPtrDeref => .fault .undefined
+  | .misalignedPtrDeref | .nullPtrDeref => .fault .unsupported
   | .boundsCheck | .overflow .div | .overflow .rem
   | .divByZero | .remByZero =>
     if hasLocalPanicHandler then
@@ -942,11 +947,13 @@ noncomputable def evalCorePanicAbort (panicStrategy : PanicStrategy)
 `Return` reads `_0`'s value (from memory with `loadIndirect` if `_0` is
 `.indirect`); an uninitialized or dead `_0` faults with `.undefined`.
 `Assert` evaluates `cond` to `.bool`; if equal to `expected` it jumps to
-`target`, otherwise it delegates to `evalAssertFailure`. -/
+`target`, otherwise it fails closed with `.fault .unsupported` while panic
+lang-item shims remain unmodeled in Profile v1 (preserving non-circular
+bidirectional correspondence with `M_ref`'s `PurePanicHooks`). -/
 noncomputable def evalTerminator (body : Body) (bb : BasicBlock)
     (frame : FrameState) (mem : MemoryState) (callerMem : CallerMemory)
-    (panicStrategy : PanicStrategy := .unwind)
-    (hasLocalPanicHandler : Bool := true) :
+    (_panicStrategy : PanicStrategy := .unwind)
+    (_hasLocalPanicHandler : Bool := true) :
     StepResult State TerminalOut :=
   match bb.terminator with
   | .goto target => jumpToBlock frame mem callerMem target
@@ -995,7 +1002,7 @@ noncomputable def evalTerminator (body : Body) (bb : BasicBlock)
       | .ok target =>
         jumpToBlock { frame with locals := localsAfterDiscr } memAfterDiscr
           callerMem target
-  | .assert cond expected msg target unwind =>
+  | .assert cond expected _ target _ =>
     match evalPrimitiveOperand body.locals frame.locals mem cond with
     | .error k => .fault k
     | .ok (condVal, locals1, mem1) =>
@@ -1004,8 +1011,7 @@ noncomputable def evalTerminator (body : Body) (bb : BasicBlock)
         if b == expected then
           jumpToBlock { frame with locals := locals1 } mem1 callerMem target
         else
-          evalAssertFailure msg panicStrategy unwind callerMem
-            hasLocalPanicHandler
+          .fault .unsupported
       | _ => .fault .unsupported
   | .unwindResume | .call _ _ _ _ _ | .coreCall _ _ _ _ _
   | .sysrootCall _ _ _ _ _ | .callNe _ _ _ _ _ | .callVia _ _ _ _ _ _
@@ -5506,18 +5512,21 @@ caller (`extractReturnMemoryV2`).
 terminator "initiates a panic"
 (`compiler/rustc_middle/src/mir/syntax.rs:853-854`). The
 `MisalignedPointerDereference` and `NullPointerDereference` asserts are
-inserted only by the `-Zub-checks` passes
+inserted by the `-Zub-checks` passes
 (`compiler/rustc_mir_transform/src/check_pointers.rs:24-42`) in front of
-raw-pointer accesses that would otherwise be UB under
-`src/behavior-considered-undefined.md:26-28`. A failure of either assert
-therefore faults with `.undefined`, which is conservative: with checks enabled,
-rustc's behavior is a defined, non-unwinding panic. Every other failed assert
-delegates to `evalAssertFailure`: under `--panic abort` without a crate-local
-`#[panic_handler]` and with a non-cleanup unwind action, non-optional safe
-panics return `.done (.aborted (extractCallerMemory callerMem mem1))`, and so
-do optional overflow checks when `overflowChecks = true`; optional overflow
-checks without `overflowChecks`, crates with a crate-local `#[panic_handler]`,
-cleanup unwinds, and `--panic unwind` stay `.fault .unsupported`.
+pointer dereferences. In `rustc` / Miri,
+`AssertKind::MisalignedPointerDereference` and
+`AssertKind::NullPointerDereference` invoke defined non-unwinding panic lang
+items rather than raising UB directly, so `evalAssertFailure` fails closed as
+`.fault .unsupported` (never `.fault .undefined`) while panic lang-item shims
+remain unmodeled. Every failed assert delegates to `evalAssertFailure`: under
+`--panic abort` without a crate-local `#[panic_handler]` and with a non-cleanup
+unwind action, non-optional safe panics return
+`.done (.aborted (extractCallerMemory callerMem mem1))`, and so do optional
+overflow checks when `overflowChecks = true`; optional overflow checks without
+`overflowChecks`, crates with a crate-local `#[panic_handler]`, cleanup
+unwinds, pointer-dereference check panics, and `--panic unwind` stay
+`.fault .unsupported`.
 
 A returning `.coreCall op args dst (some target) unwind` validates that `dst`
 is unprojected, its operands are admitted by `coreCallOperandsAdmittedV2`

@@ -985,8 +985,8 @@ noncomputable def refAssertDummyOperand (types : List MirTy) :
   .Constant ⟨⟨0⟩, none, .Val (.Scalar (.Int 0 8)) (tyIdFor types (.int .isize false))⟩
 
 /-- Map `Trusted.MirAst.AssertKind` to `Miri.MIR.AssertKind`. `.unsupported`
-maps to `.NullReferenceConstructed`, which `refPanicLangItem` rejects
-fail-closed as `.unsupported`. -/
+maps to `.NullReferenceConstructed`, which `refPurePanicHooks` rejects
+fail-closed via `PanicLookupError.unsupported`. -/
 noncomputable def toMiriAssertKind (types : List MirTy) :
     AssertKind → Miri.MIR.AssertKind
   | .overflow op =>

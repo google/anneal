@@ -1695,13 +1695,13 @@ theorem_name = "refute_step_assert_local_panic_handler_unsupported"
 guard_id = "step_assert_ptr_deref_undefined"
 target_file = "trusted/lean/Trusted/MirSemantics/Step.lean"
 target_module = "Trusted/MirSemantics/Step"
-description = "evalAssertFailure maps .misalignedPtrDeref and .nullPtrDeref to .fault .undefined even under --panic abort"
+description = "evalAssertFailure maps .misalignedPtrDeref and .nullPtrDeref to .fault .unsupported (never .fault .undefined) even under --panic abort"
 anchor = """
-  | .misalignedPtrDeref | .nullPtrDeref => .fault .undefined
+  | .misalignedPtrDeref | .nullPtrDeref => .fault .unsupported
   | .boundsCheck | .overflow .div | .overflow .rem
   | .divByZero | .remByZero =>"""
 replacement = """
-  | .misalignedPtrDeref | .nullPtrDeref => .fault .unsupported
+  | .misalignedPtrDeref | .nullPtrDeref => .fault .undefined
   | .boundsCheck | .overflow .div | .overflow .rem
   | .divByZero | .remByZero =>"""
 fixture_module = "StepRefutations"
@@ -1711,21 +1711,19 @@ theorem_name = "refute_step_assert_ptr_deref_undefined"
 guard_id = "step_assert_v1_failure_faults"
 target_file = "trusted/lean/Trusted/MirSemantics/Step.lean"
 target_module = "Trusted/MirSemantics/Step"
-description = "evalTerminator .assert routes failing conditions (b != expected) through evalAssertFailure rather than jumping to target"
+description = "evalTerminator .assert fails closed with .fault .unsupported on failing conditions (b != expected) rather than jumping to target"
 anchor = """
       | .bool b =>
         if b == expected then
           jumpToBlock { frame with locals := locals1 } mem1 callerMem target
         else
-          evalAssertFailure msg panicStrategy unwind callerMem
-            hasLocalPanicHandler"""
+          .fault .unsupported"""
 replacement = """
       | .bool b =>
         if true then
           jumpToBlock { frame with locals := locals1 } mem1 callerMem target
         else
-          evalAssertFailure msg panicStrategy unwind callerMem
-            hasLocalPanicHandler"""
+          .fault .unsupported"""
 fixture_module = "StepRefutations"
 theorem_name = "refute_step_assert_v1_failure_faults"
 
@@ -1736,13 +1734,11 @@ target_module = "Trusted/MirSemantics/Step"
 description = "evalTerminator .assert refuses non-bool condition operands with .fault .unsupported"
 anchor = """
         else
-          evalAssertFailure msg panicStrategy unwind callerMem
-            hasLocalPanicHandler
+          .fault .unsupported
       | _ => .fault .unsupported"""
 replacement = """
         else
-          evalAssertFailure msg panicStrategy unwind callerMem
-            hasLocalPanicHandler
+          .fault .unsupported
       | _ =>
         jumpToBlock { frame with locals := locals1 } mem1 callerMem target"""
 fixture_module = "StepRefutations"

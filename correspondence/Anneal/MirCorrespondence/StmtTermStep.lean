@@ -409,7 +409,7 @@ theorem evalTerminator_step_inv {body : Body} {bb : BasicBlock}
   | sysrootCall _ _ _ _ _ | unsupported | callNe _ _ _ _ _
   | callVia _ _ _ _ _ _ | drop _ _ _ =>
     cases h_step
-  | assert cond expected msg target unwind =>
+  | assert cond expected _ target _ =>
     dsimp only [evalTerminator] at h_step
     cases h_c : evalPrimitiveOperand body.locals f.locals amem cond with
     | error _ => rw [h_c] at h_step; cases h_step
@@ -430,16 +430,7 @@ theorem evalTerminator_step_inv {body : Body} {bb : BasicBlock}
           refine ⟨_, h_eq.symm, rfl, h_inv₁, h_pc0 target localsAfterCond⟩
         | false =>
           rw [h_b] at h_step
-          dsimp only [evalAssertFailure] at h_step
-          cases msg with
-          | misalignedPtrDeref | nullPtrDeref | unsupported => cases h_step
-          | boundsCheck | overflowNeg | divByZero | remByZero =>
-            cases lh <;> cases ps <;> cases unwind <;> cases h_step
-          | overflow op =>
-            cases op <;>
-              (first
-                | (cases lh <;> cases ps <;> cases unwind <;> cases h_step)
-                | cases h_step)
+          cases h_step
       | scalar _ | char _ | unit | enumVal _ _ | tuple _ | ptr _ | slicePtr _ _
       | rangeTo _ | rangeFrom _ | bytes _ | array _ | ordering _ | optionVal _ | range _ _
       | boxPtr _ _ | vec _ _ _
@@ -3250,114 +3241,31 @@ private theorem readImmediate_dummy_isize (rp : RefProg) (c : Choice)
         user pendingMoveDeinit =>
       dsimp only at h_pmd; subst h_pmd; rfl
 
-private theorem safePanicCall_eq (rp : RefProg) (c : Choice)
-    (ctx : SimFrameCtx) (rbody : RefBody) (rbb : RefBasicBlock)
-    (blockIdx : BasicBlockId) (stmtIdx : Nat) (bodyLocals : List MirTy)
-    (slots1 : List LocalSlot) (cache : List Bool)
-    (mem : Miri.Memory.MemoryState Miri.Memory.Provenance
-      Miri.TreeBorrows.BorrowTree Unit)
-    (ctrl : Miri.Interpreter.TerminatorMachine.Control Unit)
-    (cm : CallerMemory) (cond : RefOperand) (expected : Bool)
-    (msg : AssertKind) (target : BasicBlockId) (unwind : UnwindAction)
+private theorem safePanicCall_unsupported (rp : RefProg) (c : Choice)
     (item : Miri.Interpreter.Panic.LangItem)
     (args : Array (Miri.Interpreter.RvalueImmTy Miri.Memory.Provenance))
-    (h_rbb : MirSemantics.getElem? rbody.basicBlocks blockIdx = some rbb)
-    (h_rt : rbb.terminator = .assert cond expected msg target unwind)
-    (h_loc_none : ctx.locOverride = none)
-    (h_item : match item with
-      | .PanicBoundsCheck | .PanicDivOverflow | .PanicRemOverflow
-      | .PanicDivZero | .PanicRemZero => True
-      | _ => False) :
-    let st₁ := mkGenSimState rp ctx rbody blockIdx stmtIdx bodyLocals slots1
-      cache mem ctrl cm
-    match evalAssertFailure .boundsCheck rp.panicStrategy unwind cm
-        rp.hasLocalPanicHandler with
-    | .fault k =>
-      ∃ err st',
-        safePanicCall rp c item args (toMiriUnwindAction unwind) st₁ =
-          (st', .error err) ∧
-        stepErrorFaultKind err = some k
-    | .done (.aborted cm') =>
-      ∃ st',
-        safePanicCall rp c item args (toMiriUnwindAction unwind) st₁ =
-          (st', .error (.termination (.abort "panic abort"))) ∧
-        st'.machine.user.callerMem = cm'
-    | .done (.returned _) | .done (.unwound _) | .step _ => False := by
-  intro st₁
-  have h_cf : st₁.stack.currentFrame? =
-      some (mkGenSimFrame rp ctx rbody blockIdx stmtIdx bodyLocals slots1
-        cache) := by
-    dsimp only [st₁, mkGenSimState, mkRefMiriStackState]
-    rw [stack_currentFrame?_push]
-  have h_loc : (mkGenSimFrame rp ctx rbody blockIdx stmtIdx bodyLocals slots1
-      cache).location = .mir ⟨blockIdx, stmtIdx⟩ := by
-    dsimp only [mkGenSimFrame]
-    rw [h_loc_none]
-  have h_bb : (mkGenSimFrame rp ctx rbody blockIdx stmtIdx bodyLocals slots1
-      cache).body.basicBlocks[blockIdx]? =
-      some (toMiriBasicBlock rp.types rbb) := by
-    dsimp only [mkGenSimFrame, toMiriBody]
-    rw [array_getElem?_eq_mirGetElem?, mirGetElem?_map, h_rbb]
-    rfl
-  have h_tkind : (toMiriBasicBlock rp.types rbb).terminator.kind =
-      .Assert (toMiriOperand rp.types cond) expected
-        (toMiriAssertKind rp.types msg) target (toMiriUnwindAction unwind) := by
-    dsimp only [toMiriBasicBlock]
-    rw [h_rt]
-    rfl
-  cases item <;>
-  first
-  | exact False.elim h_item
-  | (cases h_lh : rp.hasLocalPanicHandler <;>
-     cases h_ps : rp.panicStrategy <;> cases unwind <;>
-     dsimp only [safePanicCall, safePanicMono, refAssertPanicHooks,
-       Miri.Interpreter.MachineHooks.run, Miri.Interpreter.Call.run,
-       Miri.Interpreter.ExecutionMachine.withValidation, refExecutionConfig,
-       refPanicLangItem, evalAssertFailure, toMiriUnwindAction,
-       bind, Bind.bind, pure, Pure.pure, EStateM.bind, EStateM.pure] <;>
-     rw [h_lh, h_ps] <;>
-     first
-     | exact ⟨.unsupported "crate-local panic_handler unsupported", st₁, rfl, rfl⟩
-     | exact ⟨.unsupported "panic unwind unsupported", st₁, rfl, rfl⟩
-     | (dsimp only
-        rw [h_cf]; dsimp only
-        rw [h_loc]; dsimp only
-        rw [h_bb]; dsimp only
-        rw [h_tkind]
-        first
-        | exact ⟨st₁, rfl, rfl⟩
-        | exact ⟨.unsupported "panic assert cleanup unsupported", st₁, rfl, rfl⟩))
+    (unwind : Miri.MIR.UnwindAction)
+    (st₁ : Miri.Interpreter.MachineHooks.State Unit RefUser) :
+    safePanicCall rp c item args unwind st₁ =
+      (st₁, .error (.unsupported "panic language item shims unmodeled")) :=
+  rfl
 
 private theorem assertPanic_ref_eq (rp : RefProg) (c : Choice)
-    (ctx : SimFrameCtx) (rbody : RefBody) (rbb : RefBasicBlock)
+    (ctx : SimFrameCtx) (rbody : RefBody)
     (blockIdx : BasicBlockId) (stmtIdx : Nat) (bodyLocals : List MirTy)
     (slots1 : List LocalSlot) (cache : List Bool)
     (mem : Miri.Memory.MemoryState Miri.Memory.Provenance
       Miri.TreeBorrows.BorrowTree Unit)
     (ctrl : Miri.Interpreter.TerminatorMachine.Control Unit)
-    (cm : CallerMemory) (cond : RefOperand) (expected : Bool)
-    (msg : AssertKind) (target : BasicBlockId) (unwind : UnwindAction)
-    (h_rbb : MirSemantics.getElem? rbody.basicBlocks blockIdx = some rbb)
-    (h_rt : rbb.terminator = .assert cond expected msg target unwind)
-    (h_loc_none : ctx.locOverride = none) :
+    (cm : CallerMemory) (msg : AssertKind) (unwind : UnwindAction) :
     let st₁ := mkGenSimState rp ctx rbody blockIdx stmtIdx bodyLocals slots1
       cache mem ctrl cm
     let res := Miri.Interpreter.MachineHooks.run
       (Miri.Interpreter.Panic.assertPanic (refAssertPanicHooks rp) c
         (toMiriAssertKind rp.types msg) (toMiriUnwindAction unwind)) st₁
-    match evalAssertFailure msg rp.panicStrategy unwind cm
-        rp.hasLocalPanicHandler with
-    | .fault k =>
-      ∃ err st', res = (st', .error err) ∧ stepErrorFaultKind err = some k
-    | .done (.aborted cm') =>
-      ∃ st',
-        res = (st', .error (.termination (.abort "panic abort"))) ∧
-        st'.machine.user.callerMem = cm'
-    | .done (.returned _) | .done (.unwound _) | .step _ => False := by
+    ∃ err st', res = (st', .error err) ∧ stepErrorFaultKind err = some .unsupported := by
   intro st₁ res
   cases msg with
-  | misalignedPtrDeref | nullPtrDeref | unsupported =>
-    exact ⟨_, st₁, rfl, rfl⟩
   | boundsCheck =>
     have h_eq :
         res =
@@ -3378,51 +3286,34 @@ private theorem assertPanic_ref_eq (rp : RefProg) (c : Choice)
       dsimp only
       rw [readImmediate_dummy_isize rp c st₁ rfl]
       rfl
-    rw [h_eq]
-    exact safePanicCall_eq rp c ctx rbody rbb blockIdx stmtIdx bodyLocals
-      slots1 cache mem ctrl cm cond expected .boundsCheck target unwind
-      .PanicBoundsCheck _ h_rbb h_rt h_loc_none True.intro
-  | overflowNeg =>
+    rw [h_eq, safePanicCall_unsupported]
     exact ⟨_, st₁, rfl, rfl⟩
-  | divByZero =>
+  | misalignedPtrDeref =>
     have h_eq :
-        res = safePanicCall rp c .PanicDivZero [].toArray
-          (toMiriUnwindAction unwind) st₁ := rfl
-    rw [h_eq]
-    exact safePanicCall_eq rp c ctx rbody rbb blockIdx stmtIdx bodyLocals
-      slots1 cache mem ctrl cm cond expected .divByZero target unwind
-      .PanicDivZero [].toArray h_rbb h_rt h_loc_none True.intro
-  | remByZero =>
-    have h_eq :
-        res = safePanicCall rp c .PanicRemZero [].toArray
-          (toMiriUnwindAction unwind) st₁ := rfl
-    rw [h_eq]
-    exact safePanicCall_eq rp c ctx rbody rbb blockIdx stmtIdx bodyLocals
-      slots1 cache mem ctrl cm cond expected .remByZero target unwind
-      .PanicRemZero [].toArray h_rbb h_rt h_loc_none True.intro
+        res =
+          safePanicCall rp c .PanicMisalignedPointerDereference
+            ([⟨.scalar (.fromScalarInt (miriScalar .isize 0)),
+                refLocalLayoutForTy rp.types (.int .isize false)⟩,
+              ⟨.scalar (.fromScalarInt (miriScalar .isize 0)),
+                refLocalLayoutForTy rp.types (.int .isize false)⟩].toArray)
+            (toMiriUnwindAction unwind) st₁ := by
+      dsimp only [res, Miri.Interpreter.MachineHooks.run,
+        Miri.Interpreter.Call.run, Miri.Interpreter.Panic.assertPanic,
+        toMiriAssertKind, bind, Bind.bind, EStateM.bind]
+      rw [evalOperandAt_dummy_isize rp c "required" st₁ rfl]
+      dsimp only
+      rw [readImmediate_dummy_isize rp c st₁ rfl]
+      dsimp only
+      rw [evalOperandAt_dummy_isize rp c "found" st₁ rfl]
+      dsimp only
+      rw [readImmediate_dummy_isize rp c st₁ rfl]
+      rfl
+    rw [h_eq, safePanicCall_unsupported]
+    exact ⟨_, st₁, rfl, rfl⟩
+  | nullPtrDeref | unsupported | overflowNeg | divByZero | remByZero =>
+    exact ⟨_, st₁, rfl, rfl⟩
   | overflow op =>
-    cases op with
-    | div =>
-      have h_eq :
-          res = safePanicCall rp c .PanicDivOverflow [].toArray
-            (toMiriUnwindAction unwind) st₁ := rfl
-      rw [h_eq]
-      exact safePanicCall_eq rp c ctx rbody rbb blockIdx stmtIdx bodyLocals
-        slots1 cache mem ctrl cm cond expected (.overflow .div) target unwind
-        .PanicDivOverflow [].toArray h_rbb h_rt h_loc_none True.intro
-    | rem =>
-      have h_eq :
-          res = safePanicCall rp c .PanicRemOverflow [].toArray
-            (toMiriUnwindAction unwind) st₁ := rfl
-      rw [h_eq]
-      exact safePanicCall_eq rp c ctx rbody rbb blockIdx stmtIdx bodyLocals
-        slots1 cache mem ctrl cm cond expected (.overflow .rem) target unwind
-        .PanicRemOverflow [].toArray h_rbb h_rt h_loc_none True.intro
-    | add | sub | mul | shr | shl
-    | addUnchecked | addWithOverflow | subUnchecked | subWithOverflow
-    | mulUnchecked | mulWithOverflow | bitXor | bitAnd | bitOr | eq | lt | le
-    | ne | ge | gt | cmp | offset | shlUnchecked | shrUnchecked =>
-      exact ⟨_, st₁, rfl, rfl⟩
+    cases op <;> exact ⟨_, st₁, rfl, rfl⟩
 
 private theorem evalTerminator_ref_eq (rp : RefProg) (c : Choice)
     (ctx : SimFrameCtx) (rbody : RefBody) (body : Body) (rbb : RefBasicBlock)
@@ -3639,23 +3530,9 @@ private theorem evalTerminator_ref_eq (rp : RefProg) (c : Choice)
               body.locals slots1 (operandCacheTouch cache cond) mem ctrl cm h_loc⟩
         | false =>
           dsimp only [ite_false_eq]
-          have h_ap := assertPanic_ref_eq rp c ctx rbody rbb f.blockIdx f.stmtIdx
-            body.locals slots1 (operandCacheTouch cache cond) mem ctrl cm rcond
-            expected rmsg target runwind h_rbb h_rt h_loc
-          cases h_af : evalAssertFailure rmsg rp.panicStrategy runwind cm
-              rp.hasLocalPanicHandler with
-          | fault k =>
-            rw [h_af] at h_ap
-            exact h_ap
-          | done out =>
-            rw [h_af] at h_ap
-            cases out with
-            | aborted cm' => exact h_ap
-            | returned _ => exact False.elim h_ap
-            | unwound _ => exact False.elim h_ap
-          | step _ =>
-            rw [h_af] at h_ap
-            exact False.elim h_ap
+          exact assertPanic_ref_eq rp c ctx rbody f.blockIdx f.stmtIdx
+            body.locals slots1 (operandCacheTouch cache cond) mem ctrl cm
+            rmsg runwind
   | call callee rargs rdst tgt uw =>
     exact False.elim (h_noncall.1 callee rargs rdst tgt uw h_rt)
   | sysrootCall op rargs rdst tgt uw =>
@@ -10340,29 +10217,8 @@ private theorem nat_beq_comm (a b : Nat) : Nat.beq a b = Nat.beq b a := by
       have h_eq : b = a := Nat.eq_of_beq_eq_true h2
       rw [h_eq, Nat.beq_refl] at h; cases h
 
-private theorem evalAssertFailure_done_aborted {msg : AssertKind}
-    {ps : PanicStrategy} {uw : UnwindAction} {cm : CallerMemory} {lh : Bool}
-    {out : TerminalOut}
-    (h : evalAssertFailure msg ps uw cm lh = .done out) : out = .aborted cm := by
-  dsimp only [evalAssertFailure] at h
-  cases msg with
-  | misalignedPtrDeref | nullPtrDeref | unsupported | overflowNeg => cases h
-  | boundsCheck | divByZero | remByZero =>
-    cases lh <;> cases ps <;> cases uw <;>
-      first
-      | (injection h with h_eq; exact h_eq.symm)
-      | cases h
-  | overflow op =>
-    cases op <;>
-      first
-      | cases h
-      | (cases lh <;> cases ps <;> cases uw <;>
-          first
-          | (injection h with h_eq; exact h_eq.symm)
-          | cases h)
-
-/-- A non-`return` terminator finishes (`.done`) only by a `--panic abort`
-`.assert` failure, carrying the unchanged `CallerMemory`. -/
+/-- In Profile v1, no non-`return` terminator produces `.done` (failing
+`.assert` terminators fail closed with `.fault .unsupported`). -/
 private theorem evalTerminator_done_aborted_of_ne_return {body : Body}
     {bb : BasicBlock} {f : FrameState} {mem : MemoryState} {cm : CallerMemory}
     {ps : PanicStrategy} {lh : Bool} {out : TerminalOut}
@@ -10377,7 +10233,7 @@ private theorem evalTerminator_done_aborted_of_ne_return {body : Body}
     dsimp only [evalTerminator] at h_ev
     rw [h_t] at h_ev
     cases h_ev
-  | assert cond expected msg target uw =>
+  | assert cond expected _ _ _ =>
     dsimp only [evalTerminator] at h_ev
     rw [h_t] at h_ev
     dsimp only at h_ev
@@ -10392,9 +10248,7 @@ private theorem evalTerminator_done_aborted_of_ne_return {body : Body}
         dsimp only at h_ev
         cases h_b : (b == expected) with
         | true => rw [h_b] at h_ev; cases h_ev
-        | false =>
-          rw [h_b] at h_ev
-          exact evalAssertFailure_done_aborted h_ev
+        | false => rw [h_b] at h_ev; cases h_ev
       | scalar _ | char _ | unit | enumVal _ _ | tuple _ | ptr _ | slicePtr _ _
       | rangeTo _ | rangeFrom _ | bytes _ | array _ | ordering _ | optionVal _ | range _ _
       | boxPtr _ _ | vec _ _ _

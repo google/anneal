@@ -1651,7 +1651,7 @@ theorem evalStep_single_preserves_defId (p : Program) (df : FrameState)
                   intro h
                   have hc := basicBlocks_noCall_term (hNoCall body hB) hBb
                   rw [hTerm] at hc; cases hc
-              | assert cond expected msg target unwind =>
+              | assert cond expected _ _ _ =>
                   intro h
                   dsimp only [attachCallers] at h
                   revert h
@@ -1675,23 +1675,7 @@ theorem evalStep_single_preserves_defId (p : Program) (df : FrameState)
                                       exact ⟨_, rfl, rfl, rfl⟩
                                   | false =>
                                       rw [ite_cond_false hEq] at h
-                                      have hNe : ∀ (m : AssertKind) (ps : PanicStrategy)
-                                          (uw : UnwindAction) (c : CallerMemory)
-                                          (lh : Bool) (st : State),
-                                          evalAssertFailure m ps uw c lh ≠ .step st := by
-                                        intro m ps uw c lh st hEq'
-                                        cases m with
-                                        | misalignedPtrDeref | nullPtrDeref | overflowNeg
-                                        | unsupported => cases hEq'
-                                        | boundsCheck | divByZero | remByZero =>
-                                            cases lh <;> cases ps <;> cases uw <;> cases hEq'
-                                        | overflow op =>
-                                            cases op <;>
-                                              (first
-                                                | cases hEq'
-                                                | (cases lh <;> cases ps <;> cases uw <;>
-                                                   cases hEq'))
-                                      exact False.elim (hNe _ _ _ _ _ _ h)
+                                      cases h
                               | scalar _ | char _ | unit | enumVal _ _ | tuple _ | ptr _
                               | slicePtr _ _ | rangeTo _ | rangeFrom _ | bytes _
                               | array _ | ordering _ | range _ _ | boxPtr _ _

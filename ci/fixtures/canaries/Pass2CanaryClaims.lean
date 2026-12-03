@@ -280,13 +280,16 @@ def CanaryD17CallAndSysrootCallClaim : Prop :=
 $M_{\text{anneal}}$ and $M_{\text{ref}}$, `.assert` terminators agree across:
 1. passing condition (`true`), returning `42u32`;
 2. failing safe panic (`.divByZero`) with `.abort` and `.continue_`,
-   terminating as `.aborted ⟨[]⟩`;
+   failing closed as `.unsupported` / `.blocked` (never `.aborted` and never
+   `.undefined` / `.ub` while panic lang-item shims are unmodeled);
 3. failing safe panic with `.unwind` and `.continue_`, faulting `.unsupported` /
    `.blocked`;
 4. failing safe panic (`.boundsCheck`) with `.abort` and `.cleanup 0`, faulting
    `.unsupported` / `.blocked`;
-5. failing UB assertion (`.misalignedPtrDeref`) with `.abort` and `.continue_`,
-   faulting `.undefined` / `.ub`. -/
+5. failing pointer-dereference check assertions (`.misalignedPtrDeref` and
+   `.nullPtrDeref`) with `.abort` and `.continue_`, failing closed as
+   `.unsupported` / `.blocked` and NEVER faulting `.undefined` / `.ub`
+   (defined nounwind panics cannot certify `existsWitness` UB). -/
 def CanaryD17AssertPanicAbortClaim : Prop :=
   WellFormed (mkAssertProg .abort .continue_ .divByZero)
     { args := [.bool true] } ∧
@@ -298,16 +301,17 @@ def CanaryD17AssertPanicAbortClaim : Prop :=
   RefBehavior (encodeProg (mkAssertProg .abort .continue_ .divByZero))
     { args := [.bool true] }
     (.returned ⟨u32Val 42, ⟨[]⟩⟩) ∧
-  WellFormed (mkAssertProg .abort .continue_ .divByZero)
+  ¬ WellFormed (mkAssertProg .abort .continue_ .divByZero)
     { args := [.bool false] } ∧
-  Behavior (mkAssertProg .abort .continue_ .divByZero)
-    { args := [.bool false] }
-    (.aborted ⟨[]⟩) ∧
-  RefWellFormed (encodeProg (mkAssertProg .abort .continue_ .divByZero))
-    { args := [.bool false] } ∧
-  RefBehavior (encodeProg (mkAssertProg .abort .continue_ .divByZero))
-    { args := [.bool false] }
-    (.aborted ⟨[]⟩) ∧
+  ReachesResult (mkAssertProg .abort .continue_ .divByZero)
+    { args := [.bool false] } (.fault .unsupported) ∧
+  ¬ Behavior (mkAssertProg .abort .continue_ .divByZero)
+    { args := [.bool false] } (.aborted ⟨[]⟩) ∧
+  ¬ RefBehavior (encodeProg (mkAssertProg .abort .continue_ .divByZero))
+    { args := [.bool false] } (.aborted ⟨[]⟩) ∧
+  (∃ maxSteps, RefReachesOutcome
+    (encodeProg (mkAssertProg .abort .continue_ .divByZero))
+    { args := [.bool false] } maxSteps .blocked) ∧
   ¬ WellFormed (mkAssertProg .unwind .continue_ .divByZero)
     { args := [.bool false] } ∧
   ReachesResult (mkAssertProg .unwind .continue_ .divByZero)
@@ -325,9 +329,26 @@ def CanaryD17AssertPanicAbortClaim : Prop :=
   ¬ WellFormed (mkAssertProg .abort .continue_ .misalignedPtrDeref)
     { args := [.bool false] } ∧
   ReachesResult (mkAssertProg .abort .continue_ .misalignedPtrDeref)
+    { args := [.bool false] } (.fault .unsupported) ∧
+  ¬ ReachesResult (mkAssertProg .abort .continue_ .misalignedPtrDeref)
     { args := [.bool false] } (.fault .undefined) ∧
   (∃ maxSteps, RefReachesOutcome
     (encodeProg (mkAssertProg .abort .continue_ .misalignedPtrDeref))
+    { args := [.bool false] } maxSteps .blocked) ∧
+  (∀ maxSteps, ¬ RefReachesOutcome
+    (encodeProg (mkAssertProg .abort .continue_ .misalignedPtrDeref))
+    { args := [.bool false] } maxSteps .ub) ∧
+  ¬ WellFormed (mkAssertProg .abort .continue_ .nullPtrDeref)
+    { args := [.bool false] } ∧
+  ReachesResult (mkAssertProg .abort .continue_ .nullPtrDeref)
+    { args := [.bool false] } (.fault .unsupported) ∧
+  ¬ ReachesResult (mkAssertProg .abort .continue_ .nullPtrDeref)
+    { args := [.bool false] } (.fault .undefined) ∧
+  (∃ maxSteps, RefReachesOutcome
+    (encodeProg (mkAssertProg .abort .continue_ .nullPtrDeref))
+    { args := [.bool false] } maxSteps .blocked) ∧
+  (∀ maxSteps, ¬ RefReachesOutcome
+    (encodeProg (mkAssertProg .abort .continue_ .nullPtrDeref))
     { args := [.bool false] } maxSteps .ub)
 
 end Anneal.Pass2Canaries

@@ -481,6 +481,7 @@ CANARY_SPECS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
             "Trusted.MirAst.AssertKind.divByZero",
             "Trusted.MirAst.AssertKind.boundsCheck",
             "Trusted.MirAst.AssertKind.misalignedPtrDeref",
+            "Trusted.MirAst.AssertKind.nullPtrDeref",
             "Trusted.MirAst.UnwindAction.continue_",
             "Trusted.MirAst.UnwindAction.cleanup",
             "Trusted.MirSemantics.TerminalOut.aborted",

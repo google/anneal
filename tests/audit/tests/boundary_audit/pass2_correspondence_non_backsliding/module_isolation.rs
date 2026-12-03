@@ -115,4 +115,193 @@ pub(super) fn module_isolation_and_placement(harness: &mut CorrespondenceHarness
         "correspondence-audit",
         "reference evaluator module Trusted.Correspondence.CanaryFixtures illegally imports disallowed module Trusted.MirSemantics",
     );
+
+    // 2g. Placement check rejects `PurePanicHooks.toMiriHooks` and
+    // `refPurePanicHooks` left in `Trusted.Correspondence` even when
+    // `evalRefStep`, `initRefState`, and `RefAllowedStep` live in
+    // `Trusted.Correspondence.Eval`.
+    let all_miri_tuple = REQUIRED_MIRI_PRIMITIVES.join(", ");
+    let base_claims = ClaimsSpec::valid().render();
+    let search_paths = harness.search_paths.clone();
+    let modular_req = || {
+        CorrAuditRequestBuilder::empty(search_paths.clone())
+            .with_trusted_vetted("Trusted")
+            .with_trusted_candidate("Trusted.MirModel")
+            .with_trusted_candidate("Trusted.MirHelper")
+            .with_trusted_candidate("Trusted.MirSemantics")
+            .with_trusted_candidate("Trusted.MirSemantics.SubHelper")
+            .with_corr_trusted_candidate("Trusted.Correspondence.Eval")
+            .with_corr_trusted_candidate("Trusted.Correspondence")
+            .with_corr_theory("Anneal.MirCorrespondenceProof")
+            .with_vendor_miri("Miri.FakeStubs")
+            .build()
+    };
+
+    // Case A: `evalRefStep`, `initRefState`, `RefAllowedStep` in `Eval`, but
+    // `PurePanicHooks.toMiriHooks` remains in `Trusted.Correspondence`.
+    harness.compile_trusted(
+        &["Miri.FakeStubs"],
+        "Trusted.Correspondence.Eval",
+        &format!(
+            "prelude\nimport Init.Core\nimport Miri.FakeStubs\n\
+             namespace Trusted.Correspondence\n\
+             structure PurePanicHooks where\n  \
+               private mk ::\n  \
+               dummy : Nat\n\
+             def PurePanicHooks.ofLangItem : PurePanicHooks := PurePanicHooks.mk 0\n\
+             def initRefState : Nat := 0\n\
+             def evalRefStep : Nat := let _ := ({all_miri_tuple}); 0\n\
+             def RefAllowedStep : Nat := Miri.Interpreter.ExecutionMachine.AllowedStep\n\
+             end Trusted.Correspondence\n"
+        ),
+    );
+    let hub_misplaced_to_miri = base_claims
+        .replace(
+            "import Miri.FakeStubs\n",
+            "import Miri.FakeStubs\nimport Trusted.Correspondence.Eval\n",
+        )
+        .replace(
+            "structure PurePanicHooks where\n  private mk ::\n  dummy : Nat\n\
+             def PurePanicHooks.ofLangItem : PurePanicHooks := PurePanicHooks.mk 0\n",
+            "",
+        )
+        .replace("def initRefState : Nat := 0\n", "")
+        .replace("def evalRefStep : Nat := 0\n", "")
+        .replace("def RefAllowedStep : Nat := Miri.Interpreter.ExecutionMachine.AllowedStep\n", "");
+    harness.compile_trusted(
+        &[
+            "Miri.FakeStubs",
+            "Trusted.MirModel",
+            "Trusted.MirHelper",
+            "Trusted.MirSemantics",
+            "Trusted.MirSemantics.SubHelper",
+            "Trusted.Correspondence.Eval",
+        ],
+        "Trusted.Correspondence",
+        &hub_misplaced_to_miri,
+    );
+    harness.compile_corr_proof(
+        &["Trusted.Correspondence"],
+        "Anneal.MirCorrespondenceProof",
+        &ProofsSpec::valid().render(),
+    );
+    assert_policy_rejection(
+        harness.run_audit(modular_req()),
+        "correspondence-audit",
+        "modular correspondence layout requires reference evaluator symbol Trusted.Correspondence.PurePanicHooks.toMiriHooks to be defined in an isolated evaluator module, found Trusted.Correspondence",
+    );
+
+    // Case B: `PurePanicHooks.toMiriHooks` also moves into `Eval`, leaving
+    // only `refPurePanicHooks` in `Trusted.Correspondence`.
+    harness.compile_trusted(
+        &["Miri.FakeStubs"],
+        "Trusted.Correspondence.Eval",
+        &format!(
+            "prelude\nimport Init.Core\nimport Miri.FakeStubs\n\
+             namespace Trusted.Correspondence\n\
+             structure PurePanicHooks where\n  \
+               private mk ::\n  \
+               dummy : Nat\n\
+             def PurePanicHooks.ofLangItem : PurePanicHooks := PurePanicHooks.mk 0\n\
+             def PurePanicHooks.toMiriHooks : Miri.Interpreter.Panic.Hooks := let _ := Miri.Interpreter.Unwind.Hooks.mk; Miri.Interpreter.Panic.Hooks.mk 0\n\
+             def initRefState : Nat := 0\n\
+             def evalRefStep : Nat := let _ := ({all_miri_tuple}, PurePanicHooks.toMiriHooks); 0\n\
+             def RefAllowedStep : Nat := Miri.Interpreter.ExecutionMachine.AllowedStep\n\
+             end Trusted.Correspondence\n"
+        ),
+    );
+    let hub_misplaced_ref_hooks = hub_misplaced_to_miri.replace(
+        "def PurePanicHooks.toMiriHooks : Miri.Interpreter.Panic.Hooks := let _ := Miri.Interpreter.Unwind.Hooks.mk; Miri.Interpreter.Panic.Hooks.mk 0\n",
+        "",
+    );
+    harness.compile_trusted(
+        &[
+            "Miri.FakeStubs",
+            "Trusted.MirModel",
+            "Trusted.MirHelper",
+            "Trusted.MirSemantics",
+            "Trusted.MirSemantics.SubHelper",
+            "Trusted.Correspondence.Eval",
+        ],
+        "Trusted.Correspondence",
+        &hub_misplaced_ref_hooks,
+    );
+    harness.compile_corr_proof(
+        &["Trusted.Correspondence"],
+        "Anneal.MirCorrespondenceProof",
+        &ProofsSpec::valid().render(),
+    );
+    assert_policy_rejection(
+        harness.run_audit(modular_req()),
+        "correspondence-audit",
+        "modular correspondence layout requires reference evaluator symbol Trusted.Correspondence.refPurePanicHooks to be defined in an isolated evaluator module, found Trusted.Correspondence",
+    );
+
+    // 2h. Spoofed `evalRefStep.match_<N>` defined in a different evaluator
+    // submodule than `evalRefStep` must fail closed even when referenced only
+    // by `evalRefStep`.
+    harness.compile_trusted(
+        &["Miri.FakeStubs"],
+        "Trusted.Correspondence.Config",
+        "prelude\nimport Init.Core\nimport Miri.FakeStubs\n\
+         namespace Trusted.Correspondence\n\
+         def evalRefStep.match_99 : Nat := Miri.Interpreter.StepError.termination\n\
+         end Trusted.Correspondence\n",
+    );
+    harness.compile_trusted(
+        &["Miri.FakeStubs", "Trusted.Correspondence.Config"],
+        "Trusted.Correspondence.Eval",
+        &format!(
+            "prelude\nimport Init.Core\nimport Miri.FakeStubs\n\
+             import Trusted.Correspondence.Config\n\
+             namespace Trusted.Correspondence\n\
+             structure PurePanicHooks where\n  \
+               private mk ::\n  \
+               dummy : Nat\n\
+             def PurePanicHooks.ofLangItem : PurePanicHooks := PurePanicHooks.mk 0\n\
+             def PurePanicHooks.toMiriHooks : Miri.Interpreter.Panic.Hooks := let _ := Miri.Interpreter.Unwind.Hooks.mk; Miri.Interpreter.Panic.Hooks.mk 0\n\
+             def refPurePanicHooks : PurePanicHooks := PurePanicHooks.ofLangItem\n\
+             def initRefState : Nat := 0\n\
+             def evalRefStep : Nat := let _ := ({all_miri_tuple}, PurePanicHooks.toMiriHooks, refPurePanicHooks, evalRefStep.match_99); 0\n\
+             def RefAllowedStep : Nat := Miri.Interpreter.ExecutionMachine.AllowedStep\n\
+             end Trusted.Correspondence\n"
+        ),
+    );
+    let hub_spoofed_aux = hub_misplaced_ref_hooks
+        .replace("def refPurePanicHooks : PurePanicHooks := PurePanicHooks.ofLangItem\n", "");
+    harness.compile_trusted(
+        &[
+            "Miri.FakeStubs",
+            "Trusted.MirModel",
+            "Trusted.MirHelper",
+            "Trusted.MirSemantics",
+            "Trusted.MirSemantics.SubHelper",
+            "Trusted.Correspondence.Config",
+            "Trusted.Correspondence.Eval",
+        ],
+        "Trusted.Correspondence",
+        &hub_spoofed_aux,
+    );
+    harness.compile_corr_proof(
+        &["Trusted.Correspondence"],
+        "Anneal.MirCorrespondenceProof",
+        &ProofsSpec::valid().render(),
+    );
+    let spoofed_aux_req = CorrAuditRequestBuilder::empty(search_paths)
+        .with_trusted_vetted("Trusted")
+        .with_trusted_candidate("Trusted.MirModel")
+        .with_trusted_candidate("Trusted.MirHelper")
+        .with_trusted_candidate("Trusted.MirSemantics")
+        .with_trusted_candidate("Trusted.MirSemantics.SubHelper")
+        .with_corr_trusted_candidate("Trusted.Correspondence.Config")
+        .with_corr_trusted_candidate("Trusted.Correspondence.Eval")
+        .with_corr_trusted_candidate("Trusted.Correspondence")
+        .with_corr_theory("Anneal.MirCorrespondenceProof")
+        .with_vendor_miri("Miri.FakeStubs")
+        .build();
+    assert_policy_rejection(
+        harness.run_audit(spoofed_aux_req),
+        "correspondence-audit",
+        "evalRefStep matcher auxiliary Trusted.Correspondence.evalRefStep.match_99 must be defined in the same module as Trusted.Correspondence.evalRefStep (Trusted.Correspondence.Eval), found Trusted.Correspondence.Config",
+    );
 }

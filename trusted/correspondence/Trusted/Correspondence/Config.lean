@@ -1197,50 +1197,160 @@ noncomputable def refFnAbiOfBody (types : List MirTy) (rbody : RefBody)
         canUnwind := false
       }
 
-/-- Panic lang-item handler for `refExecutionConfig`:
-- `.PanicMisalignedPointerDereference` and `.PanicNullPointerDereference`
-  trigger `.undefinedBehavior` (`.ub`);
-- the 5 non-optional safe panic lang items (`.PanicBoundsCheck`,
-  `.PanicDivOverflow`, `.PanicRemOverflow`, `.PanicDivZero`, `.PanicRemZero`)
-  cleanly terminate execution via `.termination (.abort "panic abort")` iff
-  `rp.hasLocalPanicHandler = false`, `rp.panicStrategy = .abort`, and the
-  active `Assert` terminator has a non-cleanup unwind action (failing closed
-  with `.unsupported` otherwise);
-- all other lang items (including optional overflow checks
-  `Panic{Add,Sub,Mul,Neg,Shr,Shl}Overflow`) fail closed with `.unsupported`. -/
-noncomputable def refPanicLangItem (rp : RefProg) (_c : Choice)
-    (item : Miri.Interpreter.Panic.LangItem)
-    (st : Miri.Interpreter.MachineHooks.State Unit RefUser) :
+/-- Closed lookup error for `PurePanicHooks.langItem`: can only propagate
+`.unsupported msg`, so injecting `.undefinedBehavior` or `.termination`
+from panic lang-item resolution is ill-typed. -/
+inductive PanicLookupError where
+  | unsupported (msg : String)
+
+/-- Private-field panic-hook adapter restricting panic lang-item lookup to a
+pure `C → LangItem → Except PanicLookupError (Option DefId)` query.
+`PurePanicHooks.toMiriHooks` is the sole audited constructor site of both
+`Miri.Interpreter.Panic.Hooks` and `Miri.Interpreter.Unwind.Hooks` in the
+`M_ref` evaluator cone, wiring all unmodeled unwind/driver callbacks to
+`.error (.unsupported ...)` and lifting `PanicLookupError.unsupported msg`
+solely to `.error (.unsupported msg)`. -/
+structure PurePanicHooks (K User C Other : Type) where
+  private mk ::
+  private readImmediate : C → Miri.Interpreter.OpTy Miri.Memory.Provenance →
+    Miri.Interpreter.MachineHooks.M K User
+      (Miri.Interpreter.RvalueImmTy Miri.Memory.Provenance)
+  private langItem : C → Miri.Interpreter.Panic.LangItem →
+    Except PanicLookupError (Option Miri.MIR.DefId)
+  private evalOperand : C → Miri.MIR.Operand →
+    Miri.Interpreter.MachineHooks.M K User
+      (Miri.Interpreter.OpTy Miri.Memory.Provenance)
+
+/-- Construct a `PurePanicHooks` adapter from a pure `langItem` lookup callback
+(returning only `Except PanicLookupError (Option DefId)`), a `readImmediate`
+diagnostic operand reader, and an `evalOperand` hook. All unmodeled unwind,
+string-allocation, and function-call panic operations are constructed inside
+`PurePanicHooks.toMiriHooks` and fail closed with `.unsupported`. -/
+noncomputable def PurePanicHooks.ofLangItem
+    {K User C Other : Type}
+    (readImmediate : C → Miri.Interpreter.OpTy Miri.Memory.Provenance →
+      Miri.Interpreter.MachineHooks.M K User
+        (Miri.Interpreter.RvalueImmTy Miri.Memory.Provenance))
+    (langItem : C → Miri.Interpreter.Panic.LangItem →
+      Except PanicLookupError (Option Miri.MIR.DefId))
+    (evalOperand : C → Miri.MIR.Operand →
+      Miri.Interpreter.MachineHooks.M K User
+        (Miri.Interpreter.OpTy Miri.Memory.Provenance)) :
+    PurePanicHooks K User C Other :=
+  {
+    readImmediate := readImmediate
+    langItem := langItem
+    evalOperand := evalOperand
+  }
+
+/-- Lift a pure `PanicLookupError`-bounded lookup result into `EStateM.Result`
+without mutating machine state and without ever constructing
+`StepError.undefinedBehavior` or `StepError.termination`. -/
+noncomputable def PurePanicHooks.liftLangItem
+    {K User : Type}
+    (st : Miri.Interpreter.MachineHooks.State K User) :
+    Except PanicLookupError (Option Miri.MIR.DefId) →
     EStateM.Result Miri.Interpreter.StepError
-      (Miri.Interpreter.MachineHooks.State Unit RefUser)
-      (Option Miri.MIR.DefId) :=
-  match item with
-  | .PanicMisalignedPointerDereference | .PanicNullPointerDereference =>
-    .error (.undefinedBehavior "panic on misaligned or null pointer dereference") st
-  | .PanicBoundsCheck | .PanicDivOverflow | .PanicRemOverflow
-  | .PanicDivZero | .PanicRemZero =>
-    if rp.hasLocalPanicHandler then
-      .error (.unsupported "crate-local panic_handler unsupported") st
-    else
-      match rp.panicStrategy with
-      | .unwind => .error (.unsupported "panic unwind unsupported") st
-      | .abort =>
-        match st.stack.currentFrame? with
-        | some frame =>
-          match frame.location with
-          | .mir loc =>
-            match frame.body.basicBlocks[loc.block]? with
-            | some bb =>
-              match bb.terminator.kind with
-              | .Assert _ _ _ _ (.Cleanup _) =>
-                .error (.unsupported "panic assert cleanup unsupported") st
-              | .Assert _ _ _ _ _ =>
-                .error (.termination (.abort "panic abort")) st
-              | _ => .error (.unsupported "unexpected non-assert terminator") st
-            | none => .error (.invalidBlock loc.block) st
-          | .unwinding _ => .error (.unsupported "panic during unwind unsupported") st
-        | none => .error (.stack .emptyStack) st
-  | _ => .error (.unsupported "unsupported panic language item") st
+      (Miri.Interpreter.MachineHooks.State K User) (Option Miri.MIR.DefId)
+  | .ok defId => .ok defId st
+  | .error (.unsupported msg) => .error (.unsupported msg) st
+
+/-- Lower `PurePanicHooks` to `Miri.Interpreter.Panic.Hooks`, constructing
+fail-closed `Miri.Interpreter.Unwind.Hooks` internally and lifting
+`PanicLookupError.unsupported msg` solely to `.error (.unsupported msg)`. -/
+noncomputable def PurePanicHooks.toMiriHooks
+    {K User C Other : Type}
+    (h : PurePanicHooks K User C Other) :
+    Miri.Interpreter.Panic.Hooks K User C Other :=
+  {
+    driver := {
+      payloads := fun _ => Miri.Interpreter.Unwind.PayloadStore.empty
+      setPayloads := fun _ u => u
+      readImmediate := h.readImmediate
+      readPointer := fun _ _ st =>
+        .error (.unsupported "panic unsupported on Day 1") st
+      forceAllocation := fun _ _ st =>
+        .error (.unsupported "panic unsupported on Day 1") st
+      getPtrFn := fun _ _ st =>
+        .error (.unsupported "panic unsupported on Day 1") st
+      callFunction := fun _ _ _ _ st =>
+        .error (.unsupported "panic unsupported on Day 1") st
+      writeNull := fun _ _ st =>
+        .error (.unsupported "panic unsupported on Day 1") st
+      writeScalar := fun _ _ _ st =>
+        .error (.unsupported "panic unsupported on Day 1") st
+      panicUnwinds := false
+    }
+    allocateStringDedup := fun _ _ st =>
+      .error (.unsupported "panic unsupported on Day 1") st
+    toImmediatePointer := fun _ _ st =>
+      .error (.unsupported "panic unsupported on Day 1") st
+    langItem := fun c item st =>
+      PurePanicHooks.liftLangItem st (h.langItem c item)
+    genericParameters := fun _ _ st => .ok Array.empty st
+    evalOperand := h.evalOperand
+  }
+
+private theorem PurePanicHooks.liftLangItem_never_ub_or_termination
+    {K User : Type}
+    (st : Miri.Interpreter.MachineHooks.State K User) :
+    ∀ (r : Except PanicLookupError (Option Miri.MIR.DefId)),
+      (∀ val st',
+        PurePanicHooks.liftLangItem st r = .ok val st' → st' = st) ∧
+      (∀ err st',
+        PurePanicHooks.liftLangItem st r = .error err st' →
+          st' = st ∧ ∃ msg, err = .unsupported msg) ∧
+      (∀ msg st',
+        PurePanicHooks.liftLangItem st r ≠ .error (.undefinedBehavior msg) st') ∧
+      (∀ term st',
+        PurePanicHooks.liftLangItem st r ≠ .error (.termination term) st')
+  | .ok _ =>
+    And.intro
+      (fun _ _ hEq => match hEq with | rfl => rfl)
+      (And.intro
+        (fun _ _ hEq => nomatch hEq)
+        (And.intro (fun _ _ hEq => nomatch hEq) (fun _ _ hEq => nomatch hEq)))
+  | .error (.unsupported msg) =>
+    And.intro
+      (fun _ _ hEq => nomatch hEq)
+      (And.intro
+        (fun _ _ hEq =>
+          match hEq with
+          | rfl => And.intro rfl (Exists.intro msg rfl))
+        (And.intro (fun _ _ hEq => nomatch hEq) (fun _ _ hEq => nomatch hEq)))
+
+/-- Structural guarantee of `PurePanicHooks.toMiriHooks`: `langItem` preserves
+machine state (`st' = st`), restricts every error strictly to
+`StepError.unsupported msg`, and can never inject `StepError.undefinedBehavior`,
+`StepError.termination`, or `StepError.stack _`. -/
+theorem PurePanicHooks.toMiriHooks_langItem_never_ub_or_termination
+    {K User C Other : Type}
+    (h : PurePanicHooks K User C Other) (c : C)
+    (item : Miri.Interpreter.Panic.LangItem)
+    (st : Miri.Interpreter.MachineHooks.State K User) :
+    (∀ val st',
+      h.toMiriHooks.langItem c item st = .ok val st' → st' = st) ∧
+    (∀ err st',
+      h.toMiriHooks.langItem c item st = .error err st' →
+        st' = st ∧ ∃ msg, err = .unsupported msg) ∧
+    (∀ msg st',
+      h.toMiriHooks.langItem c item st ≠ .error (.undefinedBehavior msg) st') ∧
+    (∀ term st',
+      h.toMiriHooks.langItem c item st ≠ .error (.termination term) st') :=
+  PurePanicHooks.liftLangItem_never_ub_or_termination st (h.langItem c item)
+
+/-- Canonical pure panic-hook adapter for `refExecutionConfig`: reads
+diagnostic immediate operands for `BoundsCheck` / `MisalignedPointerDereference`
+via `PlaceMachine.readImmediate refAccessConfig` and fails closed with
+`PanicLookupError.unsupported` for every unmodeled panic lang-item shim. -/
+noncomputable def refPurePanicHooks :
+    PurePanicHooks Unit RefUser Choice Unit :=
+  PurePanicHooks.ofLangItem
+    (fun _ op st =>
+      Miri.Interpreter.PlaceMachine.readImmediate refAccessConfig op st)
+    (fun _ _ => .error (.unsupported "panic language item shims unmodeled"))
+    (fun _ _ st =>
+      .error (.unsupported "panic unsupported on Day 1") st)
 
 /-- Canonical `Miri.Interpreter.ExecutionMachine.Config` for `rp : RefProg`,
 with `deinitMovedPlace := true` and real `ValidityMemory.bind` shallow
@@ -1387,39 +1497,7 @@ noncomputable def refExecutionConfig (rp : RefProg) :
       dummySpan := ⟨0⟩
     }
     control := { bodySpan := fun _ => .ok ⟨0⟩ }
-    panic := {
-      driver := {
-        payloads := fun _ => Miri.Interpreter.Unwind.PayloadStore.empty
-        setPayloads := fun _ u => u
-        -- `Miri.Interpreter.Panic.assertPanic` reads diagnostic immediate
-        -- operands on `BoundsCheck` / `MisalignedPointerDereference` before
-        -- calling the panic lang item; `callFunction` and `readPointer` stay
-        -- fail-closed as `.unsupported`.
-        readImmediate := fun _ op st =>
-          Miri.Interpreter.PlaceMachine.readImmediate refAccessConfig op st
-        readPointer := fun _ _ st =>
-          .error (.unsupported "panic unsupported on Day 1") st
-        forceAllocation := fun _ _ st =>
-          .error (.unsupported "panic unsupported on Day 1") st
-        getPtrFn := fun _ _ st =>
-          .error (.unsupported "panic unsupported on Day 1") st
-        callFunction := fun _ _ _ _ st =>
-          .error (.unsupported "panic unsupported on Day 1") st
-        writeNull := fun _ _ st =>
-          .error (.unsupported "panic unsupported on Day 1") st
-        writeScalar := fun _ _ _ st =>
-          .error (.unsupported "panic unsupported on Day 1") st
-        panicUnwinds := false
-      }
-      allocateStringDedup := fun _ _ st =>
-        .error (.unsupported "panic unsupported on Day 1") st
-      toImmediatePointer := fun _ _ st =>
-        .error (.unsupported "panic unsupported on Day 1") st
-      langItem := refPanicLangItem rp
-      genericParameters := fun _ _ st => .ok Array.empty st
-      evalOperand := fun _ _ st =>
-        .error (.unsupported "panic unsupported on Day 1") st
-    }
+    panic := refPurePanicHooks.toMiriHooks
     unwindTerminateFunction := fun _ _ st =>
       .error (.unsupported "unwindTerminate unsupported on Day 1") st
     -- `ignoreOptionalOverflowChecks = false` keeps optional overflow checks

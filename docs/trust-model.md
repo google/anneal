@@ -303,12 +303,18 @@ without wrapping inner small-step execution rules:
   (`unbridgedSemantics`, `callerRawPtrAliasing`,
   `callerMemoryThreadIsolation`, `configuredReferenceScope`,
   `assumedExternalCallee`, `waivedInhabitation`, `selectedUnitScope`,
-  `rawLegacySpec`, `unverifiedDownstream`, and `targetProfileScope`, where
-  `targetProfileScope` is a non-boundary scope disclosure preserved across
-  cross-crate linking). `MirProfileV1` and `MirProfileV2` enforce
-  `defaultMirDownstreamGaps` (`rustc_mir_opt`, `llvm_codegen`, `linker`, and
-  `microarch_timing`) mechanically via `ExecutionModel.modelGaps` in
-  `EnvelopeTheorem`.
+  `rawLegacySpec`, `unverifiedDownstream`, `targetProfileScope`, and
+  `panicRuntimeAbstraction`, where `targetProfileScope` is a non-boundary scope
+  disclosure preserved across cross-crate linking, and `panicRuntimeAbstraction`
+  records unmodeled panic hooks / panic-runtime handlers while gating
+  `ClaimShape.termination` (`terminates = true`) on `noAbort = true` whenever
+  `hasPanicRuntimeAbstractionGap gaps = true`).
+  `MirProfileV1` enforces `defaultMirDownstreamGaps` (`rustc_mir_opt`,
+  `llvm_codegen`, `linker`, and `microarch_timing`) because Profile v1 fails
+  closed as `.fault .unsupported` on every failing `.assert` and never produces
+  `.aborted`; `MirProfileV2` enforces `mirProfileV2ModelGaps`
+  (`panicRuntimeAbstraction "mir_profile_v2"` plus `defaultMirDownstreamGaps`)
+  mechanically via `ExecutionModel.modelGaps` in `EnvelopeTheorem`.
   Receipt-level `assumptions` / `deferred` entries outside `DisclosedGap` carry
   the pinned capture environment and build-reproducibility provenance
   (toolchain, target, profile pinning, `rustc` frontend/MIR extraction
@@ -322,7 +328,7 @@ without wrapping inner small-step execution rules:
   `existsWitness` is claimed because `Operand.move` deinitialization is a
   conservative over-approximation of upstream `rustc_const_eval` certified
   against the patched `deinitMovedPlace := true` reference) and `MirProfileV2`
-  (`.unbridged "mir_profile_v2"`, requiring `defaultMirDownstreamGaps` and
+  (`.unbridged "mir_profile_v2"`, requiring `mirProfileV2ModelGaps` and
   `.callerMemoryThreadIsolation` on every Profile v2 result plus
   `.callerRawPtrAliasing` on bodies with non-fake raw-pointer locals) over
   existing `WellFormed` / `WellFormedV2`, `Behavior` / `BehaviorV2`, and
@@ -581,20 +587,26 @@ result:
 - Under default `--panic unwind` (or in a crate with a crate-local
   `#[panic_handler]`), capture leaves `core::panicking` calls unlowered and
   every failing `Assert`, `core::panicking` call, or safe panic of an admitted
-  `core`/`alloc` contract faults (`.unsupported` or `.undefined`), so a verified
-  function never reaches one. Under `--panic abort` (when the crate defines no
-  crate-local `#[panic_handler]`), failing non-optional safe `Assert`s, admitted
-  `core::panicking` calls, safe panics of admitted `core`/`alloc` contracts
-  (out-of-bounds slice and array ranges and `Vec` indices,
-  `slice::{split_at, split_at_mut}` past length, `Option::unwrap` on `None`, and
-  `Vec` capacity overflow), and failing overflow checks under
+  `core`/`alloc` contract faults `.unsupported` (never `.undefined`), so a
+  verified function never reaches one. In Profile v1 (`evalTerminator`), every
+  failing `Assert` always fails closed as `.fault .unsupported` even under
+  `--panic abort`, matching the unmodeled-panic reference evaluator
+  (`PurePanicHooks`). In unbridged Profile v2 (`evalTerminatorV2`,
+  `WellFormedV2`/`BodyVerifiedV2`), under `--panic abort` (when the crate
+  defines no crate-local `#[panic_handler]`), failing non-optional safe
+  `Assert`s (excluding pointer-dereference asserts, which always fault
+  `.unsupported`), admitted `core::panicking` calls, safe panics of admitted
+  `core`/`alloc` contracts (out-of-bounds slice and array ranges and `Vec`
+  indices, `slice::{split_at, split_at_mut}` past length, `Option::unwrap` on
+  `None`, and `Vec` capacity overflow), and failing overflow checks under
   `--overflow-checks` terminate as `.aborted` carrying post-mutation caller
-  memory; this satisfies
-  `WellFormed`/`BodyVerified`/`BodyVerifiedV2` without ruling out panics and
-  leaves panic hooks and handlers (including downstream `#![no_std]` binary
-  `#[panic_handler]`s) unverified. Proving panic-freedom under `--panic abort`
-  requires an explicit `EffectMaskV2.noAbort` `SafeContractV2` obligation in
-  `SpecsV2.property`.
+  memory; this satisfies `WellFormedV2`/`BodyVerifiedV2` without ruling out
+  panics and leaves panic hooks and handlers (including downstream `#![no_std]`
+  binary `#[panic_handler]`s) unverified. Proving panic-freedom under
+  `--panic abort` requires an explicit `EffectMaskV2.noAbort` `SafeContractV2`
+  obligation in `SpecsV2.property`, and structured `EnvelopeTheorem` claims
+  carry `DisclosedGap.panicRuntimeAbstraction` and enforce `noAbort = true`
+  whenever `terminates = true`.
 - `cfg(miri)` is refused on every capture (both normal crates and
   `--stdlib-crate core`) so `#[cfg(miri)]` branches cannot substitute Miri-only
   implementations for compiled target code.
@@ -1112,26 +1124,36 @@ or `vendor/lean-miri/` are present), `anneal-audit` executes Pass 2
    `Miri.Interpreter.ExecutionMachine` cone (`verifyMiriExecutionMachineCone`)
    and correspondence dependency cone (`closureCorr`) for purity (rejecting any
    reachable `unsafe`, `isPartial`, `.vendorMiri` `opaque`, or unapproved
-   axiom), verifies all 24 correspondence, choice-coupled, wiring,
-   `AllowedStep` soundness, and byte-codec (`BytesCodecMatchesMiriClaim`,
-   pinning `Trusted.MirSemantics.{encodeVal,decodeVal}` against `lean-miri`'s
-   `Allocation` scalar accesses) claims (`verifyCorrespondenceClaims`, enforcing
-   universe monomorphism on every claim and proof and a mechanically checked
-   non-empty required-constants list on every claim), and runs
+   axiom), verifies all 25 correspondence, choice-coupled, wiring,
+   `AllowedStep` soundness, byte-codec (`BytesCodecMatchesMiriClaim`, pinning
+   `Trusted.MirSemantics.{encodeVal,decodeVal}` against `lean-miri`'s
+   `Allocation` scalar accesses), and panic-hook non-injection
+   (`PurePanicHooksNoInjectionClaim`) claims (`verifyCorrespondenceClaims`,
+   enforcing universe monomorphism on every claim and proof and a mechanically
+   checked non-empty required-constants list on every claim), and runs
    `verifyRefEvaluatorIndependence` (39 required live `ExecutionMachine`
-   `Miri.*` primitives on `[evalRefStep, initRefState]` without relying on
+   `Miri.*` primitives plus `PurePanicHooks.toMiriHooks` and
+   `refPurePanicHooks` on `[evalRefStep, initRefState]` without relying on
    `RefAllowedStep`, `ExecutionMachine.AllowedStep` checked separately on
    `RefAllowedStep`, fail-closed transitive module-level import isolation and
    modular placement checking on every isolated `Trusted.Correspondence.*`
    evaluator submodule rejecting any disallowed `Trusted` import—such as
    `Trusted`, `Trusted.MirSemantics*`, `Trusted.Correspondence`,
-   `Trusted.Correspondence.Simulation`, or sibling `Trusted.*` modules—and
-   closed module-origin isolation restricting `Trusted` dependencies in both
-   cones to `Trusted.MirAst*`, `Trusted.MirModel`, and
-   `Trusted.Correspondence*`, with human review of `trusted/correspondence/`
-   and `Trusted.MirModel` remaining the semantic boundary). The `D6`–`D17`
-   Pass 2 canary claims and proofs live outside `trusted/` in
-   `ci/fixtures/canaries/` (`ci/check_pass2_canaries.py`).
+   `Trusted.Correspondence.Simulation`, or sibling `Trusted.*` modules—
+   structural panic-hook isolation requiring `PurePanicHooks` to be an inductive
+   type, restricting `Miri.Interpreter.{Panic,Unwind}.Hooks.mk` to
+   `PurePanicHooks.toMiriHooks` and allowlisted vendored pass-throughs,
+   restricting `PurePanicHooks.ofLangItem` and `PurePanicHooks` constructors,
+   banning `StepError.termination` and `StackError.localExpectedLive` outside
+   `evalRefStep`, and banning `StepError.undefinedBehavior`,
+   `StepError.termination`, `StepError.stack`, and
+   `StackError.localExpectedLive` across the transitive `.repo` cone of
+   `[PurePanicHooks.toMiriHooks, refPurePanicHooks]`, plus closed module-origin
+   isolation restricting `Trusted` dependencies in both cones to
+   `Trusted.MirAst*`, `Trusted.MirModel`, and `Trusted.Correspondence*`, with
+   human review of `trusted/correspondence/` and `Trusted.MirModel` remaining
+   the semantic boundary). The `D6`–`D17` Pass 2 canary claims and proofs live
+   outside `trusted/` in `ci/fixtures/canaries/` (`ci/check_pass2_canaries.py`).
 
 ### Pass 2 governance and remaining correspondence controls (`trusted/correspondence/` and `correspondence/`)
 

@@ -45,7 +45,10 @@ fn receipt_conditions_follow_disclosed_signals() {
 
     let mut r = crate_receipt_json();
     r["audit"]["canonicalRoot"] = json!("Trusted.MirSemantics.CrateTheoremV2");
-    assert_eq!(conditions(&parse(&r)), ["caller_memory_thread_isolation", "unbridged_semantics"]);
+    assert_eq!(
+        conditions(&parse(&r)),
+        ["caller_memory_thread_isolation", "panic_runtime_abstraction", "unbridged_semantics"]
+    );
 
     // Profile v1 that leaves correspondence to a repository check discloses
     // it; Profile v2 already discloses unbridged semantics instead.
@@ -54,7 +57,10 @@ fn receipt_conditions_follow_disclosed_signals() {
     r["correspondence_provenance"] = decoupled.clone();
     assert_eq!(conditions(&parse(&r)), ["correspondence_not_bound"]);
     r["audit"]["canonicalRoot"] = json!("Trusted.MirSemantics.CrateTheoremV2");
-    assert_eq!(conditions(&parse(&r)), ["caller_memory_thread_isolation", "unbridged_semantics"]);
+    assert_eq!(
+        conditions(&parse(&r)),
+        ["caller_memory_thread_isolation", "panic_runtime_abstraction", "unbridged_semantics"]
+    );
 
     let mut r = crate_receipt_json();
     r["status"] = json!("tainted_crate_verified");
@@ -154,7 +160,12 @@ fn canonical_root_must_match_scope() {
     r["audit"]["canonicalRoot"] = json!("Trusted.MirSemantics.UnitTheoremV2");
     assert_eq!(
         conditions(&parse(&r)),
-        ["caller_memory_thread_isolation", "selected_unit_scope", "unbridged_semantics"]
+        [
+            "caller_memory_thread_isolation",
+            "panic_runtime_abstraction",
+            "selected_unit_scope",
+            "unbridged_semantics",
+        ]
     );
 
     // Envelope canonical roots require `spec_closure_sha256`,
@@ -239,13 +250,39 @@ fn canonical_root_must_match_scope() {
         "selectedUnitScope",
         "unbridgedSemantics(mir_profile_v2)",
         "callerMemoryThreadIsolation(mir_profile_v2)",
+        "panicRuntimeAbstraction(mir_profile_v2)",
         "unverifiedDownstream(rustc_mir_opt)"
     ]);
     env_v2["audit"]["mirProfileVersion"] = json!(2);
     assert_eq!(
         conditions(&parse(&env_v2)),
-        ["caller_memory_thread_isolation", "selected_unit_scope", "unbridged_semantics"]
+        [
+            "caller_memory_thread_isolation",
+            "panic_runtime_abstraction",
+            "selected_unit_scope",
+            "unbridged_semantics",
+        ]
     );
+    // Disclosing `panicRuntimeAbstraction(...)` always surfaces
+    // `panic_runtime_abstraction`, even on a Profile v1 envelope with
+    // `no_abort: true` (because `noAbort` is scoped to `effectiveBehaviorPre`
+    // while `WellFormed` quantifies over `effectiveSafetyPre`), as well as on
+    // `no_abort: false` and empty-entry envelopes.
+    let mut env_v1_panic_abs = env_v1.clone();
+    env_v1_panic_abs["audit"]["specificationEnvelope"]["gaps"] =
+        json!(["panicRuntimeAbstraction(mir_profile_v1)", "unverifiedDownstream(rustc_mir_opt)"]);
+    assert_eq!(conditions(&parse(&env_v1_panic_abs)), ["panic_runtime_abstraction"]);
+    let mut env_v1_may_abort = env_v1.clone();
+    env_v1_may_abort["audit"]["specificationEnvelope"]["entries"][0]["terminates"] = json!(false);
+    env_v1_may_abort["audit"]["specificationEnvelope"]["entries"][0]["no_abort"] = json!(false);
+    env_v1_may_abort["audit"]["specificationEnvelope"]["gaps"] =
+        json!(["panicRuntimeAbstraction(mir_profile_v1)", "unverifiedDownstream(rustc_mir_opt)"]);
+    assert_eq!(conditions(&parse(&env_v1_may_abort)), ["panic_runtime_abstraction"]);
+    let mut env_v1_empty_entries = env_v1.clone();
+    env_v1_empty_entries["audit"]["specificationEnvelope"]["entries"] = json!([]);
+    env_v1_empty_entries["audit"]["specificationEnvelope"]["gaps"] =
+        json!(["panicRuntimeAbstraction(mir_profile_v1)", "unverifiedDownstream(rustc_mir_opt)"]);
+    assert_eq!(conditions(&parse(&env_v1_empty_entries)), ["panic_runtime_abstraction"]);
     // Upgrading a legacy `UnitTheoremV2` baseline to `UnitMirEnvelopeTheorem`
     // with `selectedUnitScope` must not trigger a ratchet regression.
     let mut legacy_v2 = receipt_json(&["a"]);
@@ -274,6 +311,7 @@ fn canonical_root_must_match_scope() {
         [
             "caller_memory_thread_isolation",
             "caller_raw_ptr_aliasing",
+            "panic_runtime_abstraction",
             "selected_unit_scope",
             "unbridged_semantics"
         ]

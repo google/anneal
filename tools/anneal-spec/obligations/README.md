@@ -96,7 +96,7 @@ not list directly.
 | Condition | Receipt signal |
 | :--- | :--- |
 | `selected_unit_scope` | `scope.kind` is `selected_unit` (`DisclosedGap.selectedUnitScope`). |
-| `unbridged_semantics`, `caller_memory_thread_isolation` | `audit.canonicalRoot` is a Profile v2 theorem (or an envelope theorem with `audit.mirProfileVersion == 2`), whose model discloses `unbridgedSemantics "mir_profile_v2"` and `callerMemoryThreadIsolation` on every result. |
+| `unbridged_semantics`, `caller_memory_thread_isolation`, `panic_runtime_abstraction` | `audit.canonicalRoot` is a Profile v2 theorem (or an envelope theorem with `audit.mirProfileVersion == 2`), whose model discloses `unbridgedSemantics "mir_profile_v2"`, `callerMemoryThreadIsolation`, and `panicRuntimeAbstraction` on every result (or any envelope receipt disclosing `panicRuntimeAbstraction(...)` in `gaps`). |
 | `correspondence_not_bound` | `correspondence_provenance.applicable` is false on a Profile v1 receipt, so the receipt binds no correspondence evidence (a pinned run leaves it to the repository's `anneal-audit --require-correspondence` check). |
 | `candidate_tier_model` | `experimental` is true: the theorem depends on candidate-tier trusted modules. |
 | `taint:<atom>` | Each `taint_reasons` atom other than `sorry_in_proof`. |
@@ -110,9 +110,9 @@ not list directly.
 | `spec_lint_not_run` | The receipt has no `spec_warnings` field, as when the NDJSON comparator route skips the lint. |
 
 Every result also rests on assumptions that apply to all functions alike,
-such as faithful compiler capture and the gaps between verified MIR and the
-deployed binary. The ledger does not repeat these per function; read them
-from each receipt's `assumptions` and `deferred` fields.
+such as faithful compiler capture and the gaps between verified MIR and
+the deployed binary. The ledger does not repeat these per function; read
+them from each receipt's `assumptions` and `deferred` fields.
 
 `--audit-assumptions` reports every `proven_conditional` function as
 `assumed`, so that the summary's unproven count includes every proof that

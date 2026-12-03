@@ -76,9 +76,10 @@ directly over vendored `Miri.Interpreter.ExecutionMachine.step` reusing
    `refDereferenceOpV2`) and field projections, `Rvalue.{Ref,RawPtr,Aggregate}`,
    `UnOp.PtrMetadata`, `BinOp.Offset`,
    `Cast.{IntToInt,PtrToPtr,PointerWithExposedProvenance}`, `ValidityVisitor`
-   + `ValidityMemory.bind`, `Panic.assertPanic` (`refPanicLangItemV2`
-   supporting `--panic abort` safe asserts and `--overflow-checks` optional
-   overflow aborts with post-mutation `CallerMemory` extraction on `.abort`),
+   + `ValidityMemory.bind`, `Panic.assertPanic` (`refPurePanicHooksV2`,
+   failing closed via `PanicLookupError.unsupported` while panic lang-item
+   shims remain unmodeled, with zero `.undefinedBehavior`/`.termination`
+   injection),
    and `ForeignItems.emulate` dispatch for `CoreCallOp` (`sliceLen`,
    `sliceGetUncheckedRangeTo`, `sliceGetUncheckedRangeFrom`,
    `usizeUncheckedSub`, `ptrAdd`; `.sysrootCall` lowers to `.blocked`).
@@ -2713,24 +2714,20 @@ noncomputable def refCoreCallSymbolNameV2 (types : List MirTy)
   | some (.ptrAdd _ _) => "__anneal_core_ptr_add"
   | _ => ""
 
-/-- Panic lang-item handler for Profile v2: reuses `refPanicLangItem rp` for
-UB pointer-dereference panics and non-optional safe panics (yielding
-`.termination (.abort "panic abort")` when `rp.hasLocalPanicHandler = false`,
-`rp.panicStrategy = .abort`, and the `Assert` terminator has a non-cleanup
-unwind action), and additionally admits optional overflow panics iff
-`rp.overflowChecks = true`. All other panic lang items remain `.unsupported`.
--/
-noncomputable def refPanicLangItemV2 (rp : RefProg) (c : Choice)
-    (item : Miri.Interpreter.Panic.LangItem) (st : RefMiriState) :
-    RefMiriRes (Option Miri.MIR.DefId) :=
-  match item with
-  | .PanicAddOverflow | .PanicSubOverflow | .PanicMulOverflow
-  | .PanicNegOverflow | .PanicShrOverflow | .PanicShlOverflow =>
-    if rp.overflowChecks then
-      refPanicLangItem rp c .PanicDivZero st
-    else
-      .error (.unsupported "optional overflow check unsupported") st
-  | _ => refPanicLangItem rp c item st
+/-- Pure panic-hook adapter for Profile v2: reads diagnostic immediate operands
+via `refAccessConfigV2` and fails closed with `PanicLookupError.unsupported` for
+every unmodeled panic lang-item shim (zero `.undefinedBehavior` or
+`.termination` injection). -/
+noncomputable def refPurePanicHooksV2 (types : List MirTy) :
+    PurePanicHooks Unit RefUser Choice Unit :=
+  PurePanicHooks.ofLangItem
+    (fun _ op st =>
+      Miri.Interpreter.PlaceMachine.readImmediate (refAccessConfigV2 types) op st)
+    (fun _ _ => .error (.unsupported "panic language item shims unmodeled"))
+    (fun _ op st =>
+      match op with
+      | .Constant c => refEvalConstOperandV2 types c st
+      | _ => .error (.unsupported "non-const panic assert operand") st)
 
 /-- Canonical `Miri.Interpreter.ExecutionMachine.Config` for Profile v2. -/
 noncomputable def refExecutionConfigV2 (rp : RefProg) :
@@ -2792,20 +2789,7 @@ noncomputable def refExecutionConfigV2 (rp : RefProg) :
     virtual := { baseCfg.virtual with alignment := refAlignCtxV2 }
     helpers := { baseCfg.helpers with
       unitLayout := refLocalLayoutForTyV2 types .unit }
-    panic := {
-      baseCfg.panic with
-      driver := {
-        baseCfg.panic.driver with
-        readImmediate := fun _ op st =>
-          Miri.Interpreter.PlaceMachine.readImmediate (refAccessConfigV2 types)
-            op st
-      }
-      langItem := refPanicLangItemV2 rp
-      evalOperand := fun _ op st =>
-        match op with
-        | .Constant c => refEvalConstOperandV2 types c st
-        | _ => .error (.unsupported "non-const panic assert operand") st
-    }
+    panic := (refPurePanicHooksV2 types).toMiriHooks
     discriminant := refDiscriminantLeavesV2 types
     scalar := refScalarLeavesV2 types
     floats := { refFloatOpsHooks types with

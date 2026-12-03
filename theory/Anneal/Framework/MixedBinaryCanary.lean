@@ -413,6 +413,7 @@ valid `u32` `x` and returns `(x + 4) mod 2^32` while preserving `callerMem`. -/
 /-- Base Rust `MirProfileV2` gaps before applying `withUnbridgedBoundary`. -/
 @[expose] def rustBaseGaps : List DisclosedGap :=
   [ .unbridgedSemantics "mir_profile_v2",
+    .panicRuntimeAbstraction "mir_profile_v2",
     .unverifiedDownstream "rustc_mir_opt",
     .unverifiedDownstream "llvm_codegen",
     .unverifiedDownstream "linker",
@@ -708,7 +709,7 @@ theorem rust_node_backed_by_envelope :
       (fun _ => List.Mem.tail _ (List.Mem.tail _ (List.Mem.tail _
         (List.Mem.tail _ (List.Mem.tail _ (List.Mem.tail _
         (List.Mem.tail _ (List.Mem.tail _ (List.Mem.tail _
-        (List.Mem.head _)))))))))),
+        (List.Mem.tail _ (List.Mem.head _))))))))))),
       ⟨rfl, List.Mem.head _⟩, ?_, ?_⟩
     · intro defId b hAt
       cases defId with
@@ -732,7 +733,13 @@ theorem rust_node_backed_by_envelope :
       | head => exact ⟨rfl, fun _ h => by cases h⟩
       | tail _ h2 =>
         cases h2 with
-        | head => exact ⟨rfl, fun _ h => by cases h⟩
+        | head =>
+          refine ⟨rfl, fun g hg => ?_⟩
+          cases hg with
+          | head =>
+            exact List.Mem.tail _ (List.Mem.tail _ (List.Mem.tail _
+              (List.Mem.tail _ (List.Mem.head _))))
+          | tail _ hNil => cases hNil
         | tail _ hNil => cases hNil
     · intro g hG
       cases hG with
@@ -770,10 +777,20 @@ theorem rust_node_backed_by_envelope :
                       exact List.Mem.tail _ (List.Mem.tail _ (List.Mem.tail _
                         (List.Mem.tail _ (List.Mem.tail _ (List.Mem.tail _
                         (List.Mem.tail _ (List.Mem.head _)))))))
-                    | tail _ hNil => cases hNil
+                    | tail _ h8 =>
+                      cases h8 with
+                      | head =>
+                        exact List.Mem.tail _ (List.Mem.tail _ (List.Mem.tail _
+                          (List.Mem.tail _ (List.Mem.tail _ (List.Mem.tail _
+                          (List.Mem.tail _ (List.Mem.tail _ (List.Mem.head _))))))))
+                      | tail _ hNil => cases hNil
   · -- claimShapes cover entries
-    intro _ _
-    exact ⟨List.Mem.head _, fun _ => List.Mem.tail _ (List.Mem.head _)⟩
+    intro e hE
+    cases hE with
+    | head =>
+      exact ⟨List.Mem.head _,
+        fun _ => ⟨List.Mem.tail _ (List.Mem.head _), rfl⟩⟩
+    | tail _ hNil => cases hNil
   · -- NoDupStrings ["mixed_canary::rust_wrapper", "c11_scale_helper"]
     refine ⟨str_nonEmpty_of_beq_false rfl, ?_,
       str_nonEmpty_of_beq_false rfl, (fun _ h => by cases h), True.intro⟩
@@ -795,7 +812,7 @@ theorem rust_node_backed_by_envelope :
         | head =>
           exact List.Mem.tail _ (List.Mem.tail _ (List.Mem.tail _
             (List.Mem.tail _ (List.Mem.tail _ (List.Mem.tail _
-            (List.Mem.tail _ (List.Mem.tail _ (List.Mem.head _))))))))
+            (List.Mem.tail _ (List.Mem.tail _ (List.Mem.tail _ (List.Mem.head _)))))))))
         | tail _ hNil => cases hNil
       · intro q hDom _
         have ⟨hValCm, bits, hArgs, hLt⟩ := valid_rust_u32_query_inv hDom
@@ -860,7 +877,7 @@ theorem rust_node_backed_by_envelope :
         ?_,
         List.Mem.tail _ (List.Mem.tail _ (List.Mem.tail _ (List.Mem.tail _
           (List.Mem.tail _ (List.Mem.tail _ (List.Mem.tail _ (List.Mem.tail _
-          (List.Mem.tail _ (List.Mem.tail _ (List.Mem.head _)))))))))),
+          (List.Mem.tail _ (List.Mem.tail _ (List.Mem.tail _ (List.Mem.head _))))))))))),
         ?_⟩
       · intro g hG
         change g ∈ mirProfileV2RequiredGaps rustC11StubBody at hG
@@ -869,7 +886,7 @@ theorem rust_node_backed_by_envelope :
         | head =>
           exact List.Mem.tail _ (List.Mem.tail _ (List.Mem.tail _
             (List.Mem.tail _ (List.Mem.tail _ (List.Mem.tail _
-            (List.Mem.tail _ (List.Mem.tail _ (List.Mem.head _))))))))
+            (List.Mem.tail _ (List.Mem.tail _ (List.Mem.tail _ (List.Mem.head _)))))))))
         | tail _ hNil => cases hNil
       · intro q hDom _
         have ⟨hValCm, bits, hArgs, _⟩ := valid_rust_u32_query_inv hDom
@@ -1985,6 +2002,7 @@ erasure across Rust, C11, and x86-64 `.o` boundaries. -/
     .unbridgedSemantics rustBoundaryId,
     .unverifiedDownstream rustBoundaryId,
     .unbridgedSemantics "mir_profile_v2",
+    .panicRuntimeAbstraction "mir_profile_v2",
     .unverifiedDownstream "rustc_mir_opt",
     .unverifiedDownstream "llvm_codegen",
     .unverifiedDownstream "linker",
@@ -2162,8 +2180,14 @@ theorem edge_rust_to_c11_backed :
     | tail _ h5 => cases h5 with
     | tail _ h6 => cases h6 with
     | tail _ h7 => cases h7 with
+    | tail _ h8 => cases h8 with
     | tail _ hNil => cases hNil
-  no_caller_shapeGap := fun cs _ h => by cases cs <;> cases h
+  no_caller_shapeGap := fun cs _ h => by
+    cases cs with
+    | termination =>
+      cases h with
+      | tail _ hNil => cases hNil
+    | _ => cases h
   extId_nonEmpty := str_nonEmpty_of_beq_false rfl
   coneSha_nonEmpty := str_nonEmpty_of_beq_false rfl
   edge_extId := rfl
@@ -2382,6 +2406,10 @@ theorem rustBase_covers_intrinsicGaps :
   | head =>
     exact List.Mem.tail _ (List.Mem.tail _ (List.Mem.tail _
       (List.Mem.tail _ (List.Mem.head _))))
+  | tail _ h5 => cases h5 with
+  | head =>
+    exact List.Mem.tail _ (List.Mem.tail _ (List.Mem.tail _
+      (List.Mem.tail _ (List.Mem.tail _ (List.Mem.head _)))))
   | tail _ hNil => cases hNil
 
 /-- Layer 1 `AssuranceLedger` for C11 (`CppProfileRung0`). -/
@@ -2420,6 +2448,7 @@ theorem rustBase_covers_intrinsicGaps :
         .unbridgedSemantics rustBoundaryId,
         .unverifiedDownstream rustBoundaryId,
         .unbridgedSemantics "mir_profile_v2",
+        .panicRuntimeAbstraction "mir_profile_v2",
         .unverifiedDownstream "rustc_mir_opt",
         .unverifiedDownstream "llvm_codegen",
         .unverifiedDownstream "linker",
@@ -2489,6 +2518,7 @@ theorem hop01_attributed_sim_link :
           .unbridgedSemantics rustBoundaryId,
           .unverifiedDownstream rustBoundaryId,
           .unbridgedSemantics "mir_profile_v2",
+          .panicRuntimeAbstraction "mir_profile_v2",
           .unverifiedDownstream "rustc_mir_opt",
           .unverifiedDownstream "llvm_codegen",
           .unverifiedDownstream "linker",
@@ -2735,25 +2765,26 @@ theorem mixed_binary_three_lang_composed_theorem :
     List.Mem.tail _ (List.Mem.tail _ (List.Mem.tail _ (List.Mem.head _))),
     List.Mem.tail _ (List.Mem.tail _ (List.Mem.tail _ (List.Mem.tail _
       (List.Mem.tail _ (List.Mem.tail _ (List.Mem.tail _ (List.Mem.tail _
-      (List.Mem.tail _ (List.Mem.tail _ (List.Mem.head _)))))))))),
-    List.Mem.tail _ (List.Mem.tail _ (List.Mem.tail _ (List.Mem.tail _
-      (List.Mem.tail _ (List.Mem.tail _ (List.Mem.tail _ (List.Mem.tail _
-      (List.Mem.tail _ (List.Mem.tail _ (List.Mem.tail _ (List.Mem.tail _
-      (List.Mem.tail _ (List.Mem.tail _ (List.Mem.tail _ (List.Mem.tail _
-      (List.Mem.tail _ (List.Mem.tail _ (List.Mem.tail _ (List.Mem.tail _
-      (List.Mem.head _)))))))))))))))))))),
-    List.Mem.tail _ (List.Mem.tail _ (List.Mem.tail _ (List.Mem.tail _
-      (List.Mem.head _)))),
-    List.Mem.tail _ (List.Mem.tail _ (List.Mem.tail _ (List.Mem.tail _
-      (List.Mem.tail _ (List.Mem.tail _ (List.Mem.tail _ (List.Mem.tail _
-      (List.Mem.tail _ (List.Mem.tail _ (List.Mem.tail _ (List.Mem.tail _
-      (List.Mem.tail _ (List.Mem.head _))))))))))))),
+      (List.Mem.tail _ (List.Mem.tail _ (List.Mem.tail _
+      (List.Mem.head _))))))))))),
     List.Mem.tail _ (List.Mem.tail _ (List.Mem.tail _ (List.Mem.tail _
       (List.Mem.tail _ (List.Mem.tail _ (List.Mem.tail _ (List.Mem.tail _
       (List.Mem.tail _ (List.Mem.tail _ (List.Mem.tail _ (List.Mem.tail _
       (List.Mem.tail _ (List.Mem.tail _ (List.Mem.tail _ (List.Mem.tail _
       (List.Mem.tail _ (List.Mem.tail _ (List.Mem.tail _ (List.Mem.tail _
       (List.Mem.tail _ (List.Mem.head _))))))))))))))))))))),
+    List.Mem.tail _ (List.Mem.tail _ (List.Mem.tail _ (List.Mem.tail _
+      (List.Mem.tail _ (List.Mem.head _))))),
+    List.Mem.tail _ (List.Mem.tail _ (List.Mem.tail _ (List.Mem.tail _
+      (List.Mem.tail _ (List.Mem.tail _ (List.Mem.tail _ (List.Mem.tail _
+      (List.Mem.tail _ (List.Mem.tail _ (List.Mem.tail _ (List.Mem.tail _
+      (List.Mem.tail _ (List.Mem.tail _ (List.Mem.head _)))))))))))))),
+    List.Mem.tail _ (List.Mem.tail _ (List.Mem.tail _ (List.Mem.tail _
+      (List.Mem.tail _ (List.Mem.tail _ (List.Mem.tail _ (List.Mem.tail _
+      (List.Mem.tail _ (List.Mem.tail _ (List.Mem.tail _ (List.Mem.tail _
+      (List.Mem.tail _ (List.Mem.tail _ (List.Mem.tail _ (List.Mem.tail _
+      (List.Mem.tail _ (List.Mem.tail _ (List.Mem.tail _ (List.Mem.tail _
+      (List.Mem.tail _ (List.Mem.tail _ (List.Mem.head _)))))))))))))))))))))),
     rfl, hDagNotCore, hBoundNotCore, h01NotCore, h12NotCore,
     asm_leaf_coverage_ok, asm_leaf_abi_sfi_cert⟩
 
@@ -2904,7 +2935,7 @@ theorem mixed_binary_negative_sanity_checks :
       DisclosedGap.assumedExternalCallee "unverified_libc_hook" ∈
         effWithExtra := by
     change DisclosedGap.assumedExternalCallee "unverified_libc_hook" ∈
-      mixedDagEffectiveGaps.take 20 ++
+      mixedDagEffectiveGaps.take 21 ++
         [.assumedExternalCallee "unverified_libc_hook"] ++
         asmNodeGaps
     exact List.Mem.tail _ (List.Mem.tail _ (List.Mem.tail _ (List.Mem.tail _
@@ -2912,11 +2943,11 @@ theorem mixed_binary_negative_sanity_checks :
       (List.Mem.tail _ (List.Mem.tail _ (List.Mem.tail _ (List.Mem.tail _
       (List.Mem.tail _ (List.Mem.tail _ (List.Mem.tail _ (List.Mem.tail _
       (List.Mem.tail _ (List.Mem.tail _ (List.Mem.tail _ (List.Mem.tail _
-      (List.Mem.head _))))))))))))))))))))
+      (List.Mem.tail _ (List.Mem.head _)))))))))))))))))))))
   have hMissingHop12 :
       DisclosedGap.assumedExternalCallee "asm_x86_leaf" ∈ effWithoutHop12 := by
     change DisclosedGap.assumedExternalCallee "asm_x86_leaf" ∈
-      mixedDagEffectiveGaps.take 20 ++
+      mixedDagEffectiveGaps.take 21 ++
         [.assumedExternalCallee "asm_x86_leaf"] ++
         asmNodeGaps
     exact List.Mem.tail _ (List.Mem.tail _ (List.Mem.tail _ (List.Mem.tail _
@@ -2924,7 +2955,7 @@ theorem mixed_binary_negative_sanity_checks :
       (List.Mem.tail _ (List.Mem.tail _ (List.Mem.tail _ (List.Mem.tail _
       (List.Mem.tail _ (List.Mem.tail _ (List.Mem.tail _ (List.Mem.tail _
       (List.Mem.tail _ (List.Mem.tail _ (List.Mem.tail _ (List.Mem.tail _
-      (List.Mem.head _))))))))))))))))))))
+      (List.Mem.tail _ (List.Mem.head _)))))))))))))))))))))
   refine ⟨hExtraIn,
     boundary_gap_prevents_core_verified false effWithExtra []
       (.assumedExternalCallee "unverified_libc_hook") hExtraIn rfl,

@@ -1170,7 +1170,7 @@ private theorem evalTerminator_preserves_meta {body : Body} {bb : BasicBlock}
   | unreachable | unwindResume | call _ _ _ _ _ | sysrootCall _ _ _ _ _
   | coreCall _ _ _ _ _ | unsupported | callNe _ _ _ _ _
   | callVia _ _ _ _ _ _ | drop _ _ _ => cases h
-  | assert cond expected msg target unwind =>
+  | assert cond expected _ _ _ =>
     dsimp only [evalTerminator] at h
     cases h_c : evalPrimitiveOperand body.locals f.locals amem cond with
     | error _ => rw [h_c] at h; cases h
@@ -1190,16 +1190,7 @@ private theorem evalTerminator_preserves_meta {body : Body} {bb : BasicBlock}
           rw [← h_f]; exact ⟨rfl, rfl, rfl⟩
         | false =>
           rw [h_b] at h
-          dsimp only [evalAssertFailure] at h
-          cases msg with
-          | misalignedPtrDeref | nullPtrDeref | unsupported => cases h
-          | boundsCheck | overflowNeg | divByZero | remByZero =>
-            cases lh <;> cases ps <;> cases unwind <;> cases h
-          | overflow op =>
-            cases op <;>
-              (first
-                | (cases lh <;> cases ps <;> cases unwind <;> cases h)
-                | cases h)
+          cases h
       | scalar _ | char _ | unit | enumVal _ _ | tuple _ | ptr _ | slicePtr _ _
       | rangeTo _ | rangeFrom _ | bytes _ | array _ | ordering _ | optionVal _ | range _ _
       | boxPtr _ _ | vec _ _ _

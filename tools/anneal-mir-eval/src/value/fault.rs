@@ -124,10 +124,6 @@ pub enum UbClass {
     /// Conservative model-only: second read after `Operand::Move`
     /// deinitialization (currently a no-op for locals in `rustc`/Miri).
     MoveDeinitLocalRead,
-    /// Conservative model-only: `-Zub-checks` `NullPtrDeref` or
-    /// `MisalignedPtrDeref` assert (panics at runtime with ub-checks enabled
-    /// rather than direct UB).
-    CheckPtrAssertOnly,
     /// Conservative model-only: returning a reference to a zero-sized callee
     /// stack local (never dangles in Rust/Miri).
     ZstStackRefEscape,
@@ -186,7 +182,6 @@ impl UbClass {
             | Self::ZstProvenanceDeadOrOob
             | Self::RefPointeeUninitOrInvalid
             | Self::MoveDeinitLocalRead
-            | Self::CheckPtrAssertOnly
             | Self::ZstStackRefEscape
             | Self::SymbolicAllocAlignment
             | Self::ConservativeOverlappingAssignCopy
@@ -220,10 +215,6 @@ impl UbClass {
             Self::MoveDeinitLocalRead => Some(
                 "conservative Trusted.MirSemantics check: Move deinitializes locals in Anneal \
                  whereas rustc/Miri currently leaves moved locals readable",
-            ),
-            Self::CheckPtrAssertOnly => Some(
-                "conservative Trusted.MirSemantics check: -Zub-checks pointer asserts panic at \
-                 runtime with ub-checks enabled instead of directly invoking language UB",
             ),
             Self::ZstStackRefEscape => Some(
                 "conservative Trusted.MirSemantics check: returning a reference to a zero-sized \

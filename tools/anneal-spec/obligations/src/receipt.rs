@@ -457,6 +457,8 @@ impl Receipt {
                 } else if gap.starts_with("unverifiedDownstream(") && gap.ends_with(')') {
                     // Standard downstream toolchain assumptions; not a proof
                     // condition.
+                } else if gap.starts_with("panicRuntimeAbstraction(") && gap.ends_with(')') {
+                    conditions.insert("panic_runtime_abstraction".to_owned());
                 } else {
                     conditions.insert(format!("envelope_gap:{gap}"));
                 }
@@ -483,6 +485,7 @@ impl Receipt {
         if profile_v2 {
             conditions.insert("unbridged_semantics".to_owned());
             conditions.insert("caller_memory_thread_isolation".to_owned());
+            conditions.insert("panic_runtime_abstraction".to_owned());
         }
         match root.get("experimental") {
             Some(Value::Bool(false)) => {}

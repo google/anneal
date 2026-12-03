@@ -42,8 +42,13 @@ Connects `Trusted.Framework.ExecutionModel` and `FnContract` directly to
    Profile v2 (`MirProfileV2`, unbridged via `.unbridged "mir_profile_v2"`,
    requiring `.callerMemoryThreadIsolation "mir_profile_v2"` unconditionally
    and `.callerRawPtrAliasing "mir_profile_v2"` whenever a body has non-fake
-   raw-pointer locals), with both profiles requiring `defaultMirDownstreamGaps`
-   via `modelGaps`, eliminating per-profile contract duplication while
+   raw-pointer locals), with `MirProfileV1` requiring `defaultMirDownstreamGaps`
+   (every failing Profile v1 `.assert` fails closed `.fault .unsupported` and
+   never reaches `.aborted`) and `MirProfileV2` requiring
+   `mirProfileV2ModelGaps` (prepending
+   `DisclosedGap.panicRuntimeAbstraction "mir_profile_v2"` to
+   `defaultMirDownstreamGaps` because Profile v2 models `--panic abort` panics
+   as `.done (.aborted _)`), eliminating per-profile contract duplication while
    projecting `wellFormed` directly to `WellFormed` / `WellFormedV2` with zero
    WHNF overhead.
 -/
@@ -174,7 +179,9 @@ a conservative over-approximation of upstream `rustc_const_eval`
 (`Trusted.MirSemantics`), so Pass-2 `FaultEquivalenceClaim` certifies
 `existsWitness` refutations only relative to the patched
 `deinitMovedPlace := true` `lean-miri` configuration (`docs/trust-model.md`).
-Universal safety and termination remain sound without additional disclosure. -/
+Profile v1 `evalTerminator` fails closed as `.fault .unsupported` on every
+failing `.assert` terminator and never produces `.aborted`, so Profile v1
+carries no `DisclosedGap.panicRuntimeAbstraction` gap. -/
 def mirProfileV1ClaimShapeGaps : ClaimShape → List DisclosedGap
   | .existsWitness =>
       [.configuredReferenceScope "lean_miri_v1_deinit_moved_place"]
@@ -256,12 +263,28 @@ noncomputable def mirProfileV2RequiredGaps (body : Body) :
   else
     [.callerMemoryThreadIsolation "mir_profile_v2"]
 
+/-- Model-wide gaps required by Profile v2 (`mir_profile_v2`): records both
+the unmodeled panic-hook / abort-runtime abstraction
+(`DisclosedGap.panicRuntimeAbstraction "mir_profile_v2"`, which also gates
+`ClaimShape.termination` on `noAbort = true` in `EnvelopeTheorem`) and
+`defaultMirDownstreamGaps`. -/
+@[reducible] def mirProfileV2ModelGaps : List DisclosedGap :=
+  .panicRuntimeAbstraction "mir_profile_v2" :: defaultMirDownstreamGaps
+
+/-- Claim-shape gaps required by Profile v2 (`mir_profile_v2`): claiming
+`termination` discloses `DisclosedGap.panicRuntimeAbstraction "mir_profile_v2"`,
+gating `terminates = true` on `noAbort = true`. -/
+def mirProfileV2ClaimShapeGaps : ClaimShape → List DisclosedGap
+  | .termination =>
+      [.panicRuntimeAbstraction "mir_profile_v2"]
+  | _ => []
+
 /-- Profile v2 MIR `ExecutionModel` projecting directly onto
 `MirBodyAdmittedV2` (`BodyStaticAdmittedV2` for non-external bodies and
 `StubBodyStaticAdmittedV2` for `isExternal = true` stubs), `Body.isExternal`,
 `ValidEntryArgsV2`, `ValidMirReturnValV2`, `WellFormedV2`, `BehaviorV2`,
 `DivergesV2`, and `ReachesResultV2 ... (.fault .undefined)` under
-`OracleGrade.unbridged "mir_profile_v2"` (requiring `defaultMirDownstreamGaps`
+`OracleGrade.unbridged "mir_profile_v2"` (requiring `mirProfileV2ModelGaps`
 unconditionally) until Pass-2 Profile v2 `lean-miri` correspondence lands. -/
 @[reducible] noncomputable def MirProfileV2 :
     ExecutionModel Program Body MirSignature Query Val CallerMemory :=
@@ -271,9 +294,9 @@ unconditionally) until Pass-2 Profile v2 `lean-miri` correspondence lands. -/
     (.unbridged "mir_profile_v2")
     MirBodyAdmittedV2
     Body.isExternal
-    defaultMirDownstreamGaps
+    mirProfileV2ModelGaps
     mirProfileV2RequiredGaps
-    (fun _ => [])
+    mirProfileV2ClaimShapeGaps
     ValidEntryArgsV2
     ValidMirReturnValV2
     (fun mem => validCallerMemory mem = true)

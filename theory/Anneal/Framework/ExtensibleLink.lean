@@ -125,7 +125,7 @@ inductive OriginTag where
   | extensionModel (extId : String) (coneSha256 : String)
   | proof
 
-/-- Exhaustive 10-arm classifier distinguishing Ring-0 scope/profile disclosures
+/-- Exhaustive 11-arm classifier distinguishing Ring-0 scope/profile disclosures
 (`false`) from boundary assumptions requiring `verifiedWithExtensions` (`true`).
 -/
 @[expose] def isBoundaryAssumption : DisclosedGap → Bool
@@ -139,6 +139,7 @@ inductive OriginTag where
   | .rawLegacySpec                 => false
   | .unverifiedDownstream _        => false
   | .targetProfileScope _          => false
+  | .panicRuntimeAbstraction _     => false
 
 /-- Return `true` iff `gaps` contains at least one `isBoundaryAssumption` entry
 (`List.foldr`, `0` `._unsafe_rec`). -/
@@ -1367,7 +1368,7 @@ symbol `sym`. -/
     (fun e acc => (Nat.beq e.callerIdx nodeIdx && (e.sym == sym)) || acc)
     false edges
 
-/-- Exhaustive 10-arm single-gap filter erasing `.assumedExternalCallee id`
+/-- Exhaustive 11-arm single-gap filter erasing `.assumedExternalCallee id`
 strictly when `dischargedForNode nodeIdx id edges = true`. -/
 @[expose] def filterLocalGap (nodeIdx : Nat) (edges : List DagLinkEdge)
     (g : DisclosedGap) (acc : List DisclosedGap) : List DisclosedGap :=
@@ -1385,6 +1386,7 @@ strictly when `dischargedForNode nodeIdx id edges = true`. -/
   | .rawLegacySpec => .rawLegacySpec :: acc
   | .unverifiedDownstream s => .unverifiedDownstream s :: acc
   | .targetProfileScope s => .targetProfileScope s :: acc
+  | .panicRuntimeAbstraction p => .panicRuntimeAbstraction p :: acc
 
 /-- Compute remaining disclosed gaps for node `nodeIdx` after local stub
 erasure. -/
@@ -1515,6 +1517,7 @@ private theorem mem_filterLocalGap_tail {nodeIdx : Nat}
   | rawLegacySpec => exact List.Mem.tail _ h
   | unverifiedDownstream _ => exact List.Mem.tail _ h
   | targetProfileScope _ => exact List.Mem.tail _ h
+  | panicRuntimeAbstraction _ => exact List.Mem.tail _ h
 
 private theorem mem_localRemainingGaps_of_undischarged {nodeIdx : Nat}
     {edges : List DagLinkEdge} {sym : String}
@@ -2068,6 +2071,45 @@ structure EnvelopeModelRefines {Prog Body Sig Query Ret Mem : Type}
     .waivedInhabitation id ∈ coreGaps
   callee_sub : ∀ id, .assumedExternalCallee id ∈ extGaps →
     .assumedExternalCallee id ∈ coreGaps
+  panicAbs_sub : ∀ pid, .panicRuntimeAbstraction pid ∈ coreGaps →
+    .panicRuntimeAbstraction pid ∈ extGaps
+
+private theorem hasPanicRuntimeAbstractionGap_of_mem_local {pid : String} :
+    ∀ {gaps : List DisclosedGap},
+      DisclosedGap.panicRuntimeAbstraction pid ∈ gaps →
+      hasPanicRuntimeAbstractionGap gaps = true
+  | [], h => nomatch h
+  | .panicRuntimeAbstraction _ :: _, _ => rfl
+  | .unbridgedSemantics _ :: rest, .tail _ h
+  | .callerRawPtrAliasing _ :: rest, .tail _ h
+  | .callerMemoryThreadIsolation _ :: rest, .tail _ h
+  | .configuredReferenceScope _ :: rest, .tail _ h
+  | .assumedExternalCallee _ :: rest, .tail _ h
+  | .waivedInhabitation _ :: rest, .tail _ h
+  | .selectedUnitScope :: rest, .tail _ h
+  | .rawLegacySpec :: rest, .tail _ h
+  | .unverifiedDownstream _ :: rest, .tail _ h
+  | .targetProfileScope _ :: rest, .tail _ h =>
+      hasPanicRuntimeAbstractionGap_of_mem_local (gaps := rest) h
+
+private theorem mem_of_hasPanicRuntimeAbstractionGap_local :
+    ∀ {gaps : List DisclosedGap},
+      hasPanicRuntimeAbstractionGap gaps = true →
+      ∃ pid, DisclosedGap.panicRuntimeAbstraction pid ∈ gaps
+  | [], h => Bool.noConfusion h
+  | .panicRuntimeAbstraction pid :: _, _ => ⟨pid, List.Mem.head _⟩
+  | .unbridgedSemantics _ :: rest, h
+  | .callerRawPtrAliasing _ :: rest, h
+  | .callerMemoryThreadIsolation _ :: rest, h
+  | .configuredReferenceScope _ :: rest, h
+  | .assumedExternalCallee _ :: rest, h
+  | .waivedInhabitation _ :: rest, h
+  | .selectedUnitScope :: rest, h
+  | .rawLegacySpec :: rest, h
+  | .unverifiedDownstream _ :: rest, h
+  | .targetProfileScope _ :: rest, h =>
+      let ⟨pid, hMem⟩ := mem_of_hasPanicRuntimeAbstractionGap_local (gaps := rest) h
+      ⟨pid, List.Mem.tail _ hMem⟩
 
 /-- Full `EnvelopeTheorem` zero-rewrite graduation: transports a proved
 structured `EnvelopeTheorem` from `M_ext` to `M_core` with zero modifications to
@@ -2086,7 +2128,26 @@ theorem graduate_envelope_zero_rewrite {Prog Body Sig Query Ret Mem : Type}
     EnvelopeTheorem
       (mkEnvelope M_core prog entries stubs refs claimShapes coreGaps) := by
   have hCont := hRef.contains
-  refine ⟨hRef.commonCore, hEnv.2.1, hEnv.2.2.1, ?_, ?_, ?_, ?_⟩
+  refine ⟨hRef.commonCore, ?_, hEnv.2.2.1, ?_, ?_, ?_, ?_⟩
+  · intro e hMem
+    have hE := hEnv.2.1 e hMem
+    refine ⟨hE.1, fun hT => ?_⟩
+    have hET := hE.2 hT
+    cases hCore : hasPanicRuntimeAbstractionGap coreGaps with
+    | false =>
+      cases hExt : hasPanicRuntimeAbstractionGap extGaps with
+      | false =>
+        rw [hExt] at hET
+        exact hET
+      | true =>
+        rw [hExt] at hET
+        exact hET.1
+    | true =>
+      have ⟨pid, hPidCore⟩ := mem_of_hasPanicRuntimeAbstractionGap_local hCore
+      have hExt : hasPanicRuntimeAbstractionGap extGaps = true :=
+        hasPanicRuntimeAbstractionGap_of_mem_local (hRef.panicAbs_sub pid hPidCore)
+      rw [hExt] at hET
+      exact hET
   · intro e hMem
     have ⟨defId, body, hAtE, hSatE⟩ := hEnv.2.2.2.1 e hMem
     refine ⟨defId, body, ?_,

@@ -81,11 +81,10 @@ starting at `s₀` (`trace 0 = s₀`) in which every transition
 `Behavior` and `ReachesResult` describe only finite executions that stop, so
 two semantics with the same finite outcomes could still differ in whether an
 execution runs forever. `Diverges` makes non-termination observable alongside
-finite outcomes so downstream equivalence proofs can relate both. Note that
-`.aborted` under `--panic abort` is modeled as a terminal outcome
-(`.done (.aborted _)`), not an infinite step trace, even though the unverified
-panic runtime or hook may diverge instead of aborting the process; accordingly,
-`¬ Diverges p q` makes no termination claim on paths that reach `.aborted`. -/
+finite outcomes so downstream equivalence proofs can relate both. Profile v1
+`evalTerminator` fails closed as `.fault .unsupported` on every failing
+`.assert` and never produces `.aborted` (the `.aborted` termination caveat
+applies to Profile v2 `DivergesV2`). -/
 noncomputable def Diverges (p : Program) (q : Query) : Prop :=
   ∃ s₀ : State,
     initState p q = .ok s₀ ∧
@@ -239,12 +238,10 @@ in `p`:
    assuming `safetyPre args` only when `body.isUnsafe = true`, executing
    `entryProgForBody p defId` on `{ args := args }` is `WellFormed` (never
    reaches `.fault .undefined` or `.fault .unsupported`; non-terminating loops
-   remain permitted unless ruled out by `Specs.property`). Under opt-in
-   `--panic abort` (`p.panicStrategy = .abort`), failed safe `Assert`s
-   terminate cleanly as `.aborted`, so panic-freedom under `--panic abort`
-   requires an explicit `noAbort` postcondition in `Specs.property`.
-   Profile v1 `.assert` stepping has `lean-miri` correspondence
-   (`CanaryD17AssertPanicAbortClaim`, empty `callerMem`). -/
+   remain permitted unless ruled out by `Specs.property`). In Profile v1,
+   failing `Assert` terminators fail closed as `.fault .unsupported` (matching
+   `M_ref`'s `PurePanicHooks` while panic lang-item shims remain unmodeled,
+   checked by `CanaryD17AssertPanicAbortClaim`). -/
 noncomputable def BodyVerified (p : Program) (defId : DefId) (body : Body)
     (safetyPre : List Val → Prop) : Prop :=
   getElem? p.bodies defId = some body ∧
@@ -499,9 +496,9 @@ explicit `EffectMaskV2.noAbort` `SafeContractV2` obligation in
 (`p.hasLocalPanicHandler = true`) keep failing safe `Assert`s,
 `CoreCallOp.panicAbort` calls, and safe `core`/`alloc` contract panics
 fail-closed as `.fault .unsupported`. Note that Profile v2 `.assert` /
-`.panicAbort` / `.coreCall` `.aborted` paths with non-empty `callerMem` do not
-yet have a `lean-miri` simulation proof (unlike Profile v1's empty-`callerMem`
-`CanaryD17AssertPanicAbortClaim`). -/
+`.panicAbort` / `.coreCall` `.aborted` paths do not yet have a `lean-miri`
+simulation proof (both `M_ref` and `ProfileV2RefMachine` fail closed via
+`PurePanicHooks` while panic lang-item shims remain unmodeled). -/
 noncomputable def BodyVerifiedV2 (p : Program) (defId : DefId) (body : Body)
     (safetyPre : Query → Prop) : Prop :=
   getElem? p.bodies defId = some body ∧

@@ -305,6 +305,7 @@ fn receipt_envelope_horizon_provenance_and_ratchet_edges() {
             "candidate_tier_model".to_owned(),
             "configured_reference_scope:r1".to_owned(),
             "envelope_gap:customGap".to_owned(),
+            "panic_runtime_abstraction".to_owned(),
             "selected_unit_scope".to_owned(),
             "spec_lint_not_run".to_owned(),
             "target_profile_scope:v2".to_owned(),

@@ -267,7 +267,7 @@ under `ValidMirReturnValV2`) / unlicensed refutations & forward-sim termination
     [.forallSafety, .termination]
     (.unbridgedSemantics "mir_profile_v2" ::
      .callerMemoryThreadIsolation "mir_profile_v2" ::
-     defaultMirDownstreamGaps) ∧
+     mirProfileV2ModelGaps) ∧
   EnvelopeTheorem (mkEnvelope
     MirProfileV2
     { scope := .crate
@@ -285,7 +285,7 @@ under `ValidMirReturnValV2`) / unlicensed refutations & forward-sim termination
     [.forallSafety, .termination]
     (.unbridgedSemantics "mir_profile_v2" ::
      .callerMemoryThreadIsolation "mir_profile_v2" ::
-     defaultMirDownstreamGaps)) ∧
+     mirProfileV2ModelGaps)) ∧
   EnvelopeTheorem (mkEnvelope
     MirProfileV2
     { scope := .crate
@@ -304,7 +304,7 @@ under `ValidMirReturnValV2`) / unlicensed refutations & forward-sim termination
     (.unbridgedSemantics "mir_profile_v2" ::
      .callerMemoryThreadIsolation "mir_profile_v2" ::
      .callerRawPtrAliasing "mir_profile_v2" ::
-     defaultMirDownstreamGaps)) ∧
+     mirProfileV2ModelGaps)) ∧
   ¬ EnvelopeTheorem (mkEnvelope
     MirProfileV1
     { scope := .crate
@@ -365,7 +365,7 @@ under `ValidMirReturnValV2`) / unlicensed refutations & forward-sim termination
     []
     []
     [.forallSafety]
-    defaultMirDownstreamGaps) ∧
+    mirProfileV2ModelGaps) ∧
   ¬ EnvelopeTheorem (mkEnvelope
     MirProfileV2
     { scope := .crate
@@ -378,7 +378,7 @@ under `ValidMirReturnValV2`) / unlicensed refutations & forward-sim termination
     []
     []
     [.forallSafety]
-    (.unbridgedSemantics "mir_profile_v2" :: defaultMirDownstreamGaps)) ∧
+    (.unbridgedSemantics "mir_profile_v2" :: mirProfileV2ModelGaps)) ∧
   ¬ EnvelopeTheorem (mkEnvelope
     MirProfileV2
     { scope := .crate
@@ -394,7 +394,7 @@ under `ValidMirReturnValV2`) / unlicensed refutations & forward-sim termination
     [.forallSafety]
     (.unbridgedSemantics "mir_profile_v2" ::
      .callerMemoryThreadIsolation "mir_profile_v2" ::
-     defaultMirDownstreamGaps)) ∧
+     mirProfileV2ModelGaps)) ∧
   ¬ EnvelopeTheorem (mkEnvelope
     MirProfileV2
     { scope := .crate
@@ -410,7 +410,7 @@ under `ValidMirReturnValV2`) / unlicensed refutations & forward-sim termination
     [.forallSafety]
     (.unbridgedSemantics "mir_profile_v2" ::
      .callerMemoryThreadIsolation "mir_profile_v2" ::
-     .callerRawPtrAliasing "mir_profile_v2" :: defaultMirDownstreamGaps)) ∧
+     .callerRawPtrAliasing "mir_profile_v2" :: mirProfileV2ModelGaps)) ∧
   ¬ EnvelopeTheorem (mkEnvelope
     MirProfileV1
     { scope := .unit
@@ -657,7 +657,7 @@ theorem v2_unit_1arg_envelope_ok (idStr : String) (paramTy : MirTy)
       ([.unit, paramTy] : List MirTy).all isSupportedV2LocalTy = true)
     (hTyBeq : MirTy.beq paramTy paramTy = true)
     (hUnbridged : DisclosedGap.unbridgedSemantics "mir_profile_v2" ∈ gaps)
-    (hDownstream : ∀ g, g ∈ defaultMirDownstreamGaps → g ∈ gaps)
+    (hModelGaps : ∀ g, g ∈ mirProfileV2ModelGaps → g ∈ gaps)
     (hBodyGaps :
       ∀ g, g ∈ mirProfileV2RequiredGaps {
         argumentCount := 1
@@ -796,7 +796,7 @@ theorem v2_unit_1arg_envelope_ok (idStr : String) (paramTy : MirTy)
       | StepResult.fault _ => False
     rw [hRet]
   refine ⟨⟨nonEmpty_profile_v2_id, hAdmProg, ?_, hUniq,
-           fun h => Bool.noConfusion h, ⟨rfl, hUnbridged⟩, ?_, hDownstream⟩,
+           fun h => Bool.noConfusion h, ⟨rfl, hUnbridged⟩, ?_, hModelGaps⟩,
           ?_, ⟨hNonEmptyId, absurd_mem_nil, True.intro⟩,
           ?_, (fun _ h => by cases h), (fun _ h => by cases h), ?_⟩
   · intro defId b hGet
@@ -813,10 +813,20 @@ theorem v2_unit_1arg_envelope_ok (idStr : String) (paramTy : MirTy)
     | head => exact ⟨rfl, absurd_mem_nil⟩
     | tail _ h2 =>
       cases h2 with
-      | head => exact ⟨rfl, absurd_mem_nil⟩
+      | head =>
+        exact ⟨rfl, fun g hg => by
+          rw [eq_of_mem_singleton hg]
+          exact hModelGaps _ (List.Mem.head _)⟩
       | tail _ hNil => cases hNil
-  · intro _ _
-    exact ⟨List.Mem.head _, fun _ => List.Mem.tail _ (List.Mem.head _)⟩
+  · intro e hMem
+    cases hMem with
+    | head =>
+      refine ⟨List.Mem.head _, fun _ => ?_⟩
+      have hFlag : hasPanicRuntimeAbstractionGap gaps = true :=
+        hasPanicRuntimeAbstractionGap_of_mem (hModelGaps _ (List.Mem.head _))
+      rw [hFlag]
+      exact ⟨List.Mem.tail _ (List.Mem.head _), rfl⟩
+    | tail _ hNil => cases hNil
   · intro e hMem
     cases hMem with
     | head =>
@@ -1238,10 +1248,17 @@ theorem framework_canary : FrameworkCanaryClaim := by
       | head => exact ⟨rfl, absurd_mem_nil⟩
       | tail _ h2 =>
         cases h2 with
-        | head => exact ⟨rfl, absurd_mem_nil⟩
+        | head =>
+          exact ⟨rfl, fun g hg => by
+            rw [eq_of_mem_singleton hg]
+            exact List.Mem.tail _ (List.Mem.tail _ (List.Mem.head _))⟩
         | tail _ hNil => cases hNil
-    · intro _ _
-      exact ⟨List.Mem.head _, fun _ => List.Mem.tail _ (List.Mem.head _)⟩
+    · intro e hMem
+      cases hMem with
+      | head =>
+        exact ⟨List.Mem.head _,
+          fun _ => ⟨List.Mem.tail _ (List.Mem.head _), rfl⟩⟩
+      | tail _ hNil => cases hNil
     · intro e hMem
       cases hMem with
       | head =>
@@ -1315,7 +1332,7 @@ theorem framework_canary : FrameworkCanaryClaim := by
   · refine v2_unit_1arg_envelope_ok "canary::v2_ref" (.ref .shared u8Ty)
       (.unbridgedSemantics "mir_profile_v2" ::
        .callerMemoryThreadIsolation "mir_profile_v2" ::
-       defaultMirDownstreamGaps)
+       mirProfileV2ModelGaps)
       (ne_string_of_len_beq_false rfl) rfl rfl rfl rfl rfl
       (List.Mem.head _)
       (fun _ h => List.Mem.tail _ (List.Mem.tail _ h))
@@ -1335,7 +1352,7 @@ theorem framework_canary : FrameworkCanaryClaim := by
       (.unbridgedSemantics "mir_profile_v2" ::
        .callerMemoryThreadIsolation "mir_profile_v2" ::
        .callerRawPtrAliasing "mir_profile_v2" ::
-       defaultMirDownstreamGaps)
+       mirProfileV2ModelGaps)
       (ne_string_of_len_beq_false rfl) rfl rfl rfl rfl rfl
       (List.Mem.head _)
       (fun _ h => List.Mem.tail _ (List.Mem.tail _ (List.Mem.tail _ h)))
@@ -1462,7 +1479,9 @@ theorem framework_canary : FrameworkCanaryClaim := by
         cases h3 with
         | tail _ h4 =>
           cases h4 with
-          | tail _ h5 => cases h5
+          | tail _ h5 =>
+            cases h5 with
+            | tail _ h6 => cases h6
   · intro hEnv
     have ⟨defId, body, hGet, hSat⟩ := hEnv.2.2.2.1 _ (List.Mem.head _)
     cases defId with
@@ -1480,7 +1499,9 @@ theorem framework_canary : FrameworkCanaryClaim := by
             cases h4 with
             | tail _ h5 =>
               cases h5 with
-              | tail _ h6 => cases h6
+              | tail _ h6 =>
+                cases h6 with
+                | tail _ h7 => cases h7
     | succ _ =>
       dsimp [MirProfileV2, mkMirExecutionModel,
              Trusted.MirSemantics.getElem?] at hGet
@@ -1504,7 +1525,9 @@ theorem framework_canary : FrameworkCanaryClaim := by
               cases h5 with
               | tail _ h6 =>
                 cases h6 with
-                | tail _ h7 => cases h7
+                | tail _ h7 =>
+                  cases h7 with
+                  | tail _ h8 => cases h8
     | succ _ =>
       dsimp [MirProfileV2, mkMirExecutionModel,
              Trusted.MirSemantics.getElem?] at hGet
@@ -1796,7 +1819,7 @@ theorem framework_canary : FrameworkCanaryClaim := by
     have hGap :=
       modelGaps_of_envelopeTheorem _ hEnv
         (.unverifiedDownstream "llvm_codegen")
-        (List.Mem.tail _ (List.Mem.head _))
+        (List.Mem.tail _ (List.Mem.tail _ (List.Mem.head _)))
     cases hGap with
     | tail _ h2 =>
       cases h2 with
@@ -1897,6 +1920,407 @@ theorem canary_foreign_abi_metadata :
     bodyMatchesMirSignature sysBody { isUnsafe := false, abi := .system false, params := [u32Ty], ret := u32Ty } = true ∧
     bodyMatchesMirSignature sysBody { isUnsafe := false, abi := .c false, params := [u32Ty], ret := u32Ty } = false :=
   ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+@[expose] noncomputable def canaryPtrAssertBody (kind : AssertKind) : Body := {
+  argumentCount := 1
+  locals := [u32Ty, .bool]
+  basicBlocks := [
+    { statements := []
+      terminator := .assert (.copy ⟨1, []⟩) true kind 1 .continue_ },
+    { statements := [.assign ⟨0, []⟩
+        (.use (.constant ⟨u32Ty, .scalar (BitVec.ofNat 128 42)⟩))]
+      terminator := .return_ }
+  ]
+  isUnsafe := false
+  identity := "canary::ptr_assert"
+}
+
+@[expose] noncomputable def canaryPtrAssertProg (kind : AssertKind) : Program := {
+  scope := .crate
+  pointerWidthBits := 64
+  mirProfileVersion := 1
+  panicStrategy := .abort
+  hasLocalPanicHandler := false
+  bodies := [canaryPtrAssertBody kind]
+}
+
+@[expose] noncomputable def canaryPtrAssertProgV2 (kind : AssertKind) : Program := {
+  scope := .crate
+  pointerWidthBits := 64
+  mirProfileVersion := 2
+  panicStrategy := .abort
+  hasLocalPanicHandler := false
+  bodies := [canaryPtrAssertBody kind]
+}
+
+@[expose] noncomputable def canaryPtrRefuteSpec : MirRefutationEntry := {
+  identity := "canary::ptr_assert"
+  sig := { isUnsafe := false, abi := .rust, params := [.bool], ret := u32Ty }
+  safetyPre := fun _ => True
+  witnessPre := fun _ => True
+}
+
+/-- Negative-control canary for non-circular panic-runtime accounting:
+1. Omitting `DisclosedGap.panicRuntimeAbstraction "mir_profile_v2"` from
+   `MirProfileV2` gaps refutes `EnvelopeTheorem`.
+2. Claiming `terminates := true` with `noAbort := false` whenever
+   `DisclosedGap.panicRuntimeAbstraction` is disclosed (both on an explicit-gap
+   `MirProfileV1` envelope and on `MirProfileV2`) refutes `EnvelopeTheorem`
+   because unmodeled panic hooks can diverge.
+3. Failing `AssertKind.misalignedPtrDeref` and `AssertKind.nullPtrDeref`
+   assertions cannot certify `existsWitness` UB under either `MirProfileV1`
+   (`BodyRefutesUB MirProfileV1` and `EnvelopeTheorem` with `[.existsWitness]`)
+   or `MirProfileV2` (`BodyRefutesUB MirProfileV2`, exercising
+   `evalTerminatorV2` -> `evalAssertFailure` directly), because defined
+   nounwind panics fail closed as `.fault .unsupported`, never
+   `.fault .undefined`. -/
+theorem canary_panic_abstraction_gap_and_non_ub_assert_negative_controls :
+    (¬ EnvelopeTheorem (mkEnvelope
+      MirProfileV2
+      { scope := .crate
+        pointerWidthBits := 64
+        mirProfileVersion := 2
+        bodies := [canarySafeUnitBody] }
+      [ { identity := "canary::safe_unit"
+          sig := { isUnsafe := false, abi := .rust, params := [], ret := .unit }
+          contract := { effects := canaryTotalEffects } } ]
+      []
+      []
+      [.forallSafety, .termination]
+      (.unbridgedSemantics "mir_profile_v2" ::
+       .callerMemoryThreadIsolation "mir_profile_v2" ::
+       defaultMirDownstreamGaps))) ∧
+    (¬ EnvelopeTheorem (mkEnvelope
+      MirProfileV1
+      { scope := .crate
+        pointerWidthBits := 64
+        mirProfileVersion := 1
+        bodies := [canarySafeUnitBody] }
+      [ { identity := "canary::safe_unit"
+          sig := { isUnsafe := false, abi := .rust, params := [], ret := .unit }
+          contract := {
+            effects := { terminates := true, noUnwind := true, noAbort := false }
+          } } ]
+      []
+      []
+      [.forallSafety, .termination]
+      (.panicRuntimeAbstraction "mir_profile_v1" :: defaultMirDownstreamGaps))) ∧
+    (¬ EnvelopeTheorem (mkEnvelope
+      MirProfileV2
+      { scope := .crate
+        pointerWidthBits := 64
+        mirProfileVersion := 2
+        bodies := [canarySafeUnitBody] }
+      [ { identity := "canary::safe_unit"
+          sig := { isUnsafe := false, abi := .rust, params := [], ret := .unit }
+          contract := {
+            effects := { terminates := true, noUnwind := true, noAbort := false }
+          } } ]
+      []
+      []
+      [.forallSafety, .termination]
+      (.unbridgedSemantics "mir_profile_v2" ::
+       .callerMemoryThreadIsolation "mir_profile_v2" ::
+       mirProfileV2ModelGaps))) ∧
+    (∀ gaps, ¬ BodyRefutesUB MirProfileV1 (canaryPtrAssertProg .misalignedPtrDeref) 0 gaps
+      (canaryPtrAssertBody .misalignedPtrDeref) canaryPtrRefuteSpec) ∧
+    (∀ gaps, ¬ BodyRefutesUB MirProfileV1 (canaryPtrAssertProg .nullPtrDeref) 0 gaps
+      (canaryPtrAssertBody .nullPtrDeref) canaryPtrRefuteSpec) ∧
+    (∀ gaps, ¬ BodyRefutesUB MirProfileV2 (canaryPtrAssertProgV2 .misalignedPtrDeref) 0 gaps
+      (canaryPtrAssertBody .misalignedPtrDeref) canaryPtrRefuteSpec) ∧
+    (∀ gaps, ¬ BodyRefutesUB MirProfileV2 (canaryPtrAssertProgV2 .nullPtrDeref) 0 gaps
+      (canaryPtrAssertBody .nullPtrDeref) canaryPtrRefuteSpec) ∧
+    (∀ gaps, ¬ EnvelopeTheorem (mkEnvelope
+      MirProfileV1
+      (canaryPtrAssertProg .misalignedPtrDeref)
+      [] [] [canaryPtrRefuteSpec] [.existsWitness] gaps)) ∧
+    (∀ gaps, ¬ EnvelopeTheorem (mkEnvelope
+      MirProfileV1
+      (canaryPtrAssertProg .nullPtrDeref)
+      [] [] [canaryPtrRefuteSpec] [.existsWitness] gaps)) := by
+  have hRefuteNoUb :
+      ∀ (kind : AssertKind) (gaps : List DisclosedGap),
+        ¬ BodyRefutesUB MirProfileV1 (canaryPtrAssertProg kind) 0 gaps
+          (canaryPtrAssertBody kind) canaryPtrRefuteSpec := by
+    intro kind gaps hRef
+    unfold BodyRefutesUB at hRef
+    have ⟨q, hDom, _, _, hFault⟩ := hRef.2.2.2.2
+    cases q with
+    | mk args cm =>
+      dsimp [MirProfileV1, mkMirExecutionModel] at hDom hFault
+      have hCm : cm = ⟨[]⟩ := hDom.2
+      subst hCm
+      cases args with
+      | nil => exact Bool.noConfusion hDom.1
+      | cons v rest =>
+        cases rest with
+        | cons _ _ =>
+          dsimp [ValidEntryArgs, List.drop, List.take, checkArgsMatch, canaryPtrAssertBody] at hDom
+          cases hCv : checkVal v .bool <;> rw [hCv] at hDom <;> exact Bool.noConfusion hDom.1
+        | nil =>
+          cases v with
+          | bool bval =>
+            cases bval with
+            | true =>
+              have hWf :
+                  WellFormed (entryProgForBody (canaryPtrAssertProg kind) 0)
+                    { args := [.bool true] } :=
+                (spec_and_behavior_of_wp_eq
+                  (p := entryProgForBody (canaryPtrAssertProg kind) 0)
+                  (q := { args := [.bool true] })
+                  (fuel := 3)
+                  (out := .returned ⟨u32Val 42, ⟨[]⟩⟩)
+                  (wpProg_of_execProg rfl)).1
+              exact hWf.2 .undefined hFault
+            | false =>
+              have hNeg :
+                  NegativeCanaryClaim (entryProgForBody (canaryPtrAssertProg kind) 0)
+                    { args := [.bool false] } .unsupported .undefined :=
+                negativeCanary_of_execFault (fuel := 1)
+                  (fun h => FaultKind.noConfusion h) rfl
+              exact hNeg.2.1 hFault
+          | scalar sv =>
+            dsimp [ValidEntryArgs, List.drop, List.take, checkArgsMatch, checkVal, Val.ty?,
+              canaryPtrAssertBody] at hDom
+            cases hWf : sv.wf <;> rw [hWf] at hDom <;> exact Bool.noConfusion hDom.1
+          | enumVal ety idx =>
+            dsimp [ValidEntryArgs, List.drop, List.take, checkArgsMatch, checkVal, Val.ty?,
+              canaryPtrAssertBody] at hDom
+            cases hAd : (enumAdmitted ety && Nat.blt idx ety.discriminants.length) <;>
+              rw [hAd] at hDom <;> exact Bool.noConfusion hDom.1
+          | tuple fs =>
+            cases fs with
+            | nil =>
+              dsimp [ValidEntryArgs, List.drop, List.take, checkArgsMatch, checkVal, Val.ty?,
+                canaryPtrAssertBody] at hDom
+              exact Bool.noConfusion hDom.1
+            | cons v1 tl1 =>
+              cases v1 with
+              | scalar sv =>
+                cases tl1 with
+                | nil =>
+                  dsimp [ValidEntryArgs, List.drop, List.take, checkArgsMatch, checkVal, Val.ty?,
+                    canaryPtrAssertBody] at hDom
+                  exact Bool.noConfusion hDom.1
+                | cons v2 tl2 =>
+                  cases v2 with
+                  | bool _ =>
+                    cases tl2 with
+                    | nil =>
+                      dsimp [ValidEntryArgs, List.drop, List.take, checkArgsMatch, checkVal,
+                        Val.ty?, canaryPtrAssertBody] at hDom
+                      cases hWf : sv.wf <;> rw [hWf] at hDom <;> exact Bool.noConfusion hDom.1
+                    | cons _ _ =>
+                      dsimp [ValidEntryArgs, List.drop, List.take, checkArgsMatch, checkVal,
+                        Val.ty?, canaryPtrAssertBody] at hDom
+                      exact Bool.noConfusion hDom.1
+                  | scalar _ | char _ | unit | enumVal _ _ | tuple _ | ptr _ | slicePtr _ _
+                  | rangeTo _ | rangeFrom _ | bytes _ | array _ | ordering _ | optionVal _
+                  | range _ _ | boxPtr _ _ | vec _ _ _ | adtVal _ _ =>
+                    dsimp [ValidEntryArgs, List.drop, List.take, checkArgsMatch, checkVal,
+                      Val.ty?, canaryPtrAssertBody] at hDom
+                    exact Bool.noConfusion hDom.1
+              | bool _ | char _ | unit | enumVal _ _ | tuple _ | ptr _ | slicePtr _ _
+              | rangeTo _ | rangeFrom _ | bytes _ | array _ | ordering _ | optionVal _
+              | range _ _ | boxPtr _ _ | vec _ _ _ | adtVal _ _ =>
+                dsimp [ValidEntryArgs, List.drop, List.take, checkArgsMatch, checkVal, Val.ty?,
+                  canaryPtrAssertBody] at hDom
+                exact Bool.noConfusion hDom.1
+          | char _ | unit | ptr _ | slicePtr _ _
+          | rangeTo _ | rangeFrom _ | bytes _ | array _ | ordering _ | optionVal _
+          | range _ _ | boxPtr _ _ | vec _ _ _ | adtVal _ _ =>
+            dsimp [ValidEntryArgs, List.drop, List.take, checkArgsMatch, checkVal,
+              canaryPtrAssertBody] at hDom
+            exact Bool.noConfusion hDom.1
+  have hRefuteNoUbV2 :
+      ∀ (kind : AssertKind),
+        (∀ cm, evalAssertFailure kind .abort .continue_ cm false false = .fault .unsupported) →
+        ∀ (gaps : List DisclosedGap),
+        ¬ BodyRefutesUB MirProfileV2 (canaryPtrAssertProgV2 kind) 0 gaps
+          (canaryPtrAssertBody kind) canaryPtrRefuteSpec := by
+    intro kind hAf gaps hRef
+    unfold BodyRefutesUB at hRef
+    have ⟨q, hDom, _, _, hFault⟩ := hRef.2.2.2.2
+    cases q with
+    | mk args cm =>
+      dsimp [MirProfileV2, mkMirExecutionModel] at hDom hFault
+      have hValCm : validCallerMemory cm = true := hDom.1
+      have hChk : checkArgsMatchV2 args
+          (((canaryPtrAssertBody kind).locals.drop 1).take
+            (canaryPtrAssertBody kind).argumentCount) = true := hDom.2.1
+      cases args with
+      | nil => exact Bool.noConfusion hChk
+      | cons v rest =>
+        cases rest with
+        | cons _ _ =>
+          dsimp [canaryPtrAssertBody, List.drop, List.take, checkArgsMatchV2] at hChk
+          cases hCv : checkValV2 v .bool <;> rw [hCv] at hChk <;> exact Bool.noConfusion hChk
+        | nil =>
+          cases v with
+          | bool bval =>
+            let ep := entryProgForBody (canaryPtrAssertProgV2 kind) 0
+            let mem0 := entryMemoryForArgsV2 cm [.bool] [.bool bval]
+            let s0 : State := {
+              frames := [{
+                defId := 0
+                blockIdx := 0
+                stmtIdx := 0
+                locals := [.immediate none, .immediate (some (.bool bval))]
+              }]
+              callerMem := cm
+              mem := mem0
+            }
+            have hInit : initStateV2 ep { args := [.bool bval], callerMem := cm } = .ok s0 := by
+              unfold initStateV2 ep entryProgForBody canaryPtrAssertProgV2 canaryPtrAssertBody
+              dsimp only [Query.callerMem, Program.pointerWidthBits, Program.mirProfileVersion,
+                Program.bodies, Program.entryDefId, Trusted.MirSemantics.getElem?,
+                Body.isExternal, Body.basicBlocks, Body.argumentCount, Body.locals,
+                List.drop, List.take]
+              rw [hValCm]
+              rfl
+            unfold ReachesResultV2 at hFault
+            rw [hInit] at hFault
+            let ⟨sEnd, hReach, wEnd, _, hEndStep⟩ := hFault
+            cases bval with
+            | true =>
+              let s1 : State := {
+                frames := [{
+                  defId := 0
+                  blockIdx := 1
+                  stmtIdx := 0
+                  locals := [.immediate none, .immediate (some (.bool true))]
+                }]
+                callerMem := cm
+                mem := mem0
+              }
+              let s2 : State := {
+                frames := [{
+                  defId := 0
+                  blockIdx := 1
+                  stmtIdx := 1
+                  locals := [.immediate (some (u32Val 42)), .immediate (some (.bool true))]
+                }]
+                callerMem := cm
+                mem := mem0
+              }
+              have hStep0 : ∀ w, evalStepV2Choice ep w s0 = .step s1 := fun _ => rfl
+              have hStep1 : ∀ w, evalStepV2Choice ep w s1 = .step s2 := fun _ => rfl
+              have hStep2 :
+                  ∀ w, ∃ out, evalStepV2Choice ep w s2 = .done out := fun _ => ⟨_, rfl⟩
+              have hStates :
+                  ∀ st, ReachesV2 ep s0 st → st = s0 ∨ st = s1 ∨ st = s2 := by
+                intro st hR
+                induction hR with
+                | refl => exact Or.inl rfl
+                | tail _ hOne ih =>
+                  let ⟨w, _, hEq⟩ := hOne
+                  cases ih with
+                  | inl h0 =>
+                    subst h0
+                    rw [hStep0 w] at hEq
+                    injection hEq with hEq'
+                    exact Or.inr (Or.inl hEq'.symm)
+                  | inr h12 =>
+                    cases h12 with
+                    | inl h1 =>
+                      subst h1
+                      rw [hStep1 w] at hEq
+                      injection hEq with hEq'
+                      exact Or.inr (Or.inr hEq'.symm)
+                    | inr h2 =>
+                      subst h2
+                      let ⟨_, hDone⟩ := hStep2 w
+                      rw [hDone] at hEq
+                      cases hEq
+              cases hStates sEnd hReach with
+              | inl h0 => subst h0; rw [hStep0 wEnd] at hEndStep; cases hEndStep
+              | inr h12 =>
+                cases h12 with
+                | inl h1 => subst h1; rw [hStep1 wEnd] at hEndStep; cases hEndStep
+                | inr h2 =>
+                  subst h2
+                  let ⟨_, hDone⟩ := hStep2 wEnd
+                  rw [hDone] at hEndStep
+                  cases hEndStep
+            | false =>
+              have hStep0 : ∀ w, evalStepV2Choice ep w s0 = .fault .unsupported := fun _ => by
+                change evalAssertFailure kind .abort .continue_
+                  (extractCallerMemory cm mem0) false false = .fault .unsupported
+                exact hAf (extractCallerMemory cm mem0)
+              have hStates : ∀ st, ReachesV2 ep s0 st → st = s0 := by
+                intro st hR
+                induction hR with
+                | refl => rfl
+                | tail _ hOne ih =>
+                  subst ih
+                  let ⟨w, _, hEq⟩ := hOne
+                  rw [hStep0 w] at hEq
+                  cases hEq
+              have hEq0 := hStates sEnd hReach
+              subst hEq0
+              rw [hStep0 wEnd] at hEndStep
+              cases hEndStep
+          | optionVal opt =>
+            cases opt <;> (
+              dsimp [canaryPtrAssertBody, List.drop, List.take, checkArgsMatchV2, checkValV2] at hChk
+              exact Bool.noConfusion hChk)
+          | boxPtr _ len =>
+            cases len <;> (
+              dsimp [canaryPtrAssertBody, List.drop, List.take, checkArgsMatchV2, checkValV2] at hChk
+              exact Bool.noConfusion hChk)
+          | scalar _ | char _ | unit | enumVal _ _ | tuple _ | ptr _ | slicePtr _ _
+          | rangeTo _ | rangeFrom _ | bytes _ | array _ | ordering _
+          | range _ _ | vec _ _ _ | adtVal _ _ =>
+            dsimp [canaryPtrAssertBody, List.drop, List.take, checkArgsMatchV2, checkValV2] at hChk
+            exact Bool.noConfusion hChk
+  refine ⟨?_, ?_, ?_, hRefuteNoUb .misalignedPtrDeref, hRefuteNoUb .nullPtrDeref,
+    hRefuteNoUbV2 .misalignedPtrDeref (fun _ => rfl),
+    hRefuteNoUbV2 .nullPtrDeref (fun _ => rfl), ?_, ?_⟩
+  · intro hEnv
+    have hGap :=
+      modelGaps_of_envelopeTheorem _ hEnv
+        (.panicRuntimeAbstraction "mir_profile_v2") (List.Mem.head _)
+    cases hGap with
+    | tail _ h2 =>
+      cases h2 with
+      | tail _ h3 =>
+        cases h3 with
+        | tail _ h4 =>
+          cases h4 with
+          | tail _ h5 =>
+            cases h5 with
+            | tail _ h6 =>
+              cases h6 with
+              | tail _ h7 => cases h7
+  · intro hEnv
+    exact Bool.noConfusion
+      (noAbort_of_envelopeTheorem_terminates hEnv (List.Mem.head _)
+        (List.Mem.head _) rfl)
+  · intro hEnv
+    exact Bool.noConfusion
+      (noAbort_of_envelopeTheorem_terminates hEnv
+        (List.Mem.tail _ (List.Mem.tail _ (List.Mem.head _)))
+        (List.Mem.head _) rfl)
+  · intro gaps hEnv
+    have ⟨_, defId, body, hGet, hRef⟩ := hEnv.2.2.2.2.2.1 _ (List.Mem.head _)
+    cases defId with
+    | zero =>
+      injection hGet with hEq; subst hEq
+      exact hRefuteNoUb .misalignedPtrDeref gaps hRef
+    | succ _ =>
+      dsimp [MirProfileV1, mkMirExecutionModel, canaryPtrAssertProg,
+        Trusted.MirSemantics.getElem?] at hGet
+      cases hGet
+  · intro gaps hEnv
+    have ⟨_, defId, body, hGet, hRef⟩ := hEnv.2.2.2.2.2.1 _ (List.Mem.head _)
+    cases defId with
+    | zero =>
+      injection hGet with hEq; subst hEq
+      exact hRefuteNoUb .nullPtrDeref gaps hRef
+    | succ _ =>
+      dsimp [MirProfileV1, mkMirExecutionModel, canaryPtrAssertProg,
+        Trusted.MirSemantics.getElem?] at hGet
+      cases hGet
 
 end Anneal.Framework.Canaries
 

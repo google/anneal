@@ -1130,7 +1130,7 @@ theorem evalCharSwitchBranchesComp_eq (discr : Char) (otherwise : BasicBlockId)
     (overflowChecks : Bool := false) :
     StepResult State TerminalOut :=
   match msg with
-  | .misalignedPtrDeref | .nullPtrDeref => .fault .undefined
+  | .misalignedPtrDeref | .nullPtrDeref => .fault .unsupported
   | .boundsCheck | .overflow .div | .overflow .rem
   | .divByZero | .remByZero =>
     if hasLocalPanicHandler then
@@ -1164,8 +1164,8 @@ theorem evalAssertFailureComp_eq (msg : AssertKind)
 /-- Computable mirror of `Trusted.MirSemantics.evalTerminator`. -/
 @[expose] def evalTerminatorComp (body : Body) (bb : BasicBlock)
     (frame : FrameState) (mem : MemoryState) (callerMem : CallerMemory)
-    (panicStrategy : PanicStrategy := .unwind)
-    (hasLocalPanicHandler : Bool := true) :
+    (_panicStrategy : PanicStrategy := .unwind)
+    (_hasLocalPanicHandler : Bool := true) :
     StepResult State TerminalOut :=
   match bb.terminator with
   | .goto target => jumpToBlockComp frame mem callerMem target
@@ -1203,7 +1203,7 @@ theorem evalAssertFailureComp_eq (msg : AssertKind)
       | .error k => .fault k
       | .ok target =>
         jumpToBlockComp { frame with locals := localsAfterDiscr } memAfterDiscr callerMem target
-  | .assert cond expected msg target unwind =>
+  | .assert cond expected _ target _ =>
     match evalPrimitiveOperandComp body.locals frame.locals mem cond with
     | .error k => .fault k
     | .ok (condVal, locals1, mem1) =>
@@ -1212,8 +1212,7 @@ theorem evalAssertFailureComp_eq (msg : AssertKind)
         if b == expected then
           jumpToBlockComp { frame with locals := locals1 } mem1 callerMem target
         else
-          evalAssertFailureComp msg panicStrategy unwind callerMem
-            hasLocalPanicHandler
+          .fault .unsupported
       | _ => .fault .unsupported
   | .unwindResume | .call _ _ _ _ _ | .coreCall _ _ _ _ _
   | .sysrootCall _ _ _ _ _ | .callNe _ _ _ _ _
@@ -1234,7 +1233,7 @@ theorem evalTerminatorComp_eq (body : Body) (bb : BasicBlock)
   | goto _ | unreachable | unwindResume | call _ _ _ _ _ | coreCall _ _ _ _ _
   | sysrootCall _ _ _ _ _ | unsupported | callNe _ _ _ _ _
   | callVia _ _ _ _ _ _ | drop _ _ _ => rfl
-  | assert cond expected msg target unwind =>
+  | assert cond expected _ _ _ =>
     dsimp only
     rw [evalPrimitiveOperandComp_eq]
     cases evalPrimitiveOperand body.locals frame.locals mem cond with
@@ -1249,9 +1248,7 @@ theorem evalTerminatorComp_eq (body : Body) (bb : BasicBlock)
             dsimp only
             cases b == expected with
             | true => rfl
-            | false =>
-              exact evalAssertFailureComp_eq msg panicStrategy unwind callerMem
-                hasLocalPanicHandler
+            | false => rfl
           | scalar _ | char _ | ptr _ | slicePtr _ _ | rangeTo _ | rangeFrom _
           | ordering _ | unit | enumVal _ _ | tuple _ | bytes _ | array _
           | optionVal _ | range _ _ | boxPtr _ _ | vec _ _ _

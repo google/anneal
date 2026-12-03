@@ -405,8 +405,9 @@ theorem canary_calls_verified :
 (`20 / 0 = 0`), failing `.divByZero` under `.unwind` (`.fault .unsupported`),
 non-`.bool` condition rejection (`i8` and `i32` scalars ->
 `.fault .unsupported`), failing `.nullPtrDeref` and `.misalignedPtrDeref` under
-`.abort` (`.fault .undefined`), and failing optional `.overflow .add` under
-`.abort` (`.fault .unsupported`) through `evalMirFuelTotal`,
+`.abort` (`.fault .unsupported`, never UB), and failing optional
+`.overflow .add` under `.abort` (`.fault .unsupported`) through
+`evalMirFuelTotal`,
 `evalTerminatorComp`, and `evalStep`, together with a Profile v2
 (`mirProfileVersion := 2`, `panicStrategy := .abort`,
 `hasLocalPanicHandler := false`) failing `.divByZero` transition reaching
@@ -461,7 +462,7 @@ theorem assert_terminator_positive_and_negative_canaries :
         cleanup := false }
       { defId := 0, blockIdx := 0, stmtIdx := 0,
         locals := [.immediate (some .unit), .immediate (some (.bool false))] }
-      entryMemoryComp ⟨[]⟩ .abort false = .fault .undefined ∧
+      entryMemoryComp ⟨[]⟩ .abort false = .fault .unsupported ∧
     evalTerminatorComp
       { identity := "a", argumentCount := 0, locals := [.unit, .bool], basicBlocks := [] }
       { statements := [],
@@ -469,7 +470,7 @@ theorem assert_terminator_positive_and_negative_canaries :
         cleanup := false }
       { defId := 0, blockIdx := 0, stmtIdx := 0,
         locals := [.immediate (some .unit), .immediate (some (.bool false))] }
-      entryMemoryComp ⟨[]⟩ .abort false = .fault .undefined ∧
+      entryMemoryComp ⟨[]⟩ .abort false = .fault .unsupported ∧
     evalTerminatorComp
       { identity := "a", argumentCount := 0, locals := [.unit, .bool], basicBlocks := [] }
       { statements := [],

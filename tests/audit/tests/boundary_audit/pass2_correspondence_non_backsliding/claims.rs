@@ -9,6 +9,7 @@
 //! Weakened correspondence, choice, wiring, and codec claims fail closed.
 
 use super::*;
+use crate::common::correspondence_dsl::VALID_PURE_PANIC_HOOKS_DEF;
 
 pub(super) fn weakened_claims_fail_closed(harness: &mut CorrespondenceHarness) -> ProofsSpec {
     // 2a. Weakened `CorrespondenceClaim` (drops `WellFormed`).
@@ -82,6 +83,94 @@ pub(super) fn weakened_claims_fail_closed(harness: &mut CorrespondenceHarness) -
         harness.publish(&claims, &proofs);
         harness.assert_default_rejected(expected);
     }
+
+    // 2a-iii. Pinning and non-backsliding checks for
+    // `PurePanicHooksNoInjectionClaim` (all 8 required constants, tautological
+    // body, missing theorem, and wrong proof type).
+    let valid_claims = ClaimsSpec::valid();
+    for tok in [
+        "PurePanicHooks",
+        "PurePanicHooks.ofLangItem",
+        "PurePanicHooks.toMiriHooks",
+        "PanicLookupError.unsupported",
+        "Miri.Interpreter.Panic.Hooks.langItem",
+        "Miri.Interpreter.StepError.unsupported",
+        "Miri.Interpreter.StepError.undefinedBehavior",
+        "Miri.Interpreter.StepError.termination",
+    ] {
+        let (weakened, dropped) = if tok == "PurePanicHooks" {
+            (
+                VALID_PURE_PANIC_HOOKS_DEF
+                    .replace("PurePanicHooks = PurePanicHooks", "Nat = Nat")
+                    .replace(
+                        "PurePanicHooks.ofLangItem = PurePanicHooks.ofLangItem",
+                        "decodeProg = decodeProg",
+                    ),
+                "Trusted.Correspondence.PurePanicHooks".to_string(),
+            )
+        } else if tok == "PurePanicHooks.ofLangItem" {
+            (
+                VALID_PURE_PANIC_HOOKS_DEF.replace(
+                    "PurePanicHooks.ofLangItem = PurePanicHooks.ofLangItem",
+                    "decodeProg = decodeProg",
+                ),
+                "Trusted.Correspondence.PurePanicHooks.ofLangItem".to_string(),
+            )
+        } else {
+            let dropped = if tok.starts_with("Miri.") {
+                tok.to_string()
+            } else {
+                format!("Trusted.Correspondence.{tok}")
+            };
+            (VALID_PURE_PANIC_HOOKS_DEF.replace(tok, "decodeProg"), dropped)
+        };
+        harness.publish(
+            &valid_claims.clone().with_replace(VALID_PURE_PANIC_HOOKS_DEF, weakened),
+            &valid_proofs,
+        );
+        harness.assert_default_rejected(&format!(
+            "claim Trusted.Correspondence.PurePanicHooksNoInjectionClaim body must reference {dropped}"
+        ));
+    }
+
+    let claims_src = valid_claims.render();
+    let proofs_src = valid_proofs.render();
+    let pph_prf = "theorem purePanicHooks_no_injection : PurePanicHooksNoInjectionClaim :=\n\
+             ⟨Eq.refl _, Eq.refl _, Eq.refl _, Eq.refl _, Eq.refl _, Eq.refl _⟩\n";
+    let mut check_raw = |c_src: &str, p_src: &str, expected: &str| {
+        harness.compile_trusted(
+            &crate::common::correspondence_dsl::CORR_DEPS,
+            "Trusted.Correspondence",
+            c_src,
+        );
+        harness.compile_corr_proof(
+            &["Trusted.Correspondence"],
+            "Anneal.MirCorrespondenceProof",
+            p_src,
+        );
+        harness.assert_default_rejected(expected);
+    };
+    check_raw(
+        &claims_src.replace(
+            VALID_PURE_PANIC_HOOKS_DEF,
+            "def PurePanicHooksNoInjectionClaim : Prop := True\n",
+        ),
+        &proofs_src.replace(
+            pph_prf,
+            "theorem purePanicHooks_no_injection : PurePanicHooksNoInjectionClaim := True.intro\n",
+        ),
+        "claim Trusted.Correspondence.PurePanicHooksNoInjectionClaim body must reference Trusted.Correspondence.PurePanicHooks",
+    );
+    check_raw(
+        &claims_src,
+        &proofs_src.replace(pph_prf, ""),
+        "missing required theorem Anneal.MirCorrespondenceProof.purePanicHooks_no_injection",
+    );
+    check_raw(
+        &claims_src,
+        &proofs_src.replace(pph_prf, "theorem purePanicHooks_no_injection : True := True.intro\n"),
+        "theorem Anneal.MirCorrespondenceProof.purePanicHooks_no_injection must prove Trusted.Correspondence.PurePanicHooksNoInjectionClaim directly",
+    );
 
     valid_proofs
 }

@@ -594,34 +594,8 @@ private theorem evalTerminator_any_ps (body : Body) (bb : BasicBlock)
       evalTerminator body bb f m cm ps lh =
         evalAssertFailure msg ps unwind cm lh ∧
       evalTerminator body bb f m cm .unwind true =
-        evalAssertFailure msg .unwind unwind cm true := by
-  unfold evalTerminator
-  cases bb.terminator with
-  | assert cond expected msg target unwind =>
-    dsimp only
-    cases evalPrimitiveOperand body.locals f.locals m cond with
-    | error _ => exact Or.inl rfl
-    | ok triple =>
-      cases triple with
-      | mk cv rest =>
-        cases rest with
-        | mk l₁ m₁ =>
-          dsimp only
-          cases cv with
-          | bool b =>
-            dsimp only
-            cases (b == expected) with
-            | true => exact Or.inl rfl
-            | false => exact Or.inr ⟨msg, unwind, rfl, rfl⟩
-          | scalar _ | char _ | ptr _ | slicePtr _ _ | rangeTo _
-          | rangeFrom _ | ordering _ | unit | enumVal _ _ | tuple _
-          | array _ | bytes _ | range _ _ | boxPtr _ _ | vec _ _ _ | adtVal _ _ =>
-            exact Or.inl rfl
-          | optionVal optV => cases optV <;> (exact Or.inl rfl)
-  | goto _ | return_ | unreachable | switchInt _ _ | unwindResume
-  | call _ _ _ _ _ | coreCall _ _ _ _ _ | sysrootCall _ _ _ _ _
-  | unsupported | callNe _ _ _ _ _ | callVia _ _ _ _ _ _ | drop _ _ _ =>
-    exact Or.inl rfl
+        evalAssertFailure msg .unwind unwind cm true :=
+  Or.inl rfl
 
 /-- Single-pass `evalTerminator` frame invariant and `retagDefId` commutation.
 -/
@@ -719,7 +693,7 @@ theorem evalTerminator_frame_retag (body : Body) (bb : BasicBlock)
               injection hStep with hEq; subst hEq
               exact ⟨_, rfl, h_id⟩
             | cons _ _ => exact ⟨(fun _ h => by cases h), rfl⟩
-  | assert cond expected msg target unwind =>
+  | assert cond expected _ _ _ =>
     dsimp only
     cases evalPrimitiveOperand body.locals f.locals m cond with
     | error _ => exact ⟨(fun _ h => by cases h), rfl⟩
@@ -739,13 +713,7 @@ theorem evalTerminator_frame_retag (body : Body) (bb : BasicBlock)
               injection hStep with hEq; subst hEq
               exact ⟨_, rfl, h_id⟩
             | false =>
-              refine ⟨fun s' hStep =>
-                False.elim (evalAssertFailure_ne_step msg ps unwind cm lh s' hStep),
-                ?_⟩
-              cases hAf : evalAssertFailure msg ps unwind cm lh with
-              | step next =>
-                exact False.elim (evalAssertFailure_ne_step msg ps unwind cm lh next hAf)
-              | done _ | fault _ => rfl
+              exact ⟨(fun _ h => by cases h), rfl⟩
           | scalar _ | char _ | ptr _ | slicePtr _ _ | rangeTo _
           | rangeFrom _ | ordering _ | unit | enumVal _ _ | tuple _
           | array _ | bytes _ | optionVal _ | range _ _

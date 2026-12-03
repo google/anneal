@@ -767,6 +767,10 @@ pub fn emit(
         closure_stubs.push(stub.identity.clone());
     }
 
+    let is_v2 = capture.is_some_and(|c| c.mir_profile_version == 2);
+    if is_v2 {
+        gap_tags.push("panicRuntimeAbstraction(mir_profile_v2)".to_string());
+    }
     for tag in DOWNSTREAM_GAP_TAGS {
         gap_tags.push((*tag).to_string());
     }
@@ -778,10 +782,12 @@ pub fn emit(
         ("[.forallSafety]", &["forallSafety"])
     };
 
+    let base_model_gaps_lean =
+        if is_v2 { "mirProfileV2ModelGaps" } else { "defaultMirDownstreamGaps" };
     let gaps_lean = if gap_lean_prefix.is_empty() {
-        "defaultMirDownstreamGaps".to_string()
+        base_model_gaps_lean.to_string()
     } else {
-        format!("{} :: defaultMirDownstreamGaps", gap_lean_prefix.join(" :: "))
+        format!("{} :: {base_model_gaps_lean}", gap_lean_prefix.join(" :: "))
     };
 
     let mut formatted_entries = Vec::new();

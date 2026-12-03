@@ -108,7 +108,7 @@ def specs : MirEnvelopeSpec := {
           .unbridgedSemantics \"mir_profile_v2\" ::
           .callerMemoryThreadIsolation \"mir_profile_v2\" ::
           .callerRawPtrAliasing \"mir_profile_v2\" ::
-          defaultMirDownstreamGaps
+          mirProfileV2ModelGaps
   laws := []
 }
 end Spec
@@ -156,10 +156,17 @@ theorem verify : Expected.claim := by
     | head => exact ⟨rfl, absurd_mem_nil⟩
     | tail _ h2 =>
       cases h2 with
-      | head => exact ⟨rfl, absurd_mem_nil⟩
+      | head =>
+        exact ⟨rfl, fun g hg => by
+          rw [eq_of_mem_singleton hg]
+          exact List.Mem.tail _ (List.Mem.tail _ (List.Mem.tail _ (List.Mem.tail _ (List.Mem.head _))))⟩
       | tail _ hNil => cases hNil
-  · intro _ _
-    exact ⟨List.Mem.head _, fun _ => List.Mem.tail _ (List.Mem.head _)⟩
+  · intro e hMem
+    cases hMem with
+    | head =>
+      exact ⟨List.Mem.head _,
+        fun _ => ⟨List.Mem.tail _ (List.Mem.head _), rfl⟩⟩
+    | tail _ hNil => cases hNil
   · exact ⟨ne_string_of_len_beq_false rfl, absurd_mem_nil, True.intro⟩
   · intro e hMem
     cases hMem with
@@ -281,6 +288,7 @@ end Proof
                 "unbridgedSemantics(mir_profile_v2)",
                 "callerMemoryThreadIsolation(mir_profile_v2)",
                 "callerRawPtrAliasing(mir_profile_v2)",
+                "panicRuntimeAbstraction(mir_profile_v2)",
                 "unverifiedDownstream(rustc_mir_opt)",
                 "unverifiedDownstream(llvm_codegen)",
                 "unverifiedDownstream(linker)",

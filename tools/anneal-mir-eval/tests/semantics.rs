@@ -1328,10 +1328,9 @@ fn profile_v2_refuses_call_sysroot_call_and_panicking_assert() {
         FaultKind::Unsupported,
     );
 
-    // 3. Profile v2 `Assert`: passing advances to `target`; failed
-    //    `NullPtrDeref`/`MisalignedPtrDeref` faults `Undefined`
-    //    (`CheckPtrAssertOnly`, `ModelOnlyUnreplayed`); failed panicking
-    //    asserts (`BoundsCheck`, `Overflow`) fault `Unsupported`.
+    // 3. Profile v2 `Assert`: passing advances to `target`; failed asserts
+    //    (including `NullPtrDeref`/`MisalignedPtrDeref`, `BoundsCheck`, and
+    //    `Overflow`) fail closed as `Unsupported` (never `Undefined`).
     let mk_assert_prog = |cond: u128, msg: AssertKind| Program {
         scope: Scope::Crate,
         entry_def_id: 0,
@@ -1368,18 +1367,12 @@ fn profile_v2_refuses_call_sysroot_call_and_panicking_assert() {
         &eval_body_with_config(&mk_assert_prog(1, AssertKind::NullPtrDeref), 0, &[], 32, &v2_cfg),
         Val::Unit,
     );
-    for msg in [AssertKind::NullPtrDeref, AssertKind::MisalignedPtrDeref] {
-        let trace = eval_body_with_config(&mk_assert_prog(0, msg), 0, &[], 32, &v2_cfg);
-        match &trace.outcome {
-            Outcome::Fault(f) => {
-                assert_eq!(f.kind, FaultKind::Undefined);
-                assert_eq!(f.ub_class, Some(UbClass::CheckPtrAssertOnly));
-                assert_eq!(f.witness_class(), Some(WitnessClass::ModelOnlyUnreplayed));
-            }
-            other => panic!("expected Undefined(CheckPtrAssertOnly), got {other:?}"),
-        }
-    }
-    for msg in [AssertKind::BoundsCheck, AssertKind::Overflow { op: BinOp::Add }] {
+    for msg in [
+        AssertKind::NullPtrDeref,
+        AssertKind::MisalignedPtrDeref,
+        AssertKind::BoundsCheck,
+        AssertKind::Overflow { op: BinOp::Add },
+    ] {
         assert_fault(
             &eval_body_with_config(&mk_assert_prog(0, msg), 0, &[], 32, &v2_cfg),
             FaultKind::Unsupported,

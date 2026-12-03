@@ -104,6 +104,25 @@ def getBytesUnchecked : Nat := 0
 def readScalar : Nat := 0
 def writeUninit : Nat := 0
 end Miri.Memory.Allocation
+namespace Miri.Interpreter.Panic
+structure Hooks where
+  langItem : Nat
+end Miri.Interpreter.Panic
+namespace Miri.Interpreter.Unwind.Hooks
+def mk : Nat := 0
+end Miri.Interpreter.Unwind.Hooks
+namespace Miri.Interpreter.StepError
+def unsupported : Nat := 0
+def undefinedBehavior : Nat := 0
+def termination : Nat := 0
+def stack : Nat := 0
+end Miri.Interpreter.StepError
+namespace Miri.Interpreter.StackError
+def localExpectedLive : Nat := 0
+end Miri.Interpreter.StackError
+namespace Miri.Input.EvalCallRuntime
+def panic : Miri.Interpreter.Panic.Hooks := Miri.Interpreter.Panic.Hooks.mk 0
+end Miri.Input.EvalCallRuntime
 ";
 
 pub const TRUSTED_MIR_SEMANTICS_SRC: &str = "\
@@ -176,6 +195,7 @@ def PanicStrategy.unwind : Nat := 0
 def AssertKind.divByZero : Nat := 0
 def AssertKind.boundsCheck : Nat := 0
 def AssertKind.misalignedPtrDeref : Nat := 0
+def AssertKind.nullPtrDeref : Nat := 0
 def UnwindAction.continue_ : Nat := 0
 def UnwindAction.cleanup : Nat := 0
 end Trusted.MirAst

@@ -372,17 +372,18 @@ fn assert_parity_matches_ring0_abort_and_fail_closed_matrix() {
         );
     }
 
-    // Pointer UB asserts still fault `Undefined(CheckPtrAssertOnly)` even under
-    // `-Cpanic=abort` + `overflow_checks = true`.
+    // Pointer-dereference asserts are defined nounwind panics (not UB) and
+    // fail closed as `Unsupported` even under `-Cpanic=abort` +
+    // `overflow_checks = true`.
     for msg in [AssertKind::NullPtrDeref, AssertKind::MisalignedPtrDeref] {
         let p = mk_prog(msg, PanicStrategy::Abort, false, true, UnwindAction::Continue);
-        match eval_body_with_config(&p, 0, &[], 32, &cfg).outcome {
-            Outcome::Fault(f) => {
-                assert_eq!(f.kind, FaultKind::Undefined);
-                assert_eq!(f.ub_class, Some(UbClass::CheckPtrAssertOnly));
-            }
-            other => panic!("expected Undefined(CheckPtrAssertOnly), got {other:?}"),
-        }
+        assert!(
+            matches!(
+                eval_body_with_config(&p, 0, &[], 32, &cfg).outcome,
+                Outcome::Fault(ref f) if f.kind == FaultKind::Unsupported
+            ),
+            "{msg:?} must fail closed as Unsupported"
+        );
     }
 
     // Unsupported assert kinds fail closed.

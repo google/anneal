@@ -298,9 +298,10 @@ theorem canary_D17_call_and_sysroot_call :
     h_sat₂.1, h_beh₂, h_rwf₂, (h_rbeh₂ _).1 h_beh₂,
     h_ub₃, h_nwf₃, h_ref_ub₃⟩
 
-/-- `D17` (`TerminatorKind.assert` with `--panic abort`, `--panic unwind`,
-cleanup-block refusal, and pointer-UB classification in both $M_{\text{anneal}}$
-and $M_{\text{ref}}$). -/
+/-- `D17` (`TerminatorKind.assert` passing condition, fail-closed `.unsupported`
+/ `.blocked` on unmodeled panic shims under `--panic abort`, `--panic unwind`,
+and cleanup unwinds, and non-UB negative controls on `.misalignedPtrDeref` and
+`.nullPtrDeref` in both $M_{\text{anneal}}$ and $M_{\text{ref}}$). -/
 theorem canary_D17_assert_panic_abort : CanaryD17AssertPanicAbortClaim := by
   have h_wp₁ : wpProg (mkAssertProg .abort .continue_ .divByZero) 3
       { args := [.bool true] }
@@ -318,18 +319,23 @@ theorem canary_D17_assert_panic_abort : CanaryD17AssertPanicAbortClaim := by
   subst h_eq₁
   let ⟨h_rwf₁, h_rbeh₁, _⟩ := anneal_corresponds_to_miri
     (mkAssertProg .abort .continue_ .divByZero) { args := [.bool true] } h_sat₁.1
-  have h_wp₂ : wpProg (mkAssertProg .abort .continue_ .divByZero) 1
-      { args := [.bool false] }
-      (fun out => out = .aborted ⟨[]⟩) := by
+  have h_wp₂ : wpFaultProg (mkAssertProg .abort .continue_ .divByZero) 1
+      { args := [.bool false] } .unsupported := by
     refine ⟨⟨0, rfl⟩, fun c hc => ?_⟩
     subst hc
     rfl
-  let ⟨h_sat₂, _, out₂, h_beh₂, h_eq₂⟩ := wellFormed_and_spec_of_wp
+  let ⟨h_unsup₂, _, h_noBeh₂, _, h_nwf₂⟩ := reaches_fault_and_exclusive_of_wpFault
     (mkAssertProg .abort .continue_ .divByZero) { args := [.bool false] }
-    1 _ h_wp₂
-  subst h_eq₂
-  let ⟨h_rwf₂, h_rbeh₂, _⟩ := anneal_corresponds_to_miri
-    (mkAssertProg .abort .continue_ .divByZero) { args := [.bool false] } h_sat₂.1
+    1 .unsupported h_wp₂
+  have h_ref₂ := (reachesResult_fault_iff_refReachesOutcome
+    (mkAssertProg .abort .continue_ .divByZero) { args := [.bool false] }
+    .unsupported).1 h_unsup₂
+  have h_noRefBeh₂ :
+      ¬ RefBehavior (encodeProg (mkAssertProg .abort .continue_ .divByZero))
+          { args := [.bool false] } (.aborted ⟨[]⟩) := fun hRB =>
+    h_noBeh₂ (.aborted ⟨[]⟩) ((behavior_iff_refBehavior_base
+      (mkAssertProg .abort .continue_ .divByZero) { args := [.bool false] }
+      (.aborted ⟨[]⟩)).2 hRB)
   have h_wp₃ : wpFaultProg (mkAssertProg .unwind .continue_ .divByZero) 1
       { args := [.bool false] } .unsupported := by
     refine ⟨⟨0, rfl⟩, fun c hc => ?_⟩
@@ -353,21 +359,55 @@ theorem canary_D17_assert_panic_abort : CanaryD17AssertPanicAbortClaim := by
     (mkAssertProg .abort (.cleanup 0) .boundsCheck) { args := [.bool false] }
     .unsupported).1 h_unsup₄
   have h_wp₅ : wpFaultProg (mkAssertProg .abort .continue_ .misalignedPtrDeref) 1
-      { args := [.bool false] } .undefined := by
+      { args := [.bool false] } .unsupported := by
     refine ⟨⟨0, rfl⟩, fun c hc => ?_⟩
     subst hc
     rfl
-  let ⟨h_ub₅, _, _, _, h_nwf₅⟩ := reaches_fault_and_exclusive_of_wpFault
+  let ⟨h_unsup₅, h_notOther₅, _, _, h_nwf₅⟩ := reaches_fault_and_exclusive_of_wpFault
     (mkAssertProg .abort .continue_ .misalignedPtrDeref) { args := [.bool false] }
-    1 .undefined h_wp₅
+    1 .unsupported h_wp₅
+  have h_notUb₅ :
+      ¬ ReachesResult (mkAssertProg .abort .continue_ .misalignedPtrDeref)
+          { args := [.bool false] } (.fault .undefined) :=
+    h_notOther₅ .undefined (by intro h; cases h)
   have h_ref₅ := (reachesResult_fault_iff_refReachesOutcome
     (mkAssertProg .abort .continue_ .misalignedPtrDeref)
-    { args := [.bool false] } .undefined).1 h_ub₅
+    { args := [.bool false] } .unsupported).1 h_unsup₅
+  have h_notRefUb₅ :
+      ∀ maxSteps, ¬ RefReachesOutcome
+        (encodeProg (mkAssertProg .abort .continue_ .misalignedPtrDeref))
+        { args := [.bool false] } maxSteps .ub := fun ms hUb =>
+    h_notUb₅ ((reachesResult_fault_iff_refReachesOutcome
+      (mkAssertProg .abort .continue_ .misalignedPtrDeref)
+      { args := [.bool false] } .undefined).2 ⟨ms, hUb⟩)
+  have h_wp₆ : wpFaultProg (mkAssertProg .abort .continue_ .nullPtrDeref) 1
+      { args := [.bool false] } .unsupported := by
+    refine ⟨⟨0, rfl⟩, fun c hc => ?_⟩
+    subst hc
+    rfl
+  let ⟨h_unsup₆, h_notOther₆, _, _, h_nwf₆⟩ := reaches_fault_and_exclusive_of_wpFault
+    (mkAssertProg .abort .continue_ .nullPtrDeref) { args := [.bool false] }
+    1 .unsupported h_wp₆
+  have h_notUb₆ :
+      ¬ ReachesResult (mkAssertProg .abort .continue_ .nullPtrDeref)
+          { args := [.bool false] } (.fault .undefined) :=
+    h_notOther₆ .undefined (by intro h; cases h)
+  have h_ref₆ := (reachesResult_fault_iff_refReachesOutcome
+    (mkAssertProg .abort .continue_ .nullPtrDeref)
+    { args := [.bool false] } .unsupported).1 h_unsup₆
+  have h_notRefUb₆ :
+      ∀ maxSteps, ¬ RefReachesOutcome
+        (encodeProg (mkAssertProg .abort .continue_ .nullPtrDeref))
+        { args := [.bool false] } maxSteps .ub := fun ms hUb =>
+    h_notUb₆ ((reachesResult_fault_iff_refReachesOutcome
+      (mkAssertProg .abort .continue_ .nullPtrDeref)
+      { args := [.bool false] } .undefined).2 ⟨ms, hUb⟩)
   exact ⟨h_sat₁.1, h_beh₁, h_rwf₁, (h_rbeh₁ _).1 h_beh₁,
-    h_sat₂.1, h_beh₂, h_rwf₂, (h_rbeh₂ _).1 h_beh₂,
+    h_nwf₂, h_unsup₂, h_noBeh₂ (.aborted ⟨[]⟩), h_noRefBeh₂, h_ref₂,
     h_nwf₃, h_unsup₃, h_ref₃,
     h_nwf₄, h_unsup₄, h_ref₄,
-    h_nwf₅, h_ub₅, h_ref₅⟩
+    h_nwf₅, h_unsup₅, h_notUb₅, h_ref₅, h_notRefUb₅,
+    h_nwf₆, h_unsup₆, h_notUb₆, h_ref₆, h_notRefUb₆⟩
 
 /-! ## Concrete `CanaryFixtures` Transfer Witnesses -/
 
