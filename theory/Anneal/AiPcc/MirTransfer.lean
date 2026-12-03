@@ -48,11 +48,16 @@ successor, so no certificate passes if a live block uses them.
 
 universe u
 
+private theorem option_none_ne_some {α : Type u} {x : α} :
+    (none : Option α) ≠ some x := by intro h; cases h
+
+private theorem bool_false_ne_true : false ≠ true := Bool.noConfusion
+
 private theorem ite_bool_false_t {α : Sort u} {c : Bool}
     {d : Decidable (c = true)} (hc : c = false) (a b : α) :
     @ite α (c = true) d a b = b := by
   cases d with
-  | isTrue h => rw [hc] at h; nomatch h
+  | isTrue h => rw [hc] at h; exact False.elim (bool_false_ne_true h)
   | isFalse _ => rfl
 
 private theorem ite_bool_true_t {α : Sort u} {c : Bool}
@@ -123,6 +128,56 @@ inductive MirAbsVal where
     | _ => False
   | .unit => ty = .unit ∧ v = .unit
 
+private theorem denote_uint_elim {locals : List LocalSlot} {w : IntWidth}
+    {a : AbsVal} {src? : Option LocalId} {ty : MirTy} {v : Val} :
+    (MirAbsVal.uint w a src?).denote locals ty v →
+    ty = .int w false ∧ a.isInit = true ∧
+    ∃ sb : BitVec 128, v = .scalar ⟨w, false, sb⟩ ∧
+      sb.toNat < modPow2 (bitWidthComp w) ∧
+      a.denote (bitWidthComp w) (some sb.toNat) ∧
+      (match src? with
+       | none => True
+       | some r => localUintNat? locals r w = some sb.toNat) := by
+  intro h
+  cases v with
+  | scalar sv =>
+    cases sv with
+    | mk sw ss sb =>
+      have hW : sw = w := h.2.2.1
+      have hS : ss = false := h.2.2.2.1
+      subst hW; subst hS
+      exact ⟨h.1, h.2.1, sb, rfl, h.2.2.2.2.1, h.2.2.2.2.2.1, h.2.2.2.2.2.2⟩
+  | _ => exact False.elim h.2.2
+
+private theorem denote_sint_elim {locals : List LocalSlot} {w : IntWidth}
+    {a : AbsVal} {src? : Option LocalId} {ty : MirTy} {v : Val} :
+    (MirAbsVal.sint w a src?).denote locals ty v →
+    ty = .int w true ∧ a.isInit = true ∧
+    ∃ sb : BitVec 128, v = .scalar ⟨w, true, sb⟩ ∧
+      sb.toNat < modPow2 (bitWidthComp w) ∧
+      a.denote (bitWidthComp w) (some sb.toNat) ∧
+      (match src? with
+       | none => True
+       | some r => localSintNat? locals r w = some sb.toNat) := by
+  intro h
+  cases v with
+  | scalar sv =>
+    cases sv with
+    | mk sw ss sb =>
+      have hW : sw = w := h.2.2.1
+      have hS : ss = true := h.2.2.2.1
+      subst hW; subst hS
+      exact ⟨h.1, h.2.1, sb, rfl, h.2.2.2.2.1, h.2.2.2.2.2.1, h.2.2.2.2.2.2⟩
+  | _ => exact False.elim h.2.2
+
+private theorem denote_bool_elim {locals : List LocalSlot} {ba : BoolAbs}
+    {ty : MirTy} {v : Val}
+    (h : (MirAbsVal.bool ba).denote locals ty v) :
+    ty = .bool ∧ ∃ bv : Bool, v = .bool bv ∧ ba.denote locals (some (.bool bv)) := by
+  cases v with
+  | bool bv => exact ⟨h.1, bv, rfl, h.2⟩
+  | _ => exact False.elim h.2
+
 private theorem absVal_const_sound_lt {w x : Nat} (hw : validWidth w = true)
     (hLt : x < modPow2 w) :
     (AbsVal.const w x).denote w (some x) := by
@@ -160,6 +215,90 @@ private theorem absVal_exactVal?_eq {w c x : Nat} {a : AbsVal}
   | .bool ba => ba.isInit
   | .unit => true
 
+private theorem slot_denote_uint_init_elim {locals : List LocalSlot}
+    {w : IntWidth} {a : AbsVal} {cs : LocalSlot}
+    (hInit : a.isInit = true)
+    (hDen : (MirAbsSlot.uint w a).denote (.int w false) locals cs) :
+    ∃ sv : ScalarVal, cs = .immediate (some (.scalar sv)) ∧
+      sv.width = w ∧ sv.signed = false ∧
+      sv.bits.toNat < modPow2 (bitWidthComp w) ∧
+      a.denote (bitWidthComp w) (some sv.bits.toNat) := by
+  cases cs with
+  | immediate opt =>
+    cases opt with
+    | none =>
+      cases absVal_init_of_isInit hInit hDen.2 with
+      | intro _ hx => exact False.elim (option_none_ne_some hx.1)
+    | some v =>
+      cases v with
+      | scalar sv =>
+        exact ⟨sv, rfl, hDen.2.1, hDen.2.2.1, hDen.2.2.2.1, hDen.2.2.2.2⟩
+      | _ => exact False.elim hDen.2
+  | _ => exact False.elim hDen.2
+
+private theorem slot_denote_sint_init_elim {locals : List LocalSlot}
+    {w : IntWidth} {a : AbsVal} {cs : LocalSlot}
+    (hInit : a.isInit = true)
+    (hDen : (MirAbsSlot.sint w a).denote (.int w true) locals cs) :
+    ∃ sv : ScalarVal, cs = .immediate (some (.scalar sv)) ∧
+      sv.width = w ∧ sv.signed = true ∧
+      sv.bits.toNat < modPow2 (bitWidthComp w) ∧
+      a.denote (bitWidthComp w) (some sv.bits.toNat) := by
+  cases cs with
+  | immediate opt =>
+    cases opt with
+    | none =>
+      cases absVal_init_of_isInit hInit hDen.2 with
+      | intro _ hx => exact False.elim (option_none_ne_some hx.1)
+    | some v =>
+      cases v with
+      | scalar sv =>
+        exact ⟨sv, rfl, hDen.2.1, hDen.2.2.1, hDen.2.2.2.1, hDen.2.2.2.2⟩
+      | _ => exact False.elim hDen.2
+  | _ => exact False.elim hDen.2
+
+private theorem slot_denote_bool_init_elim {locals : List LocalSlot}
+    {ba : BoolAbs} {cs : LocalSlot}
+    (hInit : ba.isInit = true)
+    (hDen : (MirAbsSlot.bool ba).denote .bool locals cs) :
+    ∃ bv : Bool, cs = .immediate (some (.bool bv)) ∧
+      ba.denote locals (some (.bool bv)) := by
+  cases cs with
+  | immediate opt =>
+    cases opt with
+    | none =>
+      cases ba with
+      | top _ | exact _ _ => exact False.elim hDen.2
+      | _ => exact False.elim (bool_false_ne_true hInit)
+    | some v =>
+      cases v with
+      | bool bv => exact ⟨bv, rfl, hDen.2⟩
+      | _ => exact False.elim hDen.2
+  | _ => exact False.elim hDen.2
+
+private theorem slot_denote_init_imm_some {locals : List LocalSlot}
+    {ty : MirTy} {slot : MirAbsSlot} {cs : LocalSlot}
+    (hInit : slot.isInit = true) (hDen : slot.denote ty locals cs) :
+    ∃ rv : Val, cs = .immediate (some rv) := by
+  cases slot with
+  | dead => exact False.elim (bool_false_ne_true hInit)
+  | unit => exact ⟨.unit, hDen.2⟩
+  | uint w a =>
+    have hTy : ty = .int w false := hDen.1
+    subst hTy
+    let ⟨sv, hCs, _⟩ := slot_denote_uint_init_elim hInit hDen
+    exact ⟨.scalar sv, hCs⟩
+  | sint w a =>
+    have hTy : ty = .int w true := hDen.1
+    subst hTy
+    let ⟨sv, hCs, _⟩ := slot_denote_sint_init_elim hInit hDen
+    exact ⟨.scalar sv, hCs⟩
+  | bool ba =>
+    have hTy : ty = .bool := hDen.1
+    subst hTy
+    let ⟨bv, hCs, _⟩ := slot_denote_bool_init_elim hInit hDen
+    exact ⟨.bool bv, hCs⟩
+
 /-- Structural equality on supported scalar/bool/unit `MirTy` values. -/
 @[expose] def mirTySupportedBeq : MirTy → MirTy → Bool
   | .int w1 s1, .int w2 s2 => intWidthBeqComp w1 w2 && boolBeqComp s1 s2
@@ -170,18 +309,33 @@ private theorem absVal_exactVal?_eq {w c x : Nat} {a : AbsVal}
 private theorem mirTy_eq_of_supportedBeq {t1 t2 : MirTy}
     (h : mirTySupportedBeq t1 t2 = true) : t1 = t2 := by
   cases t1 with
-  | unit => cases t2 <;> first | rfl | nomatch h
-  | bool => cases t2 <;> first | rfl | nomatch h
+  | unit =>
+    cases t2 with
+    | unit => rfl
+    | _ => exact False.elim (bool_false_ne_true h)
+  | bool =>
+    cases t2 with
+    | bool => rfl
+    | _ => exact False.elim (bool_false_ne_true h)
   | int w1 s1 =>
     cases t2 with
     | int w2 s2 =>
       dsimp only [mirTySupportedBeq] at h
       have hwEq := intWidth_eq_of_beqComp (bool_and_true_left h)
       have hsB := bool_and_true_right h
-      have hsEq : s1 = s2 := by cases s1 <;> cases s2 <;> first | rfl | nomatch hsB
+      have hsEq : s1 = s2 := by
+        cases s1 with
+        | false =>
+          cases s2 with
+          | false => rfl
+          | true => exact False.elim (bool_false_ne_true hsB)
+        | true =>
+          cases s2 with
+          | true => rfl
+          | false => exact False.elim (bool_false_ne_true hsB)
       rw [hwEq, hsEq]
-    | _ => nomatch h
-  | _ => cases t2 <;> nomatch h
+    | _ => exact False.elim (bool_false_ne_true h)
+  | _ => exact False.elim (bool_false_ne_true h)
 
 private theorem mirTy_beq_refl_supported {t : MirTy}
     (h : mirTySupportedBeq t t = true) : MirTy.beq t t = true := by
@@ -192,11 +346,7 @@ private theorem mirTy_beq_refl_supported {t : MirTy}
     dsimp only [MirTy.beq]
     rw [intWidth_beq_refl w]
     cases s <;> rfl
-  | char | rawPtr _ _ | ref _ _ | tuple _ | enum _ | ordering
-  | slice _ | str | rangeTo _ | rangeFrom _ | array _ _ | range _ | option _ | vec _
-  | box _ | struct_ _ _
-  | recAdt _ _ | recSelf _ | adtEnum _ _
-  | never | unsupported => nomatch h
+  | _ => exact False.elim (bool_false_ne_true h)
 
 /-- Abstract constant literal evaluator matching `MirSemantics.evalConstLit`
 for unsigned and signed integers, booleans, and unit. -/
@@ -236,7 +386,7 @@ theorem evalConstLitAbs_sound {locals : List LocalSlot} {c : ConstOperand}
         | scalar bits =>
           dsimp only [evalConstLitAbs] at h
           cases hLtB : Nat.blt bits.toNat (modPow2 (bitWidthComp w)) with
-          | false => rw [hLtB] at h; nomatch h
+          | false => rw [hLtB] at h; exact False.elim (option_none_ne_some h)
           | true =>
             rw [hLtB] at h
             injection h with hAv
@@ -251,13 +401,13 @@ theorem evalConstLitAbs_sound {locals : List LocalSlot} {c : ConstOperand}
             · exact ⟨rfl, absVal_const_isInit (bitWidthComp_valid w),
                 rfl, rfl, hLt,
                 absVal_const_sound_lt (bitWidthComp_valid w) hLt, True.intro⟩
-        | zeroSized | rodataBytes _ | rodataRef _ => nomatch h
+        | _ => exact False.elim (option_none_ne_some h)
       | false =>
         cases lit with
         | scalar bits =>
           dsimp only [evalConstLitAbs] at h
           cases hLtB : Nat.blt bits.toNat (modPow2 (bitWidthComp w)) with
-          | false => rw [hLtB] at h; nomatch h
+          | false => rw [hLtB] at h; exact False.elim (option_none_ne_some h)
           | true =>
             rw [hLtB] at h
             injection h with hAv
@@ -272,7 +422,7 @@ theorem evalConstLitAbs_sound {locals : List LocalSlot} {c : ConstOperand}
             · exact ⟨rfl, absVal_const_isInit (bitWidthComp_valid w),
                 rfl, rfl, hLt,
                 absVal_const_sound_lt (bitWidthComp_valid w) hLt, True.intro⟩
-        | zeroSized | rodataBytes _ | rodataRef _ _ _ _ => nomatch h
+        | _ => exact False.elim (option_none_ne_some h)
     | bool =>
       cases lit with
       | scalar bits =>
@@ -292,7 +442,7 @@ theorem evalConstLitAbs_sound {locals : List LocalSlot} {c : ConstOperand}
         | false =>
           rw [hZ] at h
           cases hO : Nat.beq bits.toNat 1 with
-          | false => rw [hO] at h; nomatch h
+          | false => rw [hO] at h; exact False.elim (option_none_ne_some h)
           | true =>
             rw [hO] at h
             injection h with hAv
@@ -304,18 +454,14 @@ theorem evalConstLitAbs_sound {locals : List LocalSlot} {c : ConstOperand}
               exact h1.symm
             subst hBits1
             exact ⟨.bool true, rfl, rfl, rfl, True.intro⟩
-      | zeroSized | rodataBytes _ | rodataRef _ _ _ _ => nomatch h
+      | _ => exact False.elim (option_none_ne_some h)
     | unit =>
       cases lit with
       | zeroSized =>
         injection h with hAv; subst hAv
         exact ⟨.unit, rfl, rfl, rfl⟩
-      | scalar _ | rodataBytes _ | rodataRef _ _ _ _ => nomatch h
-    | char | rawPtr _ _ | ref _ _ | tuple _ | enum _ | ordering
-    | slice _ | str | rangeTo _ | rangeFrom _ | array _ _ | range _ | option _ | vec _
-    | box _ | struct_ _ _
-    | recAdt _ _ | recSelf _ | adtEnum _ _
-    | never | unsupported => cases lit <;> nomatch h
+      | _ => exact False.elim (option_none_ne_some h)
+    | _ => exact False.elim (option_none_ne_some h)
 
 /-- Abstract operand evaluation for `.copy`, `.move`, and `.constant` operands
 over immediate unsigned/signed/bool/unit locals. -/
@@ -391,6 +537,332 @@ private theorem compGetElem?_exists_of_len_t {α β : Type} :
     injection hL with hL'
     exact compGetElem?_exists_of_len_t xs ys i y hL' hY
 
+private theorem evalOperandAbs_copy_sound {bodyLocals : List MirTy} {env env' : MirAbsEnv}
+    {locals : List LocalSlot} {mem : MemoryState} {tyOk : MirTy → Bool}
+    {place : Place} {av : MirAbsVal}
+    (hEnv : mirAbsEnvDenote bodyLocals env locals)
+    (hAbs : evalOperandAbs bodyLocals env (.copy place) = some (av, env')) :
+    ∃ v locals',
+      evalOperandToSlot bodyLocals locals mem tyOk (.copy place) =
+        .ok (av.mirTy, some v, locals', mem) ∧
+      av.denote locals' av.mirTy v ∧
+      mirAbsEnvDenote bodyLocals env' locals' := by
+  dsimp only [evalOperandAbs] at hAbs
+  cases hProj : place.projection.isEmpty with
+  | false => rw [hProj] at hAbs; exact False.elim (option_none_ne_some hAbs)
+  | true =>
+    rw [ite_bool_false_t (c := !place.projection.isEmpty) (by rw [hProj]; rfl)] at hAbs
+    cases hTy : compGetElem? bodyLocals place.localId with
+    | none => rw [hTy] at hAbs; exact False.elim (option_none_ne_some hAbs)
+    | some ty =>
+      cases hSlot : compGetElem? env place.localId with
+      | none =>
+        rw [hTy, hSlot] at hAbs
+        cases ty with
+        | int _ sg =>
+          cases sg with
+          | false => exact False.elim (option_none_ne_some hAbs)
+          | true => exact False.elim (option_none_ne_some hAbs)
+        | _ => exact False.elim (option_none_ne_some hAbs)
+      | some s =>
+        rw [hTy, hSlot] at hAbs
+        have hExCs := compGetElem?_exists_of_len_t locals bodyLocals
+          place.localId ty hEnv.2.1 hTy
+        cases hExCs with | intro cs hCs =>
+        have hDen := hEnv.2.2 place.localId ty s cs hTy hSlot hCs
+        have hNotProj : (!place.projection.isEmpty) = false := by
+          rw [hProj]; rfl
+        cases ty with
+        | int w sg =>
+          cases sg with
+          | true =>
+            cases s with
+            | sint w' a =>
+              dsimp only at hAbs
+              cases hC : intWidthBeqComp w w' && a.isInit with
+              | false => rw [hC] at hAbs; exact False.elim (option_none_ne_some hAbs)
+              | true =>
+                rw [hC] at hAbs
+                injection hAbs with hPair
+                have hwEq := intWidth_eq_of_beqComp (bool_and_true_left hC)
+                have hInit := bool_and_true_right hC
+                subst hwEq
+                let ⟨sv, hCsEq, hW, hS, hLt, hADen⟩ := slot_denote_sint_init_elim hInit hDen
+                subst hCsEq
+                have hLoc : localSintNat? locals place.localId w =
+                    some sv.bits.toNat := by
+                  dsimp only [localSintNat?]
+                  rw [hCs]; dsimp only
+                  rw [hW, hS]
+                  have hRefl : intWidthBeqComp w w = true := by
+                    cases w <;> rfl
+                  rw [hRefl]; rfl
+                have hAvEq : av = .sint w a (some place.localId) :=
+                  congrArg Prod.fst hPair.symm
+                have hEnvEq : env' = env :=
+                  congrArg Prod.snd hPair.symm
+                subst hAvEq; subst hEnvEq
+                refine ⟨.scalar sv, locals, ?_, ?_, hEnv⟩
+                · dsimp only [evalOperandToSlot]
+                  rw [← compGetElem?_eq, hTy, ← compGetElem?_eq, hCs]
+                  dsimp only
+                  rw [ite_bool_false_t hNotProj]
+                  rfl
+                · exact ⟨rfl, hInit, hW, hS, hLt, hADen, hLoc⟩
+            | _ => exact False.elim (option_none_ne_some hAbs)
+          | false =>
+            cases s with
+            | uint w' a =>
+              dsimp only at hAbs
+              cases hC : intWidthBeqComp w w' && a.isInit with
+              | false => rw [hC] at hAbs; exact False.elim (option_none_ne_some hAbs)
+              | true =>
+                rw [hC] at hAbs
+                injection hAbs with hPair
+                have hwEq := intWidth_eq_of_beqComp (bool_and_true_left hC)
+                have hInit := bool_and_true_right hC
+                subst hwEq
+                let ⟨sv, hCsEq, hW, hS, hLt, hADen⟩ := slot_denote_uint_init_elim hInit hDen
+                subst hCsEq
+                have hLoc : localUintNat? locals place.localId w =
+                    some sv.bits.toNat := by
+                  dsimp only [localUintNat?]
+                  rw [hCs]; dsimp only
+                  rw [hW, hS]
+                  have hRefl : intWidthBeqComp w w = true := by
+                    cases w <;> rfl
+                  rw [hRefl]; rfl
+                have hAvEq : av = .uint w a (some place.localId) :=
+                  congrArg Prod.fst hPair.symm
+                have hEnvEq : env' = env :=
+                  congrArg Prod.snd hPair.symm
+                subst hAvEq; subst hEnvEq
+                refine ⟨.scalar sv, locals, ?_, ?_, hEnv⟩
+                · dsimp only [evalOperandToSlot]
+                  rw [← compGetElem?_eq, hTy, ← compGetElem?_eq, hCs]
+                  dsimp only
+                  rw [ite_bool_false_t hNotProj]
+                  rfl
+                · exact ⟨rfl, hInit, hW, hS, hLt, hADen, hLoc⟩
+            | _ => exact False.elim (option_none_ne_some hAbs)
+        | bool =>
+          cases s with
+          | bool ba =>
+            dsimp only at hAbs
+            cases hI : ba.isInit with
+            | false => rw [hI] at hAbs; exact False.elim (option_none_ne_some hAbs)
+            | true =>
+              rw [hI] at hAbs
+              injection hAbs with hPair
+              have hAvEq : av = .bool ba := congrArg Prod.fst hPair.symm
+              have hEnvEq : env' = env := congrArg Prod.snd hPair.symm
+              subst hAvEq; subst hEnvEq
+              let ⟨bv, hCsEq, hBaDen⟩ := slot_denote_bool_init_elim hI hDen
+              subst hCsEq
+              refine ⟨.bool bv, locals, ?_, ⟨rfl, hBaDen⟩, hEnv⟩
+              dsimp only [evalOperandToSlot]
+              rw [← compGetElem?_eq, hTy, ← compGetElem?_eq, hCs]
+              dsimp only
+              rw [ite_bool_false_t hNotProj]
+              rfl
+          | _ => exact False.elim (option_none_ne_some hAbs)
+        | unit =>
+          cases s with
+          | unit =>
+            injection hAbs with hPair
+            have hAvEq : av = .unit := congrArg Prod.fst hPair.symm
+            have hEnvEq : env' = env := congrArg Prod.snd hPair.symm
+            subst hAvEq; subst hEnvEq
+            have hCsEq : cs = .immediate (some .unit) := hDen.2
+            subst hCsEq
+            refine ⟨.unit, locals, ?_, ⟨rfl, rfl⟩, hEnv⟩
+            dsimp only [evalOperandToSlot]
+            rw [← compGetElem?_eq, hTy, ← compGetElem?_eq, hCs]
+            dsimp only
+            rw [ite_bool_false_t hNotProj]
+            rfl
+          | _ => exact False.elim (option_none_ne_some hAbs)
+        | _ => exact False.elim (option_none_ne_some hAbs)
+
+private theorem evalOperandAbs_move_sound {bodyLocals : List MirTy} {env env' : MirAbsEnv}
+    {locals : List LocalSlot} {mem : MemoryState} {tyOk : MirTy → Bool}
+    {place : Place} {av : MirAbsVal}
+    (hEnv : mirAbsEnvDenote bodyLocals env locals)
+    (hAbs : evalOperandAbs bodyLocals env (.move place) = some (av, env')) :
+    ∃ v locals',
+      evalOperandToSlot bodyLocals locals mem tyOk (.move place) =
+        .ok (av.mirTy, some v, locals', mem) ∧
+      av.denote locals' av.mirTy v ∧
+      mirAbsEnvDenote bodyLocals env' locals' := by
+  dsimp only [evalOperandAbs] at hAbs
+  cases hProj : place.projection.isEmpty with
+  | false => rw [hProj] at hAbs; exact False.elim (option_none_ne_some hAbs)
+  | true =>
+    rw [ite_bool_false_t (c := !place.projection.isEmpty) (by rw [hProj]; rfl)] at hAbs
+    cases hTy : compGetElem? bodyLocals place.localId with
+    | none => rw [hTy] at hAbs; exact False.elim (option_none_ne_some hAbs)
+    | some ty =>
+      cases hSlot : compGetElem? env place.localId with
+      | none =>
+        rw [hTy, hSlot] at hAbs
+        cases ty with
+        | int _ sg =>
+          cases sg with
+          | false => exact False.elim (option_none_ne_some hAbs)
+          | true => exact False.elim (option_none_ne_some hAbs)
+        | _ => exact False.elim (option_none_ne_some hAbs)
+      | some s =>
+        rw [hTy, hSlot] at hAbs
+        have hExCs := compGetElem?_exists_of_len_t locals bodyLocals
+          place.localId ty hEnv.2.1 hTy
+        cases hExCs with | intro cs hCs =>
+        have hDen := hEnv.2.2 place.localId ty s cs hTy hSlot hCs
+        have hNotProj : (!place.projection.isEmpty) = false := by
+          rw [hProj]; rfl
+        cases ty with
+        | int w sg =>
+          cases sg with
+          | true =>
+            cases s with
+            | sint w' a =>
+              dsimp only at hAbs
+              cases hC : intWidthBeqComp w w' && a.isInit with
+              | false => rw [hC] at hAbs; exact False.elim (option_none_ne_some hAbs)
+              | true =>
+                rw [hC] at hAbs
+                have hwEq := intWidth_eq_of_beqComp (bool_and_true_left hC)
+                have hInit := bool_and_true_right hC
+                subst hwEq
+                cases hSetAbs : setMirAbsSlot place.localId
+                    (.sint w (AbsVal.uninit (bitWidthComp w))) env with
+                | none => rw [hSetAbs] at hAbs; exact False.elim (option_none_ne_some hAbs)
+                | some envNew =>
+                  rw [hSetAbs] at hAbs
+                  injection hAbs with hPair
+                  have hAvEq : av = .sint w a none :=
+                    congrArg Prod.fst hPair.symm
+                  have hEnvEq : env' = envNew :=
+                    congrArg Prod.snd hPair.symm
+                  subst hAvEq; subst hEnvEq
+                  let ⟨sv, hCsEq, hW, hS, hLt, hADen⟩ := slot_denote_sint_init_elim hInit hDen
+                  subst hCsEq
+                  cases compSetElem?_exists_of_get locals place.localId
+                      (liveUninitSlot (.int w true)) hCs with
+                  | intro locals' hSetConc =>
+                    have hEnv' := setMirAbsSlot_sound hEnv hTy hSetAbs
+                      hSetConc ⟨rfl, absVal_uninit_sound_none⟩
+                    refine ⟨.scalar sv, locals', ?_, ?_, hEnv'⟩
+                    · dsimp only [evalOperandToSlot]
+                      rw [← compGetElem?_eq, hTy, ← compGetElem?_eq, hCs]
+                      dsimp only
+                      rw [ite_bool_false_t hNotProj, ← compSetElem?_eq,
+                          hSetConc]
+                      rfl
+                    · exact ⟨rfl, hInit, hW, hS, hLt, hADen, True.intro⟩
+            | _ => exact False.elim (option_none_ne_some hAbs)
+          | false =>
+            cases s with
+            | uint w' a =>
+              dsimp only at hAbs
+              cases hC : intWidthBeqComp w w' && a.isInit with
+              | false => rw [hC] at hAbs; exact False.elim (option_none_ne_some hAbs)
+              | true =>
+                rw [hC] at hAbs
+                have hwEq := intWidth_eq_of_beqComp (bool_and_true_left hC)
+                have hInit := bool_and_true_right hC
+                subst hwEq
+                cases hSetAbs : setMirAbsSlot place.localId
+                    (.uint w (AbsVal.uninit (bitWidthComp w))) env with
+                | none => rw [hSetAbs] at hAbs; exact False.elim (option_none_ne_some hAbs)
+                | some envNew =>
+                  rw [hSetAbs] at hAbs
+                  injection hAbs with hPair
+                  have hAvEq : av = .uint w a none :=
+                    congrArg Prod.fst hPair.symm
+                  have hEnvEq : env' = envNew :=
+                    congrArg Prod.snd hPair.symm
+                  subst hAvEq; subst hEnvEq
+                  let ⟨sv, hCsEq, hW, hS, hLt, hADen⟩ := slot_denote_uint_init_elim hInit hDen
+                  subst hCsEq
+                  cases compSetElem?_exists_of_get locals place.localId
+                      (liveUninitSlot (.int w false)) hCs with
+                  | intro locals' hSetConc =>
+                    have hEnv' := setMirAbsSlot_sound hEnv hTy hSetAbs
+                      hSetConc ⟨rfl, absVal_uninit_sound_none⟩
+                    refine ⟨.scalar sv, locals', ?_, ?_, hEnv'⟩
+                    · dsimp only [evalOperandToSlot]
+                      rw [← compGetElem?_eq, hTy, ← compGetElem?_eq, hCs]
+                      dsimp only
+                      rw [ite_bool_false_t hNotProj, ← compSetElem?_eq,
+                          hSetConc]
+                      rfl
+                    · exact ⟨rfl, hInit, hW, hS, hLt, hADen, True.intro⟩
+            | _ => exact False.elim (option_none_ne_some hAbs)
+        | bool =>
+          cases s with
+          | bool ba =>
+            dsimp only at hAbs
+            cases hI : ba.isInit with
+            | false => rw [hI] at hAbs; exact False.elim (option_none_ne_some hAbs)
+            | true =>
+              rw [hI] at hAbs
+              cases hSetAbs : setMirAbsSlot place.localId (.bool .uninit) env with
+              | none => rw [hSetAbs] at hAbs; exact False.elim (option_none_ne_some hAbs)
+              | some envNew =>
+                rw [hSetAbs] at hAbs
+                injection hAbs with hPair
+                have hEnvEq : env' = envNew := congrArg Prod.snd hPair.symm
+                subst hEnvEq
+                let ⟨bv, hCsEq, hBaDen⟩ := slot_denote_bool_init_elim hI hDen
+                subst hCsEq
+                cases compSetElem?_exists_of_get locals place.localId
+                    (liveUninitSlot .bool) hCs with
+                | intro locals' hSetConc =>
+                  have hEnv' := setMirAbsSlot_sound hEnv hTy hSetAbs
+                    hSetConc ⟨rfl, True.intro⟩
+                  have hAvEq := congrArg Prod.fst hPair.symm
+                  subst hAvEq
+                  refine ⟨.bool bv, locals', ?_, ?_, hEnv'⟩
+                  · dsimp only [evalOperandToSlot]
+                    rw [← compGetElem?_eq, hTy, ← compGetElem?_eq, hCs]
+                    dsimp only
+                    rw [ite_bool_false_t hNotProj, ← compSetElem?_eq,
+                        hSetConc]
+                    rfl
+                  · cases ba with
+                    | top _ => exact ⟨rfl, True.intro⟩
+                    | exact ev _ => exact ⟨rfl, hBaDen.1, True.intro⟩
+                    | _ => exact False.elim (bool_false_ne_true hI)
+          | _ => exact False.elim (option_none_ne_some hAbs)
+        | unit =>
+          cases s with
+          | unit =>
+            dsimp only at hAbs
+            cases hSetAbs : setMirAbsSlot place.localId .unit env with
+            | none => rw [hSetAbs] at hAbs; exact False.elim (option_none_ne_some hAbs)
+            | some envNew =>
+              rw [hSetAbs] at hAbs
+              injection hAbs with hPair
+              have hAvEq : av = .unit := congrArg Prod.fst hPair.symm
+              have hEnvEq : env' = envNew := congrArg Prod.snd hPair.symm
+              subst hAvEq; subst hEnvEq
+              have hCsEq : cs = .immediate (some .unit) := hDen.2
+              subst hCsEq
+              cases compSetElem?_exists_of_get locals place.localId
+                  (liveUninitSlot .unit) hCs with
+              | intro locals' hSetConc =>
+                have hEnv' := setMirAbsSlot_sound hEnv hTy hSetAbs hSetConc
+                  ⟨rfl, rfl⟩
+                refine ⟨.unit, locals', ?_, ⟨rfl, rfl⟩, hEnv'⟩
+                dsimp only [evalOperandToSlot]
+                rw [← compGetElem?_eq, hTy, ← compGetElem?_eq, hCs]
+                dsimp only
+                rw [ite_bool_false_t hNotProj, ← compSetElem?_eq, hSetConc]
+                rfl
+          | _ => exact False.elim (option_none_ne_some hAbs)
+        | _ => exact False.elim (option_none_ne_some hAbs)
+
+
 /-- Soundness of `evalOperandAbs` against `MirSemantics.evalOperandToSlot`. -/
 theorem evalOperandAbs_sound {bodyLocals : List MirTy} {env env' : MirAbsEnv}
     {locals : List LocalSlot} {mem : MemoryState} {tyOk : MirTy → Bool}
@@ -406,7 +878,7 @@ theorem evalOperandAbs_sound {bodyLocals : List MirTy} {env env' : MirAbsEnv}
   | constant c =>
     dsimp only [evalOperandAbs] at hAbs
     cases hC : evalConstLitAbs c with
-    | none => rw [hC] at hAbs; nomatch hAbs
+    | none => rw [hC] at hAbs; exact False.elim (option_none_ne_some hAbs)
     | some av0 =>
       rw [hC] at hAbs
       injection hAbs with hPair
@@ -425,393 +897,8 @@ theorem evalOperandAbs_sound {bodyLocals : List MirTy} {env env' : MirAbsEnv}
         · dsimp only [evalOperandToSlot]
           rw [hv.1, hTyEq]
         · rw [hTyEq]; exact hv.2
-  | copy place =>
-    dsimp only [evalOperandAbs] at hAbs
-    cases hProj : place.projection.isEmpty with
-    | false => rw [hProj] at hAbs; nomatch hAbs
-    | true =>
-      rw [ite_bool_false_t (c := !place.projection.isEmpty) (by rw [hProj]; rfl)] at hAbs
-      cases hTy : compGetElem? bodyLocals place.localId with
-      | none => rw [hTy] at hAbs; nomatch hAbs
-      | some ty =>
-        cases hSlot : compGetElem? env place.localId with
-        | none =>
-          rw [hTy, hSlot] at hAbs
-          cases ty with
-          | int _ sg => cases sg <;> nomatch hAbs
-          | _ => nomatch hAbs
-        | some s =>
-          rw [hTy, hSlot] at hAbs
-          have hExCs := compGetElem?_exists_of_len_t locals bodyLocals
-            place.localId ty hEnv.2.1 hTy
-          cases hExCs with | intro cs hCs =>
-          have hDen := hEnv.2.2 place.localId ty s cs hTy hSlot hCs
-          have hNotProj : (!place.projection.isEmpty) = false := by
-            rw [hProj]; rfl
-          cases ty with
-          | int w sg =>
-            cases sg with
-            | true =>
-              cases s with
-              | dead | uint _ _ | bool _ | unit => nomatch hAbs
-              | sint w' a =>
-                dsimp only at hAbs
-                cases hC : intWidthBeqComp w w' && a.isInit with
-                | false => rw [hC] at hAbs; nomatch hAbs
-                | true =>
-                  rw [hC] at hAbs
-                  injection hAbs with hPair
-                  have hwEq := intWidth_eq_of_beqComp (bool_and_true_left hC)
-                  have hInit := bool_and_true_right hC
-                  subst hwEq
-                  cases cs with
-                  | dead | indirect _ | partialTuple _ => exact False.elim hDen.2
-                  | immediate opt =>
-                    cases opt with
-                    | none =>
-                      cases absVal_init_of_isInit hInit hDen.2 with
-                      | intro _ hx => nomatch hx.1
-                    | some v =>
-                      cases v with
-                      | scalar sv =>
-                        have hLoc : localSintNat? locals place.localId w =
-                            some sv.bits.toNat := by
-                          dsimp only [localSintNat?]
-                          rw [hCs]; dsimp only
-                          rw [hDen.2.1, hDen.2.2.1]
-                          have hRefl : intWidthBeqComp w w = true := by
-                            cases w <;> rfl
-                          rw [hRefl]; rfl
-                        have hAvEq : av = .sint w a (some place.localId) :=
-                          congrArg Prod.fst hPair.symm
-                        have hEnvEq : env' = env :=
-                          congrArg Prod.snd hPair.symm
-                        subst hAvEq; subst hEnvEq
-                        refine ⟨.scalar sv, locals, ?_, ?_, hEnv⟩
-                        · dsimp only [evalOperandToSlot]
-                          rw [← compGetElem?_eq, hTy, ← compGetElem?_eq, hCs]
-                          dsimp only
-                          rw [ite_bool_false_t hNotProj]
-                          rfl
-                        · exact ⟨rfl, hInit, hDen.2.1, hDen.2.2.1, hDen.2.2.2.1,
-                            hDen.2.2.2.2, hLoc⟩
-                      | ptr _ | bool _ | char _ | ordering _ | unit
-                      | slicePtr _ _ | rangeTo _ | rangeFrom _ | array _
-                      | enumVal _ _ | tuple _ | bytes _ | optionVal _
-                      | range _ _ | boxPtr _ _ | vec _ _ _ | adtVal _ _ =>
-                        exact False.elim hDen.2
-            | false =>
-              cases s with
-              | dead | sint _ _ | bool _ | unit => nomatch hAbs
-              | uint w' a =>
-                dsimp only at hAbs
-                cases hC : intWidthBeqComp w w' && a.isInit with
-                | false => rw [hC] at hAbs; nomatch hAbs
-                | true =>
-                  rw [hC] at hAbs
-                  injection hAbs with hPair
-                  have hwEq := intWidth_eq_of_beqComp (bool_and_true_left hC)
-                  have hInit := bool_and_true_right hC
-                  subst hwEq
-                  cases cs with
-                  | dead | indirect _ | partialTuple _ => exact False.elim hDen.2
-                  | immediate opt =>
-                    cases opt with
-                    | none =>
-                      cases absVal_init_of_isInit hInit hDen.2 with
-                      | intro _ hx => nomatch hx.1
-                    | some v =>
-                      cases v with
-                      | scalar sv =>
-                        have hLoc : localUintNat? locals place.localId w =
-                            some sv.bits.toNat := by
-                          dsimp only [localUintNat?]
-                          rw [hCs]; dsimp only
-                          rw [hDen.2.1, hDen.2.2.1]
-                          have hRefl : intWidthBeqComp w w = true := by
-                            cases w <;> rfl
-                          rw [hRefl]; rfl
-                        have hAvEq : av = .uint w a (some place.localId) :=
-                          congrArg Prod.fst hPair.symm
-                        have hEnvEq : env' = env :=
-                          congrArg Prod.snd hPair.symm
-                        subst hAvEq; subst hEnvEq
-                        refine ⟨.scalar sv, locals, ?_, ?_, hEnv⟩
-                        · dsimp only [evalOperandToSlot]
-                          rw [← compGetElem?_eq, hTy, ← compGetElem?_eq, hCs]
-                          dsimp only
-                          rw [ite_bool_false_t hNotProj]
-                          rfl
-                        · exact ⟨rfl, hInit, hDen.2.1, hDen.2.2.1, hDen.2.2.2.1,
-                            hDen.2.2.2.2, hLoc⟩
-                      | ptr _ | bool _ | char _ | ordering _ | unit
-                      | slicePtr _ _ | rangeTo _ | rangeFrom _ | array _ | range _ _ | optionVal _
-                      | vec _ _ _ | boxPtr _ _
-                      | enumVal _ _ | tuple _ | bytes _ | adtVal _ _ =>
-                        exact False.elim hDen.2
-          | bool =>
-            cases s with
-            | dead | uint _ _ | sint _ _ | unit => nomatch hAbs
-            | bool ba =>
-              dsimp only at hAbs
-              cases hI : ba.isInit with
-              | false => rw [hI] at hAbs; nomatch hAbs
-              | true =>
-                rw [hI] at hAbs
-                injection hAbs with hPair
-                have hAvEq : av = .bool ba := congrArg Prod.fst hPair.symm
-                have hEnvEq : env' = env := congrArg Prod.snd hPair.symm
-                subst hAvEq; subst hEnvEq
-                cases cs with
-                | dead | indirect _ | partialTuple _ => exact False.elim hDen.2
-                | immediate opt =>
-                  cases opt with
-                  | none =>
-                    cases ba <;> first | exact False.elim hDen.2 | nomatch hI
-                  | some v =>
-                    cases v with
-                    | bool bv =>
-                      refine ⟨.bool bv, locals, ?_, ⟨rfl, hDen.2⟩, hEnv⟩
-                      dsimp only [evalOperandToSlot]
-                      rw [← compGetElem?_eq, hTy, ← compGetElem?_eq, hCs]
-                      dsimp only
-                      rw [ite_bool_false_t hNotProj]
-                      rfl
-                    | scalar _ | ptr _ | char _ | ordering _ | unit
-                    | slicePtr _ _ | rangeTo _ | rangeFrom _ | array _ | range _ _ | optionVal _
-                    | vec _ _ _ | boxPtr _ _
-                    | enumVal _ _ | tuple _ | bytes _ | adtVal _ _ =>
-                      exact False.elim hDen.2
-          | unit =>
-            cases s with
-            | dead | uint _ _ | sint _ _ | bool _ => nomatch hAbs
-            | unit =>
-              injection hAbs with hPair
-              have hAvEq : av = .unit := congrArg Prod.fst hPair.symm
-              have hEnvEq : env' = env := congrArg Prod.snd hPair.symm
-              subst hAvEq; subst hEnvEq
-              have hCsEq : cs = .immediate (some .unit) := hDen.2
-              subst hCsEq
-              refine ⟨.unit, locals, ?_, ⟨rfl, rfl⟩, hEnv⟩
-              dsimp only [evalOperandToSlot]
-              rw [← compGetElem?_eq, hTy, ← compGetElem?_eq, hCs]
-              dsimp only
-              rw [ite_bool_false_t hNotProj]
-              rfl
-          | char | rawPtr _ _ | ref _ _ | tuple _ | enum _ | ordering
-          | slice _ | str | rangeTo _ | rangeFrom _ | array _ _ | range _ | option _
-          | vec _ | box _ | struct_ _ _
-          | recAdt _ _ | recSelf _ | adtEnum _ _
-          | never | unsupported => nomatch hAbs
-  | move place =>
-    dsimp only [evalOperandAbs] at hAbs
-    cases hProj : place.projection.isEmpty with
-    | false => rw [hProj] at hAbs; nomatch hAbs
-    | true =>
-      rw [ite_bool_false_t (c := !place.projection.isEmpty) (by rw [hProj]; rfl)] at hAbs
-      cases hTy : compGetElem? bodyLocals place.localId with
-      | none => rw [hTy] at hAbs; nomatch hAbs
-      | some ty =>
-        cases hSlot : compGetElem? env place.localId with
-        | none =>
-          rw [hTy, hSlot] at hAbs
-          cases ty with
-          | int _ sg => cases sg <;> nomatch hAbs
-          | _ => nomatch hAbs
-        | some s =>
-          rw [hTy, hSlot] at hAbs
-          have hExCs := compGetElem?_exists_of_len_t locals bodyLocals
-            place.localId ty hEnv.2.1 hTy
-          cases hExCs with | intro cs hCs =>
-          have hDen := hEnv.2.2 place.localId ty s cs hTy hSlot hCs
-          have hNotProj : (!place.projection.isEmpty) = false := by
-            rw [hProj]; rfl
-          cases ty with
-          | int w sg =>
-            cases sg with
-            | true =>
-              cases s with
-              | dead | uint _ _ | bool _ | unit => nomatch hAbs
-              | sint w' a =>
-                dsimp only at hAbs
-                cases hC : intWidthBeqComp w w' && a.isInit with
-                | false => rw [hC] at hAbs; nomatch hAbs
-                | true =>
-                  rw [hC] at hAbs
-                  have hwEq := intWidth_eq_of_beqComp (bool_and_true_left hC)
-                  have hInit := bool_and_true_right hC
-                  subst hwEq
-                  cases hSetAbs : setMirAbsSlot place.localId
-                      (.sint w (AbsVal.uninit (bitWidthComp w))) env with
-                  | none => rw [hSetAbs] at hAbs; nomatch hAbs
-                  | some envNew =>
-                    rw [hSetAbs] at hAbs
-                    injection hAbs with hPair
-                    have hAvEq : av = .sint w a none :=
-                      congrArg Prod.fst hPair.symm
-                    have hEnvEq : env' = envNew :=
-                      congrArg Prod.snd hPair.symm
-                    subst hAvEq; subst hEnvEq
-                    cases cs with
-                    | dead | indirect _ | partialTuple _ => exact False.elim hDen.2
-                    | immediate opt =>
-                      cases opt with
-                      | none =>
-                        cases absVal_init_of_isInit hInit hDen.2 with
-                        | intro _ hx => nomatch hx.1
-                      | some v =>
-                        cases v with
-                        | scalar sv =>
-                          cases compSetElem?_exists_of_get locals place.localId
-                              (liveUninitSlot (.int w true)) hCs with
-                          | intro locals' hSetConc =>
-                            have hEnv' := setMirAbsSlot_sound hEnv hTy hSetAbs
-                              hSetConc ⟨rfl, absVal_uninit_sound_none⟩
-                            refine ⟨.scalar sv, locals', ?_, ?_, hEnv'⟩
-                            · dsimp only [evalOperandToSlot]
-                              rw [← compGetElem?_eq, hTy, ← compGetElem?_eq, hCs]
-                              dsimp only
-                              rw [ite_bool_false_t hNotProj, ← compSetElem?_eq,
-                                  hSetConc]
-                              rfl
-                            · exact ⟨rfl, hInit, hDen.2.1, hDen.2.2.1, hDen.2.2.2.1,
-                                hDen.2.2.2.2, True.intro⟩
-                        | ptr _ | bool _ | char _ | ordering _ | unit
-                        | slicePtr _ _ | rangeTo _ | rangeFrom _ | array _
-                        | enumVal _ _ | tuple _ | bytes _ | optionVal _
-                        | range _ _ | boxPtr _ _ | vec _ _ _ | adtVal _ _ =>
-                          exact False.elim hDen.2
-            | false =>
-              cases s with
-              | dead | sint _ _ | bool _ | unit => nomatch hAbs
-              | uint w' a =>
-                dsimp only at hAbs
-                cases hC : intWidthBeqComp w w' && a.isInit with
-                | false => rw [hC] at hAbs; nomatch hAbs
-                | true =>
-                  rw [hC] at hAbs
-                  have hwEq := intWidth_eq_of_beqComp (bool_and_true_left hC)
-                  have hInit := bool_and_true_right hC
-                  subst hwEq
-                  cases hSetAbs : setMirAbsSlot place.localId
-                      (.uint w (AbsVal.uninit (bitWidthComp w))) env with
-                  | none => rw [hSetAbs] at hAbs; nomatch hAbs
-                  | some envNew =>
-                    rw [hSetAbs] at hAbs
-                    injection hAbs with hPair
-                    have hAvEq : av = .uint w a none :=
-                      congrArg Prod.fst hPair.symm
-                    have hEnvEq : env' = envNew :=
-                      congrArg Prod.snd hPair.symm
-                    subst hAvEq; subst hEnvEq
-                    cases cs with
-                    | dead | indirect _ | partialTuple _ => exact False.elim hDen.2
-                    | immediate opt =>
-                      cases opt with
-                      | none =>
-                        cases absVal_init_of_isInit hInit hDen.2 with
-                        | intro _ hx => nomatch hx.1
-                      | some v =>
-                        cases v with
-                        | scalar sv =>
-                          cases compSetElem?_exists_of_get locals place.localId
-                              (liveUninitSlot (.int w false)) hCs with
-                          | intro locals' hSetConc =>
-                            have hEnv' := setMirAbsSlot_sound hEnv hTy hSetAbs
-                              hSetConc ⟨rfl, absVal_uninit_sound_none⟩
-                            refine ⟨.scalar sv, locals', ?_, ?_, hEnv'⟩
-                            · dsimp only [evalOperandToSlot]
-                              rw [← compGetElem?_eq, hTy, ← compGetElem?_eq, hCs]
-                              dsimp only
-                              rw [ite_bool_false_t hNotProj, ← compSetElem?_eq,
-                                  hSetConc]
-                              rfl
-                            · exact ⟨rfl, hInit, hDen.2.1, hDen.2.2.1, hDen.2.2.2.1,
-                                hDen.2.2.2.2, True.intro⟩
-                        | ptr _ | bool _ | char _ | ordering _ | unit
-                        | slicePtr _ _ | rangeTo _ | rangeFrom _ | array _ | range _ _ | optionVal _
-                        | vec _ _ _ | boxPtr _ _
-                        | enumVal _ _ | tuple _ | bytes _ | adtVal _ _ =>
-                          exact False.elim hDen.2
-          | bool =>
-            cases s with
-            | dead | uint _ _ | sint _ _ | unit => nomatch hAbs
-            | bool ba =>
-              dsimp only at hAbs
-              cases hI : ba.isInit with
-              | false => rw [hI] at hAbs; nomatch hAbs
-              | true =>
-                rw [hI] at hAbs
-                cases hSetAbs : setMirAbsSlot place.localId (.bool .uninit) env with
-                | none => rw [hSetAbs] at hAbs; nomatch hAbs
-                | some envNew =>
-                  rw [hSetAbs] at hAbs
-                  injection hAbs with hPair
-                  have hEnvEq : env' = envNew := congrArg Prod.snd hPair.symm
-                  subst hEnvEq
-                  cases cs with
-                  | dead | indirect _ | partialTuple _ => exact False.elim hDen.2
-                  | immediate opt =>
-                    cases opt with
-                    | none =>
-                      cases ba <;> first | exact False.elim hDen.2 | nomatch hI
-                    | some v =>
-                      cases v with
-                      | bool bv =>
-                        cases compSetElem?_exists_of_get locals place.localId
-                            (liveUninitSlot .bool) hCs with
-                        | intro locals' hSetConc =>
-                          have hEnv' := setMirAbsSlot_sound hEnv hTy hSetAbs
-                            hSetConc ⟨rfl, True.intro⟩
-                          have hAvEq := congrArg Prod.fst hPair.symm
-                          subst hAvEq
-                          refine ⟨.bool bv, locals', ?_, ?_, hEnv'⟩
-                          · dsimp only [evalOperandToSlot]
-                            rw [← compGetElem?_eq, hTy, ← compGetElem?_eq, hCs]
-                            dsimp only
-                            rw [ite_bool_false_t hNotProj, ← compSetElem?_eq,
-                                hSetConc]
-                            rfl
-                          · cases ba with
-                            | bot | uninit => nomatch hI
-                            | top _ => exact ⟨rfl, True.intro⟩
-                            | exact ev _ => exact ⟨rfl, hDen.2.1, True.intro⟩
-                      | scalar _ | ptr _ | char _ | ordering _ | unit
-                      | slicePtr _ _ | rangeTo _ | rangeFrom _ | array _ | range _ _ | optionVal _
-                      | vec _ _ _ | boxPtr _ _
-                      | enumVal _ _ | tuple _ | bytes _ | adtVal _ _ =>
-                        exact False.elim hDen.2
-          | unit =>
-            cases s with
-            | dead | uint _ _ | sint _ _ | bool _ => nomatch hAbs
-            | unit =>
-              dsimp only at hAbs
-              cases hSetAbs : setMirAbsSlot place.localId .unit env with
-              | none => rw [hSetAbs] at hAbs; nomatch hAbs
-              | some envNew =>
-                rw [hSetAbs] at hAbs
-                injection hAbs with hPair
-                have hAvEq : av = .unit := congrArg Prod.fst hPair.symm
-                have hEnvEq : env' = envNew := congrArg Prod.snd hPair.symm
-                subst hAvEq; subst hEnvEq
-                have hCsEq : cs = .immediate (some .unit) := hDen.2
-                subst hCsEq
-                cases compSetElem?_exists_of_get locals place.localId
-                    (liveUninitSlot .unit) hCs with
-                | intro locals' hSetConc =>
-                  have hEnv' := setMirAbsSlot_sound hEnv hTy hSetAbs hSetConc
-                    ⟨rfl, rfl⟩
-                  refine ⟨.unit, locals', ?_, ⟨rfl, rfl⟩, hEnv'⟩
-                  dsimp only [evalOperandToSlot]
-                  rw [← compGetElem?_eq, hTy, ← compGetElem?_eq, hCs]
-                  dsimp only
-                  rw [ite_bool_false_t hNotProj, ← compSetElem?_eq, hSetConc]
-                  rfl
-          | char | rawPtr _ _ | ref _ _ | tuple _ | enum _ | ordering
-          | slice _ | str | rangeTo _ | rangeFrom _ | array _ _ | range _ | option _
-          | vec _ | box _ | struct_ _ _
-          | recAdt _ _ | recSelf _ | adtEnum _ _
-          | never | unsupported => nomatch hAbs
+  | copy place => exact evalOperandAbs_copy_sound hEnv hAbs
+  | move place => exact evalOperandAbs_move_sound hEnv hAbs
 
 /-- Soundness of `evalOperandAbs` against `evalPrimitiveOperand` for unsigned
 integer and boolean operands. -/
@@ -856,18 +943,18 @@ private theorem evalOperandAbs_pure_locals_eq {bodyLocals : List MirTy}
     (hAbs : evalOperandAbs bodyLocals env opnd = some (av, env')) :
     locals' = locals := by
   cases opnd with
-  | move _ => nomatch hPure
+  | move _ => exact False.elim (bool_false_ne_true hPure)
   | constant c =>
     dsimp only [evalPrimitiveOperand, evalOperandToSlot] at hEval
     cases hC : evalConstLit c.ty c.lit with
-    | error k => rw [hC] at hEval; nomatch hEval
+    | error k => rw [hC] at hEval; cases hEval
     | ok vc =>
       rw [hC] at hEval
       dsimp only at hEval
       cases hP : isPrimitiveReadableTy c.ty with
       | false =>
         rw [ite_bool_true_t (by rw [hP]; rfl)] at hEval
-        nomatch hEval
+        cases hEval
       | true =>
         rw [ite_bool_false_t (by rw [hP]; rfl)] at hEval
         injection hEval with hEq
@@ -875,18 +962,17 @@ private theorem evalOperandAbs_pure_locals_eq {bodyLocals : List MirTy}
   | copy place =>
     dsimp only [evalOperandAbs] at hAbs
     cases hProj : place.projection.isEmpty with
-    | false => rw [hProj] at hAbs; nomatch hAbs
+    | false => rw [hProj] at hAbs; exact False.elim (option_none_ne_some hAbs)
     | true =>
       dsimp only [evalPrimitiveOperand, evalOperandToSlot] at hEval
       cases hT : Trusted.MirSemantics.getElem? bodyLocals place.localId with
-      | none => rw [hT] at hEval; nomatch hEval
+      | none => rw [hT] at hEval; cases hEval
       | some ty =>
         cases hS : Trusted.MirSemantics.getElem? locals place.localId with
-        | none => rw [hT, hS] at hEval; nomatch hEval
+        | none => rw [hT, hS] at hEval; cases hEval
         | some cs =>
           rw [hT, hS] at hEval
           cases cs with
-          | dead | partialTuple _ => dsimp only at hEval; nomatch hEval
           | immediate opt =>
             dsimp only at hEval
             rw [ite_bool_false_t (by rw [hProj]; rfl)] at hEval
@@ -894,11 +980,11 @@ private theorem evalOperandAbs_pure_locals_eq {bodyLocals : List MirTy}
             cases hP : isPrimitiveReadableTy ty with
             | false =>
               rw [ite_bool_true_t (by rw [hP]; rfl)] at hEval
-              nomatch hEval
+              cases hEval
             | true =>
               rw [ite_bool_false_t (by rw [hP]; rfl)] at hEval
               cases opt with
-              | none => nomatch hEval
+              | none => cases hEval
               | some vc =>
                 injection hEval with hEq
                 exact (congrArg (fun p => p.2.1) hEq).symm
@@ -908,20 +994,21 @@ private theorem evalOperandAbs_pure_locals_eq {bodyLocals : List MirTy}
             cases hP : isPrimitiveReadableTy ty with
             | false =>
               rw [ite_bool_true_t (by rw [hP]; rfl)] at hEval
-              nomatch hEval
+              cases hEval
             | true =>
               rw [ite_bool_false_t (by rw [hP]; rfl)] at hEval
               cases hLd : loadIndirect mem ty mp with
-              | error k => rw [hLd] at hEval; nomatch hEval
+              | error k => rw [hLd] at hEval; cases hEval
               | ok opt =>
                 rw [hLd] at hEval
                 dsimp only at hEval
                 rw [ite_bool_false_t (by rw [hP]; rfl)] at hEval
                 cases opt with
-                | none => nomatch hEval
+                | none => cases hEval
                 | some vc =>
                   injection hEval with hEq
                   exact (congrArg (fun p => p.2.1) hEq).symm
+          | _ => dsimp only at hEval; cases hEval
 
 /-- Synthesize a `RelGuard` from an unsigned comparison on pure operands. -/
 @[expose] def synthCmpGuard (op : BinOp) (w : IntWidth)
@@ -1342,9 +1429,9 @@ private theorem evalCmp_bool_sound {w : IntWidth} {op : BinOp}
     cases hB : Nat.beq x y with
     | true =>
       have hE := Nat.eq_of_beq_eq_true hB
-      exact ⟨(fun hF => nomatch hF), fun hN => False.elim (hN hE)⟩
+      exact ⟨(fun hF => False.elim (bool_false_ne_true hF)), fun hN => False.elim (hN hE)⟩
     | false =>
-      have hN : x ≠ y := fun hE => by rw [hE, nat_beq_refl] at hB; nomatch hB
+      have hN : x ≠ y := fun hE => by rw [hE, nat_beq_refl] at hB; exact False.elim (bool_false_ne_true hB.symm)
       exact ⟨fun _ => hN, fun _ => rfl⟩
   have hLtNat : ∀ x y : Nat, (Nat.blt x y = true) ↔ (x < y) := fun x y =>
     ⟨lt_of_blt_true, blt_true_of_lt⟩
@@ -1410,7 +1497,7 @@ private theorem evalCmp_bool_sound {w : IntWidth} {op : BinOp}
       · intro v hv
         dsimp only [decideCmpAbs] at hv
         cases hD : AbsVal.decideEq? (bitWidthComp w) a1 a2 with
-        | none => rw [hD] at hv; nomatch hv
+        | none => rw [hD] at hv; exact False.elim (option_none_ne_some hv)
         | some bv =>
           rw [hD] at hv
           injection hv with hvEq
@@ -1692,9 +1779,9 @@ private theorem evalSignedCmp_bool_sound {w : IntWidth} {op : BinOp}
     cases hB : Nat.beq x y with
     | true =>
       have hE := Nat.eq_of_beq_eq_true hB
-      exact ⟨(fun hF => nomatch hF), fun hN => False.elim (hN hE)⟩
+      exact ⟨(fun hF => False.elim (bool_false_ne_true hF)), fun hN => False.elim (hN hE)⟩
     | false =>
-      have hN : x ≠ y := fun hE => by rw [hE, nat_beq_refl] at hB; nomatch hB
+      have hN : x ≠ y := fun hE => by rw [hE, nat_beq_refl] at hB; exact False.elim (bool_false_ne_true hB.symm)
       exact ⟨fun _ => hN, fun _ => rfl⟩
   have hLtNat : ∀ x y : Nat, (Nat.blt x y = true) ↔ (x < y) := fun x y =>
     ⟨lt_of_blt_true, blt_true_of_lt⟩
@@ -1747,7 +1834,7 @@ private theorem evalSignedCmp_bool_sound {w : IntWidth} {op : BinOp}
       · intro v hv
         dsimp only [decideSignedCmpAbs] at hv
         cases hD : AbsVal.decideEq? (bitWidthComp w) a1 a2 with
-        | none => rw [hD] at hv; nomatch hv
+        | none => rw [hD] at hv; exact False.elim (option_none_ne_some hv)
         | some bv =>
           rw [hD] at hv; injection hv with hvEq; subst hvEq
           exact bool_not_eq_of_eq (absVal_decideEq?_sound hD ha1 ha2)
@@ -1905,6 +1992,311 @@ private theorem nonzeroDiv_pos {w y : Nat} {b : AbsVal}
     rw [hyEq]
     exact hy.2.1
 
+private theorem binaryOp_scalar_finish {bodyLocals : List MirTy}
+    {env₂ env' : MirAbsEnv} {locals locals₁ locals₂ : List LocalSlot}
+    {mem : MemoryState} {dstTy : MirTy} {op : BinOp} {lhs rhs : Operand}
+    {w1 w2 : IntWidth} {s : Bool} {sb1 sb2 : BitVec 128}
+    {resSlot : MirAbsSlot}
+    (hEval1 : evalPrimitiveOperand bodyLocals locals mem lhs =
+      .ok (.scalar ⟨w1, s, sb1⟩, locals₁, mem))
+    (hEval2 : evalPrimitiveOperand bodyLocals locals₁ mem rhs =
+      .ok (.scalar ⟨w2, s, sb2⟩, locals₂, mem))
+    (hEnv2 : mirAbsEnvDenote bodyLocals env₂ locals₂)
+    (n : Nat) (aRes : AbsVal)
+    (hNlt : n < modPow2 (bitWidthComp w1))
+    (hADen : aRes.denote (bitWidthComp w1) (some n))
+    (hBin : evalBinOp op (.scalar ⟨w1, s, sb1⟩) (.scalar ⟨w2, s, sb2⟩) =
+      .ok (.scalar ⟨w1, s, BitVec.ofNat 128 n⟩))
+    (hDst : dstTy = .int w1 s)
+    (hSl : resSlot = if s then .sint w1 aRes else .uint w1 aRes)
+    (hEn : env' = env₂) :
+    ∃ v locals',
+      evalRvalue bodyLocals locals mem dstTy (.binaryOp op lhs rhs) = .ok (v, locals', mem) ∧
+      checkVal v dstTy = true ∧
+      resSlot.denote dstTy locals' (.immediate (some v)) ∧
+      mirAbsEnvDenote bodyLocals env' locals' := by
+  subst hDst; subst hSl; subst hEn
+  have hN128 : n < Nat.pow 2 128 :=
+    Nat.lt_of_lt_of_le hNlt (modPow2_bitWidth_le_128 w1)
+  have hToNat : (BitVec.ofNat 128 n).toNat = n :=
+    bitVec_toNat_ofNat_lt hN128
+  refine ⟨.scalar ⟨w1, s, BitVec.ofNat 128 n⟩, locals₂, ?_, ?_, ?_, hEnv2⟩
+  · dsimp only [evalRvalue]
+    rw [hEval1]; dsimp only; rw [hEval2]; dsimp only; rw [hBin]
+  · cases s with
+    | false => apply checkVal_uint_of_lt; rw [hToNat]; exact hNlt
+    | true => apply checkVal_sint_of_lt; rw [hToNat]; exact hNlt
+  · cases s with
+    | false =>
+      refine ⟨rfl, rfl, rfl, ?_, ?_⟩
+      · rw [hToNat]; exact hNlt
+      · rw [hToNat]; exact hADen
+    | true =>
+      refine ⟨rfl, rfl, rfl, ?_, ?_⟩
+      · rw [hToNat]; exact hNlt
+      · rw [hToNat]; exact hADen
+
+private theorem binaryOp_shift_wrap_finish {bodyLocals : List MirTy}
+    {env₂ env' : MirAbsEnv} {locals locals₁ locals₂ : List LocalSlot}
+    {mem : MemoryState} {dstTy : MirTy} {op : BinOp} {lhs rhs : Operand}
+    {w1 w2 : IntWidth} {sL sR : Bool} {sb1 sb2 : BitVec 128}
+    {resSlot : MirAbsSlot}
+    (hOpTag : op = .shl ∨ op = .shr)
+    (hEval1 : evalPrimitiveOperand bodyLocals locals mem lhs =
+      .ok (.scalar ⟨w1, sL, sb1⟩, locals₁, mem))
+    (hEval2 : evalPrimitiveOperand bodyLocals locals₁ mem rhs =
+      .ok (.scalar ⟨w2, sR, sb2⟩, locals₂, mem))
+    (hEnv2 : mirAbsEnvDenote bodyLocals env₂ locals₂)
+    (hAbs : (if mirTySupportedBeq (.int w1 sL) dstTy = true then
+        some (if sL then .sint w1 (AbsVal.topInit (bitWidthComp w1))
+              else .uint w1 (AbsVal.topInit (bitWidthComp w1)), env₂)
+      else none) = some (resSlot, env')) :
+    ∃ v locals',
+      evalRvalue bodyLocals locals mem dstTy (.binaryOp op lhs rhs) = .ok (v, locals', mem) ∧
+      checkVal v dstTy = true ∧
+      resSlot.denote dstTy locals' (.immediate (some v)) ∧
+      mirAbsEnvDenote bodyLocals env' locals' := by
+  cases hC : mirTySupportedBeq (.int w1 sL) dstTy with
+  | false => rw [hC] at hAbs; exact False.elim (option_none_ne_some hAbs)
+  | true =>
+    rw [hC] at hAbs
+    have hDst := (mirTy_eq_of_supportedBeq hC).symm
+    subst hDst
+    injection hAbs with hPair
+    have hSl := congrArg Prod.fst hPair.symm
+    have hEn := congrArg Prod.snd hPair.symm
+    dsimp only at hSl hEn
+    subst hSl; subst hEn
+    cases evalBinOp_shift_wrapping (op := op) (w := w1) (rw_ := w2)
+        (sL := sL) (sR := sR) (b1 := sb1) (b2 := sb2) hOpTag with
+    | intro res hRes =>
+      refine ⟨.scalar ⟨w1, sL, res⟩, locals₂, ?_, ?_, ?_, hEnv2⟩
+      · dsimp only [evalRvalue]
+        rw [hEval1]; dsimp only; rw [hEval2]; dsimp only; rw [hRes.1]
+      · cases sL with
+        | false => exact checkVal_uint_of_lt hRes.2
+        | true => exact checkVal_sint_of_lt hRes.2
+      · cases sL with
+        | false => exact ⟨rfl, rfl, rfl, hRes.2, absVal_topInit_sound hRes.2⟩
+        | true => exact ⟨rfl, rfl, rfl, hRes.2, absVal_topInit_sound hRes.2⟩
+
+private theorem binaryOp_shift_unck_finish {bodyLocals : List MirTy}
+    {env₂ env' : MirAbsEnv} {locals locals₁ locals₂ : List LocalSlot}
+    {mem : MemoryState} {dstTy : MirTy} {op : BinOp} {lhs rhs : Operand}
+    {w1 w2 : IntWidth} {sL sR : Bool} {sb1 sb2 : BitVec 128}
+    {a2 : AbsVal} {resSlot : MirAbsSlot}
+    (hOpTag : op = .shlUnchecked ∨ op = .shrUnchecked)
+    (ha2 : a2.denote (bitWidthComp w2) (some sb2.toNat))
+    (hEval1 : evalPrimitiveOperand bodyLocals locals mem lhs =
+      .ok (.scalar ⟨w1, sL, sb1⟩, locals₁, mem))
+    (hEval2 : evalPrimitiveOperand bodyLocals locals₁ mem rhs =
+      .ok (.scalar ⟨w2, sR, sb2⟩, locals₂, mem))
+    (hEnv2 : mirAbsEnvDenote bodyLocals env₂ locals₂)
+    (hAbs : (if (mirTySupportedBeq (.int w1 sL) dstTy &&
+        AbsVal.shiftInBounds (bitWidthComp w1) (bitWidthComp w2) a2) = true then
+        some (if sL then .sint w1 (AbsVal.topInit (bitWidthComp w1))
+              else .uint w1 (AbsVal.topInit (bitWidthComp w1)), env₂)
+      else none) = some (resSlot, env')) :
+    ∃ v locals',
+      evalRvalue bodyLocals locals mem dstTy (.binaryOp op lhs rhs) = .ok (v, locals', mem) ∧
+      checkVal v dstTy = true ∧
+      resSlot.denote dstTy locals' (.immediate (some v)) ∧
+      mirAbsEnvDenote bodyLocals env' locals' := by
+  cases hC : mirTySupportedBeq (.int w1 sL) dstTy &&
+      AbsVal.shiftInBounds (bitWidthComp w1) (bitWidthComp w2) a2 with
+  | false => rw [hC] at hAbs; exact False.elim (option_none_ne_some hAbs)
+  | true =>
+    rw [hC] at hAbs
+    have hDst := (mirTy_eq_of_supportedBeq (bool_and_true_left hC)).symm
+    have hInB := shiftInBounds_lt (bool_and_true_right hC) ha2
+    subst hDst
+    injection hAbs with hPair
+    have hSl := congrArg Prod.fst hPair.symm
+    have hEn := congrArg Prod.snd hPair.symm
+    dsimp only at hSl hEn
+    subst hSl; subst hEn
+    cases evalBinOp_shift_unchecked (op := op) (w := w1) (rw_ := w2)
+        (sL := sL) (sR := sR) (b1 := sb1) (b2 := sb2) hOpTag hInB with
+    | intro res hRes =>
+      refine ⟨.scalar ⟨w1, sL, res⟩, locals₂, ?_, ?_, ?_, hEnv2⟩
+      · dsimp only [evalRvalue]
+        rw [hEval1]; dsimp only; rw [hEval2]; dsimp only; rw [hRes.1]
+      · cases sL with
+        | false => exact checkVal_uint_of_lt hRes.2
+        | true => exact checkVal_sint_of_lt hRes.2
+      · cases sL with
+        | false => exact ⟨rfl, rfl, rfl, hRes.2, absVal_topInit_sound hRes.2⟩
+        | true => exact ⟨rfl, rfl, rfl, hRes.2, absVal_topInit_sound hRes.2⟩
+
+private theorem binaryOp_sint_div_rem_finish {bodyLocals : List MirTy}
+    {env₂ env' : MirAbsEnv} {locals locals₁ locals₂ : List LocalSlot}
+    {mem : MemoryState} {dstTy : MirTy} {op : BinOp} {lhs rhs : Operand}
+    {w1 w2 : IntWidth} {sb1 sb2 : BitVec 128}
+    {a1 a2 : AbsVal} {resSlot : MirAbsSlot}
+    (hOpTag : op = .div ∨ op = .rem)
+    (hLt1 : sb1.toNat < modPow2 (bitWidthComp w1))
+    (hLt2 : sb2.toNat < modPow2 (bitWidthComp w2))
+    (ha1 : a1.denote (bitWidthComp w1) (some sb1.toNat))
+    (ha2 : a2.denote (bitWidthComp w2) (some sb2.toNat))
+    (hEval1 : evalPrimitiveOperand bodyLocals locals mem lhs =
+      .ok (.scalar ⟨w1, true, sb1⟩, locals₁, mem))
+    (hEval2 : evalPrimitiveOperand bodyLocals locals₁ mem rhs =
+      .ok (.scalar ⟨w2, true, sb2⟩, locals₂, mem))
+    (hEnv2 : mirAbsEnvDenote bodyLocals env₂ locals₂)
+    (hAbs : (if (intWidthBeqComp w1 w2 &&
+        mirTySupportedBeq (.int w1 true) dstTy &&
+        AbsVal.safeSignedDiv (bitWidthComp w1) a1 a2) = true then
+        some (.sint w1 (AbsVal.topInit (bitWidthComp w1)), env₂)
+      else none) = some (resSlot, env')) :
+    ∃ v locals',
+      evalRvalue bodyLocals locals mem dstTy (.binaryOp op lhs rhs) = .ok (v, locals', mem) ∧
+      checkVal v dstTy = true ∧
+      resSlot.denote dstTy locals' (.immediate (some v)) ∧
+      mirAbsEnvDenote bodyLocals env' locals' := by
+  cases hC : intWidthBeqComp w1 w2 &&
+      mirTySupportedBeq (.int w1 true) dstTy &&
+      AbsVal.safeSignedDiv (bitWidthComp w1) a1 a2 with
+  | false => rw [hC] at hAbs; exact False.elim (option_none_ne_some hAbs)
+  | true =>
+    rw [hC] at hAbs
+    have h12 := bool_and_true_left hC
+    have hwEq := intWidth_eq_of_beqComp (bool_and_true_left h12)
+    have hDst := (mirTy_eq_of_supportedBeq (bool_and_true_right h12)).symm
+    subst hwEq; subst hDst
+    have hSafe := safeSignedDiv_bounds (bool_and_true_right hC) ha1 ha2
+    injection hAbs with hPair
+    have hSl := congrArg Prod.fst hPair.symm
+    have hEn := congrArg Prod.snd hPair.symm
+    dsimp only at hSl hEn
+    subst hSl; subst hEn
+    cases evalBinOp_sint_div_rem (op := op) hOpTag hLt1 hLt2 hSafe.1 hSafe.2 with
+    | intro res hRes =>
+      refine ⟨.scalar ⟨w1, true, res⟩, locals₂, ?_,
+        checkVal_sint_of_lt hRes.2,
+        ⟨rfl, rfl, rfl, hRes.2, absVal_topInit_sound hRes.2⟩, hEnv2⟩
+      dsimp only [evalRvalue]
+      rw [hEval1]; dsimp only; rw [hEval2]; dsimp only; rw [hRes.1]
+
+private theorem binaryOp_sint_cmp_finish {bodyLocals : List MirTy}
+    {env₁ env₂ env' : MirAbsEnv} {locals locals₁ locals₂ : List LocalSlot}
+    {mem : MemoryState} {dstTy : MirTy} {op : BinOp} {lhs rhs : Operand}
+    {w1 w2 : IntWidth} {sb1 sb2 : BitVec 128}
+    {a1 a2 : AbsVal} {srcL? srcR? : Option LocalId} {resSlot : MirAbsSlot}
+    (hCmpTag : op = .eq ∨ op = .ne ∨ op = .lt ∨ op = .le ∨ op = .gt ∨ op = .ge)
+    (hLt1 : sb1.toNat < modPow2 (bitWidthComp w1))
+    (hLt2 : sb2.toNat < modPow2 (bitWidthComp w2))
+    (ha1 : a1.denote (bitWidthComp w1) (some sb1.toNat))
+    (ha2 : a2.denote (bitWidthComp w2) (some sb2.toNat))
+    (hSrcL : match srcL? with | none => True | some r => localSintNat? locals₁ r w1 = some sb1.toNat)
+    (hSrcR : match srcR? with | none => True | some r => localSintNat? locals₂ r w2 = some sb2.toNat)
+    (hOp2 : evalOperandAbs bodyLocals env₁ rhs = some (.sint w2 a2 srcR?, env₂))
+    (hEval1 : evalPrimitiveOperand bodyLocals locals mem lhs =
+      .ok (.scalar ⟨w1, true, sb1⟩, locals₁, mem))
+    (hEval2 : evalPrimitiveOperand bodyLocals locals₁ mem rhs =
+      .ok (.scalar ⟨w2, true, sb2⟩, locals₂, mem))
+    (hEnv2 : mirAbsEnvDenote bodyLocals env₂ locals₂)
+    (hAbs : (if (intWidthBeqComp w1 w2 && mirTySupportedBeq .bool dstTy) = true then
+        some (.bool (mkBoolAbs (decideSignedCmpAbs op (bitWidthComp w1) a1 a2)
+          (if operandIsPure lhs && operandIsPure rhs then
+            synthSignedCmpGuard op w1 srcL? srcR? a1 a2
+           else .none)), env₂)
+      else none) = some (resSlot, env')) :
+    ∃ v locals',
+      evalRvalue bodyLocals locals mem dstTy (.binaryOp op lhs rhs) = .ok (v, locals', mem) ∧
+      checkVal v dstTy = true ∧
+      resSlot.denote dstTy locals' (.immediate (some v)) ∧
+      mirAbsEnvDenote bodyLocals env' locals' := by
+  cases hC : intWidthBeqComp w1 w2 && mirTySupportedBeq .bool dstTy with
+  | false => rw [hC] at hAbs; exact False.elim (option_none_ne_some hAbs)
+  | true =>
+    rw [hC] at hAbs
+    have hwEq := intWidth_eq_of_beqComp (bool_and_true_left hC)
+    have hDst := (mirTy_eq_of_supportedBeq (bool_and_true_right hC)).symm
+    subst hwEq; subst hDst
+    injection hAbs with hPair
+    injection hPair with hSl hEn
+    subst resSlot; subst env'
+    cases hPure : operandIsPure lhs && operandIsPure rhs with
+    | true =>
+      have hLoc2Eq : locals₂ = locals₁ :=
+        evalOperandAbs_pure_locals_eq (bool_and_true_right hPure) hEval2 hOp2
+      rw [← hLoc2Eq] at hSrcL
+      cases evalSignedCmp_bool_sound (op := op) (srcL? := srcL?) (srcR? := srcR?)
+          hLt1 hLt2 ha1 ha2 hSrcL hSrcR hCmpTag with
+      | intro resB hB =>
+        refine ⟨.bool resB, locals₂, ?_, rfl, ⟨rfl, ?_⟩, hEnv2⟩
+        · dsimp only [evalRvalue]
+          rw [hEval1]; dsimp only; rw [hEval2]; dsimp only; rw [hB.1]
+        · rw [ite_bool_true_t (c := true) rfl]; exact hB.2.1
+    | false =>
+      cases evalSignedCmp_bool_sound (op := op) (srcL? := none) (srcR? := srcR?)
+          hLt1 hLt2 ha1 ha2 True.intro hSrcR hCmpTag with
+      | intro resB hB =>
+        refine ⟨.bool resB, locals₂, ?_, rfl, ⟨rfl, ?_⟩, hEnv2⟩
+        · dsimp only [evalRvalue]
+          rw [hEval1]; dsimp only; rw [hEval2]; dsimp only; rw [hB.1]
+        · rw [ite_bool_false_t (c := false) rfl]; exact hB.2.2
+
+private theorem binaryOp_uint_cmp_finish {bodyLocals : List MirTy}
+    {env₁ env₂ env' : MirAbsEnv} {locals locals₁ locals₂ : List LocalSlot}
+    {mem : MemoryState} {dstTy : MirTy} {op : BinOp} {lhs rhs : Operand}
+    {w1 w2 : IntWidth} {sb1 sb2 : BitVec 128}
+    {a1 a2 : AbsVal} {srcL? srcR? : Option LocalId} {resSlot : MirAbsSlot}
+    (hCmpTag : op = .eq ∨ op = .ne ∨ op = .lt ∨ op = .le ∨ op = .gt ∨ op = .ge)
+    (hLt1 : sb1.toNat < modPow2 (bitWidthComp w1))
+    (hLt2 : sb2.toNat < modPow2 (bitWidthComp w2))
+    (ha1 : a1.denote (bitWidthComp w1) (some sb1.toNat))
+    (ha2 : a2.denote (bitWidthComp w2) (some sb2.toNat))
+    (hSrcL : match srcL? with | none => True | some r => localUintNat? locals₁ r w1 = some sb1.toNat)
+    (hSrcR : match srcR? with | none => True | some r => localUintNat? locals₂ r w2 = some sb2.toNat)
+    (hOp2 : evalOperandAbs bodyLocals env₁ rhs = some (.uint w2 a2 srcR?, env₂))
+    (hEval1 : evalPrimitiveOperand bodyLocals locals mem lhs =
+      .ok (.scalar ⟨w1, false, sb1⟩, locals₁, mem))
+    (hEval2 : evalPrimitiveOperand bodyLocals locals₁ mem rhs =
+      .ok (.scalar ⟨w2, false, sb2⟩, locals₂, mem))
+    (hEnv2 : mirAbsEnvDenote bodyLocals env₂ locals₂)
+    (hAbs : (if (intWidthBeqComp w1 w2 && mirTySupportedBeq .bool dstTy) = true then
+        some (.bool (mkBoolAbs (decideCmpAbs op (bitWidthComp w1) a1 a2)
+          (if operandIsPure lhs && operandIsPure rhs then
+            synthCmpGuard op w1 srcL? srcR? a1 a2
+           else .none)), env₂)
+      else none) = some (resSlot, env')) :
+    ∃ v locals',
+      evalRvalue bodyLocals locals mem dstTy (.binaryOp op lhs rhs) = .ok (v, locals', mem) ∧
+      checkVal v dstTy = true ∧
+      resSlot.denote dstTy locals' (.immediate (some v)) ∧
+      mirAbsEnvDenote bodyLocals env' locals' := by
+  cases hC : intWidthBeqComp w1 w2 && mirTySupportedBeq .bool dstTy with
+  | false => rw [hC] at hAbs; exact False.elim (option_none_ne_some hAbs)
+  | true =>
+    rw [hC] at hAbs
+    have hwEq := intWidth_eq_of_beqComp (bool_and_true_left hC)
+    have hDst := (mirTy_eq_of_supportedBeq (bool_and_true_right hC)).symm
+    subst hwEq; subst hDst
+    injection hAbs with hPair
+    injection hPair with hSl hEn
+    subst resSlot; subst env'
+    cases hPure : operandIsPure lhs && operandIsPure rhs with
+    | true =>
+      have hLoc2Eq : locals₂ = locals₁ :=
+        evalOperandAbs_pure_locals_eq (bool_and_true_right hPure) hEval2 hOp2
+      rw [← hLoc2Eq] at hSrcL
+      cases evalCmp_bool_sound (op := op) (srcL? := srcL?) (srcR? := srcR?)
+          hLt1 hLt2 ha1 ha2 hSrcL hSrcR hCmpTag with
+      | intro resB hB =>
+        refine ⟨.bool resB, locals₂, ?_, rfl, ⟨rfl, ?_⟩, hEnv2⟩
+        · dsimp only [evalRvalue]
+          rw [hEval1]; dsimp only; rw [hEval2]; dsimp only; rw [hB.1]
+        · rw [ite_bool_true_t (c := true) rfl]; exact hB.2.1
+    | false =>
+      cases evalCmp_bool_sound (op := op) (srcL? := none) (srcR? := srcR?)
+          hLt1 hLt2 ha1 ha2 True.intro hSrcR hCmpTag with
+      | intro resB hB =>
+        refine ⟨.bool resB, locals₂, ?_, rfl, ⟨rfl, ?_⟩, hEnv2⟩
+        · dsimp only [evalRvalue]
+          rw [hEval1]; dsimp only; rw [hEval2]; dsimp only; rw [hB.1]
+        · rw [ite_bool_false_t (c := false) rfl]; exact hB.2.2
+
 private theorem evalRvalueAbs_binaryOp_sint_sound {bodyLocals : List MirTy}
     {env env₁ env' : MirAbsEnv} {locals : List LocalSlot} {mem : MemoryState}
     {dstTy : MirTy} {op : BinOp} {lhs rhs : Operand}
@@ -1921,12 +2313,11 @@ private theorem evalRvalueAbs_binaryOp_sint_sound {bodyLocals : List MirTy}
   rw [hOp1] at hAbs
   dsimp only at hAbs
   cases hOp2 : evalOperandAbs bodyLocals env₁ rhs with
-  | none => rw [hOp2] at hAbs; nomatch hAbs
+  | none => rw [hOp2] at hAbs; exact False.elim (option_none_ne_some hAbs)
   | some p2 =>
     cases p2 with | mk av2 env₂ =>
     rw [hOp2] at hAbs
     cases av2 with
-    | bool _ | unit => nomatch hAbs
     | uint w2 a2 _ =>
       cases evalOperandAbs_primitive_sound (mem := mem) hEnv hOp1 rfl with
       | intro v1 hv1 =>
@@ -1934,98 +2325,15 @@ private theorem evalRvalueAbs_binaryOp_sint_sound {bodyLocals : List MirTy}
         cases evalOperandAbs_primitive_sound (mem := mem) hR1.2.2 hOp2 rfl with
         | intro v2 hv2 =>
           cases hv2 with | intro locals₂ hR2 =>
-          cases v1 with
-          | scalar sv1 =>
-            cases v2 with
-            | scalar sv2 =>
-              cases sv1 with | mk sw1 ss1 sb1 =>
-              cases sv2 with | mk sw2 ss2 sb2 =>
-              have hW1 : sw1 = w1 := hR1.2.1.2.2.1
-              have hS1 : ss1 = true := hR1.2.1.2.2.2.1
-              have hW2 : sw2 = w2 := hR2.2.1.2.2.1
-              have hS2 : ss2 = false := hR2.2.1.2.2.2.1
-              have ha2 := hR2.2.1.2.2.2.2.2.1
-              dsimp only at ha2
-              subst sw1; subst ss1; subst sw2; subst ss2
-              cases op with
-              | shl | shr =>
-                dsimp only at hAbs
-                cases hC : mirTySupportedBeq (.int w1 true) dstTy with
-                | false => rw [hC] at hAbs; nomatch hAbs
-                | true =>
-                  rw [hC] at hAbs
-                  have hDst := (mirTy_eq_of_supportedBeq hC).symm
-                  subst hDst
-                  injection hAbs with hPair
-                  have hSl := congrArg Prod.fst hPair.symm
-                  have hEn := congrArg Prod.snd hPair.symm
-                  dsimp only at hSl hEn
-                  subst hSl; subst hEn
-                  have hGo : ∀ (op' : BinOp), (op' = .shl ∨ op' = .shr) →
-                      ∃ v locals',
-                        evalRvalue bodyLocals locals mem (.int w1 true)
-                          (.binaryOp op' lhs rhs) = .ok (v, locals', mem) ∧
-                        checkVal v (.int w1 true) = true ∧
-                        (MirAbsSlot.sint w1 (AbsVal.topInit (bitWidthComp w1))).denote
-                          (.int w1 true) locals' (.immediate (some v)) ∧
-                        mirAbsEnvDenote bodyLocals env' locals' := by
-                    intro op' hOp'
-                    cases evalBinOp_shift_wrapping (op := op') (w := w1) (rw_ := w2)
-                        (sL := true) (sR := false) (b1 := sb1) (b2 := sb2) hOp' with
-                    | intro res hRes =>
-                      refine ⟨.scalar ⟨w1, true, res⟩, locals₂, ?_,
-                        checkVal_sint_of_lt hRes.2,
-                        ⟨rfl, rfl, rfl, hRes.2, absVal_topInit_sound hRes.2⟩, hR2.2.2⟩
-                      dsimp only [evalRvalue]
-                      rw [hR1.1]; dsimp only; rw [hR2.1]; dsimp only; rw [hRes.1]
-                  exact hGo _ (by first | exact Or.inl rfl | exact Or.inr rfl)
-              | shlUnchecked | shrUnchecked =>
-                dsimp only at hAbs
-                cases hC : mirTySupportedBeq (.int w1 true) dstTy &&
-                    AbsVal.shiftInBounds (bitWidthComp w1) (bitWidthComp w2) a2 with
-                | false => rw [hC] at hAbs; nomatch hAbs
-                | true =>
-                  rw [hC] at hAbs
-                  have hDst := (mirTy_eq_of_supportedBeq (bool_and_true_left hC)).symm
-                  have hInB := shiftInBounds_lt (bool_and_true_right hC) ha2
-                  subst hDst
-                  injection hAbs with hPair
-                  have hSl := congrArg Prod.fst hPair.symm
-                  have hEn := congrArg Prod.snd hPair.symm
-                  dsimp only at hSl hEn
-                  subst hSl; subst hEn
-                  have hGo : ∀ (op' : BinOp), (op' = .shlUnchecked ∨ op' = .shrUnchecked) →
-                      ∃ v locals',
-                        evalRvalue bodyLocals locals mem (.int w1 true)
-                          (.binaryOp op' lhs rhs) = .ok (v, locals', mem) ∧
-                        checkVal v (.int w1 true) = true ∧
-                        (MirAbsSlot.sint w1 (AbsVal.topInit (bitWidthComp w1))).denote
-                          (.int w1 true) locals' (.immediate (some v)) ∧
-                        mirAbsEnvDenote bodyLocals env' locals' := by
-                    intro op' hOp'
-                    cases evalBinOp_shift_unchecked (op := op') (w := w1) (rw_ := w2)
-                        (sL := true) (sR := false) (b1 := sb1) (b2 := sb2) hOp' hInB with
-                    | intro res hRes =>
-                      refine ⟨.scalar ⟨w1, true, res⟩, locals₂, ?_,
-                        checkVal_sint_of_lt hRes.2,
-                        ⟨rfl, rfl, rfl, hRes.2, absVal_topInit_sound hRes.2⟩, hR2.2.2⟩
-                      dsimp only [evalRvalue]
-                      rw [hR1.1]; dsimp only; rw [hR2.1]; dsimp only; rw [hRes.1]
-                  exact hGo _ (by
-                    first
-                    | exact Or.inl rfl
-                    | exact Or.inr rfl)
-              | _ => nomatch hAbs
-            | ptr _ | bool _ | char _ | ordering _ | unit
-            | slicePtr _ _ | rangeTo _ | rangeFrom _ | array _
-            | enumVal _ _ | tuple _ | bytes _ | optionVal _ | range _ _
-            | boxPtr _ _ | vec _ _ _ | adtVal _ _ =>
-              exact False.elim hR2.2.1.2.2
-          | ptr _ | bool _ | char _ | ordering _ | unit
-          | slicePtr _ _ | rangeTo _ | rangeFrom _ | array _
-          | enumVal _ _ | tuple _ | bytes _ | optionVal _ | range _ _
-          | boxPtr _ _ | vec _ _ _ | adtVal _ _ =>
-            exact False.elim hR1.2.1.2.2
+          let ⟨_, _, sb1, hv1Eq, _, _, _⟩ := denote_sint_elim hR1.2.1
+          let ⟨_, _, sb2, hv2Eq, _, ha2, _⟩ := denote_uint_elim hR2.2.1
+          subst hv1Eq; subst hv2Eq
+          cases op with
+          | shl => exact binaryOp_shift_wrap_finish (Or.inl rfl) hR1.1 hR2.1 hR2.2.2 hAbs
+          | shr => exact binaryOp_shift_wrap_finish (Or.inr rfl) hR1.1 hR2.1 hR2.2.2 hAbs
+          | shlUnchecked => exact binaryOp_shift_unck_finish (Or.inl rfl) ha2 hR1.1 hR2.1 hR2.2.2 hAbs
+          | shrUnchecked => exact binaryOp_shift_unck_finish (Or.inr rfl) ha2 hR1.1 hR2.1 hR2.2.2 hAbs
+          | _ => exact False.elim (option_none_ne_some hAbs)
     | sint w2 a2 srcR? =>
       cases evalOperandAbs_primitive_sound (mem := mem) hEnv hOp1 rfl with
       | intro v1 hv1 =>
@@ -2033,389 +2341,1026 @@ private theorem evalRvalueAbs_binaryOp_sint_sound {bodyLocals : List MirTy}
         cases evalOperandAbs_primitive_sound (mem := mem) hR1.2.2 hOp2 rfl with
         | intro v2 hv2 =>
           cases hv2 with | intro locals₂ hR2 =>
-          cases v1 with
-          | scalar sv1 =>
-            cases v2 with
-            | scalar sv2 =>
-              cases sv1 with | mk sw1 ss1 sb1 =>
-              cases sv2 with | mk sw2 ss2 sb2 =>
-              have hInit1 := hR1.2.1.2.1
-              have hW1 : sw1 = w1 := hR1.2.1.2.2.1
-              have hS1 : ss1 = true := hR1.2.1.2.2.2.1
-              have hLt1 := hR1.2.1.2.2.2.2.1
-              have ha1 := hR1.2.1.2.2.2.2.2.1
-              have hSrcL := hR1.2.1.2.2.2.2.2.2
-              have hInit2 := hR2.2.1.2.1
-              have hW2 : sw2 = w2 := hR2.2.1.2.2.1
-              have hS2 : ss2 = true := hR2.2.1.2.2.2.1
-              have hLt2 := hR2.2.1.2.2.2.2.1
-              have ha2 := hR2.2.1.2.2.2.2.2.1
-              have hSrcR := hR2.2.1.2.2.2.2.2.2
-              dsimp only at hLt1 ha1 hSrcL hLt2 ha2 hSrcR
-              subst sw1; subst ss1; subst sw2; subst ss2
-              have hWrapFinishS :
-                  ∀ (n : Nat) (aRes : AbsVal),
-                    n < modPow2 (bitWidthComp w1) →
-                    aRes.denote (bitWidthComp w1) (some n) →
-                    evalBinOp op (.scalar ⟨w1, true, sb1⟩)
-                      (.scalar ⟨w2, true, sb2⟩) =
-                      .ok (.scalar ⟨w1, true, BitVec.ofNat 128 n⟩) →
-                    dstTy = .int w1 true →
-                    resSlot = .sint w1 aRes →
-                    env' = env₂ →
-                    ∃ v locals',
-                      evalRvalue bodyLocals locals mem dstTy
-                        (.binaryOp op lhs rhs) = .ok (v, locals', mem) ∧
-                      checkVal v dstTy = true ∧
-                      resSlot.denote dstTy locals' (.immediate (some v)) ∧
-                      mirAbsEnvDenote bodyLocals env' locals' := by
-                intro n aRes hNlt hADen hBin hDst hSl hEn
-                subst hDst; subst hSl; subst hEn
-                have hN128 : n < Nat.pow 2 128 :=
-                  Nat.lt_of_lt_of_le hNlt (modPow2_bitWidth_le_128 w1)
-                have hToNat : (BitVec.ofNat 128 n).toNat = n :=
-                  bitVec_toNat_ofNat_lt hN128
-                refine ⟨.scalar ⟨w1, true, BitVec.ofNat 128 n⟩,
-                  locals₂, ?_, ?_, ?_, hR2.2.2⟩
+          let ⟨_, hInit1, sb1, hv1Eq, hLt1, ha1, hSrcL⟩ := denote_sint_elim hR1.2.1
+          let ⟨_, hInit2, sb2, hv2Eq, hLt2, ha2, hSrcR⟩ := denote_sint_elim hR2.2.1
+          subst hv1Eq; subst hv2Eq
+          cases op with
+          | add =>
+            dsimp only at hAbs
+            cases hC : intWidthBeqComp w1 w2 &&
+                mirTySupportedBeq (.int w1 true) dstTy with
+            | false => rw [hC] at hAbs; exact False.elim (option_none_ne_some hAbs)
+            | true =>
+              rw [hC] at hAbs
+              have hwEq := intWidth_eq_of_beqComp (bool_and_true_left hC)
+              have hDst := (mirTy_eq_of_supportedBeq (bool_and_true_right hC)).symm
+              subst hwEq
+              injection hAbs with hPair
+              exact binaryOp_scalar_finish hR1.1 hR2.1 hR2.2.2 _ _
+                (nat_mod_lt _ (modPow2_pos _))
+                (absVal_addWrap_sound (bitWidthComp_valid w1) ha1 ha2 hInit1 hInit2)
+                (evalBinOp_sint_add hLt1 hLt2)
+                hDst (congrArg Prod.fst hPair.symm)
+                (congrArg Prod.snd hPair.symm)
+          | addUnchecked =>
+            dsimp only at hAbs
+            cases hC : intWidthBeqComp w1 w2 &&
+                mirTySupportedBeq (.int w1 true) dstTy &&
+                AbsVal.noSignedOverflowAdd (bitWidthComp w1) a1 a2 with
+            | false => rw [hC] at hAbs; exact False.elim (option_none_ne_some hAbs)
+            | true =>
+              rw [hC] at hAbs
+              have h12 := bool_and_true_left hC
+              have hwEq := intWidth_eq_of_beqComp (bool_and_true_left h12)
+              have hDst := (mirTy_eq_of_supportedBeq (bool_and_true_right h12)).symm
+              have hNoOv := bool_and_true_right hC
+              subst hwEq
+              have hBnds := noSignedOverflowAdd_bounds hNoOv ha1 ha2
+              injection hAbs with hPair
+              exact binaryOp_scalar_finish hR1.1 hR2.1 hR2.2.2 _ _
+                (nat_mod_lt _ (modPow2_pos _))
+                (absVal_addWrap_sound (bitWidthComp_valid w1) ha1 ha2 hInit1 hInit2)
+                (evalBinOp_sint_addUnchecked hLt1 hLt2 hBnds.1 hBnds.2)
+                hDst (congrArg Prod.fst hPair.symm)
+                (congrArg Prod.snd hPair.symm)
+          | sub =>
+            dsimp only at hAbs
+            cases hC : intWidthBeqComp w1 w2 &&
+                mirTySupportedBeq (.int w1 true) dstTy with
+            | false => rw [hC] at hAbs; exact False.elim (option_none_ne_some hAbs)
+            | true =>
+              rw [hC] at hAbs
+              have hwEq := intWidth_eq_of_beqComp (bool_and_true_left hC)
+              have hDst := (mirTy_eq_of_supportedBeq (bool_and_true_right hC)).symm
+              subst hwEq
+              injection hAbs with hPair
+              exact binaryOp_scalar_finish hR1.1 hR2.1 hR2.2.2 _ _
+                (nat_mod_lt _ (modPow2_pos _))
+                (absVal_subWrap_sound (bitWidthComp_valid w1) ha1 ha2 hInit1 hInit2)
+                (evalBinOp_sint_sub hLt1 hLt2)
+                hDst (congrArg Prod.fst hPair.symm)
+                (congrArg Prod.snd hPair.symm)
+          | subUnchecked =>
+            dsimp only at hAbs
+            cases hC : intWidthBeqComp w1 w2 &&
+                mirTySupportedBeq (.int w1 true) dstTy &&
+                AbsVal.noSignedOverflowSub (bitWidthComp w1) a1 a2 with
+            | false => rw [hC] at hAbs; exact False.elim (option_none_ne_some hAbs)
+            | true =>
+              rw [hC] at hAbs
+              have h12 := bool_and_true_left hC
+              have hwEq := intWidth_eq_of_beqComp (bool_and_true_left h12)
+              have hDst := (mirTy_eq_of_supportedBeq (bool_and_true_right h12)).symm
+              have hNoOv := bool_and_true_right hC
+              subst hwEq
+              have hBnds := noSignedOverflowSub_bounds hNoOv ha1 ha2
+              injection hAbs with hPair
+              exact binaryOp_scalar_finish hR1.1 hR2.1 hR2.2.2 _ _
+                (nat_mod_lt _ (modPow2_pos _))
+                (absVal_subWrap_sound (bitWidthComp_valid w1) ha1 ha2 hInit1 hInit2)
+                (evalBinOp_sint_subUnchecked hLt1 hLt2 hBnds.1 hBnds.2)
+                hDst (congrArg Prod.fst hPair.symm)
+                (congrArg Prod.snd hPair.symm)
+          | mul =>
+            dsimp only at hAbs
+            cases hC : intWidthBeqComp w1 w2 &&
+                mirTySupportedBeq (.int w1 true) dstTy with
+            | false => rw [hC] at hAbs; exact False.elim (option_none_ne_some hAbs)
+            | true =>
+              rw [hC] at hAbs
+              have hwEq := intWidth_eq_of_beqComp (bool_and_true_left hC)
+              have hDst := (mirTy_eq_of_supportedBeq (bool_and_true_right hC)).symm
+              subst hwEq; subst hDst
+              injection hAbs with hPair
+              have hSl := congrArg Prod.fst hPair.symm
+              have hEn := congrArg Prod.snd hPair.symm
+              dsimp only at hSl hEn
+              subst hSl; subst hEn
+              cases evalBinOp_int_mul (w := w1) (s := true) (b1 := sb1) (b2 := sb2) with
+              | intro res hRes =>
+                refine ⟨.scalar ⟨w1, true, res⟩, locals₂, ?_,
+                  checkVal_sint_of_lt hRes.2,
+                  ⟨rfl, rfl, rfl, hRes.2, absVal_topInit_sound hRes.2⟩, hR2.2.2⟩
+                dsimp only [evalRvalue]
+                rw [hR1.1]; dsimp only; rw [hR2.1]; dsimp only; rw [hRes.1]
+          | bitAnd =>
+            dsimp only at hAbs
+            cases hC : intWidthBeqComp w1 w2 &&
+                mirTySupportedBeq (.int w1 true) dstTy with
+            | false => rw [hC] at hAbs; exact False.elim (option_none_ne_some hAbs)
+            | true =>
+              rw [hC] at hAbs
+              have hwEq := intWidth_eq_of_beqComp (bool_and_true_left hC)
+              have hDst := (mirTy_eq_of_supportedBeq (bool_and_true_right hC)).symm
+              subst hwEq
+              injection hAbs with hPair
+              have hLtAnd : Nat.land sb1.toNat sb2.toNat < modPow2 (bitWidthComp w1) :=
+                lt_modPow2_of_bitAt_zero (fun k hk => by
+                  rw [bitAt_land, bitAt_zero_ge_of_lt_modPow2 hLt1 k hk]; rfl)
+              exact binaryOp_scalar_finish hR1.1 hR2.1 hR2.2.2 _ _ hLtAnd
+                (absVal_bitAnd_sound (bitWidthComp_valid w1) ha1 ha2 hInit1 hInit2)
+                (evalBinOp_sint_bitAnd hLt1 hLt2)
+                hDst (congrArg Prod.fst hPair.symm)
+                (congrArg Prod.snd hPair.symm)
+          | bitOr =>
+            dsimp only at hAbs
+            cases hC : intWidthBeqComp w1 w2 &&
+                mirTySupportedBeq (.int w1 true) dstTy with
+            | false => rw [hC] at hAbs; exact False.elim (option_none_ne_some hAbs)
+            | true =>
+              rw [hC] at hAbs
+              have hwEq := intWidth_eq_of_beqComp (bool_and_true_left hC)
+              have hDst := (mirTy_eq_of_supportedBeq (bool_and_true_right hC)).symm
+              subst hwEq
+              injection hAbs with hPair
+              have hLtOr : Nat.lor sb1.toNat sb2.toNat < modPow2 (bitWidthComp w1) :=
+                lt_modPow2_of_bitAt_zero (fun k hk => by
+                  rw [bitAt_lor, bitAt_zero_ge_of_lt_modPow2 hLt1 k hk,
+                      bitAt_zero_ge_of_lt_modPow2 hLt2 k hk]; rfl)
+              exact binaryOp_scalar_finish hR1.1 hR2.1 hR2.2.2 _ _ hLtOr
+                (absVal_bitOr_sound (bitWidthComp_valid w1) ha1 ha2 hInit1 hInit2)
+                (evalBinOp_sint_bitOr hLt1 hLt2)
+                hDst (congrArg Prod.fst hPair.symm)
+                (congrArg Prod.snd hPair.symm)
+          | bitXor =>
+            dsimp only at hAbs
+            cases hC : intWidthBeqComp w1 w2 &&
+                mirTySupportedBeq (.int w1 true) dstTy with
+            | false => rw [hC] at hAbs; exact False.elim (option_none_ne_some hAbs)
+            | true =>
+              rw [hC] at hAbs
+              have hwEq := intWidth_eq_of_beqComp (bool_and_true_left hC)
+              have hDst := (mirTy_eq_of_supportedBeq (bool_and_true_right hC)).symm
+              subst hwEq
+              injection hAbs with hPair
+              have hLtXor : Nat.xor sb1.toNat sb2.toNat < modPow2 (bitWidthComp w1) :=
+                lt_modPow2_of_bitAt_zero (fun k hk => by
+                  rw [bitAt_xor, bitAt_zero_ge_of_lt_modPow2 hLt1 k hk,
+                      bitAt_zero_ge_of_lt_modPow2 hLt2 k hk]; rfl)
+              exact binaryOp_scalar_finish hR1.1 hR2.1 hR2.2.2 _ _ hLtXor
+                (absVal_bitXor_sound (bitWidthComp_valid w1) ha1 ha2 hInit1 hInit2)
+                (evalBinOp_sint_bitXor hLt1 hLt2)
+                hDst (congrArg Prod.fst hPair.symm)
+                (congrArg Prod.snd hPair.symm)
+          | shl => exact binaryOp_shift_wrap_finish (Or.inl rfl) hR1.1 hR2.1 hR2.2.2 hAbs
+          | shr => exact binaryOp_shift_wrap_finish (Or.inr rfl) hR1.1 hR2.1 hR2.2.2 hAbs
+          | shlUnchecked => exact binaryOp_shift_unck_finish (Or.inl rfl) ha2 hR1.1 hR2.1 hR2.2.2 hAbs
+          | shrUnchecked => exact binaryOp_shift_unck_finish (Or.inr rfl) ha2 hR1.1 hR2.1 hR2.2.2 hAbs
+          | div => exact binaryOp_sint_div_rem_finish (Or.inl rfl) hLt1 hLt2 ha1 ha2 hR1.1 hR2.1 hR2.2.2 hAbs
+          | rem => exact binaryOp_sint_div_rem_finish (Or.inr rfl) hLt1 hLt2 ha1 ha2 hR1.1 hR2.1 hR2.2.2 hAbs
+          | eq => exact binaryOp_sint_cmp_finish (Or.inl rfl) hLt1 hLt2 ha1 ha2 hSrcL hSrcR hOp2 hR1.1 hR2.1 hR2.2.2 hAbs
+          | ne => exact binaryOp_sint_cmp_finish (Or.inr (Or.inl rfl)) hLt1 hLt2 ha1 ha2 hSrcL hSrcR hOp2 hR1.1 hR2.1 hR2.2.2 hAbs
+          | lt => exact binaryOp_sint_cmp_finish (Or.inr (Or.inr (Or.inl rfl))) hLt1 hLt2 ha1 ha2 hSrcL hSrcR hOp2 hR1.1 hR2.1 hR2.2.2 hAbs
+          | le => exact binaryOp_sint_cmp_finish (Or.inr (Or.inr (Or.inr (Or.inl rfl)))) hLt1 hLt2 ha1 ha2 hSrcL hSrcR hOp2 hR1.1 hR2.1 hR2.2.2 hAbs
+          | gt => exact binaryOp_sint_cmp_finish (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl rfl))))) hLt1 hLt2 ha1 ha2 hSrcL hSrcR hOp2 hR1.1 hR2.1 hR2.2.2 hAbs
+          | ge => exact binaryOp_sint_cmp_finish (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr rfl))))) hLt1 hLt2 ha1 ha2 hSrcL hSrcR hOp2 hR1.1 hR2.1 hR2.2.2 hAbs
+          | _ => exact False.elim (option_none_ne_some hAbs)
+    | _ => exact False.elim (option_none_ne_some hAbs)
+
+private theorem evalRvalueAbs_use_sound {bodyLocals : List MirTy} {env env' : MirAbsEnv}
+    {locals : List LocalSlot} {mem : MemoryState} {dstTy : MirTy}
+    {opnd : Operand} {resSlot : MirAbsSlot}
+    (hEnv : mirAbsEnvDenote bodyLocals env locals)
+    (hAbs : evalRvalueAbs bodyLocals env dstTy (.use opnd) = some (resSlot, env')) :
+    ∃ v locals',
+      evalRvalue bodyLocals locals mem dstTy (.use opnd) = .ok (v, locals', mem) ∧
+      checkVal v dstTy = true ∧
+      resSlot.denote dstTy locals' (.immediate (some v)) ∧
+      mirAbsEnvDenote bodyLocals env' locals' := by
+  dsimp only [evalRvalueAbs] at hAbs
+  cases hOp : evalOperandAbs bodyLocals env opnd with
+  | none => rw [hOp] at hAbs; exact False.elim (option_none_ne_some hAbs)
+  | some p =>
+    cases p with | mk av env₁ =>
+    rw [hOp] at hAbs
+    dsimp only at hAbs
+    cases hTyEqB : mirTySupportedBeq av.mirTy dstTy with
+    | false => rw [hTyEqB] at hAbs; exact False.elim (option_none_ne_some hAbs)
+    | true =>
+      rw [hTyEqB] at hAbs
+      injection hAbs with hPair
+      have hSlotEq : resSlot = av.toSlot := congrArg Prod.fst hPair.symm
+      have hEnvEq : env' = env₁ := congrArg Prod.snd hPair.symm
+      subst hSlotEq; subst hEnvEq
+      have hTyEq := mirTy_eq_of_supportedBeq hTyEqB
+      have hTyRefl : MirTy.beq dstTy dstTy = true :=
+        mirTy_beq_refl_supported (by rw [hTyEq] at hTyEqB; exact hTyEqB)
+      cases evalOperandAbs_sound (mem := mem)
+          (tyOk := fun srcTy => MirTy.beq srcTy dstTy) hEnv hOp with
+      | intro v hv =>
+        cases hv with | intro locals₁ hR =>
+        have hEvalR : evalRvalue bodyLocals locals mem dstTy (.use opnd) =
+            .ok (v, locals₁, mem) := by
+          dsimp only [evalRvalue]
+          rw [hR.1]
+          dsimp only
+          have hNotB : (!MirTy.beq av.mirTy dstTy) = false := by
+            rw [hTyEq, hTyRefl]; rfl
+          rw [ite_bool_false_t hNotB]
+        cases av with
+        | uint w a _ =>
+          dsimp only [MirAbsVal.mirTy] at hTyEq
+          subst hTyEq
+          let ⟨_, _, sb, hvEq, hLt, ha, _⟩ := denote_uint_elim hR.2.1
+          subst hvEq
+          exact ⟨_, locals₁, hEvalR, checkVal_uint_of_lt hLt,
+            ⟨rfl, rfl, rfl, hLt, ha⟩, hR.2.2⟩
+        | sint w a _ =>
+          dsimp only [MirAbsVal.mirTy] at hTyEq
+          subst hTyEq
+          let ⟨_, _, sb, hvEq, hLt, ha, _⟩ := denote_sint_elim hR.2.1
+          subst hvEq
+          exact ⟨_, locals₁, hEvalR, checkVal_sint_of_lt hLt,
+            ⟨rfl, rfl, rfl, hLt, ha⟩, hR.2.2⟩
+        | bool ba =>
+          dsimp only [MirAbsVal.mirTy] at hTyEq
+          subst hTyEq
+          let ⟨_, bv, hvEq, hBaDen⟩ := denote_bool_elim hR.2.1
+          subst hvEq
+          exact ⟨_, locals₁, hEvalR, rfl, ⟨rfl, hBaDen⟩, hR.2.2⟩
+        | unit =>
+          dsimp only [MirAbsVal.mirTy] at hTyEq
+          subst hTyEq
+          have hvEq : v = .unit := hR.2.1.2
+          subst hvEq
+          exact ⟨.unit, locals₁, hEvalR, rfl, ⟨rfl, rfl⟩, hR.2.2⟩
+
+private theorem evalRvalueAbs_unaryOp_sound {bodyLocals : List MirTy} {env env' : MirAbsEnv}
+    {locals : List LocalSlot} {mem : MemoryState} {dstTy : MirTy}
+    {uop : UnOp} {opnd : Operand} {resSlot : MirAbsSlot}
+    (hEnv : mirAbsEnvDenote bodyLocals env locals)
+    (hAbs : evalRvalueAbs bodyLocals env dstTy (.unaryOp uop opnd) = some (resSlot, env')) :
+    ∃ v locals',
+      evalRvalue bodyLocals locals mem dstTy (.unaryOp uop opnd) = .ok (v, locals', mem) ∧
+      checkVal v dstTy = true ∧
+      resSlot.denote dstTy locals' (.immediate (some v)) ∧
+      mirAbsEnvDenote bodyLocals env' locals' := by
+  cases uop with
+  | ptrMetadata => exact False.elim (option_none_ne_some hAbs)
+  | neg =>
+    dsimp only [evalRvalueAbs] at hAbs
+    cases hOp : evalOperandAbs bodyLocals env opnd with
+    | none => rw [hOp] at hAbs; exact False.elim (option_none_ne_some hAbs)
+    | some p =>
+      cases p with | mk av env₁ =>
+      rw [hOp] at hAbs
+      cases av with
+      | sint w a _ =>
+        dsimp only at hAbs
+        cases hTyB : mirTySupportedBeq (.int w true) dstTy with
+        | false => rw [hTyB] at hAbs; exact False.elim (option_none_ne_some hAbs)
+        | true =>
+          rw [hTyB] at hAbs
+          have hDst : dstTy = .int w true := (mirTy_eq_of_supportedBeq hTyB).symm
+          subst hDst
+          injection hAbs with hPair
+          have hSlotEq := congrArg Prod.fst hPair.symm
+          have hEnvEq : env' = env₁ := congrArg Prod.snd hPair.symm
+          subst hSlotEq; subst hEnvEq
+          cases evalOperandAbs_primitive_sound (mem := mem) hEnv hOp rfl with
+          | intro v hv =>
+            cases hv with | intro locals₁ hR =>
+            let ⟨_, hInit, sb, hvEq, hLt, ha, _⟩ := denote_sint_elim hR.2.1
+            subst hvEq
+            have hResLt : wrapVal (bitWidthComp w) (modPow2 (bitWidthComp w) - sb.toNat) <
+                modPow2 (bitWidthComp w) := nat_mod_lt _ (modPow2_pos _)
+            have hRes128 : wrapVal (bitWidthComp w) (modPow2 (bitWidthComp w) - sb.toNat) <
+                Nat.pow 2 128 := Nat.lt_of_lt_of_le hResLt (modPow2_bitWidth_le_128 w)
+            have hToNat :
+                (BitVec.ofNat 128
+                  (wrapVal (bitWidthComp w) (modPow2 (bitWidthComp w) - sb.toNat))).toNat =
+                wrapVal (bitWidthComp w) (modPow2 (bitWidthComp w) - sb.toNat) :=
+              bitVec_toNat_ofNat_lt hRes128
+            have hSubEq :
+                wrapVal (bitWidthComp w) (modPow2 (bitWidthComp w) + 0 - sb.toNat) =
+                wrapVal (bitWidthComp w) (modPow2 (bitWidthComp w) - sb.toNat) := by
+              rw [Nat.add_zero]
+            have h0Den : (AbsVal.const (bitWidthComp w) 0).denote (bitWidthComp w) (some 0) :=
+              absVal_const_sound_lt (bitWidthComp_valid w) (modPow2_pos _)
+            have h0Init : (AbsVal.const (bitWidthComp w) 0).isInit = true :=
+              absVal_const_isInit (bitWidthComp_valid w)
+            have hResDen :
+                (AbsVal.subWrap (bitWidthComp w) (AbsVal.const (bitWidthComp w) 0) a).denote
+                  (bitWidthComp w)
+                  (some (wrapVal (bitWidthComp w) (modPow2 (bitWidthComp w) - sb.toNat))) := by
+              rw [← hSubEq]
+              exact absVal_subWrap_sound (bitWidthComp_valid w) h0Den ha h0Init hInit
+            refine ⟨.scalar ⟨w, true,
+              BitVec.ofNat 128
+                (wrapVal (bitWidthComp w) (modPow2 (bitWidthComp w) - sb.toNat))⟩,
+              locals₁, ?_, ?_, ?_, hR.2.2⟩
+            · dsimp only [evalRvalue]
+              rw [hR.1]; dsimp only; rw [evalUnOp_sint_neg hLt]
+            · apply checkVal_sint_of_lt; rw [hToNat]; exact hResLt
+            · refine ⟨rfl, rfl, rfl, ?_, ?_⟩
+              · rw [hToNat]; exact hResLt
+              · rw [hToNat]; exact hResDen
+      | _ => exact False.elim (option_none_ne_some hAbs)
+  | not =>
+    dsimp only [evalRvalueAbs] at hAbs
+    cases hOp : evalOperandAbs bodyLocals env opnd with
+    | none => rw [hOp] at hAbs; exact False.elim (option_none_ne_some hAbs)
+    | some p =>
+      cases p with | mk av env₁ =>
+      rw [hOp] at hAbs
+      cases av with
+      | unit => exact False.elim (option_none_ne_some hAbs)
+      | uint w a _ =>
+        dsimp only at hAbs
+        cases hTyB : mirTySupportedBeq (.int w false) dstTy with
+        | false => rw [hTyB] at hAbs; exact False.elim (option_none_ne_some hAbs)
+        | true =>
+          rw [hTyB] at hAbs
+          have hDst : dstTy = .int w false := (mirTy_eq_of_supportedBeq hTyB).symm
+          subst hDst
+          injection hAbs with hPair
+          have hSlotEq := congrArg Prod.fst hPair.symm
+          have hEnvEq : env' = env₁ := congrArg Prod.snd hPair.symm
+          subst hSlotEq; subst hEnvEq
+          cases evalOperandAbs_primitive_sound (mem := mem) hEnv hOp rfl with
+          | intro v hv =>
+            cases hv with | intro locals₁ hR =>
+            let ⟨_, hInit, sb, hvEq, hLt, ha, _⟩ := denote_uint_elim hR.2.1
+            subst hvEq
+            have hResLt : Nat.xor sb.toNat (modPow2 (bitWidthComp w) - 1) <
+                modPow2 (bitWidthComp w) :=
+              lt_modPow2_of_bitAt_zero (fun k hk => by
+                rw [bitAt_xor, bitAt_zero_ge_of_lt_modPow2 hLt k hk,
+                    bitAt_modPow2_sub_one]
+                have hF : Nat.blt k (bitWidthComp w) = false := by
+                  cases hB : Nat.blt k (bitWidthComp w) with
+                  | false => rfl
+                  | true => exact False.elim (Nat.not_le_of_gt (lt_of_blt_true hB) hk)
+                rw [hF]; rfl)
+            have hRes128 : Nat.xor sb.toNat (modPow2 (bitWidthComp w) - 1) < Nat.pow 2 128 :=
+              Nat.lt_of_lt_of_le hResLt (modPow2_bitWidth_le_128 w)
+            have hToNat :
+                (BitVec.ofNat 128 (Nat.xor sb.toNat (modPow2 (bitWidthComp w) - 1))).toNat =
+                Nat.xor sb.toNat (modPow2 (bitWidthComp w) - 1) :=
+              bitVec_toNat_ofNat_lt hRes128
+            refine ⟨.scalar ⟨w, false,
+              BitVec.ofNat 128 (Nat.xor sb.toNat (modPow2 (bitWidthComp w) - 1))⟩,
+              locals₁, ?_, ?_, ?_, hR.2.2⟩
+            · dsimp only [evalRvalue]
+              rw [hR.1]; dsimp only; rw [evalUnOp_int_not hLt]
+            · apply checkVal_uint_of_lt; rw [hToNat]; exact hResLt
+            · refine ⟨rfl, rfl, rfl, ?_, ?_⟩
+              · rw [hToNat]; exact hResLt
+              · rw [hToNat]; exact absVal_bitNot_sound (bitWidthComp_valid w) ha hInit
+      | sint w a _ =>
+        dsimp only at hAbs
+        cases hTyB : mirTySupportedBeq (.int w true) dstTy with
+        | false => rw [hTyB] at hAbs; exact False.elim (option_none_ne_some hAbs)
+        | true =>
+          rw [hTyB] at hAbs
+          have hDst : dstTy = .int w true := (mirTy_eq_of_supportedBeq hTyB).symm
+          subst hDst
+          injection hAbs with hPair
+          have hSlotEq := congrArg Prod.fst hPair.symm
+          have hEnvEq : env' = env₁ := congrArg Prod.snd hPair.symm
+          subst hSlotEq; subst hEnvEq
+          cases evalOperandAbs_primitive_sound (mem := mem) hEnv hOp rfl with
+          | intro v hv =>
+            cases hv with | intro locals₁ hR =>
+            let ⟨_, hInit, sb, hvEq, hLt, ha, _⟩ := denote_sint_elim hR.2.1
+            subst hvEq
+            have hResLt : Nat.xor sb.toNat (modPow2 (bitWidthComp w) - 1) <
+                modPow2 (bitWidthComp w) :=
+              lt_modPow2_of_bitAt_zero (fun k hk => by
+                rw [bitAt_xor, bitAt_zero_ge_of_lt_modPow2 hLt k hk,
+                    bitAt_modPow2_sub_one]
+                have hF : Nat.blt k (bitWidthComp w) = false := by
+                  cases hB : Nat.blt k (bitWidthComp w) with
+                  | false => rfl
+                  | true => exact False.elim (Nat.not_le_of_gt (lt_of_blt_true hB) hk)
+                rw [hF]; rfl)
+            have hRes128 : Nat.xor sb.toNat (modPow2 (bitWidthComp w) - 1) < Nat.pow 2 128 :=
+              Nat.lt_of_lt_of_le hResLt (modPow2_bitWidth_le_128 w)
+            have hToNat :
+                (BitVec.ofNat 128 (Nat.xor sb.toNat (modPow2 (bitWidthComp w) - 1))).toNat =
+                Nat.xor sb.toNat (modPow2 (bitWidthComp w) - 1) :=
+              bitVec_toNat_ofNat_lt hRes128
+            refine ⟨.scalar ⟨w, true,
+              BitVec.ofNat 128 (Nat.xor sb.toNat (modPow2 (bitWidthComp w) - 1))⟩,
+              locals₁, ?_, ?_, ?_, hR.2.2⟩
+            · dsimp only [evalRvalue]
+              rw [hR.1]; dsimp only; rw [evalUnOp_int_not hLt]
+            · apply checkVal_sint_of_lt; rw [hToNat]; exact hResLt
+            · refine ⟨rfl, rfl, rfl, ?_, ?_⟩
+              · rw [hToNat]; exact hResLt
+              · rw [hToNat]; exact absVal_bitNot_sound (bitWidthComp_valid w) ha hInit
+      | bool ba =>
+        dsimp only at hAbs
+        cases hTyB : mirTySupportedBeq .bool dstTy with
+        | false => rw [hTyB] at hAbs; exact False.elim (option_none_ne_some hAbs)
+        | true =>
+          rw [hTyB] at hAbs
+          have hDst : dstTy = .bool := (mirTy_eq_of_supportedBeq hTyB).symm
+          subst hDst
+          injection hAbs with hPair
+          have hSlotEq := congrArg Prod.fst hPair.symm
+          have hEnvEq : env' = env₁ := congrArg Prod.snd hPair.symm
+          subst hSlotEq; subst hEnvEq
+          cases evalOperandAbs_primitive_sound (mem := mem) hEnv hOp rfl with
+          | intro v hv =>
+            cases hv with | intro locals₁ hR =>
+            let ⟨_, bv, hvEq, hBaDen⟩ := denote_bool_elim hR.2.1
+            subst hvEq
+            refine ⟨.bool (!bv), locals₁, ?_, rfl, ?_, hR.2.2⟩
+            · dsimp only [evalRvalue]
+              rw [hR.1]
+              rfl
+            · refine ⟨rfl, ?_⟩
+              cases ba with
+              | bot => exact False.elim hBaDen
+              | uninit => exact True.intro
+              | top g => exact relGuard_negate_sound hBaDen
+              | exact ev g =>
+                exact ⟨bool_not_eq_of_eq hBaDen.1,
+                  relGuard_negate_sound hBaDen.2⟩
+
+private theorem evalRvalueAbs_cast_sound {bodyLocals : List MirTy} {env env' : MirAbsEnv}
+    {locals : List LocalSlot} {mem : MemoryState} {dstTy : MirTy}
+    {ck : CastKind} {opnd : Operand} {castTy : MirTy} {resSlot : MirAbsSlot}
+    (hEnv : mirAbsEnvDenote bodyLocals env locals)
+    (hAbs : evalRvalueAbs bodyLocals env dstTy (.cast ck opnd castTy) = some (resSlot, env')) :
+    ∃ v locals',
+      evalRvalue bodyLocals locals mem dstTy (.cast ck opnd castTy) = .ok (v, locals', mem) ∧
+      checkVal v dstTy = true ∧
+      resSlot.denote dstTy locals' (.immediate (some v)) ∧
+      mirAbsEnvDenote bodyLocals env' locals' := by
+  cases ck with
+  | intToInt =>
+    cases castTy with
+    | int wDst sDst =>
+      dsimp only [evalRvalueAbs] at hAbs
+      cases hTyB : mirTySupportedBeq (.int wDst sDst) dstTy with
+      | false => rw [hTyB] at hAbs; exact False.elim (option_none_ne_some hAbs)
+      | true =>
+        rw [hTyB] at hAbs
+        have hDst := (mirTy_eq_of_supportedBeq hTyB).symm
+        subst hDst
+        cases hOp : evalOperandAbs bodyLocals env opnd with
+        | none => rw [hOp] at hAbs; exact False.elim (option_none_ne_some hAbs)
+        | some p =>
+          cases p with | mk av env₁ =>
+          rw [hOp] at hAbs
+          cases av with
+          | unit => exact False.elim (option_none_ne_some hAbs)
+          | uint wSrc a srcR? =>
+            injection hAbs with hPair
+            have hSlotEq := congrArg Prod.fst hPair.symm
+            have hEnvEq : env' = env₁ := congrArg Prod.snd hPair.symm
+            subst hSlotEq; subst hEnvEq
+            cases evalOperandAbs_sound (mem := mem) (tyOk := isIntLikeTy)
+                hEnv hOp with
+            | intro v hv =>
+              cases hv with | intro locals₁ hR =>
+              let ⟨_, _, sb, hvEq, hLt, ha, _⟩ := denote_uint_elim hR.2.1
+              subst hvEq
+              have hResLt : wrapVal (bitWidthComp wDst) sb.toNat <
+                  modPow2 (bitWidthComp wDst) :=
+                nat_mod_lt sb.toNat (modPow2_pos (bitWidthComp wDst))
+              have hRes128 : wrapVal (bitWidthComp wDst) sb.toNat <
+                  Nat.pow 2 128 :=
+                Nat.lt_of_lt_of_le hResLt (modPow2_bitWidth_le_128 wDst)
+              have hToNat :
+                  (BitVec.ofNat 128 (wrapVal (bitWidthComp wDst) sb.toNat)).toNat =
+                    wrapVal (bitWidthComp wDst) sb.toNat :=
+                bitVec_toNat_ofNat_lt hRes128
+              refine ⟨.scalar ⟨wDst, sDst,
+                BitVec.ofNat 128 (wrapVal (bitWidthComp wDst) sb.toNat)⟩,
+                locals₁, ?_, ?_, ?_, hR.2.2⟩
+              · dsimp only [evalRvalue]
+                rw [hR.1]
+                dsimp only [MirAbsVal.mirTy]
+                rw [ite_bool_false_t (c := !isIntLikeTy (.int wSrc false)) rfl]
+                rw [evalIntToIntCast_uint_any hLt]
+              · cases sDst with
+                | false => apply checkVal_uint_of_lt; rw [hToNat]; exact hResLt
+                | true => apply checkVal_sint_of_lt; rw [hToNat]; exact hResLt
+              · cases sDst with
+                | false =>
+                  refine ⟨rfl, rfl, rfl, ?_, ?_⟩
+                  · rw [hToNat]; exact hResLt
+                  · rw [hToNat]; exact castUintAbs_sound ha hLt
+                | true =>
+                  refine ⟨rfl, rfl, rfl, ?_, ?_⟩
+                  · rw [hToNat]; exact hResLt
+                  · rw [hToNat]; exact castUintAbs_sound ha hLt
+          | sint wSrc a srcR? =>
+            injection hAbs with hPair
+            have hSlotEq := congrArg Prod.fst hPair.symm
+            have hEnvEq : env' = env₁ := congrArg Prod.snd hPair.symm
+            subst hSlotEq; subst hEnvEq
+            cases evalOperandAbs_sound (mem := mem) (tyOk := isIntLikeTy)
+                hEnv hOp with
+            | intro v hv =>
+              cases hv with | intro locals₁ hR =>
+              let ⟨_, _, sb, hvEq, hLt, ha, _⟩ := denote_sint_elim hR.2.1
+              subst hvEq
+              cases hLeB : Nat.ble (bitWidthComp wDst) (bitWidthComp wSrc) with
+              | true =>
+                have hLe := Nat.le_of_ble_eq_true hLeB
+                have hResLt : wrapVal (bitWidthComp wDst) sb.toNat <
+                    modPow2 (bitWidthComp wDst) :=
+                  nat_mod_lt sb.toNat (modPow2_pos (bitWidthComp wDst))
+                have hRes128 : wrapVal (bitWidthComp wDst) sb.toNat <
+                    Nat.pow 2 128 :=
+                  Nat.lt_of_lt_of_le hResLt (modPow2_bitWidth_le_128 wDst)
+                have hToNat :
+                    (BitVec.ofNat 128 (wrapVal (bitWidthComp wDst) sb.toNat)).toNat =
+                      wrapVal (bitWidthComp wDst) sb.toNat :=
+                  bitVec_toNat_ofNat_lt hRes128
+                refine ⟨.scalar ⟨wDst, sDst,
+                  BitVec.ofNat 128 (wrapVal (bitWidthComp wDst) sb.toNat)⟩,
+                  locals₁, ?_, ?_, ?_, hR.2.2⟩
                 · dsimp only [evalRvalue]
-                  rw [hR1.1]; dsimp only; rw [hR2.1]; dsimp only; rw [hBin]
-                · apply checkVal_sint_of_lt; rw [hToNat]; exact hNlt
-                · refine ⟨rfl, rfl, rfl, ?_, ?_⟩
-                  · rw [hToNat]; exact hNlt
-                  · rw [hToNat]; exact hADen
-              cases op with
-              | add =>
-                dsimp only at hAbs
-                cases hC : intWidthBeqComp w1 w2 &&
-                    mirTySupportedBeq (.int w1 true) dstTy with
-                | false => rw [hC] at hAbs; nomatch hAbs
-                | true =>
-                  rw [hC] at hAbs
-                  have hwEq := intWidth_eq_of_beqComp (bool_and_true_left hC)
-                  have hDst := (mirTy_eq_of_supportedBeq (bool_and_true_right hC)).symm
-                  subst hwEq
-                  injection hAbs with hPair
-                  exact hWrapFinishS _ _
-                    (nat_mod_lt _ (modPow2_pos _))
-                    (absVal_addWrap_sound (bitWidthComp_valid w1) ha1 ha2 hInit1 hInit2)
-                    (evalBinOp_sint_add hLt1 hLt2)
-                    hDst (congrArg Prod.fst hPair.symm)
-                    (congrArg Prod.snd hPair.symm)
-              | addUnchecked =>
-                dsimp only at hAbs
-                cases hC : intWidthBeqComp w1 w2 &&
-                    mirTySupportedBeq (.int w1 true) dstTy &&
-                    AbsVal.noSignedOverflowAdd (bitWidthComp w1) a1 a2 with
-                | false => rw [hC] at hAbs; nomatch hAbs
-                | true =>
-                  rw [hC] at hAbs
-                  have h12 := bool_and_true_left hC
-                  have hwEq := intWidth_eq_of_beqComp (bool_and_true_left h12)
-                  have hDst := (mirTy_eq_of_supportedBeq (bool_and_true_right h12)).symm
-                  have hNoOv := bool_and_true_right hC
-                  subst hwEq
-                  have hBnds := noSignedOverflowAdd_bounds hNoOv ha1 ha2
-                  injection hAbs with hPair
-                  exact hWrapFinishS _ _
-                    (nat_mod_lt _ (modPow2_pos _))
-                    (absVal_addWrap_sound (bitWidthComp_valid w1) ha1 ha2 hInit1 hInit2)
-                    (evalBinOp_sint_addUnchecked hLt1 hLt2 hBnds.1 hBnds.2)
-                    hDst (congrArg Prod.fst hPair.symm)
-                    (congrArg Prod.snd hPair.symm)
-              | sub =>
-                dsimp only at hAbs
-                cases hC : intWidthBeqComp w1 w2 &&
-                    mirTySupportedBeq (.int w1 true) dstTy with
-                | false => rw [hC] at hAbs; nomatch hAbs
-                | true =>
-                  rw [hC] at hAbs
-                  have hwEq := intWidth_eq_of_beqComp (bool_and_true_left hC)
-                  have hDst := (mirTy_eq_of_supportedBeq (bool_and_true_right hC)).symm
-                  subst hwEq
-                  injection hAbs with hPair
-                  exact hWrapFinishS _ _
-                    (nat_mod_lt _ (modPow2_pos _))
-                    (absVal_subWrap_sound (bitWidthComp_valid w1) ha1 ha2 hInit1 hInit2)
-                    (evalBinOp_sint_sub hLt1 hLt2)
-                    hDst (congrArg Prod.fst hPair.symm)
-                    (congrArg Prod.snd hPair.symm)
-              | subUnchecked =>
-                dsimp only at hAbs
-                cases hC : intWidthBeqComp w1 w2 &&
-                    mirTySupportedBeq (.int w1 true) dstTy &&
-                    AbsVal.noSignedOverflowSub (bitWidthComp w1) a1 a2 with
-                | false => rw [hC] at hAbs; nomatch hAbs
-                | true =>
-                  rw [hC] at hAbs
-                  have h12 := bool_and_true_left hC
-                  have hwEq := intWidth_eq_of_beqComp (bool_and_true_left h12)
-                  have hDst := (mirTy_eq_of_supportedBeq (bool_and_true_right h12)).symm
-                  have hNoOv := bool_and_true_right hC
-                  subst hwEq
-                  have hBnds := noSignedOverflowSub_bounds hNoOv ha1 ha2
-                  injection hAbs with hPair
-                  exact hWrapFinishS _ _
-                    (nat_mod_lt _ (modPow2_pos _))
-                    (absVal_subWrap_sound (bitWidthComp_valid w1) ha1 ha2 hInit1 hInit2)
-                    (evalBinOp_sint_subUnchecked hLt1 hLt2 hBnds.1 hBnds.2)
-                    hDst (congrArg Prod.fst hPair.symm)
-                    (congrArg Prod.snd hPair.symm)
-              | mul =>
-                dsimp only at hAbs
-                cases hC : intWidthBeqComp w1 w2 &&
-                    mirTySupportedBeq (.int w1 true) dstTy with
-                | false => rw [hC] at hAbs; nomatch hAbs
-                | true =>
-                  rw [hC] at hAbs
-                  have hwEq := intWidth_eq_of_beqComp (bool_and_true_left hC)
-                  have hDst := (mirTy_eq_of_supportedBeq (bool_and_true_right hC)).symm
-                  subst hwEq; subst hDst
-                  injection hAbs with hPair
-                  have hSl := congrArg Prod.fst hPair.symm
-                  have hEn := congrArg Prod.snd hPair.symm
-                  dsimp only at hSl hEn
-                  subst hSl; subst hEn
-                  cases evalBinOp_int_mul (w := w1) (s := true) (b1 := sb1) (b2 := sb2) with
-                  | intro res hRes =>
-                    refine ⟨.scalar ⟨w1, true, res⟩, locals₂, ?_,
-                      checkVal_sint_of_lt hRes.2,
-                      ⟨rfl, rfl, rfl, hRes.2, absVal_topInit_sound hRes.2⟩, hR2.2.2⟩
-                    dsimp only [evalRvalue]
-                    rw [hR1.1]; dsimp only; rw [hR2.1]; dsimp only; rw [hRes.1]
-              | bitAnd =>
-                dsimp only at hAbs
-                cases hC : intWidthBeqComp w1 w2 &&
-                    mirTySupportedBeq (.int w1 true) dstTy with
-                | false => rw [hC] at hAbs; nomatch hAbs
-                | true =>
-                  rw [hC] at hAbs
-                  have hwEq := intWidth_eq_of_beqComp (bool_and_true_left hC)
-                  have hDst := (mirTy_eq_of_supportedBeq (bool_and_true_right hC)).symm
-                  subst hwEq
-                  injection hAbs with hPair
-                  have hLtAnd : Nat.land sb1.toNat sb2.toNat < modPow2 (bitWidthComp w1) :=
-                    lt_modPow2_of_bitAt_zero (fun k hk => by
-                      rw [bitAt_land, bitAt_zero_ge_of_lt_modPow2 hLt1 k hk]; rfl)
-                  exact hWrapFinishS _ _ hLtAnd
-                    (absVal_bitAnd_sound (bitWidthComp_valid w1) ha1 ha2 hInit1 hInit2)
-                    (evalBinOp_sint_bitAnd hLt1 hLt2)
-                    hDst (congrArg Prod.fst hPair.symm)
-                    (congrArg Prod.snd hPair.symm)
-              | bitOr =>
-                dsimp only at hAbs
-                cases hC : intWidthBeqComp w1 w2 &&
-                    mirTySupportedBeq (.int w1 true) dstTy with
-                | false => rw [hC] at hAbs; nomatch hAbs
-                | true =>
-                  rw [hC] at hAbs
-                  have hwEq := intWidth_eq_of_beqComp (bool_and_true_left hC)
-                  have hDst := (mirTy_eq_of_supportedBeq (bool_and_true_right hC)).symm
-                  subst hwEq
-                  injection hAbs with hPair
-                  have hLtOr : Nat.lor sb1.toNat sb2.toNat < modPow2 (bitWidthComp w1) :=
-                    lt_modPow2_of_bitAt_zero (fun k hk => by
-                      rw [bitAt_lor, bitAt_zero_ge_of_lt_modPow2 hLt1 k hk,
-                          bitAt_zero_ge_of_lt_modPow2 hLt2 k hk]; rfl)
-                  exact hWrapFinishS _ _ hLtOr
-                    (absVal_bitOr_sound (bitWidthComp_valid w1) ha1 ha2 hInit1 hInit2)
-                    (evalBinOp_sint_bitOr hLt1 hLt2)
-                    hDst (congrArg Prod.fst hPair.symm)
-                    (congrArg Prod.snd hPair.symm)
-              | bitXor =>
-                dsimp only at hAbs
-                cases hC : intWidthBeqComp w1 w2 &&
-                    mirTySupportedBeq (.int w1 true) dstTy with
-                | false => rw [hC] at hAbs; nomatch hAbs
-                | true =>
-                  rw [hC] at hAbs
-                  have hwEq := intWidth_eq_of_beqComp (bool_and_true_left hC)
-                  have hDst := (mirTy_eq_of_supportedBeq (bool_and_true_right hC)).symm
-                  subst hwEq
-                  injection hAbs with hPair
-                  have hLtXor : Nat.xor sb1.toNat sb2.toNat < modPow2 (bitWidthComp w1) :=
-                    lt_modPow2_of_bitAt_zero (fun k hk => by
-                      rw [bitAt_xor, bitAt_zero_ge_of_lt_modPow2 hLt1 k hk,
-                          bitAt_zero_ge_of_lt_modPow2 hLt2 k hk]; rfl)
-                  exact hWrapFinishS _ _ hLtXor
-                    (absVal_bitXor_sound (bitWidthComp_valid w1) ha1 ha2 hInit1 hInit2)
-                    (evalBinOp_sint_bitXor hLt1 hLt2)
-                    hDst (congrArg Prod.fst hPair.symm)
-                    (congrArg Prod.snd hPair.symm)
-              | shl | shr =>
-                dsimp only at hAbs
-                cases hC : mirTySupportedBeq (.int w1 true) dstTy with
-                | false => rw [hC] at hAbs; nomatch hAbs
-                | true =>
-                  rw [hC] at hAbs
-                  have hDst := (mirTy_eq_of_supportedBeq hC).symm
-                  subst hDst
-                  injection hAbs with hPair
-                  have hSl := congrArg Prod.fst hPair.symm
-                  have hEn := congrArg Prod.snd hPair.symm
-                  dsimp only at hSl hEn
-                  subst hSl; subst hEn
-                  have hGo : ∀ (op' : BinOp), (op' = .shl ∨ op' = .shr) →
-                      ∃ v locals',
-                        evalRvalue bodyLocals locals mem (.int w1 true)
-                          (.binaryOp op' lhs rhs) = .ok (v, locals', mem) ∧
-                        checkVal v (.int w1 true) = true ∧
-                        (MirAbsSlot.sint w1 (AbsVal.topInit (bitWidthComp w1))).denote
-                          (.int w1 true) locals' (.immediate (some v)) ∧
-                        mirAbsEnvDenote bodyLocals env' locals' := by
-                    intro op' hOp'
-                    cases evalBinOp_shift_wrapping (op := op') (w := w1) (rw_ := w2)
-                        (sL := true) (sR := true) (b1 := sb1) (b2 := sb2) hOp' with
-                    | intro res hRes =>
-                      refine ⟨.scalar ⟨w1, true, res⟩, locals₂, ?_,
-                        checkVal_sint_of_lt hRes.2,
-                        ⟨rfl, rfl, rfl, hRes.2, absVal_topInit_sound hRes.2⟩, hR2.2.2⟩
-                      dsimp only [evalRvalue]
-                      rw [hR1.1]; dsimp only; rw [hR2.1]; dsimp only; rw [hRes.1]
-                  exact hGo _ (by first | exact Or.inl rfl | exact Or.inr rfl)
-              | shlUnchecked | shrUnchecked =>
-                dsimp only at hAbs
-                cases hC : mirTySupportedBeq (.int w1 true) dstTy &&
-                    AbsVal.shiftInBounds (bitWidthComp w1) (bitWidthComp w2) a2 with
-                | false => rw [hC] at hAbs; nomatch hAbs
-                | true =>
-                  rw [hC] at hAbs
-                  have hDst := (mirTy_eq_of_supportedBeq (bool_and_true_left hC)).symm
-                  have hInB := shiftInBounds_lt (bool_and_true_right hC) ha2
-                  subst hDst
-                  injection hAbs with hPair
-                  have hSl := congrArg Prod.fst hPair.symm
-                  have hEn := congrArg Prod.snd hPair.symm
-                  dsimp only at hSl hEn
-                  subst hSl; subst hEn
-                  have hGo : ∀ (op' : BinOp), (op' = .shlUnchecked ∨ op' = .shrUnchecked) →
-                      ∃ v locals',
-                        evalRvalue bodyLocals locals mem (.int w1 true)
-                          (.binaryOp op' lhs rhs) = .ok (v, locals', mem) ∧
-                        checkVal v (.int w1 true) = true ∧
-                        (MirAbsSlot.sint w1 (AbsVal.topInit (bitWidthComp w1))).denote
-                          (.int w1 true) locals' (.immediate (some v)) ∧
-                        mirAbsEnvDenote bodyLocals env' locals' := by
-                    intro op' hOp'
-                    cases evalBinOp_shift_unchecked (op := op') (w := w1) (rw_ := w2)
-                        (sL := true) (sR := true) (b1 := sb1) (b2 := sb2) hOp' hInB with
-                    | intro res hRes =>
-                      refine ⟨.scalar ⟨w1, true, res⟩, locals₂, ?_,
-                        checkVal_sint_of_lt hRes.2,
-                        ⟨rfl, rfl, rfl, hRes.2, absVal_topInit_sound hRes.2⟩, hR2.2.2⟩
-                      dsimp only [evalRvalue]
-                      rw [hR1.1]; dsimp only; rw [hR2.1]; dsimp only; rw [hRes.1]
-                  exact hGo _ (by
-                    first
-                    | exact Or.inl rfl
-                    | exact Or.inr rfl)
-              | div | rem =>
-                dsimp only at hAbs
-                cases hC : intWidthBeqComp w1 w2 &&
-                    mirTySupportedBeq (.int w1 true) dstTy &&
-                    AbsVal.safeSignedDiv (bitWidthComp w1) a1 a2 with
-                | false => rw [hC] at hAbs; nomatch hAbs
-                | true =>
-                  rw [hC] at hAbs
-                  have h12 := bool_and_true_left hC
-                  have hwEq := intWidth_eq_of_beqComp (bool_and_true_left h12)
-                  have hDst := (mirTy_eq_of_supportedBeq (bool_and_true_right h12)).symm
-                  subst hwEq; subst hDst
-                  have hSafe := safeSignedDiv_bounds (bool_and_true_right hC) ha1 ha2
-                  injection hAbs with hPair
-                  have hSl := congrArg Prod.fst hPair.symm
-                  have hEn := congrArg Prod.snd hPair.symm
-                  dsimp only at hSl hEn
-                  subst hSl; subst hEn
-                  have hGo : ∀ (op' : BinOp), (op' = .div ∨ op' = .rem) →
-                      ∃ v locals',
-                        evalRvalue bodyLocals locals mem (.int w1 true)
-                          (.binaryOp op' lhs rhs) = .ok (v, locals', mem) ∧
-                        checkVal v (.int w1 true) = true ∧
-                        (MirAbsSlot.sint w1 (AbsVal.topInit (bitWidthComp w1))).denote
-                          (.int w1 true) locals' (.immediate (some v)) ∧
-                        mirAbsEnvDenote bodyLocals env' locals' := by
-                    intro op' hOp'
-                    cases evalBinOp_sint_div_rem (op := op') hOp'
-                        hLt1 hLt2 hSafe.1 hSafe.2 with
-                    | intro res hRes =>
-                      refine ⟨.scalar ⟨w1, true, res⟩, locals₂, ?_,
-                        checkVal_sint_of_lt hRes.2,
-                        ⟨rfl, rfl, rfl, hRes.2, absVal_topInit_sound hRes.2⟩, hR2.2.2⟩
-                      dsimp only [evalRvalue]
-                      rw [hR1.1]; dsimp only; rw [hR2.1]; dsimp only; rw [hRes.1]
-                  exact hGo _ (by first | exact Or.inl rfl | exact Or.inr rfl)
-              | eq | ne | lt | le | gt | ge =>
-                dsimp only at hAbs
-                cases hC : intWidthBeqComp w1 w2 &&
-                    mirTySupportedBeq .bool dstTy with
-                | false => rw [hC] at hAbs; nomatch hAbs
-                | true =>
-                  rw [hC] at hAbs
-                  have hwEq := intWidth_eq_of_beqComp (bool_and_true_left hC)
-                  have hDst := (mirTy_eq_of_supportedBeq (bool_and_true_right hC)).symm
-                  subst hwEq; subst hDst
-                  injection hAbs with hPair
-                  injection hPair with hSl hEn
-                  subst resSlot; subst env'
-                  have hCmpGo :
-                      ∀ (opC : BinOp),
-                        (opC = .eq ∨ opC = .ne ∨ opC = .lt ∨
-                         opC = .le ∨ opC = .gt ∨ opC = .ge) →
-                        ∃ v locals',
-                          evalRvalue bodyLocals locals mem .bool
-                            (.binaryOp opC lhs rhs) = .ok (v, locals', mem) ∧
-                          checkVal v .bool = true ∧
-                          MirAbsSlot.denote .bool locals'
-                            (.bool (mkBoolAbs (decideSignedCmpAbs opC (bitWidthComp w1) a1 a2)
-                              (if operandIsPure lhs && operandIsPure rhs then
-                                synthSignedCmpGuard opC w1 srcL? srcR? a1 a2
-                               else .none)))
-                            (.immediate (some v)) ∧
-                          mirAbsEnvDenote bodyLocals env₂ locals' := by
-                    intro opC hCmpTag
-                    cases hPure : operandIsPure lhs && operandIsPure rhs with
-                    | true =>
-                      have hLoc2Eq : locals₂ = locals₁ :=
-                        evalOperandAbs_pure_locals_eq
-                          (bool_and_true_right hPure) hR2.1 hOp2
-                      rw [← hLoc2Eq] at hSrcL
-                      cases evalSignedCmp_bool_sound (op := opC)
-                          (srcL? := srcL?) (srcR? := srcR?)
-                          hLt1 hLt2 ha1 ha2 hSrcL hSrcR hCmpTag with
-                      | intro resB hB =>
-                        refine ⟨.bool resB, locals₂, ?_, rfl, ⟨rfl, ?_⟩, hR2.2.2⟩
-                        · dsimp only [evalRvalue]
-                          rw [hR1.1]; dsimp only; rw [hR2.1]; dsimp only; rw [hB.1]
-                        · rw [ite_bool_true_t (c := true) rfl]; exact hB.2.1
+                  rw [hR.1]
+                  dsimp only [MirAbsVal.mirTy]
+                  rw [ite_bool_false_t (c := !isIntLikeTy (.int wSrc true)) rfl]
+                  rw [evalIntToIntCast_sint_trunc hLe hLt]
+                · cases sDst with
+                  | false => apply checkVal_uint_of_lt; rw [hToNat]; exact hResLt
+                  | true => apply checkVal_sint_of_lt; rw [hToNat]; exact hResLt
+                · dsimp only
+                  cases sDst with
+                  | false =>
+                    refine ⟨rfl, rfl, rfl, ?_, ?_⟩
+                    · rw [hToNat]; exact hResLt
+                    · rw [hToNat]; exact castUintAbs_sound ha hLt
+                  | true =>
+                    refine ⟨rfl, rfl, rfl, ?_, ?_⟩
+                    · rw [hToNat]; exact hResLt
+                    · rw [hToNat]; exact castUintAbs_sound ha hLt
+              | false =>
+                cases evalIntToIntCast_sint_any (wSrc := wSrc) (wDst := wDst) (sDst := sDst) (b := sb) with
+                | intro res hRes =>
+                  refine ⟨.scalar ⟨wDst, sDst, res⟩, locals₁, ?_, ?_, ?_, hR.2.2⟩
+                  · dsimp only [evalRvalue]
+                    rw [hR.1]
+                    dsimp only [MirAbsVal.mirTy]
+                    rw [ite_bool_false_t (c := !isIntLikeTy (.int wSrc true)) rfl, hRes.1]
+                  · cases sDst with
+                    | false => exact checkVal_uint_of_lt hRes.2
+                    | true => exact checkVal_sint_of_lt hRes.2
+                  · dsimp only
+                    cases sDst with
                     | false =>
-                      cases evalSignedCmp_bool_sound (op := opC)
-                          (srcL? := none) (srcR? := srcR?)
-                          hLt1 hLt2 ha1 ha2 True.intro hSrcR hCmpTag with
-                      | intro resB hB =>
-                        refine ⟨.bool resB, locals₂, ?_, rfl, ⟨rfl, ?_⟩, hR2.2.2⟩
-                        · dsimp only [evalRvalue]
-                          rw [hR1.1]; dsimp only; rw [hR2.1]; dsimp only; rw [hB.1]
-                        · rw [ite_bool_false_t (c := false) rfl]; exact hB.2.2
-                  exact hCmpGo _ (by
-                    first
-                    | exact Or.inl rfl
-                    | exact Or.inr (Or.inl rfl)
-                    | exact Or.inr (Or.inr (Or.inl rfl))
-                    | exact Or.inr (Or.inr (Or.inr (Or.inl rfl)))
-                    | exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inl rfl))))
-                    | exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr rfl)))))
-              | mulUnchecked | addWithOverflow | subWithOverflow
-              | mulWithOverflow | cmp | offset => nomatch hAbs
-            | ptr _ | bool _ | char _ | ordering _ | unit
-            | slicePtr _ _ | rangeTo _ | rangeFrom _ | array _
-            | enumVal _ _ | tuple _ | bytes _ | optionVal _ | range _ _
-            | boxPtr _ _ | vec _ _ _ | adtVal _ _ =>
-              exact False.elim hR2.2.1.2.2
-          | ptr _ | bool _ | char _ | ordering _ | unit
-          | slicePtr _ _ | rangeTo _ | rangeFrom _ | array _
-          | enumVal _ _ | tuple _ | bytes _ | optionVal _ | range _ _
-          | boxPtr _ _ | vec _ _ _ | adtVal _ _ =>
-            exact False.elim hR1.2.1.2.2
+                      exact ⟨rfl, rfl, rfl, hRes.2, absVal_topInit_sound hRes.2⟩
+                    | true =>
+                      exact ⟨rfl, rfl, rfl, hRes.2, absVal_topInit_sound hRes.2⟩
+          | bool ba =>
+            injection hAbs with hPair
+            have hSlotEq := congrArg Prod.fst hPair.symm
+            have hEnvEq : env' = env₁ := congrArg Prod.snd hPair.symm
+            subst hSlotEq; subst hEnvEq
+            cases evalOperandAbs_sound (mem := mem) (tyOk := isIntLikeTy)
+                hEnv hOp with
+            | intro v hv =>
+              cases hv with | intro locals₁ hR =>
+              let ⟨_, bv, hvEq, _⟩ := denote_bool_elim hR.2.1
+              subst hvEq
+              let n := if bv then 1 else 0
+              have hnLe1 : n ≤ 1 := by cases bv <;> decide
+              have hMGe2 : 2 ≤ modPow2 (bitWidthComp wDst) := by
+                cases wDst <;> decide
+              have hnLt : n < modPow2 (bitWidthComp wDst) :=
+                Nat.lt_of_le_of_lt hnLe1 hMGe2
+              have hn128 : n < Nat.pow 2 128 :=
+                Nat.lt_of_lt_of_le hnLt (modPow2_bitWidth_le_128 wDst)
+              have hToNat : (BitVec.ofNat 128 n).toNat = n :=
+                bitVec_toNat_ofNat_lt hn128
+              have hCastEq : evalIntToIntCast (.bool bv) (.int wDst sDst) =
+                  .ok (.scalar ⟨wDst, sDst, BitVec.ofNat 128 n⟩) := by
+                dsimp only [evalIntToIntCast, intLikeBits, n]
+                cases bv <;> (
+                  apply congrArg Except.ok
+                  apply congrArg (fun x => Val.scalar ⟨wDst, sDst, x⟩)
+                  exact truncateBits_of_lt (by
+                    change (BitVec.ofNat 128 _).toNat < modPow2 (bitWidthComp wDst)
+                    rw [bitVec_toNat_ofNat_lt (by decide)]
+                    exact Nat.lt_of_le_of_lt (by decide) hMGe2))
+              refine ⟨.scalar ⟨wDst, sDst, BitVec.ofNat 128 n⟩,
+                locals₁, ?_, ?_, ?_, hR.2.2⟩
+              · dsimp only [evalRvalue]
+                rw [hR.1]
+                dsimp only [MirAbsVal.mirTy]
+                rw [ite_bool_false_t (c := !isIntLikeTy .bool) rfl, hCastEq]
+              · cases sDst with
+                | false => apply checkVal_uint_of_lt; rw [hToNat]; exact hnLt
+                | true => apply checkVal_sint_of_lt; rw [hToNat]; exact hnLt
+              · cases sDst with
+                | false =>
+                  refine ⟨rfl, rfl, rfl, ?_, ?_⟩
+                  · rw [hToNat]; exact hnLt
+                  · rw [hToNat]
+                    exact absVal_refineUleConst_sound (bitWidthComp_valid wDst)
+                      (absVal_topInit_sound hnLt) rfl hnLe1
+                | true =>
+                  refine ⟨rfl, rfl, rfl, ?_, ?_⟩
+                  · rw [hToNat]; exact hnLt
+                  · rw [hToNat]
+                    exact absVal_refineUleConst_sound (bitWidthComp_valid wDst)
+                      (absVal_topInit_sound hnLt) rfl hnLe1
+    | _ => exact False.elim (option_none_ne_some hAbs)
+  | _ => exact False.elim (option_none_ne_some hAbs)
+
+private theorem evalRvalueAbs_binaryOp_uint_sound {bodyLocals : List MirTy}
+    {env env₁ env' : MirAbsEnv} {locals : List LocalSlot} {mem : MemoryState}
+    {dstTy : MirTy} {op : BinOp} {lhs rhs : Operand}
+    {w1 : IntWidth} {a1 : AbsVal} {srcL? : Option LocalId} {resSlot : MirAbsSlot}
+    (hEnv : mirAbsEnvDenote bodyLocals env locals)
+    (hOp1 : evalOperandAbs bodyLocals env lhs = some (.uint w1 a1 srcL?, env₁))
+    (hAbs : evalRvalueAbs bodyLocals env dstTy (.binaryOp op lhs rhs) = some (resSlot, env')) :
+    ∃ v locals',
+      evalRvalue bodyLocals locals mem dstTy (.binaryOp op lhs rhs) = .ok (v, locals', mem) ∧
+      checkVal v dstTy = true ∧
+      resSlot.denote dstTy locals' (.immediate (some v)) ∧
+      mirAbsEnvDenote bodyLocals env' locals' := by
+  dsimp only [evalRvalueAbs] at hAbs
+  rw [hOp1] at hAbs
+  dsimp only at hAbs
+  cases hOp2 : evalOperandAbs bodyLocals env₁ rhs with
+  | none => rw [hOp2] at hAbs; exact False.elim (option_none_ne_some hAbs)
+  | some p2 =>
+    cases p2 with | mk av2 env₂ =>
+    rw [hOp2] at hAbs
+    cases av2 with
+    | uint w2 a2 srcR? =>
+      cases evalOperandAbs_primitive_sound (mem := mem) hEnv hOp1 rfl with
+      | intro v1 hv1 =>
+        cases hv1 with | intro locals₁ hR1 =>
+        cases evalOperandAbs_primitive_sound (mem := mem) hR1.2.2 hOp2 rfl with
+        | intro v2 hv2 =>
+          cases hv2 with | intro locals₂ hR2 =>
+          let ⟨_, hInit1, sb1, hv1Eq, hLt1, ha1, hSrcL⟩ := denote_uint_elim hR1.2.1
+          let ⟨_, hInit2, sb2, hv2Eq, hLt2, ha2, hSrcR⟩ := denote_uint_elim hR2.2.1
+          subst hv1Eq; subst hv2Eq
+          cases op with
+          | add =>
+            dsimp only at hAbs
+            cases hC : intWidthBeqComp w1 w2 &&
+                mirTySupportedBeq (.int w1 false) dstTy with
+            | false => rw [hC] at hAbs; exact False.elim (option_none_ne_some hAbs)
+            | true =>
+              rw [hC] at hAbs
+              have hwEq := intWidth_eq_of_beqComp (bool_and_true_left hC)
+              have hDst := (mirTy_eq_of_supportedBeq (bool_and_true_right hC)).symm
+              subst hwEq
+              injection hAbs with hPair
+              exact binaryOp_scalar_finish hR1.1 hR2.1 hR2.2.2 _ _
+                (nat_mod_lt _ (modPow2_pos _))
+                (absVal_addWrap_sound (bitWidthComp_valid w1) ha1 ha2 hInit1 hInit2)
+                (evalBinOp_uint_add hLt1 hLt2)
+                hDst (congrArg Prod.fst hPair.symm)
+                (congrArg Prod.snd hPair.symm)
+          | addUnchecked =>
+            dsimp only at hAbs
+            cases hC : intWidthBeqComp w1 w2 &&
+                mirTySupportedBeq (.int w1 false) dstTy &&
+                AbsVal.noOverflowAdd (bitWidthComp w1) a1 a2 with
+            | false => rw [hC] at hAbs; exact False.elim (option_none_ne_some hAbs)
+            | true =>
+              rw [hC] at hAbs
+              have h12 := bool_and_true_left hC
+              have hwEq := intWidth_eq_of_beqComp (bool_and_true_left h12)
+              have hDst := (mirTy_eq_of_supportedBeq (bool_and_true_right h12)).symm
+              have hNoOv := bool_and_true_right hC
+              subst hwEq
+              injection hAbs with hPair
+              exact binaryOp_scalar_finish hR1.1 hR2.1 hR2.2.2 _ _
+                (nat_mod_lt _ (modPow2_pos _))
+                (absVal_addWrap_sound (bitWidthComp_valid w1) ha1 ha2 hInit1 hInit2)
+                (evalBinOp_uint_addUnchecked hLt1 hLt2
+                  (noOverflowAdd_lt hNoOv ha1 ha2))
+                hDst (congrArg Prod.fst hPair.symm)
+                (congrArg Prod.snd hPair.symm)
+          | sub =>
+            dsimp only at hAbs
+            cases hC : intWidthBeqComp w1 w2 &&
+                mirTySupportedBeq (.int w1 false) dstTy with
+            | false => rw [hC] at hAbs; exact False.elim (option_none_ne_some hAbs)
+            | true =>
+              rw [hC] at hAbs
+              have hwEq := intWidth_eq_of_beqComp (bool_and_true_left hC)
+              have hDst := (mirTy_eq_of_supportedBeq (bool_and_true_right hC)).symm
+              subst hwEq
+              injection hAbs with hPair
+              exact binaryOp_scalar_finish hR1.1 hR2.1 hR2.2.2 _ _
+                (nat_mod_lt _ (modPow2_pos _))
+                (absVal_subWrap_sound (bitWidthComp_valid w1) ha1 ha2 hInit1 hInit2)
+                (evalBinOp_uint_sub hLt1 hLt2)
+                hDst (congrArg Prod.fst hPair.symm)
+                (congrArg Prod.snd hPair.symm)
+          | subUnchecked =>
+            dsimp only at hAbs
+            cases hC : intWidthBeqComp w1 w2 &&
+                mirTySupportedBeq (.int w1 false) dstTy &&
+                AbsVal.noUnderflowSub (bitWidthComp w1) a1 a2 with
+            | false => rw [hC] at hAbs; exact False.elim (option_none_ne_some hAbs)
+            | true =>
+              rw [hC] at hAbs
+              have h12 := bool_and_true_left hC
+              have hwEq := intWidth_eq_of_beqComp (bool_and_true_left h12)
+              have hDst := (mirTy_eq_of_supportedBeq (bool_and_true_right h12)).symm
+              have hNoU := bool_and_true_right hC
+              subst hwEq
+              injection hAbs with hPair
+              exact binaryOp_scalar_finish hR1.1 hR2.1 hR2.2.2 _ _
+                (nat_mod_lt _ (modPow2_pos _))
+                (absVal_subWrap_sound (bitWidthComp_valid w1) ha1 ha2 hInit1 hInit2)
+                (evalBinOp_uint_subUnchecked hLt1 hLt2
+                  (noUnderflowSub_le hNoU ha1 ha2))
+                hDst (congrArg Prod.fst hPair.symm)
+                (congrArg Prod.snd hPair.symm)
+          | bitAnd =>
+            dsimp only at hAbs
+            cases hC : intWidthBeqComp w1 w2 &&
+                mirTySupportedBeq (.int w1 false) dstTy with
+            | false => rw [hC] at hAbs; exact False.elim (option_none_ne_some hAbs)
+            | true =>
+              rw [hC] at hAbs
+              have hwEq := intWidth_eq_of_beqComp (bool_and_true_left hC)
+              have hDst := (mirTy_eq_of_supportedBeq (bool_and_true_right hC)).symm
+              subst hwEq
+              injection hAbs with hPair
+              have hLtAnd : Nat.land sb1.toNat sb2.toNat <
+                  modPow2 (bitWidthComp w1) :=
+                lt_modPow2_of_bitAt_zero (fun k hk => by
+                  rw [bitAt_land, bitAt_zero_ge_of_lt_modPow2 hLt1 k hk]; rfl)
+              exact binaryOp_scalar_finish hR1.1 hR2.1 hR2.2.2 _ _ hLtAnd
+                (absVal_bitAnd_sound (bitWidthComp_valid w1) ha1 ha2 hInit1 hInit2)
+                (evalBinOp_uint_bitAnd hLt1 hLt2)
+                hDst (congrArg Prod.fst hPair.symm)
+                (congrArg Prod.snd hPair.symm)
+          | bitOr =>
+            dsimp only at hAbs
+            cases hC : intWidthBeqComp w1 w2 &&
+                mirTySupportedBeq (.int w1 false) dstTy with
+            | false => rw [hC] at hAbs; exact False.elim (option_none_ne_some hAbs)
+            | true =>
+              rw [hC] at hAbs
+              have hwEq := intWidth_eq_of_beqComp (bool_and_true_left hC)
+              have hDst := (mirTy_eq_of_supportedBeq (bool_and_true_right hC)).symm
+              subst hwEq
+              injection hAbs with hPair
+              have hLtOr : Nat.lor sb1.toNat sb2.toNat <
+                  modPow2 (bitWidthComp w1) :=
+                lt_modPow2_of_bitAt_zero (fun k hk => by
+                  rw [bitAt_lor, bitAt_zero_ge_of_lt_modPow2 hLt1 k hk,
+                      bitAt_zero_ge_of_lt_modPow2 hLt2 k hk]; rfl)
+              exact binaryOp_scalar_finish hR1.1 hR2.1 hR2.2.2 _ _ hLtOr
+                (absVal_bitOr_sound (bitWidthComp_valid w1) ha1 ha2 hInit1 hInit2)
+                (evalBinOp_uint_bitOr hLt1 hLt2)
+                hDst (congrArg Prod.fst hPair.symm)
+                (congrArg Prod.snd hPair.symm)
+          | bitXor =>
+            dsimp only at hAbs
+            cases hC : intWidthBeqComp w1 w2 &&
+                mirTySupportedBeq (.int w1 false) dstTy with
+            | false => rw [hC] at hAbs; exact False.elim (option_none_ne_some hAbs)
+            | true =>
+              rw [hC] at hAbs
+              have hwEq := intWidth_eq_of_beqComp (bool_and_true_left hC)
+              have hDst := (mirTy_eq_of_supportedBeq (bool_and_true_right hC)).symm
+              subst hwEq
+              injection hAbs with hPair
+              have hLtXor : Nat.xor sb1.toNat sb2.toNat <
+                  modPow2 (bitWidthComp w1) :=
+                lt_modPow2_of_bitAt_zero (fun k hk => by
+                  rw [bitAt_xor, bitAt_zero_ge_of_lt_modPow2 hLt1 k hk,
+                      bitAt_zero_ge_of_lt_modPow2 hLt2 k hk]; rfl)
+              exact binaryOp_scalar_finish hR1.1 hR2.1 hR2.2.2 _ _ hLtXor
+                (absVal_bitXor_sound (bitWidthComp_valid w1) ha1 ha2 hInit1 hInit2)
+                (evalBinOp_uint_bitXor hLt1 hLt2)
+                hDst (congrArg Prod.fst hPair.symm)
+                (congrArg Prod.snd hPair.symm)
+          | shl =>
+            dsimp only at hAbs
+            cases hC : mirTySupportedBeq (.int w1 false) dstTy with
+            | false => rw [hC] at hAbs; exact False.elim (option_none_ne_some hAbs)
+            | true =>
+              rw [hC] at hAbs
+              have hDst := (mirTy_eq_of_supportedBeq hC).symm
+              cases hEx : a2.exactVal? (bitWidthComp w2) with
+              | none =>
+                rw [hEx] at hAbs
+                injection hAbs with hPair
+                exact binaryOp_scalar_finish hR1.1 hR2.1 hR2.2.2 _ _ (nat_mod_lt _ (modPow2_pos _))
+                  (absVal_topInit_sound (nat_mod_lt _ (modPow2_pos _)))
+                  (evalBinOp_uint_shl hLt1 hLt2)
+                  hDst (congrArg Prod.fst hPair.symm)
+                  (congrArg Prod.snd hPair.symm)
+              | some k =>
+                rw [hEx] at hAbs
+                injection hAbs with hPair
+                have hkEq := absVal_exactVal?_eq hEx ha2
+                have hShlDen : (AbsVal.shlConst (bitWidthComp w1)
+                    (Nat.mod k (bitWidthComp w1)) a1).denote (bitWidthComp w1)
+                    (some (wrapVal (bitWidthComp w1)
+                      (Nat.shiftLeft sb1.toNat
+                        (Nat.mod sb2.toNat (bitWidthComp w1))))) := by
+                  rw [hkEq]
+                  exact absVal_shlConst_sound (bitWidthComp_valid w1) ha1 hInit1
+                exact binaryOp_scalar_finish hR1.1 hR2.1 hR2.2.2 _ _ (nat_mod_lt _ (modPow2_pos _))
+                  hShlDen (evalBinOp_uint_shl hLt1 hLt2)
+                  hDst (congrArg Prod.fst hPair.symm)
+                  (congrArg Prod.snd hPair.symm)
+          | shlUnchecked =>
+            dsimp only at hAbs
+            cases hC : mirTySupportedBeq (.int w1 false) dstTy &&
+                AbsVal.shiftInBounds (bitWidthComp w1) (bitWidthComp w2) a2 with
+            | false => rw [hC] at hAbs; exact False.elim (option_none_ne_some hAbs)
+            | true =>
+              rw [hC] at hAbs
+              have hDst := (mirTy_eq_of_supportedBeq (bool_and_true_left hC)).symm
+              have hInB := shiftInBounds_lt (bool_and_true_right hC) ha2
+              cases hEx : a2.exactVal? (bitWidthComp w2) with
+              | none =>
+                rw [hEx] at hAbs
+                injection hAbs with hPair
+                exact binaryOp_scalar_finish hR1.1 hR2.1 hR2.2.2 _ _ (nat_mod_lt _ (modPow2_pos _))
+                  (absVal_topInit_sound (nat_mod_lt _ (modPow2_pos _)))
+                  (evalBinOp_uint_shlUnchecked hLt1 hLt2 hInB)
+                  hDst (congrArg Prod.fst hPair.symm)
+                  (congrArg Prod.snd hPair.symm)
+              | some k =>
+                rw [hEx] at hAbs
+                injection hAbs with hPair
+                have hkEq := absVal_exactVal?_eq hEx ha2
+                have hShlDen : (AbsVal.shlConst (bitWidthComp w1) k a1).denote
+                    (bitWidthComp w1)
+                    (some (wrapVal (bitWidthComp w1)
+                      (Nat.shiftLeft sb1.toNat sb2.toNat))) := by
+                  rw [hkEq]
+                  exact absVal_shlConst_sound (bitWidthComp_valid w1) ha1 hInit1
+                exact binaryOp_scalar_finish hR1.1 hR2.1 hR2.2.2 _ _ (nat_mod_lt _ (modPow2_pos _))
+                  hShlDen (evalBinOp_uint_shlUnchecked hLt1 hLt2 hInB)
+                  hDst (congrArg Prod.fst hPair.symm)
+                  (congrArg Prod.snd hPair.symm)
+          | shr =>
+            dsimp only at hAbs
+            cases hC : mirTySupportedBeq (.int w1 false) dstTy with
+            | false => rw [hC] at hAbs; exact False.elim (option_none_ne_some hAbs)
+            | true =>
+              rw [hC] at hAbs
+              have hDst := (mirTy_eq_of_supportedBeq hC).symm
+              have hLtShr :
+                  Nat.shiftRight sb1.toNat (Nat.mod sb2.toNat (bitWidthComp w1)) <
+                    modPow2 (bitWidthComp w1) :=
+                lt_modPow2_of_bitAt_zero (fun k hk => by
+                  rw [bitAt_shiftRight]
+                  exact bitAt_zero_ge_of_lt_modPow2 hLt1 _
+                    (Nat.le_trans hk (Nat.le_add_right _ _)))
+              cases hEx : a2.exactVal? (bitWidthComp w2) with
+              | none =>
+                rw [hEx] at hAbs
+                injection hAbs with hPair
+                exact binaryOp_scalar_finish hR1.1 hR2.1 hR2.2.2 _ _ hLtShr
+                  (absVal_topInit_sound hLtShr)
+                  (evalBinOp_uint_shr hLt1 hLt2)
+                  hDst (congrArg Prod.fst hPair.symm)
+                  (congrArg Prod.snd hPair.symm)
+              | some k =>
+                rw [hEx] at hAbs
+                injection hAbs with hPair
+                have hkEq := absVal_exactVal?_eq hEx ha2
+                have hShrDen : (AbsVal.shrConst (bitWidthComp w1)
+                    (Nat.mod k (bitWidthComp w1)) a1).denote (bitWidthComp w1)
+                    (some (Nat.shiftRight sb1.toNat
+                      (Nat.mod sb2.toNat (bitWidthComp w1)))) := by
+                  rw [hkEq]
+                  exact absVal_shrConst_sound (bitWidthComp_valid w1) ha1 hInit1
+                exact binaryOp_scalar_finish hR1.1 hR2.1 hR2.2.2 _ _ hLtShr
+                  hShrDen (evalBinOp_uint_shr hLt1 hLt2)
+                  hDst (congrArg Prod.fst hPair.symm)
+                  (congrArg Prod.snd hPair.symm)
+          | shrUnchecked =>
+            dsimp only at hAbs
+            cases hC : mirTySupportedBeq (.int w1 false) dstTy &&
+                AbsVal.shiftInBounds (bitWidthComp w1) (bitWidthComp w2) a2 with
+            | false => rw [hC] at hAbs; exact False.elim (option_none_ne_some hAbs)
+            | true =>
+              rw [hC] at hAbs
+              have hDst := (mirTy_eq_of_supportedBeq (bool_and_true_left hC)).symm
+              have hInB := shiftInBounds_lt (bool_and_true_right hC) ha2
+              have hLtShr : Nat.shiftRight sb1.toNat sb2.toNat <
+                  modPow2 (bitWidthComp w1) :=
+                lt_modPow2_of_bitAt_zero (fun k hk => by
+                  rw [bitAt_shiftRight]
+                  exact bitAt_zero_ge_of_lt_modPow2 hLt1 _
+                    (Nat.le_trans hk (Nat.le_add_right _ _)))
+              cases hEx : a2.exactVal? (bitWidthComp w2) with
+              | none =>
+                rw [hEx] at hAbs
+                injection hAbs with hPair
+                exact binaryOp_scalar_finish hR1.1 hR2.1 hR2.2.2 _ _ hLtShr
+                  (absVal_topInit_sound hLtShr)
+                  (evalBinOp_uint_shrUnchecked hLt1 hLt2 hInB)
+                  hDst (congrArg Prod.fst hPair.symm)
+                  (congrArg Prod.snd hPair.symm)
+              | some k =>
+                rw [hEx] at hAbs
+                injection hAbs with hPair
+                have hkEq := absVal_exactVal?_eq hEx ha2
+                have hShrDen : (AbsVal.shrConst (bitWidthComp w1) k a1).denote
+                    (bitWidthComp w1)
+                    (some (Nat.shiftRight sb1.toNat sb2.toNat)) := by
+                  rw [hkEq]
+                  exact absVal_shrConst_sound (bitWidthComp_valid w1) ha1 hInit1
+                exact binaryOp_scalar_finish hR1.1 hR2.1 hR2.2.2 _ _ hLtShr
+                  hShrDen (evalBinOp_uint_shrUnchecked hLt1 hLt2 hInB)
+                  hDst (congrArg Prod.fst hPair.symm)
+                  (congrArg Prod.snd hPair.symm)
+          | div =>
+            dsimp only at hAbs
+            cases hC : intWidthBeqComp w1 w2 &&
+                mirTySupportedBeq (.int w1 false) dstTy &&
+                AbsVal.nonzeroDiv (bitWidthComp w1) a2 with
+            | false => rw [hC] at hAbs; exact False.elim (option_none_ne_some hAbs)
+            | true =>
+              rw [hC] at hAbs
+              have h12 := bool_and_true_left hC
+              have hwEq := intWidth_eq_of_beqComp (bool_and_true_left h12)
+              have hDst := (mirTy_eq_of_supportedBeq (bool_and_true_right h12)).symm
+              subst hwEq
+              have hPos := nonzeroDiv_pos (bool_and_true_right hC) ha2
+              injection hAbs with hPair
+              have hLtDiv : Nat.div sb1.toNat sb2.toNat < modPow2 (bitWidthComp w1) :=
+                Nat.lt_of_le_of_lt (Nat.div_le_self sb1.toNat sb2.toNat) hLt1
+              exact binaryOp_scalar_finish hR1.1 hR2.1 hR2.2.2 _ _ hLtDiv
+                (absVal_topInit_sound hLtDiv)
+                (evalBinOp_uint_div hLt1 hLt2 hPos)
+                hDst (congrArg Prod.fst hPair.symm)
+                (congrArg Prod.snd hPair.symm)
+          | rem =>
+            dsimp only at hAbs
+            cases hC : intWidthBeqComp w1 w2 &&
+                mirTySupportedBeq (.int w1 false) dstTy &&
+                AbsVal.nonzeroDiv (bitWidthComp w1) a2 with
+            | false => rw [hC] at hAbs; exact False.elim (option_none_ne_some hAbs)
+            | true =>
+              rw [hC] at hAbs
+              have h12 := bool_and_true_left hC
+              have hwEq := intWidth_eq_of_beqComp (bool_and_true_left h12)
+              have hDst := (mirTy_eq_of_supportedBeq (bool_and_true_right h12)).symm
+              subst hwEq
+              have hPos := nonzeroDiv_pos (bool_and_true_right hC) ha2
+              injection hAbs with hPair
+              have hLtRem : Nat.mod sb1.toNat sb2.toNat < modPow2 (bitWidthComp w1) :=
+                Nat.lt_trans (nat_mod_lt sb1.toNat hPos) hLt2
+              exact binaryOp_scalar_finish hR1.1 hR2.1 hR2.2.2 _ _ hLtRem
+                (absVal_topInit_sound hLtRem)
+                (evalBinOp_uint_rem hLt1 hLt2 hPos)
+                hDst (congrArg Prod.fst hPair.symm)
+                (congrArg Prod.snd hPair.symm)
+          | eq => exact binaryOp_uint_cmp_finish (Or.inl rfl) hLt1 hLt2 ha1 ha2 hSrcL hSrcR hOp2 hR1.1 hR2.1 hR2.2.2 hAbs
+          | ne => exact binaryOp_uint_cmp_finish (Or.inr (Or.inl rfl)) hLt1 hLt2 ha1 ha2 hSrcL hSrcR hOp2 hR1.1 hR2.1 hR2.2.2 hAbs
+          | lt => exact binaryOp_uint_cmp_finish (Or.inr (Or.inr (Or.inl rfl))) hLt1 hLt2 ha1 ha2 hSrcL hSrcR hOp2 hR1.1 hR2.1 hR2.2.2 hAbs
+          | le => exact binaryOp_uint_cmp_finish (Or.inr (Or.inr (Or.inr (Or.inl rfl)))) hLt1 hLt2 ha1 ha2 hSrcL hSrcR hOp2 hR1.1 hR2.1 hR2.2.2 hAbs
+          | gt => exact binaryOp_uint_cmp_finish (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl rfl))))) hLt1 hLt2 ha1 ha2 hSrcL hSrcR hOp2 hR1.1 hR2.1 hR2.2.2 hAbs
+          | ge => exact binaryOp_uint_cmp_finish (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr rfl))))) hLt1 hLt2 ha1 ha2 hSrcL hSrcR hOp2 hR1.1 hR2.1 hR2.2.2 hAbs
+          | mul =>
+            dsimp only at hAbs
+            cases hC : intWidthBeqComp w1 w2 &&
+                mirTySupportedBeq (.int w1 false) dstTy with
+            | false => rw [hC] at hAbs; exact False.elim (option_none_ne_some hAbs)
+            | true =>
+              rw [hC] at hAbs
+              have hwEq := intWidth_eq_of_beqComp (bool_and_true_left hC)
+              have hDst := (mirTy_eq_of_supportedBeq (bool_and_true_right hC)).symm
+              subst hwEq; subst hDst
+              injection hAbs with hPair
+              have hSl := congrArg Prod.fst hPair.symm
+              have hEn := congrArg Prod.snd hPair.symm
+              dsimp only at hSl hEn
+              subst hSl; subst hEn
+              cases evalBinOp_int_mul (w := w1) (s := false) (b1 := sb1) (b2 := sb2) with
+              | intro res hRes =>
+                refine ⟨.scalar ⟨w1, false, res⟩, locals₂, ?_,
+                  checkVal_uint_of_lt hRes.2,
+                  ⟨rfl, rfl, rfl, hRes.2, absVal_topInit_sound hRes.2⟩, hR2.2.2⟩
+                dsimp only [evalRvalue]
+                rw [hR1.1]; dsimp only; rw [hR2.1]; dsimp only; rw [hRes.1]
+          | _ => exact False.elim (option_none_ne_some hAbs)
+    | sint w2 a2 _ =>
+      cases evalOperandAbs_primitive_sound (mem := mem) hEnv hOp1 rfl with
+      | intro v1 hv1 =>
+        cases hv1 with | intro locals₁ hR1 =>
+        cases evalOperandAbs_primitive_sound (mem := mem) hR1.2.2 hOp2 rfl with
+        | intro v2 hv2 =>
+          cases hv2 with | intro locals₂ hR2 =>
+          let ⟨_, _, sb1, hv1Eq, _, _, _⟩ := denote_uint_elim hR1.2.1
+          let ⟨_, _, sb2, hv2Eq, _, ha2, _⟩ := denote_sint_elim hR2.2.1
+          subst hv1Eq; subst hv2Eq
+          cases op with
+          | shl => exact binaryOp_shift_wrap_finish (Or.inl rfl) hR1.1 hR2.1 hR2.2.2 hAbs
+          | shr => exact binaryOp_shift_wrap_finish (Or.inr rfl) hR1.1 hR2.1 hR2.2.2 hAbs
+          | shlUnchecked => exact binaryOp_shift_unck_finish (Or.inl rfl) ha2 hR1.1 hR2.1 hR2.2.2 hAbs
+          | shrUnchecked => exact binaryOp_shift_unck_finish (Or.inr rfl) ha2 hR1.1 hR2.1 hR2.2.2 hAbs
+          | _ => exact False.elim (option_none_ne_some hAbs)
+    | _ => exact False.elim (option_none_ne_some hAbs)
 
 /-- Soundness of `evalRvalueAbs` against `Trusted.MirSemantics.evalRvalue`. -/
 theorem evalRvalueAbs_sound {bodyLocals : List MirTy} {env env' : MirAbsEnv}
@@ -2429,1138 +3374,25 @@ theorem evalRvalueAbs_sound {bodyLocals : List MirTy} {env env' : MirAbsEnv}
       resSlot.denote dstTy locals' (.immediate (some v)) ∧
       mirAbsEnvDenote bodyLocals env' locals' := by
   cases rv with
-  | use opnd =>
-    dsimp only [evalRvalueAbs] at hAbs
-    cases hOp : evalOperandAbs bodyLocals env opnd with
-    | none => rw [hOp] at hAbs; nomatch hAbs
-    | some p =>
-      cases p with | mk av env₁ =>
-      rw [hOp] at hAbs
-      dsimp only at hAbs
-      cases hTyEqB : mirTySupportedBeq av.mirTy dstTy with
-      | false => rw [hTyEqB] at hAbs; nomatch hAbs
-      | true =>
-        rw [hTyEqB] at hAbs
-        injection hAbs with hPair
-        have hSlotEq : resSlot = av.toSlot := congrArg Prod.fst hPair.symm
-        have hEnvEq : env' = env₁ := congrArg Prod.snd hPair.symm
-        subst hSlotEq; subst hEnvEq
-        have hTyEq := mirTy_eq_of_supportedBeq hTyEqB
-        have hTyRefl : MirTy.beq dstTy dstTy = true :=
-          mirTy_beq_refl_supported (by rw [hTyEq] at hTyEqB; exact hTyEqB)
-        cases evalOperandAbs_sound (mem := mem)
-            (tyOk := fun srcTy => MirTy.beq srcTy dstTy) hEnv hOp with
-        | intro v hv =>
-          cases hv with | intro locals₁ hR =>
-          refine ⟨v, locals₁, ?_, ?_, ?_, hR.2.2⟩
-          · dsimp only [evalRvalue]
-            rw [hR.1]
-            dsimp only
-            have hNotB : (!MirTy.beq av.mirTy dstTy) = false := by
-              rw [hTyEq, hTyRefl]; rfl
-            rw [ite_bool_false_t hNotB]
-          · cases av with
-            | uint w a _ =>
-              dsimp only [MirAbsVal.mirTy] at hTyEq
-              subst hTyEq
-              cases v with
-              | scalar sv =>
-                have hW := hR.2.1.2.2.1
-                have hS := hR.2.1.2.2.2.1
-                have hLt := hR.2.1.2.2.2.2.1
-                cases sv with
-                | mk sw ss sb =>
-                  dsimp only at hW hS hLt
-                  subst hW; subst hS
-                  exact checkVal_uint_of_lt hLt
-              | _ => exact False.elim hR.2.1.2.2
-            | sint w a _ =>
-              dsimp only [MirAbsVal.mirTy] at hTyEq
-              subst hTyEq
-              cases v with
-              | scalar sv =>
-                have hW := hR.2.1.2.2.1
-                have hS := hR.2.1.2.2.2.1
-                have hLt := hR.2.1.2.2.2.2.1
-                cases sv with
-                | mk sw ss sb =>
-                  dsimp only at hW hS hLt
-                  subst hW; subst hS
-                  exact checkVal_sint_of_lt hLt
-              | _ => exact False.elim hR.2.1.2.2
-            | bool ba =>
-              dsimp only [MirAbsVal.mirTy] at hTyEq
-              subst hTyEq
-              cases v with
-              | bool _ => rfl
-              | _ => exact False.elim hR.2.1.2
-            | unit =>
-              dsimp only [MirAbsVal.mirTy] at hTyEq
-              subst hTyEq
-              rw [hR.2.1.2]; rfl
-          · cases av with
-            | uint w a _ =>
-              dsimp only [MirAbsVal.mirTy] at hTyEq
-              subst hTyEq
-              cases v with
-              | scalar sv =>
-                exact ⟨rfl, hR.2.1.2.2.1, hR.2.1.2.2.2.1, hR.2.1.2.2.2.2.1,
-                  hR.2.1.2.2.2.2.2.1⟩
-              | _ => exact False.elim hR.2.1.2.2
-            | sint w a _ =>
-              dsimp only [MirAbsVal.mirTy] at hTyEq
-              subst hTyEq
-              cases v with
-              | scalar sv =>
-                exact ⟨rfl, hR.2.1.2.2.1, hR.2.1.2.2.2.1, hR.2.1.2.2.2.2.1,
-                  hR.2.1.2.2.2.2.2.1⟩
-              | _ => exact False.elim hR.2.1.2.2
-            | bool ba =>
-              dsimp only [MirAbsVal.mirTy] at hTyEq
-              subst hTyEq
-              cases v with
-              | bool bv => exact ⟨rfl, hR.2.1.2⟩
-              | _ => exact False.elim hR.2.1.2
-            | unit =>
-              dsimp only [MirAbsVal.mirTy] at hTyEq
-              subst hTyEq
-              exact ⟨rfl, congrArg (fun x => LocalSlot.immediate (some x)) hR.2.1.2⟩
-  | unaryOp uop opnd =>
-    cases uop with
-    | ptrMetadata => nomatch hAbs
-    | neg =>
-      dsimp only [evalRvalueAbs] at hAbs
-      cases hOp : evalOperandAbs bodyLocals env opnd with
-      | none => rw [hOp] at hAbs; nomatch hAbs
-      | some p =>
-        cases p with | mk av env₁ =>
-        rw [hOp] at hAbs
-        cases av with
-        | uint _ _ _ | bool _ | unit => nomatch hAbs
-        | sint w a _ =>
-          dsimp only at hAbs
-          cases hTyB : mirTySupportedBeq (.int w true) dstTy with
-          | false => rw [hTyB] at hAbs; nomatch hAbs
-          | true =>
-            rw [hTyB] at hAbs
-            have hDst : dstTy = .int w true := (mirTy_eq_of_supportedBeq hTyB).symm
-            subst hDst
-            injection hAbs with hPair
-            have hSlotEq := congrArg Prod.fst hPair.symm
-            have hEnvEq : env' = env₁ := congrArg Prod.snd hPair.symm
-            subst hSlotEq; subst hEnvEq
-            cases evalOperandAbs_primitive_sound (mem := mem) hEnv hOp rfl with
-            | intro v hv =>
-              cases hv with | intro locals₁ hR =>
-              cases v with
-              | scalar sv =>
-                cases sv with | mk sw ss sb =>
-                have hInit := hR.2.1.2.1
-                have hW : sw = w := hR.2.1.2.2.1
-                have hS : ss = true := hR.2.1.2.2.2.1
-                have hLt := hR.2.1.2.2.2.2.1
-                have ha := hR.2.1.2.2.2.2.2.1
-                dsimp only at hLt ha
-                subst sw; subst ss
-                have hResLt : wrapVal (bitWidthComp w) (modPow2 (bitWidthComp w) - sb.toNat) <
-                    modPow2 (bitWidthComp w) := nat_mod_lt _ (modPow2_pos _)
-                have hRes128 : wrapVal (bitWidthComp w) (modPow2 (bitWidthComp w) - sb.toNat) <
-                    Nat.pow 2 128 := Nat.lt_of_lt_of_le hResLt (modPow2_bitWidth_le_128 w)
-                have hToNat :
-                    (BitVec.ofNat 128
-                      (wrapVal (bitWidthComp w) (modPow2 (bitWidthComp w) - sb.toNat))).toNat =
-                    wrapVal (bitWidthComp w) (modPow2 (bitWidthComp w) - sb.toNat) :=
-                  bitVec_toNat_ofNat_lt hRes128
-                have hSubEq :
-                    wrapVal (bitWidthComp w) (modPow2 (bitWidthComp w) + 0 - sb.toNat) =
-                    wrapVal (bitWidthComp w) (modPow2 (bitWidthComp w) - sb.toNat) := by
-                  rw [Nat.add_zero]
-                have h0Den : (AbsVal.const (bitWidthComp w) 0).denote (bitWidthComp w) (some 0) :=
-                  absVal_const_sound_lt (bitWidthComp_valid w) (modPow2_pos _)
-                have h0Init : (AbsVal.const (bitWidthComp w) 0).isInit = true :=
-                  absVal_const_isInit (bitWidthComp_valid w)
-                have hResDen :
-                    (AbsVal.subWrap (bitWidthComp w) (AbsVal.const (bitWidthComp w) 0) a).denote
-                      (bitWidthComp w)
-                      (some (wrapVal (bitWidthComp w) (modPow2 (bitWidthComp w) - sb.toNat))) := by
-                  rw [← hSubEq]
-                  exact absVal_subWrap_sound (bitWidthComp_valid w) h0Den ha h0Init hInit
-                refine ⟨.scalar ⟨w, true,
-                  BitVec.ofNat 128
-                    (wrapVal (bitWidthComp w) (modPow2 (bitWidthComp w) - sb.toNat))⟩,
-                  locals₁, ?_, ?_, ?_, hR.2.2⟩
-                · dsimp only [evalRvalue]
-                  rw [hR.1]; dsimp only; rw [evalUnOp_sint_neg hLt]
-                · apply checkVal_sint_of_lt; rw [hToNat]; exact hResLt
-                · refine ⟨rfl, rfl, rfl, ?_, ?_⟩
-                  · rw [hToNat]; exact hResLt
-                  · rw [hToNat]; exact hResDen
-              | ptr _ | bool _ | char _ | ordering _ | unit
-              | slicePtr _ _ | rangeTo _ | rangeFrom _ | array _
-              | enumVal _ _ | tuple _ | bytes _ | optionVal _ | range _ _
-              | boxPtr _ _ | vec _ _ _ | adtVal _ _ =>
-                exact False.elim hR.2.1.2.2
-    | not =>
-      dsimp only [evalRvalueAbs] at hAbs
-      cases hOp : evalOperandAbs bodyLocals env opnd with
-      | none => rw [hOp] at hAbs; nomatch hAbs
-      | some p =>
-        cases p with | mk av env₁ =>
-        rw [hOp] at hAbs
-        cases av with
-        | unit => nomatch hAbs
-        | uint w a _ =>
-          dsimp only at hAbs
-          cases hTyB : mirTySupportedBeq (.int w false) dstTy with
-          | false => rw [hTyB] at hAbs; nomatch hAbs
-          | true =>
-            rw [hTyB] at hAbs
-            have hDst : dstTy = .int w false := (mirTy_eq_of_supportedBeq hTyB).symm
-            subst hDst
-            injection hAbs with hPair
-            have hSlotEq := congrArg Prod.fst hPair.symm
-            have hEnvEq : env' = env₁ := congrArg Prod.snd hPair.symm
-            subst hSlotEq; subst hEnvEq
-            cases evalOperandAbs_primitive_sound (mem := mem) hEnv hOp rfl with
-            | intro v hv =>
-              cases hv with | intro locals₁ hR =>
-              cases v with
-              | scalar sv =>
-                cases sv with | mk sw ss sb =>
-                have hInit := hR.2.1.2.1
-                have hW : sw = w := hR.2.1.2.2.1
-                have hS : ss = false := hR.2.1.2.2.2.1
-                have hLt := hR.2.1.2.2.2.2.1
-                have ha := hR.2.1.2.2.2.2.2.1
-                dsimp only at hLt ha
-                subst sw; subst ss
-                have hResLt : Nat.xor sb.toNat (modPow2 (bitWidthComp w) - 1) <
-                    modPow2 (bitWidthComp w) :=
-                  lt_modPow2_of_bitAt_zero (fun k hk => by
-                    rw [bitAt_xor, bitAt_zero_ge_of_lt_modPow2 hLt k hk,
-                        bitAt_modPow2_sub_one]
-                    have hF : Nat.blt k (bitWidthComp w) = false := by
-                      cases hB : Nat.blt k (bitWidthComp w) with
-                      | false => rfl
-                      | true => exact False.elim (Nat.not_le_of_gt (lt_of_blt_true hB) hk)
-                    rw [hF]; rfl)
-                have hRes128 : Nat.xor sb.toNat (modPow2 (bitWidthComp w) - 1) < Nat.pow 2 128 :=
-                  Nat.lt_of_lt_of_le hResLt (modPow2_bitWidth_le_128 w)
-                have hToNat :
-                    (BitVec.ofNat 128 (Nat.xor sb.toNat (modPow2 (bitWidthComp w) - 1))).toNat =
-                    Nat.xor sb.toNat (modPow2 (bitWidthComp w) - 1) :=
-                  bitVec_toNat_ofNat_lt hRes128
-                refine ⟨.scalar ⟨w, false,
-                  BitVec.ofNat 128 (Nat.xor sb.toNat (modPow2 (bitWidthComp w) - 1))⟩,
-                  locals₁, ?_, ?_, ?_, hR.2.2⟩
-                · dsimp only [evalRvalue]
-                  rw [hR.1]; dsimp only; rw [evalUnOp_int_not hLt]
-                · apply checkVal_uint_of_lt; rw [hToNat]; exact hResLt
-                · refine ⟨rfl, rfl, rfl, ?_, ?_⟩
-                  · rw [hToNat]; exact hResLt
-                  · rw [hToNat]; exact absVal_bitNot_sound (bitWidthComp_valid w) ha hInit
-              | ptr _ | bool _ | char _ | ordering _ | unit
-              | slicePtr _ _ | rangeTo _ | rangeFrom _ | array _
-              | enumVal _ _ | tuple _ | bytes _ | optionVal _ | range _ _
-              | boxPtr _ _ | vec _ _ _ | adtVal _ _ =>
-                exact False.elim hR.2.1.2.2
-        | sint w a _ =>
-          dsimp only at hAbs
-          cases hTyB : mirTySupportedBeq (.int w true) dstTy with
-          | false => rw [hTyB] at hAbs; nomatch hAbs
-          | true =>
-            rw [hTyB] at hAbs
-            have hDst : dstTy = .int w true := (mirTy_eq_of_supportedBeq hTyB).symm
-            subst hDst
-            injection hAbs with hPair
-            have hSlotEq := congrArg Prod.fst hPair.symm
-            have hEnvEq : env' = env₁ := congrArg Prod.snd hPair.symm
-            subst hSlotEq; subst hEnvEq
-            cases evalOperandAbs_primitive_sound (mem := mem) hEnv hOp rfl with
-            | intro v hv =>
-              cases hv with | intro locals₁ hR =>
-              cases v with
-              | scalar sv =>
-                cases sv with | mk sw ss sb =>
-                have hInit := hR.2.1.2.1
-                have hW : sw = w := hR.2.1.2.2.1
-                have hS : ss = true := hR.2.1.2.2.2.1
-                have hLt := hR.2.1.2.2.2.2.1
-                have ha := hR.2.1.2.2.2.2.2.1
-                dsimp only at hLt ha
-                subst sw; subst ss
-                have hResLt : Nat.xor sb.toNat (modPow2 (bitWidthComp w) - 1) <
-                    modPow2 (bitWidthComp w) :=
-                  lt_modPow2_of_bitAt_zero (fun k hk => by
-                    rw [bitAt_xor, bitAt_zero_ge_of_lt_modPow2 hLt k hk,
-                        bitAt_modPow2_sub_one]
-                    have hF : Nat.blt k (bitWidthComp w) = false := by
-                      cases hB : Nat.blt k (bitWidthComp w) with
-                      | false => rfl
-                      | true => exact False.elim (Nat.not_le_of_gt (lt_of_blt_true hB) hk)
-                    rw [hF]; rfl)
-                have hRes128 : Nat.xor sb.toNat (modPow2 (bitWidthComp w) - 1) < Nat.pow 2 128 :=
-                  Nat.lt_of_lt_of_le hResLt (modPow2_bitWidth_le_128 w)
-                have hToNat :
-                    (BitVec.ofNat 128 (Nat.xor sb.toNat (modPow2 (bitWidthComp w) - 1))).toNat =
-                    Nat.xor sb.toNat (modPow2 (bitWidthComp w) - 1) :=
-                  bitVec_toNat_ofNat_lt hRes128
-                refine ⟨.scalar ⟨w, true,
-                  BitVec.ofNat 128 (Nat.xor sb.toNat (modPow2 (bitWidthComp w) - 1))⟩,
-                  locals₁, ?_, ?_, ?_, hR.2.2⟩
-                · dsimp only [evalRvalue]
-                  rw [hR.1]; dsimp only; rw [evalUnOp_int_not hLt]
-                · apply checkVal_sint_of_lt; rw [hToNat]; exact hResLt
-                · refine ⟨rfl, rfl, rfl, ?_, ?_⟩
-                  · rw [hToNat]; exact hResLt
-                  · rw [hToNat]; exact absVal_bitNot_sound (bitWidthComp_valid w) ha hInit
-              | ptr _ | bool _ | char _ | ordering _ | unit
-              | slicePtr _ _ | rangeTo _ | rangeFrom _ | array _
-              | enumVal _ _ | tuple _ | bytes _ | optionVal _ | range _ _
-              | boxPtr _ _ | vec _ _ _ | adtVal _ _ =>
-                exact False.elim hR.2.1.2.2
-        | bool ba =>
-          dsimp only at hAbs
-          cases hTyB : mirTySupportedBeq .bool dstTy with
-          | false => rw [hTyB] at hAbs; nomatch hAbs
-          | true =>
-            rw [hTyB] at hAbs
-            have hDst : dstTy = .bool := (mirTy_eq_of_supportedBeq hTyB).symm
-            subst hDst
-            injection hAbs with hPair
-            have hSlotEq := congrArg Prod.fst hPair.symm
-            have hEnvEq : env' = env₁ := congrArg Prod.snd hPair.symm
-            subst hSlotEq; subst hEnvEq
-            cases evalOperandAbs_primitive_sound (mem := mem) hEnv hOp rfl with
-            | intro v hv =>
-              cases hv with | intro locals₁ hR =>
-              cases v with
-              | bool bv =>
-                refine ⟨.bool (!bv), locals₁, ?_, rfl, ?_, hR.2.2⟩
-                · dsimp only [evalRvalue]
-                  rw [hR.1]
-                  rfl
-                · refine ⟨rfl, ?_⟩
-                  cases ba with
-                  | bot => exact False.elim hR.2.1.2
-                  | uninit => exact True.intro
-                  | top g => exact relGuard_negate_sound hR.2.1.2
-                  | exact ev g =>
-                    exact ⟨bool_not_eq_of_eq hR.2.1.2.1,
-                      relGuard_negate_sound hR.2.1.2.2⟩
-              | scalar _ | ptr _ | char _ | ordering _ | unit
-              | slicePtr _ _ | rangeTo _ | rangeFrom _ | array _ | range _ _ | optionVal _
-              | vec _ _ _ | boxPtr _ _
-              | enumVal _ _ | tuple _ | bytes _ | adtVal _ _ =>
-                exact False.elim hR.2.1.2
-  | cast ck opnd castTy =>
-    cases ck with
-    | unsupported | ptrToPtr | intToPtr | unsize | boxAsRef => nomatch hAbs
-    | intToInt =>
-      cases castTy with
-      | int wDst sDst =>
-        dsimp only [evalRvalueAbs] at hAbs
-        cases hTyB : mirTySupportedBeq (.int wDst sDst) dstTy with
-        | false => rw [hTyB] at hAbs; nomatch hAbs
-        | true =>
-          rw [hTyB] at hAbs
-          have hDst := (mirTy_eq_of_supportedBeq hTyB).symm
-          subst hDst
-          cases hOp : evalOperandAbs bodyLocals env opnd with
-          | none => rw [hOp] at hAbs; nomatch hAbs
-          | some p =>
-            cases p with | mk av env₁ =>
-            rw [hOp] at hAbs
-            cases av with
-            | unit => nomatch hAbs
-            | uint wSrc a srcR? =>
-              injection hAbs with hPair
-              have hSlotEq := congrArg Prod.fst hPair.symm
-              have hEnvEq : env' = env₁ := congrArg Prod.snd hPair.symm
-              subst hSlotEq; subst hEnvEq
-              cases evalOperandAbs_sound (mem := mem) (tyOk := isIntLikeTy)
-                  hEnv hOp with
-              | intro v hv =>
-                cases hv with | intro locals₁ hR =>
-                cases v with
-                | scalar sv =>
-                  cases sv with | mk sw ss sb =>
-                  have hW : sw = wSrc := hR.2.1.2.2.1
-                  have hS : ss = false := hR.2.1.2.2.2.1
-                  have hLt := hR.2.1.2.2.2.2.1
-                  have ha := hR.2.1.2.2.2.2.2.1
-                  dsimp only at hLt ha
-                  subst sw; subst ss
-                  have hResLt : wrapVal (bitWidthComp wDst) sb.toNat <
-                      modPow2 (bitWidthComp wDst) :=
-                    nat_mod_lt sb.toNat (modPow2_pos (bitWidthComp wDst))
-                  have hRes128 : wrapVal (bitWidthComp wDst) sb.toNat <
-                      Nat.pow 2 128 :=
-                    Nat.lt_of_lt_of_le hResLt (modPow2_bitWidth_le_128 wDst)
-                  have hToNat :
-                      (BitVec.ofNat 128 (wrapVal (bitWidthComp wDst) sb.toNat)).toNat =
-                        wrapVal (bitWidthComp wDst) sb.toNat :=
-                    bitVec_toNat_ofNat_lt hRes128
-                  refine ⟨.scalar ⟨wDst, sDst,
-                    BitVec.ofNat 128 (wrapVal (bitWidthComp wDst) sb.toNat)⟩,
-                    locals₁, ?_, ?_, ?_, hR.2.2⟩
-                  · dsimp only [evalRvalue]
-                    rw [hR.1]
-                    dsimp only [MirAbsVal.mirTy]
-                    rw [ite_bool_false_t (c := !isIntLikeTy (.int wSrc false)) rfl]
-                    rw [evalIntToIntCast_uint_any hLt]
-                  · cases sDst with
-                    | false => apply checkVal_uint_of_lt; rw [hToNat]; exact hResLt
-                    | true => apply checkVal_sint_of_lt; rw [hToNat]; exact hResLt
-                  · cases sDst with
-                    | false =>
-                      refine ⟨rfl, rfl, rfl, ?_, ?_⟩
-                      · rw [hToNat]; exact hResLt
-                      · rw [hToNat]; exact castUintAbs_sound ha hLt
-                    | true =>
-                      refine ⟨rfl, rfl, rfl, ?_, ?_⟩
-                      · rw [hToNat]; exact hResLt
-                      · rw [hToNat]; exact castUintAbs_sound ha hLt
-                | ptr _ | bool _ | char _ | ordering _ | unit
-                | slicePtr _ _ | rangeTo _ | rangeFrom _ | array _
-                | enumVal _ _ | tuple _ | bytes _ | optionVal _ | range _ _
-                | boxPtr _ _ | vec _ _ _ | adtVal _ _ =>
-                  exact False.elim hR.2.1.2.2
-            | sint wSrc a srcR? =>
-              injection hAbs with hPair
-              have hSlotEq := congrArg Prod.fst hPair.symm
-              have hEnvEq : env' = env₁ := congrArg Prod.snd hPair.symm
-              subst hSlotEq; subst hEnvEq
-              cases evalOperandAbs_sound (mem := mem) (tyOk := isIntLikeTy)
-                  hEnv hOp with
-              | intro v hv =>
-                cases hv with | intro locals₁ hR =>
-                cases v with
-                | scalar sv =>
-                  cases sv with | mk sw ss sb =>
-                  have hW : sw = wSrc := hR.2.1.2.2.1
-                  have hS : ss = true := hR.2.1.2.2.2.1
-                  have hLt := hR.2.1.2.2.2.2.1
-                  have ha := hR.2.1.2.2.2.2.2.1
-                  dsimp only at hLt ha
-                  subst sw; subst ss
-                  cases hLeB : Nat.ble (bitWidthComp wDst) (bitWidthComp wSrc) with
-                  | true =>
-                    have hLe := Nat.le_of_ble_eq_true hLeB
-                    have hResLt : wrapVal (bitWidthComp wDst) sb.toNat <
-                        modPow2 (bitWidthComp wDst) :=
-                      nat_mod_lt sb.toNat (modPow2_pos (bitWidthComp wDst))
-                    have hRes128 : wrapVal (bitWidthComp wDst) sb.toNat <
-                        Nat.pow 2 128 :=
-                      Nat.lt_of_lt_of_le hResLt (modPow2_bitWidth_le_128 wDst)
-                    have hToNat :
-                        (BitVec.ofNat 128 (wrapVal (bitWidthComp wDst) sb.toNat)).toNat =
-                          wrapVal (bitWidthComp wDst) sb.toNat :=
-                      bitVec_toNat_ofNat_lt hRes128
-                    refine ⟨.scalar ⟨wDst, sDst,
-                      BitVec.ofNat 128 (wrapVal (bitWidthComp wDst) sb.toNat)⟩,
-                      locals₁, ?_, ?_, ?_, hR.2.2⟩
-                    · dsimp only [evalRvalue]
-                      rw [hR.1]
-                      dsimp only [MirAbsVal.mirTy]
-                      rw [ite_bool_false_t (c := !isIntLikeTy (.int wSrc true)) rfl]
-                      rw [evalIntToIntCast_sint_trunc hLe hLt]
-                    · cases sDst with
-                      | false => apply checkVal_uint_of_lt; rw [hToNat]; exact hResLt
-                      | true => apply checkVal_sint_of_lt; rw [hToNat]; exact hResLt
-                    · dsimp only
-                      cases sDst with
-                      | false =>
-                        refine ⟨rfl, rfl, rfl, ?_, ?_⟩
-                        · rw [hToNat]; exact hResLt
-                        · rw [hToNat]; exact castUintAbs_sound ha hLt
-                      | true =>
-                        refine ⟨rfl, rfl, rfl, ?_, ?_⟩
-                        · rw [hToNat]; exact hResLt
-                        · rw [hToNat]; exact castUintAbs_sound ha hLt
-                  | false =>
-                    cases evalIntToIntCast_sint_any (wSrc := wSrc) (wDst := wDst) (sDst := sDst) (b := sb) with
-                    | intro res hRes =>
-                      refine ⟨.scalar ⟨wDst, sDst, res⟩, locals₁, ?_, ?_, ?_, hR.2.2⟩
-                      · dsimp only [evalRvalue]
-                        rw [hR.1]
-                        dsimp only [MirAbsVal.mirTy]
-                        rw [ite_bool_false_t (c := !isIntLikeTy (.int wSrc true)) rfl, hRes.1]
-                      · cases sDst with
-                        | false => exact checkVal_uint_of_lt hRes.2
-                        | true => exact checkVal_sint_of_lt hRes.2
-                      · dsimp only
-                        cases sDst with
-                        | false =>
-                          exact ⟨rfl, rfl, rfl, hRes.2, absVal_topInit_sound hRes.2⟩
-                        | true =>
-                          exact ⟨rfl, rfl, rfl, hRes.2, absVal_topInit_sound hRes.2⟩
-                | ptr _ | bool _ | char _ | ordering _ | unit
-                | slicePtr _ _ | rangeTo _ | rangeFrom _ | array _
-                | range _ _ | optionVal _ | vec _ _ _ | boxPtr _ _
-                | enumVal _ _ | tuple _ | bytes _ | adtVal _ _ =>
-                  exact False.elim hR.2.1.2.2
-            | bool ba =>
-              injection hAbs with hPair
-              have hSlotEq := congrArg Prod.fst hPair.symm
-              have hEnvEq : env' = env₁ := congrArg Prod.snd hPair.symm
-              subst hSlotEq; subst hEnvEq
-              cases evalOperandAbs_sound (mem := mem) (tyOk := isIntLikeTy)
-                  hEnv hOp with
-              | intro v hv =>
-                cases hv with | intro locals₁ hR =>
-                cases v with
-                | bool bv =>
-                  let n := if bv then 1 else 0
-                  have hnLe1 : n ≤ 1 := by cases bv <;> decide
-                  have hMGe2 : 2 ≤ modPow2 (bitWidthComp wDst) := by
-                    cases wDst <;> decide
-                  have hnLt : n < modPow2 (bitWidthComp wDst) :=
-                    Nat.lt_of_le_of_lt hnLe1 hMGe2
-                  have hn128 : n < Nat.pow 2 128 :=
-                    Nat.lt_of_lt_of_le hnLt (modPow2_bitWidth_le_128 wDst)
-                  have hToNat : (BitVec.ofNat 128 n).toNat = n :=
-                    bitVec_toNat_ofNat_lt hn128
-                  have hCastEq : evalIntToIntCast (.bool bv) (.int wDst sDst) =
-                      .ok (.scalar ⟨wDst, sDst, BitVec.ofNat 128 n⟩) := by
-                    dsimp only [evalIntToIntCast, intLikeBits, n]
-                    cases bv <;> (
-                      apply congrArg Except.ok
-                      apply congrArg (fun x => Val.scalar ⟨wDst, sDst, x⟩)
-                      exact truncateBits_of_lt (by
-                        change (BitVec.ofNat 128 _).toNat < modPow2 (bitWidthComp wDst)
-                        rw [bitVec_toNat_ofNat_lt (by decide)]
-                        exact Nat.lt_of_le_of_lt (by decide) hMGe2))
-                  refine ⟨.scalar ⟨wDst, sDst, BitVec.ofNat 128 n⟩,
-                    locals₁, ?_, ?_, ?_, hR.2.2⟩
-                  · dsimp only [evalRvalue]
-                    rw [hR.1]
-                    dsimp only [MirAbsVal.mirTy]
-                    rw [ite_bool_false_t (c := !isIntLikeTy .bool) rfl, hCastEq]
-                  · cases sDst with
-                    | false => apply checkVal_uint_of_lt; rw [hToNat]; exact hnLt
-                    | true => apply checkVal_sint_of_lt; rw [hToNat]; exact hnLt
-                  · cases sDst with
-                    | false =>
-                      refine ⟨rfl, rfl, rfl, ?_, ?_⟩
-                      · rw [hToNat]; exact hnLt
-                      · rw [hToNat]
-                        exact absVal_refineUleConst_sound (bitWidthComp_valid wDst)
-                          (absVal_topInit_sound hnLt) rfl hnLe1
-                    | true =>
-                      refine ⟨rfl, rfl, rfl, ?_, ?_⟩
-                      · rw [hToNat]; exact hnLt
-                      · rw [hToNat]
-                        exact absVal_refineUleConst_sound (bitWidthComp_valid wDst)
-                          (absVal_topInit_sound hnLt) rfl hnLe1
-                | scalar _ | ptr _ | char _ | ordering _ | unit
-                | slicePtr _ _ | rangeTo _ | rangeFrom _ | array _
-                | range _ _ | optionVal _ | vec _ _ _ | boxPtr _ _
-                | enumVal _ _ | tuple _ | bytes _ | adtVal _ _ =>
-                  exact False.elim hR.2.1.2
-      | unit | bool | char | rawPtr _ _ | ref _ _ | tuple _ | enum _
-      | slice _ | str | rangeTo _ | rangeFrom _ | array _ _ | range _ | option _
-      | vec _ | box _ | struct_ _ _
-      | recAdt _ _ | recSelf _ | adtEnum _ _
-      | ordering | never | unsupported => nomatch hAbs
+  | use opnd => exact evalRvalueAbs_use_sound hEnv hAbs
+  | unaryOp uop opnd => exact evalRvalueAbs_unaryOp_sound hEnv hAbs
+  | cast ck opnd castTy => exact evalRvalueAbs_cast_sound hEnv hAbs
   | binaryOp op lhs rhs =>
-    dsimp only [evalRvalueAbs] at hAbs
     cases hOp1 : evalOperandAbs bodyLocals env lhs with
-    | none => rw [hOp1] at hAbs; nomatch hAbs
+    | none =>
+      dsimp only [evalRvalueAbs] at hAbs
+      rw [hOp1] at hAbs
+      exact False.elim (option_none_ne_some hAbs)
     | some p1 =>
       cases p1 with | mk av1 env₁ =>
-      rw [hOp1] at hAbs
       cases av1 with
-      | bool _ | unit => nomatch hAbs
-      | uint w1 a1 srcL? =>
-        dsimp only at hAbs
-        cases hOp2 : evalOperandAbs bodyLocals env₁ rhs with
-        | none => rw [hOp2] at hAbs; nomatch hAbs
-        | some p2 =>
-          cases p2 with | mk av2 env₂ =>
-          rw [hOp2] at hAbs
-          cases av2 with
-          | bool _ | unit => nomatch hAbs
-          | uint w2 a2 srcR? =>
-            cases evalOperandAbs_primitive_sound (mem := mem) hEnv hOp1 rfl with
-            | intro v1 hv1 =>
-              cases hv1 with | intro locals₁ hR1 =>
-              cases evalOperandAbs_primitive_sound (mem := mem) hR1.2.2 hOp2 rfl with
-              | intro v2 hv2 =>
-                cases hv2 with | intro locals₂ hR2 =>
-                cases v1 with
-                | scalar sv1 =>
-                  cases v2 with
-                  | scalar sv2 =>
-                    cases sv1 with | mk sw1 ss1 sb1 =>
-                    cases sv2 with | mk sw2 ss2 sb2 =>
-                    have hInit1 := hR1.2.1.2.1
-                    have hW1 : sw1 = w1 := hR1.2.1.2.2.1
-                    have hS1 : ss1 = false := hR1.2.1.2.2.2.1
-                    have hLt1 := hR1.2.1.2.2.2.2.1
-                    have ha1 := hR1.2.1.2.2.2.2.2.1
-                    have hSrcL := hR1.2.1.2.2.2.2.2.2
-                    have hInit2 := hR2.2.1.2.1
-                    have hW2 : sw2 = w2 := hR2.2.1.2.2.1
-                    have hS2 : ss2 = false := hR2.2.1.2.2.2.1
-                    have hLt2 := hR2.2.1.2.2.2.2.1
-                    have ha2 := hR2.2.1.2.2.2.2.2.1
-                    have hSrcR := hR2.2.1.2.2.2.2.2.2
-                    dsimp only at hLt1 ha1 hSrcL hLt2 ha2 hSrcR
-                    subst sw1; subst ss1; subst sw2; subst ss2
-                    have hWrapFinish :
-                        ∀ (n : Nat) (aRes : AbsVal),
-                          n < modPow2 (bitWidthComp w1) →
-                          aRes.denote (bitWidthComp w1) (some n) →
-                          evalBinOp op (.scalar ⟨w1, false, sb1⟩)
-                            (.scalar ⟨w2, false, sb2⟩) =
-                            .ok (.scalar ⟨w1, false, BitVec.ofNat 128 n⟩) →
-                          dstTy = .int w1 false →
-                          resSlot = .uint w1 aRes →
-                          env' = env₂ →
-                          ∃ v locals',
-                            evalRvalue bodyLocals locals mem dstTy
-                              (.binaryOp op lhs rhs) = .ok (v, locals', mem) ∧
-                            checkVal v dstTy = true ∧
-                            resSlot.denote dstTy locals' (.immediate (some v)) ∧
-                            mirAbsEnvDenote bodyLocals env' locals' := by
-                      intro n aRes hNlt hADen hBin hDst hSl hEn
-                      subst hDst; subst hSl; subst hEn
-                      have hN128 : n < Nat.pow 2 128 :=
-                        Nat.lt_of_lt_of_le hNlt (modPow2_bitWidth_le_128 w1)
-                      have hToNat : (BitVec.ofNat 128 n).toNat = n :=
-                        bitVec_toNat_ofNat_lt hN128
-                      refine ⟨.scalar ⟨w1, false, BitVec.ofNat 128 n⟩,
-                        locals₂, ?_, ?_, ?_, hR2.2.2⟩
-                      · dsimp only [evalRvalue]
-                        rw [hR1.1]
-                        dsimp only
-                        rw [hR2.1]
-                        dsimp only
-                        rw [hBin]
-                      · apply checkVal_uint_of_lt; rw [hToNat]; exact hNlt
-                      · refine ⟨rfl, rfl, rfl, ?_, ?_⟩
-                        · rw [hToNat]; exact hNlt
-                        · rw [hToNat]; exact hADen
-                    cases op with
-                    | add =>
-                      dsimp only at hAbs
-                      cases hC : intWidthBeqComp w1 w2 &&
-                          mirTySupportedBeq (.int w1 false) dstTy with
-                      | false => rw [hC] at hAbs; nomatch hAbs
-                      | true =>
-                        rw [hC] at hAbs
-                        have hwEq := intWidth_eq_of_beqComp (bool_and_true_left hC)
-                        have hDst := (mirTy_eq_of_supportedBeq (bool_and_true_right hC)).symm
-                        subst hwEq
-                        injection hAbs with hPair
-                        exact hWrapFinish _ _
-                          (nat_mod_lt _ (modPow2_pos _))
-                          (absVal_addWrap_sound (bitWidthComp_valid w1) ha1 ha2 hInit1 hInit2)
-                          (evalBinOp_uint_add hLt1 hLt2)
-                          hDst (congrArg Prod.fst hPair.symm)
-                          (congrArg Prod.snd hPair.symm)
-                    | addUnchecked =>
-                      dsimp only at hAbs
-                      cases hC : intWidthBeqComp w1 w2 &&
-                          mirTySupportedBeq (.int w1 false) dstTy &&
-                          AbsVal.noOverflowAdd (bitWidthComp w1) a1 a2 with
-                      | false => rw [hC] at hAbs; nomatch hAbs
-                      | true =>
-                        rw [hC] at hAbs
-                        have h12 := bool_and_true_left hC
-                        have hwEq := intWidth_eq_of_beqComp (bool_and_true_left h12)
-                        have hDst := (mirTy_eq_of_supportedBeq (bool_and_true_right h12)).symm
-                        have hNoOv := bool_and_true_right hC
-                        subst hwEq
-                        injection hAbs with hPair
-                        exact hWrapFinish _ _
-                          (nat_mod_lt _ (modPow2_pos _))
-                          (absVal_addWrap_sound (bitWidthComp_valid w1) ha1 ha2 hInit1 hInit2)
-                          (evalBinOp_uint_addUnchecked hLt1 hLt2
-                            (noOverflowAdd_lt hNoOv ha1 ha2))
-                          hDst (congrArg Prod.fst hPair.symm)
-                          (congrArg Prod.snd hPair.symm)
-                    | sub =>
-                      dsimp only at hAbs
-                      cases hC : intWidthBeqComp w1 w2 &&
-                          mirTySupportedBeq (.int w1 false) dstTy with
-                      | false => rw [hC] at hAbs; nomatch hAbs
-                      | true =>
-                        rw [hC] at hAbs
-                        have hwEq := intWidth_eq_of_beqComp (bool_and_true_left hC)
-                        have hDst := (mirTy_eq_of_supportedBeq (bool_and_true_right hC)).symm
-                        subst hwEq
-                        injection hAbs with hPair
-                        exact hWrapFinish _ _
-                          (nat_mod_lt _ (modPow2_pos _))
-                          (absVal_subWrap_sound (bitWidthComp_valid w1) ha1 ha2 hInit1 hInit2)
-                          (evalBinOp_uint_sub hLt1 hLt2)
-                          hDst (congrArg Prod.fst hPair.symm)
-                          (congrArg Prod.snd hPair.symm)
-                    | subUnchecked =>
-                      dsimp only at hAbs
-                      cases hC : intWidthBeqComp w1 w2 &&
-                          mirTySupportedBeq (.int w1 false) dstTy &&
-                          AbsVal.noUnderflowSub (bitWidthComp w1) a1 a2 with
-                      | false => rw [hC] at hAbs; nomatch hAbs
-                      | true =>
-                        rw [hC] at hAbs
-                        have h12 := bool_and_true_left hC
-                        have hwEq := intWidth_eq_of_beqComp (bool_and_true_left h12)
-                        have hDst := (mirTy_eq_of_supportedBeq (bool_and_true_right h12)).symm
-                        have hNoU := bool_and_true_right hC
-                        subst hwEq
-                        injection hAbs with hPair
-                        exact hWrapFinish _ _
-                          (nat_mod_lt _ (modPow2_pos _))
-                          (absVal_subWrap_sound (bitWidthComp_valid w1) ha1 ha2 hInit1 hInit2)
-                          (evalBinOp_uint_subUnchecked hLt1 hLt2
-                            (noUnderflowSub_le hNoU ha1 ha2))
-                          hDst (congrArg Prod.fst hPair.symm)
-                          (congrArg Prod.snd hPair.symm)
-                    | bitAnd =>
-                      dsimp only at hAbs
-                      cases hC : intWidthBeqComp w1 w2 &&
-                          mirTySupportedBeq (.int w1 false) dstTy with
-                      | false => rw [hC] at hAbs; nomatch hAbs
-                      | true =>
-                        rw [hC] at hAbs
-                        have hwEq := intWidth_eq_of_beqComp (bool_and_true_left hC)
-                        have hDst := (mirTy_eq_of_supportedBeq (bool_and_true_right hC)).symm
-                        subst hwEq
-                        injection hAbs with hPair
-                        have hLtAnd : Nat.land sb1.toNat sb2.toNat <
-                            modPow2 (bitWidthComp w1) :=
-                          lt_modPow2_of_bitAt_zero (fun k hk => by
-                            rw [bitAt_land, bitAt_zero_ge_of_lt_modPow2 hLt1 k hk]; rfl)
-                        exact hWrapFinish _ _ hLtAnd
-                          (absVal_bitAnd_sound (bitWidthComp_valid w1) ha1 ha2 hInit1 hInit2)
-                          (evalBinOp_uint_bitAnd hLt1 hLt2)
-                          hDst (congrArg Prod.fst hPair.symm)
-                          (congrArg Prod.snd hPair.symm)
-                    | bitOr =>
-                      dsimp only at hAbs
-                      cases hC : intWidthBeqComp w1 w2 &&
-                          mirTySupportedBeq (.int w1 false) dstTy with
-                      | false => rw [hC] at hAbs; nomatch hAbs
-                      | true =>
-                        rw [hC] at hAbs
-                        have hwEq := intWidth_eq_of_beqComp (bool_and_true_left hC)
-                        have hDst := (mirTy_eq_of_supportedBeq (bool_and_true_right hC)).symm
-                        subst hwEq
-                        injection hAbs with hPair
-                        have hLtOr : Nat.lor sb1.toNat sb2.toNat <
-                            modPow2 (bitWidthComp w1) :=
-                          lt_modPow2_of_bitAt_zero (fun k hk => by
-                            rw [bitAt_lor, bitAt_zero_ge_of_lt_modPow2 hLt1 k hk,
-                                bitAt_zero_ge_of_lt_modPow2 hLt2 k hk]; rfl)
-                        exact hWrapFinish _ _ hLtOr
-                          (absVal_bitOr_sound (bitWidthComp_valid w1) ha1 ha2 hInit1 hInit2)
-                          (evalBinOp_uint_bitOr hLt1 hLt2)
-                          hDst (congrArg Prod.fst hPair.symm)
-                          (congrArg Prod.snd hPair.symm)
-                    | bitXor =>
-                      dsimp only at hAbs
-                      cases hC : intWidthBeqComp w1 w2 &&
-                          mirTySupportedBeq (.int w1 false) dstTy with
-                      | false => rw [hC] at hAbs; nomatch hAbs
-                      | true =>
-                        rw [hC] at hAbs
-                        have hwEq := intWidth_eq_of_beqComp (bool_and_true_left hC)
-                        have hDst := (mirTy_eq_of_supportedBeq (bool_and_true_right hC)).symm
-                        subst hwEq
-                        injection hAbs with hPair
-                        have hLtXor : Nat.xor sb1.toNat sb2.toNat <
-                            modPow2 (bitWidthComp w1) :=
-                          lt_modPow2_of_bitAt_zero (fun k hk => by
-                            rw [bitAt_xor, bitAt_zero_ge_of_lt_modPow2 hLt1 k hk,
-                                bitAt_zero_ge_of_lt_modPow2 hLt2 k hk]; rfl)
-                        exact hWrapFinish _ _ hLtXor
-                          (absVal_bitXor_sound (bitWidthComp_valid w1) ha1 ha2 hInit1 hInit2)
-                          (evalBinOp_uint_bitXor hLt1 hLt2)
-                          hDst (congrArg Prod.fst hPair.symm)
-                          (congrArg Prod.snd hPair.symm)
-                    | shl =>
-                      dsimp only at hAbs
-                      cases hC : mirTySupportedBeq (.int w1 false) dstTy with
-                      | false => rw [hC] at hAbs; nomatch hAbs
-                      | true =>
-                        rw [hC] at hAbs
-                        have hDst := (mirTy_eq_of_supportedBeq hC).symm
-                        cases hEx : a2.exactVal? (bitWidthComp w2) with
-                        | none =>
-                          rw [hEx] at hAbs
-                          injection hAbs with hPair
-                          exact hWrapFinish _ _ (nat_mod_lt _ (modPow2_pos _))
-                            (absVal_topInit_sound (nat_mod_lt _ (modPow2_pos _)))
-                            (evalBinOp_uint_shl hLt1 hLt2)
-                            hDst (congrArg Prod.fst hPair.symm)
-                            (congrArg Prod.snd hPair.symm)
-                        | some k =>
-                          rw [hEx] at hAbs
-                          injection hAbs with hPair
-                          have hkEq := absVal_exactVal?_eq hEx ha2
-                          have hShlDen : (AbsVal.shlConst (bitWidthComp w1)
-                              (Nat.mod k (bitWidthComp w1)) a1).denote (bitWidthComp w1)
-                              (some (wrapVal (bitWidthComp w1)
-                                (Nat.shiftLeft sb1.toNat
-                                  (Nat.mod sb2.toNat (bitWidthComp w1))))) := by
-                            rw [hkEq]
-                            exact absVal_shlConst_sound (bitWidthComp_valid w1) ha1 hInit1
-                          exact hWrapFinish _ _ (nat_mod_lt _ (modPow2_pos _))
-                            hShlDen (evalBinOp_uint_shl hLt1 hLt2)
-                            hDst (congrArg Prod.fst hPair.symm)
-                            (congrArg Prod.snd hPair.symm)
-                    | shlUnchecked =>
-                      dsimp only at hAbs
-                      cases hC : mirTySupportedBeq (.int w1 false) dstTy &&
-                          AbsVal.shiftInBounds (bitWidthComp w1) (bitWidthComp w2) a2 with
-                      | false => rw [hC] at hAbs; nomatch hAbs
-                      | true =>
-                        rw [hC] at hAbs
-                        have hDst := (mirTy_eq_of_supportedBeq (bool_and_true_left hC)).symm
-                        have hInB := shiftInBounds_lt (bool_and_true_right hC) ha2
-                        cases hEx : a2.exactVal? (bitWidthComp w2) with
-                        | none =>
-                          rw [hEx] at hAbs
-                          injection hAbs with hPair
-                          exact hWrapFinish _ _ (nat_mod_lt _ (modPow2_pos _))
-                            (absVal_topInit_sound (nat_mod_lt _ (modPow2_pos _)))
-                            (evalBinOp_uint_shlUnchecked hLt1 hLt2 hInB)
-                            hDst (congrArg Prod.fst hPair.symm)
-                            (congrArg Prod.snd hPair.symm)
-                        | some k =>
-                          rw [hEx] at hAbs
-                          injection hAbs with hPair
-                          have hkEq := absVal_exactVal?_eq hEx ha2
-                          have hShlDen : (AbsVal.shlConst (bitWidthComp w1) k a1).denote
-                              (bitWidthComp w1)
-                              (some (wrapVal (bitWidthComp w1)
-                                (Nat.shiftLeft sb1.toNat sb2.toNat))) := by
-                            rw [hkEq]
-                            exact absVal_shlConst_sound (bitWidthComp_valid w1) ha1 hInit1
-                          exact hWrapFinish _ _ (nat_mod_lt _ (modPow2_pos _))
-                            hShlDen (evalBinOp_uint_shlUnchecked hLt1 hLt2 hInB)
-                            hDst (congrArg Prod.fst hPair.symm)
-                            (congrArg Prod.snd hPair.symm)
-                    | shr =>
-                      dsimp only at hAbs
-                      cases hC : mirTySupportedBeq (.int w1 false) dstTy with
-                      | false => rw [hC] at hAbs; nomatch hAbs
-                      | true =>
-                        rw [hC] at hAbs
-                        have hDst := (mirTy_eq_of_supportedBeq hC).symm
-                        have hLtShr :
-                            Nat.shiftRight sb1.toNat (Nat.mod sb2.toNat (bitWidthComp w1)) <
-                              modPow2 (bitWidthComp w1) :=
-                          lt_modPow2_of_bitAt_zero (fun k hk => by
-                            rw [bitAt_shiftRight]
-                            exact bitAt_zero_ge_of_lt_modPow2 hLt1 _
-                              (Nat.le_trans hk (Nat.le_add_right _ _)))
-                        cases hEx : a2.exactVal? (bitWidthComp w2) with
-                        | none =>
-                          rw [hEx] at hAbs
-                          injection hAbs with hPair
-                          exact hWrapFinish _ _ hLtShr
-                            (absVal_topInit_sound hLtShr)
-                            (evalBinOp_uint_shr hLt1 hLt2)
-                            hDst (congrArg Prod.fst hPair.symm)
-                            (congrArg Prod.snd hPair.symm)
-                        | some k =>
-                          rw [hEx] at hAbs
-                          injection hAbs with hPair
-                          have hkEq := absVal_exactVal?_eq hEx ha2
-                          have hShrDen : (AbsVal.shrConst (bitWidthComp w1)
-                              (Nat.mod k (bitWidthComp w1)) a1).denote (bitWidthComp w1)
-                              (some (Nat.shiftRight sb1.toNat
-                                (Nat.mod sb2.toNat (bitWidthComp w1)))) := by
-                            rw [hkEq]
-                            exact absVal_shrConst_sound (bitWidthComp_valid w1) ha1 hInit1
-                          exact hWrapFinish _ _ hLtShr
-                            hShrDen (evalBinOp_uint_shr hLt1 hLt2)
-                            hDst (congrArg Prod.fst hPair.symm)
-                            (congrArg Prod.snd hPair.symm)
-                    | shrUnchecked =>
-                      dsimp only at hAbs
-                      cases hC : mirTySupportedBeq (.int w1 false) dstTy &&
-                          AbsVal.shiftInBounds (bitWidthComp w1) (bitWidthComp w2) a2 with
-                      | false => rw [hC] at hAbs; nomatch hAbs
-                      | true =>
-                        rw [hC] at hAbs
-                        have hDst := (mirTy_eq_of_supportedBeq (bool_and_true_left hC)).symm
-                        have hInB := shiftInBounds_lt (bool_and_true_right hC) ha2
-                        have hLtShr : Nat.shiftRight sb1.toNat sb2.toNat <
-                            modPow2 (bitWidthComp w1) :=
-                          lt_modPow2_of_bitAt_zero (fun k hk => by
-                            rw [bitAt_shiftRight]
-                            exact bitAt_zero_ge_of_lt_modPow2 hLt1 _
-                              (Nat.le_trans hk (Nat.le_add_right _ _)))
-                        cases hEx : a2.exactVal? (bitWidthComp w2) with
-                        | none =>
-                          rw [hEx] at hAbs
-                          injection hAbs with hPair
-                          exact hWrapFinish _ _ hLtShr
-                            (absVal_topInit_sound hLtShr)
-                            (evalBinOp_uint_shrUnchecked hLt1 hLt2 hInB)
-                            hDst (congrArg Prod.fst hPair.symm)
-                            (congrArg Prod.snd hPair.symm)
-                        | some k =>
-                          rw [hEx] at hAbs
-                          injection hAbs with hPair
-                          have hkEq := absVal_exactVal?_eq hEx ha2
-                          have hShrDen : (AbsVal.shrConst (bitWidthComp w1) k a1).denote
-                              (bitWidthComp w1)
-                              (some (Nat.shiftRight sb1.toNat sb2.toNat)) := by
-                            rw [hkEq]
-                            exact absVal_shrConst_sound (bitWidthComp_valid w1) ha1 hInit1
-                          exact hWrapFinish _ _ hLtShr
-                            hShrDen (evalBinOp_uint_shrUnchecked hLt1 hLt2 hInB)
-                            hDst (congrArg Prod.fst hPair.symm)
-                            (congrArg Prod.snd hPair.symm)
-                    | div =>
-                      dsimp only at hAbs
-                      cases hC : intWidthBeqComp w1 w2 &&
-                          mirTySupportedBeq (.int w1 false) dstTy &&
-                          AbsVal.nonzeroDiv (bitWidthComp w1) a2 with
-                      | false => rw [hC] at hAbs; nomatch hAbs
-                      | true =>
-                        rw [hC] at hAbs
-                        have h12 := bool_and_true_left hC
-                        have hwEq := intWidth_eq_of_beqComp (bool_and_true_left h12)
-                        have hDst := (mirTy_eq_of_supportedBeq (bool_and_true_right h12)).symm
-                        subst hwEq
-                        have hPos := nonzeroDiv_pos (bool_and_true_right hC) ha2
-                        injection hAbs with hPair
-                        have hLtDiv : Nat.div sb1.toNat sb2.toNat < modPow2 (bitWidthComp w1) :=
-                          Nat.lt_of_le_of_lt (Nat.div_le_self sb1.toNat sb2.toNat) hLt1
-                        exact hWrapFinish _ _ hLtDiv
-                          (absVal_topInit_sound hLtDiv)
-                          (evalBinOp_uint_div hLt1 hLt2 hPos)
-                          hDst (congrArg Prod.fst hPair.symm)
-                          (congrArg Prod.snd hPair.symm)
-                    | rem =>
-                      dsimp only at hAbs
-                      cases hC : intWidthBeqComp w1 w2 &&
-                          mirTySupportedBeq (.int w1 false) dstTy &&
-                          AbsVal.nonzeroDiv (bitWidthComp w1) a2 with
-                      | false => rw [hC] at hAbs; nomatch hAbs
-                      | true =>
-                        rw [hC] at hAbs
-                        have h12 := bool_and_true_left hC
-                        have hwEq := intWidth_eq_of_beqComp (bool_and_true_left h12)
-                        have hDst := (mirTy_eq_of_supportedBeq (bool_and_true_right h12)).symm
-                        subst hwEq
-                        have hPos := nonzeroDiv_pos (bool_and_true_right hC) ha2
-                        injection hAbs with hPair
-                        have hLtRem : Nat.mod sb1.toNat sb2.toNat < modPow2 (bitWidthComp w1) :=
-                          Nat.lt_trans (nat_mod_lt sb1.toNat hPos) hLt2
-                        exact hWrapFinish _ _ hLtRem
-                          (absVal_topInit_sound hLtRem)
-                          (evalBinOp_uint_rem hLt1 hLt2 hPos)
-                          hDst (congrArg Prod.fst hPair.symm)
-                          (congrArg Prod.snd hPair.symm)
-                    | eq | ne | lt | le | gt | ge =>
-                      dsimp only at hAbs
-                      cases hC : intWidthBeqComp w1 w2 &&
-                          mirTySupportedBeq .bool dstTy with
-                      | false => rw [hC] at hAbs; nomatch hAbs
-                      | true =>
-                        rw [hC] at hAbs
-                        have hwEq := intWidth_eq_of_beqComp (bool_and_true_left hC)
-                        have hDst := (mirTy_eq_of_supportedBeq (bool_and_true_right hC)).symm
-                        subst hwEq; subst hDst
-                        injection hAbs with hPair
-                        injection hPair with hSl hEn
-                        subst resSlot; subst env'
-                        have hCmpGo :
-                            ∀ (opC : BinOp),
-                              (opC = .eq ∨ opC = .ne ∨ opC = .lt ∨
-                               opC = .le ∨ opC = .gt ∨ opC = .ge) →
-                              ∃ v locals',
-                                evalRvalue bodyLocals locals mem .bool
-                                  (.binaryOp opC lhs rhs) = .ok (v, locals', mem) ∧
-                                checkVal v .bool = true ∧
-                                MirAbsSlot.denote .bool locals'
-                                  (.bool (mkBoolAbs (decideCmpAbs opC (bitWidthComp w1) a1 a2)
-                                    (if operandIsPure lhs && operandIsPure rhs then
-                                      synthCmpGuard opC w1 srcL? srcR? a1 a2
-                                     else .none)))
-                                  (.immediate (some v)) ∧
-                                mirAbsEnvDenote bodyLocals env₂ locals' := by
-                          intro opC hCmpTag
-                          cases hPure : operandIsPure lhs && operandIsPure rhs with
-                          | true =>
-                            have hLoc2Eq : locals₂ = locals₁ :=
-                              evalOperandAbs_pure_locals_eq
-                                (bool_and_true_right hPure) hR2.1 hOp2
-                            rw [← hLoc2Eq] at hSrcL
-                            cases evalCmp_bool_sound (op := opC) (srcL? := srcL?) (srcR? := srcR?)
-                                hLt1 hLt2 ha1 ha2 hSrcL hSrcR hCmpTag with
-                            | intro resB hB =>
-                              refine ⟨.bool resB, locals₂, ?_, rfl, ⟨rfl, ?_⟩, hR2.2.2⟩
-                              · dsimp only [evalRvalue]
-                                rw [hR1.1]; dsimp only; rw [hR2.1]; dsimp only; rw [hB.1]
-                              · rw [ite_bool_true_t (c := true) rfl]; exact hB.2.1
-                          | false =>
-                            cases evalCmp_bool_sound (op := opC) (srcL? := none) (srcR? := srcR?)
-                                hLt1 hLt2 ha1 ha2 True.intro hSrcR hCmpTag with
-                            | intro resB hB =>
-                              refine ⟨.bool resB, locals₂, ?_, rfl, ⟨rfl, ?_⟩, hR2.2.2⟩
-                              · dsimp only [evalRvalue]
-                                rw [hR1.1]; dsimp only; rw [hR2.1]; dsimp only; rw [hB.1]
-                              · rw [ite_bool_false_t (c := false) rfl]; exact hB.2.2
-                        exact hCmpGo _ (by
-                          first
-                          | exact Or.inl rfl
-                          | exact Or.inr (Or.inl rfl)
-                          | exact Or.inr (Or.inr (Or.inl rfl))
-                          | exact Or.inr (Or.inr (Or.inr (Or.inl rfl)))
-                          | exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inl rfl))))
-                          | exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr rfl)))))
-                    | mul =>
-                      dsimp only at hAbs
-                      cases hC : intWidthBeqComp w1 w2 &&
-                          mirTySupportedBeq (.int w1 false) dstTy with
-                      | false => rw [hC] at hAbs; nomatch hAbs
-                      | true =>
-                        rw [hC] at hAbs
-                        have hwEq := intWidth_eq_of_beqComp (bool_and_true_left hC)
-                        have hDst := (mirTy_eq_of_supportedBeq (bool_and_true_right hC)).symm
-                        subst hwEq; subst hDst
-                        injection hAbs with hPair
-                        have hSl := congrArg Prod.fst hPair.symm
-                        have hEn := congrArg Prod.snd hPair.symm
-                        dsimp only at hSl hEn
-                        subst hSl; subst hEn
-                        cases evalBinOp_int_mul (w := w1) (s := false) (b1 := sb1) (b2 := sb2) with
-                        | intro res hRes =>
-                          refine ⟨.scalar ⟨w1, false, res⟩, locals₂, ?_,
-                            checkVal_uint_of_lt hRes.2,
-                            ⟨rfl, rfl, rfl, hRes.2, absVal_topInit_sound hRes.2⟩, hR2.2.2⟩
-                          dsimp only [evalRvalue]
-                          rw [hR1.1]; dsimp only; rw [hR2.1]; dsimp only; rw [hRes.1]
-                    | mulUnchecked | addWithOverflow | subWithOverflow
-                    | mulWithOverflow | cmp | offset => nomatch hAbs
-                  | ptr _ | bool _ | char _ | ordering _ | unit
-                  | slicePtr _ _ | rangeTo _ | rangeFrom _ | array _ | range _ _ | optionVal _
-                  | vec _ _ _ | boxPtr _ _
-                  | enumVal _ _ | tuple _ | bytes _ | adtVal _ _ =>
-                    exact False.elim hR2.2.1.2.2
-                | ptr _ | bool _ | char _ | ordering _ | unit
-                | slicePtr _ _ | rangeTo _ | rangeFrom _ | array _ | range _ _ | optionVal _
-                | vec _ _ _ | boxPtr _ _
-                | enumVal _ _ | tuple _ | bytes _ | adtVal _ _ =>
-                  exact False.elim hR1.2.1.2.2
-          | sint w2 a2 _ =>
-            cases evalOperandAbs_primitive_sound (mem := mem) hEnv hOp1 rfl with
-            | intro v1 hv1 =>
-              cases hv1 with | intro locals₁ hR1 =>
-              cases evalOperandAbs_primitive_sound (mem := mem) hR1.2.2 hOp2 rfl with
-              | intro v2 hv2 =>
-                cases hv2 with | intro locals₂ hR2 =>
-                cases v1 with
-                | scalar sv1 =>
-                  cases v2 with
-                  | scalar sv2 =>
-                    cases sv1 with | mk sw1 ss1 sb1 =>
-                    cases sv2 with | mk sw2 ss2 sb2 =>
-                    have hW1 : sw1 = w1 := hR1.2.1.2.2.1
-                    have hS1 : ss1 = false := hR1.2.1.2.2.2.1
-                    have hW2 : sw2 = w2 := hR2.2.1.2.2.1
-                    have hS2 : ss2 = true := hR2.2.1.2.2.2.1
-                    have ha2 := hR2.2.1.2.2.2.2.2.1
-                    dsimp only at ha2
-                    subst sw1; subst ss1; subst sw2; subst ss2
-                    cases op with
-                    | shl | shr =>
-                      dsimp only at hAbs
-                      cases hC : mirTySupportedBeq (.int w1 false) dstTy with
-                      | false => rw [hC] at hAbs; nomatch hAbs
-                      | true =>
-                        rw [hC] at hAbs
-                        have hDst := (mirTy_eq_of_supportedBeq hC).symm
-                        subst hDst
-                        injection hAbs with hPair
-                        have hSl := congrArg Prod.fst hPair.symm
-                        have hEn := congrArg Prod.snd hPair.symm
-                        dsimp only at hSl hEn
-                        subst hSl; subst hEn
-                        have hGo : ∀ (op' : BinOp), (op' = .shl ∨ op' = .shr) →
-                            ∃ v locals',
-                              evalRvalue bodyLocals locals mem (.int w1 false)
-                                (.binaryOp op' lhs rhs) = .ok (v, locals', mem) ∧
-                              checkVal v (.int w1 false) = true ∧
-                              (MirAbsSlot.uint w1 (AbsVal.topInit (bitWidthComp w1))).denote
-                                (.int w1 false) locals' (.immediate (some v)) ∧
-                              mirAbsEnvDenote bodyLocals env' locals' := by
-                          intro op' hOp'
-                          cases evalBinOp_shift_wrapping (op := op') (w := w1) (rw_ := w2)
-                              (sL := false) (sR := true) (b1 := sb1) (b2 := sb2) hOp' with
-                          | intro res hRes =>
-                            refine ⟨.scalar ⟨w1, false, res⟩, locals₂, ?_,
-                              checkVal_uint_of_lt hRes.2,
-                              ⟨rfl, rfl, rfl, hRes.2, absVal_topInit_sound hRes.2⟩, hR2.2.2⟩
-                            dsimp only [evalRvalue]
-                            rw [hR1.1]; dsimp only; rw [hR2.1]; dsimp only; rw [hRes.1]
-                        exact hGo _ (by first | exact Or.inl rfl | exact Or.inr rfl)
-                    | shlUnchecked | shrUnchecked =>
-                      dsimp only at hAbs
-                      cases hC : mirTySupportedBeq (.int w1 false) dstTy &&
-                          AbsVal.shiftInBounds (bitWidthComp w1) (bitWidthComp w2) a2 with
-                      | false => rw [hC] at hAbs; nomatch hAbs
-                      | true =>
-                        rw [hC] at hAbs
-                        have hDst := (mirTy_eq_of_supportedBeq (bool_and_true_left hC)).symm
-                        have hInB := shiftInBounds_lt (bool_and_true_right hC) ha2
-                        subst hDst
-                        injection hAbs with hPair
-                        have hSl := congrArg Prod.fst hPair.symm
-                        have hEn := congrArg Prod.snd hPair.symm
-                        dsimp only at hSl hEn
-                        subst hSl; subst hEn
-                        have hGo : ∀ (op' : BinOp), (op' = .shlUnchecked ∨ op' = .shrUnchecked) →
-                            ∃ v locals',
-                              evalRvalue bodyLocals locals mem (.int w1 false)
-                                (.binaryOp op' lhs rhs) = .ok (v, locals', mem) ∧
-                              checkVal v (.int w1 false) = true ∧
-                              (MirAbsSlot.uint w1 (AbsVal.topInit (bitWidthComp w1))).denote
-                                (.int w1 false) locals' (.immediate (some v)) ∧
-                              mirAbsEnvDenote bodyLocals env' locals' := by
-                          intro op' hOp'
-                          cases evalBinOp_shift_unchecked (op := op') (w := w1) (rw_ := w2)
-                              (sL := false) (sR := true) (b1 := sb1) (b2 := sb2) hOp' hInB with
-                          | intro res hRes =>
-                            refine ⟨.scalar ⟨w1, false, res⟩, locals₂, ?_,
-                              checkVal_uint_of_lt hRes.2,
-                              ⟨rfl, rfl, rfl, hRes.2, absVal_topInit_sound hRes.2⟩, hR2.2.2⟩
-                            dsimp only [evalRvalue]
-                            rw [hR1.1]; dsimp only; rw [hR2.1]; dsimp only; rw [hRes.1]
-                        exact hGo _ (by
-                          first
-                          | exact Or.inl rfl
-                          | exact Or.inr rfl)
-                    | _ => nomatch hAbs
-                  | ptr _ | bool _ | char _ | ordering _ | unit
-                  | slicePtr _ _ | rangeTo _ | rangeFrom _ | array _
-                  | enumVal _ _ | tuple _ | bytes _ | optionVal _ | range _ _
-                  | boxPtr _ _ | vec _ _ _ | adtVal _ _ =>
-                    exact False.elim hR2.2.1.2.2
-                | ptr _ | bool _ | char _ | ordering _ | unit
-                | slicePtr _ _ | rangeTo _ | rangeFrom _ | array _
-                | enumVal _ _ | tuple _ | bytes _ | optionVal _ | range _ _
-                | boxPtr _ _ | vec _ _ _ | adtVal _ _ =>
-                  exact False.elim hR1.2.1.2.2
-      | sint w1 a1 srcL? =>
-        exact evalRvalueAbs_binaryOp_sint_sound hEnv hOp1
-          (by dsimp only [evalRvalueAbs]; rw [hOp1]; exact hAbs)
-  | ref _ _ | addressOf _ _ | fakeAddressOf _ | aggregateTuple _
-  | discriminant _
-  | useRetag _ | aggregateRangeTo _ _ | aggregateRangeFrom _ _
-  | aggregateArray _ _ | repeat_ _ _ _ | aggregateRange _ _ _
-  | aggregateOrdering _
-  | aggregateOption _ _ _ | aggregateStruct _ _ | aggregateAdtEnum _ _ _
-  | unsupported => nomatch hAbs
+      | uint w1 a1 srcL? => exact evalRvalueAbs_binaryOp_uint_sound hEnv hOp1 hAbs
+      | sint w1 a1 srcL? => exact evalRvalueAbs_binaryOp_sint_sound hEnv hOp1 hAbs
+      | _ =>
+        dsimp only [evalRvalueAbs] at hAbs
+        rw [hOp1] at hAbs
+        exact False.elim (option_none_ne_some hAbs)
+  | _ => exact False.elim (option_none_ne_some hAbs)
 
 /-! ## 3. Single-Step Statement & Terminator Abstract Transfer -/
 
@@ -3611,6 +3443,55 @@ private theorem deallocateLocal_nonIndirect (mem : MemoryState)
     | uint _ _ | sint _ _ => exact False.elim hDen.2
     | bool _ => exact False.elim hDen.2
 
+private theorem slot_denote_live_imm {locals : List LocalSlot} {ty : MirTy}
+    {s : MirAbsSlot} {cs : LocalSlot}
+    (hLive : s.isLive = true) (hDen : s.denote ty locals cs) :
+    ∃ opt, cs = .immediate opt := by
+  cases cs with
+  | immediate opt => exact ⟨opt, rfl⟩
+  | _ =>
+    cases s with
+    | dead => exact False.elim (bool_false_ne_true hLive)
+    | unit => cases hDen.2
+    | _ => exact False.elim hDen.2
+
+private theorem localUintNat?_of_bool_slot_none {locals : List LocalSlot}
+    {id : LocalId} {w : IntWidth} {s : MirAbsSlot} {opt : Option Val}
+    (hLive : s.isLive = true) (hDen : s.denote .bool locals (.immediate opt))
+    (hGet : compGetElem? locals id = some (.immediate opt)) :
+    localUintNat? locals id w = none := by
+  dsimp only [localUintNat?]
+  rw [hGet]
+  cases opt with
+  | none => rfl
+  | some ov =>
+    cases ov with
+    | scalar _ =>
+      cases s with
+      | dead => exact False.elim (bool_false_ne_true hLive)
+      | bool _ => exact False.elim hDen.2
+      | _ => cases hDen.1
+    | optionVal optV => cases optV <;> rfl
+    | _ => rfl
+
+private theorem localSintNat?_of_bool_slot_none {locals : List LocalSlot}
+    {id : LocalId} {w : IntWidth} {s : MirAbsSlot} {opt : Option Val}
+    (hLive : s.isLive = true) (hDen : s.denote .bool locals (.immediate opt))
+    (hGet : compGetElem? locals id = some (.immediate opt)) :
+    localSintNat? locals id w = none := by
+  dsimp only [localSintNat?]
+  rw [hGet]
+  cases opt with
+  | none => rfl
+  | some ov =>
+    cases ov with
+    | scalar _ =>
+      cases s with
+      | dead => exact False.elim (bool_false_ne_true hLive)
+      | bool _ => exact False.elim hDen.2
+      | _ => cases hDen.1
+    | _ => rfl
+
 /-- 1-step soundness of `stepStmtAbs` against `MirSemantics.evalStatement`. -/
 theorem stepStmtAbs_sound {body : Body} {frame : FrameState}
     {mem : MemoryState} {callerMem : CallerMemory}
@@ -3626,22 +3507,21 @@ theorem stepStmtAbs_sound {body : Body} {frame : FrameState}
         } ∧
       mirAbsEnvDenote body.locals env' locals' := by
   cases stmt with
-  | placeMention _ | unsupported => nomatch hStep
   | nop =>
     injection hStep with hEq; subst hEq
     exact ⟨frame.locals, rfl, hEnv⟩
   | storageLive localId =>
     dsimp only [stepStmtAbs] at hStep
     cases hTy : compGetElem? body.locals localId with
-    | none => rw [hTy] at hStep; nomatch hStep
+    | none => rw [hTy] at hStep; exact False.elim (option_none_ne_some hStep)
     | some ty =>
       cases hS : compGetElem? env localId with
-      | none => rw [hTy, hS] at hStep; nomatch hStep
+      | none => rw [hTy, hS] at hStep; exact False.elim (option_none_ne_some hStep)
       | some oldS =>
         rw [hTy, hS] at hStep
         dsimp only at hStep
         cases hU : liveUninitAbsSlot? ty with
-        | none => rw [hU] at hStep; nomatch hStep
+        | none => rw [hU] at hStep; exact False.elim (option_none_ne_some hStep)
         | some slot =>
           rw [hU] at hStep
           have hExCs := compGetElem?_exists_of_len_t frame.locals body.locals
@@ -3668,11 +3548,7 @@ theorem stepStmtAbs_sound {body : Body} {frame : FrameState}
               | unit =>
                 injection hU with hEq; subst hEq
                 exact ⟨rfl, rfl⟩
-              | char | rawPtr _ _ | ref _ _ | tuple _ | enum _
-              | slice _ | str | rangeTo _ | rangeFrom _ | array _ _ | range _
-              | option _ | vec _ | box _ | struct_ _ _
-              | recAdt _ _ | recSelf _ | adtEnum _ _
-              | ordering | never | unsupported => nomatch hU
+              | _ => exact False.elim (option_none_ne_some hU)
             have hEnv' := setMirAbsSlot_sound hEnv hTy hStep hSetConc hNewDen
             refine ⟨locals', ?_, hEnv'⟩
             dsimp only [evalStatement]
@@ -3684,11 +3560,11 @@ theorem stepStmtAbs_sound {body : Body} {frame : FrameState}
   | storageDead localId =>
     dsimp only [stepStmtAbs] at hStep
     cases hZ : Nat.beq localId 0 with
-    | true => rw [hZ] at hStep; nomatch hStep
+    | true => rw [hZ] at hStep; exact False.elim (option_none_ne_some hStep)
     | false =>
       rw [hZ] at hStep
       cases hS : compGetElem? env localId with
-      | none => rw [hS] at hStep; nomatch hStep
+      | none => rw [hS] at hStep; exact False.elim (option_none_ne_some hStep)
       | some oldS =>
         rw [hS] at hStep
         have hExTy := compGetElem?_exists_of_len_t body.locals env
@@ -3711,27 +3587,27 @@ theorem stepStmtAbs_sound {body : Body} {frame : FrameState}
   | assign dst rv =>
     dsimp only [stepStmtAbs] at hStep
     cases hProj : dst.projection.isEmpty with
-    | false => rw [hProj] at hStep; nomatch hStep
+    | false => rw [hProj] at hStep; exact False.elim (option_none_ne_some hStep)
     | true =>
       rw [ite_bool_false_t (c := !dst.projection.isEmpty) (by rw [hProj]; rfl)] at hStep
       cases hTy : compGetElem? body.locals dst.localId with
-      | none => rw [hTy] at hStep; nomatch hStep
+      | none => rw [hTy] at hStep; exact False.elim (option_none_ne_some hStep)
       | some dstTy =>
         rw [hTy] at hStep
         dsimp only at hStep
         cases hRv : evalRvalueAbs body.locals env dstTy rv with
-        | none => rw [hRv] at hStep; nomatch hStep
+        | none => rw [hRv] at hStep; exact False.elim (option_none_ne_some hStep)
         | some p =>
           cases p with | mk newSlot envAfterRval =>
           rw [hRv] at hStep
           dsimp only at hStep
           cases hDstS : compGetElem? envAfterRval dst.localId with
-          | none => rw [hDstS] at hStep; nomatch hStep
+          | none => rw [hDstS] at hStep; exact False.elim (option_none_ne_some hStep)
           | some dstSlot =>
             rw [hDstS] at hStep
             dsimp only at hStep
             cases hLive : dstSlot.isLive with
-            | false => rw [hLive] at hStep; nomatch hStep
+            | false => rw [hLive] at hStep; exact False.elim (option_none_ne_some hStep)
             | true =>
               rw [hLive] at hStep
               cases evalRvalueAbs_sound (mem := mem) hEnv hRv with
@@ -3742,20 +3618,7 @@ theorem stepStmtAbs_sound {body : Body} {frame : FrameState}
                 cases hExDst with | intro oldDst hOldDst =>
                 have hDstDen := hR.2.2.2.2.2 dst.localId dstTy dstSlot oldDst
                   hTy hDstS hOldDst
-                have hImm : ∃ opt, oldDst = .immediate opt := by
-                  cases oldDst with
-                  | immediate opt => exact ⟨opt, rfl⟩
-                  | dead =>
-                    cases dstSlot with
-                    | dead => nomatch hLive
-                    | uint _ _ | sint _ _ | bool _ => exact False.elim hDstDen.2
-                    | unit => nomatch hDstDen.2
-                  | indirect _ | partialTuple _ =>
-                    cases dstSlot with
-                    | dead => nomatch hLive
-                    | uint _ _ | sint _ _ | bool _ => exact False.elim hDstDen.2
-                    | unit => nomatch hDstDen.2
-                cases hImm with | intro opt hOldEq =>
+                let ⟨opt, hOldEq⟩ := slot_denote_live_imm hLive hDstDen
                 subst hOldEq
                 cases compSetElem?_exists_of_get localsAfterRval dst.localId
                     (.immediate (some v)) hOldDst with
@@ -3771,9 +3634,6 @@ theorem stepStmtAbs_sound {body : Body} {frame : FrameState}
                       refine ⟨hR.2.2.1.1, ?_⟩
                       cases v with
                       | bool bv =>
-                        -- If `newSlot` carries a `RelGuard`, it cannot mention
-                        -- `dst.localId` because `dst.localId` has type `bool`
-                        -- while `RelGuard` only reads scalar locals!
                         have hLocalUintSame :
                             ∀ r w, localUintNat? localsAfterWrite r w =
                               localUintNat? localsAfterRval r w := by
@@ -3781,7 +3641,8 @@ theorem stepStmtAbs_sound {body : Body} {frame : FrameState}
                           cases hEqR : Nat.beq dst.localId r with
                           | false =>
                             have hNe : dst.localId ≠ r := fun hE => by
-                              rw [hE, nat_beq_refl r] at hEqR; nomatch hEqR
+                              rw [hE, nat_beq_refl r] at hEqR
+                              exact False.elim (bool_false_ne_true hEqR.symm)
                             dsimp only [localUintNat?]
                             rw [compGetElem?_setElem_ne hSetConc hNe]
                           | true =>
@@ -3789,23 +3650,9 @@ theorem stepStmtAbs_sound {body : Body} {frame : FrameState}
                             subst hEq
                             have hDstBool : dstTy = .bool := hR.2.2.1.1
                             subst hDstBool
+                            rw [localUintNat?_of_bool_slot_none hLive hDstDen hOldDst]
                             dsimp only [localUintNat?]
-                            rw [compGetElem?_setElem_same hSetConc, hOldDst]
-                            cases opt with
-                            | none => rfl
-                            | some ov =>
-                              cases ov with
-                              | scalar _ =>
-                                cases dstSlot with
-                                | dead => nomatch hLive
-                                | uint _ _ | sint _ _ | unit => nomatch hDstDen.1
-                                | bool _ => exact False.elim hDstDen.2
-                              | ptr _ | bool _ | char _ | ordering _ | unit
-                              | slicePtr _ _ | rangeTo _ | rangeFrom _ | array _
-                              | enumVal _ _ | tuple _ | bytes _ | range _ _
-                              | boxPtr _ _ | vec _ _ _ | adtVal _ _ =>
-                                rfl
-                              | optionVal optV => cases optV <;> (rfl)
+                            rw [compGetElem?_setElem_same hSetConc]
                         have hLocalSintSame :
                             ∀ r w, localSintNat? localsAfterWrite r w =
                               localSintNat? localsAfterRval r w := by
@@ -3813,7 +3660,8 @@ theorem stepStmtAbs_sound {body : Body} {frame : FrameState}
                           cases hEqR : Nat.beq dst.localId r with
                           | false =>
                             have hNe : dst.localId ≠ r := fun hE => by
-                              rw [hE, nat_beq_refl r] at hEqR; nomatch hEqR
+                              rw [hE, nat_beq_refl r] at hEqR
+                              exact False.elim (bool_false_ne_true hEqR.symm)
                             dsimp only [localSintNat?]
                             rw [compGetElem?_setElem_ne hSetConc hNe]
                           | true =>
@@ -3821,21 +3669,9 @@ theorem stepStmtAbs_sound {body : Body} {frame : FrameState}
                             subst hEq
                             have hDstBool : dstTy = .bool := hR.2.2.1.1
                             subst hDstBool
+                            rw [localSintNat?_of_bool_slot_none hLive hDstDen hOldDst]
                             dsimp only [localSintNat?]
-                            rw [compGetElem?_setElem_same hSetConc, hOldDst]
-                            cases opt with
-                            | none => rfl
-                            | some ov =>
-                              cases ov with
-                              | scalar _ =>
-                                cases dstSlot with
-                                | dead => nomatch hLive
-                                | uint _ _ | sint _ _ | unit => nomatch hDstDen.1
-                                | bool _ => exact False.elim hDstDen.2
-                              | ptr _ | bool _ | char _ | ordering _ | unit
-                              | slicePtr _ _ | rangeTo _ | rangeFrom _ | array _ | range _ _ | optionVal _
-                              | vec _ _ _ | boxPtr _ _
-                              | enumVal _ _ | tuple _ | bytes _ | adtVal _ _ => rfl
+                            rw [compGetElem?_setElem_same hSetConc]
                         have hGuardPres :
                             ∀ (g : RelGuard), g.denote localsAfterRval bv →
                               g.denote localsAfterWrite bv := by
@@ -3863,11 +3699,7 @@ theorem stepStmtAbs_sound {body : Body} {frame : FrameState}
                         | top g => exact hGuardPres g hR.2.2.1.2
                         | exact ev g =>
                           exact ⟨hR.2.2.1.2.1, hGuardPres g hR.2.2.1.2.2⟩
-                      | scalar _ | ptr _ | char _ | ordering _ | unit
-                      | slicePtr _ _ | rangeTo _ | rangeFrom _ | array _ | range _ _ | optionVal _
-                      | vec _ _ _ | boxPtr _ _
-                      | enumVal _ _ | tuple _ | bytes _ | adtVal _ _ =>
-                        exact False.elim hR.2.2.1.2
+                      | _ => exact False.elim hR.2.2.1.2
                   have hEnv' := setMirAbsSlot_sound hR.2.2.2 hTy hStep hSetConc
                     hWriteDen
                   refine ⟨localsAfterWrite, ?_, hEnv'⟩
@@ -3883,6 +3715,7 @@ theorem stepStmtAbs_sound {body : Body} {frame : FrameState}
                   rw [ite_bool_false_t hNotChk, ← compGetElem?_eq, hOldDst]
                   dsimp only
                   rw [← compSetElem?_eq, hSetConc]
+  | _ => exact False.elim (option_none_ne_some hStep)
 
 /-- Evaluates a `SwitchTargets` branch list on a concrete `Bool` value,
 failing closed (`none`) on any out-of-range case constant (`> 1`) reached
@@ -3938,7 +3771,7 @@ private theorem evalBoolSwitchTarget_sound {discr : Bool}
     | false =>
       rw [hZ] at h
       cases hO : Nat.beq caseBits.toNat 1 with
-      | false => rw [hO] at h; nomatch h
+      | false => rw [hO] at h; exact False.elim (option_none_ne_some h)
       | true =>
         rw [hO] at h
         have hB1 : caseBits = BitVec.ofNat 128 1 := by
@@ -4066,7 +3899,7 @@ private theorem evalIntSwitchEdges_sound {bodyLocals : List MirTy}
     cases hd with | mk caseBits target =>
     rw [evalIntSwitchEdges_cons] at hAbs
     cases hCLtB : Nat.blt caseBits.toNat (modPow2 (bitWidthComp w)) with
-    | false => rw [hCLtB] at hAbs; nomatch hAbs
+    | false => rw [hCLtB] at hAbs; exact False.elim (option_none_ne_some hAbs)
     | true =>
       rw [ite_bool_false_t (c := !Nat.blt caseBits.toNat (modPow2 (bitWidthComp w)))
         (by rw [hCLtB]; rfl)] at hAbs
@@ -4119,7 +3952,7 @@ private theorem evalIntSwitchEdges_sound {bodyLocals : List MirTy}
       | none =>
         rw [hDec] at hAbs
         cases hRest : evalIntSwitchEdges s w a srcReg? env otherwise rest with
-        | none => rw [hRest] at hAbs; nomatch hAbs
+        | none => rw [hRest] at hAbs; exact False.elim (option_none_ne_some hAbs)
         | some restEdges =>
           rw [hRest] at hAbs
           injection hAbs with hEq; subst hEq
@@ -4243,16 +4076,16 @@ theorem stepTermAbs_sound {body : Body} {bb : BasicBlock} {frame : FrameState}
     rw [hT] at hTerm
     dsimp only at hTerm
     cases hCl : bb.cleanup with
-    | true => rw [hCl] at hTerm; nomatch hTerm
+    | true => rw [hCl] at hTerm; exact False.elim (option_none_ne_some hTerm)
     | false =>
       rw [ite_bool_false_t hCl] at hTerm
       cases hS0 : compGetElem? env 0 with
-      | none => rw [hS0] at hTerm; nomatch hTerm
+      | none => rw [hS0] at hTerm; exact False.elim (option_none_ne_some hTerm)
       | some retSlot =>
         rw [hS0] at hTerm
         dsimp only at hTerm
         cases hI : retSlot.isInit with
-        | false => rw [hI] at hTerm; nomatch hTerm
+        | false => rw [hI] at hTerm; exact False.elim (option_none_ne_some hTerm)
         | true =>
           rw [hI] at hTerm
           injection hTerm with hOut; subst hOut
@@ -4263,31 +4096,7 @@ theorem stepTermAbs_sound {body : Body} {bb : BasicBlock} {frame : FrameState}
             retTy hEnv.2.1 hTy0
           cases hExCs0 with | intro cs0 hCs0 =>
           have hDen0 := hEnv.2.2 0 retTy retSlot cs0 hTy0 hS0 hCs0
-          have hImmSome : ∃ rv, cs0 = .immediate (some rv) := by
-            cases cs0 with
-            | dead | indirect _ | partialTuple _ =>
-              cases retSlot with
-              | dead => nomatch hI
-              | uint _ _ | sint _ _ | bool _ => exact False.elim hDen0.2
-              | unit => nomatch hDen0.2
-            | immediate opt =>
-              cases opt with
-              | some rv => exact ⟨rv, rfl⟩
-              | none =>
-                cases retSlot with
-                | dead => nomatch hI
-                | unit => nomatch hDen0.2
-                | uint w a =>
-                  cases absVal_init_of_isInit hI hDen0.2 with
-                  | intro _ hx => nomatch hx.1
-                | sint w a =>
-                  cases absVal_init_of_isInit hI hDen0.2 with
-                  | intro _ hx => nomatch hx.1
-                | bool ba =>
-                  cases ba with
-                  | bot | uninit => nomatch hI
-                  | top _ | exact _ _ => exact False.elim hDen0.2
-          cases hImmSome with | intro retVal hCs0Eq =>
+          let ⟨retVal, hCs0Eq⟩ := slot_denote_init_imm_some hI hDen0
           subst hCs0Eq
           refine ⟨retVal, retTy, hTy0, ?_, hDen0⟩
           dsimp only [evalTerminator]
@@ -4297,138 +4106,105 @@ theorem stepTermAbs_sound {body : Body} {bb : BasicBlock} {frame : FrameState}
     rw [hT] at hTerm
     dsimp only at hTerm
     cases hOp : evalOperandAbs body.locals env discr with
-    | none => rw [hOp] at hTerm; nomatch hTerm
+    | none => rw [hOp] at hTerm; exact False.elim (option_none_ne_some hTerm)
     | some p =>
       cases p with | mk av env₁ =>
       rw [hOp] at hTerm
       cases av with
-      | unit => nomatch hTerm
+      | unit => exact False.elim (option_none_ne_some hTerm)
       | bool ba =>
         cases evalOperandAbs_primitive_sound (mem := mem) hEnv hOp rfl with
         | intro v hv =>
           cases hv with | intro locals₁ hR =>
-          cases v with
-          | bool bv =>
-            cases ba with
-            | bot | uninit => nomatch hTerm
-            | exact ev g =>
-              dsimp only at hTerm
-              cases hTg : evalBoolSwitchTarget ev targets.otherwise targets.branches with
-              | none => rw [hTg] at hTerm; nomatch hTerm
-              | some tgt =>
-                rw [hTg] at hTerm
+          let ⟨_, bv, hvEq, hBaDen⟩ := denote_bool_elim hR.2.1
+          subst hvEq
+          cases ba with
+          | exact ev g =>
+            dsimp only at hTerm
+            cases hTg : evalBoolSwitchTarget ev targets.otherwise targets.branches with
+            | none => rw [hTg] at hTerm; exact False.elim (option_none_ne_some hTerm)
+            | some tgt =>
+              rw [hTg] at hTerm
+              injection hTerm with hOut; subst hOut
+              have hBvEq : bv = ev := hBaDen.1
+              subst hBvEq
+              have hSw := evalBoolSwitchTarget_sound hTg
+              refine ⟨tgt, refineEnvByGuard env₁ g bv, locals₁, List.Mem.head _,
+                ?_, refineEnvByGuard_sound hR.2.2 hBaDen.2⟩
+              dsimp only [evalTerminator]
+              rw [hT]
+              dsimp only
+              rw [hR.1]
+              dsimp only
+              rw [hSw]
+              rfl
+          | top g =>
+            dsimp only at hTerm
+            cases hTgF : evalBoolSwitchTarget false targets.otherwise targets.branches with
+            | none => rw [hTgF] at hTerm; exact False.elim (option_none_ne_some hTerm)
+            | some tgtF =>
+              cases hTgT : evalBoolSwitchTarget true targets.otherwise targets.branches with
+              | none => rw [hTgF, hTgT] at hTerm; exact False.elim (option_none_ne_some hTerm)
+              | some tgtT =>
+                rw [hTgF, hTgT] at hTerm
                 injection hTerm with hOut; subst hOut
-                have hBvEq : bv = ev := hR.2.1.2.1
-                subst hBvEq
-                have hSw := evalBoolSwitchTarget_sound hTg
-                refine ⟨tgt, refineEnvByGuard env₁ g bv, locals₁, List.Mem.head _,
-                  ?_, refineEnvByGuard_sound hR.2.2 hR.2.1.2.2⟩
-                dsimp only [evalTerminator]
-                rw [hT]
-                dsimp only
-                rw [hR.1]
-                dsimp only
-                rw [hSw]
-                rfl
-            | top g =>
-              dsimp only at hTerm
-              cases hTgF : evalBoolSwitchTarget false targets.otherwise targets.branches with
-              | none => rw [hTgF] at hTerm; nomatch hTerm
-              | some tgtF =>
-                cases hTgT : evalBoolSwitchTarget true targets.otherwise targets.branches with
-                | none => rw [hTgF, hTgT] at hTerm; nomatch hTerm
-                | some tgtT =>
-                  rw [hTgF, hTgT] at hTerm
-                  injection hTerm with hOut; subst hOut
-                  cases bv with
-                  | false =>
-                    have hSw := evalBoolSwitchTarget_sound hTgF
-                    refine ⟨tgtF, refineEnvByGuard env₁ g false, locals₁,
-                      List.Mem.head _, ?_, refineEnvByGuard_sound hR.2.2 hR.2.1.2⟩
-                    dsimp only [evalTerminator]
-                    rw [hT]; dsimp only; rw [hR.1]; dsimp only; rw [hSw]; rfl
-                  | true =>
-                    have hSw := evalBoolSwitchTarget_sound hTgT
-                    refine ⟨tgtT, refineEnvByGuard env₁ g true, locals₁,
-                      List.Mem.tail _ (List.Mem.head _), ?_,
-                      refineEnvByGuard_sound hR.2.2 hR.2.1.2⟩
-                    dsimp only [evalTerminator]
-                    rw [hT]; dsimp only; rw [hR.1]; dsimp only; rw [hSw]; rfl
-          | scalar _ | ptr _ | char _ | ordering _ | unit
-          | slicePtr _ _ | rangeTo _ | rangeFrom _ | array _ | range _ _ | optionVal _
-          | vec _ _ _ | boxPtr _ _
-          | enumVal _ _ | tuple _ | bytes _ | adtVal _ _ =>
-            exact False.elim hR.2.1.2
+                cases bv with
+                | false =>
+                  have hSw := evalBoolSwitchTarget_sound hTgF
+                  refine ⟨tgtF, refineEnvByGuard env₁ g false, locals₁,
+                    List.Mem.head _, ?_, refineEnvByGuard_sound hR.2.2 hBaDen⟩
+                  dsimp only [evalTerminator]
+                  rw [hT]; dsimp only; rw [hR.1]; dsimp only; rw [hSw]; rfl
+                | true =>
+                  have hSw := evalBoolSwitchTarget_sound hTgT
+                  refine ⟨tgtT, refineEnvByGuard env₁ g true, locals₁,
+                    List.Mem.tail _ (List.Mem.head _), ?_,
+                    refineEnvByGuard_sound hR.2.2 hBaDen⟩
+                  dsimp only [evalTerminator]
+                  rw [hT]; dsimp only; rw [hR.1]; dsimp only; rw [hSw]; rfl
+          | _ => exact False.elim (option_none_ne_some hTerm)
       | uint w a srcReg? =>
         dsimp only at hTerm
         cases hEs : evalIntSwitchEdges false w a srcReg? env₁ targets.otherwise
             targets.branches with
-        | none => rw [hEs] at hTerm; nomatch hTerm
+        | none => rw [hEs] at hTerm; exact False.elim (option_none_ne_some hTerm)
         | some es =>
           rw [hEs] at hTerm
           injection hTerm with hOut; subst hOut
           cases evalOperandAbs_primitive_sound (mem := mem) hEnv hOp rfl with
           | intro v hv =>
             cases hv with | intro locals₁ hR =>
-            cases v with
-            | scalar sv =>
-              cases sv with | mk sw ss sb =>
-              have hW := hR.2.1.2.2.1
-              have hS := hR.2.1.2.2.2.1
-              have hLt := hR.2.1.2.2.2.2.1
-              have ha := hR.2.1.2.2.2.2.2.1
-              have hSrc := hR.2.1.2.2.2.2.2.2
-              dsimp only at hW hS hLt ha hSrc
-              subst hW; subst hS
-              cases evalIntSwitchEdges_sound (s := false) hR.2.2 hLt ha hSrc hEs with
-              | intro tgt ht =>
-                cases ht with | intro envT hTgt =>
-                refine ⟨tgt, envT, locals₁, hTgt.2.1, ?_, hTgt.2.2⟩
-                dsimp only [evalTerminator]
-                rw [hT]; dsimp only; rw [hR.1]; dsimp only; rw [hTgt.1]; rfl
-            | ptr _ | bool _ | char _ | ordering _ | unit
-            | slicePtr _ _ | rangeTo _ | rangeFrom _ | array _
-            | enumVal _ _ | tuple _ | bytes _ | optionVal _ | range _ _
-            | boxPtr _ _ | vec _ _ _ | adtVal _ _ =>
-              exact False.elim hR.2.1.2.2
+            let ⟨_, _, sb, hvEq, hLt, ha, hSrc⟩ := denote_uint_elim hR.2.1
+            subst hvEq
+            cases evalIntSwitchEdges_sound (s := false) hR.2.2 hLt ha hSrc hEs with
+            | intro tgt ht =>
+              cases ht with | intro envT hTgt =>
+              refine ⟨tgt, envT, locals₁, hTgt.2.1, ?_, hTgt.2.2⟩
+              dsimp only [evalTerminator]
+              rw [hT]; dsimp only; rw [hR.1]; dsimp only; rw [hTgt.1]; rfl
       | sint w a srcReg? =>
         dsimp only at hTerm
         cases hEs : evalIntSwitchEdges true w a srcReg? env₁ targets.otherwise
             targets.branches with
-        | none => rw [hEs] at hTerm; nomatch hTerm
+        | none => rw [hEs] at hTerm; exact False.elim (option_none_ne_some hTerm)
         | some es =>
           rw [hEs] at hTerm
           injection hTerm with hOut; subst hOut
           cases evalOperandAbs_primitive_sound (mem := mem) hEnv hOp rfl with
           | intro v hv =>
             cases hv with | intro locals₁ hR =>
-            cases v with
-            | scalar sv =>
-              cases sv with | mk sw ss sb =>
-              have hW := hR.2.1.2.2.1
-              have hS := hR.2.1.2.2.2.1
-              have hLt := hR.2.1.2.2.2.2.1
-              have ha := hR.2.1.2.2.2.2.2.1
-              have hSrc := hR.2.1.2.2.2.2.2.2
-              dsimp only at hW hS hLt ha hSrc
-              subst hW; subst hS
-              cases evalIntSwitchEdges_sound (s := true) hR.2.2 hLt ha hSrc hEs with
-              | intro tgt ht =>
-                cases ht with | intro envT hTgt =>
-                refine ⟨tgt, envT, locals₁, hTgt.2.1, ?_, hTgt.2.2⟩
-                dsimp only [evalTerminator]
-                rw [hT]; dsimp only; rw [hR.1]; dsimp only; rw [hTgt.1]; rfl
-            | ptr _ | bool _ | char _ | ordering _ | unit
-            | slicePtr _ _ | rangeTo _ | rangeFrom _ | array _ | range _ _ | optionVal _
-            | vec _ _ _ | boxPtr _ _
-            | enumVal _ _ | tuple _ | bytes _ | adtVal _ _ =>
-              exact False.elim hR.2.1.2.2
-  | unreachable | unwindResume | assert _ _ _ _ _ | call _ _ _ _ _
-  | coreCall _ _ _ _ _ | sysrootCall _ _ _ _ _ | callNe _ _ _ _ _ | drop _ _ _
-  | callVia _ _ _ _ _ _ | unsupported =>
+            let ⟨_, _, sb, hvEq, hLt, ha, hSrc⟩ := denote_sint_elim hR.2.1
+            subst hvEq
+            cases evalIntSwitchEdges_sound (s := true) hR.2.2 hLt ha hSrc hEs with
+            | intro tgt ht =>
+              cases ht with | intro envT hTgt =>
+              refine ⟨tgt, envT, locals₁, hTgt.2.1, ?_, hTgt.2.2⟩
+              dsimp only [evalTerminator]
+              rw [hT]; dsimp only; rw [hR.1]; dsimp only; rw [hTgt.1]; rfl
+  | _ =>
     dsimp only [stepTermAbs] at hTerm
     rw [hT] at hTerm
-    nomatch hTerm
+    exact False.elim (option_none_ne_some hTerm)
 
 end Anneal.AiPcc
 
