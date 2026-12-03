@@ -282,7 +282,7 @@ pub(super) fn collect_exempt_ptr_locals<'tcx>(
     ExemptPtrLocals { promoted_box, fake_meta }
 }
 
-fn enum_layout_ok<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>, variants_len: usize) -> bool {
+pub(super) fn enum_layout_ok<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>, variants_len: usize) -> bool {
     let Ok(layout) = tcx.layout_of(TypingEnv::fully_monomorphized().as_query_input(t)) else {
         return false;
     };
