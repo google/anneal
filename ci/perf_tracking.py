@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import argparse
 from dataclasses import dataclass
+from datetime import datetime, timezone
 import fnmatch
 import hashlib
 import json
@@ -39,9 +40,32 @@ import verify_zerocopy  # noqa: E402
 
 RECORD_SCHEMA = "anneal-perf-record/v1"
 BUDGETS_SCHEMA = "anneal-perf-budgets/v1"
+PROOF_UNITS_SCHEMA = "anneal-proof-units/v1"
+SEMANTICS_DETAIL_V2_SCHEMA = "anneal-semantic-detail/v2"
+DEFAULT_REPO_SLUG = "google/anneal"
+ALPHA_NOTICE = (
+    "Alpha software — automated CI checks only; not yet audited "
+    "(this is alpha software!)."
+)
 
 ALLOWED_TOP_LEVEL_KEYS = frozenset(
     {"schema", "commit", "environment", "sampling", "metrics"}
+)
+ALLOWED_UNIT_ROLES = frozenset({"anneal_builtin", "downstream_canary"})
+ALLOWED_STABILITY_CHANNELS = frozenset({"stable", "unstable"})
+ALLOWED_OVERALL_STATUSES = frozenset({"PASS", "UNVERIFIED"})
+VERIFIED_UNIT_STATUSES = frozenset({"selected_unit_verified", "crate_verified"})
+PROOF_UNIT_INT_KEYS = (
+    "commit_unix_ts",
+    "sorry_count",
+    "spec_loc",
+    "proof_loc",
+    "verified_fn_count",
+    "dsimp_count",
+    "rfl_count",
+    "census_entry_count",
+    "peak_rss_kib",
+    "verify_wall_ms",
 )
 REQUIRED_COMMIT_KEYS = frozenset(
     {"sha", "short_sha", "timestamp", "unix_ts", "subject", "branch"}
@@ -61,8 +85,17 @@ REQUIRED_ENV_KEYS = frozenset(
 REQUIRED_SAMPLING_KEYS = frozenset({"verify_repeats", "aggregation"})
 ALLOWED_SAMPLING_KEYS = REQUIRED_SAMPLING_KEYS | frozenset({"rss_method"})
 
-SHA40_RE = re.compile(r"^[0-9a-f]{40}$")
-METRIC_ID_RE = re.compile(r"^[a-z0-9_]+(\.[a-z0-9_-]+){2,}$")
+SHA40_RE = re.compile(r"\A[0-9a-f]{40}\Z")
+SHA256_RE = re.compile(r"\A[0-9a-f]{64}\Z")
+SLUG_ID_RE = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9._-]{0,127}\Z")
+BRANCH_RE = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9._/-]{0,127}\Z")
+ISO_UTC_RE = re.compile(
+    r"\A20\d{2}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?Z\Z"
+)
+REPO_SLUG_RE = re.compile(
+    r"\A(?!\.\.?(?:/|\Z))[A-Za-z0-9._-]{1,64}/(?!\.\.?\Z)[A-Za-z0-9._-]{1,128}\Z"
+)
+METRIC_ID_RE = re.compile(r"\A[a-z0-9_]+(\.[a-z0-9_-]+){2,}\Z")
 TIME_RSS_RE = re.compile(r"__ANNEAL_TIME_MAXRSS_KIB__=(\d+)")
 
 COLLECTABLE_CATEGORIES = (
@@ -290,6 +323,682 @@ def load_records_jsonl(path: Path) -> list[dict[str, Any]]:
         except (json.JSONDecodeError, ValidationError) as exc:
             raise ValidationError(f"{path}:{lineno}: {exc}") from exc
     return records
+
+
+def _must(cond: bool, msg: str) -> None:
+    if not cond:
+        raise ValidationError(msg)
+
+
+_NO_DUP = {"object_pairs_hook": anneal_ci_lib.reject_duplicate_json_keys}
+
+
+def _check_obj(
+    obj: Any,
+    label: str,
+    *,
+    ints: tuple[str, ...] = (),
+    bools: tuple[str, ...] = (),
+    slugs: tuple[str, ...] = (),
+    opt_slugs: tuple[str, ...] = (),
+    strs: tuple[str, ...] = (),
+    lists: tuple[str, ...] = (),
+    extra: tuple[str, ...] = (),
+) -> dict[str, Any]:
+    _must(isinstance(obj, dict), f"{label} must be a JSON object")
+    req = frozenset((*ints, *bools, *slugs, *opt_slugs, *strs, *lists, *extra))
+    keys = set(obj.keys())
+    _must(not (keys - req), f"{label} unknown keys: {sorted(keys - req)}")
+    _must(not (req - keys), f"{label} missing keys: {sorted(req - keys)}")
+    for fields, pred, kind in (
+        (ints, lambda v: _is_non_bool_int(v) and v >= 0, "non-negative int"),
+        (bools, lambda v: isinstance(v, bool), "boolean"),
+        (slugs, lambda v: isinstance(v, str) and bool(SLUG_ID_RE.match(v)), "slug"),
+        (
+            opt_slugs,
+            lambda v: isinstance(v, str) and (not v or bool(SLUG_ID_RE.match(v))),
+            "slug",
+        ),
+        (strs, lambda v: isinstance(v, str), "str"),
+        (lists, lambda v: isinstance(v, list), "list"),
+    ):
+        for k in fields:
+            _must(pred(obj[k]), f"invalid {label}.{k} ({kind}): {obj[k]!r}")
+    return obj
+
+
+def _require_regex(val: Any, pattern: re.Pattern[str], label: str) -> str:
+    _must(
+        isinstance(val, str) and bool(pattern.match(val)),
+        f"invalid {label}: {val!r}",
+    )
+    return val
+
+
+def _require_branch(val: Any, label: str) -> str:
+    s = _require_regex(val, BRANCH_RE, label)
+    _must(
+        ".." not in s and "//" not in s and not s.endswith(("/", ".lock")),
+        f"bad {label}: {s!r}",
+    )
+    return s
+
+
+def _parse_utc_ts(val: Any, label: str) -> datetime:
+    s = _require_regex(val, ISO_UTC_RE, label)
+    try:
+        return datetime.fromisoformat(s[:-1] + "+00:00")
+    except ValueError as exc:
+        raise ValidationError(f"invalid {label}: {val!r}") from exc
+
+
+def _check_repo_sha_ts(obj: dict[str, Any], label: str) -> None:
+    _require_regex(obj["repo"], REPO_SLUG_RE, f"{label}.repo")
+    _require_regex(obj["commit_sha"], SHA40_RE, f"{label}.commit_sha")
+    _parse_utc_ts(obj["evaluated_at_utc"], f"{label}.evaluated_at_utc")
+
+
+def _write_json(path: Path, obj: dict[str, Any]) -> None:
+    ensure_not_symlink(path, "json file")
+    _atomic_write_text(path, json.dumps(obj, indent=2, sort_keys=True) + "\n")
+
+
+def _load_json_validated(path: Path, label: str, validator: Any) -> dict[str, Any]:
+    ensure_not_symlink(path, f"{label} file")
+    try:
+        return validator(json.loads(path.read_text(encoding="utf-8"), **_NO_DUP))
+    except (OSError, UnicodeDecodeError, ValueError) as exc:
+        raise ValidationError(f"cannot parse {label} {path}: {exc}") from exc
+
+
+def _require_in(val: Any, allowed: frozenset[str], label: str) -> str:
+    _must(isinstance(val, str) and val in allowed, f"invalid {label}: {val!r}")
+    return val
+
+
+def validate_proof_units(payload: Any) -> dict[str, Any]:
+    """Validate one `anneal-proof-units/v1` payload fail-closed."""
+    obj = _check_obj(
+        payload,
+        "proof-units",
+        ints=("commit_unix_ts",),
+        lists=("units",),
+        extra=("schema", "repo", "branch", "commit_sha", "evaluated_at_utc"),
+    )
+    _must(
+        obj["schema"] == PROOF_UNITS_SCHEMA,
+        f"unsupported proof-units schema {obj['schema']!r}",
+    )
+    _check_repo_sha_ts(obj, "proof-units")
+    _require_branch(obj["branch"], "proof-units.branch")
+    seen: set[str] = set()
+    for idx, raw in enumerate(obj["units"]):
+        lbl = f"proof-units.units[{idx}]"
+        u = _check_obj(
+            raw,
+            lbl,
+            ints=PROOF_UNIT_INT_KEYS,
+            bools=("verified", "manifest_valid"),
+            slugs=("unit_id",),
+            strs=("specification", "theorem"),
+            lists=("axioms",),
+            extra=(
+                "repo",
+                "branch",
+                "commit_sha",
+                "evaluated_at_utc",
+                "olean_bytes",
+                "unit_role",
+                "model_manifest_sha256",
+            ),
+        )
+        _must(
+            u["unit_id"] not in seen, f"duplicate proof unit_id: {u['unit_id']!r}"
+        )
+        seen.add(u["unit_id"])
+        for k in (
+            "repo",
+            "branch",
+            "commit_sha",
+            "commit_unix_ts",
+            "evaluated_at_utc",
+        ):
+            _must(u[k] == obj[k], f"{lbl}.{k} mismatches snapshot envelope")
+        _require_in(u["unit_role"], ALLOWED_UNIT_ROLES, f"{lbl}.unit_role")
+        mms = u["model_manifest_sha256"]
+        _must(
+            isinstance(mms, str) and (not mms or bool(SHA256_RE.match(mms))),
+            f"{lbl}.model_manifest_sha256 invalid: {mms!r}",
+        )
+        _must(
+            all(isinstance(a, str) and a for a in u["axioms"]),
+            f"{lbl}.axioms invalid",
+        )
+        _must(
+            not u["manifest_valid"] or u["sorry_count"] == 0,
+            f"{lbl}: manifest_valid w/ sorry",
+        )
+        if u["verified"]:
+            _must(
+                u["sorry_count"] == 0
+                and u["manifest_valid"]
+                and u["specification"]
+                and u["theorem"],
+                f"{lbl}: missing proof evidence",
+            )
+            _must(
+                set(u["axioms"]).issubset(verify_zerocopy.ALLOWED_FOUNDATION_AXIOMS),
+                f"{lbl}: unapproved axioms {u['axioms']!r}",
+            )
+        ob = u["olean_bytes"]
+        _must(
+            ob is None or (_is_non_bool_int(ob) and ob >= 0),
+            f"{lbl}.olean_bytes invalid",
+        )
+    return obj
+
+
+def load_proof_units(path: Path) -> dict[str, Any]:
+    """Read and validate one `proof-units.json` snapshot fail-closed."""
+    return _load_json_validated(path, "proof-units", validate_proof_units)
+
+
+def _pu_rank(p: dict[str, Any]) -> tuple[bool, int, datetime]:
+    ev = _parse_utc_ts(p["evaluated_at_utc"], "evaluated_at_utc")
+    return (p["branch"] == "main", int(p["commit_unix_ts"]), ev)
+
+
+def write_proof_units(
+    path: Path,
+    payload: dict[str, Any],
+    *,
+    main_only: bool = False,
+) -> dict[str, Any]:
+    """Validate and update `proof-units.json` without channel or commit regression."""
+    val = validate_proof_units(payload)
+    ensure_not_symlink(path, "proof-units file")
+    cur = load_proof_units(path) if path.exists() else None
+    if (main_only and val["branch"] != "main") or (
+        cur and _pu_rank(cur) > _pu_rank(val)
+    ):
+        return cur if cur is not None else val
+    _write_json(path, val)
+    return val
+
+
+def _validate_detail_v2(detail: Any) -> dict[str, Any]:
+    d = _check_obj(
+        detail,
+        "detail",
+        ints=("upstream_pin_patch_count",),
+        extra=(
+            "schema",
+            "stability_channel",
+            "trusted_tree_sha256",
+            "prototype_meta",
+            "measured_proof_units",
+        ),
+    )
+    _must(
+        d["schema"] == SEMANTICS_DETAIL_V2_SCHEMA,
+        f"unsupported detail.schema {d['schema']!r}",
+    )
+    _require_in(
+        d["stability_channel"],
+        ALLOWED_STABILITY_CHANNELS,
+        "detail.stability_channel",
+    )
+    _require_regex(
+        d["trusted_tree_sha256"], SHA256_RE, "detail.trusted_tree_sha256"
+    )
+    _check_obj(
+        d["prototype_meta"],
+        "detail.prototype_meta",
+        bools=("is_prototype",),
+        strs=("stamp", "hash_root"),
+    )
+    mpu = _check_obj(
+        d["measured_proof_units"],
+        "detail.measured_proof_units",
+        bools=("lean_export_included_in_collect",),
+        ints=(
+            "builtin_count",
+            "downstream_canary_count",
+            "verified_count",
+            "total_count",
+        ),
+    )
+    _must(
+        mpu["builtin_count"] + mpu["downstream_canary_count"]
+        == mpu["total_count"],
+        "measured_proof_units role counts do not sum to total_count",
+    )
+    _must(
+        mpu["verified_count"] <= mpu["total_count"],
+        "verified_count exceeds total_count",
+    )
+    return d
+
+
+def validate_semantics_detail(record: Any) -> dict[str, Any]:
+    """Validate one `semantics-detail.jsonl` row embedding v2 detail."""
+    row = _check_obj(
+        record,
+        "semantics-detail",
+        ints=("commit_unix_ts", "order_key"),
+        slugs=("env_profile",),
+        strs=("alpha_notice", "source_url"),
+        lists=("measured_categories",),
+        extra=(
+            "repo",
+            "branch",
+            "commit_sha",
+            "evaluated_at_utc",
+            "stability_channel",
+            "assurance_tier",
+            "overall_status",
+            "detail",
+        ),
+    )
+    _check_repo_sha_ts(row, "semantics-detail")
+    br = _require_branch(row["branch"], "semantics-detail.branch")
+    ch = _require_in(
+        row["stability_channel"], ALLOWED_STABILITY_CHANNELS, "stability_channel"
+    )
+    _must(row["assurance_tier"] == "alpha_unaudited", "invalid assurance_tier")
+    st = _require_in(
+        row["overall_status"], ALLOWED_OVERALL_STATUSES, "overall_status"
+    )
+    _must(bool(row["alpha_notice"]), "semantics-detail.alpha_notice must be non-empty")
+    _must(
+        row["order_key"] == row["commit_unix_ts"],
+        "order_key mismatches commit_unix_ts",
+    )
+    _must(
+        row["source_url"]
+        == f"https://github.com/{row['repo']}/commit/{row['commit_sha']}",
+        "semantics-detail.source_url mismatch",
+    )
+    cats = row["measured_categories"]
+    _must(
+        bool(cats)
+        and all(isinstance(c, str) and c in ALLOWED_CATEGORIES for c in cats)
+        and len(set(cats)) == len(cats),
+        "invalid semantics-detail.measured_categories",
+    )
+    detail = _validate_detail_v2(row["detail"])
+    exp_ch = "stable" if br == "main" else "unstable"
+    pm = detail["prototype_meta"]
+    p_iso = br != "main"
+    mpu = detail["measured_proof_units"]
+    _must(
+        ch == exp_ch
+        and detail["stability_channel"] == exp_ch
+        and bool(pm["stamp"]) == p_iso
+        and pm["is_prototype"] == p_iso
+        and pm["hash_root"] == "trusted/**",
+        "branch/stability_channel/prototype_meta mismatch",
+    )
+    ok = mpu["total_count"] > 0 and mpu["verified_count"] == mpu["total_count"]
+    _must(
+        st == ("PASS" if ok else "UNVERIFIED"),
+        f"overall_status {st!r} mismatch",
+    )
+    return row
+
+
+def load_semantics_detail(path: Path) -> dict[str, Any]:
+    """Read and validate one semantics-detail JSON record."""
+    return _load_json_validated(path, "semantics-detail", validate_semantics_detail)
+
+
+def load_semantics_detail_jsonl(path: Path) -> list[dict[str, Any]]:
+    """Read and validate all lines of `semantics-detail.jsonl`."""
+    ensure_not_symlink(path, "semantics-detail JSONL")
+    if not path.exists():
+        return []
+    rows: list[dict[str, Any]] = []
+    for lineno, line in enumerate(
+        path.read_text(encoding="utf-8").splitlines(), start=1
+    ):
+        if s := line.strip():
+            try:
+                rows.append(validate_semantics_detail(json.loads(s, **_NO_DUP)))
+            except ValueError as exc:
+                raise ValidationError(f"{path}:{lineno}: {exc}") from exc
+    return rows
+
+
+def append_semantics_detail(
+    jsonl_path: Path, record: dict[str, Any]
+) -> list[dict[str, Any]]:
+    """Idempotently upsert `(commit_sha, env_profile, stability_channel)`."""
+    validate_semantics_detail(record)
+    key = (
+        record["commit_sha"],
+        record["env_profile"],
+        record["stability_channel"],
+    )
+    updated = sorted(
+        [
+            i
+            for i in load_semantics_detail_jsonl(jsonl_path)
+            if (i["commit_sha"], i["env_profile"], i["stability_channel"]) != key
+        ]
+        + [record],
+        key=lambda r: (
+            r["order_key"],
+            r["commit_sha"],
+            r["env_profile"],
+            r["stability_channel"],
+        ),
+    )
+    _atomic_write_text(
+        jsonl_path,
+        "".join(
+            json.dumps(r, sort_keys=True, separators=(",", ":")) + "\n"
+            for r in updated
+        ),
+    )
+    return updated
+
+
+def _walk_no_symlinks(
+    root_dir: Path, label: str, *, skip_dirs: tuple[str, ...] = ()
+) -> list[Path]:
+    ensure_not_symlink(root_dir, label)
+    if not root_dir.is_dir():
+        return []
+    files: list[Path] = []
+    for r_s, dirs, fns in os.walk(root_dir, followlinks=False):
+        rp = Path(r_s)
+        dirs[:] = [
+            d
+            for d in sorted(dirs)
+            if ensure_not_symlink(rp / d, f"{label} subdir") is None
+            and d not in skip_dirs
+        ]
+        for name in sorted(fns):
+            ensure_not_symlink(fp := rp / name, f"{label} file")
+            files.append(fp)
+    return files
+
+
+def compute_trusted_tree_sha256(anneal_root: Path) -> str:
+    """Hash tracked `trusted/**` files deterministically while rejecting symlinks."""
+    ensure_not_symlink(trusted_dir := anneal_root / "trusted", "trusted")
+    _must(trusted_dir.is_dir(), f"missing trusted directory: {trusted_dir}")
+    if (anneal_root / ".git").exists():
+        raw = subprocess.check_output(
+            [
+                "git",
+                *anneal_ci_lib.SAFE_GIT_FLAGS,
+                "-C",
+                str(anneal_root),
+                "ls-files",
+                "-z",
+                "--",
+                "trusted",
+            ],
+            env=dict(os.environ, GIT_OPTIONAL_LOCKS="0"),
+        )
+        paths = [
+            _check_contained_no_symlinks(anneal_root, b.decode(), "trusted")
+            for b in raw.split(b"\0")
+            if b
+        ]
+        _must(
+            all(p.is_file() for p in paths),
+            "missing tracked file under trusted/",
+        )
+    else:
+        skip = ("target", "__pycache__", ".lake")
+        paths = _walk_no_symlinks(trusted_dir, "trusted", skip_dirs=skip)
+    _must(bool(paths), f"no files found under {trusted_dir}")
+    h = hashlib.sha256()
+    for fp in sorted(paths, key=lambda p: p.relative_to(anneal_root).as_posix()):
+        rel = fp.relative_to(anneal_root).as_posix()
+        data = fp.read_bytes()
+        h.update(f"{rel}\0{len(data)}\0".encode("utf-8") + data)
+    return h.hexdigest()
+
+
+def read_vendor_patch_count(anneal_root: Path) -> int:
+    """Return `len(patched_files)` from `vendor/lean-miri/UPSTREAM_PIN.json`."""
+    pin = _check_contained_no_symlinks(
+        anneal_root, "vendor/lean-miri/UPSTREAM_PIN.json", "pin"
+    )
+    data = _load_json_validated(pin, "UPSTREAM_PIN.json", lambda d: d)
+    patched = data.get("patched_files") if isinstance(data, dict) else None
+    _must(
+        isinstance(patched, list)
+        and all(
+            (isinstance(p, dict) and isinstance(p.get("path"), str) and p["path"])
+            or (isinstance(p, str) and p)
+            for p in patched
+        ),
+        f"invalid patched_files in {pin}",
+    )
+    return len(patched)
+
+
+def _sum_exported_olean_bytes(artifacts_dir: Path | None) -> int | None:
+    if artifacts_dir is None:
+        return None
+    oleans = [
+        f
+        for f in _walk_no_symlinks(artifacts_dir / "lean-lib", "lean-lib")
+        if ".olean" in f.name
+    ]
+    proofs = [f for f in oleans if f.name.startswith("Proof.olean")]
+    return sum(f.stat().st_size for f in (proofs or oleans)) if oleans else None
+
+
+def _check_contained_no_symlinks(
+    root_dir: Path, raw_rel: str, label: str
+) -> Path:
+    rel_p = Path(raw_rel)
+    _must(
+        not rel_p.is_absolute() and ".." not in rel_p.parts,
+        f"{label} escapes: {raw_rel!r}",
+    )
+    cur = root_dir
+    for part in rel_p.parts:
+        ensure_not_symlink(cur := cur / part, label)
+    return cur
+
+
+def _unit_source_stats(
+    unit_dir: Path, req: dict[str, Any] | None = None
+) -> tuple[int, ...]:
+    """Return `(spec_loc, proof_loc, dsimp_count, rfl_count)` for one unit."""
+    ensure_not_symlink(unit_dir, "proof unit dir")
+    ensure_not_symlink(rp := unit_dir / "request.json", "request.json")
+    if req is None and rp.is_file():
+        req = json.loads(rp.read_text(encoding="utf-8"), **_NO_DUP)
+    cfg = req.get("proof", {}) if isinstance(req, dict) else {}
+    chk = _check_contained_no_symlinks
+    src_root = chk(unit_dir, str(cfg.get("source_root", ".")), "source_root")
+    by_role: dict[str, list[Path]] = {"specification": [], "proof": []}
+    for src in cfg.get("sources", []) or []:
+        if isinstance(src, dict) and src.get("path") and src.get("role") in by_role:
+            by_role[src["role"]].append(
+                chk(src_root, str(src["path"]), src["role"])
+            )
+    spec_loc = proof_loc = dsimp_count = rfl_count = 0
+    for role, fallback in (("specification", "Spec.lean"), ("proof", "Proof.lean")):
+        for p in by_role[role] or [src_root / fallback]:
+            ensure_not_symlink(p, f"{role} source")
+            if p.is_file():
+                txt = p.read_text(encoding="utf-8")
+                if role == "specification":
+                    spec_loc += len(txt.splitlines())
+                    continue
+                proof_loc += len(txt.splitlines())
+                s = verify_zerocopy._strip_lean_comments_and_strings(txt)
+                dsimp_count += len(re.findall(r"\bdsimp\b", s))
+                rfl_count += len(re.findall(r"\brfl\b", s))
+    return spec_loc, proof_loc, dsimp_count, rfl_count
+
+
+def _extract_proof_unit_entry(
+    *,
+    unit_id: str,
+    unit_role: str,
+    unit_dir: Path,
+    receipt: dict[str, Any],
+    meas: SubprocessMeasurement,
+    artifacts_dir: Path | None = None,
+    request: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    audit = receipt.get("audit") or {}
+    raw_sorry = audit.get("sorryDeclarations")
+    alt = audit.get("checkedAlternateProofs")
+    sorry_count = len(raw_sorry) if isinstance(raw_sorry, list) else 0
+    manifest_valid = (
+        isinstance(raw_sorry, list)
+        and audit.get("replay") is True
+        and audit.get("exactType") is True
+        and alt == 0
+        and _is_non_bool_int(alt)
+        and sorry_count == 0
+    )
+    spec_loc, proof_loc, dsimp_count, rfl_count = _unit_source_stats(
+        unit_dir, request
+    )
+    sel = receipt.get("selected") or []
+    raw_c = receipt.get("census")
+    c = sel if raw_c is None else raw_c
+    timing = receipt.get("timing_ms") or {}
+    return {
+        "unit_id": unit_id,
+        "unit_role": unit_role,
+        "sorry_count": int(sorry_count),
+        "verified": bool(
+            receipt.get("status") in VERIFIED_UNIT_STATUSES and manifest_valid
+        ),
+        "manifest_valid": bool(manifest_valid),
+        "theorem": str(audit.get("theorem") or ""),
+        "specification": str(audit.get("specification") or ""),
+        "spec_loc": spec_loc,
+        "proof_loc": proof_loc,
+        "dsimp_count": dsimp_count,
+        "rfl_count": rfl_count,
+        "axioms": [str(a) for a in (audit.get("axioms") or []) if a],
+        "verified_fn_count": len(sel) if isinstance(sel, list) else 0,
+        "census_entry_count": len(c) if isinstance(c, list) else 0,
+        "olean_bytes": _sum_exported_olean_bytes(artifacts_dir),
+        "peak_rss_kib": int(meas.maxrss_kib),
+        "verify_wall_ms": int(round(float(timing.get("total", meas.elapsed_ms)))),
+        "model_manifest_sha256": str(receipt.get("model_manifest_sha256") or ""),
+    }
+
+
+def _resolve_zerocopy_dirs(
+    zerocopy_root: Path | None, repo_root: Path
+) -> tuple[Path, Path, Path]:
+    local_zc = repo_root / "zerocopy"
+    base = (
+        zerocopy_root
+        if zerocopy_root is not None
+        else (
+            local_zc
+            if (local_zc.exists() or local_zc.is_symlink())
+            else verify_zerocopy._default_zerocopy_root(repo_root)
+        )
+    )
+    anchor = repo_root if base == local_zc else base.parent
+    if zerocopy_root is not None or base != local_zc:
+        ensure_not_symlink(base, "zerocopy_root")
+    if (base / "zerocopy").exists() or (base / "zerocopy").is_symlink():
+        ensure_not_symlink(base := base / "zerocopy", "zerocopy_root")
+    return anchor, base / "proofs", base / "src"
+
+
+def build_proof_units_payload(
+    *,
+    unit_entries: list[dict[str, Any]],
+    commit_meta: dict[str, Any],
+    repo: str,
+    evaluated_at_utc: str,
+) -> dict[str, Any]:
+    """Assemble and validate an `anneal-proof-units/v1` snapshot."""
+    shared = {
+        "repo": repo,
+        "branch": commit_meta["branch"],
+        "commit_sha": commit_meta["sha"],
+        "commit_unix_ts": commit_meta["unix_ts"],
+        "evaluated_at_utc": evaluated_at_utc,
+    }
+    units = sorted(
+        (dict(e, **shared) for e in unit_entries),
+        key=lambda u: (u["unit_role"], u["unit_id"]),
+    )
+    return validate_proof_units(
+        {"schema": PROOF_UNITS_SCHEMA, **shared, "units": units}
+    )
+
+
+def build_semantics_detail_row(
+    *,
+    anneal_root: Path,
+    commit_meta: dict[str, Any],
+    repo: str,
+    profile: str,
+    evaluated_at_utc: str,
+    unit_entries: list[dict[str, Any]],
+    measured_categories: list[str],
+    lean_export_included_in_collect: bool = False,
+) -> dict[str, Any]:
+    """Assemble one strictly factual `semantics-detail.jsonl` v2 row."""
+    br, sha, ts = (
+        commit_meta["branch"],
+        commit_meta["sha"],
+        commit_meta["unix_ts"],
+    )
+    ch = "stable" if br == "main" else "unstable"
+    ver_cnt = sum(1 for u in unit_entries if u["verified"])
+    bi = sum(1 for u in unit_entries if u["unit_role"] == "anneal_builtin")
+    detail = {
+        "schema": SEMANTICS_DETAIL_V2_SCHEMA,
+        "stability_channel": ch,
+        "trusted_tree_sha256": compute_trusted_tree_sha256(anneal_root),
+        "upstream_pin_patch_count": read_vendor_patch_count(anneal_root),
+        "prototype_meta": {
+            "is_prototype": br != "main",
+            "hash_root": "trusted/**",
+            "stamp": "" if br == "main" else f"PROTOTYPE@{commit_meta['short_sha']}",
+        },
+        "measured_proof_units": {
+            "builtin_count": bi,
+            "downstream_canary_count": len(unit_entries) - bi,
+            "verified_count": ver_cnt,
+            "total_count": len(unit_entries),
+            "lean_export_included_in_collect": lean_export_included_in_collect,
+        },
+    }
+    return validate_semantics_detail(
+        {
+            "repo": repo,
+            "branch": br,
+            "commit_sha": sha,
+            "order_key": ts,
+            "commit_unix_ts": ts,
+            "evaluated_at_utc": evaluated_at_utc,
+            "env_profile": profile,
+            "stability_channel": ch,
+            "alpha_notice": ALPHA_NOTICE,
+            "assurance_tier": "alpha_unaudited",
+            "measured_categories": sorted(measured_categories),
+            "overall_status": (
+                "PASS"
+                if unit_entries and ver_cnt == len(unit_entries)
+                else "UNVERIFIED"
+            ),
+            "source_url": f"https://github.com/{repo}/commit/{sha}",
+            "detail": detail,
+        }
+    )
 
 
 def load_budgets(path: Path) -> dict[str, Any]:
@@ -1389,6 +2098,7 @@ def collect_verify_scalar(
     cold_no_cache_repeats: int,
     timeout: float,
     time_bin: Path | None,
+    unit_records_out: list[dict[str, Any]] | None = None,
 ) -> tuple[dict[str, float | int], set[str]]:
     """Collect `verify.scalar.*` and `memory_rss.verify_scalar.*` metrics."""
     cli = tools["cli"]
@@ -1498,6 +2208,36 @@ def collect_verify_scalar(
                 metrics[f"verify.scalar.{mode_name}_audit_{sub_slug}_ms"] = round(
                     float(statistics.median(samples)), 3
                 )
+
+        if unit_records_out is not None:
+            # Export scalar Proof.olean* in a separate post-timing run so
+            # timed scalar benchmarks stay unmodified.
+            ed = tmp / "scalar-export-unit"
+            ad = tmp / "scalar-artifacts"
+            _stage_scalar_fixture(fixture_dir, ed)
+            rec_e, m_e = _run_cargo_anneal_verify(
+                cli=cli,
+                request_path=ed / "request.json",
+                cwd=ed,
+                capture=tools["capture"],
+                sysroot=tools["sysroot"],
+                lean=warm_lean,
+                xdg_cache_home=warm_xdg,
+                extra_flags=["--no-rebuild-bundled", "--export-lean-lib"],
+                artifacts_dir=ad,
+                timeout=timeout,
+                time_bin=time_bin,
+            )
+            unit_records_out.append(
+                _extract_proof_unit_entry(
+                    unit_id="scalar",
+                    unit_role="anneal_builtin",
+                    unit_dir=ed,
+                    receipt=rec_e,
+                    meas=m_e,
+                    artifacts_dir=ad,
+                )
+            )
 
     # Record F_1 (1-function scalar wall time, capture included; prebuilt when
     # available, matching cold-crate + toolchain-archive regime, else warm_disk)
@@ -2004,6 +2744,8 @@ def collect_zerocopy_proofs(
     measure_incremental: bool = True,
     generated_paths: set[Path] | None = None,
     rust_lines_by_unit: dict[str, int] | None = None,
+    zerocopy_root: Path | None = None,
+    unit_records_out: list[dict[str, Any]] | None = None,
 ) -> tuple[dict[str, float | int], set[str]]:
     """Verify `zerocopy/proofs/*` against unmodified `zerocopy/src/`."""
     for req in ("cli", "capture", "sysroot", "lean"):
@@ -2011,10 +2753,11 @@ def collect_zerocopy_proofs(
             raise RuntimeError(
                 f"missing `{req}` tool for `zerocopy_proofs` collection"
             )
+    zc_anchor, proofs_dir, src_dir = _resolve_zerocopy_dirs(
+        zerocopy_root, repo_root
+    )
     units = verify_zerocopy.discover_units(
-        repo_root / "zerocopy/proofs",
-        repo_root / "zerocopy/src",
-        repo_root=repo_root,
+        proofs_dir, src_dir, repo_root=zc_anchor
     )
     metrics: dict[str, float | int] = {}
     rss_methods: set[str] = set()
@@ -2064,6 +2807,20 @@ def collect_zerocopy_proofs(
                 timeout=timeout,
             )
             verified_count += 1
+            if unit_records_out is not None:
+                # Omit --export-lean-lib during zerocopy_proofs so timed runs
+                # and skipKernelTC elaboration optimization stay unmodified.
+                unit_records_out.append(
+                    _extract_proof_unit_entry(
+                        unit_id=unit_dir.name,
+                        unit_role="downstream_canary",
+                        unit_dir=unit_dir,
+                        receipt=receipt,
+                        meas=meas,
+                        artifacts_dir=None,
+                        request=request,
+                    )
+                )
             selected = receipt.get("selected", [])
             fn_count = len(selected) if isinstance(selected, list) else 0
             verified_functions_total += fn_count
@@ -2202,11 +2959,18 @@ def collect_record(
     branch_override: str | None,
     timeout: float,
     time_bin: Path | None,
+    zerocopy_root: Path | None = None,
+    repo_slug: str = DEFAULT_REPO_SLUG,
+    evaluated_at_utc: str | None = None,
+    extras_out: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Collect one complete validated `anneal-perf-record/v1` object."""
     _validate_collect_categories(categories)
     metrics: dict[str, float | int] = {}
     rss_methods: set[str] = set()
+    unit_records: list[dict[str, Any]] | None = (
+        [] if extras_out is not None else None
+    )
 
     if "verify" in categories:
         v_metrics, v_rss = collect_verify_scalar(
@@ -2216,6 +2980,7 @@ def collect_record(
             cold_no_cache_repeats=cold_no_cache_repeats,
             timeout=timeout,
             time_bin=time_bin,
+            unit_records_out=unit_records,
         )
         metrics.update(v_metrics)
         rss_methods.update(v_rss)
@@ -2252,6 +3017,8 @@ def collect_record(
             tools=tools,
             timeout=timeout,
             time_bin=time_bin,
+            zerocopy_root=zerocopy_root,
+            unit_records_out=unit_records,
         )
         for k, v in z_metrics.items():
             cat = k.split(".", 1)[0]
@@ -2278,10 +3045,11 @@ def collect_record(
             ["rustup", "run", "nightly-2026-05-31", "rustc", "--version"], "unknown"
         )
 
+    commit_meta = _read_git_commit_metadata(repo_root, branch_override)
     rss_method = "fallback_wait4" if "fallback_wait4" in rss_methods else "usr_bin_time"
     record = {
         "schema": RECORD_SCHEMA,
-        "commit": _read_git_commit_metadata(repo_root, branch_override),
+        "commit": commit_meta,
         "environment": {
             "profile": profile,
             "os": platform.system() or "Linux",
@@ -2299,7 +3067,26 @@ def collect_record(
         },
         "metrics": dict(sorted(metrics.items())),
     }
-    return validate_record(record)
+    validated = validate_record(record)
+    if extras_out is not None:
+        ts = evaluated_at_utc or datetime.now(timezone.utc).strftime(
+            "%Y-%m-%dT%H:%M:%SZ"
+        )
+        kw = {
+            "commit_meta": commit_meta,
+            "repo": repo_slug,
+            "evaluated_at_utc": ts,
+            "unit_entries": unit_records or [],
+        }
+        extras_out["proof_units"] = build_proof_units_payload(**kw)
+        extras_out["semantics_detail"] = build_semantics_detail_row(
+            anneal_root=anneal_root,
+            profile=profile,
+            measured_categories=sorted(categories),
+            lean_export_included_in_collect=False,
+            **kw,
+        )
+    return validated
 
 
 def _rule_matches_metric(rule: dict[str, Any], metric_id: str) -> bool:
@@ -3065,6 +3852,14 @@ def main(argv: list[str] | None = None) -> int:
     p_collect.add_argument("--install-root", type=Path)
     p_collect.add_argument("--target-dir", type=Path)
     p_collect.add_argument("--omnibus-archive", type=Path)
+    for opt in (
+        "--zerocopy-root",
+        "--proof-units-out",
+        "--semantics-detail-out",
+    ):
+        p_collect.add_argument(opt, type=Path)
+    p_collect.add_argument("--repo", default=DEFAULT_REPO_SLUG)
+    p_collect.add_argument("--evaluated-at-utc")
     p_collect.add_argument("--branch")
     p_collect.add_argument("--timeout", type=float, default=600.0)
     p_collect.add_argument("--time-bin", type=Path, default=DEFAULT_TIME_BIN)
@@ -3072,6 +3867,30 @@ def main(argv: list[str] | None = None) -> int:
     p_val = sub.add_parser("validate", help="Validate record JSON or JSONL")
     p_val.add_argument("input", type=Path)
     p_val.add_argument("--jsonl", action="store_true")
+
+    for cmd, args_spec, hlp in (
+        ("validate-proof-units", ("input",), "Validate proof-units JSON"),
+        (
+            "validate-semantics-detail",
+            ("input", "--jsonl"),
+            "Validate semantics-detail JSON/JSONL",
+        ),
+        (
+            "write-proof-units",
+            ("dest", "input", "--main-only"),
+            "Update proof-units JSON",
+        ),
+        (
+            "append-semantics-detail",
+            ("jsonl", "input"),
+            "Upsert semantics-detail JSONL",
+        ),
+    ):
+        p = sub.add_parser(cmd, help=hlp)
+        for a in args_spec:
+            p.add_argument(
+                a, **({"action": "store_true"} if "--" in a else {"type": Path})
+            )
 
     p_bud = sub.add_parser("check-budgets", help="Evaluate Tier A budget ceilings")
     p_bud.add_argument("record", type=Path)
@@ -3109,8 +3928,26 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "collect":
         categories = _parse_categories(args.categories)
+        _require_regex(args.repo, REPO_SLUG_RE, "--repo")
+        if args.branch is not None:
+            _require_branch(args.branch, "--branch")
+        if args.evaluated_at_utc is not None:
+            _parse_utc_ts(args.evaluated_at_utc, "--evaluated-at-utc")
+        for p in (args.output, args.proof_units_out, args.semantics_detail_out):
+            if p is not None:
+                ensure_not_symlink(p, "collect output")
         anneal_root = args.anneal_root.resolve(strict=True)
         repo_root = (args.repo_root or anneal_root).resolve(strict=True)
+        extras = (
+            {}
+            if args.proof_units_out or args.semantics_detail_out
+            else None
+        )
+        if extras is not None:
+            _require_branch(
+                _read_git_commit_metadata(repo_root, args.branch)["branch"],
+                "branch",
+            )
         modules = (
             [m.strip() for m in args.modules.split(",") if m.strip()]
             if args.modules
@@ -3139,12 +3976,20 @@ def main(argv: list[str] | None = None) -> int:
             branch_override=args.branch,
             timeout=args.timeout,
             time_bin=args.time_bin,
+            zerocopy_root=args.zerocopy_root,
+            repo_slug=args.repo,
+            evaluated_at_utc=args.evaluated_at_utc,
+            extras_out=extras,
         )
         payload = json.dumps(record, indent=2, sort_keys=True) + "\n"
         if args.output:
             _atomic_write_text(args.output, payload)
         else:
             sys.stdout.write(payload)
+        if args.proof_units_out and extras is not None:
+            _write_json(args.proof_units_out, extras["proof_units"])
+        if args.semantics_detail_out and extras is not None:
+            _write_json(args.semantics_detail_out, extras["semantics_detail"])
         return 0
 
     if args.command == "validate":
@@ -3154,6 +3999,37 @@ def main(argv: list[str] | None = None) -> int:
         else:
             load_record(args.input)
             print(f"Validated record {args.input}")
+        return 0
+
+    if args.command == "validate-proof-units":
+        pu = load_proof_units(args.input)
+        print(f"Validated {len(pu['units'])} unit(s) in {args.input}")
+        return 0
+
+    if args.command == "validate-semantics-detail":
+        n = (
+            len(load_semantics_detail_jsonl(args.input))
+            if args.jsonl
+            else (load_semantics_detail(args.input), 1)[1]
+        )
+        print(f"Validated {n} semantics row(s) in {args.input}")
+        return 0
+
+    if args.command == "write-proof-units":
+        pu = write_proof_units(
+            args.dest, load_proof_units(args.input), main_only=args.main_only
+        )
+        print(
+            f"Proof-units {pu['commit_sha'][:12]} ({pu['branch']}, "
+            f"{len(pu['units'])} unit(s))"
+        )
+        return 0
+
+    if args.command == "append-semantics-detail":
+        rows = append_semantics_detail(
+            args.jsonl, load_semantics_detail(args.input)
+        )
+        print(f"Stored {len(rows)} row(s) in {args.jsonl}")
         return 0
 
     if args.command == "check-budgets":

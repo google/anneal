@@ -640,3 +640,103 @@ class MockCollectionCases:
         )
         self.assertIn('if (unit === "%")', html)
         self.assertIn('+ "%"', html)
+
+    def test_collect_emits_proof_units_and_semantics_detail(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            pt, root = perf_tracking, Path(tmp)
+            ps = self._build_synthetic_repo(root)
+            pa, pr = ps["anneal"], ps["repo"]
+            (pr / "zerocopy/proofs/01_demo/Proof.lean").write_bytes(
+                b"by dsimp only -- d\nrfl\n"
+            )
+            (pa / "vendor/lean-miri").mkdir(parents=True)
+            (pa / "vendor/lean-miri/UPSTREAM_PIN.json").write_bytes(
+                b'{"patched_files":["a"]}'
+            )
+            ext_zc = (pr / "zerocopy").rename(root / "ext-zc")
+            rec, pu_p, sd_p = root / "rec.json", root / "pu.json", root / "sd.json"
+            args = [
+                "collect",
+                "--anneal-root",
+                pa,
+                "--repo-root",
+                pr,
+                "--repo",
+                "google/anneal",
+                "--zerocopy-root",
+                ext_zc,
+                "--verify-repeats",
+                1,
+                "--cold-no-cache-repeats",
+                1,
+                "--evaluated-at-utc",
+                "2026-12-01T04:17:00Z",
+                "--profile",
+                "linux-x86_64",
+                "--cli",
+                ps["cli"],
+                "--capture",
+                ps["capture"],
+                "--sysroot",
+                ps["sysroot"],
+                "--lean",
+                ps["lean"],
+                "--auditor",
+                ps["auditor"],
+                "--time-bin",
+                ps["time_bin"],
+                "--output",
+                rec,
+                "--proof-units-out",
+                pu_p,
+                "--semantics-detail-out",
+                sd_p,
+            ]
+            for a in (
+                args,
+                ["validate-proof-units", pu_p],
+                ["validate-semantics-detail", sd_p],
+            ):
+                self.assertEqual(pt.main([str(x) for x in a]), 0)
+            pu, sd = pt.load_proof_units(pu_p), pt.load_semantics_detail(sd_p)
+            sc, zc = pu["units"][0], pu["units"][1]
+            self.assertEqual(
+                (
+                    [u["unit_role"] for u in pu["units"]],
+                    sc["unit_id"],
+                    sc["olean_bytes"],
+                    zc["dsimp_count"],
+                    zc["rfl_count"],
+                    zc["olean_bytes"],
+                    zc["model_manifest_sha256"],
+                    sd["detail"]["upstream_pin_patch_count"],
+                    sd["detail"]["measured_proof_units"][
+                        "lean_export_included_in_collect"
+                    ],
+                ),
+                (
+                    ["anneal_builtin", "downstream_canary"],
+                    "scalar",
+                    10,
+                    1,
+                    1,
+                    None,
+                    "c" * 64,
+                    1,
+                    False,
+                ),
+            )
+            runs = [
+                json.loads(ln)
+                for ln in ps["cli_log"].read_text("utf-8").splitlines()
+            ]
+            export_runs = [r for r in runs if "--export-lean-lib" in r["args"]]
+            self.assertEqual(len(export_runs), 1)
+            self.assertIn("scalar-export-unit", export_runs[0]["args"][export_runs[0]["args"].index("--request") + 1])
+            for d in [pu, *pu["units"]]:
+                d["branch"] = "main"
+            pt.write_proof_units(pu_p, pu)
+            self.assertEqual(
+                pt.main([str(x) for x in args] + ["--branch", "feat/x"]), 0
+            )
+            self.assertEqual(pt.load_proof_units(pu_p)["branch"], "feat/x")

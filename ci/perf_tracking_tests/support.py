@@ -273,6 +273,10 @@ if "--format" in args:
 if fmt != "json":
     print("[SCOPED] VERIFIED (human default; --format json omitted)")
     sys.exit(0)
+if "--artifacts" in args and "--export-lean-lib" in args:
+    lib_dir = pathlib.Path(args[args.index("--artifacts") + 1]) / "lean-lib"
+    lib_dir.mkdir(parents=True, exist_ok=True)
+    (lib_dir / "Proof.olean").write_bytes(b"mock-olean")
 timing = {{"capture": 12.5, "proof_and_audit": 40.0, "total": 55.0}}
 if "--no-cache" in args:
     timing = {{"capture": 15.0, "proof_and_audit": 120.0, "total": 140.0}}
@@ -373,7 +377,7 @@ receipt = {{
     "request_sha256": "reqsha",
     "capture_sha256": "capsha",
     "specification_manifest_sha256": "specsha",
-    "model_manifest_sha256": "modsha",
+    "model_manifest_sha256": "c" * 64,
     "timing_ms": timing,
     "audit": {{
         "replay": True,
@@ -391,7 +395,7 @@ receipt = {{
             "requestSha256": "reqsha",
             "captureSha256": "capsha",
             "specificationManifestSha256": "specsha",
-            "modelManifestSha256": "modsha",
+            "modelManifestSha256": "c" * 64,
         }},
         "timingMs": {{
             "conRon": 11.5,
