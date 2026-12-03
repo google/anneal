@@ -29,6 +29,7 @@ use std::{
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
+use crate::core::validate_olean_v2_header;
 use crate::ndjson_comparator::{
     ExportPlan, MAX_NDJSON_BYTES, PINNED_INIT_PRIMITIVES, PINNED_SYSTEM_PLATFORM_DECLS,
     STANDARD_PERMITTED_AXIOMS, build_nanoda_config_json,
@@ -39,13 +40,14 @@ use crate::olean_cache::{
     is_cacheable_bundled_module, is_cacheable_target_shard_module,
 };
 use crate::sandbox::{
-    ActiveSandbox, DEFAULT_CHILD_TIMEOUT, DEFAULT_MAX_INSPECTOR_RESULT_BYTES, MountSpec,
-    PathMapper, RLIMIT_FSIZE_BYTES, SandboxMode, SandboxPolicy, SandboxRuntime, SeccompProfile,
-    configure_direct_lean_child, copy_readonly_file, create_dir_mode, make_tree_writable, set_mode,
-    validate_and_promote_olean, validate_and_promote_olean_set,
+    ActiveSandbox, DEFAULT_CHILD_TIMEOUT, DEFAULT_MAX_INSPECTOR_RESULT_BYTES, MAX_OLEAN_BYTES,
+    MountSpec, PathMapper, RLIMIT_FSIZE_BYTES, SandboxMode, SandboxPolicy, SandboxRuntime,
+    SeccompProfile, configure_direct_lean_child, copy_readonly_file, create_dir_mode,
+    make_tree_writable, set_mode, validate_and_promote_olean, validate_and_promote_olean_set,
     validate_and_promote_olean_set_with_digests, validate_inspector_result_with_cap,
     validate_max_inspector_result_bytes, wait_for_spawned_child_with_timeout,
 };
+use crate::sys_util::SafeFs;
 use crate::target::{TargetRole, is_bundled_theory_module};
 use crate::toolchain::{
     AdmittedToolchain, FOUNDATION_AXIOMS, Failure, FoundationLock, ImportEdge, Json,
@@ -58,9 +60,10 @@ use crate::toolchain::{
 };
 
 /// Cache key for precompiled `TrustedBoundary.olean` / `SpecPreflight.olean`
-/// artifacts held in process memory:
-/// `(lean_binary_sha256, canonical_sysroot_prefix, inspector_sha256)`.
-type InspectorCacheKey = (String, PathBuf, String);
+/// artifacts held in process memory: `(lean_binary_sha256,
+/// canonical_sysroot_prefix, sysroot_content_key, stem, inspector_sha256,
+/// unsandboxed)`.
+type InspectorCacheKey = (String, PathBuf, String, String, String, bool);
 
 /// In-memory bytes and verified SHA-256 of Door-1-promoted inspector `.olean`.
 #[derive(Debug)]
@@ -1360,6 +1363,8 @@ pub struct Checker {
     max_inspector_result_bytes: u64,
     olean_cache: OleanCache,
     prebuilt_olean_dir: Option<PathBuf>,
+    #[cfg(test)]
+    allow_unsandboxed_disk_cache_for_test: bool,
     pub(crate) olean_ledger: BTreeMap<PathBuf, String>,
     pub(crate) compiled_roles: BTreeMap<String, TargetRole>,
     pub(crate) generated_modules: BTreeSet<String>,
@@ -1462,6 +1467,8 @@ impl Checker {
             max_inspector_result_bytes: DEFAULT_MAX_INSPECTOR_RESULT_BYTES,
             olean_cache,
             prebuilt_olean_dir: None,
+            #[cfg(test)]
+            allow_unsandboxed_disk_cache_for_test: false,
             olean_ledger: BTreeMap::new(),
             compiled_roles: BTreeMap::new(),
             generated_modules: BTreeSet::new(),
@@ -1638,16 +1645,26 @@ impl Checker {
         self.set_olean_disk_cache_dir(dir);
     }
 
-    fn effective_prebuilt_dir(&self, prefix: &Path) -> Option<PathBuf> {
-        if self.olean_cache.prebuilt_required() {
-            return self.prebuilt_olean_dir.clone();
+    #[cfg(test)]
+    pub(crate) fn set_allow_unsandboxed_disk_cache_for_test(&mut self, allow: bool) {
+        self.allow_unsandboxed_disk_cache_for_test = allow;
+    }
+
+    fn disk_cache_allowed(&self, direct: bool) -> bool {
+        #[cfg(test)]
+        if self.allow_unsandboxed_disk_cache_for_test {
+            return true;
         }
-        self.prebuilt_olean_dir.clone().or_else(|| {
-            prefix
-                .parent()
-                .map(|root| root.join("share/anneal/prebuilt"))
-                .filter(|dir| dir.join("manifest.json").is_file())
-        })
+        !direct
+            && self.sandbox_mode != SandboxMode::Unsandboxed
+            && self
+                .sandbox_runtime
+                .as_ref()
+                .is_none_or(|rt| rt.backend != ActiveSandbox::None)
+    }
+
+    fn effective_prebuilt_dir(&self) -> Option<PathBuf> {
+        self.prebuilt_olean_dir.clone()
     }
 
     fn ensure_sysroot_manifest_sha256(&mut self) -> Result<String, Failure> {
@@ -3091,6 +3108,14 @@ impl Checker {
             ParallelDagPlan::from_module_order(order, imports, "preflight", "module import cycle")?;
         self.execution_began = true;
 
+        if !self.olean_cache.is_enabled() && self.olean_cache.prebuilt_required() {
+            return Err(Failure::operational(
+                "olean-cache",
+                "prebuilt .olean bundle required while olean cache is disabled",
+            ));
+        }
+        self.olean_cache.set_disk_enabled(self.disk_cache_allowed(false));
+
         let allow_target_cache_context =
             target_rejection && self.sandbox_mode != SandboxMode::Unsandboxed;
         let has_cacheable = order
@@ -3098,11 +3123,8 @@ impl Checker {
             .any(|m| is_cacheable_module(m, allow_target_cache_context));
         let cache_ctx = if self.olean_cache.is_enabled() && has_cacheable {
             let sysroot_sha = self.ensure_sysroot_manifest_sha256()?;
-            let (lean_sha, prefix) = {
-                let adm = self.admitted()?;
-                (adm.lean_sha256.clone(), adm.prefix.clone())
-            };
-            let prebuilt = self.effective_prebuilt_dir(&prefix);
+            let lean_sha = self.admitted()?.lean_sha256.clone();
+            let prebuilt = self.effective_prebuilt_dir();
             self.olean_cache.set_prebuilt_dir(prebuilt);
             self.olean_cache.preload_prebuilt()?;
             Some((lean_sha, sysroot_sha))
@@ -3240,7 +3262,13 @@ impl Checker {
                         for part_path in mod_arts.olean_parts {
                             let suffix = olean_part_suffix(&part_path)?.to_owned();
                             let path = PathBuf::from(&part_path);
-                            let sha = sha256_file(&path, "olean-cache")?;
+                            let bytes = SafeFs::read_regular_nofollow_capped(
+                                &path,
+                                MAX_OLEAN_BYTES,
+                                "compile",
+                            )?;
+                            validate_olean_v2_header(&bytes, &part_path, "compile")?;
+                            let sha = sha256_bytes(&bytes);
                             parts_with_sha.push((suffix, path, sha));
                         }
                         Ok(ExecutedModuleCompile::Compiled {
@@ -3295,11 +3323,12 @@ impl Checker {
         }
 
         let runtime = self.ensure_sandbox_ready()?;
-        // Never share disk-cached target shard artifacts across unsandboxed and
-        // sandboxed elaboration modes (`THREAT_MODEL.md` taint separation).
+        // Never share disk-cached artifacts across unsandboxed and sandboxed
+        // elaboration modes (`THREAT_MODEL.md` taint separation).
         let allow_target_shard_cache = target_rejection
             && self.sandbox_mode != SandboxMode::Unsandboxed
             && runtime.backend != ActiveSandbox::None;
+        self.olean_cache.set_disk_enabled(self.disk_cache_allowed(false));
         let mem_limit_mb = self.effective_lean_memory_limit_mb(None);
         let runs_dir = self.stage.join("runs");
         create_dir_mode(&runs_dir, 0o700)?;
@@ -3861,12 +3890,119 @@ impl Checker {
         })
     }
 
+    /// Compile staged `control/<stem>.lean` freshly (either directly or inside
+    /// `runtime_opt`), promote its Door 1 `.olean`, and return the promoted
+    /// path and SHA-256 digest without consulting or updating caches.
+    #[allow(clippy::too_many_arguments)]
+    fn compile_inspector_fresh(
+        &self,
+        direct: bool,
+        runtime_opt: Option<SandboxRuntime>,
+        stem: &str,
+        compile_phase: &str,
+        inspector_host: &Path,
+        control_dir: &Path,
+        mem_limit: &str,
+    ) -> Result<(PathBuf, String), Failure> {
+        if direct {
+            let run_id = self.next_counter();
+            let out_dir = self.stage.join(format!("inspector-compile-{run_id:03}"));
+            create_dir_mode(&out_dir, 0o700)?;
+            let out_olean = out_dir.join(format!("{stem}.olean"));
+            let args = vec![
+                "-j1".to_string(),
+                mem_limit.to_string(),
+                "-t0".to_string(),
+                "-DElab.async=false".to_string(),
+                "-Ddebug.skipKernelTC=false".to_string(),
+                "-R".to_string(),
+                control_dir.to_string_lossy().into_owned(),
+                "-o".to_string(),
+                out_olean.to_string_lossy().into_owned(),
+                inspector_host.to_string_lossy().into_owned(),
+            ];
+            let output =
+                self.run_direct_lean_with_path(compile_phase, &args, None, RLIMIT_FSIZE_BYTES);
+            let output = match output {
+                Ok(out) => out,
+                Err(err) => {
+                    let _ = fs::remove_dir_all(&out_dir);
+                    return Err(err);
+                }
+            };
+            check_lean_stderr_panic(compile_phase, &output)?;
+            if !output.status.success() {
+                let _ = fs::remove_dir_all(&out_dir);
+                let stderr = String::from_utf8_lossy(&output.stderr);
+                return Err(Failure::new(
+                    2,
+                    compile_phase,
+                    format!("Lean exited {:?}: {}", output.status.code(), stderr.trim()),
+                ));
+            }
+            let promoted = promote_inspector_olean(control_dir, stem, &out_dir, compile_phase);
+            let _ = fs::remove_dir_all(&out_dir);
+            promoted
+        } else {
+            let runtime = runtime_opt.expect("sandbox runtime initialized");
+            let (_run_dir, in_dir, out_dir, tmp_dir) = self.prepare_run_dirs()?;
+            let in_inspector = in_dir.join(format!("{stem}.lean"));
+            copy_readonly_file(inspector_host, &in_inspector, compile_phase)?;
+            set_mode(&in_dir, 0o500)?;
+
+            let ro_mounts =
+                vec![MountSpec { host: in_dir.clone(), child: PathBuf::from("/work/in") }];
+            let rw_out =
+                MountSpec { host: out_dir.clone(), child: PathBuf::from("/work/out") };
+            let rw_tmp =
+                MountSpec { host: tmp_dir.clone(), child: PathBuf::from("/work/tmp") };
+            let mapper = PathMapper::new(&runtime, &ro_mounts, &rw_out, &rw_tmp);
+            let out_olean = out_dir.join(format!("{stem}.olean"));
+            let args = vec![
+                "-j1".to_string(),
+                mem_limit.to_string(),
+                "-t0".to_string(),
+                "-DElab.async=false".to_string(),
+                "-Ddebug.skipKernelTC=false".to_string(),
+                "-R".to_string(),
+                mapper.map_str(&in_dir)?,
+                "-o".to_string(),
+                mapper.map_str(&out_olean)?,
+                mapper.map_str(&in_inspector)?,
+            ];
+            let policy = SandboxPolicy {
+                exec_bin: runtime.exec_lean.clone(),
+                args,
+                ro_mounts,
+                rw_out,
+                rw_tmp,
+                child_cwd: None,
+                extra_env: BTreeMap::new(),
+                timeout: self.child_timeout,
+            };
+            self.record_subprocess();
+            let output = runtime.execute(&policy);
+            let _ = fs::remove_dir_all(&tmp_dir);
+            let output = output?;
+            check_lean_stderr_panic(compile_phase, &output)?;
+            if !output.status.success() {
+                let stderr = String::from_utf8_lossy(&output.stderr);
+                return Err(Failure::new(
+                    2,
+                    compile_phase,
+                    format!("Lean exited {:?}: {}", output.status.code(), stderr.trim()),
+                ));
+            }
+            promote_inspector_olean(control_dir, stem, &out_dir, compile_phase)
+        }
+    }
+
     /// Compile staged `control/<stem>.lean` (`SpecPreflight.lean` for runtime
     /// preflight and module-index modes, or `TrustedBoundary.lean` for offline
     /// Pass 1/Pass 2 and transitional legacy `v4.34.1` `target-audit`) once per
-    /// `(lean_sha256, sysroot_prefix, source_sha256)` into
-    /// `control/<stem>.olean` (validated through Door 1 and pinned by SHA-256
-    /// in [`AdmittedToolchain`]).
+    /// `(lean_sha256, sysroot_prefix, sysroot_content_key, stem,`
+    /// `source_sha256, unsandboxed)` into `control/<stem>.olean` (validated
+    /// through Door 1 and pinned by SHA-256 in [`AdmittedToolchain`]).
     fn ensure_inspector_compiled(
         &mut self,
         mode: &str,
@@ -3884,6 +4020,12 @@ impl Checker {
             if let Some((olean_path, _)) = existing {
                 return Ok(olean_path.clone());
             }
+        }
+        if !self.olean_cache.is_enabled() && self.olean_cache.prebuilt_required() {
+            return Err(Failure::operational(
+                "olean-cache",
+                "prebuilt .olean bundle required while olean cache is disabled",
+            ));
         }
         let compile_phase = if direct { "compile-inspector" } else { mode };
         let (inspector_host, expected_sha, lean_sha, prefix) = {
@@ -3920,13 +4062,33 @@ impl Checker {
         } else {
             Some(self.ensure_sandbox_ready()?)
         };
-        let inspector_cache_key = if self.olean_cache.is_enabled() {
+        let use_cache = self.olean_cache.is_enabled();
+        self.olean_cache.set_disk_enabled(self.disk_cache_allowed(direct));
+        let unsandboxed = direct
+            || self.sandbox_mode == SandboxMode::Unsandboxed
+            || runtime_opt.as_ref().is_some_and(|rt| rt.backend == ActiveSandbox::None);
+        let control_dir = self.stage.join("control");
+        let mem_limit =
+            format!("-M{}", self.effective_lean_memory_limit_mb(Some("compile-inspector")));
+
+        let (olean_dest, olean_sha) = if !use_cache {
+            self.compile_inspector_fresh(
+                direct,
+                runtime_opt,
+                stem,
+                compile_phase,
+                &inspector_host,
+                &control_dir,
+                &mem_limit,
+            )?
+        } else {
             let sysroot_manifest_sha256 = self.ensure_sysroot_manifest_sha256()?;
-            let prebuilt_dir = self.effective_prebuilt_dir(&prefix);
+            let sysroot_key = sysroot_content_key(self.admitted()?);
+            let prebuilt_dir = self.effective_prebuilt_dir();
             self.olean_cache.set_prebuilt_dir(prebuilt_dir);
             let src_bytes = fs::read(&inspector_host)
                 .map_err(|e| Failure::operational(compile_phase, e.to_string()))?;
-            Some(OleanCacheKeyInput {
+            let inspector_cache_key = OleanCacheKeyInput {
                 kind: CacheKind::Inspector,
                 module: stem.to_owned(),
                 lean_sha256: lean_sha.clone(),
@@ -3935,186 +4097,92 @@ impl Checker {
                 is_module: source_starts_with_module_keyword(&src_bytes),
                 flags: canonical_inspector_flags(),
                 imports: Vec::new(),
-            })
-        } else {
-            None
-        };
-        let cache_key = (lean_sha, prefix, actual_sha);
-        let slot = {
-            let mut map = compiled_inspector_cache().lock().unwrap_or_else(|e| e.into_inner());
-            map.entry(cache_key).or_insert_with(|| Arc::new(Mutex::new(None))).clone()
-        };
-        let control_dir = self.stage.join("control");
-        let mem_limit =
-            format!("-M{}", self.effective_lean_memory_limit_mb(Some("compile-inspector")));
-
-        let mut guard = slot.lock().unwrap_or_else(|e| e.into_inner());
-        // When an explicit `--prebuilt-dir` is required, check the prebuilt
-        // bundle before the process-global inspector cache so a stale or
-        // mismatched inspector entry fails closed even in multi-run processes.
-        let required_prebuilt_parts = if self.olean_cache.prebuilt_required()
-            && let Some(ref key_input) = inspector_cache_key
-        {
-            self.olean_cache.lookup_bytes(key_input)?
-        } else {
-            None
-        };
-        let (olean_dest, olean_sha) = if let Some(parts) = required_prebuilt_parts {
-            let (bytes, sha) = parts
-                .into_iter()
-                .find(|(suffix, _, _)| suffix == "olean")
-                .map(|(_, bytes, sha)| (bytes, sha))
-                .ok_or_else(|| {
-                    Failure::operational("olean-cache", "cached inspector missing primary olean")
-                })?;
-            let promoted =
-                materialize_cached_inspector_olean(&control_dir, stem, &bytes, &sha, compile_phase)?;
-            *guard =
-                Some(Arc::new(CompiledInspectorArtifacts { bytes, sha256: promoted.1.clone() }));
-            promoted
-        } else if let Some(cached) = guard.as_ref() {
-            materialize_cached_inspector_olean(
-                &control_dir,
-                stem,
-                &cached.bytes,
-                &cached.sha256,
-                compile_phase,
-            )?
-        } else if !self.olean_cache.prebuilt_required()
-            && let Some(ref key_input) = inspector_cache_key
-            && let Some(parts) = self.olean_cache.lookup_bytes(key_input)?
-        {
-            let (bytes, sha) = parts
-                .into_iter()
-                .find(|(suffix, _, _)| suffix == "olean")
-                .map(|(_, bytes, sha)| (bytes, sha))
-                .ok_or_else(|| {
-                    Failure::operational("olean-cache", "cached inspector missing primary olean")
-                })?;
-            let promoted =
-                materialize_cached_inspector_olean(&control_dir, stem, &bytes, &sha, compile_phase)?;
-            *guard =
-                Some(Arc::new(CompiledInspectorArtifacts { bytes, sha256: promoted.1.clone() }));
-            promoted
-        } else {
-            let (olean_dest, olean_sha) = if direct {
-                let run_id = self.next_counter();
-                let out_dir = self
-                    .stage
-                    .join(format!("inspector-compile-{run_id:03}"));
-                create_dir_mode(&out_dir, 0o700)?;
-                let out_olean = out_dir.join(format!("{stem}.olean"));
-                let args = vec![
-                    "-j1".to_string(),
-                    mem_limit,
-                    "-t0".to_string(),
-                    "-DElab.async=false".to_string(),
-                    "-Ddebug.skipKernelTC=false".to_string(),
-                    "-R".to_string(),
-                    control_dir.to_string_lossy().into_owned(),
-                    "-o".to_string(),
-                    out_olean.to_string_lossy().into_owned(),
-                    inspector_host.to_string_lossy().into_owned(),
-                ];
-                let output = self.run_direct_lean_with_path(
-                    compile_phase,
-                    &args,
-                    None,
-                    RLIMIT_FSIZE_BYTES,
-                );
-                let output = match output {
-                    Ok(out) => out,
-                    Err(err) => {
-                        let _ = fs::remove_dir_all(&out_dir);
-                        return Err(err);
-                    }
-                };
-                check_lean_stderr_panic(compile_phase, &output)?;
-                if !output.status.success() {
-                    let _ = fs::remove_dir_all(&out_dir);
-                    let stderr = String::from_utf8_lossy(&output.stderr);
-                    return Err(Failure::new(
-                        2,
-                        compile_phase,
-                        format!("Lean exited {:?}: {}", output.status.code(), stderr.trim()),
-                    ));
-                }
-                let promoted = promote_inspector_olean(&control_dir, stem, &out_dir, compile_phase);
-                let _ = fs::remove_dir_all(&out_dir);
-                promoted?
-            } else {
-                let runtime = runtime_opt.expect("sandbox runtime initialized");
-                let (_run_dir, in_dir, out_dir, tmp_dir) = self.prepare_run_dirs()?;
-                let in_inspector = in_dir.join(format!("{stem}.lean"));
-                copy_readonly_file(&inspector_host, &in_inspector, compile_phase)?;
-                set_mode(&in_dir, 0o500)?;
-
-                let ro_mounts = vec![MountSpec {
-                    host: in_dir.clone(),
-                    child: PathBuf::from("/work/in"),
-                }];
-                let rw_out = MountSpec {
-                    host: out_dir.clone(),
-                    child: PathBuf::from("/work/out"),
-                };
-                let rw_tmp = MountSpec {
-                    host: tmp_dir.clone(),
-                    child: PathBuf::from("/work/tmp"),
-                };
-                let mapper = PathMapper::new(&runtime, &ro_mounts, &rw_out, &rw_tmp);
-                let out_olean = out_dir.join(format!("{stem}.olean"));
-                let args = vec![
-                    "-j1".to_string(),
-                    mem_limit,
-                    "-t0".to_string(),
-                    "-DElab.async=false".to_string(),
-                    "-Ddebug.skipKernelTC=false".to_string(),
-                    "-R".to_string(),
-                    mapper.map_str(&in_dir)?,
-                    "-o".to_string(),
-                    mapper.map_str(&out_olean)?,
-                    mapper.map_str(&in_inspector)?,
-                ];
-                let policy = SandboxPolicy {
-                    exec_bin: runtime.exec_lean.clone(),
-                    args,
-                    ro_mounts,
-                    rw_out,
-                    rw_tmp,
-                    child_cwd: None,
-                    extra_env: BTreeMap::new(),
-                    timeout: self.child_timeout,
-                };
-                self.record_subprocess();
-                let output = runtime.execute(&policy);
-                let _ = fs::remove_dir_all(&tmp_dir);
-                let output = output?;
-                check_lean_stderr_panic(compile_phase, &output)?;
-                if !output.status.success() {
-                    let stderr = String::from_utf8_lossy(&output.stderr);
-                    return Err(Failure::new(
-                        2,
-                        compile_phase,
-                        format!("Lean exited {:?}: {}", output.status.code(), stderr.trim()),
-                    ));
-                }
-                promote_inspector_olean(&control_dir, stem, &out_dir, compile_phase)?
             };
-            if let Some(ref key_input) = inspector_cache_key {
+            let cache_key =
+                (lean_sha, prefix, sysroot_key, stem.to_owned(), actual_sha, unsandboxed);
+            let slot = {
+                let mut map = compiled_inspector_cache().lock().unwrap_or_else(|e| e.into_inner());
+                map.entry(cache_key).or_insert_with(|| Arc::new(Mutex::new(None))).clone()
+            };
+            let mut guard = slot.lock().unwrap_or_else(|e| e.into_inner());
+            // When an explicit `--prebuilt-dir` is required, check the prebuilt
+            // bundle before the process-global inspector cache so a stale or
+            // mismatched inspector entry fails closed even in multi-run
+            // processes.
+            let required_prebuilt_parts = if self.olean_cache.prebuilt_required() {
+                self.olean_cache.lookup_bytes(&inspector_cache_key)?
+            } else {
+                None
+            };
+            if let Some(parts) = required_prebuilt_parts {
+                let (bytes, sha) = parts
+                    .into_iter()
+                    .find(|(suffix, _, _)| suffix == "olean")
+                    .map(|(_, bytes, sha)| (bytes, sha))
+                    .ok_or_else(|| {
+                        Failure::operational("olean-cache", "cached inspector missing primary olean")
+                    })?;
+                let promoted = materialize_cached_inspector_olean(
+                    &control_dir,
+                    stem,
+                    &bytes,
+                    &sha,
+                    compile_phase,
+                )?;
+                *guard =
+                    Some(Arc::new(CompiledInspectorArtifacts { bytes, sha256: promoted.1.clone() }));
+                promoted
+            } else if let Some(cached) = guard.as_ref() {
+                materialize_cached_inspector_olean(
+                    &control_dir,
+                    stem,
+                    &cached.bytes,
+                    &cached.sha256,
+                    compile_phase,
+                )?
+            } else if !self.olean_cache.prebuilt_required()
+                && let Some(parts) = self.olean_cache.lookup_bytes(&inspector_cache_key)?
+            {
+                let (bytes, sha) = parts
+                    .into_iter()
+                    .find(|(suffix, _, _)| suffix == "olean")
+                    .map(|(_, bytes, sha)| (bytes, sha))
+                    .ok_or_else(|| {
+                        Failure::operational("olean-cache", "cached inspector missing primary olean")
+                    })?;
+                let promoted = materialize_cached_inspector_olean(
+                    &control_dir,
+                    stem,
+                    &bytes,
+                    &sha,
+                    compile_phase,
+                )?;
+                *guard =
+                    Some(Arc::new(CompiledInspectorArtifacts { bytes, sha256: promoted.1.clone() }));
+                promoted
+            } else {
+                let (olean_dest, olean_sha) = self.compile_inspector_fresh(
+                    direct,
+                    runtime_opt,
+                    stem,
+                    compile_phase,
+                    &inspector_host,
+                    &control_dir,
+                    &mem_limit,
+                )?;
                 self.olean_cache.store_compiled(
-                    key_input,
+                    &inspector_cache_key,
                     &[("olean", olean_dest.as_path(), olean_sha.as_str())],
                 )?;
+                let bytes = fs::read(&olean_dest)
+                    .map_err(|e| Failure::operational(compile_phase, e.to_string()))?;
+                *guard = Some(Arc::new(CompiledInspectorArtifacts {
+                    bytes,
+                    sha256: olean_sha.clone(),
+                }));
+                (olean_dest, olean_sha)
             }
-            let bytes = fs::read(&olean_dest)
-                .map_err(|e| Failure::operational(compile_phase, e.to_string()))?;
-            *guard = Some(Arc::new(CompiledInspectorArtifacts {
-                bytes,
-                sha256: olean_sha.clone(),
-            }));
-            (olean_dest, olean_sha)
         };
-        drop(guard);
 
         let adm = self.admitted.as_mut().unwrap();
         if use_spec_preflight {
@@ -6997,6 +7065,8 @@ exit 1
         let mut c1 = Checker::new_with_env(&root, Some(&lean), []).unwrap();
         c1.set_allow_unpinned_lean(true);
         c1.set_sandbox_mode(SandboxMode::Unsandboxed);
+        c1.set_use_olean_cache(true);
+        c1.set_allow_unsandboxed_disk_cache_for_test(true);
         c1.set_olean_disk_cache_dir_for_test(Some(disk_cache.clone()));
         c1.tool_admission().unwrap();
         let _ = c1.ensure_inspector_compiled("headers", true, false).unwrap();
@@ -7016,6 +7086,8 @@ exit 1
         let mut c2 = Checker::new_with_env(&root, Some(&lean), []).unwrap();
         c2.set_allow_unpinned_lean(true);
         c2.set_sandbox_mode(SandboxMode::Unsandboxed);
+        c2.set_use_olean_cache(true);
+        c2.set_allow_unsandboxed_disk_cache_for_test(true);
         c2.set_olean_disk_cache_dir_for_test(Some(disk_cache.clone()));
         c2.set_no_rebuild_bundled(true);
         c2.tool_admission().unwrap();
@@ -7034,6 +7106,8 @@ exit 1
         let mut c3 = Checker::new_with_env(&root, Some(&lean), []).unwrap();
         c3.set_allow_unpinned_lean(true);
         c3.set_sandbox_mode(SandboxMode::Unsandboxed);
+        c3.set_use_olean_cache(true);
+        c3.set_allow_unsandboxed_disk_cache_for_test(true);
         c3.set_olean_disk_cache_dir_for_test(Some(disk_cache.clone()));
         c3.set_no_rebuild_bundled(true);
         c3.tool_admission().unwrap();
@@ -7046,7 +7120,7 @@ exit 1
         assert_eq!(err.phase, "olean-cache");
         assert!(err.message.contains("--no-rebuild-bundled"), "{err}");
 
-        // `--no-cache` bypasses disk cache and compiles again.
+        // `--no-cache` bypasses both disk cache and in-memory inspector cache.
         let mut c4 = Checker::new_with_env(&root, Some(&lean), []).unwrap();
         c4.set_allow_unpinned_lean(true);
         c4.set_sandbox_mode(SandboxMode::Unsandboxed);
@@ -7060,8 +7134,8 @@ exit 1
         .unwrap();
         assert_eq!(
             fs::read_to_string(&log_file).unwrap().lines().count(),
-            1,
-            "--no-cache must compile Trusted.MirAst directly (in-memory inspector still cached)"
+            2,
+            "--no-cache must compile both TrustedBoundary and Trusted.MirAst directly"
         );
     }
 
@@ -7308,6 +7382,8 @@ exit 1
         let mut c1 = Checker::new_with_env(&root, Some(&lean), []).unwrap();
         c1.set_allow_unpinned_lean(true);
         c1.set_sandbox_mode(SandboxMode::Unsandboxed);
+        c1.set_use_olean_cache(true);
+        c1.set_allow_unsandboxed_disk_cache_for_test(true);
         c1.set_olean_disk_cache_dir_for_test(Some(disk_cache.clone()));
         c1.tool_admission().unwrap();
         let _ = c1.ensure_inspector_compiled("headers", true, false).unwrap();
@@ -7324,6 +7400,8 @@ exit 1
         let mut c2 = Checker::new_with_env(&root, Some(&lean), []).unwrap();
         c2.set_allow_unpinned_lean(true);
         c2.set_sandbox_mode(SandboxMode::Unsandboxed);
+        c2.set_use_olean_cache(true);
+        c2.set_allow_unsandboxed_disk_cache_for_test(true);
         c2.set_olean_disk_cache_dir_for_test(Some(disk_cache.clone()));
         c2.tool_admission().unwrap();
         let _ = c2.ensure_inspector_compiled("headers", true, false).unwrap();
@@ -7346,6 +7424,8 @@ exit 1
         let mut c3 = Checker::new_with_env(&root, Some(&lean), []).unwrap();
         c3.set_allow_unpinned_lean(true);
         c3.set_sandbox_mode(SandboxMode::Unsandboxed);
+        c3.set_use_olean_cache(true);
+        c3.set_allow_unsandboxed_disk_cache_for_test(true);
         c3.set_olean_disk_cache_dir_for_test(Some(disk_cache.clone()));
         c3.set_no_rebuild_bundled(true);
         c3.tool_admission().unwrap();
@@ -7364,6 +7444,8 @@ exit 1
         let mut c4 = Checker::new_with_env(&root, Some(&lean), []).unwrap();
         c4.set_allow_unpinned_lean(true);
         c4.set_sandbox_mode(SandboxMode::Unsandboxed);
+        c4.set_use_olean_cache(true);
+        c4.set_allow_unsandboxed_disk_cache_for_test(true);
         c4.set_olean_disk_cache_dir_for_test(Some(disk_cache.clone()));
         c4.tool_admission().unwrap();
         let _ = c4.ensure_inspector_compiled("headers", true, false).unwrap();
@@ -7381,6 +7463,8 @@ exit 1
         let mut c5 = Checker::new_with_env(&root, Some(&lean), []).unwrap();
         c5.set_allow_unpinned_lean(true);
         c5.set_sandbox_mode(SandboxMode::Unsandboxed);
+        c5.set_use_olean_cache(true);
+        c5.set_allow_unsandboxed_disk_cache_for_test(true);
         c5.set_olean_disk_cache_dir_for_test(Some(disk_cache.clone()));
         c5.set_no_rebuild_bundled(true);
         c5.tool_admission().unwrap();
@@ -8015,6 +8099,8 @@ exit 1
         let mut c1 = Checker::new_with_env(&root, Some(&lean), []).unwrap();
         c1.set_allow_unpinned_lean(true);
         c1.set_sandbox_mode(SandboxMode::Unsandboxed);
+        c1.set_use_olean_cache(true);
+        c1.set_allow_unsandboxed_disk_cache_for_test(true);
         c1.set_olean_disk_cache_dir_for_test(Some(disk_cache.clone()));
         c1.tool_admission().unwrap();
         let tb = c1.ensure_inspector_compiled("target-audit", true, false).unwrap();
@@ -8030,6 +8116,8 @@ exit 1
         let mut c2 = Checker::new_with_env(&root, Some(&lean), []).unwrap();
         c2.set_allow_unpinned_lean(true);
         c2.set_sandbox_mode(SandboxMode::Unsandboxed);
+        c2.set_use_olean_cache(true);
+        c2.set_allow_unsandboxed_disk_cache_for_test(true);
         c2.set_olean_disk_cache_dir_for_test(Some(disk_cache));
         c2.set_no_rebuild_bundled(true);
         c2.tool_admission().unwrap();
@@ -8302,6 +8390,8 @@ exit 1
             let mut c = Checker::new_with_env(&root, Some(&lean), []).unwrap();
             c.set_allow_unpinned_lean(true);
             c.set_sandbox_mode(SandboxMode::Unsandboxed);
+            c.set_use_olean_cache(true);
+            c.set_allow_unsandboxed_disk_cache_for_test(true);
             c.set_olean_disk_cache_dir_for_test(Some(disk_cache.clone()));
             c.tool_admission().unwrap();
             c.compile_lean_modules_parallel(
@@ -8350,6 +8440,7 @@ exit 1
             imports: Vec::new(),
         };
         let mut seed_cache = OleanCache::with_env_vars(None, None);
+        seed_cache.set_enabled(true);
         seed_cache.set_disk_dir(Some(disk_cache.clone()));
         seed_cache
             .store_compiled(&shard_key, &[("olean", seeded_olean.as_path(), &seeded_sha)])
@@ -8364,6 +8455,8 @@ exit 1
         let mut c = Checker::new_with_env(&root, Some(&lean), []).unwrap();
         c.set_allow_unpinned_lean(true);
         c.set_sandbox_mode(SandboxMode::Unsandboxed);
+        c.set_use_olean_cache(true);
+        c.set_allow_unsandboxed_disk_cache_for_test(true);
         c.set_olean_disk_cache_dir_for_test(Some(disk_cache.clone()));
         c.tool_admission().unwrap();
         c.compile_lean_modules_parallel(
@@ -8386,6 +8479,307 @@ exit 1
             2,
             "unsandboxed run must not write Proof.IdTree or Proof.Shard_000 entries"
         );
+    }
+
+    #[test]
+    fn unsandboxed_checker_ignores_disk_cache_and_prefix_parent_prebuilt() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = fs::canonicalize(dir.path()).unwrap();
+        let root = base.join("bundle");
+        let prefix = base.join("tc");
+        let disk_cache = base.join("disk-cache");
+        let log_file = base.join("lean-compile.log");
+        fs::create_dir_all(prefix.join("bin")).unwrap();
+        fs::create_dir_all(prefix.join("lib/lean/Init")).unwrap();
+
+        let inspector_src = root.join("trusted/audit/TrustedBoundary.lean");
+        fs::create_dir_all(inspector_src.parent().unwrap()).unwrap();
+        fs::write(&inspector_src, "-- synthetic inspector\n").unwrap();
+
+        // Poison `<prefix>/../share/anneal/prebuilt/manifest.json` with
+        // tampered digests so any traversal above `prefix` fails closed.
+        let parent_prebuilt = base.join("share/anneal/prebuilt");
+        fs::create_dir_all(&parent_prebuilt).unwrap();
+        let zeros = "0".repeat(64);
+        fs::write(
+            parent_prebuilt.join("manifest.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "schema_version": 2,
+                "entries": [
+                    {
+                        "kind": "inspector",
+                        "module": "TrustedBoundary",
+                        "lean_sha256": zeros,
+                        "sysroot_manifest_sha256": zeros,
+                        "source_sha256": zeros,
+                        "is_module": false,
+                        "flags": [],
+                        "imports": [],
+                        "parts": [{"suffix": "olean", "path": "TrustedBoundary.olean", "sha256": zeros}]
+                    }
+                ]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let lean = prefix.join("bin/lean");
+        write_executable_script(
+            &lean,
+            format!(
+                r#"#!/bin/sh
+case "$1" in
+    --version) printf 'Lean 4.34.1\n'; exit ;;
+    --print-prefix) printf '%s\n' '{}'; exit ;;
+esac
+out=""
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        -o) out="$2"; shift 2 ;;
+        *) shift ;;
+    esac
+done
+if [ -n "$out" ]; then
+    printf '%s\n' "$out" >> '{}'
+    printf 'olean\0024.34.1\000unsandboxed-payload' > "$out"
+    exit 0
+fi
+exit 1
+"#,
+                prefix.display(),
+                log_file.display()
+            ),
+        );
+
+        let mod_src = base.join("MirAst.lean");
+        fs::write(&mod_src, "prelude\n-- unsandboxed isolation check\n").unwrap();
+        let order = vec!["Trusted.MirAst".to_owned()];
+        let sources = BTreeMap::from([("Trusted.MirAst".to_owned(), mod_src.clone())]);
+        let imports = BTreeMap::from([("Trusted.MirAst".to_owned(), Vec::new())]);
+        let is_module = BTreeMap::from([("Trusted.MirAst".to_owned(), false)]);
+
+        // 1. Default `Checker::new_with_env` keeps cache disabled and writes
+        //    nothing.
+        let mut default_checker = Checker::new_with_env(&root, Some(&lean), []).unwrap();
+        default_checker.set_allow_unpinned_lean(true);
+        default_checker.set_sandbox_mode(SandboxMode::Unsandboxed);
+        default_checker.set_olean_disk_cache_dir_for_test(Some(disk_cache.clone()));
+        default_checker.tool_admission().unwrap();
+        assert!(default_checker.effective_prebuilt_dir().is_none());
+        let _ = default_checker.ensure_inspector_compiled("headers", true, false).unwrap();
+        default_checker
+            .compile_lean_modules_parallel(
+                &order, &sources, &imports, &is_module, "lib", false, false, 1,
+            )
+            .unwrap();
+        assert!(!disk_cache.join("v2").exists(), "default checker must not populate disk cache");
+        assert_eq!(fs::read_to_string(&log_file).unwrap().lines().count(), 2);
+        fs::write(&log_file, b"").unwrap();
+
+        // 2. Production `SandboxMode::Unsandboxed` with
+        //    `set_use_olean_cache(true)` (no test override) must neither write
+        //    nor read the shared disk cache for bundled modules or inspectors,
+        //    and must ignore `<prefix>/../share/anneal/prebuilt`.
+        let mut unsandboxed = Checker::new_with_env(&root, Some(&lean), []).unwrap();
+        unsandboxed.set_allow_unpinned_lean(true);
+        unsandboxed.set_sandbox_mode(SandboxMode::Unsandboxed);
+        unsandboxed.set_use_olean_cache(true);
+        unsandboxed.set_olean_disk_cache_dir_for_test(Some(disk_cache.clone()));
+        unsandboxed.tool_admission().unwrap();
+        assert!(unsandboxed.effective_prebuilt_dir().is_none());
+        let _ = unsandboxed.ensure_inspector_compiled("headers", true, false).unwrap();
+        unsandboxed
+            .compile_lean_modules_parallel(
+                &order, &sources, &imports, &is_module, "lib", false, false, 1,
+            )
+            .unwrap();
+        assert!(!disk_cache.join("v2").exists(), "unsandboxed run must never write disk cache");
+        assert_eq!(fs::read_to_string(&log_file).unwrap().lines().count(), 2);
+
+        // Pre-seed disk cache using test opt-in; production Unsandboxed must
+        // skip it.
+        let mut seeder = Checker::new_with_env(&root, Some(&lean), []).unwrap();
+        seeder.set_allow_unpinned_lean(true);
+        seeder.set_sandbox_mode(SandboxMode::Unsandboxed);
+        seeder.set_use_olean_cache(true);
+        seeder.set_allow_unsandboxed_disk_cache_for_test(true);
+        seeder.set_olean_disk_cache_dir_for_test(Some(disk_cache.clone()));
+        seeder.tool_admission().unwrap();
+        let _ = seeder.ensure_inspector_compiled("headers", true, false).unwrap();
+        seeder
+            .compile_lean_modules_parallel(
+                &order, &sources, &imports, &is_module, "lib", false, false, 1,
+            )
+            .unwrap();
+        assert!(disk_cache.join("v2").exists());
+        fs::write(&log_file, b"").unwrap();
+
+        let mut reader = Checker::new_with_env(&root, Some(&lean), []).unwrap();
+        reader.set_allow_unpinned_lean(true);
+        reader.set_sandbox_mode(SandboxMode::Unsandboxed);
+        reader.set_use_olean_cache(true);
+        reader.set_olean_disk_cache_dir_for_test(Some(disk_cache));
+        reader.tool_admission().unwrap();
+        reader.compile_lean_modules_parallel(
+            &order, &sources, &imports, &is_module, "lib", false, false, 1,
+        )
+        .unwrap();
+        assert_eq!(
+            fs::read_to_string(&log_file).unwrap().lines().count(),
+            1,
+            "production unsandboxed run must not read pre-seeded disk cache for bundled modules"
+        );
+    }
+
+    #[test]
+    fn unsandboxed_compile_rejects_non_v2_companion_part() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = fs::canonicalize(dir.path()).unwrap();
+        let root = base.join("bundle");
+        let prefix = base.join("sysroot");
+        fs::create_dir_all(prefix.join("lib/lean/Init")).unwrap();
+
+        let inspector_src = root.join("trusted/audit/TrustedBoundary.lean");
+        fs::create_dir_all(inspector_src.parent().unwrap()).unwrap();
+        fs::write(&inspector_src, "-- synthetic inspector\n").unwrap();
+
+        let lean = base.join("lean");
+        write_executable_script(
+            &lean,
+            format!(
+                r#"#!/bin/sh
+case "$1" in
+    --version) printf 'Lean 4.35.0\n'; exit ;;
+    --print-prefix) printf '%s\n' '{}'; exit ;;
+esac
+out=""
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        -o) out="$2"; shift 2 ;;
+        *) shift ;;
+    esac
+done
+if [ -n "$out" ]; then
+    printf 'olean\0024.35.0\000primary' > "$out"
+    printf 'olean\0034.35.0\000relocated' > "$out.private"
+    exit 0
+fi
+exit 1
+"#,
+                prefix.display(),
+            ),
+        );
+
+        let mod_src = base.join("MirAst.lean");
+        fs::write(&mod_src, "module\nprelude\n").unwrap();
+        let mut checker = Checker::new_with_env(&root, Some(&lean), []).unwrap();
+        checker.set_allow_unpinned_lean(true);
+        checker.set_sandbox_mode(SandboxMode::Unsandboxed);
+        checker.tool_admission().unwrap();
+        let err = checker
+            .compile_lean_modules_parallel(
+                &["Trusted.MirAst".to_owned()],
+                &BTreeMap::from([("Trusted.MirAst".to_owned(), mod_src)]),
+                &BTreeMap::from([("Trusted.MirAst".to_owned(), Vec::new())]),
+                &BTreeMap::from([("Trusted.MirAst".to_owned(), true)]),
+                "lib",
+                false,
+                false,
+                1,
+            )
+            .unwrap_err();
+        assert_eq!(err.code, 2);
+        assert!(err.message.contains("expected v2 magic"), "{err}");
+    }
+
+    #[test]
+    fn compiled_inspector_cache_keys_sysroot_stem_and_honors_disable() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = fs::canonicalize(dir.path()).unwrap();
+        let root = base.join("bundle");
+        let prefix = base.join("sysroot");
+        let disk_cache = base.join("disk-cache");
+        let log_file = base.join("lean-compile.log");
+        fs::create_dir_all(prefix.join("lib/lean/Init")).unwrap();
+        fs::write(prefix.join("lib/lean/Init.olean"), b"olean\x02init-v1").unwrap();
+
+        fs::create_dir_all(root.join("trusted/audit")).unwrap();
+        let shared_inspector_body = "-- unique inspector body for key test\n";
+        fs::write(root.join("trusted/audit/TrustedBoundary.lean"), shared_inspector_body).unwrap();
+        fs::write(root.join("trusted/audit/SpecPreflight.lean"), shared_inspector_body).unwrap();
+
+        let lean = base.join("lean");
+        write_executable_script(
+            &lean,
+            format!(
+                r#"#!/bin/sh
+case "$1" in
+    --version) printf 'Lean 4.35.0\n'; exit ;;
+    --print-prefix) printf '%s\n' '{}'; exit ;;
+esac
+out=""
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        -o) out="$2"; shift 2 ;;
+        *) shift ;;
+    esac
+done
+if [ -n "$out" ]; then
+    printf '%s\n' "$out" >> '{}'
+    printf 'olean\0024.35.0\000insp' > "$out"
+    exit 0
+fi
+exit 1
+"#,
+                prefix.display(),
+                log_file.display()
+            ),
+        );
+
+        // 1. `TrustedBoundary` and identical-source `SpecPreflight` miss each
+        //    other (`stem`).
+        let mut c1 = Checker::new_with_env(&root, Some(&lean), []).unwrap();
+        c1.set_allow_unpinned_lean(true);
+        c1.set_sandbox_mode(SandboxMode::Unsandboxed);
+        c1.set_use_olean_cache(true);
+        c1.set_olean_disk_cache_dir_for_test(Some(disk_cache.clone()));
+        c1.tool_admission().unwrap();
+        let _ = c1.ensure_inspector_compiled("target-audit", true, false).unwrap();
+        let _ = c1.ensure_inspector_compiled("headers", true, true).unwrap();
+        assert_eq!(fs::read_to_string(&log_file).unwrap().lines().count(), 2);
+        fs::write(&log_file, b"").unwrap();
+
+        // 2. Same sysroot/stem hits in-memory cache when enabled.
+        let mut c2 = Checker::new_with_env(&root, Some(&lean), []).unwrap();
+        c2.set_allow_unpinned_lean(true);
+        c2.set_sandbox_mode(SandboxMode::Unsandboxed);
+        c2.set_use_olean_cache(true);
+        c2.set_olean_disk_cache_dir_for_test(Some(disk_cache.clone()));
+        c2.tool_admission().unwrap();
+        let _ = c2.ensure_inspector_compiled("target-audit", true, false).unwrap();
+        assert_eq!(fs::read_to_string(&log_file).unwrap(), "");
+
+        // 3. Disabling cache bypasses process-wide `compiled_inspector_cache`.
+        let mut c_disabled = Checker::new_with_env(&root, Some(&lean), []).unwrap();
+        c_disabled.set_allow_unpinned_lean(true);
+        c_disabled.set_sandbox_mode(SandboxMode::Unsandboxed);
+        c_disabled.set_use_olean_cache(false);
+        c_disabled.tool_admission().unwrap();
+        let _ = c_disabled.ensure_inspector_compiled("target-audit", true, false).unwrap();
+        assert_eq!(fs::read_to_string(&log_file).unwrap().lines().count(), 1);
+        fs::write(&log_file, b"").unwrap();
+
+        // 4. Modifying sysroot `.olean` bytes misses
+        //    `compiled_inspector_cache`.
+        fs::write(prefix.join("lib/lean/Init.olean"), b"olean\x02init-v2").unwrap();
+        let mut c3 = Checker::new_with_env(&root, Some(&lean), []).unwrap();
+        c3.set_allow_unpinned_lean(true);
+        c3.set_sandbox_mode(SandboxMode::Unsandboxed);
+        c3.set_use_olean_cache(true);
+        c3.set_olean_disk_cache_dir_for_test(Some(disk_cache));
+        c3.tool_admission().unwrap();
+        let _ = c3.ensure_inspector_compiled("target-audit", true, false).unwrap();
+        assert_eq!(fs::read_to_string(&log_file).unwrap().lines().count(), 1);
     }
 
     #[test]

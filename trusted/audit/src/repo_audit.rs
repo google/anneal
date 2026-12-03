@@ -259,6 +259,7 @@ impl Checker {
         // Pass 1 (`trusted/lean/` + `theory/`) stays unchanged; Pass 2 switches
         // strictly to `SandboxMode::RequireBwrap` inside `run_correspondence`.
         inner.set_sandbox_mode(SandboxMode::Unsandboxed);
+        inner.set_use_olean_cache(false);
         let miri_cache_dir = env::var_os("ANNEAL_MIRI_CACHE_DIR")
             .filter(|v| !v.is_empty())
             .map(PathBuf::from);
@@ -286,6 +287,7 @@ impl Checker {
     {
         let mut inner = cargo_anneal::Checker::new_with_env(checkout, lean, ambient_env)?;
         inner.set_sandbox_mode(SandboxMode::Unsandboxed);
+        inner.set_use_olean_cache(false);
         Ok(Self {
             inner,
             modules: BTreeMap::new(),
@@ -300,6 +302,21 @@ impl Checker {
             miri_cache_dir: None,
             require_mir_wp: true,
         })
+    }
+
+    /// Explicitly enable or disable `.olean` artifact caching on the underlying
+    /// [`cargo_anneal::Checker`]. Repository-audit callers keep caching
+    /// disabled by default and should only enable it when pointing at a
+    /// validated, isolated cache root.
+    pub fn set_use_olean_cache(&mut self, enabled: bool) {
+        self.inner.set_use_olean_cache(enabled);
+    }
+
+    /// Explicitly point the underlying [`cargo_anneal::Checker`] at a read-only
+    /// prebuilt `.olean` bundle directory. Repository-audit callers keep this
+    /// unset by default and should only opt in with a validated bundle root.
+    pub fn set_prebuilt_olean_dir(&mut self, dir: Option<PathBuf>) {
+        self.inner.set_prebuilt_olean_dir(dir);
     }
 
     /// Return the path to the private `0o700` staging directory.

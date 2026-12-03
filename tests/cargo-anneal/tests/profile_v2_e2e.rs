@@ -259,8 +259,8 @@ fn run_request(dir: &Path, name: &str, request: &Value) -> VerifyOutcome {
     let req_path = dir.join(format!("{name}.json"));
     fs::write(&req_path, serde_json::to_vec_pretty(request).unwrap()).unwrap();
     let artifacts = dir.join(format!("artifacts-{name}"));
-    let output = Command::new(cli)
-        .current_dir(dir)
+    let mut cmd = Command::new(cli);
+    cmd.current_dir(dir)
         .env("HOME", cache.home_dir())
         .env("XDG_CACHE_HOME", cache.xdg_cache_home())
         .args(["verify", "--format", "json"])
@@ -273,9 +273,11 @@ fn run_request(dir: &Path, name: &str, request: &Value) -> VerifyOutcome {
         .arg("--request")
         .arg(&req_path)
         .arg("--artifacts")
-        .arg(&artifacts)
-        .output()
-        .unwrap_or_else(|e| panic!("failed to run {name}: {e}"));
+        .arg(&artifacts);
+    if let Some(pb) = &tools.prebuilt_dir {
+        cmd.arg("--prebuilt-dir").arg(pb);
+    }
+    let output = cmd.output().unwrap_or_else(|e| panic!("failed to run {name}: {e}"));
     let receipt = VerifyReceipt::from_json_slice(&output.stdout).unwrap_or_else(|e| {
         panic!(
             "{name} did not emit valid Schema v3 JSON receipt: {e}\nstdout:\n{}\nstderr:\n{}",
@@ -434,7 +436,8 @@ fn verifies_raw_pointer_load_and_store() {
     // baseline assumption count.
     let tools = tools();
     let cache = shared_cache();
-    let human_out = Command::new(tools.cli.as_deref().expect("resolved cargo-anneal binary"))
+    let mut human_cmd = Command::new(tools.cli.as_deref().expect("resolved cargo-anneal binary"));
+    human_cmd
         .current_dir(dir.path())
         .env("HOME", cache.home_dir())
         .env("XDG_CACHE_HOME", cache.xdg_cache_home())
@@ -445,9 +448,11 @@ fn verifies_raw_pointer_load_and_store() {
         .arg("--lean")
         .arg(&tools.lean)
         .arg("--sysroot")
-        .arg(&tools.sysroot)
-        .output()
-        .expect("run default human-format Profile v2 verify");
+        .arg(&tools.sysroot);
+    if let Some(pb) = &tools.prebuilt_dir {
+        human_cmd.arg("--prebuilt-dir").arg(pb);
+    }
+    let human_out = human_cmd.output().expect("run default human-format Profile v2 verify");
     assert_eq!(
         human_out.status.code(),
         Some(0),

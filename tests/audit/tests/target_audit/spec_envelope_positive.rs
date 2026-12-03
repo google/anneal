@@ -233,6 +233,10 @@ def Expected.claim : Prop :=
     pub(super) fn run(&self) -> Result<Json, anneal_audit::Failure> {
         let env = self.fix.checker_env().unwrap();
         let mut checker = Checker::new_with_env(self.fix.root(), None, env).unwrap();
+        checker.set_use_olean_cache(true);
+        if let Some(pb) = anneal_testkit::default_prebuilt_dir() {
+            checker.set_prebuilt_olean_dir(Some(pb));
+        }
         checker.run_target(&self.request())
     }
 
@@ -241,6 +245,10 @@ def Expected.claim : Prop :=
         req.allow_sorry_in_proof = true;
         let env = self.fix.checker_env().unwrap();
         let mut checker = Checker::new_with_env(self.fix.root(), None, env).unwrap();
+        checker.set_use_olean_cache(true);
+        if let Some(pb) = anneal_testkit::default_prebuilt_dir() {
+            checker.set_prebuilt_olean_dir(Some(pb));
+        }
         checker.run_target(&req)
     }
 }
@@ -1350,6 +1358,10 @@ end Proof
     };
     let env = fix.checker_env().unwrap();
     let mut checker = Checker::new_with_env(fix.root(), None, env).unwrap();
+    checker.set_use_olean_cache(true);
+    if let Some(pb) = anneal_testkit::default_prebuilt_dir() {
+        checker.set_prebuilt_olean_dir(Some(pb));
+    }
     let rep = checker
         .run_target(&req)
         .expect("CrateMirEnvelopeTheorem with verified entry + external AssumedStub must pass");
@@ -1616,6 +1628,10 @@ end Proof
     };
     let env = fix.checker_env().unwrap();
     let mut checker = Checker::new_with_env(fix.root(), None, env).unwrap();
+    checker.set_use_olean_cache(true);
+    if let Some(pb) = anneal_testkit::default_prebuilt_dir() {
+        checker.set_prebuilt_olean_dir(Some(pb));
+    }
     let err = checker.run_target(&req).expect_err(
         "CrateMirEnvelopeTheorem with external stub omitting uninspected_stub_body gap must fail",
     );

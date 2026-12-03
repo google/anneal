@@ -59,8 +59,14 @@ pub(super) fn make_verify_args<'a>(
     artifacts: &'a OsStr,
     capture: &'a OsStr,
     sysroot: &'a OsStr,
+    prebuilt_dir: Option<&'a OsStr>,
 ) -> Vec<&'a OsStr> {
     let mut args = vec![OsStr::new("verify"), OsStr::new("--format"), OsStr::new("json")];
+    if let Some(pb) = prebuilt_dir {
+        args.extend([OsStr::new("--prebuilt-dir"), pb]);
+    } else {
+        args.push(OsStr::new("--no-cache"));
+    }
     if allow_unpinned {
         args.push(OsStr::new("--allow-unpinned-lean"));
     }

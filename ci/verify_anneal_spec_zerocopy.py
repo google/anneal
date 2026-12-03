@@ -722,6 +722,9 @@ def verify_unit(arguments, unit_dir, request, artifacts_root):
         "--artifacts",
         str(artifacts_root / unit_dir.name),
     ]
+    prebuilt_dir = getattr(arguments, "prebuilt_dir", None)
+    if prebuilt_dir is not None:
+        cmd.extend(["--prebuilt-dir", str(prebuilt_dir)])
     started = time.monotonic()
     proc = subprocess.run(
         cmd,
@@ -919,23 +922,27 @@ def run_negative_controls(arguments, base_unit_dir, work_dir):
             raise RuntimeError(f"unknown negative control case {case!r}")
 
         art_dir = work_dir / f"neg-artifacts-{case}"
+        neg_cmd = [
+            str(arguments.cli),
+            "verify",
+            "--format",
+            "json",
+            "--request",
+            str(neg_dir / "request.json"),
+            "--capture",
+            str(arguments.capture),
+            "--sysroot",
+            str(arguments.sysroot),
+            "--lean",
+            str(arguments.lean),
+            "--artifacts",
+            str(art_dir),
+        ]
+        prebuilt_dir = getattr(arguments, "prebuilt_dir", None)
+        if prebuilt_dir is not None:
+            neg_cmd.extend(["--prebuilt-dir", str(prebuilt_dir)])
         proc = subprocess.run(
-            [
-                str(arguments.cli),
-                "verify",
-                "--format",
-                "json",
-                "--request",
-                str(neg_dir / "request.json"),
-                "--capture",
-                str(arguments.capture),
-                "--sysroot",
-                str(arguments.sysroot),
-                "--lean",
-                str(arguments.lean),
-                "--artifacts",
-                str(art_dir),
-            ],
+            neg_cmd,
             cwd=neg_dir,
             capture_output=True,
             text=True,
@@ -1059,6 +1066,11 @@ def main(argv=None):
     parser.add_argument("--timeout", type=int, default=600)
     for name in ("cli", "capture", "sysroot", "lean", "lower"):
         parser.add_argument(f"--{name}", type=Path)
+    parser.add_argument(
+        "--prebuilt-dir",
+        type=Path,
+        help="Optional prebuilt .olean bundle directory forwarded to cargo-anneal verify",
+    )
 
     arguments = parser.parse_args(argv)
     env_fallbacks = {
@@ -1081,6 +1093,8 @@ def main(argv=None):
         if val is None:
             parser.error(f"the following arguments are required: --{required}")
         setattr(arguments, required, val.resolve(strict=True))
+    if arguments.prebuilt_dir is not None:
+        arguments.prebuilt_dir = arguments.prebuilt_dir.resolve(strict=True)
 
     # The directory may be absent, but not a symlink: keep its last component
     # unresolved so that `discover_spec_units` sees it as it is.

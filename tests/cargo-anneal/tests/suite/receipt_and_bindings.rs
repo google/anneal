@@ -703,16 +703,23 @@ fn rustc_mode_symlinks_replay_export_lean_lib_and_unpinned_taint() {
     let helper_rs = runfiles.join("helper.rs");
     let contract_arg = format!("Contract={}", runfiles.join("Contract.lean").display());
     let helper_arg = format!("Spec.Helper={}", runfiles.join("Spec.Helper.lean").display());
-    // Share the persistent test `.olean` cache across the 11 sequential
-    // `verify` invocations so repeated pinned and `--allow-unpinned-lean` runs
-    // do not cold-compile bundled `Trusted.*` / `Anneal.*` / inspector modules
-    // from scratch on every call.
+    // Share the persistent test `.olean` cache and workspace prebuilt bundle
+    // across the 11 sequential `verify` invocations so repeated pinned and
+    // `--allow-unpinned-lean` runs do not cold-compile bundled `Trusted.*` /
+    // `Anneal.*` / inspector modules from scratch on every call.
     let olean_cache = SharedOleanCache::shared().ok();
+    let prebuilt_dir = workspace_tools().prebuilt_dir.as_deref();
     let run_cached = |args: &[&str]| {
-        let mut os_args: Vec<&OsStr> = Vec::with_capacity(args.len() + 2);
+        let mut os_args: Vec<&OsStr> = Vec::with_capacity(args.len() + 4);
         if let Some(cache) = &olean_cache {
             os_args.push(OsStr::new("--olean-cache-dir"));
             os_args.push(cache.olean_cache_dir().as_os_str());
+        }
+        if !args.contains(&"--allow-unpinned-lean")
+            && let Some(pb) = prebuilt_dir
+        {
+            os_args.push(OsStr::new("--prebuilt-dir"));
+            os_args.push(pb.as_os_str());
         }
         os_args.extend(args.iter().map(OsStr::new));
         run_verify_inv(&staged, &verify_invocation(&os_args))
@@ -953,7 +960,7 @@ fn human_verdict_cards_and_receipt_out_cover_ok_scoped_and_tainted_tiers() {
     // 1. Default `--format human` with `--color always`, `-v`, `--receipt-out`
     //    on clean whole-crate verify -> `[OK]` + SGR green + 6-phase LineLog
     //    progress + atomic Receipt Schema v3 JSON on disk.
-    let ok_inv = Invocation::new(cli, &["--color", "always", "-v", "verify", "--request"])
+    let mut ok_inv = Invocation::new(cli, &["--color", "always", "-v", "verify", "--request"])
         .arg(&req_path)
         .arg("--receipt-out")
         .arg(&receipt_out)
@@ -964,6 +971,9 @@ fn human_verdict_cards_and_receipt_out_cover_ok_scoped_and_tainted_tiers() {
         .arg("--sysroot")
         .arg(&tools.sysroot)
         .env("ANNEAL_TEST_REDACT_TIMING", "1");
+    if let Some(pb) = &tools.prebuilt_dir {
+        ok_inv = ok_inv.arg("--prebuilt-dir").arg(pb);
+    }
     let ok_raw = staged.exec(&ok_inv).unwrap();
     assert_outcome_exit(&ok_raw.process, 0).unwrap();
     let ok_stdout = String::from_utf8(ok_raw.process.stdout).unwrap();
@@ -987,7 +997,7 @@ fn human_verdict_cards_and_receipt_out_cover_ok_scoped_and_tainted_tiers() {
     scoped_req["scope"] = json!({"kind": "selected_unit", "roots": ["zero"]});
     let scoped_req_path = write_json_file(&work.join("human-scoped.json"), &scoped_req);
 
-    let scoped_inv = Invocation::new(cli, &["--color", "always", "verify", "--request"])
+    let mut scoped_inv = Invocation::new(cli, &["--color", "always", "verify", "--request"])
         .arg(&scoped_req_path)
         .arg("--capture")
         .arg(capture)
@@ -995,6 +1005,9 @@ fn human_verdict_cards_and_receipt_out_cover_ok_scoped_and_tainted_tiers() {
         .arg(&tools.lean)
         .arg("--sysroot")
         .arg(&tools.sysroot);
+    if let Some(pb) = &tools.prebuilt_dir {
+        scoped_inv = scoped_inv.arg("--prebuilt-dir").arg(pb);
+    }
     let scoped_raw = staged.exec(&scoped_inv).unwrap();
     assert_outcome_exit(&scoped_raw.process, 0).unwrap();
     let scoped_stdout = String::from_utf8(scoped_raw.process.stdout).unwrap();
@@ -1008,14 +1021,18 @@ fn human_verdict_cards_and_receipt_out_cover_ok_scoped_and_tainted_tiers() {
 
     // 3. Tainted verification (`--allow-sorry-in-proof -q`) -> `[TAINTED]` with
     //    mandatory `! TAINT` row preserved even under `-q`.
-    let tainted_inv = Invocation::new(cli, &["-q", "verify", "--allow-sorry-in-proof", "--request"])
-        .arg(&scoped_req_path)
-        .arg("--capture")
-        .arg(capture)
-        .arg("--lean")
-        .arg(&tools.lean)
-        .arg("--sysroot")
-        .arg(&tools.sysroot);
+    let mut tainted_inv =
+        Invocation::new(cli, &["-q", "verify", "--allow-sorry-in-proof", "--request"])
+            .arg(&scoped_req_path)
+            .arg("--capture")
+            .arg(capture)
+            .arg("--lean")
+            .arg(&tools.lean)
+            .arg("--sysroot")
+            .arg(&tools.sysroot);
+    if let Some(pb) = &tools.prebuilt_dir {
+        tainted_inv = tainted_inv.arg("--prebuilt-dir").arg(pb);
+    }
     let tainted_raw = staged.exec(&tainted_inv).unwrap();
     assert_outcome_exit(&tainted_raw.process, 0).unwrap();
     let tainted_stdout = String::from_utf8(tainted_raw.process.stdout).unwrap();

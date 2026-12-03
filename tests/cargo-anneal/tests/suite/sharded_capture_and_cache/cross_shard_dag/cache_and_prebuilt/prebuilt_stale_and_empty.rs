@@ -479,6 +479,36 @@ fn rejects_tampered_prebuilt_entry_inputs_and_part_artifacts() {
     write_tampered(&magic_dir);
     cases.push(Case { pb_dir: magic_dir, kind: CaseKind::ExpectReject("expected v2 magic") });
 
+    let orig_sha = orig["parts"][0]["sha256"].as_str().unwrap().to_owned();
+    let v3_payload = b"olean\x034.35.0\0closure-relocating-companion";
+    let v3_sha = anneal_testkit::sha256_hex(v3_payload);
+    for (name, suffix, rel_path) in [
+        ("pb-part-priv-v3", "olean.private", "mod.olean.private"),
+        ("pb-part-serv-v3", "olean.server", "mod.olean.server"),
+    ] {
+        let mut entry = orig.clone();
+        entry["parts"].as_array_mut().unwrap().push(json!({
+            "suffix": suffix,
+            "path": rel_path,
+            "sha256": v3_sha,
+        }));
+        let dir = ctx.stage_case_dir(name, &entry, &[rel]);
+        fs::write(dir.join(rel_path), v3_payload).unwrap();
+        cases.push(Case { pb_dir: dir, kind: CaseKind::ExpectReject("expected v2 magic") });
+    }
+
+    let mut dup_suffix_entry = orig.clone();
+    dup_suffix_entry["parts"].as_array_mut().unwrap().push(json!({
+        "suffix": "olean",
+        "path": rel,
+        "sha256": orig_sha,
+    }));
+    let dup_suffix_dir = ctx.stage_case_dir("pb-part-dup-suffix", &dup_suffix_entry, &[rel]);
+    cases.push(Case {
+        pb_dir: dup_suffix_dir,
+        kind: CaseKind::ExpectReject("duplicate cached olean suffix"),
+    });
+
     let sentinel_msg = format!("unsupported import {PROBE_SENTINEL}");
     run_bounded(&cases, |_, case| match &case.kind {
         CaseKind::PositiveControl { cache_dir } => {

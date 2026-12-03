@@ -114,7 +114,12 @@ impl SessionFixture {
 
     fn checker(&self) -> Checker {
         let env = self.inner.checker_env().unwrap();
-        Checker::new_with_env(&self.root, None, env).unwrap()
+        let mut checker = Checker::new_with_env(&self.root, None, env).unwrap();
+        checker.set_use_olean_cache(true);
+        if let Some(pb) = anneal_testkit::default_prebuilt_dir() {
+            checker.set_prebuilt_olean_dir(Some(pb));
+        }
+        checker
     }
 }
 
@@ -1800,11 +1805,13 @@ fn target_session_unpinned_fresh_checker_succeeds() {
     let env = f.inner.checker_env().unwrap();
 
     let mut prep_checker = Checker::new_with_env(&f.root, Some(&lean_bin), env.clone()).unwrap();
+    prep_checker.set_use_olean_cache(true);
     prep_checker.set_allow_unpinned_lean(true);
     let ob0 = prep_checker.prepare_target_session_obligation("ob_unpinned", &f.request).unwrap();
     assert!(prep_checker.admitted().unwrap().unpinned, "expected unpinned prep checker");
 
     let mut fresh_unpinned = Checker::new_with_env(&f.root, Some(&lean_bin), env).unwrap();
+    fresh_unpinned.set_use_olean_cache(true);
     fresh_unpinned.set_allow_unpinned_lean(true);
     let res = fresh_unpinned.inspect_target_session(&[ob0], true).unwrap();
     assert!(fresh_unpinned.admitted().unwrap().unpinned, "expected unpinned session checker");

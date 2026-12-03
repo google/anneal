@@ -995,28 +995,15 @@ def _run_cargo_anneal_verify(
     return receipt, meas
 
 
-def _hardlink_or_copy2(src: str, dst: str) -> str:
-    """Create zero-byte hardlink when on same filesystem, else copy2."""
-    try:
-        os.link(src, dst)
-        return dst
-    except OSError:
-        return shutil.copy2(src, dst)
-
-
-def _mirror_lean_prefix_without_prebuilt(
-    lean_bin: Path, staging_root: Path
-) -> Path:
-    """Mirror `lean_bin`'s prefix without sibling `share/anneal/prebuilt`."""
-    src_prefix = lean_bin.resolve(strict=True).parent.parent
-    dst_prefix = staging_root / "lean"
-    shutil.copytree(
-        src_prefix,
-        dst_prefix,
-        symlinks=True,
-        copy_function=_hardlink_or_copy2,
-    )
-    return dst_prefix / "bin/lean"
+def _discover_prebuilt_dir(lean_bin: Path | None) -> Path | None:
+    """Return sibling `share/anneal/prebuilt` when `lean_bin` lives inside an installed bundle."""
+    if lean_bin is None:
+        return None
+    lean_prefix_cand = lean_bin.resolve(strict=True).parent.parent
+    prebuilt_cand = lean_prefix_cand.parent / "share/anneal/prebuilt"
+    if (prebuilt_cand / "manifest.json").is_file():
+        return prebuilt_cand
+    return None
 
 
 def extract_audit_timing_ms(receipt: dict[str, Any]) -> dict[str, float]:
@@ -1399,27 +1386,16 @@ def collect_verify_scalar(
     rss_methods: set[str] = set()
 
     lean_bin = tools["lean"]
-    has_prebuilt = False
-    if lean_bin is not None:
-        lean_prefix_cand = lean_bin.resolve(strict=True).parent.parent
-        prebuilt_manifest = lean_prefix_cand.parent / "share/anneal/prebuilt/manifest.json"
-        has_prebuilt = prebuilt_manifest.is_file()
+    prebuilt_dir = _discover_prebuilt_dir(lean_bin)
 
     with tempfile.TemporaryDirectory(prefix="anneal-perf-verify-") as tmp_str:
         tmp = Path(tmp_str)
         warm_xdg = tmp / "warm-xdg"
         warm_xdg.mkdir(parents=True)
 
-        if has_prebuilt and lean_bin is not None:
-            warm_lean = _mirror_lean_prefix_without_prebuilt(
-                lean_bin, tmp / "no-prebuilt"
-            )
-        else:
-            warm_lean = lean_bin
-
-        # Prime warm_xdg once outside measured repeats using a Lean prefix
-        # without sibling `share/anneal/prebuilt` so warm_disk populates and
-        # exercises `$XDG_CACHE_HOME/anneal/olean-cache` cleanly.
+        # Prime warm_xdg once outside measured repeats without `--prebuilt-dir`
+        # so warm_disk populates `$XDG_CACHE_HOME/anneal/olean-cache` cleanly
+        # (`--lean` never probes above its prefix for prebuilts).
         prime_dir = tmp / "prime-work"
         _stage_scalar_fixture(fixture_dir, prime_dir)
         _run_cargo_anneal_verify(
@@ -1428,7 +1404,7 @@ def collect_verify_scalar(
             cwd=prime_dir,
             capture=tools["capture"],
             sysroot=tools["sysroot"],
-            lean=warm_lean,
+            lean=lean_bin,
             xdg_cache_home=warm_xdg,
             extra_flags=[],
             artifacts_dir=None,
@@ -1439,12 +1415,18 @@ def collect_verify_scalar(
         modes: list[tuple[str, int, list[str], Path | None, Path | None]] = [
             ("cold_no_cache", cold_no_cache_repeats, ["--no-cache"], None, lean_bin),
         ]
-        if has_prebuilt:
+        if prebuilt_dir is not None:
             modes.append(
-                ("cold_prebuilt", verify_repeats, ["--no-rebuild-bundled"], None, lean_bin)
+                (
+                    "cold_prebuilt",
+                    verify_repeats,
+                    ["--no-rebuild-bundled", "--prebuilt-dir", str(prebuilt_dir)],
+                    None,
+                    lean_bin,
+                )
             )
         modes.append(
-            ("warm_disk", verify_repeats, ["--no-rebuild-bundled"], warm_xdg, warm_lean)
+            ("warm_disk", verify_repeats, ["--no-rebuild-bundled"], warm_xdg, lean_bin)
         )
         for mode_name, repeats, flags, fixed_xdg, mode_lean in modes:
             totals: list[float] = []
@@ -2031,6 +2013,9 @@ def collect_zerocopy_proofs(
     all_units_have_rust_lines = True
     incr_candidate: tuple[int, str, Path, dict[str, Any]] | None = None
 
+    prebuilt_dir = _discover_prebuilt_dir(tools["lean"])
+    prebuilt_flags = ["--prebuilt-dir", str(prebuilt_dir)] if prebuilt_dir is not None else []
+
     with tempfile.TemporaryDirectory(prefix="anneal-perf-zc-") as tmp_str:
         tmp = Path(tmp_str)
         xdg = tmp / "xdg"
@@ -2046,6 +2031,7 @@ def collect_zerocopy_proofs(
                 sysroot=tools["sysroot"],
                 lean=tools["lean"],
                 artifacts_dir=tmp / unit_dir.name,
+                extra_flags=prebuilt_flags,
                 env=env,
                 timeout=timeout,
                 runner=lambda cmd, cwd, env, timeout: run_measured_subprocess(
@@ -2137,6 +2123,7 @@ def collect_zerocopy_proofs(
                 sysroot=tools["sysroot"],
                 lean=tools["lean"],
                 artifacts_dir=tmp / f"{incr_unit_dir.name}-incr",
+                extra_flags=prebuilt_flags,
                 env=env,
                 timeout=timeout,
                 runner=lambda cmd, cwd, env, timeout: run_measured_subprocess(

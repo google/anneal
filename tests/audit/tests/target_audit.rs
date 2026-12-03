@@ -92,11 +92,21 @@ impl Fixture {
     }
     fn checker(&self) -> Checker {
         let env = self.inner.checker_env().unwrap();
-        Checker::new_with_env(&self.root, None, env).unwrap()
+        let mut checker = Checker::new_with_env(&self.root, None, env).unwrap();
+        checker.set_use_olean_cache(true);
+        if let Some(pb) = anneal_testkit::default_prebuilt_dir() {
+            checker.set_prebuilt_olean_dir(Some(pb));
+        }
+        checker
     }
     fn cargo_checker(&self) -> cargo_anneal::Checker {
         let env = self.inner.checker_env().unwrap();
-        cargo_anneal::Checker::new_with_env(&self.root, None, env).unwrap()
+        let mut checker = cargo_anneal::Checker::new_with_env(&self.root, None, env).unwrap();
+        checker.set_use_olean_cache(true);
+        if let Some(pb) = anneal_testkit::default_prebuilt_dir() {
+            checker.set_prebuilt_olean_dir(Some(pb));
+        }
+        checker
     }
     fn run(&self) -> Result<Json, Failure> {
         self.checker().run_target(&self.request)

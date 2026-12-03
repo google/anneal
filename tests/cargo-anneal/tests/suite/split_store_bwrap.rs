@@ -93,17 +93,22 @@ fn simulated_nix_store_cross_package_symlink_join_verifies_and_escape_fails_clos
         (work.join("outside-escape"), PathBuf::from("/opt/outside-escape")),
         (capture.to_path_buf(), capture.to_path_buf()),
     ];
+    let pinned_prebuilt = tools.prebuilt_dir.as_deref().map(|pb| {
+        extra_ro_binds.push((pb.to_path_buf(), PathBuf::from("/opt/anneal-prebuilt")));
+        OsStr::new("/opt/anneal-prebuilt")
+    });
     let auto_bound = ["/usr", "/bin", "/lib", "/lib64", "/nix/store"];
     if !auto_bound.iter().any(|prefix| tools.sysroot.starts_with(prefix)) {
         extra_ro_binds.push((tools.sysroot.clone(), tools.sysroot.clone()));
     }
 
+    let xdg_cache = if pinned_prebuilt.is_some() { "/sandbox-cache" } else { "/work/cache" };
     let config = SimulatedStoreConfig {
         extra_ro_binds,
         environment: vec![
             ("PATH".into(), "/usr/bin:/bin".into()),
             ("HOME".into(), "/work/home".into()),
-            ("XDG_CACHE_HOME".into(), "/work/cache".into()),
+            ("XDG_CACHE_HOME".into(), xdg_cache.into()),
             ("TMPDIR".into(), "/work/tmp".into()),
             ("LD_LIBRARY_PATH".into(), tools.sysroot.join("lib").to_string_lossy().into_owned()),
         ],
@@ -116,6 +121,7 @@ fn simulated_nix_store_cross_package_symlink_join_verifies_and_escape_fails_clos
         OsStr::new("/work/art-pinned"),
         capture.as_os_str(),
         tools.sysroot.as_os_str(),
+        pinned_prebuilt,
     );
     let pinned_out = run_in_simulated_nix_store(&staged, cli, &pinned_args, &config).unwrap();
     assert_outcome_exit(&pinned_out, 0).unwrap();
@@ -139,6 +145,7 @@ fn simulated_nix_store_cross_package_symlink_join_verifies_and_escape_fails_clos
         OsStr::new("/work/art-strict-sym"),
         capture.as_os_str(),
         tools.sysroot.as_os_str(),
+        None,
     );
     let strict_sym_out =
         run_in_simulated_nix_store(&staged, cli, &strict_sym_args, &config).unwrap();
@@ -161,6 +168,7 @@ fn simulated_nix_store_cross_package_symlink_join_verifies_and_escape_fails_clos
         OsStr::new("/work/art-joined"),
         capture.as_os_str(),
         tools.sysroot.as_os_str(),
+        None,
     );
     let joined_out = run_in_simulated_nix_store(&staged, cli, &joined_args, &config).unwrap();
     assert_outcome_exit(&joined_out, 0).unwrap();
@@ -188,6 +196,7 @@ fn simulated_nix_store_cross_package_symlink_join_verifies_and_escape_fails_clos
         OsStr::new("/work/art-escape"),
         capture.as_os_str(),
         tools.sysroot.as_os_str(),
+        None,
     );
     let esc_out = run_in_simulated_nix_store(&staged, cli, &esc_args, &config).unwrap();
     assert_outcome_exit(&esc_out, 2).unwrap();

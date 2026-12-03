@@ -251,10 +251,12 @@ req_path = pathlib.Path(args[args.index("--request") + 1])
 req = json.loads(req_path.read_text())
 roots = req["scope"]["roots"]
 instantiations = req["scope"].get("instantiations", [])
-lean_arg = pathlib.Path(args[args.index("--lean") + 1]) if "--lean" in args else None
-has_prebuilt = False
-if lean_arg is not None:
-    has_prebuilt = (lean_arg.parent.parent.parent / "share/anneal/prebuilt/manifest.json").is_file()
+prebuilt_arg = (
+    pathlib.Path(args[args.index("--prebuilt-dir") + 1])
+    if "--prebuilt-dir" in args
+    else None
+)
+has_prebuilt = prebuilt_arg is not None and (prebuilt_arg / "manifest.json").is_file()
 xdg = pathlib.Path(os.environ.get("XDG_CACHE_HOME", ""))
 marker = xdg / "anneal/olean-cache/warm.marker"
 if "--no-cache" not in args and "--no-rebuild-bundled" not in args and not has_prebuilt:

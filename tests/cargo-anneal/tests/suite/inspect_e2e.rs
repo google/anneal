@@ -85,6 +85,9 @@ fn verify_with_cache(
     args.extend_from_slice(extra);
     let os_args: Vec<&std::ffi::OsStr> = args.iter().map(std::ffi::OsStr::new).collect();
     let mut inv = crate::helpers::verify_invocation(&os_args);
+    if let Some(pb) = &workspace_tools().prebuilt_dir {
+        inv = inv.arg("--prebuilt-dir").arg(pb);
+    }
     if let Ok(cache) = anneal_testkit::SharedOleanCache::shared() {
         inv = inv.arg("--olean-cache-dir").arg(cache.olean_cache_dir());
     }

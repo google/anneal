@@ -171,27 +171,37 @@ environment:** the operating system, filesystem, environment, and installed
 Anneal toolchain binaries are intact and outside the untrusted actor's write or
 process-control access when verification runs.
 
-The `.olean` disk cache that `cargo anneal verify` reuses (the per-user
-default, or a root named by `--olean-cache-dir` or `ANNEAL_OLEAN_CACHE_DIR`) is
-part of that environment. A cache hit is trusted on the strength of digests the
-entry itself records, so anything that can write the cache root can substitute
-compiled artifacts, including the auditor's. `cargo anneal verify` refuses an
-explicit root inside or containing the working directory or any input
-directory (manifest, proof, request, or `rustc` source directories), except
-that a root under the per-user cache base that holds the default cache may lie
-inside a working directory, such as `HOME`, that strictly contains that base;
-keeping the root write-isolated from less trusted runs (for example, runs on
-untrusted Rust inputs or with unsandboxed elaboration) is the operator's
-responsibility.
+The `.olean` disk cache that sandboxed `cargo anneal verify` reuses (the
+per-user default, or a root named by `--olean-cache-dir` or
+`ANNEAL_OLEAN_CACHE_DIR`; `cargo-anneal` itself disables disk-cache reads and
+writes during unsandboxed runs, though an uncontained elaborator runs with the
+caller's UID and can still write to host paths) is part of that environment. A
+cache hit is trusted on the strength of digests the entry itself records, so
+anything that can write the cache root can substitute compiled artifacts,
+including the auditor's. `cargo anneal verify` refuses any cache root (default
+or explicit) inside or containing the working directory or any input directory
+(manifest, proof, request, or `rustc` source directories), except that a root
+under the per-user cache base that holds the default cache may lie inside a
+working directory, such as `HOME`, that strictly contains that base; keeping
+the root write-isolated from less trusted runs (for example, runs on untrusted
+Rust inputs or with unsandboxed elaboration) is the operator's responsibility.
 
-The read-only prebuilt `.olean` bundle (the installed bundle's or the Lean
-prefix's `share/anneal/prebuilt`, or a directory named by `--prebuilt-dir`) is
-part of that environment for the same reason: its manifest records the digests
-that its artifacts are checked against. `cargo anneal verify` applies the same
-checkout-overlap refusal (without the per-user cache-base exception) to an
-explicit `--prebuilt-dir`, and fails closed when that directory or its manifest
-is missing, uses another cache format, or lists a module built from different
-inputs.
+The read-only prebuilt `.olean` bundle (the installed omnibus bundle's
+`share/anneal/prebuilt`, or a directory named by `--prebuilt-dir`; `--lean`
+never walks above its prefix) is part of that environment for the same reason:
+its manifest records the digests that its artifacts are checked against.
+`cargo anneal verify` applies the same checkout-overlap refusal to
+`--prebuilt-dir` (without the per-user cache-base exception) and to the
+installed bundle's prebuilt directory, rejects broad/temporary host roots
+(`/tmp`, `/var/tmp`), world-writable (`mode & 0o002`) or
+foreign/non-primary-group-writable (`mode & 0o020`) directories or artifacts
+(keeping `umask 0002` user-private-group directories owned by the current UID
+and primary GID usable; users on shared-primary-group hosts should keep `g-w`),
+foreign-owned subdirectories under sticky shared directories, and symlinks (any
+symlinked ancestor for `--prebuilt-dir`, or any symlink inside the Anneal cache
+subtree for an installed bundle), and fails closed when an explicit
+`--prebuilt-dir` or its manifest is missing, uses another cache format, or lists
+a module built from different inputs.
 
 This assumption naturally aligns with the standard split between **local
 development environments** and **Continuous Integration (CI)**:

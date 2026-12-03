@@ -98,6 +98,12 @@ fn run_verify_receipt(
     if format == "human" {
         inv = inv.arg("--verbose");
     }
+    if !extra.contains(&"--no-cache")
+        && !extra.contains(&"--prebuilt-dir")
+        && let Some(pb) = &tools.prebuilt_dir
+    {
+        inv = inv.arg("--prebuilt-dir").arg(pb);
+    }
     if let Ok(cache) = anneal_testkit::SharedOleanCache::shared() {
         inv = inv.arg("--olean-cache-dir").arg(cache.olean_cache_dir());
     }

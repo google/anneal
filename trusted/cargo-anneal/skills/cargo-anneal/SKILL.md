@@ -57,20 +57,26 @@ it: keep it outside any checkout (`verify` refuses a root inside or containing
 the working directory or any input directory: manifest, proof, request, or
 `rustc` source directories, but accepts a root under the per-user cache base
 (`XDG_CACHE_HOME`, `~/.cache`, or `~/Library/Caches`), as for the default,
-when run from a directory such as `HOME` that strictly contains it), and give
-runs on untrusted Rust inputs or with `--allow-unsandboxed-elaboration` their
-own directory. `--olean-cache-dir` cannot be combined with `--no-cache`, and
-`--receipt-out` must not point inside the cache directory in use.
+when run from a directory such as `HOME` that strictly contains it), and keep
+runs on untrusted Rust inputs or with `--allow-unsandboxed-elaboration`
+write-isolated from trusted caches (while `cargo-anneal` itself disables
+disk-cache reads and writes under `--allow-unsandboxed-elaboration`—combine
+with `--prebuilt-dir` if also passing `--no-rebuild-bundled`—an uncontained
+elaborator still shares the caller's UID). `--olean-cache-dir` cannot be
+combined with `--no-cache`, and `--receipt-out` must not point inside the cache
+directory in use.
 
-When the prebuilt `.olean` bundle is not beside the Lean toolchain (for
-example, in Nix or Bazel layouts, or with a `cargo-anneal` built separately
-from its Lean tree), name it with `--prebuilt-dir <DIR>`, the directory holding
-the bundle's `manifest.json`. It replaces the installed bundle's and the
-`--lean` prefix's `share/anneal/prebuilt`, and works with explicit `--lean` and
-`--no-default-features` builds. There is no environment variable. Like a shared
-cache, the bundle is trusted as stored: `verify` refuses a directory inside or
-containing the working directory or any input directory, a missing directory or
-manifest, a symlinked directory, or a manifest for another cache format, and
+When using a prebuilt `.olean` bundle outside an installed omnibus toolchain
+(for example, in Nix layouts, or with a `cargo-anneal` built separately from
+its Lean tree), name it with `--prebuilt-dir <DIR>`, the directory holding the
+bundle's `manifest.json`. It replaces the installed omnibus bundle's
+`share/anneal/prebuilt` (`--lean` never walks above its prefix), and works with
+explicit `--lean` and `--no-default-features` builds. There is no environment
+variable. Like a shared cache, the bundle is trusted as stored: `verify` refuses
+a directory inside or containing the working directory or any input directory,
+broad or temporary roots (`/tmp`, `/var/tmp`), world-writable or
+foreign/non-primary-group-writable permissions, a missing directory or manifest,
+a symlinked directory or ancestor, or a manifest for another cache format, and
 fails rather than recompiling a module the bundle lists with different inputs.
 Modules the bundle does not list still use the disk cache or compile.
 `--prebuilt-dir` cannot be combined with `--no-cache`, and `--receipt-out` must

@@ -12,9 +12,10 @@
 //! Covers the static inspector (`TrustedBoundary.lean`), static bundled
 //! `Trusted.*` / `Anneal.*` runtime libraries (prebuilt or disk), and
 //! sandboxed target capture/proof shard artifacts (`Proof.IdTree`,
-//! `Captured.Shard_*`, `Proof.Shard_*`; disabled whenever
-//! `SandboxMode::Unsandboxed` / `ActiveSandbox::None` is active so unsandboxed
-//! runs never share target-shard disk cache entries with sandboxed runs).
+//! `Captured.Shard_*`, `Proof.Shard_*`). Whenever `SandboxMode::Unsandboxed` /
+//! `ActiveSandbox::None` is active, all disk-cache reads and writes (inspector,
+//! bundled libraries, and target shards) are disabled so unsandboxed runs
+//! never read from or publish into the shared disk cache.
 //! Every cached `.olean` must match the exact `lean` executable digest, sysroot
 //! `.olean*` manifest digest, module source digest, compiler flags, and direct
 //! and transitive import artifact digests, and is still copied into the
@@ -282,10 +283,446 @@ pub(crate) struct CachedHitArtifact {
     pub materialized_parts: Vec<(String, PathBuf, String)>,
 }
 
+/// Broad host roots that must never be used as a read-only prebuilt `.olean`
+/// directory (`/` and single-component roots such as `/tmp` and `/var` are
+/// rejected by `normal_component_count < 2`).
+const FORBIDDEN_BROAD_PREBUILT_DIRS: &[&str] = &[
+    "/usr/bin",
+    "/usr/local",
+    "/usr/local/bin",
+    "/usr/share",
+    "/var/tmp",
+    "/private/tmp",
+    "/private/var",
+    "/private/var/tmp",
+];
+
+/// Reject normalized prebuilt roots naming broad host trees (`/`, `/tmp`,
+/// `/var/tmp`, etc.) or having fewer than two normal components.
+pub(crate) fn validate_prebuilt_path_shape(path: &Path) -> Result<(), Failure> {
+    if !path.is_absolute() || path.components().any(|c| matches!(c, Component::ParentDir)) {
+        return Err(Failure::operational(
+            "olean-cache",
+            format!("prebuilt .olean directory {} must be absolute without `..`", path.display()),
+        ));
+    }
+    let normal_count = path.components().filter(|c| matches!(c, Component::Normal(_))).count();
+    if normal_count < 2 || FORBIDDEN_BROAD_PREBUILT_DIRS.iter().any(|bad| path == Path::new(bad)) {
+        return Err(Failure::operational(
+            "olean-cache",
+            format!("refusing broad host directory {} as prebuilt .olean directory", path.display()),
+        ));
+    }
+    Ok(())
+}
+
+/// Returns `true` when `mode` grants write permission to users outside the
+/// current effective `(euid, egid)`:
+/// - any world-writable mode (`mode & 0o002 != 0`), or
+/// - any group-writable mode (`mode & 0o020 != 0`) unless owned by the current
+///   effective UID and primary GID (accommodating standard Linux `umask 0002`
+///   user-private-group trees such as `0o775 ~/.cache` and `setup` installs).
+#[cfg(unix)]
+fn is_broadly_writable_for(mode: u32, uid: u32, gid: u32, euid: u32, egid: u32) -> bool {
+    if (mode & 0o002) != 0 {
+        return true;
+    }
+    if (mode & 0o020) != 0 {
+        return uid != euid || gid != egid;
+    }
+    false
+}
+
+#[cfg(unix)]
+fn is_broadly_writable(meta: &fs::Metadata) -> bool {
+    // SAFETY: `geteuid()` and `getegid()` have no preconditions.
+    let euid = unsafe { libc::geteuid() };
+    let egid = unsafe { libc::getegid() };
+    is_broadly_writable_for(meta.mode(), meta.uid(), meta.gid(), euid, egid)
+}
+
+#[cfg(unix)]
+fn is_safe_under_sticky_ancestor(uid: u32, euid: u32) -> bool {
+    uid == euid || uid == 0
+}
+
+#[cfg(unix)]
+fn is_allowed_sticky_ancestor(mode: u32, uid: u32, euid: u32) -> bool {
+    (mode & 0o1000) != 0 && is_safe_under_sticky_ancestor(uid, euid)
+}
+
+/// Validate an existing prebuilt `.olean` bundle directory against broad host
+/// paths, `/tmp`/`/var/tmp`, ancestor symlinks, world-writable or
+/// foreign/non-primary-group-writable permissions, and foreign-owned children
+/// directly beneath sticky shared directories (such as `/tmp` or `/var/tmp`).
+pub(crate) fn validate_prebuilt_dir_safety(
+    prebuilt_dir: &Path,
+    allow_macos_top_symlinks: bool,
+) -> Result<(), Failure> {
+    validate_prebuilt_path_shape(prebuilt_dir)?;
+    if let Ok(canon) = fs::canonicalize(prebuilt_dir) {
+        validate_prebuilt_path_shape(&canon)?;
+    }
+
+    #[cfg(unix)]
+    // SAFETY: `geteuid()` has no preconditions.
+    let euid = unsafe { libc::geteuid() };
+    #[cfg(unix)]
+    let mut parent_was_sticky_broad = false;
+
+    let comps: Vec<_> = prebuilt_dir.components().collect();
+    let mut cur = PathBuf::new();
+    for (idx, comp) in comps.iter().enumerate() {
+        let is_last = idx + 1 == comps.len();
+        match comp {
+            Component::Prefix(prefix) => cur.push(prefix.as_os_str()),
+            Component::RootDir => cur.push(comp.as_os_str()),
+            Component::CurDir => {}
+            Component::Normal(seg) => {
+                cur.push(seg);
+                let meta = fs::symlink_metadata(&cur).map_err(|e| {
+                    failure_from_io(
+                        "olean-cache",
+                        format!("cannot inspect {}: {e}", cur.display()),
+                        &e,
+                    )
+                })?;
+                if meta.file_type().is_symlink() {
+                    if !is_last
+                        && allow_macos_top_symlinks
+                        && cfg!(target_os = "macos")
+                        && matches!(cur.to_str(), Some("/tmp" | "/var" | "/etc"))
+                    {
+                        #[cfg(unix)]
+                        {
+                            parent_was_sticky_broad = false;
+                        }
+                        continue;
+                    }
+                    return Err(Failure::operational(
+                        "olean-cache",
+                        format!(
+                            "refusing symlink in prebuilt .olean directory path {}",
+                            cur.display()
+                        ),
+                    ));
+                }
+                if !meta.is_dir() {
+                    return Err(Failure::operational(
+                        "olean-cache",
+                        format!(
+                            "prebuilt .olean directory ancestor {} is not a directory",
+                            cur.display()
+                        ),
+                    ));
+                }
+                #[cfg(unix)]
+                {
+                    if parent_was_sticky_broad && !is_safe_under_sticky_ancestor(meta.uid(), euid) {
+                        return Err(Failure::operational(
+                            "olean-cache",
+                            format!(
+                                "refusing prebuilt .olean path {} owned by uid {} under sticky \
+                                 shared directory",
+                                cur.display(),
+                                meta.uid()
+                            ),
+                        ));
+                    }
+                    let mode = meta.mode();
+                    let broadly_writable = is_broadly_writable(&meta);
+                    let sticky_ancestor_ok = is_allowed_sticky_ancestor(mode, meta.uid(), euid);
+                    // Proper ancestors may only be broadly writable when owned
+                    // by the current user or root with the POSIX sticky bit
+                    // (`0o1000`) preventing other users from replacing entries
+                    // inside them (e.g. `/tmp` or multi-user `/nix/store`),
+                    // whereas the bundle root itself must never be broadly
+                    // writable. Immediate children of such sticky ancestors
+                    // must be owned by the current user or root so another
+                    // local user cannot squat a path under `/tmp`.
+                    let forbidden =
+                        if is_last { broadly_writable } else { broadly_writable && !sticky_ancestor_ok };
+                    if forbidden {
+                        return Err(Failure::operational(
+                            "olean-cache",
+                            format!(
+                                "refusing world- or shared-group-writable prebuilt .olean path {} \
+                                 (mode {:04o})",
+                                cur.display(),
+                                mode & 0o7777
+                            ),
+                        ));
+                    }
+                    parent_was_sticky_broad = !is_last && broadly_writable && sticky_ancestor_ok;
+                }
+                #[cfg(not(unix))]
+                let _ = is_last;
+            }
+            Component::ParentDir => {
+                return Err(Failure::operational(
+                    "olean-cache",
+                    format!(
+                        "prebuilt .olean directory {} must not contain `..`",
+                        prebuilt_dir.display()
+                    ),
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Validate write permissions, sticky-parent ownership, and symlink boundaries
+/// along every traversed component of an implicitly discovered installed
+/// omnibus `share/anneal/prebuilt` path, resolving symlinked ancestors
+/// strictly above `no_symlink_from` one hop at a time.
+///
+/// Unlike [`validate_prebuilt_dir_safety`], symlinks strictly above
+/// `no_symlink_from` (such as `/home -> var/home` or a symlinked `~/.cache`)
+/// are followed hop-by-hop (up to 40 hops), enforcing write-bit and
+/// sticky-parent child-UID rules on every lexical ancestor, every intermediate
+/// symlink entry, and every symlink target directory traversed, while refusing
+/// any symlink at or below `no_symlink_from`.
+#[cfg(any(feature = "setup", test))]
+pub(crate) fn validate_installed_prebuilt_lexical_safety(
+    lexical_prebuilt: &Path,
+    no_symlink_from: &Path,
+) -> Result<(), Failure> {
+    use std::collections::VecDeque;
+    use std::ffi::OsString;
+
+    enum StepComp {
+        Prefix(OsString),
+        RootDir,
+        ParentDir,
+        Normal(OsString),
+    }
+
+    const MAX_SYMLINK_HOPS: usize = 40;
+
+    validate_prebuilt_path_shape(lexical_prebuilt)?;
+    if !lexical_prebuilt.starts_with(no_symlink_from) {
+        return Err(Failure::operational(
+            "olean-cache",
+            format!(
+                "installed prebuilt .olean directory {} is outside {}",
+                lexical_prebuilt.display(),
+                no_symlink_from.display()
+            ),
+        ));
+    }
+
+    let mut queue: VecDeque<(StepComp, bool, bool)> = VecDeque::new();
+    let comps: Vec<_> = lexical_prebuilt.components().collect();
+    let mut prefix_cur = PathBuf::new();
+    for (idx, comp) in comps.iter().enumerate() {
+        let is_final = idx + 1 == comps.len();
+        match comp {
+            Component::Prefix(p) => {
+                prefix_cur.push(p.as_os_str());
+                queue.push_back((StepComp::Prefix(p.as_os_str().to_owned()), true, false));
+            }
+            Component::RootDir => {
+                prefix_cur.push(comp.as_os_str());
+                queue.push_back((StepComp::RootDir, true, false));
+            }
+            Component::CurDir => {}
+            Component::Normal(seg) => {
+                prefix_cur.push(seg);
+                let allow_symlink = !is_final && !prefix_cur.starts_with(no_symlink_from);
+                queue.push_back((StepComp::Normal((*seg).to_owned()), allow_symlink, is_final));
+            }
+            Component::ParentDir => {
+                return Err(Failure::operational(
+                    "olean-cache",
+                    format!(
+                        "prebuilt .olean directory {} must not contain `..`",
+                        lexical_prebuilt.display()
+                    ),
+                ));
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    // SAFETY: `geteuid()` has no preconditions.
+    let euid = unsafe { libc::geteuid() };
+    #[cfg(unix)]
+    let mut parent_was_sticky_broad = false;
+    let mut resolved = PathBuf::new();
+    let mut remaining_hops = MAX_SYMLINK_HOPS;
+
+    while let Some((comp, allow_symlink, is_final)) = queue.pop_front() {
+        match comp {
+            StepComp::Prefix(p) => {
+                resolved.push(p);
+                #[cfg(unix)]
+                {
+                    parent_was_sticky_broad = false;
+                }
+            }
+            StepComp::RootDir => {
+                resolved = PathBuf::from(Component::RootDir.as_os_str());
+                #[cfg(unix)]
+                {
+                    parent_was_sticky_broad = false;
+                }
+            }
+            StepComp::ParentDir => {
+                resolved.pop();
+                #[cfg(unix)]
+                {
+                    let meta = fs::symlink_metadata(&resolved).map_err(|e| {
+                        failure_from_io(
+                            "olean-cache",
+                            format!("cannot inspect {}: {e}", resolved.display()),
+                            &e,
+                        )
+                    })?;
+                    parent_was_sticky_broad = is_broadly_writable(&meta)
+                        && is_allowed_sticky_ancestor(meta.mode(), meta.uid(), euid);
+                }
+            }
+            StepComp::Normal(seg) => {
+                let next = resolved.join(&seg);
+                let meta = fs::symlink_metadata(&next).map_err(|e| {
+                    failure_from_io(
+                        "olean-cache",
+                        format!("cannot inspect {}: {e}", next.display()),
+                        &e,
+                    )
+                })?;
+                #[cfg(unix)]
+                if parent_was_sticky_broad && !is_safe_under_sticky_ancestor(meta.uid(), euid) {
+                    return Err(Failure::operational(
+                        "olean-cache",
+                        format!(
+                            "refusing prebuilt .olean path {} owned by uid {} under sticky \
+                             shared directory",
+                            next.display(),
+                            meta.uid()
+                        ),
+                    ));
+                }
+                if meta.file_type().is_symlink() {
+                    if !allow_symlink || is_final {
+                        return Err(Failure::operational(
+                            "olean-cache",
+                            format!(
+                                "refusing symlink in prebuilt .olean directory path {}",
+                                next.display()
+                            ),
+                        ));
+                    }
+                    if remaining_hops == 0 {
+                        return Err(Failure::operational(
+                            "olean-cache",
+                            format!(
+                                "too many symbolic links while inspecting prebuilt .olean \
+                                 directory path {}",
+                                next.display()
+                            ),
+                        ));
+                    }
+                    remaining_hops -= 1;
+                    let link_target = fs::read_link(&next).map_err(|e| {
+                        failure_from_io(
+                            "olean-cache",
+                            format!("cannot read symlink {}: {e}", next.display()),
+                            &e,
+                        )
+                    })?;
+                    let target_comps: Vec<_> = link_target.components().collect();
+                    for tc in target_comps.into_iter().rev() {
+                        match tc {
+                            Component::Prefix(p) => queue.push_front((
+                                StepComp::Prefix(p.as_os_str().to_owned()),
+                                true,
+                                false,
+                            )),
+                            Component::RootDir => {
+                                queue.push_front((StepComp::RootDir, true, false));
+                            }
+                            Component::CurDir => {}
+                            Component::ParentDir => {
+                                queue.push_front((StepComp::ParentDir, true, false));
+                            }
+                            Component::Normal(s) => {
+                                queue.push_front((StepComp::Normal(s.to_owned()), true, false));
+                            }
+                        }
+                    }
+                    continue;
+                }
+                if !meta.is_dir() {
+                    return Err(Failure::operational(
+                        "olean-cache",
+                        format!(
+                            "prebuilt .olean directory ancestor {} is not a directory",
+                            next.display()
+                        ),
+                    ));
+                }
+                #[cfg(unix)]
+                {
+                    let mode = meta.mode();
+                    let broadly_writable = is_broadly_writable(&meta);
+                    let sticky_ancestor_ok = is_allowed_sticky_ancestor(mode, meta.uid(), euid);
+                    let forbidden = if is_final {
+                        broadly_writable
+                    } else {
+                        broadly_writable && !sticky_ancestor_ok
+                    };
+                    if forbidden {
+                        return Err(Failure::operational(
+                            "olean-cache",
+                            format!(
+                                "refusing world- or shared-group-writable prebuilt .olean path {} \
+                                 (mode {:04o})",
+                                next.display(),
+                                mode & 0o7777
+                            ),
+                        ));
+                    }
+                    parent_was_sticky_broad = !is_final && broadly_writable && sticky_ancestor_ok;
+                }
+                resolved = next;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Reject world-writable or foreign/non-primary-group-writable permissions on
+/// a prebuilt regular file when Unix permissions are available.
+pub(crate) fn reject_broad_writable_mode(
+    path: &Path,
+    meta: &fs::Metadata,
+    label: &str,
+) -> Result<(), Failure> {
+    #[cfg(unix)]
+    {
+        if is_broadly_writable(meta) {
+            return Err(Failure::operational(
+                "olean-cache",
+                format!(
+                    "refusing world- or shared-group-writable {label} {} (mode {:04o})",
+                    path.display(),
+                    meta.mode() & 0o7777
+                ),
+            ));
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = (path, meta, label);
+    Ok(())
+}
+
 /// Unified prebuilt + user-local `.olean` cache handle owned by `Checker`.
 #[derive(Debug, Clone)]
 pub(crate) struct OleanCache {
     enabled: bool,
+    disk_enabled: bool,
     no_rebuild_bundled: bool,
     prebuilt_dir: Option<PathBuf>,
     /// Whether `prebuilt_dir` was named explicitly (`--prebuilt-dir`), so
@@ -302,7 +739,11 @@ pub(crate) struct OleanCache {
 impl OleanCache {
     pub(crate) fn with_env_vars(home: Option<&OsStr>, xdg_cache_home: Option<&OsStr>) -> Self {
         Self {
-            enabled: true,
+            // Disabled by default so library callers (such as `anneal-audit`)
+            // never consume or populate ambient caches without explicit
+            // validation and opt-in from `verify`.
+            enabled: false,
+            disk_enabled: true,
             no_rebuild_bundled: false,
             prebuilt_dir: None,
             prebuilt_required: false,
@@ -318,6 +759,7 @@ impl OleanCache {
     pub(crate) fn new_default() -> Self {
         Self {
             enabled: true,
+            disk_enabled: true,
             no_rebuild_bundled: false,
             prebuilt_dir: None,
             prebuilt_required: false,
@@ -340,6 +782,10 @@ impl OleanCache {
 
     pub(crate) fn set_enabled(&mut self, enabled: bool) {
         self.enabled = enabled;
+    }
+
+    pub(crate) fn set_disk_enabled(&mut self, enabled: bool) {
+        self.disk_enabled = enabled;
     }
 
     pub(crate) fn set_no_rebuild_bundled(&mut self, no_rebuild: bool) {
@@ -411,8 +857,20 @@ impl OleanCache {
             }
             return Ok(None);
         }
+        validate_prebuilt_dir_safety(prebuilt_dir, true)?;
+        let resolved_root = fs::canonicalize(prebuilt_dir).map_err(|e| {
+            failure_from_io(
+                "olean-cache",
+                format!(
+                    "cannot resolve prebuilt .olean directory {}: {e}",
+                    prebuilt_dir.display()
+                ),
+                &e,
+            )
+        })?;
+        validate_prebuilt_dir_safety(&resolved_root, false)?;
         let manifest_path = prebuilt_dir.join(PREBUILT_MANIFEST_FILE);
-        if !probe_existing_regular_file(&manifest_path, false)? {
+        let Some(manifest_meta) = probe_existing_regular_file_meta(&manifest_path, false)? else {
             if self.prebuilt_required {
                 return Err(Failure::operational(
                     "olean-cache",
@@ -420,7 +878,8 @@ impl OleanCache {
                 ));
             }
             return Ok(None);
-        }
+        };
+        reject_broad_writable_mode(&manifest_path, &manifest_meta, "prebuilt .olean manifest")?;
         let bytes = read_regular_nofollow_capped(&manifest_path, MAX_OLEAN_BYTES, "olean-cache")?;
         let header: PrebuiltManifestHeader = serde_json::from_slice(&bytes).map_err(|e| {
             Failure::operational(
@@ -455,7 +914,19 @@ impl OleanCache {
         })?;
         let mut by_key = BTreeMap::new();
         for entry in manifest.entries {
-            by_key.insert((entry.input.kind, entry.input.module.clone()), entry);
+            let key = (entry.input.kind, entry.input.module.clone());
+            if by_key.contains_key(&key) {
+                return Err(Failure::operational(
+                    "olean-cache",
+                    format!(
+                        "duplicate prebuilt olean entry for {:?} `{}` in {}",
+                        key.0,
+                        key.1,
+                        manifest_path.display()
+                    ),
+                ));
+            }
+            by_key.insert(key, entry);
         }
         self.prebuilt_entries = Some(by_key);
         Ok(self.prebuilt_entries.as_ref())
@@ -499,7 +970,8 @@ impl OleanCache {
             }
         }
 
-        if let Some(ref disk_dir) = self.disk_dir
+        if self.disk_enabled
+            && let Some(ref disk_dir) = self.disk_dir
             && let Some(parts) = lookup_disk_cache_bytes(disk_dir, input)?
         {
             self.hits += 1;
@@ -510,14 +982,19 @@ impl OleanCache {
         if self.no_rebuild_bundled
             && (input.kind == CacheKind::Inspector || is_cacheable_bundled_module(&input.module))
         {
+            let disk_note = if self.disk_enabled {
+                ""
+            } else {
+                "; disk cache is disabled during unsandboxed elaboration; pass --prebuilt-dir"
+            };
             let reason = if let Some(found_ver) = self.prebuilt_skipped_version {
                 format!(
-                    "missing prebuilt or cached .olean for {} (--no-rebuild-bundled; skipped prebuilt manifest schema_version {found_ver} != {CACHE_FORMAT_VERSION})",
+                    "missing prebuilt or cached .olean for {} (--no-rebuild-bundled; skipped prebuilt manifest schema_version {found_ver} != {CACHE_FORMAT_VERSION}{disk_note})",
                     input.module
                 )
             } else {
                 format!(
-                    "missing prebuilt or cached .olean for {} (--no-rebuild-bundled)",
+                    "missing prebuilt or cached .olean for {} (--no-rebuild-bundled{disk_note})",
                     input.module
                 )
             };
@@ -549,7 +1026,7 @@ impl OleanCache {
         input: &OleanCacheKeyInput,
         parts: &[(&str, &Path, &str)],
     ) -> Result<(), Failure> {
-        if !self.enabled {
+        if !self.enabled || !self.disk_enabled {
             return Ok(());
         }
         let Some(ref disk_dir) = self.disk_dir else {
@@ -562,31 +1039,53 @@ impl OleanCache {
             return Err(err);
         }
         let v2_dir = disk_dir.join("v2");
-        if !probe_existing_non_symlink_dir(&v2_dir, true)? {
-            SafeFs::create_dir_mode(&v2_dir, 0o700, "olean-cache")?;
+        if !probe_existing_non_symlink_dir(&v2_dir, true)?
+            && let Err(err) = SafeFs::create_dir_mode(&v2_dir, 0o700, "olean-cache")
+        {
+            if is_unwritable_cache_init_err(&err) {
+                return Ok(());
+            }
+            return Err(err);
         }
         let key = input.cache_key();
         let entry_dir = v2_dir.join(&key);
-        if probe_existing_non_symlink_dir(&entry_dir, true)? {
+        if is_entry_dir_populated(&entry_dir)? {
             return Ok(());
         }
 
-        let tmp = tempfile::Builder::new()
-            .prefix(".tmp-")
-            .tempdir_in(&v2_dir)
-            .map_err(|e| Failure::operational("olean-cache", format!("cannot stage cache temp dir: {e}")))?;
+        let tmp = match tempfile::Builder::new().prefix(".tmp-").tempdir_in(&v2_dir) {
+            Ok(tmp) => tmp,
+            Err(e) => {
+                let err = failure_from_io(
+                    "olean-cache",
+                    format!("cannot stage cache temp dir in {}: {e}", v2_dir.display()),
+                    &e,
+                );
+                if is_unwritable_cache_init_err(&err) {
+                    return Ok(());
+                }
+                return Err(err);
+            }
+        };
         #[cfg(unix)]
         set_mode(tmp.path(), 0o700)?;
 
         let mut part_records = Vec::with_capacity(parts.len());
+        let mut seen_suffixes = BTreeSet::new();
         for &(suffix, src_path, expected_sha) in parts {
+            if !seen_suffixes.insert(suffix) {
+                return Err(Failure::operational(
+                    "olean-cache",
+                    format!("duplicate cache part suffix {suffix} during store"),
+                ));
+            }
             let rel_name = format!("module.{suffix}");
             let staged = tmp.path().join(&rel_name);
             copy_readonly_file(src_path, &staged, "olean-cache")?;
-            let actual_sha = sha256_bytes(
-                &fs::read(&staged)
-                    .map_err(|e| Failure::operational("olean-cache", e.to_string()))?,
-            );
+            let staged_bytes = fs::read(&staged)
+                .map_err(|e| failure_from_io("olean-cache", e.to_string(), &e))?;
+            validate_olean_v2_header(&staged_bytes, &src_path.display().to_string(), "olean-cache")?;
+            let actual_sha = sha256_bytes(&staged_bytes);
             if !actual_sha.eq_ignore_ascii_case(expected_sha) {
                 return Err(Failure::operational(
                     "olean-cache",
@@ -609,21 +1108,45 @@ impl OleanCache {
             .map_err(|e| Failure::operational("olean-cache", e.to_string()))?;
         let meta_tmp = tmp.path().join(ENTRY_METADATA_FILE);
         fs::write(&meta_tmp, meta_bytes)
-            .map_err(|e| Failure::operational("olean-cache", e.to_string()))?;
+            .map_err(|e| failure_from_io("olean-cache", e.to_string(), &e))?;
         set_mode(&meta_tmp, 0o444)?;
 
         let lock_path = v2_dir.join(format!("{key}.lock"));
-        let _lock = acquire_exclusive_flock(&lock_path)?;
-        if !probe_existing_non_symlink_dir(&entry_dir, true)? {
+        let _lock = match acquire_exclusive_flock(&lock_path) {
+            Ok(lock) => lock,
+            Err(err) if is_unwritable_cache_init_err(&err) => return Ok(()),
+            Err(err) => return Err(err),
+        };
+        if !is_entry_dir_populated(&entry_dir)? {
+            if probe_existing_non_symlink_dir(&entry_dir, true)? {
+                verify_incomplete_entry_dir_safe(&entry_dir)?;
+                crate::sandbox::make_tree_writable(&entry_dir);
+                if let Err(e) = fs::remove_dir_all(&entry_dir) {
+                    let err = failure_from_io(
+                        "olean-cache",
+                        format!("cannot remove incomplete cache entry {}: {e}", entry_dir.display()),
+                        &e,
+                    );
+                    if is_unwritable_cache_init_err(&err) {
+                        return Ok(());
+                    }
+                    return Err(err);
+                }
+            }
             let staged_path = tmp.keep();
             if let Err(err) = fs::rename(&staged_path, &entry_dir) {
                 crate::sandbox::make_tree_writable(&staged_path);
                 let _ = fs::remove_dir_all(&staged_path);
-                if !probe_existing_non_symlink_dir(&entry_dir, true)? {
-                    return Err(Failure::operational(
+                if !is_entry_dir_populated(&entry_dir)? {
+                    let failure = failure_from_io(
                         "olean-cache",
                         format!("cannot publish cache entry {}: {err}", entry_dir.display()),
-                    ));
+                        &err,
+                    );
+                    if is_unwritable_cache_init_err(&failure) {
+                        return Ok(());
+                    }
+                    return Err(failure);
                 }
             }
         }
@@ -708,12 +1231,19 @@ fn load_validated_parts(
         return Err(Failure::operational("olean-cache", "cached entry missing primary olean part"));
     }
     let mut loaded = Vec::with_capacity(parts.len());
+    let mut seen_suffixes = BTreeSet::new();
 
     for part in parts {
         if !matches!(part.suffix.as_str(), "olean" | "olean.server" | "olean.private") {
             return Err(Failure::operational(
                 "olean-cache",
                 format!("unsupported cached olean suffix {}", part.suffix),
+            ));
+        }
+        if !seen_suffixes.insert(part.suffix.as_str()) {
+            return Err(Failure::operational(
+                "olean-cache",
+                format!("duplicate cached olean suffix {}", part.suffix),
             ));
         }
         if !is_sha256_hex(&part.sha256) {
@@ -745,9 +1275,7 @@ fn load_validated_parts(
                 ),
             ));
         }
-        if part.suffix == "olean" {
-            validate_olean_v2_header(&bytes, &src_path.display().to_string(), "olean-cache")?;
-        }
+        validate_olean_v2_header(&bytes, &src_path.display().to_string(), "olean-cache")?;
         loaded.push((part.suffix.clone(), bytes, actual_sha));
     }
 
@@ -855,12 +1383,12 @@ fn probe_existing_non_symlink_dir(dir: &Path, require_owner_uid: bool) -> Result
     Ok(true)
 }
 
-/// Probe `path` without following symlinks, returning `Ok(false)` only when
-/// absent (`NotFound`) and rejecting symlinks, non-regular files, owner UID
-/// mismatches (when `require_owner_uid`), and other OS errors.
-fn probe_existing_regular_file(path: &Path, require_owner_uid: bool) -> Result<bool, Failure> {
+fn probe_existing_regular_file_meta(
+    path: &Path,
+    require_owner_uid: bool,
+) -> Result<Option<fs::Metadata>, Failure> {
     let Some(meta) = probe_symlink_metadata(path)? else {
-        return Ok(false);
+        return Ok(None);
     };
     if meta.file_type().is_symlink() || !meta.is_file() {
         return Err(Failure::operational(
@@ -871,7 +1399,76 @@ fn probe_existing_regular_file(path: &Path, require_owner_uid: bool) -> Result<b
     if require_owner_uid {
         verify_meta_owner_uid(path, &meta)?;
     }
-    Ok(true)
+    Ok(Some(meta))
+}
+
+/// Probe `path` without following symlinks, returning `Ok(false)` only when
+/// absent (`NotFound`) and rejecting symlinks, non-regular files, owner UID
+/// mismatches (when `require_owner_uid`), and other OS errors.
+fn probe_existing_regular_file(path: &Path, require_owner_uid: bool) -> Result<bool, Failure> {
+    Ok(probe_existing_regular_file_meta(path, require_owner_uid)?.is_some())
+}
+
+/// Return `true` only when `entry_dir` exists as a non-symlink owner-owned
+/// directory containing a regular non-symlink owner-owned `metadata.json`.
+fn is_entry_dir_populated(entry_dir: &Path) -> Result<bool, Failure> {
+    if !probe_existing_non_symlink_dir(entry_dir, true)? {
+        return Ok(false);
+    }
+    probe_existing_regular_file(&entry_dir.join(ENTRY_METADATA_FILE), true)
+}
+
+/// Refuse symlinks or foreign-owned entries inside an incomplete `v2/<key>`
+/// directory before restoring permissions and removing it under flock.
+fn verify_incomplete_entry_dir_safe(dir: &Path) -> Result<(), Failure> {
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(cur) = stack.pop() {
+        let meta = fs::symlink_metadata(&cur).map_err(|e| {
+            failure_from_io("olean-cache", format!("cannot inspect {}: {e}", cur.display()), &e)
+        })?;
+        if meta.file_type().is_symlink() || !meta.is_dir() {
+            return Err(Failure::operational(
+                "olean-cache",
+                format!("refusing symlink or non-directory cache entry {}", cur.display()),
+            ));
+        }
+        verify_meta_owner_uid(&cur, &meta)?;
+        let entries = fs::read_dir(&cur).map_err(|e| {
+            failure_from_io("olean-cache", format!("cannot read {}: {e}", cur.display()), &e)
+        })?;
+        for child in entries {
+            let child = child.map_err(|e| {
+                failure_from_io("olean-cache", format!("cannot read {}: {e}", cur.display()), &e)
+            })?;
+            let child_path = child.path();
+            let cmeta = fs::symlink_metadata(&child_path).map_err(|e| {
+                failure_from_io(
+                    "olean-cache",
+                    format!("cannot inspect {}: {e}", child_path.display()),
+                    &e,
+                )
+            })?;
+            if cmeta.file_type().is_symlink() {
+                return Err(Failure::operational(
+                    "olean-cache",
+                    format!("refusing symlink in incomplete cache entry {}", child_path.display()),
+                ));
+            }
+            verify_meta_owner_uid(&child_path, &cmeta)?;
+            if cmeta.is_dir() {
+                stack.push(child_path);
+            } else if !cmeta.is_file() {
+                return Err(Failure::operational(
+                    "olean-cache",
+                    format!(
+                        "refusing non-regular entry in incomplete cache dir {}",
+                        child_path.display()
+                    ),
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 fn verify_non_symlink_dir(dir: &Path, phase: &str, require_owner_uid: bool) -> Result<(), Failure> {
@@ -938,6 +1535,8 @@ fn join_checked_non_symlink(
         }
         if require_owner_uid {
             verify_meta_owner_uid(&cur, &meta)?;
+        } else {
+            reject_broad_writable_mode(&cur, &meta, "prebuilt .olean artifact path")?;
         }
     }
     Ok(cur)
@@ -999,7 +1598,7 @@ fn acquire_exclusive_flock(lock_path: &Path) -> Result<FlockGuard, Failure> {
         opts.custom_flags(libc::O_NOFOLLOW);
     }
     let file = opts.open(lock_path).map_err(|e| {
-        Failure::operational("olean-cache", format!("cannot open lock {}: {e}", lock_path.display()))
+        failure_from_io("olean-cache", format!("cannot open lock {}: {e}", lock_path.display()), &e)
     })?;
     #[cfg(unix)]
     {
@@ -1015,13 +1614,11 @@ fn acquire_exclusive_flock(lock_path: &Path) -> Result<FlockGuard, Failure> {
             }
         };
         if rc != 0 {
-            return Err(Failure::operational(
+            let e = io::Error::last_os_error();
+            return Err(failure_from_io(
                 "olean-cache",
-                format!(
-                    "cannot lock {}: {}",
-                    lock_path.display(),
-                    io::Error::last_os_error()
-                ),
+                format!("cannot lock {}: {e}", lock_path.display()),
+                &e,
             ));
         }
     }
@@ -2085,5 +2682,405 @@ mod tests {
             .unwrap()
             .expect("target shard cache hit expected");
         assert_eq!(fs::read(&hit.materialized_parts[0].1).unwrap(), olean_bytes);
+    }
+
+    #[test]
+    fn with_env_vars_defaults_to_disabled() {
+        let tmp = tempfile::tempdir().unwrap();
+        let disk_dir = tmp.path().join("disk-cache");
+        let src_dir = tmp.path().join("src");
+        fs::create_dir_all(&src_dir).unwrap();
+
+        let olean_bytes = fake_olean();
+        let olean_sha = sha256_bytes(&olean_bytes);
+        let src_olean = src_dir.join("MirAst.olean");
+        fs::write(&src_olean, &olean_bytes).unwrap();
+        let input = sample_input(&"1".repeat(64));
+
+        // Seed the cache with an explicit opt-in instance first.
+        let mut writer = OleanCache::with_env_vars(None, None);
+        assert!(!writer.is_enabled());
+        writer.set_disk_dir(Some(disk_dir.clone()));
+        writer.store_compiled(&input, &[("olean", &src_olean, &olean_sha)]).unwrap();
+        assert!(!disk_dir.join("v2").exists(), "disabled default cache must not write");
+
+        writer.set_enabled(true);
+        writer.store_compiled(&input, &[("olean", &src_olean, &olean_sha)]).unwrap();
+        assert!(disk_dir.join("v2").exists());
+
+        // Fresh default `with_env_vars` instance must stay disabled on lookup.
+        let mut reader = OleanCache::with_env_vars(None, None);
+        reader.set_disk_dir(Some(disk_dir));
+        assert!(!reader.is_enabled());
+        assert!(reader.lookup_bytes(&input).unwrap().is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn store_compiled_degrades_on_readonly_dirs_and_replaces_incomplete_entries() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        // SAFETY: `geteuid` has no preconditions and always succeeds.
+        if unsafe { libc::geteuid() } == 0 {
+            return;
+        }
+
+        let tmp = tempfile::tempdir().unwrap();
+        let disk_dir = tmp.path().join("disk-cache");
+        let src_dir = tmp.path().join("src");
+        fs::create_dir_all(&src_dir).unwrap();
+
+        let olean_bytes = fake_olean();
+        let olean_sha = sha256_bytes(&olean_bytes);
+        let src_olean = src_dir.join("MirAst.olean");
+        fs::write(&src_olean, &olean_bytes).unwrap();
+        let input = sample_input(&"8".repeat(64));
+
+        let mut cache = OleanCache::new_default();
+        cache.set_disk_dir(Some(disk_dir.clone()));
+
+        // 1. Pre-existing `0o500` cache root (missing `v2`) degrades to Ok(())
+        //    on store_compiled rather than failing verification with code 2.
+        fs::create_dir_all(&disk_dir).unwrap();
+        {
+            struct ModeReset(PathBuf, u32);
+            impl Drop for ModeReset {
+                fn drop(&mut self) {
+                    let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(self.1));
+                }
+            }
+            let _reset = ModeReset(disk_dir.clone(), 0o700);
+            fs::set_permissions(&disk_dir, fs::Permissions::from_mode(0o500)).unwrap();
+            cache.store_compiled(&input, &[("olean", &src_olean, &olean_sha)]).unwrap();
+            assert!(!disk_dir.join("v2").exists());
+        }
+
+        // 2. Pre-existing `0o500` `v2` directory also degrades to Ok(()) when
+        //    staging temp dirs or locks cannot be created.
+        let v2_dir = disk_dir.join("v2");
+        fs::create_dir_all(&v2_dir).unwrap();
+        {
+            struct ModeReset(PathBuf, u32);
+            impl Drop for ModeReset {
+                fn drop(&mut self) {
+                    let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(self.1));
+                }
+            }
+            let _reset = ModeReset(v2_dir.clone(), 0o700);
+            fs::set_permissions(&v2_dir, fs::Permissions::from_mode(0o500)).unwrap();
+            cache.store_compiled(&input, &[("olean", &src_olean, &olean_sha)]).unwrap();
+            assert!(!v2_dir.join(input.cache_key()).exists());
+        }
+
+        // 3. An incomplete `v2/<key>` directory missing `metadata.json` must
+        //    treat lookup as a miss and be replaced on store rather than
+        //    permanently disabling caching for that key.
+        let entry_dir = v2_dir.join(input.cache_key());
+        fs::create_dir_all(&entry_dir).unwrap();
+        fs::write(entry_dir.join("stale.partial"), b"partial").unwrap();
+        assert!(cache.lookup_bytes(&input).unwrap().is_none());
+        cache.store_compiled(&input, &[("olean", &src_olean, &olean_sha)]).unwrap();
+        assert!(entry_dir.join(ENTRY_METADATA_FILE).is_file());
+        assert!(!entry_dir.join("stale.partial").exists());
+        assert!(cache.lookup_bytes(&input).unwrap().is_some());
+
+        // 4. `store_compiled` rejects non-v2 payloads before writing to disk.
+        let bad_input = sample_input(&"9".repeat(64));
+        let bad_olean = src_dir.join("Bad.olean");
+        let bad_bytes = b"olean\x03relocated-payload";
+        let bad_sha = sha256_bytes(bad_bytes);
+        fs::write(&bad_olean, bad_bytes).unwrap();
+        let err = cache
+            .store_compiled(&bad_input, &[("olean", &bad_olean, &bad_sha)])
+            .unwrap_err();
+        assert_eq!(err.code, 2);
+        assert!(err.message.contains("expected v2 magic"), "{err}");
+    }
+
+    #[test]
+    fn load_validated_parts_rejects_duplicate_suffix_and_non_v2_companion_parts() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("entry");
+        fs::create_dir_all(&dir).unwrap();
+
+        let v2_bytes = fake_olean();
+        let v2_sha = sha256_bytes(&v2_bytes);
+        let v3_bytes = b"olean\x034.35.0\0\0closure-payload".to_vec();
+        let v3_sha = sha256_bytes(&v3_bytes);
+
+        fs::write(dir.join("module.olean"), &v2_bytes).unwrap();
+        fs::write(dir.join("module.olean.server"), &v2_bytes).unwrap();
+        fs::write(dir.join("module.olean.private"), &v3_bytes).unwrap();
+
+        // 1. Non-v2 magic in `.olean.private` must fail closed.
+        let priv_v3_err = load_validated_parts(
+            &dir,
+            &[
+                CachePartRecord {
+                    suffix: "olean".to_owned(),
+                    path: "module.olean".to_owned(),
+                    sha256: v2_sha.clone(),
+                },
+                CachePartRecord {
+                    suffix: "olean.private".to_owned(),
+                    path: "module.olean.private".to_owned(),
+                    sha256: v3_sha.clone(),
+                },
+            ],
+            false,
+        )
+        .unwrap_err();
+        assert_eq!(priv_v3_err.code, 2);
+        assert!(priv_v3_err.message.contains("expected v2 magic"), "{priv_v3_err}");
+
+        // 2. Non-v2 magic in `.olean.server` must fail closed.
+        fs::write(dir.join("module.olean.server"), &v3_bytes).unwrap();
+        let serv_v3_err = load_validated_parts(
+            &dir,
+            &[
+                CachePartRecord {
+                    suffix: "olean".to_owned(),
+                    path: "module.olean".to_owned(),
+                    sha256: v2_sha.clone(),
+                },
+                CachePartRecord {
+                    suffix: "olean.server".to_owned(),
+                    path: "module.olean.server".to_owned(),
+                    sha256: v3_sha,
+                },
+            ],
+            false,
+        )
+        .unwrap_err();
+        assert_eq!(serv_v3_err.code, 2);
+        assert!(serv_v3_err.message.contains("expected v2 magic"), "{serv_v3_err}");
+
+        // 3. Duplicate `suffix` entries in `CachePartRecord` must fail
+        // operational.
+        let dup_err = load_validated_parts(
+            &dir,
+            &[
+                CachePartRecord {
+                    suffix: "olean".to_owned(),
+                    path: "module.olean".to_owned(),
+                    sha256: v2_sha.clone(),
+                },
+                CachePartRecord {
+                    suffix: "olean".to_owned(),
+                    path: "module.olean".to_owned(),
+                    sha256: v2_sha,
+                },
+            ],
+            false,
+        )
+        .unwrap_err();
+        assert_eq!(dup_err.code, 2);
+        assert!(dup_err.message.contains("duplicate cached olean suffix"), "{dup_err}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn load_prebuilt_rejects_duplicate_entries_writable_roots_broad_tmp_and_symlinks() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        // SAFETY: `geteuid` has no preconditions and always succeeds.
+        if unsafe { libc::geteuid() } == 0 {
+            return;
+        }
+
+        let tmp = tempfile::tempdir().unwrap();
+        let base = fs::canonicalize(tmp.path()).unwrap();
+        let input = sample_input(&"a".repeat(64));
+        let bytes = fake_olean();
+        let sha = sha256_bytes(&bytes);
+        let rel = "lib/Trusted/MirAst.olean";
+
+        let write_good_bundle = |root: &Path| {
+            fs::create_dir_all(root.join("lib/Trusted")).unwrap();
+            fs::set_permissions(root, fs::Permissions::from_mode(0o755)).unwrap();
+            fs::write(root.join(rel), &bytes).unwrap();
+            fs::set_permissions(root.join(rel), fs::Permissions::from_mode(0o644)).unwrap();
+            let manifest = PrebuiltManifest {
+                schema_version: CACHE_FORMAT_VERSION,
+                entries: vec![PrebuiltManifestEntry {
+                    input: input.clone(),
+                    parts: vec![CachePartRecord {
+                        suffix: "olean".to_owned(),
+                        path: rel.to_owned(),
+                        sha256: sha.clone(),
+                    }],
+                }],
+            };
+            fs::write(
+                root.join(PREBUILT_MANIFEST_FILE),
+                serde_json::to_vec(&manifest).unwrap(),
+            )
+            .unwrap();
+            fs::set_permissions(
+                root.join(PREBUILT_MANIFEST_FILE),
+                fs::Permissions::from_mode(0o644),
+            )
+            .unwrap();
+        };
+
+        // 1. Broad/tmp roots are refused.
+        for bad_root in [
+            PathBuf::from("/"),
+            PathBuf::from("/tmp"),
+            PathBuf::from("/var/tmp"),
+            PathBuf::from("/usr/local"),
+        ] {
+            let err = validate_prebuilt_path_shape(&bad_root).unwrap_err();
+            assert_eq!(err.code, 2, "{}: {err}", bad_root.display());
+        }
+
+        // 2. World-writable or foreign/secondary-group-writable paths fail
+        // closed, while owner/primary-group `umask 0002` (UPG `0o775`/`0o664`)
+        // paths remain usable; immediate children under sticky shared ancestors
+        // require ownership by the current user or root.
+        assert!(!is_broadly_writable_for(0o775, 1000, 1000, 1000, 1000));
+        assert!(!is_broadly_writable_for(0o664, 1000, 1000, 1000, 1000));
+        assert!(!is_broadly_writable_for(0o755, 0, 0, 1000, 1000));
+        assert!(is_broadly_writable_for(0o777, 1000, 1000, 1000, 1000));
+        assert!(is_broadly_writable_for(0o666, 1000, 1000, 1000, 1000));
+        assert!(is_broadly_writable_for(0o775, 0, 1000, 1000, 1000));
+        assert!(is_broadly_writable_for(0o775, 1000, 2000, 1000, 1000));
+        assert!(is_safe_under_sticky_ancestor(1000, 1000));
+        assert!(is_safe_under_sticky_ancestor(0, 1000));
+        assert!(!is_safe_under_sticky_ancestor(2000, 1000));
+        assert!(is_allowed_sticky_ancestor(0o1777, 0, 1000));
+        assert!(is_allowed_sticky_ancestor(0o1777, 1000, 1000));
+        assert!(!is_allowed_sticky_ancestor(0o1777, 2000, 1000));
+        assert!(!is_allowed_sticky_ancestor(0o0777, 0, 1000));
+
+        let writable_pb = base.join("writable-pb");
+        write_good_bundle(&writable_pb);
+        let mut c = OleanCache::new_default();
+        c.set_disk_dir(None);
+        if fs::metadata(&writable_pb).unwrap().gid() == unsafe { libc::getegid() } {
+            fs::set_permissions(&writable_pb, fs::Permissions::from_mode(0o775)).unwrap();
+            fs::set_permissions(
+                writable_pb.join(PREBUILT_MANIFEST_FILE),
+                fs::Permissions::from_mode(0o664),
+            )
+            .unwrap();
+            fs::set_permissions(writable_pb.join(rel), fs::Permissions::from_mode(0o664)).unwrap();
+            c.set_prebuilt_dir(Some(writable_pb.clone()));
+            assert!(
+                c.lookup_bytes(&input).unwrap().is_some(),
+                "owner/primary-group umask 0002 bundle must load cleanly"
+            );
+        }
+
+        fs::set_permissions(&writable_pb, fs::Permissions::from_mode(0o777)).unwrap();
+        c.set_prebuilt_dir(None);
+        c.set_prebuilt_dir(Some(writable_pb.clone()));
+        assert!(
+            c.preload_prebuilt()
+                .unwrap_err()
+                .message
+                .contains("world- or shared-group-writable")
+        );
+
+        fs::set_permissions(&writable_pb, fs::Permissions::from_mode(0o755)).unwrap();
+        fs::set_permissions(
+            writable_pb.join(PREBUILT_MANIFEST_FILE),
+            fs::Permissions::from_mode(0o666),
+        )
+        .unwrap();
+        c.set_prebuilt_dir(None);
+        c.set_prebuilt_dir(Some(writable_pb.clone()));
+        assert!(
+            c.preload_prebuilt()
+                .unwrap_err()
+                .message
+                .contains("world- or shared-group-writable")
+        );
+
+        fs::set_permissions(
+            writable_pb.join(PREBUILT_MANIFEST_FILE),
+            fs::Permissions::from_mode(0o644),
+        )
+        .unwrap();
+        fs::set_permissions(writable_pb.join(rel), fs::Permissions::from_mode(0o666)).unwrap();
+        c.set_prebuilt_dir(None);
+        c.set_prebuilt_dir(Some(writable_pb.clone()));
+        assert!(
+            c.lookup_bytes(&input)
+                .unwrap_err()
+                .message
+                .contains("world- or shared-group-writable")
+        );
+
+        let shared_parent = base.join("shared-parent");
+        let nested_pb = shared_parent.join("pb");
+        write_good_bundle(&nested_pb);
+        fs::set_permissions(&shared_parent, fs::Permissions::from_mode(0o777)).unwrap();
+        c.set_prebuilt_dir(Some(nested_pb));
+        assert!(
+            c.preload_prebuilt()
+                .unwrap_err()
+                .message
+                .contains("world- or shared-group-writable")
+        );
+        fs::set_permissions(&shared_parent, fs::Permissions::from_mode(0o755)).unwrap();
+
+        // 3. Ancestor symlink fails closed inside `load_prebuilt`.
+        let real_parent = base.join("real-parent");
+        let real_pb = real_parent.join("pb");
+        write_good_bundle(&real_pb);
+        let sym_parent = base.join("sym-parent");
+        std::os::unix::fs::symlink(&real_parent, &sym_parent).unwrap();
+        c.set_prebuilt_dir(Some(sym_parent.join("pb")));
+        assert!(c.preload_prebuilt().unwrap_err().message.contains("refusing symlink"));
+
+        // 4. Duplicate `(kind, module)` manifest entries fail closed.
+        let dup_pb = base.join("dup-pb");
+        write_good_bundle(&dup_pb);
+        let dup_manifest = PrebuiltManifest {
+            schema_version: CACHE_FORMAT_VERSION,
+            entries: vec![
+                PrebuiltManifestEntry {
+                    input: input.clone(),
+                    parts: vec![CachePartRecord {
+                        suffix: "olean".to_owned(),
+                        path: rel.to_owned(),
+                        sha256: sha.clone(),
+                    }],
+                },
+                PrebuiltManifestEntry {
+                    input: input.clone(),
+                    parts: vec![CachePartRecord {
+                        suffix: "olean".to_owned(),
+                        path: rel.to_owned(),
+                        sha256: sha,
+                    }],
+                },
+            ],
+        };
+        fs::write(
+            dup_pb.join(PREBUILT_MANIFEST_FILE),
+            serde_json::to_vec(&dup_manifest).unwrap(),
+        )
+        .unwrap();
+        c.set_prebuilt_dir(Some(dup_pb));
+        let err = c.preload_prebuilt().unwrap_err();
+        assert_eq!(err.code, 2);
+        assert!(err.message.contains("duplicate prebuilt olean entry"), "{err}");
+    }
+
+    #[test]
+    fn no_rebuild_bundled_with_disk_disabled_explains_unsandboxed_constraint() {
+        let mut c = OleanCache::new_default();
+        c.set_disk_dir(None);
+        c.set_disk_enabled(false);
+        c.set_no_rebuild_bundled(true);
+        let err = c.lookup_bytes(&sample_input(&"b".repeat(64))).unwrap_err();
+        assert_eq!(err.code, 2);
+        assert!(
+            err.message.contains("disk cache is disabled during unsandboxed elaboration")
+                && err.message.contains("--prebuilt-dir"),
+            "{err}"
+        );
     }
 }

@@ -314,7 +314,10 @@ fn capture_discovery_prefers_explicit_then_installed_then_sibling() {
             ("rust/marker", b"paired sysroot", 0o644),
         ],
     );
-    let cache = project.path().join("cache");
+    let cache_root = tempfile::tempdir().unwrap();
+    let cache = cache_root.path().to_path_buf();
+    let empty_cache_root = tempfile::tempdir().unwrap();
+    let empty_cache = empty_cache_root.path().to_path_buf();
     let setup = Command::new(&cli)
         .current_dir(project.path())
         .env("XDG_CACHE_HOME", &cache)
@@ -349,7 +352,7 @@ fn capture_discovery_prefers_explicit_then_installed_then_sibling() {
             .arg("--request")
             .arg(&request);
         let cache_dir =
-            if expected == "sibling" { project.path().join("empty-cache") } else { cache.clone() };
+            if expected == "sibling" { empty_cache.clone() } else { cache.clone() };
         child.env("XDG_CACHE_HOME", &cache_dir).env("HOME", &cache_dir);
         if expected == "explicit" {
             child.arg("--capture").arg(bin.join("explicit")).arg("--sysroot").arg(project.path());
@@ -404,9 +407,10 @@ fn overwrite_artifacts_refuses_destinations_holding_discovered_tools() {
     } else if fs::hard_link(binary, &relocated).is_err() {
         fs::copy(binary, &relocated).unwrap();
     }
+    let empty_cache = tempfile::tempdir().unwrap();
     let output = Command::new(&relocated)
         .current_dir(project.path())
-        .env("XDG_CACHE_HOME", project.path().join("empty-cache"))
+        .env("XDG_CACHE_HOME", empty_cache.path())
         .args(["verify", "--format", "json", "--request"])
         .arg(&request)
         .arg("--artifacts")
@@ -489,4 +493,253 @@ fn quiet_suppresses_non_tty_setup_note_while_keeping_taint_caveats() {
         .output()
         .unwrap();
     assert_result(&quiet_taint, 1, "! TAINT    : unsandboxed_elaboration", "TAINTED");
+}
+
+#[cfg(unix)]
+#[test]
+fn verify_with_explicit_lean_ignores_parent_share_anneal_prebuilt() {
+    use std::{fs, os::unix::fs::PermissionsExt as _};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let root = fs::canonicalize(tmp.path()).unwrap();
+    let checkout = root.join("checkout");
+    let tc_prefix = root.join("tc");
+    let parent_prebuilt = root.join("share/anneal/prebuilt");
+    fs::create_dir_all(&checkout).unwrap();
+    fs::create_dir_all(tc_prefix.join("bin")).unwrap();
+    fs::create_dir_all(tc_prefix.join("lib/lean/Init")).unwrap();
+    fs::create_dir_all(&parent_prebuilt).unwrap();
+    fs::write(tc_prefix.join("lib/lean/Init/Prelude.olean"), b"olean\x02init").unwrap();
+
+    // Poison `<prefix>/../share/anneal/prebuilt/manifest.json` with invalid
+    // JSON. Because `fake_capture` succeeds and advances into `Checker`
+    // admission and inspector compilation, any fallback to
+    // `prefix.parent()/share/anneal/prebuilt` would reach `load_prebuilt` and
+    // fail in phase `olean-cache` with `"invalid prebuilt olean manifest"`.
+    fs::write(parent_prebuilt.join("manifest.json"), b"{invalid-prebuilt-json").unwrap();
+
+    let fake_lean = tc_prefix.join("bin/lean");
+    fs::write(
+        &fake_lean,
+        format!(
+            "#!/bin/sh\n\
+             case \"${{1:-}}\" in\n\
+               --version) printf 'Lean (version 4.35.0)\\n'; exit 0 ;;\n\
+               --print-prefix) printf '%s\\n' '{}'; exit 0 ;;\n\
+             esac\n\
+             printf 'fake-lean-reached-compile\\n' >&2\n\
+             exit 1\n",
+            tc_prefix.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&fake_lean, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let fake_capture = root.join("fake-capture");
+    let capture_script = "#!/bin/sh\n\
+        set -eu\n\
+        out_dir=''\n\
+        while [ \"$#\" -gt 0 ]; do\n\
+          if [ \"$1\" = '--out-dir' ]; then shift; out_dir=\"$1\"; fi\n\
+          shift\n\
+        done\n\
+        mkdir -p \"$out_dir\"\n\
+        cat > \"$out_dir/capture.json\" <<'JSON'\n\
+        {\n\
+          \"schema_version\": 5,\n\
+          \"compiler\": {\"commit\": \"f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1\"},\n\
+          \"configuration\": {\n\
+            \"crate_root\": \"lib.rs\",\n\
+            \"crate_name\": \"demo\",\n\
+            \"crate_type\": \"lib\",\n\
+            \"panic\": \"unwind\",\n\
+            \"overflow_checks\": false,\n\
+            \"target\": \"x86_64-unknown-linux-gnu\",\n\
+            \"edition\": \"2024\",\n\
+            \"cfg\": [],\n\
+            \"env\": {}\n\
+          },\n\
+          \"source_files\": [],\n\
+          \"census\": [],\n\
+          \"selected\": [],\n\
+          \"program\": {\"scope\": {\"kind\": \"crate\"}, \"bodies\": []}\n\
+        }\n\
+        JSON\n\
+        printf 'prelude\\ndef Captured.program : Nat := 0\\n' > \"$out_dir/Captured.lean\"\n\
+        printf '{\"status\":\"captured\"}\\n'\n";
+    fs::write(&fake_capture, capture_script).unwrap();
+    fs::set_permissions(&fake_capture, fs::Permissions::from_mode(0o755)).unwrap();
+
+    fs::write(checkout.join("lib.rs"), b"pub fn zero() -> u64 { 0 }\n").unwrap();
+    fs::write(checkout.join("Spec.lean"), b"prelude\ndef Spec.specs : Prop := True\n").unwrap();
+    fs::write(checkout.join("Proof.lean"), b"prelude\ntheorem Proof.verify : True := trivial\n")
+        .unwrap();
+
+    let base_args = |extra: &[&std::ffi::OsStr]| {
+        let mut cmd = command(Route::Direct, &checkout);
+        cmd.env("HOME", root.join("home"))
+            .env("XDG_CACHE_HOME", root.join("xdg"))
+            .args([
+                "verify",
+                "--format",
+                "json",
+                "--allow-unpinned-lean",
+                "--allow-unsandboxed-elaboration",
+                "--capture",
+            ])
+            .arg(&fake_capture)
+            .arg("--sysroot")
+            .arg(&tc_prefix)
+            .arg("--lean")
+            .arg(&fake_lean);
+        for a in extra {
+            cmd.arg(a);
+        }
+        cmd.args([
+            "rustc",
+            "lib.rs",
+            "--crate-name",
+            "demo",
+            "--spec-file",
+            "Spec=Spec.lean",
+            "--proof-file",
+            "Proof=Proof.lean",
+        ])
+        .output()
+        .unwrap()
+    };
+
+    // Without `--prebuilt-dir`, `--lean` must advance past capture and
+    // toolchain admission straight to `fake_lean` inspector compilation,
+    // completely ignoring `<prefix>/../share/anneal/prebuilt/manifest.json`.
+    let out = base_args(&[]);
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    let rec: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_ne!(rec["phase"], "capture", "test must advance past capture: {rec}");
+    assert_ne!(rec["phase"], "olean-cache", "{rec}");
+    assert!(
+        rec["detail"].as_str().unwrap_or("").contains("fake-lean-reached-compile"),
+        "expected Checker to reach fake_lean inspector compilation: {rec}"
+    );
+
+    // Positive control: explicitly passing `--prebuilt-dir` to the exact same
+    // poisoned directory reaches `load_prebuilt` and fails on the invalid
+    // manifest, confirming this path actually exercises prebuilt loading.
+    let ctrl = base_args(&[std::ffi::OsStr::new("--prebuilt-dir"), parent_prebuilt.as_os_str()]);
+    assert_eq!(ctrl.status.code(), Some(2), "{ctrl:?}");
+    let ctrl_rec: serde_json::Value = serde_json::from_slice(&ctrl.stdout).unwrap();
+    assert_eq!(ctrl_rec["phase"], "audit", "{ctrl_rec}");
+    assert!(
+        ctrl_rec["detail"].as_str().unwrap_or("").contains("invalid prebuilt olean manifest"),
+        "{ctrl_rec}"
+    );
+}
+
+#[cfg(all(target_os = "linux", feature = "setup"))]
+#[test]
+fn invalid_installed_prebuilt_keeps_tool_protection_and_allows_no_cache() {
+    use std::{fs, os::unix::fs::symlink};
+
+    let project = tempfile::tempdir().unwrap();
+    let archive = project.path().join("v1.tar.zst");
+    archive_entries(
+        &archive,
+        &[
+            (
+                "bin/anneal-rustc-capture",
+                b"#!/bin/sh\nprintf '{\"status\":\"unsupported\",\"detail\":\"cap-ok\"}\\n'\nexit 2\n",
+                0o755,
+            ),
+            ("rust/lib/marker", b"sysroot", 0o644),
+            ("lean/bin/lean", b"#!/bin/sh\nexit 1\n", 0o755),
+        ],
+    );
+    let cache = tempfile::tempdir().unwrap();
+
+    let setup = command(Route::Direct, project.path())
+        .env("XDG_CACHE_HOME", cache.path())
+        .args(["setup", "--local-archive"])
+        .arg(&archive)
+        .output()
+        .unwrap();
+    assert_result(&setup, 0, "Installed Anneal toolchain at ", "");
+    let installed = std::path::PathBuf::from(
+        String::from_utf8_lossy(&setup.stdout)
+            .trim_end()
+            .strip_prefix("Installed Anneal toolchain at ")
+            .unwrap(),
+    );
+
+    // Replace `<installed>/share/anneal/prebuilt` with a symlink so implicit
+    // prebuilt validation would fail closed if invoked.
+    let target_dir = tempfile::tempdir().unwrap();
+    fs::write(target_dir.path().join("manifest.json"), b"{}").unwrap();
+    fs::create_dir_all(installed.join("share/anneal")).unwrap();
+    symlink(target_dir.path(), installed.join("share/anneal/prebuilt")).unwrap();
+
+    let bad_req = project.path().join("bad.json");
+    fs::write(&bad_req, b"not JSON\n").unwrap();
+    let installed_capture = installed.join("bin/anneal-rustc-capture");
+    let orig_capture = fs::read(&installed_capture).unwrap();
+
+    // 1. `--receipt-out` targeting an installed tool must still be rejected
+    //    even when `share/anneal/prebuilt` is an invalid symlink.
+    let receipt_guard = command(Route::Direct, project.path())
+        .env("XDG_CACHE_HOME", cache.path())
+        .args(["verify", "--format", "json", "--request"])
+        .arg(&bad_req)
+        .arg("--receipt-out")
+        .arg(&installed_capture)
+        .output()
+        .unwrap();
+    assert_eq!(receipt_guard.status.code(), Some(2), "{receipt_guard:?}");
+    let guard_rec: serde_json::Value = serde_json::from_slice(&receipt_guard.stdout).unwrap();
+    assert_eq!(guard_rec["phase"], "receipt-out", "{guard_rec}");
+    assert_eq!(fs::read(&installed_capture).unwrap(), orig_capture);
+
+    let good_req = project.path().join("request.json");
+    fs::create_dir_all(project.path().join("src")).unwrap();
+    fs::write(project.path().join("src/lib.rs"), b"pub fn f() -> u64 { 0 }\n").unwrap();
+    fs::write(
+        &good_req,
+        serde_json::to_vec(&serde_json::json!({
+            "schema_version": 1,
+            "compilation": {
+                "source_root": project.path().join("src"),
+                "crate_root": "lib.rs",
+                "crate_name": "p",
+                "edition": "2024",
+                "target": "x86_64-unknown-linux-gnu",
+                "source_files": ["lib.rs"]
+            },
+            "scope": {"kind": "crate"},
+            "proof": {"source_root": "unused", "sources": []}
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    // 2. `verify --no-cache` must not fail in `olean-cache` on an invalid
+    //    installed `share/anneal/prebuilt`.
+    let no_cache = command(Route::Direct, project.path())
+        .env("XDG_CACHE_HOME", cache.path())
+        .args(["verify", "--format", "json", "--no-cache", "--request"])
+        .arg(&good_req)
+        .output()
+        .unwrap();
+    let nc_rec: serde_json::Value = serde_json::from_slice(&no_cache.stdout).unwrap();
+    assert_ne!(nc_rec["phase"], "olean-cache", "{nc_rec}");
+
+    // 3. Without `--no-cache`, `verify` must reject the symlinked installed
+    //    prebuilt directory in phase `olean-cache`.
+    let with_cache = command(Route::Direct, project.path())
+        .env("XDG_CACHE_HOME", cache.path())
+        .args(["verify", "--format", "json", "--request"])
+        .arg(&good_req)
+        .output()
+        .unwrap();
+    assert_eq!(with_cache.status.code(), Some(2), "{with_cache:?}");
+    let wc_rec: serde_json::Value = serde_json::from_slice(&with_cache.stdout).unwrap();
+    assert_eq!(wc_rec["phase"], "olean-cache", "{wc_rec}");
+    assert!(wc_rec["detail"].as_str().unwrap_or("").contains("refusing symlink"), "{wc_rec}");
 }

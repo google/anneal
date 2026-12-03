@@ -135,6 +135,9 @@ fn run_single(
         .arg(req_path)
         .arg("--receipt-out")
         .arg(receipt_out);
+    if let Some(pb) = &tools.prebuilt_dir {
+        cmd.arg("--prebuilt-dir").arg(pb);
+    }
     if let Some(so) = sidecar_out {
         cmd.arg("--timing-sidecar-out").arg(so);
     }
@@ -163,8 +166,8 @@ fn run_batch(manifest_path: &Path, jobs: usize) -> (i32, Value) {
         .capture
         .as_deref()
         .expect("resolved anneal-rustc-capture binary; set ANNEAL_CAPTURE or build workspace");
-    let output = Command::new(cli)
-        .current_dir(manifest_path.parent().unwrap())
+    let mut cmd = Command::new(cli);
+    cmd.current_dir(manifest_path.parent().unwrap())
         .env("HOME", cache.home_dir())
         .env("XDG_CACHE_HOME", cache.xdg_cache_home())
         .args(["verify", "--format", "json", "--batch"])
@@ -175,9 +178,11 @@ fn run_batch(manifest_path: &Path, jobs: usize) -> (i32, Value) {
         .arg("--lean")
         .arg(&tools.lean)
         .arg("--sysroot")
-        .arg(&tools.sysroot)
-        .output()
-        .expect("spawn batch verify");
+        .arg(&tools.sysroot);
+    if let Some(pb) = &tools.prebuilt_dir {
+        cmd.arg("--prebuilt-dir").arg(pb);
+    }
+    let output = cmd.output().expect("spawn batch verify");
     let code = output.status.code().unwrap_or(-1);
     let summary: Value = serde_json::from_slice(&output.stdout).unwrap_or_else(|e| {
         panic!(

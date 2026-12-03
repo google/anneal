@@ -3120,6 +3120,10 @@ def _build_unit_record(unit_expected, receipt, elapsed):
 
 def verify_unit(arguments, unit_dir, request, artifacts_root):
     started = time.monotonic()
+    prebuilt_dir = getattr(arguments, "prebuilt_dir", None)
+    extra_flags = (
+        ("--prebuilt-dir", str(prebuilt_dir)) if prebuilt_dir is not None else ()
+    )
     proc, receipt = anneal_ci_lib.run_cargo_anneal_verify(
         cli=arguments.cli,
         request_path=unit_dir / "request.json",
@@ -3128,6 +3132,7 @@ def verify_unit(arguments, unit_dir, request, artifacts_root):
         sysroot=arguments.sysroot,
         lean=arguments.lean,
         artifacts_dir=artifacts_root / unit_dir.name,
+        extra_flags=extra_flags,
         timeout=arguments.timeout,
         log_prefix=artifacts_root / unit_dir.name,
         label=unit_dir.name,
@@ -3173,6 +3178,10 @@ def verify_units_batch(arguments, units, work_dir, workers):
         batch_manifest, json.dumps(manifest_payload, indent=2) + "\n"
     )
     batch_timeout = max(arguments.timeout, arguments.timeout * max(1, len(units)))
+    prebuilt_dir = getattr(arguments, "prebuilt_dir", None)
+    extra_flags = (
+        ("--prebuilt-dir", str(prebuilt_dir)) if prebuilt_dir is not None else ()
+    )
     proc, batch_summary = anneal_ci_lib.run_cargo_anneal_verify_batch(
         cli=arguments.cli,
         batch_manifest=batch_manifest,
@@ -3181,6 +3190,7 @@ def verify_units_batch(arguments, units, work_dir, workers):
         capture=arguments.capture,
         sysroot=arguments.sysroot,
         lean=arguments.lean,
+        extra_flags=extra_flags,
         timeout=batch_timeout,
         log_prefix=batch_meta_dir / "batch",
         label="zerocopy-batch",
@@ -3370,6 +3380,11 @@ def main(argv=None):
     )
     for name in ("cli", "capture", "sysroot", "lean"):
         parser.add_argument(f"--{name}", type=Path)
+    parser.add_argument(
+        "--prebuilt-dir",
+        type=Path,
+        help="Optional prebuilt .olean bundle directory forwarded to cargo-anneal verify",
+    )
 
     arguments = parser.parse_args(argv)
     anneal_ci_lib.resolve_cli_tools(
@@ -3382,6 +3397,8 @@ def main(argv=None):
         if value is None:
             parser.error(f"the following arguments are required: --{required}")
         setattr(arguments, required, value.resolve(strict=True))
+    if arguments.prebuilt_dir is not None:
+        arguments.prebuilt_dir = arguments.prebuilt_dir.resolve(strict=True)
 
     arguments.proofs_dir = _validate_real_directory(
         arguments.proofs_dir, "proofs", repo_root=repo_root

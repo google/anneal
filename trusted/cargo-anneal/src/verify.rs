@@ -510,6 +510,7 @@ fn validate_batch_cache_and_prebuilt_roots(
     env: Option<&OsStr>,
     home: Option<&OsStr>,
     xdg_cache_home: Option<&OsStr>,
+    installed_prebuilt: Option<&Path>,
 ) -> std::result::Result<(), String> {
     validate_olean_cache_root(args, env, home, xdg_cache_home)?;
     validate_prebuilt_dir_root(args)?;
@@ -519,6 +520,33 @@ fn validate_batch_cache_and_prebuilt_roots(
         validate_prebuilt_dir_root(&unit.args)
             .map_err(|detail| format!("batch unit `{}`: {detail}", unit.id))?;
     }
+    #[cfg(feature = "setup")]
+    if !args.no_cache
+        && args.prebuilt_dir.is_none()
+        && args.lean.is_none()
+        && let Some(raw_prebuilt) = installed_prebuilt
+        && let Some(validated) = validate_installed_bundle_prebuilt_path(raw_prebuilt)?
+    {
+        validate_implicit_prebuilt_dir_root(
+            args,
+            &validated.lexical,
+            &validated.resolved,
+            home,
+            xdg_cache_home,
+        )?;
+        for unit in units {
+            validate_implicit_prebuilt_dir_root(
+                &unit.args,
+                &validated.lexical,
+                &validated.resolved,
+                home,
+                xdg_cache_home,
+            )
+            .map_err(|detail| format!("batch unit `{}`: {detail}", unit.id))?;
+        }
+    }
+    #[cfg(not(feature = "setup"))]
+    let _ = installed_prebuilt;
     Ok(())
 }
 
@@ -722,12 +750,41 @@ fn run_batch_main<Out: std::io::Write + Send, ErrOut: std::io::Write + Send>(
     // pre-existing `receipt_out` and `timing_sidecar_out` inside `run_inner`
     // only after all of its request and spec-closure inputs pass aliasing
     // checks.
+    #[cfg(feature = "setup")]
+    let installed_bundle_for_batch =
+        if !args.no_cache && args.prebuilt_dir.is_none() && args.lean.is_none() {
+            match installed_bundle() {
+                Ok(bundle) => bundle,
+                Err(detail) => {
+                    return emit_failure(
+                        session,
+                        resolved_format,
+                        None,
+                        taint_reasons,
+                        None,
+                        "tool_failed",
+                        "capture-tool",
+                        None,
+                        &detail,
+                        None,
+                        2,
+                    );
+                }
+            }
+        } else {
+            None
+        };
+    #[cfg(feature = "setup")]
+    let installed_prebuilt = installed_bundle_for_batch.as_ref().map(|b| b.prebuilt_dir());
+    #[cfg(not(feature = "setup"))]
+    let installed_prebuilt: Option<PathBuf> = None;
     if let Err(detail) = validate_batch_cache_and_prebuilt_roots(
         args,
         &prepared,
         std::env::var_os("ANNEAL_OLEAN_CACHE_DIR").as_deref(),
         std::env::var_os("HOME").as_deref(),
         std::env::var_os("XDG_CACHE_HOME").as_deref(),
+        installed_prebuilt.as_deref(),
     ) {
         return emit_failure(
             session,
@@ -1394,8 +1451,8 @@ pub struct VerifyArgs {
     #[arg(long, global = true, value_name = "DIR", conflicts_with = "no_cache")]
     olean_cache_dir: Option<PathBuf>,
     /// Read-only prebuilt `.olean` bundle directory (`manifest.json` and the
-    /// artifacts it lists), used instead of the installed bundle's or the Lean
-    /// prefix's `share/anneal/prebuilt`. It must exist and hold a manifest for
+    /// artifacts it lists), used instead of the installed bundle's
+    /// `share/anneal/prebuilt`. It must exist and hold a manifest for
     /// this cache format, and a module it lists must match this run's inputs;
     /// otherwise verification fails rather than compiling.
     #[arg(long, global = true, value_name = "DIR", conflicts_with = "no_cache")]
@@ -3652,13 +3709,137 @@ fn select_tools(args: &VerifyArgs) -> Result<SelectedTools> {
     )
 }
 
-/// The explicit `--prebuilt-dir`, made absolute and lexically normalized with
-/// its existing proper ancestors resolved, as for `--olean-cache-dir`, so a
-/// relative or symlinked-ancestor spelling names the real directory. The
-/// final component is never resolved, so a directory that is itself a
-/// symlink still fails the prebuilt cache's non-symlink root check.
+/// The explicit `--prebuilt-dir`, made absolute and lexically normalized
+/// without dereferencing symlinked ancestors so preflight and
+/// `OleanCache::load_prebuilt` both enforce the no-symlink-ancestor policy.
 fn explicit_prebuilt_dir(flag: Option<&Path>) -> std::io::Result<Option<PathBuf>> {
+    flag.map(normalize_lexical_absolute).transpose()
+}
+
+/// The explicit `--prebuilt-dir` with existing proper ancestors resolved, used
+/// only by receipt-out and overwrite-artifacts protection guards so
+/// `<symlink>/..` spellings still protect the real target path even when
+/// `--prebuilt-dir` later fails prebuilt symlink validation.
+fn resolved_prebuilt_dir_for_protection(flag: Option<&Path>) -> std::io::Result<Option<PathBuf>> {
     flag.map(|dir| resolve_existing_ancestor(&normalize_lexical_absolute(dir)?)).transpose()
+}
+
+#[cfg(feature = "setup")]
+fn probe_bundle_prebuilt_structure(
+    path: &Path,
+    expect_dir: bool,
+    label: &str,
+) -> std::result::Result<Option<()>, String> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_symlink() => Err(format!(
+            "refusing symlink in installed prebuilt {label} {}",
+            path.display()
+        )),
+        Ok(meta) if expect_dir && !meta.is_dir() => Err(format!(
+            "installed prebuilt {label} {} is not a directory",
+            path.display()
+        )),
+        Ok(meta) if !expect_dir && !meta.file_type().is_file() => Err(format!(
+            "installed prebuilt {label} {} is not a regular file",
+            path.display()
+        )),
+        Ok(_) => Ok(Some(())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("cannot inspect installed prebuilt {label} {}: {e}", path.display())),
+    }
+}
+
+#[cfg(feature = "setup")]
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct ValidatedInstalledPrebuilt {
+    lexical: PathBuf,
+    resolved: PathBuf,
+}
+
+/// Inspect `<bundle>/share/anneal/prebuilt` without traversing symlinks inside
+/// the Anneal cache subtree
+/// (`<cache_base>/anneal/toolchain/<slug>/share/anneal/prebuilt`) and verify
+/// permissions, sticky-parent ownership, and path hygiene across both the
+/// lexical ancestor chain (including intermediate symlink hops) and the
+/// canonicalized path before implicitly trusting any prebuilt bundle.
+///
+/// Symlinks at or above the per-user cache base (such as `/home -> var/home`
+/// or a symlinked `~/.cache`) remain supported so default verification keeps
+/// working on those hosts, while symlinks inside the Anneal cache subtree and
+/// any broad/world-writable or foreign-owned sticky ancestors along either the
+/// lexical or canonicalized path fail closed. Minimal bundles that omit
+/// `share/anneal/prebuilt` (or `manifest.json`) return `Ok(None)` before
+/// enforcing prebuilt write-bit checks on ancestors.
+#[cfg(feature = "setup")]
+fn validate_installed_bundle_prebuilt_path(
+    prebuilt: &Path,
+) -> std::result::Result<Option<ValidatedInstalledPrebuilt>, String> {
+    let lexical = normalize_lexical_absolute(prebuilt).map_err(|e| {
+        format!("cannot normalize installed prebuilt .olean directory {}: {e}", prebuilt.display())
+    })?;
+    let Some(anneal_dir) = lexical.parent() else {
+        return Ok(None);
+    };
+    let Some(share_dir) = anneal_dir.parent() else {
+        return Ok(None);
+    };
+    let Some(bundle_root) = share_dir.parent() else {
+        return Ok(None);
+    };
+    let no_symlink_from = if let Some(toolchain_dir) = bundle_root.parent()
+        && toolchain_dir.file_name() == Some(OsStr::new("toolchain"))
+        && let Some(anneal_cache_dir) = toolchain_dir.parent()
+        && anneal_cache_dir.file_name() == Some(OsStr::new("anneal"))
+    {
+        if probe_bundle_prebuilt_structure(anneal_cache_dir, true, "cache root")?.is_none()
+            || probe_bundle_prebuilt_structure(toolchain_dir, true, "toolchain parent")?.is_none()
+        {
+            return Ok(None);
+        }
+        anneal_cache_dir
+    } else {
+        bundle_root
+    };
+    let manifest_lexical = lexical.join(crate::olean_cache::PREBUILT_MANIFEST_FILE);
+    if probe_bundle_prebuilt_structure(bundle_root, true, "toolchain root")?.is_none()
+        || probe_bundle_prebuilt_structure(share_dir, true, "directory")?.is_none()
+        || probe_bundle_prebuilt_structure(anneal_dir, true, "directory")?.is_none()
+        || probe_bundle_prebuilt_structure(&lexical, true, "directory")?.is_none()
+        || probe_bundle_prebuilt_structure(&manifest_lexical, false, "manifest")?.is_none()
+    {
+        return Ok(None);
+    }
+    crate::olean_cache::validate_installed_prebuilt_lexical_safety(&lexical, no_symlink_from)
+        .map_err(|f| f.message)?;
+    let resolved = resolve_existing_ancestor(&lexical).map_err(|e| {
+        format!("cannot resolve installed prebuilt .olean directory {}: {e}", lexical.display())
+    })?;
+    crate::olean_cache::validate_prebuilt_dir_safety(&resolved, false).map_err(|f| f.message)?;
+    let manifest = resolved.join(crate::olean_cache::PREBUILT_MANIFEST_FILE);
+    match fs::symlink_metadata(&manifest) {
+        Ok(meta) if meta.file_type().is_file() => {
+            crate::olean_cache::reject_broad_writable_mode(
+                &manifest,
+                &meta,
+                "prebuilt .olean manifest",
+            )
+            .map_err(|f| f.message)?;
+            Ok(Some(ValidatedInstalledPrebuilt { lexical, resolved }))
+        }
+        Ok(meta) if meta.file_type().is_symlink() => Err(format!(
+            "refusing symlink in installed prebuilt .olean manifest {}",
+            manifest.display()
+        )),
+        Ok(_) => Err(format!(
+            "installed prebuilt .olean manifest {} is not a regular file",
+            manifest.display()
+        )),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!(
+            "cannot inspect installed prebuilt .olean manifest {}: {e}",
+            manifest.display()
+        )),
+    }
 }
 
 fn select_tools_with(
@@ -3690,6 +3871,11 @@ fn select_tools_with(
             std::env::current_exe(),
         )
         .map_err(|detail| error("tool_failed", "capture-tool", detail))?;
+        // Return the raw installed `Bundle::prebuilt_dir()` path without
+        // failing tool discovery so receipt-out / overwrite-artifacts guards
+        // always protect auto-discovered binaries and `--no-cache` never fails
+        // on an invalid installed prebuilt directory; `run_inner` validates
+        // implicit prebuilt bundles before passing them to `Checker`.
         let prebuilt_dir = if explicit_prebuilt.is_some() {
             explicit_prebuilt
         } else if require_lean && lean.is_none() {
@@ -3976,11 +4162,11 @@ fn checkout_input_dirs(args: &VerifyArgs) -> Vec<(&'static str, PathBuf)> {
 /// names, so a root inside it is still allowed when it also lies inside one
 /// of `user_cache_bases` (spellings of the per-user cache base that holds
 /// the default cache root) and the working directory strictly contains that
-/// base. A working directory such as `HOME` already contains the default
-/// cache, which is used without this check, so a root beside the default is
-/// no more exposed to checkout content than the default itself. A root that
-/// contains the working directory, or that overlaps any other input
-/// directory, is still refused.
+/// base. A working directory such as `HOME` already contains the per-user
+/// cache base (whose default cache root is permitted when strictly inside the
+/// working directory), so a root beside the default is no more exposed to
+/// checkout content than the default itself. A root that contains the working
+/// directory, or that overlaps any other input directory, is still refused.
 fn reject_checkout_overlap(
     args: &VerifyArgs,
     label: &str,
@@ -4017,13 +4203,14 @@ fn reject_checkout_overlap(
     Ok(())
 }
 
-/// Refuse an overriding `.olean` cache root that lies inside, or contains,
-/// a directory whose contents the verified checkout supplies (see
-/// [`checkout_input_dirs`]). Cache hits are trusted on the strength of the
-/// entry's own `metadata.json`, so a root that checkout content can populate
-/// could substitute compiled `.olean` artifacts, including the auditor's
-/// `TrustedBoundary.olean`. `home` and `xdg_cache_home` locate the per-user
-/// cache base for [`reject_checkout_overlap`].
+/// Refuse any `.olean` cache root (explicit `--olean-cache-dir`,
+/// `ANNEAL_OLEAN_CACHE_DIR`, or the per-user `$XDG_CACHE_HOME`/`$HOME`
+/// default) that lies inside, or contains, a directory whose contents the
+/// verified checkout supplies (see [`checkout_input_dirs`]). Cache hits are
+/// trusted on the strength of the entry's own `metadata.json`, so a root that
+/// checkout content can populate could substitute compiled `.olean` artifacts,
+/// including the auditor's `TrustedBoundary.olean`. `home` and `xdg_cache_home`
+/// locate the per-user cache base for [`reject_checkout_overlap`].
 fn validate_olean_cache_root(
     args: &VerifyArgs,
     env: Option<&OsStr>,
@@ -4033,17 +4220,44 @@ fn validate_olean_cache_root(
     if args.no_cache {
         return Ok(());
     }
-    let Some(lexical_root) = lexical_olean_cache_dir(args.olean_cache_dir.as_deref(), env)
+    let (lexical_root, is_default) = match lexical_olean_cache_dir(args.olean_cache_dir.as_deref(), env)
         .map_err(|e| format!("cannot normalize shared .olean cache root: {e}"))?
-    else {
-        return Ok(());
+    {
+        Some(dir) => (dir, false),
+        None => {
+            let Some(default_raw) =
+                crate::olean_cache::cache_dir_from_env_vars(home, xdg_cache_home)
+            else {
+                return Ok(());
+            };
+            if !default_raw.is_absolute()
+                || default_raw.components().any(|c| c == Component::ParentDir)
+            {
+                // The runtime cache rejects relative or `..` cache roots on
+                // lookup and store; skip overlap normalization here so invalid
+                // ambient `HOME`/`XDG_CACHE_HOME` values do not resolve
+                // against cwd.
+                return Ok(());
+            }
+            let normalized = normalize_lexical_absolute(&default_raw).map_err(|e| {
+                format!("cannot normalize default .olean cache root: {e}")
+            })?;
+            (normalized, true)
+        }
     };
-    let resolved_root = resolve_existing_ancestor(&lexical_root).map_err(|e| {
-        format!("cannot resolve shared .olean cache root {}: {e}", lexical_root.display())
-    })?;
+    let resolved_root = match resolve_existing_ancestor(&lexical_root) {
+        Ok(resolved) => Some(resolved),
+        Err(e) if is_default && e.kind() == std::io::ErrorKind::PermissionDenied => None,
+        Err(e) => {
+            return Err(format!(
+                "cannot resolve shared .olean cache root {}: {e}",
+                lexical_root.display()
+            ));
+        }
+    };
     // A root that is itself a symlink fails the cache's own root check, but
     // compare its target too.
-    let roots: Vec<PathBuf> = [Some(lexical_root.clone()), Some(resolved_root)]
+    let roots: Vec<PathBuf> = [Some(lexical_root.clone()), resolved_root]
         .into_iter()
         .chain(std::iter::once(fs::canonicalize(&lexical_root).ok()))
         .flatten()
@@ -4083,11 +4297,12 @@ fn user_cache_bases(home: Option<&OsStr>, xdg_cache_home: Option<&OsStr>) -> Vec
 
 /// Validate an explicit `--prebuilt-dir` before anything is staged. Like
 /// the shared cache root, the bundle's artifacts are trusted as stored, so it
-/// must not lie inside or contain any of [`checkout_input_dirs`]. The
-/// directory must also already exist as a real (non-symlink) directory
-/// holding a regular `manifest.json`, so that a mistyped or missing bundle is
-/// reported up front; the prebuilt cache repeats these checks when it opens
-/// the bundle.
+/// must not lie inside or contain any of [`checkout_input_dirs`], name a broad
+/// or broadly writable directory (`/tmp`, `/var/tmp`, world-writable, or
+/// foreign/secondary-group-writable), or traverse symlinked ancestors. The
+/// directory must also already exist as a real (non-symlink) directory holding
+/// a regular `manifest.json`, so that a mistyped or missing bundle is reported
+/// up front; the prebuilt cache repeats these checks when it opens the bundle.
 fn validate_prebuilt_dir_root(args: &VerifyArgs) -> std::result::Result<(), String> {
     let Some(flag) = args.prebuilt_dir.as_deref() else {
         return Ok(());
@@ -4096,6 +4311,8 @@ fn validate_prebuilt_dir_root(args: &VerifyArgs) -> std::result::Result<(), Stri
         .map_err(|e| format!("cannot normalize --prebuilt-dir {}: {e}", flag.display()))?;
     let resolved_root = resolve_existing_ancestor(&lexical_root)
         .map_err(|e| format!("cannot resolve --prebuilt-dir {}: {e}", lexical_root.display()))?;
+    crate::olean_cache::validate_prebuilt_path_shape(&lexical_root).map_err(|f| f.message)?;
+    crate::olean_cache::validate_prebuilt_path_shape(&resolved_root).map_err(|f| f.message)?;
     let roots: Vec<PathBuf> = [Some(lexical_root.clone()), Some(resolved_root.clone())]
         .into_iter()
         .chain(std::iter::once(fs::canonicalize(&lexical_root).ok()))
@@ -4109,7 +4326,7 @@ fn validate_prebuilt_dir_root(args: &VerifyArgs) -> std::result::Result<(), Stri
         &[],
         "prebuilt artifacts are trusted as stored, so the bundle must lie outside any checkout",
     )?;
-    match fs::symlink_metadata(&resolved_root) {
+    match fs::symlink_metadata(&lexical_root) {
         Ok(meta) if meta.file_type().is_symlink() => {
             return Err(format!(
                 "prebuilt .olean directory {} must not be a symlink",
@@ -4136,9 +4353,19 @@ fn validate_prebuilt_dir_root(args: &VerifyArgs) -> std::result::Result<(), Stri
             ));
         }
     }
+    crate::olean_cache::validate_prebuilt_dir_safety(&lexical_root, true).map_err(|f| f.message)?;
+    crate::olean_cache::validate_prebuilt_dir_safety(&resolved_root, false)
+        .map_err(|f| f.message)?;
     let manifest = resolved_root.join(crate::olean_cache::PREBUILT_MANIFEST_FILE);
     match fs::symlink_metadata(&manifest) {
-        Ok(meta) if meta.file_type().is_file() => Ok(()),
+        Ok(meta) if meta.file_type().is_file() => {
+            crate::olean_cache::reject_broad_writable_mode(
+                &manifest,
+                &meta,
+                "prebuilt .olean manifest",
+            )
+            .map_err(|f| f.message)
+        }
         Ok(_) => {
             Err(format!("prebuilt .olean manifest {} is not a regular file", manifest.display()))
         }
@@ -4149,6 +4376,43 @@ fn validate_prebuilt_dir_root(args: &VerifyArgs) -> std::result::Result<(), Stri
             Err(format!("cannot inspect prebuilt .olean manifest {}: {e}", manifest.display()))
         }
     }
+}
+
+/// Validate an implicitly discovered omnibus `Bundle::prebuilt_dir()` root
+/// against checkout overlap (`user_cache_bases`) across both its lexical and
+/// symlink-resolved spellings, plus broad host roots and resolved path safety.
+#[cfg(feature = "setup")]
+fn validate_implicit_prebuilt_dir_root(
+    args: &VerifyArgs,
+    lexical_prebuilt: &Path,
+    resolved_prebuilt: &Path,
+    home: Option<&OsStr>,
+    xdg_cache_home: Option<&OsStr>,
+) -> std::result::Result<(), String> {
+    let lexical_root = normalize_lexical_absolute(lexical_prebuilt).map_err(|e| {
+        format!("cannot normalize installed prebuilt dir {}: {e}", lexical_prebuilt.display())
+    })?;
+    let resolved_root = resolve_existing_ancestor(resolved_prebuilt).map_err(|e| {
+        format!("cannot resolve installed prebuilt dir {}: {e}", resolved_prebuilt.display())
+    })?;
+    crate::olean_cache::validate_prebuilt_path_shape(&lexical_root).map_err(|f| f.message)?;
+    crate::olean_cache::validate_prebuilt_path_shape(&resolved_root).map_err(|f| f.message)?;
+    let mut roots: Vec<PathBuf> = [Some(lexical_root.clone()), Some(resolved_root.clone())]
+        .into_iter()
+        .chain(std::iter::once(fs::canonicalize(&lexical_root).ok()))
+        .flatten()
+        .collect();
+    roots.sort();
+    roots.dedup();
+    reject_checkout_overlap(
+        args,
+        "prebuilt .olean directory",
+        &lexical_root,
+        &roots,
+        &user_cache_bases(home, xdg_cache_home),
+        "prebuilt artifacts are trusted as stored, so the bundle must lie outside any checkout",
+    )?;
+    crate::olean_cache::validate_prebuilt_dir_safety(&resolved_root, false).map_err(|f| f.message)
 }
 
 #[derive(Clone, Debug)]
@@ -4478,7 +4742,7 @@ fn validate_output_file_pre_stage(
     if let Some(prebuilt) = args.prebuilt_dir.as_deref() {
         direct_inputs.push(prebuilt.to_path_buf());
         protected_dirs.push(prebuilt.to_path_buf());
-        if let Ok(Some(resolved)) = explicit_prebuilt_dir(Some(prebuilt)) {
+        if let Ok(Some(resolved)) = resolved_prebuilt_dir_for_protection(Some(prebuilt)) {
             direct_inputs.push(resolved.clone());
             protected_dirs.push(resolved);
         }
@@ -6075,7 +6339,28 @@ fn run_inner<Out: std::io::Write + Send, ErrOut: std::io::Write + Send>(
     // and Lean stay paired, falling back to a sibling capture executable and
     // `default_lean_path` when unavailable. When built without `setup`, all
     // three tool paths must be passed explicitly.
-    let tools = select_tools(args)?;
+    let mut tools = select_tools(args)?;
+    let protected_prebuilt = tools.prebuilt_dir.clone();
+    if args.no_cache {
+        tools.prebuilt_dir = None;
+    }
+    #[cfg(feature = "setup")]
+    if !args.no_cache
+        && args.prebuilt_dir.is_none()
+        && let Some(raw_prebuilt) = tools.prebuilt_dir.take()
+        && let Some(validated) = validate_installed_bundle_prebuilt_path(&raw_prebuilt)
+            .map_err(|detail| error("tool_failed", "olean-cache", detail))?
+    {
+        validate_implicit_prebuilt_dir_root(
+            args,
+            &validated.lexical,
+            &validated.resolved,
+            std::env::var_os("HOME").as_deref(),
+            std::env::var_os("XDG_CACHE_HOME").as_deref(),
+        )
+        .map_err(|detail| error("tool_failed", "olean-cache", detail))?;
+        tools.prebuilt_dir = Some(validated.resolved);
+    }
     for (target, label) in [(receipt_out, "receipt"), (timing_sidecar_out, "timing sidecar")] {
         if let Some(target) = target {
             check_output_candidate(target, label, &tools.capture)?;
@@ -6097,6 +6382,7 @@ fn run_inner<Out: std::io::Write + Send, ErrOut: std::io::Write + Send>(
                 Some(&tools.capture),
                 tools.sysroot.as_ref(),
                 tools.lean.as_ref(),
+                protected_prebuilt.as_ref(),
                 tools.prebuilt_dir.as_ref(),
             ]
             .into_iter()
@@ -8997,7 +9283,7 @@ fn overwrite_protected_inputs(args: &VerifyArgs) -> Vec<PathBuf> {
     // so `<symlink>/..` spellings stay protected even when `select_tools`
     // fails, and discover installed tools without letting an unresolvable
     // `--prebuilt-dir` drop their protection.
-    if let Ok(Some(prebuilt)) = explicit_prebuilt_dir(args.prebuilt_dir.as_deref()) {
+    if let Ok(Some(prebuilt)) = resolved_prebuilt_dir_for_protection(args.prebuilt_dir.as_deref()) {
         inputs.push(prebuilt);
     }
     if let Ok(tools) = select_tools_with(
@@ -11716,8 +12002,9 @@ mod tests {
         check(&d("crate/cache"), &d("alias/Cargo.toml"), &d("elsewhere-proof")).unwrap_err();
         check(&d("deep/proof/cache"), &manifest, &d("link/../proof")).unwrap_err();
 
-        // `--no-cache` ignores the root, and without an override the per-user
-        // default is not subject to the check.
+        // `--no-cache` ignores the root, while the per-user default is checked
+        // against overlap with checkout inputs (exempting only the cache base
+        // beneath a working directory that strictly contains it).
         let base = [
             OsStr::new("--proof-dir"),
             proof.as_os_str(),
@@ -11729,6 +12016,97 @@ mod tests {
         let default = parse_verify_args(&base);
         validate_olean_cache_root(&default, None, None, None).unwrap();
         assert!(validate_olean_cache_root(&default, Some(proof.as_os_str()), None, None).is_err());
+
+        let home_cache_in_checkout = d("crate/.cache");
+        let err_home = validate_olean_cache_root(
+            &default,
+            None,
+            Some(d("crate").as_os_str()),
+            Some(home_cache_in_checkout.as_os_str()),
+        )
+        .unwrap_err();
+        assert!(err_home.contains("must not be inside or contain"), "{err_home}");
+
+        if !cfg!(target_os = "macos") {
+            let err_xdg = validate_olean_cache_root(
+                &default,
+                None,
+                Some(outside_home(&ok_root)),
+                Some(d("proof/.cache").as_os_str()),
+            )
+            .unwrap_err();
+            assert!(err_xdg.contains("--proof-dir"), "{err_xdg}");
+        }
+    }
+
+    fn outside_home(dir: &tempfile::TempDir) -> &OsStr {
+        dir.path().as_os_str()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn validate_olean_cache_root_checks_default_env_overlap_and_unsearchable_home() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let inputs = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        fs::create_dir_all(inputs.path().join("crate")).unwrap();
+        fs::write(inputs.path().join("crate/Cargo.toml"), b"").unwrap();
+        let manifest = inputs.path().join("crate/Cargo.toml");
+        let proof = inputs.path().join("proof");
+        fs::create_dir_all(&proof).unwrap();
+
+        let args = parse_verify_args(&[
+            OsStr::new("--manifest-path"),
+            manifest.as_os_str(),
+            OsStr::new("--proof-dir"),
+            proof.as_os_str(),
+        ]);
+
+        // Unrelated cache base outside checkout succeeds even without override.
+        validate_olean_cache_root(&args, None, Some(outside.path().as_os_str()), None).unwrap();
+
+        // `HOME` inside checkout input directory without override is rejected.
+        let err_home = validate_olean_cache_root(
+            &args,
+            None,
+            Some(inputs.path().join("crate").as_os_str()),
+            None,
+        )
+        .unwrap_err();
+        assert!(err_home.contains("manifest directory"), "{err_home}");
+
+        // `--no-cache` bypasses default `XDG_CACHE_HOME` / `HOME` overlap.
+        let no_cache = parse_verify_args(&[
+            OsStr::new("--no-cache"),
+            OsStr::new("--manifest-path"),
+            manifest.as_os_str(),
+            OsStr::new("--proof-dir"),
+            proof.as_os_str(),
+        ]);
+        validate_olean_cache_root(
+            &no_cache,
+            None,
+            Some(inputs.path().join("crate").as_os_str()),
+            Some(inputs.path().join("proof/.cache").as_os_str()),
+        )
+        .unwrap();
+
+        // Ambient unsearchable `$HOME` (e.g. `HOME=/root` for non-root users)
+        // outside the checkout does not fail preflight validation.
+        if unsafe { libc::geteuid() } != 0 {
+            let locked = outside.path().join("locked-home");
+            fs::create_dir_all(&locked).unwrap();
+            fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+            let res = validate_olean_cache_root(
+                &args,
+                None,
+                Some(locked.join("user").as_os_str()),
+                None,
+            );
+            let _ = fs::set_permissions(&locked, fs::Permissions::from_mode(0o700));
+            res.unwrap();
+        }
     }
 
     /// When the working directory contains the per-user cache base (as
@@ -11962,9 +12340,10 @@ mod tests {
 
     /// `--prebuilt-dir` is a clap-level conflict with `--no-cache`, and with
     /// explicit tools (even `--lean`, which bypasses the installed bundle) it
-    /// names the prebuilt directory in use: relative and symlinked-ancestor
-    /// spellings resolve to the real parent while the final component is kept
-    /// verbatim for the cache's own non-symlink root check.
+    /// `--prebuilt-dir` conflicts with `--no-cache`, keeps symlinked ancestors
+    /// verbatim for prebuilt safety checks while resolving them only for
+    /// receipt-out/overwrite protection, and selects the bundle in
+    /// `select_tools_with`.
     #[cfg(unix)]
     #[test]
     fn prebuilt_dir_flag_conflicts_and_selects_bundle() {
@@ -11989,10 +12368,16 @@ mod tests {
         std::os::unix::fs::symlink(&real, dir.path().join("link")).unwrap();
         let canon_real = fs::canonicalize(&real).unwrap();
         let flag = dir.path().join("link/x/../bundle/");
-        assert_eq!(explicit_prebuilt_dir(Some(&flag)).unwrap(), Some(canon_real.join("bundle")));
-        let root_link = dir.path().join("link");
+        let lexical_flag = dir.path().join("link/bundle");
+        assert_eq!(explicit_prebuilt_dir(Some(&flag)).unwrap(), Some(lexical_flag.clone()));
         assert_eq!(
-            explicit_prebuilt_dir(Some(&root_link)).unwrap(),
+            resolved_prebuilt_dir_for_protection(Some(&flag)).unwrap(),
+            Some(canon_real.join("bundle"))
+        );
+        let root_link = dir.path().join("link");
+        assert_eq!(explicit_prebuilt_dir(Some(&root_link)).unwrap(), Some(root_link.clone()));
+        assert_eq!(
+            resolved_prebuilt_dir_for_protection(Some(&root_link)).unwrap(),
             Some(fs::canonicalize(dir.path()).unwrap().join("link"))
         );
         assert_eq!(explicit_prebuilt_dir(None).unwrap(), None);
@@ -12005,7 +12390,7 @@ mod tests {
             true,
         )
         .unwrap_or_else(|e| panic!("explicit tools must succeed: {}", e.detail));
-        assert_eq!(selected.prebuilt_dir, Some(canon_real.join("bundle")));
+        assert_eq!(selected.prebuilt_dir, Some(lexical_flag));
         assert_eq!(selected.lean, Some(PathBuf::from("/tool/lean")));
         let without = select_tools_with(
             Some(Path::new("/tool/capture")),
@@ -12085,6 +12470,251 @@ mod tests {
             d("crate/Cargo.toml").as_os_str(),
         ]);
         validate_prebuilt_dir_root(&args).unwrap();
+
+        // Broad, temporary, or group/world-writable roots fail closed.
+        for bad_path in
+            [Path::new("/"), Path::new("/tmp"), Path::new("/var/tmp"), Path::new("/usr/local")]
+        {
+            let err = check(bad_path).unwrap_err();
+            assert!(err.contains("broad host directory"), "{}: {err}", bad_path.display());
+        }
+
+        // Symlinked ancestors and writable symlink parents must be rejected
+        // up front by preflight before dereferencing.
+        let real_parent = o("real-parent");
+        let real_pb = real_parent.join("prebuilt");
+        fs::create_dir_all(&real_pb).unwrap();
+        fs::write(real_pb.join("manifest.json"), b"{}").unwrap();
+        let sym_parent = o("sym-parent");
+        symlink(&real_parent, &sym_parent).unwrap();
+        let sym_anc_err = check(&sym_parent.join("prebuilt")).unwrap_err();
+        assert!(sym_anc_err.contains("refusing symlink"), "{sym_anc_err}");
+
+        #[cfg(unix)]
+        if unsafe { libc::geteuid() } != 0 {
+            use std::os::unix::fs::PermissionsExt as _;
+
+            let writable_parent = o("writable-sym-parent");
+            fs::create_dir_all(&writable_parent).unwrap();
+            symlink(&real_parent, writable_parent.join("sym")).unwrap();
+            fs::set_permissions(&writable_parent, fs::Permissions::from_mode(0o777)).unwrap();
+            let err = check(&writable_parent.join("sym/prebuilt")).unwrap_err();
+            fs::set_permissions(&writable_parent, fs::Permissions::from_mode(0o755)).unwrap();
+            assert!(
+                err.contains("world- or shared-group-writable") || err.contains("refusing symlink"),
+                "{err}"
+            );
+
+            // Owner/primary-group `umask 0002` modes (`0o775`/`0o664`) succeed
+            // when temp files inherit the caller's primary group.
+            use std::os::unix::fs::MetadataExt as _;
+            let writable_pb = o("writable-pb");
+            fs::create_dir_all(&writable_pb).unwrap();
+            fs::write(writable_pb.join("manifest.json"), b"{}").unwrap();
+            if fs::metadata(&writable_pb).unwrap().gid() == unsafe { libc::getegid() } {
+                fs::set_permissions(&writable_pb, fs::Permissions::from_mode(0o775)).unwrap();
+                fs::set_permissions(
+                    writable_pb.join("manifest.json"),
+                    fs::Permissions::from_mode(0o664),
+                )
+                .unwrap();
+                check(&writable_pb).unwrap();
+            }
+
+            fs::set_permissions(&writable_pb, fs::Permissions::from_mode(0o777)).unwrap();
+            let err = check(&writable_pb).unwrap_err();
+            assert!(err.contains("world- or shared-group-writable"), "{err}");
+
+            fs::set_permissions(&writable_pb, fs::Permissions::from_mode(0o755)).unwrap();
+            fs::set_permissions(
+                writable_pb.join("manifest.json"),
+                fs::Permissions::from_mode(0o666),
+            )
+            .unwrap();
+            let err = check(&writable_pb).unwrap_err();
+            assert!(err.contains("world- or shared-group-writable"), "{err}");
+        }
+    }
+
+    #[cfg(all(unix, feature = "setup"))]
+    #[test]
+    fn implicit_bundle_prebuilt_discovery_enforces_symlinks_permissions_and_overlap() {
+        use std::os::unix::fs::{PermissionsExt as _, symlink};
+
+        let outside = tempfile::tempdir().unwrap();
+        let checkout = tempfile::tempdir().unwrap();
+        let out = fs::canonicalize(outside.path()).unwrap();
+        let chk = fs::canonicalize(checkout.path()).unwrap();
+        fs::create_dir_all(chk.join("crate")).unwrap();
+        fs::write(chk.join("crate/Cargo.toml"), b"").unwrap();
+        let args = parse_verify_args(&[
+            OsStr::new("--manifest-path"),
+            chk.join("crate/Cargo.toml").as_os_str(),
+            OsStr::new("--proof-dir"),
+            chk.join("proof").as_os_str(),
+        ]);
+
+        // Absent `share/anneal/prebuilt` in minimal bundle resolves cleanly to
+        // None even when `bundle_root` carries broad write bits.
+        let minimal_root = out.join("tc/minimal");
+        fs::create_dir_all(&minimal_root).unwrap();
+        if unsafe { libc::geteuid() } != 0 {
+            fs::set_permissions(&minimal_root, fs::Permissions::from_mode(0o777)).unwrap();
+        }
+        assert_eq!(
+            validate_installed_bundle_prebuilt_path(&minimal_root.join("share/anneal/prebuilt"))
+                .unwrap(),
+            None
+        );
+        if unsafe { libc::geteuid() } != 0 {
+            fs::set_permissions(&minimal_root, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+
+        // Symlink inside `share/anneal/prebuilt` fails closed.
+        let sym_bundle_root = out.join("tc/sym-bundle");
+        let real_share = out.join("real-share");
+        fs::create_dir_all(&sym_bundle_root).unwrap();
+        fs::create_dir_all(real_share.join("anneal/prebuilt")).unwrap();
+        symlink(&real_share, sym_bundle_root.join("share")).unwrap();
+        let sym_err =
+            validate_installed_bundle_prebuilt_path(&sym_bundle_root.join("share/anneal/prebuilt"))
+                .unwrap_err();
+        assert!(sym_err.contains("refusing symlink"), "{sym_err}");
+
+        // Valid installed bundle outside checkout (including `umask 0002`
+        // `0o775`/`0o664` owner/primary-group modes) succeeds.
+        use std::os::unix::fs::MetadataExt as _;
+        let good_root = out.join("cache/anneal/toolchain/good");
+        let good_pb = good_root.join("share/anneal/prebuilt");
+        fs::create_dir_all(&good_pb).unwrap();
+        fs::write(good_pb.join("manifest.json"), b"{}").unwrap();
+        if fs::metadata(&good_pb).unwrap().gid() == unsafe { libc::getegid() } {
+            fs::set_permissions(&good_pb, fs::Permissions::from_mode(0o775)).unwrap();
+            fs::set_permissions(good_pb.join("manifest.json"), fs::Permissions::from_mode(0o664))
+                .unwrap();
+        }
+        assert_eq!(
+            validate_installed_bundle_prebuilt_path(&good_pb).unwrap(),
+            Some(ValidatedInstalledPrebuilt { lexical: good_pb.clone(), resolved: good_pb.clone() })
+        );
+        validate_implicit_prebuilt_dir_root(
+            &args,
+            &good_pb,
+            &good_pb,
+            Some(out.as_os_str()),
+            Some(out.join("cache").as_os_str()),
+        )
+        .unwrap();
+
+        // Installed bundle reached through a symlinked ancestor at or above
+        // the per-user cache base (such as `/home -> var/home` or a symlinked
+        // `~/.cache`) preserves its lexical path for overlap checks, resolves
+        // to the canonical path, and passes preflight when ancestors are safe.
+        let sym_cache = out.join("sym-cache");
+        symlink(out.join("cache"), &sym_cache).unwrap();
+        let sym_anc_pb = sym_cache.join("anneal/toolchain/good/share/anneal/prebuilt");
+        let validated_sym_anc = validate_installed_bundle_prebuilt_path(&sym_anc_pb).unwrap();
+        assert_eq!(
+            validated_sym_anc,
+            Some(ValidatedInstalledPrebuilt {
+                lexical: sym_anc_pb.clone(),
+                resolved: good_pb.clone(),
+            })
+        );
+        let validated_sym_anc = validated_sym_anc.unwrap();
+        validate_implicit_prebuilt_dir_root(
+            &args,
+            &validated_sym_anc.lexical,
+            &validated_sym_anc.resolved,
+            Some(out.as_os_str()),
+            Some(sym_cache.as_os_str()),
+        )
+        .unwrap();
+
+        // Symlinked `XDG_CACHE_HOME` inside a checkout input directory pointing
+        // to a clean outside cache still fails checkout-overlap via its lexical
+        // spelling.
+        let chk_sym_cache = chk.join("crate/.cache");
+        symlink(out.join("cache"), &chk_sym_cache).unwrap();
+        let chk_sym_pb = chk_sym_cache.join("anneal/toolchain/good/share/anneal/prebuilt");
+        let chk_sym_validated = validate_installed_bundle_prebuilt_path(&chk_sym_pb)
+            .unwrap()
+            .unwrap();
+        let chk_sym_err = validate_implicit_prebuilt_dir_root(
+            &args,
+            &chk_sym_validated.lexical,
+            &chk_sym_validated.resolved,
+            Some(out.as_os_str()),
+            Some(chk_sym_cache.as_os_str()),
+        )
+        .unwrap_err();
+        assert!(chk_sym_err.contains("must not be inside or contain"), "{chk_sym_err}");
+
+        // Symlinks inside `<cache_base>/anneal/toolchain/...` still fail
+        // closed.
+        let sym_anneal_base = out.join("sym-anneal-base/anneal");
+        fs::create_dir_all(&sym_anneal_base).unwrap();
+        symlink(out.join("cache/anneal/toolchain"), sym_anneal_base.join("toolchain")).unwrap();
+        let sym_tc_pb = sym_anneal_base.join("toolchain/good/share/anneal/prebuilt");
+        let sym_tc_err = validate_installed_bundle_prebuilt_path(&sym_tc_pb).unwrap_err();
+        assert!(sym_tc_err.contains("refusing symlink"), "{sym_tc_err}");
+
+        let sym_cache_root = out.join("sym-anneal-root");
+        fs::create_dir_all(&sym_cache_root).unwrap();
+        symlink(out.join("cache/anneal"), sym_cache_root.join("anneal")).unwrap();
+        let sym_anneal_pb = sym_cache_root.join("anneal/toolchain/good/share/anneal/prebuilt");
+        let sym_anneal_err = validate_installed_bundle_prebuilt_path(&sym_anneal_pb).unwrap_err();
+        assert!(sym_anneal_err.contains("refusing symlink"), "{sym_anneal_err}");
+
+        // Implicit bundle overlapping checkout inputs fails closed.
+        let overlap_pb = chk.join("crate/bundle/share/anneal/prebuilt");
+        fs::create_dir_all(&overlap_pb).unwrap();
+        fs::write(overlap_pb.join("manifest.json"), b"{}").unwrap();
+        let overlap_err = validate_implicit_prebuilt_dir_root(
+            &args,
+            &overlap_pb,
+            &overlap_pb,
+            Some(out.as_os_str()),
+            Some(chk.join("crate/.cache").as_os_str()),
+        )
+        .unwrap_err();
+        assert!(overlap_err.contains("must not be inside or contain"), "{overlap_err}");
+
+        // World-writable bundle component, world-writable lexical ancestor
+        // before a symlinked cache base, and multi-hop symlink chain traversing
+        // a world-writable directory are all rejected.
+        if unsafe { libc::geteuid() } != 0 {
+            let bad_root = out.join("tc/writable-bundle");
+            let bad_pb = bad_root.join("share/anneal/prebuilt");
+            fs::create_dir_all(&bad_pb).unwrap();
+            fs::write(bad_pb.join("manifest.json"), b"{}").unwrap();
+            fs::set_permissions(&bad_pb, fs::Permissions::from_mode(0o777)).unwrap();
+            let err = validate_installed_bundle_prebuilt_path(&bad_pb).unwrap_err();
+            assert!(err.contains("world- or shared-group-writable"), "{err}");
+            fs::set_permissions(&bad_pb, fs::Permissions::from_mode(0o755)).unwrap();
+
+            let writable_parent = out.join("writable-parent");
+            fs::create_dir_all(&writable_parent).unwrap();
+            let sym_under_writable = writable_parent.join("sym-cache");
+            symlink(out.join("cache"), &sym_under_writable).unwrap();
+            fs::set_permissions(&writable_parent, fs::Permissions::from_mode(0o777)).unwrap();
+            let lex_err = validate_installed_bundle_prebuilt_path(
+                &sym_under_writable.join("anneal/toolchain/good/share/anneal/prebuilt"),
+            )
+            .unwrap_err();
+            assert!(lex_err.contains("world- or shared-group-writable"), "{lex_err}");
+
+            // Multi-hop symlink chain: clean dir -> symlink inside 0o777 dir ->
+            // clean outside cache.
+            let hop1 = out.join("hop1-cache");
+            symlink(&sym_under_writable, &hop1).unwrap();
+            let hop_err = validate_installed_bundle_prebuilt_path(
+                &hop1.join("anneal/toolchain/good/share/anneal/prebuilt"),
+            )
+            .unwrap_err();
+            assert!(hop_err.contains("world- or shared-group-writable"), "{hop_err}");
+            fs::set_permissions(&writable_parent, fs::Permissions::from_mode(0o755)).unwrap();
+        }
     }
 
     #[test]
@@ -14407,9 +15037,15 @@ mod tests {
         .unwrap()
         .verify;
         let prepared_t1 = load_and_validate_batch(&args_t1, &batch_manifest).unwrap();
-        let err_t1 =
-            validate_batch_cache_and_prebuilt_roots(&args_t1, &prepared_t1.units, None, None, None)
-                .expect_err("cache inside batch manifest dir must be rejected");
+        let err_t1 = validate_batch_cache_and_prebuilt_roots(
+            &args_t1,
+            &prepared_t1.units,
+            None,
+            None,
+            None,
+            None,
+        )
+        .expect_err("cache inside batch manifest dir must be rejected");
         assert!(err_t1.contains("batch manifest directory"), "{err_t1}");
 
         // Trigger 2: `--olean-cache-dir` / `--prebuilt-dir` inside unit 2's
@@ -14433,6 +15069,7 @@ mod tests {
         let err_t2_cache = validate_batch_cache_and_prebuilt_roots(
             &args_t2_cache,
             &prepared_t2.units,
+            None,
             None,
             None,
             None,
@@ -14513,8 +15150,56 @@ mod tests {
             None,
             Some(cwd.as_os_str()),
             None,
+            None,
         )
         .expect("explicit cache under user cache base inside cwd must be accepted in batch mode");
+
+        // Trigger 4: An implicitly discovered installed omnibus bundle whose
+        // `share/anneal/prebuilt` overlaps `args.batch`'s directory or unit 2's
+        // checkout must fail up front even when `--olean-cache-dir` points
+        // outside all checkouts.
+        #[cfg(feature = "setup")]
+        {
+            let outside_cache = tempfile::tempdir().unwrap();
+            let args_t4 = Wrapper::try_parse_from([
+                OsStr::new("verify"),
+                OsStr::new("--batch"),
+                batch_manifest.as_os_str(),
+                OsStr::new("--olean-cache-dir"),
+                outside_cache.path().as_os_str(),
+            ])
+            .unwrap()
+            .verify;
+            let prepared_t4 = load_and_validate_batch(&args_t4, &batch_manifest).unwrap();
+
+            let batch_pb = batch_repo.join("installed-in-batch/share/anneal/prebuilt");
+            fs::create_dir_all(&batch_pb).unwrap();
+            fs::write(batch_pb.join("manifest.json"), b"{}").unwrap();
+            let err_batch = validate_batch_cache_and_prebuilt_roots(
+                &args_t4,
+                &prepared_t4.units,
+                None,
+                None,
+                None,
+                Some(&batch_pb),
+            )
+            .expect_err("implicit prebuilt inside batch manifest dir must be rejected up front");
+            assert!(err_batch.contains("batch manifest directory"), "{err_batch}");
+
+            let u2_pb = untrusted_unit_dir.join("installed-in-u2/share/anneal/prebuilt");
+            fs::create_dir_all(&u2_pb).unwrap();
+            fs::write(u2_pb.join("manifest.json"), b"{}").unwrap();
+            let err_u2 = validate_batch_cache_and_prebuilt_roots(
+                &args_t4,
+                &prepared_t4.units,
+                None,
+                None,
+                None,
+                Some(&u2_pb),
+            )
+            .expect_err("implicit prebuilt inside unit 2 checkout must be rejected up front");
+            assert!(err_u2.contains("batch unit `u2`"), "{err_u2}");
+        }
     }
 
     #[test]

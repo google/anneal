@@ -71,6 +71,7 @@ pub(super) fn lean_session_prepare_stages_non_store_lean_and_capture_against_pos
         cli: None,
         capture: Some(cap_bin.clone()),
         auditor: None,
+        prebuilt_dir: None,
         has_ndjson_quorum_tools: false,
     };
     let session =

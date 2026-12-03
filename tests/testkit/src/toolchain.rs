@@ -51,6 +51,9 @@ pub struct ToolchainEnv {
     pub lean: PathBuf,
     pub lean_bin_dir: PathBuf,
     pub sysroot: PathBuf,
+    /// Canonical `share/anneal/prebuilt` directory when `lean` lives inside an
+    /// installed/staged omnibus bundle carrying a prebuilt `.olean` manifest.
+    pub prebuilt_dir: Option<PathBuf>,
     /// `true` when `lean_bin_dir` bundles `leanexport`, `nanoda_bin`, and
     /// `con-ron` for multi-kernel NDJSON quorum verification.
     pub has_ndjson_quorum_tools: bool,
@@ -153,6 +156,9 @@ impl ToolchainEnv {
             &get_env,
             install_root_for_fallback.as_deref(),
         )?;
+        let prebuilt_dir = install_root_for_fallback
+            .as_deref()
+            .and_then(|root| discover_prebuilt_dir_in_root(root, &lean));
 
         Ok(Self {
             cli,
@@ -161,6 +167,7 @@ impl ToolchainEnv {
             lean,
             lean_bin_dir,
             sysroot,
+            prebuilt_dir,
             has_ndjson_quorum_tools,
         })
     }
@@ -195,6 +202,39 @@ impl ToolchainEnv {
 pub fn default_lean_path() -> TestResult<PathBuf> {
     let get_env = |k: &str| std::env::var_os(k);
     resolve_lean_with_env(&get_env, None)
+}
+
+/// Return `<install_root>/share/anneal/prebuilt` when `lean` resides inside
+/// `install_root` and `share/anneal/prebuilt/manifest.json` exists.
+fn discover_prebuilt_dir_in_root(install_root: &Path, lean: &Path) -> Option<PathBuf> {
+    let canon_root = canonical_dir(install_root, "install_root").ok()?;
+    let canon_lean = fs::canonicalize(lean).ok()?;
+    if !canon_lean.starts_with(&canon_root) {
+        return None;
+    }
+    let cand = canon_root.join("share/anneal/prebuilt");
+    if cand.join("manifest.json").is_file() {
+        canonical_dir(&cand, "prebuilt_dir").ok()
+    } else {
+        None
+    }
+}
+
+/// Return `ANNEAL_TEST_INSTALL_ROOT/share/anneal/prebuilt` when `lean` resides
+/// inside `ANNEAL_TEST_INSTALL_ROOT` and its prebuilt manifest exists.
+pub fn default_prebuilt_dir_for_lean(lean: &Path) -> Option<PathBuf> {
+    let root = std::env::var_os("ANNEAL_TEST_INSTALL_ROOT")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)?;
+    discover_prebuilt_dir_in_root(&root, lean)
+}
+
+/// Return `ANNEAL_TEST_INSTALL_ROOT/share/anneal/prebuilt` when the default
+/// Lean binary resolves inside `ANNEAL_TEST_INSTALL_ROOT` and its prebuilt
+/// manifest exists.
+pub fn default_prebuilt_dir() -> Option<PathBuf> {
+    let lean = default_lean_path().ok()?;
+    default_prebuilt_dir_for_lean(&lean)
 }
 
 /// Resolve the pinned Rust compiler sysroot (`nightly-2026-05-31`) from
@@ -770,5 +810,57 @@ mod tests {
                 format!("ran-from:{}", expected_cargo_home.display())
             );
         }
+    }
+
+    #[test]
+    fn resolve_discovers_prebuilt_dir_only_when_lean_is_inside_install_root() {
+        let dir = tempfile::tempdir().unwrap();
+        let install_root = dir.path().join("install");
+        let capture_in_bundle = install_root.join("bin/anneal-rustc-capture");
+        let lean_in_bundle = install_root.join("lean/bin/lean");
+        let prebuilt = install_root.join("share/anneal/prebuilt");
+        let sysroot = install_root.join("rust");
+        let outside_lean = dir.path().join("other/bin/lean");
+        fs::create_dir_all(capture_in_bundle.parent().unwrap()).unwrap();
+        fs::create_dir_all(lean_in_bundle.parent().unwrap()).unwrap();
+        fs::create_dir_all(&prebuilt).unwrap();
+        fs::create_dir_all(sysroot.join("lib")).unwrap();
+        fs::create_dir_all(outside_lean.parent().unwrap()).unwrap();
+        fs::write(&capture_in_bundle, b"").unwrap();
+        fs::write(&lean_in_bundle, b"").unwrap();
+        fs::write(&outside_lean, b"").unwrap();
+        fs::write(prebuilt.join("manifest.json"), b"{}").unwrap();
+
+        let env_in_bundle = ToolchainEnv::resolve_with_env(
+            ToolchainMode::WorkspaceBuild {
+                cli_bin: None,
+                capture_bin: None,
+                auditor_bin: None,
+            },
+            |k| match k {
+                "ANNEAL_TEST_INSTALL_ROOT" => Some(install_root.as_os_str().to_os_string()),
+                _ => None,
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            env_in_bundle.prebuilt_dir,
+            Some(fs::canonicalize(&prebuilt).unwrap())
+        );
+
+        let env_outside_lean = ToolchainEnv::resolve_with_env(
+            ToolchainMode::WorkspaceBuild {
+                cli_bin: None,
+                capture_bin: None,
+                auditor_bin: None,
+            },
+            |k| match k {
+                "ANNEAL_TEST_INSTALL_ROOT" => Some(install_root.as_os_str().to_os_string()),
+                "ANNEAL_LEAN" => Some(outside_lean.as_os_str().to_os_string()),
+                _ => None,
+            },
+        )
+        .unwrap();
+        assert_eq!(env_outside_lean.prebuilt_dir, None);
     }
 }

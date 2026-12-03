@@ -89,6 +89,7 @@ exit 1
             cargo_anneal::Checker::new_with_env(&root, Some(&lean), env_vars.clone()).unwrap();
         checker.set_allow_unpinned_lean(true);
         checker.set_sandbox_mode(cargo_anneal::SandboxMode::Unsandboxed);
+        checker.set_use_olean_cache(true);
         checker.set_prebuilt_olean_dir(Some(prebuilt.clone()));
         checker.tool_admission().unwrap();
         let err = checker
@@ -135,6 +136,7 @@ exit 1
         cargo_anneal::Checker::new_with_env(&root, Some(&lean), env_vars.clone()).unwrap();
     no_rebuild.set_allow_unpinned_lean(true);
     no_rebuild.set_sandbox_mode(cargo_anneal::SandboxMode::Unsandboxed);
+    no_rebuild.set_use_olean_cache(true);
     no_rebuild.set_prebuilt_olean_dir(Some(prebuilt.clone()));
     no_rebuild.set_no_rebuild_bundled(true);
     no_rebuild.tool_admission().unwrap();
@@ -152,6 +154,7 @@ exit 1
         cargo_anneal::Checker::new_with_env(&root, Some(&lean), env_vars).unwrap();
     default_checker.set_allow_unpinned_lean(true);
     default_checker.set_sandbox_mode(cargo_anneal::SandboxMode::Unsandboxed);
+    default_checker.set_use_olean_cache(true);
     default_checker.set_prebuilt_olean_dir(Some(prebuilt));
     default_checker.tool_admission().unwrap();
     default_checker

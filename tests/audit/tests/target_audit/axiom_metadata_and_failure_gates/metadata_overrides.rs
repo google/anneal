@@ -77,7 +77,7 @@ fn rejects_authored_export_init_and_builtin_init_metadata() {
     );
     let clean_spec = "import Model\ndef Spec.specs (p : BitVec 8) : Prop := BitVec.and p p = p\n";
     f_ok.set("Spec", TargetRole::Specification, clean_spec);
-    let mut chk = cargo_anneal::Checker::new(&f_ok.root, None).unwrap();
+    let mut chk = f_ok.cargo_checker();
     chk.set_allow_unpinned_lean(true);
     let report = chk.run_target(&f_ok.request).unwrap();
     assert_eq!(report["replay"], true);

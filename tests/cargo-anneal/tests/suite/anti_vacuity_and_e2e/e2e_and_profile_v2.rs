@@ -134,8 +134,11 @@ fn onboarding_init_and_diagnostic_hints_e2e() {
         "init --standalone failed:\n{}",
         String::from_utf8_lossy(&init_out.stderr)
     );
-    let pass_inv =
+    let mut pass_inv =
         verify_invocation(&[OsStr::new("--request"), standalone.join("request.json").as_os_str()]);
+    if let Some(pb) = &workspace_tools().prebuilt_dir {
+        pass_inv = pass_inv.arg("--prebuilt-dir").arg(pb);
+    }
     let pass_raw = staged.exec(&pass_inv).unwrap();
     assert_outcome_exit(&pass_raw.process, 0).unwrap();
     let pass_stdout = String::from_utf8_lossy(&pass_raw.process.stdout);
@@ -184,7 +187,7 @@ fn onboarding_init_and_diagnostic_hints_e2e() {
     assert!(cargo_init.status.success());
 
     let proof_dir = krate.join("proof");
-    let hole_inv = with_host_cargo_env(
+    let mut hole_inv = with_host_cargo_env(
         &staged,
         verify_invocation(&[
             OsStr::new("--manifest-path"),
@@ -193,6 +196,9 @@ fn onboarding_init_and_diagnostic_hints_e2e() {
             proof_dir.as_os_str(),
         ]),
     );
+    if let Some(pb) = &workspace_tools().prebuilt_dir {
+        hole_inv = hole_inv.arg("--prebuilt-dir").arg(pb);
+    }
     let hole_out = staged.exec(&hole_inv).unwrap().process;
     assert_outcome_exit(&hole_out, 1).unwrap();
     let hole_receipt: Value = serde_json::from_slice(&hole_out.stdout).unwrap();

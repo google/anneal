@@ -184,6 +184,7 @@ pub(super) fn apply_lean_tool_env_strips_ambient_paths_and_rejects_poisoned_lean
         cli: None,
         capture: Some(fake_cap.clone()),
         auditor: None,
+        prebuilt_dir: None,
         has_ndjson_quorum_tools: false,
     };
     let err_prep_tmp = LeanSession::prepare_at(

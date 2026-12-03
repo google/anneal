@@ -68,6 +68,10 @@ def _require_ci_lib():
 # A compiler crash or timeout must retain logs and never count as rejection.
 def verification(arguments, request, artifacts, log_prefix, expected):
     ci_lib = _require_ci_lib()
+    prebuilt_dir = getattr(arguments, "prebuilt_dir", None)
+    extra_flags = (
+        ("--prebuilt-dir", str(prebuilt_dir)) if prebuilt_dir is not None else ()
+    )
     proc, output = ci_lib.run_cargo_anneal_verify(
         cli=arguments.cli,
         request_path=request,
@@ -76,6 +80,7 @@ def verification(arguments, request, artifacts, log_prefix, expected):
         sysroot=arguments.sysroot,
         lean=arguments.lean,
         artifacts_dir=artifacts,
+        extra_flags=extra_flags,
         timeout=600.0,
         log_prefix=log_prefix,
         label=log_prefix.name,
@@ -297,6 +302,11 @@ def main():
     )
     for name in ("cli", "capture", "sysroot", "lean"):
         parser.add_argument(f"--{name}", type=Path)
+    parser.add_argument(
+        "--prebuilt-dir",
+        type=Path,
+        help="Optional prebuilt .olean bundle directory forwarded to cargo-anneal verify",
+    )
     arguments = parser.parse_args()
     if arguments.fetch_only is not None:
         if arguments.source_dir is not None:
@@ -309,7 +319,7 @@ def main():
         if getattr(arguments, req) is None:
             parser.error(f"the following arguments are required: --{req}")
     ensure_local_binaries(arguments)
-    for name in ["cli", "capture", "sysroot", "lean", "source_dir"]:
+    for name in ["cli", "capture", "sysroot", "lean", "source_dir", "prebuilt_dir"]:
         path = getattr(arguments, name)
         if path is not None:
             setattr(arguments, name, path.resolve(strict=True))

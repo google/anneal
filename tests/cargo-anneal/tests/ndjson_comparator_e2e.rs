@@ -435,6 +435,10 @@ fn new_v435_checker(lean: &Path) -> Checker {
     let mut checker = Checker::new(&repo_root(), Some(lean)).expect("create checker");
     checker.set_allow_unpinned_lean(true);
     checker.set_sandbox_mode(SandboxMode::PreferBwrapOrLandlock);
+    checker.set_use_olean_cache(true);
+    if let Some(pb) = anneal_testkit::default_prebuilt_dir_for_lean(lean) {
+        checker.set_prebuilt_olean_dir(Some(pb));
+    }
     checker
 }
 
@@ -450,6 +454,10 @@ fn new_pinned_v435_checker(lean: &Path) -> Option<Checker> {
     }
     let mut checker = Checker::new(&repo_root(), Some(lean)).expect("create checker");
     checker.set_sandbox_mode(SandboxMode::PreferBwrapOrLandlock);
+    checker.set_use_olean_cache(true);
+    if let Some(pb) = anneal_testkit::default_prebuilt_dir_for_lean(lean) {
+        checker.set_prebuilt_olean_dir(Some(pb));
+    }
     Some(checker)
 }
 

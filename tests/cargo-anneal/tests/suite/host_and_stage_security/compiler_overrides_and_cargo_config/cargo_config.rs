@@ -85,6 +85,31 @@ fn verifies_under_hostile_environment_and_cargo_configs() {
 
     let manifest = subject.join("Cargo.toml");
     let lean_dir = work.join("lean");
+    let mut overlap_inv = with_host_cargo_env(
+        &staged,
+        verify_invocation(&[
+            OsStr::new("--manifest-path"),
+            manifest.as_os_str(),
+            OsStr::new("--proof-dir"),
+            lean_dir.as_os_str(),
+        ]),
+    );
+    if cfg!(target_os = "macos") {
+        overlap_inv = overlap_inv.env("HOME", &lean_dir);
+    } else {
+        overlap_inv = overlap_inv.env("XDG_CACHE_HOME", work);
+    }
+    let overlap_res = run_verify_inv(&staged, &overlap_inv);
+    expect_failed(
+        &overlap_res,
+        2,
+        "tool_failed",
+        Some("olean-cache"),
+        "must not be inside or contain",
+    );
+
+    let clean_cache = staged.root_dir().join("clean-xdg-cache");
+    fs::create_dir_all(&clean_cache).unwrap();
     let inv = with_host_cargo_env(
         &staged,
         verify_invocation(&[
@@ -94,7 +119,7 @@ fn verifies_under_hostile_environment_and_cargo_configs() {
             lean_dir.as_os_str(),
         ]),
     )
-    .env("XDG_CACHE_HOME", work)
+    .env("XDG_CACHE_HOME", &clean_cache)
     .env("RUSTC", "/nonexistent/rustc")
     .env("RUSTC_WRAPPER", "/nonexistent/wrapper")
     .env("RUSTC_WORKSPACE_WRAPPER", "/nonexistent/ws-wrapper")

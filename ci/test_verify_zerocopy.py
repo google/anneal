@@ -5275,6 +5275,98 @@ impl NeverTrait for ! {
             finally:
                 verify_zerocopy.anneal_ci_lib.run_cargo_anneal_verify_batch = orig
 
+    def test_prebuilt_dir_forwarded_to_verify_and_batch(self):
+        from types import SimpleNamespace
+        import subprocess
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve(strict=True)
+            u1 = root / "01_unit_a"
+            u1.mkdir()
+            (u1 / "request.json").write_text("{}\n", encoding="utf-8")
+            pb = root / "prebuilt"
+            pb.mkdir()
+            work_dir = root / "work"
+            work_dir.mkdir()
+            args = SimpleNamespace(
+                cli=root / "cargo-anneal",
+                capture=root / "capture",
+                sysroot=root / "sysroot",
+                lean=root / "lean",
+                prebuilt_dir=pb,
+                timeout=30,
+            )
+            req = {
+                "_unit_expected": {
+                    "profile": 1,
+                    "scope": {"roots": ["util::macros::__unsafe"], "instantiations": []},
+                }
+            }
+            seen_single = []
+            seen_batch = []
+
+            def fake_single(**kwargs):
+                seen_single.append(tuple(kwargs["extra_flags"]))
+                return (
+                    subprocess.CompletedProcess(["cargo-anneal"], 0, stdout="", stderr=""),
+                    make_receipt(),
+                )
+
+            def fake_batch(**kwargs):
+                seen_batch.append(tuple(kwargs["extra_flags"]))
+                manifest = json.loads(
+                    kwargs["batch_manifest"].read_text(encoding="utf-8")
+                )
+                entry = manifest["units"][0]
+                rec = make_receipt()
+                Path(entry["receipt_out"]).write_text(
+                    json.dumps(rec) + "\n", encoding="utf-8"
+                )
+                return (
+                    subprocess.CompletedProcess(["cargo-anneal"], 0, stdout="", stderr=""),
+                    {
+                        "schema_version": 1,
+                        "mode": "batch",
+                        "batch_jobs": kwargs["batch_jobs"],
+                        "unit_count": 1,
+                        "passed_count": 1,
+                        "failed_count": 0,
+                        "elapsed_ms": 10,
+                        "units": [
+                            {
+                                "id": entry["id"],
+                                "exit_code": 0,
+                                "status": rec["status"],
+                                "receipt": rec,
+                                "stderr": "",
+                            }
+                        ],
+                    },
+                )
+
+            with (
+                mock.patch.object(
+                    verify_zerocopy.anneal_ci_lib,
+                    "run_cargo_anneal_verify",
+                    side_effect=fake_single,
+                ),
+                mock.patch.object(
+                    verify_zerocopy.anneal_ci_lib,
+                    "run_cargo_anneal_verify_batch",
+                    side_effect=fake_batch,
+                ),
+                mock.patch.object(
+                    verify_zerocopy,
+                    "validate_unit_receipt",
+                    side_effect=lambda _u, _rc, rec, _req, **_kw: rec,
+                ),
+            ):
+                verify_zerocopy.verify_unit(args, u1, req, work_dir)
+                verify_zerocopy.verify_units_batch(args, [(u1, req)], work_dir, 1)
+
+            self.assertEqual(seen_single, [("--prebuilt-dir", str(pb))])
+            self.assertEqual(seen_batch, [("--prebuilt-dir", str(pb))])
+
 
 if __name__ == "__main__":
     unittest.main()

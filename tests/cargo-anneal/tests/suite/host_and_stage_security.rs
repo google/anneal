@@ -50,7 +50,7 @@ fn fast_check_passes_elaboration_and_skips_receipt_end_to_end() {
     let tools = crate::helpers::workspace_tools();
     let cli = tools.cli.as_deref().expect("workspace cli binary");
     let capture = tools.capture.as_deref().expect("workspace capture binary");
-    let inv = with_host_cargo_env(
+    let mut inv = with_host_cargo_env(
         &staged,
         anneal_testkit::Invocation::new(cli, &["verify", "--fast-check", "--format", "auto"])
             .arg("--capture")
@@ -64,6 +64,9 @@ fn fast_check_passes_elaboration_and_skips_receipt_end_to_end() {
             .arg("--proof-dir")
             .arg(&lean_dir),
     );
+    if let Some(pb) = &tools.prebuilt_dir {
+        inv = inv.arg("--prebuilt-dir").arg(pb);
+    }
     let run = staged.exec(&inv).expect("execute cargo-anneal verify --fast-check");
     run.process.expect_code(3).unwrap();
     let stdout = String::from_utf8_lossy(&run.process.stdout);
@@ -113,6 +116,12 @@ fn fast_check_enforces_conflicts_card_variants_and_capture_failure() {
             .arg(&tools.lean)
             .arg("--sysroot")
             .arg(&tools.sysroot);
+        if !extra.contains(&"--no-cache")
+            && !extra.contains(&"--prebuilt-dir")
+            && let Some(pb) = &tools.prebuilt_dir
+        {
+            inv = inv.arg("--prebuilt-dir").arg(pb);
+        }
         for a in extra {
             inv = inv.arg(a);
         }

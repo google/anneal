@@ -504,6 +504,78 @@ impl Pop {
             warm_cache: warm.clone(),
             prebuilt_dir: pb.clone(),
         };
+        // Fast path under CI / installed bundles: seed bundled entries except
+        // `Anneal.MirWp.Core` directly from `workspace_tools().prebuilt_dir`,
+        // then compile only `Anneal.MirWp.Core` into the private `warm` disk
+        // cache so its real Merkle-keyed disk entry exists for poisoning checks
+        // without cold-compiling the entire `Trusted.*` / inspector DAG.
+        if let Some(sys_pb) = &workspace_tools().prebuilt_dir
+            && let Ok(raw_manifest) = fs::read(sys_pb.join("manifest.json"))
+            && let Ok(parsed) = serde_json::from_slice::<Value>(&raw_manifest)
+            && let Some(sys_entries) = parsed.get("entries").and_then(Value::as_array)
+            && sys_entries.iter().any(|e| e["module"] == "Trusted.MirSemantics")
+        {
+            let seed_pb = ctx.staged.root_dir().join("seed-pb");
+            fs::create_dir_all(&seed_pb).unwrap();
+            let mut entries = Vec::new();
+            for entry in sys_entries {
+                if entry["module"] == "Anneal.MirWp.Core" {
+                    continue;
+                }
+                for pt in entry["parts"].as_array().unwrap() {
+                    let rel = pt["path"].as_str().unwrap();
+                    let src = sys_pb.join(rel);
+                    for dst_root in [&seed_pb, &pb] {
+                        let dst = dst_root.join(rel);
+                        if let Some(parent) = dst.parent() {
+                            fs::create_dir_all(parent).unwrap();
+                        }
+                        fs::copy(&src, &dst).unwrap();
+                    }
+                }
+                entries.push(entry.clone());
+            }
+            fs::write(
+                seed_pb.join("manifest.json"),
+                serde_json::to_vec(&json!({"schema_version": 2, "entries": entries})).unwrap(),
+            )
+            .unwrap();
+            ctx.ok(Some(&warm), Some(&seed_pb), false);
+            let mut mir_wp_core: Option<Value> = None;
+            for dir_ent in fs::read_dir(warm.join("v2")).unwrap() {
+                let dir_ent = dir_ent.unwrap();
+                if !dir_ent.file_type().unwrap().is_dir() {
+                    continue;
+                }
+                let meta_path = dir_ent.path().join("metadata.json");
+                let Ok(raw) = fs::read(&meta_path) else {
+                    continue;
+                };
+                let meta: Value = serde_json::from_slice(&raw).unwrap();
+                if meta["input"]["module"] != "Anneal.MirWp.Core" {
+                    continue;
+                }
+                let key = dir_ent.file_name().to_string_lossy().into_owned();
+                fs::create_dir_all(pb.join(&key)).unwrap();
+                let mut parts = Vec::new();
+                for pt in meta["parts"].as_array().unwrap() {
+                    let s = pt["path"].as_str().unwrap();
+                    let dst = format!("{key}/{s}");
+                    fs::copy(dir_ent.path().join(s), pb.join(&dst)).unwrap();
+                    parts.push(json!({"suffix": pt["suffix"], "path": dst, "sha256": pt["sha256"]}));
+                }
+                let mut e = meta["input"].as_object().unwrap().clone();
+                e.insert("parts".into(), Value::Array(parts));
+                mir_wp_core = Some(Value::Object(e));
+                break;
+            }
+            entries.push(
+                mir_wp_core.expect("warming with seed_pb must compile Anneal.MirWp.Core into warm"),
+            );
+            ctx.write(&entries);
+            return (ctx, entries);
+        }
+
         let shared = anneal_testkit::SharedOleanCache::shared().ok();
         let warm_src = shared.as_ref().map(|c| c.olean_cache_dir()).unwrap_or(&warm);
         ctx.ok(Some(warm_src), Some(&ep), false);
@@ -779,6 +851,23 @@ fn populated_prebuilt_supports_readonly_no_cache_and_precedes_disk() {
         &entries.into_iter().filter(|e| e["module"] != "Anneal.MirWp.Core").collect::<Vec<_>>(),
     );
     ctx.fail(&ctx.staged.root_dir().join("empty"), true, "--no-rebuild-bundled");
+
+    // Pre-existing `0o500` cache root and `0o500` `v2` dir degrade cleanly on
+    // store without failing verification with exit code 2.
+    #[cfg(unix)]
+    if unsafe { libc::geteuid() } != 0 {
+        let ro_root = ctx.staged.root_dir().join("ro-cache-root");
+        fs::create_dir_all(&ro_root).unwrap();
+        chmod(&ro_root, "500");
+        ctx.ok(Some(&ro_root), None, false);
+        chmod(&ro_root, "700");
+
+        let ro_v2 = ctx.staged.root_dir().join("ro-cache-v2");
+        fs::create_dir_all(ro_v2.join("v2")).unwrap();
+        chmod(&ro_v2.join("v2"), "500");
+        ctx.ok(Some(&ro_v2), None, false);
+        chmod(&ro_v2.join("v2"), "700");
+    }
 }
 
 #[test]
@@ -826,5 +915,5 @@ fn rejects_mismatched_or_duplicate_bundled_entries_in_populated_prebuilt() {
     bad["flags"].as_array_mut().unwrap().push(json!("--dup"));
     dup.push(bad);
     ctx.write(&dup);
-    ctx.fail(&fresh, false, "different inputs");
+    ctx.fail(&fresh, false, "duplicate prebuilt olean entry");
 }

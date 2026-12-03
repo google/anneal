@@ -156,3 +156,54 @@ fn precompiled_inspector_handles_colon_in_tmpdir_and_drops_lean_path() {
         "initHermeticSearchPath must drop LEAN_PATH before importCorrEnv, got: {drop_res}"
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn anneal_audit_ignores_poisoned_xdg_cache_dir() {
+    let fix = TempFixture::isolated(Some(&format!("{HEADER}def ok : Nat := 1\n")));
+    let lean = default_lean_path();
+
+    // Place a regular file at the disk-cache version directory `v2` inside the
+    // audited checkout. If `anneal-audit` probed the disk cache at all,
+    // `OleanCache::lookup_disk_cache_bytes` would fail closed with
+    // `"is not a directory"` regardless of cache key; because `anneal-audit`
+    // disables `.olean` disk/prebuilt caching by default, it must ignore the
+    // poisoned path, reach audit, and leave `v2` untouched.
+    let poison_xdg = fix.root.join("poison-xdg");
+    let v2 = if cfg!(target_os = "macos") {
+        poison_xdg.join("Library/Caches/anneal/olean-cache/v2")
+    } else {
+        poison_xdg.join("anneal/olean-cache/v2")
+    };
+    fs::create_dir_all(v2.parent().unwrap()).unwrap();
+    fs::write(&v2, b"poison-not-a-dir").unwrap();
+
+    let output = Command::new(env!("CARGO_BIN_EXE_anneal-audit-test-bin"))
+        .arg("--anneal-root")
+        .arg(&fix.root)
+        .arg("--lean")
+        .arg(&lean)
+        .env("XDG_CACHE_HOME", &poison_xdg)
+        .env("HOME", &poison_xdg)
+        .output()
+        .expect("run anneal-audit with poisoned XDG_CACHE_HOME");
+    let combined = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        combined.contains("Trusted check failed (audit):"),
+        "anneal-audit must ignore poisoned XDG_CACHE_HOME and reach audit, got {:?}: {combined}",
+        output.status.code()
+    );
+    assert!(
+        !combined.contains("olean-cache") && !combined.contains("not a directory"),
+        "anneal-audit must not read poisoned XDG cache: {combined}"
+    );
+    assert_eq!(
+        fs::read(&v2).unwrap(),
+        b"poison-not-a-dir",
+        "anneal-audit must not modify or replace the poisoned cache path"
+    );
+}

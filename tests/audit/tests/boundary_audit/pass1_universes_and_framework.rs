@@ -1229,6 +1229,10 @@ fn rejects_unlisted_and_wrong_arity_envelope_canonical_roots() {
         };
         let env = fix.checker_env().unwrap();
         let mut checker = Checker::new_with_env(fix.root(), None, env).unwrap();
+        checker.set_use_olean_cache(true);
+        if let Some(pb) = anneal_testkit::default_prebuilt_dir() {
+            checker.set_prebuilt_olean_dir(Some(pb));
+        }
         checker.run_target(&req)
     };
 

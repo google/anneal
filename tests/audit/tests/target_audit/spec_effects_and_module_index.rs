@@ -450,7 +450,7 @@ fn spec_preflight_module_index_attributes_generated_target_constants() {
          def Spec.specs (p : BitVec 8) : Prop := BitVec.and p p = p\n",
     );
     let (roles, is_module) = with_spec_preflight(&f);
-    let mut checker = cargo_anneal::Checker::new(&f.root, None).unwrap();
+    let mut checker = f.cargo_checker();
     checker.set_allow_unpinned_lean(true);
     checker.run_target(&f.request).unwrap();
 
@@ -499,7 +499,7 @@ fn spec_preflight_module_index_rejects_unsafe_and_colliding_target_constants() {
          def Captured.program : BitVec 8 := BitVec.ofNat 8 7\n",
     );
     let (roles, is_module) = with_spec_preflight(&unsafe_f);
-    let mut checker = cargo_anneal::Checker::new(&unsafe_f.root, None).unwrap();
+    let mut checker = unsafe_f.cargo_checker();
     checker.set_allow_unpinned_lean(true);
     let _ = checker.run_target(&unsafe_f.request);
     let err = checker.inspect_target_consts(&roles, &is_module).unwrap_err();
@@ -525,7 +525,7 @@ fn spec_preflight_module_index_rejects_unsafe_and_colliding_target_constants() {
          def Spec.specs (p : BitVec 8) : Prop := BitVec.and p p = p\n",
     );
     let (roles, is_module) = with_spec_preflight(&dup_f);
-    let mut checker = cargo_anneal::Checker::new(&dup_f.root, None).unwrap();
+    let mut checker = dup_f.cargo_checker();
     checker.set_allow_unpinned_lean(true);
     let _ = checker.run_target(&dup_f.request);
     let err = checker.inspect_target_consts(&roles, &is_module).unwrap_err();
@@ -554,7 +554,7 @@ fn spec_preflight_module_index_rejects_unsafe_and_colliding_target_constants() {
          def Spec.specs (p : BitVec 8) : Prop := BitVec.and p p = p\n",
     );
     let (roles, is_module) = with_spec_preflight(&realized_f);
-    let mut checker = cargo_anneal::Checker::new(&realized_f.root, None).unwrap();
+    let mut checker = realized_f.cargo_checker();
     checker.set_allow_unpinned_lean(true);
     let _ = checker.run_target(&realized_f.request);
     let err = checker.inspect_target_consts(&roles, &is_module).unwrap_err();
@@ -589,7 +589,7 @@ fn spec_preflight_module_index_reports_target_compiler_overrides() {
          def program : BitVec 8 := BitVec.ofNat 8 7\nend Captured\n",
     );
     let (roles, is_module) = with_spec_preflight(&f);
-    let mut checker = cargo_anneal::Checker::new(&f.root, None).unwrap();
+    let mut checker = f.cargo_checker();
     checker.set_allow_unpinned_lean(true);
     let _ = checker.run_target(&f.request);
     let (origins, overrides) = checker.inspect_target_consts(&roles, &is_module).unwrap();
@@ -620,7 +620,7 @@ fn spec_preflight_module_index_enforces_alias_exports_and_admits_foundation_expo
          def Spec.specs (p : BitVec 8) : Prop := BitVec.and p p = p\n",
     );
     let (roles, is_module) = with_spec_preflight(&ok_f);
-    let mut checker = cargo_anneal::Checker::new(&ok_f.root, None).unwrap();
+    let mut checker = ok_f.cargo_checker();
     checker.set_allow_unpinned_lean(true);
     checker.run_target(&ok_f.request).unwrap();
     checker.inspect_target_consts(&roles, &is_module).unwrap();
@@ -643,7 +643,7 @@ fn spec_preflight_module_index_enforces_alias_exports_and_admits_foundation_expo
          def Spec.specs (p : BitVec 8) : Prop := BitVec.and p p = p\n",
     );
     let (ax_roles, ax_is_module) = with_spec_preflight(&ax_f);
-    let mut ax_checker = cargo_anneal::Checker::new(&ax_f.root, None).unwrap();
+    let mut ax_checker = ax_f.cargo_checker();
     ax_checker.set_allow_unpinned_lean(true);
     let _ = ax_checker.run_target(&ax_f.request);
     let ax_err = ax_checker.inspect_target_consts(&ax_roles, &ax_is_module).unwrap_err();
@@ -681,7 +681,7 @@ fn spec_preflight_module_index_enforces_alias_exports_and_admits_foundation_expo
         let mut f = Fixture::new(proof);
         f.set(mod_name, role, src);
         let (roles, is_module) = with_spec_preflight(&f);
-        let mut checker = cargo_anneal::Checker::new(&f.root, None).unwrap();
+        let mut checker = f.cargo_checker();
         checker.set_allow_unpinned_lean(true);
         let _ = checker.run_target(&f.request);
         let err = checker.inspect_target_consts(&roles, &is_module).unwrap_err();
@@ -768,7 +768,7 @@ fn spec_preflight_module_index_scans_all_module_parts_and_duplicate_entries() {
     for v in is_module.values_mut() {
         *v = true;
     }
-    let mut checker = cargo_anneal::Checker::new(&f.root, None).unwrap();
+    let mut checker = f.cargo_checker();
     checker.set_allow_unpinned_lean(true);
     checker.run_target(&f.request).unwrap();
 
@@ -1314,7 +1314,7 @@ fn spec_preflight_paired_unsafe_rec_checks_header_parity() {
         "import Expected\ntheorem Proof.verify : Expected.claim := And.intro rfl BitVec.and_self\n",
     );
     let (roles, is_module) = with_spec_preflight(&f);
-    let mut checker = cargo_anneal::Checker::new(&f.root, None).unwrap();
+    let mut checker = f.cargo_checker();
     checker.set_allow_unpinned_lean(true);
     checker.run_target(&f.request).unwrap();
 

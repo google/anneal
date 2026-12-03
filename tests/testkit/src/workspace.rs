@@ -347,6 +347,23 @@ impl StagedWorkspace {
             .arg(&tools.lean)
             .arg("--sysroot")
             .arg(&tools.sysroot);
+        let has_cache_override = args.iter().any(|a| {
+            let s = a.to_string_lossy();
+            matches!(
+                s.as_ref(),
+                "--no-cache"
+                    | "--prebuilt-dir"
+                    | "--olean-cache-dir"
+                    | "--no-rebuild-bundled"
+                    | "--allow-unpinned-lean"
+                    | "--lean-memory-mb"
+            ) || s.starts_with("--prebuilt-dir=")
+                || s.starts_with("--olean-cache-dir=")
+                || s.starts_with("--lean-memory-mb=")
+        });
+        if !has_cache_override && let Some(pb) = &tools.prebuilt_dir {
+            inv = inv.arg("--prebuilt-dir").arg(pb);
+        }
         for arg in args {
             inv = inv.arg(arg);
         }

@@ -253,6 +253,10 @@ fn rejects_invalid_olean_cache_and_prebuilt_dir_roots() {
     let ep = |n: &str| ed.join(n).to_str().unwrap().to_owned();
     for (pb, exp, pat) in [
         ("/..".to_owned(), oc, "cannot normalize --prebuilt-dir"),
+        ("/".to_owned(), oc, "broad host directory"),
+        ("/tmp".to_owned(), oc, "broad host directory"),
+        ("/var/tmp".to_owned(), oc, "broad host directory"),
+        ("/usr/local".to_owned(), oc, "broad host directory"),
         (in_wd, oc, "must not be inside or contain"),
         (ep("sym"), oc, "must not be a symlink"),
         (ep("file"), oc, "is not a directory"),
@@ -262,5 +266,39 @@ fn rejects_invalid_olean_cache_and_prebuilt_dir_roots() {
         (ep("okpb"), rq, ""),
     ] {
         ck_d(d, dr, &["--prebuilt-dir", &pb], None, exp, pat);
+    }
+
+    // Default `$XDG_CACHE_HOME` overlapping a checkout input directory must
+    // fail closed even without `--olean-cache-dir` or `ANNEAL_OLEAN_CACHE_DIR`.
+    if cfg!(target_os = "linux") {
+        let mut xdg_cmd = command(dr, ed);
+        xdg_cmd
+            .env("HOME", ed)
+            .env("XDG_CACHE_HOME", d.join(".cache"))
+            .env_remove("ANNEAL_OLEAN_CACHE_DIR")
+            .args(["verify", "--format", "json", "--request"])
+            .arg(d.join("req.json"));
+        #[cfg(not(feature = "setup"))]
+        xdg_cmd.args(["--capture", "cap", "--sysroot", "sys", "--lean", "lean"]);
+        let out = xdg_cmd.output().unwrap();
+        assert_eq!(out.status.code(), Some(2), "{out:?}");
+        let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(v["status"], "tool_failed", "{v}");
+        assert_eq!(v["phase"], "olean-cache", "{v}");
+        assert!(v["detail"].as_str().unwrap_or("").contains("must not be inside or contain"), "{v}");
+    }
+
+    // Group/world-writable `--prebuilt-dir` fails preflight before request
+    // parsing.
+    #[cfg(unix)]
+    if unsafe { libc::geteuid() } != 0 {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let writable_pb = ed.join("writable-pb");
+        fs::create_dir_all(&writable_pb).unwrap();
+        fs::write(writable_pb.join("manifest.json"), b"{}").unwrap();
+        fs::set_permissions(&writable_pb, fs::Permissions::from_mode(0o777)).unwrap();
+        let pb_str = ep("writable-pb");
+        ck_d(d, dr, &["--prebuilt-dir", &pb_str], None, oc, "world- or shared-group-writable");
     }
 }

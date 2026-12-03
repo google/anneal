@@ -399,3 +399,53 @@ class RunSuiteCases:
             ):
                 with self.assertRaisesRegex(RuntimeError, "list-targets failed.*E_ANNEAL_X"):
                     verify_anneal_spec_zerocopy.check_contract_uniqueness(args, units)
+
+    def test_run_suite_forwards_prebuilt_dir(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            spec_root, proofs_dir, src_dir, _ = make_fixture(root)
+            trusted = make_trusted_tree(root)
+            pb = root / "prebuilt"
+            pb.mkdir()
+            work = root / "work"
+            work.mkdir()
+            args = SimpleNamespace(
+                proofs_dir=proofs_dir,
+                zerocopy_proofs_dir=root / "zerocopy/proofs",
+                src_root=spec_root,
+                src_dir=src_dir,
+                trusted_lean=trusted,
+                cli=root / "cargo-anneal",
+                capture=root / "capture",
+                sysroot=root / "sysroot",
+                lean=root / "lean",
+                lower=root / "lower",
+                prebuilt_dir=pb,
+                jobs=1,
+                timeout=30,
+            )
+            verify_cmds = []
+
+            def fake_run(cmd, **_kwargs):
+                if "--list-targets" in cmd:
+                    return subprocess.CompletedProcess(cmd, 0, list_targets_output(cmd), "")
+                if "--check" in cmd or "--out-dir" in cmd or cmd[0] == str(args.lean):
+                    return subprocess.CompletedProcess(cmd, 0, "", "")
+                verify_cmds.append(cmd)
+                if "neg-" in cmd[cmd.index("--request") + 1]:
+                    return subprocess.CompletedProcess(
+                        cmd, 1, json.dumps({"status": "proof_failed"}), ""
+                    )
+                return subprocess.CompletedProcess(
+                    cmd, 0, json.dumps(make_receipt()), ""
+                )
+
+            with mock.patch(
+                "verify_anneal_spec_zerocopy.subprocess.run", side_effect=fake_run
+            ):
+                with redirect_stdout(io.StringIO()):
+                    verify_anneal_spec_zerocopy.run_suite(args, work)
+            self.assertEqual(len(verify_cmds), 3)
+            for cmd in verify_cmds:
+                idx = cmd.index("--prebuilt-dir")
+                self.assertEqual(cmd[idx + 1], str(pb))

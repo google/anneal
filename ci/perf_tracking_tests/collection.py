@@ -144,12 +144,26 @@ class MockCollectionCases:
                 self.assertIn("--format", run["args"])
                 fmt_idx = run["args"].index("--format")
                 self.assertEqual(run["args"][fmt_idx + 1], "json")
+            expected_prebuilt = str(
+                (paths["bundle"] / "share/anneal/prebuilt").resolve()
+            )
+            cold_prebuilt_runs = [
+                c
+                for c in cli_runs
+                if "--no-rebuild-bundled" in c["args"] and c["has_prebuilt"]
+            ]
+            self.assertEqual(len(cold_prebuilt_runs), 2)
+            for run in cold_prebuilt_runs:
+                self.assertIn("--prebuilt-dir", run["args"])
+                pb_idx = run["args"].index("--prebuilt-dir")
+                self.assertEqual(run["args"][pb_idx + 1], expected_prebuilt)
             warm_runs = [
                 c
                 for c in cli_runs
                 if "--no-rebuild-bundled" in c["args"] and not c["has_prebuilt"]
             ]
             self.assertEqual(len(warm_runs), 2)
+            self.assertTrue(all("--prebuilt-dir" not in c["args"] for c in warm_runs))
             self.assertTrue(all(c["has_marker"] for c in warm_runs))
 
     def test_collect_zerocopy_proofs_forwards_instantiations(self):

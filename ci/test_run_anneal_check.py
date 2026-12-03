@@ -1916,6 +1916,67 @@ class HostAwareWorkerScalingTests(unittest.TestCase):
             self.assertEqual(probe(8, 16384), "UNSET")
             self.assertEqual(probe(8, 32768, preset="2"), "2")
 
+    def test_dogfood_bwrap_invocations_pass_prebuilt_dir(self) -> None:
+        script_text = SCRIPT.read_text(encoding="utf-8")
+        prebuilt_arg = '--prebuilt-dir "$ANNEAL_TEST_INSTALL_ROOT/share/anneal/prebuilt"'
+        installed_smoke = case_branch(script_text, "installed-smoke")
+        dogfood_full = case_branch(script_text, "dogfood-full")
+        self.assertEqual(
+            installed_smoke.count(prebuilt_arg),
+            1,
+            "installed-smoke canary verify_zerocopy.py must pass --prebuilt-dir",
+        )
+        self.assertEqual(
+            dogfood_full.count(prebuilt_arg),
+            3,
+            "dogfood-full starnix, zerocopy, and anneal-spec invocations must pass --prebuilt-dir",
+        )
+
+        # Also verify verify_starnix_e2e forwards --prebuilt-dir when set.
+        if str(ANNEAL_ROOT / "ci") not in sys.path:
+            sys.path.insert(0, str(ANNEAL_ROOT / "ci"))
+        import verify_starnix_e2e
+        from types import SimpleNamespace
+        from unittest import mock
+
+        captured: list[tuple[str, ...]] = []
+
+        def fake_verify(**kwargs):
+            captured.append(tuple(kwargs["extra_flags"]))
+            return (
+                subprocess.CompletedProcess(["cargo-anneal"], 0, stdout="", stderr=""),
+                {"status": "selected_unit_verified"},
+            )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            req = root / "request.json"
+            req.write_text("{}\n", encoding="utf-8")
+            pb = root / "prebuilt"
+            args = SimpleNamespace(
+                cli=root / "cargo-anneal",
+                capture=root / "capture",
+                sysroot=root / "sysroot",
+                lean=root / "lean",
+                prebuilt_dir=pb,
+            )
+            with (
+                mock.patch.object(
+                    verify_starnix_e2e.anneal_ci_lib,
+                    "run_cargo_anneal_verify",
+                    side_effect=fake_verify,
+                ),
+                mock.patch.object(
+                    verify_starnix_e2e.anneal_ci_lib,
+                    "validate_receipt_v3_envelope",
+                    return_value=[],
+                ),
+            ):
+                verify_starnix_e2e.verification(
+                    args, req, root / "art", root / "log", "selected_unit_verified"
+                )
+        self.assertEqual(captured, [("--prebuilt-dir", str(pb))])
+
 
 if __name__ == "__main__":
     unittest.main()

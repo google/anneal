@@ -825,8 +825,13 @@ fn rejects_spec_preflight_and_target_audit_admission_and_namespace_violations() 
     //    `Expected` in `.expected` succeeds cleanly.
     let base_req = build_req(spec_ok_src);
     let checker_env = helper_fix.inner.checker_env().unwrap();
+    let test_prebuilt = anneal_testkit::default_prebuilt_dir();
     let mut tgt_chk =
         cargo_anneal::Checker::new_with_env(&target_dir, None, checker_env.clone()).unwrap();
+    tgt_chk.set_use_olean_cache(true);
+    if let Some(pb) = test_prebuilt.clone() {
+        tgt_chk.set_prebuilt_olean_dir(Some(pb));
+    }
     tgt_chk.run_target(&base_req).unwrap();
 
     // 2. `"headers"` and `"spec-preflight"` negative checks for term-macro,
@@ -1118,6 +1123,10 @@ fn rejects_spec_preflight_and_target_audit_admission_and_namespace_violations() 
         let req = build_req(spec_body);
         let mut chk =
             cargo_anneal::Checker::new_with_env(&target_dir, None, checker_env.clone()).unwrap();
+        chk.set_use_olean_cache(true);
+        if let Some(pb) = test_prebuilt.clone() {
+            chk.set_prebuilt_olean_dir(Some(pb));
+        }
         let err = chk.run_target(&req).unwrap_err();
         assert_eq!((err.code, err.phase.as_str()), (1, expected_phase), "e2e {label}: {err}");
         assert!(err.message.contains(expected_msg), "e2e {label}: {err}");

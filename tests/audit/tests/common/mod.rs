@@ -190,7 +190,18 @@ impl TempFixture {
 
     pub fn checker_with_lean(&self, lean: Option<&Path>) -> Checker {
         let env = self.inner.checker_env().unwrap();
-        Checker::new_with_env(&self.root, lean, env).unwrap()
+        let mut checker = Checker::new_with_env(&self.root, lean, env).unwrap();
+        if self.inner.cache_policy() == OleanCachePolicy::Shared {
+            checker.set_use_olean_cache(true);
+            let prebuilt = match lean {
+                Some(p) => anneal_testkit::default_prebuilt_dir_for_lean(p),
+                None => anneal_testkit::default_prebuilt_dir(),
+            };
+            if let Some(pb) = prebuilt {
+                checker.set_prebuilt_olean_dir(Some(pb));
+            }
+        }
+        checker
     }
 
     pub fn check_expected(

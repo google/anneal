@@ -184,27 +184,40 @@ flowchart TD
 
 On the user's machine, `cargo anneal verify` reuses compiled `.olean` artifacts
 (for `Trusted.*`, the auditor's `TrustedBoundary`, `Anneal.*`, and target
-shards) from a disk cache whose entries are validated only against digests
-recorded in the entry itself (plus file ownership). The cache root (the
-per-user default or an explicit `--olean-cache-dir`/`ANNEAL_OLEAN_CACHE_DIR`) is
+shards when elaborated inside an active sandbox) from a disk cache whose entries
+are validated only against digests recorded in the entry itself (plus file
+ownership); `cargo-anneal` itself disables disk-cache reads and writes during
+unsandboxed runs, though an uncontained elaborator runs with the caller's UID
+and can still modify user-writable host paths. The cache root (the per-user
+default or an explicit `--olean-cache-dir` / `ANNEAL_OLEAN_CACHE_DIR`) is
 therefore trusted state of the execution environment
 ([`THREAT_MODEL.md`](../THREAT_MODEL.md) Section 2.1): every writer to it must
-be as trusted as the runs that read it.
-`cargo anneal verify` refuses an explicit root inside or containing the
-working directory or any input directory (manifest, proof, request, or `rustc`
-source directories, comparing lexical and symlink-resolved paths). A root under
-the per-user cache base (`XDG_CACHE_HOME`, `~/.cache`, or `~/Library/Caches`)
-may still lie inside a working directory that strictly contains that base,
-since the default cache already does. Write-isolating roots across trust tiers
-remains an operator obligation.
-The read-only prebuilt `.olean` bundle (`share/anneal/prebuilt` beside the
-installed or `--lean` toolchain, or an explicit `--prebuilt-dir`) is trusted
-state on the same terms, since its `manifest.json` supplies the digests its
-artifacts are checked against; unlike the writable per-user disk cache, its
-files are not owner-UID checked so read-only system-wide installs (such as
-Nix store paths or Bazel runfiles) remain usable. An explicit `--prebuilt-dir`
-is subject to the same checkout-overlap refusal (without the per-user
-cache-base exception) and must already hold a manifest for this cache format; a
+be as trusted as the runs that read it. `cargo anneal verify` refuses any cache
+root (default or explicit) inside or containing the working directory or any
+input directory (manifest, proof, request, or `rustc` source directories,
+comparing lexical and symlink-resolved paths). A root under the per-user cache
+base (`XDG_CACHE_HOME`, `~/.cache`, or `~/Library/Caches`) may still lie inside
+a working directory that strictly contains that base (for example when running
+from `HOME`), provided it does not overlap any real input directory.
+Write-isolating roots across trust tiers (including runs on untrusted Rust
+inputs or with `--allow-unsandboxed-elaboration`) remains an operator
+obligation.
+The read-only prebuilt `.olean` bundle (`share/anneal/prebuilt` inside an
+installed omnibus bundle, or an explicit `--prebuilt-dir`; `--lean` never
+walks above its prefix to probe parent directories) is trusted state on the same
+terms, since its `manifest.json` supplies the digests its artifacts are checked
+against; unlike the writable per-user disk cache, its files are not owner-UID
+checked in general so read-only system-wide installs (such as read-only Nix
+store paths) remain usable, while world-writable (`mode & 0o002`) or
+foreign/non-primary-group-writable (`mode & 0o020`) bundles (leaving
+owner/primary-group `umask 0002` user-private-group trees usable; users on
+shared-primary-group hosts should keep `g-w`), foreign-owned subdirectories
+under sticky shared directories, broad/temporary host roots (`/tmp`,
+`/var/tmp`), and symlinks (any symlinked ancestor for `--prebuilt-dir`, or any
+symlink inside the Anneal cache subtree for an installed bundle) are rejected.
+Checkout-overlap refusal applies to both `--prebuilt-dir` (without the per-user
+cache-base exception) and the installed bundle's prebuilt directory; an explicit
+`--prebuilt-dir` must also already hold a manifest for this cache format, and a
 module it lists that was built from different inputs fails verification instead
 of being recompiled.
 

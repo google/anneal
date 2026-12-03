@@ -134,7 +134,33 @@ pub fn with_host_cargo_env(staged: &StagedWorkspace, mut inv: Invocation) -> Inv
 
 /// Executes a pre-built `verify` command and parses its Schema v3 receipt.
 pub fn run_verify_inv(staged: &StagedWorkspace, inv: &Invocation) -> ExecutedRun<VerifyReceipt> {
-    let raw = staged.exec(inv).expect("execute cargo-anneal verify");
+    let has_cache_override = inv.arguments.iter().any(|a| {
+        let s = a.to_string_lossy();
+        matches!(
+            s.as_ref(),
+            "--no-cache"
+                | "--prebuilt-dir"
+                | "--olean-cache-dir"
+                | "--no-rebuild-bundled"
+                | "--allow-unpinned-lean"
+                | "--lean-memory-mb"
+        ) || s.starts_with("--prebuilt-dir=")
+            || s.starts_with("--olean-cache-dir=")
+            || s.starts_with("--lean-memory-mb=")
+    }) || inv.environment.contains_key(OsStr::new("XDG_CACHE_HOME"))
+        || inv.environment.contains_key(OsStr::new("ANNEAL_OLEAN_CACHE_DIR"));
+    let mut owned;
+    let effective = if !has_cache_override
+        && inv.arguments.first().is_some_and(|a| a == OsStr::new("verify"))
+        && let Some(pb) = &workspace_tools().prebuilt_dir
+    {
+        owned = inv.clone();
+        owned.arguments.splice(1..1, [std::ffi::OsString::from("--prebuilt-dir"), pb.into()]);
+        &owned
+    } else {
+        inv
+    };
+    let raw = staged.exec(effective).expect("execute cargo-anneal verify");
     let receipt = VerifyReceipt::from_json_slice(&raw.process.stdout).unwrap_or_else(|err| {
         panic!("parse verify receipt failed: {err}\n{}", raw.process.describe())
     });

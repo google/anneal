@@ -84,6 +84,24 @@ pub(super) fn run_verify(cwd: &Path, args: &[&OsStr]) -> (Output, VerifyReceipt)
         OsStr::new("--sysroot"),
         tools.sysroot.as_os_str(),
     ];
+    let has_cache_override = args.iter().any(|a| {
+        let s = a.to_string_lossy();
+        matches!(
+            s.as_ref(),
+            "--no-cache"
+                | "--prebuilt-dir"
+                | "--olean-cache-dir"
+                | "--no-rebuild-bundled"
+                | "--allow-unpinned-lean"
+                | "--lean-memory-mb"
+        ) || s.starts_with("--prebuilt-dir=")
+            || s.starts_with("--olean-cache-dir=")
+            || s.starts_with("--lean-memory-mb=")
+    });
+    if !has_cache_override && let Some(pb) = &tools.prebuilt_dir {
+        full.push(OsStr::new("--prebuilt-dir"));
+        full.push(pb.as_os_str());
+    }
     full.extend_from_slice(args);
     let out = run_cli(cwd, &full);
     let receipt = VerifyReceipt::from_json_slice(&out.stdout).unwrap_or_else(|e| {
