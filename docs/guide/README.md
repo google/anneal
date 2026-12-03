@@ -17,5 +17,5 @@ Start here to install `cargo-anneal` and verify Rust code:
   specifications and receipts users review.
 - [Out-of-tree modules and `ExtGateKit`](../extensibility-quickstart.md) —
   Adding `--spec-file` and `--proof-file` modules outside the repository.
-- Run `cargo anneal skill` for standalone specification and proof-scaling
-  guides bundled directly in the binary.
+- Run `cargo anneal skill` for standalone specification, proof-scaling, and
+  boundary-audit guides bundled directly in the binary.

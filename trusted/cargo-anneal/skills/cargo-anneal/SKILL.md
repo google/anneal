@@ -21,7 +21,7 @@ scripts, on non-Linux hosts, or when passing `--allow-unsandboxed-elaboration`.
 
 ## Companion skills
 
-`cargo-anneal` bundles both companion skills; run `cargo anneal skill list` to
+`cargo-anneal` bundles three companion skills; run `cargo anneal skill list` to
 list every bundled topic.
 
 - Authoring, translating, or auditing specifications (`Spec.lean` / `Spec.*`,
@@ -30,6 +30,8 @@ list every bundled topic.
 - Scaling proofs past bounded `execProg`, reducing Lean RSS/timeouts, or
   escaping verification cliffs: use **`proof-scaling`**
   (`cargo anneal skill proof-scaling`).
+- Pre-ship boundary audit: **`boundary-audit`**
+  (`cargo anneal skill boundary-audit`).
 
 ## Run the project's verification
 
@@ -264,3 +266,13 @@ On exit `0` (`selected_unit_verified` / `crate_verified`, or `tainted_*` when
 and the spec declarations themselves. Report honestly: state exact verified
 units, `cfg`/target triple, sandbox/taint qualifiers, non-vacuity (`Specs.safety`),
 material assumptions, and any unverified callers or deferred checks.
+
+## Pre-ship boundary audit
+
+Before shipping after exit `0`, run `cargo anneal skill boundary-audit` for
+`unsafe`, `extern`, `asm!`, `mir_profile_version = 2`, custom `configuration`,
+`taint_reasons`, `excluded_items`, `assumed_stubs`,
+`observed_anneal_unstable_features`, `spec_warnings`, extra `deferred` past
+the alpha baseline, or Miri mismatch / suspect `unsafe` pass. Skip while
+iterating or on `mir_profile_version = 1` safe defaults. Fresh auditor;
+drafts bug reports only after confirmation and approval.

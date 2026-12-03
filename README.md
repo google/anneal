@@ -189,9 +189,9 @@ expanding the trusted computing base.
 
 Run `cargo anneal skill` to print the bundled `cargo-anneal` `SKILL.md`
 without setting up the Anneal toolchain, or `cargo anneal skill list` to list
-all bundled skills (including `spec-authoring` and `proof-scaling`). To install
-the skill into a project repository with [GitHub CLI][gh-skill], set
-`ANNEAL_REV` to your release tag or source commit:
+all bundled skills (including `spec-authoring`, `proof-scaling`, and
+`boundary-audit`). To install the skill into a project repository with
+[GitHub CLI][gh-skill], set `ANNEAL_REV` to your release tag or source commit:
 
 ```sh
 gh skill install google/anneal \
@@ -200,8 +200,8 @@ gh skill install google/anneal \
 ```
 
 See the [Anneal skills index][skills-index] for the companion
-[spec-authoring][spec-authoring-skill] and [proof-scaling][proof-scaling-skill]
-skills.
+[spec-authoring][spec-authoring-skill], [proof-scaling][proof-scaling-skill],
+and [boundary-audit][boundary-audit-skill] skills.
 
 ### What to read next
 
@@ -215,6 +215,7 @@ skills.
 | **[Contributor & Architecture Docs][developing-anneal]** | Building from source, repository layout, CI checks, and deep architecture references. |
 
 [alpha-guide]: https://github.com/google/anneal/blob/main/docs/alpha.md
+[boundary-audit-skill]: https://github.com/google/anneal/blob/main/skills/boundary-audit/SKILL.md
 [developing-anneal]: https://github.com/google/anneal/blob/main/docs/README.md
 [extensibility-quickstart]: https://github.com/google/anneal/blob/main/docs/extensibility-quickstart.md
 [gh-skill]: https://cli.github.com/manual/gh_skill_install

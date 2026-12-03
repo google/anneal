@@ -196,6 +196,7 @@ fn cli_dispatch_skill_global_flags_and_colored_stderr_errors() {
             (&["skill", "list"], 0, "spec-authoring"),
             (&["skill", "spec-authoring"], 0, "name: spec-authoring"),
             (&["skill", "proof-scaling"], 0, "name: proof-scaling"),
+            (&["skill", "boundary-audit"], 0, "name: boundary-audit"),
             (&["skill", "--example"], 0, "pub fn zero()"),
             (&["--version"], 0, "cargo-anneal "),
             (&["bogus"], 2, ""),

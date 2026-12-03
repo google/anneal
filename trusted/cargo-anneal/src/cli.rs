@@ -122,6 +122,8 @@ enum SkillTopic {
     SpecAuthoring,
     /// Scale Anneal Lean proofs.
     ProofScaling,
+    /// Audit the boundary between an Anneal proof and the shipped crate.
+    BoundaryAudit,
 }
 
 /// Lists each bundled skill topic with its contents.
@@ -140,6 +142,11 @@ const SKILLS: &[(SkillTopic, &str, &str)] = &[
         SkillTopic::ProofScaling,
         "proof-scaling",
         include_str!("../assets/skills/proof-scaling/SKILL.md"),
+    ),
+    (
+        SkillTopic::BoundaryAudit,
+        "boundary-audit",
+        include_str!("../assets/skills/boundary-audit/SKILL.md"),
     ),
 ];
 
@@ -810,14 +817,23 @@ mod tests {
             print(&["proof-scaling"]),
             include_str!("../assets/skills/proof-scaling/SKILL.md")
         );
+        assert_eq!(
+            print(&["boundary-audit"]),
+            include_str!("../assets/skills/boundary-audit/SKILL.md")
+        );
         assert!(cargo_anneal.contains("cargo anneal skill spec-authoring"));
         assert!(cargo_anneal.contains("cargo anneal skill proof-scaling"));
+        assert!(cargo_anneal.contains("cargo anneal skill boundary-audit"));
 
         let list = print(&["list"]);
-        for name in ["cargo-anneal", "spec-authoring", "proof-scaling"] {
+        for name in ["cargo-anneal", "spec-authoring", "proof-scaling", "boundary-audit"] {
             assert!(list.lines().any(|l| l.trim_start().starts_with(name)), "{list}");
         }
         assert!(list.contains("Author and audit Anneal specifications"), "{list}");
+        assert!(
+            list.contains("Audit the boundary between an Anneal proof and the shipped crate"),
+            "{list}"
+        );
 
         for bad in [&["unknown"][..], &["list", "--example"], &["spec-authoring", "--example"]] {
             let Err(Failure::Arguments(error)) =
