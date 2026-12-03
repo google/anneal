@@ -1102,13 +1102,19 @@ def isForbiddenRepoPanicRef (n : Name) : Bool :=
       | .str .anonymous seg => seg == "sliceOrPanic"
       | _ => false
 
+/-- Return `true` when `n` contains any empty `Name.str _ ""` component. -/
+def hasEmptyStrComponent : Name → Bool
+  | .anonymous => false
+  | .str p s => s.isEmpty || hasEmptyStrComponent p
+  | .num p _ => hasEmptyStrComponent p
+
 /-- Return `true` when normalized constant or alias name `u` (after
-`stripRootAndPrivatePrefixes`) is empty, retains a malformed `_private` prefix
-without a numeric module separator, or embeds a non-leading `_root_`
-component. -/
+`stripRootAndPrivatePrefixes`) is empty, embeds an empty `Name.str` component,
+retains a malformed `_private` prefix without a numeric module separator, or
+embeds a non-leading `_root_` component. -/
 def hasMalformedRootOrPrivate (u : Name) : Bool :=
-  u.isAnonymous || isPrivateName u || u.getRoot == privateHeader ||
-    u.components.any (· == rootNamespace)
+  u.isAnonymous || hasEmptyStrComponent u || isPrivateName u ||
+    u.getRoot == privateHeader || u.components.any (· == rootNamespace)
 
 /-- Return `true` when `n` (ignoring `_root_` and `_private` prefixes) names
 `autoParam` (matching `CanonicalArena::is_auto_param_const`). -/
@@ -3132,10 +3138,10 @@ partial def applySpecScope (parserEnv : Environment)
     return (parserEnv, scopes)
 
 /-- Losslessly encode a Lean `Name` as a canonical dot-separated string
-(escaping `\`, `.`, and `#` inside string components and `#<n>` for numeric
-components). -/
+(`#anon` for `.anonymous`; escaping `\`, `.`, and `#` inside string components
+and `#<n>` for numeric components). -/
 def encodeCanonName : Name → String
-  | .anonymous => ""
+  | .anonymous => "#anon"
   | .str p s =>
     let esc := s.foldl (init := "") fun acc c =>
       if c == '\\' || c == '.' || c == '#' then
@@ -3150,10 +3156,12 @@ def encodeCanonName : Name → String
     | _ => s!"{encodeCanonName p}.#{i}"
 
 /-- Decode an `encodeCanonName`-formatted string losslessly back into a `Name`
-(splitting solely on unescaped `.` separators, unescaping `\\`, `\.`, `\#`,
-and parsing unescaped `#<digits>` components as `.num`). -/
+(`#anon` for `.anonymous`, splitting solely on unescaped `.` separators,
+unescaping `\\`, `\.`, `\#`, and parsing unescaped `#<digits>` components as
+`.num`). -/
 def decodeCanonName? (s : String) : Option Name :=
-  if s.isEmpty then none
+  if s == "#anon" then some .anonymous
+  else if s.isEmpty then none
   else
     let finishComp (cur : String) (isNum : Bool) (acc : Name) : Option Name :=
       if isNum then
@@ -3454,24 +3462,44 @@ def expressionEdges (e : Expr) : IO NameSet := do
     fail "open expression in stored declaration"
   return collectExprConsts [e]
 
-/-- Return the kernel dependency edges of `ci`: every constant in its type and
-value, the other members of its mutual block, and its inductive structure
-(constructors of an inductive, the inductive of a constructor, and the
-constructors and rule right-hand sides of a recursor). -/
-def declarationEdges (ci : ConstantInfo) : IO NameSet := do
+/-- Return dependency edges of `ci`: every constant in its type and value,
+inductive/recursor structure (`ctors`, `induct`, `v.all`, rule `ctor`/`rhs`),
+and—when `includeDefMutualAll` is `true`—the `ci.all` mutual-block peer names
+of definitions, theorems, and opaques. -/
+private def declarationEdgesWith (includeDefMutualAll : Bool)
+    (ci : ConstantInfo) : IO NameSet := do
   let typeEdges ← expressionEdges ci.type
   let valEdges ← match ci.value? (allowOpaque := true) with
     | some value => expressionEdges value
     | none => pure {}
-  let baseEdges := typeEdges ++ valEdges ++ .ofList ci.all
+  let withMutual :=
+    if includeDefMutualAll then
+      typeEdges ++ valEdges ++ .ofList ci.all
+    else
+      typeEdges ++ valEdges
   match ci with
-  | .inductInfo v => return baseEdges ++ .ofList v.ctors
-  | .ctorInfo v => return baseEdges.insert v.induct
+  | .inductInfo v => return withMutual ++ .ofList v.all ++ .ofList v.ctors
+  | .ctorInfo v => return withMutual.insert v.induct
   | .recInfo v =>
-    v.rules.foldlM (init := baseEdges ++ .ofList v.all) fun acc rule => do
+    v.rules.foldlM (init := withMutual ++ .ofList v.all) fun acc rule => do
       return (acc.insert rule.ctor) ++ (← expressionEdges rule.rhs)
   | .axiomInfo _ | .defnInfo _ | .thmInfo _ | .opaqueInfo _ | .quotInfo _ =>
-    return baseEdges
+    return withMutual
+
+/-- Return the kernel dependency edges of `ci`: every constant in its type and
+value, the other members of its mutual block, and its inductive structure
+(constructors of an inductive, the inductive of a constructor, and the
+constructors and rule right-hand sides of a recursor). -/
+def declarationEdges (ci : ConstantInfo) : IO NameSet :=
+  declarationEdgesWith true ci
+
+/-- Return the logical dependency edges of `ci`, matching
+`collect_required_deps` in the NDJSON comparator: inductive/recursor mutual
+blocks and structure stay intact, while mutual-block peer lists on
+definitions, theorems, and opaques (`ci.all`) are omitted unless referenced in
+the type or value. -/
+def logicalEdges (ci : ConstantInfo) : IO NameSet :=
+  declarationEdgesWith false ci
 
 /-- Return the human-readable kind tag for a kernel `ConstantInfo`. -/
 def kind : ConstantInfo → String
@@ -4420,12 +4448,15 @@ partial def closure (lookup : Name → IO ConstantInfo)
     (onVisit : Name → Name → ρ → ConstantInfo → IO Unit :=
       fun _ _ _ _ => pure ())
     (visited : NameSet := {})
-    (reachedAxioms : NameSet := {}) : IO (Array Name × NameSet) := do
+    (reachedAxioms : NameSet := {})
+    (edgesOf : ConstantInfo → IO NameSet := declarationEdges) :
+    IO (Array Name × NameSet) := do
   match pending with
   | [] => return (reachedAxioms.toArray.qsort Name.lt, visited)
   | n :: rest =>
     if visited.contains n then
       closure lookup provenance axioms rest onVisit visited reachedAxioms
+        edgesOf
     else
       let visited := visited.insert n
       let (m, role) ← provenance n
@@ -4437,9 +4468,9 @@ partial def closure (lookup : Name → IO ConstantInfo)
         pure (reachedAxioms.insert n)
       else
         pure reachedAxioms
-      let deps ← declarationEdges ci
+      let deps ← edgesOf ci
       closure lookup provenance axioms (deps.toList ++ rest) onVisit visited
-        reachedAxioms
+        reachedAxioms edgesOf
 
 /-- Reconcile one serialized inventory value with the selected declaration.
 Any module exporting a realized `.thmInfo` theorem already exported by another
@@ -7721,6 +7752,8 @@ private def decodeProofExport (raw : Json) : IO DecodedProofExport := do
           throw <| IO.userError "malformed string name in proof export"
         let preId ← IO.ofExcept (fromJson? (α := Nat) elems[1]!)
         let seg ← IO.ofExcept (fromJson? (α := String) elems[2]!)
+        if seg.isEmpty then
+          fail "empty Name.str component in proof export"
         let pre ← lookupPool namePool preId "name"
         pure (.str pre seg)
       | "n" =>
@@ -9458,11 +9491,18 @@ def resolveAuthoredSpecDefs (j : Json) (checkedEnv originEnv : Environment)
     let modN := modStr.toName
     let some userN := decodeCanonName? nameStr
       | fail s!"invalid encoded specification declaration name {nameStr}"
+    if userN.isAnonymous then
+      fail s!"invalid encoded specification declaration name {nameStr}"
     if isOptional && rawKind != "def" then
       fail s!"optional specification declaration {userN} must have kind def"
     if isAnonInstHelper then
       if rawKind != "def" then
         fail s!"anonymous instance helper {userN} must have kind def"
+      let nsStr ← field (α := String) item "anonInstNs"
+      match decodeCanonName? nsStr with
+      | some _ => pure ()
+      | none =>
+        fail s!"invalid encoded anonymous instance namespace {nsStr}"
       continue
     if specMods.contains modN then
       let cands ←
@@ -9620,6 +9660,8 @@ def extractSpecUserDecls (env originEnv : Environment)
     let modN := modStr.toName
     let some userN := decodeCanonName? nameStr
       | fail s!"invalid encoded specification declaration name {nameStr}"
+    if userN.isAnonymous then
+      fail s!"invalid encoded specification declaration name {nameStr}"
     if isOptional && rawKind != "def" then
       fail s!"optional specification declaration {userN} must have kind def"
     if isAnonInstHelper then
@@ -9627,12 +9669,10 @@ def extractSpecUserDecls (env originEnv : Environment)
         fail s!"anonymous instance helper {userN} must have kind def"
       let nsStr ← field (α := String) item "anonInstNs"
       let nsN ←
-        if nsStr.isEmpty then pure .anonymous
-        else
-          match decodeCanonName? nsStr with
-          | some ns => pure ns
-          | none =>
-            fail s!"invalid encoded anonymous instance namespace {nsStr}"
+        match decodeCanonName? nsStr with
+        | some ns => pure ns
+        | none =>
+          fail s!"invalid encoded anonymous instance namespace {nsStr}"
       if specMods.contains modN then
         anonHelperSpecs :=
           anonHelperSpecs.push (modN, nsN, userN, isOptional)
@@ -10167,10 +10207,12 @@ validation and fresh kernel replay onto `foundation-lock.json` (or onto the
 session's verified monotone `PrefixEnv` when `useSessionCache := true`).
 
 When the request sets `"includeTargetConsts": true`, the obligation report also
-emits `"targetConsts"` with the exact entry shape and validation checks of
+emits `"targetConsts"` (with the exact entry shape and validation checks of
 `SpecPreflight.collectTargetConsts` from the already-loaded non-proof
-environment and compiler-override maps, allowing pinned comparator runs to
-reuse that inventory without spawning a second `SpecPreflight` process. -/
+environment and compiler-override maps) alongside `"canonicalClosures"`
+(canonical `encodeCanonName`-encoded closures and sorry declarations), allowing
+pinned comparator runs to reuse that inventory without spawning a second
+`SpecPreflight` process. -/
 def targetAuditObligation (sess : SessionState) (j : Json)
     (useSessionCache : Bool := false)
     (defaultAxioms? : Option (Array (String × String)) := none) :
@@ -10503,6 +10545,8 @@ def targetAuditObligation (sess : SessionState) (j : Json)
         fun acc ci => acc.insert ci.name ci
       sourceModData := sourceModData.insert m.module (data, modConstsMap)
       for ci in data.constants do
+        if hasEmptyStrComponent ci.name then
+          fail s!"invalid target constant identifier {ci.name} in {m.module}"
         let sourceUser := stripRootAndPrivatePrefixes ci.name
         if hasMalformedRootOrPrivate sourceUser then
           fail s!"invalid target constant identifier {ci.name} in {m.module}"
@@ -10585,6 +10629,8 @@ def targetAuditObligation (sess : SessionState) (j : Json)
       if modSeen.contains ci.name then
         fail s!"duplicate target declaration {ci.name}"
       modSeen := modSeen.insert ci.name
+      if hasEmptyStrComponent ci.name then
+        fail s!"invalid target constant identifier {ci.name} in {pm.moduleName}"
       let proofUser := stripRootAndPrivatePrefixes ci.name
       if hasMalformedRootOrPrivate proofUser then
         fail s!"invalid target constant identifier {ci.name} in {pm.moduleName}"
@@ -10650,6 +10696,46 @@ def targetAuditObligation (sess : SessionState) (j : Json)
   match roles.get? theoremModule, roles.get? expectedModule with
   | some (.source .proof), some (.source .expected) => pure ()
   | _, _ => fail "incorrect target/expected authority roles"
+  -- Mirror `Lean.importModulesCore` / `Lean.finalizeImport` DFS post-order
+  -- across ALL reachable modules (`.foundation`, `.library`, `.source`, and
+  -- `.proof`) starting from `[expectedModule, theoremModule]` (matching
+  -- `leanexport`): the last visited module wins for equal-header realized
+  -- theorems (`sameRealizedThmHeader`), while `proofConsts` keeps first-writer
+  -- order for `replayMap`/`alternateProofs`.
+  let mut modGraphByName :
+      Std.HashMap Name (Array Import × Array ConstantInfo) := {}
+  for (m, d) in env.header.modules.zip env.header.moduleData do
+    modGraphByName := modGraphByName.insert m.module (d.imports, d.constants)
+  for pm in proofExport.modules do
+    modGraphByName :=
+      modGraphByName.insert pm.moduleName (pm.imports, pm.constants)
+  let mut finalConsts : Std.HashMap Name ConstantInfo := {}
+  let mut visitedMods : NameSet := {}
+  let mut stack : List (Name × Bool) :=
+    [(expectedModule, false), (theoremModule, false)]
+  while !stack.isEmpty do
+    let (m, expanding) :: rest := stack | break
+    stack := rest
+    if expanding then
+      if let some (_, consts) := modGraphByName.get? m then
+        for ci in consts do
+          if let some prev := finalConsts.get? ci.name then
+            if sameRealizedThmHeader prev ci then
+              finalConsts := finalConsts.insert ci.name ci
+          else
+            finalConsts := finalConsts.insert ci.name ci
+    else if !visitedMods.contains m then
+      if let some (imps, _) := modGraphByName.get? m then
+        visitedMods := visitedMods.insert m
+        stack := (m, true) :: stack
+        for imp in imps.reverse do
+          if !visitedMods.contains imp.module &&
+              modGraphByName.contains imp.module then
+            stack := (imp.module, false) :: stack
+  let finalLookup (n : Name) : IO ConstantInfo := do
+    if let some ci := finalConsts.get? n then
+      return ci
+    lookup n
   let theoremInfo ← lookup theoremName
   let expectedInfo ← lookup expectedName
   unless (← originOf theoremName) == theoremModule &&
@@ -10725,7 +10811,6 @@ def targetAuditObligation (sess : SessionState) (j : Json)
   let mut altDepsByName : Std.HashMap Name (List Name) := {}
   let mut phase2Roots : List Name := [theoremName]
   let mut altSorryDecls : NameSet := {}
-  let mut altSorryAxioms : NameSet := {}
   let mut sourceAlternateProofs : Array ConstantInfo := #[]
   for (altRole?, stored, ci) in pendingSourceAlternates do
     let (_, storedProvRole) ← provenance stored.name
@@ -10756,7 +10841,6 @@ def targetAuditObligation (sess : SessionState) (j : Json)
               TargetOrigin.edgeViolation? cand.name candOrigin dep depRole then
             fail msg
           altSorryDecls := altSorryDecls.insert cand.name
-          altSorryAxioms := altSorryAxioms.insert dep
         else
           if let some msg :=
               TargetOrigin.edgeViolation? cand.name candOrigin dep depRole then
@@ -10853,21 +10937,32 @@ def targetAuditObligation (sess : SessionState) (j : Json)
     libraryInventories libraryExports false allowSorryInProof phase1Closure
     phase2Roots phase1bState
   let reached := phase2State.visited
-  let axioms :=
-    (phase2State.axioms ++ altSorryAxioms).toArray.qsort Name.lt
   let sorryDecls :=
     (phase2State.sorryDecls ++ altSorryDecls).toArray.qsort Name.lt
+  let primaryAxiomPolicy :=
+    if sorryDecls.isEmpty then axiomPolicy
+    else axiomPolicy.push ("sorryAx", "Init.Prelude")
+  let (primaryAxioms, _) ← closure finalLookup provenance primaryAxiomPolicy
+    [expectedName, theoremName] (edgesOf := logicalEdges)
+  let initialAxioms : NameSet :=
+    if sorryDecls.isEmpty then {} else ({} : NameSet).insert `sorryAx
+  let axiomsSet := primaryAxioms.foldl (init := initialAxioms) fun acc ax =>
+    acc.insert ax
+  let axioms := axiomsSet.toArray.qsort Name.lt
   let alternateProofs := phase2State.alternateProofs ++ sourceAlternateProofs
   -- Meaning surfaces follow the canonical claim's dependencies, independently
   -- of which proof helpers establish it. Those helpers still belong to reached
   -- and undergo replay, but editing them must not redefine the reviewed claim.
   let (_, expectedReached) ← closure lookup provenance axiomPolicy claimRoots
+    (edgesOf := logicalEdges)
   let mut replayMap : Std.HashMap Name ConstantInfo := {}
   let mut replayOrigin : Std.HashMap Name (Name × TargetOrigin) := {}
   let mut replayEdges : Std.HashMap Name NameSet := {}
   let mut modelRoots : List Name := []
   let mut specRoots : List Name := []
   for n in reached do
+    if hasEmptyStrComponent n then
+      fail s!"invalid target dependency identifier {n}"
     let ci ← lookup n
     let (origMod, role) ← provenance n
     match role with
@@ -11154,6 +11249,8 @@ def targetAuditObligation (sess : SessionState) (j : Json)
         for (partData, _) in oleanParts ++ irParts do
           for (aliasName, targetName) in
               partExtEntries Lean.aliasExtension partData do
+            if hasEmptyStrComponent aliasName then
+              fail s!"invalid export alias {aliasName} in {m.module}"
             let aliasUser := stripRootAndPrivatePrefixes aliasName
             if aliasUser.hasMacroScopes ||
                 hasMalformedRootOrPrivate aliasUser then
@@ -11227,16 +11324,40 @@ def targetAuditObligation (sess : SessionState) (j : Json)
   -- Subject helpers can determine captured program data without appearing in
   -- the model or specification. Report their own logical closure as well, so
   -- those installed artifacts receive identities without including proof-only
-  -- helpers or every imported module. declarationEdges follows stored values:
+  -- helpers or every imported module. `logicalEdges` follows stored values:
   -- Lean's value? "Returns the value of a definition."
   -- https://github.com/leanprover/lean4/blob/5045d0056413266e57c625dcd7c365b10e377c52/src/Lean/Declaration.lean#L479-L488
   let (_, subjectClosure) ← closure lookup provenance axiomPolicy [subjectName]
+    (edgesOf := logicalEdges)
   let (_, modelClosure) ← closure lookup provenance axiomPolicy modelRoots
+    (edgesOf := logicalEdges)
   let (_, specClosure) ← closure lookup provenance axiomPolicy specRoots
-  let describe (nodes : NameSet) :=
-    nodes.toArray.qsort Name.lt |>.mapM fun n => do
-      return Json.mkObj [("name", toJson n),
-        ("module", toJson (← originOf n))]
+    (edgesOf := logicalEdges)
+  let renderEntries (nodes : NameSet) (render : Name → String) :
+      IO (Array Json) := do
+    let mut pairs : Array (String × String) := #[]
+    for n in nodes do
+      pairs := pairs.push (render n, (← originOf n).toString)
+    let sorted := pairs.qsort fun a b =>
+      if a.1 != b.1 then a.1 < b.1 else a.2 < b.2
+    let mut out : Array Json := #[]
+    let mut prev? : Option (String × String) := none
+    for pair in sorted do
+      if prev? != some pair then
+        out := out.push <|
+          Json.mkObj [("name", Json.str pair.1), ("module", Json.str pair.2)]
+        prev? := some pair
+    return out
+  let renderSorry (render : Name → String) : Array Json := Id.run do
+    let sorted := sorryDecls.map render |>.qsort (· < ·)
+    let mut out : Array Json := #[]
+    let mut prev? : Option String := none
+    for s in sorted do
+      if prev? != some s then
+        out := out.push (Json.str s)
+        prev? := some s
+    return out
+  let displayName (n : Name) : String := n.toStringWithSep "." false
   let inScope := inReachScope reachBaseKenv reached
   let authoredSpecDefs ← resolveAuthoredSpecDefs j checkedEnv env arts specMods
     expectedIsMod specAllConsts expectedReached specName inScope
@@ -11247,23 +11368,35 @@ def targetAuditObligation (sess : SessionState) (j : Json)
     ("canonicalRoot", toJson canonicalRoot), ("subject", toJson subjectName),
     ("specification", toJson specName), ("graph", combinedGraph),
     ("expected", toJson expectedName), ("axioms", toJson axioms),
-    ("sorryDeclarations", toJson sorryDecls),
+    ("sorryDeclarations", .arr (renderSorry displayName)),
     ("replay", toJson true), ("exactType", toJson true),
     ("replayedDeclarations", toJson replayMap.size),
     ("checkedAlternateProofs", toJson alternateProofs.size),
-    ("subjectClosure", .arr (← describe subjectClosure)),
-    ("modelClosure", .arr (← describe modelClosure)),
-    ("specificationClosure", .arr (← describe specClosure)),
+    ("subjectClosure", .arr (← renderEntries subjectClosure displayName)),
+    ("modelClosure", .arr (← renderEntries modelClosure displayName)),
+    ("specificationClosure", .arr (← renderEntries specClosure displayName)),
     ("specWarnings", .arr specWarnings)]
   let envFields ← if isEnvelopeRoot then
       extractTargetAuditEnvelopeFields j checkedEnv env arts allMatchers
         specMods expectedIsMod specAllConsts subjectName specName inScope
     else
       pure []
-  let targetConstsField := if includeTargetConsts then
-      [("targetConsts", .arr targetConstEntries)]
+  let targetConstsField ← if includeTargetConsts then
+      let canonObj := Json.mkObj [
+        ("subjectClosure",
+          .arr (← renderEntries subjectClosure encodeCanonName)),
+        ("modelClosure",
+          .arr (← renderEntries modelClosure encodeCanonName)),
+        ("specificationClosure",
+          .arr (← renderEntries specClosure encodeCanonName)),
+        ("sorryDeclarations", .arr (renderSorry encodeCanonName))
+      ]
+      pure [
+        ("targetConsts", .arr targetConstEntries),
+        ("canonicalClosures", canonObj)
+      ]
     else
-      []
+      pure []
   return (.ok (Json.mkObj (baseFields ++ envFields ++ targetConstsField)),
     nextSess)
 

@@ -447,6 +447,11 @@ fn preflight_user_decls_where_letrec_multi_motive_and_escaped_names() {
         def Spec.«#hashClean» (n : Nat) : Nat := n\n\
         def Spec.«?qClean» (n : Nat) : Nat := n\n\
         def Spec.«dotted.clean✝» (n : Nat) : Nat := n\n\
+        inductive Spec.AnonTag where\n  \
+          | mk\n\
+        instance : Inhabited Spec.AnonTag := ⟨mkAnon⟩\n\
+        where\n  \
+          mkAnon : Spec.AnonTag := Spec.AnonTag.mk\n\
         def Spec.withWhereVacuous (n : Nat) : Bool := helper n\n\
         where\n  \
           helper (unusedWhereArg : Nat) : Bool :=\n    \
@@ -575,6 +580,7 @@ fn preflight_user_decls_where_letrec_multi_motive_and_escaped_names() {
           Spec.privNonRecTermBy p.toNat ≥ 0 ∧\n  \
           Spec.liveTacticVac ≥ 0 ∧\n  \
           Spec.whereLiveTacVac p.toNat ≥ 0 ∧\n  \
+          (Inhabited.default : Spec.AnonTag) = Spec.AnonTag.mk ∧\n  \
           Spec.constPropMatchClean p.toNat True trivial = trivial\n";
     let mut f = Fixture::new(
         "prelude\nimport Expected\nimport Spec\n\
@@ -734,13 +740,29 @@ fn target_audit_spec_preflight_inventory_and_digest_gates_fail_closed() {
         "Spec",
         TargetRole::Specification,
         "prelude\nimport Model\n\
-         private def Spec.privHelper (n : Nat) : Nat := n\n\
+         inductive Spec.AnonTag where\n  | mk\n\
+         instance : Inhabited Spec.AnonTag := ⟨mkAnon⟩\n\
+         where\n  mkAnon : Spec.AnonTag := Spec.AnonTag.mk\n\
+         private def Spec.privHelper (n : Nat) : Nat :=\n  \
+           let _ : Spec.AnonTag := Inhabited.default\n  n\n\
          def Spec.specs (p : BitVec 8) : Prop :=\n  \
            Spec.privHelper p.toNat = Spec.privHelper p.toNat ∧ BitVec.and p p = p\n",
     );
     let mut checker = f.cargo_checker();
     checker.set_allow_unpinned_lean(true);
     checker.run_target(&f.request).unwrap();
+    let spec_src_path =
+        f.request.modules.iter().find(|m| m.module == "Spec").unwrap().source.clone();
+    let pf = checker.inspect_spec_preflight(&[("Spec".to_owned(), spec_src_path)]).unwrap();
+    let pf_decls = pf["userDeclarations"].as_array().unwrap();
+    assert!(
+        pf_decls.iter().any(|d| {
+            d["isAnonInstHelper"] == serde_json::json!(true)
+                && d["anonInstNs"] == serde_json::json!("#anon")
+                && d["name"] == serde_json::json!("mkAnon")
+        }),
+        "expected root anonymous instance helper with anonInstNs=\"#anon\" in {pf_decls:?}"
+    );
     let proof_export = checker.inspect_target_export(&f.request).unwrap();
     let export_path = checker.stage().join("direct-proof-export.json");
     fs::write(&export_path, serde_json::to_vec(&proof_export).unwrap()).unwrap();
@@ -806,7 +828,7 @@ fn target_audit_spec_preflight_inventory_and_digest_gates_fail_closed() {
         (
             "only-decls",
             None,
-            Some(serde_json::json!([valid_decl])),
+            Some(serde_json::json!([valid_decl.clone()])),
             "missing specPreflightMods in target-audit request",
         ),
         (
@@ -882,6 +904,38 @@ fn target_audit_spec_preflight_inventory_and_digest_gates_fail_closed() {
             }])),
             "optional specification declaration Spec.optThm must have kind def",
         ),
+        (
+            "empty-anon-inst-ns",
+            Some(serde_json::json!(["Spec"])),
+            Some(serde_json::json!([
+                valid_decl.clone(),
+                {
+                    "module": "Spec",
+                    "name": "helper",
+                    "kind": "def",
+                    "isPrivate": false,
+                    "isAnonInstHelper": true,
+                    "anonInstNs": "",
+                }
+            ])),
+            "invalid encoded anonymous instance namespace ",
+        ),
+        (
+            "anon-decl-name",
+            Some(serde_json::json!(["Spec"])),
+            Some(serde_json::json!([
+                valid_decl.clone(),
+                {
+                    "module": "Spec",
+                    "name": "#anon",
+                    "kind": "def",
+                    "isPrivate": false,
+                    "isAnonInstHelper": true,
+                    "anonInstNs": "#anon",
+                }
+            ])),
+            "invalid encoded specification declaration name #anon",
+        ),
     ] {
         let mut req = base_audit_req.clone();
         if let Some(m) = mods_val {
@@ -894,6 +948,24 @@ fn target_audit_spec_preflight_inventory_and_digest_gates_fail_closed() {
         assert_eq!((err.code, err.phase.as_str()), (1, "target-audit"), "{label}: {err}");
         assert!(err.message.contains(expected_sub), "{label}: {err}");
     }
+
+    // Direct `"target-audit"` accepts `"anonInstNs": "#anon"` for root
+    // anonymous instance helpers, whereas empty `""` and `"name": "#anon"`
+    // fail closed above.
+    let mut anon_req = base_audit_req.clone();
+    anon_req["specPreflightMods"] = serde_json::json!(["Spec"]);
+    anon_req["specPreflightDecls"] = serde_json::json!([
+        valid_decl,
+        {
+            "module": "Spec",
+            "name": "helper",
+            "kind": "def",
+            "isPrivate": false,
+            "isAnonInstHelper": true,
+            "anonInstNs": "#anon",
+        }
+    ]);
+    checker.invoke_inspector("target-audit", &anon_req).unwrap();
 
     // 2. E2E `inspect_target` negative control when `Spec.lean` violates
     //    `spec-preflight` (invalid source falls through `err.code == 1` to

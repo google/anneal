@@ -73,7 +73,7 @@ use std::{
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::toolchain::{Failure, ImportEdge, sha256_bytes};
+use crate::core::{Failure, ImportEdge, sha256_bytes};
 
 /// Supported Lean 4 NDJSON export format version emitted by `leanexport`.
 pub const SUPPORTED_EXPORT_FORMAT_VERSION: &str = "3.1.0";
@@ -541,8 +541,8 @@ impl CanonicalArena {
     }
 
     /// Compute the shape `name` has (or would have) once interned. A
-    /// component is joined with `.` unless its prefix renders as the empty
-    /// string, matching [`Self::name_str`].
+    /// non-anonymous component is joined with `.` unless its parent prefix is
+    /// [`Self::anonymous_name`], matching [`Self::name_str`].
     fn shape_of(&self, name: &CanonName) -> NameShape {
         let (pre, component_len) = match name {
             CanonName::Anonymous => return NameShape { depth: 0, rendered_len: 0 },
@@ -551,7 +551,7 @@ impl CanonicalArena {
         };
         let parent = self.name_shapes[pre.0 as usize];
         let component_len = u32::try_from(component_len).unwrap_or(u32::MAX);
-        let rendered_len = if parent.rendered_len == 0 {
+        let rendered_len = if pre == self.anonymous_name {
             component_len
         } else {
             parent.rendered_len.saturating_add(1).saturating_add(component_len)
@@ -599,12 +599,16 @@ impl CanonicalArena {
     }
 
     /// Decode and intern an unambiguously encoded name emitted by
-    /// `SpecPreflight.encodeCanonName` (`#<digits>` for numeric components,
-    /// `\`-escaped `\.`, `\#`, `\\` inside string components).
+    /// `SpecPreflight.encodeCanonName` (`#anon` for `Name.anonymous`,
+    /// `#<digits>` for numeric components, `\`-escaped `\.`, `\#`, `\\` inside
+    /// string components).
     pub fn intern_encoded_name(&mut self, encoded: &str) -> CanonNameId {
+        if encoded == "#anon" {
+            return self.anonymous_name;
+        }
         let mut cur = self.anonymous_name;
         if encoded.is_empty() {
-            return cur;
+            return self.intern_name(CanonName::Str(cur, String::new()));
         }
         let mut seg = String::new();
         let mut is_num = false;
@@ -648,8 +652,8 @@ impl CanonicalArena {
     /// linear in the export size however deeply names nest.
     pub fn name_str(&self, id: CanonNameId) -> String {
         let mut out = String::with_capacity(self.name_shapes[id.0 as usize].rendered_len as usize);
-        for part in self.name_parts(id) {
-            if !out.is_empty() {
+        for (i, part) in self.name_parts(id).into_iter().enumerate() {
+            if i > 0 {
                 out.push('.');
             }
             match part {
@@ -661,14 +665,18 @@ impl CanonicalArena {
     }
 
     /// Encode a canonical name ID into the unambiguous `SpecPreflight`
-    /// `encodeCanonName` wire format (`#<digits>` for numeric segments,
-    /// `\`-escaped `\`, `.`, and `#` inside string segments).
+    /// `encodeCanonName` wire format (`#anon` for `Name.anonymous`,
+    /// `#<digits>` for numeric segments, `\`-escaped `\`, `.`, and `#` inside
+    /// string segments).
     pub fn encode_canon_name(&self, id: CanonNameId) -> String {
         let parts = self.name_parts(id);
         Self::encode_parts(&parts)
     }
 
     fn encode_parts(parts: &[NamePart<'_>]) -> String {
+        if parts.is_empty() {
+            return "#anon".to_owned();
+        }
         let mut out = String::new();
         for (i, part) in parts.iter().enumerate() {
             if i > 0 {
@@ -767,12 +775,16 @@ impl CanonicalArena {
             .join(".")
     }
 
-    /// Return `true` when normalized constant name `id` (after
-    /// [`Self::user_parts`]) is empty, retains a malformed `_private` prefix
-    /// without a numeric module separator, or embeds a non-leading `_root_`
-    /// component (mirroring `TrustedBoundary.hasMalformedRootOrPrivate`).
+    /// Return `true` when `id` embeds an empty string component or when
+    /// normalized constant name `id` (after [`Self::user_parts`]) is empty,
+    /// retains a malformed `_private` prefix without a numeric module
+    /// separator, or embeds a non-leading `_root_` component (mirroring
+    /// `TrustedBoundary.hasMalformedRootOrPrivate`).
     fn has_malformed_root_or_private(&self, id: CanonNameId) -> bool {
         let parts = self.name_parts(id);
+        if parts.iter().any(|p| matches!(p, NamePart::Str(""))) {
+            return true;
+        }
         let u = Self::user_parts(&parts);
         u.is_empty()
             || matches!(u.first(), Some(NamePart::Str("_private")))
@@ -1370,16 +1382,20 @@ fn parse_meta_line(line: &str, label: &str) -> Result<ExportMeta, Failure> {
         .get("meta")
         .and_then(Value::as_object)
         .ok_or_else(|| Failure::policy(label, format!("{label}:1: missing `meta` header")))?;
+    reject_unknown_keys(meta, &["exporter", "format", "lean"], "meta", label, 1)?;
     let exporter = meta.get("exporter").and_then(Value::as_object).ok_or_else(|| {
         Failure::policy(label, format!("{label}:1: missing `meta.exporter` object"))
     })?;
+    reject_unknown_keys(exporter, &["name", "version"], "meta.exporter", label, 1)?;
     let format = meta.get("format").and_then(Value::as_object).ok_or_else(|| {
         Failure::policy(label, format!("{label}:1: missing `meta.format` object"))
     })?;
+    reject_unknown_keys(format, &["version"], "meta.format", label, 1)?;
     let lean = meta
         .get("lean")
         .and_then(Value::as_object)
         .ok_or_else(|| Failure::policy(label, format!("{label}:1: missing `meta.lean` object")))?;
+    reject_unknown_keys(lean, &["version", "githash"], "meta.lean", label, 1)?;
 
     let format_version = req_str(format, "version", label, 1)?;
     if format_version != SUPPORTED_EXPORT_FORMAT_VERSION {
@@ -1398,6 +1414,24 @@ fn parse_meta_line(line: &str, label: &str) -> Result<ExportMeta, Failure> {
         lean_version: req_str(lean, "version", label, 1)?.to_owned(),
         lean_githash: req_str(lean, "githash", label, 1)?.to_owned(),
     })
+}
+
+fn reject_unknown_keys(
+    obj: &serde_json::Map<String, Value>,
+    allowed: &[&str],
+    ctx: &str,
+    label: &str,
+    line_no: usize,
+) -> Result<(), Failure> {
+    for key in obj.keys() {
+        if !allowed.contains(&key.as_str()) {
+            return Err(Failure::policy(
+                label,
+                format!("{label}:{line_no}: unexpected key `{key}` in {ctx}"),
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn req_u64(
@@ -1622,11 +1656,19 @@ fn parse_record(
         }
         let name = if let Some(data) = obj.get("str") {
             let d = req_obj(data, "Name.str", label, line_no)?;
+            reject_unknown_keys(d, &["pre", "str"], "Name.str", label, line_no)?;
             let pre = lookup_name(name_map, req_u64(d, "pre", label, line_no)?, label, line_no)?;
-            let s = req_str(d, "str", label, line_no)?.to_owned();
-            CanonName::Str(pre, s)
+            let s = req_str(d, "str", label, line_no)?;
+            if s.is_empty() {
+                return Err(Failure::policy(
+                    label,
+                    format!("{label}:{line_no}: empty Name.str component"),
+                ));
+            }
+            CanonName::Str(pre, s.to_owned())
         } else if let Some(data) = obj.get("num") {
             let d = req_obj(data, "Name.num", label, line_no)?;
+            reject_unknown_keys(d, &["pre", "i"], "Name.num", label, line_no)?;
             let pre = lookup_name(name_map, req_u64(d, "pre", label, line_no)?, label, line_no)?;
             let i = req_u64(d, "i", label, line_no)?;
             CanonName::Num(pre, i)
@@ -1765,6 +1807,7 @@ fn parse_record(
             CanonExpr::Sort(lookup_level(level_map, u, label, line_no)?)
         } else if let Some(v) = obj.get("const") {
             let d = req_obj(v, "Expr.const", label, line_no)?;
+            reject_unknown_keys(d, &["name", "us"], "Expr.const", label, line_no)?;
             let name = lookup_name(name_map, req_u64(d, "name", label, line_no)?, label, line_no)?;
             let us_raw = req_arr(d, "us", label, line_no)?;
             let mut us = Vec::with_capacity(us_raw.len());
@@ -1777,11 +1820,19 @@ fn parse_record(
             CanonExpr::Const(name, us)
         } else if let Some(v) = obj.get("app") {
             let d = req_obj(v, "Expr.app", label, line_no)?;
+            reject_unknown_keys(d, &["fn", "arg"], "Expr.app", label, line_no)?;
             let f = lookup_expr(expr_map, req_u64(d, "fn", label, line_no)?, label, line_no)?;
             let a = lookup_expr(expr_map, req_u64(d, "arg", label, line_no)?, label, line_no)?;
             CanonExpr::App(f, a)
         } else if let Some(v) = obj.get("lam") {
             let d = req_obj(v, "Expr.lam", label, line_no)?;
+            reject_unknown_keys(
+                d,
+                &["name", "binderInfo", "type", "body"],
+                "Expr.lam",
+                label,
+                line_no,
+            )?;
             let _name = lookup_name(name_map, req_u64(d, "name", label, line_no)?, label, line_no)?;
             let _binder_info =
                 parse_binder_info(req_str(d, "binderInfo", label, line_no)?, label, line_no)?;
@@ -1791,6 +1842,13 @@ fn parse_record(
             }
         } else if let Some(v) = obj.get("forallE") {
             let d = req_obj(v, "Expr.forallE", label, line_no)?;
+            reject_unknown_keys(
+                d,
+                &["name", "binderInfo", "type", "body"],
+                "Expr.forallE",
+                label,
+                line_no,
+            )?;
             let _name = lookup_name(name_map, req_u64(d, "name", label, line_no)?, label, line_no)?;
             let _binder_info =
                 parse_binder_info(req_str(d, "binderInfo", label, line_no)?, label, line_no)?;
@@ -1800,6 +1858,13 @@ fn parse_record(
             }
         } else if let Some(v) = obj.get("letE") {
             let d = req_obj(v, "Expr.letE", label, line_no)?;
+            reject_unknown_keys(
+                d,
+                &["name", "nondep", "type", "value", "body"],
+                "Expr.letE",
+                label,
+                line_no,
+            )?;
             let _name = lookup_name(name_map, req_u64(d, "name", label, line_no)?, label, line_no)?;
             let _nondep = req_bool(d, "nondep", label, line_no)?;
             CanonExpr::LetE {
@@ -1809,6 +1874,7 @@ fn parse_record(
             }
         } else if let Some(v) = obj.get("proj") {
             let d = req_obj(v, "Expr.proj", label, line_no)?;
+            reject_unknown_keys(d, &["typeName", "idx", "struct"], "Expr.proj", label, line_no)?;
             CanonExpr::Proj {
                 type_name: lookup_name(
                     name_map,
@@ -1828,10 +1894,13 @@ fn parse_record(
             let s = v.as_str().ok_or_else(|| {
                 Failure::policy(label, format!("{label}:{line_no}: invalid Expr.natVal"))
             })?;
-            if s.is_empty() || !s.bytes().all(|b| b.is_ascii_digit()) {
+            if s.is_empty()
+                || !s.bytes().all(|b| b.is_ascii_digit())
+                || (s.len() > 1 && s.starts_with('0'))
+            {
                 return Err(Failure::policy(
                     label,
-                    format!("{label}:{line_no}: non-decimal natVal `{s}`"),
+                    format!("{label}:{line_no}: non-canonical or non-decimal natVal `{s}`"),
                 ));
             }
             CanonExpr::NatLit(s.to_owned())
@@ -1842,6 +1911,7 @@ fn parse_record(
             CanonExpr::StrLit(s.to_owned())
         } else if let Some(v) = obj.get("mdata") {
             let d = req_obj(v, "Expr.mdata", label, line_no)?;
+            reject_unknown_keys(d, &["expr", "data"], "Expr.mdata", label, line_no)?;
             let expr = lookup_expr(expr_map, req_u64(d, "expr", label, line_no)?, label, line_no)?;
             let kv_obj = d.get("data").and_then(Value::as_object).ok_or_else(|| {
                 Failure::policy(label, format!("{label}:{line_no}: invalid Expr.mdata.data"))
@@ -1880,6 +1950,13 @@ fn parse_record(
     }
     if let Some(v) = obj.get("axiom") {
         let d = req_obj(v, "axiom", label, line_no)?;
+        reject_unknown_keys(
+            d,
+            &["name", "levelParams", "type", "isUnsafe"],
+            "axiom",
+            label,
+            line_no,
+        )?;
         let name = lookup_name(name_map, req_u64(d, "name", label, line_no)?, label, line_no)?;
         let level_params =
             lookup_name_list(req_arr(d, "levelParams", label, line_no)?, name_map, label, line_no)?;
@@ -1897,6 +1974,13 @@ fn parse_record(
     }
     if let Some(v) = obj.get("def") {
         let d = req_obj(v, "def", label, line_no)?;
+        reject_unknown_keys(
+            d,
+            &["name", "levelParams", "type", "value", "hints", "safety", "all"],
+            "def",
+            label,
+            line_no,
+        )?;
         let name = lookup_name(name_map, req_u64(d, "name", label, line_no)?, label, line_no)?;
         let level_params =
             lookup_name_list(req_arr(d, "levelParams", label, line_no)?, name_map, label, line_no)?;
@@ -1927,6 +2011,13 @@ fn parse_record(
     }
     if let Some(v) = obj.get("thm") {
         let d = req_obj(v, "thm", label, line_no)?;
+        reject_unknown_keys(
+            d,
+            &["name", "levelParams", "type", "value", "all"],
+            "thm",
+            label,
+            line_no,
+        )?;
         let name = lookup_name(name_map, req_u64(d, "name", label, line_no)?, label, line_no)?;
         let level_params =
             lookup_name_list(req_arr(d, "levelParams", label, line_no)?, name_map, label, line_no)?;
@@ -1945,6 +2036,13 @@ fn parse_record(
     }
     if let Some(v) = obj.get("opaque") {
         let d = req_obj(v, "opaque", label, line_no)?;
+        reject_unknown_keys(
+            d,
+            &["name", "levelParams", "type", "value", "isUnsafe", "all"],
+            "opaque",
+            label,
+            line_no,
+        )?;
         let name = lookup_name(name_map, req_u64(d, "name", label, line_no)?, label, line_no)?;
         let level_params =
             lookup_name_list(req_arr(d, "levelParams", label, line_no)?, name_map, label, line_no)?;
@@ -1975,6 +2073,7 @@ fn parse_record(
     }
     if let Some(v) = obj.get("quot") {
         let d = req_obj(v, "quot", label, line_no)?;
+        reject_unknown_keys(d, &["name", "levelParams", "type", "kind"], "quot", label, line_no)?;
         let name = lookup_name(name_map, req_u64(d, "name", label, line_no)?, label, line_no)?;
         let level_params =
             lookup_name_list(req_arr(d, "levelParams", label, line_no)?, name_map, label, line_no)?;
@@ -2003,9 +2102,29 @@ fn parse_record(
     }
     if let Some(v) = obj.get("inductive") {
         let d = req_obj(v, "inductive", label, line_no)?;
+        reject_unknown_keys(d, &["types", "ctors", "recs"], "inductive", label, line_no)?;
         let block_start = const_order.len();
         for t in req_arr(d, "types", label, line_no)? {
             let td = req_obj(t, "inductInfo", label, line_no)?;
+            reject_unknown_keys(
+                td,
+                &[
+                    "name",
+                    "levelParams",
+                    "type",
+                    "numParams",
+                    "numIndices",
+                    "all",
+                    "ctors",
+                    "numNested",
+                    "isRec",
+                    "isUnsafe",
+                    "isReflexive",
+                ],
+                "inductInfo",
+                label,
+                line_no,
+            )?;
             let name = lookup_name(name_map, req_u64(td, "name", label, line_no)?, label, line_no)?;
             let level_params = lookup_name_list(
                 req_arr(td, "levelParams", label, line_no)?,
@@ -2048,6 +2167,22 @@ fn parse_record(
         }
         for c in req_arr(d, "ctors", label, line_no)? {
             let cd = req_obj(c, "ctorInfo", label, line_no)?;
+            reject_unknown_keys(
+                cd,
+                &[
+                    "name",
+                    "levelParams",
+                    "type",
+                    "induct",
+                    "cidx",
+                    "numParams",
+                    "numFields",
+                    "isUnsafe",
+                ],
+                "ctorInfo",
+                label,
+                line_no,
+            )?;
             let name = lookup_name(name_map, req_u64(cd, "name", label, line_no)?, label, line_no)?;
             let level_params = lookup_name_list(
                 req_arr(cd, "levelParams", label, line_no)?,
@@ -2083,6 +2218,25 @@ fn parse_record(
         }
         for r in req_arr(d, "recs", label, line_no)? {
             let rd = req_obj(r, "recInfo", label, line_no)?;
+            reject_unknown_keys(
+                rd,
+                &[
+                    "name",
+                    "levelParams",
+                    "type",
+                    "all",
+                    "numParams",
+                    "numIndices",
+                    "numMotives",
+                    "numMinors",
+                    "k",
+                    "isUnsafe",
+                    "rules",
+                ],
+                "recInfo",
+                label,
+                line_no,
+            )?;
             let name = lookup_name(name_map, req_u64(rd, "name", label, line_no)?, label, line_no)?;
             let level_params = lookup_name_list(
                 req_arr(rd, "levelParams", label, line_no)?,
@@ -2103,6 +2257,13 @@ fn parse_record(
             let mut rules = Vec::with_capacity(raw_rules.len());
             for rule in raw_rules {
                 let ruled = req_obj(rule, "recInfo.rule", label, line_no)?;
+                reject_unknown_keys(
+                    ruled,
+                    &["ctor", "nfields", "rhs"],
+                    "recInfo.rule",
+                    label,
+                    line_no,
+                )?;
                 rules.push(RecursorRule {
                     ctor: lookup_name(
                         name_map,
@@ -2577,6 +2738,17 @@ pub struct StructuralCompareRequest<'a> {
     pub target_compiler_overrides: &'a BTreeSet<String>,
 }
 
+/// Injective canonical (`encodeCanonName`) parity sets internal to
+/// [`verify_ndjson_structure`] and pinned dual-engine cross-checking; never
+/// serialized onto [`NdjsonAuditVerdict`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CanonicalClosureParity {
+    pub sorry_declarations: BTreeSet<String>,
+    pub subject_closure: BTreeSet<(String, String)>,
+    pub model_closure: BTreeSet<(String, String)>,
+    pub specification_closure: BTreeSet<(String, String)>,
+}
+
 /// Verified structural summary produced by [`verify_ndjson_structure`].
 #[derive(Debug, Clone)]
 pub struct StructuralCompareSummary {
@@ -2589,6 +2761,7 @@ pub struct StructuralCompareSummary {
     pub subject_closure: Vec<ClosureEntry>,
     pub model_closure: Vec<ClosureEntry>,
     pub specification_closure: Vec<ClosureEntry>,
+    pub canonical_parity: CanonicalClosureParity,
 }
 
 /// Defining-module and command-line arguments for one sandboxed `leanexport`
@@ -3631,6 +3804,7 @@ pub fn verify_ndjson_structure(
     let proof_bfs = bfs_cone(arena, proof_full, &[theorem_id, expected_decl_id], "proof_full")?;
     let mut axioms = BTreeSet::new();
     let mut sorry_declarations = BTreeSet::new();
+    let mut canon_sorry_declarations = BTreeSet::new();
 
     // Check every constant present anywhere in `proof_full` (not only BFS-
     // reached ones) so a compromised `5b` cannot smuggle an unreached `.opaque`
@@ -3677,7 +3851,7 @@ pub fn verify_ndjson_structure(
             }
         }
         if proof_bfs.visited.contains(&cid) && cid != sorry_ax_id {
-            let deps = arena.collect_const_deps(ci, false);
+            let deps = arena.collect_required_deps(ci);
             if deps.contains(&sorry_ax_id) {
                 if !req.allow_sorry_in_proof
                     || expected_cone_set.contains(&cid)
@@ -3693,6 +3867,7 @@ pub fn verify_ndjson_structure(
                     ));
                 }
                 sorry_declarations.insert(arena.name_str(cid));
+                canon_sorry_declarations.insert(arena.encode_canon_name(cid));
             }
         }
     }
@@ -3749,10 +3924,11 @@ pub fn verify_ndjson_structure(
     let subject_bfs = bfs_cone(arena, expected_cone, &[subject_id], "expected_cone")?;
     let model_bfs = bfs_cone(arena, expected_cone, &model_roots, "expected_cone")?;
     let spec_report_bfs = bfs_cone(arena, expected_cone, &spec_report_roots, "expected_cone")?;
-    let subject_closure =
+    let (subject_closure, canon_subject_closure) =
         build_closure_entries(arena, &subject_bfs.visited, "subjectClosure", req)?;
-    let model_closure = build_closure_entries(arena, &model_bfs.visited, "modelClosure", req)?;
-    let specification_closure =
+    let (model_closure, canon_model_closure) =
+        build_closure_entries(arena, &model_bfs.visited, "modelClosure", req)?;
+    let (specification_closure, canon_specification_closure) =
         build_closure_entries(arena, &spec_report_bfs.visited, "specificationClosure", req)?;
 
     Ok(StructuralCompareSummary {
@@ -3765,6 +3941,12 @@ pub fn verify_ndjson_structure(
         subject_closure,
         model_closure,
         specification_closure,
+        canonical_parity: CanonicalClosureParity {
+            sorry_declarations: canon_sorry_declarations,
+            subject_closure: canon_subject_closure,
+            model_closure: canon_model_closure,
+            specification_closure: canon_specification_closure,
+        },
     })
 }
 
@@ -3797,14 +3979,8 @@ fn bfs_cone(
     }
     while let Some(curr) = queue.pop_front() {
         let ci = &env.constants[&curr];
-        let required = arena.collect_required_deps(ci);
-        for dep in arena.collect_const_deps(ci, false) {
+        for dep in arena.collect_required_deps(ci) {
             if !env.constants.contains_key(&dep) {
-                // Names-only mutual-block peers may be absent; see
-                // `collect_required_deps`.
-                if !required.contains(&dep) {
-                    continue;
-                }
                 return Err(Failure::policy(
                     "ndjson-comparator",
                     format!(
@@ -3855,13 +4031,16 @@ fn format_blame_path(
 /// each reached declaration with its `originOf` module and nothing else, so
 /// `moduleIdentities` binds exactly the modules determining the closure and
 /// `verify` derives `candidate:*` features only from reached `Model` modules.
+type CanonClosureSet = BTreeSet<(String, String)>;
+
 fn build_closure_entries(
     arena: &CanonicalArena,
     visited: &BTreeSet<CanonNameId>,
     label: &str,
     req: &StructuralCompareRequest<'_>,
-) -> Result<Vec<ClosureEntry>, Failure> {
+) -> Result<(Vec<ClosureEntry>, CanonClosureSet), Failure> {
     let mut entries: Vec<ClosureEntry> = Vec::with_capacity(visited.len());
+    let mut canon: BTreeSet<(String, String)> = BTreeSet::new();
     for &cid in visited {
         let name = arena.name_str(cid);
         let encoded = arena.encode_canon_name(cid);
@@ -3875,11 +4054,12 @@ fn build_closure_entries(
                 format!("missing origin for `{name}` in {label}"),
             ));
         };
+        canon.insert((encoded, module.clone()));
         entries.push(ClosureEntry { name, module });
     }
     entries.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.module.cmp(&b.module)));
     entries.dedup();
-    Ok(entries)
+    Ok((entries, canon))
 }
 
 /// Render the `nanoda_bin` JSON configuration payload.
@@ -5647,31 +5827,66 @@ mod tests {
     #[test]
     fn renders_names_on_demand() {
         let meta = nested_name_export(0, "");
-        let export = format!(
-            "{meta}{{\"in\":1,\"str\":{{\"pre\":0,\"str\":\"\"}}}}\n\
-             {{\"in\":2,\"str\":{{\"pre\":1,\"str\":\"x\"}}}}\n\
-             {{\"in\":3,\"num\":{{\"pre\":2,\"i\":7}}}}\n\
-             {{\"in\":4,\"num\":{{\"pre\":0,\"i\":0}}}}\n"
-        );
+        // Empty `Name.str` components fail closed at parse time (both at root
+        // and nested under a non-empty prefix).
+        for empty_rec in [
+            r#"{"in":1,"str":{"pre":0,"str":""}}"#,
+            "{\"in\":1,\"str\":{\"pre\":0,\"str\":\"a\"}}\n\
+             {\"in\":2,\"str\":{\"pre\":1,\"str\":\"\"}}",
+        ] {
+            let bad = format!("{meta}{empty_rec}\n");
+            let mut arena = CanonicalArena::new();
+            let err = parse_ndjson_reader(BufReader::new(bad.as_bytes()), &mut arena, "proof")
+                .unwrap_err();
+            assert_eq!(err.code, 1, "{err}");
+            assert!(err.message.contains("empty Name.str component"), "{err}");
+        }
+
+        // Internally constructed empty-segment names still preserve exact `.`
+        // placement, rendered length accounting, unambiguous wire encoding,
+        // and `has_malformed_root_or_private` rejection.
         let mut arena = CanonicalArena::new();
-        parse_ndjson_reader(BufReader::new(export.as_bytes()), &mut arena, "proof").unwrap();
-        // A component after an empty rendering is not preceded by `.`.
         let empty = arena.intern_name(CanonName::Str(arena.anonymous_name, String::new()));
-        let x = arena.intern_name(CanonName::Str(empty, "x".to_owned()));
-        let x7 = arena.intern_name(CanonName::Num(x, 7));
+        let dot_x = arena.intern_name(CanonName::Str(empty, "x".to_owned()));
+        let dot_x_7 = arena.intern_name(CanonName::Num(dot_x, 7));
         let zero = arena.intern_name(CanonName::Num(arena.anonymous_name, 0));
+        assert_eq!(arena.name_str(arena.anonymous_name), "");
         assert_eq!(arena.name_str(empty), "");
-        assert_eq!(arena.name_str(x), "x");
-        assert_eq!(arena.name_str(x7), "x.7");
+        assert_eq!(arena.name_str(dot_x), ".x");
+        assert_eq!(arena.name_str(dot_x_7), ".x.7");
         assert_eq!(arena.name_str(zero), "0");
+        assert_ne!(empty, arena.anonymous_name);
+
+        // `Name.anonymous` has a distinct encoded token (`#anon`) from
+        // `Name.str .anonymous ""` (`""`) and both round-trip injectively.
+        assert_eq!(arena.encode_canon_name(arena.anonymous_name), "#anon");
+        assert_eq!(arena.encode_canon_name(empty), "");
+        assert_eq!(arena.encode_canon_name(dot_x), ".x");
+        assert_eq!(arena.intern_encoded_name("#anon"), arena.anonymous_name);
+        assert_eq!(arena.intern_encoded_name(""), empty);
+        assert_eq!(arena.intern_encoded_name(".x"), dot_x);
+        let lit_hash_anon = arena.intern_name(CanonName::Str(arena.anonymous_name, "#anon".into()));
+        let enc_lit = arena.encode_canon_name(lit_hash_anon);
+        assert_eq!(enc_lit, "\\#anon");
+        assert_eq!(arena.intern_encoded_name(&enc_lit), lit_hash_anon);
+        assert_ne!(lit_hash_anon, arena.anonymous_name);
+
         // An empty component after a non-empty prefix keeps its separator,
         // and the tracked length matches every rendering.
+        let x = arena.intern_name(CanonName::Str(arena.anonymous_name, "x".to_owned()));
         let x_empty = arena.intern_name(CanonName::Str(x, String::new()));
         let x_empty_y = arena.intern_name(CanonName::Str(x_empty, "y".to_owned()));
         let big = arena.intern_name(CanonName::Num(x_empty_y, u64::MAX));
         assert_eq!(arena.name_str(x_empty), "x.");
         assert_eq!(arena.name_str(x_empty_y), "x..y");
         assert_eq!(arena.name_str(big), format!("x..y.{}", u64::MAX));
+        assert!(arena.has_malformed_root_or_private(empty));
+        assert!(arena.has_malformed_root_or_private(dot_x));
+        assert!(arena.has_malformed_root_or_private(x_empty));
+        assert!(arena.has_malformed_root_or_private(x_empty_y));
+        let priv_empty = arena.intern_encoded_name("_private.Spec.#0.");
+        assert!(arena.has_malformed_root_or_private(priv_empty));
+
         for n in [9, 10, 99, 100] {
             arena.intern_name(CanonName::Num(x, n));
         }
@@ -5681,6 +5896,116 @@ mod tests {
         }
         let nat_add = arena.intern_dotted_name("Nat.add");
         assert_eq!(arena.name_str(nat_add), "Nat.add");
+    }
+
+    #[test]
+    fn rejects_unknown_inner_keys_and_non_canonical_nat_literals() {
+        let meta_base = r#"{"meta":{"exporter":{"name":"lean4export","version":"3.1.0"},"format":{"version":"3.1.0"},"lean":{"githash":"0000000000000000000000000000000000000000","version":"4.35.0"}}}"#;
+        let setup = format!(
+            "{meta_base}\n\
+             {{\"in\":1,\"str\":{{\"pre\":0,\"str\":\"A\"}}}}\n\
+             {{\"in\":2,\"str\":{{\"pre\":1,\"str\":\"mk\"}}}}\n\
+             {{\"in\":3,\"str\":{{\"pre\":1,\"str\":\"rec\"}}}}\n\
+             {{\"il\":1,\"succ\":0}}\n\
+             {{\"ie\":0,\"sort\":0}}\n\
+             {{\"ie\":1,\"sort\":1}}\n\
+             {{\"ie\":2,\"const\":{{\"name\":1,\"us\":[]}}}}\n"
+        );
+        let check_reject = |stream: String, expected_substr: &str, ctx: &str| {
+            let mut arena = CanonicalArena::new();
+            let err = parse_ndjson_reader(BufReader::new(stream.as_bytes()), &mut arena, "proof")
+                .expect_err(ctx);
+            assert_eq!(err.code, 1, "{ctx}: {err}");
+            assert!(
+                err.message.contains(expected_substr),
+                "{ctx}: expected `{expected_substr}` in `{err}`"
+            );
+        };
+
+        // Unknown keys in every `meta.*` inner object fail closed.
+        for bad_meta in [
+            r#"{"meta":{"exporter":{"name":"lean4export","version":"3.1.0"},"format":{"version":"3.1.0"},"lean":{"githash":"0000000000000000000000000000000000000000","version":"4.35.0"},"extra":1}}"#,
+            r#"{"meta":{"exporter":{"name":"lean4export","version":"3.1.0","extra":1},"format":{"version":"3.1.0"},"lean":{"githash":"0000000000000000000000000000000000000000","version":"4.35.0"}}}"#,
+            r#"{"meta":{"exporter":{"name":"lean4export","version":"3.1.0"},"format":{"version":"3.1.0","extra":1},"lean":{"githash":"0000000000000000000000000000000000000000","version":"4.35.0"}}}"#,
+            r#"{"meta":{"exporter":{"name":"lean4export","version":"3.1.0"},"format":{"version":"3.1.0"},"lean":{"githash":"0000000000000000000000000000000000000000","version":"4.35.0","extra":1}}}"#,
+        ] {
+            check_reject(format!("{bad_meta}\n"), "unexpected key `extra`", bad_meta);
+        }
+
+        // Unknown keys on every inner record object (`Name.*`, `Expr.*`, all
+        // declaration forms, and `inductive` sub-records) fail closed.
+        for (label, line) in [
+            ("Name.str", r#"{"in":9,"str":{"pre":0,"str":"X","extra":1}}"#),
+            ("Name.num", r#"{"in":9,"num":{"pre":0,"i":1,"extra":1}}"#),
+            ("Expr.const", r#"{"ie":9,"const":{"name":1,"us":[],"extra":1}}"#),
+            ("Expr.app", r#"{"ie":9,"app":{"fn":2,"arg":2,"extra":1}}"#),
+            (
+                "Expr.lam",
+                r#"{"ie":9,"lam":{"name":1,"binderInfo":"default","type":0,"body":0,"extra":1}}"#,
+            ),
+            (
+                "Expr.forallE",
+                r#"{"ie":9,"forallE":{"name":1,"binderInfo":"default","type":0,"body":0,"extra":1}}"#,
+            ),
+            (
+                "Expr.letE",
+                r#"{"ie":9,"letE":{"name":1,"nondep":false,"type":0,"value":0,"body":0,"extra":1}}"#,
+            ),
+            ("Expr.proj", r#"{"ie":9,"proj":{"typeName":1,"idx":0,"struct":2,"extra":1}}"#),
+            ("Expr.mdata", r#"{"ie":9,"mdata":{"expr":0,"data":{"k":"v"},"extra":1}}"#),
+            (
+                "axiom",
+                r#"{"axiom":{"name":1,"levelParams":[],"type":0,"isUnsafe":false,"extra":1}}"#,
+            ),
+            (
+                "def",
+                r#"{"def":{"name":1,"levelParams":[],"type":0,"value":0,"hints":"abbrev","safety":"safe","all":[1],"extra":1}}"#,
+            ),
+            (
+                "thm",
+                r#"{"thm":{"name":1,"levelParams":[],"type":0,"value":0,"all":[1],"extra":1}}"#,
+            ),
+            (
+                "opaque",
+                r#"{"opaque":{"name":1,"levelParams":[],"type":0,"value":0,"all":[1],"extra":1}}"#,
+            ),
+            ("quot", r#"{"quot":{"name":1,"levelParams":[],"type":0,"kind":"type","extra":1}}"#),
+            ("inductive", r#"{"inductive":{"types":[],"ctors":[],"recs":[],"extra":1}}"#),
+            (
+                "inductInfo",
+                r#"{"inductive":{"types":[{"name":1,"levelParams":[],"type":1,"numParams":0,"numIndices":0,"all":[1],"ctors":[2],"numNested":0,"isRec":false,"isUnsafe":false,"isReflexive":false,"extra":1}],"ctors":[],"recs":[]}}"#,
+            ),
+            (
+                "ctorInfo",
+                r#"{"inductive":{"types":[],"ctors":[{"name":2,"levelParams":[],"type":2,"induct":1,"cidx":0,"numParams":0,"numFields":0,"isUnsafe":false,"extra":1}],"recs":[]}}"#,
+            ),
+            (
+                "recInfo",
+                r#"{"inductive":{"types":[],"ctors":[],"recs":[{"name":3,"levelParams":[],"type":2,"all":[1],"numParams":0,"numIndices":0,"numMotives":0,"numMinors":1,"k":false,"isUnsafe":false,"rules":[],"extra":1}]}}"#,
+            ),
+            (
+                "recInfo.rule",
+                r#"{"inductive":{"types":[],"ctors":[],"recs":[{"name":3,"levelParams":[],"type":2,"all":[1],"numParams":0,"numIndices":0,"numMotives":0,"numMinors":1,"k":false,"isUnsafe":false,"rules":[{"ctor":2,"nfields":0,"rhs":2,"extra":1}]}]}}"#,
+            ),
+        ] {
+            check_reject(format!("{setup}{line}\n"), "unexpected key `extra`", label);
+        }
+
+        // Valid `Expr.mdata.data` keeps arbitrary KVMap string entries, and
+        // valid `"natVal":"0"` is accepted while leading zeros (`"00"`,
+        // `"007"`) are rejected.
+        let valid = format!(
+            "{setup}\
+             {{\"ie\":8,\"mdata\":{{\"expr\":0,\"data\":{{\"customKey\":\"ok\"}}}}}}\n\
+             {{\"ie\":9,\"natVal\":\"0\"}}\n\
+             {{\"ie\":10,\"natVal\":\"42\"}}\n"
+        );
+        let mut ok_arena = CanonicalArena::new();
+        parse_ndjson_reader(BufReader::new(valid.as_bytes()), &mut ok_arena, "proof").unwrap();
+        for bad_nat in ["\"\"", "\"00\"", "\"01\"", "\"007\"", "\"-1\"", "\"1a\""] {
+            let stream = format!("{setup}{{\"ie\":9,\"natVal\":{bad_nat}}}\n");
+            check_reject(stream, "natVal", bad_nat);
+        }
     }
 
     #[test]

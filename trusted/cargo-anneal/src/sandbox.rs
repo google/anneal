@@ -32,10 +32,11 @@ use std::{
 
 use sha2::{Digest, Sha256};
 
-use crate::core::{digest_to_hex, validate_olean_v2_header};
 pub use crate::core::{MAX_OLEAN_BYTES, OLEAN_V2_MAGIC};
-use crate::sys_util::{SafeFs, SysSanitizer};
-use crate::toolchain::Failure;
+use crate::{
+    core::{Failure, digest_to_hex, validate_olean_v2_header},
+    sys_util::{SafeFs, SysSanitizer},
+};
 
 /// Default wall-clock timeout for a single sandboxed Lean invocation.
 pub const DEFAULT_CHILD_TIMEOUT: Duration = Duration::from_secs(600);
@@ -2583,7 +2584,7 @@ mod linux {
         reject_forbidden_loader_env, resolve_pt_interp_lib_dirs, resolve_pt_interp_paths, set_mode,
         spawn_and_wait_with_timeout,
     };
-    use crate::toolchain::Failure;
+    use crate::core::Failure;
 
     // -----------------------------------------------------------------------
     // Linux Landlock UAPI constants (pinned `libc = 0.2.191` exposes syscall

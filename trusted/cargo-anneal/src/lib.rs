@@ -97,8 +97,9 @@ pub use core::{
 };
 
 pub use ndjson_comparator::{
-    ClosureEntry, NdjsonAuditVerdict, PINNED_INIT_PRIMITIVES, PINNED_SYSTEM_PLATFORM_DECLS,
-    STANDARD_PERMITTED_AXIOMS, SkippedKernel, StructuralCompareRequest, StructuralCompareSummary,
+    CanonicalClosureParity, ClosureEntry, NdjsonAuditVerdict, PINNED_INIT_PRIMITIVES,
+    PINNED_SYSTEM_PLATFORM_DECLS, STANDARD_PERMITTED_AXIOMS, SkippedKernel,
+    StructuralCompareRequest, StructuralCompareSummary,
 };
 pub use sandbox::{ActiveSandbox, SandboxMode};
 pub use stage::{Checker, source_starts_with_module_keyword};

@@ -31,11 +31,11 @@ use crate::{
         validate_spec_envelope_metadata,
     },
     ndjson_comparator::{
-        CanonicalArena, NdjsonAuditVerdict, NdjsonTimingMs, PINNED_INIT_PRIMITIVES, SkippedKernel,
-        StructuralCompareRequest, TargetConstIndex, TargetConstOrigin, TargetOriginRole,
-        parse_ndjson_file,
-        parse_ndjson_reader, plan_expected_export, plan_sysroot_pin_export,
-        validate_ndjson_verdict, verify_ndjson_structure,
+        CanonicalArena, CanonicalClosureParity, NdjsonAuditVerdict, NdjsonTimingMs,
+        PINNED_INIT_PRIMITIVES, SkippedKernel, StructuralCompareRequest, TargetConstIndex,
+        TargetConstOrigin, TargetOriginRole, parse_ndjson_file, parse_ndjson_reader,
+        plan_expected_export, plan_sysroot_pin_export, validate_ndjson_verdict,
+        verify_ndjson_structure,
     },
     sandbox::{create_dir_mode, set_mode},
     stage::{
@@ -619,6 +619,18 @@ const VALID_SPEC_WARNING_CODES: &[&str] = &[
     "vacuity_check_truncated",
 ];
 
+/// Injective canonical (`encodeCanonName`) closures emitted alongside
+/// `targetConsts` for pinned dual-engine parity checks; omitted on regular
+/// reports.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct CanonicalClosuresReport {
+    subject_closure: Vec<TargetClosureEntry>,
+    model_closure: Vec<TargetClosureEntry>,
+    specification_closure: Vec<TargetClosureEntry>,
+    sorry_declarations: Vec<String>,
+}
+
 /// Strict typed schema for the `"result"` payload emitted by `"target-audit"`.
 ///
 /// Deserializing directly into this `#[serde(deny_unknown_fields)]` struct and
@@ -653,6 +665,70 @@ struct TargetAuditReport {
     specification_envelope: Option<SpecEnvelopeSummary>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     target_consts: Option<Vec<Json>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    canonical_closures: Option<CanonicalClosuresReport>,
+}
+
+fn validate_closure_entries(
+    subject_closure: &[TargetClosureEntry],
+    model_closure: &[TargetClosureEntry],
+    specification_closure: &[TargetClosureEntry],
+    prefix: &str,
+) -> Result<(), Failure> {
+    for (label, closure) in [
+        ("subjectClosure", subject_closure),
+        ("modelClosure", model_closure),
+        ("specificationClosure", specification_closure),
+    ] {
+        if closure.is_empty() {
+            return Err(Failure::operational(
+                "target-audit",
+                format!("target-audit reported empty {prefix}{label}"),
+            ));
+        }
+        for entry in closure {
+            if entry.name.is_empty() || entry.module.is_empty() {
+                return Err(Failure::operational(
+                    "target-audit",
+                    format!("target-audit reported malformed entry in {prefix}{label}"),
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn validate_sorry_declarations(
+    sorry_decls: &[String],
+    allow_sorry_in_proof: bool,
+    uses_sorry_ax: bool,
+    prefix: &str,
+) -> Result<(), Failure> {
+    if sorry_decls.iter().any(String::is_empty) {
+        return Err(Failure::operational(
+            "target-audit",
+            format!("target-audit reported empty declaration name in {prefix}sorryDeclarations"),
+        ));
+    }
+    if allow_sorry_in_proof {
+        if uses_sorry_ax != !sorry_decls.is_empty() {
+            return Err(Failure::operational(
+                "target-audit",
+                format!(
+                    "target-audit mismatch between sorryAx axiom and {prefix}sorryDeclarations"
+                ),
+            ));
+        }
+    } else if !sorry_decls.is_empty() {
+        return Err(Failure::operational(
+            "target-audit",
+            format!(
+                "target-audit reported non-empty {prefix}sorryDeclarations \
+                 without allow_sorry_in_proof"
+            ),
+        ));
+    }
+    Ok(())
 }
 
 /// Validate every invariant of a deserialized [`TargetAuditReport`] against
@@ -728,25 +804,19 @@ fn validate_target_audit_report(
             "target-audit reported import graph differing from admitted DAG",
         ));
     }
-    for (label, closure) in [
-        ("subjectClosure", &report.subject_closure),
-        ("modelClosure", &report.model_closure),
-        ("specificationClosure", &report.specification_closure),
-    ] {
-        if closure.is_empty() {
-            return Err(Failure::operational(
-                "target-audit",
-                format!("target-audit reported empty {label}"),
-            ));
-        }
-        for entry in closure {
-            if entry.name.is_empty() || entry.module.is_empty() {
-                return Err(Failure::operational(
-                    "target-audit",
-                    format!("target-audit reported malformed entry in {label}"),
-                ));
-            }
-        }
+    validate_closure_entries(
+        &report.subject_closure,
+        &report.model_closure,
+        &report.specification_closure,
+        "",
+    )?;
+    if let Some(canon) = &report.canonical_closures {
+        validate_closure_entries(
+            &canon.subject_closure,
+            &canon.model_closure,
+            &canon.specification_closure,
+            "canonicalClosures.",
+        )?;
     }
     let mut seen_axioms = BTreeSet::new();
     let mut uses_sorry_ax = false;
@@ -772,24 +842,19 @@ fn validate_target_audit_report(
             ));
         }
     }
-    if report.sorry_declarations.iter().any(String::is_empty) {
-        return Err(Failure::operational(
-            "target-audit",
-            "target-audit reported empty declaration name in sorryDeclarations",
-        ));
-    }
-    if request.allow_sorry_in_proof {
-        if uses_sorry_ax != !report.sorry_declarations.is_empty() {
-            return Err(Failure::operational(
-                "target-audit",
-                "target-audit mismatch between sorryAx axiom and sorryDeclarations",
-            ));
-        }
-    } else if !report.sorry_declarations.is_empty() {
-        return Err(Failure::operational(
-            "target-audit",
-            "target-audit reported non-empty sorryDeclarations without allow_sorry_in_proof",
-        ));
+    validate_sorry_declarations(
+        &report.sorry_declarations,
+        request.allow_sorry_in_proof,
+        uses_sorry_ax,
+        "",
+    )?;
+    if let Some(canon) = &report.canonical_closures {
+        validate_sorry_declarations(
+            &canon.sorry_declarations,
+            request.allow_sorry_in_proof,
+            uses_sorry_ax,
+            "canonicalClosures.",
+        )?;
     }
     for warning in &report.spec_warnings {
         if !VALID_SPEC_WARNING_CODES.contains(&warning.code.as_str()) {
@@ -844,6 +909,293 @@ fn validate_target_audit_report(
     {
         validate_spec_envelope_metadata(decls, env_sum)
             .map_err(|msg| Failure::operational("target-audit", format!("target-audit {msg}")))?;
+    }
+    Ok(())
+}
+
+fn report_uses_sorry(report: &Json) -> bool {
+    report
+        .get("axioms")
+        .and_then(Json::as_array)
+        .is_some_and(|axioms| axioms.iter().any(|ax| ax.as_str() == Some("sorryAx")))
+        || report
+            .get("sorryDeclarations")
+            .and_then(Json::as_array)
+            .is_some_and(|decls| !decls.is_empty())
+}
+
+fn closure_entry_set(
+    obj: &serde_json::Map<String, Json>,
+    key: &str,
+    engine: &str,
+) -> Result<BTreeSet<(String, String)>, Failure> {
+    let rows = obj.get(key).and_then(Json::as_array).ok_or_else(|| {
+        Failure::operational("target-audit", format!("{engine} lacks {key} array"))
+    })?;
+    if rows.is_empty() {
+        return Err(Failure::operational("target-audit", format!("{engine} reported empty {key}")));
+    }
+    let mut set = BTreeSet::new();
+    for row in rows {
+        let entry: TargetClosureEntry = serde_json::from_value(row.clone()).map_err(|e| {
+            Failure::operational("target-audit", format!("{engine} malformed {key} entry: {e}"))
+        })?;
+        if entry.name.is_empty() || entry.module.is_empty() {
+            return Err(Failure::operational(
+                "target-audit",
+                format!("{engine} reported blank entry in {key}"),
+            ));
+        }
+        if !set.insert((entry.name, entry.module)) {
+            return Err(Failure::operational(
+                "target-audit",
+                format!("{engine} reported duplicate entry in {key}"),
+            ));
+        }
+    }
+    Ok(set)
+}
+
+fn partition_axioms(
+    obj: &serde_json::Map<String, Json>,
+    engine: &str,
+) -> Result<(bool, BTreeSet<String>), Failure> {
+    let arr = obj
+        .get("axioms")
+        .and_then(Json::as_array)
+        .ok_or_else(|| Failure::operational("target-audit", format!("{engine} lacks axioms")))?;
+    let mut has_sorry = false;
+    let mut non_sorry = BTreeSet::new();
+    for item in arr {
+        let ax = item.as_str().filter(|s| !s.is_empty()).ok_or_else(|| {
+            Failure::operational("target-audit", format!("{engine} malformed axiom name"))
+        })?;
+        if ax == "sorryAx" {
+            if has_sorry {
+                return Err(Failure::operational(
+                    "target-audit",
+                    format!("{engine} reported duplicate axiom sorryAx"),
+                ));
+            }
+            has_sorry = true;
+        } else if !non_sorry.insert(ax.to_owned()) {
+            return Err(Failure::operational(
+                "target-audit",
+                format!("{engine} reported duplicate axiom {ax}"),
+            ));
+        }
+    }
+    Ok((has_sorry, non_sorry))
+}
+
+fn string_set_field(
+    obj: &serde_json::Map<String, Json>,
+    key: &str,
+    engine: &str,
+) -> Result<BTreeSet<String>, Failure> {
+    let arr = obj
+        .get(key)
+        .and_then(Json::as_array)
+        .ok_or_else(|| Failure::operational("target-audit", format!("{engine} lacks {key}")))?;
+    let mut out = BTreeSet::new();
+    for item in arr {
+        let name = item.as_str().filter(|s| !s.is_empty()).ok_or_else(|| {
+            Failure::operational("target-audit", format!("{engine} malformed entry in {key}"))
+        })?;
+        if !out.insert(name.to_owned()) {
+            return Err(Failure::operational(
+                "target-audit",
+                format!("{engine} reported duplicate entry {name} in {key}"),
+            ));
+        }
+    }
+    Ok(out)
+}
+
+fn compare_closure_entry_sets(
+    replay_set: &BTreeSet<(String, String)>,
+    ndjson_set: &BTreeSet<(String, String)>,
+    label: &str,
+) -> Result<(), Failure> {
+    if replay_set != ndjson_set {
+        let only_replay: Vec<String> =
+            replay_set.difference(ndjson_set).take(3).map(|(n, m)| format!("{n}@{m}")).collect();
+        let only_ndjson: Vec<String> =
+            ndjson_set.difference(replay_set).take(3).map(|(n, m)| format!("{n}@{m}")).collect();
+        return Err(Failure::operational(
+            "target-audit",
+            format!(
+                "TrustedBoundary replay and NDJSON comparator disagreed on {label} \
+                 (replay={}, comparator={}, only_replay={only_replay:?}, \
+                 only_comparator={only_ndjson:?})",
+                replay_set.len(),
+                ndjson_set.len()
+            ),
+        ));
+    }
+    Ok(())
+}
+
+/// Cross-check pinned `TrustedBoundary.lean` replay output against the NDJSON
+/// comparator verdict and canonical closure parity, and merge replay-only
+/// metadata plus unioned `sorryAx`/`sorryDeclarations` evidence.
+fn merge_pinned_replay_and_ndjson_report(
+    replay: &Json,
+    report: &mut Json,
+    ndjson_parity: &CanonicalClosureParity,
+    allow_sorry_in_proof: bool,
+    is_envelope: bool,
+) -> Result<(), Failure> {
+    let replay_obj = replay.as_object().ok_or_else(|| {
+        Failure::operational("target-audit", "non-object TrustedBoundary replay result")
+    })?;
+    let report_obj = report
+        .as_object_mut()
+        .ok_or_else(|| Failure::operational("target-audit", "non-object comparator result"))?;
+
+    for key in ["subjectClosure", "modelClosure", "specificationClosure"] {
+        let replay_set = closure_entry_set(replay_obj, key, "TrustedBoundary replay")?;
+        let ndjson_set = closure_entry_set(report_obj, key, "NDJSON comparator")?;
+        compare_closure_entry_sets(&replay_set, &ndjson_set, key)?;
+    }
+
+    let replay_canon_obj =
+        replay_obj.get("canonicalClosures").and_then(Json::as_object).ok_or_else(|| {
+            Failure::operational(
+                "target-audit",
+                "TrustedBoundary replay result lacks canonicalClosures",
+            )
+        })?;
+    for (key, ndjson_canon_set) in [
+        ("subjectClosure", &ndjson_parity.subject_closure),
+        ("modelClosure", &ndjson_parity.model_closure),
+        ("specificationClosure", &ndjson_parity.specification_closure),
+    ] {
+        let replay_canon_set =
+            closure_entry_set(replay_canon_obj, key, "TrustedBoundary canonicalClosures")?;
+        compare_closure_entry_sets(
+            &replay_canon_set,
+            ndjson_canon_set,
+            &format!("canonical {key}"),
+        )?;
+    }
+
+    let (replay_has_sorry, replay_non_sorry) =
+        partition_axioms(replay_obj, "TrustedBoundary replay")?;
+    let (ndjson_has_sorry, ndjson_non_sorry) = partition_axioms(report_obj, "NDJSON comparator")?;
+    if replay_non_sorry != ndjson_non_sorry {
+        let only_replay: Vec<&str> =
+            replay_non_sorry.difference(&ndjson_non_sorry).map(String::as_str).collect();
+        let only_ndjson: Vec<&str> =
+            ndjson_non_sorry.difference(&replay_non_sorry).map(String::as_str).collect();
+        return Err(Failure::operational(
+            "target-audit",
+            format!(
+                "TrustedBoundary replay and NDJSON comparator disagreed on axioms \
+                 (only_replay={only_replay:?}, only_comparator={only_ndjson:?})"
+            ),
+        ));
+    }
+
+    let replay_sorry = string_set_field(replay_obj, "sorryDeclarations", "TrustedBoundary replay")?;
+    let ndjson_sorry = string_set_field(report_obj, "sorryDeclarations", "NDJSON comparator")?;
+    let replay_canon_sorry = string_set_field(
+        replay_canon_obj,
+        "sorryDeclarations",
+        "TrustedBoundary canonicalClosures",
+    )?;
+    let any_sorry = replay_has_sorry || ndjson_has_sorry;
+    if !allow_sorry_in_proof
+        && (any_sorry
+            || !replay_sorry.is_empty()
+            || !ndjson_sorry.is_empty()
+            || !replay_canon_sorry.is_empty()
+            || !ndjson_parity.sorry_declarations.is_empty())
+    {
+        return Err(Failure::operational(
+            "target-audit",
+            "pinned audit reported sorryAx or sorryDeclarations without allow_sorry_in_proof",
+        ));
+    }
+    if replay_has_sorry != !replay_sorry.is_empty()
+        || replay_has_sorry != !replay_canon_sorry.is_empty()
+    {
+        return Err(Failure::operational(
+            "target-audit",
+            "TrustedBoundary replay reported inconsistent sorryAx and sorryDeclarations",
+        ));
+    }
+    if ndjson_has_sorry != !ndjson_sorry.is_empty()
+        || ndjson_has_sorry != !ndjson_parity.sorry_declarations.is_empty()
+    {
+        return Err(Failure::operational(
+            "target-audit",
+            "NDJSON comparator reported inconsistent sorryAx and sorryDeclarations",
+        ));
+    }
+    if !ndjson_sorry.is_subset(&replay_sorry) {
+        let only_ndjson: Vec<&str> =
+            ndjson_sorry.difference(&replay_sorry).map(String::as_str).collect();
+        return Err(Failure::operational(
+            "target-audit",
+            format!(
+                "NDJSON comparator reported sorryDeclarations absent from TrustedBoundary replay: \
+                 {only_ndjson:?}"
+            ),
+        ));
+    }
+    if !ndjson_parity.sorry_declarations.is_subset(&replay_canon_sorry) {
+        let only_ndjson: Vec<&str> = ndjson_parity
+            .sorry_declarations
+            .difference(&replay_canon_sorry)
+            .map(String::as_str)
+            .collect();
+        return Err(Failure::operational(
+            "target-audit",
+            format!(
+                "NDJSON comparator reported canonical sorryDeclarations absent from \
+                 TrustedBoundary replay: {only_ndjson:?}"
+            ),
+        ));
+    }
+    if any_sorry {
+        let nanoda_passed = report_obj
+            .get("kernelsPassed")
+            .and_then(Json::as_array)
+            .is_some_and(|ks| ks.iter().any(|k| k.as_str() == Some("nanoda_bin")));
+        if !nanoda_passed {
+            return Err(Failure::operational(
+                "target-audit",
+                "sorry-bearing merged audit lacks passing nanoda_bin",
+            ));
+        }
+    }
+
+    let mut merged_axioms = ndjson_non_sorry;
+    if any_sorry {
+        merged_axioms.insert("sorryAx".to_owned());
+    }
+    let merged_sorry: BTreeSet<String> = replay_sorry.into_iter().chain(ndjson_sorry).collect();
+    report_obj.insert("axioms".to_owned(), json!(merged_axioms.into_iter().collect::<Vec<_>>()));
+    report_obj.insert(
+        "sorryDeclarations".to_owned(),
+        json!(merged_sorry.into_iter().collect::<Vec<_>>()),
+    );
+
+    // Carry the replay-only results that receipts report.
+    for key in ["specWarnings", "checkedAlternateProofs"] {
+        let value = replay_obj.get(key).ok_or_else(|| {
+            Failure::operational("target-audit", format!("replay result lacks {key}"))
+        })?;
+        report_obj.insert(key.to_owned(), value.clone());
+    }
+    if is_envelope {
+        for key in ["mirProfileVersion", "specificationUserDecls", "specificationEnvelope"] {
+            let value = replay_obj.get(key).ok_or_else(|| {
+                Failure::operational("target-audit", format!("envelope replay result lacks {key}"))
+            })?;
+            report_obj.insert(key.to_owned(), value.clone());
+        }
     }
     Ok(())
 }
@@ -1107,16 +1459,20 @@ impl Checker {
         let _ = fs::remove_file(&proof_export_host);
         let report = typed_res?;
         validate_target_audit_report(&report, request, &expected_graph)?;
-        if include_target_consts && report.target_consts.is_none() {
+        if include_target_consts
+            && (report.target_consts.is_none() || report.canonical_closures.is_none())
+        {
             return Err(Failure::operational(
                 "target-audit",
-                "target-audit omitted requested targetConsts inventory",
+                "target-audit omitted requested targetConsts or canonicalClosures inventory",
             ));
         }
-        if !include_target_consts && report.target_consts.is_some() {
+        if !include_target_consts
+            && (report.target_consts.is_some() || report.canonical_closures.is_some())
+        {
             return Err(Failure::operational(
                 "target-audit",
-                "target-audit returned unexpected targetConsts inventory",
+                "target-audit returned unexpected targetConsts or canonicalClosures inventory",
             ));
         }
         serde_json::to_value(&report).map_err(|e| {
@@ -1634,11 +1990,12 @@ fn validate_target_session_response(
                         format!("missing report on ok session entry for {}", ob.obligation_id),
                     ));
                 };
-                if report.target_consts.is_some() {
+                if report.target_consts.is_some() || report.canonical_closures.is_some() {
                     return Err(Failure::operational(
                         "target-session",
                         format!(
-                            "target-session returned unexpected targetConsts inventory for {}",
+                            "target-session returned unexpected targetConsts or canonicalClosures \
+                             inventory for {}",
                             ob.obligation_id
                         ),
                     ));
@@ -2454,38 +2811,22 @@ impl Checker {
                 let tc = r.as_object_mut().and_then(|o| o.remove("targetConsts"));
                 (Some(r), tc)
             };
-            let mut report = self.audit_target_ndjson(
+            let replay_uses_sorry = replay.as_ref().is_some_and(report_uses_sorry);
+            let (mut report, canonical_parity) = self.audit_target_ndjson(
                 filtered_request,
                 roles,
                 is_module,
                 precomputed_target_consts.as_ref(),
+                replay_uses_sorry,
             )?;
             if let Some(replay) = replay {
-                // Carry the replay-only results that receipts report.
-                let obj = report.as_object_mut().ok_or_else(|| {
-                    Failure::operational("target-audit", "non-object comparator result")
-                })?;
-                for key in ["specWarnings", "checkedAlternateProofs"] {
-                    let value = replay.get(key).ok_or_else(|| {
-                        Failure::operational("target-audit", format!("replay result lacks {key}"))
-                    })?;
-                    obj.insert(key.to_owned(), value.clone());
-                }
-                if canonical_root_is_envelope(&filtered_request.canonical_root) {
-                    for key in [
-                        "mirProfileVersion",
-                        "specificationUserDecls",
-                        "specificationEnvelope",
-                    ] {
-                        let value = replay.get(key).ok_or_else(|| {
-                            Failure::operational(
-                                "target-audit",
-                                format!("envelope replay result lacks {key}"),
-                            )
-                        })?;
-                        obj.insert(key.to_owned(), value.clone());
-                    }
-                }
+                merge_pinned_replay_and_ndjson_report(
+                    &replay,
+                    &mut report,
+                    &canonical_parity,
+                    filtered_request.allow_sorry_in_proof,
+                    canonical_root_is_envelope(&filtered_request.canonical_root),
+                )?;
             }
             report
         } else {
@@ -2656,7 +2997,8 @@ impl Checker {
         roles: &BTreeMap<String, TargetRole>,
         is_module: &BTreeMap<String, bool>,
         precomputed_target_consts: Option<&Json>,
-    ) -> Result<Json, Failure> {
+        replay_uses_sorry: bool,
+    ) -> Result<(Json, CanonicalClosureParity), Failure> {
         let mut trusted_modules = Vec::new();
         let mut module_roles: BTreeMap<String, TargetOriginRole> = BTreeMap::new();
         let forbidden_expected_roots = BTreeSet::from(["Anneal".to_owned(), "Proof".to_owned()]);
@@ -2701,6 +3043,7 @@ impl Checker {
             forbidden_expected_modules,
             is_module,
             precomputed_target_consts,
+            replay_uses_sorry,
             total_start,
         );
         if result.is_err() {
@@ -2719,8 +3062,9 @@ impl Checker {
         forbidden_expected_modules: BTreeSet<String>,
         is_module: &BTreeMap<String, bool>,
         precomputed_target_consts: Option<&Json>,
+        replay_uses_sorry: bool,
         total_start: Instant,
-    ) -> Result<Json, Failure> {
+    ) -> Result<(Json, CanonicalClosureParity), Failure> {
         // Collect authenticated sysroot `encodeCanonName -> module` inventory
         // with zero target `.olean`s loaded.
         let sysroot_const_to_module = self.collect_sysroot_consts_cached()?;
@@ -2767,7 +3111,8 @@ impl Checker {
         // (`5a` -> `5-pin` -> compare -> `con-ron`).
         let paranoid_quorum = self.paranoid_quorum();
         let unpinned = self.admitted()?.unpinned;
-        let overlap_con_ron = !unpinned && !paranoid_quorum && !request.allow_sorry_in_proof;
+        let overlap_con_ron =
+            !unpinned && !paranoid_quorum && !request.allow_sorry_in_proof && !replay_uses_sorry;
         self.ensure_sandbox_ready()?;
         create_dir_mode(&self.stage.join("runs"), 0o700)?;
 
@@ -2924,7 +3269,7 @@ impl Checker {
         let (compare_out, _nanoda_ms, con_ron_pre_ms) = resolve_ndjson_overlap_precedence(
             compare_leg_res,
             |out| {
-                if out.summary.sorry_used || paranoid_quorum || unpinned {
+                if out.summary.sorry_used || replay_uses_sorry || paranoid_quorum || unpinned {
                     let t_nanoda = Instant::now();
                     let res = self.run_ndjson_nanoda(
                         &proof_path,
@@ -3052,6 +3397,7 @@ impl Checker {
             model_closure: summary.model_closure,
             specification_closure: summary.specification_closure,
         };
+        let canonical_parity = summary.canonical_parity;
         validate_ndjson_verdict(
             &verdict,
             &request.theorem_name,
@@ -3062,8 +3408,9 @@ impl Checker {
             request.allow_sorry_in_proof,
             unpinned,
         )?;
-        serde_json::to_value(&verdict)
-            .map_err(|e| Failure::operational("ndjson-comparator", e.to_string()))
+        let report_json = serde_json::to_value(&verdict)
+            .map_err(|e| Failure::operational("ndjson-comparator", e.to_string()))?;
+        Ok((report_json, canonical_parity))
     }
 
     /// Collect the exact constant inventory of every retained non-`Proof`
@@ -4612,6 +4959,13 @@ exit 4
         assert_eq!(pinned_report["exactType"], Json::Bool(true));
     }
 
+    /// Serialize real-sysroot copy tests (`~2.85 GiB` each in `/tmp`) so
+    /// parallel `libtest` runs on `tmpfs` `/tmp` do not exhaust `/tmp`.
+    fn lock_sysroot_copy() -> std::sync::MutexGuard<'static, ()> {
+        static TOOL_ADMISSION_SYSROOT_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        TOOL_ADMISSION_SYSROOT_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
     fn copy_dir_filtered(src: &Path, dst: &Path, parts_only: bool) {
         for entry in walkdir::WalkDir::new(src).follow_links(false) {
             let entry = entry.unwrap();
@@ -4643,6 +4997,7 @@ exit 4
     /// (`execution_began == false`).
     #[test]
     fn tool_admission_rejects_tampered_real_lean_sysroot_before_inspector_runs() {
+        let _sysroot_guard = lock_sysroot_copy();
         let real_lean = fs::canonicalize(installed_lean()).unwrap();
         let real_prefix_out =
             std::process::Command::new(&real_lean).arg("--print-prefix").output().unwrap();
@@ -4755,6 +5110,7 @@ exit 4
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     #[test]
     fn tool_admission_rejects_tampered_or_injected_lean_runtime_shared_lib() {
+        let _sysroot_guard = lock_sysroot_copy();
         let real_lean = fs::canonicalize(installed_lean()).unwrap();
         let real_prefix_out =
             std::process::Command::new(&real_lean).arg("--print-prefix").output().unwrap();
@@ -5005,6 +5361,7 @@ exit 4
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     #[test]
     fn tool_admission_rejects_missing_tampered_or_symlinked_comparator_binary() {
+        let _sysroot_guard = lock_sysroot_copy();
         let real_lean = fs::canonicalize(installed_lean()).unwrap();
         let real_prefix_out =
             std::process::Command::new(&real_lean).arg("--print-prefix").output().unwrap();
@@ -7444,7 +7801,8 @@ mod tests {
             );
         }
 
-        // `allow_sorry_in_proof` permits `sorryAx` iff `sorryDeclarations` is non-empty.
+        // `allow_sorry_in_proof` permits `sorryAx` iff `sorryDeclarations` is
+        // non-empty, enforced on both display and `canonicalClosures` lists.
         let mut sorry_req = request.clone();
         sorry_req.allow_sorry_in_proof = true;
         let mut sorry_rep = valid.clone();
@@ -7452,6 +7810,65 @@ mod tests {
         assert!(validate_target_audit_report(&sorry_rep, &sorry_req, &valid_graph).is_err());
         sorry_rep.sorry_declarations.push("Proof.hole".into());
         validate_target_audit_report(&sorry_rep, &sorry_req, &valid_graph).unwrap();
+
+        let make_canon = |sorry_decls: Vec<String>| CanonicalClosuresReport {
+            subject_closure: valid.subject_closure.clone(),
+            model_closure: valid.model_closure.clone(),
+            specification_closure: valid.specification_closure.clone(),
+            sorry_declarations: sorry_decls,
+        };
+        let mut canon_mismatch = sorry_rep.clone();
+        canon_mismatch.canonical_closures = Some(make_canon(Vec::new()));
+        assert!(validate_target_audit_report(&canon_mismatch, &sorry_req, &valid_graph).is_err());
+
+        let mut canon_disallowed = valid.clone();
+        canon_disallowed.canonical_closures = Some(make_canon(vec!["Proof.hole".into()]));
+        assert!(validate_target_audit_report(&canon_disallowed, &request, &valid_graph).is_err());
+
+        let mut canon_ok = sorry_rep.clone();
+        canon_ok.canonical_closures = Some(make_canon(vec!["Proof.hole".into()]));
+        validate_target_audit_report(&canon_ok, &sorry_req, &valid_graph).unwrap();
+
+        // `target-session` must reject unexpected `canonicalClosures` payloads.
+        let dummy_ob = PreparedSessionObligation {
+            obligation_id: "ob0".into(),
+            request: request.clone(),
+            is_modules: BTreeMap::new(),
+            non_proof_artifacts: BTreeMap::new(),
+            libraries: Vec::new(),
+            graph: valid_graph.clone(),
+            axioms: Vec::new(),
+            proof_export_path: PathBuf::from("proof.json"),
+            spec_preflight_mods: None,
+            spec_preflight_decls: None,
+            self_check: false,
+            module_admissions: BTreeMap::new(),
+            stage_lib_dir: PathBuf::from("lib"),
+            sysroot_prefix: PathBuf::from("sysroot"),
+            sysroot_unpinned: false,
+            foundation_mods: BTreeSet::new(),
+            proof_export_sha256: "0".repeat(64),
+            artifact_sha256: BTreeMap::new(),
+        };
+        let mut rep_with_canon = valid.clone();
+        rep_with_canon.canonical_closures = Some(make_canon(Vec::new()));
+        let bad_sess_resp = TargetSessionResponse {
+            obligations: vec![TargetSessionObligationResult {
+                obligation_id: "ob0".into(),
+                status: "ok".into(),
+                ok: true,
+                isolated: false,
+                report: Some(rep_with_canon),
+                reason: None,
+                phase: None,
+                category: None,
+                message: None,
+            }],
+            prefix_cache_size: 0,
+        };
+        let sess_err = validate_target_session_response(&bad_sess_resp, &[dummy_ob]).unwrap_err();
+        assert_eq!(sess_err.code, 2, "{sess_err}");
+        assert!(sess_err.message.contains("canonicalClosures"), "{sess_err}");
 
         let mut valid_with_warnings = valid.clone();
         valid_with_warnings.spec_warnings = vec![TargetSpecWarning {
@@ -8674,5 +9091,1089 @@ theorem Proof.verify : Expected.claim := by
             resolve_ndjson_overlap_precedence(main_res, |_| Ok(0), con_ron_res).unwrap();
         assert_eq!(nanoda_ms, 0);
         assert!(con_ron_ms.is_some());
+    }
+
+    #[test]
+    fn merge_pinned_replay_enforces_parity_and_preserves_sorry_alternates() {
+        let base_replay = json!({
+            "subjectClosure": [
+                {"name": "Captured.program", "module": "Captured"},
+                {"name": "Captured.helper", "module": "Captured"}
+            ],
+            "modelClosure": [
+                {"name": "Trusted.MirSemantics.UnitTheorem", "module": "Trusted.MirSemantics"}
+            ],
+            "specificationClosure": [{"name": "Spec.specs", "module": "Spec"}],
+            "canonicalClosures": {
+                "subjectClosure": [
+                    {"name": "Captured.program", "module": "Captured"},
+                    {"name": "Captured.helper", "module": "Captured"}
+                ],
+                "modelClosure": [
+                    {"name": "Trusted.MirSemantics.UnitTheorem", "module": "Trusted.MirSemantics"}
+                ],
+                "specificationClosure": [{"name": "Spec.specs", "module": "Spec"}],
+                "sorryDeclarations": []
+            },
+            "axioms": ["propext"],
+            "sorryDeclarations": [],
+            "specWarnings": [],
+            "checkedAlternateProofs": 0
+        });
+        let base_parity = CanonicalClosureParity {
+            sorry_declarations: BTreeSet::new(),
+            subject_closure: BTreeSet::from([
+                ("Captured.program".to_owned(), "Captured".to_owned()),
+                ("Captured.helper".to_owned(), "Captured".to_owned()),
+            ]),
+            model_closure: BTreeSet::from([(
+                "Trusted.MirSemantics.UnitTheorem".to_owned(),
+                "Trusted.MirSemantics".to_owned(),
+            )]),
+            specification_closure: BTreeSet::from([(
+                "Spec.specs".to_owned(),
+                "Spec".to_owned(),
+            )]),
+        };
+        // Reordered closures represent the same mathematical set and pass.
+        let base_report = json!({
+            "subjectClosure": [
+                {"name": "Captured.helper", "module": "Captured"},
+                {"name": "Captured.program", "module": "Captured"}
+            ],
+            "modelClosure": [
+                {"name": "Trusted.MirSemantics.UnitTheorem", "module": "Trusted.MirSemantics"}
+            ],
+            "specificationClosure": [{"name": "Spec.specs", "module": "Spec"}],
+            "axioms": ["propext"],
+            "sorryDeclarations": [],
+            "kernelsPassed": ["con-ron"]
+        });
+
+        let mut merged_ok = base_report.clone();
+        merge_pinned_replay_and_ndjson_report(
+            &base_replay,
+            &mut merged_ok,
+            &base_parity,
+            false,
+            false,
+        )
+        .unwrap();
+        assert_eq!(merged_ok["checkedAlternateProofs"], json!(0));
+        assert_eq!(merged_ok["axioms"], json!(["propext"]));
+        assert_eq!(merged_ok["sorryDeclarations"], json!([]));
+        assert!(merged_ok.get("canonicalClosures").is_none());
+
+        // Closure divergence on each surface fails closed operationally.
+        for closure_key in ["subjectClosure", "modelClosure", "specificationClosure"] {
+            let mut skewed = base_report.clone();
+            skewed[closure_key] = json!([{"name": "Diverged.decl", "module": "Diverged"}]);
+            let err = merge_pinned_replay_and_ndjson_report(
+                &base_replay,
+                &mut skewed,
+                &base_parity,
+                false,
+                false,
+            )
+            .unwrap_err();
+            assert_eq!(err.code, 2, "{closure_key}: {err}");
+            assert_eq!(err.phase, "target-audit", "{closure_key}: {err}");
+            assert!(err.message.contains(closure_key), "{closure_key}: {err}");
+        }
+
+        // Injective canonical mismatch (`Spec.«a.b»` vs `Spec.a.b` with
+        // identical raw display `"Spec.a.b"`) must fail closed operationally
+        // even though display closures match.
+        let mut canon_replay = base_replay.clone();
+        canon_replay["specificationClosure"] =
+            json!([{"name": "Spec.a.b", "module": "Spec"}]);
+        canon_replay["canonicalClosures"]["specificationClosure"] =
+            json!([{"name": "Spec.a\\.b", "module": "Spec"}]);
+        let mut canon_report = base_report.clone();
+        canon_report["specificationClosure"] =
+            json!([{"name": "Spec.a.b", "module": "Spec"}]);
+        let mut skewed_canon_parity = base_parity.clone();
+        skewed_canon_parity.specification_closure =
+            BTreeSet::from([("Spec.a.b".to_owned(), "Spec".to_owned())]);
+        let err = merge_pinned_replay_and_ndjson_report(
+            &canon_replay,
+            &mut canon_report,
+            &skewed_canon_parity,
+            false,
+            false,
+        )
+        .unwrap_err();
+        assert_eq!(err.code, 2, "{err}");
+        assert!(err.message.contains("canonical specificationClosure"), "{err}");
+
+        // Non-`sorryAx` axiom divergence fails closed operationally.
+        let mut skewed_ax = base_report.clone();
+        skewed_ax["axioms"] = json!(["Classical.choice", "propext"]);
+        let err = merge_pinned_replay_and_ndjson_report(
+            &base_replay,
+            &mut skewed_ax,
+            &base_parity,
+            false,
+            false,
+        )
+        .unwrap_err();
+        assert_eq!(err.code, 2, "{err}");
+        assert!(err.message.contains("disagreed on axioms"), "{err}");
+
+        // Under `allow_sorry_in_proof = true`, sorry-using alternate proofs
+        // detected only by replay are unioned cleanly when `nanoda_bin` ran.
+        let mut replay_sorry = base_replay.clone();
+        replay_sorry["axioms"] = json!(["propext", "sorryAx"]);
+        replay_sorry["sorryDeclarations"] = json!(["Proof.alt"]);
+        replay_sorry["canonicalClosures"]["sorryDeclarations"] = json!(["Proof.alt"]);
+        replay_sorry["checkedAlternateProofs"] = json!(1);
+
+        let mut report_with_nanoda = base_report.clone();
+        report_with_nanoda["kernelsPassed"] = json!(["nanoda_bin", "con-ron"]);
+        merge_pinned_replay_and_ndjson_report(
+            &replay_sorry,
+            &mut report_with_nanoda,
+            &base_parity,
+            true,
+            false,
+        )
+        .unwrap();
+        assert_eq!(report_with_nanoda["axioms"], json!(["propext", "sorryAx"]));
+        assert_eq!(report_with_nanoda["sorryDeclarations"], json!(["Proof.alt"]));
+        assert_eq!(report_with_nanoda["checkedAlternateProofs"], json!(1));
+
+        // NDJSON reporting a sorry declaration absent from replay fails closed.
+        let mut report_extra_ndjson_sorry = base_report.clone();
+        report_extra_ndjson_sorry["axioms"] = json!(["propext", "sorryAx"]);
+        report_extra_ndjson_sorry["sorryDeclarations"] = json!(["Proof.extra"]);
+        report_extra_ndjson_sorry["kernelsPassed"] = json!(["nanoda_bin", "con-ron"]);
+        let mut extra_parity = base_parity.clone();
+        extra_parity.sorry_declarations.insert("Proof.extra".to_owned());
+        let err = merge_pinned_replay_and_ndjson_report(
+            &replay_sorry,
+            &mut report_extra_ndjson_sorry,
+            &extra_parity,
+            true,
+            false,
+        )
+        .unwrap_err();
+        assert_eq!(err.code, 2, "{err}");
+        assert!(err.message.contains("absent from TrustedBoundary replay"), "{err}");
+
+        // Omitting `nanoda_bin` when sorry is merged, or seeing sorry when
+        // `allow_sorry_in_proof = false`, fails closed operationally.
+        let mut report_no_nanoda = base_report.clone();
+        let err = merge_pinned_replay_and_ndjson_report(
+            &replay_sorry,
+            &mut report_no_nanoda,
+            &base_parity,
+            true,
+            false,
+        )
+        .unwrap_err();
+        assert_eq!(err.code, 2, "{err}");
+        assert!(err.message.contains("nanoda_bin"), "{err}");
+
+        let mut report_disallowed = base_report;
+        report_disallowed["kernelsPassed"] = json!(["nanoda_bin", "con-ron"]);
+        let err = merge_pinned_replay_and_ndjson_report(
+            &replay_sorry,
+            &mut report_disallowed,
+            &base_parity,
+            false,
+            false,
+        )
+        .unwrap_err();
+        assert_eq!(err.code, 2, "{err}");
+        assert!(err.message.contains("without allow_sorry_in_proof"), "{err}");
+    }
+
+    fn require_pinned_dual_engine_env(
+        test_name: &str,
+    ) -> Option<(PathBuf, tempfile::TempDir, PathBuf, EmbeddedBundle)> {
+        let lean = explicit_verified_lean().unwrap_or_else(crate::toolchain::default_lean_path);
+        if !lean.is_file() {
+            eprintln!("SKIP {test_name}: missing lean at {}", lean.display());
+            return None;
+        }
+        let Ok(digest) = sha256_file(&lean, "fixture") else {
+            eprintln!("SKIP {test_name}: cannot hash {}", lean.display());
+            return None;
+        };
+        if !LOCKED_LEAN_SHA256.contains(&digest.as_str()) {
+            eprintln!("SKIP {test_name}: unpinned lean {digest}");
+            return None;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let base = fs::canonicalize(dir.path()).unwrap();
+        let bundle = EmbeddedBundle::materialize(&base.join("bundle"));
+        Some((lean, dir, base, bundle))
+    }
+
+    fn patch_stage_olean_with_lean_script(
+        lean: &Path,
+        checker: &mut Checker,
+        olean_path: &Path,
+        script_name: &str,
+        lean_src: String,
+    ) {
+        let prefix = checker.admitted().unwrap().prefix.clone();
+        let script = checker.stage().join(script_name);
+        fs::write(&script, lean_src).unwrap();
+        let out = std::process::Command::new(lean)
+            .env("LEAN_PATH", prefix.join("lib/lean"))
+            .args(["--run"])
+            .arg(&script)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{script_name} failed: stdout={} stderr={}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let updated_sha = sha256_file(olean_path, "fixture").unwrap();
+        checker.olean_ledger.insert(olean_path.to_path_buf(), updated_sha);
+    }
+
+    fn elaborate_minimal_ndjson_case(
+        test_name: &str,
+        case_tag: &str,
+        allow_sorry_in_proof: bool,
+    ) -> Option<(PathBuf, tempfile::TempDir, TargetAuditRequest, Checker, PreparedTarget)> {
+        let (lean, dir, base, bundle) = require_pinned_dual_engine_env(test_name)?;
+        let mut req = minimal_request(&base.join(case_tag), None);
+        req.allow_sorry_in_proof = allow_sorry_in_proof;
+        let mut checker = Checker::new(&bundle.root, Some(&lean)).unwrap();
+        checker.set_sandbox_mode(crate::SandboxMode::PreferBwrapOrLandlock);
+        let elab = checker.prepare_and_elaborate_target(&req, false, &mut |_| {}).unwrap();
+        if checker.admitted().unwrap().ndjson_tools.is_none() {
+            eprintln!("SKIP {test_name}: ndjson_tools unavailable");
+            return None;
+        }
+        Some((lean, dir, req, checker, elab))
+    }
+
+    fn forge_flip_alternate_proof(
+        lean: &Path,
+        checker: &mut Checker,
+        tag: &str,
+        body_snippet: &str,
+    ) {
+        let prefix = checker.admitted().unwrap().prefix.clone();
+        let proof_olean = checker.stage().join("lib/Proof.olean");
+        let src = format!(
+            "import Lean\n\
+             open Lean in\n\
+             def main : IO Unit := do\n  \
+               initSearchPath (System.FilePath.mk {:?})\n  \
+               let env ← importModules #[{{ module := `Init.Core }}] {{}} \
+                 (trustLevel := 0) (plugins := #[]) (loadExts := false) (level := .private)\n  \
+               let some (.thmInfo flipTv) := env.checked.get.find? `flip.eq_1 \
+                 | throw (IO.userError \"missing flip.eq_1\")\n  \
+               let (data, _) ← readModuleData (System.FilePath.mk {:?})\n  \
+               {body_snippet}\n  \
+               saveModuleData (System.FilePath.mk {:?}) `Proof {{ data with\n    \
+                 constNames := nextConstNames,\n    \
+                 constants := nextConstants }}\n",
+            prefix.to_string_lossy(),
+            proof_olean.to_string_lossy(),
+            proof_olean.to_string_lossy()
+        );
+        patch_stage_olean_with_lean_script(
+            lean,
+            checker,
+            &proof_olean,
+            &format!("{tag}.lean"),
+            src,
+        );
+    }
+
+    const SORRY_FLIP_ALT_BODY: &str = "\
+        let altVal := mkApp2 (.const `sorryAx [.zero]) \
+          flipTv.type (.const `Bool.false [])\n  \
+        let forgedFlip : ConstantInfo := .thmInfo { flipTv with value := altVal }\n  \
+        let nextConstNames := data.constNames.push `flip.eq_1\n  \
+        let nextConstants := data.constants.push forgedFlip";
+
+    #[test]
+    fn pinned_dual_engine_rejects_sorry_alternate_when_disallowed() {
+        let Some((lean, _dir, req, mut checker, elab)) = elaborate_minimal_ndjson_case(
+            "pinned_dual_engine_rejects_sorry_alternate_when_disallowed",
+            "strict",
+            false,
+        ) else {
+            return;
+        };
+        // With `allow_sorry_in_proof = false`, the sorry-using alternate
+        // realization in `Proof.olean` is rejected even though `Proof.verify`
+        // itself is sorry-free.
+        forge_flip_alternate_proof(&lean, &mut checker, "forge-strict-alt", SORRY_FLIP_ALT_BODY);
+        let err = checker.audit_elaborated_target(&req, &elab, &mut |_| {}).unwrap_err();
+        assert_eq!(err.code, 1, "strict pinned run must reject sorry alternate: {err}");
+    }
+
+    #[test]
+    fn pinned_dual_engine_preserves_replay_sorry_alternate() {
+        let Some((lean, _dir, req, mut checker, elab)) = elaborate_minimal_ndjson_case(
+            "pinned_dual_engine_preserves_replay_sorry_alternate",
+            "allow",
+            true,
+        ) else {
+            return;
+        };
+        // With `allow_sorry_in_proof = true`, `Proof.verify` stays
+        // sorry-free in `proof_full.ndjson` while `TrustedBoundary.lean` replay
+        // checks the `sorry`-using alternate proof (`flip.eq_1`), and the
+        // merged verdict preserves `"sorryAx"`, `sorryDeclarations`,
+        // `checkedAlternateProofs`, and passing `nanoda_bin` + `con-ron`.
+        forge_flip_alternate_proof(&lean, &mut checker, "forge-allow-alt", SORRY_FLIP_ALT_BODY);
+        let report = checker.audit_elaborated_target(&req, &elab, &mut |_| {}).unwrap();
+        assert_eq!(report["auditMode"], json!("ndjson_comparator"));
+        assert_eq!(report["replay"], json!(true));
+        assert_eq!(report["exactType"], json!(true));
+        assert!(
+            report["checkedAlternateProofs"].as_u64().is_some_and(|n| n >= 1),
+            "expected checkedAlternateProofs >= 1: {report}"
+        );
+        let axioms = report["axioms"].as_array().expect("axioms array");
+        assert!(
+            axioms.iter().any(|a| a.as_str() == Some("sorryAx")),
+            "merged axioms must preserve sorryAx from replay: {report}"
+        );
+        let sorry_decls = report["sorryDeclarations"].as_array().expect("sorryDeclarations array");
+        assert!(
+            sorry_decls.iter().any(|d| d.as_str() == Some("flip.eq_1")),
+            "merged sorryDeclarations must preserve flip.eq_1 from replay: {report}"
+        );
+        let passed = report["kernelsPassed"].as_array().expect("kernelsPassed array");
+        assert!(
+            passed.iter().any(|k| k.as_str() == Some("nanoda_bin")),
+            "sorry-bearing merged verdict must run nanoda_bin: {report}"
+        );
+        assert!(
+            passed.iter().any(|k| k.as_str() == Some("con-ron")),
+            "sorry-free proof_full.ndjson must still pass con-ron: {report}"
+        );
+    }
+
+    #[test]
+    fn pinned_dual_engine_checks_approved_axiom_alternate_against_baseline() {
+        let Some((lean, _dir, req, mut checker, elab)) = elaborate_minimal_ndjson_case(
+            "pinned_dual_engine_checks_approved_axiom_alternate_against_baseline",
+            "cls",
+            false,
+        ) else {
+            return;
+        };
+        // A well-typed alternate proof using an approved axiom
+        // (`Classical.choice`) not used by the primary theorem is checked by
+        // replay while reported `axioms` still track only the primary cone
+        // (`["Quot.sound", "propext"]`, without `Classical.choice`).
+        let cls_flip_body = "\
+            let cls := mkApp2 (.const `Classical.choice [.succ .zero]) (.const `Bool []) \
+              (mkApp2 (.const `Nonempty.intro [.succ .zero]) (.const `Bool []) \
+                (.const `Bool.true []))\n  \
+            let altVal := Expr.letE `_c (.const `Bool []) cls flipTv.value false\n  \
+            let forgedFlip : ConstantInfo := .thmInfo { flipTv with value := altVal }\n  \
+            let nextConstNames := data.constNames.push `flip.eq_1\n  \
+            let nextConstants := data.constants.push forgedFlip";
+        forge_flip_alternate_proof(&lean, &mut checker, "forge-cls-alt", cls_flip_body);
+        let cls_report = checker.audit_elaborated_target(&req, &elab, &mut |_| {}).unwrap();
+        assert_eq!(
+            cls_report["axioms"],
+            json!(["Quot.sound", "propext"]),
+            "alternate-only Classical.choice must not appear in primary axioms: {cls_report}"
+        );
+        assert!(
+            cls_report["checkedAlternateProofs"].as_u64().is_some_and(|n| n >= 1),
+            "expected checkedAlternateProofs >= 1: {cls_report}"
+        );
+    }
+
+    #[test]
+    fn pinned_dual_engine_rejects_unapproved_axiom_alternate() {
+        let Some((lean, _dir, req, mut checker, elab)) = elaborate_minimal_ndjson_case(
+            "pinned_dual_engine_rejects_unapproved_axiom_alternate",
+            "bad-ax",
+            false,
+        ) else {
+            return;
+        };
+        // An unapproved axiom in an alternate proof still fails closed.
+        let bad_ax_flip_body = "\
+            let badAx : ConstantInfo := .axiomInfo {\n    \
+              name := `Proof.badAltAx, levelParams := [],\n    \
+              type := .const `Bool [], isUnsafe := false }\n  \
+            let altVal := Expr.letE `_b (.const `Bool []) \
+              (.const `Proof.badAltAx []) flipTv.value false\n  \
+            let forgedFlip : ConstantInfo := .thmInfo { flipTv with value := altVal }\n  \
+            let nextConstNames := (data.constNames.push `Proof.badAltAx).push `flip.eq_1\n  \
+            let nextConstants := (data.constants.push badAx).push forgedFlip";
+        forge_flip_alternate_proof(&lean, &mut checker, "forge-bad-ax-alt", bad_ax_flip_body);
+        let bad_ax_err = checker.audit_elaborated_target(&req, &elab, &mut |_| {}).unwrap_err();
+        assert_eq!(
+            bad_ax_err.code, 1,
+            "unapproved axiom in alternate must fail closed: {bad_ax_err}"
+        );
+        assert!(
+            bad_ax_err.message.contains("Proof.badAltAx"),
+            "unexpected rejection message for unapproved axiom alternate: {bad_ax_err}"
+        );
+    }
+
+    #[test]
+    fn pinned_dual_engine_aligns_multi_proof_realized_theorem_axioms() {
+        let Some((lean, _dir, base, bundle)) = require_pinned_dual_engine_env(
+            "pinned_dual_engine_aligns_multi_proof_realized_theorem_axioms",
+        ) else {
+            return;
+        };
+        let req = write_target_request(
+            &base.join("multi-proof-last-writer"),
+            vec![
+                (
+                    "Model",
+                    TargetRole::Model,
+                    "prelude\nimport Init.Data.BitVec.Basic\nnamespace Trusted.MirSemantics\n\
+                     structure Crate where\n  program : BitVec 8\n  specs : BitVec 8 → Prop\n\
+                     def UnitTheorem (c : Crate) : Prop :=\n  \
+                       c.program.toNat = 7 ∧ c.specs c.program\n",
+                ),
+                (
+                    "Captured",
+                    TargetRole::Capture,
+                    "prelude\nimport Model\nimport Init.Data.Nat.Gcd\n\
+                     def Captured.program : BitVec 8 := BitVec.ofNat 8 (Nat.gcd 0 7)\n",
+                ),
+                (
+                    "Spec",
+                    TargetRole::Specification,
+                    "prelude\nimport Model\n\
+                     def Spec.specs (p : BitVec 8) : Prop := BitVec.and p p = p\n",
+                ),
+                (
+                    "Expected",
+                    TargetRole::Expected,
+                    "prelude\nimport Captured\nimport Spec\n\
+                     def Expected.claim : Prop := Trusted.MirSemantics.UnitTheorem \
+                     (Trusted.MirSemantics.Crate.mk Captured.program Spec.specs)\n",
+                ),
+                (
+                    "ProofBase",
+                    TargetRole::Proof,
+                    "prelude\nimport Expected\ntheorem ProofBase.sharedEq : True := True.intro\n",
+                ),
+                (
+                    "Proof",
+                    TargetRole::Proof,
+                    "prelude\nimport Expected\nimport ProofBase\nimport Init.Data.BitVec.Lemmas\n\
+                     theorem Proof.verify : Expected.claim :=\n  \
+                       let _ := ProofBase.sharedEq\n  \
+                       And.intro rfl BitVec.and_self\n",
+                ),
+            ],
+        );
+        let mut checker = Checker::new(&bundle.root, Some(&lean)).unwrap();
+        checker.set_sandbox_mode(crate::SandboxMode::PreferBwrapOrLandlock);
+        let elab = checker.prepare_and_elaborate_target(&req, false, &mut |_| {}).unwrap();
+        if checker.admitted().unwrap().ndjson_tools.is_none() {
+            eprintln!(
+                "SKIP pinned_dual_engine_aligns_multi_proof_realized_theorem_axioms: \
+                 ndjson_tools unavailable"
+            );
+            return;
+        }
+        // Append an equal-header realization of `ProofBase.sharedEq` in
+        // `Proof.olean` via `Classical.choice`, matching `Lean.finalizeImport`
+        // last-writer precedence across `ProofBase` and `Proof`.
+        let base_olean = checker.stage().join("lib/ProofBase.olean");
+        let proof_olean = checker.stage().join("lib/Proof.olean");
+        let patch_src = format!(
+            "import Lean\nopen Lean in\ndef main : IO Unit := do\n  \
+               let (baseData, _) ← readModuleData (System.FilePath.mk {:?})\n  \
+               let some (.thmInfo tv) :=\n    \
+                 baseData.constants.find? (fun ci => ci.name == `ProofBase.sharedEq)\n    \
+                 | throw (IO.userError \"missing ProofBase.sharedEq\")\n  \
+               let cls := mkApp2 (.const `Classical.choice [.succ .zero]) (.const `Bool []) \
+                 (mkApp2 (.const `Nonempty.intro [.succ .zero]) (.const `Bool []) \
+                   (.const `Bool.true []))\n  \
+               let altVal := Expr.letE `_c (.const `Bool []) cls (.const `True.intro []) false\n  \
+               let (data, _) ← readModuleData (System.FilePath.mk {:?})\n  \
+               saveModuleData (System.FilePath.mk {:?}) `Proof {{ data with\n    \
+                 constNames := data.constNames.push `ProofBase.sharedEq,\n    \
+                 constants := data.constants.push (.thmInfo {{ tv with value := altVal }}) }}\n",
+            base_olean.to_string_lossy(),
+            proof_olean.to_string_lossy(),
+            proof_olean.to_string_lossy(),
+        );
+        patch_stage_olean_with_lean_script(
+            &lean,
+            &mut checker,
+            &proof_olean,
+            "patch-shared-eq.lean",
+            patch_src,
+        );
+
+        let report = checker.audit_elaborated_target(&req, &elab, &mut |_| {}).unwrap();
+        let axioms = report["axioms"].as_array().expect("axioms array");
+        assert!(
+            axioms.iter().any(|a| a.as_str() == Some("Classical.choice")),
+            "expected Classical.choice from last-writer Proof realization: {report}"
+        );
+    }
+
+    fn append_alt_thm_in_stage(
+        lean: &Path,
+        checker: &mut Checker,
+        target_mod: &str,
+        src_mod: &str,
+        thm_name: &str,
+        use_choice: bool,
+    ) {
+        let src_olean = checker.stage().join(format!("lib/{src_mod}.olean"));
+        let dst_olean = checker.stage().join(format!("lib/{target_mod}.olean"));
+        let val_expr = if use_choice {
+            "Expr.letE `_c (.const `Bool []) \
+              (mkApp2 (.const `Classical.choice [.succ .zero]) (.const `Bool []) \
+                (mkApp2 (.const `Nonempty.intro [.succ .zero]) (.const `Bool []) \
+                  (.const `Bool.true []))) \
+              (.const `True.intro []) false"
+        } else {
+            "Expr.letE `_p (mkApp3 (.const `Eq [.succ .zero]) (.sort .zero) \
+              (.const `True []) (.const `True [])) \
+              (mkApp3 (.const `propext []) (.const `True []) (.const `True []) \
+                (mkApp (.const `Iff.rfl []) (.const `True []))) \
+              (.const `True.intro []) false"
+        };
+        let src = format!(
+            "import Lean\nopen Lean in\ndef main : IO Unit := do\n  \
+               let (srcData, _) ← readModuleData (System.FilePath.mk {:?})\n  \
+               let some (.thmInfo tv) :=\n    \
+                 srcData.constants.find? (fun ci => ci.name == `{thm_name})\n    \
+                 | throw (IO.userError \"missing {thm_name}\")\n  \
+               let altVal : Expr := {val_expr}\n  \
+               let (data, _) ← readModuleData (System.FilePath.mk {:?})\n  \
+               let tvAlt := .thmInfo {{ tv with value := altVal }}\n  \
+               saveModuleData (System.FilePath.mk {:?}) `{target_mod} {{ data with\n    \
+                 constNames := data.constNames.push `{thm_name},\n    \
+                 constants := data.constants.push tvAlt }}\n",
+            src_olean.to_string_lossy(),
+            dst_olean.to_string_lossy(),
+            dst_olean.to_string_lossy(),
+        );
+        patch_stage_olean_with_lean_script(
+            lean,
+            checker,
+            &dst_olean,
+            &format!("patch-{target_mod}-{src_mod}.lean"),
+            src,
+        );
+    }
+
+    #[test]
+    fn pinned_dual_engine_matches_leanexport_dfs_order() {
+        let Some((lean, _dir, base, bundle)) =
+            require_pinned_dual_engine_env("pinned_dual_engine_matches_leanexport_dfs_order")
+        else {
+            return;
+        };
+        // Sibling Proof modules ordered opposite in `request.modules`
+        // (`ProofB`, `ProofA`) than in `Proof`'s imports (`ProofA` then
+        // `ProofB`), plus unimported sibling `ProofSide` with
+        // `Classical.choice` after `Proof`, AND mixed-role `.source .model`
+        // `AuxModel` imported by `Proof` *after* `ProofA`: unified DFS
+        // post-order matches `leanexport` (`ProofB` overrides `ProofA`, and
+        // `AuxModel` overrides `ProofA` -> `propext`, no `Classical.choice`).
+        let dfs_req = write_target_request(
+            &base.join("dfs-order"),
+            vec![
+                (
+                    "Model",
+                    TargetRole::Model,
+                    "prelude\nimport Init.Data.BitVec.Basic\nnamespace Trusted.MirSemantics\n\
+                     structure Crate where\n  program : BitVec 8\n  specs : BitVec 8 → Prop\n\
+                     def UnitTheorem (c : Crate) : Prop :=\n  \
+                       c.program.toNat = 7 ∧ c.specs c.program\n",
+                ),
+                (
+                    "AuxModel",
+                    TargetRole::Model,
+                    "prelude\nimport Init.Core\ntheorem AuxModel.shared : True := True.intro\n",
+                ),
+                (
+                    "Captured",
+                    TargetRole::Capture,
+                    "prelude\nimport Model\nimport Init.Data.Nat.Gcd\n\
+                     def Captured.program : BitVec 8 := BitVec.ofNat 8 (Nat.gcd 0 7)\n",
+                ),
+                (
+                    "Spec",
+                    TargetRole::Specification,
+                    "prelude\nimport Model\n\
+                     def Spec.specs (p : BitVec 8) : Prop := BitVec.and p p = p\n",
+                ),
+                (
+                    "Expected",
+                    TargetRole::Expected,
+                    "prelude\nimport Captured\nimport Spec\n\
+                     def Expected.claim : Prop := Trusted.MirSemantics.UnitTheorem \
+                     (Trusted.MirSemantics.Crate.mk Captured.program Spec.specs)\n",
+                ),
+                (
+                    "ProofBase",
+                    TargetRole::Proof,
+                    "prelude\nimport Expected\ntheorem ProofBase.shared : True := True.intro\n",
+                ),
+                (
+                    "ProofB",
+                    TargetRole::Proof,
+                    "prelude\nimport Expected\ntheorem ProofB.tag : True := True.intro\n",
+                ),
+                (
+                    "ProofA",
+                    TargetRole::Proof,
+                    "prelude\nimport Expected\ntheorem ProofA.tag : True := True.intro\n",
+                ),
+                (
+                    "Proof",
+                    TargetRole::Proof,
+                    "prelude\nimport Expected\nimport ProofBase\nimport ProofA\nimport ProofB\n\
+                     import AuxModel\nimport Init.Data.BitVec.Lemmas\n\
+                     theorem Proof.verify : Expected.claim :=\n  \
+                       let _ := ProofBase.shared\n  \
+                       let _ := AuxModel.shared\n  \
+                       let _ := ProofA.tag\n  \
+                       let _ := ProofB.tag\n  \
+                       And.intro rfl BitVec.and_self\n",
+                ),
+                (
+                    "ProofSide",
+                    TargetRole::Proof,
+                    "prelude\nimport Expected\ntheorem ProofSide.unused : True := True.intro\n",
+                ),
+            ],
+        );
+        let mut dfs_checker = Checker::new(&bundle.root, Some(&lean)).unwrap();
+        dfs_checker.set_sandbox_mode(crate::SandboxMode::PreferBwrapOrLandlock);
+        let dfs_elab =
+            dfs_checker.prepare_and_elaborate_target(&dfs_req, false, &mut |_| {}).unwrap();
+        if dfs_checker.admitted().unwrap().ndjson_tools.is_none() {
+            eprintln!(
+                "SKIP pinned_dual_engine_matches_leanexport_dfs_order: ndjson_tools unavailable"
+            );
+            return;
+        }
+        append_alt_thm_in_stage(&lean, &mut dfs_checker, "ProofA", "ProofBase", "ProofBase.shared", true);
+        append_alt_thm_in_stage(&lean, &mut dfs_checker, "ProofA", "AuxModel", "AuxModel.shared", true);
+        append_alt_thm_in_stage(&lean, &mut dfs_checker, "ProofB", "ProofBase", "ProofBase.shared", false);
+        append_alt_thm_in_stage(&lean, &mut dfs_checker, "ProofSide", "ProofBase", "ProofBase.shared", true);
+        let dfs_rep = dfs_checker.audit_elaborated_target(&dfs_req, &dfs_elab, &mut |_| {}).unwrap();
+        let dfs_axioms = dfs_rep["axioms"].as_array().expect("axioms array");
+        assert!(
+            !dfs_axioms.iter().any(|a| a.as_str() == Some("Classical.choice"))
+                && dfs_axioms.iter().any(|a| a.as_str() == Some("propext")),
+            "DFS post-order must select ProofB and AuxModel (propext, no choice): {dfs_rep}"
+        );
+        let standalone_rep = dfs_checker.inspect_target(&dfs_req).unwrap();
+        let standalone_set: BTreeSet<&str> = standalone_rep["axioms"]
+            .as_array()
+            .expect("standalone axioms")
+            .iter()
+            .filter_map(|a| a.as_str())
+            .collect();
+        let dual_set: BTreeSet<&str> = dfs_axioms.iter().filter_map(|a| a.as_str()).collect();
+        assert_eq!(
+            standalone_set, dual_set,
+            "standalone inspect_target must match dual-engine mixed-role DFS axioms"
+        );
+    }
+
+    #[test]
+    fn pinned_standalone_inspect_target_reports_source_override_choice() {
+        let Some((lean, _dir, base, bundle)) = require_pinned_dual_engine_env(
+            "pinned_standalone_inspect_target_reports_source_override_choice",
+        ) else {
+            return;
+        };
+        // Standalone `inspect_target` (`TrustedBoundary.lean`) overriding a
+        // `.source` theorem in `Proof.olean` via `Classical.choice` reports
+        // the effective `Classical.choice` axiom.
+        let src_ov_req = write_target_request(
+            &base.join("source-override"),
+            vec![
+                (
+                    "Model",
+                    TargetRole::Model,
+                    "prelude\nimport Init.Data.BitVec.Basic\nnamespace Trusted.MirSemantics\n\
+                     structure Crate where\n  program : BitVec 8\n  specs : BitVec 8 → Prop\n\
+                     def UnitTheorem (c : Crate) : Prop :=\n  \
+                       c.program.toNat = 7 ∧ c.specs c.program\n",
+                ),
+                (
+                    "Captured",
+                    TargetRole::Capture,
+                    "prelude\nimport Model\nimport Init.Data.Nat.Gcd\n\
+                     def Captured.program : BitVec 8 := BitVec.ofNat 8 (Nat.gcd 0 7)\n",
+                ),
+                (
+                    "Spec",
+                    TargetRole::Specification,
+                    "prelude\nimport Model\n\
+                     def Spec.specs (p : BitVec 8) : Prop := BitVec.and p p = p\n",
+                ),
+                (
+                    "Expected",
+                    TargetRole::Expected,
+                    "prelude\nimport Captured\nimport Spec\n\
+                     theorem AuxSrc.alt : True := True.intro\n\
+                     def Expected.claim : Prop := Trusted.MirSemantics.UnitTheorem \
+                     (Trusted.MirSemantics.Crate.mk Captured.program Spec.specs)\n",
+                ),
+                (
+                    "Proof",
+                    TargetRole::Proof,
+                    "prelude\nimport Expected\nimport Init.Data.BitVec.Lemmas\n\
+                     theorem Proof.verify : Expected.claim :=\n  \
+                       let _ := AuxSrc.alt\n  \
+                       And.intro rfl BitVec.and_self\n",
+                ),
+            ],
+        );
+        let mut ov_checker = Checker::new(&bundle.root, Some(&lean)).unwrap();
+        ov_checker.set_sandbox_mode(crate::SandboxMode::PreferBwrapOrLandlock);
+        ov_checker.prepare_and_elaborate_target(&src_ov_req, false, &mut |_| {}).unwrap();
+        append_alt_thm_in_stage(&lean, &mut ov_checker, "Proof", "Expected", "AuxSrc.alt", true);
+        let ov_rep = ov_checker.inspect_target(&src_ov_req).unwrap();
+        let ov_axioms = ov_rep["axioms"].as_array().expect("axioms array");
+        assert!(
+            ov_axioms.iter().any(|a| a.as_str() == Some("Classical.choice")),
+            "standalone replay must report Classical.choice for .source override: {ov_rep}"
+        );
+    }
+
+    fn empty_name_str_modules(
+        extra_model: &str,
+        extra_captured: &str,
+        extra_proof: &str,
+    ) -> Vec<(&'static str, TargetRole, String)> {
+        vec![
+            (
+                "Model",
+                TargetRole::Model,
+                format!(
+                    "prelude\nimport Init.Data.BitVec.Basic\n{extra_model}\n\
+                     namespace Trusted.MirSemantics\n\
+                     structure Crate where\n  program : BitVec 8\n  specs : BitVec 8 → Prop\n\
+                     def UnitTheorem (c : Crate) : Prop :=\n  \
+                       c.program.toNat = 7 ∧ c.specs c.program\n"
+                ),
+            ),
+            (
+                "Captured",
+                TargetRole::Capture,
+                format!(
+                    "prelude\nimport Model\nimport Init.Data.Nat.Gcd\n\
+                     def Captured.program : BitVec 8 := BitVec.ofNat 8 (Nat.gcd 0 7)\n\
+                     {extra_captured}\n"
+                ),
+            ),
+            (
+                "Spec",
+                TargetRole::Specification,
+                "prelude\nimport Model\n\
+                 def Spec.specs (p : BitVec 8) : Prop := BitVec.and p p = p\n"
+                    .to_string(),
+            ),
+            (
+                "Expected",
+                TargetRole::Expected,
+                "prelude\nimport Captured\nimport Spec\n\
+                 def Expected.claim : Prop := Trusted.MirSemantics.UnitTheorem \
+                 (Trusted.MirSemantics.Crate.mk Captured.program Spec.specs)\n"
+                    .to_string(),
+            ),
+            (
+                "Proof",
+                TargetRole::Proof,
+                format!(
+                    "prelude\nimport Expected\nimport Init.Data.BitVec.Lemmas\n{extra_proof}\n\
+                     theorem Proof.verify : Expected.claim := And.intro rfl BitVec.and_self\n"
+                ),
+            ),
+        ]
+    }
+
+    fn assert_empty_name_str_source_case(
+        lean: &Path,
+        base: &Path,
+        bundle: &EmbeddedBundle,
+        case: &str,
+        extra_model: &str,
+        extra_captured: &str,
+        extra_proof: &str,
+        expected_diag: &str,
+        check_target_consts: bool,
+    ) {
+        let owned = empty_name_str_modules(extra_model, extra_captured, extra_proof);
+        let mut req = write_target_request(
+            &base.join(case),
+            owned.iter().map(|(m, r, s)| (*m, *r, s.as_str())).collect(),
+        );
+        req.allow_sorry_in_proof = true;
+        let mut checker = Checker::new(&bundle.root, Some(lean)).unwrap();
+        checker.set_sandbox_mode(crate::SandboxMode::PreferBwrapOrLandlock);
+        let err = checker.run_target(&req).unwrap_err();
+        assert_eq!(
+            (err.code, err.phase.as_str()),
+            (1, "target-audit"),
+            "{case} must fail with target-audit policy code 1: {err}"
+        );
+        assert!(
+            err.message.contains(expected_diag),
+            "{case} target-audit error missing '{expected_diag}': {err}"
+        );
+        if check_target_consts {
+            let roles: BTreeMap<String, TargetRole> = req
+                .modules
+                .iter()
+                .filter(|m| m.role != TargetRole::Proof)
+                .map(|m| (m.module.clone(), m.role))
+                .collect();
+            let is_module: BTreeMap<String, bool> =
+                roles.keys().map(|m| (m.clone(), false)).collect();
+            let tc_err = checker.inspect_target_consts(&roles, &is_module).unwrap_err();
+            assert_eq!(
+                (tc_err.code, tc_err.phase.as_str()),
+                (1, "target-consts"),
+                "{case} target-consts must fail with policy code 1: {tc_err}"
+            );
+            assert!(
+                tc_err.message.contains(expected_diag),
+                "{case} target-consts error missing '{expected_diag}': {tc_err}"
+            );
+        }
+    }
+
+    fn assert_forged_empty_name_str_olean_case(
+        test_name: &str,
+        case: &str,
+        lean_name_expr: &str,
+    ) {
+        let Some((lean, _dir, base, bundle)) = require_pinned_dual_engine_env(test_name) else {
+            return;
+        };
+        let owned = empty_name_str_modules("", "", "");
+        let mut req = write_target_request(
+            &base.join(case),
+            owned.iter().map(|(m, r, s)| (*m, *r, s.as_str())).collect(),
+        );
+        req.allow_sorry_in_proof = true;
+        let mut checker = Checker::new(&bundle.root, Some(&lean)).unwrap();
+        checker.set_sandbox_mode(crate::SandboxMode::PreferBwrapOrLandlock);
+        let elab = checker.prepare_and_elaborate_target(&req, false, &mut |_| {}).unwrap();
+        let proof_olean = checker.stage().join("lib/Proof.olean");
+        let patch_src = format!(
+            "import Lean\nopen Lean in\ndef main : IO Unit := do\n  \
+               let badName : Name := {lean_name_expr}\n  \
+               let badCi : ConstantInfo := .thmInfo {{\n    \
+                 name := badName, levelParams := [], type := .const `True [],\n    \
+                 value := .const `True.intro [], all := [badName] }}\n  \
+               let (data, _) ← readModuleData (System.FilePath.mk {:?})\n  \
+               saveModuleData (System.FilePath.mk {:?}) `Proof {{ data with\n    \
+                 constNames := data.constNames.push badName,\n    \
+                 constants := data.constants.push badCi }}\n",
+            proof_olean.to_string_lossy(),
+            proof_olean.to_string_lossy(),
+        );
+        patch_stage_olean_with_lean_script(
+            &lean,
+            &mut checker,
+            &proof_olean,
+            &format!("patch-{case}.lean"),
+            patch_src,
+        );
+
+        let standalone_err = checker.inspect_target(&req).unwrap_err();
+        assert_eq!(
+            (standalone_err.code, standalone_err.phase.as_str()),
+            (1, "target-audit"),
+            "{case} standalone inspect_target must return target-audit code 1: {standalone_err}"
+        );
+        assert!(
+            standalone_err.message.contains("empty Name.str component in proof export"),
+            "{case} standalone inspect_target missing diagnostic: {standalone_err}"
+        );
+        if checker.admitted().unwrap().ndjson_tools.is_some() {
+            let dual_err = checker.audit_elaborated_target(&req, &elab, &mut |_| {}).unwrap_err();
+            assert_eq!(
+                (dual_err.code, dual_err.phase.as_str()),
+                (1, "target-audit"),
+                "{case} dual-engine audit must return target-audit code 1: {dual_err}"
+            );
+            assert!(
+                dual_err.message.contains("empty Name.str component in proof export"),
+                "{case} dual-engine audit missing diagnostic: {dual_err}"
+            );
+        }
+    }
+
+    #[test]
+    fn pinned_rejects_empty_name_str_model_root_const() {
+        let Some((lean, _dir, base, bundle)) =
+            require_pinned_dual_engine_env("pinned_rejects_empty_name_str_model_root_const")
+        else {
+            return;
+        };
+        assert_empty_name_str_source_case(
+            &lean,
+            &base,
+            &bundle,
+            "model-root-empty",
+            "theorem «» : True := sorry",
+            "",
+            "",
+            "invalid target constant identifier",
+            true,
+        );
+    }
+
+    #[test]
+    fn pinned_rejects_empty_name_str_captured_alias() {
+        let Some((lean, _dir, base, bundle)) =
+            require_pinned_dual_engine_env("pinned_rejects_empty_name_str_captured_alias")
+        else {
+            return;
+        };
+        assert_empty_name_str_source_case(
+            &lean,
+            &base,
+            &bundle,
+            "captured-alias-empty",
+            "",
+            "namespace Outer.«»\nexport Captured (program)",
+            "",
+            "invalid export alias",
+            true,
+        );
+    }
+
+    #[test]
+    fn pinned_rejects_empty_name_str_components_as_policy() {
+        let Some((lean, _dir, base, bundle)) =
+            require_pinned_dual_engine_env("pinned_rejects_empty_name_str_components_as_policy")
+        else {
+            return;
+        };
+        assert_empty_name_str_source_case(
+            &lean,
+            &base,
+            &bundle,
+            "proof-nested-empty",
+            "",
+            "",
+            "theorem Proof.«» : True := sorry",
+            "empty Name.str component in proof export",
+            false,
+        );
+    }
+
+    #[test]
+    fn pinned_rejects_forged_root_empty_name_str_olean() {
+        assert_forged_empty_name_str_olean_case(
+            "pinned_rejects_forged_root_empty_name_str_olean",
+            "forged-root-empty",
+            r#"Name.str .anonymous """#,
+        );
+    }
+
+    #[test]
+    fn pinned_rejects_forged_nested_empty_name_str_olean() {
+        assert_forged_empty_name_str_olean_case(
+            "pinned_rejects_forged_nested_empty_name_str_olean",
+            "forged-nested-empty",
+            r#"Name.str (Name.str .anonymous "Proof") """#,
+        );
+    }
+
+    #[test]
+    fn pinned_dual_engine_deduplicates_colliding_raw_dotted_names() {
+        let Some((lean, _dir, base, bundle)) = require_pinned_dual_engine_env(
+            "pinned_dual_engine_deduplicates_colliding_raw_dotted_names",
+        ) else {
+            return;
+        };
+        let mut req = write_target_request(
+            &base.join("colliding-raw-dotted"),
+            vec![
+                (
+                    "Model",
+                    TargetRole::Model,
+                    "prelude\nimport Init.Data.BitVec.Basic\nnamespace Trusted.MirSemantics\n\
+                     structure Crate where\n  program : BitVec 8\n  specs : BitVec 8 → Prop\n\
+                     def UnitTheorem (c : Crate) : Prop :=\n  \
+                       c.program.toNat = 7 ∧ c.specs c.program\n",
+                ),
+                (
+                    "Captured",
+                    TargetRole::Capture,
+                    "prelude\nimport Model\nimport Init.Data.Nat.Gcd\n\
+                     def Captured.program : BitVec 8 := BitVec.ofNat 8 (Nat.gcd 0 7)\n",
+                ),
+                (
+                    "Spec",
+                    TargetRole::Specification,
+                    "prelude\nimport Model\n\
+                     def Spec.«a.b» (n : Nat) : Nat := n\n\
+                     def Spec.a.b (n : Nat) : Nat := n\n\
+                     def Spec.specs (p : BitVec 8) : Prop :=\n  \
+                       Spec.«a.b» p.toNat = Spec.a.b p.toNat ∧ BitVec.and p p = p\n",
+                ),
+                (
+                    "Expected",
+                    TargetRole::Expected,
+                    "prelude\nimport Captured\nimport Spec\n\
+                     def Expected.claim : Prop := Trusted.MirSemantics.UnitTheorem \
+                     (Trusted.MirSemantics.Crate.mk Captured.program Spec.specs)\n",
+                ),
+                (
+                    "Proof",
+                    TargetRole::Proof,
+                    "prelude\nimport Expected\nimport Init.Data.BitVec.Lemmas\n\
+                     theorem Proof.«a.b» : True := sorry\n\
+                     theorem Proof.a.b : True := sorry\n\
+                     theorem Proof.verify : Expected.claim :=\n  \
+                       let _ := Proof.«a.b»\n  \
+                       let _ := Proof.a.b\n  \
+                       And.intro rfl (And.intro rfl BitVec.and_self)\n",
+                ),
+            ],
+        );
+        req.allow_sorry_in_proof = true;
+        let mut checker = Checker::new(&bundle.root, Some(&lean)).unwrap();
+        checker.set_sandbox_mode(crate::SandboxMode::PreferBwrapOrLandlock);
+        let report = checker.run_target(&req).unwrap();
+        if checker.admitted().unwrap().ndjson_tools.is_none() {
+            eprintln!(
+                "SKIP pinned_dual_engine_deduplicates_colliding_raw_dotted_names: \
+                 ndjson_tools unavailable"
+            );
+            return;
+        }
+        assert_eq!(report["auditMode"], json!("ndjson_comparator"));
+        let spec_entries: Vec<_> = report["specificationClosure"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|e| e["name"].as_str() == Some("Spec.a.b"))
+            .collect();
+        assert_eq!(spec_entries.len(), 1, "expected deduplicated Spec.a.b entry: {report}");
+        let sorry_entries: Vec<_> = report["sorryDeclarations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|e| e.as_str() == Some("Proof.a.b"))
+            .collect();
+        assert_eq!(sorry_entries.len(), 1, "expected deduplicated Proof.a.b sorry: {report}");
     }
 }

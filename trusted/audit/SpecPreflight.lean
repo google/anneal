@@ -402,13 +402,19 @@ partial def stripRootAndPrivatePrefixes (n : Name) : Name :=
   if p == s then s
   else stripRootAndPrivatePrefixes p
 
+/-- Return `true` when `n` contains any empty `Name.str _ ""` component. -/
+def hasEmptyStrComponent : Name → Bool
+  | .anonymous => false
+  | .str p s => s.isEmpty || hasEmptyStrComponent p
+  | .num p _ => hasEmptyStrComponent p
+
 /-- Return `true` when normalized constant or alias name `u` (after
-`stripRootAndPrivatePrefixes`) is empty, retains a malformed `_private` prefix
-without a numeric module separator, or embeds a non-leading `_root_`
-component. -/
+`stripRootAndPrivatePrefixes`) is empty, embeds an empty `Name.str` component,
+retains a malformed `_private` prefix without a numeric module separator, or
+embeds a non-leading `_root_` component. -/
 def hasMalformedRootOrPrivate (u : Name) : Bool :=
-  u.isAnonymous || isPrivateName u || u.getRoot == privateHeader ||
-    u.components.any (· == rootNamespace)
+  u.isAnonymous || hasEmptyStrComponent u || isPrivateName u ||
+    u.getRoot == privateHeader || u.components.any (· == rootNamespace)
 
 /-- Return `true` when `n` (ignoring `_root_` and `_private` prefixes) names
 `autoParam` (matching `CanonicalArena::is_auto_param_const`). -/
@@ -1509,10 +1515,10 @@ partial def applySpecScope (parserEnv : Environment)
     return (parserEnv, scopes)
 
 /-- Encode a `Name` unambiguously for `"sysroot-consts"` and `"target-consts"`
-(`#<num>` for numeric components; `\\` escapes `\\`, `.`, and `#` inside
-string components). -/
+(`#anon` for `.anonymous`, `#<num>` for numeric components; `\\` escapes `\\`,
+`.`, and `#` inside string components). -/
 def encodeCanonName : Name → String
-  | .anonymous => ""
+  | .anonymous => "#anon"
   | .str p s =>
     let esc := s.foldl (init := "") fun acc c =>
       if c == '\\' || c == '.' || c == '#' then
@@ -2322,7 +2328,7 @@ def collectTargetConsts (j : Json) (foundation : Array Name) : IO Json := do
         fail s!"duplicate target declaration {ci.name}"
       seen := seen.insert ci.name
       let ciUser := stripRootAndPrivatePrefixes ci.name
-      if hasMalformedRootOrPrivate ciUser then
+      if hasEmptyStrComponent ci.name || hasMalformedRootOrPrivate ciUser then
         fail s!"invalid target constant identifier {ci.name} in {t}"
       privConsts := privConsts.insert ci.name ci
       if ci.isUnsafe then
@@ -2395,7 +2401,8 @@ def collectTargetConsts (j : Json) (foundation : Array Name) : IO Json := do
       for (aliasName, targetName) in
           partExtEntries Lean.aliasExtension partData do
         let aliasUser := stripRootAndPrivatePrefixes aliasName
-        if aliasUser.hasMacroScopes || hasMalformedRootOrPrivate aliasUser then
+        if aliasUser.hasMacroScopes || hasEmptyStrComponent aliasName ||
+            hasMalformedRootOrPrivate aliasUser then
           fail s!"invalid export alias {aliasName} in {t}"
         let aliasRoot := aliasUser.getRoot
         if targetRole != "model" && aliasRoot == `Trusted then

@@ -185,7 +185,7 @@ fn assert_name_limit_rejection(
     assert!(!harness.kernels_ran(), "{label}: kernels ran despite rejected name");
 }
 
-// Hardens separator accounting (`+ 1`), empty-segment handling, exact boundary
+// Hardens separator accounting (`+ 1`), empty-segment rejection, exact boundary
 // passes (`MAX_NAME_DEPTH` / `MAX_NAME_BYTES`), and combined depth+length
 // overflow precedence through `Checker::run_target`.
 #[cfg(unix)]
@@ -206,7 +206,7 @@ fn ndjson_comparator_name_limit_boundaries_and_precedence() {
 
     for (label, depth, seg) in [
         ("empty-chain-zero", 0, String::new()),
-        ("empty-seg-at-max-depth", MAX_NAME_DEPTH, String::new()),
+        ("one-byte-seg-at-max-depth", MAX_NAME_DEPTH, "a".to_owned()),
         ("two-seg-just-under-len", 2, "a".repeat(8191)),
         ("five-seg-exact-max-len", 5, "a".repeat(3276)),
         ("max-depth-31b-seg", MAX_NAME_DEPTH, "x".repeat(31)),
@@ -220,12 +220,28 @@ fn ndjson_comparator_name_limit_boundaries_and_precedence() {
 
     let depth_msg = format!("name exceeds maximum depth ({MAX_NAME_DEPTH} components)");
     let len_msg = format!("name exceeds maximum length ({MAX_NAME_BYTES} bytes)");
+    let empty_seg_msg = "empty Name.str component";
     for (label, depth, seg, expected_diag, forbidden_diag) in [
-        ("dot-push-over-len", 2, "a".repeat(8192), len_msg.as_str(), depth_msg.as_str()),
+        ("empty-seg-single", 1, String::new(), empty_seg_msg, depth_msg.as_str()),
+        (
+            "empty-seg-at-max-depth",
+            MAX_NAME_DEPTH,
+            String::new(),
+            empty_seg_msg,
+            depth_msg.as_str(),
+        ),
         (
             "empty-seg-over-depth",
             MAX_NAME_DEPTH + 1,
             String::new(),
+            empty_seg_msg,
+            depth_msg.as_str(),
+        ),
+        ("dot-push-over-len", 2, "a".repeat(8192), len_msg.as_str(), depth_msg.as_str()),
+        (
+            "one-byte-seg-over-depth",
+            MAX_NAME_DEPTH + 1,
+            "a".to_owned(),
             depth_msg.as_str(),
             len_msg.as_str(),
         ),
