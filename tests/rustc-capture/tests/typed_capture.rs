@@ -14148,3 +14148,379 @@ pub fn portable(x: u32) -> u32 {
     assert!(neg_body.to_string().contains("not Struct"), "{neg_body}");
     neg_fix.assert_no_capture_artifacts();
 }
+
+#[test]
+fn custom_global_allocator_is_refused_across_lib_bin_and_scopes() {
+    let custom_alloc_lib = br#"
+use core::alloc::{GlobalAlloc, Layout};
+
+struct CustomAlloc;
+
+unsafe impl GlobalAlloc for CustomAlloc {
+    unsafe fn alloc(&self, _layout: Layout) -> *mut u8 {
+        core::ptr::null_mut()
+    }
+    unsafe fn dealloc(&self, _ptr: *mut u8, _layout: Layout) {}
+}
+
+#[global_allocator]
+static ALLOC: CustomAlloc = CustomAlloc;
+
+pub fn heap_roundtrip(x: u32) -> u32 {
+    let mut v = Vec::new();
+    v.push(x);
+    let b = Box::new(v[0]);
+    *b
+}
+"#;
+
+    let custom_alloc_bin = br#"
+use core::alloc::{GlobalAlloc, Layout};
+
+struct CustomAlloc;
+
+unsafe impl GlobalAlloc for CustomAlloc {
+    unsafe fn alloc(&self, _layout: Layout) -> *mut u8 {
+        core::ptr::null_mut()
+    }
+    unsafe fn dealloc(&self, _ptr: *mut u8, _layout: Layout) {}
+}
+
+#[global_allocator]
+static ALLOC: CustomAlloc = CustomAlloc;
+
+pub fn heap_roundtrip(x: u32) -> u32 {
+    let mut v = Vec::new();
+    v.push(x);
+    let b = Box::new(v[0]);
+    *b
+}
+
+fn main() {}
+"#;
+
+    // Both `lib` and `bin` crates under both `SelectedUnit` and `Crate` scopes
+    // must fail closed when declaring `#[global_allocator]`.
+    for (label, src, args) in [
+        (
+            "lib-selected",
+            &custom_alloc_lib[..],
+            vec!["--crate-type=lib", "--select=heap_roundtrip"],
+        ),
+        ("lib-crate", &custom_alloc_lib[..], vec!["--crate-type=lib", "--scope=crate"]),
+        (
+            "bin-selected",
+            &custom_alloc_bin[..],
+            vec!["--crate-type=bin", "--select=heap_roundtrip"],
+        ),
+        ("bin-crate", &custom_alloc_bin[..], vec!["--crate-type=bin", "--scope=crate"]),
+    ] {
+        let fixture = Capture::new(src);
+        let out = fixture.command().args(&args).output().unwrap();
+        assert_eq!(out.status.code(), Some(1), "{label}: {out:?}");
+        let body = status(&out);
+        assert_eq!(body["status"], "unsupported", "{label}: {body}");
+        assert!(
+            body.to_string().contains("#[global_allocator]"),
+            "{label}: expected #[global_allocator] refusal, got {body}"
+        );
+        fixture.assert_no_capture_artifacts();
+    }
+}
+
+#[test]
+fn custom_global_allocator_is_refused_across_nostd_nesting_and_macros() {
+    // `#![no_std]` library without `extern crate alloc`, `#![no_std]` binary
+    // with a crate-local `#[panic_handler]`, module-nested, function-statement,
+    // and macro-generated `#[global_allocator]` declarations must all fail
+    // closed under `SelectedUnit`.
+    let nostd_lib = br#"#![no_std]
+use core::alloc::{GlobalAlloc, Layout};
+
+struct CustomAlloc;
+
+unsafe impl GlobalAlloc for CustomAlloc {
+    unsafe fn alloc(&self, _layout: Layout) -> *mut u8 {
+        core::ptr::null_mut()
+    }
+    unsafe fn dealloc(&self, _ptr: *mut u8, _layout: Layout) {}
+}
+
+#[global_allocator]
+static ALLOC: CustomAlloc = CustomAlloc;
+
+pub fn selected(x: u32) -> u32 { x }
+"#;
+
+    let nostd_bin = br#"#![no_std]
+#![no_main]
+extern crate alloc;
+use alloc::boxed::Box;
+use core::alloc::{GlobalAlloc, Layout};
+use core::panic::PanicInfo;
+
+struct CustomAlloc;
+
+unsafe impl GlobalAlloc for CustomAlloc {
+    unsafe fn alloc(&self, _layout: Layout) -> *mut u8 {
+        core::ptr::null_mut()
+    }
+    unsafe fn dealloc(&self, _ptr: *mut u8, _layout: Layout) {}
+}
+
+#[global_allocator]
+static ALLOC: CustomAlloc = CustomAlloc;
+
+#[panic_handler]
+fn panic(_info: &PanicInfo<'_>) -> ! { loop {} }
+
+pub fn selected(x: u32) -> u32 {
+    *Box::new(x)
+}
+"#;
+
+    let nested_mod_fn_macro = [
+        (
+            "nested-mod",
+            &br#"
+mod hidden {
+    use core::alloc::{GlobalAlloc, Layout};
+    struct CustomAlloc;
+    unsafe impl GlobalAlloc for CustomAlloc {
+        unsafe fn alloc(&self, _layout: Layout) -> *mut u8 { core::ptr::null_mut() }
+        unsafe fn dealloc(&self, _ptr: *mut u8, _layout: Layout) {}
+    }
+    #[global_allocator]
+    static ALLOC: CustomAlloc = CustomAlloc;
+}
+pub fn selected(x: u32) -> u32 { *Box::new(x) }
+"#[..],
+        ),
+        (
+            "fn-item-stmt",
+            &br#"
+fn unused_container() {
+    use core::alloc::{GlobalAlloc, Layout};
+    struct CustomAlloc;
+    unsafe impl GlobalAlloc for CustomAlloc {
+        unsafe fn alloc(&self, _layout: Layout) -> *mut u8 { core::ptr::null_mut() }
+        unsafe fn dealloc(&self, _ptr: *mut u8, _layout: Layout) {}
+    }
+    #[global_allocator]
+    static ALLOC: CustomAlloc = CustomAlloc;
+}
+pub fn selected(x: u32) -> u32 { *Box::new(x) }
+"#[..],
+        ),
+        (
+            "macro-expanded",
+            &br#"
+macro_rules! install_alloc {
+    () => {
+        struct CustomAlloc;
+        unsafe impl core::alloc::GlobalAlloc for CustomAlloc {
+            unsafe fn alloc(&self, _layout: core::alloc::Layout) -> *mut u8 {
+                core::ptr::null_mut()
+            }
+            unsafe fn dealloc(&self, _ptr: *mut u8, _layout: core::alloc::Layout) {}
+        }
+        #[global_allocator]
+        static ALLOC: CustomAlloc = CustomAlloc;
+    };
+}
+install_alloc!();
+pub fn selected(x: u32) -> u32 { *Box::new(x) }
+"#[..],
+        ),
+    ];
+
+    let nostd_lib_fix = Capture::new(nostd_lib);
+    let nostd_lib_out =
+        nostd_lib_fix.command().args(["--crate-type=lib", "--select=selected"]).output().unwrap();
+    assert_eq!(nostd_lib_out.status.code(), Some(1), "{nostd_lib_out:?}");
+    let nostd_lib_body = status(&nostd_lib_out);
+    assert_eq!(nostd_lib_body["status"], "unsupported", "{nostd_lib_body}");
+    assert!(nostd_lib_body.to_string().contains("#[global_allocator]"), "{nostd_lib_body}");
+    nostd_lib_fix.assert_no_capture_artifacts();
+
+    let nostd_bin_fix = Capture::new(nostd_bin);
+    let nostd_bin_out = nostd_bin_fix
+        .command()
+        .args(["--crate-type=bin", "--panic=abort", "--select=selected"])
+        .output()
+        .unwrap();
+    assert_eq!(nostd_bin_out.status.code(), Some(1), "{nostd_bin_out:?}");
+    let nostd_bin_body = status(&nostd_bin_out);
+    assert_eq!(nostd_bin_body["status"], "unsupported", "{nostd_bin_body}");
+    assert!(nostd_bin_body.to_string().contains("#[global_allocator]"), "{nostd_bin_body}");
+    nostd_bin_fix.assert_no_capture_artifacts();
+
+    for (label, src) in nested_mod_fn_macro {
+        let fixture = Capture::new(src);
+        let out = fixture.selected_command().output().unwrap();
+        assert_eq!(out.status.code(), Some(1), "{label}: {out:?}");
+        let body = status(&out);
+        assert_eq!(body["status"], "unsupported", "{label}: {body}");
+        assert!(body.to_string().contains("#[global_allocator]"), "{label}: {body}");
+        fixture.assert_no_capture_artifacts();
+    }
+}
+
+#[test]
+fn default_allocator_positive_controls_capture_cleanly() {
+    // Positive controls: clean `std` `lib` and `bin` crates using `Box`/`Vec`
+    // (without `#[global_allocator]`) and a crate with an inactive
+    // `#[cfg(false)] #[global_allocator]` continue to capture cleanly.
+    let clean_lib = br#"
+#[cfg(false)]
+#[global_allocator]
+static DISABLED: () = ();
+
+pub fn heap_roundtrip(x: u32) -> u32 {
+    let mut v = Vec::new();
+    v.push(x);
+    let b = Box::new(v[0]);
+    *b
+}
+"#;
+    let clean_bin = br#"
+pub fn heap_roundtrip(x: u32) -> u32 {
+    let mut v = Vec::new();
+    v.push(x);
+    let b = Box::new(v[0]);
+    *b
+}
+
+fn main() {}
+"#;
+    for (label, src, args) in [
+        (
+            "clean-lib-selected",
+            &clean_lib[..],
+            vec!["--crate-type=lib", "--panic=abort", "--select=heap_roundtrip"],
+        ),
+        (
+            "clean-lib-crate",
+            &clean_lib[..],
+            vec!["--crate-type=lib", "--panic=abort", "--scope=crate"],
+        ),
+        (
+            "clean-bin-selected",
+            &clean_bin[..],
+            vec!["--crate-type=bin", "--panic=abort", "--select=heap_roundtrip"],
+        ),
+        (
+            "clean-bin-crate",
+            &clean_bin[..],
+            vec!["--crate-type=bin", "--panic=abort", "--scope=crate"],
+        ),
+    ] {
+        let fixture = Capture::new(src);
+        let out = fixture.command().args(&args).output().unwrap();
+        assert!(out.status.success(), "{label}: {out:?}");
+    }
+
+    // Also verify default `--panic=unwind` `std` binary capture succeeds
+    // (`libstd` provides `#[alloc_error_handler]` `rust_oom`, which is
+    // admitted when it comes from verified sysroot `std`).
+    let clean_unwind_bin = Capture::new(b"pub fn id(x: u32) -> u32 { x }\nfn main() {}\n");
+    let clean_unwind_out =
+        clean_unwind_bin.command().args(["--crate-type=bin", "--scope=crate"]).output().unwrap();
+    assert!(clean_unwind_out.status.success(), "clean-bin-unwind: {clean_unwind_out:?}");
+}
+
+#[test]
+fn custom_alloc_error_handler_is_refused_even_when_feature_is_allowed() {
+    let oom_lib = br#"#![no_std]
+#![feature(alloc_error_handler)]
+use core::alloc::Layout;
+
+#[alloc_error_handler]
+fn oom(_layout: Layout) -> ! {
+    loop {}
+}
+
+pub fn selected(x: u32) -> u32 { x }
+"#;
+
+    let oom_std_lib = br#"#![feature(alloc_error_handler)]
+use core::alloc::Layout;
+
+#[alloc_error_handler]
+fn oom(_layout: Layout) -> ! {
+    loop {}
+}
+
+pub fn selected(x: u32) -> u32 { x }
+"#;
+
+    let oom_bin = br#"#![no_std]
+#![no_main]
+#![feature(alloc_error_handler)]
+use core::alloc::Layout;
+use core::panic::PanicInfo;
+
+#[alloc_error_handler]
+fn oom(_layout: Layout) -> ! {
+    loop {}
+}
+
+#[panic_handler]
+fn panic(_info: &PanicInfo<'_>) -> ! {
+    loop {}
+}
+
+pub fn selected(x: u32) -> u32 { x }
+"#;
+
+    for (label, src, args) in [
+        (
+            "nostd-lib-selected",
+            &oom_lib[..],
+            vec![
+                "--crate-type=lib",
+                "--select=selected",
+                "--allow-unstable-feature=alloc_error_handler",
+            ],
+        ),
+        (
+            "nostd-lib-crate",
+            &oom_lib[..],
+            vec![
+                "--crate-type=lib",
+                "--scope=crate",
+                "--allow-unstable-feature=alloc_error_handler",
+            ],
+        ),
+        (
+            "std-lib-selected",
+            &oom_std_lib[..],
+            vec![
+                "--crate-type=lib",
+                "--select=selected",
+                "--allow-unstable-feature=alloc_error_handler",
+            ],
+        ),
+        (
+            "nostd-bin-selected",
+            &oom_bin[..],
+            vec![
+                "--crate-type=bin",
+                "--panic=abort",
+                "--select=selected",
+                "--allow-unstable-feature=alloc_error_handler",
+            ],
+        ),
+    ] {
+        let fixture = Capture::new(src);
+        let out = fixture.command().args(&args).output().unwrap();
+        assert_eq!(out.status.code(), Some(1), "{label}: {out:?}");
+        let body = status(&out);
+        assert_eq!(body["status"], "unsupported", "{label}: {body}");
+        assert!(
+            body.to_string().contains("#[alloc_error_handler]"),
+            "{label}: expected #[alloc_error_handler] refusal, got {body}"
+        );
+        fixture.assert_no_capture_artifacts();
+    }
+}

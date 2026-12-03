@@ -20,6 +20,7 @@ use std::{
 use std::ops::ControlFlow;
 
 use rustc_abi::{Endian, ExternAbi, Size};
+use rustc_ast::expand::allocator::AllocatorKind;
 use rustc_ast::{Attribute, Crate, MetaItem, MetaItemInner, Mutability};
 use rustc_data_structures::steal::Steal;
 use rustc_driver::Compilation;
@@ -3815,6 +3816,161 @@ fn check_no_ambient_builtin_macros(tcx: TyCtxt<'_>) -> Result<(), Failure> {
     Ok(())
 }
 
+#[derive(Clone, Copy)]
+struct ExternalAllocatorCrate<'a> {
+    name: &'a str,
+    has_global_allocator: bool,
+    has_alloc_error_handler: bool,
+}
+
+struct AllocatorHooks<'a> {
+    local_has_global_allocator: bool,
+    local_has_alloc_error_handler: bool,
+    external_crates: &'a [ExternalAllocatorCrate<'a>],
+    allocator_kind: Option<AllocatorKind>,
+    alloc_error_handler_kind: Option<AllocatorKind>,
+}
+
+/// Pure policy check for [`check_no_custom_allocator`].
+///
+/// Precondition: `hooks.external_crates` comes from a compilation that has
+/// already passed [`verify_sysroot_only_crates`], so an external crate named
+/// `"std"` is the verified target sysroot `std`.
+fn validate_allocator_hooks(hooks: &AllocatorHooks<'_>) -> Result<(), String> {
+    if hooks.local_has_global_allocator {
+        return Err("crate-local #[global_allocator] is unsupported during capture".into());
+    }
+    if hooks.local_has_alloc_error_handler {
+        return Err("crate-local #[alloc_error_handler] is unsupported during capture".into());
+    }
+    let mut std_provides_alloc_error_handler = false;
+    for dep in hooks.external_crates {
+        if dep.has_global_allocator {
+            return Err(format!(
+                "custom #[global_allocator] in external crate `{}` is unsupported during capture",
+                dep.name
+            ));
+        }
+        if dep.has_alloc_error_handler {
+            if dep.name == "std" {
+                std_provides_alloc_error_handler = true;
+            } else {
+                return Err(format!(
+                    "custom #[alloc_error_handler] in external crate `{}` is unsupported \
+                     during capture",
+                    dep.name
+                ));
+            }
+        }
+    }
+    match hooks.allocator_kind {
+        None | Some(AllocatorKind::Default) => {}
+        Some(AllocatorKind::Global) => {
+            return Err("custom #[global_allocator] is unsupported during capture".into());
+        }
+    }
+    match hooks.alloc_error_handler_kind {
+        None | Some(AllocatorKind::Default) => {}
+        Some(AllocatorKind::Global) if std_provides_alloc_error_handler => {}
+        Some(AllocatorKind::Global) => {
+            return Err("custom #[alloc_error_handler] is unsupported during capture".into());
+        }
+    }
+    Ok(())
+}
+
+fn is_forbidden_allocator_hir_attr(attr: &hir::Attribute, forbid_internal_symbol: bool) -> bool {
+    matches!(
+        attr,
+        hir::Attribute::Parsed(
+            AttributeKind::DefaultLibAllocator
+                | AttributeKind::NeedsAllocator
+                | AttributeKind::RustcAllocator
+                | AttributeKind::RustcAllocatorZeroed
+                | AttributeKind::RustcAllocatorZeroedVariant { .. }
+                | AttributeKind::RustcDeallocator
+                | AttributeKind::RustcReallocator
+        )
+    ) || (forbid_internal_symbol
+        && matches!(attr, hir::Attribute::Parsed(AttributeKind::RustcStdInternalSymbol)))
+}
+
+/// Reject custom `#[global_allocator]` and `#[alloc_error_handler]` hooks
+/// across all crate types and capture scopes.
+///
+/// Anneal's Profile v2 heap contracts (`Trusted.MirSemantics.AllocContracts`)
+/// assume the standard library's default allocator contract
+/// (`alloc::alloc::Global` backed by the default system allocator). Neither
+/// `#[global_allocator]` nor `#[alloc_error_handler]` is a `LangItem`: both
+/// expand as built-in attribute macros into anonymous `const _: ()` items
+/// containing `#[rustc_std_internal_symbol]` functions (`__rust_alloc` and
+/// `__rust_alloc_error_handler`). `CStore::inject_allocator_crate` records
+/// `has_global_allocator` and `has_alloc_error_handler` before returning early
+/// on `rlib` crates or crates without `#![needs_allocator]`, catching custom
+/// hooks on both `lib` and `bin` crates under both `Crate` and `SelectedUnit`
+/// scopes. Because `libstd` itself defines `#[alloc_error_handler]`
+/// (`rust_oom`), `alloc_error_handler_kind(())` reports
+/// `Some(AllocatorKind::Global)` for normal `std` binaries; only verified
+/// sysroot `std` is permitted to supply it.
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_ast/src/expand/allocator.rs#L4-L10
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_builtin_macros/src/global_allocator.rs#L15-L66
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_builtin_macros/src/alloc_error_handler.rs#L12-L56
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_metadata/src/creader.rs#L1080-L1178
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_metadata/src/creader.rs#L1390-L1410
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/std/src/alloc.rs#L419-L455
+fn check_no_custom_allocator(
+    tcx: TyCtxt<'_>,
+    stdlib_crate: Option<ir::StdlibCrate>,
+) -> Result<(), Failure> {
+    let external_names: Vec<Symbol> =
+        tcx.crates(()).iter().map(|&cnum| tcx.crate_name(cnum)).collect();
+    let external_crates: Vec<ExternalAllocatorCrate<'_>> = tcx
+        .crates(())
+        .iter()
+        .zip(&external_names)
+        .map(|(&cnum, name)| ExternalAllocatorCrate {
+            name: name.as_str(),
+            has_global_allocator: tcx.has_global_allocator(cnum),
+            has_alloc_error_handler: tcx.has_alloc_error_handler(cnum),
+        })
+        .collect();
+    validate_allocator_hooks(&AllocatorHooks {
+        local_has_global_allocator: tcx.has_global_allocator(LOCAL_CRATE),
+        local_has_alloc_error_handler: tcx.has_alloc_error_handler(LOCAL_CRATE),
+        external_crates: &external_crates,
+        allocator_kind: tcx.allocator_kind(()),
+        alloc_error_handler_kind: tcx.alloc_error_handler_kind(()),
+    })
+    .map_err(Failure::unsupported)?;
+
+    // Defense in depth over post-expansion HIR attributes on the crate root
+    // and every local owner (including nested items inside `const _: ()` and
+    // function blocks).
+    let forbid_internal_symbol = stdlib_crate.is_none();
+    if tcx
+        .hir_krate_attrs()
+        .iter()
+        .any(|attr| is_forbidden_allocator_hir_attr(attr, forbid_internal_symbol))
+    {
+        return Err(Failure::unsupported(
+            "crate-local allocator hook attributes are unsupported during capture",
+        ));
+    }
+    for owner in tcx.hir_crate_items(()).owners() {
+        let hir_id = hir::HirId::make_owner(owner.def_id);
+        if tcx
+            .hir_attrs(hir_id)
+            .iter()
+            .any(|attr| is_forbidden_allocator_hir_attr(attr, forbid_internal_symbol))
+        {
+            return Err(Failure::unsupported(
+                "crate-local allocator hook attributes are unsupported during capture",
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn collect(
     tcx: TyCtxt<'_>,
     args: &Args,
@@ -3885,6 +4041,7 @@ fn collect(
         .lang_items()
         .iter()
         .any(|(lang_item, def)| def.is_local() && matches!(lang_item, LangItem::PanicImpl));
+    check_no_custom_allocator(tcx, stdlib_crate)?;
     // RUSTC-WORKAROUND(#4364): codegen rewrites `Use` calls after capture.
     // Enforce the closed positive `#![feature(...)]` allowlist over
     // `tcx.features()` (both language and library features, including
@@ -5842,5 +5999,170 @@ mod tests {
                 assert_eq!(seen.len(), 2, "expected both functions in MIR census: {seen:?}");
             });
         });
+    }
+
+    #[test]
+    fn allocator_hooks_gate_refuses_custom_local_and_external_hooks_and_admits_defaults() {
+        let std_dep = ExternalAllocatorCrate {
+            name: "std",
+            has_global_allocator: false,
+            has_alloc_error_handler: true,
+        };
+        let core_dep = ExternalAllocatorCrate {
+            name: "core",
+            has_global_allocator: false,
+            has_alloc_error_handler: false,
+        };
+        let alloc_dep = ExternalAllocatorCrate {
+            name: "alloc",
+            has_global_allocator: false,
+            has_alloc_error_handler: false,
+        };
+
+        // Positive controls: default `std` lib/bin and `#![no_std]` crates.
+        assert!(
+            validate_allocator_hooks(&AllocatorHooks {
+                local_has_global_allocator: false,
+                local_has_alloc_error_handler: false,
+                external_crates: &[core_dep, alloc_dep, std_dep],
+                allocator_kind: None,
+                alloc_error_handler_kind: None,
+            })
+            .is_ok()
+        );
+        assert!(
+            validate_allocator_hooks(&AllocatorHooks {
+                local_has_global_allocator: false,
+                local_has_alloc_error_handler: false,
+                external_crates: &[core_dep, alloc_dep, std_dep],
+                allocator_kind: Some(AllocatorKind::Default),
+                alloc_error_handler_kind: Some(AllocatorKind::Global),
+            })
+            .is_ok()
+        );
+        assert!(
+            validate_allocator_hooks(&AllocatorHooks {
+                local_has_global_allocator: false,
+                local_has_alloc_error_handler: false,
+                external_crates: &[core_dep, alloc_dep],
+                allocator_kind: Some(AllocatorKind::Default),
+                alloc_error_handler_kind: Some(AllocatorKind::Default),
+            })
+            .is_ok()
+        );
+        assert!(
+            validate_allocator_hooks(&AllocatorHooks {
+                local_has_global_allocator: false,
+                local_has_alloc_error_handler: false,
+                external_crates: &[core_dep],
+                allocator_kind: None,
+                alloc_error_handler_kind: None,
+            })
+            .is_ok()
+        );
+
+        // Local `#[global_allocator]` refused even on `rlib` (`None` kind).
+        let local_global = validate_allocator_hooks(&AllocatorHooks {
+            local_has_global_allocator: true,
+            local_has_alloc_error_handler: false,
+            external_crates: &[core_dep, alloc_dep, std_dep],
+            allocator_kind: None,
+            alloc_error_handler_kind: None,
+        })
+        .expect_err("local #[global_allocator] must be refused");
+        assert!(local_global.contains("#[global_allocator]"), "{local_global}");
+
+        // Local `#[alloc_error_handler]` refused even when `std` is loaded.
+        let local_oom = validate_allocator_hooks(&AllocatorHooks {
+            local_has_global_allocator: false,
+            local_has_alloc_error_handler: true,
+            external_crates: &[core_dep, alloc_dep, std_dep],
+            allocator_kind: Some(AllocatorKind::Default),
+            alloc_error_handler_kind: Some(AllocatorKind::Global),
+        })
+        .expect_err("local #[alloc_error_handler] must be refused");
+        assert!(local_oom.contains("#[alloc_error_handler]"), "{local_oom}");
+
+        // External dependency defining `#[global_allocator]` stays refused
+        // even on `rlib`.
+        let ext_global_dep = ExternalAllocatorCrate {
+            name: "custom_alloc_dep",
+            has_global_allocator: true,
+            has_alloc_error_handler: false,
+        };
+        let ext_global = validate_allocator_hooks(&AllocatorHooks {
+            local_has_global_allocator: false,
+            local_has_alloc_error_handler: false,
+            external_crates: &[core_dep, ext_global_dep],
+            allocator_kind: None,
+            alloc_error_handler_kind: None,
+        })
+        .expect_err("external #[global_allocator] must be refused");
+        assert!(ext_global.contains("custom_alloc_dep"), "{ext_global}");
+        assert!(ext_global.contains("#[global_allocator]"), "{ext_global}");
+
+        // Non-`std` external crate defining `#[alloc_error_handler]` refused.
+        let ext_oom_dep = ExternalAllocatorCrate {
+            name: "custom_oom_dep",
+            has_global_allocator: false,
+            has_alloc_error_handler: true,
+        };
+        let ext_oom = validate_allocator_hooks(&AllocatorHooks {
+            local_has_global_allocator: false,
+            local_has_alloc_error_handler: false,
+            external_crates: &[core_dep, std_dep, ext_oom_dep],
+            allocator_kind: Some(AllocatorKind::Default),
+            alloc_error_handler_kind: Some(AllocatorKind::Global),
+        })
+        .expect_err("non-std external #[alloc_error_handler] must be refused");
+        assert!(ext_oom.contains("custom_oom_dep"), "{ext_oom}");
+        assert!(ext_oom.contains("#[alloc_error_handler]"), "{ext_oom}");
+
+        // Resolved `AllocatorKind::Global` refused even without `has_*` flags.
+        let kind_global = validate_allocator_hooks(&AllocatorHooks {
+            local_has_global_allocator: false,
+            local_has_alloc_error_handler: false,
+            external_crates: &[core_dep],
+            allocator_kind: Some(AllocatorKind::Global),
+            alloc_error_handler_kind: None,
+        })
+        .expect_err("AllocatorKind::Global must be refused");
+        assert!(kind_global.contains("#[global_allocator]"), "{kind_global}");
+
+        // Resolved `alloc_error_handler_kind == Global` refused without `std`.
+        let kind_oom = validate_allocator_hooks(&AllocatorHooks {
+            local_has_global_allocator: false,
+            local_has_alloc_error_handler: false,
+            external_crates: &[core_dep, alloc_dep],
+            allocator_kind: Some(AllocatorKind::Default),
+            alloc_error_handler_kind: Some(AllocatorKind::Global),
+        })
+        .expect_err("non-std Global alloc_error_handler_kind must be refused");
+        assert!(kind_oom.contains("#[alloc_error_handler]"), "{kind_oom}");
+    }
+
+    #[test]
+    fn allocator_hir_attr_gate_flags_allocator_and_internal_symbol_attributes() {
+        let always_forbidden = [
+            AttributeKind::DefaultLibAllocator,
+            AttributeKind::NeedsAllocator,
+            AttributeKind::RustcAllocator,
+            AttributeKind::RustcAllocatorZeroed,
+            AttributeKind::RustcAllocatorZeroedVariant { name: sym::alloc },
+            AttributeKind::RustcDeallocator,
+            AttributeKind::RustcReallocator,
+        ];
+        for kind in always_forbidden {
+            let attr = hir::Attribute::Parsed(kind);
+            assert!(is_forbidden_allocator_hir_attr(&attr, true));
+            assert!(is_forbidden_allocator_hir_attr(&attr, false));
+        }
+        let internal_sym = hir::Attribute::Parsed(AttributeKind::RustcStdInternalSymbol);
+        assert!(is_forbidden_allocator_hir_attr(&internal_sym, true));
+        assert!(!is_forbidden_allocator_hir_attr(&internal_sym, false));
+
+        let benign = hir::Attribute::Parsed(AttributeKind::Cold);
+        assert!(!is_forbidden_allocator_hir_attr(&benign, true));
+        assert!(!is_forbidden_allocator_hir_attr(&benign, false));
     }
 }
