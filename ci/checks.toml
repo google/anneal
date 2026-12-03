@@ -407,6 +407,27 @@ inputs = [
 command = ["./ci/scripts/check_shell_and_hooks.sh", "--require-shellcheck"]
 
 [[checks]]
+id = "semantics-profile-card-sync"
+image = "anneal-rust"
+runner = "ubuntu-24.04"
+shard_group = "meta-fast"
+inputs = [
+  { kind = "glob", include = [
+    "trusted/audit/TrustedBoundary.lean",
+    "trusted/cargo-anneal/src/trusted_bundle.rs",
+    "trusted/lean/**",
+    "trusted/correspondence/**",
+    "correspondence/**",
+    "vendor/lean-miri/UPSTREAM_PIN.json",
+    "vendor/minirust/UPSTREAM_PIN.json",
+    "ci/miri_oracle_pin.json",
+    "ci/generate_semantics_profile_card.py",
+    "docs/semantics/PROFILE_CARD.md",
+  ] },
+]
+command = ["python3", "-I", "-B", "ci/generate_semantics_profile_card.py", "--check"]
+
+[[checks]]
 id = "anneal-structure-lint"
 image = "anneal-lean-lite"
 runner = "ubuntu-24.04"

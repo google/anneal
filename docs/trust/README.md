@@ -18,6 +18,7 @@ Assurance, sandboxing, and semantic-grounding references:
   (Current)
 - [MIR correspondence design](mir-correspondence-design.md) (Current)
 - [MIR correspondence strategy](../mir-correspondence-strategy.md) (Current)
+- [Semantics profile card](../semantics/PROFILE_CARD.md) (Current, generated)
 - [Lean-Miri provenance](lean-miri-provenance.md) (Current)
 - [Auditing and Universal NDJSON Comparator](auditing-and-comparator.md)
   (Target Architecture)
