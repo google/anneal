@@ -63,7 +63,7 @@
     },
     {
       "path": "theory/Anneal/BitTrieLrat.lean",
-      "sha256": "1eb35e47d6ffde41c969f2c52f48467f73fb48755a50e8be26a678d0d36da98a"
+      "sha256": "cbef4e6b8f77e9992c530484c4ea54a2d069bf38f1933ef469a8eb826e27bea8"
     },
     {
       "path": "theory/Anneal/BitVec.lean",

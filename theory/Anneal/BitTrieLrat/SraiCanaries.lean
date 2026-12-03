@@ -190,47 +190,13 @@ theorem srai64_unsat : UnsatCnf srai64Cnf :=
 
 /-! ### Semantic Bridge from `srai64_unsat` to `BitVec 64` (`0` `bv_decide`) -/
 
-private theorem nat_land_one_eq_mod2 (k : Nat) :
-    Nat.land k 1 = Nat.mod k 2 := by
-  rw [Anneal.NatBitwise.land_eq_bitwise, Anneal.NatBitwise.unfold_eq]
-  cases k with
-  | zero =>
-    rw [ite_true_of rfl]
-    rfl
-  | succ k' =>
-    have hdiv1 : Nat.div 1 2 = 0 := by decide
-    have hmod1 : decide (Nat.mod 1 2 = 1) = true := by decide
-    have hbw0 : Nat.bitwise and (Nat.div (k' + 1) 2) 0 = 0 := by
-      rw [Anneal.NatBitwise.unfold_eq]
-      cases Nat.div (k' + 1) 2 with
-      | zero => rfl
-      | succ _ =>
-        rw [ite_false_of (fun h => nomatch h), ite_true_of rfl]
-        rfl
-    rw [ite_false_of (fun h => nomatch h),
-      ite_false_of (by decide : ¬ (1 = 0))]
-    dsimp only
-    rw [hdiv1, hbw0, hmod1]
-    have hLt : Nat.mod (k' + 1) 2 < 2 := Nat.mod_lt _ (by decide)
-    cases hM : Nat.mod (k' + 1) 2 with
-    | zero => rfl
-    | succ m =>
-      rw [hM] at hLt
-      cases m with
-      | zero => rfl
-      | succ m2 =>
-        exact False.elim (Nat.not_lt_zero m2
-          (Nat.lt_of_succ_lt_succ (Nat.lt_of_succ_lt_succ hLt)))
-
 private theorem evalLit_mkLit_true (σ : Valuation) (v : Nat) :
     evalLit σ (mkLit v true) = σ v := by
   dsimp only [evalLit, mkLit, litVar, litPos]
   have hDiv : Nat.div (2 * v) 2 = v :=
     nat_mul_div_cancel_left v (by decide : 0 < 2)
-  have hAnd : Nat.land (2 * v) 1 = 0 := by
-    rw [nat_land_one_eq_mod2]
-    exact nat_mul_mod_right 2 v
-  rw [hDiv, hAnd]
+  have hMod : Nat.mod (2 * v) 2 = 0 := nat_mul_mod_right 2 v
+  rw [hDiv, hMod]
   cases σ v with
   | true => rfl
   | false => rfl
@@ -242,10 +208,9 @@ private theorem evalLit_mkLit_false (σ : Valuation) (v : Nat) :
     rw [Nat.add_comm (2 * v) 1,
       nat_add_mul_div_left 1 v (by decide : 0 < 2)]
     exact Nat.zero_add v
-  have hAnd : Nat.land (2 * v + 1) 1 = 1 := by
-    rw [nat_land_one_eq_mod2, Nat.add_comm (2 * v) 1,
-      nat_add_mul_mod_self_left]
-  rw [hDiv, hAnd]
+  have hMod : Nat.mod (2 * v + 1) 2 = 1 := by
+    rw [Nat.add_comm (2 * v) 1, nat_add_mul_mod_self_left]
+  rw [hDiv, hMod]
   cases σ v with
   | true => rfl
   | false => rfl

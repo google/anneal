@@ -444,7 +444,7 @@ when negated. -/
 
 /-- Decode polarity (`true` for positive/even, `false` for negative/odd) from
 an integer-encoded literal. -/
-@[expose] def litPos (lit : Nat) : Bool := Nat.beq (Nat.land lit 1) 0
+@[expose] def litPos (lit : Nat) : Bool := Nat.beq (Nat.mod lit 2) 0
 
 /-- Evaluate a single literal under valuation `σ`. -/
 @[expose] def evalLit (σ : Valuation) (lit : Nat) : Bool :=
