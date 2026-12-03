@@ -1555,6 +1555,16 @@ noncomputable def recOwnedValidAtV2 (m : MemoryState) (isMut : Bool) :
   | 0 => fun _ _ _ => .error .unsupported
   | fuel + 1 => recOwnedWalkV2 m isMut (recOwnedValidAtV2 m isMut fuel) none
 
+/-- Validate the heap buffers owned by a value `v` of type `ty`, starting from
+an initial list `vis` of already-visited allocations (such as `[aid]` for a
+reference whose pointee resides in allocation `aid`, so no positive-byte heap
+buffer owned by `v` may alias its own handle allocation). -/
+noncomputable def recOwnedValidFromV2 (m : MemoryState) (isMut : Bool)
+    (vis : List AllocId) (ty : MirTy) (v : Val) : Except FaultKind Unit :=
+  match recOwnedValidAtV2 m isMut (m.allocations.length + 2) vis ty v with
+  | .ok _ => .ok ()
+  | .error k => .error k
+
 /-- Validate the heap buffers owned by a value `v` of type `ty`, which may
 contain self-recursive structs: every reachable `Vec`/`Box` buffer is a
 valid owned buffer whose elements are valid in turn, and no positive-byte
@@ -1643,19 +1653,26 @@ noncomputable def strSliceUtf8InMem (m : MemoryState) (p : PtrVal)
           | none => false
           | some raw => validUtf8Bytes raw
 
+/-- The access span `(isMut, allocId, offset, cap * size)` of the heap buffer
+`(p, cap)` of `elem` slots reachable with mutability `isMut`, or `[]` when the
+buffer is empty or zero-sized or `p` carries no provenance. -/
+noncomputable def ownedBufAccessSpansWithMut (isMut : Bool) (elem : MirTy)
+    (p : PtrVal) (cap : UInt64) : List (Bool × AllocId × Nat × Nat) :=
+  match layoutOfTyV2 elem, p.allocId with
+  | some lay, some aid =>
+    if Nat.beq (cap.toNat * lay.size) 0 then
+      []
+    else
+      [(isMut, aid, p.offsetBytes.toNat, cap.toNat * lay.size)]
+  | _, _ => []
+
 /-- The access span `(true, allocId, offset, cap * size)` of the heap buffer
 `(p, cap)` of `elem` slots that a `Vec` or `Box` owns, or `[]` when the buffer
 is empty or zero-sized or `p` carries no provenance. A `Vec` or `Box` owns its
 buffer uniquely, so the span is mutable. -/
 noncomputable def ownedBufAccessSpans (elem : MirTy) (p : PtrVal)
     (cap : UInt64) : List (Bool × AllocId × Nat × Nat) :=
-  match layoutOfTyV2 elem, p.allocId with
-  | some lay, some aid =>
-    if Nat.beq (cap.toNat * lay.size) 0 then
-      []
-    else
-      [(true, aid, p.offsetBytes.toNat, cap.toNat * lay.size)]
-  | _, _ => []
+  ownedBufAccessSpansWithMut true elem p cap
 
 /-- Collect access spans produced by `f` across a list of values. -/
 noncomputable def collectValSpansV2
@@ -1735,11 +1752,14 @@ noncomputable def ownedHandleAccessSpans :
 a reference, exactly as `refValidInMem m .shared pointee (.ptr p)` checks it
 (`isMut = false`) or `refValidInMem m .mut pointee (.ptr p)` does
 (`isMut = true`: the pointee's allocation and any heap buffer it owns must be
-mutable). `refValidInMem` uses it for the inner reference of an intra-body
-`&&T` or `& &mut T` local, which it cannot validate by calling itself without
-becoming recursive. -/
-noncomputable def ptrValidInMemV2 (m : MemoryState) (isMut : Bool)
-    (pointee : MirTy) (p : PtrVal) : Except FaultKind Unit :=
+mutable), while seeding the owned-buffer visited list with `outerVis` so a
+two-level `&&T` or `& &mut T` cannot own either its inner or outer reference
+allocation. `refValidInMem` uses `ptrValidInMemFromV2` for the inner reference
+of an intra-body `&&T` or `& &mut T` local, which it cannot validate by calling
+itself without becoming recursive. -/
+noncomputable def ptrValidInMemFromV2 (m : MemoryState) (isMut : Bool)
+    (outerVis : List AllocId) (pointee : MirTy) (p : PtrVal) :
+    Except FaultKind Unit :=
   if !isSupportedV2PointeeTy pointee && !isOwnedDataTyV2 pointee then
     .error .unsupported
   else
@@ -1755,7 +1775,8 @@ noncomputable def ptrValidInMemV2 (m : MemoryState) (isMut : Bool)
           .error .undefined
         else
           match decodeValV2 profileV2TargetEndian pointee [] with
-          | .ok (some decVal) => ownedValidInMem m isMut pointee decVal
+          | .ok (some decVal) =>
+            recOwnedValidFromV2 m isMut outerVis pointee decVal
           | .ok none => .error .undefined
           | .error k => .error k
       | some aid =>
@@ -1771,7 +1792,8 @@ noncomputable def ptrValidInMemV2 (m : MemoryState) (isMut : Bool)
           else
             let sliceBytes := (a.bytes.drop p.offsetBytes.toNat).take lay.size
             match decodeValV2 profileV2TargetEndian pointee sliceBytes with
-            | .ok (some decVal) => ownedValidInMem m isMut pointee decVal
+            | .ok (some decVal) =>
+              recOwnedValidFromV2 m isMut (aid :: outerVis) pointee decVal
             | .ok none => .error .undefined
             | .error k => .error k
 
@@ -1879,7 +1901,7 @@ noncomputable def refValidInMem (m : MemoryState) (reqMut : Mutability)
                             (fun vis v =>
                               recOwnedValidAtV2 m isMut
                                 (m.allocations.length + 2) vis elem v)
-                            [] vs with
+                            [a.allocId] vs with
                         | .ok _ => .ok ()
                         | .error k => .error k
   | .str, _ => .error .unsupported
@@ -1927,7 +1949,8 @@ noncomputable def refValidInMem (m : MemoryState) (reqMut : Mutability)
             match decodeValV2 profileV2TargetEndian (.ref innerMut innerPt)
                 sliceBytes with
             | .ok (some (.ptr innerP)) =>
-              ptrValidInMemV2 m (Mutability.beq innerMut .mut) innerPt innerP
+              ptrValidInMemFromV2 m (Mutability.beq innerMut .mut) [aid]
+                innerPt innerP
             | .ok (some _) => .error .unsupported
             | .ok none => .error .undefined
             | .error k => .error k
@@ -1965,7 +1988,7 @@ noncomputable def refValidInMem (m : MemoryState) (reqMut : Mutability)
               let sliceBytes := (a.bytes.drop p.offsetBytes.toNat).take lay.size
               match decodeValV2 profileV2TargetEndian pointee sliceBytes with
               | .ok (some decVal) =>
-                ownedValidInMem m (Mutability.beq reqMut .mut) pointee decVal
+                recOwnedValidFromV2 m (Mutability.beq reqMut .mut) [aid] pointee decVal
               | .ok none => .error .undefined
               | .error k => .error k
   | _, _ => .error .unsupported
@@ -2056,13 +2079,12 @@ end
 mutual
   /-- Extract provenance-backed `(isMut, allocId, offset, byteSize)` access
   spans for every reference component inside `(ty, v)`, and the mutable span of
-  the heap buffer of every owned `Vec` or `Box` component
-  (`ownedBufAccessSpans`). The buffer behind a reference to a `Vec` or `Box`
-  handle is not yet included here, so `ValidEntryArgsV2` does not exclude
-  self-aliasing or cross-argument aliasing for such buffers (caller states where
-  they alias remain quantified over rather than assumed disjoint, and receipts
-  disclose this explicitly; FIXME: enforce handle/buffer and cross-argument
-  disjointness for buffers behind references in `ValidEntryArgsV2`). -/
+  the heap buffer of every top-level owned `Vec` or `Box` component
+  (`ownedBufAccessSpans`). Heap buffers strictly nested inside owned values or
+  reachable through reference arguments are collected separately from
+  `MemoryState` by `nestedOwnedAccessSpans` and combined by `valueAccessSpans`
+  so `ValidEntryArgsV2` enforces both handle/buffer and cross-argument
+  disjointness. -/
   noncomputable def refAccessSpans :
       MirTy → Val → List (Bool × AllocId × Nat × Nat)
     | .ref reqMut (.slice elem), .slicePtr p len =>
@@ -2105,96 +2127,147 @@ mutual
 end
 
 /-- Emit nested owned-buffer spans for a handle `(p, cap, len)` of closed
-element type `elem`: include `(true, aid, off, cap * size)` only when already
-inside an outer heap buffer (`inHeap = true`, avoiding duplicating top-level
-spans from `refAccessSpans`), and walk the first `len` elements in `m` when
-`elem` may own further heap handles. -/
+element type `elem` reachable with mutability `isMut`: include
+`(isMut, aid, off, cap * size)` only when already inside an outer heap buffer
+or behind a reference (`inHeap = true`, avoiding duplicating top-level spans
+from `refAccessSpans`), and walk the first `len` elements in `m` when `elem`
+may own further heap handles. -/
 noncomputable def nestedOwnedEnterBufSpansV2 (m : MemoryState)
-    (heapRec : MirTy → Val → List (Bool × AllocId × Nat × Nat))
-    (inHeap : Bool) (elem : MirTy) (p : PtrVal) (cap len : UInt64) :
+    (heapRec : Bool → MirTy → Val → List (Bool × AllocId × Nat × Nat))
+    (inHeap isMut : Bool) (elem : MirTy) (p : PtrVal) (cap len : UInt64) :
     List (Bool × AllocId × Nat × Nat) :=
-  let own := if inHeap then ownedBufAccessSpans elem p cap else []
+  let own := if inHeap then ownedBufAccessSpansWithMut isMut elem p cap else []
   if !tyHasHeapHandleV2 elem then
     own
   else
     match heapElemsOfV2 m elem p len.toNat with
     | .error _ => own
-    | .ok vs => own ++ collectValSpansV2 (heapRec elem) vs
+    | .ok vs => own ++ collectValSpansV2 (heapRec isMut elem) vs
+
+/-- Collect owned heap-buffer spans reachable through a reference
+`.ref reqMut pt` with runtime value `v`, narrowing mutability to
+`isMut && Mutability.beq reqMut .mut`. -/
+noncomputable def nestedOwnedRefSpansV2 (m : MemoryState)
+    (heapRec : Bool → MirTy → Val → List (Bool × AllocId × Nat × Nat))
+    (isMut : Bool) (reqMut : Mutability) (pt : MirTy) (v : Val) :
+    List (Bool × AllocId × Nat × Nat) :=
+  match pt, v with
+  | .slice elem, .slicePtr p len =>
+    if !tyHasHeapHandleV2 elem || Nat.beq len.toNat 0 then
+      []
+    else
+      match layoutOfTyV2 elem, p.allocId with
+      | some lay, some aid =>
+        if Nat.beq lay.size 0 then
+          []
+        else
+          match findAllocation aid m.allocations with
+          | none => []
+          | some a =>
+            match decodeElemsV2 elem a.bytes lay.size
+                p.offsetBytes.toNat len.toNat with
+            | .error _ => []
+            | .ok vs =>
+              let refMut := isMut && Mutability.beq reqMut .mut
+              collectValSpansV2 (heapRec refMut elem) vs
+      | _, _ => []
+  | pt, .ptr p =>
+    if !tyHasHeapHandleV2 pt then
+      []
+    else
+      match layoutOfTyV2 pt, p.allocId with
+      | some lay, some aid =>
+        match findAllocation aid m.allocations with
+        | none => []
+        | some a =>
+          let sliceBytes := (a.bytes.drop p.offsetBytes.toNat).take lay.size
+          match decodeValV2 profileV2TargetEndian pt sliceBytes with
+          | .ok (some decVal) =>
+            let refMut := isMut && Mutability.beq reqMut .mut
+            heapRec refMut pt decVal
+          | _ => []
+      | _, _ => []
+  | _, _ => []
 
 mutual
   /-- Walk one level of `(ty, v)` to collect strictly nested owned heap-buffer
-  spans stored in `m`. References are never traversed, so `ValidEntryArgsV2`
-  does not exclude aliasing for buffers behind them (such caller states remain
-  quantified over at entry rather than assumed disjoint, and receipts disclose
-  this explicitly; FIXME: enforce handle/buffer and cross-argument disjointness
-  for buffers behind references in `ValidEntryArgsV2`). -/
+  spans stored in `m`, as well as owned heap-buffer spans reachable through
+  references (`&T`, `&mut T`, `&[T]`, `&mut [T]`) with mutability narrowed by
+  the reference's mutability (`isMut && Mutability.beq reqMut .mut`). -/
   noncomputable def nestedOwnedWalkSpansV2 (m : MemoryState)
-      (heapRec : MirTy → Val → List (Bool × AllocId × Nat × Nat))
-      (inHeap : Bool) (self : Option (Nat × MirTy)) :
+      (heapRec : Bool → MirTy → Val → List (Bool × AllocId × Nat × Nat))
+      (inHeap isMut : Bool) (self : Option (Nat × MirTy)) :
       MirTy → Val → List (Bool × AllocId × Nat × Nat)
     | .recAdt j defn, v =>
-      nestedOwnedWalkSpansV2 m heapRec inHeap (some (j, defn)) defn v
+      nestedOwnedWalkSpansV2 m heapRec inHeap isMut (some (j, defn)) defn v
     | .vec e, .vec p cap len =>
       match recResolveV2 self e with
       | none => []
-      | some e' => nestedOwnedEnterBufSpansV2 m heapRec inHeap e' p cap len
+      | some e' =>
+        nestedOwnedEnterBufSpansV2 m heapRec inHeap isMut e' p cap len
     | .box (.slice e), .boxPtr p (some len) =>
       match recResolveV2 self e with
       | none => []
-      | some e' => nestedOwnedEnterBufSpansV2 m heapRec inHeap e' p len len
+      | some e' =>
+        nestedOwnedEnterBufSpansV2 m heapRec inHeap isMut e' p len len
     | .box pt, .boxPtr p none =>
       match recResolveV2 self pt with
       | none => []
       | some pt' =>
         if isUnsizedTy pt' then []
-        else nestedOwnedEnterBufSpansV2 m heapRec inHeap pt' p 1 1
+        else nestedOwnedEnterBufSpansV2 m heapRec inHeap isMut pt' p 1 1
+    | .ref reqMut pt, v =>
+      nestedOwnedRefSpansV2 m heapRec isMut reqMut pt v
     | .struct_ _ fs, .tuple vs | .tuple fs, .tuple vs =>
-      nestedOwnedWalkSpansListV2 m heapRec inHeap self fs vs
+      nestedOwnedWalkSpansListV2 m heapRec inHeap isMut self fs vs
     | .option inner, .optionVal (some v) =>
-      nestedOwnedWalkSpansV2 m heapRec inHeap self inner v
+      nestedOwnedWalkSpansV2 m heapRec inHeap isMut self inner v
     | .array elem _, .array vs =>
       collectValSpansV2
-        (fun v => nestedOwnedWalkSpansV2 m heapRec inHeap self elem v) vs
+        (fun v => nestedOwnedWalkSpansV2 m heapRec inHeap isMut self elem v) vs
     | .adtEnum _ vs, .adtVal i p =>
-      nestedOwnedWalkSpansNthV2 m heapRec inHeap self p i vs
+      nestedOwnedWalkSpansNthV2 m heapRec inHeap isMut self p i vs
     | _, _ => []
 
   noncomputable def nestedOwnedWalkSpansListV2 (m : MemoryState)
-      (heapRec : MirTy → Val → List (Bool × AllocId × Nat × Nat))
-      (inHeap : Bool) (self : Option (Nat × MirTy)) :
+      (heapRec : Bool → MirTy → Val → List (Bool × AllocId × Nat × Nat))
+      (inHeap isMut : Bool) (self : Option (Nat × MirTy)) :
       List MirTy → List Val → List (Bool × AllocId × Nat × Nat)
     | [], [] => []
     | t :: ts, v :: vs =>
-      nestedOwnedWalkSpansV2 m heapRec inHeap self t v ++
-        nestedOwnedWalkSpansListV2 m heapRec inHeap self ts vs
+      nestedOwnedWalkSpansV2 m heapRec inHeap isMut self t v ++
+        nestedOwnedWalkSpansListV2 m heapRec inHeap isMut self ts vs
     | _, _ => []
 
   /-- `nestedOwnedWalkSpansV2` of payload `p` at variant `i` of `vs`. -/
   noncomputable def nestedOwnedWalkSpansNthV2 (m : MemoryState)
-      (heapRec : MirTy → Val → List (Bool × AllocId × Nat × Nat))
-      (inHeap : Bool) (self : Option (Nat × MirTy)) (p : Val) :
+      (heapRec : Bool → MirTy → Val → List (Bool × AllocId × Nat × Nat))
+      (inHeap isMut : Bool) (self : Option (Nat × MirTy)) (p : Val) :
       Nat → List MirTy → List (Bool × AllocId × Nat × Nat)
     | _, [] => []
-    | 0, t :: _ => nestedOwnedWalkSpansV2 m heapRec inHeap self t p
-    | i + 1, _ :: ts => nestedOwnedWalkSpansNthV2 m heapRec inHeap self p i ts
+    | 0, t :: _ => nestedOwnedWalkSpansV2 m heapRec inHeap isMut self t p
+    | i + 1, _ :: ts =>
+      nestedOwnedWalkSpansNthV2 m heapRec inHeap isMut self p i ts
 end
 
-/-- Fuelled nested owned-buffer span walk (`inHeap = false` at top level,
-`inHeap = true` inside decoded heap buffers). -/
+/-- Fuelled nested owned-buffer span walk (`inHeap = false`, `isMut = true` at
+top level; `inHeap = true` inside decoded heap buffers or behind references). -/
 noncomputable def nestedOwnedSpansAtV2 (m : MemoryState) :
-    Nat → Bool → MirTy → Val → List (Bool × AllocId × Nat × Nat)
-  | 0, _, _, _ => []
-  | fuel + 1, inHeap, ty, v =>
-    nestedOwnedWalkSpansV2 m (nestedOwnedSpansAtV2 m fuel true) inHeap none ty v
+    Nat → Bool → Bool → MirTy → Val → List (Bool × AllocId × Nat × Nat)
+  | 0, _, _, _, _ => []
+  | fuel + 1, inHeap, isMut, ty, v =>
+    nestedOwnedWalkSpansV2 m (nestedOwnedSpansAtV2 m fuel true) inHeap isMut
+      none ty v
 
-/-- Strictly nested owned-buffer spans reachable from `(ty, v)` in `m`,
-short-circuiting to `[]` whenever `ty` cannot own two levels of heap handles. -/
+/-- Strictly nested and reference-reachable owned-buffer spans from `(ty, v)`
+in `m`, short-circuiting to `[]` whenever `ty` cannot reach any owned heap
+buffer stored in memory (`tyHasNestedHeapHandleV2 ty = false`). -/
 noncomputable def nestedOwnedAccessSpans (m : MemoryState) (ty : MirTy)
     (v : Val) : List (Bool × AllocId × Nat × Nat) :=
   if !tyHasNestedHeapHandleV2 ty then
     []
   else
-    nestedOwnedSpansAtV2 m (m.allocations.length + 2) false ty v
+    nestedOwnedSpansAtV2 m (m.allocations.length + 2) false true ty v
 
 /-- Elementwise `nestedOwnedAccessSpans`. -/
 noncomputable def nestedOwnedAccessSpansList (m : MemoryState) :

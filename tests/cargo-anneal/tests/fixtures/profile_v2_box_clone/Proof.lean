@@ -1254,7 +1254,7 @@ private theorem refValid_w_ok {m : MemoryState} {bAid : AllocId}
   show (match decodeValV2 profileV2TargetEndian wT
       [.init x0 p0, .init x1 p1, .init x2 p2, .init x3 p3] with
     | .ok (some decVal) =>
-      ownedValidInMem m (Mutability.beq .shared .mut) wT decVal
+      recOwnedValidFromV2 m (Mutability.beq .shared .mut) [bAid] wT decVal
     | .ok none => Except.error FaultKind.undefined
     | .error k => Except.error k) = _
   rw [decW]
@@ -1283,6 +1283,36 @@ private theorem owned_boxW {m : MemoryState} {isMut : Bool} {p : PtrVal} :
       cases ownedHeapBufValidInMem m isMut wT ⟨some a, off, pw⟩ 1 1 with
       | error k => rfl
       | ok u => cases u; rfl
+
+private theorem ownedHeap_of_recOwnedValidFromV2_boxW {m : MemoryState}
+    {isMut : Bool} {vis : List AllocId} {p : PtrVal}
+    (h : recOwnedValidFromV2 m isMut vis boxWT (.boxPtr p none) = .ok ()) :
+    ownedHeapBufValidInMem m isMut wT p 1 1 = .ok () := by
+  unfold recOwnedValidFromV2 recOwnedValidAtV2 recOwnedWalkV2 at h
+  rw [show recResolveV2 none wT = some wT from rfl] at h
+  try dsimp only at h
+  rw [ib_false (isUnsizedTy wT) rfl] at h
+  unfold recEnterBufV2 at h
+  rw [show layoutOfTyV2 wT = some ⟨4, 2⟩ from rfl] at h
+  try dsimp only at h
+  cases p with
+  | mk aid off pw =>
+    cases aid with
+    | none =>
+      try dsimp only at h
+      cases hO : ownedHeapBufValidInMem m isMut wT ⟨none, off, pw⟩ 1 1 with
+      | error k => rw [hO] at h; cases h
+      | ok u => rfl
+    | some a =>
+      rw [show (!(UInt64.toNat 1 * 4).beq 0) = true from rfl] at h
+      try dsimp only at h
+      cases hC : allocIdListContains a vis with
+      | true => rw [hC] at h; cases h
+      | false =>
+        rw [hC] at h; try dsimp only at h
+        cases hO : ownedHeapBufValidInMem m isMut wT ⟨some a, off, pw⟩ 1 1 with
+        | error k => rw [hO] at h; cases h
+        | ok u => rfl
 
 /-- Inversion of a valid owned `Box<W>` buffer. -/
 private theorem ownedHeap_w_inv {m : MemoryState} {isMut : Bool} {p : PtrVal}
@@ -1483,8 +1513,8 @@ private theorem dup_entry {q : Query}
             rw [hHv] at hRef hDec
             have hOwn : ownedHeapBufValidInMem
                 (entryMemoryWithCaller q.callerMem) false wT
-                ⟨prov, off, .isize⟩ 1 1 = .ok () := by
-              rw [← owned_boxW]; exact hRef
+                ⟨prov, off, .isize⟩ 1 1 = .ok () :=
+              ownedHeap_of_recOwnedValidFromV2_boxW hRef
             let ⟨bAid, mB, x0, x1, x2, x3, p0, p1, p2, p3, hP, hFB⟩ :=
               ownedHeap_w_inv hOwn
             rw [hP] at hDec

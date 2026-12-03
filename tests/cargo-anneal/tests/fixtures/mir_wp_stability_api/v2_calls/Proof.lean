@@ -366,7 +366,8 @@ private theorem refValid_wrap_of {m : MemoryState} {p : PtrVal} {aid : AllocId}
   rw [decodeValV2_wrap_of_u32 hSliceLen hDU32]
   rfl
 
-private theorem ptrValid_wrap_of {m : MemoryState} {p : PtrVal} {aid : AllocId}
+private theorem ptrValid_wrap_of {m : MemoryState} {outerVis : List AllocId}
+    {p : PtrVal} {aid : AllocId}
     {a : Allocation} {sv : ScalarVal}
     (hAid : p.allocId = some aid)
     (hFind : findAllocation aid m.allocations = some a)
@@ -376,8 +377,8 @@ private theorem ptrValid_wrap_of {m : MemoryState} {p : PtrVal} {aid : AllocId}
     (hSliceLen : ((a.bytes.drop p.offsetBytes.toNat).take 4).length = 4)
     (hDU32 : decodeValV2 profileV2TargetEndian u32Ty
       ((a.bytes.drop p.offsetBytes.toNat).take 4) = .ok (some (.scalar sv))) :
-    ptrValidInMemV2 m false wrapTy p = .ok () := by
-  unfold ptrValidInMemV2
+    ptrValidInMemFromV2 m false outerVis wrapTy p = .ok () := by
+  unfold ptrValidInMemFromV2
   dsimp only [wrapTy]
   rw [ite_bool_false (by decide), lay_wrap]
   dsimp only
@@ -946,7 +947,7 @@ private theorem outerRefValid_wrap_of {m : MemoryState} {p : PtrVal}
     (hAl : isAligned a p.offsetBytes.toNat 3 = true)
     (hSlice : (a.bytes.drop p.offsetBytes.toNat).take 8 = ptrBytes pIn)
     (hW : pIn.width = .isize)
-    (hIn : ptrValidInMemV2 m false wrapTy pIn = .ok ()) :
+    (hIn : ptrValidInMemFromV2 m false [aid] wrapTy pIn = .ok ()) :
     refValidInMem m .shared refWrapTy (.ptr p) = .ok () := by
   unfold refValidInMem
   dsimp only [refWrapTy, wrapTy, Mutability.beq, isNestedRefInnerPointeeV2]
@@ -1786,6 +1787,44 @@ private theorem recOwnedValidV2_boxWrap_iff {m : MemoryState} {isMut : Bool}
       cases u
       rw [ite_bool_true hNoHeap]
 
+private theorem recOwnedValidFromV2_boxWrap_imp {m : MemoryState} {isMut : Bool}
+    {vis : List AllocId} {p : PtrVal}
+    (h : recOwnedValidFromV2 m isMut vis boxWrapTy (.boxPtr p none) = .ok ()) :
+    ownedHeapBufValidInMem m isMut wrapTy p 1 1 = .ok () := by
+  unfold recOwnedValidFromV2 at h
+  dsimp only [recOwnedValidAtV2] at h
+  unfold recOwnedWalkV2 at h
+  dsimp only [boxWrapTy, recResolveV2] at h
+  have hWf : recTyWfV2 none wrapTy = true := rfl
+  rw [ite_bool_true hWf] at h
+  dsimp only at h
+  have hUns : isUnsizedTy wrapTy = false := rfl
+  rw [ite_bool_false hUns] at h
+  unfold recEnterBufV2 at h
+  dsimp only at h
+  rw [lay_wrap] at h
+  dsimp only at h
+  have hOwns : (!Nat.beq (UInt64.toNat 1 * 4) 0) = true := rfl
+  rw [hOwns] at h
+  cases hAid : p.allocId with
+  | none =>
+    rw [hAid] at h
+    dsimp only at h
+    cases hO : ownedHeapBufValidInMem m isMut wrapTy p 1 1 with
+    | error k => rw [hO] at h; cases h
+    | ok u => cases u; rfl
+  | some aid =>
+    rw [hAid] at h
+    dsimp only at h
+    cases hIn : allocIdListContains aid vis with
+    | true => rw [ite_bool_true hIn] at h; cases h
+    | false =>
+      rw [ite_bool_false hIn] at h
+      dsimp only at h
+      cases hO : ownedHeapBufValidInMem m isMut wrapTy p 1 1 with
+      | error k => rw [hO] at h; cases h
+      | ok u => cases u; rfl
+
 private theorem dupBox_entry {q : Query}
     (hValid : ValidEntryArgsV2 Captured.body_5 q) :
     ∃ (r : PtrVal) (aid bAid : AllocId) (mB : Mutability)
@@ -1854,11 +1893,11 @@ private theorem dupBox_entry {q : Query}
                 have hMutG : (Mutability.beq .shared .mut && Nat.blt 0 8 &&
                     !Mutability.beq a.mutability .mut) = false := rfl
                 rw [ite_bool_false hLiveG, ite_bool_false hMutG] at hRef
-                dsimp only [ownedValidInMem, Mutability.beq] at hRef
+                dsimp only [Mutability.beq] at hRef
                 have hOwn : ownedHeapBufValidInMem
                     (entryMemoryWithCaller q.callerMem) false wrapTy
                     ⟨prov, off, .isize⟩ 1 1 = .ok () :=
-                  recOwnedValidV2_boxWrap_iff.mp hRef
+                  recOwnedValidFromV2_boxWrap_imp hRef
                 let ⟨bAid, mB, x0, x1, x2, x3, p0, p1, p2, p3, hP, hFB⟩ :=
                   ownedHeap_wrap_inv hOwn
                 rw [hP] at hDec

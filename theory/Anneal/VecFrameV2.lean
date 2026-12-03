@@ -199,20 +199,114 @@ theorem or3_false :
   | true, false, _, h => by cases h
   | true, true, false, h => by cases h
 
-private theorem ownedValidInMem_vec_congr_val {m m' : MemoryState}
-    {isMut : Bool} {elem : MirTy} (hNH : tyHasHeapHandleV2 elem = false)
+private theorem recOwnedValidFromV2_vec_congr_val {m m' : MemoryState}
+    {isMut : Bool} {vis : List AllocId} {elem : MirTy}
+    (hNH : tyHasHeapHandleV2 elem = false)
     (d : Val) (hB : ∀ bp c l, d = .vec bp c l → SameAtPtr m m' bp) :
-    ownedValidInMem m' isMut (.vec elem) d =
-      ownedValidInMem m isMut (.vec elem) d := by
+    recOwnedValidFromV2 m' isMut vis (.vec elem) d =
+      recOwnedValidFromV2 m isMut vis (.vec elem) d := by
   cases d with
   | vec bp c l =>
-    rw [ownedValidInMem_vec_noHeap hNH, ownedValidInMem_vec_noHeap hNH]
+    unfold recOwnedValidFromV2
+    change (match recOwnedWalkV2 m' isMut
+        (recOwnedValidAtV2 m' isMut (m'.allocations.length + 1))
+        none vis (.vec elem) (.vec bp c l) with
+      | Except.ok _ => Except.ok ()
+      | Except.error k => Except.error k) =
+      (match recOwnedWalkV2 m isMut
+        (recOwnedValidAtV2 m isMut (m.allocations.length + 1))
+        none vis (.vec elem) (.vec bp c l) with
+      | Except.ok _ => Except.ok ()
+      | Except.error k => Except.error k)
+    unfold recOwnedWalkV2 recResolveV2
+    dsimp only
     cases recTyWfV2 none elem with
     | false => rfl
     | true =>
       cases Nat.blt c.toNat isizeMaxBytes with
       | false => rfl
-      | true => rw [ownedHeapBufValidInMem_congr (hB bp c l rfl)]
+      | true =>
+        change (match recEnterBufV2 m' isMut
+            (recOwnedValidAtV2 m' isMut (m'.allocations.length + 1))
+            vis elem bp c l with
+          | Except.ok _ => Except.ok ()
+          | Except.error k => Except.error k) =
+          (match recEnterBufV2 m isMut
+            (recOwnedValidAtV2 m isMut (m.allocations.length + 1))
+            vis elem bp c l with
+          | Except.ok _ => Except.ok ()
+          | Except.error k => Except.error k)
+        unfold recEnterBufV2
+        dsimp only
+        rw [ownedHeapBufValidInMem_congr (hB bp c l rfl)]
+        cases layoutOfTyV2 elem with
+        | none =>
+          cases ownedHeapBufValidInMem m isMut elem bp c l with
+          | error k => rfl
+          | ok u => cases u; rw [hNH]; rfl
+        | some lay =>
+          dsimp only
+          cases !(c.toNat * lay.size).beq 0 with
+          | false =>
+            cases ownedHeapBufValidInMem m isMut elem bp c l with
+            | error k => rfl
+            | ok u => cases u; rw [hNH]; rfl
+          | true =>
+            cases bp.allocId with
+            | none =>
+              cases ownedHeapBufValidInMem m isMut elem bp c l with
+              | error k => rfl
+              | ok u => cases u; rw [hNH]; rfl
+            | some bid =>
+              have hStep :
+                  ∀ (b : Bool),
+                    (match (if b = true then (none : Option (List AllocId))
+                            else some (bid :: vis)) with
+                     | none => Except.error FaultKind.undefined
+                     | some vis' =>
+                       match ownedHeapBufValidInMem m isMut elem bp c l with
+                       | Except.error k => Except.error k
+                       | Except.ok PUnit.unit =>
+                         if (!tyHasHeapHandleV2 elem) = true then Except.ok vis'
+                         else
+                           match heapElemsOfV2 m' elem bp l.toNat with
+                           | Except.error k => Except.error k
+                           | Except.ok vs =>
+                             recAllValsV2
+                               (fun vs' v =>
+                                 recOwnedValidAtV2 m' isMut
+                                   (m'.allocations.length + 1) vs' elem v)
+                               vis' vs) =
+                    (match (if b = true then (none : Option (List AllocId))
+                            else some (bid :: vis)) with
+                     | none => Except.error FaultKind.undefined
+                     | some vis' =>
+                       match ownedHeapBufValidInMem m isMut elem bp c l with
+                       | Except.error k => Except.error k
+                       | Except.ok PUnit.unit =>
+                         if (!tyHasHeapHandleV2 elem) = true then Except.ok vis'
+                         else
+                           match heapElemsOfV2 m elem bp l.toNat with
+                           | Except.error k => Except.error k
+                           | Except.ok vs =>
+                             recAllValsV2
+                               (fun vs' v =>
+                                 recOwnedValidAtV2 m isMut
+                                   (m.allocations.length + 1) vs' elem v)
+                               vis' vs) := by
+                intro b
+                cases b with
+                | true => rfl
+                | false =>
+                  cases ownedHeapBufValidInMem m isMut elem bp c l with
+                  | error k => rfl
+                  | ok u => cases u; rw [hNH]; rfl
+              exact congrArg
+                (fun r : Except FaultKind (List AllocId) =>
+                  match r with
+                  | Except.ok _ => Except.ok ()
+                  | Except.error k => Except.error k)
+                (hStep (allocIdListContains bid vis))
   | _ => rfl
 
 private theorem refValidInMem_vec_unfold (m : MemoryState) (r : Mutability)
@@ -234,7 +328,7 @@ private theorem refValidInMem_vec_unfold (m : MemoryState) (r : Mutability)
             match decodeValV2 profileV2TargetEndian (.vec elem)
                 ((a.bytes.drop p.offsetBytes.toNat).take 24) with
             | .ok (some d) =>
-              ownedValidInMem m (Mutability.beq r .mut) (.vec elem) d
+              recOwnedValidFromV2 m (Mutability.beq r .mut) [aid] (.vec elem) d
             | .ok none => .error .undefined
             | .error k => .error k := by
   unfold refValidInMem
@@ -243,16 +337,16 @@ private theorem refValidInMem_vec_unfold (m : MemoryState) (r : Mutability)
   cases r <;> rfl
 
 private theorem refValidInMem_vec_decode {m m' : MemoryState} {isMut : Bool}
-    {elem : MirTy} (hNH : tyHasHeapHandleV2 elem = false)
+    {vis : List AllocId} {elem : MirTy} (hNH : tyHasHeapHandleV2 elem = false)
     (bs : List AllocByte)
     (hB : ∀ bp c l, decodeValV2 profileV2TargetEndian (.vec elem) bs =
       .ok (some (.vec bp c l)) → SameAtPtr m m' bp) :
     (match decodeValV2 profileV2TargetEndian (.vec elem) bs with
-     | .ok (some d) => ownedValidInMem m' isMut (.vec elem) d
+     | .ok (some d) => recOwnedValidFromV2 m' isMut vis (.vec elem) d
      | .ok none => .error .undefined
      | .error k => .error k) =
     (match decodeValV2 profileV2TargetEndian (.vec elem) bs with
-     | .ok (some d) => ownedValidInMem m isMut (.vec elem) d
+     | .ok (some d) => recOwnedValidFromV2 m isMut vis (.vec elem) d
      | .ok none => .error .undefined
      | .error k => .error k) := by
   cases hD : decodeValV2 profileV2TargetEndian (.vec elem) bs with
@@ -261,7 +355,7 @@ private theorem refValidInMem_vec_decode {m m' : MemoryState} {isMut : Bool}
     cases od with
     | none => rfl
     | some d =>
-      exact ownedValidInMem_vec_congr_val hNH d
+      exact recOwnedValidFromV2_vec_congr_val hNH d
         (fun bp c l hd => hB bp c l (by rw [hd] at hD; exact hD))
 
 private theorem ite_congr_else {α : Type} (c : Bool) (t e1 e2 : α)

@@ -360,17 +360,16 @@ the start of an allocation with exactly the buffer's layout. An owned `Vec` or
 `Box` buffer counts as a mutable span in the entry and return disjointness
 checks (excluding overlap with any other shared or mutable reference or
 owned-buffer argument span).
-<!-- FIXME: Interim honest disclosure pending handle/buffer and
-     cross-argument disjointness enforcement for buffers behind references
-     in `ValidEntryArgsV2` (`Trusted/MirSemantics/Bytes.lean`). -->
 Heap buffers reachable through a reference argument (including nested
-`Vec`/`Box` buffers and self-recursive struct chains) are not yet excluded by
-`ValidEntryArgsV2` from aliasing their own handle or another argument (for
-example, a `&mut Vec<u64>` whose buffer shares its handle's allocation, or a
-`&[u8]` into the buffer of a `&mut Vec<u8>` argument); because
-`ValidEntryArgsV2` is an entry hypothesis, those aliasing caller states remain
-quantified over rather than assumed disjoint, and receipts disclose this
-explicitly. Under `--panic abort`,
+`Vec`/`Box` buffers and self-recursive struct chains) are excluded from
+aliasing their own reference handle's allocation by `refValidInMem` and
+`ptrValidInMemFromV2`, and are included in `valueAccessSpans`
+(`ValidEntryArgsV2`, `ValidMirReturnValV2`, internal-call, and return
+disjointness checks) with the enclosing reference's mutability (mutable spans
+behind `&mut`, disjoint from every other reference or owned-buffer argument
+span; shared spans behind `&`, disjoint from every mutable reference or
+owned-buffer argument span while still permitting safe shared aliasing such as
+`(&Vec<u8>, &[u8])`). Under `--panic abort`,
 the caller memory that post-abort conditions see omits heap buffers that the
 call allocated. Returning a reference into the buffer of a `&mut Vec<T>`
 argument that reallocated during the call faults with `.undefined`, because

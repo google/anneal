@@ -800,11 +800,16 @@ noncomputable def isRefEnumTyV2 : MirTy → Bool
 mutual
   /-- Return `true` when `ty` may own a nested heap buffer two or more handles
   deep (`Vec<Vec<T>>`, `Box<Box<T>>`, `Box<StructWithVec>`, or a self-recursive
-  `.recAdt`), whose inner buffer spans live in `MemoryState`. -/
+  `.recAdt`) or reach an owned heap buffer through a reference (`&Vec<T>`,
+  `&mut Vec<T>`, `&Box<T>`, `&mut Box<T>`, `&[Vec<T>]`, `&mut [Vec<T>]`, or a
+  reference to a struct/enum containing a handle), whose inner buffer spans live
+  in `MemoryState`. -/
   noncomputable def tyHasNestedHeapHandleV2 : MirTy → Bool
     | .vec elem => tyHasHeapHandleV2 elem
     | .box (.slice elem) => tyHasHeapHandleV2 elem
     | .box pt => tyHasHeapHandleV2 pt
+    | .ref _ (.slice elem) => tyHasHeapHandleV2 elem
+    | .ref _ pt => tyHasHeapHandleV2 pt
     | .array elem _ | .option elem => tyHasNestedHeapHandleV2 elem
     | .tuple fs | .struct_ _ fs | .adtEnum _ fs =>
       tyListHasNestedHeapHandleV2 fs

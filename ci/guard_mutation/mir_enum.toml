@@ -435,6 +435,20 @@ fixture_module = "EnumRefutations"
 theorem_name = "refute_enum_adt_nested_heap_handle"
 
 [[guards]]
+guard_id = "enum_ref_nested_heap_handle"
+target_file = "trusted/lean/Trusted/MirSemantics/Enum.lean"
+target_module = "Trusted/MirSemantics/Enum"
+description = "tyHasNestedHeapHandleV2 returns true for references whose pointee or slice element owns a heap handle"
+anchor = """
+    | .ref _ (.slice elem) => tyHasHeapHandleV2 elem
+    | .ref _ pt => tyHasHeapHandleV2 pt"""
+replacement = """
+    | .ref _ _ => false"""
+fixture_module = "EnumRefutations"
+theorem_name = "refute_enum_ref_nested_heap_handle"
+needs_wf_helper = false
+
+[[guards]]
 guard_id = "enum_rec_adt_head_enum_id"
 target_file = "trusted/lean/Trusted/MirSemantics/Enum.lean"
 target_module = "Trusted/MirSemantics/Enum"

@@ -1335,6 +1335,18 @@ theorem recOwnedValidAtV2_shared_of_mut {m : MemoryState} :
         recOwnedValidAtV2_shared_of_mut fuel vis' t' v' r' hv)
       none vis ty v r h
 
+/-- Weaken mutable `recOwnedValidFromV2` to shared mode. -/
+theorem recOwnedValidFromV2_shared_of_mut {m : MemoryState}
+    {vis : List AllocId} {ty : MirTy} {v : Val}
+    (h : recOwnedValidFromV2 m true vis ty v = .ok ()) :
+    recOwnedValidFromV2 m false vis ty v = .ok () := by
+  unfold recOwnedValidFromV2 at h
+  unfold recOwnedValidFromV2
+  cases hA : recOwnedValidAtV2 m true (m.allocations.length + 2) vis ty v with
+  | error k => rw [hA] at h; cases h
+  | ok r =>
+    rw [recOwnedValidAtV2_shared_of_mut _ _ _ _ _ hA]
+
 /-- Weaken mutable `recOwnedValidV2` to shared mode. -/
 theorem recOwnedValidV2_shared_of_mut {m : MemoryState} {ty : MirTy}
     {v : Val} (h : recOwnedValidV2 m true ty v = .ok ()) :
@@ -1432,13 +1444,13 @@ private theorem refValid_shared_of_mut_slice {m : MemoryState} {elem : MirTy}
                         (fun vis v =>
                           recOwnedValidAtV2 m true (m.allocations.length + 2)
                             vis _ v)
-                        [] vs with
+                        [a.allocId] vs with
                     | error k => rw [hA] at h2; cases h2
                     | ok vis' =>
                       rw [recAllValsV2_mono
                         (fun vis v r hv =>
                           recOwnedValidAtV2_shared_of_mut _ vis _ v r hv)
-                        [] vs vis' hA]
+                        [a.allocId] vs vis' hA]
   | ptr _ =>
     dsimp only at h
     have ⟨hSup, _⟩ := ite_err_eq_ok h
@@ -1547,13 +1559,13 @@ theorem refValid_shared_of_mut {m : MemoryState} {pointee : MirTy} {v : Val}
                           (fun vis v =>
                             recOwnedValidAtV2 m true (m.allocations.length + 2)
                               vis _ v)
-                          [] vs with
+                          [a.allocId] vs with
                       | error k => rw [hA] at h2; cases h2
                       | ok vis' =>
                         rw [recAllValsV2_mono
                           (fun vis v r hv =>
                             recOwnedValidAtV2_shared_of_mut _ vis _ v r hv)
-                          [] vs vis' hA]
+                          [a.allocId] vs vis' hA]
     | ptr _ =>
       dsimp only at h
       have ⟨hSup, _⟩ := ite_err_eq_ok h
@@ -1627,7 +1639,7 @@ theorem refValid_shared_of_mut {m : MemoryState} {pointee : MirTy} {v : Val}
               rw [hD] at h4
               cases o with
               | none => cases h4
-              | some decVal => exact ownedValidInMem_shared_of_mut _ _ h4
+              | some decVal => exact recOwnedValidFromV2_shared_of_mut h4
     | scalar _ | bool _ | char _ | ordering _ | unit | enumVal _ _
     | slicePtr _ _ | rangeTo _ | rangeFrom _ | bytes _ | tuple _
     | array _ | optionVal _ | range _ _ | vec _ _ _ | boxPtr _ _ | adtVal _ _ =>
@@ -2888,6 +2900,14 @@ private theorem recOwnedValidAtV2_allocations_eq {m1 m2 : MemoryState}
     exact recOwnedWalkV2_allocations_eq hEq isMut
       (recOwnedValidAtV2_allocations_eq hEq isMut fuel) none vis ty v
 
+private theorem recOwnedValidFromV2_allocations_eq {m1 m2 : MemoryState}
+    (hEq : m1.allocations = m2.allocations) (isMut : Bool)
+    (vis : List AllocId) (ty : MirTy) (v : Val) :
+    recOwnedValidFromV2 m1 isMut vis ty v =
+      recOwnedValidFromV2 m2 isMut vis ty v := by
+  unfold recOwnedValidFromV2
+  rw [hEq, recOwnedValidAtV2_allocations_eq hEq]
+
 private theorem recOwnedValidV2_allocations_eq {m1 m2 : MemoryState}
     (hEq : m1.allocations = m2.allocations) (isMut : Bool) (ty : MirTy)
     (v : Val) :
@@ -2942,14 +2962,14 @@ private theorem sharedIntRefValidInMem_allocations_eq {m1 m2 : MemoryState}
       subst hEq
       rfl
 
-private theorem ptrValidInMemV2_allocations_eq {m1 m2 : MemoryState}
-    (hEq : m1.allocations = m2.allocations) (isMut : Bool) (pointee : MirTy)
-    (p : PtrVal) :
-    ptrValidInMemV2 m1 isMut pointee p =
-      ptrValidInMemV2 m2 isMut pointee p := by
+private theorem ptrValidInMemFromV2_allocations_eq {m1 m2 : MemoryState}
+    (hEq : m1.allocations = m2.allocations) (isMut : Bool)
+    (outerVis : List AllocId) (pointee : MirTy) (p : PtrVal) :
+    ptrValidInMemFromV2 m1 isMut outerVis pointee p =
+      ptrValidInMemFromV2 m2 isMut outerVis pointee p := by
   -- Case on each discriminant that binds the decoded value, so that the
-  -- rewrite meets `ownedValidInMem` outside any binder (no `funext`).
-  unfold ptrValidInMemV2
+  -- rewrite meets `recOwnedValidFromV2` outside any binder (no `funext`).
+  unfold ptrValidInMemFromV2
   rw [hEq]
   cases layoutOfTyV2 pointee with
   | none => rfl
@@ -2963,7 +2983,7 @@ private theorem ptrValidInMemV2_allocations_eq {m1 m2 : MemoryState}
       | ok o =>
         cases o with
         | none => rfl
-        | some d => dsimp only; rw [ownedValidInMem_allocations_eq hEq]
+        | some d => dsimp only; rw [recOwnedValidFromV2_allocations_eq hEq]
     | some aid =>
       dsimp only
       cases findAllocation aid m2.allocations with
@@ -2976,7 +2996,7 @@ private theorem ptrValidInMemV2_allocations_eq {m1 m2 : MemoryState}
         | ok o =>
           cases o with
           | none => rfl
-          | some d => dsimp only; rw [ownedValidInMem_allocations_eq hEq]
+          | some d => dsimp only; rw [recOwnedValidFromV2_allocations_eq hEq]
 
 private theorem refValidInMem_allocations_eq {m1 m2 : MemoryState}
     (hEq : m1.allocations = m2.allocations) (reqMut : Mutability)
@@ -3027,7 +3047,7 @@ private theorem refValidInMem_allocations_eq {m1 m2 : MemoryState}
                     (fun vis v =>
                       recOwnedValidAtV2_allocations_eq hEq _
                         (m2.allocations.length + 2) vis elem v)
-                    [] vs]
+                    [a.allocId] vs]
     | ref rm rpt => cases rm <;> cases rpt <;> rfl
     | _ => rfl
   | ptr p =>
@@ -3055,7 +3075,7 @@ private theorem refValidInMem_allocations_eq {m1 m2 : MemoryState}
                    cases w <;> first
                      | rfl
                      | (dsimp only
-                        rw [ptrValidInMemV2_allocations_eq hEq]))
+                        rw [ptrValidInMemFromV2_allocations_eq hEq]))
         | (dsimp only
            rw [← hpt, hEq]
            cases layoutOfTyV2 pt with
@@ -3085,7 +3105,7 @@ private theorem refValidInMem_allocations_eq {m1 m2 : MemoryState}
                    | none => rfl
                    | some d =>
                      dsimp only
-                     rw [ownedValidInMem_allocations_eq hEq])
+                     rw [recOwnedValidFromV2_allocations_eq hEq])
     | str => rfl
     | _ =>
       dsimp only
@@ -3117,7 +3137,7 @@ private theorem refValidInMem_allocations_eq {m1 m2 : MemoryState}
               | none => rfl
               | some d =>
                 dsimp only
-                rw [ownedValidInMem_allocations_eq hEq]
+                rw [recOwnedValidFromV2_allocations_eq hEq]
   | _ =>
     cases pt with
     | ref rm rpt => cases rm <;> cases rpt <;> rfl
@@ -3280,11 +3300,11 @@ private theorem collectValSpansV2_congr
 
 private theorem nestedOwnedEnterBufSpansV2_allocations_eq
     {m1 m2 : MemoryState} (hEq : m1.allocations = m2.allocations)
-    {r1 r2 : MirTy → Val → List (Bool × AllocId × Nat × Nat)}
-    (hr : ∀ t v, r1 t v = r2 t v) (inHeap : Bool) (elem : MirTy)
+    {r1 r2 : Bool → MirTy → Val → List (Bool × AllocId × Nat × Nat)}
+    (hr : ∀ b t v, r1 b t v = r2 b t v) (inHeap isMut : Bool) (elem : MirTy)
     (p : PtrVal) (cap len : UInt64) :
-    nestedOwnedEnterBufSpansV2 m1 r1 inHeap elem p cap len =
-      nestedOwnedEnterBufSpansV2 m2 r2 inHeap elem p cap len := by
+    nestedOwnedEnterBufSpansV2 m1 r1 inHeap isMut elem p cap len =
+      nestedOwnedEnterBufSpansV2 m2 r2 inHeap isMut elem p cap len := by
   unfold nestedOwnedEnterBufSpansV2
   rw [heapElemsOfV2_allocations_eq hEq]
   cases tyHasHeapHandleV2 elem with
@@ -3294,60 +3314,125 @@ private theorem nestedOwnedEnterBufSpansV2_allocations_eq
     | error _ => rfl
     | ok vs =>
       dsimp only
-      rw [collectValSpansV2_congr (fun v => hr elem v) vs]
+      rw [collectValSpansV2_congr (fun v => hr isMut elem v) vs]
+
+private theorem nestedOwnedRefSpansV2_allocations_eq
+    {m1 m2 : MemoryState} (hEq : m1.allocations = m2.allocations)
+    {r1 r2 : Bool → MirTy → Val → List (Bool × AllocId × Nat × Nat)}
+    (hr : ∀ b t v, r1 b t v = r2 b t v) (isMut : Bool) (reqMut : Mutability)
+    (pt : MirTy) (v : Val) :
+    nestedOwnedRefSpansV2 m1 r1 isMut reqMut pt v =
+      nestedOwnedRefSpansV2 m2 r2 isMut reqMut pt v := by
+  cases v with
+  | slicePtr p len =>
+    cases pt with
+    | slice elem =>
+      unfold nestedOwnedRefSpansV2
+      dsimp only
+      rw [hEq]
+      cases layoutOfTyV2 elem with
+      | none => rfl
+      | some lay =>
+        cases p.allocId with
+        | none => rfl
+        | some aid =>
+          dsimp only
+          cases findAllocation aid m2.allocations with
+          | none => rfl
+          | some a =>
+            dsimp only
+            cases decodeElemsV2 elem a.bytes lay.size
+                p.offsetBytes.toNat len.toNat with
+            | error _ => rfl
+            | ok vs =>
+              dsimp only
+              rw [collectValSpansV2_congr
+                (fun w => hr (isMut && Mutability.beq reqMut .mut) elem w) vs]
+    | _ => rfl
+  | ptr p =>
+    cases hpt : pt <;>
+    ( unfold nestedOwnedRefSpansV2
+      dsimp only
+      rw [← hpt, hEq]
+      cases layoutOfTyV2 pt with
+      | none => rfl
+      | some lay =>
+        cases p.allocId with
+        | none => rfl
+        | some aid =>
+          dsimp only
+          cases findAllocation aid m2.allocations with
+          | none => rfl
+          | some a =>
+            dsimp only
+            cases decodeValV2 profileV2TargetEndian pt
+                ((a.bytes.drop p.offsetBytes.toNat).take lay.size) with
+            | error _ => rfl
+            | ok o =>
+              cases o with
+              | none => rfl
+              | some decVal =>
+                dsimp only
+                rw [hr (isMut && Mutability.beq reqMut .mut) pt decVal])
+  | _ => cases pt <;> rfl
 
 mutual
   private theorem nestedOwnedWalkSpansV2_allocations_eq
       {m1 m2 : MemoryState} (hEq : m1.allocations = m2.allocations)
-      {r1 r2 : MirTy → Val → List (Bool × AllocId × Nat × Nat)}
-      (hr : ∀ t v, r1 t v = r2 t v) :
-      ∀ (inHeap : Bool) (self : Option (Nat × MirTy)) (ty : MirTy) (v : Val),
-        nestedOwnedWalkSpansV2 m1 r1 inHeap self ty v =
-          nestedOwnedWalkSpansV2 m2 r2 inHeap self ty v
-    | inHeap, _, .recAdt j defn, v => by
+      {r1 r2 : Bool → MirTy → Val → List (Bool × AllocId × Nat × Nat)}
+      (hr : ∀ b t v, r1 b t v = r2 b t v) :
+      ∀ (inHeap isMut : Bool) (self : Option (Nat × MirTy)) (ty : MirTy)
+        (v : Val),
+        nestedOwnedWalkSpansV2 m1 r1 inHeap isMut self ty v =
+          nestedOwnedWalkSpansV2 m2 r2 inHeap isMut self ty v
+    | inHeap, isMut, _, .recAdt j defn, v => by
       unfold nestedOwnedWalkSpansV2
-      exact nestedOwnedWalkSpansV2_allocations_eq hEq hr inHeap _ defn v
-    | inHeap, self, .struct_ _ fs, v => by
+      exact nestedOwnedWalkSpansV2_allocations_eq hEq hr inHeap isMut _ defn v
+    | inHeap, isMut, self, .struct_ _ fs, v => by
       cases v with
       | tuple vs =>
         unfold nestedOwnedWalkSpansV2
-        exact nestedOwnedWalkSpansListV2_allocations_eq hEq hr inHeap self fs vs
+        exact nestedOwnedWalkSpansListV2_allocations_eq hEq hr inHeap isMut
+          self fs vs
       | _ => rfl
-    | inHeap, self, .tuple fs, v => by
+    | inHeap, isMut, self, .tuple fs, v => by
       cases v with
       | tuple vs =>
         unfold nestedOwnedWalkSpansV2
-        exact nestedOwnedWalkSpansListV2_allocations_eq hEq hr inHeap self fs vs
+        exact nestedOwnedWalkSpansListV2_allocations_eq hEq hr inHeap isMut
+          self fs vs
       | _ => rfl
-    | inHeap, self, .option inner, v => by
+    | inHeap, isMut, self, .option inner, v => by
       cases v with
       | optionVal o =>
         cases o with
         | none => rfl
         | some w =>
           unfold nestedOwnedWalkSpansV2
-          exact nestedOwnedWalkSpansV2_allocations_eq hEq hr inHeap self inner w
+          exact nestedOwnedWalkSpansV2_allocations_eq hEq hr inHeap isMut self
+            inner w
       | _ => rfl
-    | inHeap, self, .array elem _, v => by
+    | inHeap, isMut, self, .array elem _, v => by
       cases v with
       | array vs =>
         unfold nestedOwnedWalkSpansV2
         exact collectValSpansV2_congr
           (fun x =>
-            nestedOwnedWalkSpansV2_allocations_eq hEq hr inHeap self elem x)
+            nestedOwnedWalkSpansV2_allocations_eq hEq hr inHeap isMut self
+              elem x)
           vs
       | _ => rfl
-    | inHeap, self, .vec e, v => by
+    | inHeap, isMut, self, .vec e, v => by
       cases v with
       | vec p cap len =>
         unfold nestedOwnedWalkSpansV2
         cases recResolveV2 self e with
         | none => rfl
         | some e' =>
-          exact nestedOwnedEnterBufSpansV2_allocations_eq hEq hr inHeap e' p
-            cap len
+          exact nestedOwnedEnterBufSpansV2_allocations_eq hEq hr inHeap isMut
+            e' p cap len
       | _ => rfl
-    | inHeap, self, .box pt, v => by
+    | inHeap, isMut, self, .box pt, v => by
       cases v with
       | boxPtr p o =>
         cases o with
@@ -3358,8 +3443,8 @@ mutual
             cases recResolveV2 self e with
             | none => rfl
             | some e' =>
-              exact nestedOwnedEnterBufSpansV2_allocations_eq hEq hr inHeap e'
-                p len len
+              exact nestedOwnedEnterBufSpansV2_allocations_eq hEq hr inHeap
+                isMut e' p len len
           | _ => rfl
         | none =>
           cases hpt : pt <;>
@@ -3371,60 +3456,65 @@ mutual
               dsimp only
               rw [nestedOwnedEnterBufSpansV2_allocations_eq hEq hr])
       | _ => cases pt <;> rfl
-    | inHeap, self, .adtEnum _ ts, v => by
+    | _, isMut, _, .ref reqMut pt, v => by
+      unfold nestedOwnedWalkSpansV2
+      exact nestedOwnedRefSpansV2_allocations_eq hEq hr isMut reqMut pt v
+    | inHeap, isMut, self, .adtEnum _ ts, v => by
       cases v with
       | adtVal i p =>
         unfold nestedOwnedWalkSpansV2
-        exact nestedOwnedWalkSpansNthV2_allocations_eq hEq hr inHeap self p i ts
+        exact nestedOwnedWalkSpansNthV2_allocations_eq hEq hr inHeap isMut
+          self p i ts
       | _ => rfl
-    | _, _, .bool, _ | _, _, .int _ _, _ | _, _, .unit, _ | _, _, .never, _
-    | _, _, .char, _ | _, _, .ordering, _ | _, _, .enum _, _
-    | _, _, .rawPtr _ _, _ | _, _, .slice _, _ | _, _, .rangeTo _, _
-    | _, _, .rangeFrom _, _ | _, _, .range _, _ | _, _, .unsupported, _
-    | _, _, .ref _ _, _ | _, _, .recSelf _, _ | _, _, .str, _ => rfl
+    | _, _, _, .bool, _ | _, _, _, .int _ _, _ | _, _, _, .unit, _
+    | _, _, _, .never, _ | _, _, _, .char, _ | _, _, _, .ordering, _
+    | _, _, _, .enum _, _ | _, _, _, .rawPtr _ _, _ | _, _, _, .slice _, _
+    | _, _, _, .rangeTo _, _ | _, _, _, .rangeFrom _, _ | _, _, _, .range _, _
+    | _, _, _, .unsupported, _ | _, _, _, .recSelf _, _ | _, _, _, .str, _ => rfl
 
   private theorem nestedOwnedWalkSpansListV2_allocations_eq
       {m1 m2 : MemoryState} (hEq : m1.allocations = m2.allocations)
-      {r1 r2 : MirTy → Val → List (Bool × AllocId × Nat × Nat)}
-      (hr : ∀ t v, r1 t v = r2 t v) :
-      ∀ (inHeap : Bool) (self : Option (Nat × MirTy)) (ts : List MirTy)
+      {r1 r2 : Bool → MirTy → Val → List (Bool × AllocId × Nat × Nat)}
+      (hr : ∀ b t v, r1 b t v = r2 b t v) :
+      ∀ (inHeap isMut : Bool) (self : Option (Nat × MirTy)) (ts : List MirTy)
         (vs : List Val),
-        nestedOwnedWalkSpansListV2 m1 r1 inHeap self ts vs =
-          nestedOwnedWalkSpansListV2 m2 r2 inHeap self ts vs
-    | _, _, [], [] => rfl
-    | _, _, [], _ :: _ | _, _, _ :: _, [] => rfl
-    | inHeap, self, t :: ts, v :: vs => by
+        nestedOwnedWalkSpansListV2 m1 r1 inHeap isMut self ts vs =
+          nestedOwnedWalkSpansListV2 m2 r2 inHeap isMut self ts vs
+    | _, _, _, [], [] => rfl
+    | _, _, _, [], _ :: _ | _, _, _, _ :: _, [] => rfl
+    | inHeap, isMut, self, t :: ts, v :: vs => by
       unfold nestedOwnedWalkSpansListV2
-      rw [nestedOwnedWalkSpansV2_allocations_eq hEq hr inHeap self t v,
-        nestedOwnedWalkSpansListV2_allocations_eq hEq hr inHeap self ts vs]
+      rw [nestedOwnedWalkSpansV2_allocations_eq hEq hr inHeap isMut self t v,
+        nestedOwnedWalkSpansListV2_allocations_eq hEq hr inHeap isMut self ts vs]
 
   private theorem nestedOwnedWalkSpansNthV2_allocations_eq
       {m1 m2 : MemoryState} (hEq : m1.allocations = m2.allocations)
-      {r1 r2 : MirTy → Val → List (Bool × AllocId × Nat × Nat)}
-      (hr : ∀ t v, r1 t v = r2 t v) :
-      ∀ (inHeap : Bool) (self : Option (Nat × MirTy)) (p : Val) (i : Nat)
-        (ts : List MirTy),
-        nestedOwnedWalkSpansNthV2 m1 r1 inHeap self p i ts =
-          nestedOwnedWalkSpansNthV2 m2 r2 inHeap self p i ts
-    | _, _, _, _, [] => rfl
-    | inHeap, self, p, 0, t :: _ => by
+      {r1 r2 : Bool → MirTy → Val → List (Bool × AllocId × Nat × Nat)}
+      (hr : ∀ b t v, r1 b t v = r2 b t v) :
+      ∀ (inHeap isMut : Bool) (self : Option (Nat × MirTy)) (p : Val)
+        (i : Nat) (ts : List MirTy),
+        nestedOwnedWalkSpansNthV2 m1 r1 inHeap isMut self p i ts =
+          nestedOwnedWalkSpansNthV2 m2 r2 inHeap isMut self p i ts
+    | _, _, _, _, _, [] => rfl
+    | inHeap, isMut, self, p, 0, t :: _ => by
       unfold nestedOwnedWalkSpansNthV2
-      exact nestedOwnedWalkSpansV2_allocations_eq hEq hr inHeap self t p
-    | inHeap, self, p, i + 1, _ :: ts => by
+      exact nestedOwnedWalkSpansV2_allocations_eq hEq hr inHeap isMut self t p
+    | inHeap, isMut, self, p, i + 1, _ :: ts => by
       unfold nestedOwnedWalkSpansNthV2
-      exact nestedOwnedWalkSpansNthV2_allocations_eq hEq hr inHeap self p i ts
+      exact nestedOwnedWalkSpansNthV2_allocations_eq hEq hr inHeap isMut self
+        p i ts
 end
 
 private theorem nestedOwnedSpansAtV2_allocations_eq {m1 m2 : MemoryState}
     (hEq : m1.allocations = m2.allocations) :
-    ∀ (fuel : Nat) (inHeap : Bool) (ty : MirTy) (v : Val),
-      nestedOwnedSpansAtV2 m1 fuel inHeap ty v =
-        nestedOwnedSpansAtV2 m2 fuel inHeap ty v
-  | 0, _, _, _ => rfl
-  | fuel + 1, inHeap, ty, v => by
+    ∀ (fuel : Nat) (inHeap isMut : Bool) (ty : MirTy) (v : Val),
+      nestedOwnedSpansAtV2 m1 fuel inHeap isMut ty v =
+        nestedOwnedSpansAtV2 m2 fuel inHeap isMut ty v
+  | 0, _, _, _, _ => rfl
+  | fuel + 1, inHeap, isMut, ty, v => by
     unfold nestedOwnedSpansAtV2
     exact nestedOwnedWalkSpansV2_allocations_eq hEq
-      (nestedOwnedSpansAtV2_allocations_eq hEq fuel true) inHeap none ty v
+      (nestedOwnedSpansAtV2_allocations_eq hEq fuel true) inHeap isMut none ty v
 
 theorem nestedOwnedAccessSpans_allocations_eq {m1 m2 : MemoryState}
     (hEq : m1.allocations = m2.allocations) (ty : MirTy) (v : Val) :

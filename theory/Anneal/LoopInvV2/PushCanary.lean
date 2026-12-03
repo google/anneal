@@ -710,6 +710,57 @@ theorem decodeVec_cap_blt {bs : List AllocByte} {elem : MirTy}
               rw [← hc, toNat_cap (Nat.le_of_ble_eq_true hCap)]
               exact hCap
 
+theorem recOwnedValidFromV2_vec_byte {m : MemoryState} {aid : AllocId}
+    {p : PtrVal} {cap len : UInt64}
+    (hcap : Nat.blt cap.toNat isizeMaxBytes = true)
+    (hDisj : match p.allocId with
+      | some bid => Nat.beq aid bid = false
+      | none => True) :
+    recOwnedValidFromV2 m true [aid] vecTy (.vec p cap len) =
+      ownedHeapBufValidInMem m true byteTy p cap len := by
+  unfold recOwnedValidFromV2
+  change (match (if (!Nat.blt cap.toNat isizeMaxBytes) = true then
+      Except.error FaultKind.undefined
+    else recEnterBufV2 m true
+      (recOwnedValidAtV2 m true (m.allocations.length + 1))
+      [aid] byteTy p cap len) with
+    | Except.ok _ => Except.ok ()
+    | Except.error k => Except.error k) = _
+  rw [iteF (!Nat.blt cap.toNat isizeMaxBytes) (by rw [hcap]; rfl)]
+  change (match (match (match !(cap.toNat * 1).beq 0, p.allocId with
+      | true, some bid =>
+        if allocIdListContains bid [aid] = true then none
+        else some (bid :: [aid])
+      | _, _ => some [aid]) with
+    | none => Except.error FaultKind.undefined
+    | some vis' =>
+      match ownedHeapBufValidInMem m true byteTy p cap len with
+      | Except.error k => Except.error k
+      | Except.ok () => Except.ok vis') with
+    | Except.ok _ => Except.ok ()
+    | Except.error k => Except.error k) = _
+  cases !(cap.toNat * 1).beq 0 with
+  | false =>
+    cases ownedHeapBufValidInMem m true byteTy p cap len with
+    | error k => rfl
+    | ok u => cases u; rfl
+  | true =>
+    cases hAid : p.allocId with
+    | none =>
+      cases ownedHeapBufValidInMem m true byteTy p cap len with
+      | error k => rfl
+      | ok u => cases u; rfl
+    | some bid =>
+      rw [hAid] at hDisj
+      have hNotIn : allocIdListContains bid [aid] = false := by
+        unfold allocIdListContains
+        rw [hDisj]; rfl
+      dsimp only
+      rw [iteF (allocIdListContains bid [aid]) hNotIn]
+      cases ownedHeapBufValidInMem m true byteTy p cap len with
+      | error k => rfl
+      | ok u => cases u; rfl
+
 theorem ownedValidInMem_vec_byte {m : MemoryState} {p : PtrVal}
     {cap len : UInt64} (hcap : Nat.blt cap.toNat isizeMaxBytes = true) :
     ownedValidInMem m true vecTy (.vec p cap len) =
@@ -818,6 +869,9 @@ theorem refValid_v {m : MemoryState} {cm : CallerMemory}
     (hbs : bs.length = 24)
     (hDec : decodeValV2 profileV2TargetEndian vecTy bs =
       .ok (some (.vec bp c l)))
+    (hDisj : match bp.allocId with
+      | some bid => Nat.beq (sid cm) bid = false
+      | none => True)
     (hBuf : ownedHeapBufValidInMem m true byteTy bp c l = .ok ()) :
     refValidInMem m .mut vecTy (.ptr (vPtr cm)) = .ok () := by
   unfold refValidInMem
@@ -839,8 +893,8 @@ theorem refValid_v {m : MemoryState} {cm : CallerMemory}
       !Mutability.beq (stackA cm bs true).mutability .mut) rfl]
   rw [show (bs.drop 0).take 24 = bs from list_take_of_length bs 24 hbs, hDec]
   dsimp only
-  change ownedValidInMem m true vecTy (.vec bp c l) = _
-  rw [ownedValidInMem_vec_byte (decodeVec_cap_blt hDec)]
+  change recOwnedValidFromV2 m true [sid cm] vecTy (.vec bp c l) = _
+  rw [recOwnedValidFromV2_vec_byte (decodeVec_cap_blt hDec) hDisj]
   exact hBuf
 
 theorem readVec_v {m : MemoryState} {cm : CallerMemory}
@@ -849,13 +903,17 @@ theorem readVec_v {m : MemoryState} {cm : CallerMemory}
     (hbs : bs.length = 24)
     (hDec : decodeValV2 profileV2TargetEndian vecTy bs =
       .ok (some (.vec bp c l)))
+    (hDisj : match bp.allocId with
+      | some bid => Nat.beq (sid cm) bid = false
+      | none => True)
     (hBuf : ownedHeapBufValidInMem m true byteTy bp c l = .ok ()) :
     readVecFromRef m true byteTy (vPtr cm) = .ok ⟨byteTy, bp, c, l⟩ := by
   unfold readVecFromRef
   rw [iteF (!isOwnedDataTyV2 byteTy) rfl]
   dsimp only
   have hRef : refValidInMem m (if true = true then .mut else .shared)
-      byteTy.vec (.ptr (vPtr cm)) = .ok () := refValid_v hFind hbs hDec hBuf
+      byteTy.vec (.ptr (vPtr cm)) = .ok () :=
+    refValid_v hFind hbs hDec hDisj hBuf
   rw [hRef]
   dsimp only
   rw [show (UInt64.ofNat 0).toNat = 0 from rfl, load_S hFind hbs hDec]
@@ -1051,6 +1109,7 @@ theorem readVec_head {cm : CallerMemory} {R : List Allocation}
         UInt64.ofNat i⟩ :=
   readVec_v findS (vecBytes_length _ _ _)
     (decode_vecBytes _ _ _ (by rw [toNat_cap hcap]; exact blt_true_of_lt hcap))
+    (nat_beq_false_of_lt hIds.2.1)
     (owned_buf_ok (findB (S := stackA cm (hb bid cap i) true)
       (B := bufA bid cap i) rfl rfl hIds.1 hIds.2.1) hi hc1 hcap)
 
@@ -1584,7 +1643,7 @@ theorem fs_b4_first (cm : CallerMemory) (n : Nat) :
     (evalRvalueV2_ref_local
       (promote_imm_ok rfl rfl layout_vec
         (store_S (cm := cm) (L := []) rfl encode_nil rfl) rfl)
-      (refValid_v (m := ms0 cm) findS rfl decode_nil owned_nil))
+      (refValid_v (m := ms0 cm) findS rfl decode_nil trivial owned_nil))
     (writePlaceDestV2_immediate_ok rfl rfl rfl)
 
 /-- `bb3`: a later `_10 = &mut v` borrows the stack allocation of `v`. -/
@@ -1600,6 +1659,7 @@ theorem fs_b4 {cm : CallerMemory} {R : List Allocation} {n bid cap i nxt : Nat}
       (refValid_v findS (vecBytes_length _ _ _)
         (decode_vecBytes _ _ _
           (by rw [toNat_cap hcap]; exact blt_true_of_lt hcap))
+        (nat_beq_false_of_lt hIds.2.1)
         (owned_buf_ok (findB (S := stackA cm (hb bid cap i) true)
           (B := bufA bid cap i) rfl rfl hIds.1 hIds.2.1) hi hc1 hcap)))
     (writePlaceDestV2_immediate_ok rfl rfl rfl)
@@ -1615,7 +1675,7 @@ theorem push_first (cm : CallerMemory) :
     rw [List.append_assoc]
     rfl
   refine evalVecPush_growEmpty
-    (readVec_v (m := ms0 cm) findS rfl decode_nil owned_nil)
+    (readVec_v (m := ms0 cm) findS rfl decode_nil trivial owned_nil)
     seven_enc seven_chk ?_ (write_handle (bs := nilBytes) rfl (by decide))
   change writeBytes ⟨sid cm + 1 + 1, (cm.allocations ++
     [stackA cm nilBytes true]) ++ [bufA (sid cm + 1) 8 0]⟩

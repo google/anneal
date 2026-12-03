@@ -1168,10 +1168,12 @@ private theorem sliceHash_init :
 private theorem allocIdListContains_nil (x : AllocId) :
     allocIdListContains x [] = false := rfl
 
-private theorem ovm_box {m : MemoryState} {bp : PtrVal} {len : UInt64}
-    (h : ownedValidInMem m false boxT (.boxPtr bp (some len)) = .ok ()) :
+private theorem ovm_box {m : MemoryState} {vis : List AllocId} {bp : PtrVal}
+    {len : UInt64}
+    (h : recOwnedValidFromV2 m false vis boxT (.boxPtr bp (some len)) =
+      .ok ()) :
     ownedHeapBufValidInMem m false hashT bp len len = .ok () := by
-  unfold ownedValidInMem recOwnedValidV2 recOwnedValidAtV2 recOwnedWalkV2 at h
+  unfold recOwnedValidFromV2 recOwnedValidAtV2 recOwnedWalkV2 at h
   rw [show recResolveV2 none hashT = some hashT from rfl] at h
   try dsimp only at h
   unfold recEnterBufV2 at h
@@ -1181,36 +1183,53 @@ private theorem ovm_box {m : MemoryState} {bp : PtrVal} {len : UInt64}
   revert h
   cases !Nat.beq (len.toNat * 32) 0 <;>
   (try dsimp only) <;>
-  cases bp.allocId <;>
-  (intro h
-   try dsimp only at h
-   try rw [ib_false _ (allocIdListContains_nil _)] at h
-   try dsimp only at h
-   cases hH : ownedHeapBufValidInMem m false hashT bp len len with
-   | error k => rw [hH] at h; cases h
-   | ok u => cases u; rfl)
+  cases bp.allocId with
+  | none =>
+    intro h
+    try dsimp only at h
+    cases hH : ownedHeapBufValidInMem m false hashT bp len len with
+    | error k => rw [hH] at h; cases h
+    | ok u => cases u; rfl
+  | some bid =>
+    intro h
+    try dsimp only at h
+    cases hC : allocIdListContains bid vis with
+    | true =>
+      try rw [hC] at h
+      try dsimp only at h
+      try cases h
+      try (cases hH : ownedHeapBufValidInMem m false hashT bp len len with
+        | error k => rw [hH] at h; cases h
+        | ok u => cases u; rfl)
+    | false =>
+      try rw [hC] at h
+      try dsimp only at h
+      cases hH : ownedHeapBufValidInMem m false hashT bp len len with
+      | error k => rw [hH] at h; cases h
+      | ok u => cases u; rfl
 
-private theorem ovm_ver {m : MemoryState} {bv : Val}
-    (h : ownedValidInMem m false verT (.tuple [bv]) = .ok ()) :
-    ownedValidInMem m false boxT bv = .ok () := by
-  unfold ownedValidInMem recOwnedValidV2 recOwnedValidAtV2 recOwnedWalkV2
+private theorem ovm_ver {m : MemoryState} {vis : List AllocId} {bv : Val}
+    (h : recOwnedValidFromV2 m false vis verT (.tuple [bv]) = .ok ()) :
+    recOwnedValidFromV2 m false vis boxT bv = .ok () := by
+  unfold recOwnedValidFromV2 recOwnedValidAtV2 recOwnedWalkV2
     recOwnedWalkListV2 at h
-  unfold ownedValidInMem recOwnedValidV2 recOwnedValidAtV2
+  unfold recOwnedValidFromV2 recOwnedValidAtV2
   cases hW : recOwnedWalkV2 m false
-      (recOwnedValidAtV2 m false (m.allocations.length + 1)) none [] boxT bv with
+      (recOwnedValidAtV2 m false (m.allocations.length + 1)) none vis boxT bv with
   | error k => rw [hW] at h; cases h
   | ok vis' => rfl
 
-private theorem ovm_rs {m : MemoryState} {s0 s1 : ScalarVal} {bv : Val}
-    (h : ownedValidInMem m false rsT
+private theorem ovm_rs {m : MemoryState} {vis : List AllocId}
+    {s0 s1 : ScalarVal} {bv : Val}
+    (h : recOwnedValidFromV2 m false vis rsT
       (.tuple [.scalar s0, .scalar s1, bv]) = .ok ()) :
-    ownedValidInMem m false boxT bv = .ok () := by
-  unfold ownedValidInMem recOwnedValidV2 recOwnedValidAtV2 recOwnedWalkV2
+    recOwnedValidFromV2 m false vis boxT bv = .ok () := by
+  unfold recOwnedValidFromV2 recOwnedValidAtV2 recOwnedWalkV2
     recOwnedWalkListV2 at h
   try dsimp only [recOwnedWalkV2, recOwnedWalkListV2] at h
-  unfold ownedValidInMem recOwnedValidV2 recOwnedValidAtV2
+  unfold recOwnedValidFromV2 recOwnedValidAtV2
   cases hW : recOwnedWalkV2 m false
-      (recOwnedValidAtV2 m false (m.allocations.length + 1)) none [] boxT bv with
+      (recOwnedValidAtV2 m false (m.allocations.length + 1)) none vis boxT bv with
   | error k => rw [hW] at h; cases h
   | ok vis' => rfl
 
@@ -1347,7 +1366,7 @@ private theorem refValid_struct_inv {m : MemoryState} {l : StructLayout}
         !isAligned a pv.offsetBytes.toNat lay.alignLog2) = false ∧
       decodeValV2 profileV2TargetEndian (.struct_ l fs)
         ((a.bytes.drop pv.offsetBytes.toNat).take lay.size) = .ok (some w) ∧
-      ownedValidInMem m false (.struct_ l fs) w = .ok () := by
+      recOwnedValidFromV2 m false [aid] (.struct_ l fs) w = .ok () := by
   unfold refValidInMem at hRef
   try dsimp only at hRef
   rw [ib_false _ (by rw [hAdm, Bool.not_true, Bool.and_false])] at hRef

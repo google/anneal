@@ -482,4 +482,17 @@ theorem refute_enum_adt_nested_heap_handle :
     tyHasNestedHeapHandleV2 eFlatVecAdtTy = false :=
   ⟨rfl, rfl⟩
 
+/-- Guard `enum_ref_nested_heap_handle`: `tyHasNestedHeapHandleV2` returns
+`true` for references to heap-owning pointees or slices (`&mut Vec<u8>`,
+`&[Vec<u8>]`, `&Box<u64>`) while staying `false` for plain scalar references
+(`&mut u8`, `&[u8]`). -/
+theorem refute_enum_ref_nested_heap_handle :
+    tyHasNestedHeapHandleV2 (.ref .mut (.vec (.int .i8 false))) = true ∧
+    tyHasNestedHeapHandleV2 (.ref .shared (.slice (.vec (.int .i8 false)))) =
+      true ∧
+    tyHasNestedHeapHandleV2 (.ref .mut (.box (.int .i64 false))) = true ∧
+    tyHasNestedHeapHandleV2 (.ref .mut (.int .i8 false)) = false ∧
+    tyHasNestedHeapHandleV2 (.ref .shared (.slice (.int .i8 false))) = false :=
+  ⟨rfl, rfl, rfl, rfl, rfl⟩
+
 end GuardMutation

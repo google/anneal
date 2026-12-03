@@ -751,6 +751,66 @@ private theorem ownedValidInMem_vec_int {m : MemoryState} {isMut : Bool}
      | error k => rfl
      | ok u => cases u; try dsimp only; rw [ite_bool_true _ hTy])
 
+private theorem recOwnedValidFromV2_vec_int {m : MemoryState} {isMut : Bool}
+    {aid : AllocId} {w : IntWidth} {s : Bool} {p : PtrVal} {cap len : UInt64}
+    (hCapLt : Nat.blt cap.toNat isizeMaxBytes = true)
+    (hDisj : match p.allocId with
+      | some bid => Nat.beq aid bid = false
+      | none => True) :
+    recOwnedValidFromV2 m isMut [aid] (.vec (.int w s)) (.vec p cap len) =
+      ownedHeapBufValidInMem m isMut (.int w s) p cap len := by
+  unfold recOwnedValidFromV2 recOwnedValidAtV2 recOwnedWalkV2
+  rw [show recResolveV2 none (.int w s) = some (.int w s) from rfl]
+  try dsimp only
+  rw [ite_bool_false (!Nat.blt cap.toNat isizeMaxBytes)
+    (by rw [hCapLt]; rfl)]
+  unfold recEnterBufV2
+  try dsimp only
+  have hTy : (!tyHasHeapHandleV2 (.int w s)) = true := rfl
+  cases layoutOfTyV2 (.int w s) with
+  | none =>
+    try dsimp only
+    cases hAid : p.allocId with
+    | none =>
+      try dsimp only
+      cases ownedHeapBufValidInMem m isMut (.int w s) p cap len with
+      | error k => rfl
+      | ok u => cases u; try dsimp only; rw [ite_bool_true _ hTy]
+    | some bid =>
+      try dsimp only
+      cases ownedHeapBufValidInMem m isMut (.int w s) p cap len with
+      | error k => rfl
+      | ok u => cases u; try dsimp only; rw [ite_bool_true _ hTy]
+  | some lay =>
+    try dsimp only
+    cases !Nat.beq (cap.toNat * lay.size) 0 with
+    | false =>
+      try dsimp only
+      cases p.allocId <;>
+      (try dsimp only
+       cases ownedHeapBufValidInMem m isMut (.int w s) p cap len with
+       | error k => rfl
+       | ok u => cases u; try dsimp only; rw [ite_bool_true _ hTy])
+    | true =>
+      try dsimp only
+      cases hAid : p.allocId with
+      | none =>
+        try dsimp only
+        cases ownedHeapBufValidInMem m isMut (.int w s) p cap len with
+        | error k => rfl
+        | ok u => cases u; try dsimp only; rw [ite_bool_true _ hTy]
+      | some bid =>
+        rw [hAid] at hDisj
+        try dsimp only
+        have hNotIn : allocIdListContains bid [aid] = false := by
+          unfold allocIdListContains
+          rw [hDisj]; rfl
+        rw [ite_bool_false _ hNotIn]
+        dsimp only
+        cases ownedHeapBufValidInMem m isMut (.int w s) p cap len with
+        | error k => rfl
+        | ok u => cases u; try dsimp only; rw [ite_bool_true _ hTy]
+
 private theorem refValidInMem_vec_u8_ok {m : MemoryState}
     {reqMut : Mutability} {aid : AllocId} {a : Allocation}
     {bufPtr : PtrVal} {cap len : UInt64}
@@ -763,7 +823,10 @@ private theorem refValidInMem_vec_u8_ok {m : MemoryState}
     (hDec : decodeValV2 profileV2TargetEndian (.vec (.int .i8 false))
       ((a.bytes.drop 0).take 24) = .ok (some (.vec bufPtr cap len)))
     (hBuf : ownedHeapBufValidInMem m (Mutability.beq reqMut .mut)
-      (.int .i8 false) bufPtr cap len = .ok ()) :
+      (.int .i8 false) bufPtr cap len = .ok ())
+    (hDisj : match bufPtr.allocId with
+      | some bid => Nat.beq aid bid = false
+      | none => True) :
     refValidInMem m reqMut (.vec (.int .i8 false))
       (.ptr ⟨some aid, UInt64.ofNat 0, .isize⟩) = .ok () := by
   have hZ0 : (UInt64.ofNat 0).toNat = 0 := rfl
@@ -779,7 +842,8 @@ private theorem refValidInMem_vec_u8_ok {m : MemoryState}
       !Mutability.beq a.mutability .mut)
     (by cases reqMut <;> exact hMut)]
   rw [hDec]; dsimp only
-  rw [ownedValidInMem_vec_int (cap_lt_isizeMaxBytes_of_ownedHeapBuf_u8 hBuf)]
+  rw [recOwnedValidFromV2_vec_int
+    (cap_lt_isizeMaxBytes_of_ownedHeapBuf_u8 hBuf) hDisj]
   exact hBuf
 
 private theorem readVecFromRef_u8_ok {m : MemoryState} {reqMut : Bool}
@@ -1333,9 +1397,13 @@ private theorem readVec_mem2 (cm : CallerMemory) (b : AllocByte)
   have hRef : refValidInMem m (if reqMut then .mut else .shared)
       (.vec (.int .i8 false))
       (.ptr ⟨some (nid + 1), UInt64.ofNat 0, .isize⟩) = .ok () := by
-    refine refValidInMem_vec_u8_ok hFindV rfl rfl rfl ?_ hDec ?_
+    refine refValidInMem_vec_u8_ok hFindV rfl rfl rfl ?_ hDec ?_ ?_
     · cases reqMut <;> rfl
     · cases reqMut <;> exact hBuf
+    · show Nat.beq (nid + 1) (nid + 0) = false
+      induction nid with
+      | zero => rfl
+      | succ k ih => exact ih
   have hLoad : loadIndirectV2 m (.vec (.int .i8 false)) ⟨nid + 1, 0⟩ =
       .ok (some (.vec ⟨some (nid + 0), 0, .isize⟩ 1 n)) :=
     loadIndirectV2_ok layoutOfTyV2_vec_u8

@@ -3998,4 +3998,89 @@ theorem writePlaceDestV2_local_bool_witness (m : MirSemantics.MemoryState) :
     MirSemantics.setElem?]
   rfl
 
+/-- Correspondence-boundary specification for reference handle/buffer
+non-self-aliasing: while Pass 2 `Trusted.Correspondence` covers Profile v1 only
+and `ProfileV2RefMachine` does not yet model `Vec`/`Box` or Tree Borrows,
+`refValidInMem` and `ptrValidInMemFromV2` seed the owned-buffer walk with the
+enclosing pointee allocation id (`[aid]` / `[a.allocId]`). Consequently,
+`refValidInMem` and `ptrValidInMemFromV2` reject self-aliasing `&mut Vec<u64>`,
+`&Vec<u64>`, `&mut Box<u64>`, `&Box<u64>`, `&mut [Vec<u64>]`, and
+`& &mut Vec<u64>` whose positive-byte heap buffer aliases its own handle
+allocation, while still accepting distinct-allocation and zero-capacity
+handles. -/
+theorem refValidInMem_self_aliasing_vec_box_correspondence_controls :
+    let u64Ty : MirTy := .int .i64 false
+    let selfVecMem : MirSemantics.MemoryState := {
+      allocations := [
+        { allocId := 1, alignLog2 := 3, mutability := .mut,
+          bytes := encodeVecHandleV2 profileV2TargetEndian
+            ⟨some 1, 0, .isize⟩ 3 3,
+          live := true }
+      ]
+      nextAllocId := 2
+    }
+    let selfBoxMem : MirSemantics.MemoryState := {
+      allocations := [
+        { allocId := 1, alignLog2 := 3, mutability := .mut,
+          bytes := List.replicate 8 (.init 0 (some 1)),
+          live := true }
+      ]
+      nextAllocId := 2
+    }
+    let nestedSelfVecMem : MirSemantics.MemoryState := {
+      allocations := [
+        { allocId := 1, alignLog2 := 3, mutability := .mut,
+          bytes := encodeVecHandleV2 profileV2TargetEndian
+            ⟨some 1, 0, .isize⟩ 3 3,
+          live := true },
+        { allocId := 2, alignLog2 := 3, mutability := .mut,
+          bytes := List.replicate 8 (.init 0 (some 1)),
+          live := true }
+      ]
+      nextAllocId := 3
+    }
+    let okVecMem : MirSemantics.MemoryState := {
+      allocations := [
+        { allocId := 1, alignLog2 := 3, mutability := .mut,
+          bytes := encodeVecHandleV2 profileV2TargetEndian
+            ⟨some 2, 0, .isize⟩ 1 1,
+          live := true },
+        { allocId := 2, alignLog2 := 3, mutability := .mut,
+          bytes := List.replicate 8 (.init 11 none),
+          live := true },
+        { allocId := 3, alignLog2 := 3, mutability := .mut,
+          bytes := encodeVecHandleV2 profileV2TargetEndian
+            ⟨some 3, 0, .isize⟩ 0 0,
+          live := true }
+      ]
+      nextAllocId := 4
+    }
+    refValidInMem selfVecMem .mut (.vec u64Ty)
+        (.ptr ⟨some 1, 0, .isize⟩) = .error .undefined ∧
+    refValidInMem selfVecMem .shared (.vec u64Ty)
+        (.ptr ⟨some 1, 0, .isize⟩) = .error .undefined ∧
+    refValidInMem selfVecMem .mut (.slice (.vec u64Ty))
+        (.slicePtr ⟨some 1, 0, .isize⟩ 1) = .error .undefined ∧
+    refValidInMem selfBoxMem .mut (.box u64Ty)
+        (.ptr ⟨some 1, 0, .isize⟩) = .error .undefined ∧
+    refValidInMem selfBoxMem .shared (.box u64Ty)
+        (.ptr ⟨some 1, 0, .isize⟩) = .error .undefined ∧
+    refValidInMem nestedSelfVecMem .shared (.ref .mut (.vec u64Ty))
+        (.ptr ⟨some 2, 0, .isize⟩) = .error .undefined ∧
+    ptrValidInMemFromV2 selfVecMem true [] (.vec u64Ty)
+        ⟨some 1, 0, .isize⟩ = .error .undefined ∧
+    refValidInMem okVecMem .mut (.vec u64Ty)
+        (.ptr ⟨some 1, 0, .isize⟩) = .ok () ∧
+    refValidInMem okVecMem .mut (.vec u64Ty)
+        (.ptr ⟨some 3, 0, .isize⟩) = .ok () ∧
+    spansPairwiseDisjoint
+      (valueAccessSpansList okVecMem
+        [.ref .mut (.vec u64Ty), .ref .shared (.slice u64Ty)]
+        [.ptr ⟨some 1, 0, .isize⟩, .slicePtr ⟨some 2, 0, .isize⟩ 1]) = false ∧
+    spansPairwiseDisjoint
+      (valueAccessSpansList okVecMem
+        [.ref .shared (.vec u64Ty), .ref .shared (.slice u64Ty)]
+        [.ptr ⟨some 1, 0, .isize⟩, .slicePtr ⟨some 2, 0, .isize⟩ 1]) = true :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+
 end Anneal.MirCorrespondence

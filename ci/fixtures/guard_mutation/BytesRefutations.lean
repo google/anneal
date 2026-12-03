@@ -1425,4 +1425,262 @@ theorem refute_bytes_v2_never_no_value :
     checkValV2 .unit .never = false :=
   ⟨rfl, rfl⟩
 
+/-! ### Self-aliasing handle/buffer exclusion (`refValidInMem`, `ptrValidInMemFromV2`) -/
+
+/-- Allocation 1 is a 24-byte `Vec<u64>` handle (`cap = len = 3`) whose buffer
+pointer points back to allocation 1 itself (self-aliasing handle/buffer). -/
+noncomputable def selfAliasVecMem : MemoryState := {
+  allocations := [
+    { allocId := 1
+      alignLog2 := 3
+      mutability := .mut
+      bytes := encodeVecHandleV2 profileV2TargetEndian ⟨some 1, 0, .isize⟩ 3 3
+      live := true }
+  ]
+  nextAllocId := 2
+}
+
+/-- Allocation 1 is an 8-byte `Box<u64>` handle whose buffer pointer points
+back to allocation 1 itself (self-aliasing handle/buffer). -/
+noncomputable def selfAliasBoxMem : MemoryState := {
+  allocations := [
+    { allocId := 1
+      alignLog2 := 3
+      mutability := .mut
+      bytes := List.replicate 8 (.init 0 (some 1))
+      live := true }
+  ]
+  nextAllocId := 2
+}
+
+/-- Allocation 2 holds a pointer to self-aliasing allocation 1 (for testing
+`&&Box<u64>` / `& &mut Vec<u64>` via `ptrValidInMemFromV2`). -/
+noncomputable def nestedSelfAliasVecMem : MemoryState := {
+  allocations := [
+    { allocId := 1
+      alignLog2 := 3
+      mutability := .mut
+      bytes := encodeVecHandleV2 profileV2TargetEndian ⟨some 1, 0, .isize⟩ 3 3
+      live := true },
+    { allocId := 2
+      alignLog2 := 3
+      mutability := .mut
+      bytes := List.replicate 8 (.init 0 (some 1))
+      live := true }
+  ]
+  nextAllocId := 3
+}
+
+/-- Allocation 2 holds a pointer to self-aliasing `Box<u64>` allocation 1. -/
+noncomputable def nestedSelfAliasBoxMem : MemoryState := {
+  allocations := [
+    { allocId := 1
+      alignLog2 := 3
+      mutability := .mut
+      bytes := List.replicate 8 (.init 0 (some 1))
+      live := true },
+    { allocId := 2
+      alignLog2 := 3
+      mutability := .mut
+      bytes := List.replicate 8 (.init 0 (some 1))
+      live := true }
+  ]
+  nextAllocId := 3
+}
+
+/-- Distinct-allocation `Vec<u64>` (handle in 1, buffer in 2) and zero-capacity
+self-referencing `Vec<u64>` (handle in 3, `cap = len = 0`, owns 0 bytes) for
+anti-overreach positive controls. -/
+noncomputable def distinctAndZeroCapVecMem : MemoryState := {
+  allocations := [
+    { allocId := 1
+      alignLog2 := 3
+      mutability := .mut
+      bytes := encodeVecHandleV2 profileV2TargetEndian ⟨some 2, 0, .isize⟩ 1 1
+      live := true },
+    { allocId := 2
+      alignLog2 := 3
+      mutability := .mut
+      bytes := List.replicate 8 (.init 42 none)
+      live := true },
+    { allocId := 3
+      alignLog2 := 3
+      mutability := .mut
+      bytes := encodeVecHandleV2 profileV2TargetEndian ⟨some 3, 0, .isize⟩ 0 0
+      live := true },
+    { allocId := 4
+      alignLog2 := 3
+      mutability := .mut
+      bytes := List.replicate 8 (.init 0 (some 1))
+      live := true }
+  ]
+  nextAllocId := 5
+}
+
+/-- Guard `bytes_v2_ref_valid_self_alias_ptr`: `refValidInMem` seeds the
+owned-buffer visited list with `[aid]`, rejecting self-aliasing `&mut Vec<u64>`,
+`&Vec<u64>`, `&mut Box<u64>`, and `&Box<u64>` while still accepting distinct
+allocations and zero-capacity handles. -/
+theorem refute_bytes_v2_ref_valid_self_alias_ptr :
+    refValidInMem selfAliasVecMem .mut (.vec (.int .i64 false))
+        (.ptr ⟨some 1, 0, .isize⟩) = .error .undefined ∧
+    refValidInMem selfAliasVecMem .shared (.vec (.int .i64 false))
+        (.ptr ⟨some 1, 0, .isize⟩) = .error .undefined ∧
+    refValidInMem selfAliasBoxMem .mut (.box (.int .i64 false))
+        (.ptr ⟨some 1, 0, .isize⟩) = .error .undefined ∧
+    refValidInMem selfAliasBoxMem .shared (.box (.int .i64 false))
+        (.ptr ⟨some 1, 0, .isize⟩) = .error .undefined ∧
+    refValidInMem distinctAndZeroCapVecMem .mut (.vec (.int .i64 false))
+        (.ptr ⟨some 1, 0, .isize⟩) = .ok () ∧
+    refValidInMem distinctAndZeroCapVecMem .mut (.vec (.int .i64 false))
+        (.ptr ⟨some 3, 0, .isize⟩) = .ok () :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+/-- Guard `bytes_v2_ref_valid_self_alias_slice`: `refValidInMem` seeds the
+slice owned-buffer walk with `[a.allocId]`, rejecting `&mut [Vec<u64>]`,
+`&[Vec<u64>]`, and `&mut [Box<u64>]` whose element buffer aliases the slice's
+own backing allocation, while still accepting distinct-allocation slices. -/
+theorem refute_bytes_v2_ref_valid_self_alias_slice :
+    refValidInMem selfAliasVecMem .mut (.slice (.vec (.int .i64 false)))
+        (.slicePtr ⟨some 1, 0, .isize⟩ 1) = .error .undefined ∧
+    refValidInMem selfAliasVecMem .shared (.slice (.vec (.int .i64 false)))
+        (.slicePtr ⟨some 1, 0, .isize⟩ 1) = .error .undefined ∧
+    refValidInMem selfAliasBoxMem .mut (.slice (.box (.int .i64 false)))
+        (.slicePtr ⟨some 1, 0, .isize⟩ 1) = .error .undefined ∧
+    refValidInMem distinctAndZeroCapVecMem .mut (.slice (.vec (.int .i64 false)))
+        (.slicePtr ⟨some 1, 0, .isize⟩ 1) = .ok () :=
+  ⟨rfl, rfl, rfl, rfl⟩
+
+/-- Guard `bytes_v2_ptr_valid_self_alias_nested`: `ptrValidInMemFromV2` seeds
+the owned-buffer visited list with `aid :: outerVis`, rejecting self-aliasing
+`& &mut Vec<u64>` and `&&Box<u64>` while still accepting distinct-allocation
+nested references. -/
+theorem refute_bytes_v2_ptr_valid_self_alias_nested :
+    refValidInMem nestedSelfAliasVecMem .shared
+        (.ref .mut (.vec (.int .i64 false))) (.ptr ⟨some 2, 0, .isize⟩) =
+      .error .undefined ∧
+    refValidInMem nestedSelfAliasBoxMem .shared
+        (.ref .shared (.box (.int .i64 false))) (.ptr ⟨some 2, 0, .isize⟩) =
+      .error .undefined ∧
+    ptrValidInMemFromV2 selfAliasVecMem true [] (.vec (.int .i64 false))
+        ⟨some 1, 0, .isize⟩ = .error .undefined ∧
+    refValidInMem distinctAndZeroCapVecMem .shared
+        (.ref .mut (.vec (.int .i64 false))) (.ptr ⟨some 4, 0, .isize⟩) =
+      .ok () :=
+  ⟨rfl, rfl, rfl, rfl⟩
+
+/-- Memory forming a 2-cycle across a two-level `& &mut Vec<u64>`:
+allocation 2 holds `&mut Vec<u64>` pointing to allocation 1, and allocation 1
+holds a `Vec<u64>` handle (`cap = len = 1`) whose owned heap buffer points back
+to allocation 2. -/
+noncomputable def nestedTwoCycleVecMem : MemoryState := {
+  allocations := [
+    { allocId := 1
+      alignLog2 := 3
+      mutability := .mut
+      bytes := encodeVecHandleV2 profileV2TargetEndian ⟨some 2, 0, .isize⟩ 1 1
+      live := true },
+    { allocId := 2
+      alignLog2 := 3
+      mutability := .mut
+      bytes := List.replicate 8 (.init 0 (some 1))
+      live := true }
+  ]
+  nextAllocId := 3
+}
+
+/-- Guard `bytes_v2_ref_valid_nested_outer_alias`: `refValidInMem` forwards the
+outer reference allocation `[aid]` into `ptrValidInMemFromV2`, rejecting a
+2-cycle where the inner `Vec<u64>` owns the outer reference's allocation while
+accepting distinct-allocation `& &mut Vec<u64>`. -/
+theorem refute_bytes_v2_ref_valid_nested_outer_alias :
+    refValidInMem nestedTwoCycleVecMem .shared
+        (.ref .mut (.vec (.int .i64 false))) (.ptr ⟨some 2, 0, .isize⟩) =
+      .error .undefined ∧
+    refValidInMem distinctAndZeroCapVecMem .shared
+        (.ref .mut (.vec (.int .i64 false))) (.ptr ⟨some 4, 0, .isize⟩) =
+      .ok () :=
+  ⟨rfl, rfl⟩
+
+/-- Memory where allocation 1 holds a `Vec<u8>` handle (`cap = len = 1`) whose
+buffer is allocation 2, and allocation 3 holds a disjoint `u8` byte. -/
+noncomputable def crossArgVecMem : MemoryState := {
+  allocations := [
+    { allocId := 1
+      alignLog2 := 3
+      mutability := .mut
+      bytes := encodeVecHandleV2 profileV2TargetEndian ⟨some 2, 0, .isize⟩ 1 1
+      live := true },
+    { allocId := 2
+      alignLog2 := 0
+      mutability := .mut
+      bytes := [.init 99 none]
+      live := true },
+    { allocId := 3
+      alignLog2 := 0
+      mutability := .mut
+      bytes := [.init 7 none]
+      live := true }
+  ]
+  nextAllocId := 4
+}
+
+/-- Guard `bytes_v2_nested_spans_ref_ptr`: `valueAccessSpansList` traverses
+owned buffers behind `.ref` pointer arguments, rejecting `(&mut Vec<u8>, &[u8])`
+and `(&Vec<u8>, &mut [u8])` when the slice aliases the `Vec`'s buffer, while
+accepting disjoint arguments. -/
+theorem refute_bytes_v2_nested_spans_ref_ptr :
+    let u8Ty : MirTy := .int .i8 false
+    spansPairwiseDisjoint
+      (valueAccessSpansList crossArgVecMem
+        [.ref .mut (.vec u8Ty), .ref .shared (.slice u8Ty)]
+        [.ptr ⟨some 1, 0, .isize⟩, .slicePtr ⟨some 2, 0, .isize⟩ 1]) = false ∧
+    spansPairwiseDisjoint
+      (valueAccessSpansList crossArgVecMem
+        [.ref .shared (.vec u8Ty), .ref .mut (.slice u8Ty)]
+        [.ptr ⟨some 1, 0, .isize⟩, .slicePtr ⟨some 2, 0, .isize⟩ 1]) = false ∧
+    spansPairwiseDisjoint
+      (valueAccessSpansList crossArgVecMem
+        [.ref .mut (.vec u8Ty), .ref .shared (.slice u8Ty)]
+        [.ptr ⟨some 1, 0, .isize⟩, .slicePtr ⟨some 3, 0, .isize⟩ 1]) = true :=
+  ⟨rfl, rfl, rfl⟩
+
+/-- Guard `bytes_v2_nested_spans_ref_slice`: `valueAccessSpansList` traverses
+owned buffers behind `.ref` slice elements, rejecting `(&mut [Vec<u8>], &[u8])`
+when the second slice aliases an element's buffer, while accepting disjoint
+slices and safe shared `(&[Vec<u8>], &[u8])`. -/
+theorem refute_bytes_v2_nested_spans_ref_slice :
+    let u8Ty : MirTy := .int .i8 false
+    spansPairwiseDisjoint
+      (valueAccessSpansList crossArgVecMem
+        [.ref .mut (.slice (.vec u8Ty)), .ref .shared (.slice u8Ty)]
+        [.slicePtr ⟨some 1, 0, .isize⟩ 1, .slicePtr ⟨some 2, 0, .isize⟩ 1]) =
+      false ∧
+    spansPairwiseDisjoint
+      (valueAccessSpansList crossArgVecMem
+        [.ref .shared (.slice (.vec u8Ty)), .ref .shared (.slice u8Ty)]
+        [.slicePtr ⟨some 1, 0, .isize⟩ 1, .slicePtr ⟨some 2, 0, .isize⟩ 1]) =
+      true ∧
+    spansPairwiseDisjoint
+      (valueAccessSpansList crossArgVecMem
+        [.ref .mut (.slice (.vec u8Ty)), .ref .shared (.slice u8Ty)]
+        [.slicePtr ⟨some 1, 0, .isize⟩ 1, .slicePtr ⟨some 3, 0, .isize⟩ 1]) =
+      true :=
+  ⟨rfl, rfl, rfl⟩
+
+/-- Guard `bytes_v2_nested_spans_ref_mut_narrow`: shared `&Vec<u8>` emits a
+shared buffer span (not mutable), so safe Rust `(&Vec<u8>, &[u8])` and
+`(&Vec<u8>, &Vec<u8>)` remain disjoint-admissible. -/
+theorem refute_bytes_v2_nested_spans_ref_mut_narrow :
+    let u8Ty : MirTy := .int .i8 false
+    spansPairwiseDisjoint
+      (valueAccessSpansList crossArgVecMem
+        [.ref .shared (.vec u8Ty), .ref .shared (.slice u8Ty)]
+        [.ptr ⟨some 1, 0, .isize⟩, .slicePtr ⟨some 2, 0, .isize⟩ 1]) = true ∧
+    spansPairwiseDisjoint
+      (valueAccessSpansList crossArgVecMem
+        [.ref .shared (.vec u8Ty), .ref .shared (.vec u8Ty)]
+        [.ptr ⟨some 1, 0, .isize⟩, .ptr ⟨some 1, 0, .isize⟩]) = true :=
+  ⟨rfl, rfl⟩
+
 end GuardMutation

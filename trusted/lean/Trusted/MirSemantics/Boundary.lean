@@ -368,10 +368,12 @@ noncomputable def SatisfiesPostV2 (p : Program) (q : Query)
    (`Vec`, `Box`, or self-recursive struct) passed at entry obeys
    `refsValidInMemList` (reference validity plus initialized, `decodeValV2`
    pointee bytes, narrowing quantification for unsafe callers over uninit
-   memory, plus owned-buffer validity and duplicate/cycle rejection via
-   `ownedValidInMem`) and pairwise disjointness across mutable borrows and
-   by-value owned heap buffers including nested buffers (`valueAccessSpansList`
-   and `spansPairwiseDisjoint`), while raw pointers remain unconstrained (so
+   memory, plus owned-buffer validity and handle/buffer self-alias and cycle
+   rejection via `ownedValidInMem` and `recOwnedValidFromV2`) and pairwise
+   disjointness across mutable borrows and owned heap buffers — both by-value
+   (including nested buffers) and reachable behind reference arguments with
+   mutability narrowed by reference mutability (`valueAccessSpansList` and
+   `spansPairwiseDisjoint`), while raw pointers remain unconstrained (so
    unsafe functions must explicitly discharge raw pointer safety in
    `SpecsV2.safety`).
 

@@ -886,9 +886,6 @@ fn run_batch_main<Out: std::io::Write + Send, ErrOut: std::io::Write + Send>(
 
 const FAST_CHECK_EXIT_CODE: u8 = 3;
 
-// FIXME: Interim honest receipt disclosure pending handle/buffer and
-// cross-argument disjointness enforcement for buffers behind references in
-// `ValidEntryArgsV2` (`Trusted/MirSemantics/Bytes.lean`).
 const PROFILE_V2_SEMANTICS_ASSUMPTION: &str = "\
     experimental Profile v2 MIR semantics: caller memory, single-level \
     references and raw pointers, little-endian byte order, and no \
@@ -914,14 +911,16 @@ const PROFILE_V2_SEMANTICS_ASSUMPTION: &str = "\
     initialized and valid, a Box pointee is initialized and valid, and \
     an empty or zero-sized buffer pointer is aligned and, if it carries \
     provenance, points into a live allocation), every heap buffer owned \
-    by a by-value argument is assumed disjoint from every other \
-    reference or owned-buffer argument span (enforced at entry), \
-    whereas heap buffers reachable through a reference argument \
-    (including nested Vec/Box buffers and self-recursive struct \
-    chains) are not yet excluded from aliasing their own handle or \
-    another argument by \
-    ValidEntryArgsV2 (so self-aliasing and cross-aliasing caller states \
-    remain quantified over at entry rather than assumed disjoint), and \
+    by a by-value argument or reachable through a mutable reference \
+    argument (including nested Vec/Box buffers and self-recursive \
+    struct chains) is assumed disjoint from its own reference handle \
+    allocation (via refValidInMem/ptrValidInMemFromV2) and from every other \
+    reference or owned-buffer argument span (enforced by \
+    ValidEntryArgsV2 via valueAccessSpans), and every heap buffer \
+    reachable through a shared reference argument is assumed disjoint \
+    from its own reference handle allocation and from every mutable \
+    reference or owned-buffer argument span (while permitting safe \
+    shared aliasing), and \
     under panic=abort the caller memory that post-abort conditions see \
     omits heap buffers that the call allocated, so results say nothing \
     about calls that pass references to uninitialized, invalid, or \
@@ -6720,10 +6719,6 @@ fn run_inner<Out: std::io::Write + Send, ErrOut: std::io::Write + Send>(
     // disjoint when mutable, for safe and `unsafe` functions alike. Rust's
     // language validity invariant is weaker for references passed to an
     // `unsafe fn`, so the receipt states this narrowing explicitly.
-    //
-    // FIXME: Interim honest receipt disclosure pending handle/buffer and
-    // cross-argument disjointness enforcement for buffers behind references
-    // in `ValidEntryArgsV2` (`Trusted/MirSemantics/Bytes.lean`).
     let semantics_assumption = if profile_v2 {
         PROFILE_V2_SEMANTICS_ASSUMPTION
     } else {
@@ -10471,21 +10466,18 @@ mod tests {
     fn profile_v2_receipt_assumption_states_ref_buffer_aliasing_honestly() {
         assert!(
             PROFILE_V2_SEMANTICS_ASSUMPTION.contains(
-                "assumed disjoint from every other reference or owned-buffer argument span"
+                "assumed disjoint from its own reference handle allocation (via refValidInMem/ptrValidInMemFromV2) and from every other reference or owned-buffer argument span (enforced by ValidEntryArgsV2 via valueAccessSpans)"
             ),
             "{PROFILE_V2_SEMANTICS_ASSUMPTION}"
         );
         assert!(
-            PROFILE_V2_SEMANTICS_ASSUMPTION.contains("not yet excluded from aliasing"),
+            PROFILE_V2_SEMANTICS_ASSUMPTION.contains(
+                "reachable through a shared reference argument is assumed disjoint from its own reference handle allocation and from every mutable reference or owned-buffer argument span"
+            ),
             "{PROFILE_V2_SEMANTICS_ASSUMPTION}"
         );
         assert!(
-            PROFILE_V2_SEMANTICS_ASSUMPTION
-                .contains("remain quantified over at entry rather than assumed disjoint"),
-            "{PROFILE_V2_SEMANTICS_ASSUMPTION}"
-        );
-        assert!(
-            !PROFILE_V2_SEMANTICS_ASSUMPTION.contains("is assumed disjoint from its handle"),
+            !PROFILE_V2_SEMANTICS_ASSUMPTION.contains("not yet excluded from aliasing"),
             "{PROFILE_V2_SEMANTICS_ASSUMPTION}"
         );
     }

@@ -87,7 +87,9 @@ guard_id = "bytes_v2_ref_valid_nested_inner"
 target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
 target_module = "Trusted/MirSemantics/Bytes"
 description = "refValidInMem checks the inner reference of a `&&T`"
-anchor = "              ptrValidInMemV2 m (Mutability.beq innerMut .mut) innerPt innerP"
+anchor = """
+              ptrValidInMemFromV2 m (Mutability.beq innerMut .mut) [aid]
+                innerPt innerP"""
 replacement = "              (Except.ok () : Except FaultKind Unit)"
 fixture_module = "StepRefutations"
 theorem_name = "refute_bytes_v2_ref_valid_nested_inner"
@@ -126,8 +128,12 @@ guard_id = "bytes_v2_ref_valid_nested_inner_mut_checked"
 target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
 target_module = "Trusted/MirSemantics/Bytes"
 description = "refValidInMem applies the mutable-allocation check to an inner `&mut T`"
-anchor = "              ptrValidInMemV2 m (Mutability.beq innerMut .mut) innerPt innerP"
-replacement = "              ptrValidInMemV2 m false innerPt innerP"
+anchor = """
+              ptrValidInMemFromV2 m (Mutability.beq innerMut .mut) [aid]
+                innerPt innerP"""
+replacement = """
+              ptrValidInMemFromV2 m false [aid]
+                innerPt innerP"""
 fixture_module = "StepRefutations"
 theorem_name = "refute_bytes_v2_ref_valid_nested_inner_mut_checked"
 
@@ -136,8 +142,12 @@ guard_id = "bytes_v2_ref_valid_nested_inner_mut_heap"
 target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
 target_module = "Trusted/MirSemantics/Bytes"
 description = "refValidInMem requires the inner `&mut T` of a `& &mut T` to own mutable heap buffers"
-anchor = "            | .ok (some decVal) => ownedValidInMem m isMut pointee decVal"
-replacement = "            | .ok (some decVal) => ownedValidInMem m false pointee decVal"
+anchor = """
+            | .ok (some decVal) =>
+              recOwnedValidFromV2 m isMut (aid :: outerVis) pointee decVal"""
+replacement = """
+            | .ok (some decVal) =>
+              recOwnedValidFromV2 m false (aid :: outerVis) pointee decVal"""
 fixture_module = "StepRefutations"
 theorem_name = "refute_bytes_v2_ref_valid_nested_inner_mut_heap"
 
@@ -641,7 +651,7 @@ guard_id = "bytes_ref_pointee_owned_validated"
 target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
 target_module = "Trusted/MirSemantics/Bytes"
 description = "refValidInMem validates buffers owned by a reference pointee"
-anchor = "                ownedValidInMem m (Mutability.beq reqMut .mut) pointee decVal"
+anchor = "                recOwnedValidFromV2 m (Mutability.beq reqMut .mut) [aid] pointee decVal"
 replacement = "                .ok ()"
 fixture_module = "BytesRefutations"
 theorem_name = "refute_bytes_ref_pointee_owned_validated"
@@ -656,7 +666,7 @@ anchor = """
                             (fun vis v =>
                               recOwnedValidAtV2 m isMut
                                 (m.allocations.length + 2) vis elem v)
-                            [] vs with
+                            [a.allocId] vs with
                         | .ok _ => .ok ()
                         | .error k => .error k"""
 replacement = "                        .ok ()"
@@ -885,7 +895,7 @@ target_module = "Trusted/MirSemantics/Bytes"
 description = "nestedOwnedWalkSpansV2 walks .adtEnum variants to collect depth>=2 heap spans"
 anchor = """
     | .adtEnum _ vs, .adtVal i p =>
-      nestedOwnedWalkSpansNthV2 m heapRec inHeap self p i vs"""
+      nestedOwnedWalkSpansNthV2 m heapRec inHeap isMut self p i vs"""
 replacement = "    | .adtEnum _ _, _ => []"
 fixture_module = "BytesRefutations"
 theorem_name = "refute_bytes_adt_nested_owned_spans"
@@ -1376,4 +1386,112 @@ replacement = """
           .error .undefined"""
 fixture_module = "BytesRefutations"
 theorem_name = "refute_bytes_v2_owned_zst_vec_cap_high_bit"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "bytes_v2_ref_valid_self_alias_ptr"
+target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
+target_module = "Trusted/MirSemantics/Bytes"
+description = "refValidInMem seeds the owned-buffer visited list with [aid] so a referenced Vec/Box cannot own its own handle allocation"
+anchor = "                recOwnedValidFromV2 m (Mutability.beq reqMut .mut) [aid] pointee decVal"
+replacement = "                recOwnedValidFromV2 m (Mutability.beq reqMut .mut) [] pointee decVal"
+fixture_module = "BytesRefutations"
+theorem_name = "refute_bytes_v2_ref_valid_self_alias_ptr"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "bytes_v2_ref_valid_self_alias_slice"
+target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
+target_module = "Trusted/MirSemantics/Bytes"
+description = "refValidInMem seeds the slice owned-buffer walk with [a.allocId] so slice elements cannot own the slice backing allocation"
+anchor = """
+                        match recAllValsV2
+                            (fun vis v =>
+                              recOwnedValidAtV2 m isMut
+                                (m.allocations.length + 2) vis elem v)
+                            [a.allocId] vs with"""
+replacement = """
+                        match recAllValsV2
+                            (fun vis v =>
+                              recOwnedValidAtV2 m isMut
+                                (m.allocations.length + 2) vis elem v)
+                            [] vs with"""
+fixture_module = "BytesRefutations"
+theorem_name = "refute_bytes_v2_ref_valid_self_alias_slice"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "bytes_v2_ptr_valid_self_alias_nested"
+target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
+target_module = "Trusted/MirSemantics/Bytes"
+description = "ptrValidInMemFromV2 seeds the owned-buffer visited list with aid :: outerVis so an inner &&T / & &mut T pointee cannot own its own handle allocation"
+anchor = """
+            | .ok (some decVal) =>
+              recOwnedValidFromV2 m isMut (aid :: outerVis) pointee decVal"""
+replacement = """
+            | .ok (some decVal) =>
+              recOwnedValidFromV2 m isMut outerVis pointee decVal"""
+fixture_module = "BytesRefutations"
+theorem_name = "refute_bytes_v2_ptr_valid_self_alias_nested"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "bytes_v2_ref_valid_nested_outer_alias"
+target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
+target_module = "Trusted/MirSemantics/Bytes"
+description = "refValidInMem passes [aid] into ptrValidInMemFromV2 so a two-level &&T / & &mut T pointee cannot own the outer reference allocation in a 2-cycle"
+anchor = """
+              ptrValidInMemFromV2 m (Mutability.beq innerMut .mut) [aid]
+                innerPt innerP"""
+replacement = """
+              ptrValidInMemFromV2 m (Mutability.beq innerMut .mut) []
+                innerPt innerP"""
+fixture_module = "BytesRefutations"
+theorem_name = "refute_bytes_v2_ref_valid_nested_outer_alias"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "bytes_v2_nested_spans_ref_ptr"
+target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
+target_module = "Trusted/MirSemantics/Bytes"
+description = "nestedOwnedRefSpansV2 traverses .ref pointer pointees so valueAccessSpansList rejects cross-argument aliasing with heap buffers behind references"
+anchor = """
+          | .ok (some decVal) =>
+            let refMut := isMut && Mutability.beq reqMut .mut
+            heapRec refMut pt decVal"""
+replacement = """
+          | .ok (some _) => []"""
+fixture_module = "BytesRefutations"
+theorem_name = "refute_bytes_v2_nested_spans_ref_ptr"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "bytes_v2_nested_spans_ref_slice"
+target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
+target_module = "Trusted/MirSemantics/Bytes"
+description = "nestedOwnedRefSpansV2 traverses .ref slice elements so valueAccessSpansList rejects cross-argument aliasing with heap buffers behind slice references"
+anchor = """
+            | .ok vs =>
+              let refMut := isMut && Mutability.beq reqMut .mut
+              collectValSpansV2 (heapRec refMut elem) vs"""
+replacement = """
+            | .ok _ => []"""
+fixture_module = "BytesRefutations"
+theorem_name = "refute_bytes_v2_nested_spans_ref_slice"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "bytes_v2_nested_spans_ref_mut_narrow"
+target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
+target_module = "Trusted/MirSemantics/Bytes"
+description = "nestedOwnedRefSpansV2 narrows mutability behind shared references so safe shared aliasing (&Vec<T>, &[T]) remains admitted"
+anchor = """
+          | .ok (some decVal) =>
+            let refMut := isMut && Mutability.beq reqMut .mut
+            heapRec refMut pt decVal"""
+replacement = """
+          | .ok (some decVal) =>
+            heapRec isMut pt decVal"""
+fixture_module = "BytesRefutations"
+theorem_name = "refute_bytes_v2_nested_spans_ref_mut_narrow"
 needs_wf_helper = false

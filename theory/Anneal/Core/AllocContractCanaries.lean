@@ -2594,6 +2594,126 @@ theorem canary_zst_vec_cap_boundary_values :
         (UInt64.ofNat (isizeMaxBytes - 1)) 0)))) :=
   ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
+/-- Negative and positive controls for reference handle/buffer self-aliasing:
+`refValidInMem`, `ptrValidInMemFromV2`, `readVecFromRef`, and `readBoxFromRef`
+reject `&mut Vec<u64>`, `&Vec<u64>`, `&mut Box<u64>`, `&Box<u64>`,
+`&mut [Vec<u64>]`, and `& &mut Vec<u64>` whose owned positive-byte buffer
+aliases the handle's own allocation, while accepting distinct allocations and
+zero-capacity (`cap = 0`) handles. -/
+theorem canary_ref_self_aliasing_vec_box_rejected :
+    let u64Ty : MirTy := .int .i64 false
+    let selfVecMem : MemoryState := {
+      allocations := [
+        { allocId := 1, alignLog2 := 3, mutability := .mut,
+          bytes := encodeVecHandleV2 profileV2TargetEndian
+            ⟨some 1, 0, .isize⟩ 3 3,
+          live := true }
+      ]
+      nextAllocId := 2
+    }
+    let selfBoxMem : MemoryState := {
+      allocations := [
+        { allocId := 1, alignLog2 := 3, mutability := .mut,
+          bytes := List.replicate 8 (.init 0 (some 1)),
+          live := true }
+      ]
+      nextAllocId := 2
+    }
+    let twoCycleNestedVecMem : MemoryState := {
+      allocations := [
+        { allocId := 1, alignLog2 := 3, mutability := .mut,
+          bytes := encodeVecHandleV2 profileV2TargetEndian
+            ⟨some 2, 0, .isize⟩ 1 1,
+          live := true },
+        { allocId := 2, alignLog2 := 3, mutability := .mut,
+          bytes := List.replicate 8 (.init 0 (some 1)),
+          live := true }
+      ]
+      nextAllocId := 3
+    }
+    let okVecMem : MemoryState := {
+      allocations := [
+        { allocId := 1, alignLog2 := 3, mutability := .mut,
+          bytes := encodeVecHandleV2 profileV2TargetEndian
+            ⟨some 2, 0, .isize⟩ 1 1,
+          live := true },
+        { allocId := 2, alignLog2 := 3, mutability := .mut,
+          bytes := List.replicate 8 (.init 7 none),
+          live := true },
+        { allocId := 3, alignLog2 := 3, mutability := .mut,
+          bytes := encodeVecHandleV2 profileV2TargetEndian
+            ⟨some 3, 0, .isize⟩ 0 0,
+          live := true }
+      ]
+      nextAllocId := 4
+    }
+    refValidInMem selfVecMem .mut (.vec u64Ty)
+        (.ptr ⟨some 1, 0, .isize⟩) = .error .undefined ∧
+    refValidInMem selfVecMem .shared (.vec u64Ty)
+        (.ptr ⟨some 1, 0, .isize⟩) = .error .undefined ∧
+    refValidInMem selfVecMem .mut (.slice (.vec u64Ty))
+        (.slicePtr ⟨some 1, 0, .isize⟩ 1) = .error .undefined ∧
+    readVecFromRef selfVecMem true u64Ty
+        ⟨some 1, 0, .isize⟩ = .error .undefined ∧
+    refValidInMem selfBoxMem .mut (.box u64Ty)
+        (.ptr ⟨some 1, 0, .isize⟩) = .error .undefined ∧
+    refValidInMem selfBoxMem .shared (.box u64Ty)
+        (.ptr ⟨some 1, 0, .isize⟩) = .error .undefined ∧
+    readBoxFromRef selfBoxMem true u64Ty
+        ⟨some 1, 0, .isize⟩ = .error .undefined ∧
+    ptrValidInMemFromV2 selfVecMem true [] (.vec u64Ty)
+        ⟨some 1, 0, .isize⟩ = .error .undefined ∧
+    refValidInMem twoCycleNestedVecMem .shared (.ref .mut (.vec u64Ty))
+        (.ptr ⟨some 2, 0, .isize⟩) = .error .undefined ∧
+    refValidInMem okVecMem .mut (.vec u64Ty)
+        (.ptr ⟨some 1, 0, .isize⟩) = .ok () ∧
+    refValidInMem okVecMem .mut (.vec u64Ty)
+        (.ptr ⟨some 3, 0, .isize⟩) = .ok () :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+/-- Cross-argument aliasing controls for `valueAccessSpansList` behind
+references: `(&mut Vec<u8>, &[u8])`, `(&Vec<u8>, &mut [u8])`, and
+`(&mut [Vec<u8>], &[u8])` fail `spansPairwiseDisjoint` when the second argument
+points into the `Vec`'s heap buffer, while safe shared `(&Vec<u8>, &[u8])` and
+disjoint `(&mut Vec<u8>, &[u8])` remain admitted. -/
+theorem canary_ref_cross_arg_aliasing_vec_rejected :
+    let u8Ty : MirTy := .int .i8 false
+    let m : MemoryState := {
+      allocations := [
+        { allocId := 1, alignLog2 := 3, mutability := .mut,
+          bytes := encodeVecHandleV2 profileV2TargetEndian
+            ⟨some 2, 0, .isize⟩ 1 1,
+          live := true },
+        { allocId := 2, alignLog2 := 0, mutability := .mut,
+          bytes := [.init 99 none], live := true },
+        { allocId := 3, alignLog2 := 0, mutability := .mut,
+          bytes := [.init 7 none], live := true }
+      ]
+      nextAllocId := 4
+    }
+    spansPairwiseDisjoint
+      (valueAccessSpansList m
+        [.ref .mut (.vec u8Ty), .ref .shared (.slice u8Ty)]
+        [.ptr ⟨some 1, 0, .isize⟩, .slicePtr ⟨some 2, 0, .isize⟩ 1]) = false ∧
+    spansPairwiseDisjoint
+      (valueAccessSpansList m
+        [.ref .shared (.vec u8Ty), .ref .mut (.slice u8Ty)]
+        [.ptr ⟨some 1, 0, .isize⟩, .slicePtr ⟨some 2, 0, .isize⟩ 1]) = false ∧
+    spansPairwiseDisjoint
+      (valueAccessSpansList m
+        [.ref .mut (.slice (.vec u8Ty)), .ref .shared (.slice u8Ty)]
+        [.slicePtr ⟨some 1, 0, .isize⟩ 1, .slicePtr ⟨some 2, 0, .isize⟩ 1]) =
+      false ∧
+    spansPairwiseDisjoint
+      (valueAccessSpansList m
+        [.ref .shared (.vec u8Ty), .ref .shared (.slice u8Ty)]
+        [.ptr ⟨some 1, 0, .isize⟩, .slicePtr ⟨some 2, 0, .isize⟩ 1]) = true ∧
+    spansPairwiseDisjoint
+      (valueAccessSpansList m
+        [.ref .mut (.vec u8Ty), .ref .shared (.slice u8Ty)]
+        [.ptr ⟨some 1, 0, .isize⟩, .slicePtr ⟨some 3, 0, .isize⟩ 1]) = true :=
+  ⟨rfl, rfl, rfl, rfl, rfl⟩
+
 end Anneal.Core
 
 end
