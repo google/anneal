@@ -223,7 +223,7 @@
     },
     {
       "path": "theory/Anneal/MirWp/Execution.lean",
-      "sha256": "926b2e7c8f900bc9d8a3fa6ae0db2c55c7142c2cc188208a8c5fd4e2ed3d24fa"
+      "sha256": "d2f0b49ca5347ff8716282ee41b78b9875a939462eaab165085203574cb82caa"
     },
     {
       "path": "theory/Anneal/MirWp/LeBytesBridge.lean",
@@ -243,7 +243,7 @@
     },
     {
       "path": "theory/Anneal/MirWp/V2Memory.lean",
-      "sha256": "a59fb3fddba364dffa8cf894dc4299b3a673b1fd34ee6dce8f21d9f9c48ad620"
+      "sha256": "4c377a04c834f5dd118b2e8d3ef0e615efc0cc9256c31c3c3abec3e0ee4489f7"
     },
     {
       "path": "theory/Anneal/MirWp/V2ReturnMem.lean",
@@ -251,7 +251,7 @@
     },
     {
       "path": "theory/Anneal/MirWp/V2StepShield.lean",
-      "sha256": "2468272d46b49c5ca6e0676690d6a46cdba619f83f73597f33dcc9450b7b96c2"
+      "sha256": "5b426d9d146b76d65a0bb94a3a9005191e736e7350733f3e77255df2a47735d5"
     },
     {
       "path": "theory/Anneal/NatBitwise.lean",

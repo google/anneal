@@ -2062,6 +2062,486 @@ theorem checkValV2_isize_inv {v : Val}
     subst hW hS hs
     exact ⟨bits, rfl, hWf⟩
 
+/-- A `MirTy` that is neither a slice nor `str` has `isUnsizedTy ty = false`. -/
+theorem isUnsizedTy_eq_false_iff {ty : MirTy} :
+    isUnsizedTy ty = false ↔ (∀ elem, ty ≠ .slice elem) ∧ ty ≠ .str := by
+  constructor
+  · intro h
+    constructor
+    · intro elem hEq
+      subst hEq
+      cases h
+    · intro hEq
+      subst hEq
+      cases h
+  · intro ⟨hNonSlice, hNonStr⟩
+    cases ty with
+    | slice elem => exact absurd rfl (hNonSlice elem)
+    | str => exact absurd rfl hNonStr
+    | bool | int _ _ | unit | never | char | ordering | enum _ | tuple _
+    | ref _ _ | rawPtr _ _ | array _ _ | vec _ | box _ | rangeTo _
+    | rangeFrom _ | range _ | option _ | struct_ _ _ | recAdt _ _ | recSelf _
+    | adtEnum _ _ | unsupported => rfl
+
+/-- Exact inversion and introduction law for `checkValV2` at integer types. -/
+theorem checkValV2_int_iff {v : Val} {w : IntWidth} {s : Bool} :
+    checkValV2 v (.int w s) = true ↔
+      ∃ bits : BitVec 128,
+        v = .scalar ⟨w, s, bits⟩ ∧ truncateBits w bits = bits := by
+  constructor
+  · intro h
+    cases v with
+    | scalar sv => exact checkVal_int_iff.mp h
+    | bool _ | char _ | ordering _ | unit | enumVal _ _ | ptr _
+    | slicePtr _ _ | rangeTo _ | rangeFrom _ | tuple _ | array _
+    | bytes _ | range _ _ | vec _ _ _ | adtVal _ _ => cases h
+    | boxPtr _ o => cases o <;> cases h
+    | optionVal o => cases o <;> cases h
+  · intro ⟨bits, hv, hTrunc⟩
+    subst hv
+    exact checkVal_int_iff.mpr ⟨bits, rfl, hTrunc⟩
+
+/-- Exact inversion and introduction law for `checkValV2` at `.bool`. -/
+theorem checkValV2_bool_iff {v : Val} :
+    checkValV2 v .bool = true ↔ ∃ b : Bool, v = .bool b := by
+  constructor
+  · intro h
+    cases v with
+    | bool b => exact ⟨b, rfl⟩
+    | scalar _ | char _ | ordering _ | unit | enumVal _ _ | ptr _
+    | slicePtr _ _ | rangeTo _ | rangeFrom _ | tuple _ | array _
+    | bytes _ | range _ _ | vec _ _ _ | adtVal _ _ => cases h
+    | boxPtr _ o => cases o <;> cases h
+    | optionVal o => cases o <;> cases h
+  · intro ⟨b, hb⟩
+    subst hb
+    rfl
+
+/-- Exact characterization of `checkValV2` at reference types `&T` / `&mut T`,
+covering both thin pointers and fat slice / `&str` pointers. -/
+theorem checkValV2_ref_iff {v : Val} {reqMut : Mutability} {pt : MirTy} :
+    checkValV2 v (.ref reqMut pt) = true ↔
+      (isUnsizedTy pt = false ∧
+        ∃ p : PtrVal, v = .ptr p ∧ p.width = .isize) ∨
+      (((∃ elem, pt = .slice elem) ∨ (reqMut = .shared ∧ pt = .str)) ∧
+        ∃ p : PtrVal, ∃ len : UInt64,
+          v = .slicePtr p len ∧ p.width = .isize) := by
+  constructor
+  · intro h
+    cases v with
+    | ptr p =>
+      change (!isUnsizedTy pt && IntWidth.beq p.width .isize) = true at h
+      cases hU : isUnsizedTy pt with
+      | true => rw [hU] at h; cases h
+      | false =>
+        rw [hU] at h
+        exact Or.inl ⟨rfl, p, rfl, IntWidth.beq_iff.mp h⟩
+    | slicePtr p len =>
+      cases pt with
+      | slice elem =>
+        exact Or.inr ⟨Or.inl ⟨elem, rfl⟩, p, len, rfl, IntWidth.beq_iff.mp h⟩
+      | str =>
+        cases reqMut with
+        | «mut» => cases h
+        | shared =>
+          exact Or.inr ⟨Or.inr ⟨rfl, rfl⟩, p, len, rfl, IntWidth.beq_iff.mp h⟩
+      | bool | int _ _ | unit | never | char | ordering | enum _ | tuple _
+      | ref _ _ | rawPtr _ _ | array _ _ | vec _ | box _ | rangeTo _
+      | rangeFrom _ | range _ | option _ | struct_ _ _ | recAdt _ _
+      | recSelf _ | adtEnum _ _ | unsupported => cases h
+    | scalar _ | bool _ | char _ | ordering _ | unit | enumVal _ _
+    | rangeTo _ | rangeFrom _ | tuple _ | array _ | bytes _ | range _ _
+    | vec _ _ _ | adtVal _ _ => cases h
+    | boxPtr _ o => cases o <;> cases h
+    | optionVal o => cases o <;> cases h
+  · intro h
+    cases h with
+    | inl h1 =>
+      let ⟨hSized, p, hv, hW⟩ := h1
+      subst hv
+      change (!isUnsizedTy pt && IntWidth.beq p.width .isize) = true
+      rw [hSized, IntWidth.beq_iff.mpr hW]
+      rfl
+    | inr h2 =>
+      let ⟨hUnsized, p, len, hv, hW⟩ := h2
+      subst hv
+      cases hUnsized with
+      | inl hEl =>
+        let ⟨elem, he⟩ := hEl
+        subst he
+        exact IntWidth.beq_iff.mpr hW
+      | inr hSt =>
+        let ⟨hm, hs⟩ := hSt
+        subst hm hs
+        exact IntWidth.beq_iff.mpr hW
+
+/-- Exact characterization of `checkValV2` at raw pointer types `*const T` /
+`*mut T`, covering thin pointers and wide slice pointers. -/
+theorem checkValV2_rawPtr_iff {v : Val} {reqMut : Mutability} {pt : MirTy} :
+    checkValV2 v (.rawPtr reqMut pt) = true ↔
+      (isUnsizedTy pt = false ∧
+        ∃ p : PtrVal, v = .ptr p ∧ p.width = .isize) ∨
+      ((∃ elem, pt = .slice elem) ∧
+        ∃ p : PtrVal, ∃ len : UInt64,
+          v = .slicePtr p len ∧ p.width = .isize) := by
+  constructor
+  · intro h
+    cases v with
+    | ptr p =>
+      change (!isUnsizedTy pt && IntWidth.beq p.width .isize) = true at h
+      cases hU : isUnsizedTy pt with
+      | true => rw [hU] at h; cases h
+      | false =>
+        rw [hU] at h
+        exact Or.inl ⟨rfl, p, rfl, IntWidth.beq_iff.mp h⟩
+    | slicePtr p len =>
+      cases pt with
+      | slice elem =>
+        exact Or.inr ⟨⟨elem, rfl⟩, p, len, rfl, IntWidth.beq_iff.mp h⟩
+      | str | bool | int _ _ | unit | never | char | ordering | enum _
+      | tuple _ | ref _ _ | rawPtr _ _ | array _ _ | vec _ | box _
+      | rangeTo _ | rangeFrom _ | range _ | option _ | struct_ _ _
+      | recAdt _ _ | recSelf _ | adtEnum _ _ | unsupported => cases h
+    | scalar _ | bool _ | char _ | ordering _ | unit | enumVal _ _
+    | rangeTo _ | rangeFrom _ | tuple _ | array _ | bytes _ | range _ _
+    | vec _ _ _ | adtVal _ _ => cases h
+    | boxPtr _ o => cases o <;> cases h
+    | optionVal o => cases o <;> cases h
+  · intro h
+    cases h with
+    | inl h1 =>
+      let ⟨hSized, p, hv, hW⟩ := h1
+      subst hv
+      change (!isUnsizedTy pt && IntWidth.beq p.width .isize) = true
+      rw [hSized, IntWidth.beq_iff.mpr hW]
+      rfl
+    | inr h2 =>
+      let ⟨⟨elem, he⟩, p, len, hv, hW⟩ := h2
+      subst he hv
+      exact IntWidth.beq_iff.mpr hW
+
+/-- Exact inversion and introduction law for `checkValV2` at sized references
+`&pt` / `&mut pt`, insulating callers from `Val` variants. -/
+theorem checkValV2_ref_sized_iff {v : Val} {reqMut : Mutability} {pt : MirTy}
+    (hSized : isUnsizedTy pt = false := by rfl) :
+    checkValV2 v (.ref reqMut pt) = true ↔
+      ∃ p : PtrVal, v = .ptr p ∧ p.width = .isize := by
+  rw [checkValV2_ref_iff]
+  constructor
+  · intro h
+    cases h with
+    | inl h1 => exact h1.2
+    | inr h2 =>
+      cases h2.1 with
+      | inl hEl =>
+        let ⟨_, hSl⟩ := hEl
+        subst hSl; cases hSized
+      | inr hSt =>
+        let ⟨_, hStr⟩ := hSt
+        subst hStr; cases hSized
+  · intro hp
+    exact Or.inl ⟨hSized, hp⟩
+
+/-- Exact inversion and introduction law for `checkValV2` at sized raw pointers
+`*const pt` / `*mut pt`. -/
+theorem checkValV2_rawPtr_sized_iff {v : Val} {reqMut : Mutability}
+    {pt : MirTy} (hSized : isUnsizedTy pt = false := by rfl) :
+    checkValV2 v (.rawPtr reqMut pt) = true ↔
+      ∃ p : PtrVal, v = .ptr p ∧ p.width = .isize := by
+  rw [checkValV2_rawPtr_iff]
+  constructor
+  · intro h
+    cases h with
+    | inl h1 => exact h1.2
+    | inr h2 =>
+      let ⟨_, hSl⟩ := h2.1
+      subst hSl; cases hSized
+  · intro hp
+    exact Or.inl ⟨hSized, hp⟩
+
+/-- Exact inversion and introduction law for `checkValV2` at slice references
+`&[elem]` / `&mut [elem]`. -/
+theorem checkValV2_slicePtr_iff {v : Val} {reqMut : Mutability}
+    {elem : MirTy} :
+    checkValV2 v (.ref reqMut (.slice elem)) = true ↔
+      ∃ p : PtrVal, ∃ len : UInt64,
+        v = .slicePtr p len ∧ p.width = .isize := by
+  rw [checkValV2_ref_iff]
+  constructor
+  · intro h
+    cases h with
+    | inl h1 => cases h1.1
+    | inr h2 => exact h2.2
+  · intro hp
+    exact Or.inr ⟨Or.inl ⟨elem, rfl⟩, hp⟩
+
+/-- Exact inversion and introduction law for `checkValV2` at `Vec<T>`. -/
+theorem checkValV2_vec_iff {v : Val} {elem : MirTy} :
+    checkValV2 v (.vec elem) = true ↔
+      ∃ p : PtrVal, ∃ cap len : UInt64,
+        v = .vec p cap len ∧ p.width = .isize := by
+  constructor
+  · intro h
+    cases v with
+    | vec p cap len =>
+      exact ⟨p, cap, len, rfl, IntWidth.beq_iff.mp h⟩
+    | scalar _ | bool _ | char _ | ordering _ | unit | enumVal _ _ | ptr _
+    | slicePtr _ _ | rangeTo _ | rangeFrom _ | tuple _ | array _
+    | bytes _ | range _ _ | adtVal _ _ => cases h
+    | boxPtr _ o => cases o <;> cases h
+    | optionVal o => cases o <;> cases h
+  · intro ⟨p, cap, len, hv, hW⟩
+    subst hv
+    exact IntWidth.beq_iff.mpr hW
+
+/-- Exact characterization of `checkValV2` at `Box<pt>`, covering both sized
+pointees and boxed slices `Box<[elem]>`. -/
+theorem checkValV2_box_iff {v : Val} {pt : MirTy} :
+    checkValV2 v (.box pt) = true ↔
+      (isUnsizedTy pt = false ∧
+        ∃ p : PtrVal, v = .boxPtr p none ∧ p.width = .isize) ∨
+      ((∃ elem, pt = .slice elem) ∧
+        ∃ p : PtrVal, ∃ len : UInt64,
+          v = .boxPtr p (some len) ∧ p.width = .isize) := by
+  constructor
+  · intro h
+    cases v with
+    | boxPtr p o =>
+      cases o with
+      | none =>
+        change (!isUnsizedTy pt && IntWidth.beq p.width .isize) = true at h
+        cases hU : isUnsizedTy pt with
+        | true => rw [hU] at h; cases h
+        | false =>
+          rw [hU] at h
+          exact Or.inl ⟨rfl, p, rfl, IntWidth.beq_iff.mp h⟩
+      | some len =>
+        cases pt with
+        | slice elem =>
+          exact Or.inr ⟨⟨elem, rfl⟩, p, len, rfl, IntWidth.beq_iff.mp h⟩
+        | str | bool | int _ _ | unit | never | char | ordering | enum _
+        | tuple _ | ref _ _ | rawPtr _ _ | array _ _ | vec _ | box _
+        | rangeTo _ | rangeFrom _ | range _ | option _ | struct_ _ _
+        | recAdt _ _ | recSelf _ | adtEnum _ _ | unsupported => cases h
+    | scalar _ | bool _ | char _ | ordering _ | unit | enumVal _ _ | ptr _
+    | slicePtr _ _ | rangeTo _ | rangeFrom _ | tuple _ | array _
+    | bytes _ | range _ _ | vec _ _ _ | adtVal _ _ => cases h
+    | optionVal o => cases o <;> cases h
+  · intro h
+    cases h with
+    | inl h1 =>
+      let ⟨hSized, p, hv, hW⟩ := h1
+      subst hv
+      change (!isUnsizedTy pt && IntWidth.beq p.width .isize) = true
+      rw [hSized, IntWidth.beq_iff.mpr hW]
+      rfl
+    | inr h2 =>
+      let ⟨⟨elem, he⟩, p, len, hv, hW⟩ := h2
+      subst he hv
+      exact IntWidth.beq_iff.mpr hW
+
+/-- Exact inversion and introduction law for `checkValV2` at sized `Box<pt>`,
+insulating proofs from `Val.boxPtr`'s nested `Option UInt64` payload. -/
+theorem checkValV2_boxPtr_iff {v : Val} {pt : MirTy}
+    (hSized : isUnsizedTy pt = false := by rfl) :
+    checkValV2 v (.box pt) = true ↔
+      ∃ p : PtrVal, v = .boxPtr p none ∧ p.width = .isize := by
+  rw [checkValV2_box_iff]
+  constructor
+  · intro h
+    cases h with
+    | inl h1 => exact h1.2
+    | inr h2 =>
+      let ⟨_, hSl⟩ := h2.1
+      subst hSl; cases hSized
+  · intro hp
+    exact Or.inl ⟨hSized, hp⟩
+
+/-- Exact inversion and introduction law for `checkValV2` at `Box<[elem]>`. -/
+theorem checkValV2_boxSlice_iff {v : Val} {elem : MirTy} :
+    checkValV2 v (.box (.slice elem)) = true ↔
+      ∃ p : PtrVal, ∃ len : UInt64,
+        v = .boxPtr p (some len) ∧ p.width = .isize := by
+  rw [checkValV2_box_iff]
+  constructor
+  · intro h
+    cases h with
+    | inl h1 => cases h1.1
+    | inr h2 => exact h2.2
+  · intro hp
+    exact Or.inr ⟨⟨elem, rfl⟩, hp⟩
+
+/-- Exact inversion and introduction law for `checkValV2` at `Option<inner>`. -/
+theorem checkValV2_option_iff {v : Val} {inner : MirTy} :
+    checkValV2 v (.option inner) = true ↔
+      v = .optionVal none ∨
+        ∃ w : Val, v = .optionVal (some w) ∧ checkValV2 w inner = true := by
+  constructor
+  · intro h
+    cases v with
+    | optionVal o =>
+      cases o with
+      | none => exact Or.inl rfl
+      | some w => exact Or.inr ⟨w, rfl, h⟩
+    | scalar _ | bool _ | char _ | ordering _ | unit | enumVal _ _ | ptr _
+    | slicePtr _ _ | rangeTo _ | rangeFrom _ | tuple _ | array _
+    | bytes _ | range _ _ | vec _ _ _ | adtVal _ _ => cases h
+    | boxPtr _ o => cases o <;> cases h
+  · intro h
+    cases h with
+    | inl hNone => subst hNone; rfl
+    | inr hSome =>
+      let ⟨w, hv, hw⟩ := hSome
+      subst hv
+      exact hw
+
+/-- Exact index-lookup characterization for `checkValV2Nth`. -/
+theorem checkValV2Nth_iff {p : Val} :
+    ∀ {i : Nat} {vs : List MirTy},
+      checkValV2Nth p i vs = true ↔
+        ∃ ty : MirTy, Trusted.MirSemantics.getElem? vs i = some ty ∧
+          checkValV2 p ty = true
+  | _, [] => by
+    constructor
+    · intro h; cases h
+    · intro ⟨_, hG, _⟩; cases hG
+  | 0, t :: _ => by
+    constructor
+    · intro h; exact ⟨t, rfl, h⟩
+    · intro ⟨ty, hG, hC⟩; cases hG; exact hC
+  | i + 1, _ :: ts => by
+    change checkValV2Nth p i ts = true ↔
+      ∃ ty : MirTy, Trusted.MirSemantics.getElem? ts i = some ty ∧
+        checkValV2 p ty = true
+    exact checkValV2Nth_iff (p := p) (i := i) (vs := ts)
+
+/-- Exact inversion and introduction law for `checkValV2` at payload enums
+`MirTy.adtEnum`. -/
+theorem checkValV2_adtEnum_iff {v : Val} {lay : AdtEnumLayout}
+    {vs : List MirTy} :
+    checkValV2 v (.adtEnum lay vs) = true ↔
+      ∃ i : Nat, ∃ p : Val,
+        v = .adtVal i p ∧ checkValV2Nth p i vs = true := by
+  constructor
+  · intro h
+    cases v with
+    | adtVal i p => exact ⟨i, p, rfl, h⟩
+    | scalar _ | bool _ | char _ | ordering _ | unit | enumVal _ _ | ptr _
+    | slicePtr _ _ | rangeTo _ | rangeFrom _ | tuple _ | array _
+    | bytes _ | range _ _ | vec _ _ _ => cases h
+    | boxPtr _ o => cases o <;> cases h
+    | optionVal o => cases o <;> cases h
+  · intro ⟨i, p, hv, hNth⟩
+    subst hv
+    exact hNth
+
+/-- Empty field/element-list equivalence for `checkValV2List`. -/
+theorem checkValV2List_nil_iff {vs : List Val} :
+    checkValV2List vs [] = true ↔ vs = [] := by
+  constructor
+  · intro h
+    cases vs with
+    | nil => rfl
+    | cons _ _ => cases h
+  · intro h
+    subst h
+    rfl
+
+/-- Cons-cell equivalence for `checkValV2List`. -/
+theorem checkValV2List_cons_iff {vs : List Val} {ty : MirTy}
+    {tys : List MirTy} :
+    checkValV2List vs (ty :: tys) = true ↔
+      ∃ v rest, vs = v :: rest ∧
+        checkValV2 v ty = true ∧ checkValV2List rest tys = true := by
+  constructor
+  · intro h
+    cases vs with
+    | nil => cases h
+    | cons v rest =>
+      dsimp only [checkValV2List] at h
+      cases hV : checkValV2 v ty with
+      | false => rw [hV] at h; cases h
+      | true =>
+        rw [hV] at h
+        exact ⟨v, rest, rfl, hV, h⟩
+  · intro ⟨v, rest, hEq, hV, hRest⟩
+    subst hEq
+    change (checkValV2 v ty && checkValV2List rest tys) = true
+    rw [hV, hRest]
+    rfl
+
+/-- Exact inversion and introduction law for `checkValV2` at tuples
+`MirTy.tuple`. -/
+theorem checkValV2_tuple_iff {v : Val} {ts : List MirTy} :
+    checkValV2 v (.tuple ts) = true ↔
+      ∃ vs : List Val, v = .tuple vs ∧ checkValV2List vs ts = true := by
+  constructor
+  · intro h
+    cases v with
+    | tuple vs => exact ⟨vs, rfl, h⟩
+    | scalar _ | bool _ | char _ | ordering _ | unit | enumVal _ _ | ptr _
+    | slicePtr _ _ | rangeTo _ | rangeFrom _ | array _
+    | bytes _ | range _ _ | vec _ _ _ | adtVal _ _ => cases h
+    | boxPtr _ o => cases o <;> cases h
+    | optionVal o => cases o <;> cases h
+  · intro ⟨vs, hv, hL⟩
+    subst hv
+    exact hL
+
+/-- Exact inversion and introduction law for `checkValV2` at structs
+`MirTy.struct_`. -/
+theorem checkValV2_struct_iff {v : Val} {lay : StructLayout}
+    {fs : List MirTy} :
+    checkValV2 v (.struct_ lay fs) = true ↔
+      ∃ vs : List Val, v = .tuple vs ∧ checkValV2List vs fs = true := by
+  constructor
+  · intro h
+    cases v with
+    | tuple vs => exact ⟨vs, rfl, h⟩
+    | scalar _ | bool _ | char _ | ordering _ | unit | enumVal _ _ | ptr _
+    | slicePtr _ _ | rangeTo _ | rangeFrom _ | array _
+    | bytes _ | range _ _ | vec _ _ _ | adtVal _ _ => cases h
+    | boxPtr _ o => cases o <;> cases h
+    | optionVal o => cases o <;> cases h
+  · intro ⟨vs, hv, hL⟩
+    subst hv
+    exact hL
+
+/-- Empty parameter-list equivalence for `checkArgsMatchV2`. -/
+theorem checkArgsMatchV2_nil_iff {args : List Val} :
+    checkArgsMatchV2 args [] = true ↔ args = [] := by
+  constructor
+  · intro h
+    cases args with
+    | nil => rfl
+    | cons _ _ => cases h
+  · intro h
+    subst h
+    rfl
+
+/-- Cons-cell equivalence for `checkArgsMatchV2`. -/
+theorem checkArgsMatchV2_cons_iff {args : List Val} {ty : MirTy}
+    {tys : List MirTy} :
+    checkArgsMatchV2 args (ty :: tys) = true ↔
+      ∃ v rest, args = v :: rest ∧
+        checkValV2 v ty = true ∧ checkArgsMatchV2 rest tys = true := by
+  constructor
+  · intro h
+    cases args with
+    | nil => cases h
+    | cons v rest =>
+      dsimp only [checkArgsMatchV2] at h
+      cases hV : checkValV2 v ty with
+      | false => rw [hV] at h; cases h
+      | true =>
+        rw [hV] at h
+        exact ⟨v, rest, rfl, hV, h⟩
+  · intro ⟨v, rest, hEq, hV, hRest⟩
+    subst hEq
+    change (checkValV2 v ty && checkArgsMatchV2 rest tys) = true
+    rw [hV, hRest]
+    rfl
+
 /-- Generic singleton inversion for `checkArgsMatchV2 args [t0] = true`. -/
 theorem checkArgsMatchV2_singleton_inv {args : List Val} {t0 : MirTy}
     (h : checkArgsMatchV2 args [t0] = true) :
@@ -3250,6 +3730,39 @@ theorem writePlaceV2_immediate_ok {bodyLocals : List MirTy}
   rw [resolvePlaceDestV2_local_ok]
   exact writePlaceDestV2_immediate_ok hCheck hSlot hSet
 
+/-- Writing a value to an unprojected local in `writePlaceV2` witnesses that
+the destination local slot exists and is live (`.dead` would fault). -/
+theorem writePlaceV2_local_live {bodyLocals : List MirTy}
+    {locals locals' : List LocalSlot} {mem mem' : MemoryState}
+    {dst : Place} {ty : MirTy} {val : Val}
+    (hEmp : dst.projection.isEmpty = true)
+    (hWr : writePlaceV2 bodyLocals locals mem dst ty val = .ok (locals', mem')) :
+    ∃ slot, Trusted.MirSemantics.getElem? locals dst.localId = some slot ∧
+      slot ≠ .dead := by
+  cases hP : dst.projection with
+  | cons _ _ => rw [hP] at hEmp; cases hEmp
+  | nil =>
+    have hRes : resolvePlaceDestV2 bodyLocals locals mem dst ty =
+        .ok (.local dst.localId) := by
+      unfold resolvePlaceDestV2
+      rw [hP]
+    unfold writePlaceV2 at hWr
+    rw [hRes] at hWr
+    dsimp only at hWr
+    unfold writePlaceDestV2 at hWr
+    cases hChk : checkValV2 val ty with
+    | false => rw [ite_bool_true (by rw [hChk]; rfl)] at hWr; cases hWr
+    | true =>
+      rw [ite_bool_false (by rw [hChk]; rfl)] at hWr
+      dsimp only at hWr
+      cases hSlot : Trusted.MirSemantics.getElem? locals dst.localId with
+      | none => rw [hSlot] at hWr; cases hWr
+      | some slot =>
+        cases slot with
+        | dead => rw [hSlot] at hWr; cases hWr
+        | immediate _ | indirect _ | partialTuple _ =>
+          exact ⟨_, rfl, by intro h; cases h⟩
+
 /-- Evaluate `CoreCallOp.sliceGetUncheckedRangeTo` on a `[u8]` slice. -/
 theorem execCoreCallOp_sliceGetUncheckedRangeTo_ok {m : MemoryState}
     {inMut outMut : Mutability} {p pOut : PtrVal} {len lenOut endOff : UInt64}
@@ -3478,6 +3991,36 @@ theorem hasEscapingRodataPtr_false_of_refsStay {cm : CallerMemory}
   unfold hasEscapingRodataPtr
   rw [ptrOrRefAllocIds_eq_refAllocIds_of_noRawPtr ty v hNoRaw]
   exact anyRodataAllocId_false_of_all_in_caller _ hStay
+
+/-- When `mem.allocations = cm.allocations`, no allocation id can identify a
+callee `.rodata` allocation. -/
+theorem isRodataAllocId_false_of_allocations_eq {cm : CallerMemory}
+    {mem : MemoryState} (hEq : mem.allocations = cm.allocations)
+    (aid : AllocId) :
+    isRodataAllocId cm mem aid = false := by
+  unfold isRodataAllocId
+  rw [hEq]
+  cases findAllocation aid cm.allocations <;> rfl
+
+/-- When `mem.allocations = cm.allocations`, no list of allocation ids contains
+a callee `.rodata` pointer. -/
+theorem anyRodataAllocId_false_of_allocations_eq {cm : CallerMemory}
+    {mem : MemoryState} (hEq : mem.allocations = cm.allocations) :
+    ∀ ids : List AllocId, anyRodataAllocId cm mem ids = false
+  | [] => rfl
+  | aid :: rest => by
+    unfold anyRodataAllocId
+    rw [isRodataAllocId_false_of_allocations_eq hEq aid,
+      anyRodataAllocId_false_of_allocations_eq hEq rest]
+    rfl
+
+/-- When `mem.allocations = cm.allocations`, no return value (including raw
+pointers) can carry an escaping callee `.rodata` pointer. -/
+theorem hasEscapingRodataPtr_false_of_allocations_eq {cm : CallerMemory}
+    {mem : MemoryState} (hEq : mem.allocations = cm.allocations)
+    (ty : MirTy) (v : Val) :
+    hasEscapingRodataPtr cm mem ty v = false :=
+  anyRodataAllocId_false_of_allocations_eq hEq _
 
 /-- Evaluate `TerminatorKind.return_` on an initialized immediate `_0` given an
 explicit non-escaping `.rodata` witness. -/

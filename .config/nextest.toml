@@ -90,6 +90,15 @@ filter = 'binary(batch_verify)'
 threads-required = 4
 slow-timeout = { period = "150s", terminate-after = 4 }
 
+# `mir_wp_stability_api` runs real `cargo anneal verify` passes across
+# Profile v1 and Profile v2 stability fixtures (including multi-thousand-line
+# Lean proofs and fail-closed negatives) and can exceed 240s on contended
+# CI runners.
+[[profile.default.overrides]]
+filter = 'binary(mir_wp_stability_api)'
+threads-required = 2
+slow-timeout = { period = "90s", terminate-after = 4 }
+
 [profile.ci]
 retries = 0
 slow-timeout = { period = "30s", terminate-after = 4 }
