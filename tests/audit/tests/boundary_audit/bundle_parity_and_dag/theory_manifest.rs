@@ -256,7 +256,27 @@ fn checker_rejects_malformed_tampered_and_symlinked_theory_bundle_manifests() {
 
     let legacy = fix.root.join(anneal_audit::bundle::LEGACY_THEORY_BUNDLE_DESTINATION);
     symlink(outside.path().join("missing.json"), &legacy).unwrap();
-    assert_bundle_err("legacy checked-in bundled_theory.json must be absent");
+    // `Checker::run` rejects any symlink under `trusted/` during the earlier
+    // `cargo-boundary` zone scan, while direct `verify_bundled_resources`
+    // rejects it as defense-in-depth in phase `bundle-manifest`.
+    {
+        let mut checker = fix.checker();
+        let err = checker.run().unwrap_err();
+        assert_eq!((err.code, err.phase.as_str()), (1, "cargo-boundary"), "{err}");
+        assert!(
+            err.message.contains("disallowed symlink under trusted/"),
+            "expected trusted/ symlink rejection, got: {err}"
+        );
+        assert!(!checker.execution_began());
+    }
+    {
+        let err = anneal_audit::verify_bundled_resources(&fix.root).unwrap_err();
+        assert_eq!((err.code, err.phase.as_str()), (1, "bundle-manifest"), "{err}");
+        assert!(
+            err.message.contains("legacy checked-in bundled_theory.json must be absent"),
+            "expected legacy bundle rejection, got: {err}"
+        );
+    }
     fs::remove_file(&legacy).unwrap();
     fs::create_dir(&legacy).unwrap();
     assert_bundle_err("legacy checked-in bundled_theory.json must be absent");

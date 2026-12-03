@@ -24,8 +24,8 @@ use std::{
 
 use cargo_anneal::{
     AdmittedToolchain, Failure, ImportEdge, Json, OLEAN_PARTS, PARTS, ParallelDagPlan,
-    PreflightResult, SandboxMode, TargetAuditRequest, default_compile_workers, is_lean_ident,
-    regular, run_parallel_dag,
+    PreflightResult, SafeFs, SandboxMode, TargetAuditRequest, default_compile_workers,
+    is_lean_ident, regular, run_parallel_dag,
     sandbox::{SandboxRuntime, create_dir_mode},
     sha256_file, stage_regular_file, topo_sort_modules,
 };
@@ -748,17 +748,7 @@ impl Checker {
             true,
             &["lean-toolchain", "foundation-lock.json"],
         )?;
-        self.theory_modules = if fs::symlink_metadata(&theory_dir).is_ok() {
-            self.scan_and_stage_tree_opts(
-                &theory_dir,
-                "Anneal",
-                "src/theory",
-                false,
-                &["bundle-manifest.json"],
-            )?
-        } else {
-            BTreeMap::new()
-        };
+        self.theory_modules = self.probe_and_stage_theory_modules(&theory_dir)?;
 
         self.tool_admission()?;
 
@@ -852,6 +842,26 @@ impl Checker {
         Ok(report)
     }
 
+    /// Probe `theory_dir` without following symlinks and stage `Anneal` theory
+    /// modules when present, returning an empty map only on `NotFound` and
+    /// operational failure (`code == 2`) on any other metadata error.
+    fn probe_and_stage_theory_modules(
+        &mut self,
+        theory_dir: &Path,
+    ) -> Result<BTreeMap<String, PathBuf>, Failure> {
+        if SafeFs::probe_symlink_metadata(theory_dir, "snapshot")?.is_some() {
+            self.scan_and_stage_tree_opts(
+                theory_dir,
+                "Anneal",
+                "src/theory",
+                false,
+                &["bundle-manifest.json"],
+            )
+        } else {
+            Ok(BTreeMap::new())
+        }
+    }
+
     /// Execute Pass 2 (`"correspondence-audit"`) when
     /// `self.require_correspondence` is set or any of `vendor/lean-miri`,
     /// `trusted/correspondence`, or `correspondence` exists under the root.
@@ -864,9 +874,12 @@ impl Checker {
         let corr_trusted_dir = root.join("trusted/correspondence");
         let corr_theory_dir = root.join("correspondence");
 
-        let vendor_exists = fs::symlink_metadata(&vendor_dir).is_ok();
-        let corr_trusted_exists = fs::symlink_metadata(&corr_trusted_dir).is_ok();
-        let corr_theory_exists = fs::symlink_metadata(&corr_theory_dir).is_ok();
+        let vendor_exists =
+            SafeFs::probe_symlink_metadata(&vendor_dir, "correspondence")?.is_some();
+        let corr_trusted_exists =
+            SafeFs::probe_symlink_metadata(&corr_trusted_dir, "correspondence")?.is_some();
+        let corr_theory_exists =
+            SafeFs::probe_symlink_metadata(&corr_theory_dir, "correspondence")?.is_some();
 
         if !self.require_correspondence
             && !vendor_exists
@@ -2180,5 +2193,135 @@ mod tests {
             err_other_missing.message.contains("missing Other.lean umbrella"),
             "unexpected error: {err_other_missing}"
         );
+    }
+
+    #[test]
+    fn run_correspondence_probe_errors_return_operational_code_2() {
+        let base_tiers = BTreeMap::new();
+
+        // 1. Clean checkout with no correspondence directories skips Pass 2.
+        let empty = tempfile::tempdir().unwrap();
+        let mut checker_empty = Checker::new(empty.path(), None).unwrap();
+        assert!(checker_empty.run_correspondence(&base_tiers).unwrap().is_none());
+
+        // 2. Regular file at `vendor` triggers `ENOTDIR` on `vendor/lean-miri`
+        // and fails closed with operational code 2.
+        let vendor_file = tempfile::tempdir().unwrap();
+        fs::write(vendor_file.path().join("vendor"), b"not-a-directory").unwrap();
+        let mut checker_vendor = Checker::new(vendor_file.path(), None).unwrap();
+        let err_vendor = checker_vendor.run_correspondence(&base_tiers).unwrap_err();
+        assert_eq!(
+            err_vendor.code, 2,
+            "expected operational error on ENOTDIR vendor: {err_vendor}"
+        );
+        assert_eq!(err_vendor.phase, "correspondence");
+
+        // 3. Regular file at `trusted` triggers `ENOTDIR` on
+        // `trusted/correspondence` and fails closed with operational code 2.
+        let trusted_file = tempfile::tempdir().unwrap();
+        fs::write(trusted_file.path().join("trusted"), b"not-a-directory").unwrap();
+        let mut checker_trusted = Checker::new(trusted_file.path(), None).unwrap();
+        let err_trusted = checker_trusted.run_correspondence(&base_tiers).unwrap_err();
+        assert_eq!(
+            err_trusted.code, 2,
+            "expected operational error on ENOTDIR trusted: {err_trusted}"
+        );
+        assert_eq!(err_trusted.phase, "correspondence");
+
+        // 4. Unsearchable `vendor/` directory triggers `EACCES` on
+        // `vendor/lean-miri` and fails closed with operational code 2.
+        #[cfg(unix)]
+        {
+            struct RestoreMode(PathBuf);
+            impl Drop for RestoreMode {
+                fn drop(&mut self) {
+                    let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(0o755));
+                }
+            }
+
+            let locked_root = tempfile::tempdir().unwrap();
+            let vendor_dir = locked_root.path().join("vendor");
+            fs::create_dir_all(&vendor_dir).unwrap();
+            let _guard = RestoreMode(vendor_dir.clone());
+            fs::set_permissions(&vendor_dir, fs::Permissions::from_mode(0o000)).unwrap();
+            if matches!(
+                fs::symlink_metadata(vendor_dir.join("lean-miri")),
+                Err(ref e) if e.kind() == io::ErrorKind::PermissionDenied
+            ) {
+                let mut checker_locked = Checker::new(locked_root.path(), None).unwrap();
+                let err_locked = checker_locked.run_correspondence(&base_tiers).unwrap_err();
+                assert_eq!(
+                    err_locked.code, 2,
+                    "expected operational error on 0o000 vendor/: {err_locked}"
+                );
+                assert_eq!(err_locked.phase, "correspondence");
+            }
+        }
+    }
+
+    #[test]
+    fn probe_theory_dir_errors_return_operational_code_2() {
+        // 1. Absent `theory/` (`NotFound`) returns an empty module map.
+        let empty = tempfile::tempdir().unwrap();
+        let mut checker_empty = Checker::new(empty.path(), None).unwrap();
+        assert!(
+            checker_empty
+                .probe_and_stage_theory_modules(&empty.path().join("theory"))
+                .unwrap()
+                .is_empty()
+        );
+
+        // 2. Non-directory parent (`ENOTDIR` on `lstat(file/theory)`) fails
+        // closed with operational code 2 instead of returning an empty map.
+        let file_parent = tempfile::tempdir().unwrap();
+        let not_a_dir = file_parent.path().join("not-a-dir");
+        fs::write(&not_a_dir, b"not-a-directory").unwrap();
+        let mut checker_enotdir = Checker::new(file_parent.path(), None).unwrap();
+        let err_enotdir =
+            checker_enotdir.probe_and_stage_theory_modules(&not_a_dir.join("theory")).unwrap_err();
+        assert_eq!(err_enotdir.code, 2, "expected operational error on ENOTDIR: {err_enotdir}");
+        assert_eq!(err_enotdir.phase, "snapshot");
+        assert!(
+            err_enotdir.message.contains("cannot inspect")
+                && err_enotdir.message.contains("theory"),
+            "unexpected ENOTDIR message: {err_enotdir}"
+        );
+
+        // 3. Unsearchable parent directory (`EACCES` on `lstat(locked/theory)`)
+        // fails closed with operational code 2.
+        #[cfg(unix)]
+        {
+            struct RestoreMode(PathBuf);
+            impl Drop for RestoreMode {
+                fn drop(&mut self) {
+                    let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(0o755));
+                }
+            }
+
+            let locked_tmp = tempfile::tempdir().unwrap();
+            let locked_parent = locked_tmp.path().join("locked");
+            fs::create_dir_all(&locked_parent).unwrap();
+            let _guard = RestoreMode(locked_parent.clone());
+            fs::set_permissions(&locked_parent, fs::Permissions::from_mode(0o000)).unwrap();
+            if matches!(
+                fs::symlink_metadata(locked_parent.join("theory")),
+                Err(ref e) if e.kind() == io::ErrorKind::PermissionDenied
+            ) {
+                let mut checker_eacces = Checker::new(locked_tmp.path(), None).unwrap();
+                let err_eacces = checker_eacces
+                    .probe_and_stage_theory_modules(&locked_parent.join("theory"))
+                    .unwrap_err();
+                assert_eq!(
+                    err_eacces.code, 2,
+                    "expected operational error on EACCES: {err_eacces}"
+                );
+                assert_eq!(err_eacces.phase, "snapshot");
+                assert!(
+                    err_eacces.message.contains("cannot inspect")
+                        && err_eacces.message.contains("theory"),
+                    "unexpected EACCES message: {err_eacces}"
+                );
+            }
+        }
     }
 }

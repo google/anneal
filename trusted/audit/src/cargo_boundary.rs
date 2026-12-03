@@ -15,7 +15,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs, io,
-    path::{Component, Path},
+    path::{Component, Path, PathBuf},
 };
 
 use cargo_anneal::{
@@ -185,7 +185,7 @@ pub(crate) fn reject_cargo_toolchain_overrides(checkout: &Path) -> Result<(), Fa
         "rust-toolchain.toml",
         ".gitmodules",
     ] {
-        if fs::symlink_metadata(checkout.join(forbidden)).is_ok() {
+        if SafeFs::probe_symlink_metadata(&checkout.join(forbidden), phase)?.is_some() {
             return Err(Failure::new(
                 1,
                 phase,
@@ -193,23 +193,27 @@ pub(crate) fn reject_cargo_toolchain_overrides(checkout: &Path) -> Result<(), Fa
             ));
         }
     }
-    if let Ok(entries) = fs::read_dir(checkout) {
-        for entry in entries.flatten() {
-            let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
-            if name == ".cargo"
-                || name == ".gitmodules"
-                || name == "rust-toolchain"
-                || name.starts_with("rust-toolchain.")
-            {
-                return Err(Failure::new(
-                    1,
-                    phase,
-                    format!(
-                        "forbidden Cargo/toolchain override at repository root: {}",
-                        entry.file_name().to_string_lossy()
-                    ),
-                ));
-            }
+    let entries = fs::read_dir(checkout).map_err(|e| {
+        Failure::operational(phase, format!("cannot read {}: {e}", checkout.display()))
+    })?;
+    for entry in entries {
+        let entry = entry.map_err(|e| {
+            Failure::operational(phase, format!("cannot inspect {} entry: {e}", checkout.display()))
+        })?;
+        let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
+        if name == ".cargo"
+            || name == ".gitmodules"
+            || name == "rust-toolchain"
+            || name.starts_with("rust-toolchain.")
+        {
+            return Err(Failure::new(
+                1,
+                phase,
+                format!(
+                    "forbidden Cargo/toolchain override at repository root: {}",
+                    entry.file_name().to_string_lossy()
+                ),
+            ));
         }
     }
     Ok(())
@@ -252,6 +256,11 @@ fn parse_root_manifest_entry(line: &str) -> Option<(&str, &str)> {
 /// leaves no window between the two.
 fn verify_root_manifest_sha256(checkout: &Path) -> Result<bool, Failure> {
     let phase = "cargo-boundary";
+    if let Some(trusted_meta) = SafeFs::probe_symlink_metadata(&checkout.join("trusted"), phase)?
+        && trusted_meta.file_type().is_symlink()
+    {
+        return Err(Failure::policy(phase, "trusted/ must be a regular directory"));
+    }
     let manifest_path = checkout.join("trusted/root-manifest.sha256");
     match fs::symlink_metadata(&manifest_path) {
         Ok(meta) => {
@@ -447,8 +456,20 @@ pub fn verify_bundled_resources(checkout: &Path) -> Result<(), Failure> {
 
 /// Verify that a workspace member target neither declares a `proc-macro`
 /// outside `WorkspaceZone::Tools` (which executes arbitrary code at compile
-/// time) nor escapes its member directory via `..` or an absolute `path`.
+/// time) nor escapes its member directory via `..`, an absolute `path`, or a
+/// symlinked component.
+///
+/// Every path component from `checkout.join(member)` down to
+/// `member/<target.path>` is probed with `SafeFs::probe_symlink_metadata`:
+/// any symlink (including dangling symlinks and symlinked parent directories)
+/// or non-regular target fails closed (`code == 1`), and any existing target
+/// must canonicalize strictly inside `checkout_canon.join(member)`. Absent
+/// target files (`NotFound`) are tolerated after verifying every existing
+/// prefix so manifest-only synthetic workspaces remain testable while real
+/// checkouts and any on-disk target files are verified end-to-end.
 fn validate_member_target(
+    checkout: &Path,
+    checkout_canon: &Path,
     member: &str,
     zone: WorkspaceZone,
     section: &str,
@@ -514,13 +535,79 @@ fn validate_member_target(
             format!("invalid {section}.path in {member}/Cargo.toml"),
         ));
     };
-    let path = Path::new(p);
-    if path.is_absolute() || path.components().any(|c| matches!(c, Component::ParentDir)) {
+    if p.is_empty() || p.ends_with('/') || p.contains('\\') {
         return Err(Failure::new(
             1,
             phase,
             format!("{member} target {section}.path escapes member directory: {p}"),
         ));
+    }
+    let path = Path::new(p);
+    let mut normal_components = Vec::new();
+    for comp in path.components() {
+        match comp {
+            Component::Normal(seg) => normal_components.push(seg),
+            Component::CurDir => {}
+            Component::Prefix(_) | Component::RootDir | Component::ParentDir => {
+                return Err(Failure::new(
+                    1,
+                    phase,
+                    format!("{member} target {section}.path escapes member directory: {p}"),
+                ));
+            }
+        }
+    }
+    if normal_components.is_empty() {
+        return Err(Failure::new(
+            1,
+            phase,
+            format!("{member} target {section}.path escapes member directory: {p}"),
+        ));
+    }
+
+    let member_canon = checkout_canon.join(member);
+    let mut cur = checkout.join(member);
+    let last_idx = normal_components.len() - 1;
+    for (idx, seg) in normal_components.iter().enumerate() {
+        cur.push(seg);
+        let Some(meta) = SafeFs::probe_symlink_metadata(&cur, phase)? else {
+            return Ok(());
+        };
+        if meta.file_type().is_symlink() {
+            return Err(Failure::new(
+                1,
+                phase,
+                format!("{member} target {section}.path traverses disallowed symlink: {p}"),
+            ));
+        }
+        if idx == last_idx {
+            if !meta.file_type().is_file() {
+                return Err(Failure::new(
+                    1,
+                    phase,
+                    format!("{member} target {section}.path must be a regular file: {p}"),
+                ));
+            }
+            let target_canon = fs::canonicalize(&cur).map_err(|e| {
+                Failure::operational(
+                    phase,
+                    format!("cannot canonicalize {member} target {section}.path {p}: {e}"),
+                )
+            })?;
+            if !target_canon.starts_with(&member_canon) || target_canon == member_canon {
+                return Err(Failure::new(
+                    1,
+                    phase,
+                    format!("{member} target {section}.path escapes member directory: {p}"),
+                ));
+            }
+        } else if !meta.is_dir() {
+            return Err(Failure::new(
+                1,
+                phase,
+                format!("{member} target {section}.path has non-directory component: {p}"),
+            ));
+        }
     }
     Ok(())
 }
@@ -566,9 +653,29 @@ impl WorkspaceZone {
     }
 }
 
+/// Characters that Cargo interprets as glob pattern metacharacters in
+/// `[workspace].members` and `[workspace].exclude`.
+const CARGO_GLOB_METACHARS: [char; 6] = ['*', '?', '[', ']', '{', '}'];
+
+/// Return `true` iff `rel_path` is a canonical literal relative POSIX path
+/// with no Cargo glob metacharacters (`*`, `?`, `[`, `]`, `{`, `}`), no
+/// empty/`.`/`..` segments, and no backslashes.
+fn is_literal_workspace_member_path(rel_path: &str) -> bool {
+    !rel_path.is_empty()
+        && !rel_path.contains('\\')
+        && !rel_path.contains(CARGO_GLOB_METACHARS)
+        && rel_path.split('/').all(|segment| !matches!(segment, "" | "." | ".."))
+        && is_clean_relative_path(rel_path)
+}
+
 fn classify_member_zone(rel_path: &str) -> Result<WorkspaceZone, Failure> {
-    if !is_clean_relative_path(rel_path) || rel_path.ends_with('/') || rel_path.contains('\\') {
-        return Err(Failure::new(1, "cargo-boundary", format!("unclean member path: {rel_path}")));
+    if !is_literal_workspace_member_path(rel_path) {
+        let msg = if rel_path.contains(CARGO_GLOB_METACHARS) {
+            format!("unclean member path (glob metacharacters are disallowed): {rel_path}")
+        } else {
+            format!("unclean member path: {rel_path}")
+        };
+        return Err(Failure::new(1, "cargo-boundary", msg));
     }
     if rel_path.starts_with("trusted/") {
         Ok(WorkspaceZone::Trusted)
@@ -613,17 +720,60 @@ fn validate_dep_table(
         Failure::new(1, phase, format!("invalid {section} in {member}/Cargo.toml"))
     })?;
     for (dep_name, spec) in table {
-        let Some(spec_obj) = spec.as_table() else {
-            continue;
+        let spec_obj = match spec {
+            toml::Value::String(_) => continue,
+            toml::Value::Table(obj) => obj,
+            _ => {
+                return Err(Failure::new(
+                    1,
+                    phase,
+                    format!(
+                        "invalid dependency specification for {dep_name} in {member}/Cargo.toml"
+                    ),
+                ));
+            }
         };
-        if spec_obj.contains_key("git") || spec_obj.contains_key("registry") {
-            return Err(Failure::new(
-                1,
-                phase,
-                format!(
-                    "disallowed git or custom-registry dependency {dep_name} in {member}/Cargo.toml"
-                ),
-            ));
+        for key in spec_obj.keys() {
+            let norm = key.to_ascii_lowercase().replace('_', "-");
+            if matches!(
+                norm.as_str(),
+                "git" | "registry" | "registry-index" | "branch" | "tag" | "rev"
+            ) {
+                return Err(Failure::new(
+                    1,
+                    phase,
+                    format!(
+                        "disallowed git or custom-registry dependency {dep_name} ({key}) in {member}/Cargo.toml"
+                    ),
+                ));
+            }
+            if norm == "workspace" {
+                return Err(Failure::new(
+                    1,
+                    phase,
+                    format!(
+                        "disallowed workspace-inherited dependency {dep_name} ({key}) in {member}/Cargo.toml"
+                    ),
+                ));
+            }
+            if !matches!(
+                key.as_str(),
+                "version"
+                    | "path"
+                    | "features"
+                    | "default-features"
+                    | "default_features"
+                    | "optional"
+                    | "package"
+            ) {
+                return Err(Failure::new(
+                    1,
+                    phase,
+                    format!(
+                        "disallowed dependency key {key} for {dep_name} in {member}/Cargo.toml"
+                    ),
+                ));
+            }
         }
         let Some(path_val) = spec_obj.get("path") else {
             continue;
@@ -683,15 +833,10 @@ fn validate_dep_table(
     Ok(path_deps)
 }
 
-/// Validate `Cargo.lock`: version 4, every external dependency sourced from
-/// `crates.io-index` with a 64-hex SHA-256 checksum, and every source-less
-/// package belonging to `member_pkg_names`. When `required` is `true`, a
-/// missing `Cargo.lock` fails closed.
-fn verify_cargo_lock_with_mode(
-    checkout: &Path,
-    member_pkg_names: &BTreeSet<String>,
-    required: bool,
-) -> Result<(), Failure> {
+/// Validate `Cargo.lock`: required regular file, version 4, every external
+/// dependency sourced from `crates.io-index` with a 64-hex SHA-256 checksum,
+/// and every source-less package belonging to `member_pkg_names`.
+fn verify_cargo_lock(checkout: &Path, member_pkg_names: &BTreeSet<String>) -> Result<(), Failure> {
     let phase = "cargo-boundary";
     let lock_path = checkout.join("Cargo.lock");
     match fs::symlink_metadata(&lock_path) {
@@ -705,14 +850,11 @@ fn verify_cargo_lock_with_mode(
             }
         }
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
-            if required {
-                return Err(Failure::new(
-                    1,
-                    phase,
-                    format!("missing required Cargo.lock in {}", checkout.display()),
-                ));
-            }
-            return Ok(());
+            return Err(Failure::new(
+                1,
+                phase,
+                format!("missing required Cargo.lock in {}", checkout.display()),
+            ));
         }
         Err(e) => {
             return Err(Failure::new(2, phase, format!("cannot inspect Cargo.lock: {e}")));
@@ -758,10 +900,6 @@ fn verify_cargo_lock_with_mode(
         }
     }
     Ok(())
-}
-
-fn verify_cargo_lock(checkout: &Path, member_pkg_names: &BTreeSet<String>) -> Result<(), Failure> {
-    verify_cargo_lock_with_mode(checkout, member_pkg_names, false)
 }
 
 /// A member crate manifest that passed [`validate_member_crate`].
@@ -819,9 +957,93 @@ fn local_package_closure<'a>(
     Ok(names)
 }
 
+/// Verify that every path component from `checkout` to `member/Cargo.toml`
+/// is symlink-free, that every directory component is a regular directory,
+/// that `member/Cargo.toml` is a regular file, and that both `member` and
+/// `member/Cargo.toml` canonicalize strictly inside
+/// `checkout_canon.join(member)`.
+fn verify_member_dir_and_manifest(
+    checkout: &Path,
+    checkout_canon: &Path,
+    member: &str,
+    phase: &str,
+) -> Result<PathBuf, Failure> {
+    let mut cur = checkout.to_path_buf();
+    for segment in member.split('/') {
+        cur.push(segment);
+        let Some(meta) = SafeFs::probe_symlink_metadata(&cur, phase)? else {
+            return Err(Failure::operational(
+                phase,
+                format!("cannot inspect {}: directory not found", cur.display()),
+            ));
+        };
+        if meta.file_type().is_symlink() {
+            return Err(Failure::policy(
+                phase,
+                format!("disallowed symlink in member path {member}: {}", cur.display()),
+            ));
+        }
+        if !meta.is_dir() {
+            return Err(Failure::policy(
+                phase,
+                format!("expected a regular directory in member path {member}: {}", cur.display()),
+            ));
+        }
+    }
+    let member_toml_path = cur.join("Cargo.toml");
+    regular(&member_toml_path, phase)?;
+
+    let expected_member_canon = checkout_canon.join(member);
+    let member_canon = fs::canonicalize(&cur).map_err(|e| {
+        Failure::operational(phase, format!("cannot canonicalize member {member}: {e}"))
+    })?;
+    if member_canon != expected_member_canon || !member_canon.starts_with(checkout_canon) {
+        return Err(Failure::policy(
+            phase,
+            format!("member directory escapes canonical containment: {member}"),
+        ));
+    }
+
+    let toml_canon = fs::canonicalize(&member_toml_path).map_err(|e| {
+        Failure::operational(phase, format!("cannot canonicalize {member}/Cargo.toml: {e}"))
+    })?;
+    if toml_canon != member_canon.join("Cargo.toml") || !toml_canon.starts_with(&member_canon) {
+        return Err(Failure::policy(
+            phase,
+            format!("{member}/Cargo.toml escapes member directory"),
+        ));
+    }
+    Ok(member_toml_path)
+}
+
+/// Enforce the `build.rs` boundary rule for `member`: only
+/// `trusted/cargo-anneal` may carry a regular `build.rs`, and any
+/// non-`NotFound` metadata error fails closed as an operational failure
+/// (`code == 2`).
+fn check_member_build_rs(checkout: &Path, member: &str, phase: &str) -> Result<(), Failure> {
+    let build_rs_path = checkout.join(member).join("build.rs");
+    if member == "trusted/cargo-anneal" {
+        match SafeFs::probe_symlink_metadata(&build_rs_path, phase)? {
+            Some(meta) if !meta.file_type().is_symlink() && meta.file_type().is_file() => Ok(()),
+            Some(_) => Err(Failure::policy(
+                phase,
+                format!("build script must be a regular file: {member}/build.rs"),
+            )),
+            None => Err(Failure::policy(
+                phase,
+                format!("missing required build script {member}/build.rs"),
+            )),
+        }
+    } else if SafeFs::probe_symlink_metadata(&build_rs_path, phase)?.is_some() {
+        Err(Failure::new(1, phase, format!("disallowed build script {member}/build.rs")))
+    } else {
+        Ok(())
+    }
+}
+
 /// Validate one member crate manifest against its zone (`Trusted`, `Tests`,
-/// or `Tools`) and registered dependency set, returning its `package.name`
-/// and validated `path` dependencies.
+/// `Crates`, or `Tools`) and registered dependency set, returning its
+/// `package.name` and validated `path` dependencies.
 fn validate_member_crate(
     checkout: &Path,
     checkout_canon: &Path,
@@ -830,8 +1052,7 @@ fn validate_member_crate(
     member_set: &BTreeSet<String>,
 ) -> Result<ValidatedCrate, Failure> {
     let phase = "cargo-boundary";
-    let member_toml_path = checkout.join(member).join("Cargo.toml");
-    regular(&member_toml_path, phase)?;
+    let member_toml_path = verify_member_dir_and_manifest(checkout, checkout_canon, member, phase)?;
     let member_text = fs::read_to_string(&member_toml_path).map_err(|e| {
         Failure::new(1, phase, format!("malformed member Cargo.toml in {member}: {e}"))
     })?;
@@ -879,35 +1100,10 @@ fn validate_member_crate(
             format!("disallowed package.build or package.workspace in {member}/Cargo.toml"),
         ));
     }
-    let build_rs_path = checkout.join(member).join("build.rs");
-    if member == "trusted/cargo-anneal" {
-        match fs::symlink_metadata(&build_rs_path) {
-            Ok(meta) if !meta.file_type().is_symlink() && meta.file_type().is_file() => {}
-            Ok(_) => {
-                return Err(Failure::policy(
-                    phase,
-                    format!("build script must be a regular file: {member}/build.rs"),
-                ));
-            }
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-                return Err(Failure::policy(
-                    phase,
-                    format!("missing required build script {member}/build.rs"),
-                ));
-            }
-            Err(err) => {
-                return Err(Failure::operational(
-                    phase,
-                    format!("cannot inspect {member}/build.rs: {err}"),
-                ));
-            }
-        }
-    } else if fs::symlink_metadata(&build_rs_path).is_ok() {
-        return Err(Failure::new(1, phase, format!("disallowed build script {member}/build.rs")));
-    }
+    check_member_build_rs(checkout, member, phase)?;
 
     for (section, target) in manifest.all_targets() {
-        validate_member_target(member, src_zone, section, target)?;
+        validate_member_target(checkout, checkout_canon, member, src_zone, section, target)?;
     }
 
     let member_parent = member_toml_path.parent().unwrap();
@@ -961,19 +1157,19 @@ fn validate_tools_subworkspace(
     let mut sub_member_paths = Vec::with_capacity(sub_manifest.workspace.members.len());
     let mut sub_member_set = BTreeSet::new();
     for raw_member in &sub_manifest.workspace.members {
-        if !is_clean_relative_path(raw_member)
-            || raw_member.ends_with('/')
-            || raw_member.contains('\\')
-        {
-            return Err(Failure::new(
-                1,
-                phase,
-                format!("unclean member path in {sub_rel}/Cargo.toml: {raw_member}"),
-            ));
+        if !is_literal_workspace_member_path(raw_member) {
+            let msg = if raw_member.contains(CARGO_GLOB_METACHARS) {
+                format!(
+                    "unclean member path in {sub_rel}/Cargo.toml (glob metacharacters are disallowed): {raw_member}"
+                )
+            } else {
+                format!("unclean member path in {sub_rel}/Cargo.toml: {raw_member}")
+            };
+            return Err(Failure::new(1, phase, msg));
         }
-        // `sub_rel` is a clean path under `tools/` and `raw_member` is a
-        // clean relative path (only normal components), so `full_rel` stays
-        // under `sub_rel` and needs no separate zone check.
+        // `sub_rel` is a clean literal path under `tools/` and `raw_member` is
+        // a clean literal relative path (only normal segments, no globs), so
+        // `full_rel` stays under `sub_rel` and needs no separate zone check.
         let full_rel = format!("{sub_rel}/{raw_member}");
         registered_tools_manifests.insert(format!("{full_rel}/Cargo.toml"));
         sub_member_set.insert(full_rel.clone());
@@ -991,14 +1187,14 @@ fn validate_tools_subworkspace(
         )?;
         sub_pkg_names.insert(krate.pkg_name);
     }
-    verify_cargo_lock_with_mode(&sub_root, &sub_pkg_names, true)?;
+    verify_cargo_lock(&sub_root, &sub_pkg_names)?;
     Ok(())
 }
 
 /// Walk `checkout/<tree_dir>/` (when present) and reject symlinks, nested
 /// Cargo/toolchain override entries, or any unregistered `Cargo.toml` /
 /// `Cargo.lock`.
-fn scan_excluded_tree(
+fn scan_zone_tree(
     checkout: &Path,
     tree_dir: &str,
     registered_manifests: &BTreeSet<String>,
@@ -1026,7 +1222,7 @@ fn scan_excluded_tree(
             })?;
             let path = entry.path();
             let md = fs::symlink_metadata(&path).map_err(|e| {
-                Failure::new(1, phase, format!("cannot stat {}: {e}", path.display()))
+                Failure::operational(phase, format!("cannot inspect {}: {e}", path.display()))
             })?;
             if md.file_type().is_symlink() {
                 return Err(Failure::new(
@@ -1086,7 +1282,7 @@ fn scan_tools_tree(
     registered_tools_manifests: &BTreeSet<String>,
     registered_tools_locks: &BTreeSet<String>,
 ) -> Result<(), Failure> {
-    scan_excluded_tree(checkout, "tools", registered_tools_manifests, registered_tools_locks)
+    scan_zone_tree(checkout, "tools", registered_tools_manifests, registered_tools_locks)
 }
 
 /// Verify Cargo workspace DAG containment, root Cargo/toolchain hygiene,
@@ -1104,9 +1300,10 @@ fn scan_tools_tree(
 /// declare `[patch]` or
 /// `[replace]`. Excluded standalone `[workspace]` tools under `tools/` must
 /// pass the same `tools/` crate and `Cargo.lock` checks, and no unregistered
-/// `Cargo.toml` or `Cargo.lock` may exist under `crates/` or `tools/`. Each
-/// `Cargo.lock` may list without a `source` only the crates it resolves and
-/// their transitive `path` dependencies.
+/// `Cargo.toml` or `Cargo.lock`, symlink, or nested Cargo/toolchain override
+/// may exist under `trusted/`, `tests/`, `crates/`, or `tools/`. Each
+/// `Cargo.lock` is required and may list without a `source` only the crates
+/// it resolves and their transitive `path` dependencies.
 ///
 /// This check reads only Cargo manifests, `Cargo.lock`,
 /// `trusted/root-manifest.sha256`, and the root build files that the root
@@ -1148,6 +1345,10 @@ fn check_cargo_boundary_with_manifest_presence(checkout: &Path) -> Result<bool, 
 
     let mut crate_entries: Vec<(String, WorkspaceZone)> = Vec::new();
     let mut excluded_single_crates: Vec<(String, WorkspaceZone)> = Vec::new();
+    let mut registered_trusted_manifests = BTreeSet::new();
+    let mut registered_trusted_locks = BTreeSet::new();
+    let mut registered_tests_manifests = BTreeSet::new();
+    let mut registered_tests_locks = BTreeSet::new();
     let mut registered_crates_manifests = BTreeSet::new();
     let mut registered_crates_locks = BTreeSet::new();
     let mut registered_tools_manifests = BTreeSet::new();
@@ -1183,6 +1384,17 @@ fn check_cargo_boundary_with_manifest_presence(checkout: &Path) -> Result<bool, 
                     "experimental/ must be in workspace.exclude, not workspace.members: {member}"
                 ),
             ));
+        }
+        match src_zone {
+            WorkspaceZone::Trusted => {
+                registered_trusted_manifests.insert(format!("{member}/Cargo.toml"));
+            }
+            WorkspaceZone::Tests => {
+                registered_tests_manifests.insert(format!("{member}/Cargo.toml"));
+            }
+            WorkspaceZone::Crates | WorkspaceZone::Tools | WorkspaceZone::Experimental => {
+                unreachable!("non-root zones rejected above")
+            }
         }
         crate_entries.push((member.clone(), src_zone));
     }
@@ -1290,8 +1502,8 @@ fn check_cargo_boundary_with_manifest_presence(checkout: &Path) -> Result<bool, 
             }
             continue;
         }
-        let excl_toml_path = excl_root.join("Cargo.toml");
-        regular(&excl_toml_path, phase)?;
+        let excl_toml_path =
+            verify_member_dir_and_manifest(checkout, &checkout_canon, excl, phase)?;
         let excl_text = fs::read_to_string(&excl_toml_path)
             .map_err(|e| Failure::new(1, phase, format!("malformed Cargo.toml in {excl}: {e}")))?;
         let raw_excl: toml::Table = toml::from_str(&excl_text)
@@ -1321,12 +1533,26 @@ fn check_cargo_boundary_with_manifest_presence(checkout: &Path) -> Result<bool, 
             )?;
         } else {
             reject_cargo_toolchain_overrides(&excl_root)?;
-            if excl_zone == WorkspaceZone::Crates {
-                registered_crates_manifests.insert(format!("{excl}/Cargo.toml"));
-                registered_crates_locks.insert(format!("{excl}/Cargo.lock"));
-            } else if excl_zone == WorkspaceZone::Tools {
-                registered_tools_manifests.insert(format!("{excl}/Cargo.toml"));
-                registered_tools_locks.insert(format!("{excl}/Cargo.lock"));
+            match excl_zone {
+                WorkspaceZone::Trusted => {
+                    registered_trusted_manifests.insert(format!("{excl}/Cargo.toml"));
+                    registered_trusted_locks.insert(format!("{excl}/Cargo.lock"));
+                }
+                WorkspaceZone::Tests => {
+                    registered_tests_manifests.insert(format!("{excl}/Cargo.toml"));
+                    registered_tests_locks.insert(format!("{excl}/Cargo.lock"));
+                }
+                WorkspaceZone::Crates => {
+                    registered_crates_manifests.insert(format!("{excl}/Cargo.toml"));
+                    registered_crates_locks.insert(format!("{excl}/Cargo.lock"));
+                }
+                WorkspaceZone::Tools => {
+                    registered_tools_manifests.insert(format!("{excl}/Cargo.toml"));
+                    registered_tools_locks.insert(format!("{excl}/Cargo.lock"));
+                }
+                WorkspaceZone::Experimental => {
+                    unreachable!("experimental handled above")
+                }
             }
             member_set.insert(excl.clone());
             crate_entries.push((excl.clone(), excl_zone));
@@ -1341,24 +1567,22 @@ fn check_cargo_boundary_with_manifest_presence(checkout: &Path) -> Result<bool, 
         crates.insert(member.clone(), krate);
     }
 
-    // Each excluded single crate is its own Cargo root, so its `Cargo.lock`
-    // may name without a `source` only itself and its transitive `path`
-    // dependencies, never the root workspace's other members.
-    for (excl, excl_zone) in &excluded_single_crates {
+    // Each excluded single crate is its own Cargo root, so it must carry a
+    // verified `Cargo.lock` regardless of zone, naming without a `source` only
+    // itself and its transitive `path` dependencies.
+    for (excl, _excl_zone) in &excluded_single_crates {
         let excl_pkg_names = local_package_closure([excl.as_str()], &crates)?;
-        verify_cargo_lock_with_mode(
-            &checkout.join(excl),
-            &excl_pkg_names,
-            matches!(*excl_zone, WorkspaceZone::Crates | WorkspaceZone::Tools),
-        )?;
+        verify_cargo_lock(&checkout.join(excl), &excl_pkg_names)?;
     }
 
-    scan_excluded_tree(checkout, "crates", &registered_crates_manifests, &registered_crates_locks)?;
+    scan_zone_tree(checkout, "trusted", &registered_trusted_manifests, &registered_trusted_locks)?;
+    scan_zone_tree(checkout, "tests", &registered_tests_manifests, &registered_tests_locks)?;
+    scan_zone_tree(checkout, "crates", &registered_crates_manifests, &registered_crates_locks)?;
     scan_tools_tree(checkout, &registered_tools_manifests, &registered_tools_locks)?;
-    // Likewise, the root `Cargo.lock` admits only root members and their
-    // transitive `path` dependencies. No root member is in `crates/` or
-    // `tools/`, and the lattice forbids `trusted/` or `tests/` -> `crates/` or
-    // `tools/`, so no excluded crate name can enter this set.
+    // Likewise, the root `Cargo.lock` is required and admits only root members
+    // and their transitive `path` dependencies. No root member is in `crates/`
+    // or `tools/`, and the lattice forbids `trusted/` or `tests/` -> `crates/`
+    // or `tools/`, so no excluded crate name can enter this set.
     let root_pkg_names =
         local_package_closure(root_manifest.workspace.members.iter().map(String::as_str), &crates)?;
     verify_cargo_lock(checkout, &root_pkg_names)?;
@@ -1385,16 +1609,19 @@ pub(crate) fn check_checkout_cargo_hygiene(
     require_mir_wp: bool,
 ) -> Result<(), Failure> {
     reject_cargo_toolchain_overrides(checkout)?;
-    if [
+    let mut has_repo_cargo_surface = false;
+    for rel in [
         "Cargo.toml",
         "Cargo.lock",
         "trusted/root-manifest.sha256",
         "trusted/rustc-capture",
         "vendor",
-    ]
-    .iter()
-    .any(|rel| fs::symlink_metadata(checkout.join(rel)).is_ok())
-    {
+    ] {
+        if SafeFs::probe_symlink_metadata(&checkout.join(rel), "cargo-boundary")?.is_some() {
+            has_repo_cargo_surface = true;
+        }
+    }
+    if has_repo_cargo_surface {
         if !check_cargo_boundary_with_manifest_presence(checkout)? {
             return Err(missing_root_manifest_failure());
         }
@@ -1507,22 +1734,21 @@ mod tests {
             "unexpected lock message: {err_lock}"
         );
 
-        // `crates/` and `tools/` are optional, but only `NotFound` may skip
-        // their scans.
-        for tree_dir in ["crates", "tools"] {
-            let err_tree = scan_excluded_tree(
-                &not_a_checkout_dir,
-                tree_dir,
-                &BTreeSet::new(),
-                &BTreeSet::new(),
-            )
-            .unwrap_err();
+        // Zone directories (`trusted/`, `tests/`, `crates/`, `tools/`) skip
+        // scanning only on `NotFound`; non-`NotFound` metadata errors are
+        // operational (`code == 2`).
+        for tree_dir in ["trusted", "tests", "crates", "tools"] {
+            let err_tree =
+                scan_zone_tree(&not_a_checkout_dir, tree_dir, &BTreeSet::new(), &BTreeSet::new())
+                    .unwrap_err();
             assert_eq!(err_tree.code, 2, "unexpected {tree_dir} error: {err_tree}");
             assert!(
                 err_tree.message.contains(&format!("cannot inspect {tree_dir}/")),
                 "unexpected {tree_dir} message: {err_tree}"
             );
-            scan_excluded_tree(&blocked_dir, tree_dir, &BTreeSet::new(), &BTreeSet::new()).unwrap();
+            if tree_dir != "trusted" {
+                scan_zone_tree(&blocked_dir, tree_dir, &BTreeSet::new(), &BTreeSet::new()).unwrap();
+            }
         }
         let err_tools =
             scan_tools_tree(&not_a_checkout_dir, &BTreeSet::new(), &BTreeSet::new()).unwrap_err();
@@ -1532,6 +1758,178 @@ mod tests {
             "unexpected tools message: {err_tools}"
         );
         scan_tools_tree(&blocked_dir, &BTreeSet::new(), &BTreeSet::new()).unwrap();
+
+        // `reject_cargo_toolchain_overrides`, `check_member_build_rs`, and
+        // `check_checkout_cargo_hygiene` must all surface non-`NotFound`
+        // probe errors as operational failures (`code == 2`).
+        let err_overrides = reject_cargo_toolchain_overrides(&not_a_checkout_dir).unwrap_err();
+        assert_eq!(err_overrides.code, 2, "unexpected overrides error: {err_overrides}");
+
+        let err_build_rs =
+            check_member_build_rs(&blocked_dir, "trusted", "cargo-boundary").unwrap_err();
+        assert_eq!(err_build_rs.code, 2, "unexpected build.rs error: {err_build_rs}");
+
+        let err_hygiene = check_checkout_cargo_hygiene(&blocked_dir, false).unwrap_err();
+        assert_eq!(err_hygiene.code, 2, "unexpected hygiene error: {err_hygiene}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unreadable_directories_surface_operational_probe_errors() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        struct RestoreMode(PathBuf);
+        impl Drop for RestoreMode {
+            fn drop(&mut self) {
+                let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(0o755));
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+
+        // Unreadable checkout root fails `reject_cargo_toolchain_overrides`
+        // with operational code 2.
+        let unsearchable = dir.path().join("unsearchable");
+        fs::create_dir_all(&unsearchable).unwrap();
+        let _guard_root = RestoreMode(unsearchable.clone());
+        fs::set_permissions(&unsearchable, fs::Permissions::from_mode(0o000)).unwrap();
+        // Skip gracefully when privileges bypass mode `0o000`.
+        if !matches!(
+            fs::symlink_metadata(unsearchable.join(".cargo")),
+            Err(ref e) if e.kind() == io::ErrorKind::PermissionDenied
+        ) {
+            return;
+        }
+        let err_root = reject_cargo_toolchain_overrides(&unsearchable).unwrap_err();
+        assert_eq!(err_root.code, 2, "expected operational error: {err_root}");
+
+        // Searchable (`0o111`) but unreadable checkout root still fails
+        // `fs::read_dir` with operational code 2.
+        fs::set_permissions(&unsearchable, fs::Permissions::from_mode(0o111)).unwrap();
+        let err_readdir = reject_cargo_toolchain_overrides(&unsearchable).unwrap_err();
+        assert_eq!(err_readdir.code, 2, "expected operational read_dir error: {err_readdir}");
+
+        // Unsearchable member directory fails `check_member_build_rs` with
+        // operational code 2.
+        let ws = dir.path().join("ws");
+        let member_dir = ws.join("trusted/audit");
+        fs::create_dir_all(&member_dir).unwrap();
+        let _guard_member = RestoreMode(member_dir.clone());
+        fs::set_permissions(&member_dir, fs::Permissions::from_mode(0o000)).unwrap();
+        let err_build_rs =
+            check_member_build_rs(&ws, "trusted/audit", "cargo-boundary").unwrap_err();
+        assert_eq!(err_build_rs.code, 2, "expected operational build.rs error: {err_build_rs}");
+
+        // Unsearchable `trusted/` directory fails
+        // `check_checkout_cargo_hygiene` with operational code 2 when probing
+        // `trusted/root-manifest.sha256`.
+        let hygiene_ws = dir.path().join("hygiene_ws");
+        let trusted_dir = hygiene_ws.join("trusted");
+        fs::create_dir_all(&trusted_dir).unwrap();
+        let _guard_trusted = RestoreMode(trusted_dir.clone());
+        fs::set_permissions(&trusted_dir, fs::Permissions::from_mode(0o000)).unwrap();
+        let err_hygiene = check_checkout_cargo_hygiene(&hygiene_ws, false).unwrap_err();
+        assert_eq!(err_hygiene.code, 2, "expected operational hygiene error: {err_hygiene}");
+    }
+
+    #[test]
+    fn literal_workspace_member_path_rejects_globs_and_non_canonical_paths() {
+        for valid in [
+            "trusted/audit",
+            "tests/testkit",
+            "crates/exocrate",
+            "tools/anneal-cpp",
+            "experimental",
+        ] {
+            assert!(is_literal_workspace_member_path(valid), "expected valid: {valid:?}");
+            assert!(classify_member_zone(valid).is_ok(), "expected zone match: {valid:?}");
+        }
+        for bad in [
+            "",
+            "trusted/*",
+            "trusted/?",
+            "trusted/a[b]",
+            "trusted/a]b",
+            "trusted/{a,b}",
+            "trusted/./audit",
+            "trusted//audit",
+            "trusted/audit/",
+            "trusted\\audit",
+            "../trusted/audit",
+            "/trusted/audit",
+        ] {
+            assert!(!is_literal_workspace_member_path(bad), "expected rejected: {bad:?}");
+            let err = classify_member_zone(bad).unwrap_err();
+            assert_eq!(err.code, 1, "{bad:?}: {err}");
+        }
+    }
+
+    #[test]
+    fn dep_table_rejects_normalized_provenance_keys_and_unlisted_keys() {
+        let dir = tempfile::tempdir().unwrap();
+        let canon = fs::canonicalize(dir.path()).unwrap();
+        let member_dir = dir.path().join("trusted/audit");
+        fs::create_dir_all(&member_dir).unwrap();
+        let member_set = BTreeSet::from(["trusted/audit".to_string()]);
+
+        let valid_table: toml::Value = toml::from_str(
+            r#"
+serde = "1.0"
+toml = { version = "0.8", default-features = false, features = ["parse"], optional = true, package = "toml" }
+legacy = { version = "0.1", default_features = false }
+"#,
+        )
+        .unwrap();
+        validate_dep_table(
+            &canon,
+            "trusted/audit",
+            WorkspaceZone::Trusted,
+            &member_dir,
+            &member_set,
+            "dependencies",
+            Some(&valid_table),
+        )
+        .unwrap();
+
+        for (snippet, expected) in [
+            (
+                r#"evil = { version = "0.1", registry-index = "https://example.invalid/index" }"#,
+                "disallowed git or custom-registry",
+            ),
+            (
+                r#"evil = { version = "0.1", registry_index = "https://example.invalid/index" }"#,
+                "disallowed git or custom-registry",
+            ),
+            (
+                r#"evil = { version = "0.1", Registry-Index = "https://example.invalid/index" }"#,
+                "disallowed git or custom-registry",
+            ),
+            (
+                r#"evil = { GIT = "https://example.invalid/repo.git" }"#,
+                "disallowed git or custom-registry",
+            ),
+            (r#"evil = { branch = "main" }"#, "disallowed git or custom-registry"),
+            (r#"evil = { tag = "v1.0" }"#, "disallowed git or custom-registry"),
+            (r#"evil = { rev = "deadbeef" }"#, "disallowed git or custom-registry"),
+            (r#"evil = { workspace = true }"#, "disallowed workspace-inherited"),
+            (r#"evil = { version = "0.1", artifact = "bin" }"#, "disallowed dependency key"),
+            (r#"evil = { version = "0.1", Path = "../other" }"#, "disallowed dependency key"),
+            (r#"evil = 42"#, "invalid dependency specification"),
+        ] {
+            let tbl: toml::Value = toml::from_str(snippet).unwrap();
+            let err = validate_dep_table(
+                &canon,
+                "trusted/audit",
+                WorkspaceZone::Trusted,
+                &member_dir,
+                &member_set,
+                "dependencies",
+                Some(&tbl),
+            )
+            .unwrap_err();
+            assert_eq!(err.code, 1, "{snippet}: {err}");
+            assert!(err.message.contains(expected), "{snippet}: expected {expected:?}, got {err}");
+        }
     }
 
     #[test]

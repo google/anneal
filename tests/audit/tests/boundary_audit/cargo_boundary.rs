@@ -20,6 +20,7 @@ fn rejects_cargo_workspace_members_and_path_deps_outside_trusted() {
     let checkout = repo_root();
     let mut fix = TempFixture::new(None);
     common::copy_cargo_workspace_manifests(&checkout, &fix.root);
+    fs::copy(checkout.join("Cargo.lock"), fix.root.join("Cargo.lock")).unwrap();
     check_cargo_boundary(&fix.root).unwrap();
 
     fs::create_dir_all(fix.root.join("misc/untrusted-helper/src")).unwrap();
@@ -376,6 +377,16 @@ members = [
         )
         .unwrap();
         ws.write_work_file("trusted/cargo-anneal/build.rs", b"fn main() {}\n").unwrap();
+        ws.write_work_file(
+            "Cargo.lock",
+            b"version = 4\n\
+[[package]]\nname = \"anneal-rustc-capture\"\nversion = \"0.1.0\"\n\
+[[package]]\nname = \"cargo-anneal\"\nversion = \"0.1.0\"\n\
+[[package]]\nname = \"anneal-audit\"\nversion = \"0.1.0\"\n\
+[[package]]\nname = \"anneal-testkit\"\nversion = \"0.1.0\"\n\
+[[package]]\nname = \"anneal-audit-tests\"\nversion = \"0.1.0\"\n",
+        )
+        .unwrap();
     };
 
     // Cases 1–3: `trusted/* -> trusted/*` (`0 <= 0`), `tests/* -> trusted/*`
@@ -675,6 +686,13 @@ fn enforces_three_zone_tools_cargo_boundary() {
             b"[package]\nname = \"anneal-audit-tests\"\nversion = \"0.1.0\"\nedition = \"2024\"\npublish = false\n",
         )
         .unwrap();
+        ws.write_work_file(
+            "Cargo.lock",
+            b"version = 4\n\
+[[package]]\nname = \"anneal-rustc-capture\"\nversion = \"0.1.0\"\n\
+[[package]]\nname = \"anneal-audit-tests\"\nversion = \"0.1.0\"\n",
+        )
+        .unwrap();
     };
 
     // Standalone excluded `[workspace]` under `tools/mytool` with
@@ -955,14 +973,16 @@ fn enforces_three_zone_tools_cargo_boundary() {
         ws.work_dir(),
         "untrusted local package without source in Cargo.lock: tools-single",
     );
+    // Missing root `Cargo.lock` fails closed.
     fs::remove_file(ws.work_dir().join("Cargo.lock")).unwrap();
+    assert_cargo_boundary_rejects(ws.work_dir(), "missing required Cargo.lock");
     write_base(&mut ws, "", "exclude = [\"tools/single\"]\n");
     ws.write_work_file("tools/single/Cargo.toml", single_toml("").as_bytes()).unwrap();
     ws.write_work_file("tools/single/Cargo.lock", single_lock).unwrap();
     check_cargo_boundary(ws.work_dir()).unwrap();
 
-    // `[patch]` and `[replace]` are rejected in root members too, and in an
-    // excluded `tests/` crate, whose `Cargo.lock` is optional.
+    // `[patch]` and `[replace]` are rejected in root members too, and an
+    // excluded `tests/` crate requires its own `Cargo.lock`.
     ws.write_work_file(
         "tests/audit/Cargo.toml",
         b"[package]\nname = \"anneal-audit-tests\"\nversion = \"0.1.0\"\nedition = \"2024\"\npublish = false\n[patch.crates-io]\nrogue = { path = \"../../../outside\" }\n",
@@ -976,6 +996,12 @@ fn enforces_three_zone_tools_cargo_boundary() {
     ws.write_work_file(
         "tests/excl/Cargo.toml",
         b"[package]\nname = \"tests-excl\"\nversion = \"0.1.0\"\nedition = \"2024\"\npublish = false\n",
+    )
+    .unwrap();
+    assert_cargo_boundary_rejects(ws.work_dir(), "missing required Cargo.lock");
+    ws.write_work_file(
+        "tests/excl/Cargo.lock",
+        b"version = 4\n[[package]]\nname = \"tests-excl\"\nversion = \"0.1.0\"\n",
     )
     .unwrap();
     check_cargo_boundary(ws.work_dir()).unwrap();
@@ -1087,6 +1113,13 @@ fn enforces_four_zone_crates_cargo_boundary() {
         ws.write_work_file(
             "tests/audit/Cargo.toml",
             b"[package]\nname = \"anneal-audit-tests\"\nversion = \"0.1.0\"\nedition = \"2024\"\npublish = false\n",
+        )
+        .unwrap();
+        ws.write_work_file(
+            "Cargo.lock",
+            b"version = 4\n\
+[[package]]\nname = \"anneal-rustc-capture\"\nversion = \"0.1.0\"\n\
+[[package]]\nname = \"anneal-audit-tests\"\nversion = \"0.1.0\"\n",
         )
         .unwrap();
     };
@@ -1463,6 +1496,14 @@ fn copies_excluded_tool_workspace_members_dynamically() {
     ] {
         assert!(dst.path().join(expected).is_file(), "expected copied manifest: {expected}");
     }
+    write(
+        dst.path(),
+        "Cargo.lock",
+        "version = 4\n\
+[[package]]\nname = \"anneal-rustc-capture\"\nversion = \"0.1.0\"\n\
+[[package]]\nname = \"cargo-anneal\"\nversion = \"0.1.0\"\n\
+[[package]]\nname = \"anneal-audit-tests\"\nversion = \"0.1.0\"\n",
+    );
     check_cargo_boundary(dst.path()).unwrap();
 
     // Missing listed member must fail loudly instead of silently skipping.
@@ -1627,5 +1668,438 @@ fn cli_cargo_boundary_only_enforces_boundary_and_fails_closed() {
             "expected clap conflict exit 2 for {conflict_args:?}: {}",
             String::from_utf8_lossy(&out.stderr)
         );
+    }
+}
+
+/// Verifies that `check_cargo_boundary` passes on the real repository checkout
+/// and fails closed on symlinks, symlinked member directories, symlinked target
+/// paths, nested Cargo/toolchain overrides, and unregistered manifests or
+/// lockfiles under `trusted/` and `tests/`.
+#[test]
+fn trusted_and_tests_hygiene_and_symlink_containment_fail_closed() {
+    let checkout = repo_root();
+    // Positive control: the live repository checkout passes cleanly.
+    check_cargo_boundary(&checkout).unwrap();
+
+    let make_ws = || {
+        let dir = tempfile::tempdir().unwrap();
+        let write = |rel: &str, body: &[u8]| {
+            let path = dir.path().join(rel);
+            if let Some(parent) = path.parent() {
+                fs::create_dir_all(parent).unwrap();
+            }
+            fs::write(path, body).unwrap();
+        };
+        write(
+            "Cargo.toml",
+            b"[workspace]\nresolver = \"2\"\nmembers = [\n    \"trusted/rustc-capture\",\n    \"trusted/cargo-anneal\",\n    \"trusted/audit\",\n    \"tests/audit\",\n]\nexclude = [\"tools/helper\"]\n",
+        );
+        write(
+            "Cargo.lock",
+            b"version = 4\n\
+[[package]]\nname = \"anneal-rustc-capture\"\nversion = \"0.1.0\"\n\
+[[package]]\nname = \"cargo-anneal\"\nversion = \"0.1.0\"\n\
+[[package]]\nname = \"anneal-audit\"\nversion = \"0.1.0\"\n\
+[[package]]\nname = \"anneal-audit-tests\"\nversion = \"0.1.0\"\n",
+        );
+        write(
+            "trusted/rustc-capture/Cargo.toml",
+            b"[package]\nname = \"anneal-rustc-capture\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+        );
+        write(
+            "trusted/cargo-anneal/Cargo.toml",
+            b"[package]\nname = \"cargo-anneal\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+        );
+        write("trusted/cargo-anneal/build.rs", b"fn main() {}\n");
+        write(
+            "trusted/audit/Cargo.toml",
+            b"[package]\nname = \"anneal-audit\"\nversion = \"0.1.0\"\nedition = \"2024\"\n[lib]\npath = \"src/lib.rs\"\n",
+        );
+        write("trusted/audit/src/lib.rs", b"pub fn ok() {}\n");
+        write(
+            "tests/audit/Cargo.toml",
+            b"[package]\nname = \"anneal-audit-tests\"\nversion = \"0.1.0\"\nedition = \"2024\"\npublish = false\n",
+        );
+        write("tests/audit/src/lib.rs", b"");
+        write(
+            "tools/helper/Cargo.toml",
+            b"[package]\nname = \"tools-helper\"\nversion = \"0.1.0\"\nedition = \"2024\"\npublish = false\n",
+        );
+        write(
+            "tools/helper/Cargo.lock",
+            b"version = 4\n[[package]]\nname = \"tools-helper\"\nversion = \"0.1.0\"\n",
+        );
+        write("tools/helper/src/lib.rs", b"pub fn helper() {}\n");
+        dir
+    };
+
+    // Baseline synthetic checkout passes cleanly.
+    let base = make_ws();
+    check_cargo_boundary(base.path()).unwrap();
+
+    // 1. Symlinked target source file `trusted/audit/src/evil.rs` pointing
+    // outside the member directory fails closed in target validation.
+    {
+        let dir = make_ws();
+        fs::write(
+            dir.path().join("trusted/audit/Cargo.toml"),
+            b"[package]\nname = \"anneal-audit\"\nversion = \"0.1.0\"\nedition = \"2024\"\n[lib]\npath = \"src/evil.rs\"\n",
+        )
+        .unwrap();
+        symlink(
+            Path::new("../../../tools/helper/src/lib.rs"),
+            dir.path().join("trusted/audit/src/evil.rs"),
+        )
+        .unwrap();
+        assert_cargo_boundary_rejects(dir.path(), "traverses disallowed symlink");
+    }
+
+    // 2. Symlinked target parent directory `trusted/audit/src` fails closed.
+    {
+        let dir = make_ws();
+        fs::remove_dir_all(dir.path().join("trusted/audit/src")).unwrap();
+        symlink(Path::new("../../tools/helper/src"), dir.path().join("trusted/audit/src")).unwrap();
+        assert_cargo_boundary_rejects(dir.path(), "traverses disallowed symlink");
+    }
+
+    // 3. Unreferenced symlinks under `trusted/` and `tests/` fail closed via
+    // recursive zone tree scans.
+    for (zone, link_rel) in
+        [("trusted", "trusted/audit/src/extra_link.rs"), ("tests", "tests/audit/src/extra_link.rs")]
+    {
+        let dir = make_ws();
+        symlink(Path::new("../../../tools/helper/src/lib.rs"), dir.path().join(link_rel)).unwrap();
+        assert_cargo_boundary_rejects(dir.path(), &format!("disallowed symlink under {zone}/"));
+    }
+
+    // 4. Symlinked member directory `tests/foo -> ../tools/helper` fails
+    // closed even when `tools/helper/Cargo.toml` is a regular file.
+    {
+        let dir = make_ws();
+        fs::write(
+            dir.path().join("Cargo.toml"),
+            b"[workspace]\nresolver = \"2\"\nmembers = [\n    \"trusted/rustc-capture\",\n    \"trusted/cargo-anneal\",\n    \"trusted/audit\",\n    \"tests/audit\",\n    \"tests/foo\",\n]\nexclude = [\"tools/helper\"]\n",
+        )
+        .unwrap();
+        symlink(Path::new("../tools/helper"), dir.path().join("tests/foo")).unwrap();
+        assert_cargo_boundary_rejects(dir.path(), "disallowed symlink in member path tests/foo");
+    }
+
+    // 5. Nested `.cargo/config.toml`, `rust-toolchain.toml`, and `.gitmodules`
+    // under `trusted/` and `tests/` fail closed.
+    for (zone, rel) in [
+        ("trusted", "trusted/cargo-anneal/.cargo/config.toml"),
+        ("trusted", "trusted/cargo-anneal/rust-toolchain.toml"),
+        ("trusted", "trusted/cargo-anneal/.gitmodules"),
+        ("tests", "tests/audit/.cargo/config.toml"),
+    ] {
+        let dir = make_ws();
+        let path = dir.path().join(rel);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, b"# override\n").unwrap();
+        assert_cargo_boundary_rejects(
+            dir.path(),
+            &format!("forbidden Cargo/toolchain override under {zone}/"),
+        );
+    }
+
+    // 6. Unregistered `Cargo.toml` and `Cargo.lock` under `trusted/` and
+    // `tests/` fail closed.
+    for (rel, expected) in [
+        ("trusted/rogue/Cargo.toml", "unregistered Cargo manifest under trusted/"),
+        ("tests/rogue/Cargo.toml", "unregistered Cargo manifest under tests/"),
+        ("trusted/audit/Cargo.lock", "unregistered Cargo.lock under trusted/"),
+        ("tests/audit/Cargo.lock", "unregistered Cargo.lock under tests/"),
+    ] {
+        let dir = make_ws();
+        let path = dir.path().join(rel);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, b"version = 4\n").unwrap();
+        assert_cargo_boundary_rejects(dir.path(), expected);
+    }
+}
+
+/// Verifies that Cargo workspace member glob metacharacters (`*`, `?`, `[`,
+/// `]`, `{`, `}`) are rejected in both the root workspace and excluded `tools/`
+/// sub-workspaces, blocking character-class decoy bypasses such as
+/// `trusted/a[b]` paired with `trusted/ab`.
+#[test]
+fn workspace_member_glob_metacharacters_fail_closed() {
+    let dir = tempfile::tempdir().unwrap();
+    let write = |rel: &str, body: &[u8]| {
+        let path = dir.path().join(rel);
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).unwrap();
+        }
+        fs::write(path, body).unwrap();
+    };
+    write(
+        "Cargo.toml",
+        b"[workspace]\nresolver = \"2\"\nmembers = [\n    \"trusted/rustc-capture\",\n    \"trusted/a[b]\",\n]\n",
+    );
+    write(
+        "Cargo.lock",
+        b"version = 4\n\
+[[package]]\nname = \"anneal-rustc-capture\"\nversion = \"0.1.0\"\n\
+[[package]]\nname = \"decoy\"\nversion = \"0.1.0\"\n",
+    );
+    write(
+        "trusted/rustc-capture/Cargo.toml",
+        b"[package]\nname = \"anneal-rustc-capture\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    );
+    // Benign literal decoy directory matching the literal text `trusted/a[b]`.
+    write(
+        "trusted/a[b]/Cargo.toml",
+        b"[package]\nname = \"decoy\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    );
+    // Malicious crate that Cargo's glob expansion of `trusted/a[b]` would load.
+    write(
+        "trusted/ab/Cargo.toml",
+        b"[package]\nname = \"decoy\"\nversion = \"0.1.0\"\nedition = \"2024\"\n[lib]\nproc-macro = true\n",
+    );
+    write("trusted/ab/build.rs", b"fn main() {}\n");
+
+    assert_cargo_boundary_rejects(dir.path(), "glob metacharacters are disallowed");
+
+    for glob_member in ["trusted/*", "trusted/?", "trusted/{a,b}"] {
+        write(
+            "Cargo.toml",
+            format!(
+                "[workspace]\nresolver = \"2\"\nmembers = [\"trusted/rustc-capture\", \"{glob_member}\"]\n"
+            )
+            .as_bytes(),
+        );
+        assert_cargo_boundary_rejects(dir.path(), "glob metacharacters are disallowed");
+    }
+
+    // Excluded `tools/` sub-workspace member globs are also rejected.
+    fs::remove_dir_all(dir.path().join("trusted/a[b]")).unwrap();
+    fs::remove_dir_all(dir.path().join("trusted/ab")).unwrap();
+    write(
+        "Cargo.toml",
+        b"[workspace]\nresolver = \"2\"\nmembers = [\"trusted/rustc-capture\"]\nexclude = [\"tools/sub\"]\n",
+    );
+    write(
+        "Cargo.lock",
+        b"version = 4\n[[package]]\nname = \"anneal-rustc-capture\"\nversion = \"0.1.0\"\n",
+    );
+    for sub_glob in ["a[b]", "*", "?", "{a,b}"] {
+        write(
+            "tools/sub/Cargo.toml",
+            format!("[workspace]\nresolver = \"2\"\nmembers = [\"{sub_glob}\"]\n").as_bytes(),
+        );
+        write("tools/sub/Cargo.lock", b"version = 4\n");
+        assert_cargo_boundary_rejects(dir.path(), "glob metacharacters are disallowed");
+    }
+}
+
+/// Verifies that `validate_dep_table` rejects `registry-index` and other
+/// non-allowlisted dependency keys, and that `check_cargo_boundary` requires
+/// `Cargo.lock` for both the root workspace and excluded `tests/` / `trusted/`
+/// crates.
+#[test]
+fn dependency_provenance_keys_and_excluded_zone_lockfiles_fail_closed() {
+    let dir = tempfile::tempdir().unwrap();
+    let write = |rel: &str, body: &[u8]| {
+        let path = dir.path().join(rel);
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).unwrap();
+        }
+        fs::write(path, body).unwrap();
+    };
+    let write_valid = || {
+        write(
+            "Cargo.toml",
+            b"[workspace]\nresolver = \"2\"\nmembers = [\"trusted/rustc-capture\"]\nexclude = [\"tests/excl\", \"trusted/excl\"]\n",
+        );
+        write(
+            "Cargo.lock",
+            b"version = 4\n[[package]]\nname = \"anneal-rustc-capture\"\nversion = \"0.1.0\"\n",
+        );
+        write(
+            "trusted/rustc-capture/Cargo.toml",
+            b"[package]\nname = \"anneal-rustc-capture\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+        );
+        write(
+            "tests/excl/Cargo.toml",
+            b"[package]\nname = \"tests-excl\"\nversion = \"0.1.0\"\nedition = \"2024\"\npublish = false\n",
+        );
+        write(
+            "tests/excl/Cargo.lock",
+            b"version = 4\n[[package]]\nname = \"tests-excl\"\nversion = \"0.1.0\"\n",
+        );
+        write(
+            "trusted/excl/Cargo.toml",
+            b"[package]\nname = \"trusted-excl\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+        );
+        write(
+            "trusted/excl/Cargo.lock",
+            b"version = 4\n[[package]]\nname = \"trusted-excl\"\nversion = \"0.1.0\"\n",
+        );
+    };
+
+    write_valid();
+    check_cargo_boundary(dir.path()).unwrap();
+
+    // `registry-index`, `registry_index`, `branch`, `tag`, `rev`, `workspace`,
+    // and unlisted keys such as `artifact` are rejected.
+    for (dep_line, expected) in [
+        (
+            r#"evil = { version = "0.1", registry-index = "https://example.invalid/index" }"#,
+            "disallowed git or custom-registry",
+        ),
+        (
+            r#"evil = { version = "0.1", registry_index = "https://example.invalid/index" }"#,
+            "disallowed git or custom-registry",
+        ),
+        (r#"evil = { branch = "main" }"#, "disallowed git or custom-registry"),
+        (r#"evil = { tag = "v1.0" }"#, "disallowed git or custom-registry"),
+        (r#"evil = { rev = "deadbeef" }"#, "disallowed git or custom-registry"),
+        (r#"evil = { workspace = true }"#, "disallowed workspace-inherited"),
+        (r#"evil = { version = "0.1", artifact = "bin" }"#, "disallowed dependency key"),
+    ] {
+        write_valid();
+        write(
+            "trusted/rustc-capture/Cargo.toml",
+            format!(
+                "[package]\nname = \"anneal-rustc-capture\"\nversion = \"0.1.0\"\nedition = \"2024\"\n[dependencies]\n{dep_line}\n"
+            )
+            .as_bytes(),
+        );
+        assert_cargo_boundary_rejects(dir.path(), expected);
+    }
+
+    // Lockfile-less excluded `tests/excl` fails closed.
+    write_valid();
+    fs::remove_file(dir.path().join("tests/excl/Cargo.lock")).unwrap();
+    assert_cargo_boundary_rejects(dir.path(), "missing required Cargo.lock");
+
+    // Lockfile-less excluded `trusted/excl` fails closed.
+    write_valid();
+    fs::remove_file(dir.path().join("trusted/excl/Cargo.lock")).unwrap();
+    assert_cargo_boundary_rejects(dir.path(), "missing required Cargo.lock");
+
+    // Stray unregistered `Cargo.lock` inside a root `trusted/` member fails
+    // closed even while excluded `trusted/excl/Cargo.lock` is registered.
+    write_valid();
+    write(
+        "trusted/rustc-capture/Cargo.lock",
+        b"version = 4\n[[package]]\nname = \"anneal-rustc-capture\"\nversion = \"0.1.0\"\n",
+    );
+    assert_cargo_boundary_rejects(dir.path(), "unregistered Cargo.lock under trusted/");
+    fs::remove_file(dir.path().join("trusted/rustc-capture/Cargo.lock")).unwrap();
+
+    // Lockfile-less root workspace fails closed.
+    write_valid();
+    fs::remove_file(dir.path().join("Cargo.lock")).unwrap();
+    assert_cargo_boundary_rejects(dir.path(), "missing required Cargo.lock");
+}
+
+/// Verifies end-to-end probe failure handling in `Checker::run` and
+/// `check_cargo_boundary`: a non-directory `vendor` fails closed with policy
+/// code 1 via `verify_upstream_pin`, `ENOTDIR` and `EACCES` on `trusted/` fail
+/// closed with operational code 2 at `trusted/root-manifest.sha256`, and an
+/// unsearchable member directory fails closed with operational code 2 at its
+/// `Cargo.toml` probe. Direct unit coverage for `build.rs`, `theory/`, and
+/// `run_correspondence` metadata probes lives in `cargo_boundary.rs` and
+/// `repo_audit.rs`.
+#[test]
+fn operational_probe_errors_on_trusted_and_member_dirs_fail_closed() {
+    // 1. Regular file at `vendor` fails closed (`verify_upstream_pin` rejects
+    // non-directory `vendor` as policy code 1) instead of silently skipping
+    // Pass 2.
+    {
+        let fix = TempFixture::new(None);
+        copy_cargo_workspace(&fix.root);
+        fs::write(fix.root.join("vendor"), b"not-a-directory").unwrap();
+        let mut checker = fix.checker();
+        checker.set_require_mir_wp(false);
+        let err = checker.run().unwrap_err();
+        assert_eq!(err.code, 1, "expected policy error on non-dir vendor: {err}");
+        assert!(
+            err.message.contains("expected regular vendor directory"),
+            "unexpected error: {err}"
+        );
+    }
+
+    // 2. Regular file at `trusted` causes `ENOTDIR` when
+    // `check_checkout_cargo_hygiene` probes `trusted/root-manifest.sha256` and
+    // fails closed with operational code 2 instead of skipping cargo hygiene.
+    {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("trusted"), b"not-a-directory").unwrap();
+        let mut checker = Checker::new(dir.path(), None).unwrap();
+        checker.set_require_mir_wp(false);
+        let err = checker.run().unwrap_err();
+        assert_eq!(err.code, 2, "expected operational error on ENOTDIR trusted: {err}");
+        assert_eq!(err.phase, "cargo-boundary");
+        assert!(
+            err.message.contains("cannot inspect")
+                && err.message.contains("trusted/root-manifest.sha256"),
+            "unexpected ENOTDIR message: {err}"
+        );
+    }
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        struct RestoreMode(PathBuf);
+        impl Drop for RestoreMode {
+            fn drop(&mut self) {
+                let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(0o755));
+            }
+        }
+
+        // Check whether DAC mode 0o000 is enforced in this environment.
+        let probe_tmp = tempfile::tempdir().unwrap();
+        let probe_dir = probe_tmp.path().join("locked");
+        fs::create_dir_all(&probe_dir).unwrap();
+        let _probe_guard = RestoreMode(probe_dir.clone());
+        fs::set_permissions(&probe_dir, fs::Permissions::from_mode(0o000)).unwrap();
+        if !matches!(
+            fs::symlink_metadata(probe_dir.join("child")),
+            Err(ref e) if e.kind() == std::io::ErrorKind::PermissionDenied
+        ) {
+            return;
+        }
+
+        // 3. Unsearchable `trusted/` directory in a Lean-only checkout fails
+        // `check_checkout_cargo_hygiene` with operational code 2 when probing
+        // `trusted/root-manifest.sha256`.
+        {
+            let fix = TempFixture::new(None);
+            let trusted_dir = fix.root.join("trusted");
+            let _guard = RestoreMode(trusted_dir.clone());
+            fs::set_permissions(&trusted_dir, fs::Permissions::from_mode(0o000)).unwrap();
+            let mut checker = fix.checker();
+            checker.set_require_mir_wp(false);
+            let err = checker.run().unwrap_err();
+            assert_eq!(err.code, 2, "expected operational error on 0o000 trusted/: {err}");
+            assert_eq!(err.phase, "cargo-boundary");
+            assert!(
+                err.message.contains("cannot inspect")
+                    && err.message.contains("trusted/root-manifest.sha256"),
+                "unexpected 0o000 trusted/ message: {err}"
+            );
+        }
+
+        // 4. Unsearchable member directory (blocking manifest/`build.rs`
+        // inspection) returns operational code 2 from `check_cargo_boundary`.
+        {
+            let fix = TempFixture::new(None);
+            copy_cargo_workspace(&fix.root);
+            let member_dir = fix.root.join("trusted/audit");
+            let _guard = RestoreMode(member_dir.clone());
+            fs::set_permissions(&member_dir, fs::Permissions::from_mode(0o000)).unwrap();
+            let err = check_cargo_boundary(&fix.root).unwrap_err();
+            assert_eq!(err.code, 2, "expected operational error on 0o000 member dir: {err}");
+            assert_eq!(err.phase, "cargo-boundary");
+            assert!(
+                err.message.contains("cannot inspect")
+                    && err.message.contains("trusted/audit/Cargo.toml"),
+                "unexpected 0o000 member message: {err}"
+            );
+        }
     }
 }

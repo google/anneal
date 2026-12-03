@@ -723,9 +723,9 @@ class CiCoreWorkflowCases:
             )
 
     def test_anneal_audit_inputs_cover_cargo_boundary_scan_trees(self):
-        """`anneal-cargo-boundary` covers full `crates/**` and `tools/**`, while
-        `anneal-audit` retains workspace manifests, test sources, and root
-        overrides."""
+        """`anneal-cargo-boundary` covers full `trusted/**`, `tests/**`,
+        `crates/**`, and `tools/**`, while `anneal-audit` retains workspace
+        manifests, test sources, and root overrides."""
         checks_by_id = {c["id"]: c for c in self.checks_cfg["checks"]}
         cargo_boundary = checks_by_id["anneal-cargo-boundary"]
         cb_includes = {
@@ -766,8 +766,7 @@ class CiCoreWorkflowCases:
             "trusted/**",
             "theory/bundle-manifest.json",
             "theory/Anneal/**",
-            "tests/**/Cargo.toml",
-            "tests/**/build.rs",
+            "tests/**",
             "crates/**",
             "tools/**",
             *root_override_globs,
@@ -875,6 +874,19 @@ class CiCoreWorkflowCases:
                     matched,
                     f"{check_name} inputs must match override/case-variant {variant!r}",
                 )
+        for tests_path in (
+            "tests/.cargo/config.toml",
+            "tests/rust-toolchain.toml",
+            "tests/.gitmodules",
+            "tests/audit/Cargo.lock",
+            "tests/rogue/cargo.toml",
+            "tests/evil_link",
+            "tests/corpora/evil_link",
+        ):
+            self.assertTrue(
+                any(_posix_glob_match(tests_path, pat) for pat in cb_includes),
+                f"anneal-cargo-boundary inputs must match tests/ path {tests_path!r}",
+            )
 
     def test_pr_workflow_cancels_superseded_runs_while_trusted_does_not(self):
         self.assertEqual(
