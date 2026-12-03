@@ -180,7 +180,12 @@ under the canonicalized system temp root with four disjoint subtrees:
 To prevent allowlist drift between backends, `ExecSeal` describes confinement
 with one declarative `SandboxPolicy` compiled to either Linux backend:
 
-- `exec_bin`: canonical `exec_lean` path.
+- `exec_bin`: canonical `exec_lean` path or distinct standalone helper binary
+  (`leanexport`, `nanoda_bin`, `con-ron`, `con-leche`, `lean4lean`). When
+  `exec_bin` differs from `exec_lean`, its ELF64 `PT_INTERP` symlink chain
+  (bounded at 40 hops), validated custom loader directories (enforcing
+  `stage_root` non-overlap), and `/nix/store` requirement are resolved
+  independently per invocation in both Linux tiers.
 - `devices`: `[("/dev/null", rw), ("/dev/zero", ro), ("/dev/urandom", ro)]`.
 - `optional_sys_paths` (`ENOENT`-skipped in both tiers):
   `["/lib", "/lib64", "/usr/lib", "/usr/lib64", "/etc/ld.so.cache",
@@ -190,7 +195,9 @@ with one declarative `SandboxPolicy` compiled to either Linux backend:
   (with broad host prefixes or external symlink targets rejected fail-closed),
   plus `[stage/lib -> /work/lib]` strictly for compilers and `"target-audit"`.
 - `rw_out`: `runs/<n>/out -> /work/out` (the sole host-visible output directory
-  in both Linux tiers).
+  in both Linux tiers, mounted/granted writable strictly under
+  `SeccompProfile::Elaborator` and omitted completely under
+  `SeccompProfile::ReadOnlyStream` and `SeccompProfile::PureKernel`).
 - `rw_tmp`: in Tier 1 (`linux_bwrap`), `/work/tmp` is an anonymous ephemeral
   `--tmpfs` (never mounting host `runs/<n>/tmp`); in Tier 2
   (`linux_landlock_seccomp`) and `SandboxMode::Unsandboxed`, `runs/<n>/tmp` is
@@ -227,7 +234,7 @@ bwrap --unshare-all --unshare-user --disable-userns --as-pid-1 --cap-drop ALL
       --proc /proc
       --ro-bind-try <each optional_sys_path>
       --ro-bind <each ro_mount>
-      --bind <runs/n/out> /work/out
+      [--bind <runs/n/out> /work/out]  # SeccompProfile::Elaborator only
       --size 1073741824 --tmpfs /work/tmp
       --chdir /work/tmp
 ```
@@ -235,25 +242,27 @@ bwrap --unshare-all --unshare-user --disable-userns --as-pid-1 --cap-drop ALL
 Using explicit 3-entry `--tmpfs /dev` mounts instead of `--dev /dev` shrinks the
 device surface (omitting `/dev/full`, `/dev/tty`, `/dev/ptmx`, `/dev/shm`) and
 avoids `bwrap` failures inside minimal outer containers that do not expose
-`/dev/full`. Tier 1 always passes `--unshare-user --disable-userns` and never
-retries without it: when the host `bwrap` does not support the flag
-(bubblewrap older than 0.8.0) or the probe fails with it, `RequireBwrap` fails
-closed and `PreferBwrapOrLandlock` falls over to Tier 2. If Tier 2's
-preconditions also fail, no tier is available and `PreferBwrapOrLandlock` fails
-closed too, unless the user passes `--allow-unsandboxed-elaboration` and
-accepts a tainted receipt. This happens on any host with both bubblewrap older
-than 0.8.0 and Landlock ABI < 3 (kernels older than 6.2), for example Ubuntu
-22.04 on its stock 5.15 kernel with bubblewrap 0.6.1. On `x86_64` and
-`aarch64` the Tier 1 seccomp filter already denies `unshare`, `setns`,
-`clone3`, and non-thread `clone`, so there the flag is a second layer; its cost
-is that such hosts get Tier 2, with its shared mount and PID namespaces, or no
-tier at all, instead of Tier 1 without the flag. ExecSeal accepts that cost so
-that `linux_bwrap` in a receipt means the same thing on every host. On other
-architectures Tier 1 installs no seccomp filter, so the flag is the only
-barrier to nested user namespaces there, and the removed fallback would have
-run Tier 1 with no such barrier. An affected host gets Tier 1 back by upgrading
-bubblewrap to 0.8.0 or later, or Tier 2 by moving to kernel 6.2 or later, and
-running without containment stays an explicit choice recorded in the receipt.
+`/dev/full`. Tier 1 always requires both a compiled seccomp-BPF allowlist
+(`x86_64` or `aarch64` Linux) and `--unshare-user --disable-userns`, never
+silently disabling seccomp or retrying without `--disable-userns`: when the
+host architecture lacks a seccomp-BPF allowlist, `bwrap` does not support
+`--disable-userns` (bubblewrap older than 0.8.0), or the probe fails with it,
+`RequireBwrap` fails closed and `PreferBwrapOrLandlock` falls over to Tier 2.
+If Tier 2's preconditions also fail (including on non-`x86_64`/non-`aarch64`
+architectures), no tier is available and `PreferBwrapOrLandlock` fails closed
+too, unless the user passes `--allow-unsandboxed-elaboration` and accepts a
+tainted receipt. This happens on any host with both bubblewrap older than 0.8.0
+and Landlock ABI < 3 (kernels older than 6.2), for example Ubuntu 22.04 on its
+stock 5.15 kernel with bubblewrap 0.6.1, or on Linux architectures without a
+compiled seccomp-BPF allowlist. The Tier 1 seccomp filter already denies
+`unshare`, `setns`, `clone3`, and non-thread `clone`, so `--disable-userns` is
+a second layer; its cost is that hosts with older `bwrap` get Tier 2, with its
+shared mount and PID namespaces, or no tier at all, instead of Tier 1 without
+the flag. ExecSeal accepts that cost so that `linux_bwrap` in a receipt means
+the same thing on every host. An affected `x86_64`/`aarch64` host gets Tier 1
+back by upgrading bubblewrap to 0.8.0 or later, or Tier 2 by moving to kernel
+6.2 or later, and running without containment stays an explicit choice recorded
+in the receipt.
 Because
 `bwrap --ro-bind` and `--remount-ro` set `MS_NODEV` (which blocks even
 `O_RDONLY` on character devices and breaks `libc++`'s
@@ -301,7 +310,9 @@ indices):
     for directories, `READ_FILE` for regular files (no `EXECUTE`), plus
     `LL_RO_FILE` opened on `/proc/self/statm` in `pre_exec` for Lean's `-M`
     memory limiter.
-  - `rw_out` and `rw_tmp` (`runs/<n>/out` and `runs/<n>/tmp`): one uniform
+  - `rw_out` (`runs/<n>/out`, strictly under `SeccompProfile::Elaborator`;
+    omitted under `ReadOnlyStream` and `PureKernel`) and `rw_tmp`
+    (`runs/<n>/tmp`): one uniform
     `RW_SCRATCH_DIR` mask (`READ_FILE | READ_DIR | WRITE_FILE | TRUNCATE |
     MAKE_REG | MAKE_DIR | REMOVE_FILE | REMOVE_DIR`), strictly omitting
     `EXECUTE`, `MAKE_SYM`, `MAKE_CHAR`, `MAKE_BLOCK`, `MAKE_FIFO`, `MAKE_SOCK`,

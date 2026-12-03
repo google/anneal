@@ -11,6 +11,8 @@
 
 use super::*;
 
+#[path = "prefix_and_seccomp/helper_interp_and_profiles.rs"]
+mod helper_interp_and_profiles;
 #[path = "prefix_and_seccomp/seccomp_and_userns.rs"]
 mod seccomp_and_userns;
 #[path = "prefix_and_seccomp/sibling_hiding.rs"]

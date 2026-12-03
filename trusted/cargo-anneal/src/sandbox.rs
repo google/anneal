@@ -195,6 +195,18 @@ pub enum SeccompProfile {
     PureKernel,
 }
 
+impl SeccompProfile {
+    /// Whether this profile permits writable access to `policy.rw_out`.
+    ///
+    /// Only [`Self::Elaborator`] writes output artifacts;
+    /// [`Self::ReadOnlyStream`] and [`Self::PureKernel`] omit `rw_out` from
+    /// Tier 1 bind mounts and Tier 2 Landlock rules so read-only invocations
+    /// cannot write to `rw_out` even independently of seccomp filtering.
+    pub const fn allows_rw_out(self) -> bool {
+        matches!(self, Self::Elaborator)
+    }
+}
+
 /// Maps host paths inside mounted roots to child-visible paths.
 #[derive(Debug, Clone)]
 pub struct PathMapper {
@@ -390,6 +402,86 @@ fn validate_pt_interp_dir(
     validate_toolchain_mount_dir(dir, stage_root, role)
 }
 
+/// Walk every directory prefix of `dir` from `/` downward (resolving existing
+/// ancestor symlinks as kernel path lookup does) and fail closed if any prefix
+/// lands inside or equals `stage_root`.
+#[cfg(any(target_os = "linux", test))]
+fn ensure_no_stage_root_traversal(
+    dir: &Path,
+    stage_root: Option<&Path>,
+    role: &str,
+) -> Result<(), Failure> {
+    use std::path::Component;
+
+    let Some(stage) = stage_root else {
+        return Ok(());
+    };
+    let canon_stage = fs::canonicalize(stage).unwrap_or_else(|_| stage.to_path_buf());
+    let mut prefix = PathBuf::new();
+    for comp in dir.components() {
+        match comp {
+            Component::RootDir => prefix.push(comp.as_os_str()),
+            Component::Normal(seg) => {
+                prefix.push(seg);
+                if prefix.starts_with(&canon_stage) {
+                    return Err(Failure::operational(
+                        "sandbox",
+                        format!(
+                            "refusing {role} {} overlapping staging directory {}",
+                            dir.display(),
+                            canon_stage.display()
+                        ),
+                    ));
+                }
+                if let Ok(canon_prefix) = fs::canonicalize(&prefix)
+                    && canon_prefix.starts_with(&canon_stage)
+                {
+                    return Err(Failure::operational(
+                        "sandbox",
+                        format!(
+                            "refusing {role} {} overlapping staging directory {} via {}",
+                            dir.display(),
+                            canon_stage.display(),
+                            prefix.display()
+                        ),
+                    ));
+                }
+            }
+            Component::CurDir | Component::ParentDir => {
+                return Err(Failure::operational(
+                    "sandbox",
+                    format!("refusing non-normalized {role} {} for sandbox mount", dir.display()),
+                ));
+            }
+            Component::Prefix(p) => prefix.push(p.as_os_str()),
+        }
+    }
+    Ok(())
+}
+
+/// Validate a logical `PT_INTERP` directory path against
+/// [`validate_pt_interp_dir`], ancestor-symlink `stage_root` traversal, and
+/// canonicalized parent-directory resolution (so symlinks hiding `$HOME`,
+/// `cwd`, broad host roots, or `stage_root` fail closed).
+#[cfg(any(target_os = "linux", test))]
+fn validate_pt_interp_logical_dir(
+    dir: &Path,
+    stage_root: Option<&Path>,
+    role: &str,
+) -> Result<(), Failure> {
+    validate_pt_interp_dir(dir, stage_root, role)?;
+    ensure_no_stage_root_traversal(dir, stage_root, role)?;
+    if let (Some(parent), Some(name)) = (dir.parent(), dir.file_name())
+        && let Ok(canon_parent) = fs::canonicalize(parent)
+    {
+        let resolved_entry = canon_parent.join(name);
+        if resolved_entry != dir {
+            validate_pt_interp_dir(&resolved_entry, stage_root, role)?;
+        }
+    }
+    Ok(())
+}
+
 /// Derive validated custom read-only loader library directories from an ELF
 /// binary's resolved `PT_INTERP` paths.
 ///
@@ -397,26 +489,54 @@ fn validate_pt_interp_dir(
 /// `/usr/lib/.../ld-linux-...`, `/nix/store/...`) are already covered by
 /// `OPTIONAL_SYS_PATHS` or `/nix/store` and return an empty list. Custom
 /// sysroot loaders (such as musl or self-contained glibc sysroots) place their
-/// sibling `libc.so.6`/`libm.so.6` alongside `PT_INTERP`; this validates both
-/// each canonical parent directory and any distinct logical symlink parent
-/// directory through [`validate_pt_interp_dir`] so broad host prefixes (`/`,
-/// `/usr`, `/tmp`, `/home`, `$HOME`, `cwd`, `stage_root`) and reserved child
-/// roots (`/work`, `/toolchain`, `/dev`, `/proc`, `/etc`) are refused
-/// fail-closed while legitimate dedicated sysroot library directories are
-/// mounted strictly read-only.
+/// sibling `libc.so.6`/`libm.so.6` alongside `PT_INTERP`; this validates every
+/// `PT_INTERP` path for absoluteness and normalization, rejects ancestor
+/// symlinks traversing `stage_root`, and validates both each logical parent
+/// directory and its canonical target through [`validate_pt_interp_dir`] so
+/// broad host prefixes (`/`, `/usr`, `/tmp`, `/home`, `$HOME`, `cwd`,
+/// `stage_root`) and reserved child roots (`/work`, `/toolchain`, `/dev`,
+/// `/proc`, `/etc`) are refused fail-closed while legitimate dedicated sysroot
+/// library directories are mounted strictly read-only.
 #[cfg(any(target_os = "linux", test))]
 pub fn resolve_pt_interp_lib_dirs(
     pt_interp_paths: &[PathBuf],
     stage_root: Option<&Path>,
 ) -> Result<Vec<PathBuf>, Failure> {
+    use std::path::Component;
+
     let mut dirs = BTreeSet::new();
     for interp in pt_interp_paths {
+        if !interp.is_absolute() {
+            return Err(Failure::operational(
+                "sandbox",
+                format!("refusing non-absolute PT_INTERP path {}", interp.display()),
+            ));
+        }
+        if interp.components().any(|c| matches!(c, Component::CurDir | Component::ParentDir)) {
+            return Err(Failure::operational(
+                "sandbox",
+                format!("refusing non-normalized PT_INTERP path {}", interp.display()),
+            ));
+        }
         let Some(parent) = interp.parent() else {
-            continue;
+            return Err(Failure::operational(
+                "sandbox",
+                format!("PT_INTERP path {} has no parent directory", interp.display()),
+            ));
         };
-        if !parent.is_absolute() || is_under_standard_loader_prefix(parent) {
+        ensure_no_stage_root_traversal(parent, stage_root, "PT_INTERP loader library directory")?;
+        if is_under_standard_loader_prefix(parent) {
             continue;
         }
+        // Validate the logical parent directory (including symlinked ancestors)
+        // before checking whether `canon_parent` lies under a standard loader
+        // prefix, so a symlink inside `stage_root` targeting `/lib64` fails
+        // closed.
+        validate_pt_interp_logical_dir(
+            parent,
+            stage_root,
+            "PT_INTERP logical loader library directory",
+        )?;
         let canon_parent = fs::canonicalize(parent).map_err(|e| {
             Failure::operational(
                 "sandbox",
@@ -436,64 +556,124 @@ pub fn resolve_pt_interp_lib_dirs(
             continue;
         }
         validate_pt_interp_dir(&canon_parent, stage_root, "PT_INTERP loader library directory")?;
-        if canon_parent != parent {
-            validate_pt_interp_dir(
-                parent,
-                stage_root,
-                "PT_INTERP logical loader library directory",
-            )?;
-        }
         dirs.insert(canon_parent);
     }
     Ok(dirs.into_iter().collect())
 }
 
-/// Build the validated read-only `bwrap` bind mounts for custom `PT_INTERP`
-/// library directories and any distinct logical symlink parent directories.
+/// Validated `bwrap` filesystem setup operation for a custom `PT_INTERP`
+/// loader directory or symlinked logical parent directory.
+#[cfg(any(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")), test))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum PtInterpBwrapOp {
+    /// Mount a validated canonical loader directory read-only at its own path.
+    RoBind(MountSpec),
+    /// Recreate a validated symlinked logical parent directory as a symlink to
+    /// its canonical target so relative `..` hops inside the directory resolve
+    /// identically to the host kernel and Tier 2 Landlock.
+    Symlink { target: PathBuf, link: PathBuf },
+}
+
+/// Build the validated read-only `bwrap` bind mounts and directory symlinks
+/// for custom `PT_INTERP` library directories and any distinct logical symlink
+/// parent directories.
 ///
-/// Every bind destination is validated against [`validate_pt_interp_dir`]
-/// before emission so a symlinked `PT_INTERP` parent can never shadow reserved
-/// child roots (`/work`, `/toolchain`, `/dev`, `/proc`, `/etc`) or broad host
-/// prefixes.
-#[cfg(any(target_os = "linux", test))]
-fn resolve_pt_interp_bwrap_mounts(
+/// Every mount and symlink destination is validated against
+/// [`validate_pt_interp_logical_dir`] before emission so a symlinked
+/// `PT_INTERP` parent can never shadow reserved child roots (`/work`,
+/// `/toolchain`, `/dev`, `/proc`, `/etc`), overlap `stage_root`, or expose
+/// broad host prefixes.
+#[cfg(any(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")), test))]
+fn resolve_pt_interp_bwrap_ops(
     pt_interp_paths: &[PathBuf],
     pt_interp_lib_dirs: &[PathBuf],
     stage_root: Option<&Path>,
-) -> Result<Vec<MountSpec>, Failure> {
-    let mut mounts = Vec::new();
-    let mut seen = BTreeSet::new();
+) -> Result<Vec<PtInterpBwrapOp>, Failure> {
+    use std::path::Component;
+
+    let mut ro_binds = Vec::new();
+    let mut seen_ro = BTreeSet::new();
     for interp_dir in pt_interp_lib_dirs {
-        validate_pt_interp_dir(interp_dir, stage_root, "PT_INTERP loader library directory")?;
-        let key = (interp_dir.clone(), interp_dir.clone());
-        if seen.insert(key) {
-            mounts.push(MountSpec { host: interp_dir.clone(), child: interp_dir.clone() });
+        validate_pt_interp_logical_dir(
+            interp_dir,
+            stage_root,
+            "PT_INTERP loader library directory",
+        )?;
+        if seen_ro.insert(interp_dir.clone()) {
+            ro_binds.push(MountSpec { host: interp_dir.clone(), child: interp_dir.clone() });
         }
     }
+
+    let mut raw_symlinks: Vec<(PathBuf, PathBuf)> = Vec::new();
     for interp in pt_interp_paths {
+        if !interp.is_absolute() {
+            return Err(Failure::operational(
+                "sandbox",
+                format!("refusing non-absolute PT_INTERP path {}", interp.display()),
+            ));
+        }
+        if interp.components().any(|c| matches!(c, Component::CurDir | Component::ParentDir)) {
+            return Err(Failure::operational(
+                "sandbox",
+                format!("refusing non-normalized PT_INTERP path {}", interp.display()),
+            ));
+        }
         let Some(parent) = interp.parent() else {
-            continue;
+            return Err(Failure::operational(
+                "sandbox",
+                format!("PT_INTERP path {} has no parent directory", interp.display()),
+            ));
         };
-        if !parent.is_absolute() || is_under_standard_loader_prefix(parent) {
+        ensure_no_stage_root_traversal(parent, stage_root, "PT_INTERP loader library directory")?;
+        if is_under_standard_loader_prefix(parent) {
             continue;
         }
+        validate_pt_interp_logical_dir(
+            parent,
+            stage_root,
+            "PT_INTERP logical loader library directory",
+        )?;
         let Ok(canon_parent) = fs::canonicalize(parent) else {
             continue;
         };
-        if canon_parent != parent && pt_interp_lib_dirs.contains(&canon_parent) {
-            validate_pt_interp_dir(
-                parent,
-                stage_root,
-                "PT_INTERP logical loader library directory",
-            )?;
-            let child = parent.to_path_buf();
-            let key = (canon_parent.clone(), child.clone());
-            if seen.insert(key) {
-                mounts.push(MountSpec { host: canon_parent, child });
-            }
+        if canon_parent != parent
+            && (seen_ro.contains(&canon_parent) || is_under_standard_loader_prefix(&canon_parent))
+        {
+            raw_symlinks.push((parent.to_path_buf(), canon_parent));
         }
     }
-    Ok(mounts)
+
+    raw_symlinks.sort_by(|a, b| {
+        a.0.components()
+            .count()
+            .cmp(&b.0.components().count())
+            .then_with(|| a.0.cmp(&b.0))
+            .then_with(|| a.1.cmp(&b.1))
+    });
+
+    let mut symlinks: Vec<(PathBuf, PathBuf)> = Vec::new();
+    for (link, target) in raw_symlinks {
+        if seen_ro.iter().any(|ro| link.starts_with(ro)) {
+            continue;
+        }
+        // Every accepted `(prev_link, prev_target)` already points into a
+        // read-only mounted host tree, so any nested path beneath `prev_link`
+        // already resolves through that tree's host entries and must not emit
+        // a conflicting `--symlink` inside a read-only mount.
+        if symlinks.iter().any(|(prev_link, _)| link.starts_with(prev_link)) {
+            continue;
+        }
+        symlinks.push((link, target));
+    }
+
+    let mut ops = Vec::with_capacity(ro_binds.len() + symlinks.len());
+    for mount in ro_binds {
+        ops.push(PtInterpBwrapOp::RoBind(mount));
+    }
+    for (link, target) in symlinks {
+        ops.push(PtInterpBwrapOp::Symlink { target, link });
+    }
+    Ok(ops)
 }
 
 /// Forbidden broad host roots that may never be mounted as a toolchain prefix
@@ -938,13 +1118,30 @@ pub fn validate_dedicated_toolchain_lib_dir(
     Ok(())
 }
 
+/// Return `Ok(())` when `arch` has a compiled seccomp-BPF allowlist, failing
+/// closed on unsupported Linux architectures so neither Tier 1 nor Tier 2 ever
+/// silently disables seccomp filtering.
+#[cfg(any(target_os = "linux", test))]
+pub(crate) fn require_seccomp_arch(arch: &str, tier: &str) -> Result<(), String> {
+    if matches!(arch, "x86_64" | "aarch64") {
+        Ok(())
+    } else {
+        Err(format!(
+            "{tier} seccomp-BPF allowlist supports x86_64 and aarch64 only (unsupported arch: \
+             {arch})"
+        ))
+    }
+}
+
 /// Cached probed sandbox runtime state for a [`Checker`](crate::Checker) run.
 #[derive(Debug, Clone)]
 pub struct SandboxRuntime {
     pub backend: ActiveSandbox,
     pub bwrap_path: Option<PathBuf>,
     /// Whether Tier 1 `bwrap` enforces the seccomp-BPF syscall allowlist via
-    /// `--seccomp` (always `true` on `x86_64`/`aarch64` Linux).
+    /// `--seccomp` (always `true` when constructed by [`Self::probe`] or
+    /// [`force_tier1_runtime`]; mutable solely for defense-in-depth PID-1 and
+    /// mount-only tests).
     pub bwrap_seccomp_active: bool,
     /// Whether Tier 1 `bwrap` disables nested user namespaces via
     /// `--unshare-user --disable-userns` (always `true` for
@@ -952,6 +1149,11 @@ pub struct SandboxRuntime {
     pub bwrap_disable_userns: bool,
     pub exec_lean: PathBuf,
     pub toolchain_dir: PathBuf,
+    /// Optional staging root retained from [`SandboxRuntime::probe`] so
+    /// per-invocation `PT_INTERP` directory validation always enforces
+    /// `stage_root` non-overlap (including for helper binaries where
+    /// `policy.exec_bin != runtime.exec_lean`).
+    pub stage_root: Option<PathBuf>,
     pub toolchain_ro_mounts: Vec<MountSpec>,
     pub extra_toolchain_mounts: Vec<MountSpec>,
     pub pt_interp_paths: Vec<PathBuf>,
@@ -1094,6 +1296,9 @@ impl SandboxRuntime {
                 bwrap_disable_userns: false,
                 exec_lean,
                 toolchain_dir,
+                stage_root: Some(
+                    fs::canonicalize(stage_root).unwrap_or_else(|_| stage_root.to_path_buf()),
+                ),
                 toolchain_ro_mounts: Vec::new(),
                 extra_toolchain_mounts: Vec::new(),
                 pt_interp_paths: Vec::new(),
@@ -1247,15 +1452,23 @@ impl SandboxRuntime {
         toolchain_dir: PathBuf,
         stage_root: &Path,
     ) -> Result<Self, Failure> {
-        let pt_interp_paths = resolve_pt_interp_paths(&exec_lean).unwrap_or_default();
-        let pt_interp_lib_dirs = resolve_pt_interp_lib_dirs(&pt_interp_paths, Some(stage_root))?;
+        let retained_stage_root =
+            fs::canonicalize(stage_root).unwrap_or_else(|_| stage_root.to_path_buf());
+        let (toolchain_ro_mounts, extra_toolchain_mounts) =
+            Self::discover_toolchain_mounts(&toolchain_dir, Some(&retained_stage_root))?;
+        let pt_interp_paths =
+            resolve_pt_interp_paths(&exec_lean).map_err(|e| Failure::operational("sandbox", e))?;
+        let pt_interp_lib_dirs =
+            resolve_pt_interp_lib_dirs(&pt_interp_paths, Some(&retained_stage_root))?;
         let needs_nix_store = exec_lean.starts_with("/nix/store")
             || pt_interp_paths.iter().any(|p| p.starts_with("/nix/store"));
-        let (toolchain_ro_mounts, extra_toolchain_mounts) =
-            Self::discover_toolchain_mounts(&toolchain_dir, Some(stage_root))?;
 
-        let bwrap_err = match find_bwrap_binary() {
-            Some(bwrap_path) => {
+        let bwrap_err = match (
+            require_seccomp_arch(std::env::consts::ARCH, "Tier 1"),
+            find_bwrap_binary(),
+        ) {
+            (Err(err), _) => format!("linux_bwrap unavailable: {err}"),
+            (Ok(()), Some(bwrap_path)) => {
                 // Unconditionally require `--unshare-user --disable-userns` in
                 // Tier 1 so an untrusted child cannot create nested user
                 // namespaces; never silently fall back to
@@ -1266,15 +1479,14 @@ impl SandboxRuntime {
                         bwrap_path.display()
                     )
                 } else {
-                    let seccomp_supported =
-                        cfg!(any(target_arch = "x86_64", target_arch = "aarch64"));
                     let candidate = Self {
                         backend: ActiveSandbox::LinuxBwrap,
                         bwrap_path: Some(bwrap_path),
-                        bwrap_seccomp_active: seccomp_supported,
+                        bwrap_seccomp_active: true,
                         bwrap_disable_userns: true,
                         exec_lean: exec_lean.clone(),
                         toolchain_dir: toolchain_dir.clone(),
+                        stage_root: Some(retained_stage_root.clone()),
                         toolchain_ro_mounts: toolchain_ro_mounts.clone(),
                         extra_toolchain_mounts: extra_toolchain_mounts.clone(),
                         pt_interp_paths: pt_interp_paths.clone(),
@@ -1293,7 +1505,7 @@ impl SandboxRuntime {
                     }
                 }
             }
-            None => {
+            (Ok(()), None) => {
                 "linux_bwrap unavailable: neither /usr/bin/bwrap nor /bin/bwrap exists".to_string()
             }
         };
@@ -1310,7 +1522,7 @@ impl SandboxRuntime {
                 let nix = exec_lean.starts_with("/nix/store")
                     || interps.iter().any(|p| p.starts_with("/nix/store"));
                 let interp_lib_dirs =
-                    match resolve_pt_interp_lib_dirs(&interps, Some(stage_root)) {
+                    match resolve_pt_interp_lib_dirs(&interps, Some(&retained_stage_root)) {
                         Ok(dirs) => dirs,
                         Err(err) => {
                             return Err(Failure::operational(
@@ -1331,6 +1543,7 @@ impl SandboxRuntime {
                     bwrap_disable_userns: false,
                     exec_lean,
                     toolchain_dir,
+                    stage_root: Some(retained_stage_root),
                     toolchain_ro_mounts,
                     extra_toolchain_mounts,
                     pt_interp_paths: interps,
@@ -2450,7 +2663,7 @@ mod linux {
     }
 
     /// Owned Landlock ruleset file descriptor closed automatically on drop.
-    struct RulesetFd(libc::c_int);
+    pub(super) struct RulesetFd(pub(super) libc::c_int);
 
     impl Drop for RulesetFd {
         fn drop(&mut self) {
@@ -2986,10 +3199,62 @@ mod linux {
         Ok(())
     }
 
-    fn build_landlock_ruleset(
+    /// Resolved dynamic-linker paths, custom loader library directories, and
+    /// `/nix/store` requirement for a single sandboxed executable invocation.
+    struct InvocationLoaderConfig {
+        pt_interp_paths: Vec<PathBuf>,
+        pt_interp_lib_dirs: Vec<PathBuf>,
+        needs_nix_store: bool,
+    }
+
+    /// Resolve dynamic-linker paths, validated custom loader library
+    /// directories, and `/nix/store` access for `exec_bin`.
+    ///
+    /// Reuses the runtime's pre-validated metadata when `exec_bin` is the
+    /// probed Lean binary, and resolves/validates `exec_bin` independently
+    /// (enforcing `runtime.stage_root` non-overlap) whenever a distinct helper
+    /// binary is invoked.
+    fn resolve_invocation_loader_config(
+        runtime: &SandboxRuntime,
+        exec_bin: &Path,
+    ) -> Result<InvocationLoaderConfig, Failure> {
+        if exec_bin == runtime.exec_lean {
+            return Ok(InvocationLoaderConfig {
+                pt_interp_paths: runtime.pt_interp_paths.clone(),
+                pt_interp_lib_dirs: runtime.pt_interp_lib_dirs.clone(),
+                needs_nix_store: runtime.needs_nix_store,
+            });
+        }
+        let canon_exec = fs::canonicalize(exec_bin).map_err(|e| {
+            Failure::operational(
+                "sandbox",
+                format!("cannot canonicalize executable {}: {e}", exec_bin.display()),
+            )
+        })?;
+        if canon_exec == runtime.exec_lean {
+            return Ok(InvocationLoaderConfig {
+                pt_interp_paths: runtime.pt_interp_paths.clone(),
+                pt_interp_lib_dirs: runtime.pt_interp_lib_dirs.clone(),
+                needs_nix_store: runtime.needs_nix_store || exec_bin.starts_with("/nix/store"),
+            });
+        }
+        let pt_interp_paths =
+            resolve_pt_interp_paths(&canon_exec).map_err(|e| Failure::operational("sandbox", e))?;
+        let pt_interp_lib_dirs =
+            resolve_pt_interp_lib_dirs(&pt_interp_paths, runtime.stage_root.as_deref())?;
+        let needs_nix_store = runtime.needs_nix_store
+            || exec_bin.starts_with("/nix/store")
+            || canon_exec.starts_with("/nix/store")
+            || pt_interp_paths.iter().any(|p| p.starts_with("/nix/store"));
+        Ok(InvocationLoaderConfig { pt_interp_paths, pt_interp_lib_dirs, needs_nix_store })
+    }
+
+    pub(super) fn build_landlock_ruleset(
         runtime: &SandboxRuntime,
         policy: &SandboxPolicy,
+        seccomp_profile: SeccompProfile,
     ) -> Result<RulesetFd, Failure> {
+        let loader = resolve_invocation_loader_config(runtime, &policy.exec_bin)?;
         let abi = runtime.landlock_abi;
         let (attr, size) = if abi >= 6 {
             (
@@ -3057,7 +3322,7 @@ mod linux {
 
         // 1. Executable regular files ONLY (`exec_bin` + `PT_INTERP`).
         landlock_add_path(ruleset.0, &policy.exec_bin, LL_EXEC_FILE, false)?;
-        for interp in &runtime.pt_interp_paths {
+        for interp in &loader.pt_interp_paths {
             landlock_add_path(ruleset.0, interp, LL_EXEC_FILE, false)?;
         }
 
@@ -3083,10 +3348,10 @@ mod linux {
                 }
             }
         }
-        if runtime.needs_nix_store && fs::metadata("/nix/store").is_ok() {
+        if loader.needs_nix_store && fs::metadata("/nix/store").is_ok() {
             landlock_add_path(ruleset.0, Path::new("/nix/store"), LL_RO_DIR, true)?;
         }
-        for interp_dir in &runtime.pt_interp_lib_dirs {
+        for interp_dir in &loader.pt_interp_lib_dirs {
             landlock_add_path(ruleset.0, interp_dir, LL_RO_DIR, false)?;
         }
 
@@ -3105,7 +3370,11 @@ mod linux {
         }
 
         // 5. Writable per-invocation scratch & output dirs (`RW_SCRATCH_DIR`).
-        landlock_add_path(ruleset.0, &policy.rw_out.host, LL_RW_SCRATCH_DIR, false)?;
+        //    Read-only profiles omit `rw_out` completely so writes fail closed
+        //    at the Landlock layer even independently of seccomp.
+        if seccomp_profile.allows_rw_out() {
+            landlock_add_path(ruleset.0, &policy.rw_out.host, LL_RW_SCRATCH_DIR, false)?;
+        }
         landlock_add_path(ruleset.0, &policy.rw_tmp.host, LL_RW_SCRATCH_DIR, false)?;
 
         Ok(ruleset)
@@ -3199,6 +3468,7 @@ mod linux {
     /// Expand one 32-byte host entropy seed into `total_len` isolated child
     /// `/dev/urandom` bytes using domain-separated SHA-256 counter blocks so no
     /// raw host CSPRNG stream bytes are ever mounted inside the child.
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64", test))]
     pub(super) fn expand_isolated_urandom(seed: &[u8; 32], total_len: usize) -> Vec<u8> {
         const DOMAIN: &[u8] = b"anneal-bwrap-child-urandom-v1";
         let mut out = vec![0u8; total_len];
@@ -3227,12 +3497,14 @@ mod linux {
     /// expanded from a single 32-byte host seed and NUL bytes via `--ro-bind`
     /// keeps both paths read-only (`EROFS` on write or truncate) without
     /// exposing host character devices or raw host CSPRNG stream bytes.
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64", test))]
     pub(super) struct BwrapRoDevices {
         pub(super) dir: tempfile::TempDir,
         pub(super) zero: PathBuf,
         pub(super) urandom: PathBuf,
     }
 
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64", test))]
     impl BwrapRoDevices {
         pub(super) const SEED_LEN: usize = 64 * 1024;
 
@@ -3277,6 +3549,7 @@ mod linux {
         }
     }
 
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64", test))]
     impl Drop for BwrapRoDevices {
         fn drop(&mut self) {
             make_tree_writable(self.dir.path());
@@ -3341,6 +3614,7 @@ mod linux {
     }
 
     /// Execute `policy` under Tier 1 (`linux_bwrap`).
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
     pub(super) fn run_bwrap(
         runtime: &SandboxRuntime,
         policy: &SandboxPolicy,
@@ -3358,16 +3632,11 @@ mod linux {
         let bwrap = runtime.bwrap_path.as_ref().ok_or_else(|| {
             Failure::operational("sandbox", "missing bwrap binary path for LinuxBwrap")
         })?;
+        let loader = resolve_invocation_loader_config(runtime, &policy.exec_bin)?;
         let ro_devs = BwrapRoDevices::create(&policy.rw_out.host)?;
-        #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
         let seccomp_read_fd = if runtime.bwrap_seccomp_active {
             Some(prepare_bwrap_seccomp_pipe(seccomp_profile)?)
         } else {
-            None
-        };
-        #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
-        let seccomp_read_fd: Option<std::os::unix::io::OwnedFd> = {
-            let _ = seccomp_profile;
             None
         };
 
@@ -3411,15 +3680,22 @@ mod linux {
         for sys in OPTIONAL_SYS_PATHS {
             cmd.args(["--ro-bind-try", sys, sys]);
         }
-        if runtime.needs_nix_store {
+        if loader.needs_nix_store {
             cmd.args(["--ro-bind-try", "/nix/store", "/nix/store"]);
         }
-        for MountSpec { host, child } in super::resolve_pt_interp_bwrap_mounts(
-            &runtime.pt_interp_paths,
-            &runtime.pt_interp_lib_dirs,
-            None,
+        for op in super::resolve_pt_interp_bwrap_ops(
+            &loader.pt_interp_paths,
+            &loader.pt_interp_lib_dirs,
+            runtime.stage_root.as_deref(),
         )? {
-            cmd.arg("--ro-bind").arg(host).arg(child);
+            match op {
+                super::PtInterpBwrapOp::RoBind(MountSpec { host, child }) => {
+                    cmd.arg("--ro-bind").arg(host).arg(child);
+                }
+                super::PtInterpBwrapOp::Symlink { target, link } => {
+                    cmd.arg("--symlink").arg(target).arg(link);
+                }
+            }
         }
         for MountSpec { host, child } in policy
             .ro_mounts
@@ -3432,7 +3708,9 @@ mod linux {
         if let Some(MountSpec { host, child }) = runtime.extra_exec_bind() {
             cmd.arg("--ro-bind").arg(host).arg(child);
         }
-        cmd.arg("--bind").arg(&policy.rw_out.host).arg(&policy.rw_out.child);
+        if seccomp_profile.allows_rw_out() {
+            cmd.arg("--bind").arg(&policy.rw_out.host).arg(&policy.rw_out.child);
+        }
         let bwrap_cwd =
             policy.child_cwd.as_ref().map_or(Path::new("/work/tmp"), |m| m.child.as_path());
         cmd.args([
@@ -3454,7 +3732,9 @@ mod linux {
         for (k, v) in &policy.extra_env {
             cmd.arg("--setenv").arg(k).arg(v);
         }
-        let mapper = PathMapper::new(runtime, &policy.ro_mounts, &policy.rw_out, &policy.rw_tmp);
+        let mut mapper =
+            PathMapper::new(runtime, &policy.ro_mounts, &policy.rw_out, &policy.rw_tmp);
+        mapper.needs_nix_store |= loader.needs_nix_store;
         let child_exec = mapper.map_path(&policy.exec_bin)?;
         cmd.arg("--").arg(child_exec).args(&policy.args);
 
@@ -3482,6 +3762,20 @@ mod linux {
         result
     }
 
+    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+    pub(super) fn run_bwrap(
+        _runtime: &SandboxRuntime,
+        _policy: &SandboxPolicy,
+        _stdout_file: Option<(PathBuf, u64)>,
+        _rlimits: ChildRlimits,
+        _seccomp_profile: SeccompProfile,
+    ) -> Result<Output, Failure> {
+        Err(Failure::operational(
+            "sandbox",
+            super::require_seccomp_arch(std::env::consts::ARCH, "Tier 1").unwrap_err(),
+        ))
+    }
+
     /// Execute `policy` under Tier 2 (`linux_landlock_seccomp`).
     #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
     pub(super) fn run_landlock_seccomp(
@@ -3492,7 +3786,7 @@ mod linux {
         seccomp_profile: SeccompProfile,
     ) -> Result<Output, Failure> {
         reject_forbidden_loader_env(&policy.extra_env)?;
-        let ruleset = build_landlock_ruleset(runtime, policy)?;
+        let ruleset = build_landlock_ruleset(runtime, policy, seccomp_profile)?;
         let ruleset_fd = ruleset.0;
         let mut compiled = build_seccomp_bpf(seccomp_profile);
         let kill_idx = compiled.kill_pid_idx;
@@ -3619,6 +3913,7 @@ mod linux {
             bwrap_disable_userns: false,
             exec_lean: exec_bin,
             toolchain_dir,
+            stage_root: None,
             toolchain_ro_mounts,
             extra_toolchain_mounts,
             pt_interp_paths: interps,
@@ -3635,6 +3930,8 @@ mod linux {
         exec_bin: &Path,
         toolchain_dir: &Path,
     ) -> Result<SandboxRuntime, Failure> {
+        super::require_seccomp_arch(std::env::consts::ARCH, "Tier 1")
+            .map_err(|e| Failure::operational("sandbox", e))?;
         let bwrap_path = super::find_bwrap_binary()
             .ok_or_else(|| Failure::operational("sandbox", "bwrap binary not found"))?;
         let exec_bin = fs::canonicalize(exec_bin)
@@ -3642,7 +3939,8 @@ mod linux {
         let toolchain_dir = fs::canonicalize(toolchain_dir).map_err(|e| {
             Failure::operational("sandbox", format!("canonicalize toolchain_dir: {e}"))
         })?;
-        let interps = resolve_pt_interp_paths(&exec_bin).unwrap_or_default();
+        let interps =
+            resolve_pt_interp_paths(&exec_bin).map_err(|e| Failure::operational("sandbox", e))?;
         let pt_interp_lib_dirs = resolve_pt_interp_lib_dirs(&interps, None)?;
         let needs_nix_store = exec_bin.starts_with("/nix/store")
             || interps.iter().any(|p| p.starts_with("/nix/store"));
@@ -3660,10 +3958,11 @@ mod linux {
         Ok(SandboxRuntime {
             backend: super::ActiveSandbox::LinuxBwrap,
             bwrap_path: Some(bwrap_path),
-            bwrap_seccomp_active: cfg!(any(target_arch = "x86_64", target_arch = "aarch64")),
+            bwrap_seccomp_active: true,
             bwrap_disable_userns: true,
             exec_lean: exec_bin,
             toolchain_dir,
+            stage_root: None,
             toolchain_ro_mounts,
             extra_toolchain_mounts,
             pt_interp_paths: interps,
@@ -3769,6 +4068,7 @@ mod tests {
                 bwrap_disable_userns: true,
                 exec_lean: PathBuf::from("/opt/lean/bin/lean"),
                 toolchain_dir: custom_prefix.clone(),
+                stage_root: None,
                 toolchain_ro_mounts: vec![MountSpec {
                     host: real_lib.clone(),
                     child: PathBuf::from("/toolchain/lib"),
@@ -4006,6 +4306,7 @@ mod tests {
             bwrap_disable_userns: false,
             exec_lean: exe.clone(),
             toolchain_dir: dir.path().to_path_buf(),
+            stage_root: None,
             toolchain_ro_mounts: Vec::new(),
             extra_toolchain_mounts: Vec::new(),
             pt_interp_paths: Vec::new(),
@@ -4086,6 +4387,7 @@ mod tests {
             bwrap_disable_userns: false,
             exec_lean: exe.clone(),
             toolchain_dir: dir.path().to_path_buf(),
+            stage_root: None,
             toolchain_ro_mounts: Vec::new(),
             extra_toolchain_mounts: Vec::new(),
             pt_interp_paths: Vec::new(),
@@ -4453,6 +4755,7 @@ mod tests {
                 bwrap_disable_userns: true,
                 exec_lean: PathBuf::from(exec),
                 toolchain_dir: PathBuf::from(prefix),
+                stage_root: None,
                 toolchain_ro_mounts: vec![MountSpec {
                     host: PathBuf::from(lib_host),
                     child: PathBuf::from("/toolchain/lib"),
@@ -4545,23 +4848,59 @@ mod tests {
             resolve_pt_interp_lib_dirs(std::slice::from_ref(&valid_link_loader), Some(&stage))
                 .unwrap();
         assert_eq!(resolved_link_dirs, vec![canon_custom_lib.clone()]);
-        let bwrap_mounts = resolve_pt_interp_bwrap_mounts(
+        let bwrap_ops = resolve_pt_interp_bwrap_ops(
             std::slice::from_ref(&valid_link_loader),
             &resolved_link_dirs,
             Some(&stage),
         )
         .unwrap();
         assert_eq!(
-            bwrap_mounts,
+            bwrap_ops,
             vec![
-                MountSpec { host: canon_custom_lib.clone(), child: canon_custom_lib.clone() },
-                MountSpec { host: canon_custom_lib.clone(), child: valid_link_dir },
+                PtInterpBwrapOp::RoBind(MountSpec {
+                    host: canon_custom_lib.clone(),
+                    child: canon_custom_lib.clone(),
+                }),
+                PtInterpBwrapOp::Symlink {
+                    target: canon_custom_lib.clone(),
+                    link: valid_link_dir.clone(),
+                },
+            ]
+        );
+
+        // Nested symlink inside an already-symlinked parent directory must not
+        // emit a redundant child `--symlink` inside the read-only mount.
+        let nested_target_dir = dir.path().join("nested-sysroot/lib64");
+        fs::create_dir_all(&nested_target_dir).unwrap();
+        let canon_nested_target_dir = fs::canonicalize(&nested_target_dir).unwrap();
+        let nested_inner_sym = custom_lib.join("inner-sym");
+        std::os::unix::fs::symlink(&nested_target_dir, &nested_inner_sym).unwrap();
+        let nested_loader = valid_link_dir.join("inner-sym/ld-nested.so");
+        let nested_paths = vec![valid_link_loader.clone(), nested_loader];
+        let nested_dirs = resolve_pt_interp_lib_dirs(&nested_paths, Some(&stage)).unwrap();
+        let nested_ops =
+            resolve_pt_interp_bwrap_ops(&nested_paths, &nested_dirs, Some(&stage)).unwrap();
+        assert_eq!(
+            nested_ops,
+            vec![
+                PtInterpBwrapOp::RoBind(MountSpec {
+                    host: canon_custom_lib.clone(),
+                    child: canon_custom_lib.clone(),
+                }),
+                PtInterpBwrapOp::RoBind(MountSpec {
+                    host: canon_nested_target_dir.clone(),
+                    child: canon_nested_target_dir,
+                }),
+                PtInterpBwrapOp::Symlink {
+                    target: canon_custom_lib.clone(),
+                    link: valid_link_dir,
+                },
             ]
         );
 
         // Symlink inside `stage_root` pointing to valid `custom_lib`: canonical
         // target is outside `stage_root`, so both `resolve_pt_interp_lib_dirs`
-        // and `resolve_pt_interp_bwrap_mounts` must still reject the logical
+        // and `resolve_pt_interp_bwrap_ops` must still reject the logical
         // parent path.
         let stage_symlink_dir = stage.join("linked-lib64");
         std::os::unix::fs::symlink(&custom_lib, &stage_symlink_dir).unwrap();
@@ -4572,31 +4911,82 @@ mod tests {
             "expected symlinked PT_INTERP parent under stage_root to fail closed"
         );
         assert!(
-            resolve_pt_interp_bwrap_mounts(
+            resolve_pt_interp_bwrap_ops(
                 std::slice::from_ref(&stage_symlink_loader),
                 &resolved_link_dirs,
                 Some(&stage),
             )
             .is_err(),
-            "expected bwrap mount builder to reject symlinked parent under stage_root"
+            "expected bwrap op builder to reject symlinked parent under stage_root"
         );
 
-        // Non-normalized `..` path and reserved bwrap child roots must fail closed.
-        let traversal_loader =
-            dir.path().join("linked-sysroot/sub/../lib64/ld-linux-x86-64.so.2");
-        fs::create_dir_all(dir.path().join("linked-sysroot/sub")).unwrap();
+        // Symlink inside `stage_root` targeting a standard loader prefix
+        // (`/lib64`) must still fail closed before standard-prefix skipping.
+        if Path::new("/lib64").is_dir() {
+            let stage_to_lib64 = stage.join("to-lib64");
+            std::os::unix::fs::symlink("/lib64", &stage_to_lib64).unwrap();
+            let loader = stage_to_lib64.join("ld-linux-x86-64.so.2");
+            assert!(
+                resolve_pt_interp_lib_dirs(std::slice::from_ref(&loader), Some(&stage)).is_err(),
+                "expected stage_root symlink targeting /lib64 to fail closed"
+            );
+            assert!(
+                resolve_pt_interp_bwrap_ops(
+                    std::slice::from_ref(&loader),
+                    &resolved_link_dirs,
+                    Some(&stage),
+                )
+                .is_err(),
+                "expected bwrap op builder to reject stage_root symlink targeting /lib64"
+            );
+        }
+
+        // Ancestor symlink aliasing `stage_root`'s parent must fail closed even
+        // when the leaf symlink points outside `stage_root`.
+        let ancestor_sym = dir.path().join("alias-root");
+        std::os::unix::fs::symlink(dir.path(), &ancestor_sym).unwrap();
+        let aliased_stage_loader = ancestor_sym.join("stage/linked-lib64/ld-linux-x86-64.so.2");
         assert!(
-            resolve_pt_interp_lib_dirs(std::slice::from_ref(&traversal_loader), Some(&stage))
-                .is_err()
+            resolve_pt_interp_lib_dirs(std::slice::from_ref(&aliased_stage_loader), Some(&stage))
+                .is_err(),
+            "expected ancestor-aliased stage_root overlap to fail closed"
         );
         assert!(
-            resolve_pt_interp_bwrap_mounts(
-                std::slice::from_ref(&traversal_loader),
+            resolve_pt_interp_bwrap_ops(
+                std::slice::from_ref(&aliased_stage_loader),
                 &resolved_link_dirs,
                 Some(&stage),
             )
-            .is_err()
+            .is_err(),
+            "expected bwrap op builder to reject ancestor-aliased stage_root overlap"
         );
+
+        // Non-normalized `..` paths (including under `/lib64/...`), relative
+        // paths, and reserved bwrap child roots must fail closed.
+        let traversal_loader =
+            dir.path().join("linked-sysroot/sub/../lib64/ld-linux-x86-64.so.2");
+        fs::create_dir_all(dir.path().join("linked-sysroot/sub")).unwrap();
+        for bad_path in [
+            traversal_loader,
+            PathBuf::from("/lib64/../../work/out/ld-linux-x86-64.so.2"),
+            PathBuf::from("relative/ld-linux-x86-64.so.2"),
+        ] {
+            assert!(
+                resolve_pt_interp_lib_dirs(std::slice::from_ref(&bad_path), Some(&stage)).is_err(),
+                "expected {} to fail closed",
+                bad_path.display()
+            );
+            assert!(
+                resolve_pt_interp_bwrap_ops(
+                    std::slice::from_ref(&bad_path),
+                    &resolved_link_dirs,
+                    Some(&stage),
+                )
+                .is_err(),
+                "expected bwrap op builder to reject {}",
+                bad_path.display()
+            );
+        }
         for reserved in [
             "/work",
             "/work/custom/lib",
@@ -4615,8 +5005,8 @@ mod tests {
                 "expected reserved bwrap root {reserved} to fail closed"
             );
             assert!(
-                resolve_pt_interp_bwrap_mounts(&[], std::slice::from_ref(&path), None).is_err(),
-                "expected bwrap mount builder to reject reserved root {reserved}"
+                resolve_pt_interp_bwrap_ops(&[], std::slice::from_ref(&path), None).is_err(),
+                "expected bwrap op builder to reject reserved root {reserved}"
             );
         }
     }
@@ -4670,7 +5060,7 @@ mod tests {
         assert_eq!(fs::metadata(&devs_a.zero).unwrap().permissions().mode() & 0o777, 0o400);
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
     #[test]
     fn run_bwrap_refuses_disabled_userns_flag() {
         let dir = tempfile::tempdir().unwrap();
@@ -4685,6 +5075,7 @@ mod tests {
             bwrap_disable_userns: false,
             exec_lean: PathBuf::from("/bin/true"),
             toolchain_dir: dir.path().to_path_buf(),
+            stage_root: None,
             toolchain_ro_mounts: Vec::new(),
             extra_toolchain_mounts: Vec::new(),
             pt_interp_paths: Vec::new(),
@@ -4906,6 +5297,129 @@ mod tests {
             assert_eq!(fs::read(&scratch_file).unwrap(), SCRATCH_BYTES, "{mode_label}");
             assert!(!tmp_dir.join("blocked.txt").exists(), "{mode_label}");
             assert!(!tmp_dir.join("blocked_dir").exists(), "{mode_label}");
+        }
+    }
+
+    #[test]
+    fn require_seccomp_arch_accepts_supported_and_rejects_unsupported_linux_arches() {
+        for ok in ["x86_64", "aarch64"] {
+            assert!(require_seccomp_arch(ok, "Tier 1").is_ok(), "{ok}");
+            assert!(require_seccomp_arch(ok, "Tier 2").is_ok(), "{ok}");
+        }
+        for unsupported in ["riscv64", "powerpc64", "s390x", "arm"] {
+            let err = require_seccomp_arch(unsupported, "Tier 1").unwrap_err();
+            assert!(err.contains("Tier 1") && err.contains(unsupported), "{err}");
+        }
+        assert!(SeccompProfile::Elaborator.allows_rw_out());
+        assert!(!SeccompProfile::ReadOnlyStream.allows_rw_out());
+        assert!(!SeccompProfile::PureKernel.allows_rw_out());
+    }
+
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    #[test]
+    fn landlock_ruleset_omits_rw_out_for_readonly_and_pure_kernel_profiles() {
+        use std::os::unix::process::CommandExt as _;
+
+        const MODE_ENV: &str = "ANNEAL_LL_RW_OUT_PROFILE";
+        const OUT_ENV: &str = "ANNEAL_LL_RW_OUT_DIR";
+        const TMP_ENV: &str = "ANNEAL_LL_RW_TMP_DIR";
+        const OK_MARKER: &str = "ANNEAL_LL_RW_OUT_OK";
+
+        if let Ok(mode) = std::env::var(MODE_ENV) {
+            let out_dir = PathBuf::from(std::env::var(OUT_ENV).unwrap());
+            let tmp_dir = PathBuf::from(std::env::var(TMP_ENV).unwrap());
+            fs::write(tmp_dir.join("scratch.txt"), b"ok").unwrap();
+            match mode.as_str() {
+                "elaborator" => {
+                    fs::write(out_dir.join("allowed.txt"), b"ok").unwrap();
+                }
+                "readonly_stream" | "pure_kernel" => {
+                    let err = fs::write(out_dir.join("blocked.txt"), b"no").unwrap_err();
+                    assert_eq!(
+                        err.raw_os_error(),
+                        Some(libc::EACCES),
+                        "expected Landlock EACCES on rw_out write in {mode}, got {err}"
+                    );
+                }
+                other => panic!("unexpected mode {other}"),
+            }
+            println!("{OK_MARKER}={mode}");
+            return;
+        }
+
+        let exe = std::env::current_exe().unwrap();
+        let exe_dir = exe.parent().unwrap().to_path_buf();
+        let rt = match linux::force_tier2_runtime(&exe, &exe_dir) {
+            Ok(rt) => rt,
+            Err(err) => {
+                eprintln!("skipping Landlock rw_out probe: Tier 2 unavailable: {err}");
+                return;
+            }
+        };
+
+        for (label, profile) in [
+            ("elaborator", SeccompProfile::Elaborator),
+            ("readonly_stream", SeccompProfile::ReadOnlyStream),
+            ("pure_kernel", SeccompProfile::PureKernel),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let base = fs::canonicalize(dir.path()).unwrap();
+            let out_dir = base.join("out");
+            let tmp_dir = base.join("tmp");
+            fs::create_dir_all(&out_dir).unwrap();
+            fs::create_dir_all(&tmp_dir).unwrap();
+            let policy = SandboxPolicy {
+                exec_bin: exe.clone(),
+                args: Vec::new(),
+                ro_mounts: Vec::new(),
+                rw_out: MountSpec { host: out_dir.clone(), child: PathBuf::from("/work/out") },
+                rw_tmp: MountSpec { host: tmp_dir.clone(), child: PathBuf::from("/work/tmp") },
+                child_cwd: None,
+                extra_env: BTreeMap::new(),
+                timeout: Duration::from_secs(10),
+            };
+            let ruleset = linux::build_landlock_ruleset(&rt, &policy, profile).unwrap();
+            let ruleset_fd = ruleset.0;
+            let mut cmd = Command::new(&exe);
+            cmd.args([
+                "--exact",
+                "sandbox::tests::landlock_ruleset_omits_rw_out_for_readonly_and_pure_kernel_profiles",
+                "--nocapture",
+            ])
+            .env_clear()
+            .env(MODE_ENV, label)
+            .env(OUT_ENV, &out_dir)
+            .env(TMP_ENV, &tmp_dir);
+            // SAFETY: only async-signal-safe `prctl`/`syscall`/`close` are
+            // invoked in `pre_exec`, and `ruleset` stays alive until `output()`
+            // returns.
+            unsafe {
+                cmd.pre_exec(move || {
+                    if libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0 {
+                        return Err(std::io::Error::last_os_error());
+                    }
+                    let rc = libc::syscall(libc::SYS_landlock_restrict_self, ruleset_fd, 0u32);
+                    let err = if rc != 0 { Some(std::io::Error::last_os_error()) } else { None };
+                    let _ = libc::close(ruleset_fd);
+                    if let Some(e) = err {
+                        return Err(e);
+                    }
+                    Ok(())
+                });
+            }
+            let output = cmd.output().unwrap();
+            drop(ruleset);
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(
+                output.status.success() && stdout.contains(&format!("{OK_MARKER}={label}")),
+                "{label} Landlock probe failed:\nstdout:\n{stdout}\nstderr:\n{stderr}"
+            );
+            if profile.allows_rw_out() {
+                assert_eq!(fs::read(out_dir.join("allowed.txt")).unwrap(), b"ok");
+            } else {
+                assert!(!out_dir.join("blocked.txt").exists(), "{label}");
+            }
         }
     }
 }

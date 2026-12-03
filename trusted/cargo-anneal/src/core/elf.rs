@@ -69,6 +69,12 @@ pub fn parse_elf64_ehdr(
     if e_phnum == 0 {
         return Ok(None);
     }
+    const PN_XNUM: u64 = 0xffff;
+    if e_phnum == PN_XNUM {
+        return Err(format!(
+            "unsupported ELF64 extended program header count (PN_XNUM) in {label}"
+        ));
+    }
     if e_phentsize < 56 {
         return Err(format!("invalid ELF64 e_phentsize {e_phentsize} in {label}"));
     }
@@ -89,8 +95,9 @@ pub fn parse_elf64_ehdr(
     }))
 }
 
-/// Locate the `(p_offset, p_filesz)` byte range of the first `PT_INTERP`
-/// entry in `table`, enforcing bounds against `file_len` and `<= 4096` bytes.
+/// Locate the unique `(p_offset, p_filesz)` byte range of the `PT_INTERP`
+/// entry in `table`, enforcing bounds against `file_len` and `<= 4096` bytes
+/// and failing closed if multiple `PT_INTERP` segments are present.
 pub fn find_elf64_pt_interp(
     table: &[u8],
     info: Elf64PhdrTable,
@@ -107,6 +114,7 @@ pub fn find_elf64_pt_interp(
     if info.table_bytes < required_bytes || table.len() < required_bytes {
         return Err("truncated ELF64 program header table".to_string());
     }
+    let mut found = None;
     for i in 0..info.e_phnum {
         let base = i * info.e_phentsize;
         let entry = table
@@ -114,6 +122,9 @@ pub fn find_elf64_pt_interp(
             .ok_or_else(|| "truncated ELF64 program header table".to_string())?;
         let p_type = u32::from_le_bytes([entry[0], entry[1], entry[2], entry[3]]);
         if p_type == PT_INTERP {
+            if found.is_some() {
+                return Err("duplicate PT_INTERP segment in ELF64 program header table".to_string());
+            }
             let p_offset = u64::from_le_bytes([
                 entry[8], entry[9], entry[10], entry[11], entry[12], entry[13], entry[14],
                 entry[15],
@@ -131,10 +142,10 @@ pub fn find_elf64_pt_interp(
             if end > file_len {
                 return Err("PT_INTERP extends past EOF".to_string());
             }
-            return Ok(Some((p_offset, p_filesz as usize)));
+            found = Some((p_offset, p_filesz as usize));
         }
     }
-    Ok(None)
+    Ok(found)
 }
 
 /// Decode a NUL-terminated UTF-8 `PT_INTERP` payload.
@@ -161,5 +172,75 @@ mod tests {
         let small_phentsize =
             Elf64PhdrTable { e_phoff: 64, e_phentsize: 32, e_phnum: 1, table_bytes: 32 };
         assert!(find_elf64_pt_interp(&[0u8; 64], small_phentsize, 4096).is_err());
+    }
+
+    fn make_ehdr(e_phoff: u64, e_phentsize: u16, e_phnum: u16) -> [u8; 64] {
+        let mut ehdr = [0u8; 64];
+        ehdr[0..4].copy_from_slice(b"\x7fELF");
+        ehdr[4] = 2;
+        ehdr[5] = 1;
+        ehdr[32..40].copy_from_slice(&e_phoff.to_le_bytes());
+        ehdr[54..56].copy_from_slice(&e_phentsize.to_le_bytes());
+        ehdr[56..58].copy_from_slice(&e_phnum.to_le_bytes());
+        ehdr
+    }
+
+    fn make_phdr(p_type: u32, p_offset: u64, p_filesz: u64) -> [u8; 56] {
+        let mut phdr = [0u8; 56];
+        phdr[0..4].copy_from_slice(&p_type.to_le_bytes());
+        phdr[8..16].copy_from_slice(&p_offset.to_le_bytes());
+        phdr[32..40].copy_from_slice(&p_filesz.to_le_bytes());
+        phdr
+    }
+
+    #[test]
+    fn parse_elf64_ehdr_rejects_pn_xnum_and_accepts_valid_phnum() {
+        let pn_xnum_ehdr = make_ehdr(64, 56, 0xffff);
+        let err = parse_elf64_ehdr(&pn_xnum_ehdr, 8 * 1024 * 1024, "test.elf").unwrap_err();
+        assert!(err.contains("PN_XNUM"), "unexpected error: {err}");
+
+        let zero_ehdr = make_ehdr(64, 56, 0);
+        assert_eq!(parse_elf64_ehdr(&zero_ehdr, 4096, "static.elf").unwrap(), None);
+
+        let valid_ehdr = make_ehdr(64, 56, 2);
+        let info = parse_elf64_ehdr(&valid_ehdr, 4096, "valid.elf").unwrap().unwrap();
+        assert_eq!(
+            info,
+            Elf64PhdrTable { e_phoff: 64, e_phentsize: 56, e_phnum: 2, table_bytes: 112 }
+        );
+    }
+
+    #[test]
+    fn find_elf64_pt_interp_rejects_duplicate_and_accepts_unique_segment() {
+        const PT_LOAD: u32 = 1;
+        const PT_INTERP: u32 = 3;
+
+        let mut single_table = Vec::new();
+        single_table.extend_from_slice(&make_phdr(PT_LOAD, 0, 1024));
+        single_table.extend_from_slice(&make_phdr(PT_INTERP, 256, 28));
+        single_table.extend_from_slice(&make_phdr(PT_LOAD, 1024, 1024));
+        let single_info = Elf64PhdrTable {
+            e_phoff: 64,
+            e_phentsize: 56,
+            e_phnum: 3,
+            table_bytes: single_table.len(),
+        };
+        assert_eq!(
+            find_elf64_pt_interp(&single_table, single_info, 4096).unwrap(),
+            Some((256, 28))
+        );
+
+        let mut dup_table = Vec::new();
+        dup_table.extend_from_slice(&make_phdr(PT_INTERP, 256, 28));
+        dup_table.extend_from_slice(&make_phdr(PT_LOAD, 0, 1024));
+        dup_table.extend_from_slice(&make_phdr(PT_INTERP, 300, 28));
+        let dup_info = Elf64PhdrTable {
+            e_phoff: 64,
+            e_phentsize: 56,
+            e_phnum: 3,
+            table_bytes: dup_table.len(),
+        };
+        let err = find_elf64_pt_interp(&dup_table, dup_info, 4096).unwrap_err();
+        assert!(err.contains("duplicate PT_INTERP"), "unexpected error: {err}");
     }
 }

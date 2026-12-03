@@ -12,10 +12,10 @@
 #[cfg(unix)]
 use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs,
     io::{self, Read as _, Seek as _, SeekFrom, Write as _},
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
     process,
     sync::atomic::{AtomicU64, Ordering},
 };
@@ -33,6 +33,10 @@ use crate::core::{
 };
 
 const MAX_TEMP_ATTEMPTS: usize = 128;
+/// Maximum symlink hops followed while resolving an ELF `PT_INTERP` path
+/// (matching Linux's `MAXSYMLINKS` bound to fail closed on symlink loops and
+/// excessive chains).
+pub const MAX_PT_INTERP_SYMLINK_HOPS: usize = 40;
 static NEXT_TEMP_ID: AtomicU64 = AtomicU64::new(0);
 
 /// Convert an [`io::Error`] into an operational [`Failure`] preserving
@@ -502,19 +506,115 @@ impl SysSanitizer {
         Ok(Some(PathBuf::from(s)))
     }
 
-    /// Resolve both the declared `PT_INTERP` path and its canonicalized target.
+    /// Resolve the declared `PT_INTERP` path, every intermediate symlink hop
+    /// (up to [`MAX_PT_INTERP_SYMLINK_HOPS`]), and the final canonicalized
+    /// target.
     pub fn resolve_pt_interp_paths(exec_bin: &Path) -> Result<Vec<PathBuf>, String> {
         let Some(interp) = Self::parse_elf64_pt_interp(exec_bin)? else {
             return Ok(Vec::new());
         };
+        if !interp.is_absolute() {
+            return Err(format!("refusing non-absolute PT_INTERP {}", interp.display()));
+        }
+        if interp.components().any(|c| matches!(c, Component::CurDir | Component::ParentDir)) {
+            return Err(format!("refusing non-normalized PT_INTERP {}", interp.display()));
+        }
         let mut paths = vec![interp.clone()];
-        if let Ok(canon) = fs::canonicalize(&interp)
-            && canon != interp
-        {
-            paths.push(canon);
+        let mut seen = BTreeSet::from([interp.clone()]);
+        let mut current = interp.clone();
+        let mut hops = 0usize;
+        loop {
+            match fs::symlink_metadata(&current) {
+                Ok(meta) if meta.file_type().is_symlink() => {
+                    if hops >= MAX_PT_INTERP_SYMLINK_HOPS {
+                        return Err(format!(
+                            "PT_INTERP symlink chain exceeded {MAX_PT_INTERP_SYMLINK_HOPS} hops \
+                             starting at {}",
+                            interp.display()
+                        ));
+                    }
+                    let target = fs::read_link(&current)
+                        .map_err(|e| format!("read_link PT_INTERP {}: {e}", current.display()))?;
+                    let next = resolve_pt_interp_symlink_target(&current, &target)?;
+                    hops += 1;
+                    if !seen.insert(next.clone()) {
+                        return Err(format!(
+                            "PT_INTERP symlink loop detected at {} (starting from {})",
+                            next.display(),
+                            interp.display()
+                        ));
+                    }
+                    paths.push(next.clone());
+                    current = next;
+                }
+                Ok(_) => break,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => break,
+                Err(e) => {
+                    return Err(format!("cannot inspect PT_INTERP {}: {e}", current.display()));
+                }
+            }
+        }
+        match fs::canonicalize(&current) {
+            Ok(canon) => {
+                if seen.insert(canon.clone()) {
+                    paths.push(canon);
+                }
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => {
+                return Err(format!("cannot canonicalize PT_INTERP {}: {e}", current.display()));
+            }
         }
         Ok(paths)
     }
+}
+
+/// Resolve a single symlink target encountered while walking a `PT_INTERP`
+/// chain, normalizing `.` and `..` components against the canonical parent
+/// directory to match kernel path lookup semantics.
+fn resolve_pt_interp_symlink_target(link_path: &Path, target: &Path) -> Result<PathBuf, String> {
+    if target.as_os_str().is_empty() {
+        return Err(format!("empty PT_INTERP symlink target at {}", link_path.display()));
+    }
+    let mut acc = if target.is_absolute() {
+        PathBuf::from("/")
+    } else {
+        let base_dir = link_path.parent().unwrap_or_else(|| Path::new("/"));
+        fs::canonicalize(base_dir).map_err(|e| {
+            format!("cannot canonicalize PT_INTERP parent directory {}: {e}", base_dir.display())
+        })?
+    };
+    for comp in target.components() {
+        match comp {
+            Component::RootDir => {
+                acc = PathBuf::from("/");
+            }
+            Component::CurDir => {}
+            Component::ParentDir => {
+                let canon = fs::canonicalize(&acc).map_err(|e| {
+                    format!(
+                        "cannot canonicalize PT_INTERP symlink component {}: {e}",
+                        acc.display()
+                    )
+                })?;
+                if !fs::metadata(&canon).is_ok_and(|m| m.is_dir()) {
+                    return Err(format!(
+                        "PT_INTERP symlink component {} is not a directory",
+                        canon.display()
+                    ));
+                }
+                acc = canon;
+                acc.pop();
+            }
+            Component::Normal(seg) => {
+                acc.push(seg);
+            }
+            Component::Prefix(prefix) => {
+                acc.push(prefix.as_os_str());
+            }
+        }
+    }
+    Ok(acc)
 }
 
 #[cfg(test)]
@@ -554,5 +654,124 @@ mod tests {
                 "expected operational code 2 on FIFO src: {err_copy_fifo}"
             );
         }
+    }
+
+    #[cfg(unix)]
+    fn write_minimal_elf64_with_pt_interp(path: &Path, interp: &Path) {
+        let interp_bytes = interp.as_os_str().as_encoded_bytes();
+        let p_offset: u64 = 64 + 56;
+        let p_filesz: u64 = (interp_bytes.len() + 1) as u64;
+        let mut buf = Vec::with_capacity((p_offset + p_filesz) as usize);
+        let mut ehdr = [0u8; 64];
+        ehdr[0..4].copy_from_slice(b"\x7fELF");
+        ehdr[4] = 2; // ELFCLASS64
+        ehdr[5] = 1; // ELFDATA2LSB
+        ehdr[32..40].copy_from_slice(&64u64.to_le_bytes()); // e_phoff
+        ehdr[54..56].copy_from_slice(&56u16.to_le_bytes()); // e_phentsize
+        ehdr[56..58].copy_from_slice(&1u16.to_le_bytes()); // e_phnum
+        buf.extend_from_slice(&ehdr);
+
+        let mut phdr = [0u8; 56];
+        phdr[0..4].copy_from_slice(&3u32.to_le_bytes()); // PT_INTERP
+        phdr[8..16].copy_from_slice(&p_offset.to_le_bytes());
+        phdr[32..40].copy_from_slice(&p_filesz.to_le_bytes());
+        buf.extend_from_slice(&phdr);
+
+        buf.extend_from_slice(interp_bytes);
+        buf.push(0);
+        fs::write(path, buf).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn resolve_pt_interp_paths_walks_intermediate_hops_and_enforces_loop_and_hop_cap() {
+        use std::os::unix::fs::symlink;
+
+        let dir = tempfile::tempdir().unwrap();
+        let base = fs::canonicalize(dir.path()).unwrap();
+
+        // 1. Multi-hop chain mixing absolute and relative (`../`) symlinks
+        //    retains every intermediate hop path plus the final target.
+        let d1 = base.join("hop1");
+        let d2 = base.join("hop2");
+        let d3 = base.join("hop3");
+        for d in [&d1, &d2, &d3] {
+            fs::create_dir_all(d).unwrap();
+        }
+        let real_ld = d3.join("ld-real.so");
+        fs::write(&real_ld, b"loader").unwrap();
+        let link2 = d2.join("ld-mid.so");
+        symlink(Path::new("../hop3/ld-real.so"), &link2).unwrap();
+        let link1 = d1.join("ld-entry.so");
+        symlink(&link2, &link1).unwrap();
+
+        let elf = base.join("helper.elf");
+        write_minimal_elf64_with_pt_interp(&elf, &link1);
+        let resolved = SysSanitizer::resolve_pt_interp_paths(&elf).unwrap();
+        assert_eq!(resolved, vec![link1, link2, real_ld]);
+
+        // 2. Symlink loop fails closed.
+        let loop_a = base.join("loop-a");
+        let loop_b = base.join("loop-b");
+        symlink(&loop_b, &loop_a).unwrap();
+        symlink(&loop_a, &loop_b).unwrap();
+        let loop_elf = base.join("loop.elf");
+        write_minimal_elf64_with_pt_interp(&loop_elf, &loop_a);
+        let loop_err = SysSanitizer::resolve_pt_interp_paths(&loop_elf).unwrap_err();
+        assert!(loop_err.contains("loop"), "unexpected loop error: {loop_err}");
+
+        // 3. Exact hop-cap boundary (`MAX_PT_INTERP_SYMLINK_HOPS` succeeds;
+        //    `MAX_PT_INTERP_SYMLINK_HOPS + 1` fails closed).
+        let chain_dir = base.join("chain");
+        fs::create_dir_all(&chain_dir).unwrap();
+        let target = chain_dir.join("target.so");
+        fs::write(&target, b"loader").unwrap();
+        let mut prev = target.clone();
+        for i in 1..=(MAX_PT_INTERP_SYMLINK_HOPS + 1) {
+            let link = chain_dir.join(format!("hop-{i}"));
+            symlink(&prev, &link).unwrap();
+            prev = link;
+        }
+        let at_cap_elf = base.join("at-cap.elf");
+        write_minimal_elf64_with_pt_interp(
+            &at_cap_elf,
+            &chain_dir.join(format!("hop-{MAX_PT_INTERP_SYMLINK_HOPS}")),
+        );
+        let at_cap_paths = SysSanitizer::resolve_pt_interp_paths(&at_cap_elf).unwrap();
+        assert_eq!(at_cap_paths.len(), MAX_PT_INTERP_SYMLINK_HOPS + 1);
+        assert_eq!(at_cap_paths.last(), Some(&target));
+
+        let over_cap_elf = base.join("over-cap.elf");
+        write_minimal_elf64_with_pt_interp(&over_cap_elf, &prev);
+        let cap_err = SysSanitizer::resolve_pt_interp_paths(&over_cap_elf).unwrap_err();
+        assert!(cap_err.contains("exceeded"), "unexpected hop-cap error: {cap_err}");
+
+        // 4. Relative `PT_INTERP`, unnormalized `..` `PT_INTERP`, and symlink
+        //    targets traversing missing or non-directory components before `..`
+        //    must fail closed.
+        let rel_elf = base.join("rel.elf");
+        write_minimal_elf64_with_pt_interp(&rel_elf, Path::new("relative/ld.so"));
+        let rel_err = SysSanitizer::resolve_pt_interp_paths(&rel_elf).unwrap_err();
+        assert!(rel_err.contains("non-absolute"), "unexpected relative error: {rel_err}");
+
+        let dotdot_elf = base.join("dotdot.elf");
+        write_minimal_elf64_with_pt_interp(&dotdot_elf, Path::new("/lib64/../../tmp/ld.so"));
+        let dotdot_err = SysSanitizer::resolve_pt_interp_paths(&dotdot_elf).unwrap_err();
+        assert!(dotdot_err.contains("non-normalized"), "unexpected dotdot error: {dotdot_err}");
+
+        let missing_dotdot_link = d1.join("missing-parent-hop.so");
+        symlink(Path::new("no-such-dir/../hop3/ld-real.so"), &missing_dotdot_link).unwrap();
+        let missing_dotdot_elf = base.join("missing-dotdot.elf");
+        write_minimal_elf64_with_pt_interp(&missing_dotdot_elf, &missing_dotdot_link);
+        assert!(SysSanitizer::resolve_pt_interp_paths(&missing_dotdot_elf).is_err());
+
+        let file_not_dir = d1.join("regular-file");
+        fs::write(&file_not_dir, b"x").unwrap();
+        let nondir_dotdot_link = d1.join("nondir-parent-hop.so");
+        symlink(Path::new("regular-file/../hop3/ld-real.so"), &nondir_dotdot_link).unwrap();
+        let nondir_dotdot_elf = base.join("nondir-dotdot.elf");
+        write_minimal_elf64_with_pt_interp(&nondir_dotdot_elf, &nondir_dotdot_link);
+        let nondir_err = SysSanitizer::resolve_pt_interp_paths(&nondir_dotdot_elf).unwrap_err();
+        assert!(nondir_err.contains("not a directory"), "unexpected non-dir error: {nondir_err}");
     }
 }
