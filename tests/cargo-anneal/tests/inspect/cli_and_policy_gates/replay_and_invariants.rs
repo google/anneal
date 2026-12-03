@@ -261,3 +261,6 @@ fn strict_json_caps_escaped_pointers_and_diff_gates() {
     let nr = run_inspect(&["--diff", bs, tp.to_str().unwrap(), "--no-regressions"], None);
     assert_eq!(nr.status.code(), Some(1), "{nr:?}");
 }
+
+#[path = "replay_and_invariants/schema_validation_edges.rs"]
+mod schema_validation_edges;
