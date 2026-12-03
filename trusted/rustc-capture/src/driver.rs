@@ -117,10 +117,7 @@ pub(super) fn install_ice_hook() {
     // "-Zui-testing" when RUST_BACKTRACE is unset, including the program name.
     // Compiler panics retain rustc's context and bug-report guidance.
     // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_driver_impl/src/lib.rs#L1434-L1461
-    rustc_driver::install_ice_hook(
-        "https://github.com/google/zerocopy/issues/new?template=anneal.yml",
-        |_| (),
-    );
+    rustc_driver::install_ice_hook("https://github.com/google/anneal/issues/new", |_| ());
 }
 
 /// Run one compiler session and require a clean analysis callback.

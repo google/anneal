@@ -24,10 +24,7 @@ report_failure() {
 }
 
 # Verify that every local PR or reusable workflow under `.github/workflows/`
-# defines an `all-jobs-succeed` gate whose `needs` lists every other job, and
-# that any `../.github/workflows/` workflow defining `all-jobs-succeed` lists
-# every other job in `needs` (thin `ci-core` caller workflows in
-# `../.github/workflows/` are statically validated by `ci-core verify-repo`).
+# defining `all-jobs-succeed` lists every other job in `needs`.
 shopt -s nullglob
 workflows=(
   .github/workflows/*.yml
