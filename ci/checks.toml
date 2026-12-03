@@ -212,6 +212,10 @@ cargo_locked = { workspace = "tools/anneal-scaffold/Cargo.toml" }
 mount = "/cargo-home"
 cargo_locked = { workspace = "tools/anneal-cpp/Cargo.toml" }
 
+[caches.anneal-statement-cargo-v1]
+mount = "/cargo-home"
+cargo_locked = { workspace = "tools/anneal-statement/Cargo.toml" }
+
 [caches.anneal-cargo-v1]
 mount = "/cargo-home"
 cargo_locked = { workspace = "Cargo.toml" }
@@ -299,6 +303,21 @@ inputs = [
 ]
 env = { CARGO_HOME = "/cargo-home" }
 command = ["./ci/scripts/run_anneal_mir_eval_check.sh"]
+
+[[checks]]
+id = "tools-anneal-statement"
+image = "anneal-rust"
+runner = "ubuntu-24.04"
+shard_group = "tools-rust"
+pins = ["rust-toolchains"]
+caches = ["anneal-statement-cargo-v1"]
+writable_dirs = ["tools/anneal-statement/target"]
+inputs = [
+  { kind = "cargo_workspace", manifest_path = "tools/anneal-statement/Cargo.toml" },
+  { kind = "glob", include = ["tools/anneal-statement/tests/**", "ci/scripts/run_anneal_statement_check.sh"] },
+]
+env = { CARGO_HOME = "/cargo-home" }
+command = ["./ci/scripts/run_anneal_statement_check.sh"]
 
 [[checks]]
 id = "tools-anneal-spec"

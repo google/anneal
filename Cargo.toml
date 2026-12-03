@@ -40,4 +40,5 @@ exclude = [
     "tools/anneal-scaffold",
     "tools/anneal-spec",
     "tools/anneal-stage-elab",
+    "tools/anneal-statement",
 ]

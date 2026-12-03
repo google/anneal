@@ -79,6 +79,11 @@ language = "rust"
 test_entry = "tools/anneal-spec/lower/tests/lower.rs"
 
 [[consumers]]
+path_prefix = "tools/anneal-statement/"
+language = "rust"
+test_entry = "tools/anneal-statement/tests/integration.rs"
+
+[[consumers]]
 path_prefix = "ci/check_contract_lockstep.py"
 language = "python"
 test_entry = "ci/test_check_contract_lockstep.py"

@@ -29,7 +29,8 @@ case "$FMT_DOMAIN" in
       tools/anneal-cpp/Cargo.toml \
       tools/anneal-mir-eval/Cargo.toml \
       tools/anneal-scaffold/Cargo.toml \
-      tools/anneal-spec/Cargo.toml; do
+      tools/anneal-spec/Cargo.toml \
+      tools/anneal-statement/Cargo.toml; do
       cargo +"$NIGHTLY" fmt --manifest-path "$manifest" --all --check >&2
     done
     # `tools/anneal-stage-elab` depends by path on `trusted/core-verified`, so

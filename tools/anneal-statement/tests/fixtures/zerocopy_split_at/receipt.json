@@ -1,0 +1,219 @@
+{
+  "schema_version": 3,
+  "status": "selected_unit_verified",
+  "taint_reasons": [],
+  "elaboration_sandbox": "linux_bwrap",
+  "experimental": true,
+  "candidate_features": [
+    "memory",
+    "mir_ast",
+    "mir_semantics",
+    "refinement",
+    "rustc_capture"
+  ],
+  "request_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+  "capture_sha256": "601664dc3d254dbb4c68a6ca6817928502a249e334a7f9a3ac823c62c79604ce",
+  "capture_binary_sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+  "model_manifest_sha256": "3333333333333333333333333333333333333333333333333333333333333333",
+  "specification_manifest_sha256": "0fabfd58aec9f75ea74f1522767f874847b779481c7ef34040ad8705a977e255",
+  "spec_closure_sha256": "4aaec13b8608846a0562c93fc22cdcbb46c081607658201903f76b60b928fc97",
+  "toolchain_identity": {
+    "sha256_locked": [
+      "Trusted.MirAst",
+      "Trusted.MirSemantics"
+    ],
+    "sha256_recorded": [
+      "Init.Core"
+    ],
+    "unhashed": []
+  },
+  "correspondence_provenance": {
+    "applicable": false,
+    "reason": "Profile v2 correspondence is domain-relativized (not locked in Pass 2)"
+  },
+  "scope": {
+    "kind": "selected_unit",
+    "roots": [
+      "<&[u8] as byte_slice::SplitByteSlice>::split_at_unchecked"
+    ]
+  },
+  "selected": [
+    {
+      "def_id": 1,
+      "path": "<&[u8] as byte_slice::SplitByteSlice>::split_at_unchecked",
+      "body_index": 0
+    }
+  ],
+  "census": [
+    {
+      "def_id": 1,
+      "path": "<&[u8] as byte_slice::SplitByteSlice>::split_at_unchecked",
+      "kind": "fn",
+      "has_body": true,
+      "selected": true,
+      "required": true
+    }
+  ],
+  "sources": [
+    {
+      "relative_path": "src/byte_slice.rs",
+      "sha256": "4234946740f652b5f74313ba404cee642e7b8c07734e5c61e57f9ed7a50e194b"
+    }
+  ],
+  "configuration": {
+    "crate_root": "src/byte_slice.rs",
+    "crate_name": "zerocopy",
+    "crate_type": "lib",
+    "panic": "abort",
+    "edition": "2021",
+    "target": "x86_64-unknown-linux-gnu",
+    "cfg": [],
+    "env": {},
+    "opt_level": 0,
+    "debug_assertions": false,
+    "overflow_checks": false,
+    "mir_preserve_ub": true,
+    "pointer_bits": 64,
+    "endian": "little",
+    "declared_source_files": [
+      "src/byte_slice.rs"
+    ]
+  },
+  "timing_ms": {
+    "capture": 15,
+    "proof_and_audit": 42,
+    "total": 57
+  },
+  "assumptions": [
+    "experimental Profile v2 MIR semantics: bounded caller memory without Tree Borrows"
+  ],
+  "deferred": [],
+  "spec_warnings": [],
+  "audit": {
+    "theorem": "Proof.verify",
+    "canonicalRoot": "Trusted.Framework.UnitMirEnvelopeTheorem",
+    "subject": "Captured.program",
+    "specification": "Spec.specs",
+    "expected": "Expected.claim",
+    "mirProfileVersion": 2,
+    "graph": {
+      "Init.Prelude": []
+    },
+    "axioms": [
+      "Classical.choice",
+      "Quot.sound",
+      "propext"
+    ],
+    "sorryDeclarations": [],
+    "replay": true,
+    "exactType": true,
+    "replayedDeclarations": 7,
+    "checkedAlternateProofs": 0,
+    "auditMode": "strict",
+    "kernelsPassed": [
+      "lean4"
+    ],
+    "kernelsSkipped": [],
+    "paranoidQuorum": false,
+    "specWarnings": [],
+    "specificationUserDecls": [
+      {
+        "module": "Spec",
+        "name": "Spec.specs",
+        "kind": "def"
+      },
+      {
+        "module": "Spec",
+        "name": "Spec.splitAtPostReturn",
+        "kind": "def"
+      },
+      {
+        "module": "Spec",
+        "name": "Spec.splitAtSafety",
+        "kind": "def"
+      },
+      {
+        "module": "Spec",
+        "name": "Spec.splitAtSharedIdentity",
+        "kind": "def"
+      }
+    ],
+    "specificationEnvelope": {
+      "entries": [
+        {
+          "identity": "rust-path-v1::<&[u8] as byte_slice::SplitByteSlice>::split_at_unchecked",
+          "is_unsafe": true,
+          "terminates": true,
+          "no_unwind": true,
+          "no_abort": true,
+          "require_inhabited": true
+        }
+      ],
+      "stubs": [],
+      "refutations": [],
+      "claim_shapes": [
+        "forall_safety",
+        "termination"
+      ],
+      "gaps": [
+        "selectedUnitScope",
+        "unbridgedSemantics:mir_profile_v2",
+        "callerMemoryThreadIsolation:mir_profile_v2",
+        "callerRawPtrAliasing:mir_profile_v2"
+      ],
+      "law_heads": [],
+      "has_step_bounds": false
+    },
+    "subjectClosure": [
+      {
+        "name": "Captured.program",
+        "module": "Captured"
+      }
+    ],
+    "modelClosure": [
+      {
+        "name": "Trusted.Framework.UnitMirEnvelopeTheorem",
+        "module": "Trusted.Framework"
+      }
+    ],
+    "specificationClosure": [
+      {
+        "name": "Spec.specs",
+        "module": "Spec"
+      }
+    ],
+    "sources": [
+      {
+        "module": "Trusted.MirSemantics",
+        "role": "model",
+        "sourceSha256": "4444444444444444444444444444444444444444444444444444444444444444"
+      },
+      {
+        "module": "Captured",
+        "role": "capture",
+        "sourceSha256": "4444444444444444444444444444444444444444444444444444444444444444"
+      },
+      {
+        "module": "Spec",
+        "role": "specification",
+        "sourceSha256": "2de25f126ef27fcbaac1c1772d510073a2d4e253cd185e61be1d663659e55d16"
+      },
+      {
+        "module": "Proof",
+        "role": "proof",
+        "sourceSha256": "4444444444444444444444444444444444444444444444444444444444444444"
+      },
+      {
+        "module": "Expected",
+        "role": "expected",
+        "sourceSha256": "4444444444444444444444444444444444444444444444444444444444444444"
+      }
+    ],
+    "bindings": {
+      "requestSha256": "1111111111111111111111111111111111111111111111111111111111111111",
+      "captureSha256": "601664dc3d254dbb4c68a6ca6817928502a249e334a7f9a3ac823c62c79604ce",
+      "modelManifestSha256": "3333333333333333333333333333333333333333333333333333333333333333",
+      "specificationManifestSha256": "0fabfd58aec9f75ea74f1522767f874847b779481c7ef34040ad8705a977e255"
+    }
+  }
+}
