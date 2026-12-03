@@ -225,8 +225,8 @@ pub(crate) fn is_bundled_theory_module(module: &str) -> bool {
     module == "Anneal" || module.starts_with("Anneal.")
 }
 
-/// Foundation modules that bundled `Anneal.*` `module`-system theory files may
-/// open via `import all` (mirroring `TrustedBoundary.allowedTheoryImportAllModules`).
+/// Foundation modules that `Anneal.NatBitwise` may open via `import all`
+/// (mirroring `TrustedBoundary.allowedTheoryImportAllModules`).
 const ALLOWED_THEORY_IMPORT_ALL_MODULES: &[&str] = &["Init.Data.Nat.Bitwise.Basic"];
 
 /// Compute the deterministic BFS set of target modules to retain for
@@ -1459,7 +1459,7 @@ impl Checker {
             let mod_is_module = is_module.get(module).copied().unwrap_or(false);
             let allow_theory_import_all = mod_is_module
                 && roles[module] == TargetRole::Proof
-                && is_bundled_theory_module(module);
+                && module == "Anneal.NatBitwise";
             let has_non_meta_init = edges.iter().any(|e| e.module == "Init" && !e.is_meta);
             for edge in edges {
                 if edge.import_all

@@ -179,6 +179,15 @@ fn pre_import_olean_header_layout_and_companion_part_checks() {
     bad_layout[root_off + 7] = 1;
     let mut bad_flag = raw.clone();
     bad_flag[root_off + 8 + 5 * 8] = 2;
+    let mut unaligned_root = raw.clone();
+    unaligned_root[88..96].copy_from_slice(&(base0 + 88 + 9).to_le_bytes());
+    let mut unaligned_base = raw.clone();
+    unaligned_base[80..88].copy_from_slice(&(base0 + 8).to_le_bytes());
+    let mut overflow_base = vec![0u8; 65536];
+    overflow_base[..raw.len().min(65536)].copy_from_slice(&raw[..raw.len().min(65536)]);
+    let high_base: u64 = 0xffff_ffff_ffff_0000;
+    overflow_base[80..88].copy_from_slice(&high_base.to_le_bytes());
+    overflow_base[88..96].copy_from_slice(&(high_base + root_off as u64).to_le_bytes());
 
     for (name, bytes, needle) in [
         ("Empty.olean", &[][..], "truncated olean header in Spec"),
@@ -186,6 +195,9 @@ fn pre_import_olean_header_layout_and_companion_part_checks() {
         ("BadMagic.olean", &bad_magic[..], "invalid olean v2 header in Spec"),
         ("HdrOnly88.olean", &raw[..88], "truncated olean root pointer in Spec"),
         ("BadRootPtr.olean", &bad_ptr[..], "invalid olean root pointer in Spec"),
+        ("UnalignedRootPtr.olean", &unaligned_root[..], "unaligned olean root pointer in Spec"),
+        ("UnalignedBaseAddr.olean", &unaligned_base[..], "unaligned olean base address in Spec"),
+        ("OverflowBaseAddr.olean", &overflow_base[..], "olean address range overflow in Spec"),
         ("OobRootPtr.olean", &oob_ptr[..], "out-of-bounds olean root object in Spec"),
         ("LowRootPtr.olean", &low_ptr[..], "out-of-bounds olean root object in Spec"),
         ("BadLayout.olean", &bad_layout[..], "invalid olean ModuleData layout in Spec"),
@@ -220,6 +232,37 @@ fn pre_import_olean_header_layout_and_companion_part_checks() {
     let base_msg = "mismatched olean companion base address in Spec";
     assert_mod_err(&mut checker, "Spec", bad_base_arts, &modes, 1, base_msg);
 
+    let mut bad_srv_root = fs::read(&spec_parts[1]).unwrap();
+    let srv_root_base = u64::from_le_bytes(bad_srv_root[80..88].try_into().unwrap());
+    bad_srv_root[88..96].copy_from_slice(&(srv_root_base + 88 + 9).to_le_bytes());
+    let bad_srv_root_p = write_part("Spec.bad_root.olean.server", &bad_srv_root);
+    let bad_srv_root_arts =
+        mk_arts(vec![spec_parts[0].clone(), bad_srv_root_p, spec_parts[2].clone()]);
+    assert_mod_err(
+        &mut checker,
+        "Spec",
+        bad_srv_root_arts,
+        &modes,
+        1,
+        "unaligned olean companion root pointer in Spec",
+    );
+
+    let mut oob_prv_root = fs::read(&spec_parts[2]).unwrap();
+    let prv_base = u64::from_le_bytes(oob_prv_root[80..88].try_into().unwrap());
+    let prv_oob = prv_base + oob_prv_root.len() as u64 + 64;
+    oob_prv_root[88..96].copy_from_slice(&prv_oob.to_le_bytes());
+    let oob_prv_root_p = write_part("Spec.oob_root.olean.private", &oob_prv_root);
+    let oob_prv_root_arts =
+        mk_arts(vec![spec_parts[0].clone(), spec_parts[1].clone(), oob_prv_root_p]);
+    assert_mod_err(
+        &mut checker,
+        "Spec",
+        oob_prv_root_arts,
+        &modes,
+        1,
+        "out-of-bounds olean companion root object in Spec",
+    );
+
     for (role_mod, part0) in [("Spec", spec_parts[0].clone()), ("Proof", proof_p0)] {
         let mut wrong_modes = modes.clone();
         wrong_modes.insert(role_mod.into(), false);
@@ -227,7 +270,76 @@ fn pre_import_olean_header_layout_and_companion_part_checks() {
         assert_mod_err(&mut checker, role_mod, mk_arts(vec![part0]), &wrong_modes, 1, &msg);
     }
 
-    // 4. Non-module target paired with 2-part `.olean` + `.olean.server`
+    // 4. Forged `extraConstNames` injected strictly into companion `.olean`
+    //    (part 0) while `.olean.private` is clean fails closed in both
+    //    `"target-audit"` and `"target-consts"`. Run before step 5 overwrites
+    //    `stage/lib/Spec.olean` with a non-module build.
+    let extra_dir = stage.join("lib/SpecCompExtra");
+    fs::create_dir_all(&extra_dir).unwrap();
+    let forged_o = extra_dir.join("Spec.olean");
+    let forged_s = extra_dir.join("Spec.olean.server");
+    let forged_p = extra_dir.join("Spec.olean.private");
+    let forge_extra_script = format!(
+        "import Lean.Elab.Import\n\
+         open Lean\n\
+         def main : IO Unit := do\n\
+           let parts ← readModuleDataParts #[{:?}, {:?}, {:?}]\n\
+           let #[(md0, _), (md1, _), (md2, _)] := parts | throw <| IO.userError \"expected 3 parts\"\n\
+           let md0' := {{ md0 with extraConstNames := md0.extraConstNames.push `True.intro }}\n\
+           saveModuleDataParts `Spec #[({:?}, md0'), ({:?}, md1), ({:?}, md2)]\n",
+        spec_parts[0],
+        spec_parts[1],
+        spec_parts[2],
+        forged_o.to_string_lossy(),
+        forged_s.to_string_lossy(),
+        forged_p.to_string_lossy(),
+    );
+    let forge_extra_lean = stage.join("forge_comp_extra.lean");
+    fs::write(&forge_extra_lean, forge_extra_script).unwrap();
+    checker
+        .process(
+            "forge-comp-extra",
+            &[
+                "-j1".to_string(),
+                "-M4096".to_string(),
+                "--run".to_string(),
+                forge_extra_lean.to_string_lossy().into_owned(),
+            ],
+        )
+        .unwrap();
+    let forged_extra_arts = mk_arts(vec![
+        forged_o.to_string_lossy().into_owned(),
+        forged_s.to_string_lossy().into_owned(),
+        forged_p.to_string_lossy().into_owned(),
+    ]);
+    assert_mod_err(
+        &mut checker,
+        "Spec",
+        forged_extra_arts.clone(),
+        &modes,
+        1,
+        "target companion extraConstName True.intro missing from private inventory of Spec",
+    );
+    checker.admitted_mut().unwrap().artifacts = orig_arts.clone();
+    checker.admitted_mut().unwrap().artifacts.insert("Spec".into(), forged_extra_arts);
+    let tc_roles: BTreeMap<String, TargetRole> = f
+        .request
+        .modules
+        .iter()
+        .filter(|m| m.role != TargetRole::Proof)
+        .map(|m| (m.module.clone(), m.role))
+        .collect();
+    let tc_modes: BTreeMap<String, bool> = tc_roles.keys().map(|m| (m.clone(), true)).collect();
+    let tc_err = checker.inspect_target_consts(&tc_roles, &tc_modes).unwrap_err();
+    assert_eq!((tc_err.code, tc_err.phase.as_str()), (1, "target-consts"), "{tc_err}");
+    assert!(
+        tc_err.message.contains(
+            "target companion extraConstName True.intro missing from private inventory of Spec"
+        ),
+        "{tc_err}"
+    );
+
+    // 5. Non-module target paired with 2-part `.olean` + `.olean.server`
     //    (without `.olean.private`) is rejected pre-import on part count.
     let mut nonmod_modes = modes;
     nonmod_modes.insert("Spec".into(), false);

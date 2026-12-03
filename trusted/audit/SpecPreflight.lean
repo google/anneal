@@ -24,8 +24,9 @@ is ever loaded outside the sandboxed `5b` exporter):
 - **`"headers"` (target import discovery before elaboration):**
   Parses only module `prelude`/`module`/`import` headers via
   `Parser.parseHeader`, admitting Lean 4 `module`-system headers across target
-  roles (`import all` confined to `Anneal.*` on `Init.Data.Nat.Bitwise.Basic`)
-  and rejecting `Lean.*`/`Lake.*` and disallowed `meta` imports.
+  roles (`import all` confined to `Anneal.NatBitwise` on
+  `Init.Data.Nat.Bitwise.Basic`) and rejecting `Lean.*`/`Lake.*` and disallowed
+  `meta` imports.
 - **`"spec-preflight"` (target specification syntactic admission):**
   Parses every `TargetRole::Specification` source against the authenticated
   `Init` + `Std` parser environment (`trustLevel := 0`, `plugins := #[]`,
@@ -194,15 +195,16 @@ def allowedTheoryTacticKinds : List Name := [
   `Lean.Parser.Tactic.«tactic_<;>_», `Lean.Parser.Tactic.unfold,
   `tacticFunext___]
 
-/-- Return `true` if `id` is a valid user-written identifier with non-empty
-string components, no macro scopes, and no `_root_` namespace escape. -/
+/-- Return `true` if `id` is a non-anonymous user-written identifier with
+non-empty string components, no macro scopes, and no `_root_` namespace
+escape. -/
 def isValidSourceIdent (id : Name) : Bool :=
-  id.isAnonymous ||
-    (!id.hasMacroScopes && id.eraseMacroScopes == id &&
-     !id.toString.isEmpty &&
-     id.components.all fun
-       | .str .anonymous seg => !seg.isEmpty && seg != "_root_"
-       | _ => false)
+  !id.isAnonymous &&
+    !id.hasMacroScopes && id.eraseMacroScopes == id &&
+    !id.toString.isEmpty &&
+    id.components.all fun
+      | .str .anonymous seg => !seg.isEmpty && seg != "_root_"
+      | _ => false
 
 /-- Validate a parsed module header syntax tree against `allowedHeaderKinds`
 without allowing missing recovery placeholders or malformed identifiers. -/
@@ -240,14 +242,28 @@ def candidateOpenNamespaces (currNs : Name) (openDecls : List OpenDecl)
     | .anonymous => [id.replacePrefix rootNamespace .anonymous]
     | ns@(.str p _) => (ns ++ id) :: scopeCandidates p
     | _ => []
-  let openCandidates := openDecls.filterMap fun
+  let baseCands := scopeCandidates currNs
+  let simpleCands := openDecls.filterMap fun
     | OpenDecl.simple ns _ => some (ns ++ id)
-    | OpenDecl.explicit aliasId target =>
-      if id == aliasId then some target
-      else if aliasId.isPrefixOf id then
-        some (target ++ id.replacePrefix aliasId .anonymous)
-      else none
-  (scopeCandidates currNs ++ openCandidates).eraseDups
+    | _ => none
+  let expandExplicit (inputs : List Name) : List Name :=
+    openDecls.foldl (init := inputs) fun acc od =>
+      match od with
+      | OpenDecl.explicit aliasId target =>
+        let hits := inputs.filterMap fun cand =>
+          if cand == aliasId then some target
+          else if aliasId.isPrefixOf cand then
+            some (target ++ cand.replacePrefix aliasId .anonymous)
+          else none
+        acc ++ hits
+      | _ => acc
+  let rec expandFixpoint : Nat → List Name → List Name
+    | 0, cur => cur
+    | fuel + 1, cur =>
+      let next := (expandExplicit cur).eraseDups
+      if next.length == cur.length then cur
+      else expandFixpoint fuel next
+  expandFixpoint (openDecls.length + 1) (baseCands ++ simpleCands).eraseDups
 
 /-- Lexical scope frame tracked by `parseAndInspectCommands`, mirroring Lean's
 `Elab.Command.Scope` (`header`, `currNamespace`, `openDecls`) so
@@ -259,6 +275,22 @@ structure ParseScope where
   currNamespace : Name
   openDecls : List OpenDecl
   deriving Inhabited
+
+/-- Record `export` aliases created in namespace `exportNs` onto every frame
+of `scopes` under their absolute exported name `exportNs ++ aliasId` so
+`export` aliases survive `section ... end`, `namespace ... end` (including
+nested partial closes followed by reopening or `open`), `... in ...`, and
+`mutual ... end`. -/
+def persistExportsAcrossScopes (exportNs : Name) (exported : List OpenDecl)
+    (scopes : List ParseScope) : List ParseScope :=
+  if exported.isEmpty then scopes
+  else
+    let qualified := exported.map fun
+      | OpenDecl.explicit aliasId target =>
+        OpenDecl.explicit (exportNs ++ aliasId) target
+      | other => other
+    scopes.map fun s =>
+      { s with openDecls := qualified ++ s.openDecls }
 
 /-- Compose the names of up to the innermost `n` scopes in `ss`, truncating at
 an unnamed scope, matching `Lean.Elab.Command.nameOfScopes`. -/
@@ -287,8 +319,8 @@ namespace (`Anneal` or `Anneal.*`). -/
 def isAnnealModuleName (moduleName : Name) : Bool :=
   moduleName == `Anneal || moduleName.getRoot == `Anneal
 
-/-- Foundation modules that bundled `Anneal.*` `module`-system theory files may
-open via `import all`. -/
+/-- Foundation modules that `Anneal.NatBitwise` may open via `import all` in
+Lean 4 `module` mode. -/
 def allowedTheoryImportAllModules : List Name :=
   [`Init.Data.Nat.Bitwise.Basic]
 
@@ -323,6 +355,7 @@ library loading, or metaprogramming/syntax construction primitives beneath
 otherwise-admitted roots (`Init`, `Std`, `Lean`). -/
 def forbiddenSysUvPrefixes : List Name := [
   `Init.System, `Std.Internal.UV, `Internal.UV, `Std.Async, `Std.Http,
+  `Std.Sync,
   `Lean.LoadDynlib, `Lean.loadDynlib, `Lean.loadPlugin, `Lean.Dynlib,
   `Dynlib,
   `Lean.Syntax, `Lean.TSyntax, `Lean.TSyntaxArray, `Lean.SourceInfo,
@@ -394,7 +427,7 @@ def isForbiddenPureNamespace (n : Name) (banLeanRoot : Bool := false) : Bool :=
 
 /-- Return `true` when imported module `m` belongs to `Lean.*`, `Lake.*`,
 `Init.System.*`, `Init.Meta.*`, `Std`, `Std.Internal`, `Std.Async.*`,
-`Std.Http.*`, or `Std.Internal.UV.*`. -/
+`Std.Http.*`, `Std.Sync.*`, or `Std.Internal.UV.*`. -/
 def isForbiddenPureImport (m : Name) : Bool :=
   let r := m.getRoot
   r == `Lean || r == `Lake ||
@@ -403,13 +436,15 @@ def isForbiddenPureImport (m : Name) : Bool :=
     m == `Init.Meta || (`Init.Meta).isPrefixOf m ||
     m == `Std || m == `Std.Internal ||
     m == `Std.Async || (`Std.Async).isPrefixOf m ||
-    m == `Std.Http || (`Std.Http).isPrefixOf m
+    m == `Std.Http || (`Std.Http).isPrefixOf m ||
+    m == `Std.Sync || (`Std.Sync).isPrefixOf m
 
 /-- Return `true` when a transitive sysroot library module `m` exposes `Lean.*`,
 `Lake.*`, `Std` umbrella, `Std.Internal` umbrella, `Std.Internal.UV.*`,
-`Std.Async.*`, or `Std.Http.*`. (`Init.System.*` and `Init.Meta.*` are excluded
-from this transitive check because `Init.Data.*` and `Std.Data.*` reach them via
-pure helpers, whereas `isForbiddenPureImport` blocks direct imports.) -/
+`Std.Async.*`, `Std.Http.*`, or `Std.Sync.*`. (`Init.System.*` and `Init.Meta.*`
+are excluded from this transitive check because `Init.Data.*` and `Std.Data.*`
+reach them via pure helpers, whereas `isForbiddenPureImport` blocks direct
+imports.) -/
 def isForbiddenTransitiveLibrary (m : Name) : Bool :=
   !(m == `Init.System || (`Init.System).isPrefixOf m ||
     m == `Init.Meta || (`Init.Meta).isPrefixOf m) &&
@@ -420,8 +455,8 @@ def isForbiddenTransitiveLibrary (m : Name) : Bool :=
   non-exported imports unconditionally.
 - Lean 4 `module` targets (`allowModule = true`) allow private
   (non-exported) imports across target roles, and permit `import all`
-  strictly when `allowTheoryImportAll = true` (bundled `Anneal.*` modules)
-  and the imported module is in `allowedTheoryImportAllModules`.
+  strictly when `allowTheoryImportAll = true` (the `Anneal.NatBitwise` bridge
+  module) and the imported module is in `allowedTheoryImportAllModules`.
 - Every target rejects `Lean.*`/`Lake.*`, `Init.System.*`, and
   `Std.Internal.UV.*` imports, and any `isMeta` edge other than Lean 4's
   synthetic `!hasPrelude` `Init(isMeta = true)` paired with a non-meta
@@ -447,7 +482,7 @@ def validateTargetImports (context : String) (imports : Array Import)
 
 /-- Read and validate a target source header (`"headers"`), admitting Lean 4
 `module`-system headers across target modules while keeping `import all`
-confined strictly to bundled `Anneal.*` runtime modules. -/
+confined strictly to the bundled `Anneal.NatBitwise` bridge module. -/
 def inspectHeader (moduleName : Name) (path : System.FilePath) : IO Json := do
   let text ← IO.FS.readFile path
   let ctx := Parser.mkInputContext text path.toString
@@ -459,7 +494,7 @@ def inspectHeader (moduleName : Name) (path : System.FilePath) : IO Json := do
   let imports := Elab.HeaderSyntax.imports header
   validateTargetImports moduleName.toString imports
     (allowModule := isModule)
-    (allowTheoryImportAll := isAnnealModuleName moduleName)
+    (allowTheoryImportAll := moduleName == `Anneal.NatBitwise)
   return Json.mkObj [
     ("module", toJson moduleName),
     ("imports", toJson imports),
@@ -558,15 +593,17 @@ side effects; `repeatM` implements partial unbounded `while`/`repeat`
 loops). -/
 def forbiddenSpecIdentifierComponents : List String := [
   "autoParam", "panic", "panicCore", "panicWithPos", "panicWithPosWithDecl",
-  "outOfBounds", "repeatM", "sliceOrPanic"]
+  "outOfBounds", "repeatM", "sliceOrPanic", "sorryAx"]
 
 /-- Root-level and extern identifiers forbidden in specifications (`autoParam`
 evaluates a stored `Lean.Syntax` tactic script during elaboration, bypassing
 syntactic tactic inspection; `panic*` constants carry runtime panic side
-effects; and `forbiddenPureIdentifiers` covers debug, dynamic-library, and
-`includeStr` externs). -/
+effects; `sorryAx` directly constructs an unproven term; and
+`forbiddenPureIdentifiers` covers debug, dynamic-library, and `includeStr`
+externs). -/
 def forbiddenSpecIdentifiers : List Name :=
-  [`autoParam, `optParam, `panic, `panicCore, `panicWithPos, `panicWithPosWithDecl] ++
+  [`autoParam, `optParam, `sorryAx,
+   `panic, `panicCore, `panicWithPos, `panicWithPosWithDecl] ++
     forbiddenPureIdentifiers
 
 /-- Exact `System.Platform` declarations admitted in target specifications. -/
@@ -684,6 +721,8 @@ def forbiddenSpecTermKinds : NameSet := .ofList [
   `Lean.Parser.Command.contractDeclVal,
   `Lean.Parser.Command.requiresClause,
   `Lean.Parser.Command.ensuresClause,
+  `Lean.Parser.Command.computedFields,
+  `Lean.Parser.Command.computedField,
   `«term∎»,
   `Std.DTreeMap.Internal.Impl.«term✓»,
   `Lean.Parser.Term.dbgTrace, `Lean.Parser.Term.idbg,
@@ -1042,7 +1081,11 @@ def validateSpecOpenDecl (currNs : Name) (openDecls : List OpenDecl)
     unless isValidSourceIdent nsId && !hasUnsafeRecComponent nsId do
       fail s!"invalid open namespace {nsId} in specification"
     let mut pairs : Array (Name × Name) := #[]
-    for itemStx in openDecl[2].getArgs do
+    for itemStx in openDecl[2].getSepArgs do
+      unless itemStx.isOfKind ``Parser.Command.openRenamingItem &&
+          itemStx.getNumArgs >= 3 &&
+          itemStx[0].isIdent && itemStx[2].isIdent do
+        fail "invalid open renaming item in specification"
       let fromId := itemStx[0].getId
       let toId := itemStx[2].getId
       unless isValidSourceIdent fromId && !hasUnsafeRecComponent fromId &&
@@ -1183,6 +1226,45 @@ def openActivatesScoped (openDecl : Syntax) : Bool :=
     openDecl.isOfKind ``Parser.Command.openHiding ||
     openDecl.isOfKind ``Parser.Command.openScoped
 
+/-- Collect `OpenDecl.explicit` alias entries introduced by `export` commands
+(including inside nested `Command.in` and `Command.mutual` wrappers) under
+lexical scope `(currNs, openDecls, parserEnv)`. -/
+partial def collectSpecExportDecls (currNs : Name) (openDecls : List OpenDecl)
+    (parserEnv : Environment) (stx : Syntax) : IO (List OpenDecl) := do
+  let k := stx.getKind
+  if k == ``Parser.Command.export then
+    let nsId := stx[1].getId
+    let itemIds := stx[3].getArgs.map Syntax.getId
+    let mut exported : List OpenDecl := []
+    for ns in candidateOpenNamespaces currNs openDecls nsId do
+      for itemId in itemIds do
+        exported := OpenDecl.explicit itemId (ns ++ itemId) :: exported
+    return exported
+  else if k == ``Parser.Command.in then
+    let (tmpEnv, tmpOpen) ←
+      if stx[0].isOfKind ``Parser.Command.open then
+        validateSpecOpenDecl currNs openDecls parserEnv stx[0][1]
+      else
+        pure (parserEnv, openDecls)
+    collectSpecExportDecls currNs tmpOpen tmpEnv stx[2]
+  else if k == ``Parser.Command.mutual then
+    let mut mutEnv := parserEnv
+    let mut mutOpen := openDecls
+    let mut exported : List OpenDecl := []
+    for child in stx[1].getArgs do
+      if child.isOfKind ``Parser.Command.open then
+        let (nextEnv, nextOpen) ←
+          validateSpecOpenDecl currNs mutOpen mutEnv child[1]
+        mutEnv := nextEnv
+        mutOpen := nextOpen
+      else
+        let childExports ← collectSpecExportDecls currNs mutOpen mutEnv child
+        mutOpen := childExports ++ mutOpen
+        exported := childExports ++ exported
+    return exported
+  else
+    return []
+
 /-- Recursively validate a specification AST node `s` under lexical scope
 `(currNs, openDecls)` and dynamic `(commandLikeKinds, tacticLikeKinds)`. -/
 partial def inspectSpecSyntax (commandLikeKinds tacticLikeKinds : NameSet)
@@ -1221,7 +1303,11 @@ partial def inspectSpecSyntax (commandLikeKinds tacticLikeKinds : NameSet)
         unless allowedSpecTacticKinds.contains k do
           fail s!"unsupported tactic {k} in specification"
     -- Structural checks and scope-aware subtrees.
-    if k == ``Parser.Command.sectionHeader then
+    if k == hygieneInfoKind then
+      unless args.size == 1 && args[0]!.isIdent &&
+          args[0]!.getId.isAnonymous && !args[0]!.getId.hasMacroScopes do
+        fail "invalid hygieneInfo syntax node in specification"
+    else if k == ``Parser.Command.sectionHeader then
       validateSpecSectionHeader args isModule
     else if k == ``Parser.Command.declModifiers then
       for child in args do
@@ -1272,12 +1358,10 @@ partial def inspectSpecSyntax (commandLikeKinds tacticLikeKinds : NameSet)
             let (nc, nt) ← collectSpecParserSets mutEnv
             mutCmds := nc
             mutTacs := nt
-        else if child.isOfKind ``Parser.Command.export then
-          let nsId := child[1].getId
-          let itemIds := child[3].getArgs.map Syntax.getId
-          for ns in candidateOpenNamespaces currNs mutOpen nsId do
-            for itemId in itemIds do
-              mutOpen := OpenDecl.explicit itemId (ns ++ itemId) :: mutOpen
+        else if child.isOfKind ``Parser.Command.export ||
+            child.isOfKind ``Parser.Command.in then
+          let childExports ← collectSpecExportDecls currNs mutOpen mutEnv child
+          mutOpen := childExports ++ mutOpen
     else if k == ``Parser.Command.in then
       unless args.size == 3 do
         fail "unsupported command-wrapper shape in specification"
@@ -1392,26 +1476,29 @@ partial def applySpecScope (parserEnv : Environment)
     return (nextEnv, { top with openDecls := nextOpen } :: scopes.tail!)
   else if k == ``Parser.Command.export then
     let top := scopes.head!
-    let nsId := stx[1].getId
-    let itemIds := stx[3].getArgs.map Syntax.getId
-    let mut ods := top.openDecls
-    for ns in candidateOpenNamespaces top.currNamespace top.openDecls nsId do
-      for itemId in itemIds do
-        ods := OpenDecl.explicit itemId (ns ++ itemId) :: ods
-    return (parserEnv, { top with openDecls := ods } :: scopes.tail!)
+    let exported ←
+      collectSpecExportDecls top.currNamespace top.openDecls parserEnv stx
+    return (parserEnv,
+      persistExportsAcrossScopes top.currNamespace exported scopes)
   else if k == ``Parser.Command.in then
     let top := scopes.head!
+    let exported ←
+      collectSpecExportDecls top.currNamespace top.openDecls parserEnv stx
     let tmpEnv := Parser.parserExtension.pushScope parserEnv
     let (tmpEnv, tmpScopes) ← applySpecScope tmpEnv (top :: scopes) stx[0]
     let (tmpEnv, _) ← applySpecScope tmpEnv tmpScopes stx[2]
-    return (Parser.parserExtension.popScope tmpEnv, scopes)
+    return (Parser.parserExtension.popScope tmpEnv,
+      persistExportsAcrossScopes top.currNamespace exported scopes)
   else if k == ``Parser.Command.mutual then
     let top := scopes.head!
+    let exported ←
+      collectSpecExportDecls top.currNamespace top.openDecls parserEnv stx
     let mut tmpEnv := Parser.parserExtension.pushScope parserEnv
     let mut tmpScopes := top :: scopes
     for child in stx[1].getArgs do
       (tmpEnv, tmpScopes) ← applySpecScope tmpEnv tmpScopes child
-    return (Parser.parserExtension.popScope tmpEnv, scopes)
+    return (Parser.parserExtension.popScope tmpEnv,
+      persistExportsAcrossScopes top.currNamespace exported scopes)
   else if k == ``Parser.Command.declaration then
     match declarationIdent? stx with
     | some id =>
@@ -1555,6 +1642,8 @@ partial def collectCommandSpecDecls (modStr : String) (currNs : Name)
       if kindStr == "def" || kindStr == "abbrev" ||
           kindStr == "theorem" || kindStr == "instance" then
         collectLetRecSpecDecls modStr fullUser isPriv false stx[1] acc'
+      else if kindStr == "structure" || kindStr == "classInductive" then
+        collectLetRecSpecDecls modStr fullUser isPriv true stx[1] acc'
       else
         acc'
     | some "instance", none =>
@@ -1722,7 +1811,8 @@ def isForbiddenSpecTransitiveConst (n : Name) : Bool :=
         `Lean.Loop, `repeatM,
         `Lean.LoadDynlib, `Lean.loadDynlib, `Lean.loadPlugin, `Lean.Dynlib,
         `Lean.getGithash, `Lean.version,
-        `Init.System, `Std.Internal.UV, `Std.Async, `Std.Http, `Dynlib].any
+        `Init.System, `Std.Internal.UV, `Std.Async, `Std.Http, `Std.Sync,
+        `Dynlib].any
           (fun pre => u == pre || pre.isPrefixOf u) then
       true
     else if r == `System then
@@ -1812,12 +1902,14 @@ private def parsePrimaryOleanIsModule (m : Name) (bytes : ByteArray)
   if rootPtr < baseAddr then
     fail s!"invalid olean root pointer in {m}"
   let rootOff := rootPtr - baseAddr
-  if rootOff < oleanHeaderSize + 8 || rootOff + 8 > bytes.size then
+  if rootOff % 8 != 0 then
+    fail s!"unaligned olean root pointer in {m}"
+  if rootOff < oleanHeaderSize + 8 || rootOff + 56 > bytes.size then
     fail s!"out-of-bounds olean root object in {m}"
   let numObjs := (bytes.get! (rootOff + 6)).toNat
   let tag := (bytes.get! (rootOff + 7)).toNat
   let scalarOff := rootOff + 8 + numObjs * 8
-  if tag != 0 || numObjs != 5 || scalarOff >= bytes.size then
+  if tag != 0 || numObjs != 5 then
     fail s!"invalid olean ModuleData layout in {m}"
   let flag := bytes.get! scalarOff
   if flag == 0 then
@@ -1827,30 +1919,33 @@ private def parsePrimaryOleanIsModule (m : Name) (bytes : ByteArray)
   else
     fail s!"invalid olean isModule flag in {m}"
 
-/-- Validate `.olean*` / `.ir` artifact part counts for a target module `m`:
-non-module targets accept a single monolithic `.olean`, while Lean 4 `module`
-targets accept `.olean` plus optional `.olean.server` / `.olean.private`
-sidecars (never `.ir`). -/
+/-- Validate `.olean*` / `.ir` artifact part counts for module `m`: non-module
+artifacts accept a single monolithic `.olean`, while Lean 4 `module`
+artifacts accept `.olean` plus optional `.olean.server` / `.olean.private`
+sidecars (never `.ir` when `allowIr` is `false`). -/
 def validateTargetArtifactParts (m : Name) (oleanPartCount : Nat)
-    (irEmpty isModuleArtifact : Bool) : IO Unit := do
+    (irEmpty isModuleArtifact : Bool) (allowIr : Bool := false) : IO Unit := do
+  let irOk := allowIr || irEmpty
   let partsOk :=
     if isModuleArtifact then
-      oleanPartCount >= 1 && oleanPartCount <= 3 && irEmpty
+      oleanPartCount >= 1 && oleanPartCount <= 3 && irOk
     else
-      oleanPartCount == 1 && irEmpty
+      oleanPartCount == 1 && irOk
   unless partsOk do
     fail s!"companion artifact parts unsupported in {m}"
 
-/-- Validate `.olean*` binary headers, companion base-address chaining, and
-primary-part `isModule` policy before `importEnv` mmaps `.olean.server` or
-`.olean.private` companion regions via `CompactedRegion.read`. -/
-def validateTargetArtifactPreImport (m : Name) (art : ImportArtifacts)
-    (expectedIsModule : Bool) : IO Unit := do
-  let parts := art.oleanParts true
-  validateTargetArtifactParts m parts.size art.irParts.isEmpty expectedIsModule
+/-- Validate a chained sequence of `.olean*` or `.ir.sig`/`.ir` binary region
+parts for module `m`: v2 magic, 64 KiB base-address alignment, 64-bit
+address-range bounds, 8-byte-aligned in-bounds `ModuleData` root object for
+both primary and companion parts, matching 80-byte companion headers, and
+64 KiB-aligned companion base-address chaining. Returns the primary part's
+`isModule` flag. -/
+def validateOleanRegionChain (m : Name) (parts : Array System.FilePath)
+    (expectedIsModule? : Option Bool := none) : IO Bool := do
   let mut prefix0 : Option ByteArray := none
   let mut prevEndAligned : Option Nat := none
   let mut primaryIsMod : Option Bool := none
+  let mut regions : Array (Nat × ByteArray) := #[]
   for partPath in parts do
     let bytes ← try
       IO.FS.readBinFile partPath
@@ -1870,9 +1965,16 @@ def validateTargetArtifactPreImport (m : Name) (art : ImportArtifacts)
       fail s!"invalid olean v2 header in {m}"
     let hdrPrefix := bytes.extract 0 80
     let baseAddr := readUInt64LE bytes 80
+    if baseAddr % 65536 != 0 then
+      fail s!"unaligned olean base address in {m}"
+    if baseAddr + bytes.size >= UInt64.size then
+      fail s!"olean address range overflow in {m}"
+    regions := regions.push (baseAddr, bytes)
     match prefix0, prevEndAligned with
     | none, _ =>
       let isMod ← parsePrimaryOleanIsModule m bytes baseAddr
+      if let some expected := expectedIsModule? then
+        validateTargetModuleIsModuleConsistency m isMod expected
       primaryIsMod := some isMod
       prefix0 := some hdrPrefix
       prevEndAligned := some (alignUp64K (baseAddr + bytes.size))
@@ -1881,13 +1983,58 @@ def validateTargetArtifactPreImport (m : Name) (art : ImportArtifacts)
         fail s!"mismatched olean companion header in {m}"
       unless baseAddr == expectedBase do
         fail s!"mismatched olean companion base address in {m}"
+      if bytes.size < oleanHeaderSize + 8 then
+        fail s!"truncated olean companion root pointer in {m}"
+      let rootPtr := readUInt64LE bytes oleanHeaderSize
+      let mut resolved : Option (ByteArray × Nat) := none
+      for (rBase, rBytes) in regions do
+        if rBase <= rootPtr && rootPtr < rBase + rBytes.size then
+          resolved := some (rBytes, rootPtr - rBase)
+      let some (rBytes, rootOff) := resolved
+        | fail s!"out-of-bounds olean companion root object in {m}"
+      if rootOff % 8 != 0 then
+        fail s!"unaligned olean companion root pointer in {m}"
+      if rootOff < oleanHeaderSize + 8 || rootOff + 56 > rBytes.size then
+        fail s!"out-of-bounds olean companion root object in {m}"
+      let numObjs := rBytes.get! (rootOff + 6)
+      let tag := rBytes.get! (rootOff + 7)
+      unless numObjs == 5 && tag == 0 do
+        fail s!"invalid olean companion ModuleData layout in {m}"
+      let isModByte := rBytes.get! (rootOff + 8 + 5 * 8)
+      unless isModByte == 0 || isModByte == 1 do
+        fail s!"invalid olean companion isModule flag in {m}"
       prevEndAligned := some (alignUp64K (baseAddr + bytes.size))
     | _, _ =>
       fail s!"inconsistent olean companion sequence in {m}"
   let some isMod := primaryIsMod
     | fail s!"missing primary olean artifact for {m}"
-  validateTargetModuleIsModuleConsistency m isMod expectedIsModule
-  validateTargetArtifactParts m parts.size art.irParts.isEmpty isMod
+  return isMod
+
+/-- Validate `.olean*` binary headers, 64 KiB base-address alignment, 64-bit
+address-range bounds, 8-byte root-pointer alignment, companion base-address
+chaining, and primary-part `isModule` policy before `importEnv` or
+`importCorrEnv` mmaps regions via `CompactedRegion.read`. -/
+def validateOleanPartsPreImport (m : Name) (parts : Array System.FilePath)
+    (irEmpty : Bool) (allowIr : Bool) (expectedIsModule? : Option Bool) :
+    IO Bool := do
+  match expectedIsModule? with
+  | some expected =>
+    validateTargetArtifactParts m parts.size irEmpty expected allowIr
+  | none =>
+    let irOk := allowIr || irEmpty
+    unless parts.size >= 1 && parts.size <= 3 && irOk do
+      fail s!"companion artifact parts unsupported in {m}"
+  let isMod ← validateOleanRegionChain m parts expectedIsModule?
+  validateTargetArtifactParts m parts.size irEmpty isMod allowIr
+  return isMod
+
+/-- Validate target `.olean*` binary headers, companion base-address chaining,
+and primary-part `isModule` policy before `importEnv` mmaps `.olean.server` or
+`.olean.private` companion regions via `CompactedRegion.read`. -/
+def validateTargetArtifactPreImport (m : Name) (art : ImportArtifacts)
+    (expectedIsModule : Bool) : IO Unit := do
+  discard <| validateOleanPartsPreImport m (art.oleanParts true)
+    art.irParts.isEmpty (allowIr := false) (some expectedIsModule)
 
 /-- Return the human-readable kind tag for a kernel `ConstantInfo`. -/
 def kind : ConstantInfo → String
@@ -2198,6 +2345,10 @@ def collectTargetConsts (j : Json) (foundation : Array Name) : IO Json := do
       all := all.push enc
       if isPairedUnsafeRec env t ci then
         paired := paired.push enc
+    let privExtras : NameSet := .ofList data.extraConstNames.toList
+    for n in data.extraConstNames do
+      if !seen.contains n && (env.checked.get.find? n).isSome then
+        fail s!"uninventoried kernel compiler helper {n}"
     let (targetOv, oleanParts, irParts) ← collectModuleTargetOverrides arts t
     targetOverridesCache := targetOverridesCache.insert t targetOv
     for (partData, _) in oleanParts do
@@ -2219,6 +2370,12 @@ def collectTargetConsts (j : Json) (foundation : Array Name) : IO Json := do
               s!"private inventory of {t}")
         unless isValidCompanionConstant data.isModule privCi ci do
           fail s!"mismatched target companion constant {ci.name} in {t}"
+      for n in partData.extraConstNames do
+        unless privExtras.contains n || privConsts.contains n do
+          fail (s!"target companion extraConstName {n} missing from " ++
+            s!"private inventory of {t}")
+        if !seen.contains n && (env.checked.get.find? n).isSome then
+          fail s!"uninventoried kernel compiler helper {n}"
     let overrideNames :=
       targetOv.implementedBy ++ targetOv.externDecls ++ targetOv.csimp
     let overrides :=

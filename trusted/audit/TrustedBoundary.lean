@@ -61,7 +61,7 @@ across ten JSON IPC modes (`run` and `main`):
   Parses only module headers via `Parser.parseHeader`, reporting each module's
   `isModule` flag and `imports` while admitting Lean 4 module-system headers
   (`module`) across target roles (`Model`, `Capture`, `Specification`,
-  `Expected`, and `Proof`), rejecting `import all` outside `Anneal.*`
+  `Expected`, and `Proof`), rejecting `import all` outside `Anneal.NatBitwise`
   importing `Init.Data.Nat.Bitwise.Basic`, non-exported imports on non-module
   sources, `meta import` (except Lean 4's synthetic `!hasPrelude`
   `Init(isMeta = true)` paired with non-meta `Init`), and `Lean.*`/`Lake.*`
@@ -951,6 +951,7 @@ library loading, or metaprogramming/syntax construction primitives beneath
 otherwise-admitted roots (`Init`, `Std`, `Lean`). -/
 def forbiddenSysUvPrefixes : List Name := [
   `Init.System, `Std.Internal.UV, `Internal.UV, `Std.Async, `Std.Http,
+  `Std.Sync,
   `Lean.LoadDynlib, `Lean.loadDynlib, `Lean.loadPlugin, `Lean.Dynlib,
   `Dynlib,
   `Lean.Syntax, `Lean.TSyntax, `Lean.TSyntaxArray, `Lean.SourceInfo,
@@ -1054,7 +1055,7 @@ def isForbiddenPureNamespace (n : Name) (banLeanRoot : Bool := false) : Bool :=
 
 /-- Return `true` when imported module `m` belongs to `Lean.*`, `Lake.*`,
 `Init.System.*`, `Init.Meta.*`, `Std`, `Std.Internal`, `Std.Async.*`,
-`Std.Http.*`, or `Std.Internal.UV.*`. -/
+`Std.Http.*`, `Std.Sync.*`, or `Std.Internal.UV.*`. -/
 def isForbiddenPureImport (m : Name) : Bool :=
   let r := m.getRoot
   r == `Lean || r == `Lake ||
@@ -1063,13 +1064,15 @@ def isForbiddenPureImport (m : Name) : Bool :=
     m == `Init.Meta || (`Init.Meta).isPrefixOf m ||
     m == `Std || m == `Std.Internal ||
     m == `Std.Async || (`Std.Async).isPrefixOf m ||
-    m == `Std.Http || (`Std.Http).isPrefixOf m
+    m == `Std.Http || (`Std.Http).isPrefixOf m ||
+    m == `Std.Sync || (`Std.Sync).isPrefixOf m
 
 /-- Return `true` when a transitive sysroot library module `m` exposes `Lean.*`,
 `Lake.*`, `Std` umbrella, `Std.Internal` umbrella, `Std.Internal.UV.*`,
-`Std.Async.*`, or `Std.Http.*`. (`Init.System.*` and `Init.Meta.*` are excluded
-from this transitive check because `Init.Data.*` and `Std.Data.*` reach them via
-pure helpers, whereas `isForbiddenPureImport` blocks direct imports.) -/
+`Std.Async.*`, `Std.Http.*`, or `Std.Sync.*`. (`Init.System.*` and `Init.Meta.*`
+are excluded from this transitive check because `Init.Data.*` and `Std.Data.*`
+reach them via pure helpers, whereas `isForbiddenPureImport` blocks direct
+imports.) -/
 def isForbiddenTransitiveLibrary (m : Name) : Bool :=
   !(m == `Init.System || (`Init.System).isPrefixOf m ||
     m == `Init.Meta || (`Init.Meta).isPrefixOf m) &&
@@ -1107,15 +1110,16 @@ def kernelAcceleratedNames : List Name :=
    `Nat.mod, `Nat.div, `Nat.beq, `Nat.ble, `Nat.land, `Nat.lor, `Nat.xor,
    `Nat.shiftLeft, `Nat.shiftRight, `String.ofList]
 
-/-- Return `true` if `id` is a valid user-written identifier with non-empty
-string components, no macro scopes, and no `_root_` namespace escape. -/
+/-- Return `true` if `id` is a non-anonymous user-written identifier with
+non-empty string components, no macro scopes, and no `_root_` namespace
+escape. -/
 def isValidSourceIdent (id : Name) : Bool :=
-  id.isAnonymous ||
-    (!id.hasMacroScopes && id.eraseMacroScopes == id &&
-     !id.toString.isEmpty &&
-     id.components.all fun
-       | .str .anonymous seg => !seg.isEmpty && seg != "_root_"
-       | _ => false)
+  !id.isAnonymous &&
+    !id.hasMacroScopes && id.eraseMacroScopes == id &&
+    !id.toString.isEmpty &&
+    id.components.all fun
+      | .str .anonymous seg => !seg.isEmpty && seg != "_root_"
+      | _ => false
 
 /-- Return `true` iff `moduleName` belongs to the `Trusted` root namespace
 (`Trusted` or `Trusted.*`). -/
@@ -1248,14 +1252,28 @@ def candidateOpenNamespaces (currNs : Name) (openDecls : List OpenDecl)
     | .anonymous => [id.replacePrefix rootNamespace .anonymous]
     | ns@(.str p _) => (ns ++ id) :: scopeCandidates p
     | _ => []
-  let openCandidates := openDecls.filterMap fun
+  let baseCands := scopeCandidates currNs
+  let simpleCands := openDecls.filterMap fun
     | OpenDecl.simple ns _ => some (ns ++ id)
-    | OpenDecl.explicit aliasId target =>
-      if id == aliasId then some target
-      else if aliasId.isPrefixOf id then
-        some (target ++ id.replacePrefix aliasId .anonymous)
-      else none
-  (scopeCandidates currNs ++ openCandidates).eraseDups
+    | _ => none
+  let expandExplicit (inputs : List Name) : List Name :=
+    openDecls.foldl (init := inputs) fun acc od =>
+      match od with
+      | OpenDecl.explicit aliasId target =>
+        let hits := inputs.filterMap fun cand =>
+          if cand == aliasId then some target
+          else if aliasId.isPrefixOf cand then
+            some (target ++ cand.replacePrefix aliasId .anonymous)
+          else none
+        acc ++ hits
+      | _ => acc
+  let rec expandFixpoint : Nat → List Name → List Name
+    | 0, cur => cur
+    | fuel + 1, cur =>
+      let next := (expandExplicit cur).eraseDups
+      if next.length == cur.length then cur
+      else expandFixpoint fuel next
+  expandFixpoint (openDecls.length + 1) (baseCands ++ simpleCands).eraseDups
 
 /-- Extend `openDecls` conservatively across an admitted `Parser.Command.open`
 (`openSimple`) or `Parser.Command.export` node so `Parser.Command.in` and
@@ -1291,6 +1309,39 @@ def extendOpenDeclsForOpenCmd (currNs : Name) (openDecls : List OpenDecl)
           OpenDecl.explicit itemId (ns ++ itemId) :: ods
   else
     openDecls
+
+/-- Collect `OpenDecl.explicit` aliases introduced by `export` commands within
+`stx` (including nested `Command.in` and `Command.mutual` wrappers) under
+`(currNs, openDecls)` for repository-source scope tracking. Because Lean 4's
+`export` mutates the enclosing environment rather than the temporary `in` /
+`mutual` scope, these aliases persist after the wrapper closes. -/
+partial def collectRepoExportDecls (currNs : Name) (openDecls : List OpenDecl)
+    (stx : Syntax) : List OpenDecl :=
+  let k := stx.getKind
+  if k == ``Parser.Command.export && stx.getArgs.size == 5 then
+    let nsId := stx[1].getId
+    let itemIds := stx[3].getArgs.map Syntax.getId
+    Id.run do
+      let mut added : List OpenDecl := []
+      for ns in candidateOpenNamespaces currNs openDecls nsId do
+        for itemId in itemIds do
+          added := OpenDecl.explicit itemId (ns ++ itemId) :: added
+      return added
+  else if k == ``Parser.Command.in && stx.getArgs.size >= 3 then
+    let innerOpen := extendOpenDeclsForOpenCmd currNs openDecls stx[0]
+    collectRepoExportDecls currNs innerOpen stx[2]
+  else if k == ``Parser.Command.mutual && stx.getArgs.size >= 2 then
+    Id.run do
+      let mut ods := openDecls
+      let mut added : List OpenDecl := []
+      for child in stx[1].getArgs do
+        let childExports := collectRepoExportDecls currNs ods child
+        added := childExports ++ added
+        ods := extendOpenDeclsForOpenCmd currNs ods child
+        ods := childExports ++ ods
+      return added
+  else
+    []
 
 /-- Validate `export ns (id1 ...)` in repository preflight (`"preflight"` and
 `"correspondence-preflight"`), rejecting forbidden namespaces, resolved
@@ -1426,6 +1477,11 @@ partial def inspectSyntax (allowedKinds : NameSet) (s : Syntax)
     unless k == nullKind || allowedKinds.contains k do
       fail s!"unsupported syntax kind {k}"
     inspectNodeKind k args requirePrelude
+    if k == hygieneInfoKind then
+      unless args.size == 1 && args[0]!.isIdent &&
+          args[0]!.getId.isAnonymous && !args[0]!.getId.hasMacroScopes do
+        fail "invalid hygieneInfo syntax node"
+      return
     if k == ``Parser.Command.in && checkPureRefs then
       inspectSyntax allowedKinds args[0]! requirePrelude currNs openDecls
         checkPureRefs isTrusted
@@ -1441,7 +1497,9 @@ partial def inspectSyntax (allowedKinds : NameSet) (s : Syntax)
       for child in args[1]!.getArgs do
         inspectSyntax allowedKinds child requirePrelude currNs mutOpen
           checkPureRefs isTrusted
+        let childExports := collectRepoExportDecls currNs mutOpen child
         mutOpen := extendOpenDeclsForOpenCmd currNs mutOpen child
+        mutOpen := childExports ++ mutOpen
       inspectSyntax allowedKinds args[2]! requirePrelude currNs openDecls
         checkPureRefs isTrusted
     else if (k == ``Parser.Command.open || k == ``Parser.Command.namespace) &&
@@ -1525,6 +1583,22 @@ structure ParseScope where
   currNamespace : Name
   openDecls : List OpenDecl
   deriving Inhabited
+
+/-- Record `export` aliases created in namespace `exportNs` onto every frame
+of `scopes` under their absolute exported name `exportNs ++ aliasId` so
+`export` aliases survive `section ... end`, `namespace ... end` (including
+nested partial closes followed by reopening or `open`), `... in ...`, and
+`mutual ... end`. -/
+def persistExportsAcrossScopes (exportNs : Name) (exported : List OpenDecl)
+    (scopes : List ParseScope) : List ParseScope :=
+  if exported.isEmpty then scopes
+  else
+    let qualified := exported.map fun
+      | OpenDecl.explicit aliasId target =>
+        OpenDecl.explicit (exportNs ++ aliasId) target
+      | other => other
+    scopes.map fun s =>
+      { s with openDecls := qualified ++ s.openDecls }
 
 /-- Compose the names of up to the innermost `n` scopes in `ss`, truncating at
 an unnamed scope, matching `Lean.Elab.Command.nameOfScopes`. -/
@@ -1736,11 +1810,11 @@ partial def applyCommandScope (scopedNamespaces scopedPrefixes : NameSet)
     for itemId in itemIds do
       let _ ← checkDeclNamespacePrefixes scopedNamespaces top.currNamespace
         itemId parserEnv
-    let mut ods := top.openDecls
+    let mut added : List OpenDecl := []
     for ns in candidateOpenNamespaces top.currNamespace top.openDecls nsId do
       for itemId in itemIds do
-        ods := OpenDecl.explicit itemId (ns ++ itemId) :: ods
-    return (parserEnv, { top with openDecls := ods } :: scopes.tail!)
+        added := OpenDecl.explicit itemId (ns ++ itemId) :: added
+    return (parserEnv, persistExportsAcrossScopes top.currNamespace added scopes)
   else if k == ``Parser.Command.in then
     let top := scopes.head!
     let tmpEnv := Parser.parserExtension.pushScope parserEnv
@@ -1749,7 +1823,9 @@ partial def applyCommandScope (scopedNamespaces scopedPrefixes : NameSet)
         stx[0]
     let (tmpEnv, _) ←
       applyCommandScope scopedNamespaces scopedPrefixes tmpEnv tmpScopes stx[2]
-    return (Parser.parserExtension.popScope tmpEnv, scopes)
+    let exported := collectRepoExportDecls top.currNamespace top.openDecls stx
+    return (Parser.parserExtension.popScope tmpEnv,
+      persistExportsAcrossScopes top.currNamespace exported scopes)
   else if k == ``Parser.Command.mutual then
     let top := scopes.head!
     let mut tmpEnv := Parser.parserExtension.pushScope parserEnv
@@ -1757,7 +1833,9 @@ partial def applyCommandScope (scopedNamespaces scopedPrefixes : NameSet)
     for child in stx[1].getArgs do
       (tmpEnv, tmpScopes) ←
         applyCommandScope scopedNamespaces scopedPrefixes tmpEnv tmpScopes child
-    return (Parser.parserExtension.popScope tmpEnv, scopes)
+    let exported := collectRepoExportDecls top.currNamespace top.openDecls stx
+    return (Parser.parserExtension.popScope tmpEnv,
+      persistExportsAcrossScopes top.currNamespace exported scopes)
   else if k == ``Parser.Command.declaration then
     let currNs := scopes.head!.currNamespace
     let declRoot := match declarationIdent? stx with
@@ -1892,7 +1970,7 @@ def inspectSource (scopedNamespaces scopedPrefixes : NameSet)
       fail "import modifiers are unsupported"
     if imp.importAll then
       let allowImportAll :=
-        isModule && role == .theory &&
+        isModule && role == .theory && moduleName == `Anneal.NatBitwise &&
           allowedTheoryImportAllModules.contains imp.module
       unless allowImportAll do
         fail "import modifiers are unsupported"
@@ -1913,8 +1991,8 @@ def inspectSource (scopedNamespaces scopedPrefixes : NameSet)
   non-exported imports unconditionally.
 - Lean 4 `module` targets (`allowModule = true`) allow private
   (non-exported) imports across target roles, and permit `import all`
-  strictly when `allowTheoryImportAll = true` (bundled `Anneal.*` modules)
-  and the imported module is in `allowedTheoryImportAllModules`.
+  strictly when `allowTheoryImportAll = true` (the `Anneal.NatBitwise` bridge
+  module) and the imported module is in `allowedTheoryImportAllModules`.
 - Every target rejects `Lean.*`/`Lake.*`, `Init.System.*`, and
   `Std.Internal.UV.*` imports, and any `isMeta` edge other than Lean 4's
   synthetic `!hasPrelude` `Init(isMeta = true)` paired with a non-meta
@@ -1940,7 +2018,7 @@ def validateTargetImports (context : String) (imports : Array Import)
 
 /-- Read and validate a target source header (`"headers"`), admitting Lean 4
 `module`-system headers across target modules while keeping `import all`
-confined strictly to bundled `Anneal.*` runtime modules. -/
+confined strictly to the bundled `Anneal.NatBitwise` bridge module. -/
 def inspectHeader (moduleName : Name) (path : System.FilePath) : IO Json := do
   let text ← IO.FS.readFile path
   let ctx := Parser.mkInputContext text path.toString
@@ -1953,7 +2031,7 @@ def inspectHeader (moduleName : Name) (path : System.FilePath) : IO Json := do
   let imports := Elab.HeaderSyntax.imports header
   validateTargetImports moduleName.toString imports
     (allowModule := isModule)
-    (allowTheoryImportAll := isAnnealModuleName moduleName)
+    (allowTheoryImportAll := moduleName == `Anneal.NatBitwise)
   return Json.mkObj [
     ("module", toJson moduleName),
     ("imports", toJson imports),
@@ -2070,15 +2148,17 @@ side effects; `repeatM` implements partial unbounded `while`/`repeat`
 loops). -/
 def forbiddenSpecIdentifierComponents : List String := [
   "autoParam", "panic", "panicCore", "panicWithPos", "panicWithPosWithDecl",
-  "outOfBounds", "repeatM", "sliceOrPanic"]
+  "outOfBounds", "repeatM", "sliceOrPanic", "sorryAx"]
 
 /-- Root-level and extern identifiers forbidden in specifications (`autoParam`
 evaluates a stored `Lean.Syntax` tactic script during elaboration, bypassing
 syntactic tactic inspection; `panic*` constants carry runtime panic side
-effects; and `forbiddenPureIdentifiers` covers debug, dynamic-library, and
-`includeStr` externs). -/
+effects; `sorryAx` directly constructs an unproven term; and
+`forbiddenPureIdentifiers` covers debug, dynamic-library, and `includeStr`
+externs). -/
 def forbiddenSpecIdentifiers : List Name :=
-  [`autoParam, `optParam, `panic, `panicCore, `panicWithPos, `panicWithPosWithDecl] ++
+  [`autoParam, `optParam, `sorryAx,
+   `panic, `panicCore, `panicWithPos, `panicWithPosWithDecl] ++
     forbiddenPureIdentifiers
 
 /-- Simple attributes permitted inside `@[...]` in target specifications. -/
@@ -2190,6 +2270,8 @@ def forbiddenSpecTermKinds : NameSet := .ofList [
   `Lean.Parser.Command.contractDeclVal,
   `Lean.Parser.Command.requiresClause,
   `Lean.Parser.Command.ensuresClause,
+  `Lean.Parser.Command.computedFields,
+  `Lean.Parser.Command.computedField,
   `«term∎»,
   `Std.DTreeMap.Internal.Impl.«term✓»,
   `Lean.Parser.Term.dbgTrace, `Lean.Parser.Term.idbg,
@@ -2538,7 +2620,11 @@ def validateSpecOpenDecl (currNs : Name) (openDecls : List OpenDecl)
     unless isValidSourceIdent nsId && !hasUnsafeRecComponent nsId do
       fail s!"invalid open namespace {nsId} in specification"
     let mut pairs : Array (Name × Name) := #[]
-    for itemStx in openDecl[2].getArgs do
+    for itemStx in openDecl[2].getSepArgs do
+      unless itemStx.isOfKind ``Parser.Command.openRenamingItem &&
+          itemStx.getNumArgs >= 3 &&
+          itemStx[0].isIdent && itemStx[2].isIdent do
+        fail "invalid open renaming item in specification"
       let fromId := itemStx[0].getId
       let toId := itemStx[2].getId
       unless isValidSourceIdent fromId && !hasUnsafeRecComponent fromId &&
@@ -2679,6 +2765,45 @@ def openActivatesScoped (openDecl : Syntax) : Bool :=
     openDecl.isOfKind ``Parser.Command.openHiding ||
     openDecl.isOfKind ``Parser.Command.openScoped
 
+/-- Collect `OpenDecl.explicit` alias entries introduced by `export` commands
+(including inside nested `Command.in` and `Command.mutual` wrappers) under
+lexical scope `(currNs, openDecls, parserEnv)`. -/
+partial def collectSpecExportDecls (currNs : Name) (openDecls : List OpenDecl)
+    (parserEnv : Environment) (stx : Syntax) : IO (List OpenDecl) := do
+  let k := stx.getKind
+  if k == ``Parser.Command.export then
+    let nsId := stx[1].getId
+    let itemIds := stx[3].getArgs.map Syntax.getId
+    let mut exported : List OpenDecl := []
+    for ns in candidateOpenNamespaces currNs openDecls nsId do
+      for itemId in itemIds do
+        exported := OpenDecl.explicit itemId (ns ++ itemId) :: exported
+    return exported
+  else if k == ``Parser.Command.in then
+    let (tmpEnv, tmpOpen) ←
+      if stx[0].isOfKind ``Parser.Command.open then
+        validateSpecOpenDecl currNs openDecls parserEnv stx[0][1]
+      else
+        pure (parserEnv, openDecls)
+    collectSpecExportDecls currNs tmpOpen tmpEnv stx[2]
+  else if k == ``Parser.Command.mutual then
+    let mut mutEnv := parserEnv
+    let mut mutOpen := openDecls
+    let mut exported : List OpenDecl := []
+    for child in stx[1].getArgs do
+      if child.isOfKind ``Parser.Command.open then
+        let (nextEnv, nextOpen) ←
+          validateSpecOpenDecl currNs mutOpen mutEnv child[1]
+        mutEnv := nextEnv
+        mutOpen := nextOpen
+      else
+        let childExports ← collectSpecExportDecls currNs mutOpen mutEnv child
+        mutOpen := childExports ++ mutOpen
+        exported := childExports ++ exported
+    return exported
+  else
+    return []
+
 /-- Recursively validate a specification AST node `s` under lexical scope
 `(currNs, openDecls)` and dynamic `(commandLikeKinds, tacticLikeKinds)`. -/
 partial def inspectSpecSyntax (commandLikeKinds tacticLikeKinds : NameSet)
@@ -2717,7 +2842,11 @@ partial def inspectSpecSyntax (commandLikeKinds tacticLikeKinds : NameSet)
         unless allowedSpecTacticKinds.contains k do
           fail s!"unsupported tactic {k} in specification"
     -- Structural checks and scope-aware subtrees.
-    if k == ``Parser.Command.sectionHeader then
+    if k == hygieneInfoKind then
+      unless args.size == 1 && args[0]!.isIdent &&
+          args[0]!.getId.isAnonymous && !args[0]!.getId.hasMacroScopes do
+        fail "invalid hygieneInfo syntax node in specification"
+    else if k == ``Parser.Command.sectionHeader then
       validateSpecSectionHeader args isModule
     else if k == ``Parser.Command.declModifiers then
       for child in args do
@@ -2768,12 +2897,10 @@ partial def inspectSpecSyntax (commandLikeKinds tacticLikeKinds : NameSet)
             let (nc, nt) ← collectSpecParserSets mutEnv
             mutCmds := nc
             mutTacs := nt
-        else if child.isOfKind ``Parser.Command.export then
-          let nsId := child[1].getId
-          let itemIds := child[3].getArgs.map Syntax.getId
-          for ns in candidateOpenNamespaces currNs mutOpen nsId do
-            for itemId in itemIds do
-              mutOpen := OpenDecl.explicit itemId (ns ++ itemId) :: mutOpen
+        else if child.isOfKind ``Parser.Command.export ||
+            child.isOfKind ``Parser.Command.in then
+          let childExports ← collectSpecExportDecls currNs mutOpen mutEnv child
+          mutOpen := childExports ++ mutOpen
     else if k == ``Parser.Command.in then
       unless args.size == 3 do
         fail "unsupported command-wrapper shape in specification"
@@ -2888,26 +3015,29 @@ partial def applySpecScope (parserEnv : Environment)
     return (nextEnv, { top with openDecls := nextOpen } :: scopes.tail!)
   else if k == ``Parser.Command.export then
     let top := scopes.head!
-    let nsId := stx[1].getId
-    let itemIds := stx[3].getArgs.map Syntax.getId
-    let mut ods := top.openDecls
-    for ns in candidateOpenNamespaces top.currNamespace top.openDecls nsId do
-      for itemId in itemIds do
-        ods := OpenDecl.explicit itemId (ns ++ itemId) :: ods
-    return (parserEnv, { top with openDecls := ods } :: scopes.tail!)
+    let exported ←
+      collectSpecExportDecls top.currNamespace top.openDecls parserEnv stx
+    return (parserEnv,
+      persistExportsAcrossScopes top.currNamespace exported scopes)
   else if k == ``Parser.Command.in then
     let top := scopes.head!
+    let exported ←
+      collectSpecExportDecls top.currNamespace top.openDecls parserEnv stx
     let tmpEnv := Parser.parserExtension.pushScope parserEnv
     let (tmpEnv, tmpScopes) ← applySpecScope tmpEnv (top :: scopes) stx[0]
     let (tmpEnv, _) ← applySpecScope tmpEnv tmpScopes stx[2]
-    return (Parser.parserExtension.popScope tmpEnv, scopes)
+    return (Parser.parserExtension.popScope tmpEnv,
+      persistExportsAcrossScopes top.currNamespace exported scopes)
   else if k == ``Parser.Command.mutual then
     let top := scopes.head!
+    let exported ←
+      collectSpecExportDecls top.currNamespace top.openDecls parserEnv stx
     let mut tmpEnv := Parser.parserExtension.pushScope parserEnv
     let mut tmpScopes := top :: scopes
     for child in stx[1].getArgs do
       (tmpEnv, tmpScopes) ← applySpecScope tmpEnv tmpScopes child
-    return (Parser.parserExtension.popScope tmpEnv, scopes)
+    return (Parser.parserExtension.popScope tmpEnv,
+      persistExportsAcrossScopes top.currNamespace exported scopes)
   else if k == ``Parser.Command.declaration then
     match declarationIdent? stx with
     | some id =>
@@ -3092,6 +3222,8 @@ partial def collectCommandSpecDecls (modStr : String) (currNs : Name)
       if kindStr == "def" || kindStr == "abbrev" ||
           kindStr == "theorem" || kindStr == "instance" then
         collectLetRecSpecDecls modStr fullUser isPriv false stx[1] acc'
+      else if kindStr == "structure" || kindStr == "classInductive" then
+        collectLetRecSpecDecls modStr fullUser isPriv true stx[1] acc'
       else
         acc'
     | some "instance", none =>
@@ -4512,9 +4644,13 @@ def collectModuleCompilerOverrides (arts : NameMap ImportArtifacts) (m : Name)
 `includeDeclAttrs` is `true` (repository Pass 1/Pass 2 audits),
 declaration-level `@[implemented_by]`, `@[extern]`, and `@[csimp]` entries
 fail unconditionally; `"target-audit"` passes `false` and checks those three on
-logically reached dependencies authored by target source modules. -/
+logically reached dependencies authored by target source modules. When
+`allowInit` is `true` (Pass 2 `.vendorMiri` modules imported with
+`loadExts := false`), `[init]` declarations are permitted while all other
+compiler overrides and hooks remain rejected. -/
 def rejectForbiddenCompilerOverrides (ov : ProofCompilerOverrides)
-    (ctxSuffix : String) (includeDeclAttrs : Bool) : IO Unit := do
+    (ctxSuffix : String) (includeDeclAttrs : Bool)
+    (allowInit : Bool := false) : IO Unit := do
   let declAttrChecks : List (NameSet × String) :=
     if includeDeclAttrs then
       [ (ov.implementedBy, "unchecked compiler implemented_by override on "),
@@ -4522,10 +4658,13 @@ def rejectForbiddenCompilerOverrides (ov : ProofCompilerOverrides)
         (ov.csimp, "authored compiler csimp replacement on ") ]
     else
       []
+  let initChecks : List (NameSet × String) :=
+    if allowInit then []
+    else [ (ov.initDecls, "unchecked compiler init override on ") ]
   let moduleHookChecks : List (NameSet × String) :=
-    [ (ov.exportDecls, "unchecked compiler export override on "),
-      (ov.initDecls, "unchecked compiler init override on "),
-      (ov.builtinInitDecls, "unchecked compiler builtin_init override on "),
+    [ (ov.exportDecls, "unchecked compiler export override on ") ] ++
+    initChecks ++
+    [ (ov.builtinInitDecls, "unchecked compiler builtin_init override on "),
       (ov.cpassDecls, "unchecked compiler cpass override "),
       (ov.constantFoldDecls, "unchecked compiler constant_fold override on "),
       (ov.postponedDecls, "unchecked postponed compilation entry for ") ]
@@ -4586,6 +4725,428 @@ def validateRepoAliases (env : Environment)
           (targetCi.isAxiom && !approvedAxiom) then
         fail (s!"disallowed unsafe/partial/axiom export target {targetName} " ++
           s!"in {m}")
+
+/-- Fail closed when module `m`'s compiled `isModule` header flag `actual`
+differs from the `"isModule"` expectation `expected` derived from the staged
+source header. -/
+private def validateTargetModuleIsModuleConsistency (m : Name)
+    (actual expected : Bool) : IO Unit := do
+  if !expected && actual then
+    fail s!"module-system artifact unsupported in {m}"
+  else if expected && !actual then
+    fail s!"non-module artifact mismatch in {m}"
+
+private def oleanHeaderSize : Nat := 88
+
+private def readUInt64LE (bytes : ByteArray) (off : Nat) : Nat :=
+  (bytes.get! off).toNat +
+  ((bytes.get! (off + 1)).toNat <<< 8) +
+  ((bytes.get! (off + 2)).toNat <<< 16) +
+  ((bytes.get! (off + 3)).toNat <<< 24) +
+  ((bytes.get! (off + 4)).toNat <<< 32) +
+  ((bytes.get! (off + 5)).toNat <<< 40) +
+  ((bytes.get! (off + 6)).toNat <<< 48) +
+  ((bytes.get! (off + 7)).toNat <<< 56)
+
+private def alignUp64K (n : Nat) : Nat :=
+  ((n + 65535) / 65536) * 65536
+
+/-- Pure, bounds-checked read of `ModuleData.isModule` from the root object of
+a primary `.olean` v2 file without invoking `CompactedRegion.read` or `mmap`. -/
+private def parsePrimaryOleanIsModule (m : Name) (bytes : ByteArray)
+    (baseAddr : Nat) : IO Bool := do
+  if bytes.size < oleanHeaderSize + 8 then
+    fail s!"truncated olean root pointer in {m}"
+  let rootPtr := readUInt64LE bytes oleanHeaderSize
+  if rootPtr < baseAddr then
+    fail s!"invalid olean root pointer in {m}"
+  let rootOff := rootPtr - baseAddr
+  if rootOff % 8 != 0 then
+    fail s!"unaligned olean root pointer in {m}"
+  if rootOff < oleanHeaderSize + 8 || rootOff + 56 > bytes.size then
+    fail s!"out-of-bounds olean root object in {m}"
+  let numObjs := (bytes.get! (rootOff + 6)).toNat
+  let tag := (bytes.get! (rootOff + 7)).toNat
+  let scalarOff := rootOff + 8 + numObjs * 8
+  if tag != 0 || numObjs != 5 then
+    fail s!"invalid olean ModuleData layout in {m}"
+  let flag := bytes.get! scalarOff
+  if flag == 0 then
+    return false
+  else if flag == 1 then
+    return true
+  else
+    fail s!"invalid olean isModule flag in {m}"
+
+/-- Validate `.olean*` / `.ir` artifact part counts for a module `m`:
+non-module artifacts accept a single monolithic `.olean`, while Lean 4 `module`
+artifacts accept `.olean` plus optional `.olean.server` / `.olean.private`
+sidecars (never `.ir` when `allowIr` is `false`). -/
+def validateTargetArtifactParts (m : Name) (oleanPartCount : Nat)
+    (irEmpty isModuleArtifact : Bool) (allowIr : Bool := false) : IO Unit := do
+  let irOk := allowIr || irEmpty
+  let partsOk :=
+    if isModuleArtifact then
+      oleanPartCount >= 1 && oleanPartCount <= 3 && irOk
+    else
+      oleanPartCount == 1 && irOk
+  unless partsOk do
+    fail s!"companion artifact parts unsupported in {m}"
+
+/-- Validate a chained sequence of `.olean*` or `.ir.sig`/`.ir` binary region
+parts for module `m`: v2 magic, 64 KiB base-address alignment, 64-bit
+address-range bounds, 8-byte-aligned in-bounds `ModuleData` root object for
+both primary and companion parts, matching 80-byte companion headers, and
+64 KiB-aligned companion base-address chaining. Returns the primary part's
+`isModule` flag. -/
+def validateOleanRegionChain (m : Name) (parts : Array System.FilePath)
+    (expectedIsModule? : Option Bool := none) : IO Bool := do
+  let mut prefix0 : Option ByteArray := none
+  let mut prevEndAligned : Option Nat := none
+  let mut primaryIsMod : Option Bool := none
+  let mut regions : Array (Nat × ByteArray) := #[]
+  for partPath in parts do
+    let bytes ← try
+      IO.FS.readBinFile partPath
+    catch e =>
+      throw <| IO.userError
+        s!"missing or unreadable artifact part {partPath} for {m}: {e}"
+    if bytes.size < oleanHeaderSize then
+      fail s!"truncated olean header in {m}"
+    let magicOk :=
+      bytes.get! 0 == 'o'.toNat.toUInt8 &&
+      bytes.get! 1 == 'l'.toNat.toUInt8 &&
+      bytes.get! 2 == 'e'.toNat.toUInt8 &&
+      bytes.get! 3 == 'a'.toNat.toUInt8 &&
+      bytes.get! 4 == 'n'.toNat.toUInt8 &&
+      bytes.get! 5 == 2
+    unless magicOk do
+      fail s!"invalid olean v2 header in {m}"
+    let hdrPrefix := bytes.extract 0 80
+    let baseAddr := readUInt64LE bytes 80
+    if baseAddr % 65536 != 0 then
+      fail s!"unaligned olean base address in {m}"
+    if baseAddr + bytes.size >= UInt64.size then
+      fail s!"olean address range overflow in {m}"
+    regions := regions.push (baseAddr, bytes)
+    match prefix0, prevEndAligned with
+    | none, _ =>
+      let isMod ← parsePrimaryOleanIsModule m bytes baseAddr
+      if let some expected := expectedIsModule? then
+        validateTargetModuleIsModuleConsistency m isMod expected
+      primaryIsMod := some isMod
+      prefix0 := some hdrPrefix
+      prevEndAligned := some (alignUp64K (baseAddr + bytes.size))
+    | some expectedPrefix, some expectedBase =>
+      unless hdrPrefix == expectedPrefix do
+        fail s!"mismatched olean companion header in {m}"
+      unless baseAddr == expectedBase do
+        fail s!"mismatched olean companion base address in {m}"
+      if bytes.size < oleanHeaderSize + 8 then
+        fail s!"truncated olean companion root pointer in {m}"
+      let rootPtr := readUInt64LE bytes oleanHeaderSize
+      let mut resolved : Option (ByteArray × Nat) := none
+      for (rBase, rBytes) in regions do
+        if rBase <= rootPtr && rootPtr < rBase + rBytes.size then
+          resolved := some (rBytes, rootPtr - rBase)
+      let some (rBytes, rootOff) := resolved
+        | fail s!"out-of-bounds olean companion root object in {m}"
+      if rootOff % 8 != 0 then
+        fail s!"unaligned olean companion root pointer in {m}"
+      if rootOff < oleanHeaderSize + 8 || rootOff + 56 > rBytes.size then
+        fail s!"out-of-bounds olean companion root object in {m}"
+      let numObjs := rBytes.get! (rootOff + 6)
+      let tag := rBytes.get! (rootOff + 7)
+      unless numObjs == 5 && tag == 0 do
+        fail s!"invalid olean companion ModuleData layout in {m}"
+      let isModByte := rBytes.get! (rootOff + 8 + 5 * 8)
+      unless isModByte == 0 || isModByte == 1 do
+        fail s!"invalid olean companion isModule flag in {m}"
+      prevEndAligned := some (alignUp64K (baseAddr + bytes.size))
+    | _, _ =>
+      fail s!"inconsistent olean companion sequence in {m}"
+  let some isMod := primaryIsMod
+    | fail s!"missing primary olean artifact for {m}"
+  return isMod
+
+/-- Validate `.olean*` binary headers, 64 KiB base-address alignment, 64-bit
+address-range bounds, 8-byte root-pointer alignment, companion base-address
+chaining, and primary-part `isModule` policy before `importEnv` or
+`importCorrEnv` mmaps regions via `CompactedRegion.read`. -/
+def validateOleanPartsPreImport (m : Name) (parts : Array System.FilePath)
+    (irEmpty : Bool) (allowIr : Bool) (expectedIsModule? : Option Bool) :
+    IO Bool := do
+  match expectedIsModule? with
+  | some expected =>
+    validateTargetArtifactParts m parts.size irEmpty expected allowIr
+  | none =>
+    let irOk := allowIr || irEmpty
+    unless parts.size >= 1 && parts.size <= 3 && irOk do
+      fail s!"companion artifact parts unsupported in {m}"
+  let isMod ← validateOleanRegionChain m parts expectedIsModule?
+  validateTargetArtifactParts m parts.size irEmpty isMod allowIr
+  return isMod
+
+/-- Validate target `.olean*` binary headers, companion base-address chaining,
+and primary-part `isModule` policy before `importEnv` mmaps `.olean.server` or
+`.olean.private` companion regions via `CompactedRegion.read`. -/
+def validateTargetArtifactPreImport (m : Name) (art : ImportArtifacts)
+    (expectedIsModule : Bool) : IO Unit := do
+  discard <| validateOleanPartsPreImport m (art.oleanParts true)
+    art.irParts.isEmpty (allowIr := false) (some expectedIsModule)
+
+/-- Parse optional `"moduleIsModule"` (`Array (String × Bool)`) expectations
+for repository or correspondence modules, rejecting duplicates and unknown
+module entries, and requiring full coverage whenever
+`"requireAllModuleIsModule"` is `true`. -/
+def parseModuleIsModule (j : Json) (allowedModules : Array Name) :
+    IO (Std.HashMap Name Bool) := do
+  let allowedSet : NameSet := .ofList allowedModules.toList
+  let requireAll ←
+    match j.getObjVal? "requireAllModuleIsModule" with
+    | .error _ => pure false
+    | .ok v =>
+      match fromJson? (α := Bool) v with
+      | .ok b => pure b
+      | .error _ => fail "invalid requireAllModuleIsModule"
+  match j.getObjVal? "moduleIsModule" with
+  | .error _ =>
+    if requireAll && !allowedModules.isEmpty then
+      fail "missing required moduleIsModule expectations"
+    return {}
+  | .ok _ =>
+    let entries ← field (α := Array (String × Bool)) j "moduleIsModule"
+    let mut out : Std.HashMap Name Bool := {}
+    for (modStr, isMod) in entries do
+      let m := modStr.toName
+      if out.contains m then
+        fail s!"duplicate moduleIsModule entry for {m}"
+      unless allowedSet.contains m do
+        fail s!"unexpected moduleIsModule entry for {m}"
+      out := out.insert m isMod
+    if requireAll then
+      for m in allowedModules do
+        unless out.contains m do
+          fail s!"missing expected isModule for {m}"
+    return out
+
+/-- Validate pre-import `.olean*` and foundation `.ir*` headers, alignment,
+base-address chaining, and `isModule` expectations for every module present in
+`arts` before `importEnv` mmaps any region in Pass 1 `"audit"`. Repository
+modules (`mods`) forbid `.ir` parts (`allowIr := false`); sysroot foundation
+artifacts permit `.ir` parts after validating their `.ir.sig`/`.ir` region
+chain via `validateOleanRegionChain`. -/
+def validateRepoArtifactsPreImport (arts : NameMap ImportArtifacts)
+    (mods : Array Name) (expectedIsMod : Std.HashMap Name Bool) : IO Unit := do
+  let repoSet : NameSet := .ofList mods.toList
+  for (m, art) in arts.toList do
+    let isRepo := repoSet.contains m
+    discard <| validateOleanPartsPreImport m (art.oleanParts true)
+      art.irParts.isEmpty (allowIr := !isRepo) (expectedIsMod.get? m)
+    if !isRepo && !art.irParts.isEmpty then
+      discard <| validateOleanRegionChain m art.irParts
+
+/-- Validate optional `.ir.sig` / `.ir` sibling artifacts beside `mFile` before
+`importCorrEnv` mmaps them via `CompactedRegion.read` (at `level := .private`,
+Lean's `importModulesCore` mmaps `.ir.sig` + `.ir` whenever `.ir.sig` exists).
+Returns `true` when neither `.ir.sig` nor `.ir` is present. -/
+def validateIrPartsPreImport (m : Name) (mFile : System.FilePath) : IO Bool := do
+  let irSigPath := mFile.withExtension "ir.sig"
+  let irPath := mFile.withExtension "ir"
+  let hasIrSig ← irSigPath.pathExists
+  let hasIr ← irPath.pathExists
+  if !hasIrSig && !hasIr then
+    return true
+  if !hasIrSig && hasIr then
+    fail s!"orphaned .ir artifact without .ir.sig in {m}"
+  let irParts := if hasIr then #[irSigPath, irPath] else #[irSigPath]
+  discard <| validateOleanRegionChain m irParts
+  return false
+
+/-- Resolve an 8-byte aligned pointer `ptr` inside pre-validated `.olean*`
+regions `(baseAddr, bytes)` without invoking `CompactedRegion.read`. -/
+def resolveOleanPtr (m : Name) (regions : Array (Nat × ByteArray)) (ptr : Nat) :
+    IO (ByteArray × Nat) := do
+  if ptr % 2 != 0 then
+    fail s!"unexpected scalar pointer in olean imports of {m}"
+  for (base, bytes) in regions do
+    if base <= ptr && ptr < base + bytes.size then
+      let off := ptr - base
+      if off % 8 != 0 then
+        fail s!"unaligned olean import object pointer in {m}"
+      return (bytes, off)
+  fail s!"out-of-bounds olean import pointer in {m}"
+
+/-- Read a Lean `String` object (tag `249`) from pre-validated `.olean*`
+regions. -/
+def readOleanString (m : Name) (regions : Array (Nat × ByteArray)) (ptr : Nat) :
+    IO String := do
+  let (b, off) ← resolveOleanPtr m regions ptr
+  unless off + 32 <= b.size && b.get! (off + 7) == 249 do
+    fail s!"invalid olean string object in {m}"
+  let sz := readUInt64LE b (off + 8)
+  unless sz >= 1 && sz <= b.size - (off + 32) do
+    fail s!"out-of-bounds olean string in {m}"
+  let raw := b.extract (off + 32) (off + 32 + sz - 1)
+  match String.fromUTF8? raw with
+  | some s => return s
+  | none => fail s!"invalid UTF-8 in olean import name of {m}"
+
+/-- Read a Lean `Name` object from pre-validated `.olean*` regions with bounded
+recursion depth. -/
+def readOleanName (m : Name) (regions : Array (Nat × ByteArray)) (ptr : Nat) :
+    Nat → IO Name
+  | 0 => fail s!"olean import name depth limit exceeded in {m}"
+  | fuel + 1 => do
+    if ptr % 2 != 0 then
+      if ptr / 2 == 0 then
+        return .anonymous
+      fail s!"invalid scalar olean import name in {m}"
+    let (b, off) ← resolveOleanPtr m regions ptr
+    unless off + 24 <= b.size do
+      fail s!"truncated olean name object in {m}"
+    let tag := b.get! (off + 7)
+    if tag == 1 then
+      let pre ← readOleanName m regions (readUInt64LE b (off + 8)) fuel
+      let seg ← readOleanString m regions (readUInt64LE b (off + 16))
+      return Name.mkStr pre seg
+    else if tag == 2 then
+      let pre ← readOleanName m regions (readUInt64LE b (off + 8)) fuel
+      let numPtr := readUInt64LE b (off + 16)
+      unless numPtr % 2 != 0 do
+        fail s!"unsupported boxed numeric olean import name in {m}"
+      return Name.mkNum pre (numPtr / 2)
+    else
+      fail s!"invalid olean name tag in {m}"
+
+/-- Parse `ModuleData.imports` directly from pre-validated `.olean*` part bytes
+without calling `CompactedRegion.read`, avoiding duplicate region mappings
+before `importCorrEnv`. -/
+def parseOleanPartImports (m : Name) (partPaths : Array System.FilePath) :
+    IO (Array Name) := do
+  let mut regions : Array (Nat × ByteArray) := #[]
+  let mut out : Array Name := #[]
+  for partPath in partPaths do
+    let bytes ← IO.FS.readBinFile partPath
+    let baseAddr := readUInt64LE bytes 80
+    let rootPtr := readUInt64LE bytes 88
+    regions := regions.push (baseAddr, bytes)
+    let (rb, roff) ← resolveOleanPtr m regions rootPtr
+    unless roff + 56 <= rb.size && rb.get! (roff + 6) == 5 &&
+        rb.get! (roff + 7) == 0 do
+      fail s!"invalid olean ModuleData layout in {m}"
+    let (ab, aoff) ← resolveOleanPtr m regions (readUInt64LE rb (roff + 8))
+    unless aoff + 24 <= ab.size && ab.get! (aoff + 7) == 246 do
+      fail s!"invalid olean imports array in {m}"
+    let arrSize := readUInt64LE ab (aoff + 8)
+    unless arrSize <= (ab.size - (aoff + 24)) / 8 do
+      fail s!"out-of-bounds olean imports array in {m}"
+    for i in [:arrSize] do
+      let impPtr := readUInt64LE ab (aoff + 24 + 8 * i)
+      let (ib, ioff) ← resolveOleanPtr m regions impPtr
+      unless ioff + 16 <= ib.size && ib.get! (ioff + 7) == 0 &&
+          ib.get! (ioff + 6) == 1 do
+        fail s!"invalid olean Import object in {m}"
+      let modName ← readOleanName m regions (readUInt64LE ib (ioff + 8)) 64
+      out := out.push modName
+  return out
+
+/-- Validate pre-import `.olean*` and `.ir.sig`/`.ir` headers, alignment,
+base-address chaining, and `isModule` expectations for every root module and
+every transitively imported module reachable from `mods` on the search path
+(including transitive sysroot dependencies that a caller search-path entry
+could shadow) before `importCorrEnv` mmaps any region in Pass 2
+`"correspondence-preflight"` or `"correspondence-audit"`. Non-sysroot modules
+forbid `.ir`/`.ir.sig` siblings (`allowIr := false`, matching Pass 1); sysroot
+modules validate any `.ir.sig` / `.ir` headers via
+`validateIrPartsPreImport`. -/
+def validateCorrSearchPathPreImport (sysrootStr : String) (mods : Array Name)
+    (expectedIsMod : Std.HashMap Name Bool) : IO Unit := do
+  let sysrootReal ←
+    try
+      IO.FS.realPath (System.FilePath.mk sysrootStr)
+    catch _ =>
+      pure (System.FilePath.mk sysrootStr)
+  let sysrootPrefix := sysrootReal.toString ++ "/"
+  let mut queue : List Name := mods.toList
+  let mut visited : NameSet := {}
+  while !queue.isEmpty do
+    let m :: rest := queue | break
+    queue := rest
+    if visited.contains m then
+      continue
+    visited := visited.insert m
+    let mFile? ←
+      try
+        let p ← findOLean m
+        if ← p.pathExists then pure (some p) else pure none
+      catch _ =>
+        pure none
+    if let some mFile := mFile? then
+      let primaryIsMod ← validateOleanRegionChain m #[mFile]
+      let parts ←
+        if primaryIsMod then
+          pure #[mFile, OLeanLevel.server.adjustFileName mFile,
+            OLeanLevel.private.adjustFileName mFile]
+        else
+          pure #[mFile]
+      let realPath ←
+        try IO.FS.realPath mFile catch _ => pure mFile
+      let parentReal ←
+        match mFile.parent with
+        | some p => try IO.FS.realPath p catch _ => pure p
+        | none => pure mFile
+      let underSysroot :=
+        realPath.toString.startsWith sysrootPrefix &&
+        (parentReal.toString == sysrootReal.toString ||
+          parentReal.toString.startsWith sysrootPrefix)
+      let irEmpty ←
+        if underSysroot then
+          validateIrPartsPreImport m mFile
+        else do
+          let hasIrSig ← (mFile.withExtension "ir.sig").pathExists
+          let hasIr ← (mFile.withExtension "ir").pathExists
+          pure !(hasIrSig || hasIr)
+      discard <| validateOleanPartsPreImport m parts irEmpty
+        (allowIr := underSysroot) (expectedIsMod.get? m)
+      let impMods ← parseOleanPartImports m parts
+      for impMod in impMods do
+        unless visited.contains impMod do
+          queue := impMod :: queue
+
+/-- Validate every companion `.olean`/`.olean.server`/`.olean.private` part of
+module `m` against its authoritative private `ModuleData` (`privData` and
+`privConsts`): exact `imports` parity, header inventory integrity, per-constant
+compatibility (`isValidCompanionConstant`), and `extraConstNames` parity plus
+checked-environment collision checks. -/
+def validateCompanionOleanParts (env : Environment) (m : Name)
+    (privData : ModuleData) (privConsts : Std.HashMap Name ConstantInfo)
+    (oleanParts : Array (ModuleData × CompactedRegion))
+    (invLabel : String := "inventory") (dupLabel : String := "declaration")
+    (ctxPrefix : String := "") : IO Unit := do
+  let privModConsts : NameSet := .ofList privData.constNames.toList
+  let privExtras : NameSet := .ofList privData.extraConstNames.toList
+  for (partData, _) in oleanParts do
+    unless partData.imports == privData.imports do
+      fail s!"mismatched {ctxPrefix}companion imports in {m}"
+    verifyModuleHeaderInventory m partData invLabel dupLabel
+    for ci in partData.constants do
+      if ci.isUnsafe &&
+          !(privConsts.get? ci.name).any
+            (isValidCompanionConstant privData.isModule · ci) then
+        fail s!"{ctxPrefix}module {m} declares unsafe constant {ci.name}"
+      unless privConsts.contains ci.name do
+        fail (s!"{ctxPrefix}companion constant {ci.name} missing from " ++
+          s!"private inventory of {m}")
+      if let some privCi := privConsts.get? ci.name then
+        unless isValidCompanionConstant privData.isModule privCi ci do
+          fail (s!"mismatched {ctxPrefix}companion constant {ci.name} " ++
+            s!"in {m}")
+    for n in partData.extraConstNames do
+      unless privExtras.contains n || privConsts.contains n do
+        fail (s!"{ctxPrefix}companion extraConstName {n} missing from " ++
+          s!"private inventory of {m}")
+      checkExtraConstNoCheckedCollision env privModConsts n
 
 /-! ## Explicit raw-`UInt64` cached-metadata validation -/
 
@@ -4942,9 +5503,15 @@ def replayKernelEnv (base : Kernel.Environment)
   -- and `isPartial` declarations (throwing on any rejected safe constant); all
   -- current callers filter those out via `ensureReplayableConstant`,
   -- `pairedUnsafeRecs`, and `!ci.isPartial` before calling `replayKernelEnv`.
-  for (k, _) in replayMap do
-    unless (replayed.find? k).isSome do
-      fail s!"{errPrefix}: declaration {k} omitted after kernel replay"
+  for (k, ci) in replayMap do
+    let some replayedCi := replayed.find? k
+      | fail s!"{errPrefix}: declaration {k} omitted after kernel replay"
+    -- FIXME: Interim guard comparing the replayed kernel `ConstantInfo` shape
+    -- against the audited `.olean` payload; remove once Pass 1/Pass 2 audit
+    -- queries run directly over a unified post-replay environment.
+    unless sameConstantShape replayedCi ci do
+      fail (s!"{errPrefix}: replayed declaration {k} differs from audited " ++
+        "payload")
   return replayed
 
 /-- Replay `replayMap` onto `base.toKernelEnv` and check all `alternateProofs`
@@ -5309,7 +5876,8 @@ def verifyMirWpCoreTheorems (env : Environment)
 
 /-- Execute Phase 2 (`"audit"`) on the compiled `.olean` environment `env`. -/
 def audit (j : Json) (env : Environment) (foundation : Array Name)
-    (trusted : Array Name) (theory : Array Name) : IO Json := do
+    (trusted : Array Name) (theory : Array Name)
+    (expectedIsMod : Std.HashMap Name Bool := {}) : IO Json := do
   validateGraph j env
   let axiomPolicy ← field (α := Array (String × String)) j "axioms"
   let roles ← buildRepoOrigins j foundation trusted theory
@@ -5317,10 +5885,17 @@ def audit (j : Json) (env : Environment) (foundation : Array Name)
     verifyAndCollectLocals env roles
   checkDeclarationEdges env roles locals RepoOrigin.edgeViolation?
   let arts ← artifacts j
-  for m in env.header.modules do
+  for m in env.header.modules, data in env.header.moduleData do
     if let some (modRole@(.repo srcRole)) := roles.get? m.module then
+      if let some expected := expectedIsMod.get? m.module then
+        validateTargetModuleIsModuleConsistency m.module data.isModule expected
+      let privConsts := data.constants.foldl
+        (init := ({} : Std.HashMap Name ConstantInfo))
+        fun acc ci => acc.insert ci.name ci
       let (ov, oleanParts, irParts) ←
         collectModuleCompilerOverridesAndParts arts m.module
+      validateCompanionOleanParts env m.module data privConsts oleanParts
+        "inventory" "declaration" ""
       rejectForbiddenCompilerOverrides ov s!" in {m.module}" true
       validateRepoAliases env (oleanParts ++ irParts) roles
         RepoOrigin.edgeViolation? m.module srcRole modRole
@@ -5552,6 +6127,7 @@ def verifyAndCollectCorrLocals (env : Environment)
         checkExtraConstNoCheckedCollision env modConsts n
     | .vendorMiri =>
       verifyModuleHeaderInventory m.module data "inventory" "declaration"
+      let modConsts : NameSet := .ofList data.constNames.toList
       for ci in data.constants do
         validateExternalNamespace m.module ci.name
         let (orig, origRole) ← constProvenance env roles ci.name
@@ -5599,6 +6175,8 @@ def verifyAndCollectCorrLocals (env : Environment)
               fail msg
         | none =>
           vendorLocals := vendorLocals.insert ci.name ci
+      for n in data.extraConstNames do
+        checkExtraConstNoCheckedCollision env modConsts n
     | .repo srcRole =>
       let isTrustedConst := constHasRole env roles
         (fun r => r matches .repo (.trusted _))
@@ -6210,12 +6788,15 @@ extensions registered by `Miri.*`, `Lean.*`, and `Std.*` (such as `throwError`
 every prefix of `currNamespace` including root and every conservatively tracked
 open namespace, resisting decoy-namespace shadowing in the union environment)
 include—a namespace with scoped extensions is rejected before compilation. -/
-def preflightCorrespondence (j : Json) (foundation : Array Name) : IO Json := do
+def preflightCorrespondence (j : Json) (sysrootStr : String)
+    (foundation : Array Name) : IO Json := do
   let trusted ← names j "trusted"
   let theory ← names j "theory"
   let vendorMiri ← names j "vendorMiri"
   let sources ← field (α := Array (String × String)) j "sources"
   let foundationSet : NameSet := .ofList foundation.toList
+  let expectedIsMod ← parseModuleIsModule j (trusted ++ theory ++ vendorMiri)
+  validateCorrSearchPathPreImport sysrootStr foundation {}
   let (baseTiers, reservedBaseModules) ← do
     let baseParserEnv ← importCorrEnv foundation true
     let baseScopedNs ← collectScopedExtensionNamespaces baseParserEnv
@@ -6228,6 +6809,8 @@ def preflightCorrespondence (j : Json) (foundation : Array Name) : IO Json := do
   for m in trusted do
     unless baseTiers.contains m do
       fail s!"missing base preflight source for Trusted module {m}"
+  validateCorrSearchPathPreImport sysrootStr
+    (foundation ++ trusted ++ theory ++ vendorMiri) expectedIsMod
   let env ← importCorrEnv (foundation ++ trusted ++ theory ++ vendorMiri) true
   let baseRoles ← classifyCorrModulesWithTiers j env foundation trusted theory
     vendorMiri baseTiers
@@ -6241,16 +6824,53 @@ def preflightCorrespondence (j : Json) (foundation : Array Name) : IO Json := do
   checkPreflightTierImports inspected foundationSet baseTiers reservedModules
   return Json.mkObj [("headers", .arr (inspected.map InspectedSource.renderJson))]
 
+/-- Validate `Lean.aliasExtension` entries across all serialized `.olean*` and
+`.ir*` parts of a pinned `.vendorMiri` module `m` in Pass 2. -/
+def validateVendorAliases (env : Environment)
+    (parts : Array (ModuleData × CompactedRegion))
+    (roles : Std.HashMap Name CorrOrigin) (m : Name) : IO Unit := do
+  for (partData, _) in parts do
+    for (aliasName, targetName) in
+        partExtEntries Lean.aliasExtension partData do
+      let aliasUser := stripRootAndPrivatePrefixes aliasName
+      if aliasUser.hasMacroScopes || hasMalformedRootOrPrivate aliasUser then
+        fail s!"invalid export alias {aliasName} in {m}"
+      validateExternalNamespace m aliasName
+      let aliasRoot := aliasUser.getRoot
+      if kernelAcceleratedNames.contains aliasUser ||
+          reservedKernelRoots.contains aliasRoot ||
+          reservedRepoTargetDeclRoots.contains aliasRoot then
+        fail (s!"vendor Miri module {m} cannot export alias {aliasName} " ++
+          s!"in reserved kernel namespace {aliasRoot}")
+      let (targetOrig, targetRole) ← constProvenance env roles targetName
+      if let some msg := CorrOrigin.edgeViolation? aliasName .vendorMiri
+          targetName targetOrig targetRole then
+        fail msg
+      let targetCi ← lookupConst env targetName "exported target"
+      let approvedAxiom :=
+        (targetName == ``propext && targetOrig == `Init.Core) ||
+        ((targetName == ``Classical.choice || targetName == ``Quot.sound) &&
+          targetOrig == `Init.Prelude)
+      if targetName == `sorryAx ||
+          [`Lean.ofReduceBool, `Lean.ofReduceNat, `Lean.trustCompiler,
+           `Lean.reduceBool, `Lean.reduceNat].contains targetName ||
+          targetCi.isUnsafe || (targetCi.isAxiom && !approvedAxiom) then
+        fail (s!"disallowed vendor Miri export target {targetName} " ++
+          s!"in {m}")
+
 /-- Collect validated `.repo`, correspondence, and `.vendorMiri` inventories
 from the full Pass 2 environment in a dedicated scope so `env` can be released
 before constructing the clean sysroot replay base under `-M8192`. -/
-def collectCorrEnv (j : Json)
+def collectCorrEnv (j : Json) (sysrootStr : String)
     (foundation allTrusted allTheory vendorMiri : Array Name)
-    (corrModSet : NameSet) :
+    (corrModSet : NameSet)
+    (expectedIsMod : Std.HashMap Name Bool := {}) :
     IO (Std.HashMap Name CorrOrigin × Std.HashMap Name ConstantInfo ×
       Std.HashMap Name ConstantInfo × Std.HashMap Name ConstantInfo ×
       Array ConstantInfo × Array ConstantInfo × Std.HashMap Name Name ×
       List Name × Array Name) := do
+  validateCorrSearchPathPreImport sysrootStr
+    (foundation ++ allTrusted ++ allTheory ++ vendorMiri) expectedIsMod
   let env ← importCorrEnv (foundation ++ allTrusted ++ allTheory ++ vendorMiri)
   let roles ← classifyCorrModules j env foundation allTrusted
     allTheory vendorMiri
@@ -6265,13 +6885,35 @@ def collectCorrEnv (j : Json)
   for dep in repoAltRoots do
     if pairedUnsafeRecs.contains dep then
       fail s!"paired _unsafe_rec helper {dep} cannot be referenced logically"
-  for m in env.header.modules do
-    if let some (modRole@(.repo srcRole)) := roles.get? m.module then
+  for m in env.header.modules, data in env.header.moduleData do
+    match roles.get? m.module with
+    | some (modRole@(.repo srcRole)) =>
+      if let some expected := expectedIsMod.get? m.module then
+        validateTargetModuleIsModuleConsistency m.module data.isModule expected
+      let privConsts := data.constants.foldl
+        (init := ({} : Std.HashMap Name ConstantInfo))
+        fun acc ci => acc.insert ci.name ci
       let (ov, oleanParts, irParts) ←
         collectModuleCompilerOverridesAndParts {} m.module
+      validateCompanionOleanParts env m.module data privConsts oleanParts
+        "inventory" "declaration" ""
       rejectForbiddenCompilerOverrides ov s!" in {m.module}" true
       validateRepoAliases env (oleanParts ++ irParts) roles
         CorrOrigin.edgeViolation? m.module srcRole modRole
+    | some .vendorMiri =>
+      if let some expected := expectedIsMod.get? m.module then
+        validateTargetModuleIsModuleConsistency m.module data.isModule expected
+      let privConsts := data.constants.foldl
+        (init := ({} : Std.HashMap Name ConstantInfo))
+        fun acc ci => acc.insert ci.name ci
+      let (ov, oleanParts, irParts) ←
+        collectModuleCompilerOverridesAndParts {} m.module
+      validateCompanionOleanParts env m.module data privConsts oleanParts
+        "inventory" "declaration" ""
+      rejectForbiddenCompilerOverrides ov s!" in {m.module}" true
+        (allowInit := true)
+      validateVendorAliases env (oleanParts ++ irParts) roles m.module
+    | _ => pure ()
   validateRepoAutoParamAndMeta env roles
     (fun r => r matches .repo _) (fun r => r == .repo .theory)
     (fun r => r == .foundation)
@@ -6364,11 +7006,26 @@ def verifyCorrConesAndClaims
     (roles : Std.HashMap Name CorrOrigin)
     (corrLocals : Std.HashMap Name ConstantInfo) (corrModSet : NameSet)
     (repoAltRoots : List Name) (repoAlternateProofs : Array ConstantInfo)
+    (vendorAlternateProofs : Array ConstantInfo)
     (axiomPolicy : Array (String × String)) :
     IO (Array Name × Nat × Array Name × Nat) := do
   let env ← importCorrEnv (foundation ++ allTrusted ++ allTheory ++ vendorMiri)
   let (miriAxioms, miriVisited) ←
     verifyMiriExecutionMachineCone env roles axiomPolicy
+  let mut vendorAltRoots : List Name := []
+  for ci in vendorAlternateProofs do
+    vendorAltRoots := ci.name :: (← declarationEdges ci).toList ++ vendorAltRoots
+  let (miriAxioms, miriVisited) ←
+    if vendorAltRoots.isEmpty then
+      pure (miriAxioms, miriVisited)
+    else do
+      let (altAxioms, altVisited) ←
+        closureCorr env roles axiomPolicy vendorAltRoots
+      let mergedAxioms :=
+        (NameSet.ofList (miriAxioms.toList ++ altAxioms.toList)).toArray.qsort
+          Name.lt
+      let mergedVisited := miriVisited ++ altVisited
+      pure (mergedAxioms, mergedVisited)
   if corrModSet.isEmpty then
     return (miriAxioms, miriVisited.size, #[], 0)
   verifyCorrespondenceClaims env corrLocals
@@ -6409,9 +7066,12 @@ def auditCorrespondence (j : Json) (sysrootStr : String)
   let allTrusted := baseTrusted ++ corrTrusted
   let allTheory := baseTheory ++ corrTheory
   let corrModSet : NameSet := .ofList (corrTrusted.toList ++ corrTheory.toList)
+  let expectedIsMod ←
+    parseModuleIsModule j (allTrusted ++ allTheory ++ vendorMiri)
   let (roles, repoLocals, corrLocals, vendorReplayLocals, repoAlternateProofs,
       vendorAlternateProofs, _pairedUnsafeRecs, repoAltRoots, sysrootBaseMods) ←
-    collectCorrEnv j foundation allTrusted allTheory vendorMiri corrModSet
+    collectCorrEnv j sysrootStr foundation allTrusted allTheory vendorMiri
+      corrModSet expectedIsMod
   let (miriReplayed, corrReplayed) ←
     replayCorrAndVendor sysrootStr roles sysrootBaseMods vendorReplayLocals
       repoLocals corrLocals vendorAlternateProofs repoAlternateProofs
@@ -6420,7 +7080,8 @@ def auditCorrespondence (j : Json) (sysrootStr : String)
   initHermeticSearchPath sysrootStr (spRaw.toList.map System.FilePath.mk)
   let (miriAxioms, miriVisitedSize, corrAxioms, corrVisitedSize) ←
     verifyCorrConesAndClaims foundation allTrusted allTheory vendorMiri roles
-      corrLocals corrModSet repoAltRoots repoAlternateProofs axiomPolicy
+      corrLocals corrModSet repoAltRoots repoAlternateProofs
+      vendorAlternateProofs axiomPolicy
   return Json.mkObj [
     ("miriReplay", toJson true),
     ("miriReplayedDeclarations", toJson miriReplayed),
@@ -6475,7 +7136,8 @@ def isForbiddenSpecTransitiveConst (n : Name) : Bool :=
         `Lean.Loop, `repeatM,
         `Lean.LoadDynlib, `Lean.loadDynlib, `Lean.loadPlugin, `Lean.Dynlib,
         `Lean.getGithash, `Lean.version,
-        `Init.System, `Std.Internal.UV, `Std.Async, `Std.Http, `Dynlib].any
+        `Init.System, `Std.Internal.UV, `Std.Async, `Std.Http, `Std.Sync,
+        `Dynlib].any
           (fun pre => u == pre || pre.isPrefixOf u) then
       true
     else if r == `System then
@@ -6955,118 +7617,6 @@ private unsafe def exportProofModulesImpl (env : Environment)
 private def exportProofModules (_env : Environment)
     (_proofMods : NameSet) (_overrides : ProofCompilerOverrides) : IO Json :=
   throw <| IO.userError "proof exporter requires runtime implementation"
-
-/-- Fail closed when module `m`'s compiled `isModule` header flag `actual`
-differs from the `"isModule"` expectation `expected` that `cargo-anneal`
-derived from the staged source header. -/
-private def validateTargetModuleIsModuleConsistency (m : Name)
-    (actual expected : Bool) : IO Unit := do
-  if !expected && actual then
-    fail s!"module-system artifact unsupported in {m}"
-  else if expected && !actual then
-    fail s!"non-module artifact mismatch in {m}"
-
-private def oleanHeaderSize : Nat := 88
-
-private def readUInt64LE (bytes : ByteArray) (off : Nat) : Nat :=
-  (bytes.get! off).toNat +
-  ((bytes.get! (off + 1)).toNat <<< 8) +
-  ((bytes.get! (off + 2)).toNat <<< 16) +
-  ((bytes.get! (off + 3)).toNat <<< 24) +
-  ((bytes.get! (off + 4)).toNat <<< 32) +
-  ((bytes.get! (off + 5)).toNat <<< 40) +
-  ((bytes.get! (off + 6)).toNat <<< 48) +
-  ((bytes.get! (off + 7)).toNat <<< 56)
-
-private def alignUp64K (n : Nat) : Nat :=
-  ((n + 65535) / 65536) * 65536
-
-/-- Pure, bounds-checked read of `ModuleData.isModule` from the root object of
-a primary `.olean` v2 file without invoking `CompactedRegion.read` or `mmap`. -/
-private def parsePrimaryOleanIsModule (m : Name) (bytes : ByteArray)
-    (baseAddr : Nat) : IO Bool := do
-  if bytes.size < oleanHeaderSize + 8 then
-    fail s!"truncated olean root pointer in {m}"
-  let rootPtr := readUInt64LE bytes oleanHeaderSize
-  if rootPtr < baseAddr then
-    fail s!"invalid olean root pointer in {m}"
-  let rootOff := rootPtr - baseAddr
-  if rootOff < oleanHeaderSize + 8 || rootOff + 8 > bytes.size then
-    fail s!"out-of-bounds olean root object in {m}"
-  let numObjs := (bytes.get! (rootOff + 6)).toNat
-  let tag := (bytes.get! (rootOff + 7)).toNat
-  let scalarOff := rootOff + 8 + numObjs * 8
-  if tag != 0 || numObjs != 5 || scalarOff >= bytes.size then
-    fail s!"invalid olean ModuleData layout in {m}"
-  let flag := bytes.get! scalarOff
-  if flag == 0 then
-    return false
-  else if flag == 1 then
-    return true
-  else
-    fail s!"invalid olean isModule flag in {m}"
-
-/-- Validate `.olean*` / `.ir` artifact part counts for a target module `m`:
-non-module targets accept a single monolithic `.olean`, while Lean 4 `module`
-targets accept `.olean` plus optional `.olean.server` / `.olean.private`
-sidecars (never `.ir`). -/
-def validateTargetArtifactParts (m : Name) (oleanPartCount : Nat)
-    (irEmpty isModuleArtifact : Bool) : IO Unit := do
-  let partsOk :=
-    if isModuleArtifact then
-      oleanPartCount >= 1 && oleanPartCount <= 3 && irEmpty
-    else
-      oleanPartCount == 1 && irEmpty
-  unless partsOk do
-    fail s!"companion artifact parts unsupported in {m}"
-
-/-- Validate `.olean*` binary headers, companion base-address chaining, and
-primary-part `isModule` policy before `importEnv` mmaps `.olean.server` or
-`.olean.private` companion regions via `CompactedRegion.read`. -/
-def validateTargetArtifactPreImport (m : Name) (art : ImportArtifacts)
-    (expectedIsModule : Bool) : IO Unit := do
-  let parts := art.oleanParts true
-  validateTargetArtifactParts m parts.size art.irParts.isEmpty expectedIsModule
-  let mut prefix0 : Option ByteArray := none
-  let mut prevEndAligned : Option Nat := none
-  let mut primaryIsMod : Option Bool := none
-  for partPath in parts do
-    let bytes ← try
-      IO.FS.readBinFile partPath
-    catch e =>
-      throw <| IO.userError
-        s!"missing or unreadable artifact part {partPath} for {m}: {e}"
-    if bytes.size < oleanHeaderSize then
-      fail s!"truncated olean header in {m}"
-    let magicOk :=
-      bytes.get! 0 == 'o'.toNat.toUInt8 &&
-      bytes.get! 1 == 'l'.toNat.toUInt8 &&
-      bytes.get! 2 == 'e'.toNat.toUInt8 &&
-      bytes.get! 3 == 'a'.toNat.toUInt8 &&
-      bytes.get! 4 == 'n'.toNat.toUInt8 &&
-      bytes.get! 5 == 2
-    unless magicOk do
-      fail s!"invalid olean v2 header in {m}"
-    let hdrPrefix := bytes.extract 0 80
-    let baseAddr := readUInt64LE bytes 80
-    match prefix0, prevEndAligned with
-    | none, _ =>
-      let isMod ← parsePrimaryOleanIsModule m bytes baseAddr
-      primaryIsMod := some isMod
-      prefix0 := some hdrPrefix
-      prevEndAligned := some (alignUp64K (baseAddr + bytes.size))
-    | some expectedPrefix, some expectedBase =>
-      unless hdrPrefix == expectedPrefix do
-        fail s!"mismatched olean companion header in {m}"
-      unless baseAddr == expectedBase do
-        fail s!"mismatched olean companion base address in {m}"
-      prevEndAligned := some (alignUp64K (baseAddr + bytes.size))
-    | _, _ =>
-      fail s!"inconsistent olean companion sequence in {m}"
-  let some isMod := primaryIsMod
-    | fail s!"missing primary olean artifact for {m}"
-  validateTargetModuleIsModuleConsistency m isMod expectedIsModule
-  validateTargetArtifactParts m parts.size art.irParts.isEmpty isMod
 
 /-- Execute `"target-export"` in a dedicated sandboxed child process with zero
 write access to `"target-audit"`'s verdict output.
@@ -9851,7 +10401,7 @@ def targetAudit (j : Json) (foundation : Array Name) : IO Json := do
     validateTargetModuleIsModuleConsistency pm.moduleName pm.isModule expected
     validateTargetImports pm.moduleName.toString pm.imports
       (allowModule := pm.isModule)
-      (allowTheoryImportAll := pm.isModule && isAnnealModuleName pm.moduleName)
+      (allowTheoryImportAll := pm.isModule && pm.moduleName == `Anneal.NatBitwise)
     unless pm.constNames == pm.constants.map ConstantInfo.name do
       fail s!"invalid target inventory {pm.moduleName}"
     let mut modSeen : NameSet := {}
@@ -10274,24 +10824,8 @@ def targetAudit (j : Json) (foundation : Array Name) : IO Json := do
             toJson (all.qsort (· < ·)),
             toJson (paired.qsort (· < ·)),
             toJson overrides]
-        for (partData, _) in oleanParts do
-          unless partData.imports == privData.imports do
-            fail s!"mismatched target companion imports in {m.module}"
-          verifyModuleHeaderInventory m.module partData "target inventory"
-            "target declaration"
-          for ci in partData.constants do
-            if ci.isUnsafe &&
-                !(privConsts.get? ci.name).any
-                  (isValidCompanionConstant privData.isModule · ci) then
-              fail (s!"target module {m.module} declares unsafe constant " ++
-                s!"{ci.name}")
-            unless privConsts.contains ci.name do
-              fail (s!"target companion constant {ci.name} missing from " ++
-                s!"private inventory of {m.module}")
-            if let some privCi := privConsts.get? ci.name then
-              unless isValidCompanionConstant privData.isModule privCi ci do
-                fail (s!"mismatched target companion constant {ci.name} " ++
-                  s!"in {m.module}")
+        validateCompanionOleanParts env m.module privData privConsts oleanParts
+          "target inventory" "target declaration" "target "
         for (partData, _) in oleanParts ++ irParts do
           for (aliasName, targetName) in
               partExtEntries Lean.aliasExtension partData do
@@ -10460,14 +10994,17 @@ def run (j : Json) : IO Json := do
     let foundation ← names j "foundation"
     let spRaw ← field (α := Array String) j "searchPath"
     initHermeticSearchPath sysrootStr (spRaw.toList.map System.FilePath.mk)
-    preflightCorrespondence j foundation
+    preflightCorrespondence j sysrootStr foundation
   | "audit" =>
     let foundation ← names j "foundation"
     initHermeticSearchPath sysrootStr
     let trusted ← names j "trusted"
     let theory ← names j "theory"
+    let arts ← artifacts j
+    let expectedIsMod ← parseModuleIsModule j (trusted ++ theory)
+    validateRepoArtifactsPreImport arts (trusted ++ theory) expectedIsMod
     let env ← importEnv j (foundation ++ trusted ++ theory)
-    audit j env foundation trusted theory
+    audit j env foundation trusted theory expectedIsMod
   | "target-export" =>
     let foundation ← names j "foundation"
     initHermeticSearchPath sysrootStr

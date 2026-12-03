@@ -238,5 +238,65 @@ pub(super) fn vectors() -> &'static [(&'static str, &'static str, &'static str)]
             "namespace TrustedBoundary\ndef bad : Nat := 0\nend TrustedBoundary\n",
             "cannot enter reserved namespace TrustedBoundary",
         ),
+        (
+            "in-export-persists-uv",
+            "open Std in\nexport Std (Internal)\ndef Spec.badUv := Internal.UV.Loop.alive\n",
+            "Internal.UV",
+        ),
+        (
+            "mutual-export-persists-uv",
+            "mutual\nexport Std (Internal)\nend\ndef Spec.badMutUv := Internal.UV.Loop.alive\n",
+            "Internal.UV",
+        ),
+        (
+            "section-export-persists-uv",
+            "section\nexport Std (Internal)\nend\ndef Spec.badSecUv := Internal.UV.Loop.alive\n",
+            "Internal.UV",
+        ),
+        (
+            "namespace-export-persists-uv",
+            "namespace Spec.ExWrap\nexport Std (Internal)\nend Spec.ExWrap\ndef Spec.badNsUv := Spec.ExWrap.Internal.UV.Loop.alive\n",
+            "Internal.UV",
+        ),
+        (
+            "namespace-reopen-export-persists-uv",
+            "namespace Spec.ExRe\nexport Std (Internal)\nend Spec.ExRe\nnamespace Spec.ExRe\ndef badReUv := Internal.UV.Loop.alive\nend Spec.ExRe\n",
+            "Internal.UV",
+        ),
+        (
+            "nested-ns-partial-close-reopen-export-uv",
+            "namespace Spec\nnamespace ExRe\nexport Std (Internal)\nend ExRe\nnamespace ExRe\ndef badReUv := Internal.UV.Loop.alive\nend ExRe\nend Spec\n",
+            "Internal.UV",
+        ),
+        (
+            "nested-ns-partial-close-open-export-uv",
+            "namespace Spec\nnamespace ExOp\nexport Std (Internal)\nend ExOp\nopen ExOp\ndef badOpUv := Internal.UV.Loop.alive\nend Spec\n",
+            "Internal.UV",
+        ),
+        (
+            "three-hop-export-chain-uv",
+            "namespace Spec.H1\nexport Std (Internal)\nend Spec.H1\nnamespace Spec.H2\nexport Spec.H1 (Internal)\nend Spec.H2\nnamespace Spec.H3\nexport Spec.H2 (Internal)\nend Spec.H3\ndef Spec.bad3Hop := Spec.H3.Internal.UV.Loop.alive\n",
+            "Internal.UV",
+        ),
+        (
+            "open-std-sync",
+            "open Std (Sync)\n",
+            "disallowed open item Std.Sync",
+        ),
+        (
+            "export-std-sync",
+            "export Std (Sync)\n",
+            "disallowed export item Std.Sync",
+        ),
+        (
+            "ref-std-sync",
+            "def Spec.badSync := Std.Sync.Mutex\n",
+            "Std.Sync",
+        ),
+        (
+            "open-renaming-post-comma-async",
+            "open Std renaming HashMap -> HM, Async -> BadAsync\n",
+            "disallowed open item Std.Async",
+        ),
     ]
 }

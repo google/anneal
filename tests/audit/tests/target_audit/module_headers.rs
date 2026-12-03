@@ -113,6 +113,8 @@ fn headers_rejects_forbidden_sysroot_roots_root_escapes_and_malformed_headers() 
         ("std-async-sub", "prelude\nimport Std.Async.Timer\n", d),
         ("std-http", "prelude\nimport Std.Http\n", d),
         ("std-http-sub", "prelude\nimport Std.Http.Client\n", d),
+        ("std-sync", "prelude\nimport Std.Sync\n", d),
+        ("std-sync-sub", "prelude\nimport Std.Sync.Mutex\n", d),
         ("mod-std-http", "module\nprelude\npublic import Std.Http.Client\n", d),
         ("mod-pub-all", "module\nprelude\npublic import all Init.Data.Nat.Bitwise.Basic\n", p),
         ("mod-pub-root", "module\nprelude\npublic import _root_.Model\n", "invalid identifier"),
@@ -129,6 +131,14 @@ fn headers_rejects_forbidden_sysroot_roots_root_escapes_and_malformed_headers() 
         assert_eq!((err.code, err.phase.as_str()), (1, "headers"), "{label}: {err}");
         assert!(err.message.contains(want), "{label}: {err}");
     }
+
+    let non_nb_all = f.root.join("hdr_non_nb_all.lean");
+    fs::write(&non_nb_all, "module\nprelude\nimport all Init.Data.Nat.Bitwise.Basic\n").unwrap();
+    let err_non_nb = checker
+        .inspect(InspectorRequest::Headers { sources: vec![("Anneal.Foo".into(), non_nb_all)] })
+        .unwrap_err();
+    assert_eq!((err_non_nb.code, err_non_nb.phase.as_str()), (1, "headers"), "{err_non_nb}");
+    assert!(err_non_nb.message.contains("import modifiers"), "{err_non_nb}");
 }
 
 // `module` mode without `prelude` passes end-to-end in unpinned mode
@@ -228,6 +238,7 @@ fn headers_json_contract_and_spec_preflight_parity() {
         ("sp-meta", "prelude\nimport Init.Meta.Slicing\n", "disallowed sysroot import"),
         ("sp-async", "prelude\nimport Std.Async.Timer\n", "disallowed sysroot import"),
         ("sp-http", "prelude\nimport Std.Http\n", "disallowed sysroot import"),
+        ("sp-sync", "prelude\nimport Std.Sync.Mutex\n", "disallowed sysroot import"),
         ("sp-std", "prelude\nimport Std\n", "disallowed sysroot import"),
         ("sp-all", "module\nprelude\nimport all Init.Data.Nat.Bitwise.Basic\n", "import modifiers"),
         ("sp-root", "prelude\nimport _root_.Model\n", "invalid identifier"),
@@ -243,6 +254,9 @@ fn headers_json_contract_and_spec_preflight_parity() {
         "\n#eval do\n  SpecPreflight.initHermeticSearchPath {sysroot_lit}\n  \
            let ok ← SpecPreflight.inspectHeader `Anneal.NatBitwise {ann_lit}\n  \
            let .ok true := ok.getObjValAs? Bool \"isModule\" | throw <| IO.userError \"sp-ok\"\n  \
+           let nonNbRej ← try discard <| SpecPreflight.inspectHeader `Anneal.Foo {ann_lit}; pure false catch e =>\n    \
+             pure (e.toString.startsWith \"policy:\" && (e.toString.splitOn \"import modifiers\").length > 1)\n  \
+           unless nonNbRej do throw <| IO.userError \"sp-non-natbitwise-all unexpectedly accepted\"\n  \
            for (t, p, w) in #[{}] do\n    \
              let rej ← try discard <| SpecPreflight.inspectHeader `Spec p; pure false catch e =>\n      \
                pure (e.toString.startsWith \"policy:\" && (e.toString.splitOn w).length > 1)\n    \

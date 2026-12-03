@@ -34,6 +34,26 @@ pub(super) fn run(spec_base: &str, vectors: &[(&str, &str, &str)]) {
         serde_json::to_vec(&vectors_json).unwrap(),
     )
     .unwrap();
+    let struct_rec_src = "structure Spec.WithRec where\n  x : Nat :=\n    let rec sHelper (n : Nat) : Nat :=\n      match n with\n      | 0 => 0\n      | k + 1 => sHelper k\n    sHelper 2\n";
+    let struct_rec_dir = checker.stage().join("struct-letrec-fixture");
+    fs::create_dir_all(&struct_rec_dir).unwrap();
+    let struct_rec_lean = struct_rec_dir.join("SpecWithRec.lean");
+    let struct_rec_olean = struct_rec_dir.join("SpecWithRec.olean");
+    fs::write(&struct_rec_lean, struct_rec_src).unwrap();
+    checker
+        .process(
+            "compile-struct-letrec",
+            &[
+                "-j1".to_string(),
+                "-M2048".to_string(),
+                "-R".to_string(),
+                struct_rec_dir.to_string_lossy().into_owned(),
+                "-o".to_string(),
+                struct_rec_olean.to_string_lossy().into_owned(),
+                struct_rec_lean.to_string_lossy().into_owned(),
+            ],
+        )
+        .unwrap();
     let mut source = fs::read_to_string(&adm.inspector).unwrap();
     source.push_str(&format!(
         r#"
@@ -121,12 +141,36 @@ pub(super) fn run(spec_base: &str, vectors: &[(&str, &str, &str)]) {
   let modOk := #[
     "@[expose] public section\ndef Spec.specs (p : BitVec 8) : Prop := BitVec.and p p = p\nend\n",
     "public noncomputable section S\ndef Spec.ncHelper : Nat := 0\nend S\ndef Spec.specs (p : BitVec 8) : Prop := BitVec.and p p = p\n",
-    "@[expose] public def Spec.helper (n : Nat) : Nat := n\npublic theorem Spec.thm : True := trivial\nprivate theorem Spec.privThm : True := trivial\npublic section\ndef Spec.specs (p : BitVec 8) : Prop := BitVec.and p p = p\nend\n"
+    "@[expose] public def Spec.helper (n : Nat) : Nat := n\npublic theorem Spec.thm : True := trivial\nprivate theorem Spec.privThm : True := trivial\npublic section\ndef Spec.specs (p : BitVec 8) : Prop := BitVec.and p p = p\nend\n",
+    "open System.Platform renaming numBits -> nb, getNumBits -> gnb\ndef Spec.okBits : Nat := nb\ndef Spec.specs (p : BitVec 8) : Prop := BitVec.and p p = p\n",
+    "open Std renaming HashMap -> HM, HashSet -> HS\ndef Spec.okLocal (Async : Nat) : Nat := Async\ndef Spec.specs (p : BitVec 8) : Prop := BitVec.and p p = p\n"
   ]
   for body in modOk do
     let ctx := Lean.Parser.mkInputContext body "mod-ok"
     TrustedBoundary.parseAndInspectSpecCommands ctx cmdKinds tacKinds env
       [rootScope] `Spec {{}} {{}} true
+  -- Verify `collectCommandSpecDecls` collects `let rec` helpers inside
+  -- `structure` and `class` default field initializers as optional `def`s
+  -- matching Lean's `<StructName>.<letId>` prefix, and confirm against the
+  -- compiled `SpecWithRec.olean` that Lean emits `Spec.WithRec.sHelper.match_1`.
+  let (compiledStructMd, _) ← Lean.readModuleData (System.FilePath.mk {:?})
+  unless compiledStructMd.constNames.contains `Spec.WithRec.sHelper.match_1 do
+    throw <| IO.userError
+      s!"expected SpecWithRec.olean to contain Spec.WithRec.sHelper.match_1, got: {{compiledStructMd.constNames}}"
+  let structRecSrc :=
+    "structure Spec.WithRec where\n  x : Nat :=\n    let rec sHelper (n : Nat) : Nat :=\n      match n with\n      | 0 => 0\n      | k + 1 => sHelper k\n    sHelper 2\n" ++
+    "class Spec.ClsRec where\n  y : Nat :=\n    let rec cHelper (n : Nat) : Nat := n\n    cHelper 0\n"
+  let structDecls ← TrustedBoundary.parseAndInspectSpecCommandsDecls
+    (Lean.Parser.mkInputContext structRecSrc "struct-letrec")
+    cmdKinds tacKinds env [rootScope] `Spec {{}} {{}} false
+  let hasStructHelper := structDecls.any fun d =>
+    (d.getObjValAs? String "name").toOption == some "Spec.WithRec.sHelper" &&
+    (d.getObjValAs? Bool "isOptional").toOption == some true
+  let hasClassHelper := structDecls.any fun d =>
+    (d.getObjValAs? String "name").toOption == some "Spec.ClsRec.cHelper" &&
+    (d.getObjValAs? Bool "isOptional").toOption == some true
+  unless hasStructHelper && hasClassHelper do
+    throw <| IO.userError s!"missing structure/class default let rec decls: {{structDecls}}"
   for (label, body, want) in #[
       ("mod-meta-sec", "meta section S\nend S\n", "unsupported section/namespace modifier"),
       ("mod-public-meta-sec", "public meta section S\nend S\n", "unsupported section/namespace modifier"),
@@ -149,7 +193,8 @@ pub(super) fn run(spec_base: &str, vectors: &[(&str, &str, &str)]) {
       throw <| IO.userError s!"{{label}}: unexpectedly accepted"
 "#,
         adm.prefix.to_string_lossy(),
-        vectors_json_path.to_string_lossy()
+        vectors_json_path.to_string_lossy(),
+        struct_rec_olean.to_string_lossy()
     ));
     let probe = checker.stage().join("SpecPreflightRoundTrip.lean");
     fs::write(&probe, source).unwrap();

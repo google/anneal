@@ -241,6 +241,9 @@ pub struct Checker {
     modules: BTreeMap<String, PathBuf>,
     theory_modules: BTreeMap<String, PathBuf>,
     pass1_imports: BTreeMap<String, Vec<ImportEdge>>,
+    pass1_is_module: BTreeMap<String, bool>,
+    expected_is_module: BTreeMap<String, bool>,
+    require_all_is_module: bool,
     sysroot_foundation: Option<(PathBuf, Vec<String>)>,
     last_correspondence_tiers: Option<BTreeMap<String, TrustTier>>,
     require_correspondence: bool,
@@ -264,6 +267,9 @@ impl Checker {
             modules: BTreeMap::new(),
             theory_modules: BTreeMap::new(),
             pass1_imports: BTreeMap::new(),
+            pass1_is_module: BTreeMap::new(),
+            expected_is_module: BTreeMap::new(),
+            require_all_is_module: false,
             sysroot_foundation: None,
             last_correspondence_tiers: None,
             require_correspondence: false,
@@ -285,6 +291,9 @@ impl Checker {
             modules: BTreeMap::new(),
             theory_modules: BTreeMap::new(),
             pass1_imports: BTreeMap::new(),
+            pass1_is_module: BTreeMap::new(),
+            expected_is_module: BTreeMap::new(),
+            require_all_is_module: false,
             sysroot_foundation: None,
             last_correspondence_tiers: None,
             require_correspondence: false,
@@ -334,6 +343,9 @@ impl Checker {
         self.modules.clear();
         self.theory_modules.clear();
         self.pass1_imports.clear();
+        self.pass1_is_module.clear();
+        self.expected_is_module.clear();
+        self.require_all_is_module = false;
         self.sysroot_foundation = None;
         self.inner.reset_stage()
     }
@@ -352,6 +364,9 @@ impl Checker {
         self.modules.clear();
         self.theory_modules.clear();
         self.pass1_imports.clear();
+        self.pass1_is_module.clear();
+        self.expected_is_module.clear();
+        self.require_all_is_module = false;
         self.sysroot_foundation = None;
         self.inner
             .set_sandbox_mode(SandboxMode::PreferBwrapOrLandlock);
@@ -433,6 +448,12 @@ impl Checker {
         Ok(())
     }
 
+    #[doc(hidden)]
+    pub fn set_expected_is_module_for_test(&mut self, expected: BTreeMap<String, bool>) {
+        self.expected_is_module = expected;
+        self.require_all_is_module = false;
+    }
+
     /// Invoke `TrustedBoundary.lean` with a typed [`InspectorRequest`].
     pub fn inspect(&mut self, request: InspectorRequest) -> Result<Json, Failure> {
         match request {
@@ -450,8 +471,10 @@ impl Checker {
                         .iter()
                         .map(|(k, parts)| json!([k, parts.to_wire()]))
                         .collect();
-                    let src_pairs: Vec<(&str, std::borrow::Cow<'_, str>)> =
-                        sources.iter().map(|(m, p)| (m.as_str(), p.to_string_lossy())).collect();
+                    let src_pairs: Vec<(&str, std::borrow::Cow<'_, str>)> = sources
+                        .iter()
+                        .map(|(m, p)| (m.as_str(), p.to_string_lossy()))
+                        .collect();
                     let base_pairs: Vec<(&str, std::borrow::Cow<'_, str>)> = base_trusted_sources
                         .iter()
                         .map(|(m, p)| (m.as_str(), p.to_string_lossy()))
@@ -522,7 +545,20 @@ impl Checker {
                         .collect();
                     let tiers: Vec<(&str, String)> =
                         module_tiers.iter().map(|(m, t)| (m.as_str(), t.render())).collect();
-                    json!({
+                    let mut is_mod_map: BTreeMap<&str, bool> = BTreeMap::new();
+                    for m in trusted.iter().chain(theory.iter()) {
+                        if let Some(&flag) = self.expected_is_module.get(m) {
+                            is_mod_map.insert(m.as_str(), flag);
+                        } else if self.require_all_is_module {
+                            return Err(Failure::policy(
+                                "audit",
+                                format!("missing expected isModule for {m}"),
+                            ));
+                        }
+                    }
+                    let is_mod_entries: Vec<(&str, bool)> = is_mod_map.into_iter().collect();
+                    let require_all_is_mod = self.require_all_is_module;
+                    let mut req = json!({
                         "mode": "audit",
                         "sysroot": adm.prefix.to_string_lossy(),
                         "artifacts": arts_arr,
@@ -533,7 +569,17 @@ impl Checker {
                         "theory": theory,
                         "moduleTiers": tiers,
                         "requireMirWp": self.require_mir_wp,
-                    })
+                    });
+                    if (require_all_is_mod || !is_mod_entries.is_empty())
+                        && let Some(obj) = req.as_object_mut()
+                    {
+                        obj.insert("moduleIsModule".to_string(), json!(is_mod_entries));
+                        obj.insert(
+                            "requireAllModuleIsModule".to_string(),
+                            json!(require_all_is_mod),
+                        );
+                    }
+                    req
                 };
                 self.inner.invoke_inspector("audit", &req)
             }
@@ -557,26 +603,51 @@ impl Checker {
                         search_path.iter().map(|p| p.to_string_lossy()).collect();
                     let tiers: Vec<(&str, String)> =
                         module_tiers.iter().map(|(m, t)| (m.as_str(), t.render())).collect();
+                    let mut is_mod_map: BTreeMap<&str, bool> = BTreeMap::new();
+                    for m in trusted
+                        .iter()
+                        .chain(corr_trusted.iter())
+                        .chain(theory.iter())
+                        .chain(corr_theory.iter())
+                        .chain(vendor_miri.iter())
+                    {
+                        if let Some(&flag) = self.expected_is_module.get(m) {
+                            is_mod_map.insert(m.as_str(), flag);
+                        } else if self.require_all_is_module {
+                            return Err(Failure::policy(
+                                "correspondence-audit",
+                                format!("missing expected isModule for {m}"),
+                            ));
+                        }
+                    }
+                    let is_mod_entries: Vec<(&str, bool)> = is_mod_map.into_iter().collect();
+                    let require_all_is_mod = self.require_all_is_module;
                     let has_vendor_miri = !vendor_miri.is_empty();
                     let has_correspondence = !corr_trusted.is_empty() || !corr_theory.is_empty();
-                    (
-                        json!({
-                            "mode": "correspondence-audit",
-                            "sysroot": adm.prefix.to_string_lossy(),
-                            "searchPath": sp,
-                            "foundation": adm.foundation_modules(),
-                            "sysrootFoundation": sysroot_foundation,
-                            "axioms": &adm.axioms,
-                            "trusted": trusted,
-                            "corrTrusted": corr_trusted,
-                            "theory": theory,
-                            "corrTheory": corr_theory,
-                            "vendorMiri": vendor_miri,
-                            "moduleTiers": tiers,
-                        }),
-                        has_vendor_miri,
-                        has_correspondence,
-                    )
+                    let mut req = json!({
+                        "mode": "correspondence-audit",
+                        "sysroot": adm.prefix.to_string_lossy(),
+                        "searchPath": sp,
+                        "foundation": adm.foundation_modules(),
+                        "sysrootFoundation": sysroot_foundation,
+                        "axioms": &adm.axioms,
+                        "trusted": trusted,
+                        "corrTrusted": corr_trusted,
+                        "theory": theory,
+                        "corrTheory": corr_theory,
+                        "vendorMiri": vendor_miri,
+                        "moduleTiers": tiers,
+                    });
+                    if (require_all_is_mod || !is_mod_entries.is_empty())
+                        && let Some(obj) = req.as_object_mut()
+                    {
+                        obj.insert("moduleIsModule".to_string(), json!(is_mod_entries));
+                        obj.insert(
+                            "requireAllModuleIsModule".to_string(),
+                            json!(require_all_is_mod),
+                        );
+                    }
+                    (req, has_vendor_miri, has_correspondence)
                 };
                 let (req, has_vendor_miri, has_correspondence) = req;
                 let report = self.inner.invoke_inspector("correspondence-audit", &req)?;
@@ -768,6 +839,7 @@ impl Checker {
         )?;
 
         self.pass1_imports = preflight.imports.clone();
+        self.pass1_is_module = preflight.is_module.clone();
         let pass1_workers = default_compile_workers(4);
         self.inner.compile_lean_modules_parallel(
             &preflight.trusted_order,
@@ -791,12 +863,42 @@ impl Checker {
             pass1_workers,
         )?;
 
+        // Unsandboxed Pass 1 `module`-mode compiles drop `.ir`/`.ir.sig` from
+        // the artifact map without unlinking them on disk; remove any stray
+        // `.ir*` siblings so Pass 2's search-path pre-import gate never sees
+        // non-sysroot IR parts.
+        for (subdir, mods) in
+            [("lib", &preflight.trusted_order), ("theory-lib", &preflight.theory_order)]
+        {
+            let dir = self.inner.stage().join(subdir);
+            for module in mods {
+                let stem = module.replace('.', "/");
+                for ext in ["ir", "ir.sig"] {
+                    let path = dir.join(format!("{stem}.{ext}"));
+                    match fs::remove_file(&path) {
+                        Ok(()) => {}
+                        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                        Err(e) => {
+                            return Err(Failure::operational(
+                                "compile",
+                                format!("failed to remove stray {ext} for {module}: {e}"),
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+
+        self.expected_is_module = preflight.is_module.clone();
+        self.require_all_is_module = true;
         let audit_req = InspectorRequest::Audit {
             trusted: self.modules.keys().cloned().collect(),
             theory: self.theory_modules.keys().cloned().collect(),
             module_tiers: preflight.module_tiers.clone(),
         };
-        let mut report = self.inspect(audit_req)?;
+        let audit_res = self.inspect(audit_req);
+        self.require_all_is_module = false;
+        let mut report = audit_res?;
         let version = self.inner.admitted()?.version.clone();
         {
             let rep_obj = report.as_object_mut().unwrap();
@@ -1094,6 +1196,7 @@ impl Checker {
             &preflight.trusted_order,
             &corr_trusted_modules,
             &preflight.imports,
+            &preflight.is_module,
             &corr_trusted_src_root,
             &corr_trusted_dirs,
             &corr_trusted_lib,
@@ -1106,6 +1209,7 @@ impl Checker {
             &preflight.theory_order,
             &corr_theory_modules,
             &preflight.imports,
+            &preflight.is_module,
             &corr_theory_src_root,
             &search_dirs,
             &corr_theory_lib,
@@ -1143,6 +1247,23 @@ impl Checker {
                 needed.into_iter().collect()
             };
 
+        let mut corr_expected_is_module = BTreeMap::new();
+        for module in self.modules.keys().chain(corr_audit_theory.iter()) {
+            if let Some(&flag) = self.pass1_is_module.get(module) {
+                corr_expected_is_module.insert(module.clone(), flag);
+            }
+        }
+        for (module, &flag) in &preflight.is_module {
+            corr_expected_is_module.insert(module.clone(), flag);
+        }
+        for entry in closure_entries {
+            let vendor_is_module =
+                entry.olean_server_sha256.is_some() || entry.olean_private_sha256.is_some();
+            corr_expected_is_module.insert(entry.module.clone(), vendor_is_module);
+        }
+        self.expected_is_module = corr_expected_is_module;
+        self.require_all_is_module = true;
+
         let corr_req = InspectorRequest::CorrespondenceAudit {
             search_path: search_dirs,
             trusted: self.modules.keys().cloned().collect(),
@@ -1152,7 +1273,9 @@ impl Checker {
             vendor_miri: closure_entries.iter().map(|e| e.module.clone()).collect(),
             module_tiers: preflight.module_tiers,
         };
-        let mut corr_report = self.inspect(corr_req)?;
+        let corr_res = self.inspect(corr_req);
+        self.require_all_is_module = false;
+        let mut corr_report = corr_res?;
         if let Some(obj) = corr_report.as_object_mut() {
             validate_correspondence_report(
                 obj,
@@ -1456,6 +1579,7 @@ impl Checker {
         order: &[String],
         staged_sources: &BTreeMap<String, PathBuf>,
         imports: &BTreeMap<String, Vec<ImportEdge>>,
+        is_module: &BTreeMap<String, bool>,
         src_root: &Path,
         lean_path_dirs: &[PathBuf],
         out_lib_root: &Path,
@@ -1502,7 +1626,9 @@ impl Checker {
             |idx, ()| {
                 let module = &order[idx];
                 let staged_src = &staged_sources[module];
-                let rel_olean = format!("{}.olean", module.replace('.', "/"));
+                let mod_is_module = is_module.get(module).copied().unwrap_or(false);
+                let rel_stem = module.replace('.', "/");
+                let rel_olean = format!("{rel_stem}.olean");
                 let mut out_builder = tempfile::Builder::new();
                 out_builder.prefix("anneal-pass2-out-");
                 #[cfg(unix)]
@@ -1515,6 +1641,12 @@ impl Checker {
                     fs::create_dir_all(parent)
                         .map_err(|e| Failure::operational("compile", e.to_string()))?;
                 }
+                let (allowed_extra_parts, discarded_extra_parts): (&[&str], &[&str]) =
+                    if mod_is_module {
+                        (&["olean.server", "olean.private"], &["ir", "ir.sig"])
+                    } else {
+                        (&[], &[])
+                    };
                 cargo_anneal::Checker::compile_lean_module_with_root_in_runtime(
                     &runtime,
                     &stage,
@@ -1527,23 +1659,32 @@ impl Checker {
                     lean_path_dirs,
                     4096,
                     warning_as_error,
-                    &[],
-                    &[],
+                    allowed_extra_parts,
+                    discarded_extra_parts,
                 )?;
-                Ok((rel_olean, module_out_dir))
+                Ok((rel_stem, mod_is_module, module_out_dir))
             },
-            |_, _idx, (rel_olean, module_out_dir)| {
+            |_, _idx, (rel_stem, mod_is_module, module_out_dir)| {
                 // Stage under the mutex so downstream Pass 2 workers only ever
-                // observe complete `.olean` files.
-                let worker_olean = module_out_dir.path().join(&rel_olean);
-                let staged_olean = out_lib_root.join(&rel_olean);
-                if let Some(parent) = staged_olean.parent() {
-                    fs::create_dir_all(parent)
+                // observe complete `.olean` (and module-mode sidecar) files.
+                let promote_part = |ext: &str| -> Result<(), Failure> {
+                    let rel_part = format!("{rel_stem}.{ext}");
+                    let worker_part = module_out_dir.path().join(&rel_part);
+                    let staged_part = out_lib_root.join(&rel_part);
+                    if let Some(parent) = staged_part.parent() {
+                        fs::create_dir_all(parent)
+                            .map_err(|e| Failure::operational("compile", e.to_string()))?;
+                    }
+                    fs::rename(&worker_part, &staged_part)
                         .map_err(|e| Failure::operational("compile", e.to_string()))?;
+                    regular(&staged_part, "compile")?;
+                    Ok(())
+                };
+                promote_part("olean")?;
+                if mod_is_module {
+                    promote_part("olean.server")?;
+                    promote_part("olean.private")?;
                 }
-                fs::rename(&worker_olean, &staged_olean)
-                    .map_err(|e| Failure::operational("compile", e.to_string()))?;
-                regular(&staged_olean, "compile")?;
                 Ok(())
             },
         )

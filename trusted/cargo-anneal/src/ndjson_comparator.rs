@@ -906,6 +906,7 @@ impl CanonicalArena {
             || has_prefix3("Std", "Internal", "UV")
             || has_prefix2("Std", "Async")
             || has_prefix2("Std", "Http")
+            || has_prefix2("Std", "Sync")
             || matches!(u.first(), Some(NamePart::Str("repeatM")))
         {
             return true;
@@ -5576,9 +5577,10 @@ mod tests {
             "{err}"
         );
 
-        // 5. Transitive `Std.Async` and `Std.Http` constants in specification
-        // closures fail closed (parity with `TrustedBoundary.lean`).
-        for (ns, leaf) in [("Async", "getAddrInfo"), ("Http", "get")] {
+        // 5. Transitive `Std.Async`, `Std.Http`, and `Std.Sync` constants in
+        // specification closures fail closed (parity with
+        // `TrustedBoundary.lean`).
+        for (ns, leaf) in [("Async", "getAddrInfo"), ("Http", "get"), ("Sync", "Mutex")] {
             let fq = format!("Std.{ns}.{leaf}");
             let mut sysroot_net = sysroot.clone();
             sysroot_net.insert(fq.clone(), format!("Std.{ns}.Client"));

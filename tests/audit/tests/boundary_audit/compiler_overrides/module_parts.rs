@@ -56,6 +56,9 @@ fn compile_module_3part(
     .unwrap();
     assert!(srv.exists(), "{module} missing .olean.server");
     assert!(prv.exists(), "{module} missing .olean.private");
+    for ext in ["ir", "ir.sig"] {
+        let _ = fs::remove_file(theory_lib.join(format!("{rel}.{ext}")));
+    }
     let arts = ModuleArtifacts::from_available(
         &BTreeMap::from([
             ("olean", olean.to_string_lossy().into_owned()),

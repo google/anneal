@@ -81,11 +81,11 @@ pub(super) fn check_vendor_and_ir_parts(
         "{err_vendor}"
     );
 
-    // 4(e). A hook stored only in `.ir` or only in `.ir.sig`, beside clean
-    //       `.olean*` parts, fails closed in Pass 2 `"correspondence-audit"`,
-    //       which reads `.ir*` parts through the search path. The Pass 1
-    //       artifact map that `cargo-anneal` stages holds only `.olean*`
-    //       parts, and `"target-audit"` rejects target `.ir` parts.
+    // 4(e). Any `.ir` or `.ir.sig` sibling beside clean `.olean*` parts of a
+    //       non-sysroot Pass 2 module fails closed pre-import in
+    //       `"correspondence-audit"` (matching Pass 1 and `"target-audit"`),
+    //       preventing `.ir*`-only hooks from ever being mmapped.
+    let _ = cpass_clean_mod;
     let ir_only_dir = theory_lib.join("Anneal/CleanModIrOnly");
     let ir_sig_only_dir = theory_lib.join("Anneal/CleanModIrSigOnly");
     for dir in [&ir_only_dir, &ir_sig_only_dir] {
@@ -146,6 +146,11 @@ pub(super) fn check_vendor_and_ir_parts(
             (1, "correspondence-audit"),
             "corr-{label}: {err_ir_corr}"
         );
-        assert!(err_ir_corr.message.contains(cpass_clean_mod), "corr-{label}: {err_ir_corr}");
+        assert!(
+            err_ir_corr
+                .message
+                .contains("companion artifact parts unsupported in Anneal.CleanMod"),
+            "corr-{label}: {err_ir_corr}"
+        );
     }
 }

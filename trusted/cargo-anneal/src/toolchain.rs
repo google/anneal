@@ -823,8 +823,8 @@ pub(crate) fn validate_pinned_library_graph(
 }
 
 /// Return `true` when `module` exposes unsafe/system-level `Lean.*`, `Lake.*`,
-/// umbrella `Std`/`Std.Internal`, `Std.Internal.UV.*`, `Std.Async.*`, or
-/// `Std.Http.*` libraries.
+/// umbrella `Std`/`Std.Internal`, `Std.Internal.UV.*`, `Std.Async.*`,
+/// `Std.Http.*`, or `Std.Sync.*` libraries.
 pub(crate) fn is_forbidden_transitive_library(module: &str) -> bool {
     let root = module.split('.').next().unwrap_or("");
     matches!(root, "Lean" | "Lake")
@@ -836,6 +836,8 @@ pub(crate) fn is_forbidden_transitive_library(module: &str) -> bool {
         || module.starts_with("Std.Async.")
         || module == "Std.Http"
         || module.starts_with("Std.Http.")
+        || module == "Std.Sync"
+        || module.starts_with("Std.Sync.")
 }
 
 fn validate_sysroot_graph_with(
@@ -3378,8 +3380,8 @@ mod unpinned_sysroot_tests {
         assert!(err.message.contains("exceeded Init.*"), "{err}");
 
         // Forbidden transitive sysroot libraries (`Std`, `Std.Internal`,
-        // `Std.Internal.UV.*`, `Std.Async.*`, `Std.Http.*`) are rejected in
-        // both direct graph nodes and transitive edges.
+        // `Std.Internal.UV.*`, `Std.Async.*`, `Std.Http.*`, `Std.Sync.*`) are
+        // rejected in both direct graph nodes and transitive edges.
         assert!(!is_forbidden_transitive_library("Std.Data.HashMap"));
         for forbidden_lib in [
             "Std",
@@ -3390,6 +3392,8 @@ mod unpinned_sysroot_tests {
             "Std.Async.DNS",
             "Std.Http",
             "Std.Http.Client",
+            "Std.Sync",
+            "Std.Sync.Mutex",
         ] {
             assert!(is_forbidden_transitive_library(forbidden_lib), "{forbidden_lib}");
             let mut direct_graph = six_module_graph();

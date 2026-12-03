@@ -228,5 +228,20 @@ pub(super) fn vectors() -> &'static [(&'static str, &'static str, &'static str)]
             "def x := repeatM\n",
             "disallowed identifier repeatM",
         ),
+        (
+            "direct-sorry-ax",
+            "def s : Nat := sorryAx Nat false\n",
+            "disallowed identifier sorryAx",
+        ),
+        (
+            "qual-sorry-ax",
+            "def s : Nat := Init.Prelude.sorryAx Nat false\n",
+            "disallowed identifier Init.Prelude.sorryAx",
+        ),
+        (
+            "computed-fields",
+            "inductive Spec.CompList where\n  | nil\n  | cons : Nat → Spec.CompList → Spec.CompList\nwith\n  @[computed_field] len : Spec.CompList → Nat\n  | .nil => 0\n  | .cons _ t => t.len + 1\n",
+            "disallowed syntax Lean.Parser.Command.computedFields",
+        ),
     ]
 }

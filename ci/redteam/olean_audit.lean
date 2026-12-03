@@ -65,6 +65,7 @@ private def forbiddenPureIdentifiers : List Name :=
 
 private def forbiddenSysUvPrefixes : List Name :=
   [`Init.System, `Std.Internal.UV, `Internal.UV, `Std.Async, `Std.Http,
+   `Std.Sync,
    `Lean.LoadDynlib, `Lean.loadDynlib, `Lean.loadPlugin, `Lean.Dynlib, `Dynlib,
    `Lean.Syntax, `Lean.TSyntax, `Lean.TSyntaxArray, `Lean.SourceInfo,
    `Lean.SyntaxNodeKind, `Lean.mkAtom, `Lean.mkIdent, `Lean.mkNode,
@@ -169,7 +170,7 @@ private def isForbiddenImport (m : Name) : Bool :=
   forbiddenSysRoots.contains r ||
     m == `Std || m == `Std.Internal ||
     [`Init.System, `Init.Meta, `Std.Internal.UV, `Internal.UV,
-     `Std.Async, `Std.Http].any fun pre => m == pre || pre.isPrefixOf m
+     `Std.Async, `Std.Http, `Std.Sync].any fun pre => m == pre || pre.isPrefixOf m
 
 private def isAllowedImportForRole (role : String) (impMod : Name) : Bool :=
   if isForbiddenImport impMod then
@@ -580,7 +581,7 @@ private def isForbiddenTransitiveSysConst (role : String) (n : Name) : Bool :=
         `Lean.LoadDynlib, `Lean.loadDynlib, `Lean.loadPlugin, `Lean.Dynlib,
         `Lean.getGithash, `Lean.version,
         `Init.System, `Std.Internal.UV, `Internal.UV, `Std.Async,
-        `Std.Http, `Dynlib].any
+        `Std.Http, `Std.Sync, `Dynlib].any
           (fun pre => u == pre || pre.isPrefixOf u) then true
     else if r == `System then !isAllowedSysPlatform u
     else forbiddenPureIdentifiers.contains u

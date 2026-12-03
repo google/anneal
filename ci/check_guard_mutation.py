@@ -13190,39 +13190,39 @@ AUDIT_BOUNDARY_GUARDS: tuple[AuditBoundaryGuard, ...] = (
         guard_id="target_audit_reject_companion_extra_const",
         target_file="trusted/audit/TrustedBoundary.lean",
         mode="target-audit",
-        description="targetAudit rejects companion `.olean` constants absent from `.olean.private`",
+        description="validateCompanionOleanParts rejects companion `.olean` constants absent from `.olean.private`",
         anchor=(
-            "            unless privConsts.contains ci.name do\n"
-            '              fail (s!"target companion constant {ci.name} missing from " ++\n'
-            '                s!"private inventory of {m.module}")'
+            "      unless privConsts.contains ci.name do\n"
+            '        fail (s!"{ctxPrefix}companion constant {ci.name} missing from " ++\n'
+            '          s!"private inventory of {m}")'
         ),
-        replacement="            if false then\n              pure ()",
+        replacement="      if false then\n        pure ()",
         fixture_id="target_companion_extra_const",
     ),
     AuditBoundaryGuard(
         guard_id="target_audit_reject_companion_imports_mismatch",
         target_file="trusted/audit/TrustedBoundary.lean",
         mode="target-audit",
-        description="targetAudit rejects companion `.olean` parts whose imports differ from `.olean.private`",
+        description="validateCompanionOleanParts rejects companion `.olean` parts whose imports differ from `.olean.private`",
         anchor=(
-            "          unless partData.imports == privData.imports do\n"
-            '            fail s!"mismatched target companion imports in {m.module}"'
+            "    unless partData.imports == privData.imports do\n"
+            '      fail s!"mismatched {ctxPrefix}companion imports in {m}"'
         ),
-        replacement="          let _ := privData.imports",
+        replacement="    let _ := privData.imports",
         fixture_id="target_companion_imports_mismatch",
     ),
     AuditBoundaryGuard(
         guard_id="target_audit_reject_companion_const_mismatch",
         target_file="trusted/audit/TrustedBoundary.lean",
         mode="target-audit",
-        description="targetAudit rejects companion `.olean` constants inconsistent with `.olean.private`",
+        description="validateCompanionOleanParts rejects companion `.olean` constants inconsistent with `.olean.private`",
         anchor=(
-            "            if let some privCi := privConsts.get? ci.name then\n"
-            "              unless isValidCompanionConstant privData.isModule privCi ci do\n"
-            '                fail (s!"mismatched target companion constant {ci.name} " ++\n'
-            '                  s!"in {m.module}")'
+            "      if let some privCi := privConsts.get? ci.name then\n"
+            "        unless isValidCompanionConstant privData.isModule privCi ci do\n"
+            '          fail (s!"mismatched {ctxPrefix}companion constant {ci.name} " ++\n'
+            '            s!"in {m}")'
         ),
-        replacement="            let _ := privData.isModule",
+        replacement="      let _ := privData.isModule",
         fixture_id="target_companion_const_mismatch",
     ),
     AuditBoundaryGuard(

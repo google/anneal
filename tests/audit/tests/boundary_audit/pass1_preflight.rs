@@ -644,13 +644,15 @@ fn rejects_library_lock_imports_in_repository_audit() {
 /// Pass 1 `"preflight"` and `"audit"` admit Lean 4 `module`-system `Trusted`
 /// and `theory/` files (`public import`, `@[expose] public section`,
 /// `public section` + `@[expose] def`, private `import`, and narrowly scoped
-/// `import all Init.Data.Nat.Bitwise.Basic` in `theory/`), thread `isModule`
-/// into `lean --setup`, and fail closed when a `theory/` module attempts
-/// `import all` on any non-allowlisted foundation module.
+/// `import all Init.Data.Nat.Bitwise.Basic` strictly in `Anneal.NatBitwise`),
+/// thread `isModule` into `lean --setup`, and fail closed when
+/// `Anneal.NatBitwise` attempts `import all` on any non-allowlisted foundation
+/// module or when any other `theory/` module attempts `import all`.
 #[test]
 fn admits_module_system_pass1_and_restricts_import_all() {
-    // Positive case: `Trusted` and `Anneal` both use Lean 4 `module` syntax,
-    // including `import all Init.Data.Nat.Bitwise.Basic` in `Anneal`.
+    // Positive case: `Trusted` and `Anneal.NatBitwise` both use Lean 4
+    // `module` syntax, including `import all Init.Data.Nat.Bitwise.Basic` in
+    // `Anneal.NatBitwise`.
     {
         let fix = TempFixture::new(Some(
             "-- anneal-trust-tier: vetted\n\
@@ -663,9 +665,9 @@ fn admits_module_system_pass1_and_restricts_import_all() {
              end Trusted\n\
              end\n",
         ));
-        fs::create_dir_all(fix.root.join("theory")).unwrap();
+        fs::create_dir_all(fix.root.join("theory/Anneal")).unwrap();
         fs::write(
-            fix.root.join("theory/Anneal.lean"),
+            fix.root.join("theory/Anneal/NatBitwise.lean"),
             "module\n\
              prelude\n\
              public import Init.Core\n\
@@ -673,10 +675,10 @@ fn admits_module_system_pass1_and_restricts_import_all() {
              public import Trusted\n\
              import all Init.Data.Nat.Bitwise.Basic\n\
              public section\n\
-             namespace Anneal\n\
+             namespace Anneal.NatBitwise\n\
              @[expose] def bump : Nat := Trusted.seed\n\
              theorem land_bridge (n m : Nat) : Nat.land n m = Nat.bitwise and n m := by rfl\n\
-             end Anneal\n\
+             end Anneal.NatBitwise\n\
              end\n",
         )
         .unwrap();
@@ -690,14 +692,37 @@ fn admits_module_system_pass1_and_restricts_import_all() {
             "module-compiled Trusted must emit .olean.private"
         );
         assert!(
-            checker.stage().join("theory-lib/Anneal.olean.private").exists(),
-            "module-compiled Anneal must emit .olean.private"
+            checker.stage().join("theory-lib/Anneal/NatBitwise.olean.private").exists(),
+            "module-compiled Anneal.NatBitwise must emit .olean.private"
         );
     }
 
-    // Negative case: `theory/` cannot `import all` outside the narrow
-    // `allowedTheoryImportAllModules` allowlist.
-    {
+    // Negative cases: `Anneal.NatBitwise` cannot `import all` outside the
+    // narrow `allowedTheoryImportAllModules` allowlist, and no other `theory/`
+    // module may use `import all` even on `Init.Data.Nat.Bitwise.Basic`.
+    for (rel_path, body) in [
+        (
+            "theory/Anneal/NatBitwise.lean",
+            "module\n\
+             prelude\n\
+             public import Init.Core\n\
+             import all Init.Core\n\
+             public section\n\
+             theorem ok : True := True.intro\n\
+             end\n",
+        ),
+        (
+            "theory/Anneal.lean",
+            "module\n\
+             prelude\n\
+             public import Init.Core\n\
+             public import Init.Data.Nat.Bitwise.Basic\n\
+             import all Init.Data.Nat.Bitwise.Basic\n\
+             public section\n\
+             theorem ok : True := True.intro\n\
+             end\n",
+        ),
+    ] {
         let fix = TempFixture::new(Some(
             "-- anneal-trust-tier: vetted\n\
              module\n\
@@ -709,27 +734,18 @@ fn admits_module_system_pass1_and_restricts_import_all() {
              end Trusted\n\
              end\n",
         ));
-        fs::create_dir_all(fix.root.join("theory")).unwrap();
-        fs::write(
-            fix.root.join("theory/Anneal.lean"),
-            "module\n\
-             prelude\n\
-             public import Init.Core\n\
-             import all Init.Core\n\
-             public section\n\
-             theorem ok : True := True.intro\n\
-             end\n",
-        )
-        .unwrap();
+        let full = fix.root.join(rel_path);
+        fs::create_dir_all(full.parent().unwrap()).unwrap();
+        fs::write(&full, body).unwrap();
 
         let mut checker = fix.checker();
         checker.set_require_mir_wp(false);
         let err = checker.run().unwrap_err();
-        assert_eq!(err.code, 1, "expected policy exit 1: {err}");
-        assert_eq!(err.phase, "preflight", "expected preflight rejection: {err}");
+        assert_eq!(err.code, 1, "expected policy exit 1 for {rel_path}: {err}");
+        assert_eq!(err.phase, "preflight", "expected preflight rejection for {rel_path}: {err}");
         assert!(
             err.message.contains("import modifiers are unsupported"),
-            "unexpected error: {err}"
+            "unexpected error for {rel_path}: {err}"
         );
     }
 }
