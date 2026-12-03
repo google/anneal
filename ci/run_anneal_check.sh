@@ -633,6 +633,7 @@ case "$MODE" in
     "$PY_BIN" -I -B ./ci/check_pass2_canaries.py \
       --repo-root . --check-static
     "$PY_BIN" -I -B ./ci/check_taxonomy_lockstep.py
+    "$PY_BIN" -I -B ./ci/check_corpus_scan_parity.py --mode lean-semantic
     "$PY_BIN" -I -B ./ci/check_phase0_tripwires.py --mode tree
     "$PY_BIN" -I -B ./ci/check_unstable_registry.py
     "$PY_BIN" -I -B ./ci/check_cartridges_lock.py
