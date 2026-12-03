@@ -7039,6 +7039,46 @@ MIR_SEMANTICS_GUARDS: tuple[MirSemanticsGuard, ...] = (
         needs_wf_helper=False,
     ),
     MirSemanticsGuard(
+        guard_id="layout_v2_struct_align_max",
+        target_file="trusted/lean/Trusted/MirSemantics/Layout.lean",
+        target_module="Trusted/MirSemantics/Layout",
+        description="layoutOfArrayV2 rejects struct layouts with alignLog2 > 29 (Align::MAX)",
+        anchor=(
+            "        if Nat.blt l.size structSizeBound &&\n"
+            "            Nat.ble l.alignLog2 29 &&\n"
+            "            Nat.beq (Nat.mod l.size (Nat.pow 2 l.alignLog2)) 0 &&"
+        ),
+        replacement=(
+            "        if Nat.blt l.size structSizeBound &&\n"
+            "            true &&\n"
+            "            Nat.beq (Nat.mod l.size (Nat.pow 2 l.alignLog2)) 0 &&"
+        ),
+        fixture_module="LayoutRefutations",
+        theorem_name="refute_layout_v2_struct_align_max",
+        sanity_module="LayoutSanity",
+        needs_wf_helper=False,
+    ),
+    MirSemanticsGuard(
+        guard_id="layout_adt_align_max",
+        target_file="trusted/lean/Trusted/MirSemantics/Layout.lean",
+        target_module="Trusted/MirSemantics/Layout",
+        description="adtEnumHeadWfV2 rejects payload enum layouts with alignLog2 > 29 (Align::MAX)",
+        anchor=(
+            "    Nat.blt l.size structSizeBound &&\n"
+            "    Nat.ble l.alignLog2 29 &&\n"
+            "    Nat.beq (Nat.mod l.size (Nat.pow 2 l.alignLog2)) 0 &&"
+        ),
+        replacement=(
+            "    Nat.blt l.size structSizeBound &&\n"
+            "    true &&\n"
+            "    Nat.beq (Nat.mod l.size (Nat.pow 2 l.alignLog2)) 0 &&"
+        ),
+        fixture_module="LayoutRefutations",
+        theorem_name="refute_layout_adt_align_max",
+        sanity_module="LayoutSanity",
+        needs_wf_helper=False,
+    ),
+    MirSemanticsGuard(
         guard_id="step_v2_index_dead_local",
         target_file="trusted/lean/Trusted/MirSemantics/Step.lean",
         target_module="Trusted/MirSemantics/Step",

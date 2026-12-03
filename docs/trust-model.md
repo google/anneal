@@ -378,7 +378,11 @@ without wrapping inner small-step execution rules:
   non-empty and distinct from both `MA.profileId` and `MB.profileId` (so
   unbridged convention disclosures never collide with model profile IDs in
   `effectiveGaps`), checks convention and callee claim-shape licensing together
-  with callee `MB.claimShapeGaps` disclosure across `shapesA`, rejects caller
+  with callee `MB.claimShapeGaps` disclosure across `shapesA`—and requires
+  `sim.grade.licenses .termination = true` whenever
+  `stub.contract.effects.terminates = true` even if `.termination ∉ shapesA`,
+  so a `.forwardSim` convention (which lacks divergence reflection) cannot
+  discharge a terminating stub—rejects caller
   `MA.modelGaps` or `MA.claimShapeGaps` entries that independently force
   `.assumedExternalCallee stub.identity`, enforces constructive
   `NonVacuousEntry` on the stub's `effectiveBehaviorPre` unless

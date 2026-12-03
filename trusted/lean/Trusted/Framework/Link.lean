@@ -49,9 +49,11 @@ Thin, tactic-free cross-language linking interface parameterized strictly over
    one-way stub refinement does not preserve existential witnesses), the
    convention identifier does not collide with either model's `profileId`
    (`sim.convId ≠ MA.profileId` and `sim.convId ≠ MB.profileId`), the convention
-   and callee grades license the caller's claim shapes (with callee
-   `MB.claimShapeGaps` disclosed in `gapsB`), neither `MA.modelGaps` nor
-   `MA.claimShapeGaps` forces `.assumedExternalCallee sym`, the stub's
+   and callee grades license the caller's claim shapes (and `sim.grade` also
+   licenses `.termination` whenever `stub.contract.effects.terminates = true`,
+   even if `.termination ∉ shapesA`, with callee `MB.claimShapeGaps` disclosed
+   in `gapsB`), neither `MA.modelGaps` nor `MA.claimShapeGaps` forces
+   `.assumedExternalCallee sym`, the stub's
    `effectiveBehaviorPre` is constructively non-vacuous (unless explicitly
    waived via `.waivedInhabitation`), the callee entry discharges the caller
    stub via `StubDischargedByVerifiedCallee`, and the callee does not itself
@@ -245,7 +247,9 @@ ledger into `effectiveGaps`. One-way stub refinement restricts caller claims to
 non-existential shapes (`refsA = []` and `ClaimShape.existsWitness ∉ shapesA`),
 checks `sim.convId` non-emptiness and disjointness from `MA.profileId` and
 `MB.profileId`, checks `sim.grade` and callee `MB.oracleGrade` licensing and
-`MB.claimShapeGaps` disclosure across every caller claim shape (`shapesA`),
+`MB.claimShapeGaps` disclosure across every caller claim shape (`shapesA`) plus
+`sim.grade.licenses .termination = true` whenever
+`stub.contract.effects.terminates = true`,
 rejects caller `MA.modelGaps` or `MA.claimShapeGaps` entries that independently
 force `.assumedExternalCallee stub.identity`, enforces constructive non-vacuity
 of the stub's `effectiveBehaviorPre` (unless waived via
@@ -286,6 +290,8 @@ docstring). -/
   sim.convId ≠ MB.profileId ∧
   EnvelopeGradeDisclosed sim.convId sim.grade sim.disclosedGaps ∧
   (∀ cs, cs ∈ shapesA → sim.grade.licenses cs = true) ∧
+  (stub.contract.effects.terminates = true →
+    sim.grade.licenses .termination = true) ∧
   (∀ cs, cs ∈ shapesA →
     MB.oracleGrade.licenses cs = true ∧
     (∀ g, g ∈ MB.claimShapeGaps cs → g ∈ gapsB)) ∧

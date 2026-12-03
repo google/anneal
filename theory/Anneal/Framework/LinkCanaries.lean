@@ -163,7 +163,7 @@ theorem canary_cross_lang_link_inhabited :
        .unbridgedSemantics "toy_c_abi_v1"] := by
   refine ⟨?_, ?_, rfl, ?_, ne_string_of_len_beq_false rfl,
           ne_string_of_len_beq_false rfl, ne_string_of_len_beq_false rfl,
-          ⟨rfl, List.Mem.head _⟩, ?_, ?_,
+          ⟨rfl, List.Mem.head _⟩, ?_, (fun _ => rfl), ?_,
           (fun h => by cases h), (fun _ _ h => by cases h),
           List.Mem.head _, List.Mem.head _,
           (fun h => by cases h), ?_, ?_, ?_⟩
@@ -364,6 +364,49 @@ theorem canary_subsetHyper_claimShapeGap_blocked :
     (List.Mem.tail _ (List.Mem.head _))
     (List.Mem.head _)
     (fun h => by cases h)
+
+/-- Concrete `biFaultEquiv` callee `ExecutionModel` for the negative
+terminating-stub / `.forwardSim` ABI canary. -/
+def canaryBiFaultCalleeModel :
+    ExecutionModel Unit Unit Unit Unit Unit Unit :=
+  { canaryCalleeModel with
+    oracleGrade := .biFaultEquiv "toy_callee_bi_ref" }
+
+/-- Concrete negative `0`-hypothesis canary proving that a `.forwardSim` ABI
+convention (`canaryForwardSimConv`) cannot discharge a terminating stub
+(`canaryStub`, with `terminates := true`) even when the caller envelope omits
+`.termination` from `shapesA` (`shapesA = [.forallSafety]`) and the callee
+envelope is `biFaultEquiv` over `[.forallSafety, .termination]`. -/
+theorem canary_terminating_stub_forwardSim_blocked :
+    ¬ CrossLangLinkedTheorem
+        canaryCallerModel ()
+        [{ canaryCallerEntry with
+             contract := {
+               effects :=
+                 { terminates := false, noUnwind := true, noAbort := true } } }]
+        [canaryStub]
+        []
+        [.forallSafety]
+        [.assumedExternalCallee "ext_callee"]
+        canaryBiFaultCalleeModel ()
+        [canaryCalleeEntry]
+        [] []
+        [.forallSafety, .termination]
+        []
+        canaryForwardSimConv
+        canaryStub
+        canaryCalleeEntry
+        [] := by
+  exact link_blocked_of_terminating_stub_forwardSim
+    canaryCallerModel () _ [canaryStub] [] [.forallSafety]
+    [.assumedExternalCallee "ext_callee"]
+    canaryBiFaultCalleeModel () [canaryCalleeEntry] [] []
+    [.forallSafety, .termination] []
+    canaryForwardSimConv canaryStub canaryCalleeEntry []
+    "toy_c_abi_ref"
+    rfl
+    (fun h => by cases h with | tail _ hNil => cases hNil)
+    rfl
 
 end Anneal.Framework.LinkCanaries
 

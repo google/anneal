@@ -234,4 +234,30 @@ theorem refute_layout_adt_single_head_index :
          .struct_ ⟨122, 0, 0, [0]⟩ [.never]]) = none :=
   rfl
 
+/-- Guard `layout_v2_struct_align_max`: a struct layout with `alignLog2 > 29`
+(exceeding `rustc_abi::Align::MAX = 2^29`, including `alignLog2 = 64` which
+would wrap `danglingAligned` to address `0`) has no Profile v2 layout, while
+`alignLog2 = 29` remains admitted. -/
+theorem refute_layout_v2_struct_align_max :
+    layoutOfTyV2 (.struct_ ⟨70, 0, 30, []⟩ []) = none ∧
+    layoutOfTyV2 (.struct_ ⟨70, Nat.pow 2 30, 30, []⟩ []) = none ∧
+    layoutOfTyV2 (.struct_ ⟨70, 0, 64, []⟩ []) = none ∧
+    layoutOfTyV2 (.struct_ ⟨70, 0, 29, []⟩ []) = some ⟨0, 29⟩ :=
+  ⟨rfl, rfl, rfl, rfl⟩
+
+/-- Guard `layout_adt_align_max`: a payload enum layout with `alignLog2 > 29`
+(including `alignLog2 = 30` and `64`) has no Profile v2 layout, while
+`alignLog2 = 29` remains admitted. -/
+theorem refute_layout_adt_align_max :
+    layoutOfTyV2
+      (.adtEnum ⟨71, 0, 30, .isize, true, [0], 0, .i8, false, 0, 0, .single⟩
+        [.struct_ ⟨711, 0, 30, []⟩ []]) = none ∧
+    layoutOfTyV2
+      (.adtEnum ⟨71, 0, 64, .isize, true, [0], 0, .i8, false, 0, 0, .single⟩
+        [.struct_ ⟨711, 0, 64, []⟩ []]) = none ∧
+    layoutOfTyV2
+      (.adtEnum ⟨71, 0, 29, .isize, true, [0], 0, .i8, false, 0, 0, .single⟩
+        [.struct_ ⟨711, 0, 29, []⟩ []]) = some ⟨0, 29⟩ :=
+  ⟨rfl, rfl, rfl⟩
+
 end GuardMutation

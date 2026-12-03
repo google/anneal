@@ -53,10 +53,13 @@ dependency on `Trusted.MirSemantics` or any target-language semantics module:
    convention gap disclosures, colliding `sim.convId` identifiers
    (`sim.convId = MA.profileId` or `sim.convId = MB.profileId`), unlicensed or
    undisclosed callee claim shapes (`MB.oracleGrade.licenses` /
-   `MB.claimShapeGaps`), and caller `MA.modelGaps` or `MA.claimShapeGaps`
-   entries forcing `.assumedExternalCallee stub.identity` each provably block
-   linking. Constructive positive and negative model-instantiation canaries live
-   in decoupled `Anneal.Framework.LinkCanaries`.
+   `MB.claimShapeGaps`), terminating stubs under ABI conventions whose
+   `sim.grade` does not license `.termination` (such as `.forwardSim`, even
+   when `.termination ∉ shapesA`), and caller `MA.modelGaps` or
+   `MA.claimShapeGaps` entries forcing `.assumedExternalCallee stub.identity`
+   each provably block linking. Constructive positive and negative
+   model-instantiation canaries live in decoupled
+   `Anneal.Framework.LinkCanaries`.
 -/
 
 /-- `String` `BEq` reflexivity helper. -/
@@ -217,7 +220,7 @@ theorem link_erases_assumedExternalCallee
       MB progB entriesB stubsB refsB shapesB gapsB
       sim stub calleeEntry effectiveGaps) :
     ¬ (DisclosedGap.assumedExternalCallee stub.identity ∈ effectiveGaps) := by
-  have ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, hNoGapB, hWit, hEqGaps⟩ :=
+  have ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, hNoGapB, hWit, hEqGaps⟩ :=
     hLink
   have ⟨_, _, _, _, _, _, _, _, _, hDisch⟩ := hWit
   have hIdEq : stub.identity = calleeEntry.identity := hDisch.1
@@ -261,7 +264,7 @@ theorem link_unbridged_simConv_discloses_gap
       sim stub calleeEntry effectiveGaps) :
     pid = sim.convId ∧
       DisclosedGap.unbridgedSemantics sim.convId ∈ effectiveGaps := by
-  have ⟨_, _, _, _, _, _, _, hGradeDisc, _, _, _, _, _, _, _, _, _, hEqGaps⟩ :=
+  have ⟨_, _, _, _, _, _, _, hGradeDisc, _, _, _, _, _, _, _, _, _, _, hEqGaps⟩ :=
     hLink
   unfold EnvelopeGradeDisclosed at hGradeDisc
   rw [hGrade] at hGradeDisc
@@ -349,7 +352,7 @@ theorem link_transfers_postcondition
               MA.memValid ma ∧
               (stub.contract.behaviorPre qa →
                 stub.contract.postAbort qa ma))))) := by
-  have ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, hWit, _⟩ := hLink
+  have ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, hWit, _⟩ := hLink
   have ⟨stubDefId, stubBody, calleeDefId, calleeBody,
         hAtA, hAtB, hStub, hStubNonVac, hSatB, hDisch⟩ := hWit
   have hEff := hDisch.2.2.1
@@ -819,7 +822,7 @@ theorem link_blocked_of_unlicensed_callee_claimShape
         MB progB entriesB stubsB refsB shapesB gapsB
         sim stub calleeEntry effectiveGaps := by
   intro hLink
-  have ⟨_, _, _, _, _, _, _, _, _, hCalleeShapes, _, _, _, _, _, _, _, _⟩ :=
+  have ⟨_, _, _, _, _, _, _, _, _, _, hCalleeShapes, _, _, _, _, _, _, _, _⟩ :=
     hLink
   have hLic := (hCalleeShapes cs hMemCs).1
   rw [hUnlicensed] at hLic
@@ -859,7 +862,7 @@ theorem link_blocked_of_missing_callee_claimShapeGap
         MB progB entriesB stubsB refsB shapesB gapsB
         sim stub calleeEntry effectiveGaps := by
   intro hLink
-  have ⟨_, _, _, _, _, _, _, _, _, hCalleeShapes, _, _, _, _, _, _, _, _⟩ :=
+  have ⟨_, _, _, _, _, _, _, _, _, _, hCalleeShapes, _, _, _, _, _, _, _, _⟩ :=
     hLink
   exact hMissing ((hCalleeShapes cs hMemCs).2 g hShapeGap)
 
@@ -892,7 +895,7 @@ theorem link_blocked_of_colliding_convId
         MB progB entriesB stubsB refsB shapesB gapsB
         sim stub calleeEntry effectiveGaps := by
   intro hLink
-  have ⟨_, _, _, _, _, hNeA, hNeB, _, _, _, _, _, _, _, _, _, _, _⟩ := hLink
+  have ⟨_, _, _, _, _, hNeA, hNeB, _, _, _, _, _, _, _, _, _, _, _, _⟩ := hLink
   cases hCollide with
   | inl hEqA => exact hNeA hEqA
   | inr hEqB => exact hNeB hEqB
@@ -928,7 +931,7 @@ theorem link_blocked_of_caller_modelGap_assumedExternalCallee
         MB progB entriesB stubsB refsB shapesB gapsB
         sim stub calleeEntry effectiveGaps := by
   intro hLink
-  have ⟨_, _, _, _, _, _, _, _, _, _, hNoModelGap, _, _, _, _, _, _, _⟩ := hLink
+  have ⟨_, _, _, _, _, _, _, _, _, _, _, hNoModelGap, _, _, _, _, _, _, _⟩ := hLink
   exact hNoModelGap hModelGap
 
 /-- Negative refutation: a caller model whose `MA.claimShapeGaps cs` forces
@@ -965,8 +968,87 @@ theorem link_blocked_of_caller_claimShapeGap_assumedExternalCallee
         MB progB entriesB stubsB refsB shapesB gapsB
         sim stub calleeEntry effectiveGaps := by
   intro hLink
-  have ⟨_, _, _, _, _, _, _, _, _, _, _, hNoShapeGap, _, _, _, _, _, _⟩ := hLink
+  have ⟨_, _, _, _, _, _, _, _, _, _, _, _, hNoShapeGap, _, _, _, _, _, _⟩ := hLink
   exact hNoShapeGap cs hMemCs hShapeGap
+
+/-- Negative refutation: discharging a terminating external stub
+(`stub.contract.effects.terminates = true`) is blocked whenever the ABI
+simulation convention's `sim.grade` does not license `.termination`, even when
+`.termination ∉ shapesA`. -/
+theorem link_blocked_of_unlicensed_stub_termination
+    {ProgA BodyA SigA QA RA MA_Mem : Type}
+    {ProgB BodyB SigB QB RB MB_Mem Frame : Type}
+    (MA : ExecutionModel ProgA BodyA SigA QA RA MA_Mem)
+    (progA : ProgA)
+    (entriesA : List (VerifiedEntry SigA QA RA MA_Mem))
+    (stubsA : List (AssumedStub SigA QA RA MA_Mem))
+    (refsA : List (RefutationEntry SigA QA))
+    (shapesA : List ClaimShape)
+    (gapsA : List DisclosedGap)
+    (MB : ExecutionModel ProgB BodyB SigB QB RB MB_Mem)
+    (progB : ProgB)
+    (entriesB : List (VerifiedEntry SigB QB RB MB_Mem))
+    (stubsB : List (AssumedStub SigB QB RB MB_Mem))
+    (refsB : List (RefutationEntry SigB QB))
+    (shapesB : List ClaimShape)
+    (gapsB : List DisclosedGap)
+    (sim : SimConv SigA QA RA MA_Mem SigB QB RB MB_Mem Frame)
+    (stub : AssumedStub SigA QA RA MA_Mem)
+    (calleeEntry : VerifiedEntry SigB QB RB MB_Mem)
+    (effectiveGaps : List DisclosedGap)
+    (hTerm : stub.contract.effects.terminates = true)
+    (hUnlicensed : sim.grade.licenses .termination = false) :
+    ¬ CrossLangLinkedTheorem
+        MA progA entriesA stubsA refsA shapesA gapsA
+        MB progB entriesB stubsB refsB shapesB gapsB
+        sim stub calleeEntry effectiveGaps := by
+  intro hLink
+  have ⟨_, _, _, _, _, _, _, _, _, hStubTermLic, _, _, _, _, _, _, _, _, _⟩ :=
+    hLink
+  have hLic := hStubTermLic hTerm
+  rw [hUnlicensed] at hLic
+  exact Bool.noConfusion hLic
+
+/-- Negative refutation: a `.forwardSim` ABI simulation convention cannot
+discharge a terminating external stub
+(`stub.contract.effects.terminates = true`), even when
+`.termination ∉ shapesA`, because forward simulation does not license
+divergence reflection (`.termination`). -/
+theorem link_blocked_of_terminating_stub_forwardSim
+    {ProgA BodyA SigA QA RA MA_Mem : Type}
+    {ProgB BodyB SigB QB RB MB_Mem Frame : Type}
+    (MA : ExecutionModel ProgA BodyA SigA QA RA MA_Mem)
+    (progA : ProgA)
+    (entriesA : List (VerifiedEntry SigA QA RA MA_Mem))
+    (stubsA : List (AssumedStub SigA QA RA MA_Mem))
+    (refsA : List (RefutationEntry SigA QA))
+    (shapesA : List ClaimShape)
+    (gapsA : List DisclosedGap)
+    (MB : ExecutionModel ProgB BodyB SigB QB RB MB_Mem)
+    (progB : ProgB)
+    (entriesB : List (VerifiedEntry SigB QB RB MB_Mem))
+    (stubsB : List (AssumedStub SigB QB RB MB_Mem))
+    (refsB : List (RefutationEntry SigB QB))
+    (shapesB : List ClaimShape)
+    (gapsB : List DisclosedGap)
+    (sim : SimConv SigA QA RA MA_Mem SigB QB RB MB_Mem Frame)
+    (stub : AssumedStub SigA QA RA MA_Mem)
+    (calleeEntry : VerifiedEntry SigB QB RB MB_Mem)
+    (effectiveGaps : List DisclosedGap)
+    (oracleId : String)
+    (hTerm : stub.contract.effects.terminates = true)
+    (_hNotTermShape : ¬ (ClaimShape.termination ∈ shapesA))
+    (hFwd : sim.grade = .forwardSim oracleId) :
+    ¬ CrossLangLinkedTheorem
+        MA progA entriesA stubsA refsA shapesA gapsA
+        MB progB entriesB stubsB refsB shapesB gapsB
+        sim stub calleeEntry effectiveGaps := by
+  apply link_blocked_of_unlicensed_stub_termination
+    MA progA entriesA stubsA refsA shapesA gapsA
+    MB progB entriesB stubsB refsB shapesB gapsB
+    sim stub calleeEntry effectiveGaps hTerm
+  rw [hFwd]
+  rfl
 
 end Anneal.Framework.Link
 

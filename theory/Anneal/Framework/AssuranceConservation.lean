@@ -2638,7 +2638,7 @@ theorem attributedSimLink_conserves_ledger
     (∀ p, p ∈ calleeLedger.effectivePlugins →
       p ∈ outLedger.effectivePlugins) := by
   have ⟨_, hCross, hOutEq⟩ := hLink.2
-  have ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, hNoGapB, hWit, _⟩ := hCross
+  have ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, hNoGapB, hWit, _⟩ := hCross
   have ⟨_, _, _, _, _, _, _, _, _, hDisch⟩ := hWit
   have hIdEq : stub.identity = calleeEntry.identity := hDisch.1
   rw [hOutEq]
@@ -2825,7 +2825,7 @@ theorem attributedSimLink_witnesses_admittedTotal_callee
   have hTotB := hLink.1
   have ⟨_, hCross, _⟩ := hLink.2
   have hEnvB := hCross.2.1
-  have ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, hWit, _⟩ := hCross
+  have ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, hWit, _⟩ := hCross
   have ⟨stubDefId, stubBody, calleeDefId, calleeBody,
         hAtA, hAtB, hStubA, _, hSatB, _⟩ := hWit
   have hAdmB : AdmittedTotalBody MB progB calleeDefId calleeBody :=
@@ -2869,7 +2869,7 @@ theorem attributedSimLink_blocks_impossible_callee
   have hTotB := hLink.1
   have ⟨_, hCross, _⟩ := hLink.2
   have hEnvB := hCross.2.1
-  have ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, hWit, _⟩ := hCross
+  have ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, hWit, _⟩ := hCross
   have ⟨stubDefId, stubBody, calleeDefId, calleeBody,
         hAtA, hAtB, hStubA, _, hSatB, hDisch⟩ := hWit
   have hAdmB :=
@@ -3058,9 +3058,9 @@ theorem attributedTwoHopLink_conserves_ledger
   have hConBC := attributedSimLink_conserves_ledger hBC
   have ⟨_, hCrossAB, _⟩ := hAB.2
   have ⟨_, hCrossBC, hBCEq⟩ := hBC.2
-  have ⟨_, _, _, _, _, _, _, _, hSimABLic, hModBLic, _, _, _, _, _, _, _, _⟩ :=
+  have ⟨_, _, _, _, _, _, _, _, hSimABLic, _, hModBLic, _, _, _, _, _, _, _, _⟩ :=
     hCrossAB
-  have ⟨_, _, _, _, _, _, _, _, hSimBCLic, hModCLic, _, _, _, _, _, _, _, _⟩ :=
+  have ⟨_, _, _, _, _, _, _, _, hSimBCLic, _, hModCLic, _, _, _, _, _, _, _, _⟩ :=
     hCrossBC
   rw [hOutEq]
   dsimp only [withAttributedSimAdapter]

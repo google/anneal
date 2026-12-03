@@ -268,7 +268,9 @@ noncomputable def inWrappingRangeV2 (start finish n : Nat) : Bool :=
 from its variant payloads (`adtVariantsWfV2`):
 - at least one variant, one discriminant per variant, each below
   `2^discrWidth`, and pairwise distinct;
-- a size below `structSizeBound` that is a multiple of the alignment;
+- a size below `structSizeBound` and an alignment at most `2^29`
+  (`alignLog2 ≤ 29`, `rustc_abi::Align::MAX`) such that the size is a multiple
+  of the alignment;
 - for a tag, a span inside the enum, a valid range of `tagWidth`-bit
   values, and an encoding the variants agree with:
   - `.single`: the inhabited variant `tagValidStart = tagValidEnd` is a
@@ -291,6 +293,7 @@ noncomputable def adtEnumHeadWfV2 (l : AdtEnumLayout) (n : Nat) : Bool :=
     ds.all (fun d => Nat.blt d (Nat.pow 2 l.discrWidth.bitWidth)) &&
     natListPairwiseNe ds &&
     Nat.blt l.size structSizeBound &&
+    Nat.ble l.alignLog2 29 &&
     Nat.beq (Nat.mod l.size (Nat.pow 2 l.alignLog2)) 0 &&
     match l.encoding with
     | .single =>
@@ -310,11 +313,14 @@ mutual
   struct types. A struct `.struct_ l fields` has layout `⟨l.size, l.alignLog2⟩`
   only when `structFieldSpansV2` accepts every field and the field spans are
   pairwise disjoint (`rustc_abi`'s `FieldsShape::Arbitrary`: "Fields are
-  guaranteed to not overlap"), and the size is a multiple of the alignment below
-  `structSizeBound`; any other struct has no layout, so every memory access at
-  its type fails closed with `.unsupported`. `Box` and `Vec` handles have the
-  `layoutOfTyV2` handle layouts, so a struct may own heap buffers
-  (`isOwnedDataTyV2`); capture checks every field layout against `rustc`. -/
+  guaranteed to not overlap"), the alignment is at most `2^29`
+  (`alignLog2 ≤ 29`, `rustc_abi::Align::MAX`, preventing `danglingAligned` from
+  wrapping to `0` on `alignLog2 ≥ 64`), and the size is a multiple of the
+  alignment below `structSizeBound`; any other struct has no layout, so every
+  memory access at its type fails closed with `.unsupported`. `Box` and `Vec`
+  handles have the `layoutOfTyV2` handle layouts, so a struct may own heap
+  buffers (`isOwnedDataTyV2`); capture checks every field layout against
+  `rustc`. -/
   noncomputable def layoutOfArrayV2 : MirTy → Option LayoutData
     | .array elem len =>
       match layoutOfArrayV2 elem with
@@ -325,6 +331,7 @@ mutual
       | none => none
       | some spans =>
         if Nat.blt l.size structSizeBound &&
+            Nat.ble l.alignLog2 29 &&
             Nat.beq (Nat.mod l.size (Nat.pow 2 l.alignLog2)) 0 &&
             natSpansPairwiseDisjoint spans then
           some ⟨l.size, l.alignLog2⟩

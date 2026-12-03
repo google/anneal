@@ -1413,7 +1413,7 @@ theorem canary_multi_hop_conservation_and_provenance :
         sim01 s01 e1 L01RootPin.effectiveGaps := by
     refine ⟨hEnv0, hEnv1, rfl, ?_, str_nonEmpty_of_beq_false rfl,
       str_ne_of_beq_false rfl, str_ne_of_beq_false rfl,
-      ⟨rfl, List.Mem.head _⟩, ?_, ?_,
+      ⟨rfl, List.Mem.head _⟩, ?_, (fun _ => rfl), ?_,
       (fun h => by cases h), ?_, List.Mem.head _, List.Mem.head _,
       not_mem_cons (str_ne_of_beq_false rfl) (fun h => by cases h),
       not_mem_cons (fun h => by cases h)
@@ -1462,7 +1462,7 @@ theorem canary_multi_hop_conservation_and_provenance :
         sim12 s12 e2 L12RootPin.effectiveGaps := by
     refine ⟨hEnv1, hEnv2, rfl, ?_, str_nonEmpty_of_beq_false rfl,
       str_ne_of_beq_false rfl, str_ne_of_beq_false rfl,
-      ⟨rfl, List.Mem.head _⟩, ?_, ?_,
+      ⟨rfl, List.Mem.head _⟩, ?_, (fun _ => rfl), ?_,
       (fun h => by cases h), ?_, List.Mem.head _, List.Mem.head _,
       (fun h => by cases h),
       not_mem_cons (fun h => by cases h) (fun h => by cases h),
@@ -1858,7 +1858,7 @@ theorem canary_degen_constReturn_simAdapter_and_twoHop_subsetHyper :
       ⟨hDegenProv, ?_, rfl⟩⟩
     refine ⟨hEnv0, hEnvZero, rfl, ?_, str_nonEmpty_of_beq_false rfl,
       str_ne_of_beq_false rfl, str_ne_of_beq_false rfl,
-      ⟨rfl, List.Mem.head _⟩, ?_, ?_,
+      ⟨rfl, List.Mem.head _⟩, ?_, (fun _ => rfl), ?_,
       (fun h => by cases h), ?_, List.Mem.head _, List.Mem.head _,
       (fun h => by cases h),
       not_mem_cons (fun h => by cases h) (fun h => by cases h),
@@ -2102,7 +2102,7 @@ theorem canary_degen_constReturn_simAdapter_and_twoHop_subsetHyper :
       "asm_mul_add_u64", ⟨hFwdAd, ?_, rfl⟩⟩
     refine ⟨hEnvBi0, hEnvFwd1, rfl, ?_, str_nonEmpty_of_beq_false rfl,
       str_ne_of_beq_false rfl, str_ne_of_beq_false rfl,
-      str_nonEmpty_of_beq_false rfl, ?_, ?_,
+      str_nonEmpty_of_beq_false rfl, ?_, (fun h => Bool.noConfusion h), ?_,
       (fun h => by cases h), ?_, List.Mem.head _, List.Mem.head _,
       not_mem_cons (str_ne_of_beq_false rfl) (fun h => by cases h),
       not_mem_cons
@@ -2149,7 +2149,7 @@ theorem canary_degen_constReturn_simAdapter_and_twoHop_subsetHyper :
       ⟨hUnbAd, ?_, rfl⟩⟩
     refine ⟨hEnvFwd1, hEnvUnb2, rfl, ?_, str_nonEmpty_of_beq_false rfl,
       str_ne_of_beq_false rfl, str_ne_of_beq_false rfl,
-      ⟨rfl, List.Mem.head _⟩, ?_, ?_,
+      ⟨rfl, List.Mem.head _⟩, ?_, (fun _ => rfl), ?_,
       (fun h => by cases h), ?_, List.Mem.head _, List.Mem.head _,
       (fun h => by cases h),
       not_mem_cons (fun h => by cases h) (fun h => by cases h),
@@ -2185,7 +2185,7 @@ theorem canary_degen_constReturn_simAdapter_and_twoHop_subsetHyper :
   have hSubInB : ClaimShape.subsetHyper ∈ shapesB :=
     hTwo.2.2.1 .subsetHyper (List.Mem.tail _ (List.Mem.head _))
   have ⟨_, hCrossBC, _⟩ := hTwo.2.1.2
-  have ⟨_, _, _, _, _, _, _, _, hSimBCLic, _, _, _, _, _, _, _, _, _⟩ :=
+  have ⟨_, _, _, _, _, _, _, _, hSimBCLic, _, _, _, _, _, _, _, _, _, _⟩ :=
     hCrossBC
   have hFalse : simUnb12.grade.licenses .subsetHyper = true :=
     hSimBCLic .subsetHyper hSubInB
