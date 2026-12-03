@@ -21,6 +21,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 import verify_anneal_spec_zerocopy
+import verify_zerocopy
 
 
 def make_receipt(**overrides):
@@ -49,33 +50,8 @@ def make_receipt(**overrides):
         "spec_warnings": [],
         "assumptions": ["experimental pointer-free MIR semantics"],
         "correspondence_provenance": {
-            "schema_version": 1,
-            "upstream_repository": "https://github.com/proofs-rs/lean-miri",
-            "upstream_commit": "c92d1d97",
-            "upstream_lean_toolchain": "leanprover/lean4:v4.35.0",
-            "build_lean_toolchain": "leanprover/lean4:v4.34.1",
-            "upstream_pin_sha256": "a" * 64,
-            "sysroot_foundation_manifest_sha256": "b" * 64,
-            "patched_files": [],
-            "minirust_upstream": {
-                "upstream_repository": "https://github.com/minirust/minirust",
-                "upstream_commit": "d821c6e3",
-                "upstream_pin_sha256": "a" * 64,
-                "tarball_sha256": "b" * 64,
-                "manifest_sha256": "c" * 64,
-                "file_count": 1,
-                "files": {"spec/lang/syntax.md": "d" * 64},
-            },
-            "correspondence_adapters": {
-                "trusted/correspondence/Trusted/Correspondence.lean": "c" * 64,
-            },
-            "correspondence_proofs": {
-                "correspondence/Anneal/MirCorrespondenceProof.lean": "d" * 64,
-            },
-            "trusted_lean": {
-                "trusted/lean/Trusted/MirSemantics.lean": "e" * 64,
-            },
-            "note": "pass2",
+            "applicable": False,
+            "reason": verify_zerocopy.DECOUPLED_CORRESPONDENCE_PROVENANCE_REASON,
         },
         "audit": {
             "canonicalRoot": "Trusted.MirSemantics.UnitTheorem",

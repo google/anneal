@@ -19,79 +19,14 @@ import tempfile
 import unittest
 from unittest import mock
 
-import render_correspondence_provenance
 import verify_zerocopy
 
 
-SHA_A = "a" * 64
-SHA_B = "b" * 64
-SHA_C = "c" * 64
-SHA_D = "d" * 64
-SHA_E = "e" * 64
-SHA_F = "f" * 64
-
-
-def make_v1_provenance(**overrides):
-    prov = {
-        "schema_version": 1,
-        "upstream_repository": "https://github.com/proofs-rs/lean-miri",
-        "upstream_commit": "c92d1d97",
-        "upstream_lean_toolchain": "leanprover/lean4:v4.35.0",
-        "build_lean_toolchain": "leanprover/lean4:v4.34.1",
-        "upstream_pin_sha256": SHA_A,
-        "sysroot_foundation_manifest_sha256": SHA_B,
-        "patched_files": [],
-        "minirust_upstream": make_minirust_upstream(),
-        "correspondence_adapters": {
-            "trusted/correspondence/Trusted/Correspondence.lean": SHA_C,
-        },
-        "correspondence_proofs": {
-            "correspondence/Anneal/MirCorrespondenceProof.lean": SHA_D,
-        },
-        "trusted_lean": {
-            "trusted/lean/Trusted/MirSemantics.lean": SHA_E,
-        },
-        "note": "pass2",
+def make_v1_decoupled_provenance():
+    return {
+        "applicable": False,
+        "reason": verify_zerocopy.DECOUPLED_CORRESPONDENCE_PROVENANCE_REASON,
     }
-    prov.update(overrides)
-    return prov
-
-
-def make_v3_provenance(**overrides):
-    prov = make_v1_provenance(
-        schema_version=3,
-        claim_kind="exact_refines",
-        permitted_axioms=["Classical.choice", "Quot.sound", "propext"],
-        model_system_relation={
-            "kind": "simulation",
-            "qualifier": "wf_stutter",
-            "direction": "bidirectional",
-            "licensed_claim_shapes": ["forall_safety"],
-        },
-        tcb_shims=[],
-        taint_reasons=[],
-        qualifiers={
-            "choice_total": True,
-            "assumed_seams": [],
-            "scope_kind": "full_gate",
-        },
-    )
-    prov.update(overrides)
-    return prov
-
-
-def make_minirust_upstream(**overrides):
-    mr = {
-        "upstream_repository": "https://github.com/minirust/minirust",
-        "upstream_commit": "d821c6e3",
-        "upstream_pin_sha256": SHA_A,
-        "tarball_sha256": SHA_B,
-        "manifest_sha256": SHA_C,
-        "file_count": 1,
-        "files": {"spec/lang/syntax.md": SHA_D},
-    }
-    mr.update(overrides)
-    return mr
 
 
 DEFAULT_CONFIG = {
@@ -125,7 +60,7 @@ def make_receipt(**overrides):
             "source-to-deployed-binary correspondence",
         ],
         "spec_warnings": [],
-        "correspondence_provenance": make_v1_provenance(),
+        "correspondence_provenance": make_v1_decoupled_provenance(),
         "scope": {
             "kind": "selected_unit",
             "roots": ["util::macros::__unsafe"],
@@ -1635,410 +1570,38 @@ class VerifyZerocopyTests(unittest.TestCase):
             (
                 "arbitrary_key_provenance",
                 make_receipt(correspondence_provenance={"foo": "bar"}),
-                "correspondence_provenance\\.schema_version=None",
+                "Profile v1 receipt correspondence_provenance must be the "
+                "decoupled sentinel",
             ),
             (
                 "reason_only_provenance",
                 make_receipt(
                     correspondence_provenance={"reason": "Pass 2 skipped"}
                 ),
-                "Profile v1 receipt correspondence_provenance must omit "
-                "applicable and reason",
+                "Profile v1 receipt correspondence_provenance must be the "
+                "decoupled sentinel",
             ),
             (
-                "bool_schema_version_provenance",
+                "v1_embedded_provenance_rejected",
                 make_receipt(
-                    correspondence_provenance=make_v1_provenance(
-                        schema_version=True
-                    )
+                    correspondence_provenance={
+                        "schema_version": 1,
+                        "note": "legacy embedded provenance",
+                    }
                 ),
-                "correspondence_provenance\\.schema_version=True",
+                "Profile v1 receipt correspondence_provenance must be the "
+                "decoupled sentinel",
             ),
             (
-                "unsupported_schema_version_provenance",
+                "v3_embedded_provenance_rejected",
                 make_receipt(
-                    correspondence_provenance=make_v1_provenance(
-                        schema_version=2
-                    )
+                    correspondence_provenance={
+                        "schema_version": 3,
+                        "claim_kind": "exact_refines",
+                    }
                 ),
-                "correspondence_provenance\\.schema_version=2",
-            ),
-            (
-                "blank_upstream_commit_provenance",
-                make_receipt(
-                    correspondence_provenance=make_v1_provenance(
-                        upstream_commit="   "
-                    )
-                ),
-                "correspondence_provenance\\.upstream_commit=",
-            ),
-            (
-                "v1_extra_unknown_key_provenance",
-                make_receipt(
-                    correspondence_provenance=make_v1_provenance(extra="x")
-                ),
-                "unexpected correspondence_provenance keys=\\['extra'\\]",
-            ),
-            (
-                "v1_with_v3_claim_kind_key",
-                make_receipt(
-                    correspondence_provenance=make_v1_provenance(
-                        claim_kind="exact_refines"
-                    )
-                ),
-                "unexpected correspondence_provenance keys=\\['claim_kind'\\]",
-            ),
-            (
-                "v1_bad_pin_hex_uppercase",
-                make_receipt(
-                    correspondence_provenance=make_v1_provenance(
-                        upstream_pin_sha256="A" * 64
-                    )
-                ),
-                "correspondence_provenance\\.upstream_pin_sha256=",
-            ),
-            (
-                "v1_bad_pin_hex_trailing_newline",
-                make_receipt(
-                    correspondence_provenance=make_v1_provenance(
-                        upstream_pin_sha256=SHA_A + "\n"
-                    )
-                ),
-                "correspondence_provenance\\.upstream_pin_sha256=",
-            ),
-            (
-                "v1_bad_sysroot_hex_short",
-                make_receipt(
-                    correspondence_provenance=make_v1_provenance(
-                        sysroot_foundation_manifest_sha256="deadbeef"
-                    )
-                ),
-                "correspondence_provenance\\."
-                "sysroot_foundation_manifest_sha256",
-            ),
-            (
-                "v1_empty_adapters_map",
-                make_receipt(
-                    correspondence_provenance=make_v1_provenance(
-                        correspondence_adapters={}
-                    )
-                ),
-                "missing or empty correspondence_provenance\\."
-                "correspondence_adapters",
-            ),
-            (
-                "v1_bad_proofs_digest",
-                make_receipt(
-                    correspondence_provenance=make_v1_provenance(
-                        correspondence_proofs={"p.lean": "not-a-sha256"}
-                    )
-                ),
-                "invalid entry in correspondence_provenance\\."
-                "correspondence_proofs",
-            ),
-            (
-                "v1_empty_trusted_lean_map",
-                make_receipt(
-                    correspondence_provenance=make_v1_provenance(
-                        trusted_lean={}
-                    )
-                ),
-                "missing or empty correspondence_provenance\\.trusted_lean",
-            ),
-            (
-                "v1_patched_file_duplicate_path",
-                make_receipt(
-                    correspondence_provenance=make_v1_provenance(
-                        patched_files=[
-                            {
-                                "path": "Miri/A.lean",
-                                "upstream_sha256": SHA_A,
-                                "patched_sha256": SHA_B,
-                            },
-                            {
-                                "path": "Miri/A.lean",
-                                "upstream_sha256": SHA_A,
-                                "patched_sha256": SHA_C,
-                            },
-                        ]
-                    )
-                ),
-                "duplicate correspondence_provenance\\.patched_files",
-            ),
-            (
-                "v1_patched_file_extra_key",
-                make_receipt(
-                    correspondence_provenance=make_v1_provenance(
-                        patched_files=[
-                            {
-                                "path": "Miri/A.lean",
-                                "upstream_sha256": SHA_A,
-                                "patched_sha256": SHA_B,
-                                "extra": 1,
-                            }
-                        ]
-                    )
-                ),
-                "patched_files\\[0\\] keys mismatch",
-            ),
-            (
-                "v1_patched_file_bad_sha",
-                make_receipt(
-                    correspondence_provenance=make_v1_provenance(
-                        patched_files=[
-                            {
-                                "path": "Miri/A.lean",
-                                "upstream_sha256": "xyz",
-                                "patched_sha256": SHA_B,
-                            }
-                        ]
-                    )
-                ),
-                "patched_files\\[0\\]\\.upstream_sha256 invalid",
-            ),
-            (
-                "v1_minirust_explicit_null",
-                make_receipt(
-                    correspondence_provenance=make_v1_provenance(
-                        minirust_upstream=None
-                    )
-                ),
-                "invalid correspondence_provenance\\.minirust_upstream=None",
-            ),
-            (
-                "v1_minirust_non_dict",
-                make_receipt(
-                    correspondence_provenance=make_v1_provenance(
-                        minirust_upstream=["bad"]
-                    )
-                ),
-                "invalid correspondence_provenance\\.minirust_upstream=",
-            ),
-            (
-                "v1_minirust_extra_key",
-                make_receipt(
-                    correspondence_provenance=make_v1_provenance(
-                        minirust_upstream=make_minirust_upstream(extra="nope")
-                    )
-                ),
-                "unexpected correspondence_provenance\\.minirust_upstream "
-                "keys=\\['extra'\\]",
-            ),
-            (
-                "v1_minirust_untrimmed_repo",
-                make_receipt(
-                    correspondence_provenance=make_v1_provenance(
-                        minirust_upstream=make_minirust_upstream(
-                            upstream_repository=" https://github.com/minirust/minirust"
-                        )
-                    )
-                ),
-                "minirust_upstream\\.upstream_repository must be trimmed",
-            ),
-            (
-                "v1_minirust_blank_repo",
-                make_receipt(
-                    correspondence_provenance=make_v1_provenance(
-                        minirust_upstream=make_minirust_upstream(
-                            upstream_repository="   "
-                        )
-                    )
-                ),
-                "minirust_upstream\\.upstream_repository must be trimmed",
-            ),
-            (
-                "v1_minirust_untrimmed_commit",
-                make_receipt(
-                    correspondence_provenance=make_v1_provenance(
-                        minirust_upstream=make_minirust_upstream(
-                            upstream_commit=" d821c6e3 "
-                        )
-                    )
-                ),
-                "minirust_upstream\\.upstream_commit must be trimmed",
-            ),
-            (
-                "v1_minirust_bad_pin_sha",
-                make_receipt(
-                    correspondence_provenance=make_v1_provenance(
-                        minirust_upstream=make_minirust_upstream(
-                            upstream_pin_sha256="A" * 64
-                        )
-                    )
-                ),
-                "minirust_upstream\\.upstream_pin_sha256 invalid",
-            ),
-            (
-                "v1_minirust_bad_tarball_sha",
-                make_receipt(
-                    correspondence_provenance=make_v1_provenance(
-                        minirust_upstream=make_minirust_upstream(
-                            tarball_sha256="A" * 64
-                        )
-                    )
-                ),
-                "minirust_upstream\\.tarball_sha256 invalid",
-            ),
-            (
-                "v1_minirust_bad_manifest_sha",
-                make_receipt(
-                    correspondence_provenance=make_v1_provenance(
-                        minirust_upstream=make_minirust_upstream(
-                            manifest_sha256="short"
-                        )
-                    )
-                ),
-                "minirust_upstream\\.manifest_sha256 invalid",
-            ),
-            (
-                "v1_minirust_zero_file_count",
-                make_receipt(
-                    correspondence_provenance=make_v1_provenance(
-                        minirust_upstream=make_minirust_upstream(
-                            file_count=0, files={}
-                        )
-                    )
-                ),
-                "minirust_upstream\\.file_count must be a positive integer",
-            ),
-            (
-                "v1_minirust_negative_file_count",
-                make_receipt(
-                    correspondence_provenance=make_v1_provenance(
-                        minirust_upstream=make_minirust_upstream(file_count=-1)
-                    )
-                ),
-                "minirust_upstream\\.file_count must be a positive integer",
-            ),
-            (
-                "v1_minirust_float_file_count",
-                make_receipt(
-                    correspondence_provenance=make_v1_provenance(
-                        minirust_upstream=make_minirust_upstream(
-                            file_count=1.0
-                        )
-                    )
-                ),
-                "minirust_upstream\\.file_count must be a positive integer",
-            ),
-            (
-                "v1_minirust_bool_file_count",
-                make_receipt(
-                    correspondence_provenance=make_v1_provenance(
-                        minirust_upstream=make_minirust_upstream(
-                            file_count=True
-                        )
-                    )
-                ),
-                "minirust_upstream\\.file_count must be a positive integer",
-            ),
-            (
-                "v1_minirust_count_gt_files",
-                make_receipt(
-                    correspondence_provenance=make_v1_provenance(
-                        minirust_upstream=make_minirust_upstream(file_count=2)
-                    )
-                ),
-                "minirust_upstream\\.file_count \\(2\\) disagrees with "
-                "files length \\(1\\)",
-            ),
-            (
-                "v1_minirust_count_lt_files",
-                make_receipt(
-                    correspondence_provenance=make_v1_provenance(
-                        minirust_upstream=make_minirust_upstream(
-                            file_count=1,
-                            files={
-                                "spec/lang/syntax.md": SHA_D,
-                                "spec/lang/values.md": SHA_E,
-                            },
-                        )
-                    )
-                ),
-                "minirust_upstream\\.file_count \\(1\\) disagrees with "
-                "files length \\(2\\)",
-            ),
-            (
-                "v1_minirust_non_dict_files",
-                make_receipt(
-                    correspondence_provenance=make_v1_provenance(
-                        minirust_upstream=make_minirust_upstream(
-                            files=["spec/lang/syntax.md"]
-                        )
-                    )
-                ),
-                "missing or empty correspondence_provenance\\."
-                "minirust_upstream\\.files",
-            ),
-            (
-                "v1_minirust_empty_files",
-                make_receipt(
-                    correspondence_provenance=make_v1_provenance(
-                        minirust_upstream=make_minirust_upstream(files={})
-                    )
-                ),
-                "missing or empty correspondence_provenance\\."
-                "minirust_upstream\\.files",
-            ),
-            (
-                "v1_minirust_empty_file_key",
-                make_receipt(
-                    correspondence_provenance=make_v1_provenance(
-                        minirust_upstream=make_minirust_upstream(
-                            files={"": SHA_D}
-                        )
-                    )
-                ),
-                "invalid entry in correspondence_provenance\\."
-                "minirust_upstream\\.files",
-            ),
-            (
-                "v1_minirust_untrimmed_file_key",
-                make_receipt(
-                    correspondence_provenance=make_v1_provenance(
-                        minirust_upstream=make_minirust_upstream(
-                            files={" spec/lang/syntax.md": SHA_D}
-                        )
-                    )
-                ),
-                "invalid entry in correspondence_provenance\\."
-                "minirust_upstream\\.files",
-            ),
-            (
-                "v1_minirust_bad_file_digest",
-                make_receipt(
-                    correspondence_provenance=make_v1_provenance(
-                        minirust_upstream=make_minirust_upstream(
-                            files={"spec/lang/syntax.md": "xyz"}
-                        )
-                    )
-                ),
-                "invalid entry in correspondence_provenance\\."
-                "minirust_upstream\\.files",
-            ),
-            (
-                "v1_minirust_uppercase_file_digest",
-                make_receipt(
-                    correspondence_provenance=make_v1_provenance(
-                        minirust_upstream=make_minirust_upstream(
-                            files={"spec/lang/syntax.md": "D" * 64}
-                        )
-                    )
-                ),
-                "invalid entry in correspondence_provenance\\."
-                "minirust_upstream\\.files",
-            ),
-            (
-                "v1_minirust_nonstr_file_digest",
-                make_receipt(
-                    correspondence_provenance=make_v1_provenance(
-                        minirust_upstream=make_minirust_upstream(
-                            files={"spec/lang/syntax.md": 123}
-                        )
-                    )
-                ),
-                "invalid entry in correspondence_provenance\\."
-                "minirust_upstream\\.files",
+                "Profile v1 receipt correspondence_provenance must be the "
+                "decoupled sentinel",
             ),
             (
                 "v1_inapplicable_provenance",
@@ -2048,8 +1611,8 @@ class VerifyZerocopyTests(unittest.TestCase):
                         "reason": "unpinned",
                     }
                 ),
-                "Profile v1 receipt correspondence_provenance must omit "
-                "applicable and reason",
+                "Profile v1 receipt correspondence_provenance must be the "
+                "decoupled sentinel",
             ),
             (
                 "v1_applicable_true_provenance",
@@ -2059,8 +1622,8 @@ class VerifyZerocopyTests(unittest.TestCase):
                         "schema_version": 1,
                     }
                 ),
-                "Profile v1 receipt correspondence_provenance must omit "
-                "applicable and reason",
+                "Profile v1 receipt correspondence_provenance must be the "
+                "decoupled sentinel",
             ),
             ("missing_taint_reasons", missing_taint, "taint_reasons=None"),
             ("missing_spec_warnings", missing_warnings, "spec_warnings=None"),
@@ -2077,261 +1640,14 @@ class VerifyZerocopyTests(unittest.TestCase):
                         ["util::macros::__unsafe"],
                     )
 
-        # Schema 1 omitting any mandatory field must fail closed.
-        for omitted_field in (
-            "upstream_repository",
-            "upstream_commit",
-            "upstream_lean_toolchain",
-            "build_lean_toolchain",
-            "upstream_pin_sha256",
-            "sysroot_foundation_manifest_sha256",
-            "patched_files",
-            "minirust_upstream",
-            "correspondence_adapters",
-            "correspondence_proofs",
-            "trusted_lean",
-            "note",
-        ):
-            with self.subTest(v1_omitted=omitted_field):
-                prov = make_v1_provenance()
-                del prov[omitted_field]
-                payload = make_receipt(correspondence_provenance=prov)
-                with self.assertRaisesRegex(
-                    RuntimeError,
-                    f"correspondence_provenance\\.{omitted_field}",
-                ):
-                    verify_zerocopy.validate_receipt(
-                        "01_unit",
-                        0,
-                        json.dumps(payload),
-                        "",
-                        ["util::macros::__unsafe"],
-                    )
-
-        # Schema 3 omitting any mandatory field must fail closed.
-        for omitted_v3 in (
-            "minirust_upstream",
-            "claim_kind",
-            "permitted_axioms",
-            "model_system_relation",
-            "tcb_shims",
-            "taint_reasons",
-            "qualifiers",
-        ):
-            with self.subTest(v3_omitted=omitted_v3):
-                prov = make_v3_provenance()
-                del prov[omitted_v3]
-                payload = make_receipt(correspondence_provenance=prov)
-                with self.assertRaisesRegex(
-                    RuntimeError, f"correspondence_provenance\\.{omitted_v3}"
-                ):
-                    verify_zerocopy.validate_receipt(
-                        "01_unit",
-                        0,
-                        json.dumps(payload),
-                        "",
-                        ["util::macros::__unsafe"],
-                    )
-
-        # `minirust_upstream` is mandatory on applicable provenance and must
-        # include all 7 fields.
-        for omitted_mr in (
-            "upstream_repository",
-            "upstream_commit",
-            "upstream_pin_sha256",
-            "tarball_sha256",
-            "manifest_sha256",
-            "file_count",
-            "files",
-        ):
-            with self.subTest(mr_omitted=omitted_mr):
-                mr = make_minirust_upstream()
-                del mr[omitted_mr]
-                payload = make_receipt(
-                    correspondence_provenance=make_v1_provenance(
-                        minirust_upstream=mr
-                    )
-                )
-                with self.assertRaisesRegex(
-                    RuntimeError,
-                    f"correspondence_provenance\\.minirust_upstream\\.{omitted_mr}",
-                ):
-                    verify_zerocopy.validate_receipt(
-                        "01_unit",
-                        0,
-                        json.dumps(payload),
-                        "",
-                        ["util::macros::__unsafe"],
-                    )
-
-        # Schema 3 invalid enums, cross-field mismatches, and extra keys fail.
-        v3_bad_cases = [
-            (
-                "v3_extra_key",
-                make_v3_provenance(extra="nope"),
-                "unexpected correspondence_provenance keys=\\['extra'\\]",
-            ),
-            (
-                "v3_unknown_claim_kind",
-                make_v3_provenance(claim_kind="weak_refines"),
-                "correspondence_provenance\\.claim_kind='weak_refines'",
-            ),
-            (
-                "v3_unhashable_claim_kind",
-                make_v3_provenance(claim_kind=["exact_refines"]),
-                "correspondence_provenance\\.claim_kind=\\['exact_refines'\\]",
-            ),
-            (
-                "v3_empty_permitted_axioms",
-                make_v3_provenance(permitted_axioms=[]),
-                "permitted_axioms must not be empty",
-            ),
-            (
-                "v3_unsorted_permitted_axioms",
-                make_v3_provenance(
-                    permitted_axioms=["propext", "Classical.choice"]
-                ),
-                "strictly sorted and duplicate-free",
-            ),
-            (
-                "v3_incompatible_claim_kind_relation",
-                make_v3_provenance(
-                    claim_kind="sound_refines",
-                    model_system_relation={
-                        "kind": "simulation",
-                        "qualifier": "wf_stutter",
-                        "direction": "bidirectional",
-                        "licensed_claim_shapes": ["forall_safety"],
-                    },
-                ),
-                "incompatible with model_system_relation",
-            ),
-            (
-                "v3_missing_patched_shim",
-                make_v3_provenance(
-                    patched_files=[
-                        {
-                            "path": "Miri/A.lean",
-                            "upstream_sha256": SHA_A,
-                            "patched_sha256": SHA_F,
-                        }
-                    ],
-                    tcb_shims=[],
-                    taint_reasons=[],
-                ),
-                "is missing from tcb_shims",
-            ),
-            (
-                "v3_patched_shim_digest_mismatch",
-                make_v3_provenance(
-                    patched_files=[
-                        {
-                            "path": "Miri/A.lean",
-                            "upstream_sha256": SHA_A,
-                            "patched_sha256": SHA_F,
-                        }
-                    ],
-                    tcb_shims=[
-                        {
-                            "id": "lean-miri:Miri/A.lean",
-                            "kind": "upstream_bugfix_patch",
-                            "sha256": SHA_E,
-                            "status": "assumed",
-                        }
-                    ],
-                    taint_reasons=["vendor_upstream_patches_present"],
-                ),
-                "disagrees with patched_files\\.patched_sha256",
-            ),
-            (
-                "v3_orphan_patch_shim",
-                make_v3_provenance(
-                    patched_files=[],
-                    tcb_shims=[
-                        {
-                            "id": "lean-miri:Miri/Ghost.lean",
-                            "kind": "upstream_bugfix_patch",
-                            "sha256": SHA_F,
-                            "status": "assumed",
-                        }
-                    ],
-                    taint_reasons=["vendor_upstream_patches_present"],
-                ),
-                "has no matching patched_files entry",
-            ),
-            (
-                "v3_assumed_seam_missing_from_shims",
-                make_v3_provenance(
-                    qualifiers={
-                        "choice_total": True,
-                        "assumed_seams": ["seam_a"],
-                        "scope_kind": "full_gate",
-                    },
-                    taint_reasons=["assumed_seams_present"],
-                ),
-                "qualifiers\\.assumed_seams entry 'seam_a' is missing",
-            ),
-            (
-                "v3_taint_reasons_mismatch",
-                make_v3_provenance(
-                    qualifiers={
-                        "choice_total": False,
-                        "assumed_seams": [],
-                        "scope_kind": "full_gate",
-                    },
-                    taint_reasons=[],
-                ),
-                "taint_reasons \\[\\] disagrees with expected "
-                "\\['choice_total_false'\\]",
-            ),
-            (
-                "v3_bad_qualifiers_scope",
-                make_v3_provenance(
-                    qualifiers={
-                        "choice_total": True,
-                        "assumed_seams": [],
-                        "scope_kind": "unknown_gate",
-                    }
-                ),
-                "qualifiers\\.scope_kind='unknown_gate'",
-            ),
-            (
-                "v3_shim_missing_commit_and_sha256",
-                make_v3_provenance(
-                    tcb_shims=[
-                        {
-                            "id": "seam_x",
-                            "kind": "append_only_spec_lemma",
-                            "status": "proved",
-                        }
-                    ]
-                ),
-                "must specify at least one of commit or sha256",
-            ),
-        ]
-        for label, bad_prov, needle in v3_bad_cases:
-            with self.subTest(case=label):
-                with self.assertRaisesRegex(RuntimeError, needle):
-                    verify_zerocopy.validate_receipt(
-                        "01_unit",
-                        0,
-                        json.dumps(
-                            make_receipt(correspondence_provenance=bad_prov)
-                        ),
-                        "",
-                        ["util::macros::__unsafe"],
-                    )
-
-        # Positive checks:
-        # 1. Non-experimental Profile v1 receipt (3 assumptions) + complete
-        #    schema-3 provenance (both clean and patched/seam-consistent).
+        # Positive check: non-experimental Profile v1 receipt (3 assumptions)
+        # with the decoupled correspondence_provenance sentinel.
         non_experimental_v1 = make_receipt(
             assumptions=[
                 "faithful pinned compiler capture",
                 "Lean kernel and admitted foundation",
                 "intact compiler and verification environment",
             ],
-            correspondence_provenance=make_v3_provenance(),
         )
         parsed = verify_zerocopy.validate_receipt(
             "01_unit",
@@ -2342,83 +1658,6 @@ class VerifyZerocopyTests(unittest.TestCase):
             expected_profile=1,
         )
         self.assertEqual(len(parsed["assumptions"]), 3)
-
-        v3_with_patch_and_seam = make_v3_provenance(
-            minirust_upstream=make_minirust_upstream(),
-            patched_files=[
-                {
-                    "path": "Miri/A.lean",
-                    "upstream_sha256": SHA_A,
-                    "patched_sha256": SHA_F,
-                }
-            ],
-            tcb_shims=[
-                {
-                    "id": "lean-miri:Miri/A.lean",
-                    "kind": "upstream_bugfix_patch",
-                    "sha256": SHA_F,
-                    "status": "assumed",
-                },
-                {
-                    "id": "seam_a",
-                    "kind": "assumed_seam",
-                    "commit": "abc123",
-                    "status": "assumed",
-                },
-            ],
-            qualifiers={
-                "choice_total": False,
-                "assumed_seams": ["seam_a"],
-                "scope_kind": "partial_gate",
-            },
-            taint_reasons=[
-                "assumed_seams_present",
-                "choice_total_false",
-                "vendor_upstream_patches_present",
-            ],
-        )
-        parsed_v3 = verify_zerocopy.validate_receipt(
-            "01_unit",
-            0,
-            json.dumps(
-                make_receipt(correspondence_provenance=v3_with_patch_and_seam)
-            ),
-            "",
-            ["util::macros::__unsafe"],
-            expected_profile=1,
-        )
-        self.assertEqual(
-            parsed_v3["correspondence_provenance"], v3_with_patch_and_seam
-        )
-
-        # 2. Live rendered repository provenance from
-        #    `render_correspondence_provenance.py` must be accepted verbatim.
-        anneal_root = Path(__file__).resolve().parents[1]
-        rendered_raw = render_correspondence_provenance.render_provenance_json(
-            trusted_bundle_rs=(
-                anneal_root / "trusted/cargo-anneal/src/trusted_bundle.rs"
-            ),
-            upstream_pin=anneal_root / "vendor/lean-miri/UPSTREAM_PIN.json",
-            minirust_upstream_pin=(
-                anneal_root / "vendor/minirust/UPSTREAM_PIN.json"
-            ),
-            correspondence_adapters_dir=anneal_root / "trusted/correspondence",
-            correspondence_proofs_dir=anneal_root / "correspondence",
-            trusted_lean_dir=anneal_root / "trusted/lean",
-            anneal_root=anneal_root,
-        )
-        live_provenance = json.loads(rendered_raw)
-        parsed_live = verify_zerocopy.validate_receipt(
-            "01_unit",
-            0,
-            json.dumps(make_receipt(correspondence_provenance=live_provenance)),
-            "",
-            ["util::macros::__unsafe"],
-            expected_profile=1,
-        )
-        self.assertEqual(
-            parsed_live["correspondence_provenance"], live_provenance
-        )
 
     def test_validate_receipt_profile_v1_accepts_only_exact_decoupled_sentinel(
         self,
@@ -2463,7 +1702,7 @@ class VerifyZerocopyTests(unittest.TestCase):
         for label, provenance in bad_cases:
             with self.subTest(case=label):
                 with self.assertRaisesRegex(
-                    RuntimeError, "must omit applicable and reason"
+                    RuntimeError, "must be the decoupled sentinel"
                 ):
                     verify_zerocopy.validate_receipt(
                         "01_unit",
@@ -2487,7 +1726,7 @@ class VerifyZerocopyTests(unittest.TestCase):
             "complete review-surface reporting",
             "source-to-deployed-binary correspondence",
         ]
-        v1_provenance = make_v1_provenance()
+        v1_provenance = make_v1_decoupled_provenance()
         v2_assumptions = [
             "faithful pinned compiler capture",
             (

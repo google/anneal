@@ -4,7 +4,7 @@ version = "0.3.1"
 edition = "2024"
 description = "An exoskeleton for your crate"
 license = "BSD-2-Clause OR Apache-2.0 OR MIT"
-repository = "https://github.com/google/zerocopy"
+repository = "https://github.com/google/anneal"
 
 [features]
 default = ["host-fetch"]
@@ -38,28 +38,3 @@ libc = "0.2"
 
 [target.'cfg(windows)'.dev-dependencies]
 windows-sys = { version = "0.52", features = ["Win32_Storage_FileSystem", "Win32_Foundation", "Win32_System_IO"] }
-
-#
-# The following is a canned configuration that can serve as an example. The purpose of including it
-# here is to allow doc tests that illustrate how to use this crate to run to completion.
-#
-
-[package.metadata.exocrate.linux.x86_64]
-# FIXME: Replace `sha256` with actual linux-x86_64.tar.zst checksum.
-sha256 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-url = "https://example.com/linux-x86_64.tar.zst"
-
-[package.metadata.exocrate.macos.x86_64]
-# FIXME: Replace `sha256` with actual macos-x86_64.tar.zst checksum.
-sha256 = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
-url = "https://example.com/macos-x86_64.tar.zst"
-
-[package.metadata.exocrate.linux.aarch64]
-# FIXME: Replace `sha256` with actual linux-aarch64.tar.zst checksum.
-sha256 = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
-url = "https://example.com/linux-aarch64.tar.zst"
-
-[package.metadata.exocrate.macos.aarch64]
-# FIXME: Replace `sha256` with actual macos-aarch64.tar.zst checksum.
-sha256 = "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
-url = "https://example.com/macos-aarch64.tar.zst"
