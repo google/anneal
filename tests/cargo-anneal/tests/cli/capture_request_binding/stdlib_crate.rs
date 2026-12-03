@@ -212,3 +212,7 @@ fn verify_rejects_whole_crate_stdlib_crate_as_unsupported() {
         assert!(!capture_invoked.exists(), "capture should not be invoked for {args:?}");
     }
 }
+
+#[cfg(unix)]
+#[path = "stdlib_crate/binding_matrix.rs"]
+mod binding_matrix;
