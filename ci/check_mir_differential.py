@@ -4587,7 +4587,12 @@ def _derive_fuzz_case_evaluation(
         )
     elif mk == lk and mk in ("undefined_behavior", "unwound", "aborted"):
         primary = ("bi_fault_equiv_agreement", False, None)
-    elif mk == "undefined_behavior" and lk in ("returned", "unwound", "aborted"):
+    elif mk == "undefined_behavior" and lk in (
+        "returned",
+        "unwound",
+        "aborted",
+        "out_of_fuel",
+    ):
         primary = ("unsound_accept_critical", False, None)
     elif mk in ("unwound", "aborted") and lk == "returned":
         primary = ("unsound_accept_critical", False, None)

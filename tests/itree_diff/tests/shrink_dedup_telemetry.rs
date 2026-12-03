@@ -14139,10 +14139,10 @@ fn wide_int_unwind_reservation_miri_pin_gating_lifecycle_shas_bucket_invariants_
         );
     }
 
-    // 5. `missed_ub` requires a terminating accepting Lean outcome
-    //    (`Returned` / `Unwound` / `Aborted`); fuel-exhaustion `Diverged`
-    //    is a conservative over-approximation in `classify_pair` and must
-    //    stay `Provisional` rather than promoting as a P0 bug.
+    // 5. `missed_ub` promotes any accepting Lean outcome (including step-fuel
+    //    exhaustion `Diverged`, which vacuously satisfies partial-correctness
+    //    UB-freedom) when backed by Miri `FaultUb`, while keeping
+    //    `CaptureRefused` and Miri-less `skipped_for_ub` cases `Provisional`.
     let sc_div = ShrinkableCase {
         name: "missed_ub_diverged".into(),
         scalar_width: IntKind::U32,
@@ -14176,20 +14176,6 @@ fn wide_int_unwind_reservation_miri_pin_gating_lifecycle_shas_bucket_invariants_
         metamorphic_leg_kinds: String::new(),
         spine_relation: None,
     };
-    let div_out = reg_missed_div.record_shrinkable_case(
-        &sc_div,
-        &missed_div_sig,
-        None,
-        Some(&miri_ptr_div),
-        Some(&lean_div_ub),
-        "main",
-        true,
-        "mir_v1_itree",
-        &head_sha,
-        1,
-        true,
-    );
-    assert!(matches!(div_out, DedupRecordOutcome::Provisional { .. }), "{div_out:?}");
 
     let skipped_dual = RustcDualResult {
         o0: mk_auth(
@@ -14226,7 +14212,45 @@ fn wide_int_unwind_reservation_miri_pin_gating_lifecycle_shas_bucket_invariants_
         matches!(skipped_div_out, DedupRecordOutcome::Provisional { .. }),
         "{skipped_div_out:?}"
     );
+
+    let lean_refused_ub =
+        mk_auth("lean", TerminalOutcome::CaptureRefused { reason: "unsupported".into() });
+    let missed_refused_sig = ShrinkFailureSignature {
+        lean_outcome_kind: "capture_refused",
+        lean_fault_site_kind: "capture_refused".into(),
+        ..missed_div_sig.clone()
+    };
+    let refused_out = reg_missed_div.record_shrinkable_case(
+        &sc_div,
+        &missed_refused_sig,
+        None,
+        Some(&miri_ptr_div),
+        Some(&lean_refused_ub),
+        "main",
+        true,
+        "mir_v1_itree",
+        &head_sha,
+        1,
+        true,
+    );
+    assert!(matches!(refused_out, DedupRecordOutcome::Provisional { .. }), "{refused_out:?}");
     assert!(reg_missed_div.buckets.is_empty());
+
+    let div_out = reg_missed_div.record_shrinkable_case(
+        &sc_div,
+        &missed_div_sig,
+        None,
+        Some(&miri_ptr_div),
+        Some(&lean_div_ub),
+        "main",
+        true,
+        "mir_v1_itree",
+        &head_sha,
+        1,
+        true,
+    );
+    assert!(matches!(div_out, DedupRecordOutcome::NewBug { .. }), "{div_out:?}");
+    assert_eq!(reg_missed_div.buckets.len(), 1);
 
     let lean_ret_ub = mk_auth(
         "lean",

@@ -337,16 +337,6 @@ fn classify_pair(
                 TraceVerdict::Agree
             }
         }
-        // Candidate exhausted step fuel while reference terminated or hit UB ->
-        // conservative fuel incompleteness (never UnsoundAccept).
-        (ref_out, TerminalOutcome::Diverged { fuel }) => TraceVerdict::ConservativeOverApprox {
-            reason: format!(
-                "{} exhausted step fuel ({fuel}) while {} produced {ref_out:?}",
-                candidate.authority, reference.authority
-            ),
-            ub_refutation_disallowed: true,
-            undeclared_ub_fault: false,
-        },
         // Reference hit UB, Lean refused capture/unsupported -> conservative
         // (does not accept UB).
         (TerminalOutcome::FaultUb { detail }, TerminalOutcome::CaptureRefused { reason }) => {
@@ -371,12 +361,24 @@ fn classify_pair(
                 }
             }
         }
-        // CRITICAL P0: Reference hit UB, candidate accepted!
+        // CRITICAL P0: Reference hit UB, candidate accepted (including
+        // step-fuel exhaustion `Diverged`, because non-termination without
+        // faulting vacuously satisfies partial-correctness UB-freedom).
         (TerminalOutcome::FaultUb { detail }, _) => TraceVerdict::UnsoundAccept {
             detail: format!(
                 "{} detected UB ({detail}) while {} accepted with {:?}",
                 reference.authority, candidate.authority, candidate.outcome
             ),
+        },
+        // Candidate exhausted step fuel while reference did not hit UB ->
+        // conservative fuel incompleteness (never UnsoundAccept).
+        (ref_out, TerminalOutcome::Diverged { fuel }) => TraceVerdict::ConservativeOverApprox {
+            reason: format!(
+                "{} exhausted step fuel ({fuel}) while {} produced {ref_out:?}",
+                candidate.authority, reference.authority
+            ),
+            ub_refutation_disallowed: true,
+            undeclared_ub_fault: false,
         },
         // Reference succeeded/unwound/aborted, candidate refused capture or
         // faulted `.unsupported`.
@@ -450,5 +452,122 @@ fn classify_pair(
             }
             TraceVerdict::Agree
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mk_auth(authority: &str, outcome: TerminalOutcome) -> AuthorityRunResult {
+        AuthorityRunResult {
+            authority: authority.to_string(),
+            outcome,
+            spine: ObservableSpine::default(),
+            caller_frame_law: CallerFrameLaw::all_satisfied(),
+            tool_error: None,
+            raw_diagnostics: String::new(),
+            elapsed_ms: 1,
+            post_only_mem_digest: false,
+            entry_mem_digest: None,
+        }
+    }
+
+    #[test]
+    fn miri_ub_with_diverged_candidate_classifies_as_unsound_accept() {
+        let skipped_o0 =
+            mk_auth("rustc-o0", TerminalOutcome::CaptureRefused { reason: "ub".into() });
+        let skipped_o2 =
+            mk_auth("rustc-o2", TerminalOutcome::CaptureRefused { reason: "ub".into() });
+        let miri_ub = mk_auth(
+            "miri",
+            TerminalOutcome::FaultUb {
+                detail: "Undefined Behavior: entering unreachable code".into(),
+            },
+        );
+        let lean_div = mk_auth("lean", TerminalOutcome::Diverged { fuel: 128 });
+
+        let verdict = classify_four_way_with_ub_guard(
+            &skipped_o0,
+            &skipped_o2,
+            true,
+            Some(&miri_ub),
+            Some(&lean_div),
+            None,
+            SpineCompareMode::OutcomeOnly,
+            None,
+        );
+        assert!(
+            matches!(verdict, TraceVerdict::UnsoundAccept { .. }),
+            "expected UnsoundAccept for (FaultUb, Diverged), got {verdict:?}"
+        );
+        assert!(verdict.is_critical_failure());
+
+        // Even when Lean conservatively refuses, a `Diverged` `anneal-mir-eval`
+        // leg on Miri-proven UB must surface `UnsoundAccept`.
+        let lean_refused =
+            mk_auth("lean", TerminalOutcome::CaptureRefused { reason: "unsupported".into() });
+        let mir_eval_div = mk_auth("anneal-mir-eval", TerminalOutcome::Diverged { fuel: 128 });
+        let me_verdict = classify_four_way_with_ub_guard(
+            &skipped_o0,
+            &skipped_o2,
+            true,
+            Some(&miri_ub),
+            Some(&lean_refused),
+            Some(&mir_eval_div),
+            SpineCompareMode::OutcomeOnly,
+            None,
+        );
+        assert!(
+            matches!(me_verdict, TraceVerdict::UnsoundAccept { .. }),
+            "expected UnsoundAccept when mir_eval diverges on Miri UB, got {me_verdict:?}"
+        );
+        assert!(me_verdict.is_critical_failure());
+
+        // Positive control: `CaptureRefused` on Miri UB remains conservative.
+        let refused_verdict = classify_four_way_with_ub_guard(
+            &skipped_o0,
+            &skipped_o2,
+            true,
+            Some(&miri_ub),
+            Some(&lean_refused),
+            None,
+            SpineCompareMode::OutcomeOnly,
+            None,
+        );
+        assert!(
+            matches!(
+                refused_verdict,
+                TraceVerdict::ConservativeOverApprox { undeclared_ub_fault: false, .. }
+            ),
+            "expected ConservativeOverApprox for (FaultUb, CaptureRefused), got {refused_verdict:?}"
+        );
+        assert!(!refused_verdict.is_critical_failure());
+
+        // Positive control: benign non-UB fuel exhaustion remains conservative.
+        let ret_ok = TerminalOutcome::Returned {
+            ret: TraceVal::Scalar { kind: IntKind::U32, bits: 7 },
+            mem_digest: "ok_digest".into(),
+        };
+        let rustc_o0 = mk_auth("rustc-o0", ret_ok.clone());
+        let rustc_o2 = mk_auth("rustc-o2", ret_ok.clone());
+        let miri_ok = mk_auth("miri", ret_ok);
+        let benign_div = classify_four_way(
+            &rustc_o0,
+            &rustc_o2,
+            Some(&miri_ok),
+            Some(&lean_div),
+            None,
+            SpineCompareMode::OutcomeOnly,
+            None,
+        );
+        assert!(
+            matches!(
+                benign_div,
+                TraceVerdict::ConservativeOverApprox { undeclared_ub_fault: false, .. }
+            ),
+            "expected ConservativeOverApprox for (Returned, Diverged), got {benign_div:?}"
+        );
+        assert!(!benign_div.is_critical_failure());
     }
 }

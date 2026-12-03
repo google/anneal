@@ -10493,6 +10493,72 @@ class CheckMirDifferentialTests(unittest.TestCase):
                 os.chdir(orig_cwd)
                 os.chmod(ro_cwd, 0o755)
 
+    def test_derive_fuzz_case_evaluation_ub_vs_out_of_fuel(self) -> None:
+        ub_miri = {"kind": "undefined_behavior", "detail": "unreachable"}
+        fuel_lean = {"kind": "out_of_fuel", "detail": "step budget exhausted"}
+        unsup_lean = {"kind": "unsupported", "detail": "unbridged op"}
+        tool_eval = {"kind": "tool_error", "detail": "mir-eval crashed"}
+
+        # Miri UB + Lean OutOfFuel derives `unsound_accept_critical` with no
+        # disclosed gap and takes precedence over Leg 3 `mir_eval` tool error.
+        self.assertEqual(
+            cmd._derive_fuzz_case_evaluation(
+                {"miri": ub_miri, "lean": fuel_lean, "mir_eval": tool_eval},
+                idx=0,
+                has_rustc_leg=True,
+                has_mir_eval_leg=True,
+            ),
+            ("unsound_accept_critical", False, "ignored_due_to_miri_ub", None),
+        )
+        # Positive controls: UB-free Miri + OutOfFuel stays `fuel_exhausted`.
+        for non_ub in (
+            {"kind": "returned", "value": {"kind": "int", "int_kind": "u32", "bits": "5"}},
+            {"kind": "panic", "detail": "explicit panic"},
+            {"kind": "abnormal_abort", "detail": "SIGABRT"},
+        ):
+            self.assertEqual(
+                cmd._derive_fuzz_case_evaluation(
+                    {"miri": non_ub, "lean": fuel_lean, "rustc": non_ub},
+                    idx=1,
+                    has_rustc_leg=True,
+                    has_mir_eval_leg=False,
+                ),
+                ("conservative_over_approx_forward_sim_only", False, "agreed", "fuel_exhausted"),
+            )
+        # Positive control: Miri UB + Lean Unsupported stays conservative.
+        self.assertEqual(
+            cmd._derive_fuzz_case_evaluation(
+                {"miri": ub_miri, "lean": unsup_lean},
+                idx=2,
+                has_rustc_leg=True,
+                has_mir_eval_leg=False,
+            ),
+            (
+                "conservative_over_approx_forward_sim_only",
+                False,
+                "ignored_due_to_miri_ub",
+                "unbridged_semantics",
+            ),
+        )
+        # `validate_fuzz_report` rejects stale `fuel_exhausted` on Miri UB.
+        bad_report = _sample_fuzz_report()
+        ub_case = next(
+            c for c in bad_report["cases"] if c["miri"]["kind"] == "undefined_behavior"
+        )
+        ub_case["lean"] = fuel_lean
+        ub_case["leg_evidence"]["lean_probe_line"] = (
+            f"ANNEAL_LEAN_CASE:{ub_case['case_id']}:OUT_OF_FUEL"
+        )
+        ub_case["evaluation"] = {
+            "agreement": "conservative_over_approx_forward_sim_only",
+            "disclosed_gap": "fuel_exhausted",
+            "rustc_status": {"status": "ignored_due_to_miri_ub"},
+            "is_spurious_lean_ub": False,
+            "detail": "stale conservative classification",
+        }
+        with self.assertRaisesRegex(ValueError, "unsound_accept_critical"):
+            cmd.validate_fuzz_report(bad_report)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -208,8 +208,9 @@ pub enum MetamorphicStatus {
     /// matched across all active authorities.
     Passed,
     /// Either the multi-call or source-inlined Lean leg conservatively refused
-    /// (`CaptureRefused`) or exhausted step fuel (`Diverged`), while all
-    /// non-conservative compiler and Miri checks succeeded.
+    /// (`CaptureRefused`) or exhausted step fuel (`Diverged`) on a non-UB
+    /// execution, while all non-conservative compiler and Miri checks
+    /// succeeded.
     SkippedConservative { reason: String },
     /// Semantic disagreement, `CallerFrameLaw` failure, or `ToolError` between
     /// the multi-call and source-inlined twins.

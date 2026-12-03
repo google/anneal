@@ -2239,10 +2239,12 @@ pub fn should_skip_host_rustc(
 /// Evaluate metamorphic equivalence between a multi-call case execution and its
 /// source-inlined single-body twin across `rustc`, `miri`, and `lean`.
 ///
-/// Marks conservative Lean outcomes (`CaptureRefused` or `Diverged`) on either
-/// twin leg as [`MetamorphicStatus::SkippedConservative`]
-/// (`duality_holds == false`) so conservative refusals or step-fuel cutoffs
-/// are never counted as `metamorphic_passed`.
+/// Marks conservative Lean outcomes (`CaptureRefused`, or `Diverged` on
+/// non-UB executions) on either twin leg as
+/// [`MetamorphicStatus::SkippedConservative`] (`duality_holds == false`) so
+/// conservative refusals or non-UB step-fuel cutoffs are never counted as
+/// `metamorphic_passed`; when Miri detects UB (or `rustc` was skipped for UB),
+/// `Diverged` fails closed as [`MetamorphicStatus::Failed`].
 pub fn evaluate_metamorphic_duality(
     called_rustc: &RustcDualResult,
     called_miri: Option<&AuthorityRunResult>,
@@ -2300,14 +2302,14 @@ pub fn evaluate_metamorphic_duality(
         (None, None) => None,
     };
 
-    let called_is_conservative = matches!(
-        called_lean.outcome,
-        TerminalOutcome::CaptureRefused { .. } | TerminalOutcome::Diverged { .. }
-    );
-    let inlined_is_conservative = matches!(
-        inlined_lean.outcome,
-        TerminalOutcome::CaptureRefused { .. } | TerminalOutcome::Diverged { .. }
-    );
+    let called_is_capture_refused =
+        matches!(called_lean.outcome, TerminalOutcome::CaptureRefused { .. });
+    let inlined_is_capture_refused =
+        matches!(inlined_lean.outcome, TerminalOutcome::CaptureRefused { .. });
+    let called_is_conservative = called_is_capture_refused
+        || matches!(called_lean.outcome, TerminalOutcome::Diverged { .. });
+    let inlined_is_conservative = inlined_is_capture_refused
+        || matches!(inlined_lean.outcome, TerminalOutcome::Diverged { .. });
     let lean_twin_conservative = called_is_conservative || inlined_is_conservative;
 
     let mut problems = Vec::new();
@@ -2347,7 +2349,16 @@ pub fn evaluate_metamorphic_duality(
             twin_rustc.o2.outcome,
         ));
     }
-    for (tag, desc, lean_label, rustc_dual, miri_opt, lean_res, is_conservative) in [
+    for (
+        tag,
+        desc,
+        lean_label,
+        rustc_dual,
+        miri_opt,
+        lean_res,
+        is_conservative,
+        is_capture_refused,
+    ) in [
         (
             "called",
             "original multi-call",
@@ -2356,6 +2367,7 @@ pub fn evaluate_metamorphic_duality(
             called_miri,
             called_lean,
             called_is_conservative,
+            called_is_capture_refused,
         ),
         (
             "inlined",
@@ -2365,6 +2377,7 @@ pub fn evaluate_metamorphic_duality(
             twin_miri,
             &inlined_lean,
             inlined_is_conservative,
+            inlined_is_capture_refused,
         ),
     ] {
         if !is_conservative
@@ -2377,7 +2390,10 @@ pub fn evaluate_metamorphic_duality(
                 rustc_dual.o0.outcome, lean_res.outcome
             ));
         }
-        if !is_conservative
+        // Only `CaptureRefused` (never step-fuel exhaustion `Diverged`) may
+        // suppress Miri UB parity checks, because non-termination without
+        // faulting vacuously satisfies partial-correctness UB-freedom.
+        if !is_capture_refused
             && let Some(m) = miri_opt
             && (matches!(m.outcome, TerminalOutcome::FaultUb { .. }) || rustc_dual.skipped_for_ub)
             && !outcomes_match(m, lean_res)
@@ -2738,4 +2754,134 @@ pub fn validate_distinct_output_paths_with_dirs(
 /// `.`, `..`, relative prefixes, or symlinks) before running any tests.
 pub fn validate_distinct_output_paths(outputs: &[(&str, &Path)]) -> Result<(), String> {
     validate_distinct_output_paths_with_dirs(outputs, &[])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::outcome::{IntKind, TraceVal};
+
+    fn mk_auth(authority: &str, outcome: TerminalOutcome) -> AuthorityRunResult {
+        AuthorityRunResult {
+            authority: authority.to_string(),
+            outcome,
+            spine: ObservableSpine::default(),
+            caller_frame_law: CallerFrameLaw::all_satisfied(),
+            tool_error: None,
+            raw_diagnostics: String::new(),
+            elapsed_ms: 1,
+            post_only_mem_digest: false,
+            entry_mem_digest: None,
+        }
+    }
+
+    #[test]
+    fn metamorphic_duality_rejects_diverged_lean_on_miri_ub_and_preserves_benign_cases() {
+        let skipped_ub = RustcDualResult::skipped_for_ub("ub");
+        let miri_ub = mk_auth(
+            "miri",
+            TerminalOutcome::FaultUb {
+                detail: "Undefined Behavior: entering unreachable code".into(),
+            },
+        );
+        let lean_ub = mk_auth(
+            "lean",
+            TerminalOutcome::FaultUb { detail: "entering unreachable code".into() },
+        );
+        let lean_div = mk_auth("lean", TerminalOutcome::Diverged { fuel: 64 });
+        let lean_refused =
+            mk_auth("lean", TerminalOutcome::CaptureRefused { reason: "unsupported".into() });
+
+        // `Diverged` on called leg with Miri UB must fail.
+        let rec_called_div = evaluate_metamorphic_duality(
+            &skipped_ub,
+            Some(&miri_ub),
+            &lean_div,
+            &skipped_ub,
+            Some(&miri_ub),
+            lean_ub.clone(),
+        );
+        assert_eq!(rec_called_div.status, MetamorphicStatus::Failed);
+        assert!(!rec_called_div.duality_holds);
+        assert!(
+            rec_called_div.failed_relations.iter().any(|r| r == "called_miri_vs_lean_ub"),
+            "{rec_called_div:?}"
+        );
+
+        // `Diverged` on inlined leg with Miri UB must fail even when called leg
+        // conservatively refused capture.
+        let rec_inlined_div = evaluate_metamorphic_duality(
+            &skipped_ub,
+            Some(&miri_ub),
+            &lean_refused,
+            &skipped_ub,
+            Some(&miri_ub),
+            lean_div.clone(),
+        );
+        assert_eq!(rec_inlined_div.status, MetamorphicStatus::Failed);
+        assert!(!rec_inlined_div.duality_holds);
+        assert!(
+            rec_inlined_div.failed_relations.iter().any(|r| r == "inlined_miri_vs_lean_ub"),
+            "{rec_inlined_div:?}"
+        );
+
+        // `Diverged` on both legs with Miri UB fails both parity relations.
+        let rec_both_div = evaluate_metamorphic_duality(
+            &skipped_ub,
+            Some(&miri_ub),
+            &lean_div,
+            &skipped_ub,
+            Some(&miri_ub),
+            lean_div.clone(),
+        );
+        assert_eq!(rec_both_div.status, MetamorphicStatus::Failed);
+        assert!(
+            rec_both_div.failed_relations.iter().any(|r| r == "called_miri_vs_lean_ub")
+                && rec_both_div.failed_relations.iter().any(|r| r == "inlined_miri_vs_lean_ub"),
+            "{rec_both_div:?}"
+        );
+
+        // Positive control: `CaptureRefused` on Miri UB remains skipped
+        // conservative.
+        let rec_refused_ub = evaluate_metamorphic_duality(
+            &skipped_ub,
+            Some(&miri_ub),
+            &lean_refused,
+            &skipped_ub,
+            Some(&miri_ub),
+            lean_refused.clone(),
+        );
+        assert!(
+            matches!(rec_refused_ub.status, MetamorphicStatus::SkippedConservative { .. }),
+            "{rec_refused_ub:?}"
+        );
+
+        // Positive control: benign non-UB `Diverged` remains skipped
+        // conservative.
+        let ret_ok = TerminalOutcome::Returned {
+            ret: TraceVal::Scalar { kind: IntKind::U32, bits: 11 },
+            mem_digest: "ok_digest".into(),
+        };
+        let ok_dual = RustcDualResult {
+            o0: mk_auth("rustc-o0", ret_ok.clone()),
+            o2: mk_auth("rustc-o2", ret_ok.clone()),
+            parity_ok: true,
+            skipped_for_ub: false,
+            mismatch_detail: None,
+        };
+        let miri_ok = mk_auth("miri", ret_ok.clone());
+        let lean_ok = mk_auth("lean", ret_ok);
+        let rec_benign_div = evaluate_metamorphic_duality(
+            &ok_dual,
+            Some(&miri_ok),
+            &lean_ok,
+            &ok_dual,
+            Some(&miri_ok),
+            lean_div,
+        );
+        assert!(
+            matches!(rec_benign_div.status, MetamorphicStatus::SkippedConservative { .. }),
+            "{rec_benign_div:?}"
+        );
+    }
 }

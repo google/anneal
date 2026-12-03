@@ -2280,13 +2280,11 @@ fn validate_signature_against_authorities_common(
 
     match sig.mismatch_category {
         "missed_ub" => {
-            let any_accepting = [lean, mir_eval]
-                .into_iter()
-                .flatten()
-                .any(|c| c.outcome.is_terminating_accepting());
+            let any_accepting =
+                [lean, mir_eval].into_iter().flatten().any(|c| c.outcome.is_accepting());
             if !ref_is_ub || !any_accepting {
                 return Err(
-                    "missed_ub signature requires FaultUb reference authority evidence and terminating accepting Lean or mir_eval outcome"
+                    "missed_ub signature requires FaultUb reference authority evidence and accepting Lean or mir_eval outcome"
                         .to_string(),
                 );
             }

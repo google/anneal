@@ -269,3 +269,43 @@ fn evaluate_fuzz_case_untested_matrix_and_leg3_edges() {
     let sp = eval(&panic, &ub, None, None);
     assert!((sp.is_spurious_lean_ub, sp.is_shrinkable_failure()) == (true, true));
 }
+
+#[test]
+fn miri_ub_with_lean_out_of_fuel_is_unsound_accept_critical_and_shrinkable() {
+    let ub = ObservedOutcome::UndefinedBehavior { detail: "entering unreachable code".into() };
+    let fuel = ObservedOutcome::OutOfFuel { detail: "step budget exhausted".into() };
+    let tool = ObservedOutcome::ToolError { detail: "mir-eval crashed".into() };
+    let unsup = ObservedOutcome::Unsupported { detail: "unbridged op".into() };
+    let panic = ObservedOutcome::Panic { detail: "explicit panic".into() };
+    let abort = ObservedOutcome::AbnormalAbort { detail: "SIGABRT".into() };
+
+    let res = evaluate_fuzz_case(&ub, &fuel, None, None, None);
+    assert_eq!(res.agreement, OracleAgreementClass::UnsoundAcceptCritical);
+    assert!(res.disclosed_gap.is_none());
+    assert!(!res.is_spurious_lean_ub);
+    assert!(res.is_shrinkable_failure());
+
+    // Primary P0 failure must take precedence over secondary Leg 3 tool errors
+    // while recording `IgnoredDueToMiriUb` when Leg 0 is active.
+    let res_with_leg3 =
+        evaluate_fuzz_case_with_rustc_leg(&ub, &fuel, None, Some(&tool), None, true);
+    assert_eq!(res_with_leg3.agreement, OracleAgreementClass::UnsoundAcceptCritical);
+    assert_eq!(res_with_leg3.rustc_status, RustcCheckStatus::IgnoredDueToMiriUb);
+    assert!(res_with_leg3.disclosed_gap.is_none());
+    assert!(res_with_leg3.is_shrinkable_failure());
+
+    // Positive controls: benign non-UB fuel exhaustion stays conservative.
+    for non_ub in [ret_u32(5), panic, abort] {
+        let benign = evaluate_fuzz_case(&non_ub, &fuel, None, None, None);
+        assert_eq!(benign.agreement, OracleAgreementClass::ConservativeOverApproxForwardSimOnly);
+        assert_eq!(benign.disclosed_gap, Some(DisclosedGapKind::FuelExhausted));
+        assert!(!benign.is_spurious_lean_ub);
+        assert!(!benign.is_shrinkable_failure());
+    }
+
+    // Positive control: `.unsupported` on Miri UB stays conservative.
+    let ub_unsup = evaluate_fuzz_case(&ub, &unsup, None, None, None);
+    assert_eq!(ub_unsup.agreement, OracleAgreementClass::ConservativeOverApproxForwardSimOnly);
+    assert_eq!(ub_unsup.disclosed_gap, Some(DisclosedGapKind::UnbridgedSemantics));
+    assert!(!ub_unsup.is_shrinkable_failure());
+}

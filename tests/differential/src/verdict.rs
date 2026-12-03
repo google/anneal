@@ -762,13 +762,15 @@ pub enum OracleAgreementClass {
     /// `Unwound == Unwound`.
     BiFaultEquivAgreement,
     /// Authority completes or faults while Lean conservatively faults
-    /// (`Unsupported`, `OutOfFuel`, or false-positive `UndefinedBehavior`).
-    /// Preserves universal forward-simulation safety (`WellFormed` soundness)
-    /// but does NOT certify existential UB refutation / bi-fault equivalence.
+    /// (`Unsupported`, non-UB `OutOfFuel`, or false-positive
+    /// `UndefinedBehavior`). Preserves universal forward-simulation safety
+    /// (`WellFormed` soundness) but does NOT certify existential UB refutation
+    /// / bi-fault equivalence.
     ConservativeOverApproxForwardSimOnly,
     /// P0 hard soundness failure: authority faults (UB/panic/abort) or returns
-    /// `v1`, while Lean accepts or returns `v2 != v1` (or mismatches unwind vs
-    /// abort/return). Never suppressible as a disclosed gap.
+    /// `v1`, while Lean accepts (including `OutOfFuel` on Miri UB) or returns
+    /// `v2 != v1` (or mismatches unwind vs abort/return). Never suppressible as
+    /// a disclosed gap.
     UnsoundAcceptCritical,
     /// Hard authority/infrastructure failure: compiled `rustc` disagrees with
     /// Miri on a UB-free case, optional `anneal-mir-eval` disagrees with Lean
@@ -1067,6 +1069,18 @@ pub fn evaluate_fuzz_case_with_rustc_leg(
             is_spurious_lean_ub: false,
             detail: format!(
                 "P0 unsound missed UB: Miri hit UB ({md}), Lean claimed non-UB termination ({ld})"
+            ),
+        },
+        (
+            TerminalOutcome::UndefinedBehavior { detail: md },
+            TerminalOutcome::OutOfFuel { detail: ld },
+        ) => FuzzCaseEvaluation {
+            agreement: OracleAgreementClass::UnsoundAcceptCritical,
+            disclosed_gap: None,
+            rustc_status: rustc_status.clone(),
+            is_spurious_lean_ub: false,
+            detail: format!(
+                "P0 unsound missed UB: Miri hit UB ({md}), Lean exhausted step fuel without faulting UB ({ld})"
             ),
         },
         (

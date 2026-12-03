@@ -999,11 +999,16 @@ fn parse_rustc_fuzz_single_output(
     }
 }
 
-fn status_signal_detail(status: ExitStatus) -> Option<String> {
+#[cfg(unix)]
+const UNIX_SIGABRT: i32 = libc::SIGABRT;
+#[cfg(not(unix))]
+const UNIX_SIGABRT: i32 = 6;
+
+fn status_signal(status: ExitStatus) -> Option<i32> {
     #[cfg(unix)]
     {
         use std::os::unix::process::ExitStatusExt;
-        status.signal().map(|sig| format!("terminated by signal {sig}"))
+        status.signal()
     }
     #[cfg(not(unix))]
     {
@@ -1012,7 +1017,86 @@ fn status_signal_detail(status: ExitStatus) -> Option<String> {
     }
 }
 
+fn is_non_unix_abort_exit_code(exit_code: Option<i32>) -> bool {
+    const WIN_STATUS_STACK_BUFFER_OVERRUN: i32 = 0xC000_0409u32 as i32;
+    const WIN_STATUS_ILLEGAL_INSTRUCTION: i32 = 0xC000_001Du32 as i32;
+    const WIN_STATUS_BREAKPOINT: i32 = 0x8000_0003u32 as i32;
+    const CRT_ABORT_EXIT_CODE: i32 = 3;
+    matches!(
+        exit_code,
+        Some(
+            WIN_STATUS_STACK_BUFFER_OVERRUN
+                | WIN_STATUS_ILLEGAL_INSTRUCTION
+                | WIN_STATUS_BREAKPOINT
+                | CRT_ABORT_EXIT_CODE
+        )
+    )
+}
+
+fn parse_rustc_exited_status(
+    exit_code: Option<i32>,
+    signal: Option<i32>,
+    is_unix: bool,
+    status_display: &str,
+    case_id: &str,
+    stdout: &str,
+    stderr: &str,
+) -> ObservedOutcome {
+    if exit_code == Some(0) && signal.is_none() {
+        let prefix = format!("{RUSTC_CASE_PREFIX}{case_id}:");
+        let Some(payload) = stdout.lines().find_map(|l| l.strip_prefix(&prefix)) else {
+            return ObservedOutcome::ToolError {
+                detail: format!(
+                    "compiled rustc binary exited 0 without `{prefix}` line; stdout={stdout:?}"
+                ),
+            };
+        };
+        return match parse_miri_ret_line(payload) {
+            Ok(value) => ObservedOutcome::Returned { value },
+            Err(e) => ObservedOutcome::ToolError {
+                detail: format!("parse rustc return payload {payload:?}: {e}"),
+            },
+        };
+    }
+    if is_unix {
+        if let Some(sig) = signal {
+            if sig == UNIX_SIGABRT {
+                return ObservedOutcome::AbnormalAbort {
+                    detail: format!("terminated by signal {sig} (SIGABRT)"),
+                };
+            }
+            return ObservedOutcome::ToolError {
+                detail: format!(
+                    "compiled rustc binary for {case_id} terminated by unexpected signal {sig} ({status_display}); stdout={stdout:?}, stderr={stderr:?}"
+                ),
+            };
+        }
+    } else if signal.is_none() && is_non_unix_abort_exit_code(exit_code) {
+        return ObservedOutcome::AbnormalAbort {
+            detail: format!("compiled rustc binary aborted with {status_display}"),
+        };
+    }
+    if signal.is_none()
+        && exit_code == Some(101)
+        && let Some(headline) = stderr.lines().find(|l| l.contains("panicked at "))
+    {
+        return ObservedOutcome::Panic { detail: headline.trim().to_owned() };
+    }
+    ObservedOutcome::ToolError {
+        detail: format!(
+            "compiled rustc binary for {case_id} terminated unexpectedly ({status_display}, exit={exit_code:?}, signal={signal:?}); stdout={stdout:?}, stderr={stderr:?}"
+        ),
+    }
+}
+
 /// Classify a single compiled-binary execution into an [`ObservedOutcome`].
+///
+/// Only exit code `0` with a `{RUSTC_CASE_PREFIX}{case_id}:` payload maps to
+/// `Returned`, `SIGABRT` on Unix (or Windows/CRT abort exit codes on non-Unix
+/// hosts) maps to `AbnormalAbort`, and exit code `101` paired with a
+/// `"panicked at "` diagnostic on stderr maps to `Panic`. All other signals
+/// (`SIGKILL`, `SIGSEGV`, `SIGBUS`, `SIGILL`, `SIGTERM`, etc.) and arbitrary
+/// non-zero exit codes fail closed to `ToolError`.
 pub fn parse_rustc_single_output(
     termination: &Termination,
     case_id: &str,
@@ -1026,39 +1110,15 @@ pub fn parse_rustc_single_output(
         Termination::LaunchFailed(err) => ObservedOutcome::ToolError {
             detail: format!("launch compiled rustc binary for {case_id}: {err}"),
         },
-        Termination::Exited(status) => {
-            if status.success() {
-                let prefix = format!("{RUSTC_CASE_PREFIX}{case_id}:");
-                let Some(payload) = stdout.lines().find_map(|l| l.strip_prefix(&prefix)) else {
-                    return ObservedOutcome::ToolError {
-                        detail: format!(
-                            "compiled rustc binary exited 0 without `{prefix}` line; stdout={stdout:?}"
-                        ),
-                    };
-                };
-                return match parse_miri_ret_line(payload) {
-                    Ok(value) => ObservedOutcome::Returned { value },
-                    Err(e) => ObservedOutcome::ToolError {
-                        detail: format!("parse rustc return payload {payload:?}: {e}"),
-                    },
-                };
-            }
-            if let Some(sig_detail) = status_signal_detail(*status) {
-                return ObservedOutcome::AbnormalAbort { detail: sig_detail };
-            }
-            if stderr.contains("panicked at ") || status.code() == Some(101) {
-                let headline = stderr
-                    .lines()
-                    .find(|l| l.contains("panicked at "))
-                    .unwrap_or("panicked")
-                    .trim()
-                    .to_owned();
-                return ObservedOutcome::Panic { detail: headline };
-            }
-            ObservedOutcome::AbnormalAbort {
-                detail: format!("compiled rustc binary exited with {status}"),
-            }
-        }
+        Termination::Exited(status) => parse_rustc_exited_status(
+            status.code(),
+            status_signal(*status),
+            cfg!(unix),
+            &status.to_string(),
+            case_id,
+            stdout,
+            stderr,
+        ),
     }
 }
 
@@ -6264,5 +6324,136 @@ EOFBIN\n\
     #[test]
     fn freeze_staging_dir_bounded_fds_under_tight_rlimit_nofile() {
         super::tests_fd_confinement::freeze_staging_dir_bounded_fds_under_tight_rlimit_nofile();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn parse_rustc_single_output_restricts_abort_to_sigabrt_and_panic_to_code_101_with_diag() {
+        use std::os::unix::process::ExitStatusExt;
+
+        let exit_status = |code: i32| {
+            let st = ExitStatus::from_raw((code & 0xff) << 8);
+            assert_eq!(st.code(), Some(code));
+            assert_eq!(st.signal(), None);
+            Termination::Exited(st)
+        };
+        let signal_status = |sig: i32| {
+            let st = ExitStatus::from_raw(sig & 0x7f);
+            assert_eq!(st.signal(), Some(sig));
+            assert_eq!(st.code(), None);
+            Termination::Exited(st)
+        };
+
+        // Positive controls: SIGABRT (with or without core-dump bit) ->
+        // AbnormalAbort.
+        let sigabrt = parse_rustc_single_output(&signal_status(libc::SIGABRT), "c0", "", "");
+        assert!(
+            matches!(sigabrt, ObservedOutcome::AbnormalAbort { ref detail } if detail.contains("SIGABRT")),
+            "{sigabrt:?}"
+        );
+        let sigabrt_core = ExitStatus::from_raw((libc::SIGABRT & 0x7f) | 0x80);
+        assert_eq!(sigabrt_core.signal(), Some(libc::SIGABRT));
+        let sigabrt_core_out =
+            parse_rustc_single_output(&Termination::Exited(sigabrt_core), "c0", "", "");
+        assert!(matches!(sigabrt_core_out, ObservedOutcome::AbnormalAbort { .. }));
+
+        // Negative controls: non-SIGABRT signals must fail closed to ToolError.
+        for sig in
+            [libc::SIGKILL, libc::SIGSEGV, libc::SIGBUS, libc::SIGILL, libc::SIGTERM, libc::SIGFPE]
+        {
+            let out = parse_rustc_single_output(&signal_status(sig), "c0", "", "");
+            assert!(
+                matches!(out, ObservedOutcome::ToolError { .. }),
+                "signal {sig} must classify as ToolError, got {out:?}"
+            );
+        }
+
+        // Negative controls: arbitrary non-zero exits (including CRT code 3 on
+        // Unix, bare exit 101 without panic stderr, and non-101 with panic
+        // stderr) must fail closed to ToolError.
+        for (code, stderr) in [
+            (1, ""),
+            (3, ""),
+            (127, "not found"),
+            (101, ""),
+            (101, "some unrelated error without panic headline\n"),
+            (1, "thread 'main' panicked at src/main.rs:1:1:\nfake panic\n"),
+        ] {
+            let out = parse_rustc_single_output(&exit_status(code), "c0", "", stderr);
+            assert!(
+                matches!(out, ObservedOutcome::ToolError { .. }),
+                "exit {code} with stderr {stderr:?} must classify as ToolError, got {out:?}"
+            );
+        }
+
+        // Positive control: exit 101 paired with panic diagnostic -> Panic.
+        let panic_out = parse_rustc_single_output(
+            &exit_status(101),
+            "c0",
+            "",
+            "thread 'main' panicked at src/main.rs:4:5:\nexplicit panic\n",
+        );
+        assert!(
+            matches!(panic_out, ObservedOutcome::Panic { ref detail } if detail.contains("panicked at src/main.rs:4:5:")),
+            "{panic_out:?}"
+        );
+
+        // `parse_rustc_fuzz_single_output` with RUN marker must still reject
+        // SIGSEGV/SIGKILL/exit 1 as ToolError and accept only SIGABRT as
+        // AbnormalAbort.
+        let run_stdout = "ANNEAL_RUSTC_RUN:c0:f0\n";
+        for term in [signal_status(libc::SIGSEGV), signal_status(libc::SIGKILL), exit_status(1)] {
+            let (out, ev) = parse_rustc_fuzz_single_output(&term, "c0", "f0", run_stdout, "");
+            assert!(matches!(out, ObservedOutcome::ToolError { .. }), "{out:?}");
+            assert!(ev.is_none());
+        }
+        let (ok_abort, ok_ev) = parse_rustc_fuzz_single_output(
+            &signal_status(libc::SIGABRT),
+            "c0",
+            "f0",
+            run_stdout,
+            "",
+        );
+        assert!(matches!(ok_abort, ObservedOutcome::AbnormalAbort { .. }), "{ok_abort:?}");
+        assert!(ok_ev.as_deref().is_some_and(|e| e.contains("|ABORT|")));
+        let (unmarked_abort, unmarked_ev) =
+            parse_rustc_fuzz_single_output(&signal_status(libc::SIGABRT), "c0", "f0", "", "");
+        assert!(matches!(unmarked_abort, ObservedOutcome::ToolError { .. }), "{unmarked_abort:?}");
+        assert!(unmarked_ev.is_none());
+    }
+
+    #[test]
+    fn parse_rustc_exited_status_handles_non_unix_abort_codes_and_fail_closed_exits() {
+        for code in [0xC000_0409u32 as i32, 0xC000_001Du32 as i32, 0x8000_0003u32 as i32, 3] {
+            let out =
+                parse_rustc_exited_status(Some(code), None, false, "exit status", "c0", "", "");
+            assert!(
+                matches!(out, ObservedOutcome::AbnormalAbort { .. }),
+                "non-Unix abort code {code:#x} should classify as AbnormalAbort, got {out:?}"
+            );
+        }
+        for (code, stderr) in [
+            (1, ""),
+            (0xC000_0005u32 as i32, ""),
+            (101, ""),
+            (1, "thread 'main' panicked at src/main.rs:1:1:\n"),
+        ] {
+            let out =
+                parse_rustc_exited_status(Some(code), None, false, "exit status", "c0", "", stderr);
+            assert!(
+                matches!(out, ObservedOutcome::ToolError { .. }),
+                "non-Unix exit {code:#x} should classify as ToolError, got {out:?}"
+            );
+        }
+        let win_panic = parse_rustc_exited_status(
+            Some(101),
+            None,
+            false,
+            "exit status: 101",
+            "c0",
+            "",
+            "thread 'main' panicked at src/main.rs:9:1:\nboom\n",
+        );
+        assert!(matches!(win_panic, ObservedOutcome::Panic { .. }), "{win_panic:?}");
     }
 }
