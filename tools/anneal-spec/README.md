@@ -482,6 +482,7 @@ UTF-8 source and columns count Unicode scalar values.
 | `E_ANNEAL_UNDECIDABLE_SPEC_IF` | an `if` choosing an integer or `()`, or a `bool` cast with `as`, whose condition or operand calls a `bool` helper, names a `bool` helper parameter, or compares `()` values |
 | `E_ANNEAL_OLD_IN_PRECONDITION` / `E_ANNEAL_UNSUPPORTED_OLD` | `old(...)` |
 | `E_ANNEAL_SAFETY_REQUIRES_ON_SAFE_FN` | `safety_requires` on a safe function |
+| `E_ANNEAL_SAFETY_DOC_MISSING` / `E_ANNEAL_SAFETY_DOC_MISMATCH` | a function with safety precondition clauses (`safety_requires`, or `requires` on `unsafe fn`) that is missing a `/// # Safety` doc comment or whose `/// # Safety` section is not byte-identical to the canonical generated Markdown (enforced by default via `--safety-docs=error`; downgrade with `--safety-docs=warn` or opt out with `--safety-docs=allow` / `--allow-safety-docs`) |
 | `E_ANNEAL_SPEC_UNKNOWN_IDENT` / `E_ANNEAL_SPEC_UNKNOWN_FN` | unbound names (with a did-you-mean hint) |
 | `E_ANNEAL_SPEC_TYPE_MISMATCH` / `E_ANNEAL_SPEC_LITERAL_RANGE` / `E_ANNEAL_SPEC_TYPE_ANNOTATION_NEEDED` | ill-typed expressions |
 | `E_ANNEAL_SPEC_SHADOWING` | an `ensures` binder that shadows a parameter, and a `let` or pattern binding that shadows a parameter, the `ensures` binder, an enclosing binding, or a helper |

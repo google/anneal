@@ -94,6 +94,27 @@ fn claim_units() -> Vec<ClaimUnit> {
     units
 }
 
+const LEGACY_ZEROCOPY_PIN_REV: &str = "01c118b6270d436970c42f407700fe5106ae0eaf";
+const LEGACY_SAFETY_DOCS_CLAIM: &str = "zc05_layout_add_scaled_metadata";
+
+fn safety_docs_policy_for_zerocopy_unit(claim: &str) -> anneal_spec_lower::SafetyDocsPolicy {
+    if claim != LEGACY_SAFETY_DOCS_CLAIM {
+        return anneal_spec_lower::SafetyDocsPolicy::Error;
+    }
+    let pin_path =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../ci/pins/zerocopy-dogfood.json");
+    let is_legacy_pin = fs::read_to_string(&pin_path)
+        .ok()
+        .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+        .and_then(|v| v["revision"].as_str().map(str::to_owned))
+        .is_some_and(|rev| rev == LEGACY_ZEROCOPY_PIN_REV);
+    if is_legacy_pin {
+        anneal_spec_lower::SafetyDocsPolicy::Allow
+    } else {
+        anneal_spec_lower::SafetyDocsPolicy::Error
+    }
+}
+
 #[test]
 fn zerocopy_units_match_checked_in_goldens() {
     let units = claim_units();
@@ -113,6 +134,10 @@ fn zerocopy_units_match_checked_in_goldens() {
             claim: Some(unit.claim.clone()),
             format: Format::V2Module,
             crate_slug: Some("zerocopy".into()),
+            // Scope `--safety-docs=allow` to `layout::add_scaled_metadata`
+            // while pinned to the legacy `zerocopy` revision; fail closed once
+            // `ci/pins/zerocopy-dogfood.json` advances.
+            safety_docs: safety_docs_policy_for_zerocopy_unit(&unit.claim),
             ..Options::default()
         };
         let l = lower_with(&sources, &opts)
@@ -131,15 +156,21 @@ fn zerocopy_units_match_checked_in_goldens() {
 fn cli_check_accepts_goldens_and_rejects_stale_output() {
     let bin = env!("CARGO_BIN_EXE_anneal-spec-lower");
     let check = |unit: &ClaimUnit, dir: &Path| {
-        Command::new(bin)
-            .arg("--src-root")
-            .arg(zerocopy_src())
-            .args(["--format", "v2-module", "--crate-slug", "zerocopy", "--claim", &unit.claim])
-            .arg("--check")
-            .arg(dir)
-            .args(&unit.files)
-            .output()
-            .unwrap()
+        let mut cmd = Command::new(bin);
+        cmd.arg("--src-root").arg(zerocopy_src()).args([
+            "--format",
+            "v2-module",
+            "--crate-slug",
+            "zerocopy",
+            "--claim",
+            &unit.claim,
+        ]);
+        if safety_docs_policy_for_zerocopy_unit(&unit.claim)
+            == anneal_spec_lower::SafetyDocsPolicy::Allow
+        {
+            cmd.arg("--safety-docs=allow");
+        }
+        cmd.arg("--check").arg(dir).args(&unit.files).output().unwrap()
     };
     let units = claim_units();
     for unit in &units {
@@ -260,14 +291,33 @@ fn requires_on_safe_fn_restricts_behavior_but_never_excuses_ub() {
     assert!(safe.spec_lean.contains("behaviorPre := fn0_pre"), "{}", safe.spec_lean);
     assert!(!safe.spec_lean.contains("safetyPre"), "{}", safe.spec_lean);
 
-    let unsafe_ = lower_one(&wrap("requires(x > 0u8)", "unsafe fn f(x: u8) -> u8")).unwrap();
+    let unsafe_ = lower_one(
+        "anneal::external_spec! {
+            /// # Safety
+            ///
+            /// The caller must guarantee:
+            ///
+            /// - `x > 0u8`
+            #[anneal::spec(requires(x > 0u8))]
+            unsafe fn f(x: u8) -> u8;
+        }",
+    )
+    .unwrap();
     assert!(unsafe_.spec_lean.contains("safetyPre := fn0_safety"), "{}", unsafe_.spec_lean);
     assert!(unsafe_.spec_lean.contains("behaviorPre := fn0_pre"), "{}", unsafe_.spec_lean);
 
-    let split = lower_one(&wrap(
-        "safety_requires(x != 0u8), requires(x < 9u8)",
-        "unsafe fn f(x: u8) -> u8",
-    ))
+    let split = lower_one(
+        "anneal::external_spec! {
+            /// # Safety
+            ///
+            /// The caller must guarantee:
+            ///
+            /// - `x != 0u8`
+            /// - `x < 9u8`
+            #[anneal::spec(safety_requires(x != 0u8), requires(x < 9u8))]
+            unsafe fn f(x: u8) -> u8;
+        }",
+    )
     .unwrap();
     assert!(
         split.spec_lean.contains(
@@ -362,7 +412,18 @@ fn effect_qualifiers_set_the_effect_mask() {
             .trim(),
         "effects := { terminates := false, noUnwind := true, noAbort := true }"
     );
-    lower_one(&wrap("safety_requires(false)", "unsafe fn unreachable() -> !")).unwrap();
+    lower_one(
+        "anneal::external_spec! {
+            /// # Safety
+            ///
+            /// The caller must guarantee:
+            ///
+            /// - `false`
+            #[anneal::spec(safety_requires(false))]
+            unsafe fn unreachable() -> !;
+        }",
+    )
+    .unwrap();
 }
 
 #[test]
@@ -1446,9 +1507,16 @@ fn generated_spec_lean_sets_no_options() {
 #[test]
 fn generated_doc_comments_wrap_without_splitting_code_spans() {
     let name = "long_function_name_that_forces_doc_wrapping_";
-    let l = lower_one(&wrap(
-        "requires(x > 0u8), ensures(|r| r == x)",
-        &format!("unsafe fn {name}(x: u8) -> u8"),
+    let l = lower_one(&format!(
+        "anneal::external_spec! {{\n\
+             /// # Safety\n\
+             ///\n\
+             /// The caller must guarantee:\n\
+             ///\n\
+             /// - `x > 0u8`\n\
+             #[anneal::spec(requires(x > 0u8), ensures(|r| r == x))]\n\
+             unsafe fn {name}(x: u8) -> u8;\n\
+         }}"
     ))
     .unwrap();
     let mut in_doc = false;

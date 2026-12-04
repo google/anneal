@@ -25,7 +25,7 @@ use crate::{
         ClosureDecl, ClosureEntry, Scope,
     },
     diag::SourceMap,
-    Format, Source,
+    safety_docs, Format, LowerError, Source,
 };
 
 const LICENSE_HEADER: &[&str] = &[
@@ -59,6 +59,9 @@ pub struct Lowered {
     /// output directory (`Specs/<crate>/<claim>.lean`); `None` for
     /// `Format::V1` and `Format::V2Specs`.
     pub module_path: Option<String>,
+    /// Non-fatal diagnostics (for example, `/// # Safety` doc-comment drift
+    /// when `--safety-docs=warn` is selected).
+    pub warnings: Vec<LowerError>,
 }
 
 impl Lowered {
@@ -363,6 +366,7 @@ pub fn emit(
     namespace: &str,
     lean_module: &str,
     module_path: Option<String>,
+    emit_safety_doc_metadata: bool,
 ) -> Lowered {
     if format == Format::V2Specs {
         return emit_v2_specs(sources, helpers, fns, resolved_def_ids, runtime, namespace);
@@ -653,6 +657,13 @@ pub fn emit(
             ));
         }
 
+        let (safety_clauses, safety_doc) = if emit_safety_doc_metadata {
+            let clauses = safety_docs::safety_requires_clauses(f);
+            let doc = safety_docs::render_safety_doc_comment(&clauses);
+            (clauses, doc)
+        } else {
+            (Vec::new(), None)
+        };
         closure_entries.push(ClosureEntry {
             identity: full_id,
             signature: sig_doc,
@@ -665,6 +676,8 @@ pub fn emit(
             no_unwind: l.no_unwind,
             no_abort: true,
             require_inhabited,
+            safety_clauses,
+            safety_doc,
         });
     }
 
@@ -719,6 +732,8 @@ pub fn emit(
             no_unwind: false,
             no_abort: false,
             require_inhabited: true,
+            safety_clauses: Vec::new(),
+            safety_doc: None,
         });
     }
 
@@ -845,7 +860,13 @@ pub fn emit(
     );
 
     if module {
-        return Lowered { spec_lean: w.text, span_map: String::new(), spec_closure, module_path };
+        return Lowered {
+            spec_lean: w.text,
+            span_map: String::new(),
+            spec_closure,
+            module_path,
+            warnings: Vec::new(),
+        };
     }
     let map = json!({
         "schema_version": 1,
@@ -854,7 +875,7 @@ pub fn emit(
     });
     let mut span_map = serde_json::to_string_pretty(&map).expect("span map serializes");
     span_map.push('\n');
-    Lowered { spec_lean: w.text, span_map, spec_closure, module_path }
+    Lowered { spec_lean: w.text, span_map, spec_closure, module_path, warnings: Vec::new() }
 }
 
 /// Emits Profile v2 `SpecsV2` + `SafeContractV2` (`EffectMaskV2.noAbort` vs.
@@ -1209,5 +1230,11 @@ fn emit_v2_specs(
     });
     let mut span_map = serde_json::to_string_pretty(&map).expect("span map serializes");
     span_map.push('\n');
-    Lowered { spec_lean: w.text, span_map, spec_closure: String::new(), module_path: None }
+    Lowered {
+        spec_lean: w.text,
+        span_map,
+        spec_closure: String::new(),
+        module_path: None,
+        warnings: Vec::new(),
+    }
 }

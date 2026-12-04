@@ -265,6 +265,8 @@ fn diff_sidecar_parity_bloat_warnings_and_rust_surface_spec_edges() {
         no_unwind: true,
         no_abort: true,
         require_inhabited: true,
+        is_unsafe: None,
+        normative_verified: None,
     });
     let d_omit = d(&b_omit, &h_omit);
     assert!(d_omit.changes.iter().all(|c| c.field != "claim.rust_surface_specs"));

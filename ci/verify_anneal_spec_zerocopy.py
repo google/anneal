@@ -488,6 +488,30 @@ def discover_crate_units(zerocopy_proofs_dir, src_dir):
     return units
 
 
+# Pinned `google/zerocopy` at `LEGACY_ZEROCOPY_PIN_REV` still carries a prose
+# `/// # Safety` block and pre-safety-doc `spec-surface.golden.json` on
+# `layout::add_scaled_metadata` (`proofs/05_layout_add_scaled_metadata`).
+# Scope `--safety-docs=allow` strictly to that unit while pinned to that
+# revision, and fail closed automatically once `ci/pins/zerocopy-dogfood.json`
+# advances past it.
+LEGACY_ZEROCOPY_PIN_REV = "01c118b6270d436970c42f407700fe5106ae0eaf"
+LEGACY_SAFETY_DOCS_ALLOWLIST = frozenset({"05_layout_add_scaled_metadata"})
+ZEROCOPY_DOGFOOD_PIN_PATH = Path(_CI_DIR) / "pins" / "zerocopy-dogfood.json"
+
+
+def _safety_docs_args_for_crate_unit(unit_dir, *, pin_path=None):
+    """Return `--safety-docs=allow` only for allowlisted units at the legacy pin."""
+    if unit_dir.name not in LEGACY_SAFETY_DOCS_ALLOWLIST:
+        return []
+    path = ZEROCOPY_DOGFOOD_PIN_PATH if pin_path is None else Path(pin_path)
+    if not path.is_file():
+        return []
+    pin = load_strict_json(path.read_text(encoding="utf-8"))
+    if pin.get("revision") == LEGACY_ZEROCOPY_PIN_REV:
+        return ["--safety-docs=allow"]
+    return []
+
+
 def check_crate_unit_freshness(
     arguments, unit_dir, files, claim, crate, *, fmt=None, request=None
 ):
@@ -505,6 +529,7 @@ def check_crate_unit_freshness(
             fmt = "v2-specs"
         else:
             fmt = "v2-module"
+    safety_docs_args = _safety_docs_args_for_crate_unit(unit_dir)
     if fmt == "v2-module":
         cmd = [
             str(arguments.lower),
@@ -516,6 +541,7 @@ def check_crate_unit_freshness(
             crate,
             "--claim",
             claim,
+            *safety_docs_args,
             "--check",
             str(unit_dir),
             *files,
@@ -538,6 +564,7 @@ def check_crate_unit_freshness(
                     "v2-specs",
                     "--claim",
                     claim,
+                    *safety_docs_args,
                     *cap_args,
                     "--check",
                     str(unit_dir),

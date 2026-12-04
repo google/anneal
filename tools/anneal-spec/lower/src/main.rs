@@ -17,13 +17,15 @@ use std::{
 use anneal_spec_lower::{
     closure::parse_capture_json,
     emit_checks::{emit_checks, EmitChecksOptions, HarnessMode},
-    list_targets, lower_with, module_path, Format, Options, Scope, Source,
+    list_targets, lower_with, module_path, Format, Options, SafetyDocsPolicy, Scope, Source,
 };
 
 const USAGE: &str = "\
 usage: anneal-spec-lower [--src-root DIR] [SELECTION] [--format v1|v2-module|v2-specs]
                          [--crate-slug S] [--scope unit|crate]
-                         [--capture-json FILE] (--out-dir DIR | --check DIR) FILE...
+                         [--capture-json FILE]
+                         [--safety-docs error|warn|allow | --allow-safety-docs]
+                         (--out-dir DIR | --check DIR) FILE...
        anneal-spec-lower [--src-root DIR] --list-targets FILE...
        anneal-spec-lower emit-checks [--src-root DIR] [SELECTION]
                          [--harness self-contained|proptest] [--seed N] [--cases N]
@@ -62,6 +64,16 @@ to one specification unit. Every item in FILE... is checked, selected or not.
                     Synthesize default UB-freedom entries for unannotated safe
                     callees in FILE and fail closed on unannotated `unsafe`
                     callees.
+  --safety-docs error|warn|allow
+                    Severity for byte-identical `/// # Safety` doc-comment
+                    checks on functions with safety precondition clauses
+                    (`safety_requires`, or `requires` on `unsafe fn`; defaults
+                    to `error`). Also accepted as `--safety-docs=<level>`.
+                    `allow` also omits `safety_clauses`/`safety_doc` from
+                    `spec-surface.golden.json` so pre-migration goldens remain
+                    byte-identical.
+  --allow-safety-docs
+                    Alias for `--safety-docs=allow`.
   --out-dir DIR     Write the output files under DIR.
   --check DIR       Exit 1 unless the output files under DIR already match
                     the lowering byte for byte.
@@ -128,6 +140,7 @@ fn run() -> Result<ExitCode, String> {
     let mut opts = Options::default();
     let mut format_given = false;
     let mut scope_given = false;
+    let mut safety_docs_given = false;
     let mut capture_json_path: Option<PathBuf> = None;
     let mut files = Vec::new();
     while let Some(a) = args.next() {
@@ -161,6 +174,16 @@ fn run() -> Result<ExitCode, String> {
             "--capture-json" => {
                 capture_json_path = Some(value("--capture-json")?.into());
             }
+            "--safety-docs" => {
+                safety_docs_given = true;
+                let raw = value("--safety-docs")?;
+                opts.safety_docs = SafetyDocsPolicy::parse(&raw)
+                    .ok_or_else(|| format!("unknown --safety-docs level `{raw}`\n\n{USAGE}"))?;
+            }
+            "--allow-safety-docs" => {
+                safety_docs_given = true;
+                opts.safety_docs = SafetyDocsPolicy::Allow;
+            }
             "--format" => {
                 format_given = true;
                 opts.format = match value("--format")?.as_str() {
@@ -169,6 +192,12 @@ fn run() -> Result<ExitCode, String> {
                     "v2-specs" => Format::V2Specs,
                     f => return Err(format!("unknown format `{f}`\n\n{USAGE}")),
                 }
+            }
+            f if f.starts_with("--safety-docs=") => {
+                safety_docs_given = true;
+                let raw = &f["--safety-docs=".len()..];
+                opts.safety_docs = SafetyDocsPolicy::parse(raw)
+                    .ok_or_else(|| format!("unknown --safety-docs level `{raw}`\n\n{USAGE}"))?;
             }
             f if f.starts_with('-') => return Err(format!("unknown option `{f}`\n\n{USAGE}")),
             f => files.push(f.to_string()),
@@ -183,6 +212,7 @@ fn run() -> Result<ExitCode, String> {
             || opts.crate_slug.is_some()
             || format_given
             || scope_given
+            || safety_docs_given
             || capture_json_path.is_some())
     {
         return Err(format!("--list-targets takes no selection or format options\n\n{USAGE}"));
@@ -245,6 +275,9 @@ fn run() -> Result<ExitCode, String> {
         Ok(l) => l,
         Err(errors) => return fail(errors),
     };
+    for w in &lowered.warnings {
+        eprint!("{}", w.render_warning(&sources));
+    }
     match mode {
         Mode::Write(dir) => {
             for (name, bytes) in lowered.outputs() {

@@ -226,6 +226,10 @@ pub struct RustSurfaceSpec {
 pub struct ExpandedContract {
     pub identity: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub normative_verified: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub is_unsafe: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub signature: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub safety_pre: Option<String>,
@@ -275,6 +279,12 @@ pub struct ClaimSection {
     pub spec_bloat_warnings: Vec<SpecBloatWarning>,
     pub expanded_contracts: Vec<ExpandedContract>,
     pub lean_names: Vec<String>,
+    /// Subset of `lean_names` originating from a `Hints` module or namespace
+    /// (persisted so Markdown rendering can separate module-only `Hints`
+    /// declarations from primary specification declarations without dropping
+    /// them from `lean_names` or `diff_statements`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hint_lean_names: Vec<String>,
 }
 
 /// Assumptions section of `anneal-verification-statement/1`.

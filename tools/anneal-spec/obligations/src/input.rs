@@ -32,7 +32,15 @@ pub fn spec_inputs(sources: &[Source]) -> Result<Vec<LabeledInput>, String> {
         .map(|s| Source { label: s.label.clone(), text: s.text.clone(), module: s.module.clone() })
         .collect::<Vec<_>>()
         .into();
-    let whole_v1 = anneal_spec_lower::lower_with(&shared, &anneal_spec_lower::Options::default())
+    // `Spec.lean` manifest digests do not depend on `/// # Safety` doc
+    // comments; allow doc mismatches here so siblings lowered under
+    // `--safety-docs=warn` or `--safety-docs=allow` still produce manifest
+    // digest bindings.
+    let digest_opts = anneal_spec_lower::Options {
+        safety_docs: anneal_spec_lower::SafetyDocsPolicy::Allow,
+        ..anneal_spec_lower::Options::default()
+    };
+    let whole_v1 = anneal_spec_lower::lower_with(&shared, &digest_opts)
         .ok()
         .map(|l| binding::single_module_spec_manifest_sha256("Spec.specs", "Spec", &l.spec_lean));
     let mut by_file: BTreeMap<usize, Vec<(String, String)>> = BTreeMap::new();

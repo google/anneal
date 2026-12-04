@@ -19,7 +19,7 @@ use std::{
     sync::Arc,
 };
 
-use anneal_spec_lower::{lower_with, Format, Options, Source};
+use anneal_spec_lower::{lower_with, Format, Options, SafetyDocsPolicy, Source};
 use serde_json::{json, Map, Value};
 
 /// Standard FIPS 180-4 SHA-256 digest rendered as 64 lowercase hex characters.
@@ -201,7 +201,10 @@ impl SpecSource {
         whole_v1_digest: Option<&str>,
     ) -> Self {
         let single_file = &sources[file_idx..=file_idx];
-        let single_file_v1 = lower_with(single_file, &Options::default())
+        // `Spec.lean` manifest digests do not depend on `/// # Safety` doc
+        // comments; skip doc-comment enforcement while hashing manifests.
+        let base_opts = Options { safety_docs: SafetyDocsPolicy::Allow, ..Options::default() };
+        let single_file_v1 = lower_with(single_file, &base_opts)
             .ok()
             .map(|l| single_module_spec_manifest_sha256("Spec.specs", "Spec", &l.spec_lean));
         let mut targets = Vec::with_capacity(file_targets.len());
@@ -214,7 +217,7 @@ impl SpecSource {
             if let Some(d) = &single_file_v1 {
                 digests.insert(d.clone());
             }
-            let claim_opts = Options { claim: Some(claim.clone()), ..Options::default() };
+            let claim_opts = Options { claim: Some(claim.clone()), ..base_opts.clone() };
             if let Ok(l) =
                 lower_with(sources, &claim_opts).or_else(|_| lower_with(single_file, &claim_opts))
             {
@@ -224,7 +227,7 @@ impl SpecSource {
                     &l.spec_lean,
                 ));
             }
-            let target_opts = Options { targets: vec![target.clone()], ..Options::default() };
+            let target_opts = Options { targets: vec![target.clone()], ..base_opts.clone() };
             if let Ok(l) =
                 lower_with(sources, &target_opts).or_else(|_| lower_with(single_file, &target_opts))
             {
@@ -272,6 +275,7 @@ impl SpecSource {
                     claim: Some(claim.clone()),
                     format: Format::V2Module,
                     crate_slug: Some(slug.to_owned()),
+                    safety_docs: SafetyDocsPolicy::Allow,
                     ..Options::default()
                 };
                 lower_with(sources, &opts)

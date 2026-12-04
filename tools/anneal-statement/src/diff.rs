@@ -678,6 +678,14 @@ fn diff_statements_inner(
             &head.claim.lean_names,
             prov_for(base, head, "claim.lean_names"),
         );
+        diff_neutral_set(
+            &mut changes,
+            "claim.hint_lean_names",
+            "Hints-module Lean declaration",
+            &base.claim.hint_lean_names,
+            &head.claim.hint_lean_names,
+            prov_for(base, head, "claim.lean_names"),
+        );
     }
 
     // Boolean trust/verification guarantees (`true -> false` is a regression).
@@ -1585,7 +1593,9 @@ fn diff_rust_surface_specs(
 
 fn contract_summary_string(c: &ExpandedContract) -> String {
     format!(
-        "sig={:?}; safety={:?}; beh={:?}; post={:?}; max_steps={:?}; term={}; no_unwind={}; no_abort={}; req_inhab={}",
+        "norm={:?}; unsafe={:?}; sig={:?}; safety={:?}; beh={:?}; post={:?}; max_steps={:?}; term={}; no_unwind={}; no_abort={}; req_inhab={}",
+        c.normative_verified,
+        c.is_unsafe,
         c.signature,
         c.safety_pre,
         c.behavior_pre,

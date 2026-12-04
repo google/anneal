@@ -82,6 +82,13 @@ pub struct ClosureEntry {
     pub no_unwind: bool,
     pub no_abort: bool,
     pub require_inhabited: bool,
+    /// Structured canonical `safety_requires` clauses (omitted from
+    /// `spec-surface.golden.json` when empty so existing goldens stay
+    /// byte-identical).
+    pub safety_clauses: Vec<String>,
+    /// Canonical `/// # Safety` Markdown block generated from `safety_clauses`
+    /// (omitted from `spec-surface.golden.json` when `None`).
+    pub safety_doc: Option<String>,
 }
 
 const SHA256_K: [u32; 64] = [
@@ -209,7 +216,7 @@ pub fn render_spec_closure_golden(
     let expanded_contracts: Vec<Value> = entries
         .iter()
         .map(|e| {
-            json!({
+            let mut obj = json!({
                 "identity": e.identity,
                 "signature": e.signature,
                 "safety_pre": e.safety_pre,
@@ -222,7 +229,16 @@ pub fn render_spec_closure_golden(
                     "no_abort": e.no_abort,
                 },
                 "require_inhabited": e.require_inhabited,
-            })
+            });
+            if !e.safety_clauses.is_empty() {
+                if let Some(map) = obj.as_object_mut() {
+                    map.insert("safety_clauses".to_string(), json!(e.safety_clauses));
+                    if let Some(doc) = &e.safety_doc {
+                        map.insert("safety_doc".to_string(), json!(doc));
+                    }
+                }
+            }
+            obj
         })
         .collect();
 

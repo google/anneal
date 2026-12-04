@@ -103,9 +103,19 @@ impl Diagnostic {
         self
     }
 
-    /// Renders `rustc`-style text: header, `--> file:line:col`, the source
-    /// line, and a caret underline.
+    /// Renders `rustc`-style error text: header, `--> file:line:col`, the
+    /// source line, and a caret underline.
     pub fn render(&self, file: &str, map: &SourceMap<'_>) -> String {
+        self.render_with_level("error", file, map)
+    }
+
+    /// Renders `rustc`-style warning text: header, `--> file:line:col`, the
+    /// source line, and a caret underline.
+    pub fn render_warning(&self, file: &str, map: &SourceMap<'_>) -> String {
+        self.render_with_level("warning", file, map)
+    }
+
+    fn render_with_level(&self, level: &str, file: &str, map: &SourceMap<'_>) -> String {
         let s = map.span(self.span);
         let line_text = map.text.lines().nth(s.lo_line.saturating_sub(1)).unwrap_or("");
         let width =
@@ -113,7 +123,7 @@ impl Diagnostic {
         let gutter = s.lo_line.to_string().len();
         let pad = " ".repeat(gutter);
         let mut out = format!(
-            "error[{}]: {}\n{pad}--> {file}:{}:{}\n{pad} |\n{} | {line_text}\n{pad} | {}{}\n",
+            "{level}[{}]: {}\n{pad}--> {file}:{}:{}\n{pad} |\n{} | {line_text}\n{pad} | {}{}\n",
             self.code,
             self.message,
             s.lo_line,
@@ -123,7 +133,13 @@ impl Diagnostic {
             "^".repeat(width),
         );
         if let Some(help) = &self.help {
-            out.push_str(&format!("{pad} = help: {help}\n"));
+            for (idx, hline) in help.split('\n').enumerate() {
+                if idx == 0 {
+                    out.push_str(&format!("{pad} = help: {hline}\n"));
+                } else {
+                    out.push_str(&format!("{pad}         {hline}\n"));
+                }
+            }
         }
         out
     }

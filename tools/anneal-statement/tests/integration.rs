@@ -4115,3 +4115,1007 @@ impl Tr for [u8; 4] {
         stmt.claim.non_normative_kinds
     );
 }
+
+#[test]
+fn plain_english_scope_rendering_splits_safe_unconditional_and_conditional_and_excludes_hints() {
+    let td = TempDir::new("plain_english_scope");
+    let rust_src = r#"
+#[cfg_attr(anneal, anneal::spec(
+    total,
+    requires(x < 100u32),
+    ensures(|ret| ret == x + 1u32),
+    max_steps = 16
+))]
+pub fn inc_bounded(x: u32) -> u32 {
+    anneal::proof_assert!(x < 100u32);
+    anneal::loop_invariant!(x < 100u32);
+    anneal::decreases!(100u32 - x);
+    anneal::snapshot!(x0 = x);
+    crate::anneal_hints::proof_assert!(x0 == x);
+    x + 1
+}
+
+#[cfg_attr(anneal, anneal::spec(safety_requires(d != 0u32), ensures(|ret| ret <= a)))]
+pub unsafe fn div_unchecked(a: u32, d: u32) -> u32 {
+    a / d
+}
+"#;
+    let fx = write_synthetic_envelope_fixture(
+        td.path(),
+        &FixtureOpts { rust_src, ..Default::default() },
+    );
+
+    // Populate `spec-surface.golden.json` with a safe fn carrying
+    // `requires(P)`, an `unsafe fn` carrying `safety_pre`, and internal
+    // `Hints.*` declarations (which must be excluded from rendered guarantees
+    // and `lean_names`).
+    let mut golden: Value =
+        serde_json::from_str(&fs::read_to_string(&fx.spec_closure).unwrap()).unwrap();
+    golden["user_declarations"] = json!([
+        { "module": "Spec", "name": "Spec.specs", "kind": "def" },
+        { "module": "Hints", "name": "Hints.loop0_inv", "kind": "def" },
+        { "module": "Pkg.Hints", "name": "Pkg.Hints.cut1", "kind": "def" }
+    ]);
+    golden["envelope_summary"]["has_step_bounds"] = json!(true);
+    golden["envelope_summary"]["entries"] = json!([
+        {
+            "identity": "rust-path-v1::inc_bounded",
+            "is_unsafe": false,
+            "terminates": true,
+            "no_unwind": true,
+            "no_abort": true,
+            "require_inhabited": true
+        },
+        {
+            "identity": "rust-path-v1::div_unchecked",
+            "is_unsafe": true,
+            "terminates": true,
+            "no_unwind": true,
+            "no_abort": true,
+            "require_inhabited": true
+        }
+    ]);
+    golden["non_normative_context"]["expanded_contracts"] = json!([
+        {
+            "identity": "rust-path-v1::inc_bounded",
+            "signature": "fn inc_bounded(x: u32) -> u32",
+            "safety_pre": null,
+            "behavior_pre": "x < 100",
+            "post_return": "ret == x + 1",
+            "max_steps": "16",
+            "effects": { "terminates": true, "no_unwind": true, "no_abort": true },
+            "require_inhabited": true
+        },
+        {
+            "identity": "rust-path-v1::div_unchecked",
+            "signature": "unsafe fn div_unchecked(a: u32, d: u32) -> u32",
+            "safety_pre": "d != 0",
+            "behavior_pre": null,
+            "post_return": "ret <= a",
+            "max_steps": null,
+            "effects": { "terminates": true, "no_unwind": true, "no_abort": true },
+            "require_inhabited": true
+        }
+    ]);
+    let golden_bytes = serde_json::to_vec_pretty(&golden).unwrap();
+    let golden_sha = sha256_hex(&golden_bytes);
+    fs::write(&fx.spec_closure, &golden_bytes).unwrap();
+
+    // Update receipt & inspect JSON with the new `spec_closure_sha256`,
+    // `specificationEnvelope`, and `specificationUserDecls` (including
+    // `Hints` module, `.Hints` suffix, and `«Hints»` guillemet entries that
+    // must all be filtered out).
+    let user_decls = json!([
+        { "module": "Spec", "name": "Spec.specs", "kind": "def" },
+        { "module": "Hints", "name": "internal_hint_no_prefix", "kind": "def" },
+        { "module": "Pkg.Hints", "name": "Pkg.Hints", "kind": "def" },
+        { "module": "Pkg", "name": "Pkg.«Hints».cut2", "kind": "def" }
+    ]);
+    let mut raw: Value = serde_json::from_str(&fs::read_to_string(&fx.receipt).unwrap()).unwrap();
+    let mut insp: Value =
+        serde_json::from_str(&fs::read_to_string(&fx.inspect_json).unwrap()).unwrap();
+    raw["spec_closure_sha256"] = json!(golden_sha);
+    raw["audit"]["specificationUserDecls"] = user_decls.clone();
+    raw["audit"]["specificationEnvelope"] = golden["envelope_summary"].clone();
+    insp["receipt"]["spec_closure_sha256"] = json!(golden_sha);
+    insp["receipt"]["specification_user_decls"] = user_decls;
+    insp["receipt"]["specification_envelope"] = golden["envelope_summary"].clone();
+    let raw_bytes = serde_json::to_vec_pretty(&raw).unwrap();
+    let raw_sha = sha256_hex(&raw_bytes);
+    insp["receipt_sha256"] = json!(raw_sha);
+    fs::write(&fx.receipt, &raw_bytes).unwrap();
+    fs::write(&fx.inspect_json, serde_json::to_vec_pretty(&insp).unwrap()).unwrap();
+
+    let stmt = build_statement(&RenderInputs {
+        receipt_path: fx.receipt,
+        inspect_json_path: Some(fx.inspect_json),
+        cargo_anneal_bin: None,
+        artifacts_dir: None,
+        source_root: Some(fx.source_root),
+        spec_closure_path: Some(fx.spec_closure),
+        spec_lean_path: None,
+        capture_json_path: Some(fx.capture_json),
+        root_manifest_path: Some(fx.root_manifest),
+        profile_card_path: None,
+    })
+    .expect("statement builds cleanly");
+    stmt.validate().expect("statement validates");
+
+    // `claim.lean_names` retains all declarations (so JSON statements and
+    // `diff_statements` never silently under-disclose any declaration, even in
+    // a `Hints` namespace), while in-body Rust hints remain excluded from
+    // `rust_surface_specs`.
+    for expected_decl in [
+        "Spec.specs",
+        "Hints.loop0_inv",
+        "Pkg.Hints.cut1",
+        "internal_hint_no_prefix",
+        "Pkg.Hints",
+        "Pkg.«Hints».cut2",
+    ] {
+        assert!(
+            stmt.claim.lean_names.iter().any(|n| n == expected_decl),
+            "expected `{expected_decl}` preserved in lean_names: {:?}",
+            stmt.claim.lean_names
+        );
+    }
+    assert!(
+        stmt.claim.rust_surface_specs.iter().all(|s| {
+            s.attributes.iter().all(|a| {
+                !a.contains("proof_assert")
+                    && !a.contains("loop_invariant")
+                    && !a.contains("decreases")
+                    && !a.contains("snapshot")
+            })
+        }),
+        "in-body hints must never appear in rust_surface_specs: {:?}",
+        stmt.claim.rust_surface_specs
+    );
+
+    let md = render_statement_markdown(&stmt);
+    assert!(
+        md.contains(
+            "**Plain-English contract scope** `[sidecar-bound]` *(envelope safety/effect flags are receipt-supplied — NOT live-verified; clause text — `safety_pre`, `behavior_pre`, `post_return`, `max_steps` — is from `non_normative_context` and NOT live-verified against `Spec.lean`)*:"
+        ),
+        "{md}"
+    );
+    // Safe function with `requires(P)` and disclosed gaps renders qualified
+    // UB-freedom (never bare `Unconditional guarantee`), precondition-gated
+    // envelope effects (never claiming effects on all valid inputs), and
+    // explicitly caveats non-normative clause text as NOT live-verified.
+    assert!(
+        md.contains(
+            "- `rust-path-v1::inc_bounded`:\n  \
+             - **Qualified UB-freedom guarantee (disclosed gaps, `correspondence=inapplicable`, `experimental`):** Free of undefined behavior on all valid inputs within the recorded qualifications.\n  \
+             - **Envelope-recorded effects (qualified: disclosed gaps, `correspondence=inapplicable`, `experimental`):** When the `Spec.lean` behavioral precondition holds, terminates without panicking.\n  \
+             - **Recorded non-normative clause (NOT live-verified against `Spec.lean`):** When `x < 100` holds, recorded postcondition `ret == x + 1` (recorded step bound: `16` steps)."
+        ),
+        "safe fn scope rendering mismatch:\n{md}"
+    );
+    // Unsafe function states its caller safety precondition (never citing
+    // unchecked `non_normative_context.safety_pre` as a verified requirement),
+    // gates effects on both safety and behavioral preconditions, and never
+    // claims unconditional UB-freedom on all valid inputs.
+    assert!(
+        md.contains(
+            "- `rust-path-v1::div_unchecked`:\n  \
+             - **Caller safety precondition (qualified: disclosed gaps, `correspondence=inapplicable`, `experimental`):** `unsafe` function (caller must uphold its `Spec.lean` safety contract).\n  \
+             - **Recorded non-normative safety precondition (NOT live-verified against `Spec.lean`):** `d != 0`\n  \
+             - **Envelope-recorded effects (qualified: disclosed gaps, `correspondence=inapplicable`, `experimental`):** When caller safety and `Spec.lean` behavioral preconditions hold, terminates without panicking.\n  \
+             - **Recorded non-normative clause (NOT live-verified against `Spec.lean`):** Recorded postcondition `ret <= a`."
+        ),
+        "unsafe fn scope rendering mismatch:\n{md}"
+    );
+    assert!(
+        !md.contains("On all valid inputs, terminates"),
+        "effects must be gated on Spec.lean behavioral precondition, not all valid inputs:\n{md}"
+    );
+    assert!(
+        !md.contains("Conditional guarantee"),
+        "non-normative text must not be labeled Conditional guarantee:\n{md}"
+    );
+    assert!(
+        !md.contains("Behavioral guarantee"),
+        "non-normative text must not be labeled Behavioral guarantee:\n{md}"
+    );
+    // `Hints`-namespace Lean declarations are rendered separately from
+    // `**Lean specification declarations**` as non-guarantees (never silently
+    // vanished), while in-body Rust hints never appear in Markdown.
+    let spec_decl_line = md
+        .lines()
+        .find(|l| l.starts_with("**Lean specification declarations**"))
+        .expect("missing Lean specification declarations line");
+    assert!(spec_decl_line.contains("`Spec.specs`"), "{spec_decl_line}");
+    for hint_decl in [
+        "Hints.loop0_inv",
+        "Pkg.Hints.cut1",
+        "internal_hint_no_prefix",
+        "Pkg.Hints",
+        "Pkg.«Hints».cut2",
+    ] {
+        assert!(
+            !spec_decl_line.contains(hint_decl),
+            "`{hint_decl}` leaked into primary spec decls: {spec_decl_line}"
+        );
+    }
+    let hint_decl_line = md
+        .lines()
+        .find(|l| l.starts_with("**Hints-namespace Lean declarations (not API guarantees)**"))
+        .expect("missing Hints-namespace Lean declarations line");
+    for hint_decl in [
+        "Hints.loop0_inv",
+        "Pkg.Hints.cut1",
+        "internal_hint_no_prefix",
+        "Pkg.Hints",
+        "Pkg.«Hints».cut2",
+    ] {
+        assert!(hint_decl_line.contains(hint_decl), "missing `{hint_decl}` in {hint_decl_line}");
+    }
+    for forbidden in ["proof_assert", "loop_invariant", "decreases", "snapshot"] {
+        assert!(
+            !md.contains(forbidden),
+            "forbidden in-body hint `{forbidden}` leaked into Markdown:\n{md}"
+        );
+    }
+
+    // 1. Unqualified clean statement (zero qualification tags and zero
+    //    disclosed gaps/stubs/external contracts) uses bare
+    //    `Unconditional guarantee` and separates non-normative clause text.
+    let mut clean_stmt = stmt.clone();
+    clean_stmt.claim.qualification_tags.clear();
+    clean_stmt.assumptions.disclosed_gaps.clear();
+    let clean_md = render_statement_markdown(&clean_stmt);
+    assert!(
+        clean_md.contains(
+            "  - **Unconditional guarantee:** Free of undefined behavior on all valid inputs.\n  \
+             - **Envelope-recorded effects:** When the `Spec.lean` behavioral precondition holds, terminates without panicking.\n  \
+             - **Recorded non-normative clause (NOT live-verified against `Spec.lean`):** When `x < 100` holds,"
+        ),
+        "unqualified scope rendering mismatch:\n{clean_md}"
+    );
+
+    // 1b. Non-empty `assumed_stubs`, `external_contracts`, or `disclosed_gaps`
+    //     individually block `Unconditional guarantee`.
+    let mut stub_stmt = clean_stmt.clone();
+    stub_stmt.assumptions.assumed_stubs = vec!["core::ptr::read".into()];
+    let stub_md = render_statement_markdown(&stub_stmt);
+    assert!(!stub_md.contains("Unconditional guarantee"), "{stub_md}");
+    assert!(stub_md.contains("Qualified UB-freedom guarantee (assumed stubs)"), "{stub_md}");
+
+    let mut ext_stmt = clean_stmt.clone();
+    ext_stmt.assumptions.external_contracts = vec!["ffi::extern_fn".into()];
+    let ext_md = render_statement_markdown(&ext_stmt);
+    assert!(!ext_md.contains("Unconditional guarantee"), "{ext_md}");
+    assert!(ext_md.contains("Qualified UB-freedom guarantee (external contracts)"), "{ext_md}");
+
+    let mut gap_stmt = clean_stmt.clone();
+    gap_stmt.assumptions.disclosed_gaps = vec!["unbridgedSemantics(mir_profile_v2)".into()];
+    let gap_md = render_statement_markdown(&gap_stmt);
+    assert!(!gap_md.contains("Unconditional guarantee"), "{gap_md}");
+    assert!(gap_md.contains("Qualified UB-freedom guarantee (disclosed gaps)"), "{gap_md}");
+
+    // 1c. `diff_statements` detects changes to `Hints`-namespace declarations
+    //     because `claim.lean_names` retains all declarations.
+    let mut diff_head = clean_stmt.clone();
+    diff_head.claim.lean_names.push("Pkg.Hints.added_lemma".into());
+    let diff = diff_statements_unverified(&clean_stmt, &diff_head);
+    assert!(
+        diff.changes.iter().any(|c| c.field == "claim.lean_names"),
+        "expected diff_statements to detect Hints decl addition: {:?}",
+        diff.changes
+    );
+
+    // 2. Bounded horizon or taint/sorryAx must never render
+    //    `Unconditional guarantee`.
+    let mut bounded_stmt = clean_stmt.clone();
+    bounded_stmt.claim.horizon = Some(anneal_statement::HorizonRecord::Bounded { k: 8 });
+    let bounded_md = render_statement_markdown(&bounded_stmt);
+    assert!(!bounded_md.contains("Unconditional guarantee"), "{bounded_md}");
+    assert!(
+        bounded_md.contains("Qualified UB-freedom guarantee (bounded horizon k=8)"),
+        "{bounded_md}"
+    );
+
+    let mut sorry_stmt = clean_stmt.clone();
+    sorry_stmt.tainted = true;
+    sorry_stmt.scrutiny = ScrutinyLevel::SorryDependent;
+    let sorry_md = render_statement_markdown(&sorry_stmt);
+    assert!(!sorry_md.contains("Unconditional guarantee"), "{sorry_md}");
+    assert!(sorry_md.contains("Qualified UB-freedom guarantee (sorry-dependent)"), "{sorry_md}");
+
+    // 3. `match ... | _ => True` precondition must not be dropped as trivial,
+    //    and `no_unwind == false` reports only `terminates without aborting` in
+    //    envelope-verified effects while keeping `max_steps` non-normative.
+    let mut match_pre_stmt = clean_stmt.clone();
+    match_pre_stmt.claim.expanded_contracts[0].behavior_pre =
+        Some("match x with | 0 => False | _ => True".into());
+    match_pre_stmt.claim.expanded_contracts[0].post_return = None;
+    match_pre_stmt.claim.expanded_contracts[0].no_unwind = false;
+    let match_md = render_statement_markdown(&match_pre_stmt);
+    assert!(
+        match_md.contains(
+            "When the `Spec.lean` behavioral precondition holds, terminates without aborting."
+        ) && match_md.contains(
+            "Recorded non-normative clause (NOT live-verified against `Spec.lean`):** Recorded precondition `match x with | 0 => False | _ => True` (recorded step bound: `16` steps)."
+        ),
+        "match precondition / non-no_unwind max_steps mismatch:\n{match_md}"
+    );
+}
+
+#[test]
+fn normative_envelope_is_unsafe_overrides_non_normative_false() {
+    let td = TempDir::new("normative_unsafe_precedence");
+    let rust_src = r#"
+#[cfg_attr(anneal, anneal::spec(total))]
+pub unsafe fn raw_op(x: u32) -> u32 { x }
+"#;
+    let fx = write_synthetic_envelope_fixture(
+        td.path(),
+        &FixtureOpts { rust_src, ..Default::default() },
+    );
+
+    let mut golden: Value =
+        serde_json::from_str(&fs::read_to_string(&fx.spec_closure).unwrap()).unwrap();
+    golden["envelope_summary"]["entries"] = json!([{
+        "identity": "rust-path-v1::raw_op",
+        "is_unsafe": true,
+        "terminates": true,
+        "no_unwind": true,
+        "no_abort": true,
+        "require_inhabited": true
+    }]);
+    // Adversarial non-normative `is_unsafe: false` with null `safety_pre`
+    // must not downgrade the normative `is_unsafe: true`.
+    golden["non_normative_context"]["expanded_contracts"] = json!([{
+        "identity": "rust-path-v1::raw_op",
+        "is_unsafe": false,
+        "signature": null,
+        "safety_pre": null,
+        "behavior_pre": null,
+        "post_return": null,
+        "max_steps": null,
+        "effects": { "terminates": true, "no_unwind": true, "no_abort": true },
+        "require_inhabited": true
+    }]);
+    let golden_bytes = serde_json::to_vec_pretty(&golden).unwrap();
+    let golden_sha = sha256_hex(&golden_bytes);
+    fs::write(&fx.spec_closure, &golden_bytes).unwrap();
+
+    let mut raw: Value = serde_json::from_str(&fs::read_to_string(&fx.receipt).unwrap()).unwrap();
+    let mut insp: Value =
+        serde_json::from_str(&fs::read_to_string(&fx.inspect_json).unwrap()).unwrap();
+    raw["spec_closure_sha256"] = json!(golden_sha);
+    raw["audit"]["specificationEnvelope"] = golden["envelope_summary"].clone();
+    insp["receipt"]["spec_closure_sha256"] = json!(golden_sha);
+    insp["receipt"]["specification_envelope"] = golden["envelope_summary"].clone();
+    let raw_bytes = serde_json::to_vec_pretty(&raw).unwrap();
+    insp["receipt_sha256"] = json!(sha256_hex(&raw_bytes));
+    fs::write(&fx.receipt, &raw_bytes).unwrap();
+    fs::write(&fx.inspect_json, serde_json::to_vec_pretty(&insp).unwrap()).unwrap();
+
+    let stmt = build_statement(&RenderInputs {
+        receipt_path: fx.receipt,
+        inspect_json_path: Some(fx.inspect_json),
+        cargo_anneal_bin: None,
+        artifacts_dir: None,
+        source_root: Some(fx.source_root),
+        spec_closure_path: Some(fx.spec_closure),
+        spec_lean_path: None,
+        capture_json_path: Some(fx.capture_json),
+        root_manifest_path: Some(fx.root_manifest),
+        profile_card_path: None,
+    })
+    .expect("statement builds cleanly");
+
+    assert_eq!(stmt.claim.expanded_contracts[0].is_unsafe, Some(true));
+    assert_eq!(stmt.claim.expanded_contracts[0].normative_verified, Some(true));
+    let md = render_statement_markdown(&stmt);
+    assert!(!md.contains("Free of undefined behavior on all valid inputs"), "{md}");
+    assert!(md.contains("Caller safety precondition"), "{md}");
+}
+
+#[test]
+fn non_normative_spoofing_partial_effects_qualifications_and_guillemet_hints() {
+    let td = TempDir::new("sec73_r2_hardening");
+    let rust_src = r#"
+#[cfg_attr(anneal, anneal::spec(may_diverge, may_unwind, requires(x > 0u32), ensures(|r| r == x)))]
+pub fn partial_safe(x: u32) -> u32 { x }
+"#;
+    let fx = write_synthetic_envelope_fixture(
+        td.path(),
+        &FixtureOpts { rust_src, ..Default::default() },
+    );
+
+    // 1. Adversarial `non_normative_context.expanded_contracts` spoofs
+    //    `effects` (`terminates/no_unwind/no_abort: true`) for `partial_safe`
+    //    even though the normative envelope records `false`, AND injects an
+    //    unverified `rust-path-v1::spoofed_safe` identity absent from the
+    //    normative envelope.
+    let mut golden: Value =
+        serde_json::from_str(&fs::read_to_string(&fx.spec_closure).unwrap()).unwrap();
+    golden["envelope_summary"]["entries"] = json!([{
+        "identity": "rust-path-v1::partial_safe",
+        "is_unsafe": false,
+        "terminates": false,
+        "no_unwind": false,
+        "no_abort": false,
+        "require_inhabited": true
+    }]);
+    golden["non_normative_context"]["expanded_contracts"] = json!([
+        {
+            "identity": "rust-path-v1::partial_safe",
+            "is_unsafe": false,
+            "signature": "fn partial_safe(x: u32) -> u32",
+            "safety_pre": null,
+            "behavior_pre": "x > 0",
+            "post_return": "ret == x",
+            "max_steps": "16",
+            "effects": { "terminates": true, "no_unwind": true, "no_abort": true },
+            "require_inhabited": true
+        },
+        {
+            "identity": "rust-path-v1::spoofed_safe",
+            "is_unsafe": false,
+            "signature": "fn spoofed_safe() -> ()",
+            "safety_pre": null,
+            "behavior_pre": null,
+            "post_return": "ret == ()",
+            "max_steps": null,
+            "effects": { "terminates": true, "no_unwind": true, "no_abort": true },
+            "require_inhabited": true
+        }
+    ]);
+    let golden_bytes = serde_json::to_vec_pretty(&golden).unwrap();
+    let golden_sha = sha256_hex(&golden_bytes);
+    fs::write(&fx.spec_closure, &golden_bytes).unwrap();
+
+    // 2. `--spec-lean` with guillemet-escaped `namespace «Hints»` and
+    //    `namespace Pkg.«Hints»` must filter out internal hint decls while
+    //    preserving `Pkg.public_spec` after `end «Hints»`.
+    let spec_lean_path = td.path().join("Spec.lean");
+    fs::write(
+        &spec_lean_path,
+        "\
+namespace «Hints»
+def hidden_cut_1 : Prop := True
+end «Hints»
+namespace Pkg.«Hints»
+def hidden_cut_2 : Prop := True
+end «Hints»
+def public_spec : Prop := True
+end Pkg
+",
+    )
+    .unwrap();
+
+    let mut raw: Value = serde_json::from_str(&fs::read_to_string(&fx.receipt).unwrap()).unwrap();
+    let mut insp: Value =
+        serde_json::from_str(&fs::read_to_string(&fx.inspect_json).unwrap()).unwrap();
+    raw["spec_closure_sha256"] = json!(golden_sha);
+    raw["audit"]["specificationEnvelope"] = golden["envelope_summary"].clone();
+    insp["receipt"]["spec_closure_sha256"] = json!(golden_sha);
+    insp["receipt"]["specification_envelope"] = golden["envelope_summary"].clone();
+    let raw_bytes = serde_json::to_vec_pretty(&raw).unwrap();
+    insp["receipt_sha256"] = json!(sha256_hex(&raw_bytes));
+    fs::write(&fx.receipt, &raw_bytes).unwrap();
+    fs::write(&fx.inspect_json, serde_json::to_vec_pretty(&insp).unwrap()).unwrap();
+
+    let stmt = build_statement(&RenderInputs {
+        receipt_path: fx.receipt,
+        inspect_json_path: Some(fx.inspect_json),
+        cargo_anneal_bin: None,
+        artifacts_dir: None,
+        source_root: Some(fx.source_root),
+        spec_closure_path: Some(fx.spec_closure),
+        spec_lean_path: Some(spec_lean_path),
+        capture_json_path: Some(fx.capture_json),
+        root_manifest_path: Some(fx.root_manifest),
+        profile_card_path: None,
+    })
+    .expect("statement builds cleanly");
+
+    // Normative envelope authority clamps spoofed effects and `max_steps` on
+    // `partial_safe`.
+    let partial = &stmt.claim.expanded_contracts[0];
+    assert_eq!(partial.identity, "rust-path-v1::partial_safe");
+    assert_eq!(partial.normative_verified, Some(true));
+    assert!(!partial.terminates && !partial.no_unwind && !partial.no_abort);
+    assert_eq!(partial.max_steps, None);
+
+    // Injected identity absent from normative envelope fails closed.
+    let spoofed = &stmt.claim.expanded_contracts[1];
+    assert_eq!(spoofed.identity, "rust-path-v1::spoofed_safe");
+    assert_eq!(spoofed.normative_verified, Some(false));
+    assert_eq!(spoofed.is_unsafe, None);
+    assert!(!spoofed.terminates && !spoofed.no_unwind && !spoofed.no_abort);
+
+    // Guillemet `«Hints»` namespace declarations are preserved in
+    // `claim.lean_names` (for statement completeness and diffs) while rendered
+    // separately from primary spec declarations; `Pkg.public_spec` after
+    // `end «Hints»` is preserved as a primary spec declaration.
+    assert!(
+        stmt.claim.lean_names.iter().any(|n| n == "«Hints».hidden_cut_1"),
+        "expected «Hints».hidden_cut_1 preserved in lean_names: {:?}",
+        stmt.claim.lean_names
+    );
+    assert!(
+        stmt.claim.lean_names.iter().any(|n| n == "Pkg.«Hints».hidden_cut_2"),
+        "expected Pkg.«Hints».hidden_cut_2 preserved in lean_names: {:?}",
+        stmt.claim.lean_names
+    );
+    assert!(
+        stmt.claim.lean_names.iter().any(|n| n == "Pkg.public_spec"),
+        "expected Pkg.public_spec after end «Hints»: {:?}",
+        stmt.claim.lean_names
+    );
+
+    let md = render_statement_markdown(&stmt);
+    let primary_line = md
+        .lines()
+        .find(|l| l.starts_with("**Lean specification declarations**"))
+        .expect("missing Lean specification declarations line");
+    assert!(primary_line.contains("`Pkg.public_spec`"), "{primary_line}");
+    assert!(
+        !primary_line.contains("hidden_cut"),
+        "guillemet Hints leaked into primary: {primary_line}"
+    );
+    let hints_line = md
+        .lines()
+        .find(|l| l.starts_with("**Hints-namespace Lean declarations (not API guarantees)**"))
+        .expect("missing Hints-namespace line");
+    assert!(hints_line.contains("`«Hints».hidden_cut_1`"), "{hints_line}");
+    assert!(hints_line.contains("`Pkg.«Hints».hidden_cut_2`"), "{hints_line}");
+    // Partial effects never claim unconditional `returns satisfying`, and
+    // non-normative clause text carries the explicit NOT-live-verified caveat.
+    assert!(
+        md.contains(
+            "Recorded non-normative clause (NOT live-verified against `Spec.lean`):** When `x > 0` holds, recorded postcondition `ret == x`."
+        ),
+        "partial post_return rendering mismatch:\n{md}"
+    );
+    assert!(!md.contains("returns satisfying `ret == x`"), "{md}");
+    // Injected unverified identity renders explicit unverified notice.
+    assert!(
+        md.contains("- `rust-path-v1::spoofed_safe`:\n  - **Unverified non-normative entry:**"),
+        "unverified entry notice missing:\n{md}"
+    );
+
+    // Verify `may_diverge`, `may_unwind`, and `may_abort` report only the
+    // envelope effect flags gated on `Spec.lean` behavioral precondition and
+    // never overstate `returns satisfying`.
+    for (terminates, no_unwind, no_abort, expected_effects) in [
+        (
+            false,
+            true,
+            true,
+            "When the `Spec.lean` behavioral precondition holds, without panicking.",
+        ),
+        (
+            true,
+            false,
+            true,
+            "When the `Spec.lean` behavioral precondition holds, terminates without aborting.",
+        ),
+        (
+            true,
+            true,
+            false,
+            "When the `Spec.lean` behavioral precondition holds, terminates without unwinding.",
+        ),
+    ] {
+        let mut s = stmt.clone();
+        s.claim.expanded_contracts.truncate(1);
+        s.claim.expanded_contracts[0].terminates = terminates;
+        s.claim.expanded_contracts[0].no_unwind = no_unwind;
+        s.claim.expanded_contracts[0].no_abort = no_abort;
+        let rendered = render_statement_markdown(&s);
+        assert!(
+            rendered.contains(expected_effects),
+            "missing `{expected_effects}` in:\n{rendered}"
+        );
+        assert!(!rendered.contains("returns satisfying `ret == x`"), "{rendered}");
+    }
+
+    // Verify `deferred` obligations, `refutations`, and bounded-horizon dedup
+    // in `scope_qualification`.
+    let mut deferred_stmt = stmt.clone();
+    deferred_stmt.claim.expanded_contracts.truncate(1);
+    deferred_stmt.claim.qualification_tags.clear();
+    deferred_stmt.assumptions.disclosed_gaps.clear();
+    deferred_stmt.assumptions.deferred = vec!["pending_lemma".into()];
+    let deferred_md = render_statement_markdown(&deferred_stmt);
+    assert!(!deferred_md.contains("Unconditional guarantee"), "{deferred_md}");
+    assert!(
+        deferred_md.contains("Qualified UB-freedom guarantee (deferred obligations)"),
+        "{deferred_md}"
+    );
+
+    let mut refuted_stmt = stmt.clone();
+    refuted_stmt.claim.expanded_contracts.truncate(1);
+    refuted_stmt.claim.qualification_tags.clear();
+    refuted_stmt.assumptions.disclosed_gaps.clear();
+    refuted_stmt.non_vacuity.refutations = vec!["vacuous_entry".into()];
+    let refuted_md = render_statement_markdown(&refuted_stmt);
+    assert!(!refuted_md.contains("Unconditional guarantee"), "{refuted_md}");
+    assert!(
+        refuted_md.contains("Qualified UB-freedom guarantee (envelope refutations)"),
+        "{refuted_md}"
+    );
+
+    let mut horizon_stmt = stmt.clone();
+    horizon_stmt.claim.expanded_contracts.truncate(1);
+    horizon_stmt.assumptions.disclosed_gaps.clear();
+    horizon_stmt.claim.horizon = Some(anneal_statement::HorizonRecord::Bounded { k: 8 });
+    horizon_stmt.claim.qualification_tags =
+        vec!["horizon=bounded(8)".into(), "experimental".into()];
+    let horizon_md = render_statement_markdown(&horizon_stmt);
+    assert!(
+        horizon_md.contains("Qualified UB-freedom guarantee (bounded horizon k=8, `experimental`)"),
+        "expected deduplicated horizon qualifier:\n{horizon_md}"
+    );
+    assert!(
+        !horizon_md.contains("bounded horizon k=8, `horizon=bounded(8)`"),
+        "duplicate horizon qualifier leaked:\n{horizon_md}"
+    );
+
+    // Direct renderer guard: even if `max_steps` is set alongside
+    // `terminates = false`, `render_behavioral_clause` must never claim
+    // unconditional return or step-bounded termination.
+    let mut nonterm_steps = stmt.clone();
+    nonterm_steps.claim.expanded_contracts.truncate(1);
+    nonterm_steps.claim.expanded_contracts[0].terminates = false;
+    nonterm_steps.claim.expanded_contracts[0].no_unwind = true;
+    nonterm_steps.claim.expanded_contracts[0].no_abort = true;
+    nonterm_steps.claim.expanded_contracts[0].max_steps = Some("16".into());
+    let nonterm_md = render_statement_markdown(&nonterm_steps);
+    assert!(
+        nonterm_md.contains(
+            "When the `Spec.lean` behavioral precondition holds, without panicking."
+        ) && nonterm_md.contains(
+            "Recorded non-normative clause (NOT live-verified against `Spec.lean`):** When `x > 0` holds, recorded postcondition `ret == x`."
+        ),
+        "non-terminating max_steps overstated return:\n{nonterm_md}"
+    );
+    assert!(!nonterm_md.contains("step bound"), "{nonterm_md}");
+    assert!(!nonterm_md.contains("within `16` steps"), "{nonterm_md}");
+
+    // Unbound `--spec-closure` on a receipt with `specification_envelope` (no
+    // `spec_closure_sha256`) must NEVER stamp `normative_verified: Some(true)`
+    // or verified effects in JSON output.
+    let unbound_dir = td.path().join("unbound_closure");
+    let ufx = write_synthetic_envelope_fixture(
+        &unbound_dir,
+        &FixtureOpts { rust_src, ..Default::default() },
+    );
+    let mut u_raw: Value =
+        serde_json::from_str(&fs::read_to_string(&ufx.receipt).unwrap()).unwrap();
+    let mut u_insp: Value =
+        serde_json::from_str(&fs::read_to_string(&ufx.inspect_json).unwrap()).unwrap();
+    u_raw.as_object_mut().unwrap().remove("spec_closure_sha256");
+    u_insp["receipt"].as_object_mut().unwrap().remove("spec_closure_sha256");
+    u_raw["audit"]["specificationEnvelope"]["entries"] = json!([{
+        "identity": "rust-path-v1::partial_safe",
+        "is_unsafe": false,
+        "terminates": true,
+        "no_unwind": true,
+        "no_abort": true,
+        "require_inhabited": true
+    }]);
+    u_insp["receipt"]["specification_envelope"] = u_raw["audit"]["specificationEnvelope"].clone();
+    let u_raw_bytes = serde_json::to_vec_pretty(&u_raw).unwrap();
+    u_insp["receipt_sha256"] = json!(sha256_hex(&u_raw_bytes));
+    fs::write(&ufx.receipt, &u_raw_bytes).unwrap();
+    fs::write(&ufx.inspect_json, serde_json::to_vec_pretty(&u_insp).unwrap()).unwrap();
+    fs::write(&ufx.spec_closure, &golden_bytes).unwrap();
+
+    let u_stmt = build_statement(&RenderInputs {
+        receipt_path: ufx.receipt,
+        inspect_json_path: Some(ufx.inspect_json),
+        cargo_anneal_bin: None,
+        artifacts_dir: None,
+        source_root: None,
+        spec_closure_path: Some(ufx.spec_closure),
+        spec_lean_path: None,
+        capture_json_path: None,
+        root_manifest_path: None,
+        profile_card_path: None,
+    })
+    .expect("unbound sidecar statement builds");
+    assert_eq!(
+        u_stmt.field_provenance.get("claim.expanded_contracts"),
+        Some(&ProvenanceLabel::SidecarUnbound)
+    );
+    assert_eq!(u_stmt.claim.expanded_contracts[0].normative_verified, Some(false));
+    assert_eq!(u_stmt.claim.expanded_contracts[0].is_unsafe, None);
+    assert!(!u_stmt.claim.expanded_contracts[0].terminates);
+    assert_eq!(u_stmt.claim.expanded_contracts[0].max_steps, None);
+    let u_md = render_statement_markdown(&u_stmt);
+    assert!(u_md.contains("Unverified non-normative entry"), "{u_md}");
+    assert!(!u_md.contains("Free of undefined behavior on all valid inputs"), "{u_md}");
+
+    // Bound envelope entry omitting normative `is_unsafe` (`None`) must NOT be
+    // promoted to safe `Some(false)` by unchecked `non_normative_context`
+    // `is_unsafe: false` or `signature: "fn ..."`.
+    let no_unsafe_dir = td.path().join("omitted_is_unsafe");
+    let nfx = write_synthetic_envelope_fixture(
+        &no_unsafe_dir,
+        &FixtureOpts { rust_src, ..Default::default() },
+    );
+    let mut n_golden: Value =
+        serde_json::from_str(&fs::read_to_string(&nfx.spec_closure).unwrap()).unwrap();
+    n_golden["envelope_summary"]["entries"] = json!([
+        {
+            "identity": "rust-path-v1::partial_safe",
+            "terminates": true,
+            "no_unwind": true,
+            "no_abort": true,
+            "require_inhabited": true
+        },
+        {
+            "identity": "rust-path-v1::partial_safe",
+            "is_unsafe": false,
+            "terminates": true,
+            "no_unwind": true,
+            "no_abort": true,
+            "require_inhabited": true
+        }
+    ]);
+    n_golden["non_normative_context"]["expanded_contracts"] = json!([{
+        "identity": "rust-path-v1::partial_safe",
+        "is_unsafe": false,
+        "signature": "fn partial_safe(x: u32) -> u32",
+        "safety_pre": null,
+        "behavior_pre": "x > 0",
+        "post_return": "ret == x",
+        "max_steps": null,
+        "effects": { "terminates": true, "no_unwind": true, "no_abort": true },
+        "require_inhabited": true
+    }]);
+    let n_golden_bytes = serde_json::to_vec_pretty(&n_golden).unwrap();
+    let n_golden_sha = sha256_hex(&n_golden_bytes);
+    fs::write(&nfx.spec_closure, &n_golden_bytes).unwrap();
+    let mut n_raw: Value =
+        serde_json::from_str(&fs::read_to_string(&nfx.receipt).unwrap()).unwrap();
+    let mut n_insp: Value =
+        serde_json::from_str(&fs::read_to_string(&nfx.inspect_json).unwrap()).unwrap();
+    n_raw["spec_closure_sha256"] = json!(n_golden_sha);
+    n_raw["audit"].as_object_mut().unwrap().remove("specificationEnvelope");
+    n_insp["receipt"]["spec_closure_sha256"] = json!(n_golden_sha);
+    n_insp["receipt"].as_object_mut().unwrap().remove("specification_envelope");
+    let n_raw_bytes = serde_json::to_vec_pretty(&n_raw).unwrap();
+    n_insp["receipt_sha256"] = json!(sha256_hex(&n_raw_bytes));
+    fs::write(&nfx.receipt, &n_raw_bytes).unwrap();
+    fs::write(&nfx.inspect_json, serde_json::to_vec_pretty(&n_insp).unwrap()).unwrap();
+
+    let n_stmt = build_statement(&RenderInputs {
+        receipt_path: nfx.receipt,
+        inspect_json_path: Some(nfx.inspect_json),
+        cargo_anneal_bin: None,
+        artifacts_dir: None,
+        source_root: None,
+        spec_closure_path: Some(nfx.spec_closure),
+        spec_lean_path: None,
+        capture_json_path: None,
+        root_manifest_path: None,
+        profile_card_path: None,
+    })
+    .expect("omitted is_unsafe statement builds");
+    assert_eq!(n_stmt.claim.expanded_contracts[0].normative_verified, Some(true));
+    assert_eq!(n_stmt.claim.expanded_contracts[0].is_unsafe, None);
+    let n_md = render_statement_markdown(&n_stmt);
+    assert!(!n_md.contains("Free of undefined behavior on all valid inputs"), "{n_md}");
+
+    // Deserialized/in-memory `ExpandedContract` omitting `normative_verified`
+    // (`None`) must fail closed as unverified and never assert UB-freedom,
+    // step bounds, or effect guarantees.
+    let mut missing_norm = stmt.clone();
+    missing_norm.claim.expanded_contracts.truncate(1);
+    missing_norm.claim.expanded_contracts[0].normative_verified = None;
+    missing_norm.claim.expanded_contracts[0].is_unsafe = Some(false);
+    missing_norm.claim.expanded_contracts[0].terminates = true;
+    missing_norm.claim.expanded_contracts[0].no_unwind = true;
+    missing_norm.claim.expanded_contracts[0].no_abort = true;
+    missing_norm.claim.expanded_contracts[0].max_steps = Some("16".into());
+    let missing_norm_md = render_statement_markdown(&missing_norm);
+    assert!(missing_norm_md.contains("Unverified non-normative entry"), "{missing_norm_md}");
+    assert!(
+        missing_norm_md.contains(
+            "Recorded non-normative clause (NOT live-verified against `Spec.lean`):** When `x > 0` holds, recorded postcondition `ret == x`."
+        ),
+        "{missing_norm_md}"
+    );
+    for forbidden in [
+        "Free of undefined behavior on all valid inputs",
+        "within `16` steps",
+        "without panicking",
+        "terminating",
+        "returns satisfying",
+    ] {
+        assert!(
+            !missing_norm_md.contains(forbidden),
+            "unverified contract leaked `{forbidden}`:\n{missing_norm_md}"
+        );
+    }
+
+    // Under `panic == "abort"` with `no_abort == false`, `Plain-English
+    // contract scope` must withhold `terminates`/`terminating`/`within ...
+    // steps` just like `claim.kinds` withholds `termination`.
+    let abort_dir = td.path().join("panic_abort_may_abort");
+    let afx = write_synthetic_envelope_fixture(
+        &abort_dir,
+        &FixtureOpts { rust_src, no_abort: false, ..Default::default() },
+    );
+    let mut a_golden: Value =
+        serde_json::from_str(&fs::read_to_string(&afx.spec_closure).unwrap()).unwrap();
+    a_golden["envelope_summary"]["has_step_bounds"] = json!(true);
+    a_golden["envelope_summary"]["entries"] = json!([{
+        "identity": "rust-path-v1::partial_safe",
+        "is_unsafe": false,
+        "terminates": true,
+        "no_unwind": true,
+        "no_abort": false,
+        "require_inhabited": true
+    }]);
+    a_golden["non_normative_context"]["expanded_contracts"] = json!([{
+        "identity": "rust-path-v1::partial_safe",
+        "is_unsafe": false,
+        "signature": "fn partial_safe(x: u32) -> u32",
+        "safety_pre": null,
+        "behavior_pre": "x > 0",
+        "post_return": "ret == x",
+        "max_steps": "16",
+        "effects": { "terminates": true, "no_unwind": true, "no_abort": false },
+        "require_inhabited": true
+    }]);
+    let a_golden_bytes = serde_json::to_vec_pretty(&a_golden).unwrap();
+    let a_golden_sha = sha256_hex(&a_golden_bytes);
+    fs::write(&afx.spec_closure, &a_golden_bytes).unwrap();
+    let mut a_raw: Value =
+        serde_json::from_str(&fs::read_to_string(&afx.receipt).unwrap()).unwrap();
+    let mut a_insp: Value =
+        serde_json::from_str(&fs::read_to_string(&afx.inspect_json).unwrap()).unwrap();
+    a_raw["configuration"]["panic"] = json!("abort");
+    a_raw["spec_closure_sha256"] = json!(a_golden_sha);
+    a_raw["audit"]["specificationEnvelope"] = a_golden["envelope_summary"].clone();
+    a_insp["receipt"]["panic"] = json!("abort");
+    a_insp["receipt"]["spec_closure_sha256"] = json!(a_golden_sha);
+    a_insp["receipt"]["specification_envelope"] = a_golden["envelope_summary"].clone();
+    let a_raw_bytes = serde_json::to_vec_pretty(&a_raw).unwrap();
+    a_insp["receipt_sha256"] = json!(sha256_hex(&a_raw_bytes));
+    fs::write(&afx.receipt, &a_raw_bytes).unwrap();
+    fs::write(&afx.inspect_json, serde_json::to_vec_pretty(&a_insp).unwrap()).unwrap();
+
+    let a_stmt = build_statement(&RenderInputs {
+        receipt_path: afx.receipt,
+        inspect_json_path: Some(afx.inspect_json),
+        cargo_anneal_bin: None,
+        artifacts_dir: None,
+        source_root: None,
+        spec_closure_path: Some(afx.spec_closure),
+        spec_lean_path: None,
+        capture_json_path: None,
+        root_manifest_path: None,
+        profile_card_path: None,
+    })
+    .expect("panic=abort may_abort statement builds");
+    assert!(!a_stmt.claim.kinds.iter().any(|k| k.starts_with("termination")));
+    assert!(!a_stmt.claim.expanded_contracts[0].terminates);
+    assert_eq!(a_stmt.claim.expanded_contracts[0].max_steps, None);
+    let a_md = render_statement_markdown(&a_stmt);
+    assert!(
+        a_md.contains("When the `Spec.lean` behavioral precondition holds, without unwinding.")
+            && a_md.contains(
+                "Recorded non-normative clause (NOT live-verified against `Spec.lean`):** When `x > 0` holds, recorded postcondition `ret == x`."
+            )
+            && !a_md.contains("terminates")
+            && !a_md.contains("step bound"),
+        "panic=abort may_abort scope mismatch:\n{a_md}"
+    );
+    for forbidden in ["terminating", "terminates", "within `16` steps", "returns satisfying"] {
+        assert!(
+            !a_md.contains(forbidden),
+            "panic=abort may_abort overstated `{forbidden}`:\n{a_md}"
+        );
+    }
+
+    // Qualification tags alone (e.g. `correspondence=inapplicable`) must block
+    // the bare `Unconditional guarantee` label and render a qualified
+    // UB-freedom line instead.
+    let mut q_stmt = a_stmt.clone();
+    q_stmt.tainted = false;
+    q_stmt.assumptions.deferred.clear();
+    q_stmt.assumptions.assumed_stubs.clear();
+    q_stmt.assumptions.external_contracts.clear();
+    q_stmt.assumptions.disclosed_gaps.clear();
+    q_stmt.non_vacuity.refutations.clear();
+    q_stmt.claim.horizon = None;
+    q_stmt.claim.qualification_tags = vec!["correspondence=inapplicable".to_owned()];
+    let q_md = render_statement_markdown(&q_stmt);
+    assert!(
+        q_md.contains("**Qualified UB-freedom guarantee (`correspondence=inapplicable`):** Free of undefined behavior on all valid inputs within the recorded qualifications."),
+        "qualification_tags must block Unconditional guarantee:\n{q_md}"
+    );
+    assert!(
+        !q_md.contains("Unconditional guarantee"),
+        "must not render contradictory Unconditional guarantee with qualification_tags:\n{q_md}"
+    );
+
+    // Reclassifying a Lean declaration into `claim.hint_lean_names` without
+    // changing `claim.lean_names` must still emit a diff entry.
+    let mut hint_head = q_stmt.clone();
+    hint_head.claim.hint_lean_names.push("Specs.Hints.helper_lemma".to_owned());
+    let hint_diff = diff_statements_unverified(&q_stmt, &hint_head);
+    assert!(
+        hint_diff.changes.iter().any(|c| c.field == "claim.hint_lean_names"),
+        "expected diff entry for claim.hint_lean_names, got: {:?}",
+        hint_diff.changes
+    );
+
+    // An unbound `spec-surface.golden.json` (`SidecarUnbound`) must NOT
+    // reclassify receipt-recorded primary specification declarations into
+    // `claim.hint_lean_names` via a forged `"module": "Hints"` entry.
+    let unbound_dir = td.path().join("unbound_sidecar_hint_guard");
+    let fx_unbound = write_synthetic_envelope_fixture(
+        &unbound_dir,
+        &FixtureOpts { rust_src, ..Default::default() },
+    );
+    let mut raw_u: Value =
+        serde_json::from_str(&fs::read_to_string(&fx_unbound.receipt).unwrap()).unwrap();
+    let mut insp_u: Value =
+        serde_json::from_str(&fs::read_to_string(&fx_unbound.inspect_json).unwrap()).unwrap();
+    let rec_decls = json!([
+        { "module": "Spec", "name": "Spec.invariant", "kind": "def" }
+    ]);
+    raw_u.as_object_mut().unwrap().remove("spec_closure_sha256");
+    raw_u["audit"]["specificationUserDecls"] = rec_decls.clone();
+    insp_u["receipt"].as_object_mut().unwrap().remove("spec_closure_sha256");
+    insp_u["receipt"]["specification_user_decls"] = rec_decls;
+    let raw_u_bytes = serde_json::to_vec_pretty(&raw_u).unwrap();
+    insp_u["receipt_sha256"] = json!(sha256_hex(&raw_u_bytes));
+    fs::write(&fx_unbound.receipt, &raw_u_bytes).unwrap();
+    fs::write(&fx_unbound.inspect_json, serde_json::to_vec_pretty(&insp_u).unwrap()).unwrap();
+
+    let mut forged_golden: Value =
+        serde_json::from_str(&fs::read_to_string(&fx_unbound.spec_closure).unwrap()).unwrap();
+    forged_golden["user_declarations"] = json!([
+        { "module": "Hints", "name": "Spec.invariant", "kind": "def" },
+        { "module": "Hints", "name": "Other.unverified_decl", "kind": "def" },
+        { "module": "Hints", "name": "Hints.actual_hint", "kind": "def" }
+    ]);
+    fs::write(&fx_unbound.spec_closure, serde_json::to_vec_pretty(&forged_golden).unwrap())
+        .unwrap();
+
+    let unbound_stmt = build_statement(&RenderInputs {
+        receipt_path: fx_unbound.receipt.clone(),
+        inspect_json_path: Some(fx_unbound.inspect_json.clone()),
+        cargo_anneal_bin: None,
+        artifacts_dir: None,
+        source_root: None,
+        spec_closure_path: Some(fx_unbound.spec_closure.clone()),
+        spec_lean_path: None,
+        capture_json_path: None,
+        root_manifest_path: None,
+        profile_card_path: None,
+    })
+    .unwrap();
+    assert!(
+        !unbound_stmt.claim.hint_lean_names.iter().any(|n| n == "Spec.invariant"),
+        "unbound sidecar must not demote receipt-recorded primary decl Spec.invariant: {:?}",
+        unbound_stmt.claim.hint_lean_names
+    );
+    assert!(
+        !unbound_stmt.claim.hint_lean_names.iter().any(|n| n == "Other.unverified_decl"),
+        "unbound sidecar module field must not classify non-Hints name as hint: {:?}",
+        unbound_stmt.claim.hint_lean_names
+    );
+    assert!(
+        unbound_stmt.claim.hint_lean_names.iter().any(|n| n == "Hints.actual_hint"),
+        "genuine Hints.* name should still classify as hint: {:?}",
+        unbound_stmt.claim.hint_lean_names
+    );
+    let unbound_md = render_statement_markdown(&unbound_stmt);
+    assert!(
+        unbound_md.contains("`Spec.invariant`"),
+        "Spec.invariant must remain rendered in markdown:\n{unbound_md}"
+    );
+}

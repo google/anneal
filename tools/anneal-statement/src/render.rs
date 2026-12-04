@@ -11,9 +11,12 @@
 
 use std::fmt::Write as _;
 
-use crate::schema::{
-    DiffSeverity, HorizonRecord, InspectSource, ProvenanceLabel, ScrutinyLevel, StatementDiff,
-    VerificationStatement,
+use crate::{
+    inputs::{is_internal_proof_hint_decl, is_nontrivial_post_return},
+    schema::{
+        DiffSeverity, ExpandedContract, HorizonRecord, InspectSource, ProvenanceLabel,
+        ScrutinyLevel, StatementDiff, VerificationStatement,
+    },
 };
 
 fn sanitize_inline(s: &str) -> String {
@@ -439,18 +442,43 @@ pub fn render_statement_markdown(stmt: &VerificationStatement) -> String {
             );
         }
     }
-    if !stmt.claim.lean_names.is_empty() {
+    if !stmt.claim.expanded_contracts.is_empty() {
+        let env_basis = if stmt.inspect_source == InspectSource::Supplied {
+            "receipt-supplied — NOT live-verified"
+        } else {
+            "receipt-verified"
+        };
+        let _ = writeln!(out);
+        let _ = writeln!(
+            out,
+            "**Plain-English contract scope** {} *(envelope safety/effect flags are {env_basis}; clause text — `safety_pre`, `behavior_pre`, `post_return`, `max_steps` — is from `non_normative_context` and NOT live-verified against `Spec.lean`)*:",
+            prov_badge(stmt, "claim.expanded_contracts", ProvenanceLabel::SidecarBound)
+        );
+        for c in &stmt.claim.expanded_contracts {
+            render_plain_english_contract_scope(&mut out, stmt, c);
+        }
+    }
+    let (hint_lean_names, visible_lean_names): (Vec<&String>, Vec<&String>) =
+        stmt.claim.lean_names.iter().partition(|n| {
+            is_internal_proof_hint_decl(n)
+                || stmt.claim.hint_lean_names.iter().any(|h| h == n.as_str())
+        });
+    if !visible_lean_names.is_empty() {
         let _ = writeln!(out);
         let _ = writeln!(
             out,
             "**Lean specification declarations** {}: {}",
             prov_badge(stmt, "claim.lean_names", ProvenanceLabel::Receipt),
-            stmt.claim
-                .lean_names
-                .iter()
-                .map(|n| format_inline_code(n))
-                .collect::<Vec<_>>()
-                .join(", ")
+            visible_lean_names.iter().map(|n| format_inline_code(n)).collect::<Vec<_>>().join(", ")
+        );
+    }
+    if !hint_lean_names.is_empty() {
+        let _ = writeln!(out);
+        let _ = writeln!(
+            out,
+            "**Hints-namespace Lean declarations (not API guarantees)** {}: {}",
+            prov_badge(stmt, "claim.lean_names", ProvenanceLabel::Receipt),
+            hint_lean_names.iter().map(|n| format_inline_code(n)).collect::<Vec<_>>().join(", ")
         );
     }
     let _ = writeln!(out);
@@ -711,5 +739,314 @@ fn format_code_list(items: &[String], empty_label: &str) -> String {
         empty_label.to_owned()
     } else {
         items.iter().map(|s| format_inline_code(s)).collect::<Vec<_>>().join(", ")
+    }
+}
+
+/// Conservatively determines whether `c` describes an `unsafe fn`
+/// (`Some(true)`), a safe `fn` (`Some(false)`), or an item whose safety
+/// qualifier is unknown (`None`, failing closed without asserting
+/// unconditional UB-freedom).
+fn contract_is_unsafe(c: &ExpandedContract) -> Option<bool> {
+    if c.safety_pre.as_deref().is_some_and(is_nontrivial_post_return) {
+        return Some(true);
+    }
+    if let Some(is_u) = c.is_unsafe {
+        return Some(is_u);
+    }
+    // Unchecked `signature` text can only tighten an unknown safety qualifier
+    // toward `unsafe`, never assert safe UB-freedom without a normative
+    // `is_unsafe: false`.
+    match c.signature.as_deref().and_then(signature_is_unsafe) {
+        Some(true) => Some(true),
+        _ => None,
+    }
+}
+
+/// Scans leading Rust function qualifiers before `fn` (`pub(...)`, `const`,
+/// `async`, `default`, `extern "..."`, `unsafe`).
+fn signature_is_unsafe(sig: &str) -> Option<bool> {
+    let bytes = sig.as_bytes();
+    let len = bytes.len();
+    let mut i = 0usize;
+    let mut saw_unsafe = false;
+    while i < len {
+        while i < len && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i >= len {
+            break;
+        }
+        if !(bytes[i].is_ascii_alphabetic() || bytes[i] == b'_') {
+            return None;
+        }
+        let start = i;
+        while i < len && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+            i += 1;
+        }
+        let kw = &sig[start..i];
+        match kw {
+            "fn" => return Some(saw_unsafe),
+            "unsafe" => saw_unsafe = true,
+            "pub" => {
+                while i < len && bytes[i].is_ascii_whitespace() {
+                    i += 1;
+                }
+                if i < len && bytes[i] == b'(' {
+                    let mut depth = 0usize;
+                    while i < len {
+                        match bytes[i] {
+                            b'(' => depth += 1,
+                            b')' => {
+                                depth = depth.saturating_sub(1);
+                                i += 1;
+                                if depth == 0 {
+                                    break;
+                                }
+                                continue;
+                            }
+                            _ => {}
+                        }
+                        i += 1;
+                    }
+                }
+            }
+            "extern" => {
+                while i < len && bytes[i].is_ascii_whitespace() {
+                    i += 1;
+                }
+                if i < len && bytes[i] == b'"' {
+                    i += 1;
+                    while i < len && bytes[i] != b'"' {
+                        if bytes[i] == b'\\' {
+                            i += 1;
+                        }
+                        i += 1;
+                    }
+                    if i < len {
+                        i += 1;
+                    }
+                }
+            }
+            "const" | "async" | "default" => {}
+            _ => return None,
+        }
+    }
+    None
+}
+
+fn render_normative_effects(c: &ExpandedContract) -> Option<String> {
+    let mut parts: Vec<&'static str> = Vec::new();
+    if c.terminates {
+        parts.push("terminates");
+    }
+    match (c.no_unwind, c.no_abort) {
+        (true, true) => parts.push("without panicking"),
+        (true, false) => parts.push("without unwinding"),
+        (false, true) => parts.push("without aborting"),
+        (false, false) => {}
+    }
+    if parts.is_empty() { None } else { Some(parts.join(" ")) }
+}
+
+fn render_non_normative_clause(c: &ExpandedContract, include_step_bound: bool) -> Option<String> {
+    let beh_pre = c.behavior_pre.as_deref().filter(|s| is_nontrivial_post_return(s));
+    let raw_post = c.post_return.as_deref().filter(|s| is_nontrivial_post_return(s));
+    let step_bound = if include_step_bound {
+        c.terminates.then(|| c.max_steps.as_deref().filter(|ms| !ms.trim().is_empty())).flatten()
+    } else {
+        None
+    };
+    let step_suffix = step_bound
+        .map(|ms| format!(" (recorded step bound: {} steps)", format_inline_code(ms)))
+        .unwrap_or_default();
+    match (beh_pre, raw_post, step_bound) {
+        (Some(pre), Some(post), _) => Some(format!(
+            "When {} holds, recorded postcondition {}{step_suffix}.",
+            format_inline_code(pre),
+            format_inline_code(post)
+        )),
+        (Some(pre), None, _) => {
+            Some(format!("Recorded precondition {}{step_suffix}.", format_inline_code(pre)))
+        }
+        (None, Some(post), _) => {
+            Some(format!("Recorded postcondition {}{step_suffix}.", format_inline_code(post)))
+        }
+        (None, None, Some(ms)) => {
+            Some(format!("Recorded step bound: {} steps.", format_inline_code(ms)))
+        }
+        (None, None, None) => None,
+    }
+}
+
+/// Derives receipt-level qualification strings so plain-English contract scope
+/// lines never overstate bounded-horizon, tainted, sorry-dependent, deferred,
+/// refuted, or otherwise qualified receipts as unconditional guarantees.
+fn scope_qualification(stmt: &VerificationStatement) -> (bool, Option<String>) {
+    let mut parts: Vec<String> = Vec::new();
+    let mut blocks_unconditional = false;
+    let has_restricted_horizon =
+        stmt.claim.horizon.as_ref().is_some_and(HorizonRecord::is_restricted);
+    if let Some(h) = stmt.claim.horizon.as_ref().filter(|h| h.is_restricted()) {
+        blocks_unconditional = true;
+        match h {
+            HorizonRecord::Bounded { k } => parts.push(format!("bounded horizon k={k}")),
+            HorizonRecord::Unknown { raw_kind } => {
+                parts.push(format!("unknown horizon {}", format_inline_code(raw_kind)))
+            }
+            HorizonRecord::Unbounded => {}
+        }
+    }
+    if stmt.scrutiny == ScrutinyLevel::SorryDependent {
+        blocks_unconditional = true;
+        parts.push("sorry-dependent".to_owned());
+    } else if stmt.tainted {
+        blocks_unconditional = true;
+        parts.push("tainted".to_owned());
+    }
+    if !stmt.assumptions.deferred.is_empty() {
+        blocks_unconditional = true;
+        parts.push("deferred obligations".to_owned());
+    }
+    if !stmt.assumptions.assumed_stubs.is_empty() {
+        blocks_unconditional = true;
+        parts.push("assumed stubs".to_owned());
+    }
+    if !stmt.assumptions.external_contracts.is_empty() {
+        blocks_unconditional = true;
+        parts.push("external contracts".to_owned());
+    }
+    if !stmt.assumptions.disclosed_gaps.is_empty() {
+        blocks_unconditional = true;
+        parts.push("disclosed gaps".to_owned());
+    }
+    if !stmt.non_vacuity.refutations.is_empty() {
+        blocks_unconditional = true;
+        parts.push("envelope refutations".to_owned());
+    }
+    for tag in &stmt.claim.qualification_tags {
+        if has_restricted_horizon && tag.starts_with("horizon=") {
+            continue;
+        }
+        if tag != "horizon=unbounded" {
+            blocks_unconditional = true;
+        }
+        let rendered = format_inline_code(tag);
+        if !parts.iter().any(|p| p == &rendered) {
+            parts.push(rendered);
+        }
+    }
+    let summary = if parts.is_empty() { None } else { Some(parts.join(", ")) };
+    (blocks_unconditional, summary)
+}
+
+fn render_plain_english_contract_scope(
+    out: &mut String,
+    stmt: &VerificationStatement,
+    c: &ExpandedContract,
+) {
+    let _ = writeln!(out, "- {}:", format_inline_code(&c.identity));
+    let safety_pre = c.safety_pre.as_deref().filter(|s| is_nontrivial_post_return(s));
+    let (blocks_unconditional, qual_summary) = scope_qualification(stmt);
+    let qual_tag =
+        qual_summary.as_deref().map_or_else(String::new, |q| format!(" (qualified: {q})"));
+
+    let unverified = c.normative_verified != Some(true)
+        || stmt.field_provenance.get("claim.expanded_contracts")
+            == Some(&ProvenanceLabel::SidecarUnbound);
+    if unverified {
+        let _ = writeln!(
+            out,
+            "  - **Unverified non-normative entry:** Not backed by a receipt-verified specification envelope entry; no UB-freedom or effect guarantee is claimed here."
+        );
+        if let Some(safety) = safety_pre {
+            let _ = writeln!(
+                out,
+                "  - **Recorded non-normative safety precondition (NOT live-verified against `Spec.lean`):** {}",
+                format_inline_code(safety)
+            );
+        }
+        if let Some(clause) = render_non_normative_clause(c, false) {
+            let _ = writeln!(
+                out,
+                "  - **Recorded non-normative clause (NOT live-verified against `Spec.lean`):** {clause}"
+            );
+        }
+        return;
+    }
+
+    let normative_effects = render_normative_effects(c);
+    let non_normative_clause = render_non_normative_clause(c, true);
+    let effects_label = if stmt.inspect_source == InspectSource::Supplied {
+        "Envelope-recorded effects"
+    } else {
+        "Envelope-verified effects"
+    };
+
+    match contract_is_unsafe(c) {
+        Some(false) => {
+            // Safe function: only UB-freedom (`WellFormed`) is gated solely by
+            // `effectiveSafetyPre` (unconditional on all valid inputs). All
+            // three effect flags (`terminates`, `noUnwind`, `noAbort`) in
+            // `BodySatisfiesEntry` are gated by `effectiveBehaviorPre`
+            // (`effectiveSafetyPre ∧ behaviorPre`), so they must be conditioned
+            // on the `Spec.lean` behavioral precondition rather than claimed on
+            // all valid inputs.
+            if blocks_unconditional {
+                let q = qual_summary.as_deref().unwrap_or("qualified");
+                let _ = writeln!(
+                    out,
+                    "  - **Qualified UB-freedom guarantee ({q}):** Free of undefined behavior on all valid inputs within the recorded qualifications."
+                );
+            } else {
+                let _ = writeln!(
+                    out,
+                    "  - **Unconditional guarantee{qual_tag}:** Free of undefined behavior on all valid inputs."
+                );
+            }
+            if let Some(eff) = normative_effects {
+                let _ = writeln!(
+                    out,
+                    "  - **{effects_label}{qual_tag}:** When the `Spec.lean` behavioral precondition holds, {eff}."
+                );
+            }
+        }
+        Some(true) => {
+            let _ = writeln!(
+                out,
+                "  - **Caller safety precondition{qual_tag}:** `unsafe` function (caller must uphold its `Spec.lean` safety contract)."
+            );
+            if let Some(safety) = safety_pre {
+                let _ = writeln!(
+                    out,
+                    "  - **Recorded non-normative safety precondition (NOT live-verified against `Spec.lean`):** {}",
+                    format_inline_code(safety)
+                );
+            }
+            if let Some(eff) = normative_effects {
+                let _ = writeln!(
+                    out,
+                    "  - **{effects_label}{qual_tag}:** When caller safety and `Spec.lean` behavioral preconditions hold, {eff}."
+                );
+            }
+        }
+        None => {
+            let _ = writeln!(
+                out,
+                "  - **Recorded envelope summary{qual_tag}:** Normative safety qualifier not recorded."
+            );
+            if let Some(eff) = normative_effects {
+                let _ = writeln!(
+                    out,
+                    "  - **{effects_label}{qual_tag}:** When the `Spec.lean` preconditions hold, {eff}."
+                );
+            }
+        }
+    }
+
+    if let Some(clause) = non_normative_clause {
+        let _ = writeln!(
+            out,
+            "  - **Recorded non-normative clause (NOT live-verified against `Spec.lean`):** {clause}"
+        );
     }
 }

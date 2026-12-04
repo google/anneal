@@ -25,8 +25,8 @@ use syn::{
 
 use crate::{
     ast::{
-        Arm, BinOp, Clause, Effect, Expr, ExprKind, IntConst, IntTy, LetBinding, Param, Pat,
-        PatKind, PureFn, SpannedClause, SpecFn, Ty, UnOp,
+        Arm, BinOp, Clause, DocItem, Effect, Expr, ExprKind, IntConst, IntTy, LetBinding, Param,
+        Pat, PatKind, PureFn, SpannedClause, SpecFn, Ty, UnOp,
     },
     diag::Diagnostic,
 };
@@ -1725,6 +1725,112 @@ fn ret_of(sig: &syn::Signature, self_ty: Option<Ty>) -> Result<Ty, Diagnostic> {
     }
 }
 
+fn ident_eq_unraw(ident: &syn::Ident, target: &str) -> bool {
+    let s = ident.to_string();
+    s.strip_prefix("r#").unwrap_or(&s) == target
+}
+
+fn path_is_unraw_ident(path: &syn::Path, target: &str) -> bool {
+    path.leading_colon.is_none()
+        && path.segments.len() == 1
+        && path.segments[0].arguments.is_empty()
+        && ident_eq_unraw(&path.segments[0].ident, target)
+}
+
+/// Returns `true` iff `meta` is (or contains inside nested `cfg_attr`) a
+/// `doc = ...` attribute whose expanded text cannot be statically checked.
+fn meta_contains_cfg_doc(meta: &syn::Meta) -> bool {
+    match meta {
+        syn::Meta::NameValue(nv) => path_is_unraw_ident(&nv.path, "doc"),
+        syn::Meta::List(ml) if path_is_unraw_ident(&ml.path, "cfg_attr") => {
+            cfg_attr_tokens_contain_doc(ml.tokens.clone())
+        }
+        _ => false,
+    }
+}
+
+/// Recursively scans a token stream for any `doc = ...` attribute pair (used as
+/// a fail-closed fallback inside `cfg_attr` attribute payloads that `syn::Meta`
+/// cannot parse, such as `cfg_attr(true, ...)` or `unsafe(...)` attributes).
+fn tokens_contain_doc_assign(tokens: TokenStream) -> bool {
+    let tts: Vec<TokenTree> = tokens.into_iter().collect();
+    for (i, tt) in tts.iter().enumerate() {
+        if let TokenTree::Ident(id) = tt {
+            let s = id.to_string();
+            if s.strip_prefix("r#").unwrap_or(&s) == "doc" {
+                if let Some(TokenTree::Punct(p)) = tts.get(i + 1) {
+                    if p.as_char() == '=' {
+                        return true;
+                    }
+                }
+            }
+        }
+        if let TokenTree::Group(g) = tt {
+            if tokens_contain_doc_assign(g.stream()) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn cfg_attr_tokens_contain_doc(tokens: TokenStream) -> bool {
+    match syn::parse::Parser::parse2(
+        syn::punctuated::Punctuated::<syn::Meta, Token![,]>::parse_terminated,
+        tokens.clone(),
+    ) {
+        Ok(metas) => metas.iter().skip(1).any(meta_contains_cfg_doc),
+        // Fail closed on unparseable `cfg_attr(pred, ...)` payloads: skip only
+        // the top-level predicate before the first comma, then recursively scan
+        // all remaining tokens and nested groups for `doc = ...`.
+        Err(_) => {
+            let mut after_first_comma = false;
+            let mut rest = Vec::new();
+            for tt in tokens {
+                if !after_first_comma {
+                    if matches!(&tt, TokenTree::Punct(p) if p.as_char() == ',') {
+                        after_first_comma = true;
+                    }
+                } else {
+                    rest.push(tt);
+                }
+            }
+            if !after_first_comma {
+                return false;
+            }
+            tokens_contain_doc_assign(rest.into_iter().collect())
+        }
+    }
+}
+
+/// Extracts outer `#[doc = ...]` attributes (and non-doc attribute
+/// boundaries) in source order for `/// # Safety` byte-identity checking.
+fn extract_doc_items(attrs: &[Attribute]) -> Vec<DocItem> {
+    attrs
+        .iter()
+        .map(|attr| {
+            if let syn::Meta::NameValue(nv) = &attr.meta {
+                if path_is_unraw_ident(&nv.path, "doc") {
+                    return match &nv.value {
+                        syn::Expr::Lit(syn::ExprLit { lit: syn::Lit::Str(s), .. }) => {
+                            DocItem::Doc { value: s.value(), span: attr.span() }
+                        }
+                        _ => DocItem::OpaqueDoc { span: attr.span() },
+                    };
+                }
+            }
+            if let syn::Meta::List(ml) = &attr.meta {
+                if path_is_unraw_ident(&ml.path, "cfg_attr")
+                    && cfg_attr_tokens_contain_doc(ml.tokens.clone())
+                {
+                    return DocItem::OpaqueDoc { span: attr.span() };
+                }
+            }
+            DocItem::NonDoc
+        })
+        .collect()
+}
+
 /// Builds a [`SpecFn`] from a signature and its `anneal::spec` attribute.
 pub fn spec_fn(
     path: String,
@@ -1743,6 +1849,7 @@ pub fn spec_fn(
         vacuous_ok,
         claim: None,
         external: false,
+        doc_items: Vec::new(),
         sig_span: sig.span(),
         attr_span: spec.1,
         file: 0,
@@ -1980,6 +2087,7 @@ fn collect_ext_fn(
     let vacuous_ok = attrs.vacuous_ok.map(|(r, _)| r);
     let mut spec_f = apply_target(spec_fn(path, &f.sig, self_ty, spec, vacuous_ok)?)?;
     spec_f.external = true;
+    spec_f.doc_items = extract_doc_items(&f.attrs);
     out.fns.push(spec_f);
     Ok(())
 }
@@ -2174,7 +2282,9 @@ pub fn collect_items(
                     attrs.reject_assume_stub("on a function with `#[anneal::spec]`")?;
                     let path = join_path(module, &f.sig.ident.to_string());
                     let vacuous_ok = attrs.vacuous_ok.map(|(r, _)| r);
-                    out.fns.push(apply_target(spec_fn(path, &f.sig, None, spec, vacuous_ok)?)?);
+                    let mut spec_f = apply_target(spec_fn(path, &f.sig, None, spec, vacuous_ok)?)?;
+                    spec_f.doc_items = extract_doc_items(&f.attrs);
+                    out.fns.push(spec_f);
                 } else {
                     attrs.reject_vacuous_ok("without an `anneal::spec` attribute")?;
                 }
@@ -2212,7 +2322,8 @@ pub fn collect_items(
                         String::new()
                     };
                     let vacuous_ok = attrs.vacuous_ok.map(|(r, _)| r);
-                    let spec_f = apply_target(spec_fn(base, &f.sig, self_ty, spec, vacuous_ok)?)?;
+                    let mut spec_f =
+                        apply_target(spec_fn(base, &f.sig, self_ty, spec, vacuous_ok)?)?;
                     if spec_f.path.is_empty() {
                         return Err(Diagnostic::new(
                             "E_ANNEAL_TARGET_REQUIRED",
@@ -2220,6 +2331,7 @@ pub fn collect_items(
                             "this `impl` method requires an explicit `target = \"...\"` clause",
                         ));
                     }
+                    spec_f.doc_items = extract_doc_items(&f.attrs);
                     out.fns.push(spec_f);
                 }
             }

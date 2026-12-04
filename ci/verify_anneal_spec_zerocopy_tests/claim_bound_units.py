@@ -137,7 +137,8 @@ class ClaimBoundUnitsCases:
                 calls[0],
                 [str(args.lower), "--src-root", str(src_dir.resolve()),
                  "--format", "v2-module", "--crate-slug", "zerocopy",
-                 "--claim", "zc01", "--check", str(crate_unit), "lib.rs"],
+                 "--claim", "zc01",
+                 "--check", str(crate_unit), "lib.rs"],
             )
 
             # Uniqueness: a crate unit owns the items of its claim in its files.
@@ -553,6 +554,30 @@ class ClaimBoundUnitsCases:
                     "--check", str(unit),
                     "lib.rs",
                 ]],
+            )
+
+            # `--safety-docs=allow` is scoped strictly to the allowlisted
+            # legacy unit at the pinned revision, and fails closed once the pin
+            # advances.
+            legacy_unit = zc_proofs / "05_layout_add_scaled_metadata"
+            self.assertEqual(
+                verify_anneal_spec_zerocopy._safety_docs_args_for_crate_unit(unit),
+                [],
+            )
+            self.assertEqual(
+                verify_anneal_spec_zerocopy._safety_docs_args_for_crate_unit(legacy_unit),
+                ["--safety-docs=allow"],
+            )
+            advanced_pin = root / "advanced-pin.json"
+            advanced_pin.write_text(
+                json.dumps({"revision": "ffffffffffffffffffffffffffffffffffffffff"}),
+                encoding="utf-8",
+            )
+            self.assertEqual(
+                verify_anneal_spec_zerocopy._safety_docs_args_for_crate_unit(
+                    legacy_unit, pin_path=advanced_pin
+                ),
+                [],
             )
 
             # Freshness with `fn0_defId : DefId` captures first and passes

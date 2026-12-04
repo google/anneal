@@ -60,7 +60,9 @@ fn wild_arm(guard_call: &str, body_call: &str) -> Arm {
     }
 }
 
-fn lower_ext(body: &str) -> Result<String, Vec<(&'static str, String, Option<String>)>> {
+type LowerDiag = (&'static str, String, Option<String>);
+
+fn lower_ext(body: &str) -> Result<String, Vec<LowerDiag>> {
     let src = Source {
         label: "edge.rs".into(),
         text: format!("external_spec! {{\n{body}\n}}\n"),
@@ -90,6 +92,7 @@ fn spec_fn_stub(params: Vec<Param>, ret: Ty, is_unsafe: bool, clauses: Vec<Claus
         vacuous_ok: None,
         claim: None,
         external: true,
+        doc_items: Vec::new(),
         sig_span: span,
         attr_span: span,
         file: 0,

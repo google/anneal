@@ -27,6 +27,7 @@ mod emit;
 pub mod emit_checks;
 pub mod hint_sites;
 pub mod parse;
+pub mod safety_docs;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -34,6 +35,7 @@ pub use closure::{CapturedBodySummary, CapturedProgramSummary, CapturedSignature
 pub use diag::{Diagnostic, SourceMap, SrcSpan};
 pub use emit::Lowered;
 use proc_macro2::Span;
+pub use safety_docs::SafetyDocsPolicy;
 
 /// One Rust input file.
 pub struct Source {
@@ -55,6 +57,11 @@ impl LowerError {
     pub fn render(&self, sources: &[Source]) -> String {
         let src = &sources[self.file];
         self.diag.render(&src.label, &SourceMap::new(&src.text))
+    }
+
+    pub fn render_warning(&self, sources: &[Source]) -> String {
+        let src = &sources[self.file];
+        self.diag.render_warning(&src.label, &SourceMap::new(&src.text))
     }
 }
 
@@ -114,6 +121,10 @@ pub struct Options {
     /// [`Format::V2Specs`]—pin signatures/`isUnsafe` and reject `is_external`
     /// stubs.
     pub capture: Option<CapturedProgramSummary>,
+    /// Enforcement level for byte-identical `/// # Safety` doc comments on
+    /// functions with safety precondition clauses (`safety_requires`, or
+    /// `requires` on `unsafe fn`; defaults to [`SafetyDocsPolicy::Error`]).
+    pub safety_docs: SafetyDocsPolicy,
 }
 
 impl Options {
@@ -549,6 +560,11 @@ pub fn lower_with(sources: &[Source], opts: &Options) -> Result<Lowered, Vec<Low
             ),
         }]);
     }
+    let (safety_doc_warnings, safety_doc_errors) =
+        safety_docs::check_all(&a.fns, sources, opts.safety_docs);
+    if !safety_doc_errors.is_empty() {
+        return Err(safety_doc_errors);
+    }
     let module_path = match (&opts.format, &opts.crate_slug, &opts.claim) {
         (Format::V2Module, Some(slug), Some(claim)) => {
             Some(format!("{}/{slug}/{claim}.lean", check::SPECS_ROOT))
@@ -560,7 +576,7 @@ pub fn lower_with(sources: &[Source], opts: &Options) -> Result<Lowered, Vec<Low
             a.helper_bodies.iter().map(|(i, b)| (&a.helpers[*i], b.clone())).collect();
         let fns: Vec<_> = a.fns.iter().zip(a.lowered_fns).collect();
         let res = resolve_capture_bodies(&fns, opts)?;
-        return Ok(emit::emit(
+        let mut lowered = emit::emit(
             sources,
             &helpers,
             &fns,
@@ -574,7 +590,10 @@ pub fn lower_with(sources: &[Source], opts: &Options) -> Result<Lowered, Vec<Low
             &namespace,
             &lean_module,
             module_path,
-        ));
+            opts.safety_docs != SafetyDocsPolicy::Allow,
+        );
+        lowered.warnings = safety_doc_warnings;
+        return Ok(lowered);
     }
 
     let selected = select(&a.fns, opts)?;
@@ -630,7 +649,7 @@ pub fn lower_with(sources: &[Source], opts: &Options) -> Result<Lowered, Vec<Low
         return Err(errors);
     }
     let res = resolve_capture_bodies(&lowered_fns, opts)?;
-    Ok(emit::emit(
+    let mut lowered = emit::emit(
         sources,
         &helper_bodies,
         &lowered_fns,
@@ -644,7 +663,10 @@ pub fn lower_with(sources: &[Source], opts: &Options) -> Result<Lowered, Vec<Low
         &namespace,
         &lean_module,
         module_path,
-    ))
+        opts.safety_docs != SafetyDocsPolicy::Allow,
+    );
+    lowered.warnings = safety_doc_warnings;
+    Ok(lowered)
 }
 
 /// The items `opts` selects from `fns`, in `fns`' order.

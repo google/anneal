@@ -395,3 +395,33 @@ fn tier_helpers_diagnostic_escaping_and_unify_crate_controls() {
     assert!(crate_err.contains("is for crate"), "{crate_err}");
     assert!(!crate_err.contains('\u{001b}') && !crate_err.contains('\u{202e}'), "{crate_err}");
 }
+
+#[test]
+fn spec_inputs_retains_manifest_digests_with_undocumented_unsafe_sibling() {
+    let text = "\
+#[cfg_attr(anneal, anneal::spec(claim = \"core\", ensures(|r| r == x)))]
+pub fn documented_safe(x: u8) -> u8 { x }
+
+#[cfg_attr(anneal, anneal::spec(claim = \"other\", safety_requires(x != 0u8)))]
+pub unsafe fn undocumented_sibling(x: u8) -> u8 { x }
+";
+    let src = [Source { label: "lib.rs".into(), text: text.into(), module: Vec::new() }];
+    let inputs = spec_inputs(&src).expect("spec_inputs succeeds despite missing # Safety doc");
+    let digest_opts =
+        Options { safety_docs: anneal_spec_lower::SafetyDocsPolicy::Allow, ..Options::default() };
+    let expected_digest = manifest_sha256(
+        "Spec.specs",
+        "Spec",
+        &lower_with(&src, &digest_opts).ok().unwrap().spec_lean,
+    );
+    let ledger = build(
+        &[
+            inputs[0].clone(),
+            labeled_receipt("r.json", "demo", &["documented_safe"], Some(&expected_digest)),
+        ],
+        None,
+        false,
+    )
+    .expect("ledger build succeeds");
+    assert_eq!(ledger.items.get("rust-path-v1::documented_safe").unwrap().tier, Tier::ProvenClosed);
+}

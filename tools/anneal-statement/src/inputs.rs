@@ -1395,6 +1395,70 @@ fn strip_lean_comments(src: &str) -> String {
     out
 }
 
+/// Extract a Lean dotted identifier, preserving `«...»` guillemet-escaped
+/// segments so namespaces like `namespace «Hints»` or `Pkg.«Hints»` are parsed
+/// intact.
+fn take_lean_ident(s: &str) -> String {
+    let mut out = String::new();
+    let mut chars = s.trim_start().chars().peekable();
+    while let Some(&c) = chars.peek() {
+        if c == '«' {
+            out.push(chars.next().unwrap());
+            for inner in chars.by_ref() {
+                if inner == '\n' {
+                    break;
+                }
+                out.push(inner);
+                if inner == '»' {
+                    break;
+                }
+            }
+        } else if c.is_ascii_alphanumeric() || c == '_' || c == '.' || c == '\'' {
+            out.push(chars.next().unwrap());
+        } else {
+            break;
+        }
+    }
+    out
+}
+
+/// Split a Lean dotted identifier into segments on `.` outside `«...»`
+/// guillemet escapes.
+fn split_lean_ident_segments(ident: &str) -> Vec<String> {
+    let mut segs = Vec::new();
+    let mut cur = String::new();
+    let mut in_guillemet = false;
+    for c in ident.chars() {
+        match c {
+            '«' => {
+                in_guillemet = true;
+                cur.push(c);
+            }
+            '»' => {
+                in_guillemet = false;
+                cur.push(c);
+            }
+            '.' if !in_guillemet => {
+                if !cur.is_empty() {
+                    segs.push(std::mem::take(&mut cur));
+                }
+            }
+            _ => cur.push(c),
+        }
+    }
+    if !cur.is_empty() {
+        segs.push(cur);
+    }
+    segs
+}
+
+/// Normalize a Lean identifier segment by stripping optional outer `«...»`
+/// guillemets.
+fn unescape_lean_seg(seg: &str) -> &str {
+    let trimmed = seg.trim();
+    trimmed.strip_prefix('«').and_then(|s| s.strip_suffix('»')).unwrap_or(trimmed)
+}
+
 /// Extract declared Lean item names (`def`, `abbrev`, `theorem`, `lemma`,
 /// `structure`, `inductive`, `class`, `instance`, `axiom`, `opaque`) from
 /// comment-stripped `Spec.lean`, tracking `namespace`/`section`/`end` blocks
@@ -1404,12 +1468,6 @@ fn extract_lean_decl_names(spec_lean: &str) -> Vec<String> {
     let mut names = BTreeSet::new();
     // Each scope entry is `(is_namespace, name_segments)`.
     let mut scopes: Vec<(bool, Vec<String>)> = Vec::new();
-    let take_ident = |s: &str| -> String {
-        s.trim_start()
-            .chars()
-            .take_while(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '.' || *c == '\'')
-            .collect()
-    };
 
     for line in stripped.lines() {
         let mut rest = line.trim();
@@ -1445,19 +1503,15 @@ fn extract_lean_decl_names(spec_lean: &str) -> Vec<String> {
             }
         }
         if let Some(after_ns) = rest.strip_prefix("namespace ") {
-            let ns = take_ident(after_ns);
+            let ns = take_lean_ident(after_ns);
             if !ns.is_empty() {
-                scopes.push((true, ns.split('.').map(str::to_owned).collect()));
+                scopes.push((true, split_lean_ident_segments(&ns)));
             }
             continue;
         }
         if rest == "section" || rest.starts_with("section ") {
-            let sec = rest.strip_prefix("section").map(take_ident).unwrap_or_default();
-            let segs = if sec.is_empty() {
-                Vec::new()
-            } else {
-                sec.split('.').map(str::to_owned).collect()
-            };
+            let sec = rest.strip_prefix("section").map(take_lean_ident).unwrap_or_default();
+            let segs = if sec.is_empty() { Vec::new() } else { split_lean_ident_segments(&sec) };
             scopes.push((false, segs));
             continue;
         }
@@ -1466,15 +1520,19 @@ fn extract_lean_decl_names(spec_lean: &str) -> Vec<String> {
             continue;
         }
         if rest == "end" || rest.starts_with("end ") {
-            let target = rest.strip_prefix("end").map(take_ident).unwrap_or_default();
+            let target = rest.strip_prefix("end").map(take_lean_ident).unwrap_or_default();
             if target.is_empty() {
                 scopes.pop();
             } else {
-                let target_segs: Vec<String> = target.split('.').map(str::to_owned).collect();
-                if let Some(pos) = scopes
-                    .iter()
-                    .rposition(|(_, segs)| !segs.is_empty() && segs.ends_with(&target_segs))
-                {
+                let target_segs = split_lean_ident_segments(&target);
+                if let Some(pos) = scopes.iter().rposition(|(_, segs)| {
+                    segs.len() >= target_segs.len()
+                        && !target_segs.is_empty()
+                        && segs[segs.len() - target_segs.len()..]
+                            .iter()
+                            .zip(target_segs.iter())
+                            .all(|(a, b)| unescape_lean_seg(a) == unescape_lean_seg(b))
+                }) {
                     let is_ns = scopes[pos].0;
                     let keep = scopes[pos].1.len().saturating_sub(target_segs.len());
                     let rem = scopes[pos].1[..keep].to_vec();
@@ -1501,7 +1559,7 @@ fn extract_lean_decl_names(spec_lean: &str) -> Vec<String> {
         .iter()
         .find_map(|kw| rest.strip_prefix(kw));
         if let Some(after) = after_kw {
-            let ident = take_ident(after);
+            let ident = take_lean_ident(after);
             if !ident.is_empty() {
                 if let Some(rooted) = ident.strip_prefix("_root_.") {
                     if !rooted.is_empty() {
@@ -1539,24 +1597,80 @@ fn shell_quote(raw: &str) -> String {
     }
 }
 
-/// Return `true` iff a `non_normative_context.expanded_contracts[].post_return`
-/// string carries a non-trivial postcondition (not empty or trivially `True`).
-fn is_nontrivial_post_return(raw: &str) -> bool {
-    let norm: String = raw.split_whitespace().collect::<Vec<_>>().join(" ");
-    let trimmed = norm.trim().trim_matches(|c| c == '(' || c == ')').trim();
-    if trimmed.is_empty() {
-        return false;
-    }
-    if matches!(trimmed, "True" | "true" | "()") {
-        return false;
-    }
-    if let Some((_, body)) = trimmed.rsplit_once("=>") {
-        let b = body.trim().trim_matches(|c| c == '(' || c == ')').trim();
-        if matches!(b, "True" | "true" | "()") {
-            return false;
+/// Return `true` iff `name` belongs to an internal proof-hint module or
+/// namespace (`Hints`, `Hints.*`, `*.Hints`, `*.Hints.*`, including Lean
+/// guillemet-escaped `«Hints»` segments), which is internal proof scaffolding
+/// and must never be listed as a verified API guarantee or runtime check.
+pub(crate) fn is_internal_proof_hint_decl(name: &str) -> bool {
+    split_lean_ident_segments(name).into_iter().any(|seg| unescape_lean_seg(&seg) == "Hints")
+}
+
+/// Strips matched balanced outer parentheses around `s` (never stripping
+/// unbalanced pairs such as `(a) && (b)`).
+fn strip_balanced_outer_parens(mut s: &str) -> &str {
+    loop {
+        let trimmed = s.trim();
+        let Some(inner) = trimmed.strip_prefix('(').and_then(|t| t.strip_suffix(')')) else {
+            return trimmed;
+        };
+        let mut depth = 0usize;
+        let mut balanced = true;
+        for ch in inner.chars() {
+            match ch {
+                '(' => depth += 1,
+                ')' => {
+                    if depth == 0 {
+                        balanced = false;
+                        break;
+                    }
+                    depth -= 1;
+                }
+                _ => {}
+            }
+        }
+        if balanced && depth == 0 {
+            s = inner;
+        } else {
+            return trimmed;
         }
     }
-    true
+}
+
+/// Return `true` iff `raw` is a trivially true proposition (`True`, `true`,
+/// `()`, or a top-level constant-`True` Lean lambda `fun <binders> => True`).
+/// Never treats `match ... | _ => True` or implications ending in `=> True` as
+/// trivial.
+fn is_trivially_true_clause(raw: &str) -> bool {
+    let norm: String = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut cur = strip_balanced_outer_parens(&norm);
+    loop {
+        if cur.is_empty() || matches!(cur, "True" | "true" | "()") {
+            return true;
+        }
+        let Some(after_fun) = cur.strip_prefix("fun ") else {
+            return false;
+        };
+        let Some((binders, body)) = after_fun.split_once("=>") else {
+            return false;
+        };
+        if binders.contains("match")
+            || binders.contains('|')
+            || binders.contains('∧')
+            || binders.contains('∨')
+            || binders.contains('→')
+            || binders.contains('=')
+        {
+            return false;
+        }
+        cur = strip_balanced_outer_parens(body);
+    }
+}
+
+/// Return `true` iff a `non_normative_context.expanded_contracts[]` clause
+/// (`post_return`, `behavior_pre`, or `safety_pre`) carries a non-trivial
+/// predicate (not empty, `True`, or a constant-`True` lambda).
+pub(crate) fn is_nontrivial_post_return(raw: &str) -> bool {
+    !is_trivially_true_clause(raw)
 }
 
 fn has_qualifying_shim(
@@ -2159,13 +2273,78 @@ pub fn build_statement(inputs: &RenderInputs) -> Result<VerificationStatement, S
     // envelope receipts; unbound otherwise).
     let mut expanded_contracts: Vec<ExpandedContract> = Vec::new();
     let mut lean_names_set: BTreeSet<String> = BTreeSet::new();
+    let mut hint_lean_names_set: BTreeSet<String> = BTreeSet::new();
+    let mut receipt_primary_lean_names: BTreeSet<String> = BTreeSet::new();
     let mut spec_lean_expected_sha: Option<String> = None;
     let mut spec_closure_prov: Option<ProvenanceLabel> = None;
 
     if let Some(user_decls) = rec.get("specification_user_decls").and_then(Value::as_array) {
         for d in user_decls {
+            let hint_mod =
+                d.get("module").and_then(Value::as_str).is_some_and(is_internal_proof_hint_decl);
             if let Some(n) = d.get("name").and_then(Value::as_str) {
                 lean_names_set.insert(n.to_owned());
+                if hint_mod || is_internal_proof_hint_decl(n) {
+                    hint_lean_names_set.insert(n.to_owned());
+                } else {
+                    receipt_primary_lean_names.insert(n.to_owned());
+                }
+            }
+        }
+    }
+
+    // Normative per-identity table from receipt-verified
+    // `specification_envelope.entries`, taking strict authority over unchecked
+    // `non_normative_context.expanded_contracts` for `is_unsafe`, effects, and
+    // verification membership.
+    #[derive(Clone, Copy)]
+    struct NormativeEntrySummary {
+        is_unsafe: Option<bool>,
+        terminates: bool,
+        no_unwind: bool,
+        no_abort: bool,
+        require_inhabited: bool,
+    }
+    // Fail-closed duplicate-entry merger: `Some(true)` wins, `Some(false)`
+    // requires both entries to agree, and unknown (`None`) never upgrades to
+    // safe `Some(false)`.
+    let merge_is_unsafe = |a: Option<bool>, b: Option<bool>| match (a, b) {
+        (Some(true), _) | (_, Some(true)) => Some(true),
+        (Some(false), Some(false)) => Some(false),
+        _ => None,
+    };
+    let panic_mode = opt_str(rec, "panic").unwrap_or_default();
+    let mut normative_entries_by_id: BTreeMap<String, NormativeEntrySummary> = BTreeMap::new();
+    let mut normative_has_step_bounds = false;
+    if let Some(spec_env) = rec.get("specification_envelope").and_then(Value::as_object) {
+        normative_has_step_bounds =
+            spec_env.get("has_step_bounds").and_then(Value::as_bool).unwrap_or(false);
+        if let Some(entries) = spec_env.get("entries").and_then(Value::as_array) {
+            for entry in entries {
+                if let Some(eo) = entry.as_object()
+                    && let Some(id) = eo.get("identity").and_then(Value::as_str)
+                {
+                    let parsed = NormativeEntrySummary {
+                        is_unsafe: eo.get("is_unsafe").and_then(Value::as_bool),
+                        terminates: eo.get("terminates").and_then(Value::as_bool).unwrap_or(false),
+                        no_unwind: eo.get("no_unwind").and_then(Value::as_bool).unwrap_or(false),
+                        no_abort: eo.get("no_abort").and_then(Value::as_bool).unwrap_or(false),
+                        require_inhabited: eo
+                            .get("require_inhabited")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(true),
+                    };
+                    normative_entries_by_id
+                        .entry(id.to_owned())
+                        .and_modify(|prev| {
+                            prev.is_unsafe = merge_is_unsafe(prev.is_unsafe, parsed.is_unsafe);
+                            prev.terminates &= parsed.terminates;
+                            prev.no_unwind &= parsed.no_unwind;
+                            prev.no_abort &= parsed.no_abort;
+                            prev.require_inhabited &= parsed.require_inhabited;
+                        })
+                        .or_insert(parsed);
+                }
             }
         }
     }
@@ -2196,8 +2375,78 @@ pub fn build_statement(inputs: &RenderInputs) -> Result<VerificationStatement, S
         }
         if let Some(decls) = sc_obj.get("user_declarations").and_then(Value::as_array) {
             for d in decls {
+                let hint_mod = label == ProvenanceLabel::SidecarBound
+                    && d.get("module")
+                        .and_then(Value::as_str)
+                        .is_some_and(is_internal_proof_hint_decl);
                 if let Some(n) = d.get("name").and_then(Value::as_str) {
                     lean_names_set.insert(n.to_owned());
+                    // Never allow a sidecar (bound or unbound) to reclassify a
+                    // receipt-recorded primary specification declaration into
+                    // `hint_lean_names`, and only trust sidecar `module`
+                    // metadata when the sidecar is cryptographically bound.
+                    if !receipt_primary_lean_names.contains(n)
+                        && (hint_mod || is_internal_proof_hint_decl(n))
+                    {
+                        hint_lean_names_set.insert(n.to_owned());
+                    }
+                }
+            }
+        }
+        // Only cryptographically bound `spec-surface.golden.json` may
+        // contribute normative envelope summaries (and when the receipt already
+        // supplies `specification_envelope`, bound sidecar entries can only
+        // tighten/enrich receipt-present identities, never introduce new ones).
+        if label == ProvenanceLabel::SidecarBound
+            && let Some(env_sum) = sc_obj.get("envelope_summary").and_then(Value::as_object)
+        {
+            if !envelope_present {
+                normative_has_step_bounds =
+                    env_sum.get("has_step_bounds").and_then(Value::as_bool).unwrap_or(false);
+            }
+            if let Some(entries) = env_sum.get("entries").and_then(Value::as_array) {
+                for entry in entries {
+                    if let Some(eo) = entry.as_object()
+                        && let Some(id) = eo.get("identity").and_then(Value::as_str)
+                    {
+                        let parsed = NormativeEntrySummary {
+                            is_unsafe: eo.get("is_unsafe").and_then(Value::as_bool),
+                            terminates: eo
+                                .get("terminates")
+                                .and_then(Value::as_bool)
+                                .unwrap_or(false),
+                            no_unwind: eo
+                                .get("no_unwind")
+                                .and_then(Value::as_bool)
+                                .unwrap_or(false),
+                            no_abort: eo.get("no_abort").and_then(Value::as_bool).unwrap_or(false),
+                            require_inhabited: eo
+                                .get("require_inhabited")
+                                .and_then(Value::as_bool)
+                                .unwrap_or(true),
+                        };
+                        if let Some(prev) = normative_entries_by_id.get_mut(id) {
+                            // Preserve a receipt-verified `Some(false)` when a
+                            // bound sidecar entry omits `is_unsafe`, while
+                            // duplicate sidecar entries (`!envelope_present`)
+                            // merge fail-closed via `merge_is_unsafe`.
+                            prev.is_unsafe = if envelope_present {
+                                match (prev.is_unsafe, parsed.is_unsafe) {
+                                    (Some(true), _) | (_, Some(true)) => Some(true),
+                                    (Some(false), Some(false) | None) => Some(false),
+                                    _ => None,
+                                }
+                            } else {
+                                merge_is_unsafe(prev.is_unsafe, parsed.is_unsafe)
+                            };
+                            prev.terminates &= parsed.terminates;
+                            prev.no_unwind &= parsed.no_unwind;
+                            prev.no_abort &= parsed.no_abort;
+                            prev.require_inhabited &= parsed.require_inhabited;
+                        } else if !envelope_present {
+                            normative_entries_by_id.insert(id.to_owned(), parsed);
+                        }
+                    }
                 }
             }
         }
@@ -2207,29 +2456,84 @@ pub fn build_statement(inputs: &RenderInputs) -> Result<VerificationStatement, S
             for (i, c) in contracts.iter().enumerate() {
                 let co = get_obj(c, &format!("spec-surface expanded_contracts/{i}"))?;
                 let eff = co.get("effects").and_then(Value::as_object);
+                let identity = req_str(co, "identity", "expanded_contracts")?.to_owned();
+                let non_norm_u = co.get("is_unsafe").and_then(Value::as_bool);
+                let non_norm_term =
+                    eff.and_then(|m| m.get("terminates")).and_then(Value::as_bool).unwrap_or(false);
+                let non_norm_no_unwind =
+                    eff.and_then(|m| m.get("no_unwind")).and_then(Value::as_bool).unwrap_or(false);
+                let non_norm_no_abort =
+                    eff.and_then(|m| m.get("no_abort")).and_then(Value::as_bool).unwrap_or(false);
+                let non_norm_req_inhab =
+                    co.get("require_inhabited").and_then(Value::as_bool).unwrap_or(true);
+                let (
+                    normative_verified,
+                    is_unsafe,
+                    terminates,
+                    no_unwind,
+                    no_abort,
+                    require_inhabited,
+                ) = if label == ProvenanceLabel::SidecarBound
+                    && let Some(ne) = normative_entries_by_id.get(&identity)
+                {
+                    // Unchecked `non_norm_u` may only tighten toward `unsafe`
+                    // (`Some(true)`), never upgrade normative `None` to safe
+                    // `Some(false)`.
+                    let resolved_unsafe = match (ne.is_unsafe, non_norm_u) {
+                        (Some(true), _) | (_, Some(true)) => Some(true),
+                        (Some(false), _) => Some(false),
+                        (None, _) => None,
+                    };
+                    let resolved_no_abort = ne.no_abort && non_norm_no_abort;
+                    // Under `--panic abort`, literal termination also requires
+                    // `no_abort` (matching `claim.kinds` below) because aborts
+                    // are terminal in MIR semantics even when runtime hooks may
+                    // diverge.
+                    let resolved_terminates = ne.terminates
+                        && non_norm_term
+                        && (panic_mode != "abort" || resolved_no_abort);
+                    (
+                        Some(true),
+                        resolved_unsafe,
+                        resolved_terminates,
+                        ne.no_unwind && non_norm_no_unwind,
+                        resolved_no_abort,
+                        ne.require_inhabited && non_norm_req_inhab,
+                    )
+                } else {
+                    // Identity absent from the normative specification envelope
+                    // (or unbound sidecar): never assert safety or verified
+                    // effect/step-bound guarantees from unchecked metadata.
+                    (
+                        Some(false),
+                        if non_norm_u == Some(true) { Some(true) } else { None },
+                        false,
+                        false,
+                        false,
+                        non_norm_req_inhab,
+                    )
+                };
+                let max_steps = if normative_verified == Some(true)
+                    && normative_has_step_bounds
+                    && terminates
+                {
+                    opt_str(co, "max_steps")
+                } else {
+                    None
+                };
                 expanded_contracts.push(ExpandedContract {
-                    identity: req_str(co, "identity", "expanded_contracts")?.to_owned(),
+                    identity,
+                    normative_verified,
+                    is_unsafe,
                     signature: opt_str(co, "signature"),
                     safety_pre: opt_str(co, "safety_pre"),
                     behavior_pre: opt_str(co, "behavior_pre"),
                     post_return: opt_str(co, "post_return"),
-                    max_steps: opt_str(co, "max_steps"),
-                    terminates: eff
-                        .and_then(|m| m.get("terminates"))
-                        .and_then(Value::as_bool)
-                        .unwrap_or(false),
-                    no_unwind: eff
-                        .and_then(|m| m.get("no_unwind"))
-                        .and_then(Value::as_bool)
-                        .unwrap_or(false),
-                    no_abort: eff
-                        .and_then(|m| m.get("no_abort"))
-                        .and_then(Value::as_bool)
-                        .unwrap_or(false),
-                    require_inhabited: co
-                        .get("require_inhabited")
-                        .and_then(Value::as_bool)
-                        .unwrap_or(true),
+                    max_steps,
+                    terminates,
+                    no_unwind,
+                    no_abort,
+                    require_inhabited,
                 });
             }
         }
@@ -2267,6 +2571,9 @@ pub fn build_statement(inputs: &RenderInputs) -> Result<VerificationStatement, S
         let sl_text = String::from_utf8(sl_bytes)
             .map_err(|e| format!("Spec.lean is not valid UTF-8: {e}"))?;
         for n in extract_lean_decl_names(&sl_text) {
+            if is_internal_proof_hint_decl(&n) {
+                hint_lean_names_set.insert(n.clone());
+            }
             lean_names_set.insert(n);
         }
         if sl_prov == ProvenanceLabel::SidecarUnbound {
@@ -2428,7 +2735,6 @@ pub fn build_statement(inputs: &RenderInputs) -> Result<VerificationStatement, S
     };
     let mut claim_kinds: Vec<String> = vec![qualify_kind("UB-freedom", false)];
     let mut claim_kinds_prov = ProvenanceLabel::Receipt;
-    let panic_mode = opt_str(rec, "panic").unwrap_or_default();
     if envelope_present && !envelope_entries.is_empty() {
         let panic_free_count = envelope_entries
             .iter()
@@ -2723,6 +3029,7 @@ pub fn build_statement(inputs: &RenderInputs) -> Result<VerificationStatement, S
             spec_bloat_warnings,
             expanded_contracts,
             lean_names: lean_names_set.into_iter().collect(),
+            hint_lean_names: hint_lean_names_set.into_iter().collect(),
         },
         assumptions: AssumptionsSection {
             assumed_stubs,

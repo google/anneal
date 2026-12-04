@@ -321,6 +321,21 @@ pub struct Param {
     pub span: Span,
 }
 
+/// One outer attribute entry on a function item, used to extract and
+/// byte-compare `/// # Safety` doc comments without dropping intervening
+/// attributes or non-literal `#[doc = ...]` directives.
+#[derive(Clone, Debug)]
+pub enum DocItem {
+    /// A `#[doc = "..."]` string-literal attribute (covering `///`,
+    /// `/** ... */`, and explicit `#[doc = "..."]`).
+    Doc { value: String, span: Span },
+    /// A non-literal `#[doc = <expr>]` attribute (such as `include_str!` or
+    /// `concat!`) whose expanded text cannot be statically byte-compared.
+    OpaqueDoc { span: Span },
+    /// Any non-doc attribute (or metadata-only `#[doc(...)]` attribute).
+    NonDoc,
+}
+
 /// One specified function.
 #[derive(Clone, Debug)]
 pub struct SpecFn {
@@ -338,6 +353,9 @@ pub struct SpecFn {
     /// Whether the item was declared in `anneal::external_spec!` rather than
     /// by an inline attribute on the function itself.
     pub external: bool,
+    /// Outer doc-comment attributes (and non-doc attribute boundaries) on the
+    /// function item, in source order.
+    pub doc_items: Vec<DocItem>,
     /// The span of the function signature.
     pub sig_span: Span,
     /// The span of the `anneal::spec(...)` attribute.
