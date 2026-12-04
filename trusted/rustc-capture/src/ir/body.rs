@@ -15,7 +15,8 @@ use super::rvalues::{
     check_cast_types, check_unary_types, refuse_overflow_pair_pointee,
 };
 use super::terminators::{
-    AbiKind, AssertKind, CallVia, CoreCallOp, Terminator, check_move_disjoint, check_switch_targets,
+    AbiKind, AssertKind, CallVia, CoreCallOp, Terminator, check_move_definitely_disjoint,
+    check_move_disjoint, check_switch_targets,
 };
 use super::types::{
     AdtTagEncoding, IntTy, IntWidth, Mutability, StructTy, Ty, check_place_mention,
@@ -376,12 +377,34 @@ impl Body {
     /// Validate and construct a signature-only external stub body
     /// (`is_external = true`, `blocks = []`), mirroring
     /// `Trusted.MirSemantics.StubBodyStaticAdmittedV2`.
+    #[cfg(test)]
     pub fn try_new_external_stub(
         arg_count: usize,
         is_unsafe: bool,
         local_tys: Vec<Ty>,
         identity: String,
     ) -> Result<Self, String> {
+        Self::try_new_external_stub_with_abi(
+            arg_count,
+            is_unsafe,
+            local_tys,
+            identity,
+            AbiKind::Rust,
+        )
+    }
+
+    /// Validate and construct a signature-only external stub body with an
+    /// explicit admitted [`AbiKind`].
+    pub fn try_new_external_stub_with_abi(
+        arg_count: usize,
+        is_unsafe: bool,
+        local_tys: Vec<Ty>,
+        identity: String,
+        abi: AbiKind,
+    ) -> Result<Self, String> {
+        if matches!(abi, AbiKind::C { unwind: true } | AbiKind::System { unwind: true }) {
+            return Err("unwinding foreign stub ABIs are unsupported".into());
+        }
         if identity.is_empty() {
             return Err("captured function identity must not be empty".into());
         }
@@ -410,7 +433,7 @@ impl Body {
             blocks: Vec::new(),
             identity,
             is_external: true,
-            abi: AbiKind::Rust,
+            abi,
             callees: BTreeSet::new(),
         })
     }
@@ -1617,6 +1640,102 @@ impl Body {
                                     mutability: *mutability,
                                     pointee: Box::new(pointee.clone()),
                                 } => {}
+                        (
+                            CoreCallOp::PtrIsNull {
+                                mutability,
+                                pointee,
+                            },
+                            [Ty::RawPtr {
+                                mutability: arg_mut,
+                                pointee: arg_pt,
+                            }],
+                        ) if arg_mut == mutability
+                            && **arg_pt == *pointee
+                            && (pointee.is_supported_v2_pointee()
+                                || matches!(
+                                    pointee,
+                                    Ty::Slice { elem } if elem.is_sized_no_ref()
+                                ))
+                            && dst_ty == Ty::Bool => {}
+                        (
+                            CoreCallOp::PtrIsAligned {
+                                mutability,
+                                pointee,
+                            },
+                            [Ty::RawPtr {
+                                mutability: arg_mut,
+                                pointee: arg_pt,
+                            }],
+                        ) if arg_mut == mutability
+                            && **arg_pt == *pointee
+                            && pointee.is_sized()
+                            && pointee.is_supported_v2_pointee()
+                            && dst_ty == Ty::Bool => {}
+                        (
+                            CoreCallOp::SliceAsPtr { .. } | CoreCallOp::SliceFromRawParts { .. },
+                            _,
+                        ) => {
+                            return Err(format!(
+                                "staged CoreCall {op:?} is refused fail-closed until a pointer \
+                                 aliasing model lands"
+                            ));
+                        }
+                        (
+                            CoreCallOp::PtrReadUnaligned { mutability, ty },
+                            [Ty::RawPtr {
+                                mutability: arg_mut,
+                                pointee: arg_pt,
+                            }],
+                        ) if arg_mut == mutability
+                            && **arg_pt == *ty
+                            && ty.is_sized()
+                            && ty.is_supported_v2_pointee()
+                            && dst_ty == *ty => {}
+                        (
+                            CoreCallOp::PtrWriteUnaligned { ty },
+                            [Ty::RawPtr {
+                                mutability: Mutability::Mut,
+                                pointee: arg_pt,
+                            }, val_ty],
+                        ) if **arg_pt == *ty
+                            && *val_ty == *ty
+                            && ty.is_sized()
+                            && ty.is_supported_v2_pointee()
+                            && dst_ty == Ty::Unit => {}
+                        (
+                            CoreCallOp::PtrCopyNonoverlapping {
+                                src_mutability,
+                                elem,
+                            },
+                            [Ty::RawPtr {
+                                mutability: s_mut,
+                                pointee: s_pt,
+                            }, Ty::RawPtr {
+                                mutability: Mutability::Mut,
+                                pointee: d_pt,
+                            }, count_ty],
+                        ) if s_mut == src_mutability
+                            && **s_pt == *elem
+                            && **d_pt == *elem
+                            && elem.is_sized()
+                            && elem.is_supported_v2_pointee()
+                            && *count_ty == usize_ty
+                            && dst_ty == Ty::Unit => {}
+                        (
+                            CoreCallOp::PtrCopyFromNonoverlapping { elem },
+                            [Ty::RawPtr {
+                                mutability: Mutability::Mut,
+                                pointee: d_pt,
+                            }, Ty::RawPtr {
+                                mutability: Mutability::Shared,
+                                pointee: s_pt,
+                            }, count_ty],
+                        ) if **d_pt == *elem
+                            && **s_pt == *elem
+                            && elem.is_sized()
+                            && elem.is_supported_v2_pointee()
+                            && *count_ty == usize_ty
+                            && dst_ty == Ty::Unit => {}
                         (CoreCallOp::UsizeUncheckedSub, [l_ty, r_ty])
                             if *l_ty == usize_ty && *r_ty == usize_ty && dst_ty == usize_ty => {}
                         (CoreCallOp::IntToLeBytes { int_ty }, [arg_ty])
@@ -2111,15 +2230,17 @@ impl Body {
                             ));
                         }
                     }
-                    // `mem::replace` and `Option::take` overwrite `*dest` and
-                    // return the old value, mirroring
-                    // `Trusted.MirSemantics.coreCallOperandsAdmittedV2`. The
-                    // moved operands and the destination must be distinct
-                    // unprojected locals, and a value that owns heap buffers
-                    // must be moved in or passed as a heap-free constant, never
-                    // copied, so no buffer gets two owners. Note that Lean's
-                    // `coreCallOperandsAdmittedV2` additionally requires the
-                    // destination local not to be indirect at runtime.
+                    // `mem::replace`, `Option::take`, and the raw-pointer/slice
+                    // `CoreCallOp`s enforce `moveDefinitelyDisjoint` via
+                    // `Trusted.MirSemantics.coreCallOperandsAdmittedV2`: moved
+                    // operands must be unprojected and pairwise disjoint from
+                    // each other and from `dst`. `mem::replace` and
+                    // `Option::take` also require unprojected copy operands,
+                    // and `mem::replace` on heap-owning types requires a moved
+                    // or constant source so no buffer gets two owners. Lean's
+                    // `coreCallOperandsAdmittedV2` further rejects indirect
+                    // destinations and in-place moved indirect arguments at
+                    // runtime.
                     match op {
                         CoreCallOp::MemReplace { ty } => {
                             check_move_disjoint(args, dst.local)?;
@@ -2136,6 +2257,20 @@ impl Body {
                             }
                         }
                         CoreCallOp::OptionTake { .. } => check_move_disjoint(args, dst.local)?,
+                        CoreCallOp::PtrIsNull { .. }
+                        | CoreCallOp::PtrIsAligned { .. }
+                        | CoreCallOp::PtrReadUnaligned { .. }
+                        | CoreCallOp::PtrWriteUnaligned { .. }
+                        | CoreCallOp::PtrCopyNonoverlapping { .. }
+                        | CoreCallOp::PtrCopyFromNonoverlapping { .. } => {
+                            check_move_definitely_disjoint(args, dst.local)?;
+                        }
+                        CoreCallOp::SliceFromRawParts { .. } | CoreCallOp::SliceAsPtr { .. } => {
+                            return Err(format!(
+                                "staged CoreCall {op:?} is refused fail-closed until a pointer \
+                                 aliasing model lands"
+                            ));
+                        }
                         _ => {}
                     }
                     let is_diverging_panic = matches!(op, CoreCallOp::PanicAbort);
@@ -2763,6 +2898,14 @@ impl Body {
                 Terminator::CoreCall { op, args, dst, .. } => {
                     match op {
                         CoreCallOp::PtrAdd { pointee: ty, .. }
+                        | CoreCallOp::PtrIsNull { pointee: ty, .. }
+                        | CoreCallOp::PtrIsAligned { pointee: ty, .. }
+                        | CoreCallOp::PtrReadUnaligned { ty, .. }
+                        | CoreCallOp::PtrWriteUnaligned { ty }
+                        | CoreCallOp::PtrCopyNonoverlapping { elem: ty, .. }
+                        | CoreCallOp::PtrCopyFromNonoverlapping { elem: ty }
+                        | CoreCallOp::SliceAsPtr { elem: ty, .. }
+                        | CoreCallOp::SliceFromRawParts { elem: ty, .. }
                         | CoreCallOp::MemReplace { ty }
                         | CoreCallOp::DefaultVal { ty }
                         | CoreCallOp::MemSizeOf { ty }

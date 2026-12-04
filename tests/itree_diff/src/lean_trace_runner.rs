@@ -2249,7 +2249,10 @@ def describeUndefinedStepFault (prog : Program) (frame : FrameState) (mem : Memo
               | .sliceGetUncheckedRange | .sliceGetUncheckedIndex
               | .sliceIndexRange _ _ | .sliceIndexRangeFrom _ _
               | .sliceIsEmpty _ | .sliceSplitAt _ _ | .memReplace _
-              | .optionTake _ | .ptrAdd _ _ | .sliceLen | .arrayEq _ _
+              | .optionTake _ | .ptrAdd _ _ | .ptrIsNull _ _ | .ptrIsAligned _ _
+              | .ptrReadUnaligned _ _ | .ptrWriteUnaligned _
+              | .ptrCopyNonoverlapping _ _ | .ptrCopyFromNonoverlapping _
+              | .sliceAsPtr _ _ | .sliceFromRawParts _ _ | .sliceLen | .arrayEq _ _
               | .vecWithCapacity _ | .vecLen | .vecPush | .vecResize | .vecExtendFromSlice
               | .vecIndex | .vecIndexMut | .vecDeref | .vecDerefMut | .vecReserve
               | .boxFromVec | .boxDeref | .boxDerefMut | .boxClone | .boxNew _

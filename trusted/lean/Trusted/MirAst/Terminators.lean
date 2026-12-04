@@ -185,6 +185,36 @@ Every other external `Call` remains `.unsupported`.
   > "fn clone(&self) -> Self {"
   > "    *self"
   > "}"
+- `.ptrIsNull mutability pointee` models `<*const T>::is_null` and
+  `<*mut T>::is_null` (`library/core/src/ptr/{const_ptr,mut_ptr}.rs:22`,
+  `library/core/src/ptr/docs/is_null.md`; see `execCoreCallOp`).
+- `.ptrIsAligned mutability pointee` models `<*const T>::is_aligned` and
+  `<*mut T>::is_aligned` (`library/core/src/ptr/const_ptr.rs:1332`,
+  `library/core/src/ptr/mut_ptr.rs:1598`; see `execCoreCallOp`).
+- `.ptrReadUnaligned mutability ty` models `core::ptr::read_unaligned`,
+  `<*const T>::read_unaligned`, and `<*mut T>::read_unaligned`
+  (`library/core/src/ptr/mod.rs:1812`, `const_ptr.rs:1207`, `mut_ptr.rs:1299`;
+  see `execCoreCallOp`).
+- `.ptrWriteUnaligned ty` models `core::ptr::write_unaligned` and
+  `<*mut T>::write_unaligned` (`library/core/src/ptr/mod.rs:2014`,
+  `mut_ptr.rs:1473`; see `execCoreContractOpInfallible`).
+- `.ptrCopyNonoverlapping srcMutability elem` models
+  `core::ptr::copy_nonoverlapping`, `<*const T>::copy_to_nonoverlapping`, and
+  `<*mut T>::copy_to_nonoverlapping` (`library/core/src/ptr/mod.rs:530`,
+  `const_ptr.rs:1247`, `mut_ptr.rs:1339`), and
+  `.ptrCopyFromNonoverlapping elem` models
+  `<*mut T>::copy_from_nonoverlapping` (`mut_ptr.rs:1379`, reversed
+  destination/source argument order; see `execPtrCopyNonoverlapping` and
+  `execCoreContractOpInfallible`).
+- `.sliceAsPtr mutability elem` models `<[T]>::as_ptr` and
+  `<[T]>::as_mut_ptr` (`library/core/src/slice/mod.rs:726,758`), and
+  `.sliceFromRawParts mutability elem` models `core::slice::from_raw_parts`
+  and `core::slice::from_raw_parts_mut`
+  (`library/core/src/slice/raw.rs:124,179`; see `execCoreCallOp`). Both are
+  staged AST/semantics constructors and remain refused fail-closed end-to-end
+  by `coreCallOperandsAdmittedV2` (even when constant pointer or slice
+  operands avoid mixing local types in `bodyMixesRefsAndRawPtrsV2`) and by
+  capture (`core_call_op` / `Body::try_new`) until an aliasing model lands.
 - `.panicAbort` is a diverging call (`target = none`) to
   `core::panicking::{panic, panic_nounwind}` taking its evaluated shared
   `&'static str` operand (`args = [expr]`,
@@ -239,6 +269,14 @@ inductive CoreCallOp where
   | refIntPartialEq (width : IntWidth) (signed : Bool) (isNe : Bool)
   | unitPartialEq (isNe : Bool)
   | ptrAdd (mutability : Mutability) (pointee : MirTy)
+  | ptrIsNull (mutability : Mutability) (pointee : MirTy)
+  | ptrIsAligned (mutability : Mutability) (pointee : MirTy)
+  | ptrReadUnaligned (mutability : Mutability) (ty : MirTy)
+  | ptrWriteUnaligned (ty : MirTy)
+  | ptrCopyNonoverlapping (srcMutability : Mutability) (elem : MirTy)
+  | ptrCopyFromNonoverlapping (elem : MirTy)
+  | sliceAsPtr (mutability : Mutability) (elem : MirTy)
+  | sliceFromRawParts (mutability : Mutability) (elem : MirTy)
   | usizeUncheckedSub
   | intToLeBytes (width : IntWidth) (signed : Bool)
   | intFromLeBytes (width : IntWidth) (signed : Bool)

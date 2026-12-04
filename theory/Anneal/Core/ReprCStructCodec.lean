@@ -828,8 +828,11 @@ alignment, `CoreCallOp.memSizeOf`, `encodeValV2`, and `decodeValV2`. -/
       rw [inner.ownedData]
       rfl
     supportedLocal := by
-      change isOwnedDataTyV2 innerTy && true = true
-      rw [inner.ownedData]
+      change isOwnedDataTyV2 (.struct_ (reprTransparentLayout id sz inner.alignLog2) [innerTy]) ||
+        isPtrOrRefStructTyV2 (.struct_ (reprTransparentLayout id sz inner.alignLog2) [innerTy]) = true
+      rw [show isOwnedDataTyV2 (.struct_ (reprTransparentLayout id sz inner.alignLog2) [innerTy]) = true from by
+        change isOwnedDataTyV2 innerTy && true = true
+        rw [inner.ownedData]; rfl]
       rfl
     checkValV2_toVal := fun x => by
       change checkValV2 (inner.toVal x) innerTy && true = true
@@ -1394,7 +1397,9 @@ private theorem decodeStructFieldsV2_sound {endian : TargetEndian} :
     size_aligned := hPf.noTailPadding
     sized := rfl
     ownedData := s.isOwnedDataTyListV2_fieldTys
-    supportedLocal := s.isOwnedDataTyListV2_fieldTys
+    supportedLocal := by
+      change (isOwnedDataTyListV2 s.fieldTys || _) = true
+      rw [s.isOwnedDataTyListV2_fieldTys, Bool.true_or]
     checkValV2_toVal := fun x => s.checkValV2List_toVals x
     encodeV2_toVal := fun x => by
       have hChk :

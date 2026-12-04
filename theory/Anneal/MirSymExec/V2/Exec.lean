@@ -825,7 +825,11 @@ matching `projectValFieldV2`. -/
   | .optionTake _ | .optionUnwrap _ | .tryBranchResult _ _
   | .tryBranchOption _ | .fromResidualResult _ _ | .fromResidualOption _
   | .defaultVal _ | .refIntPartialEq _ _ _
-  | .unitPartialEq _ | .scalarClone _ | .usizeUncheckedSub | .arrayEq _ _
+  | .unitPartialEq _ | .scalarClone _
+  | .ptrIsNull _ _ | .ptrIsAligned _ _ | .ptrReadUnaligned _ _
+  | .ptrWriteUnaligned _ | .ptrCopyNonoverlapping _ _
+  | .ptrCopyFromNonoverlapping _ | .sliceAsPtr _ _
+  | .sliceFromRawParts _ _ | .usizeUncheckedSub | .arrayEq _ _
   | .panicAbort | .vecNew _ | .vecWithCapacity _ | .vecLen | .vecPush
   | .vecResize | .vecExtendFromSlice | .vecIndex | .vecIndexMut | .vecDeref
   | .vecDerefMut | .vecReserve | .boxFromVec | .boxDeref | .boxDerefMut

@@ -8520,4 +8520,64 @@ theorem refute_step_v2_moved_enum_discr_overwrite :
       some (.immPath 2 []) :=
   ⟨rfl, rfl, rfl⟩
 
+/-- Guards `step_v2_core_call_raw_ptr_admitted`,
+`step_v2_core_call_slice_ptr_refused`,
+`step_v2_core_call_ptr_is_null_oob_bounds`, and
+`step_v2_core_call_ptr_is_aligned_alloc_align`: raw-pointer core calls refuse
+indirect destinations, staged `sliceAsPtr`/`sliceFromRawParts` stay refused
+even for constant operands, `ptrIsNull` fails closed on out-of-bounds
+provenance pointers, and `ptrIsAligned` fails closed when allocation alignment
+is strictly weaker than pointee alignment. -/
+theorem refute_step_v2_raw_ptr_and_slice_core_call_guards :
+    let u8Ty : MirTy := .int .i8 false
+    let u32Ty : MirTy := .int .i32 false
+    let mem : MemoryState :=
+      { allocations :=
+          [ { allocId := 1, alignLog2 := 0, mutability := .mut,
+              bytes := [.init 1, .init 2, .init 3, .init 4], live := true } ],
+        nextAllocId := 2 }
+    coreCallOperandsAdmittedV2
+      [.indirect ⟨1, 0⟩, .immediate (some (.ptr ⟨some 1, 0, .isize⟩))]
+      (.ptrReadUnaligned .shared u32Ty) [.copy ⟨1, []⟩] ⟨0, []⟩ = false ∧
+    coreCallOperandsAdmittedV2
+      [.immediate none] (.sliceAsPtr .shared u8Ty)
+      [.constant ⟨.ref .shared (.slice u8Ty), .rodataRef [.init 1] 0 0 (some 1)⟩]
+      ⟨0, []⟩ = false ∧
+    execCoreCallOp mem (.ptrIsNull .shared u8Ty)
+      [(.rawPtr .shared u8Ty, .ptr ⟨some 1, 5, .isize⟩)] .bool =
+      .error .unsupported ∧
+    execCoreCallOp mem (.ptrIsAligned .shared u32Ty)
+      [(.rawPtr .shared u32Ty, .ptr ⟨some 1, 0, .isize⟩)] .bool =
+      .error .unsupported :=
+  ⟨rfl, rfl, rfl, rfl⟩
+
+/-- Guards `core_contract_ptr_copy_nonoverlapping_overlap`,
+`core_contract_ptr_write_unaligned_mut_dst`,
+`core_contract_ptr_copy_nonoverlapping_mut_dst`, and
+`core_contract_ptr_copy_from_nonoverlapping_mut_dst`: overlapping same-alloc
+copies fault `.undefined`, and write/copy ops reject `.shared` destinations. -/
+theorem refute_core_contract_raw_ptr_guards :
+    let u8Ty : MirTy := .int .i8 false
+    let usizeTy : MirTy := .int .isize false
+    let mem : MemoryState :=
+      { allocations :=
+          [ { allocId := 1, alignLog2 := 2, mutability := .mut,
+              bytes := [.init 1, .init 2, .init 3, .init 4], live := true } ],
+        nextAllocId := 2 }
+    let p0 : PtrVal := ⟨some 1, 0, .isize⟩
+    let p1 : PtrVal := ⟨some 1, 1, .isize⟩
+    let vByte : Val := .scalar ⟨.i8, false, BitVec.ofNat 128 9⟩
+    let vCount1 : Val := .scalar ⟨.isize, false, BitVec.ofNat 128 1⟩
+    execPtrCopyNonoverlapping mem u8Ty p0 p1 2 = .error .undefined ∧
+    execCoreContractOpInfallible mem (.ptrWriteUnaligned u8Ty)
+      [(.rawPtr .shared u8Ty, .ptr p0), (u8Ty, vByte)] .unit =
+      .error .unsupported ∧
+    execCoreContractOpInfallible mem (.ptrCopyNonoverlapping .shared u8Ty)
+      [(.rawPtr .shared u8Ty, .ptr p0), (.rawPtr .shared u8Ty, .ptr p1),
+       (usizeTy, vCount1)] .unit = .error .unsupported ∧
+    execCoreContractOpInfallible mem (.ptrCopyFromNonoverlapping u8Ty)
+      [(.rawPtr .shared u8Ty, .ptr p1), (.rawPtr .shared u8Ty, .ptr p0),
+       (usizeTy, vCount1)] .unit = .error .unsupported :=
+  ⟨rfl, rfl, rfl, rfl⟩
+
 end GuardMutation
