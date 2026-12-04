@@ -246,6 +246,10 @@
       "sha256": "5c1645ec649ac6a982f89c286d6499e8e5c9d6014d300486c48535e8129dc03a"
     },
     {
+      "path": "theory/Anneal/MirWp/ProofErgonomics.lean",
+      "sha256": "9c3be95a87f2c2e218167e9d7f2587c0dc2069fbbd83d25b6f443bf2a41eb300"
+    },
+    {
       "path": "theory/Anneal/MirWp/Reflection.lean",
       "sha256": "444882de4691cb7c629db118117f8912a9590eb324035fb031eab1027d06ef3a"
     },
