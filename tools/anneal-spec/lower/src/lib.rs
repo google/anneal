@@ -24,6 +24,7 @@ pub mod check;
 pub mod closure;
 pub mod diag;
 mod emit;
+pub mod emit_checks;
 pub mod hint_sites;
 pub mod parse;
 
@@ -819,6 +820,14 @@ fn collect(sources: &[Source]) -> Result<(Vec<ast::SpecFn>, Vec<ast::PureFn>), V
 /// Parses and checks every item of `sources`, lowering helper references
 /// into `namespace`.
 fn analyze(sources: &[Source], namespace: &str) -> Result<Analysis, Vec<LowerError>> {
+    analyze_with_quant_uses(sources, namespace, &BTreeMap::new())
+}
+
+pub(crate) fn analyze_with_quant_uses(
+    sources: &[Source],
+    namespace: &str,
+    quant_uses: &BTreeMap<usize, Vec<check::QuantUse>>,
+) -> Result<Analysis, Vec<LowerError>> {
     let (fns, mut helpers) = collect(sources)?;
     let mut errors = Vec::new();
 
@@ -866,7 +875,8 @@ fn analyze(sources: &[Source], namespace: &str) -> Result<Analysis, Vec<LowerErr
 
     let mut lowered_fns = Vec::new();
     for f in &fns {
-        match check::lower_fn(f, &sigs, &runtime) {
+        let q_uses = quant_uses.get(&f.file).map(Vec::as_slice).unwrap_or(&[]);
+        match check::lower_fn_with_quant_uses(f, &sigs, &runtime, q_uses) {
             Ok(l) => lowered_fns.push(l),
             Err(ds) => errors.extend(ds.into_iter().map(|d| LowerError { file: f.file, diag: d })),
         }

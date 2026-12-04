@@ -492,6 +492,8 @@ UTF-8 source and columns count Unicode scalar values.
 | `E_ANNEAL_IGNORED_ATTRIBUTE` | an `anneal::` item in a position the lowering does not read |
 | `E_ANNEAL_BARE_OR_COMPOUND_CFG` | any use of the `anneal` cfg other than `cfg_attr(anneal, ..)` enabling `anneal::` specification attributes, and the identifier `anneal` anywhere but there or in an `anneal::` path |
 | `E_ANNEAL_CLAIM_COLLISION` | a claim derived from an item's path that equals another item's claim |
+| `E_ANNEAL_CHECK_NAME_COLLISION` | two distinct specified items whose mangled `emit-checks` wrapper/test identifiers collide |
+| `E_ANNEAL_UNMATCHED_QUANTIFIER_PATH` | an `emit-checks` quantifier clause whose resolved path does not match any analyzed specification item |
 | `E_ANNEAL_UNSUPPORTED_IMPORT` | `use anneal::*`, `use anneal::{..}`, or renaming the crate |
 | `E_ANNEAL_INVALID_TARGET` / `E_ANNEAL_INVALID_CLAIM` / `E_ANNEAL_RESERVED_HELPER_NAME` / `E_ANNEAL_RESERVED_PARAM_NAME` | unsafe-to-emit names |
 | `E_ANNEAL_UNKNOWN_TARGET` / `E_ANNEAL_EMPTY_CLAIM` / `E_ANNEAL_INVALID_OPTIONS` | a `--target` that no item specifies or that is outside `--claim`, a `--claim` with no items, or inconsistent options |
@@ -536,3 +538,44 @@ must be lowered by exactly one unit: an `anneal-spec` unit whose
 `spec_sources.json` names its file, or a claim-bound `zerocopy/proofs` unit
 that names its file and claim. Companion files are independent fixtures and
 may specify the same item differently.
+
+## Emitting runtime checks and property tests (`emit-checks`)
+
+`anneal-spec-lower emit-checks` lowers the same Rust-syntax contracts into
+advisory runtime wrappers and deterministic property-test harnesses:
+
+```sh
+cargo run -p anneal-spec-lower -- emit-checks \
+  --src-root SRC --out-dir OUT FILE...
+cargo run -p anneal-spec-lower -- emit-checks \
+  --src-root SRC --harness proptest --check OUT FILE...
+```
+
+The subcommand writes three deterministic artifacts in `OUT` (checked by
+`--check`) and is strictly outside Anneal's TCB (never consumed by proofs):
+
+- `anneal_checks_wrappers.rs`: `#[cfg(anneal_checks)]` `pre_*`, `post_*`, and
+  `checked_*` wrappers. Wrappers use `core` and sysroot `alloc` so they compile
+  in `#![no_std]` crates (such as `zerocopy`); crates with `unexpected_cfgs`
+  enabled should declare `cfg(anneal_checks)`.
+- `anneal_checks_tests.rs`: `#[cfg(test)]` property-test harnesses supporting
+  `--harness self-contained` (default; zero external crate dependencies using a
+  seeded `SplitMix64` PRNG plus a scalar boundary matrix controlled by `--seed`
+  and `--cases`) and `--harness proptest` (`proptest::proptest!` blocks).
+- `anneal_checks_report.json`: structured inventory of checked functions and
+  explicitly unchecked clauses.
+
+Integer expressions evaluate in an embedded arbitrary-precision signed integer
+(`rt::MathInt`) matching Lean's `Int` and `Trusted.MirSemantics` operators
+(`intTdiv`, `intTmod`, `intEmod`, `intShiftLeft`, `intShiftRight`), so wide
+`math(...)` clauses such as `math((-128i8) / (-1i8)) == 128` never panic or
+wrap.
+
+Non-executable clauses — syntactically validated `forall`/`exists` quantifiers,
+abstract MIR `max_steps` bounds, `may_diverge`, and universal termination — are
+recorded explicitly in `anneal_checks_report.json` and generated comments.
+Functions with unchecked quantifier preconditions or `may_diverge` are emitted
+as `#[ignore]` tests in the harness, and wrappers omit postcondition checks
+when preconditions contain unchecked quantifiers so caller violations are never
+blamed on the callee. `--target`, `--claim`, and `--crate-path` mirror the Lean
+lowering selection options.

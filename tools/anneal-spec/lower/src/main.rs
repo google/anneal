@@ -15,8 +15,9 @@ use std::{
 };
 
 use anneal_spec_lower::{
-    closure::parse_capture_json, list_targets, lower_with, module_path, Format, Options, Scope,
-    Source,
+    closure::parse_capture_json,
+    emit_checks::{emit_checks, EmitChecksOptions, HarnessMode},
+    list_targets, lower_with, module_path, Format, Options, Scope, Source,
 };
 
 const USAGE: &str = "\
@@ -24,6 +25,9 @@ usage: anneal-spec-lower [--src-root DIR] [SELECTION] [--format v1|v2-module|v2-
                          [--crate-slug S] [--scope unit|crate]
                          [--capture-json FILE] (--out-dir DIR | --check DIR) FILE...
        anneal-spec-lower [--src-root DIR] --list-targets FILE...
+       anneal-spec-lower emit-checks [--src-root DIR] [SELECTION]
+                         [--harness self-contained|proptest] [--seed N] [--cases N]
+                         [--crate-path PATH] (--out-dir DIR | --check DIR) FILE...
 
 Lowers the `anneal::spec` items and `anneal::external_spec!` blocks in FILE...
 to one specification unit. Every item in FILE... is checked, selected or not.
@@ -70,6 +74,32 @@ to one specification unit. Every item in FILE... is checked, selected or not.
 Exit status: 0 on success, 1 on specification errors or a failed --check,
 2 on usage or I/O errors.";
 
+const EMIT_CHECKS_USAGE: &str = "\
+usage: anneal-spec-lower emit-checks [--src-root DIR] [SELECTION]
+                         [--harness self-contained|proptest] [--seed N]
+                         [--cases N] [--crate-path PATH]
+                         (--out-dir DIR | --check DIR) FILE...
+
+Generates advisory `#[cfg(anneal_checks)]` runtime contract wrappers,
+deterministic property-test harnesses, and an unchecked-clause JSON report
+from `anneal::spec` items in FILE...
+
+  --src-root DIR    Resolve FILE relative to DIR and derive module paths.
+  --target PATH     Emit checks only for item PATH (repeatable).
+  --claim C         Emit checks only for items in claim C.
+  --harness MODE    `self-contained` (default, zero external deps) or
+                    `proptest` (`proptest::proptest!` blocks).
+  --seed N          64-bit seed (decimal or 0x-prefixed hex) for the seeded
+                    PRNG (`--harness self-contained` only).
+  --cases N         Number of pseudo-random inputs per function (default 256).
+  --crate-path P    Module prefix for target calls (default `crate`; empty
+                    string for current scope).
+  --out-dir DIR     Write anneal_checks_{wrappers.rs,tests.rs,report.json}.
+  --check DIR       Exit 1 unless files under DIR match byte for byte.
+
+Exit status: 0 on success, 1 on specification errors or stale --check,
+2 on usage or I/O errors.";
+
 enum Mode {
     Write(PathBuf),
     Check(PathBuf),
@@ -87,7 +117,12 @@ fn main() -> ExitCode {
 }
 
 fn run() -> Result<ExitCode, String> {
-    let mut args = std::env::args().skip(1);
+    let mut raw_args = std::env::args().skip(1).peekable();
+    if raw_args.peek().is_some_and(|a| a == "emit-checks") {
+        let _ = raw_args.next();
+        return run_emit_checks(raw_args);
+    }
+    let mut args = raw_args;
     let mut src_root: Option<PathBuf> = None;
     let mut mode = None;
     let mut opts = Options::default();
@@ -242,4 +277,129 @@ fn run() -> Result<ExitCode, String> {
 
 fn write(path: &Path, bytes: &str) -> Result<(), String> {
     fs::write(path, bytes).map_err(|e| format!("cannot write {}: {e}", path.display()))
+}
+
+fn parse_u64_seed(raw: &str) -> Result<u64, String> {
+    let stripped = raw.replace('_', "");
+    if let Some(hex) = stripped.strip_prefix("0x").or_else(|| stripped.strip_prefix("0X")) {
+        u64::from_str_radix(hex, 16)
+            .map_err(|_| format!("invalid hex --seed `{raw}`\n\n{EMIT_CHECKS_USAGE}"))
+    } else {
+        stripped
+            .parse::<u64>()
+            .map_err(|_| format!("invalid --seed `{raw}`\n\n{EMIT_CHECKS_USAGE}"))
+    }
+}
+
+fn run_emit_checks<I: Iterator<Item = String>>(mut args: I) -> Result<ExitCode, String> {
+    let mut src_root: Option<PathBuf> = None;
+    let mut mode: Option<Mode> = None;
+    let mut opts = EmitChecksOptions::default();
+    let mut seed_explicit = false;
+    let mut files = Vec::new();
+    while let Some(a) = args.next() {
+        let mut value = |flag: &str| {
+            args.next().ok_or_else(|| format!("{flag} needs a value\n\n{EMIT_CHECKS_USAGE}"))
+        };
+        match a.as_str() {
+            "-h" | "--help" => {
+                println!("{EMIT_CHECKS_USAGE}");
+                return Ok(ExitCode::SUCCESS);
+            }
+            "--src-root" => src_root = Some(value("--src-root")?.into()),
+            "--out-dir" | "--check" if mode.is_some() => {
+                return Err(format!(
+                    "only one of --out-dir or --check may be given\n\n{EMIT_CHECKS_USAGE}"
+                ));
+            }
+            "--out-dir" => mode = Some(Mode::Write(value("--out-dir")?.into())),
+            "--check" => mode = Some(Mode::Check(value("--check")?.into())),
+            "--target" => opts.targets.push(value("--target")?),
+            "--claim" => opts.claim = Some(value("--claim")?),
+            "--harness" => {
+                opts.harness = match value("--harness")?.as_str() {
+                    "self-contained" => HarnessMode::SelfContained,
+                    "proptest" => HarnessMode::Proptest,
+                    other => {
+                        return Err(format!("unknown harness `{other}`\n\n{EMIT_CHECKS_USAGE}"));
+                    }
+                };
+            }
+            "--seed" => {
+                opts.seed = parse_u64_seed(&value("--seed")?)?;
+                seed_explicit = true;
+            }
+            "--cases" => {
+                let raw = value("--cases")?;
+                opts.cases = raw
+                    .parse::<u32>()
+                    .map_err(|_| format!("invalid --cases `{raw}`\n\n{EMIT_CHECKS_USAGE}"))?;
+            }
+            "--crate-path" => opts.crate_path = value("--crate-path")?,
+            f if f.starts_with('-') => {
+                return Err(format!("unknown option `{f}`\n\n{EMIT_CHECKS_USAGE}"));
+            }
+            f => files.push(f.to_string()),
+        }
+    }
+    let mode = mode
+        .ok_or_else(|| format!("one of --out-dir or --check is required\n\n{EMIT_CHECKS_USAGE}"))?;
+    if files.is_empty() {
+        return Err(format!("no input files\n\n{EMIT_CHECKS_USAGE}"));
+    }
+    if opts.harness == HarnessMode::Proptest && seed_explicit {
+        return Err(format!(
+            "--seed is only supported with `--harness self-contained`\n\n{EMIT_CHECKS_USAGE}"
+        ));
+    }
+    if let Err(msg) = opts.validate() {
+        return Err(format!("{msg}\n\n{EMIT_CHECKS_USAGE}"));
+    }
+    files.sort();
+    let mut sources = Vec::new();
+    for f in &files {
+        let path = src_root.as_deref().map_or_else(|| PathBuf::from(f), |r| r.join(f));
+        let text = fs::read_to_string(&path)
+            .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+        let module = if src_root.is_some() { module_path(f) } else { Vec::new() };
+        sources.push(Source { label: f.clone(), text, module });
+    }
+    let emitted = match emit_checks(&sources, &opts) {
+        Ok(e) => e,
+        Err(errors) => {
+            for e in &errors {
+                eprint!("{}", e.render(&sources));
+            }
+            eprintln!("anneal-spec-lower: {} error(s)", errors.len());
+            return Ok(ExitCode::from(1));
+        }
+    };
+    match mode {
+        Mode::Write(dir) => {
+            for (name, bytes) in emitted.outputs() {
+                let path = dir.join(name);
+                if let Some(parent) = path.parent() {
+                    fs::create_dir_all(parent)
+                        .map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
+                }
+                write(&path, bytes)?;
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        Mode::Check(dir) => {
+            let mut stale = false;
+            for (name, bytes) in emitted.outputs() {
+                let path = dir.join(name);
+                if fs::read_to_string(&path).ok().as_deref() != Some(bytes) {
+                    eprintln!(
+                        "anneal-spec-lower: {} is stale; regenerate it with emit-checks --out-dir",
+                        path.display()
+                    );
+                    stale = true;
+                }
+            }
+            Ok(if stale { ExitCode::from(1) } else { ExitCode::SUCCESS })
+        }
+        Mode::List => unreachable!("not used by emit-checks"),
+    }
 }

@@ -187,11 +187,22 @@ enum Scope {
     Helper,
 }
 
+/// Free identifier references captured from a stubbed `forall`/`exists` call
+/// during `emit-checks` pre-processing so `E_ANNEAL_UNUSED_LET` recognizes
+/// enclosing `let`/`match`/`matches!` binders used only inside a quantifier.
+#[derive(Clone, Debug)]
+pub(crate) struct QuantUse {
+    pub lo_line: usize,
+    pub lo_col: usize,
+    pub free_idents: std::collections::BTreeSet<String>,
+}
+
 pub struct Env<'a> {
     pub helpers: &'a BTreeMap<String, HelperSig>,
     names: BTreeMap<String, Binding>,
     pub uses: &'a Uses,
     scope: Scope,
+    quant_uses: &'a [QuantUse],
 }
 
 impl<'a> Env<'a> {
@@ -207,6 +218,7 @@ impl<'a> Env<'a> {
             names,
             uses,
             scope: Scope::Ensures { binder: None, returns_never: f.ret == Ty::Never },
+            quant_uses: &[],
         }
     }
 
@@ -219,7 +231,30 @@ impl<'a> Env<'a> {
             .iter()
             .map(|p| (p.name.clone(), Binding::HelperParam(lean_ident(&p.name), p.ty)))
             .collect();
-        Env { helpers, names, uses, scope: Scope::Helper }
+        Env { helpers, names, uses, scope: Scope::Helper, quant_uses: &[] }
+    }
+
+    fn with_quant_uses(mut self, quant_uses: &'a [QuantUse]) -> Self {
+        self.quant_uses = quant_uses;
+        self
+    }
+
+    fn mentioned_in_expr(&self, expr: &Expr, name: &str) -> bool {
+        if mentions(expr, name) {
+            return true;
+        }
+        if self.quant_uses.is_empty() {
+            return false;
+        }
+        let s = expr.span.start();
+        let e = expr.span.end();
+        // Each stubbed `forall(...)`/`exists(...)` call is replaced in-place
+        // with the 4-char `true` token starting at `(q.lo_line, q.lo_col)`.
+        self.quant_uses.iter().any(|q| {
+            (s.line, s.column) <= (q.lo_line, q.lo_col)
+                && (q.lo_line, q.lo_col + 4) <= (e.line, e.column)
+                && q.free_idents.contains(name)
+        })
     }
 }
 
@@ -1286,6 +1321,7 @@ impl<'a> Env<'a> {
             names: self.names.clone(),
             uses: self.uses,
             scope: self.scope.clone(),
+            quant_uses: self.quant_uses,
         }
     }
 
@@ -1578,8 +1614,9 @@ impl<'a> Env<'a> {
                 None => (self.scope(), String::new(), None),
                 Some((name, span)) => {
                     self.check_binder(name, span, "pattern binding")?;
-                    let in_guard = arm.guard.as_ref().is_some_and(|g| mentions(g, name));
-                    if !in_guard && !mentions(&arm.body, name) {
+                    let in_guard =
+                        arm.guard.as_ref().is_some_and(|g| self.mentioned_in_expr(g, name));
+                    if !in_guard && !self.mentioned_in_expr(&arm.body, name) {
                         return Err(Diagnostic::new(
                             "E_ANNEAL_UNUSED_LET",
                             span,
@@ -1665,14 +1702,26 @@ impl<'a> Env<'a> {
     fn with(&self, name: &str, binding: Binding) -> Env<'a> {
         let mut names = self.names.clone();
         names.insert(name.to_string(), binding);
-        Env { helpers: self.helpers, names, uses: self.uses, scope: self.scope.clone() }
+        Env {
+            helpers: self.helpers,
+            names,
+            uses: self.uses,
+            scope: self.scope.clone(),
+            quant_uses: self.quant_uses,
+        }
     }
 
     /// This environment recording uses in `uses`, for lowering an
     /// expression only to learn its type without affecting what the
     /// generated Lean declares.
     fn probe<'b>(&'b self, uses: &'b Uses) -> Env<'b> {
-        Env { helpers: self.helpers, names: self.names.clone(), uses, scope: self.scope.clone() }
+        Env {
+            helpers: self.helpers,
+            names: self.names.clone(),
+            uses,
+            scope: self.scope.clone(),
+            quant_uses: self.quant_uses,
+        }
     }
 
     /// The value of `e` if it is an integer literal or constant, or a `let`
@@ -1854,7 +1903,7 @@ impl<'a> Env<'a> {
         }
         // Lean warns about an unused binder, and an unused binding is likely
         // a mistake.
-        if !mentions(body, name) {
+        if !self.mentioned_in_expr(body, name) {
             return Err(Diagnostic::new(
                 "E_ANNEAL_UNUSED_LET",
                 b.name_span,
@@ -3588,6 +3637,15 @@ pub fn lower_fn(
     helpers: &BTreeMap<String, HelperSig>,
     runtime: &Uses,
 ) -> Result<LoweredFn, Vec<Diagnostic>> {
+    lower_fn_with_quant_uses(f, helpers, runtime, &[])
+}
+
+pub(crate) fn lower_fn_with_quant_uses(
+    f: &SpecFn,
+    helpers: &BTreeMap<String, HelperSig>,
+    runtime: &Uses,
+    quant_uses: &[QuantUse],
+) -> Result<LoweredFn, Vec<Diagnostic>> {
     let mut errors = Vec::new();
     for p in &f.params {
         if p.name.contains("__anneal") {
@@ -3755,7 +3813,7 @@ pub fn lower_fn(
     }
     let mut facts = Vec::new();
     let pre_uses = Uses::default();
-    let mut env = Env::for_fn(f, helpers, &pre_uses);
+    let mut env = Env::for_fn(f, helpers, &pre_uses).with_quant_uses(quant_uses);
     env.scope = Scope::Requires;
     let mut lower_all = |exprs: &[&Expr], env: &Env<'_>, facts: &mut Vec<String>| -> Vec<String> {
         let mut out = Vec::new();
@@ -3780,7 +3838,7 @@ pub fn lower_fn(
     let req_parts = lower_all(&requires, &env, &mut facts);
     let pre_q = pre_uses.q.get();
     let post_uses = Uses::default();
-    let mut post_env = Env::for_fn(f, helpers, &post_uses);
+    let mut post_env = Env::for_fn(f, helpers, &post_uses).with_quant_uses(quant_uses);
     let mut post_parts = Vec::new();
     for (binder, body, span) in &ensures {
         post_env.scope =
