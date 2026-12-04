@@ -2532,10 +2532,22 @@ theorem canary_zst_vec_cap_bound_and_option_encode {m : MemoryState}
       cases w with
       | isize =>
         refine ⟨rfl, ?_⟩
-        unfold encodeValV2
-        unfold encodeValV2
-        have hCap' : Nat.blt cap.toNat (Nat.pow 2 63) = true := hCap
-        simp only [checkValV2, hCap']
+        have hCheckVec :
+            checkValV2 (.vec { allocId := allocId, offsetBytes := off, width := .isize } cap len)
+              (.vec .unit) = true := hCap
+        have hCheckOpt :
+            checkValV2
+              (.optionVal (some (.vec { allocId := allocId, offsetBytes := off, width := .isize } cap len)))
+              (.option (.vec .unit)) = true := hCap
+        change (if !checkValV2
+              (.optionVal (some (.vec { allocId := allocId, offsetBytes := off, width := .isize } cap len)))
+              (.option (.vec .unit)) then Except.error FaultKind.unsupported
+            else if !checkValV2
+              (.vec { allocId := allocId, offsetBytes := off, width := .isize } cap len)
+              (.vec .unit) then Except.error FaultKind.unsupported
+            else Except.ok (encodeVecHandleV2 profileV2TargetEndian
+              { allocId := allocId, offsetBytes := off, width := .isize } cap len)) = _
+        rw [hCheckOpt, hCheckVec]
         rfl
       | i8 | i16 | i32 | i64 | i128 =>
         unfold recEnterBufV2 ownedHeapBufValidInMem heapBufValidInMem at hValid
