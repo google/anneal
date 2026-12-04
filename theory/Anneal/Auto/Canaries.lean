@@ -35,7 +35,9 @@ strictly `{propext}` (zero `Quot.sound`, zero `Classical.choice`, zero
 2. Seven generalized systems-verification residual obligations covering linear
    offset/bounds arithmetic, saturating subtraction equivalence, modular
    alignment, signed integer range addition, and non-linear 64-bit `BitVec`
-   `getMsbD` mask preservation (11 canary theorems total).
+   `getMsbD` mask preservation.
+3. Five extended `DivLemma` alignment and funext-free `BitVec` <->
+   `Nat.testBit` bridge canaries (`16` canary theorems total across §§1-3).
 -/
 
 namespace Anneal.Auto.Canaries
@@ -127,7 +129,7 @@ every `BitVec 64` has `toNat < 2^64`. -/
 theorem zc29_u64_toNat_lt (b : BitVec 64) : b.toNat < Nat.pow 2 64 :=
   bv_toNat_lt b
 
-/-! ## 2. Generalized Residual Benchmark Obligations (7 VCs; 11 total with §1) -/
+/-! ## 2. Generalized Residual Benchmark Obligations (7 VCs; 16 total across §§1-3) -/
 
 /-- Saturating subtraction equivalence:
 `base ≤ limit → (len ≤ limit - base ↔ base + len ≤ limit)`. -/
@@ -289,6 +291,46 @@ theorem vc_signed_sum_range (nbIn nbPend : Int)
       (1, .sub (.const 192) (.var 1)),
       (1, .sub (.sub (.add (.var 0) (.var 1)) (.const 2147483839)) (.const 1))
     ] rfl)
+
+/-! ## 3. Extended `DivLemma` & Funext-Free `BitVec` ↔ `Nat.testBit` Canaries (`{propext}`) -/
+
+/-- Alignment preservation with multiplier on the left:
+`Nat.mod base 8 = 0 → Nat.mod (base + 8 * slot) 8 = 0`. -/
+theorem vc_pte_aligned_left (base slot : Nat) (hMod : Nat.mod base 8 = 0) :
+    Nat.mod (base + 8 * slot) 8 = 0 :=
+  nat_add_mul_mod_eq_of_mod_eq_left hMod
+
+/-- Alignment preservation with strided term first:
+`Nat.mod base 8 = 0 → Nat.mod (slot * 8 + base) 8 = 0`. -/
+theorem vc_pte_aligned_mul_add (base slot : Nat) (hMod : Nat.mod base 8 = 0) :
+    Nat.mod (slot * 8 + base) 8 = 0 :=
+  nat_mul_add_mod_eq_of_mod_eq_right hMod
+
+/-- Alignment preservation for a sum of two aligned offsets:
+`Nat.mod a 4096 = 0 → Nat.mod b 4096 = 0 → Nat.mod (a + b) 4096 = 0`. -/
+theorem vc_pte_aligned_sum (a b : Nat)
+    (ha : Nat.mod a 4096 = 0) (hb : Nat.mod b 4096 = 0) :
+    Nat.mod (a + b) 4096 = 0 :=
+  nat_add_mod_eq_zero_of_mod_eq_zero ha hb
+
+/-- 64-bit `BitVec` `getMsbD` preservation proved directly through the
+funext-free `{propext}` `bv_getMsbD_eq_testBit` + `nat_testBit_land` +
+`nat_testBit_lor` bridge (zero `Quot.sound`, zero `Classical.choice`). -/
+theorem vc_pt_wx_bv_testbit (x : BitVec 64) :
+    getMsbD (and (or x (BitVec.ofNat 64 (Nat.shiftLeft 1 63)))
+      (not (BitVec.ofNat 64 (Nat.shiftLeft 1 1)))) 0 = true := by
+  rw [bv_getMsbD_eq_testBit _ 0 (by decide)]
+  change Nat.testBit
+    (Nat.land (Nat.lor x.toNat (BitVec.ofNat 64 (Nat.shiftLeft 1 63)).toNat)
+      (not (BitVec.ofNat 64 (Nat.shiftLeft 1 1))).toNat) 63 = true
+  rw [nat_testBit_land, nat_testBit_lor]
+  cases x.toNat.testBit 63 <;> rfl
+
+/-- 64-bit `BitVec` `getLsbD` bit-clearing via `bv_getLsbD_and_not_false`. -/
+theorem vc_bv64_mask_lsb_cleared (x : BitVec 64) :
+    getLsbD (and x (not (BitVec.ofNat 64 (Nat.shiftLeft 1 1)))) 1 = false :=
+  bv_getLsbD_and_not_false x (BitVec.ofNat 64 (Nat.shiftLeft 1 1))
+    (by decide) rfl
 
 end Anneal.Auto.Canaries
 end

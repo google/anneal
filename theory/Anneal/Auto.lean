@@ -83,6 +83,65 @@ theorem bv_getMsbD_and_not_false {w : Nat} (x maskClr : BitVec w)
   rw [getMsbD_and, getMsbD_not_of_lt _ hi, hClr]
   exact Bool.and_false (getMsbD x i)
 
+/-- Clearing a bit via `&&& ~~~maskClr` guarantees `getLsbD _ i = false`. -/
+theorem bv_getLsbD_and_not_false {w : Nat} (x maskClr : BitVec w)
+    {i : Nat} (hi : i < w)
+    (hClr : getLsbD maskClr i = true) :
+    getLsbD (and x (not maskClr)) i = false := by
+  rw [getLsbD_and, getLsbD_not_of_lt _ hi, hClr]
+  exact Bool.and_false (getLsbD x i)
+
+/-! ## Funext-Free `{propext}` `BitVec` ↔ `Nat.testBit` Bridge
+
+Bridge lemmas re-exporting `Anneal.BitVec` and `Anneal.NatBitwise`'s
+`funext`-free (`Nat.fix` unfolding, zero `Quot.sound`, zero `Classical.choice`)
+`Nat.testBit` characterizations directly under `Anneal.Auto`. Because
+`Anneal.BitVec.getMsbD`, `Anneal.BitVec.getLsbD`, `Nat.land`, `Nat.lor`, and
+`Nat.xor` are definitionally equal (`rfl`) to `Init.Data.BitVec.Basic`'s
+counterparts, customer proof modules importing only `Anneal.Auto` can discharge
+bit-mask goals without importing `Init.Data.BitVec.Lemmas` or `Lean`. -/
+
+/-- Reduce `getMsbD x i` directly to `x.toNat.testBit (w - 1 - i)` when `i < w`.
+Definitionally matches `BitVec.getMsbD`. -/
+theorem bv_getMsbD_eq_testBit {w : Nat} (x : BitVec w) (i : Nat) (hi : i < w) :
+    getMsbD x i = x.toNat.testBit (w - 1 - i) := by
+  unfold getMsbD getLsbD
+  rw [decide_eq_true hi]
+  rfl
+
+/-- `getLsbD x i` is definitionally `x.toNat.testBit i`. -/
+theorem bv_getLsbD_eq_testBit {w : Nat} (x : BitVec w) (i : Nat) :
+    getLsbD x i = x.toNat.testBit i :=
+  rfl
+
+/-- Funext-free `{propext}` `Nat.testBit` distribution over `Nat.land`
+(`&&&`). -/
+theorem nat_testBit_land (n m i : Nat) :
+    (Nat.land n m).testBit i = (n.testBit i && m.testBit i) :=
+  Anneal.NatBitwise.testBit_land n m i
+
+/-- Funext-free `{propext}` `Nat.testBit` distribution over `Nat.lor`
+(`|||`). -/
+theorem nat_testBit_lor (n m i : Nat) :
+    (Nat.lor n m).testBit i = (n.testBit i || m.testBit i) :=
+  Anneal.NatBitwise.testBit_lor n m i
+
+/-- Funext-free `{propext}` `Nat.testBit` distribution over `Nat.xor`
+(`^^^`). -/
+theorem nat_testBit_xor (n m i : Nat) :
+    (Nat.xor n m).testBit i = (n.testBit i != m.testBit i) :=
+  Anneal.NatBitwise.testBit_xor n m i
+
+/-- Zero-axiom `false != b = b` helper (avoids `Init.Data.Bool` in `prelude`
+proofs). -/
+theorem bool_false_bne (b : Bool) : (false != b) = b := by
+  cases b <;> rfl
+
+/-- Zero-axiom `a != false = a` helper (avoids `Init.Data.Bool` in `prelude`
+proofs). -/
+theorem bool_bne_false (a : Bool) : (a != false) = a := by
+  cases a <;> rfl
+
 /-! ## Constructive Arithmetic Residual Helpers (Zero Axioms) -/
 
 /-- Every `BitVec w` satisfies `b.toNat < Nat.pow 2 w`. -/

@@ -142,6 +142,24 @@ private theorem int_mul_zero (a : Int) : a * (0 : Int) = 0 :=
       (Anneal.LinearArith.intBalance_ofNat 0)
       (by simp only [Nat.mul_zero, Nat.add_zero]))
 
+/-- Commutativity of integer multiplication (zero-axiom, foundation-only). -/
+theorem int_mul_comm (a b : Int) : a * b = b * a :=
+  Anneal.LinearArith.intBalance_eq_of_eq
+    (Anneal.LinearArith.intBalance_mul
+      (Anneal.LinearArith.intBalance_self a)
+      (Anneal.LinearArith.intBalance_self b))
+    (Anneal.LinearArith.intBalance_of_add_eq
+      (Anneal.LinearArith.intBalance_mul
+        (Anneal.LinearArith.intBalance_self b)
+        (Anneal.LinearArith.intBalance_self a))
+      (by
+        rw [Nat.mul_comm (Anneal.LinearArith.intPos b) (Anneal.LinearArith.intPos a),
+          Nat.mul_comm (Anneal.LinearArith.intNeg b) (Anneal.LinearArith.intNeg a),
+          Nat.mul_comm (Anneal.LinearArith.intPos b) (Anneal.LinearArith.intNeg a),
+          Nat.mul_comm (Anneal.LinearArith.intNeg b) (Anneal.LinearArith.intPos a),
+          Nat.add_comm (Anneal.LinearArith.intNeg a * Anneal.LinearArith.intPos b)
+            (Anneal.LinearArith.intPos a * Anneal.LinearArith.intNeg b)]))
+
 private theorem int_one_mul (a : Int) : (1 : Int) * a = a :=
   Anneal.LinearArith.intBalance_eq_of_eq
     (Anneal.LinearArith.intBalance_mul
@@ -810,7 +828,7 @@ theorem int_sub_sub_one_eq_add_neg (a b : Int) :
   rw [int_sub_eq_add_neg, int_sub_eq_add_neg, int_sub_eq_add_neg,
     int_add_right_comm]
 
-/-! ## 5. Constant `div` / `mod` Congruence Helpers (Zero Axioms) -/
+/-! ## 5. Constant `div` / `mod` Divisibility & Alignment Helpers (`DivLemma`, Zero Axioms) -/
 
 /-- `Nat.mod (a + b * c) c = Nat.mod a c` (foundation-only alias avoiding
 `Init.Data.Nat.Lemmas`). -/
@@ -819,10 +837,67 @@ theorem int_sub_sub_one_eq_add_neg (a b : Int) :
   rw [Nat.mul_comm b c]
   exact Nat.add_mul_mod_self_left a c b
 
+/-- `Nat.mod (a + c * b) c = Nat.mod a c`. -/
+@[simp] theorem nat_add_mul_mod_self_left (a b c : Nat) :
+    Nat.mod (a + c * b) c = Nat.mod a c :=
+  Nat.add_mul_mod_self_left a c b
+
+/-- `Nat.mod (c * b + a) c = Nat.mod a c`. -/
+@[simp] theorem nat_mul_add_mod_self_left (a b c : Nat) :
+    Nat.mod (c * b + a) c = Nat.mod a c :=
+  Nat.mul_add_mod_self_left c b a
+
+/-- `Nat.mod (b * c + a) c = Nat.mod a c`. -/
+@[simp] theorem nat_mul_add_mod_self_right (a b c : Nat) :
+    Nat.mod (b * c + a) c = Nat.mod a c := by
+  rw [Nat.mul_comm b c]
+  exact Nat.mul_add_mod_self_left c b a
+
 /-- If `Nat.mod a c = r`, then `Nat.mod (a + b * c) c = r`. -/
 theorem nat_add_mul_mod_eq_of_mod_eq {a b c r : Nat} (h : Nat.mod a c = r) :
     Nat.mod (a + b * c) c = r := by
   rw [nat_add_mul_mod_self_right, h]
+
+/-- If `Nat.mod a c = r`, then `Nat.mod (a + c * b) c = r`. -/
+theorem nat_add_mul_mod_eq_of_mod_eq_left {a b c r : Nat} (h : Nat.mod a c = r) :
+    Nat.mod (a + c * b) c = r := by
+  rw [nat_add_mul_mod_self_left, h]
+
+/-- If `Nat.mod a c = r`, then `Nat.mod (c * b + a) c = r`. -/
+theorem nat_mul_add_mod_eq_of_mod_eq_left {a b c r : Nat} (h : Nat.mod a c = r) :
+    Nat.mod (c * b + a) c = r := by
+  rw [nat_mul_add_mod_self_left, h]
+
+/-- If `Nat.mod a c = r`, then `Nat.mod (b * c + a) c = r`. -/
+theorem nat_mul_add_mod_eq_of_mod_eq_right {a b c r : Nat} (h : Nat.mod a c = r) :
+    Nat.mod (b * c + a) c = r := by
+  rw [nat_mul_add_mod_self_right, h]
+
+/-- `Nat.mod (a * b) b = 0`. -/
+@[simp] theorem nat_mul_mod_left (a b : Nat) : Nat.mod (a * b) b = 0 :=
+  Nat.mul_mod_left a b
+
+/-- `Nat.mod (a * b) a = 0`. -/
+@[simp] theorem nat_mul_mod_right (a b : Nat) : Nat.mod (a * b) a = 0 :=
+  Nat.mul_mod_right a b
+
+/-- Sum of two `c`-aligned naturals remains `c`-aligned:
+`Nat.mod a c = 0 → Nat.mod b c = 0 → Nat.mod (a + b) c = 0`. -/
+theorem nat_add_mod_eq_zero_of_mod_eq_zero {a b c : Nat}
+    (ha : Nat.mod a c = 0) (hb : Nat.mod b c = 0) :
+    Nat.mod (a + b) c = 0 := by
+  rw [← Anneal.InitLemmas.nat_add_mod_mod a b c, hb, Nat.add_zero, ha]
+
+/-- `Nat.div (a + b * c) c = Nat.div a c + b` when `0 < c`. -/
+theorem nat_add_mul_div_right (a b : Nat) {c : Nat} (hc : 0 < c) :
+    Nat.div (a + b * c) c = Nat.div a c + b := by
+  rw [Nat.mul_comm b c]
+  exact Nat.add_mul_div_left a b hc
+
+/-- `Nat.div (b * c + a) c = b + Nat.div a c` when `0 < c`. -/
+theorem nat_mul_add_div_right (a b : Nat) {c : Nat} (hc : 0 < c) :
+    Nat.div (b * c + a) c = b + Nat.div a c := by
+  rw [Nat.add_comm (b * c) a, nat_add_mul_div_right a b hc, Nat.add_comm]
 
 /-- If `a < b`, then `Nat.mod a b = a`. -/
 theorem nat_mod_eq_of_lt_bound {a b : Nat} (h : a < b) : Nat.mod a b = a :=

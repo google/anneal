@@ -35,11 +35,11 @@
     },
     {
       "path": "theory/Anneal/Auto.lean",
-      "sha256": "d8fc56c508512c46b994cca3f25a035d79ae81d9f862077cad6ce98aa07127ca"
+      "sha256": "0fa411a3b40f0f5592a91c51e591e1ebc9aa863553599648c06f016e5790b97b"
     },
     {
       "path": "theory/Anneal/Auto/LinCert.lean",
-      "sha256": "ad0e918e7168f6f31eac6c9b955c4767578bb0d29463139042d30b4246f1eaeb"
+      "sha256": "878ccbed5f3b20c65411bdf484383e12d7c8a0573228c4c0261fd3cd77d3aef4"
     },
     {
       "path": "theory/Anneal/Backend.lean",
