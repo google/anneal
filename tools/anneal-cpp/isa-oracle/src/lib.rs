@@ -6,12 +6,14 @@
 // This file may not be copied, modified, or distributed except according to
 // those terms.
 
-//! Dual-ISA (`x86-64` and `AArch64`) differential decoder oracle comparing
-//! Anneal's Lean 4 instruction decoders (`Anneal.ElfX86` + `WordSimd` and
-//! `Anneal.ElfAArch64`) against `llvm-objdump --disassemble` and GNU
-//! `objdump -d --show-raw-insn`.
+//! Dual-ISA (`x86-64` and `AArch64`) differential decoder and x86-64 execution
+//! oracle comparing Anneal's Lean 4 instruction decoders (`Anneal.ElfX86` +
+//! `WordSimd` and `Anneal.ElfAArch64`) against `llvm-objdump --disassemble`
+//! and GNU `objdump -d --show-raw-insn`, plus three-band `ScalarEval`
+//! execution replay (`exec`) against JSONL silicon/sandbox traces.
 
 pub mod corpus;
+pub mod exec;
 pub mod lean;
 pub mod objdump;
 

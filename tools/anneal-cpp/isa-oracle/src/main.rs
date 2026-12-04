@@ -8,14 +8,21 @@
 
 //! CLI entrypoint for `anneal-isa-oracle`: dual-ISA (`x86-64` + `AArch64`)
 //! differential decoder oracle comparing Anneal's Lean decoders against
-//! `llvm-objdump --disassemble` and GNU `objdump -d --show-raw-insn`.
+//! `llvm-objdump --disassemble` and GNU `objdump -d --show-raw-insn`, plus
+//! the `exec` subcommand for three-band `Anneal.ElfX86.ScalarEval` execution
+//! replay against JSONL silicon/sandbox traces.
 
 use std::{collections::BTreeMap, fs, path::PathBuf, process::ExitCode};
 
 use anneal_isa_oracle::{
     assemble_batch_report, compare_against_lean, compare_disassemblers,
     corpus::default_adversarial_corpus,
-    evaluate_case_expectation, format_bytes_hex,
+    evaluate_case_expectation,
+    exec::{
+        assemble_exec_report, default_exec_corpus, parse_exec_jsonl, run_lean_exec_batch, ExecBand,
+        ExecBatchReport,
+    },
+    format_bytes_hex,
     lean::{run_lean_batch, LeanBatchQuery, LeanQueryLane},
     objdump::{extract_elf64_section, run_gnu_objdump_bytes, run_llvm_objdump_bytes},
     parse_hex_bytes, record_disasm_only_leg, Arch, BatchReport, CaseExpectation, CaseReport,
@@ -42,6 +49,10 @@ struct CliArgs {
 
 fn usage() -> &'static str {
     "Usage: anneal-isa-oracle [OPTIONS]\n\
+     \x20      anneal-isa-oracle exec [EXEC OPTIONS]\n\
+     \n\
+     Subcommands:\n\
+       exec                         Three-band x86-64 ScalarEval execution differential replay\n\
      \n\
      Input mode (choose one):\n\
        --adversarial                Run built-in dual-ISA adversarial corpus\n\
@@ -59,6 +70,150 @@ fn usage() -> &'static str {
        --require-reloc              Enable relocatable-object strict mode in Lean\n\
        --pretty                     Pretty-print JSON output\n\
        -h, --help                   Show this help message"
+}
+
+struct ExecCliArgs {
+    corpora: Vec<PathBuf>,
+    self_test: bool,
+    bands: Vec<ExecBand>,
+    fuel: usize,
+    batch_size: usize,
+    lean_bin: String,
+    olean_dir: Option<PathBuf>,
+    strict_coverage: bool,
+    pretty: bool,
+}
+
+fn exec_usage() -> &'static str {
+    "Usage: anneal-isa-oracle exec [OPTIONS]\n\
+     \n\
+     Input mode (choose one or more):\n\
+       --corpus <PATH>              Replay JSONL execution trace file (repeatable)\n\
+       --self-test                  Run built-in 3-band synthetic execution corpus\n\
+     \n\
+     Options:\n\
+       --band <scalar|rep|sandbox>  Filter records to one semantic band (repeatable)\n\
+       --fuel <N>                   Max ScalarEval steps per record (default: 64)\n\
+       --batch-size <N>             Records evaluated per Lean process (default: 64)\n\
+       --lean-bin <PATH>            Lean 4 binary for Anneal.ElfX86.ScalarEval (required)\n\
+       --olean-dir <DIR>            Prebuilt .olean directory for LEAN_PATH\n\
+       --strict-coverage            Fail if any record hits decode/step backlog\n\
+       --pretty                     Pretty-print JSON output\n\
+       -h, --help                   Show this help message"
+}
+
+fn parse_exec_args(mut args: impl Iterator<Item = String>) -> Result<ExecCliArgs, String> {
+    let mut corpora = Vec::new();
+    let mut self_test = false;
+    let mut bands = Vec::new();
+    let mut fuel = 64usize;
+    let mut batch_size = 64usize;
+    let mut lean_bin: Option<String> = None;
+    let mut olean_dir: Option<PathBuf> = None;
+    let mut strict_coverage = false;
+    let mut pretty = false;
+
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "-h" | "--help" => {
+                println!("{}", exec_usage());
+                std::process::exit(0);
+            }
+            "--self-test" => self_test = true,
+            "--strict-coverage" => strict_coverage = true,
+            "--pretty" => pretty = true,
+            "--corpus" => {
+                let p = args.next().ok_or_else(|| "--corpus requires a path".to_owned())?;
+                corpora.push(PathBuf::from(p));
+            }
+            "--band" => {
+                let raw = args.next().ok_or_else(|| "--band requires a value".to_owned())?;
+                let b = ExecBand::parse_cli(&raw)?;
+                if !bands.contains(&b) {
+                    bands.push(b);
+                }
+            }
+            "--fuel" => {
+                let raw =
+                    args.next().ok_or_else(|| "--fuel requires a positive integer".to_owned())?;
+                fuel = raw.parse::<usize>().map_err(|e| format!("invalid --fuel `{raw}`: {e}"))?;
+                if fuel == 0 {
+                    return Err("--fuel must be > 0".to_owned());
+                }
+            }
+            "--batch-size" => {
+                let raw = args
+                    .next()
+                    .ok_or_else(|| "--batch-size requires a positive integer".to_owned())?;
+                batch_size = raw
+                    .parse::<usize>()
+                    .map_err(|e| format!("invalid --batch-size `{raw}`: {e}"))?;
+                if batch_size == 0 {
+                    return Err("--batch-size must be > 0".to_owned());
+                }
+            }
+            "--lean-bin" => {
+                lean_bin =
+                    Some(args.next().ok_or_else(|| "--lean-bin requires a path".to_owned())?);
+            }
+            "--olean-dir" => {
+                let p = args.next().ok_or_else(|| "--olean-dir requires a directory".to_owned())?;
+                olean_dir = Some(PathBuf::from(p));
+            }
+            other => return Err(format!("unknown exec argument `{other}`\n\n{}", exec_usage())),
+        }
+    }
+
+    if !self_test && corpora.is_empty() {
+        return Err(format!(
+            "specify --self-test and/or at least one --corpus <PATH>\n\n{}",
+            exec_usage()
+        ));
+    }
+    let lean_bin = lean_bin
+        .ok_or_else(|| "--lean-bin <PATH> is required for `anneal-isa-oracle exec`".to_owned())?;
+
+    Ok(ExecCliArgs {
+        corpora,
+        self_test,
+        bands,
+        fuel,
+        batch_size,
+        lean_bin,
+        olean_dir,
+        strict_coverage,
+        pretty,
+    })
+}
+
+fn run_exec(cli: ExecCliArgs) -> Result<ExecBatchReport, String> {
+    let mut records = Vec::new();
+    if cli.self_test {
+        records.extend(default_exec_corpus());
+    }
+    for path in &cli.corpora {
+        let text = fs::read_to_string(path)
+            .map_err(|e| format!("failed to read `{}`: {e}", path.display()))?;
+        let label = path
+            .file_stem()
+            .map_or_else(|| path.display().to_string(), |s| s.to_string_lossy().into_owned());
+        let parsed = parse_exec_jsonl(&label, &text)?;
+        records.extend(parsed.records);
+    }
+    if !cli.bands.is_empty() {
+        records.retain(|r| cli.bands.contains(&r.band));
+    }
+    if records.is_empty() {
+        return Err("no execution records matched the selected inputs/band filters".to_owned());
+    }
+    let outcomes = run_lean_exec_batch(
+        &cli.lean_bin,
+        cli.olean_dir.as_deref(),
+        &records,
+        cli.fuel,
+        cli.batch_size,
+    )?;
+    assemble_exec_report(&records, &outcomes, cli.strict_coverage)
 }
 
 fn parse_args() -> Result<CliArgs, String> {
@@ -336,6 +491,46 @@ fn run(cli: CliArgs) -> Result<BatchReport, String> {
 }
 
 fn main() -> ExitCode {
+    let mut raw_args = std::env::args().skip(1).peekable();
+    if raw_args.peek().map(String::as_str) == Some("exec") {
+        let _ = raw_args.next();
+        let cli = match parse_exec_args(raw_args) {
+            Ok(c) => c,
+            Err(e) => {
+                eprintln!("error: {e}");
+                return ExitCode::from(2);
+            }
+        };
+        let pretty = cli.pretty;
+        return match run_exec(cli) {
+            Ok(report) => {
+                let json = if pretty {
+                    serde_json::to_string_pretty(&report)
+                } else {
+                    serde_json::to_string(&report)
+                };
+                match json {
+                    Ok(s) => {
+                        println!("{s}");
+                        if report.passed {
+                            ExitCode::SUCCESS
+                        } else {
+                            ExitCode::from(1)
+                        }
+                    }
+                    Err(e) => {
+                        eprintln!("error: failed to serialize exec report: {e}");
+                        ExitCode::from(2)
+                    }
+                }
+            }
+            Err(e) => {
+                eprintln!("error: {e}");
+                ExitCode::from(2)
+            }
+        };
+    }
+
     let cli = match parse_args() {
         Ok(c) => c,
         Err(e) => {

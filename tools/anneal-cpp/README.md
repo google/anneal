@@ -52,7 +52,7 @@ excluded-tool output directly.
 | `lower-cpp` | `anneal-lower-cpp` | lib, bin | Pure-Rust, fail-closed lowerer from `anneal-clang-dump` `RawCppBundle` JSON to `CapturedCpp.lean` (`Trusted.CppAst.CppProgram`), enforcing language policy, ABI cross-checks, SSENF, scope lifetimes, and return-slot normalization. | [`lower-cpp/README.md`](lower-cpp/README.md) |
 | `cpp-diff` | `anneal-cpp-diff` | lib, bin | `#![forbid(unsafe_code)]` C11/C++20 operational-semantics differential oracle comparing `Trusted.CppSemantics` against `clang`/`clang++` (UBSan+ASan) and optional `gcc`/`g++` (UBSan) over a built-in inline corpus. | [`cpp-diff/src/main.rs`](cpp-diff/src/main.rs) |
 | `ffi-check` | `anneal-ffi-check` | lib, bin | Fail-closed C/C++ to Rust FFI layout, calling-convention, ABI-passing, `const`-consistency, and unwind-safety checker consuming `RawCppBundle` JSON with a Rust FFI descriptor and/or `rustc -Z print-type-sizes`; optionally emits C `_Static_assert` headers and Lean layout-parity modules. | [`ffi-check/README.md`](ffi-check/README.md) |
-| `isa-oracle` | `anneal-isa-oracle` | lib, bin | Dual-ISA (`x86-64` and `AArch64`) differential decoder oracle comparing Anneal's Lean decoders (`Anneal.ElfX86` and `Anneal.ElfAArch64`) against `llvm-objdump` and GNU `objdump` on a built-in adversarial corpus, raw hex bytes, or ELF64 sections. | [`isa-oracle/src/main.rs`](isa-oracle/src/main.rs) |
+| `isa-oracle` | `anneal-isa-oracle` | lib, bin | Dual-ISA (`x86-64` and `AArch64`) differential decoder oracle comparing Anneal's Lean decoders (`Anneal.ElfX86` and `Anneal.ElfAArch64`) against `llvm-objdump` and GNU `objdump`, plus an `exec` subcommand replaying JSONL x86-64 execution traces against `Anneal.ElfX86.ScalarEval` across three coverage bands (`scalar`, `rep`, `sandbox`). | [`isa-oracle/src/main.rs`](isa-oracle/src/main.rs) |
 | `postlink` | `anneal-postlink` | lib, bin | `#![forbid(unsafe_code)]` post-link ELF64 (`ET_EXEC` / `ET_DYN`) auditor for `x86-64` and `AArch64` checking `.text` byte fidelity outside allowlisted relocations, `.rodata` immutability, GOT/PLT binding, and binary hardening (`W^X`, `PT_GNU_STACK`, `PT_GNU_RELRO`, CET/BTI/PAC, `.stack_sizes`, syscall absence). | [`postlink/README.md`](postlink/README.md) |
 
 ### Differential Oracles Without Dedicated READMEs
@@ -66,14 +66,24 @@ excluded-tool output directly.
   all cases pass, `1` on differential failures, and `2` on CLI, environment, or
   tool errors.
 - **`anneal-isa-oracle`** ([`isa-oracle/src/lib.rs`](isa-oracle/src/lib.rs),
+  [`isa-oracle/src/exec.rs`](isa-oracle/src/exec.rs),
   [`isa-oracle/src/main.rs`](isa-oracle/src/main.rs)): checks the built-in
   dual-ISA adversarial corpus (`--adversarial`), raw hex bytes
   (`--hex <BYTES> --arch <x86-64|aarch64>`), or an ELF64 section
   (`--elf <PATH> [--section .text]`) against `llvm-objdump` and GNU `objdump`
   (requiring `--lean-bin <PATH>` unless `--disasm-only` is passed; supports
   `--lane <base|word-simd>`, `--olean-dir <DIR>`, `--require-reloc`, and
-  `--pretty`). Exits `0` when all cases pass, `1` on mismatches or unexpected
-  gaps, and `2` on CLI or tool errors.
+  `--pretty`). The `exec` subcommand replays JSONL x86-64 execution traces
+  (`--corpus <PATH>`, or `--self-test` for the built-in corpus) against
+  `Anneal.ElfX86.ScalarEval` across the `scalar`, `rep`, and `sandbox` bands
+  (requiring `--lean-bin <PATH>`, and `--olean-dir <DIR>` when loading compiled
+  `.olean`s; supports `--band`, `--fuel`, `--batch-size`, `--strict-coverage`,
+  and `--pretty`). Decoder mode exits `0` when all cases pass, `1` on mismatches
+  or unexpected gaps, and `2` on CLI or tool errors; `exec` exits `0` when at
+  least one record is verified (`PASS` or `TRAP_PREDICTED`) with zero
+  mismatches, trap mismatches, fuel exhaustions, or cross-vendor defined defects
+  (and zero decode/step gaps when `--strict-coverage` is set), `1` otherwise,
+  and `2` on CLI or tool errors.
 
 ## Building, Linting, and Testing
 
