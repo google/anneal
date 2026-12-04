@@ -350,3 +350,60 @@ fixture_module = "ContractRefutations"
 theorem_name = "refute_contract_specs_checks_entries"
 sanity_module = "ContractSanity"
 needs_wf_helper = false
+
+[[guards]]
+guard_id = "contract_specs_safety_dispatch_waived"
+target_file = "trusted/lean/Trusted/MirSemantics/Contract.lean"
+target_module = "Trusted/MirSemantics/Contract"
+description = "ContractSpecs.safety enforces safetyArgPre even when requireInhabited = false"
+anchor = """
+        match contractEntryRbLookup tree id with
+        | some e => e.contract.safetyArgPre args
+        | none => True"""
+replacement = """
+        match contractEntryRbLookup tree id with
+        | some e =>
+          match e.requireInhabited with
+          | true => e.contract.safetyArgPre args
+          | false => True
+        | none => True"""
+fixture_module = "ContractRefutations"
+theorem_name = "refute_contract_specs_safety_dispatch_waived"
+sanity_module = "ContractSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "contract_body_satisfied_wf_entry_prog"
+target_file = "trusted/lean/Trusted/MirSemantics/Contract.lean"
+target_module = "Trusted/MirSemantics/Contract"
+description = "BodyContractSatisfied checks WellFormed on entryProgForBody p defId rather than p"
+anchor = "    (c.effectiveSafetyPre body.isUnsafe q → WellFormed ep q) ∧"
+replacement = "    (c.effectiveSafetyPre body.isUnsafe q → WellFormed p q) ∧"
+fixture_module = "ContractRefutations"
+theorem_name = "refute_contract_body_satisfied_wf_entry_prog"
+sanity_module = "ContractSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "contract_body_satisfied_behavior_entry_prog"
+target_file = "trusted/lean/Trusted/MirSemantics/Contract.lean"
+target_module = "Trusted/MirSemantics/Contract"
+description = "BodyContractSatisfied checks Behavior on entryProgForBody p defId rather than p"
+anchor = "      (∀ out : TerminalOut, Behavior ep q out →"
+replacement = "      (∀ out : TerminalOut, Behavior p q out →"
+fixture_module = "ContractRefutations"
+theorem_name = "refute_contract_body_satisfied_behavior_entry_prog"
+sanity_module = "ContractSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "contract_pre_inhabited_unsafe_gate"
+target_file = "trusted/lean/Trusted/MirSemantics/Contract.lean"
+target_module = "Trusted/MirSemantics/Contract"
+description = "ContractPreInhabited evaluates effectiveBehaviorPre with body.isUnsafe rather than false"
+anchor = "    c.effectiveBehaviorPre body.isUnsafe { args := args }"
+replacement = "    c.effectiveBehaviorPre false { args := args }"
+fixture_module = "ContractRefutations"
+theorem_name = "refute_contract_pre_inhabited_unsafe_gate"
+sanity_module = "ContractSanity"
+needs_wf_helper = false
