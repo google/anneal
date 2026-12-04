@@ -381,6 +381,7 @@ class WorkspaceWorker:
         self._docs: OrderedDict[str, tuple[int, str]] = OrderedDict()
         self._diags: dict[str, tuple[int | None, int, list[dict[str, Any]]]] = {}
         self._prog: dict[str, tuple[int, list[Any]]] = {}
+        self._prog_seq: dict[str, int] = {}
         self._sync_ok: dict[str, int] = {}
         self._worker_errors: dict[str, tuple[int, str]] = {}
         self._source_sigs: dict[Path, tuple[int, int, int] | None] = {
@@ -425,6 +426,7 @@ class WorkspaceWorker:
                 proc = list(params.get("processing") or [])
                 eff_ver = ver if isinstance(ver, int) else (cur[0] if cur is not None else prev)
                 self._prog[u] = (eff_ver, proc)
+                self._prog_seq[u] = self._seq
             else:
                 return
             self._cond.notify_all()
@@ -625,6 +627,7 @@ class WorkspaceWorker:
                         evict_u, _ = self._docs.popitem(last=False)
                         self._diags.pop(evict_u, None)
                         self._prog.pop(evict_u, None)
+                        self._prog_seq.pop(evict_u, None)
                         self._sync_ok.pop(evict_u, None)
                         self._worker_errors.pop(evict_u, None)
                     self._worker_errors.pop(uri, None)
@@ -694,6 +697,85 @@ class WorkspaceWorker:
             if doc is not None and prog[0] != doc[0]:
                 return False
             return _has_fatal(prog[1])
+
+    def open_document(self, path: Path, text: str) -> str:
+        """Open `path` (`textDocument/didOpen`) at version 1 for polling."""
+        uri = path_to_uri(path)
+        with self._cond:
+            self._worker_errors.pop(uri, None)
+            self._diags.pop(uri, None)
+            self._prog.pop(uri, None)
+            self._prog_seq.pop(uri, None)
+            self._docs[uri] = (1, text)
+        try:
+            self.lsp.notify(
+                "textDocument/didOpen",
+                {
+                    "textDocument": {
+                        "uri": uri,
+                        "languageId": "lean4",
+                        "version": 1,
+                        "text": text,
+                    }
+                },
+            )
+        except RuntimeError as exc:
+            self._set_worker_error(uri, 1, f"Lean LSP process exited unexpectedly: {exc}")
+        return uri
+
+    def wait_progress(
+        self, uri: str, *, timeout_s: float = 0.05
+    ) -> tuple[bool, Any, list[dict[str, Any]] | None]:
+        """Wait briefly and return `(alive, progress_entry, diagnostics)`."""
+        with self._cond:
+            alive = self.lsp.is_alive()
+            self._cond.wait(timeout=timeout_s)
+            prog = self._prog.get(uri)
+            dg = self._diags.get(uri)
+        return alive, prog, (list(dg[2]) if dg is not None else None)
+
+    def wait_diagnostics(
+        self, uri: str, *, timeout_s: float = 0.5
+    ) -> list[dict[str, Any]]:
+        """Flush `textDocument/publishDiagnostics` after fileProgress settles."""
+        with self._cond:
+            doc = self._docs.get(uri)
+            ver = doc[0] if doc is not None else 1
+            prog_seq = self._prog_seq.get(uri, 0)
+            alive = self.lsp.is_alive()
+        if not alive:
+            return self.diags(uri)
+        fallback = False
+        if hasattr(self.lsp, "request"):
+            try:
+                self.lsp.request(
+                    "textDocument/waitForDiagnostics",
+                    {"uri": uri, "version": ver},
+                    max(0.05, timeout_s),
+                )
+                return self.diags(uri)
+            except TimeoutError:
+                return self.diags(uri)
+            except RuntimeError as exc:
+                if self._handle_wfd_rpc_error(uri, ver, exc):
+                    fallback = True
+                else:
+                    return self.diags(uri)
+        else:
+            fallback = True
+        if fallback:
+            d_end = time.monotonic() + min(0.25, max(0.0, timeout_s))
+            with self._cond:
+                while True:
+                    de = self._diags.get(uri)
+                    if de and de[1] > prog_seq and (de[0] is None or de[0] >= ver):
+                        break
+                    if not self.lsp.is_alive():
+                        break
+                    if (rem := d_end - time.monotonic()) <= 0:
+                        break
+                    self._cond.wait(timeout=min(0.05, rem))
+        return self.diags(uri)
 
 
 class WorkspacePool:

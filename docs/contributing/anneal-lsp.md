@@ -40,9 +40,10 @@ when both sit in the same directory):
 
 ## Relationship to Other Anneal Tools
 
-- **`anneal-lsp` (`ci/anneal-lsp`)**: Interactive authoring and proof
-  iteration (`diagnostics`, `goal` before/after, in-memory `multi-attempt`,
-  `hover`, `definition`, `completions`, `outline`, `search`). It never edits
+- **`anneal-lsp` (`ci/anneal-lsp`)**: Interactive authoring, proof
+  iteration, and post-mortem timeout localization (`diagnostics`, `goal`
+  before/after, in-memory `multi-attempt`, `hover`, `definition`,
+  `completions`, `outline`, `search`, and `diagnose`). It never edits
   `.lean` source files on disk or produces verification receipts (passing
   `--no-sandbox` in a Lake workspace allows `lake serve` to update `.lake/` or
   `lake-manifest.json`).
@@ -83,7 +84,22 @@ POSIX hosts, or pass `--direct` for single-shot in-process execution):
   --artifacts /path/to/unit-artifacts \
   try <unit>/Proof.lean 54 \
   "rfl" "simp" "refine checkVal_scalar_of_toNat_lt ?_"
+
+./ci/anneal-lsp \
+  --artifacts /path/to/unit-artifacts-with-lean-lib \
+  diagnose <unit>/Proof.lean \
+  --receipt /path/to/timeout-receipt.json \
+  --timing-sidecar /path/to/timing-sidecar.json
 ```
+
+`diagnose` accepts `--receipt <path>`, `--timing-sidecar <path>`,
+`--budget <secs>` (default `max(60, receipt_timeout, 2 * elaborate_s)`),
+`--stall-window <secs>` (default `0.5 * budget`), `--range-stall-age <secs>`
+(default `max(stall_window, 0.75 * budget)`), and `--memory-mb <MB>`.
+Explicit `--receipt` and `--timing-sidecar` paths fail loudly if missing,
+oversized, or invalid JSON; `diagnose` skips LSP re-elaboration only for
+post-kernel NDJSON audit timeouts and still runs LSP on `lean_replay`
+timeouts so kernel-bound proof stalls remain localizable.
 
 Expose an in-process warm workspace pool over stdio MCP (`tools/list`,
 `tools/call`):
@@ -163,3 +179,14 @@ If `Expected.olean` / `Captured.olean` are not yet present in `lean-lib/`, run
 `cargo anneal verify --request <unit>/request.json --artifacts <dir>`
 with `--export-lean-lib` once, then pass `--artifacts <dir>` or set
 `ANNEAL_LSP_ARTIFACTS=<dir>`.
+
+`cargo anneal verify --export-lean-lib` writes `lean-lib/` on passing runs
+(exit `0`) and deterministic `proof_failed` runs (exit `1`, omitting
+`Proof.olean`), whereas a `sandbox-timeout` run (exit `2`) retains no
+`lean-lib/`. To localize a timed-out unit with `diagnose`, pass `--artifacts`
+from an earlier run containing `lean-lib/` (or pass `--lean-path` pointing at
+exported `Spec`/`Expected`/`Captured` `.olean`s), or export `lean-lib/` on a
+disposable copy via a non-timeout exit-`1` run (for example, temporarily
+stubbing the slow proof with `sorry` without `--allow-sorry-in-proof`, or
+lowering `maxHeartbeats`), then run `diagnose` against the original timed-out
+`Proof.lean`, `--receipt`, and `--timing-sidecar`.
