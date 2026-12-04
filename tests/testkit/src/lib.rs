@@ -22,6 +22,7 @@ pub mod case_runner;
 pub mod corpora;
 pub mod digest;
 pub mod mir_wp_fixture;
+pub mod oracle_core;
 pub mod process;
 pub mod store_sim;
 pub mod toolchain;
@@ -49,6 +50,10 @@ pub use digest::{sha256_bytes, sha256_hex};
 pub use mir_wp_fixture::{
     CORE_WP_CLAIMS, MirWpFixtureSpec, PUBLIC_MIR_ALIASES, SYNTHETIC_CANARIES,
     SyntheticCanary,
+};
+pub use oracle_core::{
+    ParseUbFaultClassError, UbFaultClass, classify_ub_fault_detail,
+    is_rust_scheduled_return_decode_fault, ub_fault_causes_compatible,
 };
 pub use process::{
     Invocation, ProcessOutcome, ProcessSupervisor, Termination,
