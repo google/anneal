@@ -739,6 +739,134 @@ fn read_artifact_under_dir(dir: &Path, rel: &str, max_bytes: u64) -> Result<Vec<
     Ok(buf)
 }
 
+/// Probe whether `rel` exists under `dir` while traversing `dir` and every
+/// intermediate directory component with `O_DIRECTORY | O_NOFOLLOW` on Unix
+/// (never following symlinks on intermediate directories or the leaf).
+#[cfg(unix)]
+fn probe_artifact_under_dir(dir: &Path, rel: &str) -> Result<bool, String> {
+    let dir = normalize_artifact_root(dir)?;
+    let dir = dir.as_ref();
+    if !is_safe_artifact_rel_path(rel) {
+        return Err(format!("unsafe artifact relative path `{rel}`"));
+    }
+    let parts: Vec<&std::ffi::OsStr> = Path::new(rel)
+        .components()
+        .filter_map(|c| match c {
+            Component::Normal(s) => Some(s),
+            _ => None,
+        })
+        .collect();
+    if parts.is_empty() {
+        return Err(format!("empty artifact relative path `{rel}`"));
+    }
+    let c_root = c_path_component(dir.as_os_str(), &dir.display().to_string())?;
+    // SAFETY: `c_root` is a valid NUL-terminated `CString` pointing to a live
+    // buffer for the duration of the syscall.
+    let root_fd = unsafe {
+        libc::open(
+            c_root.as_ptr(),
+            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+        )
+    };
+    if root_fd < 0 {
+        let err = io::Error::last_os_error();
+        return Err(format!("cannot open artifacts root {}: {err}", dir.display()));
+    }
+    // SAFETY: `root_fd >= 0` was just returned as a newly owned fd by `open`.
+    let mut dir_fd = unsafe { OwnedFd::from_raw_fd(root_fd) };
+    for parent_part in &parts[..parts.len() - 1] {
+        let c_part = c_path_component(parent_part, rel)?;
+        // SAFETY: `dir_fd` is an open directory fd and `c_part` is a valid
+        // NUL-terminated `CString` alive for the syscall.
+        let next_fd = unsafe {
+            libc::openat(
+                dir_fd.as_raw_fd(),
+                c_part.as_ptr(),
+                libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+            )
+        };
+        if next_fd < 0 {
+            let err = io::Error::last_os_error();
+            if err.kind() == io::ErrorKind::NotFound {
+                return Ok(false);
+            }
+            return Err(format!(
+                "artifact intermediate dir `{}` check failed in `{rel}`: {err}",
+                Path::new(parent_part).display()
+            ));
+        }
+        // SAFETY: `next_fd >= 0` was just returned as a newly owned fd by
+        // `openat`.
+        dir_fd = unsafe { OwnedFd::from_raw_fd(next_fd) };
+    }
+    let c_leaf = c_path_component(parts[parts.len() - 1], rel)?;
+    // SAFETY: `dir_fd` is an open directory fd, `c_leaf` is a valid
+    // NUL-terminated `CString` alive for the syscall, and `stat` is a plain
+    // C struct initialized via `zeroed()`.
+    let mut st: libc::stat = unsafe { std::mem::zeroed() };
+    // SAFETY: `dir_fd`, `c_leaf`, and `&mut st` are valid for the syscall.
+    let rc = unsafe {
+        libc::fstatat(dir_fd.as_raw_fd(), c_leaf.as_ptr(), &mut st, libc::AT_SYMLINK_NOFOLLOW)
+    };
+    if rc == 0 {
+        Ok(true)
+    } else {
+        let err = io::Error::last_os_error();
+        if err.kind() == io::ErrorKind::NotFound {
+            Ok(false)
+        } else {
+            Err(format!("artifact `{rel}` probe failed: {err}"))
+        }
+    }
+}
+
+#[cfg(not(unix))]
+fn probe_artifact_under_dir(dir: &Path, rel: &str) -> Result<bool, String> {
+    let dir = normalize_artifact_root(dir)?;
+    let dir = dir.as_ref();
+    if !is_safe_artifact_rel_path(rel) {
+        return Err(format!("unsafe artifact relative path `{rel}`"));
+    }
+    let root_meta = SafeFs::probe_symlink_metadata(dir, "inspect")
+        .map_err(|e| format!("artifacts directory check failed: {}", e.message))?
+        .ok_or_else(|| format!("artifacts directory `{}` does not exist", dir.display()))?;
+    if root_meta.file_type().is_symlink() || !root_meta.is_dir() {
+        return Err(format!(
+            "artifacts root `{}` must be a real directory (not a symlink)",
+            dir.display()
+        ));
+    }
+    let comps: Vec<&std::ffi::OsStr> = Path::new(rel)
+        .components()
+        .map(|c| match c {
+            std::path::Component::Normal(s) => Ok(s),
+            _ => Err(format!("unsafe artifact relative path `{rel}`")),
+        })
+        .collect::<Result<_, _>>()?;
+    if comps.is_empty() {
+        return Err(format!("unsafe artifact relative path `{rel}`"));
+    }
+    let mut cur = dir.to_path_buf();
+    for parent in &comps[..comps.len() - 1] {
+        cur.push(parent);
+        let Some(meta) = SafeFs::probe_symlink_metadata(&cur, "inspect")
+            .map_err(|e| format!("artifact `{rel}` check failed: {}", e.message))?
+        else {
+            return Ok(false);
+        };
+        if meta.file_type().is_symlink() {
+            return Err(format!("artifact `{rel}` traverses a symlink"));
+        }
+        if !meta.is_dir() {
+            return Err(format!("artifact `{rel}` intermediate component is not a directory"));
+        }
+    }
+    cur.push(comps[comps.len() - 1]);
+    let leaf_meta = SafeFs::probe_symlink_metadata(&cur, "inspect")
+        .map_err(|e| format!("artifact `{rel}` probe failed: {}", e.message))?;
+    Ok(leaf_meta.is_some())
+}
+
 /// Verify that `dir`, every intermediate component in `rel`, and the leaf file
 /// are non-symlink filesystem entries of the expected kind.
 #[cfg_attr(unix, allow(dead_code))]
@@ -916,12 +1044,143 @@ fn verify_retained_artifacts(
         }
         ParsedReceipt::Success(s) => {
             check_hash("request.json", &s.request_sha256, &mut failures, &mut checked_files);
-            check_hash(
-                "capture/capture.json",
-                &s.capture_sha256,
-                &mut failures,
-                &mut checked_files,
-            );
+            let mut captured_foreign_info: Option<
+                crate::core::foreign_entry::CapturedForeignCaptureInfo,
+            > = None;
+            match read_artifact_under_dir(dir, "capture/capture.json", MAX_ARTIFACT_FILE_BYTES) {
+                Ok(cap_bytes) => {
+                    checked_files += 1;
+                    let actual = sha256_bytes(&cap_bytes);
+                    if !actual.eq_ignore_ascii_case(&s.capture_sha256) {
+                        failures.push(format!(
+                            "artifact `capture/capture.json` SHA-256 mismatch: expected {}, got \
+                             {actual}",
+                            s.capture_sha256
+                        ));
+                    }
+                    match crate::core::foreign_entry::extract_captured_foreign_info_from_capture_json_with_max_bytes(
+                        &cap_bytes,
+                        s.ffi_exports_manifest_sha256.is_some() || s.allow_foreign_exports,
+                        (MAX_ARTIFACT_FILE_BYTES as usize).max(max_receipt_bytes),
+                    ) {
+                        Ok(info) => {
+                            if info.allow_foreign_exports.unwrap_or(false)
+                                != s.allow_foreign_exports
+                            {
+                                failures.push(
+                                    "retained `capture/capture.json` \
+                                     `configuration.allow_foreign_exports` disagrees with receipt"
+                                        .into(),
+                                );
+                            }
+                            if !info.foreign_bodies.is_empty()
+                                && info.allow_foreign_exports != Some(true)
+                            {
+                                failures.push(
+                                    "retained `capture/capture.json` contains foreign-ABI \
+                                     body/bodies without `configuration.allow_foreign_exports = \
+                                     true`"
+                                        .into(),
+                                );
+                            }
+                            captured_foreign_info = Some(info);
+                        }
+                        Err(msg) => failures.push(msg),
+                    }
+                }
+                Err(msg) => failures.push(msg),
+            }
+            if let Some(ref ffi_sha) = s.ffi_exports_manifest_sha256 {
+                match read_artifact_under_dir(
+                    dir,
+                    "capture/ffi_exports.json",
+                    receipt_artifact_cap,
+                ) {
+                    Ok(ffi_bytes) => {
+                        checked_files += 1;
+                        let actual = sha256_bytes(&ffi_bytes);
+                        if !actual.eq_ignore_ascii_case(ffi_sha) {
+                            failures.push(format!(
+                                "artifact `capture/ffi_exports.json` SHA-256 mismatch: expected \
+                                 {ffi_sha}, got {actual}"
+                            ));
+                        }
+                        if let Some(ref info) = captured_foreign_info {
+                            if info.foreign_bodies.is_empty() {
+                                failures.push(
+                                    "receipt records `ffi_exports_manifest_sha256` but retained \
+                                     `capture/capture.json` has no foreign-ABI bodies"
+                                        .into(),
+                                );
+                            } else {
+                                match crate::core::foreign_entry::parse_ffi_exports_manifest_with_max_bytes(
+                                    &ffi_bytes,
+                                    &s.target,
+                                    (MAX_ARTIFACT_FILE_BYTES as usize).max(max_receipt_bytes),
+                                ) {
+                                    Ok(ffi_manifest) => {
+                                        match crate::core::foreign_entry::build_foreign_entry_contracts(
+                                            &ffi_manifest,
+                                            &actual,
+                                            &info.foreign_bodies,
+                                            &s.canonical_root,
+                                            &s.panic,
+                                            &s.specification_manifest_sha256,
+                                        ) {
+                                            Ok(rebuilt) => {
+                                                if rebuilt != s.foreign_entry_contracts {
+                                                    failures.push(
+                                                        "retained `capture/ffi_exports.json` \
+                                                         re-derived contracts differ from receipt \
+                                                         `foreign_entry_contracts`"
+                                                            .into(),
+                                                    );
+                                                }
+                                            }
+                                            Err(msg) => failures.push(format!(
+                                                "retained `capture/ffi_exports.json` contract \
+                                                 cross-check failed: {msg}"
+                                            )),
+                                        }
+                                    }
+                                    Err(msg) => failures.push(format!(
+                                        "retained `capture/ffi_exports.json` parse failed: {msg}"
+                                    )),
+                                }
+                            }
+                        }
+                    }
+                    Err(msg) => failures.push(msg),
+                }
+            } else {
+                if !s.foreign_entry_contracts.is_empty() {
+                    failures.push(
+                        "receipt carries `foreign_entry_contracts` without \
+                         `ffi_exports_manifest_sha256`"
+                            .into(),
+                    );
+                }
+                if let Some(ref info) = captured_foreign_info
+                    && !info.foreign_bodies.is_empty()
+                {
+                    failures.push(format!(
+                        "retained `capture/capture.json` contains {} foreign-ABI body/bodies but \
+                         receipt omits `ffi_exports_manifest_sha256` and `foreign_entry_contracts`",
+                        info.foreign_bodies.len()
+                    ));
+                }
+                match probe_artifact_under_dir(dir, "capture/ffi_exports.json") {
+                    Ok(true) => failures.push(
+                        "unexpected retained `capture/ffi_exports.json` present while receipt \
+                         omits `ffi_exports_manifest_sha256`"
+                            .into(),
+                    ),
+                    Ok(false) => {}
+                    Err(msg) => failures.push(format!(
+                        "retained `capture/ffi_exports.json` probe failed: {msg}"
+                    )),
+                }
+            }
             if let Some(ref shards_sha) = s.capture_shards_sha256 {
                 match read_artifact_under_dir(
                     dir,
@@ -2097,5 +2356,42 @@ mod color_tests {
             other => panic!("expected operational error at ceiling, got {other:?}"),
         };
         assert!(!ceiling_err.contains("pass `--max-receipt-bytes`"), "{ceiling_err}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn probe_artifact_under_dir_rejects_intermediate_symlink_escape() {
+        use std::{fs, os::unix::fs::symlink};
+
+        use super::probe_artifact_under_dir;
+
+        let outside = tempfile::tempdir().unwrap();
+        let outside_with_file = outside.path().join("with_file");
+        let outside_empty = outside.path().join("empty");
+        fs::create_dir_all(&outside_with_file).unwrap();
+        fs::create_dir_all(&outside_empty).unwrap();
+        fs::write(outside_with_file.join("ffi_exports.json"), b"{}").unwrap();
+
+        // Intermediate symlink pointing outside `--artifacts-dir` MUST fail
+        // closed whether or not the outside target contains `ffi_exports.json`.
+        for target in [&outside_with_file, &outside_empty] {
+            let artifacts = tempfile::tempdir().unwrap();
+            symlink(target, artifacts.path().join("capture")).unwrap();
+            let err = probe_artifact_under_dir(artifacts.path(), "capture/ffi_exports.json")
+                .unwrap_err();
+            assert!(
+                err.contains("intermediate dir `capture` check failed"),
+                "expected intermediate symlink rejection, got `{err}`"
+            );
+        }
+
+        // Normal real directory reports `Ok(false)` when absent and `Ok(true)`
+        // when present.
+        let clean = tempfile::tempdir().unwrap();
+        assert!(!probe_artifact_under_dir(clean.path(), "capture/ffi_exports.json").unwrap());
+        fs::create_dir_all(clean.path().join("capture")).unwrap();
+        assert!(!probe_artifact_under_dir(clean.path(), "capture/ffi_exports.json").unwrap());
+        fs::write(clean.path().join("capture/ffi_exports.json"), b"{}").unwrap();
+        assert!(probe_artifact_under_dir(clean.path(), "capture/ffi_exports.json").unwrap());
     }
 }

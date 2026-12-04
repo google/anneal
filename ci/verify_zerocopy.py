@@ -105,6 +105,7 @@ VALID_RECEIPT_CONFIGURATION_KEYS = frozenset({
     "pointer_bits",
     "endian",
     "declared_source_files",
+    "allow_foreign_exports",
 })
 VALID_REQUEST_KEYS = frozenset({
     "schema_version",
@@ -2131,6 +2132,18 @@ def validate_parsed_receipt(
             failures.append(
                 f"unexpected configuration keys={unexpected_cfg!r}"
             )
+        if (
+            "allow_foreign_exports" in cfg
+            and cfg["allow_foreign_exports"] is not True
+        ):
+            failures.append(
+                "configuration.allow_foreign_exports="
+                f"{cfg.get('allow_foreign_exports')!r}"
+            )
+    if "ffi_exports_manifest_sha256" in receipt:
+        failures.append("unexpected ffi_exports_manifest_sha256")
+    if "foreign_entry_contracts" in receipt:
+        failures.append("unexpected foreign_entry_contracts")
 
     if expected_compilation is not None:
         if not isinstance(cfg, dict):

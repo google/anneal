@@ -33,7 +33,8 @@ class TaxonomyLockstepTests(unittest.TestCase):
         root = tmp / "repo"
         for rel in (
             "trusted/rustc-capture/src", "trusted/lean/Trusted/MirAst",
-            "trusted/lean/Trusted/MirSemantics", "trusted/lean/lean-toolchain",
+            "trusted/lean/Trusted/MirSemantics", "trusted/lean/Trusted/Framework",
+            "trusted/lean/lean-toolchain",
             "ci/miri_oracle_pin.json", "docs/alpha.md",
             "tools/anneal-corpus-scan/canonical_taxonomy_v1.json",
         ):
@@ -50,7 +51,7 @@ class TaxonomyLockstepTests(unittest.TestCase):
     def test_live_and_cli_json_exit_codes(self) -> None:
         report = ctl.check_lockstep(REPO_ROOT, TAXONOMY)
         self.assertTrue(report["ok"], report)
-        self.assertEqual((report["enums_found"], report["total_constructs"]), (18, 100))
+        self.assertEqual((report["enums_found"], report["total_constructs"]), (18, 101))
         self.assertEqual((report["unmapped"], report["stale"]), ([], []))
         with tempfile.TemporaryDirectory(prefix="anneal-tax-cli-") as td, \
                 contextlib.redirect_stdout(io.StringIO()), \

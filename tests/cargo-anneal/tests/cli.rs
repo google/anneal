@@ -95,6 +95,8 @@ mod capture_request_binding;
 mod cargo_shortcut;
 #[path = "cli/exclude_trait.rs"]
 mod exclude_trait;
+#[path = "cli/foreign_entry_guards.rs"]
+mod foreign_entry_guards;
 #[path = "cli/help_and_bundled_resources.rs"]
 mod help_and_bundled_resources;
 #[path = "cli/init_and_receipt_output.rs"]

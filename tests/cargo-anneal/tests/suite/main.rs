@@ -10,6 +10,7 @@ mod anti_vacuity_and_e2e;
 mod capture_and_cargo_isolation;
 mod contracts;
 mod corpora_runner;
+mod ffi_export_entry_e2e;
 mod helpers;
 mod host_and_stage_security;
 mod inspect_e2e;

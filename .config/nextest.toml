@@ -79,7 +79,7 @@ slow-timeout = { period = "45s", terminate-after = 4 }
 # `ndjson_comparator_e2e` and multi-verify `suite` tests can exceed the
 # default 120s timeout on contended CI runners.
 [[profile.default.overrides]]
-filter = 'binary(ndjson_comparator_e2e) | test(/enforces_ancestor_and_cargo_home_compiler_override_policy|rustc_mode_symlinks_replay_export_lean_lib_and_unpinned_taint/)'
+filter = 'binary(ndjson_comparator_e2e) | test(/enforces_ancestor_and_cargo_home_compiler_override_policy|rustc_mode_symlinks_replay_export_lean_lib_and_unpinned_taint|ffi_export_entry_e2e/)'
 threads-required = 2
 slow-timeout = { period = "90s", terminate-after = 4 }
 
