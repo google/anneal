@@ -461,9 +461,9 @@ theorem canary_neg_unsupportedTerm :
 
 @[expose] def encodeHeaderProg : Program := mkCanaryProg encodeHeaderBody
 
-@[expose] def hdrSvT : SymValV2 := .intToLeBytes .i32 false (.arg 0)
-@[expose] def hdrSvL : SymValV2 := .intToLeBytes .i32 false (.arg 1)
-@[expose] def hdrSvF : SymValV2 := .intToLeBytes .i32 false (.arg 2)
+@[expose] def hdrSvT : SymValV2 := .intToBytes .little .i32 false (.arg 0)
+@[expose] def hdrSvL : SymValV2 := .intToBytes .little .i32 false (.arg 1)
+@[expose] def hdrSvF : SymValV2 := .intToBytes .little .i32 false (.arg 2)
 
 @[expose] def hdrBytesSym : List SymValV2 :=
   [ .projIndex 4 0 hdrSvT, .projIndex 4 1 hdrSvT
@@ -491,24 +491,24 @@ private theorem u32ToLeBytes_eval {args : List Val} {cm : CallerMemory}
     {k : Nat} {sv : ScalarVal}
     (hGet : Trusted.MirSemantics.getElem? args k = some (.scalar sv))
     (hW : sv.width = .i32) (hS : sv.signed = false) (hWf : sv.wf = true) :
-    (SymValV2.intToLeBytes .i32 false (.arg k)).evalInMem args cm =
+    (SymValV2.intToBytes .little .i32 false (.arg k)).evalInMem args cm =
       some (.array ((leBytesOfNat 4 sv.bits.toNat).map
         (fun b => .scalar ⟨.i8, false, BitVec.ofNat 128 b.toNat⟩))) := by
-  rw [SymValV2.evalInMem_intToLeBytes, SymValV2.evalInMem_arg, hGet]
-  dsimp only [valIntToLeBytes?]
+  rw [SymValV2.evalInMem_intToBytes, SymValV2.evalInMem_arg, hGet]
+  dsimp only [valIntToBytes?, encodeUInt]
   rw [hW, hS, hWf]
   rfl
 
 private theorem u32ToLeBytes_proj {args : List Val} {cm : CallerMemory}
     {k idx : Nat} {sv : ScalarVal}
-    (hEv : (SymValV2.intToLeBytes .i32 false (.arg k)).evalInMem args cm =
+    (hEv : (SymValV2.intToBytes .little .i32 false (.arg k)).evalInMem args cm =
       some (.array ((leBytesOfNat 4 sv.bits.toNat).map
         (fun b => .scalar ⟨.i8, false, BitVec.ofNat 128 b.toNat⟩))))
     {b : UInt8}
     (hB : Trusted.MirSemantics.getElem? (leBytesOfNat 4 sv.bits.toNat) idx =
       some b) :
     (SymValV2.projIndex 4 idx
-        (.intToLeBytes .i32 false (.arg k))).evalInMem args cm =
+        (.intToBytes .little .i32 false (.arg k))).evalInMem args cm =
       some (.scalar ⟨.i8, false, BitVec.ofNat 128 b.toNat⟩) := by
   rw [SymValV2.evalInMem_projIndex, hEv]
   dsimp only [valProjIndex?]
@@ -585,15 +585,15 @@ theorem canary_encode_header_verified (q : Query)
       let ⟨lb, hLb, hChkLb⟩ := checkValV2_valIntToLeBytes hCl
       let ⟨fb, hFb, hChkFb⟩ := checkValV2_valIntToLeBytes hCf
       have hTbEq : hdrSvT.evalInMem q.args q.callerMem = some tb := by
-        rw [hdrSvT, SymValV2.evalInMem_intToLeBytes, SymValV2.evalInMem_arg,
+        rw [hdrSvT, SymValV2.evalInMem_intToBytes, SymValV2.evalInMem_arg,
           hArgs]
         exact hTb
       have hLbEq : hdrSvL.evalInMem q.args q.callerMem = some lb := by
-        rw [hdrSvL, SymValV2.evalInMem_intToLeBytes, SymValV2.evalInMem_arg,
+        rw [hdrSvL, SymValV2.evalInMem_intToBytes, SymValV2.evalInMem_arg,
           hArgs]
         exact hLb
       have hFbEq : hdrSvF.evalInMem q.args q.callerMem = some fb := by
-        rw [hdrSvF, SymValV2.evalInMem_intToLeBytes, SymValV2.evalInMem_arg,
+        rw [hdrSvF, SymValV2.evalInMem_intToBytes, SymValV2.evalInMem_arg,
           hArgs]
         exact hFb
       have hT0 := u32ToLeBytes_proj hEvT (idx := 0) rfl
@@ -687,7 +687,7 @@ theorem canary_encode_header_verified (q : Query)
 @[expose] def decodePackProg : Program := mkCanaryProg decodePackBody
 
 @[expose] def dpLoArr : SymValV2 := .projField 0 (.arg 0)
-@[expose] def dpLoU16 : SymValV2 := .intFromLeBytes .i16 false dpLoArr
+@[expose] def dpLoU16 : SymValV2 := .intFromBytes .little .i16 false dpLoArr
 @[expose] def dpLoU32 : SymValV2 := .intCast u32Ty dpLoU16
 @[expose] def dpHiU32 : SymValV2 := .intCast u32Ty (.projField 1 (.arg 0))
 @[expose] def dpShl : SymValV2 :=
@@ -756,7 +756,7 @@ theorem canary_decode_pack_verified (q : Query)
             rfl
           have hEvLo16 : dpLoU16.evalInMem q.args q.callerMem =
               some (.scalar loSv) := by
-            rw [dpLoU16, SymValV2.evalInMem_intFromLeBytes, hEv0]; exact hFromLe
+            rw [dpLoU16, SymValV2.evalInMem_intFromBytes, hEv0]; exact hFromLe
           have hEvHi16 : (SymValV2.projField 1 (.arg 0)).evalInMem q.args
               q.callerMem = some (.scalar hiSv) := by
             rw [SymValV2.evalInMem_projField, SymValV2.evalInMem_arg, hArgs]; rfl
@@ -2740,6 +2740,112 @@ theorem canary_zst_struct_eval_ok :
         (.constant ⟨.struct_ ⟨0, 0, 0, []⟩ [], .zeroSized⟩) =
       some (.struct_ ⟨0, 0, 0, []⟩ [], .conc (.tuple []),
         binTreeOfList [.uninit (.struct_ ⟨0, 0, 0, []⟩ [])], []) := rfl
+
+/-! ## Canary 16: Memory-Copy Aggregate Struct `(u8, u32)` Construction -/
+
+@[expose] def structTy : MirTy :=
+  .struct_ { id := 1, size := 8, alignLog2 := 2, fieldOffsets := [4, 0] }
+    [.int .i8 false, .int .i32 false]
+
+@[expose] def structBody : Body :=
+  mkCanaryBody "canary::mk_struct"
+    [structTy, .int .i8 false, .int .i32 false] 2
+    [ { statements :=
+          [ .assign ⟨0, []⟩ (.aggregateStruct structTy [.copy ⟨1, []⟩, .copy ⟨2, []⟩]) ]
+        terminator := .return_ } ]
+
+@[expose] def structProg : Program := mkCanaryProg structBody
+
+theorem canary_struct_tree :
+    symExecTreeV2 structBody SymCutConfigV2.empty 6 (initSymFrameV2 0 structBody) [] =
+      .ok (.ret structTy (.structVal structTy [.arg 0, .arg 1])
+        [ .checkVal (.arg 0) (.int .i8 false)
+        , .checkVal (.arg 1) (.int .i32 false)
+        , .checkVal (.structVal structTy [.arg 0, .arg 1]) structTy ] .entry) := rfl
+
+theorem canary_struct_verified (q : Query) (hValid : ValidEntryArgsV2 structBody q) :
+    ∃ a b : Val, q.args = [a, b] ∧
+      WellFormedV2 (entryProgForBody structProg 0) q ∧
+      BehaviorV2 (entryProgForBody structProg 0) q
+        (.returned ⟨.tuple [a, b], q.callerMem⟩) ∧
+      SatisfiesPostV2 (entryProgForBody structProg 0) q
+        (fun o => o = .returned ⟨.tuple [a, b], q.callerMem⟩) := by
+  have hMatch : checkArgsMatchV2 q.args [.int .i8 false, .int .i32 false] = true :=
+    hValid.2.1
+  cases hArgs : q.args with
+  | nil => rw [hArgs] at hMatch; cases hMatch
+  | cons a rest =>
+    rw [hArgs] at hMatch
+    have hCa : checkValV2 a (.int .i8 false) = true :=
+      ((Bool.and_eq_true _ _).mp hMatch).1
+    have hMatchRest : checkArgsMatchV2 rest [.int .i32 false] = true :=
+      ((Bool.and_eq_true _ _).mp hMatch).2
+    let ⟨b, hRestEq, hCb⟩ := checkArgsMatchV2_singleton_inv hMatchRest
+    rw [hRestEq] at hArgs
+    have hCt : checkValV2 (.tuple [a, b]) structTy = true := by
+      dsimp only [structTy, checkValV2, checkValV2List]
+      rw [hCa, hCb]; rfl
+    have hArgLen : ∀ k, k < structBody.argumentCount →
+        ∃ w, Trusted.MirSemantics.getElem? q.args k = some w := by
+      intro k hk
+      cases k with
+      | zero => rw [hArgs]; exact ⟨a, rfl⟩
+      | succ k1 =>
+        cases k1 with
+        | zero => rw [hArgs]; exact ⟨b, rfl⟩
+        | succ k2 =>
+          exact False.elim (Nat.not_lt_zero k2
+            (Nat.lt_of_succ_lt_succ (Nat.lt_of_succ_lt_succ hk)))
+    have hEvA : (SymValV2.arg 0).evalInMem q.args q.callerMem = some a := by
+      rw [SymValV2.evalInMem_arg, hArgs]; rfl
+    have hEvB : (SymValV2.arg 1).evalInMem q.args q.callerMem = some b := by
+      rw [SymValV2.evalInMem_arg, hArgs]; rfl
+    have hEvT : (SymValV2.structVal structTy [.arg 0, .arg 1]).evalInMem q.args
+        q.callerMem = some (.tuple [a, b]) := by
+      rw [SymValV2.evalInMem_structVal]
+      dsimp only [evalSymValsV2InMem, evalSymValsV2From, List.foldr]
+      rw [SymValV2.evalFrom_arg, SymValV2.evalFrom_arg, hArgs]; rfl
+    have hRefT : refsValidInMem (entryMemoryWithCaller q.callerMem) structTy
+        (.tuple [a, b]) = true := by
+      cases a <;> cases b <;> rfl
+    have hDisjT : spansPairwiseDisjoint
+        (valueAccessSpans (entryMemoryWithCaller q.callerMem) structTy
+          (.tuple [a, b])) = true := by
+      cases a <;> cases b <;> rfl
+    have hRes := symExecV2_exact_of_tree
+      (p := structProg) (defId := 0) (body := structBody) (q := q)
+      (out := .returned ⟨.tuple [a, b], q.callerMem⟩)
+      (onCutBlock := fun _ _ _ => False) (onCutCall := fun _ _ _ _ _ _ => False)
+      rfl (by decide) hValid rfl hArgLen canary_struct_tree
+      (fun _ _ _ h => False.elim h) (fun _ _ _ _ _ _ h => False.elim h)
+      (SymTreeHoldsV2.ret_entry
+        ⟨⟨a, hEvA, hCa⟩, ⟨b, hEvB, hCb⟩, ⟨.tuple [a, b], hEvT, hCt⟩, trivial⟩
+        hValid.1 hEvT hRefT hDisjT rfl)
+    exact ⟨a, b, by rw [hRestEq], hRes⟩
+
+/-! ## Canary 17: Pure `intToBeBytes` / `intFromBeBytes` Round-Trip -/
+
+@[expose] def u16BytesTy : MirTy := .array (.int .i8 false) 2
+
+@[expose] def beBytesBody : Body :=
+  mkCanaryBody "canary::be_roundtrip"
+    [.int .i16 false, .int .i16 false, u16BytesTy] 1
+    [ { statements := []
+        terminator := .coreCall (.intToBeBytes .i16 false) [.copy ⟨1, []⟩]
+          ⟨2, []⟩ (some 1) .continue_ }
+    , { statements := []
+        terminator := .coreCall (.intFromBeBytes .i16 false) [.copy ⟨2, []⟩]
+          ⟨0, []⟩ (some 2) .continue_ }
+    , { statements := []
+        terminator := .return_ } ]
+
+theorem canary_be_bytes_tree :
+    symExecTreeV2 beBytesBody SymCutConfigV2.empty 8 (initSymFrameV2 0 beBytesBody) [] =
+      .ok (.ret (.int .i16 false)
+        (.intFromBytes .big .i16 false (.intToBytes .big .i16 false (.arg 0)))
+        [ .checkVal (.intToBytes .big .i16 false (.arg 0)) u16BytesTy
+        , .checkVal (.intFromBytes .big .i16 false (.intToBytes .big .i16 false (.arg 0)))
+            (.int .i16 false) ] .entry) := rfl
 
 end Anneal.MirSymExec.V2.Canaries
 

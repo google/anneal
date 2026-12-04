@@ -18568,3 +18568,131 @@ pub fn no_std_panics(c: bool, a: u32, b: u32) -> u32 {
         );
     }
 }
+
+#[test]
+fn captures_be_ne_bytes_zeroed_size_of_val_str_as_bytes_ptr_cast_and_mut_opt_enum() {
+    let src = br#"
+#[derive(Clone, Copy)]
+#[repr(u8)]
+pub enum Order {
+    Less = 0,
+    Equal = 1,
+    Greater = 2,
+}
+
+#[derive(Clone, Copy)]
+pub struct Pair {
+    pub a: u8,
+    pub b: u32,
+}
+
+#[derive(Clone, Copy)]
+pub struct UnitTag;
+
+#[derive(Clone, Copy)]
+pub enum ZstAdt {
+    A(()),
+}
+
+pub fn int_bytes_roundtrip(x: u32, b: [u8; 4]) -> (u32, [u8; 4], [u8; 4], u32) {
+    (
+        u32::from_be_bytes(x.to_be_bytes()),
+        x.to_be_bytes(),
+        x.to_ne_bytes(),
+        u32::from_ne_bytes(b),
+    )
+}
+
+pub unsafe fn mem_zeroed_ops() -> (u32, Pair, *const u8) {
+    unsafe {
+        (
+            core::mem::zeroed::<u32>(),
+            core::mem::zeroed::<Pair>(),
+            core::mem::zeroed::<*const u8>(),
+        )
+    }
+}
+
+pub fn size_of_val_and_str(s: &str, xs: &[u16], p: &Pair) -> (usize, usize, usize, usize) {
+    (
+        core::mem::size_of_val(s),
+        core::mem::size_of_val(xs),
+        core::mem::size_of_val(p),
+        s.as_bytes().len(),
+    )
+}
+
+pub fn ptr_cast_ops(p: *const [u16], q: *mut u32) -> (*const u8, *mut u8) {
+    (p.cast::<u8>(), q.cast::<u8>())
+}
+
+pub fn mut_opt_enum_and_zst_copy(
+    p: *mut Option<Order>,
+    t: UnitTag,
+    z: ZstAdt,
+) -> (*mut Option<Order>, UnitTag, ZstAdt) {
+    (p.cast::<Option<Order>>(), t, z)
+}
+"#;
+    let cap = Capture::new(src);
+    let out = cap
+        .command()
+        .args([
+            "--select=int_bytes_roundtrip",
+            "--select=mem_zeroed_ops",
+            "--select=size_of_val_and_str",
+            "--select=ptr_cast_ops",
+            "--select=mut_opt_enum_and_zst_copy",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "capture failed:\n{}\n{}",
+        stdout(&out),
+        stderr(&out)
+    );
+    let manifest = cap.manifest();
+    assert_eq!(manifest["program"]["mir_profile_version"], 2, "{manifest}");
+    let lean_path = cap.output.join("Captured.lean");
+    let lean = std::fs::read_to_string(&lean_path).unwrap();
+    for needle in [
+        "CoreCallOp.intToBeBytes",
+        "CoreCallOp.intFromBeBytes",
+        "CoreCallOp.intToNeBytes",
+        "CoreCallOp.intFromNeBytes",
+        "CoreCallOp.memZeroed",
+        "CoreCallOp.memSizeOfVal",
+        "CoreCallOp.strAsBytes",
+        "CoreCallOp.ptrCast",
+    ] {
+        assert!(lean.contains(needle), "missing {needle} in:\n{lean}");
+    }
+    compile_captured_lean_if_trusted_sources_present(&lean_path);
+}
+
+#[test]
+fn refuses_unsupported_mem_zeroed_types() {
+    for (name, source, expected_reason) in [
+        (
+            "zeroed-tuple",
+            "pub unsafe fn selected() -> (u8, u16) { unsafe { core::mem::zeroed::<(u8, u16)>() } }\n",
+            "lacks v2 layout",
+        ),
+        (
+            "zeroed-vec",
+            "pub unsafe fn selected() -> Vec<u8> { unsafe { core::mem::zeroed::<Vec<u8>>() } }\n",
+            "unsupported core::mem::zeroed type",
+        ),
+    ] {
+        let fixture = Capture::new(source.as_bytes());
+        let output = fixture.selected_command().output().unwrap();
+        assert_eq!(output.status.code(), Some(1), "{name}: {output:?}");
+        let failure = status(&output);
+        assert_eq!(failure["status"], "unsupported", "{name}: {failure}");
+        assert!(
+            failure.to_string().contains(expected_reason),
+            "{name}: {failure}"
+        );
+    }
+}

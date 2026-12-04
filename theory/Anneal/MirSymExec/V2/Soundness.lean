@@ -198,51 +198,145 @@ theorem evalStepV2_assert_bool_ok {p : Program} {body : Body} {bb : BasicBlock}
   rw [beq_self_eq_true]
   rfl
 
+/-- Supported `CoreCallOp` predicate for `Anneal.MirSymExec.V2` (`0`
+`_sparseCasesOn`). -/
+@[expose] def isSymSupportedCoreCallV2 : CoreCallOp → Bool
+  | .sliceLen => true
+  | .sliceGetUncheckedRangeTo => false
+  | .sliceGetUncheckedRangeFrom => false
+  | .sliceGetUncheckedRange => false
+  | .sliceGetUncheckedIndex => false
+  | .sliceIndexRange _ _ => false
+  | .sliceIndexRangeFrom _ _ => false
+  | .sliceIsEmpty _ => false
+  | .sliceSplitAt _ _ => false
+  | .numIsMultipleOf _ _ => false
+  | .numNextMultipleOf _ _ => false
+  | .numDivCeil _ _ => false
+  | .numCheckedAdd _ _ => false
+  | .numCheckedMul _ _ => false
+  | .numCheckedSub _ _ => false
+  | .numCheckedShl _ _ => false
+  | .numSaturatingAdd _ _ => false
+  | .numWrappingShl _ _ => false
+  | .numWrappingShr _ _ => false
+  | .numLeadingZeros _ _ => false
+  | .numCountOnes _ _ => false
+  | .numTrailingZeros _ _ => false
+  | .numNextPowerOfTwo _ _ => false
+  | .numOverflowingAdd _ _ => false
+  | .numOverflowingSub _ _ => false
+  | .numOverflowingMul _ _ => false
+  | .cmpMin _ _ => false
+  | .cmpMax _ _ => false
+  | .memReplace _ => false
+  | .memSizeOf _ => true
+  | .memZeroed _ => false
+  | .memSizeOfVal _ => false
+  | .strAsBytes => false
+  | .ptrCast _ => false
+  | .optionIsSome _ => false
+  | .optionIsNone _ => false
+  | .optionTake _ => false
+  | .optionUnwrap _ => false
+  | .tryBranchResult _ _ => false
+  | .tryBranchOption _ => false
+  | .fromResidualResult _ _ => false
+  | .fromResidualOption _ => false
+  | .defaultVal _ => false
+  | .refIntPartialEq _ _ _ => false
+  | .unitPartialEq _ => false
+  | .scalarClone _ => false
+  | .ptrAdd _ _ => true
+  | .usizeUncheckedSub => false
+  | .intToLeBytes _ _ => true
+  | .intFromLeBytes _ _ => true
+  | .intToBeBytes _ _ => true
+  | .intFromBeBytes _ _ => true
+  | .intToNeBytes _ _ => true
+  | .intFromNeBytes _ _ => true
+  | .arrayEq _ _ => false
+  | .panicAbort => false
+  | .vecNew _ => false
+  | .vecWithCapacity _ => false
+  | .vecLen => false
+  | .vecPush => false
+  | .vecResize => false
+  | .vecExtendFromSlice => false
+  | .vecIndex => false
+  | .vecIndexMut => false
+  | .vecDeref => false
+  | .vecDerefMut => false
+  | .vecReserve => false
+  | .boxFromVec => false
+  | .boxDeref => false
+  | .boxDerefMut => false
+  | .boxClone => false
+  | .boxNew _ => false
+  | .partialEqNe _ => false
+
 private theorem execCoreCallOpWithMemOutcome_of_pure {m : MemoryState}
     {op : CoreCallOp} {typedArgs : List (MirTy × Val)} {dstTy : MirTy}
     {resVal : Val}
-    (hOpKind :
-      (∃ w s, op = .intToLeBytes w s) ∨
-      (∃ w s, op = .intFromLeBytes w s) ∨
-      op = .sliceLen ∨
-      (∃ rm pt, op = .ptrAdd rm pt) ∨
-      (∃ ty, op = .memSizeOf ty))
+    (hOpKind : isSymSupportedCoreCallV2 op = true)
     (hExec : execCoreCallOp m op typedArgs dstTy = .ok resVal) :
     execCoreCallOpWithMemOutcome m op typedArgs dstTy = .ok resVal m := by
-  cases hOpKind with
-  | inl hTo =>
-    let ⟨w, s, hEq⟩ := hTo; subst hEq
+  cases op with
+  | intToLeBytes _ _ | intFromLeBytes _ _
+  | intToBeBytes _ _ | intFromBeBytes _ _
+  | intToNeBytes _ _ | intFromNeBytes _ _
+  | sliceLen | ptrAdd _ _ | memSizeOf _ =>
     dsimp only [execCoreCallOpWithMemOutcome, execAllocCoreCallOutcome,
       execAllocCoreCallInfallible, execCoreCallWithMemOutcome]
     rw [hExec]
-  | inr hR1 =>
-    cases hR1 with
-    | inl hFrom =>
-      let ⟨w, s, hEq⟩ := hFrom; subst hEq
-      dsimp only [execCoreCallOpWithMemOutcome, execAllocCoreCallOutcome,
-        execAllocCoreCallInfallible, execCoreCallWithMemOutcome]
-      rw [hExec]
-    | inr hR2 =>
-      cases hR2 with
-      | inl hSl =>
-        subst hSl
-        dsimp only [execCoreCallOpWithMemOutcome, execAllocCoreCallOutcome,
-          execAllocCoreCallInfallible, execCoreCallWithMemOutcome]
-        rw [hExec]
-      | inr hR3 =>
-        cases hR3 with
-        | inl hPa =>
-          let ⟨rm, pt, hEq⟩ := hPa; subst hEq
-          dsimp only [execCoreCallOpWithMemOutcome, execAllocCoreCallOutcome,
-            execAllocCoreCallInfallible, execCoreCallWithMemOutcome]
-          rw [hExec]
-        | inr hMs =>
-          let ⟨ty, hEq⟩ := hMs; subst hEq
-          dsimp only [execCoreCallOpWithMemOutcome, execAllocCoreCallOutcome,
-            execAllocCoreCallInfallible, execCoreCallWithMemOutcome]
-          rw [hExec]
+  | sliceGetUncheckedRangeTo | sliceGetUncheckedRangeFrom
+  | sliceGetUncheckedRange | sliceGetUncheckedIndex | sliceIndexRange _ _
+  | sliceIndexRangeFrom _ _ | sliceIsEmpty _ | sliceSplitAt _ _
+  | numIsMultipleOf _ _ | numNextMultipleOf _ _ | numDivCeil _ _
+  | numCheckedAdd _ _ | numCheckedMul _ _ | numCheckedSub _ _
+  | numCheckedShl _ _ | numSaturatingAdd _ _ | numWrappingShl _ _
+  | numWrappingShr _ _ | numLeadingZeros _ _ | numCountOnes _ _
+  | numTrailingZeros _ _ | numNextPowerOfTwo _ _ | numOverflowingAdd _ _
+  | numOverflowingSub _ _ | numOverflowingMul _ _ | cmpMin _ _ | cmpMax _ _
+  | memReplace _ | memZeroed _ | memSizeOfVal _ | strAsBytes | ptrCast _
+  | optionIsSome _ | optionIsNone _ | optionTake _ | optionUnwrap _
+  | tryBranchResult _ _ | tryBranchOption _ | fromResidualResult _ _
+  | fromResidualOption _ | defaultVal _ | refIntPartialEq _ _ _
+  | unitPartialEq _ | scalarClone _ | usizeUncheckedSub | arrayEq _ _
+  | panicAbort | vecNew _ | vecWithCapacity _ | vecLen | vecPush
+  | vecResize | vecExtendFromSlice | vecIndex | vecIndexMut | vecDeref
+  | vecDerefMut | vecReserve | boxFromVec | boxDeref | boxDerefMut
+  | boxClone | boxNew _ | partialEqNe _ => cases hOpKind
 
-/-- One `.coreCall` step for `.intToLeBytes`, `.intFromLeBytes`, `.sliceLen`,
+private theorem coreCallOperandsAdmittedV2_of_symSupported
+    {locals : List LocalSlot} {op : CoreCallOp} {args : List Operand}
+    {dst : Place} (hOpKind : isSymSupportedCoreCallV2 op = true) :
+    coreCallOperandsAdmittedV2 locals op args dst = true := by
+  cases op with
+  | intToLeBytes _ _ | intFromLeBytes _ _
+  | intToBeBytes _ _ | intFromBeBytes _ _
+  | intToNeBytes _ _ | intFromNeBytes _ _
+  | sliceLen | ptrAdd _ _ | memSizeOf _ => rfl
+  | sliceGetUncheckedRangeTo | sliceGetUncheckedRangeFrom
+  | sliceGetUncheckedRange | sliceGetUncheckedIndex | sliceIndexRange _ _
+  | sliceIndexRangeFrom _ _ | sliceIsEmpty _ | sliceSplitAt _ _
+  | numIsMultipleOf _ _ | numNextMultipleOf _ _ | numDivCeil _ _
+  | numCheckedAdd _ _ | numCheckedMul _ _ | numCheckedSub _ _
+  | numCheckedShl _ _ | numSaturatingAdd _ _ | numWrappingShl _ _
+  | numWrappingShr _ _ | numLeadingZeros _ _ | numCountOnes _ _
+  | numTrailingZeros _ _ | numNextPowerOfTwo _ _ | numOverflowingAdd _ _
+  | numOverflowingSub _ _ | numOverflowingMul _ _ | cmpMin _ _ | cmpMax _ _
+  | memReplace _ | memZeroed _ | memSizeOfVal _ | strAsBytes | ptrCast _
+  | optionIsSome _ | optionIsNone _ | optionTake _ | optionUnwrap _
+  | tryBranchResult _ _ | tryBranchOption _ | fromResidualResult _ _
+  | fromResidualOption _ | defaultVal _ | refIntPartialEq _ _ _
+  | unitPartialEq _ | scalarClone _ | usizeUncheckedSub | arrayEq _ _
+  | panicAbort | vecNew _ | vecWithCapacity _ | vecLen | vecPush
+  | vecResize | vecExtendFromSlice | vecIndex | vecIndexMut | vecDeref
+  | vecDerefMut | vecReserve | boxFromVec | boxDeref | boxDerefMut
+  | boxClone | boxNew _ | partialEqNe _ => cases hOpKind
+
+/-- One `.coreCall` step for `.int{To,From}{Le,Be,Ne}Bytes`, `.sliceLen`,
 `.ptrAdd`, or `.memSizeOf` on a single-frame state. -/
 private theorem evalStepV2_coreCall_pure_ok {p : Program} {body : Body} {bb : BasicBlock}
     {defId : DefId} {b i : Nat} {l l1 l2 : List LocalSlot}
@@ -255,12 +349,7 @@ private theorem evalStepV2_coreCall_pure_ok {p : Program} {body : Body} {bb : Ba
     (hStmt : Trusted.MirSemantics.getElem? bb.statements i = none)
     (hEnd : Nat.beq i bb.statements.length = true)
     (hTerm : bb.terminator = .coreCall op args ⟨dstLid, []⟩ (some target) unwind)
-    (hOpKind :
-      (∃ w s, op = .intToLeBytes w s) ∨
-      (∃ w s, op = .intFromLeBytes w s) ∨
-      op = .sliceLen ∨
-      (∃ rm pt, op = .ptrAdd rm pt) ∨
-      (∃ ty, op = .memSizeOf ty))
+    (hOpKind : isSymSupportedCoreCallV2 op = true)
     (hDstTy : Trusted.MirSemantics.getElem? body.locals dstLid = some dstTy)
     (hArgs : evalArgOperandsV2 body.locals l m args = .ok (typedArgs, l1, m))
     (hDstSlot : Trusted.MirSemantics.getElem? l1 dstLid = some oldSlot)
@@ -272,21 +361,8 @@ private theorem evalStepV2_coreCall_pure_ok {p : Program} {body : Body} {bb : Ba
       some l2) :
     evalStepV2 p (stateV2 (frameV2 defId b i l) cm m) =
       .step (stateV2 (frameV2 defId target 0 l2) cm m) := by
-  -- None of these operations is `.memReplace` or `.optionTake`, so the
-  -- trusted operand-admission guard holds trivially.
-  have hAdm : coreCallOperandsAdmittedV2 l op args ⟨dstLid, []⟩ = true := by
-    cases hOpKind with
-    | inl h => let ⟨_, _, hEq⟩ := h; subst hEq; rfl
-    | inr h =>
-      cases h with
-      | inl h => let ⟨_, _, hEq⟩ := h; subst hEq; rfl
-      | inr h =>
-        cases h with
-        | inl hEq => subst hEq; rfl
-        | inr h =>
-          cases h with
-          | inl h => let ⟨_, _, hEq⟩ := h; subst hEq; rfl
-          | inr h => let ⟨_, hEq⟩ := h; subst hEq; rfl
+  have hAdm : coreCallOperandsAdmittedV2 l op args ⟨dstLid, []⟩ = true :=
+    coreCallOperandsAdmittedV2_of_symSupported hOpKind
   rw [evalStepV2_term hBody hBB hStmt hEnd (by rw [hTerm]; rfl)]
   unfold evalTerminatorV2
   rw [hTerm]
@@ -349,6 +425,179 @@ theorem evalStepV2_sysrootCall_ok {p : Program} {body : Body}
 
 /-! ## 2. `symEvalCoreCallV2` & Integer Switch-Branch Soundness -/
 
+private theorem symEvalIntToBytesArg?_sound (args : List Val)
+    (base : MemoryState) {endian : TargetEndian} {w : IntWidth} {s : Bool}
+    {typedArgs : List (MirTy × SymValV2)} {dstTy : MirTy} {argSv : SymValV2}
+    {resVal : Val}
+    (hArg : symEvalIntToBytesArg? w s typedArgs dstTy = some argSv)
+    (hEv : (match argSv.evalFrom args base with
+      | some v => valIntToBytes? endian w s v
+      | none => none) = some resVal) :
+    ∃ vs, evalSymValsV2From args base (typedArgs.map Prod.snd) = some vs ∧
+      ∀ typedVals,
+        argValues typedVals = vs →
+        typedVals.map Prod.fst = typedArgs.map Prod.fst →
+        execIntToBytes endian w s typedVals dstTy = .ok resVal := by
+  dsimp only [symEvalIntToBytesArg?] at hArg
+  cases typedArgs with
+  | nil => cases hArg
+  | cons p rest =>
+    cases rest with
+    | cons _ _ => cases hArg
+    | nil =>
+      let (argTy, sv0) := p
+      cases argTy with
+      | int argW argS =>
+        dsimp only [asIntTy?] at hArg
+        cases hCond : (IntWidth.beq w argW && (s == argS) &&
+            symMirTyEq dstTy (.array (.int .i8 false) w.byteSize)) with
+        | false => rw [hCond, ite_bool_false rfl] at hArg; cases hArg
+        | true =>
+          rw [hCond, ite_bool_true rfl] at hArg; cases hArg
+          cases hEvA : argSv.evalFrom args base with
+          | none => rw [hEvA] at hEv; cases hEv
+          | some av =>
+            rw [hEvA] at hEv
+            cases av with
+            | scalar sv =>
+              dsimp only [valIntToBytes?] at hEv
+              cases hSv : (IntWidth.beq sv.width w && (sv.signed == s) && sv.wf) with
+              | false => rw [hSv, ite_bool_false rfl] at hEv; cases hEv
+              | true =>
+                rw [hSv, ite_bool_true rfl] at hEv; cases hEv
+                have hWArg : IntWidth.beq w argW = true :=
+                  symBoolAndLeft (symBoolAndLeft hCond)
+                have hSArg : (s == argS) = true :=
+                  symBoolAndRight (symBoolAndLeft hCond)
+                have hDst : MirTy.beq dstTy (.array (.int .i8 false) w.byteSize) = true :=
+                  symMirTyEq_mirTyBeq (symBoolAndRight hCond)
+                have hSvW : IntWidth.beq sv.width w = true :=
+                  symBoolAndLeft (symBoolAndLeft hSv)
+                have hSvS : (sv.signed == s) = true :=
+                  symBoolAndRight (symBoolAndLeft hSv)
+                have hSvWf : sv.wf = true := symBoolAndRight hSv
+                refine ⟨[.scalar sv], ?_, ?_⟩
+                · change (match argSv.evalFrom args base with
+                    | none => none
+                    | some vh => some [vh]) = some [.scalar sv]
+                  rw [hEvA]
+                · intro typedVals hArgVs hTys
+                  cases typedVals with
+                  | nil => cases hArgVs
+                  | cons tv restT =>
+                    cases restT with
+                    | cons _ _ => injection hArgVs with _ hRest; cases hRest
+                    | nil =>
+                      cases tv with
+                      | mk t0 v0 =>
+                        injection hArgVs with hV0 _
+                        injection hTys with hT0 _
+                        subst hV0; subst hT0
+                        dsimp only [execIntToBytes]
+                        have hGuard :
+                            (!IntWidth.beq w argW || !IntWidth.beq sv.width w ||
+                              (s != argS) || (sv.signed != s) ||
+                              !MirTy.beq dstTy (.array (.int .i8 false) w.byteSize) ||
+                              !sv.wf) = false := by
+                          have hNe1 : (s != argS) = false := by
+                            unfold bne; rw [hSArg]; rfl
+                          have hNe2 : (sv.signed != s) = false := by
+                            unfold bne; rw [hSvS]; rfl
+                          rw [hWArg, hSvW, hNe1, hNe2, hDst, hSvWf]; rfl
+                        rw [ite_bool_false hGuard]
+            | bool _ | ptr _ | slicePtr _ _ | vec _ _ _ | boxPtr _ _
+            | rangeTo _ | rangeFrom _ | range _ _ | optionVal _ | char _
+            | ordering _ | unit | enumVal _ _ | tuple _ | array _
+            | adtVal _ _ | bytes _ => cases hEv
+      | bool | unit | never | char | ordering | enum _ | tuple _ | ref _ _
+      | rawPtr _ _ | slice _ | str | array _ _ | vec _ | box _ | rangeTo _
+      | rangeFrom _ | range _ | option _ | struct_ _ _ | recAdt _ _
+      | recSelf _ | adtEnum _ _ | unsupported => cases hArg
+
+private theorem symEvalIntFromBytesArg?_sound (args : List Val)
+    (base : MemoryState) {endian : TargetEndian} {w : IntWidth} {s : Bool}
+    {typedArgs : List (MirTy × SymValV2)} {dstTy : MirTy} {argSv : SymValV2}
+    {resVal : Val}
+    (hArg : symEvalIntFromBytesArg? w s typedArgs dstTy = some argSv)
+    (hEv : (match argSv.evalFrom args base with
+      | some v => valIntFromBytes? endian w s v
+      | none => none) = some resVal) :
+    ∃ vs, evalSymValsV2From args base (typedArgs.map Prod.snd) = some vs ∧
+      ∀ typedVals,
+        argValues typedVals = vs →
+        typedVals.map Prod.fst = typedArgs.map Prod.fst →
+        execIntFromBytes endian w s typedVals dstTy = .ok resVal := by
+  dsimp only [symEvalIntFromBytesArg?] at hArg
+  cases typedArgs with
+  | nil => cases hArg
+  | cons p rest =>
+    cases rest with
+    | cons _ _ => cases hArg
+    | nil =>
+      let (argTy, sv0) := p
+      cases argTy with
+      | array elemTy len =>
+        dsimp only [asArrayTy?] at hArg
+        cases hCond : (symMirTyEq elemTy (.int .i8 false) &&
+            Nat.beq len w.byteSize && symMirTyEq dstTy (.int w s)) with
+        | false => rw [hCond, ite_bool_false rfl] at hArg; cases hArg
+        | true =>
+          rw [hCond, ite_bool_true rfl] at hArg; cases hArg
+          cases hEvA : argSv.evalFrom args base with
+          | none => rw [hEvA] at hEv; cases hEv
+          | some av =>
+            rw [hEvA] at hEv
+            cases av with
+            | array vs =>
+              dsimp only [valIntFromBytes?] at hEv
+              cases hVsLen : Nat.beq vs.length w.byteSize with
+              | false => rw [hVsLen, ite_bool_false rfl] at hEv; cases hEv
+              | true =>
+                rw [hVsLen, ite_bool_true rfl] at hEv
+                cases hBs : byteArrayVals? vs with
+                | none => rw [hBs] at hEv; cases hEv
+                | some bs =>
+                  rw [hBs] at hEv; cases hEv
+                  have hElemEq : elemTy = .int .i8 false :=
+                    symMirTyEq_sound (symBoolAndLeft (symBoolAndLeft hCond))
+                  have hLenEq : Nat.beq len w.byteSize = true :=
+                    symBoolAndRight (symBoolAndLeft hCond)
+                  have hDst : MirTy.beq dstTy (.int w s) = true :=
+                    symMirTyEq_mirTyBeq (symBoolAndRight hCond)
+                  subst hElemEq
+                  refine ⟨[.array vs], ?_, ?_⟩
+                  · change (match argSv.evalFrom args base with
+                      | none => none
+                      | some vh => some [vh]) = some [.array vs]
+                    rw [hEvA]
+                  · intro typedVals hArgVs hTys
+                    cases typedVals with
+                    | nil => cases hArgVs
+                    | cons tv restT =>
+                      cases restT with
+                      | cons _ _ => injection hArgVs with _ hRest; cases hRest
+                      | nil =>
+                        cases tv with
+                        | mk t0 v0 =>
+                          injection hArgVs with hV0 _
+                          injection hTys with hT0 _
+                          subst hV0; subst hT0
+                          dsimp only [execIntFromBytes]
+                          have hGuard :
+                              (!Nat.beq len w.byteSize ||
+                                !Nat.beq vs.length w.byteSize ||
+                                !MirTy.beq dstTy (.int w s)) = false := by
+                            rw [hLenEq, hVsLen, hDst]; rfl
+                          rw [ite_bool_false hGuard, hBs]
+            | bool _ | scalar _ | ptr _ | slicePtr _ _ | vec _ _ _
+            | boxPtr _ _ | rangeTo _ | rangeFrom _ | range _ _
+            | optionVal _ | char _ | ordering _ | unit | enumVal _ _
+            | tuple _ | adtVal _ _ | bytes _ => cases hEv
+      | bool | int _ _ | unit | never | char | ordering | enum _ | tuple _
+      | ref _ _ | rawPtr _ _ | slice _ | str | vec _ | box _ | rangeTo _
+      | rangeFrom _ | range _ | option _ | struct_ _ _ | recAdt _ _
+      | recSelf _ | adtEnum _ _ | unsupported => cases hArg
+
 theorem symEvalCoreCallV2_sound {args : List Val} {base : MemoryState}
     {m : SymMemV2} {memState : MemoryState} {op : CoreCallOp}
     {typedArgs : List (MirTy × SymValV2)} {dstTy : MirTy}
@@ -357,11 +606,7 @@ theorem symEvalCoreCallV2_sound {args : List Val} {base : MemoryState}
     (hCore : symEvalCoreCallV2 m op typedArgs dstTy = some (resSv, callObs))
     (hObs : symObligationsHoldV2From args base callObs)
     (hEv : resSv.evalFrom args base = some resVal) :
-    ((∃ w s, op = .intToLeBytes w s) ∨
-     (∃ w s, op = .intFromLeBytes w s) ∨
-     op = .sliceLen ∨
-     (∃ rm pt, op = .ptrAdd rm pt) ∨
-     (∃ ty, op = .memSizeOf ty)) ∧
+    isSymSupportedCoreCallV2 op = true ∧
     ∃ vs, evalSymValsV2From args base (typedArgs.map Prod.snd) = some vs ∧
       ∀ typedVals,
         argValues typedVals = vs →
@@ -370,159 +615,58 @@ theorem symEvalCoreCallV2_sound {args : List Val} {base : MemoryState}
   cases op with
   | intToLeBytes w s =>
     dsimp only [symEvalCoreCallV2] at hCore
-    cases typedArgs with
-    | nil => cases hCore
-    | cons p rest =>
-      cases rest with
-      | cons _ _ => cases hCore
-      | nil =>
-        let (argTy, argSv) := p
-        cases argTy with
-        | int argW argS =>
-          dsimp only [asIntTy?] at hCore
-          cases hCond : (IntWidth.beq w argW && (s == argS) &&
-              symMirTyEq dstTy (.array (.int .i8 false) w.byteSize)) with
-          | false => rw [hCond, ite_bool_false rfl] at hCore; cases hCore
-          | true =>
-            rw [hCond, ite_bool_true rfl] at hCore; cases hCore
-            rw [SymValV2.evalFrom_intToLeBytes] at hEv
-            cases hEvA : argSv.evalFrom args base with
-            | none => rw [hEvA] at hEv; cases hEv
-            | some av =>
-              rw [hEvA] at hEv
-              cases av with
-              | scalar sv =>
-                dsimp only [valIntToLeBytes?] at hEv
-                cases hSv :
-                    (IntWidth.beq sv.width w && (sv.signed == s) && sv.wf) with
-                | false => rw [hSv, ite_bool_false rfl] at hEv; cases hEv
-                | true =>
-                  rw [hSv, ite_bool_true rfl] at hEv; cases hEv
-                  have hWArg : IntWidth.beq w argW = true :=
-                    symBoolAndLeft (symBoolAndLeft hCond)
-                  have hSArg : (s == argS) = true :=
-                    symBoolAndRight (symBoolAndLeft hCond)
-                  have hDst :
-                      MirTy.beq dstTy (.array (.int .i8 false) w.byteSize) =
-                        true :=
-                    symMirTyEq_mirTyBeq (symBoolAndRight hCond)
-                  have hSvW : IntWidth.beq sv.width w = true :=
-                    symBoolAndLeft (symBoolAndLeft hSv)
-                  have hSvS : (sv.signed == s) = true :=
-                    symBoolAndRight (symBoolAndLeft hSv)
-                  have hSvWf : sv.wf = true := symBoolAndRight hSv
-                  refine ⟨.inl ⟨w, s, rfl⟩, [.scalar sv], ?_, ?_⟩
-                  · change (match argSv.evalFrom args base with
-                      | none => none
-                      | some vh => some [vh]) = some [.scalar sv]
-                    rw [hEvA]
-                  · intro typedVals hArgVs hTys
-                    cases typedVals with
-                    | nil => cases hArgVs
-                    | cons tv restT =>
-                      cases restT with
-                      | cons _ _ =>
-                        injection hArgVs with _ hRest; cases hRest
-                      | nil =>
-                        cases tv with
-                        | mk t0 v0 =>
-                          injection hArgVs with hV0 _
-                          injection hTys with hT0 _
-                          subst hV0; subst hT0
-                          dsimp only [execCoreCallOp]
-                          have hGuard :
-                              (!IntWidth.beq w argW || !IntWidth.beq sv.width w ||
-                                (s != argS) || (sv.signed != s) ||
-                                !MirTy.beq dstTy
-                                  (.array (.int .i8 false) w.byteSize) ||
-                                !sv.wf) = false := by
-                            have hNe1 : (s != argS) = false := by
-                              unfold bne; rw [hSArg]; rfl
-                            have hNe2 : (sv.signed != s) = false := by
-                              unfold bne; rw [hSvS]; rfl
-                            rw [hWArg, hSvW, hNe1, hNe2, hDst, hSvWf]; rfl
-                          rw [ite_bool_false hGuard]
-              | bool _ | ptr _ | slicePtr _ _ | vec _ _ _ | boxPtr _ _
-              | rangeTo _ | rangeFrom _ | range _ _ | optionVal _ | char _
-              | ordering _ | unit | enumVal _ _ | tuple _ | array _
-              | adtVal _ _ | bytes _ => cases hEv
-        | bool | unit | never | char | ordering | enum _ | tuple _ | ref _ _
-        | rawPtr _ _ | slice _ | str | array _ _ | vec _ | box _ | rangeTo _
-        | rangeFrom _ | range _ | option _ | struct_ _ _ | recAdt _ _
-        | recSelf _ | adtEnum _ _ | unsupported => cases hCore
+    cases hA : symEvalIntToBytesArg? w s typedArgs dstTy with
+    | none => rw [hA] at hCore; cases hCore
+    | some argSv =>
+      rw [hA] at hCore; cases hCore
+      rw [SymValV2.evalFrom_intToBytes] at hEv
+      let ⟨vs, hEvVs, hExec⟩ := symEvalIntToBytesArg?_sound args base hA hEv
+      exact ⟨rfl, vs, hEvVs, hExec⟩
   | intFromLeBytes w s =>
     dsimp only [symEvalCoreCallV2] at hCore
-    cases typedArgs with
-    | nil => cases hCore
-    | cons p rest =>
-      cases rest with
-      | cons _ _ => cases hCore
-      | nil =>
-        let (argTy, argSv) := p
-        cases argTy with
-        | array elemTy len =>
-          dsimp only [asArrayTy?] at hCore
-          cases hCond : (symMirTyEq elemTy (.int .i8 false) &&
-              Nat.beq len w.byteSize && symMirTyEq dstTy (.int w s)) with
-          | false => rw [hCond, ite_bool_false rfl] at hCore; cases hCore
-          | true =>
-            rw [hCond, ite_bool_true rfl] at hCore; cases hCore
-            rw [SymValV2.evalFrom_intFromLeBytes] at hEv
-            cases hEvA : argSv.evalFrom args base with
-            | none => rw [hEvA] at hEv; cases hEv
-            | some av =>
-              rw [hEvA] at hEv
-              cases av with
-              | array vs =>
-                dsimp only [valIntFromLeBytes?] at hEv
-                cases hVsLen : Nat.beq vs.length w.byteSize with
-                | false => rw [hVsLen, ite_bool_false rfl] at hEv; cases hEv
-                | true =>
-                  rw [hVsLen, ite_bool_true rfl] at hEv
-                  cases hBs : byteArrayVals? vs with
-                  | none => rw [hBs] at hEv; cases hEv
-                  | some bs =>
-                    rw [hBs] at hEv; cases hEv
-                    have hElemEq : elemTy = .int .i8 false :=
-                      symMirTyEq_sound (symBoolAndLeft (symBoolAndLeft hCond))
-                    have hLenEq : Nat.beq len w.byteSize = true :=
-                      symBoolAndRight (symBoolAndLeft hCond)
-                    have hDst : MirTy.beq dstTy (.int w s) = true :=
-                      symMirTyEq_mirTyBeq (symBoolAndRight hCond)
-                    subst hElemEq
-                    refine ⟨.inr (.inl ⟨w, s, rfl⟩), [.array vs], ?_, ?_⟩
-                    · change (match argSv.evalFrom args base with
-                        | none => none
-                        | some vh => some [vh]) = some [.array vs]
-                      rw [hEvA]
-                    · intro typedVals hArgVs hTys
-                      cases typedVals with
-                      | nil => cases hArgVs
-                      | cons tv restT =>
-                        cases restT with
-                        | cons _ _ =>
-                          injection hArgVs with _ hRest; cases hRest
-                        | nil =>
-                          cases tv with
-                          | mk t0 v0 =>
-                            injection hArgVs with hV0 _
-                            injection hTys with hT0 _
-                            subst hV0; subst hT0
-                            dsimp only [execCoreCallOp]
-                            have hGuard :
-                                (!Nat.beq len w.byteSize ||
-                                  !Nat.beq vs.length w.byteSize ||
-                                  !MirTy.beq dstTy (.int w s)) = false := by
-                              rw [hLenEq, hVsLen, hDst]; rfl
-                            rw [ite_bool_false hGuard, hBs]
-              | bool _ | scalar _ | ptr _ | slicePtr _ _ | vec _ _ _
-              | boxPtr _ _ | rangeTo _ | rangeFrom _ | range _ _
-              | optionVal _ | char _ | ordering _ | unit | enumVal _ _
-              | tuple _ | adtVal _ _ | bytes _ => cases hEv
-        | bool | int _ _ | unit | never | char | ordering | enum _ | tuple _
-        | ref _ _ | rawPtr _ _ | slice _ | str | vec _ | box _ | rangeTo _
-        | rangeFrom _ | range _ | option _ | struct_ _ _ | recAdt _ _
-        | recSelf _ | adtEnum _ _ | unsupported => cases hCore
+    cases hA : symEvalIntFromBytesArg? w s typedArgs dstTy with
+    | none => rw [hA] at hCore; cases hCore
+    | some argSv =>
+      rw [hA] at hCore; cases hCore
+      rw [SymValV2.evalFrom_intFromBytes] at hEv
+      let ⟨vs, hEvVs, hExec⟩ := symEvalIntFromBytesArg?_sound args base hA hEv
+      exact ⟨rfl, vs, hEvVs, hExec⟩
+  | intToBeBytes w s =>
+    dsimp only [symEvalCoreCallV2] at hCore
+    cases hA : symEvalIntToBytesArg? w s typedArgs dstTy with
+    | none => rw [hA] at hCore; cases hCore
+    | some argSv =>
+      rw [hA] at hCore; cases hCore
+      rw [SymValV2.evalFrom_intToBytes] at hEv
+      let ⟨vs, hEvVs, hExec⟩ := symEvalIntToBytesArg?_sound args base hA hEv
+      exact ⟨rfl, vs, hEvVs, hExec⟩
+  | intFromBeBytes w s =>
+    dsimp only [symEvalCoreCallV2] at hCore
+    cases hA : symEvalIntFromBytesArg? w s typedArgs dstTy with
+    | none => rw [hA] at hCore; cases hCore
+    | some argSv =>
+      rw [hA] at hCore; cases hCore
+      rw [SymValV2.evalFrom_intFromBytes] at hEv
+      let ⟨vs, hEvVs, hExec⟩ := symEvalIntFromBytesArg?_sound args base hA hEv
+      exact ⟨rfl, vs, hEvVs, hExec⟩
+  | intToNeBytes w s =>
+    dsimp only [symEvalCoreCallV2] at hCore
+    cases hA : symEvalIntToBytesArg? w s typedArgs dstTy with
+    | none => rw [hA] at hCore; cases hCore
+    | some argSv =>
+      rw [hA] at hCore; cases hCore
+      rw [SymValV2.evalFrom_intToBytes] at hEv
+      let ⟨vs, hEvVs, hExec⟩ := symEvalIntToBytesArg?_sound args base hA hEv
+      exact ⟨rfl, vs, hEvVs, hExec⟩
+  | intFromNeBytes w s =>
+    dsimp only [symEvalCoreCallV2] at hCore
+    cases hA : symEvalIntFromBytesArg? w s typedArgs dstTy with
+    | none => rw [hA] at hCore; cases hCore
+    | some argSv =>
+      rw [hA] at hCore; cases hCore
+      rw [SymValV2.evalFrom_intFromBytes] at hEv
+      let ⟨vs, hEvVs, hExec⟩ := symEvalIntFromBytesArg?_sound args base hA hEv
+      exact ⟨rfl, vs, hEvVs, hExec⟩
   | sliceLen =>
     dsimp only [symEvalCoreCallV2] at hCore
     cases typedArgs with
@@ -554,7 +698,7 @@ theorem symEvalCoreCallV2_sound {args : List Val} {base : MemoryState}
                   rw [hEvA] at hEv0; cases hEv0
                   have hDst : MirTy.beq dstTy (.int .isize false) = true :=
                     symMirTyEq_mirTyBeq hEq
-                  refine ⟨.inr (.inr (.inl rfl)), [.slicePtr sp slen], ?_, ?_⟩
+                  refine ⟨rfl, [.slicePtr sp slen], ?_, ?_⟩
                   · change (match argSv.evalFrom args base with
                       | none => none
                       | some vh => some [vh]) = some [.slicePtr sp slen]
@@ -633,7 +777,7 @@ theorem symEvalCoreCallV2_sound {args : List Val} {base : MemoryState}
                     rw [SymValV2.evalFrom_ptrAdd, hMem, hEvP, hEvC] at hEv
                     dsimp only [valPtrAddMem?] at hEv
                     rw [hLay] at hEv; dsimp only at hEv; rw [hAdd] at hEv; cases hEv
-                    refine ⟨.inr (.inr (.inr (.inl ⟨reqMut, pointee, rfl⟩))),
+                    refine ⟨rfl,
                       [.ptr pv, .scalar cSv], ?_, ?_⟩
                     · change (match ptrSv.evalFrom args base with
                         | none => none
@@ -713,7 +857,7 @@ theorem symEvalCoreCallV2_sound {args : List Val} {base : MemoryState}
             have hSup := symBoolAndRight hCond
             have hDst := symMirTyEq_mirTyBeq (symBoolAndLeft hC1)
             have hUns := bool_not_true_eq_false (symBoolAndRight hC1)
-            refine ⟨.inr (.inr (.inr (.inr ⟨ty, rfl⟩))), [], rfl, ?_⟩
+            refine ⟨rfl, [], rfl, ?_⟩
             intro typedVals hArgVs _
             cases typedVals with
             | cons _ _ => cases hArgVs
@@ -736,7 +880,8 @@ theorem symEvalCoreCallV2_sound {args : List Val} {base : MemoryState}
   | numWrappingShr _ _ | numLeadingZeros _ _ | numCountOnes _ _
   | numTrailingZeros _ _ | numNextPowerOfTwo _ _ | numOverflowingAdd _ _
   | numOverflowingSub _ _ | numOverflowingMul _ _ | cmpMin _ _ | cmpMax _ _
-  | memReplace _ | optionIsSome _ | optionIsNone _
+  | memReplace _ | memZeroed _ | memSizeOfVal _ | strAsBytes | ptrCast _
+  | optionIsSome _ | optionIsNone _
   | optionTake _ | optionUnwrap _ | tryBranchResult _ _
   | tryBranchOption _ | fromResidualResult _ _ | fromResidualOption _
   | defaultVal _ | refIntPartialEq _ _ _

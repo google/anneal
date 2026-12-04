@@ -314,8 +314,9 @@ Notes on Profile v2 coverage and traps:
   raw-pointer helpers, Profile v2 adds checked (`checked_{add, mul, sub, shl}`),
   overflowing, saturating, and wrapping scalar arithmetic, `is_multiple_of`,
   `next_multiple_of`, `div_ceil`, `next_power_of_two`, `count_ones`,
-  `leading_zeros`, `trailing_zeros`, `from_le_bytes`, `core::cmp::{min, max}`,
-  `core::mem::replace`, `core::mem::size_of`,
+  `leading_zeros`, `trailing_zeros`, `{to,from}_{le,be,ne}_bytes`,
+  `core::cmp::{min, max}`, `core::mem::{replace, size_of, size_of_val, zeroed}`,
+  `core::str::<impl str>::as_bytes`, `core::ptr::{const_ptr,mut_ptr}::cast`,
   `Option::{is_some, is_none, take, unwrap}`, `?` on `Result` and `Option`
   (`Try::branch` into a `ControlFlow` and `FromResidual::from_residual` of
   the residual, where the error type must not change, so `From` is the

@@ -522,8 +522,8 @@ symbolic `.tuple` or `.structVal` (`0` `_sparseCasesOn`). -/
   | .intCast t x => some (.projField idx (.intCast t x))
   | .projField j x => some (.projField idx (.projField j x))
   | .projIndex n j x => some (.projField idx (.projIndex n j x))
-  | .intToLeBytes w s x => some (.projField idx (.intToLeBytes w s x))
-  | .intFromLeBytes w s x => some (.projField idx (.intFromLeBytes w s x))
+  | .intToBytes e w s x => some (.projField idx (.intToBytes e w s x))
+  | .intFromBytes e w s x => some (.projField idx (.intFromBytes e w s x))
   | .array svs => some (.projField idx (.array svs))
   | .ptrAdd m et p c => some (.projField idx (.ptrAdd m et p c))
   | .load m p pt => some (.projField idx (.load m p pt))
@@ -548,8 +548,8 @@ symbolic `.tuple` or `.structVal` (`0` `_sparseCasesOn`). -/
   | .intCast t x => some (.projIndex len idx (.intCast t x))
   | .projField j x => some (.projIndex len idx (.projField j x))
   | .projIndex n j x => some (.projIndex len idx (.projIndex n j x))
-  | .intToLeBytes w s x => some (.projIndex len idx (.intToLeBytes w s x))
-  | .intFromLeBytes w s x => some (.projIndex len idx (.intFromLeBytes w s x))
+  | .intToBytes e w s x => some (.projIndex len idx (.intToBytes e w s x))
+  | .intFromBytes e w s x => some (.projIndex len idx (.intFromBytes e w s x))
   | .tuple svs => some (.projIndex len idx (.tuple svs))
   | .structVal st svs => some (.projIndex len idx (.structVal st svs))
   | .ptrAdd m et p c => some (.projIndex len idx (.ptrAdd m et p c))
@@ -581,8 +581,8 @@ opaque tuple `SymValV2` into a `.partialTuple` slot. -/
   | .intCast _ _ => none
   | .projField _ _ => none
   | .projIndex _ _ _ => none
-  | .intToLeBytes _ _ _ => none
-  | .intFromLeBytes _ _ _ => none
+  | .intToBytes _ _ _ _ => none
+  | .intFromBytes _ _ _ _ => none
   | .array _ => none
   | .ptrAdd _ _ _ _ => none
   | .load _ _ _ => none
@@ -740,6 +740,36 @@ matching `projectValFieldV2`. -/
       symCharBinOpRetTy? op
     else none
 
+/-- Check argument and destination types for `int::to_{le,be,ne}_bytes`. -/
+@[expose] noncomputable def symEvalIntToBytesArg? (w : IntWidth) (s : Bool)
+    (typedArgs : List (MirTy × SymValV2)) (dstTy : MirTy) :
+    Option SymValV2 :=
+  match typedArgs with
+  | [(argTy, argSv)] =>
+    match asIntTy? argTy with
+    | some (argW, argS) =>
+      if IntWidth.beq w argW && (s == argS) &&
+          symMirTyEq dstTy (.array (.int .i8 false) w.byteSize) then
+        some argSv
+      else none
+    | none => none
+  | [] | _ :: _ :: _ => none
+
+/-- Check argument and destination types for `int::from_{le,be,ne}_bytes`. -/
+@[expose] noncomputable def symEvalIntFromBytesArg? (w : IntWidth) (s : Bool)
+    (typedArgs : List (MirTy × SymValV2)) (dstTy : MirTy) :
+    Option SymValV2 :=
+  match typedArgs with
+  | [(argTy, argSv)] =>
+    match asArrayTy? argTy with
+    | some (elemTy, len) =>
+      if symMirTyEq elemTy (.int .i8 false) && Nat.beq len w.byteSize &&
+          symMirTyEq dstTy (.int w s) then
+        some argSv
+      else none
+    | none => none
+  | [] | _ :: _ :: _ => none
+
 /-- Evaluate a supported `CoreCallOp` symbolically against `mem`, returning
 `(result, sideObligations)` (`0` `_sparseCasesOn`). -/
 @[expose] noncomputable def symEvalCoreCallV2 (mem : SymMemV2)
@@ -747,27 +777,29 @@ matching `projectValFieldV2`. -/
     Option (SymValV2 × List SymObligationV2) :=
   match op with
   | .intToLeBytes w s =>
-    match typedArgs with
-    | [(argTy, argSv)] =>
-      match asIntTy? argTy with
-      | some (argW, argS) =>
-        if IntWidth.beq w argW && (s == argS) &&
-            symMirTyEq dstTy (.array (.int .i8 false) w.byteSize) then
-          some (.intToLeBytes w s argSv, [])
-        else none
-      | none => none
-    | [] | _ :: _ :: _ => none
+    match symEvalIntToBytesArg? w s typedArgs dstTy with
+    | some argSv => some (.intToBytes .little w s argSv, [])
+    | none => none
   | .intFromLeBytes w s =>
-    match typedArgs with
-    | [(argTy, argSv)] =>
-      match asArrayTy? argTy with
-      | some (elemTy, len) =>
-        if symMirTyEq elemTy (.int .i8 false) && Nat.beq len w.byteSize &&
-            symMirTyEq dstTy (.int w s) then
-          some (.intFromLeBytes w s argSv, [])
-        else none
-      | none => none
-    | [] | _ :: _ :: _ => none
+    match symEvalIntFromBytesArg? w s typedArgs dstTy with
+    | some argSv => some (.intFromBytes .little w s argSv, [])
+    | none => none
+  | .intToBeBytes w s =>
+    match symEvalIntToBytesArg? w s typedArgs dstTy with
+    | some argSv => some (.intToBytes .big w s argSv, [])
+    | none => none
+  | .intFromBeBytes w s =>
+    match symEvalIntFromBytesArg? w s typedArgs dstTy with
+    | some argSv => some (.intFromBytes .big w s argSv, [])
+    | none => none
+  | .intToNeBytes w s =>
+    match symEvalIntToBytesArg? w s typedArgs dstTy with
+    | some argSv => some (.intToBytes profileV2TargetEndian w s argSv, [])
+    | none => none
+  | .intFromNeBytes w s =>
+    match symEvalIntFromBytesArg? w s typedArgs dstTy with
+    | some argSv => some (.intFromBytes profileV2TargetEndian w s argSv, [])
+    | none => none
   | .sliceLen =>
     match typedArgs with
     | [(argTy, argSv)] =>
@@ -821,7 +853,8 @@ matching `projectValFieldV2`. -/
   | .numWrappingShr _ _ | .numLeadingZeros _ _ | .numCountOnes _ _
   | .numTrailingZeros _ _ | .numNextPowerOfTwo _ _ | .numOverflowingAdd _ _
   | .numOverflowingSub _ _ | .numOverflowingMul _ _ | .cmpMin _ _ | .cmpMax _ _
-  | .memReplace _ | .optionIsSome _ | .optionIsNone _
+  | .memReplace _ | .memZeroed _ | .memSizeOfVal _ | .strAsBytes | .ptrCast _
+  | .optionIsSome _ | .optionIsNone _
   | .optionTake _ | .optionUnwrap _ | .tryBranchResult _ _
   | .tryBranchOption _ | .fromResidualResult _ _ | .fromResidualOption _
   | .defaultVal _ | .refIntPartialEq _ _ _
