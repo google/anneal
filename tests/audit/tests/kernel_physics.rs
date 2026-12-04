@@ -109,7 +109,13 @@ const ALLOWED_QUOT_SOUND_ENTRIES: &[(&str, &str)] = &[
 /// - `457 -> 509`: the four Profile v2 proof-automation modules
 ///   `Anneal.{WlpInvV2,PureExecV2,SetterExecV2,EffectGenV2}` (+52, verified by
 ///   `kernel_physics_census.lean`).
-const MAX_SPARSE_CASES_ON: usize = 509;
+/// - `509 -> 519`: bundling the 9-module `Anneal.SafeTwin` transitive closure
+///   (`ConjunctiveWp.Wlp`, `Core.{BlockTree,StageCut}`, `SafeTwin`, and
+///   `SafeTwin.{BiAlign,Equiv,Refines,SymBridge,V2}` after decoupling inline
+///   canaries into unbundled `SafeTwin.SymBridgeCanaries`) adds 10 match
+///   splitters across `BlockTree`, `SafeTwin.V2`, and `SafeTwin.SymBridge`
+///   (verified by `kernel_physics_census.lean`).
+const MAX_SPARSE_CASES_ON: usize = 519;
 
 fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().parent().unwrap().to_path_buf()

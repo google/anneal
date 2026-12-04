@@ -86,8 +86,20 @@
       "sha256": "fea13f20ec00dceece4ed7a09183411442ab7e23e934093b75aa083e21e5f744"
     },
     {
+      "path": "theory/Anneal/ConjunctiveWp/Wlp.lean",
+      "sha256": "e33194f5a35e861c816042712657c61d1d268e74abb110202c7d287e9f81ee54"
+    },
+    {
+      "path": "theory/Anneal/Core/BlockTree.lean",
+      "sha256": "b4c668dc6c706571213e83dd8d7fdeff900ad376922ca90d1b40d1fedbb54555"
+    },
+    {
       "path": "theory/Anneal/Core/SpecRealizability.lean",
       "sha256": "fee419257d164b1ffde172965ab756b9f8f5b58e01cd5bf2a1170f3f65757911"
+    },
+    {
+      "path": "theory/Anneal/Core/StageCut.lean",
+      "sha256": "4a2588c1ae325435c9d9beb3d5d81ff73f7d816333282c2b79cc68e86ef6cb47"
     },
     {
       "path": "theory/Anneal/CppEquiv.lean",
@@ -292,6 +304,30 @@
     {
       "path": "theory/Anneal/RepAlgebra/SubobjectSpan.lean",
       "sha256": "227a29420abd24546bcf210356adcb3da12753ba3ed87993d26ef1eaf297574f"
+    },
+    {
+      "path": "theory/Anneal/SafeTwin.lean",
+      "sha256": "ce920409b0ecfc2fbd7bd1f6ad274ab470fca97060e91c8621020879e8a700fa"
+    },
+    {
+      "path": "theory/Anneal/SafeTwin/BiAlign.lean",
+      "sha256": "1729425bc42b1296841bd8288160097e36098231f3aa2c549f56b8d81add6aca"
+    },
+    {
+      "path": "theory/Anneal/SafeTwin/Equiv.lean",
+      "sha256": "cccf9e10e6a3e7fcd7ddf5ce2df078e891234297a472f517bb36b4bb04fe4f10"
+    },
+    {
+      "path": "theory/Anneal/SafeTwin/Refines.lean",
+      "sha256": "6d6b6c77814beb613d25054fa8f17936e8144e3268356fc65bec913f54940f55"
+    },
+    {
+      "path": "theory/Anneal/SafeTwin/SymBridge.lean",
+      "sha256": "fae54f0752781af5913a7d1a19b95d18015205c76015ab7e2727f93e39d2226e"
+    },
+    {
+      "path": "theory/Anneal/SafeTwin/V2.lean",
+      "sha256": "15fa19031278ea1ed71d603ec226f28810b0edb4ebf912414502c76adcae1ddc"
     },
     {
       "path": "theory/Anneal/Scalar.lean",
