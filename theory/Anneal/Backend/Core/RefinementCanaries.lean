@@ -247,8 +247,65 @@ and node 3 directly observes `wordW 64 (envFrz 7)`. -/
 theorem poisonFreeze_observes_oracle (envFrz : Nat → Nat) :
     evalCoreNodeWithOracle overflowEnv envFrz poisonFreezeArena 2 = .poison ∧
     evalCoreNodeWithOracle overflowEnv envFrz poisonFreezeArena 3 =
-      .ok (wordW 64 (envFrz 7)) :=
-  ⟨rfl, rfl⟩
+      .ok (wordW 64 (envFrz 7)) := by
+  have hG0 :
+      idxTrieGet (idxTrieMap17 (resolveFreezeNode envFrz) poisonFreezeArena) 0 =
+      some ({ op := CoreOp.var 64 0, args := [] } : CoreNode) := by
+    rw [idxTrieGet_map17]; rfl
+  have hG1 :
+      idxTrieGet (idxTrieMap17 (resolveFreezeNode envFrz) poisonFreezeArena) 1 =
+      some ({ op := CoreOp.var 64 1, args := [] } : CoreNode) := by
+    rw [idxTrieGet_map17]; rfl
+  have hG2 :
+      idxTrieGet (idxTrieMap17 (resolveFreezeNode envFrz) poisonFreezeArena) 2 =
+      some ({ op := CoreOp.addNuw 64, args := [0, 1] } : CoreNode) := by
+    rw [idxTrieGet_map17]; rfl
+  have hG3 :
+      idxTrieGet (idxTrieMap17 (resolveFreezeNode envFrz) poisonFreezeArena) 3 =
+      some ({ op := CoreOp.freeze 64 (envFrz 7), args := [2] } : CoreNode) := by
+    rw [idxTrieGet_map17]; rfl
+  have hE0 : evalCoreOp overflowEnv (CoreOp.var 64 0) [] =
+      ValOutcome.ok (wordW 64 (maskW 64)) := rfl
+  have hE1 : evalCoreOp overflowEnv (CoreOp.var 64 1) [] =
+      ValOutcome.ok (wordW 64 1) := rfl
+  have hE2 : ∀ x y, evalCoreOp overflowEnv (CoreOp.addNuw 64) [x, y] =
+      evalBinaryW 64 (fun a b =>
+        match Nat.blt (a + b) (pow2W 64) with
+        | true => .ok (a + b)
+        | false => .poison) x y := fun _ _ => rfl
+  have hE3 : ∀ x, evalCoreOp overflowEnv (CoreOp.freeze 64 (envFrz 7)) [x] =
+      evalFreezeW 64 (envFrz 7) x := fun _ => rfl
+  have h2 : evalCoreNodeWithOracle overflowEnv envFrz poisonFreezeArena 2 =
+      .poison := by
+    dsimp only [evalCoreNodeWithOracle, evalCoreNode, resolveFreezeArena]
+    rw [evalCoreNodeFuel_step, hG2]
+    dsimp only
+    have hBlt : (Nat.blt 0 2 && Nat.blt 1 2) = true := rfl
+    rw [hBlt]
+    dsimp only
+    rw [evalCoreNodeFuel_step, hG0]
+    dsimp only
+    rw [hE0, evalCoreNodeFuel_step, hG1]
+    dsimp only
+    rw [hE1, hE2]
+    dsimp only [evalBinaryW, ValOutcome.seq2, ValOutcome.bind]
+    rw [wordW_idem, wordW_idem, wordW_of_lt (maskW_lt 64),
+      wordW_of_lt (nat_two_pow_lt_of_lt (by decide : 0 < 64))]
+    dsimp only [maskW]
+    rw [nat_sub_add_cancel (pow2W_pos 64),
+      (nat_blt_false_iff (pow2W 64) (pow2W 64)).mpr (Nat.le_refl _)]
+  refine ⟨h2, ?_⟩
+  dsimp only [evalCoreNodeWithOracle, evalCoreNode, resolveFreezeArena]
+  rw [evalCoreNodeFuel_step, hG3]
+  dsimp only
+  have hBlt3 : Nat.blt 2 3 = true := rfl
+  rw [hBlt3]
+  dsimp only
+  have h2' : evalCoreNodeFuel overflowEnv
+      (idxTrieMap17 (resolveFreezeNode envFrz) poisonFreezeArena) 3 2 =
+      .poison := h2
+  rw [h2', hE3]
+  rfl
 
 /-- Whole-arena tag shifting (`offset := 100`) observably shifts the oracle
 lookup at node 3 from `envFrz 7` to `envFrz 107`. -/
@@ -266,7 +323,16 @@ theorem poisonFreeze_commit_observes_42 (envFrz : Nat → Nat) :
       (commitFreezeArena (commitFreezeOracle 7 42 envFrz) poisonFreezeArena) 3 =
       .ok 42 := by
   rw [evalCoreNode_commitFreezeArena]
-  exact (poisonFreeze_observes_oracle (commitFreezeOracle 7 42 envFrz)).2
+  have hObs :=
+    (poisonFreeze_observes_oracle (commitFreezeOracle 7 42 envFrz)).2
+  have h42 : 42 < pow2W 64 :=
+    Nat.lt_trans (by decide : 42 < pow2W 6)
+      (nat_two_pow_lt_of_lt (by decide : 6 < 64))
+  change evalCoreNodeWithOracle overflowEnv
+      (commitFreezeOracle 7 42 envFrz) poisonFreezeArena 3 =
+      .ok (wordW 64 42) at hObs
+  rw [wordW_of_lt h42] at hObs
+  exact hObs
 
 /-! ## 3. `FreezeId` Rule Pack, Tag Distinctness & Trap-Hoisted Invariant -/
 
