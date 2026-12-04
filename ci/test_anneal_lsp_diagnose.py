@@ -10,7 +10,9 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
+import os
 from pathlib import Path
 import sys
 import tempfile
@@ -24,6 +26,7 @@ if str(_CI_DIR) not in sys.path:
     sys.path.insert(0, str(_CI_DIR))
 
 from anneal_lsp import diagnose as dg  # noqa: E402
+from anneal_lsp import attribution as attr  # noqa: E402
 
 
 class _FakeLsp:
@@ -37,7 +40,12 @@ class _FakeLsp:
         pass
 
     def request(self, method: str, params: dict, timeout_s: float) -> dict:
-        return {"rendered": "bb := 0\nstmtIdx := 2\n|- goal"}
+        return {
+            "rendered": (
+                "frame : FrameState := { blockIdx := 0, stmtIdx := 2 }\n"
+                "|- evalStepV2 p s = .done r"
+            )
+        }
 
     def close(self) -> None:
         self.closed = True
@@ -158,6 +166,183 @@ class DiagnoseTests(unittest.TestCase):
             self.assertFalse(res["localization"]["sandboxed"])
             self.assertIn(
                 "lean_elab_ms=14100ms", res["remediation"]["summary"]
+            )
+
+    def test_proof_attribution_and_hardened_sidecar(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            art = Path(td)
+            (art / "capture").mkdir()
+            (art / "authored").mkdir()
+            cap = {
+                "program": {
+                    "bodies": [
+                        {"identity": "crate::generic::<i32>"},
+                        {"identity": "crate::generic::<u64>"},
+                    ]
+                },
+                "selected": [
+                    {
+                        "body_index": 0,
+                        "def_id": 188,
+                        "path": "crate::generic",
+                    },
+                    {
+                        "body_index": 1,
+                        "def_id": 188,
+                        "path": "crate::generic",
+                    },
+                ],
+            }
+            cap_bytes = json.dumps(cap).encode("utf-8")
+            (art / "capture/capture.json").write_bytes(cap_bytes)
+            cap_sha = hashlib.sha256(cap_bytes).hexdigest()
+
+            proof_text = (
+                "def prefixSlice := Captured.program.bodies.take 1\n"
+                "theorem second_ok : True := by\n"
+                "  have _ := Captured.body_1\n"
+                "  trivial\n"
+            )
+            proof_path = art / "authored/Proof.lean"
+            proof_path.write_text(proof_text, encoding="utf-8")
+
+            sidecar_path = art / "capture/capture_spans_v1.json"
+            # Missing sidecar -> closed status "missing".
+            attr_miss = attr.attribute_proof_location(
+                artifacts_dir=art,
+                proof_path=proof_path,
+                proof_text=proof_text,
+                target_line=3,
+            )
+            self.assertEqual(attr_miss["span_map_status"], "missing")
+            self.assertEqual(
+                attr_miss["items"][0]["canonical_item_path"],
+                "crate::generic::<u64>",
+            )
+
+            # Non-string capture_sha256 -> "invalid_sidecar".
+            sidecar_path.write_text(
+                json.dumps({"capture_sha256": 123, "bodies": {}}),
+                encoding="utf-8",
+            )
+            meta_bad, doc_bad = attr.read_capture_spans_sidecar(
+                sidecar_path, cap_sha, art
+            )
+            self.assertEqual(meta_bad["span_map_status"], "invalid_sidecar")
+            self.assertIsNone(doc_bad)
+
+            # Symlinked capture/ directory -> "invalid_sidecar".
+            real_cap = art / "capture_real"
+            real_cap.mkdir()
+            good_sc = {
+                "capture_sha256": cap_sha,
+                "bodies": {
+                    "crate::generic::<u64>": {
+                        "fn_span": {
+                            "origin": "local",
+                            "file": "src/lib.rs",
+                            "lo_line": 10,
+                            "lo_col": 1,
+                        },
+                        "blocks": {
+                            "0": {
+                                "stmts": {
+                                    "0": {
+                                        "origin": "local",
+                                        "file": "src/lib.rs",
+                                        "lo_line": 11,
+                                        "lo_col": 5,
+                                    },
+                                    "2": {"origin": "dummy"},
+                                },
+                                "terminator": {
+                                    "origin": "local",
+                                    "file": "src/lib.rs",
+                                    "lo_line": 12,
+                                    "lo_col": 5,
+                                },
+                            }
+                        },
+                    }
+                },
+            }
+            (real_cap / "capture_spans_v1.json").write_text(
+                json.dumps(good_sc), encoding="utf-8"
+            )
+            os.symlink(real_cap, art / "capture_link")
+            meta_sym, doc_sym = attr.read_capture_spans_sidecar(
+                art / "capture_link/capture_spans_v1.json", cap_sha, art
+            )
+            self.assertEqual(meta_sym["span_map_status"], "invalid_sidecar")
+            self.assertIsNone(doc_sym)
+
+            # Valid sidecar + real FrameState goal excerpt -> dummy walk-back.
+            sidecar_path.write_text(json.dumps(good_sc), encoding="utf-8")
+            real_goal = (
+                "body : Body\n"
+                "frame : FrameState := { defId := 1, blockIdx := 0,\n"
+                "  stmtIdx := 2, locals := [] }\n"
+                "|- evalStepV2 p { frames := [frame], mem := m } = .done r"
+            )
+            attr_ok = attr.attribute_proof_location(
+                artifacts_dir=art,
+                proof_path=proof_path,
+                proof_text=proof_text,
+                target_line=3,
+                excerpt=real_goal,
+            )
+            self.assertEqual(attr_ok["span_map_status"], "loaded")
+            self.assertEqual(
+                attr_ok["items"][0]["span_resolution"],
+                "dummy_walk_back_to_stmt_0",
+            )
+            self.assertEqual(attr_ok["items"][0]["rust_span"]["lo_line"], 11)
+
+            # Stale capture_sha256 -> "stale_digest" without spans.
+            stale_sc = {**good_sc, "capture_sha256": "0" * 64}
+            sidecar_path.write_text(json.dumps(stale_sc), encoding="utf-8")
+            attr_stale = attr.attribute_proof_location(
+                artifacts_dir=art,
+                proof_path=proof_path,
+                proof_text=proof_text,
+                target_line=3,
+                excerpt=real_goal,
+            )
+            self.assertEqual(attr_stale["span_map_status"], "stale_digest")
+            self.assertNotIn("rust_span", attr_stale["items"][0])
+
+            # Restore valid sidecar for e2e diagnose_progress check.
+            sidecar_path.write_text(json.dumps(good_sc), encoding="utf-8")
+            fake_ctx = mock.MagicMock()
+            fake_ctx.package_root = art
+            worker_cls = _fake_worker_factory(
+                [
+                    (
+                        0.02,
+                        [{"range": {"start": {"line": 2}, "end": {"line": 2}}}],
+                        [],
+                    )
+                ]
+            )
+            with (
+                mock.patch.object(
+                    dg, "discover_workspace", return_value=fake_ctx
+                ),
+                mock.patch.object(dg, "WorkspaceWorker", worker_cls),
+            ):
+                e2e = dg.diagnose_progress(
+                    artifacts_dir=art, stall_window=0.12, budget=5.0
+                )
+            e2e_loc = e2e["localization"]
+            self.assertEqual(e2e_loc["status"], "stalled_localized")
+            self.assertEqual(e2e_loc["lean_decl"], "second_ok")
+            self.assertEqual(
+                e2e["rust_attribution"]["attribution_via"],
+                "direct_body_ref",
+            )
+            self.assertEqual(
+                e2e["rust_attribution"]["items"][0]["rust_span"]["lo_line"],
+                11,
             )
 
     def test_lsp_detector_earliest_range_and_completed_with_errors(
@@ -437,6 +622,140 @@ class DiagnoseTests(unittest.TestCase):
             )
             with self.assertRaises(ValueError):
                 dg.diagnose_progress(file=proof, budget=float("inf"))
+
+    def test_attribute_proof_location_guards_slices_callers_and_list_sidecar(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            art = Path(td)
+            (art / "capture").mkdir()
+            (art / "authored").mkdir()
+            cap = {
+                "program": {
+                    "bodies": [
+                        {"identity": f"crate::fn_{i}"} for i in range(12)
+                    ]
+                },
+                "selected": [
+                    {
+                        "body_index": i,
+                        "def_id": 100 + i,
+                        "path": f"crate::fn_{i}",
+                    }
+                    for i in range(12)
+                ],
+            }
+            cap_bytes = json.dumps(cap).encode("utf-8")
+            (art / "capture/capture.json").write_bytes(cap_bytes)
+            cap_sha = hashlib.sha256(cap_bytes).hexdigest()
+
+            proof_text = (
+                "def shared_helper : Prop := by\n"
+                "  let _ := Captured.program.bodies\n"
+                "  trivial\n"
+                "def only_fine_helper : Prop := by\n"
+                "  let _ := Captured.program.bodies\n"
+                "  trivial\n"
+                "theorem fine_caller : True := by\n"
+                "  have _ := Captured.body_1\n"
+                "  have _ := shared_helper\n"
+                "  exact only_fine_helper\n"
+                "theorem coarse_caller : True := by\n"
+                "  let _ := Captured.program.bodies\n"
+                "  exact shared_helper\n"
+                "theorem idx_ok : True := by\n"
+                "  have _ := Captured.program.bodies[5]\n"
+                "  have _ := Captured.program.bodies[6]\n"
+                "  trivial\n"
+            )
+            proof_path = art / "authored/Proof.lean"
+            proof_path.write_text(proof_text, encoding="utf-8")
+
+            # List-form sidecar resolves spans cleanly.
+            sidecar_path = art / "capture/capture_spans_v1.json"
+            sidecar_path.write_text(
+                json.dumps(
+                    {
+                        "capture_sha256": cap_sha,
+                        "bodies": [
+                            {
+                                "canonical_item_path": "crate::fn_5",
+                                "fn_span": {
+                                    "origin": "local",
+                                    "file": "src/lib.rs",
+                                    "lo_line": 42,
+                                    "lo_col": 1,
+                                },
+                            }
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            attr_idx = attr.attribute_proof_location(
+                artifacts_dir=art,
+                proof_path=proof_path,
+                proof_text=proof_text,
+                target_line=15,
+            )
+            self.assertEqual(
+                attr_idx["attribution_via"], "direct_body_refs"
+            )
+            self.assertEqual(attr_idx["body_indices"], [5, 6])
+            self.assertEqual(attr_idx["span_map_status"], "loaded")
+            self.assertEqual(attr_idx["items"][0]["rust_span"]["lo_line"], 42)
+
+            # Shared helper with qualified coarse caller stays coarse.
+            attr_shared = attr.attribute_proof_location(
+                artifacts_dir=art,
+                proof_path=proof_path,
+                proof_text=proof_text,
+                target_line=2,
+            )
+            self.assertEqual(attr_shared["scope"], "coarse_slice")
+            self.assertEqual(attr_shared["attribution_via"], "slice_expr")
+
+            # Helper called solely by a fine caller narrows cleanly.
+            attr_narrow = attr.attribute_proof_location(
+                artifacts_dir=art,
+                proof_path=proof_path,
+                proof_text=proof_text,
+                target_line=5,
+            )
+            self.assertEqual(attr_narrow["scope"], "exact_rust_fn")
+            self.assertEqual(
+                attr_narrow["attribution_via"], "caller_narrowed"
+            )
+            self.assertEqual(attr_narrow["body_indices"], [1])
+
+            # Duplicate keys or non-dict entries fail closed as invalid_sidecar.
+            sidecar_path.write_text(
+                json.dumps(
+                    {
+                        "capture_sha256": cap_sha,
+                        "bodies": [
+                            {"canonical_item_path": "crate::fn_0"},
+                            {"canonical_item_path": "crate::fn_0"},
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            meta_dup, doc_dup = attr.read_capture_spans_sidecar(
+                sidecar_path, cap_sha, art
+            )
+            self.assertEqual(meta_dup["span_map_status"], "invalid_sidecar")
+            self.assertIsNone(doc_dup)
+
+            sidecar_path.write_text(
+                json.dumps({"capture_sha256": cap_sha, "bodies": ["bad"]}),
+                encoding="utf-8",
+            )
+            meta_bad, doc_bad = attr.read_capture_spans_sidecar(
+                sidecar_path, cap_sha, art
+            )
+            self.assertEqual(meta_bad["span_map_status"], "invalid_sidecar")
+            self.assertIsNone(doc_bad)
 
     def test_cli_diagnose_guards_and_env_parity(
         self,
@@ -997,6 +1316,1032 @@ while True:
                     dg._read_regular_bytes_strict(fifo, root=root)[1],
                     "not a regular file",
                 )
+
+
+    def test_attribution_shards_slices_conservatism_and_crash_guards(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            art = Path(td)
+            (art / "capture").mkdir()
+            (art / "authored").mkdir()
+            bodies = [{"identity": f"crate::fn_{i}"} for i in range(15)]
+            cap = {
+                "program": {"bodies": bodies},
+                "selected": [
+                    {"body_index": i, "def_id": 200 + i, "path": f"crate::fn_{i}"}
+                    for i in range(15)
+                ],
+            }
+            cap_bytes = json.dumps(cap).encode("utf-8")
+            (art / "capture/capture.json").write_bytes(cap_bytes)
+            cap_sha = hashlib.sha256(cap_bytes).hexdigest()
+
+            # Shard map: Shard_1.body_2 -> global index 12.
+            shards_doc = {
+                "shards": [
+                    {
+                        "shard_idx": 1,
+                        "global_def_id_range": [10, 15],
+                        "identities": [f"crate::fn_{i}" for i in range(10, 15)],
+                    }
+                ]
+            }
+            (art / "capture/capture_shards.json").write_text(
+                json.dumps(shards_doc), encoding="utf-8"
+            )
+
+            # Aligned Spec.lean base list.
+            spec_items = ",\n".join(f'  "{b["identity"]}"' for b in bodies)
+            (art / "authored/Spec.lean").write_text(
+                f"def targets : List String := [\n{spec_items}\n]\n",
+                encoding="utf-8",
+            )
+
+            # Lone CR line breaks + qualified callers + slices + inheritance.
+            proof_text = (
+                "def shared_helper : Prop := by\r"
+                "  let _ := Captured.program.bodies\n"
+                "  trivial\n"
+                "def prefixSlice := Spec.targets.drop 2 |>.take 3\n"
+                "def chainSlice := prefixSlice.drop 1 |>.map id\n"
+                "theorem shard_hit : True := by\n"
+                "  have _ := Captured.Shard_1.body_2\n"
+                "  trivial\n"
+                "theorem alias_chain_hit : True := by\n"
+                "  let _ := chainSlice\n"
+                "  trivial\n"
+                "theorem wide_plus_narrow_slice : True := by\n"
+                "  let _ := Captured.program.bodies.take 1\n"
+                "  let _ := Captured.program.bodies\n"
+                "  trivial\n"
+                "theorem direct_plus_wide_slice : True := by\n"
+                "  have _ := Captured.body_0\n"
+                "  let _ := Captured.program.bodies\n"
+                "  trivial\n"
+                "theorem qual_coarse_caller : True := by\n"
+                "  let _ := Captured.program.bodies\n"
+                "  exact Ns.shared_helper\n"
+                "lemma unit_helper : True := trivial\n"
+                "theorem fine_user : True := by\n"
+                "  have _ := Captured.body_4\n"
+                "  exact unit_helper\n"
+                "axiom spec_prop : Spec.targets_ok\n"
+                "lemma spec_helper : True := trivial\n"
+                "theorem spec_user : True := by\n"
+                "  have _ := Spec.targets_ok\n"
+                "  exact spec_helper\n"
+            )
+            proof_path = art / "authored/Proof.lean"
+            proof_path.write_text(proof_text, encoding="utf-8")
+
+            # Deeply nested callsite (>40 levels) + terminator span.
+            nested: dict = {"origin": "local", "file": "src/top.rs", "lo_line": 9, "lo_col": 1}
+            for lv in range(42):
+                nested = {
+                    "origin": "local",
+                    "file": f"src/m_{lv}.rs",
+                    "lo_line": 10 + lv,
+                    "lo_col": 2,
+                    "callsite": nested,
+                }
+            sc = {
+                "capture_sha256": cap_sha,
+                "bodies": {
+                    "crate::fn_12": {
+                        "fn_span": {
+                            "origin": "local",
+                            "file": "src/shard.rs",
+                            "lo_line": 88,
+                            "lo_col": 3,
+                        },
+                        "blocks": {
+                            "1": {
+                                "stmts": {},
+                                "terminator": nested,
+                            }
+                        },
+                    }
+                },
+            }
+            (art / "capture/capture_spans_v1.json").write_text(
+                json.dumps(sc), encoding="utf-8"
+            )
+
+            # 1. Shard + terminator + iterative deep callsite + summary.
+            r_shard = attr.attribute_proof_location(
+                artifacts_dir=art,
+                proof_path=proof_path,
+                proof_text=proof_text,
+                target_line=7,
+                excerpt=(
+                    "frame : FrameState := { blockIdx := 1, stmtIdx := 4 }\n"
+                    "|- evalTerminatorV2 body bb frame mem callerMem = r"
+                ),
+            )
+            self.assertEqual(r_shard["scope"], "exact_rust_fn")
+            self.assertEqual(r_shard["body_indices"], [12])
+            self.assertEqual(
+                r_shard["items"][0]["span_resolution"], "terminator"
+            )
+            self.assertEqual(
+                r_shard["items"][0]["rust_span"]["file"], "src/m_41.rs"
+            )
+            fake_doc = {
+                "schema": dg.SCHEMA_VERSION,
+                "localization": {
+                    "status": "stalled_localized",
+                    "probe_elapsed_ms": 1,
+                    "lean_decl": "shard_hit\n\x1b[31mbad",
+                    "resolved_decl_line": 7,
+                    "range": {"start_line": 7, "end_line": 7},
+                },
+                "rust_attribution": {
+                    "scope": "exact_rust_fn",
+                    "attribution_via": "direct_body_ref",
+                    "span_map_status": "loaded",
+                    "items": [
+                        {
+                            "body_index": 12,
+                            "canonical_item_path": "crate::fn_12\r\nBAD",
+                            "rust_span": {
+                                "file": "src/m.rs\x1b[0m",
+                                "lo_line": 1,
+                                "lo_col": 1,
+                                "callsite": {
+                                    "file": "src/c.rs\n",
+                                    "lo_line": 2,
+                                    "lo_col": 1,
+                                },
+                            },
+                        }
+                    ],
+                },
+                "remediation": {"summary": "ok"},
+            }
+            rendered = dg._render_human_summary(fake_doc)
+            self.assertNotIn("\x1b", rendered)
+
+            # 2. Chained drop/map/Spec.* alias resolves to [3, 4].
+            r_alias = attr.attribute_proof_location(
+                artifacts_dir=art,
+                proof_path=proof_path,
+                proof_text=proof_text,
+                target_line=10,
+            )
+            self.assertEqual(r_alias["scope"], "bounded_shard_slice")
+            self.assertEqual(r_alias["attribution_via"], "slice_expr")
+            self.assertEqual(r_alias["body_indices"], [3, 4])
+
+            # 3. Union conservatism: wide+narrow and direct+wide stay coarse.
+            r_wn = attr.attribute_proof_location(
+                artifacts_dir=art,
+                proof_path=proof_path,
+                proof_text=proof_text,
+                target_line=13,
+            )
+            self.assertEqual(r_wn["scope"], "coarse_slice")
+            r_dw = attr.attribute_proof_location(
+                artifacts_dir=art,
+                proof_path=proof_path,
+                proof_text=proof_text,
+                target_line=17,
+            )
+            self.assertEqual(r_dw["scope"], "coarse_slice")
+            self.assertEqual(
+                r_dw["attribution_via"], "direct_and_wide_slice"
+            )
+
+            # 4. Qualified coarse caller Ns.shared_helper blocks narrowing.
+            r_qual = attr.attribute_proof_location(
+                artifacts_dir=art,
+                proof_path=proof_path,
+                proof_text=proof_text,
+                target_line=2,
+            )
+            self.assertEqual(r_qual["scope"], "coarse_slice")
+
+            # 5. Caller-inherited and spec-inherited helpers.
+            r_ci = attr.attribute_proof_location(
+                artifacts_dir=art,
+                proof_path=proof_path,
+                proof_text=proof_text,
+                target_line=23,
+            )
+            self.assertEqual(r_ci["attribution_via"], "caller_inherited")
+            self.assertEqual(r_ci["body_indices"], [4])
+            r_si = attr.attribute_proof_location(
+                artifacts_dir=art,
+                proof_path=proof_path,
+                proof_text=proof_text,
+                target_line=28,
+            )
+            self.assertEqual(r_si["attribution_via"], "spec_inherited")
+            self.assertEqual(r_si["spec_refs"], ["targets_ok"])
+
+            # 6. Malformed capture_shards.json (non-list shards) does not crash.
+            (art / "capture/capture_shards.json").write_text(
+                json.dumps({"shards": 1}), encoding="utf-8"
+            )
+            r_mal_sh = attr.attribute_proof_location(
+                artifacts_dir=art,
+                proof_path=proof_path,
+                proof_text=proof_text,
+                target_line=7,
+            )
+            self.assertEqual(r_mal_sh["scope"], "unit_wide")
+
+            # 7. diagnose_progress isolates unexpected attribution exceptions.
+            fake_ctx = mock.MagicMock()
+            fake_ctx.package_root = art
+            worker_cls = _fake_worker_factory(
+                [(0.02, [{"range": {"start": {"line": 2}, "end": {"line": 2}}}], [])]
+            )
+            with (
+                mock.patch.object(
+                    dg, "discover_workspace", return_value=fake_ctx
+                ),
+                mock.patch.object(dg, "WorkspaceWorker", worker_cls),
+                mock.patch(
+                    "anneal_lsp.attribution.attribute_proof_location",
+                    side_effect=RuntimeError("boom"),
+                ),
+            ):
+                err_out = dg.diagnose_progress(
+                    artifacts_dir=art, stall_window=0.12, budget=5.0
+                )
+            self.assertEqual(
+                err_out["rust_attribution"]["attribution_via"],
+                "attribution_error",
+            )
+
+    def test_attribution_defid_bounds_mixed_callers_and_span_sanitization(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            art = Path(td)
+            (art / "capture").mkdir()
+            (art / "authored").mkdir()
+            cap = {
+                "program": {
+                    "bodies": [
+                        {"identity": "crate::callee"},
+                        {"identity": "crate::caller"},
+                    ]
+                },
+                "selected": [
+                    {"body_index": 0, "def_id": 10, "path": "crate::callee"},
+                    {"body_index": 1, "def_id": 11, "path": "crate::caller"},
+                    {"body_index": True, "def_id": 999, "path": "crate::bad"},
+                ],
+            }
+            cap_bytes = json.dumps(cap).encode("utf-8")
+            (art / "capture/capture.json").write_bytes(cap_bytes)
+            cap_sha = hashlib.sha256(cap_bytes).hexdigest()
+
+            (art / "authored/Spec.lean").write_text(
+                "axiom spec_ok : Prop\n", encoding="utf-8"
+            )
+            proof_text = (
+                "lemma mixed_helper : True := trivial\n"
+                "theorem body_caller : True := by\n"
+                "  have _ := Captured.body_0\n"
+                "  exact mixed_helper\n"
+                "theorem spec_caller : True := by\n"
+                "  have _ := Spec.spec_ok\n"
+                "  exact mixed_helper\n"
+                "theorem caller_only : True := by\n"
+                "  have _ := Captured.body_1\n"
+                "  trivial\n"
+                "theorem both_bodies : True := by\n"
+                "  have _ := Captured.body_0\n"
+                "  have _ := Captured.body_1\n"
+                "  trivial\n"
+            )
+            proof_path = art / "authored/Proof.lean"
+            proof_path.write_text(proof_text, encoding="utf-8")
+
+            sc = {
+                "capture_sha256": cap_sha,
+                "bodies": {
+                    "crate::callee": {
+                        "fn_span": {
+                            "origin": "local",
+                            "file": "src/callee.rs",
+                            "lo_line": 120,
+                            "lo_col": 1,
+                        },
+                        "blocks": {
+                            "3": {
+                                "stmts": {
+                                    "1": {
+                                        "origin": "local",
+                                        "file": "src/callee.rs",
+                                        "lo_line": 133,
+                                        "lo_col": 5,
+                                    },
+                                    "2": {
+                                        "origin": "local",
+                                        "file": "src/callee.rs",
+                                        "lo_line": 135,
+                                        "lo_col": 7,
+                                    },
+                                    "03": {
+                                        "origin": "local",
+                                        "file": "src/zero_pad.rs",
+                                        "lo_line": 999,
+                                        "lo_col": 1,
+                                    },
+                                    "\u00b3": {
+                                        "origin": "local",
+                                        "file": "src/unicode_digit.rs",
+                                        "lo_line": 888,
+                                        "lo_col": 1,
+                                    },
+                                },
+                                "terminator": {
+                                    "origin": "local",
+                                    "file": "src/callee.rs",
+                                    "lo_line": 140,
+                                    "lo_col": 3,
+                                },
+                            }
+                        },
+                    },
+                    "crate::caller": {
+                        "fn_span": {
+                            "origin": "local",
+                            "file": "src/caller.rs",
+                            "lo_line": "7\x1b]0;PWNED\x07\n  Summary    : forged",
+                            "lo_col": "\x1b[2J",
+                        },
+                        "blocks": {
+                            "3": {
+                                "stmts": {
+                                    "1": {
+                                        "origin": "local",
+                                        "file": "src/caller.rs",
+                                        "lo_line": 77,
+                                        "lo_col": 9,
+                                    }
+                                }
+                            }
+                        },
+                    },
+                },
+            }
+            (art / "capture/capture_spans_v1.json").write_text(
+                json.dumps(sc), encoding="utf-8"
+            )
+
+            # 1. Mixed body + spec caller stays unit_wide (never spec_lemma).
+            r_mix = attr.attribute_proof_location(
+                artifacts_dir=art,
+                proof_path=proof_path,
+                proof_text=proof_text,
+                target_line=1,
+            )
+            self.assertEqual(r_mix["scope"], "unit_wide")
+            self.assertEqual(r_mix["attribution_via"], "fallback")
+            self.assertEqual(
+                r_mix["dependent_theorems"], ["body_caller", "spec_caller"]
+            )
+
+            # 2. Callee defId mismatch stays on caller fn_span; bad lo_line/col
+            #    become None and render safely without escape/forged lines.
+            r_mismatch = attr.attribute_proof_location(
+                artifacts_dir=art,
+                proof_path=proof_path,
+                proof_text=proof_text,
+                target_line=8,
+                excerpt=(
+                    "frame : FrameState := "
+                    "{ defId := 0, blockIdx := 3, stmtIdx := 1 }\n"
+                    "|- evalStatementV2 body frame"
+                ),
+            )
+            self.assertEqual(r_mismatch["body_indices"], [1])
+            item1 = r_mismatch["items"][0]
+            self.assertEqual(item1["def_id"], 11)
+            self.assertEqual(
+                item1["span_resolution"], "fn_span(frame_def_id_mismatch)"
+            )
+            self.assertEqual(item1["rust_span"]["file"], "src/caller.rs")
+            self.assertEqual(item1["rust_span"]["lo_line"], None)
+            self.assertEqual(item1["rust_span"]["lo_col"], None)
+
+            raw_doc = {
+                "schema": dg.SCHEMA_VERSION,
+                "localization": {
+                    "status": "stalled_localized",
+                    "probe_elapsed_ms": 1,
+                    "lean_decl": "caller_only\u202e\u2028bad",
+                    "resolved_decl_line": 8,
+                    "range": {"start_line": 8, "end_line": 10},
+                },
+                "rust_attribution": {
+                    "scope": "exact_rust_fn",
+                    "attribution_via": "direct_body_ref",
+                    "span_map_status": "loaded",
+                    "items": [
+                        {
+                            "body_index": 1,
+                            "canonical_item_path": "crate::caller",
+                            "rust_span": {
+                                "file": "src/caller.rs",
+                                "lo_line": (
+                                    "7\x1b]0;PWNED\x07\n  Summary    : forged"
+                                ),
+                                "lo_col": "\x9b[2J",
+                                "callsite": {
+                                    "file": "src/mac.rs",
+                                    "lo_line": "9\nforged",
+                                    "lo_col": "\x1b[31m",
+                                },
+                            },
+                        }
+                    ],
+                },
+                "remediation": {"summary": "ok\x1b[0m\x9b\u2060\U000e0001"},
+            }
+            summary_txt = dg._render_human_summary(raw_doc)
+            self.assertNotIn("\x1b", summary_txt)
+            self.assertNotIn("\x07", summary_txt)
+            self.assertNotIn("\x9b", summary_txt)
+            self.assertNotIn("\u202e", summary_txt)
+            self.assertNotIn("\u2028", summary_txt)
+            self.assertNotIn("\u2060", summary_txt)
+            self.assertNotIn("\U000e0001", summary_txt)
+            self.assertNotIn("forged", summary_txt)
+            self.assertIn("src/mac.rs:?:? (macro src/caller.rs:?)", summary_txt)
+            self.assertEqual(summary_txt.count("Summary    :"), 1)
+
+            # 3. Multi-body applies site strictly to matching defId; omits
+            #    when defId is absent; sysrootOp? blocks MIR-site mapping.
+            r_multi = attr.attribute_proof_location(
+                artifacts_dir=art,
+                proof_path=proof_path,
+                proof_text=proof_text,
+                target_line=11,
+                excerpt="FrameState.mk 0 3 1 [] none none none",
+            )
+            self.assertEqual(r_multi["items"][0]["span_resolution"], "stmt")
+            self.assertEqual(
+                r_multi["items"][0]["rust_span"]["lo_line"], 133
+            )
+            self.assertEqual(
+                r_multi["items"][1]["span_resolution"],
+                "fn_span(frame_def_id_mismatch)",
+            )
+            self.assertEqual(
+                r_multi["items"][1]["rust_span"]["file"], "src/caller.rs"
+            )
+
+            r_ambig = attr.attribute_proof_location(
+                artifacts_dir=art,
+                proof_path=proof_path,
+                proof_text=proof_text,
+                target_line=11,
+                excerpt="{ blockIdx := 3, stmtIdx := 1 }",
+            )
+            self.assertEqual(
+                [it["span_resolution"] for it in r_ambig["items"]],
+                [
+                    "fn_span(ambiguous_body_for_mir_site)",
+                    "fn_span(ambiguous_body_for_mir_site)",
+                ],
+            )
+
+            for sys_excerpt in (
+                "{ defId := 0, blockIdx := 3, stmtIdx := 1, "
+                "sysrootOp? := some op }",
+                "{ defId := 0, blockIdx := 3, stmtIdx := 1, "
+                "sysrootOp? := Option.some op }",
+                "{ defId := 0, blockIdx := 3, stmtIdx := 1, "
+                "sysrootOp? := .some op }",
+                "{ defId := 0, blockIdx := 3, stmtIdx := 1, "
+                "sysrootOp? := ((some op)) }",
+                "{ defId := 0, blockIdx := 3, stmtIdx := 1, "
+                "sysrootOp? := (@some _ op) }",
+                "{ defId := 0, blockIdx := 3, stmtIdx := 1, "
+                "sysrootOp? := sysrootOp? }",
+                "{ defId := 0, blockIdx := 3, stmtIdx := 1, "
+                "locals := [LocalSlot.live 0",
+                "{ defId := 0, blockIdx := 3, stmtIdx := 1, "
+                "sysrootOp? := none",
+                "{ defId := 0, blockIdx := 3, stmtIdx := 1, "
+                "sysrootOp? := (none)",
+                "{ defId := 0, blockIdx := 3, stmtIdx := 1, "
+                "sysrootOp? := none ",
+                "{ defId := 0, blockIdx := 3, stmtIdx := 1, "
+                "sysrootOp? := none.orElse op }",
+                "{ defId := 0, blockIdx := 3, stmtIdx := 1, "
+                "sysrootOp? := none_fn }",
+                "{ frame with defId := 0, blockIdx := 3, stmtIdx := 1 }",
+                "{ frame with blockIdx := 3, stmtIdx := 1 }",
+                "{ let f := frame; f with blockIdx := 3, stmtIdx := 1 }",
+                "{ defId := 0, blockIdx := 3, stmtIdx := 1, sysrootOp? }",
+                "{ { base with sysrootOp? := none } with "
+                "defId := 0, blockIdx := 3, stmtIdx := 1 }",
+                "{ { defId := 0, blockIdx := 3, stmtIdx := 1 } with "
+                "blockIdx := 3, sysrootOp? := some op }",
+                "defId := 0, blockIdx := 3, stmtIdx := 1, "
+                "sysrootOp? := none }",
+                "FrameState.mk 0 3 1 locals (some op) none none",
+                "FrameState.mk 0 3 1 [LocalSlot.live 0] "
+                "(Option.some op) none none",
+                "FrameState.mk 0 3 1 (f x).locals (some op) none none",
+                "FrameState.mk 0 3 1 s.frames[idx none].locals "
+                "(some op) none none",
+                "FrameState.mk 0 3 1 locals ((some op)) none none",
+                "FrameState.mk 0 3 1 locals (@some _ op) none none",
+                "FrameState.mk 0 3 1 locals op? none none",
+                "FrameState.mk 0 3 1 []",
+                "FrameState.mk 0 3 1 [] none",
+                "FrameState.mk 0 3 1 [] (none)",
+                "FrameState.mk 0 3 1 [] none   ",
+                "FrameState.mk 0 3 1 [] none |",
+                "FrameState.mk 0 3 1 locals (.some op) none none",
+            ):
+                r_sys = attr.attribute_proof_location(
+                    artifacts_dir=art,
+                    proof_path=proof_path,
+                    proof_text=proof_text,
+                    target_line=11,
+                    excerpt=sys_excerpt,
+                )
+                self.assertEqual(
+                    [it["span_resolution"] for it in r_sys["items"]],
+                    ["fn_span(sysroot_op)", "fn_span(sysroot_op)"],
+                    msg=sys_excerpt,
+                )
+
+            # Single-body theorem MUST also fail closed on structure updates,
+            # inherited defId (with explicit sysrootOp? := none), and EOF
+            # truncation of `sysrootOp? := none`.
+            for single_sys in (
+                "{ frame with blockIdx := 3, stmtIdx := 1 }",
+                "{ defId := 0, blockIdx := 3, stmtIdx := 1, "
+                "sysrootOp? := none",
+            ):
+                r_single_sys = attr.attribute_proof_location(
+                    artifacts_dir=art,
+                    proof_path=proof_path,
+                    proof_text=proof_text,
+                    target_line=2,
+                    excerpt=single_sys,
+                )
+                self.assertEqual(
+                    r_single_sys["items"][0]["span_resolution"],
+                    "fn_span(sysroot_op)",
+                    msg=single_sys,
+                )
+            for ambig_single in (
+                "{ frame with blockIdx := 3, stmtIdx := 1, "
+                "sysrootOp? := none }",
+                "{ defId := callee, blockIdx := 3, stmtIdx := 1, "
+                "sysrootOp? := none }",
+                "{ defId := 0 + x, blockIdx := 3, stmtIdx := 1, "
+                "sysrootOp? := none }",
+                "{ blockIdx := 3, stmtIdx := 1, sysrootOp? := none, "
+                "locals := [",
+            ):
+                r_upd_inh = attr.attribute_proof_location(
+                    artifacts_dir=art,
+                    proof_path=proof_path,
+                    proof_text=proof_text,
+                    target_line=2,
+                    excerpt=ambig_single,
+                )
+                self.assertEqual(
+                    r_upd_inh["items"][0]["span_resolution"],
+                    "fn_span(ambiguous_body_for_mir_site)",
+                    msg=ambig_single,
+                )
+            for sym_stmt in (
+                "{ defId := 0, blockIdx := 3, stmtIdx := n, "
+                "sysrootOp? := none }",
+                "{ defId := 0, blockIdx := 3, stmtIdx := 1 + k, "
+                "sysrootOp? := none }",
+                "{ defId := 0, blockIdx := 3, sysrootOp? := none, "
+                "stmtIdx := 1",
+                "FrameState.mk 0 3 n [] none none none",
+            ):
+                r_sym_stmt = attr.attribute_proof_location(
+                    artifacts_dir=art,
+                    proof_path=proof_path,
+                    proof_text=proof_text,
+                    target_line=2,
+                    excerpt=sym_stmt,
+                )
+                self.assertEqual(
+                    r_sym_stmt["items"][0]["span_resolution"],
+                    "fn_span(unknown_stmt_idx)",
+                    msg=sym_stmt,
+                )
+            for plain_fn in (
+                "{ { defId := 0, blockIdx := 3, stmtIdx := 1 } with "
+                "sysrootOp? := some op }",
+                "{ defId := 0, blockIdx := 3 + b, stmtIdx := 1, "
+                "sysrootOp? := none }",
+            ):
+                r_plain = attr.attribute_proof_location(
+                    artifacts_dir=art,
+                    proof_path=proof_path,
+                    proof_text=proof_text,
+                    target_line=2,
+                    excerpt=plain_fn,
+                )
+                self.assertEqual(
+                    r_plain["items"][0]["span_resolution"],
+                    "fn_span",
+                    msg=plain_fn,
+                )
+            r_upd_ok = attr.attribute_proof_location(
+                artifacts_dir=art,
+                proof_path=proof_path,
+                proof_text=proof_text,
+                target_line=2,
+                excerpt=(
+                    "{ frame with defId := 0, blockIdx := 3, "
+                    "stmtIdx := 1, sysrootOp? := none }"
+                ),
+            )
+            self.assertEqual(
+                r_upd_ok["items"][0]["span_resolution"], "stmt"
+            )
+
+            # Negative controls: explicit `none` sysrootOp? (even with
+            # projection 4th arg or non-none retDst?/retTarget?) resolves
+            # body 0's statement span.
+            for ok_excerpt in (
+                "{ defId := 0, blockIdx := 3, stmtIdx := 1, "
+                "sysrootOp? := none }",
+                "{ defId := 0, blockIdx := 3, stmtIdx := 1, "
+                "sysrootOp? := (Option.none) }",
+                "{ defId := 0, blockIdx := 3, stmtIdx := 1, "
+                "sysrootOp? := none, retDst? := some ",
+                "FrameState.mk 0 3 1 [] none (some p) (some 2)",
+                "FrameState.mk 0 3 1 (f x).locals (Option.none) (some p) none",
+            ):
+                r_ret = attr.attribute_proof_location(
+                    artifacts_dir=art,
+                    proof_path=proof_path,
+                    proof_text=proof_text,
+                    target_line=11,
+                    excerpt=ok_excerpt,
+                )
+                self.assertEqual(
+                    r_ret["items"][0]["span_resolution"],
+                    "stmt",
+                    msg=ok_excerpt,
+                )
+                self.assertEqual(
+                    r_ret["items"][1]["span_resolution"],
+                    "fn_span(frame_def_id_mismatch)",
+                    msg=ok_excerpt,
+                )
+
+            # 4. Huge dummy stmtIdx walk-back is O(|stmts|), ignores
+            #    non-canonical keys, absent key with unknown stmt_count fails
+            #    closed, and stmtIdx == bb.statements.length resolves to
+            #    terminator (both from capture.json blocks and stmt_count).
+            sc["bodies"]["crate::callee"]["blocks"]["3"]["stmts"][
+                "1000000000000"
+            ] = {"origin": "dummy"}
+            sc["bodies"]["crate::callee"]["blocks"]["1"] = {
+                "stmt_count": 3,
+                "stmts": {
+                    "0": {
+                        "origin": "local",
+                        "file": "src/callee.rs",
+                        "lo_line": 121,
+                        "lo_col": 5,
+                    },
+                    "1": {
+                        "origin": "local",
+                        "file": "src/callee.rs",
+                        "lo_line": 122,
+                        "lo_col": 5,
+                    },
+                    "2": {
+                        "origin": "dummy",
+                        "file": "src/callee.rs",
+                        "lo_line": 123,
+                        "lo_col": 5,
+                    },
+                },
+                "terminator": {
+                    "origin": "local",
+                    "file": "src/callee.rs",
+                    "lo_line": 129,
+                    "lo_col": 3,
+                },
+            }
+            (art / "capture/capture_spans_v1.json").write_text(
+                json.dumps(sc), encoding="utf-8"
+            )
+            t0 = time.monotonic()
+            r_big = attr.attribute_proof_location(
+                artifacts_dir=art,
+                proof_path=proof_path,
+                proof_text=proof_text,
+                target_line=2,
+                excerpt=(
+                    "{ defId := 0, blockIdx := 3, stmtIdx := 1000000000000 }"
+                ),
+            )
+            self.assertLess(time.monotonic() - t0, 1.0)
+            self.assertEqual(
+                r_big["items"][0]["span_resolution"],
+                "dummy_walk_back_to_stmt_2",
+            )
+            self.assertEqual(r_big["items"][0]["rust_span"]["lo_line"], 135)
+
+            # Absent stmtIdx beyond all keys with unknown stmt_count fails
+            # closed (never misattributed to stmt_2).
+            r_unk = attr.attribute_proof_location(
+                artifacts_dir=art,
+                proof_path=proof_path,
+                proof_text=proof_text,
+                target_line=2,
+                excerpt=(
+                    "{ defId := 0, blockIdx := 3, stmtIdx := 1000000000001 }"
+                ),
+            )
+            self.assertEqual(
+                r_unk["items"][0]["span_resolution"],
+                "fn_span(unknown_stmt_count)",
+            )
+
+            # >4300-digit key in stmts does not crash int() conversion.
+            sc["bodies"]["crate::callee"]["blocks"]["3"]["stmts"][
+                "1" * 5000
+            ] = {"origin": "local", "file": "src/big.rs", "lo_line": 1}
+            (art / "capture/capture_spans_v1.json").write_text(
+                json.dumps(sc), encoding="utf-8"
+            )
+            r_big_key = attr.attribute_proof_location(
+                artifacts_dir=art,
+                proof_path=proof_path,
+                proof_text=proof_text,
+                target_line=2,
+                excerpt=(
+                    "{ defId := 0, blockIdx := 3, stmtIdx := 1000000000000 }"
+                ),
+            )
+            self.assertEqual(
+                r_big_key["items"][0]["span_resolution"],
+                "dummy_walk_back_to_stmt_2",
+            )
+
+            # Explicit dummy statement inside block 1 walks back to stmt 1,
+            # while stmtIdx == stmt_count (3) resolves evalStepV2 to terminator
+            # and out-of-bounds stmtIdx > 3 fails closed.
+            r_dummy1 = attr.attribute_proof_location(
+                artifacts_dir=art,
+                proof_path=proof_path,
+                proof_text=proof_text,
+                target_line=2,
+                excerpt=(
+                    "evalStepV2 p { frames := "
+                    "[{ defId := 0, blockIdx := 1, stmtIdx := 2 }] }"
+                ),
+            )
+            self.assertEqual(
+                r_dummy1["items"][0]["span_resolution"],
+                "dummy_walk_back_to_stmt_1",
+            )
+            self.assertEqual(r_dummy1["items"][0]["rust_span"]["lo_line"], 122)
+            r_sc_term = attr.attribute_proof_location(
+                artifacts_dir=art,
+                proof_path=proof_path,
+                proof_text=proof_text,
+                target_line=2,
+                excerpt=(
+                    "evalStepV2 p { frames := "
+                    "[{ defId := 0, blockIdx := 1, stmtIdx := 3 }] }"
+                ),
+            )
+            self.assertEqual(
+                r_sc_term["items"][0]["span_resolution"], "terminator"
+            )
+            self.assertEqual(r_sc_term["items"][0]["rust_span"]["lo_line"], 129)
+            r_oob = attr.attribute_proof_location(
+                artifacts_dir=art,
+                proof_path=proof_path,
+                proof_text=proof_text,
+                target_line=2,
+                excerpt=(
+                    "evalStepV2 p { frames := "
+                    "[{ defId := 0, blockIdx := 1, stmtIdx := 4 }] }"
+                ),
+            )
+            self.assertEqual(
+                r_oob["items"][0]["span_resolution"],
+                "fn_span(stmt_out_of_bounds)",
+            )
+
+            # Terminator token in hypotheses/branches must NOT override a known
+            # stmtIdx < stmt_count (either from sidecar stmt_count or capture
+            # blocks), nor an out-of-bounds stmtIdx > stmt_count.
+            r_hyp_stmt = attr.attribute_proof_location(
+                artifacts_dir=art,
+                proof_path=proof_path,
+                proof_text=proof_text,
+                target_line=2,
+                excerpt=(
+                    "h : step = evalCallTerminator p s\n"
+                    "frame : FrameState := { defId := 0, blockIdx := 1, "
+                    "stmtIdx := 0, locals := [], sysrootOp? := none }"
+                ),
+            )
+            self.assertEqual(
+                r_hyp_stmt["items"][0]["span_resolution"], "stmt"
+            )
+            self.assertEqual(
+                r_hyp_stmt["items"][0]["rust_span"]["lo_line"], 121
+            )
+
+            # Real capture.json `blocks` without sidecar `stmt_count` also
+            # resolves stmtIdx == len(statements) to terminator (including
+            # empty blocks with 0 statements).
+            cap_with_blocks = {
+                "program": {
+                    "bodies": [
+                        {
+                            "identity": "crate::callee",
+                            "blocks": [
+                                {"statements": []},
+                                {"statements": [{}, {}, {}]},
+                            ],
+                        },
+                        {"identity": "crate::caller"},
+                    ]
+                },
+                "selected": cap["selected"],
+            }
+            cb_bytes = json.dumps(cap_with_blocks).encode("utf-8")
+            (art / "capture/capture.json").write_bytes(cb_bytes)
+            sc["capture_sha256"] = hashlib.sha256(cb_bytes).hexdigest()
+            del sc["bodies"]["crate::callee"]["blocks"]["1"]["stmt_count"]
+            sc["bodies"]["crate::callee"]["blocks"]["0"] = {
+                "stmts": {},
+                "terminator": {
+                    "origin": "local",
+                    "file": "src/callee.rs",
+                    "lo_line": 120,
+                    "lo_col": 9,
+                },
+            }
+            (art / "capture/capture_spans_v1.json").write_text(
+                json.dumps(sc), encoding="utf-8"
+            )
+            r_cap_hyp_stmt = attr.attribute_proof_location(
+                artifacts_dir=art,
+                proof_path=proof_path,
+                proof_text=proof_text,
+                target_line=2,
+                excerpt=(
+                    "h : step = evalCallTerminator p s\n"
+                    "frame : FrameState := { defId := 0, blockIdx := 1, "
+                    "stmtIdx := 0, locals := [], sysrootOp? := none }"
+                ),
+            )
+            self.assertEqual(
+                r_cap_hyp_stmt["items"][0]["span_resolution"], "stmt"
+            )
+            self.assertEqual(
+                r_cap_hyp_stmt["items"][0]["rust_span"]["lo_line"], 121
+            )
+            r_cap_hyp_oob = attr.attribute_proof_location(
+                artifacts_dir=art,
+                proof_path=proof_path,
+                proof_text=proof_text,
+                target_line=2,
+                excerpt=(
+                    "h : step = evalCallTerminator p s\n"
+                    "frame : FrameState := { defId := 0, blockIdx := 1, "
+                    "stmtIdx := 4, locals := [], sysrootOp? := none }"
+                ),
+            )
+            self.assertEqual(
+                r_cap_hyp_oob["items"][0]["span_resolution"],
+                "fn_span(stmt_out_of_bounds)",
+            )
+            r_cap_sym_term = attr.attribute_proof_location(
+                artifacts_dir=art,
+                proof_path=proof_path,
+                proof_text=proof_text,
+                target_line=2,
+                excerpt=(
+                    "h : step = evalCallTerminator p s\n"
+                    "frame : FrameState := { defId := 0, blockIdx := 1, "
+                    "stmtIdx := n, locals := [], sysrootOp? := none }"
+                ),
+            )
+            self.assertEqual(
+                r_cap_sym_term["items"][0]["span_resolution"], "terminator"
+            )
+            self.assertEqual(
+                r_cap_sym_term["items"][0]["rust_span"]["lo_line"], 129
+            )
+            r_cap_term = attr.attribute_proof_location(
+                artifacts_dir=art,
+                proof_path=proof_path,
+                proof_text=proof_text,
+                target_line=2,
+                excerpt=(
+                    "evalStepV2 p { frames := "
+                    "[{ defId := 0, blockIdx := 1, stmtIdx := 3 }] }"
+                ),
+            )
+            self.assertEqual(
+                r_cap_term["items"][0]["span_resolution"], "terminator"
+            )
+            self.assertEqual(
+                r_cap_term["items"][0]["rust_span"]["lo_line"], 129
+            )
+            r_empty_term = attr.attribute_proof_location(
+                artifacts_dir=art,
+                proof_path=proof_path,
+                proof_text=proof_text,
+                target_line=2,
+                excerpt=(
+                    "evalStepV2 p { frames := "
+                    "[{ defId := 0, blockIdx := 0, stmtIdx := 0 }] }"
+                ),
+            )
+            self.assertEqual(
+                r_empty_term["items"][0]["span_resolution"], "terminator"
+            )
+            self.assertEqual(
+                r_empty_term["items"][0]["rust_span"]["lo_line"], 120
+            )
+            # Restore original capture + sidecar digests for remaining checks.
+            (art / "capture/capture.json").write_bytes(cap_bytes)
+            sc["capture_sha256"] = cap_sha
+            (art / "capture/capture_spans_v1.json").write_text(
+                json.dumps(sc), encoding="utf-8"
+            )
+
+            r_term = attr.attribute_proof_location(
+                artifacts_dir=art,
+                proof_path=proof_path,
+                proof_text=proof_text,
+                target_line=2,
+                excerpt=(
+                    "{ defId := 0, blockIdx := 3, stmtIdx := 1 }\n"
+                    "|- evalCallTerminator body bb"
+                ),
+            )
+            self.assertEqual(r_term["items"][0]["span_resolution"], "terminator")
+            self.assertEqual(r_term["items"][0]["rust_span"]["lo_line"], 140)
+            self.assertNotIn(True, [it["body_index"] for it in r_big["items"]])
+            self.assertNotIn("bad", str(r_big))
+
+            # 5. Coarse helper combining explicit slice + bare
+            #    Captured.program.bodies is NOT narrowed to its fine caller.
+            cap_big = {
+                "program": {
+                    "bodies": [
+                        {"identity": f"crate::fn_{i}"} for i in range(12)
+                    ]
+                }
+            }
+            (art / "capture/capture.json").write_bytes(
+                json.dumps(cap_big).encode("utf-8")
+            )
+            proof_mixed_slice = (
+                "lemma mixed_slice_helper : True := by\n"
+                "  let _ := Captured.program.bodies.take 2\n"
+                "  let _ := Captured.program.bodies\n"
+                "  trivial\n"
+                "theorem fine_only : True := by\n"
+                "  have _ := Captured.body_11\n"
+                "  exact mixed_slice_helper\n"
+            )
+            p_ms = art / "authored/ProofMixed.lean"
+            p_ms.write_text(proof_mixed_slice, encoding="utf-8")
+            r_ms = attr.attribute_proof_location(
+                artifacts_dir=art,
+                proof_path=p_ms,
+                proof_text=proof_mixed_slice,
+                target_line=2,
+            )
+            self.assertEqual(r_ms["scope"], "coarse_slice")
+            self.assertEqual(r_ms["attribution_via"], "slice_expr")
+            self.assertEqual(r_ms["body_indices"], list(range(12)))
+            self.assertEqual(r_ms["dependent_theorems"], [])
+
+            # 6. Sanitizer strips U+061C, ZWSP, FEFF, and lone surrogates.
+            raw_doc["remediation"]["summary"] = (
+                "safe\u061c\u200b\ufeff\ud800end"
+            )
+            clean_txt = dg._render_human_summary(raw_doc)
+            clean_txt.encode("utf-8")
+            for bad_ch in ("\u061c", "\u200b", "\ufeff", "\ud800"):
+                self.assertNotIn(bad_ch, clean_txt)
 
 
 if __name__ == "__main__":
