@@ -87,8 +87,9 @@ open Anneal.CppEquiv Anneal.MirWp Anneal.MirSymExec.V2
 theorem execProgV2_of_symExecTreeV2 {p : Program} {defId : DefId} {body : Body}
     {q : Query} {cuts : SymCutConfigV2} {fuel : Nat} {tree : SymTreeV2}
     {out : TerminalOut}
-    {onCutBlock : BasicBlockId → FrameState → Prop}
-    {onCutCall : DefId → List Val → Trusted.MirAst.LocalId → BasicBlockId → FrameState → Prop}
+    {onCutBlock : BasicBlockId → FrameState → MemoryState → Prop}
+    {onCutCall :
+      DefId → List Val → Trusted.MirAst.LocalId → BasicBlockId → FrameState → MemoryState → Prop}
     (hBody : Trusted.MirSemantics.getElem? p.bodies defId = some body)
     (hAdm : BodyStaticAdmittedV2 p body = true)
     (hValid : ValidEntryArgsV2 body q)
@@ -98,25 +99,27 @@ theorem execProgV2_of_symExecTreeV2 {p : Program} {defId : DefId} {body : Body}
       ∃ v, Trusted.MirSemantics.getElem? q.args k = some v)
     (hExec : symExecTreeV2 body cuts fuel (initSymFrameV2 defId body) [] =
       .ok tree)
-    (hCutBlock : ∀ bb fr, onCutBlock bb fr →
+    (hCutBlock : ∀ bb fr memState, onCutBlock bb fr memState →
       RunsV2 (entryProgForBody p defId) (fun o => o = out)
-        (stateV2 fr q.callerMem (entryMemoryWithCaller q.callerMem)))
-    (hCutCall : ∀ callee argVals dst tgt fr,
-      onCutCall callee argVals dst tgt fr →
+        (stateV2 fr q.callerMem memState))
+    (hCutCall : ∀ callee argVals dst tgt fr memState,
+      onCutCall callee argVals dst tgt fr memState →
       RunsV2 (entryProgForBody p defId) (fun o => o = out)
-        (stateV2 fr q.callerMem (entryMemoryWithCaller q.callerMem)))
+        (stateV2 fr q.callerMem memState))
     (hHolds : SymTreeHoldsV2 (entryProgForBody p defId) q (fun o => o = out)
       onCutBlock onCutCall tree) :
     ∃ execFuel : Nat,
       execProgV2 (entryProgForBody p defId) execFuel q (fun o => o = out) := by
   let ctx : BodyCtx := ⟨p, defId, body⟩
   have hInit := ctx.initStateV2_ok_frameV2 hBody hAdm hValid hNoRaw
-  have hConc := initSymFrameV2_concretize (defId := defId) hArgLen
+  have hConc := initSymFrameV2_concretize (defId := defId) (cm := q.callerMem) hArgLen
+  have hWf := initSymFrameV2_locals_wf defId body
   have hBody' :
       Trusted.MirSemantics.getElem? (entryProgForBody p defId).bodies defId =
         some body := hBody
   have hRuns :=
-    symExecTreeV2_sound hValid.1 hCutBlock hCutCall hBody' hConc hExec hHolds
+    symExecTreeV2_sound hValid.1 hCutBlock hCutCall hBody' rfl hWf hConc hExec
+      hHolds
   exact execProgV2_of_runsV2 hInit hRuns
 
 /-- Lift two `symExecTreeV2` derivations on `(bodySafe, bodyCand)` directly into
@@ -127,9 +130,9 @@ theorem safeTwinV2QueryEquiv_of_symExecTreeV2
     {fuelS fuelC : Nat} {treeS treeC : SymTreeV2}
     {outSafe outCand : TerminalOut}
     {relOut : TerminalOut → TerminalOut → Prop}
-    {onCutBlockS onCutBlockC : BasicBlockId → FrameState → Prop}
+    {onCutBlockS onCutBlockC : BasicBlockId → FrameState → MemoryState → Prop}
     {onCutCallS onCutCallC :
-      DefId → List Val → Trusted.MirAst.LocalId → BasicBlockId → FrameState → Prop}
+      DefId → List Val → Trusted.MirAst.LocalId → BasicBlockId → FrameState → MemoryState → Prop}
     (hBodyS : Trusted.MirSemantics.getElem? pSafe.bodies safeId = some bodySafe)
     (hAdmS : BodyStaticAdmittedV2 pSafe bodySafe = true)
     (hValidS : ValidEntryArgsV2 bodySafe qSafe)
@@ -139,13 +142,13 @@ theorem safeTwinV2QueryEquiv_of_symExecTreeV2
       ∃ v, Trusted.MirSemantics.getElem? qSafe.args k = some v)
     (hExecS : symExecTreeV2 bodySafe cutsS fuelS
       (initSymFrameV2 safeId bodySafe) [] = .ok treeS)
-    (hCutBS : ∀ bb fr, onCutBlockS bb fr →
+    (hCutBS : ∀ bb fr memState, onCutBlockS bb fr memState →
       RunsV2 (entryProgForBody pSafe safeId) (fun o => o = outSafe)
-        (stateV2 fr qSafe.callerMem (entryMemoryWithCaller qSafe.callerMem)))
-    (hCutCS : ∀ callee argVals dst tgt fr,
-      onCutCallS callee argVals dst tgt fr →
+        (stateV2 fr qSafe.callerMem memState))
+    (hCutCS : ∀ callee argVals dst tgt fr memState,
+      onCutCallS callee argVals dst tgt fr memState →
       RunsV2 (entryProgForBody pSafe safeId) (fun o => o = outSafe)
-        (stateV2 fr qSafe.callerMem (entryMemoryWithCaller qSafe.callerMem)))
+        (stateV2 fr qSafe.callerMem memState))
     (hHoldsS : SymTreeHoldsV2 (entryProgForBody pSafe safeId) qSafe
       (fun o => o = outSafe) onCutBlockS onCutCallS treeS)
     (hBodyC : Trusted.MirSemantics.getElem? pCand.bodies candId = some bodyCand)
@@ -157,13 +160,13 @@ theorem safeTwinV2QueryEquiv_of_symExecTreeV2
       ∃ v, Trusted.MirSemantics.getElem? qCand.args k = some v)
     (hExecC : symExecTreeV2 bodyCand cutsC fuelC
       (initSymFrameV2 candId bodyCand) [] = .ok treeC)
-    (hCutBC : ∀ bb fr, onCutBlockC bb fr →
+    (hCutBC : ∀ bb fr memState, onCutBlockC bb fr memState →
       RunsV2 (entryProgForBody pCand candId) (fun o => o = outCand)
-        (stateV2 fr qCand.callerMem (entryMemoryWithCaller qCand.callerMem)))
-    (hCutCC : ∀ callee argVals dst tgt fr,
-      onCutCallC callee argVals dst tgt fr →
+        (stateV2 fr qCand.callerMem memState))
+    (hCutCC : ∀ callee argVals dst tgt fr memState,
+      onCutCallC callee argVals dst tgt fr memState →
       RunsV2 (entryProgForBody pCand candId) (fun o => o = outCand)
-        (stateV2 fr qCand.callerMem (entryMemoryWithCaller qCand.callerMem)))
+        (stateV2 fr qCand.callerMem memState))
     (hHoldsC : SymTreeHoldsV2 (entryProgForBody pCand candId) qCand
       (fun o => o = outCand) onCutBlockC onCutCallC treeC)
     (hRel : relOut outSafe outCand) :
@@ -186,9 +189,9 @@ theorem execUbRefines_mirV2_of_symExecTreeV2
     {fuelS fuelC : Nat} {treeS treeC : SymTreeV2}
     {outSafe outCand : TerminalOut}
     {relOut : TerminalOut → TerminalOut → Prop}
-    {onCutBlockS onCutBlockC : BasicBlockId → FrameState → Prop}
+    {onCutBlockS onCutBlockC : BasicBlockId → FrameState → MemoryState → Prop}
     {onCutCallS onCutCallC :
-      DefId → List Val → Trusted.MirAst.LocalId → BasicBlockId → FrameState → Prop}
+      DefId → List Val → Trusted.MirAst.LocalId → BasicBlockId → FrameState → MemoryState → Prop}
     (hBodyS : Trusted.MirSemantics.getElem? pSafe.bodies safeId = some bodySafe)
     (hAdmS : BodyStaticAdmittedV2 pSafe bodySafe = true)
     (hValidS : ValidEntryArgsV2 bodySafe qSafe)
@@ -198,13 +201,13 @@ theorem execUbRefines_mirV2_of_symExecTreeV2
       ∃ v, Trusted.MirSemantics.getElem? qSafe.args k = some v)
     (hExecS : symExecTreeV2 bodySafe cutsS fuelS
       (initSymFrameV2 safeId bodySafe) [] = .ok treeS)
-    (hCutBS : ∀ bb fr, onCutBlockS bb fr →
+    (hCutBS : ∀ bb fr memState, onCutBlockS bb fr memState →
       RunsV2 (entryProgForBody pSafe safeId) (fun o => o = outSafe)
-        (stateV2 fr qSafe.callerMem (entryMemoryWithCaller qSafe.callerMem)))
-    (hCutCS : ∀ callee argVals dst tgt fr,
-      onCutCallS callee argVals dst tgt fr →
+        (stateV2 fr qSafe.callerMem memState))
+    (hCutCS : ∀ callee argVals dst tgt fr memState,
+      onCutCallS callee argVals dst tgt fr memState →
       RunsV2 (entryProgForBody pSafe safeId) (fun o => o = outSafe)
-        (stateV2 fr qSafe.callerMem (entryMemoryWithCaller qSafe.callerMem)))
+        (stateV2 fr qSafe.callerMem memState))
     (hHoldsS : SymTreeHoldsV2 (entryProgForBody pSafe safeId) qSafe
       (fun o => o = outSafe) onCutBlockS onCutCallS treeS)
     (hBodyC : Trusted.MirSemantics.getElem? pCand.bodies candId = some bodyCand)
@@ -216,13 +219,13 @@ theorem execUbRefines_mirV2_of_symExecTreeV2
       ∃ v, Trusted.MirSemantics.getElem? qCand.args k = some v)
     (hExecC : symExecTreeV2 bodyCand cutsC fuelC
       (initSymFrameV2 candId bodyCand) [] = .ok treeC)
-    (hCutBC : ∀ bb fr, onCutBlockC bb fr →
+    (hCutBC : ∀ bb fr memState, onCutBlockC bb fr memState →
       RunsV2 (entryProgForBody pCand candId) (fun o => o = outCand)
-        (stateV2 fr qCand.callerMem (entryMemoryWithCaller qCand.callerMem)))
-    (hCutCC : ∀ callee argVals dst tgt fr,
-      onCutCallC callee argVals dst tgt fr →
+        (stateV2 fr qCand.callerMem memState))
+    (hCutCC : ∀ callee argVals dst tgt fr memState,
+      onCutCallC callee argVals dst tgt fr memState →
       RunsV2 (entryProgForBody pCand candId) (fun o => o = outCand)
-        (stateV2 fr qCand.callerMem (entryMemoryWithCaller qCand.callerMem)))
+        (stateV2 fr qCand.callerMem memState))
     (hHoldsC : SymTreeHoldsV2 (entryProgForBody pCand candId) qCand
       (fun o => o = outCand) onCutBlockC onCutCallC treeC)
     (hRel : relOut outSafe outCand) :
@@ -807,8 +810,9 @@ theorem execUbRefines_cpp_to_mirV2_of_symExecTreeV2_on_defined
     {pR : Program} {defIdR : DefId} {bodyR : Body} {qR : Query}
     {cutsR : SymCutConfigV2} {fuelR : Nat} {treeR : SymTreeV2}
     {outR : TerminalOut}
-    {onCutBlock : BasicBlockId → FrameState → Prop}
-    {onCutCall : DefId → List Val → Trusted.MirAst.LocalId → BasicBlockId → FrameState → Prop}
+    {onCutBlock : BasicBlockId → FrameState → MemoryState → Prop}
+    {onCutCall :
+      DefId → List Val → Trusted.MirAst.LocalId → BasicBlockId → FrameState → MemoryState → Prop}
     {rel : ComposableOutcomeRel CppVal CppMemory Val CallerMemory}
     (hInitC : initCppState pC qC = .ok s0)
     (hReachC : CppReaches pC s0 sEnd)
@@ -822,13 +826,13 @@ theorem execUbRefines_cpp_to_mirV2_of_symExecTreeV2_on_defined
       ∃ v, Trusted.MirSemantics.getElem? qR.args k = some v)
     (hExecR : symExecTreeV2 bodyR cutsR fuelR (initSymFrameV2 defIdR bodyR) [] =
       .ok treeR)
-    (hCutBR : ∀ bb fr, onCutBlock bb fr →
+    (hCutBR : ∀ bb fr memState, onCutBlock bb fr memState →
       RunsV2 (entryProgForBody pR defIdR) (fun o => o = outR)
-        (stateV2 fr qR.callerMem (entryMemoryWithCaller qR.callerMem)))
-    (hCutCR : ∀ callee argVals dst tgt fr,
-      onCutCall callee argVals dst tgt fr →
+        (stateV2 fr qR.callerMem memState))
+    (hCutCR : ∀ callee argVals dst tgt fr memState,
+      onCutCall callee argVals dst tgt fr memState →
       RunsV2 (entryProgForBody pR defIdR) (fun o => o = outR)
-        (stateV2 fr qR.callerMem (entryMemoryWithCaller qR.callerMem)))
+        (stateV2 fr qR.callerMem memState))
     (hHoldsR : SymTreeHoldsV2 (entryProgForBody pR defIdR) qR
       (fun o => o = outR) onCutBlock onCutCall treeR)
     (hRelDef :
@@ -848,8 +852,9 @@ theorem execUbRefines_cpp_to_mirV2_of_symExecTreeV2_on_baseUB
     {pR : Program} {defIdR : DefId} {bodyR : Body} {qR : Query}
     {cutsR : SymCutConfigV2} {fuelR : Nat} {treeR : SymTreeV2}
     {outR : TerminalOut}
-    {onCutBlock : BasicBlockId → FrameState → Prop}
-    {onCutCall : DefId → List Val → Trusted.MirAst.LocalId → BasicBlockId → FrameState → Prop}
+    {onCutBlock : BasicBlockId → FrameState → MemoryState → Prop}
+    {onCutCall :
+      DefId → List Val → Trusted.MirAst.LocalId → BasicBlockId → FrameState → MemoryState → Prop}
     {rel : ComposableOutcomeRel CppVal CppMemory Val CallerMemory}
     (hNotReq : rel.requireBaseDefined = false)
     (hCppUB : CppFaultsUB pC qC)
@@ -862,13 +867,13 @@ theorem execUbRefines_cpp_to_mirV2_of_symExecTreeV2_on_baseUB
       ∃ v, Trusted.MirSemantics.getElem? qR.args k = some v)
     (hExecR : symExecTreeV2 bodyR cutsR fuelR (initSymFrameV2 defIdR bodyR) [] =
       .ok treeR)
-    (hCutBR : ∀ bb fr, onCutBlock bb fr →
+    (hCutBR : ∀ bb fr memState, onCutBlock bb fr memState →
       RunsV2 (entryProgForBody pR defIdR) (fun o => o = outR)
-        (stateV2 fr qR.callerMem (entryMemoryWithCaller qR.callerMem)))
-    (hCutCR : ∀ callee argVals dst tgt fr,
-      onCutCall callee argVals dst tgt fr →
+        (stateV2 fr qR.callerMem memState))
+    (hCutCR : ∀ callee argVals dst tgt fr memState,
+      onCutCall callee argVals dst tgt fr memState →
       RunsV2 (entryProgForBody pR defIdR) (fun o => o = outR)
-        (stateV2 fr qR.callerMem (entryMemoryWithCaller qR.callerMem)))
+        (stateV2 fr qR.callerMem memState))
     (hHoldsR : SymTreeHoldsV2 (entryProgForBody pR defIdR) qR
       (fun o => o = outR) onCutBlock onCutCall treeR)
     (hOnUB : rel.onBaseUB (mapMirTerminalOut outR)) :

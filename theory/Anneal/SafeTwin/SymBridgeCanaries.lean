@@ -918,32 +918,36 @@ private theorem canaryMirFlagSelect_exec_via_symExec {q : Query}
       | succ k'' =>
         exact False.elim (Nat.not_lt_zero k''
           (Nat.lt_of_succ_lt_succ (Nat.lt_of_succ_lt_succ hk)))
-  have hEv0 : (SymValV2.arg 0).eval q.args = some (.bool keep) := by
-    unfold SymValV2.eval; rw [hArgs]; rfl
-  have hEv1 : (SymValV2.arg 1).eval q.args = some (.bool x) := by
-    unfold SymValV2.eval; rw [hArgs]; rfl
-  have hEvNot1 : (SymValV2.boolNot (.arg 1)).eval q.args = some (.bool (!x)) := by
-    unfold SymValV2.eval; rw [hArgs]; rfl
+  have hEv0 : (SymValV2.arg 0).evalInMem q.args q.callerMem = some (.bool keep) := by
+    rw [SymValV2.evalInMem_arg, hArgs]; rfl
+  have hEv1 : (SymValV2.arg 1).evalInMem q.args q.callerMem = some (.bool x) := by
+    rw [SymValV2.evalInMem_arg, hArgs]; rfl
+  have hEvNot1 :
+      (SymValV2.boolNot (.arg 1)).evalInMem q.args q.callerMem = some (.bool (!x)) := by
+    rw [SymValV2.evalInMem_boolNot, hEv1]; rfl
   have hHolds :
       SymTreeHoldsV2 canaryMirFlagSelectProg q
         (fun o => o = .returned ⟨.bool (if keep then x else !x), q.callerMem⟩)
-        (fun _ _ => False) (fun _ _ _ _ _ => False)
+        (fun _ _ _ => False) (fun _ _ _ _ _ _ => False)
         (.splitBool (.arg 0) []
           (.ret .bool (.boolNot (.arg 1))
-            [.checkVal (.arg 1) .bool, .checkVal (.boolNot (.arg 1)) .bool])
-          (.ret .bool (.arg 1) [.checkVal (.arg 1) .bool])) := by
+            [.checkVal (.arg 1) .bool, .checkVal (.boolNot (.arg 1)) .bool] .entry)
+          (.ret .bool (.arg 1) [.checkVal (.arg 1) .bool] .entry)) := by
     refine ⟨trivial, keep, hEv0, ?_, ?_⟩
     · intro hF
       subst hF
-      exact ⟨⟨⟨.bool x, hEv1, rfl⟩, ⟨.bool (!x), hEvNot1, rfl⟩, trivial⟩,
-        .bool (!x), hEvNot1, rfl, rfl, rfl⟩
+      refine ⟨⟨⟨.bool x, hEv1, rfl⟩, ⟨.bool (!x), hEvNot1, rfl⟩, trivial⟩,
+        entryMemoryWithCaller q.callerMem, .bool (!x), rfl, hEvNot1, rfl, rfl, ?_⟩
+      rw [extractCallerMemory_entry q.callerMem hValid.1]; rfl
     · intro hT
       subst hT
-      exact ⟨⟨⟨.bool x, hEv1, rfl⟩, trivial⟩, .bool x, hEv1, rfl, rfl, rfl⟩
+      refine ⟨⟨⟨.bool x, hEv1, rfl⟩, trivial⟩,
+        entryMemoryWithCaller q.callerMem, .bool x, rfl, hEv1, rfl, rfl, ?_⟩
+      rw [extractCallerMemory_entry q.callerMem hValid.1]; rfl
   exact execProgV2_of_symExecTreeV2
     (p := canaryMirFlagSelectProg) (defId := 0) (body := canaryMirFlagSelectBody)
     rfl rfl hValid rfl hArgLen canaryMirFlagSelect_symTree
-    (fun _ _ h => False.elim h) (fun _ _ _ _ _ h => False.elim h) hHolds
+    (fun _ _ _ h => False.elim h) (fun _ _ _ _ _ _ h => False.elim h) hHolds
 
 /-- Universal C11 terminating trace for `canaryCppFlagSecondBody`. -/
 private theorem canaryCppFlagSecond_exec (keep x : Bool) :
@@ -1208,8 +1212,8 @@ theorem canary_symBridge_mirSymExecV2_slice_reborrow :
       symExecTreeV2 canaryMirSliceReborrowBody SymCutConfigV2.empty 4
         (initSymFrameV2 0 canaryMirSliceReborrowBody) [] =
         .ok (.ret sbMirU8SliceRef (.arg 0)
-          [.reborrowValid .shared (.slice sbMirU8) (.arg 0),
-           .checkVal (.arg 0) sbMirU8SliceRef]) :=
+          [.reborrowValid .entry .shared (.slice sbMirU8) (.arg 0),
+           .checkVal (.arg 0) sbMirU8SliceRef] .entry) :=
     rfl
   refine ⟨?_,
     Or.inl ⟨canaryMirEmptySliceQuery, ⟨rfl, rfl, rfl, rfl⟩, trivial⟩,
@@ -1251,22 +1255,24 @@ theorem canary_symBridge_mirSymExecV2_slice_reborrow :
     cases k with
     | zero => rw [hArgs]; exact ⟨v, rfl⟩
     | succ k' => exact False.elim (Nat.not_lt_zero k' (Nat.lt_of_succ_lt_succ hk))
-  have hEv0 : (SymValV2.arg 0).eval q.args = some v := by
-    unfold SymValV2.eval; rw [hArgs]; rfl
+  have hEv0 : (SymValV2.arg 0).evalInMem q.args q.callerMem = some v := by
+    rw [SymValV2.evalInMem_arg, hArgs]; rfl
   have hValidReb : ValidEntryArgsV2 canaryMirSliceReborrowBody q := hValid
   have hEq := safeTwinV2QueryEquiv_of_symExecTreeV2
     (pSafe := canaryMirSlicePassProg) (safeId := 0) (bodySafe := canaryMirSlicePassBody)
     (pCand := canaryMirSliceReborrowProg) (candId := 0)
     (bodyCand := canaryMirSliceReborrowBody)
     (outSafe := .returned ⟨v, q.callerMem⟩) (outCand := .returned ⟨v, q.callerMem⟩)
-    (onCutBlockS := fun _ _ => False) (onCutBlockC := fun _ _ => False)
-    (onCutCallS := fun _ _ _ _ _ => False) (onCutCallC := fun _ _ _ _ _ => False)
+    (onCutBlockS := fun _ _ _ => False) (onCutBlockC := fun _ _ _ => False)
+    (onCutCallS := fun _ _ _ _ _ _ => False) (onCutCallC := fun _ _ _ _ _ _ => False)
     rfl rfl hValid rfl hArgLen hTreePass
-    (fun _ _ h => False.elim h) (fun _ _ _ _ _ h => False.elim h)
-    ⟨⟨⟨v, hEv0, hChk⟩, trivial⟩, v, hEv0, hRV, hDisj, rfl⟩
+    (fun _ _ _ h => False.elim h) (fun _ _ _ _ _ _ h => False.elim h)
+    (SymTreeHoldsV2.ret_entry ⟨⟨v, hEv0, hChk⟩, trivial⟩ hValid.1 hEv0 hRV hDisj rfl)
     rfl rfl hValidReb rfl hArgLen hTreeReb
-    (fun _ _ h => False.elim h) (fun _ _ _ _ _ h => False.elim h)
-    ⟨⟨⟨v, hEv0, hRefOk⟩, ⟨v, hEv0, hChk⟩, trivial⟩, v, hEv0, hRV, hDisj, rfl⟩
+    (fun _ _ _ h => False.elim h) (fun _ _ _ _ _ _ h => False.elim h)
+    (SymTreeHoldsV2.ret_entry
+      ⟨⟨entryMemoryWithCaller q.callerMem, v, rfl, hEv0, hRefOk⟩,
+        ⟨v, hEv0, hChk⟩, trivial⟩ hValid.1 hEv0 hRV hDisj rfl)
     (exactAllocAlphaRel_refl _)
   exact ⟨hEq, execUbRefines_mirV2_of_safeTwinV2 hEq⟩
 
