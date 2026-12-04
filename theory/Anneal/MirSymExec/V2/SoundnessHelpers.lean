@@ -1428,13 +1428,13 @@ theorem list_length_map {α β : Type} (f : α → β) :
 
 theorem checkValV2_valIntToLeBytes {v : Val} {w : IntWidth} {s : Bool}
     (h : checkValV2 v (.int w s) = true) :
-    ∃ out, valIntToLeBytes? w s v = some out ∧
+    ∃ out, valIntToBytes? .little w s v = some out ∧
       checkValV2 out (.array (.int .i8 false) w.byteSize) = true := by
   let ⟨sv, hV, hW, hS, hWf⟩ := checkValV2_int_inv h
   subst hV; subst hW; subst hS
   refine ⟨.array ((leBytesOfNat sv.width.byteSize sv.bits.toNat).map
       (fun b => .scalar ⟨.i8, false, BitVec.ofNat 128 b.toNat⟩)), ?_, ?_⟩
-  · dsimp only [valIntToLeBytes?]
+  · dsimp only [valIntToBytes?, encodeUInt]
     rw [symIntWidth_beq_self sv.width, symBool_beq_self sv.signed, hWf]
     rfl
   · dsimp only [checkValV2]
@@ -1444,7 +1444,7 @@ theorem checkValV2_valIntToLeBytes {v : Val} {w : IntWidth} {s : Bool}
 
 theorem checkValV2_valIntFromLeBytes {v : Val} {w : IntWidth} {s : Bool}
     (h : checkValV2 v (.array (.int .i8 false) w.byteSize) = true) :
-    ∃ out, valIntFromLeBytes? w s v = some out ∧
+    ∃ out, valIntFromBytes? .little w s v = some out ∧
       checkValV2 out (.int w s) = true := by
   cases v with
   | array vs =>
@@ -1454,7 +1454,7 @@ theorem checkValV2_valIntFromLeBytes {v : Val} {w : IntWidth} {s : Bool}
     let ⟨bs, hBs⟩ := byteArrayVals?_of_uniform_u8 hAll
     refine ⟨.scalar ⟨w, s, truncateBits w (BitVec.ofNat 128 (natOfLeBytes bs))⟩,
       ?_, ?_⟩
-    · dsimp only [valIntFromLeBytes?]
+    · dsimp only [valIntFromBytes?, decodeUInt]
       rw [hLen, ite_bool_true rfl, hBs]
     · dsimp only [checkValV2, checkVal, Val.ty?]
       rw [scalarWf_truncateBits, ite_bool_true rfl]

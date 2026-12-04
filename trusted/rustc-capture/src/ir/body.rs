@@ -1619,26 +1619,34 @@ impl Body {
                                 } => {}
                         (CoreCallOp::UsizeUncheckedSub, [l_ty, r_ty])
                             if *l_ty == usize_ty && *r_ty == usize_ty && dst_ty == usize_ty => {}
-                        (CoreCallOp::IntToLeBytes { int_ty }, [arg_ty])
-                            if *arg_ty == Ty::Int(*int_ty)
-                                && dst_ty
-                                    == Ty::Array {
-                                        elem: Box::new(Ty::Int(IntTy {
-                                            width: IntWidth::I8,
-                                            signed: false,
-                                        })),
-                                        len: (int_ty.width.bits() / 8) as usize,
-                                    } => {}
-                        (CoreCallOp::IntFromLeBytes { int_ty }, [arg_ty])
-                            if *arg_ty
+                        (
+                            CoreCallOp::IntToLeBytes { int_ty }
+                            | CoreCallOp::IntToBeBytes { int_ty }
+                            | CoreCallOp::IntToNeBytes { int_ty },
+                            [arg_ty],
+                        ) if *arg_ty == Ty::Int(*int_ty)
+                            && dst_ty
                                 == Ty::Array {
                                     elem: Box::new(Ty::Int(IntTy {
                                         width: IntWidth::I8,
                                         signed: false,
                                     })),
                                     len: (int_ty.width.bits() / 8) as usize,
-                                }
-                                && dst_ty == Ty::Int(*int_ty) => {}
+                                } => {}
+                        (
+                            CoreCallOp::IntFromLeBytes { int_ty }
+                            | CoreCallOp::IntFromBeBytes { int_ty }
+                            | CoreCallOp::IntFromNeBytes { int_ty },
+                            [arg_ty],
+                        ) if *arg_ty
+                            == Ty::Array {
+                                elem: Box::new(Ty::Int(IntTy {
+                                    width: IntWidth::I8,
+                                    signed: false,
+                                })),
+                                len: (int_ty.width.bits() / 8) as usize,
+                            }
+                            && dst_ty == Ty::Int(*int_ty) => {}
                         (
                             CoreCallOp::ArrayEq { elem, len },
                             [
@@ -1847,6 +1855,64 @@ impl Body {
                                 && ty.is_supported_v2_local()
                                 && ty.v2_layout().is_some()
                                 && dst_ty == usize_ty => {}
+                        (CoreCallOp::MemZeroed { ty }, [])
+                            if ty.is_sized()
+                                && ty.is_supported_v2_local()
+                                && !ty.has_heap_handle_v2()
+                                && !matches!(ty, Ty::OverflowPair(_))
+                                && ty.v2_layout().is_some()
+                                && dst_ty == *ty => {}
+                        (
+                            CoreCallOp::MemSizeOfVal { pointee },
+                            [Ty::Ref {
+                                mutability: Mutability::Shared,
+                                pointee: arg_pt,
+                            }],
+                        ) if **arg_pt == *pointee
+                            && dst_ty == usize_ty
+                            && (matches!(pointee, Ty::Str)
+                                || matches!(
+                                    pointee,
+                                    Ty::Slice { elem }
+                                        if elem.v2_layout().is_some()
+                                            && (elem.is_sized_no_ref() || elem.is_owned_data())
+                                )
+                                || (pointee.is_sized()
+                                    && (pointee.is_supported_v2_pointee()
+                                        || pointee.is_owned_data())
+                                    && pointee.v2_layout().is_some())) => {}
+                        (
+                            CoreCallOp::StrAsBytes,
+                            [Ty::Ref {
+                                mutability: Mutability::Shared,
+                                pointee,
+                            }],
+                        ) if **pointee == Ty::Str
+                            && dst_ty
+                                == Ty::Ref {
+                                    mutability: Mutability::Shared,
+                                    pointee: Box::new(Ty::Slice {
+                                        elem: Box::new(Ty::Int(IntTy {
+                                            width: IntWidth::I8,
+                                            signed: false,
+                                        })),
+                                    }),
+                                } => {}
+                        (
+                            CoreCallOp::PtrCast { mutability },
+                            [Ty::RawPtr {
+                                mutability: arg_mut,
+                                pointee: arg_pt,
+                            }],
+                        ) if arg_mut == mutability
+                            && (arg_pt.is_sized() || matches!(&**arg_pt, Ty::Slice { .. }))
+                            && matches!(
+                                &dst_ty,
+                                Ty::RawPtr {
+                                    mutability: dst_mut,
+                                    pointee,
+                                } if dst_mut == mutability && pointee.is_sized()
+                            ) => {}
                         (
                             CoreCallOp::OptionIsSome { inner } | CoreCallOp::OptionIsNone { inner },
                             [Ty::Ref { pointee, .. }],
@@ -2766,6 +2832,8 @@ impl Body {
                         | CoreCallOp::MemReplace { ty }
                         | CoreCallOp::DefaultVal { ty }
                         | CoreCallOp::MemSizeOf { ty }
+                        | CoreCallOp::MemZeroed { ty }
+                        | CoreCallOp::MemSizeOfVal { pointee: ty }
                         | CoreCallOp::BoxNew { pointee: ty }
                         | CoreCallOp::ArrayEq { elem: ty, .. }
                         | CoreCallOp::SliceIndexRange { elem: ty, .. }
@@ -2814,6 +2882,12 @@ impl Body {
                         | CoreCallOp::UsizeUncheckedSub
                         | CoreCallOp::IntToLeBytes { .. }
                         | CoreCallOp::IntFromLeBytes { .. }
+                        | CoreCallOp::IntToBeBytes { .. }
+                        | CoreCallOp::IntFromBeBytes { .. }
+                        | CoreCallOp::IntToNeBytes { .. }
+                        | CoreCallOp::IntFromNeBytes { .. }
+                        | CoreCallOp::StrAsBytes
+                        | CoreCallOp::PtrCast { .. }
                         | CoreCallOp::VecLen
                         | CoreCallOp::VecPush
                         | CoreCallOp::VecResize

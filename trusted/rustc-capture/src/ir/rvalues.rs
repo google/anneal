@@ -486,9 +486,11 @@ pub(super) fn refuse_overflow_pair_pointee(pointee: &Ty, what: &str) -> Result<(
 /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_const_eval/src/interpret/cast.rs#L258-L312
 ///
 /// `PtrToPtr` matches `ptr_to_ptr` ("Thin or wide pointer that just has the
-/// ptr kind of target type changed"), admitting only raw-pointer sources
-/// with both pointees sized or both the same slice, and never a `*const T`
-/// to `*mut T` cast, mirroring `Trusted.MirSemantics.evalPtrToPtrCastV2`:
+/// ptr kind of target type changed" plus wide-to-thin metadata drop to a sized
+/// target), admitting only raw-pointer sources with both pointees sized, both
+/// the same slice, or a slice wide pointer cast to a sized pointee, and
+/// never a `*const T` to `*mut T` cast, mirroring
+/// `Trusted.MirSemantics.evalPtrToPtrCastV2`:
 /// Profile v2 models no aliasing rules, and that cast is how a body could
 /// write to an immutable binding. Reference sources stay
 /// refused: upstream says "reference-to-raw-ptr casts are translated into
@@ -544,6 +546,7 @@ pub(super) fn check_cast_types(kind: CastKind, src_ty: &Ty, cast_ty: &Ty, dst_ty
                 refuse_overflow_pair_pointee(pt, "PtrToPtr cast")
             }
             (Ty::Slice { elem: e1 }, Ty::Slice { elem: e2 }) if e1 == e2 => Ok(()),
+            (Ty::Slice { .. }, d) if d.is_sized() => Ok(()),
             (s, d) if s.is_sized() && d.is_sized() => Ok(()),
             _ => Err(format!(
                 "unsupported PtrToPtr cast from {src_ty:?} to {cast_ty:?}"

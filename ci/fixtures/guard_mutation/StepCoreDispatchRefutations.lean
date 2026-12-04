@@ -263,4 +263,69 @@ theorem positive_step_v2_get_unchecked_shared_input :
      | .error _ => False) :=
   ⟨trivial, trivial, trivial⟩
 
+/-- Guards `step_v2_core_ptr_cast_mutability` and
+`step_v2_core_ptr_cast_dst_mutability`: `execCoreCallOp (.ptrCast reqMut)`
+forbids `*const T -> *mut U` whether `reqMut` is `.shared` (mismatched
+destination) or `.mut` (mismatched argument). -/
+theorem refute_step_v2_core_ptr_cast_mutability :
+    execCoreCallOp MemoryState.empty (.ptrCast .shared)
+      [(.rawPtr .shared (.int .i32 false), .ptr ⟨some 1, 0, .isize⟩)]
+      (.rawPtr .mut (.int .i8 false)) = .error .unsupported ∧
+    execCoreCallOp MemoryState.empty (.ptrCast .mut)
+      [(.rawPtr .shared (.int .i32 false), .ptr ⟨some 1, 0, .isize⟩)]
+      (.rawPtr .mut (.int .i8 false)) = .error .unsupported :=
+  ⟨rfl, rfl⟩
+
+/-- Guards `step_v2_core_mem_zeroed_dst_ty`,
+`step_v2_core_mem_zeroed_unsupported_local_ty`,
+`step_v2_core_mem_zeroed_overflow_pair`,
+`step_v2_core_mem_zeroed_heap_handle`, and
+`step_v2_core_mem_zeroed_invalid_zero_unsupported`: `execCoreCallOp .memZeroed`
+rejects mismatched destination types, unsupported local types
+(`[*const u8; 2]`), overflow-pair tuples (`(u8, bool)`), heap-handle types
+(`Option<Box<u8>>`), and fieldless enums without a zero discriminant
+(`#[repr(u8)] enum E { A = 1, B = 2 }`) as `.unsupported`
+(not `.undefined`). -/
+theorem refute_step_v2_core_mem_zeroed_gates :
+    let nonZeroEnumTy : MirTy :=
+      .enum ⟨705, .i8, false, .scalar .i8 false, [1, 2]⟩
+    let overflowPairTy : MirTy :=
+      .tuple [.int .i8 false, .bool]
+    execCoreCallOp MemoryState.empty (.memZeroed (.int .i32 false)) []
+      (.int .i8 false) = .error .unsupported ∧
+    execCoreCallOp MemoryState.empty
+      (.memZeroed (.array (.rawPtr .shared (.int .i8 false)) 2)) []
+      (.array (.rawPtr .shared (.int .i8 false)) 2) = .error .unsupported ∧
+    execCoreCallOp MemoryState.empty (.memZeroed overflowPairTy) []
+      overflowPairTy = .error .unsupported ∧
+    execCoreCallOp MemoryState.empty
+      (.memZeroed (.option (.box (.int .i8 false)))) []
+      (.option (.box (.int .i8 false))) = .error .unsupported ∧
+    execCoreCallOp MemoryState.empty (.memZeroed nonZeroEnumTy) []
+      nonZeroEnumTy = .error .unsupported :=
+  ⟨rfl, rfl, rfl, rfl, rfl⟩
+
+/-- Guards `step_v2_core_mem_size_of_val_pointee_eq` and
+`step_v2_core_str_as_bytes_dst_ty`: `execCoreCallOp .memSizeOfVal` rejects a
+mismatched argument pointee type even over a valid 4-byte allocation, and
+`execCoreCallOp .strAsBytes` requires destination type `&[u8]`. -/
+theorem refute_step_v2_core_mem_size_of_val_and_str_as_bytes :
+    let mem4 : MemoryState := {
+      allocations := [{
+        allocId := 1
+        alignLog2 := 2
+        mutability := .shared
+        bytes := List.replicate 4 (.init 0 none)
+        live := true
+      }]
+      nextAllocId := 2
+    }
+    execCoreCallOp mem4 (.memSizeOfVal (.int .i32 false))
+      [(.ref .shared (.int .i8 false), .ptr ⟨some 1, 0, .isize⟩)]
+      (.int .isize false) = .error .unsupported ∧
+    execCoreCallOp sharedInit2Mem .strAsBytes
+      [(.ref .shared .str, .slicePtr ⟨some 1, 0, .isize⟩ 2)]
+      (.ref .shared .str) = .error .unsupported :=
+  ⟨rfl, rfl⟩
+
 end GuardMutation

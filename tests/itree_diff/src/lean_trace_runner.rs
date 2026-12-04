@@ -2366,7 +2366,8 @@ def describeUndefinedStepFault (prog : Program) (frame : FrameState) (mem : Memo
               | .sliceGetUncheckedRange | .sliceGetUncheckedIndex
               | .sliceIndexRange _ _ | .sliceIndexRangeFrom _ _
               | .sliceIsEmpty _ | .sliceSplitAt _ _ | .memReplace _
-              | .optionTake _ | .ptrAdd _ _ | .sliceLen | .arrayEq _ _
+              | .optionTake _ | .ptrAdd _ _ | .ptrCast _ | .sliceLen | .arrayEq _ _
+              | .memSizeOfVal _ | .strAsBytes
               | .vecWithCapacity _ | .vecLen | .vecPush | .vecResize | .vecExtendFromSlice
               | .vecIndex | .vecIndexMut | .vecDeref | .vecDerefMut | .vecReserve
               | .boxFromVec | .boxDeref | .boxDerefMut | .boxClone | .boxNew _
@@ -2380,9 +2381,12 @@ def describeUndefinedStepFault (prog : Program) (frame : FrameState) (mem : Memo
               | .numCountOnes _ _ | .numTrailingZeros _ _
               | .numNextPowerOfTwo _ _ | .numOverflowingAdd _ _
               | .numOverflowingSub _ _ | .numOverflowingMul _ _
-              | .cmpMin _ _ | .cmpMax _ _ | .memSizeOf _ | .optionIsSome _
+              | .cmpMin _ _ | .cmpMax _ _ | .memSizeOf _ | .memZeroed _
+              | .optionIsSome _
               | .optionIsNone _ | .optionUnwrap _ | .intToLeBytes _ _
-              | .intFromLeBytes _ _ | .tryBranchResult _ _ | .tryBranchOption _
+              | .intFromLeBytes _ _ | .intToBeBytes _ _ | .intFromBeBytes _ _
+              | .intToNeBytes _ _ | .intFromNeBytes _ _
+              | .tryBranchResult _ _ | .tryBranchOption _
               | .fromResidualResult _ _ | .fromResidualOption _
               | .panicAbort | .vecNew _
               | .defaultVal _ =>

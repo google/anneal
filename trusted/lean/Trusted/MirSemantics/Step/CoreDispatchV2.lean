@@ -96,6 +96,38 @@ noncomputable def byteArrayVals? : List Val → Option (List UInt8)
       none
   | _ => none
 
+/-- Execute `to_{le,be,ne}_bytes` against byte order `endian`. -/
+noncomputable def execIntToBytes (endian : TargetEndian) (w : IntWidth)
+    (s : Bool) (args : List (MirTy × Val)) (dstTy : MirTy) :
+    Except FaultKind Val :=
+  match args with
+  | [(.int argW argS, .scalar sv)] =>
+    if !IntWidth.beq w argW || !IntWidth.beq sv.width w ||
+        s != argS || sv.signed != s ||
+        !MirTy.beq dstTy (.array (.int .i8 false) w.byteSize) || !sv.wf then
+      .error .unsupported
+    else
+      let bytes := encodeUInt endian w.byteSize sv.bits.toNat
+      .ok (.array (bytes.map (fun b => .scalar ⟨.i8, false, BitVec.ofNat 128 b.toNat⟩)))
+  | _ => .error .unsupported
+
+/-- Execute `from_{le,be,ne}_bytes` against byte order `endian`. -/
+noncomputable def execIntFromBytes (endian : TargetEndian) (w : IntWidth)
+    (s : Bool) (args : List (MirTy × Val)) (dstTy : MirTy) :
+    Except FaultKind Val :=
+  match args with
+  | [(.array (.int .i8 false) len, .array vs)] =>
+    if !Nat.beq len w.byteSize || !Nat.beq vs.length w.byteSize ||
+        !MirTy.beq dstTy (.int w s) then
+      .error .unsupported
+    else
+      match byteArrayVals? vs with
+      | none => .error .unsupported
+      | some bs =>
+        let raw := decodeUInt endian bs
+        .ok (.scalar ⟨w, s, truncateBits w (BitVec.ofNat 128 raw)⟩)
+  | _ => .error .unsupported
+
 /-- Execute a closed-world `CoreCallOp` primitive in Profile v2 against memory
 `m`. Every argument and result is checked against the callee's `core`
 signature, and any mismatch is `.unsupported`.
@@ -128,14 +160,24 @@ signature, and any mismatch is `.unsupported`.
   >         rhs: $SelfT = rhs,
   >     ) => !lhs.overflowing_sub(rhs).1,
   > );"
-- `.intFromLeBytes`: reconstructs an integer from `[u8; size_of::<Self>()]`
-  via `natOfLeBytes`, matching
-  `library/core/src/num/{uint_macros.rs:4083-4085,int_macros.rs:3885-3887}`
+- `.intFromLeBytes`, `.intFromBeBytes`, `.intFromNeBytes`: reconstruct an
+  integer from `[u8; size_of::<Self>()]` via `decodeUInt`, matching
+  `library/core/src/num/uint_macros.rs:{4054-4056,4083-4085,4126-4129}` and
+  `library/core/src/num/int_macros.rs:{3856-3858,3885-3887,3928-3931}`
   (same pin):
 
   > "pub const fn from_le_bytes(bytes: [u8; size_of::<Self>()]) -> Self {
   >     Self::from_le(Self::from_ne_bytes(bytes))
   > }"
+  > "pub const fn from_be_bytes(bytes: [u8; size_of::<Self>()]) -> Self {
+  >     Self::from_be(Self::from_ne_bytes(bytes))
+  > }"
+  > "pub const fn from_ne_bytes(bytes: [u8; size_of::<Self>()]) -> Self {
+  >     unsafe { mem::transmute(bytes) }
+  > }"
+- `.intToLeBytes`, `.intToBeBytes`, `.intToNeBytes`: convert an integer to
+  `[u8; size_of::<Self>()]` in little-endian, big-endian, or
+  `profileV2TargetEndian` native byte order (`encodeUInt`).
 - `.memSizeOf`: returns `lay.size` from `layoutOfTyV2 ty` for sized Profile v2
   types, matching `library/core/src/mem/mod.rs:373-375` (same pin). A size of
   `isize::MAX + 1` bytes or more, which `rustc`'s layout computation rejects,
@@ -144,6 +186,51 @@ signature, and any mismatch is `.unsupported`.
   > "pub const fn size_of<T>() -> usize {
   >     <T as SizedTypeProperties>::SIZE
   > }"
+- `.memZeroed`: decodes `zeroLay.size` zero bytes
+  (`List.replicate zeroLay.size 0`) via `decodeValV2 profileV2TargetEndian ty`
+  for sized, non-heap-handle Profile v2 types. When all-zero bytes are valid
+  for `ty`, this produces the zeroed value matching
+  `library/core/src/mem/mod.rs:710-716` (same pin):
+
+  > "pub const unsafe fn zeroed<T>() -> T {
+  >     unsafe {
+  >         intrinsics::assert_zero_valid::<T>();
+  >         MaybeUninit::zeroed().assume_init()
+  >     }
+  > }"
+
+  For types where all-zero bytes are invalid (such as `&T`, `!`, or enums
+  without a zero discriminant), `rustc` either aborts via `panic_nounwind`
+  (`assert_zero_valid`) or, where the default lax init check does not inspect
+  composite elements (such as arrays of such enums), exhibits UB. Anneal
+  intentionally fails closed with `.unsupported` whenever decoding/validating
+  all-zero bytes fails (or when layout/handle checks fail), so it neither
+  treats a defined abort as `.undefined` nor claims to model that UB.
+- `.memSizeOfVal`: validates the input `&pointee` reference (`refValidInMem`)
+  and returns `lay.size` for sized Profile v2 pointees, byte length `len` for
+  unsized `str`, or `len * elemLay.size` for unsized `[T]` (over sized-no-ref
+  or owned-data elements whose layout matches `rustc`), failing closed with
+  `.unsupported` when the byte size reaches `isizeMaxBytes`, matching
+  `library/core/src/mem/mod.rs:401-404` (same pin):
+
+  > "pub const fn size_of_val<T: ?Sized>(val: &T) -> usize {
+  >     unsafe { intrinsics::size_of_val(val) }
+  > }"
+- `.strAsBytes`: validates `&str` (`refValidInMem m .shared .str ...`) and
+  returns the identical `.slicePtr p len` at `&[u8]`, matching
+  `library/core/src/str/mod.rs:498-501` (same pin):
+
+  > "pub const fn as_bytes(&self) -> &[u8] {
+  >     unsafe { mem::transmute(self) }
+  > }"
+- `.ptrCast`: preserves raw pointer address and provenance across thin-to-thin
+  and wide-to-thin (dropping slice metadata) `*const T -> *const U`
+  (`.shared`) or `*mut T -> *mut U` (`.mut`) casts to a sized pointee `U`
+  without dereferencing, matching `library/core/src/ptr/const_ptr.rs:48-50`
+  and `library/core/src/ptr/mut_ptr.rs:31-33` (same pin):
+
+  > "pub const fn cast<U>(self) -> *const U { self as _ }"
+  > "pub const fn cast<U>(self) -> *mut U { self as _ }"
 
 A failed `core` precondition faults with `.undefined` instead of panicking,
 so no call unwinds (see `UnwindAction`). -/
@@ -250,24 +337,14 @@ noncomputable def execCoreCallOp (m : MemoryState) (op : CoreCallOp)
     else
       let diff := lSv.bits.toNat - rSv.bits.toNat
       .ok (.scalar ⟨.isize, false, truncateBits .isize (BitVec.ofNat 128 diff)⟩)
-  | .intToLeBytes w s, [(.int argW argS, .scalar sv)] =>
-    if !IntWidth.beq w argW || !IntWidth.beq sv.width w ||
-        s != argS || sv.signed != s ||
-        !MirTy.beq dstTy (.array (.int .i8 false) w.byteSize) || !sv.wf then
-      .error .unsupported
-    else
-      let bytes := leBytesOfNat w.byteSize sv.bits.toNat
-      .ok (.array (bytes.map (fun b => .scalar ⟨.i8, false, BitVec.ofNat 128 b.toNat⟩)))
-  | .intFromLeBytes w s, [(.array (.int .i8 false) len, .array vs)] =>
-    if !Nat.beq len w.byteSize || !Nat.beq vs.length w.byteSize ||
-        !MirTy.beq dstTy (.int w s) then
-      .error .unsupported
-    else
-      match byteArrayVals? vs with
-      | none => .error .unsupported
-      | some bs =>
-        let raw := natOfLeBytes bs
-        .ok (.scalar ⟨w, s, truncateBits w (BitVec.ofNat 128 raw)⟩)
+  | .intToLeBytes w s, args => execIntToBytes .little w s args dstTy
+  | .intFromLeBytes w s, args => execIntFromBytes .little w s args dstTy
+  | .intToBeBytes w s, args => execIntToBytes .big w s args dstTy
+  | .intFromBeBytes w s, args => execIntFromBytes .big w s args dstTy
+  | .intToNeBytes w s, args =>
+    execIntToBytes profileV2TargetEndian w s args dstTy
+  | .intFromNeBytes w s, args =>
+    execIntFromBytes profileV2TargetEndian w s args dstTy
   | .memSizeOf ty, [] =>
     if !MirTy.beq dstTy (.int .isize false) || isUnsizedTy ty ||
         !isSupportedV2LocalTy ty then
@@ -333,6 +410,83 @@ noncomputable def execCoreCallOp (m : MemoryState) (op : CoreCallOp)
           match arrayValEqV2 ty v1 v2 with
           | .ok b => .ok (.bool !b)
           | .error k => .error k
+  | .memZeroed ty, [] =>
+    -- `isOverflowPairTy ty` is load-bearing: `layoutOfTyV2` inherits
+    -- `layoutOfTy`'s `some (overflowPairLayout w)` for overflow-pair tuples
+    -- `.tuple [.int w _, .bool]`, and `decodeValV2` delegates to `decodeVal`,
+    -- which decodes all-zero bytes to a valid overflow pair. That unverified
+    -- fixed layout must not be exposed to byte-level memory ops (see
+    -- `isSupportedV2LocalTy` in `Enum.lean`).
+    if !MirTy.beq dstTy ty || isUnsizedTy ty ||
+        !isSupportedV2LocalTy ty || isOverflowPairTy ty ||
+        tyHasHeapHandleV2 ty then
+      .error .unsupported
+    else
+      match layoutOfTyV2 ty with
+      | none => .error .unsupported
+      | some zeroLay =>
+        -- Defense-in-depth against layouts `>= isize::MAX + 1` (rejected by
+        -- `rustc`), preventing an unbounded `List.replicate` in the kernel.
+        if !Nat.blt zeroLay.size isizeMaxBytes then
+          .error .unsupported
+        else
+          match decodeValV2 profileV2TargetEndian ty
+              (List.replicate zeroLay.size (AllocByte.init 0 none)) with
+          | .error _ => .error .unsupported
+          | .ok none => .error .unsupported
+          | .ok (some v) =>
+            if !checkValV2 v ty || !refsValidInMem m ty v then
+              .error .unsupported
+            else
+              .ok v
+  | .memSizeOfVal pointee, [(.ref .shared argPt, argVal)] =>
+    if !MirTy.beq dstTy (.int .isize false) || !MirTy.beq pointee argPt then
+      .error .unsupported
+    else
+      match refValidInMem m .shared pointee argVal with
+      | .error k => .error k
+      | .ok () =>
+        let sizeBytes? : Option Nat :=
+          match pointee, argVal with
+          | .str, .slicePtr _ len => some len.toNat
+          | .slice elem, .slicePtr _ len =>
+            match layoutOfTyV2 elem with
+            | some elemLay => some (len.toNat * elemLay.size)
+            | none => none
+          | _, .ptr _ =>
+            if isUnsizedTy pointee then none
+            else (layoutOfTyV2 pointee).map LayoutData.size
+          | _, _ => none
+        match sizeBytes? with
+        | none => .error .unsupported
+        | some sz =>
+          -- Defense-in-depth: `refValidInMem` already bounds `sz` by the
+          -- finite allocation's byte length.
+          if !Nat.blt sz isizeMaxBytes then
+            .error .unsupported
+          else
+            .ok (.scalar ⟨.isize, false,
+              truncateBits .isize (BitVec.ofNat 128 sz)⟩)
+  | .strAsBytes, [(.ref .shared .str, .slicePtr p len)] =>
+    if !MirTy.beq dstTy (.ref .shared (.slice (.int .i8 false))) then
+      .error .unsupported
+    else
+      match refValidInMem m .shared .str (.slicePtr p len) with
+      | .error k => .error k
+      | .ok () => .ok (.slicePtr p len)
+  | .ptrCast reqMut, [(.rawPtr argMut argPt, argVal)] =>
+    match dstTy with
+    | .rawPtr dstMut dstPt =>
+      if !Mutability.beq reqMut argMut || !Mutability.beq reqMut dstMut ||
+          isUnsizedTy dstPt then
+        .error .unsupported
+      else
+        match argPt, argVal with
+        | .slice _, .slicePtr p _ => .ok (.ptr p)
+        | _, .ptr p =>
+          if isUnsizedTy argPt then .error .unsupported else .ok (.ptr p)
+        | _, _ => .error .unsupported
+    | _ => .error .unsupported
   | _, _ => .error .unsupported
 
 /-- Execute any `CoreCallOp` in Profile v2, threading updated `MemoryState`
@@ -349,6 +503,9 @@ noncomputable def execCoreCallWithMemOutcome (m : MemoryState)
   match op with
   | .sliceLen | .sliceGetUncheckedRangeTo | .sliceGetUncheckedRangeFrom
   | .sliceGetUncheckedRange | .sliceGetUncheckedIndex | .ptrAdd _ _
+  | .intToBeBytes _ _ | .intFromBeBytes _ _ | .intToNeBytes _ _
+  | .intFromNeBytes _ _ | .memZeroed _ | .memSizeOfVal _ | .strAsBytes
+  | .ptrCast _
   | .usizeUncheckedSub | .intToLeBytes _ _ | .intFromLeBytes _ _ | .memSizeOf _
   | .arrayEq _ _
   | .partialEqNe _ =>

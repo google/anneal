@@ -164,6 +164,16 @@ pub enum CoreCallOp {
     MemSizeOf {
         ty: Ty,
     },
+    MemZeroed {
+        ty: Ty,
+    },
+    MemSizeOfVal {
+        pointee: Ty,
+    },
+    StrAsBytes,
+    PtrCast {
+        mutability: Mutability,
+    },
     OptionIsSome {
         inner: Ty,
     },
@@ -217,6 +227,10 @@ pub enum CoreCallOp {
     UsizeUncheckedSub,
     IntToLeBytes { int_ty: IntTy },
     IntFromLeBytes { int_ty: IntTy },
+    IntToBeBytes { int_ty: IntTy },
+    IntFromBeBytes { int_ty: IntTy },
+    IntToNeBytes { int_ty: IntTy },
+    IntFromNeBytes { int_ty: IntTy },
     ArrayEq { elem: Ty, len: usize },
     VecNew { elem: Ty },
     VecWithCapacity { elem: Ty },
@@ -466,6 +480,7 @@ impl Terminator {
             Self::CoreCall { op, args, dst, .. } => {
                 let op_nodes = match op {
                     CoreCallOp::PtrAdd { pointee, .. }
+                    | CoreCallOp::MemSizeOfVal { pointee }
                     | CoreCallOp::BoxNew { pointee } => 1 + pointee.ast_nodes(),
                     CoreCallOp::SliceIndexRange { elem, .. }
                     | CoreCallOp::SliceIndexRangeFrom { elem, .. }
@@ -476,6 +491,7 @@ impl Terminator {
                     | CoreCallOp::VecWithCapacity { elem } => 1 + elem.ast_nodes(),
                     CoreCallOp::MemReplace { ty }
                     | CoreCallOp::MemSizeOf { ty }
+                    | CoreCallOp::MemZeroed { ty }
                     | CoreCallOp::PartialEqNe { ty }
                     | CoreCallOp::DefaultVal { ty }
                     | CoreCallOp::ScalarClone { ty } => 1 + ty.ast_nodes(),
@@ -516,6 +532,12 @@ impl Terminator {
                     | CoreCallOp::UsizeUncheckedSub
                     | CoreCallOp::IntToLeBytes { .. }
                     | CoreCallOp::IntFromLeBytes { .. }
+                    | CoreCallOp::IntToBeBytes { .. }
+                    | CoreCallOp::IntFromBeBytes { .. }
+                    | CoreCallOp::IntToNeBytes { .. }
+                    | CoreCallOp::IntFromNeBytes { .. }
+                    | CoreCallOp::StrAsBytes
+                    | CoreCallOp::PtrCast { .. }
                     | CoreCallOp::PanicAbort
                     | CoreCallOp::VecLen
                     | CoreCallOp::VecPush

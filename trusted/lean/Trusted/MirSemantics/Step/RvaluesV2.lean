@@ -136,11 +136,15 @@ target have the same size
 >     // changed.
 >     return interp_ok(ImmTy::from_immediate(**src, cast_to));"
 
-Profile v2 supports thin-to-thin casts, and wide `[E]`-to-`[E]` casts with
-the same element type. Both preserve the address, provenance, and length.
-Dropping the metadata (wide to thin, `cast.rs:201-207`) fails closed with
-`.unsupported`. Only raw-pointer sources are accepted, because MIR never
-expresses a reference-to-raw conversion as a cast (see `CastKind.ptrToPtr`).
+Profile v2 supports thin-to-thin casts, wide `[E]`-to-`[E]` casts with
+the same element type (preserving address, provenance, and length), and
+wide-to-thin casts from `*const/*mut [T]` to a sized pointee `U` (dropping
+slice metadata and returning the thin pointer with the same address and
+provenance, matching `cast.rs:201-207`, `rust-lang/rust`
+`f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`). Casting to an unsized target
+with mismatched metadata fails closed with `.unsupported`. Only raw-pointer
+sources are accepted, because MIR never expresses a reference-to-raw
+conversion as a cast (see `CastKind.ptrToPtr`).
 
 A `*const T` to `*mut T` cast also fails closed with `.unsupported`. Profile
 v2 models no aliasing rules, and `allocateStack` makes every local's
@@ -179,7 +183,8 @@ noncomputable def evalPtrToPtrCastV2 (srcTy : MirTy) (srcVal : Val)
             .ok (.slicePtr p len)
           else
             .error .unsupported
-        | _ => .error .unsupported
+        | _ =>
+          if isUnsizedTy castPt then .error .unsupported else .ok (.ptr p)
       | _, _ => .error .unsupported
   | _ => .error .unsupported
 

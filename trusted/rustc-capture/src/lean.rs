@@ -797,6 +797,17 @@ fn core_call_op(tys: &TyDefs, op: &CoreCallOp, indent: usize) -> String {
         CoreCallOp::MemSizeOf { ty } => {
             format!("(Trusted.MirAst.CoreCallOp.memSizeOf {})", ty_at(tys, ty, indent))
         }
+        CoreCallOp::MemZeroed { ty } => {
+            format!("(Trusted.MirAst.CoreCallOp.memZeroed {})", ty_at(tys, ty, indent))
+        }
+        CoreCallOp::MemSizeOfVal { pointee } => {
+            format!("(Trusted.MirAst.CoreCallOp.memSizeOfVal {})", ty_at(tys, pointee, indent))
+        }
+        CoreCallOp::StrAsBytes => "Trusted.MirAst.CoreCallOp.strAsBytes".into(),
+        CoreCallOp::PtrCast { mutability } => format!(
+            "(Trusted.MirAst.CoreCallOp.ptrCast Trusted.MirAst.Mutability.{})",
+            mutability.lean_name()
+        ),
         CoreCallOp::OptionIsSome { inner } => {
             format!("(Trusted.MirAst.CoreCallOp.optionIsSome {})", ty_at(tys, inner, indent))
         }
@@ -847,6 +858,26 @@ fn core_call_op(tys: &TyDefs, op: &CoreCallOp, indent: usize) -> String {
         ),
         CoreCallOp::IntFromLeBytes { int_ty } => format!(
             "(Trusted.MirAst.CoreCallOp.intFromLeBytes Trusted.MirAst.IntWidth.{} {})",
+            int_ty.width.lean_name(),
+            int_ty.signed
+        ),
+        CoreCallOp::IntToBeBytes { int_ty } => format!(
+            "(Trusted.MirAst.CoreCallOp.intToBeBytes Trusted.MirAst.IntWidth.{} {})",
+            int_ty.width.lean_name(),
+            int_ty.signed
+        ),
+        CoreCallOp::IntFromBeBytes { int_ty } => format!(
+            "(Trusted.MirAst.CoreCallOp.intFromBeBytes Trusted.MirAst.IntWidth.{} {})",
+            int_ty.width.lean_name(),
+            int_ty.signed
+        ),
+        CoreCallOp::IntToNeBytes { int_ty } => format!(
+            "(Trusted.MirAst.CoreCallOp.intToNeBytes Trusted.MirAst.IntWidth.{} {})",
+            int_ty.width.lean_name(),
+            int_ty.signed
+        ),
+        CoreCallOp::IntFromNeBytes { int_ty } => format!(
+            "(Trusted.MirAst.CoreCallOp.intFromNeBytes Trusted.MirAst.IntWidth.{} {})",
             int_ty.width.lean_name(),
             int_ty.signed
         ),

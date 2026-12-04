@@ -142,13 +142,13 @@ needs_wf_helper = false
 guard_id = "step_v2_int_from_le_bytes_array_len"
 target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
 target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
-description = "execCoreCallOp .intFromLeBytes requires the byte array length to equal w.byteSize"
+description = "execIntFromBytes (used by .intFrom{Le,Be,Ne}Bytes) requires the byte array length to equal w.byteSize"
 anchor = '''
-  | .intFromLeBytes w s, [(.array (.int .i8 false) len, .array vs)] =>
+  | [(.array (.int .i8 false) len, .array vs)] =>
     if !Nat.beq len w.byteSize || !Nat.beq vs.length w.byteSize ||
         !MirTy.beq dstTy (.int w s) then'''
 replacement = '''
-  | .intFromLeBytes w s, [(.array (.int .i8 false) len, .array vs)] =>
+  | [(.array (.int .i8 false) len, .array vs)] =>
     if false ||
         !MirTy.beq dstTy (.int w s) then'''
 fixture_module = "StepCoreDispatchRefutations"
@@ -310,5 +310,161 @@ replacement = '''
       .error .undefined'''
 fixture_module = "StepCoreDispatchRefutations"
 theorem_name = "refute_step_v2_usize_unchecked_sub_underflow"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_core_ptr_cast_mutability"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "execCoreCallOp .ptrCast requires argument raw-pointer mutability to match reqMut (preventing *const T -> *mut U)"
+anchor = '''
+      if !Mutability.beq reqMut argMut || !Mutability.beq reqMut dstMut ||
+          isUnsizedTy dstPt then'''
+replacement = '''
+      if false || !Mutability.beq reqMut dstMut ||
+          isUnsizedTy dstPt then'''
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_step_v2_core_ptr_cast_mutability"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_core_ptr_cast_dst_mutability"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "execCoreCallOp .ptrCast requires destination raw-pointer mutability to match reqMut (preventing *const T -> *mut U)"
+anchor = '''
+      if !Mutability.beq reqMut argMut || !Mutability.beq reqMut dstMut ||
+          isUnsizedTy dstPt then'''
+replacement = '''
+      if !Mutability.beq reqMut argMut || false ||
+          isUnsizedTy dstPt then'''
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_step_v2_core_ptr_cast_mutability"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_core_mem_zeroed_dst_ty"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "execCoreCallOp .memZeroed requires dstTy to equal ty"
+anchor = '''
+    if !MirTy.beq dstTy ty || isUnsizedTy ty ||
+        !isSupportedV2LocalTy ty || isOverflowPairTy ty ||
+        tyHasHeapHandleV2 ty then'''
+replacement = '''
+    if false || isUnsizedTy ty ||
+        !isSupportedV2LocalTy ty || isOverflowPairTy ty ||
+        tyHasHeapHandleV2 ty then'''
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_step_v2_core_mem_zeroed_gates"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_core_mem_zeroed_unsupported_local_ty"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "execCoreCallOp .memZeroed enforces isSupportedV2LocalTy"
+anchor = '''
+    if !MirTy.beq dstTy ty || isUnsizedTy ty ||
+        !isSupportedV2LocalTy ty || isOverflowPairTy ty ||
+        tyHasHeapHandleV2 ty then'''
+replacement = '''
+    if !MirTy.beq dstTy ty || isUnsizedTy ty ||
+        false || isOverflowPairTy ty ||
+        tyHasHeapHandleV2 ty then'''
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_step_v2_core_mem_zeroed_gates"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_core_mem_zeroed_overflow_pair"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "execCoreCallOp .memZeroed rejects overflow-pair tuples via isOverflowPairTy"
+anchor = '''
+    if !MirTy.beq dstTy ty || isUnsizedTy ty ||
+        !isSupportedV2LocalTy ty || isOverflowPairTy ty ||
+        tyHasHeapHandleV2 ty then'''
+replacement = '''
+    if !MirTy.beq dstTy ty || isUnsizedTy ty ||
+        !isSupportedV2LocalTy ty || false ||
+        tyHasHeapHandleV2 ty then'''
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_step_v2_core_mem_zeroed_gates"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_core_mem_zeroed_heap_handle"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "execCoreCallOp .memZeroed rejects heap-handle types via tyHasHeapHandleV2"
+anchor = '''
+    if !MirTy.beq dstTy ty || isUnsizedTy ty ||
+        !isSupportedV2LocalTy ty || isOverflowPairTy ty ||
+        tyHasHeapHandleV2 ty then'''
+replacement = '''
+    if !MirTy.beq dstTy ty || isUnsizedTy ty ||
+        !isSupportedV2LocalTy ty || isOverflowPairTy ty ||
+        false then'''
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_step_v2_core_mem_zeroed_gates"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_core_mem_size_of_val_pointee_eq"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "execCoreCallOp .memSizeOfVal requires argument pointee type to match pointee"
+anchor = '''
+  | .memSizeOfVal pointee, [(.ref .shared argPt, argVal)] =>
+    if !MirTy.beq dstTy (.int .isize false) || !MirTy.beq pointee argPt then'''
+replacement = '''
+  | .memSizeOfVal pointee, [(.ref .shared argPt, argVal)] =>
+    if !MirTy.beq dstTy (.int .isize false) || false then'''
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_step_v2_core_mem_size_of_val_and_str_as_bytes"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_core_str_as_bytes_dst_ty"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "execCoreCallOp .strAsBytes requires dstTy to be &[u8]"
+anchor = '''
+  | .strAsBytes, [(.ref .shared .str, .slicePtr p len)] =>
+    if !MirTy.beq dstTy (.ref .shared (.slice (.int .i8 false))) then'''
+replacement = '''
+  | .strAsBytes, [(.ref .shared .str, .slicePtr p len)] =>
+    if false then'''
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_step_v2_core_mem_size_of_val_and_str_as_bytes"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_core_mem_zeroed_invalid_zero_unsupported"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "execCoreCallOp .memZeroed maps decodeValV2 errors (e.g. non-zero enum discriminant) to .unsupported rather than .undefined"
+anchor = '''
+          match decodeValV2 profileV2TargetEndian ty
+              (List.replicate zeroLay.size (AllocByte.init 0 none)) with
+          | .error _ => .error .unsupported
+          | .ok none => .error .unsupported'''
+replacement = '''
+          match decodeValV2 profileV2TargetEndian ty
+              (List.replicate zeroLay.size (AllocByte.init 0 none)) with
+          | .error k => .error k
+          | .ok none => .error .unsupported'''
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_step_v2_core_mem_zeroed_gates"
 sanity_module = "StepCoreDispatchSanity"
 needs_wf_helper = false

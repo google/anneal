@@ -504,12 +504,13 @@ mutual
   /-- Return `true` when `ty` is a fixed-size data type (without nested
   references or raw pointers) whose memory layout and byte representation are
   modeled in Profile v2: Profile v1 scalar types other than overflow pairs,
-  admitted fieldless enums, fixed-size arrays, and structs whose fields are
-  all data types. (A struct must also have a valid layout, `layoutOfArrayV2`,
-  before any memory access at its type.) -/
+  admitted fieldless enums, fixed-size arrays, structs, and payload enums whose
+  fields/variants are all data types. (A struct or payload enum must also have a
+  valid layout, `layoutOfTyV2`, before any memory access at its type.) -/
   noncomputable def isSupportedV2DataTy : MirTy → Bool
     | .array elem _ => isSupportedV2DataTy elem
     | .struct_ _ fs => isSupportedV2DataTyList fs
+    | .adtEnum _ vs => isSupportedV2DataTyList vs
     | ty => !isOverflowPairTy ty && isSupportedScalarOrUnitTy ty
 
   noncomputable def isSupportedV2DataTyList : List MirTy → Bool

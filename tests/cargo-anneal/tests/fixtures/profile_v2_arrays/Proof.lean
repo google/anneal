@@ -314,7 +314,7 @@ private theorem pack_le_rev_correct (q : Query)
             dsimp only [evalArgOperandsV2, argValues,
               execCoreCallOpWithMemOutcome, execAllocCoreCallOutcome,
               execAllocCoreCallInfallible, execCoreCallWithMemOutcome,
-              execCoreCallOp, leBytesOfNat]
+              execCoreCallOp, execIntToBytes, encodeUInt, leBytesOfNat]
             rw [ite_bool_false]; rotate_left; (dsimp only [IntWidth.byteSize]; rw [hWf]; decide)
             dsimp only [IntWidth.byteSize, List.map]
             have hLe2 : List.map (fun b : UInt8 => Val.scalar ⟨.i8, false, BitVec.ofNat 128 b.toNat⟩)

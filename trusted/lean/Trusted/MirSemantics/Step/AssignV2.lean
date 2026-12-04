@@ -585,10 +585,21 @@ mutual
     -- claim the immediate-copy path. A `Vec` handle (pointer, capacity,
     -- length) has three scalars and is therefore `BackendRepr::Memory`.
     -- Structs (recursive or not) and payload enums, whose field order, tag,
-    -- and padding come from `rustc`'s layout, are classified the same
-    -- conservative way. An inline back edge has no layout.
-    | .option _ | .vec _ | .struct_ _ _ | .recAdt _ _ | .recSelf _
-    | .adtEnum _ _ | .slice _
+    -- and padding come from `rustc`'s layout, are classified as `.zst` only
+    -- when `layoutOfArrayV2` validates a zero-sized layout (`size = 0`, e.g.
+    -- ZST structs/single-variant enums whose copy transfers no bytes) and
+    -- `.memoryCopy` otherwise. An inline back edge has no layout.
+    | .struct_ l fs =>
+      match layoutOfArrayV2 (.struct_ l fs) with
+      | some lay =>
+        if Nat.beq lay.size 0 then .zst lay.alignLog2 else .memoryCopy
+      | none => .memoryCopy
+    | .adtEnum l vs =>
+      match layoutOfArrayV2 (.adtEnum l vs) with
+      | some lay =>
+        if Nat.beq lay.size 0 then .zst lay.alignLog2 else .memoryCopy
+      | none => .memoryCopy
+    | .option _ | .vec _ | .recAdt _ _ | .recSelf _ | .slice _
     | .str | .rangeTo _ | .rangeFrom _ | .range _ | .unsupported => .memoryCopy
 
   noncomputable def copyReprOfTupleFieldsV2 :

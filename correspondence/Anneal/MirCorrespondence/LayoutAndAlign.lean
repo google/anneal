@@ -3022,8 +3022,9 @@ theorem execCoreCallOp_ptrAdd_spec (m : MirSemantics.MemoryState)
                 MirTy.eq_of_beq h_d, rfl, lay, p', rfl, h_pa, h_v.symm⟩
 
 /-- `evalPtrToPtrCastV2` accepts only raw-pointer inputs, forbids const-to-mut
-and wide-to-thin pointer casts, rejects unsized thin pointees, and requires
-identical slice element types on wide casts. -/
+casts, rejects unsized thin pointees, requires identical slice element types on
+wide-to-wide casts, and drops slice metadata only when the destination pointee
+is sized. -/
 theorem evalPtrToPtrCastV2_rejects_unsized_thin_and_preserves_shape
     (srcTy : MirTy) (srcVal : Val) (castMut : MirAst.Mutability)
     (castPt : MirTy) (res : Val)
@@ -3040,7 +3041,13 @@ theorem evalPtrToPtrCastV2_rejects_unsized_thin_and_preserves_shape
       castPt = .slice elem ∧
       srcVal = .slicePtr p len ∧
       (srcMut = .shared → castMut = .shared) ∧
-      res = .slicePtr p len) := by
+      res = .slicePtr p len) ∨
+    (∃ srcMut elem p len,
+      srcTy = .rawPtr srcMut (.slice elem) ∧
+      srcVal = .slicePtr p len ∧
+      (srcMut = .shared → castMut = .shared) ∧
+      isUnsizedTy castPt = false ∧
+      res = .ptr p) := by
   dsimp only [evalPtrToPtrCastV2] at h_c
   cases srcTy with
   | rawPtr srcMut srcPt =>
@@ -3082,10 +3089,15 @@ theorem evalPtrToPtrCastV2_rejects_unsized_thin_and_preserves_shape
             | true =>
               rw [h_el] at h_c
               injection h_c with h_r
-              exact Or.inr ⟨srcMut, srcElem, p, len, rfl,
+              exact Or.inr (Or.inl ⟨srcMut, srcElem, p, len, rfl,
                 congrArg MirTy.slice (MirTy.eq_of_beq h_el).symm,
-                rfl, h_mut, h_r.symm⟩
-          | _ => dsimp only at h_c; cases h_c
+                rfl, h_mut, h_r.symm⟩)
+          | str => dsimp only [isUnsizedTy] at h_c; cases h_c
+          | _ =>
+            dsimp only [isUnsizedTy] at h_c
+            injection h_c with h_r
+            exact Or.inr (Or.inr
+              ⟨srcMut, srcElem, p, len, rfl, rfl, h_mut, rfl, h_r.symm⟩)
         | _ => dsimp only at h_c; cases h_c
       | _ => dsimp only at h_c; cases h_c
   | _ => dsimp only [isConstRawPtrTy] at h_c; cases h_c

@@ -116,7 +116,7 @@ anneal/
 ├── .config/
 │   └── nextest.toml                   # Process-per-test profiles, slow-timeouts, heavy-lean slots
 ├── ci/
-│   ├── check_guard_mutation.py        # Lean TCB, auditor, & rustc-capture guard mutation runner (935 guards)
+│   ├── check_guard_mutation.py        # Lean TCB, auditor, & rustc-capture guard mutation runner (944 guards)
 │   ├── check_minirust_pin.py          # MiniRust pin, Lean hygiene & SpecAnchor CI check (+ manual --check-axioms)
 │   ├── perf_tracking.py               # Telemetry collector, validator, & Tier A/B regression gate
 │   ├── perf_budgets.json              # Tier A time, RSS, 3-part .olean*, binary, & unit budgets
