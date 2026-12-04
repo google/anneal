@@ -8245,9 +8245,9 @@ fn profile_v2_refuses_unsupported_structs_and_calls() {
             "unsupported type",
         ),
         (
-            "lifetime-struct",
-            "pub struct R<'a>(pub &'a u8);\npub fn selected(r: R<'_>) -> u8 { *r.0 }\n",
-            "unsupported type",
+            "nested-ref-struct",
+            "pub struct R<'a>(pub &'a &'a u8);\npub fn selected(r: R<'_>) -> u8 { **r.0 }\n",
+            "unsupported type: R",
         ),
         (
             "packed-struct",
@@ -8256,9 +8256,9 @@ fn profile_v2_refuses_unsupported_structs_and_calls() {
             "packed",
         ),
         (
-            "raw-pointer-field",
-            "pub struct P(pub *const u8);\npub fn selected(p: P) -> usize { p.0 as usize }\n",
-            "outside the Profile v2 data fragment",
+            "unsafecell-struct",
+            "pub struct C(pub core::cell::UnsafeCell<u8>);\npub fn selected(c: C) -> u8 { 0 }\n",
+            "interior-mutable",
         ),
     ] {
         let fixture = Capture::new(source.as_bytes());
@@ -8266,9 +8266,14 @@ fn profile_v2_refuses_unsupported_structs_and_calls() {
         assert_eq!(output.status.code(), Some(1), "{name}: {output:?}");
         let failure = status(&output);
         assert_eq!(failure["status"], "unsupported", "{name}: {failure}");
+        let reason = failure["unsupported"]
+            .as_array()
+            .and_then(|arr| arr.first())
+            .and_then(|entry| entry["reason"].as_str())
+            .unwrap_or("");
         assert!(
-            failure.to_string().contains(expected),
-            "{name}: expected {expected:?}, got {failure}"
+            reason.contains(expected),
+            "{name}: expected unsupported[0].reason containing {expected:?}, got {failure}"
         );
         fixture.assert_no_capture_artifacts();
     }
@@ -8310,7 +8315,9 @@ fn profile_v2_refuses_recursive_structs_without_overflow() {
         let failure = status(&output);
         assert_eq!(failure["status"], "unsupported", "{name}: {failure}");
         assert!(
-            failure.to_string().contains("outside the Profile v2 data fragment"),
+            failure.to_string().contains("outside the Profile v2 data fragment")
+                || failure.to_string().contains("outside the Profile v2 owned data fragment")
+                || failure.to_string().contains("recursive struct"),
             "{name}: {failure}"
         );
         selected.assert_no_capture_artifacts();
@@ -15408,15 +15415,15 @@ pub fn portable(x: u32) -> u32 { x }
             &["GlobalAsm"],
         ),
         (
-            "extern_c_stub_rejected_until_body_abi",
+            "unwinding_extern_c_stub_rejected",
             br#"#![no_std]
-unsafe extern "C" {
+unsafe extern "C-unwind" {
     pub fn c_helper(x: u32) -> u32;
 }
 pub fn portable(x: u32) -> u32 { x }
 "#,
             &["--scope=crate", "--assume-stub=c_helper"],
-            &["Rust ABI", "per-body ABIs"],
+            &["unsupported", "ABI"],
         ),
         (
             "unsafe_signature_anon_const_on_stub_rejected",
@@ -18756,4 +18763,332 @@ pub fn selected(x: usize, y: i32, p: LayoutPair) -> (usize, bool, i32) {
         "{failure}"
     );
     bad_fixture.assert_no_capture_artifacts();
+}
+
+#[test]
+fn profile_v2_captures_raw_ptr_and_slice_ptr_core_calls() {
+    let raw_ptr_src = br#"#![no_std]
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct Pair {
+    pub tag: u8,
+    pub val: u32,
+}
+
+pub unsafe fn ptr_guards_and_unaligned(
+    p: *const Pair,
+    out: *mut Pair,
+    raw_u8: *const u8,
+    dst_u8: *mut u8,
+    count: usize,
+) -> bool {
+    if p.is_null() || out.is_null() || !p.is_aligned() {
+        return false;
+    }
+    let loaded = unsafe { core::ptr::read_unaligned(p) };
+    unsafe { core::ptr::write_unaligned(out, loaded) };
+    unsafe { core::ptr::copy_nonoverlapping(raw_u8, dst_u8, count) };
+    true
+}
+
+pub unsafe fn copy_to_from_variants(src: *mut u32, dst: *mut u32, ro: *const u32, n: usize) {
+    unsafe { src.copy_to_nonoverlapping(dst, n) };
+    unsafe { dst.copy_from_nonoverlapping(ro, n) };
+}
+"#;
+    let fixture = Capture::new(raw_ptr_src);
+    let out = fixture.command().arg("--scope=crate").output().unwrap();
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    let json = fixture.manifest();
+    let body_ops: Vec<String> = json["program"]["bodies"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|b| b["blocks"].as_array().unwrap().iter())
+        .filter_map(|bb| bb["terminator"]["op"]["kind"].as_str().map(str::to_owned))
+        .collect();
+    for expected in [
+        "ptr_is_null",
+        "ptr_is_aligned",
+        "ptr_read_unaligned",
+        "ptr_write_unaligned",
+        "ptr_copy_nonoverlapping",
+        "ptr_copy_from_nonoverlapping",
+    ] {
+        assert!(
+            body_ops.iter().any(|k| k == expected),
+            "missing {expected} in {body_ops:?}"
+        );
+    }
+
+    // Check Lean emission for the pure raw-pointer core calls (combining ref
+    // and raw-pointer locals in one body remains refused until an aliasing
+    // model lands; slice-pointer core calls are validated directly in unit
+    // tests and Lean canaries).
+    let lean_src = fixture.lean_source();
+    for needle in [
+        "CoreCallOp.ptrIsNull",
+        "CoreCallOp.ptrIsAligned",
+        "CoreCallOp.ptrReadUnaligned",
+        "CoreCallOp.ptrWriteUnaligned",
+        "CoreCallOp.ptrCopyNonoverlapping",
+        "CoreCallOp.ptrCopyFromNonoverlapping",
+    ] {
+        assert!(lean_src.contains(needle), "missing {needle} in Captured.lean");
+    }
+
+    // `<[T]>::{as_ptr, as_mut_ptr}` and
+    // `core::slice::{from_raw_parts, from_raw_parts_mut}` remain refused
+    // fail-closed end-to-end (including when constant slice/pointer operands
+    // avoid mixing reference and raw-pointer locals) until a pointer aliasing
+    // model lands.
+    for (name, src, scope_arg, expected_needles) in [
+        (
+            "slice-as-ptr",
+            &b"#![no_std]\npub fn f(s: &[u8]) -> *const u8 { s.as_ptr() }\n"[..],
+            "--scope=crate",
+            &["body mixes reference and raw-pointer locals"][..],
+        ),
+        (
+            "slice-as-mut-ptr",
+            &b"#![no_std]\npub fn f(s: &mut [u8]) -> *mut u8 { s.as_mut_ptr() }\n"[..],
+            "--scope=crate",
+            &["body mixes reference and raw-pointer locals"][..],
+        ),
+        (
+            "slice-from-raw-parts",
+            &b"#![no_std]\npub unsafe fn f<'a>(p: *const u8, n: usize) -> &'a [u8] { unsafe { core::slice::from_raw_parts(p, n) } }\n"[..],
+            "--scope=crate",
+            &["body mixes reference and raw-pointer locals"][..],
+        ),
+        (
+            "slice-from-raw-parts-mut",
+            &b"#![no_std]\npub unsafe fn f<'a>(p: *mut u8, n: usize) -> &'a mut [u8] { unsafe { core::slice::from_raw_parts_mut(p, n) } }\n"[..],
+            "--scope=crate",
+            &["body mixes reference and raw-pointer locals"][..],
+        ),
+        (
+            "const-slice-as-ptr",
+            &b"#![no_std]\nconst S: &[u8] = &[1, 2];\npub fn f() -> *const u8 { S.as_ptr() }\n"[..],
+            "--select=f",
+            &[
+                "body mixes reference and raw-pointer locals",
+                "unsupported core/alloc call",
+            ][..],
+        ),
+        (
+            "const-ptr-from-raw-parts",
+            &b"#![no_std]\nconst P: *const u8 = &1u8 as *const u8;\npub unsafe fn f<'a>() -> &'a [u8] { unsafe { core::slice::from_raw_parts(P, 1) } }\n"[..],
+            "--select=f",
+            &[
+                "unsupported core/alloc call",
+                "body mixes reference and raw-pointer locals",
+            ][..],
+        ),
+    ] {
+        let bad = Capture::new(src);
+        let out = bad.command().arg(scope_arg).output().unwrap();
+        assert_eq!(out.status.code(), Some(1), "{name}: {out:?}");
+        let fail = status(&out);
+        assert_eq!(fail["status"], "unsupported", "{name}: {fail}");
+        let reason = fail["unsupported"]
+            .as_array()
+            .and_then(|arr| arr.first())
+            .and_then(|entry| entry["reason"].as_str())
+            .unwrap_or("");
+        assert!(
+            expected_needles.iter().any(|needle| reason.contains(needle)),
+            "{name}: expected refusal reason containing one of {expected_needles:?}, got {fail}"
+        );
+    }
+}
+
+#[test]
+fn profile_v2_admits_outgoing_extern_c_stubs_and_rejects_variadic_or_unwinding() {
+    let ok_src = br#"#![no_std]
+unsafe extern "C" {
+    pub fn c_add_one(x: u32) -> u32;
+}
+
+unsafe extern "system" {
+    pub fn sys_tag(x: u8) -> u8;
+}
+
+pub unsafe fn caller(x: u32, y: u8) -> u32 {
+    let a = unsafe { c_add_one(x) };
+    let b = unsafe { sys_tag(y) };
+    a.wrapping_add(b as u32)
+}
+"#;
+    let fixture = Capture::new(ok_src);
+    let out = fixture
+        .command()
+        .arg("--scope=crate")
+        .arg("--assume-stub=c_add_one")
+        .arg("--assume-stub=sys_tag")
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    let json = fixture.manifest();
+    let bodies = json["program"]["bodies"].as_array().unwrap();
+    let c_stub = bodies
+        .iter()
+        .find(|b| b["identity"].as_str().unwrap().contains("c_add_one"))
+        .unwrap();
+    assert_eq!(c_stub["is_external"], true, "{c_stub}");
+    assert_eq!(c_stub["abi"], serde_json::json!({"kind": "c", "unwind": false}), "{c_stub}");
+    let lean_src = fixture.lean_source();
+    assert!(lean_src.contains("Trusted.MirAst.AbiKind.c false"), "{lean_src}");
+
+    // Negative: C-variadic and C-unwind extern fns stay refused even with
+    // `--assume-stub`.
+    for (name, src, flag, needle) in [
+        (
+            "variadic-extern-c",
+            &b"#![no_std]\nunsafe extern \"C\" { pub fn v(x: u32, ...); }\npub fn p() {}\n"[..],
+            "--assume-stub=v",
+            "C-variadic",
+        ),
+        (
+            "c-unwind-stub",
+            &b"#![no_std]\nunsafe extern \"C-unwind\" { pub fn u(x: u32) -> u32; }\npub fn p() {}\n"[..],
+            "--assume-stub=u",
+            "only non-variadic Rust and non-unwinding",
+        ),
+    ] {
+        let bad = Capture::new(src);
+        let out = bad.command().arg("--scope=crate").arg(flag).output().unwrap();
+        assert_eq!(out.status.code(), Some(1), "{name}: {out:?}");
+        let fail = status(&out);
+        assert_eq!(fail["status"], "unsupported", "{name}: {fail}");
+        let reason = fail["unsupported"]
+            .as_array()
+            .and_then(|arr| arr.first())
+            .and_then(|entry| entry["reason"].as_str())
+            .unwrap_or("");
+        assert!(
+            reason.contains(needle),
+            "{name}: expected unsupported[0].reason containing {needle:?}, got {fail}"
+        );
+    }
+}
+
+#[test]
+fn profile_v2_admits_non_recursive_freeze_structs_with_ref_and_raw_ptr_fields() {
+    let ok_src = br#"#![no_std]
+#[repr(C)]
+pub struct FieldWrapper<'a> {
+    pub slice: &'a [i64],
+    pub label: &'a str,
+    pub flags: u32,
+}
+
+pub struct OuterWrapper<'a> {
+    pub inner: FieldWrapper<'a>,
+    pub tag: &'a u8,
+}
+
+pub fn sum_wrapper<'a>(w: FieldWrapper<'a>) -> i64 {
+    if w.slice.is_empty() { w.flags as i64 } else { w.slice[0] }
+}
+
+pub fn pack_two<'a>(a: FieldWrapper<'a>, b: FieldWrapper<'a>) -> [FieldWrapper<'a>; 2] {
+    [a, b]
+}
+
+pub fn pair_wrapper<'a>(w: FieldWrapper<'a>, tag: u8) -> (FieldWrapper<'a>, u8) {
+    (w, tag)
+}
+
+pub fn read_outer<'a>(o: OuterWrapper<'a>) -> u8 {
+    *o.tag
+}
+
+pub struct RawPtrView {
+    pub ro: *const u8,
+    pub rw: *mut u16,
+    pub len: usize,
+}
+
+pub fn raw_view_non_null(v: RawPtrView) -> bool {
+    !v.ro.is_null() && v.rw.is_aligned()
+}
+"#;
+    let fixture = Capture::new(ok_src);
+    let out = fixture.command().arg("--scope=crate").output().unwrap();
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    let json = fixture.manifest();
+    let bodies = json["program"]["bodies"].as_array().unwrap();
+    assert!(bodies.iter().any(|b| b["identity"].as_str().unwrap().contains("sum_wrapper")));
+    assert!(bodies.iter().any(|b| b["identity"].as_str().unwrap().contains("raw_view_non_null")));
+
+    // Negative cases that MUST remain refused fail-closed with specific
+    // refusal diagnostics pinning the intended predicate:
+    for (name, src, expected_reason) in [
+        (
+            "ref-to-ref-struct",
+            &b"#![no_std]\npub struct W<'a>(pub &'a u8);\npub fn f<'a>(r: &'a W<'a>) -> u8 { *r.0 }\n"[..],
+            "outside the Profile v2 type fragment",
+        ),
+        (
+            "ref-field-mixed-with-vec",
+            &b"extern crate alloc;\nuse alloc::vec::Vec;\npub struct Bad<'a> { pub r: &'a u8, pub v: Vec<u8> }\npub fn f<'a>(b: Bad<'a>) -> u8 { *b.r }\n"[..],
+            "outside the Profile v2 type fragment",
+        ),
+        (
+            "slice-of-ref-struct",
+            &b"#![no_std]\npub struct W<'a>(pub &'a u8);\npub fn f<'a>(s: &'a [W<'a>]) -> usize { s.len() }\n"[..],
+            "outside the Profile v2 type fragment",
+        ),
+        (
+            "mixed-ref-and-raw-ptr-struct",
+            &b"#![no_std]\npub struct Mixed<'a> { pub r: &'a u8, pub p: *const u8 }\npub fn f<'a>(m: Mixed<'a>) -> bool { m.p.is_null() }\n"[..],
+            "body mixes reference and raw-pointer locals",
+        ),
+        (
+            "nested-raw-ptr-struct",
+            &b"#![no_std]\npub struct P(pub *const *const u8);\npub fn f(p: P) -> bool { p.0.is_null() }\n"[..],
+            "struct field 0",
+        ),
+        (
+            "ref-struct-and-raw-ptr-struct-mixed-body",
+            &b"#![no_std]\npub struct R<'a>(pub &'a u8);\npub struct P(pub *const u8);\npub fn f<'a>(r: R<'a>, p: P) -> bool { *r.0 == 0 && p.0.is_null() }\n"[..],
+            "body mixes reference and raw-pointer locals",
+        ),
+        (
+            "recursive-raw-ptr-struct",
+            &b"extern crate alloc;\nuse alloc::boxed::Box;\npub struct RecPtr { pub p: *const u8, pub next: Option<Box<RecPtr>> }\npub fn f(n: RecPtr) -> bool { n.p.is_null() }\n"[..],
+            "recursive struct types cannot carry borrowed references or raw pointers",
+        ),
+        (
+            "address-of-ptr-struct-field-read-unaligned-leak",
+            &b"#![no_std]\n#[repr(C)]\npub struct View { pub head: usize, pub p: *const u8 }\npub fn leak_ptr_as_zero() -> usize {\n    let target: u8 = 42;\n    let v = View { head: 7, p: &raw const target };\n    let head_ptr: *const usize = &raw const v.head;\n    unsafe { core::ptr::read_unaligned(head_ptr.add(1)) }\n}\n"[..],
+            "Rvalue::AddressOf on a local containing pointers, references, or heap handles is unsupported",
+        ),
+        (
+            "address-of-ptr-struct-field-deref-leak",
+            &b"#![no_std]\n#[repr(C)]\npub struct View { pub head: usize, pub p: *const u8 }\npub fn leak_ptr_via_deref() -> usize {\n    let target: u8 = 42;\n    let v = View { head: 7, p: &raw const target };\n    let head_ptr: *const usize = &raw const v.head;\n    unsafe { *head_ptr.add(1) }\n}\n"[..],
+            "Rvalue::AddressOf on a local containing pointers, references, or heap handles is unsupported",
+        ),
+        (
+            "address-of-ptr-struct-field-byte-by-byte-leak",
+            &b"#![no_std]\n#[repr(C)]\npub struct View { pub head: usize, pub p: *const u8 }\npub fn leak_ptr_byte_by_byte() -> u8 {\n    let target: u8 = 42;\n    let v = View { head: 7, p: &raw const target };\n    let byte_ptr: *const u8 = (&raw const v.head) as *const u8;\n    unsafe { *byte_ptr.add(8) }\n}\n"[..],
+            "Rvalue::AddressOf on a local containing pointers, references, or heap handles is unsupported",
+        ),
+    ] {
+        let bad = Capture::new(src);
+        let out = bad.command().arg("--scope=crate").arg("--panic=abort").output().unwrap();
+        assert_eq!(out.status.code(), Some(1), "{name}: {out:?}");
+        let fail = status(&out);
+        assert_eq!(fail["status"], "unsupported", "{name}: {fail}");
+        let reason = fail["unsupported"]
+            .as_array()
+            .and_then(|arr| arr.first())
+            .and_then(|entry| entry["reason"].as_str())
+            .unwrap_or("");
+        assert!(
+            reason.contains(expected_reason),
+            "{name}: expected unsupported[0].reason containing {expected_reason:?}, got {fail}"
+        );
+    }
 }

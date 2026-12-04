@@ -314,13 +314,15 @@ pub(super) struct RecVisit {
 
 /// [`ty`] with the crate-local structs currently being translated in
 /// `visiting`, innermost last. A struct can reach itself only through a
-/// pointer or an owning `Box`/`Vec` handle, and [`struct_ty`] refuses
-/// reference and raw-pointer fields before recursing. A `Box` or `Vec` whose
-/// pointee is the innermost struct in `visiting` becomes the back edge
-/// [`ir::Ty::RecSelf`] ([`handle_pointee_ty`]), and that struct is emitted as
-/// the closed [`ir::Ty::RecAdt`], the same term wherever the struct occurs.
-/// Every other re-entry of a struct in `visiting` fails closed: inline
-/// recursion (which `rustc` rejects with `E0072`), recursion through any
+/// pointer or an owning `Box`/`Vec` handle: synthetic structs refuse reference
+/// and raw-pointer fields before recursing, and non-recursive `Freeze` structs
+/// with reference or raw-pointer fields (`isPtrOrRefStructTyV2`) reject any
+/// re-entry of `visiting` (only `Box`/`Vec` handles emit [`ir::Ty::RecSelf`]).
+/// A `Box` or `Vec` whose pointee is the innermost struct in `visiting` becomes
+/// the back edge [`ir::Ty::RecSelf`] ([`handle_pointee_ty`]), and that struct
+/// is emitted as the closed [`ir::Ty::RecAdt`], the same term wherever the
+/// struct occurs. Every other re-entry of a struct in `visiting` fails closed:
+/// inline recursion (which `rustc` rejects with `E0072`), recursion through any
 /// other type constructor (such as `Box<[Self]>`), and mutual recursion.
 pub(super) fn ty_in<'tcx>(
     tcx: TyCtxt<'tcx>,
@@ -707,11 +709,22 @@ pub(super) fn ty_in<'tcx>(
                 .map_err(|reason| format!("{reason}: {t:?}"))?;
             Ok(ir::Ty::Enum(ety))
         }
-        // Non-generic (`args.is_empty()`) structs "defined in the crate
-        // currently being compiled" (`is_local()`) map to
-        // `Trusted.MirAst.MirTy.struct_`, keyed by `struct_id` like enums.
+        // Non-generic structs (`args` has at most lifetime regions, and
+        // `predicates_of` is empty) "defined in the crate currently being
+        // compiled" (`is_local()`) map to `Trusted.MirAst.MirTy.struct_`,
+        // keyed by `struct_id` like enums.
         // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_span/src/def_id.rs#L291-L295
-        ty::Adt(adt, args) if adt.did().is_local() && adt.is_struct() && args.is_empty() => {
+        ty::Adt(adt, args)
+            if adt.did().is_local()
+                && adt.is_struct()
+                && args.iter().all(|a| a.as_region().is_some())
+                && tcx
+                    .generics_of(adt.did())
+                    .own_params
+                    .iter()
+                    .all(|p| matches!(p.kind, ty::GenericParamDefKind::Lifetime))
+                && tcx.predicates_of(adt.did()).predicates.is_empty() =>
+        {
             if visiting.iter().any(|v| v.did == adt.did()) {
                 return Err(format!(
                     "recursive struct types are unsupported except through a direct \
@@ -722,10 +735,15 @@ pub(super) fn ty_in<'tcx>(
                 did: adt.did(),
                 back_edge: false,
             });
-            let result = struct_ty(tcx, t, adt, visiting);
+            let result = struct_ty(tcx, t, adt, args, visiting);
             let back_edge = visiting.pop().is_some_and(|v| v.back_edge);
             let sty = result?;
             if back_edge {
+                if !sty.is_owned_data() {
+                    return Err(format!(
+                        "recursive struct types cannot carry borrowed references or raw pointers: {t:?}"
+                    ));
+                }
                 Ok(ir::Ty::RecAdt {
                     id: struct_id(tcx, adt.did()),
                     defn: Box::new(sty),
@@ -1037,10 +1055,14 @@ pub(super) fn adt_enum_ty<'tcx>(
             let field_raw = tcx
                 .try_normalize_erasing_regions(typing_env, field.ty(tcx, args))
                 .map_err(|_| format!("unnormalizable enum field {index:?} in {t:?}"))?;
-            // As for struct fields ([`struct_ty`]): no reference or raw
-            // pointer anywhere in the field's own type, except that the field
-            // may itself be a shared reference to such a type, as in
-            // `Result<&T, E>` ([`ir::Ty::is_ref_enum_field_v2`]).
+            // As for synthetic structs in [`struct_ty_with_args`]: refuse any
+            // direct reference or raw pointer in the field's own type, except
+            // that the field may itself be a shared reference to a ref-free
+            // type as in `Result<&T, E>` ([`ir::Ty::is_ref_enum_field_v2`]).
+            // Crate-local structs carrying reference or raw-pointer fields can
+            // pass this shallow walk and are then rejected fail-closed by
+            // [`StructTy::try_new_variant`] / [`Ty::is_owned_data`] /
+            // [`Ty::is_ref_enum_field_v2`].
             let no_ptr = |t: ty::Ty<'tcx>| {
                 !t.walk().any(|arg| {
                     arg.as_type()
@@ -1217,18 +1239,20 @@ pub(super) enum StructIdentity {
     Synthetic(String),
 }
 
-/// Translate a crate-local non-generic struct type via [`struct_ty_with_args`].
+/// Translate a crate-local struct type (possibly lifetime-parameterized) via
+/// [`struct_ty_with_args`].
 pub(super) fn struct_ty<'tcx>(
     tcx: TyCtxt<'tcx>,
     t: ty::Ty<'tcx>,
     adt: ty::AdtDef<'tcx>,
+    args: ty::GenericArgsRef<'tcx>,
     visiting: &mut Vec<RecVisit>,
 ) -> Result<ir::Ty> {
     struct_ty_with_args(
         tcx,
         t,
         adt,
-        ty::List::empty(),
+        args,
         StructIdentity::Local(struct_id(tcx, adt.did())),
         visiting,
     )
@@ -1245,11 +1269,13 @@ pub(super) fn struct_ty<'tcx>(
 ///
 /// Admission refuses structs whose values carry behavior or invariants the
 /// model lacks: a `Drop` impl, unsafe fields, interior mutability (`!Freeze`),
-/// `packed`, `simd`, or `scalable` representations, uninhabited layouts, open
-/// recursive back edges inside synthetic structs, and any field outside the
-/// reference- and pointer-free Profile v2 data fragment (checked by
-/// [`ir::StructTy::try_new`]). Each field's model layout must agree with
-/// `rustc`'s layout of the field type.
+/// `packed`, `simd`, or `scalable` representations, uninhabited layouts, and
+/// open recursive back edges inside synthetic structs. Crate-local structs
+/// admit owned-data fields or 1-level borrowed reference / raw-pointer fields
+/// (checked by [`ir::StructTy::try_new_ptr_or_ref`] and
+/// [`ir::Ty::is_supported_v2_local`]), while synthetic structs refuse
+/// reference and raw-pointer fields outright. Each field's model layout must
+/// agree with `rustc`'s layout of the field type.
 pub(super) fn struct_ty_with_args<'tcx>(
     tcx: TyCtxt<'tcx>,
     t: ty::Ty<'tcx>,
@@ -1294,16 +1320,17 @@ pub(super) fn struct_ty_with_args<'tcx>(
         let field_raw = tcx
             .try_normalize_erasing_regions(typing_env, field.ty(tcx, args))
             .map_err(|_| format!("unnormalizable field {index:?} in {t:?}"))?;
-        // `walk` visits "`self` and any types reachable from `self`" but
-        // "does not descend into the fields of structs", so this refuses a
-        // reference or raw pointer anywhere in the field's own type (for
-        // example `(*const Node, u8)`) before translating it. Nested structs
-        // repeat the check, so no pointer cycle reaches `ty_in`.
-        // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/ty/sty.rs#L2136-L2146
-        if field_raw.walk().any(|arg| {
-            arg.as_type()
-                .is_some_and(|inner| matches!(inner.kind(), ty::Ref(..) | ty::RawPtr(..)))
-        }) {
+        // For synthetic non-local structs (`core::ops::Range*`), refuse any
+        // reference or raw pointer in the field's own type before translating.
+        // Crate-local structs admit borrowed references and raw pointers
+        // checked by `ir::StructTy::try_new_ptr_or_ref` and
+        // `is_supported_v2_local`.
+        if is_synthetic
+            && field_raw.walk().any(|arg| {
+                arg.as_type()
+                    .is_some_and(|inner| matches!(inner.kind(), ty::Ref(..) | ty::RawPtr(..)))
+            })
+        {
             return Err(format!(
                 "struct field {index:?} of type {field_raw:?} contains a reference or raw \
                  pointer, which is outside the Profile v2 data fragment: {t:?}"
@@ -1341,7 +1368,7 @@ pub(super) fn struct_ty_with_args<'tcx>(
     let align_log2 = layout.align.abi.bytes().trailing_zeros();
     let sty = match identity {
         StructIdentity::Local(id) => {
-            ir::StructTy::try_new(id, size, align_log2, field_offsets, fields)
+            ir::StructTy::try_new_ptr_or_ref(id, size, align_log2, field_offsets, fields)
         }
         StructIdentity::Synthetic(key) => {
             ir::StructTy::try_new_synthetic(key, size, align_log2, field_offsets, fields)

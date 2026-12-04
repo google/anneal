@@ -468,3 +468,58 @@ fixture_module = "StepCoreDispatchRefutations"
 theorem_name = "refute_step_v2_core_mem_zeroed_gates"
 sanity_module = "StepCoreDispatchSanity"
 needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_core_call_ptr_is_null_oob_bounds"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "ptrIsNull fails closed with .unsupported on out-of-bounds provenance pointers"
+anchor = """
+            | some a =>
+              if Nat.ble p.offsetBytes.toNat a.bytes.length then
+                .ok (.bool false)
+              else
+                .error .unsupported"""
+replacement = """
+            | some _ =>
+              .ok (.bool false)"""
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_step_v2_raw_ptr_core_call_exec_guards"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_core_call_ptr_is_aligned_alloc_align"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "ptrIsAligned fails closed with .unsupported when allocation alignLog2 is smaller than pointee alignLog2"
+anchor = """
+            | some a =>
+              if !Nat.ble lay.alignLog2 a.alignLog2 then
+                .error .unsupported"""
+replacement = """
+            | some _ =>
+              if false then
+                .error .unsupported"""
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_step_v2_raw_ptr_core_call_exec_guards"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_core_call_ptr_read_unaligned_no_prov"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "ptrReadUnaligned fails closed with .unsupported when any read byte carries pointer provenance (OFFSET_IS_ADDR = false)"
+anchor = """
+            | .ok bytes =>
+              if anyByteHasProv bytes then
+                .error .unsupported"""
+replacement = """
+            | .ok bytes =>
+              if false then
+                .error .unsupported"""
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_step_v2_ptr_read_unaligned_no_prov"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false

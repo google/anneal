@@ -8828,3 +8828,105 @@ fn validate_constant_admits_heap_free_rec_adt_variant_and_refuses_heap_variant()
             .is_ok()
     );
 }
+
+#[test]
+fn raw_ptr_core_calls_enforce_move_definitely_disjoint() {
+    let u32_ty = Ty::Int(IntTy { width: IntWidth::I32, signed: false });
+    let raw_const_u32 =
+        Ty::RawPtr { mutability: Mutability::Shared, pointee: Box::new(u32_ty.clone()) };
+    let raw_mut_u32 =
+        Ty::RawPtr { mutability: Mutability::Mut, pointee: Box::new(u32_ty.clone()) };
+    let pair_ptr_ty = Ty::Tuple { fields: vec![raw_const_u32.clone()] };
+    let mk_body = |local_tys: Vec<Ty>, op: CoreCallOp, args: Vec<Operand>, dst_local: u32| {
+        Body::try_new(
+            1,
+            true,
+            local_tys,
+            vec![
+                Block {
+                    statements: Vec::new(),
+                    terminator: Terminator::CoreCall {
+                        op,
+                        args,
+                        dst: Place { local: dst_local, projection: Vec::new() },
+                        target: Some(1),
+                        unwind: UnwindAction::Continue,
+                    },
+                },
+                Block { statements: Vec::new(), terminator: Terminator::Ret },
+            ],
+            "demo::ptr_move_disjoint".into(),
+        )
+    };
+
+    // 1. Projected `CopyPlace` is accepted (matches
+    //    `moveDefinitelyDisjoint`).
+    assert!(
+        mk_body(
+            vec![u32_ty.clone(), pair_ptr_ty.clone()],
+            CoreCallOp::PtrReadUnaligned {
+                mutability: Mutability::Shared,
+                ty: u32_ty.clone(),
+            },
+            vec![Operand::CopyPlace {
+                place: Place {
+                    local: 1,
+                    projection: vec![PlaceElem::Field {
+                        index: 0,
+                        ty: raw_const_u32.clone(),
+                    }],
+                },
+            }],
+            0,
+        )
+        .is_ok()
+    );
+
+    // 2. Projected `MovePlace` is rejected fail-closed.
+    let err_mp = mk_body(
+        vec![u32_ty.clone(), pair_ptr_ty],
+        CoreCallOp::PtrReadUnaligned {
+            mutability: Mutability::Shared,
+            ty: u32_ty.clone(),
+        },
+        vec![Operand::MovePlace {
+            place: Place {
+                local: 1,
+                projection: vec![PlaceElem::Field { index: 0, ty: raw_const_u32 }],
+            },
+        }],
+        0,
+    )
+    .unwrap_err();
+    assert!(err_mp.contains("projected MovePlace"), "{err_mp}");
+
+    // 3. `dst.local` aliasing a `Move` operand is rejected fail-closed.
+    let raw_mut_unit =
+        Ty::RawPtr { mutability: Mutability::Mut, pointee: Box::new(Ty::Unit) };
+    let err_alias = mk_body(
+        vec![Ty::Unit, raw_mut_unit],
+        CoreCallOp::PtrWriteUnaligned { ty: Ty::Unit },
+        vec![Operand::Copy { local: 1 }, Operand::Move { local: 0 }],
+        0,
+    )
+    .unwrap_err();
+    assert!(err_alias.contains("aliases a Move operand"), "{err_alias}");
+
+    // 4. Duplicate `Move` operand local is rejected fail-closed.
+    let usize_ty = Ty::Int(IntTy { width: IntWidth::Isize, signed: false });
+    let err_dup = mk_body(
+        vec![Ty::Unit, raw_mut_u32, usize_ty],
+        CoreCallOp::PtrCopyNonoverlapping {
+            src_mutability: Mutability::Mut,
+            elem: u32_ty,
+        },
+        vec![
+            Operand::Move { local: 1 },
+            Operand::Move { local: 1 },
+            Operand::Copy { local: 2 },
+        ],
+        0,
+    )
+    .unwrap_err();
+    assert!(err_dup.contains("duplicate Move operand"), "{err_dup}");
+}

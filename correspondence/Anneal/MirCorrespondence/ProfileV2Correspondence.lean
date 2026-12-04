@@ -1320,6 +1320,11 @@ private theorem isSupportedV2LocalTy_ptr_dataView
   exact ⟨h_ref.trans (h_raw.trans
     (isSupportedV2LocalTy_ref_eq_rawPtr_dataView m hd).symm), h_raw⟩
 
+private theorem isPtrOrRefStructTyV2_eq_false_of_dataView :
+    ∀ {ty : MirTy}, CorrespondedDataTyV2View ty → isPtrOrRefStructTyV2 ty = false
+  | _, .bool | _, .int _ _ | _, .char | _, .ordering | _, .unit
+  | _, .never | _, .enum _ | _, .array _ _ _ => rfl
+
 mutual
   private theorem isSupportedV2LocalTy_eq_tyView :
       ∀ {ty : MirTy}, CorrespondedTyV2View ty →
@@ -1329,7 +1334,8 @@ mutual
     | _, .enum _ => refEnumAdmitted_eq _
     | _, .array _ _ hel => by
       dsimp only [refIsSupportedLocalTyV2, isSupportedV2LocalTy]
-      rw [isOwnedDataTyV2_eq_dataView hel, Bool.or_self]
+      rw [isOwnedDataTyV2_eq_dataView hel, isPtrOrRefStructTyV2_eq_false_of_dataView hel,
+        Bool.or_false, Bool.or_self]
       exact refIsSupportedDataTyV2_eq_dataView hel
     | _, .rawPtr m _ hpt => by
       cases hpt with
@@ -1396,7 +1402,7 @@ mutual
         exact ⟨rfl, (isSupportedV2LocalTy_eq_tyView (.enum ety)).symm.trans h⟩
       | array elem _ =>
         have ⟨hc, hd⟩ := refIsSupportedDataTyV2_implies_isSupportedV2DataTy h
-        exact ⟨hc, by dsimp only [isSupportedV2LocalTy]; rw [hd, Bool.true_or]⟩
+        exact ⟨hc, by dsimp only [isSupportedV2LocalTy]; rw [hd, Bool.true_or, Bool.true_or]⟩
       | rawPtr m pt =>
         have h_pt := refIsSupportedPointeeTyV2_implies_corresponded h
         exact ⟨h_pt, by

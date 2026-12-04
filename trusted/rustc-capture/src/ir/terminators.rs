@@ -228,6 +228,28 @@ pub enum CoreCallOp {
         mutability: Mutability,
         pointee: Ty,
     },
+    PtrIsNull {
+        mutability: Mutability,
+        pointee: Ty,
+    },
+    PtrIsAligned {
+        mutability: Mutability,
+        pointee: Ty,
+    },
+    PtrReadUnaligned {
+        mutability: Mutability,
+        ty: Ty,
+    },
+    PtrWriteUnaligned {
+        ty: Ty,
+    },
+    PtrCopyNonoverlapping {
+        src_mutability: Mutability,
+        elem: Ty,
+    },
+    PtrCopyFromNonoverlapping {
+        elem: Ty,
+    },
     UsizeUncheckedSub,
     IntToLeBytes { int_ty: IntTy },
     IntFromLeBytes { int_ty: IntTy },
@@ -377,6 +399,29 @@ pub enum Terminator {
     Unsupported,
 }
 
+/// Pairwise local-disjointness of `.move` call operands and `dst`, allowing
+/// projected `.copyPlace` operands while rejecting projected `.movePlace`,
+/// duplicate `.move` locals, and `dst` aliasing a `.move` local — matching
+/// `Trusted.MirSemantics.moveDefinitelyDisjoint` 1:1.
+pub(super) fn check_move_definitely_disjoint(args: &[Operand], dst: u32) -> Result<(), String> {
+    let mut seen = BTreeSet::new();
+    for arg in args {
+        match arg {
+            Operand::Move { local } if !seen.insert(*local) => {
+                return Err(format!("duplicate Move operand local _{local} in call"));
+            }
+            Operand::MovePlace { .. } => {
+                return Err("projected MovePlace operand is unsupported in call".into());
+            }
+            _ => {}
+        }
+    }
+    if !seen.insert(dst) {
+        return Err(format!("call destination _{dst} aliases a Move operand"));
+    }
+    Ok(())
+}
+
 /// Pairwise local-disjointness of `.move` call operands and `dst`, matching
 /// `Trusted.MirSemantics.moveDefinitelyDisjoint`.
 pub(super) fn check_move_disjoint(args: &[Operand], dst: u32) -> Result<(), String> {
@@ -485,17 +530,23 @@ impl Terminator {
                 let op_nodes = match op {
                     CoreCallOp::PtrAdd { pointee, .. }
                     | CoreCallOp::MemSizeOfVal { pointee }
+                    | CoreCallOp::PtrIsNull { pointee, .. }
+                    | CoreCallOp::PtrIsAligned { pointee, .. }
                     | CoreCallOp::BoxNew { pointee } => 1 + pointee.ast_nodes(),
                     CoreCallOp::SliceIndexRange { elem, .. }
                     | CoreCallOp::SliceIndexRangeFrom { elem, .. }
                     | CoreCallOp::SliceIsEmpty { elem }
                     | CoreCallOp::SliceSplitAt { elem, .. }
+                    | CoreCallOp::PtrCopyNonoverlapping { elem, .. }
+                    | CoreCallOp::PtrCopyFromNonoverlapping { elem }
                     | CoreCallOp::ArrayEq { elem, .. }
                     | CoreCallOp::VecNew { elem }
                     | CoreCallOp::VecWithCapacity { elem } => 1 + elem.ast_nodes(),
                     CoreCallOp::MemReplace { ty }
                     | CoreCallOp::MemSizeOf { ty }
                     | CoreCallOp::MemZeroed { ty }
+                    | CoreCallOp::PtrReadUnaligned { ty, .. }
+                    | CoreCallOp::PtrWriteUnaligned { ty }
                     | CoreCallOp::PartialEqNe { ty }
                     | CoreCallOp::DefaultVal { ty }
                     | CoreCallOp::ScalarClone { ty } => 1 + ty.ast_nodes(),

@@ -2232,6 +2232,24 @@ impl Scope {
             }
         }
     }
+
+    /// Return a copy of `self` with `assumed_stubs` cleared, matching the
+    /// `program.scope` schema emitted by `anneal-rustc-capture` (which records
+    /// `assumed_stubs` in `configuration.assumed_stubs` instead of
+    /// `program.scope`).
+    fn without_assumed_stubs(&self) -> Self {
+        match self {
+            Self::SelectedUnit { roots, instantiations, .. } => Self::SelectedUnit {
+                roots: roots.clone(),
+                instantiations: instantiations.clone(),
+                assumed_stubs: BTreeSet::new(),
+            },
+            Self::Crate { excluded_traits, .. } => Self::Crate {
+                excluded_traits: excluded_traits.clone(),
+                assumed_stubs: BTreeSet::new(),
+            },
+        }
+    }
     const fn root_theorem(&self, profile_version: u32) -> (&'static str, &'static str) {
         match (self, profile_version) {
             (Self::Crate { .. }, 2) => ("CrateTheoremV2", "CrateV2"),
@@ -5432,7 +5450,8 @@ fn run_capture_process(
             ),
         ));
     }
-    if manifest.program.scope != *scope
+    if !manifest.program.scope.assumed_stubs().is_empty()
+        || manifest.program.scope != scope.without_assumed_stubs()
         || manifest.configuration["crate_root"]
             .as_str()
             .is_none_or(|root| Path::new(root) != compilation.crate_root)
@@ -5606,15 +5625,14 @@ fn run_capture_process(
             continue;
         };
         if body.is_external {
-            return Err(error(
-                "tool_failed",
-                "capture",
-                format!(
-                    "capture produced external foreign-ABI body `{}` (foreign-ABI external stubs \
-                     are unsupported)",
-                    body.identity
-                ),
-            ));
+            crate::core::foreign_entry::validate_external_foreign_stub_abi(
+                &body.identity,
+                &abi,
+                Some(&compilation.target),
+                "capture produced",
+            )
+            .map_err(|msg| error("tool_failed", "capture", msg))?;
+            continue;
         }
         captured_foreign_bodies.push(crate::core::foreign_entry::CapturedForeignBody {
             rust_identity: body.identity.clone(),

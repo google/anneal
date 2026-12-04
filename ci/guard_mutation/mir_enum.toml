@@ -694,3 +694,47 @@ replacement = """
 fixture_module = "EnumRefutations"
 theorem_name = "refute_enum_v2_check_val_nonzero_zero"
 needs_wf_helper = true
+
+[[guards]]
+guard_id = "enum_v2_ptr_or_ref_struct_no_nested_ref"
+target_file = "trusted/lean/Trusted/MirSemantics/Enum.lean"
+target_module = "Trusted/MirSemantics/Enum"
+description = "isPtrOrRefStructFieldTyV2 refuses two-level &&T fields inside ref/raw-ptr structs"
+anchor = "    | .ref _ pointee => isNestedRefInnerPointeeV2 pointee"
+replacement = "    | .ref _ _ => true"
+fixture_module = "EnumRefutations"
+theorem_name = "refute_enum_v2_ptr_or_ref_struct_no_nested_ref"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "enum_v2_ptr_or_ref_struct_raw_ptr_field"
+target_file = "trusted/lean/Trusted/MirSemantics/Enum.lean"
+target_module = "Trusted/MirSemantics/Enum"
+description = "isPtrOrRefStructFieldTyV2 refuses raw-pointer fields to unsupported pointees (e.g., *const *const u8)"
+anchor = "    | .rawPtr _ pointee => isSupportedV2PointeeTy pointee"
+replacement = "    | .rawPtr _ _ => true"
+fixture_module = "EnumRefutations"
+theorem_name = "refute_enum_v2_ptr_or_ref_struct_field_arms"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "enum_v2_ptr_or_ref_struct_ref_slice_field"
+target_file = "trusted/lean/Trusted/MirSemantics/Enum.lean"
+target_module = "Trusted/MirSemantics/Enum"
+description = "isPtrOrRefStructFieldTyV2 refuses slice-reference fields with unsupported elements (e.g., &[&u8])"
+anchor = "    | .ref _ (.slice elemTy) => isSizedNoRefV2Ty elemTy || isOwnedDataTyV2 elemTy"
+replacement = "    | .ref _ (.slice _) => true"
+fixture_module = "EnumRefutations"
+theorem_name = "refute_enum_v2_ptr_or_ref_struct_field_arms"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "enum_v2_ptr_or_ref_struct_raw_slice_field"
+target_file = "trusted/lean/Trusted/MirSemantics/Enum.lean"
+target_module = "Trusted/MirSemantics/Enum"
+description = "isPtrOrRefStructFieldTyV2 refuses raw slice-pointer fields with non-sized-no-ref elements (e.g., *const [Vec<u8>])"
+anchor = "    | .rawPtr _ (.slice elemTy) => isSizedNoRefV2Ty elemTy"
+replacement = "    | .rawPtr _ (.slice _) => true"
+fixture_module = "EnumRefutations"
+theorem_name = "refute_enum_v2_ptr_or_ref_struct_field_arms"
+needs_wf_helper = false

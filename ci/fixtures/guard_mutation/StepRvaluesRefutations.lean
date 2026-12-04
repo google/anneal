@@ -960,4 +960,57 @@ theorem canary_rodata_adt_option_field_admitted_decode :
      | _ => False) :=
   rfl
 
+/-- Guards `step_v2_place_addr_raw_no_ptr_or_heap_local`,
+`step_v2_place_addr_raw_deref_no_ptr_or_heap_pointee`, and
+`step_v2_address_of_local_no_ptr_or_heap`: taking `&raw const v.head` (the
+promotion step of `leak_ptr_as_zero`, `leak_ptr_via_deref`, and
+`leak_ptr_byte_by_byte`), `&raw const v`, or `&raw const (*pv).head` on a
+pointer-bearing struct `#[repr(C)] struct View { head: usize, p: *const u8 }`
+all fail closed with `.error .unsupported`, while `&ref_view.head` (reference
+borrow with `viaRef = true`) and `&raw const pair.a` on plain data remain
+admitted. -/
+theorem refute_step_v2_raw_address_of_ptr_struct_leak :
+    let usizeTy : MirTy := .int .isize false
+    let u8Ty : MirTy := .int .i8 false
+    let ptrU8Ty : MirTy := .rawPtr .shared u8Ty
+    let viewTy : MirTy :=
+      .struct_ ⟨940, 16, 3, [0, 8]⟩ [usizeTy, ptrU8Ty]
+    let pairTy : MirTy :=
+      .struct_ ⟨941, 16, 3, [0, 8]⟩ [usizeTy, usizeTy]
+    let viewVal : Val :=
+      .tuple [.scalar ⟨.isize, false, BitVec.ofNat 128 7⟩,
+        .ptr ⟨some 1, 0, .isize⟩]
+    let pairVal : Val :=
+      .tuple [.scalar ⟨.isize, false, BitVec.ofNat 128 7⟩,
+        .scalar ⟨.isize, false, BitVec.ofNat 128 9⟩]
+    let mem : MemoryState :=
+      { allocations :=
+          [ { allocId := 1, alignLog2 := 0, mutability := .mut,
+              bytes := [.init 42 none], live := true },
+            { allocId := 2, alignLog2 := 3, mutability := .mut,
+              bytes :=
+                [ .init 7 none, .init 0 none, .init 0 none, .init 0 none,
+                  .init 0 none, .init 0 none, .init 0 none, .init 0 none ] ++
+                List.replicate 8 (.init 0 (some 1)),
+              live := true } ],
+        nextAllocId := 3 }
+    let locals : List MirTy :=
+      [.unit, viewTy, .rawPtr .shared viewTy, pairTy]
+    let slots : List LocalSlot :=
+      [ .immediate none,
+        .immediate (some viewVal),
+        .immediate (some (.ptr ⟨some 2, 0, .isize⟩)),
+        .immediate (some pairVal) ]
+    evalAddressOfRvalueV2 locals slots mem (.rawPtr .shared usizeTy) .shared
+        ⟨1, [.field 0 usizeTy]⟩ = .error .unsupported ∧
+    evalAddressOfRvalueV2 locals slots mem (.rawPtr .shared viewTy) .shared
+        ⟨1, []⟩ = .error .unsupported ∧
+    evalAddressOfRvalueV2 locals slots mem (.rawPtr .shared usizeTy) .shared
+        ⟨2, [.deref, .field 0 usizeTy]⟩ = .error .unsupported ∧
+    (match evalAddressOfRvalueV2 locals slots mem (.rawPtr .shared usizeTy) .shared
+        ⟨3, [.field 0 usizeTy]⟩ with
+     | .ok (.ptr p, _, _) => p.allocId = some 3 ∧ p.offsetBytes = 0
+     | _ => False) :=
+  ⟨rfl, rfl, rfl, ⟨rfl, rfl⟩⟩
+
 end GuardMutation

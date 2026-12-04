@@ -1061,9 +1061,19 @@ fn verify_retained_artifacts(
                     match crate::core::foreign_entry::extract_captured_foreign_info_from_capture_json_with_max_bytes(
                         &cap_bytes,
                         s.ffi_exports_manifest_sha256.is_some() || s.allow_foreign_exports,
+                        Some(s.target.as_str()),
                         (MAX_ARTIFACT_FILE_BYTES as usize).max(max_receipt_bytes),
                     ) {
                         Ok(info) => {
+                            if let Some(ref cap_target) = info.target
+                                && cap_target != &s.target
+                            {
+                                failures.push(format!(
+                                    "retained `capture/capture.json` `configuration.target` \
+                                     (`{cap_target}`) disagrees with receipt target (`{}`)",
+                                    s.target
+                                ));
+                            }
                             if info.allow_foreign_exports.unwrap_or(false)
                                 != s.allow_foreign_exports
                             {
@@ -2196,6 +2206,102 @@ mod tests {
                 .iter()
                 .any(|f| f.contains("authored/specs/SpecHelper.lean")),
             "{failures_alias_missing:?}"
+        );
+    }
+
+    #[test]
+    fn verify_retained_artifacts_binds_capture_target_to_receipt_target() {
+        use std::fs;
+
+        use serde_json::json;
+
+        use crate::{
+            core::inspect::{parse_and_validate_receipt, schema::tests::sample_envelope_v2_json},
+            sha256_bytes,
+        };
+
+        let dir = tempfile::tempdir().unwrap();
+        let art = dir.path();
+        fs::create_dir_all(art.join("capture")).unwrap();
+        fs::create_dir_all(art.join("authored")).unwrap();
+
+        let make_and_verify = |receipt_target: &str, capture_doc: serde_json::Value| {
+            let cap_bytes = serde_json::to_vec(&capture_doc).unwrap();
+            let cap_sha = sha256_bytes(&cap_bytes);
+            fs::write(art.join("capture/capture.json"), &cap_bytes).unwrap();
+
+            let req_bytes = br#"{"schema_version":1}"#;
+            let req_sha = sha256_bytes(req_bytes);
+            fs::write(art.join("request.json"), req_bytes).unwrap();
+
+            let mut rec = sample_envelope_v2_json();
+            rec["configuration"]["target"] = json!(receipt_target);
+            rec["capture_sha256"] = json!(cap_sha);
+            rec["request_sha256"] = json!(req_sha);
+            let rec_bytes = serde_json::to_vec(&rec).unwrap();
+            let rec_sha = sha256_bytes(&rec_bytes);
+            let env = parse_and_validate_receipt(&rec_bytes).unwrap();
+            super::verify_retained_artifacts(
+                art,
+                &env.receipt,
+                &rec_bytes,
+                &rec_sha,
+                false,
+                1024 * 1024,
+            )
+            .unwrap()
+        };
+
+        // 1. Non-Linux receipt paired with a Linux `capture.json` containing an
+        //    external `extern "system"` stub must fail closed.
+        let linux_sys_stub = json!({
+            "configuration": {
+                "target": "x86_64-unknown-linux-gnu"
+            },
+            "program": {
+                "bodies": [{
+                    "arg_count": 0,
+                    "identity": "demo::ext_sys",
+                    "is_unsafe": false,
+                    "is_external": true,
+                    "abi": { "kind": "system", "unwind": false }
+                }]
+            }
+        });
+        for non_linux in ["x86_64-pc-windows-msvc", "x86_64-apple-darwin"] {
+            let summary = make_and_verify(non_linux, linux_sys_stub.clone());
+            assert!(
+                summary
+                    .failures
+                    .iter()
+                    .any(|f| f.contains("non-Linux target") && f.contains(non_linux)),
+                "expected non-Linux target rejection for {non_linux}, got {:?}",
+                summary.failures
+            );
+        }
+
+        // 2. Target mismatch between `capture.json` `configuration.target` and
+        //    receipt `target` must fail closed even without foreign stubs.
+        let linux_rust_only = json!({
+            "configuration": {
+                "target": "x86_64-unknown-linux-gnu"
+            },
+            "program": {
+                "bodies": [{
+                    "arg_count": 0,
+                    "identity": "demo::f",
+                    "is_unsafe": false,
+                    "abi": { "kind": "rust" }
+                }]
+            }
+        });
+        let mismatch = make_and_verify("x86_64-apple-darwin", linux_rust_only);
+        assert!(
+            mismatch.failures.iter().any(|f| {
+                f.contains("`configuration.target`") && f.contains("disagrees with receipt target")
+            }),
+            "expected configuration.target mismatch failure, got {:?}",
+            mismatch.failures
         );
     }
 }

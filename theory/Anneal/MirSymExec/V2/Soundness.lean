@@ -252,6 +252,12 @@ theorem evalStepV2_assert_bool_ok {p : Program} {body : Body} {bb : BasicBlock}
   | .unitPartialEq _ => false
   | .scalarClone _ => false
   | .ptrAdd _ _ => true
+  | .ptrIsNull _ _ => false
+  | .ptrIsAligned _ _ => false
+  | .ptrReadUnaligned _ _ => false
+  | .ptrWriteUnaligned _ => false
+  | .ptrCopyNonoverlapping _ _ => false
+  | .ptrCopyFromNonoverlapping _ => false
   | .usizeUncheckedSub => false
   | .intToLeBytes _ _ => true
   | .intFromLeBytes _ _ => true
@@ -304,6 +310,9 @@ private theorem execCoreCallOpWithMemOutcome_of_pure {m : MemoryState}
   | numOverflowingSub _ _ | numOverflowingMul _ _ | cmpMin _ _ | cmpMax _ _
   | memReplace _ | memZeroed _ | memSizeOfVal _ | strAsBytes | ptrCast _
   | optionIsSome _ | optionIsNone _ | optionTake _ | optionUnwrap _
+  | ptrIsNull _ _ | ptrIsAligned _ _ | ptrReadUnaligned _ _
+  | ptrWriteUnaligned _ | ptrCopyNonoverlapping _ _
+  | ptrCopyFromNonoverlapping _
   | tryBranchResult _ _ | tryBranchOption _ | fromResidualResult _ _
   | fromResidualOption _ | defaultVal _ | refIntPartialEq _ _ _
   | unitPartialEq _ | scalarClone _ | usizeUncheckedSub | arrayEq _ _
@@ -334,6 +343,9 @@ private theorem coreCallOperandsAdmittedV2_of_symSupported
   | numOverflowingSub _ _ | numOverflowingMul _ _ | cmpMin _ _ | cmpMax _ _
   | memReplace _ | memZeroed _ | memSizeOfVal _ | strAsBytes | ptrCast _
   | optionIsSome _ | optionIsNone _ | optionTake _ | optionUnwrap _
+  | ptrIsNull _ _ | ptrIsAligned _ _ | ptrReadUnaligned _ _
+  | ptrWriteUnaligned _ | ptrCopyNonoverlapping _ _
+  | ptrCopyFromNonoverlapping _
   | tryBranchResult _ _ | tryBranchOption _ | fromResidualResult _ _
   | fromResidualOption _ | defaultVal _ | refIntPartialEq _ _ _
   | unitPartialEq _ | scalarClone _ | usizeUncheckedSub | arrayEq _ _
@@ -893,7 +905,10 @@ theorem symEvalCoreCallV2_sound {args : List Val} {base : MemoryState}
   | optionTake _ | optionUnwrap _ | tryBranchResult _ _
   | tryBranchOption _ | fromResidualResult _ _ | fromResidualOption _
   | defaultVal _ | refIntPartialEq _ _ _
-  | unitPartialEq _ | scalarClone _ | usizeUncheckedSub | arrayEq _ _
+  | unitPartialEq _ | scalarClone _
+  | ptrIsNull _ _ | ptrIsAligned _ _ | ptrReadUnaligned _ _
+  | ptrWriteUnaligned _ | ptrCopyNonoverlapping _ _
+  | ptrCopyFromNonoverlapping _ | usizeUncheckedSub | arrayEq _ _
   | panicAbort | vecNew _ | vecWithCapacity _ | vecLen | vecPush
   | vecResize | vecExtendFromSlice | vecIndex | vecIndexMut | vecDeref
   | vecDerefMut | vecReserve | boxFromVec | boxDeref | boxDerefMut

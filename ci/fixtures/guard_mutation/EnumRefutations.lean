@@ -335,11 +335,14 @@ theorem refute_enum_v2_nested_ref_inner_pointee :
   ⟨rfl, rfl⟩
 
 /-- Guard `enum_v2_owned_struct_fields`: a struct is owned data only when every
-field is, so a struct with a reference field is not an admitted local. -/
+field is, so a struct with a reference field is not owned data and cannot be a
+`Vec` element (even though it is admitted as a 1-level `isPtrOrRefStructTyV2`
+local). -/
 theorem refute_enum_v2_owned_struct_fields :
-    isSupportedV2LocalTy (.struct_ ⟨7, 8, 3, [0]⟩ [.ref .shared .bool]) =
+    isOwnedDataTyV2 (.struct_ ⟨7, 8, 3, [0]⟩ [.ref .shared .bool]) = false ∧
+    isSupportedV2LocalTy (.vec (.struct_ ⟨7, 8, 3, [0]⟩ [.ref .shared .bool])) =
       false :=
-  rfl
+  ⟨rfl, rfl⟩
 
 /-- Guard `enum_v2_owned_option_handle_only`: an `Option` is owned data only
 of a `Vec` or `Box` handle or of plain sized data (`Option<u8>`, whose
@@ -692,5 +695,32 @@ theorem refute_enum_v2_check_val_nonzero_zero :
     checkValV2 (.scalar ⟨.i32, false, BitVec.ofNat 128 1⟩)
         (.nonZero .i32 false) = true :=
   ⟨rfl, rfl⟩
+
+/-- Guard `enum_v2_ptr_or_ref_struct_no_nested_ref`: a struct carrying a
+two-level `&&u8` field is rejected by `isPtrOrRefStructFieldTyV2` and
+`isPtrOrRefStructTyV2`. -/
+theorem refute_enum_v2_ptr_or_ref_struct_no_nested_ref :
+    isPtrOrRefStructTyV2
+      (.struct_ ⟨901, 8, 3, [0]⟩ [.ref .shared (.ref .shared (.int .i8 false))]) =
+      false :=
+  rfl
+
+/-- Guards `enum_v2_ptr_or_ref_struct_raw_ptr_field`,
+`enum_v2_ptr_or_ref_struct_ref_slice_field`, and
+`enum_v2_ptr_or_ref_struct_raw_slice_field`: `isPtrOrRefStructFieldTyV2`
+rejects nested raw-pointer fields (`*const *const u8`), reference-to-slice
+fields over reference elements (`&[&u8]`), and raw slice-pointer fields over
+heap-owning elements (`*const [Vec<u8>]`). -/
+theorem refute_enum_v2_ptr_or_ref_struct_field_arms :
+    isPtrOrRefStructTyV2
+      (.struct_ ⟨902, 8, 3, [0]⟩ [.rawPtr .shared (.rawPtr .shared (.int .i8 false))]) =
+      false ∧
+    isPtrOrRefStructTyV2
+      (.struct_ ⟨903, 16, 3, [0]⟩ [.ref .shared (.slice (.ref .shared (.int .i8 false)))]) =
+      false ∧
+    isPtrOrRefStructTyV2
+      (.struct_ ⟨904, 16, 3, [0]⟩ [.rawPtr .shared (.slice (.vec (.int .i8 false)))]) =
+      false :=
+  ⟨rfl, rfl, rfl⟩
 
 end GuardMutation

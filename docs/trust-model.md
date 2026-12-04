@@ -115,10 +115,12 @@ flowchart TD
      `--allow-unstable-feature=register_tool`; inert proc-macro or inactive
      `cfg_attr(anneal, ...)` forms are stripped before HIR and require
      `--assume-stub`) may replace explicitly named crate-local or `ForeignMod`
-     `extern "Rust"` function items with signature-only external stub
-     declarations (`isExternal = true`, `basicBlocks = []`, recorded with
-     `selected = false` in `manifest.census` and omitted from
-     `manifest.selected`). Unlike `--exclude-trait`, stubbed items are intended
+     non-variadic `extern "Rust"`, non-unwinding `extern "C"`, or Linux
+     `extern "system"` function items with signature-only external stub
+     declarations (`isExternal = true`, `basicBlocks = []`, carrying explicit
+     `Body.abi`, recorded with `selected = false` in `manifest.census` and
+     omitted from `manifest.selected`). Unlike `--exclude-trait`, stubbed items
+     are intended
      to isolate uncaptured `unsafe`, `#[target_feature]`, and inline-assembly
      leaves, so their bodies are not inspected for `unsafe` code or inline
      assembly; stubbed code may therefore introduce unmodeled effects without
@@ -357,10 +359,12 @@ without wrapping inner small-step execution rules:
   `bodyIsExternal := Body.isExternal` and `bodyAdmitted := MirBodyAdmittedV2`
   so external stubs emitted by `anneal-rustc-capture` (`--assume-stub` or
   `#[anneal::assume_stub(reason = "...")]`, restricted by policy to
-  non-variadic `extern "Rust"` signatures while foreign-ABI stubs remain
-  unmodeled, carrying `isExternal := true` and `basicBlocks := []`, omitted from
-  `manifest.selected`, and recorded in `configuration.assumed_stubs` plus
-  receipt-level `"unverified"` assumptions) are admitted solely as `AssumedStub`
+  non-variadic `extern "Rust"`, non-unwinding `extern "C"`, and Linux
+  `extern "system"` signatures while variadic and unwinding foreign-ABI stubs
+  remain refused, carrying `isExternal := true`, explicit `Body.abi`, and
+  `basicBlocks := []`, omitted from `manifest.selected`, and recorded in
+  `configuration.assumed_stubs` plus receipt-level `"unverified"` assumptions)
+  are admitted solely as `AssumedStub`
   entries requiring both `DisclosedGap.assumedExternalCallee` and
   `DisclosedGap.unverifiedDownstream "uninspected_stub_body"` (recording that
   stubbed implementations are not inspected for `unsafe` code or inline
@@ -748,8 +752,9 @@ explicit `--allow-foreign-exports` flag to `anneal-rustc-capture` (which
 `ffi_exports.json`, authenticate `configuration.allow_foreign_exports`, and
 emit Receipt v3 `foreign_entry_contracts`) admits non-variadic, non-unwinding
 `extern "C"` and Linux `extern "system"` definitions while keeping unwinding
-foreign ABIs (`extern "C-unwind"`), variadic functions, foreign-ABI stubs,
-`#[target_feature]`, `#[link_section]`, and `#[track_caller]` refused:
+foreign ABIs (`extern "C-unwind"`), variadic functions, unstubbed foreign
+declarations, `#[target_feature]`, `#[link_section]`, and `#[track_caller]`
+refused:
 
 - **Ring-0 ABI metadata (`Trusted.MirAst.Body`):** `Body.abi : AbiKind` records
   `.rust`, `.c`, or `.system` metadata and is checked against the signature by

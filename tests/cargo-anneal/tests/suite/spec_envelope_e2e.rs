@@ -999,3 +999,308 @@ end Spec
     assert_eq!(out_forged.status.code(), Some(1));
     assert_rejected(&rec_forged, "unsupported", Some("spec"), "refutations").unwrap();
 }
+
+#[test]
+fn outgoing_extern_c_assume_stub_verifies_and_inspects_without_foreign_exports() {
+    // End-to-end verification + `inspect --verify-artifacts` for a crate
+    // carrying an outgoing `extern "C"` declaration admitted solely via
+    // `--assume-stub` (`isExternal = true`, `abi = .c false`). Even though
+    // `cargo-anneal` enables `--allow-foreign-exports` on non-stdlib captures,
+    // an outgoing external stub is not an exported entry point, so neither
+    // `ffi_exports.json` nor `foreign_entry_contracts` is emitted.
+    let dir = TempDir::new().unwrap();
+    let work = dir.path();
+
+    let rust_path = work.join("lib.rs");
+    fs::write(
+        &rust_path,
+        "unsafe extern \"C\" {\n    pub fn ext_noop();\n}\npub fn zero() {}\n",
+    )
+    .unwrap();
+
+    let spec_src = "\
+prelude
+import Init.NotationExtra
+import Trusted.Framework.Bridge
+namespace Spec
+open Trusted.MirAst Trusted.MirSemantics Trusted.Framework
+def specs : MirEnvelopeSpec := {
+  entries := [{
+    identity := \"rust-path-v1::zero\"
+    sig := { isUnsafe := false, abi := .rust, params := [], ret := .unit }
+    contract := {
+      postReturn := fun _ r _ => r = .unit
+      effects := { terminates := false, noUnwind := false, noAbort := false }
+    }
+  }]
+  stubs := [{
+    identity := \"rust-path-v1::ext_noop\"
+    sig := { isUnsafe := true, abi := .c false, params := [], ret := .unit }
+    contract := {
+      postReturn := fun _ r _ => r = .unit
+      effects := { terminates := true, noUnwind := true, noAbort := true }
+    }
+  }]
+  claimShapes := [.forallSafety]
+  gaps := .unbridgedSemantics \"mir_profile_v2\" ::
+          .callerMemoryThreadIsolation \"mir_profile_v2\" ::
+          .unverifiedDownstream \"uninspected_stub_body\" ::
+          .assumedExternalCallee \"rust-path-v1::ext_noop\" ::
+          mirProfileV2ModelGaps
+  laws := []
+}
+end Spec
+";
+    let proof_src = "\
+prelude
+import Init.NotationExtra
+import Init.Data.List.Basic
+import Expected
+import Anneal.MirWp
+import Anneal.MirWp.V2ReturnMem
+import Anneal.MirWp.V2StepShield
+import Anneal.Framework
+namespace Proof
+open Trusted.MirAst Trusted.MirSemantics Trusted.Framework Anneal.MirWp Anneal.Framework
+
+private theorem zero_runs (q : Query)
+    (hValid : ValidEntryArgsV2 Captured.body_1 q) :
+    WellFormedV2 (entryProgForBody Captured.program 1) q ∧
+    ∀ out : TerminalOut,
+      BehaviorV2 (entryProgForBody Captured.program 1) q out →
+      out = .returned ⟨.unit, q.callerMem⟩ := by
+  have ⟨hCM, hArgs, _, _, _⟩ := hValid
+  cases hQ : q.args with
+  | cons _ _ => rw [hQ] at hArgs; cases hArgs
+  | nil =>
+    let p := entryProgForBody Captured.program 1
+    let m0 := entryMemoryWithCaller q.callerMem
+    let s0 : State :=
+      stateV2 (frameV2 1 0 0 [.immediate (some .unit)]) q.callerMem m0
+    have hInit : initStateV2 p q = .ok s0 := by
+      unfold initStateV2; rw [hCM, hQ]; rfl
+    have hRuns : RunsV2 p (fun o => o = .returned ⟨.unit, q.callerMem⟩) s0 :=
+      runsV2_step
+        (s' := stateV2 (frameV2 1 0 1 [.immediate (some .unit)]) q.callerMem m0) rfl <|
+      runsV2_done
+        (evalStepV2_return_entry_ok hCM rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl) rfl
+    let ⟨_, hExec⟩ := execProgV2_of_runsV2 hInit hRuns
+    have hSpec := spec_and_behaviorV2_of_exec_eq hExec
+    exact ⟨hSpec.1, fun out hBeh => ((hSpec.2.2.2 _ rfl).2 out hBeh).symm⟩
+
+theorem verify : Expected.claim := by
+  dsimp only [Expected.claim, CrateMirEnvelopeTheorem, MirEnvelopeHolds,
+    mirEnvelopeModel, EnvelopeTheorem, mkEnvelope, AllSpecLaws, NoDupStrings,
+    List.map, List.append]
+  refine ⟨rfl, (fun h => by cases h),
+      ⟨⟨nonEmpty_profile_v2_id, rfl, ?_, rfl,
+          fun h => Bool.noConfusion h, ⟨rfl, List.Mem.head _⟩, ?_,
+          fun g hg => List.Mem.tail _ (List.Mem.tail _ (List.Mem.tail _ (List.Mem.tail _ hg)))⟩,
+        ?_, ?_, ?_, ?_, (fun _ h => by cases h), ?_⟩,
+      True.intro, True.intro⟩
+  · intro defId b hGet
+    cases defId with
+    | zero =>
+      injection hGet with hEq
+      subst hEq
+      rfl
+    | succ defId' =>
+      cases defId' with
+      | zero =>
+        injection hGet with hEq
+        subst hEq
+        rfl
+      | succ _ =>
+        dsimp [Captured.program, Trusted.MirSemantics.getElem?] at hGet
+        cases hGet
+  · intro cs hMem
+    cases hMem with
+    | head => exact ⟨rfl, absurd_mem_nil⟩
+    | tail _ hNil => cases hNil
+  · intro e hMem
+    cases hMem with
+    | head => exact ⟨List.Mem.head _, fun h => Bool.noConfusion h⟩
+    | tail _ hNil => cases hNil
+  · refine ⟨ne_string_of_len_beq_false rfl, ?_, ne_string_of_len_beq_false rfl,
+      absurd_mem_nil, True.intro⟩
+    intro _ hMem
+    cases hMem with
+    | head => exact ne_string_of_len_beq_false rfl
+    | tail _ hNil => cases hNil
+  · intro e hMem
+    cases hMem with
+    | head =>
+      refine ⟨1, Captured.body_1, rfl, rfl, rfl, rfl, ?_, ?_, ?_, ?_⟩
+      · intro g hg
+        cases hg with
+        | head => exact List.Mem.tail _ (List.Mem.head _)
+        | tail _ hNil => cases hNil
+      · intro q hDom _
+        exact (zero_runs q hDom).1
+      · intro q hDom _
+        have hBeh := (zero_runs q hDom).2
+        refine ⟨fun h => Bool.noConfusion h, ?_, ?_, ?_⟩
+        · intro r m ⟨out, hB, hMap⟩
+          have hEq := hBeh out hB
+          subst hEq
+          injection hMap with hR hM
+          subst hR hM
+          exact ⟨⟨rfl, hDom.1, rfl, rfl, rfl⟩, rfl⟩
+        · intro m ⟨out, hB, hMap⟩
+          have hEq := hBeh out hB
+          subst hEq
+          cases hMap
+        · intro m ⟨out, hB, hMap⟩
+          have hEq := hBeh out hB
+          subst hEq
+          cases hMap
+      · exact Or.inl ⟨rfl, Or.inl ⟨{ args := [] }, ⟨rfl, rfl, rfl, rfl, rfl⟩,
+          ⟨fun h => Bool.noConfusion h, True.intro⟩⟩⟩
+    | tail _ hNil => cases hNil
+  · intro s hMem
+    cases hMem with
+    | head =>
+      refine ⟨0, Captured.body_0, rfl, rfl, rfl, rfl, ?_,
+        List.Mem.tail _ (List.Mem.tail _ (List.Mem.tail _ (List.Mem.head _))), ?_⟩
+      · intro g hg
+        cases hg with
+        | head => exact List.Mem.tail _ (List.Mem.tail _ (List.Mem.head _))
+        | tail _ h2 =>
+          cases h2 with
+          | head => exact List.Mem.tail _ (List.Mem.head _)
+          | tail _ hNil => cases hNil
+      · intro q hDom _
+        exact Or.inr (Or.inl ⟨.unit, q.callerMem, ⟨rfl, hDom.1, rfl, rfl, rfl⟩, rfl⟩)
+    | tail _ hNil => cases hNil
+  · intro defId b hGet
+    cases defId with
+    | zero =>
+      injection hGet with hEq
+      subst hEq
+      exact List.Mem.tail _ (List.Mem.head _)
+    | succ defId' =>
+      cases defId' with
+      | zero =>
+        injection hGet with hEq
+        subst hEq
+        exact List.Mem.head _
+      | succ _ =>
+        dsimp [Captured.program, Trusted.MirSemantics.getElem?] at hGet
+        cases hGet
+end Proof
+";
+
+    fs::write(work.join("Spec.lean"), spec_src).unwrap();
+    fs::write(work.join("Proof.lean"), proof_src).unwrap();
+
+    let golden = json!({
+        "root_spec_module": spec_module_golden("Spec", spec_src),
+        "imported_spec_modules": {},
+        "user_declarations": [{ "module": "Spec", "name": "Spec.specs", "kind": "def" }],
+        "envelope_summary": {
+            "entries": [{
+                "identity": "rust-path-v1::zero",
+                "is_unsafe": false,
+                "terminates": false,
+                "no_unwind": false,
+                "no_abort": false,
+                "require_inhabited": true
+            }],
+            "stubs": ["rust-path-v1::ext_noop"],
+            "refutations": [],
+            "claim_shapes": ["forallSafety"],
+            "gaps": [
+                "unbridgedSemantics(mir_profile_v2)",
+                "callerMemoryThreadIsolation(mir_profile_v2)",
+                "unverifiedDownstream(uninspected_stub_body)",
+                "assumedExternalCallee(rust-path-v1::ext_noop)",
+                "panicRuntimeAbstraction(mir_profile_v2)",
+                "unverifiedDownstream(rustc_mir_opt)",
+                "unverifiedDownstream(llvm_codegen)",
+                "unverifiedDownstream(linker)",
+                "unverifiedDownstream(microarch_timing)"
+            ],
+            "law_heads": [],
+            "has_step_bounds": false
+        }
+    });
+    let sc_path = work.join("spec-surface.golden.json");
+    fs::write(&sc_path, serde_json::to_vec_pretty(&golden).unwrap()).unwrap();
+
+    let art_dir = work.join("artifacts");
+    let (out, receipt) = run_verify(
+        work,
+        &[
+            OsStr::new("--artifacts"),
+            art_dir.as_os_str(),
+            OsStr::new("rustc"),
+            rust_path.as_os_str(),
+            OsStr::new("--crate-name"),
+            OsStr::new("demo_ext_stub"),
+            OsStr::new("--assume-stub"),
+            OsStr::new("ext_noop"),
+            OsStr::new("--spec-file"),
+            OsStr::new("Spec=Spec.lean"),
+            OsStr::new("--proof-file"),
+            OsStr::new("Proof=Proof.lean"),
+            OsStr::new("--spec-closure"),
+            sc_path.as_os_str(),
+        ],
+    );
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "verify failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let VerifyReceipt::Verified(verified) = receipt else {
+        panic!("expected verified receipt, got {receipt:?}");
+    };
+    assert_eq!(verified.status, "crate_verified");
+    assert_eq!(verified.audit["canonicalRoot"], "Trusted.Framework.CrateMirEnvelopeTheorem");
+
+    let raw_receipt: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert!(raw_receipt.get("ffi_exports_manifest_sha256").is_none());
+    assert!(raw_receipt.get("foreign_entry_contracts").is_none());
+    assert_eq!(raw_receipt["configuration"]["assumed_stubs"], json!(["ext_noop"]));
+    assert!(
+        !art_dir.join("capture/ffi_exports.json").exists(),
+        "outgoing extern \"C\" --assume-stub must not emit ffi_exports.json"
+    );
+    let cap_json: Value =
+        serde_json::from_slice(&fs::read(art_dir.join("capture/capture.json")).unwrap()).unwrap();
+    let stub_body = cap_json["program"]["bodies"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|b| b["identity"] == "rust-path-v1::ext_noop")
+        .expect("captured external C stub body");
+    assert_eq!(stub_body["is_external"], json!(true));
+    assert_eq!(stub_body["abi"], json!({"kind": "c", "unwind": false}));
+
+    let receipt_path = work.join("receipt.json");
+    fs::write(&receipt_path, &out.stdout).unwrap();
+    let insp = run_cli(
+        work,
+        &[
+            OsStr::new("inspect"),
+            receipt_path.as_os_str(),
+            OsStr::new("--verify-artifacts"),
+            art_dir.as_os_str(),
+            OsStr::new("--require-exact-artifacts"),
+            OsStr::new("--check"),
+            OsStr::new("--unknown-fields"),
+            OsStr::new("deny"),
+            OsStr::new("--format"),
+            OsStr::new("json"),
+        ],
+    );
+    assert_eq!(
+        insp.status.code(),
+        Some(0),
+        "inspect failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&insp.stdout),
+        String::from_utf8_lossy(&insp.stderr)
+    );
+}

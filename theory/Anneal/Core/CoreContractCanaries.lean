@@ -1797,6 +1797,157 @@ theorem canary_nonZero_and_isPowerOfTwo_semantics :
   exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl,
     rfl, rfl, rfl, rfl⟩
 
+/-- `execCoreCallWithMemOutcome` executes `ptrIsNull`, `ptrIsAligned`
+(failing closed `.unsupported` when allocation `alignLog2 < lay.alignLog2`),
+`ptrReadUnaligned`, `ptrWriteUnaligned`, `ptrCopyNonoverlapping` (failing
+closed `.unsupported` when copied bytes carry provenance), and
+`ptrCopyFromNonoverlapping`; and `isSupportedV2LocalTy` admits non-recursive
+`Freeze` structs carrying references and raw pointers (`[FieldWrapper; 2]`). -/
+theorem canary_raw_ptr_slice_core_calls_and_ptr_ref_structs :
+    let u8Ty : MirTy := .int .i8 false
+    let u32Ty : MirTy := .int .i32 false
+    let u64Ty : MirTy := .int .i64 false
+    let usizeTy : MirTy := .int .isize false
+    let allocAligned : Allocation :=
+      { allocId := 1
+      , alignLog2 := 2
+      , mutability := .mut
+      , bytes :=
+          [ .init 1, .init 0x78, .init 0x56, .init 0x34, .init 0x12
+          , .uninit, .init 9 (some 42), .uninit ]
+      , live := true }
+    let allocLowAlign : Allocation :=
+      { allocId := 2
+      , alignLog2 := 0
+      , mutability := .shared
+      , bytes := [.init 1, .init 2, .init 3, .init 4]
+      , live := true }
+    let allocRo : Allocation :=
+      { allocId := 3
+      , alignLog2 := 2
+      , mutability := .shared
+      , bytes := [.init 10, .init 20, .init 30, .init 40]
+      , live := true }
+    let mem : MemoryState :=
+      { allocations := [allocAligned, allocLowAlign, allocRo], nextAllocId := 4 }
+    let pNull : PtrVal := ⟨none, 0, .isize⟩
+    let pDangleU32 : PtrVal := ⟨none, 4, .isize⟩
+    let p1Off0 : PtrVal := ⟨some 1, 0, .isize⟩
+    let p1Off1 : PtrVal := ⟨some 1, 1, .isize⟩
+    let p1Off4 : PtrVal := ⟨some 1, 4, .isize⟩
+    let p1Off5 : PtrVal := ⟨some 1, 5, .isize⟩
+    let p1End : PtrVal := ⟨some 1, 8, .isize⟩
+    let p1Oob : PtrVal := ⟨some 1, 9, .isize⟩
+    let pUnknown : PtrVal := ⟨some 99, 0, .isize⟩
+    let p2Off0 : PtrVal := ⟨some 2, 0, .isize⟩
+    let fieldWrapper : MirTy :=
+      .struct_ ⟨900, 32, 3, [0, 16]⟩
+        [.ref .shared (.slice u64Ty), .ref .shared .str]
+    let arrWrapper : MirTy := .array fieldWrapper 2
+    let nestedRefStruct : MirTy :=
+      .struct_ ⟨901, 8, 3, [0]⟩ [.ref .shared (.ref .shared u8Ty)]
+    -- `ptrIsNull` & `ptrIsAligned`
+    execCoreCallWithMemOutcome mem (.ptrIsNull .shared u32Ty)
+      [(.rawPtr .shared u32Ty, .ptr pNull)] .bool = .ok (.bool true) mem ∧
+    execCoreCallWithMemOutcome mem (.ptrIsNull .shared u32Ty)
+      [(.rawPtr .shared u32Ty, .ptr p1Off0)] .bool = .ok (.bool false) mem ∧
+    execCoreCallWithMemOutcome mem (.ptrIsNull .shared u32Ty)
+      [(.rawPtr .shared u32Ty, .ptr p1End)] .bool = .ok (.bool false) mem ∧
+    execCoreCallWithMemOutcome mem (.ptrIsNull .shared u32Ty)
+      [(.rawPtr .shared u32Ty, .ptr p1Oob)] .bool = .fault .unsupported ∧
+    execCoreCallWithMemOutcome mem (.ptrIsNull .shared u32Ty)
+      [(.rawPtr .shared u32Ty, .ptr pUnknown)] .bool = .fault .unsupported ∧
+    execCoreCallWithMemOutcome mem (.ptrIsAligned .shared u32Ty)
+      [(.rawPtr .shared u32Ty, .ptr p1Off4)] .bool = .ok (.bool true) mem ∧
+    execCoreCallWithMemOutcome mem (.ptrIsAligned .shared u32Ty)
+      [(.rawPtr .shared u32Ty, .ptr p1Off1)] .bool = .ok (.bool false) mem ∧
+    execCoreCallWithMemOutcome mem (.ptrIsAligned .shared u32Ty)
+      [(.rawPtr .shared u32Ty, .ptr p2Off0)] .bool = .fault .unsupported ∧
+    execCoreCallWithMemOutcome mem (.ptrIsAligned .shared u32Ty)
+      [(.rawPtr .shared u32Ty, .ptr pDangleU32)] .bool = .ok (.bool true) mem ∧
+    -- `ptrReadUnaligned`, `ptrWriteUnaligned`, `ptrCopyNonoverlapping`
+    execCoreCallWithMemOutcome mem (.ptrReadUnaligned .shared u32Ty)
+      [(.rawPtr .shared u32Ty, .ptr p1Off1)] u32Ty =
+        .ok (.scalar ⟨.i32, false, BitVec.ofNat 128 0x12345678⟩) mem ∧
+    (match execCoreCallWithMemOutcome mem (.ptrWriteUnaligned u32Ty)
+      [(.rawPtr .mut u32Ty, .ptr p1Off1),
+       (u32Ty, .scalar ⟨.i32, false, BitVec.ofNat 128 0x04030201⟩)] .unit with
+     | .ok .unit mem' =>
+       execCoreCallWithMemOutcome mem' (.ptrReadUnaligned .shared u32Ty)
+         [(.rawPtr .shared u32Ty, .ptr p1Off1)] u32Ty
+     | other => other) =
+        .ok (.scalar ⟨.i32, false, BitVec.ofNat 128 0x04030201⟩)
+          { mem with allocations :=
+            (replaceAllocation
+              ({ allocAligned with bytes :=
+                [ .init 1, .init 1, .init 2, .init 3, .init 4
+                , .uninit, .init 9 (some 42), .uninit ] })
+              mem.allocations) } ∧
+    (match execCoreCallWithMemOutcome mem (.ptrCopyNonoverlapping .shared u8Ty)
+      [(.rawPtr .shared u8Ty, .ptr p1Off4),
+       (.rawPtr .mut u8Ty, .ptr p1Off0),
+       (usizeTy, .scalar ⟨.isize, false, BitVec.ofNat 128 2⟩)] .unit with
+     | .ok .unit mem' =>
+       (findAllocation 1 mem'.allocations).map (fun a => a.bytes.take 2)
+     | _ => none) = some [.init 0x12, .uninit] ∧
+    execCoreCallWithMemOutcome mem (.ptrCopyNonoverlapping .shared u8Ty)
+      [(.rawPtr .shared u8Ty, .ptr p1Off5),
+       (.rawPtr .mut u8Ty, .ptr p1Off0),
+       (usizeTy, .scalar ⟨.isize, false, BitVec.ofNat 128 2⟩)] .unit =
+        .fault .unsupported ∧
+    execCoreCallWithMemOutcome mem (.ptrCopyFromNonoverlapping u8Ty)
+      [(.rawPtr .mut u8Ty, .ptr p1Off1),
+       (.rawPtr .shared u8Ty, .ptr p1Off0),
+       (usizeTy, .scalar ⟨.isize, false, BitVec.ofNat 128 2⟩)] .unit =
+        .fault .undefined ∧
+    -- Zero-size provenance accesses mirror `ptrIsNull`: one-past-end
+    -- succeeds, while out-of-bounds or unknown provenance fails closed.
+    execCoreCallWithMemOutcome mem (.ptrCopyNonoverlapping .shared u8Ty)
+      [(.rawPtr .shared u8Ty, .ptr p1End),
+       (.rawPtr .mut u8Ty, .ptr p1End),
+       (usizeTy, .scalar ⟨.isize, false, BitVec.ofNat 128 0⟩)] .unit =
+        .ok .unit mem ∧
+    execCoreCallWithMemOutcome mem (.ptrCopyNonoverlapping .shared u8Ty)
+      [(.rawPtr .shared u8Ty, .ptr p1Oob),
+       (.rawPtr .mut u8Ty, .ptr p1Off0),
+       (usizeTy, .scalar ⟨.isize, false, BitVec.ofNat 128 0⟩)] .unit =
+        .fault .unsupported ∧
+    execCoreCallWithMemOutcome mem (.ptrReadUnaligned .shared .unit)
+      [(.rawPtr .shared .unit, .ptr p1End)] .unit = .ok .unit mem ∧
+    execCoreCallWithMemOutcome mem (.ptrReadUnaligned .shared .unit)
+      [(.rawPtr .shared .unit, .ptr p1Oob)] .unit = .fault .unsupported ∧
+    execCoreCallWithMemOutcome mem (.ptrWriteUnaligned .unit)
+      [(.rawPtr .mut .unit, .ptr p1End), (.unit, .unit)] .unit =
+        .ok .unit mem ∧
+    execCoreCallWithMemOutcome mem (.ptrWriteUnaligned .unit)
+      [(.rawPtr .mut .unit, .ptr pUnknown), (.unit, .unit)] .unit =
+        .fault .unsupported ∧
+    -- Ref/raw-ptr struct admission
+    isSupportedV2LocalTy fieldWrapper = true ∧
+    isSupportedV2LocalTy arrWrapper = true ∧
+    isSupportedV2LocalTy (.tuple [fieldWrapper, u8Ty]) = true ∧
+    isSupportedV2LocalTy (.ref .shared fieldWrapper) = false ∧
+    isSupportedV2LocalTy nestedRefStruct = false ∧
+    -- `coreCallOperandsAdmittedV2` fails closed on `.indirect` destinations and
+    -- in-place moved `.indirect` arguments for raw-pointer core calls
+    -- (`x = read_unaligned(&raw const x)` and
+    -- `write_unaligned(&raw mut x, x)`).
+    coreCallOperandsAdmittedV2
+      [.indirect ⟨1, 0⟩, .immediate (some (.ptr p1Off0))]
+      (.ptrReadUnaligned .shared u32Ty)
+      [.copy ⟨1, []⟩] ⟨0, []⟩ = false ∧
+    coreCallOperandsAdmittedV2
+      [.immediate none, .immediate (some (.ptr p1Off0)), .indirect ⟨1, 0⟩]
+      (.ptrWriteUnaligned u32Ty)
+      [.copy ⟨1, []⟩, .move ⟨2, []⟩] ⟨0, []⟩ = false ∧
+    -- `ptrReadUnaligned` fails closed with `.unsupported` on provenance-bearing
+    -- bytes (`OFFSET_IS_ADDR = false`).
+    execCoreCallWithMemOutcome mem (.ptrReadUnaligned .shared u8Ty)
+      [(.rawPtr .shared u8Ty, .ptr ⟨some 1, 6, .isize⟩)] u8Ty =
+        .fault .unsupported := by
+  exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl,
+    rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+
 end Anneal.Core
 
 end

@@ -1022,6 +1022,28 @@ pub enum CoreCallOp {
         mutability: Mutability,
         pointee: Ty,
     },
+    PtrIsNull {
+        mutability: Mutability,
+        pointee: Ty,
+    },
+    PtrIsAligned {
+        mutability: Mutability,
+        pointee: Ty,
+    },
+    PtrReadUnaligned {
+        mutability: Mutability,
+        ty: Ty,
+    },
+    PtrWriteUnaligned {
+        ty: Ty,
+    },
+    PtrCopyNonoverlapping {
+        src_mutability: Mutability,
+        elem: Ty,
+    },
+    PtrCopyFromNonoverlapping {
+        elem: Ty,
+    },
     UsizeUncheckedSub,
     /// `{integer}::to_le_bytes`; captured, but not yet evaluated.
     IntToLeBytes {

@@ -800,6 +800,59 @@ noncomputable def isRefEnumTyV2 : MirTy → Bool
   | _ => false
 
 mutual
+  noncomputable def tyHasPtrOrRefLeafV2 : MirTy → Bool
+    | .ref _ _ | .rawPtr _ _ => true
+    | .array elem _ => tyHasPtrOrRefLeafV2 elem
+    | .option elem | .rangeTo elem | .rangeFrom elem | .range elem =>
+      tyHasPtrOrRefLeafV2 elem
+    | .tuple fs | .struct_ _ fs | .adtEnum _ fs =>
+      tyListHasPtrOrRefLeafV2 fs
+    | .recAdt _ defn => tyHasPtrOrRefLeafV2 defn
+    | _ => false
+
+  noncomputable def tyListHasPtrOrRefLeafV2 : List MirTy → Bool
+    | [] => false
+    | t :: ts => tyHasPtrOrRefLeafV2 t || tyListHasPtrOrRefLeafV2 ts
+end
+
+mutual
+  /-- Return `true` when `ty` may be a field of a non-recursive `Freeze`
+  struct carrying borrowed references or raw pointers
+  (`isPtrOrRefStructTyV2`):
+  - 1-level shared/mutable thin or slice references (or shared `&str`),
+    excluding two-level `&&T` / `& &mut T` and `&*const T`;
+  - 1-level `*const`/`*mut` raw pointers to `isSupportedV2PointeeTy` or
+    sized-no-ref slices `[T]`;
+  - nested non-recursive `isPtrOrRefStructTyV2` structs (or fixed-size
+    arrays thereof);
+  - heap-handle-free owned data
+    (`isOwnedDataTyV2 ty && !tyHasHeapHandleV2 ty`). -/
+  noncomputable def isPtrOrRefStructFieldTyV2 : MirTy → Bool
+    | .ref _ (.slice elemTy) => isSizedNoRefV2Ty elemTy || isOwnedDataTyV2 elemTy
+    | .ref .shared .str => true
+    | .ref _ pointee => isNestedRefInnerPointeeV2 pointee
+    | .rawPtr _ (.slice elemTy) => isSizedNoRefV2Ty elemTy
+    | .rawPtr _ pointee => isSupportedV2PointeeTy pointee
+    | .struct_ _ fs => isPtrOrRefStructFieldsV2 fs
+    | .array (.struct_ _ fs) _ => isPtrOrRefStructFieldsV2 fs
+    | otherTy => isOwnedDataTyV2 otherTy && !tyHasHeapHandleV2 otherTy
+
+  noncomputable def isPtrOrRefStructFieldsV2 : List MirTy → Bool
+    | [] => true
+    | f :: fs => isPtrOrRefStructFieldTyV2 f && isPtrOrRefStructFieldsV2 fs
+end
+
+/-- Return `true` when `ty` is a non-recursive struct whose fields satisfy
+`isPtrOrRefStructFieldsV2` and that carries at least one `.ref` or `.rawPtr`
+field (directly or in a nested struct/array). Such a struct may appear as a
+local, argument, return value, fixed-array element, or tuple element, without
+admitting two-level indirections like `&StructWithRef`. -/
+noncomputable def isPtrOrRefStructTyV2 : MirTy → Bool
+  | .struct_ _ fs =>
+    isPtrOrRefStructFieldsV2 fs && tyListHasPtrOrRefLeafV2 fs
+  | _ => false
+
+mutual
   /-- Return `true` when `ty` may own a nested heap buffer two or more handles
   deep (`Vec<Vec<T>>`, `Box<Box<T>>`, `Box<StructWithVec>`, or a self-recursive
   `.recAdt`) or reach an owned heap buffer through a reference (`&Vec<T>`,
@@ -826,17 +879,24 @@ end
 mutual
   /-- Return `true` when `ty` is a valid Profile v2 sized local type
   (scalars, booleans, `char`, `Ordering`, `()`, `!`, admitted fieldless enums,
-  fixed-size arrays `[T; N]` of data types, tuples, supported `Option`,
-  `Range`/`RangeTo`/`RangeFrom` over `usize`, shared `&str`, flat non-nested
-  pointers or references to ref-free sized, fixed-array, or slice pointees, and
-  bounded two-level shared `&&T` and `& &mut T` intra-body references whose
-  inner `&T` or `&mut T` is itself an admitted local, as `<&T as PartialEq>`
-  temporaries and match-guard bindings create). All other nested
-  references/pointers (`&&&T`, `&mut &T`, `&mut &mut T`, `&&[T]`, `*mut &T`,
-  `&[&T]`, `[&T; N]`, `Option<&&T>`) are rejected fail-closed, and
-  `BodyStaticAdmittedV2` rejects `&&T` and `& &mut T` in function signatures
-  so entry/return reference checks stay complete at depth 1.
-  References to `Vec` and `Box` handles, and to owned data
+  owned-data structs, non-recursive `Freeze` structs carrying 1-level
+  reference or raw-pointer fields (`isPtrOrRefStructTyV2`), fixed-size arrays
+  `[T; N]` of data types, owned-data types, or `isPtrOrRefStructTyV2` structs,
+  tuples, supported `Option`, `Range`/`RangeTo`/`RangeFrom` over `usize`,
+  shared `&str`, flat non-nested pointers or references to ref-free sized,
+  fixed-array, or slice pointees, and bounded two-level shared `&&T` and
+  `& &mut T` intra-body references whose inner `&T` or `&mut T` is itself an
+  admitted local, as `<&T as PartialEq>` temporaries and match-guard bindings
+  create). Structs matching `isPtrOrRefStructTyV2` are admitted only as
+  locals, arguments, returns, fixed-array elements, and tuple elements — never
+  behind a reference or raw pointer, inside `Option`, or inside `Vec`/`Box` —
+  and any body (or struct) mixing references and raw pointers remains refused
+  by `bodyMixesRefsAndRawPtrsV2`. All other nested references/pointers (`&&&T`,
+  `&mut &T`, `&mut &mut T`, `&&[T]`, `*mut &T`, `&[&T]`, `[&T; N]`,
+  `Option<&&T>`, `&StructWithRef`, `&[StructWithRef]`) are rejected
+  fail-closed, and `BodyStaticAdmittedV2` rejects `&&T` and `& &mut T` in
+  function signatures so entry/return reference checks stay complete at
+  depth 1. References to `Vec` and `Box` handles, and to owned data
   (`isOwnedDataTyV2`) containing them, are admitted but raw pointers to them
   are not: Rust leaves the layout of `Vec` unspecified, so the model's byte
   encoding of a handle (`encodeValV2`) must not be observable by
@@ -860,7 +920,9 @@ mutual
   noncomputable def isSupportedV2LocalTy : MirTy → Bool
     | .bool | .int _ _ | .nonZero _ _ | .char | .ordering | .unit | .never => true
     | .enum ety => enumAdmitted ety
-    | .array elem _ => isSupportedV2DataTy elem || isOwnedDataTyV2 elem
+    | .array elem _ =>
+      isSupportedV2DataTy elem || isOwnedDataTyV2 elem ||
+        isPtrOrRefStructTyV2 elem
     | .tuple fs => isSupportedV2LocalTyList fs
     | .vec elem => isOwnedDataTyV2 elem
     | .box (.slice elem) => isOwnedDataTyV2 elem
@@ -883,7 +945,8 @@ mutual
     | .option inner =>
       isSupportedV2LocalTy inner && isOptionPayloadSupportedV2 inner ||
         isOwnedDataTyV2 (.option inner)
-    | .struct_ l fs => isOwnedDataTyV2 (.struct_ l fs)
+    | .struct_ l fs =>
+      isOwnedDataTyV2 (.struct_ l fs) || isPtrOrRefStructTyV2 (.struct_ l fs)
     | .recAdt id defn => isOwnedDataTyV2 (.recAdt id defn)
     | .adtEnum l vs =>
       isOwnedDataTyV2 (.adtEnum l vs) || isRefEnumTyV2 (.adtEnum l vs)

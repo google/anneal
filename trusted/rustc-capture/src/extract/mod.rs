@@ -139,11 +139,12 @@ impl<'tcx> ExtractedBody<'tcx> {
             if !self.blocks.is_empty() {
                 return Err("external stub body must not contain basic blocks".into());
             }
-            return ir::Body::try_new_external_stub(
+            return ir::Body::try_new_external_stub_with_abi(
                 self.arg_count,
                 self.is_unsafe,
                 self.local_tys,
                 self.identity,
+                self.abi,
             )
             .map(|body| (body, None));
         }
@@ -487,14 +488,42 @@ fn codegen_attrs_for_def_with_options(
     Ok(())
 }
 
+fn admitted_abi_kind<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    signature: ty::FnSig<'tcx>,
+    allow_foreign: bool,
+) -> Result<ir::AbiKind> {
+    if !allow_foreign {
+        if signature.abi() != ExternAbi::Rust || signature.c_variadic() {
+            return Err("only non-variadic Rust ABI functions are admitted".into());
+        }
+    } else if signature.c_variadic() {
+        return Err("C-variadic functions are unsupported".into());
+    }
+    match signature.abi() {
+        ExternAbi::Rust => Ok(ir::AbiKind::Rust),
+        ExternAbi::C { unwind: false } => Ok(ir::AbiKind::C { unwind: false }),
+        ExternAbi::System { unwind: false }
+            if tcx.sess.target.os == rustc_target::spec::Os::Linux =>
+        {
+            Ok(ir::AbiKind::System { unwind: false })
+        }
+        other => Err(format!(
+            "ABI {other:?} is unsupported: only non-variadic Rust and \
+             non-unwinding `extern \"C\"` / `extern \"system\"` (Linux) \
+             functions are admitted"
+        )),
+    }
+}
+
 /// Extract only the signature (`is_external = true`, `blocks = []`) of an
-/// explicitly stubbed `Fn`, `AssocFn`, or `ForeignMod` `extern "Rust"`
-/// function item.
+/// explicitly stubbed `Fn`, `AssocFn`, or `ForeignMod` `extern "Rust"`,
+/// non-unwinding `extern "C"`, or Linux `extern "system"` function item.
 ///
 /// Fails closed on intrinsics, non-lifetime generics or predicates, variadic or
-/// non-Rust ABIs (admitting only non-variadic `extern "Rust"` stubs by policy),
-/// unmodeled codegen attributes (admitting `#[target_feature]`), and any
-/// parameter or return type outside the modeled Profile v2 fragment.
+/// unmodeled ABIs, unmodeled codegen attributes (admitting
+/// `#[target_feature]`), and any parameter or return type outside the modeled
+/// Profile v2 fragment.
 pub(crate) fn extract_stub_body<'tcx>(
     tcx: TyCtxt<'tcx>,
     def: LocalDefId,
@@ -551,14 +580,7 @@ pub(crate) fn extract_stub_body<'tcx>(
     {
         return Err("stubbed function signature remains generic or erroneous".into());
     }
-    if signature.c_variadic() || signature.abi() != ExternAbi::Rust {
-        return Err(format!(
-            "stubbed function ABI {:?} (c_variadic={}) is unsupported: \
-             only non-variadic Rust ABI stubs are currently admitted",
-            signature.abi(),
-            signature.c_variadic()
-        ));
-    }
+    let abi = admitted_abi_kind(tcx, signature, true)?;
     codegen_attrs_for_def_with_options(tcx, def.to_def_id(), false, true, false)?;
     let ret_ty = ty(tcx, signature.output())?;
     let mut local_tys = Vec::with_capacity(1 + signature.inputs().len());
@@ -575,7 +597,7 @@ pub(crate) fn extract_stub_body<'tcx>(
         blocks: Vec::new(),
         identity,
         is_external: true,
-        abi: ir::AbiKind::Rust,
+        abi,
         local_callees: Vec::new(),
         instances: Vec::new(),
         callees: BTreeSet::new(),
@@ -782,29 +804,7 @@ fn body_inner<'tcx>(
     // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_type_ir/src/ty_kind.rs#L929-L935
     // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_abi/src/extern_abi.rs#L31-L32
     // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_target/src/spec/abi_map.rs#L108-L117
-    if !allow_foreign_exports {
-        if signature.abi() != ExternAbi::Rust || signature.c_variadic() {
-            return Err("only non-variadic Rust ABI functions are admitted".into());
-        }
-    } else if signature.c_variadic() {
-        return Err("C-variadic functions are unsupported".into());
-    }
-    let abi = match signature.abi() {
-        ExternAbi::Rust => ir::AbiKind::Rust,
-        ExternAbi::C { unwind: false } => ir::AbiKind::C { unwind: false },
-        ExternAbi::System { unwind: false }
-            if tcx.sess.target.os == rustc_target::spec::Os::Linux =>
-        {
-            ir::AbiKind::System { unwind: false }
-        }
-        other => {
-            return Err(format!(
-                "ABI {other:?} is unsupported: only non-variadic Rust and \
-                 non-unwinding `extern \"C\"` / `extern \"system\"` (Linux) \
-                 functions are admitted"
-            ));
-        }
-    };
+    let abi = admitted_abi_kind(tcx, signature, allow_foreign_exports)?;
     // Codegen attributes can make calls execute another definition or add
     // entry and link-time obligations that the signature does not record.
     // Foreign-ABI export definitions additionally admit `#[no_mangle]` and

@@ -291,6 +291,39 @@ fn verify_v2_layout_matches<'tcx>(
     Ok(())
 }
 
+/// Translate `raw_ty` as a sized Profile v2 pointee type and verify that its
+/// modeled Profile v2 size and alignment agree with `rustc`'s `layout_of`.
+fn verify_pointee_v2_layout<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    typing_env: TypingEnv<'tcx>,
+    raw_ty: ty::Ty<'tcx>,
+    path: &str,
+) -> Result<ir::Ty> {
+    let ty_ir = ty(tcx, raw_ty)?;
+    if !ty_ir.is_sized() || !ty_ir.is_supported_v2_pointee() {
+        return Err(format!("unsupported {path} pointee type {ty_ir:?}"));
+    }
+    let Some((expected_size, expected_align_log2)) = ty_ir.v2_layout() else {
+        return Err(format!("unsupported {path} type {ty_ir:?} lacks v2 layout"));
+    };
+    let layout = tcx
+        .layout_of(typing_env.as_query_input(raw_ty))
+        .map_err(|err| format!("failed to compute layout for {raw_ty:?}: {err}"))?;
+    if layout.is_unsized()
+        || layout.size.bytes() as usize != expected_size
+        || layout.align.abi.bytes().trailing_zeros() != expected_align_log2
+    {
+        return Err(format!(
+            "{path} layout (unsized={}, size={}, align_log2={}) disagrees with \
+             modeled ({expected_size}, {expected_align_log2}) for {ty_ir:?}",
+            layout.is_unsized(),
+            layout.size.bytes(),
+            layout.align.abi.bytes().trailing_zeros(),
+        ));
+    }
+    Ok(ty_ir)
+}
+
 /// Map a returning call to a sysroot `core` or `alloc` function onto the
 /// closed [`ir::CoreCallOp`] table, refusing every other callee.
 ///
@@ -303,16 +336,23 @@ fn verify_v2_layout_matches<'tcx>(
 ///
 /// - `<[T]>::{len, is_empty, split_at, split_at_mut}` and
 ///   `core::ops::index::{Index::index, IndexMut::index_mut}` on `[T]` and
-///   `[T; N]` for `Range<usize>` and `RangeFrom<usize>`;
+///   `[T; N]` for `Range<usize>` and `RangeFrom<usize>`
+///   (`< [T] >::as_ptr` / `as_mut_ptr` and `core::slice::from_raw_parts` /
+///   `from_raw_parts_mut` remain refused fail-closed until a pointer aliasing
+///   model lands);
 /// - `<[T]>::get_unchecked::<I>`
 ///   (`get_unchecked<I>(&self, index: I) -> &I::Output`), admitted for
 ///   `I = Range<usize>`, `RangeTo<usize>`, `RangeFrom<usize>` (over integer
 ///   slices `[Int]`), or `usize` (over sized ref-free elements,
 ///   `SliceIndex<[T]>` in `library/core/src/slice/index.rs`);
 ///   `get_unchecked_mut` is not captured;
-/// - `<*const T>::{add, cast}` and `<*mut T>::{add, cast}` (`add` requires
-///   `T: Sized`; `cast::<U>` preserves address and provenance for thin-to-thin
-///   and wide-to-thin slice casts to a sized pointee `U`);
+/// - `<*const T>::{add, cast, is_null, is_aligned, read_unaligned,
+///   copy_to_nonoverlapping}`, `<*mut T>::{add, cast, is_null, is_aligned,
+///   read_unaligned, write_unaligned, copy_to_nonoverlapping,
+///   copy_from_nonoverlapping}`, and
+///   `core::ptr::{read_unaligned, write_unaligned, copy_nonoverlapping}` (`add`
+///   requires `T: Sized`; `cast::<U>` preserves address and provenance for
+///   thin-to-thin and wide-to-thin slice casts to a sized pointee `U`);
 /// - `core::num` inherent integer methods `unchecked_sub` (`usize` only),
 ///   `is_multiple_of` / `next_multiple_of` / `div_ceil` / `next_power_of_two`
 ///   (unsigned), `checked_{add, mul, sub, shl}`, `saturating_add`,
@@ -334,14 +374,26 @@ fn verify_v2_layout_matches<'tcx>(
 ///
 /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/slice/mod.rs#L101-L138
 /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/slice/mod.rs#L639-L660
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/slice/mod.rs#L726-L760
 /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/slice/mod.rs#L1953-L1992
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/slice/raw.rs#L124-L191
 /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/slice/index.rs#L237-L616
 /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/array/mod.rs#L383-L405
 /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/ops/index.rs#L73-L179
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/ptr/const_ptr.rs#L22-L35
 /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/ptr/const_ptr.rs#L48-L50
 /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/ptr/const_ptr.rs#L811-L832
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/ptr/const_ptr.rs#L1207-L1253
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/ptr/const_ptr.rs#L1332-L1337
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/ptr/mut_ptr.rs#L22-L24
 /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/ptr/mut_ptr.rs#L31-L33
 /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/ptr/mut_ptr.rs#L909-L930
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/ptr/mut_ptr.rs#L1299-L1385
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/ptr/mut_ptr.rs#L1473-L1479
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/ptr/mut_ptr.rs#L1598-L1603
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/ptr/mod.rs#L530-L545
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/ptr/mod.rs#L1812-L1824
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/ptr/mod.rs#L2014-L2023
 /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/num/uint_macros.rs#L84-L4085
 /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/num/int_macros.rs#L76-L3887
 /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/cmp.rs#L1034-L1078
@@ -754,6 +806,90 @@ pub(super) fn core_call_op<'tcx>(
             Ok(ir::CoreCallOp::PtrAdd {
                 mutability: ir::Mutability::Mut,
                 pointee: ty(tcx, pt)?,
+            })
+        }
+        "core::ptr::const_ptr::<impl *const T>::is_null"
+        | "core::ptr::mut_ptr::<impl *mut T>::is_null" => {
+            let mutability = if path.contains("mut_ptr") {
+                ir::Mutability::Mut
+            } else {
+                ir::Mutability::Shared
+            };
+            let pt = fn_args
+                .first()
+                .and_then(|a| a.as_type())
+                .ok_or_else(|| format!("missing pointee type in {path}"))?;
+            Ok(ir::CoreCallOp::PtrIsNull {
+                mutability,
+                pointee: ty(tcx, pt)?,
+            })
+        }
+        "core::ptr::const_ptr::<impl *const T>::is_aligned"
+        | "core::ptr::mut_ptr::<impl *mut T>::is_aligned" => {
+            let mutability = if path.contains("mut_ptr") {
+                ir::Mutability::Mut
+            } else {
+                ir::Mutability::Shared
+            };
+            let pt = fn_args
+                .first()
+                .and_then(|a| a.as_type())
+                .ok_or_else(|| format!("missing pointee type in {path}"))?;
+            Ok(ir::CoreCallOp::PtrIsAligned {
+                mutability,
+                pointee: verify_pointee_v2_layout(tcx, typing_env, pt, &path)?,
+            })
+        }
+        "core::ptr::read_unaligned"
+        | "core::ptr::const_ptr::<impl *const T>::read_unaligned"
+        | "core::ptr::mut_ptr::<impl *mut T>::read_unaligned" => {
+            let mutability = if path.contains("mut_ptr") {
+                ir::Mutability::Mut
+            } else {
+                ir::Mutability::Shared
+            };
+            let pt = fn_args
+                .first()
+                .and_then(|a| a.as_type())
+                .ok_or_else(|| format!("missing pointee type in {path}"))?;
+            Ok(ir::CoreCallOp::PtrReadUnaligned {
+                mutability,
+                ty: verify_pointee_v2_layout(tcx, typing_env, pt, &path)?,
+            })
+        }
+        "core::ptr::write_unaligned" | "core::ptr::mut_ptr::<impl *mut T>::write_unaligned" => {
+            let pt = fn_args
+                .first()
+                .and_then(|a| a.as_type())
+                .ok_or_else(|| format!("missing pointee type in {path}"))?;
+            Ok(ir::CoreCallOp::PtrWriteUnaligned {
+                ty: verify_pointee_v2_layout(tcx, typing_env, pt, &path)?,
+            })
+        }
+        "core::ptr::copy_nonoverlapping"
+        | "core::ptr::const_ptr::<impl *const T>::copy_to_nonoverlapping"
+        | "core::ptr::mut_ptr::<impl *mut T>::copy_to_nonoverlapping" => {
+            let src_mutability = if path.contains("mut_ptr") {
+                ir::Mutability::Mut
+            } else {
+                ir::Mutability::Shared
+            };
+            let elem_ty = fn_args
+                .first()
+                .and_then(|a| a.as_type())
+                .ok_or_else(|| format!("missing element type in {path}"))?;
+            Ok(ir::CoreCallOp::PtrCopyNonoverlapping {
+                src_mutability,
+                elem: verify_pointee_v2_layout(tcx, typing_env, elem_ty, &path)?,
+            })
+        }
+        "core::ptr::mut_ptr::<impl *mut T>::copy_from_nonoverlapping" => {
+            let elem_ty = fn_args
+                .first()
+                .and_then(|a| a.as_type())
+                .ok_or_else(|| format!("missing element type in {path}"))?;
+            Ok(ir::CoreCallOp::PtrCopyFromNonoverlapping {
+                elem: verify_pointee_v2_layout(tcx, typing_env, elem_ty, &path)?,
             })
         }
         "core::cmp::PartialEq::eq" => {

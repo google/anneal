@@ -469,35 +469,33 @@ allow_downstream_fallback = true
 guard_id = "extract_reject_non_rust_abi"
 target_file = "trusted/rustc-capture/src/extract/mod.rs"
 mode = "capture"
-description = "body_inner rejects unwinding/unadmitted foreign ABI functions (extern \"C-unwind\")"
+description = "admitted_abi_kind rejects unwinding/unadmitted foreign ABI functions (extern \"C-unwind\")"
 anchor = '''
-    let abi = match signature.abi() {
-        ExternAbi::Rust => ir::AbiKind::Rust,
-        ExternAbi::C { unwind: false } => ir::AbiKind::C { unwind: false },
+    match signature.abi() {
+        ExternAbi::Rust => Ok(ir::AbiKind::Rust),
+        ExternAbi::C { unwind: false } => Ok(ir::AbiKind::C { unwind: false }),
         ExternAbi::System { unwind: false }
             if tcx.sess.target.os == rustc_target::spec::Os::Linux =>
         {
-            ir::AbiKind::System { unwind: false }
+            Ok(ir::AbiKind::System { unwind: false })
         }
-        other => {
-            return Err(format!(
-                "ABI {other:?} is unsupported: only non-variadic Rust and \
-                 non-unwinding `extern \"C\"` / `extern \"system\"` (Linux) \
-                 functions are admitted"
-            ));
-        }
-    };'''
+        other => Err(format!(
+            "ABI {other:?} is unsupported: only non-variadic Rust and \
+             non-unwinding `extern \"C\"` / `extern \"system\"` (Linux) \
+             functions are admitted"
+        )),
+    }'''
 replacement = '''
-    let abi = match signature.abi() {
-        ExternAbi::Rust => ir::AbiKind::Rust,
-        ExternAbi::C { unwind: false } => ir::AbiKind::C { unwind: false },
+    match signature.abi() {
+        ExternAbi::Rust => Ok(ir::AbiKind::Rust),
+        ExternAbi::C { unwind: false } => Ok(ir::AbiKind::C { unwind: false }),
         ExternAbi::System { unwind: false }
             if tcx.sess.target.os == rustc_target::spec::Os::Linux =>
         {
-            ir::AbiKind::System { unwind: false }
+            Ok(ir::AbiKind::System { unwind: false })
         }
-        _ => ir::AbiKind::Rust,
-    };'''
+        _ => Ok(ir::AbiKind::Rust),
+    }'''
 negative_source = """
 pub extern "C-unwind" fn selected(x: u64) -> u64 { x }
 """
@@ -508,9 +506,9 @@ expected_baseline_diagnostic = "is unsupported: only non-variadic Rust and non-u
 guard_id = "extract_reject_foreign_abi_without_opt_in"
 target_file = "trusted/rustc-capture/src/extract/mod.rs"
 mode = "capture"
-description = "body_inner refuses extern \"C\" exports when --allow-foreign-exports is omitted"
+description = "admitted_abi_kind refuses extern \"C\" exports when --allow-foreign-exports is omitted"
 anchor = '''
-    if !allow_foreign_exports {
+    if !allow_foreign {
         if signature.abi() != ExternAbi::Rust || signature.c_variadic() {
             return Err("only non-variadic Rust ABI functions are admitted".into());
         }
@@ -563,26 +561,23 @@ pub fn selected(a: &A) -> u8 { a.v }
 expected_baseline_diagnostic = "mutually recursive struct types are unsupported"
 
 [[guards]]
-guard_id = "extract_stub_reject_c_abi"
+guard_id = "extract_stub_reject_c_unwind_abi"
 target_file = "trusted/rustc-capture/src/extract/mod.rs"
 mode = "capture"
-description = "extract_stub_body rejects non-Rust ABI (including extern \"C\") while foreign-ABI stubs remain unmodeled"
-anchor = "    if signature.c_variadic() || signature.abi() != ExternAbi::Rust {"
-replacement = """
-    if signature.c_variadic()
-        || !matches!(signature.abi(), ExternAbi::Rust | ExternAbi::C { unwind: false })
-    {"""
+description = "extract_stub_body rejects unwinding foreign ABI stubs (extern \"C-unwind\") via admitted_abi_kind"
+anchor = "    let abi = admitted_abi_kind(tcx, signature, true)?;"
+replacement = "    let abi = ir::AbiKind::Rust;"
 negative_source = """
 #![feature(register_tool)]
 #![register_tool(anneal)]
-unsafe extern "C" {
-    #[anneal::assume_stub(reason = "external C fn")]
-    pub fn c_helper(x: u32) -> u32;
+unsafe extern "C-unwind" {
+    #[anneal::assume_stub(reason = "unwinding C fn")]
+    pub fn c_unwind_helper(x: u32) -> u32;
 }
 pub fn portable(x: u32) -> u32 { x }
 """
 capture_scope = "crate"
-expected_baseline_diagnostic = "Rust ABI"
+expected_baseline_diagnostic = "only non-variadic Rust and non-unwinding"
 allow_unstable_features = ["register_tool"]
 
 [[guards]]
@@ -714,3 +709,26 @@ impl PartialOrd for A {
 pub fn selected(a: &A, b: &A) -> bool { *a >= *b }
 """
 expected_baseline_diagnostic = "partial_cmp is #[track_caller]"
+
+[[guards]]
+guard_id = "extract_rec_struct_no_ptr_or_ref"
+target_file = "trusted/rustc-capture/src/extract/types.rs"
+mode = "capture"
+description = "ty_in refuses recursive structs carrying borrowed references or raw pointers on back-edge closure"
+anchor = """
+                if !sty.is_owned_data() {
+                    return Err(format!(
+                        "recursive struct types cannot carry borrowed references or raw pointers: {t:?}"
+                    ));
+                }"""
+replacement = "                let _ = &sty;"
+negative_source = """
+extern crate alloc;
+use alloc::boxed::Box;
+pub struct RecPtr { pub p: *const u8, pub next: Option<Box<RecPtr>> }
+pub fn selected(n: RecPtr) -> bool { n.p.is_null() }
+"""
+expected_baseline_diagnostic = "recursive struct types cannot carry borrowed references or raw pointers"
+expected_fallback_diagnostic = "outside the Profile v2 type fragment"
+allow_downstream_fallback = true
+panic_strategy = "abort"

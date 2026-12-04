@@ -328,4 +328,46 @@ theorem refute_step_v2_core_mem_size_of_val_and_str_as_bytes :
       (.ref .shared .str) = .error .unsupported :=
   ⟨rfl, rfl⟩
 
+/-- Guards `step_v2_core_call_ptr_is_null_oob_bounds` and
+`step_v2_core_call_ptr_is_aligned_alloc_align`: `ptrIsNull` fails closed on
+out-of-bounds provenance pointers, and `ptrIsAligned` fails closed when
+allocation alignment is strictly weaker than pointee alignment. -/
+theorem refute_step_v2_raw_ptr_core_call_exec_guards :
+    let u8Ty : MirTy := .int .i8 false
+    let u32Ty : MirTy := .int .i32 false
+    let mem : MemoryState :=
+      { allocations :=
+          [ { allocId := 1, alignLog2 := 0, mutability := .mut,
+              bytes := [.init 1, .init 2, .init 3, .init 4], live := true } ],
+        nextAllocId := 2 }
+    execCoreCallOp mem (.ptrIsNull .shared u8Ty)
+      [(.rawPtr .shared u8Ty, .ptr ⟨some 1, 5, .isize⟩)] .bool =
+      .error .unsupported ∧
+    execCoreCallOp mem (.ptrIsAligned .shared u32Ty)
+      [(.rawPtr .shared u32Ty, .ptr ⟨some 1, 0, .isize⟩)] .bool =
+      .error .unsupported :=
+  ⟨rfl, rfl⟩
+
+/-- Guard `step_v2_core_call_ptr_read_unaligned_no_prov`: under CTFE
+`OFFSET_IS_ADDR = false`, `ptrReadUnaligned` fails closed with `.unsupported`
+on provenance-bearing pointer bytes for both full `usize` reads
+(`leak_ptr_as_zero`) and single-byte `u8` reads (`leak_ptr_byte_by_byte`),
+rather than returning `.ok (Val.scalar 0)`. -/
+theorem refute_step_v2_ptr_read_unaligned_no_prov :
+    let usizeTy : MirTy := .int .isize false
+    let u8Ty : MirTy := .int .i8 false
+    let ptrBytes : List AllocByte := List.replicate 8 (.init 0 (some 7))
+    let mem : MemoryState :=
+      { allocations :=
+          [ { allocId := 1, alignLog2 := 3, mutability := .mut,
+              bytes := ptrBytes, live := true } ],
+        nextAllocId := 2 }
+    execCoreCallOp mem (.ptrReadUnaligned .shared usizeTy)
+      [(.rawPtr .shared usizeTy, .ptr ⟨some 1, 0, .isize⟩)] usizeTy =
+      .error .unsupported ∧
+    execCoreCallOp mem (.ptrReadUnaligned .shared u8Ty)
+      [(.rawPtr .shared u8Ty, .ptr ⟨some 1, 0, .isize⟩)] u8Ty =
+      .error .unsupported :=
+  ⟨rfl, rfl⟩
+
 end GuardMutation

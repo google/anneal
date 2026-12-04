@@ -26,7 +26,7 @@ use crate::{
         UnwindAction,
     },
     memory::{
-        CallerMemory, ISIZE_MAX_BYTES, LayoutData, MemPlace, MemoryState, TargetEndian,
+        CallerMemory, ISIZE_MAX_BYTES, LayoutData, MemPlace, MemoryState, TargetEndian, decode_val,
         deinit_indirect, encode_val, eval_const_lit, has_escaping_rodata_ptr, int_layout,
         layout_of_ty, load_indirect, offset_is_aligned, ptr_add_in_mem, ref_access_spans,
         ref_access_spans_list, ref_valid_in_mem, refs_stay_in_caller_mem, refs_valid_in_mem,
@@ -1575,6 +1575,12 @@ impl MachineState {
                         "CoreCall destination must be an unprojected local",
                     ));
                 }
+                if !core_call_operands_admitted_v2(&self.frames[0].locals, op, args, dst) {
+                    return StepOutcome::Fault(FaultDetail::unsupported(
+                        "CoreCall operands or destination fail Profile v2 admission \
+                         (overlapping move/dst or indirect in-place/destination local)",
+                    ));
+                }
                 let Some(dst_ty) = body.local_tys.get(dst.local as usize) else {
                     return StepOutcome::Fault(FaultDetail::unsupported(
                         "CoreCall destination local out of bounds",
@@ -1611,20 +1617,26 @@ impl MachineState {
                     }
                     Some(_) => {}
                 }
-                let res_val =
-                    match exec_core_call_op(&next_mem, op, &typed_args, dst_ty, config.endian) {
-                        Ok(CoreCallValue::Returned(v)) => v,
-                        Ok(CoreCallValue::Panicked(reason)) => {
-                            return eval_core_panic_abort_with_reason(
-                                program.panic,
-                                *unwind,
-                                program.has_local_panic_handler,
-                                next_mem.extract_caller_memory(&self.caller_mem),
-                                reason,
-                            );
-                        }
-                        Err(err) => return StepOutcome::Fault(err),
-                    };
+                let res_val = match exec_core_call_op(
+                    &mut next_mem,
+                    &mut moved,
+                    op,
+                    &typed_args,
+                    dst_ty,
+                    config.endian,
+                ) {
+                    Ok(CoreCallValue::Returned(v)) => v,
+                    Ok(CoreCallValue::Panicked(reason)) => {
+                        return eval_core_panic_abort_with_reason(
+                            program.panic,
+                            *unwind,
+                            program.has_local_panic_handler,
+                            next_mem.extract_caller_memory(&self.caller_mem),
+                            reason,
+                        );
+                    }
+                    Err(err) => return StepOutcome::Fault(err),
+                };
                 let dest = match resolve_place_dest_v2(
                     &body.local_tys,
                     &next_locals,
@@ -2008,6 +2020,24 @@ impl MoveTracker<'_> {
     fn clear_bytes_span(&mut self, place: MemPlace, size: u64) {
         clear_move_deinit_span(self.bytes, place, size);
     }
+
+    fn copy_bytes_span(&mut self, src: MemPlace, dst: MemPlace, size: u64) {
+        if size == 0 {
+            return;
+        }
+        let src_end = src.offset.saturating_add(size - 1);
+        let src_offsets: Vec<u64> = self
+            .bytes
+            .range((src.alloc_id, src.offset)..=(src.alloc_id, src_end))
+            .map(|&(_, addr)| addr - src.offset)
+            .collect();
+        self.clear_bytes_span(dst, size);
+        for rel in src_offsets {
+            if let Some(d_addr) = dst.offset.checked_add(rel) {
+                self.bytes.insert((dst.alloc_id, d_addr));
+            }
+        }
+    }
 }
 
 fn store_indirect_tracked(
@@ -2288,6 +2318,46 @@ fn move_definitely_disjoint(
         }
     }
     seen.insert(dst_local)
+}
+
+fn local_is_indirect_v2(locals: &[LocalSlot], local: u32) -> bool {
+    matches!(locals.get(local as usize), Some(LocalSlot::Indirect { .. }))
+}
+
+fn call_in_place_args_v2(locals: &[LocalSlot], args: &[Operand]) -> bool {
+    let has_move = args.iter().any(|a| matches!(a.as_place(), Some((_, _, true))));
+    args.iter().any(|a| match a.as_place() {
+        Some((local, _, true)) => local_is_indirect_v2(locals, local),
+        Some((local, _, false)) => has_move && local_is_indirect_v2(locals, local),
+        None => false,
+    })
+}
+
+/// Mirrors `Trusted.MirSemantics.coreCallOperandsAdmittedV2` for the `ir::Ty`
+/// subset modeled by `anneal-mir-eval` (which has no heap-handle types).
+fn core_call_operands_admitted_v2(
+    locals: &[LocalSlot],
+    op: &CoreCallOp,
+    args: &[Operand],
+    dst: &Place,
+) -> bool {
+    match op {
+        CoreCallOp::MemReplace { .. } | CoreCallOp::OptionTake { .. } => {
+            move_definitely_disjoint(args, dst.local, &dst.projection)
+                && !local_is_indirect_v2(locals, dst.local)
+        }
+        CoreCallOp::PtrIsNull { .. }
+        | CoreCallOp::PtrIsAligned { .. }
+        | CoreCallOp::PtrReadUnaligned { .. }
+        | CoreCallOp::PtrWriteUnaligned { .. }
+        | CoreCallOp::PtrCopyNonoverlapping { .. }
+        | CoreCallOp::PtrCopyFromNonoverlapping { .. } => {
+            move_definitely_disjoint(args, dst.local, &dst.projection)
+                && !call_in_place_args_v2(locals, args)
+                && !local_is_indirect_v2(locals, dst.local)
+        }
+        _ => true,
+    }
 }
 
 fn call_args_match_body(body_locals: &[Ty], args: &[Operand], param_tys: &[Ty]) -> bool {
@@ -5388,6 +5458,15 @@ fn eval_address_of_rvalue_v2(
 ) -> Result<Val, FaultDetail> {
     match place.projection.as_slice() {
         [] => {
+            let idx = place.local as usize;
+            if let Some(base_ty) = body_locals.get(idx)
+                && (base_ty.has_raw_ptr_v2() || base_ty.has_ref_v2())
+            {
+                return Err(FaultDetail::unsupported(
+                    "AddressOf on pointer-, reference-, or heap-handle-bearing local is \
+                     unsupported in Profile v2",
+                ));
+            }
             let (local_ty, mplace) =
                 promote_local_to_memory(body_locals, locals, moved, mem, place.local, endian)?;
             let expected = Ty::RawPtr { mutability: req_mut, pointee: Box::new(local_ty) };
@@ -5465,6 +5544,12 @@ fn eval_address_of_rvalue_v2(
                     "Profile v2 AddressOf(&raw *p) only supports raw pointer locals",
                 ));
             };
+            if pointee.has_raw_ptr_v2() || pointee.has_ref_v2() {
+                return Err(FaultDetail::unsupported(
+                    "AddressOf through raw pointer to pointer-, reference-, or \
+                     heap-handle-bearing pointee is unsupported in Profile v2",
+                ));
+            }
             if *src_mut == Mutability::Shared && req_mut == Mutability::Mut {
                 return Err(FaultDetail::undefined("mutable raw reborrow through *const pointer"));
             }
@@ -6007,7 +6092,8 @@ enum CoreCallValue {
 }
 
 fn exec_core_call_op(
-    mem: &MemoryState,
+    mem: &mut MemoryState,
+    moved: &mut MoveTracker<'_>,
     op: &CoreCallOp,
     args: &[(Ty, Val)],
     dst_ty: &Ty,
@@ -6114,6 +6200,305 @@ fn exec_core_call_op(
             ptr_add_in_mem(mem, lay.size, *p, count)
                 .map(|ptr| CoreCallValue::Returned(Val::Ptr(ptr)))
         }
+        (
+            CoreCallOp::PtrIsNull { mutability, pointee },
+            [(Ty::RawPtr { mutability: arg_mut, pointee: arg_pt }, arg_v)],
+        ) => {
+            if arg_mut != mutability
+                || !arg_pt.structural_eq(pointee)
+                || *dst_ty != Ty::Bool
+                || !is_supported_v2_local_ty(&Ty::RawPtr {
+                    mutability: *mutability,
+                    pointee: Box::new(pointee.clone()),
+                })
+            {
+                return Err(FaultDetail::unsupported(
+                    "PtrIsNull argument or destination type mismatch",
+                ));
+            }
+            let ptr = match (pointee.is_unsized(), arg_v) {
+                (false, Val::Ptr(p)) => *p,
+                (true, Val::SlicePtr { ptr, .. }) if matches!(pointee, Ty::Slice { .. }) => *ptr,
+                _ => {
+                    return Err(FaultDetail::unsupported(
+                        "PtrIsNull argument value shape mismatch",
+                    ));
+                }
+            };
+            if ptr.width != IntWidth::Isize {
+                return Err(FaultDetail::unsupported("PtrIsNull pointer width must be isize"));
+            }
+            match ptr.alloc_id {
+                None => Ok(CoreCallValue::Returned(Val::Bool(ptr.offset_bytes == 0))),
+                Some(aid) => {
+                    let Some(alloc) = mem.find(aid) else {
+                        return Err(FaultDetail::unsupported(
+                            "PtrIsNull on unknown allocation cannot be determined statically",
+                        ));
+                    };
+                    if u128::from(ptr.offset_bytes) <= alloc.bytes.len() as u128 {
+                        Ok(CoreCallValue::Returned(Val::Bool(false)))
+                    } else {
+                        Err(FaultDetail::unsupported(
+                            "PtrIsNull on out-of-bounds provenance pointer cannot be determined \
+                             statically",
+                        ))
+                    }
+                }
+            }
+        }
+        (
+            CoreCallOp::PtrIsAligned { mutability, pointee },
+            [(Ty::RawPtr { mutability: arg_mut, pointee: arg_pt }, Val::Ptr(p))],
+        ) => {
+            if arg_mut != mutability
+                || !arg_pt.structural_eq(pointee)
+                || *dst_ty != Ty::Bool
+                || pointee.is_unsized()
+                || pointee.as_overflow_pair().is_some()
+                || !is_supported_v1_local_ty(pointee)
+                || p.width != IntWidth::Isize
+            {
+                return Err(FaultDetail::unsupported(
+                    "PtrIsAligned argument or destination type mismatch",
+                ));
+            }
+            let Some(lay) = layout_of_ty(pointee, true) else {
+                return Err(FaultDetail::unsupported(
+                    "PtrIsAligned pointee has no Profile v2 layout",
+                ));
+            };
+            if lay.align_log2 == 0 {
+                return Ok(CoreCallValue::Returned(Val::Bool(true)));
+            }
+            let align = 1u64 << lay.align_log2;
+            match p.alloc_id {
+                None => Ok(CoreCallValue::Returned(Val::Bool(p.offset_bytes % align == 0))),
+                Some(aid) => {
+                    let Some(alloc) = mem.find(aid) else {
+                        return Err(FaultDetail::unsupported(
+                            "PtrIsAligned on unknown allocation cannot be determined statically",
+                        ));
+                    };
+                    if alloc.align_log2 < lay.align_log2 {
+                        return Err(FaultDetail::unsupported(
+                            "PtrIsAligned allocation alignment bound is smaller than pointee alignment",
+                        ));
+                    }
+                    Ok(CoreCallValue::Returned(Val::Bool(p.offset_bytes % align == 0)))
+                }
+            }
+        }
+        (
+            CoreCallOp::PtrReadUnaligned { mutability, ty },
+            [(Ty::RawPtr { mutability: arg_mut, pointee: arg_pt }, Val::Ptr(p))],
+        ) => {
+            if arg_mut != mutability
+                || !arg_pt.structural_eq(ty)
+                || !dst_ty.structural_eq(ty)
+                || ty.is_unsized()
+                || ty.as_overflow_pair().is_some()
+                || !is_supported_v1_local_ty(ty)
+                || p.width != IntWidth::Isize
+            {
+                return Err(FaultDetail::unsupported(
+                    "PtrReadUnaligned argument or destination type mismatch",
+                ));
+            }
+            let Some(lay) = layout_of_ty(ty, true) else {
+                return Err(FaultDetail::unsupported(
+                    "PtrReadUnaligned pointee has no Profile v2 layout",
+                ));
+            };
+            let bytes = match p.alloc_id {
+                None => {
+                    if p.offset_bytes == 0 {
+                        let class = if lay.size == 0 {
+                            UbClass::ZstNullRawPtrDeref
+                        } else {
+                            UbClass::NullOrNoProvPtrAccess
+                        };
+                        return Err(FaultDetail::undefined_classified(
+                            class,
+                            "read_unaligned through null pointer",
+                        ));
+                    }
+                    if lay.size != 0 {
+                        return Err(FaultDetail::undefined_classified(
+                            UbClass::NullOrNoProvPtrAccess,
+                            "non-ZST read_unaligned through provenance-free pointer",
+                        ));
+                    }
+                    Vec::new()
+                }
+                Some(aid) => {
+                    if lay.size == 0 {
+                        let Some(alloc) = mem.find(aid) else {
+                            return Err(FaultDetail::unsupported(
+                                "PtrReadUnaligned ZST on unknown allocation cannot be determined \
+                                 statically",
+                            ));
+                        };
+                        if u128::from(p.offset_bytes) > alloc.bytes.len() as u128 {
+                            return Err(FaultDetail::unsupported(
+                                "PtrReadUnaligned ZST on out-of-bounds provenance pointer cannot \
+                                 be determined statically",
+                            ));
+                        }
+                    }
+                    mem.read_bytes(MemPlace { alloc_id: aid, offset: p.offset_bytes }, lay.size, 0)?
+                }
+            };
+            if bytes.iter().any(|b| matches!(b, AllocByte::Init { prov: Some(_), .. })) {
+                return Err(FaultDetail::unsupported(
+                    "PtrReadUnaligned cannot read provenance-bearing pointer bytes as a \
+                     non-pointer value under CTFE OFFSET_IS_ADDR = false",
+                ));
+            }
+            match decode_val(endian, ty, &bytes, true)? {
+                Some(v) => Ok(CoreCallValue::Returned(v)),
+                None => {
+                    let class = match p.alloc_id {
+                        Some(aid) if lay.size > 0 => moved.as_view().uninit_deref(
+                            MemPlace { alloc_id: aid, offset: p.offset_bytes },
+                            lay.size,
+                        ),
+                        _ => UbClass::InvalidMemoryValue,
+                    };
+                    Err(FaultDetail::undefined_classified(
+                        class,
+                        "read_unaligned from uninitialized or invalid bytes",
+                    ))
+                }
+            }
+        }
+        (
+            CoreCallOp::PtrWriteUnaligned { ty },
+            [
+                (Ty::RawPtr { mutability: Mutability::Mut, pointee: arg_pt }, Val::Ptr(p)),
+                (val_ty, val),
+            ],
+        ) => {
+            if !arg_pt.structural_eq(ty)
+                || !val_ty.structural_eq(ty)
+                || *dst_ty != Ty::Unit
+                || ty.is_unsized()
+                || ty.as_overflow_pair().is_some()
+                || !is_supported_v1_local_ty(ty)
+                || p.width != IntWidth::Isize
+                || !check_val(val, ty, true)
+            {
+                return Err(FaultDetail::unsupported(
+                    "PtrWriteUnaligned argument or destination type mismatch",
+                ));
+            }
+            let Some(lay) = layout_of_ty(ty, true) else {
+                return Err(FaultDetail::unsupported(
+                    "PtrWriteUnaligned pointee has no Profile v2 layout",
+                ));
+            };
+            let bytes = encode_val(endian, ty, val, true)?;
+            match p.alloc_id {
+                None => {
+                    if p.offset_bytes == 0 {
+                        let class = if lay.size == 0 {
+                            UbClass::ZstNullRawPtrDeref
+                        } else {
+                            UbClass::NullOrNoProvPtrAccess
+                        };
+                        return Err(FaultDetail::undefined_classified(
+                            class,
+                            "write_unaligned through null pointer",
+                        ));
+                    }
+                    if lay.size != 0 {
+                        return Err(FaultDetail::undefined_classified(
+                            UbClass::NullOrNoProvPtrAccess,
+                            "non-ZST write_unaligned through provenance-free pointer",
+                        ));
+                    }
+                }
+                Some(aid) => {
+                    if lay.size == 0 {
+                        let Some(alloc) = mem.find(aid) else {
+                            return Err(FaultDetail::unsupported(
+                                "PtrWriteUnaligned ZST on unknown allocation cannot be determined \
+                                 statically",
+                            ));
+                        };
+                        if u128::from(p.offset_bytes) > alloc.bytes.len() as u128 {
+                            return Err(FaultDetail::unsupported(
+                                "PtrWriteUnaligned ZST on out-of-bounds provenance pointer cannot \
+                                 be determined statically",
+                            ));
+                        }
+                    }
+                    let place = MemPlace { alloc_id: aid, offset: p.offset_bytes };
+                    mem.write_bytes(place, 0, &bytes)?;
+                    moved.clear_bytes_span(place, bytes.len() as u64);
+                }
+            }
+            Ok(CoreCallValue::Returned(Val::Unit))
+        }
+        (
+            CoreCallOp::PtrCopyNonoverlapping { src_mutability, elem },
+            [
+                (Ty::RawPtr { mutability: s_mut, pointee: s_pt }, Val::Ptr(src_ptr)),
+                (Ty::RawPtr { mutability: Mutability::Mut, pointee: d_pt }, Val::Ptr(dst_ptr)),
+                (count_ty, Val::Scalar(count_sv)),
+            ],
+        ) if count_ty.is_usize() => {
+            if s_mut != src_mutability
+                || !s_pt.structural_eq(elem)
+                || !d_pt.structural_eq(elem)
+                || *dst_ty != Ty::Unit
+                || count_sv.width != IntWidth::Isize
+                || count_sv.signed
+                || !count_sv.wf()
+            {
+                return Err(FaultDetail::unsupported(
+                    "PtrCopyNonoverlapping argument or destination type mismatch",
+                ));
+            }
+            exec_ptr_copy_nonoverlapping(
+                mem,
+                moved,
+                elem,
+                *src_ptr,
+                *dst_ptr,
+                count_sv.truncated_bits() as u64,
+            )?;
+            Ok(CoreCallValue::Returned(Val::Unit))
+        }
+        (
+            CoreCallOp::PtrCopyFromNonoverlapping { elem },
+            [
+                (Ty::RawPtr { mutability: Mutability::Mut, pointee: d_pt }, Val::Ptr(dst_ptr)),
+                (Ty::RawPtr { mutability: Mutability::Shared, pointee: s_pt }, Val::Ptr(src_ptr)),
+                (count_ty, Val::Scalar(count_sv)),
+            ],
+        ) if count_ty.is_usize() => {
+            if !d_pt.structural_eq(elem)
+                || !s_pt.structural_eq(elem)
+                || *dst_ty != Ty::Unit
+                || count_sv.width != IntWidth::Isize
+                || count_sv.signed
+                || !count_sv.wf()
+            {
+                return Err(FaultDetail::unsupported(
+                    "PtrCopyFromNonoverlapping argument or destination type mismatch",
+                ));
+            }
+            exec_ptr_copy_nonoverlapping(
+                mem,
+                moved,
+                elem,
+                *src_ptr,
+                *dst_ptr,
+                count_sv.truncated_bits() as u64,
+            )?;
+            Ok(CoreCallValue::Returned(Val::Unit))
+        }
         (CoreCallOp::UsizeUncheckedSub, [(l_ty, Val::Scalar(l_sv)), (r_ty, Val::Scalar(r_sv))])
             if l_ty.is_usize() && r_ty.is_usize() =>
         {
@@ -6178,6 +6563,118 @@ fn exec_core_call_op(
         }
         _ => Err(FaultDetail::unsupported("invalid CoreCallOp arguments or signature")),
     }
+}
+
+/// Mirrors `Trusted.MirSemantics.checkZeroByteCopyPtr`: checks alignment for
+/// provenance-free pointers (accepting null when the copied byte count is zero,
+/// matching upstream `core::ptr::copy_nonoverlapping` at
+/// `library/core/src/ptr/mod.rs:457-461,530-545`), and fails closed with
+/// `Unsupported` on unknown/out-of-bounds provenance pointers.
+fn check_zero_byte_copy_ptr(
+    mem: &mut MemoryState,
+    is_mut: bool,
+    align_log2: u32,
+    ptr: PtrVal,
+) -> Result<(), FaultDetail> {
+    match ptr.alloc_id {
+        None => {
+            if !offset_is_aligned(ptr.offset_bytes, align_log2) {
+                return Err(FaultDetail::undefined_classified(
+                    UbClass::MisalignedMemoryAccess,
+                    "misaligned provenance-free pointer in zero-byte copy_nonoverlapping",
+                ));
+            }
+            Ok(())
+        }
+        Some(aid) => {
+            let Some(alloc) = mem.find(aid) else {
+                return Err(FaultDetail::unsupported(
+                    "zero-byte copy_nonoverlapping on unknown allocation cannot be determined \
+                     statically",
+                ));
+            };
+            if u128::from(ptr.offset_bytes) > alloc.bytes.len() as u128 {
+                return Err(FaultDetail::unsupported(
+                    "zero-byte copy_nonoverlapping on out-of-bounds provenance pointer cannot be \
+                     determined statically",
+                ));
+            }
+            let place = MemPlace { alloc_id: aid, offset: ptr.offset_bytes };
+            if is_mut {
+                mem.write_bytes(place, align_log2, &[])
+            } else {
+                mem.read_bytes(place, 0, align_log2).map(|_| ())
+            }
+        }
+    }
+}
+
+fn exec_ptr_copy_nonoverlapping(
+    mem: &mut MemoryState,
+    moved: &mut MoveTracker<'_>,
+    elem: &Ty,
+    src_ptr: PtrVal,
+    dst_ptr: PtrVal,
+    count: u64,
+) -> Result<(), FaultDetail> {
+    if elem.is_unsized()
+        || elem.as_overflow_pair().is_some()
+        || !is_supported_v1_local_ty(elem)
+        || src_ptr.width != IntWidth::Isize
+        || dst_ptr.width != IntWidth::Isize
+    {
+        return Err(FaultDetail::unsupported(
+            "copy_nonoverlapping element type or pointer width mismatch",
+        ));
+    }
+    let Some(lay) = layout_of_ty(elem, true) else {
+        return Err(FaultDetail::unsupported(
+            "copy_nonoverlapping element has no Profile v2 layout",
+        ));
+    };
+    let total_bytes = u128::from(count) * u128::from(lay.size);
+    if total_bytes >= u128::from(ISIZE_MAX_BYTES) {
+        return Err(FaultDetail::undefined_classified(
+            UbClass::OutOfBoundsMemoryAccess,
+            "copy_nonoverlapping byte length exceeds isize::MAX",
+        ));
+    }
+    let total_u64 = total_bytes as u64;
+    if total_u64 == 0 {
+        check_zero_byte_copy_ptr(mem, false, lay.align_log2, src_ptr)?;
+        check_zero_byte_copy_ptr(mem, true, lay.align_log2, dst_ptr)?;
+        return Ok(());
+    }
+    let (Some(s_aid), Some(d_aid)) = (src_ptr.alloc_id, dst_ptr.alloc_id) else {
+        return Err(FaultDetail::undefined_classified(
+            UbClass::NullOrNoProvPtrAccess,
+            "provenance-free pointer in non-zero copy_nonoverlapping",
+        ));
+    };
+    let s_off = src_ptr.offset_bytes;
+    let d_off = dst_ptr.offset_bytes;
+    let s_off_u128 = u128::from(s_off);
+    let d_off_u128 = u128::from(d_off);
+    let total_u128 = u128::from(total_u64);
+    if s_aid == d_aid
+        && !(s_off_u128 + total_u128 <= d_off_u128 || d_off_u128 + total_u128 <= s_off_u128)
+    {
+        return Err(FaultDetail::undefined_classified(
+            UbClass::OverlappingMemoryCopy,
+            "copy_nonoverlapping source and destination ranges overlap",
+        ));
+    }
+    let src_place = MemPlace { alloc_id: s_aid, offset: s_off };
+    let dst_place = MemPlace { alloc_id: d_aid, offset: d_off };
+    let bytes = mem.read_bytes(src_place, total_u64, lay.align_log2)?;
+    if bytes.iter().any(|b| matches!(b, AllocByte::Init { prov: Some(_), .. })) {
+        return Err(FaultDetail::unsupported(
+            "copy_nonoverlapping cannot copy provenance-bearing bytes",
+        ));
+    }
+    mem.write_bytes(dst_place, lay.align_log2, &bytes)?;
+    moved.copy_bytes_span(src_place, dst_place, total_u64);
+    Ok(())
 }
 
 // =============================================================================
@@ -6850,5 +7347,362 @@ mod overlapping_copy_class_tests {
         )
         .expect("writing (*s)[1][2] on &mut [[u8; 4]] must succeed");
         assert_eq!(mem.allocations[0].bytes[6], AllocByte::Init { byte: 0xAB, prov: None });
+    }
+}
+
+#[cfg(test)]
+mod ptr_and_slice_core_call_tests {
+    use super::*;
+    use crate::memory::Allocation;
+
+    fn call_core_op(
+        mem: &mut MemoryState,
+        op: &CoreCallOp,
+        args: &[(Ty, Val)],
+        dst_ty: &Ty,
+        endian: TargetEndian,
+    ) -> Result<CoreCallValue, FaultDetail> {
+        let mut locals = BTreeSet::new();
+        let mut bytes = BTreeSet::new();
+        let mut moved = MoveTracker { locals: &mut locals, bytes: &mut bytes };
+        exec_core_call_op(mem, &mut moved, op, args, dst_ty, endian)
+    }
+
+    #[test]
+    fn copy_nonoverlapping_near_u64_max_offset_faults_without_overflow_panic() {
+        let u8_ty = Ty::Int(IntTy { width: IntWidth::I8, signed: false });
+        let usize_ty = Ty::Int(IntTy { width: IntWidth::Isize, signed: false });
+        let raw_const_u8 =
+            Ty::RawPtr { mutability: Mutability::Shared, pointee: Box::new(u8_ty.clone()) };
+        let raw_mut_u8 =
+            Ty::RawPtr { mutability: Mutability::Mut, pointee: Box::new(u8_ty.clone()) };
+        let mut mem = MemoryState {
+            next_alloc_id: 2,
+            allocations: vec![Allocation {
+                alloc_id: 1,
+                align_log2: 0,
+                mutability: Mutability::Mut,
+                bytes: vec![AllocByte::Init { byte: 7, prov: None }; 4],
+                live: true,
+            }],
+        };
+        let p_max = PtrVal { alloc_id: Some(1), offset_bytes: u64::MAX, width: IntWidth::Isize };
+        let p_zero = PtrVal { alloc_id: Some(1), offset_bytes: 0, width: IntWidth::Isize };
+
+        let overlap = call_core_op(
+            &mut mem,
+            &CoreCallOp::PtrCopyNonoverlapping {
+                src_mutability: Mutability::Shared,
+                elem: u8_ty.clone(),
+            },
+            &[
+                (raw_const_u8.clone(), Val::Ptr(p_max)),
+                (raw_mut_u8.clone(), Val::Ptr(p_max)),
+                (usize_ty.clone(), Val::Scalar(ScalarVal::new(IntWidth::Isize, false, 1))),
+            ],
+            &Ty::Unit,
+            TargetEndian::Little,
+        );
+        assert!(matches!(
+            overlap,
+            Err(FaultDetail {
+                kind: FaultKind::Undefined,
+                ub_class: Some(UbClass::OverlappingMemoryCopy),
+                ..
+            })
+        ));
+
+        let oob = call_core_op(
+            &mut mem,
+            &CoreCallOp::PtrCopyNonoverlapping { src_mutability: Mutability::Shared, elem: u8_ty },
+            &[
+                (raw_const_u8, Val::Ptr(p_max)),
+                (raw_mut_u8, Val::Ptr(p_zero)),
+                (usize_ty, Val::Scalar(ScalarVal::new(IntWidth::Isize, false, 1))),
+            ],
+            &Ty::Unit,
+            TargetEndian::Little,
+        );
+        assert!(matches!(
+            oob,
+            Err(FaultDetail {
+                kind: FaultKind::Undefined,
+                ub_class: Some(UbClass::OutOfBoundsMemoryAccess),
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn ptr_is_null_fails_closed_for_oob_or_unknown_provenance_pointers() {
+        let u8_ty = Ty::Int(IntTy { width: IntWidth::I8, signed: false });
+        let raw_const_u8 =
+            Ty::RawPtr { mutability: Mutability::Shared, pointee: Box::new(u8_ty.clone()) };
+        let mut mem = MemoryState {
+            next_alloc_id: 2,
+            allocations: vec![Allocation {
+                alloc_id: 1,
+                align_log2: 0,
+                mutability: Mutability::Shared,
+                bytes: vec![AllocByte::Init { byte: 1, prov: None }; 4],
+                live: true,
+            }],
+        };
+        let op = CoreCallOp::PtrIsNull { mutability: Mutability::Shared, pointee: u8_ty };
+        let check = |mem: &mut MemoryState, ptr: PtrVal| {
+            call_core_op(
+                mem,
+                &op,
+                &[(raw_const_u8.clone(), Val::Ptr(ptr))],
+                &Ty::Bool,
+                TargetEndian::Little,
+            )
+        };
+
+        assert!(matches!(
+            check(&mut mem, PtrVal { alloc_id: None, offset_bytes: 0, width: IntWidth::Isize }),
+            Ok(CoreCallValue::Returned(Val::Bool(true)))
+        ));
+        assert!(matches!(
+            check(&mut mem, PtrVal { alloc_id: None, offset_bytes: 4, width: IntWidth::Isize }),
+            Ok(CoreCallValue::Returned(Val::Bool(false)))
+        ));
+        assert!(matches!(
+            check(&mut mem, PtrVal { alloc_id: Some(1), offset_bytes: 4, width: IntWidth::Isize }),
+            Ok(CoreCallValue::Returned(Val::Bool(false)))
+        ));
+        assert!(matches!(
+            check(&mut mem, PtrVal { alloc_id: Some(1), offset_bytes: 5, width: IntWidth::Isize }),
+            Err(FaultDetail { kind: FaultKind::Unsupported, .. })
+        ));
+        assert!(matches!(
+            check(&mut mem, PtrVal { alloc_id: Some(99), offset_bytes: 0, width: IntWidth::Isize }),
+            Err(FaultDetail { kind: FaultKind::Unsupported, .. })
+        ));
+
+        // Zero-size provenance accesses mirror `PtrIsNull`: one-past-end
+        // succeeds, while out-of-bounds or unknown provenance fails closed
+        // with `FaultKind::Unsupported`.
+        let mut rw_mem = MemoryState {
+            next_alloc_id: 2,
+            allocations: vec![Allocation {
+                alloc_id: 1,
+                align_log2: 0,
+                mutability: Mutability::Mut,
+                bytes: vec![AllocByte::Init { byte: 1, prov: None }; 4],
+                live: true,
+            }],
+        };
+        let u8_ty = Ty::Int(IntTy { width: IntWidth::I8, signed: false });
+        let usize_ty = Ty::Int(IntTy { width: IntWidth::Isize, signed: false });
+        let raw_const_u8 =
+            Ty::RawPtr { mutability: Mutability::Shared, pointee: Box::new(u8_ty.clone()) };
+        let raw_mut_u8 =
+            Ty::RawPtr { mutability: Mutability::Mut, pointee: Box::new(u8_ty.clone()) };
+        let raw_const_unit =
+            Ty::RawPtr { mutability: Mutability::Shared, pointee: Box::new(Ty::Unit) };
+        let raw_mut_unit = Ty::RawPtr { mutability: Mutability::Mut, pointee: Box::new(Ty::Unit) };
+        let p_end = PtrVal { alloc_id: Some(1), offset_bytes: 4, width: IntWidth::Isize };
+        let p_oob = PtrVal { alloc_id: Some(1), offset_bytes: 5, width: IntWidth::Isize };
+        let p_unk = PtrVal { alloc_id: Some(99), offset_bytes: 0, width: IntWidth::Isize };
+
+        assert!(matches!(
+            call_core_op(
+                &mut rw_mem,
+                &CoreCallOp::PtrCopyNonoverlapping {
+                    src_mutability: Mutability::Shared,
+                    elem: u8_ty.clone(),
+                },
+                &[
+                    (raw_const_u8.clone(), Val::Ptr(p_end)),
+                    (raw_mut_u8.clone(), Val::Ptr(p_end)),
+                    (usize_ty.clone(), Val::Scalar(ScalarVal::new(IntWidth::Isize, false, 0))),
+                ],
+                &Ty::Unit,
+                TargetEndian::Little,
+            ),
+            Ok(CoreCallValue::Returned(Val::Unit))
+        ));
+        assert!(matches!(
+            call_core_op(
+                &mut rw_mem,
+                &CoreCallOp::PtrCopyNonoverlapping {
+                    src_mutability: Mutability::Shared,
+                    elem: u8_ty,
+                },
+                &[
+                    (raw_const_u8, Val::Ptr(p_oob)),
+                    (raw_mut_u8, Val::Ptr(p_end)),
+                    (usize_ty, Val::Scalar(ScalarVal::new(IntWidth::Isize, false, 0))),
+                ],
+                &Ty::Unit,
+                TargetEndian::Little,
+            ),
+            Err(FaultDetail { kind: FaultKind::Unsupported, .. })
+        ));
+        assert!(matches!(
+            call_core_op(
+                &mut rw_mem,
+                &CoreCallOp::PtrReadUnaligned { mutability: Mutability::Shared, ty: Ty::Unit },
+                &[(raw_const_unit.clone(), Val::Ptr(p_end))],
+                &Ty::Unit,
+                TargetEndian::Little,
+            ),
+            Ok(CoreCallValue::Returned(Val::Unit))
+        ));
+        assert!(matches!(
+            call_core_op(
+                &mut rw_mem,
+                &CoreCallOp::PtrReadUnaligned { mutability: Mutability::Shared, ty: Ty::Unit },
+                &[(raw_const_unit, Val::Ptr(p_oob))],
+                &Ty::Unit,
+                TargetEndian::Little,
+            ),
+            Err(FaultDetail { kind: FaultKind::Unsupported, .. })
+        ));
+        assert!(matches!(
+            call_core_op(
+                &mut rw_mem,
+                &CoreCallOp::PtrWriteUnaligned { ty: Ty::Unit },
+                &[(raw_mut_unit.clone(), Val::Ptr(p_end)), (Ty::Unit, Val::Unit)],
+                &Ty::Unit,
+                TargetEndian::Little,
+            ),
+            Ok(CoreCallValue::Returned(Val::Unit))
+        ));
+        assert!(matches!(
+            call_core_op(
+                &mut rw_mem,
+                &CoreCallOp::PtrWriteUnaligned { ty: Ty::Unit },
+                &[(raw_mut_unit.clone(), Val::Ptr(p_unk)), (Ty::Unit, Val::Unit)],
+                &Ty::Unit,
+                TargetEndian::Little,
+            ),
+            Err(FaultDetail { kind: FaultKind::Unsupported, .. })
+        ));
+
+        // Verify UbClass classification on provenance-free raw-pointer faults:
+        // zero-size null -> ZstNullRawPtrDeref, non-zero no-prov ->
+        // NullOrNoProvPtrAccess, misaligned zero-byte copy ->
+        // MisalignedMemoryAccess.
+        let p_null = PtrVal { alloc_id: None, offset_bytes: 0, width: IntWidth::Isize };
+        let p_noprov = PtrVal { alloc_id: None, offset_bytes: 1, width: IntWidth::Isize };
+        let u32_ty = Ty::Int(IntTy { width: IntWidth::I32, signed: false });
+        let raw_const_u32 =
+            Ty::RawPtr { mutability: Mutability::Shared, pointee: Box::new(u32_ty.clone()) };
+        let raw_mut_u32 =
+            Ty::RawPtr { mutability: Mutability::Mut, pointee: Box::new(u32_ty.clone()) };
+        let raw_const_unit =
+            Ty::RawPtr { mutability: Mutability::Shared, pointee: Box::new(Ty::Unit) };
+        let usize_ty = Ty::Int(IntTy { width: IntWidth::Isize, signed: false });
+
+        assert!(matches!(
+            call_core_op(
+                &mut rw_mem,
+                &CoreCallOp::PtrReadUnaligned { mutability: Mutability::Shared, ty: Ty::Unit },
+                &[(raw_const_unit, Val::Ptr(p_null))],
+                &Ty::Unit,
+                TargetEndian::Little,
+            ),
+            Err(FaultDetail {
+                kind: FaultKind::Undefined,
+                ub_class: Some(UbClass::ZstNullRawPtrDeref),
+                ..
+            })
+        ));
+        assert!(matches!(
+            call_core_op(
+                &mut rw_mem,
+                &CoreCallOp::PtrWriteUnaligned { ty: Ty::Unit },
+                &[(raw_mut_unit, Val::Ptr(p_null)), (Ty::Unit, Val::Unit)],
+                &Ty::Unit,
+                TargetEndian::Little,
+            ),
+            Err(FaultDetail {
+                kind: FaultKind::Undefined,
+                ub_class: Some(UbClass::ZstNullRawPtrDeref),
+                ..
+            })
+        ));
+        assert!(matches!(
+            call_core_op(
+                &mut rw_mem,
+                &CoreCallOp::PtrReadUnaligned {
+                    mutability: Mutability::Shared,
+                    ty: u32_ty.clone(),
+                },
+                &[(raw_const_u32.clone(), Val::Ptr(p_noprov))],
+                &u32_ty,
+                TargetEndian::Little,
+            ),
+            Err(FaultDetail {
+                kind: FaultKind::Undefined,
+                ub_class: Some(UbClass::NullOrNoProvPtrAccess),
+                ..
+            })
+        ));
+        // Zero-count copy_nonoverlapping through an aligned null pointer is
+        // defined upstream (`core::ptr::copy_nonoverlapping`), whereas a
+        // misaligned provenance-free pointer still faults
+        // `MisalignedMemoryAccess`.
+        assert!(matches!(
+            call_core_op(
+                &mut rw_mem,
+                &CoreCallOp::PtrCopyNonoverlapping {
+                    src_mutability: Mutability::Shared,
+                    elem: u32_ty.clone(),
+                },
+                &[
+                    (raw_const_u32.clone(), Val::Ptr(p_null)),
+                    (raw_mut_u32.clone(), Val::Ptr(p_null)),
+                    (usize_ty.clone(), Val::Scalar(ScalarVal::new(IntWidth::Isize, false, 0))),
+                ],
+                &Ty::Unit,
+                TargetEndian::Little,
+            ),
+            Ok(CoreCallValue::Returned(Val::Unit))
+        ));
+        assert!(matches!(
+            call_core_op(
+                &mut rw_mem,
+                &CoreCallOp::PtrCopyNonoverlapping {
+                    src_mutability: Mutability::Shared,
+                    elem: u32_ty.clone(),
+                },
+                &[
+                    (raw_const_u32.clone(), Val::Ptr(p_noprov)),
+                    (raw_mut_u32.clone(), Val::Ptr(p_end)),
+                    (usize_ty.clone(), Val::Scalar(ScalarVal::new(IntWidth::Isize, false, 0))),
+                ],
+                &Ty::Unit,
+                TargetEndian::Little,
+            ),
+            Err(FaultDetail {
+                kind: FaultKind::Undefined,
+                ub_class: Some(UbClass::MisalignedMemoryAccess),
+                ..
+            })
+        ));
+        assert!(matches!(
+            call_core_op(
+                &mut rw_mem,
+                &CoreCallOp::PtrCopyNonoverlapping {
+                    src_mutability: Mutability::Shared,
+                    elem: u32_ty,
+                },
+                &[
+                    (raw_const_u32, Val::Ptr(p_noprov)),
+                    (raw_mut_u32, Val::Ptr(p_end)),
+                    (usize_ty, Val::Scalar(ScalarVal::new(IntWidth::Isize, false, 1))),
+                ],
+                &Ty::Unit,
+                TargetEndian::Little,
+            ),
+            Err(FaultDetail {
+                kind: FaultKind::Undefined,
+                ub_class: Some(UbClass::NullOrNoProvPtrAccess),
+                ..
+            })
+        ));
     }
 }

@@ -152,6 +152,8 @@ pub struct CapturedForeignCaptureInfo {
     /// `Some(false)` if `configuration` is present and omits the flag, or
     /// `None` for legacy/stub `capture.json` files without `configuration`.
     pub allow_foreign_exports: Option<bool>,
+    /// `configuration.target` from the retained `capture.json`, when present.
+    pub target: Option<String>,
     pub foreign_bodies: Vec<CapturedForeignBody>,
 }
 
@@ -210,16 +212,24 @@ pub fn extract_captured_foreign_info_from_capture_json(
     extract_captured_foreign_info_from_capture_json_with_max_bytes(
         capture_bytes,
         require_foreign_metadata,
+        None,
         MAX_FOREIGN_ARTIFACT_JSON_BYTES,
     )
 }
 
 /// Same as [`extract_captured_foreign_info_from_capture_json`] with an
-/// explicit `max_bytes` ceiling (forwarding `--max-receipt-bytes` when larger
-/// than the default artifact cap).
+/// optional expected receipt target triple and an explicit `max_bytes` ceiling
+/// (forwarding `--max-receipt-bytes` when larger than the default artifact
+/// cap).
+///
+/// When `expected_target` is `Some(t)`, external foreign-ABI stubs are also
+/// validated against `t`, preventing a non-Linux receipt from passing
+/// inspection when paired with a Linux `capture.json` containing an
+/// `extern "system"` stub.
 pub fn extract_captured_foreign_info_from_capture_json_with_max_bytes(
     capture_bytes: &[u8],
     require_foreign_metadata: bool,
+    expected_target: Option<&str>,
     max_bytes: usize,
 ) -> Result<CapturedForeignCaptureInfo, String> {
     let dom =
@@ -227,14 +237,14 @@ pub fn extract_captured_foreign_info_from_capture_json_with_max_bytes(
             .map_err(|e| format!("malformed retained capture.json: {e}"))?;
     let root: CaptureJsonRoot =
         serde_json::from_value(dom).map_err(|e| format!("malformed retained capture.json: {e}"))?;
-    let allow_foreign_exports = match root.configuration {
+    let (allow_foreign_exports, target) = match root.configuration {
         Some(cfg) => {
             let Some(obj) = cfg.as_object() else {
                 return Err(
                     "malformed retained capture.json: `configuration` must be an object".into()
                 );
             };
-            match obj.get("allow_foreign_exports") {
+            let allow = match obj.get("allow_foreign_exports") {
                 None => Some(false),
                 Some(Value::Bool(true)) => Some(true),
                 Some(Value::Bool(false)) => {
@@ -251,13 +261,24 @@ pub fn extract_captured_foreign_info_from_capture_json_with_max_bytes(
                             .into(),
                     );
                 }
-            }
+            };
+            let target = match obj.get("target") {
+                None => None,
+                Some(Value::String(t)) => Some(t.clone()),
+                Some(_) => {
+                    return Err(
+                        "malformed retained capture.json: `configuration.target` must be a string"
+                            .into(),
+                    );
+                }
+            };
+            (allow, target)
         }
         None => {
             if require_foreign_metadata {
                 return Err("malformed retained capture.json: missing field `configuration`".into());
             }
-            None
+            (None, None)
         }
     };
     let Some(program) = root.program else {
@@ -266,6 +287,7 @@ pub fn extract_captured_foreign_info_from_capture_json_with_max_bytes(
         }
         return Ok(CapturedForeignCaptureInfo {
             allow_foreign_exports,
+            target,
             foreign_bodies: Vec::new(),
         });
     };
@@ -279,11 +301,21 @@ pub fn extract_captured_foreign_info_from_capture_json_with_max_bytes(
             }
         };
         if body.is_external {
-            return Err(format!(
-                "retained capture.json contains external foreign-ABI body `{}` \
-                 (foreign-ABI external stubs are unsupported)",
-                body.identity
-            ));
+            validate_external_foreign_stub_abi(
+                &body.identity,
+                &abi,
+                target.as_deref(),
+                "retained capture.json contains",
+            )?;
+            if let Some(exp) = expected_target {
+                validate_external_foreign_stub_abi(
+                    &body.identity,
+                    &abi,
+                    Some(exp),
+                    "retained capture.json under receipt target contains",
+                )?;
+            }
+            continue;
         }
         foreign_bodies.push(CapturedForeignBody {
             rust_identity: body.identity,
@@ -292,7 +324,45 @@ pub fn extract_captured_foreign_info_from_capture_json_with_max_bytes(
             abi,
         });
     }
-    Ok(CapturedForeignCaptureInfo { allow_foreign_exports, foreign_bodies })
+    Ok(CapturedForeignCaptureInfo { allow_foreign_exports, target, foreign_bodies })
+}
+
+/// Validate an external foreign-ABI stub (`body.is_external == true`).
+///
+/// Outgoing non-unwinding `extern "C"` and Linux `extern "system"` declarations
+/// admitted via `--assume-stub` are external callee stubs rather than exported
+/// entry points, so they do not require `allow_foreign_exports` or
+/// `ffi_exports.json`. Unwinding foreign stub ABIs (`abi.unwind == true`) and
+/// `extern "system"` stubs on non-Linux or unknown targets fail closed.
+pub(crate) fn validate_external_foreign_stub_abi(
+    identity: &str,
+    abi: &ForeignEntryAbi,
+    target: Option<&str>,
+    context: &str,
+) -> Result<(), String> {
+    if abi.unwind {
+        return Err(format!(
+            "{context} external unwinding foreign-ABI body `{identity}` \
+             (unwinding foreign-ABI external stubs are unsupported)"
+        ));
+    }
+    match abi.kind.as_str() {
+        "c" => Ok(()),
+        "system" => match target {
+            Some(t) if is_linux_target_triple(t) => Ok(()),
+            Some(t) => Err(format!(
+                "{context} external `system` foreign-ABI body `{identity}` on non-Linux target \
+                 `{t}` (only Linux `extern \"system\"` external stubs are supported)"
+            )),
+            None => Err(format!(
+                "{context} external `system` foreign-ABI body `{identity}` without \
+                 `configuration.target` (cannot verify Linux target)"
+            )),
+        },
+        other => Err(format!(
+            "{context} external foreign-ABI body `{identity}` with unsupported ABI `{other}`"
+        )),
+    }
 }
 
 /// Residual caller/linker obligation recorded in `ffi_exports.json`.
@@ -3860,21 +3930,89 @@ mod tests {
             assert!(err.contains(missing), "expected missing field `{missing}` error, got `{err}`");
         }
 
-        // External foreign-ABI stubs fail closed (even when no foreign metadata
-        // is required).
-        let mut ext_foreign = base.clone();
-        ext_foreign["program"]["bodies"][0]["is_external"] = serde_json::json!(true);
+        // Non-unwinding external `extern "C"` and Linux `extern "system"` stubs
+        // are admitted as outgoing `--assume-stub` declarations and excluded
+        // from exported `foreign_bodies` (with or without
+        // `allow_foreign_exports`).
+        let mut ext_c = base.clone();
+        ext_c["configuration"].as_object_mut().unwrap().remove("allow_foreign_exports");
+        ext_c["program"]["bodies"][0]["is_external"] = serde_json::json!(true);
         for require_meta in [false, true] {
-            let err = extract_captured_foreign_info_from_capture_json(
-                &serde_json::to_vec(&ext_foreign).unwrap(),
+            let extracted = extract_captured_foreign_info_from_capture_json(
+                &serde_json::to_vec(&ext_c).unwrap(),
                 require_meta,
+            )
+            .unwrap();
+            assert_eq!(extracted.allow_foreign_exports, Some(false));
+            assert!(extracted.foreign_bodies.is_empty());
+        }
+
+        let mut ext_sys_linux = ext_c.clone();
+        ext_sys_linux["configuration"]["target"] = serde_json::json!("x86_64-unknown-linux-gnu");
+        ext_sys_linux["program"]["bodies"][0]["abi"] =
+            serde_json::json!({ "kind": "system", "unwind": false });
+        let extracted_sys = extract_captured_foreign_info_from_capture_json(
+            &serde_json::to_vec(&ext_sys_linux).unwrap(),
+            false,
+        )
+        .unwrap();
+        assert_eq!(extracted_sys.target.as_deref(), Some("x86_64-unknown-linux-gnu"));
+        assert!(extracted_sys.foreign_bodies.is_empty());
+
+        // Pairing a Linux `capture.json` carrying an external `extern "system"`
+        // stub with a non-Linux expected receipt target must fail closed.
+        for non_linux_target in ["x86_64-pc-windows-msvc", "x86_64-apple-darwin"] {
+            let err = extract_captured_foreign_info_from_capture_json_with_max_bytes(
+                &serde_json::to_vec(&ext_sys_linux).unwrap(),
+                false,
+                Some(non_linux_target),
+                MAX_FOREIGN_ARTIFACT_JSON_BYTES,
             )
             .unwrap_err();
             assert!(
-                err.contains("external foreign-ABI body"),
-                "expected external foreign-ABI error, got `{err}`"
+                err.contains("non-Linux target") && err.contains(non_linux_target),
+                "expected non-Linux receipt target rejection for {non_linux_target}, got `{err}`"
             );
         }
+
+        // External unwinding foreign-ABI stubs (`C-unwind` / `system-unwind`)
+        // fail closed regardless of `require_foreign_metadata`.
+        for kind in ["c", "system"] {
+            let mut ext_unwind = ext_sys_linux.clone();
+            ext_unwind["program"]["bodies"][0]["abi"] =
+                serde_json::json!({ "kind": kind, "unwind": true });
+            for require_meta in [false, true] {
+                let err = extract_captured_foreign_info_from_capture_json(
+                    &serde_json::to_vec(&ext_unwind).unwrap(),
+                    require_meta,
+                )
+                .unwrap_err();
+                assert!(
+                    err.contains("external unwinding foreign-ABI body"),
+                    "expected unwinding external stub error for `{kind}`, got `{err}`"
+                );
+            }
+        }
+
+        // External `system`-ABI stubs on non-Linux or missing target fail
+        // closed.
+        let mut ext_sys_darwin = ext_sys_linux.clone();
+        ext_sys_darwin["configuration"]["target"] = serde_json::json!("x86_64-apple-darwin");
+        let err_darwin = extract_captured_foreign_info_from_capture_json(
+            &serde_json::to_vec(&ext_sys_darwin).unwrap(),
+            false,
+        )
+        .unwrap_err();
+        assert!(err_darwin.contains("non-Linux target"), "{err_darwin}");
+
+        let mut ext_sys_no_target = ext_sys_linux;
+        ext_sys_no_target["configuration"].as_object_mut().unwrap().remove("target");
+        let err_no_target = extract_captured_foreign_info_from_capture_json(
+            &serde_json::to_vec(&ext_sys_no_target).unwrap(),
+            false,
+        )
+        .unwrap_err();
+        assert!(err_no_target.contains("without `configuration.target`"), "{err_no_target}");
 
         // External Rust-ABI bodies remain ignored.
         let mut ext_rust = base;

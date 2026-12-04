@@ -918,4 +918,47 @@ theorem refute_core_nonzero_new_unchecked_rejects_zero :
       .error .undefined :=
   rfl
 
+/-- Guards `core_contract_ptr_copy_nonoverlapping_overlap`,
+`core_contract_ptr_write_unaligned_mut_dst`,
+`core_contract_ptr_copy_nonoverlapping_mut_dst`, and
+`core_contract_ptr_copy_from_nonoverlapping_mut_dst`: overlapping same-alloc
+copies fault `.undefined`, and write/copy ops reject `.shared` destinations. -/
+theorem refute_core_contract_raw_ptr_guards :
+    let u8Ty : MirTy := .int .i8 false
+    let usizeTy : MirTy := .int .isize false
+    let mem : MemoryState :=
+      { allocations :=
+          [ { allocId := 1, alignLog2 := 2, mutability := .mut,
+              bytes := [.init 1, .init 2, .init 3, .init 4], live := true } ],
+        nextAllocId := 2 }
+    let p0 : PtrVal := ⟨some 1, 0, .isize⟩
+    let p1 : PtrVal := ⟨some 1, 1, .isize⟩
+    let vByte : Val := .scalar ⟨.i8, false, BitVec.ofNat 128 9⟩
+    let vCount1 : Val := .scalar ⟨.isize, false, BitVec.ofNat 128 1⟩
+    execPtrCopyNonoverlapping mem u8Ty p0 p1 2 = .error .undefined ∧
+    execCoreContractOpInfallible mem (.ptrWriteUnaligned u8Ty)
+      [(.rawPtr .shared u8Ty, .ptr p0), (u8Ty, vByte)] .unit =
+      .error .unsupported ∧
+    execCoreContractOpInfallible mem (.ptrCopyNonoverlapping .shared u8Ty)
+      [(.rawPtr .shared u8Ty, .ptr p0), (.rawPtr .shared u8Ty, .ptr p1),
+       (usizeTy, vCount1)] .unit = .error .unsupported ∧
+    execCoreContractOpInfallible mem (.ptrCopyFromNonoverlapping u8Ty)
+      [(.rawPtr .shared u8Ty, .ptr p1), (.rawPtr .shared u8Ty, .ptr p0),
+       (usizeTy, vCount1)] .unit = .error .unsupported :=
+  ⟨rfl, rfl, rfl, rfl⟩
+
+/-- Guard `core_contract_ptr_copy_nonoverlapping_prov_refused`:
+`execPtrCopyNonoverlapping` fails closed with `.error .unsupported` whenever
+any copied source byte carries pointer provenance. -/
+theorem refute_core_contract_ptr_copy_nonoverlapping_prov_refused :
+    let u8Ty : MirTy := .int .i8 false
+    let mem : MemoryState :=
+      { allocations :=
+          [ { allocId := 1, alignLog2 := 0, mutability := .mut,
+              bytes := [.init 7 (some 99), .uninit], live := true } ],
+        nextAllocId := 2 }
+    execPtrCopyNonoverlapping mem u8Ty ⟨some 1, 0, .isize⟩
+      ⟨some 1, 1, .isize⟩ 1 = .error .unsupported :=
+  rfl
+
 end GuardMutation

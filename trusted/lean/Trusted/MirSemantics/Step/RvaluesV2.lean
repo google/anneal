@@ -418,7 +418,12 @@ noncomputable def placeAddrV2 (bodyLocals : List MirTy)
     | some baseTy, some slot =>
       let baseInfo : Option (Mutability × MirTy) :=
         match viaRef, baseTy with
-        | true, .ref m pt | false, .rawPtr m pt => some (m, pt)
+        | true, .ref m pt => some (m, pt)
+        | false, .rawPtr m pt =>
+          -- Under CTFE `OFFSET_IS_ADDR = false`, raw-addressing a pointee that
+          -- carries pointers, references, or heap handles would allow pointer
+          -- arithmetic to read relative-offset pointer bytes as integers.
+          if tyHasPtrOrRefLeafV2 pt || tyHasHeapHandleV2 pt then none else some (m, pt)
         | _, _ => none
       match baseInfo with
       | none => .error .unsupported
@@ -481,6 +486,23 @@ noncomputable def placeAddrV2 (bodyLocals : List MirTy)
         | .ok (some _) => .error .unsupported
     | _, _ => .error .unsupported
   | projs =>
+    -- Under CTFE `OFFSET_IS_ADDR = false`, promoting a pointer-, reference-,
+    -- or heap-handle-bearing local (such as a `isPtrOrRefStructTyV2` struct)
+    -- into stack memory via `&raw const`/`&raw mut` would place relative-offset
+    -- pointer bytes (`encodeValV2`) into a raw-pointer-accessible allocation,
+    -- allowing subsequent pointer arithmetic to read them back as integers.
+    let rawGuard : Except FaultKind Unit :=
+      match viaRef with
+      | true => .ok ()
+      | false =>
+        let baseTy := (getElem? bodyLocals localId).getD .unsupported
+        if tyHasPtrOrRefLeafV2 baseTy || tyHasHeapHandleV2 baseTy then
+          .error .unsupported
+        else
+          .ok ()
+    match rawGuard with
+    | .error k => .error k
+    | .ok () =>
     match promoteLocalToMemory bodyLocals locals mem localId with
     | .error k => .error k
     | .ok (localTy, mplace, locals1, mem1) =>
@@ -608,6 +630,10 @@ noncomputable def evalAddressOfRvalueV2 (bodyLocals : List MirTy)
     Except FaultKind (Val × List LocalSlot × MemoryState) :=
   match place.projection with
   | [] =>
+    let baseTy := (getElem? bodyLocals place.localId).getD .unsupported
+    if tyHasPtrOrRefLeafV2 baseTy || tyHasHeapHandleV2 baseTy then
+      .error .unsupported
+    else
     match promoteLocalToMemory bodyLocals locals mem place.localId with
     | .error k => .error k
     | .ok (localTy, mplace, locals1, mem1) =>

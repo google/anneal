@@ -931,3 +931,47 @@ fixture_module = "StepRvaluesRefutations"
 theorem_name = "refute_step_v2_moved_enum_discr_checks"
 sanity_module = "StepRvaluesSanity"
 needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_place_addr_raw_no_ptr_or_heap_local"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/RvaluesV2.lean"
+target_module = "Trusted/MirSemantics/Step/RvaluesV2"
+description = "placeAddrV2 refuses raw-addressing a projected field of a pointer-, reference-, or heap-handle-bearing local (OFFSET_IS_ADDR = false)"
+anchor = '''
+        let baseTy := (getElem? bodyLocals localId).getD .unsupported
+        if tyHasPtrOrRefLeafV2 baseTy || tyHasHeapHandleV2 baseTy then'''
+replacement = '''
+        let baseTy := (getElem? bodyLocals localId).getD .unsupported
+        if false then'''
+fixture_module = "StepRvaluesRefutations"
+theorem_name = "refute_step_v2_raw_address_of_ptr_struct_leak"
+sanity_module = "StepRvaluesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_place_addr_raw_deref_no_ptr_or_heap_pointee"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/RvaluesV2.lean"
+target_module = "Trusted/MirSemantics/Step/RvaluesV2"
+description = "placeAddrV2 refuses raw-addressing through a deref whose pointee carries pointers, references, or heap handles"
+anchor = "          if tyHasPtrOrRefLeafV2 pt || tyHasHeapHandleV2 pt then none else some (m, pt)"
+replacement = "          if false then none else some (m, pt)"
+fixture_module = "StepRvaluesRefutations"
+theorem_name = "refute_step_v2_raw_address_of_ptr_struct_leak"
+sanity_module = "StepRvaluesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_address_of_local_no_ptr_or_heap"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/RvaluesV2.lean"
+target_module = "Trusted/MirSemantics/Step/RvaluesV2"
+description = "evalAddressOfRvalueV2 refuses raw-addressing an unprojected pointer-, reference-, or heap-handle-bearing local"
+anchor = '''
+    let baseTy := (getElem? bodyLocals place.localId).getD .unsupported
+    if tyHasPtrOrRefLeafV2 baseTy || tyHasHeapHandleV2 baseTy then'''
+replacement = '''
+    let baseTy := (getElem? bodyLocals place.localId).getD .unsupported
+    if false then'''
+fixture_module = "StepRvaluesRefutations"
+theorem_name = "refute_step_v2_raw_address_of_ptr_struct_leak"
+sanity_module = "StepRvaluesSanity"
+needs_wf_helper = false

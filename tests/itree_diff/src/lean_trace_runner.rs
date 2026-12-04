@@ -2366,8 +2366,10 @@ def describeUndefinedStepFault (prog : Program) (frame : FrameState) (mem : Memo
               | .sliceGetUncheckedRange | .sliceGetUncheckedIndex
               | .sliceIndexRange _ _ | .sliceIndexRangeFrom _ _
               | .sliceIsEmpty _ | .sliceSplitAt _ _ | .memReplace _
-              | .optionTake _ | .ptrAdd _ _ | .ptrCast _ | .sliceLen | .arrayEq _ _
-              | .memSizeOfVal _ | .strAsBytes
+              | .optionTake _ | .ptrAdd _ _ | .ptrCast _ | .ptrIsNull _ _ | .ptrIsAligned _ _
+              | .ptrReadUnaligned _ _ | .ptrWriteUnaligned _
+              | .ptrCopyNonoverlapping _ _ | .ptrCopyFromNonoverlapping _
+              | .sliceLen | .arrayEq _ _ | .memSizeOfVal _ | .strAsBytes
               | .vecWithCapacity _ | .vecLen | .vecPush | .vecResize | .vecExtendFromSlice
               | .vecIndex | .vecIndexMut | .vecDeref | .vecDerefMut | .vecReserve
               | .boxFromVec | .boxDeref | .boxDerefMut | .boxClone | .boxNew _

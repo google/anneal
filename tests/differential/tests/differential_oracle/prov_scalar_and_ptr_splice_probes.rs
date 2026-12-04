@@ -2364,17 +2364,11 @@ pub unsafe fn copy_nonoverlapping_raw_u8(src: *const u8, dst: *mut u8, count: us
         );
     }
 
-    // Verify `anneal-rustc-capture` fails closed on a `MaybeUninit`-free,
-    // Profile-v2-typed `copy_nonoverlapping` probe specifically for
-    // `copy_nonoverlapping` / `CopyNonOverlapping` (not masked by an earlier
-    // local-type error), as well as on the three Miri pointer-splice probes.
+    // Verify `anneal-rustc-capture` now captures the `MaybeUninit`-free,
+    // Profile-v2-typed `copy_nonoverlapping_raw_u8` probe as a supported
+    // `ptr_copy_nonoverlapping` core call, while still failing closed on the
+    // three `MaybeUninit<*const u32>` pointer-splice probes.
     let splice_fail_closed_fns = [
-        "ptr_splice_two_distinct_allocs_same_addr_ub",
-        "ptr_overwrite_byte0_same_val_u8_ub",
-        "ptr_half_copy_4bytes_uninit_ub",
-    ];
-    let fail_closed_fns = [
-        "copy_nonoverlapping_raw_u8",
         "ptr_splice_two_distinct_allocs_same_addr_ub",
         "ptr_overwrite_byte0_same_val_u8_ub",
         "ptr_half_copy_4bytes_uninit_ub",
@@ -2385,6 +2379,35 @@ pub unsafe fn copy_nonoverlapping_raw_u8(src: *const u8, dst: *mut u8, count: us
             env::var_os("PATH").into_iter().flat_map(|p| env::split_paths(&p).collect::<Vec<_>>()),
         ))
         .expect("build capture PATH");
+    let copy_cap_out = run_capture_with(
+        capture_bin,
+        &prepared_tools.tools.sysroot,
+        &ld_library_path,
+        &child_path,
+        &work_dir,
+        "ptr_copy_nonoverlapping_supported",
+        &miri_src_path,
+        &["copy_nonoverlapping_raw_u8"],
+    );
+    assert!(
+        copy_cap_out.status.success(),
+        "expected capture to accept modeled copy_nonoverlapping_raw_u8 probe:\nstdout={}\nstderr={}",
+        String::from_utf8_lossy(&copy_cap_out.stdout),
+        String::from_utf8_lossy(&copy_cap_out.stderr),
+    );
+    let copy_cap_json: Value = serde_json::from_slice(&copy_cap_out.stdout)
+        .expect("parse copy_nonoverlapping capture JSON");
+    assert_eq!(copy_cap_json["status"], "captured", "{copy_cap_json}");
+    let copy_capture_path = PathBuf::from(
+        copy_cap_json["capture"].as_str().expect("copy_nonoverlapping capture JSON path"),
+    );
+    let copy_cap_text =
+        fs::read_to_string(&copy_capture_path).expect("read copy_nonoverlapping capture.json");
+    assert!(
+        copy_cap_text.contains("ptr_copy_nonoverlapping")
+            || copy_cap_text.contains("PtrCopyNonoverlapping"),
+        "expected captured body to lower to ptr_copy_nonoverlapping core call: {copy_cap_text}"
+    );
     let cap_out = run_capture_with(
         capture_bin,
         &prepared_tools.tools.sysroot,
@@ -2393,11 +2416,11 @@ pub unsafe fn copy_nonoverlapping_raw_u8(src: *const u8, dst: *mut u8, count: us
         &work_dir,
         "ptr_splice_fail_closed",
         &miri_src_path,
-        &fail_closed_fns,
+        &splice_fail_closed_fns,
     );
     assert!(
         !cap_out.status.success(),
-        "expected capture to fail closed on unmodeled copy_nonoverlapping probes:\n{}",
+        "expected capture to fail closed on unmodeled pointer-splice probes:\n{}",
         String::from_utf8_lossy(&cap_out.stdout)
     );
     let refusal_json: Value =
@@ -2414,16 +2437,6 @@ pub unsafe fn copy_nonoverlapping_raw_u8(src: *const u8, dst: *mut u8, count: us
             .as_str()
             .unwrap_or_else(|| panic!("expected string refusal reason for {func}"))
     };
-    let copy_reason = reason_for("copy_nonoverlapping_raw_u8");
-    assert!(
-        copy_reason.contains("copy_nonoverlapping") || copy_reason.contains("CopyNonOverlapping"),
-        "expected copy_nonoverlapping refusal reason (not masked by local-type error), \
-         got: {copy_reason}"
-    );
-    assert!(
-        !copy_reason.contains("unsupported local"),
-        "copy_nonoverlapping probe was masked by a local-type rejection: {copy_reason}"
-    );
     for func in splice_fail_closed_fns {
         let reason = reason_for(func);
         assert!(!reason.is_empty(), "expected non-empty capture refusal reason for {func}");

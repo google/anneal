@@ -1342,9 +1342,16 @@ private theorem placeAddrV2_deref_slot_raw {bl : List MirTy}
   | some slot =>
     cases slot with
     | dead => exact Function.comp False.elim eq_error_not_ok
-    | partialTuple _ | movedEnumDiscr _ => exact Function.comp False.elim eq_error_not_ok
+    | partialTuple _ | movedEnumDiscr _ =>
+      dsimp only
+      cases tyHasPtrOrRefLeafV2 pt || tyHasHeapHandleV2 pt with
+      | true => exact Function.comp False.elim eq_error_not_ok
+      | false => exact Function.comp False.elim eq_error_not_ok
     | immediate o =>
       dsimp only
+      cases tyHasPtrOrRefLeafV2 pt || tyHasHeapHandleV2 pt with
+      | true => exact Function.comp False.elim eq_error_not_ok
+      | false =>
       cases o with
       | none => exact Function.comp False.elim eq_error_not_ok
       | some w =>
@@ -1352,7 +1359,7 @@ private theorem placeAddrV2_deref_slot_raw {bl : List MirTy}
         | slicePtr p len =>
           dsimp only
           cases pt with
-          | slice elem => dsimp only; exact placeAddrV2_sliceElem_frame
+          | slice elem => exact placeAddrV2_sliceElem_frame
           | _ => exact Function.comp False.elim eq_error_not_ok
         | ptr p =>
           dsimp only
@@ -1370,6 +1377,9 @@ private theorem placeAddrV2_deref_slot_raw {bl : List MirTy}
         | _ => exact Function.comp False.elim eq_error_not_ok
     | indirect mp =>
       dsimp only
+      cases tyHasPtrOrRefLeafV2 pt || tyHasHeapHandleV2 pt with
+      | true => exact Function.comp False.elim eq_error_not_ok
+      | false =>
       cases loadIndirectV2 m (.rawPtr srcMut pt) mp with
       | error _ => exact Function.comp False.elim eq_error_not_ok
       | ok o =>
@@ -1380,7 +1390,7 @@ private theorem placeAddrV2_deref_slot_raw {bl : List MirTy}
           | slicePtr p len =>
             dsimp only
             cases pt with
-            | slice elem => dsimp only; exact placeAddrV2_sliceElem_frame
+            | slice elem => exact placeAddrV2_sliceElem_frame
             | _ => exact Function.comp False.elim eq_error_not_ok
           | ptr p =>
             dsimp only

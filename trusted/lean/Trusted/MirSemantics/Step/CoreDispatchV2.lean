@@ -148,6 +148,47 @@ signature, and any mismatch is `.unsupported`.
   `rust-lang/rust` `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`), UB when
   `idx >= len`.
 - `.ptrAdd`: see `ptrAddInMem`.
+- `.ptrIsNull`: returns `true` iff a provenance-free pointer has offset `0`
+  (considering only the data pointer for slice raw pointers), returns `false`
+  for a pointer in bounds or one-past-the-end of a known allocation, and fails
+  closed with `.unsupported` on unknown allocations or out-of-bounds
+  provenance offsets (`library/core/src/ptr/{const_ptr,mut_ptr}.rs:22-35`,
+  `library/core/src/ptr/docs/is_null.md:1-18`,
+  `library/core/src/ptr/mod.rs:126-141`, same pin):
+
+  > "Note that unsized types have many possible null pointers, as only the
+  > raw data pointer is considered, not their length, vtable, etc."
+  > "In-bounds pointers are never null, so the method will never panic for
+  > such pointers."
+  > "To remain maximally conservative, we stop execution when we don't
+  > know whether the pointer is null or not."
+- `.ptrIsAligned`: checks `offset % 2^lay.alignLog2 == 0` for `alignLog2 = 0`
+  or provenance-free pointers, and for provenance-bearing pointers checks
+  `offset % 2^lay.alignLog2 == 0` only when `lay.alignLog2 ≤ a.alignLog2`,
+  failing closed with `.unsupported` when the allocation's modeled alignment
+  bound is smaller than the pointee's (since a lower bound does not fix
+  whether the runtime base address happens to satisfy the stricter alignment;
+  `library/core/src/ptr/const_ptr.rs:1332-1337`,
+  `library/core/src/ptr/mut_ptr.rs:1598-1603`, same pin):
+
+  > "pub fn is_aligned(self) -> bool where T: Sized {
+  >     self.is_aligned_to(align_of::<T>())
+  > }"
+- `.ptrReadUnaligned`: reads `lay.size` bytes with alignment requirement
+  `0` (`align = 1`), fails closed with `.unsupported` if any read byte carries
+  pointer provenance (`anyByteHasProv`, preserving CTFE `OFFSET_IS_ADDR = false`
+  as `execPtrCopyNonoverlapping` does), and decodes a valid `ty` value; a ZST
+  read still requires
+  a non-null pointer (failing closed with `.unsupported` on unknown or
+  out-of-bounds provenance pointers, matching `.ptrIsNull`;
+  `library/core/src/ptr/mod.rs:18-20`, `1744-1748`, `1812-1824`,
+  `const_ptr.rs:1207-1213`, `mut_ptr.rs:1299-1305`, same pin):
+
+  > "A [null] pointer is *never* valid for reads/writes."
+  > "For memory accesses of [size zero][zst], *every* non-null pointer is
+  > valid for reads/writes."
+  > "`src` must be [valid] for reads."
+  > "`src` must point to a properly initialized value of type `T`."
 - `.usizeUncheckedSub`: UB exactly when `rhs > lhs`, which is the
   precondition of `usize::unchecked_sub`
   (`library/core/src/num/uint_macros.rs:1139-1146`, same pin):
@@ -328,6 +369,113 @@ noncomputable def execCoreCallOp (m : MemoryState) (op : CoreCallOp)
         match ptrAddInMem m lay.size p countSv.bits.toNat with
         | .error k => .error k
         | .ok p' => .ok (.ptr p')
+  -- A provenance-free pointer is null iff its address offset is 0. A pointer
+  -- carrying allocation provenance is guaranteed non-null while in bounds or
+  -- one-past-the-end of a known allocation; unknown allocations or
+  -- out-of-bounds offsets (e.g., from caller-side wrapping arithmetic) can
+  -- alias address 0 at runtime, so fail closed with `.unsupported`.
+  | .ptrIsNull reqMut pointee, [(.rawPtr argMut argPt, argV)] =>
+    if !Mutability.beq reqMut argMut || !MirTy.beq pointee argPt ||
+        !MirTy.beq dstTy .bool ||
+        !isSupportedV2LocalTy (.rawPtr reqMut pointee) then
+      .error .unsupported
+    else
+      let checkPtr : PtrVal → Except FaultKind Val := fun p =>
+        if !IntWidth.beq p.width .isize then
+          .error .unsupported
+        else
+          match p.allocId with
+          | none => .ok (.bool (Nat.beq p.offsetBytes.toNat 0))
+          | some aid =>
+            match findAllocation aid m.allocations with
+            | none => .error .unsupported
+            | some a =>
+              if Nat.ble p.offsetBytes.toNat a.bytes.length then
+                .ok (.bool false)
+              else
+                .error .unsupported
+      match isUnsizedTy pointee, argV with
+      | false, .ptr p => checkPtr p
+      | true, .slicePtr p _ =>
+        match pointee with
+        | .slice _ => checkPtr p
+        | _ => .error .unsupported
+      | _, _ => .error .unsupported
+  -- Deterministic alignment check: fails closed with `.unsupported` when the
+  -- pointer carries an allocation whose modeled `alignLog2` bound is smaller
+  -- than `2^lay.alignLog2`, since a lower allocation alignment bound does not
+  -- determine whether the runtime base address happens to satisfy the higher
+  -- alignment.
+  | .ptrIsAligned reqMut pointee, [(.rawPtr argMut argPt, .ptr p)] =>
+    if !Mutability.beq reqMut argMut || !MirTy.beq pointee argPt ||
+        !MirTy.beq dstTy .bool || isUnsizedTy pointee ||
+        !isSupportedV2PointeeTy pointee || !IntWidth.beq p.width .isize then
+      .error .unsupported
+    else
+      match layoutOfTyV2 pointee with
+      | none => .error .unsupported
+      | some lay =>
+        if Nat.beq lay.alignLog2 0 then
+          .ok (.bool true)
+        else
+          match p.allocId with
+          | none =>
+            .ok (.bool
+              (Nat.beq (Nat.mod p.offsetBytes.toNat (Nat.pow 2 lay.alignLog2)) 0))
+          | some aid =>
+            match findAllocation aid m.allocations with
+            | none => .error .unsupported
+            | some a =>
+              if !Nat.ble lay.alignLog2 a.alignLog2 then
+                .error .unsupported
+              else
+                .ok (.bool
+                  (Nat.beq
+                    (Nat.mod p.offsetBytes.toNat (Nat.pow 2 lay.alignLog2)) 0))
+  | .ptrReadUnaligned reqMut ty, [(.rawPtr argMut argPt, .ptr p)] =>
+    if !Mutability.beq reqMut argMut || !MirTy.beq ty argPt ||
+        !MirTy.beq dstTy ty || isUnsizedTy ty ||
+        !isSupportedV2PointeeTy ty || !IntWidth.beq p.width .isize then
+      .error .unsupported
+    else
+      match layoutOfTyV2 ty with
+      | none => .error .unsupported
+      | some lay =>
+        match p.allocId with
+        | none =>
+          if !Nat.beq lay.size 0 || Nat.beq p.offsetBytes.toNat 0 then
+            .error .undefined
+          else
+            match decodeValV2 profileV2TargetEndian ty [] with
+            | .ok (some v) => .ok v
+            | .ok none => .error .undefined
+            | .error k => .error k
+        | some aid =>
+          if Nat.beq lay.size 0 then
+            match findAllocation aid m.allocations with
+            | none => .error .unsupported
+            | some a =>
+              if !Nat.ble p.offsetBytes.toNat a.bytes.length then
+                .error .unsupported
+              else
+                match readBytes m ⟨aid, p.offsetBytes.toNat⟩ 0 0 with
+                | .error k => .error k
+                | .ok bytes =>
+                  match decodeValV2 profileV2TargetEndian ty bytes with
+                  | .ok (some v) => .ok v
+                  | .ok none => .error .undefined
+                  | .error k => .error k
+          else
+            match readBytes m ⟨aid, p.offsetBytes.toNat⟩ lay.size 0 with
+            | .error k => .error k
+            | .ok bytes =>
+              if anyByteHasProv bytes then
+                .error .unsupported
+              else
+                match decodeValV2 profileV2TargetEndian ty bytes with
+                | .ok (some v) => .ok v
+                | .ok none => .error .undefined
+                | .error k => .error k
   | .usizeUncheckedSub,
       [(.int .isize false, .scalar lSv), (.int .isize false, .scalar rSv)] =>
     if !MirTy.beq dstTy (.int .isize false) then
@@ -506,6 +654,7 @@ noncomputable def execCoreCallWithMemOutcome (m : MemoryState)
   | .intToBeBytes _ _ | .intFromBeBytes _ _ | .intToNeBytes _ _
   | .intFromNeBytes _ _ | .memZeroed _ | .memSizeOfVal _ | .strAsBytes
   | .ptrCast _
+  | .ptrIsNull _ _ | .ptrIsAligned _ _ | .ptrReadUnaligned _ _
   | .usizeUncheckedSub | .intToLeBytes _ _ | .intFromLeBytes _ _ | .memSizeOf _
   | .arrayEq _ _
   | .partialEqNe _ =>
@@ -521,7 +670,8 @@ noncomputable def execCoreCallWithMemOutcome (m : MemoryState)
   | .numIsPowerOfTwo _ | .nonZeroGet _ _ | .nonZeroNew _ _
   | .nonZeroNewUnchecked _ _
   | .numOverflowingAdd _ _ | .numOverflowingSub _ _ | .numOverflowingMul _ _
-  | .cmpMin _ _ | .cmpMax _ _ | .memReplace _ | .optionIsSome _
+  | .cmpMin _ _ | .cmpMax _ _ | .memReplace _ | .ptrWriteUnaligned _
+  | .ptrCopyNonoverlapping _ _ | .ptrCopyFromNonoverlapping _ | .optionIsSome _
   | .optionIsNone _ | .optionTake _ | .optionUnwrap _ | .tryBranchResult _ _
   | .tryBranchOption _ | .fromResidualResult _ _ | .fromResidualOption _
   | .defaultVal _ | .refIntPartialEq _ _ _ | .unitPartialEq _

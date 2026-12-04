@@ -382,23 +382,93 @@ fn verify_capture_rejects_foreign_export_flag_and_artifact_mismatches() {
         ),
     );
 
-    // 7b. External foreign-ABI stubs fail closed with or without
-    // `ffi_exports.json`.
-    for ffi_arg in [None, Some(Some(&ffi_doc))] {
-        run_guard_case(
-            d,
-            "demo",
-            &[],
-            &[],
-            &base_capture_json(
+    // 7b. External unwinding foreign-ABI stubs fail closed with or without
+    // `ffi_exports.json`, while non-unwinding external `extern "C"` stubs are
+    // admitted as outgoing `--assume-stub` declarations and excluded from
+    // foreign exports (so pairing them alone with `ffi_exports.json` fails
+    // closed as an export-less manifest, and omitting `allow_foreign_exports`
+    // + `ffi_exports.json` passes the capture foreign-ABI gate).
+    for kind in ["c", "system"] {
+        let mut unwinding_stub = foreign_body("demo::c_fn", true);
+        unwinding_stub["abi"] = json!({"kind": kind, "unwind": true});
+        for ffi_arg in [None, Some(Some(&ffi_doc))] {
+            run_guard_case(
+                d,
                 "demo",
-                Some(json!(true)),
-                None,
-                crate_scope.clone(),
-                json!([foreign_body("demo::c_fn", true)]),
-            ),
-            ffi_arg,
-            (2, "tool_failed", "capture", "external foreign-ABI body"),
+                &[],
+                &[],
+                &base_capture_json(
+                    "demo",
+                    Some(json!(true)),
+                    None,
+                    crate_scope.clone(),
+                    json!([unwinding_stub]),
+                ),
+                ffi_arg,
+                (2, "tool_failed", "capture", "external unwinding foreign-ABI body"),
+            );
+        }
+    }
+    run_guard_case(
+        d,
+        "demo",
+        &[],
+        &[],
+        &base_capture_json(
+            "demo",
+            Some(json!(true)),
+            None,
+            crate_scope.clone(),
+            json!([foreign_body("demo::c_fn", true)]),
+        ),
+        Some(Some(&ffi_doc)),
+        (
+            2,
+            "tool_failed",
+            "capture",
+            "ffi_exports.json emitted without any foreign-ABI body in capture.json",
+        ),
+    );
+    {
+        for f in ["staged_capture.json", "staged_ffi_exports.json", "staged_ffi_dir"] {
+            let _ = fs::remove_file(d.join(f));
+            let _ = fs::remove_dir_all(d.join(f));
+        }
+        let ext_stub_doc = base_capture_json(
+            "demo",
+            None,
+            None,
+            crate_scope.clone(),
+            json!([rust_body("demo::f"), foreign_body("demo::c_fn", true)]),
+        );
+        fs::write(d.join("staged_capture.json"), serde_json::to_vec(&ext_stub_doc).unwrap())
+            .unwrap();
+        let out = command(Route::Direct, d)
+            .args([
+                "verify",
+                "--format",
+                "json",
+                "--capture",
+                "./cap",
+                "--sysroot",
+                "sysroot",
+                "--lean",
+                "lean",
+                "rustc",
+                "lib.rs",
+                "--crate-name",
+                "demo",
+                "--spec-file",
+                "Spec=Spec.lean",
+                "--proof-file",
+                "Proof=Proof.lean",
+            ])
+            .output()
+            .unwrap();
+        let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_ne!(
+            v["phase"], "capture",
+            "non-unwinding external foreign-ABI stub should pass capture gate, got {v}"
         );
     }
 

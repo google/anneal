@@ -47,19 +47,45 @@ noncomputable def localIsIndirectV2 (locals : List LocalSlot)
   | some (.indirect _) => true
   | _ => false
 
+/-- Whether a Profile v2 call would pass an argument that already lives in
+memory, mirroring Profile v1's `evalCallArg`: a `move` of an `.indirect`
+local (which upstream passes in place, `FnArg::InPlace`), or a `copy` of an
+`.indirect` local when the call also moves an argument. -/
+noncomputable def callInPlaceArgsV2 (locals : List LocalSlot)
+    (args : List Operand) : Bool :=
+  let hasMove : Bool :=
+    args.any (fun a => match a with | .move _ => true | _ => false)
+  args.any (fun a =>
+    match a with
+    | .move place => localIsIndirectV2 locals place.localId
+    | .copy place => hasMove && localIsIndirectV2 locals place.localId
+    | .constant _ => false)
+
 /-- Operand admission for a `.coreCall`, checked by `evalTerminatorV2` before
-the operands are evaluated. Only the operations that overwrite `*dest` and
-return the old value (`.memReplace`, `.optionTake`, `execMemReplace`) are
-restricted:
-- The moved operands and the destination must be pairwise distinct
-  unprojected locals (`moveDefinitelyDisjoint`), as for `evalCallV2`.
-- The destination local must not live in memory (`localIsIndirectV2`). Only
-  a local in memory can overlap `*dest`, and Profile v2 does not model a
-  result write that overlaps the write through `dest` (`.unsupported`).
-- A `.memReplace` whose type owns heap buffers (`tyHasHeapHandleV2`) must
-  move its source (`Operand.move`) or pass a constant (`Operand.constant`,
-  whose active variant is already restricted to heap-free owned data). A copy
-  would give each buffer two owners. -/
+the operands are evaluated:
+- For operations that overwrite `*dest` and return the old value
+  (`.memReplace`, `.optionTake`, `execMemReplace`):
+  - The moved operands and the destination must be pairwise distinct
+    unprojected locals (`moveDefinitelyDisjoint`), as for `evalCallV2`.
+  - The destination local must not live in memory (`localIsIndirectV2`). Only
+    a local in memory can overlap `*dest`, and Profile v2 does not model a
+    result write that overlaps the write through `dest` (`.unsupported`).
+  - A `.memReplace` whose type owns heap buffers (`tyHasHeapHandleV2`) must
+    move its source (`Operand.move`) or pass a constant (`Operand.constant`,
+    whose active variant is already restricted to heap-free owned data). A copy
+    would give each buffer two owners.
+- For raw-pointer core calls (`.ptrIsNull`, `.ptrIsAligned`,
+  `.ptrReadUnaligned`, `.ptrWriteUnaligned`, `.ptrCopyNonoverlapping`,
+  `.ptrCopyFromNonoverlapping`), which are regular Rust functions
+  (`InstanceKind::Item`) where upstream Miri unconditionally writes uninit
+  and installs a `Mutable` protector on an `.indirect` destination in
+  `init_stack_frame` and passes moved `.indirect` arguments in place
+  (`FnArg::InPlace` with `protectArgument`):
+  - Require `moveDefinitelyDisjoint args dst`, `!callInPlaceArgsV2 locals args`,
+    and `!localIsIndirectV2 locals dst.localId` (mirroring `evalCallV2`),
+    failing closed with `.unsupported` on self-aliasing or in-place calls such
+    as `x = read_unaligned(&raw const x)` or
+    `write_unaligned(&raw mut x, x)`. -/
 noncomputable def coreCallOperandsAdmittedV2 (locals : List LocalSlot)
     (op : CoreCallOp) (args : List Operand) (dst : Place) : Bool :=
   match op with
@@ -71,6 +97,12 @@ noncomputable def coreCallOperandsAdmittedV2 (locals : List LocalSlot)
        | _ => !tyHasHeapHandleV2 ty)
   | .optionTake _ =>
     moveDefinitelyDisjoint args dst && !localIsIndirectV2 locals dst.localId
+  | .ptrIsNull _ _ | .ptrIsAligned _ _ | .ptrReadUnaligned _ _
+  | .ptrWriteUnaligned _ | .ptrCopyNonoverlapping _ _
+  | .ptrCopyFromNonoverlapping _ =>
+    moveDefinitelyDisjoint args dst &&
+      !callInPlaceArgsV2 locals args &&
+      !localIsIndirectV2 locals dst.localId
   | _ => true
 
 /-- Allocation ids of the returning frame's in-memory (`.indirect`) locals,
@@ -665,20 +697,6 @@ noncomputable def attachCallers (callers : List FrameState)
     | .step s' => .step { s' with frames := s'.frames ++ callers }
     | .done out => .done out
     | .fault k => .fault k
-
-/-- Whether a Profile v2 call would pass an argument that already lives in
-memory, mirroring Profile v1's `evalCallArg`: a `move` of an `.indirect`
-local (which upstream passes in place, `FnArg::InPlace`), or a `copy` of an
-`.indirect` local when the call also moves an argument. -/
-noncomputable def callInPlaceArgsV2 (locals : List LocalSlot)
-    (args : List Operand) : Bool :=
-  let hasMove : Bool :=
-    args.any (fun a => match a with | .move _ => true | _ => false)
-  args.any (fun a =>
-    match a with
-    | .move place => localIsIndirectV2 locals place.localId
-    | .copy place => hasMove && localIsIndirectV2 locals place.localId
-    | .constant _ => false)
 
 /-- Evaluate a direct intra-crate call `callee(args) -> dst` (and the
 `eq` call of `TerminatorKind.callNe`) in Profile v2, matching the `Call` case

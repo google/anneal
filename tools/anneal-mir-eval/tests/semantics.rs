@@ -6263,3 +6263,919 @@ fn profile_v2_zero_sized_mut_refs_and_slices_accept_immutable_rodata_while_nonze
         FaultKind::Undefined,
     );
 }
+
+#[test]
+fn raw_ptr_guards_slice_ptr_unaligned_and_copy_core_calls() {
+    let u8_ty = Ty::Int(IntTy { width: IntWidth::I8, signed: false });
+    let u32_ty = Ty::Int(IntTy { width: IntWidth::I32, signed: false });
+    let usize_ty = Ty::Int(IntTy { width: IntWidth::Isize, signed: false });
+    let raw_mut_u8 = Ty::RawPtr { mutability: Mutability::Mut, pointee: Box::new(u8_ty.clone()) };
+    let raw_const_u8 =
+        Ty::RawPtr { mutability: Mutability::Shared, pointee: Box::new(u8_ty.clone()) };
+    let raw_const_u32 =
+        Ty::RawPtr { mutability: Mutability::Shared, pointee: Box::new(u32_ty.clone()) };
+    let raw_mut_u32 = Ty::RawPtr { mutability: Mutability::Mut, pointee: Box::new(u32_ty.clone()) };
+    let cfg = EvalConfig::profile_v2(TargetEndian::Little);
+
+    let mk_prog = |local_tys: Vec<Ty>, op: CoreCallOp, args: Vec<Operand>| Program {
+        scope: Scope::Crate,
+        entry_def_id: 0,
+        pointer_width_bits: 64,
+        mir_profile_version: 2,
+        overflow_checks: false,
+        panic: PanicStrategy::Abort,
+        has_local_panic_handler: false,
+        bodies: vec![Body {
+            arg_count: local_tys.len() - 1,
+            is_unsafe: true,
+            identity: "test::core_ptr_op".into(),
+            local_tys,
+            blocks: vec![
+                Block {
+                    statements: Vec::new(),
+                    terminator: Terminator::CoreCall {
+                        op,
+                        args,
+                        dst: Place { local: 0, projection: Vec::new() },
+                        target: Some(1),
+                        unwind: UnwindAction::Terminate,
+                    },
+                    cleanup: false,
+                },
+                Block { statements: Vec::new(), terminator: Terminator::Ret, cleanup: false },
+            ],
+        }],
+    };
+
+    // 1. PtrIsNull (false on dangling non-null, true on null)
+    let is_null_prog = mk_prog(
+        vec![Ty::Bool, raw_const_u32.clone()],
+        CoreCallOp::PtrIsNull { mutability: Mutability::Shared, pointee: u32_ty.clone() },
+        vec![Operand::Copy { local: 1, projection: Vec::new() }],
+    );
+    let null_p = PtrVal { alloc_id: None, offset_bytes: 0, width: IntWidth::Isize };
+    let dangle_p = PtrVal { alloc_id: None, offset_bytes: 4, width: IntWidth::Isize };
+    assert_returned(
+        &eval_body_with_config(&is_null_prog, 0, &[Val::Ptr(null_p)], 16, &cfg),
+        Val::Bool(true),
+    );
+    assert_returned(
+        &eval_body_with_config(&is_null_prog, 0, &[Val::Ptr(dangle_p)], 16, &cfg),
+        Val::Bool(false),
+    );
+
+    // 2. PtrIsAligned: aligned true, unaligned false, alloc align_log2 < 2
+    //    fails closed `.unsupported`.
+    let is_aligned_prog = mk_prog(
+        vec![Ty::Bool, raw_const_u32.clone()],
+        CoreCallOp::PtrIsAligned { mutability: Mutability::Shared, pointee: u32_ty.clone() },
+        vec![Operand::Copy { local: 1, projection: Vec::new() }],
+    );
+    let aligned_cm = CallerMemory {
+        allocations: vec![Allocation {
+            alloc_id: 10,
+            align_log2: 2,
+            mutability: Mutability::Shared,
+            bytes: vec![AllocByte::Uninit; 8],
+            live: true,
+        }],
+    };
+    let low_align_cm = CallerMemory {
+        allocations: vec![Allocation {
+            alloc_id: 10,
+            align_log2: 0,
+            mutability: Mutability::Shared,
+            bytes: vec![AllocByte::Uninit; 8],
+            live: true,
+        }],
+    };
+    assert_returned(
+        &eval_body_with_caller_mem(
+            &is_aligned_prog,
+            0,
+            &[Val::Ptr(PtrVal { alloc_id: Some(10), offset_bytes: 4, width: IntWidth::Isize })],
+            aligned_cm.clone(),
+            16,
+            &cfg,
+        ),
+        Val::Bool(true),
+    );
+    assert_returned(
+        &eval_body_with_caller_mem(
+            &is_aligned_prog,
+            0,
+            &[Val::Ptr(PtrVal { alloc_id: Some(10), offset_bytes: 1, width: IntWidth::Isize })],
+            aligned_cm,
+            16,
+            &cfg,
+        ),
+        Val::Bool(false),
+    );
+    assert_fault(
+        &eval_body_with_caller_mem(
+            &is_aligned_prog,
+            0,
+            &[Val::Ptr(PtrVal { alloc_id: Some(10), offset_bytes: 4, width: IntWidth::Isize })],
+            low_align_cm,
+            16,
+            &cfg,
+        ),
+        FaultKind::Unsupported,
+    );
+
+    // 3. PtrReadUnaligned & PtrWriteUnaligned at unaligned offset 1
+    let ro_bytes_cm = CallerMemory {
+        allocations: vec![Allocation {
+            alloc_id: 20,
+            align_log2: 2,
+            mutability: Mutability::Shared,
+            bytes: vec![
+                AllocByte::Init { byte: 0x78, prov: None },
+                AllocByte::Init { byte: 0x56, prov: None },
+                AllocByte::Init { byte: 0x34, prov: None },
+                AllocByte::Init { byte: 0x12, prov: None },
+                AllocByte::Init { byte: 0xaa, prov: None },
+            ],
+            live: true,
+        }],
+    };
+    let read_unaligned_prog = mk_prog(
+        vec![u32_ty.clone(), raw_const_u32.clone()],
+        CoreCallOp::PtrReadUnaligned { mutability: Mutability::Shared, ty: u32_ty.clone() },
+        vec![Operand::Copy { local: 1, projection: Vec::new() }],
+    );
+    let unaligned_u32_p = PtrVal { alloc_id: Some(20), offset_bytes: 1, width: IntWidth::Isize };
+    assert_returned(
+        &eval_body_with_caller_mem(
+            &read_unaligned_prog,
+            0,
+            &[Val::Ptr(unaligned_u32_p)],
+            ro_bytes_cm,
+            16,
+            &cfg,
+        ),
+        Val::Scalar(ScalarVal::new(IntWidth::I32, false, 0xaa12_3456)),
+    );
+
+    let write_unaligned_prog = mk_prog(
+        vec![Ty::Unit, raw_mut_u32.clone(), u32_ty.clone()],
+        CoreCallOp::PtrWriteUnaligned { ty: u32_ty },
+        vec![
+            Operand::Copy { local: 1, projection: Vec::new() },
+            Operand::Copy { local: 2, projection: Vec::new() },
+        ],
+    );
+    let mut_bytes_cm = CallerMemory {
+        allocations: vec![Allocation {
+            alloc_id: 21,
+            align_log2: 2,
+            mutability: Mutability::Mut,
+            bytes: vec![AllocByte::Uninit; 8],
+            live: true,
+        }],
+    };
+    let out = eval_body_with_caller_mem(
+        &write_unaligned_prog,
+        0,
+        &[
+            Val::Ptr(PtrVal { alloc_id: Some(21), offset_bytes: 1, width: IntWidth::Isize }),
+            Val::Scalar(ScalarVal::new(IntWidth::I32, false, 0x0102_0304)),
+        ],
+        mut_bytes_cm.clone(),
+        16,
+        &cfg,
+    );
+    match &out.outcome {
+        Outcome::Returned(TerminalOut::Returned { caller_mem, .. }) => {
+            assert_eq!(
+                &caller_mem.allocations[0].bytes[1..5],
+                &[
+                    AllocByte::Init { byte: 4, prov: None },
+                    AllocByte::Init { byte: 3, prov: None },
+                    AllocByte::Init { byte: 2, prov: None },
+                    AllocByte::Init { byte: 1, prov: None },
+                ]
+            );
+        }
+        other => panic!("expected Returned, got {other:?}"),
+    }
+
+    // 5. PtrCopyNonoverlapping: disjoint succeeds (preserving Uninit),
+    //    overlapping is UB.
+    let copy_prog = mk_prog(
+        vec![Ty::Unit, raw_const_u8.clone(), raw_mut_u8.clone(), usize_ty.clone()],
+        CoreCallOp::PtrCopyNonoverlapping {
+            src_mutability: Mutability::Shared,
+            elem: u8_ty.clone(),
+        },
+        vec![
+            Operand::Copy { local: 1, projection: Vec::new() },
+            Operand::Copy { local: 2, projection: Vec::new() },
+            Operand::Copy { local: 3, projection: Vec::new() },
+        ],
+    );
+    let copy_cm = CallerMemory {
+        allocations: vec![Allocation {
+            alloc_id: 30,
+            align_log2: 0,
+            mutability: Mutability::Mut,
+            bytes: vec![
+                AllocByte::Init { byte: 7, prov: None },
+                AllocByte::Uninit,
+                AllocByte::Init { byte: 9, prov: None },
+                AllocByte::Uninit,
+                AllocByte::Uninit,
+                AllocByte::Uninit,
+            ],
+            live: true,
+        }],
+    };
+    let src_p = PtrVal { alloc_id: Some(30), offset_bytes: 0, width: IntWidth::Isize };
+    let dst_ok_p = PtrVal { alloc_id: Some(30), offset_bytes: 3, width: IntWidth::Isize };
+    let dst_overlap_p = PtrVal { alloc_id: Some(30), offset_bytes: 2, width: IntWidth::Isize };
+    let copy_out = eval_body_with_caller_mem(
+        &copy_prog,
+        0,
+        &[Val::Ptr(src_p), Val::Ptr(dst_ok_p), Val::usize_val(3)],
+        copy_cm.clone(),
+        16,
+        &cfg,
+    );
+    match &copy_out.outcome {
+        Outcome::Returned(TerminalOut::Returned { caller_mem, .. }) => {
+            assert_eq!(
+                &caller_mem.allocations[0].bytes[3..6],
+                &[
+                    AllocByte::Init { byte: 7, prov: None },
+                    AllocByte::Uninit,
+                    AllocByte::Init { byte: 9, prov: None },
+                ]
+            );
+        }
+        other => panic!("expected Returned, got {other:?}"),
+    }
+    let copy_prov_cm = CallerMemory {
+        allocations: vec![Allocation {
+            alloc_id: 30,
+            align_log2: 0,
+            mutability: Mutability::Mut,
+            bytes: vec![AllocByte::Init { byte: 7, prov: Some(99) }, AllocByte::Uninit],
+            live: true,
+        }],
+    };
+    assert_fault(
+        &eval_body_with_caller_mem(
+            &copy_prog,
+            0,
+            &[
+                Val::Ptr(PtrVal { alloc_id: Some(30), offset_bytes: 0, width: IntWidth::Isize }),
+                Val::Ptr(PtrVal { alloc_id: Some(30), offset_bytes: 1, width: IntWidth::Isize }),
+                Val::usize_val(1),
+            ],
+            copy_prov_cm,
+            16,
+            &cfg,
+        ),
+        FaultKind::Unsupported,
+    );
+    let overlap_out = eval_body_with_caller_mem(
+        &copy_prog,
+        0,
+        &[Val::Ptr(src_p), Val::Ptr(dst_overlap_p), Val::usize_val(3)],
+        copy_cm.clone(),
+        16,
+        &cfg,
+    );
+    assert!(matches!(
+        overlap_out.outcome,
+        Outcome::Fault(FaultDetail {
+            kind: FaultKind::Undefined,
+            ub_class: Some(UbClass::OverlappingMemoryCopy),
+            ..
+        })
+    ));
+    let noprov_p = PtrVal { alloc_id: None, offset_bytes: 4, width: IntWidth::Isize };
+    let noprov_out = eval_body_with_caller_mem(
+        &copy_prog,
+        0,
+        &[Val::Ptr(noprov_p), Val::Ptr(dst_ok_p), Val::usize_val(1)],
+        copy_cm.clone(),
+        16,
+        &cfg,
+    );
+    assert!(matches!(
+        noprov_out.outcome,
+        Outcome::Fault(FaultDetail {
+            kind: FaultKind::Undefined,
+            ub_class: Some(UbClass::NullOrNoProvPtrAccess),
+            ..
+        })
+    ));
+    // Zero-count copy with an out-of-bounds provenance pointer fails closed
+    // with `Unsupported` (matching `PtrIsNull`).
+    let oob_p = PtrVal { alloc_id: Some(30), offset_bytes: 7, width: IntWidth::Isize };
+    assert_fault(
+        &eval_body_with_caller_mem(
+            &copy_prog,
+            0,
+            &[Val::Ptr(oob_p), Val::Ptr(dst_ok_p), Val::usize_val(0)],
+            copy_cm,
+            16,
+            &cfg,
+        ),
+        FaultKind::Unsupported,
+    );
+
+    // 5. `core_call_operands_admitted_v2` fails closed with `Unsupported` on
+    //    self-aliasing `.indirect` destinations
+    //    (`x = read_unaligned(&raw const x)`) and in-place moved `.indirect`
+    //    arguments (`write_unaligned(&raw mut x, move x)`).
+    let u32_ty = Ty::Int(IntTy { width: IntWidth::I32, signed: false });
+    let raw_const_u32 =
+        Ty::RawPtr { mutability: Mutability::Shared, pointee: Box::new(u32_ty.clone()) };
+    let raw_mut_u32 = Ty::RawPtr { mutability: Mutability::Mut, pointee: Box::new(u32_ty.clone()) };
+    let self_read_prog = Program {
+        scope: Scope::Crate,
+        entry_def_id: 0,
+        pointer_width_bits: 64,
+        mir_profile_version: 2,
+        overflow_checks: false,
+        panic: PanicStrategy::Abort,
+        has_local_panic_handler: false,
+        bodies: vec![Body {
+            arg_count: 1,
+            is_unsafe: true,
+            identity: "demo::self_read_unaligned".into(),
+            local_tys: vec![u32_ty.clone(), u32_ty.clone(), raw_const_u32],
+            blocks: vec![
+                Block {
+                    statements: vec![
+                        Statement::Assign {
+                            local: 0,
+                            projection: Vec::new(),
+                            value: Rvalue::Use {
+                                operand: Operand::Copy { local: 1, projection: Vec::new() },
+                                with_retag: false,
+                            },
+                        },
+                        Statement::Assign {
+                            local: 2,
+                            projection: Vec::new(),
+                            value: Rvalue::AddressOf {
+                                mutability: Mutability::Shared,
+                                place: Place { local: 0, projection: Vec::new() },
+                            },
+                        },
+                    ],
+                    terminator: Terminator::CoreCall {
+                        op: CoreCallOp::PtrReadUnaligned {
+                            mutability: Mutability::Shared,
+                            ty: u32_ty.clone(),
+                        },
+                        args: vec![Operand::Copy { local: 2, projection: Vec::new() }],
+                        dst: Place { local: 0, projection: Vec::new() },
+                        target: Some(1),
+                        unwind: UnwindAction::Terminate,
+                    },
+                    cleanup: false,
+                },
+                Block { statements: Vec::new(), terminator: Terminator::Ret, cleanup: false },
+            ],
+        }],
+    };
+    assert_fault(
+        &eval_body_with_caller_mem(
+            &self_read_prog,
+            0,
+            &[Val::u32(42)],
+            CallerMemory::default(),
+            16,
+            &cfg,
+        ),
+        FaultKind::Unsupported,
+    );
+
+    let self_write_prog = Program {
+        scope: Scope::Crate,
+        entry_def_id: 0,
+        pointer_width_bits: 64,
+        mir_profile_version: 2,
+        overflow_checks: false,
+        panic: PanicStrategy::Abort,
+        has_local_panic_handler: false,
+        bodies: vec![Body {
+            arg_count: 1,
+            is_unsafe: true,
+            identity: "demo::self_write_unaligned".into(),
+            local_tys: vec![Ty::Unit, u32_ty.clone(), raw_mut_u32],
+            blocks: vec![
+                Block {
+                    statements: vec![Statement::Assign {
+                        local: 2,
+                        projection: Vec::new(),
+                        value: Rvalue::AddressOf {
+                            mutability: Mutability::Mut,
+                            place: Place { local: 1, projection: Vec::new() },
+                        },
+                    }],
+                    terminator: Terminator::CoreCall {
+                        op: CoreCallOp::PtrWriteUnaligned { ty: u32_ty },
+                        args: vec![
+                            Operand::Copy { local: 2, projection: Vec::new() },
+                            Operand::Move { local: 1, projection: Vec::new() },
+                        ],
+                        dst: Place { local: 0, projection: Vec::new() },
+                        target: Some(1),
+                        unwind: UnwindAction::Terminate,
+                    },
+                    cleanup: false,
+                },
+                Block { statements: Vec::new(), terminator: Terminator::Ret, cleanup: false },
+            ],
+        }],
+    };
+    assert_fault(
+        &eval_body_with_caller_mem(
+            &self_write_prog,
+            0,
+            &[Val::u32(42)],
+            CallerMemory::default(),
+            16,
+            &cfg,
+        ),
+        FaultKind::Unsupported,
+    );
+}
+
+#[test]
+fn raw_ptr_core_calls_track_move_deinit_bytes_and_ub_class() {
+    let u8_ty = Ty::Int(IntTy { width: IntWidth::I8, signed: false });
+    let usize_ty = Ty::Int(IntTy { width: IntWidth::Isize, signed: false });
+    let raw_const_u8 =
+        Ty::RawPtr { mutability: Mutability::Shared, pointee: Box::new(u8_ty.clone()) };
+    let raw_mut_u8 = Ty::RawPtr { mutability: Mutability::Mut, pointee: Box::new(u8_ty.clone()) };
+    let cfg = EvalConfig::profile_v2(TargetEndian::Little);
+
+    // 1. PtrReadUnaligned from genuine uninit caller memory emits
+    //    `UbClass::UninitMemoryRead` (`ReplayableMiriUb`), NOT
+    //    `InvalidMemoryValue` or `MoveDeinitLocalRead`.
+    let read_uninit_prog = Program {
+        scope: Scope::Crate,
+        entry_def_id: 0,
+        pointer_width_bits: 64,
+        mir_profile_version: 2,
+        overflow_checks: false,
+        panic: PanicStrategy::Abort,
+        has_local_panic_handler: false,
+        bodies: vec![Body {
+            arg_count: 1,
+            is_unsafe: true,
+            identity: "demo::read_uninit_u8".into(),
+            local_tys: vec![u8_ty.clone(), raw_const_u8.clone()],
+            blocks: vec![
+                Block {
+                    statements: Vec::new(),
+                    terminator: Terminator::CoreCall {
+                        op: CoreCallOp::PtrReadUnaligned {
+                            mutability: Mutability::Shared,
+                            ty: u8_ty.clone(),
+                        },
+                        args: vec![Operand::Copy { local: 1, projection: Vec::new() }],
+                        dst: Place { local: 0, projection: Vec::new() },
+                        target: Some(1),
+                        unwind: UnwindAction::Terminate,
+                    },
+                    cleanup: false,
+                },
+                Block { statements: Vec::new(), terminator: Terminator::Ret, cleanup: false },
+            ],
+        }],
+    };
+    let uninit_cm = CallerMemory {
+        allocations: vec![Allocation {
+            alloc_id: 30,
+            align_log2: 0,
+            mutability: Mutability::Mut,
+            bytes: vec![AllocByte::Uninit; 4],
+            live: true,
+        }],
+    };
+    let uninit_ptr = PtrVal { alloc_id: Some(30), offset_bytes: 0, width: IntWidth::Isize };
+    let out_uninit = eval_body_with_caller_mem(
+        &read_uninit_prog,
+        0,
+        &[Val::Ptr(uninit_ptr)],
+        uninit_cm.clone(),
+        16,
+        &cfg,
+    );
+    match &out_uninit.outcome {
+        Outcome::Fault(f) => {
+            assert_eq!(f.kind, FaultKind::Undefined);
+            assert_eq!(f.ub_class, Some(UbClass::UninitMemoryRead));
+            assert_eq!(f.witness_class(), Some(WitnessClass::ReplayableMiriUb));
+        }
+        other => panic!("expected UninitMemoryRead, got {other:?}"),
+    }
+
+    // 2. PtrReadUnaligned from a conservatively move-deinit indirect local
+    //    emits `UbClass::MoveDeinitLocalRead` (`ModelOnlyUnreplayed`).
+    let read_moved_prog = Program {
+        scope: Scope::Crate,
+        entry_def_id: 0,
+        pointer_width_bits: 64,
+        mir_profile_version: 2,
+        overflow_checks: false,
+        panic: PanicStrategy::Abort,
+        has_local_panic_handler: false,
+        bodies: vec![Body {
+            arg_count: 1,
+            is_unsafe: true,
+            identity: "demo::read_moved_local".into(),
+            // _0: u8, _1: u8 (indirect via AddressOf), _2: *const u8, _3: u8
+            local_tys: vec![u8_ty.clone(), u8_ty.clone(), raw_const_u8.clone(), u8_ty.clone()],
+            blocks: vec![
+                Block {
+                    statements: vec![
+                        Statement::Assign {
+                            local: 2,
+                            projection: Vec::new(),
+                            value: Rvalue::AddressOf {
+                                mutability: Mutability::Shared,
+                                place: Place { local: 1, projection: Vec::new() },
+                            },
+                        },
+                        Statement::Assign {
+                            local: 3,
+                            projection: Vec::new(),
+                            value: Rvalue::Use {
+                                operand: Operand::Move { local: 1, projection: Vec::new() },
+                                with_retag: false,
+                            },
+                        },
+                    ],
+                    terminator: Terminator::CoreCall {
+                        op: CoreCallOp::PtrReadUnaligned {
+                            mutability: Mutability::Shared,
+                            ty: u8_ty.clone(),
+                        },
+                        args: vec![Operand::Copy { local: 2, projection: Vec::new() }],
+                        dst: Place { local: 0, projection: Vec::new() },
+                        target: Some(1),
+                        unwind: UnwindAction::Terminate,
+                    },
+                    cleanup: false,
+                },
+                Block { statements: Vec::new(), terminator: Terminator::Ret, cleanup: false },
+            ],
+        }],
+    };
+    let out_moved = eval_body_with_caller_mem(
+        &read_moved_prog,
+        0,
+        &[Val::Scalar(ScalarVal::new(IntWidth::I8, false, 7))],
+        CallerMemory::default(),
+        16,
+        &cfg,
+    );
+    match &out_moved.outcome {
+        Outcome::Fault(f) => {
+            assert_eq!(f.kind, FaultKind::Undefined);
+            assert_eq!(f.ub_class, Some(UbClass::MoveDeinitLocalRead));
+            assert_eq!(f.witness_class(), Some(WitnessClass::ModelOnlyUnreplayed));
+        }
+        other => panic!("expected MoveDeinitLocalRead, got {other:?}"),
+    }
+
+    // 3. PtrCopyNonoverlapping propagates `move_deinit_bytes` from moved
+    //    source `_1` into destination `_4`, so reading `_4` via
+    //    `PtrReadUnaligned` classifies as `MoveDeinitLocalRead`.
+    let copy_moved_prog = Program {
+        scope: Scope::Crate,
+        entry_def_id: 0,
+        pointer_width_bits: 64,
+        mir_profile_version: 2,
+        overflow_checks: false,
+        panic: PanicStrategy::Abort,
+        has_local_panic_handler: false,
+        bodies: vec![Body {
+            arg_count: 1,
+            is_unsafe: true,
+            identity: "demo::copy_moved_then_read".into(),
+            // _0: u8, _1: u8 (src), _2: *const u8, _3: u8, _4: u8 (dst),
+            // _5: *mut u8, _6: *const u8, _7: usize, _8: ()
+            local_tys: vec![
+                u8_ty.clone(),
+                u8_ty.clone(),
+                raw_const_u8.clone(),
+                u8_ty.clone(),
+                u8_ty.clone(),
+                raw_mut_u8.clone(),
+                raw_const_u8.clone(),
+                usize_ty.clone(),
+                Ty::Unit,
+            ],
+            blocks: vec![
+                Block {
+                    statements: vec![
+                        Statement::Assign {
+                            local: 2,
+                            projection: Vec::new(),
+                            value: Rvalue::AddressOf {
+                                mutability: Mutability::Shared,
+                                place: Place { local: 1, projection: Vec::new() },
+                            },
+                        },
+                        Statement::Assign {
+                            local: 3,
+                            projection: Vec::new(),
+                            value: Rvalue::Use {
+                                operand: Operand::Move { local: 1, projection: Vec::new() },
+                                with_retag: false,
+                            },
+                        },
+                        Statement::Assign {
+                            local: 5,
+                            projection: Vec::new(),
+                            value: Rvalue::AddressOf {
+                                mutability: Mutability::Mut,
+                                place: Place { local: 4, projection: Vec::new() },
+                            },
+                        },
+                        Statement::Assign {
+                            local: 6,
+                            projection: Vec::new(),
+                            value: Rvalue::AddressOf {
+                                mutability: Mutability::Shared,
+                                place: Place { local: 4, projection: Vec::new() },
+                            },
+                        },
+                        Statement::Assign {
+                            local: 7,
+                            projection: Vec::new(),
+                            value: Rvalue::Use {
+                                operand: Operand::Constant {
+                                    ty: usize_ty.clone(),
+                                    lit: ConstLit::Scalar { bits: 1 },
+                                },
+                                with_retag: false,
+                            },
+                        },
+                    ],
+                    terminator: Terminator::CoreCall {
+                        op: CoreCallOp::PtrCopyNonoverlapping {
+                            src_mutability: Mutability::Shared,
+                            elem: u8_ty.clone(),
+                        },
+                        args: vec![
+                            Operand::Copy { local: 2, projection: Vec::new() },
+                            Operand::Copy { local: 5, projection: Vec::new() },
+                            Operand::Copy { local: 7, projection: Vec::new() },
+                        ],
+                        dst: Place { local: 8, projection: Vec::new() },
+                        target: Some(1),
+                        unwind: UnwindAction::Terminate,
+                    },
+                    cleanup: false,
+                },
+                Block {
+                    statements: Vec::new(),
+                    terminator: Terminator::CoreCall {
+                        op: CoreCallOp::PtrReadUnaligned {
+                            mutability: Mutability::Shared,
+                            ty: u8_ty.clone(),
+                        },
+                        args: vec![Operand::Copy { local: 6, projection: Vec::new() }],
+                        dst: Place { local: 0, projection: Vec::new() },
+                        target: Some(2),
+                        unwind: UnwindAction::Terminate,
+                    },
+                    cleanup: false,
+                },
+                Block { statements: Vec::new(), terminator: Terminator::Ret, cleanup: false },
+            ],
+        }],
+    };
+    let out_copy_moved = eval_body_with_caller_mem(
+        &copy_moved_prog,
+        0,
+        &[Val::Scalar(ScalarVal::new(IntWidth::I8, false, 7))],
+        CallerMemory::default(),
+        16,
+        &cfg,
+    );
+    assert!(
+        matches!(
+            &out_copy_moved.outcome,
+            Outcome::Fault(FaultDetail {
+                kind: FaultKind::Undefined,
+                ub_class: Some(UbClass::MoveDeinitLocalRead),
+                ..
+            })
+        ),
+        "expected MoveDeinitLocalRead after copy of moved bytes, got {:?}",
+        out_copy_moved.outcome
+    );
+
+    // 4. PtrWriteUnaligned clears stale `move_deinit_bytes`, and
+    //    `PtrCopyNonoverlapping` of genuine uninit bytes clears destination
+    //    `move_deinit_bytes` so subsequent reads classify as
+    //    `UninitMemoryRead` (not stale `MoveDeinitLocalRead`).
+    let overwrite_then_copy_uninit_prog = Program {
+        scope: Scope::Crate,
+        entry_def_id: 0,
+        pointer_width_bits: 64,
+        mir_profile_version: 2,
+        overflow_checks: false,
+        panic: PanicStrategy::Abort,
+        has_local_panic_handler: false,
+        bodies: vec![Body {
+            arg_count: 2,
+            is_unsafe: true,
+            identity: "demo::write_unaligned_and_copy_uninit_clear_moved".into(),
+            // _0: u8, _1: u8 (moved), _2: *const u8 (uninit caller),
+            // _3: *mut u8 (&mut _1), _4: *const u8 (&_1), _5: u8,
+            // _6: usize, _7: ()
+            local_tys: vec![
+                u8_ty.clone(),
+                u8_ty.clone(),
+                raw_const_u8.clone(),
+                raw_mut_u8,
+                raw_const_u8,
+                u8_ty.clone(),
+                usize_ty.clone(),
+                Ty::Unit,
+            ],
+            blocks: vec![
+                Block {
+                    statements: vec![
+                        Statement::Assign {
+                            local: 3,
+                            projection: Vec::new(),
+                            value: Rvalue::AddressOf {
+                                mutability: Mutability::Mut,
+                                place: Place { local: 1, projection: Vec::new() },
+                            },
+                        },
+                        Statement::Assign {
+                            local: 4,
+                            projection: Vec::new(),
+                            value: Rvalue::AddressOf {
+                                mutability: Mutability::Shared,
+                                place: Place { local: 1, projection: Vec::new() },
+                            },
+                        },
+                        Statement::Assign {
+                            local: 5,
+                            projection: Vec::new(),
+                            value: Rvalue::Use {
+                                operand: Operand::Move { local: 1, projection: Vec::new() },
+                                with_retag: false,
+                            },
+                        },
+                        Statement::Assign {
+                            local: 6,
+                            projection: Vec::new(),
+                            value: Rvalue::Use {
+                                operand: Operand::Constant {
+                                    ty: usize_ty.clone(),
+                                    lit: ConstLit::Scalar { bits: 1 },
+                                },
+                                with_retag: false,
+                            },
+                        },
+                    ],
+                    terminator: Terminator::CoreCall {
+                        op: CoreCallOp::PtrWriteUnaligned { ty: u8_ty.clone() },
+                        args: vec![
+                            Operand::Copy { local: 3, projection: Vec::new() },
+                            Operand::Copy { local: 5, projection: Vec::new() },
+                        ],
+                        dst: Place { local: 7, projection: Vec::new() },
+                        target: Some(1),
+                        unwind: UnwindAction::Terminate,
+                    },
+                    cleanup: false,
+                },
+                Block {
+                    statements: Vec::new(),
+                    terminator: Terminator::CoreCall {
+                        op: CoreCallOp::PtrCopyNonoverlapping {
+                            src_mutability: Mutability::Shared,
+                            elem: u8_ty.clone(),
+                        },
+                        args: vec![
+                            Operand::Copy { local: 2, projection: Vec::new() },
+                            Operand::Copy { local: 3, projection: Vec::new() },
+                            Operand::Copy { local: 6, projection: Vec::new() },
+                        ],
+                        dst: Place { local: 7, projection: Vec::new() },
+                        target: Some(2),
+                        unwind: UnwindAction::Terminate,
+                    },
+                    cleanup: false,
+                },
+                Block {
+                    statements: Vec::new(),
+                    terminator: Terminator::CoreCall {
+                        op: CoreCallOp::PtrReadUnaligned {
+                            mutability: Mutability::Shared,
+                            ty: u8_ty,
+                        },
+                        args: vec![Operand::Copy { local: 4, projection: Vec::new() }],
+                        dst: Place { local: 0, projection: Vec::new() },
+                        target: Some(3),
+                        unwind: UnwindAction::Terminate,
+                    },
+                    cleanup: false,
+                },
+                Block { statements: Vec::new(), terminator: Terminator::Ret, cleanup: false },
+            ],
+        }],
+    };
+    let out_cleared = eval_body_with_caller_mem(
+        &overwrite_then_copy_uninit_prog,
+        0,
+        &[Val::Scalar(ScalarVal::new(IntWidth::I8, false, 7)), Val::Ptr(uninit_ptr)],
+        uninit_cm,
+        16,
+        &cfg,
+    );
+    match &out_cleared.outcome {
+        Outcome::Fault(f) => {
+            assert_eq!(f.kind, FaultKind::Undefined);
+            assert_eq!(f.ub_class, Some(UbClass::UninitMemoryRead));
+            assert_eq!(f.witness_class(), Some(WitnessClass::ReplayableMiriUb));
+        }
+        other => {
+            panic!("expected UninitMemoryRead after clearing move_deinit_bytes, got {other:?}")
+        }
+    }
+}
+
+#[test]
+fn ptr_read_unaligned_rejects_provenance_bearing_bytes_as_unsupported() {
+    let usize_ty = Ty::Int(IntTy { width: IntWidth::Isize, signed: false });
+    let u8_ty = Ty::Int(IntTy { width: IntWidth::I8, signed: false });
+    let cm = CallerMemory {
+        allocations: vec![Allocation {
+            alloc_id: 1,
+            align_log2: 3,
+            mutability: Mutability::Mut,
+            bytes: vec![AllocByte::Init { byte: 0, prov: Some(7) }; 8],
+            live: true,
+        }],
+    };
+    let ptr = Val::Ptr(PtrVal { alloc_id: Some(1), offset_bytes: 0, width: IntWidth::Isize });
+    let cfg = EvalConfig::default();
+
+    for (label, read_ty) in [("usize", usize_ty), ("u8", u8_ty)] {
+        let ptr_ty =
+            Ty::RawPtr { mutability: Mutability::Shared, pointee: Box::new(read_ty.clone()) };
+        let prog = Program {
+            scope: Scope::Crate,
+            entry_def_id: 0,
+            pointer_width_bits: 64,
+            mir_profile_version: 2,
+            overflow_checks: false,
+            panic: PanicStrategy::Abort,
+            has_local_panic_handler: false,
+            bodies: vec![Body {
+                arg_count: 1,
+                is_unsafe: true,
+                identity: format!("demo::leak_{label}"),
+                local_tys: vec![read_ty.clone(), ptr_ty],
+                blocks: vec![
+                    Block {
+                        statements: Vec::new(),
+                        terminator: Terminator::CoreCall {
+                            op: CoreCallOp::PtrReadUnaligned {
+                                mutability: Mutability::Shared,
+                                ty: read_ty.clone(),
+                            },
+                            args: vec![Operand::Copy { local: 1, projection: Vec::new() }],
+                            dst: Place { local: 0, projection: Vec::new() },
+                            target: Some(1),
+                            unwind: UnwindAction::Terminate,
+                        },
+                        cleanup: false,
+                    },
+                    Block { statements: Vec::new(), terminator: Terminator::Ret, cleanup: false },
+                ],
+            }],
+        };
+        let out =
+            eval_body_with_caller_mem(&prog, 0, std::slice::from_ref(&ptr), cm.clone(), 16, &cfg);
+        match &out.outcome {
+            Outcome::Fault(f) => assert_eq!(
+                f.kind,
+                FaultKind::Unsupported,
+                "{label}: expected Unsupported on provenance-bearing PtrReadUnaligned, got {f:?}"
+            ),
+            other => panic!(
+                "{label}: expected Unsupported fault on provenance-bearing PtrReadUnaligned, got \
+                 {other:?}"
+            ),
+        }
+    }
+}

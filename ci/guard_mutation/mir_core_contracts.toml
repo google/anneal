@@ -1035,3 +1035,95 @@ fixture_module = "CoreContractsRefutations"
 theorem_name = "refute_core_nonzero_new_unchecked_rejects_zero"
 sanity_module = "CoreContractsSanity"
 needs_wf_helper = false
+
+[[guards]]
+guard_id = "core_contract_ptr_copy_nonoverlapping_overlap"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "execPtrCopyNonoverlapping rejects overlapping source and destination spans in the same allocation as .undefined"
+anchor = """
+          if Nat.beq sAid dAid &&
+              !(Nat.ble (sOff + totalBytes) dOff ||
+                Nat.ble (dOff + totalBytes) sOff) then
+            .error .undefined"""
+replacement = """
+          if false then
+            .error .undefined"""
+fixture_module = "CoreContractsRefutations"
+theorem_name = "refute_core_contract_raw_ptr_guards"
+sanity_module = "CoreContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "core_contract_ptr_write_unaligned_mut_dst"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "ptrWriteUnaligned requires a mutable (*mut T) destination pointer"
+anchor = """
+  | .ptrWriteUnaligned ty, [(.rawPtr argMut argPt, .ptr p), (valTy, v)] =>
+    if !Mutability.beq argMut .mut || !MirTy.beq ty argPt ||"""
+replacement = """
+  | .ptrWriteUnaligned ty, [(.rawPtr _argMut argPt, .ptr p), (valTy, v)] =>
+    if !MirTy.beq ty argPt ||"""
+fixture_module = "CoreContractsRefutations"
+theorem_name = "refute_core_contract_raw_ptr_guards"
+sanity_module = "CoreContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "core_contract_ptr_copy_nonoverlapping_mut_dst"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "ptrCopyNonoverlapping requires a mutable (*mut T) destination pointer"
+anchor = """
+  | .ptrCopyNonoverlapping srcMut elem,
+      [(.rawPtr sMut sPt, .ptr srcPtr), (.rawPtr dMut dPt, .ptr dstPtr),
+       (.int .isize false, .scalar countSv)] =>
+    if !Mutability.beq srcMut sMut || !Mutability.beq dMut .mut ||"""
+replacement = """
+  | .ptrCopyNonoverlapping srcMut elem,
+      [(.rawPtr sMut sPt, .ptr srcPtr), (.rawPtr _dMut dPt, .ptr dstPtr),
+       (.int .isize false, .scalar countSv)] =>
+    if !Mutability.beq srcMut sMut ||"""
+fixture_module = "CoreContractsRefutations"
+theorem_name = "refute_core_contract_raw_ptr_guards"
+sanity_module = "CoreContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "core_contract_ptr_copy_from_nonoverlapping_mut_dst"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "ptrCopyFromNonoverlapping requires a mutable (*mut T) destination pointer"
+anchor = """
+  | .ptrCopyFromNonoverlapping elem,
+      [(.rawPtr dMut dPt, .ptr dstPtr), (.rawPtr sMut sPt, .ptr srcPtr),
+       (.int .isize false, .scalar countSv)] =>
+    if !Mutability.beq dMut .mut || !Mutability.beq sMut .shared ||"""
+replacement = """
+  | .ptrCopyFromNonoverlapping elem,
+      [(.rawPtr _dMut dPt, .ptr dstPtr), (.rawPtr sMut sPt, .ptr srcPtr),
+       (.int .isize false, .scalar countSv)] =>
+    if !Mutability.beq sMut .shared ||"""
+fixture_module = "CoreContractsRefutations"
+theorem_name = "refute_core_contract_raw_ptr_guards"
+sanity_module = "CoreContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "core_contract_ptr_copy_nonoverlapping_prov_refused"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "execPtrCopyNonoverlapping fails closed with .unsupported when any copied source byte carries pointer provenance"
+anchor = """
+            | .ok bytes =>
+              if anyByteHasProv bytes then
+                .error .unsupported"""
+replacement = """
+            | .ok bytes =>
+              if false then
+                .error .unsupported"""
+fixture_module = "CoreContractsRefutations"
+theorem_name = "refute_core_contract_ptr_copy_nonoverlapping_prov_refused"
+sanity_module = "CoreContractsSanity"
+needs_wf_helper = false

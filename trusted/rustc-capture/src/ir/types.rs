@@ -222,12 +222,18 @@ impl StructLayout {
 
 /// Validated struct type matching `Trusted.MirAst.MirTy.struct_`.
 ///
-/// Private fields guarantee that every `StructTy` satisfies the checks in
-/// [`StructTy::try_new`], which mirror `layoutOfArrayV2` and
-/// `structFieldSpansV2`: one offset per field, every field a reference- and
-/// pointer-free Profile v2 data type placed aligned and in bounds,
-/// nonzero-size fields pairwise disjoint, and a size that is a multiple of
-/// the alignment and below `2^61`.
+/// Private fields guarantee the layout invariants shared by every constructor
+/// (mirroring `layoutOfArrayV2` and `structFieldSpansV2`): one offset per
+/// field, every field placed aligned and in bounds, nonzero-size fields
+/// pairwise disjoint, and a size that is a multiple of the alignment and below
+/// `2^61`. Field-type admission depends on the constructor:
+/// [`StructTy::try_new`], [`StructTy::try_new_synthetic`], and
+/// [`StructTy::try_new_tuple`] restrict every field to owned Profile v2 data
+/// ([`Ty::is_owned_data`]); [`StructTy::try_new_variant`] additionally admits
+/// enum-variant reference fields ([`Ty::is_ref_enum_field_v2`]); and
+/// [`StructTy::try_new_ptr_or_ref`] (crate-local structs only) additionally
+/// admits 1-level borrowed reference or raw-pointer fields
+/// ([`Ty::is_ptr_or_ref_struct_field_v2`]).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct StructTy {
     pub(super) layout: StructLayout,
@@ -269,6 +275,23 @@ impl StructTy {
     ) -> Result<Self, String> {
         Self::try_new_with(id, size, align_log2, field_offsets, fields, |f| {
             f.is_owned_data() || f.is_ref_enum_field_v2()
+        })
+    }
+
+    /// A crate-local struct whose fields may be owned data or borrowed
+    /// references / raw pointers ([`Ty::is_ptr_or_ref_struct_field_v2`]).
+    /// [`Ty::is_supported_v2_local`] admits the struct only when it is purely
+    /// owned data or satisfies [`Ty::is_ptr_or_ref_struct_v2`] (preventing
+    /// structs that mix `Vec`/`Box` heap handles with refs/raw pointers).
+    pub fn try_new_ptr_or_ref(
+        id: u32,
+        size: usize,
+        align_log2: u32,
+        field_offsets: Vec<usize>,
+        fields: Vec<Ty>,
+    ) -> Result<Self, String> {
+        Self::try_new_with(id, size, align_log2, field_offsets, fields, |f| {
+            f.is_owned_data() || f.is_ptr_or_ref_struct_field_v2()
         })
     }
 
@@ -1271,6 +1294,46 @@ impl Ty {
         has_ref
     }
 
+    /// Whether this type may be a field of a non-recursive `Freeze` struct
+    /// carrying borrowed references or raw pointers
+    /// (`Trusted.MirSemantics.isPtrOrRefStructFieldTyV2`).
+    pub fn is_ptr_or_ref_struct_field_v2(&self) -> bool {
+        match self {
+            Self::Ref { mutability, pointee } => match &**pointee {
+                Self::Slice { elem } => elem.is_sized_no_ref() || elem.is_owned_data(),
+                Self::Str => *mutability == Mutability::Shared,
+                Self::RawPtr { .. } | Self::Ref { .. } => false,
+                other => Self::Ref {
+                    mutability: Mutability::Shared,
+                    pointee: Box::new(other.clone()),
+                }
+                .is_supported_v2_local(),
+            },
+            Self::RawPtr { pointee, .. } => match &**pointee {
+                Self::Slice { elem } => elem.is_sized_no_ref(),
+                other => other.is_supported_v2_pointee(),
+            },
+            Self::Struct(sty) => sty.fields().iter().all(Self::is_ptr_or_ref_struct_field_v2),
+            Self::Array { elem, .. } => {
+                matches!(&**elem, Self::Struct(sty) if sty.fields().iter().all(Self::is_ptr_or_ref_struct_field_v2))
+                    || (elem.is_owned_data() && !elem.has_heap_handle_v2())
+            }
+            _ => self.is_owned_data() && !self.has_heap_handle_v2(),
+        }
+    }
+
+    /// Whether this type is a non-recursive struct with at least one
+    /// reference or raw-pointer field whose fields are all
+    /// [`Self::is_ptr_or_ref_struct_field_v2`]
+    /// (`Trusted.MirSemantics.isPtrOrRefStructTyV2`).
+    pub fn is_ptr_or_ref_struct_v2(&self) -> bool {
+        let Self::Struct(sty) = self else {
+            return false;
+        };
+        sty.fields().iter().all(Self::is_ptr_or_ref_struct_field_v2)
+            && (self.has_ref_v2() || self.has_raw_ptr_v2())
+    }
+
     pub fn is_owned_data(&self) -> bool {
         match self {
             Self::Vec { elem } => match &**elem {
@@ -1350,8 +1413,12 @@ impl Ty {
             | Self::Never
             | Self::Enum(_)
             | Self::OverflowPair(_) => true,
-            Self::Array { elem, .. } => elem.is_supported_v2_data() || elem.is_owned_data(),
-            Self::Struct(_) => self.is_owned_data(),
+            Self::Array { elem, .. } => {
+                elem.is_supported_v2_data()
+                    || elem.is_owned_data()
+                    || elem.is_ptr_or_ref_struct_v2()
+            }
+            Self::Struct(_) => self.is_owned_data() || self.is_ptr_or_ref_struct_v2(),
             Self::Tuple { fields } => fields.iter().all(Self::is_supported_v2_local),
             // As in Lean, the payload itself must be owned data, so a bare
             // back edge (`Box<RecSelf>`) is not a local type.

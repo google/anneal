@@ -31,7 +31,7 @@
 schema_version = 1
 
 # ---------------------------------------------------------------------------
-# Implemented Tier-2 Baseline (30 golden round-trip intrinsics)
+# Implemented Tier-2 Baseline (36 golden round-trip intrinsics)
 # ---------------------------------------------------------------------------
 
 [[intrinsics]]
@@ -167,6 +167,137 @@ requires_unsafe = false
 tier1_ineligible_reason = "Casts raw pointer pointee type preserving provenance."
 params = [
   { name = "mutability", kind = "mutability" },
+]
+
+[[intrinsics]]
+id = "ptr_is_null"
+tier = "tier2_intrinsic"
+status = "implemented"
+category = "raw_ptr"
+lean_ctor = "ptrIsNull"
+rust_variant = "PtrIsNull"
+rust_style = "struct"
+taxonomy_construct = "term_call_core_scalar_cmp_mem_option"
+rust_paths = [
+  "core::ptr::const_ptr::<impl *const T>::is_null",
+  "core::ptr::mut_ptr::<impl *mut T>::is_null",
+]
+can_panic = false
+diverges = false
+requires_unsafe = false
+tier1_ineligible_reason = "Inspects raw pointer address and provenance nullness."
+params = [
+  { name = "mutability", kind = "mutability" },
+  { name = "pointee", kind = "ty" },
+]
+
+[[intrinsics]]
+id = "ptr_is_aligned"
+tier = "tier2_intrinsic"
+status = "implemented"
+category = "raw_ptr"
+lean_ctor = "ptrIsAligned"
+rust_variant = "PtrIsAligned"
+rust_style = "struct"
+taxonomy_construct = "term_call_core_scalar_cmp_mem_option"
+rust_paths = [
+  "core::ptr::const_ptr::<impl *const T>::is_aligned",
+  "core::ptr::mut_ptr::<impl *mut T>::is_aligned",
+]
+can_panic = false
+diverges = false
+requires_unsafe = false
+tier1_ineligible_reason = "Checks raw pointer offset against allocation alignment bound."
+params = [
+  { name = "mutability", kind = "mutability" },
+  { name = "pointee", kind = "ty" },
+]
+
+[[intrinsics]]
+id = "ptr_read_unaligned"
+tier = "tier2_intrinsic"
+status = "implemented"
+category = "raw_ptr"
+lean_ctor = "ptrReadUnaligned"
+rust_variant = "PtrReadUnaligned"
+rust_style = "struct"
+taxonomy_construct = "term_call_core_scalar_cmp_mem_option"
+rust_paths = [
+  "core::ptr::read_unaligned",
+  "core::ptr::const_ptr::<impl *const T>::read_unaligned",
+  "core::ptr::mut_ptr::<impl *mut T>::read_unaligned",
+]
+can_panic = false
+diverges = false
+requires_unsafe = true
+tier1_ineligible_reason = "Unaligned bitwise raw-pointer load via copy_nonoverlapping."
+params = [
+  { name = "mutability", kind = "mutability" },
+  { name = "ty", kind = "ty" },
+]
+
+[[intrinsics]]
+id = "ptr_write_unaligned"
+tier = "tier2_intrinsic"
+status = "implemented"
+category = "raw_ptr"
+lean_ctor = "ptrWriteUnaligned"
+rust_variant = "PtrWriteUnaligned"
+rust_style = "struct"
+taxonomy_construct = "term_call_core_scalar_cmp_mem_option"
+rust_paths = [
+  "core::ptr::write_unaligned",
+  "core::ptr::mut_ptr::<impl *mut T>::write_unaligned",
+]
+can_panic = false
+diverges = false
+requires_unsafe = true
+tier1_ineligible_reason = "Unaligned raw-pointer store without dropping old pointee."
+params = [
+  { name = "ty", kind = "ty" },
+]
+
+[[intrinsics]]
+id = "ptr_copy_nonoverlapping"
+tier = "tier2_intrinsic"
+status = "implemented"
+category = "raw_ptr"
+lean_ctor = "ptrCopyNonoverlapping"
+rust_variant = "PtrCopyNonoverlapping"
+rust_style = "struct"
+taxonomy_construct = "term_call_core_scalar_cmp_mem_option"
+rust_paths = [
+  "core::ptr::copy_nonoverlapping",
+  "core::ptr::const_ptr::<impl *const T>::copy_to_nonoverlapping",
+  "core::ptr::mut_ptr::<impl *mut T>::copy_to_nonoverlapping",
+]
+can_panic = false
+diverges = false
+requires_unsafe = true
+tier1_ineligible_reason = "Direct memcpy intrinsic with disjointness UB."
+params = [
+  { name = "src_mutability", kind = "mutability" },
+  { name = "elem", kind = "ty" },
+]
+
+[[intrinsics]]
+id = "ptr_copy_from_nonoverlapping"
+tier = "tier2_intrinsic"
+status = "implemented"
+category = "raw_ptr"
+lean_ctor = "ptrCopyFromNonoverlapping"
+rust_variant = "PtrCopyFromNonoverlapping"
+rust_style = "struct"
+taxonomy_construct = "term_call_core_scalar_cmp_mem_option"
+rust_paths = [
+  "core::ptr::mut_ptr::<impl *mut T>::copy_from_nonoverlapping",
+]
+can_panic = false
+diverges = false
+requires_unsafe = true
+tier1_ineligible_reason = "Direct memcpy intrinsic (dst, src, count) with disjointness UB."
+params = [
+  { name = "elem", kind = "ty" },
 ]
 
 [[intrinsics]]
@@ -627,7 +758,7 @@ tier1_ineligible_reason = "Projects Unique<T> heap allocation to shared ref."
 params = []
 
 # ---------------------------------------------------------------------------
-# Planned Tier-2 Compiler & Raw-Memory Intrinsics (14 future train entries)
+# Planned Tier-2 Compiler & Raw-Memory Intrinsics (13 future train entries)
 # ---------------------------------------------------------------------------
 
 [[intrinsics]]
@@ -706,24 +837,6 @@ can_panic = false
 diverges = false
 requires_unsafe = true
 tier1_ineligible_reason = "Raw-pointer store without dropping old pointee."
-params = [
-  { name = "ty", kind = "ty" },
-]
-
-[[intrinsics]]
-id = "ptr_copy_nonoverlapping"
-tier = "tier2_intrinsic"
-status = "planned"
-category = "raw_ptr"
-lean_ctor = "ptrCopyNonoverlapping"
-rust_variant = "PtrCopyNonoverlapping"
-rust_style = "struct"
-taxonomy_construct = "term_call_core_scalar_cmp_mem_option"
-rust_paths = ["core::ptr::copy_nonoverlapping"]
-can_panic = false
-diverges = false
-requires_unsafe = true
-tier1_ineligible_reason = "Direct memcpy intrinsic with disjointness UB."
 params = [
   { name = "ty", kind = "ty" },
 ]
@@ -893,7 +1006,7 @@ params = [
 ]
 
 # ---------------------------------------------------------------------------
-# Explicit Exclusion Ledger (43 remaining live CoreCallOps: 30 + 43 = 73/73)
+# Explicit Exclusion Ledger (43 remaining live CoreCallOps: 36 + 43 = 79/79)
 # ---------------------------------------------------------------------------
 
 [[excluded]]

@@ -683,6 +683,43 @@ fn core_call_op(tys: &TyDefs, op: &CoreCallOp, indent: usize) -> String {
             mutability.lean_name(),
             ty_at(tys, pointee, indent)
         ),
+        CoreCallOp::PtrIsNull {
+            mutability,
+            pointee,
+        } => format!(
+            "(Trusted.MirAst.CoreCallOp.ptrIsNull Trusted.MirAst.Mutability.{} {})",
+            mutability.lean_name(),
+            ty_at(tys, pointee, indent)
+        ),
+        CoreCallOp::PtrIsAligned {
+            mutability,
+            pointee,
+        } => format!(
+            "(Trusted.MirAst.CoreCallOp.ptrIsAligned Trusted.MirAst.Mutability.{} {})",
+            mutability.lean_name(),
+            ty_at(tys, pointee, indent)
+        ),
+        CoreCallOp::PtrReadUnaligned { mutability, ty } => format!(
+            "(Trusted.MirAst.CoreCallOp.ptrReadUnaligned Trusted.MirAst.Mutability.{} {})",
+            mutability.lean_name(),
+            ty_at(tys, ty, indent)
+        ),
+        CoreCallOp::PtrWriteUnaligned { ty } => format!(
+            "(Trusted.MirAst.CoreCallOp.ptrWriteUnaligned {})",
+            ty_at(tys, ty, indent)
+        ),
+        CoreCallOp::PtrCopyNonoverlapping {
+            src_mutability,
+            elem,
+        } => format!(
+            "(Trusted.MirAst.CoreCallOp.ptrCopyNonoverlapping Trusted.MirAst.Mutability.{} {})",
+            src_mutability.lean_name(),
+            ty_at(tys, elem, indent)
+        ),
+        CoreCallOp::PtrCopyFromNonoverlapping { elem } => format!(
+            "(Trusted.MirAst.CoreCallOp.ptrCopyFromNonoverlapping {})",
+            ty_at(tys, elem, indent)
+        ),
         CoreCallOp::SliceIndexRange { mutability, elem } => format!(
             "(Trusted.MirAst.CoreCallOp.sliceIndexRange Trusted.MirAst.Mutability.{} {})",
             mutability.lean_name(),

@@ -702,9 +702,14 @@ mutual
   >     const OFFSET_IS_ADDR: bool = false;"
 
   At runtime, rustc stores absolute addresses instead. Profile v2 never reads
-  pointer bytes it wrote back at an integer type: pointees cannot themselves be
-  pointers (`isSupportedV2LocalTy`), and length and range bytes carry no
-  provenance.
+  pointer bytes it wrote back at an integer type: pointees of raw pointers
+  cannot themselves contain pointers or heap handles (`isSupportedV2LocalTy`),
+  `bodyMixesRefsAndRawPtrsV2` keeps references/`Box`/`Vec` out of raw-pointer
+  bodies, `evalAddressOfRvalueV2`/`placeAddrV2` refuse raw-addressing any local
+  whose type carries a pointer, reference, or heap handle
+  (`tyHasPtrOrRefLeafV2 || tyHasHeapHandleV2`), `ptrReadUnaligned` and
+  `execPtrCopyNonoverlapping` reject `anyByteHasProv bytes`, and length and
+  range bytes carry no provenance.
 
   For addressable `Option<T>` (where both `isSizedNoRefV2Ty inner` and
   `isOptionPayloadSupportedV2 inner` hold, verified against `rustc`'s
