@@ -16,7 +16,7 @@ string literals never trigger false positives. Emits standalone
 
 from __future__ import annotations
 
-from bisect import bisect_right
+from bisect import bisect_left, bisect_right
 import contextlib
 from dataclasses import dataclass
 import os
@@ -57,12 +57,15 @@ _WS_RE = re.compile(r"[ \t]+")
 _MOD_WORD_RE = re.compile(
     r"(?:private|protected|public|noncomputable|partial|unsafe|nonrec|local|scoped|meta)(?=[ \t])"
 )
+_MOD_ONLY_WORD_RE = re.compile(
+    r"(?:private|protected|public|noncomputable|partial|unsafe|nonrec|local|scoped|meta)\b"
+)
 _OPEN_SET_RE = re.compile(r"(?:set_option|open)(?=[ \t])")
 _DECL_OR_SCOPE_RE = re.compile(
     r"(namespace|section|mutual|end|structure|inductive|class|def|abbrev|opaque|"
     r"theorem|lemma|instance|example|axiom)\b"
-    r"(?:[ \t]+((?:«[^»\n]+»|[^\W\d][^\s.:({[\n]*)"
-    r"(?:\.(?:«[^»\n]+»|[^\s.:({[\n]+))*))?"
+    r"(?:[ \t]+((?:«[^»\n]+»|[^\W\d][^\s.:({[\u2983\n]*)"
+    r"(?:\.(?:«[^»\n]+»|[^\s.:({[\u2983\n]+))*))?"
 )
 _PROJ_CHAIN_RE = re.compile(
     r"(?<![\w'.])([a-z_][A-Za-z0-9_']*(?:\.(?:[a-z_][A-Za-z0-9_']*|\d+)){3,})(?![\w'.])"
@@ -83,6 +86,51 @@ _LINE_PREFIXES = (
     "noncomputable", "partial", "unsafe", "nonrec", "local", "scoped",
     "meta", "set_option", "open", "@[",
 )
+# Phase-0 computable proof-data & marker-cliff advisory patterns.
+_MASKED_GUILLEMET_RE = re.compile(r"\u00ab[^\u00bb\n]*\u00bb")
+_DECL_NAME_RE = re.compile(
+    r"[ \t]*((?:«[^»\n]+»|[^\W\d][^\s.:({[\u2983\n]*)"
+    r"(?:\.(?:«[^»\n]+»|[^\s.:({[\u2983\n]+))*)"
+)
+_DECL_OR_MOD_KWS = frozenset({
+    "namespace", "section", "mutual", "end", "structure", "inductive", "class",
+    "def", "abbrev", "opaque", "theorem", "lemma", "instance", "example",
+    "axiom", "private", "protected", "public", "noncomputable", "partial",
+    "unsafe", "nonrec", "local", "scoped", "meta", "set_option", "open",
+    "deriving", "where",
+})
+_TACTIC_OR_TERM_KWS = frozenset({
+    "have", "let", "show", "calc", "exact", "obtain", "apply", "intro",
+    "intros", "refine", "rw", "simp", "dsimp", "rcases", "cases", "match",
+    "induction", "constructor", "use", "exists", "fun", "if", "then", "else",
+    "do", "return", "by", "with", "at", "simpa", "unfold", "generalize",
+    "revert", "clear", "subst", "rename_i", "try", "repeat", "first",
+})
+_QUAL_PREFIX = r"(?:[A-Za-z_]\w*\.)*"
+_PROOF_DATA_TYPE_RE = re.compile(
+    rf"^\s*(?:{_QUAL_PREFIX}(?:List|Array)\s+(?:\(\s*)?)+{_QUAL_PREFIX}(?:String|Body)\b"
+)
+_UNTYPED_STRING_LIST_RHS_RE = re.compile(
+    r'^\s*(?:(?:\(\s*)*#?\[\s*)+(?:\(\s*)*"'
+)
+_RHS_OPEN_PREFIX_RE = re.compile(r"^(?:(?:\(\s*)*#?\[\s*)*(?:\(\s*)*#?$")
+_PROP_RETURN_TYPE_RE = re.compile(r"^\s*Prop\b")
+_PROOF_SCAFFOLD_NAME_RE = re.compile(
+    r"^(?:specChunk|specNode|idChunk|idNode|markerIds|unitIds|bodyIds)(?:_|\d|$)"
+)
+_MARKER_CLIFF_PRED_RE = re.compile(
+    r"\b(allCanonicalUnitMarkers|allCanonicalZeroArgBodies|"
+    r"bodiesHaveUniqueIdentities|initLocalsLoop)\b"
+)
+_DIRECT_RFL_DISCHARGE_RE = re.compile(
+    r":=\s*(?:(?:by\s+(?:rfl|decide|native_decide)\b)|(?:rfl|decide)\b|Eq\.refl\b)"
+)
+_SAFE_MARKER_HELPER_RE = re.compile(
+    r"\b(?:shapesplit|chunk16|\w+_of_shapes|\w+_append)\b"
+)
+_PROJECT_ROOT_MARKERS = ("lakefile.lean", "lakefile.toml", "Cargo.toml", ".git")
+_COMPILED_REQ_MODS = frozenset({"meta", "partial", "unsafe"})
+_COMPILED_REQ_ATTR_RE = re.compile(r"\b(?:implemented_by|extern)\b")
 
 
 @dataclass(frozen=True)
@@ -571,8 +619,625 @@ def _check_v2_advisories(
                      "Replace inline `dsimp only` stepping with `Anneal.MirSymExec.V2` lemmas.")
 
 
+def _has_proof_submodule_ancestor(
+    parent_parts: tuple[str, ...] | list[str],
+) -> bool:
+    """Return True iff the nearest `Proof` ancestor has only capitalized children."""
+    for idx in range(len(parent_parts) - 1, -1, -1):
+        if parent_parts[idx] == "Proof":
+            return all(seg[:1].isupper() for seg in parent_parts[idx + 1 :])
+    return False
+
+
+def is_proof_module_label(file_label: str) -> bool:
+    """Return True when `file_label` names a `Proof*` module or `Proof/` submodule."""
+    parts = [p for p in Path(file_label).parts if p not in ("", ".")]
+    if not parts:
+        return False
+    stem = Path(parts[-1]).stem
+    if stem in ("Spec", "Captured"):
+        return False
+    if stem.startswith("Proof"):
+        return True
+    return _has_proof_submodule_ancestor(parts[:-1])
+
+
+def _classify_proof_module_path(fp: Path) -> bool:
+    """Classify whether resolved `fp` is a `Proof*` module independent of root."""
+    if fp.stem in ("Spec", "Captured"):
+        return False
+    if fp.stem.startswith("Proof"):
+        return True
+    cur = fp.parent
+    anchor: Path | None = None
+    while True:
+        if any((cur / marker).exists() for marker in _PROJECT_ROOT_MARKERS):
+            anchor = cur
+            break
+        if cur.parent == cur:
+            break
+        cur = cur.parent
+    rel_parts = (
+        fp.relative_to(anchor).parts[:-1] if anchor is not None else fp.parts[:-1]
+    )
+    return _has_proof_submodule_ancestor(rel_parts)
+
+
+def _restore_guillemets(norm: str, masked: str) -> str:
+    """Restore guillemet identifier text masked by `mask_lean_comments`."""
+    if "\u00ab" not in masked:
+        return masked
+    parts: list[str] = []
+    last = 0
+    for gm in _MASKED_GUILLEMET_RE.finditer(masked):
+        s, e = gm.start(), gm.end()
+        parts.append(masked[last:s])
+        parts.append(norm[s:e])
+        last = e
+    parts.append(masked[last:])
+    return "".join(parts)
+
+
+def _strip_outer_parens(expr: str) -> str:
+    """Strip balanced outer parentheses `(...)` repeatedly."""
+    s = expr.strip()
+    while len(s) >= 2 and s[0] == "(" and s[-1] == ")":
+        depth = 0
+        closes_at_end = True
+        for idx, ch in enumerate(s):
+            if ch in "({[\u2983":
+                depth += 1
+            elif ch in ")}]\u2984":
+                depth -= 1
+                if depth == 0 and idx < len(s) - 1:
+                    closes_at_end = False
+                    break
+        if closes_at_end and depth == 0:
+            s = s[1:-1].strip()
+        else:
+            break
+    return s
+
+
+def _extract_codomain(type_expr: str) -> str:
+    """Return final codomain past top-level `->`/`→`, `∀`/`forall`, parens."""
+    s = _strip_outer_parens(type_expr)
+    while True:
+        depth = 0
+        n = len(s)
+        if s.startswith("\u2200") or (
+            s.startswith("forall")
+            and (n == 6 or s[6].isspace() or s[6] in "({[\u2983")
+        ):
+            comma_pos = -1
+            i = 1 if s.startswith("\u2200") else 6
+            while i < n:
+                ch = s[i]
+                if ch in "({[\u2983":
+                    depth += 1
+                elif ch in ")}]\u2984":
+                    depth = max(0, depth - 1)
+                elif depth == 0 and ch == ",":
+                    comma_pos = i
+                    break
+                i += 1
+            if comma_pos >= 0:
+                nxt = _strip_outer_parens(s[comma_pos + 1 :])
+                if nxt != s:
+                    s = nxt
+                    continue
+        depth = 0
+        arrow_end = -1
+        i = 0
+        while i < n:
+            ch = s[i]
+            if ch in "({[\u2983":
+                depth += 1
+            elif ch in ")}]\u2984":
+                depth = max(0, depth - 1)
+            elif depth == 0:
+                if ch == "\u2192":
+                    arrow_end = i + 1
+                    break
+                if ch == "-" and i + 1 < n and s[i + 1] == ">":
+                    arrow_end = i + 2
+                    break
+            i += 1
+        if arrow_end >= 0:
+            nxt = _strip_outer_parens(s[arrow_end:])
+            if nxt != s:
+                s = nxt
+                continue
+        return s
+
+
+def _parse_modifier_only_line(line: str) -> tuple[bool, bool] | None:
+    """Return `(is_private, is_computable_exempt)` for modifier/attr lines."""
+    pos, n = 0, len(line)
+    saw_mod = False
+    is_private = False
+    is_exempt = False
+    while pos < n:
+        if m := _WS_RE.match(line, pos):
+            pos = m.end()
+        elif (attr_end := _skip_attr(line, pos)) is not None:
+            saw_mod = True
+            if _COMPILED_REQ_ATTR_RE.search(line, pos, attr_end):
+                is_exempt = True
+            pos = attr_end
+        elif m := _MOD_ONLY_WORD_RE.match(line, pos):
+            mod = m.group(0)
+            if mod == "private":
+                is_private = True
+            elif mod == "noncomputable" or mod in _COMPILED_REQ_MODS:
+                is_exempt = True
+            saw_mod = True
+            pos = m.end()
+        else:
+            return None
+    return (is_private, is_exempt) if saw_mod else None
+
+
+def _parse_decl_with_noncomp(line: str) -> tuple[bool, bool, str, str, int, int] | None:
+    """Scan prefix modifiers, returning `(is_priv, is_exempt, kw, name, s, e)`."""
+    pos, n = 0, len(line)
+    is_private = False
+    is_exempt = False
+    while pos < n:
+        if m := _WS_RE.match(line, pos):
+            pos = m.end()
+        elif (attr_end := _skip_attr(line, pos)) is not None:
+            if _COMPILED_REQ_ATTR_RE.search(line, pos, attr_end):
+                is_exempt = True
+            pos = attr_end
+        elif m := _MOD_WORD_RE.match(line, pos):
+            mod = m.group(0)
+            if mod == "private":
+                is_private = True
+            elif mod == "noncomputable" or mod in _COMPILED_REQ_MODS:
+                is_exempt = True
+            pos = m.end()
+        elif m := _OPEN_SET_RE.match(line, pos):
+            if (nxt := _find_in_tok(line, m.end())) is None:
+                break
+            is_private = False
+            is_exempt = False
+            pos = nxt
+        else:
+            break
+    dm = _DECL_OR_SCOPE_RE.match(line, pos)
+    if not dm:
+        return None
+    return (
+        is_private,
+        is_exempt,
+        dm.group(1),
+        dm.group(2) or "",
+        dm.start(2),
+        dm.end(2),
+    )
+
+
+def _collect_decl_type_and_rhs(
+    masked_lines: list[str],
+    raw_lines: list[str],
+    start_idx: int,
+    name_end: int,
+) -> tuple[str, str]:
+    """Return `(codomain_type, rhs_head_after_assign)` for a declaration."""
+    depth = 0
+    colon_pos = -1
+    buf: list[str] = []
+    offset = 0
+    rhs_head = ""
+    limit = min(len(masked_lines), start_idx + 128)
+    for k in range(start_idx, limit):
+        m_full = masked_lines[k]
+        r_full = raw_lines[k] if k < len(raw_lines) else m_full
+        if k == start_idx:
+            s_off = max(0, name_end)
+            line = m_full[s_off:]
+            r_line = _restore_guillemets(r_full[s_off:], line)
+        else:
+            line = m_full
+            r_line = _restore_guillemets(r_full, line)
+        if k > start_idx and depth == 0:
+            if (
+                _parse_decl_or_scope(line) is not None
+                or _parse_modifier_only_line(line) is not None
+                or _DERIVING_WORD_RE.match(line.lstrip()) is not None
+            ):
+                break
+        n = len(line)
+        i = 0
+        ended = False
+        while i < n:
+            ch = line[i]
+            if ch in "({[\u2983":
+                depth += 1
+            elif ch in ")}]\u2984":
+                depth = max(0, depth - 1)
+            elif depth == 0:
+                if ch == ":" and i + 1 < n and line[i + 1] == "=":
+                    buf.append(r_line[:i])
+                    rhs_parts = [line[i + 2 :]]
+                    cur = " ".join(rhs_parts).strip()
+                    for rk in range(k + 1, min(len(masked_lines), k + 32)):
+                        if cur and not _RHS_OPEN_PREFIX_RE.fullmatch(cur):
+                            break
+                        if _parse_decl_or_scope(masked_lines[rk]) is not None:
+                            break
+                        rhs_parts.append(masked_lines[rk])
+                        cur = " ".join(rhs_parts).strip()
+                    rhs_head = cur
+                    ended = True
+                    break
+                if ch == "|":
+                    buf.append(r_line[:i])
+                    ended = True
+                    break
+                if (
+                    line.startswith("where", i)
+                    and (i == 0 or line[i - 1].isspace())
+                    and (i + 5 == n or line[i + 5].isspace())
+                ):
+                    buf.append(r_line[:i])
+                    ended = True
+                    break
+                if ch == ":" and colon_pos < 0:
+                    colon_pos = offset + i
+            i += 1
+        if ended:
+            break
+        buf.append(r_line)
+        offset += n + 1
+    if colon_pos < 0:
+        return "", rhs_head
+    header = " ".join(buf)
+    ret_expr = header[colon_pos + 1 :].replace("\u00ab", "").replace("\u00bb", "")
+    return _extract_codomain(ret_expr), rhs_head
+
+
+def _find_depth0_where(line: str) -> int:
+    """Return char offset of first depth-0 `where` keyword in `line`, or -1."""
+    if "where" not in line:
+        return -1
+    depth = 0
+    i, n = 0, len(line)
+    while i < n:
+        ch = line[i]
+        if ch in "({[\u2983":
+            depth += 1
+        elif ch in ")}]\u2984":
+            depth = max(0, depth - 1)
+        elif depth == 0 and line.startswith("where", i):
+            before_ok = i == 0 or not (line[i - 1].isalnum() or line[i - 1] in "_'.")
+            after_ok = i + 5 == n or not (
+                line[i + 5].isalnum() or line[i + 5] in "_'."
+            )
+            if before_ok and after_ok:
+                return i
+        i += 1
+    return -1
+
+
+def _has_depth0_assign_before(line: str, stop_col: int) -> bool:
+    depth = 0
+    limit = min(len(line), stop_col)
+    k = 0
+    while k < limit:
+        ch = line[k]
+        if ch in "({[\u2983":
+            depth += 1
+        elif ch in ")}]\u2984":
+            depth = max(0, depth - 1)
+        elif depth == 0:
+            if ch == ":" and k + 1 < limit and line[k + 1] == "=":
+                return True
+            if ch == "|":
+                return True
+        k += 1
+    return False
+
+
+def _check_computable_proof_data(
+    fstr: str, norm: str, masked: str, out: list[HealthFinding],
+) -> None:
+    """Reject computable proof-only data/scaffolding defs in `Proof*` modules."""
+    if "def" not in masked and "abbrev" not in masked and "where" not in masked:
+        return
+    raw_lines, masked_lines = norm.split("\n"), masked.split("\n")
+    n = len(masked_lines)
+    pending_noncomp = False
+    parent_is_value = False
+    parent_noncomp = True
+    parent_indent = 0
+    parent_saw_assign = False
+    in_where = False
+    where_aux_indent: int | None = None
+
+    def _emit_if_computable(
+        line_no: int,
+        kw_label: str,
+        raw_name: str,
+        decl_idx: int,
+        name_end: int,
+        *,
+        in_where_clause: bool = False,
+    ) -> None:
+        ret_ty, rhs_head = _collect_decl_type_and_rhs(
+            masked_lines, raw_lines, decl_idx, name_end
+        )
+        leaf = _split_qual_name(raw_name)[-1]
+        if len(leaf) >= 2 and leaf[0] == "\u00ab" and leaf[-1] == "\u00bb":
+            leaf = leaf[1:-1]
+        if _PROP_RETURN_TYPE_RE.match(ret_ty):
+            return
+        hint = (
+            f"Lift `{raw_name}` to a top-level `noncomputable def` (or mark an "
+            "enclosing `def` parent `noncomputable`; Lean 4 rejects modifiers "
+            "on `where` declarations)."
+            if in_where_clause
+            else f"Mark `{raw_name}` as `noncomputable {kw_label}` (explicit "
+            "per-declaration modifier; `noncomputable section` still compiles "
+            "computable defs)."
+        )
+        if _PROOF_DATA_TYPE_RE.match(ret_ty):
+            _add(
+                out, fstr, line_no, "error", "computable_proof_data",
+                "list_string_def", raw_name,
+                f"Computable proof-only data definition `{raw_name}` in `{fstr}` "
+                "emits unused LCNF/IR into `.olean`.",
+                hint,
+            )
+        elif not ret_ty and _UNTYPED_STRING_LIST_RHS_RE.match(rhs_head):
+            _add(
+                out, fstr, line_no, "error", "computable_proof_data",
+                "untyped_list_string_def", raw_name,
+                f"Untyped computable string-list definition `{raw_name}` in `{fstr}` "
+                "emits unused LCNF/IR into `.olean`.",
+                hint,
+            )
+        elif _PROOF_SCAFFOLD_NAME_RE.match(leaf):
+            _add(
+                out, fstr, line_no, "error", "computable_proof_data",
+                "proof_scaffolding_def", raw_name,
+                f"Computable proof-scaffolding definition `{raw_name}` in `{fstr}` "
+                "emits unused LCNF/IR into `.olean`.",
+                hint,
+            )
+
+    def _check_where_aux(line_idx: int, start_col: int) -> None:
+        m_ln = masked_lines[line_idx]
+        r_ln = raw_lines[line_idx] if line_idx < len(raw_lines) else m_ln
+        pos = start_col
+        n_ln = len(m_ln)
+        while pos < n_ln:
+            if wm := _WS_RE.match(m_ln, pos):
+                pos = wm.end()
+            elif (attr_end := _skip_attr(m_ln, pos)) is not None:
+                pos = attr_end
+            else:
+                break
+        if pos >= n_ln:
+            return
+        nm_m = _DECL_NAME_RE.match(m_ln, pos)
+        if not nm_m:
+            return
+        cand = nm_m.group(1)
+        if cand in _DECL_OR_MOD_KWS or cand in _TACTIC_OR_TERM_KWS:
+            return
+        raw_cand = r_ln[nm_m.start(1) : nm_m.end(1)]
+        rest_has_def_punct = ":" in m_ln[nm_m.end(1) :] or (
+            line_idx + 1 < n and ":=" in masked_lines[line_idx + 1]
+        )
+        if not rest_has_def_punct:
+            return
+        _emit_if_computable(
+            line_idx + 1, "def", raw_cand, line_idx, nm_m.end(1), in_where_clause=True
+        )
+
+    for i in range(n):
+        ln, s = masked_lines[i], masked_lines[i].lstrip()
+        if not s:
+            continue
+        cur_indent = len(ln) - len(s)
+        can_be_where = parent_is_value and not parent_noncomp
+        if (
+            not s.startswith(_LINE_PREFIXES)
+            and not (can_be_where and (in_where or "where" in s or ":=" in s or "|" in s))
+        ):
+            pending_noncomp = False
+            continue
+        raw_ln = raw_lines[i] if i < len(raw_lines) else ln
+        parsed = _parse_decl_with_noncomp(ln)
+        if parsed is None:
+            mod_only = _parse_modifier_only_line(ln)
+            pending_noncomp = (
+                pending_noncomp or mod_only[1] if mod_only is not None else False
+            )
+        else:
+            _, is_noncomp, kw, _, n_start, n_end = parsed
+            is_noncomp = is_noncomp or pending_noncomp
+            pending_noncomp = False
+            in_where = False
+            where_aux_indent = None
+            parent_saw_assign = False
+            raw_name = raw_ln[n_start:n_end] if n_start >= 0 else ""
+            decl_line_idx = i
+            decl_name_end = n_end
+            if (
+                not raw_name
+                and ln.rstrip().endswith(kw)
+                and kw in ("def", "abbrev")
+            ):
+                j_nm = i + 1
+                while j_nm < n and not masked_lines[j_nm].strip():
+                    j_nm += 1
+                if j_nm < n and (nm_m := _DECL_NAME_RE.match(masked_lines[j_nm])):
+                    cand = nm_m.group(1)
+                    if cand not in _DECL_OR_MOD_KWS:
+                        raw_name = (
+                            raw_lines[j_nm][nm_m.start(1) : nm_m.end(1)]
+                            if j_nm < len(raw_lines)
+                            else cand
+                        )
+                        decl_line_idx = j_nm
+                        decl_name_end = nm_m.end(1)
+            if kw in ("def", "abbrev", "theorem", "lemma", "example"):
+                parent_is_value = True
+                parent_noncomp = is_noncomp
+                parent_indent = cur_indent
+            else:
+                parent_is_value = False
+                parent_noncomp = True
+            if kw in ("def", "abbrev") and raw_name and not is_noncomp:
+                _emit_if_computable(i + 1, kw, raw_name, decl_line_idx, decl_name_end)
+        if parent_is_value and not parent_noncomp:
+            w_pos = _find_depth0_where(ln)
+            if not in_where:
+                stop_assign = w_pos if w_pos >= 0 else len(ln)
+                if _has_depth0_assign_before(ln, stop_assign):
+                    parent_saw_assign = True
+            if w_pos >= 0:
+                if parent_saw_assign:
+                    in_where = True
+                    where_aux_indent = None
+                    if ln[w_pos + 5 :].strip():
+                        _check_where_aux(i, w_pos + 5)
+                else:
+                    in_where = False
+                    parent_is_value = False
+            elif in_where and parsed is None:
+                if cur_indent <= parent_indent:
+                    in_where = False
+                    where_aux_indent = None
+                else:
+                    if where_aux_indent is None:
+                        where_aux_indent = cur_indent
+                    if cur_indent == where_aux_indent:
+                        _check_where_aux(i, cur_indent)
+
+
+def _check_marker_rfl_cliff_advisory(
+    fstr: str, masked: str, starts: list[int], out: list[HealthFinding],
+) -> None:
+    """Flag monolithic marker/list predicates discharged directly via `rfl`/`decide`."""
+    if not any(
+        tok in masked
+        for tok in (
+            "allCanonicalUnitMarkers",
+            "allCanonicalZeroArgBodies",
+            "bodiesHaveUniqueIdentities",
+            "initLocalsLoop",
+        )
+    ):
+        return
+    masked_lines = masked.split("\n")
+    n_lines = len(masked_lines)
+    n_chars = len(masked)
+    boundary_cache: dict[int, bool] = {}
+
+    def _is_boundary(line_idx: int) -> bool:
+        cached = boundary_cache.get(line_idx)
+        if cached is not None:
+            return cached
+        ln_str = masked_lines[line_idx]
+        res = (
+            _parse_decl_or_scope(ln_str) is not None
+            or _parse_modifier_only_line(ln_str) is not None
+        )
+        boundary_cache[line_idx] = res
+        return res
+
+    cur_seg_end = -1
+    span_opens: list[int] = []
+    span_closes: list[int] = []
+    depth0_assigns: list[int] = []
+    safe_starts: list[int] = []
+    seen: set[tuple[int, str]] = set()
+    for m in _MARKER_CLIFF_PRED_RE.finditer(masked):
+        pred = m.group(1)
+        ln = bisect_right(starts, m.start())
+        key = (ln, pred)
+        if key in seen:
+            continue
+        idx = ln - 1
+        parsed = _parse_decl_or_scope(masked_lines[idx])
+        if parsed is not None and parsed[1] in ("def", "abbrev"):
+            continue
+        if m.start() >= cur_seg_end:
+            seg_start_idx = idx
+            while seg_start_idx > 0 and not _is_boundary(seg_start_idx):
+                seg_start_idx -= 1
+            seg_end_idx = idx + 1
+            while seg_end_idx < n_lines and not _is_boundary(seg_end_idx):
+                seg_end_idx += 1
+            seg_start = starts[seg_start_idx]
+            cur_seg_end = starts[seg_end_idx] if seg_end_idx < n_lines else n_chars
+            span_opens = []
+            span_closes = []
+            depth0_assigns = []
+            depth = 0
+            top_open = -1
+            for p in range(seg_start, cur_seg_end):
+                ch = masked[p]
+                if ch in "({[\u2983":
+                    if depth == 0:
+                        top_open = p
+                    depth += 1
+                elif ch in ")}]\u2984":
+                    if depth > 0:
+                        depth -= 1
+                        if depth == 0 and top_open >= 0:
+                            span_opens.append(top_open)
+                            span_closes.append(p)
+                            top_open = -1
+                elif (
+                    depth == 0
+                    and ch == ":"
+                    and p + 1 < cur_seg_end
+                    and masked[p + 1] == "="
+                ):
+                    depth0_assigns.append(p)
+            if depth > 0 and top_open >= 0:
+                span_opens.append(top_open)
+                span_closes.append(cur_seg_end)
+            safe_starts = [
+                sm.start()
+                for sm in _SAFE_MARKER_HELPER_RE.finditer(masked, seg_start, cur_seg_end)
+            ]
+        si = bisect_right(span_opens, m.start()) - 1
+        if si >= 0 and m.start() < span_closes[si]:
+            continue
+        ai = bisect_left(depth0_assigns, m.end())
+        if ai >= len(depth0_assigns):
+            continue
+        assign_pos = depth0_assigns[ai]
+        limit_pos = starts[idx + 128] if (idx + 128) < n_lines else n_chars
+        if assign_pos >= limit_pos:
+            continue
+        tail_end = min(cur_seg_end, assign_pos + 80)
+        hi = bisect_left(safe_starts, m.start())
+        if hi < len(safe_starts) and safe_starts[hi] < tail_end:
+            continue
+        if _DIRECT_RFL_DISCHARGE_RE.match(masked, assign_pos, tail_end):
+            seen.add(key)
+            _add(
+                out, fstr, ln, "advisory", "marker_rfl_cliff_advisory", pred, pred,
+                f"Direct `rfl`/`decide` discharge of `{pred}` risks quadratic WHNF reduction "
+                "and `maxRecDepth` cliffs on multi-body crates.",
+                "Fold over shard trees (`shapesplit_v2` / `MarkerCrate` helpers) or "
+                "`initLocalsLoop_dead_drop_chunk16` with `noncomputable` data definitions.",
+            )
+
+
 def scan_lean_text(
-    text: str, file_label: str = "<memory>", *, include_advisories: bool = False,
+    text: str,
+    file_label: str = "<memory>",
+    *,
+    include_advisories: bool = False,
+    is_proof_module: bool | None = None,
 ) -> list[HealthFinding]:
     """Scan Lean 4 source text and return deterministically sorted findings."""
     norm = text.replace("\r\n", "\n").replace("\r", "\n")
@@ -588,6 +1253,13 @@ def scan_lean_text(
                      f"`trace.profiler.threshold {val}` is below {PROFILER_MIN_THRESHOLD}.",
                      f"Raise threshold to >= {PROFILER_MIN_THRESHOLD} or remove tracing.")
     _check_deriving_and_private(file_label, norm, masked, out)
+    is_proof_mod = (
+        is_proof_module_label(file_label)
+        if is_proof_module is None
+        else is_proof_module
+    )
+    if is_proof_mod:
+        _check_computable_proof_data(file_label, norm, masked, out)
     if include_advisories:
         if "rw" in masked and ("try" in masked or "repeat" in masked):
             for tm in _TRY_RW_RE.finditer(masked):
@@ -603,6 +1275,7 @@ def scan_lean_text(
                      "`set_option maxRecDepth` overrides the default recursion limit.",
                      "Use structural or chunked lemmas to pass under default `maxRecDepth`.")
         _check_v2_advisories(file_label, masked, starts, out)
+        _check_marker_rfl_cliff_advisory(file_label, masked, starts, out)
     return sorted(set(out), key=HealthFinding.sort_key)
 
 
@@ -641,8 +1314,12 @@ def scan_path(
     for fp in files:
         t0 = time.perf_counter()
         all_findings.extend(
-            scan_lean_text(_read_regular_text(fp), fp.relative_to(root).as_posix(),
-                           include_advisories=include_advisories)
+            scan_lean_text(
+                _read_regular_text(fp),
+                fp.relative_to(root).as_posix(),
+                include_advisories=include_advisories,
+                is_proof_module=_classify_proof_module_path(fp),
+            )
         )
         max_ms = max(max_ms, (time.perf_counter() - t0) * 1000.0)
     elapsed_ms = (time.perf_counter() - t0_all) * 1000.0

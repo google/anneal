@@ -623,5 +623,223 @@ class ProofHealthEdgeCaseTests(unittest.TestCase):
         )
 
 
+class Phase0ProofHealthExtensionTests(unittest.TestCase):
+    """Tests for Phase-0 `computable_proof_data` & `marker_rfl_cliff_advisory`."""
+
+    def test_computable_proof_data_rules_and_exemptions(self) -> None:
+        src = (
+            "def markerNames : List String := [\"a\", \"b\"]\n"
+            "def untypedNames := [\"a\", \"b\"]\n"
+            "def untypedArr := #[\"c\"]\n"
+            "def specChunk_0 : Nat := 42\n"
+            "def nested_list⦃p : Prop⦄ : List (List String) := []\n"
+            "noncomputable def ok_lifted : List String := []\n"
+            "noncomputable section\n"
+            "def still_computable_in_section : List String := []\n"
+            "end\n"
+            "theorem t_where : True := trivial\n"
+            "where\n"
+            "  bar : List String := []\n"
+            "  baz := [\"x\"]\n"
+            "structure Rec where\n"
+            "  names : List String := []\n"
+            "noncomputable def nc_parent : Nat := 0\n"
+            "where\n"
+            "  nc_aux : List String := []\n"
+            "theorem t_helper : True := helper\n"
+            "where\n"
+            "  helper : True := by\n"
+            "    have hs : List String := [\"a\"]\n"
+            "    trivial\n"
+            "def cfg : Foo where\n"
+            "  unitIds := [\"a\", \"b\"]\n"
+            "meta def metaIds : List String := [\"a\"]\n"
+            "partial def partialIds : List String := [\"b\"]\n"
+            "unsafe def unsafeIds : List String := [\"c\"]\n"
+            "@[implemented_by implIds] def implDef : List String := [\"d\"]\n"
+            "@[extern \"c_ids\"] def extDef : Array String := #[\"e\"]\n"
+            "@[implemented_by implIds2]\n"
+            "def multilineImplDef : List String := [\"f\"]\n"
+        )
+        fs = scan_lean_text(src, "Proof.lean")
+        syms = {f.symbol for f in fs if f.rule == "computable_proof_data"}
+        self.assertEqual(
+            syms,
+            {
+                "markerNames",
+                "untypedNames",
+                "untypedArr",
+                "specChunk_0",
+                "nested_list",
+                "still_computable_in_section",
+                "bar",
+                "baz",
+            },
+        )
+        for wf in fs:
+            if wf.symbol in {"bar", "baz"}:
+                self.assertIn("top-level `noncomputable def`", wf.hint)
+        # Non-Proof / Spec / Captured modules are unaffected.
+        for label in ("Theory.lean", "Spec.lean", "Captured.lean"):
+            self.assertEqual(
+                [f for f in scan_lean_text(src, label) if f.rule == "computable_proof_data"],
+                [],
+                label,
+            )
+
+    def test_unit10_computable_negative_control_cli_strict(self) -> None:
+        bad_proof = (
+            "def unit10_bodies : List String := [\"b0\", \"b1\"]\n"
+            "theorem unit10_ok : True := trivial\n"
+        )
+        good_proof = (
+            "noncomputable def unit10_bodies : List String := [\"b0\", \"b1\"]\n"
+            "theorem unit10_ok : True := trivial\n"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "Proof.lean"
+            p.write_text(bad_proof, encoding="utf-8")
+            buf = io.StringIO()
+            with mock.patch("sys.stdout", buf):
+                rc_bad = cli_main(["health", str(p), "--strict", "--json"])
+            self.assertEqual(rc_bad, 1, buf.getvalue())
+            rep_bad = json.loads(buf.getvalue())
+            self.assertEqual(
+                [f["rule"] for f in rep_bad["findings"]], ["computable_proof_data"]
+            )
+
+            p.write_text(good_proof, encoding="utf-8")
+            buf2 = io.StringIO()
+            with mock.patch("sys.stdout", buf2):
+                rc_ok = cli_main(["health", str(p), "--strict", "--json"])
+            self.assertEqual(rc_ok, 0, buf2.getvalue())
+
+    def test_marker_rfl_cliff_advisory_and_safe_helpers(self) -> None:
+        src = (
+            "theorem bad_rfl : allCanonicalUnitMarkers [\"a\", \"b\"] = true := by rfl\n"
+            "theorem ok_helper : allCanonicalUnitMarkers bs = true :=\n"
+            "  allCanonicalUnitMarkers_of_shapes bs\n"
+            "theorem hyp_only (h : allCanonicalUnitMarkers bs = true) : True := rfl\n"
+            "namespace Inner\n"
+            "  axiom marker_ax : allCanonicalUnitMarkers bs = true\n"
+            "  theorem unrelated : True := rfl\n"
+            "end Inner\n"
+            "theorem multiline_cliff : allCanonicalUnitMarkers [\n"
+            + "".join(f"  \"body_{k}\",\n" for k in range(15))
+            + "] = true := by rfl\n"
+        )
+        fs = scan_lean_text(src, "Proof.lean", include_advisories=True)
+        cliffs = [(f.line, f.subrule) for f in fs if f.rule == "marker_rfl_cliff_advisory"]
+        self.assertEqual(
+            cliffs,
+            [(1, "allCanonicalUnitMarkers"), (9, "allCanonicalUnitMarkers")],
+        )
+
+    def test_proof_module_label_and_path_classifier_agreement(self) -> None:
+        sample = "def specChunk_0 : List String := []\n"
+        self.assertEqual(
+            scan_lean_text(sample, "Proof/work/theory/Helper.lean"), []
+        )
+        self.assertEqual(
+            [f.rule for f in scan_lean_text(sample, "Proof/Sub/X.lean")],
+            ["computable_proof_data"],
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            crate = Path(tmp) / "crate"
+            sub = crate / "Proof" / "Sub"
+            sub.mkdir(parents=True)
+            (crate / "Cargo.toml").write_text('[package]\nname = "demo"\n', encoding="utf-8")
+            x_file = sub / "X.lean"
+            x_file.write_text(sample, encoding="utf-8")
+            for target in (crate, crate / "Proof", sub, x_file):
+                rep = scan_path(target, strict=True)
+                self.assertFalse(rep["ok"], target)
+                self.assertEqual(
+                    [f["rule"] for f in rep["findings"]],
+                    ["computable_proof_data"],
+                    target,
+                )
+            helper = Path(tmp) / "Proof" / "work" / "theory" / "Helper.lean"
+            helper.parent.mkdir(parents=True)
+            helper.write_text(sample, encoding="utf-8")
+            rep_helper = scan_path(helper, strict=True)
+            self.assertTrue(rep_helper["ok"], rep_helper)
+            self.assertEqual(rep_helper["findings"], [])
+
+    def test_multiline_untyped_string_lists_flagged(self) -> None:
+        src = (
+            "def ml_list := [\n"
+            "  \"foo\",\n"
+            "  \"bar\"\n"
+            "]\n"
+            "def ml_arr := #[\n"
+            "  -- leading comment\n"
+            "  \"baz\"\n"
+            "]\n"
+            "def ml_nextline :=\n"
+            "  [\n"
+            "    \"qux\"\n"
+            "  ]\n"
+            "def ml_nested := [\n"
+            "  [\n"
+            "    \"nested\"\n"
+            "  ]\n"
+            "]\n"
+            "def ml_paren := (\n"
+            "  [\n"
+            "    \"paren\"\n"
+            "  ]\n"
+            ")\n"
+            "def ok_ints := [\n"
+            "  1,\n"
+            "  2\n"
+            "]\n"
+            "def ok_empty := []\n"
+            "noncomputable def ok_nc := [\n"
+            "  \"safe\"\n"
+            "]\n"
+        )
+        fs = [
+            f for f in scan_lean_text(src, "Proof.lean")
+            if f.rule == "computable_proof_data"
+        ]
+        self.assertEqual(
+            [(f.symbol, f.subrule) for f in fs],
+            [
+                ("ml_list", "untyped_list_string_def"),
+                ("ml_arr", "untyped_list_string_def"),
+                ("ml_nextline", "untyped_list_string_def"),
+                ("ml_nested", "untyped_list_string_def"),
+                ("ml_paren", "untyped_list_string_def"),
+            ],
+        )
+
+    def test_marker_rfl_and_modifier_only_linear_time(self) -> None:
+        import time
+
+        t0 = time.monotonic()
+        res_marker = scan_lean_text(
+            ("allCanonicalUnitMarkers " * 4000) + "\n",
+            "Proof.lean",
+            include_advisories=True,
+        )
+        dt_marker = time.monotonic() - t0
+        self.assertEqual(res_marker, [])
+        self.assertLess(dt_marker, 5.0, f"quadratic marker scan: {dt_marker:.3f}s")
+
+        t1 = time.monotonic()
+        res_mod = scan_lean_text(
+            ("private " * 20000) + "\ndef x : List String := []\n",
+            "Proof.lean",
+            include_advisories=True,
+        )
+        dt_mod = time.monotonic() - t1
+        self.assertEqual(
+            [f.rule for f in res_mod if f.rule == "computable_proof_data"],
+            ["computable_proof_data"],
+        )
+        self.assertLess(dt_mod, 5.0, f"quadratic modifier scan: {dt_mod:.3f}s")
+
+
 if __name__ == "__main__":
     unittest.main()

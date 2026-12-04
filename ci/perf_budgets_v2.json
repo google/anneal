@@ -1,0 +1,562 @@
+{
+  "schema": "anneal-perf-budgets/v2",
+  "rolling": {
+    "window": 25,
+    "min_history": 5,
+    "confirmed_z": 3.5,
+    "spike_z": 4.0,
+    "min_rel_delta": 0.08,
+    "spike_min_rel_delta": 0.10,
+    "severe_z": 6.0,
+    "severe_rel_delta": 0.20,
+    "mad_floor_rel": 0.015,
+    "deterministic_rel_delta": 0.05,
+    "deterministic_min_bytes": 4096
+  },
+  "required_keys": [
+    "artifact_size.module.trustedboundary.olean_bytes",
+    "artifact_size.inspector.spec_preflight_bytes",
+    "artifact_size.inspector.anneal_lean_worker_bin_bytes",
+    "artifact_size.prefix_ndjson_zst_bytes",
+    "artifact_size.bundled_olean_public.total_bytes",
+    "artifact_size.bundled_olean.anneal_public_bytes",
+    "artifact_size.bundled_olean.server_bytes",
+    "artifact_size.bundled_toolchain_raw.total_bytes",
+    "artifact_size.customer_proof.suite_total_bytes",
+    "memory_rss.session_conron.maxrss_kib",
+    "memory_rss.batch_4way_cgroup.maxrss_kib",
+    "memory_rss.batch_4way_cgroup.cache_state",
+    "memory_rss.warm_worker_base.maxrss_kib",
+    "memory_rss.probe_session.maxrss_kib",
+    "theory_preflight.syntax_kind_errors",
+    "zerocopy_proofs.suite.verified_units_count",
+    "zerocopy_proofs.suite.banned_proof_const_hits"
+  ],
+  "regression_control_units": [
+    "03_macros_unsafe",
+    "04_substantive_and_frombytes_markers",
+    "05_sharded_tryfrombytes",
+    "06_byte_slice_into_byte_slice",
+    "08_byte_slice_split_at_unchecked",
+    "16_enum_impls_and_pointer_to_metadata",
+    "18_must_use_profile_v2_identities"
+  ],
+  "throughput_gates": {
+    "gated_metric": "T_proof",
+    "min_batch_functions": 20,
+    "trailing_median_max_regression_pct": 15.0,
+    "zerocopy_19unit_suite_max_wall_s": 134.0,
+    "real_suffix_elab_median_max_ms_per_fn": 350.0,
+    "real_suffix_elab_requires_skip_kernel_tc": true,
+    "real_suffix_elab_aggregation": "median_per_item_on_canonical_mix",
+    "warm_elab_leak_definition": "steady_state_slope_post_first_cycle",
+    "warm_elab_max_leak_mib_per_ob": 1.0,
+    "recorded_trend_metrics": [
+      "T_batch",
+      "T_proof",
+      "F_1",
+      "T_incr",
+      "R_handwritten"
+    ],
+    "claim_sub_200ms_requires_measured_evidence": true
+  },
+  "economics": {
+    "public_olean_weight": 3.0,
+    "private_olean_weight_pre_lock": 1.0,
+    "private_olean_weight_post_lock": 0.2,
+    "private_shipping_retired": false,
+    "multi_call_unified": false,
+    "gross_justification_threshold_bytes": 262144,
+    "cumulative_unjustified_growth_bytes": 0,
+    "cumulative_unjustified_growth_cap_bytes": 1048576,
+    "conron_jobs": 1,
+    "conron_rss_deadband_pct": 10.0,
+    "conron_rss_deadband_min_mib": 64,
+    "concision_credit_metric": "lean_token_or_ast_nodes",
+    "banned_proof_const_prefixes": [
+      "Lean.Grind"
+    ],
+    "track1_min_roi_compress": 0.5,
+    "track2_max_gross_cost_per_unblocked_canary": 8.0,
+    "track2_min_conron_drop_pct": 30.0,
+    "track2_min_conron_drop_mib": 64,
+    "track2_min_cliff_latency_drop_pct": 50.0,
+    "track2_cliff_max_proof_olean_bytes": 2621440,
+    "track2_cliff_max_ndjson_growth_ratio": 1.30,
+    "track2b_max_gross_cost_per_cliff": 4.0,
+    "track2_min_closure_drop_pct": 20.0,
+    "track2c_max_gross_cost": 4.0,
+    "track2c_registered_suites": [
+      "lincert_suite_a_b7"
+    ],
+    "track2c_canonical_units": [
+      "03_macros_unsafe",
+      "04_substantive_and_frombytes_markers",
+      "05_sharded_tryfrombytes",
+      "06_byte_slice_into_byte_slice",
+      "08_byte_slice_split_at_unchecked",
+      "16_enum_impls_and_pointer_to_metadata",
+      "18_must_use_profile_v2_identities"
+    ],
+    "auto_ratchet_tighten_trigger_pct": 2.0,
+    "auto_ratchet_headroom_pct": 1.0,
+    "justified_growth_repins_aggregate_ratchets": [
+      "artifact_size.bundled_olean.anneal_public_bytes",
+      "artifact_size.bundled_toolchain_raw.total_bytes",
+      "artifact_size.prefix_ndjson_zst_bytes"
+    ],
+    "band1_legacy_mode": "base_relative_until_all_canonical_compliant",
+    "waiver_auto_retire_on_migration": true,
+    "replay_min_interleaved_runs": 9,
+    "replay_warn_ratio": 1.20,
+    "replay_fail_ratio_isolated": 1.30,
+    "failing_canaries_registry": "ci/failing_canaries.json",
+    "failing_canaries_requires_codeowners_and_base_ci_proof": true,
+    "pending_adoption_waivers": []
+  },
+  "budgets": [
+    {
+      "pattern": "theory_elab.*.cold_j1_ms",
+      "max_value": 75000.0,
+      "severity": "fail",
+      "unit": "ms",
+      "description": "Catastrophic per-module cold lean -j1 elaboration ceiling"
+    },
+    {
+      "pattern": "memory_rss.theory_*.cold_j1_maxrss_kib",
+      "max_value": 2621440,
+      "severity": "fail",
+      "unit": "KiB",
+      "description": "Per-module lean -j1 peak RSS ceiling (2.5 GiB)"
+    },
+    {
+      "pattern": "memory_rss.theory_elab.max_module_maxrss_kib",
+      "max_value": 2621440,
+      "severity": "fail",
+      "unit": "KiB",
+      "description": "Maximum per-module lean -j1 peak RSS ceiling (2.5 GiB)"
+    },
+    {
+      "pattern": "memory_rss.verify_scalar.*_maxrss_kib",
+      "max_value": 2621440,
+      "severity": "fail",
+      "unit": "KiB",
+      "description": "Scalar cargo-anneal verify peak RSS ceiling (2.5 GiB)"
+    },
+    {
+      "metric": "artifact_size.module.trusted.olean_bytes",
+      "max_value": 3145728,
+      "severity": "fail",
+      "unit": "B",
+      "description": "Root Trusted public .olean byte ceiling (3 MiB)"
+    },
+    {
+      "pattern": "artifact_size.module.trusted_*.olean_bytes",
+      "max_value": 3145728,
+      "severity": "fail",
+      "unit": "B",
+      "description": "Per-module Trusted.* public .olean byte ceiling (3 MiB)"
+    },
+    {
+      "pattern": "artifact_size.module.anneal_*.olean_bytes",
+      "max_value": 2097152,
+      "warn_value": 1048576,
+      "severity": "fail",
+      "grandfathered_public_evaluators": {
+        "artifact_size.module.anneal_elfx86_prefixdecode.olean_bytes": 3145728,
+        "artifact_size.module.anneal_elfaarch64_decode.olean_bytes": 2202010
+      },
+      "unit": "B",
+      "description": "Per-module Anneal.* public .olean byte ceiling (2 MiB; grandfathered ISA decoders capped individually)"
+    },
+    {
+      "metric": "artifact_size.module.trustedboundary.olean_bytes",
+      "max_value": 26214400,
+      "warn_value": 25165824,
+      "v1_target_cap": 25165824,
+      "recalibration_note": "Recalibrated 24 -> 25 MiB from live v1 (baseline 25,678,928 B); Band-2 ratchet drives back <= 24 MiB",
+      "severity": "fail",
+      "unit": "B"
+    },
+    {
+      "pattern": "artifact_size.module.*.olean_private_bytes",
+      "max_value": 6291456,
+      "warn_value": 3145728,
+      "severity": "fail",
+      "ratcheted_exemptions": [
+        "artifact_size.module.anneal_mirwp_v2memory.olean_private_bytes",
+        "artifact_size.module.anneal_mirsymexec_symtree.olean_private_bytes",
+        "artifact_size.module.anneal_mirsymexec.olean_private_bytes",
+        "artifact_size.module.anneal_aipcc_mirtransfer.olean_private_bytes",
+        "artifact_size.module.anneal_wlpinvv2.olean_private_bytes",
+        "artifact_size.module.anneal_pureexecv2.olean_private_bytes"
+      ],
+      "unit": "B",
+      "description": "Per-module .olean.private byte ceiling (6 MiB; legacy debt modules governed by Band-2 downward ratchets)"
+    },
+    {
+      "metric": "artifact_size.bundled_olean_public.total_bytes",
+      "max_value": 67108864,
+      "severity": "fail",
+      "unit": "B",
+      "description": "Public *.olean total only (excluding .olean.server and .olean.private; 64 MiB cap)"
+    },
+    {
+      "metric": "artifact_size.bundled_olean.anneal_public_bytes",
+      "max_value": 33554432,
+      "severity": "fail",
+      "unit": "B",
+      "description": "Bundled Anneal.* public *.olean aggregate ceiling (32 MiB Band-1; governed tightly by Band-2 ratchet)"
+    },
+    {
+      "metric": "artifact_size.bundled_olean.server_bytes",
+      "max_value": 6291456,
+      "severity": "fail",
+      "unit": "B",
+      "description": "Bundled *.olean.server total only (tracked separately from public *.olean)"
+    },
+    {
+      "metric": "artifact_size.bundled_toolchain_raw.total_bytes",
+      "max_value": 262144000,
+      "severity": "fail",
+      "unit": "B",
+      "description": "Transitional raw toolchain *.olean + *.olean.private + *.olean.server total (250 MiB cap, governed by Band-2 downward ratchet toward 128 MiB)"
+    },
+    {
+      "metric": "artifact_size.customer_proof.suite_total_bytes",
+      "max_value": 67108864,
+      "severity": "fail",
+      "unit": "B",
+      "description": "Customer proof suite .olean total ceiling (64 MiB, strictly separate from bundled toolchain)"
+    },
+    {
+      "pattern": "artifact_size.bin.cargo_anneal_bytes",
+      "max_value": 33554432,
+      "severity": "fail",
+      "unit": "B",
+      "description": "cargo-anneal binary byte ceiling (32 MiB)"
+    },
+    {
+      "pattern": "artifact_size.bin.anneal_rustc_capture_bytes",
+      "max_value": 33554432,
+      "severity": "fail",
+      "unit": "B",
+      "description": "anneal-rustc-capture binary byte ceiling (32 MiB)"
+    },
+    {
+      "pattern": "artifact_size.bin.anneal_audit_bytes",
+      "max_value": 33554432,
+      "severity": "fail",
+      "unit": "B",
+      "description": "anneal-audit binary byte ceiling (32 MiB)"
+    },
+    {
+      "pattern": "artifact_size.archive.omnibus_tar_zst_bytes",
+      "max_value": 943718400,
+      "severity": "fail",
+      "unit": "B",
+      "description": "Omnibus toolchain archive byte ceiling (900 MiB)"
+    },
+    {
+      "metric": "zerocopy_proofs.suite.verified_units_count",
+      "min_value": 5,
+      "severity": "fail",
+      "unit": "count",
+      "description": "Non-backsliding first-customer verified proof unit floor"
+    },
+    {
+      "metric": "zerocopy_proofs.suite.t_proof_ms_per_fn",
+      "max_regression_vs_trailing_median": 0.15,
+      "window": 25,
+      "min_history": 5,
+      "min_count_metric": "zerocopy_proofs.suite.verified_functions_count",
+      "min_count_value": 20,
+      "severity": "fail",
+      "unit": "ms/fn",
+      "description": "Amortized capture-excluded per-function verification time (T_proof) 15% trailing-median regression gate over batches of >=20 verified functions"
+    },
+    {
+      "metric": "zerocopy_proofs.suite.banned_proof_const_hits",
+      "max_value": 0,
+      "severity": "fail",
+      "unit": "count",
+      "description": "Kernel constant closure hits matching economics.banned_proof_const_prefixes (e.g. Lean.Grind.*)"
+    },
+    {
+      "metric": "artifact_size.inspector.spec_preflight_bytes",
+      "max_value": 8388608,
+      "warn_value": 7340032,
+      "severity": "fail",
+      "unit": "B"
+    },
+    {
+      "metric": "artifact_size.inspector.anneal_lean_worker_bin_bytes",
+      "max_value": 188743680,
+      "warn_value": 176160768,
+      "severity": "fail",
+      "unit": "B"
+    },
+    {
+      "metric": "artifact_size.inspector.probe_session_bin_bytes",
+      "max_value": 188743680,
+      "warn_value": 176160768,
+      "severity": "fail",
+      "unit": "B"
+    },
+    {
+      "metric": "artifact_size.inspector.warm_worker_bin_bytes",
+      "max_value": 188743680,
+      "warn_value": 176160768,
+      "severity": "fail",
+      "unit": "B"
+    },
+    {
+      "metric": "artifact_size.prefix_ndjson_zst_bytes",
+      "max_value": 46137344,
+      "warn_value": 41943040,
+      "severity": "fail",
+      "unit": "B"
+    },
+    {
+      "pattern": "memory_rss.zerocopy_*_conron_jobs1.maxrss_kib",
+      "max_value": 786432,
+      "warn_value": 524288,
+      "deadband_pct": 10.0,
+      "deadband_min_kib": 65536,
+      "base_relative_when_legacy_debt": true,
+      "severity": "fail",
+      "auto_retire_waiver_on_migration": true,
+      "unit": "KiB"
+    },
+    {
+      "metric": "memory_rss.session_conron.maxrss_kib",
+      "max_value": 1572864,
+      "severity": "fail",
+      "unit": "KiB"
+    },
+    {
+      "metric": "memory_rss.batch_4way_cgroup.maxrss_kib",
+      "max_value": 4915200,
+      "warn_value": 4194304,
+      "measurement_basis": "cgroup_v2_memory_peak_cold_cache",
+      "required_cache_state": "cold",
+      "min_cold_cache_eviction_pct": 95.0,
+      "severity": "fail",
+      "unit": "KiB"
+    },
+    {
+      "metric": "memory_rss.batch_4way_cgroup.cache_state",
+      "allowed_values": [
+        "cold"
+      ],
+      "severity": "fail",
+      "unit": "enum"
+    },
+    {
+      "metric": "memory_rss.warm_worker_base.maxrss_kib",
+      "max_value": 786432,
+      "warn_value": 262144,
+      "severity": "fail",
+      "unit": "KiB"
+    },
+    {
+      "metric": "memory_rss.probe_session.maxrss_kib",
+      "max_value": 1048576,
+      "severity": "fail",
+      "unit": "KiB"
+    },
+    {
+      "pattern": "zerocopy_proofs.*.tree_to_dag_ratio",
+      "max_value": 50.0,
+      "generated_obligation_max_value": 25.0,
+      "generated_obligation_warn_value": 15.0,
+      "legacy_hard_max_value": 100.0,
+      "max_worsen_pct_when_above_cap": 10.0,
+      "base_relative_when_legacy_debt": true,
+      "severity": "fail",
+      "unit": "ratio"
+    },
+    {
+      "pattern": "zerocopy_proofs.*.ndjson_bytes",
+      "max_value": 67108864,
+      "warn_value": 41943040,
+      "generated_unit_max_value": 6291456,
+      "base_relative_when_legacy_debt": true,
+      "severity": "fail",
+      "unit": "B"
+    },
+    {
+      "pattern": "zerocopy_proofs.*.ndjson_bytes_per_fn",
+      "max_value": 4194304,
+      "generated_obligation_max_value": 786432,
+      "severity": "fail",
+      "unit": "B"
+    },
+    {
+      "pattern": "zerocopy_proofs.*.health_errors",
+      "max_value": 0,
+      "base_relative_when_legacy_debt": true,
+      "severity": "fail",
+      "unit": "count"
+    },
+    {
+      "pattern": "zerocopy_proofs.*.max_rec_depth_opt",
+      "max_value": 512,
+      "base_relative_when_legacy_debt": true,
+      "legacy_waived_units": [
+        "10",
+        "11",
+        "12",
+        "13",
+        "14",
+        "15"
+      ],
+      "auto_retire_waiver_on_migration": true,
+      "severity": "fail",
+      "unit": "depth"
+    },
+    {
+      "metric": "theory_preflight.syntax_kind_errors",
+      "max_value": 0,
+      "severity": "fail",
+      "unit": "count"
+    }
+  ],
+  "ratchets": [
+    {
+      "metric": "artifact_size.module.anneal_mirwp_v2memory.olean_private_bytes",
+      "legacy_baseline_bytes": 37457632,
+      "current_cap": 37832209,
+      "target_cap": 12582912,
+      "tolerance_pct": 0.0,
+      "auto_tighten": true,
+      "allow_justified_repin": false,
+      "unit": "B"
+    },
+    {
+      "metric": "artifact_size.module.anneal_mirsymexec_symtree.olean_private_bytes",
+      "legacy_baseline_bytes": 14175360,
+      "current_cap": 14317114,
+      "target_cap": 6291456,
+      "tolerance_pct": 0.0,
+      "auto_tighten": true,
+      "allow_justified_repin": false,
+      "unit": "B"
+    },
+    {
+      "metric": "artifact_size.module.anneal_mirsymexec.olean_private_bytes",
+      "legacy_baseline_bytes": 14133232,
+      "current_cap": 14274565,
+      "target_cap": 6291456,
+      "tolerance_pct": 0.0,
+      "auto_tighten": true,
+      "allow_justified_repin": false,
+      "unit": "B"
+    },
+    {
+      "metric": "artifact_size.module.anneal_aipcc_mirtransfer.olean_private_bytes",
+      "legacy_baseline_bytes": 10712792,
+      "current_cap": 10819920,
+      "target_cap": 5242880,
+      "tolerance_pct": 0.0,
+      "auto_tighten": true,
+      "allow_justified_repin": false,
+      "unit": "B"
+    },
+    {
+      "metric": "artifact_size.module.anneal_wlpinvv2.olean_private_bytes",
+      "legacy_baseline_bytes": 17479762,
+      "current_cap": 17654560,
+      "target_cap": 6291456,
+      "tolerance_pct": 0.0,
+      "auto_tighten": true,
+      "allow_justified_repin": false,
+      "optional_until_emitted": true,
+      "unit": "B"
+    },
+    {
+      "metric": "artifact_size.module.anneal_pureexecv2.olean_private_bytes",
+      "legacy_baseline_bytes": 13621002,
+      "current_cap": 13757213,
+      "target_cap": 6291456,
+      "tolerance_pct": 0.0,
+      "auto_tighten": true,
+      "allow_justified_repin": false,
+      "optional_until_emitted": true,
+      "unit": "B"
+    },
+    {
+      "metric": "artifact_size.module.trustedboundary.olean_bytes",
+      "legacy_baseline_bytes": 25678928,
+      "current_cap": 25935718,
+      "target_cap": 20971520,
+      "tolerance_pct": 0.0,
+      "auto_tighten": true,
+      "allow_justified_repin": false,
+      "unit": "B"
+    },
+    {
+      "metric": "artifact_size.inspector.spec_preflight_bytes",
+      "current_cap": 6753628,
+      "target_cap": 5242880,
+      "tolerance_pct": 0.0,
+      "auto_tighten": true,
+      "allow_justified_repin": false,
+      "unit": "B"
+    },
+    {
+      "metric": "artifact_size.inspector.anneal_lean_worker_bin_bytes",
+      "current_cap": 166802591,
+      "target_cap": 134217728,
+      "tolerance_pct": 0.0,
+      "auto_tighten": true,
+      "allow_justified_repin": false,
+      "unit": "B"
+    },
+    {
+      "metric": "artifact_size.inspector.probe_session_bin_bytes",
+      "current_cap": 165213635,
+      "target_cap": 134217728,
+      "tolerance_pct": 0.0,
+      "auto_tighten": true,
+      "allow_justified_repin": false,
+      "unit": "B"
+    },
+    {
+      "metric": "artifact_size.inspector.warm_worker_bin_bytes",
+      "current_cap": 163355986,
+      "target_cap": 134217728,
+      "tolerance_pct": 0.0,
+      "auto_tighten": true,
+      "allow_justified_repin": false,
+      "unit": "B"
+    },
+    {
+      "metric": "artifact_size.bundled_olean.anneal_public_bytes",
+      "current_cap": 16546402,
+      "target_cap": 15728640,
+      "tolerance_pct": 0.0,
+      "auto_tighten": true,
+      "allow_justified_repin": true,
+      "unit": "B"
+    },
+    {
+      "metric": "artifact_size.bundled_toolchain_raw.total_bytes",
+      "current_cap": 218158191,
+      "target_cap": 134217728,
+      "tolerance_pct": 0.0,
+      "auto_tighten": true,
+      "allow_justified_repin": true,
+      "unit": "B"
+    },
+    {
+      "metric": "artifact_size.prefix_ndjson_zst_bytes",
+      "current_cap": 35933199,
+      "target_cap": 26214400,
+      "tolerance_pct": 0.0,
+      "auto_tighten": true,
+      "allow_justified_repin": true,
+      "unit": "B"
+    }
+  ]
+}
