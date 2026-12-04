@@ -53,7 +53,7 @@ a single linear pass over the CFG without fixed-point iteration in the kernel:
 /-! ## 1. Statement-Prefix Stepping Helpers -/
 
 /-- Runs `stepStmtAbs` across a full statement list left-to-right. -/
-@[expose] def stepStmtsAbs (bodyLocals : List MirTy) (env : MirAbsEnv)
+@[expose] noncomputable def stepStmtsAbs (bodyLocals : List MirTy) (env : MirAbsEnv)
     (stmts : List StatementKind) : Option MirAbsEnv :=
   stmts.foldr
     (fun s ih e =>
@@ -157,7 +157,7 @@ private theorem compGetElem?_none_of_len {α : Type} :
 
 /-- Checks every feasible successor edge `(tgt, envT)` of a block against
 `body.basicBlocks` and the certificate invariant map `invs`. -/
-@[expose] def checkEdgesAgainstCert (body : Body) (invs : List (Option
+@[expose] noncomputable def checkEdgesAgainstCert (body : Body) (invs : List (Option
     MirAbsEnv))
     (edges : List (BasicBlockId × MirAbsEnv)) : Bool :=
   edges.foldr
@@ -209,7 +209,7 @@ private theorem checkEdgesAgainstCert_mem {body : Body}
 
 /-- Checks one basic block `bb` under its certificate entry invariant `invOpt`.
 Blocks with `invOpt = none` are dead/unreachable and skipped. -/
-@[expose] def checkBlockCert (body : Body) (retInv : MirAbsSlot)
+@[expose] noncomputable def checkBlockCert (body : Body) (retInv : MirAbsSlot)
     (invs : List (Option MirAbsEnv)) (bb : BasicBlock)
     (invOpt : Option MirAbsEnv) : Bool :=
   match invOpt with
@@ -225,7 +225,7 @@ Blocks with `invOpt = none` are dead/unreachable and skipped. -/
 
 /-- Pointwise check across all `(bb, invOpt)` pairs in `body.basicBlocks` and
 `invs`. -/
-@[expose] def checkAllBlocksCert (body : Body) (retInv : MirAbsSlot)
+@[expose] noncomputable def checkAllBlocksCert (body : Body) (retInv : MirAbsSlot)
     (invs : List (Option MirAbsEnv)) (bbs : List BasicBlock)
     (os : List (Option MirAbsEnv)) : Bool :=
   bbs.foldr
@@ -261,7 +261,7 @@ private theorem checkAllBlocksCert_get {body : Body} {retInv : MirAbsSlot}
 /-- Full-map post-fixpoint certificate checker for `body`, starting from
 `entryEnv` (whose length must match `body.locals.length`) at block `0` and
 certifying guard-free return-value postcondition `retInv`. -/
-@[expose] def checkMirCert (body : Body) (entryEnv : MirAbsEnv) (retInv :
+@[expose] noncomputable def checkMirCert (body : Body) (entryEnv : MirAbsEnv) (retInv :
     MirAbsSlot)
     (invs : List (Option MirAbsEnv)) : Bool :=
   Nat.beq entryEnv.length body.locals.length &&
@@ -496,27 +496,27 @@ theorem checkMirCert_sound {body : Body} {entryEnv : MirAbsEnv}
 /-! ## 3. Single-Pass Bourdoncle Cutpoint Materializer & Verifier -/
 
 /-- Lookup helper for an association list keyed by `BasicBlockId`. -/
-@[expose] def lookupCutpoint? (id : BasicBlockId)
+@[expose] noncomputable def lookupCutpoint? (id : BasicBlockId)
     (cps : List (BasicBlockId × MirAbsEnv)) : Option MirAbsEnv :=
   cps.foldr (fun p ih => if Nat.beq p.1 id then some p.2 else ih) none
 
 /-- True iff `id` is a designated cutpoint in `cutpoints`. -/
-@[expose] def isCutpoint (id : BasicBlockId)
+@[expose] noncomputable def isCutpoint (id : BasicBlockId)
     (cutpoints : List (BasicBlockId × MirAbsEnv)) : Bool :=
   (lookupCutpoint? id cutpoints).isSome
 
 /-- True iff `x` appears in `xs` (`List.foldr` membership check). -/
-@[expose] def natListContains (x : Nat) (xs : List Nat) : Bool :=
+@[expose] noncomputable def natListContains (x : Nat) (xs : List Nat) : Bool :=
   xs.foldr (fun y acc => Nat.beq x y || acc) false
 
 /-- True iff `xs` has no duplicate elements (`List.foldr` nodup check). -/
-@[expose] def natListNodup (xs : List Nat) : Bool :=
+@[expose] noncomputable def natListNodup (xs : List Nat) : Bool :=
   (xs.foldr
     (fun x st => (!natListContains x st.2 && st.1, x :: st.2))
     (true, [])).1
 
 /-- Syntactic successor block IDs of `term` for CFG schedule validation. -/
-@[expose] def syntacticTermTargets : TerminatorKind → List BasicBlockId
+@[expose] noncomputable def syntacticTermTargets : TerminatorKind → List BasicBlockId
   | .goto target => [target]
   | .switchInt _ targets =>
     targets.branches.foldr (fun p acc => p.2 :: acc) [targets.otherwise]
@@ -536,7 +536,7 @@ that `rpoOrder` is a duplicate-free, full-coverage, `0`-headed reverse-postorder
 permutation of `0 .. body.basicBlocks.length - 1` modulo `cutpoints` (every
 syntactic CFG edge `u -> v` whose target `v` is not a designated cutpoint
 advances strictly forward in `rpoOrder`). -/
-@[expose] def validRpoSchedule (body : Body)
+@[expose] noncomputable def validRpoSchedule (body : Body)
     (cutpoints : List (BasicBlockId × MirAbsEnv))
     (rpoOrder : List BasicBlockId) : Bool :=
   let n := body.basicBlocks.length
@@ -571,7 +571,7 @@ advances strictly forward in `rpoOrder`). -/
 /-- Builds the initial per-block invariant table of length `n`, populating block
 `0` with `entryEnv` (unless `0` is overridden by a cutpoint) and every cutpoint
 with its certified invariant. -/
-@[expose] def seedBlockInvs (n : Nat) (entryEnv : MirAbsEnv)
+@[expose] noncomputable def seedBlockInvs (n : Nat) (entryEnv : MirAbsEnv)
     (cutpoints : List (BasicBlockId × MirAbsEnv)) : List (Option MirAbsEnv) :=
   Nat.rec (motive := fun _ => Nat → List (Option MirAbsEnv))
     (fun _ => [])
@@ -585,7 +585,7 @@ with its certified invariant. -/
 
 /-- Propagates one successor edge `(tgt, envT)` into `invs` when `tgt` is not a
 cutpoint (joining with any existing acyclic incoming state). -/
-@[expose] def propagateEdge (cutpoints : List (BasicBlockId × MirAbsEnv))
+@[expose] noncomputable def propagateEdge (cutpoints : List (BasicBlockId × MirAbsEnv))
     (invs : List (Option MirAbsEnv)) (tgt : BasicBlockId)
     (envT : MirAbsEnv) : List (Option MirAbsEnv) :=
   if isCutpoint tgt cutpoints then
@@ -607,7 +607,7 @@ cutpoint (joining with any existing acyclic incoming state). -/
 
 /-- Single linear reverse-postorder pass materializing acyclic block invariants
 from the entry state and Bourdoncle cutpoints. -/
-@[expose] def materializeCutpoints (body : Body) (entryEnv : MirAbsEnv)
+@[expose] noncomputable def materializeCutpoints (body : Body) (entryEnv : MirAbsEnv)
     (cutpoints : List (BasicBlockId × MirAbsEnv))
     (rpoOrder : List BasicBlockId) : List (Option MirAbsEnv) :=
   let init := seedBlockInvs body.basicBlocks.length entryEnv cutpoints
@@ -632,7 +632,7 @@ reverse-postorder permutation modulo `cutpoints` (a schedule-shape check for
 single-pass propagation), materializes acyclic block states along `rpoOrder` in
 one forward pass, and verifies the complete post-fixpoint via `checkMirCert`
 (which carries the full soundness obligation in `verifyMirCutpoints_sound`). -/
-@[expose] def verifyMirCutpoints (body : Body) (entryEnv : MirAbsEnv)
+@[expose] noncomputable def verifyMirCutpoints (body : Body) (entryEnv : MirAbsEnv)
     (retInv : MirAbsSlot) (cutpoints : List (BasicBlockId × MirAbsEnv))
     (rpoOrder : List BasicBlockId) : Bool :=
   validRpoSchedule body cutpoints rpoOrder &&
@@ -1096,7 +1096,7 @@ theorem buildEntryEnv?_sound {body : Body} {env : MirAbsEnv} {args : List Val}
 
 /-- Fuel-bounded DFS postorder helper prepending finished blocks onto `st.2`
 (reverse postorder) while skipping edges into `cutpoints`. -/
-@[expose] def rpoDfsVisit (body : Body)
+@[expose] noncomputable def rpoDfsVisit (body : Body)
     (cutpoints : List (BasicBlockId × MirAbsEnv)) (fuel : Nat) :
     BasicBlockId → List BasicBlockId × List BasicBlockId →
       List BasicBlockId × List BasicBlockId :=
@@ -1126,7 +1126,7 @@ theorem buildEntryEnv?_sound {body : Body} {env : MirAbsEnv} {args : List Val}
 /-- Computes a reverse-postorder schedule of `body.basicBlocks` modulo
 `cutpoints` using fuel-bounded DFS (`0` is visited last so it sits at the head
 whenever no non-cutpoint edge enters `0`). -/
-@[expose] def defaultRpoOrder (body : Body)
+@[expose] noncomputable def defaultRpoOrder (body : Body)
     (cutpoints : List (BasicBlockId × MirAbsEnv) := []) : List BasicBlockId :=
   match body.basicBlocks.length with
   | 0 => []
@@ -1151,7 +1151,7 @@ whenever no non-cutpoint edge enters `0`). -/
 
 /-- Automatic cutpoint certificate verifier: builds `entryEnv` from `body` and
 runs `verifyMirCutpoints`. -/
-@[expose] def autoVerifyCutpoints (body : Body) (retInv : MirAbsSlot)
+@[expose] noncomputable def autoVerifyCutpoints (body : Body) (retInv : MirAbsSlot)
     (cutpoints : List (BasicBlockId × MirAbsEnv))
     (rpoOrder : List BasicBlockId := defaultRpoOrder body cutpoints) :
     Bool :=
@@ -1161,14 +1161,14 @@ runs `verifyMirCutpoints`. -/
 
 /-- Automatic acyclic verifier with an explicit return-value postcondition
 `retInv`. -/
-@[expose] def autoVerifyAcyclicWithRet (body : Body) (retInv : MirAbsSlot)
+@[expose] noncomputable def autoVerifyAcyclicWithRet (body : Body) (retInv : MirAbsSlot)
     (rpoOrder : List BasicBlockId := defaultRpoOrder body []) :
     Bool :=
   autoVerifyCutpoints body retInv [] rpoOrder
 
 /-- Automatic acyclic safety verifier: synthesizes both `entryEnv` and the top
 return invariant from `body.locals` and verifies the body in one pass. -/
-@[expose] def autoVerifyAcyclic (body : Body)
+@[expose] noncomputable def autoVerifyAcyclic (body : Body)
     (rpoOrder : List BasicBlockId := defaultRpoOrder body []) :
     Bool :=
   match autoRetSlot? body with

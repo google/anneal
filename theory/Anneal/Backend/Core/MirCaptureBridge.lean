@@ -56,11 +56,11 @@ through `PureLift.MirBridge` `hSim`:
    `.bitAnd`, `.bitOr`, `.bitXor`, `.shl`, `.shr`, `.not`, plus `.addUnchecked`
    / `.subUnchecked` / `.mulUnchecked` against `CoreOp.addNuw` / `subNuw` /
    `mulNuw` (exact match when non-poison, `.poison` on overflow).
-3. **Direct Computable Lowerer (`lowerMirBodyToCore`):** Lowers straight-line
-   single-block `Trusted.MirAst.Body` functions (`.nop`, `.storageLive`,
-   `.storageDead`, `.assign` of unprojected locals, `.copy`/`.move`/`.constant`,
-   and `.return_`) into `LoweredMirCore` while failing closed on unsupported
-   constructs.
+3. **Direct Kernel-Reducible Lowerer (`lowerMirBodyToCore`):** Lowers
+   straight-line single-block `Trusted.MirAst.Body` functions (`.nop`,
+   `.storageLive`, `.storageDead`, `.assign` of unprojected locals,
+   `.copy`/`.move`/`.constant`, and `.return_`) into `LoweredMirCore` while
+   failing closed on unsupported constructs.
 4. **General Lockstep Simulation & Gate Composition
    (`lowerMirBodyToCore_returns`, `mir_capture_eq_gate`,
    `mir_capture_refines_gate`):** Proves real `Trusted.MirSemantics.evalStep`
@@ -701,7 +701,7 @@ theorem evalUnOp_of_lowerMirUnOp (w : IntWidth) (env envFrz : Nat → Nat)
   | neg => nomatch hLower
   | ptrMetadata => nomatch hLower
 
-/-! ## 3. Direct Computable MIR-to-Core Lowerer -/
+/-! ## 3. Direct Kernel-Reducible MIR-to-Core Lowerer -/
 
 /-- Exact 3-state shadow of `Trusted.MirSemantics.LocalSlot` for scalar locals.
 -/
@@ -817,8 +817,9 @@ theorem mirStmtHasStorageMarker_eq (localId : Nat) (s : StatementKind) :
   | placeMention _ => rfl
   | unsupported => rfl
 
-/-- Computable check for whether `stmts` contains a storage marker for `id`. -/
-@[expose] def stmtsHaveStorageMarker (localId : Nat)
+/-- Kernel-reducible check for whether `stmts` contains a storage marker for
+`id`. -/
+@[expose] noncomputable def stmtsHaveStorageMarker (localId : Nat)
     (stmts : List StatementKind) : Bool :=
   List.foldr (fun s acc => mirStmtHasStorageMarker localId s || acc) false stmts
 
@@ -1009,12 +1010,12 @@ theorem lowerMirStmts_cons (w : IntWidth) (numLocals : Nat)
     exact hNone rest
 
 /-- Check every local type in `locals` is `.int w false` (`List.foldr`). -/
-@[expose] def allLocalsUnsignedInt (w : IntWidth) (locals : List MirTy) : Bool :=
+@[expose] noncomputable def allLocalsUnsignedInt (w : IntWidth) (locals : List MirTy) : Bool :=
   List.foldr (fun ty acc => isUnsignedIntTy w ty && acc) true locals
 
 /-- Initialize `MirLowerState` matching `Trusted.MirSemantics.initLocalsLoop`
 for a single-block body `bb0` (`List.foldl`, `0` `._unsafe_rec`). -/
-@[expose] def initMirLowerState (w : IntWidth) (argCount : Nat)
+@[expose] noncomputable def initMirLowerState (w : IntWidth) (argCount : Nat)
     (stmts : List StatementKind) (locals : List MirTy) :
     Option MirLowerState :=
   (List.foldl
@@ -1036,11 +1037,11 @@ for a single-block body `bb0` (`List.foldl`, `0` `._unsafe_rec`). -/
           (idx + 1, some { st with slotMap := idxTrieSet st.slotMap idx .uninit }))
     (0, some { arena := .leaf, nextId := 0, slotMap := .leaf }) locals).2
 
-/-- Direct computable lowerer from a single-block `Trusted.MirAst.Body`
-to `LoweredMirCore`. Fails closed on external stubs, multi-block/cleanup CFGs,
+/-- Direct kernel-reducible lowerer from a single-block `Trusted.MirAst.Body` to
+`LoweredMirCore`. Fails closed on external stubs, multi-block/cleanup CFGs,
 non-`.return_` terminators, mixed/non-unsigned types, projected places,
 uninitialized reads, and `>= 65535` nodes/locals. -/
-@[expose] def lowerMirBodyToCore (w : IntWidth) (body : Body) :
+@[expose] noncomputable def lowerMirBodyToCore (w : IntWidth) (body : Body) :
     Option LoweredMirCore :=
   match body.isExternal with
   | true => none

@@ -19,8 +19,8 @@ open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp Anneal.LoopInv
 /-!
 # `< ω^ω` Symbolic MIR & Multi-Rank Worklist Canaries (`Anneal.CnfOrd.Canaries`)
 
-End-to-end positive and fail-closed negative canaries for `Anneal.CnfOrd`
-(`0` `noncomputable`, `0` `._unsafe_rec`, `0` `omega`):
+End-to-end positive and fail-closed negative canaries for `Anneal.CnfOrd` (`0`
+`._unsafe_rec`, `0` `omega`):
 
 1. **Symbolic 2-tier resetting MIR CFG (`lexResetProg`, `lexReset_spec`,
    `lexReset_returns`):** Proves `SatisfiesPost` and `PositiveCanaryClaim`
@@ -44,7 +44,7 @@ End-to-end positive and fail-closed negative canaries for `Anneal.CnfOrd`
 abbrev lexU32Ty : MirTy := .int .i32 false
 
 /-- Reads scalar `bits.toNat` of local `idx` in top frame (`0` if absent). -/
-@[expose] def readFrameU32Nat (idx : Nat) (s : State) : Nat :=
+@[expose] noncomputable def readFrameU32Nat (idx : Nat) (s : State) : Nat :=
   match s.frames with
   | [] => 0
   | fr :: _ =>
@@ -57,7 +57,7 @@ abbrev lexU32Ty : MirTy := .int .i32 false
     | _ => 0
 
 /-- Raw `< ω^ω` ranking `ω^1 · _1 + ω^0 · _2` extracted from MIR `State`. -/
-@[expose] def lexResetRawRank (s : State) : CnfOrd :=
+@[expose] noncomputable def lexResetRawRank (s : State) : CnfOrd :=
   [(1, readFrameU32Nat 1 s), (0, readFrameU32Nat 2 s)]
 
 /-- Entry block `bb0`: `_0 = const 0_u32; goto bb1`. -/
@@ -555,7 +555,7 @@ across 3 interior tiers). -/
 @[expose] def tower53210 : List Nat := [5, 3, 2, 1, 0]
 
 /-- Spawn policy stepping down `tower53210` with fanout `2` at each hop. -/
-@[expose] def policyTower53210 : SpawnPolicy := towerLookupNext tower53210 2 0
+@[expose] noncomputable def policyTower53210 : SpawnPolicy := towerLookupNext tower53210 2 0
 
 /-- Initial `WorklistPool` with one rank-`5` root task (`remYields = 1`),
 spawning `1 + 4 + 8 + 16 + 32 = 61` tasks across `62` steps. -/

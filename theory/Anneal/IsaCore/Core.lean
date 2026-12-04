@@ -595,7 +595,7 @@ structure MaskEffect (MaskBits : Type) where
     none
 
 /-- Backward dead-mask collapse across a straight-line instruction list. -/
-@[expose] def backwardMaskCollapse {MaskVal MaskBits : Type}
+@[expose] noncomputable def backwardMaskCollapse {MaskVal MaskBits : Type}
     (alg : MaskAlgebra MaskVal MaskBits)
     (effs : List (MaskEffect MaskBits)) (liveOut : MaskBits) : Option MaskBits :=
   List.foldr

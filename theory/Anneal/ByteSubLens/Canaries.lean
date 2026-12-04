@@ -34,8 +34,8 @@ open Trusted.MirAst Trusted.MirSemantics Anneal.MirTotal
 # End-to-End `&mut Field` MIR Canaries & Fail-Closed Regression Suite
 (`ByteSubLens.Canaries`)
 
-Exercises `ByteSubLens` and `MutSummaryCut` end-to-end (`0` `noncomputable`, `0`
-`._unsafe_rec`) over unmodified `Trusted.MirSemantics`:
+Exercises `ByteSubLens` and `MutSummaryCut` end-to-end (`0` `._unsafe_rec`) over
+unmodified `Trusted.MirSemantics`:
 
 1. **Symbolic `u32` Indirect Load/Store Bridges (`loadIndirect_of_extract4Init`,
    `storeIndirect_u32_eq_byteSubLensPut`):** Connects `ByteSubLens` operations
@@ -116,7 +116,7 @@ private theorem cn_natAdd_assoc (a b c : Nat) : (a + b) + c = a + (b + c) := by
 /-- Unsigned 32-bit MIR scalar type `.int .i32 false`. -/
 @[expose] def u32MirTy : MirTy := .int .i32 false
 
-/-- Computable `u32` scalar `Val` constructor (`0` `noncomputable`). -/
+/-- Computable `u32` scalar `Val` constructor. -/
 @[expose] def mkU32Val (n : Nat) : Val :=
   .scalar ⟨.i32, false, truncateBitsComp .i32 (BitVec.ofNat 128 n)⟩
 
@@ -246,9 +246,9 @@ private theorem decodeUInt_big_4_lt (b3 b2 b1 b0 : UInt8) :
     b0.toBitVec.isLt s3
   exact Nat.ble_eq_true_of_le s4
 
-/-- Encodes `v : Nat` as 4 big-endian initialized `AllocByte`s (`0`
-`noncomputable`, matching `profileTargetEndian = .big`). -/
-@[expose] def encodeU32BeSlice (v : Nat) : List AllocByte :=
+/-- Encodes `v : Nat` as 4 big-endian initialized `AllocByte`s (matching
+`profileTargetEndian = .big`). -/
+@[expose] noncomputable def encodeU32BeSlice (v : Nat) : List AllocByte :=
   List.foldr (fun b acc => AllocByte.init b none :: acc) []
     (encodeUIntComp .big 4 v)
 
@@ -295,8 +295,7 @@ slice, returning `none` if any byte is `.uninit` or length ≠ 4. -/
                   | [] => some (b3, b2, b1, b0)
                   | _ :: _ => none
 
-/-- Extracts a single well-formed unsigned 32-bit `Val` argument (`0`
-`noncomputable`). -/
+/-- Extracts a single well-formed unsigned 32-bit `Val` argument. -/
 @[expose] def extractSingleU32Arg (args : List Val) : Option (BitVec 128) :=
   match args with
   | [] => none
@@ -483,7 +482,7 @@ theorem storeIndirect_u32_eq_byteSubLensPut (subL : ByteSubLens)
 
 /-! ## 2. Symbolic Callee Realizations & `@[irreducible] MutSummaryCut`s -/
 
-/-- Concrete `&mut Field` MIR program (`0` `noncomputable`):
+/-- Concrete `&mut Field` MIR program:
 `*field = (*field).wrapping_add(delta); return *field`. -/
 @[expose] def progMutFieldAddAssignU32 : Program where
   pointerWidthBits := 64
@@ -501,9 +500,8 @@ theorem storeIndirect_u32_eq_byteSubLensPut (subL : ByteSubLens)
     }]
   }]
 
-/-- Computable `MutFieldCallSummary` for `progMutFieldAddAssignU32` (`0`
-`noncomputable`). -/
-@[expose] def fieldAddAssignSummary : MutFieldCallSummary where
+/-- Kernel-reducible `MutFieldCallSummary` for `progMutFieldAddAssignU32`. -/
+@[expose] noncomputable def fieldAddAssignSummary : MutFieldCallSummary where
   retTy := u32MirTy
   fieldSize := 4
   alignLog2 := 2
@@ -645,7 +643,7 @@ theorem seal_addAssignU32_summaryCut :
     MutSummaryCut progMutFieldAddAssignU32 3 fieldAddAssignSummary :=
   seal_mutSummaryCut progMutFieldAddAssignU32_realizes_summary
 
-/-- Multi-block branching `&mut slots[i]` MIR program (`0` `noncomputable`):
+/-- Multi-block branching `&mut slots[i]` MIR program:
 `if *slot == 0u32 { *slot = cap; return 1u32 } else { return 0u32 }`. -/
 @[expose] def progMutSlotMintIfEmptyU32 : Program where
   pointerWidthBits := 64
@@ -675,9 +673,8 @@ theorem seal_addAssignU32_summaryCut :
     ]
   }]
 
-/-- Computable `MutFieldCallSummary` for `progMutSlotMintIfEmptyU32` (`0`
-`noncomputable`). -/
-@[expose] def slotMintIfEmptySummary : MutFieldCallSummary where
+/-- Kernel-reducible `MutFieldCallSummary` for `progMutSlotMintIfEmptyU32`. -/
+@[expose] noncomputable def slotMintIfEmptySummary : MutFieldCallSummary where
   retTy := u32MirTy
   fieldSize := 4
   alignLog2 := 2
@@ -873,11 +870,11 @@ theorem seal_slotMintIfEmptyU32_summaryCut :
 
 /-! ## 3. 5-Call Multi-Slot CNode Chain (`O(N)` `rfl`, Zero Callee Unfolding) -/
 
-/-- Concrete two-allocation `MemoryState` (`0` `noncomputable`):
+/-- Concrete two-allocation `MemoryState`:
 - `allocId = 1` (`.shared`, 4 bytes): external read-only config `0xCAFEBABE`;
 - `allocId = 2` (`.mut`, 24 bytes): CNode header + 4 capability slots
   `[epoch = 10, activeCount = 0, slots = [0, 77, 0, 99]]`. -/
-@[expose] def cnode24Mem0 : MemoryState :=
+@[expose] noncomputable def cnode24Mem0 : MemoryState :=
   { nextAllocId := 3
     allocations := [
       { allocId := 1
@@ -901,7 +898,7 @@ theorem seal_slotMintIfEmptyU32_summaryCut :
 /-- Expected post-chain `MemoryState` after minting `501` into `slots[0]`,
 attempting `602` on occupied `slots[1]`, minting `703` into `slots[2]`, and
 accumulating `activeCount = 2`. -/
-@[expose] def cnode24MemExpected : MemoryState :=
+@[expose] noncomputable def cnode24MemExpected : MemoryState :=
   { nextAllocId := 3
     allocations := [
       { allocId := 1
@@ -933,7 +930,7 @@ accumulating `activeCount = 2`. -/
 
 /-- 5-call sequence mixing `progMutSlotMintIfEmptyU32` and
 `progMutFieldAddAssignU32` across `slots[0..2]` and `activeCount`. -/
-@[expose] def cnodeSummaryChainSpecs : List (Program × Nat × SummaryCallSite) :=
+@[expose] noncomputable def cnodeSummaryChainSpecs : List (Program × Nat × SummaryCallSite) :=
   [ (progMutSlotMintIfEmptyU32, 5,
       ⟨slotMintIfEmptySummary, cnodeSlotLens 0, [mkU32Val 501]⟩),
     (progMutFieldAddAssignU32, 3,
@@ -1025,7 +1022,7 @@ theorem overlappingByteLensRefutesFrame :
   have hBool : false = true := congrArg sliceHeadByteIsZero hEq
   exact Bool.noConfusion hBool
 
-@[expose] def deadAllocMem : MemoryState :=
+@[expose] noncomputable def deadAllocMem : MemoryState :=
   { nextAllocId := 2
     allocations := [{
       allocId := 1

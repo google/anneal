@@ -48,7 +48,7 @@ architecture to arbitrary-width `CoreOp` expressions over four-point
    children.
 3. **Open Extensible Rule Packs (`OpenRuleSpec` / `OpenRulePack`):** Unifies
    bidirectional (`RelKind.eqExact`) and directional (`RelKind.refines`) rules
-   behind a pure computable `specs : List (OpenRuleSpec W)` separate from
+   behind a pure kernel-reducible `specs : List (OpenRuleSpec W)` separate from
    `Prop` soundness proofs so `BoolCertCut.seal` reduces without proof-term
    overhead.
 4. **Log-Depth Checker (`verifyOpenDagGoal`) & `TreeCert` Bridge:** Reuses
@@ -1006,7 +1006,7 @@ structure CoreCandidateFact where
   fact : CoreFact
 
 /-- Filter `CoreCandidateFact`s keeping only `TrustTier.proven`. -/
-@[expose] def extractCoreProvenFacts (cs : List CoreCandidateFact) :
+@[expose] noncomputable def extractCoreProvenFacts (cs : List CoreCandidateFact) :
     List CoreFact :=
   List.foldr
     (fun c acc =>
@@ -1029,16 +1029,16 @@ structure CoreCandidateFact where
   | .subNoUnderflow lid rid => Nat.blt lid bound && Nat.blt rid bound
   | .mulNoOverflow _ lid rid => Nat.blt lid bound && Nat.blt rid bound
 
-@[expose] def checkAllCoreFactsBounded (bound : Nat) (cs : List CoreFact) :
+@[expose] noncomputable def checkAllCoreFactsBounded (bound : Nat) (cs : List CoreFact) :
     Bool :=
   List.foldr (fun f acc => checkCoreFactBounded bound f && acc) true cs
 
-@[expose] def buildCoreCtxTrieAux (cs0 : List CoreFact) (idx0 : Nat)
+@[expose] noncomputable def buildCoreCtxTrieAux (cs0 : List CoreFact) (idx0 : Nat)
     (t0 : IdxTrie CoreFact) : IdxTrie CoreFact :=
   List.foldr (fun f ih idx t => ih (idx + 1) (idxTrieSet t idx f))
     (fun _ t => t) cs0 idx0 t0
 
-@[expose] def buildCoreCtxTrie (cs : List CoreFact) : IdxTrie CoreFact :=
+@[expose] noncomputable def buildCoreCtxTrie (cs : List CoreFact) : IdxTrie CoreFact :=
   buildCoreCtxTrieAux cs 0 .leaf
 
 theorem coreFactHolds_agree (env : Nat → Nat) (a1 a2 : IdxTrie CoreNode)
@@ -1383,7 +1383,7 @@ structure OpenRulePack (W : Type) where
   sound := openSpecsSound_append p1.sound p2.sound
 
 /-- Look up and run `ruleId` in `specs` (`List.foldr`, `0` `._unsafe_rec`). -/
-@[expose] def checkOpenRuleById {W : Type}
+@[expose] noncomputable def checkOpenRuleById {W : Type}
     (specs : List (OpenRuleSpec W)) (arena : IdxTrie CoreNode)
     (ctx : IdxTrie CoreFact) (safe : IdxTrie Nat)
     (ruleId lhs rhs : Nat) (w : W) : Option RelKind :=
@@ -2640,7 +2640,7 @@ inductive OpenStep (W : Type) where
   SafeTrieHolds env arena st.safe ∧
   (∀ cl, st.lastOpt = some cl → OpenClaimHolds env arena cl)
 
-@[expose] def checkOpenStep {W : Type} (specs : List (OpenRuleSpec W))
+@[expose] noncomputable def checkOpenStep {W : Type} (specs : List (OpenRuleSpec W))
     (arena : IdxTrie CoreNode) (ctx : IdxTrie CoreFact)
     (st : OpenCheckState) (slot : Nat) (step : OpenStep W) :
     Option OpenCheckState :=
@@ -2769,7 +2769,7 @@ inductive OpenStep (W : Type) where
 
 /-- Verify a balanced `BinSeq (Nat × OpenStep W)` certificate against `specs`,
 `arena`, and `ctx` in `O(log S)` stack depth. -/
-@[expose] def verifyOpenDagGoal {W : Type} (specs : List (OpenRuleSpec W))
+@[expose] noncomputable def verifyOpenDagGoal {W : Type} (specs : List (OpenRuleSpec W))
     (arena : IdxTrie CoreNode) (ctx : IdxTrie CoreFact)
     (steps : BinSeq (Nat × OpenStep W))
     (lhsId rhsId : Nat) (reqRel : RelKind) : Bool :=

@@ -49,7 +49,7 @@ open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp Anneal.MirTotal
 # Positive and Negative End-to-End Canaries (`Core.Canaries`)
 
 Exercises `Core.BlockTree`, `Core.SepPCM`, and `Core.StageCut` (`0`
-`noncomputable`, `0` `._unsafe_rec`) on concrete `Trusted.MirAst.Body` programs:
+`._unsafe_rec`) on concrete `Trusted.MirAst.Body` programs:
 
 1. **8-Stage (`256`-Path, `26`-Block) Overflowing/Unchecked/Cast Diamond
    (`bodyOverflowCastJoin8`):** Verifies `SatisfiesPost` and `¬ Diverges` across
@@ -101,7 +101,7 @@ Exercises `Core.BlockTree`, `Core.SepPCM`, and `Core.StageCut` (`0`
    `.char` ops, unary/cast rejections, and signed `.div` `Body` faults.
 -/
 
-/-! ## Computable Scalar / Tuple Helpers (`0` `noncomputable`) -/
+/-! ## Kernel-Reducible Scalar / Tuple Helpers -/
 
 /-- `u8` MIR type. -/
 @[expose] def coreU8Ty : MirTy := .int .i8 false
@@ -517,7 +517,7 @@ unchecked arithmetic with narrowing and widening integer casts. -/
       [join8ExitBlock] }
 
 /-- Balanced depth-`5` `BlockTree` built once outside the step loop. -/
-@[expose] def btOverflowCastJoin8 : BlockTree BasicBlock :=
+@[expose] noncomputable def btOverflowCastJoin8 : BlockTree BasicBlock :=
   BlockTree.ofList bodyOverflowCastJoin8.basicBlocks
 
 /-- Validity witness for `btOverflowCastJoin8`. -/
@@ -1757,7 +1757,7 @@ cleanup spine (`bb6 -> bb7 -> bb8 -> bb9 -> bb10`). -/
     ] }
 
 /-- Balanced `BlockTree` for `bodyCleanupChain4`. -/
-@[expose] def btCleanupChain4 : BlockTree BasicBlock :=
+@[expose] noncomputable def btCleanupChain4 : BlockTree BasicBlock :=
   BlockTree.ofList bodyCleanupChain4.basicBlocks
 
 /-- Functional specification of `bodyCleanupChain4`. -/
@@ -3608,7 +3608,7 @@ theorem canary_bitValidity_transmutes (endian : TargetEndian) :
 /-- Unpadded 8-byte struct model `(u32, u16, u16)` under `endian`: satisfies
 `IsInitCodec`, `NoProvCodec`, `IsSurjectiveInitDecoder`, and `HasZeroValid`.
 -/
-@[expose] def unpaddedTripleCodec (endian : TargetEndian) :
+@[expose] noncomputable def unpaddedTripleCodec (endian : TargetEndian) :
     FixedByteCodec (BitVec 32 × (BitVec 16 × BitVec 16)) 8 :=
   FixedByteCodec.prod (u32Codec endian)
     (FixedByteCodec.prod (u16Codec endian) (u16Codec endian))
@@ -3616,7 +3616,7 @@ theorem canary_bitValidity_transmutes (endian : TargetEndian) :
 /-- Padded 8-byte struct model `(u32, u8, 3-byte .uninit pad)` under `endian`:
 satisfies `HasZeroValid` and `IsSurjectiveInitDecoder`, yet refutes
 `IsInitCodec`. -/
-@[expose] def paddedPairCodec (endian : TargetEndian) :
+@[expose] noncomputable def paddedPairCodec (endian : TargetEndian) :
     FixedByteCodec (BitVec 32 × BitVec 8) 8 :=
   FixedByteCodec.padRight
     (FixedByteCodec.prod (u32Codec endian) (u8Codec endian)) 3
@@ -4007,7 +4007,7 @@ theorem canary_ptr_lifecycle_and_shared_vs_mut :
     hUnalign2, hChk2, hRefShared, hRdDirect⟩,
     ⟨hRoHolds, rfl, rfl, rfl⟩⟩
 
-@[expose] def ptPairU16Codec : FixedByteCodec (BitVec 16 × BitVec 16) 4 :=
+@[expose] noncomputable def ptPairU16Codec : FixedByteCodec (BitVec 16 × BitVec 16) 4 :=
   FixedByteCodec.prod (u16Codec .little) (u16Codec .little)
 
 /-- `bool -> u8` shared-transmute inclusion: `bool` is unpadded `IntoBytes`
@@ -4238,9 +4238,9 @@ theorem canary_ptr_cast_compat_boundaries :
         (validityIncl_refl _ _)⟩,
     hSpan, hNoHolds, ⟨rfl, rfl, rfl⟩⟩
 
-abbrev ptPadU16Codec := FixedByteCodec.padRight (u16Codec .little) 2
+noncomputable abbrev ptPadU16Codec := FixedByteCodec.padRight (u16Codec .little) 2
 
-abbrev ptArrU8x4Codec := FixedByteCodec.array 4 (u8Codec .little)
+noncomputable abbrev ptArrU8x4Codec := FixedByteCodec.array 4 (u8Codec .little)
 
 abbrev ptCanaryAllocMis1 : Allocation :=
   { allocId := 0, alignLog2 := 2, mutability := .mut,

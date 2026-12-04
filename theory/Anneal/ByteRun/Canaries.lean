@@ -22,7 +22,7 @@ open Trusted.MirAst Trusted.MirSemantics Anneal.MirTotal Anneal.MirWp
 
 End-to-end positive, untyped stale-padding preservation, `MirWp` padding-fault
 adequacy, and fail-closed negative canaries for `Anneal.ByteRun` (`0`
-`noncomputable`, `0` `._unsafe_rec`, `0` `omega`):
+`._unsafe_rec`, `0` `omega`):
 
 1. **12-byte padded `#[repr(C)]` & provenance-mixed aggregate copies
    (`paddedU8U32U8Runs`, `paddedProvMix12Runs`, `canary_padded_struct_copy`):**
@@ -61,7 +61,7 @@ adequacy, and fail-closed negative canaries for `Anneal.ByteRun` (`0`
 
 /-- Sample `MemoryState` with `paddedU8U32U8Runs` at `[0..12)` and mutable
 destination `[12..24)`. -/
-@[expose] def samplePaddedU8U32U8Mem0 : MemoryState :=
+@[expose] noncomputable def samplePaddedU8U32U8Mem0 : MemoryState :=
   let srcBytes :=
     flattenByteRuns (paddedU8U32U8Runs 0x11 0x22 0x33 0x44 0x55 0x66)
   let dstPreBytes := List.replicate 12 (AllocByte.init 0xFF (some 99))
@@ -77,7 +77,7 @@ destination `[12..24)`. -/
 
 /-- Sample `MemoryState` with `paddedProvMix12Runs` at `[0..12)` and mutable
 destination `[12..24)`. -/
-@[expose] def samplePaddedProvMixMem0 : MemoryState :=
+@[expose] noncomputable def samplePaddedProvMixMem0 : MemoryState :=
   let srcBytes :=
     flattenByteRuns (paddedProvMix12Runs 0x11 7 0xA0 0xA1 0xA2 0xA3 0x66)
   let dstPreBytes := List.replicate 12 (AllocByte.init 0xEE none)
@@ -131,7 +131,7 @@ theorem canary_padded_struct_copy :
    ⟨_, rfl, rfl, rfl, rfl⟩⟩
 
 /-- Sample `MemoryState` for 3-element `[PaddedProvMix12; 3]` `Repeat` copy. -/
-@[expose] def sampleRepeatPaddedMem0 : MemoryState :=
+@[expose] noncomputable def sampleRepeatPaddedMem0 : MemoryState :=
   let srcElem :=
     flattenByteRuns (paddedProvMix12Runs 0x3A 42 0xB0 0xB1 0xB2 0xB3 0x7F)
   let dstBuf := List.replicate 36 (AllocByte.init 0xCC none)

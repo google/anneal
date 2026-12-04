@@ -30,7 +30,7 @@ open Trusted.MirAst Trusted.MirSemantics
 /-!
 # Tagged `u32` `SpatialCodec` Instantiation (`ValByteCodec`)
 
-Instantiates `SpatialCodec Val` (`u32TaggedByteCodec`) over computable
+Instantiates `SpatialCodec Val` (`u32TaggedByteCodec`) over kernel-reducible
 `MirSemantics` byte codecs with a constructive `LawfulCodec` proof and a framed
 `freezeToSpatialInState` / `mutateSpatialInState` / `reabsorbFromSpatialInState`
 `SpatialTriple` lifecycle.
@@ -71,7 +71,7 @@ other `Val` inputs with a 2-cell `[.rawByte 1, .init v]` tag. -/
 
 /-- Decodes four `.rawByte` cells back into a `u32` scalar or unwraps a
 non-`u32` 2-cell tagged representation, rejecting non-canonical encodings. -/
-@[expose] def u32TaggedDecode (cells : List (CellVal Val)) : Option Val :=
+@[expose] noncomputable def u32TaggedDecode (cells : List (CellVal Val)) : Option Val :=
   match cells with
   | [c0, c1] =>
     match c0 with
@@ -168,7 +168,7 @@ theorem u32TaggedDecode_u32TaggedEncode (v : Val) :
 
 /-- Total `SpatialCodec Val` mapping `u32` scalars to four target-endian
 `.rawByte` cells. -/
-@[expose] def u32TaggedByteCodec : SpatialCodec Val where
+@[expose] noncomputable def u32TaggedByteCodec : SpatialCodec Val where
   codecId := 32
   encode := u32TaggedEncode
   decode := u32TaggedDecode

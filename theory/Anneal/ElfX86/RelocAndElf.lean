@@ -745,7 +745,7 @@ section index (`some none` if absent, `some (some (idx, s))` if unique, `none`
 if duplicate `SHT_SYMTAB` exists). -/
 @[expose] def findUniqueSymtabWithIdx? (secs : List Elf64SectionHdr) :
     Option (Option (Nat × Elf64SectionHdr)) :=
-  match List.foldr
+  match Anneal.InitLemmas.listFoldrComp
     (fun sec acc =>
       match acc with
       | none => none
@@ -804,7 +804,7 @@ out-of-range or reserved `shInfo`, or does not link (`shLink`) to the unique
   match findUniqueSymtabWithIdx? secs with
   | none => none
   | some symOpt =>
-    match List.foldr
+    match Anneal.InitLemmas.listFoldrComp
       (fun sec acc =>
         match acc with
         | none => none
@@ -834,7 +834,7 @@ out-of-range or reserved `shInfo`, or does not link (`shLink`) to the unique
 @[expose] def collectAllRelas
     (relaSecs : List (Nat × Elf64SectionHdr × List Elf64Rela)) :
     List Elf64Rela :=
-  List.foldr (fun entry acc => entry.2.2 ++ acc) [] relaSecs
+  Anneal.InitLemmas.listFoldrComp (fun entry acc => entry.2.2 ++ acc) [] relaSecs
 
 /-- True iff `sec` is an all-zero `SHT_NULL` section header. -/
 @[expose] def sectionHdrIsNull (sec : Elf64SectionHdr) : Bool :=
@@ -939,7 +939,7 @@ from hiding an `R_X86_64_32S` or other relocation from the 1-to-1 check). -/
     (relaSecs : List (Nat × Elf64SectionHdr × List Elf64Rela))
     (targetSecIdx : Nat) :
     Option (Option (Elf64SectionHdr × List Elf64Rela)) :=
-  List.foldr
+  Anneal.InitLemmas.listFoldrComp
     (fun entry acc =>
       match acc with
       | none => none
@@ -1160,7 +1160,7 @@ outside `execRelaWriteFootprint?` or overlaps the 4-byte `PC32` field
 footprints). -/
 @[expose] def otherRelaOverlapsPc32 (relas : List Elf64Rela)
     (relaIdx targetOff : Nat) : Bool :=
-  (List.foldr
+  (Anneal.InitLemmas.listFoldrComp
     (fun (r : Elf64Rela) (acc : Nat × Bool) =>
       let idx := acc.1
       let ov :=
@@ -1296,7 +1296,7 @@ that is itself targeted by an `SHT_RELA` section. -/
                !Nat.beq relaSec.shInfo textSecIdx ||
                sectionHasGroup relaSec then none
             else
-              List.foldr
+              Anneal.InitLemmas.listFoldrComp
                 (fun r acc =>
                   match acc with
                   | none => none
@@ -1356,7 +1356,7 @@ non-executable `textSecIdx`, or `funcOff + funcSize > textSec.shSize`). -/
 `r.rOffset == targetOff`. -/
 @[expose] def findRelaIdxByOffset? (relas : List Elf64Rela)
     (targetOff : Nat) : Option Nat :=
-  (List.foldr
+  (Anneal.InitLemmas.listFoldrComp
     (fun (r : Elf64Rela) (acc : Nat × Option Nat) =>
       let idx := acc.1
       if Nat.beq r.rOffset targetOff then (idx - 1, some idx)
@@ -1538,7 +1538,7 @@ private theorem relocListAllMem {α : Type} (p : α → Bool) :
   induction xs with
   | nil => nomatch hMem
   | cons y ys ih =>
-    dsimp only [listAll, List.foldr] at hAll
+    dsimp only [listAll, Anneal.InitLemmas.listFoldrComp] at hAll
     cases hMem with
     | head _ => exact relocBandLeft hAll
     | tail _ htl => exact ih (relocBandRight hAll) htl
@@ -1653,7 +1653,7 @@ private theorem collectAllRelas_mem
   induction relaSecs with
   | nil => nomatch hEntry
   | cons hd tl ih =>
-    dsimp only [collectAllRelas, List.foldr]
+    dsimp only [collectAllRelas, Anneal.InitLemmas.listFoldrComp]
     cases hEntry with
     | head _ => exact relocListMemAppendLeft entry.2.2 (collectAllRelas tl) hR
     | tail _ htl =>
@@ -1665,11 +1665,13 @@ private theorem relocListFindMem {α : Type} (p : α → Bool) :
   induction xs with
   | nil =>
     intro x h
-    dsimp only [listFind?, List.foldr] at h
+    dsimp only [listFind?, Anneal.InitLemmas.listFoldrComp] at h
     nomatch h
   | cons y ys ih =>
     intro x h
-    dsimp only [listFind?, List.foldr] at h
+    dsimp only [listFind?] at h
+    rw [Anneal.InitLemmas.listFoldrComp_eq_foldr] at h
+    dsimp only [List.foldr] at h
     cases hp : p y with
     | true =>
       rw [relocIteTrue hp] at h
@@ -1678,6 +1680,7 @@ private theorem relocListFindMem {α : Type} (p : α → Bool) :
       exact List.Mem.head ys
     | false =>
       rw [relocIteFalse hp] at h
+      rw [← Anneal.InitLemmas.listFoldrComp_eq_foldr] at h
       exact List.Mem.tail y (ih x h)
 
 /-- Raw-object binding theorem (`[propext]` only): whenever
@@ -1815,8 +1818,10 @@ private theorem relocListAllImp {α : Type} (p q : α → Bool)
   | nil => intro _; rfl
   | cons a tl ih =>
     intro h
-    dsimp only [listAll, List.foldr] at h
-    dsimp only [listAll, List.foldr]
+    dsimp only [listAll] at h
+    rw [Anneal.InitLemmas.listFoldrComp_cons] at h
+    dsimp only [listAll]
+    rw [Anneal.InitLemmas.listFoldrComp_cons]
     have hTl : listAll q tl = true := ih (relocBandRight h)
     dsimp only [listAll] at hTl
     rw [hImp a (relocBandLeft h), hTl]
@@ -1971,7 +1976,8 @@ theorem findUniqueRelaForTarget?_unique
     nomatch hMem
   | cons hd tl ih =>
     intro found h entry hMem hInfo
-    dsimp only [findUniqueRelaForTarget?, List.foldr] at h
+    dsimp only [findUniqueRelaForTarget?] at h
+    rw [Anneal.InitLemmas.listFoldrComp_cons] at h
     cases hTl : findUniqueRelaForTarget? tl targetSecIdx with
     | none =>
       dsimp only [findUniqueRelaForTarget?] at hTl
@@ -2611,7 +2617,7 @@ theorem extractFuncPcRelRelocs?_resolves_overlapping (bs : List UInt8)
                   have hTySec := relocNatEqOfBeq relaSec.shType shtRela
                     (relocBoolTrueOfNotFalse hHdrOk.1)
                   have hFold : ∀ (rs : List Elf64Rela) (res : List PcRelReloc),
-                      List.foldr
+                      Anneal.InitLemmas.listFoldrComp
                         (fun r acc =>
                           match acc with
                           | none => none
@@ -2671,9 +2677,9 @@ theorem extractFuncPcRelRelocs?_resolves_overlapping (bs : List UInt8)
                       nomatch hMem
                     | cons hd tl ih =>
                       intro res hF r hMem hNotDisj
-                      dsimp only [List.foldr] at hF
+                      rw [Anneal.InitLemmas.listFoldrComp_cons] at hF
                       revert hF
-                      cases hTl : List.foldr
+                      cases hTl : Anneal.InitLemmas.listFoldrComp
                           (fun r acc =>
                             match acc with
                             | none => none

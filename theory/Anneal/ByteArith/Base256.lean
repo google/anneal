@@ -207,7 +207,7 @@ theorem bytesValid_reverse {bs : List Nat} (hv : BytesValid bs) :
       HMod.hMod n 256 :: toLeBytesNat k (HDiv.hDiv n 256) := rfl
 
 /-- Decode a little-endian byte list as `Σ bs[i] * 256^i` via `List.foldr`. -/
-@[expose] def fromLeBytesNat (bs : List Nat) : Nat :=
+@[expose] noncomputable def fromLeBytesNat (bs : List Nat) : Nat :=
   bs.foldr (fun b acc => b + 256 * acc) 0
 
 @[simp] theorem fromLeBytesNat_nil : fromLeBytesNat [] = 0 := rfl
@@ -220,11 +220,11 @@ theorem bytesValid_reverse {bs : List Nat} (hv : BytesValid bs) :
   (toLeBytesNat k n).reverse
 
 /-- Decode a big-endian byte list into a natural number. -/
-@[expose] def fromBeBytesNat (bs : List Nat) : Nat :=
+@[expose] noncomputable def fromBeBytesNat (bs : List Nat) : Nat :=
   fromLeBytesNat bs.reverse
 
 /-- Byte-swap the low `k` bytes of `n` (`swap_bytes`). -/
-@[expose] def swapBytesNat (k n : Nat) : Nat :=
+@[expose] noncomputable def swapBytesNat (k n : Nat) : Nat :=
   fromBeBytesNat (toLeBytesNat k n)
 
 /- Fixed-width `u16`/`u32`/`u64`/`u128` base-256 encoders and byte-swappers. -/
@@ -236,10 +236,10 @@ abbrev u16ToBeBytesNat (n : Nat) : List Nat := toBeBytesNat 2 n
 abbrev u32ToBeBytesNat (n : Nat) : List Nat := toBeBytesNat 4 n
 abbrev u64ToBeBytesNat (n : Nat) : List Nat := toBeBytesNat 8 n
 abbrev u128ToBeBytesNat (n : Nat) : List Nat := toBeBytesNat 16 n
-abbrev u16SwapBytesNat (n : Nat) : Nat := swapBytesNat 2 n
-abbrev u32SwapBytesNat (n : Nat) : Nat := swapBytesNat 4 n
-abbrev u64SwapBytesNat (n : Nat) : Nat := swapBytesNat 8 n
-abbrev u128SwapBytesNat (n : Nat) : Nat := swapBytesNat 16 n
+noncomputable abbrev u16SwapBytesNat (n : Nat) : Nat := swapBytesNat 2 n
+noncomputable abbrev u32SwapBytesNat (n : Nat) : Nat := swapBytesNat 4 n
+noncomputable abbrev u64SwapBytesNat (n : Nat) : Nat := swapBytesNat 8 n
+noncomputable abbrev u128SwapBytesNat (n : Nat) : Nat := swapBytesNat 16 n
 
 /-! ## Part 2: Length, Validity, Range Bounds, & Round-Trips -/
 

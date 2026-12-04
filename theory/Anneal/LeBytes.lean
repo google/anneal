@@ -216,7 +216,7 @@ private theorem list_append_inj_of_length_eq {α : Type} :
 /-- Decode a list of little-endian bytes into a natural number. Using
 `List.foldr` avoids compiler `_unsafe_rec` auxiliaries while remaining
 `rfl`-reducible on `[]` and `b :: rest`. -/
-@[expose] def fromLeBytes (bs : List (BitVec 8)) : Nat :=
+@[expose] noncomputable def fromLeBytes (bs : List (BitVec 8)) : Nat :=
   bs.foldr (fun b acc => b.toNat + 256 * acc) 0
 
 /-- Base equation of `fromLeBytes` on the empty byte list. -/
@@ -229,7 +229,7 @@ private theorem list_append_inj_of_length_eq {α : Type} :
 
 /-- Decode a list of little-endian bytes into a bitvector of width
 `bs.length * 8`. -/
-@[expose] def fromLeBytesBv (bs : List (BitVec 8)) : BitVec (bs.length * 8) :=
+@[expose] noncomputable def fromLeBytesBv (bs : List (BitVec 8)) : BitVec (bs.length * 8) :=
   BitVec.ofNat (bs.length * 8) (fromLeBytes bs)
 
 /-- Encode an `(n * 8)`-bit bitvector into `n` big-endian bytes. -/
@@ -237,7 +237,7 @@ private theorem list_append_inj_of_length_eq {α : Type} :
   (toLeBytes n x).reverse
 
 /-- Decode a list of big-endian bytes into a natural number. -/
-@[expose] def fromBeBytes (bs : List (BitVec 8)) : Nat :=
+@[expose] noncomputable def fromBeBytes (bs : List (BitVec 8)) : Nat :=
   fromLeBytes bs.reverse
 
 /-- Encode a 16-bit bitvector into 2 little-endian bytes. -/
@@ -257,19 +257,19 @@ abbrev u128ToLeBytes (x : BitVec 128) : List (BitVec 8) :=
   toLeBytes 16 x
 
 /-- Decode little-endian bytes into a 16-bit bitvector (modulo `2^16`). -/
-abbrev u16FromLeBytes (bs : List (BitVec 8)) : BitVec 16 :=
+noncomputable abbrev u16FromLeBytes (bs : List (BitVec 8)) : BitVec 16 :=
   BitVec.ofNat 16 (fromLeBytes bs)
 
 /-- Decode little-endian bytes into a 32-bit bitvector (modulo `2^32`). -/
-abbrev u32FromLeBytes (bs : List (BitVec 8)) : BitVec 32 :=
+noncomputable abbrev u32FromLeBytes (bs : List (BitVec 8)) : BitVec 32 :=
   BitVec.ofNat 32 (fromLeBytes bs)
 
 /-- Decode little-endian bytes into a 64-bit bitvector (modulo `2^64`). -/
-abbrev u64FromLeBytes (bs : List (BitVec 8)) : BitVec 64 :=
+noncomputable abbrev u64FromLeBytes (bs : List (BitVec 8)) : BitVec 64 :=
   BitVec.ofNat 64 (fromLeBytes bs)
 
 /-- Decode little-endian bytes into a 128-bit bitvector (modulo `2^128`). -/
-abbrev u128FromLeBytes (bs : List (BitVec 8)) : BitVec 128 :=
+noncomputable abbrev u128FromLeBytes (bs : List (BitVec 8)) : BitVec 128 :=
   BitVec.ofNat 128 (fromLeBytes bs)
 
 /-! ## Part 2: Length and Range Bounds -/

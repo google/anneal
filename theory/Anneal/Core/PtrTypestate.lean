@@ -1094,7 +1094,7 @@ private theorem pt_readBytesComp_ok {m : MemoryState}
   unfold readBytesComp
   rw [pt_nat_ble_zero_false_of_pos hPos, hFindComp]
   dsimp only [pt_ite_false_true]
-  rw [hG]
+  rw [hG, Anneal.InitLemmas.listTake_eq_take]
   rfl
 
 private theorem pt_writeBytesComp_ok {m : MemoryState}
@@ -1122,7 +1122,7 @@ private theorem pt_writeBytesComp_ok {m : MemoryState}
   unfold writeBytesComp
   rw [pt_nat_ble_zero_false_of_pos hPos, hFindComp]
   dsimp only [pt_ite_false_true]
-  rw [hG, pt_ite_false rfl, hMut]
+  rw [hG, pt_ite_false rfl, hMut, Anneal.InitLemmas.listTake_eq_take]
 
 private theorem pt_mutability_eq_shared_of_not_isMut {m : Mutability}
     (h : mutabilityIsMut m = false) : m = .shared := by
@@ -1161,7 +1161,7 @@ theorem ptrHolds_frame_writeBytes {α : Type} {n : Nat}
       rw [pt_ite_true hGuard] at hWrite
       nomatch hWrite
     | false =>
-      rw [pt_ite_false hGuard] at hWrite
+      rw [pt_ite_false hGuard, Anneal.InitLemmas.listTake_eq_take] at hWrite
       cases hMutB : mutabilityIsMut aW.mutability with
       | false =>
         have hSh : aW.mutability = .shared :=

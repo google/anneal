@@ -23,7 +23,7 @@ Formalizes the bit-level codec layer and dual-context stateful transcoding
 optics above `Anneal.MediaBits.Rbsp`:
 
 1. **MSB-First Fixed-Width `readBits` / `writeBits` & Byte-Bit Packing (`0`
-   `._unsafe_rec`, `0` `noncomputable`):**
+   `._unsafe_rec`):**
    - `pow2Nat n`: `@Nat.rec` power-of-two helper (`pow2Nat_pos`).
    - `readBits n bs` / `writeBits n v`: division-free MSB-first `n`-bit
      reader/writer satisfying `writeBits_len`, `readBits_writeBits` (`PutGet`
@@ -50,10 +50,9 @@ optics above `Anneal.MediaBits.Rbsp`:
      `dualContext_transcodeStream_sound` proving invariant preservation and
      downstream parseability across arbitrary packet streams.
 
-All definitions use `@Nat.rec` or `List.foldr` (`0` `._unsafe_rec`, `0`
-`noncomputable`, `0` `omega`, `0` `decide`) and every declaration compiles
-using at most `[propext]` (`0` `Classical.choice`, `0` `Quot.sound`).
--/
+All definitions use `@Nat.rec` or `List.foldr` (`0` `._unsafe_rec`, `0` `omega`,
+`0` `decide`) and every declaration compiles using at most `[propext]` (`0`
+`Classical.choice`, `0` `Quot.sound`). -/
 
 namespace Anneal.MediaBits
 
@@ -305,7 +304,7 @@ theorem writeBits_of_readBits :
   List.foldr (fun b ih => b < 256 ∧ ih) True bs
 
 /-- MSB-first byte-to-bit-stream packer (`0` `._unsafe_rec`). -/
-@[expose] def bytesToBits (bs : List Nat) : List Bool :=
+@[expose] noncomputable def bytesToBits (bs : List Nat) : List Bool :=
   List.foldr (fun b ih => writeBits 8 b ++ ih) [] bs
 
 /-- Reads `n` consecutive MSB-first 8-bit bytes from a bit stream (`0`
@@ -521,7 +520,7 @@ theorem ueSplit_unique {lz₁ suf₁ lz₂ suf₂ : Nat}
 
 /-- Paramorphic `List.foldr` helper for `countLeadingFalse` carrying
 `((leadingCount, remainingSuffix), originalList)` (`0` `._unsafe_rec`). -/
-@[expose] def countLeadingFalseAux (bs : List Bool) :
+@[expose] noncomputable def countLeadingFalseAux (bs : List Bool) :
     (Nat × List Bool) × List Bool :=
   List.foldr
     (fun b ih =>
@@ -552,7 +551,7 @@ private theorem countLeadingFalseAux_snd :
 
 /-- Counts leading `false` bits and returns `(count, remainingSuffix)` via
 paramorphic `List.foldr` (`0` `._unsafe_rec`). -/
-@[expose] def countLeadingFalse (bs : List Bool) : Nat × List Bool :=
+@[expose] noncomputable def countLeadingFalse (bs : List Bool) : Nat × List Bool :=
   (countLeadingFalseAux bs).1
 
 private theorem countLeadingFalse_replicate_true :
@@ -591,7 +590,7 @@ private theorem countLeadingFalse_reconstruct :
 
 /-- ITU-T H.264 §9.1 unsigned Exp-Golomb decoder `ue(v)` (`0`
 `._unsafe_rec`). -/
-@[expose] def decodeUe (bs : List Bool) : Option (Nat × List Bool) :=
+@[expose] noncomputable def decodeUe (bs : List Bool) : Option (Nat × List Bool) :=
   let p := countLeadingFalse bs
   match p.2 with
   | true :: afterSep =>
@@ -725,7 +724,7 @@ theorem zigzagDecode_encode : ∀ z : Int, zigzagDecode (zigzagEncode z) = z
   encodeUe (zigzagEncode z)
 
 /-- Signed Exp-Golomb decoder `se(z)` (`0` `._unsafe_rec`). -/
-@[expose] def decodeSe (bs : List Bool) : Option (Int × List Bool) :=
+@[expose] noncomputable def decodeSe (bs : List Bool) : Option (Int × List Bool) :=
   match decodeUe bs with
   | none => none
   | some (k, rem) => some (zigzagDecode k, rem)
@@ -810,7 +809,7 @@ rewrites the AST against `(sIn', sOut)`, and serializes under `sOut`. -/
 
 /-- Multi-unit dual-context stream transcoder via CPS `List.foldr` (`0`
 `._unsafe_rec`). -/
-@[expose] def transcodeStream {SIn SOut A B : Type}
+@[expose] noncomputable def transcodeStream {SIn SOut A B : Type}
     (t : DualContextTranscoder SIn SOut A B)
     (sIn : SIn) (sOut : SOut) (pkts : List B) :
     Option (SIn × SOut × List B) :=

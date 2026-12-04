@@ -135,26 +135,26 @@ theorem spatial_frame_law {Val : Type} (Pre Post Frame : SpatialProp Val)
           ⟨h1', ⟨h2, ⟨rfl, ⟨hPost.2.1, ⟨hPost.2.2, hFr⟩⟩⟩⟩⟩⟩
 
 /-- Count occurrences of spatial block ID `bid` in `blocks`. -/
-@[expose] def countSpatialBlockId {Val : Type} (bid : BlockId)
+@[expose] noncomputable def countSpatialBlockId {Val : Type} (bid : BlockId)
     (blocks : List (SpatialBlock Val)) : Nat :=
   blocks.foldr (fun b ih => if b.blockId == bid then ih + 1 else ih) 0
 
 /-- True iff `blocks` already contains a `SpatialBlock` with `blockId == bid`.
 -/
-@[expose] def hasSpatialBlockId {Val : Type} (bid : BlockId)
+@[expose] noncomputable def hasSpatialBlockId {Val : Type} (bid : BlockId)
     (blocks : List (SpatialBlock Val)) : Bool :=
   countSpatialBlockId bid blocks != 0
 
 /-- Count spatial blocks in `blocks` whose `originLoan` is `lid`. A loan may
 own at most one spatial block, otherwise reabsorbing one block would leave a
 second mutable representation of the same allocation. -/
-@[expose] def countBlocksForLoan {Val : Type} (lid : LoanId)
+@[expose] noncomputable def countBlocksForLoan {Val : Type} (lid : LoanId)
     (blocks : List (SpatialBlock Val)) : Nat :=
   blocks.foldr (fun b n => if b.originLoan == lid then n + 1 else n) 0
 
 /-- Extract the pure `Val` payloads from all `.init` cells in `cells`,
 ignoring `.uninit` and `.rawByte` cells (which hold no `Val`). -/
-@[expose] def initCellVals {Val : Type} (cells : List (CellVal Val)) : List Val :=
+@[expose] noncomputable def initCellVals {Val : Type} (cells : List (CellVal Val)) : List Val :=
   cells.foldr
     (fun c acc =>
       match c with
@@ -166,7 +166,7 @@ ignoring `.uninit` and `.rawByte` cells (which hold no `Val`). -/
 /-- Concatenate `f v` across all `.init` cell payloads in `cells` (returning
 `some []` definitionally for blocks of `.rawByte` / `.uninit` cells), or
 `none` if `f` returns `none` for any `.init` value. -/
-@[expose] def collectInitCells {Val α : Type} (f : Val → Option (List α))
+@[expose] noncomputable def collectInitCells {Val α : Type} (f : Val → Option (List α))
     (cells : List (CellVal Val)) : Option (List α) :=
   (initCellVals cells).foldr
     (fun v acc =>
@@ -179,7 +179,7 @@ ignoring `.uninit` and `.rawByte` cells (which hold no `Val`). -/
 already held in `srcVal` (`replaceableVals`). Blocks without `.init` cells
 (such as `[.rawByte ...]`) carry no handles and return `true` definitionally
 (`rfl`) without inspecting `srcVal`. -/
-@[expose] def cellsAccountedByVal {Val : Type} (alg : ValAlgebra Val)
+@[expose] noncomputable def cellsAccountedByVal {Val : Type} (alg : ValAlgebra Val)
     (loans : List (LoanEntry Val)) (srcVal : Val)
     (cells : List (CellVal Val)) : Bool :=
   match initCellVals cells with
@@ -188,7 +188,7 @@ already held in `srcVal` (`replaceableVals`). Blocks without `.init` cells
 
 /-- Extract spatial block `bid` and the remaining blocks in a single pass,
 requiring `bid` to occur uniquely in `blocks`. -/
-@[expose] def findSpatialBlock {Val : Type} (blocks : List (SpatialBlock Val))
+@[expose] noncomputable def findSpatialBlock {Val : Type} (blocks : List (SpatialBlock Val))
     (bid : BlockId) : Option (SpatialBlock Val × List (SpatialBlock Val)) :=
   match
     blocks.foldr
@@ -212,7 +212,7 @@ requiring `bid` to occur uniquely in `blocks`. -/
 block ordering), checking uniqueness of `bid`, provenance tag `tag`,
 `.readWrite` permission, zero active sub-splits (`b.activeSubSplits == 0`), and
 size preservation (`newCells.length == b.cells.length`). -/
-@[expose] def mutateSpatialBlockAt {Val : Type} (bid : BlockId) (tag : Nat)
+@[expose] noncomputable def mutateSpatialBlockAt {Val : Type} (bid : BlockId) (tag : Nat)
     (newCells : List (CellVal Val)) (blocks : List (SpatialBlock Val)) :
     Option (List (SpatialBlock Val)) :=
   match
@@ -249,7 +249,7 @@ transitioning `lid`'s phase to `.spatialPinned bid codec` while preserving
 `lid`'s backward target. Rejects any encoding that produces `.uninit` cells,
 introduces handles into `.init` cells beyond `e.cell.val`
 (`cellsAccountedByVal`), or collides with `st.nextSpatialTag`. -/
-@[expose] def freezeToSpatialInState {Val : Type} (alg : ValAlgebra Val) (lid : LoanId)
+@[expose] noncomputable def freezeToSpatialInState {Val : Type} (alg : ValAlgebra Val) (lid : LoanId)
     (codec : SpatialCodec Val) (st : SymState Val) :
     EvalOutcome (SymState Val) :=
   if !hasUniqueLoanId lid st.loans then .fail
@@ -285,7 +285,7 @@ introduces handles into `.init` cells beyond `e.cell.val`
 tag, write permission, and cell-count preservation (`newCells.length ==
 blk.cells.length`). Leaves all pure loans in `st.loans` and the ordering of
 `st.spatial` unchanged. -/
-@[expose] def mutateSpatialInState {Val : Type} (bid : BlockId) (tag : Nat)
+@[expose] noncomputable def mutateSpatialInState {Val : Type} (bid : BlockId) (tag : Nat)
     (newCells : List (CellVal Val)) (st : SymState Val) :
     EvalOutcome (SymState Val) :=
   match st with
@@ -300,7 +300,7 @@ block containing `.uninit` cells (`hasUninitCell`), un-accounted `.init` cell
 handles (`cellsAccountedByVal`), fabricated decoded handles (`replaceableVal`),
 duplicate loan IDs, mismatched codec IDs, `.readOnly` spatial blocks, or
 unmerged spatial sub-splits. -/
-@[expose] def reabsorbFromSpatialInState {Val : Type} (alg : ValAlgebra Val)
+@[expose] noncomputable def reabsorbFromSpatialInState {Val : Type} (alg : ValAlgebra Val)
     (lid : LoanId) (codec : SpatialCodec Val) (st : SymState Val) :
     EvalOutcome (SymState Val) :=
   if !hasUniqueLoanId lid st.loans then .fail

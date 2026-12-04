@@ -104,7 +104,7 @@ recursion fuel `fst.fuel + snd.fuel + 1`. -/
 theorem stdBoolEq_refl (b : Bool) : stdBoolEq b b = true := by
   cases b <;> rfl
 
-@[expose] def stdValEqStep (ih : StdVal → StdVal → Bool) (a b : StdVal) : Bool :=
+@[expose] noncomputable def stdValEqStep (ih : StdVal → StdVal → Bool) (a b : StdVal) : Bool :=
   match a, b with
   | ⟨_, .unit⟩, ⟨_, .unit⟩ => true
   | ⟨_, .nat n1⟩, ⟨_, .nat n2⟩ => Nat.beq n1 n2
@@ -121,13 +121,13 @@ theorem stdBoolEq_refl (b : Bool) : stdBoolEq b b = true := by
     ih ⟨ff1, vf1⟩ ⟨ff2, vf2⟩
   | _, _ => false
 
-@[expose] def stdValEqFuel (k : Nat) (v1 v2 : StdVal) : Bool :=
+@[expose] noncomputable def stdValEqFuel (k : Nat) (v1 v2 : StdVal) : Bool :=
   natFold
     (fun _ _ => false)
     (fun _ ih a b => stdValEqStep ih a b)
     k v1 v2
 
-@[expose] def stdValEq (v1 v2 : StdVal) : Bool :=
+@[expose] noncomputable def stdValEq (v1 v2 : StdVal) : Bool :=
   stdValEqFuel v1.fuel v1 v2
 
 theorem stdValTree_eq_refl :
@@ -216,7 +216,7 @@ theorem stdValEq_refl (v : StdVal) : stdValEq v v = true := by
   | some false => vf
   | none => .choice cond vt vf
 
-@[expose] def projectBranchStdStep (cond : StdVal) (branch : Bool)
+@[expose] noncomputable def projectBranchStdStep (cond : StdVal) (branch : Bool)
     (ih : StdVal → StdVal) (v0 : StdVal) : StdVal :=
   match v0 with
   | ⟨_, .choice fc ft ff c vt vf⟩ =>
@@ -230,12 +230,12 @@ theorem stdValEq_refl (v : StdVal) : stdValEq v v = true := by
     .pair (ih ⟨fl, l⟩) (ih ⟨fr, r⟩)
   | other => other
 
-@[expose] def projectBranchStdFuel (cond : StdVal) (branch : Bool)
+@[expose] noncomputable def projectBranchStdFuel (cond : StdVal) (branch : Bool)
     (k : Nat) (v : StdVal) : StdVal :=
   natFold (fun v0 => v0)
     (fun _ ih v0 => projectBranchStdStep cond branch ih v0) k v
 
-@[expose] def projectBranchStdVal (cond : StdVal) (branch : Bool) (v : StdVal) :
+@[expose] noncomputable def projectBranchStdVal (cond : StdVal) (branch : Bool) (v : StdVal) :
     StdVal :=
   match stdAsBool cond with
   | some _ => v
@@ -1097,7 +1097,7 @@ theorem stdVal_remapRefInVal_leaf (oldLid newLid : LoanId) (v : StdVal)
     | pairBranch _ _ _ _ => nomatch hFields 0
     | choice _ _ _ _ _ _ => nomatch hSplit
 
-@[expose] def stdSameRefVal (v1 v2 : StdVal) : Bool :=
+@[expose] noncomputable def stdSameRefVal (v1 v2 : StdVal) : Bool :=
   match v1, v2 with
   | ⟨_, .refVal l1 p1⟩, ⟨_, .refVal l2 p2⟩ =>
     Nat.beq l1 l2 && lensTestSubPathEq p1 p2
@@ -1135,7 +1135,7 @@ theorem stdVal_sameRefVal_eq (v1 v2 : StdVal)
       | pairBranch _ _ _ _ => nomatch h
       | choice _ _ _ _ _ _ => nomatch h
 
-@[expose] def stdValAlg : ValAlgebra StdVal where
+@[expose] noncomputable def stdValAlg : ValAlgebra StdVal where
   defaultVal := .unit
   asBool := stdAsBool
   zipVal := zipStdVal
@@ -1192,7 +1192,7 @@ theorem stdVal_sameRefVal_eq (v1 v2 : StdVal)
 /-- Add two `StdVal` numbers or symbolic choices of numbers, distributing
 addition across arbitrary nested `.choice` trees and collapsing matching
 choice guards on the same step via `stdValEq`. -/
-@[expose] def stdAdd (v1 v2 : StdVal) : Option StdVal :=
+@[expose] noncomputable def stdAdd (v1 v2 : StdVal) : Option StdVal :=
   natFold
     (fun _ _ => none)
     (fun _ ih w1 w2 =>
@@ -1216,10 +1216,10 @@ choice guards on the same step via `stdValEq`. -/
       | _ => none)
     v1.fuel v1 v2
 
-@[expose] def stdAddNat (k : Nat) (v : StdVal) : Option StdVal :=
+@[expose] noncomputable def stdAddNat (k : Nat) (v : StdVal) : Option StdVal :=
   stdAdd v (.nat k)
 
-@[expose] def stdInc (v : StdVal) : Option StdVal :=
+@[expose] noncomputable def stdInc (v : StdVal) : Option StdVal :=
   stdAddNat 1 v
 
 @[expose] def stdLtSym (v1 v2 : StdVal) : Option StdVal :=
@@ -1237,7 +1237,7 @@ choice guards on the same step via `stdValEq`. -/
 /-- `true` iff running `plan` from the entry state of `params` fails (and the
 entry state itself is valid). Tests use it to observe a failure at the step
 that should fail, rather than only at the return boundary. -/
-@[expose] def planStepFails (params : List (ParamInput StdVal))
+@[expose] noncomputable def planStepFails (params : List (ParamInput StdVal))
     (plan : FlowPlan StdVal) : Bool :=
   match initFnState stdValAlg params with
   | .ok st0 =>

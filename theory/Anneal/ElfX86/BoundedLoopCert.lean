@@ -416,7 +416,7 @@ validated by CFG boundary checks). -/
 /-- Mark `off` dirty in `st`, returning `(updatedSt, newlyDirtied)`. -/
 @[expose] def setDirty (st : List (Nat × Bool)) (off : Nat) :
     List (Nat × Bool) × Bool :=
-  List.foldr
+  Anneal.InitLemmas.listFoldrComp
     (fun p acc =>
       if Nat.beq p.1 off then
         ((p.1, true) :: acc.1, acc.2 || !p.2)
@@ -664,7 +664,8 @@ private theorem blListAll_mem {α : Type} (p : α → Bool) :
   induction xs with
   | nil => nomatch hMem
   | cons y ys ih =>
-    dsimp only [listAll, List.foldr] at hAll
+    dsimp only [listAll] at hAll
+    rw [Anneal.InitLemmas.listFoldrComp_cons] at hAll
     cases hMem with
     | head _ => exact wsBandLeft hAll
     | tail _ htl => exact ih (wsBandRight hAll) htl
@@ -674,10 +675,11 @@ private theorem blListAny_exists {α : Type} (p : α → Bool) :
   intro xs hAny
   induction xs with
   | nil =>
-    dsimp only [listAny, List.foldr] at hAny
+    dsimp only [listAny, Anneal.InitLemmas.listFoldrComp] at hAny
     exact Bool.noConfusion hAny
   | cons y ys ih =>
-    dsimp only [listAny, List.foldr] at hAny
+    dsimp only [listAny] at hAny
+    rw [Anneal.InitLemmas.listFoldrComp_cons] at hAny
     cases hp : p y with
     | true => exact ⟨y, List.Mem.head _, hp⟩
     | false =>

@@ -307,7 +307,7 @@ structure ILinPoly where
   terms : List (Nat × Int)
 
 /-- Evaluate an `ILinPoly` in variable environment `env : Nat → Int`. -/
-@[expose] def ILinPoly.eval (env : Nat → Int) (p : ILinPoly) : Int :=
+@[expose] noncomputable def ILinPoly.eval (env : Nat → Int) (p : ILinPoly) : Int :=
   p.const + p.terms.foldr (fun kv acc => kv.2 * env kv.1 + acc) 0
 
 /-- Decidable zero test on `Int` without `BEq`/`DecidableEq` overhead. -/

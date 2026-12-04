@@ -229,7 +229,7 @@ are none, in which case `r`'s rejection is reported). -/
     | some res => res
 
 /-- `firstAccepted` over a list, or `none` for the empty list. -/
-@[expose] def firstAcceptedOpt {X Y W E : Type} {Pre : X → Prop}
+@[expose] noncomputable def firstAcceptedOpt {X Y W E : Type} {Pre : X → Prop}
     {Spec : X → Y → Prop} (g : CertifiedGate X Y W Pre Spec) (x : X)
     (rs : List (RawOutcome E Y W)) : Option (Except (HybridErr E) Y) :=
   List.foldr (fun r acc => some (firstAcceptedStep g x r acc)) none rs
@@ -238,7 +238,7 @@ are none, in which case `r`'s rejection is reported). -/
 accepted, the last producer's rejection is reported (`producerTrapped` for
 an empty list). Rejection of one producer's output never hides a later
 producer's acceptable output. -/
-@[expose] def firstAccepted {X Y W E : Type} {Pre : X → Prop}
+@[expose] noncomputable def firstAccepted {X Y W E : Type} {Pre : X → Prop}
     {Spec : X → Y → Prop} (g : CertifiedGate X Y W Pre Spec) (x : X)
     (rs : List (RawOutcome E Y W)) : Except (HybridErr E) Y :=
   match firstAcceptedOpt g x rs with
@@ -457,7 +457,7 @@ theorem foldHintSteps_preserves_inv {S U W E : Type} {Inv : S → Prop}
 /-- Emit chunks while the gate accepts them, threading state left to right.
 The first rejection ends the stream and is returned alongside the chunks
 emitted before it. -/
-@[expose] def foldStreamPrefix {S U C W E : Type} {AccInv : S → Prop}
+@[expose] noncomputable def foldStreamPrefix {S U C W E : Type} {AccInv : S → Prop}
     {ValidChunk : C → Prop}
     (gChunk : CertifiedGate (S × U) (S × C) W (fun su => AccInv su.1)
       (fun _ sc => AccInv sc.1 ∧ ValidChunk sc.2))
@@ -607,7 +607,7 @@ theorem eq_unsatVerified_of_isUnsatVerified
 
 /-- `Anneal.BitTrieLrat` RUP refutations as a gate over CNF formulas, with
 trie depth `depth` and at most `maxSteps` proof steps. -/
-@[expose] def rupGate (depth maxSteps : Nat) :
+@[expose] noncomputable def rupGate (depth maxSteps : Nat) :
     CertifiedGate (List Anneal.BitTrieLrat.Clause) Unit
       (List Anneal.BitTrieLrat.RupStep) (fun _ => True)
       (fun cnf _ => Anneal.BitTrieLrat.UnsatCnf cnf) :=

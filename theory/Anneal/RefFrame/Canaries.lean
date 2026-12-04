@@ -21,10 +21,9 @@ open Anneal.ByteSubLens Anneal.ByteRun
 /-!
 # `RefFrame` and `RangedBorrowTree` Canaries (`Anneal.RefFrame.Canaries`)
 
-LCNF-computable (`0` `noncomputable`, `0` `._unsafe_rec`, `0` `omega`) positive
-and single-cause fail-closed negative witnesses for `Anneal.RefFrame` (all
-authored declarations compile with zero axioms `[]`; Lean-synthesized `.injEq`
-helpers use `propext`):
+Kernel-reducible (`0` `._unsafe_rec`, `0` `omega`) positive and single-cause
+fail-closed negative witnesses for `Anneal.RefFrame` (all authored declarations
+compile with zero axioms `[]`; Lean-synthesized `.injEq` helpers use `propext`):
 
 1. **Concrete 32-byte provenance-clearing & `MaybeUninit` padding writeback
    (`refFrame_concrete_clear_prov_and_preserve_maybeUninit_pad`, `[]`):**
@@ -66,7 +65,7 @@ helpers use `propext`):
 - `[8..20)`: 12-byte `&mut` referent holding prior pointer `some 202` at
   `[12..16)` and `.uninit` padding at `[9..12)` and `[17..20)`,
 - `[20..32)`: 12-byte `.uninit` `MaybeUninit` tail. -/
-@[expose] def refFrameMem32Init : MemoryState :=
+@[expose] noncomputable def refFrameMem32Init : MemoryState :=
   let callerPtr08 := List.replicate 8 (AllocByte.init 0x10 (some 101))
   let priorRef820 :=
     flattenByteRuns (paddedProv12Runs 0x05 202 0xC0 0xC1 0xC2 0xC3 0x06)

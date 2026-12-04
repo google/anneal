@@ -14,6 +14,7 @@ public import Init.Data.Nat.Basic
 public import Init.Data.Nat.Div.Basic
 public import Init.Data.List.Basic
 public import Init.SimpLemmas
+public import Anneal.InitLemmas
 
 public section
 namespace Anneal.ElfX86
@@ -85,17 +86,17 @@ axioms) variable-length x86-64 instruction decoder over `List UInt8` and
       | _ :: rest => ih rest)
     n xs
 
-/-- Structural `List.find?` via `List.foldr`. -/
+/-- Structural `List.find?` via `Anneal.InitLemmas.listFoldrComp`. -/
 @[expose] def listFind? {α : Type} (p : α → Bool) (xs : List α) : Option α :=
-  List.foldr (fun x acc => if p x then some x else acc) none xs
+  Anneal.InitLemmas.listFoldrComp (fun x acc => if p x then some x else acc) none xs
 
-/-- Structural `List.all` via `List.foldr`. -/
+/-- Structural `List.all` via `Anneal.InitLemmas.listFoldrComp`. -/
 @[expose] def listAll {α : Type} (p : α → Bool) (xs : List α) : Bool :=
-  List.foldr (fun x acc => p x && acc) true xs
+  Anneal.InitLemmas.listFoldrComp (fun x acc => p x && acc) true xs
 
-/-- Structural `List.any` via `List.foldr`. -/
+/-- Structural `List.any` via `Anneal.InitLemmas.listFoldrComp`. -/
 @[expose] def listAny {α : Type} (p : α → Bool) (xs : List α) : Bool :=
-  List.foldr (fun x acc => p x || acc) false xs
+  Anneal.InitLemmas.listFoldrComp (fun x acc => p x || acc) false xs
 
 /-- Structural `List.getLast?` via `List.foldl`. -/
 @[expose] def listGetLast? {α : Type} (xs : List α) : Option α :=
@@ -111,7 +112,7 @@ axioms) variable-length x86-64 instruction decoder over `List UInt8` and
 
 /-- True iff all elements of `xs : List Nat` are pairwise distinct. -/
 @[expose] def natListAllDistinct (xs : List Nat) : Bool :=
-  let st := List.foldr
+  let st := Anneal.InitLemmas.listFoldrComp
     (fun x acc =>
       let seen := acc.1
       let ok := acc.2
@@ -837,7 +838,7 @@ operand. -/
 /-- Collect all relocation offsets consumed by a decoded trace. -/
 @[expose] def consumedRelocOffsets
     (trace : List (Nat × Nat × DecodedInsn)) : List Nat :=
-  List.foldr
+  Anneal.InitLemmas.listFoldrComp
     (fun entry acc =>
       match insnConsumedRelocOff? entry.2.2 with
       | some off => off :: acc

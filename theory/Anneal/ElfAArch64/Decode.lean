@@ -14,6 +14,7 @@ public import Init.Data.Nat.Basic
 public import Init.Data.Nat.Div.Basic
 public import Init.Data.List.Basic
 public import Init.SimpLemmas
+public import Anneal.InitLemmas
 
 public section
 namespace Anneal.ElfAArch64
@@ -95,17 +96,17 @@ Pure Pass-1 (`0` `._unsafe_rec`, `0` `partial`, `0` `noncomputable`, axioms
       | _ :: rest => ih rest)
     n xs
 
-/-- Structural `List.find?` via `List.foldr`. -/
+/-- Structural `List.find?` via `Anneal.InitLemmas.listFoldrComp`. -/
 @[expose] def listFind? {α : Type} (p : α → Bool) (xs : List α) : Option α :=
-  List.foldr (fun x acc => if p x then some x else acc) none xs
+  Anneal.InitLemmas.listFoldrComp (fun x acc => if p x then some x else acc) none xs
 
-/-- Structural `List.all` via `List.foldr`. -/
+/-- Structural `List.all` via `Anneal.InitLemmas.listFoldrComp`. -/
 @[expose] def listAll {α : Type} (p : α → Bool) (xs : List α) : Bool :=
-  List.foldr (fun x acc => p x && acc) true xs
+  Anneal.InitLemmas.listFoldrComp (fun x acc => p x && acc) true xs
 
-/-- Structural `List.any` via `List.foldr`. -/
+/-- Structural `List.any` via `Anneal.InitLemmas.listFoldrComp`. -/
 @[expose] def listAny {α : Type} (p : α → Bool) (xs : List α) : Bool :=
-  List.foldr (fun x acc => p x || acc) false xs
+  Anneal.InitLemmas.listFoldrComp (fun x acc => p x || acc) false xs
 
 /-- Structural `List.getLast?` via `List.foldl`. -/
 @[expose] def listGetLast? {α : Type} (xs : List α) : Option α :=
@@ -121,7 +122,7 @@ Pure Pass-1 (`0` `._unsafe_rec`, `0` `partial`, `0` `noncomputable`, axioms
 
 /-- True iff all elements of `xs : List Nat` are pairwise distinct. -/
 @[expose] def natListAllDistinct (xs : List Nat) : Bool :=
-  let st := List.foldr
+  let st := Anneal.InitLemmas.listFoldrComp
     (fun x acc =>
       let seen := acc.1
       let ok := acc.2
@@ -1192,7 +1193,7 @@ pairs. Enforces exact 4-byte word alignment across the entire slice. -/
 /-- Collect the offsets of all relocations consumed by a decoded stream. -/
 @[expose] def consumedRelocOffsets (tr : List (Nat × DecodedInsn)) :
     List Nat :=
-  List.foldr
+  Anneal.InitLemmas.listFoldrComp
     (fun e acc =>
       match insnRelocOffset? e.2 with
       | none => acc

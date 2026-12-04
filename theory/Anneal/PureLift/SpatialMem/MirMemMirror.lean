@@ -32,18 +32,18 @@ namespace Anneal.PureLift
 open Trusted.MirAst Trusted.MirSemantics
 
 /-!
-# Computable `Trusted.MirSemantics.MemoryState` Mirrors (`MirMemMirror`)
+# Kernel-Reducible `Trusted.MirSemantics.MemoryState` Mirrors (`MirMemMirror`)
 
-Defines total, `noncomputable`-free mirrors (`execAllocateStack`,
+Defines total, kernel-reducible mirrors (`execAllocateStack`,
 `execDeallocateStack`, `execReadBytes`, `execWriteBytes`, `execWriteUninit`,
 `execLayoutOfTy`, `execEncodeUInt`, `execDecodeUInt`, `execInitBytes?`,
 `execEncodeVal`, `execDecodeVal`, `execLoadIndirect`, `execStoreIndirect`, and
 `execDeinitIndirect`) together with unconditional equational equivalence
 theorems against `Trusted.MirSemantics`.
 
-Like `Anneal.PureLift.MirBridge`, this module builds its executable mirrors via
-`natFold` (`Nat.recCompiled`) over `Anneal.MirWp` and `Trusted.*` without
-importing `Anneal.MirTotal`, keeping the `PureLift` pure-lifting layer
+Like `Anneal.PureLift.MirBridge`, this module builds its kernel-reducible
+mirrors via `natFold` (`Nat.recCompiled`) over `Anneal.MirWp` and `Trusted.*`
+without importing `Anneal.MirTotal`, keeping the `PureLift` pure-lifting layer
 dependency-DAG independent of the small-step `MirTotal` layer.
 -/
 
@@ -338,15 +338,15 @@ private theorem listReverse_reverse {α : Type} (xs : List α) : xs.reverse.reve
     rw [listReverseAux_eq_append xs [x], listReverse_append, ih]
     rfl
 
-/-! ## Computable Byte-Codec and Indirect-Memory Mirrors -/
+/-! ## Kernel-Reducible Byte-Codec and Indirect-Memory Mirrors -/
 
-/-- Computable mirror of `Trusted.MirSemantics.findAllocation`. -/
-@[expose] def execFindAllocation (id : AllocId) (allocs : List Allocation) :
+/-- Kernel-reducible mirror of `Trusted.MirSemantics.findAllocation`. -/
+@[expose] noncomputable def execFindAllocation (id : AllocId) (allocs : List Allocation) :
     Option Allocation :=
   allocs.foldr (fun a acc => if Nat.beq a.allocId id then some a else acc) none
 
-/-- Computable mirror of `Trusted.MirSemantics.replaceAllocation`. -/
-@[expose] def execReplaceAllocation (a' : Allocation) (allocs : List Allocation)
+/-- Kernel-reducible mirror of `Trusted.MirSemantics.replaceAllocation`. -/
+@[expose] noncomputable def execReplaceAllocation (a' : Allocation) (allocs : List Allocation)
     : List Allocation :=
   (allocs.foldr
     (fun a (tailPair : List Allocation × List Allocation) =>
@@ -373,8 +373,8 @@ private theorem listReverse_reverse {α : Type} (xs : List α) : xs.reverse.reve
   }
   ({ m1 with allocations := m1.allocations ++ [alloc] }, ⟨id, 0⟩)
 
-/-- Computable mirror of `Trusted.MirSemantics.deallocateStack`. -/
-@[expose] def execDeallocateStack (m : MemoryState) (place : MemPlace) :
+/-- Kernel-reducible mirror of `Trusted.MirSemantics.deallocateStack`. -/
+@[expose] noncomputable def execDeallocateStack (m : MemoryState) (place : MemPlace) :
     Except FaultKind MemoryState :=
   if !Nat.beq place.offset 0 then
     .error .undefined
@@ -401,8 +401,8 @@ abbrev execIsAligned (a : Allocation) (offset alignLog2 : Nat) : Bool :=
   Nat.ble alignLog2 a.alignLog2 &&
     Nat.beq (Nat.mod offset (Nat.pow 2 alignLog2)) 0
 
-/-- Computable mirror of `Trusted.MirSemantics.readBytes`. -/
-@[expose] def execReadBytes (m : MemoryState) (place : MemPlace)
+/-- Kernel-reducible mirror of `Trusted.MirSemantics.readBytes`. -/
+@[expose] noncomputable def execReadBytes (m : MemoryState) (place : MemPlace)
     (size alignLog2 : Nat) : Except FaultKind (List AllocByte) :=
   match execFindAllocation place.allocId m.allocations with
   | none => .error .undefined
@@ -418,8 +418,8 @@ abbrev execIsAligned (a : Allocation) (offset alignLog2 : Nat) : Bool :=
     else
       .ok ((a.bytes.drop place.offset).take size)
 
-/-- Computable mirror of `Trusted.MirSemantics.writeBytes`. -/
-@[expose] def execWriteBytes (m : MemoryState) (place : MemPlace)
+/-- Kernel-reducible mirror of `Trusted.MirSemantics.writeBytes`. -/
+@[expose] noncomputable def execWriteBytes (m : MemoryState) (place : MemPlace)
     (alignLog2 : Nat) (bytes : List AllocByte) :
     Except FaultKind MemoryState :=
   match execFindAllocation place.allocId m.allocations with
@@ -443,8 +443,8 @@ abbrev execIsAligned (a : Allocation) (offset alignLog2 : Nat) : Bool :=
           allocations :=
             execReplaceAllocation { a with bytes := bytes' } m.allocations }
 
-/-- Computable mirror of `Trusted.MirSemantics.writeUninit`. -/
-@[expose] def execWriteUninit (m : MemoryState) (place : MemPlace)
+/-- Kernel-reducible mirror of `Trusted.MirSemantics.writeUninit`. -/
+@[expose] noncomputable def execWriteUninit (m : MemoryState) (place : MemPlace)
     (size alignLog2 : Nat) : Except FaultKind MemoryState :=
   execWriteBytes m place alignLog2 (List.replicate size .uninit)
 
@@ -472,8 +472,8 @@ abbrev execIsAligned (a : Allocation) (offset alignLog2 : Nat) : Bool :=
 @[expose] def execOverflowPairLayout (w : IntWidth) : LayoutData :=
   ⟨2 * (execIntLayout w).size, (execIntLayout w).alignLog2⟩
 
-/-- Computable mirror of `Trusted.MirSemantics.layoutOfTy`. -/
-@[expose] def execLayoutOfTy : MirTy → Option LayoutData
+/-- Kernel-reducible mirror of `Trusted.MirSemantics.layoutOfTy`. -/
+@[expose] noncomputable def execLayoutOfTy : MirTy → Option LayoutData
   | .bool => some ⟨1, 0⟩
   | .int w _ => some (execIntLayout w)
   | .char => some ⟨4, 2⟩
@@ -524,19 +524,19 @@ abbrev execIsAligned (a : Allocation) (offset alignLog2 : Nat) : Bool :=
   | .little => execLeBytesOfNat n value
   | .big => (execLeBytesOfNat n value).reverse
 
-/-- Computable mirror of `Trusted.MirSemantics.natOfLeBytes`. -/
-@[expose] def execNatOfLeBytes (bytes : List UInt8) : Nat :=
+/-- Kernel-reducible mirror of `Trusted.MirSemantics.natOfLeBytes`. -/
+@[expose] noncomputable def execNatOfLeBytes (bytes : List UInt8) : Nat :=
   bytes.foldr (fun b ih => b.toNat + 256 * ih) 0
 
-/-- Computable mirror of `Trusted.MirSemantics.decodeUInt`. -/
-@[expose] def execDecodeUInt (endian : TargetEndian) (bytes : List UInt8) : Nat
+/-- Kernel-reducible mirror of `Trusted.MirSemantics.decodeUInt`. -/
+@[expose] noncomputable def execDecodeUInt (endian : TargetEndian) (bytes : List UInt8) : Nat
     :=
   match endian with
   | .little => execNatOfLeBytes bytes
   | .big => execNatOfLeBytes bytes.reverse
 
-/-- Computable mirror of `Trusted.MirSemantics.initBytes?`. -/
-@[expose] def execInitBytes? (bytes : List AllocByte) : Option (List UInt8) :=
+/-- Kernel-reducible mirror of `Trusted.MirSemantics.initBytes?`. -/
+@[expose] noncomputable def execInitBytes? (bytes : List AllocByte) : Option (List UInt8) :=
   bytes.foldr
     (fun ab ih =>
       match ab with
@@ -547,8 +547,8 @@ abbrev execIsAligned (a : Allocation) (offset alignLog2 : Nat) : Bool :=
         | none => none)
     (some [])
 
-/-- Computable mirror of `Trusted.MirSemantics.encodeVal`. -/
-@[expose] def execEncodeVal (endian : TargetEndian) (ty : MirTy) (v : Val) :
+/-- Kernel-reducible mirror of `Trusted.MirSemantics.encodeVal`. -/
+@[expose] noncomputable def execEncodeVal (endian : TargetEndian) (ty : MirTy) (v : Val) :
     Except FaultKind (List AllocByte) :=
   if !mirCheckVal v ty then
     .error .unsupported
@@ -658,7 +658,7 @@ abbrev execIsAligned (a : Allocation) (offset alignLog2 : Nat) : Bool :=
     | .recAdt _ _ | .recSelf _ | .adtEnum _ _ => .error .unsupported
 
 /-- Non-overflow-pair layout arm of `execDecodeVal`. -/
-@[expose] def execDecodeValFallback (endian : TargetEndian) (ty : MirTy)
+@[expose] noncomputable def execDecodeValFallback (endian : TargetEndian) (ty : MirTy)
     (bytes : List AllocByte) : Except FaultKind (Option Val) :=
   match execLayoutOfTy ty with
   | none => .error .unsupported
@@ -678,8 +678,8 @@ abbrev execIsAligned (a : Allocation) (offset alignLog2 : Nat) : Bool :=
         | .ok v => .ok (some v)
         | .error k => .error k
 
-/-- Computable mirror of `Trusted.MirSemantics.decodeVal`. -/
-@[expose] def execDecodeVal (endian : TargetEndian) (ty : MirTy)
+/-- Kernel-reducible mirror of `Trusted.MirSemantics.decodeVal`. -/
+@[expose] noncomputable def execDecodeVal (endian : TargetEndian) (ty : MirTy)
     (bytes : List AllocByte) : Except FaultKind (Option Val) :=
   match ty with
   | .never => .ok none
@@ -727,8 +727,8 @@ abbrev execIsAligned (a : Allocation) (offset alignLog2 : Nat) : Bool :=
   | .recAdt _ _ | .recSelf _ | .adtEnum _ _ =>
     execDecodeValFallback endian ty bytes
 
-/-- Computable mirror of `Trusted.MirSemantics.loadIndirect`. -/
-@[expose] def execLoadIndirect (mem : MemoryState) (ty : MirTy)
+/-- Kernel-reducible mirror of `Trusted.MirSemantics.loadIndirect`. -/
+@[expose] noncomputable def execLoadIndirect (mem : MemoryState) (ty : MirTy)
     (place : MemPlace) : Except FaultKind (Option Val) :=
   match execLayoutOfTy ty with
   | none => .error .unsupported
@@ -737,8 +737,8 @@ abbrev execIsAligned (a : Allocation) (offset alignLog2 : Nat) : Bool :=
     | .error k => .error k
     | .ok bytes => execDecodeVal execProfileTargetEndian ty bytes
 
-/-- Computable mirror of `Trusted.MirSemantics.storeIndirect`. -/
-@[expose] def execStoreIndirect (mem : MemoryState) (ty : MirTy)
+/-- Kernel-reducible mirror of `Trusted.MirSemantics.storeIndirect`. -/
+@[expose] noncomputable def execStoreIndirect (mem : MemoryState) (ty : MirTy)
     (place : MemPlace) (v : Val) : Except FaultKind MemoryState :=
   match execLayoutOfTy ty with
   | none => .error .unsupported
@@ -747,16 +747,16 @@ abbrev execIsAligned (a : Allocation) (offset alignLog2 : Nat) : Bool :=
     | .error k => .error k
     | .ok bytes => execWriteBytes mem place layout.alignLog2 bytes
 
-/-- Computable mirror of `Trusted.MirSemantics.deinitIndirect`. -/
-@[expose] def execDeinitIndirect (mem : MemoryState) (ty : MirTy)
+/-- Kernel-reducible mirror of `Trusted.MirSemantics.deinitIndirect`. -/
+@[expose] noncomputable def execDeinitIndirect (mem : MemoryState) (ty : MirTy)
     (place : MemPlace) : Except FaultKind MemoryState :=
   match execLayoutOfTy ty with
   | none => .error .unsupported
   | some layout => execWriteUninit mem place layout.size layout.alignLog2
 
-/-- Computable mirror of `Trusted.MirSemantics.evalOperandToSlot` specialized to
-`mirIsPrimitiveReadableTy`. -/
-@[expose] def execEvalPrimitiveOperandToSlot (bodyLocals : List MirTy)
+/-- Kernel-reducible mirror of `Trusted.MirSemantics.evalOperandToSlot`
+specialized to `mirIsPrimitiveReadableTy`. -/
+@[expose] noncomputable def execEvalPrimitiveOperandToSlot (bodyLocals : List MirTy)
     (locals : List LocalSlot) (mem : MemoryState) :
     Operand →
       Except FaultKind (MirTy × Option Val × List LocalSlot × MemoryState)
@@ -801,8 +801,8 @@ abbrev execIsAligned (a : Allocation) (offset alignLog2 : Nat) : Bool :=
     | .ok v => .ok (c.ty, some v, locals, mem)
     | .error k => .error k
 
-/-- Computable mirror of `Trusted.MirSemantics.evalPrimitiveOperand`. -/
-@[expose] def execEvalPrimitiveOperand (bodyLocals : List MirTy)
+/-- Kernel-reducible mirror of `Trusted.MirSemantics.evalPrimitiveOperand`. -/
+@[expose] noncomputable def execEvalPrimitiveOperand (bodyLocals : List MirTy)
     (locals : List LocalSlot) (mem : MemoryState) (opnd : Operand) :
     Except FaultKind (Val × List LocalSlot × MemoryState) :=
   match execEvalPrimitiveOperandToSlot bodyLocals locals mem opnd with

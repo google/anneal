@@ -64,7 +64,8 @@ inductive BackTargetStep (Val : Type) where
 
 /-- Compositional backward writeback target for an active loan, represented as a
 pre-order step sequence so right-to-left `listFold` (`List.foldr`) evaluates
-arbitrarily nested `.choice` trees bottom-up as a computable Lean 4 definition:
+arbitrarily nested `.choice` trees bottom-up as a kernel-reducible Lean 4
+definition:
 - `BackTarget.rootParam paramIdx`: external `&` or `&mut` input parameter of the
   current function.
 - `BackTarget.direct owner path`: borrow of `path` inside `owner`.
@@ -102,7 +103,7 @@ end BackTarget
 /-- True iff `BackTarget` (or any branch inside a nested `.choice` tree)
 contains a `.regionOut` target that must be retired via `endRegionGroupInState`
 rather than `endLoanInState`. -/
-@[expose] def isRegionOutTarget {Val : Type} (t : BackTarget Val) : Bool :=
+@[expose] noncomputable def isRegionOutTarget {Val : Type} (t : BackTarget Val) : Bool :=
   t.steps.foldr
     (fun step ih =>
       match step with
@@ -117,7 +118,7 @@ Only a bare `[.rootParam idx]` target is finalized at function return
 larger target can neither be ended (`deactivateLoan` rejects it through
 `activeTargetHasSpecial`) nor returned (`loansCleanAtReturn` requires every
 non-root loan to have ended), so a run holding such a loan fails. -/
-@[expose] def isRootParamTarget {Val : Type} (t : BackTarget Val) : Bool :=
+@[expose] noncomputable def isRootParamTarget {Val : Type} (t : BackTarget Val) : Bool :=
   t.steps.foldr
     (fun step ih =>
       match step with
@@ -130,7 +131,7 @@ every `.choiceJoin` finds two subtrees and one tree remains. The check ignores
 conditions, so a malformed subtree is caught even inside an arm that a
 concrete condition would discard. Branch-sensitive folds over `target` check
 this first and fail closed when it does not hold. -/
-@[expose] def targetWellFormed {Val : Type} (target : BackTarget Val) : Bool :=
+@[expose] noncomputable def targetWellFormed {Val : Type} (target : BackTarget Val) : Bool :=
   match
     target.steps.foldr
       (fun step (acc : Option Nat) =>
@@ -153,7 +154,7 @@ iff an active branch of `target` contains a `.rootParam` or `.regionOut` step.
 Untaken branches of a `.choice` whose condition is concrete are ignored; both
 branches of a symbolic choice count. A malformed target (`targetWellFormed`)
 counts as special. -/
-@[expose] def activeTargetHasSpecial {Val : Type} (alg : ValAlgebra Val)
+@[expose] noncomputable def activeTargetHasSpecial {Val : Type} (alg : ValAlgebra Val)
     (target : BackTarget Val) : Bool :=
   !targetWellFormed target ||
   let stk : List Bool :=
@@ -190,7 +191,7 @@ counts as special. -/
 vals)` list produced by a `.lensCall` backward function, returning `none` if
 `targets` and `vals` have different lengths, and `some vOld` if `(owner, path)`
 does not appear in `targets`. -/
-@[expose] def lookupLensTargetVal {Val : Type} (owner : OwnerRef) (path : SubPath)
+@[expose] noncomputable def lookupLensTargetVal {Val : Type} (owner : OwnerRef) (path : SubPath)
     (vOld : Val) (targets : List (OwnerRef × SubPath)) (vals : List Val) :
     Option Val :=
   targets.foldr
@@ -213,7 +214,7 @@ does not appear in `targets`. -/
 
 /-- True iff `(owner, path)` overlaps with any `(o, p)` entry in `xs`
 (`OwnerRef.beq owner o && subPathOverlaps path p`). -/
-@[expose] def overlapsAnyOwnerPath (owner : OwnerRef) (path : SubPath)
+@[expose] noncomputable def overlapsAnyOwnerPath (owner : OwnerRef) (path : SubPath)
     (xs : List (OwnerRef × SubPath)) : Bool :=
   xs.foldr
     (fun op ih =>
@@ -224,7 +225,7 @@ does not appear in `targets`. -/
 
 /-- True iff all `(owner, path)` entries in `xs` are pairwise disjoint (neither
 equal nor overlapping sub-paths of the same owner). -/
-@[expose] def ownerPathsDisjoint (xs : List (OwnerRef × SubPath)) : Bool :=
+@[expose] noncomputable def ownerPathsDisjoint (xs : List (OwnerRef × SubPath)) : Bool :=
   match
     xs.foldr
       (fun op acc =>
@@ -236,7 +237,7 @@ equal nor overlapping sub-paths of the same owner). -/
   | (ok, _) => ok
 
 /-- True iff `(owner, path)` occurs in `xs`. -/
-@[expose] def containsOwnerPath (owner : OwnerRef) (path : SubPath)
+@[expose] noncomputable def containsOwnerPath (owner : OwnerRef) (path : SubPath)
     (xs : List (OwnerRef × SubPath)) : Bool :=
   xs.foldr
     (fun op ih =>
@@ -248,7 +249,7 @@ equal nor overlapping sub-paths of the same owner). -/
 /-- Deduplicate a list of `(OwnerRef × SubPath)` leaves via total structural
 recursion so diamond writeback updates each underlying leaf once without
 truncating large leaf sets. -/
-@[expose] def dedupOwnerPaths (xs : List (OwnerRef × SubPath)) :
+@[expose] noncomputable def dedupOwnerPaths (xs : List (OwnerRef × SubPath)) :
     List (OwnerRef × SubPath) :=
   xs.foldr
     (fun op tail =>
@@ -259,7 +260,7 @@ truncating large leaf sets. -/
 
 /-- Collect all leaf `(OwnerRef × SubPath)` targets referenced anywhere in
 `target` via total structural recursion (`List.foldr`). -/
-@[expose] def targetLeaves {Val : Type} (target : BackTarget Val) :
+@[expose] noncomputable def targetLeaves {Val : Type} (target : BackTarget Val) :
     List (OwnerRef × SubPath) :=
   target.steps.foldr
     (fun step acc =>
@@ -278,7 +279,7 @@ or a stack that does not reduce to one tree) conservatively yields every
 serialized leaf (`targetLeaves`), so dependency checks such as
 `noActiveChildLoanEdgesIn` can never lose an edge through a malformed child
 target. -/
-@[expose] def activeTargetLeaves {Val : Type} (alg : ValAlgebra Val)
+@[expose] noncomputable def activeTargetLeaves {Val : Type} (alg : ValAlgebra Val)
     (target : BackTarget Val) : List (OwnerRef × SubPath) :=
   let res : Bool × List (List (OwnerRef × SubPath)) :=
     target.steps.foldr
@@ -311,7 +312,7 @@ concrete condition discards. In the active branches only (both arms of a
 symbolic `.choice`, the taken arm of a concrete one), it also rejects
 `.rootParam` and `.regionOut` targets and `.choice` trees whose branches
 target distinct overlapping sub-paths of the same owner. -/
-@[expose] def validateSharedBackTarget {Val : Type} (alg : ValAlgebra Val)
+@[expose] noncomputable def validateSharedBackTarget {Val : Type} (alg : ValAlgebra Val)
     (target : BackTarget Val) : Bool :=
   if !targetWellFormed target then false
   else if
@@ -348,7 +349,7 @@ pairwise-disjoint `targets` and succeeds on its branch-projected loan value
 with a value list matching its `targets` arity, that no `.choice` branches
 target distinct overlapping sub-paths of the same owner, and that no
 `.rootParam` or `.regionOut` node appears. -/
-@[expose] def validateBackTarget {Val : Type} (alg : ValAlgebra Val)
+@[expose] noncomputable def validateBackTarget {Val : Type} (alg : ValAlgebra Val)
     (target : BackTarget Val) (vNew : Val) : Bool :=
   if !targetWellFormed target then false
   else if
@@ -430,7 +431,7 @@ available after a symbolic branch join. Because `getField_lt_sizeBound`
 guarantees `sizeBound c < sizeBound v` for every child field `c`, the outer
 budget `max (alg.sizeBound v1) (alg.sizeBound v2) + 1` strictly bounds every
 nested aggregate field chain. -/
-@[expose] def zipOrKeepSameRef {Val : Type} (alg : ValAlgebra Val)
+@[expose] noncomputable def zipOrKeepSameRef {Val : Type} (alg : ValAlgebra Val)
     (cond v1 v2 : Val) : Val :=
   -- Use kernel-exposed `@Nat.rec` (compiled via `@[csimp]` to `Nat.recCompiled`)
   -- so downstream `module` proofs can reduce through `zipOrKeepSameRef`.
@@ -466,7 +467,7 @@ nested aggregate field chain. -/
 `.direct`, `.lensCall`, and arbitrarily nested `.choice` trees with
 branch-sensitive evaluation and branch-specific value projection of both `vNew`
 and `vOld`. A malformed step sequence (`targetWellFormed`) gives `none`. -/
-@[expose] def evalBackVal {Val : Type} (alg : ValAlgebra Val)
+@[expose] noncomputable def evalBackVal {Val : Type} (alg : ValAlgebra Val)
     (owner : OwnerRef) (path : SubPath)
     (target : BackTarget Val) (vNew vOld : Val) : Option Val :=
   if !targetWellFormed target then none
@@ -529,7 +530,7 @@ inductive CellVal (Val : Type) where
   | rawByte (b : UInt8)
 
 /-- True iff any cell in `cells` is `.uninit`. -/
-@[expose] def hasUninitCell {Val : Type} (cells : List (CellVal Val)) : Bool :=
+@[expose] noncomputable def hasUninitCell {Val : Type} (cells : List (CellVal Val)) : Bool :=
   cells.foldr
     (fun c ih =>
       match c with
@@ -716,24 +717,24 @@ next fresh local (`setLocalChecked`). -/
   (getLocalCell alg reg st).perm
 
 /-- Count occurrences of loan ID `lid` in `loans`. -/
-@[expose] def countLoanId {Val : Type} (lid : LoanId)
+@[expose] noncomputable def countLoanId {Val : Type} (lid : LoanId)
     (loans : List (LoanEntry Val)) : Nat :=
   loans.foldr (fun e ih => if e.id == lid then ih + 1 else ih) 0
 
 /-- True iff `lid` occurs exactly once in `loans`. -/
-@[expose] def hasUniqueLoanId {Val : Type} (lid : LoanId)
+@[expose] noncomputable def hasUniqueLoanId {Val : Type} (lid : LoanId)
     (loans : List (LoanEntry Val)) : Bool :=
   countLoanId lid loans == 1
 
 /-- Find loan `lid` in `loans`. -/
-@[expose] def findLoan {Val : Type} (lid : LoanId)
+@[expose] noncomputable def findLoan {Val : Type} (lid : LoanId)
     (loans : List (LoanEntry Val)) : Option (LoanEntry Val) :=
   loans.foldr
     (fun e ih => if e.id == lid then some e else ih)
     none
 
 /-- Update loan `lid` in `loans`. -/
-@[expose] def updateLoan {Val : Type} (lid : LoanId)
+@[expose] noncomputable def updateLoan {Val : Type} (lid : LoanId)
     (f : LoanEntry Val → LoanEntry Val)
     (loans : List (LoanEntry Val)) : List (LoanEntry Val) :=
   loans.foldr
@@ -741,17 +742,17 @@ next fresh local (`setLocalChecked`). -/
     []
 
 /-- `xs` with the first occurrence of `x` removed. -/
-@[expose] def removeOneNat (x : Nat) (xs : List Nat) : List Nat :=
+@[expose] noncomputable def removeOneNat (x : Nat) (xs : List Nat) : List Nat :=
   listFold [] (fun y rest ih => if y == x then rest else y :: ih) xs
 
 /-- Multiset union of `xs` and `ys` in which each element occurs as often as
 in whichever of the two lists holds it more often. -/
-@[expose] def maxUnionNat (xs ys : List Nat) : List Nat :=
+@[expose] noncomputable def maxUnionNat (xs ys : List Nat) : List Nat :=
   xs ++ xs.foldr (fun x acc => removeOneNat x acc) ys
 
 /-- Multiset intersection of `xs` and `ys` in which each element occurs as
 often as in whichever of the two lists holds it less often. -/
-@[expose] def minInterNat (xs ys : List Nat) : List Nat :=
+@[expose] noncomputable def minInterNat (xs ys : List Nat) : List Nat :=
   match
     xs.foldr
       (fun x (acc : List Nat × List Nat) =>
@@ -769,30 +770,30 @@ encoding (`alg.decodeRefIsShared`). -/
 abbrev HandleRef := LoanId × SubPath × Bool
 
 /-- Structural equality on `(LoanId × SubPath × Bool)` borrow handle identities. -/
-@[expose] def handleRefEq (a b : HandleRef) : Bool :=
+@[expose] noncomputable def handleRefEq (a b : HandleRef) : Bool :=
   a.1 == b.1 && subPathEq a.2.1 b.2.1 && a.2.2 == b.2.2
 
 /-- True iff `r` occurs in `rs`. -/
-@[expose] def elemHandleRef (r : HandleRef) (rs : List HandleRef) :
+@[expose] noncomputable def elemHandleRef (r : HandleRef) (rs : List HandleRef) :
     Bool :=
   rs.foldr (fun x ih => if handleRefEq x r then true else ih) false
 
 /-- `rs` with the first occurrence of `r` removed. -/
-@[expose] def removeOneHandleRef (r : HandleRef)
+@[expose] noncomputable def removeOneHandleRef (r : HandleRef)
     (rs : List HandleRef) : List HandleRef :=
   listFold [] (fun y rest ih => if handleRefEq y r then rest else y :: ih) rs
 
 /-- Multiset union of handle-reference lists `xs` and `ys` in which each
 `HandleRef` occurs as often as in whichever list holds it more
 often. -/
-@[expose] def maxUnionHandleRef (xs ys : List HandleRef) :
+@[expose] noncomputable def maxUnionHandleRef (xs ys : List HandleRef) :
     List HandleRef :=
   xs ++ xs.foldr (fun x acc => removeOneHandleRef x acc) ys
 
 /-- Multiset intersection of handle-reference lists `xs` and `ys` in which each
 `HandleRef` occurs as often as in whichever list holds it less
 often. -/
-@[expose] def minInterHandleRef (xs ys : List HandleRef) :
+@[expose] noncomputable def minInterHandleRef (xs ys : List HandleRef) :
     List HandleRef :=
   match
     xs.foldr
@@ -807,14 +808,14 @@ often. -/
   | (out, _) => out
 
 /-- Number of occurrences of handle reference `r` in `rs`. -/
-@[expose] def countHandleRef (r : HandleRef)
+@[expose] noncomputable def countHandleRef (r : HandleRef)
     (rs : List HandleRef) : Nat :=
   rs.foldr (fun y n => if handleRefEq y r then n + 1 else n) 0
 
 /-- The truth value that the branch context `ctx` assigns to `cond`, if any.
 A branch context lists symbolic conditions with the truth value each takes in
 one family of branches; `alg.sameCond` identifies the same condition. -/
-@[expose] def lookupCond {Val : Type} (alg : ValAlgebra Val)
+@[expose] noncomputable def lookupCond {Val : Type} (alg : ValAlgebra Val)
     (ctx : List (Val × Bool)) (cond : Val) : Option Bool :=
   ctx.foldr
     (fun entry ih =>
@@ -826,7 +827,7 @@ one family of branches; `alg.sameCond` identifies the same condition. -/
 the branches described by `ctx`, with multiplicity, or `none` if `v` nests more
 deeply than its traversal budget `alg.sizeBound v + 1` or contains a choice
 whose guard is not handle-free. -/
-@[expose] def collectHandleRefsIn {Val : Type} (alg : ValAlgebra Val) (lower : Bool)
+@[expose] noncomputable def collectHandleRefsIn {Val : Type} (alg : ValAlgebra Val) (lower : Bool)
     (ctx : List (Val × Bool)) (v : Val) : Option (List HandleRef) :=
   natFold (fun _ => none)
     (fun _ ih w =>
@@ -868,12 +869,12 @@ whose guard is not handle-free. -/
 
 /-- `HandleRef` triples named by the borrow handles in `v` in any
 branch, with multiplicity. -/
-@[expose] def collectHandleRefs {Val : Type} (alg : ValAlgebra Val) (v : Val) :
+@[expose] noncomputable def collectHandleRefs {Val : Type} (alg : ValAlgebra Val) (v : Val) :
     Option (List HandleRef) :=
   collectHandleRefsIn alg false [] v
 
 /-- Concatenated `collectHandleRefsIn` of every value in `vs`. -/
-@[expose] def collectHandleRefsListIn {Val : Type} (alg : ValAlgebra Val) (lower : Bool)
+@[expose] noncomputable def collectHandleRefsListIn {Val : Type} (alg : ValAlgebra Val) (lower : Bool)
     (ctx : List (Val × Bool)) (vs : List Val) :
     Option (List HandleRef) :=
   vs.foldr
@@ -886,7 +887,7 @@ branch, with multiplicity. -/
 /-- Loan IDs named by the borrow handles in `v` in the branches described by
 `ctx`, with multiplicity, or `none` if `v` nests more deeply than its traversal
 budget `alg.sizeBound v + 1`. -/
-@[expose] def collectHandlesIn {Val : Type} (alg : ValAlgebra Val) (lower : Bool)
+@[expose] noncomputable def collectHandlesIn {Val : Type} (alg : ValAlgebra Val) (lower : Bool)
     (ctx : List (Val × Bool)) (v : Val) : Option (List LoanId) :=
   match collectHandleRefsIn alg lower ctx v with
   | some refs => some (refs.map Prod.fst)
@@ -895,24 +896,24 @@ budget `alg.sizeBound v + 1`. -/
 /-- Loan IDs named by the borrow handles in `v` in any branch, with
 multiplicity: the upper bound of `collectHandlesIn` with no fixed conditions.
 An unchanged unique handle in both arms of `zipVal c h h` occurs once. -/
-@[expose] def collectHandles {Val : Type} (alg : ValAlgebra Val) (v : Val) :
+@[expose] noncomputable def collectHandles {Val : Type} (alg : ValAlgebra Val) (v : Val) :
     Option (List LoanId) :=
   collectHandlesIn alg false [] v
 
 /-- True iff `v` contains no decodable borrow handle (`collectHandles`). -/
-@[expose] def handleFreeVal {Val : Type} (alg : ValAlgebra Val) (v : Val) : Bool :=
+@[expose] noncomputable def handleFreeVal {Val : Type} (alg : ValAlgebra Val) (v : Val) : Bool :=
   match collectHandles alg v with
   | some [] => true
   | _ => false
 
 /-- True iff neither the return value nor any final `&mut` parameter value of
 `out` contains a borrow handle. -/
-@[expose] def handleFreeOut {Val : Type} (alg : ValAlgebra Val) (out : FuncOut Val) :
+@[expose] noncomputable def handleFreeOut {Val : Type} (alg : ValAlgebra Val) (out : FuncOut Val) :
     Bool :=
   handleFreeVal alg out.ret && out.mutFinals.all (handleFreeVal alg)
 
 /-- Concatenated `collectHandlesIn` of every value in `vs`. -/
-@[expose] def collectHandlesListIn {Val : Type} (alg : ValAlgebra Val) (lower : Bool)
+@[expose] noncomputable def collectHandlesListIn {Val : Type} (alg : ValAlgebra Val) (lower : Bool)
     (ctx : List (Val × Bool)) (vs : List Val) : Option (List LoanId) :=
   match collectHandleRefsListIn alg lower ctx vs with
   | some refs => some (refs.map Prod.fst)
@@ -923,7 +924,7 @@ loan, and that loan is currently `.activeShared`. Handles to `.activeMut`,
 `.spatialPinned`, or `.ended` loans are never copyable (ending a loan retires
 its entry before writeback runs, so treating `.ended` as copyable would let a
 backward lens fabricate a dangling handle to the retiring loan). -/
-@[expose] def handleCopyable {Val : Type} (loans : List (LoanEntry Val))
+@[expose] noncomputable def handleCopyable {Val : Type} (loans : List (LoanEntry Val))
     (lid : LoanId) : Bool :=
   hasUniqueLoanId lid loans &&
     match findLoan lid loans with
@@ -942,7 +943,7 @@ handle would grant unrecorded sub-place authority), `isShared` must be `true`
 (so mutable-form encodings in algebras where `encodeRef` and `encodeSharedRef`
 differ cannot be fabricated from an `.activeShared` loan), and `lid` must
 satisfy `handleCopyable loans`. -/
-@[expose] def handleRefCopyable {Val : Type} (_alg : ValAlgebra Val)
+@[expose] noncomputable def handleRefCopyable {Val : Type} (_alg : ValAlgebra Val)
     (loans : List (LoanEntry Val)) (r : HandleRef) : Bool :=
   r.2.1.isEmpty && r.2.2 && handleCopyable loans r.1
 
@@ -951,7 +952,7 @@ active loan in `loans` whose phase matches the handle's encoding flavor `isShare
 - for `.activeShared`, `isShared` must be `true`,
 - for `.activeMut`, `isShared` must equal
   `alg.decodeRefIsShared (alg.encodeRef lid path)`. -/
-@[expose] def handleFlavorMatchesLoan {Val : Type} (alg : ValAlgebra Val)
+@[expose] noncomputable def handleFlavorMatchesLoan {Val : Type} (alg : ValAlgebra Val)
     (loans : List (LoanEntry Val)) (r : HandleRef) : Bool :=
   if !hasUniqueLoanId r.1 loans then false
   else
@@ -969,7 +970,7 @@ active loan in `loans` whose phase matches the handle's encoding flavor `isShare
 inside it (`collectHandleRefs`) satisfies `handleRefCopyable`. Reading a value
 out of the symbolic state never invalidates its source, so a mutable reference
 must be transferred by reborrowing it rather than by copying its handle. -/
-@[expose] def copyableVal {Val : Type} (alg : ValAlgebra Val)
+@[expose] noncomputable def copyableVal {Val : Type} (alg : ValAlgebra Val)
     (loans : List (LoanEntry Val)) (v : Val) : Bool :=
   match collectHandleRefs alg v with
   | some refs => refs.all (handleRefCopyable alg loans)
@@ -980,7 +981,7 @@ only if `v` satisfies `copyableVal alg st.loans v` (so no active mutable or
 spatially pinned borrow handle can be duplicated or fabricated) and either
 `reg` already exists with `canWritePath []` permission or `reg` is exactly
 one past the end (appending a fresh unborrowed local). -/
-@[expose] def setLocalChecked {Val : Type} (alg : ValAlgebra Val) (reg : LocalId)
+@[expose] noncomputable def setLocalChecked {Val : Type} (alg : ValAlgebra Val) (reg : LocalId)
     (v : Val) (st : SymState Val) : Option (SymState Val) :=
   match st with
   | ⟨locals, loans, rgs, deps, sp, tag⟩ =>
@@ -995,7 +996,7 @@ one past the end (appending a fresh unborrowed local). -/
       | none => none
 
 /-- Number of occurrences of `x` in `xs`. -/
-@[expose] def countNat (x : Nat) (xs : List Nat) : Nat :=
+@[expose] noncomputable def countNat (x : Nat) (xs : List Nat) : Nat :=
   xs.foldr (fun y n => if y == x then n + 1 else n) 0
 
 /-- Symbolic choice guards inside `v` (in fields and in arms, but not inside
@@ -1030,7 +1031,7 @@ fails on such a value anyway. -/
 /-- The distinct guards among `conds` that `alg.sameCond` can identify (those
 it reports equal to themselves). A guard it cannot identify can never be
 fixed by a branch context, so enumerating it would add no precision. -/
-@[expose] def identifiableConds {Val : Type} (alg : ValAlgebra Val)
+@[expose] noncomputable def identifiableConds {Val : Type} (alg : ValAlgebra Val)
     (conds : List Val) : List Val :=
   conds.foldr
     (fun c acc =>
@@ -1038,7 +1039,7 @@ fixed by a branch context, so enumerating it would add no precision. -/
     []
 
 /-- Every branch context that assigns a truth value to each of `conds`. -/
-@[expose] def condAssignments {Val : Type} (conds : List Val) :
+@[expose] noncomputable def condAssignments {Val : Type} (conds : List Val) :
     List (List (Val × Bool)) :=
   conds.foldr
     (fun c acc =>
@@ -1050,7 +1051,7 @@ fixed by a branch context, so enumerating it would add no precision. -/
 lists: every handle in `newRefs` must either satisfy `handleRefCopyable` or
 match a unique active loan (`handleFlavorMatchesLoan`) and appear no more
 often in `newRefs` than in `oldRefs`. -/
-@[expose] def replaceableHandleRefs {Val : Type} (alg : ValAlgebra Val)
+@[expose] noncomputable def replaceableHandleRefs {Val : Type} (alg : ValAlgebra Val)
     (loans : List (LoanEntry Val)) (oldRefs newRefs : List HandleRef) :
     Bool :=
   newRefs.all (fun r =>
@@ -1067,7 +1068,7 @@ unique handles between the written places (as in `mem::swap` of two `&mut`
 references) while rejecting handles that callee-supplied functions or spatial
 cells fabricate, duplicate, or retarget to a different `SubPath` or to an
 `.ended` loan. -/
-@[expose] def replaceableVals {Val : Type} (alg : ValAlgebra Val)
+@[expose] noncomputable def replaceableVals {Val : Type} (alg : ValAlgebra Val)
     (loans : List (LoanEntry Val)) (olds news : List Val) : Bool :=
   let fitsIn (ctx : List (Val × Bool)) : Bool :=
     match collectHandleRefsListIn alg false ctx news,
@@ -1083,7 +1084,7 @@ cells fabricate, duplicate, or retarget to a different `SubPath` or to an
       fitsIn
 
 /-- `replaceableVals` for a single place: writing `vNew` in place of `vOld`. -/
-@[expose] def replaceableVal {Val : Type} (alg : ValAlgebra Val)
+@[expose] noncomputable def replaceableVal {Val : Type} (alg : ValAlgebra Val)
     (loans : List (LoanEntry Val)) (vOld vNew : Val) : Bool :=
   replaceableVals alg loans [vOld] [vNew]
 
@@ -1093,7 +1094,7 @@ on that path with the arm taken. Concrete `.choice` conditions select their
 arm without adding to the context. If no path selects such a place, or the
 step tree is malformed, the result is `[[]]`, the context of an unconditional
 write, which makes overlap checks as strict as possible. -/
-@[expose] def leafBranchContexts {Val : Type} (alg : ValAlgebra Val)
+@[expose] noncomputable def leafBranchContexts {Val : Type} (alg : ValAlgebra Val)
     (hit : OwnerRef × SubPath → Bool) (target : BackTarget Val) :
     List (List (Val × Bool)) :=
   let res : Bool × List (List (List (Val × Bool))) :=
@@ -1133,7 +1134,7 @@ one that `ctx` fixes (`lookupCond`) selects the fixed arm, and any other
 symbolic one may take either arm. A malformed step tree conservatively answers
 whether any serialized leaf hits. With `ctx = []` this asks whether any active
 leaf (`activeTargetLeaves`) hits. -/
-@[expose] def targetMayHitIn {Val : Type} (alg : ValAlgebra Val)
+@[expose] noncomputable def targetMayHitIn {Val : Type} (alg : ValAlgebra Val)
     (ctx : List (Val × Bool)) (hit : OwnerRef × SubPath → Bool)
     (target : BackTarget Val) : Bool :=
   let res : Bool × List Bool :=
@@ -1192,7 +1193,7 @@ the outer loan's writeback turns the outer place into a choice value, and
 `getPath` cannot see through a choice to the inner place. So the inner loan
 must end first; ending the outer one first makes the inner loan's later end
 fail. -/
-@[expose] def liveLoanTargetsOverlap {Val : Type} (alg : ValAlgebra Val)
+@[expose] noncomputable def liveLoanTargetsOverlap {Val : Type} (alg : ValAlgebra Val)
     (writerCtxs : List (List (Val × Bool))) (exempt : List LoanId)
     (owner : OwnerRef) (path : SubPath) (loans : List (LoanEntry Val))
     (rgs : List (RegionGroupEntry Val)) : Bool :=
@@ -1206,7 +1207,7 @@ fail. -/
 
 /-- Single-pass linear modifier for loan `lid`, enforcing that `lid` occurs
 uniquely in `loans` and is active (or `.activeMut` when `reqMut == true`). -/
-@[expose] def modifyLoanAt {Val : Type} (lid : LoanId) (reqMut : Bool)
+@[expose] noncomputable def modifyLoanAt {Val : Type} (lid : LoanId) (reqMut : Bool)
     (f : Val → PermTree → Option (Val × PermTree))
     (loans : List (LoanEntry Val)) : Option (List (LoanEntry Val)) :=
   if !hasUniqueLoanId lid loans then none
@@ -1233,7 +1234,7 @@ uniquely in `loans` and is active (or `.activeMut` when `reqMut == true`). -/
     | (false, _) => none
 
 /-- Modify the `PlaceCell` of `owner` in a single pass. -/
-@[expose] def modifyOwner {Val : Type} (_alg : ValAlgebra Val) (owner : OwnerRef)
+@[expose] noncomputable def modifyOwner {Val : Type} (_alg : ValAlgebra Val) (owner : OwnerRef)
     (reqMut : Bool) (f : Val → PermTree → Option (Val × PermTree))
     (st : SymState Val) : Option (SymState Val) :=
   match st with
@@ -1274,7 +1275,7 @@ result `Res`. -/
 
 /-- Single-pass linear modifier for loan `lid` returning an auxiliary result
 `Res`, requiring `lid` to occur uniquely in `loans`. -/
-@[expose] def modifyLoanAtRes {Val Res : Type} (lid : LoanId) (reqMut : Bool)
+@[expose] noncomputable def modifyLoanAtRes {Val Res : Type} (lid : LoanId) (reqMut : Bool)
     (f : Val → PermTree → Option (Res × Val × PermTree))
     (loans : List (LoanEntry Val)) : Option (Res × List (LoanEntry Val)) :=
   if !hasUniqueLoanId lid loans then none
@@ -1302,7 +1303,7 @@ result `Res`. -/
     | (none, _) => none
 
 /-- Modify `owner` in a single pass and return an auxiliary result `Res`. -/
-@[expose] def modifyOwnerRes {Val Res : Type} (_alg : ValAlgebra Val)
+@[expose] noncomputable def modifyOwnerRes {Val Res : Type} (_alg : ValAlgebra Val)
     (owner : OwnerRef)
     (reqMut : Bool) (f : Val → PermTree → Option (Res × Val × PermTree))
     (st : SymState Val) : Option (Res × SymState Val) :=
@@ -1325,7 +1326,7 @@ overlapping `path` (`!canReadPath path cell.perm`), and projecting both the
 returned value (`getPath alg path cell.val`) and permission
 (`getPathPerm path cell.perm`) to `path` so locked sibling sub-places are never
 exposed. -/
-@[expose] def getOwnerForRead {Val : Type} (alg : ValAlgebra Val) (owner : OwnerRef)
+@[expose] noncomputable def getOwnerForRead {Val : Type} (alg : ValAlgebra Val) (owner : OwnerRef)
     (st : SymState Val) (path : SubPath := []) : Option (PlaceCell Val) :=
   match owner with
   | .localReg reg =>
@@ -1355,7 +1356,7 @@ exposed. -/
 /-- Look up the value of local register `reg` for read access (`getOwnerForRead`
 at `[]`), returning `none` if `reg` was never written or is behind an active
 mutable borrow (`!canReadPath [] perm`). -/
-@[expose] def getLocal {Val : Type} (alg : ValAlgebra Val) (reg : LocalId)
+@[expose] noncomputable def getLocal {Val : Type} (alg : ValAlgebra Val) (reg : LocalId)
     (st : SymState Val) : Option Val :=
   (getOwnerForRead alg (.localReg reg) st []).map PlaceCell.val
 
@@ -1366,7 +1367,7 @@ or mutable borrow overlapping `path` (`!canWritePath path cell.perm`), and
 projecting both the returned value (`getPath alg path cell.val`) and permission
 (`getPathPerm path cell.perm`) to `path` so locked sibling sub-places are never
 exposed. -/
-@[expose] def getOwnerForMut {Val : Type} (alg : ValAlgebra Val) (owner : OwnerRef)
+@[expose] noncomputable def getOwnerForMut {Val : Type} (alg : ValAlgebra Val) (owner : OwnerRef)
     (st : SymState Val) (path : SubPath := []) : Option (PlaceCell Val) :=
   match owner with
   | .localReg reg =>
@@ -1403,7 +1404,7 @@ an owner. -/
 
 /-- Current value at `path` inside `owner`, or `none` if the owner does not
 exist (or its loan ID is ambiguous) or the path does not resolve. -/
-@[expose] def ownerPathValue {Val : Type} (alg : ValAlgebra Val) (owner : OwnerRef)
+@[expose] noncomputable def ownerPathValue {Val : Type} (alg : ValAlgebra Val) (owner : OwnerRef)
     (path : SubPath) (st : SymState Val) : Option Val :=
   match owner with
   | .localReg reg =>
@@ -1421,7 +1422,7 @@ exist (or its loan ID is ambiguous) or the path does not resolve. -/
 /-- True iff writing `vals` into `targets` (one value per target) introduces no
 new non-copyable handle, counting across all targets at once
 (`replaceableVals`). -/
-@[expose] def targetsReplaceable {Val : Type} (alg : ValAlgebra Val)
+@[expose] noncomputable def targetsReplaceable {Val : Type} (alg : ValAlgebra Val)
     (targets : List (OwnerRef × SubPath)) (vals : List Val)
     (st : SymState Val) : Bool :=
   let olds : Option (List Val) :=
@@ -1437,7 +1438,7 @@ new non-copyable handle, counting across all targets at once
 
 /-- True iff `v` may contain a handle to loan `lid` (or nests too deeply to
 tell; see `collectHandles`). -/
-@[expose] def valMayMentionLoan {Val : Type} (alg : ValAlgebra Val) (lid : LoanId)
+@[expose] noncomputable def valMayMentionLoan {Val : Type} (alg : ValAlgebra Val) (lid : LoanId)
     (v : Val) : Bool :=
   match collectHandles alg v with
   | some lids => elemLoanId lid lids
@@ -1445,7 +1446,7 @@ tell; see `collectHandles`). -/
 
 /-- True iff any local, loan cell, region deposit, or spatial block of `st` may
 hold a handle to loan `lid`. -/
-@[expose] def stateMayMentionLoan {Val : Type} (alg : ValAlgebra Val) (lid : LoanId)
+@[expose] noncomputable def stateMayMentionLoan {Val : Type} (alg : ValAlgebra Val) (lid : LoanId)
     (st : SymState Val) : Bool :=
   st.locals.any (fun c => valMayMentionLoan alg lid c.val) ||
     st.loans.any (fun e => valMayMentionLoan alg lid e.cell.val) ||
@@ -1461,7 +1462,7 @@ hold a handle to loan `lid`. -/
 is a parent loan) and holds a borrow lock for `lid` at `path` of the flavor
 required by `reqMut` (`hasMutLoanAtPath` without `hasSharedLoanAtPath` for
 `reqMut = true`, and the converse for `reqMut = false`). -/
-@[expose] def ownerHasBorrowLock {Val : Type} (alg : ValAlgebra Val) (lid : LoanId)
+@[expose] noncomputable def ownerHasBorrowLock {Val : Type} (alg : ValAlgebra Val) (lid : LoanId)
     (reqMut : Bool) (owner : OwnerRef) (path : SubPath)
     (st : SymState Val) : Bool :=
   match owner with
@@ -1494,7 +1495,7 @@ required by `reqMut` (`hasMutLoanAtPath` without `hasSharedLoanAtPath` for
 flavor required by `reqMut` (`ownerHasBorrowLock`), and resolves at `path`,
 returns `some subVal`; otherwise `none`. Combines `ownerHasBorrowLock` and
 `ownerPathValue` in a single lookup of `owner`. -/
-@[expose] def ownerLockedPathValue {Val : Type} (alg : ValAlgebra Val) (lid : LoanId)
+@[expose] noncomputable def ownerLockedPathValue {Val : Type} (alg : ValAlgebra Val) (lid : LoanId)
     (reqMut : Bool) (owner : OwnerRef) (path : SubPath)
     (st : SymState Val) : Option Val :=
   match owner with
@@ -1535,7 +1536,7 @@ symbolic choice arms via `zipOrKeepSameRef` (or selecting the taken arm when
 when any active step is `.rootParam`, `.regionOut`, `.lensCall`, lacks the
 required borrow lock on its owner path, or has a choice guard that is not
 handle-free. -/
-@[expose] def deriveLockedTargetVal {Val : Type} (alg : ValAlgebra Val)
+@[expose] noncomputable def deriveLockedTargetVal {Val : Type} (alg : ValAlgebra Val)
     (newLid : LoanId) (reqMut : Bool) (target : BackTarget Val)
     (st : SymState Val) : Option Val :=
   match target.steps with
@@ -1591,7 +1592,7 @@ handle-free. -/
   with the permission flavor matching `phase`, and `subVal` introduces no
   non-copyable handle that was not already present in those locked source
   places (`targetsReplaceable`). -/
-@[expose] def validInstalledLoanSource {Val : Type} (alg : ValAlgebra Val)
+@[expose] noncomputable def validInstalledLoanSource {Val : Type} (alg : ValAlgebra Val)
     (newLid : LoanId) (phase : LoanPhase Val) (subVal : Val)
     (target : BackTarget Val) (st : SymState Val) : Bool :=
   if valMayMentionLoan alg newLid subVal ||
@@ -1628,7 +1629,7 @@ write its encoded handle into `dst` when `dst` is writable or one past the end.
 Callers must already have verified `findLoan newLid st.loans == none`,
 `!valMayMentionLoan alg newLid subVal`, `!stateMayMentionLoan alg newLid st`,
 and the phase-specific source lock and handle accounting checks. -/
-@[expose] def bindVerifiedLoanInLocal {Val : Type} (alg : ValAlgebra Val)
+@[expose] noncomputable def bindVerifiedLoanInLocal {Val : Type} (alg : ValAlgebra Val)
     (dst : LocalId) (newLid : LoanId) (phase : LoanPhase Val) (subVal : Val)
     (target : BackTarget Val) (st : SymState Val) : Option (SymState Val) :=
   match st with
@@ -1662,7 +1663,7 @@ holds) and bind its freshly encoded handle (`alg.encodeRef newLid []` for
 `.activeMut`, or `alg.encodeSharedRef newLid []` for `.activeShared`) to local
 `dst` when `dst` is writable (`canWritePath []`) or one past the end
 (`dst == st.locals.length`). -/
-@[expose] def installNewLoanInLocal {Val : Type} (alg : ValAlgebra Val) (dst : LocalId)
+@[expose] noncomputable def installNewLoanInLocal {Val : Type} (alg : ValAlgebra Val) (dst : LocalId)
     (phase : LoanPhase Val) (target : BackTarget Val)
     (st : SymState Val) : Option (SymState Val) :=
   match st with
@@ -1699,7 +1700,7 @@ its freshly encoded handle to `dst`: reads `srcVals` from the locked `targets`
 in `st` via `ownerPathValue`, derives `subVal ← fwdFn srcVals`, constructs
 `target := .lensCall targets (backFn srcVals)`, validates
 `validInstalledLoanSource`, and binds the loan via `bindVerifiedLoanInLocal`. -/
-@[expose] def installLensLoanInLocal {Val : Type} (alg : ValAlgebra Val) (dst : LocalId)
+@[expose] noncomputable def installLensLoanInLocal {Val : Type} (alg : ValAlgebra Val) (dst : LocalId)
     (targets : List (OwnerRef × SubPath))
     (fwdFn : List Val → Option Val)
     (backFn : List Val → Val → Option (List Val))
@@ -1741,7 +1742,7 @@ destinations, unlocked or overlapping `inTargets`, any output list `outVals`
 that fabricates or duplicates a non-copyable handle (`targetsReplaceable`
 across all `outVals` at once), or any output loan ID that already exists or is
 mentioned in `st` or `outVals`. -/
-@[expose] def installRegionGroupOutputs {Val : Type} (alg : ValAlgebra Val)
+@[expose] noncomputable def installRegionGroupOutputs {Val : Type} (alg : ValAlgebra Val)
     (gid : RegionGroupId) (lockLid : LoanId)
     (inTargets : List (OwnerRef × SubPath)) (dsts : List LocalId)
     (outVals : List Val) (st : SymState Val) :
@@ -1808,7 +1809,7 @@ cannot be modified, but it need not be: the leaf is skipped (`some (some st)`)
 if the cell carries no permission overlapping `path` for `lid`, and rejected
 (`some none`) if it retains a residual permission. `none` means the owner is
 not an inactive parent loan and the caller should proceed normally. -/
-@[expose] def inactiveParentLeafCleanup {Val : Type} (lid : LoanId) (owner : OwnerRef)
+@[expose] noncomputable def inactiveParentLeafCleanup {Val : Type} (lid : LoanId) (owner : OwnerRef)
     (path : SubPath) (st : SymState Val) (reqMut : Bool) :
     Option (Option (SymState Val)) :=
   match owner with
@@ -1841,7 +1842,7 @@ An inactive leaf (one that `target` selects in no branch) is not written:
 permission overlapping `path` for `lid` is rejected. Leaves naming a missing
 local and parent loans that cannot be modified are handled without a write
 (`inactiveParentLeafCleanup`). -/
-@[expose] def writebackLeaf {Val : Type} (alg : ValAlgebra Val)
+@[expose] noncomputable def writebackLeaf {Val : Type} (alg : ValAlgebra Val)
     (lid : LoanId) (target : BackTarget Val)
     (activeLeaves : List (OwnerRef × SubPath)) (vNew : Val)
     (owner : OwnerRef) (path : SubPath) (st : SymState Val) :
@@ -1888,7 +1889,7 @@ local and parent loans that cannot be modified are handled without a write
 /-- Apply `writebackLeaf` to the leaves in `leaves` that are active
 (`wantActive = true`) or inactive (`wantActive = false`) with respect to
 `activeLeaves`, in order, failing if any leaf fails. -/
-@[expose] def writebackLeavesPass {Val : Type} (alg : ValAlgebra Val)
+@[expose] noncomputable def writebackLeavesPass {Val : Type} (alg : ValAlgebra Val)
     (lid : LoanId) (target : BackTarget Val)
     (activeLeaves : List (OwnerRef × SubPath)) (wantActive : Bool)
     (vNew : Val) (leaves : List (OwnerRef × SubPath)) (st : SymState Val) :
@@ -1910,7 +1911,7 @@ local and parent loans that cannot be modified are handled without a write
 /-- Old and written-back values of the leaves `written` of the ending mutable
 loan's target `target` (with new loan value `vNew`) in `st`, or `none` if some
 leaf has no current value or no written-back value. -/
-@[expose] def activeLeafUpdates {Val : Type} (alg : ValAlgebra Val)
+@[expose] noncomputable def activeLeafUpdates {Val : Type} (alg : ValAlgebra Val)
     (target : BackTarget Val) (vNew : Val)
     (written : List (OwnerRef × SubPath)) (st : SymState Val) :
     Option (List Val × List Val) :=
@@ -1947,7 +1948,7 @@ choice whose taken arm is `x[0, 1]`): cleaning up the inactive leaf must see
 the permission state after the active leaf's write released `lid`, or it
 would find `lid`'s permission at the overlapping active path and reject the
 leaf. -/
-@[expose] def writebackLeaves {Val : Type} (alg : ValAlgebra Val)
+@[expose] noncomputable def writebackLeaves {Val : Type} (alg : ValAlgebra Val)
     (lid : LoanId) (target : BackTarget Val) (vNew : Val)
     (leaves : List (OwnerRef × SubPath)) (st : SymState Val) :
     Option (SymState Val) :=
@@ -1976,7 +1977,7 @@ loan or region group observes overlapping storage, and the owner holds `lid`
 at the path as a mutable loan only. Overlapping targets would be written in
 sequence, so a later write could copy a handle that an earlier one placed
 inside it, past the handle count, which reads every old value first. -/
-@[expose] def writebackLensTargets {Val : Type} (alg : ValAlgebra Val)
+@[expose] noncomputable def writebackLensTargets {Val : Type} (alg : ValAlgebra Val)
     (lid : LoanId) (targets : List (OwnerRef × SubPath)) (vals : List Val)
     (st : SymState Val) : Option (SymState Val) :=
   -- Handles may move between the written places, but not multiply.
@@ -2016,7 +2017,7 @@ holds `lid` as a shared loan only. An inactive leaf releases a shared
 permission for `lid` if present and rejects any other permission overlapping
 the path; leaves naming a missing local or an unmodifiable parent loan are
 handled without a modification (`inactiveParentLeafCleanup`). -/
-@[expose] def releaseSharedLeavesPass {Val : Type} (alg : ValAlgebra Val)
+@[expose] noncomputable def releaseSharedLeavesPass {Val : Type} (alg : ValAlgebra Val)
     (lid : LoanId) (activeLeaves : List (OwnerRef × SubPath))
     (wantActive : Bool) (leaves : List (OwnerRef × SubPath))
     (st : SymState Val) : Option (SymState Val) :=
@@ -2068,7 +2069,7 @@ handled without a modification (`inactiveParentLeafCleanup`). -/
 leaves, then all inactive ones, for the same reason as `writebackLeaves`: the
 cleanup of an inactive leaf that overlaps an active one must see the
 permission that the active leaf released. -/
-@[expose] def releaseSharedLeaves {Val : Type} (alg : ValAlgebra Val)
+@[expose] noncomputable def releaseSharedLeaves {Val : Type} (alg : ValAlgebra Val)
     (lid : LoanId) (activeLeaves : List (OwnerRef × SubPath))
     (leaves : List (OwnerRef × SubPath)) (st : SymState Val) :
     Option (SymState Val) :=
@@ -2079,7 +2080,7 @@ permission that the active leaf released. -/
 
 /-- True iff no local slot in `st.locals` and no loan cell in `st.loans`
 retains any permission (mutable or shared, at any sub-path) for `lid`. -/
-@[expose] def noResidualLoanPerm {Val : Type} (lid : LoanId)
+@[expose] noncomputable def noResidualLoanPerm {Val : Type} (lid : LoanId)
     (st : SymState Val) : Bool :=
   let localsClean :=
     st.locals.foldr
@@ -2093,12 +2094,12 @@ retains any permission (mutable or shared, at any sub-path) for `lid`. -/
 
 /-- True iff no local slot or loan cell in `st` retains any permission for any
 loan ID in `lids`. -/
-@[expose] def noResidualLoanListPerm {Val : Type} (lids : List LoanId)
+@[expose] noncomputable def noResidualLoanListPerm {Val : Type} (lids : List LoanId)
     (st : SymState Val) : Bool :=
   lids.foldr (fun lid ih => noResidualLoanPerm lid st && ih) true
 
 /-- True iff `targets` contains an edge targeting `.parentLoan lid`. -/
-@[expose] def hasParentLoanEdge (lid : LoanId)
+@[expose] noncomputable def hasParentLoanEdge (lid : LoanId)
     (targets : List (OwnerRef × SubPath)) : Bool :=
   targets.foldr
     (fun op ih => OwnerRef.beq op.1 (.parentLoan lid) || ih)
@@ -2109,7 +2110,7 @@ loan ID in `lids`. -/
 condition are ignored (`activeTargetLeaves`): the child's permission lives only
 in the selected owner, so it does not depend on `lid`. Both branches of a
 symbolic choice still count. -/
-@[expose] def noActiveChildLoanEdgesIn {Val : Type} (alg : ValAlgebra Val)
+@[expose] noncomputable def noActiveChildLoanEdgesIn {Val : Type} (alg : ValAlgebra Val)
     (lid : LoanId) (loans : List (LoanEntry Val)) : Bool :=
   loans.foldr
     (fun e ih =>
@@ -2127,7 +2128,7 @@ symbolic choice still count. -/
 /-- Conservative variant of `noActiveChildLoanEdgesIn` that counts every
 serialized leaf of each non-ended child's target, for callers without a value
 algebra. -/
-@[expose] def noActiveChildLoanEdges {Val : Type} (lid : LoanId)
+@[expose] noncomputable def noActiveChildLoanEdges {Val : Type} (lid : LoanId)
     (loans : List (LoanEntry Val)) : Bool :=
   loans.foldr
     (fun e ih =>
@@ -2143,7 +2144,7 @@ algebra. -/
 
 /-- True iff no active region group in `rgs` has an input target edge to
 `.parentLoan lid`. -/
-@[expose] def noActiveChildRegionEdges {Val : Type} (lid : LoanId)
+@[expose] noncomputable def noActiveChildRegionEdges {Val : Type} (lid : LoanId)
     (rgs : List (RegionGroupEntry Val)) : Bool :=
   rgs.foldr
     (fun rg ih =>
@@ -2158,7 +2159,7 @@ algebra. -/
 `noActiveChildLoanEdgesIn alg lid loans`), has no `.regionOut` or `.rootParam`
 target in an active branch (`activeTargetHasSpecial`, which also rejects a
 malformed target), and is currently active (`phase.isActive`). -/
-@[expose] def deactivateLoan {Val : Type} (alg : ValAlgebra Val) (lid : LoanId)
+@[expose] noncomputable def deactivateLoan {Val : Type} (alg : ValAlgebra Val) (lid : LoanId)
     (loans : List (LoanEntry Val)) :
     Option (LoanEntry Val × List (LoanEntry Val)) :=
   if !noActiveChildLoanEdgesIn alg lid loans then none
@@ -2189,7 +2190,7 @@ malformed target), and is currently active (`phase.isActive`). -/
 
 /-- End active loan `lid` and propagate its backward writeback through the loan
 graph, supporting `.direct`, `.lensCall`, and nested `.choice` targets. -/
-@[expose] def endLoanInState {Val : Type} (alg : ValAlgebra Val)
+@[expose] noncomputable def endLoanInState {Val : Type} (alg : ValAlgebra Val)
     (lid : LoanId) (st : SymState Val) : EvalOutcome (SymState Val) :=
   match st with
   | ⟨locals, loans, rgs, deps, sp, tag⟩ =>
@@ -2221,7 +2222,7 @@ graph, supporting `.direct`, `.lensCall`, and nested `.choice` targets. -/
         | .ended => .fail
 
 /-- End a sequence of loans in order. -/
-@[expose] def endLoansInState {Val : Type} (alg : ValAlgebra Val)
+@[expose] noncomputable def endLoansInState {Val : Type} (alg : ValAlgebra Val)
     (lids : List LoanId) (st : SymState Val) : EvalOutcome (SymState Val) :=
   lids.foldr
     (fun lid ih st0 =>
@@ -2232,31 +2233,31 @@ graph, supporting `.direct`, `.lensCall`, and nested `.choice` targets. -/
     st
 
 /-- Count occurrences of region group ID `gid` in `rgs`. -/
-@[expose] def countRegionGroupId {Val : Type} (gid : RegionGroupId)
+@[expose] noncomputable def countRegionGroupId {Val : Type} (gid : RegionGroupId)
     (rgs : List (RegionGroupEntry Val)) : Nat :=
   rgs.foldr (fun g ih => if g.groupId == gid then ih + 1 else ih) 0
 
 /-- True iff `gid` occurs exactly once in `rgs`. -/
-@[expose] def hasUniqueRegionGroupId {Val : Type} (gid : RegionGroupId)
+@[expose] noncomputable def hasUniqueRegionGroupId {Val : Type} (gid : RegionGroupId)
     (rgs : List (RegionGroupEntry Val)) : Bool :=
   countRegionGroupId gid rgs == 1
 
 /-- Look up region group `gid`. -/
-@[expose] def findRegionGroup {Val : Type} (gid : RegionGroupId)
+@[expose] noncomputable def findRegionGroup {Val : Type} (gid : RegionGroupId)
     (rgs : List (RegionGroupEntry Val)) : Option (RegionGroupEntry Val) :=
   rgs.foldr
     (fun g ih => if g.groupId == gid then some g else ih)
     none
 
 /-- Update region group `gid`. -/
-@[expose] def updateRegionGroup {Val : Type} (gid : RegionGroupId)
+@[expose] noncomputable def updateRegionGroup {Val : Type} (gid : RegionGroupId)
     (f : RegionGroupEntry Val → RegionGroupEntry Val)
     (rgs : List (RegionGroupEntry Val)) : List (RegionGroupEntry Val) :=
   rgs.foldr
     (fun g ih => if g.groupId == gid then f g :: ih else g :: ih)
     []
 
-@[expose] def isRegionGroupEnded {Val : Type} (gid : RegionGroupId)
+@[expose] noncomputable def isRegionGroupEnded {Val : Type} (gid : RegionGroupId)
     (rgs : List (RegionGroupEntry Val)) : Bool :=
   if !hasUniqueRegionGroupId gid rgs then false
   else
@@ -2264,7 +2265,7 @@ graph, supporting `.direct`, `.lensCall`, and nested `.choice` targets. -/
     | some g => !g.active
     | none => false
 
-@[expose] def allRequiredGroupsEnded {Val : Type} (rgs : List (RegionGroupEntry Val))
+@[expose] noncomputable def allRequiredGroupsEnded {Val : Type} (rgs : List (RegionGroupEntry Val))
     (reqIds : List RegionGroupId) : Bool :=
   reqIds.foldr
     (fun gid ih => isRegionGroupEnded gid rgs && ih)
@@ -2275,7 +2276,7 @@ loan at position `expectedIdx` is unique in `st.loans`, is currently
 `.activeMut`, has no active child sub-borrows (`isUnborrowed e.cell.perm`,
 `noActiveChildLoanEdgesIn`, and `noActiveChildRegionEdges`), and has target
 `.regionOut gid expectedIdx`. -/
-@[expose] def collectAndRetireOutputLoans {Val : Type} (alg : ValAlgebra Val)
+@[expose] noncomputable def collectAndRetireOutputLoans {Val : Type} (alg : ValAlgebra Val)
     (gid : RegionGroupId) (expectedIdx : Nat) (outLids : List LoanId)
     (st : SymState Val) : Option (List Val × SymState Val) :=
   outLids.foldr
@@ -2306,7 +2307,7 @@ loan at position `expectedIdx` is unique in `st.loans`, is currently
     (fun _ st0 => some ([], st0))
     expectedIdx st
 
-@[expose] def releaseLoanListPermAtPath (lids : List LoanId) (path : SubPath)
+@[expose] noncomputable def releaseLoanListPermAtPath (lids : List LoanId) (path : SubPath)
     (p : PermTree) : PermTree :=
   lids.foldr
     (fun lid ih p0 => ih (releaseLoanPermAtPath lid path p0))
@@ -2318,7 +2319,7 @@ permission flavor its phase in `loans` implies: an `.activeMut` loan must not
 appear as a shared permission, and an `.activeShared` loan must not appear as a
 mutable one. Region writeback releases every such loan at once, so a
 contradictory flavor must be rejected first. -/
-@[expose] def releasedPermFlavorsMatch {Val : Type} (loans : List (LoanEntry Val))
+@[expose] noncomputable def releasedPermFlavorsMatch {Val : Type} (loans : List (LoanEntry Val))
     (lids : List LoanId) (path : SubPath) (perm : PermTree) : Bool :=
   lids.all (fun l =>
     match findLoan l loans with
@@ -2342,7 +2343,7 @@ observes overlapping storage, the owner holds `lockLid` at the path as a
 mutable loan only, and every released loan appears there only in the flavor
 its phase implies (`releasedPermFlavorsMatch`, using `phaseLoans` when the
 output loans were already retired). -/
-@[expose] def writebackRegionTargets {Val : Type} (alg : ValAlgebra Val)
+@[expose] noncomputable def writebackRegionTargets {Val : Type} (alg : ValAlgebra Val)
     (lockLid : LoanId) (releaseLids : List LoanId)
     (targets : List (OwnerRef × SubPath)) (vals : List Val)
     (st : SymState Val)
@@ -2418,7 +2419,7 @@ targets, and backward lens propagation across `inputTargets`. The backward
 function receives only the deposits of the group's `requiredChildren`
 (`takeChildDeposits`), which are consumed; its own deposits are tagged with
 `gid`. -/
-@[expose] def endRegionGroupInState {Val : Type} (alg : ValAlgebra Val)
+@[expose] noncomputable def endRegionGroupInState {Val : Type} (alg : ValAlgebra Val)
     (gid : RegionGroupId) (st : SymState Val) : EvalOutcome (SymState Val) :=
   if !hasUniqueRegionGroupId gid st.regionGroups then .fail
   else
@@ -2468,7 +2469,7 @@ function receives only the deposits of the group's `requiredChildren`
                      tag⟩
 
 /-- End a list of region groups in order. -/
-@[expose] def endRegionGroupsInState {Val : Type} (alg : ValAlgebra Val)
+@[expose] noncomputable def endRegionGroupsInState {Val : Type} (alg : ValAlgebra Val)
     (gids : List RegionGroupId) (st : SymState Val) :
     EvalOutcome (SymState Val) :=
   gids.foldr
@@ -2493,7 +2494,7 @@ function receives only the deposits of the group's `requiredChildren`
   | none => false
 
 /-- Count how many entries in `loans` have backward target `.rootParam idx`. -/
-@[expose] def countRootParamIdx {Val : Type} (idx : Nat)
+@[expose] noncomputable def countRootParamIdx {Val : Type} (idx : Nat)
     (loans : List (LoanEntry Val)) : Nat :=
   loans.foldr
     (fun e ih =>
@@ -2504,7 +2505,7 @@ function receives only the deposits of the group's `requiredChildren`
 
 /-- Insert `(idx, val)` into an ascending-index-sorted list of `(paramIdx, Val)`
 pairs. -/
-@[expose] def insertRootMutByIdx {Val : Type} (idx : Nat) (v : Val)
+@[expose] noncomputable def insertRootMutByIdx {Val : Type} (idx : Nat) (v : Val)
     (sorted : List (Nat × Val)) : List (Nat × Val) :=
   sorted.foldr
     (fun (curIdx, curVal) ih =>
@@ -2520,7 +2521,7 @@ pairs. -/
 /-- True iff every loan ID in `loans` is unique, every root parameter loan in
 `loans` has a unique `.rootParam idx` index and is active with no active child
 borrows (`isUnborrowed e.cell.perm`), and every non-root loan has ended. -/
-@[expose] def loansCleanAtReturn {Val : Type}
+@[expose] noncomputable def loansCleanAtReturn {Val : Type}
     (loans : List (LoanEntry Val)) : Bool :=
   loans.foldr
     (fun e ih =>
@@ -2537,7 +2538,7 @@ borrows (`isUnborrowed e.cell.perm`), and every non-root loan has ended. -/
     true
 
 /-- True iff all region groups in `rgs` have ended (`!g.active`). -/
-@[expose] def allRegionGroupsEnded {Val : Type}
+@[expose] noncomputable def allRegionGroupsEnded {Val : Type}
     (rgs : List (RegionGroupEntry Val)) : Bool :=
   rgs.foldr
     (fun g ih => !g.active && ih)
@@ -2546,7 +2547,7 @@ borrows (`isUnborrowed e.cell.perm`), and every non-root loan has ended. -/
 /-- True iff every region group in `rgs` has ended and no two share a
 `groupId`, checked in a single pass so the return predicate inspects
 `regionGroups` once. -/
-@[expose] def allRegionGroupsEndedUnique {Val : Type}
+@[expose] noncomputable def allRegionGroupsEndedUnique {Val : Type}
     (rgs : List (RegionGroupEntry Val)) : Bool :=
   (rgs.foldr
     (fun g (acc : Bool × List RegionGroupId) =>
@@ -2560,7 +2561,7 @@ loans have unique IDs, unique parameter indices, and no active child borrows,
 no spatial blocks remain pinned, no local or loan cell retains any borrow
 permission, and no region deposit is left unconsumed (a leftover deposit is a
 backward result that no parent group received). -/
-@[expose] def stateCleanAtReturn {Val : Type} (st : SymState Val) : Bool :=
+@[expose] noncomputable def stateCleanAtReturn {Val : Type} (st : SymState Val) : Bool :=
   loansCleanAtReturn st.loans &&
   allRegionGroupsEndedUnique st.regionGroups &&
   st.spatial.isEmpty &&
@@ -2573,7 +2574,7 @@ backward result that no parent group received). -/
 
 /-- Collect the final values of all root `&mut` parameter loans sorted in
 ascending parameter index order (`.rootParam paramIdx`). -/
-@[expose] def collectRootMutVals {Val : Type}
+@[expose] noncomputable def collectRootMutVals {Val : Type}
     (loans : List (LoanEntry Val)) : List Val :=
   let sortedPairs : List (Nat × Val) :=
     loans.foldr
@@ -2587,7 +2588,7 @@ ascending parameter index order (`.rootParam paramIdx`). -/
 /-- Finalize function return from `st` with direct return value `retVal`,
 verifying `stateCleanAtReturn st` and `handleFreeOut alg` on
 `⟨retVal, collectRootMutVals st.loans⟩`. -/
-@[expose] def finalizeRootReturn {Val : Type} (alg : ValAlgebra Val) (retVal : Val)
+@[expose] noncomputable def finalizeRootReturn {Val : Type} (alg : ValAlgebra Val) (retVal : Val)
     (st : SymState Val) : EvalOutcome (FuncOut Val) :=
   if !stateCleanAtReturn st then .fail
   else

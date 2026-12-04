@@ -466,7 +466,7 @@ theorem checkSpansPairwiseDisjointNat_sound (hyps : List NatCutIneq)
 /-! ## Part III: Constructive `CutStep` Certificate Synthesis -/
 
 /-- Structural membership test on `List Nat` via `List.foldr`. -/
-@[expose] def natListContains (x : Nat) (xs : List Nat) : Bool :=
+@[expose] noncomputable def natListContains (x : Nat) (xs : List Nat) : Bool :=
   List.foldr (fun y acc => Nat.beq x y || acc) false xs
 
 /-- Look up the coefficient of variable `v` in a sparse term list. -/

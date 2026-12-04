@@ -54,11 +54,10 @@ exercising `Anneal.WavefrontReclaim`:
    `findMinRankBelow` / `scoreboard_progress_witness` execution on a diamond
    DAG, WPP (`wppRank`), and multi-stage Moore-halo (`vvcCtuRank`) descent.
 
-All definitions are computable (`0` `noncomputable`, `0` `._unsafe_rec`,
-`0` `omega`, `0` `decide`). Pure evaluation canaries use `[]` zero axioms;
-theorems touching `Trusted.MirSemantics` byte lenses / `Nat.mod` use at most
-`[propext]` (`0` `Classical.choice`, `0` `Quot.sound`).
--/
+All definitions are kernel-reducible (`0` `._unsafe_rec`, `0` `omega`, `0`
+`decide`). Pure evaluation canaries use `[]` zero axioms; theorems touching
+`Trusted.MirSemantics` byte lenses / `Nat.mod` use at most `[propext]` (`0`
+`Classical.choice`, `0` `Quot.sound`). -/
 
 namespace Anneal.WavefrontReclaim
 
@@ -124,7 +123,7 @@ private theorem wfCNode24Mem0_get_activeCount :
     stepCount := 5 }
 
 /-- Backing pool resource tree for `nonemptyPoolWitnessWorld`. -/
-@[expose] def nonemptyPoolWitnessRes : ResTrie ResElem :=
+@[expose] noncomputable def nonemptyPoolWitnessRes : ResTrie ResElem :=
   singleRes poolPath (.pool [(5, 1), (4, 1), (1, 1)])
 
 /-- Concrete fast-path canary (`[propext]`): mod-`2^32` wraparound, non-empty
@@ -194,7 +193,7 @@ theorem nonemptyPool_pureFastpath_witness :
 
 /-- Concrete resource tree carrying `ordDebtProp [(5, 2)]` and
 `checkedOutLoanProp path0 77 10`. -/
-@[expose] def burstWitnessRes0 : ResTrie ResElem :=
+@[expose] noncomputable def burstWitnessRes0 : ResTrie ResElem :=
   ResTrie.modifyBits (checkedLoanPath path0)
     (fun _ => some (.checkedOutLoan 77 10))
     (ordDebtTree [(5, 2)])
@@ -457,7 +456,7 @@ theorem submitTaskBurst_amortized_witness_and_unfunded_refutation :
 @[expose] def wfTower53210 : List Nat := [5, 3, 2, 1, 0]
 
 /-- Admissible spawn policy descending along `wfTower53210` with fanout `1`. -/
-@[expose] def wfPolicyTower53210 : SpawnPolicy := towerLookupNext wfTower53210 1
+@[expose] noncomputable def wfPolicyTower53210 : SpawnPolicy := towerLookupNext wfTower53210 1
     0
 
 /-- Concrete rank-5 initial world fixture with two leaves summing `+ 32`. -/
@@ -570,12 +569,12 @@ theorem multiRank_5_to_0_wavefront_drain_witness :
   exact ⟨rfl, hRun, rfl, rfl, rfl, rfl, rfl⟩
 
 /-- 2-tier rank tower `[1, 0]` with fanout `2` for the 5-stage canary. -/
-@[expose] def policyTower10 : SpawnPolicy := towerLookupNext [1, 0] 2 0
+@[expose] noncomputable def policyTower10 : SpawnPolicy := towerLookupNext [1, 0] 2 0
 
 /-- Initial world fixture for
 `endToEnd_checkout_burst_drain_reclaim_pureLift_verified`.
 -/
-@[expose] def reclaimDemoWorld0 : WavefrontWorld :=
+@[expose] noncomputable def reclaimDemoWorld0 : WavefrontWorld :=
   { mem := wfCNode24Mem0
     loans := [
       WfLoanEntry.mk path0 .activeMut wfCNodeEpochLens 10,
@@ -590,7 +589,7 @@ theorem multiRank_5_to_0_wavefront_drain_witness :
 
 /-- Initial resource trie carrying `ordDebtProp [(3, 2)]` and
 `cellAuthProp path2 99`. -/
-@[expose] def reclaimDemoRes0 : ResTrie ResElem :=
+@[expose] noncomputable def reclaimDemoRes0 : ResTrie ResElem :=
   ResTrie.modifyBits (cellPath path2) (fun _ => some (.cell (.capAndAuth 99)))
     (ordDebtTree [(3, 2)])
 

@@ -146,16 +146,16 @@ abbrev CordChunks : Type := List (List UInt8)
 
 /-- Concatenate all chunks in order into a single flat byte list
 (`List.foldr`, `0` `._unsafe_rec`). -/
-@[expose] def flatten (cs : CordChunks) : List UInt8 :=
+@[expose] noncomputable def flatten (cs : CordChunks) : List UInt8 :=
   cs.foldr (fun c acc => c ++ acc) []
 
 /-- Total number of bytes across all chunks (`List.foldr`,
 `0` `._unsafe_rec`). -/
-@[expose] def totalLen (cs : CordChunks) : Nat :=
+@[expose] noncomputable def totalLen (cs : CordChunks) : Nat :=
   cs.foldr (fun c acc => c.length + acc) 0
 
 /-- Drop empty chunks without altering the flattened byte sequence. -/
-@[expose] def normalize (cs : CordChunks) : CordChunks :=
+@[expose] noncomputable def normalize (cs : CordChunks) : CordChunks :=
   cs.foldr (fun c acc => match c with | [] => acc | b :: bs => (b :: bs) :: acc)
     []
 
@@ -219,12 +219,12 @@ theorem normalize_nonempty :
 
 /-- Inspect the first byte of a chunked buffer, skipping leading empty chunks
 (`List.foldr`, `0` `._unsafe_rec`). -/
-@[expose] def peek (cs : CordChunks) : Option UInt8 :=
+@[expose] noncomputable def peek (cs : CordChunks) : Option UInt8 :=
   cs.foldr (fun c ih => match c with | [] => ih | b :: _ => some b) none
 
 /-- Random-access byte lookup at logical offset `idx`, crossing chunk
 boundaries (`List.foldr`, `0` `._unsafe_rec`). -/
-@[expose] def peekAt (cs : CordChunks) (idx : Nat) : Option UInt8 :=
+@[expose] noncomputable def peekAt (cs : CordChunks) (idx : Nat) : Option UInt8 :=
   cs.foldr
     (fun c ih i =>
       match Nat.blt i c.length with
@@ -234,7 +234,7 @@ boundaries (`List.foldr`, `0` `._unsafe_rec`). -/
     idx
 
 /-- Paramorphic `List.foldr` step backing `seek` (`0` `._unsafe_rec`). -/
-@[expose] def seekFold (cs : CordChunks) : CordChunks × (Nat → CordChunks) :=
+@[expose] noncomputable def seekFold (cs : CordChunks) : CordChunks × (Nat → CordChunks) :=
   cs.foldr
     (fun c p =>
       (c :: p.1, fun k =>
@@ -247,14 +247,14 @@ private theorem seekFold_fst : ∀ cs : CordChunks, (seekFold cs).1 = cs
   | [] => rfl
   | c :: rest => congrArg (List.cons c) (seekFold_fst rest)
 
-/-- Advance the logical cursor by `n` bytes across chunk boundaries
-(paramorphic `List.foldr`, computable, `0` `._unsafe_rec`). -/
-@[expose] def seek (cs : CordChunks) (n : Nat) : CordChunks :=
+/-- Advance the logical cursor by `n` bytes across chunk boundaries (paramorphic
+`List.foldr`, `0` `._unsafe_rec`). -/
+@[expose] noncomputable def seek (cs : CordChunks) (n : Nat) : CordChunks :=
   (seekFold cs).2 n
 
 /-- Read up to `n` bytes from the front of `cs` across chunk boundaries
 (`List.foldr`, `0` `._unsafe_rec`). -/
-@[expose] def takeBytes (cs : CordChunks) (n : Nat) : List UInt8 :=
+@[expose] noncomputable def takeBytes (cs : CordChunks) (n : Nat) : List UInt8 :=
   cs.foldr
     (fun c ih k =>
       match Nat.ble k c.length with
@@ -266,7 +266,7 @@ private theorem seekFold_fst : ∀ cs : CordChunks, (seekFold cs).1 = cs
 /-- Copy up to `n` bytes from `cs` across chunk boundaries and append them onto
 `dst` (`List.foldr`, `0` `._unsafe_rec`, mirroring a chunk-by-chunk copy loop
 `dst.extend_from_slice(...)`). -/
-@[expose] def copyTo (cs : CordChunks) (n : Nat) (dst : List UInt8) :
+@[expose] noncomputable def copyTo (cs : CordChunks) (n : Nat) (dst : List UInt8) :
     List UInt8 :=
   cs.foldr
     (fun c ih k acc =>
@@ -324,11 +324,11 @@ theorem copyTo_cons (c : Chunk) (rest : CordChunks) (n : Nat)
 
 /-- Split `cs` at logical offset `n` into the copied prefix bytes and the
 advanced chunked cursor. -/
-@[expose] def splitAt (cs : CordChunks) (n : Nat) : List UInt8 × CordChunks :=
+@[expose] noncomputable def splitAt (cs : CordChunks) (n : Nat) : List UInt8 × CordChunks :=
   (takeBytes cs n, seek cs n)
 
 /-- Copy up to `len` bytes starting at logical offset `off` into `dst`. -/
-@[expose] def copySlice (cs : CordChunks) (off len : Nat)
+@[expose] noncomputable def copySlice (cs : CordChunks) (off len : Nat)
     (dst : List UInt8) : List UInt8 :=
   copyTo (seek cs off) len dst
 
@@ -505,7 +505,7 @@ theorem copySlice_eq_flatten (cs : CordChunks) (off len : Nat)
 
 /-- Single-byte streaming read step across chunk boundaries: peeks the next
 byte and advances the chunked cursor by `1`. -/
-@[expose] def readByteStep (cs : CordChunks) : Option (UInt8 × CordChunks) :=
+@[expose] noncomputable def readByteStep (cs : CordChunks) : Option (UInt8 × CordChunks) :=
   (peek cs).map (fun b => (b, seek cs 1))
 
 theorem readByteStep_of_flatten_nil {cs : CordChunks} (h : flatten cs = []) :
@@ -528,7 +528,7 @@ theorem readByteStep_of_flatten_cons {cs : CordChunks} {b : UInt8}
 
 /-- Iterated single-byte chunk-boundary reader (`@Nat.rec`, `0` `._unsafe_rec`),
 modeling a loop that pulls `n` bytes one byte at a time via `readByteStep`. -/
-@[expose] def readBytesByStep (n : Nat) :
+@[expose] noncomputable def readBytesByStep (n : Nat) :
     CordChunks → List UInt8 × CordChunks :=
   @Nat.rec (fun _ => CordChunks → List UInt8 × CordChunks)
     (fun cs => ([], cs))

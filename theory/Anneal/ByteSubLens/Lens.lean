@@ -807,7 +807,7 @@ private theorem byteSubLens_get_inversion (L : ByteSubLens) (m : MemoryState)
             !isAlignedComp a L.offset L.alignLog2) with
         | true => rw [ite_bool_true hGuard] at hGet; nomatch hGet
         | false =>
-          rw [ite_bool_false hGuard] at hGet
+          rw [ite_bool_false hGuard, Anneal.InitLemmas.listTake_eq_take] at hGet
           injection hGet with hBs
           have hG1 := borFalseElim hGuard
           have hG2 := borFalseElim hG1.1
@@ -853,7 +853,7 @@ private theorem byteSubLens_put_inversion (L : ByteSubLens)
           !isAlignedComp a L.offset L.alignLog2) with
       | true => rw [ite_bool_true hGuard] at hPut; nomatch hPut
       | false =>
-        rw [ite_bool_false hGuard] at hPut
+        rw [ite_bool_false hGuard, Anneal.InitLemmas.listTake_eq_take] at hPut
         have hMutCase : a.mutability = .mut ∧
             m' = MemoryState.mk m.nextAllocId
               (replaceAllocationComp
@@ -923,7 +923,7 @@ theorem byteSubLens_get_put (L : ByteSubLens) (m : MemoryState)
         (!a.live || !isInBoundsComp a L.offset L.size ||
           !isAlignedComp a L.offset L.alignLog2) = false := by
       rw [hLive, hBounds, hAlign]; rfl
-    rw [ite_bool_false hGuardFalse, hMut]
+    rw [ite_bool_false hGuardFalse, hMut, Anneal.InitLemmas.listTake_eq_take]
     dsimp only
     have hBytesId :
         a.bytes.take L.offset ++ bs ++ a.bytes.drop (L.offset + L.size) =
@@ -985,7 +985,7 @@ theorem byteSubLens_put_get (L : ByteSubLens) (m m' : MemoryState)
         (!a.live || !isInBoundsComp a' L.offset L.size ||
           !isAlignedComp a' L.offset L.alignLog2) = false := by
       rw [hLive, hBounds', hAlign']; rfl
-    rw [ite_bool_false hGuardFalse]
+    rw [ite_bool_false hGuardFalse, Anneal.InitLemmas.listTake_eq_take]
     have hReadSlice : (bytes'.drop L.offset).take L.size = bs := by
       rw [← hLenEq]
       exact listDrop_take_splice_same L.offset bs a.bytes hBoundsBs
@@ -1035,7 +1035,9 @@ theorem byteSubLens_put_put (L : ByteSubLens) (m m1 : MemoryState)
       have hG0 : (!a.live || !isInBoundsComp a L.offset bs2.length ||
           !isAlignedComp a L.offset L.alignLog2) = false := by
         rw [hLive, hBounds2In0, hAlign]; rfl
-      rw [ite_bool_false hG1, ite_bool_false hG0]
+      rw [ite_bool_false hG1, ite_bool_false hG0,
+        Anneal.InitLemmas.listTake_eq_take,
+        Anneal.InitLemmas.listTake_eq_take]
       dsimp only [a1]
       rw [hMut]
       dsimp only
@@ -1141,6 +1143,8 @@ theorem byteSubLens_get_put_disjoint (L1 L2 : ByteSubLens)
               !isAlignedComp a L2.offset L2.alignLog2) with
           | true => rfl
           | false =>
+            rw [Anneal.InitLemmas.listTake_eq_take,
+              Anneal.InitLemmas.listTake_eq_take]
             have hDisjBs : (Nat.ble (L1.offset + bs.length) L2.offset ||
                 Nat.ble (L2.offset + L2.size) L1.offset) = true := by
               rw [hLen1]; exact hDisjRange
@@ -1182,7 +1186,8 @@ theorem byteSubLens_put_succeeds_of_get (L : ByteSubLens) (m : MemoryState)
       have hGuard : (!a.live || !isInBoundsComp a L.offset L.size ||
           !isAlignedComp a L.offset L.alignLog2) = false := by
         rw [hLive, hBounds, hAlign]; rfl
-      rw [ite_bool_false hGuard, hMut, ← hLen]
+      rw [ite_bool_false hGuard, hMut, ← hLen,
+        Anneal.InitLemmas.listTake_eq_take]
     refine ⟨mOut, ?_⟩
     dsimp only [byteSubLensPut]
     rw [hPos, hLen, natBeq_refl L.size]

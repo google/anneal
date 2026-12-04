@@ -347,7 +347,8 @@ theorem canary_v1_progAddU32 :
 }
 
 private theorem bodyV2SliceScan_admitted :
-    BodyStaticAdmittedV2 progV2SliceScan bodyV2SliceScan = true := rfl
+    BodyStaticAdmittedV2 progV2SliceScan bodyV2SliceScan = true := by
+  rfl
 
 private noncomputable def sliceScanState (bIdx sIdx : Nat)
     (l0 l1 l2 l3 : LocalSlot) (cm : CallerMemory) (m : MemoryState) : State :=

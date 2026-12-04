@@ -23,8 +23,7 @@ open Anneal.InitLemmas
 # Bulk-Copy, Fill Frame, & `UInt8` Byte-Codec Laws (`Anneal.ByteArith.CopyFrame`)
 
 Composes `Anneal.ByteRun.Copy`, `Anneal.ByteArith.Base256`, and
-`Anneal.ByteArith.ChunkIndex` with zero TCB changes (`0` `._unsafe_rec`,
-`0` `noncomputable`):
+`Anneal.ByteArith.ChunkIndex` with zero TCB changes (`0` `._unsafe_rec`):
 
 1. **`List UInt8` Base-256 Codecs:** `fromLeUInt8`/`toLeUInt8` and
    `fromBeUInt8`/`toBeUInt8` round-trip and per-byte extraction lemmas.
@@ -108,7 +107,7 @@ private theorem list_getElem_map {α β : Type} (f : α → β) :
       (Nat.lt_of_succ_lt_succ hi')
 
 /-- Decode little-endian `List UInt8` into `Nat`. -/
-@[expose] def fromLeUInt8 (bs : List UInt8) : Nat :=
+@[expose] noncomputable def fromLeUInt8 (bs : List UInt8) : Nat :=
   fromLeBytesNat (bs.map UInt8.toNat)
 
 /-- Encode `n` as `k` little-endian `UInt8` bytes. -/
@@ -116,7 +115,7 @@ private theorem list_getElem_map {α β : Type} (f : α → β) :
   (toLeBytesNat k n).map UInt8.ofNat
 
 /-- Decode big-endian `List UInt8` into `Nat`. -/
-@[expose] def fromBeUInt8 (bs : List UInt8) : Nat :=
+@[expose] noncomputable def fromBeUInt8 (bs : List UInt8) : Nat :=
   fromBeBytesNat (bs.map UInt8.toNat)
 
 /-- Encode `n` as `k` big-endian `UInt8` bytes. -/
@@ -311,9 +310,9 @@ theorem copyRangeComp_sound_bytes (m m' : MemoryState) (src dst : MemPlace)
   exact readBytes_after_writeBytes_disjoint m m' dst otherPlace alignLog2
     otherSz otherAlign bs hBlt hDisj hCopy
 
-/-- Computable `ptr::copy_nonoverlapping`: fails closed with `.error .undefined`
-if `src` and `dst` overlap within the same allocation (and `.error .unsupported`
-on `sz = 0`). -/
+/-- Kernel-reducible `ptr::copy_nonoverlapping`: fails closed with
+`.error .undefined` if `src` and `dst` overlap within the same allocation (and
+`.error .unsupported` on `sz = 0`). -/
 @[expose] def copyNonOverlappingComp (m : MemoryState) (src dst : MemPlace)
     (sz alignLog2 : Nat) : Except FaultKind MemoryState :=
   if Nat.beq sz 0 then
@@ -375,8 +374,8 @@ private theorem list_drop_take_replicate {α : Type} (x : α) :
     rw [List.replicate_succ, List.drop_succ_cons]
     exact list_drop_take_replicate x len j (Nat.lt_of_succ_lt_succ hj)
 
-/-- Computable `ptr::write_bytes` (`memset`) filling `[dst, dst + len)` with
-constant initialized byte `val` (`len = 0` rejected fail-closed with
+/-- Kernel-reducible `ptr::write_bytes` (`memset`) filling `[dst, dst + len)`
+with constant initialized byte `val` (`len = 0` rejected fail-closed with
 `.unsupported`). -/
 @[expose] def fillBytesComp (m : MemoryState) (dst : MemPlace) (val : UInt8)
     (len alignLog2 : Nat) : Except FaultKind MemoryState :=

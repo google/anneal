@@ -146,7 +146,7 @@ theorem updateReg_other (regs : Nat → Nat) {r r' : Nat} (hNe : r' ≠ r)
 
 /-- Applies a list of `SavedRegRule`s starting from `baseRegs` (seeded with
 `spReg := cfa` per DWARF CFI §6.4; `List.foldr`, zero `._unsafe_rec`). -/
-@[expose] def applySavedRegRules (st : UnwindMachineState) (cfa : Nat)
+@[expose] noncomputable def applySavedRegRules (st : UnwindMachineState) (cfa : Nat)
     (baseRegs : Nat → Nat) (rules : List SavedRegRule) : Option (Nat → Nat) :=
   List.foldr
     (fun entry ih acc =>
@@ -158,19 +158,19 @@ theorem updateReg_other (regs : Nat → Nat) {r r' : Nat} (hNe : r' ≠ r)
 
 /-- Checks that `rows` has strictly valid non-empty intervals `[pcLo, pcHi)`
 sorted in non-overlapping ascending order (`0` `._unsafe_rec`). -/
-@[expose] def cfiTableSortedAux (prevHi : Nat) (rows : List CfiRow) : Bool :=
+@[expose] noncomputable def cfiTableSortedAux (prevHi : Nat) (rows : List CfiRow) : Bool :=
   List.foldr
     (fun row ih curHi =>
       Nat.ble curHi row.pcLo && Nat.blt row.pcLo row.pcHi && ih row.pcHi)
     (fun _ => true)
     rows prevHi
 
-@[expose] def cfiTableSorted (rows : List CfiRow) : Bool :=
+@[expose] noncomputable def cfiTableSorted (rows : List CfiRow) : Bool :=
   cfiTableSortedAux 0 rows
 
 /-- Looks up the unique `CfiRow` whose interval `[pcLo, pcHi)` contains `pc`.
  -/
-@[expose] def lookupCfiRow (rows : List CfiRow) (pc : Nat) : Option CfiRow :=
+@[expose] noncomputable def lookupCfiRow (rows : List CfiRow) (pc : Nat) : Option CfiRow :=
   List.foldr
     (fun row ih =>
       match Nat.ble row.pcLo pc && Nat.blt pc row.pcHi with
@@ -183,7 +183,7 @@ sorted in non-overlapping ascending order (`0` `._unsafe_rec`). -/
 `row.savedRegs` rules. Fails closed with `none` if `rows` is unsorted, `pc` is
 uncovered, `cfa` is invalid, `raRule` fails, or any saved-register rule fails.
  -/
-@[expose] def unwindEhFrame (rows : List CfiRow) (pc : Nat)
+@[expose] noncomputable def unwindEhFrame (rows : List CfiRow) (pc : Nat)
     (st : UnwindMachineState) (spReg raReg : Nat) : Option UnwoundFrame :=
   match cfiTableSorted rows with
   | false => none
@@ -323,7 +323,7 @@ failing closed on `returnPc = 0` and querying `.eh_frame` at `returnPc - 1`, so
 a call instruction ending at a half-open CFI row boundary `hotHi` (typical for
 diverging cold panic thunks) matches the call site's own `[hotLo, hotHi)` row
 rather than an adjacent row starting at `hotHi`. -/
-@[expose] def unwindEhFrameReturnAddr (rows : List CfiRow) (returnPc : Nat)
+@[expose] noncomputable def unwindEhFrameReturnAddr (rows : List CfiRow) (returnPc : Nat)
     (st : UnwindMachineState) (spReg raReg : Nat) : Option UnwoundFrame :=
   match Nat.beq returnPc 0 with
   | true => none
@@ -472,7 +472,7 @@ inductive LsdaDispatch where
 
 /-- Verifies LSDA call-site records have positive length (`0 < csLen`) and are
 sorted in non-overlapping ascending order (`0` `._unsafe_rec`). -/
-@[expose] def lsdaTableSortedAux (prevEnd : Nat)
+@[expose] noncomputable def lsdaTableSortedAux (prevEnd : Nat)
     (sites : List LsdaCallSite) : Bool :=
   List.foldr
     (fun cs ih curEnd =>
@@ -482,12 +482,12 @@ sorted in non-overlapping ascending order (`0` `._unsafe_rec`). -/
     (fun _ => true)
     sites prevEnd
 
-@[expose] def lsdaTableSorted (sites : List LsdaCallSite) : Bool :=
+@[expose] noncomputable def lsdaTableSorted (sites : List LsdaCallSite) : Bool :=
   lsdaTableSortedAux 0 sites
 
 /-- Looks up the first matching call-site entry covering `relPc` (`0`
 `._unsafe_rec`). -/
-@[expose] def lookupLsdaCallSite (sites : List LsdaCallSite) (relPc : Nat) :
+@[expose] noncomputable def lookupLsdaCallSite (sites : List LsdaCallSite) (relPc : Nat) :
     Option LsdaCallSite :=
   List.foldr
     (fun cs ih =>
@@ -566,7 +566,7 @@ non-signal return address; callers starting from a raw return address should use
 `resolveLsdaOutcomeReturnAddr`) against sorted LSDA `sites` and landing-pad
 validity oracle `isValidCleanupBb`. Fails closed (`failClosed`) on unsorted
 tables, missing entries, `.unreachable`, or invalid landing-pad targets. -/
-@[expose] def resolveLsdaOutcome (sites : List LsdaCallSite)
+@[expose] noncomputable def resolveLsdaOutcome (sites : List LsdaCallSite)
     (isValidCleanupBb : Nat → Bool) (relPc : Nat) : LsdaDispatch :=
   match lsdaTableSorted sites with
   | false => .failClosed
@@ -590,7 +590,7 @@ fails closed (`failClosed`) when `relReturnPc = 0`, and otherwise queries
 instruction ending at an abutting call-site boundary `csStart + csLen` matches
 the call site's own `[csStart, csStart + csLen)` entry rather than the next
 entry. -/
-@[expose] def resolveLsdaOutcomeReturnAddr (sites : List LsdaCallSite)
+@[expose] noncomputable def resolveLsdaOutcomeReturnAddr (sites : List LsdaCallSite)
     (isValidCleanupBb : Nat → Bool) (relReturnPc : Nat) : LsdaDispatch :=
   match Nat.beq relReturnPc 0 with
   | true => .failClosed
@@ -667,7 +667,7 @@ inductive PassMode where
   | cast (castSizeBytes : Nat) (regUnits : List Nat)
   | indirect (alignBytes : Nat) (onStack : Bool)
 
-@[expose] def PassMode.beq : PassMode → PassMode → Bool
+@[expose] noncomputable def PassMode.beq : PassMode → PassMode → Bool
   | .ignore, .ignore => true
   | .ignore, .direct _ _ => false
   | .ignore, .pair _ _ _ _ => false
@@ -748,7 +748,7 @@ structure AbiParamSpec where
   alignBytes : Nat
   mode : PassMode
 
-@[expose] def AbiParamSpec.beq (a b : AbiParamSpec) : Bool :=
+@[expose] noncomputable def AbiParamSpec.beq (a b : AbiParamSpec) : Bool :=
   Nat.beq a.sizeBytes b.sizeBytes &&
   Nat.beq a.alignBytes b.alignBytes &&
   PassMode.beq a.mode b.mode
@@ -775,7 +775,7 @@ structure FnAbiSpec where
   ret : AbiParamSpec
   canUnwind : Bool
 
-@[expose] def checkParamListCompat (xs ys : List AbiParamSpec) : Bool :=
+@[expose] noncomputable def checkParamListCompat (xs ys : List AbiParamSpec) : Bool :=
   List.foldr
     (fun a ih ys' =>
       match ys' with
@@ -802,7 +802,7 @@ theorem checkParamListCompat_eq :
 /-- Verifies exact caller/callee `FnAbiSpec` agreement (calling convention,
 variadic flag, parameter count/modes/extensions/register units, sizes,
 alignments, return mode, and unwind contract) across mixed-backend calls. -/
-@[expose] def checkFnAbiCompat (caller callee : FnAbiSpec) : Bool :=
+@[expose] noncomputable def checkFnAbiCompat (caller callee : FnAbiSpec) : Bool :=
   CallingConv.beq caller.conv callee.conv &&
   Bool.beq caller.cVariadic callee.cVariadic &&
   checkParamListCompat caller.args callee.args &&

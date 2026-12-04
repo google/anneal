@@ -13,6 +13,7 @@ public import Init.NotationExtra
 public import Init.Data.List.Basic
 public import Init.Data.Nat.Basic
 public import Init.SimpLemmas
+public import Anneal.InitLemmas
 public import Trusted.MirAst.Types
 
 @[expose] public section
@@ -88,7 +89,7 @@ theorem mutabilityBeq_eq (a b : Mutability) :
 
 /-- Computable elementwise equality on `List Nat`, matching `natListBeq`. -/
 def natListBeqComp (xs ys : List Nat) : Bool :=
-  List.foldr
+  Anneal.InitLemmas.listFoldrComp
     (fun (x : Nat) (ih : List Nat → Bool) (zs : List Nat) =>
       match zs with
       | [] => false
@@ -236,10 +237,11 @@ theorem mirTyDepth_pos (a : MirTy) : 1 ≤ mirTyDepth a := by
     | exact Nat.le_refl 1
     | exact Nat.succ_le_succ (Nat.zero_le _)
 
-/-- Elementwise boolean list equality using `elemEq` via `List.foldr`. -/
+/-- Elementwise boolean list equality using `elemEq` via
+`Anneal.InitLemmas.listFoldrComp`. -/
 def mirTyListBeqWith (elemEq : MirTy → MirTy → Bool)
     (xs ys : List MirTy) : Bool :=
-  List.foldr
+  Anneal.InitLemmas.listFoldrComp
     (fun (x : MirTy) (ih : List MirTy → Bool) (zs : List MirTy) =>
       match zs with
       | [] => false
@@ -252,7 +254,7 @@ def mirTyListBeqWith (elemEq : MirTy → MirTy → Bool)
 matched. -/
 def mirTyListEqExactWith (elemEq : MirTy → MirTy → Option Bool)
     (xs ys : List MirTy) : Option Bool :=
-  List.foldr
+  Anneal.InitLemmas.listFoldrComp
     (fun (x : MirTy) (ih : List MirTy → Option Bool) (zs : List MirTy) =>
       match zs with
       | [] => some false
@@ -677,7 +679,7 @@ def sampleTys : List MirTy :=
 /-- Check pairwise diagonal equality across `tys` under both `mirTyBeqAt` and
 `mirTyEqExact` at depth `fuel`. -/
 def checkPairwiseMatrix (fuel : Nat) (tys : List MirTy) : Bool :=
-  let indexed := tys.zip (List.range tys.length)
+  let indexed := Anneal.InitLemmas.listZipComp tys (List.range tys.length)
   indexed.all (fun (t1, i) =>
     indexed.all (fun (t2, j) =>
       let expect := Nat.beq i j

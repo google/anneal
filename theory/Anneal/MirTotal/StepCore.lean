@@ -114,7 +114,7 @@ exceeds `fuel`. -/
       | .tuple fs1 =>
         match b with
         | .tuple fs2 =>
-          List.foldr
+          Anneal.InitLemmas.listFoldrComp
             (fun (x : MirTy) (lih : List MirTy → Bool) (ys : List MirTy) =>
               match ys with
               | [] => false
@@ -218,7 +218,7 @@ exceeds `fuel`. -/
         match b with
         | .struct_ l2 fs2 =>
           structLayoutBeqComp l1 l2 &&
-            List.foldr
+            Anneal.InitLemmas.listFoldrComp
               (fun (x : MirTy) (lih : List MirTy → Bool) (ys : List MirTy) =>
                 match ys with
                 | [] => false
@@ -1005,7 +1005,7 @@ theorem evalStatementBy_eq (tyEq : MirTy → MirTy → Bool)
 @[expose] def evalSwitchBranchesComp (w : IntWidth) (discrBits : BitVec 128)
     (otherwise : BasicBlockId) (branches : List (BitVec 128 × BasicBlockId)) :
     Except FaultKind BasicBlockId :=
-  List.foldr
+  Anneal.InitLemmas.listFoldrComp
     (fun (entry : BitVec 128 × BasicBlockId) (acc : Except FaultKind BasicBlockId) =>
       let caseBits := entry.1
       let target := entry.2
@@ -1041,7 +1041,7 @@ theorem evalSwitchBranchesComp_eq (w : IntWidth) (discrBits : BitVec 128)
 /-- Computable mirror of `Trusted.MirSemantics.evalBoolSwitchBranches`. -/
 @[expose] def evalBoolSwitchBranchesComp (discr : Bool) (otherwise : BasicBlockId)
     (branches : List (BitVec 128 × BasicBlockId)) : Except FaultKind BasicBlockId :=
-  List.foldr
+  Anneal.InitLemmas.listFoldrComp
     (fun (entry : BitVec 128 × BasicBlockId) (acc : Except FaultKind BasicBlockId) =>
       let caseBits := entry.1
       let target := entry.2
@@ -1083,7 +1083,7 @@ theorem evalBoolSwitchBranchesComp_eq (discr : Bool) (otherwise : BasicBlockId)
 /-- Computable mirror of `Trusted.MirSemantics.evalCharSwitchBranches`. -/
 @[expose] def evalCharSwitchBranchesComp (discr : Char) (otherwise : BasicBlockId)
     (branches : List (BitVec 128 × BasicBlockId)) : Except FaultKind BasicBlockId :=
-  List.foldr
+  Anneal.InitLemmas.listFoldrComp
     (fun (entry : BitVec 128 × BasicBlockId) (acc : Except FaultKind BasicBlockId) =>
       let caseBits := entry.1
       let target := entry.2
@@ -1306,7 +1306,7 @@ theorem evalTerminatorComp_eq (body : Body) (bb : BasicBlock)
 
 /-- Computable mirror of `Trusted.MirSemantics.natListContains`. -/
 @[expose] def natListContainsComp (x : Nat) (xs : List Nat) : Bool :=
-  List.foldr (fun y ih => Nat.beq x y || ih) false xs
+  Anneal.InitLemmas.listFoldrComp (fun y ih => Nat.beq x y || ih) false xs
 
 theorem natListContainsComp_eq (x : Nat) (xs : List Nat) :
     natListContainsComp x xs = natListContains x xs := by
@@ -1319,7 +1319,7 @@ theorem natListContainsComp_eq (x : Nat) (xs : List Nat) :
 
 /-- Computable mirror of `Trusted.MirSemantics.movePlaceList`. -/
 @[expose] def movePlaceListComp (args : List Operand) : List Place :=
-  List.foldr
+  Anneal.InitLemmas.listFoldrComp
     (fun op acc => match op with | .move p => p :: acc | _ => acc)
     [] args
 
@@ -1334,7 +1334,7 @@ theorem movePlaceListComp_eq (args : List Operand) :
 
 /-- Computable mirror of `Trusted.MirSemantics.placesDisjointAux`. -/
 @[expose] def placesDisjointAuxComp (seen : List LocalId) (ps : List Place) : Bool :=
-  List.foldr
+  Anneal.InitLemmas.listFoldrComp
     (fun (p : Place) (ih : List LocalId → Bool) (s : List LocalId) =>
       if !p.projection.isEmpty || natListContainsComp p.localId s then
         false
@@ -1368,7 +1368,7 @@ by `tyEq`. -/
 @[expose] def callArgsMatchBodyBy (tyEq : MirTy → MirTy → Bool)
     (bodyLocals : List MirTy) (args : List Operand) (paramTys : List MirTy) :
     Bool :=
-  List.foldr
+  Anneal.InitLemmas.listFoldrComp
     (fun (opnd : Operand) (ih : List MirTy → Bool) (ps : List MirTy) =>
       match ps with
       | [] => false
@@ -1501,7 +1501,7 @@ by `tyEq`. -/
        isSupportedScalarOrUnitTyComp dstTy && tyEq dstTy retTy
      | _, _ => false) &&
     callArgsMatchBodyBy tyEq body.locals args
-      ((calleeBody.locals.drop 1).take calleeBody.argumentCount)
+      (Anneal.InitLemmas.listTake calleeBody.argumentCount (calleeBody.locals.drop 1))
 
 theorem callTargetAdmittedBy_eq (tyEq : MirTy → MirTy → Bool)
     (hTyEq : ∀ a b, tyEq a b = MirTy.beq a b) (body : Body) (bb : BasicBlock)
@@ -1511,7 +1511,7 @@ theorem callTargetAdmittedBy_eq (tyEq : MirTy → MirTy → Bool)
       callTargetAdmitted body bb calleeBody args dst target unwind := by
   unfold callTargetAdmittedBy callTargetAdmitted
   rw [moveDefinitelyDisjointComp_eq, compGetElem?_eq, compGetElem?_eq,
-    callArgsMatchBodyBy_eq tyEq hTyEq]
+    Anneal.InitLemmas.listTake_eq_take, callArgsMatchBodyBy_eq tyEq hTyEq]
   cases Trusted.MirSemantics.getElem? body.locals dst.localId with
   | none => rfl
   | some dstTy =>
@@ -1767,7 +1767,7 @@ theorem evalCallArgBy_eq (tyEq : MirTy → MirTy → Bool)
     (hasMove : Bool) (args : List Operand) (paramTys : List MirTy)
     (locals : List LocalSlot) (mem : MemoryState) :
     Except FaultKind (List Val × List LocalSlot × MemoryState) :=
-  List.foldr
+  Anneal.InitLemmas.listFoldrComp
     (fun (opnd : Operand)
          (ih : List MirTy → List LocalSlot → MemoryState →
            Except FaultKind (List Val × List LocalSlot × MemoryState))
@@ -2191,7 +2191,7 @@ theorem assertConditionTypesValidBy_eq (tyEq : MirTy → MirTy → Bool)
 `tyEq`. -/
 @[expose] def checkArgsMatchBy (tyEq : MirTy → MirTy → Bool) (vs : List Val)
     (tys : List MirTy) : Bool :=
-  List.foldr
+  Anneal.InitLemmas.listFoldrComp
     (fun (v : Val) (ih : List MirTy → Bool) (ts : List MirTy) =>
       match ts with
       | [] => false
@@ -2218,7 +2218,7 @@ theorem checkArgsMatchBy_eq (tyEq : MirTy → MirTy → Bool)
 /-- Computable mirror of `Trusted.MirSemantics.initLocalsLoop`. -/
 @[expose] def initLocalsLoopComp (body : Body) (args : List Val) (startIdx : Nat)
     (tys : List MirTy) : List LocalSlot :=
-  List.foldr
+  Anneal.InitLemmas.listFoldrComp
     (fun (ty : MirTy) (ih : Nat → List LocalSlot) (idx : Nat) =>
       let slot : LocalSlot :=
         if Nat.beq idx 0 then liveUninitSlotComp ty
@@ -2277,7 +2277,7 @@ by `tyEq`. -/
   else
     let hasMove : Bool :=
       args.any (fun a => match a with | .move _ => true | _ => false)
-    let paramTys := (calleeBody.locals.drop 1).take calleeBody.argumentCount
+    let paramTys := Anneal.InitLemmas.listTake calleeBody.argumentCount (calleeBody.locals.drop 1)
     match evalCallArgsBy tyEq callerBody.locals hasMove args paramTys
         caller.locals mem with
     | .error k => .fault k
@@ -2334,7 +2334,7 @@ theorem evalCallTerminatorBy_eq (tyEq : MirTy → MirTy → Bool)
   | false =>
     rw [bool_ite_false, bool_ite_false]
     dsimp only
-    rw [evalCallArgsBy_eq tyEq hTyEq]
+    rw [Anneal.InitLemmas.listTake_eq_take, evalCallArgsBy_eq tyEq hTyEq]
     cases evalCallArgs callerBody.locals caller.locals mem _ args _ with
     | error _ => rfl
     | ok triple =>
@@ -2817,7 +2817,7 @@ theorem bodyStaticAdmittedBy_eq (tyEq : MirTy → MirTy → Bool)
       else if !callsAdmittedBy tyEq p body then .error .unsupported
       else if !allCallBodiesStaticAdmittedBy tyEq p body then .error .unsupported
       else
-        let paramTys := (body.locals.drop 1).take body.argumentCount
+        let paramTys := Anneal.InitLemmas.listTake body.argumentCount (body.locals.drop 1)
         if !checkArgsMatchBy tyEq q.args paramTys then .error .unsupported
         else
           .ok {
@@ -2849,6 +2849,7 @@ theorem initStateBy_eq (tyEq : MirTy → MirTy → Bool)
       listAll_congr body.locals isSupportedScalarOrUnitTyComp_eq,
       callsAdmittedBy_eq tyEq hTyEq,
       allCallBodiesStaticAdmittedBy_eq tyEq hTyEq,
+      Anneal.InitLemmas.listTake_eq_take,
       checkArgsMatchBy_eq tyEq hTyEq, initLocalsLoopComp_eq, entryMemoryComp_eq]
 
 end Anneal.MirTotal

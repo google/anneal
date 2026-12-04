@@ -35,10 +35,9 @@ open Anneal.MirWp Anneal.MirTotal Anneal.Core
 /-!
 # Stage-Cut Interval Joins for `*WithOverflow` and `intToInt` (`Join`)
 
-Provides LCNF-computable (`0` `noncomputable`, `0` `._unsafe_rec`), `omega`-free
-step laws and an elaborator-irreducible (`@[irreducible]`), zero-`Prop`-argument
-affine-interval stage-cut barrier (`OvfCastStageCut`) for multi-diamond MIR
-pipelines combining:
+Provides kernel-reducible (`0` `._unsafe_rec`), `omega`-free step laws and an
+elaborator-irreducible (`@[irreducible]`), zero-`Prop`-argument affine-interval
+stage-cut barrier (`OvfCastStageCut`) for multi-diamond MIR pipelines combining:
 1. `CastKind.intToInt` narrowing and widening casts (`u32 <-> u16`),
 2. Overflowing tuple arithmetic (`BinOp.mulWithOverflow` and
    `BinOp.addWithOverflow` producing `MirTy.tuple [u16, bool]`), and
@@ -49,9 +48,8 @@ Unlike hardcoded fixed-arity local tables, `StageIntervalStateInv` and
 `OvfCastStageCut` parameterize over an arbitrary baseline local frame
 (`baseLocals : List LocalSlot`) and an arbitrary quartet of distinct local
 indices (`StageLocalIds`), collapsing $2^m$ unjoined diamond paths to $O(m)$
-stage-cut proofs (`ovfCastStageCut_compose`) backed by `BlockTree` basic
-block indexing (`ValidBlockTree`) with zero local-type-support side conditions.
--/
+stage-cut proofs (`ovfCastStageCut_compose`) backed by `BlockTree` basic block
+indexing (`ValidBlockTree`) with zero local-type-support side conditions. -/
 
 /-! ## Constructive Total Slot-Update Algebra (`listSetAt`) -/
 
@@ -66,7 +64,7 @@ private theorem ite_bool_false {α : Type} {b : Bool} {t e : α}
   subst hb
   rfl
 
-private def listSetAtAux {α : Type} (xs : List α) (v : α) :
+private noncomputable def listSetAtAux {α : Type} (xs : List α) (v : α) :
     List α × (Nat → List α) :=
   List.foldr
     (fun (x : α) (acc : List α × (Nat → List α)) =>
@@ -84,10 +82,10 @@ private theorem listSetAtAux_fst {α : Type} (xs : List α) (v : α) :
   | nil => rfl
   | cons x _ ih => exact congrArg (List.cons x) ih
 
-/-- Total computable list update via `List.foldr` (`0` `noncomputable`):
-replaces index `idx` with `v` when `idx < xs.length` and leaves `xs` unchanged
-when `xs.length ≤ idx`. -/
-@[expose] def listSetAt {α : Type} (xs : List α) (idx : Nat) (v : α) : List α :=
+/-- Total kernel-reducible list update via `List.foldr`: replaces index `idx`
+with `v` when `idx < xs.length` and leaves `xs` unchanged when
+`xs.length ≤ idx`. -/
+@[expose] noncomputable def listSetAt {α : Type} (xs : List α) (idx : Nat) (v : α) : List α :=
   (List.foldr
     (fun (x : α) (acc : List α × (Nat → List α)) =>
       (x :: acc.1,
@@ -852,7 +850,7 @@ private theorem unpack_stageLocalIdsWf {ids : StageLocalIds} {numLocals : Nat}
 
 /-- Updates `(accId, tmpId, ovfMulId, ovfAddId)` on top of `baseLocals` while
 preserving every other local slot in `baseLocals`. -/
-@[expose] def applyStageSlots (baseLocals : List LocalSlot) (ids :
+@[expose] noncomputable def applyStageSlots (baseLocals : List LocalSlot) (ids :
     StageLocalIds)
     (acc : Nat) (oTmp oMul oAdd : Option Val) : List LocalSlot :=
   listSetAt
@@ -865,7 +863,7 @@ preserving every other local slot in `baseLocals`. -/
 
 /-- Constructs a single-frame MIR state at `(blockIdx, stmtIdx)` with
 `applyStageSlots baseLocals ids acc oTmp oMul oAdd`. -/
-@[expose] def mkStageState (blockIdx stmtIdx : Nat) (baseLocals : List
+@[expose] noncomputable def mkStageState (blockIdx stmtIdx : Nat) (baseLocals : List
     LocalSlot)
     (ids : StageLocalIds) (acc : Nat) (oTmp oMul oAdd : Option Val)
     (cm : CallerMemory) (mem : MemoryState) : State :=

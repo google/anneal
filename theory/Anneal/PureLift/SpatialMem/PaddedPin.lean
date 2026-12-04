@@ -90,7 +90,7 @@ struct, and a provenance-carrying `#[repr(C)]` pointer struct.
     | .init by_ py => Nat.beq bx.toNat by_.toNat && optAllocIdBeq px py
 
 /-- Elementwise equality on `List AllocByte`. -/
-@[expose] def allocBytesListBeq (b1 b2 : List AllocByte) : Bool :=
+@[expose] noncomputable def allocBytesListBeq (b1 b2 : List AllocByte) : Bool :=
   b1.foldr
     (fun x k ys =>
       match ys with
@@ -132,7 +132,7 @@ private theorem allocBytesListBeq_refl :
 
 /-- True iff `bytes` has the same length as `mask` and every position with
 `isPad = false` holds an initialized `AllocByte.init`. -/
-@[expose] def nonPadBytesInitialized (mask : List Bool) (bytes : List AllocByte)
+@[expose] noncomputable def nonPadBytesInitialized (mask : List Bool) (bytes : List AllocByte)
     : Bool :=
   mask.foldr
     (fun isPad k bs =>
@@ -152,7 +152,7 @@ private theorem allocBytesListBeq_refl :
 
 /-- True iff `b1` and `b2` match `mask`'s length and agree on every non-padding
 position (`isPad = false`), allowing arbitrary differences on padding bytes. -/
-@[expose] def sameAtNonPad (mask : List Bool) (b1 b2 : List AllocByte) : Bool :=
+@[expose] noncomputable def sameAtNonPad (mask : List Bool) (b1 b2 : List AllocByte) : Bool :=
   mask.foldr
     (fun isPad k xs ys =>
       match xs with
@@ -178,7 +178,7 @@ position (`isPad = false`), allowing arbitrary differences on padding bytes. -/
   | .init b _ => some b
 
 /-- True iff every byte in `bytes` is `.init` carrying `some expectedProv`. -/
-@[expose] def allHaveProv (bytes : List AllocByte) (expectedProv : AllocId) :
+@[expose] noncomputable def allHaveProv (bytes : List AllocByte) (expectedProv : AllocId) :
     Bool :=
   bytes.foldr
     (fun ab acc =>
@@ -189,7 +189,7 @@ position (`isPad = false`), allowing arbitrary differences on padding bytes. -/
 
 /-- Alias for `execInitBytes?`, extracting the raw `UInt8` list iff every byte
 in `bytes` is `.init`. -/
-abbrev extractInitRawBytes (bytes : List AllocByte) : Option (List UInt8) :=
+noncomputable abbrev extractInitRawBytes (bytes : List AllocByte) : Option (List UInt8) :=
   execInitBytes? bytes
 
 /-- Computable maximum of two `Nat`s. -/
@@ -224,12 +224,12 @@ inductive SpatialTargetSpec where
   | .mirTy ty => ty
   | .reprCAdt _ _ => .unsupported
 
-/-- Computable structural equality on `AuditedFieldSpec`. -/
-@[expose] def auditedFieldSpecBeq (a b : AuditedFieldSpec) : Bool :=
+/-- Kernel-reducible structural equality on `AuditedFieldSpec`. -/
+@[expose] noncomputable def auditedFieldSpecBeq (a b : AuditedFieldSpec) : Bool :=
   Nat.beq a.offset b.offset && mirTyBeq a.fieldTy b.fieldTy
 
-/-- Elementwise computable equality on `List AuditedFieldSpec`. -/
-@[expose] def auditedFieldSpecsBeq (fs1 fs2 : List AuditedFieldSpec) : Bool :=
+/-- Elementwise kernel-reducible equality on `List AuditedFieldSpec`. -/
+@[expose] noncomputable def auditedFieldSpecsBeq (fs1 fs2 : List AuditedFieldSpec) : Bool :=
   fs1.foldr
     (fun f k ys =>
       match ys with
@@ -238,8 +238,8 @@ inductive SpatialTargetSpec where
     (fun ys => match ys with | [] => true | _ :: _ => false)
     fs2
 
-/-- Computable structural equality on `SpatialTargetSpec`. -/
-@[expose] def spatialTargetSpecBeq : SpatialTargetSpec → SpatialTargetSpec →
+/-- Kernel-reducible structural equality on `SpatialTargetSpec`. -/
+@[expose] noncomputable def spatialTargetSpecBeq : SpatialTargetSpec → SpatialTargetSpec →
     Bool
   | .mirTy t1, .mirTy t2 => mirTyBeq t1 t2
   | .reprCAdt id1 fs1, .reprCAdt id2 fs2 =>
@@ -251,7 +251,7 @@ layout (Day-1 scalar/enum/overflow-pair or thin `.rawPtr` to a sized admitted
 `MirTy`), failing closed (`false`) on `.unsupported`, `.ref`, general `.tuple`,
 and unadmitted `.enum` so wide pointers (`*mut [T]`, `*const str`, `*mut dyn`)
 are never assigned 8-byte thin layouts. -/
-@[expose] def sizedPointeeAdmittedAt (d : Nat) (ty : MirTy) : Bool :=
+@[expose] noncomputable def sizedPointeeAdmittedAt (d : Nat) (ty : MirTy) : Bool :=
   natFold
     (fun t => (execLayoutOfTy t).isSome)
     (fun _ ih t =>
@@ -262,7 +262,7 @@ are never assigned 8-byte thin layouts. -/
 
 /-- Layout of a non-aggregate primitive or thin-`rawPtr` field `MirTy`,
 rejecting `.tuple`, `.ref`, `.unsupported`, and wide-pointer pointees. -/
-@[expose] def primitiveFieldLayout? (ty : MirTy) : Option LayoutData :=
+@[expose] noncomputable def primitiveFieldLayout? (ty : MirTy) : Option LayoutData :=
   match ty with
   | .bool | .int _ _ | .char | .ordering | .unit | .never | .enum _ =>
     execLayoutOfTy ty
@@ -277,7 +277,7 @@ identically with `Trusted.MirSemantics.layoutOfTy` on all Day-1 `.mirTy` types
 (including `(T, bool)` overflow pairs), admitting thin `.rawPtr` to sized
 admitted `MirTy`s, verifying audited `#[repr(C)]` field offsets on `.reprCAdt`,
 and rejecting general `MirTy.tuple`, `.ref`, and `.unsupported`. -/
-@[expose] def targetSpecLayoutAndMask (spec : SpatialTargetSpec) :
+@[expose] noncomputable def targetSpecLayoutAndMask (spec : SpatialTargetSpec) :
     Option (LayoutData × List Bool) :=
   match spec with
   | .mirTy ty =>
@@ -315,8 +315,8 @@ and rejecting general `MirTy.tuple`, `.ref`, and `.unsupported`. -/
                 acc.2.2 ++ List.replicate padTail true))
         (0, 0, [])
 
-/-- Computable UTF-8 byte equality on `String` without `._unsafe_rec`. -/
-@[expose] def spatialStringBeq (s1 s2 : String) : Bool :=
+/-- Kernel-reducible UTF-8 byte equality on `String` without `._unsafe_rec`. -/
+@[expose] noncomputable def spatialStringBeq (s1 s2 : String) : Bool :=
   s1.toByteArray.data.toList.foldr
     (fun b1 k ys =>
       match ys with
@@ -345,13 +345,13 @@ structure BodySpatialCtx where
   adtLocals : List AuditedBodyAdtEntry := []
 
 /-- True iff `entries` contains any `AuditedBodyAdtEntry` for `reg`. -/
-@[expose] def hasAnyAdtEntryForLocal (entries : List AuditedBodyAdtEntry)
+@[expose] noncomputable def hasAnyAdtEntryForLocal (entries : List AuditedBodyAdtEntry)
     (reg : LocalId) : Bool :=
   entries.foldr (fun e acc => Nat.beq e.localReg reg || acc) false
 
 /-- Extracts the unique `AuditedBodyAdtEntry` for `reg`, returning `none` if
 absent or duplicated. -/
-@[expose] def findUniqueAdtEntryForLocal (entries : List AuditedBodyAdtEntry)
+@[expose] noncomputable def findUniqueAdtEntryForLocal (entries : List AuditedBodyAdtEntry)
     (reg : LocalId) : Option AuditedBodyAdtEntry :=
   let res :=
     entries.foldr
@@ -369,7 +369,7 @@ absent or duplicated. -/
 `ctx.body.identity` with pairwise-distinct `localReg` entries, each targeting an
 in-bounds `MirTy.unsupported` slot of `ctx.body.locals` with a valid
 `#[repr(C)]` layout (`targetSpecLayoutAndMask`). -/
-@[expose] def bodySpatialCtxWf (ctx : BodySpatialCtx) : Bool :=
+@[expose] noncomputable def bodySpatialCtxWf (ctx : BodySpatialCtx) : Bool :=
   if ctx.adtLocals.isEmpty then true
   else
     !ctx.body.identity.toByteArray.data.toList.isEmpty &&
@@ -390,7 +390,7 @@ in-bounds `MirTy.unsupported` slot of `ctx.body.locals` with a valid
 every `.reprCAdt adtTag fields` slot must correspond to `MirTy.unsupported` in
 `ctx.body.locals[idx]` and match the unique audited `ctx.adtLocals` entry for
 `idx`. -/
-@[expose] def specsMatchBodyCtx (ctx : BodySpatialCtx)
+@[expose] noncomputable def specsMatchBodyCtx (ctx : BodySpatialCtx)
     (specs : List SpatialTargetSpec) : Bool :=
   bodySpatialCtxWf ctx &&
   Nat.beq ctx.body.locals.length specs.length &&
@@ -494,7 +494,7 @@ theorem reprCLayout_extends_trusted_layoutOfTy (ty : MirTy) (l : LayoutData)
 /-- Compatibility check between a symbolic `Val` and a primitive or thin
 `.rawPtr` field `MirTy` (rejecting `.tuple`, `.ref`, `.unsupported`, and
 wide-pointer pointees). -/
-@[expose] def primFieldValCompat (v : Val) (ty : MirTy) : Bool :=
+@[expose] noncomputable def primFieldValCompat (v : Val) (ty : MirTy) : Bool :=
   match ty with
   | .bool | .int _ _ | .unit | .never | .char | .ordering | .enum _ =>
     mirCheckVal v ty
@@ -512,7 +512,7 @@ wide-pointer pointees). -/
 enums, and overflow pairs, requiring 64-bit `Val.ptr` on thin `.rawPtr`s to
 sized admitted `MirTy`s, verifying fieldwise compatibility on `.reprCAdt`, and
 rejecting `.ref`, `.unsupported`, and general `MirTy.tuple`. -/
-@[expose] def valCompatWithTargetSpec (v : Val) (spec : SpatialTargetSpec) :
+@[expose] noncomputable def valCompatWithTargetSpec (v : Val) (spec : SpatialTargetSpec) :
     Bool :=
   match spec with
   | .mirTy ty =>
@@ -538,7 +538,7 @@ against its declared `SpatialTargetSpec`: requires `valCompatWithTargetSpec` for
 all value types, and a valid `PureLift` borrow handle (`mirDecodeRef` plus
 `mirDecodeRefIsShared` matching `.mut` vs. `.shared`) for `.mirTy (.ref _ _)`.
 -/
-@[expose] def immValCompatWithTargetSpec (v : Val) (spec : SpatialTargetSpec) :
+@[expose] noncomputable def immValCompatWithTargetSpec (v : Val) (spec : SpatialTargetSpec) :
     Bool :=
   match spec with
   | .mirTy (.ref .mut _) => (mirDecodeRef v).isSome && !mirDecodeRefIsShared v
@@ -546,7 +546,7 @@ all value types, and a valid `PureLift` borrow handle (`mirDecodeRef` plus
   | other => valCompatWithTargetSpec v other
 
 /-- True iff every byte in `bs` is initialized with `prov = none`. -/
-@[expose] def sliceAllInitNoProv (bs : List AllocByte) : Bool :=
+@[expose] noncomputable def sliceAllInitNoProv (bs : List AllocByte) : Bool :=
   bs.foldr
     (fun ab acc =>
       match ab with
@@ -556,7 +556,7 @@ all value types, and a valid `PureLift` borrow handle (`mirDecodeRef` plus
 
 /-- True iff every byte in `bs` is initialized with `optAllocIdBeq prov`
 matching `expected`. -/
-@[expose] def sliceAllInitOptProv (bs : List AllocByte) (expected : Option
+@[expose] noncomputable def sliceAllInitOptProv (bs : List AllocByte) (expected : Option
     AllocId) :
     Bool :=
   bs.foldr
@@ -570,7 +570,7 @@ matching `expected`. -/
 every padding byte must be `.uninit`; when `requireUninit = false`
 (decode/reabsorb), padding bytes may be `.uninit` or `.init _ none` but may
 never carry `some aid` provenance. -/
-@[expose] def padBytesClean (requireUninit : Bool) (bs : List AllocByte) : Bool
+@[expose] noncomputable def padBytesClean (requireUninit : Bool) (bs : List AllocByte) : Bool
     :=
   bs.foldr
     (fun ab acc =>
@@ -586,7 +586,7 @@ provenance conservation for a single primitive or thin-`.rawPtr` field
 `execEncodeVal execProfileTargetEndian ty v` (with `prov = none` on every byte),
 while `.rawPtr` 8-byte slices must encode `pv.offsetBytes` and carry
 `pv.allocId` uniformly across all 8 bytes. -/
-@[expose] def primFieldBytesMatch (ty : MirTy) (v : Val) (slice : List
+@[expose] noncomputable def primFieldBytesMatch (ty : MirTy) (v : Val) (slice : List
     AllocByte) : Bool :=
   match ty with
   | .bool | .int _ _ | .unit | .never | .char | .ordering | .enum _ =>
@@ -620,7 +620,7 @@ provenance, and `.uninit` on encode), every scalar/enum/overflow-pair field
 slice matches `execEncodeVal` with `prov = none` on all value bytes, and every
 `.rawPtr` field slice encodes `pv.offsetBytes` and carries `pv.allocId` on all
 8 bytes at its exact field offset. -/
-@[expose] def valAndBytesMatchTargetSpec (requireUninitPad : Bool)
+@[expose] noncomputable def valAndBytesMatchTargetSpec (requireUninitPad : Bool)
     (spec : SpatialTargetSpec) (v : Val) (bytes : List AllocByte) : Bool :=
   match spec with
   | .mirTy ty =>
@@ -673,7 +673,7 @@ private theorem padBytesClean_false_of_true :
   | .init _ none :: _, h => nomatch h
   | .init _ (some _) :: _, h => nomatch h
 
-private def reprCFieldsMatchBytes (requireUninitPad : Bool)
+private noncomputable def reprCFieldsMatchBytes (requireUninitPad : Bool)
     (bytes : List AllocByte) :
     List AuditedFieldSpec → List Val → Nat → Nat → Bool :=
   fun fields fVals curOff maxAl =>
@@ -934,18 +934,18 @@ structure PaddedSymMemState where
   promotedLocals : List PromotedLocalEntry := []
 
 /-- Counts active `PaddedSpatialBlock` entries originating from `lid`. -/
-@[expose] def countPaddedBlocksForLoan (lid : LoanId)
+@[expose] noncomputable def countPaddedBlocksForLoan (lid : LoanId)
     (blocks : List PaddedSpatialBlock) : Nat :=
   blocks.foldr (fun b n => if Nat.beq b.originLoan lid then n + 1 else n) 0
 
 /-- True iff `blocks` contains an entry with `blockId = bid`. -/
-@[expose] def hasPaddedBlockId (bid : BlockId)
+@[expose] noncomputable def hasPaddedBlockId (bid : BlockId)
     (blocks : List PaddedSpatialBlock) : Bool :=
   !Nat.beq (blocks.foldr (fun b n => if Nat.beq b.blockId bid then n + 1 else n) 0) 0
 
 /-- Extracts the unique `PaddedSpatialBlock` with `blockId = bid` together with
 the remaining blocks, returning `none` if absent or duplicated. -/
-@[expose] def findPaddedSpatialBlock (blocks : List PaddedSpatialBlock)
+@[expose] noncomputable def findPaddedSpatialBlock (blocks : List PaddedSpatialBlock)
     (bid : BlockId) :
     Option (PaddedSpatialBlock × List PaddedSpatialBlock) :=
   let res :=
@@ -989,9 +989,9 @@ the remaining blocks, returning `none` if absent or duplicated. -/
   Nat.beq p1.offsetBytes.toNat p2.offsetBytes.toNat &&
   mirIntWidthBeq p1.width p2.width
 
-/-- Bounded-depth computable equality on `Val`, failing closed (`false`) if
-tuple nesting exceeds `d`. -/
-@[expose] def mirValBeqAt (d : Nat) (v1 v2 : Val) : Bool :=
+/-- Bounded-depth kernel-reducible equality on `Val`, failing closed (`false`)
+if tuple nesting exceeds `d`. -/
+@[expose] noncomputable def mirValBeqAt (d : Nat) (v1 v2 : Val) : Bool :=
   natFold
     (fun a b =>
       match a, b with
@@ -1037,7 +1037,7 @@ borrow handle `(aid, [])` is representationally indistinguishable from a 1-byte
 pointer-provenance fragment referencing `AllocId = aid`; checking every
 `some p` conservatively over-approximates allocation references so no provenance
 byte can bypass deallocation or reuse checks. -/
-@[expose] def bytesFreeOfAllocId (aid : AllocId) (bs : List AllocByte) : Bool :=
+@[expose] noncomputable def bytesFreeOfAllocId (aid : AllocId) (bs : List AllocByte) : Bool :=
   bs.foldr
     (fun b acc =>
       match b with
@@ -1050,7 +1050,7 @@ byte can bypass deallocation or reuse checks. -/
 provenance referencing `aid` (conservatively rejecting `Val.bytes` borrow
 handles whose `LoanId` or `SubPath` provenance slot equals `aid`; see
 `bytesFreeOfAllocId`). -/
-@[expose] def valFreeOfAllocId (d : Nat) (aid : AllocId) (v : Val) : Bool :=
+@[expose] noncomputable def valFreeOfAllocId (d : Nat) (aid : AllocId) (v : Val) : Bool :=
   natFold
     (fun x =>
       match x with
@@ -1095,7 +1095,7 @@ handles whose `LoanId` or `SubPath` provenance slot equals `aid`; see
 
 /-- True iff `t` mentions `reg` in any `.direct` or `.lensCall` writeback
 step. -/
-@[expose] def backTargetMentionsLocal (reg : LocalId) (t : BackTarget Val) :
+@[expose] noncomputable def backTargetMentionsLocal (reg : LocalId) (t : BackTarget Val) :
     Bool :=
   t.steps.foldr
     (fun s acc =>
@@ -1116,7 +1116,7 @@ single exclusive root lock `[([], .mutLocked lid)]`, guaranteeing
 `ownerHasBorrowLock` at `[]` and blocking all `readPlaceVal`, `writePlaceVal`,
 and `acquirePerm` operations on `reg` and its sub-places without any
 co-existing shared or joined sibling lock. -/
-@[expose] def localExclusivelyMutLockedBy (reg : LocalId) (lid : LoanId)
+@[expose] noncomputable def localExclusivelyMutLockedBy (reg : LocalId) (lid : LoanId)
     (symLocals : List (PlaceCell Val)) : Bool :=
   match mirListGet? symLocals reg with
   | some symCell =>
@@ -1127,7 +1127,7 @@ co-existing shared or joined sibling lock. -/
 
 /-- True iff any non-ended loan with `id ≠ lid` mentions `reg` in its
 `BackTarget`. -/
-@[expose] def otherNonEndedTargetsReg (reg : LocalId) (lid : LoanId)
+@[expose] noncomputable def otherNonEndedTargetsReg (reg : LocalId) (lid : LoanId)
     (loans : List (LoanEntry Val)) : Bool :=
   loans.foldr
     (fun le acc =>
@@ -1137,7 +1137,7 @@ co-existing shared or joined sibling lock. -/
 
 /-- True iff any active `RegionGroupEntry` mentions `.localReg reg` in its
 `inputTargets`. -/
-@[expose] def activeRegionMentionsLocal (reg : LocalId)
+@[expose] noncomputable def activeRegionMentionsLocal (reg : LocalId)
     (groups : List (RegionGroupEntry Val)) : Bool :=
   groups.foldr
     (fun rg acc =>
@@ -1152,7 +1152,7 @@ co-existing shared or joined sibling lock. -/
 
 /-- True iff `sym.locals[reg]` is exclusively mutably locked by `lid` and no
 other non-ended loan or active region group targets `reg`. -/
-@[expose] def ownerLocalExclusivelyHeldByLoan (reg : LocalId) (lid : LoanId)
+@[expose] noncomputable def ownerLocalExclusivelyHeldByLoan (reg : LocalId) (lid : LoanId)
     (sym : SymState Val) : Bool :=
   localExclusivelyMutLockedBy reg lid sym.locals &&
   !otherNonEndedTargetsReg reg lid sym.loans &&
@@ -1162,7 +1162,7 @@ other non-ended loan or active region group targets `reg`. -/
 verifying canonical symbolic round-trip, `valCompatWithTargetSpec`, and
 `valAndBytesMatchTargetSpec true` (rejecting surplus provenance or initialized
 padding on encode). -/
-@[expose] def encodeSymOfCodec {α : Type} (codec : TypedSpatialMemCodec α)
+@[expose] noncomputable def encodeSymOfCodec {α : Type} (codec : TypedSpatialMemCodec α)
     (v : Val) : Option (List AllocByte) :=
   match codec.decodeFromSymVal v with
   | none => none
@@ -1177,7 +1177,7 @@ padding on encode). -/
       none
 
 /-- True iff `entries` contains a `PromotedLocalEntry` for `reg`. -/
-@[expose] def hasPromotedLocalEntry (reg : LocalId)
+@[expose] noncomputable def hasPromotedLocalEntry (reg : LocalId)
     (entries : List PromotedLocalEntry) : Bool :=
   !Nat.beq
     (entries.foldr (fun e n => if Nat.beq e.localReg reg then n + 1 else n) 0)
@@ -1185,7 +1185,7 @@ padding on encode). -/
 
 /-- Extracts the unique `PromotedLocalEntry` for `reg` together with the
 remaining entries, returning `none` if absent or duplicated. -/
-@[expose] def findUniquePromotedLocalEntry (entries : List PromotedLocalEntry)
+@[expose] noncomputable def findUniquePromotedLocalEntry (entries : List PromotedLocalEntry)
     (reg : LocalId) :
     Option (PromotedLocalEntry × List PromotedLocalEntry) :=
   let res :=
@@ -1205,7 +1205,7 @@ remaining entries, returning `none` if absent or duplicated. -/
     | some found => some (found, res.2.2)
 
 /-- Replaces the `PromotedLocalEntry` for `newEntry.localReg` in place. -/
-@[expose] def replacePromotedLocalEntry (newEntry : PromotedLocalEntry)
+@[expose] noncomputable def replacePromotedLocalEntry (newEntry : PromotedLocalEntry)
     (entries : List PromotedLocalEntry) : List PromotedLocalEntry :=
   entries.foldr
     (fun e acc =>
@@ -1214,20 +1214,20 @@ remaining entries, returning `none` if absent or duplicated. -/
     []
 
 /-- Removes all `PromotedLocalEntry` records for `reg`. -/
-@[expose] def removePromotedLocalEntry (reg : LocalId)
+@[expose] noncomputable def removePromotedLocalEntry (reg : LocalId)
     (entries : List PromotedLocalEntry) : List PromotedLocalEntry :=
   entries.foldr
     (fun e acc => if Nat.beq e.localReg reg then acc else e :: acc)
     []
 
 /-- True iff any `PromotedLocalEntry` targets `aid`. -/
-@[expose] def anyPromotedEntryUsesAlloc (aid : AllocId)
+@[expose] noncomputable def anyPromotedEntryUsesAlloc (aid : AllocId)
     (entries : List PromotedLocalEntry) : Bool :=
   entries.foldr (fun e acc => Nat.beq e.place.allocId aid || acc) false
 
 /-- True iff any `PromotedLocalEntry` for a local `localReg ≠ reg` targets
 `aid`. -/
-@[expose] def otherPromotedEntryUsesAlloc (reg : LocalId) (aid : AllocId)
+@[expose] noncomputable def otherPromotedEntryUsesAlloc (reg : LocalId) (aid : AllocId)
     (entries : List PromotedLocalEntry) : Bool :=
   entries.foldr
     (fun e acc =>
@@ -1235,7 +1235,7 @@ remaining entries, returning `none` if absent or duplicated. -/
     false
 
 /-- True iff any `LocalSlot.indirect` at index `idx ≠ reg` targets `aid`. -/
-@[expose] def otherIndirectLocalUsesAlloc (reg : LocalId) (aid : AllocId)
+@[expose] noncomputable def otherIndirectLocalUsesAlloc (reg : LocalId) (aid : AllocId)
     (locals : List LocalSlot) : Bool :=
   locals.foldr
     (fun slot k idx =>
@@ -1256,7 +1256,7 @@ contrived cross-layer blocks), binds the exact typed `padMask`, `provCheck`,
 `decodeValFromMem`, and `encodeToSymVal` captured at `freezePaddedToMem` time,
 and enforces per-field bidirectional provenance conservation via
 `valAndBytesMatchTargetSpec false`. -/
-@[expose] def paddedLoanWitnessCodec {α : Type}
+@[expose] noncomputable def paddedLoanWitnessCodec {α : Type}
     (codec : TypedSpatialMemCodec α) (ownerReg : LocalId) (place : MemPlace) :
     SpatialCodec Val where
   codecId := codec.codecId
@@ -1308,7 +1308,7 @@ match the authenticated witness bound in `LoanPhase.spatialPinned`. -/
   | _ => false
 
 /-- True iff any MIR local at index `idx ≠ ownerReg` references `aid`. -/
-@[expose] def otherLocalUsesAlloc (ownerReg : LocalId) (aid : AllocId)
+@[expose] noncomputable def otherLocalUsesAlloc (ownerReg : LocalId) (aid : AllocId)
     (locals : List LocalSlot) : Bool :=
   (locals.foldr
     (fun slot k idx =>
@@ -1326,7 +1326,7 @@ match the authenticated witness bound in `LoanPhase.spatialPinned`. -/
     0)
 
 /-- True iff any symbolic local at index `idx ≠ ownerReg` references `aid`. -/
-@[expose] def otherSymLocalUsesAlloc (ownerReg : LocalId) (aid : AllocId)
+@[expose] noncomputable def otherSymLocalUsesAlloc (ownerReg : LocalId) (aid : AllocId)
     (symLocals : List (PlaceCell Val)) : Bool :=
   (symLocals.foldr
     (fun cell k idx =>
@@ -1339,7 +1339,7 @@ match the authenticated witness bound in `LoanPhase.spatialPinned`. -/
 
 /-- True iff `t` stores a `.choiceJoin` condition referencing `aid` or an
 uninspectable `.lensCall` writeback closure. -/
-@[expose] def backTargetUsesAlloc (aid : AllocId) (t : BackTarget Val) : Bool :=
+@[expose] noncomputable def backTargetUsesAlloc (aid : AllocId) (t : BackTarget Val) : Bool :=
   t.steps.foldr
     (fun s acc =>
       match s with
@@ -1351,7 +1351,7 @@ uninspectable `.lensCall` writeback closure. -/
 /-- True iff any non-ended loan is spatially pinned (holding an uninspectable
 `SpatialCodec` decoder closure), stores a cell value referencing `aid`, or has a
 `BackTarget` referencing `aid` or holding a `.lensCall` closure. -/
-@[expose] def activeLoanValUsesAlloc (aid : AllocId) (loans : List (LoanEntry
+@[expose] noncomputable def activeLoanValUsesAlloc (aid : AllocId) (loans : List (LoanEntry
     Val)) :
     Bool :=
   loans.foldr
@@ -1364,7 +1364,7 @@ uninspectable `.lensCall` writeback closure. -/
 
 /-- True iff any pure `SpatialBlock` in `st.sym.spatial` holds a `.rawByte`
 cell or an initialized cell value referencing `aid`. -/
-@[expose] def pureSpatialUsesAlloc (aid : AllocId)
+@[expose] noncomputable def pureSpatialUsesAlloc (aid : AllocId)
     (blocks : List (SpatialBlock Val)) : Bool :=
   blocks.foldr
     (fun blk acc =>
@@ -1378,7 +1378,7 @@ cell or an initialized cell value referencing `aid`. -/
     false
 
 /-- True iff any pending `regionDeposits` entry references `aid`. -/
-@[expose] def regionDepositsUseAlloc (aid : AllocId)
+@[expose] noncomputable def regionDepositsUseAlloc (aid : AllocId)
     (deposits : List (RegionGroupId × Val)) : Bool :=
   deposits.foldr
     (fun d acc => !valFreeOfAllocId 8 aid d.2 || acc)
@@ -1386,19 +1386,19 @@ cell or an initialized cell value referencing `aid`. -/
 
 /-- True iff any `RegionGroupEntry` remains active (`rg.active = true`),
 holding an uninspectable `backFn` closure that can emit values when ended. -/
-@[expose] def activeRegionGroupExists (groups : List (RegionGroupEntry Val)) :
+@[expose] noncomputable def activeRegionGroupExists (groups : List (RegionGroupEntry Val)) :
     Bool :=
   groups.foldr (fun rg acc => rg.active || acc) false
 
 /-- True iff any `PaddedSpatialBlock` in `blocks` targets `aid`. -/
-@[expose] def anyBlockUsesAlloc (aid : AllocId) (blocks : List
+@[expose] noncomputable def anyBlockUsesAlloc (aid : AllocId) (blocks : List
     PaddedSpatialBlock) :
     Bool :=
   blocks.foldr (fun b acc => Nat.beq b.place.allocId aid || acc) false
 
 /-- True iff any live `Allocation` with `allocId ≠ aid` carries provenance
 referencing `aid`. -/
-@[expose] def otherLiveAllocRefsAlloc (aid : AllocId) (allocs : List Allocation)
+@[expose] noncomputable def otherLiveAllocRefsAlloc (aid : AllocId) (allocs : List Allocation)
     :
     Bool :=
   allocs.foldr
@@ -1409,7 +1409,7 @@ referencing `aid`. -/
 
 /-- True iff any existing `Allocation` (live or dead) carries byte provenance
 referencing `aid`. -/
-@[expose] def anyAllocBytesRefAlloc (aid : AllocId) (allocs : List Allocation) :
+@[expose] noncomputable def anyAllocBytesRefAlloc (aid : AllocId) (allocs : List Allocation) :
     Bool :=
   allocs.foldr (fun a acc => !bytesFreeOfAllocId aid a.bytes || acc) false
 
@@ -1419,7 +1419,7 @@ non-ended loan (conservatively rejecting any `.spatialPinned` loan or
 `.lensCall` closure), pure `SpatialBlock` (rejecting any `.rawByte` cell),
 region deposit, active region group, or other live `MemoryState` allocation
 references `aid`. -/
-@[expose] def allocExclusivelyOwnedByLocal (reg : LocalId) (aid : AllocId)
+@[expose] noncomputable def allocExclusivelyOwnedByLocal (reg : LocalId) (aid : AllocId)
     (st : PaddedSymMemState) : Bool :=
   !anyBlockUsesAlloc aid st.memBlocks &&
   !otherPromotedEntryUsesAlloc reg aid st.promotedLocals &&
@@ -1434,7 +1434,7 @@ references `aid`. -/
 /-- True iff `place` is an unpinned, exclusively owned, live mutable stack
 allocation matching `layout` (with `sym.locals[reg]` free of self-references to
 `place.allocId`) that can be reused in place when re-freezing `reg`. -/
-@[expose] def reusablePromotedPlace (reg : LocalId) (place : MemPlace)
+@[expose] noncomputable def reusablePromotedPlace (reg : LocalId) (place : MemPlace)
     (layout : LayoutData) (st : PaddedSymMemState) : Bool :=
   Nat.beq place.offset 0 &&
   allocExclusivelyOwnedByLocal reg place.allocId st &&
@@ -1450,7 +1450,7 @@ allocation matching `layout` (with `sym.locals[reg]` free of self-references to
   | none => false
 
 /-- True iff any `LocalSlot.indirect` entry in `locals` targets `aid`. -/
-@[expose] def indirectLocalsUseAlloc (aid : AllocId) (locals : List LocalSlot) :
+@[expose] noncomputable def indirectLocalsUseAlloc (aid : AllocId) (locals : List LocalSlot) :
     Bool :=
   locals.foldr
     (fun slot acc =>
@@ -1466,7 +1466,7 @@ opaque `.spatialPinned` decoders and `.lensCall` closures), `st.sym.spatial`
 (including `.rawByte` cells), `st.sym.regionDeposits`, active
 `st.sym.regionGroups`, `st.memBlocks`, `st.promotedLocals`, and byte provenance
 across all existing allocations. -/
-@[expose] def freshPromotedAllocId (reg : LocalId) (aid : AllocId)
+@[expose] noncomputable def freshPromotedAllocId (reg : LocalId) (aid : AllocId)
     (st : PaddedSymMemState) : Bool :=
   (execFindAllocation aid st.mem.allocations).isNone &&
   !indirectLocalsUseAlloc aid st.mirLocals &&
@@ -1482,7 +1482,7 @@ across all existing allocations. -/
 whose bounds and alignment cover `(place, layout)`, enforcing allocation
 liveness, mutability, bounds, and alignment even on zero-sized reads or
 zero-length writes. -/
-@[expose] def liveMutSliceValid (mem : MemoryState) (place : MemPlace)
+@[expose] noncomputable def liveMutSliceValid (mem : MemoryState) (place : MemPlace)
     (layout : LayoutData) : Bool :=
   match execFindAllocation place.allocId mem.allocations with
   | some alloc =>
@@ -1496,7 +1496,7 @@ zero-length writes. -/
 active child loan or region edges, an exclusively mutably locked owner local
 `ownerReg` in `sym`, and no extra spatial blocks in `restBlocks` or
 `sym.spatial`. -/
-@[expose] def pinnedLoanSymCoherent (e : LoanEntry Val) (ownerReg : LocalId)
+@[expose] noncomputable def pinnedLoanSymCoherent (e : LoanEntry Val) (ownerReg : LocalId)
     (blk : PaddedSpatialBlock) (restBlocks : List PaddedSpatialBlock)
     (sym : SymState Val) : Bool :=
   isUnborrowed e.cell.perm &&
@@ -1507,7 +1507,7 @@ active child loan or region edges, an exclusively mutably locked owner local
   Nat.beq (countBlocksForLoan blk.originLoan sym.spatial) 0
 
 /-- True iff `locals[ownerLocal]` is `LocalSlot.indirect expected`. -/
-@[expose] def slotMatchesIndirection (locals : List LocalSlot) (ownerLocal :
+@[expose] noncomputable def slotMatchesIndirection (locals : List LocalSlot) (ownerLocal :
     Nat)
     (expected : MemPlace) : Bool :=
   match mirListGet? locals ownerLocal with
@@ -1526,7 +1526,7 @@ references via `freshPromotedAllocId` (or reuses a tracked, exclusively owned,
 initialized, and synchronized unpinned `LocalSlot.indirect` allocation in place
 without clobbering existing padding bytes), records a `PromotedLocalEntry`, and
 binds `paddedLoanWitnessCodec` inside `LoanPhase.spatialPinned`. -/
-@[expose] def freezePaddedToMem {α : Type}
+@[expose] noncomputable def freezePaddedToMem {α : Type}
     (ctx : BodySpatialCtx)
     (lid : LoanId) (codec : TypedSpatialMemCodec α)
     (_hLawful : LawfulTypedSpatialMemCodec codec)
@@ -1669,7 +1669,7 @@ binds `paddedLoanWitnessCodec` inside `LoanPhase.spatialPinned`. -/
                   | none => .fail
 
 /-- Structural equality on `List Bool` masks. -/
-@[expose] def boolListBeq (xs ys : List Bool) : Bool :=
+@[expose] noncomputable def boolListBeq (xs ys : List Bool) : Bool :=
   xs.foldr
     (fun x k zs =>
       match zs with
@@ -1687,7 +1687,7 @@ binds `paddedLoanWitnessCodec` inside `LoanPhase.spatialPinned`. -/
 
 /-- Retains only the non-padding bytes of `bytes` according to `padMask`,
 failing closed to `[]` if lengths disagree. -/
-@[expose] def nonPadBytesOfMask (padMask : List Bool) (bytes : List AllocByte) :
+@[expose] noncomputable def nonPadBytesOfMask (padMask : List Bool) (bytes : List AllocByte) :
     List AllocByte :=
   if !Nat.beq padMask.length bytes.length then
     []
@@ -1703,7 +1703,7 @@ failing closed to `[]` if lengths disagree. -/
 
 /-- True iff every provenance tag `some aid` occurring in `src` already
 appears in `allowed`. -/
-@[expose] def bytesProvSubset (src allowed : List AllocByte) : Bool :=
+@[expose] noncomputable def bytesProvSubset (src allowed : List AllocByte) : Bool :=
   src.foldr
     (fun b acc =>
       match b with
@@ -1717,7 +1717,7 @@ pinned block ID and caller provenance tag, write permission, sub-split count,
 owner local, `MemPlace` witness, target layout/mask, live mutable backing
 allocation, and provenance conservation (every `some aid` tag in `newBytes`
 must already appear in a non-padding byte of the pinned block). -/
-@[expose] def mutatePaddedInMem
+@[expose] noncomputable def mutatePaddedInMem
     (ctx : BodySpatialCtx)
     (bid tag offset writeAlignLog2 : Nat)
     (newBytes : List AllocByte)
@@ -1798,7 +1798,7 @@ non-padding initialization, type compatibility, and exact field byte/provenance
 agreement (`valAndBytesMatchTargetSpec false`), keeping the promoted
 `LocalSlot.indirect` stack allocation and its `PromotedLocalEntry` live until
 `StorageDead` (`deallocatePromotedLocal`). -/
-@[expose] def reabsorbPaddedFromMem
+@[expose] noncomputable def reabsorbPaddedFromMem
     (ctx : BodySpatialCtx)
     (lid : LoanId)
     (st : PaddedSymMemState) : EvalOutcome PaddedSymMemState :=
@@ -1882,7 +1882,7 @@ when unborrowed with zero active loans or region groups targeting `reg`),
 returning `none` whenever `reg` is pinned, shared-borrowed, split-borrowed,
 field-path-borrowed, referenced by an active region group, or has active child
 loan/region edges. -/
-@[expose] def authoritativeSymValForLocal (reg : LocalId)
+@[expose] noncomputable def authoritativeSymValForLocal (reg : LocalId)
     (sym : SymState Val) : Option Val :=
   if activeRegionMentionsLocal reg sym.regionGroups then
     none
@@ -1916,13 +1916,13 @@ loan/region edges. -/
 
 /-- True iff any active `PaddedSpatialBlock` in `blocks` has `ownerLocal = reg`.
 -/
-@[expose] def anyBlockTargetsLocal (reg : LocalId)
+@[expose] noncomputable def anyBlockTargetsLocal (reg : LocalId)
     (blocks : List PaddedSpatialBlock) : Bool :=
   blocks.foldr (fun b acc => Nat.beq b.ownerLocal reg || acc) false
 
 /-- Extracts the unique `PaddedSpatialBlock` with `ownerLocal = reg` together
 with the remaining blocks, returning `none` if absent or duplicated. -/
-@[expose] def findUniqueBlockForOwner (blocks : List PaddedSpatialBlock)
+@[expose] noncomputable def findUniqueBlockForOwner (blocks : List PaddedSpatialBlock)
     (reg : LocalId) :
     Option (PaddedSpatialBlock × List PaddedSpatialBlock) :=
   let res :=
@@ -1946,7 +1946,7 @@ target spec's layout and padding mask, and is either currently pinned by an
 authenticated `LoanPhase.spatialPinned` loan in `st.sym.loans` (`mem`
 authoritative) or synchronized on all non-padding bytes with
 `authoritativeSymValForLocal entry.localReg st.sym`. -/
-@[expose] def promotedEntryMemSynced (entry : PromotedLocalEntry)
+@[expose] noncomputable def promotedEntryMemSynced (entry : PromotedLocalEntry)
     (st : PaddedSymMemState) : Bool :=
   Nat.beq entry.place.offset 0 &&
   slotMatchesIndirection st.mirLocals entry.localReg entry.place &&
@@ -2015,14 +2015,14 @@ authoritative) or synchronized on all non-padding bytes with
 /-- True iff `locals[reg]` is initialized (`.immediate (some _)` or
 `.indirect _`), rejecting `.dead`, `.immediate none`, and out-of-range
 indices. -/
-@[expose] def mirSlotInitialized (locals : List LocalSlot) (reg : LocalId) :
+@[expose] noncomputable def mirSlotInitialized (locals : List LocalSlot) (reg : LocalId) :
     Bool :=
   match mirListGet? locals reg with
   | some (.immediate (some _)) | some (.indirect _) => true
   | _ => false
 
 /-- True iff `t` mentions only initialized MIR locals (`mirSlotInitialized`). -/
-@[expose] def backTargetOnlyMentionsInitLocals (locals : List LocalSlot)
+@[expose] noncomputable def backTargetOnlyMentionsInitLocals (locals : List LocalSlot)
     (t : BackTarget Val) : Bool :=
   t.steps.foldr
     (fun s acc =>
@@ -2042,7 +2042,7 @@ indices. -/
 
 /-- True iff no non-ended loan or active region group in `sym` targets a
 `.dead`, `.immediate none`, or out-of-range MIR local in `mirLocals`. -/
-@[expose] def noActiveBorrowTargetsDeadOrUninit (mirLocals : List LocalSlot)
+@[expose] noncomputable def noActiveBorrowTargetsDeadOrUninit (mirLocals : List LocalSlot)
     (sym : SymState Val) : Bool :=
   sym.loans.foldr
     (fun le acc =>
@@ -2063,7 +2063,7 @@ indices. -/
 
 /-- True iff `sym.locals[reg]` is cleared to `⟨.unit, .unborrowed⟩` with zero
 active loans or region groups targeting `reg`. -/
-@[expose] def symSlotClearedToUnit (reg : LocalId) (sym : SymState Val) : Bool
+@[expose] noncomputable def symSlotClearedToUnit (reg : LocalId) (sym : SymState Val) : Bool
     :=
   !activeRegionMentionsLocal reg sym.regionGroups &&
   !sym.loans.foldr
@@ -2082,7 +2082,7 @@ with no active borrows (`symSlotClearedToUnit`), and every initialized
 `immValCompatWithTargetSpec mv mirLocalTypes[idx]` and agrees with
 `authoritativeSymValForLocal` whenever `sym` holds a unique authoritative value
 for that local. -/
-@[expose] def everySlotCoherentWithSym (mirLocalTypes : List SpatialTargetSpec)
+@[expose] noncomputable def everySlotCoherentWithSym (mirLocalTypes : List SpatialTargetSpec)
     (mirLocals : List LocalSlot)
     (entries : List PromotedLocalEntry) (blocks : List PaddedSpatialBlock)
     (sym : SymState Val) : Bool :=
@@ -2120,7 +2120,7 @@ for that local. -/
 
 /-- Structural pre-check verifying that every `LocalSlot.indirect` in
 `mirLocals` has a unique matching `PromotedLocalEntry`. -/
-@[expose] def everyIndirectSlotTracked (mirLocals : List LocalSlot)
+@[expose] noncomputable def everyIndirectSlotTracked (mirLocals : List LocalSlot)
     (entries : List PromotedLocalEntry) : Bool :=
   (mirLocals.foldr
     (fun slot k idx =>
@@ -2140,7 +2140,7 @@ for that local. -/
 /-- Refreshes every initialized unpromoted `LocalSlot.immediate (some _)` in
 `mirLocals` whose `authoritativeSymValForLocal` is `some sv` to `.immediate
 (some sv)`. -/
-@[expose] def refreshImmediateMirLocals (mirLocals : List LocalSlot)
+@[expose] noncomputable def refreshImmediateMirLocals (mirLocals : List LocalSlot)
     (sym : SymState Val) : List LocalSlot :=
   mirLocals.foldr
     (fun slot k idx =>
@@ -2160,7 +2160,7 @@ type authentication (`specsMatchBodyCtx`), all promoted `LocalSlot.indirect`
 allocations, active `st.memBlocks` (including verifying that every block owns a
 tracked `PromotedLocalEntry` and carries a unique `blockId`), and unpromoted
 `LocalSlot.immediate` and `.dead` locals in `st`. -/
-@[expose] def allPromotedLocalsMemSynced (ctx : BodySpatialCtx)
+@[expose] noncomputable def allPromotedLocalsMemSynced (ctx : BodySpatialCtx)
     (st : PaddedSymMemState) : Bool :=
   specsMatchBodyCtx ctx st.mirLocalTypes &&
   Nat.beq st.mirLocalTypes.length st.mirLocals.length &&
@@ -2181,7 +2181,7 @@ tracked `PromotedLocalEntry` and carries a unique `blockId`), and unpromoted
 unpinned `PromotedLocalEntry` allocations in `st.mem` from
 `authoritativeSymValForLocal`, preserving clean padding bytes when non-padding
 bytes already agree and padding carries no provenance. -/
-@[expose] def syncPromotedLocalsToMem (ctx : BodySpatialCtx) (st :
+@[expose] noncomputable def syncPromotedLocalsToMem (ctx : BodySpatialCtx) (st :
     PaddedSymMemState) :
     EvalOutcome PaddedSymMemState :=
   if !specsMatchBodyCtx ctx st.mirLocalTypes ||
@@ -2247,7 +2247,7 @@ targeting `.dead` locals or sub-path projections of uninitialized
 `.immediate none` locals while allowing whole-local `.localSub reg []`
 assignments of `immValCompatWithTargetSpec` values to initialize an unpromoted
 `.immediate none` MIR slot, and synchronizes `st.mirLocals` and `st.mem`. -/
-@[expose] def writePaddedSymPlace (ctx : BodySpatialCtx) (pe : PlaceExpr)
+@[expose] noncomputable def writePaddedSymPlace (ctx : BodySpatialCtx) (pe : PlaceExpr)
     (newVal : Val)
     (st : PaddedSymMemState) : EvalOutcome PaddedSymMemState :=
   if !specsMatchBodyCtx ctx st.mirLocalTypes ||
@@ -2306,7 +2306,7 @@ assignments of `immValCompatWithTargetSpec` values to initialize an unpromoted
 loan or region group targets a `.dead` or `.immediate none` MIR local, and
 synchronizes both initialized `LocalSlot.immediate` MIR locals and unpinned
 promoted `LocalSlot.indirect` allocations in `st.mem`. -/
-@[expose] def endPaddedLoan (ctx : BodySpatialCtx) (lid : LoanId)
+@[expose] noncomputable def endPaddedLoan (ctx : BodySpatialCtx) (lid : LoanId)
     (st : PaddedSymMemState) : EvalOutcome PaddedSymMemState :=
   if !specsMatchBodyCtx ctx st.mirLocalTypes ||
      !Nat.beq st.mirLocalTypes.length st.mirLocals.length ||
@@ -2327,7 +2327,7 @@ desynchronize `mirLocals` or `mem` from `sym`, and otherwise delegates directly
 to `execEvalPrimitiveOperand ctx.body.locals` (`Trusted.MirSemantics`'s
 `evalPrimitiveOperand` over captured `Body.locals`, which continues to report
 concrete Rust UB such as dead or uninitialized reads as `.error .undefined`). -/
-@[expose] def evalPaddedMirOperand (ctx : BodySpatialCtx) (st :
+@[expose] noncomputable def evalPaddedMirOperand (ctx : BodySpatialCtx) (st :
     PaddedSymMemState)
     (opnd : Operand) : Except FaultKind (Val × PaddedSymMemState) :=
   if !allPromotedLocalsMemSynced ctx st then
@@ -2364,7 +2364,7 @@ or pinned loan targets `reg`, or if any symbolic or memory reservoir
 (`memBlocks`, `promotedLocals`, `mirLocals`, `sym.locals`, `sym.loans`,
 `sym.spatial`, `sym.regionDeposits`, active `sym.regionGroups`, or live
 `mem.allocations`) references `place.allocId`. -/
-@[expose] def deallocatePromotedLocal
+@[expose] noncomputable def deallocatePromotedLocal
     (ctx : BodySpatialCtx) (reg : LocalId) (st : PaddedSymMemState) :
     EvalOutcome PaddedSymMemState :=
   if !specsMatchBodyCtx ctx st.mirLocalTypes ||
@@ -2600,7 +2600,7 @@ structure U8U32Struct where
 
 /-- Decodes `U8U32Struct` from 8 `AllocByte`s, requiring `prov = none` on all
 non-padding bytes and ignoring padding bytes `1..3`. -/
-@[expose] def paddedU8U32Decode (bytes : List AllocByte) : Option U8U32Struct :=
+@[expose] noncomputable def paddedU8U32Decode (bytes : List AllocByte) : Option U8U32Struct :=
   match bytes with
   | [] => none
   | c0 :: r1 =>
@@ -2784,7 +2784,7 @@ offsets `0` and `4`). -/
   .reprCAdt 8032 [⟨0, .int .i8 false⟩, ⟨4, .int .i32 false⟩]
 
 /-- `TypedSpatialMemCodec` for `U8U32Struct` (`(u8, [pad; 3], u32)`). -/
-@[expose] def paddedU8U32MemCodec : TypedSpatialMemCodec U8U32Struct where
+@[expose] noncomputable def paddedU8U32MemCodec : TypedSpatialMemCodec U8U32Struct where
   codecId := 8032
   targetTy := u8U32TargetSpec
   layout := ⟨8, 2⟩
@@ -3246,7 +3246,7 @@ structure ProvPtrStruct where
     (fun b => AllocByte.init b (some expectedProv))
 
 /-- Decodes `ProvPtrStruct` from 16 `AllocByte`s, ignoring padding `1..7`. -/
-@[expose] def provPtrDecode (bytes : List AllocByte) : Option ProvPtrStruct :=
+@[expose] noncomputable def provPtrDecode (bytes : List AllocByte) : Option ProvPtrStruct :=
   if !Nat.beq bytes.length 16 then
     none
   else
@@ -3263,7 +3263,7 @@ structure ProvPtrStruct where
 
 /-- Verifies that byte `0` is initialized without provenance, padding bytes
 `1..7` carry no provenance, and bytes `8..15` carry `some expectedProv`. -/
-@[expose] def provPtrCheck (expectedProv : AllocId) (bytes : List AllocByte) :
+@[expose] noncomputable def provPtrCheck (expectedProv : AllocId) (bytes : List AllocByte) :
     Bool :=
   if !Nat.beq bytes.length 16 then
     false
@@ -3319,7 +3319,7 @@ structure ProvPtrStruct where
 
 /-- Provenance-enforcing `TypedSpatialMemCodec` for `ProvPtrStruct` requiring
 every byte of the 8-byte pointer field to carry `some expectedProv`. -/
-@[expose] def provPtrPaddedMemCodec (expectedProv : AllocId) :
+@[expose] noncomputable def provPtrPaddedMemCodec (expectedProv : AllocId) :
     TypedSpatialMemCodec ProvPtrStruct where
   codecId := 16064
   targetTy := provPtrTargetSpec
@@ -3856,7 +3856,7 @@ theorem provPtrPaddedMemCodec_lawful (expectedProv : AllocId) :
 
 /-- Decodes a `BitVec 32` (`u32`) from 4 initialized, provenance-free
 `AllocByte`s. -/
-@[expose] def u32MemDecode (bs : List AllocByte) : Option (BitVec 32) :=
+@[expose] noncomputable def u32MemDecode (bs : List AllocByte) : Option (BitVec 32) :=
   if !Nat.beq bs.length 4 || !sliceAllInitNoProv bs then
     none
   else
@@ -3885,7 +3885,7 @@ theorem provPtrPaddedMemCodec_lawful (expectedProv : AllocId) :
   | .optionVal _ | .bytes _ | .adtVal _ _ => none
 
 /-- Day-1 `TypedSpatialMemCodec` for `MirTy.int .i32 false` (`u32`). -/
-@[expose] def u32MemCodec : TypedSpatialMemCodec (BitVec 32) where
+@[expose] noncomputable def u32MemCodec : TypedSpatialMemCodec (BitVec 32) where
   codecId := 4032
   targetTy := .mirTy (.int .i32 false)
   layout := ⟨4, 2⟩

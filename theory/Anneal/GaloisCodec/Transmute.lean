@@ -73,10 +73,9 @@ zero-copy view bridges over `ByteCodec`:
      `Anneal.MirMemComp.execWriteBytes` and reading via `execReadBytes` +
      `cb.decode` produces `.ok (codecTransmute ca cb a)`.
 
-All authored definitions are computable (`0` `noncomputable`, `0`
-`._unsafe_rec`, `0` `omega`, `0` `decide`) and every declaration compiles using
-at most `[propext]` (`0` `Classical.choice`, `0` `Quot.sound`).
--/
+All authored definitions are kernel-reducible (`0` `._unsafe_rec`, `0` `omega`,
+`0` `decide`) and every declaration compiles using at most `[propext]` (`0`
+`Classical.choice`, `0` `Quot.sound`). -/
 
 namespace Anneal.GaloisCodec
 
@@ -108,7 +107,7 @@ private theorem natLe_of_ble_tr : ∀ {a b : Nat}, Nat.ble a b = true → a ≤ 
 
 /-- True iff every byte in `bs` is initialized (`.init _ _`), defined via
 `List.foldr` (`0` `._unsafe_rec`). -/
-@[expose] def allBytesInit (bs : List AllocByte) : Bool :=
+@[expose] noncomputable def allBytesInit (bs : List AllocByte) : Bool :=
   List.foldr (fun b ih => isInitByte b && ih) true bs
 
 /-- True iff `b` carries no pointer provenance (`.uninit` or `.init _ none`). -/
@@ -120,7 +119,7 @@ private theorem natLe_of_ble_tr : ∀ {a b : Nat}, Nat.ble a b = true → a ≤ 
 
 /-- True iff no byte in `bs` carries pointer provenance, defined via
 `List.foldr` (`0` `._unsafe_rec`). -/
-@[expose] def allBytesNoProv (bs : List AllocByte) : Bool :=
+@[expose] noncomputable def allBytesNoProv (bs : List AllocByte) : Bool :=
   List.foldr (fun b ih => isNoProvByte b && ih) true bs
 
 /-- True iff `b` is an initialized byte carrying concrete provenance
@@ -133,7 +132,7 @@ private theorem natLe_of_ble_tr : ∀ {a b : Nat}, Nat.ble a b = true → a ≤ 
 
 /-- True iff every byte in `bs` is initialized with concrete provenance
 (`.init _ (some _)`), defined via `List.foldr` (`0` `._unsafe_rec`). -/
-@[expose] def allBytesWithProv (bs : List AllocByte) : Bool :=
+@[expose] noncomputable def allBytesWithProv (bs : List AllocByte) : Bool :=
   List.foldr (fun b ih => isWithProvByte b && ih) true bs
 
 /-- `allBytesInit` distributes across list concatenation. -/
@@ -491,7 +490,7 @@ private theorem allBytesInit_drop :
 /-- Two-field `#[repr(C)]` product codec placing `ca` at `[0, ca.byteSize)`,
 `padLen` `.uninit` padding bytes at `[ca.byteSize, ca.byteSize + padLen)`, and
 `cb` at `[ca.byteSize + padLen, ca.byteSize + padLen + cb.byteSize)`. -/
-@[expose] def pairPaddedCodec {A B : Type} (ca : ByteCodec A) (padLen : Nat)
+@[expose] noncomputable def pairPaddedCodec {A B : Type} (ca : ByteCodec A) (padLen : Nat)
     (cb : ByteCodec B) : ByteCodec (A × B) where
   byteSize := ca.byteSize + padLen + cb.byteSize
   encode p :=
@@ -726,15 +725,16 @@ private theorem listDropTake_splice (xs mid : List AllocByte) (off : Nat)
     listDrop_take_prefix off xs (mid ++ xs.drop (off + mid.length)) hOffLe,
     listTake_append_exact mid (xs.drop (off + mid.length))]
 
-/-- Computable typed write of `c.encode v` at `place` via `execWriteBytes`. -/
-@[expose] def execWriteEncode {V : Type} (c : ByteCodec V) (m : MemoryState)
+/-- Kernel-reducible typed write of `c.encode v` at `place` via
+`execWriteBytes`. -/
+@[expose] noncomputable def execWriteEncode {V : Type} (c : ByteCodec V) (m : MemoryState)
     (place : MemPlace) (alignLog2 : Nat) (v : V) :
     Except FaultKind MemoryState :=
   execWriteBytes m place alignLog2 (c.encode v)
 
-/-- Computable typed read and decode of `c.byteSize` bytes at `place` via
+/-- Kernel-reducible typed read and decode of `c.byteSize` bytes at `place` via
 `execReadBytes`. -/
-@[expose] def execReadDecode {V : Type} (c : ByteCodec V) (m : MemoryState)
+@[expose] noncomputable def execReadDecode {V : Type} (c : ByteCodec V) (m : MemoryState)
     (place : MemPlace) (alignLog2 : Nat) :
     Except FaultKind (Option V) :=
   match execReadBytes m place c.byteSize alignLog2 with

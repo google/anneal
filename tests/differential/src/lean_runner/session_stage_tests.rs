@@ -176,6 +176,7 @@ fn path_hash_module_keyword_and_prebuilt_security_helpers_enforce_boundaries() {
         "Trusted.MirAst.X",
         "Trusted.MirModel",
         "Trusted.MirSemantics.State",
+        "Anneal.InitLemmas",
         "Anneal.MirTotal",
         "Anneal.MirTotal.S",
         "TestRoot.C",

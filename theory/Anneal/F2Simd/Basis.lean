@@ -26,9 +26,9 @@ open Anneal.BitVec
 # $\mathbb{F}_2$-Linear & Bilinear Basis Evaluators (`Anneal.F2Simd.Basis`)
 
 Foundation-locked (`prelude` + `foundation-lock.json` + `Anneal.BitVec` only,
-zero `noncomputable`, zero `omega`, zero `+kernel`) certificate checkers for
-$\mathbb{F}_2$-linear, $\mathbb{F}_2$-bilinear, and cone-of-influence sliced
-bit-vector transformations:
+zero `omega`, zero `+kernel`) certificate checkers for $\mathbb{F}_2$-linear,
+$\mathbb{F}_2$-bilinear, and cone-of-influence sliced bit-vector
+transformations:
 
 1. **`IsF2Linear1` / `IsF2Linear2` (`checkF2Linear1_sound`,
    `checkF2Linear2_sound`):** Universal `BitVec w` equivalence (`∀ x, f x = g x`
@@ -876,12 +876,12 @@ theorem checkF2BilinearRange_sound {w1 w2 wOut : Nat}
 
 /-- Decidable `Nat` membership test on `cone : List Nat`. -/
 @[expose]
-def natInCone (k : Nat) (cone : List Nat) : Bool :=
+noncomputable def natInCone (k : Nat) (cone : List Nat) : Bool :=
   cone.foldr (fun c acc => Nat.beq k c || acc) false
 
 /-- Checks that `f (bvUnit wIn k) = g (bvUnit wIn k)` for every `k ∈ cone`. -/
 @[expose]
-def checkConeBasis1 {wIn wOut : Nat} (cone : List Nat)
+noncomputable def checkConeBasis1 {wIn wOut : Nat} (cone : List Nat)
     (f g : BitVec wIn → BitVec wOut) : Bool :=
   cone.foldr
     (fun k acc =>
@@ -892,7 +892,7 @@ def checkConeBasis1 {wIn wOut : Nat} (cone : List Nat)
 
 /-- Checks that `f (bvUnit wIn k) = 0` for every `k < n` outside `cone`. -/
 @[expose]
-def checkOutsideConeZeroAux {wIn wOut : Nat} (cone : List Nat)
+noncomputable def checkOutsideConeZeroAux {wIn wOut : Nat} (cone : List Nat)
     (f : BitVec wIn → BitVec wOut) (n : Nat) : Bool :=
   @Nat.rec (fun _ => Bool)
     true
@@ -906,7 +906,7 @@ def checkOutsideConeZeroAux {wIn wOut : Nat} (cone : List Nat)
 /-- Checks that `f` maps every unit-basis bit outside `cone` in `0 .. wIn - 1`
 to `bvZero wOut`. -/
 @[expose]
-def checkOutsideConeZero {wIn wOut : Nat} (cone : List Nat)
+noncomputable def checkOutsideConeZero {wIn wOut : Nat} (cone : List Nat)
     (f : BitVec wIn → BitVec wOut) : Bool :=
   checkOutsideConeZeroAux cone f wIn
 
@@ -953,7 +953,7 @@ theorem hasBitCone_of_check {wIn wOut : Nat} (cone : List Nat)
 /-- Checks `len` consecutive basis indices `start .. start + len - 1` outside
 `cone` map to `bvZero wOut`. -/
 @[expose]
-def checkOutsideConeZeroRange {wIn wOut : Nat} (cone : List Nat)
+noncomputable def checkOutsideConeZeroRange {wIn wOut : Nat} (cone : List Nat)
     (f : BitVec wIn → BitVec wOut) (start len : Nat) : Bool :=
   @Nat.rec (fun _ => Bool)
     true
@@ -1103,7 +1103,7 @@ theorem checkF2ConeLinear_sound {wIn wOut : Nat} (cone : List Nat)
 /-- Checks via `@Nat.rec` that every index `k < n` outside `cone` lies
 outside `[lo, lo + len)`. -/
 @[expose]
-def checkConeContainsRange (cone : List Nat) (lo len n : Nat) : Bool :=
+noncomputable def checkConeContainsRange (cone : List Nat) (lo len n : Nat) : Bool :=
   @Nat.rec (fun _ => Bool)
     true
     (fun k prev =>
@@ -1158,8 +1158,8 @@ theorem hasBitCone_extractLsb {wIn lo len wOut : Nat} (cone : List Nat)
 
 /-- Deeply embedded compositional AST of $\mathbb{F}_2$-linear bit-vector
 circuits `F2Circuit d wIn wOut` carrying structural fuel bound `d` so
-`F2Circuit.eval` compiles via `@Nat.rec` (`0` `._unsafe_rec`, `0`
-`noncomputable`) with automatic `IsF2Linear1` synthesis. -/
+`F2Circuit.eval` compiles via `@Nat.rec` (`0` `._unsafe_rec`) with automatic
+`IsF2Linear1` synthesis. -/
 inductive F2Circuit : Nat → Nat → Nat → Type where
   | id        {w : Nat} : F2Circuit 0 w w
   | zero      {wIn wOut : Nat} : F2Circuit 0 wIn wOut
@@ -1217,7 +1217,7 @@ def f2CircuitEvalStep
   | .comp c2 c1 => withStrictBv (rec c1 x) (fun mid => rec c2 mid)
 
 /-- Evaluates an `F2Circuit` under `fuel` steps via `@Nat.rec` (`0`
-`._unsafe_rec`, `0` `noncomputable`). -/
+`._unsafe_rec`). -/
 @[expose]
 def F2Circuit.evalAt (fuel : Nat) :
     ∀ {d wIn wOut : Nat}, F2Circuit d wIn wOut → BitVec wIn → BitVec wOut :=

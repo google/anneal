@@ -72,7 +72,7 @@ theorem runWhileFlowSteps_succ {Val : Type} (alg : ValAlgebra Val)
          | none => .fail
        | none => .fail) := rfl
 
-private def whileFlowStep {Val : Type} (alg : ValAlgebra Val)
+private noncomputable def whileFlowStep {Val : Type} (alg : ValAlgebra Val)
     (cond : RvalOp Val)
     (evalBody : SymState Val → EvalOutcome (ExecFlow Val))
     (s : SymState Val) :
@@ -247,7 +247,7 @@ inductive BlockCfgOutcome (Ret : Type) where
   | diverged
   | fault
 
-@[expose] def listGetOpt {α : Type} (idx : Nat) (xs : List α) : Option α :=
+@[expose] noncomputable def listGetOpt {α : Type} (idx : Nat) (xs : List α) : Option α :=
   xs.foldr
     (fun x ih n =>
       match n with
@@ -258,7 +258,7 @@ inductive BlockCfgOutcome (Ret : Type) where
 
 /-- `some out` if `out` is free of borrow handles (`handleFreeOut`), and `none`
 otherwise. -/
-@[expose] def handleFreeOutOpt {Val : Type} (alg : ValAlgebra Val) (out : FuncOut Val) :
+@[expose] noncomputable def handleFreeOutOpt {Val : Type} (alg : ValAlgebra Val) (out : FuncOut Val) :
     Option (FuncOut Val) :=
   if handleFreeOut alg out then some out else none
 
@@ -267,7 +267,7 @@ spine from `bbIdx` within `fuel` steps, avoiding `visited` cycles. Follows
 `.goto tgt`, and at `.branch _ tTgt fTgt` continues from the first common
 convergence block of `tTgt` and `fTgt` (or records both arms' reachable blocks
 if only one arm continues). -/
-@[expose] def traceExitPath {Val : Type} (blocks : List (BasicBlock Val))
+@[expose] noncomputable def traceExitPath {Val : Type} (blocks : List (BasicBlock Val))
     (fuel : Nat) (bbIdx : BlockId) (visited : List BlockId) : List BlockId :=
   natFold (fun _ _ => [])
     (fun _ ih cur vis =>
@@ -292,7 +292,7 @@ if only one arm continues). -/
 
 /-- Find the first common convergence basic block on the forward exit spines of
 `tTgt` and `fTgt`, if any. -/
-@[expose] def findConvergenceBlock {Val : Type} (blocks : List (BasicBlock Val))
+@[expose] noncomputable def findConvergenceBlock {Val : Type} (blocks : List (BasicBlock Val))
     (fuel : Nat) (tTgt fTgt : BlockId) (visited : List BlockId) :
     Option BlockId :=
   let pathT := traceExitPath blocks fuel tTgt visited
@@ -322,7 +322,7 @@ including) `joinBb`, within `fuel` block transitions, returning both the number
 of basic-block transitions executed inside the arm and the resulting `ExecFlow`.
 When `bbIdx == joinBb`, stops immediately with `.ok (0, .continuing st)` so
 `joinBb` is evaluated once after the two arms join. -/
-@[expose] def evalArmToJoin {Val : Type} (alg : ValAlgebra Val)
+@[expose] noncomputable def evalArmToJoin {Val : Type} (alg : ValAlgebra Val)
     (blocks : List (BasicBlock Val)) (fuel : Nat) (joinBb : BlockId)
     (bbIdx : BlockId) (st : SymState Val) :
     EvalOutcome (Nat × ExecFlow Val) :=
@@ -424,7 +424,7 @@ When `bbIdx == joinBb`, stops immediately with `.ok (0, .continuing st)` so
 fuel, optionally applying an outer pending early-return wrapper `outerWrap` from
 the branching block itself. Returns `none` when both arms returned before
 reaching `joinBb` so the caller falls back to `.branchJump`. -/
-@[expose] def finishConvergedBranch {Val : Type} (alg : ValAlgebra Val)
+@[expose] noncomputable def finishConvergedBranch {Val : Type} (alg : ValAlgebra Val)
     (armSteps : Nat)
     (outerWrap : Option (FuncOut Val → FuncOut Val))
     (joinBb : BlockId) (joined : ExecFlow Val) :
@@ -462,7 +462,7 @@ other successor's value. The merged value needs its own check: a pending early
 return may hold a handle that the later block's value lacks, and no `ValAlgebra`
 law makes a merge of handle-free values handle-free
 (`runBlockCfg_stepBasicBlock_handleFree` states the result). -/
-@[expose] def stepBasicBlock {Val : Type} (alg : ValAlgebra Val)
+@[expose] noncomputable def stepBasicBlock {Val : Type} (alg : ValAlgebra Val)
     (blocks : List (BasicBlock Val)) (bbIdx : BlockId)
     (st : SymState Val) : BlockStepResult (SymState Val) (FuncOut Val) :=
   match listGetOpt bbIdx blocks with

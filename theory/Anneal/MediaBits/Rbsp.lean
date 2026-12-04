@@ -19,12 +19,11 @@ public section
 /-!
 # Strict `0x000003` RBSP Emulation-Prevention Bijection & Expansion Bounds
 
-Formalizes the byte-stuffing layer between Raw Byte Sequence Payloads (RBSP)
-and Encapsulated Byte Sequence Payloads (EBSP) per ITU-T Rec. H.264 §§7.3.1
-and 7.4.1 (`0x00 0x00 0x03` emulation-prevention three-byte):
+Formalizes the byte-stuffing layer between Raw Byte Sequence Payloads (RBSP) and
+Encapsulated Byte Sequence Payloads (EBSP) per ITU-T Rec. H.264 §§7.3.1 and
+7.4.1 (`0x00 0x00 0x03` emulation-prevention three-byte):
 
-1. **3-State Escape & 4-State Strict Unescape DFA (`0` `._unsafe_rec`, `0`
-   `noncomputable`):**
+1. **3-State Escape & 4-State Strict Unescape DFA (`0` `._unsafe_rec`):**
    - `ZeroRun` (`.z0`, `.z1`, `.z2`) tracks consecutive `0x00` bytes.
    - `rbspEscapeFrom` / `rbspEscape` inserts `0x03` before any byte `b ≤ 3`
      immediately following `0x00 0x00`, resetting the zero-run state to `.z0`
@@ -65,10 +64,9 @@ and 7.4.1 (`0x00 0x00 0x03` emulation-prevention three-byte):
      that the following byte is `≤ 3`, violating strict `GetPut` on
      `[0, 0, 3, 4]` (`rbspUnescapeLenient_breaks_getPut`).
 
-All definitions use `List.foldr` (`0` `._unsafe_rec`, `0` `noncomputable`, `0`
-`omega`, `0` `decide`) and every declaration compiles using at most `[propext]`
-(`0` `Classical.choice`, `0` `Quot.sound`).
--/
+All definitions use `List.foldr` (`0` `._unsafe_rec`, `0` `omega`, `0` `decide`)
+and every declaration compiles using at most `[propext]` (`0`
+`Classical.choice`, `0` `Quot.sound`). -/
 
 namespace Anneal.MediaBits
 
@@ -91,7 +89,7 @@ inductive ZeroRun where
 implemented via CPS `List.foldr` (`0` `._unsafe_rec`). Inserts `0x03` before
 any byte `b ≤ 3` that follows `0x00 0x00`, and appends a final `0x03` when the
 input ends in zero-run state `.z2` (H.264 §7.4.1 `cabac_zero_word` rule). -/
-@[expose] def rbspEscapeFrom (z : ZeroRun) (xs : List Nat) : List Nat :=
+@[expose] noncomputable def rbspEscapeFrom (z : ZeroRun) (xs : List Nat) : List Nat :=
   List.foldr
     (fun b ih curZ =>
       match curZ with
@@ -109,7 +107,7 @@ input ends in zero-run state `.z2` (H.264 §7.4.1 `cabac_zero_word` rule). -/
     xs z
 
 /-- Total RBSP-to-EBSP emulation-prevention encoder (`z = .z0`). -/
-@[expose] def rbspEscape (xs : List Nat) : List Nat :=
+@[expose] noncomputable def rbspEscape (xs : List Nat) : List Nat :=
   rbspEscapeFrom .z0 xs
 
 /-- 4-state strict EBSP-to-RBSP decoder state: `.run z` expects a normal byte
@@ -124,7 +122,7 @@ CPS `List.foldr` (`0` `._unsafe_rec`). Rejects unescaped `0x00 0x00 {0,1,2}`,
 non-canonical `0x00 0x00 0x03 b` (`b ≥ 4`), and a trailing unescaped
 `0x00 0x00`; accepts a trailing `0x00 0x00 0x03` as an escaped
 `cabac_zero_word` (H.264 §§7.3.1, 7.4.1). -/
-@[expose] def rbspUnescapeStrictFrom (st : UnescState) (es : List Nat) :
+@[expose] noncomputable def rbspUnescapeStrictFrom (st : UnescState) (es : List Nat) :
     Option (List Nat) :=
   List.foldr
     (fun e ih curSt =>
@@ -163,7 +161,7 @@ non-canonical `0x00 0x00 0x03 b` (`b ≥ 4`), and a trailing unescaped
     es st
 
 /-- Strict non-malleable EBSP-to-RBSP decoder (`st = .run .z0`). -/
-@[expose] def rbspUnescapeStrict (es : List Nat) : Option (List Nat) :=
+@[expose] noncomputable def rbspUnescapeStrict (es : List Nat) : Option (List Nat) :=
   rbspUnescapeStrictFrom (.run .z0) es
 
 /-! ## Part II: Exact Non-Malleable Bijection (`PutGet` & `GetPut`) -/
@@ -605,7 +603,7 @@ theorem rbspUnescapeStrict_len_le {e p : List Nat}
 
 /-- Lenient EBSP-to-RBSP decoder that strips `0x03` after `0x00 0x00` without
 checking whether the following byte is `≤ 3` (`0` `._unsafe_rec`). -/
-@[expose] def rbspUnescapeLenientFrom (z : ZeroRun) (es : List Nat) :
+@[expose] noncomputable def rbspUnescapeLenientFrom (z : ZeroRun) (es : List Nat) :
     List Nat :=
   List.foldr
     (fun e ih curZ =>
@@ -619,7 +617,7 @@ checking whether the following byte is `≤ 3` (`0` `._unsafe_rec`). -/
     (fun _ => []) es z
 
 /-- Lenient EBSP-to-RBSP decoder starting at `z = .z0`. -/
-@[expose] def rbspUnescapeLenient (es : List Nat) : List Nat :=
+@[expose] noncomputable def rbspUnescapeLenient (es : List Nat) : List Nat :=
   rbspUnescapeLenientFrom .z0 es
 
 /-- Malleability refutation (`[]` zero axioms): on `[0, 0, 3, 4]`, strict

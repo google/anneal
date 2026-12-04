@@ -266,7 +266,7 @@ theorem gap_getField_projectBranchVal (cond : StdVal) (branch : Bool)
     nomatch hFalse
   | some i => exact stdVal_getField_projectBranchVal cond branch i s a
 
-@[expose] def gapStdValAlg : ValAlgebra StdVal :=
+@[expose] noncomputable def gapStdValAlg : ValAlgebra StdVal :=
   { stdValAlg with
     getField := gapGetField
     getField_projectBranchVal := gap_getField_projectBranchVal
@@ -627,7 +627,7 @@ borrow (loan `1`); the pair `(2, 1)` renames the false arm's loan. -/
     (.act (.endLoan 2))
 
 /-- `true` iff `endLoanInState` succeeds on `st`. -/
-@[expose] def endLoanOk (lid : LoanId) (st : SymState StdVal) : Bool :=
+@[expose] noncomputable def endLoanOk (lid : LoanId) (st : SymState StdVal) : Bool :=
   match endLoanInState stdValAlg lid st with
   | .ok _ => true
   | .fail => false
@@ -694,7 +694,7 @@ in each branch each handle occurs once. -/
      fun _ _ => some (outs, [])⟩], [], [], 0⟩
 
 /-- `true` iff ending region group `0` succeeds on `st`. -/
-@[expose] def endGroup0Ok (st : SymState StdVal) : Bool :=
+@[expose] noncomputable def endGroup0Ok (st : SymState StdVal) : Bool :=
   match endRegionGroupInState stdValAlg 0 st with
   | .ok _ => true
   | .fail => false
@@ -715,7 +715,7 @@ loans' targets. -/
     nextSpatialTag := 0 }
 
 /-- `true` iff ending loan `1` succeeds on `st`. -/
-@[expose] def endLoan1Ok (st : SymState LensTestVal) : Bool :=
+@[expose] noncomputable def endLoan1Ok (st : SymState LensTestVal) : Bool :=
   match endLoanInState lensTestValAlg 1 st with
   | .ok _ => true
   | .fail => false
@@ -773,7 +773,7 @@ theorem branchwise_handle_accounting_tests :
   ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 /-- `true` iff ending loan `a` and then loan `b` succeeds on `st`. -/
-@[expose] def endLoansInOrderOk (a b : LoanId) (st : SymState LensTestVal) : Bool :=
+@[expose] noncomputable def endLoansInOrderOk (a b : LoanId) (st : SymState LensTestVal) : Bool :=
   match endLoanInState lensTestValAlg a st with
   | .ok st1 =>
     match endLoanInState lensTestValAlg b st1 with
@@ -991,7 +991,7 @@ theorem explicit_join_dead_ref_plan_tests :
 (`sameRefVal := fun _ _ => false`), modeling an algebra whose reference handles
 carry extra non-decoded data so `zipOrKeepSameRef` preserves the conditional
 choice instead of collapsing to the true-arm value. -/
-@[expose] def opaqueRefStdValAlg : ValAlgebra StdVal :=
+@[expose] noncomputable def opaqueRefStdValAlg : ValAlgebra StdVal :=
   { stdValAlg with
     sameRefVal := fun _ _ => false
     sameRefVal_eq := fun _ _ h => nomatch h }

@@ -36,8 +36,8 @@ open Anneal.MirWp Anneal.MirTotal Anneal.Core
 /-!
 # Canaries and Negative Guards (`OverflowCastJoin.Canaries`)
 
-Kernel-checked positive and negative witnesses (`0` `noncomputable`, `0`
-`._unsafe_rec`, `0` `omega`) exercising:
+Kernel-checked positive and negative witnesses (`0` `._unsafe_rec`, `0` `omega`)
+exercising:
 1. An 8-stage (`2^8 = 256` unjoined control-flow paths) multi-diamond MIR
    pipeline (`bodyOverflowCast8Stage`, `progOverflowCast8Stage`) combining
    `CastKind.intToInt` (`u32 <-> u16`), `BinOp.mulWithOverflow`,
@@ -94,9 +94,8 @@ structure OverflowCastStageSpec where
     mkOverflowCastArmBlock ids st.falseArm.mulK st.falseArm.addC
       st.falseArm.joinBlk ]
 
-/-- Concatenates stage basic-block triples via `List.foldr` (`0`
-`noncomputable`). -/
-@[expose] def mkStagesBlocks (ids : StageLocalIds)
+/-- Concatenates stage basic-block triples via `List.foldr`. -/
+@[expose] noncomputable def mkStagesBlocks (ids : StageLocalIds)
     (stages : List OverflowCastStageSpec) : List BasicBlock :=
   stages.foldr (fun st acc => mkStageBlocks ids st ++ acc) []
 
@@ -143,7 +142,7 @@ structure OverflowCastStageSpec where
   }
 
 /-- 26-block, 8-argument MIR `Body` with `256` unjoined diamond paths. -/
-@[expose] def bodyOverflowCast8Stage : Body :=
+@[expose] noncomputable def bodyOverflowCast8Stage : Body :=
   {
     argumentCount := 8
     locals := [
@@ -164,11 +163,11 @@ structure OverflowCastStageSpec where
 
 /-- Normalized `BlockTree` for `bodyOverflowCast8Stage` (`depth = 5`, `26`
 blocks). -/
-@[expose] def btOverflowCast8Stage : BlockTree BasicBlock :=
+@[expose] noncomputable def btOverflowCast8Stage : BlockTree BasicBlock :=
   BlockTree.ofListAt bodyOverflowCast8Stage.basicBlocks 5
 
 /-- Single-body `Program` wrapper around `bodyOverflowCast8Stage`. -/
-@[expose] def progOverflowCast8Stage : Program :=
+@[expose] noncomputable def progOverflowCast8Stage : Program :=
   {
     bodies := [bodyOverflowCast8Stage]
     entryDefId := 0
@@ -577,7 +576,7 @@ private theorem evalMirFuelBlockTreeBy_add (tyEq : MirTy → MirTy → Bool)
     | done _ | fault _ => rfl
     | step st' => exact evalMirFuelBlockTreeBy_add tyEq bt body k f2 st'
 
-private def stageDoneState (base : List LocalSlot)
+private noncomputable def stageDoneState (base : List LocalSlot)
     (blk mulRes addRes : Nat) : State :=
   mkStageState blk 0 base stageIds8 addRes
     (some (ocjU16Val addRes))
@@ -618,7 +617,7 @@ private theorem fuelRun_chain {f1 f2 : Nat} {s s' : State}
   rw [← evalMirFuelBlockTreeBy_add, h1]
   exact h2
 
-private def stageMidState (base : List LocalSlot)
+private noncomputable def stageMidState (base : List LocalSlot)
     (armBlk acc mulRes : Nat) (oAdd : Option Val) : State :=
   mkStageState armBlk 3 base stageIds8 acc
     (some (ocjU16Val mulRes))
@@ -635,23 +634,23 @@ private theorem fuelRun8_split {s mid next : State}
 
 private def baseT : List LocalSlot :=
   baseLocals8 true true true true true true true true
-private def stT0 : State :=
+private noncomputable def stT0 : State :=
   mkState 0 0
     (initLocalsLoopComp bodyOverflowCast8Stage
       [.bool true, .bool true, .bool true, .bool true,
        .bool true, .bool true, .bool true, .bool true]
       0 bodyOverflowCast8Stage.locals)
     0 entryMemoryComp
-private def stT1 : State :=
+private noncomputable def stT1 : State :=
   mkStageState 1 0 baseT stageIds8 1 none none none ⟨[]⟩ entryMemoryComp
-private def stT2 : State := stageDoneState baseT 4 2 3
-private def stT3 : State := stageDoneState baseT 7 6 9
-private def stT4 : State := stageDoneState baseT 10 18 23
-private def stT5 : State := stageDoneState baseT 13 46 53
-private def stT6 : State := stageDoneState baseT 16 106 117
-private def stT7 : State := stageDoneState baseT 19 234 247
-private def stT8 : State := stageDoneState baseT 22 494 511
-private def stT9 : State := stageDoneState baseT 25 1022 1041
+private noncomputable def stT2 : State := stageDoneState baseT 4 2 3
+private noncomputable def stT3 : State := stageDoneState baseT 7 6 9
+private noncomputable def stT4 : State := stageDoneState baseT 10 18 23
+private noncomputable def stT5 : State := stageDoneState baseT 13 46 53
+private noncomputable def stT6 : State := stageDoneState baseT 16 106 117
+private noncomputable def stT7 : State := stageDoneState baseT 19 234 247
+private noncomputable def stT8 : State := stageDoneState baseT 22 494 511
+private noncomputable def stT9 : State := stageDoneState baseT 25 1022 1041
 
 private theorem stT_step0 :
     evalMirFuelBlockTreeBy (mirTyBeqAt 4) btOverflowCast8Stage
@@ -723,23 +722,23 @@ theorem overflowCast8Stage_allTrue_1041_rfl :
 
 private def baseF : List LocalSlot :=
   baseLocals8 false false false false false false false false
-private def stF0 : State :=
+private noncomputable def stF0 : State :=
   mkState 0 0
     (initLocalsLoopComp bodyOverflowCast8Stage
       [.bool false, .bool false, .bool false, .bool false,
        .bool false, .bool false, .bool false, .bool false]
       0 bodyOverflowCast8Stage.locals)
     0 entryMemoryComp
-private def stF1 : State :=
+private noncomputable def stF1 : State :=
   mkStageState 1 0 baseF stageIds8 1 none none none ⟨[]⟩ entryMemoryComp
-private def stF2 : State := stageDoneState baseF 4 1 2
-private def stF3 : State := stageDoneState baseF 7 2 4
-private def stF4 : State := stageDoneState baseF 10 4 8
-private def stF5 : State := stageDoneState baseF 13 8 14
-private def stF6 : State := stageDoneState baseF 16 14 22
-private def stF7 : State := stageDoneState baseF 19 22 32
-private def stF8 : State := stageDoneState baseF 22 32 44
-private def stF9 : State := stageDoneState baseF 25 44 58
+private noncomputable def stF2 : State := stageDoneState baseF 4 1 2
+private noncomputable def stF3 : State := stageDoneState baseF 7 2 4
+private noncomputable def stF4 : State := stageDoneState baseF 10 4 8
+private noncomputable def stF5 : State := stageDoneState baseF 13 8 14
+private noncomputable def stF6 : State := stageDoneState baseF 16 14 22
+private noncomputable def stF7 : State := stageDoneState baseF 19 22 32
+private noncomputable def stF8 : State := stageDoneState baseF 22 32 44
+private noncomputable def stF9 : State := stageDoneState baseF 25 44 58
 
 private theorem stF_step0 :
     evalMirFuelBlockTreeBy (mirTyBeqAt 4) btOverflowCast8Stage

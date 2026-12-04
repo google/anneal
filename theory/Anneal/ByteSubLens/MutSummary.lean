@@ -30,8 +30,8 @@ open Trusted.MirAst Trusted.MirSemantics Anneal.Framework.StepWp Anneal.MirTotal
 # Interprocedural `&mut Field` Call Summaries & `@[irreducible]` Cutpoints
 (`ByteSubLens.MutSummary`)
 
-Provides an LCNF-computable (`0` `noncomputable`, `0` `._unsafe_rec`) summary
-layer coupling `ByteSubLens` directly to `Trusted.MirSemantics.evalStep` and
+Provides a kernel-reducible (`0` `._unsafe_rec`) summary layer coupling
+`ByteSubLens` directly to `Trusted.MirSemantics.evalStep` and
 `Anneal.MirWp.wpState`:
 
 1. **`MirCalleeRunsTo` & `mirCalleeRunsTo_implies_wpState`:** Fuel-bounded
@@ -39,9 +39,9 @@ layer coupling `ByteSubLens` directly to `Trusted.MirSemantics.evalStep` and
    recording both the post-call `MemoryState` (`memOut`) and return `Val`
    (`retVal`), lifting unconditionally into `Anneal.MirWp.wpState`.
 2. **`MutFieldCallSummary`, `execMutSummaryCall`, & `CalleeRealizesSummary`:**
-   Computable byte-slice summary evaluator (`execMutSummaryCall`) paired with
-   its semantic realization obligation over `LocalSlot.indirect ⟨subL.allocId,
-   subL.offset⟩` (`initSuballocCalleeState`).
+   Kernel-reducible byte-slice summary evaluator (`execMutSummaryCall`) paired
+   with its semantic realization obligation over
+   `LocalSlot.indirect ⟨subL.allocId, subL.offset⟩` (`initSuballocCalleeState`).
 3. **Zero-`Prop`-Argument `@[irreducible] MutSummaryCut`:** Seals callee MIR
    proofs (`seal_mutSummaryCut`) behind an opaque kernel firewall so callers
    evaluate `execMutSummaryCall` by `rfl` and extract `MirCalleeRunsTo`,
@@ -66,11 +66,11 @@ private theorem ms_bandRight {a b : Bool} (h : (a && b) = true) : b = true :=
 private theorem ms_natEq_of_beq (a b : Nat) (h : Nat.beq a b = true) : a = b :=
   Nat.eq_of_beq_eq_true h
 
-/-- Constructs the single-frame callee entry `State` (`0` `noncomputable`) with
-`_0 := liveUninitSlotComp retTy`, `_1 := LocalSlot.indirect ⟨subL.allocId,
-subL.offset⟩`, immediate value arguments `extraArgs`, and uninitialized
-temporaries `extraTempTys`. -/
-@[expose] def initSuballocCalleeState (retTy : MirTy) (subL : ByteSubLens)
+/-- Constructs the single-frame callee entry `State` with
+`_0 := liveUninitSlotComp retTy`,
+`_1 := LocalSlot.indirect ⟨subL.allocId, subL.offset⟩`, immediate value
+arguments `extraArgs`, and uninitialized temporaries `extraTempTys`. -/
+@[expose] noncomputable def initSuballocCalleeState (retTy : MirTy) (subL : ByteSubLens)
     (extraArgs : List Val) (extraTempTys : List MirTy)
     (mem : MemoryState) : State :=
   let argSlots := List.foldr (fun v acc => LocalSlot.immediate (some v) :: acc)
@@ -85,9 +85,10 @@ temporaries `extraTempTys`. -/
     callerMem := ⟨[]⟩
     mem := mem }
 
-/-- Fuel-bounded callee execution predicate over `Trusted.MirSemantics.evalStep`
-(`0` `noncomputable`), requiring normal `.done (.returned out)` termination with
-`cur.mem = memOut` and `out.ret = retVal` and forbidding unwinds and faults. -/
+/-- Fuel-bounded callee execution predicate over
+`Trusted.MirSemantics.evalStep`, requiring normal `.done (.returned out)`
+termination with `cur.mem = memOut` and `out.ret = retVal` and forbidding
+unwinds and faults. -/
 @[expose] def MirCalleeRunsTo (p : Program) (memOut : MemoryState) (retVal : Val)
     (fuel : Nat) (st : State) : Prop :=
   execStepPred (evalStep p 0)
@@ -146,7 +147,7 @@ theorem mirCalleeRunsTo_implies_wpState {p : Program} {memOut : MemoryState}
 /-! ## 2. `MutFieldCallSummary`, `execMutSummaryCall`, & `@[irreducible]` Cut -/
 
 /-- Pure data specification of an `&mut Field` / `&mut slots[i]` method call
-over an aligned `fieldSize`-byte `ByteSubLens` slice (`0` `noncomputable`). -/
+over an aligned `fieldSize`-byte `ByteSubLens` slice. -/
 structure MutFieldCallSummary where
   retTy : MirTy
   fieldSize : Nat
@@ -154,10 +155,9 @@ structure MutFieldCallSummary where
   tempTys : List MirTy
   summaryFn : List AllocByte → List Val → Option (List AllocByte × Val)
 
-/-- Computable caller-side summary evaluator (`0` `noncomputable`): validates
-slice width and alignment, reads `oldSlice` via `byteSubLensGet`, evaluates
-`sum.summaryFn`, and commits `newSlice` via `byteSubLensPut` without touching
-callee MIR. -/
+/-- Kernel-reducible caller-side summary evaluator: validates slice width and
+alignment, reads `oldSlice` via `byteSubLensGet`, evaluates `sum.summaryFn`, and
+commits `newSlice` via `byteSubLensPut` without touching callee MIR. -/
 @[expose] def execMutSummaryCall (sum : MutFieldCallSummary) (subL : ByteSubLens)
     (mem : MemoryState) (extraArgs : List Val) :
     Option (MemoryState × Val) :=
@@ -293,17 +293,16 @@ theorem apply_mutSummaryCut_sound {p : Program} {fuel : Nat}
 
 /-! ## 3. Chained Multi-Call Composition & Disjoint-Frame Preservation -/
 
-/-- Pure data descriptor for one `&mut` summary call site in a sequence (`0`
-`noncomputable`). -/
+/-- Pure data descriptor for one `&mut` summary call site in a sequence. -/
 structure SummaryCallSite where
   sum : MutFieldCallSummary
   subL : ByteSubLens
   extraArgs : List Val
 
 /-- Executes a list of `&mut` summary call sites left-to-right via `List.foldr`
-(`0` `noncomputable`, `0` `._unsafe_rec`), returning the final `MemoryState` and
-the list of per-call return values. -/
-@[expose] def execMutSummaryChain (sites : List SummaryCallSite) (mem : MemoryState) :
+(`0` `._unsafe_rec`), returning the final `MemoryState` and the list of per-call
+return values. -/
+@[expose] noncomputable def execMutSummaryChain (sites : List SummaryCallSite) (mem : MemoryState) :
     Option (MemoryState × List Val) :=
   List.foldr
     (fun (site : SummaryCallSite)
@@ -320,7 +319,7 @@ the list of per-call return values. -/
 
 /-- Decidable check that `otherL` is disjoint from every `site.subL` in
 `sites`. -/
-@[expose] def allSitesDisjoint (otherL : ByteSubLens) (sites : List SummaryCallSite) :
+@[expose] noncomputable def allSitesDisjoint (otherL : ByteSubLens) (sites : List SummaryCallSite) :
     Bool :=
   List.foldr (fun site acc => byteLensDisjoint site.subL otherL && acc)
     true sites
@@ -400,10 +399,10 @@ sealed `@[irreducible] MutSummaryCut p fuel site.sum` (`List.foldr`, `0`
   List.foldr (fun e acc => MutSummaryCut e.1 e.2.1 e.2.2.sum ∧ acc) True specs
 
 /-- Chained `@[irreducible] MutSummaryCut` soundness: if every entry in `specs`
-carries a sealed `MutSummaryCut` and computable `execMutSummaryChain` returns
-`some (memOut, rets)`, then the full sequence is operationally realized step by
-step via `MirCalleeChainRunsTo` over `Trusted.MirSemantics.evalStep` while
-preserving every disjoint `ByteSubLens`. -/
+carries a sealed `MutSummaryCut` and kernel-reducible `execMutSummaryChain`
+returns `some (memOut, rets)`, then the full sequence is operationally realized
+step by step via `MirCalleeChainRunsTo` over `Trusted.MirSemantics.evalStep`
+while preserving every disjoint `ByteSubLens`. -/
 theorem execMutSummaryChain_certified_sound
     (specs : List (Program × Nat × SummaryCallSite)) :
     ∀ {mem memOut : MemoryState} {rets : List Val},

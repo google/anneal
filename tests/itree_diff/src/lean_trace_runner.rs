@@ -372,10 +372,17 @@ const MIR_TOTAL_DAG: &[LeanDagSpec] = &[
             "Anneal.MirWp.Execution",
         ],
     },
+    LeanDagSpec { module: "Anneal.InitLemmas", rel_tree: "theory", deps: &[] },
     LeanDagSpec {
         module: "Anneal.MirTotal.Ops",
         rel_tree: "theory",
-        deps: &["Trusted", "Trusted.MirAst", "Trusted.MirModel", "Trusted.MirSemantics"],
+        deps: &[
+            "Anneal.InitLemmas",
+            "Trusted",
+            "Trusted.MirAst",
+            "Trusted.MirModel",
+            "Trusted.MirSemantics",
+        ],
     },
     LeanDagSpec {
         module: "Anneal.MirTotal.StepCore",

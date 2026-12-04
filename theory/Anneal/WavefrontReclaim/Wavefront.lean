@@ -48,12 +48,10 @@ Constructive, zero-TCB weakest-precondition logic (`VSepWpOrdRel`) over the
   sums in `Trusted.MirSemantics.MemoryState`, and full 5-stage compositional
   frame-preserving lifecycles.
 
-All definitions are computable (`0` `noncomputable`, `0` `._unsafe_rec`,
-`0` `omega`, `0` `decide`). Pure definitions and arithmetic/trie/ordinal
-lemmas use zero axioms (`[]`); lemmas invoking `Nat.mod` / `BitVec` /
-`Trusted.MirSemantics.encodeUInt` use at most `[propext]` (`0`
-`Classical.choice`, `0` `Quot.sound`).
--/
+All definitions are kernel-reducible (`0` `._unsafe_rec`, `0` `omega`, `0`
+`decide`). Pure definitions and arithmetic/trie/ordinal lemmas use zero axioms
+(`[]`); lemmas invoking `Nat.mod` / `BitVec` / `Trusted.MirSemantics.encodeUInt`
+use at most `[propext]` (`0` `Classical.choice`, `0` `Quot.sound`). -/
 
 namespace Anneal.WavefrontReclaim
 
@@ -278,8 +276,8 @@ private theorem natCmpEqEq {a b : Nat} (h : natCmp a b = .eq) : a = b := by
       exact natBleAntisymm a b (natBleOfLtFalse b a hGt) (natBleOfLtFalse a b
         hLt)
 
-/-- Tail-preserving `List.foldr` helper (`0` `noncomputable`). -/
-@[expose] def listFoldAux {α β : Type} (nil : β) (cons : α → List α → β → β)
+/-- Tail-preserving `List.foldr` helper. -/
+@[expose] noncomputable def listFoldAux {α β : Type} (nil : β) (cons : α → List α → β → β)
     (xs : List α) : List α × β :=
   List.foldr (fun x acc => (x :: acc.1, cons x acc.1 acc.2)) ([], nil) xs
 
@@ -290,8 +288,8 @@ private theorem listFoldAux_fst {α β : Type} (nil : β)
   | nil => rfl
   | cons x _ ih => exact congrArg (List.cons x) ih
 
-/-- Tail-aware right fold over `xs` (`0` `noncomputable`). -/
-@[expose] def listFold {α β : Type} (nil : β) (cons : α → List α → β → β)
+/-- Tail-aware right fold over `xs`. -/
+@[expose] noncomputable def listFold {α β : Type} (nil : β) (cons : α → List α → β → β)
     (xs : List α) : β :=
   (listFoldAux nil cons xs).2
 
@@ -550,7 +548,7 @@ structure WfLoanEntry where
   val : Nat
 
 /-- Looks up the first loan entry with identifier `lid` in `loans`. -/
-@[expose] def wfFindLoan (lid : Pos4) (loans : List WfLoanEntry) : Option
+@[expose] noncomputable def wfFindLoan (lid : Pos4) (loans : List WfLoanEntry) : Option
     WfLoanEntry :=
   loans.foldr
     (fun e acc =>
@@ -562,7 +560,7 @@ structure WfLoanEntry where
 /-- Pure-lifted access check on a loan table (reads allow `.activeMut` and
 `.frozen`;
 writes require `.activeMut`). -/
-@[expose] def wfCanPureAccessLoan (loans : List WfLoanEntry) (lid : Pos4)
+@[expose] noncomputable def wfCanPureAccessLoan (loans : List WfLoanEntry) (lid : Pos4)
     (isWrite : Bool) : Bool :=
   match wfFindLoan lid loans with
   | none => false
@@ -573,7 +571,7 @@ writes require `.activeMut`). -/
     | .spatialCheckedOut _ | .ended => false
 
 /-- Updates the `phase` and `val` of loan `lid` in `loans`. -/
-@[expose] def wfSetLoanEntryAt (loans : List WfLoanEntry) (lid : Pos4) (ph :
+@[expose] noncomputable def wfSetLoanEntryAt (loans : List WfLoanEntry) (lid : Pos4) (ph :
     WfLoanPhase)
     (newVal : Nat) : List WfLoanEntry :=
   loans.map (fun e =>
@@ -906,11 +904,11 @@ structure WavefrontWorld where
   stepCount : Nat
 
 /-- Returns `true` if any task in `qs` targets `lid`. -/
-@[expose] def anyTaskHasLoan (lid : Pos4) (qs : List WorkerTask) : Bool :=
+@[expose] noncomputable def anyTaskHasLoan (lid : Pos4) (qs : List WorkerTask) : Bool :=
   qs.foldr (fun t acc => Pos4.beq t.loanId lid || acc) false
 
 /-- Returns `true` if any task in `qs` targets `(lid, sc)`. -/
-@[expose] def anyTaskHasLoanScope (lid : Pos4) (sc : Nat) (qs : List WorkerTask)
+@[expose] noncomputable def anyTaskHasLoanScope (lid : Pos4) (sc : Nat) (qs : List WorkerTask)
     : Bool :=
   qs.foldr (fun t acc => (Pos4.beq t.loanId lid && Nat.beq t.scopeId sc) ||
     acc) false
@@ -929,7 +927,7 @@ private theorem anyTaskHasLoan_append (lid : Pos4) (xs ys : List WorkerTask) :
 
 /-- Every queued task in `qs` targets a live loan in `loans` whose phase is
 `.spatialCheckedOut t.scopeId`. -/
-@[expose] def queueMatchesLoansBool (qs : List WorkerTask) (loans : List
+@[expose] noncomputable def queueMatchesLoansBool (qs : List WorkerTask) (loans : List
     WfLoanEntry) :
     Bool :=
   qs.foldr
@@ -941,7 +939,7 @@ private theorem anyTaskHasLoan_append (lid : Pos4) (xs ys : List WorkerTask) :
 
 /-- Checks that every queued task in `fifoQueue` and `stealDeque` references a
 live `.spatialCheckedOut` loan with matching `scopeId`. -/
-@[expose] def checkQueueMatchesLoansBool (w : WavefrontWorld) : Bool :=
+@[expose] noncomputable def checkQueueMatchesLoansBool (w : WavefrontWorld) : Bool :=
   queueMatchesLoansBool w.fifoQueue w.loans &&
     queueMatchesLoansBool w.stealDeque w.loans
 
@@ -1063,27 +1061,27 @@ at `2*rank + 1` plus `remYields` at `2*rank`). -/
   (match Nat.beq (t.rank + t.rank) q with | true => t.remYields | false => 0)
 
 /-- Total coefficient summed across `qs` at exponent `q`. -/
-@[expose] def wfTasksWeightAt (q : Nat) (qs : List WorkerTask) : Nat :=
+@[expose] noncomputable def wfTasksWeightAt (q : Nat) (qs : List WorkerTask) : Nat :=
   qs.foldr (fun t acc => wfTaskWeightAt q t + acc) 0
 
 /-- Adds task `t`'s ordinal weight `ω^(2*rank + 1) + ω^(2*rank) * remYields`
 into canonical CNF accumulator `acc`. -/
-@[expose] def wfTaskMeasure (t : WorkerTask) (acc : CnfOrd) : CnfOrd :=
+@[expose] noncomputable def wfTaskMeasure (t : WorkerTask) (acc : CnfOrd) : CnfOrd :=
   cnfAddTerm (t.rank + t.rank + 1) 1 (cnfAddTerm (t.rank +
     t.rank) t.remYields acc)
 
 /-- Single-task `< ω^ω` ordinal weight `ω^(2*rank + 1) + ω^(2*rank) *
 remYields`. -/
-@[expose] def burstTaskDelta (rank remYields : Nat) : CnfOrd :=
+@[expose] noncomputable def burstTaskDelta (rank remYields : Nat) : CnfOrd :=
   cnfAddTerm (rank + rank + 1) 1 (cnfAddTerm (rank + rank) remYields [])
 
 /-- Folds `wfTaskMeasure` across `qs` onto `init`. -/
-@[expose] def wfQueueMeasure (qs : List WorkerTask) (init : CnfOrd) : CnfOrd :=
+@[expose] noncomputable def wfQueueMeasure (qs : List WorkerTask) (init : CnfOrd) : CnfOrd :=
   qs.foldr wfTaskMeasure init
 
 /-- Total `< ω^ω` Cantor Normal Form ordinal measure of `w.fifoQueue` and
 `w.stealDeque`. -/
-@[expose] def worldMeasure (w : WavefrontWorld) : CnfOrd :=
+@[expose] noncomputable def worldMeasure (w : WavefrontWorld) : CnfOrd :=
   wfQueueMeasure w.fifoQueue (wfQueueMeasure w.stealDeque [])
 
 private theorem wfTasksWeightAt_append (q : Nat) (xs ys : List WorkerTask) :
@@ -1169,7 +1167,7 @@ private theorem wfTaskMeasure_eq_cnfAddOrd_burstTaskDelta (t : WorkerTask) (acc
 
 /-- Reads the `.pool` ordinal capacity from `poolPath` (defaulting absent
 `poolPath` to zero `some []` and rejecting non-pool tags). -/
-@[expose] def extractPoolCap (r : ResTrie ResElem) : Option CnfOrd :=
+@[expose] noncomputable def extractPoolCap (r : ResTrie ResElem) : Option CnfOrd :=
   match ResTrie.getBits poolPath r with
   | none => some []
   | some (.pool p) => some (cnfNorm p)
@@ -1177,14 +1175,14 @@ private theorem wfTaskMeasure_eq_cnfAddOrd_burstTaskDelta (t : WorkerTask) (acc
 
 /-- Reads the `.debt` ordinal budget from `debtPath` (defaulting absent
 `debtPath` to zero `some []` and rejecting non-debt tags). -/
-@[expose] def extractDebtCap (r : ResTrie ResElem) : Option CnfOrd :=
+@[expose] noncomputable def extractDebtCap (r : ResTrie ResElem) : Option CnfOrd :=
   match ResTrie.getBits debtPath r with
   | none => some []
   | some (.debt d) => some (cnfNorm d)
   | some (.pool _) | some (.checkedOutLoan _ _) | some (.cell _) => none
 
 /-- Boolean pool and debt `< ω^ω` capacity check for `WorldMatches`. -/
-@[expose] def checkWorldMatchesPoolBool (r : ResTrie ResElem) (w :
+@[expose] noncomputable def checkWorldMatchesPoolBool (r : ResTrie ResElem) (w :
     WavefrontWorld) :
     Bool :=
   match extractPoolCap r with
@@ -1298,7 +1296,7 @@ inductive HybridOut where
   | faultLoanViolation
 
 /-- Fail-closed pure-lifted write on an `.activeMut` loan. -/
-@[expose] def execPureLiftSafe (lid : Pos4) (delta : Nat) (w : WavefrontWorld) :
+@[expose] noncomputable def execPureLiftSafe (lid : Pos4) (delta : Nat) (w : WavefrontWorld) :
     HybridOut :=
   match wfCanPureAccessLoan w.loans lid true with
   | false => .faultLoanViolation
@@ -1322,7 +1320,7 @@ inductive HybridOut where
         }
 
 /-- Fail-closed spatial cell update. -/
-@[expose] def execUpdateSpatialCell (cid : Pos4) (newVal : Nat) (w :
+@[expose] noncomputable def execUpdateSpatialCell (cid : Pos4) (newVal : Nat) (w :
     WavefrontWorld) :
     HybridOut :=
   match ResTrie.getBits (pos4ToList cid) w.cells with
@@ -1342,7 +1340,7 @@ inductive HybridOut where
 
 /-- Fail-closed checkout transitioning an `.activeMut` loan with no queued
 tasks into `.spatialCheckedOut scopeId`. -/
-@[expose] def execCheckoutLoan (lid : Pos4) (scopeId : Nat) (w : WavefrontWorld)
+@[expose] noncomputable def execCheckoutLoan (lid : Pos4) (scopeId : Nat) (w : WavefrontWorld)
     :
     HybridOut :=
   match (!anyTaskHasLoan lid w.fifoQueue &&
@@ -1368,7 +1366,7 @@ tasks into `.spatialCheckedOut scopeId`. -/
       | .frozen | .spatialCheckedOut _ | .ended => .faultLoanViolation
 
 /-- Fail-closed task-burst submission targeting a checked-out loan. -/
-@[expose] def execSubmitTaskBurst (rank remYields : Nat) (lid : Pos4)
+@[expose] noncomputable def execSubmitTaskBurst (rank remYields : Nat) (lid : Pos4)
     (scopeId writeDelta : Nat) (w : WavefrontWorld) : HybridOut :=
   match wfFindLoan lid w.loans with
   | none => .faultLoanViolation
@@ -1395,7 +1393,7 @@ children, and at leaf completion (`remYields = 0`, `k = 0`) fails closed with
 `.faultLoanViolation` unless the loan exists, matches `hd.scopeId`, and accepts
 `byteSubLensPut`. When no remaining queued tasks reference `(hd.loanId,
 hd.scopeId)`, the loan reclaims to `.activeMut`. -/
-@[expose] def execWavefrontPopped (pol : SpawnPolicy) (hd : WorkerTask)
+@[expose] noncomputable def execWavefrontPopped (pol : SpawnPolicy) (hd : WorkerTask)
     (remFifo remSteal : List WorkerTask) (w : WavefrontWorld) : HybridOut :=
   let polRes := pol hd.rank
   let k := polRes.1
@@ -1464,7 +1462,7 @@ hd.scopeId)`, the loan reclaims to `.activeMut`. -/
               }
 
 /-- Top-level fail-closed evaluator for `HybridCmd`. -/
-@[expose] def evalHybridCmd (cmd : HybridCmd) (w : WavefrontWorld) : HybridOut
+@[expose] noncomputable def evalHybridCmd (cmd : HybridCmd) (w : WavefrontWorld) : HybridOut
     :=
   match cmd with
   | .pureLiftSafe lid delta => execPureLiftSafe lid delta w
@@ -1491,7 +1489,7 @@ inductive OrdStepKind where
   | amortized (ordSpent : CnfOrd)
 
 /-- Checks that any `.amortized ordSpent` payload is a canonical CNF ordinal. -/
-@[expose] def ordStepKindCanonical (k : OrdStepKind) : Bool :=
+@[expose] noncomputable def ordStepKindCanonical (k : OrdStepKind) : Bool :=
   match k with
   | .preserve | .strictDescent => true
   | .amortized ordSpent => isCanonicalCnf ordSpent
@@ -3014,9 +3012,9 @@ inductive WavefrontConverges (pol : SpawnPolicy) : WavefrontWorld →
       (hRest : WavefrontConverges pol wNext wFinal) :
       WavefrontConverges pol w wFinal
 
-/-- Computable fuel-bounded wavefront step runner returning `some wFinal` upon
-reaching quiescence. -/
-@[expose] def runWavefrontSteps (fuel : Nat) (pol : SpawnPolicy) (w :
+/-- Kernel-reducible fuel-bounded wavefront step runner returning `some wFinal`
+upon reaching quiescence. -/
+@[expose] noncomputable def runWavefrontSteps (fuel : Nat) (pol : SpawnPolicy) (w :
     WavefrontWorld) :
     Option WavefrontWorld :=
   @Nat.rec (fun _ => WavefrontWorld → Option WavefrontWorld)
@@ -3258,21 +3256,21 @@ private theorem taskLeafMult_unfold (pol : SpawnPolicy) (hPol :
 
 /-- Total `u32` write delta contributed to loan `lid` by task `t` (`taskLeafMult
 * writeDelta` if `t.loanId == lid`, else `0`). -/
-@[expose] def taskLoanDelta (pol : SpawnPolicy) (lid : Pos4) (t : WorkerTask) :
+@[expose] noncomputable def taskLoanDelta (pol : SpawnPolicy) (lid : Pos4) (t : WorkerTask) :
     Nat :=
   match Pos4.beq t.loanId lid with
   | true => taskLeafMult pol t.rank t.remYields * t.writeDelta
   | false => 0
 
 /-- Sums `taskLoanDelta pol lid` across task list `qs`. -/
-@[expose] def queueLoanDeltaSum (pol : SpawnPolicy) (lid : Pos4) (qs : List
+@[expose] noncomputable def queueLoanDeltaSum (pol : SpawnPolicy) (lid : Pos4) (qs : List
     WorkerTask) :
     Nat :=
   qs.foldr (fun t acc => taskLoanDelta pol lid t + acc) 0
 
 /-- Total pending `u32` write delta for loan `lid` across `w.fifoQueue` and
 `w.stealDeque`. -/
-@[expose] def worldLoanDeltaSum (pol : SpawnPolicy) (lid : Pos4) (w :
+@[expose] noncomputable def worldLoanDeltaSum (pol : SpawnPolicy) (lid : Pos4) (w :
     WavefrontWorld) :
     Nat :=
   queueLoanDeltaSum pol lid w.fifoQueue + queueLoanDeltaSum pol lid w.stealDeque

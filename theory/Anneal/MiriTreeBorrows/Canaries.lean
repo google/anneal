@@ -66,9 +66,8 @@ Concrete, zero-axiom (`[]`) Miri-faithful verification canaries exercising
    fail closed, failed protected reborrows keep the registered protector, and
    accesses on multi-root trees fail closed with `.multipleRoots`.
 
-All authored definitions are computable (`0` `noncomputable`, `0`
-`._unsafe_rec`, `0` `omega`, `0` `decide`) and compile with zero axioms (`[]`).
--/
+All authored definitions are kernel-reducible (`0` `._unsafe_rec`, `0` `omega`,
+`0` `decide`) and compile with zero axioms (`[]`). -/
 
 namespace Anneal.MiriTreeBorrows
 
@@ -380,7 +379,7 @@ open Trusted.MirAst Trusted.MirSemantics
 /-- Two overlapping `FnEntry` arguments (`tag 1`: `&mut [0, 8)`, `tag 2`:
 `& [4, 12)`) registered with `RetagPipeline.accessTreeForReborrow` parent
 access. -/
-@[expose] def miriReadOnlyAliasedEntry : MiriTbState :=
+@[expose] noncomputable def miriReadOnlyAliasedEntry : MiriTbState :=
   let st0 := miriTbFrame1
   let st1 := unwrapTb (miriRegisterFnEntryArg miriMem16Live st0 1 1 1 0
     .mutable true false 0 8)

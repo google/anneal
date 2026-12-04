@@ -210,7 +210,7 @@ length branch). -/
   }
 
 /-- Matching Rust Profile v2 `&[u8]` query produced by `cPtrLenToSliceQuery`. -/
-@[expose] def canaryMirByte1Query (b : UInt8) : Query :=
+@[expose] noncomputable def canaryMirByte1Query (b : UInt8) : Query :=
   cPtrLenToSliceQuery (canaryCppByte1Query b)
 
 /-- Empty Rust Profile v2 `&[u8]` query (length `0`, live allocation `1`). -/

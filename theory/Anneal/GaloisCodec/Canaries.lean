@@ -694,12 +694,12 @@ theorem canary3_nonZeroTag_refutes_fromZeros :
 /-! ## Canary 4: Padded Product, Padding Laws, & Composition Tightness -/
 
 /-- Unpadded 2-byte `UInt8 × UInt8` pair codec (`padLen = 0`). -/
-@[expose] def unpaddedPair2Codec : ByteCodec (UInt8 × UInt8) :=
+@[expose] noncomputable def unpaddedPair2Codec : ByteCodec (UInt8 × UInt8) :=
   pairPaddedCodec u8StripProvCodec 0 u8StripProvCodec
 
 /-- Padded 3-byte `#[repr(C)]` pair codec with 1 middle `.uninit` padding byte
 at index `1`. -/
-@[expose] def paddedPair3Codec : ByteCodec (UInt8 × UInt8) :=
+@[expose] noncomputable def paddedPair3Codec : ByteCodec (UInt8 × UInt8) :=
   pairPaddedCodec u8StripProvCodec 1 u8StripProvCodec
 
 /-- 3-byte unpadded source codec (`CodecIntoBytes`, `CodecNoProv`) for testing
@@ -712,7 +712,7 @@ middle-padding loss across `A → B → C`. -/
     | _ => none
 
 /-- 3-byte target codec requiring all 3 bytes to be initialized. -/
-@[expose] def allInit3UnitCodec : ByteCodec Unit where
+@[expose] noncomputable def allInit3UnitCodec : ByteCodec Unit where
   byteSize := 3
   encode _ := [.init 0 none, .init 0 none, .init 0 none]
   decode bs :=
@@ -773,7 +773,7 @@ theorem canary4_paddedPair_and_comp_tightness :
 
 /-- Mixed 2-byte pair codec combining a scalar `UInt8` byte and a
 strict-provenance `(UInt8 × AllocId)` byte (`padLen = 0`). -/
-@[expose] def mixedPair2Codec : ByteCodec (UInt8 × (UInt8 × AllocId)) :=
+@[expose] noncomputable def mixedPair2Codec : ByteCodec (UInt8 × (UInt8 × AllocId)) :=
   pairPaddedCodec u8StripProvCodec 0 ptrStrict1Codec
 
 /-- Swapped-order 2-byte view codec reading `[.init b₀ _, .init b₁ (some id)]`

@@ -42,10 +42,10 @@ public section
 # Three-Language Mixed-Binary Composition Canary
 (`Anneal.Framework.MixedBinaryCanary`)
 
-Concrete, kernel-checked, Pass-1 (`0`-TCB, `0` `noncomputable`,
-`0` `._unsafe_rec`, `0` `partial`, `0` `sorry`) three-language mixed-binary
-composition canary complementing the `Unit`-only composition canaries in
-`Anneal.Framework.LinkCanaries` (which remain unchanged):
+Concrete, kernel-checked, Pass-1 (`0`-TCB, `0` `._unsafe_rec`, `0` `partial`,
+`0` `sorry`) three-language mixed-binary composition canary complementing the
+`Unit`-only composition canaries in `Anneal.Framework.LinkCanaries` (which
+remain unchanged):
 
 1. **Layer 0 — Rust Wrapper (`Trusted.MirAst`, `MirProfileV2`,
    `AssuranceConservation.withUnbridgedBoundary`):** A concrete `MirProfileV2`
@@ -100,8 +100,7 @@ trusted small-step evaluators, the three verified entry bodies are independent
 and do not invoke their declared external stubs at runtime. This canary tests
 concrete per-layer envelopes, ABI simulation inhabitation, contract-level stub
 refinement, and gap/plugin conservation; call-site stub-use soundness will be
-exercised once external-call semantics land in `trusted/`.
--/
+exercised once external-call semantics land in `trusted/`. -/
 
 namespace Anneal.Framework.MixedBinaryCanary
 
@@ -441,10 +440,12 @@ definitionally. -/
     gaps := rustNodeGaps }
 
 private theorem rustWrapperBody_static_admitted :
-    BodyStaticAdmittedV2 rustMixedProg rustWrapperBody = true := rfl
+    BodyStaticAdmittedV2 rustMixedProg rustWrapperBody = true := by
+  rfl
 
 private theorem rustC11StubBody_static_admitted :
-    BodyStaticAdmittedV2 rustMixedProg rustC11StubBody = true := rfl
+    BodyStaticAdmittedV2 rustMixedProg rustC11StubBody = true := by
+  rfl
 
 private theorem rustMixedProg_admitted :
     MirProfileV2.programAdmitted rustMixedProg = true := rfl
@@ -453,10 +454,12 @@ private theorem rustMixedProg_unique_ids :
     MirProfileV2.uniqueIdentities rustMixedProg = true := rfl
 
 private theorem rustWrapperBody_matches_sig :
-    bodyMatchesMirSignature rustWrapperBody (rustU32Sig false) = true := rfl
+    bodyMatchesMirSignature rustWrapperBody (rustU32Sig false) = true := by
+  rfl
 
 private theorem rustC11StubBody_matches_sig :
-    bodyMatchesMirSignature rustC11StubBody (rustU32Sig true) = true := rfl
+    bodyMatchesMirSignature rustC11StubBody (rustU32Sig true) = true := by
+  rfl
 
 private theorem rustWrapperBody_required_gaps :
     mirProfileV2RequiredGaps rustWrapperBody =
@@ -1653,13 +1656,13 @@ machine bytes. -/
 
 /-- Total list lookup for `AsmObjProg.bodies` via `List.foldr` (`0`
 `._unsafe_rec`). -/
-@[expose] def asmBodyAt (bodies : List AsmLeafBody) (idx : Nat) :
+@[expose] noncomputable def asmBodyAt (bodies : List AsmLeafBody) (idx : Nat) :
     Option AsmLeafBody :=
   dagNthOpt bodies idx
 
 /-- Pairwise-distinct non-empty identity check on `List AsmLeafBody` via
 `List.foldr` (`0` `._unsafe_rec`). -/
-@[expose] def asmBodiesUniqueIds (bodies : List AsmLeafBody) : Bool :=
+@[expose] noncomputable def asmBodiesUniqueIds (bodies : List AsmLeafBody) : Bool :=
   let st := List.foldr
     (fun (b : AsmLeafBody) (acc : List String × Bool) =>
       (b.identity :: acc.1,
@@ -1669,7 +1672,7 @@ machine bytes. -/
 
 /-- Evaluate an `AsmObjProg` at `prog.entryDefId` by decoding its raw `.text`
 bytes with `Anneal.ElfX86.decodeStream` and executing `evalAsmStream`. -/
-@[expose] def evalAsmProg (prog : AsmObjProg) (q : AsmQuery) :
+@[expose] noncomputable def evalAsmProg (prog : AsmObjProg) (q : AsmQuery) :
     Option AsmRet :=
   match asmBodyAt prog.bodies prog.entryDefId with
   | none => none
@@ -1687,7 +1690,7 @@ bytes with `Anneal.ElfX86.decodeStream` and executing `evalAsmStream`. -/
     .unverifiedDownstream "x86_64_cpu_microarch" ]
 
 /-- Concrete `ExecutionModel` for decoded `Anneal.ElfX86` `.o` leaves. -/
-@[expose] def asmLeafModel :
+@[expose] noncomputable def asmLeafModel :
     ExecutionModel AsmObjProg AsmLeafBody AsmSig AsmQuery AsmRet Nat where
   profileId        := "elf_x86_64_leaf_o"
   oracleGrade      := .unbridged "elf_x86_64_leaf_o"
@@ -2038,7 +2041,7 @@ Both cross-language ABI simulation adapters are appended via
       coneSha256 := "sha256:anneal_elfx86_leaf_o_v1" } ]
 
 /-- Combined extension-plugin ledger across nodes and both ABI edges. -/
-@[expose] def mixedEffectivePlugins : List ExtPluginDisclosure :=
+@[expose] noncomputable def mixedEffectivePlugins : List ExtPluginDisclosure :=
   mixedNodePlugins ++ dagEdgeSimPlugins [edgeRustToC11, edgeC11ToAsm]
 
 private theorem hop01_stub_discharge_core :

@@ -159,7 +159,7 @@ private theorem nat_lt_cases_7 {n : Nat} (h : n < 7) :
         , terminator := .return_
         , cleanup := false } ] }
 
-@[expose] def padLowered : LoweredMirCore :=
+@[expose] noncomputable def padLowered : LoweredMirCore :=
   match lowerMirBodyToCore .isize paddingNeededForMirBody with
   | some l => l
   | none => { width := 64, arena := .leaf, nextId := 0, retNode := 0 }
@@ -174,13 +174,13 @@ theorem padLowered_eq :
     { op := CoreOp.subWrap 64, args := [1, 5] },    -- 10: align -_w 1
     { op := CoreOp.land 64, args := [9, 10] } ]     -- 11: (0 -_w len) & (align -_w 1)
 
-@[expose] def padFullArena : IdxTrie CoreNode :=
+@[expose] noncomputable def padFullArena : IdxTrie CoreNode :=
   extendArenaWithOpt padLowered padOptNodes
 
 @[expose] def PadMirPre (env _envFrz : Nat → Nat) : Prop :=
   1 ≤ wordW 64 (env 1)
 
-@[expose] def padMirPureLiftEval (env : Nat → Nat) :
+@[expose] noncomputable def padMirPureLiftEval (env : Nat → Nat) :
     EvalOutcome (FuncOut (Sum Nat (LoanId × SubPath))) :=
   evalFnValue (RefinementCanaries.canaryValAlg Nat 0)
     [⟨.byVal, .inl (wordW 64 (env 0))⟩, ⟨.byVal, .inl (wordW 64 (env 1))⟩]
@@ -205,7 +205,7 @@ theorem padMirPureLift_spec (env envFrz : Nat → Nat)
 
 /-- Certified `PureLift` fact `subNoUnderflow 1 5` (`1 ≤ align`) derived from
 real `Anneal.PureLift.evalFnValue` strictly via `hEv` + `hPost`. -/
-@[expose] def padMirCertifiedFact :
+@[expose] noncomputable def padMirCertifiedFact :
     CertifiedPureLiftFact padFullArena PadMirPre :=
   certifiedSubNoUnderflowOfPureLift padFullArena PadMirPre
     padMirPureLiftEval padMirPureLiftPost 1 5
@@ -323,7 +323,7 @@ theorem zc_mir_padding_needed_for_e2e (env envFrz : Nat → Nat)
         , terminator := .return_
         , cleanup := false } ] }
 
-@[expose] def elemPadLowered : LoweredMirCore :=
+@[expose] noncomputable def elemPadLowered : LoweredMirCore :=
   match lowerMirBodyToCore .isize fromElemCountPadMirBody with
   | some l => l
   | none => { width := 64, arena := .leaf, nextId := 0, retNode := 0 }
@@ -342,7 +342,7 @@ theorem elemPadLowered_eq :
     { op := CoreOp.subWrap 64, args := [8, 11] },   -- 14: 0 -_w (elems <<< 2)
     { op := CoreOp.land 64, args := [14, 6] } ]     -- 15: (0 -_w (elems <<< 2)) & 3
 
-@[expose] def elemPadFullArena : IdxTrie CoreNode :=
+@[expose] noncomputable def elemPadFullArena : IdxTrie CoreNode :=
   extendArenaWithOpt elemPadLowered elemPadOptNodes
 
 @[expose] def ElemPadMirPre (env _envFrz : Nat → Nat) : Prop :=
@@ -489,7 +489,7 @@ theorem zc_mir_from_elem_count_pad_e2e (env envFrz : Nat → Nat)
         , terminator := .return_
         , cleanup := false } ] }
 
-@[expose] def splitLowered : LoweredMirCore :=
+@[expose] noncomputable def splitLowered : LoweredMirCore :=
   match lowerMirBodyToCore .isize splitAtOffsetMirBody with
   | some l => l
   | none => { width := 64, arena := .leaf, nextId := 0, retNode := 0 }
@@ -505,14 +505,14 @@ theorem splitLowered_eq :
     { op := CoreOp.addWrap 64, args := [3, 5] },    -- 10: (base +_w 0) +_w (mid *_nuw 4)
     { op := CoreOp.addWrap 64, args := [0, 9] } ]   -- 11: base +_w (mid <<< 2)
 
-@[expose] def splitFullArena : IdxTrie CoreNode :=
+@[expose] noncomputable def splitFullArena : IdxTrie CoreNode :=
   extendArenaWithOpt splitLowered splitOptNodes
 
 @[expose] def SplitMirPre (env _envFrz : Nat → Nat) : Prop :=
   wordW 64 (env 1) * 4 < pow2W 64 ∧
   wordW 64 (env 0) + wordW 64 (env 1) * 4 < pow2W 64
 
-@[expose] def splitMirPureLiftEval (env : Nat → Nat) :
+@[expose] noncomputable def splitMirPureLiftEval (env : Nat → Nat) :
     EvalOutcome (FuncOut (Sum (Nat × Nat) (LoanId × SubPath))) :=
   evalFnValue (RefinementCanaries.canaryValAlg (Nat × Nat) (0, 0))
     [⟨.byVal, .inl (wordW 64 (env 0), wordW 64 (env 1))⟩]
@@ -565,7 +565,7 @@ private theorem splitNode5_eq (env envFrz : Nat → Nat)
   rw [wordW_of_lt (by decide : 4 < pow2W 64), wordW_idem,
     (nat_blt_iff _ _).2 hMul]
 
-@[expose] def splitMulNoOvFact :
+@[expose] noncomputable def splitMulNoOvFact :
     CertifiedPureLiftFact splitFullArena SplitMirPre :=
   certifiedMulNoOverflowOfPureLift splitFullArena SplitMirPre
     splitMirPureLiftEval splitMirPureLiftPost 64 1 4
@@ -582,7 +582,7 @@ private theorem splitNode5_eq (env envFrz : Nat → Nat)
       rw [← haEq, ← hbEq]
       exact hPost.1)
 
-@[expose] def splitAddNoOvFact :
+@[expose] noncomputable def splitAddNoOvFact :
     CertifiedPureLiftFact splitFullArena SplitMirPre :=
   certifiedAddNoOverflowOfPureLift splitFullArena SplitMirPre
     splitMirPureLiftEval splitMirPureLiftPost 64 3 5

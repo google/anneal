@@ -47,12 +47,11 @@ End-to-end concrete verification canaries exercising `Anneal.CallStackUnwind`:
    negative checks for non-cleanup targets, non-cleanup `.unwindResume`,
    out-of-frame callee lenses, diverging normal returns, and unreachable unwind.
 
-All definitions are computable (`0` `noncomputable`, `0` `._unsafe_rec`).
-Theorems compile with at most `[propext]` (inherited from
-`Trusted.MirSemantics.evalStep` / `evalPrimitiveOperand`, with `0`
-`Classical.choice` and `0` `Quot.sound`). See `SpecCut.lean` for the exact
-theory-layer overlay scope of `StackStep` and `wpFrameOutcome`.
--/
+All definitions are kernel-reducible (`0` `._unsafe_rec`). Theorems compile with
+at most `[propext]` (inherited from `Trusted.MirSemantics.evalStep` /
+`evalPrimitiveOperand`, with `0` `Classical.choice` and `0` `Quot.sound`). See
+`SpecCut.lean` for the exact theory-layer overlay scope of `StackStep` and
+`wpFrameOutcome`. -/
 
 namespace Anneal.CallStackUnwind
 
@@ -170,7 +169,7 @@ private theorem borFalseElimC {a b : Bool} (h : (a || b) = false) :
     | .init bb pb => Nat.beq ba.toNat bb.toNat && optionNatBeq pa pb
 
 /-- Canary fixture helper `bytesBeq`. -/
-@[expose] def bytesBeq (xs ys : List AllocByte) : Bool :=
+@[expose] noncomputable def bytesBeq (xs ys : List AllocByte) : Bool :=
   (xs.foldr
     (fun x acc zs =>
       match zs with
@@ -830,7 +829,7 @@ private theorem byteSubLensGet_of_valid (L : ByteSubLens) (m : MemoryState)
     byteSubLensGet_eq_some_of_readBytes L m a _ hPos hFind hMut hRead, hRead⟩
 
 /-- Canary fixture helper `bytesBeq4BE`. -/
-@[expose] def bytesBeq4BE (w3 w2 w1 w0 : UInt8) (bs : List AllocByte) : Bool :=
+@[expose] noncomputable def bytesBeq4BE (w3 w2 w1 w0 : UInt8) (bs : List AllocByte) : Bool :=
   bytesBeq (bs.take 4) (mkU32Bytes4 w3 w2 w1 w0)
 
 /-! ## 2. 3-Level Nested `&mut` Call-Stack Framing (`F0 -> F1 -> F2`) -/
@@ -873,7 +872,7 @@ returns the updated `u32`. -/
   { body := bodyF2Normal, fuel := 5, mkLocals := mkLocalsF2 }
 
 /-- Pure-data contract for `F2` over `lensF2` (`[0..4)`). -/
-@[expose] def specF2Normal : CallSpec :=
+@[expose] noncomputable def specF2Normal : CallSpec :=
   { calleeDefId := defIdF2Normal
     mutLens := lensF2
     precondBool := fun preBs args =>
@@ -920,7 +919,7 @@ stamping `[4..8) := 0xDEADF101` before `.unwindResume`. -/
 @[expose] def implF1Normal : CallImplBundle :=
   { body := bodyF1Normal, fuel := 8, mkLocals := mkLocalsF1 }
 
-@[expose] def specF1Normal : CallSpec :=
+@[expose] noncomputable def specF1Normal : CallSpec :=
   { calleeDefId := defIdF1Normal
     mutLens := lensF1
     precondBool := fun preBs args =>
@@ -1821,7 +1820,7 @@ theorem f2Normal_concrete_mirWpState :
   exact ⟨mem, rfl⟩
 
 /-- Implementation lookup table for the 3-level normal call stack. -/
-@[expose] def implTableNormal : DefId → Option (CallImplBundle × List CallSpec)
+@[expose] noncomputable def implTableNormal : DefId → Option (CallImplBundle × List CallSpec)
     :=
   implLookup [(defIdF1Normal, implF1Normal, [specF2Normal]),
               (defIdF2Normal, implF2Normal, [])]
@@ -1924,7 +1923,7 @@ theorem nested3Level_normal_call_framing_sound :
     mkLocals := fun _ _ => [.immediate none, .immediate none] }
 
 /-- Canary fixture helper `specAbortCallee`. -/
-@[expose] def specAbortCallee : CallSpec :=
+@[expose] noncomputable def specAbortCallee : CallSpec :=
   { calleeDefId := 201
     mutLens := lensF2
     precondBool := fun _ _ => true
@@ -2075,7 +2074,7 @@ on `[0..4)` before failing `.assert` with `.continue_`. -/
 @[expose] def implF2Panic : CallImplBundle :=
   { body := bodyF2Panic, fuel := 4, mkLocals := mkLocalsF2 }
 
-@[expose] def specF2Panic : CallSpec :=
+@[expose] noncomputable def specF2Panic : CallSpec :=
   { calleeDefId := defIdF2Panic
     mutLens := lensF2
     precondBool := fun preBs args =>
@@ -2092,7 +2091,7 @@ on `[0..4)` before failing `.assert` with `.continue_`. -/
 @[expose] def implF1Unwind : CallImplBundle :=
   { body := bodyF1Unwind, fuel := 5, mkLocals := mkLocalsF1 }
 
-@[expose] def specF1Unwind : CallSpec :=
+@[expose] noncomputable def specF1Unwind : CallSpec :=
   { calleeDefId := defIdF1Unwind
     mutLens := lensF1
     precondBool := fun preBs args =>
@@ -2599,7 +2598,7 @@ theorem verify_f0_unwind_modular (m0 : MemoryState) (cm0 : CallerMemory)
             exact ⟨hUpdFinal, hReadLo2, hReadHi2,
               fun otherL hD => (hPresOut.1 otherL hD).2, hPresOut.2⟩
 
-@[expose] def implTableUnwind : DefId → Option (CallImplBundle × List CallSpec)
+@[expose] noncomputable def implTableUnwind : DefId → Option (CallImplBundle × List CallSpec)
     :=
   implLookup [(defIdF1Unwind, implF1Unwind, [specF2Panic]),
               (defIdF2Panic, implF2Panic, [])]
@@ -2702,7 +2701,7 @@ theorem nested2Level_unwind_cleanup_propagation_sound :
   { body := bodyF1SkipCleanup, fuel := 3, mkLocals := mkLocalsF1 }
 
 /-- Canary fixture helper `specF1Skip`. -/
-@[expose] def specF1Skip : CallSpec :=
+@[expose] noncomputable def specF1Skip : CallSpec :=
   { calleeDefId := defIdF1Skip
     mutLens := lensF1
     precondBool := fun preBs args =>
@@ -2858,7 +2857,7 @@ private theorem seal_f1Skip_callSpecCut :
                       rw [hBs2Eq]; rfl
 
 /-- Canary fixture helper `implTableSkip`. -/
-@[expose] def implTableSkip : DefId → Option (CallImplBundle × List CallSpec) :=
+@[expose] noncomputable def implTableSkip : DefId → Option (CallImplBundle × List CallSpec) :=
   implLookup [(defIdF1Skip, implF1Skip, [specF2Panic]),
               (defIdF2Panic, implF2Panic, [])]
 

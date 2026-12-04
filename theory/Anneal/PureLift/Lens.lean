@@ -74,7 +74,7 @@ Uses `@Nat.rec` rather than `@Nat.recCompiled` because `Nat.recCompiled` is not
 actual remaining list tail to `cons` and avoiding bounded fuel truncation on
 lists longer than eight elements while emitting zero compiler-only
 `_unsafe_rec` declarations. -/
-@[expose] def listFold {α β : Type} (nil : β) (cons : α → List α → β → β)
+@[expose] noncomputable def listFold {α β : Type} (nil : β) (cons : α → List α → β → β)
     (xs : List α) : β :=
   match
     xs.foldr
@@ -428,7 +428,7 @@ theorem fieldLens_lawful {Val : Type} (alg : ValAlgebra Val) (f : FieldIdx) :
   put_put := alg.setField_setField f
 
 /-- Read the nested sub-value at `SubPath` inside `v`. -/
-@[expose] def getPath {Val : Type} (alg : ValAlgebra Val) (path : SubPath) (v : Val) :
+@[expose] noncomputable def getPath {Val : Type} (alg : ValAlgebra Val) (path : SubPath) (v : Val) :
     Option Val :=
   path.foldr
     (fun f ih v0 =>
@@ -439,7 +439,7 @@ theorem fieldLens_lawful {Val : Type} (alg : ValAlgebra Val) (f : FieldIdx) :
     v
 
 /-- Update the nested sub-value at `SubPath` inside `vOld` to `vNew`. -/
-@[expose] def putPath {Val : Type} (alg : ValAlgebra Val) (path : SubPath)
+@[expose] noncomputable def putPath {Val : Type} (alg : ValAlgebra Val) (path : SubPath)
     (vOld vNew : Val) : Option Val :=
   path.foldr
     (fun f ih vO vN =>
@@ -453,7 +453,7 @@ theorem fieldLens_lawful {Val : Type} (alg : ValAlgebra Val) (f : FieldIdx) :
     vOld vNew
 
 /-- Bidirectional lens focusing on the nested sub-place at `path`. -/
-@[expose] def subPathLens {Val : Type} (alg : ValAlgebra Val) (path : SubPath) :
+@[expose] noncomputable def subPathLens {Val : Type} (alg : ValAlgebra Val) (path : SubPath) :
     Lens Val Val where
   get v := getPath alg path v
   put v sub := putPath alg path v sub
@@ -627,7 +627,7 @@ without requiring list-length side-conditions. -/
   | false => ys
 
 /-- Elementwise conditional list merge for equal-length value lists. -/
-@[expose] def zipValListElem {Val : Type} (zipB : Bool → Val → Val → Val) (c : Bool)
+@[expose] noncomputable def zipValListElem {Val : Type} (zipB : Bool → Val → Val → Val) (c : Bool)
     (xs ys : List Val) : List Val :=
   xs.foldr
     (fun x ih ys0 =>
@@ -678,8 +678,8 @@ inductive LensTestTree : Nat → Type where
   | ref (lid : LoanId) (path : SubPath) : LensTestTree 1
 
 /-- Binary tree test value used to exercise `ValAlgebra`, `getPath`, and
-`putPath` at arbitrary nesting depths without `noncomputable` declarations,
-fixed depth cutoffs, or forgeable fuel counters. -/
+`putPath` at arbitrary nesting depths without fixed depth cutoffs or forgeable
+fuel counters. -/
 structure LensTestVal where
   fuel : Nat
   tree : LensTestTree fuel
@@ -945,7 +945,7 @@ theorem lensTest_setField_setField_comm (f g : FieldIdx)
             | ref _ _ => nomatch h1
         | succ _ => nomatch h1
 
-@[expose] def lensTestSubPathEq (xs ys : SubPath) : Bool :=
+@[expose] noncomputable def lensTestSubPathEq (xs ys : SubPath) : Bool :=
   xs.foldr
     (fun a ih bs =>
       match bs with
@@ -990,7 +990,7 @@ theorem lensTestSubPathEq_eq :
         intro h
         rw [Nat.eq_of_beq_eq_true hxy, ih ys' h]
 
-@[expose] def lensTestValEqStep (ih : LensTestVal → LensTestVal → Bool)
+@[expose] noncomputable def lensTestValEqStep (ih : LensTestVal → LensTestVal → Bool)
     (a b : LensTestVal) : Bool :=
   match a, b with
   | ⟨_, .atom n1⟩, ⟨_, .atom n2⟩ => Nat.beq n1 n2
@@ -1005,13 +1005,13 @@ theorem lensTestSubPathEq_eq :
     Nat.beq lid1 lid2 && lensTestSubPathEq p1 p2
   | _, _ => false
 
-@[expose] def lensTestValEqFuel (k : Nat) (v1 v2 : LensTestVal) : Bool :=
+@[expose] noncomputable def lensTestValEqFuel (k : Nat) (v1 v2 : LensTestVal) : Bool :=
   natFold
     (fun _ _ => false)
     (fun _ ih a b => lensTestValEqStep ih a b)
     k v1 v2
 
-@[expose] def lensTestValEq (v1 v2 : LensTestVal) : Bool :=
+@[expose] noncomputable def lensTestValEq (v1 v2 : LensTestVal) : Bool :=
   lensTestValEqFuel v1.fuel v1 v2
 
 theorem lensTestTree_eq_refl :
@@ -1081,7 +1081,7 @@ theorem lensTestValEq_refl (v : LensTestVal) : lensTestValEq v v = true := by
   | some false => vf
   | none => .choice c vt vf
 
-@[expose] def lensTestProjectBranchStep (c : LensTestVal) (branch : Bool)
+@[expose] noncomputable def lensTestProjectBranchStep (c : LensTestVal) (branch : Bool)
     (ih : LensTestVal → LensTestVal) (v0 : LensTestVal) : LensTestVal :=
   match v0 with
   | ⟨_, .choice fc ft ff cond vt vf⟩ =>
@@ -1095,12 +1095,12 @@ theorem lensTestValEq_refl (v : LensTestVal) : lensTestValEq v v = true := by
     .node (ih ⟨fl, l⟩) (ih ⟨fr, r⟩)
   | other => other
 
-@[expose] def lensTestProjectBranchFuel (c : LensTestVal) (branch : Bool)
+@[expose] noncomputable def lensTestProjectBranchFuel (c : LensTestVal) (branch : Bool)
     (k : Nat) (v : LensTestVal) : LensTestVal :=
   natFold (fun v0 => v0)
     (fun _ ih v0 => lensTestProjectBranchStep c branch ih v0) k v
 
-@[expose] def lensTestProjectBranchVal (c : LensTestVal) (branch : Bool)
+@[expose] noncomputable def lensTestProjectBranchVal (c : LensTestVal) (branch : Bool)
     (v : LensTestVal) : LensTestVal :=
   match lensTestAsBool c with
   | some _ => v
@@ -1684,7 +1684,7 @@ theorem lensTest_remapRefInVal_leaf (oldLid newLid : LoanId) (v : LensTestVal)
     | branch _ _ _ _ => nomatch hFields 0
     | choice _ _ _ _ _ _ => nomatch hSplit
 
-@[expose] def lensTestSameRefVal (v1 v2 : LensTestVal) : Bool :=
+@[expose] noncomputable def lensTestSameRefVal (v1 v2 : LensTestVal) : Bool :=
   match v1, v2 with
   | ⟨_, .ref l1 p1⟩, ⟨_, .ref l2 p2⟩ =>
     Nat.beq l1 l2 && lensTestSubPathEq p1 p2
@@ -1716,7 +1716,7 @@ theorem lensTest_sameRefVal_eq (v1 v2 : LensTestVal)
       | branch _ _ _ _ => nomatch h
       | choice _ _ _ _ _ _ => nomatch h
 
-@[expose] def lensTestValAlg : ValAlgebra LensTestVal where
+@[expose] noncomputable def lensTestValAlg : ValAlgebra LensTestVal where
   defaultVal := .atom 0
   asBool := lensTestAsBool
   zipVal := lensTestZipVal

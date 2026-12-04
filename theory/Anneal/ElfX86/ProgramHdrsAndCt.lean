@@ -119,7 +119,7 @@ structure Elf64ProgramImage where
 /-! ## 2. Total Boolean Helpers (`0` `._unsafe_rec`) -/
 
 /-- Structural list filter via `List.foldr`. -/
-@[expose] def listFilter {α : Type} (p : α → Bool) (xs : List α) :
+@[expose] noncomputable def listFilter {α : Type} (p : α → Bool) (xs : List α) :
     List α :=
   List.foldr (fun x acc => if p x then x :: acc else acc) [] xs
 
@@ -372,7 +372,7 @@ not this predicate, keeps control flow off them. -/
   vaDisjoint && offDisjoint
 
 /-- Pairwise disjointness across all `PT_LOAD` segments via `List.foldr`. -/
-@[expose] def ptLoadPairwiseDisjoint (segs : List Elf64ProgramHdr) : Bool :=
+@[expose] noncomputable def ptLoadPairwiseDisjoint (segs : List Elf64ProgramHdr) : Bool :=
   (List.foldr (fun s st =>
     (s :: st.1, listAll (ptLoadPairDisjoint s) st.1 && st.2))
     ([], true) segs).2
@@ -386,7 +386,7 @@ executable `PT_LOAD` segment. -/
     execSegs
 
 /-- Extract `(seg, fileBytes)` pairs for exec `PT_LOAD`s (`List.foldr`). -/
-@[expose] def extractExecPayloads? (bs : List UInt8)
+@[expose] noncomputable def extractExecPayloads? (bs : List UInt8)
     (segs : List Elf64ProgramHdr) :
     Option (List (Elf64ProgramHdr × List UInt8)) :=
   List.foldr (fun s acc =>
@@ -403,7 +403,7 @@ program header table, enforcing `W^X`, pairwise disjoint `PT_LOAD` segments,
 exactly one `PT_GNU_STACK` with flags in `{PF_R, PF_R | PF_W}`, zero
 `PT_INTERP`/`PT_DYNAMIC`, at least one executable `PT_LOAD`, and entry
 containment within an executable `PT_LOAD`. -/
-@[expose] def parseElf64ProgramHdrs? (bs : List UInt8) :
+@[expose] noncomputable def parseElf64ProgramHdrs? (bs : List UInt8) :
     Option Elf64ProgramImage :=
   match parseElf64ImageHeader? bs with
   | none => none
@@ -605,7 +605,7 @@ instructions. -/
   | _ => none
 
 /-- Decode all executable `PT_LOAD` payloads via structural `List.foldr`. -/
-@[expose] def decodeAllExecPayloads? (cfg : DecodeConfig)
+@[expose] noncomputable def decodeAllExecPayloads? (cfg : DecodeConfig)
     (ps : List (Elf64ProgramHdr × List UInt8)) :
     Option (List (Elf64ProgramHdr × List (Nat × Nat × DecodedInsn))) :=
   List.foldr
@@ -620,7 +620,7 @@ instructions. -/
 
 /-- Collect all decoded instruction start virtual addresses `(seg.pVaddr + e.1)`
 across every executable segment trace. -/
-@[expose] def collectAllStartVas
+@[expose] noncomputable def collectAllStartVas
     (traces : List (Elf64ProgramHdr × List (Nat × Nat × DecodedInsn))) :
     List Nat :=
   List.foldr
@@ -662,7 +662,7 @@ indirect branches/calls, validating all direct branch targets against decoded
 instruction VAs, and requiring unconditional termination on every exec payload),
 aligns `e_entry` to a decoded boundary, and enforces zero syscalls plus `DOITM`
 constant-time opcodes. -/
-@[expose] def checkElf64ImageZeroSyscallAndDoitm
+@[expose] noncomputable def checkElf64ImageZeroSyscallAndDoitm
     (cfg : DecodeConfig := doitmImageDecodeCfg) (bs : List UInt8) :
     Option Elf64ProgramImage :=
   match parseElf64ProgramHdrs? bs with

@@ -68,7 +68,7 @@ theorem eq_of_stringBeq {a b : String} (h : stringBeq a b = true) : a = b := by
 
 /-- Total 0-based lookup into an identity list (`List.foldr`, zero
 `._unsafe_rec`), returning `""` out of bounds. -/
-@[expose] def idAt (n : Nat) (ids : List String) : String :=
+@[expose] noncomputable def idAt (n : Nat) (ids : List String) : String :=
   ids.foldr (fun s ih k => match k with | 0 => s | k' + 1 => ih k') (fun _ => "") n
 @[simp] theorem idAt_nil (n : Nat) : idAt n [] = "" := rfl
 @[simp] theorem idAt_zero (s : String) (rest : List String) : idAt 0 (s :: rest) = s := rfl
@@ -536,23 +536,6 @@ theorem stringBeq_refl (s : String) : stringBeq s s = true := by
   | ofByteArray ba _ =>
     exact Anneal.InitLemmas.list_beq_refl ba.data.toList
 
-private theorem toByteArray_loop_nonempty :
-    ∀ (xs : List UInt8) (ba : ByteArray),
-      (xs ≠ [] ∨ ba.data.toList ≠ []) →
-      (List.toByteArray.loop xs ba).data.toList ≠ []
-  | [], ba, h => by
-    cases h with
-    | inl h1 => exact False.elim (h1 rfl)
-    | inr h2 => exact h2
-  | b :: bs, ba, _ => by
-    apply toByteArray_loop_nonempty bs (ba.push b)
-    right
-    unfold ByteArray.push Array.push
-    dsimp only
-    cases ba.data.toList with
-    | nil => intro h; nomatch h
-    | cons _ _ => intro h; nomatch h
-
 private theorem ite_ne_nil {α : Type} {p : Prop} [h : Decidable p]
     {a b : List α} (ha : a ≠ []) (hb : b ≠ []) :
     (if p then a else b) ≠ [] := by
@@ -583,12 +566,9 @@ theorem not_stringIsEmpty_ofList (c : Char) (cs : List Char) :
   unfold stringIsEmpty
   cases h : (String.ofList (c :: cs)).toByteArray.data.toList with
   | nil =>
-    have hne := toByteArray_loop_nonempty
-      ((c :: cs).flatMap String.utf8EncodeChar) ByteArray.empty
-      (Or.inl (flatMap_utf8EncodeChar_cons_ne_nil c cs))
-    change (List.toByteArray.loop
-      ((c :: cs).flatMap String.utf8EncodeChar) ByteArray.empty).data.toList ≠ [] at hne
-    exact False.elim (hne h)
+    change (List.utf8Encode (c :: cs)).data.toList = [] at h
+    rw [Trusted.MirAst.utf8Encode_data_toList (c :: cs)] at h
+    exact False.elim (flatMap_utf8EncodeChar_cons_ne_nil c cs h)
   | cons _ _ => rfl
 
 /-- Derive `(!stringIsEmpty s) = true` directly from a `String.ofList`

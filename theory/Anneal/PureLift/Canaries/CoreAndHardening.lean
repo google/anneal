@@ -95,7 +95,7 @@ theorem s3_max_assign_shared_aliased_fails (va : Nat) :
 
 /-- **S4 (`conditional_reborrow`)**: Diamond conditional reborrow
 `let r = if cond { &mut *x } else { &mut *y }; *r += a; endLoan(r); *x += b`. -/
-@[expose] def s4DiamondReborrowPlan : FlowPlan StdVal :=
+@[expose] noncomputable def s4DiamondReborrowPlan : FlowPlan StdVal :=
   .seq
     (.branch (.use (.localSub 0 []))
       (.act (.borrow 5 .mutBorrow (.derefSub 1 [])))
@@ -143,7 +143,7 @@ theorem s5_choose_mut_spec (cond : Bool) (vx vy vNew : Nat) :
     | .fail => False := by
   cases cond <;> exact ⟨rfl, rfl⟩
 
-@[expose] def chooseCallSummary : CallSummary StdVal where
+@[expose] noncomputable def chooseCallSummary : CallSummary StdVal where
   returnsMutBorrow := true
   fwd pureVals mutVals :=
     match pureVals, mutVals with
@@ -156,7 +156,7 @@ theorem s5_choose_mut_spec (cond : Bool) (vx vy vNew : Nat) :
             zipStdVal cond vy (projectBranchStdVal cond false vFinal)]
     | _, _ => none
 
-@[expose] def choosePairLens (cond : Bool) : Lens (StdVal × StdVal) StdVal where
+@[expose] noncomputable def choosePairLens (cond : Bool) : Lens (StdVal × StdVal) StdVal where
   get xy := chooseCallSummary.fwd [.bool cond] [xy.1, xy.2]
   put xy vNew :=
     match chooseCallSummary.back [.bool cond] [xy.1, xy.2] vNew with
@@ -196,7 +196,7 @@ theorem s5_choosePairLens_lawful (cond : Bool) :
         subst hEq
         rfl)
 
-@[expose] def s5ChooseCallerPlan : FlowPlan StdVal :=
+@[expose] noncomputable def s5ChooseCallerPlan : FlowPlan StdVal :=
   .seq
     (.act (.call 4 chooseCallSummary
       [.use (.localSub 0 [])]
@@ -223,7 +223,7 @@ theorem s5_choose_caller_symbolic (cond : Bool) (vx vy delta : Nat) :
 
 /-- **S6 (`count_up`)**: Constructive `while` loop and non-vacuity on
 insufficient fuel. -/
-@[expose] def s6CountUpPlan (fuel : Nat) : FlowPlan StdVal :=
+@[expose] noncomputable def s6CountUpPlan (fuel : Nat) : FlowPlan StdVal :=
   .whileLoop fuel
     (.binary stdLtBool (.derefSub 0 []) (.localSub 1 []))
     (.act (.assign (.derefSub 0 []) (.unary stdInc (.derefSub 0 []))))
@@ -324,7 +324,7 @@ theorem h1_sibling_end_commutes_spec (v0 v1 : Nat) :
       h1SplitSwapEnd21Plan
       (.use (.localSub 4 [])) := rfl
 
-@[expose] def h1SharedAndMutSiblingsPlan : FlowPlan StdVal :=
+@[expose] noncomputable def h1SharedAndMutSiblingsPlan : FlowPlan StdVal :=
   .seq
     (.act (.borrow 1 .shared (.derefSub 0 [0])))
     (.seq
@@ -343,7 +343,7 @@ theorem h1_shared_and_mut_disjoint_siblings_ok (v0 v1 : Nat) :
       (.constVal .unit) =
     .ok ⟨.unit, [.pair (.nat v0) (.nat (v0 + v1))]⟩ := rfl
 
-@[expose] def h1MultiSharedLoanIdTrackingPlan : FlowPlan StdVal :=
+@[expose] noncomputable def h1MultiSharedLoanIdTrackingPlan : FlowPlan StdVal :=
   .seq
     (.act (.borrow 1 .shared (.derefSub 0 [0])))
     (.seq
@@ -417,7 +417,7 @@ theorem h1_reject_subpath_borrow_while_prefix_active (v0 v1 v2 : Nat) :
       (.constVal .unit) = .fail := rfl
 
 /-- **H2**: Multi-region-group staggered termination with `requiredChildren`. -/
-@[expose] def h2DependentRegionSpecs : List (RegionGroupSpec StdVal) :=
+@[expose] noncomputable def h2DependentRegionSpecs : List (RegionGroupSpec StdVal) :=
   [ { groupId := 0
       requiredChildren := [1]
       inputPlaces := [.derefSub 1 []]
@@ -446,7 +446,7 @@ theorem h1_reject_subpath_borrow_while_prefix_active (v0 v1 v2 : Nat) :
         | [v1] => some ([], [v1])
         | _ => none } ]
 
-@[expose] def h2ValidMultiRegionPlan : FlowPlan StdVal :=
+@[expose] noncomputable def h2ValidMultiRegionPlan : FlowPlan StdVal :=
   .seq
     (.act (.borrow 1 .mutBorrow (.derefSub 0 [0])))
     (.seq
@@ -471,7 +471,7 @@ theorem h2_multi_region_valid_order_and_reborrow_propagation_spec
       (.constVal .unit) =
     .ok ⟨.unit, [.pair (.nat (v0 + 1 + (10 + 5))) (.nat v1)]⟩ := rfl
 
-@[expose] def h2BadOutOfOrderRegionPlan : FlowPlan StdVal :=
+@[expose] noncomputable def h2BadOutOfOrderRegionPlan : FlowPlan StdVal :=
   .seq
     (.act (.borrow 1 .mutBorrow (.derefSub 0 [0])))
     (.seq
@@ -488,7 +488,7 @@ theorem h2_multi_region_out_of_order_rejected (v0 v1 : Nat) :
       h2BadOutOfOrderRegionPlan
       (.constVal .unit) = .fail := rfl
 
-@[expose] def h2BadEndRegionWhileOutputReborrowedPlan : FlowPlan StdVal :=
+@[expose] noncomputable def h2BadEndRegionWhileOutputReborrowedPlan : FlowPlan StdVal :=
   .seq
     (.act (.borrow 1 .mutBorrow (.derefSub 0 [0])))
     (.seq
@@ -503,7 +503,7 @@ theorem h2_reject_end_region_while_output_reborrowed (v0 v1 : Nat) :
       h2BadEndRegionWhileOutputReborrowedPlan
       (.constVal .unit) = .fail := rfl
 
-@[expose] def h2ThreeLevelReborrowPlan : FlowPlan StdVal :=
+@[expose] noncomputable def h2ThreeLevelReborrowPlan : FlowPlan StdVal :=
   .seq
     (.act (.borrow 2 .mutBorrow (.derefSub 0 [0])))
     (.seq
@@ -533,7 +533,7 @@ theorem h2_three_level_reborrow_chain_spec (v0 v1 delta : Nat) :
     .ok ⟨.unit, [.pair (.nat (v0 + delta + 1 + 1)) (.nat v1)]⟩ := rfl
 
 /-- **H3**: Hybrid functional-spatial pinning and unpinned sibling isolation. -/
-@[expose] def h3HybridSpatialSiblingPlan (vSpatialNew : Nat) : FlowPlan StdVal :=
+@[expose] noncomputable def h3HybridSpatialSiblingPlan (vSpatialNew : Nat) : FlowPlan StdVal :=
   .seq
     (.act (.borrow 1 .mutBorrow (.derefSub 0 [0])))
     (.seq
@@ -822,7 +822,7 @@ theorem h4_m3_tree_borrows_bridge_sound (v0 v1 : Nat) :
 
 /-- **H5**: Nested early return inside sub-borrows and Goodhart rejection
 canaries. -/
-@[expose] def h5EarlyReturnNestedSubBorrowsPlan : FlowPlan StdVal :=
+@[expose] noncomputable def h5EarlyReturnNestedSubBorrowsPlan : FlowPlan StdVal :=
   .seq
     (.act (.borrow 2 .mutBorrow (.derefSub 0 [0])))
     (.seq

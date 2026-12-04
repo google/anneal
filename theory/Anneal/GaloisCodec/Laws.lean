@@ -33,7 +33,7 @@ Proof-free `ByteCodec` data carrier and separate `Prop`-valued
    provenance-stripping scalar decoders (`initBytes?`) while keeping distinct
    provenances incomparable, lifted pointwise via `List.foldr` (`0`
    `._unsafe_rec`) to equal-length `List AllocByte` slices, paired with
-   computable boolean checkers (`optProvLeBool`, `allocByteLeBool`,
+   kernel-reducible boolean checkers (`optProvLeBool`, `allocByteLeBool`,
    `allocBytesLeBool`) and full reflexivity, transitivity, and antisymmetry
    proofs.
 2. **Data/Proof Split (`ByteCodec` vs. `GaloisLayoutCodec`):**
@@ -55,11 +55,9 @@ Proof-free `ByteCodec` data carrier and separate `Prop`-valued
      under `GaloisLayoutCodec`, byte positions ignored by `decode` are
      characterized as the positions that every `encode v` leaves `.uninit`.
 
-All authored definitions are computable (`0` `noncomputable`, `0`
-`._unsafe_rec`, `0` `omega`, `0` `decide`) and every authored declaration in
-this module compiles with zero axioms (`[]`; Lean's auto-generated
-`ByteCodec.mk.injEq` uses `[propext]`).
--/
+All authored definitions are kernel-reducible (`0` `._unsafe_rec`, `0` `omega`,
+`0` `decide`) and every authored declaration in this module compiles with zero
+axioms (`[]`; Lean's auto-generated `ByteCodec.mk.injEq` uses `[propext]`). -/
 
 namespace Anneal.GaloisCodec
 
@@ -259,9 +257,9 @@ defined via `List.foldr` so zero `._unsafe_rec` constants are emitted. -/
       | _ :: _ => False)
     xs ys
 
-/-- Computable boolean decision procedure for `AllocBytesLe` (`0`
+/-- Kernel-reducible boolean decision procedure for `AllocBytesLe` (`0`
 `._unsafe_rec`). -/
-@[expose] def allocBytesLeBool (xs ys : List AllocByte) : Bool :=
+@[expose] noncomputable def allocBytesLeBool (xs ys : List AllocByte) : Bool :=
   List.foldr
     (fun x ih ys' =>
       match ys' with
@@ -544,7 +542,7 @@ theorem eq_of_encode_le_encode {V : Type} (c : ByteCodec V)
 /-! ## Part V: Indexed Byte Access & Padding-Byte Characterization -/
 
 /-- Computable total indexed lookup on `List AllocByte` via `@Nat.rec` (`0`
-`noncomputable`, `0` `._unsafe_rec`). -/
+`._unsafe_rec`). -/
 @[expose] def listGetByte? (bs : List AllocByte) (idx : Nat) :
     Option AllocByte :=
   @Nat.rec (fun _ => List AllocByte → Option AllocByte)

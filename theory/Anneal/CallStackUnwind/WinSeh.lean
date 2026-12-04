@@ -184,10 +184,10 @@ indices lie in range without `RSP` aliasing). -/
   | .setFpreg _ _ => false
   | .invalid => false
 
-@[expose] def winCodesHasSetFpreg (codes : List UnwindCode) : Bool :=
+@[expose] noncomputable def winCodesHasSetFpreg (codes : List UnwindCode) : Bool :=
   List.foldr (fun c acc => isWinSetFpreg c.op || acc) false codes
 
-@[expose] def winCodesFrameReg (codes : List UnwindCode) : Option Nat :=
+@[expose] noncomputable def winCodesFrameReg (codes : List UnwindCode) : Option Nat :=
   List.foldr
     (fun c acc =>
       match winOpFrameReg c.op with
@@ -201,7 +201,7 @@ numbers, at most one `.setFpreg` entry, no `.saveNonvol` targeting the frame
 pointer register `optFp`, and canonical Win64 `.xdata` ordering (no
 `.pushNonvol`/`.alloc*` before `.setFpreg` and no `.saveNonvol` after
 `.setFpreg` or after `.pushNonvol`/`.alloc*` in descending `.xdata` order). -/
-@[expose] def winUnwindCodesValidAux (maxOff : Nat) (hasFp : Bool)
+@[expose] noncomputable def winUnwindCodesValidAux (maxOff : Nat) (hasFp : Bool)
     (optFp : Option Nat) (seenFp0 seenPushAlloc0 : Bool)
     (codes : List UnwindCode) : Bool :=
   List.foldr
@@ -221,7 +221,7 @@ pointer register `optFp`, and canonical Win64 `.xdata` ordering (no
     (fun _ _ _ => true)
     codes maxOff seenFp0 seenPushAlloc0
 
-@[expose] def winUnwindCodesValid (prologSize : Nat)
+@[expose] noncomputable def winUnwindCodesValid (prologSize : Nat)
     (codes : List UnwindCode) : Bool :=
   winUnwindCodesValidAux prologSize (winCodesHasSetFpreg codes)
     (winCodesFrameReg codes) false false codes
@@ -236,7 +236,7 @@ optional frame-pointer establisher base (`Option (Option Nat)`):
   (`fb = st0.regs frameReg - frameOff`), or
 - `none` if an active `.setFpreg` has an invalid register, underflows, or
   conflicts with another active `.setFpreg`. -/
-@[expose] def resolveWinFrameBase (relPc : Nat) (codes : List UnwindCode)
+@[expose] noncomputable def resolveWinFrameBase (relPc : Nat) (codes : List UnwindCode)
     (st0 : Win64State) : Option (Option Nat) :=
   List.foldr
     (fun c ih =>
@@ -298,7 +298,7 @@ Defense-in-depth register validation rejects `r = 4` (`RSP`), `r ≥ 16`, and
 (`c.codeOffset ≤ relPc`) via `List.foldr` (`0` `._unsafe_rec`), fixing the
 establisher `frameBase : Nat` upfront (`fb` when `resolveWinFrameBase` yields
 `some (some fb)`, or `st0.rsp` when `some none`). -/
-@[expose] def execWinUnwindCodes (relPc : Nat) (codes : List UnwindCode)
+@[expose] noncomputable def execWinUnwindCodes (relPc : Nat) (codes : List UnwindCode)
     (st0 : Win64State) : Option Win64State :=
   match resolveWinFrameBase relPc codes st0 with
   | none => none
@@ -320,7 +320,7 @@ establisher `frameBase : Nat` upfront (`fb` when `resolveWinFrameBase` yields
 
 /-- Verifies `.pdata` `RUNTIME_FUNCTION` entries are non-empty, sorted, and
 non-overlapping. -/
-@[expose] def pdataTableSortedAux (prevEnd : Nat)
+@[expose] noncomputable def pdataTableSortedAux (prevEnd : Nat)
     (entries : List RuntimeFunction) : Bool :=
   List.foldr
     (fun rf ih cur =>
@@ -328,11 +328,11 @@ non-overlapping. -/
     (fun _ => true)
     entries prevEnd
 
-@[expose] def pdataTableSorted (entries : List RuntimeFunction) : Bool :=
+@[expose] noncomputable def pdataTableSorted (entries : List RuntimeFunction) : Bool :=
   pdataTableSortedAux 0 entries
 
 /-- Looks up the `.pdata` `RUNTIME_FUNCTION` covering `rva`. -/
-@[expose] def lookupRuntimeFunction (entries : List RuntimeFunction)
+@[expose] noncomputable def lookupRuntimeFunction (entries : List RuntimeFunction)
     (rva : Nat) : Option RuntimeFunction :=
   List.foldr
     (fun rf ih =>
@@ -407,7 +407,7 @@ are out of scope): checks `.pdata` sortedness, resolves `rf`, validates
 (`relPc < prologSize`), pops the saved return address at `[rsp']`, and advances
 `callerRsp := rsp' + 8`. Fails closed with `none` on any malformed table or
 unwind code. -/
-@[expose] def unwindWin64Seh (entries : List RuntimeFunction) (rva : Nat)
+@[expose] noncomputable def unwindWin64Seh (entries : List RuntimeFunction) (rva : Nat)
     (st : Win64State) : Option Win64Unwound :=
   match pdataTableSorted entries with
   | false => none
@@ -730,7 +730,7 @@ structure SafeSehTable where
   handlerRvas : List Nat
 
 /-- Checks whether `handlerRva` is explicitly registered in `tbl`. -/
-@[expose] def checkSafeSehHandler (tbl : SafeSehTable) (handlerRva : Nat) :
+@[expose] noncomputable def checkSafeSehHandler (tbl : SafeSehTable) (handlerRva : Nat) :
     Bool :=
   List.foldr (fun h acc => Nat.beq h handlerRva || acc) false tbl.handlerRvas
 

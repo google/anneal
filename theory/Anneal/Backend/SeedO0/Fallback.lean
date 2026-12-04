@@ -144,7 +144,7 @@ backed by `lowerO0Prog`, pairing with both
 `compileO0WithFallback_always_equiv_ssa` (lockstep per-block fuel equivalence)
 and `compileO0ConvergentWithFallback_always_sound` (bidirectional convergent
 fuel equivalence for CFG-simplifying passes). -/
-@[expose] def compileO0WithFallback {Cert : Type}
+@[expose] noncomputable def compileO0WithFallback {Cert : Type}
     (optCompile : O0SsaProg → O0MachProg × Cert)
     (checkCert : O0SsaProg → O0MachProg → Cert → Bool)
     (src : O0SsaProg) : FallbackResult O0MachProg :=

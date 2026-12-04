@@ -146,7 +146,7 @@ trap hoisting:
 
 /-- Real `Anneal.PureLift.evalFnValue` plan taking `(len, align)` by value and
 returning `align` (`localSub 1 []`). -/
-@[expose] def padAlignFnEval (env : Nat → Nat) :
+@[expose] noncomputable def padAlignFnEval (env : Nat → Nat) :
     EvalOutcome (FuncOut (Sum Nat (LoanId × SubPath))) :=
   evalFnValue (canaryValAlg Nat 0)
     [⟨.byVal, .inl (wordW 64 (env 0))⟩, ⟨.byVal, .inl (wordW 64 (env 1))⟩]
@@ -171,7 +171,7 @@ theorem padAlignPureLift_spec (env envFrz : Nat → Nat)
 
 /-- Certified `PureLift` fact exporting `subNoUnderflow 1 3` (`1 ≤ align`)
 from `Anneal.PureLift.evalFnValue` strictly via `hEv` and `hPost`. -/
-@[expose] def padAlignCertifiedFact :
+@[expose] noncomputable def padAlignCertifiedFact :
     CertifiedPureLiftFact padBridgeArena PadAlignPre :=
   certifiedSubNoUnderflowOfPureLift padBridgeArena PadAlignPre
     padAlignFnEval padAlignPost 1 3

@@ -555,7 +555,7 @@ theorem neg8_ueGolombMissingShiftFact_rejected :
     { tier := .proven, fact := .ltPow2 3 3 },
     { tier := .proven, fact := .ltPow2 7 3 } ]
 
-@[expose] def idct4FitCtx : List CtxFact :=
+@[expose] noncomputable def idct4FitCtx : List CtxFact :=
   extractProvenFacts idct4FitCandidates
 
 @[expose] def idct4FitSrc : SourceBlockUnit :=
@@ -775,7 +775,7 @@ theorem h264_idct4_fit_portfolio_refines :
 
 /-- Pass-sequence gate parameterized over `arena` and `ctx` for `foldHintSteps`.
 -/
-@[expose] def ssaPassStepGate (arena : List DagNode) (ctx : List CtxFact) :
+@[expose] noncomputable def ssaPassStepGate (arena : List DagNode) (ctx : List CtxFact) :
     CertifiedGate (Nat × (Nat × List DagStep)) Nat Unit
       (fun su => SsaNodeBounded arena su.1)
       (fun su s' =>
@@ -837,7 +837,7 @@ theorem h264_idct4_foldHintSteps_preserves_inv_and_selects :
   run := fun m => m
   sound := fun _ _ => semRefines_refl _
 
-@[expose] def twoPassDstLayoutGate :
+@[expose] noncomputable def twoPassDstLayoutGate :
     CertifiedGate SourceBlockUnit CompiledBlockUnit
       (CompiledBlockUnit × List DagStep × Unit)
       (fun _ => True)
@@ -887,10 +887,10 @@ operators `6`, and other ALU ops `3`). -/
 /-- Simplified abstract penalty per surviving runtime assertion guard. -/
 @[expose] def abstractGuardCost : Nat := 44
 
-@[expose] def natMemList (x : Nat) (xs : List Nat) : Bool :=
+@[expose] noncomputable def natMemList (x : Nat) (xs : List Nat) : Bool :=
   List.foldr (fun y acc => Nat.beq x y || acc) false xs
 
-@[expose] def addUniqueNats (xs acc0 : List Nat) : List Nat :=
+@[expose] noncomputable def addUniqueNats (xs acc0 : List Nat) : List Nat :=
   List.foldr
     (fun x acc =>
       match natMemList x acc with
@@ -900,7 +900,7 @@ operators `6`, and other ALU ops `3`). -/
 
 /-- Single-pass reverse-topological live-cone collector from `retId` (`0`
 `._unsafe_rec`). -/
-@[expose] def liveNodeIds (arena : List DagNode) (retId : Nat) : List Nat :=
+@[expose] noncomputable def liveNodeIds (arena : List DagNode) (retId : Nat) : List Nat :=
   List.foldl
     (fun live nid =>
       match natMemList nid live with
@@ -916,7 +916,7 @@ operators `6`, and other ALU ops `3`). -/
 an abstract model illustrating that `blockOptGate` certifies `SemRefinesUnder`
 independently of an untrusted producer's cost function, not a measurement of
 compiled machine-code bytes. -/
-@[expose] def estimateAbstractBlockCost (u : CompiledBlockUnit) : Nat :=
+@[expose] noncomputable def estimateAbstractBlockCost (u : CompiledBlockUnit) : Nat :=
   u.guardsOut.length * abstractGuardCost +
   List.foldl
     (fun acc nid =>

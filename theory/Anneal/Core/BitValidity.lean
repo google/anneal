@@ -83,7 +83,7 @@ inductive ValidityMode : Type where
 
 /-- Whether every byte in `bs` is initialized (`AllocByte.init`), defined via
 `List.foldr` (`0` `._unsafe_rec` auxiliaries). -/
-@[expose] def allBytesInit (bs : List AllocByte) : Bool :=
+@[expose] noncomputable def allBytesInit (bs : List AllocByte) : Bool :=
   bs.foldr
     (fun b acc => match b with | .uninit => false | .init _ _ => acc)
     true
@@ -146,7 +146,7 @@ theorem byteInitAt_of_allBytesInit :
 
 /-- Whether every initialized byte in `bs` carries `none` provenance, defined
 via `List.foldr` (`0` `._unsafe_rec` auxiliaries). -/
-@[expose] def noProvBytes (bs : List AllocByte) : Bool :=
+@[expose] noncomputable def noProvBytes (bs : List AllocByte) : Bool :=
   bs.foldr
     (fun b acc =>
       match b with

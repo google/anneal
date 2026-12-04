@@ -17,9 +17,9 @@ public section
 /-!
 # CPS Spine-Forcing and `@Nat.rec` Combinators (`Anneal.SpineForce`)
 
-Pass-1-portable (`prelude` + locked `Init.*` only, zero `._unsafe_rec`, zero
-`noncomputable`, allowed theory tactics only) combinators providing explicit
-weak-head / spine-forcing CPS wrappers and raw `@Nat.rec` iteration helpers:
+Pass-1-portable (`prelude` + locked `Init.*` only, zero `._unsafe_rec`, allowed
+theory tactics only) combinators providing explicit weak-head / spine-forcing
+CPS wrappers and raw `@Nat.rec` iteration helpers:
 
 1. **`withStrictNat` (`@Nat.casesOn` WHNF Wrapper):**
    Case-splits `n` via `@Nat.casesOn` (`0` or `Nat.succ p`) before passing the
@@ -36,7 +36,7 @@ weak-head / spine-forcing CPS wrappers and raw `@Nat.rec` iteration helpers:
    `checkRange`):**
    Equation-compiler recursion over fuel or indices can emit `._unsafe_rec`
    auxiliaries rejected by `TrustedBoundary`. Defining combinators directly via
-   `@Nat.rec` guarantees zero `._unsafe_rec` and zero `noncomputable` markers:
+   `@Nat.rec` guarantees zero `._unsafe_rec`:
    `natFold` folds linearly, `runPow2` iterates `stepChunk` `2 ^ pow2Depth`
    times via recursive doubling (`ih (ih cur)`), and `checkRange_sound`
    discharges bounded `∀ i < n, P i` goals from boolean reflection checks.
@@ -88,7 +88,7 @@ theorem forceOption_eq {α : Type u} {β : Type v} (opt : Option α)
 
 /-- Force the cons-spine of `xs` in CPS before passing the rebuilt list to
 `cont`. -/
-@[expose] def forceList {α : Type u} {β : Type v} (xs : List α)
+@[expose] noncomputable def forceList {α : Type u} {β : Type v} (xs : List α)
     (cont : List α → β) : β :=
   List.foldr
     (fun (x : α) (ih : (List α → β) → β) (k : List α → β) =>

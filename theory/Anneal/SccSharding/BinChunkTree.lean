@@ -371,29 +371,6 @@ zero `._unsafe_rec`). -/
       if byteListLe bytes pivot then evalLe bytes else evalGt bytes)
     dt bs
 
-private theorem concat_eq_append {α : Type} :
-    ∀ (xs : List α) (x : α), xs.concat x = xs ++ [x]
-  | [], _ => rfl
-  | y :: ys, x => congrArg (y :: ·) (concat_eq_append ys x)
-
-private theorem toByteArray_loop_eq :
-    ∀ (bs : List UInt8) (acc : ByteArray),
-      (List.toByteArray.loop bs acc).data.toList = acc.data.toList ++ bs
-  | [], acc => by
-    change acc.data.toList = acc.data.toList ++ []
-    rw [List.append_nil]
-  | b :: bs, acc => by
-    cases acc with
-    | mk arr =>
-      cases arr with
-      | mk xs =>
-        change (List.toByteArray.loop bs ⟨⟨xs.concat b⟩⟩).data.toList =
-          xs ++ (b :: bs)
-        rw [toByteArray_loop_eq bs ⟨⟨xs.concat b⟩⟩]
-        change xs.concat b ++ bs = xs ++ (b :: bs)
-        rw [concat_eq_append, List.append_assoc]
-        rfl
-
 /-- Closed-form UTF-8 byte-list bypass for `_root_.String.ofList cs`:
 eliminates quadratic `O(L²)` `List.toByteArray.loop` (`Array.push` /
 `List.concat`) unfolding so `Body.identity` strings of arbitrary length (`100+`
@@ -402,7 +379,7 @@ chars on verbatim `zerocopy` trait impls) stay well within
 theorem string_ofList_bytes_eq (cs : List Char) :
     (String.ofList cs).toByteArray.data.toList =
       List.flatMap String.utf8EncodeChar cs :=
-  toByteArray_loop_eq (List.flatMap String.utf8EncodeChar cs) ByteArray.empty
+  Trusted.MirAst.utf8Encode_data_toList cs
 
 /-- Non-emptiness of `String.ofList cs` from non-emptiness of its UTF-8
 byte list (`0` `List.toByteArray.loop` unfolding). -/

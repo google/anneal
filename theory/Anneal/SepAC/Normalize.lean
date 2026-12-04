@@ -29,12 +29,13 @@ preorders without requiring PCM-level equality or `funext` quotients.
 boolean-certificate AC reflection (`sepAC_equiv_of_boolCertCut`, scaling to
 256-atom PCM goals) for `ExplPCM`-backed `SepProp`. `Anneal.SepAC.Normalize`
 complements it by generalizing ACU normalization and pairwise cancellation to
-arbitrary `(sep, emp, entails)` preorders—including list-backed carriers such
-as `PermSpatialProp` whose underlying lists do not satisfy `h₁ ++ h₂ = h₂ ++
-h₁`—while `Anneal.SepAC.RangeSpan` also supplies a `SepACULaws` instance for
-`Anneal.Core.SepProp`. Closing `normSepFuel` directly by `rfl` (insertion sort)
-scales up to ~48–56 reversed atoms at Lean's default `maxRecDepth`; larger
-PCM goals should use `Anneal.Core.SepPCM.sepAC_equiv_of_boolCertCut`.
+arbitrary `(sep, emp, entails)` preorders—including list-backed carriers such as
+`PermSpatialProp` whose underlying lists do not satisfy
+`h₁ ++ h₂ = h₂ ++ h₁`—while `Anneal.SepAC.RangeSpan` also supplies a
+`SepACULaws` instance for `Anneal.Core.SepProp`. Closing `normSepFuel` directly
+by `rfl` (insertion sort) scales up to ~48–56 reversed atoms at Lean's default
+`maxRecDepth`; larger PCM goals should use
+`Anneal.Core.SepPCM.sepAC_equiv_of_boolCertCut`.
 
 1. **Unbundled Separation-Algebra Laws (`SepACULaws`):**
    - `EntailsRefl`, `EntailsTrans`, `SepMonoRight`, `SepMonoLeft`,
@@ -47,13 +48,13 @@ PCM goals should use `Anneal.Core.SepPCM.sepAC_equiv_of_boolCertCut`.
    - `SepExpr` (`emp | atom idx | sep l r`), fuel-indexed `evalSepExprFuel` and
      `flattenSepFuel` (`@Nat.rec`), `evalAtomList` (`List.foldr`),
      `insertSortedNat` (`List.foldr`), `sortNatList` (`List.foldr`), and
-     `normSepFuel` (`0` `noncomputable`, `0` `._unsafe_rec`).
+     `normSepFuel` (`0` `._unsafe_rec`).
    - Constructive `ListPerm` (`[]` zero axioms) proves
      `evalAtomList_perm_bientails`, `evalSepExprFuel_norm_bientails`, and
      `sepAC_bientails_of_norm_eq`: any two `SepExpr` trees with
      `normSepFuel fuel e₁ = normSepFuel fuel e₂` are mutually entailing by
      `rfl`.
-3. **Executable Pairwise Multiset Cancellation (`cancelAtoms`):**
+3. **Kernel-Reducible Pairwise Multiset Cancellation (`cancelAtoms`):**
    - `containsNat`, `eraseFirstNat` (`List.foldr`), and `cancelAtoms`
      (`List.foldr`, `0` `._unsafe_rec`) with constructive decomposition
      `cancelAtoms_spec`.
@@ -68,10 +69,9 @@ PCM goals should use `Anneal.Core.SepPCM.sepAC_equiv_of_boolCertCut`.
      `permSpatialSepConj_of_spatialSepConj`, `permSpatialProp_sepACULaws`, and
      `not_affineEntails_permSpatialProp` (`[propext]` only).
 
-All authored definitions are computable (`0` `noncomputable`, `0`
-`._unsafe_rec`, `0` `omega`, `0` `decide`) and every authored declaration
-compiles using at most `[propext]` (`0` `Classical.choice`, `0` `Quot.sound`).
--/
+All authored definitions are kernel-reducible (`0` `._unsafe_rec`, `0` `omega`,
+`0` `decide`) and every authored declaration compiles using at most `[propext]`
+(`0` `Classical.choice`, `0` `Quot.sound`). -/
 
 namespace Anneal.SepAC
 
@@ -258,9 +258,9 @@ inductive SepExpr where
   | sep (l r : SepExpr)
 
 /-- Computable fuel-bounded denotation of `SepExpr` into `(P, sep, emp)` via
-`@Nat.rec` (`0` `noncomputable`, `0` `._unsafe_rec`). For any `fuel` exceeding
-the tree depth of `e`, `evalSepExprFuel sep emp env fuel e` unfolds by `rfl`
-to the exact separating-conjunction expression. -/
+`@Nat.rec` (`0` `._unsafe_rec`). For any `fuel` exceeding the tree depth of `e`,
+`evalSepExprFuel sep emp env fuel e` unfolds by `rfl` to the exact
+separating-conjunction expression. -/
 @[expose] def evalSepExprFuel {P : Type} (sep : P → P → P) (emp : P)
     (env : Nat → P) (fuel : Nat) (e : SepExpr) : P :=
   @Nat.rec (fun _ => SepExpr → P)
@@ -274,12 +274,12 @@ to the exact separating-conjunction expression. -/
 
 /-- Denotation of a flat atom-index list via `List.foldr` (`0`
 `._unsafe_rec`). -/
-@[expose] def evalAtomList {P : Type} (sep : P → P → P) (emp : P)
+@[expose] noncomputable def evalAtomList {P : Type} (sep : P → P → P) (emp : P)
     (env : Nat → P) (xs : List Nat) : P :=
   List.foldr (fun idx acc => sep (env idx) acc) emp xs
 
-/-- Computable fuel-bounded flattening of `SepExpr` into its atom-index list
-via `@Nat.rec` (`0` `noncomputable`, `0` `._unsafe_rec`). -/
+/-- Computable fuel-bounded flattening of `SepExpr` into its atom-index list via
+`@Nat.rec` (`0` `._unsafe_rec`). -/
 @[expose] def flattenSepFuel (fuel : Nat) (e : SepExpr) : List Nat :=
   @Nat.rec (fun _ => SepExpr → List Nat)
     (fun _ => [])
@@ -292,7 +292,7 @@ via `@Nat.rec` (`0` `noncomputable`, `0` `._unsafe_rec`). -/
 
 /-- Paramorphic `List.foldr` helper for `insertSortedNat` (`0`
 `._unsafe_rec`). -/
-@[expose] def insertSortedNatAux (x : Nat) (xs : List Nat) :
+@[expose] noncomputable def insertSortedNatAux (x : Nat) (xs : List Nat) :
     List Nat × List Nat :=
   List.foldr
     (fun hd acc =>
@@ -300,29 +300,29 @@ via `@Nat.rec` (`0` `noncomputable`, `0` `._unsafe_rec`). -/
     ([x], [])
     xs
 
-/-- Inserts `x` into a sorted `List Nat` via `List.foldr` (`0` `noncomputable`,
-`0` `._unsafe_rec`). -/
-@[expose] def insertSortedNat (x : Nat) (xs : List Nat) : List Nat :=
+/-- Inserts `x` into a sorted `List Nat` via `List.foldr` (`0` `._unsafe_rec`).
+-/
+@[expose] noncomputable def insertSortedNat (x : Nat) (xs : List Nat) : List Nat :=
   (insertSortedNatAux x xs).1
 
 /-- Sorts a `List Nat` canonically via `List.foldr insertSortedNat` (`0`
 `._unsafe_rec`). -/
-@[expose] def sortNatList (xs : List Nat) : List Nat :=
+@[expose] noncomputable def sortNatList (xs : List Nat) : List Nat :=
   List.foldr insertSortedNat [] xs
 
 /-- Canonical ACU normal form of a `SepExpr` at depth bound `fuel` (`0`
 `._unsafe_rec`). -/
-@[expose] def normSepFuel (fuel : Nat) (e : SepExpr) : List Nat :=
+@[expose] noncomputable def normSepFuel (fuel : Nat) (e : SepExpr) : List Nat :=
   sortNatList (flattenSepFuel fuel e)
 
-/-- Computable membership test on `List Nat` via `List.foldr` (`0`
+/-- Kernel-reducible membership test on `List Nat` via `List.foldr` (`0`
 `._unsafe_rec`). -/
-@[expose] def containsNat (x : Nat) (ys : List Nat) : Bool :=
+@[expose] noncomputable def containsNat (x : Nat) (ys : List Nat) : Bool :=
   List.foldr (fun y ih => Nat.beq x y || ih) false ys
 
 /-- Paramorphic `List.foldr` helper for `eraseFirstNat` (`0`
 `._unsafe_rec`). -/
-@[expose] def eraseFirstNatAux (x : Nat) (ys : List Nat) :
+@[expose] noncomputable def eraseFirstNatAux (x : Nat) (ys : List Nat) :
     List Nat × List Nat :=
   List.foldr
     (fun y acc =>
@@ -330,15 +330,15 @@ via `@Nat.rec` (`0` `noncomputable`, `0` `._unsafe_rec`). -/
     ([], [])
     ys
 
-/-- Computable first-occurrence erasure on `List Nat` via `List.foldr` (`0`
-`noncomputable`, `0` `._unsafe_rec`). -/
-@[expose] def eraseFirstNat (x : Nat) (ys : List Nat) : List Nat :=
+/-- Kernel-reducible first-occurrence erasure on `List Nat` via `List.foldr`
+(`0` `._unsafe_rec`). -/
+@[expose] noncomputable def eraseFirstNat (x : Nat) (ys : List Nat) : List Nat :=
   (eraseFirstNatAux x ys).1
 
-/-- Executable maximal sub-multiset cancellation on atom-index lists via
+/-- Kernel-reducible maximal sub-multiset cancellation on atom-index lists via
 `List.foldr` (`0` `._unsafe_rec`): removes one occurrence of each shared index
 and returns `(residualLhs, residualRhs)`. -/
-@[expose] def cancelAtoms (xs ys : List Nat) : List Nat × List Nat :=
+@[expose] noncomputable def cancelAtoms (xs ys : List Nat) : List Nat × List Nat :=
   List.foldr
     (fun x ih ys' =>
       if containsNat x ys' then

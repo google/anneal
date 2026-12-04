@@ -16,6 +16,7 @@ public import Init.Data.Nat.Div.Basic
 public import Init.Data.Nat.Bitwise.Basic
 public import Init.Data.List.Basic
 public import Init.SimpLemmas
+public import Anneal.InitLemmas
 public import Init.Control.Except
 public import Trusted
 public import Trusted.MirAst
@@ -53,9 +54,10 @@ equational equivalence theorems (`*_eq`) against `Trusted.MirSemantics`.
 theorem boolBeqComp_eq (a b : Bool) : boolBeqComp a b = (a == b) := by
   cases a <;> cases b <;> rfl
 
-/-- Total list indexing via `List.foldr` (`0` `noncomputable`). -/
+/-- Total list indexing via `Anneal.InitLemmas.listFoldrComp`
+(`0` `noncomputable`). -/
 @[expose] def compGetElem? {α : Type} (xs : List α) (idx : Nat) : Option α :=
-  List.foldr
+  Anneal.InitLemmas.listFoldrComp
     (fun (x : α) (ih : Nat → Option α) (n : Nat) =>
       match n with
       | 0 => some x
@@ -75,7 +77,7 @@ theorem compGetElem?_eq {α : Type} (xs : List α) (idx : Nat) :
 
 @[expose] def compSetElemAux {α : Type} (xs : List α) :
     List α × (Nat → α → Option (List α)) :=
-  List.foldr
+  Anneal.InitLemmas.listFoldrComp
     (fun (x : α) (acc : List α × (Nat → α → Option (List α))) =>
       (x :: acc.1,
        fun (n : Nat) (v : α) =>
@@ -88,7 +90,8 @@ theorem compGetElem?_eq {α : Type} (xs : List α) (idx : Nat) :
     ([], fun _ _ => none)
     xs
 
-/-- Total list update via `List.foldr` (`0` `noncomputable`). -/
+/-- Total list update via `Anneal.InitLemmas.listFoldrComp`
+(`0` `noncomputable`). -/
 @[expose] def compSetElem? {α : Type} (xs : List α) (idx : Nat) (val : α) :
     Option (List α) :=
   (compSetElemAux xs).2 idx val
@@ -391,7 +394,7 @@ theorem mutabilityBeqComp_eq (a b : Mutability) :
 
 /-- Computable mirror of `Trusted.MirAst.natListBeq`. -/
 @[expose] def natListBeqComp (xs ys : List Nat) : Bool :=
-  List.foldr
+  Anneal.InitLemmas.listFoldrComp
     (fun (x : Nat) (ih : List Nat → Bool) (bs : List Nat) =>
       match bs with
       | [] => false
@@ -1140,7 +1143,7 @@ theorem evalUnOpComp_eq (op : UnOp) (v : Val) : evalUnOpComp op v = evalUnOp op 
 
 /-- Computable mirror of `Trusted.MirSemantics.natNotElem`. -/
 @[expose] def natNotElemComp (x : Nat) (ys : List Nat) : Bool :=
-  List.foldr (fun y acc => !Nat.beq x y && acc) true ys
+  Anneal.InitLemmas.listFoldrComp (fun y acc => !Nat.beq x y && acc) true ys
 
 /-- Agreement between `natNotElemComp` and `natNotElem`. -/
 theorem natNotElemComp_eq (x : Nat) (ys : List Nat) :
@@ -1153,14 +1156,14 @@ theorem natNotElemComp_eq (x : Nat) (ys : List Nat) :
 
 /-- Computable mirror of `Trusted.MirSemantics.natListPairwiseNe`. -/
 @[expose] def natListPairwiseNeComp (xs : List Nat) : Bool :=
-  (List.foldr
+  (Anneal.InitLemmas.listFoldrComp
     (fun (x : Nat) (acc : List Nat × Bool) =>
       (x :: acc.1, natNotElemComp x acc.1 && acc.2))
     ([], true)
     xs).2
 
 private theorem natListPairwiseNeComp_fst (xs : List Nat) :
-    (List.foldr
+    (Anneal.InitLemmas.listFoldrComp
       (fun (x : Nat) (acc : List Nat × Bool) =>
         (x :: acc.1, natNotElemComp x acc.1 && acc.2))
       ([], true)
@@ -1172,16 +1175,25 @@ private theorem natListPairwiseNeComp_fst (xs : List Nat) :
 /-- Agreement between `natListPairwiseNeComp` and `natListPairwiseNe`. -/
 theorem natListPairwiseNeComp_eq (xs : List Nat) :
     natListPairwiseNeComp xs = natListPairwiseNe xs := by
+  unfold natListPairwiseNeComp
+  rw [Anneal.InitLemmas.listFoldrComp_eq_foldr]
   induction xs with
   | nil => rfl
   | cons x tl ih =>
-    change (natNotElemComp x (List.foldr _ ([], true) tl).1 && natListPairwiseNeComp tl) =
-      (natNotElem x tl && natListPairwiseNe tl)
-    rw [natListPairwiseNeComp_fst tl, natNotElemComp_eq, ih]
+    have hFst :
+        (List.foldr
+          (fun (x : Nat) (acc : List Nat × Bool) =>
+            (x :: acc.1, natNotElemComp x acc.1 && acc.2))
+          ([], true)
+          tl).1 = tl := by
+      rw [← Anneal.InitLemmas.listFoldrComp_eq_foldr]
+      exact natListPairwiseNeComp_fst tl
+    dsimp only [List.foldr, natListPairwiseNe]
+    rw [hFst, natNotElemComp_eq, ih]
 
 /-- Computable elementwise equality on `List UInt8`. -/
 @[expose] def listBeqUInt8Comp (xs ys : List UInt8) : Bool :=
-  List.foldr
+  Anneal.InitLemmas.listFoldrComp
     (fun (x : UInt8) (ih : List UInt8 → Bool) (bs : List UInt8) =>
       match bs with
       | [] => false
@@ -1280,7 +1292,7 @@ theorem isZstEnumTyComp_eq (ety : EnumTy) : isZstEnumTyComp ety = isZstEnumTy et
 /-- Computable mirror of `Trusted.MirSemantics.findDiscrVariantAux`. -/
 @[expose] def findDiscrVariantAuxComp (idx : Nat) (discrBits : BitVec 128) (ds : List Nat) :
     Option Nat :=
-  List.foldr
+  Anneal.InitLemmas.listFoldrComp
     (fun (d : Nat) (ih : Nat → Option Nat) (i : Nat) =>
       if bv128BeqComp (BitVec.ofNat 128 d) discrBits then some i else ih (i + 1))
     (fun _ => none)
@@ -1519,7 +1531,7 @@ theorem entryMemoryComp_eq : entryMemoryComp = entryMemory := rfl
 
 /-- Computable mirror of `Trusted.MirSemantics.findAllocation`. -/
 @[expose] def findAllocationComp (id : AllocId) (xs : List Allocation) : Option Allocation :=
-  List.foldr (fun a acc => if Nat.beq a.allocId id then some a else acc) none xs
+  Anneal.InitLemmas.listFoldrComp (fun a acc => if Nat.beq a.allocId id then some a else acc) none xs
 
 /-- Agreement between `findAllocationComp` and `findAllocation`. -/
 theorem findAllocationComp_eq (id : AllocId) (xs : List Allocation) :
@@ -1533,7 +1545,7 @@ theorem findAllocationComp_eq (id : AllocId) (xs : List Allocation) :
 
 /-- Computable mirror of `Trusted.MirSemantics.replaceAllocation`. -/
 @[expose] def replaceAllocationComp (a' : Allocation) (xs : List Allocation) : List Allocation :=
-  (List.foldr
+  (Anneal.InitLemmas.listFoldrComp
     (fun (a : Allocation) (acc : List Allocation × List Allocation) =>
       (a :: acc.1,
        if Nat.beq a.allocId a'.allocId then a' :: acc.1 else a :: acc.2))
@@ -1541,7 +1553,7 @@ theorem findAllocationComp_eq (id : AllocId) (xs : List Allocation) :
     xs).2
 
 private theorem replaceAllocationComp_fst (a' : Allocation) (xs : List Allocation) :
-    (List.foldr
+    (Anneal.InitLemmas.listFoldrComp
       (fun (a : Allocation) (acc : List Allocation × List Allocation) =>
         (a :: acc.1,
          if Nat.beq a.allocId a'.allocId then a' :: acc.1 else a :: acc.2))
@@ -1554,13 +1566,22 @@ private theorem replaceAllocationComp_fst (a' : Allocation) (xs : List Allocatio
 /-- Agreement between `replaceAllocationComp` and `replaceAllocation`. -/
 theorem replaceAllocationComp_eq (a' : Allocation) (xs : List Allocation) :
     replaceAllocationComp a' xs = replaceAllocation a' xs := by
+  unfold replaceAllocationComp
+  rw [Anneal.InitLemmas.listFoldrComp_eq_foldr]
   induction xs with
   | nil => rfl
   | cons a tl ih =>
-    change (if Nat.beq a.allocId a'.allocId then a' :: (List.foldr _ ([], []) tl).1
-        else a :: replaceAllocationComp a' tl) =
-      (if Nat.beq a.allocId a'.allocId then a' :: tl else a :: replaceAllocation a' tl)
-    rw [replaceAllocationComp_fst a' tl, ih]
+    have hFst :
+        (List.foldr
+          (fun (a : Allocation) (acc : List Allocation × List Allocation) =>
+            (a :: acc.1,
+             if Nat.beq a.allocId a'.allocId then a' :: acc.1 else a :: acc.2))
+          ([], [])
+          tl).1 = tl := by
+      rw [← Anneal.InitLemmas.listFoldrComp_eq_foldr]
+      exact replaceAllocationComp_fst a' tl
+    dsimp only [List.foldr, replaceAllocation]
+    rw [hFst, ih]
 
 /-- Computable mirror of `Trusted.MirSemantics.deallocateStack`. -/
 @[expose] def deallocateStackComp (m : MemoryState) (place : MemPlace) : Except FaultKind MemoryState :=
@@ -1612,14 +1633,18 @@ theorem deallocateStackComp_eq (m : MemoryState) (place : MemPlace) :
         !isAlignedComp a place.offset alignLog2 then
       .error .undefined
     else
-      .ok ((a.bytes.drop place.offset).take size)
+      .ok (Anneal.InitLemmas.listTake size (a.bytes.drop place.offset))
 
 /-- Agreement between `readBytesComp` and `readBytes`. -/
 theorem readBytesComp_eq (m : MemoryState) (place : MemPlace) (size alignLog2 : Nat) :
     readBytesComp m place size alignLog2 = readBytes m place size alignLog2 := by
   unfold readBytesComp readBytes isInBoundsComp isInBounds isAlignedComp isAligned
   rw [findAllocationComp_eq]
-  cases findAllocation place.allocId m.allocations <;> rfl
+  cases findAllocation place.allocId m.allocations with
+  | none => rfl
+  | some a =>
+    dsimp only
+    rw [Anneal.InitLemmas.listTake_eq_take]
 
 /-- Computable mirror of `Trusted.MirSemantics.writeBytes`. -/
 @[expose] def writeBytesComp (m : MemoryState) (place : MemPlace) (alignLog2 : Nat)
@@ -1640,7 +1665,7 @@ theorem readBytesComp_eq (m : MemoryState) (place : MemPlace) (size alignLog2 : 
       | .shared => .error .undefined
       | .mut =>
         let bytes' :=
-          a.bytes.take place.offset ++ bytes ++ a.bytes.drop (place.offset + bytes.length)
+          Anneal.InitLemmas.listTake place.offset a.bytes ++ bytes ++ a.bytes.drop (place.offset + bytes.length)
         .ok { m with
           allocations := replaceAllocationComp { a with bytes := bytes' } m.allocations }
 
@@ -1654,6 +1679,7 @@ theorem writeBytesComp_eq (m : MemoryState) (place : MemPlace) (alignLog2 : Nat)
   | none => rfl
   | some a =>
     dsimp only
+    rw [Anneal.InitLemmas.listTake_eq_take]
     cases a.mutability <;>
       first | rfl | (dsimp only; rw [replaceAllocationComp_eq]) | rw [replaceAllocationComp_eq]
 
@@ -1787,7 +1813,7 @@ theorem encodeUIntComp_eq (endian : TargetEndian) (n value : Nat) :
 
 /-- Computable mirror of `Trusted.MirSemantics.natOfLeBytes`. -/
 @[expose] def natOfLeBytesComp (bytes : List UInt8) : Nat :=
-  List.foldr (fun b acc => b.toNat + 256 * acc) 0 bytes
+  Anneal.InitLemmas.listFoldrComp (fun b acc => b.toNat + 256 * acc) 0 bytes
 
 /-- Agreement between `natOfLeBytesComp` and `natOfLeBytes`. -/
 theorem natOfLeBytesComp_eq (bytes : List UInt8) :
@@ -1811,7 +1837,7 @@ theorem decodeUIntComp_eq (endian : TargetEndian) (bytes : List UInt8) :
 
 /-- Computable mirror of `Trusted.MirSemantics.initBytes?`. -/
 @[expose] def initBytes?Comp (bytes : List AllocByte) : Option (List UInt8) :=
-  List.foldr
+  Anneal.InitLemmas.listFoldrComp
     (fun ab acc =>
       match ab with
       | .uninit => none
@@ -1843,8 +1869,8 @@ theorem initBytes?Comp_eq (bytes : List AllocByte) :
   | .tuple [.int w s, .bool] =>
     if !Nat.beq bytes.length (overflowPairLayoutComp w).size then .error .unsupported
     else
-      match initBytes?Comp (bytes.take (byteSizeComp w)),
-          initBytes?Comp ((bytes.drop (byteSizeComp w)).take 1) with
+      match initBytes?Comp (Anneal.InitLemmas.listTake (byteSizeComp w) bytes),
+          initBytes?Comp (Anneal.InitLemmas.listTake 1 (bytes.drop (byteSizeComp w))) with
       | some intRaw, some boolRaw =>
         match evalConstLitComp (.int w s)
             (.scalar (BitVec.ofNat 128 (decodeUIntComp endian intRaw))) with
@@ -1990,6 +2016,8 @@ theorem decodeValComp_eq (endian : TargetEndian) (ty : MirTy) (bytes : List Allo
             | nil =>
               dsimp only [decodeValComp, decodeVal]
               rw [overflowPairLayoutComp_eq, byteSizeComp_eq,
+                Anneal.InitLemmas.listTake_eq_take,
+                Anneal.InitLemmas.listTake_eq_take,
                 initBytes?Comp_eq, initBytes?Comp_eq]
               cases initBytes? (bytes.take w.byteSize) with
               | none => rfl

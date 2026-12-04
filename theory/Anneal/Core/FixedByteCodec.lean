@@ -74,7 +74,7 @@ combinators, `Anneal.LeBytes` / `Trusted.MirSemantics.Bytes` bridges, and
    and breaks `IntoBytes` while preserving `FromZeros` and `FromBytes`.
 -/
 
-/-! ## 0. Private Helpers and Pure `AllocByte` Slicing (`0` `noncomputable`) -/
+/-! ## 0. Private Helpers and Pure `AllocByte` Slicing -/
 
 private theorem fbc_two_pow_eight : Nat.pow 2 8 = 256 := rfl
 
@@ -296,7 +296,7 @@ private theorem fbc_allBytesInit_replicate_uninit_pos {n : Nat} (hPos : 0 < n) :
 
 /-- Pure checked byte-slice extraction on `List AllocByte`, returning
 `some ((bs.drop off).take len)` iff `off + len ≤ bs.length`. -/
-@[expose] def sliceBytes (bs : List AllocByte) (off len : Nat) :
+@[expose] noncomputable def sliceBytes (bs : List AllocByte) (off len : Nat) :
     Option (List AllocByte) :=
   if Nat.ble (off + len) bs.length then
     some ((bs.drop off).take len)
@@ -621,7 +621,7 @@ theorem zst_hasZeroValid : zst.HasZeroValid := ⟨(), rfl⟩
 /-! ### 2b. Contiguous Product Codec (`prod`) -/
 
 /-- Contiguous sequential product codec `FixedByteCodec (α × β) (m + n)`. -/
-@[expose] def prod {α β : Type} {m n : Nat}
+@[expose] noncomputable def prod {α β : Type} {m n : Nat}
     (c₁ : FixedByteCodec α m) (c₂ : FixedByteCodec β n) :
     FixedByteCodec (α × β) (m + n) :=
   ofRoundTrip
@@ -865,7 +865,7 @@ theorem padUninit_not_isInitCodec {pad : Nat} (hPos : 0 < pad) :
 
 /-- Prepend `pad` padding bytes before `c`, encoding `.uninit` padding while
 accepting any `pad`-byte prefix on decode. -/
-@[expose] def padLeft {α : Type} {n : Nat} (pad : Nat) (c : FixedByteCodec α n) :
+@[expose] noncomputable def padLeft {α : Type} {n : Nat} (pad : Nat) (c : FixedByteCodec α n) :
     FixedByteCodec α (pad + n) :=
   (prod (padUninit pad) c).imap Prod.snd (fun x => ((), x))
     (fun p => by cases p with | mk u x => cases u; rfl)
@@ -873,7 +873,7 @@ accepting any `pad`-byte prefix on decode. -/
 
 /-- Append `pad` padding bytes after `c`, encoding `.uninit` padding while
 accepting any `pad`-byte suffix on decode. -/
-@[expose] def padRight {α : Type} {n : Nat} (c : FixedByteCodec α n) (pad : Nat) :
+@[expose] noncomputable def padRight {α : Type} {n : Nat} (c : FixedByteCodec α n) (pad : Nat) :
     FixedByteCodec α (n + pad) :=
   (prod c (padUninit pad)).imap Prod.fst (fun x => (x, ()))
     (fun p => by cases p with | mk x u => cases u; rfl)
@@ -1060,7 +1060,7 @@ theorem padRight_isInitCodec_iff {α : Type} {n pad : Nat}
 
 /-- Encode a list of elements sequentially by concatenating `c.encode` using
 `List.foldr` (`0` `._unsafe_rec` auxiliaries). -/
-@[expose] def encodeElems {α : Type} {n : Nat} (c : FixedByteCodec α n)
+@[expose] noncomputable def encodeElems {α : Type} {n : Nat} (c : FixedByteCodec α n)
     (xs : List α) : List AllocByte :=
   xs.foldr (fun x acc => c.encode x ++ acc) []
 
@@ -1093,7 +1093,7 @@ theorem noProvBytes_encodeElems {α : Type} {n : Nat}
 /-- Decode `k` consecutive `n`-byte chunks into
 `Subtype (fun xs : List α => xs.length = k)` using `@Nat.rec` (`0`
 `._unsafe_rec` auxiliaries). -/
-@[expose] def decodeChunks {α : Type} {n : Nat} (c : FixedByteCodec α n)
+@[expose] noncomputable def decodeChunks {α : Type} {n : Nat} (c : FixedByteCodec α n)
     (k : Nat) (bs : List AllocByte) :
     Option (Subtype (fun xs : List α => xs.length = k)) :=
   @Nat.rec
@@ -1181,7 +1181,7 @@ theorem decodeChunks_length_eq {α : Type} {n : Nat} (c : FixedByteCodec α n) :
           rw [hAdd, Nat.succ_mul]
 
 /-- Homogeneous fixed-length array codec of `k` elements (`k * n` bytes). -/
-@[expose] def array {α : Type} {n : Nat} (k : Nat) (c : FixedByteCodec α n) :
+@[expose] noncomputable def array {α : Type} {n : Nat} (k : Nat) (c : FixedByteCodec α n) :
     FixedByteCodec (Subtype (fun xs : List α => xs.length = k)) (k * n) :=
   ofRoundTrip
     (fun xs => encodeElems c xs.val)
@@ -1460,10 +1460,10 @@ end FixedByteCodec
 
 /-! ## 3. Endian-Parametric Primitives, `LeBytes`, and `MirSemantics.Bytes` -/
 
-/-- Total computable extraction of raw `UInt8` bytes from initialized
+/-- Total kernel-reducible extraction of raw `UInt8` bytes from initialized
 `List AllocByte` via `List.foldr` (`0` `._unsafe_rec`), agreeing with
 `Trusted.MirSemantics.initBytes?`. -/
-@[expose] def rawBytes? (bs : List AllocByte) : Option (List UInt8) :=
+@[expose] noncomputable def rawBytes? (bs : List AllocByte) : Option (List UInt8) :=
   bs.foldr
     (fun ab acc =>
       match ab with
@@ -1625,9 +1625,9 @@ private theorem encodeUInt_bv_bytes (endian : TargetEndian) (sz : Nat)
   | big =>
     rw [← toBeBytes_eq_encodeUInt_big sz x, fbc_map_comp]
 
-/-- Endian-parametric computable `FixedByteCodec` for any positive byte width
-`sz` over `BitVec (sz * 8)` backed by `Anneal.LeBytes`. -/
-@[expose] def uintBvCodec (endian : TargetEndian) (sz : Nat) (hPos : 0 < sz) :
+/-- Endian-parametric kernel-reducible `FixedByteCodec` for any positive byte
+width `sz` over `BitVec (sz * 8)` backed by `Anneal.LeBytes`. -/
+@[expose] noncomputable def uintBvCodec (endian : TargetEndian) (sz : Nat) (hPos : 0 < sz) :
     FixedByteCodec (BitVec (sz * 8)) sz :=
   let _ := hPos
   FixedByteCodec.ofRoundTrip
@@ -1798,32 +1798,32 @@ theorem uintBvCodec_decode_zeroInitBytes (endian : TargetEndian) (sz : Nat)
 
 /-- Endian-parametric integer codec for every `IntWidth`
 (`i8..i128` / `isize` and `u8..u128` / `usize`). -/
-@[expose] def intBvCodec (endian : TargetEndian) (w : IntWidth) :
+@[expose] noncomputable def intBvCodec (endian : TargetEndian) (w : IntWidth) :
     FixedByteCodec (BitVec (fbcBitWidth w)) (fbcByteSize w) :=
   uintBvCodec endian (fbcByteSize w) (fbcByteSize_pos w)
 
 /-- Endian-parametric `u8` codec (`1` byte). -/
-abbrev u8Codec (endian : TargetEndian) : FixedByteCodec (BitVec 8) 1 :=
+noncomputable abbrev u8Codec (endian : TargetEndian) : FixedByteCodec (BitVec 8) 1 :=
   intBvCodec endian .i8
 
 /-- Endian-parametric `u16` codec (`2` bytes). -/
-abbrev u16Codec (endian : TargetEndian) : FixedByteCodec (BitVec 16) 2 :=
+noncomputable abbrev u16Codec (endian : TargetEndian) : FixedByteCodec (BitVec 16) 2 :=
   intBvCodec endian .i16
 
 /-- Endian-parametric `u32` codec (`4` bytes). -/
-abbrev u32Codec (endian : TargetEndian) : FixedByteCodec (BitVec 32) 4 :=
+noncomputable abbrev u32Codec (endian : TargetEndian) : FixedByteCodec (BitVec 32) 4 :=
   intBvCodec endian .i32
 
 /-- Endian-parametric `u64` codec (`8` bytes). -/
-abbrev u64Codec (endian : TargetEndian) : FixedByteCodec (BitVec 64) 8 :=
+noncomputable abbrev u64Codec (endian : TargetEndian) : FixedByteCodec (BitVec 64) 8 :=
   intBvCodec endian .i64
 
 /-- Endian-parametric `u128` codec (`16` bytes). -/
-abbrev u128Codec (endian : TargetEndian) : FixedByteCodec (BitVec 128) 16 :=
+noncomputable abbrev u128Codec (endian : TargetEndian) : FixedByteCodec (BitVec 128) 16 :=
   intBvCodec endian .i128
 
 /-- Endian-parametric `usize` codec on 64-bit targets (`8` bytes). -/
-abbrev usizeCodec (endian : TargetEndian) : FixedByteCodec (BitVec 64) 8 :=
+noncomputable abbrev usizeCodec (endian : TargetEndian) : FixedByteCodec (BitVec 64) 8 :=
   intBvCodec endian .isize
 
 theorem u16Codec_encode_little (x : BitVec 16) :
@@ -2108,10 +2108,11 @@ theorem decodeVal_int_eq_intBvCodec (endian : TargetEndian) (w : IntWidth)
                         (fromBeBytes (raw.map UInt8.toBitVec))).toNat⟩))
         rw [decodeUInt_fromBeBytes_bv raw (fbcByteSize w * 8) hDecLtFbc]
 
-/-- Computable codec for Profile v1 overflow pairs `.tuple [.int w _, .bool]`
-via `padRight (prod (intBvCodec endian w) boolCodec) (fbcByteSize w - 1)`: zero
+/-- Kernel-reducible codec for Profile v1 overflow pairs
+`.tuple [.int w _, .bool]` via
+`padRight (prod (intBvCodec endian w) boolCodec) (fbcByteSize w - 1)`: zero
 padding for `w = .i8`, `w.byteSize - 1 > 0` padding bytes otherwise. -/
-@[expose] def overflowPairCodec (endian : TargetEndian) (w : IntWidth) :
+@[expose] noncomputable def overflowPairCodec (endian : TargetEndian) (w : IntWidth) :
     FixedByteCodec (BitVec (fbcBitWidth w) × Bool)
       (fbcByteSize w + 1 + (fbcByteSize w - 1)) :=
   FixedByteCodec.padRight

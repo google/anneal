@@ -224,7 +224,7 @@ theorem eq_of_o0MachOpBeq {a b : O0MachOp} (h : o0MachOpBeq a b = true) :
     have hA := nat_eq_of_beq (bool_and_right h)
     first | rfl | exact congrArg _ hA | nomatch hT
 
-@[expose] def o0MachOpsBeq (xs ys : List O0MachOp) : Bool :=
+@[expose] noncomputable def o0MachOpsBeq (xs ys : List O0MachOp) : Bool :=
   List.foldr
     (fun x ih ys' =>
       match ys' with
@@ -297,7 +297,7 @@ theorem eq_of_o0MachTermBeq {a b : O0MachTerm}
        cases h0; cases h1; cases h2; rfl)
     | nomatch hT
 
-@[expose] def o0MachBlockBeq (a b : O0MachBlock) : Bool :=
+@[expose] noncomputable def o0MachBlockBeq (a b : O0MachBlock) : Bool :=
   Nat.beq a.label b.label &&
   o0MachOpsBeq a.ops b.ops &&
   o0MachTermBeq a.term b.term
@@ -315,7 +315,7 @@ theorem eq_of_o0MachBlockBeq {a b : O0MachBlock}
       dsimp only at hLbl hOps hTerm
       rw [hLbl, hOps, hTerm]
 
-@[expose] def o0MachBlocksBeq (xs ys : List O0MachBlock) : Bool :=
+@[expose] noncomputable def o0MachBlocksBeq (xs ys : List O0MachBlock) : Bool :=
   List.foldr
     (fun x ih ys' =>
       match ys' with
@@ -338,7 +338,7 @@ theorem eq_of_o0MachBlocksBeq :
     rw [eq_of_o0MachBlockBeq (bool_and_left h),
         eq_of_o0MachBlocksBeq hTail]
 
-@[expose] def o0MachProgBeq (a b : O0MachProg) : Bool :=
+@[expose] noncomputable def o0MachProgBeq (a b : O0MachProg) : Bool :=
   Nat.beq a.entry b.entry && o0MachBlocksBeq a.blocks b.blocks
 
 theorem eq_of_o0MachProgBeq {a b : O0MachProg}
@@ -366,7 +366,7 @@ returns `len + (align - 1)` (`20` instead of `3` on `len = 13, align = 8`). -/
 
 /-- Genuinely sound structural certificate checker inspecting `src` and `tgt`:
 verifies `tgt = lowerO0Prog src` via `o0MachProgBeq`. -/
-@[expose] def checkLoweredMachProgCert (src : O0SsaProg) (tgt : O0MachProg)
+@[expose] noncomputable def checkLoweredMachProgCert (src : O0SsaProg) (tgt : O0MachProg)
     (_cert : Unit) : Bool :=
   o0MachProgBeq tgt (lowerO0Prog src)
 
@@ -452,7 +452,7 @@ theorem jmpThreadOpt_converges_equiv_ssa :
     | succ _ => exact ⟨2, rfl⟩
 
 /-- Sound certificate checker for `jmpThreadSrcProg -> jmpThreadOptMachProg`. -/
-@[expose] def checkJmpThreadCert (src : O0SsaProg) (tgt : O0MachProg)
+@[expose] noncomputable def checkJmpThreadCert (src : O0SsaProg) (tgt : O0MachProg)
     (_cert : Unit) : Bool :=
   o0MachProgBeq (lowerO0Prog src) (lowerO0Prog jmpThreadSrcProg) &&
   o0MachProgBeq tgt jmpThreadOptMachProg

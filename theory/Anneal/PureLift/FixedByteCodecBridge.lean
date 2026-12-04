@@ -1060,7 +1060,7 @@ theorem typedSubLens_put_valid_get {α : Type} {n : Nat}
     dsimp only [br_ite_false_true]
     rw [br_if_bool_false hGuard, hMut]
     dsimp only [mem']
-    rw [hMut]
+    rw [hMut, Anneal.InitLemmas.listTake_eq_take]
     rfl
   exact ⟨mem', hPut, typedSubLens_get_put l c mem mem' v hPut⟩
 
@@ -1201,7 +1201,7 @@ theorem typedSubLensPut_prod_forward {α β : Type} {n1 n2 : Nat}
       rw [br_if_bool_true hGuard] at hPut
       nomatch hPut
     | false =>
-      rw [br_if_bool_false hGuard] at hPut
+      rw [br_if_bool_false hGuard, Anneal.InitLemmas.listTake_eq_take] at hPut
       have hG1 := br_bor_false hGuard
       have hG2 := br_bor_false hG1.1
       have hLive : a.live = true := by
@@ -1264,7 +1264,7 @@ theorem typedSubLensPut_prod_forward {α β : Type} {n1 n2 : Nat}
           rw [c1.encode_length] at hG1False
           rw [br_if_bool_false hG1False, hMut]
           dsimp only [m1, a1]
-          rw [c1.encode_length, hMut]
+          rw [c1.encode_length, hMut, Anneal.InitLemmas.listTake_eq_take]
           rfl
         have hFind2 : findAllocationComp l2.allocId m1.allocations = some a1 := by
           dsimp only [m1]
@@ -1321,7 +1321,7 @@ theorem typedSubLensPut_prod_forward {α β : Type} {n1 n2 : Nat}
         rw [hFind2]
         dsimp only
         rw [c2.encode_length] at hG2False
-        rw [br_if_bool_false hG2False, hMut]
+        rw [br_if_bool_false hG2False, hMut, Anneal.InitLemmas.listTake_eq_take]
         dsimp only
         dsimp only [m1, a1]
         rw [c2.encode_length] at hBytesEq
@@ -1432,7 +1432,8 @@ theorem typedSubLensPut_prod_eq_seq {α β : Type} {n1 n2 : Nat}
               rw [hAdj.allocId12, hFind]
               dsimp only
               have hF12 : (!true || !true || !true) = false := rfl
-              rw [hB12, hAlEq, hAl1, hLive, br_if_bool_false hF12, hMut]
+              rw [hB12, hAlEq, hAl1, hLive, br_if_bool_false hF12, hMut,
+                Anneal.InitLemmas.listTake_eq_take]
               rfl
             have hFwd :=
               typedSubLensPut_prod_forward l1 l2 l12 c1 c2 hAdj mem target
@@ -1462,7 +1463,8 @@ theorem typedSubLensPut_prod_eq_seq {α β : Type} {n1 n2 : Nat}
               rw [hFind]
               dsimp only
               have hF1 : (!true || !true || !true) = false := rfl
-              rw [hLive, hAdj.offset1, hB1, hAl1, br_if_bool_false hF1, hMut]
+              rw [hLive, hAdj.offset1, hB1, hAl1, br_if_bool_false hF1, hMut,
+                Anneal.InitLemmas.listTake_eq_take]
               rfl
             rw [hPut1Eq] at hFwd
             dsimp only [Option.bind] at hFwd
@@ -1470,7 +1472,8 @@ theorem typedSubLensPut_prod_eq_seq {α β : Type} {n1 n2 : Nat}
             rw [c2.encode_length] at hFwd
             dsimp only at hFwd
             have hF12 : (!true || !true || !true) = false := rfl
-            rw [br_if_bool_false hF12, hMut, hB1, br_if_bool_false hF12]
+            rw [br_if_bool_false hF12, hMut, hB1, br_if_bool_false hF12,
+              Anneal.InitLemmas.listTake_eq_take]
             dsimp only
             exact hFwd.symm
         | false =>
@@ -1496,7 +1499,7 @@ theorem typedSubLensPut_prod_eq_seq {α β : Type} {n1 n2 : Nat}
               rfl
             | true =>
               have hMut := br_mutability_eq_mut a.mutability hMutB
-              rw [hMut]
+              rw [hMut, Anneal.InitLemmas.listTake_eq_take]
               have hTT : (true && true) = true := rfl
               rw [hTT]
               dsimp only [Option.bind]
@@ -1627,7 +1630,8 @@ theorem typedSubLensGet_prod_eq {α β : Type} {n1 n2 : Nat}
                   rw [Nat.add_assoc] at hLe
                   exact False.elim (hNot12 hLe)
               have hT2 : (!true || !false || !true) = true := rfl
-              rw [br_if_bool_false hF1, hB2False, hAl2, br_if_bool_true hT2]
+              rw [br_if_bool_false hF1, hB2False, hAl2, br_if_bool_true hT2,
+                Anneal.InitLemmas.listTake_eq_take]
               dsimp only [Option.bind]
               cases c1.decode ((a.bytes.drop l12.offset).take n1) <;> rfl
           | true =>
@@ -1643,7 +1647,9 @@ theorem typedSubLensGet_prod_eq {α β : Type} {n1 n2 : Nat}
               exact hB12
             have hF : (!true || !true || !true) = false := rfl
             rw [hB1, hB2, hAl2, br_if_bool_false hF, br_if_bool_false hF,
-                br_if_bool_false hF]
+                br_if_bool_false hF, Anneal.InitLemmas.listTake_eq_take,
+                Anneal.InitLemmas.listTake_eq_take,
+                Anneal.InitLemmas.listTake_eq_take]
             dsimp only [Option.bind]
             let full := (a.bytes.drop l12.offset).take (n1 + n2)
             have hFullLen : full.length = n1 + n2 := by
@@ -1744,7 +1750,8 @@ theorem typedSubLensGet_prod_of_parent_aligned {α β : Type} {n1 n2 : Nat}
                 have hLe := (br_nat_ble_iff _ _).mp hCb
                 rw [Nat.add_assoc] at hLe
                 exact False.elim (hNot12 hLe)
-            rw [br_if_bool_false hF, hB2False, br_if_bool_true hT]
+            rw [br_if_bool_false hF, hB2False, br_if_bool_true hT,
+              Anneal.InitLemmas.listTake_eq_take]
             dsimp only [Option.bind]
             cases c1.decode ((a.bytes.drop l12.offset).take n1) <;> rfl
         | true =>
@@ -1760,7 +1767,9 @@ theorem typedSubLensGet_prod_of_parent_aligned {α β : Type} {n1 n2 : Nat}
             exact hB12
           have hF : (!true || !true || !true) = false := rfl
           rw [hB1, hB2, br_if_bool_false hF, br_if_bool_false hF,
-              br_if_bool_false hF]
+              br_if_bool_false hF, Anneal.InitLemmas.listTake_eq_take,
+              Anneal.InitLemmas.listTake_eq_take,
+              Anneal.InitLemmas.listTake_eq_take]
           dsimp only [Option.bind]
           let full := (a.bytes.drop l12.offset).take (n1 + n2)
           have hFullLen : full.length = n1 + n2 := by
@@ -1881,9 +1890,9 @@ theorem typedSubLens_padRight_array_none {α β : Type} {n pad m k : Nat}
   | .init b _ => .rawByte b
   | .uninit => .uninit
 
-/-- Total computable `AllocByte` → `CellVal Val` conversion via `List.foldr`
-(`0` `._unsafe_rec`). -/
-@[expose] def allocBytesToCells {Val : Type} (bs : List AllocByte) : List (CellVal Val) :=
+/-- Total kernel-reducible `AllocByte` → `CellVal Val` conversion via
+`List.foldr` (`0` `._unsafe_rec`). -/
+@[expose] noncomputable def allocBytesToCells {Val : Type} (bs : List AllocByte) : List (CellVal Val) :=
   bs.foldr (fun b acc => allocByteToCell b :: acc) []
 
 /-- Inverse projection `CellVal Val` → `Option AllocByte` rejecting `.init`
@@ -1893,9 +1902,9 @@ cells. -/
   | .uninit => some .uninit
   | .init _ => none
 
-/-- Total computable `CellVal Val` → `Option (List AllocByte)` via `List.foldr`
-(`0` `._unsafe_rec`). -/
-@[expose] def cellsToAllocBytes {Val : Type} (cells : List (CellVal Val)) :
+/-- Total kernel-reducible `CellVal Val` → `Option (List AllocByte)` via
+`List.foldr` (`0` `._unsafe_rec`). -/
+@[expose] noncomputable def cellsToAllocBytes {Val : Type} (cells : List (CellVal Val)) :
     Option (List AllocByte) :=
   cells.foldr
     (fun c acc =>
@@ -1989,7 +1998,7 @@ theorem cellsAccountedByVal_allocBytesToCells {Val : Type}
     List (CellVal Val) :=
   List.replicate n (CellVal.rawByte 0)
 
-@[expose] def isZeroRawByteCells {Val : Type} (n : Nat)
+@[expose] noncomputable def isZeroRawByteCells {Val : Type} (n : Nat)
     (cells : List (CellVal Val)) : Bool :=
   Nat.beq cells.length n &&
   cells.foldr
@@ -2017,13 +2026,13 @@ private theorem isZeroRawByteCells_replicate {Val : Type} (n : Nat) :
     rw [hZ0, ih (length_replicate_eq (CellVal.rawByte 0) q)]
     rfl
 
-/-- Lift any provenance-free `FixedByteCodec α n` into a `PureLift.SpatialCodec
-Val` (`0` `noncomputable`, `0` `._unsafe_rec`). Values in `α` encode to exact
+/-- Lift any provenance-free `FixedByteCodec α n` into a
+`PureLift.SpatialCodec Val` (`0` `._unsafe_rec`). Values in `α` encode to exact
 `n`-cell raw/uninit windows (`allocBytesToCells (c.encode a)`); non-`α` values
 encode at length `n + 1` (`.init v :: replicate n (.rawByte 0)`), preventing any
 length-preserving spatial mutation on a frozen `n`-byte block from falling back
 to `.init v`. -/
-@[expose] def spatialCodecOfFixedByteCodec {Val α : Type} {n : Nat}
+@[expose] noncomputable def spatialCodecOfFixedByteCodec {Val α : Type} {n : Nat}
     (cid : Nat) (c : FixedByteCodec α n) (hNoProv : c.NoProvCodec)
     (toVal : α → Val) (ofVal : Val → Option α)
     (toVal_ofVal : ∀ (v : Val) (a : α), ofVal v = some a → toVal a = v) :
