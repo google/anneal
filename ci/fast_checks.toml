@@ -24,3 +24,9 @@ id = "docs-and-agents-path-sync"
 description = "Validate relative Markdown links and post-split path hygiene across tracked docs, skills, and checked CI hints"
 command = ["python3", "-I", "-B", "ci/check_fast_docs_path_sync.py"]
 budget_sec = 10
+
+[[checks]]
+id = "skills-and-docs-drift"
+description = "Validate companion skill manifests, mirror parity, relative links, and post-split path hygiene"
+command = ["python3", "-I", "-B", "ci/check_skills_and_docs.py"]
+budget_sec = 10
