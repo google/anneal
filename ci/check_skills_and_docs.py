@@ -84,11 +84,6 @@ LEGACY_DOCS_STALE_ANNEAL: dict[str, tuple[str, ...]] = {
         "864b270409ee7327", "bbb506f02c3f6399", "ddb7f687d70452ff",
         "ddb7f687d70452ff", "df932b4088771e8c",
     ),
-    "docs/contributing/perf-tracking.md": (
-        "4adde523ef3c82d9", "5c2f5750f1bee994", "7d1b2c46c09ac184",
-        "7d1b2c46c09ac184", "86e072f80e6cd1ca", "91814140511bdb36",
-        "e95ebe8d303c8a3c", "f4d37234a9436691", "f4d37234a9436691",
-    ),
     "docs/contributing/testing-architecture.md": (
         "08d23c184cfff1d3", "08e86669ec61ad46", "09030d7fced71f71",
         "147cfb7b7686800f", "15ed64f49d6b3b0a", "22eb0eaac7baa364",
@@ -128,9 +123,6 @@ LEGACY_DOCS_STALE_ANNEAL: dict[str, tuple[str, ...]] = {
 LEGACY_DOCS_ZEROCOPY_REFS: dict[str, tuple[str, ...]] = {
     "docs/codex-review.md": (
         "565f2dee18a09494", "8600f9dc2e6583e4", "c00ed18cd9c64a7b",
-    ),
-    "docs/contributing/perf-tracking.md": (
-        "601e5e64c6bc3a1a", "65be65ced4c80db5",
     ),
     "docs/two-phase-bug-management.md": (
         "375ce1a29072f526", "4551376bc03f4ad3", "8a0bb6b860e5a098",

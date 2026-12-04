@@ -1,0 +1,52 @@
+# Copyright 2026 The Fuchsia Authors
+#
+# Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+# <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+# license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+# This file may not be copied, modified, or distributed except according to
+# those terms.
+
+schema = "anneal-zone2-denylist/v1"
+required_zone = "z2-public"
+redaction_marker = "[redacted-by-zone2-sanitizer]"
+
+# Generic public-sink leak rules safe for open-source distribution. Supply
+# organization- or host-specific terms out of tree via `--extra-denylist-file`
+# / `ANNEAL_ZONE2_EXTRA_DENYLIST` or `--hashed-denylist` /
+# `ANNEAL_ZONE2_HASHED_DENYLIST`.
+[lane1]
+literal_substrings = []
+word_patterns = [
+  '(?<![A-Za-z0-9])USD(?![A-Za-z0-9])',
+]
+case_sensitive_word_patterns = []
+domain_patterns = [
+  '(?<![A-Za-z0-9_-])(?:corp|intranet|localdomain)\.(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.){0,8}[A-Za-z]{2,}(?![A-Za-z0-9_-])(?!(?:\.[A-Za-z0-9_-]))',
+  '(?<![A-Za-z0-9_-])(?:internal|private)\.(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.){1,8}(?:com|net|org|edu|gov|mil|cloud|arpa|info|biz|xyz|site|online|tech)(?![A-Za-z0-9_-])(?!(?:\.[A-Za-z0-9_-]))',
+  '(?<![A-Za-z0-9_-])(?:[A-Za-z0-9][A-Za-z0-9-]{0,60}-(?:corp|internal|intranet)|(?:corp|internal|intranet)-[A-Za-z0-9-]{0,60}[A-Za-z0-9])\.(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.){0,8}(?:com|net|org|edu|gov|mil|io|dev|app|cloud|arpa|info|biz|xyz|site|online|tech)(?![A-Za-z0-9_-])(?!(?:\.[A-Za-z0-9_-]))',
+  '(?:https?://|//|@)(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.){1,10}(?:internal|corp|intranet|local|lan|localdomain|private|home\.arpa)(?::[0-9]{1,5})?(?![A-Za-z0-9_-])(?!(?:\.[A-Za-z0-9_-]))',
+  '(?<![A-Za-z0-9_-])[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.(?:corp|intranet|localdomain|home\.arpa)(?![A-Za-z0-9_-])(?!(?:\.[A-Za-z0-9_-]))',
+]
+shortlink_patterns = [
+  '(?:(?<=://)|(?<=//)|(?<![A-Za-z0-9_./-]))(?i:b|cl|fxr)/[0-9]{5,}',
+  '(?:(?<=://)|(?<=//))(?i:go|yaqs|xid)/[A-Za-z0-9][A-Za-z0-9_-]{1,}',
+  '(?<![A-Za-z0-9_./-])(?:(?i:go)/(?!(?i:no-go)(?![A-Za-z0-9_/-]|\.[A-Za-z0-9]))|(?i:yaqs|xid)/)[A-Za-z0-9][A-Za-z0-9_-]{1,}',
+  '(?i:conversation[:][/][/])',
+]
+
+[lane2]
+# Generic false-friend phrases scrubbed from commit subjects before Lane-1
+# scanning. Supply organization-specific exemptions out of tree via
+# `--extra-subject-exemptions-file` / `ANNEAL_ZONE2_EXTRA_SUBJECT_EXEMPTIONS`.
+subject_exemptions = [
+  '(?i:(?<![A-Za-z0-9_./:-])go/no-go(?![A-Za-z0-9_/-]|\.[A-Za-z0-9]))',
+  '(?i:(?<![A-Za-z0-9_./:-])a/b/c(?![A-Za-z0-9_/-]|\.[A-Za-z0-9]))',
+]
+
+[tokenizer]
+split_patterns = [
+  '(?<=[a-z])(?=[A-Z])',
+  '(?<=[A-Z])(?=[A-Z][a-z])',
+  '(?<=[A-Za-z])(?=[0-9])',
+  '(?<=[0-9])(?=[A-Za-z])',
+]

@@ -188,6 +188,19 @@ jobs:
             --root "$install_root" \
             >> "$GITHUB_ENV"
 
+      - name: Fetch pinned target crates
+        id: fetch-targets
+        env:
+          ACTIONS_CACHE_URL: ''
+          ACTIONS_RESULTS_URL: ''
+          ACTIONS_RUNTIME_TOKEN: ''
+          ACTIONS_RUNTIME_URL: ''
+        run: |
+          set -euo pipefail
+          /usr/bin/python3 -I -B ci/scripts/fetch_zerocopy_dogfood.py \
+            ci/pins/zerocopy-dogfood.json \
+            "$RUNNER_TEMP/zerocopy-dogfood"
+
       - name: Collect and validate performance metrics
         id: collect
         env:
@@ -200,6 +213,9 @@ jobs:
         run: |
           set -euo pipefail
           /usr/bin/python3 -I -B ci/perf_tracking.py collect \
+            --anneal-root "$GITHUB_WORKSPACE" \
+            --git-repo "$GITHUB_WORKSPACE" \
+            --target-crate "zerocopy=$RUNNER_TEMP/zerocopy-dogfood/zerocopy" \
             --profile "$PROFILE_NAME" \
             --cli target/release/cargo-anneal \
             --auditor target/release/anneal-audit \
@@ -217,6 +233,8 @@ jobs:
           ACTIONS_RESULTS_URL: ''
           ACTIONS_RUNTIME_TOKEN: ''
           ACTIONS_RUNTIME_URL: ''
+          GITHUB_SERVER_URL: ${{ github.server_url }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
           REPO_REMOTE_URL: ${{ github.server_url }}/${{ github.repository }}.git
           RECORD_PATH: ${{ runner.temp }}/anneal-perf-record.json
           HISTORY_PATH: ${{ runner.temp }}/anneal-perf-records.jsonl
@@ -254,7 +272,7 @@ jobs:
             git -C "$work_dir/repo" checkout --quiet -B benchmark-data FETCH_HEAD
             base_sha="$(git -C "$work_dir/repo" rev-parse HEAD)"
             base_records_oid="$(git -C "$work_dir/repo" rev-parse --verify --quiet 'HEAD:anneal/records.jsonl' || true)"
-            base_dashboard_oid="$(git -C "$work_dir/repo" rev-parse --verify --quiet 'HEAD:dashboard/anneal' || true)"
+            base_dashboard_oid="$(git -C "$work_dir/repo" rev-parse --verify --quiet 'HEAD:dashboard' || true)"
           elif [ "$ls_rc" -eq 2 ]; then
             git -C "$work_dir/repo" checkout --quiet --orphan benchmark-data
           else
@@ -264,7 +282,10 @@ jobs:
           fi
 
           anneal_ci_dir="$PWD/ci"
-          mkdir -p "$work_dir/repo/anneal" "$work_dir/repo/dashboard/anneal"
+          repo_url="${GITHUB_SERVER_URL:-https://github.com}/${GITHUB_REPOSITORY:-google/anneal}"
+          mkdir -p "$work_dir/repo/anneal"
+          rm -rf "$work_dir/repo/dashboard"
+          mkdir -p "$work_dir/repo/dashboard"
           /usr/bin/env -u GITHUB_ENV -u GITHUB_PATH -u GITHUB_OUTPUT \
             /usr/bin/python3 -I -B "$anneal_ci_dir/perf_tracking.py" append \
             "$work_dir/repo/anneal/records.jsonl" "$RECORD_PATH"
@@ -273,47 +294,73 @@ jobs:
             --records "$work_dir/repo/anneal/records.jsonl" \
             --budgets "$anneal_ci_dir/perf_budgets.json" \
             --profile "$PROFILE_NAME" \
-            --output-dir "$work_dir/repo/dashboard/anneal"
+            --repo-url "$repo_url" \
+            --output-dir "$work_dir/repo/dashboard"
 
-          if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
-            /usr/bin/env -u GITHUB_ENV -u GITHUB_PATH -u GITHUB_OUTPUT \
-              /usr/bin/python3 -I -B "$anneal_ci_dir/perf_tracking.py" summary-markdown \
-              "$work_dir/repo/anneal/records.jsonl" \
-              --budgets "$anneal_ci_dir/perf_budgets.json" \
-              --profile "$PROFILE_NAME" \
-              > "$GITHUB_STEP_SUMMARY"
-          fi
-
-          git -C "$work_dir/repo" add -A -- anneal/records.jsonl dashboard/anneal
+          git -C "$work_dir/repo" add -A -- anneal/records.jsonl dashboard
           set +e
           git -C "$work_dir/repo" diff --cached --quiet
           diff_rc=$?
           set -e
-          printf '%s\n' "$base_sha" > "$stage_dir/base_sha"
-          printf '%s\n' "$base_records_oid" > "$stage_dir/base_records_oid"
-          printf '%s\n' "$base_dashboard_oid" > "$stage_dir/base_dashboard_oid"
 
+          summary_src=""
           if [ "$diff_rc" -eq 0 ]; then
+            mkdir -p "$work_dir/summary_records_stage/anneal"
+            cp -f "$work_dir/repo/anneal/records.jsonl" "$work_dir/summary_records_stage/anneal/records.jsonl"
+            /usr/bin/env -u GITHUB_ENV -u GITHUB_PATH -u GITHUB_OUTPUT -u GITHUB_STEP_SUMMARY \
+              /usr/bin/python3 -I -B "$anneal_ci_dir/check_perf_zone2_clean.py" \
+              --stage-dir "$work_dir/summary_records_stage" \
+              --policy "$anneal_ci_dir/zone2_denylist.toml" \
+              --hashed-denylist "$anneal_ci_dir/zone2_hashed_tokens.toml"
             printf '0\n' > "$stage_dir/has_changes"
+            printf '%s\n' "$base_sha" > "$stage_dir/base_sha"
+            printf '%s\n' "$base_records_oid" > "$stage_dir/base_records_oid"
+            printf '%s\n' "$base_dashboard_oid" > "$stage_dir/base_dashboard_oid"
             /usr/bin/tar -czf "$STAGE_ARCHIVE" -C "$stage_dir" \
               has_changes base_sha base_records_oid base_dashboard_oid
+            cp -f "$work_dir/summary_records_stage/anneal/records.jsonl" "$HISTORY_PATH"
+            summary_src="$work_dir/summary_records_stage/anneal/records.jsonl"
           elif [ "$diff_rc" -eq 1 ]; then
-            bad_out="$(find "$work_dir/repo/anneal" "$work_dir/repo/dashboard/anneal" ! -type f ! -type d -print -quit)"
+            bad_out="$(find "$work_dir/repo/anneal" "$work_dir/repo/dashboard" ! -type f ! -type d -print -quit)"
             if [ -n "$bad_out" ]; then
               echo "non-regular entry in prepared telemetry output: $bad_out" >&2
               exit 1
             fi
-            mkdir -p "$stage_dir/anneal" "$stage_dir/dashboard/anneal"
+            mkdir -p "$stage_dir/anneal" "$stage_dir/dashboard"
             cp -f "$work_dir/repo/anneal/records.jsonl" "$stage_dir/anneal/records.jsonl"
-            cp -R "$work_dir/repo/dashboard/anneal/." "$stage_dir/dashboard/anneal/"
+            cp -R "$work_dir/repo/dashboard/." "$stage_dir/dashboard/"
+            /usr/bin/env -u GITHUB_ENV -u GITHUB_PATH -u GITHUB_OUTPUT \
+              /usr/bin/python3 -I -B "$anneal_ci_dir/check_perf_zone2_clean.py" \
+              --stage-dir "$stage_dir" \
+              --policy "$anneal_ci_dir/zone2_denylist.toml" \
+              --hashed-denylist "$anneal_ci_dir/zone2_hashed_tokens.toml"
             printf '1\n' > "$stage_dir/has_changes"
+            printf '%s\n' "$base_sha" > "$stage_dir/base_sha"
+            printf '%s\n' "$base_records_oid" > "$stage_dir/base_records_oid"
+            printf '%s\n' "$base_dashboard_oid" > "$stage_dir/base_dashboard_oid"
             /usr/bin/tar -czf "$STAGE_ARCHIVE" -C "$stage_dir" \
               has_changes base_sha base_records_oid base_dashboard_oid anneal dashboard
+            cp -f "$stage_dir/anneal/records.jsonl" "$HISTORY_PATH"
+            summary_src="$stage_dir/anneal/records.jsonl"
           else
             exit "$diff_rc"
           fi
 
-          cp -f "$work_dir/repo/anneal/records.jsonl" "$HISTORY_PATH"
+          if [ -n "${GITHUB_STEP_SUMMARY:-}" ] && [ -n "$summary_src" ]; then
+            mkdir -p "$work_dir/summary_stage"
+            /usr/bin/env -u GITHUB_ENV -u GITHUB_PATH -u GITHUB_OUTPUT \
+              /usr/bin/python3 -I -B "$anneal_ci_dir/perf_tracking.py" summary-markdown \
+              "$summary_src" \
+              --budgets "$anneal_ci_dir/perf_budgets.json" \
+              --profile "$PROFILE_NAME" \
+              > "$work_dir/summary_stage/summary.md"
+            /usr/bin/env -u GITHUB_ENV -u GITHUB_PATH -u GITHUB_OUTPUT -u GITHUB_STEP_SUMMARY \
+              /usr/bin/python3 -I -B "$anneal_ci_dir/check_perf_zone2_clean.py" \
+              --stage-dir "$work_dir/summary_stage" \
+              --policy "$anneal_ci_dir/zone2_denylist.toml" \
+              --hashed-denylist "$anneal_ci_dir/zone2_hashed_tokens.toml"
+            cat "$work_dir/summary_stage/summary.md" >> "$GITHUB_STEP_SUMMARY"
+          fi
 
           digest_line="$(/usr/bin/sha256sum "$STAGE_ARCHIVE")"
           stage_sha256="${digest_line%% *}"
@@ -533,7 +580,7 @@ jobs:
               exit 1
             fi
           done
-          if [ ! -f "$stage_dir/anneal/records.jsonl" ] || [ ! -d "$stage_dir/dashboard/anneal" ]; then
+          if [ ! -f "$stage_dir/anneal/records.jsonl" ] || [ ! -d "$stage_dir/dashboard" ]; then
             echo "incomplete staged telemetry payload in $stage_dir" >&2
             exit 1
           fi
@@ -576,7 +623,7 @@ jobs:
               safe_git -C "$publish_dir/repo" fetch --quiet --depth=1 origin benchmark-data
               safe_git -C "$publish_dir/repo" checkout --quiet -B benchmark-data FETCH_HEAD
               fetch_records_oid="$(safe_git -C "$publish_dir/repo" rev-parse --verify --quiet 'FETCH_HEAD:anneal/records.jsonl' || true)"
-              fetch_dashboard_oid="$(safe_git -C "$publish_dir/repo" rev-parse --verify --quiet 'FETCH_HEAD:dashboard/anneal' || true)"
+              fetch_dashboard_oid="$(safe_git -C "$publish_dir/repo" rev-parse --verify --quiet 'FETCH_HEAD:dashboard' || true)"
             elif [ "$ls_rc" -eq 2 ]; then
               if [ -n "$base_sha" ]; then
                 echo "Remote benchmark-data branch disappeared since preparation ($base_sha); refusing to overwrite" >&2
@@ -589,14 +636,14 @@ jobs:
               exit "$ls_rc"
             fi
 
-            /usr/bin/mkdir -p "$publish_dir/repo/anneal" "$publish_dir/repo/dashboard"
+            /usr/bin/mkdir -p "$publish_dir/repo/anneal"
             /usr/bin/rm -f "$publish_dir/repo/anneal/records.jsonl"
             /usr/bin/cp -f "$stage_dir/anneal/records.jsonl" "$publish_dir/repo/anneal/records.jsonl"
-            /usr/bin/rm -rf "$publish_dir/repo/dashboard/anneal"
-            /usr/bin/mkdir -p "$publish_dir/repo/dashboard/anneal"
-            /usr/bin/cp -R "$stage_dir/dashboard/anneal/." "$publish_dir/repo/dashboard/anneal/"
+            /usr/bin/rm -rf "$publish_dir/repo/dashboard"
+            /usr/bin/mkdir -p "$publish_dir/repo/dashboard"
+            /usr/bin/cp -R "$stage_dir/dashboard/." "$publish_dir/repo/dashboard/"
 
-            safe_git -C "$publish_dir/repo" add -A -- anneal/records.jsonl dashboard/anneal
+            safe_git -C "$publish_dir/repo" add -A -- anneal/records.jsonl dashboard
             set +e
             safe_git -C "$publish_dir/repo" diff --cached --quiet
             diff_rc=$?
@@ -609,7 +656,7 @@ jobs:
               exit "$diff_rc"
             fi
             if [ "$ls_rc" -eq 0 ] && { [ "$fetch_records_oid" != "$base_records_oid" ] || [ "$fetch_dashboard_oid" != "$base_dashboard_oid" ]; }; then
-              echo "Remote benchmark-data modified anneal/records.jsonl or dashboard/anneal concurrently; refusing to overwrite without re-rendering" >&2
+              echo "Remote benchmark-data modified anneal/records.jsonl or dashboard concurrently; refusing to overwrite without re-rendering" >&2
               exit 1
             fi
 

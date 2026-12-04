@@ -27,7 +27,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from typing import Any
+from typing import Any, Mapping
 
 _CI_DIR = Path(__file__).resolve().parent
 if str(_CI_DIR) not in sys.path:
@@ -63,7 +63,13 @@ ALLOWED_SAMPLING_KEYS = REQUIRED_SAMPLING_KEYS | frozenset({"rss_method"})
 
 SHA40_RE = re.compile(r"^[0-9a-f]{40}$")
 METRIC_ID_RE = re.compile(r"^[a-z0-9_]+(\.[a-z0-9_-]+){2,}$")
+TARGET_CRATE_NAME_RE = re.compile(r"^[a-z0-9_]+$")
 TIME_RSS_RE = re.compile(r"__ANNEAL_TIME_MAXRSS_KIB__=(\d+)")
+DEFAULT_ZEROCOPY_FETCH_CMD = (
+    "python3 -I -B ci/scripts/fetch_zerocopy_dogfood.py "
+    "ci/pins/zerocopy-dogfood.json <dst> "
+    "(then pass --target-crate zerocopy=<dst>/zerocopy)"
+)
 
 COLLECTABLE_CATEGORIES = (
     "verify",
@@ -135,6 +141,81 @@ _AUDIT_TIMING_SLUGS = frozenset(slug for _, slug in AUDIT_TIMING_MS_KEYS)
 
 class ValidationError(ValueError):
     """Raised when telemetry or budget inputs violate schema invariants."""
+
+
+class TargetCrateMissingError(RuntimeError):
+    """Raised when an explicit pinned target crate checkout is missing."""
+
+
+def parse_target_crate_specs(raw_specs: list[str] | None) -> dict[str, str]:
+    """Parse repeatable `--target-crate <name>=<dir>` CLI arguments."""
+    out: dict[str, str] = {}
+    for raw in raw_specs or ():
+        if "=" not in raw:
+            raise ValidationError(
+                f"invalid --target-crate {raw!r}; expected <name>=<dir>"
+            )
+        name, dir_str = raw.split("=", 1)
+        if not TARGET_CRATE_NAME_RE.match(name) or not dir_str.strip():
+            raise ValidationError(
+                f"invalid --target-crate {raw!r}; expected <name>=<dir>"
+            )
+        if name in out:
+            raise ValidationError(f"duplicate --target-crate {name!r}")
+        out[name] = dir_str
+    return out
+
+
+def resolve_target_crate(
+    name: str,
+    target_crates: Mapping[str, str | Path] | None = None,
+    *,
+    env: Mapping[str, str] | None = None,
+) -> Path:
+    """Resolve an external target crate directory fail-closed without fallbacks.
+
+    Explicit `--target-crate` entries take precedence; environment fallbacks
+    (`ANNEAL_TARGET_CRATE_<NAME>` / `ANNEAL_ZEROCOPY_ROOT` for `zerocopy`) apply
+    only when no `--target-crate` mappings were supplied. Ambient sibling
+    directories (`../zerocopy`) and legacy system directories are never used.
+    """
+    env_map = os.environ if env is None else env
+    explicit = dict(target_crates or {})
+    raw: str | Path | None = explicit.get(name)
+    if raw is None and not explicit:
+        raw = env_map.get(f"ANNEAL_TARGET_CRATE_{name.upper()}")
+        if raw is None and name == "zerocopy":
+            raw = env_map.get("ANNEAL_ZEROCOPY_ROOT")
+    if raw is None or (isinstance(raw, str) and not raw.strip()):
+        raise TargetCrateMissingError(
+            f"target crate {name!r} not supplied (--target-crate {name}=<dir>); "
+            f"fetch with: {DEFAULT_ZEROCOPY_FETCH_CMD}"
+        )
+    crate_dir = Path(raw)
+    for probe in (
+        crate_dir,
+        crate_dir / "proofs",
+        crate_dir / "src",
+        crate_dir / "src" / "lib.rs",
+    ):
+        if probe.is_symlink():
+            raise TargetCrateMissingError(
+                f"symlink disallowed in proofs/src for target crate {name!r}: "
+                f"{probe}"
+            )
+    proofs_dir = crate_dir / "proofs"
+    lib_rs = crate_dir / "src" / "lib.rs"
+    if not proofs_dir.is_dir():
+        raise TargetCrateMissingError(
+            f"target crate {name!r} missing {proofs_dir}; "
+            f"fetch with: {DEFAULT_ZEROCOPY_FETCH_CMD}"
+        )
+    if not lib_rs.is_file():
+        raise TargetCrateMissingError(
+            f"target crate {name!r} missing {lib_rs}; "
+            f"fetch with: {DEFAULT_ZEROCOPY_FETCH_CMD}"
+        )
+    return crate_dir.resolve(strict=True)
 
 
 @dataclass(frozen=True)
@@ -1979,7 +2060,8 @@ def collect_binary_and_archive_sizes(
 
 def collect_zerocopy_proofs(
     *,
-    repo_root: Path,
+    target_crate_root: Path | None = None,
+    target_crates: Mapping[str, str | Path] | None = None,
     tools: dict[str, Path | None],
     timeout: float,
     time_bin: Path | None,
@@ -1987,16 +2069,22 @@ def collect_zerocopy_proofs(
     generated_paths: set[Path] | None = None,
     rust_lines_by_unit: dict[str, int] | None = None,
 ) -> tuple[dict[str, float | int], set[str]]:
-    """Verify `zerocopy/proofs/*` against unmodified `zerocopy/src/`."""
+    """Verify external `zerocopy` proofs against unmodified `zerocopy/src/`."""
     for req in ("cli", "capture", "sysroot", "lean"):
         if tools.get(req) is None:
             raise RuntimeError(
                 f"missing `{req}` tool for `zerocopy_proofs` collection"
             )
+    resolved_crates = (
+        {"zerocopy": target_crate_root}
+        if target_crate_root is not None
+        else target_crates
+    )
+    zc_root = resolve_target_crate("zerocopy", resolved_crates)
     units = verify_zerocopy.discover_units(
-        repo_root / "zerocopy/proofs",
-        repo_root / "zerocopy/src",
-        repo_root=repo_root,
+        zc_root / "proofs",
+        zc_root / "src",
+        repo_root=zc_root.parent,
     )
     metrics: dict[str, float | int] = {}
     rss_methods: set[str] = set()
@@ -2178,7 +2266,8 @@ def collect_zerocopy_proofs(
 def collect_record(
     *,
     anneal_root: Path,
-    repo_root: Path,
+    git_repo: Path | None = None,
+    target_crates: Mapping[str, str | Path] | None = None,
     profile: str,
     categories: set[str],
     modules: list[str] | None,
@@ -2192,6 +2281,10 @@ def collect_record(
 ) -> dict[str, Any]:
     """Collect one complete validated `anneal-perf-record/v1` object."""
     _validate_collect_categories(categories)
+    zerocopy_root: Path | None = None
+    if "zerocopy_proofs" in categories:
+        zerocopy_root = resolve_target_crate("zerocopy", target_crates)
+    resolved_git_repo = anneal_root if git_repo is None else git_repo
     metrics: dict[str, float | int] = {}
     rss_methods: set[str] = set()
 
@@ -2235,7 +2328,8 @@ def collect_record(
 
     if "zerocopy_proofs" in categories:
         z_metrics, z_rss = collect_zerocopy_proofs(
-            repo_root=repo_root,
+            target_crate_root=zerocopy_root,
+            target_crates=target_crates,
             tools=tools,
             timeout=timeout,
             time_bin=time_bin,
@@ -2268,7 +2362,7 @@ def collect_record(
     rss_method = "fallback_wait4" if "fallback_wait4" in rss_methods else "usr_bin_time"
     record = {
         "schema": RECORD_SCHEMA,
-        "commit": _read_git_commit_metadata(repo_root, branch_override),
+        "commit": _read_git_commit_metadata(resolved_git_repo, branch_override),
         "environment": {
             "profile": profile,
             "os": platform.system() or "Linux",
@@ -2666,17 +2760,14 @@ def analyze_history(
                 prev_val = val
             continue
 
-        segment_start = 0
-        prev_z: float | None = None
+        # Non-contiguous same-CPU SKU lookback prevents hosted runner CPU
+        # alternation from resetting baselines and blinding KPIs or MAD.
+        prev_z_by_cpu: dict[str, float | None] = {}
+        same_sku_history_by_cpu: dict[str, list[float]] = {}
         for idx, raw_val in enumerate(series):
-            hw_changed = commits_meta[idx]["hw_changed"]
-            if hw_changed:
-                # Reset rolling baseline window across CPU SKU transitions so
-                # subsequent commits are evaluated only against same-SKU runs.
-                segment_start = idx
-                prev_z = None
+            cpu_key = commits_meta[idx]["cpu_model"]
             if raw_val is None:
-                prev_z = None
+                prev_z_by_cpu[cpu_key] = None
                 continue
             val = float(raw_val)
             if reg_rules:
@@ -2686,11 +2777,10 @@ def analyze_history(
                 # (e.g. small batch or insufficient same-SKU history), fall
                 # through to Tier B MAD so regressions remain visible.
                 reg_evaluated = False
-                target_cpu = filtered[idx]["environment"]["cpu_model"]
                 same_cpu_prior = [
                     r
                     for r in filtered[:idx]
-                    if r["environment"]["cpu_model"] == target_cpu
+                    if r["environment"]["cpu_model"] == cpu_key
                     and r["commit"]["sha"] != filtered[idx]["commit"]["sha"]
                 ]
                 for rule in reg_rules:
@@ -2767,21 +2857,22 @@ def analyze_history(
                                     }
                                 )
                 if reg_evaluated:
-                    prev_z = None
+                    prev_z_by_cpu[cpu_key] = None
+                    same_sku_history_by_cpu.setdefault(cpu_key, []).append(val)
                     continue
-            history = [
-                float(x)
-                for x in series[max(segment_start, idx - window) : idx]
-                if x is not None
-            ]
+
+            sku_vals = same_sku_history_by_cpu.setdefault(cpu_key, [])
+            history = sku_vals[-window:]
             if len(history) < min_history:
-                prev_z = None
+                prev_z_by_cpu[cpu_key] = None
+                sku_vals.append(val)
                 continue
             med = float(statistics.median(history))
             mad = float(statistics.median(abs(y - med) for y in history))
             if med == 0.0:
                 if val == 0.0:
-                    prev_z = 0.0
+                    prev_z_by_cpu[cpu_key] = 0.0
+                    sku_vals.append(val)
                     continue
                 sigma = max(1.4826 * mad, 1.0)
                 z = (val - med) / sigma
@@ -2791,15 +2882,13 @@ def analyze_history(
                 z = (val - med) / sigma
                 rel_delta = (val - med) / med
 
-            if not hw_changed and (
-                (
-                    prev_z is not None
-                    and z > confirmed_z
-                    and prev_z > confirmed_z
-                    and rel_delta > min_rel_delta
-                )
-                or (z > severe_z and rel_delta > severe_rel_delta)
-            ):
+            prev_z = prev_z_by_cpu.get(cpu_key)
+            if (
+                prev_z is not None
+                and z > confirmed_z
+                and prev_z > confirmed_z
+                and rel_delta > min_rel_delta
+            ) or (z > severe_z and rel_delta > severe_rel_delta):
                 anomalies.append(
                     {
                         "commit_index": idx,
@@ -2815,7 +2904,7 @@ def analyze_history(
                         "rel_delta": round(rel_delta, 4),
                     }
                 )
-            elif not hw_changed and z > spike_z and rel_delta > spike_min_rel_delta:
+            elif z > spike_z and rel_delta > spike_min_rel_delta:
                 anomalies.append(
                     {
                         "commit_index": idx,
@@ -2831,7 +2920,8 @@ def analyze_history(
                         "rel_delta": round(rel_delta, 4),
                     }
                 )
-            prev_z = z
+            prev_z_by_cpu[cpu_key] = z
+            sku_vals.append(val)
 
     latest_rec = filtered[-1]
     latest_budgets = (
@@ -2859,19 +2949,18 @@ def analyze_history(
     latest_idx = len(filtered) - 1
     latest_anomalies = [a for a in anomalies if a["commit_index"] == latest_idx]
 
-    # Category GeoMean summaries against previous commit and rolling baseline.
+    # Category GeoMean summaries against previous commit and non-contiguous
+    # same-SKU rolling baseline.
     prev_metrics = filtered[-2]["metrics"] if len(filtered) >= 2 else {}
-    last_hw_idx = max(
-        (i for i, meta in enumerate(commits_meta) if meta["hw_changed"]),
-        default=0,
-    )
+    latest_cpu = latest_rec["environment"]["cpu_model"]
     rolling_baselines: dict[str, float] = {}
     for metric_id in latest_rec["metrics"]:
         hist = [
             float(r["metrics"][metric_id])
-            for r in filtered[max(last_hw_idx, latest_idx - window) : latest_idx]
-            if metric_id in r["metrics"]
-        ]
+            for r in filtered[:latest_idx]
+            if r["environment"]["cpu_model"] == latest_cpu
+            and metric_id in r["metrics"]
+        ][-window:]
         if hist:
             rolling_baselines[metric_id] = float(statistics.median(hist))
 
@@ -3034,7 +3123,18 @@ def main(argv: list[str] | None = None) -> int:
         type=Path,
         default=anneal_ci_lib.default_anneal_root(__file__),
     )
-    p_collect.add_argument("--repo-root", type=Path)
+    p_collect.add_argument(
+        "--git-repo",
+        type=Path,
+        default=None,
+        help="Git repository supplying commit metadata (defaults to --anneal-root)",
+    )
+    p_collect.add_argument(
+        "--target-crate",
+        action="append",
+        default=[],
+        help="External target crate in `<name>=<dir>` form (repeatable)",
+    )
     p_collect.add_argument("--output", type=Path)
     p_collect.add_argument(
         "--profile",
@@ -3097,7 +3197,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "collect":
         categories = _parse_categories(args.categories)
         anneal_root = args.anneal_root.resolve(strict=True)
-        repo_root = (args.repo_root or anneal_root).resolve(strict=True)
+        git_repo = (args.git_repo or anneal_root).resolve(strict=True)
+        target_crates = parse_target_crate_specs(args.target_crate)
         modules = (
             [m.strip() for m in args.modules.split(",") if m.strip()]
             if args.modules
@@ -3115,7 +3216,8 @@ def main(argv: list[str] | None = None) -> int:
         )
         record = collect_record(
             anneal_root=anneal_root,
-            repo_root=repo_root,
+            git_repo=git_repo,
+            target_crates=target_crates,
             profile=args.profile,
             categories=categories,
             modules=modules,

@@ -160,6 +160,14 @@ class RenderPerfDashboardTests(unittest.TestCase):
         decoded = json.loads(inline_raw)
         self.assertEqual(decoded["commits"][0]["subject"], evil_subject)
 
+    def test_default_repo_url_targets_google_anneal(self):
+        self.assertEqual(
+            render_perf_dashboard.DEFAULT_REPO_URL,
+            "https://github.com/google/anneal",
+        )
+        bundle = render_perf_dashboard.build_dashboard_bundle([])
+        self.assertEqual(bundle["repo_url"], "https://github.com/google/anneal")
+
     def test_rejects_bad_repo_urls(self):
         for bad_url in (
             "javascript:alert(1)",
@@ -229,38 +237,38 @@ class RenderPerfDashboardTests(unittest.TestCase):
         without_svg_ns = no_inline_json.replace("http://www.w3.org/2000/svg", "")
         self.assertNotRegex(without_svg_ns, r"https?://")
 
-    def test_cotenancy_preserves_existing_root_criterion_dashboard(self):
+    def test_cotenancy_preserves_existing_sibling_files(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            dash_root = root / "dashboard"
-            dash_root.mkdir()
-            root_index = dash_root / "index.html"
-            root_data = dash_root / "data.js"
-            root_index.write_text("<html>Criterion Index</html>\n", encoding="utf-8")
-            root_data.write_text("window.BENCHMARK_DATA = {};\n", encoding="utf-8")
+            sibling_dir = root / "external"
+            sibling_dir.mkdir()
+            root_index = sibling_dir / "index.html"
+            root_data = sibling_dir / "data.js"
+            root_index.write_text("<html>Sibling Index</html>\n", encoding="utf-8")
+            root_data.write_text("window.SIBLING_DATA = {};\n", encoding="utf-8")
 
             jsonl = root / "anneal/records.jsonl"
             perf_tracking.append_record(jsonl, _record(1, 100))
             budgets = Path(__file__).resolve().parent / "perf_budgets.json"
 
-            anneal_out = dash_root / "anneal"
+            dash_out = root / "dashboard"
             render_perf_dashboard.write_dashboard(
                 records_jsonl=jsonl,
-                output_dir=anneal_out,
+                output_dir=dash_out,
                 budgets_path=budgets,
             )
 
             self.assertEqual(
                 root_index.read_text(encoding="utf-8"),
-                "<html>Criterion Index</html>\n",
+                "<html>Sibling Index</html>\n",
             )
             self.assertEqual(
                 root_data.read_text(encoding="utf-8"),
-                "window.BENCHMARK_DATA = {};\n",
+                "window.SIBLING_DATA = {};\n",
             )
-            self.assertTrue((anneal_out / "index.html").is_file())
-            self.assertTrue((anneal_out / "data.json").is_file())
-            data = json.loads((anneal_out / "data.json").read_text(encoding="utf-8"))
+            self.assertTrue((dash_out / "index.html").is_file())
+            self.assertTrue((dash_out / "data.json").is_file())
+            data = json.loads((dash_out / "data.json").read_text(encoding="utf-8"))
             self.assertEqual(data["schema"], render_perf_dashboard.DASHBOARD_SCHEMA)
 
     def test_phase0_metrics_and_t_proof_regression_metadata(self):

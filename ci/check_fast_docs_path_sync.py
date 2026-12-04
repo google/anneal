@@ -380,15 +380,13 @@ def check_docs_links(repo_root: Path) -> list[str]:
 # Exempted from automated post-split `anneal/` path checks:
 # - docs/codex-review.md: intentionally contrasts pre-split monorepo and
 #   standalone repository layouts for automated path classification.
-# - docs/contributing/perf-tracking.md and
-#   docs/contributing/testing-architecture.md: live contributor architecture
-#   specs with extensive pre-split references deferred to dedicated PRs.
+# - docs/contributing/testing-architecture.md: live contributor architecture
+#   spec with extensive pre-split references deferred to dedicated PRs.
 # - docs/review-policy-design.md & docs/two-phase-bug-management.md: policy and
 #   bug-workflow documents with remaining legacy references deferred to focused
 #   follow-up PRs.
 _STALE_PATH_SKIP_DOCS = frozenset({
     "docs/codex-review.md",
-    "docs/contributing/perf-tracking.md",
     "docs/contributing/testing-architecture.md",
     "docs/review-policy-design.md",
     "docs/two-phase-bug-management.md",

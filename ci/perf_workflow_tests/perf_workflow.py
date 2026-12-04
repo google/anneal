@@ -252,6 +252,8 @@ class PerfWorkflowStaticCases:
         self.assertEqual(collect_job["timeout-minutes"], "45")
 
         c_steps = collect_job["steps"]
+        c_ids = [s.get("id") for s in c_steps]
+        col_idx = c_ids.index("collect")
         sandbox = next(s for s in c_steps if s.get("id") == "sandbox")
         self.assertIn("bubblewrap", sandbox["run"])
         self.assertIn("/etc/apparmor.d/bwrap", sandbox["run"])
@@ -265,11 +267,24 @@ class PerfWorkflowStaticCases:
             r"^DeterminateSystems/determinate-nix-action@[0-9a-f]{40}$",
         )
         collect = next(s for s in c_steps if s.get("id") == "collect")
+        fetch_targets = next(
+            s for s in c_steps if s.get("id") == "fetch-targets"
+        )
+        self.assertLess(
+            c_ids.index("unpack"), c_ids.index("fetch-targets")
+        )
+        self.assertLess(c_ids.index("fetch-targets"), col_idx)
+        self.assertIn("fetch_zerocopy_dogfood.py", fetch_targets["run"])
+        self.assertIn("ci/pins/zerocopy-dogfood.json", fetch_targets["run"])
         self.assertIn("perf_tracking.py collect", collect["run"])
+        self.assertIn("--target-crate", collect["run"])
+        self.assertIn("--git-repo", collect["run"])
         self.assertIn("perf_tracking.py validate", collect["run"])
         self.assertNotIn("check-budgets", collect["run"])
 
         prepare = next(s for s in c_steps if s.get("id") == "prepare-publish")
+        self.assertIn("check_perf_zone2_clean.py", prepare["run"])
+        self.assertIn("--repo-url", prepare["run"])
         self.assertEqual(
             prepare["env"]["HISTORY_PATH"],
             "${{ runner.temp }}/anneal-perf-records.jsonl",
@@ -633,22 +648,23 @@ class PerfWorkflowPublishExecutionCases:
 
             inspect = fx.clone_repo(bare, "inspect", branch="benchmark-data")
             self.assertTrue((inspect / "anneal/records.jsonl").is_file())
-            self.assertTrue((inspect / "dashboard/anneal/index.html").is_file())
-            self.assertTrue((inspect / "dashboard/anneal/data.json").is_file())
+            self.assertTrue((inspect / "dashboard/index.html").is_file())
+            self.assertTrue((inspect / "dashboard/data.json").is_file())
 
-            # 2. Pre-existing sibling Criterion files survive publishes.
-            (inspect / "dashboard/index.html").write_text(
-                "<html>Criterion</html>\n", encoding="utf-8"
+            # 2. Pre-existing sibling branch files survive publishes.
+            (inspect / "external").mkdir(parents=True, exist_ok=True)
+            (inspect / "external/index.html").write_text(
+                "<html>Sibling</html>\n", encoding="utf-8"
             )
-            (inspect / "dashboard/data.js").write_text(
-                "window.BENCHMARK_DATA = {};\n", encoding="utf-8"
+            (inspect / "external/data.js").write_text(
+                "window.SIBLING_DATA = {};\n", encoding="utf-8"
             )
             fx.git(inspect, "config", "user.name", "Test")
             fx.git(inspect, "config", "user.email", "t@example.com")
             fx.commit_all(
                 inspect,
-                "Add root dashboard",
-                paths=("dashboard/index.html", "dashboard/data.js"),
+                "Add sibling files",
+                paths=("external/index.html", "external/data.js"),
             )
             fx.git(inspect, "push", "-q", "origin", "benchmark-data")
 
@@ -658,19 +674,19 @@ class PerfWorkflowPublishExecutionCases:
             )
             self.assertEqual(res_dup.returncode, 0, res_dup.stdout + res_dup.stderr)
 
-            # 4. Disjoint concurrent Criterion CAS retry succeeds on attempt 2.
+            # 4. Disjoint sibling push CAS retry succeeds on attempt 2.
             concurrent_work = fx.clone_repo(
                 bare, "concurrent_work", branch="benchmark-data"
             )
             fx.git(concurrent_work, "config", "user.name", "Other")
             fx.git(concurrent_work, "config", "user.email", "o@example.com")
-            (concurrent_work / "dashboard/index.html").write_text(
-                "<html>Criterion v2</html>\n", encoding="utf-8"
+            (concurrent_work / "external/index.html").write_text(
+                "<html>Sibling v2</html>\n", encoding="utf-8"
             )
             concurrent_sha = fx.commit_all(
                 concurrent_work,
-                "Concurrent Criterion push",
-                paths=("dashboard/index.html",),
+                "Concurrent sibling push",
+                paths=("external/index.html",),
             )
             fx.git(
                 bare,
@@ -701,12 +717,12 @@ class PerfWorkflowPublishExecutionCases:
             fx.git(inspect, "fetch", "--quiet", "origin", "benchmark-data")
             fx.git(inspect, "checkout", "--quiet", "FETCH_HEAD")
             self.assertEqual(
-                (inspect / "dashboard/index.html").read_text(encoding="utf-8"),
-                "<html>Criterion v2</html>\n",
+                (inspect / "external/index.html").read_text(encoding="utf-8"),
+                "<html>Sibling v2</html>\n",
             )
             self.assertEqual(
-                (inspect / "dashboard/data.js").read_text(encoding="utf-8"),
-                "window.BENCHMARK_DATA = {};\n",
+                (inspect / "external/data.js").read_text(encoding="utf-8"),
+                "window.SIBLING_DATA = {};\n",
             )
             final_records = perf_tracking.load_records_jsonl(
                 inspect / "anneal/records.jsonl"
@@ -784,7 +800,7 @@ class PerfWorkflowPublishExecutionCases:
             # 2. Archive containing a symlink fails closed before extraction.
             sym_arc = root / "sym.tar.gz"
             with tarfile.open(sym_arc, "w:gz") as tf:
-                info = tarfile.TarInfo("dashboard/anneal/escape")
+                info = tarfile.TarInfo("dashboard/escape")
                 info.type = tarfile.SYMTYPE
                 info.linkname = "/etc/passwd"
                 tf.addfile(info)
@@ -890,7 +906,7 @@ class PerfWorkflowPublishExecutionCases:
             (landed_work / "anneal/records.jsonl").write_bytes(
                 (root / "unpacked/anneal/records.jsonl").read_bytes()
             )
-            for src in (root / "unpacked/dashboard/anneal").rglob("*"):
+            for src in (root / "unpacked/dashboard").rglob("*"):
                 if src.is_file():
                     dst = landed_work / src.relative_to(root / "unpacked")
                     dst.parent.mkdir(parents=True, exist_ok=True)
@@ -898,7 +914,7 @@ class PerfWorkflowPublishExecutionCases:
             landed_sha = fx.commit_all(
                 landed_work,
                 "Record Anneal performance telemetry",
-                paths=("anneal/records.jsonl", "dashboard/anneal"),
+                paths=("anneal/records.jsonl", "dashboard"),
             )
             fx.git(
                 bare,
@@ -973,7 +989,7 @@ class PerfWorkflowPublishExecutionCases:
 
             inspect = fx.clone_repo(bare, "inspect", branch="benchmark-data")
             dash_data = json.loads(
-                (inspect / "dashboard/anneal/data.json").read_text(encoding="utf-8")
+                (inspect / "dashboard/data.json").read_text(encoding="utf-8")
             )
             self.assertEqual(len(dash_data["commits"]), 1)
             self.assertTrue(
@@ -1100,3 +1116,24 @@ class PerfWorkflowPublishExecutionCases:
             self.assertNotEqual(chk_bad.returncode, 0)
             self.assertIn("BUDGET VIOLATION", chk_bad.stderr)
             self.assertIn("zerocopy_proofs.suite.t_proof_ms_per_fn", chk_bad.stderr)
+
+    def test_prepare_publish_fails_closed_on_zone2_leak_in_stage(self):
+        with WorkflowRepoFixture(prefix="anneal-perf-z2leak-") as fx:
+            root = fx.root
+            bare = fx.init_repo("remote.git", bare=True)
+            summary = root / "summary.md"
+            stage_arc = root / "stage.tar.gz"
+            rec = _make_record(1, 1000, subject="Good subject")
+            # Leak an internal URL inside `environment.cpu_model` (Lane 1).
+            rec["environment"]["cpu_model"] = "Host at http://" + "go/" + "internal-fleet"
+            res, _ = self._run_prepare(
+                fx=fx,
+                bare_repo=bare,
+                record=rec,
+                tmp_root=root,
+                summary_path=summary,
+                stage_archive=stage_arc,
+            )
+            self.assertEqual(res.returncode, 3, res.stdout + res.stderr)
+            self.assertFalse(stage_arc.exists())
+            self.assertIn("ZONE-2 SANITIZER VIOLATION", res.stderr)

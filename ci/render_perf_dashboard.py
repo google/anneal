@@ -26,7 +26,7 @@ import anneal_ci_lib
 import perf_tracking
 
 DASHBOARD_SCHEMA = "anneal-perf-dashboard/v1"
-DEFAULT_REPO_URL = "https://github.com/google/zerocopy"
+DEFAULT_REPO_URL = "https://github.com/google/anneal"
 REPO_URL_RE = re.compile(
     r"^https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"
 )
@@ -1165,7 +1165,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--output-dir",
         type=Path,
-        default=Path("dashboard/anneal"),
+        default=Path("dashboard"),
     )
     parser.add_argument(
         "--budgets",

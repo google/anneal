@@ -1,0 +1,17 @@
+# Copyright 2026 The Fuchsia Authors
+#
+# Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+# <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+# license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+# This file may not be copied, modified, or distributed except according to
+# those terms.
+
+# Salted SHA-256 registry of atomic lowercase tokens (`[a-z]{4,}`).
+# Each digest hashes `"{salt}:{token}"`. NOTE: Because the salt in this file
+# is public and short tokens are dictionary-searchable, an in-tree digest list
+# provides obfuscation only, NOT confidentiality. Do not commit sensitive or
+# confidential terms here; supply them out of tree via `--hashed-denylist` or
+# `--extra-denylist-file` (for example from a private config or CI secret).
+schema = "anneal-zone2-hashed-tokens/v1"
+salt = "anneal-zone2-v1-salt"
+sha256_tokens = []

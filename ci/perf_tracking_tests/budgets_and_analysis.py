@@ -158,6 +158,36 @@ class AppendBudgetsAndAnalysisCases:
             [a["kind"] for a in rep_new_sku["latest_anomalies"]],
         )
 
+        # 4. Interleaved CPU SKUs retain non-contiguous same-SKU KPI baselines
+        # and confirm 2-observation non-severe step shifts via `prev_z_by_cpu`.
+        alt_recs = []
+        for idx in range(1, 15):
+            cpu = "AMD EPYC 7763 64-Core Processor" if idx % 2 else "Intel Xeon 8370C"
+            val = 1000.0 if cpu.startswith("AMD") else 2000.0
+            if cpu.startswith("Intel") and idx in (12, 14):
+                val = 2240.0
+            alt_recs.append(
+                _make_record(
+                    sha_idx=200 + idx,
+                    unix_ts=3000 + idx,
+                    cpu_model=cpu,
+                    metrics={"verify.scalar.warm_disk_total_ms": val},
+                )
+            )
+        rep_alt = perf_tracking.analyze_history(alt_recs)
+        self.assertAlmostEqual(
+            rep_alt["category_geomean_vs_baseline"]["verify"], 1.12, places=3
+        )
+        first_shift_kinds = [
+            a["kind"] for a in rep_alt["anomalies"] if a["commit_index"] == 11
+        ]
+        self.assertIn("candidate_spike", first_shift_kinds)
+        self.assertNotIn("confirmed_regression", first_shift_kinds)
+        self.assertIn(
+            "confirmed_regression",
+            [a["kind"] for a in rep_alt["latest_anomalies"]],
+        )
+
     def test_med_zero_floor_handles_zero_and_positive_jumps(self):
         zero_recs = [
             _make_record(

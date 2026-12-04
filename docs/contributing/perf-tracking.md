@@ -9,11 +9,11 @@ those terms. -->
 # Anneal Performance Tracking and Benchmark Dashboard Architecture
 
 > **Scope in This Tree:** This document specifies Anneal's continuous
-> performance tracking, budget enforcement, static dashboard, and fork-safe CI
-> architecture. This tree implements the complete pipeline across
-> `anneal/ci/perf_tracking.py`, `anneal/ci/perf_budgets.json`,
-> `anneal/ci/render_perf_dashboard.py`, `.github/workflows/anneal-perf.yml`,
-> and their unit test suites.
+> performance tracking, budget enforcement, Zone-2 public sanitization, static
+> dashboard, and fork-safe CI architecture. This tree implements the complete
+> pipeline across `ci/perf_tracking.py`, `ci/perf_budgets.json`,
+> `ci/render_perf_dashboard.py`, `ci/check_perf_zone2_clean.py`,
+> `.github/workflows/anneal-perf.yml`, and their unit test suites.
 
 ## 1. Purpose, Scope, Guarantees, and Non-Goals
 
@@ -21,8 +21,9 @@ Anneal's verification pipeline spans Rust MIR extraction
 (`anneal-rustc-capture`), staged Lean 4 elaboration and prebuilt `.olean`
 caching (`cargo-anneal`), trust-boundary and proof-kernel auditing
 (`anneal-audit`, `TrustedBoundary.lean`, `SpecPreflight.lean`, and external
-NDJSON proof checkers), bundled proof libraries (`anneal/theory/`), and
-verbatim production crate proofs (`zerocopy/proofs/`). Performance regressions
+NDJSON proof checkers), bundled proof libraries (`theory/`), and pinned
+external production crate proofs (such as `zerocopy/proofs/`, fetched via
+`ci/pins/zerocopy-dogfood.json`). Performance regressions
 in this stack manifest across multiple resource dimensions: end-to-end CLI
 latency, cold single-threaded `lean -j1` elaboration cliffs, subprocess peak
 resident memory (`ru_maxrss`) approaching CI runner OOM limits, `.olean` /
@@ -41,9 +42,12 @@ enforcement, and interactive static dashboard pipeline.
    repository checkout and no Python/Nix/Cargo/`sudo`) holds `contents: write`
    to append telemetry to the orphan `benchmark-data` branch.
 2. **Zero-TCB and Magnet-File Isolation:** All benchmark collection, schema
-   validation, regression evaluation, and dashboard generation live outside
-   `anneal/trusted/` under `anneal/ci/`, introducing zero production Cargo
-   dependencies and zero trust-boundary surface expansion.
+   validation, Zone-2 sanitization, regression evaluation, and dashboard
+   generation live outside `trusted/` under `ci/`, introducing zero production
+   Cargo dependencies and zero trust-boundary surface expansion. Collection uses
+   explicit `--anneal-root`, `--git-repo`, and repeatable
+   `--target-crate <name>=<dir>` inputs with zero silent fallback to ambient
+   `../zerocopy` directories.
 3. **Dual Wall-Clock and Zero-Variance Structural Telemetry:** Every collection
    run pairs noisy wall-clock measurements (`ms`) with zero-variance (`CV = 0%`)
    structural proxies—3-part `.olean` / `.olean.server` / `.olean.private` byte
@@ -59,9 +63,11 @@ enforcement, and interactive static dashboard pipeline.
 5. **Zero-SaaS, Zero-CDN Self-Contained Dashboard:** Historical records reside
    as canonical append-only JSON Lines (`anneal/records.jsonl`) on
    `benchmark-data` alongside a generated, zero-CDN static HTML/JS/CSS bundle
-   under `dashboard/anneal/` (published automatically to
-   `https://google.github.io/anneal/bench/anneal/` by
-   `.github/workflows/docs.yml`).
+   under `dashboard/` (copied by `.github/workflows/docs.yml` into
+   `target/pages/bench/` and served at `https://anneal.rs/bench` with zero
+   public landing-page links). Every staged artifact passes the fail-closed
+   two-lane Zone-2 sanitizer (`ci/check_perf_zone2_clean.py`) prior to
+   publication.
 
 ### 1.2 Explicit Non-Goals
 
@@ -90,9 +96,9 @@ enforcement, and interactive static dashboard pipeline.
   │ - Per-child ru_maxrss OOM ceilings     │       │ concurrency: anneal-perf-tracking                 │
   │ - Zero writes to benchmark-data        │       ├───────────────────────────────────────────────────┤
   └────────────────────────────────────────┘       │ Job 1: collect (permissions: { contents: read })  │
-                                                   │ 1. Guard main ref + --first-parent + align SHA    │
-                                                   │ 2. Collect, validate, render & pack stage tarball │
-                                                   │ 3. Upload artifact + check-budgets (continue)     │
+                                                   │ 1. Guard main ref + --first-parent + fetch pin    │
+                                                   │ 2. Collect (--target-crate), validate, render     │
+                                                   │ 3. Run Zone-2 sanitizer, pack stage & check-budg. │
                                                    └────────────────────────┬──────────────────────────┘
                                                                             │ immutable artifact ID +
                                                                             │ SHA-256 + budget_outcome
@@ -108,9 +114,8 @@ enforcement, and interactive static dashboard pipeline.
                                                                             ▼
                                                    ┌───────────────────────────────────────────────────┐
                                                    │ Orphan Branch: refs/heads/benchmark-data          │
-                                                   │ ├── dashboard/{index.html,data.js} (kept)         │
                                                    │ ├── anneal/records.jsonl   (canonical log)        │
-                                                   │ └── dashboard/anneal/                             │
+                                                   │ └── dashboard/                                    │
                                                    │     ├── index.html (zero-CDN SPA + inline)        │
                                                    │     └── data.json  (columnar series + reg)        │
                                                    └────────────────────────┬──────────────────────────┘
@@ -121,27 +126,58 @@ enforcement, and interactive static dashboard pipeline.
                                                                             ▼
                                                    ┌───────────────────────────────────────────────────┐
                                                    │ GitHub Pages (`actions/deploy-pages`)             │
-                                                   │ https://google.github.io/anneal/                  │
-                                                   │   └── bench/anneal/{index.html,data.json}         │
+                                                   │ https://anneal.rs/bench/ (unlinked developer UI)  │
+                                                   │   └── {index.html,data.json}                      │
                                                    └───────────────────────────────────────────────────┘
 ```
 
-### 2.1 Co-Tenancy on `refs/heads/benchmark-data`
+### 2.1 Layout on `refs/heads/benchmark-data`
 
 `.github/workflows/docs.yml` checks out `ref: benchmark-data` into `temp-bench`
-and copies `../temp-bench/dashboard/*` into `target/doc/bench/` prior to
-`actions/upload-pages-artifact`. Because `benchmark-data` already hosts
-`dashboard/index.html` and `dashboard/data.js` at the `dashboard/` root, Anneal
-namespaces all persisted artifacts strictly under two disjoint paths:
+and copies `temp-bench/dashboard/*` into `target/pages/bench/` prior to
+`actions/upload-pages-artifact`. `anneal-perf.yml` stores persisted artifacts
+strictly under two disjoint paths on `refs/heads/benchmark-data`:
 
 - `anneal/records.jsonl`: canonical append-only per-commit telemetry log
   (outside `dashboard/`, so raw historical logs do not bloat the deployed Pages
   artifact);
-- `dashboard/anneal/{index.html,data.json}`: self-contained static dashboard
-  mounted at `/bench/anneal/` on GitHub Pages. `.github/workflows/docs.yml`
-  copies `dashboard/*` into `target/doc/bench/` and triggers on
+- `dashboard/{index.html,data.json}`: self-contained static dashboard mounted
+  at `/bench/` on GitHub Pages (`https://anneal.rs/bench`) with zero navigation
+  links from the public landing page. `.github/workflows/docs.yml` triggers on
   `workflow_run` completions of `CI (Trusted)` and
   `Anneal Performance Tracking` (`main`).
+
+### 2.2 Two-Lane Zone-2 Public Sanitizer (`ci/check_perf_zone2_clean.py`)
+
+Before packing `anneal-perf-stage.tar.gz` or appending `summary.md` to
+`$GITHUB_STEP_SUMMARY`, `prepare-publish` invokes
+`ci/check_perf_zone2_clean.py` configured with `ci/zone2_denylist.toml` and
+`ci/zone2_hashed_tokens.toml` (plus optional out-of-tree overrides via
+`--extra-denylist-file`, `--extra-subject-exemptions-file`, and
+`--hashed-denylist`, where explicit CLI flags always take precedence over
+ambient `ANNEAL_ZONE2_*` environment variables):
+
+- **Lane 1 (Structural Telemetry & Dashboard Assets — Fail-Closed `rc = 3`):**
+  Rejects any present `zone` field whose value is not `"z2-public"`, rejects
+  missing `zone` fields on `zone`-bearing v2/sharded schemas
+  (`anneal-perf-record/v2`, `anneal-perf-manifest/v2`,
+  `anneal-perf-commits/v1`, etc.; legacy v1 records and dashboards omit
+  `zone`), and rejects `USD` cost figures, internal shortlinks/URIs,
+  internal/private domains, duplicate JSON keys, non-regular filesystem
+  entries, extra denylist patterns, and salted SHA-256 hashed tokens in
+  `ci/zone2_hashed_tokens.toml` (which ships with an empty `sha256_tokens`
+  list by default, so standard CI enforces the generic policy rules unless
+  hashed tokens or `--extra-denylist-file` are supplied; because a public salt
+  provides obfuscation only and not confidentiality against dictionary
+  guesses, sensitive terms must be supplied out of tree via
+  `--hashed-denylist` or `--extra-denylist-file`). On any Lane-1
+  finding, the sanitizer deletes the stage directory and exits `3` without
+  echoing raw JSON keys, duplicate keys, raw `zone` values, or matched tokens
+  to CI stderr.
+- **Lane 2 (`commit.subject` Text — Precision Redaction):** Scrubs documented
+  lexical false friends from `commit.subject` before scanning and replaces any
+  remaining match with `[redacted-by-zone2-sanitizer]`, emitting a step warning
+  without halting dashboard publication.
 
 ---
 
@@ -232,7 +268,7 @@ compiles `anneal/records.jsonl` into a dense columnar structure:
 ```json
 {
   "schema": "anneal-perf-dashboard/v1",
-  "repo_url": "https://github.com/google/zerocopy",
+  "repo_url": "https://github.com/google/anneal",
   "generated_at": "2026-11-23T07:00:00Z",
   "profile": "github-ubuntu-24.04-x86_64",
   "commits": [
@@ -288,7 +324,7 @@ compiles `anneal/records.jsonl` into a dense columnar structure:
 | **`theory_elab` (Cold Per-Module `lean -j1`)** | `theory_elab.<mod_slug>.cold_j1_ms` & `theory_elab.summary.{critical_path_ms,total_cpu_ms,slowest_module_ms}` | Compiles bundled `Trusted.*`, `Anneal.*` (`theory/bundle-manifest.json`), and `TrustedBoundary.lean` in topological order under `lean -j1 -t0 -DElab.async=false -Ddebug.skipKernelTC=false` (plus `-DwarningAsError=true` for `Anneal.*`). | Sampled (`CV ~2–6%`) |
 | **`memory_rss` (Isolated Peak RSS)** | `memory_rss.<target>.maxrss_kib` | Captures per-child peak RSS (`KiB`) via fresh-`exec` `/usr/bin/time` wrapper across `cargo-anneal verify`, `TrustedBoundary.lean`, and every cold `lean -j1` module compile, plus `memory_rss.theory_elab.max_module_maxrss_kib`. | Low-noise (`CV < 2%`) |
 | **`artifact_size` (Deterministic Footprints)** | `artifact_size.bundled_olean.{public,private,server,total}_bytes`, `artifact_size.module.<mod_slug>.{olean,olean_server,olean_private}_bytes`, `artifact_size.bin.{cargo_anneal,anneal_rustc_capture,anneal_audit}_bytes`, `artifact_size.archive.omnibus_tar_zst_bytes` | Exact `st_size` byte counts of compiled `.olean` / `.olean.server` / `.olean.private` artifacts, release Rust binaries, and (when built) the packaged `.tar.zst` toolchain archive. | Deterministic (`CV = 0%`) |
-| **`zerocopy_proofs` (First-Customer Suite)** | `zerocopy_proofs.<unit>.{total,capture,proof_audit}_ms`, `zerocopy_proofs.<unit>.audit_<subphase>_ms`, `zerocopy_proofs.<unit>.{verified_functions,proof_lines,spec_lines}_count`, `zerocopy_proofs.suite.{total,capture,proof_audit,t_incr}_ms`, `zerocopy_proofs.suite.{t_batch,t_proof}_ms_per_fn`, `zerocopy_proofs.suite.audit_<subphase>_ms`, `zerocopy_proofs.suite.{verified_units,verified_functions,proof_lines,spec_lines}_count`; schema- and helper-supported (not yet populated by CI `collect`): `zerocopy_proofs.{suite,<unit>}.{proof,spec}_to_rust_ratio` | Invokes `cargo-anneal verify` across `zerocopy/proofs/*` with warm/prebuilt `.olean` cache against unmodified `zerocopy/src/`. Records amortized per-function wall time with capture included (`T_batch = sum(unit.total_ms) / verified_functions_count`) and capture excluded (`T_proof = sum(unit.proof_audit_ms) / verified_functions_count`), warm incremental 1-unit time (`T_incr`), per-unit and suite NDJSON comparator sub-timings from `receipt.audit.timingMs`, and non-blank non-comment Lean line counts (`Proof*` authored vs. `Spec*`; suite totals are `informational`). Proof-to-Rust ratio `R = authored_proof_lines / verified_rust_lines` (excluding CI-regenerated byte-for-byte generated proof files via `generated_paths`) and `spec_to_rust_ratio = spec_lines / verified_rust_lines` (marked `informational`, never gated) are supported in schema, dashboard, and helpers (`compute_proof_ratios`, `count_unit_lean_lines`, optional `collect_zerocopy_proofs` arguments) and are not yet populated by CI `collect` because verification receipts do not yet emit per-function Rust line spans. | Sampled (`ms`, `ms/fn`) + Deterministic (`count`, `x`) |
+| **`zerocopy_proofs` (First-Customer Suite)** | `zerocopy_proofs.<unit>.{total,capture,proof_audit}_ms`, `zerocopy_proofs.<unit>.audit_<subphase>_ms`, `zerocopy_proofs.<unit>.{verified_functions,proof_lines,spec_lines}_count`, `zerocopy_proofs.suite.{total,capture,proof_audit,t_incr}_ms`, `zerocopy_proofs.suite.{t_batch,t_proof}_ms_per_fn`, `zerocopy_proofs.suite.audit_<subphase>_ms`, `zerocopy_proofs.suite.{verified_units,verified_functions,proof_lines,spec_lines}_count`; schema- and helper-supported (not yet populated by CI `collect`): `zerocopy_proofs.{suite,<unit>}.{proof,spec}_to_rust_ratio` | Invokes `cargo-anneal verify` across `zerocopy/proofs/*` supplied via explicit `--target-crate zerocopy=<dir>` (fetched from `ci/pins/zerocopy-dogfood.json` via `ci/scripts/fetch_zerocopy_dogfood.py`) with warm/prebuilt `.olean` cache against unmodified `zerocopy/src/`. Records amortized per-function wall time with capture included (`T_batch = sum(unit.total_ms) / verified_functions_count`) and capture excluded (`T_proof = sum(unit.proof_audit_ms) / verified_functions_count`), warm incremental 1-unit time (`T_incr`), per-unit and suite NDJSON comparator sub-timings from `receipt.audit.timingMs`, and non-blank non-comment Lean line counts (`Proof*` authored vs. `Spec*`; suite totals are `informational`). Proof-to-Rust ratio `R = authored_proof_lines / verified_rust_lines` (excluding CI-regenerated byte-for-byte generated proof files via `generated_paths`) and `spec_to_rust_ratio = spec_lines / verified_rust_lines` (marked `informational`, never gated) are supported in schema, dashboard, and helpers (`compute_proof_ratios`, `count_unit_lean_lines`, optional `collect_zerocopy_proofs` arguments) and are not yet populated by CI `collect` because verification receipts do not yet emit per-function Rust line spans. | Sampled (`ms`, `ms/fn`) + Deterministic (`count`, `x`) |
 | **`differential_oracle` (MIR Differential & Mutant Counts)** | `differential_oracle.litmus.{compared,pass_agreed,ub_agreed,conservative_unsupported,kernel_checked_pass,kernel_checked_ub,unsound_missed_fault,value_mismatch,unexpected_conservative,leg_divergence}_count`, `differential_oracle.mutants.killed_pct`, `differential_oracle.red_flags.passed_count`, `differential_oracle.fuzz.{total_cases,bi_fault_equiv,ub_probes_agreed,conservative_over_approx,spurious_lean_ub,admitted_authority_ub,unsound_accept,authority_disagreement,admitted_cases,move_reinit_exercised}_count` | Schema- and renderer-supported (`RENDER_ONLY_CATEGORIES`) for `ci/check_mir_differential.py --perf-record-out` (`anneal-diff run --json --self-check-oracle` plus `anneal-diff fuzz --json` unless `--no-fuzz` is set) across Profile v1 litmus, AST mutants, and deterministic `SplitMix64` fuzzing; not yet collected by `anneal-perf.yml` (`ci-core` `anneal-ws-test` runs `check_mir_differential.py` as a correctness gate without artifact upload). | Deterministic (`CV = 0%`) |
 
 ### 4.2 Linux `exec_mm_put_old` `ru_maxrss` Isolation Rule
@@ -301,7 +337,7 @@ When Python's `subprocess.Popen` spawns a child on Linux via `posix_spawn`
 contaminating every child's `wait4` `ru_maxrss` with the parent's all-time peak
 RSS even after `munmap`.
 
-`anneal/ci/perf_tracking.py` eliminates this contamination by launching timed
+`ci/perf_tracking.py` eliminates this contamination by launching timed
 subprocesses on Linux through
 `/usr/bin/time -f "__ANNEAL_TIME_MAXRSS_KIB__=%M" -o <tmpfile> -- <cmd...>`
 (falling back to isolated `fork+exec` + `wait4` only when `/usr/bin/time` is
@@ -317,7 +353,7 @@ accurate memory telemetry down to small verifier tools.
 ### 5.1 Tier A — Deterministic and Catastrophic Budget Gate
 
 `perf_tracking.py check-budgets` evaluates a single run record against
-`anneal/ci/perf_budgets.json` (suitable for both `pull_request` validation and
+`ci/perf_budgets.json` (suitable for both `pull_request` validation and
 `main` runs):
 
 - **Hard Upper Ceilings (`max_value`):**
@@ -347,10 +383,13 @@ accurate memory telemetry down to small verifier tools.
 ### 5.2 Tier B — Rolling `Median / MAD` Continuous Time-Series Detector
 
 Over historical `anneal/records.jsonl` commits matching the same
-`environment.profile`, `perf_tracking.py analyze` evaluates each
-`lower_is_better` metric $x_t$ against its trailing baseline window
-$W_t = (x_{t-W}, \dots, x_{t-1})$ (default $W = 25$ non-null commits, minimum
-`5` commits). When a metric is governed by a Tier A
+`environment.profile`, `perf_tracking.py analyze` partitions each
+`lower_is_better` metric non-contiguously by `environment.cpu_model` and
+evaluates observation $x_t$ against its trailing same-SKU baseline window
+$W_t$ of up to $W = 25$ prior non-null observations on the same `cpu_model`
+(minimum `5` same-SKU observations, matching
+`evaluate_budgets_with_diagnostics` so alternating hosted CI runner SKUs do not
+reset baselines). When a metric is governed by a Tier A
 `max_regression_vs_trailing_median` rule whose minimum history and
 `min_count_metric` preconditions are met for that commit, the Tier A
 trailing-median rule supersedes Tier B MAD detection for that commit (so
@@ -371,18 +410,19 @@ remains active:
      $$\hat{\sigma}_t = \max\!\Bigl(1.4826 \cdot \text{median}_{y \in W_t}\lvert y - m_t\rvert,\; 0.015 \cdot m_t\Bigr)$$
    - Compute robust z-score $z_t = (x_t - m_t) / \hat{\sigma}_t$ and relative
      delta $\Delta_t = (x_t - m_t) / m_t$.
-   - Classify commit $t$:
+   - Classify commit $t$ (tracking the previous z-score $z_{\text{prev,SKU}}$
+     per `cpu_model` across interleaved runner hardware):
      - **`confirmed_regression` (High confidence):**
-       $(z_t > 3.5 \land z_{t-1} > 3.5 \land \Delta_t > 0.08)$ (sustained
-       2-commit step shift) **or** $(z_t > 6.0 \land \Delta_t > 0.20)$ when
-       `hw_changed == false`.
+       $(z_t > 3.5 \land z_{\text{prev,SKU}} > 3.5 \land \Delta_t > 0.08)$
+       (sustained 2-observation step shift on the same CPU SKU) **or**
+       $(z_t > 6.0 \land \Delta_t > 0.20)$.
      - **`candidate_spike` (Informational):** $z_t > 4.0 \land \Delta_t > 0.10$
-       on a single commit (annotated on the dashboard, awaiting next-commit
-       confirmation to suppress transient shared-runner spikes).
+       on a single commit (annotated on the dashboard, awaiting next same-SKU
+       observation to confirm and suppress transient shared-runner spikes).
      - **`hardware_shift` (Contextual):**
        `commits[t].cpu_model != commits[t-1].cpu_model` (annotated with a
        vertical dashed marker on time-series charts so hypervisor CPU SKU
-       changes are never misread as code regressions).
+       changes remain visible without resetting same-SKU lookback baselines).
 3. **Inversion-Symmetric Suite Summaries:**
    For any category or comparison commit pair $(A, B)$, multi-metric headline
    ratios use the **unfiltered geometric mean of ratios**:
@@ -394,10 +434,10 @@ remains active:
 
 ## 6. Self-Contained Interactive Dashboard and Fork-Safe Workflow
 
-### 6.1 Static Dashboard Architecture (`anneal/ci/render_perf_dashboard.py`)
+### 6.1 Static Dashboard Architecture (`ci/render_perf_dashboard.py`)
 
-`render_perf_dashboard.py` emits `dashboard/anneal/data.json` and
-`dashboard/anneal/index.html` using pure Python 3.10+ standard-library code with
+`render_perf_dashboard.py` emits `dashboard/data.json` and
+`dashboard/index.html` using pure Python 3.10+ standard-library code with
 zero npm build steps and zero external runtime URLs:
 
 1. **HTML5 `<script>` Breakout Neutralization:** When embedding `data.json`
@@ -430,7 +470,8 @@ zero npm build steps and zero external runtime URLs:
      `Median ± 2σ_MAD` band, horizontal `budget_max` threshold line, automatic
      **Group Sibling Overlay** toggle, vertical markers for
      `confirmed_regression` and `hw_changed` transitions, hover crosshair
-     tooltip, and click-through to `https://github.com/google/zerocopy/commit/<sha>`.
+     tooltip, and click-through to
+     `https://github.com/google/anneal/commit/<sha>`.
 
 ### 6.2 Fork-Safe GitHub Actions Workflow (`.github/workflows/anneal-perf.yml`)
 
@@ -447,12 +488,18 @@ zero npm build steps and zero external runtime URLs:
   1. `collect` runs with `permissions: { contents: read }`, checks out
      `ref: refs/heads/main` (`fetch-depth: 0`, `persist-credentials: false`),
      installs Nix with `github-token: ''` so no token is written to
-     `/etc/nix/nix.conf`, builds/collects metrics, prepares the updated
-     `anneal/records.jsonl` and `dashboard/anneal/` into a gzipped tarball
-     (`anneal-perf-stage.tar.gz`) with its SHA-256 digest and base git object
-     IDs, uploads it via `./.github/actions/upload-file-artifact`, and evaluates
-     `perf_tracking.py check-budgets` (`continue-on-error: true`) so its outcome
-     is carried to the publish job.
+     `/etc/nix/nix.conf`, builds release binaries and the omnibus archive,
+     fetches the SHA-256-verified pinned `zerocopy` checkout from
+     `ci/pins/zerocopy-dogfood.json` via
+     `ci/scripts/fetch_zerocopy_dogfood.py`, collects metrics with explicit
+     `--anneal-root`, `--git-repo`, and `--target-crate zerocopy=<dir>` flags,
+     renders `dashboard/`, runs the fail-closed Zone-2 sanitizer
+     (`ci/check_perf_zone2_clean.py`) on staged `anneal/records.jsonl`,
+     `dashboard/`, and `summary.md`, packs the sanitized stage into a gzipped
+     tarball (`anneal-perf-stage.tar.gz`) with its SHA-256 digest and base git
+     object IDs, uploads it via `./.github/actions/upload-file-artifact`, and
+     evaluates `perf_tracking.py check-budgets` (`continue-on-error: true`) so
+     its outcome is carried to the publish job.
   2. `collect-and-publish` (`needs: collect`, named
      `Collect and publish performance telemetry` for
      `.github/workflows/docs.yml`) runs on a fresh runner with
@@ -470,30 +517,33 @@ zero npm build steps and zero external runtime URLs:
   both `HEAD` and `github.sha` appear in `refs/remotes/origin/main`'s
   `--first-parent` history, aligns local `main` to `github.sha`, and checks
   `trusted/root-manifest.sha256` plus symlink/override guards before building
-  or invoking Anneal binaries. After `perf_tracking.py collect` and
-  `perf_tracking.py validate` succeed, `prepare-publish` renders
-  `dashboard/anneal/`, writes the Markdown summary to `$GITHUB_STEP_SUMMARY`
-  (with `GITHUB_ENV`, `GITHUB_PATH`, and `GITHUB_OUTPUT` unset for the Python
-  subprocesses), and copies the updated `records.jsonl` to `HISTORY_PATH`
-  inside `$RUNNER_TEMP`; `Check performance budgets` (`continue-on-error: true`)
-  then evaluates `perf_tracking.py check-budgets --history "$HISTORY_PATH"`. In
+  or invoking Anneal binaries. `Fetch pinned target crates` retrieves the
+  SHA-256-verified `zerocopy` checkout declared in
+  `ci/pins/zerocopy-dogfood.json` via `ci/scripts/fetch_zerocopy_dogfood.py`
+  and passes it explicitly to `perf_tracking.py collect` via
+  `--anneal-root`, `--git-repo`, and `--target-crate zerocopy=<dir>` (target
+  resolution rejects symlinks and fails closed with `TargetCrateMissingError`
+  with zero ambient `../zerocopy` fallback). After `perf_tracking.py collect`
+  and `perf_tracking.py validate` succeed, `prepare-publish` renders
+  `dashboard/`, runs `ci/check_perf_zone2_clean.py` (`--policy`
+  `ci/zone2_denylist.toml`, `--hashed-denylist` `ci/zone2_hashed_tokens.toml`,
+  fail-closed `rc = 3`) over the staged `anneal/records.jsonl` and `dashboard/`
+  outputs before packing `anneal-perf-stage.tar.gz`, sanitizes the generated
+  Markdown summary in a staging directory before appending it to
+  `$GITHUB_STEP_SUMMARY` (with `GITHUB_ENV`, `GITHUB_PATH`, and `GITHUB_OUTPUT`
+  unset for the Python subprocesses), and copies the sanitized `records.jsonl`
+  to `HISTORY_PATH` inside `$RUNNER_TEMP`; `Check performance budgets`
+  (`continue-on-error: true`) then evaluates
+  `perf_tracking.py check-budgets --history "$HISTORY_PATH"`. In
   `collect-and-publish`, `Publish telemetry and dashboard` runs first—using
   `/usr/bin/env -i` allowlisted `/usr/bin/git` calls with `GIT_CONFIG_VALUE_0`
   scoped strictly to `git push`, treating already-landed payloads as idempotent
   on retry, retrying disjoint sibling `benchmark-data` updates up to 5 times,
-  and failing closed if `anneal/records.jsonl` or `dashboard/anneal` diverged
-  concurrently—so budget breaches remain visible in red on `dashboard/anneal/`.
+  and failing closed if `anneal/records.jsonl` or `dashboard` diverged
+  concurrently—so budget breaches remain visible in red on `dashboard/`.
   A final `Enforce performance budgets` step (with no `GH_TOKEN`) then checks
   `needs.collect.outputs.budget_outcome` and fails CI if any Tier A
-  ceiling/floor or trailing-median regression gate was violated. Because
-  standalone `google/anneal` does not check in `zerocopy/proofs/`, the
-  `Collect and validate performance metrics` step currently aborts on the
-  missing `zerocopy/proofs/` directory in standalone `anneal-perf.yml` runs
-  (before `Prepare telemetry and dashboard`, `Publish telemetry and dashboard`,
-  and `Check performance budgets` run); Tier A ceilings and the `T_proof`
-  trailing-median gate execute once the workflow runs against a checkout
-  containing `zerocopy/proofs/` (or is pointed at one via `--repo-root` /
-  `--categories`).
+  ceiling/floor or trailing-median regression gate was violated.
 - **GitHub Pages Redeployment (`.github/workflows/docs.yml`):** `docs.yml`
   listens on `workflow_run` (`completed`, `branches: [main]`) for
   `Anneal Performance Tracking` in addition to `CI (Trusted)`. When triggered
@@ -504,5 +554,6 @@ zero npm build steps and zero external runtime URLs:
   `Enforce performance budgets` step failed), confirms `ci-core-trusted.yml`
   succeeded on `push` for the same commit, and verifies that commit still
   matches `refs/heads/main` before building the site and copying
-  `benchmark-data/dashboard/*` read-only (`persist-credentials: false`) to
-  GitHub Pages.
+  `temp-bench/dashboard/*` read-only (`persist-credentials: false`) to
+  `target/pages/bench/` (published at `https://anneal.rs/bench` with zero
+  public landing-page links).

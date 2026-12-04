@@ -37,7 +37,8 @@ class MockCollectionCases:
             )
             record = perf_tracking.collect_record(
                 anneal_root=paths["anneal"],
-                repo_root=paths["repo"],
+                git_repo=paths["repo"],
+                target_crates={"zerocopy": paths["repo"] / "zerocopy"},
                 profile="linux-x86_64",
                 categories=set(perf_tracking.COLLECTABLE_CATEGORIES),
                 modules=None,
@@ -197,7 +198,7 @@ class MockCollectionCases:
                 "time_bin": paths["time_bin"],
             }
             metrics, rss_methods = perf_tracking.collect_zerocopy_proofs(
-                repo_root=paths["repo"],
+                target_crate_root=paths["repo"] / "zerocopy",
                 tools=tools,
                 timeout=30,
                 time_bin=paths["time_bin"],
@@ -218,7 +219,7 @@ class MockCollectionCases:
             )
             with self.assertRaisesRegex(RuntimeError, "scope mismatch"):
                 perf_tracking.collect_zerocopy_proofs(
-                    repo_root=paths["repo"],
+                    target_crate_root=paths["repo"] / "zerocopy",
                     tools=tools,
                     timeout=30,
                     time_bin=paths["time_bin"],
@@ -244,7 +245,7 @@ class MockCollectionCases:
             )
             with self.assertRaisesRegex(RuntimeError, "scope mismatch"):
                 perf_tracking.collect_zerocopy_proofs(
-                    repo_root=paths["repo"],
+                    target_crate_root=paths["repo"] / "zerocopy",
                     tools=tools,
                     timeout=30,
                     time_bin=paths["time_bin"],
@@ -258,7 +259,7 @@ class MockCollectionCases:
             )
             with self.assertRaisesRegex(RuntimeError, "audit\\.specification"):
                 perf_tracking.collect_zerocopy_proofs(
-                    repo_root=paths["repo"],
+                    target_crate_root=paths["repo"] / "zerocopy",
                     tools=tools,
                     timeout=30,
                     time_bin=paths["time_bin"],
@@ -276,7 +277,7 @@ class MockCollectionCases:
                 RuntimeError, "unexpected configuration keys=\\['stdlib_crate'\\]"
             ):
                 perf_tracking.collect_zerocopy_proofs(
-                    repo_root=paths["repo"],
+                    target_crate_root=paths["repo"] / "zerocopy",
                     tools=tools,
                     timeout=30,
                     time_bin=paths["time_bin"],
@@ -317,7 +318,7 @@ class MockCollectionCases:
             # (`UnitTheorem`) -> fails closed on Profile v2 mismatch.
             with self.assertRaisesRegex(RuntimeError, "does not match Profile v2"):
                 perf_tracking.collect_zerocopy_proofs(
-                    repo_root=paths["repo"],
+                    target_crate_root=paths["repo"] / "zerocopy",
                     tools=tools,
                     timeout=30,
                     time_bin=paths["time_bin"],
@@ -334,7 +335,7 @@ class MockCollectionCases:
                 RuntimeError, "compilation config inconsistent with 01_demo"
             ):
                 perf_tracking.collect_zerocopy_proofs(
-                    repo_root=paths["repo"],
+                    target_crate_root=paths["repo"] / "zerocopy",
                     tools=tools,
                     timeout=30,
                     time_bin=paths["time_bin"],
@@ -358,7 +359,7 @@ class MockCollectionCases:
                 RuntimeError, "symlink disallowed in proofs"
             ):
                 perf_tracking.collect_zerocopy_proofs(
-                    repo_root=paths["repo"],
+                    target_crate_root=paths["repo"] / "zerocopy",
                     tools=tools,
                     timeout=30,
                     time_bin=paths["time_bin"],
@@ -374,7 +375,7 @@ class MockCollectionCases:
                 RuntimeError, "symlink disallowed in proofs"
             ):
                 perf_tracking.collect_zerocopy_proofs(
-                    repo_root=paths["repo"],
+                    target_crate_root=paths["repo"] / "zerocopy",
                     tools=tools,
                     timeout=30,
                     time_bin=paths["time_bin"],
@@ -445,7 +446,7 @@ class MockCollectionCases:
                 "lean": paths["lean"],
             }
             metrics, _ = perf_tracking.collect_zerocopy_proofs(
-                repo_root=paths["repo"],
+                target_crate_root=paths["repo"] / "zerocopy",
                 tools=tools,
                 timeout=30.0,
                 time_bin=paths["time_bin"],
@@ -479,7 +480,8 @@ class MockCollectionCases:
             }
             record = perf_tracking.collect_record(
                 anneal_root=paths["anneal"],
-                repo_root=paths["repo"],
+                git_repo=paths["repo"],
+                target_crates={"zerocopy": paths["repo"] / "zerocopy"},
                 profile="linux-x86_64",
                 categories={"theory_elab", "memory_rss", "artifact_size"},
                 modules=["Trusted.MirAst"],
@@ -518,8 +520,10 @@ class MockCollectionCases:
                     "collect",
                     "--anneal-root",
                     str(paths["anneal"]),
-                    "--repo-root",
+                    "--git-repo",
                     str(paths["repo"]),
+                    "--target-crate",
+                    f"zerocopy={paths['repo'] / 'zerocopy'}",
                     "--profile",
                     "linux-x86_64",
                     "--cli",
@@ -584,7 +588,10 @@ class MockCollectionCases:
                         with self.assertRaises(perf_tracking.ValidationError):
                             perf_tracking.collect_record(
                                 anneal_root=paths["anneal"],
-                                repo_root=paths["repo"],
+                                git_repo=paths["repo"],
+                                target_crates={
+                                    "zerocopy": paths["repo"] / "zerocopy"
+                                },
                                 profile="linux-x86_64",
                                 categories=bad_set,
                                 modules=None,
@@ -654,3 +661,58 @@ class MockCollectionCases:
         )
         self.assertIn('if (unit === "%")', html)
         self.assertIn('+ "%"', html)
+
+    def test_resolve_target_crate_forbids_ambient_sibling_and_honors_flag(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            paths = self._build_synthetic_repo(Path(tmp))
+            good_zc = paths["repo"] / "zerocopy"
+            # Even with sibling `../zerocopy` beside `anneal_root`, missing
+            # explicit flag and env raises actionable TargetCrateMissingError
+            # pointing to the unpacked `<dst>/zerocopy` subdirectory.
+            with self.assertRaisesRegex(
+                perf_tracking.TargetCrateMissingError,
+                r"fetch_zerocopy_dogfood\.py.*<dst>/zerocopy",
+            ):
+                perf_tracking.resolve_target_crate("zerocopy", {}, env={})
+
+            # Missing `src/lib.rs` / `proofs/` fails closed and beats env.
+            incomplete = Path(tmp) / "incomplete_zc"
+            incomplete.mkdir()
+            with self.assertRaisesRegex(
+                perf_tracking.TargetCrateMissingError,
+                r"missing.*proofs.*<dst>/zerocopy",
+            ):
+                perf_tracking.resolve_target_crate(
+                    "zerocopy",
+                    {"zerocopy": str(incomplete)},
+                    env={"ANNEAL_ZEROCOPY_ROOT": str(good_zc)},
+                )
+
+            # Symlinked target crate directories are rejected fail-closed.
+            sym_zc = Path(tmp) / "sym_zc"
+            sym_zc.symlink_to(good_zc)
+            with self.assertRaisesRegex(
+                perf_tracking.TargetCrateMissingError,
+                "symlink disallowed",
+            ):
+                perf_tracking.resolve_target_crate(
+                    "zerocopy",
+                    {"zerocopy": str(sym_zc)},
+                    env={},
+                )
+
+            # Env fallback applies only when explicit `--target-crate` is empty.
+            resolved_env = perf_tracking.resolve_target_crate(
+                "zerocopy",
+                {},
+                env={"ANNEAL_ZEROCOPY_ROOT": str(good_zc)},
+            )
+            self.assertEqual(resolved_env, good_zc.resolve())
+
+            # Explicit flag succeeds and feeds CLI `collect` cleanly.
+            resolved_flag = perf_tracking.resolve_target_crate(
+                "zerocopy",
+                {"zerocopy": str(good_zc)},
+                env={},
+            )
+            self.assertEqual(resolved_flag, good_zc.resolve())
