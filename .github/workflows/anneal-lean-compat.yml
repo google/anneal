@@ -1,0 +1,135 @@
+# Copyright 2026 The Fuchsia Authors
+#
+# Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+# <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+# license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+# This file may not be copied, modified, or distributed except according to
+# those terms.
+
+# Standalone, non-required multi-Lean compatibility workflow.
+#
+# Verifies `trusted/lean/`, `trusted/audit/*.lean`, and `theory/` against the
+# pinned compatibility Lean toolchain(s) in `ci/lean-compat-toolchains.txt`
+# while keeping `trusted/lean/lean-toolchain` at the canonical release version.
+# Path-filtered on pull requests so non-Lean PRs incur zero runner cost, with
+# read-only cache restore on PRs and cache writes restricted strictly to `main`.
+
+name: Anneal Multi-Lean Compatibility
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+    paths:
+      - 'trusted/lean/**'
+      - 'trusted/audit/*.lean'
+      - 'theory/**'
+      - 'ci/lean-compat-toolchains.txt'
+      - 'ci/check_lean_compat.py'
+      - '.github/workflows/anneal-lean-compat.yml'
+  push:
+    branches:
+      - main
+    paths:
+      - 'trusted/lean/**'
+      - 'trusted/audit/*.lean'
+      - 'theory/**'
+      - 'ci/lean-compat-toolchains.txt'
+      - 'ci/check_lean_compat.py'
+      - '.github/workflows/anneal-lean-compat.yml'
+  schedule:
+    - cron: '37 05 * * *'
+  workflow_dispatch: {}
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  lean-compat:
+    name: Multi-Lean compatibility
+    if: github.event_name == 'pull_request' || github.repository == 'google/anneal'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Restore compatibility Lean toolchain cache
+        id: cache-toolchain
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/lean-compat-cache/toolchains
+          key: lean-compat-tc-v1-${{ hashFiles('ci/lean-compat-toolchains.txt') }}
+
+      - name: Restore compatibility .olean cache
+        id: cache-oleans
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/lean-compat-cache/oleans
+          key: lean-compat-oleans-v1-${{ hashFiles('ci/lean-compat-toolchains.txt') }}-${{ hashFiles('trusted/lean/**/*.lean', 'theory/**/*.lean', 'trusted/audit/*.lean', 'ci/check_lean_compat.py') }}
+          restore-keys: |
+            lean-compat-oleans-v1-${{ hashFiles('ci/lean-compat-toolchains.txt') }}-
+
+      - name: Fetch and verify compatibility Lean toolchains
+        id: fetch-toolchains
+        env:
+          ACTIONS_CACHE_URL: ''
+          ACTIONS_RESULTS_URL: ''
+          ACTIONS_RUNTIME_TOKEN: ''
+          ACTIONS_RUNTIME_URL: ''
+          COMPAT_CACHE_DIR: ${{ runner.temp }}/lean-compat-cache
+        run: |
+          set -euo pipefail
+          if ! command -v zstd >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y zstd
+          fi
+          python3 -I -B ci/check_lean_compat.py \
+            --manifest ci/lean-compat-toolchains.txt \
+            --cache-dir "$COMPAT_CACHE_DIR" \
+            --fetch-only
+
+      - name: Save compatibility Lean toolchain cache (main only)
+        if: >-
+          !cancelled() &&
+          steps.fetch-toolchains.outcome == 'success' &&
+          github.repository == 'google/anneal' &&
+          github.ref == 'refs/heads/main' &&
+          github.event_name != 'pull_request' &&
+          steps.cache-toolchain.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/lean-compat-cache/toolchains
+          key: lean-compat-tc-v1-${{ hashFiles('ci/lean-compat-toolchains.txt') }}
+
+      - name: Compile and check Lean modules on compatibility toolchains
+        env:
+          ACTIONS_CACHE_URL: ''
+          ACTIONS_RESULTS_URL: ''
+          ACTIONS_RUNTIME_TOKEN: ''
+          ACTIONS_RUNTIME_URL: ''
+          COMPAT_CACHE_DIR: ${{ runner.temp }}/lean-compat-cache
+        run: |
+          set -euo pipefail
+          python3 -I -B ci/check_lean_compat.py \
+            --manifest ci/lean-compat-toolchains.txt \
+            --cache-dir "$COMPAT_CACHE_DIR" \
+            --jobs 4
+
+      - name: Save compatibility .olean cache (main only)
+        if: >-
+          github.repository == 'google/anneal' &&
+          github.ref == 'refs/heads/main' &&
+          github.event_name != 'pull_request' &&
+          steps.cache-oleans.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/lean-compat-cache/oleans
+          key: lean-compat-oleans-v1-${{ hashFiles('ci/lean-compat-toolchains.txt') }}-${{ hashFiles('trusted/lean/**/*.lean', 'theory/**/*.lean', 'trusted/audit/*.lean', 'ci/check_lean_compat.py') }}
