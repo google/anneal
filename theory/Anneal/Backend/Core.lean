@@ -12,6 +12,8 @@ public import Anneal.Backend.Core.ValOutcome
 public import Anneal.Backend.Core.OpTag
 public import Anneal.Backend.Core.OpenRulePack
 public import Anneal.Backend.Core.DomSubsume
+public import Anneal.Backend.Core.FreezeOracle
+public import Anneal.Backend.Core.PureLiftBridge
 
 /-!
 # Generalized Checked Translation-Validation Core (`Anneal.Backend.Core`)
@@ -37,4 +39,15 @@ dominator-scoped context subsumption:
   tree certificates (`DomTreeCert`), `StepWp.BoolCertCut` DAG checkers for
   both `CoreNode` and `TreeCert` arenas (`domSubsumeCutCheck`,
   `treeDomSubsumeCutCheck`), and `Hybrid.CertifiedGate` wrappers.
+- `Anneal.Backend.Core.FreezeOracle`: `CoreRefinesProp` WHNF shield,
+  `FreezeId`-tagged demonic oracle semantics (`evalCoreOpWithOracle`,
+  `evalCoreNodeWithOracle`), tag freshening (`freshenCoreArenaFreeze`),
+  single-def commitment, trap-hoisted 2-point `PoisonOr` arena invariant
+  (`AllNodesTrapFree`), 25-rule `coreFreezeRulePack` universal oracle
+  soundness (`verifyCoreFreezeGoal_sound`), and mechanized correlation
+  counterexamples.
+- `Anneal.Backend.Core.PureLiftBridge`: decoupled `Anneal.PureLift` ->
+  `CoreFact` / `CoreCandidateFact` bridge (`CertifiedPureLiftFact`,
+  `HoldsFnSpec` export combinators, `pureLift_contextual_eq_promotion`, and
+  `pureLift_nondet_no_pre_makes_eq`) with zero edits to `Anneal.PureLift`.
 -/
