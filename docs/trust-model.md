@@ -762,6 +762,74 @@ and `#[track_caller]` refused:
   exported symbols bind uniquely and do not interpose symbols called by
   verified code, compiler builtins, C runtime startup, or libc/std.
 
+### Selected-unit external crate and native-library pruning (`--extern`)
+
+Pure-Rust library (`--crate-type=lib`) `--select` and `--instantiate` captures
+may prune unreferenced external crates declared via repeatable
+`--extern NAME=PATH` flags and (when explicitly opted in via
+`--allow-pruned-native-libraries`) unreferenced crate-local `#[link]`
+`ForeignMod` declarations or native libraries declared by pruned `--extern`
+crates, while keeping whole-crate (`--scope=crate`), binary
+(`--crate-type=bin`), `--stdlib-crate`, and non-opt-in captures strictly
+sysroot-only and native-library-free:
+
+- **Artifact staging and admission
+  (`trusted/rustc-capture/src/{identity.rs,lib.rs,capture/}`):**
+  Each `--extern NAME=PATH` requires a non-reserved Rust crate identifier
+  pointing to a regular `.rlib` or `.rmeta` file (proc-macro `.so`/`.dylib`
+  artifacts and non-regular files are refused). Capture reads and SHA-256-hashes
+  the file via a single open file descriptor (`read_regular_file_with_dev_ino`),
+  writes a private `0o444` read-only staged copy inside a `0o700` staging
+  directory passed to `rustc`, verifies the compiler session loaded the staged
+  path/inode, and re-hashes both source and staged copies post-capture. Any
+  pruned external crate whose real metadata crate name
+  spoofs a reserved or sysroot crate name (`std`, `core`, `alloc`,
+  `proc_macro`, `test`, etc.), defines a `tcx.lang_items()` entry, or supplies a
+  custom allocator hook is refused fail-closed (with the `std`
+  `#[alloc_error_handler]` exemption keyed strictly on sysroot-verified crates).
+- **Fail-closed isolation (`SelectedIsolationCheck` & `ctfe.rs`):** Capture
+  enforces that no selected/instantiated body, stubbed signature, enclosing
+  ancestor (`def_ident_span`, attributes, and macro expansion chains),
+  impl/trait header, supertrait, opaque type (`DefKind::OpaqueTy`, failing
+  closed on non-RPIT local opaque types), unnormalized signature/field/item
+  type, instantiated external/sysroot generic ADT field type (e.g.
+  `Peekable`/`Cow` projections), user-provided type annotation, concrete
+  trait/projection/associated-type obligation (resolved via
+  `SelectionContext::poly_select` + `ObligationCtxt` nested-obligation
+  fulfillment across `UserDefined` and `Builtin` obligations, failing closed on
+  unresolved inference variables or `Ambiguous` predicates, and auditing
+  resolved impl associated types, GAT/non-GAT `where` clauses, and inherited
+  `associated_type_defaults`), fixed-point macro-taint/source-span overlap
+  (catching eager and pass-through macros), runtime or CTFE MIR body
+  (`mir_for_ctfe`, `promoted_mir`, `Unsize`/`CoerceUnsized` vtables including
+  `MetadataDropInPlace` destructor glue and auto-trait-only `dyn` targets,
+  structural `Drop`, `Repeat`/`Copy` including closure/coroutine upvars,
+  allocations, and `mentioned_items`), auxiliary reachable local callables
+  (diverging helpers, reified fn pointers/closures, vtable methods, `Drop::drop`
+  bodies, and erased panic-formatting `core::fmt` impls), or fixed-point CTFE
+  evaluation chain references any pruned `--extern` crate or crate-local
+  `ForeignMod`.
+- **Receipt disclosure & Tier A diffing
+  (`ir/serialize.rs`, `verify.rs`, `core/inspect/`):**
+  Declared `--extern` digests are recorded in `configuration.externs`
+  (`name -> sha256`, omitted when empty) and pruned local or dependency native
+  libraries in `configuration.pruned_native_libraries: true` (omitted when
+  false); pruned `--extern` crates providing compiler, panic, or profiler
+  runtimes are refused outright. Until `cargo anneal verify` exposes CLI
+  plumbing to request either capability, `verify.rs` fails closed if capture
+  reports unexpected `externs` or `pruned_native_libraries`. Receipt inspection
+  validates both fields (refusing `externs` and `pruned_native_libraries`
+  alongside `stdlib_crate`), classifies additions and digest changes as Tier A
+  in `cargo-anneal inspect diff`, and `verify.rs` defines the explicit receipt
+  `assumptions` (exact-matched two-way by `core/inspect/schema.rs`) stating
+  that pruned dependency crates and native libraries are unreferenced by
+  verified (non-stub) bodies, signatures, and constant evaluation, that stubbed
+  (`--assume-stub`) implementations may still reference them at runtime, and
+  that these unverified dependencies remain linked into downstream artifacts
+  and may introduce unmodeled load-time or link-time effects (such as
+  `.init_array` constructors or `.globl` symbol definitions) that must be
+  discharged separately.
+
 ## 2. Repository CI boundary enforcement (`anneal-audit`)
 
 [`trusted/audit/`](../trusted/audit) implements the CI gatekeeper

@@ -65,7 +65,7 @@
 //! capturing verbatim `core`.
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 use std::sync::{Mutex, OnceLock};
 
 use rustc_hir::def::DefKind;
@@ -139,14 +139,22 @@ enum EvalKind {
 }
 
 thread_local! {
-    static EVAL_STACK: RefCell<Vec<EvalKind>> = const { RefCell::new(Vec::new()) };
+    static EVAL_STACK: RefCell<Vec<(EvalKind, BodyKey)>> = const { RefCell::new(Vec::new()) };
 }
 
 struct EvalGuard;
 
 impl EvalGuard {
-    fn enter(kind: EvalKind) -> Self {
-        EVAL_STACK.with(|s| s.borrow_mut().push(kind));
+    fn enter(kind: EvalKind, key: BodyKey) -> Self {
+        let parent = EVAL_STACK.with(|s| s.borrow().last().map(|(_, k)| *k));
+        if let Some(parent) = parent
+            && parent != key
+        {
+            with_state(|s| {
+                s.dynamic_edges.entry(parent).or_default().insert(key);
+            });
+        }
+        EVAL_STACK.with(|s| s.borrow_mut().push((kind, key)));
         Self
     }
 }
@@ -159,8 +167,12 @@ impl Drop for EvalGuard {
     }
 }
 
+fn current_eval_key() -> Option<BodyKey> {
+    EVAL_STACK.with(|s| s.borrow().last().map(|(_, k)| *k))
+}
+
 fn in_const_eval() -> bool {
-    EVAL_STACK.with(|s| s.borrow().last() == Some(&EvalKind::Const))
+    EVAL_STACK.with(|s| s.borrow().last().map(|(k, _)| *k) == Some(EvalKind::Const))
 }
 
 fn in_any_ctfe_eval() -> bool {
@@ -221,6 +233,7 @@ struct CtfeBodySummary {
     is_static_initializer: bool,
     violations: Vec<CtfeViolation>,
     callees: Vec<BodyKey>,
+    referenced_crates: BTreeSet<CrateNum>,
 }
 
 #[derive(Default)]
@@ -231,6 +244,8 @@ struct CtfeAuditState {
     selected_const_roots: BTreeSet<BodyKey>,
     dynamic_ctfe_bodies: BTreeSet<BodyKey>,
     body_summaries: BTreeMap<BodyKey, CtfeBodySummary>,
+    dynamic_edges: BTreeMap<BodyKey, BTreeSet<BodyKey>>,
+    dynamic_referenced_crates: BTreeMap<BodyKey, BTreeSet<CrateNum>>,
     hook_violations: BTreeSet<CtfeViolation>,
     selected_violations: BTreeSet<String>,
     local_consts_seeded: bool,
@@ -476,23 +491,57 @@ fn scan_walk<'tcx>(
     for arg in iter {
         if let Some(inner_ty) = arg.as_type() {
             match *inner_ty.kind() {
-                ty::Adt(adt, _) if is_panic_location_item(tcx, adt.did()) => {
-                    summary.violations.push(CtfeViolation::ambient(format!(
-                        "CTFE references to `core::panic::Location` in `{owner_path}` are \
-                         unsupported because caller locations depend on build paths and \
-                         source layout",
-                    )));
+                ty::Adt(adt, _) => {
+                    summary.referenced_crates.insert(adt.did().krate);
+                    if is_panic_location_item(tcx, adt.did()) {
+                        summary.violations.push(CtfeViolation::ambient(format!(
+                            "CTFE references to `core::panic::Location` in `{owner_path}` are \
+                             unsupported because caller locations depend on build paths and \
+                             source layout",
+                        )));
+                    }
                 }
                 ty::FnDef(did, _) => {
+                    summary.referenced_crates.insert(did.krate);
                     check_def_identity(tcx, owner_def, owner_path, did, &mut summary.violations);
                     summary.callees.push(BodyKey::new(did, None));
                 }
-                ty::Closure(did, _) => summary.callees.push(BodyKey::new(did, None)),
+                ty::Closure(did, _)
+                | ty::Coroutine(did, _)
+                | ty::CoroutineClosure(did, _) => {
+                    summary.referenced_crates.insert(did.krate);
+                    summary.callees.push(BodyKey::new(did, None));
+                }
+                ty::CoroutineWitness(did, _) => {
+                    summary.referenced_crates.insert(did.krate);
+                }
+                ty::Alias(alias_ty) => {
+                    summary.referenced_crates.insert(alias_ty.kind.def_id().krate);
+                }
+                ty::Foreign(did) => {
+                    summary.referenced_crates.insert(did.krate);
+                }
+                ty::Dynamic(preds, ..) => {
+                    for pred in preds.iter() {
+                        match pred.skip_binder() {
+                            ty::ExistentialPredicate::Trait(tr) => {
+                                summary.referenced_crates.insert(tr.def_id.krate);
+                            }
+                            ty::ExistentialPredicate::Projection(proj) => {
+                                summary.referenced_crates.insert(proj.def_id.krate);
+                            }
+                            ty::ExistentialPredicate::AutoTrait(did) => {
+                                summary.referenced_crates.insert(did.krate);
+                            }
+                        }
+                    }
+                }
                 _ => {}
             }
         } else if let Some(ct) = arg.as_const()
             && let ty::ConstKind::Unevaluated(uv) = ct.kind()
         {
+            summary.referenced_crates.insert(uv.def.krate);
             summary.callees.push(BodyKey::new(uv.def, None));
         }
     }
@@ -538,6 +587,7 @@ fn scan_alloc_ids<'tcx>(
                 stack.extend(mem.inner().provenance().ptrs().iter().map(|(_, p)| p.alloc_id()));
             }
             GlobalAlloc::Static(did) => {
+                summary.referenced_crates.insert(did.krate);
                 if !allow_static_refs {
                     summary.violations.push(CtfeViolation::static_ref(format!(
                         "CTFE and constant references to static `{}` in `{owner_path}` are \
@@ -559,6 +609,7 @@ fn scan_alloc_ids<'tcx>(
             GlobalAlloc::Function { instance } => {
                 scan_generic_args(tcx, owner_def, owner_path, instance.args, summary);
                 let did = instance.def_id();
+                summary.referenced_crates.insert(did.krate);
                 check_def_identity(tcx, owner_def, owner_path, did, &mut summary.violations);
                 if instance.def.requires_caller_location(tcx)
                     && !is_exempt_core_tracked_helper(tcx, did)
@@ -629,6 +680,7 @@ impl<'tcx> CtfeMirScanner<'_, 'tcx> {
                 &mut self.summary,
             ),
             mir::Const::Unevaluated(uv, _) => {
+                self.summary.referenced_crates.insert(uv.def.krate);
                 scan_generic_args(
                     self.tcx,
                     self.owner_def,
@@ -637,6 +689,33 @@ impl<'tcx> CtfeMirScanner<'_, 'tcx> {
                     &mut self.summary,
                 );
                 self.summary.callees.push(BodyKey::new(uv.def, uv.promoted.map(|p| p.as_u32())));
+                if !uv.args.has_non_region_param()
+                    && !uv.args.has_non_region_infer()
+                    && !uv.args.has_escaping_bound_vars()
+                    && !uv.args.references_error()
+                    && let Ok(Some(inst)) = ty::Instance::try_resolve(
+                        self.tcx,
+                        TypingEnv::post_analysis(self.tcx, self.owner_def),
+                        uv.def,
+                        uv.args,
+                    )
+                {
+                    let resolved_def = inst.def_id();
+                    self.summary.referenced_crates.insert(resolved_def.krate);
+                    scan_generic_args(
+                        self.tcx,
+                        self.owner_def,
+                        self.owner_path,
+                        inst.args,
+                        &mut self.summary,
+                    );
+                    if resolved_def != uv.def {
+                        self.summary.callees.push(BodyKey::new(
+                            resolved_def,
+                            uv.promoted.map(|p| p.as_u32()),
+                        ));
+                    }
+                }
             }
             mir::Const::Ty(_, ct) => {
                 scan_walk(
@@ -680,6 +759,7 @@ impl<'tcx> MirVisitor<'tcx> for CtfeMirScanner<'_, 'tcx> {
                 // lower a direct `FnDef` call through `Operand::Move(_tmp)`.
                 let func_ty = func.ty(self.body, self.tcx);
                 if let ty::FnDef(callee, callee_args) = *func_ty.kind() {
+                    self.summary.referenced_crates.insert(callee.krate);
                     if is_exempt_ctfe_diverging_panic_hook(self.tcx, callee, is_diverging) {
                         scan_generic_args(
                             self.tcx,
@@ -718,6 +798,30 @@ impl<'tcx> MirVisitor<'tcx> for CtfeMirScanner<'_, 'tcx> {
                         &mut self.summary.violations,
                     );
                     self.summary.callees.push(BodyKey::new(callee, None));
+                    if !callee_args.has_non_region_param()
+                        && !callee_args.has_non_region_infer()
+                        && !callee_args.has_escaping_bound_vars()
+                        && !callee_args.references_error()
+                        && let Ok(Some(inst)) = ty::Instance::try_resolve(
+                            self.tcx,
+                            TypingEnv::post_analysis(self.tcx, self.owner_def),
+                            callee,
+                            callee_args,
+                        )
+                    {
+                        let resolved_def = inst.def_id();
+                        self.summary.referenced_crates.insert(resolved_def.krate);
+                        scan_generic_args(
+                            self.tcx,
+                            self.owner_def,
+                            self.owner_path,
+                            inst.args,
+                            &mut self.summary,
+                        );
+                        if resolved_def != callee {
+                            self.summary.callees.push(BodyKey::new(resolved_def, None));
+                        }
+                    }
                 } else {
                     self.summary.violations.push(CtfeViolation::ambient(format!(
                         "indirect or closure calls in CTFE (`{}`) are unsupported \
@@ -777,10 +881,24 @@ fn orig_providers() -> &'static OrigProviders {
     ORIG.get().expect("CTFE query hooks installed before queries")
 }
 
-fn record_hook_summary(summary: CtfeBodySummary, to_eval_roots: bool) {
-    if !summary.violations.is_empty() || !summary.callees.is_empty() {
+fn record_hook_summary(owner_key: Option<BodyKey>, summary: CtfeBodySummary, to_eval_roots: bool) {
+    if !summary.violations.is_empty()
+        || !summary.callees.is_empty()
+        || !summary.referenced_crates.is_empty()
+    {
         with_state(|s| {
             s.hook_violations.extend(summary.violations);
+            if let Some(bk) = owner_key {
+                if !summary.referenced_crates.is_empty() {
+                    s.dynamic_referenced_crates
+                        .entry(bk)
+                        .or_default()
+                        .extend(summary.referenced_crates);
+                }
+                if !summary.callees.is_empty() {
+                    s.dynamic_edges.entry(bk).or_default().extend(summary.callees.iter().copied());
+                }
+            }
             if to_eval_roots {
                 s.eval_roots.extend(summary.callees);
             } else {
@@ -796,15 +914,15 @@ fn hook_eval_alloc<'tcx>(
 ) -> EvalToAllocationRawResult<'tcx> {
     let def_id = key.value.instance.def_id();
     let promoted = key.value.promoted.map(|p| p.as_u32());
+    let bk = BodyKey::new(def_id, promoted);
     // Promoteds owned by a `static` item (`tcx.is_static(def_id)`) are part of
     // the static initializer and may reference or read other statics, matching
     // `rustc_const_eval`'s `CanAccessMutGlobal::from(is_static)` check.
     let is_static = tcx.is_static(def_id);
     let read_from_const = is_static && in_const_eval();
-    let _guard = EvalGuard::enter(if is_static { EvalKind::Static } else { EvalKind::Const });
+    let _guard = EvalGuard::enter(if is_static { EvalKind::Static } else { EvalKind::Const }, bk);
     let owner_path = tcx.def_path_str(def_id);
     with_state(|s| {
-        let bk = BodyKey::new(def_id, promoted);
         s.dynamic_ctfe_bodies.insert(bk);
         if is_static {
             s.static_roots.insert(bk);
@@ -819,7 +937,7 @@ fn hook_eval_alloc<'tcx>(
     });
     let mut arg_summary = CtfeBodySummary::default();
     scan_generic_args(tcx, def_id, &owner_path, key.value.instance.args, &mut arg_summary);
-    record_hook_summary(arg_summary, !is_static);
+    record_hook_summary(Some(bk), arg_summary, !is_static);
     let res = (orig_providers().eval_alloc)(tcx, key);
     if let Ok(const_alloc) = &res {
         let mut summary = CtfeBodySummary::default();
@@ -831,7 +949,7 @@ fn hook_eval_alloc<'tcx>(
             is_static,
             &mut summary,
         );
-        record_hook_summary(summary, !is_static);
+        record_hook_summary(Some(bk), summary, !is_static);
     }
     res
 }
@@ -842,12 +960,12 @@ fn hook_eval_const_val<'tcx>(
 ) -> EvalToConstValueResult<'tcx> {
     let def_id = key.value.instance.def_id();
     let promoted = key.value.promoted.map(|p| p.as_u32());
+    let bk = BodyKey::new(def_id, promoted);
     let is_static = tcx.is_static(def_id);
     let read_from_const = is_static && in_const_eval();
-    let _guard = EvalGuard::enter(if is_static { EvalKind::Static } else { EvalKind::Const });
+    let _guard = EvalGuard::enter(if is_static { EvalKind::Static } else { EvalKind::Const }, bk);
     let owner_path = tcx.def_path_str(def_id);
     with_state(|s| {
-        let bk = BodyKey::new(def_id, promoted);
         s.dynamic_ctfe_bodies.insert(bk);
         if is_static {
             s.static_roots.insert(bk);
@@ -862,12 +980,12 @@ fn hook_eval_const_val<'tcx>(
     });
     let mut arg_summary = CtfeBodySummary::default();
     scan_generic_args(tcx, def_id, &owner_path, key.value.instance.args, &mut arg_summary);
-    record_hook_summary(arg_summary, !is_static);
+    record_hook_summary(Some(bk), arg_summary, !is_static);
     let res = (orig_providers().eval_const_val)(tcx, key);
     if let Ok(cv) = &res {
         let mut summary = CtfeBodySummary::default();
         scan_const_val(tcx, def_id, &owner_path, *cv, is_static, &mut summary);
-        record_hook_summary(summary, !is_static);
+        record_hook_summary(Some(bk), summary, !is_static);
     }
     res
 }
@@ -877,10 +995,10 @@ fn hook_eval_static_local<'tcx>(
     def_id: LocalDefId,
 ) -> EvalStaticInitializerRawResult<'tcx> {
     let read_from_const = in_const_eval();
-    let _guard = EvalGuard::enter(EvalKind::Static);
     let did = def_id.to_def_id();
+    let bk = BodyKey::new(did, None);
+    let _guard = EvalGuard::enter(EvalKind::Static, bk);
     with_state(|s| {
-        let bk = BodyKey::new(did, None);
         s.static_roots.insert(bk);
         s.dynamic_ctfe_bodies.insert(bk);
         if read_from_const {
@@ -895,7 +1013,7 @@ fn hook_eval_static_local<'tcx>(
         let owner_path = tcx.def_path_str(did);
         let mut summary = CtfeBodySummary::default();
         scan_const_allocation(tcx, did, &owner_path, *alloc, true, &mut summary);
-        record_hook_summary(summary, false);
+        record_hook_summary(Some(bk), summary, false);
     }
     res
 }
@@ -905,7 +1023,7 @@ fn hook_eval_static_extern<'tcx>(
     def_id: DefId,
 ) -> EvalStaticInitializerRawResult<'tcx> {
     let read_from_const = in_const_eval();
-    let _guard = EvalGuard::enter(EvalKind::Static);
+    let _guard = EvalGuard::enter(EvalKind::Static, BodyKey::new(def_id, None));
     if read_from_const {
         with_state(|s| {
             s.hook_violations.insert(CtfeViolation::ambient(format!(
@@ -918,10 +1036,16 @@ fn hook_eval_static_extern<'tcx>(
 }
 
 fn record_mir_body_summary(key: BodyKey, summary: CtfeBodySummary) {
-    let active_eval = in_any_ctfe_eval();
+    let parent_eval = current_eval_key();
+    let active_eval = parent_eval.is_some();
     let from_const = in_const_eval();
     with_state(|s| {
         s.body_summaries.insert(key, summary);
+        if let Some(parent) = parent_eval
+            && parent != key
+        {
+            s.dynamic_edges.entry(parent).or_default().insert(key);
+        }
         if active_eval || !s.after_analysis_started {
             s.dynamic_ctfe_bodies.insert(key);
         }
@@ -958,7 +1082,8 @@ fn record_promoted_summaries<'tcx>(
     if bodies.is_empty() {
         return;
     }
-    let active_eval = in_any_ctfe_eval();
+    let parent_eval = current_eval_key();
+    let active_eval = parent_eval.is_some();
     let is_static_init = tcx.is_static(did);
     let from_const = in_const_eval() && !is_static_init;
     let summaries: Vec<(BodyKey, CtfeBodySummary)> = bodies
@@ -970,6 +1095,11 @@ fn record_promoted_summaries<'tcx>(
     with_state(|s| {
         for (k, v) in summaries {
             s.body_summaries.insert(k, v);
+            if let Some(parent) = parent_eval
+                && parent != k
+            {
+                s.dynamic_edges.entry(parent).or_default().insert(k);
+            }
             if active_eval || !s.after_analysis_started {
                 s.dynamic_ctfe_bodies.insert(k);
             }
@@ -1004,8 +1134,12 @@ fn hook_promoted_extern<'tcx>(
 
 fn hook_mir_shims<'tcx>(tcx: TyCtxt<'tcx>, inst: ty::InstanceKind<'tcx>) -> mir::Body<'tcx> {
     let body = (orig_providers().mir_shims)(tcx, inst);
-    if in_any_ctfe_eval() {
-        record_hook_summary(summarize_mir_body(tcx, inst.def_id(), &body, false), in_const_eval());
+    if let Some(parent) = current_eval_key() {
+        record_hook_summary(
+            Some(parent),
+            summarize_mir_body(tcx, inst.def_id(), &body, false),
+            in_const_eval(),
+        );
     }
     body
 }
@@ -1045,7 +1179,7 @@ fn hook_const_caller_location<'tcx>(
 /// and `AssocConst`. Calling `defaultness` on non-trait associated items or
 /// `mir_for_ctfe` on `must_be_overridden` intrinsics panics.
 /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_metadata/src/rmeta/encoder.rs#L1102-L1132
-fn has_ctfe_mir(tcx: TyCtxt<'_>, def_id: DefId) -> bool {
+pub(crate) fn has_ctfe_mir(tcx: TyCtxt<'_>, def_id: DefId) -> bool {
     // RUSTC-WORKAROUND(#4503): is_mir_available omits CTFE-only items.
     if tcx.is_type_const(def_id) || tcx.is_constructor(def_id) || tcx.is_foreign_item(def_id) {
         return false;
@@ -1141,6 +1275,14 @@ pub(crate) fn eval_mir_const_audited<'tcx>(
         mir::Const::Val(value, _) => value,
         mir::Const::Unevaluated(uv, _) => {
             record_selected_const_root(uv.def, uv.promoted);
+            if !uv.args.has_non_region_param()
+                && !uv.args.has_non_region_infer()
+                && !uv.args.has_escaping_bound_vars()
+                && !uv.args.references_error()
+                && let Ok(Some(inst)) = ty::Instance::try_resolve(tcx, typing_env, uv.def, uv.args)
+            {
+                record_selected_const_root(inst.def_id(), uv.promoted);
+            }
             constant
                 .eval(tcx, typing_env, span)
                 .map_err(|err| format!("unevaluated constant failed CTFE: {err:?}"))?
@@ -1514,6 +1656,188 @@ pub(crate) fn finalize_and_check(
     stdlib_crate: Option<ir::StdlibCrate>,
 ) -> std::result::Result<(), Failure> {
     check_current_violations(stdlib_crate)
+}
+
+fn is_under_captured_local_def(
+    tcx: TyCtxt<'_>,
+    def_id: DefId,
+    captured_def_indices: &BTreeSet<u32>,
+) -> bool {
+    let mut cur = def_id.as_local();
+    while let Some(local) = cur {
+        if captured_def_indices.contains(&local.local_def_index.as_u32()) {
+            return true;
+        }
+        cur = tcx.opt_local_parent(local);
+    }
+    false
+}
+
+/// Fail closed if any constant root reachable from captured selected-unit
+/// bodies (or any constant/closure nested under a captured local body or
+/// discovered via HIR/MIR isolation) evaluates or mentions an item from a
+/// pruned `--extern` crate or a crate-local `ForeignMod` block. Returns every
+/// reached crate-local `LocalDefId` so the caller can also audit its HIR and
+/// macro expansion spans.
+pub(crate) fn check_selected_const_roots_no_pruned_externs(
+    tcx: TyCtxt<'_>,
+    captured_def_indices: &BTreeSet<u32>,
+    extra_local_roots: &HashSet<LocalDefId>,
+    pruned_cnums: &BTreeSet<CrateNum>,
+    forbid_foreign_mod_refs: bool,
+) -> std::result::Result<Vec<LocalDefId>, Failure> {
+    if pruned_cnums.is_empty() && !forbid_foreign_mod_refs {
+        return Ok(Vec::new());
+    }
+    // Snapshot state under a brief lock and release `CTFE_STATE` before running
+    // any `tcx` queries (matching `audit_after_analysis`) so hooked query
+    // providers can never re-enter the non-reentrant mutex.
+    let extra_def_ids: HashSet<DefId> =
+        extra_local_roots.iter().map(|local| local.to_def_id()).collect();
+    let (
+        mut initial_keys,
+        candidate_local_roots,
+        body_summaries,
+        dynamic_edges,
+        dynamic_referenced_crates,
+    ) = with_state(|s| {
+        let initial_keys: Vec<BodyKey> = s
+            .selected_const_roots
+            .iter()
+            .copied()
+            .chain(extra_local_roots.iter().map(|local| BodyKey::new(local.to_def_id(), None)))
+            .chain(
+                s.body_summaries
+                    .keys()
+                    .chain(s.dynamic_edges.keys())
+                    .chain(s.dynamic_referenced_crates.keys())
+                    .copied()
+                    .filter(|key| extra_def_ids.contains(&key.def_id())),
+            )
+            .collect();
+        let candidate_local_roots: Vec<BodyKey> = s
+            .local_const_roots
+            .iter()
+            .chain(s.eval_roots.iter())
+            .chain(s.static_roots.iter())
+            .copied()
+            .collect();
+        let body_summaries: BTreeMap<BodyKey, (Vec<BodyKey>, BTreeSet<CrateNum>)> = s
+            .body_summaries
+            .iter()
+            .map(|(&key, summary)| (key, (summary.callees.clone(), summary.referenced_crates.clone())))
+            .collect();
+        (
+            initial_keys,
+            candidate_local_roots,
+            body_summaries,
+            s.dynamic_edges.clone(),
+            s.dynamic_referenced_crates.clone(),
+        )
+    });
+    initial_keys.extend(candidate_local_roots.into_iter().filter(|key| {
+        is_under_captured_local_def(tcx, key.def_id(), captured_def_indices)
+    }));
+    let mut queue: VecDeque<BodyKey> = initial_keys.into();
+    let mut visited = BTreeSet::new();
+    let mut reached_locals: BTreeMap<u32, LocalDefId> = BTreeMap::new();
+    while let Some(key) = queue.pop_front() {
+        if !visited.insert(key) {
+            continue;
+        }
+        let def_id = key.def_id();
+        if pruned_cnums.contains(&def_id.krate) {
+            return Err(Failure::unsupported(format!(
+                "selected constant root references pruned external crate `{}` item `{}`",
+                tcx.crate_name(def_id.krate),
+                tcx.def_path_str(def_id),
+            )));
+        }
+        if let Some(local) = def_id.as_local() {
+            if forbid_foreign_mod_refs
+                && (tcx.def_kind(local) == DefKind::ForeignMod
+                    || tcx
+                        .opt_local_parent(local)
+                        .is_some_and(|parent| tcx.def_kind(parent) == DefKind::ForeignMod))
+            {
+                return Err(Failure::unsupported(
+                    "crate-local native libraries are unsupported".to_owned(),
+                ));
+            }
+            reached_locals.insert(local.local_def_index.as_u32(), local);
+        }
+        if let Some((callees, referenced_crates)) = body_summaries.get(&key) {
+            for &cnum in referenced_crates {
+                if pruned_cnums.contains(&cnum) {
+                    return Err(Failure::unsupported(format!(
+                        "selected constant `{}` references pruned external crate `{}`",
+                        tcx.def_path_str(def_id),
+                        tcx.crate_name(cnum),
+                    )));
+                }
+            }
+            for &callee in callees {
+                if !visited.contains(&callee) {
+                    queue.push_back(callee);
+                }
+            }
+        }
+        if let Some(dyn_crates) = dynamic_referenced_crates.get(&key) {
+            for &cnum in dyn_crates {
+                if pruned_cnums.contains(&cnum) {
+                    return Err(Failure::unsupported(format!(
+                        "selected constant `{}` dynamically references pruned external crate `{}`",
+                        tcx.def_path_str(def_id),
+                        tcx.crate_name(cnum),
+                    )));
+                }
+            }
+        }
+        if let Some(dyn_callees) = dynamic_edges.get(&key) {
+            for &callee in dyn_callees {
+                if !visited.contains(&callee) {
+                    queue.push_back(callee);
+                }
+            }
+        }
+        // Rustc query memoization can prevent `EVAL_STACK` dynamic edges
+        // from firing if an unselected item evaluated a concrete impl of a
+        // trait `AssocConst`/`AssocFn` before a selected polymorphic
+        // `const fn` read `T::V`. Conservatively enqueue all crate-local
+        // impl items matching any reached trait associated item.
+        if tcx
+            .opt_associated_item(def_id)
+            .is_some_and(|item| item.container == ty::AssocContainer::Trait)
+        {
+            let trait_did = tcx.trait_of_assoc(def_id);
+            for local_def in tcx.hir_crate_items(()).definitions() {
+                let kind = tcx.def_kind(local_def);
+                if matches!(kind, DefKind::AssocConst { .. } | DefKind::AssocFn)
+                    && tcx.associated_item(local_def.to_def_id()).trait_item_def_id()
+                        == Some(def_id)
+                {
+                    let impl_key = BodyKey::new(local_def.to_def_id(), None);
+                    if !visited.contains(&impl_key) {
+                        queue.push_back(impl_key);
+                    }
+                } else if kind == (DefKind::Impl { of_trait: true })
+                    && let Some(tdid) = trait_did
+                    && tcx
+                        .impl_trait_header(local_def)
+                        .trait_ref
+                        .instantiate_identity()
+                        .skip_norm_wip()
+                        .def_id
+                        == tdid
+                {
+                    // Also surface empty trait impl blocks inheriting
+                    // default associated consts/fns for HIR header audit.
+                    reached_locals.insert(local_def.local_def_index.as_u32(), local_def);
+                }
+            }
+        }
+    }
+    Ok(reached_locals.into_values().collect())
 }
 
 #[cfg(test)]

@@ -29,6 +29,8 @@ use rustc_span::{Symbol, sym};
 
 use crate::{Failure, extract, ir, tripwires};
 
+use super::isolation::{has_bound_ty_or_const, is_concrete_generic_args};
+
 pub(super) fn callable(kind: DefKind) -> bool {
     matches!(kind, DefKind::Fn | DefKind::AssocFn)
 }
@@ -619,6 +621,37 @@ pub(super) const MAX_CALLED_INSTANCES: usize = 512;
 /// instantiated by its caller, that capture follows before failing closed.
 pub(super) const MAX_INSTANTIATION_DEPTH: u32 = 32;
 
+/// Maximum nesting depth for structural `Drop`/`Copy` type walks before
+/// failing closed (bounds polymorphically recursive types in `after_analysis`).
+pub(super) const MAX_STRUCTURAL_TY_WALK_DEPTH: usize = 32;
+
+/// Maximum distinct types visited in a single structural `Drop`/`Copy` walk
+/// before failing closed.
+pub(super) const MAX_STRUCTURAL_TY_WALK_VISITED: usize = 4096;
+
+/// Normalize an ADT field type for structural `Drop`/`Copy`/`Unsize` walks,
+/// failing closed whenever concrete generic arguments fail to normalize
+/// instead of silently leaving an unaudited `ty::Alias`.
+pub(super) fn normalize_structural_field_ty<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    typing_env: TypingEnv<'tcx>,
+    adt_did: DefId,
+    args: ty::GenericArgsRef<'tcx>,
+    field: &ty::FieldDef,
+    context: &str,
+) -> extract::Result<ty::Ty<'tcx>> {
+    let raw_field_ty = field.ty(tcx, args);
+    match tcx.try_normalize_erasing_regions(typing_env, raw_field_ty) {
+        Ok(norm) => Ok(norm),
+        Err(_) if is_concrete_generic_args(args) => Err(format!(
+            "{context}: failed to normalize concrete ADT field `{}` of `{}`",
+            field.name,
+            tcx.def_path_str(adt_did),
+        )),
+        Err(_) => Ok(tcx.erase_and_anonymize_regions(raw_field_ty.skip_norm_wip())),
+    }
+}
+
 /// Resolved `--exclude-trait` state for `--scope crate` capture.
 ///
 /// Holds both the resolved sysroot `core` trait `DefId`s and the full local
@@ -1092,6 +1125,10 @@ impl ExclusionIndex {
             || target_ty.has_non_region_param()
             || source_ty.has_non_region_infer()
             || target_ty.has_non_region_infer()
+            || source_ty.has_escaping_bound_vars()
+            || target_ty.has_escaping_bound_vars()
+            || has_bound_ty_or_const(source_ty.into())
+            || has_bound_ty_or_const(target_ty.into())
             || source_ty.references_error()
             || target_ty.references_error()
         {
@@ -1109,14 +1146,48 @@ impl ExclusionIndex {
         };
         if let ty::Dynamic(preds, ..) = *dst_tail.kind()
             && !src_tail.is_trait()
-            && let Some(principal) = preds.principal()
         {
-            self.check_trait_or_supertraits(tcx, principal.def_id(), context)?;
-            let trait_ref =
-                tcx.instantiate_bound_regions_with_erased(principal.with_self_ty(tcx, src_tail));
+            self.check_drop_ty(tcx, typing_env, src_tail, context)?;
+            for pred in preds.iter() {
+                if let ty::ExistentialPredicate::AutoTrait(auto_did) = pred.skip_binder() {
+                    self.check_trait_or_supertraits(tcx, auto_did, context)?;
+                }
+            }
+            if let Some(principal) = preds.principal() {
+                self.check_trait_or_supertraits(tcx, principal.def_id(), context)?;
+                let trait_ref = tcx
+                    .instantiate_bound_regions_with_erased(principal.with_self_ty(tcx, src_tail));
+                self.check_vtable_entries(tcx, trait_ref, context)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn check_vtable_entries<'tcx>(
+        &self,
+        tcx: TyCtxt<'tcx>,
+        root_trait_ref: ty::TraitRef<'tcx>,
+        context: &str,
+    ) -> extract::Result<()> {
+        let mut worklist = vec![tcx.erase_and_anonymize_regions(root_trait_ref)];
+        let mut seen = HashSet::new();
+        while let Some(trait_ref) = worklist.pop() {
+            if !seen.insert((trait_ref.def_id, trait_ref.args)) {
+                continue;
+            }
+            self.check_trait_or_supertraits(tcx, trait_ref.def_id, context)?;
             for entry in tcx.vtable_entries(trait_ref) {
-                if let VtblEntry::Method(instance) = *entry {
-                    self.check_def_id(tcx, instance.def_id(), context)?;
+                match *entry {
+                    VtblEntry::Method(instance) => {
+                        self.check_def_id(tcx, instance.def_id(), context)?;
+                    }
+                    VtblEntry::TraitVPtr(super_ref) => {
+                        worklist.push(tcx.erase_and_anonymize_regions(super_ref));
+                    }
+                    VtblEntry::MetadataDropInPlace
+                    | VtblEntry::MetadataSize
+                    | VtblEntry::MetadataAlign
+                    | VtblEntry::Vacant => {}
                 }
             }
         }
@@ -1139,12 +1210,86 @@ impl ExclusionIndex {
                 self.check_def_id(tcx, dtor.did, context)?;
             }
         }
+        let mut worklist = vec![(tcx.erase_and_anonymize_regions(drop_ty), 0usize)];
+        let mut seen_tys: HashSet<ty::Ty<'tcx>> = HashSet::new();
+        while let Some((cur_ty, depth)) = worklist.pop() {
+            if !seen_tys.insert(cur_ty) {
+                continue;
+            }
+            if depth >= MAX_STRUCTURAL_TY_WALK_DEPTH
+                || seen_tys.len() > MAX_STRUCTURAL_TY_WALK_VISITED
+            {
+                return Err(format!(
+                    "{context}: structural drop walk exceeded depth/type limit \
+                     ({MAX_STRUCTURAL_TY_WALK_DEPTH}/{MAX_STRUCTURAL_TY_WALK_VISITED})"
+                ));
+            }
+            let next_depth = depth + 1;
+            match *cur_ty.kind() {
+                ty::Adt(adt, args) => {
+                    let has_dtor = if let Some(dtor) = adt.destructor(tcx) {
+                        self.check_def_id(tcx, dtor.did, context)?;
+                        true
+                    } else {
+                        false
+                    };
+                    if has_dtor || adt.is_box() {
+                        for inner in args.types() {
+                            worklist.push((tcx.erase_and_anonymize_regions(inner), next_depth));
+                        }
+                    }
+                    if !adt.is_box() && !adt.is_manually_drop() {
+                        for field in adt.all_fields() {
+                            let field_ty = normalize_structural_field_ty(
+                                tcx,
+                                typing_env,
+                                adt.did(),
+                                args,
+                                field,
+                                context,
+                            )?;
+                            worklist.push((field_ty, next_depth));
+                        }
+                    }
+                }
+                ty::Tuple(elems) => {
+                    for elem in elems {
+                        worklist.push((tcx.erase_and_anonymize_regions(elem), next_depth));
+                    }
+                }
+                ty::Array(elem, _) | ty::Slice(elem) => {
+                    worklist.push((tcx.erase_and_anonymize_regions(elem), next_depth));
+                }
+                ty::Closure(_, args) => {
+                    worklist.push((
+                        tcx.erase_and_anonymize_regions(args.as_closure().tupled_upvars_ty()),
+                        next_depth,
+                    ));
+                }
+                ty::Coroutine(_, args) => {
+                    worklist.push((
+                        tcx.erase_and_anonymize_regions(args.as_coroutine().tupled_upvars_ty()),
+                        next_depth,
+                    ));
+                }
+                ty::CoroutineClosure(_, args) => {
+                    worklist.push((
+                        tcx.erase_and_anonymize_regions(
+                            args.as_coroutine_closure().tupled_upvars_ty(),
+                        ),
+                        next_depth,
+                    ));
+                }
+                _ => {}
+            }
+        }
         Ok(())
     }
 
     pub(super) fn check_const_alloc<'tcx>(
         &self,
         tcx: TyCtxt<'tcx>,
+        typing_env: TypingEnv<'tcx>,
         alloc_id: AllocId,
         seen: &mut BTreeSet<AllocId>,
         context: &str,
@@ -1158,6 +1303,12 @@ impl ExclusionIndex {
                 self.check_def_id(tcx, instance.def_id(), context)
             }
             GlobalAlloc::VTable(vtable_ty, dyn_ty) => {
+                self.check_drop_ty(tcx, typing_env, vtable_ty, context)?;
+                for pred in dyn_ty.iter() {
+                    if let ty::ExistentialPredicate::AutoTrait(auto_did) = pred.skip_binder() {
+                        self.check_trait_or_supertraits(tcx, auto_did, context)?;
+                    }
+                }
                 if let Some(principal_did) = dyn_ty.principal_def_id() {
                     self.check_trait_or_supertraits(tcx, principal_did, context)?;
                 }
@@ -1165,17 +1316,13 @@ impl ExclusionIndex {
                     let trait_ref = tcx.instantiate_bound_regions_with_erased(
                         principal.with_self_ty(tcx, vtable_ty),
                     );
-                    for entry in tcx.vtable_entries(trait_ref) {
-                        if let VtblEntry::Method(instance) = *entry {
-                            self.check_def_id(tcx, instance.def_id(), context)?;
-                        }
-                    }
+                    self.check_vtable_entries(tcx, trait_ref, context)?;
                 }
                 Ok(())
             }
             GlobalAlloc::Memory(alloc) => {
                 for &prov in alloc.inner().provenance().ptrs().values() {
-                    self.check_const_alloc(tcx, prov.alloc_id(), seen, context)?;
+                    self.check_const_alloc(tcx, typing_env, prov.alloc_id(), seen, context)?;
                 }
                 Ok(())
             }
@@ -1230,11 +1377,17 @@ impl ExclusionIndex {
                 let mut seen = BTreeSet::new();
                 match val {
                     mir::ConstValue::Scalar(Scalar::Ptr(ptr, _)) => {
-                        self.check_const_alloc(tcx, ptr.provenance.alloc_id(), &mut seen, context)?;
+                        self.check_const_alloc(
+                            tcx,
+                            typing_env,
+                            ptr.provenance.alloc_id(),
+                            &mut seen,
+                            context,
+                        )?;
                     }
                     mir::ConstValue::Indirect { alloc_id, .. }
                     | mir::ConstValue::Slice { alloc_id, .. } => {
-                        self.check_const_alloc(tcx, alloc_id, &mut seen, context)?;
+                        self.check_const_alloc(tcx, typing_env, alloc_id, &mut seen, context)?;
                     }
                     mir::ConstValue::ZeroSized | mir::ConstValue::Scalar(Scalar::Int(_)) => {}
                 }
@@ -1320,6 +1473,22 @@ impl ExclusionIndex {
                             "direct call",
                         );
                         self.record(res);
+                        if let ty::FnDef(callee_did, callee_args) = *fn_ty.kind()
+                            && matches!(
+                                extract::core_def_path(self.tcx, callee_did).as_deref(),
+                                Some("core::mem::drop" | "core::ptr::drop_in_place")
+                            )
+                        {
+                            for drop_arg_ty in callee_args.types() {
+                                let res = self.index.check_drop_ty(
+                                    self.tcx,
+                                    self.typing_env,
+                                    drop_arg_ty,
+                                    "direct drop call",
+                                );
+                                self.record(res);
+                            }
+                        }
                     }
                     mir::TerminatorKind::Drop { place, .. } => {
                         let drop_ty = place.ty(self.body, self.tcx).ty;

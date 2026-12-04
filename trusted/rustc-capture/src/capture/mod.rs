@@ -11,6 +11,7 @@
 //! these checks do not defend against a compromised execution environment.
 
 mod driver;
+mod isolation;
 mod lowering;
 mod scope;
 
