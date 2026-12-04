@@ -93,6 +93,12 @@ exhaustive.
   [LibTooling][clang-libtooling] and `clang::Sema` frontend power Anneal's C11
   and C++20 lowering and AST capture tools (`tools/anneal-clang-dump/` and
   `tools/anneal-cpp/`).
+- Ori Lahav, Viktor Vafeiadis, Jeehoon Kang, Chung-Kil Hur, and Derek Dreyer's
+  [RC11 memory model][rc11-paper], WG21 [P0668R5][p0668r5] and
+  [P0982R1][p0982r1] (by Hans-J. Boehm, Olivier Giroux, and Viktor Vafeiadis),
+  and Scott Owens, Susmit Sarkar, and Peter Sewell's [x86-TSO][x86-tso-paper]
+  directly define Anneal's weak-memory formalizations (`Anneal.WmmIsa.Rc11Mca`
+  and `Anneal.WmmIsa.X86Tso`).
 
 ## Proof Checking, Decision Procedures, and Optimization
 
@@ -223,3 +229,7 @@ and bundled static assets, see
 [code-verification]: https://github.com/google-deepmind/code-verification
 [refinedc]: https://doi.org/10.1145/3453483.3454036
 [regalloc2]: https://github.com/bytecodealliance/regalloc2
+[rc11-paper]: https://doi.org/10.1145/3062341.3062352
+[p0668r5]: https://www.open-std.org/jtc1/sc22/wg21/docs/papers/2018/p0668r5.html
+[p0982r1]: https://www.open-std.org/jtc1/sc22/wg21/docs/papers/2018/p0982r1.html
+[x86-tso-paper]: https://doi.org/10.1007/978-3-642-03359-9_27
