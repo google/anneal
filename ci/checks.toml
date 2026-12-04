@@ -200,6 +200,10 @@ cargo_locked = { workspace = "tools/anneal-corpus-scan/Cargo.toml" }
 mount = "/cargo-home"
 cargo_locked = { workspace = "tools/anneal-mir-eval/Cargo.toml" }
 
+[caches.anneal-ndjson-merge-cargo-v1]
+mount = "/cargo-home"
+cargo_locked = { workspace = "tools/anneal-ndjson-merge/Cargo.toml" }
+
 [caches.anneal-spec-cargo-v1]
 mount = "/cargo-home"
 cargo_locked = { workspace = "tools/anneal-spec/Cargo.toml" }
@@ -318,6 +322,21 @@ inputs = [
 ]
 env = { CARGO_HOME = "/cargo-home" }
 command = ["./ci/scripts/run_anneal_statement_check.sh"]
+
+[[checks]]
+id = "tools-anneal-ndjson-merge"
+image = "anneal-rust"
+runner = "ubuntu-24.04"
+shard_group = "tools-rust"
+pins = ["rust-toolchains"]
+caches = ["anneal-ndjson-merge-cargo-v1"]
+writable_dirs = ["tools/anneal-ndjson-merge/target"]
+inputs = [
+  { kind = "cargo_workspace", manifest_path = "tools/anneal-ndjson-merge/Cargo.toml" },
+  { kind = "glob", include = ["tools/anneal-ndjson-merge/tests/**", "ci/scripts/run_anneal_ndjson_merge_check.sh"] },
+]
+env = { CARGO_HOME = "/cargo-home" }
+command = ["./ci/scripts/run_anneal_ndjson_merge_check.sh"]
 
 [[checks]]
 id = "tools-anneal-spec"
